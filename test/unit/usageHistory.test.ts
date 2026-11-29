@@ -421,3 +421,26 @@ describe('傾向からの到達予測 (#2181)', () => {
     expect(forecastFromTrend(s, latestPoint(s)!.at)).toBeUndefined();
   });
 });
+
+describe('傾向予測は取得窓いっぱいの履歴で出る (#2181)', () => {
+  it('usageHistorySinceの始点から今までの履歴でも予測が出る', () => {
+    const H = 60 * 60 * 1000;
+    const now = new Date(2026, 10, 30, 12, 0, 0).getTime();
+    const since = usageHistorySince(now, USAGE_HISTORY_DAYS);
+    const segments: McUsageHistoryPoint[][] = [];
+    for (let t = since; t <= now; t += H) {
+      if ((t - since) % (168 * H) === 0) {
+        segments.push([]);
+      }
+      segments[segments.length - 1]!.push({ at: t, usedPercent: (((t - since) / H) % 168) * 0.1 });
+    }
+    const s: McUsageHistorySeries = {
+      provider: 'claude',
+      label: '週次',
+      windowMs: 7 * 24 * H,
+      segments,
+      daily: [],
+    };
+    expect(forecastFromTrend(s, now)).toBeDefined();
+  });
+});

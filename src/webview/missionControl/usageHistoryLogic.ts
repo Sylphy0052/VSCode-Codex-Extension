@@ -113,8 +113,8 @@ function round1(value: number): number {
  */
 
 const HOUR_MS = 60 * 60 * 1000;
-/** 傾向を出すのに要る履歴の長さ（段階19の記録が4週間分）。 */
-export const MIN_TREND_SPAN_MS = 28 * 24 * HOUR_MS;
+/** 傾向を出すのに要る履歴の長さ。取得は28日分（27日前の0時から今）なので、実データのspanは28日に届かない。ほぼ4週間分あれば出す。 */
+export const MIN_TREND_SPAN_MS = 26 * 24 * HOUR_MS;
 /** 傾向を出すのに要る、観測のある「曜日×時」の枠の数（全168枠のうち）。 */
 export const MIN_TREND_BUCKETS = 24;
 /** 点の間隔がこれを超えたら（記録が途切れている）、その間は学習に使わない。 */
