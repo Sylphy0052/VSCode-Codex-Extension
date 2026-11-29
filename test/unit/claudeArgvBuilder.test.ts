@@ -84,6 +84,42 @@ describe('buildClaudeStreamArgs', () => {
       }),
     ).toThrow();
   });
+
+  it('途中からの分岐では --resume-session-at <切る位置> を足す（Issue #2210）', () => {
+    const forkId = '11111111-2222-4333-8444-555555555555';
+    const at = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+    const { args } = buildClaudeStreamArgs({
+      target: { kind: 'fork', sessionId: ID, resumeSessionAt: at },
+      sessionId: forkId,
+      cwd: '/w/repo',
+      config: config(),
+    });
+    expect(args).toEqual(
+      expect.arrayContaining(['-r', ID, '--fork-session', '--resume-session-at', at]),
+    );
+    expect(args[args.indexOf('--resume-session-at') + 1]).toBe(at);
+  });
+
+  it('切る位置が無ければ --resume-session-at を付けない', () => {
+    const { args } = buildClaudeStreamArgs({
+      target: { kind: 'fork', sessionId: ID },
+      sessionId: '11111111-2222-4333-8444-555555555555',
+      cwd: '/w/repo',
+      config: config(),
+    });
+    expect(args).not.toContain('--resume-session-at');
+  });
+
+  it('切る位置がuuidの形でなければ例外にする（フラグの注入を防ぐ）', () => {
+    expect(() =>
+      buildClaudeStreamArgs({
+        target: { kind: 'fork', sessionId: ID, resumeSessionAt: '--dangerously-skip-permissions' },
+        sessionId: '11111111-2222-4333-8444-555555555555',
+        cwd: '/w/repo',
+        config: config(),
+      }),
+    ).toThrow();
+  });
 });
 
 describe('isUnsafeClaudeCombination', () => {

@@ -132,6 +132,8 @@ function createManager(options?: {
     get<T>(key: string, defaultValue: T): T;
     update(key: string, value: unknown): Thenable<void>;
   };
+  /** transcriptの読み出し口（Issue #2210）。 */
+  fs?: FileSystemPort;
 }): {
   manager: ClaudeChatViewManager;
   store: ClaudeSessionStore;
@@ -139,7 +141,7 @@ function createManager(options?: {
   const store = options?.store ?? fakeStore();
   const manager = new ClaudeChatViewManager(
     () => 'claude',
-    fakeFileSystem,
+    options?.fs ?? fakeFileSystem,
     fakeMentions(),
     '/fake/claude-home',
     store,
@@ -825,183 +827,335 @@ describe('ClaudeChatViewManager', () => {
     });
   });
 
-  it.each(['success', 'cancel', 'failure'] as const)(
-    'ファイルも戻す修正はrewind_filesを使う: %s',
-    async (scenario) => {
-      const { sessions } = stubStartCapturing();
-      const fork = vi
-        .spyOn(ClaudeStreamSession.prototype, 'rewindConversationToTurn')
-        .mockResolvedValue({
-          ok: true,
-          prefillText: undefined,
-          error: undefined,
-          succeededCount: 1,
-        });
-      const preview = vi
-        .spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles')
-        .mockResolvedValue({
-          ok: true,
-          filesChanged: ['a.txt'],
-          insertions: 1,
-          deletions: 0,
-          error: undefined,
-        });
-      const apply = vi.spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles').mockResolvedValue({
-        ok: scenario !== 'failure',
-        filesChanged: [],
-        insertions: 0,
-        deletions: 0,
-        error: scenario === 'failure' ? 'conflict' : undefined,
+  describe('会話の途中の発言から分岐・修正（resume-session-at、issue #333、Issue #2210、design.md §14.61）', () => {
+    const ORIGIN = '00000000-0000-4000-8000-000000000000';
+    const U1 = '11111111-1111-4111-8111-111111111111';
+    const A1 = '22222222-2222-4222-8222-222222222222';
+    const S1 = '33333333-3333-4333-8333-333333333333';
+    const U2 = '44444444-4444-4444-8444-444444444444';
+    const U3 = '55555555-5555-4555-8555-555555555555';
+    const userEntry = (uuid: string, parentUuid: string | null, text: string): string =>
+      JSON.stringify({
+        type: 'user',
+        uuid,
+        parentUuid,
+        message: { role: 'user', content: [{ type: 'text', text }] },
       });
+    const TRANSCRIPT = [
+      userEntry(U1, null, '最初の発言'),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: A1,
+        parentUuid: U1,
+        message: {
+          id: 'm1',
+          role: 'assistant',
+          content: [{ type: 'text', text: '返答' }],
+        },
+      }),
+      // 親はsystem行（hookの記録など）であることが多い
+      JSON.stringify({
+        type: 'system',
+        subtype: 'stop_hook_summary',
+        uuid: S1,
+        parentUuid: A1,
+      }),
+      userEntry(U2, S1, '二番目の発言'),
+    ];
+    const COMPACTED = [
+      ...TRANSCRIPT,
+      JSON.stringify({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'cb',
+        parentUuid: null,
+      }),
+      userEntry(U3, 'cb', 'compactの後'),
+    ];
+
+    type PendingForks = {
+      get<T>(key: string, defaultValue: T): T;
+      update(key: string, value: unknown): Thenable<void>;
+    };
+    function memento(): PendingForks {
+      const map = new Map<string, unknown>();
+      return {
+        get: <T>(key: string, fallback: T): T => (map.get(key) as T | undefined) ?? fallback,
+        update: (key: string, value: unknown): Promise<void> => {
+          map.set(key, value);
+          return Promise.resolve();
+        },
+      };
+    }
+
+    function transcriptManager(lines: string[] = TRANSCRIPT, pendingForks?: PendingForks) {
+      const store = fakeStore({
+        resolveTranscriptPath: async () => '/home/user/.claude/x.jsonl',
+      });
+      const fs: FileSystemPort = {
+        ...fakeFileSystem,
+        readTextFile: async () => lines.join('\n'),
+      };
+      return createManager({
+        store,
+        fs,
+        ...(pendingForks === undefined ? {} : { pendingForks }),
+      });
+    }
+
+    /** 元のタブを開き、セッションidを確定させ、対象の発言を画面に載せて応答待ちでない状態にする。 */
+    async function openOrigin(lines: string[] = TRANSCRIPT, pendingForks?: PendingForks) {
+      const captured = stubStartCapturing();
       const send = vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
-      const { manager } = createManager();
-      const id = await manager.openNew('/workspace/root');
-      sessions[0]!.receive(initLine(id!));
-      sessions[0]!.receive(resultLine());
-      if (scenario === 'cancel') __mock.showWarningMessageAnswer = undefined;
-      await manager.simulateWebviewMessage(id!, {
-        type: 'editResend',
-        turnId: 'u1',
-        text: 'revised',
-        restoreFiles: true,
-      });
-      await flush();
-      expect(fork).toHaveBeenCalled();
-      expect(preview).toHaveBeenCalledWith('u1');
-      expect(apply).toHaveBeenCalledTimes(scenario === 'cancel' ? 0 : 1);
-      expect(send).toHaveBeenCalledTimes(scenario === 'success' ? 1 : 0);
-      manager.dispose();
-    },
-  );
-
-  describe('会話の途中のターンから分岐（issue #333、design.md §14.61）', () => {
-    it('セッション全体のforkと同じ経路で新しいタブを開き、rewindConversationToTurnへ対象のuuidを渡す', async () => {
-      const startCalls = stubStart();
-      const rewind = vi
-        .spyOn(ClaudeStreamSession.prototype, 'rewindConversationToTurn')
-        .mockResolvedValue({
-          ok: true,
-          prefillText: '元の発言',
-          error: undefined,
-          succeededCount: 3,
-        });
-      const { manager } = createManager();
-
-      await manager.openForkFromTurn(
-        'origin-session-id',
-        '分岐',
-        '/workspace/root',
-        ['u1', 'u2', 'u3'],
-        'u1',
-      );
-
-      // セッション全体のfork（openFork）と同じtarget形（issue #218）
-      expect(startCalls).toHaveLength(1);
-      expect(startCalls[0]?.target).toEqual({ kind: 'fork', sessionId: 'origin-session-id' });
-      expect(startCalls[0]?.sessionId).toMatch(/^[0-9a-f-]{36}$/);
-      // ロジック層（forkFromTurn.ts）が組み立てる新しい順の送信は、streamSession側の
-      // rewindConversationToTurnにそのまま委ねる（呼び出し引数だけを確認する）
-      expect(rewind).toHaveBeenCalledWith(['u1', 'u2', 'u3'], 'u1');
-    });
-
-    it('戻し切れると prefillText を新しいタブの入力欄へ挿す（insertComposerTextを再利用）', async () => {
-      stubStart();
-      vi.spyOn(ClaudeStreamSession.prototype, 'rewindConversationToTurn').mockResolvedValue({
-        ok: true,
-        prefillText: '元の発言の本文',
-        error: undefined,
-        succeededCount: 1,
-      });
-      const { manager } = createManager();
-
-      await manager.openForkFromTurn('origin-session-id', '分岐', '/workspace/root', ['u1'], 'u1');
-
-      const panel = __mock.lastCreatedPanel();
-      expect(panel?.webview.sent).toContainEqual({
-        type: 'insertComposerText',
-        text: '元の発言の本文',
-      });
-    });
-
-    it('1件も戻せずに失敗した場合はエラーを表示し、開いたばかりの新しいタブを閉じる（issue #494のレビュー指摘）', async () => {
-      stubStart();
-      vi.spyOn(ClaudeStreamSession.prototype, 'rewindConversationToTurn').mockResolvedValue({
-        ok: false,
-        prefillText: undefined,
-        error: { message: 'stale target', origin: 'cli' },
-        succeededCount: 0,
-      });
-      const { manager } = createManager();
-
-      await manager.openForkFromTurn('origin-session-id', '分岐', '/workspace/root', ['u1'], 'u1');
-
-      // CLIの生の文言（'stale target'）は画面へ出さず、日本語へマッピングした文言を出す
-      expect(__mock.messages.errors.some((m) => m.includes('stale target'))).toBe(false);
-      expect(__mock.messages.errors.some((m) => m.includes('会話がその後に進んでいる'))).toBe(true);
-      const panel = __mock.lastCreatedPanel();
-      expect(panel?.disposed).toBe(true);
-      expect(
-        panel?.webview.sent.some(
-          (m) =>
-            typeof m === 'object' &&
-            m !== null &&
-            (m as { type?: unknown }).type === 'insertComposerText',
-        ),
-      ).toBe(false);
-    });
-
-    it('途中まで戻ってから失敗した場合はタブを閉じず、不整合な状態であることを会話へ残す（issue #494のレビュー指摘）', async () => {
-      const { sessions } = stubStartCapturing();
-      vi.spyOn(ClaudeStreamSession.prototype, 'rewindConversationToTurn').mockResolvedValue({
-        ok: false,
-        prefillText: undefined,
-        error: { message: 'stale target', origin: 'cli' },
-        succeededCount: 2,
-      });
-      const { manager } = createManager();
-
-      await manager.openForkFromTurn(
-        'origin-session-id',
-        '分岐',
-        '/workspace/root',
-        ['u1', 'u2', 'u3'],
-        'u1',
-      );
-
-      const panel = __mock.lastCreatedPanel();
-      // 途中まで戻った不整合な状態のタブは、ユーザーがやり直せるよう残す（黙って閉じない）
-      expect(panel?.disposed).toBe(false);
-      expect(
-        __mock.messages.errors.some(
-          (m) => m.includes('不整合') && m.includes('会話がその後に進んでいる'),
-        ),
-      ).toBe(true);
-      const session = sessions[0];
-      if (session === undefined) {
-        throw new Error('セッションが記録されていません');
+      const { manager } = transcriptManager(lines, pendingForks);
+      await manager.openThread(ORIGIN, '元', '/workspace/root');
+      const originPanel = __mock.lastCreatedPanel();
+      const origin = captured.sessions[0];
+      if (origin === undefined) {
+        throw new Error('元のセッションが記録されていません');
       }
-      const items = session.getState().items;
-      const warning = items.find((i) => i.id.startsWith('forkFromTurnFailed:'));
-      expect(warning).toBeDefined();
-      expect(warning?.detail).toContain('不整合');
-    });
+      origin.receive(initLine(ORIGIN));
+      origin.receive(`${userEntry(U2, S1, '二番目の発言')}\n`);
+      origin.receive(resultLine());
+      await flush();
+      return { ...captured, send, manager, originPanel };
+    }
 
-    it('元のセッションのstartは呼ばない（新しいタブだけを開く）', async () => {
-      const startCalls = stubStart();
-      vi.spyOn(ClaudeStreamSession.prototype, 'rewindConversationToTurn').mockResolvedValue({
-        ok: true,
-        prefillText: undefined,
-        error: undefined,
-        succeededCount: 1,
+    const sentOfType = (
+      panel: { webview: { sent: unknown[] } } | undefined,
+      type: string,
+    ): Record<string, unknown>[] =>
+      (panel?.webview.sent ?? []).filter(
+        (m): m is Record<string, unknown> =>
+          typeof m === 'object' && m !== null && (m as { type?: unknown }).type === type,
+      );
+
+    it('分岐は --resume-session-at に対象の親uuidを付けて新しいタブで開き、履歴を手前で切って本文を入力欄へ戻す', async () => {
+      const { calls, manager, originPanel } = await openOrigin();
+
+      await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U2 });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'forkFailed')).toEqual([{ type: 'forkFailed', turnId: U2 }]);
       });
-      const { manager } = createManager();
 
-      await manager.openForkFromTurn('origin-session-id', '分岐', '/workspace/root', ['u1'], 'u1');
-
-      // 開いたのは新しいfork先のタブだけ。元のセッション（origin-session-id）に対する
-      // startは呼ばれない
-      expect(startCalls).toHaveLength(1);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.target).toEqual({
+        kind: 'fork',
+        sessionId: ORIGIN,
+        resumeSessionAt: S1,
+      });
+      expect(calls[1]?.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+      const ids = (calls[1]?.initialItems ?? []).map((i) => i.id);
+      expect(ids).toContain(U1);
+      expect(ids).not.toContain(U2);
+      const forkPanel = __mock.lastCreatedPanel();
+      forkPanel?.webview.simulateMessage({ type: 'ready' });
+      expect(sentOfType(forkPanel, 'insertComposerText')).toEqual([
+        { type: 'insertComposerText', text: '二番目の発言' },
+      ]);
+      // 分岐ではeditResendResultを返さない
+      expect(sentOfType(originPanel, 'editResendResult')).toEqual([]);
+      manager.dispose();
     });
+
+    it('分岐先の起動に失敗したらタブを閉じ、古いCLIなら更新を促す', async () => {
+      const { sessions, manager } = await openOrigin();
+
+      await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U2 });
+      await vi.waitFor(() => {
+        expect(sessions).toHaveLength(2);
+      });
+      const forkPanel = __mock.lastCreatedPanel();
+      sessions[1]?.onForkLaunch?.({
+        ok: false,
+        reason: "error: unknown option '--resume-session-at'",
+      });
+      await vi.waitFor(() => {
+        expect(forkPanel?.disposed).toBe(true);
+      });
+      expect(__mock.messages.errors.some((m) => m.includes('CLIを更新'))).toBe(true);
+      manager.dispose();
+    });
+
+    it('editResendは起動できたら書き直した本文を送り、editResendResult ok=trueを返す', async () => {
+      const { sessions, send, manager, originPanel } = await openOrigin();
+
+      await manager.simulateWebviewMessage(ORIGIN, {
+        type: 'editResend',
+        turnId: U2,
+        text: '書き直した本文',
+      });
+      await vi.waitFor(() => {
+        expect(sessions).toHaveLength(2);
+      });
+      sessions[1]?.onForkLaunch?.({ ok: true });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+          { type: 'editResendResult', ok: true },
+        ]);
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(sentOfType(originPanel, 'forkFailed')).toHaveLength(1);
+      expect(__mock.lastCreatedPanel()?.disposed).toBe(false);
+      manager.dispose();
+    });
+
+    it('editResendで起動に失敗したらタブを閉じ、editResendResult ok=falseを返す', async () => {
+      const { sessions, manager, originPanel } = await openOrigin();
+
+      await manager.simulateWebviewMessage(ORIGIN, {
+        type: 'editResend',
+        turnId: U2,
+        text: '書き直した本文',
+      });
+      await vi.waitFor(() => {
+        expect(sessions).toHaveLength(2);
+      });
+      const forkPanel = __mock.lastCreatedPanel();
+      sessions[1]?.onForkLaunch?.({
+        ok: false,
+        reason: 'No message found with message.uuid of: x',
+      });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+          { type: 'editResendResult', ok: false },
+        ]);
+      });
+      expect(forkPanel?.disposed).toBe(true);
+      expect(__mock.messages.errors.some((m) => m.includes('No message found'))).toBe(true);
+      manager.dispose();
+    });
+
+    it('compactより前の発言からはタブを開かず理由を出す（editResendはok=false）', async () => {
+      const { calls, manager, originPanel } = await openOrigin(COMPACTED);
+
+      await manager.simulateWebviewMessage(ORIGIN, {
+        type: 'editResend',
+        turnId: U2,
+        text: '書き直した本文',
+      });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+          { type: 'editResendResult', ok: false },
+        ]);
+      });
+      expect(calls).toHaveLength(1);
+      expect(__mock.messages.errors.some((m) => m.includes('compactより前'))).toBe(true);
+      expect(sentOfType(originPanel, 'forkFailed')).toHaveLength(1);
+      manager.dispose();
+    });
+
+    it('transcriptに無い発言からはタブを開かず理由を出す', async () => {
+      const { calls, manager, originPanel } = await openOrigin();
+
+      await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U3 });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'forkFailed')).toHaveLength(1);
+      });
+      expect(calls).toHaveLength(1);
+      expect(__mock.messages.errors.some((m) => m.includes('見つけられない'))).toBe(true);
+      manager.dispose();
+    });
+
+    it('最初の発言の書き直しは --resume-session-at を付けず新しい会話として開いて送る', async () => {
+      const { calls, send, manager, originPanel } = await openOrigin();
+
+      await manager.simulateWebviewMessage(ORIGIN, {
+        type: 'editResend',
+        turnId: U1,
+        text: '最初から書き直す',
+      });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+          { type: 'editResendResult', ok: true },
+        ]);
+      });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.target).toEqual({ kind: 'new' });
+      expect(send).toHaveBeenCalledTimes(1);
+      manager.dispose();
+    });
+
+    it('途中からの分岐を最初のresult前に再読込で復元するときも、同じ位置で切って起動する', async () => {
+      const pendingForks = memento();
+      const { calls, manager } = await openOrigin(TRANSCRIPT, pendingForks);
+      await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U2 });
+      await vi.waitFor(() => {
+        expect(calls).toHaveLength(2);
+      });
+      const forkId = calls[1]?.sessionId;
+      if (forkId === undefined) {
+        throw new Error('分岐先のidが渡されていません');
+      }
+      await vi.waitFor(() => {
+        expect(
+          Object.keys(pendingForks.get<Record<string, unknown>>('claude.pendingForks', {})),
+        ).toContain(forkId);
+      });
+
+      const { manager: reloaded } = transcriptManager(TRANSCRIPT, pendingForks);
+      const panel = fakeWindow.createWebviewPanel('claude.chat', 'x', ViewColumn.Active, {});
+      await reloaded.restorePanel(panel, { threadId: forkId });
+
+      expect(calls.at(-1)?.target).toEqual({
+        kind: 'fork',
+        sessionId: ORIGIN,
+        resumeSessionAt: S1,
+      });
+      expect(calls.at(-1)?.sessionId).toBe(forkId);
+      expect((calls.at(-1)?.initialItems ?? []).map((i) => i.id)).not.toContain(U2);
+      manager.dispose();
+      reloaded.dispose();
+    });
+
+    it.each(['success', 'cancel', 'failure'] as const)(
+      'ファイルも戻す書き直しはrewind_filesで戻してから分岐先を開く: %s',
+      async (scenario) => {
+        const preview = vi
+          .spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles')
+          .mockResolvedValue({
+            ok: true,
+            filesChanged: ['a.txt'],
+            insertions: 1,
+            deletions: 0,
+            error: undefined,
+          });
+        const apply = vi
+          .spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles')
+          .mockResolvedValue({
+            ok: scenario !== 'failure',
+            filesChanged: [],
+            insertions: 0,
+            deletions: 0,
+            error: scenario === 'failure' ? 'conflict' : undefined,
+          });
+        const { sessions, send, manager, originPanel } = await openOrigin();
+        if (scenario === 'cancel') __mock.showWarningMessageAnswer = undefined;
+
+        await manager.simulateWebviewMessage(ORIGIN, {
+          type: 'editResend',
+          turnId: U2,
+          text: 'revised',
+          restoreFiles: true,
+        });
+        if (scenario === 'success') {
+          await vi.waitFor(() => {
+            expect(sessions).toHaveLength(2);
+          });
+          sessions[1]?.onForkLaunch?.({ ok: true });
+        }
+        await vi.waitFor(() => {
+          expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+            { type: 'editResendResult', ok: scenario === 'success' },
+          ]);
+        });
+        expect(preview).toHaveBeenCalledWith(U2);
+        expect(apply).toHaveBeenCalledTimes(scenario === 'cancel' ? 0 : 1);
+        expect(send).toHaveBeenCalledTimes(scenario === 'success' ? 1 : 0);
+        expect(sessions).toHaveLength(scenario === 'success' ? 2 : 1);
+        manager.dispose();
+      },
+    );
   });
 
   describe('reloadSkillsForOpenSessions（issue #202、design.md TP-90）', () => {
@@ -2520,8 +2674,8 @@ describe('Claude側のpostState間引きと差分送信（issue #356）', () => 
 /**
  * X3（脇道の質問、issue #334）のmanager層配線。
  *
- * X2（会話の途中のターンから分岐、issue #333）は`openForkFromTurn`の配線を上の
- * 「会話の途中のターンから分岐」describeで5件固定しているが、X3は同層のテストが
+ * X2（会話の途中のターンから分岐、issue #333）は分岐の配線を上の
+ * 「会話の途中の発言から分岐・修正」describeで固定しているが、X3は同層のテストが
  * 0件だった（issue #340横断レビュー指摘）。`/btw`のルーティング・
  * `sideQuestionHistory`の蓄積と`capSideQuestionHistory`の実適用・`postCommands`への
  * `/btw`の追加の3点を固定する。

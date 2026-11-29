@@ -393,9 +393,8 @@ describe('ClaudeStreamSession: 使っていないCLIの休止と再開（Issue #
       return ctx;
     }
 
-    it('再開に失敗した後は、MCP追加・ファイル巻き戻し・会話巻き戻し・MCP確認も再開できていない旨で失敗する', async () => {
+    it('再開に失敗した後は、MCP追加・ファイル巻き戻し・MCP確認も再開できていない旨で失敗する', async () => {
       const { session } = await resumeFailedSession();
-      (session as unknown as { isForkSession: boolean }).isForkSession = true;
       await expect(session.ensureMcpServer('x', { command: 'c', args: [] })).rejects.toThrow(
         '休止していた会話を再開できていません',
       );
@@ -407,25 +406,17 @@ describe('ClaudeStreamSession: 使っていないCLIの休止と再開（Issue #
         ok: false,
         error: '休止していた会話を再開できていません',
       });
-      await expect(session.rewindConversationToTurn(['u1'], 'u1')).resolves.toMatchObject({
-        ok: false,
-        error: { message: '休止していた会話を再開できていません' },
-      });
       await expect(session.checkMcpStatus()).resolves.toBeUndefined();
     });
 
     it('dispose後は、各操作も起動していない旨で失敗する', async () => {
       const { session } = createSession();
       session.dispose();
-      (session as unknown as { isForkSession: boolean }).isForkSession = true;
       await expect(session.ensureMcpServer('x', { command: 'c', args: [] })).rejects.toThrow(
         'セッションが起動していません',
       );
       await expect(session.previewRewindFiles('u1')).resolves.toMatchObject({
         error: 'セッションが起動していません',
-      });
-      await expect(session.rewindConversationToTurn(['u1'], 'u1')).resolves.toMatchObject({
-        error: { message: 'セッションが起動していません' },
       });
     });
 

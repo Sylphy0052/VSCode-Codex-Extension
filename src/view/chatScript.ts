@@ -1339,15 +1339,22 @@ export function chatScript(
     node.edit.hidden = node.editTarget === undefined && !node.editFromStart;
   }
 
+  /** 送り直しの結果を待っている書き直し欄。届いた editResendResult で閉じるか戻す。 */
+  let editSubmitting;
+
   /**
    * 書き直した内容で送り直す（issue #1073）。ここは要求を送るだけで、どこまで戻すか・
    * どの会話へ送るかは拡張機能側（chatView.ts / claudeChatView.ts）が決める。
-   * 送り先は新しいタブになるため、この会話の表示はそのまま元へ戻す。
+   * 送り先は新しいタブになるため、この会話の表示は送れた時点で元へ戻す。
+   * 送った時点では閉じず、拡張機能が editResendResult で送れたと返したときだけ閉じる。
+   * 止めた・失敗したときは本文入りのまま残す（Issue #2210）
    */
   function submitEdit(node) {
     const text = node.editInput.value;
     if (text.trim() === '') return;
+    if (editSubmitting !== undefined) return;
     node.editSend.disabled = true;
+    editSubmitting = node;
     vscode.postMessage({
       type: 'editResend',
       messageId: node.rewindTarget,
@@ -1356,7 +1363,18 @@ export function chatScript(
       fromStart: node.editFromStart === true,
       text,
     });
-    endEdit(node);
+  }
+
+  /** 送り直しの結果を書き直し欄へ反映する（Issue #2210）。 */
+  function finishEditSubmit(ok) {
+    const node = editSubmitting;
+    editSubmitting = undefined;
+    if (node === undefined) return;
+    if (ok) {
+      endEdit(node);
+      return;
+    }
+    node.editSend.disabled = false;
   }
 
   /** 書き直し欄の高さを中身に合わせる。長い指示を数行しか見せないと直しづらい。 */
@@ -1374,10 +1392,10 @@ export function chatScript(
   // 割り込んで送った指示から分岐すると、実行中のターン自身を指してCLIに拒否され、
   // 完了後は消したかった指示自身が分岐先に残っていた。
   //
-  // Claude Code画面（SHOW_TURN_FORK）: 対象は押した発言自身のid（rewind_conversationの
-  // target_message_uuidは「戻す対象＝分岐したい発言そのもの」を指す）。Claude Codeの
-  // 発言idは常に持っているため、最初の発言でもボタンを出す（CLIが対象にできない場合は
-  // エラー応答として画面に返る。design.md §14.61の「未確認のリスク」参照）。
+  // Claude Code画面（SHOW_TURN_FORK）: 対象は押した発言自身のid。拡張機能が元のtranscriptで
+  // その発言の親を引き、分岐先をそこで切り詰めて起動する（--resume-session-at、Issue #2210）。
+  // Claude Codeの発言idは常に持っているため、最初の発言でもボタンを出す（最初の発言は
+  // 新しい会話として開き、compactより前の発言は押した時点で理由を出して止める）。
   function turnForkTarget(item, previousTurnId) {
     if (item.kind !== 'userMessage') return undefined;
     if (SHOW_TURN_FORK) return item.id;
@@ -4385,6 +4403,9 @@ export function chatScript(
       for (const node of nodes.values()) {
         if (node.forkTarget === data.turnId) node.fork.disabled = false;
       }
+    }
+    if (data.type === 'editResendResult') {
+      finishEditSubmit(data.ok === true);
     }
     if (data.type === 'restoreQueuedText' && typeof data.text === 'string') {
       // Escで戻した待ち行列の末尾。拡張側で既にキューから取り除き済みなので、

@@ -3990,13 +3990,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         // 送った指示の書き直し（issue #1073）。分岐と同じく新しいタブを開くだけで、
         // この会話（entry）そのものには何も送らない
         this.noteUserAction(entry);
-        await this.editAndResend(
+        const sent = await this.editAndResend(
           entry,
           typeof m['turnId'] === 'string' ? m['turnId'] : undefined,
           m['text'],
           m['restoreFiles'] === true,
           typeof m['messageId'] === 'string' ? m['messageId'] : undefined,
         );
+        // 送れたときだけ編集欄を閉じさせる。止めた・失敗したときは本文入りのまま残す（Issue #2210）
+        void entry.panel?.webview.postMessage({ type: 'editResendResult', ok: sent });
         return;
       }
       if (type === 'approvalLevel') {
@@ -4658,6 +4660,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * `appServerClient.ts` の `forkThread` 参照）。
    *
    * 元のスレッドは変更されない。ファイル復元は明示選択されたときだけ行う。
+   *
+   * 送れたら`true`。止めた・失敗したときは`false`で、画面は編集欄を本文入りのまま残す（Issue #2210）。
    */
   private async editAndResend(
     entry: ChatPanel,
@@ -4665,8 +4669,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     text: string,
     restoreFiles = false,
     messageId?: string,
-  ): Promise<void> {
-    if (this.restoringFiles) return;
+  ): Promise<boolean> {
+    if (this.restoringFiles) return false;
     this.restoringFiles = restoreFiles;
     try {
       let plan: FileRewindPlan | undefined;
@@ -4703,11 +4707,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           },
           'ファイルも戻して送信する',
         );
-        if (choice !== 'ファイルも戻して送信する') return;
+        if (choice !== 'ファイルも戻して送信する') return false;
         this.assertRewindIdle();
         plan.validate();
       }
-      await this.resendWithRewind(
+      return await this.resendWithRewind(
         entry,
         turnId,
         text,
@@ -4721,6 +4725,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       );
     } catch (error) {
       this.reportError(error);
+      return false;
     } finally {
       this.restoringFiles = false;
     }
@@ -4752,18 +4757,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     turnId: string | undefined,
     text: string,
     beforeSend?: () => void,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (text.trim() === '') {
-      return;
+      return false;
     }
     if (turnId === undefined) {
       const cwd = entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath;
       if (cwd === undefined) {
         void vscode.window.showErrorMessage('作業ディレクトリを特定できませんでした');
-        return;
+        return false;
       }
       await this.openNewWithPrompt(cwd, text, beforeSend);
-      return;
+      return true;
     }
     const newThreadId = await this.forkFrom(
       entry,
@@ -4772,12 +4777,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       'この指示を書き直して送り直しています…',
     );
     if (newThreadId === undefined) {
-      return;
+      return false;
     }
     const forked = this.panels.get(newThreadId);
     if (forked === undefined) {
       void vscode.window.showErrorMessage('分岐後の会話を開けなかったため送り直せませんでした');
-      return;
+      return false;
     }
     // 分岐そのものは成功していても、続く `thread/resume` に失敗して新しいタブが
     // 使えない状態のことがある（`openThread` は失敗を握って `restore.state` を
@@ -4793,10 +4798,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     } catch (e) {
       this.reportError(e);
       this.postState(forked);
-      return;
+      return false;
     }
     this.reportActivity(forked, text);
     this.postState(forked);
+    return true;
   }
 
   /**

@@ -686,6 +686,10 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(starts).toHaveLength(1);
       expect(JSON.stringify(starts[0]?.params)).toContain('書き直した指示');
       expect(JSON.stringify(starts[0]?.params)).toContain('thread-B');
+      // 送れたときだけ編集欄を閉じさせる（Issue #2210）
+      expect(sentOfType(chat, 'editResendResult')).toEqual([
+        { type: 'editResendResult', ok: true },
+      ]);
     });
 
     it('editResend は空の指示を送らない', async () => {
@@ -693,6 +697,10 @@ describe('chatView.ts の補完カバレッジ', () => {
       await chat.post({ type: 'editResend', text: '  ' });
       expect(requestsOf(chat, 'thread/start')).toHaveLength(1);
       expect(requestsOf(chat, 'thread/fork')).toHaveLength(0);
+      // 送れなかったので編集欄は本文入りのまま残させる（Issue #2210）
+      expect(sentOfType(chat, 'editResendResult')).toEqual([
+        { type: 'editResendResult', ok: false },
+      ]);
     });
 
     it('editResend は turnId があれば分岐して、分岐先へ書き直した指示を送る', async () => {
@@ -706,6 +714,9 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(starts).toHaveLength(1);
       expect(JSON.stringify(starts[0]?.params)).toContain('thread-B');
       expect(JSON.stringify(starts[0]?.params)).toContain('修正した指示');
+      expect(sentOfType(chat, 'editResendResult')).toEqual([
+        { type: 'editResendResult', ok: true },
+      ]);
     });
 
     it('editResend のファイル復元は作業ディレクトリ・発言の特定ができないと失敗として報告する', async () => {
@@ -728,6 +739,10 @@ describe('chatView.ts の補完カバレッジ', () => {
           String(e).includes('会話とファイルの戻り先が一致しません'),
         ),
       ).toBe(true);
+      expect(sentOfType(chat, 'editResendResult')).toEqual([
+        { type: 'editResendResult', ok: false },
+        { type: 'editResendResult', ok: false },
+      ]);
     });
 
     it('resume の失敗は理由を出して復元失敗の状態にする', async () => {

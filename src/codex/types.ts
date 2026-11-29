@@ -81,8 +81,14 @@ export const emptyConfig: CodexConfig = {
   additionalArgs: [],
 };
 
+/**
+ * 起動対象。`fork`の`resumeSessionAt`はClaude Code専用で、分岐先の会話をそのuuidの行までで
+ * 切り詰める（`--resume-session-at`、Issue #2210）。Codexは見ない。
+ */
 export type LaunchTarget =
-  { kind: 'new' } | { kind: 'resume'; sessionId: string } | { kind: 'fork'; sessionId: string };
+  | { kind: 'new' }
+  | { kind: 'resume'; sessionId: string }
+  | { kind: 'fork'; sessionId: string; resumeSessionAt?: string };
 
 /** ~/.codex/session_index.jsonl の1行。 */
 export interface SessionIndexEntry {
