@@ -1,3 +1,7 @@
+import type {
+  McUsageHistoryPoint,
+  McUsageHistorySeries,
+} from '../../src/webview/missionControl/protocol';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +23,7 @@ import {
 } from '../../src/view/workHistory';
 import {
   dailyScale,
+  forecastFromTrend,
   dailyTotal,
   formatDayLabel,
   formatPercent,
@@ -366,5 +371,53 @@ describe('usageHistoryLogic', () => {
     expect(dailyScale(series.daily)).toBe(20);
     expect(dailyScale([0, 1])).toBe(10);
     expect(dailyTotal(series.daily)).toBe(15.3);
+  });
+});
+
+describe('傾向からの到達予測 (#2181)', () => {
+  const HOURLY = 60 * 60 * 1000;
+  function series(days: number): McUsageHistorySeries {
+    const start = new Date(2026, 9, 1, 0, 0, 0).getTime();
+    const segments: McUsageHistoryPoint[][] = [];
+    for (let h = 0; h <= days * 24; h += 1) {
+      if (h % 168 === 0) {
+        segments.push([]);
+      }
+      segments[segments.length - 1]!.push({ at: start + h * HOURLY, usedPercent: 0.2 * (h % 168) });
+    }
+    return {
+      provider: 'claude',
+      label: '週次',
+      windowMs: 7 * 24 * HOURLY,
+      segments,
+      daily: [],
+    };
+  }
+
+  it('履歴が4週間未満なら出さない', () => {
+    const s = series(20);
+    expect(forecastFromTrend(s, s.segments[0]![0]!.at + 20 * 24 * HOURLY)).toBeUndefined();
+  });
+
+  it('履歴が4週間以上あれば到達時刻を予測する', () => {
+    const s = series(35);
+    s.segments.push([
+      { at: s.segments[s.segments.length - 1]![0]!.at + 168 * HOURLY, usedPercent: 10 },
+    ]);
+    const latest = latestPoint(s)!;
+    const f = forecastFromTrend(s, latest.at);
+    expect(f).toBeDefined();
+    expect(f!.atEndPercent).toBeGreaterThan(latest.usedPercent);
+  });
+
+  it('観測のある枠が少なければ出さない', () => {
+    const s = series(35);
+    s.segments = [
+      s.segments
+        .flat()
+        .filter((_, i) => i % 40 === 0)
+        .slice(0, 5),
+    ];
+    expect(forecastFromTrend(s, latestPoint(s)!.at)).toBeUndefined();
   });
 });

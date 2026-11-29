@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Bridge } from './bridge';
-import { oneLine } from './globalLogic';
+import { oneLine, formatUsageProjection } from './globalLogic';
 import { keyLabelFor } from './keys';
 import type { McProvider, McUsageHistory, McUsageHistorySeries } from './protocol';
 import {
@@ -9,7 +9,9 @@ import {
   dailyTotal,
   formatDayLabel,
   formatPercent,
+  forecastFromTrend,
   formatPointTime,
+  formatTrendForecast,
   latestPoint,
   maxPercent,
   percentToY,
@@ -129,10 +131,36 @@ function SeriesChart(props: {
     facts.push(`期間内の最大 ${formatPercent(max)}`);
   }
   facts.push(`日別の合計 ${formatPercent(dailyTotal(series.daily))}`);
+  const now = Date.now();
+  const lastSegment = series.segments[series.segments.length - 1];
+  const windowStart = lastSegment?.[0]?.at;
+  const average =
+    latest === undefined || windowStart === undefined || series.windowMs === undefined
+      ? ''
+      : formatUsageProjection(
+          {
+            label,
+            usedPercent: latest.usedPercent,
+            resetsAt: windowStart + series.windowMs,
+            windowMs: series.windowMs,
+            sampledAt: latest.at,
+            limited: false,
+            stale: false,
+          },
+          now,
+        );
+  const trend = formatTrendForecast(forecastFromTrend(series, now), now);
   return (
     <div class="usage-history-series" data-usage-series={label}>
       <h4>{label}</h4>
       <p class="notice">{facts.join('・')}</p>
+      {average === '' && trend === '' ? null : (
+        <p class="notice" data-usage-forecast={label}>
+          {[average === '' ? '' : `平均ペース: ${average}`, trend]
+            .filter((t) => t !== '')
+            .join(' / ')}
+        </p>
+      )}
       <LineChart series={series} history={history} label={label} />
       <DailyBars series={series} days={history.days} label={label} />
     </div>
