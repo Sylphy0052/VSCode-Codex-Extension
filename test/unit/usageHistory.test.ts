@@ -410,6 +410,46 @@ describe('傾向からの到達予測 (#2181)', () => {
     expect(f!.atEndPercent).toBeGreaterThan(latest.usedPercent);
   });
 
+  // 全枠が0.2%/時間の履歴に、最新点だけ usedPercent を指定した新しい窓を足す
+  function withLatest(usedPercent: number): McUsageHistorySeries {
+    const s = series(35);
+    s.segments.push([
+      { at: s.segments[s.segments.length - 1]![0]!.at + 168 * HOURLY, usedPercent },
+    ]);
+    return s;
+  }
+
+  it('窓の終わりまでに届くなら reachAt が 100% 到達時刻になる', () => {
+    const s = withLatest(90);
+    const latest = latestPoint(s)!;
+    const f = forecastFromTrend(s, latest.at);
+    // 残り10% を 0.2%/時間 で消化 → 50時間後
+    expect(f!.reachAt).toBeCloseTo(latest.at + 50 * HOURLY, -3);
+    expect(f!.atEndPercent).toBeGreaterThan(100);
+  });
+
+  it('窓の終わりまでに届かないなら reachAt は無く atEndPercent だけ出る', () => {
+    const s = withLatest(10);
+    const f = forecastFromTrend(s, latestPoint(s)!.at);
+    expect(f).toBeDefined();
+    expect(f!.reachAt).toBeUndefined();
+    expect(f!.atEndPercent).toBeCloseTo(10 + 0.2 * 168, 3);
+  });
+
+  it('最新点が6時間を超えて古ければ出さない（ちょうど6時間なら出す）', () => {
+    const s = withLatest(90);
+    const at = latestPoint(s)!.at;
+    expect(forecastFromTrend(s, at + 6 * HOURLY)).toBeDefined();
+    expect(forecastFromTrend(s, at + 6 * HOURLY + 1)).toBeUndefined();
+  });
+
+  it('すでに100%以上なら出さない', () => {
+    const s = withLatest(100);
+    expect(forecastFromTrend(s, latestPoint(s)!.at)).toBeUndefined();
+    const over = withLatest(120);
+    expect(forecastFromTrend(over, latestPoint(over)!.at)).toBeUndefined();
+  });
+
   it('観測のある枠が少なければ出さない', () => {
     const s = series(35);
     s.segments = [
