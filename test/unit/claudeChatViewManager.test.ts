@@ -663,6 +663,31 @@ describe('ClaudeChatViewManager', () => {
       expect(__mock.createdPanels.length).toBe(panelCount);
     });
 
+    it('元のタブが開いていれば、承認方法とmodel/effortを分岐先へ引き継ぐ（Issue #2209）', async () => {
+      const calls = stubStart();
+      const { manager } = createManager();
+      await manager.openFork('origin-session-id', '元', '/workspace/root');
+      const firstId = calls[0]?.sessionId as string;
+      const panels = (
+        manager as unknown as {
+          panels: Map<string, { permissionMode: string; modelSettings: Record<string, unknown> }>;
+        }
+      ).panels;
+      const source = panels.get(firstId);
+      if (source === undefined) {
+        throw new Error('元のタブがありません');
+      }
+      source.permissionMode = 'acceptEdits';
+      source.modelSettings = { ...source.modelSettings, model: 'opus', effort: 'high' };
+
+      await manager.openFork(firstId, '元 (fork)', '/workspace/root');
+      const forkId = calls[1]?.sessionId as string;
+      const forked = panels.get(forkId);
+
+      expect(forked?.permissionMode).toBe('acceptEdits');
+      expect(forked?.modelSettings).toMatchObject({ model: 'opus', effort: 'high' });
+    });
+
     it('分岐のタブは復元されない旨の案内を出さない', async () => {
       const { sessions } = stubStartCapturing();
       const { manager } = createManager();
