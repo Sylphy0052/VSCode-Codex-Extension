@@ -110,9 +110,18 @@ function targetArgs(input: ClaudeBuildInput): string[] {
   if (!isSessionId(input.target.sessionId)) {
     throw new Error(`不正なsession id: ${input.target.sessionId}`);
   }
-  return input.target.kind === 'fork'
-    ? ['-r', input.target.sessionId, '--fork-session']
-    : ['-r', input.target.sessionId];
+  if (input.target.kind === 'fork') {
+    const forkArgs = ['-r', input.target.sessionId, '--fork-session'];
+    if (input.sessionId === undefined) {
+      return forkArgs;
+    }
+    if (!isSessionId(input.sessionId)) {
+      throw new Error(`不正なsession id: ${input.sessionId}`);
+    }
+    // 分岐先のidを起動前に決める（CLIは`--fork-session`併用で`--session-id`を受け付ける）
+    return [...forkArgs, '--session-id', input.sessionId];
+  }
+  return ['-r', input.target.sessionId];
 }
 
 /**

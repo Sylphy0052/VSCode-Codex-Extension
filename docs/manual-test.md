@@ -57,11 +57,10 @@ npm run test:integration:xvfb     # ヘッドレスLinux/WSL（xvfb-runで仮想
 - Claude Codeセッションのforkの配線（この文書のL-10、`chatClaudeThreadFlow.test.ts`、
   Issue #218。design.md §14.40）: 1件。`claude.forkSession`コマンド（issue #218で新設）を
   実行すると`-r <id> --fork-session`が起動引数に渡ること、forkで開いた新しいタブとは別に
-  元のタブが無傷のまま同じidで操作できることを確かめる。分岐先の新しいidはCLIが振るため
-  拡張機能からは追跡できず、`this.panels`に元のidとは別の合成キーで登録される
-  （復元・作業記録の対象外になることの裏付け）。実際に`state.threadId`が確定しないまま
-  になることは`test/unit/claudeChatViewManager.test.ts`側で検証しており、統合テストと
-  ユニットテストを合わせて受入基準を満たす
+  元のタブが無傷のまま同じidで操作できることを確かめる。分岐先のidはIssue #2209以降、
+  拡張機能が起動前に決める（`--session-id`）ため、`this.panels`のキーと`threadId`は
+  最初から新idで一致する。これは`test/unit/claudeChatViewManager.test.ts`側で検証しており、
+  統合テストとユニットテストを合わせて受入基準を満たす
 
 履歴一覧は当初、実CLIを呼ばせないために`executablePath`を存在しないパスへ固定する制約と
 `ProviderRegistry.available()`の仕様（実行ファイルを解決できないプロバイダを一覧からまるごと

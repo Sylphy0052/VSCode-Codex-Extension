@@ -127,6 +127,11 @@ function createManager(options?: {
   globalStorageDir?: string;
   /** タブ名の自動付け直し（Issue #1426）。 */
   autoName?: SessionAutoNameHost;
+  /** 最初のresult前の分岐の保存先（Issue #2209）。 */
+  pendingForks?: {
+    get<T>(key: string, defaultValue: T): T;
+    update(key: string, value: unknown): Thenable<void>;
+  };
 }): {
   manager: ClaudeChatViewManager;
   store: ClaudeSessionStore;
@@ -148,6 +153,9 @@ function createManager(options?: {
     options?.globalStorageDir ?? mkdtempSync(join(tmpdir(), 'claude-handoff-')),
     undefined,
     options?.autoName,
+    undefined,
+    undefined,
+    options?.pendingForks,
   );
   return { manager, store };
 }
@@ -624,7 +632,7 @@ describe('ClaudeChatViewManager', () => {
   });
 
   describe('セッション全体のfork（issue #218、design.md §14.40）', () => {
-    it('target.kind=forkでClaudeStreamSession.startを起動し、新しいidはCLIに任せる（sessionIdは渡さない）', async () => {
+    it('target.kind=forkで、起動前に決めた新idをsessionIdへ渡す（Issue #2209）', async () => {
       const calls = stubStart();
       const { manager } = createManager();
 
@@ -632,27 +640,68 @@ describe('ClaudeChatViewManager', () => {
 
       expect(calls).toHaveLength(1);
       expect(calls[0]?.target).toEqual({ kind: 'fork', sessionId: 'origin-session-id' });
-      // --session-idで指定できるのは新規セッションだけ。forkの新しいidはCLIが振るため
-      // ここへ値を渡すと矛盾した起動引数になる（argvBuilder.tsのtargetArgs参照）
-      expect(calls[0]?.sessionId).toBeUndefined();
+      const forkId = calls[0]?.sessionId;
+      expect(forkId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(forkId).not.toBe('origin-session-id');
       expect(__mock.lastCreatedPanel()).toBeDefined();
     });
 
-    it('黙って「復元されないタブ」を作らない。開いた直後に会話へ1行残す', async () => {
+    it('分岐直後からpanelsのキーが新idで、同じ新idのopenThreadは既存タブへ移る', async () => {
+      const calls = stubStart();
+      const { manager } = createManager();
+
+      await manager.openFork('origin-session-id', '元の会話 (fork)', '/workspace/root');
+      const forkId = calls[0]?.sessionId;
+      if (forkId === undefined) {
+        throw new Error('分岐先のidが渡されていません');
+      }
+      const panelCount = __mock.createdPanels.length;
+
+      await manager.openThread(forkId, '分岐先', '/workspace/root');
+
+      expect(calls).toHaveLength(1);
+      expect(__mock.createdPanels.length).toBe(panelCount);
+    });
+
+    it('分岐のタブは復元されない旨の案内を出さない', async () => {
       const { sessions } = stubStartCapturing();
       const { manager } = createManager();
 
       await manager.openFork('origin-session-id', '元の会話 (fork)', '/workspace/root');
 
-      const session = sessions[0];
-      if (session === undefined) {
-        throw new Error('セッションが記録されていません');
+      const items = sessions[0]?.getState().items ?? [];
+      expect(items.find((i) => i.id.startsWith('forkNotice:'))).toBeUndefined();
+    });
+
+    it('最初のresult前に再読込で復元するときは、元idからの分岐で起動し直す', async () => {
+      const calls = stubStart();
+      const memento = new Map<string, unknown>();
+      const pendingForks = {
+        get: <T>(key: string, fallback: T): T => (memento.get(key) as T | undefined) ?? fallback,
+        update: (key: string, value: unknown): Promise<void> => {
+          memento.set(key, value);
+          return Promise.resolve();
+        },
+      };
+      const { manager } = createManager({ pendingForks });
+
+      await manager.openFork('origin-session-id', '元の会話 (fork)', '/workspace/root');
+      const forkId = calls[0]?.sessionId;
+      if (forkId === undefined) {
+        throw new Error('分岐先のidが渡されていません');
       }
-      const items = session.getState().items;
-      const notice = items.find((i) => i.id.startsWith('forkNotice:'));
-      expect(notice).toBeDefined();
-      expect(notice?.detail).toContain('復元');
-      expect(notice?.detail).toContain('作業記録');
+
+      // 再読込を模して、同じ保存先を持つ新しいmanagerで復元する
+      const restoreCalls = stubStart();
+      const { manager: reloaded } = createManager({ pendingForks });
+      const panel = fakeWindow.createWebviewPanel('claude.chat', 'x', ViewColumn.Active, {});
+      await reloaded.restorePanel(panel, { threadId: forkId });
+
+      expect(restoreCalls.at(-1)?.target).toEqual({
+        kind: 'fork',
+        sessionId: 'origin-session-id',
+      });
+      expect(restoreCalls.at(-1)?.sessionId).toBe(forkId);
     });
 
     it('cwd省略時はワークスペースフォルダを使う', async () => {
@@ -739,7 +788,7 @@ describe('ClaudeChatViewManager', () => {
       // セッション全体のfork（openFork）と同じtarget形（issue #218）
       expect(startCalls).toHaveLength(1);
       expect(startCalls[0]?.target).toEqual({ kind: 'fork', sessionId: 'origin-session-id' });
-      expect(startCalls[0]?.sessionId).toBeUndefined();
+      expect(startCalls[0]?.sessionId).toMatch(/^[0-9a-f-]{36}$/);
       // ロジック層（forkFromTurn.ts）が組み立てる新しい順の送信は、streamSession側の
       // rewindConversationToTurnにそのまま委ねる（呼び出し引数だけを確認する）
       expect(rewind).toHaveBeenCalledWith(['u1', 'u2', 'u3'], 'u1');
