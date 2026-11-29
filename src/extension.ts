@@ -216,7 +216,7 @@ import {
   type LocalReviewSession,
   type ReviewFailureReason,
 } from './view/localReview';
-import { failureState, ReviewFeedbackStore } from './view/reviewFeedbackStore';
+import { canTransition, failureState, ReviewFeedbackStore } from './view/reviewFeedbackStore';
 import { ClaudeChatViewManager } from './view/claudeChatView';
 import { type ClaudeAccountDeps, ControlPanelViewProvider } from './view/controlPanelView';
 import {
@@ -1536,9 +1536,19 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           refreshAttention();
           return;
         }
-        void vscode.window.showWarningMessage(
-          `${item.file}:${item.startLine}-${item.endLine}のレビュー指摘は${item.state === 'stale' ? '古くなりました' : '送れませんでした'}。Diffを開き直して選択し直してください\n${item.comment}`,
-        );
+        // 再読込後は送り直しの経路が無いため、破棄できないと要対応一覧に残り続ける
+        void vscode.window
+          .showWarningMessage(
+            `${item.file}:${item.startLine}-${item.endLine}のレビュー指摘は${item.state === 'stale' ? '古くなりました' : '送れませんでした'}。Diffを開き直して選択し直してください\n${item.comment}`,
+            REVIEW_DISCARD_ACTION,
+          )
+          .then((choice) => {
+            if (choice !== REVIEW_DISCARD_ACTION) return;
+            const latest = reviewFeedbackStore.get(target.id);
+            if (latest === undefined || !canTransition(latest.state, 'discarded')) return;
+            reviewFeedbackStore.transition(target.id, 'discarded');
+            refreshAttention();
+          });
         return;
       }
       if (target.kind === 'workflow') {
