@@ -3513,20 +3513,25 @@ export class ClaudeChatViewManager
       return fail('この発言を会話の記録（transcript）から見つけられないため分岐できません');
     }
     if (restoreFiles && !(await this.rewindFiles(entry, targetUuid, true))) {
+      // 取り消し・失敗: 分岐は開かず、呼び出し側が編集欄を本文入りのまま残す
       return false;
     }
     const prefill = composerPrefillOf(entry.session.getState().items, targetUuid);
-    if (point.kind === 'first') {
-      return this.openFromFirstTurn(entry, resendText, prefill);
+    const opened =
+      point.kind === 'first'
+        ? await this.openFromFirstTurn(entry, resendText, prefill)
+        : await this.openForkFromTurn(
+            threadId,
+            resendText === undefined ? '分岐' : '修正',
+            entry.cwd,
+            { targetUuid, resumeAt: point.resumeAt },
+            resendText,
+            prefill,
+          );
+    if (!opened && restoreFiles) {
+      void vscode.window.showWarningMessage('ファイルは戻しました。分岐は開けませんでした。');
     }
-    return this.openForkFromTurn(
-      threadId,
-      resendText === undefined ? '分岐' : '修正',
-      entry.cwd,
-      { targetUuid, resumeAt: point.resumeAt },
-      resendText,
-      prefill,
-    );
+    return opened;
   }
 
   /** 元のtranscriptで、対象の発言の切る位置を引く（Issue #2210）。 */
@@ -6409,6 +6414,8 @@ export class ClaudeChatViewManager
    * 2) 対象が無ければ、その旨を伝えて確認ダイアログは出さない
    * 3) 対象ファイルを列挙し「会話は変わらない」ことを明記した確認ダイアログ
    * 4) 承認されたら適用し、結果を必ず画面に返す（成功も失敗も黙って終わらせない）
+   *
+   * 書き直し送信（`resending`）では分岐より先に呼ばれ、`true`のときだけ分岐を開く（Issue #2211）。
    */
   private async rewindFiles(
     entry: ClaudePanel,
@@ -6438,7 +6445,7 @@ export class ClaudeChatViewManager
     }
     const confirmed = resending
       ? (await vscode.window.showWarningMessage(
-          'ファイルも戻して新しいタブへ送り直しますか？',
+          '先にこのタブのファイルを戻し、成功したら新しいタブへ送り直しますか？',
           { modal: true, detail: preview.filesChanged.join('\n') },
           '戻して送信する',
         )) === '戻して送信する'
