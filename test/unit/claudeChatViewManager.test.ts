@@ -1156,6 +1156,44 @@ describe('ClaudeChatViewManager', () => {
         manager.dispose();
       },
     );
+
+    it('ファイルを戻した後に分岐の起動が失敗したら、ファイルは戻した旨を通知しokを返さない（Issue #2211）', async () => {
+      vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles').mockResolvedValue({
+        ok: true,
+        filesChanged: ['a.txt'],
+        insertions: 1,
+        deletions: 0,
+        error: undefined,
+      });
+      const apply = vi.spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles').mockResolvedValue({
+        ok: true,
+        filesChanged: [],
+        insertions: 0,
+        deletions: 0,
+        error: undefined,
+      });
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      const { sessions, manager, originPanel } = await openOrigin();
+
+      await manager.simulateWebviewMessage(ORIGIN, {
+        type: 'editResend',
+        turnId: U2,
+        text: 'revised',
+        restoreFiles: true,
+      });
+      await vi.waitFor(() => {
+        expect(sessions).toHaveLength(2);
+      });
+      sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+          { type: 'editResendResult', ok: false },
+        ]);
+      });
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('ファイルは戻しました。分岐は開けませんでした。');
+      manager.dispose();
+    });
   });
 
   describe('reloadSkillsForOpenSessions（issue #202、design.md TP-90）', () => {
