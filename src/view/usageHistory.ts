@@ -15,9 +15,9 @@ import { readWorkHistory, type WorkHistoryRecord } from './workHistory';
  */
 
 /** 推移を出す日数（今日を含む）。 */
-export const USAGE_HISTORY_DAYS = 14;
+export const USAGE_HISTORY_DAYS = 28;
 /** 窓1つあたりに送る点の上限。超えたら間引く（区切りの最初と最後の点は残す）。 */
-export const MAX_USAGE_HISTORY_POINTS = 400;
+export const MAX_USAGE_HISTORY_POINTS = 800;
 /** 窓の表示名の長さの上限。`missionControlUsage.ts`と同じ。 */
 const LABEL_MAX_LENGTH = 40;
 /**

@@ -1,3 +1,7 @@
+import type {
+  McUsageHistoryPoint,
+  McUsageHistorySeries,
+} from '../../src/webview/missionControl/protocol';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +23,7 @@ import {
 } from '../../src/view/workHistory';
 import {
   dailyScale,
+  forecastFromTrend,
   dailyTotal,
   formatDayLabel,
   formatPercent,
@@ -366,5 +371,116 @@ describe('usageHistoryLogic', () => {
     expect(dailyScale(series.daily)).toBe(20);
     expect(dailyScale([0, 1])).toBe(10);
     expect(dailyTotal(series.daily)).toBe(15.3);
+  });
+});
+
+describe('傾向からの到達予測 (#2181)', () => {
+  const HOURLY = 60 * 60 * 1000;
+  function series(days: number): McUsageHistorySeries {
+    const start = new Date(2026, 9, 1, 0, 0, 0).getTime();
+    const segments: McUsageHistoryPoint[][] = [];
+    for (let h = 0; h <= days * 24; h += 1) {
+      if (h % 168 === 0) {
+        segments.push([]);
+      }
+      segments[segments.length - 1]!.push({ at: start + h * HOURLY, usedPercent: 0.2 * (h % 168) });
+    }
+    return {
+      provider: 'claude',
+      label: '週次',
+      windowMs: 7 * 24 * HOURLY,
+      segments,
+      daily: [],
+    };
+  }
+
+  it('履歴が4週間未満なら出さない', () => {
+    const s = series(20);
+    expect(forecastFromTrend(s, s.segments[0]![0]!.at + 20 * 24 * HOURLY)).toBeUndefined();
+  });
+
+  it('履歴が4週間以上あれば到達時刻を予測する', () => {
+    const s = series(35);
+    s.segments.push([
+      { at: s.segments[s.segments.length - 1]![0]!.at + 168 * HOURLY, usedPercent: 10 },
+    ]);
+    const latest = latestPoint(s)!;
+    const f = forecastFromTrend(s, latest.at);
+    expect(f).toBeDefined();
+    expect(f!.atEndPercent).toBeGreaterThan(latest.usedPercent);
+  });
+
+  // 全枠が0.2%/時間の履歴に、最新点だけ usedPercent を指定した新しい窓を足す
+  function withLatest(usedPercent: number): McUsageHistorySeries {
+    const s = series(35);
+    s.segments.push([
+      { at: s.segments[s.segments.length - 1]![0]!.at + 168 * HOURLY, usedPercent },
+    ]);
+    return s;
+  }
+
+  it('窓の終わりまでに届くなら reachAt が 100% 到達時刻になる', () => {
+    const s = withLatest(90);
+    const latest = latestPoint(s)!;
+    const f = forecastFromTrend(s, latest.at);
+    // 残り10% を 0.2%/時間 で消化 → 50時間後
+    expect(f!.reachAt).toBeCloseTo(latest.at + 50 * HOURLY, -3);
+    expect(f!.atEndPercent).toBeGreaterThan(100);
+  });
+
+  it('窓の終わりまでに届かないなら reachAt は無く atEndPercent だけ出る', () => {
+    const s = withLatest(10);
+    const f = forecastFromTrend(s, latestPoint(s)!.at);
+    expect(f).toBeDefined();
+    expect(f!.reachAt).toBeUndefined();
+    expect(f!.atEndPercent).toBeCloseTo(10 + 0.2 * 168, 3);
+  });
+
+  it('最新点が6時間を超えて古ければ出さない（ちょうど6時間なら出す）', () => {
+    const s = withLatest(90);
+    const at = latestPoint(s)!.at;
+    expect(forecastFromTrend(s, at + 6 * HOURLY)).toBeDefined();
+    expect(forecastFromTrend(s, at + 6 * HOURLY + 1)).toBeUndefined();
+  });
+
+  it('すでに100%以上なら出さない', () => {
+    const s = withLatest(100);
+    expect(forecastFromTrend(s, latestPoint(s)!.at)).toBeUndefined();
+    const over = withLatest(120);
+    expect(forecastFromTrend(over, latestPoint(over)!.at)).toBeUndefined();
+  });
+
+  it('観測のある枠が少なければ出さない', () => {
+    const s = series(35);
+    s.segments = [
+      s.segments
+        .flat()
+        .filter((_, i) => i % 40 === 0)
+        .slice(0, 5),
+    ];
+    expect(forecastFromTrend(s, latestPoint(s)!.at)).toBeUndefined();
+  });
+});
+
+describe('傾向予測は取得窓いっぱいの履歴で出る (#2181)', () => {
+  it('usageHistorySinceの始点から今までの履歴でも予測が出る', () => {
+    const H = 60 * 60 * 1000;
+    const now = new Date(2026, 10, 30, 12, 0, 0).getTime();
+    const since = usageHistorySince(now, USAGE_HISTORY_DAYS);
+    const segments: McUsageHistoryPoint[][] = [];
+    for (let t = since; t <= now; t += H) {
+      if ((t - since) % (168 * H) === 0) {
+        segments.push([]);
+      }
+      segments[segments.length - 1]!.push({ at: t, usedPercent: (((t - since) / H) % 168) * 0.1 });
+    }
+    const s: McUsageHistorySeries = {
+      provider: 'claude',
+      label: '週次',
+      windowMs: 7 * 24 * H,
+      segments,
+      daily: [],
+    };
+    expect(forecastFromTrend(s, now)).toBeDefined();
   });
 });
