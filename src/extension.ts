@@ -214,6 +214,7 @@ import {
   reviewMessages,
   reviewRetryPrompt,
   type LocalReviewSession,
+  type ReviewDeliveryResult,
   type ReviewFailureReason,
 } from './view/localReview';
 import { canTransition, failureState, ReviewFeedbackStore } from './view/reviewFeedbackStore';
@@ -1217,6 +1218,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     treeDataProvider: attention,
     showCollapseAll: false,
   });
+  // キュー待ちの指摘は、待ち行列から消えたら送られたものとし、会話が閉じていたら失敗とする
+  const reconcileQueuedReviewFeedback = (): void => {
+    for (const r of reviewFeedbackStore.list()) {
+      if (r.state !== 'queued' || r.provider !== 'claude') continue;
+      const state = claudeChat.getChatState(r.threadId);
+      if (state === undefined) {
+        reviewFeedbackStore.transition(r.id, 'failed');
+      } else if (!state.queued.some((m) => m.text.includes(r.payload))) {
+        reviewFeedbackStore.transition(r.id, 'sent');
+      }
+    }
+  };
   const refreshAttention = (): void => {
     attention.refresh();
     attentionView.badge = attentionBadge(attention.getChildren().length);
@@ -1450,10 +1463,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         if (!stillEligible()) {
           failure = 'stale';
         } else {
-          const sent =
-            target.session.provider === 'codex'
-              ? await chat.sendReviewFeedback(target.session.threadId, payload)
-              : claudeChat.sendReviewFeedback(target.session.threadId, payload);
+          let sent: ReviewDeliveryResult;
+          try {
+            sent =
+              target.session.provider === 'codex'
+                ? await chat.sendReviewFeedback(target.session.threadId, payload)
+                : claudeChat.sendReviewFeedback(target.session.threadId, payload);
+          } catch {
+            // 送信中のまま残さない（Issue #1381）
+            sent = 'deliveryFailed';
+          }
           if (sent === 'queued') {
             queued = true;
             void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
@@ -1464,6 +1483,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           record.id,
           failure === undefined ? (queued ? 'queued' : 'sent') : failureState(failure),
         );
+        reconcileQueuedReviewFeedback();
         refreshAttention();
         return failure;
       };
@@ -1525,7 +1545,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     attention,
     attentionView,
     chat.onDidChangeState(refreshAttention),
-    claudeChat.onDidChangeState(refreshAttention),
+    claudeChat.onDidChangeState(() => {
+      reconcileQueuedReviewFeedback();
+      refreshAttention();
+    }),
     chat.onDidChangePanels(refreshAttention),
     claudeChat.onDidChangePanels(refreshAttention),
     { dispose: workflowRunner.onChanged(refreshAttention) },
