@@ -688,6 +688,91 @@ describe('ClaudeChatViewManager', () => {
       expect(forked?.modelSettings).toMatchObject({ model: 'opus', effort: 'high' });
     });
 
+    it('元のタブが閉じていれば、元idの保存値（model/effort）を分岐先へ引き継ぐ', async () => {
+      const calls = stubStart();
+      const sessionSettings = new SessionModelSettingsStore();
+      await sessionSettings.set('claude', 'closed-source', {
+        model: 'saved-model',
+        effort: 'high',
+      });
+      const { manager } = createManager({ sessionSettings });
+
+      await manager.openFork('closed-source', '元 (fork)', '/workspace/root');
+      const forkId = calls[0]?.sessionId as string;
+      const panels = (
+        manager as unknown as { panels: Map<string, { modelSettings: Record<string, unknown> }> }
+      ).panels;
+
+      expect(panels.get(forkId)?.modelSettings).toMatchObject({
+        model: 'saved-model',
+        effort: 'high',
+      });
+    });
+
+    it('分岐先のタブ（統括画面と同じ新id）からさらに分岐でき、元idとして解決される', async () => {
+      const calls = stubStart();
+      const { manager } = createManager();
+      await manager.openFork('origin-session-id', '元', '/workspace/root');
+      const firstId = calls[0]?.sessionId as string;
+
+      await manager.openFork(firstId, '孫', '/workspace/root');
+
+      expect(calls[1]?.target).toEqual({ kind: 'fork', sessionId: firstId });
+      expect(calls[1]?.sessionId).not.toBe(firstId);
+    });
+
+    it('復元した未確定の分岐は、元タブの承認方法を引き継ぐ', async () => {
+      const calls = stubStart();
+      const memento = new Map<string, unknown>();
+      const pendingForks = {
+        get: <T>(key: string, fallback: T): T => (memento.get(key) as T | undefined) ?? fallback,
+        update: (key: string, value: unknown): Promise<void> => {
+          memento.set(key, value);
+          return Promise.resolve();
+        },
+      };
+      const { manager } = createManager({ pendingForks });
+      await manager.openFork('origin-session-id', '元', '/workspace/root');
+      const firstId = calls[0]?.sessionId as string;
+      type P = Map<string, { permissionMode: string }>;
+      const source = (manager as unknown as { panels: P }).panels.get(firstId);
+      if (source === undefined) {
+        throw new Error('元のタブがありません');
+      }
+      source.permissionMode = 'acceptEdits';
+      await manager.openFork(firstId, '孫', '/workspace/root');
+      const forkId = calls[1]?.sessionId as string;
+
+      const { manager: reloaded } = createManager({ pendingForks });
+      const panel = fakeWindow.createWebviewPanel('claude.chat', 'x', ViewColumn.Active, {});
+      await reloaded.restorePanel(panel, { threadId: forkId });
+
+      const restored = (reloaded as unknown as { panels: P }).panels.get(forkId);
+      expect(restored?.permissionMode).toBe('acceptEdits');
+    });
+
+    it('2本の分岐をほぼ同時に開いても、未確定の記録が両方残る', async () => {
+      stubStart();
+      const memento = new Map<string, unknown>();
+      const pendingForks = {
+        get: <T>(key: string, fallback: T): T => (memento.get(key) as T | undefined) ?? fallback,
+        // 書き込みを遅らせ、読んで書き戻す更新が重なる状況を作る
+        update: async (key: string, value: unknown): Promise<void> => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          memento.set(key, value);
+        },
+      };
+      const { manager } = createManager({ pendingForks });
+
+      await Promise.all([
+        manager.openFork('a', 'A', '/workspace/root'),
+        manager.openFork('b', 'B', '/workspace/root'),
+      ]);
+
+      const all = memento.get('claude.pendingForks') as Record<string, unknown>;
+      expect(Object.keys(all)).toHaveLength(2);
+    });
+
     it('分岐のタブは復元されない旨の案内を出さない', async () => {
       const { sessions } = stubStartCapturing();
       const { manager } = createManager();

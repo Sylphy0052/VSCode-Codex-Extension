@@ -535,6 +535,13 @@ const VIEW_TYPE = 'claude.chat';
 const LABEL = 'Claude Code';
 /** 最初のresult前の分岐を保存するmementoのキー（Issue #2209）。 */
 const PENDING_FORKS_KEY = 'claude.pendingForks';
+
+/** 未確定の分岐の保存内容。`permissionMode`は元タブが開いていたときだけ入る。 */
+interface PendingForkRecord {
+  sourceId: string;
+  cwd: string;
+  permissionMode?: string;
+}
 /** アカウントの使用率を見に行く周期。実際の取得間隔は`ClaudeUsageProbe`が決める（Issue #1924）。 */
 const ACCOUNT_POLL_INTERVAL_MS = 2 * 60_000;
 /** 切り替え直後の強制取得が失敗してから取り直すまでの待ち。取得権の再試行の間隔と揃える。 */
@@ -3290,7 +3297,11 @@ export class ClaudeChatViewManager
     this.registerSessionMessaging(entry, forkId);
     const transcript = withHistory ? await this.readTranscript(sourceId) : undefined;
     // 最初のresultまで分岐先のtranscriptは無い。再読込で復元するときは元idから分岐し直す
-    await this.savePendingFork(forkId, { sourceId, cwd: folder });
+    await this.savePendingFork(forkId, {
+      sourceId,
+      cwd: folder,
+      permissionMode: entry.permissionMode,
+    });
     entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
     entry.session.start({
       cwd: folder,
@@ -3310,26 +3321,27 @@ export class ClaudeChatViewManager
     return { entry, forkId };
   }
 
-  /** 未確定の分岐（分岐先id → 元id・cwd）の保存。`record`が`undefined`なら消す。 */
-  private async savePendingFork(
-    forkId: string,
-    record: { sourceId: string; cwd: string } | undefined,
-  ): Promise<void> {
-    if (this.pendingForks === undefined) {
-      return;
+  /** 未確定の分岐の保存を直列化する鎖。読んで書き戻す更新が重ならないようにする。 */
+  private pendingForkWrites: Promise<void> = Promise.resolve();
+
+  /** 未確定の分岐（分岐先id → 元id・cwd・承認方法）の保存。`record`が`undefined`なら消す。 */
+  private savePendingFork(forkId: string, record: PendingForkRecord | undefined): Promise<void> {
+    const store = this.pendingForks;
+    if (store === undefined) {
+      return Promise.resolve();
     }
-    const all = {
-      ...this.pendingForks.get<Record<string, { sourceId: string; cwd: string }>>(
-        PENDING_FORKS_KEY,
-        {},
-      ),
+    const run = async (): Promise<void> => {
+      const all = { ...store.get<Record<string, PendingForkRecord>>(PENDING_FORKS_KEY, {}) };
+      if (record === undefined) {
+        delete all[forkId];
+      } else {
+        all[forkId] = record;
+      }
+      await store.update(PENDING_FORKS_KEY, all);
     };
-    if (record === undefined) {
-      delete all[forkId];
-    } else {
-      all[forkId] = record;
-    }
-    await this.pendingForks.update(PENDING_FORKS_KEY, all);
+    const next = this.pendingForkWrites.then(run, run);
+    this.pendingForkWrites = next.catch(() => undefined);
+    return next;
   }
 
   /**
@@ -3969,9 +3981,10 @@ export class ClaudeChatViewManager
     }
 
     // 最初のresultの前に再読込された分岐。transcriptがまだ無いので元idから分岐し直す
-    const pendingFork = this.pendingForks?.get<
-      Record<string, { sourceId: string; cwd: string } | undefined>
-    >(PENDING_FORKS_KEY, {})[sessionId];
+    const pendingFork = this.pendingForks?.get<Record<string, PendingForkRecord | undefined>>(
+      PENDING_FORKS_KEY,
+      {},
+    )[sessionId];
     if (pendingFork !== undefined) {
       await this.restorePendingFork(panel, sessionId, pendingFork);
       return;
@@ -4015,7 +4028,7 @@ export class ClaudeChatViewManager
   private async restorePendingFork(
     panel: vscode.WebviewPanel,
     forkId: string,
-    pending: { sourceId: string; cwd: string },
+    pending: PendingForkRecord,
   ): Promise<void> {
     const entry = this.buildEntry(
       pending.cwd,
@@ -4024,6 +4037,8 @@ export class ClaudeChatViewManager
       undefined,
       undefined,
       this.initialModelSettings(undefined, forkId),
+      false,
+      pending.permissionMode,
     );
     this.attachPanel(entry, panel);
     this.panels.set(forkId, entry);
