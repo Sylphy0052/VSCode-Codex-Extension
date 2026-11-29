@@ -217,7 +217,12 @@ import {
   type ReviewDeliveryResult,
   type ReviewFailureReason,
 } from './view/localReview';
-import { canTransition, failureState, ReviewFeedbackStore } from './view/reviewFeedbackStore';
+import {
+  canTransition,
+  failureState,
+  reconcileQueuedFeedback,
+  ReviewFeedbackStore,
+} from './view/reviewFeedbackStore';
 import { ClaudeChatViewManager } from './view/claudeChatView';
 import { type ClaudeAccountDeps, ControlPanelViewProvider } from './view/controlPanelView';
 import {
@@ -1220,14 +1225,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   });
   // キュー待ちの指摘は、待ち行列から消えたら送られたものとし、会話が閉じていたら失敗とする
   const reconcileQueuedReviewFeedback = (): void => {
-    for (const r of reviewFeedbackStore.list()) {
-      if (r.state !== 'queued' || r.provider !== 'claude') continue;
-      const state = claudeChat.getChatState(r.threadId);
-      if (state === undefined) {
-        reviewFeedbackStore.transition(r.id, 'failed');
-      } else if (!state.queued.some((m) => m.text.includes(r.payload))) {
-        reviewFeedbackStore.transition(r.id, 'sent');
-      }
+    for (const { id, to } of reconcileQueuedFeedback(
+      reviewFeedbackStore.list(),
+      (provider, threadId) =>
+        provider === 'codex' ? chat.getChatState(threadId) : claudeChat.getChatState(threadId),
+    )) {
+      reviewFeedbackStore.transition(id, to);
     }
   };
   const refreshAttention = (): void => {

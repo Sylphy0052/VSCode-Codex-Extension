@@ -82,7 +82,54 @@ function prune(records: ReviewFeedbackRecord[], now: number): ReviewFeedbackReco
     (r) =>
       !(r.state === 'sent' || r.state === 'discarded') || now - r.updatedAt < TERMINAL_RETENTION_MS,
   );
-  return kept.slice(-MAX_STORED_FEEDBACK);
+  if (kept.length <= MAX_STORED_FEEDBACK) return kept;
+  // 上限を超えたら、終端状態（sent/discarded）の古いものから先に捨てる。
+  // 照合待ちのqueuedや要対応の指摘を件数上限で押し出さない。
+  let excess = kept.length - MAX_STORED_FEEDBACK;
+  const dropped = new Set<ReviewFeedbackRecord>();
+  for (const terminal of [true, false]) {
+    for (const r of kept) {
+      if (excess === 0) break;
+      const isTerminal = r.state === 'sent' || r.state === 'discarded';
+      if (isTerminal === terminal) {
+        dropped.add(r);
+        excess--;
+      }
+    }
+  }
+  return kept.filter((r) => !dropped.has(r));
+}
+
+/** 照合に必要な会話状態の最小部分。 */
+export interface ReconcileChatState {
+  readonly queued: readonly { readonly text: string }[];
+  readonly items: readonly { readonly kind: string; readonly text: string }[];
+}
+
+/**
+ * キュー待ちの指摘の行き先を決める。会話が無ければ失敗。待ち行列に残っていれば据え置き。
+ * 待ち行列から消えていて会話に同じ本文の利用者発話があれば送信済み、無ければ利用者が
+ * 取り消したものとして破棄する。会話の履歴が上限で落ちた場合は送信済みでも破棄と
+ * 判定し得る（限界）。
+ */
+export function reconcileQueuedFeedback(
+  records: readonly ReviewFeedbackRecord[],
+  getState: (provider: 'codex' | 'claude', threadId: string) => ReconcileChatState | undefined,
+): { id: string; to: 'sent' | 'failed' | 'discarded' }[] {
+  const result: { id: string; to: 'sent' | 'failed' | 'discarded' }[] = [];
+  for (const r of records) {
+    if (r.state !== 'queued') continue;
+    const state = getState(r.provider, r.threadId);
+    if (state === undefined) {
+      result.push({ id: r.id, to: 'failed' });
+    } else if (!state.queued.some((m) => m.text.includes(r.payload))) {
+      const delivered = state.items.some(
+        (i) => i.kind === 'userMessage' && i.text.includes(r.payload),
+      );
+      result.push({ id: r.id, to: delivered ? 'sent' : 'discarded' });
+    }
+  }
+  return result;
 }
 
 const STATES: readonly string[] = Object.keys(ALLOWED);
