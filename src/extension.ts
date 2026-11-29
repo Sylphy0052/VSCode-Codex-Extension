@@ -216,6 +216,7 @@ import {
   type LocalReviewSession,
   type ReviewFailureReason,
 } from './view/localReview';
+import { failureState, ReviewFeedbackStore } from './view/reviewFeedbackStore';
 import { ClaudeChatViewManager } from './view/claudeChatView';
 import { type ClaudeAccountDeps, ControlPanelViewProvider } from './view/controlPanelView';
 import {
@@ -1196,6 +1197,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 要対応は会話とワークフローが既に持つ状態（承認待ちと、引き継ぎ元として残ったタブ。
   // Issue #1165）を横断表示する。ここでは状態を保存・更新しないため、元の画面で解決すれば
   // 次の更新で自然に消える。
+  const reviewFeedbackStore = new ReviewFeedbackStore(context.workspaceState);
   const attention = new AttentionIndexProvider(() =>
     buildAttentionItems(
       [
@@ -1208,6 +1210,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         const snapshot = workflowRunner.getSnapshot(run.runId);
         return snapshot === undefined ? [] : [snapshot];
       }),
+      reviewFeedbackStore.list(),
     ),
   );
   const attentionView = vscode.window.createTreeView('agent.attention', {
@@ -1429,16 +1432,40 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           )
         );
       };
+      // 状態はworkspaceStateへ保存する（Issue #1381）。draftからだけsendingへ進めるため、
+      // 同じ指摘は二重に送られない。
+      const record = reviewFeedbackStore.add({
+        provider: target.session.provider,
+        threadId: target.session.threadId,
+        file: workspaceRelativeDisplayPath(editor.document.uri),
+        startLine: range.start.line + 1,
+        endLine: range.end.line + 1,
+        comment: comment.trim(),
+        payload,
+      });
       const attempt = async (): Promise<ReviewFailureReason | undefined> => {
-        if (!stillEligible()) return 'stale';
-        const sent =
-          target.session.provider === 'codex'
-            ? await chat.sendReviewFeedback(target.session.threadId, payload)
-            : claudeChat.sendReviewFeedback(target.session.threadId, payload);
-        if (sent === 'queued') {
-          void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
+        reviewFeedbackStore.transition(record.id, 'sending');
+        let failure: ReviewFailureReason | undefined;
+        let queued = false;
+        if (!stillEligible()) {
+          failure = 'stale';
+        } else {
+          const sent =
+            target.session.provider === 'codex'
+              ? await chat.sendReviewFeedback(target.session.threadId, payload)
+              : claudeChat.sendReviewFeedback(target.session.threadId, payload);
+          if (sent === 'queued') {
+            queued = true;
+            void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
+          }
+          failure = reviewFailureOf(sent);
         }
-        return reviewFailureOf(sent);
+        reviewFeedbackStore.transition(
+          record.id,
+          failure === undefined ? (queued ? 'queued' : 'sent') : failureState(failure),
+        );
+        refreshAttention();
+        return failure;
       };
       // 送れなかった指摘は書き直させずに保持し、同じ内容で再検査して送り直すか破棄するかを選ばせる。
       const feedback = { threadId: target.session.threadId, payload };
@@ -1457,10 +1484,40 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           );
           return;
         }
-        if (decision === 'discard') return;
+        if (decision === 'discard') {
+          reviewFeedbackStore.transition(record.id, 'discarded');
+          refreshAttention();
+          return;
+        }
+        // 見直してから再検査を通す。失敗・古いは下書きへ戻してから送信へ進む
+        reviewFeedbackStore.transition(record.id, 'draft');
         failure = await attempt();
       }
       pendingReviewFeedback.release(feedback);
+    }),
+    vscode.commands.registerCommand('agent.localReview.list', async () => {
+      const records = reviewFeedbackStore.list();
+      if (records.length === 0) {
+        void vscode.window.showInformationMessage('保存したレビュー指摘はありません');
+        return;
+      }
+      const labels: Record<string, string> = {
+        draft: '下書き',
+        sending: '送信中',
+        sent: '送信済み',
+        queued: 'キュー待ち',
+        stale: '古い',
+        failed: '失敗',
+        discarded: '破棄',
+      };
+      await vscode.window.showQuickPick(
+        [...records].reverse().map((r) => ({
+          label: `${labels[r.state] ?? r.state}  ${r.file}:${r.startLine}-${r.endLine}`,
+          description: new Date(r.updatedAt).toLocaleString(),
+          detail: r.comment,
+        })),
+        { title: 'ローカルレビュー指摘の一覧' },
+      );
     }),
     vscode.window.onDidChangeActiveTextEditor(refreshLocalReviewContext),
   );
@@ -1473,6 +1530,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     claudeChat.onDidChangePanels(refreshAttention),
     { dispose: workflowRunner.onChanged(refreshAttention) },
     vscode.commands.registerCommand('agent.attention.open', (target: AttentionTarget) => {
+      if (target.kind === 'review') {
+        const item = reviewFeedbackStore.get(target.id);
+        if (item === undefined) {
+          refreshAttention();
+          return;
+        }
+        void vscode.window.showWarningMessage(
+          `${item.file}:${item.startLine}-${item.endLine}のレビュー指摘は${item.state === 'stale' ? '古くなりました' : '送れませんでした'}。Diffを開き直して選択し直してください\n${item.comment}`,
+        );
+        return;
+      }
       if (target.kind === 'workflow') {
         const snapshot = workflowRunner.getSnapshot(target.runId);
         if (

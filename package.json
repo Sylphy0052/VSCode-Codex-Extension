@@ -640,6 +640,11 @@
         "command": "agent.localReview.send",
         "title": "レビュー指摘をAgentへ送る",
         "category": "Agent"
+      },
+      {
+        "command": "agent.localReview.list",
+        "title": "保存したレビュー指摘の一覧",
+        "category": "Agent"
       }
     ],
     "configuration": {

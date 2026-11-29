@@ -2,10 +2,12 @@ import * as vscode from 'vscode';
 import type { WorkflowRunSnapshot } from '../orchestrator/runner';
 import type { ManagedChatSession } from './chatManagerBase';
 import { oldTabKeptLabel } from './handoff';
+import { needsAttention, type ReviewFeedbackRecord } from './reviewFeedbackStore';
 
 export type AttentionTarget =
   | { kind: 'chat'; provider: 'codex' | 'claude'; threadId: string }
-  | { kind: 'workflow'; runId: string; taskId: string };
+  | { kind: 'workflow'; runId: string; taskId: string }
+  | { kind: 'review'; id: string };
 
 export interface AttentionItem {
   readonly label: string;
@@ -17,6 +19,7 @@ export interface AttentionItem {
 export function buildAttentionItems(
   chats: readonly (ManagedChatSession & { provider: 'codex' | 'claude' })[],
   snapshots: readonly WorkflowRunSnapshot[],
+  reviews: readonly ReviewFeedbackRecord[] = [],
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const chat of chats) {
@@ -49,6 +52,14 @@ export function buildAttentionItems(
       }
     }
   }
+  // ローカルレビュー指摘（Issue #1381）は失敗と古いものだけ。下書きと送信済みは出さない
+  for (const review of reviews.filter(needsAttention)) {
+    items.push({
+      label: `${review.file}:${review.startLine}`,
+      detail: `レビュー指摘・${review.state === 'stale' ? '古い' : '送信失敗'}`,
+      target: { kind: 'review', id: review.id },
+    });
+  }
   return items.sort((a, b) => attentionSortKey(a).localeCompare(attentionSortKey(b), 'en'));
 }
 
@@ -74,6 +85,9 @@ export function attentionBadge(count: number): { value: number; tooltip: string 
 function attentionSortKey(item: AttentionItem): string {
   if (item.target.kind === 'chat') {
     return `chat:${item.target.provider}:${item.target.threadId}:${item.detail}`;
+  }
+  if (item.target.kind === 'review') {
+    return `review:${item.target.id}`;
   }
   return `workflow:${item.target.runId}:${item.target.taskId}`;
 }
