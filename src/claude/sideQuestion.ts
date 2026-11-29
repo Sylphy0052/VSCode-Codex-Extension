@@ -128,7 +128,7 @@ const GENERIC_SIDE_QUESTION_ERROR_MESSAGE =
  * 実測（design.md §14.62、`/tmp`の実測記録）で分かったのは、この経路（構造エラー。
  * `history`が配列でない等）は`subtype:"error"`の封筒で返り、`error`には**CLI内部のJS
  * 例外メッセージがそのまま**入る（例: `Bt.map is not a function...`）ということ。
- * `describeForkFromTurnError`（issue #494）のような既知のエラー文字列カタログは作れない
+ * 旧`describeForkFromTurnError`（issue #494。Issue #2210で削除）のような既知のエラー文字列カタログは作れない
  * ——rewind_conversationの`turn running`等と違い、この文言は安定したエラーコードではなく
  * 実行時ごとに変わりうる内部実装依存の例外テキストだからである。そのため個別マッピングは
  * せず、`origin:'cli'`（＝`response.ok === false`起因）のときだけ常に汎用文言へ丸める
@@ -158,7 +158,7 @@ export function describeSideQuestionError(error: OriginatedError | undefined): s
  * 説明へ変換する。
  *
  * `response`にはCLIが生成した英語固定のプレースホルダ文言が入る（実測、バイナリの
- * `mZE()`関数解析。design.md §14.62参照）。`describeForkFromTurnError`と同じ考え方で、
+ * `mZE()`関数解析。design.md §14.62参照）。旧`describeForkFromTurnError`と同じ考え方で、
  * 既知の2パターン（モデルがツール呼び出しを試みた場合／APIエラー時）は日本語の説明を
  * 前に添えて残し、未知のパターンは汎用文言へ丸める。**この2パターンはソース読みのみで
  * 実発火は未確認**（design.md §14.62「未確認」参照）だが、プレースホルダ文言そのものは

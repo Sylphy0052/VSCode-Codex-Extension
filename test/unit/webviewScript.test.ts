@@ -127,12 +127,36 @@ describe('chatScript', () => {
       true,
     );
     expect(source).toContain('SHOW_TURN_FORK = true');
-    // Claude Code画面は「押した発言自身」のidを対象にする（`rewind_conversation`は
-    // 「戻す対象＝分岐したい発言そのもの」を指すため）。Codex画面は押した発言自身の
+    // Claude Code画面は「押した発言自身」のidを対象にする（拡張機能がそのuuidから
+    // transcriptで切る位置を引く、Issue #2210）。Codex画面は押した発言自身の
     // turnIdを `beforeTurnId` として渡す（Issue #1161）
     expect(source).toContain('if (SHOW_TURN_FORK) return item.id;');
     expect(source).toContain('return item.turnId;');
     expect(source).toContain("type: 'fork', turnId: node.forkTarget");
+  });
+
+  it('editResendの書き直し欄は、editResendResultで送れたと返ったときだけ閉じる（Issue #2210）', () => {
+    const source = chatScript(
+      'Claude Code',
+      { mode: 'command', commandName: 'code-review' },
+      true,
+      [],
+      false,
+      true,
+      'ctrlEnter',
+      '{}',
+      'claude',
+      true,
+    );
+    const submit = source.slice(
+      source.indexOf('function submitEdit(node)'),
+      source.indexOf('function finishEditSubmit(ok)'),
+    );
+    // 送った時点では閉じない（止めた・失敗したときに本文が消えないように）
+    expect(submit).toContain("type: 'editResend'");
+    expect(submit).not.toContain('endEdit(node)');
+    expect(source).toContain("data.type === 'editResendResult'");
+    expect(source).toContain('finishEditSubmit(data.ok === true)');
   });
 
   it('脇道の質問（sideQuestion）とセカンドオピニオン（Issue #894）、ターン終了時の要約（endSummary、Issue #1473）の本文もMarkdown描画経路に載る（issue #332×#334、issue #340横断レビュー指摘）', () => {

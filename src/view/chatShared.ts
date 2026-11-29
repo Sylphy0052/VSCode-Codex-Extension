@@ -1082,8 +1082,9 @@ export interface ChatShellOptions {
    * `turnId`」として既定で計算される）。Claude Code画面はこれをtrueにして渡し、対象を
    * 「発言自身のuuid（`item.id`）」に切り替える。どちらも押した発言自身を指すが、渡し方は
    * 違う。Codexの `thread/fork` は `beforeTurnId`（そのターンとそれ以降を除外する指定。
-   * Issue #1161）として**ターン**のidを取り、`rewind_conversation` は戻り先の**発言**の
-   * uuidを取る（`chatScript.ts` の `turnForkTarget` 参照）。
+   * Issue #1161）として**ターン**のidを取り、Claude Code側は押した**発言**のuuidから
+   * transcriptで切る位置（`--resume-session-at`、Issue #2210）を引く（`chatScript.ts` の
+   * `turnForkTarget` 参照）。
    */
   showTurnFork?: boolean;
   /**

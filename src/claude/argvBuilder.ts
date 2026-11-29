@@ -112,6 +112,15 @@ function targetArgs(input: ClaudeBuildInput): string[] {
   }
   if (input.target.kind === 'fork') {
     const forkArgs = ['-r', input.target.sessionId, '--fork-session'];
+    // 途中の発言からの分岐は、起動の時点でその手前の行までに切り詰める（Issue #2210）。
+    // `--help`には出ないが、Agent SDKの`resumeSessionAt`が渡す引数
+    const at = input.target.resumeSessionAt;
+    if (at !== undefined) {
+      if (!isSessionId(at)) {
+        throw new Error(`不正なuuid: ${at}`);
+      }
+      forkArgs.push('--resume-session-at', at);
+    }
     if (input.sessionId === undefined) {
       return forkArgs;
     }

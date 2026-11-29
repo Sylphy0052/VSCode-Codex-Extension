@@ -1109,7 +1109,7 @@ TUIタブ（当時の`buildClaudeShellArgs`、§14.2）には付けない。CLI�
 | 新規 / resume / タブ復元                                                          | ○                                                                   | ○                                                                                        |
 | チャット画面（承認・中断込み）                                                    | ○                                                                   | ○                                                                                        |
 | fork（セッション全体、§14.40）                                                    | ○                                                                   | ○（idは未確定のまま）                                                                    |
-| 会話の途中のターンから分岐                                                        | ○                                                                   | ○（`rewind_conversation`。CLI 2.1.235で追加を確認。§14.61）                              |
+| 会話の途中のターンから分岐                                                        | ○                                                                   | ○（起動時に`--resume-session-at`で切り詰める。Issue #2210、§14.61）                      |
 | 巻き戻し（[#21](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/21)） | ×（`thread/rollback` はdeprecatedかつファイルを戻さない。採らない） | ○（`rewind_files`。**ファイルだけ**戻す。会話には触れない）                              |
 | archive / unarchive / delete                                                      | ○                                                                   | ×（CLIに手段が無い。ファイルを直接消すことはしない）                                     |
 | セッション名の変更（§14.35）                                                      | ○（app-server側に永続化）                                           | ○（拡張機能ローカルの`ClaudeSessionNameStore`止まり。CLI側の`rename_session`は使わない） |
@@ -3682,53 +3682,64 @@ Codex側・Claude側は同じ`createExecutablePathResolver(provider, log)`（`sr
 
 - webview側のDOM組み立て（`createTable` / `createQuote` / `createList`）はvitestのnode環境では実行できない（§14.51と同じ制約）。実際の表の横スクロール・ネストしたリストの階層表示・ストリーミング中の描画崩れの有無は`docs/manual-test.md`のU-26〜U-28に委ねる
 
-### 14.61 会話の途中のターンから分岐（Claude Code、issue #333）
+### 14.61 会話の途中のターンから分岐（Claude Code、issue #333、Issue #2210）
 
-背景: §14.6の「会話の途中のターンから分岐」はCLI 2.1.227時点で「手段が無い」と結論していた（上の`#### 会話の途中のターンから分岐（実測で不可と確定、[#22]...）`）。CLI 2.1.235で`control_request`の新しいsubtype `rewind_conversation` が使えることを確認し、この結論を覆す。以下はすべて実測（CLI 2.1.235、`--print --input-format stream-json`経路）に基づく。未測定の挙動は「未確認のリスク」として明記し、測定済みであるかのようには書かない。
+背景: §14.6の「会話の途中のターンから分岐」はCLI 2.1.227時点で「手段が無い」と結論していた（上の`#### 会話の途中のターンから分岐（実測で不可と確定、[#22]...）`）。issue #333ではCLI 2.1.235で見つかった`control_request`の`rewind_conversation`を使い、分岐したタブへ「最後のユーザー発言を1つ取り消す」要求を新しい順に1件ずつ送って巻き戻していた。
 
-#### 実測した挙動
+Issue #2210でこの方式をやめ、起動時に切る位置を指定する`--resume-session-at <uuid>`へ置き換えた。`rewind_conversation`は今の最後のユーザー発言しか戻せないため、逐次送信の途中で失敗すると会話が一部だけ戻った状態のタブが残った。応答待ちに上限が無く、compactを挟んだ会話ではcompactより前の発言が見つからずに必ず途中で失敗していた。`--resume-session-at`は1回の起動で切り詰めるので、途中まで戻った状態のタブはできない。
 
-1. **`target_message_uuid`は「戻す対象＝分岐したい発言そのもの」を指す**。Codexの`thread/fork`が`beforeTurnId`（除外するターン＝押した発言自身のターン。Issue #1161）を取るのとは指定の形が違い、Claude側は押した発言自身のuuidをそのまま渡す。transcriptの`jsonl`の`"type":"user"`行のトップレベル`uuid`と一致する（`ChatItem.id`としてすでに保持済み。§9.5・上の`rewind_files`節と同じ経路、`src/claude/streamJson.ts`の`applyUser`）
-2. **後続の人の発言が残っていると「stale target」として拒否される**。1回の`rewind_conversation`は対象より後の人の発言をすべて消してから対象へ戻す想定の操作ではなく、直近の1件しか戻せない。複数ターン分岐るには**新しい順に1件ずつ逐次**送る必要がある（並列に投げると失敗する）
-3. **応答の封筒は常に`subtype:"success"`（`ControlResponse.ok`は常にtrue）で、成否は`payload.rewound`で判定する**。失敗時も`rewound:false`とエラー文言が同じ成功封筒の中に入って返ってくる。既存の`readRewindFilesResult`（`ok`で成否判定）とは判定方法をあえて分け、`readRewindConversationResult`を新設した（`src/claude/control.ts`）。`ok`だけを見て成功と誤判定しないことをテストで固定した
-4. **`prefillText`はCLIが返す値をそのまま使う**。戻した対象発言の本文がここに入って返ってくるとみられ（新しいタブの入力欄へ流し込む）、拡張機能側でtranscriptを読んで再構成することはしない
-5. **`--fork-session`必須**。fork指定なし（`resume`のみ、または`new`）のセッションへ`rewind_conversation`を送ると元セッションのtranscriptを書き換えてしまうリスクがあるため、forkしたセッション（`target.kind === 'fork'`）以外へは送らないガードを`ClaudeStreamSession.rewindConversationToTurn`自身に持たせた（呼び出し元の配線ミスでも壊れないよう、最下層で防ぐ）
-6. **ファイルは戻らない**（`rewind_files`とは独立の操作）。会話だけを戻す操作であり、ワークスペースのファイルには一切触れない。ファイルを戻したい場合は既存の`rewind_files`（§14.6の`巻き戻し`節）を別途使う
+#### 実測した挙動（CLI 2.1.332、`--print --input-format stream-json`経路）
+
+1. `-r <元> --fork-session --session-id <新> --resume-session-at <uuid>`で起動すると、元のtranscriptの`<uuid>`の行までを引き継いだ新しいセッションになる。`--help`には出ないが、Agent SDKの`resumeSessionAt`が渡す引数である
+2. 指定した`<uuid>`は「残す最後の行」を指す。押した発言を消して分岐するには、その発言の`parentUuid`を渡す。親はassistantの行とは限らず、hookの記録などsystem行であることが多い
+3. 正しい位置なら、最初の入力まで何も出力しない。最初の入力を受けると`system/init`を返す
+4. 存在しない位置を指定すると、入力を待たずに`subtype:"error_during_execution"`のresultを出してexit 1で終了する。errorsは`No message found with message.uuid of: ...`
+5. compactより前の行は、指定しても4と同じく見つからない
+6. 引数を知らない古いCLIは`error: unknown option '--resume-session-at'`をstderrへ出して終了する（Issue #2210の起票時に手元で確認）
+7. ファイルは戻らない。ファイルも戻す書き直しは、従来どおり元のセッションへ`rewind_files`を送ってから分岐先を開く
+
+#### 押したときの事前検証（`src/claude/forkPoint.ts`）
+
+切る位置は元のtranscript（生のjsonl）を1行ずつ読んで決める。表示用の解析（`transcript.ts`）はsystem行を捨て、復元したタブにはcompactの項目が出ないため使えない。`createForkPointFinder`は次のどれかを返す。
+
+- `cut`: 対象のuser行の`parentUuid`で切る。値は起動引数になるので、uuidの形でなければ`notFound`へ倒す（フラグの注入を防ぐ。`argvBuilder`も同じ検証をする）
+- `first`: 親が`null`（会話の最初の発言）。切る位置が無いので、新しい会話として開く（Codex画面の`editFromStart`と同じ考え方）。元のタブの承認方法・model・effortは引き継ぐ
+- `beforeCompact`: 最後の`compact_boundary`より前の発言。タブを開かず「compactより前の発言からは分岐・修正できません」と出す
+- `notFound`: transcriptに対象のuser行が無い。タブを開かず理由を出す
+
+同じuuidの行が複数あれば最後の行を採る。元のタブが応答中のときも、タブを開かずに止める。
+
+#### 起動の見届けと失敗時の後始末
+
+- `ClaudeStreamSession`は、切る位置を付けた分岐の起動で、最初の`system/init`を成功、それより前のエラーのresultかプロセスの終了を失敗として`onForkLaunch`へ1度だけ返す
+- 失敗したら分岐先のタブを閉じ、未確定の分岐の記録も消して理由を出す。古いCLIが引数を知らないときは、CLIの更新が要ると伝える（`describeForkLaunchFailure`）
+- 分岐（本文を入力欄へ戻すだけ）では、最初の発言を送るまで成否が分からない。失敗はすぐ届くので、届いた時点でタブを閉じる
+- 書き直しでは本文を送ってから成否を待つ。上限（30秒）まで何も届かなければ送れたものとして扱う。分岐先のタブは開いたままなので、続きはそこで見られる
+- どう終わっても元のタブへ`forkFailed`を送り、分岐ボタンを押せる状態に戻す。書き直しでは`editResendResult`で成否を返し、webviewは送れたときだけ編集欄を閉じる。止めた・失敗したときは本文入りのまま残す。Codex画面（`chatView.ts`の`editAndResend`）も同じ`editResendResult`を返す
+
+#### 履歴・入力欄・復元
+
+- 分岐先のタブの履歴は、元のtranscriptを対象の発言の手前で切って出す。TODOは対象より後の状態を含みうるため引き継がない
+- 分岐のときは、対象の発言の本文と画像を分岐先の入力欄へ戻す（`insertComposerDraft`でwebviewの準備を待ってから入れる）。transcriptから復元した発言は画像を持たないので、本文だけになる
+- 未確定の分岐の記録（Issue #2209）に切る位置も持たせ、休止の後の再開・再読込の復元でも同じ位置で切って起動する。保存値は手で書き換えられうるので、読むときにも形を確かめる
 
 #### 未確認のリスク（測定していない・保証しない）
 
-- **先頭の発言（直前にアシスタントの応答が無い発言）まで戻したときの挙動は未測定**。`RewindConversationResult.precedingAssistantUuid`が`undefined`になるケース自体は応答の型として持たせたが、実際にCLIがどう応答するか（成功して`prefillText`だけ返るのか、専用のエラーになるのか）は確認していない。Codexの`forkFromTurn`は先頭の発言にはボタン自体を出さない設計だが、Claude Code側はこの制約が未確認のため、あえてボタンを隠さずCLIの応答をそのままエラー表示に委ねる設計にした（要判断: 実機確認後、必要ならCodexと同様に先頭発言でボタンを隠す方針へ変更する）
-- **新しいセッションidの扱いは未確認**。forkで作られる新セッションのidを拡張機能側が特定・追跡する手段は今回調べておらず、`openForkFromTurn`は既存の`openFork`と同様にidを追跡しない前提（タブはウィンドウ再読み込み後の復元・作業記録の対象外）としている
-- **`rewind_conversation`も`rewind_files`と同様、非公開の内部プロトコルであり将来のCLI更新で無くなる・形が変わる可能性がある**。その場合は`readRewindConversationResult`が`rewound:false`側に倒れ、エラーメッセージとして画面に返るだけで、他の操作には影響しない
-
-#### 逐次rewindが途中で失敗したときの後始末（issue #494のレビュー指摘）
-
-逐次送信（上記2）は途中の1件が失敗する余地がある。失敗した時点で、fork側のCLIは**それより前に成功した件数だけ既にユーザー発言を削除している**（`wr.splice(ki)`）。この「1件も戻せていない（無害）」と「途中まで戻ってから失敗した（会話が不整合な状態）」を区別できないと、新しいタブを何もせず残した場合にユーザーが中途半端な状態のまま入力を続けてしまう。
-
-`ForkFromTurnResult`に`succeededCount`（逐次送信のうち成功した件数）を持たせ、`openForkFromTurn`（`src/view/claudeChatView.ts`）で次のように分ける。
-
-- `succeededCount === 0`（1件も戻せていない）: fork側のCLIは何も削除していないため、開いたばかりの新しいタブを`teardown`で閉じる。元のタブは無傷なのでユーザーは操作をやり直せる
-- `succeededCount > 0`（途中まで戻ってから失敗）: タブは閉じずに残す。`ClaudeStreamSession.noteLocalEvent`で「会話は一部だけ巻き戻った不整合な状態」であることを会話へ直接残し（`vscode.window.showErrorMessage`と両方に出す）、そのまま入力を続けないよう促す。会話へ残す形にしたのは、通知は閉じられて見落とされうるが、会話内の注記はタブを開き直しても残るため
-
-いずれの場合もユーザーへ表示する文言は変える（後者にだけ「不整合」「タブを閉じてやり直す」という誘導を含める）。
-
-#### CLIのエラー文言を画面へそのまま出さない（issue #494のレビュー指摘）
-
-`rewind_conversation`の`payload.error`（`stale target`等、実測値は上の「実測した挙動」参照）は非公開の内部プロトコルの文言であり、CLI側の実装変更で内部的な言い回しに変わる可能性がある。これをそのまま`vscode.window.showErrorMessage`へ流すと、その変更がそのままユーザーへ露出する。
-
-`src/claude/forkFromTurn.ts`（vscode非依存）に`describeForkFromTurnError`を追加し、既知のエラー値（`turn running` / `commands queued` / `target not found` / `stale target` / `no preceding assistant` / `failed to persist rewind anchor` / `state changed`）だけを日本語の説明へマッピングする。未知の値（自分たちが把握していない新しいCLIのエラー、または将来値が変わった場合）は汎用文言へ丸め、生のCLI文言を露出しない。`openForkFromTurn`はこの関数を通した文言だけを画面へ出す。
+- `--resume-session-at`は`--help`に載らない引数で、将来のCLI更新で無くなる・形が変わる可能性がある。その場合は起動の失敗として扱われ、タブは残らない
+- SessionStart hookが無い環境で、最初の発言の親が`null`になるかは実測していない
+- 応答中に送られて前のターンに取り込まれた発言が、transcriptで表示と同じuuidのuser行として残るかは実測していない。残らない場合、その発言は`notFound`になる
 
 #### 実装
 
-- `src/claude/control.ts`: `buildRewindConversationRequest`（要求の組み立て）、`readRewindConversationResult`（`rewound`で成否判定する専用リーダー）
-- `src/claude/forkFromTurn.ts`（新設、vscode非依存）: `buildRewindSequence`（対象以降を新しい順に並べる）、`forkFromTurn`（1件ずつawaitして逐次送信し、`rewound:false`で即座に打ち切る。成功件数`succeededCount`も返す）、`describeForkFromTurnError`（CLIの既知のエラー値を日本語へマッピングし、未知の値は汎用文言へ丸める）
-- `src/claude/streamSession.ts`: `ClaudeStreamSession.rewindConversationToTurn`（forkガード→`forkFromTurn`呼び出し）、`requestRewindConversation`（`interrupt_if_running:true`固定で送信）。プロセス終了時は`releasePendingWaiters`で待機中の要求を`rewound:false`として解放する
-- `src/view/chatShared.ts` / `src/view/chatScript.ts`: 既存のfork導線（Codexの`forkFromTurn`、§9.5）が使っていたボタンDOM・クリックハンドラをそのまま流用し、対象idの計算だけを`turnForkTarget()`で出し分ける（`SHOW_TURN_FORK`フラグ。Codexは`previousTurnId`、Claude Codeは`item.id`自身）
-- `src/view/claudeChatView.ts`: `openForkFromTurn`（新しいタブを開く→`rewindConversationToTurn`を新しい順に送る→成功なら`prefillText`を`insertComposerText`（issue #292）で入力欄へ流し込む。失敗なら`succeededCount`で「1件も戻せていない」（タブを閉じる）と「途中まで戻ってから失敗」（タブを残し会話へ不整合な状態を明示）を分け、`describeForkFromTurnError`で日本語化した文言だけを表示する）
+- `src/claude/argvBuilder.ts`: forkの起動引数に、切る位置があるときだけ`--resume-session-at`を足す
+- `src/claude/forkPoint.ts`（vscode非依存）: `createForkPointFinder` / `findForkPoint`（事前検証）、`describeForkLaunchFailure`
+- `src/claude/streamSession.ts`: 起動の見届け（`onForkLaunch`）。旧`rewindConversationToTurn`と`rewind_conversation`の要求・応答の処理（`control.ts`）、`src/claude/forkFromTurn.ts`は削除した
+- `src/view/claudeChatView.ts`: `forkFromTurn`（事前検証から結果の返信まで）、`openForkFromTurn`（切った位置で起動し、失敗時にタブを閉じる）、`restorePendingFork`（同じ位置での復元）
+- `src/view/chatScript.ts` / `src/view/chatView.ts`: `editResendResult`による編集欄の開閉
 
 残る制約:
 
-- webview側のボタン表示・実際のタブ遷移・入力欄への反映は`docs/manual-test.md`のU-29〜U-31に委ねる（vitestのnode環境では実VSCode webviewの表示を確認できないため）
+- webview側のボタン表示・実際のタブ遷移・入力欄への反映は`docs/manual-test.md`のU-29〜U-31と実機の確認に委ねる（vitestのnode環境では実VSCode webviewの表示を確認できないため）
 
 ### 14.62 Claude Codeでも脇道の質問を使えるようにする（issue #334）
 
@@ -9355,7 +9366,7 @@ Viewは変化の種類で送る内容を変えない。run一覧・プログラ�
 
 |            | Claude Code画面                                                                                                   | Codex画面                                                                                       |
 | ---------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| 戻し方     | `--fork-session`で開き、対象の発言まで`rewind_conversation`を逐次送る（§14.61の`openForkFromTurn`をそのまま使う） | `thread/fork`に対象の発言自身のターンを`beforeTurnId`として渡す                                 |
+| 戻し方     | `--fork-session`で開き、起動時に`--resume-session-at`で対象の発言の手前まで切る（§14.61の`openForkFromTurn`をそのまま使う）| `thread/fork`に対象の発言自身のターンを`beforeTurnId`として渡す                                 |
 | 対象の単位 | 押した発言自身のuuid                                                                                              | 押した発言自身が属するターンのid                                                                |
 | 最初の発言 | 発言自身のidを常に持つため通常の経路で戻せる                                                                      | 除外すると引き継ぐ会話が残らないため、分岐ではなく`openNewWithPrompt`で新しい会話として送り直す |
 | 送信       | `dispatch`                                                                                                        | `sendOrQueue`                                                                                   |
@@ -9364,7 +9375,7 @@ Viewは変化の種類で送る内容を変えない。run一覧・プログラ�
 
 #### 同じタブでは戻せない
 
-`rewind_conversation`はforkしたセッションにしか送れない（forkしていないセッションへ送ると元セッションのtranscriptが壊れる。§14.61の実測5、ガードは`ClaudeStreamSession.rewindConversationToTurn`）。Codexの`thread/fork`も新しいスレッドを作る操作で、既存スレッドを縮める手段は無い。したがって「修正」は必ず新しいタブになり、元のタブの会話は変わらない。
+Claudeは起動時に`--resume-session-at`で切る方式（§14.61）で、`--fork-session`と組み合わせて新しいセッションを作るため、既存セッションは縮められない。Codexの`thread/fork`も新しいスレッドを作る操作で、既存スレッドを縮める手段は無い。したがって「修正」は必ず新しいタブになり、元のタブの会話は変わらない。
 
 #### ファイルは戻さない
 
