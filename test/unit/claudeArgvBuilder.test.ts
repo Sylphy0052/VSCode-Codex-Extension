@@ -60,6 +60,30 @@ describe('buildClaudeStreamArgs', () => {
     expect(args).toContain('-r');
     expect(args).not.toContain('--session-id');
   });
+
+  it('forkでは -r <元> --fork-session --session-id <新> を渡す（Issue #2209）', () => {
+    const forkId = '11111111-2222-4333-8444-555555555555';
+    const { args } = buildClaudeStreamArgs({
+      target: { kind: 'fork', sessionId: ID },
+      sessionId: forkId,
+      cwd: '/w/repo',
+      config: config(),
+    });
+    expect(args).toEqual(
+      expect.arrayContaining(['-r', ID, '--fork-session', '--session-id', forkId]),
+    );
+  });
+
+  it('forkで新idが不正なら例外にする', () => {
+    expect(() =>
+      buildClaudeStreamArgs({
+        target: { kind: 'fork', sessionId: ID },
+        sessionId: '--evil',
+        cwd: '/w/repo',
+        config: config(),
+      }),
+    ).toThrow();
+  });
 });
 
 describe('isUnsafeClaudeCombination', () => {

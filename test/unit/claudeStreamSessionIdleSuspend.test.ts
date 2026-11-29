@@ -132,6 +132,64 @@ describe('ClaudeStreamSession: 使っていないCLIの休止と再開（Issue #
     expect(texts).toContain('messaging（failed）');
   });
 
+  describe('最初のresult前の分岐（Issue #2209）', () => {
+    const SOURCE_ID = '22222222-2222-2222-2222-222222222222';
+    function forkSession() {
+      const procs: FakeChildProcess[] = [];
+      const spawnArgs: string[][] = [];
+      const session = new ClaudeStreamSession(
+        () => 'claude',
+        fakeLogger,
+        () => undefined,
+        () => undefined,
+        () => undefined,
+        undefined,
+        (_command, args) => {
+          const fake = createFakeChildProcess();
+          procs.push(fake);
+          spawnArgs.push([...args]);
+          return fake.proc;
+        },
+      );
+      const settled: string[] = [];
+      session.onForkSettled = (id) => settled.push(id);
+      session.start({
+        cwd: '/w',
+        target: { kind: 'fork', sessionId: SOURCE_ID },
+        sessionId: SESSION_ID,
+        config: emptyClaudeConfig,
+      });
+      return { session, procs, spawnArgs, settled };
+    }
+
+    it('最初のresult前の休止からの再開は、元idからの分岐で起動し直す', async () => {
+      const { session, procs, spawnArgs } = forkSession();
+      expect(session.getState().threadId).toBe(SESSION_ID);
+      await suspendSession(session, procs[0]!);
+      session.send('続き');
+      const args = spawnArgs[1]!;
+      expect(args[args.indexOf('-r') + 1]).toBe(SOURCE_ID);
+      expect(args).toContain('--fork-session');
+      expect(args[args.indexOf('--session-id') + 1]).toBe(SESSION_ID);
+    });
+
+    it('最初のresultが届いたら確定を通知し、以後の再開は新idの-rで起動する', async () => {
+      const { session, procs, spawnArgs, settled } = forkSession();
+      session.send('最初');
+      procs[0]!.emitStdout(initEvent([]));
+      procs[0]!.emitStdout(
+        JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }),
+      );
+      expect(settled).toEqual([SESSION_ID]);
+      expect(session.getPendingFork()).toBeUndefined();
+      await suspendSession(session, procs[0]!);
+      session.send('続き');
+      const args = spawnArgs[1]!;
+      expect(args[args.indexOf('-r') + 1]).toBe(SESSION_ID);
+      expect(args).not.toContain('--fork-session');
+    });
+  });
+
   it('再開に失敗したら黙って新しい会話にせず、発言を添えて知らせる', async () => {
     const { session, procs, outcomes } = createSession();
     await suspendSession(session, procs[0]!);

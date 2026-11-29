@@ -335,6 +335,7 @@ import {
 } from '../provider/approvalLevel';
 import { lowPrioritySpawn } from '../claude/lowPrioritySpawn';
 import type { ClaudeConfig } from '../claude/types';
+import type { MementoLike } from '../util/memento';
 import { pinKeyFor, type PinnedSessionStore } from '../util/pinnedSessions';
 import type {
   ClaudeEditableKey,
@@ -532,6 +533,15 @@ interface ChatSettingsPayload {
 
 const VIEW_TYPE = 'claude.chat';
 const LABEL = 'Claude Code';
+/** 最初のresult前の分岐を保存するmementoのキー（Issue #2209）。 */
+const PENDING_FORKS_KEY = 'claude.pendingForks';
+
+/** 未確定の分岐の保存内容。`permissionMode`は元タブが開いていたときだけ入る。 */
+interface PendingForkRecord {
+  sourceId: string;
+  cwd: string;
+  permissionMode?: string;
+}
 /** アカウントの使用率を見に行く周期。実際の取得間隔は`ClaudeUsageProbe`が決める（Issue #1924）。 */
 const ACCOUNT_POLL_INTERVAL_MS = 2 * 60_000;
 /** 切り替え直後の強制取得が失敗してから取り直すまでの待ち。取得権の再試行の間隔と揃える。 */
@@ -705,6 +715,8 @@ export class ClaudeChatViewManager
     private readonly accounts?: AccountAutoSwitcher,
     /** `/usage`から5時間枠と週次を読めたときの受け取り先（Issue #2174。Mission Controlの見込み用）。 */
     onUsageSlots?: (probed: ProbedSlots | undefined) => void,
+    /** 最初のresult前の分岐（分岐先id → 元id・cwd）の保存先（Issue #2209）。無ければ保存しない。 */
+    private readonly pendingForks?: MementoLike,
   ) {
     super(pinnedSessions, 'claude');
     this.catalog = new CommandCatalog(fs);
@@ -3235,55 +3247,101 @@ export class ClaudeChatViewManager
   /**
    * セッション全体を分岐して開く（issue #218、design.md §14.40）。
    *
-   * `-r <id> --fork-session` はCLIが分岐先の新しいセッションidを自分で振る。Codexのように
-   * idを起動前にこちらで決めて渡す手段が無い（`argvBuilder.ts`の`targetArgs`参照）ため、
-   * `ClaudeStreamSession.start()`へは`sessionId: undefined`を渡す。これにより
-   * `state.threadId`はこのタブが生きている間ずっと確定しないままになる
-   * （`streamSession.ts`の`start()`が`options.target.kind === 'resume'`のときだけ
-   * `target.sessionId`を採用し、それ以外は`options.sessionId`＝`undefined`をそのまま
-   * 使うため）。`threadId`が`undefined`のままだと、`dispatch()`の作業記録
-   * （`onActivity`呼び出し）は`sessionId !== undefined`のガードで送らず、
-   * `chatScript.ts`の`apply()`も`state.threadId`が真値でなければ`vscode.setState`を
-   * 呼ばない。つまり復元（`restorePanel`）にも作業記録（design.md §16.12）にも乗らない、
-   * という仕様どおりの挙動が、特別な分岐を足さなくても自然に成り立つ。
+   * 分岐先のidは拡張機能が起動前に決め、`-r <元> --fork-session --session-id <新>`で起動する
+   * （Issue #2209）。panelsのキー・`threadId`・メッセージング用MCP・設定の保存・履歴の表示を
+   * 最初から新idで行うので、resumeしたタブ（`openThread`）と同じに扱われる。元のタブが
+   * 開いていれば承認方法・model・effortを引き継ぐ。
    *
-   * `this.panels`のキーだけは実セッションidと衝突しないよう`fork:`を接頭辞にした合成キー
-   * にする（実CLIのセッションidは常にUUID形式でこの接頭辞を含まない）。このキーは
-   * ローカルの管理にしか使わず、CLIへは渡らない。
-   *
-   * 黙って「復元されないタブ」を作らないため（issue #218の受入基準）、開いた直後に
-   * その旨を会話へ1行残す。事前の確認ダイアログにはしなかった。分岐そのものは元の
-   * セッションを傷つけない可逆な操作で、`openDebugLog`（issue #205、design.md §14.39）
-   * と同じく「壊れる・戻せない操作ではない」ため、都度の確認より会話に残る記録のほうが
-   * 低摩擦かつ後から見返せると判断した。
+   * 最初のresultが届くまで分岐先のtranscriptは無いため、それまでは元idと新idの組を
+   * 保存し、休止からの再開・再読込の復元では元idからの分岐で起動し直す。
    */
   async openFork(sessionId: string, title: string, cwd: string | undefined): Promise<void> {
+    await this.startForkedTab(sessionId, title, cwd, true);
+  }
+
+  /**
+   * 分岐先のタブを開いて起動する。`openFork`と`openForkFromTurn`で共用する（Issue #2209）。
+   * 履歴は`withHistory`のときだけ元のtranscriptから渡す（途中のターンからの分岐は
+   * 巻き戻した後の表示と食い違うため渡さない）。`taskConfig`は引き継がない。
+   */
+  private async startForkedTab(
+    sourceId: string,
+    title: string,
+    cwd: string | undefined,
+    withHistory: boolean,
+  ): Promise<{ entry: ClaudePanel; forkId: string } | undefined> {
     const folder = cwd ?? currentWorkspaceFolder()?.uri.fsPath;
     if (folder === undefined) {
       void vscode.window.showErrorMessage('作業ディレクトリを特定できませんでした');
-      return;
+      return undefined;
     }
 
+    // 元のタブが開いていればその設定、無ければ元idの保存値を引き継ぐ
+    const source = this.panels.get(sourceId);
+    const forkId = randomSessionId();
     const entry = this.buildEntry(
       folder,
       `${LABEL}: ${title}`,
       false,
       undefined,
       undefined,
-      this.initialModelSettings(undefined, sessionId),
+      source !== undefined
+        ? { ...source.modelSettings }
+        : this.initialModelSettings(undefined, sourceId),
+      false,
+      source?.permissionMode,
     );
     this.showPanel(entry, false);
-    this.panels.set(`fork:${randomUUID()}`, entry);
+    this.panels.set(forkId, entry);
+    // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
+    this.registerSessionMessaging(entry, forkId);
+    const transcript = withHistory ? await this.readTranscript(sourceId) : undefined;
+    // 最初のresultまで分岐先のtranscriptは無い。再読込で復元するときは元idから分岐し直す
+    await this.savePendingFork(forkId, {
+      sourceId,
+      cwd: folder,
+      permissionMode: entry.permissionMode,
+    });
+    entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
     entry.session.start({
       cwd: folder,
-      target: { kind: 'fork', sessionId },
-      sessionId: undefined,
+      target: { kind: 'fork', sessionId: sourceId },
+      sessionId: forkId,
       config: this.configFor(entry),
+      ...(transcript === undefined
+        ? {}
+        : {
+            initialItems: transcript.items,
+            initialTodos: transcript.todos,
+            initialTodoHistory: transcript.todoHistory,
+            initialName: title,
+          }),
     });
-    entry.session.noteLocalEvent(
-      `forkNotice:${randomUUID()}`,
-      'このタブは元のセッションを分岐したものです。新しいセッションidはCLIが振るため拡張機能からは追跡できず、このタブはウィンドウ再読み込み後の復元と作業記録（日報・週報）の対象外になります。',
-    );
+    await this.persistModelSettings(entry, forkId);
+    return { entry, forkId };
+  }
+
+  /** 未確定の分岐の保存を直列化する鎖。読んで書き戻す更新が重ならないようにする。 */
+  private pendingForkWrites: Promise<void> = Promise.resolve();
+
+  /** 未確定の分岐（分岐先id → 元id・cwd・承認方法）の保存。`record`が`undefined`なら消す。 */
+  private savePendingFork(forkId: string, record: PendingForkRecord | undefined): Promise<void> {
+    const store = this.pendingForks;
+    if (store === undefined) {
+      return Promise.resolve();
+    }
+    const run = async (): Promise<void> => {
+      const all = { ...store.get<Record<string, PendingForkRecord>>(PENDING_FORKS_KEY, {}) };
+      if (record === undefined) {
+        delete all[forkId];
+      } else {
+        all[forkId] = record;
+      }
+      await store.update(PENDING_FORKS_KEY, all);
+    };
+    const next = this.pendingForkWrites.then(run, run);
+    this.pendingForkWrites = next.catch(() => undefined);
+    return next;
   }
 
   /**
@@ -3363,32 +3421,11 @@ export class ClaudeChatViewManager
     resendText?: string,
     beforeResend?: () => Promise<boolean>,
   ): Promise<void> {
-    const folder = cwd ?? currentWorkspaceFolder()?.uri.fsPath;
-    if (folder === undefined) {
-      void vscode.window.showErrorMessage('作業ディレクトリを特定できませんでした');
+    const forked = await this.startForkedTab(sessionId, title, cwd, false);
+    if (forked === undefined) {
       return;
     }
-
-    const entry = this.buildEntry(
-      folder,
-      `${LABEL}: ${title}`,
-      false,
-      undefined,
-      undefined,
-      this.initialModelSettings(undefined, sessionId),
-    );
-    this.showPanel(entry, false);
-    this.panels.set(`fork:${randomUUID()}`, entry);
-    entry.session.start({
-      cwd: folder,
-      target: { kind: 'fork', sessionId },
-      sessionId: undefined,
-      config: this.configFor(entry),
-    });
-    entry.session.noteLocalEvent(
-      `forkNotice:${randomUUID()}`,
-      'このタブは元のセッションを分岐したものです。新しいセッションidはCLIが振るため拡張機能からは追跡できず、このタブはウィンドウ再読み込み後の復元と作業記録（日報・週報）の対象外になります。',
-    );
+    const { entry } = forked;
 
     const result = await vscode.window.withProgress(
       {
@@ -3943,6 +3980,16 @@ export class ClaudeChatViewManager
       return;
     }
 
+    // 最初のresultの前に再読込された分岐。transcriptがまだ無いので元idから分岐し直す
+    const pendingFork = this.pendingForks?.get<Record<string, PendingForkRecord | undefined>>(
+      PENDING_FORKS_KEY,
+      {},
+    )[sessionId];
+    if (pendingFork !== undefined) {
+      await this.restorePendingFork(panel, sessionId, pendingFork);
+      return;
+    }
+
     // 復元されたパネルはcwdを保持していない。transcriptの素性から取り戻す
     const cwd = (await this.store.resolveCwd(sessionId)) ?? currentWorkspaceFolder()?.uri.fsPath;
     if (cwd === undefined) {
@@ -3974,6 +4021,39 @@ export class ClaudeChatViewManager
       initialTodoHistory: transcript.todoHistory,
       // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
       initialName: this.store.getName(sessionId),
+    });
+  }
+
+  /** 最初のresult前の分岐を、元idからの分岐で起動し直して復元する（Issue #2209）。 */
+  private async restorePendingFork(
+    panel: vscode.WebviewPanel,
+    forkId: string,
+    pending: PendingForkRecord,
+  ): Promise<void> {
+    const entry = this.buildEntry(
+      pending.cwd,
+      LABEL,
+      false,
+      undefined,
+      undefined,
+      this.initialModelSettings(undefined, forkId),
+      false,
+      pending.permissionMode,
+    );
+    this.attachPanel(entry, panel);
+    this.panels.set(forkId, entry);
+    this.registerSessionMessaging(entry, forkId);
+    const transcript = await this.readTranscript(pending.sourceId);
+    entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
+    entry.session.start({
+      cwd: pending.cwd,
+      target: { kind: 'fork', sessionId: pending.sourceId },
+      sessionId: forkId,
+      config: this.configFor(entry),
+      initialItems: transcript.items,
+      initialTodos: transcript.todos,
+      initialTodoHistory: transcript.todoHistory,
+      initialName: this.store.getName(forkId),
     });
   }
 

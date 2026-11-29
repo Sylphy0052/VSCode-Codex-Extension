@@ -202,6 +202,20 @@ export class ClaudeStreamSession {
    * 変わらない。
    */
   private isForkSession = false;
+
+  /**
+   * 起動前にidを決めた分岐のうち、最初のresultがまだ届いていないもの。分岐先のtranscriptは
+   * それまで存在しないため、休止からの再開は`-r <forkId>`ではなく元idからの分岐で起動し直す。
+   */
+  private pendingFork: { sourceId: string; forkId: string } | undefined;
+
+  /** 最初のresultが届いて分岐が確定したときの通知先（`pendingFork`を保存している側が消す）。 */
+  onForkSettled: ((forkId: string) => void) | undefined;
+
+  /** 未確定の分岐（元idと分岐先id）。確定済み・分岐でないときは`undefined`。 */
+  getPendingFork(): { sourceId: string; forkId: string } | undefined {
+    return this.pendingFork;
+  }
   /**
    * `mcp_status` の応答待ち（design.md §16.21「ツールの可視性の確認」）。
    * `rewindWaiting` と同じ形（requestIdごとに解決関数を覚える）。
@@ -405,6 +419,11 @@ export class ClaudeStreamSession {
     // 訂正）。
     this.releasePendingWaiters();
     this.isForkSession = options.target.kind === 'fork';
+    // 分岐先のtranscriptは最初のresultまで無い。それまでの再起動は元idからの分岐でやり直す
+    this.pendingFork =
+      options.target.kind === 'fork' && options.sessionId !== undefined
+        ? { sourceId: options.target.sessionId, forkId: options.sessionId }
+        : undefined;
     this.lifecycle = 'running';
     this.relaunchOptions = undefined;
     // 前のプロセスで持ち越した再開後のMCP比較を、新しい会話の最初の`init`へ混ぜない
@@ -810,10 +829,14 @@ export class ClaudeStreamSession {
     this.resumeStderr = undefined;
     this.resumeRequest = { text, attachments };
     this.update({ ...this.state, processSuspension: 'resuming' });
+    const pending = this.pendingFork;
     this.launch({
       cwd: relaunch.cwd,
-      target: { kind: 'resume', sessionId },
-      sessionId: undefined,
+      target:
+        pending === undefined
+          ? { kind: 'resume', sessionId }
+          : { kind: 'fork', sessionId: pending.sourceId },
+      sessionId: pending === undefined ? undefined : pending.forkId,
       config: relaunch.config(),
     });
     this.initializeControl();
@@ -1880,6 +1903,15 @@ export class ClaudeStreamSession {
           this.reportResumedMcp(initMcp);
         }
         this.observeResume(event);
+        if (
+          this.pendingFork !== undefined &&
+          event['type'] === 'result' &&
+          event['is_error'] !== true
+        ) {
+          const settled = this.pendingFork.forkId;
+          this.pendingFork = undefined;
+          this.onForkSettled?.(settled);
+        }
 
         const wasBusy = this.state.busy;
         const next = applyStreamEvent(this.state, event);
