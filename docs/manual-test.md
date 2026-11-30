@@ -60,7 +60,10 @@ npm run test:integration:xvfb     # ヘッドレスLinux/WSL（xvfb-runで仮想
   元のタブが無傷のまま同じidで操作できることを確かめる。分岐先のidはIssue #2209以降、
   拡張機能が起動前に決める（`--session-id`）ため、`this.panels`のキーと`threadId`は
   最初から新idで一致する。これは`test/unit/claudeChatViewManager.test.ts`側で検証しており、
-  統合テストとユニットテストを合わせて受入基準を満たす
+  統合テストとユニットテストを合わせて受入基準を満たす。plan modeは元のタブが開いていて
+  plan中のときだけ分岐先へ引き継ぐ（Issue #2217）。実機では、plan modeにしたタブで「分岐」
+  「ここから分岐」「修正」を押し、分岐先がplan modeの表示で始まること、plan mode外のタブからの
+  分岐ではplan modeにならないことを確かめる
 
 履歴一覧は当初、実CLIを呼ばせないために`executablePath`を存在しないパスへ固定する制約と
 `ProviderRegistry.available()`の仕様（実行ファイルを解決できないプロバイダを一覧からまるごと

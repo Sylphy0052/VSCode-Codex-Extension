@@ -3420,6 +3420,11 @@ export class ClaudeChatViewManager
       // 途中からの分岐の`title`は「分岐」「修正」の見出しで、会話の名前ではない
       ...(cut === undefined ? { initialName: title } : {}),
     });
+    // 元のタブが開いていてplan中なら、分岐先もplan modeで始める（Issue #2217）。
+    // 戻し先（`permissionMode`）は元のタブの値。元のタブが閉じていれば引き継がない
+    if (source?.session.getState().planMode === true) {
+      entry.session.setPlanMode(true, entry.permissionMode);
+    }
     await this.persistModelSettings(entry, forkId);
     return { entry, forkId };
   }
