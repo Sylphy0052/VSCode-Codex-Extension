@@ -762,6 +762,12 @@ export interface ChatState {
    */
   queued: QueuedMessage[];
   /**
+   * 利用者が待ち行列から取り消した指示（新しい順に末尾へ足し、直近`MAX_CANCELLED_QUEUED`件だけ持つ）。
+   * 待ち行列から消えた理由が「送られた」のか「取り消した」のかを、外から推測せず見分けるために残す
+   * （ローカルレビュー指摘の照合。Issue #1381）。
+   */
+  cancelledQueued: { id?: string; text: string }[];
+  /**
    * 応答中に送り、CLIの取り込みを待っている指示（Issue #2022。Claude Codeのみ）。
    *
    * 残っている間は走っているターンが続くため、`result`が来ても応答中のままにする。
@@ -990,6 +996,7 @@ export const initialChatState: ChatState = {
   streamingMessageId: undefined,
   completedBlockOffset: undefined,
   queued: [],
+  cancelledQueued: [],
   held: [],
   items: [],
   approvals: [],
@@ -2159,15 +2166,35 @@ export function popLastQueued(state: ChatState): {
   if (last === undefined) {
     return { message: undefined, next: state };
   }
-  return { message: last, next: { ...state, queued: state.queued.slice(0, -1) } };
+  return {
+    message: last,
+    next: {
+      ...state,
+      queued: state.queued.slice(0, -1),
+      cancelledQueued: recordCancelled(state, last),
+    },
+  };
+}
+
+/** 取り消した指示を`cancelledQueued`へ足した新しい配列。上限を超えたら古いものから捨てる。 */
+const MAX_CANCELLED_QUEUED = 20;
+function recordCancelled(state: ChatState, message: QueuedMessage): ChatState['cancelledQueued'] {
+  const entry =
+    message.id === undefined ? { text: message.text } : { id: message.id, text: message.text };
+  return [...state.cancelledQueued, entry].slice(-MAX_CANCELLED_QUEUED);
 }
 
 /** 待機中の指示を1件取り消す。 */
 export function removeQueued(state: ChatState, index: number): ChatState {
-  if (index < 0 || index >= state.queued.length) {
+  const target = state.queued[index];
+  if (target === undefined) {
     return state;
   }
-  return { ...state, queued: state.queued.filter((_, i) => i !== index) };
+  return {
+    ...state,
+    queued: state.queued.filter((_, i) => i !== index),
+    cancelledQueued: recordCancelled(state, target),
+  };
 }
 
 export function clearQueue(state: ChatState): ChatState {

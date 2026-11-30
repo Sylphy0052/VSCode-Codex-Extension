@@ -49,6 +49,7 @@ export const initialClaudeState: ChatState = {
   streamingMessageId: undefined,
   completedBlockOffset: undefined,
   queued: [],
+  cancelledQueued: [],
   held: [],
   items: [],
   approvals: [],
