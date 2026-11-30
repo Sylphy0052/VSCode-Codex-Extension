@@ -1223,7 +1223,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     treeDataProvider: attention,
     showCollapseAll: false,
   });
-  // キュー待ちの指摘は、待ち行列から消えたら送られたものとし、会話が閉じていたら失敗とする
+  // キュー待ちの指摘は、待ち行列から消えたら送られたもの（利用者の取り消しは会話が記録する）、
+  // 会話が閉じていたら失敗とする
   const reconcileQueuedReviewFeedback = (): void => {
     for (const { id, to } of reconcileQueuedFeedback(
       reviewFeedbackStore.list(),
@@ -1463,6 +1464,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         reviewFeedbackStore.transition(record.id, 'sending');
         let failure: ReviewFailureReason | undefined;
         let queued = false;
+        let queuedId: string | undefined;
         if (!stillEligible()) {
           failure = 'stale';
         } else {
@@ -1478,6 +1480,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           }
           if (sent === 'queued') {
             queued = true;
+            // 取り消しを照合できるよう、積まれた項目のidを控える（同じ本文なら最後のもの）
+            const queuedState =
+              target.session.provider === 'codex'
+                ? chat.getChatState(target.session.threadId)
+                : claudeChat.getChatState(target.session.threadId);
+            queuedId = queuedState?.queued.filter((m) => m.text.includes(payload)).at(-1)?.id;
             void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
           }
           failure = reviewFailureOf(sent);
@@ -1485,6 +1493,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         reviewFeedbackStore.transition(
           record.id,
           failure === undefined ? (queued ? 'queued' : 'sent') : failureState(failure),
+          queuedId,
         );
         reconcileQueuedReviewFeedback();
         refreshAttention();
@@ -1547,7 +1556,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   context.subscriptions.push(
     attention,
     attentionView,
-    chat.onDidChangeState(refreshAttention),
+    chat.onDidChangeState(() => {
+      reconcileQueuedReviewFeedback();
+      refreshAttention();
+    }),
     claudeChat.onDidChangeState(() => {
       reconcileQueuedReviewFeedback();
       refreshAttention();

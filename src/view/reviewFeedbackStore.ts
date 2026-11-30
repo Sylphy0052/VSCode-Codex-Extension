@@ -31,6 +31,8 @@ export interface ReviewFeedbackRecord {
   readonly endLine: number;
   readonly comment: string;
   readonly payload: string;
+  /** キュー待ちになったときの待ち行列の項目id。取り消しの照合に使う。旧データには無い。 */
+  readonly queuedId?: string;
   readonly state: ReviewFeedbackState;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -102,15 +104,25 @@ function prune(records: ReviewFeedbackRecord[], now: number): ReviewFeedbackReco
 
 /** 照合に必要な会話状態の最小部分。 */
 export interface ReconcileChatState {
-  readonly queued: readonly { readonly text: string }[];
-  readonly items: readonly { readonly kind: string; readonly text: string }[];
+  readonly queued: readonly { readonly id?: string; readonly text: string }[];
+  readonly cancelledQueued: readonly { readonly id?: string; readonly text: string }[];
+}
+
+/** 指摘と待ち行列の項目が同じものか。idがあればidで、無ければ（旧データ）本文で見る。 */
+function isSameMessage(
+  r: ReviewFeedbackRecord,
+  m: { readonly id?: string; readonly text: string },
+): boolean {
+  return r.queuedId === undefined ? m.text.includes(r.payload) : m.id === r.queuedId;
 }
 
 /**
  * キュー待ちの指摘の行き先を決める。会話が無ければ失敗。待ち行列に残っていれば据え置き。
- * 待ち行列から消えていて会話に同じ本文の利用者発話があれば送信済み、無ければ利用者が
- * 取り消したものとして破棄する。会話の履歴が上限で落ちた場合は送信済みでも破棄と
- * 判定し得る（限界）。
+ * 待ち行列から消えていたら、会話が記録した取り消しに当たるものだけ破棄し、それ以外は
+ * 送信済みとする。会話の履歴からの推測はしない（履歴が上限で落ちても結果が変わらない）。
+ * 限界: 取り消しの記録は直近の一定件数だけで、照合より前にそれを超えて取り消されると
+ * 送信済み扱いになる。待ち行列から取り出した後に送信が失敗して積み直された場合も、
+ * その間に照合が走ると送信済み扱いになる。
  */
 export function reconcileQueuedFeedback(
   records: readonly ReviewFeedbackRecord[],
@@ -122,11 +134,9 @@ export function reconcileQueuedFeedback(
     const state = getState(r.provider, r.threadId);
     if (state === undefined) {
       result.push({ id: r.id, to: 'failed' });
-    } else if (!state.queued.some((m) => m.text.includes(r.payload))) {
-      const delivered = state.items.some(
-        (i) => i.kind === 'userMessage' && i.text.includes(r.payload),
-      );
-      result.push({ id: r.id, to: delivered ? 'sent' : 'discarded' });
+    } else if (!state.queued.some((m) => isSameMessage(r, m))) {
+      const cancelled = state.cancelledQueued.some((m) => isSameMessage(r, m));
+      result.push({ id: r.id, to: cancelled ? 'discarded' : 'sent' });
     }
   }
   return result;
@@ -146,6 +156,7 @@ function isRecord(value: unknown): value is ReviewFeedbackRecord {
     typeof v.endLine === 'number' &&
     typeof v.comment === 'string' &&
     typeof v.payload === 'string' &&
+    (v.queuedId === undefined || typeof v.queuedId === 'string') &&
     typeof v.state === 'string' &&
     STATES.includes(v.state) &&
     typeof v.createdAt === 'number' &&
@@ -200,10 +211,11 @@ export class ReviewFeedbackStore {
   }
 
   /** 状態を遷移させる。不正な遷移・未知のidは例外。同じ指摘の二重送信は `draft` 以外から `sending` へ進めないことで防ぐ。 */
-  transition(id: string, to: ReviewFeedbackState): ReviewFeedbackRecord {
+  transition(id: string, to: ReviewFeedbackState, queuedId?: string): ReviewFeedbackRecord {
     const current = this.get(id);
     if (current === undefined) throw new Error(`レビュー指摘が見つかりません: ${id}`);
-    const next = transitionRecord(current, to, this.now());
+    const moved = transitionRecord(current, to, this.now());
+    const next = queuedId === undefined ? moved : { ...moved, queuedId };
     this.records = prune(
       this.records.map((r) => (r.id === id ? next : r)),
       next.updatedAt,

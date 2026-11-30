@@ -108,27 +108,45 @@ describe('reconcileQueuedFeedback', () => {
     createdAt: 1,
     updatedAt: 1,
   });
-  const chatState = (queued: string[], users: string[]) => ({
+  const chatState = (queued: string[], cancelled: string[] = []) => ({
     queued: queued.map((text) => ({ text })),
-    items: users.map((text) => ({ kind: 'userMessage', text })),
+    cancelledQueued: cancelled.map((text) => ({ text })),
+  });
+  const withIds = (
+    queued: [string, string][],
+    cancelled: [string, string][] = [],
+  ): ReturnType<typeof chatState> => ({
+    queued: queued.map(([id, text]) => ({ id, text })),
+    cancelledQueued: cancelled.map(([id, text]) => ({ id, text })),
   });
 
   it('待ち行列に残っていれば据え置く（codexも対象）', () => {
     const r = [rec('a', 'codex', 'queued'), rec('b', 'claude', 'queued')];
-    const out = reconcileQueuedFeedback(r, (_p, _t) => chatState(['x payload-a', 'payload-b'], []));
+    const out = reconcileQueuedFeedback(r, (_p, _t) => chatState(['x payload-a', 'payload-b']));
     expect(out).toEqual([]);
   });
-  it('待ち行列から消え発話が残っていればsent', () => {
+  it('待ち行列から消え、取り消しの記録が無ければsent（履歴は見ない）', () => {
     const r = [rec('a', 'codex', 'queued')];
-    expect(reconcileQueuedFeedback(r, () => chatState([], ['hi payload-a']))).toEqual([
-      { id: 'a', to: 'sent' },
-    ]);
+    expect(reconcileQueuedFeedback(r, () => chatState([]))).toEqual([{ id: 'a', to: 'sent' }]);
   });
-  it('待ち行列から消え発話も無ければ取り消しとしてdiscarded', () => {
+  it('待ち行列から消え、取り消しの記録があればdiscarded', () => {
     const r = [rec('a', 'claude', 'queued')];
-    expect(reconcileQueuedFeedback(r, () => chatState([], []))).toEqual([
+    expect(reconcileQueuedFeedback(r, () => chatState([], ['x payload-a']))).toEqual([
       { id: 'a', to: 'discarded' },
     ]);
+  });
+  it('queuedIdがあればidで照合する。同じ本文の別項目の取り消しには巻き込まれない', () => {
+    const r = [{ ...rec('a', 'claude', 'queued'), queuedId: 'q2' }];
+    // 本文は同じだが、取り消されたのはq1。q2は消えているので送信済み
+    expect(reconcileQueuedFeedback(r, () => withIds([], [['q1', 'payload-a']]))).toEqual([
+      { id: 'a', to: 'sent' },
+    ]);
+    // q2が取り消された
+    expect(
+      reconcileQueuedFeedback(r, () => withIds([['q1', 'payload-a']], [['q2', 'payload-a']])),
+    ).toEqual([{ id: 'a', to: 'discarded' }]);
+    // q2が残っている間は同じ本文のq1が無くても据え置き
+    expect(reconcileQueuedFeedback(r, () => withIds([['q2', 'payload-a']]))).toEqual([]);
   });
   it('会話が無ければfailed。queued以外は触らない', () => {
     const r = [rec('a', 'codex', 'queued'), rec('b', 'codex', 'sent')];

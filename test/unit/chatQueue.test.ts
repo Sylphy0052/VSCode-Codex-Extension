@@ -69,6 +69,7 @@ describe('popLastQueued', () => {
     const { message, next } = popLastQueued(state);
     expect(message?.text).toBe('2つめ');
     expect(next.queued.map((q) => q.text)).toEqual(['1つめ']);
+    expect(next.cancelledQueued).toEqual([{ id: message?.id, text: '2つめ' }]);
   });
 
   it('空なら取り出せない', () => {
@@ -81,7 +82,19 @@ describe('popLastQueued', () => {
 describe('removeQueued', () => {
   it('指定した位置だけ取り消す', () => {
     const state = enqueue(enqueue(enqueue(busy, 'a'), 'b'), 'c');
-    expect(removeQueued(state, 1).queued.map((q) => q.text)).toEqual(['a', 'c']);
+    const next = removeQueued(state, 1);
+    expect(next.queued.map((q) => q.text)).toEqual(['a', 'c']);
+    expect(next.cancelledQueued).toEqual([{ id: state.queued[1]?.id, text: 'b' }]);
+  });
+
+  it('取り消しの記録は直近の20件だけ残る。範囲外では記録しない', () => {
+    let state = busy;
+    for (let i = 0; i < 25; i++) {
+      state = removeQueued(enqueue(state, `m${String(i)}`), 0);
+    }
+    expect(state.cancelledQueued).toHaveLength(20);
+    expect(state.cancelledQueued[19]?.text).toBe('m24');
+    expect(removeQueued(state, 3)).toBe(state);
   });
 
   it('範囲外は何もしない', () => {
