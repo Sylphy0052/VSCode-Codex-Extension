@@ -690,6 +690,38 @@ describe('ClaudeChatViewManager', () => {
       expect(forked?.modelSettings).toMatchObject({ model: 'opus', effort: 'high' });
     });
 
+    it.each([
+      { planMode: true, expected: [[true, 'acceptEdits']] },
+      { planMode: false, expected: [] },
+    ])(
+      '元のタブのplan modeが$planModeのとき、分岐先のsetPlanModeは$expected（Issue #2217）',
+      async ({ planMode, expected }) => {
+        const calls = stubStart();
+        const setPlanMode = vi
+          .spyOn(ClaudeStreamSession.prototype, 'setPlanMode')
+          .mockImplementation(() => undefined);
+        const { manager } = createManager();
+        await manager.openFork('origin-session-id', '元', '/workspace/root');
+        const firstId = calls[0]?.sessionId as string;
+        const panels = (
+          manager as unknown as {
+            panels: Map<string, { permissionMode: string; session: { getState: () => unknown } }>;
+          }
+        ).panels;
+        const source = panels.get(firstId);
+        if (source === undefined) {
+          throw new Error('元のタブがありません');
+        }
+        source.permissionMode = 'acceptEdits';
+        vi.spyOn(source.session, 'getState').mockReturnValue({ planMode });
+        setPlanMode.mockClear();
+
+        await manager.openFork(firstId, '元 (fork)', '/workspace/root');
+
+        expect(setPlanMode.mock.calls).toEqual(expected);
+      },
+    );
+
     it('元のタブが閉じていれば、元idの保存値（model/effort）を分岐先へ引き継ぐ', async () => {
       const calls = stubStart();
       const sessionSettings = new SessionModelSettingsStore();
