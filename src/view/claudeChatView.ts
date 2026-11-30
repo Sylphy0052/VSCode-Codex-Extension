@@ -41,7 +41,14 @@ import {
 import { isAskUserQuestionSelections } from '../claude/askUserQuestion';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { debugLogCandidates } from '../claude/cliLocator';
-import { describeForkFromTurnError } from '../claude/forkFromTurn';
+import {
+  createForkPointFinder,
+  describeForkLaunchFailure,
+  findForkPoint,
+  type ForkPoint,
+} from '../claude/forkPoint';
+import { isSessionId } from '../codex/argvBuilder';
+import type { LaunchTarget } from '../codex/types';
 import { SecondOpinionRegistry } from '../secondOpinion/run';
 import {
   approveSecondOpinionHandoff,
@@ -71,6 +78,7 @@ import { canShutdownIdle } from '../claude/idleShutdown';
 import {
   ClaudeStreamSession,
   type ClaudeSpawnPort,
+  type ForkLaunchOutcome,
   type ResumeOutcome,
 } from '../claude/streamSession';
 import { createTranscriptBuilder } from '../claude/transcript';
@@ -335,6 +343,7 @@ import {
 } from '../provider/approvalLevel';
 import { lowPrioritySpawn } from '../claude/lowPrioritySpawn';
 import type { ClaudeConfig } from '../claude/types';
+import type { MementoLike } from '../util/memento';
 import { pinKeyFor, type PinnedSessionStore } from '../util/pinnedSessions';
 import type {
   ClaudeEditableKey,
@@ -532,6 +541,107 @@ interface ChatSettingsPayload {
 
 const VIEW_TYPE = 'claude.chat';
 const LABEL = 'Claude Code';
+/** 最初のresult前の分岐を保存するmementoのキー（Issue #2209）。 */
+const PENDING_FORKS_KEY = 'claude.pendingForks';
+
+/**
+ * 未確定の分岐の保存内容。`permissionMode`は元タブが開いていたときだけ入る。
+ * `cut`は途中の発言からの分岐のときだけ入り、休止の後の再開・復元でも同じ位置で切って起動する。
+ */
+interface PendingForkRecord {
+  sourceId: string;
+  cwd: string;
+  permissionMode?: string;
+  cut?: ForkCut;
+}
+
+/**
+ * 途中の発言からの分岐で切る位置（Issue #2210）。`resumeAt`はCLIへ渡す`--resume-session-at`の値
+ * （対象の発言の`parentUuid`）、`targetUuid`は履歴の表示を切る対象の発言のid。
+ */
+interface ForkCut {
+  targetUuid: string;
+  resumeAt: string;
+}
+
+type TranscriptView = {
+  items: ChatState['items'];
+  todos: ChatState['todos'];
+  todoHistory: ChatState['todoHistory'];
+};
+
+/**
+ * 分岐先のタブに出す履歴。途中の発言からの分岐では対象の発言の手前までにする。TODOは対象より
+ * 後の状態を含みうるため引き継がない。
+ */
+function cutTranscript(transcript: TranscriptView, cut: ForkCut | undefined): TranscriptView {
+  if (cut === undefined) {
+    return transcript;
+  }
+  const index = transcript.items.findIndex((item) => item.id === cut.targetUuid);
+  return {
+    items: index < 0 ? transcript.items : transcript.items.slice(0, index),
+    todos: [],
+    todoHistory: [],
+  };
+}
+
+/** 分岐のときに入力欄へ戻す内容（対象の発言の本文と画像のdata URL）。 */
+interface ComposerPrefill {
+  text: string;
+  images: string[];
+}
+
+/**
+ * 対象の発言の本文と画像。transcriptから復元した発言は画像を持たない（表示用の解析が拾わない）
+ * ので、本文だけになる。
+ */
+function composerPrefillOf(items: ChatState['items'], targetUuid: string): ComposerPrefill {
+  const item = items.find((i) => i.id === targetUuid && i.kind === 'userMessage');
+  return {
+    text: item?.text ?? '',
+    images: (item?.images ?? [])
+      .map((image) => image.dataUrl)
+      .filter((url): url is string => typeof url === 'string' && url !== ''),
+  };
+}
+
+/**
+ * 書き直しで、分岐先の起動の成否を待つ上限。CLIは最初の発言を受けるとすぐ`system/init`を返し、
+ * 切る位置の誤りや古いCLIでは入力を待たずに終了する（実測、CLI 2.1.332）。上限まで何も
+ * 届かなければ送れたものとして扱う（分岐先のタブは開いたままで、そこで続きを見られる）。
+ */
+const FORK_LAUNCH_WAIT_MS = 30_000;
+
+function waitForkLaunch(succeeded: Promise<boolean>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(true), FORK_LAUNCH_WAIT_MS);
+  });
+  return Promise.race([succeeded, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * 保存値の`cut`を読む。mementoの中身は手で書き換えられうるので、起動引数になる`resumeAt`は
+ * argvBuilderも検証するが、ここでも形を確かめて崩れていれば切らずに扱う。
+ */
+function readForkCut(value: unknown): ForkCut | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const targetUuid = record['targetUuid'];
+  const resumeAt = record['resumeAt'];
+  return typeof targetUuid === 'string' && typeof resumeAt === 'string' && isSessionId(resumeAt)
+    ? { targetUuid, resumeAt }
+    : undefined;
+}
+
+function forkTarget(sourceId: string, cut: ForkCut | undefined): LaunchTarget {
+  return cut === undefined
+    ? { kind: 'fork', sessionId: sourceId }
+    : { kind: 'fork', sessionId: sourceId, resumeSessionAt: cut.resumeAt };
+}
 /** アカウントの使用率を見に行く周期。実際の取得間隔は`ClaudeUsageProbe`が決める（Issue #1924）。 */
 const ACCOUNT_POLL_INTERVAL_MS = 2 * 60_000;
 /** 切り替え直後の強制取得が失敗してから取り直すまでの待ち。取得権の再試行の間隔と揃える。 */
@@ -705,6 +815,8 @@ export class ClaudeChatViewManager
     private readonly accounts?: AccountAutoSwitcher,
     /** `/usage`から5時間枠と週次を読めたときの受け取り先（Issue #2174。Mission Controlの見込み用）。 */
     onUsageSlots?: (probed: ProbedSlots | undefined) => void,
+    /** 最初のresult前の分岐（分岐先id → 元id・cwd）の保存先（Issue #2209）。無ければ保存しない。 */
+    private readonly pendingForks?: MementoLike,
   ) {
     super(pinnedSessions, 'claude');
     this.catalog = new CommandCatalog(fs);
@@ -931,7 +1043,8 @@ export class ClaudeChatViewManager
       return;
     }
     const commands = await this.listSlashCommands(entry);
-    void entry.panel.webview.postMessage({ type: 'commands', commands });
+    // 一覧を作る間にタブが閉じられうる（分岐先の起動に失敗したときなど、Issue #2210）
+    void entry.panel?.webview.postMessage({ type: 'commands', commands });
   }
 
   /** `/`の候補。タブの入力欄とMission Controlの補完（Issue #2158）が同じ一覧を使う。 */
@@ -3235,70 +3348,115 @@ export class ClaudeChatViewManager
   /**
    * セッション全体を分岐して開く（issue #218、design.md §14.40）。
    *
-   * `-r <id> --fork-session` はCLIが分岐先の新しいセッションidを自分で振る。Codexのように
-   * idを起動前にこちらで決めて渡す手段が無い（`argvBuilder.ts`の`targetArgs`参照）ため、
-   * `ClaudeStreamSession.start()`へは`sessionId: undefined`を渡す。これにより
-   * `state.threadId`はこのタブが生きている間ずっと確定しないままになる
-   * （`streamSession.ts`の`start()`が`options.target.kind === 'resume'`のときだけ
-   * `target.sessionId`を採用し、それ以外は`options.sessionId`＝`undefined`をそのまま
-   * 使うため）。`threadId`が`undefined`のままだと、`dispatch()`の作業記録
-   * （`onActivity`呼び出し）は`sessionId !== undefined`のガードで送らず、
-   * `chatScript.ts`の`apply()`も`state.threadId`が真値でなければ`vscode.setState`を
-   * 呼ばない。つまり復元（`restorePanel`）にも作業記録（design.md §16.12）にも乗らない、
-   * という仕様どおりの挙動が、特別な分岐を足さなくても自然に成り立つ。
+   * 分岐先のidは拡張機能が起動前に決め、`-r <元> --fork-session --session-id <新>`で起動する
+   * （Issue #2209）。panelsのキー・`threadId`・メッセージング用MCP・設定の保存・履歴の表示を
+   * 最初から新idで行うので、resumeしたタブ（`openThread`）と同じに扱われる。元のタブが
+   * 開いていれば承認方法・model・effortを引き継ぐ。
    *
-   * `this.panels`のキーだけは実セッションidと衝突しないよう`fork:`を接頭辞にした合成キー
-   * にする（実CLIのセッションidは常にUUID形式でこの接頭辞を含まない）。このキーは
-   * ローカルの管理にしか使わず、CLIへは渡らない。
-   *
-   * 黙って「復元されないタブ」を作らないため（issue #218の受入基準）、開いた直後に
-   * その旨を会話へ1行残す。事前の確認ダイアログにはしなかった。分岐そのものは元の
-   * セッションを傷つけない可逆な操作で、`openDebugLog`（issue #205、design.md §14.39）
-   * と同じく「壊れる・戻せない操作ではない」ため、都度の確認より会話に残る記録のほうが
-   * 低摩擦かつ後から見返せると判断した。
+   * 最初のresultが届くまで分岐先のtranscriptは無いため、それまでは元idと新idの組を
+   * 保存し、休止からの再開・再読込の復元では元idからの分岐で起動し直す。
    */
   async openFork(sessionId: string, title: string, cwd: string | undefined): Promise<void> {
+    await this.startForkedTab(sessionId, title, cwd, undefined);
+  }
+
+  /**
+   * 分岐先のタブを開いて起動する。`openFork`と`openForkFromTurn`で共用する（Issue #2209）。
+   * `cut`を渡すと途中の発言からの分岐になり、`--resume-session-at`でその発言の手前まで切り詰めて
+   * 起動する。履歴も元のtranscriptを対象の発言の手前で切って出す（Issue #2210）。
+   * 起動の成否は`onLaunch`へ返す（起動前に割り当てるので、早い失敗も取りこぼさない）。
+   * `taskConfig`は引き継がない。
+   */
+  private async startForkedTab(
+    sourceId: string,
+    title: string,
+    cwd: string | undefined,
+    cut: ForkCut | undefined,
+    onLaunch?: (outcome: ForkLaunchOutcome) => void,
+  ): Promise<{ entry: ClaudePanel; forkId: string } | undefined> {
     const folder = cwd ?? currentWorkspaceFolder()?.uri.fsPath;
     if (folder === undefined) {
       void vscode.window.showErrorMessage('作業ディレクトリを特定できませんでした');
-      return;
+      return undefined;
     }
 
+    // 元のタブが開いていればその設定、無ければ元idの保存値を引き継ぐ
+    const source = this.panels.get(sourceId);
+    const forkId = randomSessionId();
     const entry = this.buildEntry(
       folder,
       `${LABEL}: ${title}`,
       false,
       undefined,
       undefined,
-      this.initialModelSettings(undefined, sessionId),
+      source !== undefined
+        ? { ...source.modelSettings }
+        : this.initialModelSettings(undefined, sourceId),
+      false,
+      source?.permissionMode,
     );
     this.showPanel(entry, false);
-    this.panels.set(`fork:${randomUUID()}`, entry);
+    this.panels.set(forkId, entry);
+    // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
+    this.registerSessionMessaging(entry, forkId);
+    const transcript = cutTranscript(await this.readTranscript(sourceId), cut);
+    // 最初のresultまで分岐先のtranscriptは無い。再読込で復元するときは元idから分岐し直す
+    await this.savePendingFork(forkId, {
+      sourceId,
+      cwd: folder,
+      permissionMode: entry.permissionMode,
+      ...(cut === undefined ? {} : { cut }),
+    });
+    entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
+    entry.session.onForkLaunch = onLaunch;
     entry.session.start({
       cwd: folder,
-      target: { kind: 'fork', sessionId },
-      sessionId: undefined,
+      target: forkTarget(sourceId, cut),
+      sessionId: forkId,
       config: this.configFor(entry),
+      initialItems: transcript.items,
+      initialTodos: transcript.todos,
+      initialTodoHistory: transcript.todoHistory,
+      // 途中からの分岐の`title`は「分岐」「修正」の見出しで、会話の名前ではない
+      ...(cut === undefined ? { initialName: title } : {}),
     });
-    entry.session.noteLocalEvent(
-      `forkNotice:${randomUUID()}`,
-      'このタブは元のセッションを分岐したものです。新しいセッションidはCLIが振るため拡張機能からは追跡できず、このタブはウィンドウ再読み込み後の復元と作業記録（日報・週報）の対象外になります。',
-    );
+    await this.persistModelSettings(entry, forkId);
+    return { entry, forkId };
+  }
+
+  /** 未確定の分岐の保存を直列化する鎖。読んで書き戻す更新が重ならないようにする。 */
+  private pendingForkWrites: Promise<void> = Promise.resolve();
+
+  /** 未確定の分岐（分岐先id → 元id・cwd・承認方法）の保存。`record`が`undefined`なら消す。 */
+  private savePendingFork(forkId: string, record: PendingForkRecord | undefined): Promise<void> {
+    const store = this.pendingForks;
+    if (store === undefined) {
+      return Promise.resolve();
+    }
+    const run = async (): Promise<void> => {
+      const all = { ...store.get<Record<string, PendingForkRecord>>(PENDING_FORKS_KEY, {}) };
+      if (record === undefined) {
+        delete all[forkId];
+      } else {
+        all[forkId] = record;
+      }
+      await store.update(PENDING_FORKS_KEY, all);
+    };
+    const next = this.pendingForkWrites.then(run, run);
+    this.pendingForkWrites = next.catch(() => undefined);
+    return next;
   }
 
   /**
-   * 会話の途中のターンから分岐する（issue #333、design.md §14.61）。Codex画面の
+   * 会話の途中の発言から分岐する（issue #333、Issue #2210、design.md §14.61）。Codex画面の
    * 「ここから分岐」（`chatView.ts`の`forkFrom`）に相当する、Claude Code版の入口。
    *
-   * 対象は`chatScript.ts`の`turnForkTarget`（`SHOW_TURN_FORK`）が渡す、押した発言自身の
-   * uuid。`entry.session.threadId`が未確定（`system/init`をまだ受け取っていない、または
-   * CLIが異常終了した後）の間は分岐先を特定できないため実行しない。ボタンが押せているのに
-   * 無言で何も起きないと壊れているように見える（issue #340横断レビュー指摘）ため、
-   * その旨を通知する。
-   *
+   * 対象は`chatScript.ts`の`turnForkTarget`（`SHOW_TURN_FORK`）が渡す、押した発言自身のuuid。
    * `resendText`を渡すと「送った指示を書き直して送り直す」（issue #1073）になる。
-   * 戻り先の決め方も開くタブも分岐と同じで、違いは戻し切ったあとに入力欄へ本文を挿すか
-   * （分岐）、書き直した本文をそのまま送るか（書き直し）だけ。
+   *
+   * どう終わっても（成功・失敗・中止）、元のタブへ`forkFailed`を送って分岐ボタンを押せる状態に
+   * 戻す。書き直しのときは`editResendResult`で成否を返し、送れなかったときは編集欄を本文入りの
+   * まま残させる。
    */
   private async forkFromTurn(
     entry: ClaudePanel,
@@ -3306,131 +3464,197 @@ export class ClaudeChatViewManager
     resendText?: string,
     restoreFiles = false,
   ): Promise<void> {
-    if (restoreFiles && entry.session.getState().busy) {
-      void vscode.window.showErrorMessage('実行中の会話を停止してからファイルを戻してください');
-      return;
+    let sent = false;
+    try {
+      sent = await this.tryForkFromTurn(entry, targetUuid, resendText, restoreFiles);
+    } catch (e) {
+      this.reportError(e);
     }
-    const threadId = entry.session.threadId;
-    if (threadId === undefined) {
-      void vscode.window.showErrorMessage(
-        'セッションidが確定していないため分岐できません。応答が始まってからやり直してください。',
-      );
-      return;
+    void entry.panel?.webview.postMessage({ type: 'forkFailed', turnId: targetUuid });
+    if (resendText !== undefined) {
+      void entry.panel?.webview.postMessage({ type: 'editResendResult', ok: sent });
     }
-    const userMessageUuids = entry.session
-      .getState()
-      .items.filter((item) => item.kind === 'userMessage')
-      .map((item) => item.id);
-
-    await this.openForkFromTurn(
-      threadId,
-      resendText === undefined ? '分岐' : '修正',
-      entry.cwd,
-      userMessageUuids,
-      targetUuid,
-      resendText,
-      restoreFiles ? async () => this.rewindFiles(entry, targetUuid, true) : undefined,
-    );
   }
 
   /**
-   * 指定したターンの手前までを引き継いだ新しいセッションを、新しいタブで開く
-   * （issue #333、design.md §14.61）。
+   * 押したときの事前検証をして、分岐先を開く。開けたら`true`。
    *
-   * `openFork`（セッション全体の分岐）と同じ経路でまずforkし、開いた新しいセッションへ
-   * `rewind_conversation`を逐次送って対象の発言の手前まで戻す（`ClaudeStreamSession.
-   * rewindConversationToTurn`参照）。元のセッション（`sessionId`が指す会話）へは
-   * 一切送らない。ファイルは巻き戻らない（design.md §14.61）。
+   * 切る位置は元のtranscript（生のjsonl）で対象の発言の`parentUuid`を引いて決める
+   * （`forkPoint.ts`）。compactより前の発言・見つからない発言・応答中の会話では、タブを開かずに
+   * 理由を出して止める。対象が会話の最初の発言なら、分岐ではなく新しい会話として開く。
    *
-   * 戻し切れると応答の`prefillText`（対象の発言本文）を入力欄へ挿す。既存の
-   * `insertComposerText`（issue #292、エディタの選択範囲を挿す機構）をそのまま流用する
-   * （新しいタブの入力欄は空のため、追記と設定は同じ結果になる）。
+   * ファイルも戻す書き直しでは、ファイルを戻してから分岐先を開く（送った本文が戻した後の
+   * ファイルで動くように）。そのため分岐先の起動に失敗しても、戻したファイルはそのまま残る。
+   */
+  private async tryForkFromTurn(
+    entry: ClaudePanel,
+    targetUuid: string,
+    resendText: string | undefined,
+    restoreFiles: boolean,
+  ): Promise<boolean> {
+    const fail = (message: string): false => {
+      void vscode.window.showErrorMessage(message);
+      return false;
+    };
+    if (entry.session.getState().busy) {
+      return fail('応答が終わってから分岐してください');
+    }
+    const threadId = entry.session.threadId;
+    if (threadId === undefined) {
+      return fail(
+        'セッションidが確定していないため分岐できません。応答が始まってからやり直してください。',
+      );
+    }
+    const point = await this.findForkPoint(threadId, targetUuid);
+    if (point.kind === 'beforeCompact') {
+      return fail('compactより前の発言からは分岐・修正できません');
+    }
+    if (point.kind === 'notFound') {
+      return fail('この発言を会話の記録（transcript）から見つけられないため分岐できません');
+    }
+    if (restoreFiles && !(await this.rewindFiles(entry, targetUuid, true))) {
+      // 取り消し・失敗: 分岐は開かず、呼び出し側が編集欄を本文入りのまま残す
+      return false;
+    }
+    const prefill = composerPrefillOf(entry.session.getState().items, targetUuid);
+    const opened =
+      point.kind === 'first'
+        ? await this.openFromFirstTurn(entry, resendText, prefill)
+        : await this.openForkFromTurn(
+            threadId,
+            resendText === undefined ? '分岐' : '修正',
+            entry.cwd,
+            { targetUuid, resumeAt: point.resumeAt },
+            resendText,
+            prefill,
+          );
+    if (!opened && restoreFiles) {
+      void vscode.window.showWarningMessage('ファイルは戻しました。分岐は開けませんでした。');
+    }
+    return opened;
+  }
+
+  /** 元のtranscriptで、対象の発言の切る位置を引く（Issue #2210）。 */
+  private async findForkPoint(sessionId: string, targetUuid: string): Promise<ForkPoint> {
+    const filePath = await this.store.resolveTranscriptPath(sessionId);
+    if (filePath === undefined) {
+      return { kind: 'notFound' };
+    }
+    if (this.fs.forEachLine !== undefined) {
+      const finder = createForkPointFinder(targetUuid);
+      const ok = await this.fs.forEachLine(filePath, (line) => finder.push(line));
+      return ok ? finder.result() : { kind: 'notFound' };
+    }
+    const content = await this.fs.readTextFile(filePath);
+    return content === undefined ? { kind: 'notFound' } : findForkPoint(content, targetUuid);
+  }
+
+  /**
+   * 会話の最初の発言からの分岐・書き直し。引き継ぐ発言が無いので新しい会話として開く
+   * （Codex画面の`editFromStart`と同じ考え方）。元のタブの承認方法・model・effortは引き継ぐ。
+   */
+  private async openFromFirstTurn(
+    source: ClaudePanel,
+    resendText: string | undefined,
+    prefill: ComposerPrefill,
+  ): Promise<boolean> {
+    const sessionId = await this.openNew(
+      source.cwd,
+      undefined,
+      { ...source.modelSettings },
+      false,
+      undefined,
+      source.permissionMode,
+    );
+    const opened = sessionId === undefined ? undefined : this.panels.get(sessionId);
+    if (sessionId === undefined || opened === undefined) {
+      return false;
+    }
+    if (resendText !== undefined) {
+      this.dispatch(opened, resendText);
+      return true;
+    }
+    this.prefillComposer(sessionId, opened, prefill);
+    return true;
+  }
+
+  /**
+   * 指定した発言の手前までを引き継いだ新しいセッションを、新しいタブで開く
+   * （issue #333、Issue #2210、design.md §14.61）。
    *
-   * 逐次rewindが途中で失敗した場合（issue #494のレビュー指摘）は
-   * `ForkFromTurnResult.succeededCount`で2通りに分ける。
-   * - 0件（1件も戻せていない）: fork側のCLIは何も削除していないため、開いたばかりの
-   *   新しいタブを黙って閉じる（`teardown`）。元のタブは無傷なので操作をやり直せる
-   * - 1件以上（途中まで戻ってから失敗）: fork側のCLIは既に一部のユーザー発言を削除済みで、
-   *   タブの会話状態は中途半端。タブは閉じずに残し、`noteLocalEvent`でタブ自身に
-   *   不整合な状態であることを明示し、そのまま入力を続けないよう促す
+   * `-r <元> --fork-session --session-id <新> --resume-session-at <切る位置>`で起動し、起動の時点で
+   * 対象の発言の手前まで切り詰める。元のセッションへは何も送らず、ファイルも戻さない。
+   * 1回の起動で済むので、途中まで戻った状態のタブはできない。
+   *
+   * 分岐のときは対象の発言の本文と画像を入力欄へ戻す。書き直しのときは書き直した本文を
+   * 分岐先の最初の発言として送り、起動の成否（最初の`system/init`か、その前の失敗）が分かるまで
+   * 待つ。起動に失敗したら分岐先のタブを閉じて理由を出す。古いCLIが引数を知らないときは
+   * 更新が要ると伝える（`describeForkLaunchFailure`）。
+   *
+   * 開けて（書き直しは送れて）いれば`true`。
    */
   async openForkFromTurn(
     sessionId: string,
     title: string,
     cwd: string | undefined,
-    userMessageUuids: readonly string[],
-    targetUuid: string,
-    resendText?: string,
-    beforeResend?: () => Promise<boolean>,
-  ): Promise<void> {
-    const folder = cwd ?? currentWorkspaceFolder()?.uri.fsPath;
-    if (folder === undefined) {
-      void vscode.window.showErrorMessage('作業ディレクトリを特定できませんでした');
-      return;
-    }
-
-    const entry = this.buildEntry(
-      folder,
-      `${LABEL}: ${title}`,
-      false,
-      undefined,
-      undefined,
-      this.initialModelSettings(undefined, sessionId),
-    );
-    this.showPanel(entry, false);
-    this.panels.set(`fork:${randomUUID()}`, entry);
-    entry.session.start({
-      cwd: folder,
-      target: { kind: 'fork', sessionId },
-      sessionId: undefined,
-      config: this.configFor(entry),
+    cut: ForkCut,
+    resendText: string | undefined,
+    prefill: ComposerPrefill,
+  ): Promise<boolean> {
+    let settle: (outcome: ForkLaunchOutcome) => void = () => undefined;
+    const launched = new Promise<ForkLaunchOutcome>((resolve) => {
+      settle = resolve;
     });
-    entry.session.noteLocalEvent(
-      `forkNotice:${randomUUID()}`,
-      'このタブは元のセッションを分岐したものです。新しいセッションidはCLIが振るため拡張機能からは追跡できず、このタブはウィンドウ再読み込み後の復元と作業記録（日報・週報）の対象外になります。',
+    const forked = await this.startForkedTab(sessionId, title, cwd, cut, (outcome) =>
+      settle(outcome),
     );
-
-    const result = await vscode.window.withProgress(
+    if (forked === undefined) {
+      return false;
+    }
+    const { entry, forkId } = forked;
+    const succeeded = launched.then((outcome) => {
+      if (outcome.ok) {
+        return true;
+      }
+      this.teardown(entry);
+      void this.savePendingFork(forkId, undefined);
+      void vscode.window.showErrorMessage(
+        `この指示から${title}できませんでした: ${describeForkLaunchFailure(outcome.reason)}`,
+      );
+      return false;
+    });
+    if (resendText === undefined) {
+      // 起動の成否は最初の発言を送るまで分からない。失敗はすぐ届くので、届いたらタブを閉じる
+      void succeeded;
+      this.prefillComposer(forkId, entry, prefill);
+      return true;
+    }
+    this.dispatch(entry, resendText);
+    return vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title:
-          resendText === undefined
-            ? 'この指示から分岐しています…'
-            : 'この指示を書き直して送り直しています…',
+        title: 'この指示を書き直して送り直しています…',
       },
-      () => entry.session.rewindConversationToTurn(userMessageUuids, targetUuid),
+      () => waitForkLaunch(succeeded),
     );
+  }
 
-    if (!result.ok) {
-      const reason = describeForkFromTurnError(result.error);
-      if (result.succeededCount === 0) {
-        // 1件も戻せていない＝fork側のCLIは何も削除していない。新しいタブを黙って
-        // 閉じれば無害（元のタブは無傷）
-        this.teardown(entry);
-        void vscode.window.showErrorMessage(`この指示から分岐できませんでした: ${reason}`);
+  /** 分岐先の入力欄へ、対象の発言の本文と画像を戻す（送信はしない）。 */
+  private prefillComposer(sessionId: string, entry: ClaudePanel, prefill: ComposerPrefill): void {
+    let added = false;
+    prefill.images.forEach((dataUrl, index) => {
+      const result = entry.attachments.add(`image-${index + 1}`, dataUrl);
+      if ('reason' in result) {
+        this.log.warn(`[claude fork] 画像を入力欄へ戻せませんでした: ${result.reason}`);
         return;
       }
-      // 途中まで戻ってから失敗＝fork側のCLIは既に一部のユーザー発言を削除済み。
-      // タブは閉じず、不整合な状態であることを画面上に明示する
-      const warning =
-        'この指示への分岐が途中で失敗しました。会話は一部だけ巻き戻った不整合な状態です。' +
-        `このタブへ入力を続けず、閉じてやり直してください（${reason}）`;
-      entry.session.noteLocalEvent(`forkFromTurnFailed:${randomUUID()}`, warning);
-      void vscode.window.showErrorMessage(warning);
-      return;
+      added = true;
+    });
+    if (added) {
+      this.refreshSettings(entry);
     }
-    // 書き直し（issue #1073）は、戻し切った会話へ書き直した本文をそのまま送る。
-    // 分岐のときだけ、CLIが返した元の本文（prefillText）を入力欄へ挿して人に委ねる
-    if (resendText !== undefined) {
-      if (beforeResend && !(await beforeResend())) return;
-      this.dispatch(entry, resendText);
-      return;
-    }
-    if (result.prefillText !== undefined && result.prefillText !== '') {
-      void entry.panel?.webview.postMessage({
-        type: 'insertComposerText',
-        text: result.prefillText,
-      });
+    if (prefill.text !== '') {
+      this.insertComposerDraft(sessionId, prefill.text);
     }
   }
 
@@ -3943,6 +4167,16 @@ export class ClaudeChatViewManager
       return;
     }
 
+    // 最初のresultの前に再読込された分岐。transcriptがまだ無いので元idから分岐し直す
+    const pendingFork = this.pendingForks?.get<Record<string, PendingForkRecord | undefined>>(
+      PENDING_FORKS_KEY,
+      {},
+    )[sessionId];
+    if (pendingFork !== undefined) {
+      await this.restorePendingFork(panel, sessionId, pendingFork);
+      return;
+    }
+
     // 復元されたパネルはcwdを保持していない。transcriptの素性から取り戻す
     const cwd = (await this.store.resolveCwd(sessionId)) ?? currentWorkspaceFolder()?.uri.fsPath;
     if (cwd === undefined) {
@@ -3974,6 +4208,41 @@ export class ClaudeChatViewManager
       initialTodoHistory: transcript.todoHistory,
       // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
       initialName: this.store.getName(sessionId),
+    });
+  }
+
+  /** 最初のresult前の分岐を、元idからの分岐で起動し直して復元する（Issue #2209）。 */
+  private async restorePendingFork(
+    panel: vscode.WebviewPanel,
+    forkId: string,
+    pending: PendingForkRecord,
+  ): Promise<void> {
+    const entry = this.buildEntry(
+      pending.cwd,
+      LABEL,
+      false,
+      undefined,
+      undefined,
+      this.initialModelSettings(undefined, forkId),
+      false,
+      pending.permissionMode,
+    );
+    this.attachPanel(entry, panel);
+    this.panels.set(forkId, entry);
+    this.registerSessionMessaging(entry, forkId);
+    // 途中の発言からの分岐は、最初の起動と同じ位置で切って起動し直す（Issue #2210）
+    const cut = readForkCut(pending.cut);
+    const transcript = cutTranscript(await this.readTranscript(pending.sourceId), cut);
+    entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
+    entry.session.start({
+      cwd: pending.cwd,
+      target: forkTarget(pending.sourceId, cut),
+      sessionId: forkId,
+      config: this.configFor(entry),
+      initialItems: transcript.items,
+      initialTodos: transcript.todos,
+      initialTodoHistory: transcript.todoHistory,
+      initialName: this.store.getName(forkId),
     });
   }
 
@@ -6145,6 +6414,8 @@ export class ClaudeChatViewManager
    * 2) 対象が無ければ、その旨を伝えて確認ダイアログは出さない
    * 3) 対象ファイルを列挙し「会話は変わらない」ことを明記した確認ダイアログ
    * 4) 承認されたら適用し、結果を必ず画面に返す（成功も失敗も黙って終わらせない）
+   *
+   * 書き直し送信（`resending`）では分岐より先に呼ばれ、`true`のときだけ分岐を開く（Issue #2211）。
    */
   private async rewindFiles(
     entry: ClaudePanel,
@@ -6174,7 +6445,7 @@ export class ClaudeChatViewManager
     }
     const confirmed = resending
       ? (await vscode.window.showWarningMessage(
-          'ファイルも戻して新しいタブへ送り直しますか？',
+          '先にこのタブのファイルを戻し、成功したら新しいタブへ送り直しますか？',
           { modal: true, detail: preview.filesChanged.join('\n') },
           '戻して送信する',
         )) === '戻して送信する'

@@ -32,14 +32,12 @@ export interface IncomingControlRequest {
 /**
  * エラー文言の由来（issue #340横断レビュー指摘）。
  *
- * `rewind_conversation`・`side_question`はどちらも、拡張機能自身が組み立てた文言
- * （セッション未起動・対象が見つからない等、既に利用者向けの日本語）と、CLI側から
- * 読んだ文言（内部実装依存の生の例外文字列、または`turn running`等の列挙的な理由コード）
- * の両方を同じ`error`フィールドで返しうる。呼び出し側の表示関数（`describeForkFromTurnError`
- * `describeSideQuestionError`）がどちらかを判定できないと、非CLI由来の文言まで
- * 汎用文言へ丸めてしまう（＝横断レビューで見つかったバグ）。呼び出し側に文字列パターンで
- * 判定させる代わりに、生成側（`control.ts`・`streamSession.ts`・`forkFromTurn.ts`）が
- * 型で由来を持たせる。
+ * `side_question`は、拡張機能自身が組み立てた文言（セッション未起動等、既に利用者向けの
+ * 日本語）と、CLI側から読んだ文言（内部実装依存の生の例外文字列）の両方を同じ`error`
+ * フィールドで返しうる。呼び出し側の表示関数（`describeSideQuestionError`）がどちらかを
+ * 判定できないと、非CLI由来の文言まで汎用文言へ丸めてしまう（＝横断レビューで見つかった
+ * バグ）。呼び出し側に文字列パターンで判定させる代わりに、生成側（`control.ts`・
+ * `streamSession.ts`）が型で由来を持たせる。
  *
  * - `'cli'`: CLIが返した文言。表示前に呼び出し側で必ず利用者向けの文言へ変換すること
  *   （内部実装の露出を防ぐ）。**判断基準は「文言の値をどこから読んだか」であり、
@@ -463,87 +461,6 @@ export function readRewindFilesResult(response: ControlResponse): RewindFilesRes
     insertions: num(payload['insertions']),
     deletions: num(payload['deletions']),
     error: undefined,
-  };
-}
-
-/**
- * 会話を指定した発言の手前まで戻す要求（issue #333、design.md §14.61）。
- *
- * `rewind_files`（ファイルだけを戻す）とは別物で、会話（transcript上のやり取り）だけを
- * 戻す。ファイルには一切触れない（実測、CLI 2.1.235。design.md §14.61参照）。
- *
- * パラメータはスネークケースの `target_message_uuid`（戻す対象の発言。transcript jsonlの
- * `"type":"user"` 行のトップレベル `uuid`。`message.id` ではない）と
- * `interrupt_if_running`（ターン走行中なら中断してから戻す。省略/falseで走行中だと
- * `turn running` エラーになる）。
- *
- * **対象は実質「現在の最後のユーザー発言」しか指定できない**（対象より後ろに人間由来の
- * ユーザー発言が残っていると `stale target` で拒否される）。途中のターンまで戻すには、
- * 対象以降の発言を新しい順に1件ずつ逐次送る必要がある
- * （`streamSession.ts` の `rewindConversationToTurn` 参照）。
- *
- * **`--fork-session` していないセッション（`-r` のみのresume）へ送ると、元セッションの
- * transcriptが壊れる**（実測: `{"type":"last-prompt","rewound":true,...}` が追記され、
- * 次回resume時に会話が切り捨てられる）。呼び出し側でforkしたセッションにだけ限ること。
- */
-export function buildRewindConversationRequest(
-  requestId: string,
-  targetMessageUuid: string,
-  interruptIfRunning: boolean,
-): string {
-  return buildControlRequest(requestId, {
-    subtype: 'rewind_conversation',
-    target_message_uuid: targetMessageUuid,
-    interrupt_if_running: interruptIfRunning,
-  });
-}
-
-/** `rewind_conversation` の応答を読んだ結果。 */
-export interface RewindConversationResult {
-  rewound: boolean;
-  targetMessageUuid: string | undefined;
-  /** 戻した対象の発言本文。成功時のみ入る。入力欄への差し戻しに使う。 */
-  prefillText: string | undefined;
-  precedingAssistantUuid: string | undefined;
-  /**
-   * 戻せない理由。`turn running` / `stale target` / `target not found` など。
-   *
-   * ここに入るのは常にCLI由来（`origin:'cli'`。issue #340横断レビュー指摘）。
-   * `forkFromTurn.ts`・`streamSession.ts`が組み立てる非CLI由来のエラーは
-   * `ForkFromTurnResult.error`側で別に`origin:'app'`として持つ。
-   */
-  error: OriginatedError | undefined;
-}
-
-/**
- * `rewind_conversation` の応答を読む。
- *
- * **応答は失敗時も `subtype:"success"` の封筒で返る**（実測、CLI 2.1.235）。
- * `readRewindFilesResult` のように `response.ok` で早期に成否を決めてはいけない
- * （`ok` は封筒レベルの成否でしかなく、rewind自体が成功したかは別）。判定は必ず
- * `payload.rewound` で行う。
- *
- * control protocol自体が失敗した場合（`response.ok` が false。応答が壊れている等）だけは
- * rewind要求そのものが届いていないとみなし、`rewound:false` として扱う。
- */
-export function readRewindConversationResult(response: ControlResponse): RewindConversationResult {
-  if (!response.ok) {
-    return {
-      rewound: false,
-      targetMessageUuid: undefined,
-      prefillText: undefined,
-      precedingAssistantUuid: undefined,
-      error: { message: response.error ?? '不明なエラー', origin: 'cli' },
-    };
-  }
-  const payload = response.payload;
-  const errorMessage = strOrUndefined(payload?.['error']);
-  return {
-    rewound: payload?.['rewound'] === true,
-    targetMessageUuid: strOrUndefined(payload?.['targetMessageUuid']),
-    prefillText: strOrUndefined(payload?.['prefillText']),
-    precedingAssistantUuid: strOrUndefined(payload?.['precedingAssistantUuid']),
-    error: errorMessage === undefined ? undefined : { message: errorMessage, origin: 'cli' },
   };
 }
 

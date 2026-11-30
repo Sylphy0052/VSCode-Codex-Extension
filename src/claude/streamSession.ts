@@ -39,7 +39,6 @@ import {
   buildMcpStatusRequest,
   buildReloadSkillsRequest,
   buildRenameSessionRequest,
-  buildRewindConversationRequest,
   buildRewindFilesRequest,
   buildSessionCostRequest,
   buildSetEffortRequest,
@@ -59,19 +58,16 @@ import {
   readControlResponse,
   readExtraUsage,
   readMcpServersList,
-  readRewindConversationResult,
   readRewindFilesResult,
   readSessionCost,
   readSideQuestionResult,
   type ControlResponse,
   type ControlRequestProgress,
   type IncomingControlRequest,
-  type RewindConversationResult,
   type RewindFilesResult,
   type SideQuestionHistoryEntry,
   type SideQuestionResult,
 } from './control';
-import { forkFromTurn, type ForkFromTurnResult } from './forkFromTurn';
 import { describeResumedMcp, readInitMcpServers, type InitMcpServer } from './idleShutdown';
 import { mergeDynamicMcpServer } from './mcpDynamic';
 import type { Attachment } from '../provider/attachments';
@@ -125,6 +121,17 @@ export type ResumeOutcome =
   | { kind: 'resumed'; mcpServers: InitMcpServer[] }
   | { kind: 'failed'; reason: string; text: string; attachments: readonly Attachment[] };
 
+/** 最初のresultがまだ届いていない分岐（Issue #2209・#2210）。 */
+export interface PendingForkLaunch {
+  sourceId: string;
+  forkId: string;
+  /** 途中の発言からの分岐で切る位置（`--resume-session-at`）。全体の分岐では無い。 */
+  resumeSessionAt?: string;
+}
+
+/** 切る位置を付けた分岐の起動の成否（Issue #2210）。 */
+export type ForkLaunchOutcome = { ok: true } | { ok: false; reason: string };
+
 /** 休止のために入力を閉じてから、シグナルで止めるまで待つ時間。 */
 const SUSPEND_GRACE_MS = 5_000;
 
@@ -173,16 +180,8 @@ export class ClaudeStreamSession {
   /** `rewind_files` の応答待ち。requestIdごとに解決関数を覚える（design.md「Claude Codeの巻き戻し」）。 */
   private readonly rewindWaiting = new Map<string, (result: RewindFilesResult) => void>();
   /**
-   * `rewind_conversation` の応答待ち（issue #333、design.md §14.61）。
-   * `rewindWaiting` と同じ形（requestIdごとに解決関数を覚える）。
-   */
-  private readonly rewindConversationWaiting = new Map<
-    string,
-    (result: RewindConversationResult) => void
-  >();
-  /**
    * `side_question` の応答待ち（issue #334、design.md §14.62）。
-   * `rewindConversationWaiting` と同じ形に、進捗通知（`control_request_progress`。
+   * `rewindWaiting` と同じ形に、進捗通知（`control_request_progress`。
    * `api_retry`時にユーザーへ「なぜ待たされているか」を伝えるために使う）を都度渡す
    * `onProgress` を添える。
    */
@@ -194,14 +193,38 @@ export class ClaudeStreamSession {
     }
   >();
   /**
-   * このセッションが `--fork-session` で開いたものか（issue #333、design.md §14.61）。
-   *
-   * `rewind_conversation` はforkしていないセッション（`-r` のみのresume）へ送ると
-   * 元セッションのtranscriptを壊す（`control.ts` の `buildRewindConversationRequest`
-   * 参照）。`start()` の `target.kind` で確定し、以後このプロセスが生きている間ずっと
-   * 変わらない。
+   * 起動前にidを決めた分岐のうち、最初のresultがまだ届いていないもの。分岐先のtranscriptは
+   * それまで存在しないため、休止からの再開は`-r <forkId>`ではなく元idからの分岐で起動し直す。
+   * 途中の発言からの分岐（Issue #2210）は、切る位置`resumeSessionAt`も同じに渡し直す。
    */
-  private isForkSession = false;
+  private pendingFork: PendingForkLaunch | undefined;
+
+  /** 最初のresultが届いて分岐が確定したときの通知先（`pendingFork`を保存している側が消す）。 */
+  onForkSettled: ((forkId: string) => void) | undefined;
+
+  /** 未確定の分岐（元idと分岐先id）。確定済み・分岐でないときは`undefined`。 */
+  getPendingFork(): PendingForkLaunch | undefined {
+    return this.pendingFork;
+  }
+
+  /**
+   * 切る位置を付けた分岐の起動を見届けている間の状態（Issue #2210）。最初の`system/init`で
+   * 成功、その前のエラーのresult・終了で失敗とする。CLIは切る位置が見つからないと入力を待たずに
+   * `error_during_execution`のresultを出して終了し、引数を知らない古いCLIは`error: unknown option`を
+   * stderrへ出して終了する（実測、CLI 2.1.332）。成功時は最初の入力まで何も出さない。
+   */
+  private forkLaunch: { stderr: string | undefined } | undefined;
+
+  /** 切る位置を付けた分岐の起動の成否。1回の起動につき1度だけ呼ぶ。 */
+  onForkLaunch: ((outcome: ForkLaunchOutcome) => void) | undefined;
+
+  private settleForkLaunch(outcome: ForkLaunchOutcome): void {
+    if (this.forkLaunch === undefined) {
+      return;
+    }
+    this.forkLaunch = undefined;
+    this.onForkLaunch?.(outcome);
+  }
   /**
    * `mcp_status` の応答待ち（design.md §16.21「ツールの可視性の確認」）。
    * `rewindWaiting` と同じ形（requestIdごとに解決関数を覚える）。
@@ -404,7 +427,21 @@ export class ClaudeStreamSession {
     // （issue #355のレビュー指摘: 断定していた「複数回呼ばれる」根拠が誤りだったため
     // 訂正）。
     this.releasePendingWaiters();
-    this.isForkSession = options.target.kind === 'fork';
+    // 分岐先のtranscriptは最初のresultまで無い。それまでの再起動は元idからの分岐でやり直す
+    this.pendingFork =
+      options.target.kind === 'fork' && options.sessionId !== undefined
+        ? {
+            sourceId: options.target.sessionId,
+            forkId: options.sessionId,
+            ...(options.target.resumeSessionAt === undefined
+              ? {}
+              : { resumeSessionAt: options.target.resumeSessionAt }),
+          }
+        : undefined;
+    this.forkLaunch =
+      options.target.kind === 'fork' && options.target.resumeSessionAt !== undefined
+        ? { stderr: undefined }
+        : undefined;
     this.lifecycle = 'running';
     this.relaunchOptions = undefined;
     // 前のプロセスで持ち越した再開後のMCP比較を、新しい会話の最初の`init`へ混ぜない
@@ -533,6 +570,7 @@ export class ClaudeStreamSession {
       if (this.lifecycle === 'resuming') {
         this.failResume(e.message);
       }
+      this.settleForkLaunch({ ok: false, reason: this.forkLaunch?.stderr ?? e.message });
       // exit/errorハンドラと同じ「ターン失敗」の経路なので、承認待ち・各種応答待ちも
       // 同じく解放する。放置するとawaitしている側が永遠に待つ（issue #355）
       this.releasePendingWaiters();
@@ -556,6 +594,10 @@ export class ClaudeStreamSession {
         if (this.lifecycle === 'resuming') {
           this.resumeStderr = line.slice(0, 300);
         }
+        // 古いCLIの`error: unknown option '--resume-session-at'`もstderrにだけ出る（Issue #2210）
+        if (this.forkLaunch !== undefined && this.forkLaunch.stderr === undefined) {
+          this.forkLaunch.stderr = line.split('\n')[0]?.slice(0, 300);
+        }
       }
     });
     proc.on('exit', (code) => {
@@ -571,6 +613,10 @@ export class ClaudeStreamSession {
       if (this.lifecycle === 'resuming') {
         this.failResume(this.resumeStderr ?? `CLIが終了しました (code ${code ?? 'unknown'})`);
       }
+      this.settleForkLaunch({
+        ok: false,
+        reason: this.forkLaunch?.stderr ?? `CLIが終了しました (code ${code ?? 'unknown'})`,
+      });
       // 承認待ち（waiting）・rewind_files/mcp_status/reload_skillsの応答待ちを解放する。
       // 放置するとCLIの異常終了時にawaitしている側が永遠に待つ（issue #355、dispose()と
       // 同じ解放処理を共有）
@@ -587,6 +633,7 @@ export class ClaudeStreamSession {
       if (this.lifecycle === 'resuming') {
         this.failResume(e.message);
       }
+      this.settleForkLaunch({ ok: false, reason: e.message });
       // 起動直後にCLIが異常終了した場合も、exitハンドラと同様に解放する（issue #355）
       this.releasePendingWaiters();
       this.update(this.stateAfterProcessGone());
@@ -621,7 +668,6 @@ export class ClaudeStreamSession {
       s.backgroundTerminals.length === 0 &&
       this.waiting.size === 0 &&
       this.rewindWaiting.size === 0 &&
-      this.rewindConversationWaiting.size === 0 &&
       this.sideQuestionWaiting.size === 0 &&
       this.mcpStatusWaiting.size === 0 &&
       this.mcpConfigureWaiting.size === 0 &&
@@ -810,15 +856,47 @@ export class ClaudeStreamSession {
     this.resumeStderr = undefined;
     this.resumeRequest = { text, attachments };
     this.update({ ...this.state, processSuspension: 'resuming' });
+    const pending = this.pendingFork;
+    // 再開の成否は`observeResume`が決める。起動の見届けを二重にしない
+    this.forkLaunch = undefined;
     this.launch({
       cwd: relaunch.cwd,
-      target: { kind: 'resume', sessionId },
-      sessionId: undefined,
+      target:
+        pending === undefined
+          ? { kind: 'resume', sessionId }
+          : {
+              kind: 'fork',
+              sessionId: pending.sourceId,
+              ...(pending.resumeSessionAt === undefined
+                ? {}
+                : { resumeSessionAt: pending.resumeSessionAt }),
+            },
+      sessionId: pending === undefined ? undefined : pending.forkId,
       config: relaunch.config(),
     });
     this.initializeControl();
     if (relaunch.planMode) {
       this.setPermissionMode('plan');
+    }
+  }
+
+  /** 切る位置を付けた分岐の起動の成否を、届いたイベントで決める（Issue #2210）。 */
+  private observeForkLaunch(event: Record<string, unknown>): void {
+    if (this.forkLaunch === undefined) {
+      return;
+    }
+    if (event['type'] === 'system' && event['subtype'] === 'init') {
+      this.settleForkLaunch({ ok: true });
+      return;
+    }
+    if (event['type'] === 'result' && event['is_error'] === true) {
+      const errors = Array.isArray(event['errors'])
+        ? event['errors'].filter((e): e is string => typeof e === 'string')
+        : [];
+      this.settleForkLaunch({
+        ok: false,
+        reason: errors.join(' / ') || this.forkLaunch.stderr || '不明なエラー',
+      });
     }
   }
 
@@ -1531,55 +1609,6 @@ export class ClaudeStreamSession {
   }
 
   /**
-   * 会話の途中のターンから分岐する（issue #333、design.md §14.61）。
-   *
-   * `--fork-session` で開いたセッションだけに限る。forkしていないセッションへ送ると
-   * 元セッションのtranscriptを壊す（`control.ts` の `buildRewindConversationRequest`
-   * 参照）ため、呼び出し側の確認を待たずここでガードする。
-   *
-   * @param userMessageUuids 会話中の全ユーザー発言uuid（古い順）
-   * @param targetUuid 分岐したい発言（この発言の手前まで戻す）
-   */
-  rewindConversationToTurn(
-    userMessageUuids: readonly string[],
-    targetUuid: string,
-  ): Promise<ForkFromTurnResult> {
-    if (!this.isForkSession) {
-      return Promise.resolve({
-        ok: false,
-        prefillText: undefined,
-        error: {
-          message: 'forkしていないセッションへは送れません（元セッションのtranscriptが壊れるため）',
-          origin: 'app',
-        },
-        succeededCount: 0,
-      });
-    }
-    return this.ensureProcess().then((alive): ForkFromTurnResult | Promise<ForkFromTurnResult> =>
-      alive
-        ? forkFromTurn(userMessageUuids, targetUuid, (uuid) => this.requestRewindConversation(uuid))
-        : {
-            ok: false,
-            prefillText: undefined,
-            error: { message: this.unavailableMessage(), origin: 'app' },
-            succeededCount: 0,
-          },
-    );
-  }
-
-  /**
-   * `rewind_conversation` を1件送る。`interrupt_if_running` は常にtrueで送る
-   * （issue #333の実装指示。走行中のターンがあれば中断してから戻す）。
-   */
-  private requestRewindConversation(targetUuid: string): Promise<RewindConversationResult> {
-    const requestId = this.claim('rewindConversation');
-    return new Promise((resolve) => {
-      this.rewindConversationWaiting.set(requestId, resolve);
-      this.write(buildRewindConversationRequest(requestId, targetUuid, true));
-    });
-  }
-
-  /**
    * 脇道の質問を送る（issue #334、design.md §14.62、Codexの `/btw` 相当）。
    *
    * Codexの `/btw`（`chatView.ts` の `startSideQuestion`）は `thread/fork` で別スレッドを
@@ -1880,6 +1909,16 @@ export class ClaudeStreamSession {
           this.reportResumedMcp(initMcp);
         }
         this.observeResume(event);
+        this.observeForkLaunch(event);
+        if (
+          this.pendingFork !== undefined &&
+          event['type'] === 'result' &&
+          event['is_error'] !== true
+        ) {
+          const settled = this.pendingFork.forkId;
+          this.pendingFork = undefined;
+          this.onForkSettled?.(settled);
+        }
 
         const wasBusy = this.state.busy;
         const next = applyStreamEvent(this.state, event);
@@ -2076,14 +2115,6 @@ export class ClaudeStreamSession {
     if (outgoing?.kind === 'rewindFiles') {
       this.rewindWaiting.get(response.requestId)?.(readRewindFilesResult(response));
       this.rewindWaiting.delete(response.requestId);
-      return;
-    }
-
-    if (outgoing?.kind === 'rewindConversation') {
-      this.rewindConversationWaiting.get(response.requestId)?.(
-        readRewindConversationResult(response),
-      );
-      this.rewindConversationWaiting.delete(response.requestId);
       return;
     }
 
@@ -2284,17 +2315,6 @@ export class ClaudeStreamSession {
       });
     }
     this.rewindWaiting.clear();
-    // rewind_conversationの応答待ちも解放する。放置するとawaitしている側が永遠に待つ
-    for (const resolve of this.rewindConversationWaiting.values()) {
-      resolve({
-        rewound: false,
-        targetMessageUuid: undefined,
-        prefillText: undefined,
-        precedingAssistantUuid: undefined,
-        error: { message: 'セッションが終了しました', origin: 'app' },
-      });
-    }
-    this.rewindConversationWaiting.clear();
     // side_questionの応答待ちも解放する。放置するとawaitしている側が永遠に待つ
     for (const { resolve } of this.sideQuestionWaiting.values()) {
       resolve({
@@ -2348,7 +2368,6 @@ type OutgoingKind =
   | 'sessionCost'
   | 'settings'
   | 'rewindFiles'
-  | 'rewindConversation'
   | 'sideQuestion'
   | 'mcpStatus'
   | 'mcpConfigure'
