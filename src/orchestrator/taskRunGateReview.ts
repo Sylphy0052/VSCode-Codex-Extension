@@ -31,6 +31,7 @@ const GATE_KIND_LABELS: Record<StageGateKind, string> = {
   reviewFindings: 'レビューで直さずに残した指摘がある',
   stageFailed: '工程が失敗・要対応で止まった',
   optimization: '最適化の計測で人の判断が要る（Reflexは判定しない）',
+  startCondition: '着手条件を満たしたか人の判断が要る（Reflexは判定しない）',
 };
 
 export interface GateResolutionInput {

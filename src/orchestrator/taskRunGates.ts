@@ -3,12 +3,15 @@ import type { RoadmapAskArgs } from './roadmapQuestionMcp';
 import { tallyPrunedGates } from './runMetrics';
 import { normalizeFailureCause, previousStageFailures, STAGE_LABELS } from './taskStagePrompts';
 import {
+  closeTaskBeforeStart,
   closeTaskWithoutMerge,
   currentStage,
   getTask,
   haltStage,
   isTaskDone,
+  isTaskOutOfScope,
   joinSummaries,
+  listTasks,
   resetStageForRetry,
   type OptimizeGateReason,
   type OrchestratedTask,
@@ -60,11 +63,23 @@ const ALLOWED_CHOICES: Record<StageGateKind, readonly StageGateChoice[]> = {
   stageFailed: ['retry', 'close'],
   // 最適化の関門（Issue #2106）。人だけが決着できる
   optimization: ['proceed', 'sendBack', 'close'],
+  // 着手条件の関門（Issue #2222）。人だけが決着できる。`proceed`は満たした、`close`は今回は外す
+  startCondition: ['proceed', 'close'],
 };
 
-/** 最適化の関門は人だけが決着できる。`resolve_gate`で拒むときの理由（Issue #2106）。 */
+/**
+ * 最適化・着手条件の関門は人だけが決着できる。`resolve_gate`で拒むときの理由（Issue #2106・#2222）。
+ */
 export const HUMAN_ONLY_GATE_MESSAGE =
-  '最適化の関門は人だけが決着できる。Orchestratorは決着させられないので、ユーザーがKanbanで決めるのを待つ（本文で確かめない）';
+  '最適化・着手条件の関門は人だけが決着できる。Orchestratorは決着させられないので、ユーザーがKanbanで決めるのを待つ（本文で確かめない）';
+
+/**
+ * 人だけが決着できる関門の種類か（Issue #2222）。Reflexの判定・Orchestratorの`resolve_gate`・
+ * Reflexの審査にかけない。
+ */
+export function isHumanOnlyGate(kind: StageGateKind): boolean {
+  return kind === 'optimization' || kind === 'startCondition';
+}
 
 /**
  * 関門がその決着を受け付けるか。最適化の関門は、基準値の計測失敗のとき`proceed`が測り直しを意味し、
@@ -256,7 +271,7 @@ export function orchestratorGateScope(task: OrchestratedTask, gate: StageGate): 
 export function openStageGate(
   run: TaskRun,
   taskId: string,
-  input: { gateId: string; kind: Exclude<StageGateKind, 'optimization'>; detail: string },
+  input: { gateId: string; kind: 'reviewFindings' | 'stageFailed'; detail: string },
   now: Date,
 ): TaskRun {
   const task = getTask(run, taskId);
@@ -318,14 +333,43 @@ export function openOptimizeGate(
   ) {
     return run;
   }
-  const at = now.toISOString();
-  const gate: StageGate = {
+  return withHumanOnlyGate(run, task, stage, {
     gateId: input.gateId,
     kind: 'optimization',
+    detail: input.detail,
+    optimizeReason: input.reason,
+    now,
+  });
+}
+
+/**
+ * 人だけが決着できる関門（最適化・着手条件）を、人の判断待ち（`awaitingUser`）で足す。`judging`を通さない
+ * ので、Reflexの判定にかからない。タスクの注意が無ければユーザーの判断待ちにする。
+ */
+function withHumanOnlyGate(
+  run: TaskRun,
+  task: OrchestratedTask,
+  stage: TaskStage,
+  input: {
+    gateId: string;
+    kind: 'optimization' | 'startCondition';
+    detail: string;
+    optimizeReason?: OptimizeGateReason;
+    startConditionIssue?: number;
+    now: Date;
+  },
+): TaskRun {
+  const at = input.now.toISOString();
+  const gate: StageGate = {
+    gateId: input.gateId,
+    kind: input.kind,
     stage,
     status: 'awaitingUser',
     detail: input.detail,
-    optimizeReason: input.reason,
+    ...(input.optimizeReason === undefined ? {} : { optimizeReason: input.optimizeReason }),
+    ...(input.startConditionIssue === undefined
+      ? {}
+      : { startConditionIssue: input.startConditionIssue }),
     reflexSummary: undefined,
     resolution: undefined,
     openedAt: at,
@@ -338,6 +382,139 @@ export function openOptimizeGate(
     attention: task.attention === 'none' ? 'awaitingUser' : task.attention,
     updatedAt: at,
   });
+}
+
+/** 着手条件の関門の内容（`StageGate.detail`）の上限。外部由来の文を1行にしてから切る。 */
+export const MAX_START_CONDITION_DETAIL_LENGTH = 600;
+
+/**
+ * 着手条件の関門を開く（Issue #2222）。「実装とPR作成」が未着手のタスクの現在の工程に、人の判断待ちで開く。
+ * 終わったタスクと、決着していない関門が既にあるタスクには開かない。`issueNumber`はIssueの着手条件で
+ * 立てたときだけ渡す（「満たした」と決着させたらrunに記録し、計画を出し直しても立て直さない）。
+ */
+export function openStartConditionGate(
+  run: TaskRun,
+  taskId: string,
+  input: { gateId: string; detail: string; issueNumber?: number },
+  now: Date,
+): TaskRun {
+  const task = getTask(run, taskId);
+  const stage = task === undefined ? undefined : currentStage(task);
+  if (
+    task === undefined ||
+    stage === undefined ||
+    task.stages.implement.status !== 'notStarted' ||
+    findOpenGate(task) !== undefined
+  ) {
+    return run;
+  }
+  return withHumanOnlyGate(run, task, stage, {
+    gateId: input.gateId,
+    kind: 'startCondition',
+    detail: sanitizeInlineText(input.detail, MAX_START_CONDITION_DETAIL_LENGTH),
+    ...(input.issueNumber === undefined ? {} : { startConditionIssue: input.issueNumber }),
+    now,
+  });
+}
+
+/**
+ * 着手条件で外したタスクに依存するタスクへ、同じ種類の関門を立てる（Issue #2222）。外したタスクは完了扱いで
+ * 依存先を満たすが、条件を前提にした作業を人の判断なしに走らせない。着手条件の関門が既に開いていれば、
+ * その内容に外したことを書き足す（どちらの理由も同じ1回の判断で決める）。範囲外のタスクは始めないので立てない。
+ */
+function gateDependentsOfExcluded(
+  run: TaskRun,
+  excludedTaskId: string,
+  sourceGateId: string,
+  now: Date,
+): TaskRun {
+  const excluded = getTask(run, excludedTaskId);
+  const issue = excluded?.issueNumber;
+  const label = issue === undefined ? excludedTaskId : `${excludedTaskId}（#${String(issue)}）`;
+  const note = `依存先${label}を着手条件の関門で今回は外した`;
+  let next = run;
+  for (const dependent of listTasks(run)) {
+    if (!dependent.dependsOn.includes(excludedTaskId) || isTaskOutOfScope(run, dependent)) {
+      continue;
+    }
+    const open = findOpenGate(dependent);
+    if (open?.kind === 'startCondition') {
+      next = withTaskUpdate(next, {
+        ...dependent,
+        gates: replaceGate(dependent, {
+          ...open,
+          detail: sanitizeInlineText(`${open.detail} / ${note}`, MAX_START_CONDITION_DETAIL_LENGTH),
+        }),
+        updatedAt: now.toISOString(),
+      });
+      continue;
+    }
+    next = openStartConditionGate(
+      next,
+      dependent.taskId,
+      {
+        gateId: `${sourceGateId}-${dependent.taskId}`,
+        detail: `${note}。外したタスクの条件を前提にした作業になりうるので、進めるか今回は外すかを決める`,
+      },
+      now,
+    );
+  }
+  return next;
+}
+
+/**
+ * 着手条件の関門の決着（Issue #2222）。人だけが決着できる。`proceed`（満たした）は関門を閉じて工程を
+ * 始められる状態へ戻し、Issueの着手条件ならrunに記録する。`close`（今回は外す）は理由を要し、未着手の
+ * タスクを`closeTaskBeforeStart`で、止まったタスクを`closeTaskWithoutMerge`で完了にしてから、依存する
+ * タスクに同じ種類の関門を立てる。工程が動いている間の`close`は受け付けない。
+ */
+function resolveStartConditionGate(
+  run: TaskRun,
+  taskId: string,
+  gateId: string,
+  resolution: { choice: StageGateChoice; by: StageDecider; closeReason?: string | undefined },
+  now: Date,
+): TaskRun {
+  const task = getTask(run, taskId);
+  const gate = task === undefined ? undefined : findOpenGate(task);
+  if (
+    task === undefined ||
+    gate?.gateId !== gateId ||
+    resolution.by !== 'user' ||
+    task.attention === 'stopping' ||
+    !isGateChoiceAllowed('startCondition', resolution.choice)
+  ) {
+    return run;
+  }
+  const at = now.toISOString();
+  const resolved: StageGate = {
+    ...gate,
+    status: 'resolved',
+    resolution: { choice: resolution.choice, by: 'user', at },
+  };
+  const updated = withTaskUpdate(run, {
+    ...task,
+    gates: replaceGate(task, resolved),
+    attention: task.attention === 'awaitingUser' ? 'none' : task.attention,
+    updatedAt: at,
+  });
+  if (resolution.choice === 'proceed') {
+    const issue = gate.startConditionIssue;
+    const met = run.startConditionsMet ?? [];
+    return issue === undefined || met.includes(issue)
+      ? updated
+      : { ...updated, startConditionsMet: [...met, issue] };
+  }
+  const stage = currentStage(task);
+  const status = stage === undefined ? undefined : task.stages[stage].status;
+  const closure = { reason: resolution.closeReason ?? '', by: 'user' as const };
+  const closed =
+    status === 'halted'
+      ? closeTaskWithoutMerge(updated, taskId, closure, now)
+      : status === 'notStarted'
+        ? closeTaskBeforeStart(updated, taskId, closure, now)
+        : updated;
+  return closed === updated ? run : gateDependentsOfExcluded(closed, taskId, gateId, now);
 }
 
 function updateGate(
@@ -535,12 +712,15 @@ export function resolveStageGate(
   },
   now: Date,
 ): TaskRun {
+  if (findStageGate(run, taskId, gateId)?.kind === 'startCondition') {
+    return resolveStartConditionGate(run, taskId, gateId, resolution, now);
+  }
   const at = now.toISOString();
   return updateGate(run, taskId, gateId, (task, gate) => {
     if (resolution.by === 'reflex' && gate.status !== 'judging') {
       return undefined;
     }
-    if (gate.kind === 'optimization' && resolution.by !== 'user') {
+    if (isHumanOnlyGate(gate.kind) && resolution.by !== 'user') {
       return undefined;
     }
     if (

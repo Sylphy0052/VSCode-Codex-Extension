@@ -268,8 +268,11 @@ export interface TaskClosure {
   at: string;
 }
 
-/** 関門の種類: レビューで直さずに残した指摘がある / 工程が失敗・要対応で止まった。 */
-export type StageGateKind = 'reviewFindings' | 'stageFailed' | 'optimization';
+/**
+ * 関門の種類: レビューで直さずに残した指摘がある / 工程が失敗・要対応で止まった / 最適化（Issue #2106） /
+ * 着手条件（Issue #2222。本文に着手条件があるIssue、または着手条件で外したタスクに依存する）。
+ */
+export type StageGateKind = 'reviewFindings' | 'stageFailed' | 'optimization' | 'startCondition';
 
 /**
  * 最適化の関門（Issue #2106）を立てた理由。`baselineFailed`（基準値の計測失敗）では`proceed`は測り直しを
@@ -310,6 +313,11 @@ export interface StageGate {
   resolution: { choice: StageGateChoice; by: StageDecider; at: string } | undefined;
   /** `optimization`の関門だけ。立てた理由（Issue #2106）。 */
   optimizeReason?: OptimizeGateReason;
+  /**
+   * `startCondition`の関門のうち、Issue（本文・ロードマップの行）の着手条件で立てたものだけ。その
+   * Issue番号（Issue #2222）。依存先を外したことで立てた関門には無い。
+   */
+  startConditionIssue?: number;
   /** ISO8601。 */
   openedAt: string;
 }
@@ -458,6 +466,11 @@ export interface TaskRun {
    * 項目の無い保存データは再開していないと読む。
    */
   reopenedAt?: string;
+  /**
+   * このrunで人が着手条件を「満たした」と決着させたIssue番号（Issue #2222）。計画を出し直して
+   * タスクを作り直しても、同じIssueに関門を立て直さない。項目の無い保存データは無しと読む。
+   */
+  startConditionsMet?: readonly number[];
   /**
    * runの目的と完了条件（Issue #2088）。mergeのたびにOrchestratorが残りのタスクを目的に照らして見直す
    * 拠り所にする。項目の無い保存データは目的なしと読む。
@@ -1506,6 +1519,42 @@ export function closeTaskWithoutMerge(
   ) {
     return run;
   }
+  return withClosedTask(run, task, closure, now);
+}
+
+/**
+ * 未着手のタスク（現在の工程が始まっていない）を、mergeせずに完了にする（Issue #2222）。着手条件の関門で
+ * 「今回は外す」を選んだタスクに使う。依存先を満たし、runの終了判定にも数える点は`closeTaskWithoutMerge`と
+ * 同じ。現在の工程が未着手でない・実行回がある・一時停止中・停止処理中・理由が空ならそのまま返す。
+ */
+export function closeTaskBeforeStart(
+  run: TaskRun,
+  taskId: string,
+  closure: { reason: string; by: ExternalStageDecider },
+  now: Date,
+): TaskRun {
+  const task = getTask(run, taskId);
+  const stage = task === undefined ? undefined : currentStage(task);
+  if (
+    task === undefined ||
+    stage === undefined ||
+    task.stages[stage].status !== 'notStarted' ||
+    task.currentAttemptId !== undefined ||
+    task.pause !== undefined ||
+    task.attention === 'stopping' ||
+    closure.reason.trim() === ''
+  ) {
+    return run;
+  }
+  return withClosedTask(run, task, closure, now);
+}
+
+function withClosedTask(
+  run: TaskRun,
+  task: OrchestratedTask,
+  closure: { reason: string; by: ExternalStageDecider },
+  now: Date,
+): TaskRun {
   const at = now.toISOString();
   let next = endCurrentAttempt(task, at);
   for (const s of TASK_STAGES) {

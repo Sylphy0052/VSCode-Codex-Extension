@@ -21,7 +21,13 @@ import {
   findIssuesOutsideRoadmap,
   taskIssueNumber,
 } from './taskRunRoadmap';
-import type { TaskRunRoadmapPort } from './taskRunRoadmapForge';
+import type { IssueReader, TaskRunRoadmapPort } from './taskRunRoadmapForge';
+import {
+  checkStartConditions,
+  needsStartConditionCheck,
+  openStartConditionGates,
+  type StartConditionCheck,
+} from './taskRunStartCondition';
 import {
   findClosedRoadmapChildren,
   TaskRunRoadmapFollower,
@@ -47,6 +53,7 @@ import {
   GATE_CHOICE_LABELS,
   HUMAN_ONLY_GATE_MESSAGE,
   isGateChoiceAllowed,
+  isHumanOnlyGate,
   isReviewRoundsExhausted,
   resolveStageGate,
 } from './taskRunGates';
@@ -76,6 +83,7 @@ import {
   finishTaskRun,
   finishTaskRunIfDone,
   getTask,
+  hasStarted,
   joinSummaries,
   isTaskDone,
   isTaskOutOfScope,
@@ -224,6 +232,11 @@ export interface TaskRunControllerDeps {
   gateReview?(engine: TaskRunEngine): { reflex: ReflexJudgeDeps; threshold: number } | undefined;
   /** ロードマップIssueの読み書き（Issue #1623）。無ければ実行中の追従と書き戻しをしない。 */
   roadmap?: TaskRunRoadmapPort;
+  /**
+   * Issueを番号で読む（Issue #2222）。計画で既存Issueのタスクを置くとき、Issueとロードマップの本文から
+   * 着手条件を確かめる。無ければ確かめず、着手条件の関門を立てない。
+   */
+  readIssue?: IssueReader;
   /**
    * runごとのウィンドウ専有権（Issue #1628）。無ければ専有権の確認をせず全ウィンドウで操作できる
    * （テスト用のフェイクdepsを壊さないための省略可能な依存注入。`roadmap`と同じパターン）。
@@ -567,6 +580,14 @@ export class TaskRunController {
       return { ok: false, message: `計画を受け付けられない: ${issueProblem}` };
     }
     const review = await this.reviewPlanIfEnabled(current, tasks);
+    const scope = current?.roadmap?.scope;
+    const startConditions = await this.readStartConditions(
+      current,
+      tasks
+        .filter((t) => t.completedInRoadmap !== true && t.outOfScope !== true)
+        .flatMap((t) => (t.existingIssueNumber === undefined ? [] : [t.existingIssueNumber]))
+        .filter((n) => scope === undefined || scope.includes(n)),
+    );
     let failure: string | undefined;
     let assigned: ReadonlyMap<string, string> = new Map();
     let autoApproved = false;
@@ -597,6 +618,13 @@ export class TaskRunController {
           proposed = reopenByEndReviewReplan(proposed);
           reopened = true;
         }
+        // 着手条件の関門は承認と同じ状態更新で立てる（自動承認の直後に工程が始まる隙を作らない。Issue #2222）
+        proposed = openStartConditionGates(
+          proposed,
+          startConditions,
+          () => this.newId(),
+          this.now(),
+        );
         if (review !== undefined) {
           // Reflexへ渡した内容から書き込み時までに変わっていなければ判定を適用する
           const unchanged = JSON.stringify(resolved.value.drafts) === review.reviewedDrafts;
@@ -632,10 +660,18 @@ export class TaskRunController {
       this.pumpLater(runId);
     }
     const mapping = [...assigned].map(([key, taskId]) => `${key} → ${taskId}`).join(', ');
+    const gated = listTasks(next)
+      .filter((t) => findOpenGate(t)?.kind === 'startCondition')
+      .map((t) => t.taskId);
     return {
       ok: true,
       message: [
         ...(reopened ? ['終了レビューからの再計画として、終わったrunを再開した。'] : []),
+        ...(gated.length === 0
+          ? []
+          : [
+              `着手条件の関門が開いているタスク: ${gated.join(', ')}。ユーザーがKanbanで決めるまで始まらない（resolve_gateでは決着できない）。`,
+            ]),
         autoApproved
           ? `計画を受け付け、Reflexの判定により自動承認した（${String(next.taskOrder.length)}タスク）。工程を始める。`
           : `計画を受け付けた（${String(next.taskOrder.length)}タスク）。ユーザーの承認を待っている。承認されるまで工程は始まらない。`,
@@ -1175,6 +1211,36 @@ export class TaskRunController {
    * 承認する・再開するだけで範囲内が終わることがあり、工程の完了（`finishTaskRunIfDone`の通常の
    * 呼び出し元）を経ないため。中断中のrunは終えない（終えると再開できなくなる）。
    */
+  /**
+   * 既存Issueの本文とロードマップの本文から着手条件を確かめる（Issue #2222）。forgeへの問い合わせなので
+   * 書き込みの直列の外で行い、関門は直列の中で`openStartConditionGates`が立てる。このrunで「満たした」と
+   * 決着させたIssueと、着手済み・完了したタスクのIssueは読まない。Issueを読む口が無ければ何も確かめない。
+   */
+  private async readStartConditions(
+    run: TaskRun | undefined,
+    issueNumbers: readonly number[],
+  ): Promise<ReadonlyMap<number, StartConditionCheck>> {
+    const reader = this.deps.readIssue;
+    if (run === undefined || reader === undefined) {
+      return new Map();
+    }
+    const met = run.startConditionsMet ?? [];
+    const settled = new Set(
+      listTasks(run)
+        .filter((t) => hasStarted(t) || isTaskDone(t))
+        .map((t) => t.existingIssueNumber),
+    );
+    const targets = issueNumbers.filter((n) => !met.includes(n) && !settled.has(n));
+    return checkStartConditions(
+      async (n) => {
+        const outcome = await reader(run.workspaceRoot, n);
+        return outcome.kind === 'read' ? outcome.issue.body : undefined;
+      },
+      targets,
+      run.roadmap?.issueNumber,
+    );
+  }
+
   private finishScopedRunIfDone(run: TaskRun): TaskRun {
     return run.roadmap?.scope === undefined || run.suspendedAt !== undefined
       ? run
@@ -1191,6 +1257,20 @@ export class TaskRunController {
       return leased;
     }
     const list = scope.map((n) => `#${String(n)}`).join(', ');
+    // 範囲へ入るタスクの着手条件を確かめる（Issue #2222）。範囲外のタスクには取り込み時に確かめていない
+    const current = this.deps.store.find(runId);
+    const entering =
+      current === undefined
+        ? []
+        : listTasks(current).filter(
+            (t) =>
+              isTaskOutOfScope(current, t) &&
+              needsStartConditionCheck(setTaskRunScope(current, scope), t),
+          );
+    const startConditions = await this.readStartConditions(
+      current,
+      entering.flatMap((t) => (t.existingIssueNumber === undefined ? [] : [t.existingIssueNumber])),
+    );
     let failure: string | undefined;
     const next = await this.updateRun(runId, (r) => {
       const scoped = setTaskRunScope(r, scope);
@@ -1201,7 +1281,7 @@ export class TaskRunController {
       return failure === undefined
         ? this.finishScopedRunIfDone(
             withRoadmapNotices(
-              scoped,
+              openStartConditionGates(scoped, startConditions, () => this.newId(), this.now()),
               [{ kind: 'warning', body: `runの範囲を置き換えた: ${list}` }],
               this.now(),
               () => this.newId(),
@@ -1474,6 +1554,10 @@ export class TaskRunController {
       }
       if (gate.kind === 'reviewFindings') {
         rejection = 'レビューの関門を先に決着させる（差し戻す、または指摘を残したまま進める）';
+        return r;
+      }
+      if (gate.kind === 'startCondition') {
+        rejection = '着手条件の関門を先に決着させる（満たした、または今回は外す）';
         return r;
       }
       const resolved = resolveStageGate(
@@ -2046,7 +2130,7 @@ export class TaskRunController {
       title: task.title,
       detail: gate.detail,
       awaitingOrchestrator: gate.status === 'awaitingOrchestrator',
-      humanOnly: gate.kind === 'optimization',
+      humanOnly: isHumanOnlyGate(gate.kind),
     };
   }
 
@@ -2077,7 +2161,7 @@ export class TaskRunController {
     // 差し戻しの上限に達した関門の差し戻しはユーザーだけが選べる（Issue #1771）。審査せず人へ回す
     if (
       config === undefined ||
-      gate.kind === 'optimization' ||
+      isHumanOnlyGate(gate.kind) ||
       !isGateChoiceAllowed(gate.kind, choice) ||
       (choice === 'sendBack' && isReviewRoundsExhausted(task))
     ) {
@@ -2151,7 +2235,7 @@ export class TaskRunController {
         rejection = '決着待ちの関門ではない（既に決着済み、または存在しない）';
         return r;
       }
-      if (gate.kind === 'optimization' && by !== 'user') {
+      if (isHumanOnlyGate(gate.kind) && by !== 'user') {
         rejection = HUMAN_ONLY_GATE_MESSAGE;
         return r;
       }

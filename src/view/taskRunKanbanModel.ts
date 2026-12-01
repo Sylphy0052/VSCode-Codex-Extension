@@ -393,6 +393,22 @@ function optimizeChoiceLabel(choice: StageGateChoice, gate: StageGate): string {
   return choice === 'sendBack' ? '最良の候補の木へ戻す' : GATE_CHOICE_LABELS[choice];
 }
 
+/** 着手条件の関門の選択肢の表示名（Issue #2222）。 */
+const START_CONDITION_CHOICE_LABELS: Partial<Record<StageGateChoice, string>> = {
+  proceed: '満たした（進める）',
+  close: '今回は外す',
+};
+
+function gateChoiceLabel(choice: StageGateChoice, gate: StageGate): string {
+  if (gate.kind === 'optimization') {
+    return optimizeChoiceLabel(choice, gate);
+  }
+  if (gate.kind === 'startCondition') {
+    return START_CONDITION_CHOICE_LABELS[choice] ?? GATE_CHOICE_LABELS[choice];
+  }
+  return GATE_CHOICE_LABELS[choice];
+}
+
 function toKanbanGate(gate: StageGate): TaskRunKanbanGate {
   const choices: StageGateChoice[] =
     gate.kind === 'reviewFindings'
@@ -401,7 +417,9 @@ function toKanbanGate(gate: StageGate): TaskRunKanbanGate {
         ? (['proceed', 'sendBack', 'close'] as const).filter((c) =>
             isGateChoiceAllowed('optimization', c, gate.optimizeReason),
           )
-        : [];
+        : gate.kind === 'startCondition'
+          ? ['proceed', 'close']
+          : [];
   return {
     gateId: gate.gateId,
     kind: gate.kind,
@@ -413,13 +431,7 @@ function toKanbanGate(gate: StageGate): TaskRunKanbanGate {
       gate.reflexSummary === undefined
         ? undefined
         : sanitizeInlineText(gate.reflexSummary, SUMMARY_MAX_LENGTH),
-    choices: choices.map((choice) => ({
-      choice,
-      label:
-        gate.kind === 'optimization'
-          ? optimizeChoiceLabel(choice, gate)
-          : GATE_CHOICE_LABELS[choice],
-    })),
+    choices: choices.map((choice) => ({ choice, label: gateChoiceLabel(choice, gate) })),
   };
 }
 
