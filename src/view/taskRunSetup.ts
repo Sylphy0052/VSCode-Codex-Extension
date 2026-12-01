@@ -509,6 +509,8 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     judgeQuestion: judgeByReflex,
     judgeGate: judgeByReflex,
     judgeAnswerer,
+    applyPendingReload: (runId) =>
+      holder.controller?.applyPendingReload(runId) ?? Promise.resolve(),
     onRunChanged: (run) => holder.controller?.handleRunChanged(run),
     onTaskMerged: (runId, taskId) => holder.controller?.handleTaskMerged(runId, taskId),
     onWarning: (runId, taskId, message) => warn(`${runId} ${taskId}: ${message}`),

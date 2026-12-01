@@ -280,6 +280,11 @@ export interface TaskStageRunnerDeps {
    * 新しい会話で始め直す。無ければ無効。
    */
   autoResumeAfterReload?: () => boolean;
+  /**
+   * 再読み込み後の自動再開の操作が未反映なら反映する（Issue #2225）。専有権を確かめた後、
+   * 工程を選ぶ前に待つ。
+   */
+  applyPendingReload?: (runId: string) => Promise<void>;
   /** runの状態が変わったとき（Kanbanの再描画・通知用）。 */
   onRunChanged?: (run: TaskRun) => void;
   /** 実行を止めずに人へ知らせる事象（後片付けに失敗した等）。 */
@@ -893,6 +898,10 @@ export class TaskStageRunner {
     // 他のrunも回すため、Controllerの操作ごとの関門だけでは他のウィンドウのrunを始めてしまう
     if (this.deps.drive !== undefined && !(await this.deps.drive.canDrive(runId))) {
       return false;
+    }
+    // 再読み込みで再開待ちになった工程は、回数を数え上限で止めてから選ぶ（Issue #2225）
+    if (this.deps.applyPendingReload !== undefined) {
+      await this.deps.applyPendingReload(runId);
     }
     const run = this.deps.store.find(runId);
     if (this.disposed || run === undefined) {

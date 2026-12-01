@@ -309,6 +309,8 @@ export class TaskRunController {
   private readonly lastSeen = new Map<string, TaskRun>();
   /** 再読み込みの後、専有権が空くのを待っているrunの試し直しのタイマー（Issue #2225）。 */
   private readonly reloadWaits = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 再読み込み後の自動再開の操作をまだ反映していないrun。値は反映の途中の処理（Issue #2225）。 */
+  private readonly unappliedReloads = new Map<string, Promise<void> | undefined>();
   private disposed = false;
   private readonly listeners = new Set<TaskRunTransitionListener>();
   /** 求めている途中・求め終えた推奨値。キーは`runId`と`recommendationKey`。 */
@@ -1701,6 +1703,10 @@ export class TaskRunController {
         const next = await this.deps.store.update(run.runId, (current) =>
           reconcileTaskRunOnReload(current ?? run, facts, this.now(), { autoResume }),
         );
+        if (autoResume && !next.haltedByUser && next.suspendedAt === undefined) {
+          // 以降の`pump`は、どの経路からでも工程を選ぶ前に自動再開の操作を反映する
+          this.unappliedReloads.set(run.runId, undefined);
+        }
         this.lastSeen.set(run.runId, next);
         restored.push(next);
         merged = [...facts]
@@ -1742,70 +1748,124 @@ export class TaskRunController {
   }
 
   /**
+   * 再読み込み後の自動再開の操作（回数の加算を含む）が未反映なら、1回だけ反映する（Issue #2225）。
+   * 専有権を持つ状態で`pump`が工程を選ぶ前に呼ぶ。他の経路の`pump`が先に専有権を取っても、
+   * 回数を数えずに開き直さないため。
+   */
+  applyPendingReload(runId: string): Promise<void> {
+    if (!this.unappliedReloads.has(runId)) {
+      return Promise.resolve();
+    }
+    const running = this.unappliedReloads.get(runId);
+    if (running !== undefined) {
+      return running;
+    }
+    const applying = this.applyReload(runId).then(
+      () => {
+        this.unappliedReloads.delete(runId);
+      },
+      (e: unknown) => {
+        // 保存に失敗したら、次の`pump`でやり直す
+        this.unappliedReloads.set(runId, undefined);
+        throw e;
+      },
+    );
+    this.unappliedReloads.set(runId, applying);
+    return applying;
+  }
+
+  private async applyReload(runId: string): Promise<void> {
+    const run = this.deps.store.find(runId);
+    if (run === undefined) {
+      return;
+    }
+    if (this.deps.autoResumeAfterReload?.() !== true) {
+      await this.haltForDisabledReload(runId);
+      return;
+    }
+    const next = await this.deps.store.update(runId, (current) =>
+      applyReloadAutoResume(current ?? run, this.now()),
+    );
+    this.lastSeen.set(runId, next);
+  }
+
+  /** 専有権を待つ間に自動再開を無効にしたrunは、はじめから無効のときと同じく一時停止にする。 */
+  private async haltForDisabledReload(runId: string): Promise<void> {
+    await this.updateRun(runId, (r) =>
+      isTaskRunActive(r) && r.planStatus === 'approved' ? setTaskRunHaltedByUser(r, true) : r,
+    );
+  }
+
+  /**
    * 再読み込みの後、runの専有権を取って自動再開する（Issue #2225）。取れなければ工程を再開待ち・
-   * 停止のまま残し、間隔を延ばしながら試し直す。`counted`は自動再開の操作を反映済みであることを示し、
-   * 回数を二重に数えない。
+   * 停止のまま残し、間隔を延ばしながら試し直す。
    */
   private async resumeAfterReload(
     runId: string,
     options: TaskRunRestoreOptions,
-    attempt: { delayMs: number; counted?: boolean },
+    attempt: { delayMs: number },
   ): Promise<void> {
     const run = this.deps.store.find(runId);
     if (
       this.disposed ||
       run === undefined ||
       run.finishedAt !== undefined ||
-      run.suspendedAt !== undefined ||
-      this.deps.autoResumeAfterReload?.() !== true
+      run.suspendedAt !== undefined
     ) {
-      this.stopReloadWait(runId);
+      this.abandonReload(runId);
       return;
     }
-    // 待つ間に人が止めたrunは、無効のときと同じく会話の開き直しだけにする
-    if (run.haltedByUser) {
-      this.stopReloadWait(runId);
-      if (listResumingStages(run).length > 0) {
-        this.pumpLater(runId);
-      }
-      return;
-    }
-    let counted = attempt.counted === true;
     try {
+      const disabled = this.deps.autoResumeAfterReload?.() !== true;
+      // 待つ間に人が止めた・設定を無効にしたrunは、はじめから無効のときと同じく一時停止にして、
+      // 会話の開き直しだけにする
+      if (disabled || run.haltedByUser) {
+        this.abandonReload(runId);
+        if (disabled) {
+          await this.haltForDisabledReload(runId);
+        }
+        if (listResumingStages(run).length > 0) {
+          this.pumpLater(runId);
+        }
+        return;
+      }
       if (!(await this.ensureLease(runId)).ok) {
-        this.waitForLease(runId, options, attempt.delayMs, counted);
+        this.waitForLease(runId, options, attempt.delayMs);
         return;
       }
       if (this.disposed) {
         return;
       }
-      if (!counted) {
-        const next = await this.deps.store.update(runId, (current) =>
-          applyReloadAutoResume(current ?? run, this.now()),
-        );
-        this.lastSeen.set(runId, next);
-        counted = true;
-      }
+      await this.applyPendingReload(runId);
       if (!(await this.deps.runner.pump(runId))) {
-        this.waitForLease(runId, options, attempt.delayMs, counted);
+        this.waitForLease(runId, options, attempt.delayMs);
         return;
       }
     } catch (e: unknown) {
       this.deps.log(`[task run] ${runId}を自動で再開できませんでした: ${String(e)}`);
-      this.waitForLease(runId, options, attempt.delayMs, counted);
+      this.waitForLease(runId, options, attempt.delayMs);
       return;
     }
     this.stopReloadWait(runId);
     this.refreshKanban(runId);
-    options.onResumed?.(runId);
+    // 工程を進める間に人が中断・終了・一時停止したrunは、再開を通知しない
+    const resumed = this.deps.store.find(runId);
+    if (
+      !this.disposed &&
+      resumed !== undefined &&
+      isTaskRunActive(resumed) &&
+      !resumed.haltedByUser
+    ) {
+      options.onResumed?.(runId);
+    }
   }
 
-  private waitForLease(
-    runId: string,
-    options: TaskRunRestoreOptions,
-    delayMs: number,
-    counted: boolean,
-  ): void {
+  private abandonReload(runId: string): void {
+    this.unappliedReloads.delete(runId);
+    this.stopReloadWait(runId);
+  }
+
+  private waitForLease(runId: string, options: TaskRunRestoreOptions, delayMs: number): void {
     if (this.disposed) {
       return;
     }
@@ -1815,7 +1875,7 @@ export class TaskRunController {
     this.reloadWaits.set(
       runId,
       setTimeout(() => {
-        void this.resumeAfterReload(runId, options, { delayMs: nextDelayMs, counted });
+        void this.resumeAfterReload(runId, options, { delayMs: nextDelayMs });
       }, delayMs),
     );
     if (first) {

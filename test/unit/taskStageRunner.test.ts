@@ -9,8 +9,10 @@ import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
 import { TaskRunMergeKeys } from '../../src/orchestrator/taskRunMergeKey';
 import {
   currentStage,
+  haltStage,
   isTaskRunActive,
   markStageReloadResuming,
+  setTaskRunHaltedByUser,
   type OrchestratedTask,
   type StageDecision,
   type TaskRun,
@@ -1480,6 +1482,29 @@ describe('TaskStageRunner 一時停止と再開', () => {
       });
       runners.push(second);
       expect(await second.pump('run-1')).toBe(false);
+      expect(t.sessions).toHaveLength(1);
+    });
+
+    it('工程を選ぶ前に、未反映の自動再開の操作を反映する（Issue #2225）', async () => {
+      const { t } = await reloaded();
+      const second = new TaskStageRunner({
+        ...t.deps,
+        applyPendingReload: async () => {
+          await t.store.update('run-1', (r) => {
+            if (r === undefined) {
+              throw new Error('run-1が無い');
+            }
+            return setTaskRunHaltedByUser(
+              haltStage(r, 'T1', 'stopped', RELOAD_HALT_REASON, FIXTURE_NOW),
+              false,
+            );
+          });
+        },
+      });
+      runners.push(second);
+
+      await second.pump('run-1');
+
       expect(t.sessions).toHaveLength(1);
     });
   });

@@ -19,6 +19,7 @@ import { ClaudeSandboxProbe } from '../../src/claude/sandbox';
 import { MESSAGING_MCP_SERVER_NAME } from '../../src/orchestrator/messaging';
 import { buildWebGptMcpConfig, WEB_GPT_MCP_SERVER } from '../../src/webGpt/discussion';
 import { terminateDescendants } from '../../src/orchestrator/resourceSampler';
+import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
 import { claudePermissionModeForLevel } from '../../src/provider/approvalLevel';
 import { selectSkill } from '../../src/reflex/skillSelect';
 import { planGoalDraft } from '../../src/view/goalDraftFactory';
@@ -891,6 +892,7 @@ describe('TaskSession（openTaskSessionが返す操作口）', () => {
   });
 });
 
+// 記録が無い会話の再開は、新しい会話で始め直せるように型で区別する（Issue #2225）
 describe('openTaskSessionの再開とsandbox', () => {
   it('記録が見つからない会話は再開できず例外になる', async () => {
     stubStartCapturing();
@@ -899,6 +901,9 @@ describe('openTaskSessionの再開とsandbox', () => {
     await expect(
       manager.openTaskSession({ ...TASK_INPUT, resume: { sessionId: 'gone' } }),
     ).rejects.toThrow('再開する会話の記録が見つかりません');
+    await expect(
+      manager.openTaskSession({ ...TASK_INPUT, resume: { sessionId: 'gone' } }),
+    ).rejects.toBeInstanceOf(SessionRecordMissingError);
   });
 
   it('別のタブで開かれている会話は再開できず例外になる', async () => {
@@ -1113,6 +1118,50 @@ describe('パネルの復元・名前変更・クリア', () => {
     expect(panel.disposed).toBe(false);
     expect(calls).toHaveLength(0);
     expect(sentOfType(panel, 'state').length).toBeGreaterThan(0);
+  });
+
+  it('closeHeldTaskPanelsは指定した表示専用のタブだけを閉じる（Issue #2225）', async () => {
+    stubStartCapturing();
+    const manager = createManager({
+      store: fakeStore({ resolveTranscriptPath: async () => '/t/held.jsonl' }),
+      fileSystem: { ...fakeFileSystem, readTextFile: async () => `${TRANSCRIPT_USER_LINE}\n` },
+      isTaskManagedThread: (id: string) => id.startsWith('held'),
+      holdsRestoredTaskPanel: () => true,
+    });
+    const old = newPanel();
+    const otherRun = newPanel();
+    const operable = newPanel();
+    await manager.restorePanel(old as never, { threadId: 'held-old' });
+    await manager.restorePanel(otherRun as never, { threadId: 'held-other' });
+    await manager.restorePanel(operable as never, { threadId: 'plain-1' });
+    await flush();
+
+    manager.closeHeldTaskPanels(['held-old', 'plain-1', 'unknown']);
+
+    expect(old.disposed).toBe(true);
+    expect(otherRun.disposed).toBe(false);
+    expect(operable.disposed).toBe(false);
+  });
+
+  it('新しい世代は預かった前世代のタブを引き取り、タブは1枚のまま残る（Issue #2225）', async () => {
+    stubStartCapturing();
+    const manager = createManager({
+      store: fakeStore({ resolveTranscriptPath: async () => '/t/held.jsonl' }),
+      fileSystem: { ...fakeFileSystem, readTextFile: async () => `${TRANSCRIPT_USER_LINE}\n` },
+      isTaskManagedThread: () => true,
+      holdsRestoredTaskPanel: () => true,
+    });
+    const old = newPanel();
+    await manager.restorePanel(old as never, { threadId: 'held-old' });
+    await flush();
+    const createdBefore = __mock.createdPanels.length;
+
+    const session = await manager.openTaskSession({ ...TASK_INPUT, adoptPanelOf: ['held-old'] });
+    session.open({ preserveFocus: true });
+    manager.closeHeldTaskPanels(['held-old']);
+
+    expect(__mock.createdPanels).toHaveLength(createdBefore);
+    expect(old.disposed).toBe(false);
   });
 
   it('名前変更は、アクティブな会話が無ければ案内だけ出す', async () => {

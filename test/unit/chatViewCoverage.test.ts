@@ -13,6 +13,7 @@ import { STATE_POST_INTERVAL_MS } from '../../src/view/chatShared';
 import type { ChatState } from '../../src/appserver/chatState';
 import type { ChatSession } from '../../src/appserver/chatSession';
 import type { TaskSession, TaskSessionInput } from '../../src/orchestrator/taskSession';
+import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
 import * as vscode from 'vscode';
 import { __mock } from '../mocks/vscode';
 import {
@@ -1600,6 +1601,15 @@ describe('chatView.ts の補完カバレッジ', () => {
       const task = await opening;
       expect(task.sessionId).toBe('thread-old');
       expect(manager.isOpen('thread-old')).toBe(true);
+    });
+
+    it('会話の記録が無い resume の失敗は SessionRecordMissingError にする（Issue #2225）', async () => {
+      const { manager, connection } = createManager();
+      const opening = manager.openTaskSession(taskInput({ resume: { sessionId: 'thread-gone' } }));
+      const rejected = expect(opening).rejects.toBeInstanceOf(SessionRecordMissingError);
+      await tick(30);
+      connection.rejectFirst('thread/resume', 'no rollout found for thread id thread-gone');
+      await rejected;
     });
 
     it('thread/start に失敗すると例外を返し、エラーを出してタブを残さない', async () => {

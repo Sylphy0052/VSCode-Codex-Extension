@@ -1213,6 +1213,64 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     expect(onResumed).toHaveBeenCalledTimes(1);
   });
 
+  it('待機中に他の経路が反映を呼んでも、回数は1回だけ数える', async () => {
+    vi.useFakeTimers();
+    let free = false;
+    const lease = leasePort(() => free);
+    const h = await setup([makeRun([runningTask('T1', 'implement', 'session-1')])], {
+      ...autoResume,
+      lease,
+    });
+    await h.controller.restore();
+
+    await Promise.all([
+      h.controller.applyPendingReload(RUN_ID),
+      h.controller.applyPendingReload(RUN_ID),
+    ]);
+    free = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 1 });
+    h.controller.dispose();
+  });
+
+  it('工程を進める間に中断したrunは、再開を通知しない', async () => {
+    const h = await setup([makeRun([runningTask('T1', 'implement')])], autoResume);
+    h.runner.pump.mockImplementationOnce(async () => {
+      await h.controller.updateRun(RUN_ID, (r) => ({
+        ...r,
+        suspendedAt: FIXTURE_NOW.toISOString(),
+      }));
+      return true;
+    });
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    expect(onResumed).not.toHaveBeenCalled();
+  });
+
+  it('待つ間に設定を無効にしたら一時停止にし、会話の開き直しだけにする', async () => {
+    vi.useFakeTimers();
+    let enabled = true;
+    const lease = leasePort(() => false);
+    const h = await setup([makeRun([runningTask('T1', 'implement', 'session-1')])], {
+      autoResumeAfterReload: () => enabled,
+      lease,
+    });
+    const onResumed = vi.fn();
+    await h.controller.restore({ onResumed });
+
+    enabled = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(runOf(h).haltedByUser).toBe(true);
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+    expect(h.runner.pump).toHaveBeenCalledWith(RUN_ID);
+    expect(onResumed).not.toHaveBeenCalled();
+    expect((await h.controller.leaseStatus(RUN_ID)).awaitingResume).toBeUndefined();
+  });
+
   it('disposeの後は試し直さない', async () => {
     vi.useFakeTimers();
     const lease = leasePort(() => false);
