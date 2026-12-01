@@ -20,7 +20,27 @@ const bundle = buildSync({
   jsxImportSource: 'preact',
 }).outputFiles[0]?.text;
 
-function boot() {
+/**
+ * JSDOM側の`Date`を固定する。JSDOMのwindowはNodeと別の`Date`を持ち、`vi.setSystemTime`は
+ * 届かないので、画面のコードを読み込む前にwindowの中で差し替える。時刻は進まない。
+ */
+function freezeDate(window: DOMWindow, now: Date): void {
+  window.eval(`(() => {
+    const RealDate = Date;
+    const fixed = ${String(now.getTime())};
+    Date = class extends RealDate {
+      constructor(...args) {
+        super(...(args.length === 0 ? [fixed] : args));
+      }
+      static now() {
+        return fixed;
+      }
+    };
+  })()`);
+}
+
+/** `fixedNow`を渡すと、画面のコードから見た現在日時をその値にする。 */
+function boot(fixedNow?: Date) {
   const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     url: 'https://mc.test/',
@@ -34,6 +54,7 @@ function boot() {
     getState: () => undefined,
     setState: () => undefined,
   });
+  if (fixedNow !== undefined) freezeDate(window, fixedNow);
   window.eval(bundle ?? '');
   const deliver = (data: unknown): void => {
     window.dispatchEvent(new window.MessageEvent('message', { data }));
@@ -1251,9 +1272,46 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       costUsd: undefined,
       tokens: undefined,
     });
+    /** フォーカスのある要素へキーを送る。 */
+    const pressFocused = (window: DOMWindow, k: string): void => {
+      const doc = window.document;
+      (doc.activeElement ?? doc.body).dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }),
+      );
+    };
+
+    // 取得は年か月が変わるたびに走る。h / k は月の初めで、l は月末で前後の月へ出る
+    it.each([
+      { day: 1, requests: 6 },
+      { day: 7, requests: 4 },
+      { day: 8, requests: 2 },
+      { day: 15, requests: 2 },
+      { day: 30, requests: 4 },
+    ])(
+      '基準日が11月$day日なら、日・週・月の移動で取得要求が$requests件出る（Issue #2227）',
+      async ({ day, requests }) => {
+        const { window, posted, deliver, key } = boot(new Date(2026, 10, day, 12, 0));
+        window.HTMLElement.prototype.scrollIntoView = () => undefined;
+        await tick();
+        deliver({ type: 'snapshot', snapshot: snapshot([]) });
+        await tick();
+        key('m');
+        await tick();
+        const before = posted.length;
+        for (const k of ['h', 'l', 'l', 't', 'k', 'j', ']', '[']) {
+          pressFocused(window, k);
+          await tick();
+        }
+        expect(posted.slice(before).map((m) => m.type ?? m.action)).toEqual(
+          Array<string>(requests).fill('workCalendar'),
+        );
+      },
+    );
 
     it('ダイアログ内のh / l / k / j / t / n / p / [ / ]は日・月・セッションの移動にだけ使い、全体のキー（h=履歴、l=台帳、t=タブ）を発火させない', async () => {
-      const { window, posted, deliver, key } = boot();
+      // 前後の日・週へ移っても月をまたがない日に固定する（Issue #2227）
+      const now = new Date(2026, 10, 15, 12, 0);
+      const { window, posted, deliver, key } = boot(now);
       window.HTMLElement.prototype.scrollIntoView = () => undefined;
       await tick();
       deliver({ type: 'snapshot', snapshot: snapshot([]) });
@@ -1262,7 +1320,6 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       await tick();
       const doc = window.document;
       const request = posted.filter((m) => m.type === 'workCalendar').at(-1);
-      const now = new Date();
       expect(request).toMatchObject({ year: now.getFullYear(), month: now.getMonth() + 1 });
       deliver({
         type: 'reply',
@@ -1291,11 +1348,7 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       const box = dialog().querySelector('.calendar-box') as HTMLElement;
       expect(doc.activeElement).toBe(box);
       const heading = (): string => dialog().querySelector('h3')?.textContent ?? '';
-      const press = (k: string): void => {
-        (doc.activeElement ?? doc.body).dispatchEvent(
-          new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }),
-        );
-      };
+      const press = (k: string): void => pressFocused(window, k);
       const before = posted.length;
       expect(heading()).toBe(`${String(now.getMonth() + 1)}月${String(now.getDate())}日`);
       expect(dialog().querySelectorAll('[role="option"]')).toHaveLength(2);
