@@ -428,36 +428,118 @@ function gateDependentsOfExcluded(
   sourceGateId: string,
   now: Date,
 ): TaskRun {
-  const excluded = getTask(run, excludedTaskId);
-  const issue = excluded?.issueNumber;
-  const label = issue === undefined ? excludedTaskId : `${excludedTaskId}（#${String(issue)}）`;
-  const note = `依存先${label}を着手条件の関門で今回は外した`;
   let next = run;
   for (const dependent of listTasks(run)) {
     if (!dependent.dependsOn.includes(excludedTaskId) || isTaskOutOfScope(run, dependent)) {
       continue;
     }
-    const open = findOpenGate(dependent);
-    if (open?.kind === 'startCondition') {
-      next = withTaskUpdate(next, {
-        ...dependent,
-        gates: replaceGate(dependent, {
-          ...open,
-          detail: sanitizeInlineText(`${open.detail} / ${note}`, MAX_START_CONDITION_DETAIL_LENGTH),
-        }),
-        updatedAt: now.toISOString(),
-      });
-      continue;
-    }
-    next = openStartConditionGate(
+    next = gateForExcludedDependency(
       next,
       dependent.taskId,
-      {
-        gateId: `${sourceGateId}-${dependent.taskId}`,
-        detail: `${note}。外したタスクの条件を前提にした作業になりうるので、進めるか今回は外すかを決める`,
-      },
+      excludedTaskId,
+      `${sourceGateId}-${dependent.taskId}`,
       now,
     );
+  }
+  return next;
+}
+
+/**
+ * 依存先`excludedTaskId`を外したことを理由に、タスクへ着手条件の関門を立てる。着手条件の関門が既に
+ * 開いていれば、その内容に外したことを書き足す（既に書いてあれば足さない）。
+ */
+function gateForExcludedDependency(
+  run: TaskRun,
+  taskId: string,
+  excludedTaskId: string,
+  gateId: string,
+  now: Date,
+): TaskRun {
+  const dependent = getTask(run, taskId);
+  if (dependent === undefined) {
+    return run;
+  }
+  const issue = getTask(run, excludedTaskId)?.issueNumber;
+  const label = issue === undefined ? excludedTaskId : `${excludedTaskId}（#${String(issue)}）`;
+  const note = `依存先${label}を着手条件の関門で今回は外した`;
+  const open = findOpenGate(dependent);
+  if (open?.kind === 'startCondition') {
+    return open.detail.includes(note)
+      ? run
+      : withTaskUpdate(run, {
+          ...dependent,
+          gates: replaceGate(dependent, {
+            ...open,
+            detail: sanitizeInlineText(
+              `${open.detail} / ${note}`,
+              MAX_START_CONDITION_DETAIL_LENGTH,
+            ),
+          }),
+          updatedAt: now.toISOString(),
+        });
+  }
+  return openStartConditionGate(
+    run,
+    taskId,
+    {
+      gateId,
+      detail: `${note}。外したタスクの条件を前提にした作業になりうるので、進めるか今回は外すかを決める`,
+    },
+    now,
+  );
+}
+
+/** 着手条件の関門で「今回は外す」と決着させて閉じたタスクか（Issue #2222）。 */
+function isExcludedByStartCondition(task: OrchestratedTask): boolean {
+  return (
+    isTaskDone(task) &&
+    (task.gates ?? []).some((g) => g.kind === 'startCondition' && g.resolution?.choice === 'close')
+  );
+}
+
+/**
+ * 依存先を外した関門を、人が「満たした（進める）」で決着させたことがあるか。計画を出し直しても立て直さない。
+ * Issueの着手条件で立てた関門（`startConditionIssue`あり）の決着は数えない。
+ */
+function hasProceededDependencyGate(task: OrchestratedTask): boolean {
+  return (task.gates ?? []).some(
+    (g) =>
+      g.kind === 'startCondition' &&
+      g.startConditionIssue === undefined &&
+      g.resolution?.choice === 'proceed',
+  );
+}
+
+/**
+ * 着手条件で外したタスクに依存する、未着手のタスクへ関門を立てる（Issue #2222）。決着の時点では
+ * `gateDependentsOfExcluded`が立てるが、その後に計画を出し直して依存を足した・タスクを作り直した・範囲へ
+ * 入ったタスクはそこを通らないため、計画と範囲を変えるたびに確かめ直す。範囲外・着手済み・完了・
+ * 依存先を外した関門を人が既に進めたタスクには立てない。
+ */
+export function gateTasksDependingOnExcluded(
+  run: TaskRun,
+  newId: () => string,
+  now: Date,
+): TaskRun {
+  let next = run;
+  for (const task of listTasks(run)) {
+    const excluded = task.dependsOn.filter((id) => {
+      const dep = getTask(run, id);
+      return dep !== undefined && isExcludedByStartCondition(dep);
+    });
+    if (
+      excluded.length === 0 ||
+      isTaskDone(task) ||
+      task.stages.implement.status !== 'notStarted' ||
+      isTaskOutOfScope(run, task) ||
+      hasProceededDependencyGate(task)
+    ) {
+      continue;
+    }
+    const gateId = newId();
+    for (const excludedTaskId of excluded) {
+      next = gateForExcludedDependency(next, task.taskId, excludedTaskId, gateId, now);
+    }
   }
   return next;
 }

@@ -1207,14 +1207,11 @@ export class TaskRunController {
   }
 
   /**
-   * 範囲を持つrunで範囲内のタスクがすべて終わっていれば終える（Issue #2221）。範囲を狭める・
-   * 承認する・再開するだけで範囲内が終わることがあり、工程の完了（`finishTaskRunIfDone`の通常の
-   * 呼び出し元）を経ないため。中断中のrunは終えない（終えると再開できなくなる）。
-   */
-  /**
    * 既存Issueの本文とロードマップの本文から着手条件を確かめる（Issue #2222）。forgeへの問い合わせなので
    * 書き込みの直列の外で行い、関門は直列の中で`openStartConditionGates`が立てる。このrunで「満たした」と
-   * 決着させたIssueと、着手済み・完了したタスクのIssueは読まない。Issueを読む口が無ければ何も確かめない。
+   * 決着させたIssueと、着手済みのタスクのIssueは読まない。「今回は外す」で閉じた（着手せずに完了した）
+   * タスクのIssueは読む（計画を出し直して同じIssueを別のタスクで足したとき、関門を立て直すため）。
+   * Issueを読む口が無ければ何も確かめない。
    */
   private async readStartConditions(
     run: TaskRun | undefined,
@@ -1227,7 +1224,7 @@ export class TaskRunController {
     const met = run.startConditionsMet ?? [];
     const settled = new Set(
       listTasks(run)
-        .filter((t) => hasStarted(t) || isTaskDone(t))
+        .filter((t) => hasStarted(t))
         .map((t) => t.existingIssueNumber),
     );
     const targets = issueNumbers.filter((n) => !met.includes(n) && !settled.has(n));
@@ -1241,6 +1238,11 @@ export class TaskRunController {
     );
   }
 
+  /**
+   * 範囲を持つrunで範囲内のタスクがすべて終わっていれば終える（Issue #2221）。範囲を狭める・
+   * 承認する・再開するだけで範囲内が終わることがあり、工程の完了（`finishTaskRunIfDone`の通常の
+   * 呼び出し元）を経ないため。中断中のrunは終えない（終えると再開できなくなる）。
+   */
   private finishScopedRunIfDone(run: TaskRun): TaskRun {
     return run.roadmap?.scope === undefined || run.suspendedAt !== undefined
       ? run

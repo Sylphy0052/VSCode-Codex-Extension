@@ -3,7 +3,7 @@ import {
   TaskRunController,
   type TaskRunControllerDeps,
 } from '../../src/orchestrator/taskRunController';
-import { findOpenGate } from '../../src/orchestrator/taskRunGates';
+import { findOpenGate, resolveStageGate } from '../../src/orchestrator/taskRunGates';
 import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import {
   decideStageStart,
@@ -16,6 +16,7 @@ import {
 import { isTaskDone, listTasks, type TaskRun } from '../../src/orchestrator/taskRunState';
 import { TaskRunStore } from '../../src/orchestrator/taskRunStore';
 import type { MementoLike } from '../../src/util/memento';
+import { buildTaskRunKanban } from '../../src/view/taskRunKanbanModel';
 import { FIXTURE_NOW } from '../helpers/taskRunFixture';
 
 /** 着手条件の関門（Issue #2222）。 */
@@ -119,12 +120,19 @@ function memento(): MementoLike {
 
 const ROADMAP = 100;
 
-function setup(bodies: Record<number, string | undefined>): {
+function setup(bodies: Record<number, string | undefined>): ReturnType<typeof setupWith> {
+  return setupWith(memento(), bodies);
+}
+
+function setupWith(
+  mem: MementoLike,
+  bodies: Record<number, string | undefined>,
+): {
   controller: TaskRunController;
   store: TaskRunStore;
   readIssue: ReturnType<typeof vi.fn>;
 } {
-  const store = new TaskRunStore(memento());
+  const store = new TaskRunStore(mem);
   let seq = 0;
   const readIssue = vi.fn<IssueReader>((_root, n) => {
     const body = bodies[n];
@@ -356,6 +364,178 @@ describe('着手条件の関門（Controller経由）', () => {
     expect(h.readIssue).not.toHaveBeenCalledWith('/repo', 101);
     expect((await h.controller.setRoadmapScope(runId, [101, 103])).ok).toBe(true);
     expect(findOpenGate(taskOf(runOf(h, runId), 101))?.kind).toBe('startCondition');
+  });
+
+  function planOf(run: TaskRun): {
+    id: string;
+    title: string;
+    summary: string;
+    acceptanceCriteria: string[];
+    dependsOn: string[];
+    existingIssueNumber: number | undefined;
+  }[] {
+    return listTasks(run).map((t) => ({
+      id: t.taskId,
+      title: t.title,
+      summary: t.summary,
+      acceptanceCriteria: [...t.acceptanceCriteria],
+      dependsOn: [...t.dependsOn],
+      existingIssueNumber: t.existingIssueNumber,
+    }));
+  }
+
+  it('関門が開いたタスクを別のtaskIdで出し直しても、同じIssueに関門が立つ', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const t101 = taskOf(runOf(h, runId), 101).taskId;
+    const plan = planOf(runOf(h, runId)).map((t) =>
+      t.id === t101
+        ? { ...t, id: 'again101' }
+        : { ...t, dependsOn: t.dependsOn.map((d) => (d === t101 ? 'again101' : d)) },
+    );
+    expect((await h.controller.proposePlan(runId, { tasks: plan })).ok).toBe(true);
+    expect(findOpenGate(taskOf(runOf(h, runId), 101))?.kind).toBe('startCondition');
+  });
+
+  it('「今回は外す」で閉じたタスクを外し、同じIssueを別のtaskIdで出し直しても関門が立つ', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const task = taskOf(runOf(h, runId), 101);
+    const gateId = findOpenGate(task)?.gateId ?? '';
+    await h.controller.resolveGate(runId, task.taskId, gateId, 'close', 'user', undefined, '外す');
+    const plan = planOf(runOf(h, runId)).map((t) =>
+      t.id === task.taskId ? { ...t, id: 'again101' } : { ...t, dependsOn: [] },
+    );
+    expect((await h.controller.proposePlan(runId, { tasks: plan })).ok).toBe(true);
+    const again = taskOf(runOf(h, runId), 101);
+    expect(again.taskId).not.toBe(task.taskId);
+    expect(findOpenGate(again)?.kind).toBe('startCondition');
+  });
+
+  it('「今回は外す」で閉じたタスクに依存するタスクを出し直しで足しても関門が立つ', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const task = taskOf(runOf(h, runId), 101);
+    const gateId = findOpenGate(task)?.gateId ?? '';
+    await h.controller.resolveGate(runId, task.taskId, gateId, 'close', 'user', undefined, '外す');
+    const t102 = taskOf(runOf(h, runId), 102);
+    const plan = planOf(runOf(h, runId)).map((t) =>
+      t.id === t102.taskId ? { ...t, id: 'again102' } : t,
+    );
+    expect((await h.controller.proposePlan(runId, { tasks: plan })).ok).toBe(true);
+    await h.controller.approvePlan(runId, undefined, 'human');
+    const run = runOf(h, runId);
+    const again = taskOf(run, 102);
+    expect(again.taskId).not.toBe(t102.taskId);
+    expect(again.dependsOn).toEqual([task.taskId]);
+    expect(findOpenGate(again)?.kind).toBe('startCondition');
+    expect(decideStageStart(run, again.taskId, 'implement')).toMatchObject({
+      reason: 'gatePending',
+    });
+  });
+
+  it('依存先を外した関門を人が「満たした」と決着させたタスクには、計画を出し直しても立て直さない', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const task = taskOf(runOf(h, runId), 101);
+    const gateId = findOpenGate(task)?.gateId ?? '';
+    await h.controller.resolveGate(runId, task.taskId, gateId, 'close', 'user', undefined, '外す');
+    const dependent = taskOf(runOf(h, runId), 102);
+    const depGate = findOpenGate(dependent)?.gateId ?? '';
+    expect((await h.controller.resolveGate(runId, dependent.taskId, depGate, 'proceed')).ok).toBe(
+      true,
+    );
+    const plan = planOf(runOf(h, runId)).map((t) => ({ ...t, title: `${t.title}（改）` }));
+    expect((await h.controller.proposePlan(runId, { tasks: plan })).ok).toBe(true);
+    expect(findOpenGate(taskOf(runOf(h, runId), 102))).toBeUndefined();
+  });
+
+  function startStageCall(taskId: string): Parameters<TaskRunController['startStage']>[1] {
+    return {
+      tool: 'start_stage',
+      taskId,
+      stage: 'implement',
+      model: 'm',
+      effort: '',
+      reason: '始める',
+      instruction: undefined,
+    };
+  }
+
+  it('Orchestratorのstart_stageは関門の開いたタスクで拒まれ、関門の無いタスクでは受け付けられる', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const run = runOf(h, runId);
+    const gated = await h.controller.startStage(runId, startStageCall(taskOf(run, 101).taskId));
+    expect(gated.ok).toBe(false);
+    const free = await h.controller.startStage(runId, startStageCall(taskOf(run, 103).taskId));
+    expect(free.ok).toBe(true);
+  });
+
+  it('Reflexとして直接決着させても状態は変わらない', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const run = runOf(h, runId);
+    const task = taskOf(run, 101);
+    const gateId = findOpenGate(task)?.gateId ?? '';
+    for (const by of ['reflex', 'orchestrator'] as const) {
+      expect(
+        resolveStageGate(run, task.taskId, gateId, { choice: 'proceed', by }, FIXTURE_NOW),
+      ).toBe(run);
+      expect(
+        resolveStageGate(
+          run,
+          task.taskId,
+          gateId,
+          { choice: 'close', by, closeReason: '外す' },
+          FIXTURE_NOW,
+        ),
+      ).toBe(run);
+    }
+  });
+
+  it('runの中断・再開と、拡張の再起動後の復元でも関門は残り、工程は始まらない', async () => {
+    const mem = memento();
+    const first = setupWith(mem, BODIES);
+    const runId = await startApproved(first);
+    expect((await first.controller.suspendRun(runId)).ok).toBe(true);
+    expect((await first.controller.resumeRun(runId)).ok).toBe(true);
+    const t101 = taskOf(runOf(first, runId), 101).taskId;
+    expect(findOpenGate(taskOf(runOf(first, runId), 101))?.kind).toBe('startCondition');
+    const second = setupWith(mem, BODIES);
+    await second.controller.restore();
+    const restored = runOf(second, runId);
+    expect(findOpenGate(taskOf(restored, 101))?.kind).toBe('startCondition');
+    expect(decideStageStart(restored, t101, 'implement')).toMatchObject({ reason: 'gatePending' });
+    expect((await second.controller.startStage(runId, startStageCall(t101))).ok).toBe(false);
+  });
+
+  it('runの開始後にIssue本文へ足された着手条件は、計画を出し直したときに関門になる', async () => {
+    const bodies: Record<number, string | undefined> = { ...BODIES };
+    const h = setup(bodies);
+    const runId = await startApproved(h);
+    expect(findOpenGate(taskOf(runOf(h, runId), 103))).toBeUndefined();
+    bodies[103] = '本文\n\n着手条件: 後から足した';
+    expect((await h.controller.proposePlan(runId, { tasks: planOf(runOf(h, runId)) })).ok).toBe(
+      true,
+    );
+    expect(findOpenGate(taskOf(runOf(h, runId), 103))?.detail).toContain('後から足した');
+  });
+
+  it('Kanbanのカードに条件の文と「満たした」「今回は外す」が出る', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const run = runOf(h, runId);
+    const board = buildTaskRunKanban([run], runId, ['/repo']);
+    const card = Object.values(board.run?.columns ?? {})
+      .flat()
+      .find((c) => c.taskId === taskOf(run, 101).taskId);
+    expect(card?.gate?.kind).toBe('startCondition');
+    expect(card?.gate?.detail).toContain('着手条件: データが溜まったら');
+    expect(card?.gate?.choices).toEqual([
+      { choice: 'proceed', label: '満たした（進める）' },
+      { choice: 'close', label: '今回は外す' },
+    ]);
   });
 
   it('関門が開いている間は「やり直す」で迂回できない', async () => {

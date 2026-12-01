@@ -1,4 +1,4 @@
-import { findOpenGate, openStartConditionGate } from './taskRunGates';
+import { findOpenGate, gateTasksDependingOnExcluded, openStartConditionGate } from './taskRunGates';
 import {
   hasStarted,
   isTaskDone,
@@ -258,6 +258,7 @@ function gateDetail(issueNumber: number, check: StartConditionCheck): string {
 
 /**
  * 確かめた結果に従って、計画のタスクへ着手条件の関門を立てる（取り込み・`propose_plan`・範囲の置き換え）。
+ * 着手条件で外したタスクに依存するタスクにも立てる（出し直しで依存を足した・作り直したタスクを含む）。
  * 状態の更新の直列の中で呼び、関門を立てるまでの間に工程が始まらないようにする。対象の判定は
  * `needsStartConditionCheck`で確かめ直す（問い合わせの間に状態が動いていても、着手済みのタスクには立てない）。
  */
@@ -281,5 +282,5 @@ export function openStartConditionGates(
       now,
     );
   }
-  return next;
+  return gateTasksDependingOnExcluded(next, newId, now);
 }
