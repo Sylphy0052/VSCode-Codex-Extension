@@ -303,4 +303,14 @@ describe('範囲外のタスク待ちで止まったときの知らせ（Issue #
     );
     expect(text).not.toContain('このタスクを進めるかの決着待ち');
   });
+
+  it('依存元のタスクが完了していれば、決着待ちとは出さない', () => {
+    const run = runWithExcludedT2();
+    const t1 = run.tasks['T1']!;
+    const { stages } = run.tasks['T2']!;
+    const finished: TaskRun = { ...run, tasks: { ...run.tasks, T1: { ...t1, stages } } };
+    const { text } = formatTaskRunState(finished, none, [], { full: false, taskIds: ['T1'] });
+    expect(text).toContain('依存: T2(未・着手条件の関門で今回は外した)');
+    expect(text).not.toContain('このタスクを進めるかの決着待ち');
+  });
 });
