@@ -215,7 +215,14 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
           details.set(summary.runId, run);
         }
       }
-      return buildMcRuns(runs, details, currentWorkspaceFolders(), MAX_TASK_RUN_PARALLEL);
+      const held = runs.map((r) => r.runId).filter((id) => controller.isReloadHoldUnsaved(id));
+      return buildMcRuns(
+        runs,
+        details,
+        currentWorkspaceFolders(),
+        MAX_TASK_RUN_PARALLEL,
+        new Set(held),
+      );
     },
     onDidChange: (listener) => controller.onTransition(() => listener()),
     runOp,

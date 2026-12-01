@@ -1644,6 +1644,64 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     h.controller.dispose();
   });
 
+  it.each([
+    { label: '一時停止して解いた', pausedWhileReading: true },
+    { label: '一時停止しなかった', pausedWhileReading: false },
+  ])(
+    '自動再開の前処理で着手条件を読む間に$labelときの操作の扱い（Issue #2235）',
+    async ({ pausedWhileReading }) => {
+      let started: () => void = () => undefined;
+      let release: () => void = () => undefined;
+      const reading = new Promise<void>((resolve) => (started = resolve));
+      const blocked = new Promise<void>((resolve) => (release = resolve));
+      let reads = 0;
+      const run = makeRun([
+        runningTask('T1', 'implement', 'session-1'),
+        runningTask('T2', 'implement'),
+        makeTask('T3', 'issuePlan', 'notStarted', { existingIssueNumber: 101 }),
+      ]);
+      const h = await setup([run], {
+        ...autoResume,
+        // 前処理の読み取りだけを止める。一時停止を解く側の読み取りは先に終わる
+        readIssue: async (_root, n) => {
+          reads += 1;
+          if (reads === 1) {
+            started();
+            await blocked;
+          }
+          return {
+            kind: 'read',
+            issue: { title: `#${String(n)}`, state: 'OPEN', body: '' },
+          };
+        },
+      });
+
+      const restoring = h.controller.restore();
+      await reading;
+      if (pausedWhileReading) {
+        expect((await h.controller.setHalted(RUN_ID, true)).ok).toBe(true);
+        expect((await h.controller.setHalted(RUN_ID, false)).ok).toBe(true);
+      }
+      release();
+      await restoring;
+
+      expect(runOf(h).haltedByUser).toBe(false);
+      if (pausedWhileReading) {
+        expect(taskOf(h, 'T1').pause).toMatchObject({ phase: 'paused' });
+        expect(listResumingStages(runOf(h))).toEqual([]);
+        expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+        expect(taskOf(h, 'T2').stages.implement.status).toBe('halted');
+        expect(taskOf(h, 'T2').reloadAttempts).toBeUndefined();
+      } else {
+        expect(taskOf(h, 'T1').pause).toMatchObject({ phase: 'resuming' });
+        expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 1 });
+        expect(taskOf(h, 'T2').stages.implement.status).toBe('notStarted');
+        expect(taskOf(h, 'T2').reloadAttempts).toEqual({ implement: 1 });
+      }
+      h.controller.dispose();
+    },
+  );
+
   it('disposeの後は試し直さない', async () => {
     vi.useFakeTimers();
     const lease = leasePort(() => false);
@@ -2564,5 +2622,55 @@ describe('終了レビューからの再計画（Issue #2194）', () => {
     expect(result.ok).toBe(false);
     expect(result.message).toContain('同じロードマップIssue');
     expect(runOf(h).finishedAt).toBe(FIXTURE_NOW.toISOString());
+  });
+});
+
+describe('着手条件を読む間にウィンドウを閉じた人の操作（Issue #2235）', () => {
+  const waiting = makeTask('T1', 'issuePlan', 'notStarted', { existingIssueNumber: 101 });
+  const operations: {
+    name: string;
+    run: TaskRun;
+    operate: (controller: TaskRunController) => Promise<{ ok: boolean }>;
+  }[] = [
+    {
+      name: '一時停止を解く',
+      run: { ...makeRun([waiting]), haltedByUser: true },
+      operate: (c) => c.setHalted(RUN_ID, false),
+    },
+    {
+      name: '中断したrunの再開',
+      run: { ...makeRun([waiting]), haltedByUser: true, suspendedAt: FIXTURE_NOW.toISOString() },
+      operate: (c) => c.resumeRun(RUN_ID),
+    },
+    {
+      name: '計画の承認',
+      run: { ...makeRun([waiting]), planStatus: 'awaitingApproval' },
+      operate: (c) => c.approvePlan(RUN_ID, undefined, 'human'),
+    },
+  ];
+
+  it.each(operations)('$nameは失敗し、関門も操作も保存しない', async ({ run, operate }) => {
+    let sleeping: () => void = () => undefined;
+    const retrying = new Promise<void>((resolve) => (sleeping = resolve));
+    const h = await setup([run], {
+      readIssue: () => Promise.resolve({ kind: 'failed', message: '一時的な失敗' }),
+      startConditionReadRetry: {
+        // 試し直しの待ちは、ウィンドウを閉じるまで戻らない
+        sleep: (_ms, signal) =>
+          new Promise<void>((resolve) => {
+            signal?.addEventListener('abort', () => resolve(), { once: true });
+            sleeping();
+          }),
+      },
+    });
+    const before = runOf(h);
+
+    const operating = operate(h.controller);
+    await retrying;
+    h.controller.dispose();
+
+    expect((await operating).ok).toBe(false);
+    expect(runOf(h)).toEqual(before);
+    expect(h.logs.some((l) => l.includes('操作を保存しなかった'))).toBe(true);
   });
 });
