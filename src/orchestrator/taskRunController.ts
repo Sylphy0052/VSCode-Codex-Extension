@@ -311,6 +311,8 @@ export class TaskRunController {
   private readonly reloadWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /** 再読み込み後の自動再開の操作をまだ反映していないrun。値は反映の途中の処理（Issue #2225）。 */
   private readonly unappliedReloads = new Map<string, Promise<void> | undefined>();
+  /** run別の停止の指示（一時停止・中断・終了）の回数。一時停止の解除が後の指示を打ち消さないために使う。 */
+  private readonly haltRequests = new Map<string, number>();
   private disposed = false;
   private readonly listeners = new Set<TaskRunTransitionListener>();
   /** 求めている途中・求め終えた推奨値。キーは`runId`と`recommendationKey`。 */
@@ -888,16 +890,26 @@ export class TaskRunController {
     if (approver !== 'human' && planRequiresHumanApproval(run)) {
       return { ok: false, message: HUMAN_ONLY_PLAN_MESSAGE };
     }
+    // 自動再開を無効にした環境の古いrunは、承認待ちのまま着手条件を確かめていないことがある（Issue #2226）
+    const expectedPlan = reviewedPlan ?? JSON.stringify(pendingPlanDrafts(run));
+    const checks = await this.readStartConditionsInScope(run);
     let conflict: string | undefined;
     let changed = false;
     const next = await this.updateRun(runId, (r) => {
-      // 審査した計画から書き込み時までに変わっていれば、審査の結果を当てはめない
-      if (reviewedPlan !== undefined && JSON.stringify(pendingPlanDrafts(r)) !== reviewedPlan) {
+      // 審査・確認した計画から書き込み時までに変わっていれば、承認を当てはめない
+      if (JSON.stringify(pendingPlanDrafts(r)) !== expectedPlan) {
         changed = true;
         return r;
       }
       conflict = this.findIssueConflict(r);
-      return conflict === undefined ? this.finishScopedRunIfDone(approveTaskPlan(r, approver)) : r;
+      return conflict === undefined
+        ? this.finishScopedRunIfDone(
+            approveTaskPlan(
+              openStartConditionGates(r, checks, () => this.newId(), this.now()),
+              approver,
+            ),
+          )
+        : r;
     });
     if (changed) {
       return {
@@ -1393,21 +1405,46 @@ export class TaskRunController {
 
   /** run全体の一時停止と再開（Kanbanから）。停止中は新しい工程を始めない。実行中の工程は止めない。 */
   async setHalted(runId: string, halted: boolean): Promise<ControllerResult> {
+    const haltRequestsBefore = this.haltRequests.get(runId);
     const leased = await this.ensureLease(runId);
     if (!leased.ok) {
       return leased;
     }
+    if (halted) {
+      this.noteHaltRequest(runId);
+    }
+    // 一時停止を解くと工程が始まるため、同じ更新で着手条件の関門を立てる（Issue #2226）
+    const checks = halted
+      ? undefined
+      : await this.readStartConditionsInScope(this.deps.store.find(runId));
+    let superseded = false;
     // 中断中のrunは再開（`resumeRun`）で一時停止を解く
-    const next = await this.updateRun(runId, (r) =>
-      isTaskRunActive(r) ? setTaskRunHaltedByUser(r, halted) : r,
-    );
+    const next = await this.updateRun(runId, (r) => {
+      // 着手条件を読む間に停止の指示が入ったら、その指示を残す
+      superseded = !halted && this.haltRequests.get(runId) !== haltRequestsBefore;
+      if (superseded || !isTaskRunActive(r)) {
+        return r;
+      }
+      const gated =
+        checks === undefined
+          ? r
+          : openStartConditionGates(r, checks, () => this.newId(), this.now());
+      return setTaskRunHaltedByUser(gated, halted);
+    });
     if (next === undefined) {
       return { ok: false, message: 'runが見つからない' };
+    }
+    if (superseded) {
+      return { ok: false, message: '解除の途中で停止の指示が入ったため、一時停止を解かなかった' };
     }
     if (!halted) {
       this.pumpLater(runId);
     }
     return { ok: true, message: halted ? 'runを一時停止した' : 'runの一時停止を解いた' };
+  }
+
+  private noteHaltRequest(runId: string): void {
+    this.haltRequests.set(runId, (this.haltRequests.get(runId) ?? 0) + 1);
   }
 
   /**
@@ -1438,6 +1475,7 @@ export class TaskRunController {
     if (!leased.ok) {
       return leased;
     }
+    this.noteHaltRequest(runId);
     const halted = await this.updateRun(runId, (r) =>
       r.finishedAt === undefined ? setTaskRunHaltedByUser(r, true) : r,
     );
@@ -1464,6 +1502,7 @@ export class TaskRunController {
     if (!leased.ok) {
       return leased;
     }
+    this.noteHaltRequest(runId);
     const halted = await this.updateRun(runId, (r) =>
       isTaskRunActive(r) ? setTaskRunHaltedByUser(r, true) : r,
     );
@@ -1553,8 +1592,20 @@ export class TaskRunController {
       if (!leased.ok) {
         return leased;
       }
+      // 再び動かすrunも、同じ更新で着手条件の関門を立てる（Issue #2226）
+      const checks = await this.readStartConditionsInScope(this.deps.store.find(runId));
       await this.updateRun(runId, (r) =>
-        isTaskRunActive(r) ? r : setTaskRunHaltedByUser(reopenTaskRun(r, this.now()), false),
+        isTaskRunActive(r)
+          ? r
+          : setTaskRunHaltedByUser(
+              openStartConditionGates(
+                reopenTaskRun(r, this.now()),
+                checks,
+                () => this.newId(),
+                this.now(),
+              ),
+              false,
+            ),
       );
       this.pumpLater(runId);
       return { ok: true, message: 'runを再開した' };

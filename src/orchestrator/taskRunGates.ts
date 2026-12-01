@@ -356,6 +356,7 @@ function withHumanOnlyGate(
     detail: string;
     optimizeReason?: OptimizeGateReason;
     startConditionIssue?: number;
+    excludedDependencies?: readonly string[];
     now: Date;
   },
 ): TaskRun {
@@ -370,6 +371,9 @@ function withHumanOnlyGate(
     ...(input.startConditionIssue === undefined
       ? {}
       : { startConditionIssue: input.startConditionIssue }),
+    ...(input.excludedDependencies === undefined
+      ? {}
+      : { excludedDependencies: input.excludedDependencies }),
     reflexSummary: undefined,
     resolution: undefined,
     openedAt: at,
@@ -395,7 +399,12 @@ export const MAX_START_CONDITION_DETAIL_LENGTH = 600;
 export function openStartConditionGate(
   run: TaskRun,
   taskId: string,
-  input: { gateId: string; detail: string; issueNumber?: number },
+  input: {
+    gateId: string;
+    detail: string;
+    issueNumber?: number;
+    excludedDependencies?: readonly string[];
+  },
   now: Date,
 ): TaskRun {
   const task = getTask(run, taskId);
@@ -413,6 +422,9 @@ export function openStartConditionGate(
     kind: 'startCondition',
     detail: sanitizeInlineText(input.detail, MAX_START_CONDITION_DETAIL_LENGTH),
     ...(input.issueNumber === undefined ? {} : { startConditionIssue: input.issueNumber }),
+    ...(input.excludedDependencies === undefined
+      ? {}
+      : { excludedDependencies: input.excludedDependencies }),
     now,
   });
 }
@@ -444,9 +456,17 @@ function gateDependentsOfExcluded(
   return next;
 }
 
+/** 依存先を外したことを、関門の内容に書く文。 */
+function exclusionNote(dep: OrchestratedTask): string {
+  const label =
+    dep.issueNumber === undefined ? dep.taskId : `${dep.taskId}（#${String(dep.issueNumber)}）`;
+  return `依存先${label}を着手条件の関門で今回は外した`;
+}
+
 /**
  * 依存先`excludedTaskId`を外したことを理由に、タスクへ着手条件の関門を立てる。着手条件の関門が既に
- * 開いていれば、その内容に外したことを書き足す（既に書いてあれば足さない）。
+ * 開いていれば、その内容に外したことを書き足す（既に扱っていれば足さない）。書き足す文は、長い内容の
+ * 切り詰めで落ちないように先頭へ置く。
  */
 function gateForExcludedDependency(
   run: TaskRun,
@@ -456,24 +476,23 @@ function gateForExcludedDependency(
   now: Date,
 ): TaskRun {
   const dependent = getTask(run, taskId);
-  if (dependent === undefined) {
+  const excluded = getTask(run, excludedTaskId);
+  if (dependent === undefined || excluded === undefined) {
     return run;
   }
-  const issue = getTask(run, excludedTaskId)?.issueNumber;
-  const label = issue === undefined ? excludedTaskId : `${excludedTaskId}（#${String(issue)}）`;
-  const note = `依存先${label}を着手条件の関門で今回は外した`;
+  const note = exclusionNote(excluded);
   const open = findOpenGate(dependent);
   if (open?.kind === 'startCondition') {
-    return open.detail.includes(note)
+    return open.excludedDependencies?.includes(excludedTaskId) === true
       ? run
       : withTaskUpdate(run, {
           ...dependent,
           gates: replaceGate(dependent, {
             ...open,
-            detail: sanitizeInlineText(
-              `${open.detail} / ${note}`,
-              MAX_START_CONDITION_DETAIL_LENGTH,
-            ),
+            excludedDependencies: [...(open.excludedDependencies ?? []), excludedTaskId],
+            detail: open.detail.includes(note)
+              ? open.detail
+              : sanitizeInlineText(`${note} / ${open.detail}`, MAX_START_CONDITION_DETAIL_LENGTH),
           }),
           updatedAt: now.toISOString(),
         });
@@ -484,6 +503,7 @@ function gateForExcludedDependency(
     {
       gateId,
       detail: `${note}。外したタスクの条件を前提にした作業になりうるので、進めるか今回は外すかを決める`,
+      excludedDependencies: [excludedTaskId],
     },
     now,
   );
@@ -498,36 +518,43 @@ function isExcludedByStartCondition(task: OrchestratedTask): boolean {
 }
 
 /**
- * 依存先を外した関門を、人が「満たした（進める）」で決着させたことがあるか。計画を出し直しても立て直さない。
- * Issueの着手条件で立てた関門（`startConditionIssue`あり）の決着は数えない。
+ * 関門が、依存先`dep`を外したことを扱っているか。`excludedDependencies`の無い関門（Issue #2226より前に
+ * 立てたもの）は、依存先を外したことだけで立てた関門の内容で見る。Issueの着手条件の文は外部由来なので、
+ * `startConditionIssue`のある関門の内容は照らさない。
  */
-function hasProceededDependencyGate(task: OrchestratedTask): boolean {
-  return (task.gates ?? []).some(
-    (g) =>
-      g.kind === 'startCondition' &&
-      g.startConditionIssue === undefined &&
-      g.resolution?.choice === 'proceed',
-  );
+function coversExclusion(gate: StageGate, dep: OrchestratedTask): boolean {
+  if (gate.excludedDependencies !== undefined) {
+    return gate.excludedDependencies.includes(dep.taskId);
+  }
+  return gate.startConditionIssue === undefined && gate.detail.includes(exclusionNote(dep));
 }
 
 /**
  * 依存先`dep`が着手条件の関門で外したタスクで、`task`の側で人がまだ「進める」と決めていないか
  * （Issue #2226）。外したタスクは完了扱いだが、「実装とPR作成」の開始の判定ではこの依存先を未完了として
- * 扱い、関門を経ずに工程が始まる経路を残さない。
+ * 扱い、関門を経ずに工程が始まる経路を残さない。「進める」の決着は、その関門が扱った依存先にだけ効く。
  */
 export function isUnsettledExcludedDependency(
   task: OrchestratedTask,
   dep: OrchestratedTask,
 ): boolean {
-  return isExcludedByStartCondition(dep) && !hasProceededDependencyGate(task);
+  return (
+    isExcludedByStartCondition(dep) &&
+    !(task.gates ?? []).some(
+      (g) =>
+        g.kind === 'startCondition' &&
+        g.resolution?.choice === 'proceed' &&
+        coversExclusion(g, dep),
+    )
+  );
 }
 
 /**
  * 着手条件で外したタスクに依存する、未着手のタスクへ関門を立てる（Issue #2222）。決着の時点では
  * `gateDependentsOfExcluded`が立てるが、その後に計画を出し直して依存を足した・タスクを作り直した・範囲へ
  * 入ったタスクはそこを通らないため、計画と範囲を変えるたびと、関門を決着させるたび（別の関門が開いていて
- * 立てられなかったタスクのため。Issue #2226）に確かめ直す。範囲外・着手済み・完了・
- * 依存先を外した関門を人が既に進めたタスクには立てない。
+ * 立てられなかったタスクのため。Issue #2226）に確かめ直す。範囲外・着手済み・完了のタスクと、外した
+ * 依存先すべてを人が既に進めたタスクには立てない。
  */
 export function gateTasksDependingOnExcluded(
   run: TaskRun,
@@ -538,14 +565,13 @@ export function gateTasksDependingOnExcluded(
   for (const task of listTasks(run)) {
     const excluded = task.dependsOn.filter((id) => {
       const dep = getTask(run, id);
-      return dep !== undefined && isExcludedByStartCondition(dep);
+      return dep !== undefined && isUnsettledExcludedDependency(task, dep);
     });
     if (
       excluded.length === 0 ||
       isTaskDone(task) ||
       task.stages.implement.status !== 'notStarted' ||
-      isTaskOutOfScope(run, task) ||
-      hasProceededDependencyGate(task)
+      isTaskOutOfScope(run, task)
     ) {
       continue;
     }
