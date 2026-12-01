@@ -46,6 +46,7 @@ import {
   assessTaskRun,
   describeStalled,
   listStagesAwaitingDecision,
+  listStagesToAnnounce,
   newlyAwaitingDecision,
   stageRefKey,
   type StageRef,
@@ -491,7 +492,8 @@ export class TaskRunOrchestrator {
 
   /**
    * 判断待ちの工程のうち、今の世代へまだ知らせていないものを知らせる（Issue #2231）。自動開始の
-   * 設定（Issue #2031）もここで効く。知らせるのは並列上限の空き枠の分だけ（`listStagesAwaitingDecision`）。
+   * 設定（Issue #2031）もここで効く。知らせるのは並列上限の空き枠の分だけ（`listStagesToAnnounce`）。
+   * 残りは枠が空いたときに差分（`newlyAwaitingDecision`）から知らせる。
    */
   private announcePendingDecisions(runId: string): void {
     const live = this.live.get(runId);
@@ -499,7 +501,7 @@ export class TaskRunOrchestrator {
     if (live === undefined || run === undefined || !isTaskRunActive(run)) {
       return;
     }
-    for (const ref of listStagesAwaitingDecision(run)) {
+    for (const ref of listStagesToAnnounce(run)) {
       const key = stageRefKey(ref);
       if (live.announcedStages.has(key)) {
         continue;

@@ -339,6 +339,42 @@ describe('再読み込み後の開き直し（Issue #2225）', () => {
     });
     expect(deps.controller.recommend).toHaveBeenCalledTimes(1);
   });
+
+  it('開いた世代へ知らせる判断待ちの工程は、並列上限の空き枠の分だけにする（Issue #2231）', async () => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    const draft = (taskId: string) => ({
+      taskId,
+      title: `タスク${taskId}`,
+      summary: '要約',
+      acceptanceCriteria: ['基準'],
+      dependsOn: [],
+      existingIssueNumber: undefined,
+    });
+    const approved = approveTaskPlan(
+      proposeTaskPlan(
+        makeRun({ planStatus: 'drafting', taskOrder: ['T1', 'T2'], nextTaskNumber: 3 }),
+        [draft('T1'), draft('T2')],
+        (id) => `exec-${id}`,
+        now,
+      ),
+    );
+    const runBox = { current: { ...approved, maxParallel: 1 } };
+    const s1 = makeFakeSession('new-session');
+    const deps = makeDeps({ openTaskSession: vi.fn().mockResolvedValue(s1.session) }, runBox);
+    const orch = new TaskRunOrchestrator(deps);
+
+    expect(await orch.openAfterReload('run-1')).toBe(true);
+    await vi.waitFor(() => {
+      expect(deps.controller.recommend).toHaveBeenCalled();
+    });
+
+    expect(deps.controller.recommend).toHaveBeenCalledTimes(1);
+    expect(deps.controller.autoStartStage).toHaveBeenCalledTimes(1);
+    expect(deps.controller.autoStartStage).toHaveBeenCalledWith('run-1', {
+      taskId: 'T1',
+      stage: 'issuePlan',
+    });
+  });
 });
 
 describe('get_run_stateの差分の記録（Issue #1980）', () => {
