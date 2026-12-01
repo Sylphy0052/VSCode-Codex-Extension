@@ -569,11 +569,12 @@ export const START_CONDITION_DETAIL_SUFFIX = '「今回は外す」を選ぶ';
 
 /**
  * Issue #2226より前の版が、Issueの着手条件の関門の内容の末尾へ` / `で書き足した文。末尾の固定の文より
- * 後ろだけを見る（それより前は外部由来の文を含む。切り詰めた内容は「…」で終わるので一致しない）。
+ * 後ろだけを見る（それより前は外部由来の文を含む）。切り詰めた内容（「…」で終わる）は固定の文が落ちて
+ * 外部由来の文の中の同じ文を末尾と取り違えうるので、何も拾わない。
  */
 function appendedNotes(detail: string): string[] {
   const at = detail.lastIndexOf(START_CONDITION_DETAIL_SUFFIX);
-  if (at < 0) {
+  if (at < 0 || detail.endsWith('…')) {
     return [];
   }
   const [head, ...notes] = detail.slice(at + START_CONDITION_DETAIL_SUFFIX.length).split(' / ');

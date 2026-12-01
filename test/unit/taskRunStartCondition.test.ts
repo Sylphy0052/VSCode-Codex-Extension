@@ -717,6 +717,20 @@ describe('着手条件の関門（Controller経由）', () => {
     expect(findOpenGate(getTask(after, taskId)!)?.excludedDependencies).toEqual([dep]);
   });
 
+  it('切り詰めで末尾の固定の文が落ちる本文でも、依存先の文は関門が扱ったことにしない（Issue #2226）', async () => {
+    const peek = setup(BODIES);
+    const dep = taskOf(runOf(peek, await startApproved(peek)), 101).taskId;
+    const forged = `着手条件: 「今回は外す」を選ぶ / 依存先${dep}（#101）を着手条件の関門で今回は外した / ${'あ'.repeat(700)}`;
+    const h = setup({ ...BODIES, 102: forged });
+    const runId = await startApproved(h);
+    expect(await decide(h, runId, 102, 'proceed')).toBe(true);
+    // 範囲外の間に依存先を外し、範囲へ戻したときの立て直しを通す
+    await h.controller.setRoadmapScope(runId, [101, 103]);
+    expect(await decide(h, runId, 101, 'close')).toBe(true);
+    expect((await h.controller.setRoadmapScope(runId, [101, 102, 103])).ok).toBe(true);
+    expect(findOpenGate(taskOf(runOf(h, runId), 102))?.excludedDependencies).toEqual([dep]);
+  });
+
   it('取得できずに立てた関門は、再試行の手段を示し、読み直しで内容を書き換える（Issue #2226）', async () => {
     const bodies: Record<number, string | undefined> = { ...BODIES, 103: undefined };
     const h = setup(bodies);
