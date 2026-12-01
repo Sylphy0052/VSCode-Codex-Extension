@@ -63,6 +63,7 @@ import type { ReflexJudgeDeps } from './planReflexReview';
 import {
   applyReloadAutoResume,
   haltRunAfterLeaseWait,
+  holdStagesAfterLeaseWait,
   reconcileTaskRunOnReload,
   type TaskExternalFacts,
 } from './taskRunReload';
@@ -413,6 +414,11 @@ export class TaskRunController {
   handleRunChanged(next: TaskRun): void {
     const prev = this.lastSeen.get(next.runId);
     this.lastSeen.set(next.runId, next);
+    // 一時停止を解いた（中断からの再開を含む）・終えたrunには、自動再開を人へ回した理由を出さない
+    // （Issue #2231）。購読者がKanbanを描き直す前に消す
+    if (next.finishedAt !== undefined || (prev?.haltedByUser === true && !next.haltedByUser)) {
+      this.reloadNotices.delete(next.runId);
+    }
     this.roadmapFollower?.observe(prev, next);
     for (const listener of this.listeners) {
       try {
@@ -1469,6 +1475,7 @@ export class TaskRunController {
       ? undefined
       : await this.readStartConditionsInScope(this.deps.store.find(runId));
     let superseded = false;
+    let stale = false;
     // 中断中のrunは再開（`resumeRun`）で一時停止を解く
     const next = await this.updateRun(runId, (r) => {
       // 着手条件を読む間に停止の指示が入ったら、その指示を残す
@@ -1480,7 +1487,13 @@ export class TaskRunController {
         checks === undefined
           ? r
           : openStartConditionGates(r, checks, () => this.newId(), this.now());
-      return setTaskRunHaltedByUser(gated, halted);
+      // 専有権を待った後の古い状態のrun（待機中や、待った後の一時停止の保存に失敗したrun）は、
+      // 自動再開の操作を当てずに解く。再読み込みで止めた工程は「やり直す」で始める（Issue #2231）
+      stale = !halted && this.staleReloads.has(runId);
+      return setTaskRunHaltedByUser(
+        stale ? holdStagesAfterLeaseWait(gated, this.now()) : gated,
+        halted,
+      );
     });
     if (next === undefined) {
       return { ok: false, message: 'runが見つからない' };
@@ -1490,6 +1503,9 @@ export class TaskRunController {
     }
     if (!halted) {
       // 人が確かめて再開したので、自動再開を人へ回した理由と古い状態の印を消す（Issue #2231）
+      if (stale) {
+        this.abandonReload(runId);
+      }
       this.staleReloads.delete(runId);
       if (this.reloadNotices.delete(runId)) {
         this.refreshKanban(runId);
@@ -1975,7 +1991,9 @@ export class TaskRunController {
         return;
       }
     }
-    const applyReload = this.unappliedReloads.has(runId);
+    // 失敗して人の「再開」へ回したrunは、止まっている間は操作を当てずに残す（`failReload`）。
+    // `applyReloadAutoResume`は一時停止中のrunを変えないため、ここで印を消すと操作が失われる
+    const applyReload = this.unappliedReloads.has(runId) && !this.isHeldAfterFailedReload(runId);
     // 自動再開と後回しにした確認は人の操作なしに工程を始めるため、範囲内の未確認のタスクの着手条件を
     // 先に確かめる（Issue #2226）。`pump`は反映が済むまで工程を選ばない。関門を開いたことはKanbanと
     // Orchestratorへ知らせる
@@ -1990,6 +2008,13 @@ export class TaskRunController {
     // 判断待ちになった工程の知らせと自動開始は差分から出すため、`updateRun`を通す（Issue #2231）
     await this.updateRun(runId, (r) => applyReloadAutoResume(r, this.now()));
     this.unappliedReloads.delete(runId);
+  }
+
+  private isHeldAfterFailedReload(runId: string): boolean {
+    return (
+      this.reloadNotices.get(runId)?.kind === 'failed' &&
+      this.deps.store.find(runId)?.haltedByUser === true
+    );
   }
 
   /**

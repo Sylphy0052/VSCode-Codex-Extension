@@ -219,12 +219,26 @@ function haltAtReloadLimit(run: TaskRun, taskId: string, now: Date): TaskRun {
  * 進めた状態（PRの作成・merge）はこのウィンドウから見えず、手元の状態は古い可能性があるため、
  * 人の「再開」に回す。再読み込みで止めた工程（`reloadRetry`）は未着手へ戻さず止めたまま残し、
  * 同じ会話を開き直す再開待ちの工程は普通の一時停止にして、人が確かめるまで開き直さない。
+ * 承認待ちの計画のrunも一時停止にする（承認しただけで古い状態のまま工程が始まらないように、
+ * Kanbanの「再開」を人の確認の入口にする）。
  */
 export function haltRunAfterLeaseWait(run: TaskRun, now: Date): TaskRun {
   if (run.finishedAt !== undefined || run.suspendedAt !== undefined) {
     return run;
   }
-  let next = run.planStatus === 'approved' ? setTaskRunHaltedByUser(run, true) : run;
+  return holdStagesAfterLeaseWait(setTaskRunHaltedByUser(run, true), now);
+}
+
+/**
+ * 専有権を待った後のrunの工程を、自動再開の操作を当てずに残す（`haltRunAfterLeaseWait`のうち
+ * runの一時停止を除いた部分。Issue #2231）。人が一時停止を解くときにも使い、待った後の古い状態の
+ * まま工程を未着手へ戻したり会話を開き直したりしない。
+ */
+export function holdStagesAfterLeaseWait(run: TaskRun, now: Date): TaskRun {
+  if (run.finishedAt !== undefined || run.suspendedAt !== undefined) {
+    return run;
+  }
+  let next = run;
   for (const task of listTasks(run)) {
     const stage = currentStage(task);
     if (

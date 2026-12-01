@@ -1301,6 +1301,130 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     h.controller.dispose();
   });
 
+  /** 専有権を待たせてから復元する。`pump`は実物と同じく工程を選ぶ前に反映を呼ぶ。 */
+  async function restoreWaiting(run: TaskRun) {
+    vi.useFakeTimers();
+    const lease = { free: false };
+    const h = await setup([run], { ...autoResume, lease: leasePort(() => lease.free) });
+    h.runner.pump.mockImplementation(async (id) => {
+      await h.controller.applyPendingReload(id);
+      return true;
+    });
+    const onResumed = vi.fn();
+    await h.controller.restore({ onResumed });
+    return { h, lease, onResumed };
+  }
+
+  const twoRunning = () =>
+    makeRun([runningTask('T1', 'implement'), runningTask('T2', 'review', 'session-2')]);
+
+  /** 待った後の古い状態のまま工程を戻さず、会話も開き直していないことを確かめる。 */
+  function expectStagesHeld(h: Awaited<ReturnType<typeof setup>>) {
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+    expect(taskOf(h, 'T1').haltCause).toBe('reloadRetry');
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+    expect(taskOf(h, 'T2').pause).toMatchObject({ phase: 'paused' });
+    expect(listResumingStages(runOf(h))).toEqual([]);
+  }
+
+  it('待機中に人が一時停止を解いても、古い状態のまま工程を戻さず開き直さない（Issue #2231）', async () => {
+    const { h, lease, onResumed } = await restoreWaiting(twoRunning());
+    lease.free = true;
+
+    expect((await h.controller.setHalted(RUN_ID, false)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(runOf(h).haltedByUser).toBe(false);
+    expectStagesHeld(h);
+    expect(onResumed).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it('待った後の一時停止の保存に失敗しても、人の再開で工程を戻さず開き直さない（Issue #2231）', async () => {
+    const { h, lease } = await restoreWaiting(twoRunning());
+    vi.spyOn(h.store, 'update').mockRejectedValueOnce(new Error('保存に失敗'));
+    lease.free = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toContain('自動再開に失敗した');
+
+    expect((await h.controller.setHalted(RUN_ID, false)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(runOf(h).haltedByUser).toBe(false);
+    expectStagesHeld(h);
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBeUndefined();
+    h.controller.dispose();
+  });
+
+  it('待った後に中断から再開したrunには、一時停止の理由を出さない（Issue #2231）', async () => {
+    const { h, lease } = await restoreWaiting(twoRunning());
+    lease.free = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBe(RELOAD_STALE_TEXT);
+
+    expect((await h.controller.suspendRun(RUN_ID)).ok).toBe(true);
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBe(RELOAD_STALE_TEXT);
+    expect((await h.controller.resumeRun(RUN_ID)).ok).toBe(true);
+    expect(runOf(h).haltedByUser).toBe(false);
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBeUndefined();
+    h.controller.dispose();
+  });
+
+  it('待った後に終えたrunには、一時停止の理由を出さない（Issue #2231）', async () => {
+    const { h, lease } = await restoreWaiting(twoRunning());
+    lease.free = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(runOf(h).haltedByUser).toBe(true);
+
+    await h.controller.finishRun(RUN_ID);
+
+    expect(runOf(h).finishedAt).toBeDefined();
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBeUndefined();
+    h.controller.dispose();
+  });
+
+  it('承認待ちの計画のrunも、待った後は一時停止にして再開を通知しない（Issue #2231）', async () => {
+    const run: TaskRun = { ...twoRunning(), planStatus: 'awaitingApproval' };
+    const { h, lease, onResumed } = await restoreWaiting(run);
+    lease.free = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(runOf(h).haltedByUser).toBe(true);
+    expectStagesHeld(h);
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBe(RELOAD_STALE_TEXT);
+    expect(onResumed).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it('失敗で人へ回した間に他の経路のpumpが入っても、自動再開の操作を残して再開後に当てる（Issue #2231）', async () => {
+    vi.useFakeTimers();
+    const h = await setup([twoRunning()], autoResume);
+    h.runner.pump.mockImplementation(async (id) => {
+      await h.controller.applyPendingReload(id);
+      return true;
+    });
+    const update = h.store.update.bind(h.store);
+    let calls = 0;
+    vi.spyOn(h.store, 'update').mockImplementation((id, fn) => {
+      calls += 1;
+      // 1回目は復元の保存。2回目（着手条件の関門の保存）を失敗させる
+      return calls === 2 ? Promise.reject(new Error('保存に失敗')) : update(id, fn);
+    });
+    await h.controller.restore();
+    expect(runOf(h).haltedByUser).toBe(true);
+
+    await h.runner.pump(RUN_ID);
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+
+    expect((await h.controller.setHalted(RUN_ID, false)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('notStarted');
+    expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 1 });
+    h.controller.dispose();
+  });
+
   it('待つ間に無効にした後で他の経路が反映を呼んでも、先に一時停止にする', async () => {
     vi.useFakeTimers();
     let enabled = true;
