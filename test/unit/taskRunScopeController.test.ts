@@ -490,6 +490,20 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
     expect(h.store.find(runId)?.haltedByUser).toBe(true);
   });
 
+  it('着手条件を読む間にウィンドウを閉じたら、関門も自動再開の操作も保存しない（Issue #2233）', async () => {
+    const mem = memento();
+    const { runId } = await legacyRun(mem, [101, 102]);
+    const { h, reading, release } = blockedOn(mem, { autoResume: true });
+    const restoring = h.controller.restore();
+    await reading;
+    const before = h.store.find(runId);
+    h.controller.dispose();
+    release();
+    await restoring;
+
+    expect(h.store.find(runId)).toEqual(before);
+  });
+
   it('Reload後の自動再開で着手条件を読む間に一時停止したrunには、自動再開の操作を当てない（Issue #2233）', async () => {
     const mem = memento();
     const { runId } = await legacyRun(mem, [101, 102]);

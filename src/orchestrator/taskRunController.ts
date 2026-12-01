@@ -344,6 +344,12 @@ export class TaskRunController {
   private readonly staleReloads = new Set<string>();
   /** 自動再開を人の「再開」へ回した理由。Kanbanへ出す（Issue #2231）。人が再開したら消す。 */
   private readonly reloadNotices = new Map<string, ReloadResumeNotice>();
+  /**
+   * 保存を伴わずに保留を解いた（`releaseUnsavedReloadHold`）ときに、反映していなかった自動再開の操作を
+   * 捨てたrun（Issue #2233）。次に状態を保存できた`pump`の前処理で、再開待ちの工程を普通の一時停止に
+   * する。回数を数えずに、または古い状態のまま会話を開き直さないため。
+   */
+  private readonly discardedResumes = new Set<string>();
   /** run別の停止の指示（一時停止・中断・終了）の回数。解除と再開が後の指示を打ち消さないために使う。 */
   private readonly haltRequests = new Map<string, number>();
   /** run別の中断の指示の回数。再開の途中で中断を指示されたrunは再開しない（Issue #2226）。 */
@@ -1977,8 +1983,9 @@ export class TaskRunController {
    *   取っても、回数を数えずに開き直さないため
    * - 専有権が無くて後回しにした着手条件の確認（`checkStartConditionsInScope`。Issue #2231）
    *
-   * 自動再開の失敗で人へ回したのに一時停止を保存できていないrunは、先に一時停止の保存を試し直す。
-   * 保存できなければ`false`を返し、`pump`は工程を選ばない（Issue #2233）。
+   * 自動再開の失敗で人へ回したrunは、人が再開するまで`false`を返し、`pump`は工程を選ばない
+   * （一時停止中でも開き直す再読み込みの再開待ちの工程を含む。Issue #2233）。一時停止を保存できて
+   * いなければ、先に保存を試し直す。
    */
   applyPendingReload(runId: string): Promise<boolean> {
     const running = this.preparingPumps.get(runId);
@@ -1988,12 +1995,15 @@ export class TaskRunController {
     const reload = this.unappliedReloads.has(runId);
     const startConditions = this.uncheckedStartConditions.has(runId);
     if (!reload && !startConditions && !this.isReloadHoldUnsaved(runId)) {
-      return Promise.resolve(true);
+      return Promise.resolve(!this.isHeldAfterFailedReload(runId));
     }
     // 保存に失敗したら印を残し、次の`pump`でやり直す
-    const applying = this.prepareBeforePump(runId, reload, startConditions).finally(() => {
-      this.preparingPumps.delete(runId);
-    });
+    const applying = this.prepareBeforePump(runId, reload, startConditions)
+      // 反映の途中で人へ回すことがあるため、戻る時点で確かめ直す
+      .then((ready) => ready && !this.isHeldAfterFailedReload(runId))
+      .finally(() => {
+        this.preparingPumps.delete(runId);
+      });
     this.preparingPumps.set(runId, applying);
     return applying;
   }
@@ -2032,9 +2042,20 @@ export class TaskRunController {
     // 先に確かめる（Issue #2226）。`pump`は反映が済むまで工程を選ばない。関門を開いたことはKanbanと
     // Orchestratorへ知らせる
     const checks = await this.readStartConditionsInScope(this.deps.store.find(runId));
-    const gated = await this.updateRun(runId, (r) =>
-      openStartConditionGates(r, checks, () => this.newId(), this.now()),
-    );
+    // ウィンドウを閉じて試し直しを打ち切った読み取りの結果では、関門も自動再開の操作も保存しない
+    // （Issue #2233）。次の起動でもう一度確かめる
+    if (this.disposed) {
+      return false;
+    }
+    let held = false;
+    const gated = await this.updateRun(runId, (r) => {
+      const opened = openStartConditionGates(r, checks, () => this.newId(), this.now());
+      held = this.discardedResumes.has(runId);
+      return held ? holdStagesAfterLeaseWait(opened, this.now()) : opened;
+    });
+    if (held) {
+      this.discardedResumes.delete(runId);
+    }
     this.uncheckedStartConditions.delete(runId);
     if (!applyReload || this.isHeldAfterFailedReload(runId)) {
       return true;
@@ -2091,10 +2112,14 @@ export class TaskRunController {
 
   /**
    * 一時停止を保存できないまま人へ回したrunの保留を、人の「再開」で保存を伴わずに解く（Issue #2233）。
-   * 自動再開の操作は捨てる（再読み込みで止めた工程は「やり直す」で始める）。工程を選ぶ前に着手条件を
-   * 確かめるよう、確認を後回しにした印を付ける。
+   * 自動再開の操作は捨てる（再読み込みで止めた工程は「やり直す」で始める）。反映していない操作や
+   * 待った後の古い状態が残っていれば、再開待ちの工程も開き直さずに一時停止にする。工程を選ぶ前に
+   * 着手条件を確かめるよう、確認を後回しにした印を付ける。
    */
   private releaseUnsavedReloadHold(runId: string): void {
+    if (this.unappliedReloads.has(runId) || this.staleReloads.has(runId)) {
+      this.discardedResumes.add(runId);
+    }
     this.abandonReload(runId);
     this.reloadNotices.delete(runId);
     this.uncheckedStartConditions.add(runId);

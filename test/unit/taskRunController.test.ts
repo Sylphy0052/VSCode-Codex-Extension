@@ -1577,6 +1577,9 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     await h.runner.pump(RUN_ID);
 
     expect(runOf(h).haltedByUser).toBe(true);
+    // 保存できた後も、人の再開までは再開待ちの工程を含めて選ばない
+    expect(await h.controller.applyPendingReload(RUN_ID)).toBe(false);
+    expect(picked).not.toHaveBeenCalled();
     const status = await h.controller.leaseStatus(RUN_ID);
     expect(status.reloadHeld).toBeUndefined();
     expect(status.reloadText).toContain('自動再開に失敗した（保存に失敗）');
@@ -1603,6 +1606,41 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     expect(picked).toHaveBeenCalledWith(RUN_ID);
     expect(await h.controller.applyPendingReload(RUN_ID)).toBe(true);
     expect(failureLogs(h)).toEqual({ failed: 1, unsaved: 1 });
+    h.controller.dispose();
+  });
+
+  it('反映する前に失敗して保留したrunを「再開」で解いたら、再開待ちの工程は開き直さず一時停止にする（Issue #2233）', async () => {
+    vi.useFakeTimers();
+    const h = await setup(
+      [
+        makeRun([
+          runningTask('T1', 'implement', 'session-1', { reloadAttempts: { implement: 3 } }),
+        ]),
+      ],
+      autoResume,
+    );
+    const update = h.store.update.bind(h.store);
+    // 回数の上限の反映と一時停止の保存を失敗させる
+    vi.spyOn(h.store, 'update').mockImplementation((id, fn) =>
+      update(id, (current) => {
+        const next = fn(current);
+        const stopped = next.tasks['T1']?.stages.implement.status === 'halted';
+        if (stopped || (next.haltedByUser && current?.haltedByUser !== true)) {
+          throw new Error('保存に失敗');
+        }
+        return next;
+      }),
+    );
+    await h.controller.restore();
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadHeld).toBe(true);
+
+    expect((await h.controller.setHalted(RUN_ID, false)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await h.controller.applyPendingReload(RUN_ID)).toBe(true);
+
+    expect(taskOf(h, 'T1').pause).toMatchObject({ phase: 'paused' });
+    expect(listResumingStages(runOf(h))).toEqual([]);
+    expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 3 });
     h.controller.dispose();
   });
 
