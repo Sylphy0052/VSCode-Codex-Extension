@@ -13,7 +13,14 @@ import {
   extractIssueStartConditions,
   extractRoadmapStartConditions,
 } from '../../src/orchestrator/taskRunStartCondition';
-import { isTaskDone, listTasks, type TaskRun } from '../../src/orchestrator/taskRunState';
+import { answerStageQuestion } from '../../src/orchestrator/taskRunQuestions';
+import {
+  getTask,
+  isTaskDone,
+  listTasks,
+  requestStageResume,
+  type TaskRun,
+} from '../../src/orchestrator/taskRunState';
 import { TaskRunStore } from '../../src/orchestrator/taskRunStore';
 import type { MementoLike } from '../../src/util/memento';
 import { buildTaskRunKanban } from '../../src/view/taskRunKanbanModel';
@@ -520,6 +527,22 @@ describe('着手条件の関門（Controller経由）', () => {
       true,
     );
     expect(findOpenGate(taskOf(runOf(h, runId), 103))?.detail).toContain('後から足した');
+  });
+
+  it('質問への回答と一時停止からの再開の遷移は、関門の開いた未着手のタスクを動かさない', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const run = runOf(h, runId);
+    const t101 = taskOf(run, 101).taskId;
+    for (const by of ['user', 'orchestrator', 'reflex'] as const) {
+      expect(answerStageQuestion(run, t101, 'q-1', { by, text: '満たした' }, FIXTURE_NOW)).toBe(
+        run,
+      );
+    }
+    const resumed = requestStageResume(run, t101, FIXTURE_NOW);
+    expect(getTask(resumed, t101)?.pause).toBeUndefined();
+    expect(findOpenGate(taskOf(resumed, 101))?.kind).toBe('startCondition');
+    expect(decideStageStart(resumed, t101, 'implement')).toMatchObject({ reason: 'gatePending' });
   });
 
   it('Kanbanのカードに条件の文と「満たした」「今回は外す」が出る', async () => {
