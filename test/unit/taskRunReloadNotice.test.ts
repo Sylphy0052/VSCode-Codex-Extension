@@ -2,10 +2,28 @@ import { describe, expect, it, vi } from 'vitest';
 import { createRestoredTaskPanelHold } from '../../src/orchestrator/restoredTaskPanelHold';
 import {
   describeReloadResumeStatus,
+  isReloadHoldUnsaved,
   RELOAD_FAILURE_REASON_MAX_LENGTH,
   RELOAD_STALE_TEXT,
   RELOAD_WAITING_TEXT,
 } from '../../src/orchestrator/taskRunReloadNotice';
+
+describe('isReloadHoldUnsaved（Issue #2233）', () => {
+  const failed = { kind: 'failed' as const, reason: '保存に失敗' };
+  const active = { haltedByUser: false, active: true };
+
+  it('失敗で人へ回したのに一時停止になっていない進行中のrunだけを保留中とする', () => {
+    expect(isReloadHoldUnsaved(failed, active)).toBe(true);
+  });
+
+  it('一時停止できた・終わった・見つからないrunや、失敗以外の知らせは保留中としない', () => {
+    expect(isReloadHoldUnsaved(failed, { haltedByUser: true, active: true })).toBe(false);
+    expect(isReloadHoldUnsaved(failed, { haltedByUser: false, active: false })).toBe(false);
+    expect(isReloadHoldUnsaved(failed, undefined)).toBe(false);
+    expect(isReloadHoldUnsaved({ kind: 'staleAfterLeaseWait' }, active)).toBe(false);
+    expect(isReloadHoldUnsaved(undefined, active)).toBe(false);
+  });
+});
 
 describe('describeReloadResumeStatus（Issue #2231）', () => {
   it('何も無ければ文を出さない', () => {

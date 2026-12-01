@@ -14,13 +14,33 @@ export interface RoadmapRunForgePorts {
   cli: CliCommandRunner;
 }
 
+/**
+ * originのforgeを判別した結果（Issue #2233）。`gitFailed`は`git remote get-url origin`の非0終了で、
+ * 一時的でありうる。`notForge`はURLからGitHub / GitLabを判別できなかった場合で、試し直しても変わらない。
+ */
+export type RoadmapForgeDetection =
+  { kind: 'host'; host: ForgeHost } | { kind: 'gitFailed' } | { kind: 'notForge' };
+
+/** originのURLからGitHub / GitLabを判別する。gitの失敗と判別できないURLを分けて返す。 */
+export async function detectRoadmapForge(
+  ports: RoadmapRunForgePorts,
+  repoRoot: string,
+): Promise<RoadmapForgeDetection> {
+  const remote = await ports.git.run(['remote', 'get-url', 'origin'], repoRoot);
+  if (remote.code !== 0) {
+    return { kind: 'gitFailed' };
+  }
+  const host = detectForgeHost(remote.stdout.trim());
+  return host === undefined ? { kind: 'notForge' } : { kind: 'host', host };
+}
+
 /** originのURLからGitHub / GitLabを判定する。判定できなければ`undefined`。 */
 export async function detectRoadmapForgeHost(
   ports: RoadmapRunForgePorts,
   repoRoot: string,
 ): Promise<ForgeHost | undefined> {
-  const remote = await ports.git.run(['remote', 'get-url', 'origin'], repoRoot);
-  return remote.code === 0 ? detectForgeHost(remote.stdout.trim()) : undefined;
+  const detected = await detectRoadmapForge(ports, repoRoot);
+  return detected.kind === 'host' ? detected.host : undefined;
 }
 
 /**

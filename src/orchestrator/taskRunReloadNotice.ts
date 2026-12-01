@@ -18,6 +18,18 @@ export interface ReloadResumeStatus {
   notice?: ReloadResumeNotice | undefined;
 }
 
+/**
+ * 自動再開の失敗で人へ回したのに、runの一時停止を保存できていない（Issue #2233）。このrunは
+ * `pump`の前処理が一時停止を保存できるまで工程を選ばないので、Kanbanには一時停止中と同じ
+ * 「再開」を出し、人が保留を解けるようにする。
+ */
+export function isReloadHoldUnsaved(
+  notice: ReloadResumeNotice | undefined,
+  run: { haltedByUser: boolean; active: boolean } | undefined,
+): boolean {
+  return notice?.kind === 'failed' && run !== undefined && run.active && !run.haltedByUser;
+}
+
 /** 失敗の理由（例外の文）を表示に入れるときの上限。 */
 export const RELOAD_FAILURE_REASON_MAX_LENGTH = 200;
 

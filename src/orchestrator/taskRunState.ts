@@ -1334,6 +1334,25 @@ export function markReloadAttemptCounted(run: TaskRun, taskId: string, now: Date
   });
 }
 
+/**
+ * 前の再読み込みで付けた数え済みの印（`reloadCounted`）を全タスクの一時停止から消す（Issue #2233）。
+ * 印は同じ再読み込みの中でしか意味を持たないため、新しい再読み込みの照合の入口で呼ぶ。
+ */
+export function clearReloadAttemptCounted(run: TaskRun, now: Date): TaskRun {
+  let next = run;
+  for (const task of listTasks(run)) {
+    if (task.pause?.reloadCounted !== true) {
+      continue;
+    }
+    next = withTask(next, {
+      ...task,
+      pause: { ...task.pause, reloadCounted: undefined },
+      updatedAt: now.toISOString(),
+    });
+  }
+  return next;
+}
+
 function withoutReloadAttempts(
   attempts: OrchestratedTask['reloadAttempts'],
   stage: TaskStage,

@@ -12,7 +12,7 @@ import { listTasks, type TaskRun } from '../../src/orchestrator/taskRunState';
 import { TaskRunStore } from '../../src/orchestrator/taskRunStore';
 import type { TaskRunLeasePort } from '../../src/orchestrator/taskRunLease';
 import type { MementoLike } from '../../src/util/memento';
-import { FIXTURE_NOW } from '../helpers/taskRunFixture';
+import { FIXTURE_NOW, runningTask } from '../helpers/taskRunFixture';
 
 /** runの範囲（Issue #2221）をControllerの経路で確かめる。 */
 
@@ -454,7 +454,10 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
   });
 
   /** 着手条件の読み取りを、`release`を呼ぶまで止めるController。 */
-  function blockedOn(mem: MementoLike): {
+  function blockedOn(
+    mem: MementoLike,
+    options: { autoResume?: boolean } = {},
+  ): {
     h: ReturnType<typeof controllerOn>;
     reading: Promise<void>;
     release: () => void;
@@ -464,6 +467,7 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
     const reading = new Promise<void>((resolve) => (started = resolve));
     const blocked = new Promise<void>((resolve) => (release = resolve));
     const h = controllerOn(mem, {
+      ...options,
       readIssue: true,
       beforeRead: () => {
         started();
@@ -484,6 +488,60 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
     release();
     expect((await unhalt).ok).toBe(false);
     expect(h.store.find(runId)?.haltedByUser).toBe(true);
+  });
+
+  it('着手条件を読む間にウィンドウを閉じたら、関門も自動再開の操作も保存しない（Issue #2233）', async () => {
+    const mem = memento();
+    const { runId } = await legacyRun(mem, [101, 102]);
+    const { h, reading, release } = blockedOn(mem, { autoResume: true });
+    const restoring = h.controller.restore();
+    await reading;
+    const before = h.store.find(runId);
+    h.controller.dispose();
+    release();
+    await restoring;
+
+    expect(h.store.find(runId)).toEqual(before);
+  });
+
+  it('Reload後の自動再開で着手条件を読む間に一時停止したrunには、自動再開の操作を当てない（Issue #2233）', async () => {
+    const mem = memento();
+    const { runId } = await legacyRun(mem, [101, 102]);
+    // #102の工程が実行中のまま再読み込みした（会話が無いので開き直せず、自動再開なら始め直す）
+    await new TaskRunStore(mem).update(runId, (current) => {
+      const r = current!;
+      const t102 = taskOf(r, 102);
+      const running = runningTask(t102.taskId, 'implement');
+      return {
+        ...r,
+        tasks: {
+          ...r.tasks,
+          [t102.taskId]: {
+            ...t102,
+            stages: running.stages,
+            currentAttemptId: running.currentAttemptId,
+          },
+        },
+      };
+    });
+    const { h, reading, release } = blockedOn(mem, { autoResume: true });
+    const restoring = h.controller.restore();
+    await reading;
+    expect((await h.controller.setHalted(runId, true)).ok).toBe(true);
+    release();
+    await restoring;
+
+    const held = () => taskOf(h.store.find(runId)!, 102);
+    expect(held().stages.implement.status).toBe('halted');
+    expect(held().haltCause).toBe('reloadRetry');
+    expect(held().reloadAttempts).toBeUndefined();
+
+    // 人が再開した後の`pump`の前処理でも、捨てた操作は当たらない
+    expect((await h.controller.setHalted(runId, false)).ok).toBe(true);
+    expect(await h.controller.applyPendingReload(runId)).toBe(true);
+    expect(held().stages.implement.status).toBe('halted');
+    expect(held().reloadAttempts).toBeUndefined();
+    h.controller.dispose();
   });
 
   it('中断中のrunの再開の途中で一時停止を指示すると、一時停止のまま再開する', async () => {

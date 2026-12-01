@@ -1080,8 +1080,11 @@ const script = `
     controls.appendChild(button('適用', '', function () {
       send('setMaxParallel', { maxParallel: Number(parallel.value) });
     }));
-    controls.appendChild(button(run.haltedByUser ? '再開' : '全体を一時停止', run.haltedByUser ? 'primary' : '', function () {
-      send('setHalted', { halted: !run.haltedByUser });
+    // 自動再開の失敗で人へ回したのに一時停止を保存できていないrunも、一時停止中と同じく「再開」を
+    // 出す（Issue #2233）。判定はホスト側のisReloadHoldUnsavedが決める
+    const paused = run.haltedByUser || Boolean(leaseStatus && leaseStatus.reloadHeld);
+    controls.appendChild(button(paused ? '再開' : '全体を一時停止', paused ? 'primary' : '', function () {
+      send('setHalted', { halted: !paused });
     }));
     controls.appendChild(button('runを中断する', '', function () { send('suspendRun'); }));
     controls.appendChild(button('runを終える', '', function () { send('finishRun'); }));

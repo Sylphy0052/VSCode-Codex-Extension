@@ -340,6 +340,93 @@ describe('再読み込み後の開き直し（Issue #2225）', () => {
     expect(deps.controller.recommend).toHaveBeenCalledTimes(1);
   });
 
+  /** 計画を承認した直後のrun（T1の`issuePlan`が判断待ち）。 */
+  function approvedRun(): TaskRun {
+    const now = new Date('2026-12-01T00:00:00Z');
+    return approveTaskPlan(
+      proposeTaskPlan(
+        makeRun({ planStatus: 'drafting', taskOrder: ['T1'], nextTaskNumber: 2 }),
+        [
+          {
+            taskId: 'T1',
+            title: 'タスクT1',
+            summary: '要約',
+            acceptanceCriteria: ['基準'],
+            dependsOn: [],
+            existingIssueNumber: undefined,
+          },
+        ],
+        (id) => `exec-${id}`,
+        now,
+      ),
+    );
+  }
+
+  /** 導入文のターンを終わらせ、溜めた知らせを送らせる。 */
+  function finishIntroTurn(s: ReturnType<typeof makeFakeSession>): void {
+    s.emitState({ busy: true });
+    s.emitState({ busy: false });
+  }
+
+  it('人が開いた世代へも判断待ちの工程を知らせ、自動引き継ぎの次の世代へは重ねて知らせない（Issue #2233）', async () => {
+    const runBox = { current: approvedRun() };
+    const s1 = makeFakeSession('s1');
+    const s2 = makeFakeSession('s2');
+    const openTaskSession = vi
+      .fn()
+      .mockResolvedValueOnce(s1.session)
+      .mockResolvedValueOnce(s2.session);
+    const deps = makeDeps({ openTaskSession }, runBox);
+    const orch = new TaskRunOrchestrator(deps);
+
+    await orch.open('run-1');
+    await vi.waitFor(() => {
+      expect(deps.controller.recommend).toHaveBeenCalled();
+    });
+    finishIntroTurn(s1);
+    await vi.waitFor(() => {
+      expect(s1.sentTexts.join('\n')).toContain('Model/Effortの判断を待っています');
+    });
+
+    const input1 = openTaskSession.mock.calls[0]?.[0] as TaskSessionInput;
+    await input1.handoffDelegate?.({ model: '', effort: '', prompt: '', trigger: 'auto' });
+    await vi.waitFor(() => expect(openTaskSession).toHaveBeenCalledTimes(2));
+    finishIntroTurn(s2);
+    await vi.waitFor(() => expect(orch.status('run-1')).toBe('idle'));
+
+    expect(deps.controller.recommend).toHaveBeenCalledTimes(1);
+    expect(s2.sentTexts.join('\n')).not.toContain('Model/Effortの判断を待っています');
+  });
+
+  it('自動引き継ぎで開いた世代へ、前の世代に知らせていない判断待ちの工程を知らせる（Issue #2233）', async () => {
+    const runBox = { current: makeRun() };
+    const s1 = makeFakeSession('s1');
+    const s2 = makeFakeSession('s2');
+    const openTaskSession = vi
+      .fn()
+      .mockResolvedValueOnce(s1.session)
+      .mockResolvedValueOnce(s2.session);
+    const deps = makeDeps({ openTaskSession }, runBox);
+    const orch = new TaskRunOrchestrator(deps);
+    await orch.open('run-1');
+    finishIntroTurn(s1);
+    expect(deps.controller.recommend).not.toHaveBeenCalled();
+
+    // 差分の届かない間（世代を開き直す前）に判断待ちになった
+    runBox.current = approvedRun();
+    const input1 = openTaskSession.mock.calls[0]?.[0] as TaskSessionInput;
+    await input1.handoffDelegate?.({ model: '', effort: '', prompt: '', trigger: 'auto' });
+    await vi.waitFor(() => expect(openTaskSession).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => {
+      expect(deps.controller.recommend).toHaveBeenCalledTimes(1);
+    });
+    finishIntroTurn(s2);
+    await vi.waitFor(() => {
+      expect(s2.sentTexts.join('\n')).toContain('Model/Effortの判断を待っています');
+    });
+    expect(s1.sentTexts.join('\n')).not.toContain('Model/Effortの判断を待っています');
+  });
+
   it('開いた世代へ知らせる判断待ちの工程は、並列上限の空き枠の分だけにする（Issue #2231）', async () => {
     const now = new Date('2026-12-01T00:00:00Z');
     const draft = (taskId: string) => ({

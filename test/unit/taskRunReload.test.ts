@@ -156,6 +156,67 @@ describe('applyReloadAutoResume（Issue #2225）', () => {
     expect(task(next, 'T1').reloadAttempts).toEqual({ implement: MAX_RELOAD_RESUMES });
   });
 
+  it('開き直しが走らないまま再読み込みを繰り返すと、開き直せなくなった回で上限で止まる（Issue #2233）', () => {
+    let run = makeRun([runningTask('T1', 'implement', 'session-1')]);
+    for (let i = 0; i < MAX_RELOAD_RESUMES; i += 1) {
+      run = reload(run);
+    }
+    // 開き直しを待つ間に再読み込みした。前回の印が残り、実行回の開き直しの回数は上限に達している
+    expect(task(run, 'T1').pause).toMatchObject({ reload: true, reloadCounted: true });
+    expect(task(run, 'T1').reloadAttempts).toEqual({ implement: MAX_RELOAD_RESUMES });
+
+    const reconciled = reconcileTaskRunOnReload(run, NO_FACTS, FIXTURE_NOW, { autoResume: true });
+    expect(task(reconciled, 'T1').haltCause).toBe('reloadRetry');
+    expect(task(reconciled, 'T1').pause?.reloadCounted).toBeUndefined();
+
+    const next = applyReloadAutoResume(reconciled, FIXTURE_NOW);
+    expect(task(next, 'T1').stages.implement.status).toBe('halted');
+    expect(task(next, 'T1').failure).toBe(RELOAD_LIMIT_REASON);
+    expect(task(next, 'T1').reloadAttempts).toEqual({ implement: MAX_RELOAD_RESUMES });
+  });
+
+  it('開き直せずに止めた工程に前回の数え済みの印が残っていても、照合で消して上限で止める（Issue #2233）', () => {
+    let run = makeRun([runningTask('T1', 'implement', 'session-1')]);
+    for (let i = 0; i < MAX_RELOAD_RESUMES; i += 1) {
+      run = reload(run);
+    }
+    // 前回の再読み込みで数えた印を持ったまま、開き直せずに止めた工程（工程を止めると通常は
+    // 一時停止も外れるため、印が残った状態を直接作る）
+    const counted = task(run, 'T1');
+    expect(counted.pause?.reloadCounted).toBe(true);
+    const stale: TaskRun = {
+      ...run,
+      tasks: {
+        ...run.tasks,
+        T1: {
+          ...counted,
+          stages: {
+            ...counted.stages,
+            implement: { ...counted.stages.implement, status: 'halted' },
+          },
+          attention: 'stopped',
+          failure: RELOAD_HALT_REASON,
+          haltCause: 'reloadRetry',
+        },
+      },
+    };
+
+    const reconciled = reconcileTaskRunOnReload(stale, NO_FACTS, FIXTURE_NOW, { autoResume: true });
+    expect(task(reconciled, 'T1').pause?.reloadCounted).toBeUndefined();
+
+    const next = applyReloadAutoResume(reconciled, FIXTURE_NOW);
+    expect(task(next, 'T1').stages.implement.status).toBe('halted');
+    expect(task(next, 'T1').failure).toBe(RELOAD_LIMIT_REASON);
+    expect(task(next, 'T1').reloadAttempts).toEqual({ implement: MAX_RELOAD_RESUMES });
+  });
+
+  it('数え済みの印の無いrunは、照合で作り直さずそのまま返す（Issue #2233）', () => {
+    const plain = makeRun([makeTask('T1', 'implement', 'notStarted')]);
+    expect(reconcileTaskRunOnReload(plain, NO_FACTS, FIXTURE_NOW, { autoResume: true })).toBe(
+      plain,
+    );
+  });
+
   it('mergeとcleanupは自動でやり直さない', () => {
     const next = reload(makeRun([runningTask('T1', 'mergeCleanup', 'session-1')]));
 

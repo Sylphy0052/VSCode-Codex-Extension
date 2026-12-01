@@ -2,6 +2,7 @@ import { MAX_RELOAD_RESUMES } from './reloadResumePrompt';
 import { escalateJudgingGatesOnReload } from './taskRunGates';
 import { cancelOpenQuestions } from './taskRunQuestions';
 import {
+  clearReloadAttemptCounted,
   clearStagePause,
   completeMergedTask,
   countReloadAttempt,
@@ -90,8 +91,15 @@ export function reconcileTaskRunOnReload(
   }
   const autoResume = options.autoResume === true;
   const retriable = autoResume && !run.haltedByUser && run.suspendedAt === undefined;
-  let next = !autoResume && run.planStatus === 'approved' ? setTaskRunHaltedByUser(run, true) : run;
-  for (const task of listTasks(run)) {
+  // 前の再読み込みで付けた数え済みの印は、この再読み込みでは意味を持たないので先に消す。残すと
+  // 開き直せずに止めた工程（`reloadRetry`）の上限の確かめを飛ばす（Issue #2233）。工程を止めると
+  // 実行回と一緒に一時停止も外れるため通常は残らないが、印の寿命をこの入口で区切っておく
+  const uncounted = clearReloadAttemptCounted(run, now);
+  let next =
+    !autoResume && run.planStatus === 'approved'
+      ? setTaskRunHaltedByUser(uncounted, true)
+      : uncounted;
+  for (const task of listTasks(uncounted)) {
     const stage = currentStage(task);
     if (stage === undefined) {
       continue;

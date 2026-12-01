@@ -479,15 +479,15 @@ export class TaskRunOrchestrator {
   /**
    * 再読み込みの後に自動再開したrunのOrchestratorを、新しい世代で開く（Issue #2225）。生きて
    * いる・開いている途中なら世代を増やさない。失敗してもrunは止めない（`false`を返す）。
-   * 開いたら、判断待ちでまだ知らせていない工程を知らせる（Issue #2231）。再読み込みの間・世代の無い
-   * 間に判断待ちになった工程は、差分（`handleRunTransition`）からは届かないため。
+   * 判断待ちでまだ知らせていない工程は、新しい世代を開いたとき（`startNewGeneration`）と同じく、
+   * 生きている世代にも知らせる（Issue #2231）。
    */
-  async openAfterReload(runId: string): Promise<boolean> {
-    const opened = this.live.has(runId) || (await this.startNewGeneration(runId, 'reload'));
-    if (opened) {
+  openAfterReload(runId: string): Promise<boolean> {
+    if (this.live.has(runId)) {
       this.announcePendingDecisions(runId);
+      return Promise.resolve(true);
     }
-    return opened;
+    return this.startNewGeneration(runId, 'reload');
   }
 
   /**
@@ -523,6 +523,12 @@ export class TaskRunOrchestrator {
     );
   }
 
+  /**
+   * 次の世代を開く。開いたら、契機（`manual`・`autoHandoff`・`reload`）によらず、判断待ちでまだ
+   * 知らせていない工程を知らせる（Issue #2233）。再読み込みの間・世代の無い間・開く途中に判断待ちに
+   * なった工程は、差分（`handleRunTransition`）からは届かないため。新しい世代は前の世代の
+   * `announcedStages`を引き継ぐので、前の世代に知らせた工程は重ねて知らせない。
+   */
   private startNewGeneration(
     runId: string,
     trigger: GenerationTrigger,
@@ -532,9 +538,16 @@ export class TaskRunOrchestrator {
     if (inFlight !== undefined) {
       return inFlight;
     }
-    const task = this.openNewGeneration(runId, trigger, firstRequest).finally(() => {
-      this.opening.delete(runId);
-    });
+    const task = this.openNewGeneration(runId, trigger, firstRequest)
+      .then((opened) => {
+        if (opened) {
+          this.announcePendingDecisions(runId);
+        }
+        return opened;
+      })
+      .finally(() => {
+        this.opening.delete(runId);
+      });
     this.opening.set(runId, task);
     return task;
   }

@@ -282,9 +282,10 @@ export interface TaskStageRunnerDeps {
   autoResumeAfterReload?: () => boolean;
   /**
    * 再読み込み後の自動再開の操作が未反映なら反映する（Issue #2225）。専有権を確かめた後、
-   * 工程を選ぶ前に待つ。
+   * 工程を選ぶ前に待つ。`false`なら工程を選ばない（自動再開の失敗で人へ回したrunの一時停止を
+   * 保存できていない。Issue #2233）。
    */
-  applyPendingReload?: (runId: string) => Promise<void>;
+  applyPendingReload?: (runId: string) => Promise<boolean>;
   /** runの状態が変わったとき（Kanbanの再描画・通知用）。 */
   onRunChanged?: (run: TaskRun) => void;
   /** 実行を止めずに人へ知らせる事象（後片付けに失敗した等）。 */
@@ -899,9 +900,13 @@ export class TaskStageRunner {
     if (this.deps.drive !== undefined && !(await this.deps.drive.canDrive(runId))) {
       return false;
     }
-    // 再読み込みで再開待ちになった工程は、回数を数え上限で止めてから選ぶ（Issue #2225）
-    if (this.deps.applyPendingReload !== undefined) {
-      await this.deps.applyPendingReload(runId);
+    // 再読み込みで再開待ちになった工程は、回数を数え上限で止めてから選ぶ（Issue #2225）。
+    // 自動再開の失敗で人へ回したrunの一時停止を保存できなければ、工程を選ばない（Issue #2233）
+    if (
+      this.deps.applyPendingReload !== undefined &&
+      !(await this.deps.applyPendingReload(runId))
+    ) {
+      return true;
     }
     const run = this.deps.store.find(runId);
     if (this.disposed || run === undefined) {
