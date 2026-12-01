@@ -29,6 +29,8 @@ export interface RoadmapInitialPlanInput {
   planSectionHash: string | undefined;
   /** `- [ ]`のままcloseされている子Issue。完了済みとして置く。 */
   closedIssueNumbers: ReadonlySet<number>;
+  /** このrunで着手する子Issue（Issue #2221）。省けば全子Issue。 */
+  scope?: readonly number[] | undefined;
   now: Date;
 }
 
@@ -40,7 +42,7 @@ export interface RoadmapInitialPlan {
 /**
  * 子Issueを計画のタスクへ変える。`- [ ] #N`は既存Issueのタスク、`- [x] #N`とcloseされた子は
  * 完了済みのタスクにする。計画区画があれば依存と並び順をそこから取る（区画は子と1対1で
- * 検証済みの前提。`validateRoadmapPlan`）。
+ * 検証済みの前提。`validateRoadmapPlan`）。範囲があれば、外の未完了の子は`outOfScope`のタスクにする。
  */
 export function buildRoadmapInitialPlan(input: RoadmapInitialPlanInput): RoadmapInitialPlan {
   const completed = new Set(
@@ -70,11 +72,16 @@ export function buildRoadmapInitialPlan(input: RoadmapInitialPlanInput): Roadmap
       : dependsOn.filter((n) => byNumber.has(n)).map(roadmapTaskKey),
     existingIssueNumber: child.issueNumber,
     ...(completed.has(child.issueNumber) ? { completedInRoadmap: true as const } : {}),
+    ...(input.scope !== undefined &&
+    !input.scope.includes(child.issueNumber) &&
+    !completed.has(child.issueNumber)
+      ? { outOfScope: true as const }
+      : {}),
   }));
   return { tasks, snapshot: buildRoadmapSnapshot(input) };
 }
 
-export type RoadmapSnapshotInput = Omit<RoadmapInitialPlanInput, 'roadmapIssueNumber'>;
+export type RoadmapSnapshotInput = Omit<RoadmapInitialPlanInput, 'roadmapIssueNumber' | 'scope'>;
 
 /** 読んだロードマップを、次に読み直したときの差分の基準（`TaskRun.roadmap.snapshot`）にする。 */
 export function buildRoadmapSnapshot(input: RoadmapSnapshotInput): TaskRunRoadmapSnapshot {

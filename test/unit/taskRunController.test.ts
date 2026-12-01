@@ -39,6 +39,7 @@ import {
   reviewResult,
   withOpenGate,
 } from '../helpers/taskRunFixture';
+import { listStagesAwaitingDecision } from '../../src/orchestrator/taskRunScheduler';
 
 /**
  * Issue #1854・#1856: `TaskRunController`の単体テスト。storeは実物の`TaskRunStore`（メモリ上の
@@ -1605,6 +1606,78 @@ describe('ロードマップ', () => {
 
     const again = await h.controller.startRoadmapRun(input);
     expect(again).toEqual({ ok: true, runId: started.runId, reused: true });
+  });
+
+  it('範囲外の子はstart_stageでも自動開始でも始まらず、足す提案を拒む（Issue #2221）', async () => {
+    const h = await setup();
+    const started = await h.controller.startRoadmapRun({
+      ...input,
+      children: [
+        { issueNumber: 101, title: '子1', checked: false },
+        { issueNumber: 103, title: '子3', checked: false },
+      ],
+      scope: [101],
+    });
+    if (!started.ok) {
+      throw new Error('開始できなかった');
+    }
+    expect(started.planMessage?.ok).toBe(true);
+    expect((await h.controller.approvePlan(started.runId, undefined, 'human')).ok).toBe(true);
+    const run = runOf(h, started.runId);
+    expect(run.roadmap?.scope).toEqual([101]);
+    expect(listStagesAwaitingDecision(run)).toEqual([{ taskId: 'T1', stage: 'implement' }]);
+
+    const rejected = await h.controller.startStage(started.runId, {
+      tool: 'start_stage',
+      taskId: 'T2',
+      stage: 'implement',
+      model: 'm1',
+      effort: 'high',
+      reason: '理由',
+      instruction: undefined,
+    } as never);
+    expect(rejected.ok).toBe(false);
+    expect(rejected.message).toContain('範囲外');
+
+    const added = await h.controller.proposePlan(started.runId, {
+      tasks: [
+        ...planArgs('T1', 'T2').tasks.map((t, i) => ({
+          ...t,
+          existingIssueNumber: i === 0 ? 101 : 103,
+        })),
+        { ...planArgs('new1').tasks[0], existingIssueNumber: 104 },
+      ],
+    });
+    expect(added.ok).toBe(false);
+    expect(added.message).toContain('範囲外の既存のIssue');
+
+    expect((await h.controller.setRoadmapScope(started.runId, [103])).ok).toBe(true);
+    expect(listStagesAwaitingDecision(runOf(h, started.runId))).toEqual([
+      { taskId: 'T2', stage: 'implement' },
+    ]);
+  });
+
+  it('範囲外の子Issueは別のrunと重なってよく、範囲へ入れるときは拒む（Issue #2221）', async () => {
+    const h = await setup();
+    const children = [
+      { issueNumber: 101, title: '子1', checked: false },
+      { issueNumber: 103, title: '子3', checked: false },
+    ];
+    const first = await h.controller.startRoadmapRun({ ...input, children, scope: [101] });
+    const second = await h.controller.startRoadmapRun({
+      ...input,
+      roadmapIssueNumber: 200,
+      children,
+      scope: [103],
+    });
+    if (!first.ok || !second.ok) {
+      throw new Error('開始できなかった');
+    }
+    expect(second.planMessage?.ok).toBe(true);
+
+    const widened = await h.controller.setRoadmapScope(first.runId, [101, 103]);
+    expect(widened.ok).toBe(false);
+    expect(runOf(h, first.runId).roadmap?.scope).toEqual([101]);
   });
 
   it('goalを渡さなければrunにgoalを置かず、渡せば記録する（Issue #2193）', async () => {

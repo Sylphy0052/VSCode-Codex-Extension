@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RoadmapRunStartDeps } from '../../src/view/taskRunRoadmapStart';
+import { makeRun, makeTask } from '../helpers/taskRunFixture';
 
 /**
  * `startRoadmapRunFromChat`（Issue #2070）の分岐。外部のforge・CLIは差し替え、
@@ -81,13 +82,90 @@ describe('startRoadmapRunFromChat', () => {
     expect(raw.showRun).toHaveBeenCalledWith('r1');
   });
 
-  it('計画区画が不正でも子Issueの並びで始める', async () => {
-    h.importRoadmap.mockResolvedValue({ ...validImport, plan: { kind: 'invalid', errors: ['e'] } });
+  it('計画区画が不正ならrunを作らず検証エラーを返す（Issue #2221）', async () => {
+    h.importRoadmap.mockResolvedValue({
+      ...validImport,
+      plan: { kind: 'invalid', errors: ['子Issue#3が計画にありません'] },
+    });
     const { deps, controller } = makeDeps();
-    await startRoadmapRunFromChat(deps, input);
+    const r = await startRoadmapRunFromChat(deps, input);
+    expect(r.accepted).toBe(false);
+    expect(r.reason).toContain('子Issue#3が計画にありません');
+    expect(controller.startRoadmapRun).not.toHaveBeenCalled();
+  });
+
+  const twoChildren = {
+    ...validImport,
+    children: [
+      { issueNumber: 11, title: 'a', checked: false },
+      { issueNumber: 12, title: 'b', checked: false },
+    ],
+  };
+
+  it('範囲をControllerへ渡す（Issue #2221）', async () => {
+    h.importRoadmap.mockResolvedValue(twoChildren);
+    const { deps, controller } = makeDeps({ find: vi.fn(() => undefined) });
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [11] });
+    expect(r.accepted).toBe(true);
     expect(controller.startRoadmapRun).toHaveBeenCalledWith(
-      expect.objectContaining({ planNodes: undefined, planSectionHash: undefined }),
+      expect.objectContaining({ scope: [11] }),
     );
+  });
+
+  it('チェックリストに無い番号があれば起動しない（Issue #2221）', async () => {
+    h.importRoadmap.mockResolvedValue(twoChildren);
+    const { deps, controller } = makeDeps();
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [11, 99] });
+    expect(r.accepted).toBe(false);
+    expect(r.reason).toContain('#99');
+    expect(controller.startRoadmapRun).not.toHaveBeenCalled();
+  });
+
+  it('既存runは再開より先に範囲を置き換え、範囲外の依存待ちを返す（Issue #2221）', async () => {
+    h.importRoadmap.mockResolvedValue(twoChildren);
+    const outside = makeTask('T1', 'implement', 'notStarted', { existingIssueNumber: 12 });
+    const blocked = makeTask('T2', 'implement', 'notStarted', {
+      existingIssueNumber: 11,
+      dependsOn: ['T1'],
+    });
+    const base = makeRun([outside, blocked]);
+    const notStarted = (task: typeof outside): typeof outside => ({
+      ...task,
+      stages: {
+        ...task.stages,
+        issuePlan: { ...task.stages.issuePlan, status: 'skipped' },
+        issueCreate: { ...task.stages.issueCreate, status: 'skipped' },
+      },
+    });
+    const run = {
+      ...base,
+      tasks: { T1: notStarted(outside), T2: notStarted(blocked) },
+      roadmap: { issueNumber: 7, title: 'RM', scope: [11], snapshot: {} },
+    };
+    const setRoadmapScope = vi.fn(async () => ({ ok: true, message: '' }));
+    const { deps, raw } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'r1', suspendedAt: 1 })),
+      setRoadmapScope,
+      find: vi.fn(() => run),
+    });
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [11] });
+    expect(setRoadmapScope).toHaveBeenCalledWith('r1', [11]);
+    expect(setRoadmapScope.mock.invocationCallOrder[0]).toBeLessThan(
+      raw.resumeRun.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(r.reason).toContain('runの範囲は#11です');
+    expect(r.reason).toContain('#11は範囲外の未完了の#12に依存するため始まりません');
+  });
+
+  it('範囲を置き換えられなければ再開しない（Issue #2221）', async () => {
+    h.importRoadmap.mockResolvedValue(twoChildren);
+    const { deps, raw } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'r1', suspendedAt: 1 })),
+      setRoadmapScope: vi.fn(async () => ({ ok: false, message: '別のrunが扱っている' })),
+    });
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [11] });
+    expect(r).toMatchObject({ accepted: false, reason: '別のrunが扱っている' });
+    expect(raw.resumeRun).not.toHaveBeenCalled();
   });
 
   it('一覧が取れず番号も無ければ拒否する', async () => {

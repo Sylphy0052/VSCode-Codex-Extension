@@ -5,6 +5,7 @@ import { formatGoalLines, readTaskRunGoal } from './taskRunGoal';
 import {
   isTaskDone,
   listTasks,
+  listTasksInScope,
   type TaskRun,
   type TaskRunEndReview,
   type TaskRunGoal,
@@ -102,7 +103,7 @@ export function isEndReviewTarget(run: TaskRun): boolean {
   if (run.finishedAt === undefined || run.planStatus !== 'approved') {
     return false;
   }
-  const tasks = listTasks(run);
+  const tasks = listTasksInScope(run);
   return tasks.length > 0 && tasks.every(isTaskDone);
 }
 

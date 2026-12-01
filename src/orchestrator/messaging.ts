@@ -1570,7 +1570,8 @@ export const START_ROADMAP_ORCHESTRATOR_TOOL: McpToolDefinition = {
     'ロードマップの子Issueを進める依頼を受けたときも呼ぶ。会話の中で実装しない。' +
     '調査だけ、質問への回答、ロードマップに載せない小さな修正では呼ばない。' +
     '同じロードマップIssueのrunが既にあれば新しく作らず、ロードマップを読み直させる' +
-    '（中断中なら再開してから読み直させる）。起動したrunの計画は承認待ちで始まり、' +
+    '（中断中なら再開してから読み直させる）。一部の子Issueだけを頼まれたときは`issueNumbers`に' +
+    'その番号を渡す。ロードマップの計画区画が検証に落ちると起動しない。起動したrunの計画は承認待ちで始まり、' +
     '利用者がKanbanで承認すると工程が進む。結果が`accepted: true`なら**このターンをすぐ終えること**。' +
     '`accepted: false`なら`reason`を利用者へ伝え、runは始まっていない。' +
     '利用者の意図からrunの目的が分かるときは`goal`に渡す。' +
@@ -1588,6 +1589,15 @@ export const START_ROADMAP_ORCHESTRATOR_TOOL: McpToolDefinition = {
       reason: {
         type: 'string',
         description: '起動する理由（1行）。会話と作業ログに残る。',
+      },
+      issueNumbers: {
+        type: 'array',
+        items: { type: 'integer', minimum: 1 },
+        minItems: 1,
+        description:
+          'このrunで着手する子Issueの番号（任意）。チェックリストにある番号だけを渡せる。外の子Issueは始めない。' +
+          '範囲内のIssueの依存先が範囲外で未完了なら、そのIssueは始まらない。省略すると新しいrunは全子Issue。' +
+          '既存のrunに渡すと範囲を置き換え、省略すると前回の範囲のままにする（着手済みのタスクは範囲に関係なく進める）。',
       },
       goal: {
         type: 'object',
@@ -1614,6 +1624,8 @@ export interface StartRoadmapOrchestratorToolArgs {
   reason: string;
   /** runの目的（Issue #2193）。`parseGoalInput`で均した値。省略なら`undefined`。 */
   goal: TaskRunGoal | undefined;
+  /** このrunで着手する子Issue（Issue #2221）。重複を除いた値。省略なら`undefined`。 */
+  issueNumbers?: readonly number[] | undefined;
 }
 
 /** `start_roadmap_orchestrator`の結果。 */
@@ -1632,6 +1644,24 @@ export interface StartRoadmapOrchestratorToolResult {
 export type StartRoadmapOrchestratorPort = (
   args: StartRoadmapOrchestratorToolArgs,
 ) => Promise<StartRoadmapOrchestratorToolResult>;
+
+/**
+ * `issueNumbers`（runの範囲。Issue #2221）を確かめて重複を除く。省略は`undefined`。不正な値を
+ * 捨てると範囲が全子Issueへ広がるため、拒否する。
+ */
+export function parseIssueNumbersInput(
+  value: unknown,
+): { ok: true; value: number[] | undefined } | { ok: false; reason: string } {
+  if (value === undefined) {
+    return { ok: true, value: undefined };
+  }
+  const isNumber = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n >= 1;
+  if (!Array.isArray(value) || value.length === 0 || !value.every(isNumber)) {
+    return { ok: false, reason: 'issueNumbersは1以上の整数の配列（1件以上）で指定してください' };
+  }
+  return { ok: true, value: [...new Set<number>(value)] };
+}
 
 /** `start_roadmap_orchestrator`の引数を型と必須だけ確かめて取り出す。 */
 export function parseStartRoadmapOrchestratorToolArgs(
@@ -1653,7 +1683,19 @@ export function parseStartRoadmapOrchestratorToolArgs(
   if (!goal.ok) {
     return { ok: false, reason: goal.message };
   }
-  return { ok: true, value: { roadmapIssueNumber, reason, goal: goal.value } };
+  const issueNumbers = parseIssueNumbersInput(args.issueNumbers);
+  if (!issueNumbers.ok) {
+    return issueNumbers;
+  }
+  return {
+    ok: true,
+    value: {
+      roadmapIssueNumber,
+      reason,
+      goal: goal.value,
+      ...(issueNumbers.value === undefined ? {} : { issueNumbers: issueNumbers.value }),
+    },
+  };
 }
 
 /**

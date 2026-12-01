@@ -554,6 +554,11 @@ export interface TaskRunRoadmap {
    * 忘れないようrunと一緒に保存する。
    */
   mergedIssueNumbers?: readonly number[];
+  /**
+   * このrunで着手する子Issueの番号（起動時の`issueNumbers`。Issue #2221）。無ければ全子Issue。
+   * 外の既存Issueのタスクは始めない（`isTaskOutOfScope`）。
+   */
+  scope?: readonly number[];
 }
 
 /** ロードマップの読み直し・書き戻しの記録を残す上限。古いものから捨てる。 */
@@ -703,6 +708,47 @@ export function currentStage(task: OrchestratedTask): TaskStage | undefined {
 /** mergeとcleanupまで終わった。依存先として満たされている。 */
 export function isTaskDone(task: OrchestratedTask): boolean {
   return currentStage(task) === undefined;
+}
+
+/**
+ * runの範囲外の既存Issueのタスク（始めない。Issue #2221）。着手済み（実行回か終わった工程が
+ * ある）・ロードマップで完了済み・runが作るIssueのタスクは、範囲に関係なく範囲内。
+ */
+export function isTaskOutOfScope(run: TaskRun, task: OrchestratedTask): boolean {
+  const scope = run.roadmap?.scope;
+  const issueNumber = task.existingIssueNumber;
+  return (
+    scope !== undefined &&
+    issueNumber !== undefined &&
+    !scope.includes(issueNumber) &&
+    task.completedInRoadmap !== true &&
+    !hasStarted(task) &&
+    // やり直しで未着手へ戻した工程は`hasStarted`が偽になるため、実行回の記録でも見る
+    TASK_STAGES.every((stage) => task.stages[stage].attempts.length === 0)
+  );
+}
+
+/** 完了・停滞の判定で数えるタスク（範囲外を除く。計画の並び）。 */
+export function listTasksInScope(run: TaskRun): OrchestratedTask[] {
+  return listTasks(run).filter((task) => !isTaskOutOfScope(run, task));
+}
+
+/**
+ * runの範囲を置き換える（`undefined`は全子Issue）。変わらなければ同じrunを返す。ロードマップから
+ * 始めていないrunはそのまま返す。
+ */
+export function setTaskRunScope(run: TaskRun, scope: readonly number[] | undefined): TaskRun {
+  const { roadmap } = run;
+  if (roadmap === undefined || JSON.stringify(roadmap.scope) === JSON.stringify(scope)) {
+    return run;
+  }
+  const next: TaskRunRoadmap = { ...roadmap };
+  if (scope === undefined) {
+    delete next.scope;
+  } else {
+    next.scope = [...scope];
+  }
+  return { ...run, roadmap: next };
 }
 
 /** 最適化のループの状態（Issue #2111）を保存する。タスクが無ければそのまま返す。 */
@@ -1493,14 +1539,14 @@ export function setTaskRunHaltedByUser(run: TaskRun, halted: boolean): TaskRun {
 }
 
 /**
- * 承認済みの計画のタスクがすべて終わっていればrunを終える。再開したrunは、再開より後に終わった工程が
+ * 承認済みの計画のタスク（範囲外を除く）がすべて終わっていればrunを終える。再開したrunは、再開より後に終わった工程が
  * 無ければ終えない（Issue #1626）。
  */
 export function finishTaskRunIfDone(run: TaskRun, now: Date): TaskRun {
   if (run.finishedAt !== undefined || run.planStatus !== 'approved') {
     return run;
   }
-  const tasks = listTasks(run);
+  const tasks = listTasksInScope(run);
   if (tasks.length === 0 || !tasks.every(isTaskDone)) {
     return run;
   }

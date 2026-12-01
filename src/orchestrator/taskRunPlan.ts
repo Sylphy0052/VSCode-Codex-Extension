@@ -44,6 +44,12 @@ export interface PlanTaskInput {
    * ロードマップから作る初期計画だけが付ける（`propose_plan`の引数からは読まない）。
    */
   completedInRoadmap?: true;
+  /**
+   * runの範囲外の子Issue（始めない。Issue #2221）。`completedInRoadmap`と同じくロードマップからの
+   * 初期計画だけが付け、範囲外の既存Issueを足す提案の拒否から除く。状態には持たず、タスクが範囲外か
+   * はrunの範囲から求める（`isTaskOutOfScope`）。
+   */
+  outOfScope?: true;
   /** 最適化の仕様（Issue #2106）。検証済み。承認は人だけが行う。 */
   optimization?: OptimizationSpec;
 }
@@ -201,6 +207,7 @@ export interface ResolvedTaskPlan {
  * - 着手済みのタスクの既存のIssue番号は変えられない（Issue #1679）
  * - 未着手のタスクは、省くと計画から外れる。新しいタスクの追加は通す
  * - 既存のIssue番号は計画内で重複させない
+ * - runに範囲があるときは、範囲外の既存Issueを新しく足せない（Issue #2221）
  * - 終わったrunは、終了レビューからの再計画（`finishedRunReplan`が`ok`。Issue #2194）のときだけ受け付け、
  *   新しいタスクを1件以上求める（足すタスクが無いと、承認した途端に終わり直して再開の回数だけ減る）
  */
@@ -256,6 +263,13 @@ export function resolveTaskPlan(
     }
     issueOwner.set(task.existingIssueNumber, task.id);
   }
+  const outside = findAddedOutOfScopeIssues(run, tasks);
+  if (outside.length > 0) {
+    return fail(
+      `runの範囲外の既存のIssueは計画に足せない: ${outside.map((n) => `#${String(n)}`).join(', ')}` +
+        `（範囲: ${(run.roadmap?.scope ?? []).map((n) => `#${String(n)}`).join(', ')}）`,
+    );
+  }
   const fresh = tasks.filter((t) => getTask(run, t.id) === undefined);
   const allocated = allocateTaskIds(run, fresh.length);
   const assigned = new Map(fresh.map((t, i) => [t.id, allocated.taskIds[i] ?? '']));
@@ -274,6 +288,25 @@ export function resolveTaskPlan(
     return fail('taskIdを採番できなかった');
   }
   return { ok: true, value: { run: allocated.run, drafts, assigned } };
+}
+
+/**
+ * runの範囲外の既存のIssueのうち、提案で新しく足されるもの（Issue #2221）。計画にあるタスクの
+ * Issueと、ロードマップからの初期計画が範囲外として置くものは除く。
+ */
+function findAddedOutOfScopeIssues(run: TaskRun, tasks: readonly PlanTaskInput[]): number[] {
+  const scope = run.roadmap?.scope;
+  if (scope === undefined) {
+    return [];
+  }
+  const allowed = new Set([
+    ...scope,
+    ...listTasks(run).flatMap((t) => [t.existingIssueNumber, t.issueNumber]),
+  ]);
+  return tasks
+    .filter((t) => t.outOfScope !== true && t.completedInRoadmap !== true)
+    .map((t) => t.existingIssueNumber)
+    .filter((n): n is number => n !== undefined && !allowed.has(n));
 }
 
 /**

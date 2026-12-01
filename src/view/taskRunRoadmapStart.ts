@@ -3,11 +3,13 @@ import { readWorkflowsConfig } from '../config';
 import type { Logger } from '../log';
 import { nodeForgeFileSystem, type CliCommandRunner } from '../orchestrator/forge';
 import { createCliIssueListPort } from '../orchestrator/roadmap';
-import { importRoadmap } from '../orchestrator/roadmapImport';
+import { importRoadmap, type RoadmapChild } from '../orchestrator/roadmapImport';
 import { hashRoadmapPlanSectionContent } from '../orchestrator/roadmapPlanHash';
 import { detectRoadmapForgeHost } from '../orchestrator/roadmapRunForge';
 import type { ControllerResult, TaskRunController } from '../orchestrator/taskRunController';
 import { extractRoadmapGoal } from '../orchestrator/taskRunGoal';
+import { taskIssueNumber } from '../orchestrator/taskRunRoadmap';
+import { listOutOfScopeBlockers } from '../orchestrator/taskRunScheduler';
 import {
   TASK_RUN_TITLE_MAX_LENGTH,
   type TaskRunEngine,
@@ -85,11 +87,8 @@ export async function startRoadmapRunCommand(
     return;
   }
   if (imported.plan.kind === 'invalid') {
-    const errors = imported.plan.errors
-      .slice(0, PLAN_ERRORS_SHOWN)
-      .map((e) => sanitizeInlineText(e, PLAN_ERROR_MAX_LENGTH));
     void vscode.window.showWarningMessage(
-      `オーケストレータモード: ロードマップの計画区画を読めないため、子Issueの並び順で始めます（${errors.join(' / ')}）`,
+      `オーケストレータモード: ロードマップの計画区画を読めないため、子Issueの並び順で始めます（${formatPlanErrors(imported.plan.errors)}）`,
     );
   }
   const roadmapTitle = roadmap.title ?? `ロードマップIssue #${String(roadmap.issueNumber)}`;
@@ -140,6 +139,11 @@ export interface RoadmapRunFromChatInput {
   engine: TaskRunEngine;
   /** 省略時はroadmapラベルのopenなIssueが1本のときだけそれを使う。 */
   issueNumber: number | undefined;
+  /**
+   * このrunで着手する子Issue（Issue #2221）。`parseIssueNumbersInput`で確かめた値。省略すると
+   * 新しいrunは全子Issue、既存のrunは前回の範囲のまま。
+   */
+  issueNumbers?: readonly number[] | undefined;
   /** 並列上限。`agent.taskRun.maxParallelPerFolder`を呼び出し側が丸めて渡す。 */
   maxParallel: number;
   /**
@@ -165,7 +169,8 @@ const CANDIDATES_SHOWN = 5;
 /**
  * チャットのモデルからロードマップのrunを起動する（Issue #2070）。QuickPickやInputBoxは出さない。
  * 同じIssueのrunが既にあれば新しく作らず、中断中なら再開してからロードマップを読み直させる。
- * 人の関門は従来どおり計画承認（runは`awaitingApproval`で始まる）。
+ * 人の関門は従来どおり計画承認（runは`awaitingApproval`で始まる）。新しく作るときは、計画区画が
+ * 検証に落ちると起動しない（Issue #2221）。
  */
 export async function startRoadmapRunFromChat(
   deps: RoadmapRunStartDeps,
@@ -185,14 +190,38 @@ export async function startRoadmapRunFromChat(
   }
   const existing = deps.controller.findRoadmapRun(folder, picked.issueNumber);
   if (existing !== undefined) {
+    // 再開した途端に範囲外の工程が始まらないよう、範囲は再開より先に置き換える（Issue #2221）
+    if (input.issueNumbers !== undefined) {
+      const imported = await importRoadmap(
+        { cli: deps.cli, fs: nodeForgeFileSystem },
+        { host, cwd: folder, roadmapIssueNumber: picked.issueNumber },
+      );
+      if (imported.kind === 'failed') {
+        return {
+          accepted: false,
+          runId: existing.runId,
+          reason: sanitizeInlineText(imported.message, PLAN_ERROR_MAX_LENGTH),
+        };
+      }
+      const problem =
+        findScopeProblem(input.issueNumbers, imported.children) ??
+        (await replaceRunScope(deps, existing.runId, input.issueNumbers));
+      if (problem !== undefined) {
+        return { accepted: false, runId: existing.runId, reason: problem };
+      }
+    }
     const reloaded = await reloadExistingRun(
       deps,
       existing.runId,
       existing.suspendedAt !== undefined,
     );
-    return input.goal === undefined
-      ? reloaded
-      : applyGoalToExistingRun(deps, existing.runId, input, reloaded);
+    const result =
+      input.goal === undefined
+        ? reloaded
+        : await applyGoalToExistingRun(deps, existing.runId, input, reloaded);
+    return input.issueNumbers === undefined && existing.roadmap?.scope === undefined
+      ? result
+      : withScopeNote(deps, existing.runId, result);
   }
   const imported = await importRoadmap(
     { cli: deps.cli, fs: nodeForgeFileSystem },
@@ -200,6 +229,22 @@ export async function startRoadmapRunFromChat(
   );
   if (imported.kind === 'failed') {
     return { accepted: false, reason: sanitizeInlineText(imported.message, PLAN_ERROR_MAX_LENGTH) };
+  }
+  const scopeProblem =
+    input.issueNumbers === undefined
+      ? undefined
+      : findScopeProblem(input.issueNumbers, imported.children);
+  if (scopeProblem !== undefined) {
+    return { accepted: false, reason: scopeProblem };
+  }
+  // 区画なしで始めると全子Issueが依存なしになるため、起動を止める（Issue #2221）
+  if (imported.plan.kind === 'invalid') {
+    return {
+      accepted: false,
+      reason:
+        'ロードマップの計画区画が検証に落ちたため起動しません。区画を直してから呼び直してください' +
+        `（${formatPlanErrors(imported.plan.errors)}）`,
+    };
   }
   const roadmapTitle = picked.title ?? `ロードマップIssue #${String(picked.issueNumber)}`;
   const outcome = await deps.controller.startRoadmapRun({
@@ -217,22 +262,21 @@ export async function startRoadmapRunFromChat(
         : undefined,
     // 引数のgoalを優先し、無ければロードマップ本文の節から取る。どちらも無ければ置かない（Issue #2193）
     goal: input.goal ?? extractRoadmapGoal(imported.body, roadmapTitle),
+    scope: input.issueNumbers,
   });
   if (!outcome.ok) {
     deps.log.warn(`[task run] ${outcome.message}`);
     return { accepted: false, reason: sanitizeInlineText(outcome.message, PLAN_ERROR_MAX_LENGTH) };
   }
   deps.showRun(outcome.runId);
-  if (outcome.reused && input.goal !== undefined) {
-    // 起動の待ち行列で同じIssueのrunが先にできていた。渡されたgoalはそのrunの目的として直す
-    return applyGoalToExistingRun(deps, outcome.runId, input, {
-      accepted: true,
-      runId: outcome.runId,
-      reused: true,
-      reason: '既存のrunがあるため、新しいrunは作りませんでした。このターンは終えてください',
-    });
+  // 起動の待ち行列で同じIssueのrunが先にできていたら、渡された範囲と目的はそのrunへ適用する
+  if (outcome.reused && input.issueNumbers !== undefined) {
+    const problem = await replaceRunScope(deps, outcome.runId, input.issueNumbers);
+    if (problem !== undefined) {
+      return { accepted: false, runId: outcome.runId, reason: problem };
+    }
   }
-  return {
+  const started: RoadmapRunFromChatResult = {
     accepted: true,
     runId: outcome.runId,
     reused: outcome.reused,
@@ -241,6 +285,78 @@ export async function startRoadmapRunFromChat(
       `ロードマップIssue #${String(picked.issueNumber)}のrunを始めました。計画は承認待ちで、` +
       '利用者がKanbanで承認すると工程が進みます。このターンは終えてください',
   };
+  const result =
+    outcome.reused && input.goal !== undefined
+      ? await applyGoalToExistingRun(deps, outcome.runId, input, {
+          accepted: true,
+          runId: outcome.runId,
+          reused: true,
+          reason: '既存のrunがあるため、新しいrunは作りませんでした。このターンは終えてください',
+        })
+      : started;
+  return input.issueNumbers === undefined ? result : withScopeNote(deps, outcome.runId, result);
+}
+
+/** 範囲にチェックリストに無い番号があれば、起動しない理由を返す（Issue #2221）。 */
+function findScopeProblem(
+  issueNumbers: readonly number[],
+  children: readonly RoadmapChild[],
+): string | undefined {
+  const known = new Set(children.map((c) => c.issueNumber));
+  const missing = issueNumbers.filter((n) => !known.has(n));
+  return missing.length === 0
+    ? undefined
+    : `issueNumbersにロードマップのチェックリストに無い番号があるため起動しません: ${formatIssueNumbers(missing)}`;
+}
+
+/** 既存runの範囲を置き換える。できなければ理由を返す。 */
+async function replaceRunScope(
+  deps: RoadmapRunStartDeps,
+  runId: string,
+  issueNumbers: readonly number[],
+): Promise<string | undefined> {
+  const replaced = await deps.controller.setRoadmapScope(runId, issueNumbers);
+  if (replaced.ok) {
+    return undefined;
+  }
+  deps.log.warn(`[task run] ${replaced.message}`);
+  return sanitizeInlineText(replaced.message, PLAN_ERROR_MAX_LENGTH);
+}
+
+/** 範囲を持つrunの結果の理由へ、範囲と、範囲外の依存先を待って始まらないIssueを添える。 */
+function withScopeNote(
+  deps: RoadmapRunStartDeps,
+  runId: string,
+  result: RoadmapRunFromChatResult,
+): RoadmapRunFromChatResult {
+  const run = deps.controller.find(runId);
+  const scope = run?.roadmap?.scope;
+  if (!result.accepted || run === undefined || scope === undefined) {
+    return result;
+  }
+  const label = (task: Parameters<typeof taskIssueNumber>[0]): string => {
+    const n = taskIssueNumber(task);
+    return n === undefined ? task.taskId : `#${String(n)}`;
+  };
+  const blocked = listOutOfScopeBlockers(run).map(
+    ({ task, blockers }) =>
+      `${label(task)}は範囲外の未完了の${blockers.map(label).join(', ')}に依存するため始まりません。`,
+  );
+  return {
+    ...result,
+    reason: `runの範囲は${formatIssueNumbers(scope)}です。${blocked.join('')}${result.reason}`,
+  };
+}
+
+function formatIssueNumbers(issueNumbers: readonly number[]): string {
+  return issueNumbers.map((n) => `#${String(n)}`).join(', ');
+}
+
+function formatPlanErrors(errors: readonly string[]): string {
+  return errors
+    .slice(0, PLAN_ERRORS_SHOWN)
+    .map((e) => sanitizeInlineText(e, PLAN_ERROR_MAX_LENGTH))
+    .join(' / ');
 }
 
 /**
