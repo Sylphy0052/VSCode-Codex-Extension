@@ -146,6 +146,13 @@ export const MAX_STORED_STAGE_SUMMARY_LENGTH = 1000;
  */
 export type TaskStagePausePhase = 'requested' | 'paused' | 'resuming';
 
+/**
+ * 工程を再読み込みが原因で止めた印（Issue #2225）。
+ * - `reload`: 止めたままにする（自動でやり直さない）
+ * - `reloadRetry`: このウィンドウがrunの専有権を取れたら、自動でやり直す
+ */
+export type TaskHaltCause = 'reload' | 'reloadRetry';
+
 /** 一時停止の理由（Orchestratorが書く）の上限。 */
 export const MAX_PAUSE_REASON_LENGTH = 200;
 
@@ -214,10 +221,15 @@ export interface OrchestratedTask {
   /** `attention`が`needsAction`・`failed`のときの理由。 */
   failure: string | undefined;
   /**
-   * 工程を止めた原因（Issue #2033）。`attention`が`stopped`のとき、再読み込みで止めたものだけ`'reload'`、
+   * 工程を止めた原因（Issue #2033）。`attention`が`stopped`のとき、再読み込みで止めたものだけ値が入り、
    * 人が止めたものは`undefined`。追加前に保存したrunには無く、`isReloadHalt`が停止理由の文言で読み替える。
    */
-  haltCause?: 'reload' | undefined;
+  haltCause?: TaskHaltCause | undefined;
+  /**
+   * 再読み込みの後に会話を開き直した・工程をやり直した回数（Issue #2225）。工程ごとに持ち、試行を
+   * 作り直しても残す。工程が完了したら消す。
+   */
+  reloadAttempts?: Partial<Record<TaskStage, number>> | undefined;
   /** 「Issue計画」の成果。外部由来のテキスト。 */
   issueDraft: { title: string; body: string } | undefined;
   /** 「Issue作成」の成果、または既存のIssue番号。 */
@@ -1248,11 +1260,43 @@ export function completeStage(
         };
   return withTask(run, {
     ...withSummary,
+    reloadAttempts: withoutReloadAttempts(withSummary.reloadAttempts, ref.stage),
     attention: 'none',
     failure: undefined,
     haltCause: undefined,
     updatedAt: at,
   });
+}
+
+/** 工程の「再読み込み後に開き直した・やり直した回数」（Issue #2225）。 */
+export function reloadAttemptsOf(task: OrchestratedTask, stage: TaskStage): number {
+  return task.reloadAttempts?.[stage] ?? 0;
+}
+
+/** 現在の工程の回数を1つ増やす。自動再開の操作と同じ更新の中で呼ぶ。 */
+export function countReloadAttempt(run: TaskRun, taskId: string, now: Date): TaskRun {
+  const task = getTask(run, taskId);
+  const stage = task === undefined ? undefined : currentStage(task);
+  if (task === undefined || stage === undefined) {
+    return run;
+  }
+  return withTask(run, {
+    ...task,
+    reloadAttempts: { ...task.reloadAttempts, [stage]: reloadAttemptsOf(task, stage) + 1 },
+    updatedAt: now.toISOString(),
+  });
+}
+
+function withoutReloadAttempts(
+  attempts: OrchestratedTask['reloadAttempts'],
+  stage: TaskStage,
+): OrchestratedTask['reloadAttempts'] {
+  if (attempts?.[stage] === undefined) {
+    return attempts;
+  }
+  const rest = { ...attempts };
+  delete rest[stage];
+  return Object.keys(rest).length === 0 ? undefined : rest;
 }
 
 /**
@@ -1304,7 +1348,7 @@ export function haltStage(
   attention: Extract<TaskAttention, 'needsAction' | 'failed' | 'stopped' | 'awaitingUser'>,
   failure: string | undefined,
   now: Date,
-  cause?: 'reload',
+  cause?: TaskHaltCause,
 ): TaskRun {
   const task = getTask(run, taskId);
   const stage = task === undefined ? undefined : currentStage(task);
@@ -1489,6 +1533,7 @@ export function completeMergedTask(run: TaskRun, taskId: string, now: Date): Tas
   }
   return withTask(run, {
     ...next,
+    reloadAttempts: undefined,
     attention: 'none',
     failure: undefined,
     haltCause: undefined,

@@ -1510,6 +1510,19 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /**
+   * 表示専用で預かっているタブのうち、`sessionIds`のものを閉じる（`TaskSessionHost`。
+   * Issue #2225）。操作できるタブは閉じない。
+   */
+  closeHeldTaskPanels(sessionIds: readonly string[]): void {
+    for (const id of sessionIds) {
+      const held = this.panels.get(id);
+      if (held?.displayOnly === true) {
+        held.panel?.dispose();
+      }
+    }
+  }
+
+  /**
    * `openTaskSession`が引き取る表示専用のタブ（Issue #1775）。同じ会話を開き直す
    * `resume.sessionId`を先に、次に`adoptPanelOf`の新しい方（末尾）から探す。
    * `panels`の同じキーを新しいentryへ差し替える前に呼ぶ。

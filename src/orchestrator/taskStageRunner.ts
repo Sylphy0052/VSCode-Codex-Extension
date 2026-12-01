@@ -46,7 +46,7 @@ import type { RunNotesStore } from './runNotes';
 import { RELOAD_RESUME_PROMPT } from './reloadResumePrompt';
 import { recordMaxReached } from './runMetrics';
 import { SELF_IMPROVE_RUN_TITLE_PREFIX } from './runRetrospective';
-import { RELOAD_HALT_REASON } from './taskRunReload';
+import { RELOAD_HALT_REASON, restartStageAfterReload } from './taskRunReload';
 import { SerialQueue } from './serialQueue';
 import {
   checkStageReport,
@@ -117,12 +117,13 @@ import {
   type StageRef,
 } from './taskRunScheduler';
 import type { TaskRunStore } from './taskRunStore';
-import type {
-  TaskHandoffRequest,
-  TaskSession,
-  TaskSessionConfig,
-  TaskSessionHost,
-  TaskSessionInput,
+import {
+  SessionRecordMissingError,
+  type TaskHandoffRequest,
+  type TaskSession,
+  type TaskSessionConfig,
+  type TaskSessionHost,
+  type TaskSessionInput,
 } from './taskSession';
 import {
   isJudgeableMergeCommand,
@@ -274,6 +275,16 @@ export interface TaskStageRunnerDeps {
   lowPriority?: () => boolean;
   /** runの専有権（Issue #1628）。無ければ常に始める。 */
   drive?: RunDriveGate;
+  /**
+   * 再読み込み後の自動再開の設定（Issue #2225）。真なら、会話の記録が無くて開き直せない工程を
+   * 新しい会話で始め直す。無ければ無効。
+   */
+  autoResumeAfterReload?: () => boolean;
+  /**
+   * 再読み込み後の自動再開の操作が未反映なら反映する（Issue #2225）。専有権を確かめた後、
+   * 工程を選ぶ前に待つ。
+   */
+  applyPendingReload?: (runId: string) => Promise<void>;
   /** runの状態が変わったとき（Kanbanの再描画・通知用）。 */
   onRunChanged?: (run: TaskRun) => void;
   /** 実行を止めずに人へ知らせる事象（後片付けに失敗した等）。 */
@@ -530,22 +541,39 @@ export class TaskStageRunner {
   }
 
   /**
-   * 再読み込みで終わった工程を開き直せなかった（Issue #1670）。再読み込みで止めた工程と同じく
-   * 人が「やり直す」まで止め、関門は開かない。開き直せなかった理由はログへ残す。
+   * 再読み込みで終わった工程を開き直せなかった（Issue #1670）。会話の記録が無いことが原因で
+   * 自動再開が有効なら、未着手へ戻して新しい会話で始め直す（Issue #2225）。ほかは再読み込みで
+   * 止めた工程と同じく人が「やり直す」まで止める。どちらも関門は開かない。開き直せなかった理由は
+   * ログへ残す。
    */
-  private async haltAfterReload(runId: string, taskId: string, message: string): Promise<void> {
+  private async haltAfterReload(
+    runId: string,
+    taskId: string,
+    message: string,
+    recordMissing: boolean,
+  ): Promise<void> {
     this.warn(runId, taskId, message);
-    // 再開待ちの一時停止を残すと、止まった工程に一時停止の理由が並んで出る
-    await this.mutate(runId, (r) =>
-      haltStage(
+    const autoResume = recordMissing && this.deps.autoResumeAfterReload?.() === true;
+    await this.mutate(runId, (r) => {
+      // 開くのを待つ間に人が止めた工程・runは始め直さない
+      const restart =
+        autoResume &&
+        listResumingStages(r).some((s) => s.taskId === taskId && s.stage !== 'mergeCleanup') &&
+        getTask(r, taskId)?.pause?.reload === true &&
+        !r.haltedByUser;
+      if (restart) {
+        return restartStageAfterReload(r, taskId, this.now());
+      }
+      // 再開待ちの一時停止を残すと、止まった工程に一時停止の理由が並んで出る
+      return haltStage(
         clearStagePause(r, taskId, this.now()),
         taskId,
         'stopped',
         RELOAD_HALT_REASON,
         this.now(),
         'reload',
-      ),
-    );
+      );
+    });
   }
 
   /** レビューが直さずに残した指摘を持って終わったなら、差し戻すかどうかの関門を開く。 */
@@ -853,9 +881,10 @@ export class TaskStageRunner {
 
   /**
    * 空き枠（とmergeの鍵）の分だけ、設定を受け付けた工程を始める。設定の受け付け・工程の
-   * 終わり・並列上限の変更のたびに呼ぶ。
+   * 終わり・並列上限の変更のたびに呼ぶ。別のウィンドウがrunの専有権を持っていて何もできなければ
+   * `false`を返す（Issue #2225）。
    */
-  async pump(runId: string): Promise<void> {
+  async pump(runId: string): Promise<boolean> {
     const current = this.deps.store.find(runId);
     if (
       this.disposed ||
@@ -863,21 +892,25 @@ export class TaskStageRunner {
       current.finishedAt !== undefined ||
       current.suspendedAt !== undefined
     ) {
-      return;
+      return true;
     }
     // 別のウィンドウが専有権を持つrunの工程は始めない（Issue #1628）。`pumpFolder`は同じフォルダの
     // 他のrunも回すため、Controllerの操作ごとの関門だけでは他のウィンドウのrunを始めてしまう
     if (this.deps.drive !== undefined && !(await this.deps.drive.canDrive(runId))) {
-      return;
+      return false;
+    }
+    // 再読み込みで再開待ちになった工程は、回数を数え上限で止めてから選ぶ（Issue #2225）
+    if (this.deps.applyPendingReload !== undefined) {
+      await this.deps.applyPendingReload(runId);
     }
     const run = this.deps.store.find(runId);
     if (this.disposed || run === undefined) {
-      return;
+      return true;
     }
     // 資源の監視が決めた開始の扱い（Issue #1807）。holdは何も始めない
     const policy = this.deps.startGate?.policy() ?? 'unrestricted';
     if (policy === 'hold') {
-      return;
+      return true;
     }
     // 枠の数え上げから`startStage`の`starting`への予約までに`await`を挟まない。挟むと、並べて呼んだ
     // `pumpFolder`の各`pump`が同じ空き枠を数えて上限を超える
@@ -891,7 +924,7 @@ export class TaskStageRunner {
     } else if (policy === 'liveness') {
       // 例外の1本は、このrunで動いている工程（開始途中を含む）が0本のときだけ
       if (countActiveStageSessions(run) + this.startingTaskIds(runId).size > 0) {
-        return;
+        return true;
       }
       free = Math.min(free, 1);
     }
@@ -904,14 +937,15 @@ export class TaskStageRunner {
     if (policy === 'liveness') {
       const target = picked[0];
       if (target === undefined || this.deps.startGate?.tryAcquireLivenessLane() !== true) {
-        return;
+        return true;
       }
       if (!(await this.startStage(runId, target, { lowPriority: true }))) {
         this.deps.startGate?.releaseLivenessLane();
       }
-      return;
+      return true;
     }
     await Promise.all(picked.map((target) => this.startStage(runId, target)));
+    return true;
   }
 
   /**
@@ -1351,13 +1385,14 @@ export class TaskStageRunner {
     const cwd = WORKTREE_STAGES.has(stage) ? task.worktreePath : run.workspaceRoot;
     // 再読み込みで終わった工程（Issue #1670）は、開き直せなければ再読み込みで止めた工程と同じにする
     const reload = task.pause?.reload === true;
-    const fail = (message: string): Promise<void> =>
+    const fail = (message: string, recordMissing: boolean): Promise<void> =>
       reload
-        ? this.haltAfterReload(runId, taskId, message)
+        ? this.haltAfterReload(runId, taskId, message, recordMissing)
         : this.haltAndOpenGate(runId, taskId, 'failed', message);
     if (attempt.sessionRef === undefined || cwd === undefined) {
       await fail(
         `${STAGE_LABELS[stage]}を再開できませんでした: 一時停止した会話か作業ディレクトリの記録が無い`,
+        cwd !== undefined,
       );
       return false;
     }
@@ -1378,7 +1413,10 @@ export class TaskStageRunner {
         attempt.sessionRef,
       );
     } catch (e) {
-      await fail(`${STAGE_LABELS[stage]}のセッションを再開できませんでした: ${errorMessage(e)}`);
+      await fail(
+        `${STAGE_LABELS[stage]}のセッションを再開できませんでした: ${errorMessage(e)}`,
+        e instanceof SessionRecordMissingError,
+      );
       return false;
     }
     // 開くのを待つ間に拡張機能が終了した・人が止めた・runが止まったなら続きを送らない

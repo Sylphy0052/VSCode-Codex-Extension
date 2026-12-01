@@ -261,6 +261,42 @@ describe('TaskRunOrchestratorの引き継ぎ（Issue #1580）', () => {
   });
 });
 
+describe('再読み込み後の開き直し（Issue #2225）', () => {
+  it('新しい世代を1つだけ開き、再読み込みの旨を伝え、前の世代の表示専用タブを閉じる', async () => {
+    const runBox = { current: makeRun({ orchestratorSessionRefs: ['old-session'] }) };
+    const s1 = makeFakeSession('new-session');
+    const openTaskSession = vi.fn().mockResolvedValue(s1.session);
+    const closeHeldTaskPanels = vi.fn();
+    const orch = new TaskRunOrchestrator(
+      makeDeps({ openTaskSession, closeHeldTaskPanels }, runBox),
+    );
+    expect(orch.isSupersededSessionRef('old-session')).toBe(false);
+
+    const [first, second] = await Promise.all([
+      orch.openAfterReload('run-1'),
+      orch.openAfterReload('run-1'),
+    ]);
+    expect(await orch.openAfterReload('run-1')).toBe(true);
+
+    expect([first, second]).toEqual([true, true]);
+    expect(openTaskSession).toHaveBeenCalledTimes(1);
+    expect(s1.sentTexts[0]).toContain('拡張機能の再読み込みで中断しました');
+    expect(s1.sentTexts[0]).toContain('get_run_state');
+    expect(closeHeldTaskPanels).toHaveBeenCalledWith(['old-session']);
+    expect(orch.isSupersededSessionRef('old-session')).toBe(true);
+    expect(orch.isSupersededSessionRef('new-session')).toBe(false);
+    expect(orch.isSupersededSessionRef('stage-session')).toBe(false);
+  });
+
+  it('開けなければfalseを返す', async () => {
+    const runBox = { current: makeRun() };
+    const openTaskSession = vi.fn().mockRejectedValue(new Error('CLIが無い'));
+    const orch = new TaskRunOrchestrator(makeDeps({ openTaskSession }, runBox));
+
+    expect(await orch.openAfterReload('run-1')).toBe(false);
+  });
+});
+
 describe('get_run_stateの差分の記録（Issue #1980）', () => {
   function makeRunWithTasks(): TaskRun {
     const now = new Date('2026-10-18T00:00:00Z');

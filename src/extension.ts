@@ -297,7 +297,7 @@ import {
 } from './view/sessionCatalog';
 import type { McLifecycleOp, McProvider } from './webview/missionControl/protocol';
 import type { EffectiveLaunchSettings } from './view/missionControlLaunchOptions';
-import { setupTaskRun } from './view/taskRunSetup';
+import { setupTaskRun, type SupersededSessionHolder } from './view/taskRunSetup';
 import type { TaskRunPendingPort } from './view/taskRunPending';
 import type { McRunsPort } from './view/missionControlRuns';
 import {
@@ -855,6 +855,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const taskSessionHostOverrides: Partial<Record<Provider, TaskSessionHost>> = {};
   const overridableHost = (provider: Provider, real: TaskSessionHost): TaskSessionHost => ({
     openTaskSession: (input) => (taskSessionHostOverrides[provider] ?? real).openTaskSession(input),
+    closeHeldTaskPanels: (sessionIds) =>
+      (taskSessionHostOverrides[provider] ?? real).closeHeldTaskPanels?.(sessionIds),
   });
   // PR/MRまわりの差し替え口（Issue #169・#172）。`gh` / `glab` の呼び出しと、その前提の
   // 判定に使う設定を統合テストから差し替えるためのもの。`taskSessionHostOverrides` と同じく
@@ -868,8 +870,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   claudeChat.setSummaryRollout(chat.summaryRolloutDeps());
   // オーケストレータモードのタブは、ウィンドウを開き直したら閉じずに表示専用で預かる。
   // runの再開で同じ工程・Orchestratorを開き直すときに引き取らせる（Issue #1775）
+  // 新しい世代のOrchestratorが開いている間は、前の世代のタブを預からずに閉じる（Issue #2225）
+  const supersededSessions: SupersededSessionHolder = {};
   const holdsRestoredTaskPanel = (id: string): boolean =>
-    taskRunStore.hasUnfinishedRunSessionRef(id);
+    supersededSessions.isSuperseded?.(id) !== true && taskRunStore.hasUnfinishedRunSessionRef(id);
   chat.holdsRestoredTaskPanel = holdsRestoredTaskPanel;
   claudeChat.holdsRestoredTaskPanel = holdsRestoredTaskPanel;
 
@@ -1092,6 +1096,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       windowId,
       pendingPort: taskRunPendingHolder,
       missionControlRuns: missionControlRunsHolder,
+      supersededSessions,
       globalStorageDir: context.globalStorageUri.fsPath,
       extensionVersion:
         (context.extension.packageJSON as { version?: string }).version ?? 'unknown',

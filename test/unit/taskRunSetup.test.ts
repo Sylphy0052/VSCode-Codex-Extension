@@ -40,8 +40,11 @@ const hoisted = vi.hoisted(() => {
       resumeRun: fn(),
       findRoadmapRun: fn(),
       setGoal: fn(),
+      dispose: fn(),
     },
     orchestrator: {
+      openAfterReload: fn(),
+      isSupersededSessionRef: fn(),
       canDecide: fn(),
       open: fn(),
       close: fn(),
@@ -422,6 +425,20 @@ describe('setupTaskRun: 組み立てと破棄', () => {
     expect(fakes.monitor.refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('自動再開したrunのOrchestratorを開き直し、開けなければ警告を残す（Issue #2225）', async () => {
+    fakes.orchestrator.openAfterReload.mockResolvedValue(false);
+    setup();
+    const [options] = fakes.controller.restore.mock.calls[0] as [
+      { onResumed: (runId: string) => void },
+    ];
+
+    options.onResumed('r1');
+    await flush();
+
+    expect(fakes.orchestrator.openAfterReload).toHaveBeenCalledWith('r1');
+    expect(log.warnings).toContain('[task run] r1のOrchestratorを再読み込み後に開けませんでした');
+  });
+
   it('復元に失敗したら警告を残し、monitorは更新しない', async () => {
     fakes.controller.restore.mockRejectedValue(new Error('壊れた'));
     setup();
@@ -436,6 +453,7 @@ describe('setupTaskRun: 組み立てと破棄', () => {
       d.dispose();
     }
     expect(fakes.monitor.dispose).toHaveBeenCalledTimes(1);
+    expect(fakes.controller.dispose).toHaveBeenCalledTimes(1);
     expect(fakes.lease.dispose).toHaveBeenCalledTimes(1);
     expect(fakes.runner.dispose).toHaveBeenCalledTimes(1);
     expect(fakes.orchestrator.dispose).toHaveBeenCalledTimes(1);

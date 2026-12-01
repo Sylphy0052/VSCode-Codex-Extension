@@ -113,8 +113,11 @@ import type { AskUserQuestionItem } from '../claude/askUserQuestion';
  */
 export type TaskRunOrchestratorStatus = 'notStarted' | 'idle' | 'busy' | 'handingOff';
 
-/** 次の世代を起こした契機。`manual`はKanbanの「開き直す」、`autoHandoff`は自動引き継ぎ（Issue #1553）。 */
-type GenerationTrigger = 'manual' | 'autoHandoff';
+/**
+ * 次の世代を起こした契機。`manual`はKanbanの「開き直す」、`autoHandoff`は自動引き継ぎ（Issue #1553）、
+ * `reload`は再読み込み後の自動再開（Issue #2225）。
+ */
+type GenerationTrigger = 'manual' | 'autoHandoff' | 'reload';
 
 /** Orchestratorへ届けるイベント。本文は`composeOrchestratorPrompt`が囲って無害化する。 */
 export interface TaskRunOrchestratorEvent {
@@ -469,6 +472,29 @@ export class TaskRunOrchestrator {
       return Promise.resolve(true);
     }
     return this.startNewGeneration(runId, 'manual', firstRequest);
+  }
+
+  /**
+   * 再読み込みの後に自動再開したrunのOrchestratorを、新しい世代で開く（Issue #2225）。生きて
+   * いる・開いている途中なら世代を増やさない。失敗してもrunは止めない（`false`を返す）。
+   */
+  openAfterReload(runId: string): Promise<boolean> {
+    if (this.live.has(runId)) {
+      return Promise.resolve(true);
+    }
+    return this.startNewGeneration(runId, 'reload');
+  }
+
+  /**
+   * 生きているOrchestratorより前の世代の会話か（Issue #2225）。新しい世代を開いた後に復元された
+   * 前の世代のタブは、表示専用で残さずに閉じる。
+   */
+  isSupersededSessionRef(sessionId: string): boolean {
+    return [...this.live].some(
+      ([runId, live]) =>
+        live.session.sessionId !== sessionId &&
+        this.deps.controller.find(runId)?.orchestratorSessionRefs?.includes(sessionId) === true,
+    );
   }
 
   private startNewGeneration(
@@ -862,6 +888,11 @@ export class TaskRunOrchestrator {
     this.live.set(runId, live);
     session.onStateChanged((state) => this.onStateChanged(runId, live, state));
     session.open({ preserveFocus: true, viewColumn: 2 });
+    // 引き取らずに残った前の世代の表示専用タブは閉じる（Issue #2225）
+    const currentSessionId = session.sessionId;
+    this.deps.hosts[run.engine].closeHeldTaskPanels?.(
+      (run.orchestratorSessionRefs ?? []).filter((id) => id !== currentSessionId),
+    );
     live.busy = true;
     const current = this.deps.controller.find(runId) ?? run;
     const lessonsBlock =
@@ -2104,6 +2135,11 @@ function buildHandoverLines(
   generation: number,
   handover: { trigger: GenerationTrigger; carriedCount: number },
 ): string[] {
+  if (handover.trigger === 'reload') {
+    return [
+      '拡張機能の再読み込みで中断しました。get_run_stateで状態を確かめてから続けてください。前の会話は引き継いでいません。',
+    ];
+  }
   if (generation <= 1) {
     return [];
   }

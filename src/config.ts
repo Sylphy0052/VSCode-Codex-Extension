@@ -920,6 +920,17 @@ export function readTaskRunAutoStartStagesEnabled(): boolean {
 }
 
 /**
+ * 拡張機能の再読み込み（Reload Window・WSL再接続）の後、オーケストレータモードのrunを一時停止
+ * せずに続きから進めるか（Issue #2225）。既定は有効。
+ */
+export function readTaskRunAutoResumeAfterReloadEnabled(): boolean {
+  const raw = vscode.workspace
+    .getConfiguration('agent')
+    .get<boolean>('taskRun.autoResumeAfterReload');
+  return typeof raw === 'boolean' ? raw : true;
+}
+
+/**
  * 終了レビュー（Issue #2194）の設定。全タスクが終わってrunが終わったときに集計とgoalをOrchestratorへ送り、
  * 送ってから`replanWindowSeconds`秒の間だけ終わったrunへの`propose_plan`を受け付ける。範囲外の値は
  * 既定値に戻す。
