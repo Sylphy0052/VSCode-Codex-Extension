@@ -15,7 +15,12 @@ import {
   formatTaskRunTally,
   tallyTaskRun,
 } from './taskRunDigest';
-import { findOpenGate, isHumanOnlyGate, MAX_REVIEW_ROUNDS } from './taskRunGates';
+import {
+  findOpenGate,
+  isHumanOnlyGate,
+  isUnsettledExcludedDependency,
+  MAX_REVIEW_ROUNDS,
+} from './taskRunGates';
 import { assessStagnation, formatStagnationStatus } from './taskRunStagnation';
 import {
   GOAL_CRITERIA_GUIDANCE,
@@ -1349,9 +1354,15 @@ function formatFinishedTaskLine(task: OrchestratedTask): string {
   return parts.join(' / ');
 }
 
-/** 終わっていない依存先の印。範囲外（Issue #2221）なら待っても進まないことを示す。 */
-function unmetLabel(run: TaskRun, taskId: string): string {
+/**
+ * 終わっていない依存先の印。範囲外（Issue #2221）なら待っても進まないことを示す。着手条件の関門で外した
+ * 依存先（Issue #2226）は完了扱いのままこのタスクの決着を待つので、その理由を出す。
+ */
+function unmetLabel(run: TaskRun, task: OrchestratedTask, taskId: string): string {
   const dep = getTask(run, taskId);
+  if (dep !== undefined && isUnsettledExcludedDependency(task, dep)) {
+    return '(未・着手条件の関門で今回は外した。このタスクを進めるかの決着待ち)';
+  }
   return dep !== undefined && isTaskOutOfScope(run, dep) ? '(未・範囲外)' : '(未)';
 }
 
@@ -1374,7 +1385,7 @@ function formatTaskLines(
   if (task.dependsOn.length > 0) {
     const unmet = new Set(unmetTaskDependencies(run, task));
     lines.push(
-      `  依存: ${task.dependsOn.map((d) => `${d}${unmet.has(d) ? unmetLabel(run, d) : '(済)'}`).join(' ')}`,
+      `  依存: ${task.dependsOn.map((d) => `${d}${unmet.has(d) ? unmetLabel(run, task, d) : '(済)'}`).join(' ')}`,
     );
   }
   if (task.issueNumber !== undefined) {

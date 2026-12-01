@@ -1,4 +1,10 @@
-import { findOpenGate, gateTasksDependingOnExcluded, openStartConditionGate } from './taskRunGates';
+import {
+  findOpenGate,
+  gateTasksDependingOnExcluded,
+  openStartConditionGate,
+  refreshUnreadableStartConditionGate,
+  START_CONDITION_DETAIL_SUFFIX,
+} from './taskRunGates';
 import {
   hasStarted,
   isTaskDone,
@@ -190,8 +196,9 @@ async function mapLimited<T, R>(
 }
 
 /**
- * Issueごとに本文（とロードマップの本文の行）から着手条件を確かめる。関門が要るIssueだけを返す。
- * 取得の失敗（例外を含む）は、そのIssueの`unreadable`に数える。
+ * Issueごとに本文（とロードマップの本文の行）から着手条件を確かめる。渡したIssueすべての結果を返す
+ * （条件が無いIssueは`conditions`と`unreadable`が空）。取得の失敗（例外を含む）は、そのIssueの
+ * `unreadable`に数える。
  */
 export async function checkStartConditions(
   read: StartConditionBodyReader,
@@ -220,40 +227,47 @@ export async function checkStartConditions(
       ...(body === undefined ? [] : extractIssueStartConditions(body)),
       ...(roadmapBody === undefined ? [] : extractRoadmapStartConditions(roadmapBody, n)),
     ];
-    if (conditions.length > 0 || unreadable.length > 0) {
-      checks.set(n, { conditions, unreadable });
-    }
+    checks.set(n, { conditions, unreadable });
   });
   return checks;
 }
 
 /**
  * 着手条件を確かめる対象のタスクか。runの範囲内で、未着手・未完了の既存Issueのタスク（ロードマップで
- * 完了済みを除く）。このrunで人が「満たした」と決着させたIssueと、関門が開いているタスクは除く。
+ * 完了済みを除く）。このrunで人が「満たした」と決着させたIssueと、関門が開いているタスクは除く。ただし
+ * 本文を取得できずに立てた関門は、読み直すために対象にする（Issue #2226）。
  */
 export function needsStartConditionCheck(run: TaskRun, task: OrchestratedTask): boolean {
   const issue = task.existingIssueNumber;
+  const open = findOpenGate(task);
   return (
     issue !== undefined &&
     task.completedInRoadmap !== true &&
     !isTaskDone(task) &&
     !hasStarted(task) &&
     !isTaskOutOfScope(run, task) &&
-    findOpenGate(task) === undefined &&
+    (open === undefined || open.startConditionUnreadable === true) &&
     !(run.startConditionsMet ?? []).includes(issue)
   );
 }
 
 function gateDetail(issueNumber: number, check: StartConditionCheck): string {
+  // 取得の失敗は、長い条件の文の切り詰めで再試行の手段が落ちないように先頭へ置く
   const parts = [
+    ...(check.unreadable.length === 0
+      ? []
+      : [
+          `${check.unreadable.join('と')}を取得できず、着手条件を確かめられなかった` +
+            '（一時的な失敗の可能性がある。Kanbanでrunを一時停止してから解くと読み直す）',
+        ]),
     ...(check.conditions.length === 0
       ? []
       : [`Issue #${String(issueNumber)}の着手条件: ${check.conditions.join(' / ')}`]),
-    ...(check.unreadable.length === 0
-      ? []
-      : [`${check.unreadable.join('と')}を取得できず、着手条件を確かめられなかった`]),
   ];
-  return `${parts.join('。')}。満たしていれば「満たした」、今回は着手しないなら「今回は外す」を選ぶ`;
+  if (parts.length === 0) {
+    parts.push(`Issue #${String(issueNumber)}を読み直した結果、着手条件は見つからなかった`);
+  }
+  return `${parts.join('。')}。満たしていれば「満たした」、今回は着手しないなら${START_CONDITION_DETAIL_SUFFIX}`;
 }
 
 /**
@@ -275,12 +289,18 @@ export function openStartConditionGates(
     if (issue === undefined || check === undefined || !needsStartConditionCheck(next, task)) {
       continue;
     }
-    next = openStartConditionGate(
-      next,
-      task.taskId,
-      { gateId: newId(), detail: gateDetail(issue, check), issueNumber: issue },
-      now,
-    );
+    const input = { gateId: newId(), detail: gateDetail(issue, check) };
+    const unreadable = check.unreadable.length > 0;
+    if (findOpenGate(task) !== undefined) {
+      next = refreshUnreadableStartConditionGate(next, task.taskId, { ...input, unreadable }, now);
+    } else if (unreadable || check.conditions.length > 0) {
+      next = openStartConditionGate(
+        next,
+        task.taskId,
+        { ...input, issueNumber: issue, unreadable },
+        now,
+      );
+    }
   }
   return gateTasksDependingOnExcluded(next, newId, now);
 }

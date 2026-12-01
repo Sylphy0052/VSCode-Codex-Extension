@@ -357,6 +357,7 @@ function withHumanOnlyGate(
     optimizeReason?: OptimizeGateReason;
     startConditionIssue?: number;
     excludedDependencies?: readonly string[];
+    startConditionUnreadable?: boolean;
     now: Date;
   },
 ): TaskRun {
@@ -374,6 +375,7 @@ function withHumanOnlyGate(
     ...(input.excludedDependencies === undefined
       ? {}
       : { excludedDependencies: input.excludedDependencies }),
+    ...(input.startConditionUnreadable === true ? { startConditionUnreadable: true } : {}),
     reflexSummary: undefined,
     resolution: undefined,
     openedAt: at,
@@ -404,6 +406,7 @@ export function openStartConditionGate(
     detail: string;
     issueNumber?: number;
     excludedDependencies?: readonly string[];
+    unreadable?: boolean;
   },
   now: Date,
 ): TaskRun {
@@ -425,7 +428,46 @@ export function openStartConditionGate(
     ...(input.excludedDependencies === undefined
       ? {}
       : { excludedDependencies: input.excludedDependencies }),
+    ...(input.unreadable === true ? { startConditionUnreadable: true } : {}),
     now,
+  });
+}
+
+/**
+ * 本文を取得できずに立てた着手条件の関門を、読み直した結果で書き換える（Issue #2226）。決着は人に残し、
+ * 内容と`startConditionUnreadable`だけを直す。内容が変われば関門の識別子を振り直し、古い内容を見て
+ * 下した決着を受け付けない。依存先を外した文は残す。
+ */
+export function refreshUnreadableStartConditionGate(
+  run: TaskRun,
+  taskId: string,
+  input: { gateId: string; detail: string; unreadable: boolean },
+  now: Date,
+): TaskRun {
+  const task = getTask(run, taskId);
+  const open = task === undefined ? undefined : findOpenGate(task);
+  if (task === undefined || open?.startConditionUnreadable !== true) {
+    return run;
+  }
+  const notes = (open.excludedDependencies ?? []).flatMap((id) => {
+    const dep = getTask(run, id);
+    return dep === undefined ? [] : [exclusionNote(dep)];
+  });
+  const detail = sanitizeInlineText(
+    [...notes, input.detail].join(' / '),
+    MAX_START_CONDITION_DETAIL_LENGTH,
+  );
+  if (detail === open.detail) {
+    return run;
+  }
+  const refreshed: StageGate = { ...open, gateId: input.gateId, detail };
+  if (!input.unreadable) {
+    delete refreshed.startConditionUnreadable;
+  }
+  return withTaskUpdate(run, {
+    ...task,
+    gates: (task.gates ?? []).map((g) => (g.gateId === open.gateId ? refreshed : g)),
+    updatedAt: now.toISOString(),
   });
 }
 
@@ -483,13 +525,18 @@ function gateForExcludedDependency(
   const note = exclusionNote(excluded);
   const open = findOpenGate(dependent);
   if (open?.kind === 'startCondition') {
-    return open.excludedDependencies?.includes(excludedTaskId) === true
+    // 旧版の関門が内容の文で扱っている依存先は、一覧を作るときに引き継ぐ
+    const covered = dependent.dependsOn.filter((id) => {
+      const dep = getTask(run, id);
+      return dep !== undefined && coversExclusion(open, dep);
+    });
+    return covered.includes(excludedTaskId)
       ? run
       : withTaskUpdate(run, {
           ...dependent,
           gates: replaceGate(dependent, {
             ...open,
-            excludedDependencies: [...(open.excludedDependencies ?? []), excludedTaskId],
+            excludedDependencies: [...covered, excludedTaskId],
             detail: open.detail.includes(note)
               ? open.detail
               : sanitizeInlineText(`${note} / ${open.detail}`, MAX_START_CONDITION_DETAIL_LENGTH),
@@ -517,16 +564,35 @@ function isExcludedByStartCondition(task: OrchestratedTask): boolean {
   );
 }
 
+/** Issueの着手条件の関門の内容（`gateDetail`）の末尾の文。 */
+export const START_CONDITION_DETAIL_SUFFIX = '「今回は外す」を選ぶ';
+
 /**
- * 関門が、依存先`dep`を外したことを扱っているか。`excludedDependencies`の無い関門（Issue #2226より前に
- * 立てたもの）は、依存先を外したことだけで立てた関門の内容で見る。Issueの着手条件の文は外部由来なので、
- * `startConditionIssue`のある関門の内容は照らさない。
+ * Issue #2226より前の版が、Issueの着手条件の関門の内容の末尾へ` / `で書き足した文。末尾の固定の文より
+ * 後ろだけを見る（それより前は外部由来の文を含む。切り詰めた内容は「…」で終わるので一致しない）。
+ */
+function appendedNotes(detail: string): string[] {
+  const at = detail.lastIndexOf(START_CONDITION_DETAIL_SUFFIX);
+  if (at < 0) {
+    return [];
+  }
+  const [head, ...notes] = detail.slice(at + START_CONDITION_DETAIL_SUFFIX.length).split(' / ');
+  return head === '' ? notes : [];
+}
+
+/**
+ * 関門が、依存先`dep`を外したことを扱っているか。`excludedDependencies`のほか、Issue #2226より前に
+ * 立てた関門は内容の文で見る。Issueの着手条件の関門（`startConditionIssue`あり）は内容に外部由来の文を
+ * 含むので、末尾へ書き足した文だけを照らす。
  */
 function coversExclusion(gate: StageGate, dep: OrchestratedTask): boolean {
-  if (gate.excludedDependencies !== undefined) {
-    return gate.excludedDependencies.includes(dep.taskId);
+  if (gate.excludedDependencies?.includes(dep.taskId) === true) {
+    return true;
   }
-  return gate.startConditionIssue === undefined && gate.detail.includes(exclusionNote(dep));
+  const note = exclusionNote(dep);
+  return gate.startConditionIssue === undefined
+    ? gate.excludedDependencies === undefined && gate.detail.includes(note)
+    : appendedNotes(gate.detail).includes(note);
 }
 
 /**

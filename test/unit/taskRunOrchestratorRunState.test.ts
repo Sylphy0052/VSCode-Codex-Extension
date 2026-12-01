@@ -252,4 +252,42 @@ describe('範囲外のタスク待ちで止まったときの知らせ（Issue #
       '進めるタスクがありません: 範囲外の未完了タスク待ち（T1はT2を待つ）',
     );
   });
+
+  it('get_run_stateの依存の行に、外した依存先が決着待ちである理由が出る', () => {
+    const run = scopedRun();
+    const t2 = run.tasks['T2']!;
+    const excluded: TaskRun = {
+      ...run,
+      tasks: {
+        ...run.tasks,
+        T2: {
+          ...t2,
+          stages: {
+            ...t2.stages,
+            issuePlan: { ...t2.stages.issuePlan, status: 'skipped' },
+            issueCreate: { ...t2.stages.issueCreate, status: 'skipped' },
+            implement: { ...t2.stages.implement, status: 'skipped' },
+            review: { ...t2.stages.review, status: 'skipped' },
+            mergeCleanup: { ...t2.stages.mergeCleanup, status: 'skipped' },
+          },
+          gates: [
+            {
+              gateId: 'g',
+              kind: 'startCondition',
+              stage: 'implement',
+              status: 'resolved',
+              detail: '条件',
+              reflexSummary: undefined,
+              resolution: { choice: 'close', by: 'user', at: NOW.toISOString() },
+              openedAt: NOW.toISOString(),
+            },
+          ],
+        },
+      },
+    };
+    const { text } = formatTaskRunState(excluded, none);
+    expect(text).toContain(
+      '依存: T2(未・着手条件の関門で今回は外した。このタスクを進めるかの決着待ち)',
+    );
+  });
 });

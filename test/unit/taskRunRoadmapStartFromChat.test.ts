@@ -253,6 +253,22 @@ describe('startRoadmapRunFromChat', () => {
     expect(setRoadmapScope).not.toHaveBeenCalled();
   });
 
+  it('タスク0件のrunは、runが終わるとは書かずに理由を返す（Issue #2226）', async () => {
+    h.importRoadmap.mockResolvedValue(threeChildren);
+    const run = { ...runWithoutTaskFor13([11]), taskOrder: [], tasks: {} };
+    const setRoadmapScope = vi.fn(async () => ({ ok: true, message: '' }));
+    const { deps } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'r1', roadmap: run.roadmap })),
+      setRoadmapScope,
+      find: vi.fn(() => run),
+    });
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [11] });
+    expect(r.accepted).toBe(false);
+    expect(r.reason).toContain('runにまだタスクが無い');
+    expect(r.reason).not.toContain('runが終わります');
+    expect(setRoadmapScope).not.toHaveBeenCalled();
+  });
+
   it('範囲を省いて動いている既存runを使い直すと、読み直しより先に着手条件を確かめる（Issue #2226）', async () => {
     const { deps, controller } = makeDeps({
       findRoadmapRun: vi.fn(() => ({ runId: 'old' })),

@@ -335,7 +335,8 @@ function findTasklessIssueNumbers(run: TaskRun, issueNumbers: readonly number[])
 
 /**
  * 既存runの範囲をこの番号へ置き換えると、範囲内に始められる（終わっていない）タスクが1件も残らないなら
- * 受け付けない理由を返す（Issue #2226）。置き換えるとrunが終わってしまうため。
+ * 受け付けない理由を返す（Issue #2226）。進めるものの無い範囲にしない（承認済みのrunは、範囲内が
+ * すべて完了なら置き換えで終わる）。
  */
 function findRunScopeProblem(
   run: TaskRun | undefined,
@@ -347,9 +348,15 @@ function findRunScopeProblem(
   ) {
     return undefined;
   }
+  if (listTasks(run).length === 0) {
+    return (
+      'runにまだタスクが無い（計画の前、または初期計画の失敗）ため、範囲を置き換えません。' +
+      'issueNumbersを省いて呼び直すと既存のrunを読み直します。範囲は計画にタスクが入ってから指定してください'
+    );
+  }
   const taskless = findTasklessIssueNumbers(run, issueNumbers);
   return (
-    'issueNumbersの範囲に始められるタスクが無いため、範囲を置き換えません（置き換えるとrunが終わります）' +
+    'issueNumbersの範囲に始められるタスクが無いため、範囲を置き換えません' +
     (taskless.length === 0
       ? '。'
       : `。runにタスクが無い番号: ${formatIssueNumbers(taskless)}。` +

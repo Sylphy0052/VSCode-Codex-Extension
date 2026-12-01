@@ -273,7 +273,7 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
    */
   function controllerOn(
     mem: MementoLike,
-    options: { readIssue: boolean; autoResume?: boolean },
+    options: { readIssue: boolean; autoResume?: boolean; beforeRead?: () => Promise<void> },
   ): { controller: TaskRunController; store: TaskRunStore } {
     const store = new TaskRunStore(mem);
     let seq = 0;
@@ -297,11 +297,13 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
       planAutoApprove: () => undefined,
       ...(options.readIssue
         ? {
-            readIssue: (_root: string, n: number) =>
-              Promise.resolve({
+            readIssue: async (_root: string, n: number) => {
+              await options.beforeRead?.();
+              return {
                 kind: 'read' as const,
                 issue: { title: `#${String(n)}`, state: 'OPEN' as const, body: bodies[n] ?? '' },
-              }),
+              };
+            },
           }
         : {}),
       ...(options.autoResume === undefined
@@ -390,5 +392,105 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
     await h.controller.restore();
     await expectGated(h, runId, t101);
     h.controller.dispose();
+  });
+
+  it('終わったrunを使い直すと関門が立つ', async () => {
+    const mem = memento();
+    const { runId, t101 } = await legacyRun(mem, undefined);
+    await controllerOn(mem, { readIssue: false }).controller.finishRun(runId);
+    const h = controllerOn(mem, { readIssue: true });
+    expect((await h.controller.reopenRun(runId)).ok).toBe(true);
+    await expectGated(h, runId, t101);
+  });
+
+  it('一時停止を解くと関門が立つ', async () => {
+    const mem = memento();
+    const { runId, t101 } = await legacyRun(mem, undefined);
+    await controllerOn(mem, { readIssue: false }).controller.setHalted(runId, true);
+    const h = controllerOn(mem, { readIssue: true });
+    expect((await h.controller.setHalted(runId, false)).ok).toBe(true);
+    await expectGated(h, runId, t101);
+  });
+
+  it('承認待ちのrunを承認すると関門が立つ', async () => {
+    const mem = memento();
+    const runId = await startRun(controllerOn(mem, { readIssue: false }), conditionInput);
+    const h = controllerOn(mem, { readIssue: true });
+    expect((await h.controller.approvePlan(runId, undefined, 'human')).ok).toBe(true);
+    await expectGated(h, runId, taskOf(h.store.find(runId)!, 101).taskId);
+  });
+
+  /** 着手条件の読み取りを、`release`を呼ぶまで止めるController。 */
+  function blockedOn(mem: MementoLike): {
+    h: ReturnType<typeof controllerOn>;
+    reading: Promise<void>;
+    release: () => void;
+  } {
+    let started: () => void = () => undefined;
+    let release: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => (started = resolve));
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    const h = controllerOn(mem, {
+      readIssue: true,
+      beforeRead: () => {
+        started();
+        return blocked;
+      },
+    });
+    return { h, reading, release: () => release() };
+  }
+
+  it('一時停止を解く途中の一時停止は打ち消さない', async () => {
+    const mem = memento();
+    const { runId } = await legacyRun(mem, undefined);
+    await controllerOn(mem, { readIssue: false }).controller.setHalted(runId, true);
+    const { h, reading, release } = blockedOn(mem);
+    const unhalt = h.controller.setHalted(runId, false);
+    await reading;
+    await h.controller.setHalted(runId, true);
+    release();
+    expect((await unhalt).ok).toBe(false);
+    expect(h.store.find(runId)?.haltedByUser).toBe(true);
+  });
+
+  it('中断中のrunの再開の途中で一時停止を指示すると、一時停止のまま再開する', async () => {
+    const mem = memento();
+    const { runId } = await legacyRun(mem, undefined);
+    await controllerOn(mem, { readIssue: false }).controller.suspendRun(runId);
+    const { h, reading, release } = blockedOn(mem);
+    const resume = h.controller.resumeRun(runId);
+    await reading;
+    await h.controller.setHalted(runId, true);
+    release();
+    expect((await resume).message).toContain('一時停止のまま');
+    const run = h.store.find(runId)!;
+    expect(run.suspendedAt).toBeUndefined();
+    expect(run.haltedByUser).toBe(true);
+  });
+
+  it('中断中のrunの再開の途中で中断を指示すると、再開しない', async () => {
+    const mem = memento();
+    const { runId } = await legacyRun(mem, undefined);
+    await controllerOn(mem, { readIssue: false }).controller.suspendRun(runId);
+    const { h, reading, release } = blockedOn(mem);
+    const resume = h.controller.resumeRun(runId);
+    await reading;
+    await h.controller.suspendRun(runId);
+    release();
+    expect((await resume).ok).toBe(false);
+    expect(h.store.find(runId)?.suspendedAt).toBeDefined();
+  });
+
+  it('中断中のrunの再開の途中で終了を指示すると、再開しない', async () => {
+    const mem = memento();
+    const { runId } = await legacyRun(mem, undefined);
+    await controllerOn(mem, { readIssue: false }).controller.suspendRun(runId);
+    const { h, reading, release } = blockedOn(mem);
+    const resume = h.controller.resumeRun(runId);
+    await reading;
+    await h.controller.finishRun(runId);
+    release();
+    expect((await resume).ok).toBe(false);
+    expect(h.store.find(runId)?.finishedAt).toBeDefined();
   });
 });
