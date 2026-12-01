@@ -26,7 +26,10 @@ vi.mock('../../src/orchestrator/roadmap', () => ({
   createCliIssueListPort: () => ({ listIssues: h.listIssues }),
 }));
 
-import { startRoadmapRunFromChat } from '../../src/view/taskRunRoadmapStart';
+import {
+  START_CONDITIONS_DEFERRED_NOTE,
+  startRoadmapRunFromChat,
+} from '../../src/view/taskRunRoadmapStart';
 
 function makeDeps(overrides: Record<string, unknown> = {}) {
   const controller = {
@@ -279,6 +282,21 @@ describe('startRoadmapRunFromChat', () => {
     expect(controller.checkStartConditionsInScope.mock.invocationCallOrder[0]).toBeLessThan(
       controller.syncRoadmap.mock.invocationCallOrder[0] ?? 0,
     );
+  });
+
+  it('別のウィンドウが専有権を持つと、着手条件を未確認のまま読み直しと表示まで通す（Issue #2231）', async () => {
+    const { deps, controller } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'old' })),
+      checkStartConditionsInScope: vi.fn(async () => ({
+        ok: true,
+        message: '別のウィンドウで実行中',
+        deferred: true,
+      })),
+    });
+    const r = await startRoadmapRunFromChat(deps, input);
+    expect(r).toMatchObject({ accepted: true, runId: 'old' });
+    expect(r.reason).toContain(START_CONDITIONS_DEFERRED_NOTE);
+    expect(controller.syncRoadmap).toHaveBeenCalled();
   });
 
   it('着手条件を確かめられなければ受け付けない（Issue #2226）', async () => {

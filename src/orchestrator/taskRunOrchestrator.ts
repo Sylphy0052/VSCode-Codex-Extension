@@ -478,12 +478,35 @@ export class TaskRunOrchestrator {
   /**
    * 再読み込みの後に自動再開したrunのOrchestratorを、新しい世代で開く（Issue #2225）。生きて
    * いる・開いている途中なら世代を増やさない。失敗してもrunは止めない（`false`を返す）。
+   * 開いたら、判断待ちでまだ知らせていない工程を知らせる（Issue #2231）。再読み込みの間・世代の無い
+   * 間に判断待ちになった工程は、差分（`handleRunTransition`）からは届かないため。
    */
-  openAfterReload(runId: string): Promise<boolean> {
-    if (this.live.has(runId)) {
-      return Promise.resolve(true);
+  async openAfterReload(runId: string): Promise<boolean> {
+    const opened = this.live.has(runId) || (await this.startNewGeneration(runId, 'reload'));
+    if (opened) {
+      this.announcePendingDecisions(runId);
     }
-    return this.startNewGeneration(runId, 'reload');
+    return opened;
+  }
+
+  /**
+   * 判断待ちの工程のうち、今の世代へまだ知らせていないものを知らせる（Issue #2231）。自動開始の
+   * 設定（Issue #2031）もここで効く。知らせるのは並列上限の空き枠の分だけ（`listStagesAwaitingDecision`）。
+   */
+  private announcePendingDecisions(runId: string): void {
+    const live = this.live.get(runId);
+    const run = this.deps.controller.find(runId);
+    if (live === undefined || run === undefined || !isTaskRunActive(run)) {
+      return;
+    }
+    for (const ref of listStagesAwaitingDecision(run)) {
+      const key = stageRefKey(ref);
+      if (live.announcedStages.has(key)) {
+        continue;
+      }
+      live.announcedStages.add(key);
+      void this.notifyAwaitingDecision(runId, ref);
+    }
   }
 
   /**

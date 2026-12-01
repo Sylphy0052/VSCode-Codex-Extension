@@ -171,6 +171,10 @@ export interface RoadmapRunFromChatResult {
 
 const CANDIDATES_SHOWN = 5;
 
+/** 専有権が無くて着手条件の確認を後回しにしたときに、応答の先頭へ足す文（Issue #2231）。 */
+export const START_CONDITIONS_DEFERRED_NOTE =
+  '別のウィンドウが専有権を持つため、着手条件はまだ確かめていません（このウィンドウが専有権を取って工程を始める前に確かめます）。';
+
 /**
  * チャットのモデルからロードマップのrunを起動する（Issue #2070）。QuickPickやInputBoxは出さない。
  * 同じIssueのrunが既にあれば新しく作らず、中断中なら再開してからロードマップを読み直させる。
@@ -195,6 +199,7 @@ export async function startRoadmapRunFromChat(
   }
   const existing = deps.controller.findRoadmapRun(folder, picked.issueNumber);
   if (existing !== undefined) {
+    let startConditionsDeferred = false;
     // 再開した途端に範囲外の工程が始まらないよう、範囲は再開より先に置き換える（Issue #2221）
     if (input.issueNumbers !== undefined) {
       const imported = await importRoadmap(
@@ -217,8 +222,10 @@ export async function startRoadmapRunFromChat(
       }
     } else if (existing.suspendedAt === undefined) {
       // 範囲を省いて使い直すときも、範囲内の未確認のタスクの着手条件を確かめる（Issue #2226）。
-      // 中断中のrunは再開（`resumeRun`）が同じ確認をする
+      // 中断中のrunは再開（`resumeRun`）が同じ確認をする。専有権が無ければ確認を後回しにして
+      // 読み直しと表示まで通す（Issue #2231）
       const checked = await deps.controller.checkStartConditionsInScope(existing.runId);
+      startConditionsDeferred = checked.ok && checked.deferred === true;
       if (!checked.ok) {
         deps.log.warn(`[task run] ${checked.message}`);
         return {
@@ -233,10 +240,14 @@ export async function startRoadmapRunFromChat(
       existing.runId,
       existing.suspendedAt !== undefined,
     );
-    const result =
+    const applied =
       input.goal === undefined
         ? reloaded
         : await applyGoalToExistingRun(deps, existing.runId, input, reloaded);
+    const result =
+      startConditionsDeferred && applied.accepted
+        ? { ...applied, reason: `${START_CONDITIONS_DEFERRED_NOTE}${applied.reason}` }
+        : applied;
     return input.issueNumbers === undefined && existing.roadmap?.scope === undefined
       ? result
       : withScopeNote(deps, existing.runId, result);

@@ -4,7 +4,7 @@ import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
 import type { AnswererQuestion, AnswererVerdict } from '../../src/reflex/answererJudge';
 import type { RoadmapAskOutcome } from '../../src/orchestrator/roadmapQuestionMcp';
 import { ROADMAP_ASK_ORCHESTRATOR_TOOL } from '../../src/orchestrator/roadmapQuestionMcp';
-import { RELOAD_HALT_REASON } from '../../src/orchestrator/taskRunReload';
+import { applyReloadAutoResume, RELOAD_HALT_REASON } from '../../src/orchestrator/taskRunReload';
 import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
 import { TaskRunMergeKeys } from '../../src/orchestrator/taskRunMergeKey';
 import {
@@ -1446,6 +1446,26 @@ describe('TaskStageRunner 一時停止と再開', () => {
 
     it('自動再開が有効で会話の記録が無ければ、未着手へ戻して回数を数える（Issue #2225）', async () => {
       const { t } = await reloaded();
+      const second = new TaskStageRunner({ ...t.deps, autoResumeAfterReload: () => true });
+      runners.push(second);
+      t.ctl.openError = new SessionRecordMissingError('記録が無い');
+      await second.pump('run-1');
+      await flush();
+      expect(t.task().stages.issuePlan.status).toBe('notStarted');
+      expect(t.task().reloadAttempts).toEqual({ issuePlan: 1 });
+      expect(t.task().pause).toBeUndefined();
+    });
+
+    it('自動再開で数え済みの開き直しが記録の欠落で失敗しても、1回だけ数える（Issue #2231）', async () => {
+      const { t } = await reloaded();
+      await t.store.update('run-1', (r) => {
+        if (r === undefined) {
+          throw new Error('run-1が無い');
+        }
+        return applyReloadAutoResume(r, FIXTURE_NOW);
+      });
+      expect(t.task().reloadAttempts).toEqual({ issuePlan: 1 });
+      expect(t.task().pause?.reloadCounted).toBe(true);
       const second = new TaskStageRunner({ ...t.deps, autoResumeAfterReload: () => true });
       runners.push(second);
       t.ctl.openError = new SessionRecordMissingError('記録が無い');

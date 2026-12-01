@@ -40,7 +40,12 @@ import {
   runningTask,
   withOpenGate,
 } from '../helpers/taskRunFixture';
-import { listStagesAwaitingDecision } from '../../src/orchestrator/taskRunScheduler';
+import {
+  listResumingStages,
+  listStagesAwaitingDecision,
+} from '../../src/orchestrator/taskRunScheduler';
+import { RELOAD_STALE_TEXT } from '../../src/orchestrator/taskRunReloadNotice';
+import { MAX_RELOAD_RESUMES } from '../../src/orchestrator/reloadResumePrompt';
 
 /**
  * Issue #1854・#1856: `TaskRunController`の単体テスト。storeは実物の`TaskRunStore`（メモリ上の
@@ -837,6 +842,16 @@ describe('retryStage', () => {
     expect(taskOf(h, 'T1').stages.implement.status).toBe('notStarted');
   });
 
+  it('上限で止めた工程を人がやり直すと、再読み込みの回数を消す（Issue #2231）', async () => {
+    const h = await setup([
+      makeRun([haltedTask('T1', { reloadAttempts: { implement: MAX_RELOAD_RESUMES } })]),
+    ]);
+
+    await h.controller.retryStage(RUN_ID, 'T1');
+
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+  });
+
   it('失敗の関門が開いていれば、ユーザーの「やり直す」で決着させる', async () => {
     const run = withOpenGate(makeRun([haltedTask('T1')]), 'T1', 'g1', 'stageFailed');
     const h = await setup([run]);
@@ -1163,11 +1178,14 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     expect(h.runner.pump).not.toHaveBeenCalled();
   });
 
-  it('専有権を取れない間は操作せずに待ち、取れたら進める', async () => {
+  it('専有権を取れない間は操作せずに待ち、取れても自動再開せず理由つきで一時停止にする（Issue #2231）', async () => {
     vi.useFakeTimers();
     let free = false;
     const lease = leasePort(() => free);
-    const h = await setup([makeRun([runningTask('T1', 'implement')])], { ...autoResume, lease });
+    const h = await setup(
+      [makeRun([runningTask('T1', 'implement'), runningTask('T2', 'review', 'session-2')])],
+      { ...autoResume, lease },
+    );
     const onResumed = vi.fn();
 
     await h.controller.restore({ onResumed });
@@ -1191,11 +1209,58 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     free = true;
     await vi.advanceTimersByTimeAsync(60_000);
 
+    // 待つ間に別のウィンドウが進めた状態は見えないので、工程を戻さず・開き直さずに人へ渡す
+    expect(lease.acquire).toHaveBeenCalledTimes(calls + 1);
+    expect(runOf(h).haltedByUser).toBe(true);
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+    expect(taskOf(h, 'T1').haltCause).toBe('reloadRetry');
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+    expect(taskOf(h, 'T2').pause).toMatchObject({ phase: 'paused' });
+    expect(taskOf(h, 'T2').pause?.reload).toBeUndefined();
+    expect(listResumingStages(runOf(h))).toEqual([]);
+    expect(h.runner.pump).not.toHaveBeenCalled();
+    expect(onResumed).not.toHaveBeenCalled();
+    const status = await h.controller.leaseStatus(RUN_ID);
+    expect(status.awaitingResume).toBeUndefined();
+    expect(status.reloadText).toBe(RELOAD_STALE_TEXT);
+
+    // 人が「再開」すると理由は消える
+    expect((await h.controller.setHalted(RUN_ID, false)).ok).toBe(true);
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBeUndefined();
+    h.controller.dispose();
+  });
+
+  it('待たずに専有権を取れたrunは今までどおり自動再開する（Issue #2231）', async () => {
+    const lease = leasePort(() => true);
+    const h = await setup([makeRun([runningTask('T1', 'implement')])], { ...autoResume, lease });
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    expect(runOf(h).haltedByUser).toBe(false);
     expect(taskOf(h, 'T1').stages.implement.status).toBe('notStarted');
-    expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 1 });
-    expect(h.runner.pump).toHaveBeenCalledWith(RUN_ID);
     expect(onResumed).toHaveBeenCalledWith(RUN_ID);
-    expect((await h.controller.leaseStatus(RUN_ID)).awaitingResume).toBeUndefined();
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBeUndefined();
+  });
+
+  it('専有権と関係のない例外では待機をやめ、失敗の文を出して人の再開に回す（Issue #2231）', async () => {
+    vi.useFakeTimers();
+    const h = await setup([makeRun([runningTask('T1', 'implement')])], autoResume);
+    h.runner.pump.mockRejectedValue(new Error('保存に失敗'));
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    const status = await h.controller.leaseStatus(RUN_ID);
+    expect(status.awaitingResume).toBeUndefined();
+    expect(status.reloadText).toContain('自動再開に失敗した（保存に失敗）');
+    expect(runOf(h).haltedByUser).toBe(true);
+    expect(onResumed).not.toHaveBeenCalled();
+    // 試し直さない（同じ失敗をログへ並べない）
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(h.runner.pump).toHaveBeenCalledTimes(1);
+    expect(h.logs.filter((l) => l.includes('自動で再開できませんでした'))).toHaveLength(1);
+    h.controller.dispose();
   });
 
   it('pumpが専有権を取れなければ試し直し、回数は二重に数えない', async () => {
@@ -1213,7 +1278,7 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     expect(onResumed).toHaveBeenCalledTimes(1);
   });
 
-  it('待機中に他の経路が反映を呼んでも、回数は1回だけ数える', async () => {
+  it('待機中に他の経路が反映を呼んでも、自動再開せずに一時停止にし、回数を数えない（Issue #2231）', async () => {
     vi.useFakeTimers();
     let free = false;
     const lease = leasePort(() => free);
@@ -1230,7 +1295,9 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     free = true;
     await vi.advanceTimersByTimeAsync(10_000);
 
-    expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 1 });
+    expect(runOf(h).haltedByUser).toBe(true);
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadText).toBe(RELOAD_STALE_TEXT);
     h.controller.dispose();
   });
 
@@ -1341,6 +1408,16 @@ describe('startStage', () => {
 
     expect(result.message).toContain('（既定）');
     expect(taskOf(h, 'T1').stages.implement.pendingDecision?.model).toBe('m1');
+  });
+
+  it('やり直しとして受け付けると、再読み込みの回数を消す（Issue #2231）', async () => {
+    const h = await setup([
+      makeRun([haltedTask('T1', { reloadAttempts: { implement: MAX_RELOAD_RESUMES } })]),
+    ]);
+
+    await h.controller.startStage(RUN_ID, call());
+
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
   });
 
   it('推奨値があれば決定へ添える', async () => {

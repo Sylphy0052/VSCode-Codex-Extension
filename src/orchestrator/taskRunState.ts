@@ -173,6 +173,11 @@ export interface TaskStagePause {
    * run全体が止まっていても開き直す。人が一時停止へ戻したら外す。
    */
   reload?: true | undefined;
+  /**
+   * 再読み込み後の自動再開で、この開き直しを回数（`reloadAttempts`）に数え済み（Issue #2231）。
+   * 開き直しが会話の記録の欠落で失敗して始め直すとき、同じ再読み込みで二重に数えないために使う。
+   */
+  reloadCounted?: true | undefined;
 }
 
 /** 1つのタスク。runの中でタスク1件につき1つだけ作る。 */
@@ -1290,9 +1295,41 @@ export function countReloadAttempt(run: TaskRun, taskId: string, now: Date): Tas
   if (task === undefined || stage === undefined) {
     return run;
   }
+  return setReloadAttempts(run, taskId, reloadAttemptsOf(task, stage) + 1, now);
+}
+
+/**
+ * 現在の工程の回数を指定の値にする（Issue #2231）。人のやり直し（`resetStageForRetry`）は回数を
+ * 消すので、自動の始め直しはやり直しの後で前の回数を引き継がせる。
+ */
+export function setReloadAttempts(run: TaskRun, taskId: string, count: number, now: Date): TaskRun {
+  const task = getTask(run, taskId);
+  const stage = task === undefined ? undefined : currentStage(task);
+  if (task === undefined || stage === undefined) {
+    return run;
+  }
   return withTask(run, {
     ...task,
-    reloadAttempts: { ...task.reloadAttempts, [stage]: reloadAttemptsOf(task, stage) + 1 },
+    reloadAttempts:
+      count > 0
+        ? { ...task.reloadAttempts, [stage]: count }
+        : withoutReloadAttempts(task.reloadAttempts, stage),
+    updatedAt: now.toISOString(),
+  });
+}
+
+/**
+ * 再開待ちの開き直しを回数に数え済みにする（Issue #2231）。`countReloadAttempt`と同じ更新で呼ぶ。
+ * 再読み込みの開き直し（`pause.reload`）でなければそのまま返す。
+ */
+export function markReloadAttemptCounted(run: TaskRun, taskId: string, now: Date): TaskRun {
+  const task = getTask(run, taskId);
+  if (task?.pause?.reload !== true || task.pause.reloadCounted === true) {
+    return run;
+  }
+  return withTask(run, {
+    ...task,
+    pause: { ...task.pause, reloadCounted: true },
     updatedAt: now.toISOString(),
   });
 }
@@ -1442,7 +1479,14 @@ export function markStagePaused(run: TaskRun, taskId: string, now: Date): TaskRu
     taskId,
     ['requested', 'resuming'],
     // 再読み込み由来の印は外す。以後は人の`resume_stage`とrunの再開を待つ普通の一時停止にする
-    (task, at) => task.pause && { ...task.pause, phase: 'paused', pausedAt: at, reload: undefined },
+    (task, at) =>
+      task.pause && {
+        ...task.pause,
+        phase: 'paused',
+        pausedAt: at,
+        reload: undefined,
+        reloadCounted: undefined,
+      },
     now,
   );
 }
@@ -1503,7 +1547,8 @@ export function clearStagePause(run: TaskRun, taskId: string, now: Date): TaskRu
 
 /**
  * 止まった工程をやり直せる状態へ戻す。工程は未着手に戻り、Orchestratorが設定を決め直してから
- * `retry`の実行回で始める。
+ * `retry`の実行回で始める。その工程の再読み込みの回数（`reloadAttempts`）は消す。人・Orchestrator・
+ * 関門のやり直しは新しく始めるため（Issue #2231）。自動の始め直しは呼び出し側が回数を引き継ぐ。
  */
 export function resetStageForRetry(run: TaskRun, taskId: string, now: Date): TaskRun {
   const task = getTask(run, taskId);
@@ -1516,6 +1561,7 @@ export function resetStageForRetry(run: TaskRun, taskId: string, now: Date): Tas
     attention: 'none',
     failure: undefined,
     haltCause: undefined,
+    reloadAttempts: withoutReloadAttempts(task.reloadAttempts, stage),
     updatedAt: now.toISOString(),
   });
 }

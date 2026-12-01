@@ -11,9 +11,11 @@ import {
   haltStage,
   reloadAttemptsOf,
   listTasks,
+  markReloadAttemptCounted,
   markStagePaused,
   markStageReloadResuming,
   resetStageForRetry,
+  setReloadAttempts,
   setTaskRunHaltedByUser,
   type OrchestratedTask,
   type TaskAttention,
@@ -154,10 +156,12 @@ export function applyReloadAutoResume(run: TaskRun, now: Date): TaskRun {
       task.pause?.reload === true &&
       task.pause.phase === 'resuming'
     ) {
+      // 開き直しが会話の記録の欠落で失敗して始め直すとき、同じ再読み込みで数え直さない印を残す
+      // （Issue #2231）
       next =
         reloadAttemptsOf(task, stage) >= MAX_RELOAD_RESUMES
           ? haltAtReloadLimit(next, task.taskId, now)
-          : countReloadAttempt(next, task.taskId, now);
+          : markReloadAttemptCounted(countReloadAttempt(next, task.taskId, now), task.taskId, now);
     }
   }
   return next;
@@ -165,7 +169,9 @@ export function applyReloadAutoResume(run: TaskRun, now: Date): TaskRun {
 
 /**
  * 会話を続けられない工程を未着手へ戻し、新しい会話で始め直せるようにする（Issue #2225）。
- * 回数が上限に達していたら止めたままにする。
+ * 回数が上限に達していたら止めたままにする。開き直しの一時停止が数え済み（`reloadCounted`）なら、
+ * 同じ再読み込みで既に数えて上限も確かめたので、数え直さずに始め直す（Issue #2231）。回数は
+ * 人のやり直しと違って消さず、前の回数を引き継ぐ。
  */
 export function restartStageAfterReload(run: TaskRun, taskId: string, now: Date): TaskRun {
   const task = getTask(run, taskId);
@@ -173,7 +179,9 @@ export function restartStageAfterReload(run: TaskRun, taskId: string, now: Date)
   if (task === undefined || stage === undefined) {
     return run;
   }
-  if (reloadAttemptsOf(task, stage) >= MAX_RELOAD_RESUMES) {
+  const attempts = reloadAttemptsOf(task, stage);
+  const counted = task.pause?.reloadCounted === true;
+  if (!counted && attempts >= MAX_RELOAD_RESUMES) {
     return haltAtReloadLimit(run, taskId, now);
   }
   // resetStageForRetryは止まった工程だけを戻すため、実行中の工程は先に止める
@@ -185,13 +193,50 @@ export function restartStageAfterReload(run: TaskRun, taskId: string, now: Date)
     now,
     'reload',
   );
-  return countReloadAttempt(resetStageForRetry(halted, taskId, now), taskId, now);
+  return setReloadAttempts(
+    resetStageForRetry(halted, taskId, now),
+    taskId,
+    counted ? attempts : attempts + 1,
+    now,
+  );
 }
 
-/** 上限に達した工程を、理由を上限にして止める。止まった工程は戻してから止め直す。 */
+/**
+ * 上限に達した工程を、理由を上限にして止める。止まった工程は戻してから止め直す。戻すと回数が
+ * 消えるので、上限に達した回数を残す（人の「やり直す」で消える。Issue #2231）。
+ */
 function haltAtReloadLimit(run: TaskRun, taskId: string, now: Date): TaskRun {
+  const task = getTask(run, taskId);
+  const stage = task === undefined ? undefined : currentStage(task);
+  const attempts = task === undefined || stage === undefined ? 0 : reloadAttemptsOf(task, stage);
   const reopened = resetStageForRetry(clearStagePause(run, taskId, now), taskId, now);
-  return haltStage(reopened, taskId, 'stopped', RELOAD_LIMIT_REASON, now, 'reload');
+  const halted = haltStage(reopened, taskId, 'stopped', RELOAD_LIMIT_REASON, now, 'reload');
+  return setReloadAttempts(halted, taskId, attempts, now);
+}
+
+/**
+ * 専有権を待った後のrunを、自動再開せずに一時停止にする（Issue #2231）。待つ間に別のウィンドウが
+ * 進めた状態（PRの作成・merge）はこのウィンドウから見えず、手元の状態は古い可能性があるため、
+ * 人の「再開」に回す。再読み込みで止めた工程（`reloadRetry`）は未着手へ戻さず止めたまま残し、
+ * 同じ会話を開き直す再開待ちの工程は普通の一時停止にして、人が確かめるまで開き直さない。
+ */
+export function haltRunAfterLeaseWait(run: TaskRun, now: Date): TaskRun {
+  if (run.finishedAt !== undefined || run.suspendedAt !== undefined) {
+    return run;
+  }
+  let next = run.planStatus === 'approved' ? setTaskRunHaltedByUser(run, true) : run;
+  for (const task of listTasks(run)) {
+    const stage = currentStage(task);
+    if (
+      stage !== undefined &&
+      task.stages[stage].status === 'running' &&
+      task.pause?.reload === true &&
+      task.pause.phase === 'resuming'
+    ) {
+      next = markStagePaused(next, task.taskId, now);
+    }
+  }
+  return next;
 }
 
 /**

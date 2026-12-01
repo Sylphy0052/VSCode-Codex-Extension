@@ -1423,10 +1423,13 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     const pad = (n: number): string => String(n).padStart(2, '0');
     const dayKey = (d: Date): string =>
       `${String(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    // 画面とテストが別々に今日を求めると、間で日付が変わったときに落ちる。画面の現在日時を
+    // この値に固定し、期日もここから作る（Issue #2231）
+    const NOW = new Date(2026, 11, 1, 12, 0);
     const todo = (overrides: Record<string, unknown> = {}) => ({
       id: 't1',
       title: '設計を詰める',
-      due: dayKey(new Date()),
+      due: dayKey(NOW),
       skill: 'gitlab-develop',
       repo: '/w/app',
       provider: 'claude',
@@ -1437,7 +1440,7 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     });
 
     it('カレンダーで追加したTodoが期日の日に出て、xで完了にできる', async () => {
-      const { window, posted, deliver, key } = boot();
+      const { window, posted, deliver, key } = boot(NOW);
       window.HTMLElement.prototype.scrollIntoView = () => undefined;
       await tick();
       deliver({ type: 'snapshot', snapshot: snapshot([]) });
@@ -1445,7 +1448,7 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       key('m');
       await tick();
       const doc = window.document;
-      const now = new Date();
+      const now = NOW;
       const calendarRequest = posted.filter((m) => m.type === 'workCalendar').at(-1);
       deliver({
         type: 'reply',
@@ -1520,7 +1523,7 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     });
 
     it('Todoからsで開く新規セッションは、作業名とskill名を送らずに入力欄へ入れる', async () => {
-      const { window, posted, deliver, key } = boot();
+      const { window, posted, deliver, key } = boot(NOW);
       window.HTMLElement.prototype.scrollIntoView = () => undefined;
       await tick();
       deliver({ type: 'snapshot', snapshot: snapshot([]) });
@@ -1562,7 +1565,7 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     });
 
     it('別のCLIのプリセットを選ぶと、入力欄へ入れる文のskillの呼び方もそのCLIに合わせる', async () => {
-      const { window, posted, deliver, key } = boot();
+      const { window, posted, deliver, key } = boot(NOW);
       window.HTMLElement.prototype.scrollIntoView = () => undefined;
       await tick();
       deliver({ type: 'snapshot', snapshot: snapshot([]) });

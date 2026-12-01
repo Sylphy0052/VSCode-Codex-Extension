@@ -295,6 +295,50 @@ describe('再読み込み後の開き直し（Issue #2225）', () => {
 
     expect(await orch.openAfterReload('run-1')).toBe(false);
   });
+
+  it('開いた世代へ、判断待ちの工程を1回だけ知らせる（Issue #2231）', async () => {
+    const now = new Date('2026-12-01T00:00:00Z');
+    const draft = {
+      taskId: 'T1',
+      title: 'タスクT1',
+      summary: '要約',
+      acceptanceCriteria: ['基準'],
+      dependsOn: [],
+      existingIssueNumber: undefined,
+    };
+    const runBox = {
+      current: approveTaskPlan(
+        proposeTaskPlan(
+          makeRun({ planStatus: 'drafting', taskOrder: ['T1'], nextTaskNumber: 2 }),
+          [draft],
+          (id) => `exec-${id}`,
+          now,
+        ),
+      ),
+    };
+    const s1 = makeFakeSession('new-session');
+    const deps = makeDeps({ openTaskSession: vi.fn().mockResolvedValue(s1.session) }, runBox);
+    const orch = new TaskRunOrchestrator(deps);
+
+    expect(await orch.openAfterReload('run-1')).toBe(true);
+    expect(await orch.openAfterReload('run-1')).toBe(true);
+    // 導入文のターンが終わると、溜めた知らせを送る
+    await vi.waitFor(() => {
+      expect(deps.controller.recommend).toHaveBeenCalled();
+    });
+    s1.emitState({ busy: true });
+    s1.emitState({ busy: false });
+    await vi.waitFor(() => {
+      expect(s1.sentTexts.join('\n')).toContain('Model/Effortの判断を待っています');
+    });
+
+    expect(deps.controller.autoStartStage).toHaveBeenCalledTimes(1);
+    expect(deps.controller.autoStartStage).toHaveBeenCalledWith('run-1', {
+      taskId: 'T1',
+      stage: 'issuePlan',
+    });
+    expect(deps.controller.recommend).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('get_run_stateの差分の記録（Issue #1980）', () => {
