@@ -1159,12 +1159,12 @@ describe('setupTaskRun: runの遷移の通知', () => {
 
   it('人の対応待ちで止まったときだけ通知する（すでに止まっていれば通知しない）', () => {
     setup();
-    const stalled = { kind: 'stalled', blockers: ['T1', 'T3'] };
+    const stalled = { kind: 'stalled', blockers: ['T1', 'T3'], outOfScopeWaits: [] };
     // 呼び出し順は prev -> next
     hoisted.assessTaskRun.mockReturnValueOnce({ kind: 'progressing' }).mockReturnValueOnce(stalled);
     transition(runOf(), runOf());
     expect(__mock.messages.warnings).toEqual([
-      'オーケストレータモード「テストrun」: 人の対応待ちで止まりました（T1, T3）',
+      'オーケストレータモード「テストrun」: 止まりました。人の対応待ち（T1, T3）',
     ]);
     // 前もstalledなら通知しない
     hoisted.assessTaskRun.mockReturnValue(stalled);
@@ -1174,7 +1174,7 @@ describe('setupTaskRun: runの遷移の通知', () => {
 
   it('prevが無く止まっているrunは通知する', () => {
     setup();
-    hoisted.assessTaskRun.mockReturnValue({ kind: 'stalled', blockers: [] });
+    hoisted.assessTaskRun.mockReturnValue({ kind: 'stalled', blockers: [], outOfScopeWaits: [] });
     transition(undefined, runOf());
     expect(__mock.messages.warnings).toHaveLength(1);
   });

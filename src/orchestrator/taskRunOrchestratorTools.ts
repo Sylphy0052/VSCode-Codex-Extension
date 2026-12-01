@@ -31,6 +31,7 @@ import { taskIssueNumber } from './taskRunRoadmap';
 import { listQuestionsAwaitingOrchestrator, listQuestionsAwaitingUser } from './taskRunQuestions';
 import {
   assessTaskRun,
+  describeStalled,
   countActiveStageSessions,
   listStagesAwaitingDecision,
   listStagesToAnnounce,
@@ -1039,7 +1040,7 @@ function formatAssessment(run: TaskRun): string {
     case 'planPending':
       return assessment.planStatus === 'drafting' ? '計画の作成中' : '計画のユーザー承認待ち';
     case 'stalled':
-      return `人の対応待ちで止まっている（${assessment.blockers.join(', ')}）`;
+      return `止まっている: ${describeStalled(assessment)}`;
     case 'reopened':
       return '再開済み（タスクの追加や再実行を待っている）';
     default:

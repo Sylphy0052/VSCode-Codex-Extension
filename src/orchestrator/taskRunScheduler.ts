@@ -33,7 +33,7 @@ import {
   unmetDependencies,
   type RunAssessment,
 } from './runScheduling';
-import { findOpenGate } from './taskRunGates';
+import { findOpenGate, isUnsettledExcludedDependency } from './taskRunGates';
 
 /**
  * 工程セッションが動いている（停止処理中と、一時停止を受け付けてターンの終わりを待っている間を
@@ -53,11 +53,16 @@ export function countActiveStageSessions(run: TaskRun): number {
   return listTasks(run).filter(hasActiveStageSession).length;
 }
 
-/** タスクの依存先のうち、まだmergeとcleanupまで終わっていない`taskId`。 */
+/**
+ * タスクの依存先のうち、まだmergeとcleanupまで終わっていない`taskId`。着手条件の関門で外した依存先は、
+ * このタスクで人が「進める」と決めるまで未完了として数える（Issue #2226）。
+ */
 export function unmetTaskDependencies(run: TaskRun, task: OrchestratedTask): string[] {
   return unmetDependencies(task.dependsOn, (dep) => {
     const depTask = getTask(run, dep);
-    return depTask !== undefined && isTaskDone(depTask);
+    return (
+      depTask !== undefined && isTaskDone(depTask) && !isUnsettledExcludedDependency(task, depTask)
+    );
   });
 }
 
@@ -79,7 +84,7 @@ export function listOutOfScopeBlockers(
     }
     const blockers = unmetTaskDependencies(run, task).flatMap((id) => {
       const dep = getTask(run, id);
-      return dep !== undefined && isTaskOutOfScope(run, dep) ? [dep] : [];
+      return dep !== undefined && !isTaskDone(dep) && isTaskOutOfScope(run, dep) ? [dep] : [];
     });
     return blockers.length === 0 ? [] : [{ task, blockers }];
   });
@@ -319,8 +324,20 @@ function isProgressingWithoutUser(run: TaskRun, task: OrchestratedTask): boolean
   return !run.haltedByUser && isStageStartable(run, task);
 }
 
+/** 範囲外の未完了の依存先を待って始まらない、範囲内のタスク（Issue #2226）。 */
+export interface OutOfScopeWait {
+  taskId: string;
+  /** 待っている範囲外のタスクの`taskId`。 */
+  waitingFor: readonly string[];
+}
+
 export type TaskRunAssessment =
-  | RunAssessment<string>
+  | Exclude<RunAssessment<string>, { kind: 'stalled' }>
+  /**
+   * 進めるタスクが無い。`blockers`は人の対応待ちのタスク、`outOfScopeWaits`は範囲外の未完了タスクを
+   * 待つだけで止まったタスク（Issue #2226。`blockers`に混ぜない）。
+   */
+  | { kind: 'stalled'; blockers: readonly string[]; outOfScopeWaits: readonly OutOfScopeWait[] }
   /** 計画をOrchestratorが作成中、またはユーザーの承認待ち。 */
   | { kind: 'planPending'; planStatus: 'drafting' | 'awaitingApproval' }
   /**
@@ -348,16 +365,62 @@ export function assessTaskRun(run: TaskRun): TaskRunAssessment {
   if (allDone && isReopenedWithoutProgress(run)) {
     return { kind: 'reopened' };
   }
-  return assessRunProgress({
-    allDone,
-    anyProgressingWithoutUser: tasks.some((task) => isProgressingWithoutUser(run, task)),
-    haltedByUser: run.haltedByUser,
-    hasRunnable: !run.haltedByUser && tasks.some((task) => isStageStartable(run, task)),
-    blockers: () =>
-      tasks
-        .filter((task) => !isTaskDone(task) && task.attention !== 'none')
-        .map((task) => task.taskId),
-  });
+  return withOutOfScopeWaits(
+    run,
+    assessRunProgress({
+      allDone,
+      anyProgressingWithoutUser: tasks.some((task) => isProgressingWithoutUser(run, task)),
+      haltedByUser: run.haltedByUser,
+      hasRunnable: !run.haltedByUser && tasks.some((task) => isStageStartable(run, task)),
+      blockers: () =>
+        tasks
+          .filter((task) => !isTaskDone(task) && task.attention !== 'none')
+          .map((task) => task.taskId),
+    }),
+    () => true,
+  );
+}
+
+/** 止まった判定に、範囲外の未完了タスクを待つ範囲内のタスク（`include`に当たるもの）を添える。 */
+function withOutOfScopeWaits(
+  run: TaskRun,
+  assessment: RunAssessment<string>,
+  include: (task: OrchestratedTask) => boolean,
+): TaskRunAssessment {
+  if (assessment.kind !== 'stalled') {
+    return assessment;
+  }
+  const outOfScopeWaits = listOutOfScopeBlockers(run)
+    .filter(({ task }) => include(task))
+    .map(({ task, blockers }) => ({
+      taskId: task.taskId,
+      waitingFor: blockers.map((b) => b.taskId),
+    }));
+  return { ...assessment, outOfScopeWaits };
+}
+
+/**
+ * 止まった理由の文（Issue #2226）。人の対応待ちのタスクと、範囲外の未完了タスクを待つタスクを並べる。
+ * 通知・Mission Control・`get_run_state`・Orchestratorへのイベントで共通に使う（Kanbanはwebviewの
+ * スクリプトで同じ形に組む）。
+ */
+export function describeStalled(assessment: {
+  blockers: readonly string[];
+  outOfScopeWaits: readonly OutOfScopeWait[];
+}): string {
+  const parts = [
+    ...(assessment.blockers.length === 0
+      ? []
+      : [`人の対応待ち（${assessment.blockers.join(', ')}）`]),
+    ...(assessment.outOfScopeWaits.length === 0
+      ? []
+      : [
+          `範囲外の未完了タスク待ち（${assessment.outOfScopeWaits
+            .map((w) => `${w.taskId}は${w.waitingFor.join(', ')}を待つ`)
+            .join(' / ')}）`,
+        ]),
+  ];
+  return parts.length === 0 ? '進められるタスクが無い' : parts.join('、');
 }
 
 /**
@@ -374,13 +437,17 @@ function assessWhileAwaitingApproval(run: TaskRun): TaskRunAssessment {
   if (tasks.length === 0) {
     return pending;
   }
-  const assessment = assessRunProgress({
-    allDone: false,
-    anyProgressingWithoutUser: tasks.some((task) => isProgressingWithoutUser(run, task)),
-    haltedByUser: run.haltedByUser,
-    hasRunnable: !run.haltedByUser && tasks.some((task) => isStageStartable(run, task)),
-    blockers: () => tasks.filter((task) => task.attention !== 'none').map((task) => task.taskId),
-  });
+  const assessment = withOutOfScopeWaits(
+    run,
+    assessRunProgress({
+      allDone: false,
+      anyProgressingWithoutUser: tasks.some((task) => isProgressingWithoutUser(run, task)),
+      haltedByUser: run.haltedByUser,
+      hasRunnable: !run.haltedByUser && tasks.some((task) => isStageStartable(run, task)),
+      blockers: () => tasks.filter((task) => task.attention !== 'none').map((task) => task.taskId),
+    }),
+    (task) => isTaskPlanApproved(run, task),
+  );
   // 一時停止中は従来どおり承認待ちとして見せる（承認の催促を一時停止の表示で隠さない）
   if (assessment.kind === 'haltedByUser') {
     return pending;

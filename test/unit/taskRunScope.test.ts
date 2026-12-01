@@ -10,6 +10,7 @@ import {
 import {
   assessTaskRun,
   decideStageStart,
+  describeStalled,
   listOutOfScopeBlockers,
   listQueuedStages,
   listStagesAwaitingDecision,
@@ -198,6 +199,25 @@ describe('工程の開始', () => {
       listOutOfScopeBlockers(run).map((b) => [b.task.taskId, b.blockers.map((d) => d.taskId)]),
     ).toEqual([['T2', ['T1']]]);
     expect(assessTaskRun(run)).toMatchObject({ kind: 'stalled' });
+  });
+
+  it('範囲外のタスク待ちで止まると、停滞の判定にその項目があり、理由の文に待つタスクが出る（Issue #2226 再現手順3）', () => {
+    const run = scopedRun(
+      [existingTask('T1', 12), existingTask('T2', 11, { dependsOn: ['T1'] })],
+      [11],
+    );
+
+    const assessment = assessTaskRun(run);
+    expect(assessment).toEqual({
+      kind: 'stalled',
+      blockers: [],
+      outOfScopeWaits: [{ taskId: 'T2', waitingFor: ['T1'] }],
+    });
+    if (assessment.kind !== 'stalled') {
+      throw new Error('stalledでない');
+    }
+    expect(describeStalled(assessment)).toBe('範囲外の未完了タスク待ち（T2はT1を待つ）');
+    expect(describeStalled({ blockers: ['T3'], outOfScopeWaits: [] })).toBe('人の対応待ち（T3）');
   });
 
   it('範囲を置き換えると始められるタスクが変わる', () => {

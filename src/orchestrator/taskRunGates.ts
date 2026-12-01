@@ -511,9 +511,22 @@ function hasProceededDependencyGate(task: OrchestratedTask): boolean {
 }
 
 /**
+ * 依存先`dep`が着手条件の関門で外したタスクで、`task`の側で人がまだ「進める」と決めていないか
+ * （Issue #2226）。外したタスクは完了扱いだが、「実装とPR作成」の開始の判定ではこの依存先を未完了として
+ * 扱い、関門を経ずに工程が始まる経路を残さない。
+ */
+export function isUnsettledExcludedDependency(
+  task: OrchestratedTask,
+  dep: OrchestratedTask,
+): boolean {
+  return isExcludedByStartCondition(dep) && !hasProceededDependencyGate(task);
+}
+
+/**
  * 着手条件で外したタスクに依存する、未着手のタスクへ関門を立てる（Issue #2222）。決着の時点では
  * `gateDependentsOfExcluded`が立てるが、その後に計画を出し直して依存を足した・タスクを作り直した・範囲へ
- * 入ったタスクはそこを通らないため、計画と範囲を変えるたびに確かめ直す。範囲外・着手済み・完了・
+ * 入ったタスクはそこを通らないため、計画と範囲を変えるたびと、関門を決着させるたび（別の関門が開いていて
+ * 立てられなかったタスクのため。Issue #2226）に確かめ直す。範囲外・着手済み・完了・
  * 依存先を外した関門を人が既に進めたタスクには立てない。
  */
 export function gateTasksDependingOnExcluded(
@@ -794,9 +807,39 @@ export function resolveStageGate(
   },
   now: Date,
 ): TaskRun {
-  if (findStageGate(run, taskId, gateId)?.kind === 'startCondition') {
-    return resolveStartConditionGate(run, taskId, gateId, resolution, now);
+  const resolved =
+    findStageGate(run, taskId, gateId)?.kind === 'startCondition'
+      ? resolveStartConditionGate(run, taskId, gateId, resolution, now)
+      : resolveOtherStageGate(run, taskId, gateId, resolution, now);
+  if (resolved === run) {
+    return run;
   }
+  // 決着で関門が無くなったタスクへ、外した依存先の着手条件の関門を立て直す（Issue #2226）。
+  // 関門の識別子は決着させた関門から導く（同じ決着の中で一意になればよい）
+  let seq = 0;
+  return gateTasksDependingOnExcluded(
+    resolved,
+    () => {
+      seq += 1;
+      return `${gateId}-excluded-${String(seq)}`;
+    },
+    now,
+  );
+}
+
+function resolveOtherStageGate(
+  run: TaskRun,
+  taskId: string,
+  gateId: string,
+  resolution: {
+    choice: StageGateChoice;
+    by: StageDecider;
+    reflexSummary?: string;
+    reflexApproved?: boolean;
+    closeReason?: string | undefined;
+  },
+  now: Date,
+): TaskRun {
   const at = now.toISOString();
   return updateGate(run, taskId, gateId, (task, gate) => {
     if (resolution.by === 'reflex' && gate.status !== 'judging') {

@@ -81,7 +81,7 @@ import { judgeEndReview } from '../orchestrator/taskRunEndReview';
 import { TaskRunMergeKeys } from '../orchestrator/taskRunMergeKey';
 import { TaskRunOrchestrator } from '../orchestrator/taskRunOrchestrator';
 import { createIssueReader, createTaskRunRoadmapPort } from '../orchestrator/taskRunRoadmapForge';
-import { assessTaskRun } from '../orchestrator/taskRunScheduler';
+import { assessTaskRun, describeStalled } from '../orchestrator/taskRunScheduler';
 import {
   getTask,
   isTaskRunActive,
@@ -1002,7 +1002,7 @@ function notifyTransition(prev: TaskRun | undefined, next: TaskRun, open: () => 
   const before = prev === undefined ? undefined : assessTaskRun(prev);
   const after = assessTaskRun(next);
   if (after.kind === 'stalled' && before?.kind !== 'stalled') {
-    notify(`${prefix}: 人の対応待ちで止まりました（${after.blockers.join(', ')}）`, open);
+    notify(`${prefix}: 止まりました。${describeStalled(after)}`, open);
   }
 }
 

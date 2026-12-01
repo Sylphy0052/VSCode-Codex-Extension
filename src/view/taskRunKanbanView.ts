@@ -952,13 +952,25 @@ const script = `
     if (!current || !current.run) { return; }
     vscode.postMessage(Object.assign({ type: type, runId: current.run.runId }, extra || {}));
   }
+  // describeStalled（taskRunScheduler.ts）と同じ形の文にする（Issue #2226）
+  function stalledLabel(a) {
+    const parts = [];
+    if (a.blockers.length > 0) { parts.push('人の対応待ち（' + a.blockers.join(', ') + '）'); }
+    const waits = a.outOfScopeWaits || [];
+    if (waits.length > 0) {
+      parts.push('範囲外の未完了タスク待ち（' + waits.map(function (w) {
+        return w.taskId + 'は' + w.waitingFor.join(', ') + 'を待つ';
+      }).join(' / ') + '）');
+    }
+    return parts.length === 0 ? '進められるタスクが無い' : parts.join('、');
+  }
   function assessmentLabel(a) {
     switch (a.kind) {
       case 'finished': return ['すべて完了', ''];
       case 'progressing': return ['進行中', ''];
       case 'haltedByUser': return ['一時停止中', ''];
       case 'planPending': return [a.planStatus === 'awaitingApproval' ? '計画の承認待ち' : 'Orchestratorが計画を作成中', a.planStatus === 'awaitingApproval' ? 'warn' : ''];
-      case 'stalled': return ['人の対応待ち: ' + a.blockers.join(', '), 'warn'];
+      case 'stalled': return [stalledLabel(a), 'warn'];
       case 'reopened': return ['再開済み（タスクの追加・再実行待ち）', ''];
     }
     return ['', ''];

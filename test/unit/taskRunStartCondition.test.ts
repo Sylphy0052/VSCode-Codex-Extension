@@ -3,7 +3,7 @@ import {
   TaskRunController,
   type TaskRunControllerDeps,
 } from '../../src/orchestrator/taskRunController';
-import { findOpenGate, resolveStageGate } from '../../src/orchestrator/taskRunGates';
+import { findOpenGate, openStageGate, resolveStageGate } from '../../src/orchestrator/taskRunGates';
 import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import {
   decideStageStart,
@@ -16,6 +16,7 @@ import {
 import { answerStageQuestion } from '../../src/orchestrator/taskRunQuestions';
 import {
   getTask,
+  haltStage,
   isTaskDone,
   listTasks,
   requestStageResume,
@@ -567,5 +568,59 @@ describe('着手条件の関門（Controller経由）', () => {
     const task = taskOf(runOf(h, runId), 101);
     expect((await h.controller.retryStage(runId, task.taskId)).ok).toBe(false);
     expect(findOpenGate(taskOf(runOf(h, runId), 101))?.kind).toBe('startCondition');
+  });
+
+  it('依存先を外したとき別の関門が開いていても、その決着後に着手条件の関門が立つ（Issue #2226 再現手順1）', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const t102 = taskOf(runOf(h, runId), 102).taskId;
+    // #102の工程が失敗して`stageFailed`の関門で止まっている
+    await h.store.update(runId, (r) =>
+      openStageGate(
+        haltStage(r ?? runOf(h, runId), t102, 'failed', '失敗', FIXTURE_NOW),
+        t102,
+        { gateId: 'failed-102', kind: 'stageFailed', detail: '失敗' },
+        FIXTURE_NOW,
+      ),
+    );
+    const t101 = taskOf(runOf(h, runId), 101);
+    const gateId = findOpenGate(t101)?.gateId ?? '';
+    await h.controller.resolveGate(runId, t101.taskId, gateId, 'close', 'user', undefined, '外す');
+    expect(findOpenGate(taskOf(runOf(h, runId), 102))?.kind).toBe('stageFailed');
+    const retried = await h.controller.resolveGate(runId, t102, 'failed-102', 'retry');
+    expect(retried.ok).toBe(true);
+    const after = runOf(h, runId);
+    const gate = findOpenGate(taskOf(after, 102));
+    expect(gate?.kind).toBe('startCondition');
+    expect(gate?.detail).toContain('今回は外した');
+    expect(listStagesAwaitingDecision(after).map((s) => s.taskId)).not.toContain(t102);
+    expect((await h.controller.startStage(runId, startStageCall(t102))).ok).toBe(false);
+  });
+
+  it('外した依存先は、関門を経ずに「実装とPR作成」を始めようとしても未完了として拒まれる（Issue #2226）', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const t101 = taskOf(runOf(h, runId), 101);
+    const gateId = findOpenGate(t101)?.gateId ?? '';
+    await h.controller.resolveGate(runId, t101.taskId, gateId, 'close', 'user', undefined, '外す');
+    const dependent = taskOf(runOf(h, runId), 102);
+    // 関門が立たない経路が今後増えた場合を、関門を取り除いて再現する
+    const withoutGate: TaskRun = {
+      ...runOf(h, runId),
+      tasks: {
+        ...runOf(h, runId).tasks,
+        [dependent.taskId]: { ...dependent, gates: [], attention: 'none' },
+      },
+    };
+    expect(decideStageStart(withoutGate, dependent.taskId, 'implement')).toMatchObject({
+      ok: false,
+      reason: 'dependenciesUnmet',
+    });
+    // 人が依存先を外した関門で「満たした」を選べば、外した依存先は完了として扱う
+    const depGate = findOpenGate(dependent)?.gateId ?? '';
+    expect((await h.controller.resolveGate(runId, dependent.taskId, depGate, 'proceed')).ok).toBe(
+      true,
+    );
+    expect(decideStageStart(runOf(h, runId), dependent.taskId, 'implement')).toEqual({ ok: true });
   });
 });

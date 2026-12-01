@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { diffTaskRunEvents } from '../../src/orchestrator/taskRunOrchestrator';
 import { openStageGate } from '../../src/orchestrator/taskRunGates';
 import {
   formatTaskRunState,
@@ -9,6 +10,7 @@ import {
   approveTaskPlan,
   createTaskRun,
   proposeTaskPlan,
+  setTaskRunScope,
   type TaskDraft,
   type TaskRun,
 } from '../../src/orchestrator/taskRunState';
@@ -200,5 +202,54 @@ describe('get_run_stateの引数の検証（Issue #1980）', () => {
     expect(parseTaskRunOrchestratorCall('get_run_state', { taskIds: [] }).ok).toBe(false);
     expect(parseTaskRunOrchestratorCall('get_run_state', { taskIds: ['x'] }).ok).toBe(false);
     expect(parseTaskRunOrchestratorCall('get_run_state', { taskIds: 'T1' }).ok).toBe(false);
+  });
+});
+
+describe('範囲外のタスク待ちで止まったときの知らせ（Issue #2226 再現手順3）', () => {
+  /** 範囲は#11だけ。T1（#11）は範囲外のT2（#12、未完了）に依存する。 */
+  function scopedRun(): TaskRun {
+    const created = createTaskRun({
+      runId: 'run-1',
+      workspaceRoot: '/ws',
+      engine: 'codex',
+      maxParallel: 2,
+      now: NOW,
+    });
+    const run = { ...created, taskOrder: ['T1', 'T2'], nextTaskNumber: 3 };
+    const approved = approveTaskPlan(
+      proposeTaskPlan(
+        run,
+        [
+          draft('T1', { existingIssueNumber: 11, dependsOn: ['T2'] }),
+          draft('T2', { existingIssueNumber: 12 }),
+        ],
+        (id) => `exec-${id}`,
+        NOW,
+      ),
+    );
+    return {
+      ...approved,
+      roadmap: {
+        issueNumber: 7,
+        title: 'RM',
+        snapshot: { children: [], plan: undefined, readAt: NOW.toISOString() },
+        scope: [11],
+      },
+    };
+  }
+
+  it('get_run_stateの全体の行に、待っている範囲外のタスクが出る', () => {
+    const { text } = formatTaskRunState(scopedRun(), none);
+    expect(text).toContain('全体: 止まっている: 範囲外の未完了タスク待ち（T1はT2を待つ）');
+  });
+
+  it('Orchestratorへの停滞の知らせが空にならず、待っている範囲外のタスクが出る', () => {
+    const run = scopedRun();
+    // 範囲を#11へ狭める前は、T2も範囲内で始められた
+    const before = setTaskRunScope(run, [11, 12]);
+    const stalled = diffTaskRunEvents(before, run).find((e) => e.kind === 'runStalled');
+    expect(stalled?.body).toBe(
+      '進めるタスクがありません: 範囲外の未完了タスク待ち（T1はT2を待つ）',
+    );
   });
 });
