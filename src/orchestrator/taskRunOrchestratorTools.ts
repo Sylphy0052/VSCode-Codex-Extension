@@ -15,7 +15,13 @@ import {
   formatTaskRunTally,
   tallyTaskRun,
 } from './taskRunDigest';
-import { findOpenGate, isHumanOnlyGate, MAX_REVIEW_ROUNDS } from './taskRunGates';
+import {
+  findOpenGate,
+  isAwaitingExclusionDecision,
+  isHumanOnlyGate,
+  isUnsettledExcludedDependency,
+  MAX_REVIEW_ROUNDS,
+} from './taskRunGates';
 import { assessStagnation, formatStagnationStatus } from './taskRunStagnation';
 import {
   GOAL_CRITERIA_GUIDANCE,
@@ -31,6 +37,7 @@ import { taskIssueNumber } from './taskRunRoadmap';
 import { listQuestionsAwaitingOrchestrator, listQuestionsAwaitingUser } from './taskRunQuestions';
 import {
   assessTaskRun,
+  describeStalled,
   countActiveStageSessions,
   listStagesAwaitingDecision,
   listStagesToAnnounce,
@@ -1039,7 +1046,7 @@ function formatAssessment(run: TaskRun): string {
     case 'planPending':
       return assessment.planStatus === 'drafting' ? '計画の作成中' : '計画のユーザー承認待ち';
     case 'stalled':
-      return `人の対応待ちで止まっている（${assessment.blockers.join(', ')}）`;
+      return `止まっている: ${describeStalled(assessment)}`;
     case 'reopened':
       return '再開済み（タスクの追加や再実行を待っている）';
     default:
@@ -1348,9 +1355,25 @@ function formatFinishedTaskLine(task: OrchestratedTask): string {
   return parts.join(' / ');
 }
 
-/** 終わっていない依存先の印。範囲外（Issue #2221）なら待っても進まないことを示す。 */
-function unmetLabel(run: TaskRun, taskId: string): string {
+/**
+ * 終わっていない依存先の印。範囲外（Issue #2221）なら待っても進まないことを示す。着手条件の関門で外した
+ * 依存先（Issue #2226）は完了扱いのままこのタスクの決着を待つので、その理由を出す。このタスクが
+ * 実装に着手済み・完了か、範囲外で関門が立たなければ、決着は待っていないのでそう出す。
+ */
+function unmetLabel(run: TaskRun, task: OrchestratedTask, taskId: string): string {
   const dep = getTask(run, taskId);
+  if (dep !== undefined && isUnsettledExcludedDependency(task, dep)) {
+    const excluded = '未・着手条件の関門で今回は外した';
+    if (!isAwaitingExclusionDecision(task, dep)) {
+      if (task.stages.implement.status !== 'notStarted') {
+        return `(${excluded})`;
+      }
+      if (isTaskOutOfScope(run, task)) {
+        return `(${excluded}。このタスクは範囲外のため始めない)`;
+      }
+    }
+    return `(${excluded}。このタスクを進めるかの決着待ち)`;
+  }
   return dep !== undefined && isTaskOutOfScope(run, dep) ? '(未・範囲外)' : '(未)';
 }
 
@@ -1373,7 +1396,7 @@ function formatTaskLines(
   if (task.dependsOn.length > 0) {
     const unmet = new Set(unmetTaskDependencies(run, task));
     lines.push(
-      `  依存: ${task.dependsOn.map((d) => `${d}${unmet.has(d) ? unmetLabel(run, d) : '(済)'}`).join(' ')}`,
+      `  依存: ${task.dependsOn.map((d) => `${d}${unmet.has(d) ? unmetLabel(run, task, d) : '(済)'}`).join(' ')}`,
     );
   }
   if (task.issueNumber !== undefined) {

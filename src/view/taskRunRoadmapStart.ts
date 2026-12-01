@@ -11,7 +11,12 @@ import { extractRoadmapGoal } from '../orchestrator/taskRunGoal';
 import { taskIssueNumber } from '../orchestrator/taskRunRoadmap';
 import { listOutOfScopeBlockers } from '../orchestrator/taskRunScheduler';
 import {
+  isTaskDone,
+  listTasks,
+  listTasksInScope,
+  setTaskRunScope,
   TASK_RUN_TITLE_MAX_LENGTH,
+  type TaskRun,
   type TaskRunEngine,
   type TaskRunGoal,
 } from '../orchestrator/taskRunState';
@@ -205,9 +210,22 @@ export async function startRoadmapRunFromChat(
       }
       const problem =
         findScopeProblem(input.issueNumbers, imported.children) ??
+        findRunScopeProblem(deps.controller.find(existing.runId), input.issueNumbers) ??
         (await replaceRunScope(deps, existing.runId, input.issueNumbers));
       if (problem !== undefined) {
         return { accepted: false, runId: existing.runId, reason: problem };
+      }
+    } else if (existing.suspendedAt === undefined) {
+      // 範囲を省いて使い直すときも、範囲内の未確認のタスクの着手条件を確かめる（Issue #2226）。
+      // 中断中のrunは再開（`resumeRun`）が同じ確認をする
+      const checked = await deps.controller.checkStartConditionsInScope(existing.runId);
+      if (!checked.ok) {
+        deps.log.warn(`[task run] ${checked.message}`);
+        return {
+          accepted: false,
+          runId: existing.runId,
+          reason: `着手条件を確かめられませんでした: ${sanitizeInlineText(checked.message, PLAN_ERROR_MAX_LENGTH)}`,
+        };
       }
     }
     const reloaded = await reloadExistingRun(
@@ -309,6 +327,44 @@ function findScopeProblem(
     : `issueNumbersにロードマップのチェックリストに無い番号があるため起動しません: ${formatIssueNumbers(missing)}`;
 }
 
+/** 範囲の番号のうち、runにタスクが無いもの（runが作ったIssueのタスクを含めて照らす。Issue #2226）。 */
+function findTasklessIssueNumbers(run: TaskRun, issueNumbers: readonly number[]): number[] {
+  const known = new Set(listTasks(run).map(taskIssueNumber));
+  return issueNumbers.filter((n) => !known.has(n));
+}
+
+/**
+ * 既存runの範囲をこの番号へ置き換えると、範囲内に始められる（終わっていない）タスクが1件も残らないなら
+ * 受け付けない理由を返す（Issue #2226）。進めるものの無い範囲にしない（承認済みのrunは、範囲内が
+ * すべて完了なら置き換えで終わる）。
+ */
+function findRunScopeProblem(
+  run: TaskRun | undefined,
+  issueNumbers: readonly number[],
+): string | undefined {
+  if (
+    run === undefined ||
+    listTasksInScope(setTaskRunScope(run, issueNumbers)).some((t) => !isTaskDone(t))
+  ) {
+    return undefined;
+  }
+  if (listTasks(run).length === 0) {
+    return (
+      'runにまだタスクが無い（計画の前、または初期計画の失敗）ため、範囲を置き換えません。' +
+      'issueNumbersを省いて呼び直すと既存のrunを読み直します。範囲は計画にタスクが入ってから指定してください'
+    );
+  }
+  const taskless = findTasklessIssueNumbers(run, issueNumbers);
+  return (
+    'issueNumbersの範囲に始められるタスクが無いため、範囲を置き換えません' +
+    (taskless.length === 0
+      ? '。'
+      : `。runにタスクが無い番号: ${formatIssueNumbers(taskless)}。` +
+        'runの開始後にチェックリストへ足した子Issueは、issueNumbersを省いて呼び直すと' +
+        'ロードマップの読み直しでOrchestratorへ届き、計画に足されてから範囲に入れられます')
+  );
+}
+
 /** 既存runの範囲を置き換える。できなければ理由を返す。 */
 async function replaceRunScope(
   deps: RoadmapRunStartDeps,
@@ -346,10 +402,17 @@ function withScopeNote(
     ({ task, blockers }) =>
       `${label(task)}は範囲外の未完了の${blockers.map(label).join(', ')}に依存するため始まりません。`,
   );
+  // 範囲に入れてもタスクが無ければ何も始まらないので、黙らずに伝える（Issue #2226）
+  const taskless = findTasklessIssueNumbers(run, scope);
+  const tasklessNote =
+    taskless.length === 0
+      ? ''
+      : `${formatIssueNumbers(taskless)}はrunにタスクが無いため始まりません` +
+        '（ロードマップの読み直しで計画に足されると範囲内として始まります）。';
   return {
     ...result,
     reason:
-      `runの範囲は${formatIssueNumbers(scope)}です。${blocked.join('')}` +
+      `runの範囲は${formatIssueNumbers(scope)}です。${tasklessNote}${blocked.join('')}` +
       '範囲を広げるには、同じロードマップでissueNumbersに広げた範囲を入れて呼び直します' +
       '（issueNumbersを省くと今の範囲のままです）。' +
       result.reason,

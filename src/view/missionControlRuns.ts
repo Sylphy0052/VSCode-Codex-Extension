@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import type { TaskRunAssessment } from '../orchestrator/taskRunScheduler';
+import { describeStalled, type TaskRunAssessment } from '../orchestrator/taskRunScheduler';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type {
   McIssueListing,
@@ -78,7 +78,7 @@ export function assessmentLabel(assessment: TaskRunAssessment): string {
         ? '計画の承認待ち'
         : 'Orchestratorが計画を作成中';
     case 'stalled':
-      return `人の対応待ち: ${assessment.blockers.join(', ')}`;
+      return describeStalled(assessment);
     case 'reopened':
       return '再開済み（タスクの追加・再実行待ち）';
     default:

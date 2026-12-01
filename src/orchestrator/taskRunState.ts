@@ -330,6 +330,16 @@ export interface StageGate {
    * Issue番号（Issue #2222）。依存先を外したことで立てた関門には無い。
    */
   startConditionIssue?: number;
+  /**
+   * `startCondition`の関門のうち、依存先を外したことを扱うもの。外した依存先の`taskId`で、「満たした」の
+   * 決着はここに載る依存先にだけ効く（Issue #2226）。
+   */
+  excludedDependencies?: readonly string[];
+  /**
+   * `startCondition`の関門のうち、本文を取得できずに立てたもの。着手条件を確かめ直す操作で読み直し、
+   * 内容を書き換える（Issue #2226）。
+   */
+  startConditionUnreadable?: boolean;
   /** ISO8601。 */
   openedAt: string;
 }

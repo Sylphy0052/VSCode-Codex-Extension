@@ -34,6 +34,8 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     startRoadmapRun: vi.fn(async () => ({ ok: true, runId: 'r1', reused: false })),
     syncRoadmap: vi.fn(async () => ({ ok: true })),
     setGoal: vi.fn(async () => ({ ok: true, message: 'ok' })),
+    find: vi.fn(() => undefined as unknown),
+    checkStartConditionsInScope: vi.fn(async () => ({ ok: true, message: '' })),
     ...overrides,
   };
   const deps = {
@@ -175,6 +177,119 @@ describe('startRoadmapRunFromChat', () => {
     expect(r.accepted).toBe(true);
     expect(r.reason).toContain('runの範囲は#11です');
     expect(r.reason).toContain('issueNumbersを省くと今の範囲のまま');
+  });
+
+  const threeChildren = {
+    ...validImport,
+    children: [
+      { issueNumber: 11, title: 'a', checked: false },
+      { issueNumber: 12, title: 'b', checked: false },
+      { issueNumber: 13, title: 'c', checked: false },
+    ],
+  };
+
+  /** #11（未完了）と#12（完了）のタスクを持ち、#13のタスクが無い既存run。 */
+  function runWithoutTaskFor13(scope: number[]) {
+    // 前の工程を飛ばした（着手していない）既存Issueのタスクにする。着手済みは範囲に関係なく範囲内
+    const base = makeTask('T1', 'implement', 'notStarted', { existingIssueNumber: 11 });
+    const open = {
+      ...base,
+      stages: {
+        ...base.stages,
+        issuePlan: { ...base.stages.issuePlan, status: 'skipped' as const, attempts: [] },
+        issueCreate: { ...base.stages.issueCreate, status: 'skipped' as const, attempts: [] },
+      },
+    };
+    const done = makeTask('T2', 'mergeCleanup', 'done', { existingIssueNumber: 12 });
+    return {
+      ...makeRun([open, done]),
+      roadmap: { issueNumber: 7, title: 'RM', scope, snapshot: {} },
+    };
+  }
+
+  it('runのタスクに無い範囲の番号を応答に出して受け付ける（Issue #2226 再現手順4）', async () => {
+    h.importRoadmap.mockResolvedValue(threeChildren);
+    const run = runWithoutTaskFor13([11, 13]);
+    const setRoadmapScope = vi.fn(async () => ({ ok: true, message: '' }));
+    const { deps } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'r1', roadmap: run.roadmap })),
+      setRoadmapScope,
+      find: vi.fn(() => run),
+    });
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [11, 13] });
+    expect(r.accepted).toBe(true);
+    expect(setRoadmapScope).toHaveBeenCalledWith('r1', [11, 13]);
+    expect(r.reason).toContain('#13はrunにタスクが無いため始まりません');
+  });
+
+  it('タスクの無い番号だけなら受け付けず、範囲を置き換えない（Issue #2226 再現手順4）', async () => {
+    h.importRoadmap.mockResolvedValue(threeChildren);
+    const run = runWithoutTaskFor13([11]);
+    const setRoadmapScope = vi.fn(async () => ({ ok: true, message: '' }));
+    const { deps, raw } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'r1', roadmap: run.roadmap })),
+      setRoadmapScope,
+      find: vi.fn(() => run),
+    });
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [13] });
+    expect(r.accepted).toBe(false);
+    expect(r.reason).toContain('始められるタスクが無い');
+    expect(r.reason).toContain('runにタスクが無い番号: #13');
+    expect(setRoadmapScope).not.toHaveBeenCalled();
+    expect(raw.resumeRun).not.toHaveBeenCalled();
+  });
+
+  it('完了したタスクの番号だけでも受け付けない（runを終わらせない。Issue #2226）', async () => {
+    h.importRoadmap.mockResolvedValue(threeChildren);
+    const run = runWithoutTaskFor13([11]);
+    const setRoadmapScope = vi.fn(async () => ({ ok: true, message: '' }));
+    const { deps } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'r1', roadmap: run.roadmap })),
+      setRoadmapScope,
+      find: vi.fn(() => run),
+    });
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [12] });
+    expect(r.accepted).toBe(false);
+    expect(setRoadmapScope).not.toHaveBeenCalled();
+  });
+
+  it('タスク0件のrunは、runが終わるとは書かずに理由を返す（Issue #2226）', async () => {
+    h.importRoadmap.mockResolvedValue(threeChildren);
+    const run = { ...runWithoutTaskFor13([11]), taskOrder: [], tasks: {} };
+    const setRoadmapScope = vi.fn(async () => ({ ok: true, message: '' }));
+    const { deps } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'r1', roadmap: run.roadmap })),
+      setRoadmapScope,
+      find: vi.fn(() => run),
+    });
+    const r = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [11] });
+    expect(r.accepted).toBe(false);
+    expect(r.reason).toContain('runにまだタスクが無い');
+    expect(r.reason).not.toContain('runが終わります');
+    expect(setRoadmapScope).not.toHaveBeenCalled();
+  });
+
+  it('範囲を省いて動いている既存runを使い直すと、読み直しより先に着手条件を確かめる（Issue #2226）', async () => {
+    const { deps, controller } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'old' })),
+    });
+    const r = await startRoadmapRunFromChat(deps, input);
+    expect(r.accepted).toBe(true);
+    expect(controller.checkStartConditionsInScope).toHaveBeenCalledWith('old');
+    expect(controller.checkStartConditionsInScope.mock.invocationCallOrder[0]).toBeLessThan(
+      controller.syncRoadmap.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  it('着手条件を確かめられなければ受け付けない（Issue #2226）', async () => {
+    const { deps, controller } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'old' })),
+      checkStartConditionsInScope: vi.fn(async () => ({ ok: false, message: '専有権が無い' })),
+    });
+    const r = await startRoadmapRunFromChat(deps, input);
+    expect(r).toMatchObject({ accepted: false, runId: 'old' });
+    expect(r.reason).toContain('専有権が無い');
+    expect(controller.syncRoadmap).not.toHaveBeenCalled();
   });
 
   it('範囲を置き換えられなければ再開しない（Issue #2221）', async () => {

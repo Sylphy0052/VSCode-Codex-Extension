@@ -44,6 +44,7 @@ import {
 } from './taskRunGates';
 import {
   assessTaskRun,
+  describeStalled,
   listStagesAwaitingDecision,
   newlyAwaitingDecision,
   stageRefKey,
@@ -1891,12 +1892,12 @@ export function diffTaskRunEvents(prev: TaskRun, next: TaskRun): TaskRunOrchestr
   const stalledBefore = assessTaskRun(prev);
   const stalledAfter = assessTaskRun(next);
   if (stalledAfter.kind === 'stalled') {
-    const blockers = stalledAfter.blockers.join(', ');
-    const same = stalledBefore.kind === 'stalled' && stalledBefore.blockers.join(', ') === blockers;
+    const reason = describeStalled(stalledAfter);
+    const same = stalledBefore.kind === 'stalled' && describeStalled(stalledBefore) === reason;
     if (!same) {
       events.push({
         kind: 'runStalled',
-        body: `人の対応待ちで進めるタスクがありません（${blockers}）`,
+        body: `進めるタスクがありません: ${reason}`,
       });
     }
   }

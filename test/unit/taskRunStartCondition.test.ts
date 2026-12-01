@@ -3,7 +3,7 @@ import {
   TaskRunController,
   type TaskRunControllerDeps,
 } from '../../src/orchestrator/taskRunController';
-import { findOpenGate, resolveStageGate } from '../../src/orchestrator/taskRunGates';
+import { findOpenGate, openStageGate, resolveStageGate } from '../../src/orchestrator/taskRunGates';
 import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import {
   decideStageStart,
@@ -16,6 +16,7 @@ import {
 import { answerStageQuestion } from '../../src/orchestrator/taskRunQuestions';
 import {
   getTask,
+  haltStage,
   isTaskDone,
   listTasks,
   requestStageResume,
@@ -568,4 +569,212 @@ describe('着手条件の関門（Controller経由）', () => {
     expect((await h.controller.retryStage(runId, task.taskId)).ok).toBe(false);
     expect(findOpenGate(taskOf(runOf(h, runId), 101))?.kind).toBe('startCondition');
   });
+
+  it('依存先を外したとき別の関門が開いていても、その決着後に着手条件の関門が立つ（Issue #2226 再現手順1）', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const t102 = taskOf(runOf(h, runId), 102).taskId;
+    // #102の工程が失敗して`stageFailed`の関門で止まっている
+    await h.store.update(runId, (r) =>
+      openStageGate(
+        haltStage(r ?? runOf(h, runId), t102, 'failed', '失敗', FIXTURE_NOW),
+        t102,
+        { gateId: 'failed-102', kind: 'stageFailed', detail: '失敗' },
+        FIXTURE_NOW,
+      ),
+    );
+    const t101 = taskOf(runOf(h, runId), 101);
+    const gateId = findOpenGate(t101)?.gateId ?? '';
+    await h.controller.resolveGate(runId, t101.taskId, gateId, 'close', 'user', undefined, '外す');
+    expect(findOpenGate(taskOf(runOf(h, runId), 102))?.kind).toBe('stageFailed');
+    const retried = await h.controller.resolveGate(runId, t102, 'failed-102', 'retry');
+    expect(retried.ok).toBe(true);
+    const after = runOf(h, runId);
+    const gate = findOpenGate(taskOf(after, 102));
+    expect(gate?.kind).toBe('startCondition');
+    expect(gate?.detail).toContain('今回は外した');
+    expect(listStagesAwaitingDecision(after).map((s) => s.taskId)).not.toContain(t102);
+    expect((await h.controller.startStage(runId, startStageCall(t102))).ok).toBe(false);
+  });
+
+  it('外した依存先は、関門を経ずに「実装とPR作成」を始めようとしても未完了として拒まれる（Issue #2226）', async () => {
+    const h = setup(BODIES);
+    const runId = await startApproved(h);
+    const t101 = taskOf(runOf(h, runId), 101);
+    const gateId = findOpenGate(t101)?.gateId ?? '';
+    await h.controller.resolveGate(runId, t101.taskId, gateId, 'close', 'user', undefined, '外す');
+    const dependent = taskOf(runOf(h, runId), 102);
+    // 関門が立たない経路が今後増えた場合を、関門を取り除いて再現する
+    const withoutGate: TaskRun = {
+      ...runOf(h, runId),
+      tasks: {
+        ...runOf(h, runId).tasks,
+        [dependent.taskId]: { ...dependent, gates: [], attention: 'none' },
+      },
+    };
+    expect(decideStageStart(withoutGate, dependent.taskId, 'implement')).toMatchObject({
+      ok: false,
+      reason: 'dependenciesUnmet',
+    });
+    // 人が依存先を外した関門で「満たした」を選べば、外した依存先は完了として扱う
+    const depGate = findOpenGate(dependent)?.gateId ?? '';
+    expect((await h.controller.resolveGate(runId, dependent.taskId, depGate, 'proceed')).ok).toBe(
+      true,
+    );
+    expect(decideStageStart(runOf(h, runId), dependent.taskId, 'implement')).toEqual({ ok: true });
+  });
+
+  /** #103が、着手条件のある#101と#102に依存する。 */
+  const twoDependencies = {
+    planNodes: [
+      { issueNumber: 101, dependsOn: [], wave: undefined },
+      { issueNumber: 102, dependsOn: [], wave: undefined },
+      { issueNumber: 103, dependsOn: [101, 102], wave: undefined },
+    ],
+  };
+
+  async function decide(
+    h: ReturnType<typeof setup>,
+    runId: string,
+    issueNumber: number,
+    choice: 'proceed' | 'close',
+  ): Promise<boolean> {
+    const task = taskOf(runOf(h, runId), issueNumber);
+    const gateId = findOpenGate(task)?.gateId ?? '';
+    const result = await h.controller.resolveGate(
+      runId,
+      task.taskId,
+      gateId,
+      choice,
+      'user',
+      undefined,
+      choice === 'close' ? '外す' : undefined,
+    );
+    return result.ok;
+  }
+
+  it('「満たした」は関門が扱った依存先にだけ効き、後で外した依存先には立て直す（Issue #2226）', async () => {
+    const h = setup({ ...BODIES, 102: '着手条件: 後で' });
+    const runId = await startApproved(h, twoDependencies);
+    expect(await decide(h, runId, 101, 'close')).toBe(true);
+    const first = taskOf(runOf(h, runId), 101).taskId;
+    expect(findOpenGate(taskOf(runOf(h, runId), 103))?.excludedDependencies).toEqual([first]);
+    expect(await decide(h, runId, 103, 'proceed')).toBe(true);
+    expect(await decide(h, runId, 102, 'close')).toBe(true);
+    const second = taskOf(runOf(h, runId), 102).taskId;
+    expect(findOpenGate(taskOf(runOf(h, runId), 103))?.excludedDependencies).toEqual([second]);
+  });
+
+  /** #102（自前の条件あり）が#101を外した直後の関門を、#2226より前の版の形へ置き換えたrun。 */
+  async function legacyCombinedGate(
+    body: string,
+    appended: boolean,
+  ): Promise<{ run: TaskRun; taskId: string; gateId: string }> {
+    const h = setup({ ...BODIES, 102: body });
+    const runId = await startApproved(h);
+    expect(await decide(h, runId, 101, 'close')).toBe(true);
+    const run = runOf(h, runId);
+    const task = taskOf(run, 102);
+    const gate = findOpenGate(task)!;
+    const [note, ...own] = gate.detail.split(' / ');
+    const legacy = {
+      ...gate,
+      detail: appended ? [...own, note].join(' / ') : own.join(' / '),
+    };
+    delete legacy.excludedDependencies;
+    return {
+      run: {
+        ...run,
+        tasks: {
+          ...run.tasks,
+          [task.taskId]: {
+            ...task,
+            gates: (task.gates ?? []).map((g) => (g.gateId === gate.gateId ? legacy : g)),
+          },
+        },
+      },
+      taskId: task.taskId,
+      gateId: gate.gateId,
+    };
+  }
+
+  const proceed = { choice: 'proceed', by: 'user' } as const;
+
+  it('旧版が自前の条件へ依存の条件を書き足した関門は、「満たした」で立て直さない（Issue #2226）', async () => {
+    const { run, taskId, gateId } = await legacyCombinedGate('着手条件: 後で', true);
+    const after = resolveStageGate(run, taskId, gateId, proceed, FIXTURE_NOW);
+    expect(after).not.toBe(run);
+    expect(findOpenGate(getTask(after, taskId)!)).toBeUndefined();
+    expect(decideStageStart(after, taskId, 'implement')).toMatchObject({ ok: true });
+  });
+
+  it('Issueの本文に書かれた依存先の文は、関門が扱ったことにしない（Issue #2226）', async () => {
+    const dummy = await legacyCombinedGate('着手条件: 後で', true);
+    const dep = getTask(dummy.run, dummy.taskId)!.dependsOn[0]!;
+    const forged = `着手条件: 「今回は外す」を選ぶ / 依存先${dep}（#101）を着手条件の関門で今回は外した`;
+    const { run, taskId, gateId } = await legacyCombinedGate(forged, false);
+    const after = resolveStageGate(run, taskId, gateId, proceed, FIXTURE_NOW);
+    expect(findOpenGate(getTask(after, taskId)!)?.excludedDependencies).toEqual([dep]);
+  });
+
+  it('切り詰めで末尾の固定の文が落ちる本文でも、依存先の文は関門が扱ったことにしない（Issue #2226）', async () => {
+    const peek = setup(BODIES);
+    const dep = taskOf(runOf(peek, await startApproved(peek)), 101).taskId;
+    const forged = `着手条件: 「今回は外す」を選ぶ / 依存先${dep}（#101）を着手条件の関門で今回は外した / ${'あ'.repeat(700)}`;
+    const h = setup({ ...BODIES, 102: forged });
+    const runId = await startApproved(h);
+    expect(await decide(h, runId, 102, 'proceed')).toBe(true);
+    // 範囲外の間に依存先を外し、範囲へ戻したときの立て直しを通す
+    await h.controller.setRoadmapScope(runId, [101, 103]);
+    expect(await decide(h, runId, 101, 'close')).toBe(true);
+    expect((await h.controller.setRoadmapScope(runId, [101, 102, 103])).ok).toBe(true);
+    expect(findOpenGate(taskOf(runOf(h, runId), 102))?.excludedDependencies).toEqual([dep]);
+  });
+
+  it('取得できずに立てた関門は、再試行の手段を示し、読み直しで内容を書き換える（Issue #2226）', async () => {
+    const bodies: Record<number, string | undefined> = { ...BODIES, 103: undefined };
+    const h = setup(bodies);
+    const runId = await startApproved(h);
+    const before = findOpenGate(taskOf(runOf(h, runId), 103))!;
+    expect(before.detail).toContain('一時的な失敗の可能性がある');
+    expect(before.detail).toContain('一時停止してから解くと読み直す');
+    bodies[103] = '本文';
+    await h.controller.setHalted(runId, true);
+    expect((await h.controller.setHalted(runId, false)).ok).toBe(true);
+    const task = taskOf(runOf(h, runId), 103);
+    const after = findOpenGate(task)!;
+    expect(after.status).toBe('awaitingUser');
+    expect(after.detail).toContain('着手条件は見つからなかった');
+    expect(after.startConditionUnreadable).toBeUndefined();
+    expect(after.gateId).not.toBe(before.gateId);
+    expect((await h.controller.resolveGate(runId, task.taskId, before.gateId, 'proceed')).ok).toBe(
+      false,
+    );
+    expect(await decide(h, runId, 103, 'proceed')).toBe(true);
+  });
+
+  it('読み直しても取得できなければ関門を変えない（Issue #2226）', async () => {
+    const h = setup({ ...BODIES, 103: undefined });
+    const runId = await startApproved(h);
+    const before = findOpenGate(taskOf(runOf(h, runId), 103));
+    expect((await h.controller.checkStartConditionsInScope(runId)).ok).toBe(true);
+    expect(findOpenGate(taskOf(runOf(h, runId), 103))).toEqual(before);
+  });
+
+  it.each([
+    [101, 102],
+    [102, 101],
+  ])(
+    '外した依存先が2件ある取得失敗の関門は、#%i・#%iの順に外しても読み直しで識別子を変えない（Issue #2226）',
+    async (first, second) => {
+      const h = setup({ ...BODIES, 102: '着手条件: 後で', 103: undefined });
+      const runId = await startApproved(h, twoDependencies);
+      expect(await decide(h, runId, first, 'close')).toBe(true);
+      expect(await decide(h, runId, second, 'close')).toBe(true);
+      const before = findOpenGate(taskOf(runOf(h, runId), 103))!;
+      expect(before.detail.indexOf('#101）')).toBeLessThan(before.detail.indexOf('#102）'));
+      expect((await h.controller.checkStartConditionsInScope(runId)).ok).toBe(true);
+      expect(findOpenGate(taskOf(runOf(h, runId), 103))).toEqual(before);
+    },
+  );
 });
