@@ -1234,6 +1234,24 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     h.controller.dispose();
   });
 
+  it('待つ間に無効にした後で他の経路が反映を呼んでも、先に一時停止にする', async () => {
+    vi.useFakeTimers();
+    let enabled = true;
+    const lease = leasePort(() => false);
+    const h = await setup([makeRun([runningTask('T1', 'implement', 'session-1')])], {
+      autoResumeAfterReload: () => enabled,
+      lease,
+    });
+    await h.controller.restore();
+
+    enabled = false;
+    await h.controller.applyPendingReload(RUN_ID);
+
+    expect(runOf(h).haltedByUser).toBe(true);
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+    h.controller.dispose();
+  });
+
   it('工程を進める間に中断したrunは、再開を通知しない', async () => {
     const h = await setup([makeRun([runningTask('T1', 'implement')])], autoResume);
     h.runner.pump.mockImplementationOnce(async () => {
