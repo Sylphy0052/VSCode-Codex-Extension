@@ -253,10 +253,11 @@ describe('範囲外のタスク待ちで止まったときの知らせ（Issue #
     );
   });
 
-  it('get_run_stateの依存の行に、外した依存先が決着待ちである理由が出る', () => {
+  /** `scopedRun`のT2を、着手条件の関門で「今回は外す」にしたrun。 */
+  function runWithExcludedT2(): TaskRun {
     const run = scopedRun();
     const t2 = run.tasks['T2']!;
-    const excluded: TaskRun = {
+    return {
       ...run,
       tasks: {
         ...run.tasks,
@@ -285,9 +286,21 @@ describe('範囲外のタスク待ちで止まったときの知らせ（Issue #
         },
       },
     };
-    const { text } = formatTaskRunState(excluded, none);
+  }
+
+  it('get_run_stateの依存の行に、外した依存先が決着待ちである理由が出る', () => {
+    const { text } = formatTaskRunState(runWithExcludedT2(), none);
     expect(text).toContain(
       '依存: T2(未・着手条件の関門で今回は外した。このタスクを進めるかの決着待ち)',
     );
+  });
+
+  it('依存元のタスクが範囲外で関門が立たなければ、決着待ちとは出さない', () => {
+    // 範囲を#12だけにすると、T2に依存するT1が範囲外になる
+    const { text } = formatTaskRunState(setTaskRunScope(runWithExcludedT2(), [12]), none);
+    expect(text).toContain(
+      '依存: T2(未・着手条件の関門で今回は外した。このタスクは範囲外のため始めない)',
+    );
+    expect(text).not.toContain('このタスクを進めるかの決着待ち');
   });
 });

@@ -760,4 +760,21 @@ describe('着手条件の関門（Controller経由）', () => {
     expect((await h.controller.checkStartConditionsInScope(runId)).ok).toBe(true);
     expect(findOpenGate(taskOf(runOf(h, runId), 103))).toEqual(before);
   });
+
+  it.each([
+    [101, 102],
+    [102, 101],
+  ])(
+    '外した依存先が2件ある取得失敗の関門は、#%i・#%iの順に外しても読み直しで識別子を変えない（Issue #2226）',
+    async (first, second) => {
+      const h = setup({ ...BODIES, 102: '着手条件: 後で', 103: undefined });
+      const runId = await startApproved(h, twoDependencies);
+      expect(await decide(h, runId, first, 'close')).toBe(true);
+      expect(await decide(h, runId, second, 'close')).toBe(true);
+      const before = findOpenGate(taskOf(runOf(h, runId), 103))!;
+      expect(before.detail.indexOf('#101）')).toBeLessThan(before.detail.indexOf('#102）'));
+      expect((await h.controller.checkStartConditionsInScope(runId)).ok).toBe(true);
+      expect(findOpenGate(taskOf(runOf(h, runId), 103))).toEqual(before);
+    },
+  );
 });

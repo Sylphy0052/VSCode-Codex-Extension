@@ -17,6 +17,7 @@ import {
 } from './taskRunDigest';
 import {
   findOpenGate,
+  isAwaitingExclusionDecision,
   isHumanOnlyGate,
   isUnsettledExcludedDependency,
   MAX_REVIEW_ROUNDS,
@@ -1356,12 +1357,15 @@ function formatFinishedTaskLine(task: OrchestratedTask): string {
 
 /**
  * 終わっていない依存先の印。範囲外（Issue #2221）なら待っても進まないことを示す。着手条件の関門で外した
- * 依存先（Issue #2226）は完了扱いのままこのタスクの決着を待つので、その理由を出す。
+ * 依存先（Issue #2226）は完了扱いのままこのタスクの決着を待つので、その理由を出す。このタスクが範囲外で
+ * 関門が立たなければ、決着は待っていないのでそう出す。
  */
 function unmetLabel(run: TaskRun, task: OrchestratedTask, taskId: string): string {
   const dep = getTask(run, taskId);
   if (dep !== undefined && isUnsettledExcludedDependency(task, dep)) {
-    return '(未・着手条件の関門で今回は外した。このタスクを進めるかの決着待ち)';
+    return isTaskOutOfScope(run, task) && !isAwaitingExclusionDecision(task, dep)
+      ? '(未・着手条件の関門で今回は外した。このタスクは範囲外のため始めない)'
+      : '(未・着手条件の関門で今回は外した。このタスクを進めるかの決着待ち)';
   }
   return dep !== undefined && isTaskOutOfScope(run, dep) ? '(未・範囲外)' : '(未)';
 }

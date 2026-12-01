@@ -449,10 +449,11 @@ export function refreshUnreadableStartConditionGate(
   if (task === undefined || open?.startConditionUnreadable !== true) {
     return run;
   }
-  const notes = (open.excludedDependencies ?? []).flatMap((id) => {
+  const excluded = (open.excludedDependencies ?? []).flatMap((id) => {
     const dep = getTask(run, id);
-    return dep === undefined ? [] : [exclusionNote(dep)];
+    return dep === undefined ? [] : [dep];
   });
+  const notes = excluded.sort(compareExcludedDependencies).map(exclusionNote);
   const detail = sanitizeInlineText(
     [...notes, input.detail].join(' / '),
     MAX_START_CONDITION_DETAIL_LENGTH,
@@ -505,6 +506,38 @@ function exclusionNote(dep: OrchestratedTask): string {
   return `依存先${label}を着手条件の関門で今回は外した`;
 }
 
+/** 依存先を外した文を並べる順。Issue番号順で、番号の無いタスクは後ろに置く。 */
+function compareExcludedDependencies(a: OrchestratedTask, b: OrchestratedTask): number {
+  const byIssue =
+    (a.issueNumber ?? Number.MAX_SAFE_INTEGER) - (b.issueNumber ?? Number.MAX_SAFE_INTEGER);
+  return byIssue !== 0 ? byIssue : a.taskId.localeCompare(b.taskId, 'en', { numeric: true });
+}
+
+/**
+ * 内容の先頭に並ぶ、扱い済みの依存先（`covered`）の文へ`added`の文を加えて、決まった順に並べ直す。順を
+ * 固定し、本文の読み直し（`refreshUnreadableStartConditionGate`）で並びだけが変わって関門の識別子が
+ * 振り直されないようにする。
+ */
+function prependExclusionNote(
+  detail: string,
+  covered: readonly OrchestratedTask[],
+  added: OrchestratedTask,
+): string {
+  let rest = detail;
+  let remaining = covered;
+  const leading = [added];
+  for (;;) {
+    const found = remaining.find((dep) => rest.startsWith(`${exclusionNote(dep)} / `));
+    if (found === undefined) {
+      break;
+    }
+    leading.push(found);
+    remaining = remaining.filter((dep) => dep !== found);
+    rest = rest.slice(`${exclusionNote(found)} / `.length);
+  }
+  return [...leading.sort(compareExcludedDependencies).map(exclusionNote), rest].join(' / ');
+}
+
 /**
  * 依存先`excludedTaskId`を外したことを理由に、タスクへ着手条件の関門を立てる。着手条件の関門が既に
  * 開いていれば、その内容に外したことを書き足す（既に扱っていれば足さない）。書き足す文は、長い内容の
@@ -526,20 +559,23 @@ function gateForExcludedDependency(
   const open = findOpenGate(dependent);
   if (open?.kind === 'startCondition') {
     // 旧版の関門が内容の文で扱っている依存先は、一覧を作るときに引き継ぐ
-    const covered = dependent.dependsOn.filter((id) => {
+    const covered = dependent.dependsOn.flatMap((id) => {
       const dep = getTask(run, id);
-      return dep !== undefined && coversExclusion(open, dep);
+      return dep !== undefined && coversExclusion(open, dep) ? [dep] : [];
     });
-    return covered.includes(excludedTaskId)
+    return covered.some((dep) => dep.taskId === excludedTaskId)
       ? run
       : withTaskUpdate(run, {
           ...dependent,
           gates: replaceGate(dependent, {
             ...open,
-            excludedDependencies: [...covered, excludedTaskId],
+            excludedDependencies: [...covered.map((dep) => dep.taskId), excludedTaskId],
             detail: open.detail.includes(note)
               ? open.detail
-              : sanitizeInlineText(`${note} / ${open.detail}`, MAX_START_CONDITION_DETAIL_LENGTH),
+              : sanitizeInlineText(
+                  prependExclusionNote(open.detail, covered, excluded),
+                  MAX_START_CONDITION_DETAIL_LENGTH,
+                ),
           }),
           updatedAt: now.toISOString(),
         });
@@ -614,6 +650,15 @@ export function isUnsettledExcludedDependency(
         coversExclusion(g, dep),
     )
   );
+}
+
+/** `task`に開いている着手条件の関門が、依存先`dep`を外したことの決着を待っているか。 */
+export function isAwaitingExclusionDecision(
+  task: OrchestratedTask,
+  dep: OrchestratedTask,
+): boolean {
+  const open = findOpenGate(task);
+  return open?.kind === 'startCondition' && coversExclusion(open, dep);
 }
 
 /**
