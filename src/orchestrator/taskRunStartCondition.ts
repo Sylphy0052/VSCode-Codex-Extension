@@ -196,22 +196,51 @@ async function mapLimited<T, R>(
 }
 
 /**
+ * 本文の取得に失敗したとき、次に試すまでの間隔（Issue #2231）。再読み込みの直後は`gh`がまだ
+ * 使えないなど一時的に失敗しうるため、間隔をあけて試し直してから「取得できなかった」と決める。
+ */
+export const START_CONDITION_READ_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
+
+/** 本文の取得の試し直し（Issue #2231）。テストは`sleep`を差し替えて待たずに回す。 */
+export interface StartConditionReadRetry {
+  /** 失敗した後、次に試すまでの間隔。要素の数だけ試し直す。省略時は`START_CONDITION_READ_RETRY_DELAYS_MS`。 */
+  delaysMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const realSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/**
  * Issueごとに本文（とロードマップの本文の行）から着手条件を確かめる。渡したIssueすべての結果を返す
- * （条件が無いIssueは`conditions`と`unreadable`が空）。取得の失敗（例外を含む）は、そのIssueの
- * `unreadable`に数える。
+ * （条件が無いIssueは`conditions`と`unreadable`が空）。取得の失敗（例外を含む）は、間隔をあけて
+ * 試し直し、使い切ってもまだ失敗したらそのIssueの`unreadable`に数える（Issue #2231）。
  */
 export async function checkStartConditions(
   read: StartConditionBodyReader,
   issueNumbers: readonly number[],
   roadmapIssueNumber: number | undefined,
+  retry: StartConditionReadRetry = {},
 ): Promise<ReadonlyMap<number, StartConditionCheck>> {
   const checks = new Map<number, StartConditionCheck>();
   const unique = [...new Set(issueNumbers)];
   if (unique.length === 0) {
     return checks;
   }
-  const safeRead = (n: number): Promise<string | undefined> =>
-    read(n).catch((): undefined => undefined);
+  const delays = retry.delaysMs ?? START_CONDITION_READ_RETRY_DELAYS_MS;
+  const sleep = retry.sleep ?? realSleep;
+  const safeRead = async (n: number): Promise<string | undefined> => {
+    for (let attempt = 0; ; attempt += 1) {
+      const body = await read(n).catch((): undefined => undefined);
+      const delay = delays[attempt];
+      if (body !== undefined || delay === undefined) {
+        return body;
+      }
+      await sleep(delay);
+    }
+  };
   const roadmapBody =
     roadmapIssueNumber === undefined ? undefined : await safeRead(roadmapIssueNumber);
   const bodies = await mapLimited(unique, READ_CONCURRENCY, safeRead);

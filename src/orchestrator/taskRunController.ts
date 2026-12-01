@@ -27,7 +27,9 @@ import {
   needsStartConditionCheck,
   openStartConditionGates,
   type StartConditionCheck,
+  type StartConditionReadRetry,
 } from './taskRunStartCondition';
+import { describeReloadResumeStatus, type ReloadResumeNotice } from './taskRunReloadNotice';
 import {
   findClosedRoadmapChildren,
   TaskRunRoadmapFollower,
@@ -60,6 +62,8 @@ import {
 import type { ReflexJudgeDeps } from './planReflexReview';
 import {
   applyReloadAutoResume,
+  haltRunAfterLeaseWait,
+  holdStagesAfterLeaseWait,
   reconcileTaskRunOnReload,
   type TaskExternalFacts,
 } from './taskRunReload';
@@ -256,6 +260,11 @@ export interface TaskRunControllerDeps {
    */
   readIssue?: IssueReader;
   /**
+   * 着手条件を確かめる本文の取得の試し直し（Issue #2231）。省略時は既定の間隔で実際に待つ。
+   * テストは`sleep`を差し替えて待たずに回す。
+   */
+  startConditionReadRetry?: StartConditionReadRetry;
+  /**
    * runごとのウィンドウ専有権（Issue #1628）。無ければ専有権の確認をせず全ウィンドウで操作できる
    * （テスト用のフェイクdepsを壊さないための省略可能な依存注入。`roadmap`と同じパターン）。
    */
@@ -314,8 +323,22 @@ export class TaskRunController {
   private readonly lastSeen = new Map<string, TaskRun>();
   /** 再読み込みの後、専有権が空くのを待っているrunの試し直しのタイマー（Issue #2225）。 */
   private readonly reloadWaits = new Map<string, ReturnType<typeof setTimeout>>();
-  /** 再読み込み後の自動再開の操作をまだ反映していないrun。値は反映の途中の処理（Issue #2225）。 */
-  private readonly unappliedReloads = new Map<string, Promise<void> | undefined>();
+  /** 再読み込み後の自動再開の操作をまだ反映していないrun（Issue #2225）。 */
+  private readonly unappliedReloads = new Set<string>();
+  /**
+   * 専有権が無くて着手条件を確かめられなかったrun（Issue #2231）。専有権を取った後、`pump`が工程を
+   * 選ぶ前に確かめる。
+   */
+  private readonly uncheckedStartConditions = new Set<string>();
+  /** `pump`の前の反映（再読み込みの操作と着手条件の確認）の途中の処理。二重に反映しないために使う。 */
+  private readonly preparingPumps = new Map<string, Promise<void>>();
+  /**
+   * 再読み込みの後、最初の専有権の取得に失敗して待ったrun（Issue #2231）。手元の状態が古い可能性が
+   * あるので、後で専有権を取れても自動再開せずに一時停止にする。
+   */
+  private readonly staleReloads = new Set<string>();
+  /** 自動再開を人の「再開」へ回した理由。Kanbanへ出す（Issue #2231）。人が再開したら消す。 */
+  private readonly reloadNotices = new Map<string, ReloadResumeNotice>();
   /** run別の停止の指示（一時停止・中断・終了）の回数。解除と再開が後の指示を打ち消さないために使う。 */
   private readonly haltRequests = new Map<string, number>();
   /** run別の中断の指示の回数。再開の途中で中断を指示されたrunは再開しない（Issue #2226）。 */
@@ -391,6 +414,11 @@ export class TaskRunController {
   handleRunChanged(next: TaskRun): void {
     const prev = this.lastSeen.get(next.runId);
     this.lastSeen.set(next.runId, next);
+    // 一時停止を解いた（中断からの再開を含む）・終えたrunには、自動再開を人へ回した理由を出さない
+    // （Issue #2231）。購読者がKanbanを描き直す前に消す
+    if (next.finishedAt !== undefined || (prev?.haltedByUser === true && !next.haltedByUser)) {
+      this.reloadNotices.delete(next.runId);
+    }
     this.roadmapFollower?.observe(prev, next);
     for (const listener of this.listeners) {
       try {
@@ -439,12 +467,25 @@ export class TaskRunController {
    * 見えるときだけ、持ち主の説明文を返す（Issue #1628）。PIDの生死までは確かめず、
    * heartbeatの新しさだけで簡易に判定する（正確な判定は`ensureLease`が操作の直前に行う）。
    * 再読み込み後の再開が専有権の空きを待っていれば`awaitingResume`を付ける（Issue #2225）。
+   * 自動再開の待機中・人へ回した理由をKanbanに出す文（`reloadText`）も付ける（Issue #2231）。
    */
-  async leaseStatus(
-    runId: string,
-  ): Promise<{ heldByOther: boolean; holderText?: string; awaitingResume?: true }> {
+  async leaseStatus(runId: string): Promise<{
+    heldByOther: boolean;
+    holderText?: string;
+    awaitingResume?: true;
+    reloadText?: string;
+  }> {
     const status = await this.peekLeaseHolder(runId);
-    return this.reloadWaits.has(runId) ? { ...status, awaitingResume: true } : status;
+    const awaitingResume = this.reloadWaits.has(runId) ? true : undefined;
+    const reloadText = describeReloadResumeStatus({
+      awaitingResume,
+      notice: this.reloadNotices.get(runId),
+    });
+    return {
+      ...status,
+      ...(awaitingResume === undefined ? {} : { awaitingResume }),
+      ...(reloadText === undefined ? {} : { reloadText }),
+    };
   }
 
   private async peekLeaseHolder(
@@ -1288,6 +1329,7 @@ export class TaskRunController {
       },
       targets,
       run.roadmap?.issueNumber,
+      this.deps.startConditionReadRetry,
     );
   }
 
@@ -1312,11 +1354,19 @@ export class TaskRunController {
   /**
    * 範囲内の未確認のタスクの着手条件を確かめ、要るタスクに関門を立てる（Issue #2226）。範囲を省いて
    * 既存のrunを使い直すとき、#2222より前の版で作ったrunのタスクが一度も確かめられずに始まらないようにする。
+   * 専有権が無ければ確かめずに成功を返し、`deferred`を付ける（Issue #2231）。専有権の無いウィンドウは
+   * 工程を始めないので、このウィンドウが後で専有権を取ったとき、`pump`が工程を選ぶ前に確かめる。
    */
-  async checkStartConditionsInScope(runId: string): Promise<ControllerResult> {
+  async checkStartConditionsInScope(
+    runId: string,
+  ): Promise<ControllerResult & { deferred?: true }> {
+    if (this.deps.store.find(runId) === undefined) {
+      return { ok: false, message: 'runが見つからない' };
+    }
     const leased = await this.ensureLease(runId);
     if (!leased.ok) {
-      return leased;
+      this.uncheckedStartConditions.add(runId);
+      return { ok: true, message: leased.message, deferred: true };
     }
     const checks = await this.readStartConditionsInScope(this.deps.store.find(runId));
     const next = await this.updateRun(runId, (r) =>
@@ -1425,6 +1475,7 @@ export class TaskRunController {
       ? undefined
       : await this.readStartConditionsInScope(this.deps.store.find(runId));
     let superseded = false;
+    let stale = false;
     // 中断中のrunは再開（`resumeRun`）で一時停止を解く
     const next = await this.updateRun(runId, (r) => {
       // 着手条件を読む間に停止の指示が入ったら、その指示を残す
@@ -1436,7 +1487,13 @@ export class TaskRunController {
         checks === undefined
           ? r
           : openStartConditionGates(r, checks, () => this.newId(), this.now());
-      return setTaskRunHaltedByUser(gated, halted);
+      // 専有権を待った後の古い状態のrun（待機中や、待った後の一時停止の保存に失敗したrun）は、
+      // 自動再開の操作を当てずに解く。再読み込みで止めた工程は「やり直す」で始める（Issue #2231）
+      stale = !halted && this.staleReloads.has(runId);
+      return setTaskRunHaltedByUser(
+        stale ? holdStagesAfterLeaseWait(gated, this.now()) : gated,
+        halted,
+      );
     });
     if (next === undefined) {
       return { ok: false, message: 'runが見つからない' };
@@ -1445,6 +1502,14 @@ export class TaskRunController {
       return { ok: false, message: '解除の途中で停止の指示が入ったため、一時停止を解かなかった' };
     }
     if (!halted) {
+      // 人が確かめて再開したので、自動再開を人へ回した理由と古い状態の印を消す（Issue #2231）
+      if (stale) {
+        this.abandonReload(runId);
+      }
+      this.staleReloads.delete(runId);
+      if (this.reloadNotices.delete(runId)) {
+        this.refreshKanban(runId);
+      }
       this.pumpLater(runId);
     }
     return { ok: true, message: halted ? 'runを一時停止した' : 'runの一時停止を解いた' };
@@ -1837,7 +1902,7 @@ export class TaskRunController {
         );
         if (autoResume && !next.haltedByUser && next.suspendedAt === undefined) {
           // 以降の`pump`は、どの経路からでも工程を選ぶ前に自動再開の操作を反映する
-          this.unappliedReloads.set(run.runId, undefined);
+          this.unappliedReloads.add(run.runId);
         }
         this.lastSeen.set(run.runId, next);
         restored.push(next);
@@ -1880,51 +1945,91 @@ export class TaskRunController {
   }
 
   /**
-   * 再読み込み後の自動再開の操作（回数の加算を含む）が未反映なら、1回だけ反映する（Issue #2225）。
-   * 専有権を持つ状態で`pump`が工程を選ぶ前に呼ぶ。他の経路の`pump`が先に専有権を取っても、
-   * 回数を数えずに開き直さないため。
+   * `pump`が工程を選ぶ前の反映が残っていれば、1回だけ反映する。専有権を持つ状態で`pump`が工程を
+   * 選ぶ前に呼ぶ。反映するのは次の2つで、着手条件の確認の入口をここ1か所にまとめる（Issue #2231）。
+   * - 再読み込み後の自動再開の操作（回数の加算を含む。Issue #2225）。他の経路の`pump`が先に専有権を
+   *   取っても、回数を数えずに開き直さないため
+   * - 専有権が無くて後回しにした着手条件の確認（`checkStartConditionsInScope`。Issue #2231）
    */
   applyPendingReload(runId: string): Promise<void> {
-    if (!this.unappliedReloads.has(runId)) {
-      return Promise.resolve();
-    }
-    const running = this.unappliedReloads.get(runId);
+    const running = this.preparingPumps.get(runId);
     if (running !== undefined) {
       return running;
     }
-    const applying = this.applyReload(runId).then(
-      () => {
-        this.unappliedReloads.delete(runId);
-      },
-      (e: unknown) => {
-        // 保存に失敗したら、次の`pump`でやり直す
-        this.unappliedReloads.set(runId, undefined);
-        throw e;
-      },
-    );
-    this.unappliedReloads.set(runId, applying);
+    const reload = this.unappliedReloads.has(runId);
+    const startConditions = this.uncheckedStartConditions.has(runId);
+    if (!reload && !startConditions) {
+      return Promise.resolve();
+    }
+    // 保存に失敗したら印を残し、次の`pump`でやり直す
+    const applying = this.prepareBeforePump(runId, reload, startConditions).finally(() => {
+      this.preparingPumps.delete(runId);
+    });
+    this.preparingPumps.set(runId, applying);
     return applying;
   }
 
-  private async applyReload(runId: string): Promise<void> {
-    const run = this.deps.store.find(runId);
-    if (run === undefined) {
+  private async prepareBeforePump(
+    runId: string,
+    reload: boolean,
+    startConditions: boolean,
+  ): Promise<void> {
+    if (this.deps.store.find(runId) === undefined) {
+      this.unappliedReloads.delete(runId);
+      this.uncheckedStartConditions.delete(runId);
       return;
     }
-    if (this.deps.autoResumeAfterReload?.() !== true) {
+    if (reload && this.deps.autoResumeAfterReload?.() !== true) {
       await this.haltForDisabledReload(runId);
-      return;
+      this.unappliedReloads.delete(runId);
+      if (!startConditions) {
+        return;
+      }
+    } else if (reload && this.staleReloads.has(runId)) {
+      await this.haltStaleReload(runId);
+      if (!startConditions) {
+        return;
+      }
     }
-    // 自動再開は人の操作なしに工程を始めるため、範囲内の未確認のタスクの着手条件を先に確かめる
-    // （Issue #2226）。`pump`は反映が済むまで工程を選ばない。関門を開いたことはKanbanとOrchestratorへ知らせる
-    const checks = await this.readStartConditionsInScope(run);
+    // 失敗して人の「再開」へ回したrunは、止まっている間は操作を当てずに残す（`failReload`）。
+    // `applyReloadAutoResume`は一時停止中のrunを変えないため、ここで印を消すと操作が失われる
+    const applyReload = this.unappliedReloads.has(runId) && !this.isHeldAfterFailedReload(runId);
+    // 自動再開と後回しにした確認は人の操作なしに工程を始めるため、範囲内の未確認のタスクの着手条件を
+    // 先に確かめる（Issue #2226）。`pump`は反映が済むまで工程を選ばない。関門を開いたことはKanbanと
+    // Orchestratorへ知らせる
+    const checks = await this.readStartConditionsInScope(this.deps.store.find(runId));
     await this.updateRun(runId, (r) =>
       openStartConditionGates(r, checks, () => this.newId(), this.now()),
     );
-    const next = await this.deps.store.update(runId, (current) =>
-      applyReloadAutoResume(current ?? run, this.now()),
+    this.uncheckedStartConditions.delete(runId);
+    if (!applyReload) {
+      return;
+    }
+    // 判断待ちになった工程の知らせと自動開始は差分から出すため、`updateRun`を通す（Issue #2231）
+    await this.updateRun(runId, (r) => applyReloadAutoResume(r, this.now()));
+    this.unappliedReloads.delete(runId);
+  }
+
+  private isHeldAfterFailedReload(runId: string): boolean {
+    return (
+      this.reloadNotices.get(runId)?.kind === 'failed' &&
+      this.deps.store.find(runId)?.haltedByUser === true
     );
-    this.lastSeen.set(runId, next);
+  }
+
+  /**
+   * 専有権を待った後のrunを一時停止にし、理由をKanbanへ出す（Issue #2231）。自動再開の操作は
+   * 反映せずに捨てる（人が確かめて「再開」した後、再読み込みで止めた工程は「やり直す」で始める）。
+   */
+  private async haltStaleReload(runId: string): Promise<void> {
+    await this.updateRun(runId, (r) => haltRunAfterLeaseWait(r, this.now()));
+    this.unappliedReloads.delete(runId);
+    this.staleReloads.delete(runId);
+    this.reloadNotices.set(runId, { kind: 'staleAfterLeaseWait' });
+    this.deps.log(
+      `[task run] ${runId}: 再読み込み後に別のウィンドウが専有権を持っていたため、自動で再開せず一時停止にしました`,
+    );
+    this.refreshKanban(runId);
   }
 
   /** 専有権を待つ間に自動再開を無効にしたrunは、はじめから無効のときと同じく一時停止にする。 */
@@ -1936,7 +2041,9 @@ export class TaskRunController {
 
   /**
    * 再読み込みの後、runの専有権を取って自動再開する（Issue #2225）。取れなければ工程を再開待ち・
-   * 停止のまま残し、間隔を延ばしながら試し直す。
+   * 停止のまま残し、間隔を延ばしながら試し直す。専有権を待ったrunは、後で取れても自動再開せずに
+   * 一時停止にする（待つ間に別のウィンドウが進めた状態は見えないため。Issue #2231）。専有権と
+   * 関係のない例外（保存の失敗など）では待たずにやめ、理由をKanbanへ出して人の「再開」に回す。
    */
   private async resumeAfterReload(
     runId: string,
@@ -1967,32 +2074,55 @@ export class TaskRunController {
         }
         return;
       }
-      if (!(await this.ensureLease(runId)).ok) {
-        this.waitForLease(runId, options, attempt.delayMs);
-        return;
-      }
-      if (this.disposed) {
-        return;
+    } catch (e: unknown) {
+      await this.failReload(runId, e);
+      return;
+    }
+    let leased: boolean;
+    try {
+      leased = (await this.ensureLease(runId)).ok;
+    } catch (e: unknown) {
+      // 専有権の読み書きの失敗は、取れなかったときと同じく待って試し直す
+      this.deps.log(`[task run] ${runId}の専有権を確かめられませんでした: ${String(e)}`);
+      leased = false;
+    }
+    if (!leased) {
+      this.staleReloads.add(runId);
+      this.waitForLease(runId, options, attempt.delayMs);
+      return;
+    }
+    if (this.disposed) {
+      return;
+    }
+    let pumped: boolean;
+    try {
+      // 待った後のrunは、自動再開の操作を反映済みでも一時停止にする
+      if (this.staleReloads.has(runId) && !this.unappliedReloads.has(runId)) {
+        await this.haltStaleReload(runId);
       }
       await this.applyPendingReload(runId);
-      if (!(await this.deps.runner.pump(runId))) {
-        this.waitForLease(runId, options, attempt.delayMs);
-        return;
-      }
+      // 人へ回したrunは工程を選ばない
+      const handedToUser = this.reloadNotices.has(runId);
+      pumped = handedToUser || (await this.deps.runner.pump(runId));
     } catch (e: unknown) {
-      this.deps.log(`[task run] ${runId}を自動で再開できませんでした: ${String(e)}`);
+      await this.failReload(runId, e);
+      return;
+    }
+    if (!pumped) {
+      // 工程を選ぶ前に専有権を失った
       this.waitForLease(runId, options, attempt.delayMs);
       return;
     }
     this.stopReloadWait(runId);
     this.refreshKanban(runId);
-    // 工程を進める間に人が中断・終了・一時停止したrunは、再開を通知しない
+    // 工程を進める間に人が中断・終了・一時停止したrun、人へ回したrunは、再開を通知しない
     const resumed = this.deps.store.find(runId);
     if (
       !this.disposed &&
       resumed !== undefined &&
       isTaskRunActive(resumed) &&
-      !resumed.haltedByUser
+      !resumed.haltedByUser &&
+      !this.reloadNotices.has(runId)
     ) {
       options.onResumed?.(runId);
     }
@@ -2000,7 +2130,35 @@ export class TaskRunController {
 
   private abandonReload(runId: string): void {
     this.unappliedReloads.delete(runId);
+    this.staleReloads.delete(runId);
     this.stopReloadWait(runId);
+  }
+
+  /**
+   * 専有権と関係のない例外で自動再開できなかった（Issue #2231）。同じ失敗を待機の試し直しで
+   * 繰り返さないよう待機をやめ、ログを1回残し、理由をKanbanへ出して人の「再開」に回す。runの
+   * 一時停止は試みるが、保存が失敗している場面では残せないことがある（その場合も理由は出す）。
+   * 自動再開の操作は捨てずに残し、人が「再開」した後の`pump`で反映する。
+   */
+  private async failReload(runId: string, e: unknown): Promise<void> {
+    this.deps.log(
+      `[task run] ${runId}を自動で再開できませんでした。人の「再開」を待ちます: ${String(e)}`,
+    );
+    this.reloadNotices.set(runId, {
+      kind: 'failed',
+      reason: e instanceof Error ? e.message : String(e),
+    });
+    const timer = this.reloadWaits.get(runId);
+    clearTimeout(timer);
+    this.reloadWaits.delete(runId);
+    try {
+      await this.updateRun(runId, (r) =>
+        isTaskRunActive(r) && r.planStatus === 'approved' ? setTaskRunHaltedByUser(r, true) : r,
+      );
+    } catch (haltError: unknown) {
+      this.deps.log(`[task run] ${runId}を一時停止にできませんでした: ${String(haltError)}`);
+    }
+    this.refreshKanban(runId);
   }
 
   private waitForLease(runId: string, options: TaskRunRestoreOptions, delayMs: number): void {

@@ -11,6 +11,7 @@ import {
 import {
   completeStage,
   getTask,
+  resetStageForRetry,
   type OrchestratedTask,
   type TaskRun,
 } from '../../src/orchestrator/taskRunState';
@@ -212,5 +213,69 @@ describe('restartStageAfterReload（Issue #2225）', () => {
     expect(task(next, 'T1').stages.implement.status).toBe('notStarted');
     expect(task(next, 'T1').currentAttemptId).toBeUndefined();
     expect(task(next, 'T1').reloadAttempts).toEqual({ implement: 1 });
+  });
+
+  it('開き直しで数え済みの工程は、始め直しても数え直さない（Issue #2231）', () => {
+    const resuming = reload(makeRun([runningTask('T1', 'implement', 'session-1')]));
+    expect(task(resuming, 'T1').pause?.reloadCounted).toBe(true);
+
+    const next = restartStageAfterReload(resuming, 'T1', FIXTURE_NOW);
+
+    expect(task(next, 'T1').stages.implement.status).toBe('notStarted');
+    expect(task(next, 'T1').reloadAttempts).toEqual({ implement: 1 });
+  });
+
+  it('上限ちょうどまで数えた開き直しは、始め直しで上限停止にしない（Issue #2231）', () => {
+    const run = makeRun([
+      runningTask('T1', 'implement', 'session-1', {
+        reloadAttempts: { implement: MAX_RELOAD_RESUMES - 1 },
+      }),
+    ]);
+    const resuming = reload(run);
+    expect(task(resuming, 'T1').reloadAttempts).toEqual({ implement: MAX_RELOAD_RESUMES });
+
+    const next = restartStageAfterReload(resuming, 'T1', FIXTURE_NOW);
+
+    expect(task(next, 'T1').stages.implement.status).toBe('notStarted');
+    expect(task(next, 'T1').failure).toBeUndefined();
+    expect(task(next, 'T1').reloadAttempts).toEqual({ implement: MAX_RELOAD_RESUMES });
+  });
+
+  it('数えていない始め直しは前の回数を引き継いで1つ数える（Issue #2231）', () => {
+    const next = restartStageAfterReload(
+      makeRun([runningTask('T1', 'implement', 'session-1', { reloadAttempts: { implement: 1 } })]),
+      'T1',
+      FIXTURE_NOW,
+    );
+
+    expect(task(next, 'T1').reloadAttempts).toEqual({ implement: 2 });
+  });
+});
+
+describe('やり直しと再読み込みの回数（Issue #2231）', () => {
+  it('上限で止めた工程を人がやり直すと回数が消え、次の再読み込みで開き直せる', () => {
+    const halted = reload(
+      makeRun([
+        runningTask('T1', 'implement', 'session-1', {
+          reloadAttempts: { implement: MAX_RELOAD_RESUMES },
+        }),
+      ]),
+    );
+    expect(task(halted, 'T1').failure).toBe(RELOAD_LIMIT_REASON);
+
+    const retried = resetStageForRetry(halted, 'T1', FIXTURE_NOW);
+
+    expect(task(retried, 'T1').stages.implement.status).toBe('notStarted');
+    expect(task(retried, 'T1').reloadAttempts).toBeUndefined();
+  });
+
+  it('止まった工程をやり直すと、その工程の回数だけを消す', () => {
+    const run = makeRun([
+      makeTask('T1', 'implement', 'halted', { reloadAttempts: { implement: 2, review: 1 } }),
+    ]);
+
+    const next = resetStageForRetry(run, 'T1', FIXTURE_NOW);
+
+    expect(task(next, 'T1').reloadAttempts).toEqual({ review: 1 });
   });
 });

@@ -1006,9 +1006,10 @@ const script = `
     if (!run) { return; }
     const status = run.suspended && !run.finished ? ['中断中', 'warn'] : assessmentLabel(run.assessment);
     controls.appendChild(el('span', 'status ' + status[1], status[0] + ' / セッション' + run.activeSessions));
-    if (leaseStatus && leaseStatus.awaitingResume) {
-      // 再読み込み後の自動再開が専有権の空きを待っている（Issue #2225）
-      controls.appendChild(el('span', 'status warn', '別のウィンドウが動かしている可能性があり、待っている'));
+    if (leaseStatus && leaseStatus.reloadText) {
+      // 再読み込み後の自動再開の待機中・人へ回した理由（Issue #2225・#2231）。文はホスト側の
+      // describeReloadResumeStatusが決める
+      controls.appendChild(el('span', 'status warn', leaseStatus.reloadText));
     }
     if (leaseStatus && leaseStatus.heldByOther) {
       // 別ウィンドウが専有権を持つ。計画の変更・工程の開始・承認は送ってもcontroller側で拒否されるが、

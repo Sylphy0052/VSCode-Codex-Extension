@@ -10,6 +10,7 @@ import { listStagesAwaitingDecision } from '../../src/orchestrator/taskRunSchedu
 import { findOpenGate } from '../../src/orchestrator/taskRunGates';
 import { listTasks, type TaskRun } from '../../src/orchestrator/taskRunState';
 import { TaskRunStore } from '../../src/orchestrator/taskRunStore';
+import type { TaskRunLeasePort } from '../../src/orchestrator/taskRunLease';
 import type { MementoLike } from '../../src/util/memento';
 import { FIXTURE_NOW } from '../helpers/taskRunFixture';
 
@@ -273,7 +274,12 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
    */
   function controllerOn(
     mem: MementoLike,
-    options: { readIssue: boolean; autoResume?: boolean; beforeRead?: () => Promise<void> },
+    options: {
+      readIssue: boolean;
+      autoResume?: boolean;
+      beforeRead?: () => Promise<void>;
+      lease?: TaskRunLeasePort;
+    },
   ): { controller: TaskRunController; store: TaskRunStore } {
     const store = new TaskRunStore(mem);
     let seq = 0;
@@ -309,6 +315,7 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
       ...(options.autoResume === undefined
         ? {}
         : { autoResumeAfterReload: () => options.autoResume === true }),
+      ...(options.lease === undefined ? {} : { lease: options.lease }),
     });
     return { controller, store };
   }
@@ -373,6 +380,32 @@ describe('範囲を使い直す・再開するときの着手条件の確認（I
     const { runId, t101 } = await legacyRun(mem, [101, 102]);
     const h = controllerOn(mem, { readIssue: true });
     expect((await h.controller.checkStartConditionsInScope(runId)).ok).toBe(true);
+    await expectGated(h, runId, t101);
+  });
+
+  it('範囲を省いて使い直すとき専有権が無ければ確認を後回しにし、専有権を取って工程を選ぶ前に関門が立つ（Issue #2231）', async () => {
+    const mem = memento();
+    const { runId, t101 } = await legacyRun(mem, [101, 102]);
+    let free = false;
+    const lease: TaskRunLeasePort = {
+      holds: () => false,
+      acquire: () =>
+        Promise.resolve(free ? { ok: true as const } : { ok: false as const, holder: undefined }),
+      peek: () => Promise.resolve(undefined),
+      forceAcquire: () => Promise.resolve(),
+      release: () => Promise.resolve(),
+    };
+    const h = controllerOn(mem, { readIssue: true, lease });
+
+    const checked = await h.controller.checkStartConditionsInScope(runId);
+
+    expect(checked).toMatchObject({ ok: true, deferred: true });
+    // 専有権の無いウィンドウは状態を書き換えない
+    expect(findOpenGate(taskOf(h.store.find(runId)!, 101))).toBeUndefined();
+
+    // `pump`は専有権を取ってから、工程を選ぶ前にこの反映を呼ぶ
+    free = true;
+    await h.controller.applyPendingReload(runId);
     await expectGated(h, runId, t101);
   });
 

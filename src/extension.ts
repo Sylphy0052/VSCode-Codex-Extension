@@ -298,6 +298,7 @@ import {
 import type { McLifecycleOp, McProvider } from './webview/missionControl/protocol';
 import type { EffectiveLaunchSettings } from './view/missionControlLaunchOptions';
 import { setupTaskRun, type SupersededSessionHolder } from './view/taskRunSetup';
+import { createRestoredTaskPanelHold } from './orchestrator/restoredTaskPanelHold';
 import type { TaskRunPendingPort } from './view/taskRunPending';
 import type { McRunsPort } from './view/missionControlRuns';
 import {
@@ -872,8 +873,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // runの再開で同じ工程・Orchestratorを開き直すときに引き取らせる（Issue #1775）
   // 新しい世代のOrchestratorが開いている間は、前の世代のタブを預からずに閉じる（Issue #2225）
   const supersededSessions: SupersededSessionHolder = {};
-  const holdsRestoredTaskPanel = (id: string): boolean =>
-    supersededSessions.isSuperseded?.(id) !== true && taskRunStore.hasUnfinishedRunSessionRef(id);
+  const holdsRestoredTaskPanel = createRestoredTaskPanelHold(supersededSessions, (id) =>
+    taskRunStore.hasUnfinishedRunSessionRef(id),
+  );
   chat.holdsRestoredTaskPanel = holdsRestoredTaskPanel;
   claudeChat.holdsRestoredTaskPanel = holdsRestoredTaskPanel;
 

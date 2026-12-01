@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import {
   TaskRunController,
   type TaskRunControllerDeps,
@@ -10,8 +10,10 @@ import {
   listStagesAwaitingDecision,
 } from '../../src/orchestrator/taskRunScheduler';
 import {
+  checkStartConditions,
   extractIssueStartConditions,
   extractRoadmapStartConditions,
+  START_CONDITION_READ_RETRY_DELAYS_MS,
 } from '../../src/orchestrator/taskRunStartCondition';
 import { answerStageQuestion } from '../../src/orchestrator/taskRunQuestions';
 import {
@@ -138,7 +140,7 @@ function setupWith(
 ): {
   controller: TaskRunController;
   store: TaskRunStore;
-  readIssue: ReturnType<typeof vi.fn>;
+  readIssue: Mock<IssueReader>;
 } {
   const store = new TaskRunStore(mem);
   let seq = 0;
@@ -168,6 +170,8 @@ function setupWith(
     newId: () => `id-${String((seq += 1))}`,
     planAutoApprove: () => undefined,
     readIssue,
+    // 本文の取得の試し直しは待たずに回す（Issue #2231）
+    startConditionReadRetry: { sleep: () => Promise.resolve() },
   });
   return { controller, store, readIssue };
 }
@@ -253,6 +257,73 @@ describe('着手条件の関門（Controller経由）', () => {
     const gate = findOpenGate(taskOf(runOf(h, runId), 103));
     expect(gate?.kind).toBe('startCondition');
     expect(gate?.detail).toContain('取得できず');
+  });
+
+  describe('本文の取得の試し直し（Issue #2231）', () => {
+    /** ロードマップIssueの本文の取得を、先頭から`failures`回だけ失敗させる。 */
+    function failRoadmapReads(h: ReturnType<typeof setup>, failures: number): void {
+      const base = h.readIssue.getMockImplementation() as IssueReader;
+      let left = failures;
+      h.readIssue.mockImplementation((root, n) => {
+        if (n === ROADMAP && left > 0) {
+          left -= 1;
+          return Promise.resolve({ kind: 'failed', message: '一時的に取得できない' });
+        }
+        return base(root, n);
+      });
+    }
+
+    const roadmapReads = (h: ReturnType<typeof setup>): number =>
+      h.readIssue.mock.calls.filter(([, n]) => n === ROADMAP).length;
+
+    it('ロードマップ本文の取得が1回失敗しても、試し直しで読めれば取得失敗の関門は立たない', async () => {
+      const h = setup(BODIES);
+      failRoadmapReads(h, 1);
+      const runId = await startApproved(h);
+      const run = runOf(h, runId);
+      expect(findOpenGate(taskOf(run, 102))).toBeUndefined();
+      expect(findOpenGate(taskOf(run, 103))).toBeUndefined();
+      const gate = findOpenGate(taskOf(run, 101));
+      expect(gate?.detail).toContain('着手条件: データが溜まったら');
+      expect(gate?.startConditionUnreadable).toBeUndefined();
+      // 計画を置くときの確認で失敗1回と試し直し1回、承認時の確認で1回
+      expect(roadmapReads(h)).toBe(3);
+    });
+
+    it('試し直しを使い切ると、今までどおり範囲内のタスクに取得失敗の関門が立つ', async () => {
+      const h = setup(BODIES);
+      failRoadmapReads(h, Number.POSITIVE_INFINITY);
+      const runId = await startApproved(h);
+      const gate = findOpenGate(taskOf(runOf(h, runId), 103));
+      expect(gate?.kind).toBe('startCondition');
+      expect(gate?.detail).toContain(`ロードマップIssue #${String(ROADMAP)}の本文`);
+      // 計画を置くときと承認時の確認で、それぞれ1回目と既定の間隔（2回分）の試し直し
+      expect(roadmapReads(h)).toBe(2 * (1 + START_CONDITION_READ_RETRY_DELAYS_MS.length));
+    });
+
+    it('間隔をあけて試し直し、例外も失敗として試し直す', async () => {
+      const sleep = vi.fn(() => Promise.resolve());
+      let calls = 0;
+      const checks = await checkStartConditions(
+        (n) => {
+          if (n !== 7) {
+            return Promise.resolve('本文');
+          }
+          calls += 1;
+          return calls === 1
+            ? Promise.reject(new Error('gh: not ready'))
+            : Promise.resolve(calls === 2 ? undefined : '着手条件: 後で');
+        },
+        [7],
+        undefined,
+        { sleep },
+      );
+      expect(sleep.mock.calls).toEqual([
+        [START_CONDITION_READ_RETRY_DELAYS_MS[0]],
+        [START_CONDITION_READ_RETRY_DELAYS_MS[1]],
+      ]);
+      expect(checks.get(7)).toEqual({ conditions: ['着手条件: 後で'], unreadable: [] });
+    });
   });
 
   it('ロードマップの「着手条件」節に載った子にも関門が立つ', async () => {

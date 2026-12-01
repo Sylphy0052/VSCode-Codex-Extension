@@ -4,6 +4,7 @@ import * as path from 'node:path';
 
 import * as vscode from 'vscode';
 import type { AskUserQuestionItem } from '../claude/askUserQuestion';
+import type { SupersededSessionHolder } from '../orchestrator/restoredTaskPanelHold';
 import { ClaudeSandboxProbe, nodeSandboxProbePorts } from '../claude/sandbox';
 import { CLAUDE_EFFORTS } from '../claude/types';
 import { FALLBACK_EFFORTS } from '../codex/modelCatalog';
@@ -133,10 +134,7 @@ const CONFIRM_TEXT_MAX_LENGTH = 1000;
 const NOTIFY_TITLE_MAX_LENGTH = 80;
 const OPEN_KANBAN = 'Kanbanを開く';
 
-/** 前の世代のOrchestratorの会話かを引く口（Issue #2225）。`setupTaskRun`が中身を入れる。 */
-export interface SupersededSessionHolder {
-  isSuperseded?: (sessionId: string) => boolean;
-}
+export type { SupersededSessionHolder };
 
 export interface TaskRunSetupDeps {
   supersededSessions?: SupersededSessionHolder;
