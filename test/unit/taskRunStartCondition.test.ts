@@ -13,6 +13,7 @@ import {
   checkStartConditions,
   extractIssueStartConditions,
   extractRoadmapStartConditions,
+  PERMANENT_START_CONDITION_READ_FAILURE,
   START_CONDITION_READ_RETRY_DELAYS_MS,
 } from '../../src/orchestrator/taskRunStartCondition';
 import { answerStageQuestion } from '../../src/orchestrator/taskRunQuestions';
@@ -302,7 +303,7 @@ describe('着手条件の関門（Controller経由）', () => {
     });
 
     it('間隔をあけて試し直し、例外も失敗として試し直す', async () => {
-      const sleep = vi.fn(() => Promise.resolve());
+      const sleep = vi.fn((_ms: number) => Promise.resolve());
       let calls = 0;
       const checks = await checkStartConditions(
         (n) => {
@@ -318,11 +319,98 @@ describe('着手条件の関門（Controller経由）', () => {
         undefined,
         { sleep },
       );
-      expect(sleep.mock.calls).toEqual([
-        [START_CONDITION_READ_RETRY_DELAYS_MS[0]],
-        [START_CONDITION_READ_RETRY_DELAYS_MS[1]],
+      expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([
+        START_CONDITION_READ_RETRY_DELAYS_MS[0],
+        START_CONDITION_READ_RETRY_DELAYS_MS[1],
       ]);
       expect(checks.get(7)).toEqual({ conditions: ['着手条件: 後で'], unreadable: [] });
+    });
+  });
+
+  describe('本文の取得の試し直しの巡回（Issue #2233）', () => {
+    it('失敗した複数件の試し直しを1巡にまとめ、待ちの合計が間隔の和を超えない', async () => {
+      const sleep = vi.fn((_ms: number) => Promise.resolve());
+      const reads = new Map<number, number>();
+      const issues = Array.from({ length: 20 }, (_, i) => 200 + i);
+      const checks = await checkStartConditions(
+        (n) => {
+          reads.set(n, (reads.get(n) ?? 0) + 1);
+          return Promise.resolve(undefined);
+        },
+        issues,
+        ROADMAP,
+        { sleep },
+      );
+      const total = START_CONDITION_READ_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
+      expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([...START_CONDITION_READ_RETRY_DELAYS_MS]);
+      expect(sleep.mock.calls.reduce((sum, [ms]) => sum + ms, 0)).toBe(total);
+      // ロードマップを含む全件を、1回目と試し直しの回数だけ読む
+      expect([...reads.values()]).toEqual(
+        Array.from(
+          { length: issues.length + 1 },
+          () => 1 + START_CONDITION_READ_RETRY_DELAYS_MS.length,
+        ),
+      );
+      expect(checks.get(200)?.unreadable).toEqual([
+        'Issue #200の本文',
+        `ロードマップIssue #${String(ROADMAP)}の本文`,
+      ]);
+    });
+
+    it('読めた分は読み直さず、失敗した分だけを読み直す', async () => {
+      const sleep = vi.fn((_ms: number) => Promise.resolve());
+      const reads: number[] = [];
+      let failedOnce = false;
+      const checks = await checkStartConditions(
+        (n) => {
+          reads.push(n);
+          if (n === 2 && !failedOnce) {
+            failedOnce = true;
+            return Promise.resolve(undefined);
+          }
+          return Promise.resolve('本文');
+        },
+        [1, 2, 3],
+        undefined,
+        { sleep },
+      );
+      expect(reads.sort()).toEqual([1, 2, 2, 3]);
+      expect(sleep).toHaveBeenCalledTimes(1);
+      expect(checks.get(2)).toEqual({ conditions: [], unreadable: [] });
+    });
+
+    it('試し直しても変わらない失敗は待たずに読めなかったとする', async () => {
+      const sleep = vi.fn((_ms: number) => Promise.resolve());
+      const read = vi.fn(() => Promise.resolve(PERMANENT_START_CONDITION_READ_FAILURE));
+      const checks = await checkStartConditions(read, [1, 2], ROADMAP, { sleep });
+      expect(sleep).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(checks.get(1)?.unreadable).toHaveLength(2);
+    });
+
+    it('中止されたら待ちを止め、それ以上読み直さない', async () => {
+      const abort = new AbortController();
+      const read = vi.fn(() => Promise.resolve(undefined));
+      // 実物の待ち（既定の間隔）を中止で止める
+      const pending = checkStartConditions(read, [1], undefined, { signal: abort.signal });
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      const started = Date.now();
+      abort.abort();
+      const checks = await pending;
+      expect(Date.now() - started).toBeLessThan(START_CONDITION_READ_RETRY_DELAYS_MS[0] ?? 0);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(checks.get(1)?.unreadable).toEqual(['Issue #1の本文']);
+    });
+
+    it('originがforgeでないrunでは、Controller経由でも試し直さない', async () => {
+      const h = setup(BODIES);
+      h.readIssue.mockImplementation(() =>
+        Promise.resolve({ kind: 'failed', message: 'forgeでない', permanent: true }),
+      );
+      const runId = await startApproved(h);
+      // 計画を置くときと承認時の確認で、ロードマップを1回ずつだけ読む
+      expect(h.readIssue.mock.calls.filter(([, n]) => n === ROADMAP)).toHaveLength(2);
+      expect(findOpenGate(taskOf(runOf(h, runId), 103))?.kind).toBe('startCondition');
     });
   });
 

@@ -1459,25 +1459,151 @@ describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
     expect(onResumed).not.toHaveBeenCalled();
   });
 
-  it('待つ間に設定を無効にしたら一時停止にし、会話の開き直しだけにする', async () => {
+  it('待つ間に設定を無効にしても、専有権を取るまで待ち、待った後と同じく一時停止にして開き直さない（Issue #2233）', async () => {
     vi.useFakeTimers();
     let enabled = true;
-    const lease = leasePort(() => false);
-    const h = await setup([makeRun([runningTask('T1', 'implement', 'session-1')])], {
+    const lease = { free: false };
+    const h = await setup([twoRunning()], {
       autoResumeAfterReload: () => enabled,
-      lease,
+      lease: leasePort(() => lease.free),
+    });
+    h.runner.pump.mockImplementation(async (id) => {
+      await h.controller.applyPendingReload(id);
+      return true;
     });
     const onResumed = vi.fn();
     await h.controller.restore({ onResumed });
 
     enabled = false;
     await vi.advanceTimersByTimeAsync(10_000);
+    // 専有権を取れないうちは待ち続ける（待った印を捨てて古い会話を開き直さない）
+    expect(runOf(h).haltedByUser).toBe(false);
+    expect((await h.controller.leaseStatus(RUN_ID)).awaitingResume).toBe(true);
+
+    lease.free = true;
+    await vi.advanceTimersByTimeAsync(120_000);
 
     expect(runOf(h).haltedByUser).toBe(true);
-    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
-    expect(h.runner.pump).toHaveBeenCalledWith(RUN_ID);
+    expectStagesHeld(h);
+    const status = await h.controller.leaseStatus(RUN_ID);
+    expect(status.reloadText).toBe(RELOAD_STALE_TEXT);
+    expect(status.awaitingResume).toBeUndefined();
     expect(onResumed).not.toHaveBeenCalled();
-    expect((await h.controller.leaseStatus(RUN_ID)).awaitingResume).toBeUndefined();
+    h.controller.dispose();
+  });
+
+  it('待機中に人が一時停止したら、その場で待った後と同じく工程を残し、待機を止める（Issue #2233）', async () => {
+    const { h, lease, onResumed } = await restoreWaiting(twoRunning());
+    lease.free = true;
+
+    expect((await h.controller.setHalted(RUN_ID, true)).ok).toBe(true);
+
+    expect(runOf(h).haltedByUser).toBe(true);
+    expectStagesHeld(h);
+    const status = await h.controller.leaseStatus(RUN_ID);
+    expect(status.reloadText).toBe(RELOAD_STALE_TEXT);
+    expect(status.awaitingResume).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.runner.pump).not.toHaveBeenCalled();
+
+    // 人が再開しても、古い状態のまま工程を戻さず開き直さない
+    expect((await h.controller.setHalted(RUN_ID, false)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(runOf(h).haltedByUser).toBe(false);
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+    expect(taskOf(h, 'T2').pause).toMatchObject({ phase: 'paused' });
+    expect(listResumingStages(runOf(h))).toEqual([]);
+    expect(onResumed).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  /**
+   * 自動再開を失敗させ、runの一時停止の保存だけを`state.broken`の間失敗させる（Issue #2233）。
+   * `picked`は`pump`が工程を選ぶ段まで進んだ回数（実物の`pump`は反映が`false`なら工程を選ばない）。
+   */
+  async function restoreWithUnsavedHold(run: TaskRun) {
+    vi.useFakeTimers();
+    const h = await setup([run], autoResume);
+    const picked = vi.fn();
+    h.runner.pump.mockImplementation(async (id) => {
+      if (await h.controller.applyPendingReload(id)) {
+        picked(id);
+      }
+      return true;
+    });
+    h.runner.pump.mockRejectedValueOnce(new Error('保存に失敗'));
+    const state = { broken: true };
+    const update = h.store.update.bind(h.store);
+    vi.spyOn(h.store, 'update').mockImplementation((id, fn) =>
+      update(id, (current) => {
+        const next = fn(current);
+        if (state.broken && next.haltedByUser && current?.haltedByUser !== true) {
+          throw new Error('一時停止の保存に失敗');
+        }
+        return next;
+      }),
+    );
+    const onResumed = vi.fn();
+    await h.controller.restore({ onResumed });
+    return { h, picked, state, onResumed };
+  }
+
+  const failureLogs = (h: Awaited<ReturnType<typeof setup>>) => ({
+    failed: h.logs.filter((l) => l.includes('自動で再開できませんでした')).length,
+    unsaved: h.logs.filter((l) => l.includes('一時停止にできませんでした')).length,
+  });
+
+  it('自動再開に失敗して一時停止を保存できないrunは、承認やpumpの後も工程を選ばず、保存できたら一時停止にする（Issue #2233）', async () => {
+    const run: TaskRun = { ...twoRunning(), planStatus: 'awaitingApproval' };
+    const { h, picked, state, onResumed } = await restoreWithUnsavedHold(run);
+
+    expect(runOf(h).haltedByUser).toBe(false);
+    const held = await h.controller.leaseStatus(RUN_ID);
+    expect(held.reloadHeld).toBe(true);
+    expect(held.reloadText).toContain('自動再開に失敗した（保存に失敗）');
+
+    // 人の承認と、そのrun自身のpump（別のrunのpumpFolderも同じ前処理を通る）
+    expect((await h.controller.approvePlan(RUN_ID, undefined, 'human')).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await h.controller.applyPendingReload(RUN_ID)).toBe(false);
+    await h.runner.pump(RUN_ID);
+    expect(picked).not.toHaveBeenCalled();
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('notStarted');
+    expect(taskOf(h, 'T1').stages.implement.attempts).toHaveLength(1);
+    // 失敗のログは1回だけ（試し直しのたびに並べない）
+    expect(failureLogs(h)).toEqual({ failed: 1, unsaved: 1 });
+
+    state.broken = false;
+    await h.runner.pump(RUN_ID);
+
+    expect(runOf(h).haltedByUser).toBe(true);
+    const status = await h.controller.leaseStatus(RUN_ID);
+    expect(status.reloadHeld).toBeUndefined();
+    expect(status.reloadText).toContain('自動再開に失敗した（保存に失敗）');
+    expect(failureLogs(h)).toEqual({ failed: 1, unsaved: 1 });
+    expect(onResumed).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it('一時停止を保存できないまま保留したrunは、「再開」で保存を伴わずに保留を解ける（Issue #2233）', async () => {
+    const { h, picked, state } = await restoreWithUnsavedHold(twoRunning());
+    expect((await h.controller.leaseStatus(RUN_ID)).reloadHeld).toBe(true);
+    expect(await h.controller.applyPendingReload(RUN_ID)).toBe(false);
+
+    const released = await h.controller.setHalted(RUN_ID, false);
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(released).toEqual({ ok: true, message: 'runの保留を解いた' });
+    // 一時停止の保存は失敗したままでも、保留は解け、人の再開として工程を選ぶ
+    expect(state.broken).toBe(true);
+    expect(runOf(h).haltedByUser).toBe(false);
+    const status = await h.controller.leaseStatus(RUN_ID);
+    expect(status.reloadHeld).toBeUndefined();
+    expect(status.reloadText).toBeUndefined();
+    expect(picked).toHaveBeenCalledWith(RUN_ID);
+    expect(await h.controller.applyPendingReload(RUN_ID)).toBe(true);
+    expect(failureLogs(h)).toEqual({ failed: 1, unsaved: 1 });
+    h.controller.dispose();
   });
 
   it('disposeの後は試し直さない', async () => {

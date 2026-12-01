@@ -171,8 +171,22 @@ export interface StartConditionCheck {
   unreadable: readonly string[];
 }
 
-/** Issueの本文・ロードマップの本文を取る口。取得できなければ`undefined`。 */
-export type StartConditionBodyReader = (issueNumber: number) => Promise<string | undefined>;
+/** 試し直しても変わらない取得の失敗（originがforgeでない等。Issue #2233）。 */
+export interface PermanentStartConditionReadFailure {
+  readonly permanentFailure: true;
+}
+
+export const PERMANENT_START_CONDITION_READ_FAILURE: PermanentStartConditionReadFailure = {
+  permanentFailure: true,
+};
+
+/**
+ * Issueの本文・ロードマップの本文を取る口。取得できなければ`undefined`（試し直す）か
+ * `PERMANENT_START_CONDITION_READ_FAILURE`（試し直さない）。
+ */
+export type StartConditionBodyReader = (
+  issueNumber: number,
+) => Promise<string | undefined | PermanentStartConditionReadFailure>;
 
 /** 本文を同時に取りに行く数の上限（ロードマップの子が多いとき、forgeのCLIを一度に起動しすぎない）。 */
 const READ_CONCURRENCY = 4;
@@ -205,18 +219,76 @@ export const START_CONDITION_READ_RETRY_DELAYS_MS: readonly number[] = [2_000, 5
 export interface StartConditionReadRetry {
   /** 失敗した後、次に試すまでの間隔。要素の数だけ試し直す。省略時は`START_CONDITION_READ_RETRY_DELAYS_MS`。 */
   delaysMs?: readonly number[];
-  sleep?: (ms: number) => Promise<void>;
+  /** 待つ口。`signal`が中止されたら待たずに戻る。 */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** 中止されたら、それ以上試し直さない（ウィンドウを閉じたとき。Issue #2233）。 */
+  signal?: AbortSignal | undefined;
 }
 
-const realSleep = (ms: number): Promise<void> =>
+const realSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal?.aborted === true) {
+      resolve();
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+
+/**
+ * 本文をまとめて読む。失敗した分（例外を含む）だけを、間隔をあけてまとめて読み直す巡回にする
+ * （Issue #2233）。待ちの合計は件数によらず間隔の和で収まる。試し直しても変わらない失敗と、
+ * 中止された後は試し直さない。読めなかった番号は結果に入れない。
+ */
+async function readBodies(
+  read: StartConditionBodyReader,
+  issueNumbers: readonly number[],
+  retry: StartConditionReadRetry,
+): Promise<ReadonlyMap<number, string>> {
+  const delays = retry.delaysMs ?? START_CONDITION_READ_RETRY_DELAYS_MS;
+  const sleep = retry.sleep ?? realSleep;
+  const { signal } = retry;
+  // `await`の間に中止されうるため、毎回読み直す（TypeScriptの絞り込みを持ち越さない）
+  const aborted = (): boolean => signal?.aborted === true;
+  const bodies = new Map<number, string>();
+  let pending = issueNumbers;
+  for (let round = 0; ; round += 1) {
+    const outcomes = await mapLimited(pending, READ_CONCURRENCY, (n) =>
+      read(n).catch((): undefined => undefined),
+    );
+    const retryable: number[] = [];
+    pending.forEach((n, i) => {
+      const outcome = outcomes[i];
+      if (typeof outcome === 'string') {
+        bodies.set(n, outcome);
+      } else if (outcome === undefined) {
+        retryable.push(n);
+      }
+    });
+    const delay = delays[round];
+    if (retryable.length === 0 || delay === undefined || aborted()) {
+      return bodies;
+    }
+    await sleep(delay, signal);
+    if (aborted()) {
+      return bodies;
+    }
+    pending = retryable;
+  }
+}
 
 /**
  * Issueごとに本文（とロードマップの本文の行）から着手条件を確かめる。渡したIssueすべての結果を返す
  * （条件が無いIssueは`conditions`と`unreadable`が空）。取得の失敗（例外を含む）は、間隔をあけて
- * 試し直し、使い切ってもまだ失敗したらそのIssueの`unreadable`に数える（Issue #2231）。
+ * 試し直し、使い切ってもまだ失敗したらそのIssueの`unreadable`に数える（Issue #2231）。試し直しは
+ * 1回の確認ごとの巡回にする（Issue #2233）。
  */
 export async function checkStartConditions(
   read: StartConditionBodyReader,
@@ -229,23 +301,16 @@ export async function checkStartConditions(
   if (unique.length === 0) {
     return checks;
   }
-  const delays = retry.delaysMs ?? START_CONDITION_READ_RETRY_DELAYS_MS;
-  const sleep = retry.sleep ?? realSleep;
-  const safeRead = async (n: number): Promise<string | undefined> => {
-    for (let attempt = 0; ; attempt += 1) {
-      const body = await read(n).catch((): undefined => undefined);
-      const delay = delays[attempt];
-      if (body !== undefined || delay === undefined) {
-        return body;
-      }
-      await sleep(delay);
-    }
-  };
-  const roadmapBody =
-    roadmapIssueNumber === undefined ? undefined : await safeRead(roadmapIssueNumber);
-  const bodies = await mapLimited(unique, READ_CONCURRENCY, safeRead);
-  unique.forEach((n, i) => {
-    const body = bodies[i];
+  const bodies = await readBodies(
+    read,
+    roadmapIssueNumber === undefined || unique.includes(roadmapIssueNumber)
+      ? unique
+      : [roadmapIssueNumber, ...unique],
+    retry,
+  );
+  const roadmapBody = roadmapIssueNumber === undefined ? undefined : bodies.get(roadmapIssueNumber);
+  unique.forEach((n) => {
+    const body = bodies.get(n);
     const unreadable = [
       ...(body === undefined ? [`Issue #${String(n)}の本文`] : []),
       ...(roadmapIssueNumber !== undefined && roadmapBody === undefined

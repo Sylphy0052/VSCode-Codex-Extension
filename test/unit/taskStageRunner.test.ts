@@ -1519,6 +1519,7 @@ describe('TaskStageRunner 一時停止と再開', () => {
               false,
             );
           });
+          return true;
         },
       });
       runners.push(second);
@@ -1526,6 +1527,20 @@ describe('TaskStageRunner 一時停止と再開', () => {
       await second.pump('run-1');
 
       expect(t.sessions).toHaveLength(1);
+    });
+
+    it('反映がfalseを返したら工程を選ばない（Issue #2233）', async () => {
+      const { t } = await reloaded();
+      const applyPendingReload = vi.fn(() => Promise.resolve(false));
+      const second = new TaskStageRunner({ ...t.deps, applyPendingReload });
+      runners.push(second);
+
+      expect(await second.pump('run-1')).toBe(true);
+
+      expect(applyPendingReload).toHaveBeenCalledWith('run-1');
+      // 再開待ちの工程も開き直さない（最初の1本だけ）
+      expect(t.sessions).toHaveLength(1);
+      expect(t.task().pause?.reload).toBe(true);
     });
   });
 });

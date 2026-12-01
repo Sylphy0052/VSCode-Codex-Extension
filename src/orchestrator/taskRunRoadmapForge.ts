@@ -16,7 +16,7 @@ import {
 } from './roadmapImport';
 import { runExclusiveOnRoadmapIssue } from './roadmapIssueSync';
 import { hashRoadmapPlanSectionContent } from './roadmapPlanHash';
-import { detectRoadmapForgeHost } from './roadmapRunForge';
+import { detectRoadmapForge, detectRoadmapForgeHost } from './roadmapRunForge';
 import type { RoadmapPlanNode } from './roadmapShared';
 import type { GitCommandRunner } from './worktree';
 
@@ -143,7 +143,12 @@ export function createTaskRunRoadmapPort(ports: {
 }
 
 export type IssueReadOutcome =
-  { kind: 'read'; issue: FetchedIssue } | { kind: 'failed'; message: string };
+  | { kind: 'read'; issue: FetchedIssue }
+  /**
+   * `permanent`は試し直しても変わらない失敗（originのURLからforgeを判別できない。Issue #2233）。
+   * gitの非0終了と`gh`・`glab`の失敗は一時的か区別できないので付けない。
+   */
+  | { kind: 'failed'; message: string; permanent?: true };
 
 /** runのリポジトリ（originのforge）から番号でIssueを読む口（`get_issue`、Issue #2037）。 */
 export type IssueReader = (workspaceRoot: string, issueNumber: number) => Promise<IssueReadOutcome>;
@@ -153,14 +158,18 @@ export function createIssueReader(ports: {
   cli: CliCommandRunner;
 }): IssueReader {
   return async (workspaceRoot, issueNumber) => {
-    const host = await detectRoadmapForgeHost(ports, workspaceRoot);
-    if (host === undefined) {
+    const detected = await detectRoadmapForge(ports, workspaceRoot);
+    if (detected.kind === 'gitFailed') {
+      return { kind: 'failed', message: 'originのURLを取得できないため、Issueを読めません' };
+    }
+    if (detected.kind === 'notForge') {
       return {
         kind: 'failed',
         message: 'originがGitHub/GitLabのリポジトリではないため、Issueを読めません',
+        permanent: true,
       };
     }
-    const issue = await fetchIssue(ports.cli, host, workspaceRoot, issueNumber);
+    const issue = await fetchIssue(ports.cli, detected.host, workspaceRoot, issueNumber);
     return issue === undefined
       ? { kind: 'failed', message: `Issue #${String(issueNumber)} を取得できませんでした` }
       : { kind: 'read', issue };
