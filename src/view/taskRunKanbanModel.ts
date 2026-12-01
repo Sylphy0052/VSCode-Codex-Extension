@@ -564,6 +564,11 @@ function toKanbanPlanReview(
   };
 }
 
+/** 承認済みで動いているrunの状態の表示。Mission Controlの保留中の読み替えも使う（Issue #2235）。 */
+export const RUNNING_RUN_STATUS_LABEL = '実行中';
+/** 一時停止中のrunの状態の表示。 */
+export const HALTED_RUN_STATUS_LABEL = '一時停止中';
+
 /** runの状態の表示（一覧用）。 */
 export function taskRunStatusLabel(run: TaskRun): string {
   if (run.finishedAt !== undefined) {
@@ -578,7 +583,7 @@ export function taskRunStatusLabel(run: TaskRun): string {
   if (run.planStatus === 'awaitingApproval') {
     return '計画の承認待ち';
   }
-  return run.haltedByUser ? '一時停止中' : '実行中';
+  return run.haltedByUser ? HALTED_RUN_STATUS_LABEL : RUNNING_RUN_STATUS_LABEL;
 }
 
 /**

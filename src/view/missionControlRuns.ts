@@ -12,6 +12,8 @@ import type {
   McRunsSnapshot,
 } from '../webview/missionControl/protocol';
 import {
+  HALTED_RUN_STATUS_LABEL,
+  RUNNING_RUN_STATUS_LABEL,
   TASK_RUN_KANBAN_COLUMNS,
   type TaskRunKanbanColumn,
   type TaskRunKanbanRun,
@@ -86,14 +88,25 @@ export function assessmentLabel(assessment: TaskRunAssessment): string {
   }
 }
 
-function runState(summary: TaskRunKanbanRunSummary, run: TaskRunKanbanRun | undefined): McRunState {
+/** 保留中のrunは工程を選ばないため、進行中・停止の判定を一時停止中と同じに読み替える（Issue #2235）。 */
+function heldAssessment(assessment: TaskRunAssessment): TaskRunAssessment {
+  return assessment.kind === 'progressing' || assessment.kind === 'stalled'
+    ? { kind: 'haltedByUser' }
+    : assessment;
+}
+
+function runState(
+  summary: TaskRunKanbanRunSummary,
+  run: TaskRunKanbanRun | undefined,
+  halted: boolean,
+): McRunState {
   if (summary.finished) {
     return 'finished';
   }
   if (summary.suspended) {
     return 'suspended';
   }
-  if (run !== undefined && (run.haltedByUser || run.planStatus === 'awaitingApproval')) {
+  if (halted || run?.planStatus === 'awaitingApproval') {
     return 'waiting';
   }
   return 'running';
@@ -118,29 +131,39 @@ function toTasks(run: TaskRunKanbanRun): McRunTask[] {
 
 /**
  * run一覧を画面の形にする。`details`は終わっていないrunの盤面（runId → 盤面）。終えたrunは
- * タスクを載せない。
+ * タスクを載せない。`heldRunIds`は、自動再開に失敗して人へ回し、一時停止を保存できていないrun
+ * （`TaskRunController.isReloadHoldUnsaved`）。一時停止中と同じく出し、画面から保留を解けるように
+ * する（Issue #2235）。
  */
 export function buildMcRuns(
   summaries: readonly TaskRunKanbanRunSummary[],
   details: ReadonlyMap<string, TaskRunKanbanRun>,
   folders: readonly string[],
   maxParallelLimit: number,
+  heldRunIds: ReadonlySet<string>,
 ): McRunsSnapshot {
   const runs = summaries.map((summary): McRun => {
     const run = details.get(summary.runId);
     const tasks = run === undefined || summary.finished ? [] : toTasks(run);
+    const held = heldRunIds.has(summary.runId);
+    const halted = run?.haltedByUser === true || held;
+    const assessment =
+      run === undefined || !held ? run?.assessment : heldAssessment(run.assessment);
     return {
       runId: summary.runId,
       label: sanitizeInlineText(summary.label, TITLE_MAX_LENGTH),
-      status: summary.status,
-      state: runState(summary, run),
-      assessment: run === undefined ? '' : assessmentLabel(run.assessment),
+      status:
+        held && summary.status === RUNNING_RUN_STATUS_LABEL
+          ? HALTED_RUN_STATUS_LABEL
+          : summary.status,
+      state: runState(summary, run, halted),
+      assessment: assessment === undefined ? '' : assessmentLabel(assessment),
       workspaceRoot: summary.workspaceRoot,
       repoLabel: path.basename(summary.workspaceRoot) || summary.workspaceRoot,
       engine: summary.engine,
       maxParallel: run?.maxParallel ?? 0,
       activeSessions: run?.activeSessions ?? 0,
-      halted: run?.haltedByUser === true,
+      halted,
       startedAt: summary.startedAt,
       inCurrentFolder: summary.inCurrentFolder,
       taskTotal: tasks.length,
