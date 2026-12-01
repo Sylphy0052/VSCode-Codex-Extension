@@ -558,6 +558,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     },
     observation,
     roadmap: createTaskRunRoadmapPort(ports),
+    readIssue: createIssueReader(ports),
     lease,
     pathExists: async (target) => {
       try {

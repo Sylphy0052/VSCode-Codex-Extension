@@ -527,7 +527,7 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
     }
   }
 
-  /** レビュー・最適化の関門の決着。失敗の関門は「やり直す」で決着させる。 */
+  /** レビュー・最適化・着手条件の関門の決着。失敗の関門は「やり直す」で決着させる。 */
   private async resolveGate(
     runId: string,
     taskId: string,
@@ -540,7 +540,8 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
     ) {
       return;
     }
-    // `close`は最適化の関門（Issue #2106）だけがここから選べる。理由が要るので人の操作として記録する
+    // `close`は最適化（Issue #2106）と着手条件（Issue #2222）の関門だけがここから選べる。
+    // 理由が要るので人の操作として記録する
     const result =
       choice === 'close'
         ? await this.deps.controller.resolveGate(
@@ -550,7 +551,9 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
             choice,
             'user',
             undefined,
-            '最適化の関門でユーザーがmergeせずに完了にした',
+            this.findCard(runId, taskId)?.gate?.kind === 'startCondition'
+              ? '着手条件の関門でユーザーが今回は外した'
+              : '最適化の関門でユーザーがmergeせずに完了にした',
           )
         : await this.deps.controller.resolveGate(runId, taskId, gateId, choice);
     if (!result.ok) {
@@ -1213,7 +1216,7 @@ const script = `
 
   function renderGate(card, gate) {
     const box = el('div', 'gate');
-    const title = gate.kind === 'reviewFindings' ? 'レビュー後の関門' : gate.kind === 'optimization' ? '最適化の関門（人だけが決着できます）' : '「' + gate.stageLabel + '」の失敗の関門';
+    const title = gate.kind === 'reviewFindings' ? 'レビュー後の関門' : gate.kind === 'optimization' ? '最適化の関門（人だけが決着できます）' : gate.kind === 'startCondition' ? '着手条件の関門（人だけが決着できます）' : '「' + gate.stageLabel + '」の失敗の関門';
     const status = gate.judging ? '（Reflexが判定中）' : gate.awaitingOrchestrator ? '（オーケストレーターが判断中）' : '（判断待ち）';
     box.appendChild(el('div', 'question-text', title + status));
     box.appendChild(el('div', 'gate-detail', gate.detail));

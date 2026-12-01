@@ -1,0 +1,286 @@
+import { findOpenGate, gateTasksDependingOnExcluded, openStartConditionGate } from './taskRunGates';
+import {
+  hasStarted,
+  isTaskDone,
+  isTaskOutOfScope,
+  listTasks,
+  type OrchestratedTask,
+  type TaskRun,
+} from './taskRunState';
+
+/**
+ * 着手条件（「データが溜まったら」など、満たすまで着手しないと決めた条件）の検出と、計画のタスクへの
+ * 関門の立て方（Issue #2222）。
+ *
+ * 検出規則（行の途中の言及は対象外。コードブロックの中は読まない）:
+ * - 行頭（字下げと太字の`**`・`__`を除く）が「着手条件:」（括弧の補足を挟んでもよい）のラベルの行。
+ *   箇条書きの記号は除かない（起票の雛形の「用語」節にある`- 着手条件: …`という定義を拾わないため）。
+ *   「着手条件を待つIssueは…」のような説明の文も拾わない（#1457の冒頭の段落に#2221・#2222が並ぶため）
+ * - 見出し（`^#{1,6}\s`）の文が「着手条件」で始まる節。条件の文は見出しと、その下の最初の段落を1行にまとめる。
+ *   「着手条件」を途中に含む見出し（例: 「runの範囲と着手条件を守らせる」）は対象外
+ *
+ * ロードマップの本文は、その子のIssue番号（`#N`）を含む行だけを見る。その行が上の規則に当たるか、
+ * 「着手条件」で始まる見出しの節にあれば、その行（と直下の字下げした行）を条件の文にする。
+ */
+
+const KEYWORD = '着手条件';
+const HEADING_PATTERN = /^#{1,6}\s+(.*)$/;
+const FENCE_PATTERN = /^\s*(```|~~~)/;
+
+interface BodyLine {
+  text: string;
+  /** 見出しの行なら見出しの文、でなければ`undefined`。 */
+  heading: string | undefined;
+  /** この行が属する節の見出しの文（最初の見出しより前は`undefined`）。 */
+  section: string | undefined;
+}
+
+/** 本文を行に分け、コードブロックの中の行を除く。見出しと節を付ける。 */
+function readLines(body: string): BodyLine[] {
+  const lines: BodyLine[] = [];
+  let inFence = false;
+  let section: string | undefined;
+  for (const text of body.split(/\r?\n/)) {
+    if (FENCE_PATTERN.test(text)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      continue;
+    }
+    const heading = HEADING_PATTERN.exec(text)?.[1]?.trim();
+    if (heading !== undefined) {
+      section = heading;
+    }
+    lines.push({ text, heading, section });
+  }
+  return lines;
+}
+
+/** 行頭の字下げと、太字の記号を除いた文。 */
+function leadingText(text: string): string {
+  return text.trimStart().replace(/^(\*\*|__)/, '');
+}
+
+/**
+ * 「着手条件: …」「着手条件（補足）: …」「**着手条件**: …」の形のラベルの行か。
+ * 「着手条件を待つIssueは…」のような、着手条件について述べた文は対象外。
+ */
+const LABEL_LINE_PATTERN = new RegExp(`^${KEYWORD}(?:[（(][^）)]*[）)])?(?:\\*\\*|__)?\\s*[:：]`);
+
+function startsWithKeyword(text: string): boolean {
+  return LABEL_LINE_PATTERN.test(leadingText(text));
+}
+
+function oneLine(text: string): string {
+  return text
+    .replace(/\*\*|__/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** 見出しの下の最初の段落（空行・次の見出しまで）。 */
+function paragraphAfter(lines: readonly BodyLine[], headingIndex: number): string {
+  const collected: string[] = [];
+  for (const line of lines.slice(headingIndex + 1)) {
+    if (line.heading !== undefined) {
+      break;
+    }
+    if (line.text.trim() === '') {
+      if (collected.length > 0) {
+        break;
+      }
+      continue;
+    }
+    collected.push(line.text.trim());
+  }
+  return collected.join(' ');
+}
+
+/** Issueの本文から着手条件の文を取り出す（出現順）。無ければ空。 */
+export function extractIssueStartConditions(body: string): string[] {
+  const lines = readLines(body);
+  const found: string[] = [];
+  lines.forEach((line, i) => {
+    if (line.heading !== undefined) {
+      if (line.heading.startsWith(KEYWORD)) {
+        const paragraph = paragraphAfter(lines, i);
+        found.push(oneLine(paragraph === '' ? line.heading : `${line.heading}: ${paragraph}`));
+      }
+      return;
+    }
+    if (startsWithKeyword(line.text)) {
+      found.push(oneLine(line.text));
+    }
+  });
+  return found;
+}
+
+function indentOf(text: string): number {
+  return text.length - text.trimStart().length;
+}
+
+/** `#N`への言及を含む行か（`#12`は`#123`に当たらない）。 */
+function mentionsIssue(text: string, issueNumber: number): boolean {
+  return new RegExp(`#${String(issueNumber)}(?!\\d)`).test(text);
+}
+
+/** 行の直下にある、より深く字下げした行（箇条書きの子）。 */
+function childLines(lines: readonly BodyLine[], index: number): string[] {
+  const base = indentOf(lines[index]?.text ?? '');
+  const children: string[] = [];
+  for (const line of lines.slice(index + 1)) {
+    if (line.heading !== undefined || line.text.trim() === '' || indentOf(line.text) <= base) {
+      break;
+    }
+    children.push(line.text.trim());
+  }
+  return children;
+}
+
+/** ロードマップの本文から、子Issue #Nの着手条件の文を取り出す（出現順）。無ければ空。 */
+export function extractRoadmapStartConditions(body: string, issueNumber: number): string[] {
+  const lines = readLines(body);
+  const found: string[] = [];
+  lines.forEach((line, i) => {
+    if (line.heading !== undefined || !mentionsIssue(line.text, issueNumber)) {
+      return;
+    }
+    const inSection = line.section?.startsWith(KEYWORD) === true;
+    if (!inSection && !startsWithKeyword(line.text)) {
+      return;
+    }
+    const text = oneLine([line.text.trim(), ...childLines(lines, i)].join(' '));
+    found.push(inSection ? `${line.section ?? ''}: ${text}` : text);
+  });
+  return found;
+}
+
+/**
+ * 1件のIssueの着手条件の確認結果。`conditions`は検出した条件の文、`unreadable`は本文を取得できなかった
+ * 出所（取得できなければ関門を立てる側に倒す）。どちらも空なら関門は要らない。
+ */
+export interface StartConditionCheck {
+  conditions: readonly string[];
+  unreadable: readonly string[];
+}
+
+/** Issueの本文・ロードマップの本文を取る口。取得できなければ`undefined`。 */
+export type StartConditionBodyReader = (issueNumber: number) => Promise<string | undefined>;
+
+/** 本文を同時に取りに行く数の上限（ロードマップの子が多いとき、forgeのCLIを一度に起動しすぎない）。 */
+const READ_CONCURRENCY = 4;
+
+async function mapLimited<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await fn(items[index] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/**
+ * Issueごとに本文（とロードマップの本文の行）から着手条件を確かめる。関門が要るIssueだけを返す。
+ * 取得の失敗（例外を含む）は、そのIssueの`unreadable`に数える。
+ */
+export async function checkStartConditions(
+  read: StartConditionBodyReader,
+  issueNumbers: readonly number[],
+  roadmapIssueNumber: number | undefined,
+): Promise<ReadonlyMap<number, StartConditionCheck>> {
+  const checks = new Map<number, StartConditionCheck>();
+  const unique = [...new Set(issueNumbers)];
+  if (unique.length === 0) {
+    return checks;
+  }
+  const safeRead = (n: number): Promise<string | undefined> =>
+    read(n).catch((): undefined => undefined);
+  const roadmapBody =
+    roadmapIssueNumber === undefined ? undefined : await safeRead(roadmapIssueNumber);
+  const bodies = await mapLimited(unique, READ_CONCURRENCY, safeRead);
+  unique.forEach((n, i) => {
+    const body = bodies[i];
+    const unreadable = [
+      ...(body === undefined ? [`Issue #${String(n)}の本文`] : []),
+      ...(roadmapIssueNumber !== undefined && roadmapBody === undefined
+        ? [`ロードマップIssue #${String(roadmapIssueNumber)}の本文`]
+        : []),
+    ];
+    const conditions = [
+      ...(body === undefined ? [] : extractIssueStartConditions(body)),
+      ...(roadmapBody === undefined ? [] : extractRoadmapStartConditions(roadmapBody, n)),
+    ];
+    if (conditions.length > 0 || unreadable.length > 0) {
+      checks.set(n, { conditions, unreadable });
+    }
+  });
+  return checks;
+}
+
+/**
+ * 着手条件を確かめる対象のタスクか。runの範囲内で、未着手・未完了の既存Issueのタスク（ロードマップで
+ * 完了済みを除く）。このrunで人が「満たした」と決着させたIssueと、関門が開いているタスクは除く。
+ */
+export function needsStartConditionCheck(run: TaskRun, task: OrchestratedTask): boolean {
+  const issue = task.existingIssueNumber;
+  return (
+    issue !== undefined &&
+    task.completedInRoadmap !== true &&
+    !isTaskDone(task) &&
+    !hasStarted(task) &&
+    !isTaskOutOfScope(run, task) &&
+    findOpenGate(task) === undefined &&
+    !(run.startConditionsMet ?? []).includes(issue)
+  );
+}
+
+function gateDetail(issueNumber: number, check: StartConditionCheck): string {
+  const parts = [
+    ...(check.conditions.length === 0
+      ? []
+      : [`Issue #${String(issueNumber)}の着手条件: ${check.conditions.join(' / ')}`]),
+    ...(check.unreadable.length === 0
+      ? []
+      : [`${check.unreadable.join('と')}を取得できず、着手条件を確かめられなかった`]),
+  ];
+  return `${parts.join('。')}。満たしていれば「満たした」、今回は着手しないなら「今回は外す」を選ぶ`;
+}
+
+/**
+ * 確かめた結果に従って、計画のタスクへ着手条件の関門を立てる（取り込み・`propose_plan`・範囲の置き換え）。
+ * 着手条件で外したタスクに依存するタスクにも立てる（出し直しで依存を足した・作り直したタスクを含む）。
+ * 状態の更新の直列の中で呼び、関門を立てるまでの間に工程が始まらないようにする。対象の判定は
+ * `needsStartConditionCheck`で確かめ直す（問い合わせの間に状態が動いていても、着手済みのタスクには立てない）。
+ */
+export function openStartConditionGates(
+  run: TaskRun,
+  checks: ReadonlyMap<number, StartConditionCheck>,
+  newId: () => string,
+  now: Date,
+): TaskRun {
+  let next = run;
+  for (const task of listTasks(run)) {
+    const issue = task.existingIssueNumber;
+    const check = issue === undefined ? undefined : checks.get(issue);
+    if (issue === undefined || check === undefined || !needsStartConditionCheck(next, task)) {
+      continue;
+    }
+    next = openStartConditionGate(
+      next,
+      task.taskId,
+      { gateId: newId(), detail: gateDetail(issue, check), issueNumber: issue },
+      now,
+    );
+  }
+  return gateTasksDependingOnExcluded(next, newId, now);
+}
