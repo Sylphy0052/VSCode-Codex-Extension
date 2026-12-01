@@ -13,8 +13,9 @@ import {
  * 関門の立て方（Issue #2222）。
  *
  * 検出規則（行の途中の言及は対象外。コードブロックの中は読まない）:
- * - 行頭（字下げと太字の`**`・`__`を除く）が「着手条件」で始まる行。箇条書きの記号は除かない
- *   （起票の雛形の「用語」節にある`- 着手条件: …`という定義を拾わないため）
+ * - 行頭（字下げと太字の`**`・`__`を除く）が「着手条件:」（括弧の補足を挟んでもよい）のラベルの行。
+ *   箇条書きの記号は除かない（起票の雛形の「用語」節にある`- 着手条件: …`という定義を拾わないため）。
+ *   「着手条件を待つIssueは…」のような説明の文も拾わない（#1457の冒頭の段落に#2221・#2222が並ぶため）
  * - 見出し（`^#{1,6}\s`）の文が「着手条件」で始まる節。条件の文は見出しと、その下の最初の段落を1行にまとめる。
  *   「着手条件」を途中に含む見出し（例: 「runの範囲と着手条件を守らせる」）は対象外
  *
@@ -61,8 +62,14 @@ function leadingText(text: string): string {
   return text.trimStart().replace(/^(\*\*|__)/, '');
 }
 
+/**
+ * 「着手条件: …」「着手条件（補足）: …」「**着手条件**: …」の形のラベルの行か。
+ * 「着手条件を待つIssueは…」のような、着手条件について述べた文は対象外。
+ */
+const LABEL_LINE_PATTERN = new RegExp(`^${KEYWORD}(?:[（(][^）)]*[）)])?(?:\\*\\*|__)?\\s*[:：]`);
+
 function startsWithKeyword(text: string): boolean {
-  return leadingText(text).startsWith(KEYWORD);
+  return LABEL_LINE_PATTERN.test(leadingText(text));
 }
 
 function oneLine(text: string): string {

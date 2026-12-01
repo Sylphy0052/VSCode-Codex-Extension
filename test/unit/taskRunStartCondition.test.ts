@@ -48,9 +48,12 @@ describe('extractIssueStartConditions', () => {
     ]);
   });
 
-  it('太字の行頭も拾う', () => {
+  it('太字の行頭と、括弧の補足を挟んだラベルも拾う', () => {
     expect(extractIssueStartConditions('**着手条件**: データが溜まったら')).toEqual([
       '着手条件: データが溜まったら',
+    ]);
+    expect(extractIssueStartConditions('着手条件（満たすまで着手しない）：要望が出たら')).toEqual([
+      '着手条件（満たすまで着手しない）：要望が出たら',
     ]);
   });
 
@@ -60,6 +63,7 @@ describe('extractIssueStartConditions', () => {
       '| 検出規則 | 行頭が「着手条件」で始まる行 |',
       '## P2 runの範囲と着手条件を守らせる',
       '- 着手条件: 「データが溜まったら」など、満たすまで着手しないと決めた条件',
+      '着手条件を待つIssueはチェックリストに載せない。',
       '```',
       '着手条件: コードの中',
       '```',
@@ -70,6 +74,8 @@ describe('extractIssueStartConditions', () => {
 
 describe('extractRoadmapStartConditions', () => {
   const roadmap = [
+    '着手条件を待つIssueはチェックリストにも載せない（原因は#2218で調べ、#2221・#2222で直す）。',
+    '',
     '## P2 runの範囲と着手条件を守らせる',
     '',
     '- [ ] #2222 P2: feat: 着手条件つきのIssueはrunで実装前に止める',
@@ -91,7 +97,7 @@ describe('extractRoadmapStartConditions', () => {
     ]);
   });
 
-  it('「着手条件」を途中に含む見出しの節の子は拾わない', () => {
+  it('「着手条件」を途中に含む見出しの節の子も、「着手条件を…」で始まる説明の文に並ぶ番号も拾わない（#1457の形）', () => {
     expect(extractRoadmapStartConditions(roadmap, 2222)).toEqual([]);
   });
 
@@ -257,10 +263,14 @@ describe('着手条件の関門（Controller経由）', () => {
       { summary: 'Reflexの承認' },
     );
     expect(byOrchestrator.ok).toBe(false);
-    expect(
-      (await h.controller.resolveGateByReview(runId, task.taskId, gateId, 'proceed', undefined))
-        .decided,
-    ).toBeUndefined();
+    const byReview = await h.controller.resolveGateByReview(
+      runId,
+      task.taskId,
+      gateId,
+      'proceed',
+      undefined,
+    );
+    expect('decided' in byReview).toBe(false);
     const byUser = await h.controller.resolveGate(runId, task.taskId, gateId, 'proceed');
     expect(byUser.ok).toBe(true);
     const after = runOf(h, runId);
