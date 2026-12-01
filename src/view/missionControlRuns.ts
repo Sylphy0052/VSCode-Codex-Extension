@@ -12,6 +12,8 @@ import type {
   McRunsSnapshot,
 } from '../webview/missionControl/protocol';
 import {
+  HALTED_RUN_STATUS_LABEL,
+  RUNNING_RUN_STATUS_LABEL,
   TASK_RUN_KANBAN_COLUMNS,
   type TaskRunKanbanColumn,
   type TaskRunKanbanRun,
@@ -86,6 +88,13 @@ export function assessmentLabel(assessment: TaskRunAssessment): string {
   }
 }
 
+/** 保留中のrunは工程を選ばないため、進行中・停止の判定を一時停止中と同じに読み替える（Issue #2235）。 */
+function heldAssessment(assessment: TaskRunAssessment): TaskRunAssessment {
+  return assessment.kind === 'progressing' || assessment.kind === 'stalled'
+    ? { kind: 'haltedByUser' }
+    : assessment;
+}
+
 function runState(
   summary: TaskRunKanbanRunSummary,
   run: TaskRunKanbanRun | undefined,
@@ -136,13 +145,19 @@ export function buildMcRuns(
   const runs = summaries.map((summary): McRun => {
     const run = details.get(summary.runId);
     const tasks = run === undefined || summary.finished ? [] : toTasks(run);
-    const halted = run?.haltedByUser === true || heldRunIds.has(summary.runId);
+    const held = heldRunIds.has(summary.runId);
+    const halted = run?.haltedByUser === true || held;
+    const assessment =
+      run === undefined || !held ? run?.assessment : heldAssessment(run.assessment);
     return {
       runId: summary.runId,
       label: sanitizeInlineText(summary.label, TITLE_MAX_LENGTH),
-      status: summary.status,
+      status:
+        held && summary.status === RUNNING_RUN_STATUS_LABEL
+          ? HALTED_RUN_STATUS_LABEL
+          : summary.status,
       state: runState(summary, run, halted),
-      assessment: run === undefined ? '' : assessmentLabel(run.assessment),
+      assessment: assessment === undefined ? '' : assessmentLabel(assessment),
       workspaceRoot: summary.workspaceRoot,
       repoLabel: path.basename(summary.workspaceRoot) || summary.workspaceRoot,
       engine: summary.engine,

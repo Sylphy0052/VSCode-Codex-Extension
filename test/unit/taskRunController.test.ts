@@ -2647,6 +2647,15 @@ describe('着手条件を読む間にウィンドウを閉じた人の操作（I
       run: { ...makeRun([waiting]), planStatus: 'awaitingApproval' },
       operate: (c) => c.approvePlan(RUN_ID, undefined, 'human'),
     },
+    {
+      // 人の「開始」（`startRoadmapRun`）が初期計画を置くのと同じ受け付けの経路
+      name: '計画の受け付け',
+      run: drafting(),
+      operate: (c) =>
+        c.proposePlan(RUN_ID, {
+          tasks: planArgs('a').tasks.map((t) => ({ ...t, existingIssueNumber: 101 })),
+        }),
+    },
   ];
 
   it.each(operations)('$nameは失敗し、関門も操作も保存しない', async ({ run, operate }) => {

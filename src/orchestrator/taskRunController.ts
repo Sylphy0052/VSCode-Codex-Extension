@@ -693,6 +693,11 @@ export class TaskRunController {
         .flatMap((t) => (t.existingIssueNumber === undefined ? [] : [t.existingIssueNumber]))
         .filter((n) => scope === undefined || scope.includes(n)),
     );
+    // 閉じて打ち切った読み取りの結果では、計画も関門も保存しない。人の「開始」が置く初期計画も
+    // ここを通る（Issue #2235）
+    if (this.disposed) {
+      return this.closedWhileReading(runId);
+    }
     let failure: string | undefined;
     let assigned: ReadonlyMap<string, string> = new Map();
     let autoApproved = false;
