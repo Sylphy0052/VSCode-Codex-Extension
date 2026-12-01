@@ -606,7 +606,8 @@ export const START_CONDITION_DETAIL_SUFFIX = '「今回は外す」を選ぶ';
 /**
  * Issue #2226より前の版が、Issueの着手条件の関門の内容の末尾へ` / `で書き足した文。末尾の固定の文より
  * 後ろだけを見る（それより前は外部由来の文を含む）。切り詰めた内容（「…」で終わる）は固定の文が落ちて
- * 外部由来の文の中の同じ文を末尾と取り違えうるので、何も拾わない。
+ * 外部由来の文の中の同じ文を末尾と取り違えうるので、何も拾わない。途中に完結した書き足し文があっても、
+ * 長い本文だけで同じ内容を作れて区別できないので認めない（依存の関門がもう1回立つ安全側）。
  */
 function appendedNotes(detail: string): string[] {
   const at = detail.lastIndexOf(START_CONDITION_DETAIL_SUFFIX);
