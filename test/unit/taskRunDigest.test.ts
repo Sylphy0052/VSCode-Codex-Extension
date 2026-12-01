@@ -244,6 +244,7 @@ describe('tallyTaskRun（LLMを呼ばない純関数）', () => {
     };
     expect(tallyTaskRun(run)).toEqual({
       taskCount: 3,
+      outOfScopeTaskCount: 0,
       doneTaskCount: 1,
       reviewedTaskCount: 2,
       passedReviewCount: 1,

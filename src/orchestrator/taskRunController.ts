@@ -78,6 +78,10 @@ import {
   getTask,
   joinSummaries,
   isTaskDone,
+  isTaskOutOfScope,
+  type OrchestratedTask,
+  listTasksInScope,
+  setTaskRunScope,
   isTaskRunActive,
   isValidMaxParallel,
   listTasks,
@@ -253,6 +257,7 @@ const REJECTION_MESSAGES: Record<StartStageRejection, string> = {
   unknownTask: 'そのタスクは計画に無い',
   planNotApproved: '計画がまだユーザーに承認されていない',
   runFinished: 'このrunは終わっている',
+  outOfScope: 'このタスクはrunの範囲外のため始めない（範囲はロードマップrunの起動時に指定される）',
   taskDone: 'このタスクはすべての工程を終えている',
   notCurrentStage:
     'その工程はこのタスクの現在の工程ではない（get_run_stateで現在の工程を確かめる）',
@@ -604,7 +609,7 @@ export class TaskRunController {
             reviewedAt: this.now().toISOString(),
           });
           if (approve) {
-            proposed = approveTaskPlan(proposed, 'orchestrator');
+            proposed = this.finishScopedRunIfDone(approveTaskPlan(proposed, 'orchestrator'));
             autoApproved = true;
           }
         } else {
@@ -755,10 +760,18 @@ export class TaskRunController {
    * 書き込みの間に割り込まれないよう、`updateRun`の更新関数の中（storeの書き込みの直列の中）で呼ぶ。
    */
   private findIssueConflict(run: TaskRun, tasks?: readonly PlanTaskInput[]): string | undefined {
+    // 範囲外の子Issue（Issue #2221）は実装しないため、どちらのrunにあっても重なってよい
+    const idle = new Set(
+      listTasks(run)
+        .filter((t) => isTaskOutOfScope(run, t))
+        .map((t) => t.existingIssueNumber),
+    );
+    const planned: readonly PlanTaskInput[] | readonly OrchestratedTask[] = tasks ?? listTasks(run);
     const plannedIssueNumbers = new Set(
-      (tasks ?? listTasks(run))
+      planned
         // ロードマップで完了済みの子Issue（Issue #1623）は実装しないため、他のrunと重なってよい
         .filter((t) => t.completedInRoadmap !== true)
+        .filter((t) => !('outOfScope' in t) && !idle.has(t.existingIssueNumber))
         .map((t) => t.existingIssueNumber)
         .filter((n): n is number => n !== undefined),
     );
@@ -770,7 +783,7 @@ export class TaskRunController {
       ) {
         continue;
       }
-      for (const task of listTasks(other)) {
+      for (const task of listTasksInScope(other)) {
         if (isTaskDone(task)) {
           continue;
         }
@@ -814,7 +827,7 @@ export class TaskRunController {
         return r;
       }
       conflict = this.findIssueConflict(r);
-      return conflict === undefined ? approveTaskPlan(r, approver) : r;
+      return conflict === undefined ? this.finishScopedRunIfDone(approveTaskPlan(r, approver)) : r;
     });
     if (changed) {
       return {
@@ -830,6 +843,12 @@ export class TaskRunController {
     }
     if (next?.planStatus !== 'approved') {
       return { ok: false, message: '承認待ちの計画がありません' };
+    }
+    if (next.finishedAt !== undefined) {
+      return {
+        ok: true,
+        message: '計画を承認した。範囲内のタスクがすべて終わっているためrunを終えた',
+      };
     }
     this.pumpLater(runId);
     return { ok: true, message: '計画を承認した' };
@@ -1099,6 +1118,8 @@ export class TaskRunController {
      * 呼び出し側が決める。どちらも無ければ`undefined`で、goalを置かない（固定文は入れない）。
      */
     goal?: TaskRunGoal | undefined;
+    /** このrunで着手する子Issue（Issue #2221）。省けば全子Issue。呼び出し側が子Issueと照らす。 */
+    scope?: readonly number[] | undefined;
   }): Promise<StartTaskRunOutcome & { planMessage?: ControllerResult }> {
     const closedIssueNumbers = await findClosedRoadmapChildren(
       (n) => this.deps.observation.fetchIssueState(input.workspaceRoot, n),
@@ -1110,6 +1131,7 @@ export class TaskRunController {
       planNodes: input.planNodes,
       planSectionHash: input.planSectionHash,
       closedIssueNumbers,
+      scope: input.scope,
       now: this.now(),
     });
     const started = await this.startQueue.enqueue(async (): Promise<StartTaskRunOutcome> => {
@@ -1132,6 +1154,7 @@ export class TaskRunController {
           issueNumber: input.roadmapIssueNumber,
           title: sanitizeInlineText(input.roadmapTitle, MAX_PLAN_TITLE_LENGTH),
           snapshot: plan.snapshot,
+          ...(input.scope === undefined ? {} : { scope: [...input.scope] }),
         },
         ...(input.goal === undefined ? {} : { goal: input.goal }),
         runId: this.newId(),
@@ -1145,6 +1168,61 @@ export class TaskRunController {
       return started;
     }
     return { ...started, planMessage: await this.applyPlan(started.runId, plan.tasks) };
+  }
+
+  /**
+   * 範囲を持つrunで範囲内のタスクがすべて終わっていれば終える（Issue #2221）。範囲を狭める・
+   * 承認する・再開するだけで範囲内が終わることがあり、工程の完了（`finishTaskRunIfDone`の通常の
+   * 呼び出し元）を経ないため。中断中のrunは終えない（終えると再開できなくなる）。
+   */
+  private finishScopedRunIfDone(run: TaskRun): TaskRun {
+    return run.roadmap?.scope === undefined || run.suspendedAt !== undefined
+      ? run
+      : finishTaskRunIfDone(run, this.now());
+  }
+
+  /**
+   * ロードマップrunの範囲を置き換える（Issue #2221）。着手済みのタスクは範囲に関係なく進む。
+   * 範囲へ入るタスクのIssueを別のrunが扱っていれば置き換えない。
+   */
+  async setRoadmapScope(runId: string, scope: readonly number[]): Promise<ControllerResult> {
+    const leased = await this.ensureLease(runId);
+    if (!leased.ok) {
+      return leased;
+    }
+    const list = scope.map((n) => `#${String(n)}`).join(', ');
+    let failure: string | undefined;
+    const next = await this.updateRun(runId, (r) => {
+      const scoped = setTaskRunScope(r, scope);
+      if (scoped === r) {
+        return r;
+      }
+      failure = this.findIssueConflict(scoped);
+      return failure === undefined
+        ? this.finishScopedRunIfDone(
+            withRoadmapNotices(
+              scoped,
+              [{ kind: 'warning', body: `runの範囲を置き換えた: ${list}` }],
+              this.now(),
+              () => this.newId(),
+            ),
+          )
+        : r;
+    });
+    if (next === undefined) {
+      return { ok: false, message: 'runが見つからない' };
+    }
+    if (failure !== undefined) {
+      return { ok: false, message: `範囲を置き換えられない: ${failure}` };
+    }
+    if (next.finishedAt !== undefined) {
+      return {
+        ok: true,
+        message: `runの範囲を${list}にした。範囲内のタスクがすべて終わっているためrunを終えた`,
+      };
+    }
+    this.pumpLater(runId);
+    return { ok: true, message: `runの範囲を${list}にした` };
   }
 
   /**
@@ -1281,9 +1359,17 @@ export class TaskRunController {
       if (!leased.ok) {
         return leased;
       }
-      await this.updateRun(runId, (r) =>
-        r.finishedAt === undefined ? setTaskRunHaltedByUser(resumeTaskRun(r), false) : r,
+      const resumed = await this.updateRun(runId, (r) =>
+        r.finishedAt === undefined
+          ? this.finishScopedRunIfDone(setTaskRunHaltedByUser(resumeTaskRun(r), false))
+          : r,
       );
+      if (resumed?.finishedAt !== undefined) {
+        return {
+          ok: true,
+          message: 'runを再開したが、範囲内のタスクがすべて終わっているため終えた',
+        };
+      }
       this.pumpLater(runId);
       return { ok: true, message: 'runを再開した' };
     });

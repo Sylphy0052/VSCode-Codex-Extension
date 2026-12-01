@@ -29,6 +29,7 @@ import {
 } from '../config';
 import type { Logger } from '../log';
 import type { CliCommandRunner } from '../orchestrator/forge';
+import { parseIssueNumbersInput } from '../orchestrator/messaging';
 import { DEFAULT_PLAN_APPROVE_THRESHOLD } from '../orchestrator/planReflexReview';
 import {
   describeResourceChange,
@@ -827,6 +828,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
             folder?: unknown;
             engine?: unknown;
             issueNumber?: unknown;
+            issueNumbers?: unknown;
             goal?: unknown;
             reason?: unknown;
           }
@@ -849,10 +851,15 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
       if (!goal.ok) {
         return { accepted: false, reason: goal.message };
       }
+      const issueNumbers = parseIssueNumbersInput(input.issueNumbers);
+      if (!issueNumbers.ok) {
+        return { accepted: false, reason: issueNumbers.reason };
+      }
       return startRoadmapRunFromChat(roadmapStartDeps(engine), {
         folder,
         engine,
         issueNumber: parseIssueNumber(input.issueNumber),
+        issueNumbers: issueNumbers.value,
         maxParallel: Math.min(readTaskRunMaxParallelPerFolder(), MAX_TASK_RUN_PARALLEL),
         goal: goal.value,
         goalReason:

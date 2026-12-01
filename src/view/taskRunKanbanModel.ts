@@ -22,6 +22,7 @@ import {
   DEPENDENCY_GATED_STAGES,
   hasStarted,
   isTaskDone,
+  isTaskOutOfScope,
   isTaskPlanApproved,
   isTaskRunActive,
   listTasks,
@@ -336,6 +337,9 @@ function stageBadges(
   }
   if (record.status !== 'notStarted') {
     return [];
+  }
+  if (isTaskOutOfScope(run, task)) {
+    return [{ label: '範囲外（始めない）', tone: '' }];
   }
   // 着手済みで内容を変えたタスクは工程の列に残るので、承認まで次の工程を始めないことを示す（Issue #2028）
   if (!isTaskPlanApproved(run, task)) {

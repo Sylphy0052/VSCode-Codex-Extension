@@ -39,6 +39,8 @@ import {
 import {
   currentStage,
   isTaskDone,
+  isTaskOutOfScope,
+  getTask,
   isTaskPlanApproved,
   isValidTaskId,
   listTasks,
@@ -1095,6 +1097,12 @@ export function formatTaskRunState(
       `ロードマップ: Issue #${String(run.roadmap.issueNumber)} ${inline(run.roadmap.title, STATE_TITLE_MAX_LENGTH)}` +
         `（子Issue ${String(snapshot.children.length)}件、うち完了${String(snapshot.children.filter((c) => c.completed).length)}件。${snapshot.readAt}に読んだ）`,
     );
+    if (run.roadmap.scope !== undefined) {
+      lines.push(
+        `  範囲: ${run.roadmap.scope.map((n) => `#${String(n)}`).join(', ')}` +
+          '（外の既存のIssueのタスクは始めず、propose_planで足せない。完了の判定でも数えない）',
+      );
+    }
     // 読み直しで知った子Issueの完了（[x]またはclose）は、propose_planで計画を出し直すまでタスクへ反映されない。
     // その間は完了数と完了済みのタスクの数が食い違って見えるため、出し直し待ちのIssueを添える。
     // runがmergeを見届けた子Issueは除く（後片付けの結果次第でmergeCleanupがdoneにならないため、
@@ -1340,6 +1348,12 @@ function formatFinishedTaskLine(task: OrchestratedTask): string {
   return parts.join(' / ');
 }
 
+/** 終わっていない依存先の印。範囲外（Issue #2221）なら待っても進まないことを示す。 */
+function unmetLabel(run: TaskRun, taskId: string): string {
+  const dep = getTask(run, taskId);
+  return dep !== undefined && isTaskOutOfScope(run, dep) ? '(未・範囲外)' : '(未)';
+}
+
 /**
  * タスク1件の行。`detail`（taskIdsで指定したとき）なら工程の要約・reviewの要約・残った指摘・
  * 未実測の場面の全文を載せ、既定ではreviewの数と要約のある工程だけを載せる（Issue #2192 仕様6）。
@@ -1359,7 +1373,7 @@ function formatTaskLines(
   if (task.dependsOn.length > 0) {
     const unmet = new Set(unmetTaskDependencies(run, task));
     lines.push(
-      `  依存: ${task.dependsOn.map((d) => `${d}${unmet.has(d) ? '(未)' : '(済)'}`).join(' ')}`,
+      `  依存: ${task.dependsOn.map((d) => `${d}${unmet.has(d) ? unmetLabel(run, d) : '(済)'}`).join(' ')}`,
     );
   }
   if (task.issueNumber !== undefined) {
@@ -1368,6 +1382,9 @@ function formatTaskLines(
         ? ''
         : '（既存のIssue。Issue計画とIssue作成は飛ばした）';
     lines.push(`  Issue: #${String(task.issueNumber)}${existing}`);
+  }
+  if (isTaskOutOfScope(run, task)) {
+    lines.push('  範囲外（始めない。提案で省いても計画に残る）');
   }
   if (task.completedInRoadmap === true) {
     lines.push('  ロードマップで完了済み（全工程を飛ばした。提案で省いても計画に残る）');

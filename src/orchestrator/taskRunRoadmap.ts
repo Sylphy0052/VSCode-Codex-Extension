@@ -29,6 +29,8 @@ export interface RoadmapInitialPlanInput {
   planSectionHash: string | undefined;
   /** `- [ ]`のままcloseされている子Issue。完了済みとして置く。 */
   closedIssueNumbers: ReadonlySet<number>;
+  /** このrunで着手する子Issue（Issue #2221）。省けば全子Issue。 */
+  scope?: readonly number[] | undefined;
   now: Date;
 }
 
@@ -40,7 +42,7 @@ export interface RoadmapInitialPlan {
 /**
  * 子Issueを計画のタスクへ変える。`- [ ] #N`は既存Issueのタスク、`- [x] #N`とcloseされた子は
  * 完了済みのタスクにする。計画区画があれば依存と並び順をそこから取る（区画は子と1対1で
- * 検証済みの前提。`validateRoadmapPlan`）。
+ * 検証済みの前提。`validateRoadmapPlan`）。範囲があれば、外の未完了の子は`outOfScope`のタスクにする。
  */
 export function buildRoadmapInitialPlan(input: RoadmapInitialPlanInput): RoadmapInitialPlan {
   const completed = new Set(
@@ -70,11 +72,16 @@ export function buildRoadmapInitialPlan(input: RoadmapInitialPlanInput): Roadmap
       : dependsOn.filter((n) => byNumber.has(n)).map(roadmapTaskKey),
     existingIssueNumber: child.issueNumber,
     ...(completed.has(child.issueNumber) ? { completedInRoadmap: true as const } : {}),
+    ...(input.scope !== undefined &&
+    !input.scope.includes(child.issueNumber) &&
+    !completed.has(child.issueNumber)
+      ? { outOfScope: true as const }
+      : {}),
   }));
   return { tasks, snapshot: buildRoadmapSnapshot(input) };
 }
 
-export type RoadmapSnapshotInput = Omit<RoadmapInitialPlanInput, 'roadmapIssueNumber'>;
+export type RoadmapSnapshotInput = Omit<RoadmapInitialPlanInput, 'roadmapIssueNumber' | 'scope'>;
 
 /** 読んだロードマップを、次に読み直したときの差分の基準（`TaskRun.roadmap.snapshot`）にする。 */
 export function buildRoadmapSnapshot(input: RoadmapSnapshotInput): TaskRunRoadmapSnapshot {
@@ -108,6 +115,8 @@ export interface OwnRoadmapChanges {
   taskIssueNumbers: ReadonlySet<number>;
   /** このrunでmergeまで済んだタスクのIssue番号（`[x]`にした行が「close」に見えるため）。 */
   mergedIssueNumbers: ReadonlySet<number>;
+  /** runの範囲（Issue #2221）。範囲外の既存Issueは`propose_plan`で足せないため、追加の知らせ方を変える。 */
+  scope?: readonly number[] | undefined;
 }
 
 /**
@@ -131,7 +140,10 @@ export function diffRoadmapSnapshots(
       kind: 'childrenAdded',
       body:
         `ロードマップに子Issueが追加されました: ${formatIssueList(added)}。` +
-        '計画に入れるならpropose_planで既存Issue（existingIssueNumber）のタスクとして足してください',
+        (own.scope === undefined
+          ? '計画に入れるならpropose_planで既存Issue（existingIssueNumber）のタスクとして足してください'
+          : 'このrunの範囲の外のため、propose_planでは足せません。入れるなら、チャットで' +
+            'start_roadmap_orchestratorを広げたissueNumbersで呼び直すよう人に頼んでください'),
     });
   }
   const removed = before.children.map((c) => c.issueNumber).filter((n) => !afterNumbers.has(n));

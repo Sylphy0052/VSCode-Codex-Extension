@@ -40,6 +40,7 @@ export async function startRoadmapOrchestratorFromTool(
         folder,
         engine: host.engine,
         ...(args.roadmapIssueNumber === undefined ? {} : { issueNumber: args.roadmapIssueNumber }),
+        ...(args.issueNumbers === undefined ? {} : { issueNumbers: args.issueNumbers }),
         // 既存runの目的を直すときの理由として、goalと一緒に起動の理由も渡す（Issue #2193）
         ...(args.goal === undefined
           ? {}
@@ -69,7 +70,13 @@ export async function startRoadmapOrchestratorFromTool(
       ? `既存のrun ${result.runId ?? ''}を読み直させました`
       : `run ${result.runId ?? ''}を起動しました`
     : `起動しませんでした（${result.reason}）`;
-  host.note(`オーケストレータモード: ${outcome}。理由: ${reason}${formatGoalNote(args, result)}`);
+  const scope =
+    result.accepted && args.issueNumbers !== undefined
+      ? `。範囲: ${args.issueNumbers.map((n) => `#${String(n)}`).join(', ')}`
+      : '';
+  host.note(
+    `オーケストレータモード: ${outcome}。理由: ${reason}${scope}${formatGoalNote(args, result)}`,
+  );
   host.log(`start_roadmap_orchestrator: ${outcome}`);
   return result;
 }

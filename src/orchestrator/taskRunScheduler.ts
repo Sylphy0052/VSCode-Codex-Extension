@@ -18,8 +18,10 @@ import {
   getTask,
   isReopenedWithoutProgress,
   isTaskDone,
+  isTaskOutOfScope,
   isTaskPlanApproved,
   listTasks,
+  listTasksInScope,
   type OrchestratedTask,
   type TaskRun,
   type TaskStage,
@@ -60,6 +62,30 @@ export function unmetTaskDependencies(run: TaskRun, task: OrchestratedTask): str
 }
 
 /**
+ * 依存先が範囲外で終わっていないため始まらない、範囲内のタスク（Issue #2221）。依存が効く工程を
+ * まだ始めていないものに限る。
+ */
+export function listOutOfScopeBlockers(
+  run: TaskRun,
+): { task: OrchestratedTask; blockers: OrchestratedTask[] }[] {
+  return listTasksInScope(run).flatMap((task) => {
+    const stage = currentStage(task);
+    if (
+      stage === undefined ||
+      !DEPENDENCY_GATED_STAGES.includes(stage) ||
+      task.stages[stage].status !== 'notStarted'
+    ) {
+      return [];
+    }
+    const blockers = unmetTaskDependencies(run, task).flatMap((id) => {
+      const dep = getTask(run, id);
+      return dep !== undefined && isTaskOutOfScope(run, dep) ? [dep] : [];
+    });
+    return blockers.length === 0 ? [] : [{ task, blockers }];
+  });
+}
+
+/**
  * タスクが計画の承認済みで、run全体が動いている。計画の出し直しで承認待ちに戻っても、
  * 前回承認した内容のまま残るタスクは進める（Issue #2028）。
  */
@@ -68,13 +94,16 @@ function isTaskAccepting(run: TaskRun, task: OrchestratedTask): boolean {
 }
 
 /**
- * 現在の工程を始められる状態か。前の工程が終わり（`currentStage`がそれを表す）、未着手で、
+ * 現在の工程を始められる状態か。runの範囲内で、前の工程が終わり（`currentStage`がそれを表す）、未着手で、
  * 止まっておらず、判断の関門（`taskRunGates.ts`）が開いておらず、「実装とPR作成」なら依存先が
  * すべて終わっている。
  */
 function isStageStartable(run: TaskRun, task: OrchestratedTask): boolean {
   const stage = currentStage(task);
   if (stage === undefined || task.stages[stage].status !== 'notStarted') {
+    return false;
+  }
+  if (isTaskOutOfScope(run, task)) {
     return false;
   }
   if (task.attention !== 'none' || findOpenGate(task) !== undefined) {
@@ -198,6 +227,7 @@ export type StartStageRejection =
   | 'unknownTask'
   | 'planNotApproved'
   | 'runFinished'
+  | 'outOfScope'
   | 'taskDone'
   | 'notCurrentStage'
   | 'alreadyRunning'
@@ -236,6 +266,9 @@ export function decideStageStart(
   }
   if (run.finishedAt !== undefined) {
     return reject('runFinished');
+  }
+  if (isTaskOutOfScope(run, task)) {
+    return reject('outOfScope');
   }
   const current = currentStage(task);
   if (current === undefined) {
@@ -309,7 +342,7 @@ export function assessTaskRun(run: TaskRun): TaskRunAssessment {
   if (run.planStatus !== 'approved') {
     return { kind: 'planPending', planStatus: run.planStatus };
   }
-  const tasks = listTasks(run);
+  const tasks = listTasksInScope(run);
   const allDone = tasks.every(isTaskDone);
   // 未完了のタスクがあれば通常どおり進み具合を判定する（`finishTaskRunIfDone`と同じ順序）
   if (allDone && isReopenedWithoutProgress(run)) {
@@ -335,7 +368,9 @@ export function assessTaskRun(run: TaskRun): TaskRunAssessment {
  */
 function assessWhileAwaitingApproval(run: TaskRun): TaskRunAssessment {
   const pending: TaskRunAssessment = { kind: 'planPending', planStatus: 'awaitingApproval' };
-  const tasks = listTasks(run).filter((task) => !isTaskDone(task) && isTaskPlanApproved(run, task));
+  const tasks = listTasksInScope(run).filter(
+    (task) => !isTaskDone(task) && isTaskPlanApproved(run, task),
+  );
   if (tasks.length === 0) {
     return pending;
   }

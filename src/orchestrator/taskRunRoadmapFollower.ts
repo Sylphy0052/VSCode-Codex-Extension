@@ -8,6 +8,7 @@ import {
   buildRoadmapSnapshot,
   diffRoadmapSnapshots,
   taskIssueNumber,
+  type OwnRoadmapChanges,
   type RoadmapChangeDraft,
 } from './taskRunRoadmap';
 import {
@@ -325,10 +326,7 @@ export function withRoadmapNotices(
   };
 }
 
-function ownRoadmapChanges(run: TaskRun): {
-  taskIssueNumbers: ReadonlySet<number>;
-  mergedIssueNumbers: ReadonlySet<number>;
-} {
+function ownRoadmapChanges(run: TaskRun): OwnRoadmapChanges {
   const tasks = Object.values(run.tasks);
   const numbered = (list: typeof tasks): Set<number> =>
     new Set(list.map((t) => taskIssueNumber(t)).filter((n): n is number => n !== undefined));
@@ -342,6 +340,7 @@ function ownRoadmapChanges(run: TaskRun): {
         ),
       ),
     ]),
+    scope: run.roadmap?.scope,
   };
 }
 
