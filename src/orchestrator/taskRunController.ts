@@ -1273,6 +1273,42 @@ export class TaskRunController {
   }
 
   /**
+   * 範囲内で着手条件を確かめる対象（`needsStartConditionCheck`）のタスクのIssueを読む（Issue #2226）。
+   * 関門は呼び出し側が状態の更新の直列の中で`openStartConditionGates`で立てる。
+   */
+  private readStartConditionsInScope(
+    run: TaskRun | undefined,
+  ): Promise<ReadonlyMap<number, StartConditionCheck>> {
+    const targets =
+      run === undefined
+        ? []
+        : listTasks(run).flatMap((t) =>
+            t.existingIssueNumber !== undefined && needsStartConditionCheck(run, t)
+              ? [t.existingIssueNumber]
+              : [],
+          );
+    return this.readStartConditions(run, targets);
+  }
+
+  /**
+   * 範囲内の未確認のタスクの着手条件を確かめ、要るタスクに関門を立てる（Issue #2226）。範囲を省いて
+   * 既存のrunを使い直すとき、#2222より前の版で作ったrunのタスクが一度も確かめられずに始まらないようにする。
+   */
+  async checkStartConditionsInScope(runId: string): Promise<ControllerResult> {
+    const leased = await this.ensureLease(runId);
+    if (!leased.ok) {
+      return leased;
+    }
+    const checks = await this.readStartConditionsInScope(this.deps.store.find(runId));
+    const next = await this.updateRun(runId, (r) =>
+      openStartConditionGates(r, checks, () => this.newId(), this.now()),
+    );
+    return next === undefined
+      ? { ok: false, message: 'runが見つからない' }
+      : { ok: true, message: '' };
+  }
+
+  /**
    * 範囲を持つrunで範囲内のタスクがすべて終わっていれば終える（Issue #2221）。範囲を狭める・
    * 承認する・再開するだけで範囲内が終わることがあり、工程の完了（`finishTaskRunIfDone`の通常の
    * 呼び出し元）を経ないため。中断中のrunは終えない（終えると再開できなくなる）。
@@ -1293,31 +1329,29 @@ export class TaskRunController {
       return leased;
     }
     const list = scope.map((n) => `#${String(n)}`).join(', ');
-    // 範囲へ入るタスクの着手条件を確かめる（Issue #2222）。範囲外のタスクには取り込み時に確かめていない
+    // 範囲内の未確認のタスクの着手条件をすべて確かめる（Issue #2222・#2226）。範囲外だったタスクに加え、
+    // 範囲の無いrunや#2222より前の版で作ったrunのタスクも確かめていないことがある。同じ範囲を渡したときも確かめる
     const current = this.deps.store.find(runId);
-    const entering =
-      current === undefined
-        ? []
-        : listTasks(current).filter(
-            (t) =>
-              isTaskOutOfScope(current, t) &&
-              needsStartConditionCheck(setTaskRunScope(current, scope), t),
-          );
-    const startConditions = await this.readStartConditions(
-      current,
-      entering.flatMap((t) => (t.existingIssueNumber === undefined ? [] : [t.existingIssueNumber])),
+    const startConditions = await this.readStartConditionsInScope(
+      current === undefined ? undefined : setTaskRunScope(current, scope),
     );
     let failure: string | undefined;
     const next = await this.updateRun(runId, (r) => {
       const scoped = setTaskRunScope(r, scope);
+      const gated = openStartConditionGates(
+        scoped,
+        startConditions,
+        () => this.newId(),
+        this.now(),
+      );
       if (scoped === r) {
-        return r;
+        return gated;
       }
       failure = this.findIssueConflict(scoped);
       return failure === undefined
         ? this.finishScopedRunIfDone(
             withRoadmapNotices(
-              openStartConditionGates(scoped, startConditions, () => this.newId(), this.now()),
+              gated,
               [{ kind: 'warning', body: `runの範囲を置き換えた: ${list}` }],
               this.now(),
               () => this.newId(),
@@ -1475,9 +1509,17 @@ export class TaskRunController {
       if (!leased.ok) {
         return leased;
       }
+      // 中断の間に版が上がった（#2222より前に作った）runは、範囲内のタスクの着手条件を確かめていない
+      // ことがあるため、再開と同じ更新で関門を立てる（Issue #2226）
+      const checks = await this.readStartConditionsInScope(this.deps.store.find(runId));
       const resumed = await this.updateRun(runId, (r) =>
         r.finishedAt === undefined
-          ? this.finishScopedRunIfDone(setTaskRunHaltedByUser(resumeTaskRun(r), false))
+          ? this.finishScopedRunIfDone(
+              setTaskRunHaltedByUser(
+                resumeTaskRun(openStartConditionGates(r, checks, () => this.newId(), this.now())),
+                false,
+              ),
+            )
           : r,
       );
       if (resumed?.finishedAt !== undefined) {
@@ -1783,6 +1825,12 @@ export class TaskRunController {
       await this.haltForDisabledReload(runId);
       return;
     }
+    // 自動再開は人の操作なしに工程を始めるため、範囲内の未確認のタスクの着手条件を先に確かめる
+    // （Issue #2226）。`pump`は反映が済むまで工程を選ばない。関門を開いたことはKanbanとOrchestratorへ知らせる
+    const checks = await this.readStartConditionsInScope(run);
+    await this.updateRun(runId, (r) =>
+      openStartConditionGates(r, checks, () => this.newId(), this.now()),
+    );
     const next = await this.deps.store.update(runId, (current) =>
       applyReloadAutoResume(current ?? run, this.now()),
     );

@@ -7,6 +7,7 @@ import { tallyTaskRun } from '../../src/orchestrator/taskRunDigest';
 import { buildEndReviewJudgeState } from '../../src/orchestrator/taskRunEndReview';
 import { diffRoadmapSnapshots } from '../../src/orchestrator/taskRunRoadmap';
 import { listStagesAwaitingDecision } from '../../src/orchestrator/taskRunScheduler';
+import { findOpenGate } from '../../src/orchestrator/taskRunGates';
 import { listTasks, type TaskRun } from '../../src/orchestrator/taskRunState';
 import { TaskRunStore } from '../../src/orchestrator/taskRunStore';
 import type { MementoLike } from '../../src/util/memento';
@@ -239,5 +240,155 @@ describe('集計と知らせ', () => {
     expect(scoped[0]?.body).toContain('propose_planでは足せません');
     const unscoped = diffRoadmapSnapshots(snapshot, after, own);
     expect(unscoped[0]?.body).toContain('propose_planで既存Issue');
+  });
+});
+
+describe('範囲を使い直す・再開するときの着手条件の確認（Issue #2226 再現手順2）', () => {
+  /** #101は本文に着手条件がある。#102は無い。依存は無い。 */
+  const conditionInput = {
+    workspaceRoot: '/repo',
+    engine: 'claude' as const,
+    maxParallel: 2,
+    roadmapIssueNumber: 100,
+    roadmapTitle: 'RM',
+    children: [
+      { issueNumber: 101, title: '子1', checked: false },
+      { issueNumber: 102, title: '子2', checked: false },
+    ],
+    planNodes: [
+      { issueNumber: 101, dependsOn: [], wave: undefined },
+      { issueNumber: 102, dependsOn: [], wave: undefined },
+    ],
+    planSectionHash: 'h',
+  };
+  const bodies: Record<number, string> = {
+    100: '## P2\n\n- [ ] #101\n- [ ] #102\n',
+    101: '着手条件: データが溜まったら\n',
+    102: '本文',
+  };
+
+  /**
+   * 同じ保存先を読む別のControllerを作る。`readIssue`の無いControllerは着手条件を確かめないので、
+   * #2222より前の版で作ったrunの代わりにする。
+   */
+  function controllerOn(
+    mem: MementoLike,
+    options: { readIssue: boolean; autoResume?: boolean },
+  ): { controller: TaskRunController; store: TaskRunStore } {
+    const store = new TaskRunStore(mem);
+    let seq = 0;
+    const controller = new TaskRunController({
+      store,
+      runner: {
+        pump: vi.fn().mockResolvedValue(true),
+        stopStage: vi.fn().mockResolvedValue(true),
+        cleanupRestoredTask: vi.fn().mockResolvedValue(undefined),
+      } as never,
+      modelCatalog: () => ({ models: [], fallbackEfforts: [] }),
+      recommendStageSettings: () => Promise.resolve(undefined),
+      observation: {
+        fetchIssueState: () => Promise.resolve('open'),
+        fetchPullRequestState: () => Promise.resolve('open'),
+      } as unknown as TaskRunControllerDeps['observation'],
+      pathExists: () => Promise.resolve(true),
+      log: () => undefined,
+      now: () => FIXTURE_NOW,
+      newId: () => `id-${options.readIssue ? 'b' : 'a'}-${String((seq += 1))}`,
+      planAutoApprove: () => undefined,
+      ...(options.readIssue
+        ? {
+            readIssue: (_root: string, n: number) =>
+              Promise.resolve({
+                kind: 'read' as const,
+                issue: { title: `#${String(n)}`, state: 'OPEN' as const, body: bodies[n] ?? '' },
+              }),
+          }
+        : {}),
+      ...(options.autoResume === undefined
+        ? {}
+        : { autoResumeAfterReload: () => options.autoResume === true }),
+    });
+    return { controller, store };
+  }
+
+  /** 着手条件を確かめずに作った（#2222より前の版の）承認済みのrun。 */
+  async function legacyRun(
+    mem: MementoLike,
+    scope: number[] | undefined,
+  ): Promise<{ runId: string; t101: string }> {
+    const old = controllerOn(mem, { readIssue: false });
+    const runId = await startRun(old, {
+      ...conditionInput,
+      ...(scope === undefined ? {} : { scope }),
+    });
+    await old.controller.approvePlan(runId, undefined, 'human');
+    const run = old.store.find(runId)!;
+    expect(findOpenGate(taskOf(run, 101))).toBeUndefined();
+    return { runId, t101: taskOf(run, 101).taskId };
+  }
+
+  function startStageCall(taskId: string): Parameters<TaskRunController['startStage']>[1] {
+    return {
+      tool: 'start_stage',
+      taskId,
+      stage: 'implement',
+      model: 'm',
+      effort: '',
+      reason: '始める',
+      instruction: undefined,
+    };
+  }
+
+  async function expectGated(
+    h: { controller: TaskRunController; store: TaskRunStore },
+    runId: string,
+    t101: string,
+  ): Promise<void> {
+    const run = h.store.find(runId)!;
+    expect(findOpenGate(taskOf(run, 101))?.kind).toBe('startCondition');
+    expect(findOpenGate(taskOf(run, 102))).toBeUndefined();
+    expect((await h.controller.startStage(runId, startStageCall(t101))).ok).toBe(false);
+  }
+
+  it('範囲の無いrunを範囲つきで使い直すと、範囲内の未確認のタスクに関門が立つ', async () => {
+    const mem = memento();
+    const { runId, t101 } = await legacyRun(mem, undefined);
+    const h = controllerOn(mem, { readIssue: true });
+    expect((await h.controller.setRoadmapScope(runId, [101, 102])).ok).toBe(true);
+    await expectGated(h, runId, t101);
+  });
+
+  it('同じ範囲を渡して使い直しても関門が立つ', async () => {
+    const mem = memento();
+    const { runId, t101 } = await legacyRun(mem, [101, 102]);
+    const h = controllerOn(mem, { readIssue: true });
+    expect((await h.controller.setRoadmapScope(runId, [101, 102])).ok).toBe(true);
+    await expectGated(h, runId, t101);
+  });
+
+  it('範囲を省いて使い直すと関門が立つ', async () => {
+    const mem = memento();
+    const { runId, t101 } = await legacyRun(mem, [101, 102]);
+    const h = controllerOn(mem, { readIssue: true });
+    expect((await h.controller.checkStartConditionsInScope(runId)).ok).toBe(true);
+    await expectGated(h, runId, t101);
+  });
+
+  it('中断中のrunを再開すると関門が立つ', async () => {
+    const mem = memento();
+    const { runId, t101 } = await legacyRun(mem, undefined);
+    await controllerOn(mem, { readIssue: false }).controller.suspendRun(runId);
+    const h = controllerOn(mem, { readIssue: true });
+    expect((await h.controller.resumeRun(runId)).ok).toBe(true);
+    await expectGated(h, runId, t101);
+  });
+
+  it('Reload後に自動で再開するときも、工程を選ぶ前に関門が立つ', async () => {
+    const mem = memento();
+    const { runId, t101 } = await legacyRun(mem, [101, 102]);
+    const h = controllerOn(mem, { readIssue: true, autoResume: true });
+    await h.controller.restore();
+    await expectGated(h, runId, t101);
+    h.controller.dispose();
   });
 });
