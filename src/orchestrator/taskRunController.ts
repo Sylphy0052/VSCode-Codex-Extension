@@ -609,7 +609,7 @@ export class TaskRunController {
             reviewedAt: this.now().toISOString(),
           });
           if (approve) {
-            proposed = approveTaskPlan(proposed, 'orchestrator');
+            proposed = this.finishScopedRunIfDone(approveTaskPlan(proposed, 'orchestrator'));
             autoApproved = true;
           }
         } else {
@@ -827,7 +827,7 @@ export class TaskRunController {
         return r;
       }
       conflict = this.findIssueConflict(r);
-      return conflict === undefined ? approveTaskPlan(r, approver) : r;
+      return conflict === undefined ? this.finishScopedRunIfDone(approveTaskPlan(r, approver)) : r;
     });
     if (changed) {
       return {
@@ -843,6 +843,12 @@ export class TaskRunController {
     }
     if (next?.planStatus !== 'approved') {
       return { ok: false, message: '承認待ちの計画がありません' };
+    }
+    if (next.finishedAt !== undefined) {
+      return {
+        ok: true,
+        message: '計画を承認した。範囲内のタスクがすべて終わっているためrunを終えた',
+      };
     }
     this.pumpLater(runId);
     return { ok: true, message: '計画を承認した' };
@@ -1165,6 +1171,17 @@ export class TaskRunController {
   }
 
   /**
+   * 範囲を持つrunで範囲内のタスクがすべて終わっていれば終える（Issue #2221）。範囲を狭める・
+   * 承認する・再開するだけで範囲内が終わることがあり、工程の完了（`finishTaskRunIfDone`の通常の
+   * 呼び出し元）を経ないため。中断中のrunは終えない（終えると再開できなくなる）。
+   */
+  private finishScopedRunIfDone(run: TaskRun): TaskRun {
+    return run.roadmap?.scope === undefined || run.suspendedAt !== undefined
+      ? run
+      : finishTaskRunIfDone(run, this.now());
+  }
+
+  /**
    * ロードマップrunの範囲を置き換える（Issue #2221）。着手済みのタスクは範囲に関係なく進む。
    * 範囲へ入るタスクのIssueを別のrunが扱っていれば置き換えない。
    */
@@ -1182,11 +1199,13 @@ export class TaskRunController {
       }
       failure = this.findIssueConflict(scoped);
       return failure === undefined
-        ? withRoadmapNotices(
-            scoped,
-            [{ kind: 'warning', body: `runの範囲を置き換えた: ${list}` }],
-            this.now(),
-            () => this.newId(),
+        ? this.finishScopedRunIfDone(
+            withRoadmapNotices(
+              scoped,
+              [{ kind: 'warning', body: `runの範囲を置き換えた: ${list}` }],
+              this.now(),
+              () => this.newId(),
+            ),
           )
         : r;
     });
@@ -1195,6 +1214,12 @@ export class TaskRunController {
     }
     if (failure !== undefined) {
       return { ok: false, message: `範囲を置き換えられない: ${failure}` };
+    }
+    if (next.finishedAt !== undefined) {
+      return {
+        ok: true,
+        message: `runの範囲を${list}にした。範囲内のタスクがすべて終わっているためrunを終えた`,
+      };
     }
     this.pumpLater(runId);
     return { ok: true, message: `runの範囲を${list}にした` };
@@ -1334,9 +1359,17 @@ export class TaskRunController {
       if (!leased.ok) {
         return leased;
       }
-      await this.updateRun(runId, (r) =>
-        r.finishedAt === undefined ? setTaskRunHaltedByUser(resumeTaskRun(r), false) : r,
+      const resumed = await this.updateRun(runId, (r) =>
+        r.finishedAt === undefined
+          ? this.finishScopedRunIfDone(setTaskRunHaltedByUser(resumeTaskRun(r), false))
+          : r,
       );
+      if (resumed?.finishedAt !== undefined) {
+        return {
+          ok: true,
+          message: 'runを再開したが、範囲内のタスクがすべて終わっているため終えた',
+        };
+      }
       this.pumpLater(runId);
       return { ok: true, message: 'runを再開した' };
     });

@@ -255,7 +255,8 @@ const GAP_REASON_FALLBACK = '完了条件を満たしたと判断できる根拠
 /** 判定へ渡す状態（mergeしたPRの一覧と各タスクのreviewの要約、集計）。外部由来の文は1行へ均す。 */
 export function buildEndReviewJudgeState(run: TaskRun): string {
   const lines = ['### タスクごとの結果（mergeしたPRとreviewの要約）', ''];
-  const tasks = listTasks(run);
+  // runの範囲外のタスク（Issue #2221）は始めないため、「PRなし」の未完了として判定へ渡さない
+  const tasks = listTasksInScope(run);
   for (const task of tasks.slice(0, JUDGE_TASK_LIMIT)) {
     const title = sanitizeInlineText(task.title, JUDGE_TEXT_MAX_LENGTH);
     const merged =

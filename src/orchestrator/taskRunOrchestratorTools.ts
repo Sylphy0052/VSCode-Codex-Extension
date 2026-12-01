@@ -1384,7 +1384,7 @@ function formatTaskLines(
     lines.push(`  Issue: #${String(task.issueNumber)}${existing}`);
   }
   if (isTaskOutOfScope(run, task)) {
-    lines.push('  範囲外（始めない）');
+    lines.push('  範囲外（始めない。提案で省いても計画に残る）');
   }
   if (task.completedInRoadmap === true) {
     lines.push('  ロードマップで完了済み（全工程を飛ばした。提案で省いても計画に残る）');

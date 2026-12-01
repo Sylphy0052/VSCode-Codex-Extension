@@ -115,6 +115,8 @@ export interface OwnRoadmapChanges {
   taskIssueNumbers: ReadonlySet<number>;
   /** このrunでmergeまで済んだタスクのIssue番号（`[x]`にした行が「close」に見えるため）。 */
   mergedIssueNumbers: ReadonlySet<number>;
+  /** runの範囲（Issue #2221）。範囲外の既存Issueは`propose_plan`で足せないため、追加の知らせ方を変える。 */
+  scope?: readonly number[] | undefined;
 }
 
 /**
@@ -138,7 +140,10 @@ export function diffRoadmapSnapshots(
       kind: 'childrenAdded',
       body:
         `ロードマップに子Issueが追加されました: ${formatIssueList(added)}。` +
-        '計画に入れるならpropose_planで既存Issue（existingIssueNumber）のタスクとして足してください',
+        (own.scope === undefined
+          ? '計画に入れるならpropose_planで既存Issue（existingIssueNumber）のタスクとして足してください'
+          : 'このrunの範囲の外のため、propose_planでは足せません。入れるなら、チャットで' +
+            'start_roadmap_orchestratorを広げたissueNumbersで呼び直すよう人に頼んでください'),
     });
   }
   const removed = before.children.map((c) => c.issueNumber).filter((n) => !afterNumbers.has(n));

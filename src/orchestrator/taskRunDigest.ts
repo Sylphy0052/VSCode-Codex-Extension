@@ -1,5 +1,6 @@
 import {
   isTaskDone,
+  isTaskOutOfScope,
   listTasks,
   TASK_STAGES,
   type OrchestratedTask,
@@ -19,8 +20,10 @@ import { sanitizeInlineText } from './untrustedText';
 
 /** run全体の集計。 */
 export interface TaskRunTally {
-  /** タスク数（ロードマップで完了済みのタスクも含む）。 */
+  /** タスク数（ロードマップで完了済みのタスクも含む。runの範囲外のタスクは含まない）。 */
   taskCount: number;
+  /** runの範囲外で始めないタスクの数（Issue #2221）。他の項目には数えない。 */
+  outOfScopeTaskCount: number;
   /** 全工程が終わったタスクの数（`isTaskDone`）。 */
   doneTaskCount: number;
   /** review工程の結果を持つタスクの数（差し戻し後も最後の結果を数える）。 */
@@ -46,6 +49,7 @@ export interface TaskRunTally {
 export function tallyTaskRun(run: TaskRun): TaskRunTally {
   const tally: TaskRunTally = {
     taskCount: 0,
+    outOfScopeTaskCount: 0,
     doneTaskCount: 0,
     reviewedTaskCount: 0,
     passedReviewCount: 0,
@@ -56,6 +60,10 @@ export function tallyTaskRun(run: TaskRun): TaskRunTally {
     repeatedFailureCount: 0,
   };
   for (const task of listTasks(run)) {
+    if (isTaskOutOfScope(run, task)) {
+      tally.outOfScopeTaskCount += 1;
+      continue;
+    }
     tally.taskCount += 1;
     if (isTaskDone(task)) {
       tally.doneTaskCount += 1;
@@ -102,6 +110,9 @@ export function countRepeatedFailures(task: OrchestratedTask): number {
 export function formatTaskRunTally(tally: TaskRunTally): string {
   return (
     `run全体の集計: タスク${String(tally.taskCount)}件（完了${String(tally.doneTaskCount)}件）` +
+    (tally.outOfScopeTaskCount > 0
+      ? ` / 範囲外で始めないタスク${String(tally.outOfScopeTaskCount)}件（集計から除く）`
+      : '') +
     ` / review済み${String(tally.reviewedTaskCount)}件（合格${String(tally.passedReviewCount)}件）` +
     ` / 残った指摘${String(tally.remainingFindingCount)}件` +
     ` / 未実測の場面${String(tally.unsettledSceneCount)}件` +

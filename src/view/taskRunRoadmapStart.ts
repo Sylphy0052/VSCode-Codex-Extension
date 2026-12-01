@@ -331,8 +331,12 @@ function withScopeNote(
 ): RoadmapRunFromChatResult {
   const run = deps.controller.find(runId);
   const scope = run?.roadmap?.scope;
-  if (!result.accepted || run === undefined || scope === undefined) {
+  if (run === undefined || scope === undefined) {
     return result;
+  }
+  if (!result.accepted) {
+    // 範囲を置き換えた後に再開・読み直しで失敗しても、範囲の変更は残っていることを伝える
+    return { ...result, reason: `runの範囲は${formatIssueNumbers(scope)}です。${result.reason}` };
   }
   const label = (task: Parameters<typeof taskIssueNumber>[0]): string => {
     const n = taskIssueNumber(task);
@@ -344,7 +348,11 @@ function withScopeNote(
   );
   return {
     ...result,
-    reason: `runの範囲は${formatIssueNumbers(scope)}です。${blocked.join('')}${result.reason}`,
+    reason:
+      `runの範囲は${formatIssueNumbers(scope)}です。${blocked.join('')}` +
+      '範囲を広げるには、同じロードマップでissueNumbersに広げた範囲を入れて呼び直します' +
+      '（issueNumbersを省くと今の範囲のままです）。' +
+      result.reason,
   };
 }
 

@@ -155,6 +155,26 @@ describe('startRoadmapRunFromChat', () => {
     );
     expect(r.reason).toContain('runの範囲は#11です');
     expect(r.reason).toContain('#11は範囲外の未完了の#12に依存するため始まりません');
+    expect(r.reason).toContain('範囲を広げるには');
+  });
+
+  it('既存runでissueNumbersを省くと範囲を保ち、範囲と広げ方を返す（Issue #2221）', async () => {
+    h.importRoadmap.mockResolvedValue(twoChildren);
+    const run = {
+      ...makeRun([]),
+      roadmap: { issueNumber: 7, title: 'RM', scope: [11], snapshot: {} },
+    };
+    const setRoadmapScope = vi.fn(async () => ({ ok: true, message: '' }));
+    const { deps } = makeDeps({
+      findRoadmapRun: vi.fn(() => ({ runId: 'r1', roadmap: run.roadmap })),
+      setRoadmapScope,
+      find: vi.fn(() => run),
+    });
+    const r = await startRoadmapRunFromChat(deps, input);
+    expect(setRoadmapScope).not.toHaveBeenCalled();
+    expect(r.accepted).toBe(true);
+    expect(r.reason).toContain('runの範囲は#11です');
+    expect(r.reason).toContain('issueNumbersを省くと今の範囲のまま');
   });
 
   it('範囲を置き換えられなければ再開しない（Issue #2221）', async () => {

@@ -5,6 +5,8 @@ import {
   allocateTaskIds,
   getTask,
   hasStarted,
+  isTaskDone,
+  isTaskOutOfScope,
   isValidTaskId,
   listTasks,
   type TaskDraft,
@@ -207,7 +209,9 @@ export interface ResolvedTaskPlan {
  * - 着手済みのタスクの既存のIssue番号は変えられない（Issue #1679）
  * - 未着手のタスクは、省くと計画から外れる。新しいタスクの追加は通す
  * - 既存のIssue番号は計画内で重複させない
- * - runに範囲があるときは、範囲外の既存Issueを新しく足せない（Issue #2221）
+ * - runに範囲があるときは、範囲外の既存Issueを新しく足せない（Issue #2221）。範囲外のタスクは
+ *   省いても計画に残し、未着手の範囲内のタスクから、計画区画にある範囲外の終わっていない依存先への
+ *   依存を外させない（依存先を待たずに始まるため）
  * - 終わったrunは、終了レビューからの再計画（`finishedRunReplan`が`ok`。Issue #2194）のときだけ受け付け、
  *   新しいタスクを1件以上求める（足すタスクが無いと、承認した途端に終わり直して再開の回数だけ減る）
  */
@@ -270,6 +274,10 @@ export function resolveTaskPlan(
         `（範囲: ${(run.roadmap?.scope ?? []).map((n) => `#${String(n)}`).join(', ')}）`,
     );
   }
+  const droppedBlocker = findDroppedOutOfScopeDependency(run, tasks);
+  if (droppedBlocker !== undefined) {
+    return fail(droppedBlocker);
+  }
   const fresh = tasks.filter((t) => getTask(run, t.id) === undefined);
   const allocated = allocateTaskIds(run, fresh.length);
   const assigned = new Map(fresh.map((t, i) => [t.id, allocated.taskIds[i] ?? '']));
@@ -310,6 +318,57 @@ function findAddedOutOfScopeIssues(run: TaskRun, tasks: readonly PlanTaskInput[]
 }
 
 /**
+ * 未着手の範囲内のタスクが、計画区画にある範囲外の終わっていない依存先への依存を外していれば、
+ * 拒否の理由を返す（Issue #2221）。範囲外の子は計画に足せないため、依存を外すと終わっていない
+ * 依存先を待たずに始まる。完了の判定は、ロードマップの`- [x]`・closeと、run内のタスクの完了で見る。
+ */
+function findDroppedOutOfScopeDependency(
+  run: TaskRun,
+  tasks: readonly PlanTaskInput[],
+): string | undefined {
+  const scope = run.roadmap?.scope;
+  const plan = run.roadmap?.snapshot.plan;
+  if (scope === undefined || plan === undefined) {
+    return undefined;
+  }
+  const finished = new Set([
+    ...(run.roadmap?.snapshot.children ?? []).filter((c) => c.completed).map((c) => c.issueNumber),
+    ...listTasks(run)
+      .filter(isTaskDone)
+      .map((t) => t.existingIssueNumber),
+  ]);
+  const issueByKey = new Map(tasks.map((t) => [t.id, t.existingIssueNumber]));
+  const dependsByIssue = new Map(plan.map((p) => [p.issueNumber, p.dependsOn]));
+  for (const task of tasks) {
+    const issueNumber = task.existingIssueNumber;
+    const existing = getTask(run, task.id);
+    if (
+      issueNumber === undefined ||
+      !scope.includes(issueNumber) ||
+      task.completedInRoadmap === true ||
+      (existing !== undefined && hasStarted(existing))
+    ) {
+      continue;
+    }
+    const linked = new Set(task.dependsOn.map((key) => issueByKey.get(key)));
+    const missing = (dependsByIssue.get(issueNumber) ?? []).filter(
+      (dep) => !scope.includes(dep) && !finished.has(dep) && !linked.has(dep),
+    );
+    if (missing.length > 0) {
+      const list = missing.map((n) => `#${String(n)}`).join(', ');
+      return (
+        `#${String(issueNumber)}はロードマップの計画区画で範囲外の${list}に依存し、${list}は終わっていない。` +
+        `依存を外すと待たずに始まるため、計画に${list}のタスクを残して依存を付ける。` +
+        `${list}がこのrunの計画に無ければ範囲外のため足せない。その場合は、範囲を広げる（チャットで` +
+        `start_roadmap_orchestratorを同じロードマップと広げたissueNumbersで呼び直すよう人に頼む）か、` +
+        `${list}を終えてからrunを作り直す`
+      );
+    }
+  }
+  return undefined;
+}
+
+/**
  * 着手済みのタスクの既存のIssue番号を変える提案を見つけ、拒否の理由を返す（Issue #1679）。
  * Issue番号の変更は同じ`taskId`のままタスクを作り直すため、削除と同じ扱いにする。省いた着手済みの
  * タスクは`withCarriedTasks`が戻すので、ここで外される場合は扱わない。
@@ -333,12 +392,14 @@ function findStartedTaskChange(
 
 /**
  * 提案が省いた、計画から外せないタスクを現在の内容のまま戻す。Orchestratorに毎回送り直させず、
- * 新しいタスクの`dependsOn`から`taskId`で指せるようにするため。対象は次の2つ。
+ * 新しいタスクの`dependsOn`から`taskId`で指せるようにするため。対象は次の3つ。
  *
  * - ロードマップで完了済みの子Issueのタスク（Issue #1623）。依存は持たせない（完了済みのため
  *   着手の判断に使わない）
  * - 着手済みのタスク（Issue #2027）。依存は現在の値を保ち、今回の提案で外れたタスクへの依存だけ
  *   落とす（外したのはOrchestratorの判断で、送り直しを求めるより着手を止めないほうを採る）
+ * - runの範囲外のタスク（Issue #2221）。外すと範囲外のため足し直せず、範囲内のタスクの依存先が
+ *   消えて、終わっていない依存先を待たずに始まってしまう
  *
  * 戻す位置は現在の`taskOrder`での位置に合わせる。`taskOrder`は着手順に効くため、出し直しで
  * 着手済みタスクの次工程の順番を変えない。
@@ -349,7 +410,9 @@ function withCarriedTasks(
 ): readonly PlanTaskInput[] {
   const proposedKeys = new Set(proposed.map((t) => t.id));
   const carriedTasks = listTasks(run).filter(
-    (t) => (t.completedInRoadmap === true || hasStarted(t)) && !proposedKeys.has(t.taskId),
+    (t) =>
+      (t.completedInRoadmap === true || hasStarted(t) || isTaskOutOfScope(run, t)) &&
+      !proposedKeys.has(t.taskId),
   );
   if (carriedTasks.length === 0) {
     return proposed;
@@ -365,6 +428,7 @@ function withCarriedTasks(
       dependsOn: isCompleted ? [] : t.dependsOn.filter((dep) => keys.has(dep)),
       existingIssueNumber: t.existingIssueNumber,
       ...(isCompleted ? { completedInRoadmap: true } : {}),
+      ...(isTaskOutOfScope(run, t) ? { outOfScope: true } : {}),
       ...(t.optimization === undefined ? {} : { optimization: t.optimization }),
     };
   });
