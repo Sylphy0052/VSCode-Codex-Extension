@@ -159,12 +159,13 @@ import type {
   SessionMessagingHost,
   SessionMessagingRegistration,
 } from '../orchestrator/sessionMessagingHost';
-import type {
-  ApprovalHandler,
-  McpElicitationHandler,
-  TaskSession,
-  TaskSessionHost,
-  TaskSessionInput,
+import {
+  SessionRecordMissingError,
+  type ApprovalHandler,
+  type McpElicitationHandler,
+  type TaskSession,
+  type TaskSessionHost,
+  type TaskSessionInput,
 } from '../orchestrator/taskSession';
 import { decoratePanelTitle, deriveSessionActivityState } from './sessionActivity';
 import { buildSessionPanelTitle } from './sessionTitle';
@@ -369,9 +370,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 会話の保存ファイルが無いときに`thread/resume`が返す文言。 */
+const NO_ROLLOUT_MESSAGE = 'no rollout found for thread id';
+
 function resumeFailureMessage(error: unknown): string {
   const message = errorMessage(error);
-  if (message.includes('no rollout found for thread id')) {
+  if (message.includes(NO_ROLLOUT_MESSAGE)) {
     return '会話の保存ファイルが見つかりません。履歴を再読み込みし、表示が残る場合はバックアップにrolloutがあるか確認してください。';
   }
   if (message.includes('already has an active writer')) {
@@ -2788,7 +2792,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         '再開する会話が別のタブで開かれています。そのタブを閉じてから再開してください',
       );
     }
-    await entry.session.resume(resumeId, input.cwd, { config, threadConfig });
+    try {
+      await entry.session.resume(resumeId, input.cwd, { config, threadConfig });
+    } catch (error) {
+      // 会話の記録が無い失敗は、新しい会話で始め直せるように型で区別する（Issue #2225）
+      if (errorMessage(error).includes(NO_ROLLOUT_MESSAGE)) {
+        throw new SessionRecordMissingError(errorMessage(error), { cause: error });
+      }
+      throw error;
+    }
     return resumeId;
   }
 

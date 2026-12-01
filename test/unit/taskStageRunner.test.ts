@@ -5,6 +5,7 @@ import type { AnswererQuestion, AnswererVerdict } from '../../src/reflex/answere
 import type { RoadmapAskOutcome } from '../../src/orchestrator/roadmapQuestionMcp';
 import { ROADMAP_ASK_ORCHESTRATOR_TOOL } from '../../src/orchestrator/roadmapQuestionMcp';
 import { RELOAD_HALT_REASON } from '../../src/orchestrator/taskRunReload';
+import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
 import { TaskRunMergeKeys } from '../../src/orchestrator/taskRunMergeKey';
 import {
   currentStage,
@@ -1439,6 +1440,47 @@ describe('TaskStageRunner 一時停止と再開', () => {
       expect(t.warnings.some((w) => w.includes('セッションを再開できませんでした'))).toBe(true);
       expect(t.task()).toMatchObject({ attention: 'stopped', failure: RELOAD_HALT_REASON });
       expect(t.task().gates).toBeUndefined();
+    });
+
+    it('自動再開が有効で会話の記録が無ければ、未着手へ戻して回数を数える（Issue #2225）', async () => {
+      const { t } = await reloaded();
+      const second = new TaskStageRunner({ ...t.deps, autoResumeAfterReload: () => true });
+      runners.push(second);
+      t.ctl.openError = new SessionRecordMissingError('記録が無い');
+      await second.pump('run-1');
+      await flush();
+      expect(t.task().stages.issuePlan.status).toBe('notStarted');
+      expect(t.task().reloadAttempts).toEqual({ issuePlan: 1 });
+      expect(t.task().pause).toBeUndefined();
+    });
+
+    it('会話の記録が無い以外の失敗は、自動再開が有効でも止める（Issue #2225）', async () => {
+      const { t } = await reloaded();
+      const second = new TaskStageRunner({ ...t.deps, autoResumeAfterReload: () => true });
+      runners.push(second);
+      t.ctl.openError = new Error('別のタブで開かれています');
+      await second.pump('run-1');
+      await flush();
+      expect(t.task()).toMatchObject({ attention: 'stopped', failure: RELOAD_HALT_REASON });
+    });
+
+    it('自動再開が無効なら会話の記録が無くても止める（Issue #2225）', async () => {
+      const { t, second } = await reloaded();
+      t.ctl.openError = new SessionRecordMissingError('記録が無い');
+      await second.pump('run-1');
+      await flush();
+      expect(t.task()).toMatchObject({ attention: 'stopped', failure: RELOAD_HALT_REASON });
+    });
+
+    it('専有権を取れなければpumpはfalseを返して開き直さない（Issue #2225）', async () => {
+      const { t } = await reloaded();
+      const second = new TaskStageRunner({
+        ...t.deps,
+        drive: { canDrive: () => Promise.resolve(false), holds: () => false },
+      });
+      runners.push(second);
+      expect(await second.pump('run-1')).toBe(false);
+      expect(t.sessions).toHaveLength(1);
     });
   });
 });

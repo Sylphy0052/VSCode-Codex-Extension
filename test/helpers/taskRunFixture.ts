@@ -82,6 +82,45 @@ export function reviewResult(
   return { summary: 'レビュー結果', remainingFindings, passed };
 }
 
+/** `stage`を実行回`a-<taskId>`で実行中のタスク。`sessionRef`があれば会話を開き直せる。 */
+export function runningTask(
+  taskId: string,
+  stage: TaskStage,
+  sessionRef?: string,
+  overrides: Partial<OrchestratedTask> = {},
+): OrchestratedTask {
+  const task = makeTask(taskId, stage, 'running');
+  const attemptId = `a-${taskId}`;
+  return {
+    ...task,
+    currentAttemptId: attemptId,
+    stages: {
+      ...task.stages,
+      [stage]: {
+        ...task.stages[stage],
+        attempts: [
+          {
+            attemptId,
+            kind: 'initial',
+            startedAt: FIXTURE_NOW.toISOString(),
+            endedAt: undefined,
+            sessionRef,
+            decision: {
+              model: '',
+              effort: '',
+              reason: '',
+              instruction: undefined,
+              recommended: undefined,
+              decidedAt: FIXTURE_NOW.toISOString(),
+            },
+          },
+        ],
+      },
+    },
+    ...overrides,
+  };
+}
+
 /** 工程の失敗で止まったタスク（`stageFailed`の関門を開ける状態）。 */
 export function haltedTask(
   taskId: string,

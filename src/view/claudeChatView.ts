@@ -192,11 +192,12 @@ import type {
   SessionMessagingHost,
   SessionMessagingRegistration,
 } from '../orchestrator/sessionMessagingHost';
-import type {
-  ApprovalHandler,
-  TaskSession,
-  TaskSessionHost,
-  TaskSessionInput,
+import {
+  SessionRecordMissingError,
+  type ApprovalHandler,
+  type TaskSession,
+  type TaskSessionHost,
+  type TaskSessionInput,
 } from '../orchestrator/taskSession';
 import {
   addAttachment,
@@ -3215,7 +3216,7 @@ export class ClaudeChatViewManager
       resumeId !== undefined &&
       (await this.store.resolveTranscriptPath(resumeId)) === undefined
     ) {
-      throw new Error('再開する会話の記録が見つかりません');
+      throw new SessionRecordMissingError('再開する会話の記録が見つかりません');
     }
     // ウィンドウの開き直しで表示専用に戻したタブ（Issue #1775）は、新しいタブを作らずに引き取る
     const held = this.findHeldTaskPanel(input);

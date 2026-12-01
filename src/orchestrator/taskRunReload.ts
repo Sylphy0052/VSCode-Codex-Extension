@@ -2,10 +2,14 @@ import { MAX_RELOAD_RESUMES } from './reloadResumePrompt';
 import { escalateJudgingGatesOnReload } from './taskRunGates';
 import { cancelOpenQuestions } from './taskRunQuestions';
 import {
+  clearStagePause,
   completeMergedTask,
+  countReloadAttempt,
   currentStage,
   finishTaskRunIfDone,
+  getTask,
   haltStage,
+  reloadAttemptsOf,
   listTasks,
   markStagePaused,
   markStageReloadResuming,
@@ -37,6 +41,15 @@ export const RELOAD_HALT_REASON =
 export const RELOAD_PAUSE_REASON =
   '拡張機能の再読み込みで工程セッションが終わった。同じ会話を開き直して続ける';
 
+/** 再読み込み後の開き直し・やり直しが上限に達した工程へ残す理由（Issue #2225）。 */
+export const RELOAD_LIMIT_REASON = `拡張機能の再読み込み後の開き直し・やり直しが上限（${String(MAX_RELOAD_RESUMES)}回）に達しました。「やり直す」で始め直せます`;
+
+/** 再読み込み後の復元の動き（Issue #2225）。 */
+export interface ReloadReconcileOptions {
+  /** 設定`agent.taskRun.autoResumeAfterReload`。真ならrunを一時停止にせず、続きから進められる状態にする。 */
+  autoResume?: boolean | undefined;
+}
+
 /**
  * タスクごとに観測した外部の状態。記録が無い・取得に失敗したものは`undefined`。`undefined`と
  * `'unknown'`（forgeに問い合わせられなかった）では状態を変えない。
@@ -50,7 +63,10 @@ export interface TaskExternalFacts {
 type HaltAttention = Extract<TaskAttention, 'needsAction' | 'failed'>;
 
 /**
- * 終わっていないrunを再読み込み後の状態にする。承認済みの計画は人が「再開」するまで止めておく。
+ * 終わっていないrunを再読み込み後の状態にする。`autoResume`でなければ、承認済みの計画は人が
+ * 「再開」するまで止めておく。`autoResume`ならrunの一時停止は変えず、開き直せずに止める工程
+ * （mergeとcleanupを除く）へ、専有権を取れたら自動でやり直す印（`reloadRetry`）を残す。人が止めた
+ * runと中断したrunには印を残さない（Issue #2225）。
  * タスクごとの規則:
  * - PRがmerge済み: 止め方に関係なく（人が止めたタスクも）残りの工程を完了にする
  * - 人が止めていたタスク: そのまま残す
@@ -65,11 +81,14 @@ export function reconcileTaskRunOnReload(
   run: TaskRun,
   facts: ReadonlyMap<string, TaskExternalFacts>,
   now: Date,
+  options: ReloadReconcileOptions = {},
 ): TaskRun {
   if (run.finishedAt !== undefined) {
     return run;
   }
-  let next = run.planStatus === 'approved' ? setTaskRunHaltedByUser(run, true) : run;
+  const autoResume = options.autoResume === true;
+  const retriable = autoResume && !run.haltedByUser && run.suspendedAt === undefined;
+  let next = !autoResume && run.planStatus === 'approved' ? setTaskRunHaltedByUser(run, true) : run;
   for (const task of listTasks(run)) {
     const stage = currentStage(task);
     if (stage === undefined) {
@@ -104,10 +123,75 @@ export function reconcileTaskRunOnReload(
       // ターンの終わりを待っていた・開き直す途中だった工程も、resume_stageまで開き直さない
       next = markStagePaused(next, task.taskId, now);
     } else if (status === 'running') {
-      next = haltStage(next, task.taskId, 'stopped', RELOAD_HALT_REASON, now, 'reload');
+      const cause = retriable && stage !== 'mergeCleanup' ? 'reloadRetry' : 'reload';
+      next = haltStage(next, task.taskId, 'stopped', RELOAD_HALT_REASON, now, cause);
     }
   }
   return finishTaskRunIfDone(escalateJudgingGatesOnReload(next, now), now);
+}
+
+/**
+ * 専有権を取れたrunで、再読み込みで終わった工程の自動再開を確定する（Issue #2225）。回数の加算は
+ * この遷移と同じ更新で行う。上限に達した工程だけを止め、runは止めない。
+ * - 同じ会話を開き直す再開待ちの工程: 回数を数える（開き直しは`pump`が行う）
+ * - 開き直せずに止めた工程（`reloadRetry`）: 未着手へ戻し、新しい会話で始め直す
+ */
+export function applyReloadAutoResume(run: TaskRun, now: Date): TaskRun {
+  if (run.finishedAt !== undefined || run.suspendedAt !== undefined || run.haltedByUser) {
+    return run;
+  }
+  let next = run;
+  for (const task of listTasks(run)) {
+    const stage = currentStage(task);
+    if (stage === undefined) {
+      continue;
+    }
+    const status = task.stages[stage].status;
+    if (status === 'halted' && task.haltCause === 'reloadRetry') {
+      next = restartStageAfterReload(next, task.taskId, now);
+    } else if (
+      status === 'running' &&
+      task.pause?.reload === true &&
+      task.pause.phase === 'resuming'
+    ) {
+      next =
+        reloadAttemptsOf(task, stage) >= MAX_RELOAD_RESUMES
+          ? haltAtReloadLimit(next, task.taskId, now)
+          : countReloadAttempt(next, task.taskId, now);
+    }
+  }
+  return next;
+}
+
+/**
+ * 会話を続けられない工程を未着手へ戻し、新しい会話で始め直せるようにする（Issue #2225）。
+ * 回数が上限に達していたら止めたままにする。
+ */
+export function restartStageAfterReload(run: TaskRun, taskId: string, now: Date): TaskRun {
+  const task = getTask(run, taskId);
+  const stage = task === undefined ? undefined : currentStage(task);
+  if (task === undefined || stage === undefined) {
+    return run;
+  }
+  if (reloadAttemptsOf(task, stage) >= MAX_RELOAD_RESUMES) {
+    return haltAtReloadLimit(run, taskId, now);
+  }
+  // resetStageForRetryは止まった工程だけを戻すため、実行中の工程は先に止める
+  const halted = haltStage(
+    clearStagePause(run, taskId, now),
+    taskId,
+    'stopped',
+    RELOAD_HALT_REASON,
+    now,
+    'reload',
+  );
+  return countReloadAttempt(resetStageForRetry(halted, taskId, now), taskId, now);
+}
+
+/** 上限に達した工程を、理由を上限にして止める。止まった工程は戻してから止め直す。 */
+function haltAtReloadLimit(run: TaskRun, taskId: string, now: Date): TaskRun {
+  const reopened = resetStageForRetry(clearStagePause(run, taskId, now), taskId, now);
+  return haltStage(reopened, taskId, 'stopped', RELOAD_LIMIT_REASON, now, 'reload');
 }
 
 /**
@@ -116,7 +200,7 @@ export function reconcileTaskRunOnReload(
  */
 export function isReloadHalt(task: OrchestratedTask): boolean {
   if (task.haltCause !== undefined) {
-    return task.haltCause === 'reload';
+    return true;
   }
   return task.failure === RELOAD_HALT_REASON;
 }

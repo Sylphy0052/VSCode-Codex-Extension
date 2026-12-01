@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MementoLike } from '../../src/util/memento';
 import type { ReflexJudgeDeps } from '../../src/orchestrator/planReflexReview';
 import {
   TaskRunController,
   type TaskRunControllerDeps,
 } from '../../src/orchestrator/taskRunController';
-import type { TaskRunLease } from '../../src/orchestrator/taskRunLease';
+import type { TaskRunLease, TaskRunLeasePort } from '../../src/orchestrator/taskRunLease';
 import type { OptimizationSpec } from '../../src/orchestrator/optimizeSpec';
 import {
   findStageGate,
@@ -37,6 +37,7 @@ import {
   makeRun,
   makeTask,
   reviewResult,
+  runningTask,
   withOpenGate,
 } from '../helpers/taskRunFixture';
 import { listStagesAwaitingDecision } from '../../src/orchestrator/taskRunScheduler';
@@ -101,7 +102,7 @@ async function setup(
     await store.update(run.runId, () => run);
   }
   const runner: RunnerMock = {
-    pump: vi.fn<TaskStageRunner['pump']>().mockResolvedValue(undefined),
+    pump: vi.fn<TaskStageRunner['pump']>().mockResolvedValue(true),
     stopStage: vi.fn<TaskStageRunner['stopStage']>().mockResolvedValue(true),
     stopLiveStagesOfRun: vi.fn<TaskStageRunner['stopLiveStagesOfRun']>().mockResolvedValue(0),
     pauseStage: vi
@@ -1070,6 +1071,158 @@ describe('restore', () => {
     await h.controller.restore();
 
     expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+  });
+});
+
+describe('restore（再読み込み後の自動再開。Issue #2225）', () => {
+  const autoResume = { autoResumeAfterReload: () => true };
+
+  const leasePort = (acquired: () => boolean): TaskRunLeasePort => ({
+    holds: () => false,
+    acquire: vi.fn(() =>
+      Promise.resolve(
+        acquired() ? { ok: true as const } : { ok: false as const, holder: undefined },
+      ),
+    ),
+    peek: () => Promise.resolve(undefined),
+    forceAcquire: () => Promise.resolve(),
+    release: () => Promise.resolve(),
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('一時停止にせず、開き直せない工程を未着手へ戻して工程を進め、再開を通知する', async () => {
+    const h = await setup([makeRun([runningTask('T1', 'implement')])], autoResume);
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    expect(runOf(h).haltedByUser).toBe(false);
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('notStarted');
+    expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 1 });
+    expect(h.runner.pump).toHaveBeenCalledWith(RUN_ID);
+    expect(onResumed).toHaveBeenCalledWith(RUN_ID);
+    h.controller.dispose();
+  });
+
+  it('計画の承認前のrunも専有権を取れたら再開を通知する', async () => {
+    const run: TaskRun = { ...makeRun([]), planStatus: 'drafting' };
+    const h = await setup([run], autoResume);
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    expect(onResumed).toHaveBeenCalledWith(RUN_ID);
+  });
+
+  it('人が止めていたrunは一時停止のまま残し、再開を通知しない', async () => {
+    const run: TaskRun = { ...makeRun([runningTask('T1', 'implement')]), haltedByUser: true };
+    const h = await setup([run], autoResume);
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    expect(runOf(h).haltedByUser).toBe(true);
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+    expect(taskOf(h, 'T1').haltCause).toBe('reload');
+    expect(taskOf(h, 'T1').reloadAttempts).toBeUndefined();
+    expect(onResumed).not.toHaveBeenCalled();
+    expect(h.runner.pump).not.toHaveBeenCalled();
+  });
+
+  it('設定が無効なら承認済みのrunを一時停止にし、工程を始め直さない', async () => {
+    const h = await setup([makeRun([runningTask('T1', 'implement')])], {
+      autoResumeAfterReload: () => false,
+    });
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    expect(runOf(h).haltedByUser).toBe(true);
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+    expect(taskOf(h, 'T1').haltCause).toBe('reload');
+    expect(onResumed).not.toHaveBeenCalled();
+    expect(h.runner.pump).not.toHaveBeenCalled();
+  });
+
+  it('中断したrunは操作せず、再開を通知しない', async () => {
+    const run: TaskRun = {
+      ...makeRun([runningTask('T1', 'implement')]),
+      suspendedAt: FIXTURE_NOW.toISOString(),
+    };
+    const h = await setup([run], autoResume);
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+    expect(taskOf(h, 'T1').haltCause).toBe('reload');
+    expect(onResumed).not.toHaveBeenCalled();
+    expect(h.runner.pump).not.toHaveBeenCalled();
+  });
+
+  it('専有権を取れない間は操作せずに待ち、取れたら進める', async () => {
+    vi.useFakeTimers();
+    let free = false;
+    const lease = leasePort(() => free);
+    const h = await setup([makeRun([runningTask('T1', 'implement')])], { ...autoResume, lease });
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('halted');
+    expect(taskOf(h, 'T1').haltCause).toBe('reloadRetry');
+    expect(h.runner.pump).not.toHaveBeenCalled();
+    expect((await h.controller.leaseStatus(RUN_ID)).awaitingResume).toBe(true);
+
+    // 10秒、20秒、40秒、60秒、60秒と間隔を延ばして試し直す
+    let calls = 1;
+    for (const delay of [10_000, 20_000, 40_000, 60_000, 60_000]) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(lease.acquire).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1);
+      calls += 1;
+      expect(lease.acquire).toHaveBeenCalledTimes(calls);
+    }
+    expect(onResumed).not.toHaveBeenCalled();
+
+    free = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(taskOf(h, 'T1').stages.implement.status).toBe('notStarted');
+    expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 1 });
+    expect(h.runner.pump).toHaveBeenCalledWith(RUN_ID);
+    expect(onResumed).toHaveBeenCalledWith(RUN_ID);
+    expect((await h.controller.leaseStatus(RUN_ID)).awaitingResume).toBeUndefined();
+  });
+
+  it('pumpが専有権を取れなければ試し直し、回数は二重に数えない', async () => {
+    vi.useFakeTimers();
+    const h = await setup([makeRun([runningTask('T1', 'implement', 'session-1')])], autoResume);
+    h.runner.pump.mockResolvedValueOnce(false);
+    const onResumed = vi.fn();
+
+    await h.controller.restore({ onResumed });
+    expect(onResumed).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(taskOf(h, 'T1').reloadAttempts).toEqual({ implement: 1 });
+    expect(onResumed).toHaveBeenCalledTimes(1);
+  });
+
+  it('disposeの後は試し直さない', async () => {
+    vi.useFakeTimers();
+    const lease = leasePort(() => false);
+    const h = await setup([makeRun([runningTask('T1', 'implement')])], { ...autoResume, lease });
+
+    await h.controller.restore();
+    h.controller.dispose();
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(lease.acquire).toHaveBeenCalledTimes(1);
   });
 });
 

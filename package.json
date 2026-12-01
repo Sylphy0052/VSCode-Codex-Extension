@@ -2029,6 +2029,12 @@
           "scope": "window",
           "markdownDescription": "オーケストレータモード（Issue #1505）で、Model/Effortの判断待ちになった工程を、Orchestratorが設定を決める（`start_stage`）のを待たずに推奨値のまま始める（Issue #2031）。Orchestratorには判断待ちの代わりに自動で始めたことを知らせる。推奨値を得られない工程と、やり直しの工程（関門の決着や差し戻しで未着手へ戻した、前に実行したことがある工程）は対象外で、従来どおりOrchestratorが決める。`agent.autoHandoff.router`がOFFのときの推奨値は、分類器を通さない現在のModel/Effortになる。並列上限・mergeの鍵・依存の待ちは従来どおり効く。既定は無効。"
         },
+        "agent.taskRun.autoResumeAfterReload": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "markdownDescription": "オーケストレータモード（Issue #1505）で、拡張機能の再読み込み（Reload Window・WSLの再接続）の後にrunを一時停止にせず、続きから進める（Issue #2225）。会話が残っている工程は同じ会話を開き直し、会話の記録が無い工程は新しい会話で始め直して、Orchestratorを新しい世代で開く。開き直し・やり直しは工程ごとに3回までで、超えた工程だけを止める。mergeとcleanupは自動でやり直さない。人が一時停止・中断したrunはそのまま残る。別のウィンドウがrunの専有権を持っている間は待つ。無効にすると、承認済みのrunは人が「再開」するまで一時停止になる。"
+        },
         "agent.workflows.ciUpdateBranchMaxRetries": {
           "type": "number",
           "default": 2,

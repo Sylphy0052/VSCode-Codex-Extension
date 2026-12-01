@@ -19,6 +19,7 @@ import {
   readTaskRunMaxParallelPerFolder,
   readTaskRunOptimizeLimits,
   readTaskRunOptimizeRefuter,
+  readTaskRunAutoResumeAfterReloadEnabled,
   readTaskRunAutoStartStagesEnabled,
   readTaskRunEndReviewConfig,
   readTaskRunPlanApprovalMode,
@@ -132,7 +133,13 @@ const CONFIRM_TEXT_MAX_LENGTH = 1000;
 const NOTIFY_TITLE_MAX_LENGTH = 80;
 const OPEN_KANBAN = 'Kanbanを開く';
 
+/** 前の世代のOrchestratorの会話かを引く口（Issue #2225）。`setupTaskRun`が中身を入れる。 */
+export interface SupersededSessionHolder {
+  isSuperseded?: (sessionId: string) => boolean;
+}
+
 export interface TaskRunSetupDeps {
+  supersededSessions?: SupersededSessionHolder;
   /**
    * `extension.ts`が先に作って渡す。リロード後の汎用復元が工程セッションとOrchestratorの
    * タブを見分けるために、チャット画面の組み立てより前から要る。
@@ -505,6 +512,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     onRunChanged: (run) => holder.controller?.handleRunChanged(run),
     onTaskMerged: (runId, taskId) => holder.controller?.handleTaskMerged(runId, taskId),
     onWarning: (runId, taskId, message) => warn(`${runId} ${taskId}: ${message}`),
+    autoResumeAfterReload: readTaskRunAutoResumeAfterReloadEnabled,
     ...(deps.runNotes === undefined ? {} : { runNotes: deps.runNotes }),
   });
 
@@ -535,6 +543,8 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     endReview: () => readTaskRunEndReviewConfig(),
     // 判断待ちの工程を推奨値で自動開始する（Issue #2031）。設定はエンジンに依らない
     autoStartStages: () => readTaskRunAutoStartStagesEnabled(),
+    // 再読み込みの後、runを一時停止せず続きから進める（Issue #2225）
+    autoResumeAfterReload: () => readTaskRunAutoResumeAfterReloadEnabled(),
     // 関門の判断の審査（Issue #1787）も計画の審査と同じReflexの設定で行う
     gateReview: planReview,
     recommendStageSettings: async (engine, input) => {
@@ -774,8 +784,25 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     });
   }
 
+  if (deps.supersededSessions !== undefined) {
+    deps.supersededSessions.isSuperseded = (id) => orchestrator.isSupersededSessionRef(id);
+  }
+  // 自動再開したrunのOrchestratorを開き直す（Issue #2225）。開けなくてもrunは止めない
+  const reopenOrchestrator = async (runId: string): Promise<void> => {
+    const opened = await orchestrator.openAfterReload(runId).catch((e: unknown) => {
+      warn(`${runId}のOrchestratorの開き直しに失敗: ${String(e)}`);
+      return false;
+    });
+    if (!opened) {
+      warn(`${runId}のOrchestratorを再読み込み後に開けませんでした`);
+      void vscode.window.showWarningMessage(
+        '再読み込み後にOrchestratorを開けませんでした。Kanbanから開き直してください。',
+      );
+    }
+  };
+
   void controller
-    .restore()
+    .restore({ onResumed: (runId) => void reopenOrchestrator(runId) })
     .then(() => monitor.refresh())
     .catch((e: unknown) => {
       warn(`再読み込み後の復元に失敗: ${String(e)}`);
@@ -785,6 +812,8 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     transitions,
     chatRetrospective,
     { dispose: () => monitor.dispose() },
+    // 専有権の空きを待つ試し直しは、専有権を手放す前に止める
+    { dispose: () => controller.dispose() },
     { dispose: () => lease.dispose() },
     { dispose: () => runner.dispose() },
     // Orchestratorはトークンを外してからセッションを閉じるため、サーバより先に片付ける

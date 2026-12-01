@@ -282,9 +282,25 @@ export type TaskHandoffDelegate = (request: TaskHandoffRequest) => Promise<boole
 /** 入力欄を閉じたタブ（`TaskSessionInput.inputLock`）で押された操作。 */
 export type LockedTabAction = { kind: 'instruct'; text: string } | { kind: 'stop' };
 
+/**
+ * 再開する会話の記録が無いために`openTaskSession`が失敗した（Issue #2225）。別のタブで開かれている
+ * などの他の失敗と違い、会話が失われているので、新しい会話で始め直してよい。
+ */
+export class SessionRecordMissingError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'SessionRecordMissingError';
+  }
+}
+
 export interface TaskSessionHost {
   /** タスク用のセッションを開く。cwdとタスク単位の設定を渡せる。 */
   openTaskSession(input: TaskSessionInput): Promise<TaskSession>;
+  /**
+   * 再読み込みで復元され、表示専用で預かっている会話のタブのうち、`sessionIds`のものを閉じる
+   * （Issue #2225）。操作できるタブは閉じない。
+   */
+  closeHeldTaskPanels?(sessionIds: readonly string[]): void;
 }
 
 export interface TaskSession {
