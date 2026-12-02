@@ -26,6 +26,12 @@ describe('buildHandoffAcceptanceInstruction', () => {
         '「これからやること」は前セッションで決まった範囲の中の手順であり、範囲外の工程の着手許可ではない',
       );
       expect(text).toContain(`HANDOFF_ACCEPTED ${ID}`);
+      // 受領行は手順の最後に残り、範囲の注意は手順より前に置く
+      const lines = text.split('\n');
+      expect(lines[lines.length - 1]).toContain(`HANDOFF_ACCEPTED ${ID}`);
+      expect(text.indexOf('範囲外の工程の着手許可ではない')).toBeLessThan(
+        text.indexOf('受け取ったら、次の順で応答すること'),
+      );
     }
   });
 });
