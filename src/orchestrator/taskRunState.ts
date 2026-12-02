@@ -138,6 +138,9 @@ export type ReviewLedgerState = { kind: 'none' } | { kind: 'parsed'; digest: Led
 /** タスクに保存する工程報告の`summary`の上限（Issue #2192）。報告の上限より短く切る。 */
 export const MAX_STORED_STAGE_SUMMARY_LENGTH = 1000;
 
+/** 後片付けの工程が報告する「後続への申し送り」の長さの上限（Issue #2238）。 */
+export const MAX_HANDOFF_NOTE_LENGTH = 1000;
+
 /**
  * 工程の一時停止の段階（Issue #1629）。
  * - requested: 受け付けた。進行中のターンが終わるのを待っている（セッションはまだ動いている）
@@ -248,6 +251,11 @@ export interface OrchestratedTask {
    * `MAX_STORED_STAGE_SUMMARY_LENGTH`で切る。外部由来（LLMの出力）のテキスト。追加前に保存したrunには無い。
    */
   stageSummaries?: Partial<Record<TaskStage, string>>;
+  /**
+   * 後片付けの工程が報告した「後続への申し送り」（分かったこと・崩れた前提。Issue #2238）。
+   * `MAX_HANDOFF_NOTE_LENGTH`で切る。外部由来（LLMの出力）のテキスト。merge後の見直しの促しへ囲って載せる。
+   */
+  handoffNote?: string;
   /**
    * 工程セッションが`ask_orchestrator`で尋ねた質問（新しい順ではなく受け付けた順）。
    * 追加前に保存したrunには無い。操作は`taskRunQuestions.ts`。
@@ -1223,7 +1231,7 @@ export type StageOutput =
   | { stage: 'issueCreate'; issueNumber: number }
   | { stage: 'implement'; pullRequest: { number: number; url: string } }
   | { stage: 'review'; review: StageReviewResult }
-  | { stage: 'mergeCleanup' };
+  | { stage: 'mergeCleanup'; handoffNote?: string };
 
 /**
  * 工程の完了を確定する。報告の受付（`checkStageReport`）と、Controllerが観測した事実による
@@ -1261,7 +1269,9 @@ export function completeStage(
           ? { ...closed, pullRequest: output.pullRequest }
           : output.stage === 'review'
             ? { ...closed, review: withReviewLedger(output.review) }
-            : closed;
+            : output.stage === 'mergeCleanup' && output.handoffNote !== undefined
+              ? { ...closed, handoffNote: output.handoffNote.slice(0, MAX_HANDOFF_NOTE_LENGTH) }
+              : closed;
   const trimmed = summary?.trim() ?? '';
   const withSummary: OrchestratedTask =
     trimmed === ''

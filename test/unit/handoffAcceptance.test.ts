@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ChatState } from '../../src/appserver/chatState';
 import {
+  buildHandoffAcceptanceInstruction,
   buildHandoffFactsSection,
   extractCreatedReferences,
   hasHandoffAcceptance,
@@ -15,6 +16,19 @@ import {
 } from '../../src/view/handoffAcceptance';
 
 const ID = '20260930T010203-abc123';
+
+describe('buildHandoffAcceptanceInstruction', () => {
+  it('「これからやること」は範囲の中の手順で、範囲外の工程の着手許可ではないと添える（Issue #2238）', () => {
+    for (const withChecklist of [false, true]) {
+      const text = buildHandoffAcceptanceInstruction(ID, withChecklist);
+
+      expect(text).toContain(
+        '「これからやること」は前セッションで決まった範囲の中の手順であり、範囲外の工程の着手許可ではない',
+      );
+      expect(text).toContain(`HANDOFF_ACCEPTED ${ID}`);
+    }
+  });
+});
 
 describe('hasHandoffAcceptance', () => {
   it('単独行の一致を受領とみなす', () => {

@@ -1,6 +1,12 @@
 import type { McpToolDefinition } from './messaging';
 import { isValidIssueNumber } from './roadmapShared';
-import { TASK_STAGES, type StageOutput, type StageReportRef, type TaskStage } from './taskRunState';
+import {
+  MAX_HANDOFF_NOTE_LENGTH,
+  TASK_STAGES,
+  type StageOutput,
+  type StageReportRef,
+  type TaskStage,
+} from './taskRunState';
 import {
   MAX_STAGE_SUMMARY_LENGTH,
   REPORT_STAGE_RESULT_TOOL,
@@ -64,6 +70,10 @@ export const REPORT_STAGE_RESULT_DEFINITION: McpToolDefinition = {
       reviewPassed: {
         type: 'boolean',
         description: 'review: high・mediumの指摘が残っていなければtrue',
+      },
+      handoffNote: {
+        type: 'string',
+        description: `mergeCleanup（任意）: 後続への申し送り。分かったこと・崩れた前提（${String(MAX_HANDOFF_NOTE_LENGTH)}文字以内）`,
       },
     },
     required: [...REQUIRED_STAGE_REPORT_KEYS],
@@ -166,8 +176,21 @@ function parseOutput(
         },
       };
     }
-    case 'mergeCleanup':
-      return { ok: true, output: { stage } };
+    case 'mergeCleanup': {
+      // 任意の欄。無い・空なら載せない。長すぎるものは切らずに拒否して書き直させる
+      const raw = a.handoffNote;
+      if (raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+        return { ok: true, output: { stage } };
+      }
+      const note = readText(a, 'handoffNote', MAX_HANDOFF_NOTE_LENGTH);
+      if (note === undefined) {
+        return {
+          ok: false,
+          message: `handoffNoteは1〜${String(MAX_HANDOFF_NOTE_LENGTH)}文字の文字列で指定する（任意の欄。無ければ省く）`,
+        };
+      }
+      return { ok: true, output: { stage, handoffNote: note } };
+    }
   }
 }
 

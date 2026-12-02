@@ -26,6 +26,13 @@ export function newHandoffId(now: Date): string {
 }
 
 /**
+ * 受領の指示へ添える範囲の注意。「これからやること」は前セッションで決まった範囲の中の手順であり、
+ * 範囲外の工程の着手許可ではない（pluginの引き継ぎ規約と文を揃える。Issue #2238）。
+ */
+export const HANDOFF_SCOPE_NOTE =
+  '「これからやること」は前セッションで決まった範囲の中の手順であり、範囲外の工程の着手許可ではない。';
+
+/**
  * 初回プロンプトの末尾へ足す、受領確認の指示。
  *
  * `withChecklist` は本文に系列全体のユーザー発話（Issue #1896）が入っているとき。3点のあとに、
@@ -47,6 +54,9 @@ export function buildHandoffAcceptanceInstruction(
   return [
     '',
     '---',
+    // 「これからやること」を、範囲外の工程へ進む許可と読ませない（Issue #2238）。受領行を末尾に
+    // 保つため、手順の前に置く
+    HANDOFF_SCOPE_NOTE,
     '受け取ったら、次の順で応答すること。',
     ...steps.map((step, i) => `${i + 1}. ${step}`),
   ].join('\n');

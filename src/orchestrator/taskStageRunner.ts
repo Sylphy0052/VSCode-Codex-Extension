@@ -97,6 +97,7 @@ import {
   resolveStageGate,
   reviewGateDetail,
 } from './taskRunGates';
+import { readTaskRunGoal } from './taskRunGoal';
 import type { MergeKeyLease, TaskRunMergeKeys } from './taskRunMergeKey';
 import {
   addStageQuestion,
@@ -1204,6 +1205,8 @@ export class TaskStageRunner {
             instruction: decision.instruction,
             cwd,
             ...(extra === undefined ? {} : { extra }),
+            // runの目的と完了条件を全工程の指示文へ渡す（Issue #2238）。未設定なら省かれる
+            goal: readTaskRunGoal(started),
           },
           this.newId(),
         ),
