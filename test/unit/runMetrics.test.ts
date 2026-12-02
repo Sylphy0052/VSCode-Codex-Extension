@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   computeRunMetrics,
   recordMaxReached,
+  recordReviewRejected,
   type RunMetricsKeys,
 } from '../../src/orchestrator/runMetrics';
 import { initialLoopState } from '../../src/orchestrator/optimizeLoop';
@@ -88,6 +89,54 @@ describe('computeRunMetrics', () => {
       optimizeTrials: 4,
       gatesResolved: { reflex: 1, orchestrator: 1, user: 1 },
       msPerChildIssue: 1800000,
+    });
+  });
+
+  // Issue #2247: review拒否の回数、台帳を読めた/読めない件数、passed真で未対応の指摘が残った件数
+  it('reviewの拒否回数・台帳を読めた/読めない件数・passed真で未対応の指摘が残った件数を数える', () => {
+    const review = (
+      passed: boolean,
+      ledger: NonNullable<NonNullable<ReturnType<typeof haltedTask>['review']>['ledger']>,
+    ): NonNullable<ReturnType<typeof haltedTask>['review']> => ({
+      summary: 's',
+      remainingFindings: [],
+      passed,
+      ledger,
+    });
+    const parsed = (openFindingCount: number) =>
+      ({
+        kind: 'parsed',
+        digest: {
+          genuineSceneCount: 1,
+          unsettledSceneCount: 0,
+          unsettledScenes: [],
+          openFindingCount,
+          filled: true,
+        },
+      }) as const;
+    const t1 = haltedTask('T1', { review: review(true, parsed(2)) });
+    const t2 = haltedTask('T2', { review: review(true, parsed(0)) });
+    const t3 = haltedTask('T3', { review: review(false, parsed(1)) });
+    const t4 = haltedTask('T4', { review: review(true, { kind: 'none' }) });
+    const t5 = haltedTask('T5');
+    let run: TaskRun = { ...makeRun([t1, t2, t3, t4, t5]), finishedAt: LATER.toISOString() };
+    run = recordReviewRejected(recordReviewRejected(run, 'T1'), 'T4');
+    run = recordReviewRejected(run, 'T1');
+    expect(computeRunMetrics(run, KEYS)).toMatchObject({
+      reviewRejections: 3,
+      reviewLedgerParsed: 3,
+      reviewLedgerUnreadable: 1,
+      reviewPassedWithOpenFindings: 1,
+    });
+  });
+
+  it('review拒否の記録が無い古いrunは0として数える', () => {
+    const run = { ...makeRun([haltedTask('T1')]), finishedAt: LATER.toISOString() };
+    expect(computeRunMetrics(run, KEYS)).toMatchObject({
+      reviewRejections: 0,
+      reviewLedgerParsed: 0,
+      reviewLedgerUnreadable: 0,
+      reviewPassedWithOpenFindings: 0,
     });
   });
 

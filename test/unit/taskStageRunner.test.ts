@@ -961,6 +961,105 @@ describe('TaskStageRunner 工程の報告', () => {
     expect(runNotes.recordRemaining).not.toHaveBeenCalled();
     expect(t.task().gates).toBeUndefined();
   });
+
+  // Issue #2247: 合格の申告と台帳の未実測の食い違いを、報告の受付で拒否する
+  describe('reviewPassedと台帳の食い違い', () => {
+    const UNSETTLED_LEDGER = [
+      '要約',
+      '対象: 機密めいた対象の語',
+      '場面:',
+      '  S1 秘密の場面A | 種別: 本来の場面 | 状態: 未確認 | 根拠: -',
+      '  S2 秘密の場面B | 種別: 本来の場面 | 状態: 推論のみ | 根拠: -',
+      '  S3 場面C | 種別: 本来の場面 | 状態: 実測済み | 根拠: npm test',
+      '指摘:',
+    ].join('\n');
+    const SETTLED_LEDGER = [
+      '要約',
+      '対象: x',
+      '場面:',
+      '  S1 場面A | 種別: 本来の場面 | 状態: 実測済み | 根拠: npm test',
+      '  S2 場面B | 種別: 自明に通る場面 | 状態: 未確認 | 根拠: -',
+      '指摘:',
+    ].join('\n');
+
+    async function reviewReport(
+      t: Harness,
+      reviewSummary: string,
+      reviewPassed: boolean,
+      ref: Record<string, unknown> = refArgs(t),
+    ): Promise<RoadmapAskOutcome> {
+      return callTool(t, REPORT_STAGE_RESULT_TOOL, {
+        ...ref,
+        outcome: 'done',
+        summary: 'レビューした',
+        reviewSummary,
+        reviewPassed,
+        remainingFindings: [],
+      });
+    }
+
+    async function startReview(): Promise<Harness> {
+      const t = build([makeRun([queuedTask('T1', 'review', WORKTREE_TASK)])]);
+      await t.runner.pump('run-1');
+      return t;
+    }
+
+    it('trueで未実測が残る報告は、固定文と件数だけで拒否する (台帳の本文は入れない)', async () => {
+      const t = await startReview();
+      const outcome = await reviewReport(t, UNSETTLED_LEDGER, true);
+      expect(outcome.isError).toBe(true);
+      expect(outcome.text).toContain('2件');
+      expect(outcome.text).toContain('reviewPassedをfalseにして報告し直す');
+      expect(outcome.text).not.toContain('秘密の場面');
+      expect(outcome.text).not.toContain('機密めいた対象の語');
+      await flush();
+      expect(t.task().stages.review.status).toBe('running');
+      expect(t.task().review).toBeUndefined();
+      expect(t.task().metricsTally?.reviewRejected).toBe(1);
+    });
+
+    it('trueで未実測が0件の報告は受け付ける', async () => {
+      const t = await startReview();
+      const outcome = await reviewReport(t, SETTLED_LEDGER, true);
+      expect(outcome).toMatchObject({ isError: false });
+      await flush();
+      expect(t.task().review).toMatchObject({ passed: true });
+      expect(t.task().metricsTally?.reviewRejected).toBeUndefined();
+    });
+
+    it('trueでも台帳を読めない報告は今のまま受け付ける', async () => {
+      const t = await startReview();
+      const outcome = await reviewReport(t, '問題なし', true);
+      expect(outcome).toMatchObject({ isError: false });
+      await flush();
+      expect(t.task().review?.ledger).toEqual({ kind: 'none' });
+      expect(t.task().metricsTally?.reviewRejected).toBeUndefined();
+    });
+
+    it('falseの報告は台帳に未実測が残っていても受け付ける', async () => {
+      const t = await startReview();
+      const outcome = await reviewReport(t, UNSETTLED_LEDGER, false);
+      expect(outcome).toMatchObject({ isError: false });
+      await flush();
+      expect(t.task().review).toMatchObject({ passed: false });
+      expect(t.task().metricsTally?.reviewRejected).toBeUndefined();
+    });
+
+    it('拒否のあとにfalseで報告し直せて、受け付け後の報告は拒否の回数に数えない', async () => {
+      const t = await startReview();
+      const ref = refArgs(t);
+      expect((await reviewReport(t, UNSETTLED_LEDGER, true)).isError).toBe(true);
+      expect((await reviewReport(t, UNSETTLED_LEDGER, true)).isError).toBe(true);
+      expect(await reviewReport(t, UNSETTLED_LEDGER, false)).toMatchObject({ isError: false });
+      await flush();
+      expect(t.task().metricsTally?.reviewRejected).toBe(2);
+      // 受け付けを終えた実行回の報告は、照合で先に捨てて数えない
+      const late = await reviewReport(t, UNSETTLED_LEDGER, true, ref);
+      expect(late.text).toContain('受け付けを終えています');
+      await flush();
+      expect(t.task().metricsTally?.reviewRejected).toBe(2);
+    });
+  });
 });
 
 function lastAttemptId(t: Harness): string {
