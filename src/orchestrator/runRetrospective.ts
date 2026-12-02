@@ -2,7 +2,8 @@
  * runの振り返りから自己改善を起票・評価し、悪化した改善はrevertのIssueを起票する（Issue #2086）。
  *
  * - runの終了時に、指標（#2081）・教訓・残件から改善案を1件まで作る。教訓の昇格と起票本文は
- *   `lessonPromotion.ts`（#2085）の信頼境界を通し、予算は`selfImproveBudget.ts`（#2084）で判断する
+ *   `lessonPromotion.ts`（#2085）の信頼境界を通し、予算は`selfImproveBudget.ts`（#2084）で判断する。
+ *   昇格できる教訓が無いtask runは、悪化した指標の固定文を加える案にする（#2246）
  * - 改善案は`self-improve`ラベルのIssueにし、ロードマップには載せない。保護パス（#2082）に触れる案は
  *   `research`ラベルの調査Issueへ提案として回す
  * - 各改善の狙う指標・閾値・最小run数は起票時に事前登録し、手元の状態ファイルを正にする（後から変えない）
@@ -54,6 +55,10 @@ import {
   isChatRetrospectiveMetric,
   type ChatRetrospectiveMetric,
 } from './retrospectiveMetrics/chat';
+import {
+  selectWorsenedTemplateMetric,
+  type TemplatedTaskMetric,
+} from './retrospectiveMetrics/taskMetricTemplates';
 import type { TaskRunEngine } from './taskRunState';
 
 /** 評価に使う指標。どれも小さいほど良い。 */
@@ -146,7 +151,7 @@ export interface ImprovementSpec {
   thresholdPct: number;
   minAbsDelta: number;
   minRuns: number;
-  /** 根拠にした教訓のid。 */
+  /** 根拠。教訓の昇格は教訓のid、固定文の案は`metricTemplate:<指標>:v<版>`（Issue #2246）。 */
   evidence: string[];
 }
 
@@ -300,17 +305,37 @@ export function revertKey(improvementIssue: number): string {
   return `si-revert-${String(improvementIssue)}`;
 }
 
-export interface Proposal {
-  lesson: LessonRecord;
+interface ProposalBase {
+  /** 定型文へ加える文。 */
   promoted: string;
   spec: ImprovementSpec;
   /** 改善案を出したrunの種別。本文の「どこへ加えるか」の文言を決める。省略時はtask。 */
   runKind?: RunKind;
 }
 
+/** 教訓を定型文へ昇格する案。 */
+export interface LessonProposal extends ProposalBase {
+  source: 'lesson';
+  lesson: LessonRecord;
+}
+
+/** 悪化した指標の固定文を定型文へ加える案（Issue #2246）。教訓を経由しない。 */
+export interface MetricTemplateProposal extends ProposalBase {
+  source: 'metricTemplate';
+  metric: TemplatedTaskMetric;
+  /** 拡張が計算した値。本文の根拠節にはこれだけを書く。 */
+  observed: { current: number; baseline: number; runs: number };
+}
+
+export type Proposal = LessonProposal | MetricTemplateProposal;
+
+/** 固定文の改善案の`target`の頭。教訓の昇格（`promoteLesson:`）と分ける。 */
+export const METRIC_TEMPLATE_TARGET_PREFIX = 'metricTemplate:';
+
 /**
  * 改善案を作る。今回のrunが記録した教訓のうち、昇格できる（出典がこのrepoの成果物の）最新の1件を
- * 工程プロンプトの定型文へ昇格する案にする。無ければ`undefined`。
+ * 工程プロンプトの定型文へ昇格する案にする。無く、taskのrunで固定文を持つ指標が悪化していれば、
+ * その指標の固定文を加える案にする（Issue #2246）。どちらも無ければ`undefined`。
  */
 export function buildProposal(input: {
   runId: string;
@@ -334,24 +359,64 @@ export function buildProposal(input: {
     const target = `promoteLesson:${targetFile}`;
     const evidence = [lesson.id];
     return {
+      source: 'lesson',
       lesson,
       promoted,
       runKind: kind,
-      spec: {
-        v: 1,
-        key: improvementKey(target, metric, evidence),
-        target,
-        files: [targetFile],
-        metric,
-        expected: 'decrease',
-        thresholdPct: DEFAULT_THRESHOLD_PCT,
-        minAbsDelta: MIN_ABS_DELTA[metric],
-        minRuns: DEFAULT_MIN_RUNS,
-        evidence,
-      },
+      spec: buildSpec(target, targetFile, metric, evidence),
     };
   }
-  return undefined;
+  return kind === 'task' ? buildMetricTemplateProposal(input.current, input.history) : undefined;
+}
+
+function buildSpec(
+  target: string,
+  targetFile: string,
+  metric: RetrospectiveMetric,
+  evidence: string[],
+): ImprovementSpec {
+  return {
+    v: 1,
+    key: improvementKey(target, metric, evidence),
+    target,
+    files: [targetFile],
+    metric,
+    expected: 'decrease',
+    thresholdPct: DEFAULT_THRESHOLD_PCT,
+    minAbsDelta: MIN_ABS_DELTA[metric],
+    minRuns: DEFAULT_MIN_RUNS,
+    evidence,
+  };
+}
+
+/**
+ * task runの固定文の改善案。悪化の判定は改善の評価と同じ閾値・最小run数で行い、狙う指標（事前登録）は
+ * 固定文を選んだ指標そのものにする。根拠は指標と表の版だけなので、同じ指標・版なら別のrun・別の
+ * cloneでも冪等キーが同じになり、重複の除去と墓標が効く。
+ */
+function buildMetricTemplateProposal(
+  current: RunMetrics,
+  history: readonly RunMetrics[],
+): MetricTemplateProposal | undefined {
+  const worsened = selectWorsenedTemplateMetric(current, history, {
+    thresholdPct: DEFAULT_THRESHOLD_PCT,
+    minAbsDelta: MIN_ABS_DELTA,
+    minRuns: DEFAULT_MIN_RUNS,
+    value: metricValue,
+  });
+  if (worsened === undefined) {
+    return undefined;
+  }
+  const targetFile = promotionTargetFile('task');
+  const target = `${METRIC_TEMPLATE_TARGET_PREFIX}${targetFile}`;
+  return {
+    source: 'metricTemplate',
+    metric: worsened.metric,
+    promoted: worsened.template,
+    runKind: 'task',
+    observed: { current: worsened.current, baseline: worsened.baseline, runs: worsened.runs },
+    spec: buildSpec(target, targetFile, worsened.metric, [worsened.evidence]),
+  };
 }
 
 /** 墓標と同じ対象・指標で、墓標に無い根拠を1つも持たない案なら、その墓標を返す（拒否する）。 */
@@ -460,6 +525,51 @@ function specSection(spec: ImprovementSpec): string[] {
   ];
 }
 
+/**
+ * 固定文の改善案の根拠節。指標の名前と拡張が計算した値だけを書き、会話本文・パス・LLMの出力・
+ * 教訓のidは入れない（手元専用の記録を参照せずに読めるようにする）。
+ */
+function renderMetricEvidence(proposal: MetricTemplateProposal): string {
+  const { observed } = proposal;
+  return [
+    '## 根拠',
+    'このrunの指標が、過去のrunの平均から事前登録の閾値を超えて悪化した。値は拡張が計算した。',
+    '',
+    `- 指標: ${METRIC_LABELS[proposal.metric]}`,
+    `- 今回のrunの値: ${observed.current.toFixed(3)}`,
+    `- 過去のrunの平均: ${observed.baseline.toFixed(3)}（${String(observed.runs)}本）`,
+    `- 固定文の表: \`${proposal.spec.evidence.join('`・`')}\``,
+  ].join('\n');
+}
+
+/** 改善案を起票してよいか。教訓の案は`decideIssueFiling`、固定文の案は宛先の公開範囲だけを見る。 */
+export function decideProposalFiling(
+  proposal: Proposal,
+  visibility: RepoVisibility,
+): ReturnType<typeof decideIssueFiling> {
+  if (proposal.source === 'lesson') {
+    return decideIssueFiling(proposal.lesson, visibility);
+  }
+  // 固定文と値は、コードの表と拡張がこのrepoのrunから計算した値だけで閉じている
+  return visibility === 'unknown'
+    ? { ok: false, reason: '宛先repoの公開範囲を確かめられないため起票しない' }
+    : { ok: true };
+}
+
+/** 改善Issue・調査Issueの題名。教訓のidや手元専用の記録を参照しなくても読める形にする。 */
+export function renderProposalTitle(proposal: Proposal, kind: 'improvement' | 'research'): string {
+  if (proposal.source === 'lesson') {
+    const id = proposal.lesson.id.slice(0, 8);
+    return kind === 'improvement'
+      ? `自己改善: 教訓${id}を工程プロンプトの定型文へ昇格する`
+      : `提案: 教訓${id}の昇格（保護パスに触れるため人が判断）`;
+  }
+  const label = METRIC_LABELS[proposal.metric];
+  return kind === 'improvement'
+    ? `自己改善: ${label}の悪化に対し、工程プロンプトの定型文へ固定文を加える`
+    : `提案: ${label}の悪化に対する固定文の追加（保護パスに触れるため人が判断）`;
+}
+
 /** 改善Issue・調査Issueの本文。起票してはいけないときは`undefined`。 */
 export function renderProposalBody(input: {
   proposal: Proposal;
@@ -471,10 +581,13 @@ export function renderProposalBody(input: {
   ownRepo: string;
 }): string | undefined {
   const { proposal, kind } = input;
-  const lessonPart = buildLessonIssueBody(proposal.lesson, input.visibility, {
-    ownRepo: input.ownRepo,
-  });
-  if (lessonPart === undefined) {
+  const evidencePart =
+    proposal.source === 'lesson'
+      ? buildLessonIssueBody(proposal.lesson, input.visibility, { ownRepo: input.ownRepo })
+      : decideProposalFiling(proposal, input.visibility).ok
+        ? renderMetricEvidence(proposal)
+        : undefined;
+  if (evidencePart === undefined) {
     return undefined;
   }
   const change = [
@@ -498,7 +611,7 @@ export function renderProposalBody(input: {
   return [
     ...header,
     '',
-    lessonPart,
+    evidencePart,
     '',
     ...change,
     '',
@@ -525,7 +638,7 @@ export function renderRevertBody(input: {
     `- 改善前の平均: ${evaluation.before.toFixed(3)} / 改善後の平均: ${evaluation.after.toFixed(3)}`,
     `- 閾値: ${String(record.spec.thresholdPct)}%以上かつ${String(record.spec.minAbsDelta)}以上の増加`,
     '',
-    'このrevertは評価しない。同じ対象・指標の改善は、新しい根拠（教訓）が無い限り再提案しない。',
+    'このrevertは評価しない。同じ対象・指標の改善は、新しい根拠（教訓、または固定文の表の新しい版）が無い限り再提案しない。',
     '',
     `冪等キー: \`${input.key}\``,
   ].join('\n');
@@ -1047,7 +1160,9 @@ export class RunRetrospective {
       await this.record(
         run.runId,
         'noProposal',
-        '昇格できる（出典がこのrepoの成果物の）教訓が無い',
+        run.kind === 'task'
+          ? '昇格できる（出典がこのrepoの成果物の）教訓が無く、固定文を持つ指標も悪化していない'
+          : '昇格できる（出典がこのrepoの成果物の）教訓が無い',
       );
       return;
     }
@@ -1082,7 +1197,7 @@ export class RunRetrospective {
       );
       return;
     }
-    const filing = decideIssueFiling(proposal.lesson, repo.visibility);
+    const filing = decideProposalFiling(proposal, repo.visibility);
     if (!filing.ok) {
       await this.record(run.runId, 'stopped', filing.reason);
       return;
@@ -1121,10 +1236,7 @@ export class RunRetrospective {
     const label = kind === 'improvement' ? SELF_IMPROVE_LABEL : RESEARCH_LABEL;
     await forge.ensureLabel(root, label);
     const created = await forge.createIssue(root, {
-      title:
-        kind === 'improvement'
-          ? `自己改善: 教訓${proposal.lesson.id.slice(0, 8)}を工程プロンプトの定型文へ昇格する`
-          : `提案: 教訓${proposal.lesson.id.slice(0, 8)}の昇格（保護パスに触れるため人が判断）`,
+      title: renderProposalTitle(proposal, kind),
       body,
       labels: [label],
     });
