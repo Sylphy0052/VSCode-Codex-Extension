@@ -180,11 +180,40 @@ export function buildStageReconsiderContext(input: {
   return { perspectives, goal: input.goal, task: input.task, rejected };
 }
 
-/** 同じタスクの同じ実行回で、既に再考させた質問があるか（上限の判定）。 */
-export function hasReconsideredInAttempt(run: TaskRun, taskId: string, attemptId: string): boolean {
-  return (run.tasks[taskId]?.questions ?? []).some(
-    (q) => q.attemptId === attemptId && q.reconsidered !== undefined,
-  );
+/**
+ * 同じ工程の実行に数える実行回の`attemptId`。自動引き継ぎ（`handoff`）は同じ工程を続ける別セッション
+ * なので、引き継ぎ元の実行回もたどって含める。やり直し（`retry`）は新しい工程の実行として数え直す。
+ */
+function sameExecutionAttemptIds(
+  task: OrchestratedTask,
+  stage: StageQuestion['stage'],
+  attemptId: string,
+): Set<string> {
+  const ids = new Set<string>([attemptId]);
+  const attempts = task.stages[stage].attempts;
+  let index = attempts.findIndex((a) => a.attemptId === attemptId);
+  while (index > 0 && attempts[index]?.kind === 'handoff') {
+    index -= 1;
+    ids.add(attempts[index]!.attemptId);
+  }
+  return ids;
+}
+
+/**
+ * 同じタスクの同じ工程の実行（引き継ぎで実行回が替わっても同じ。やり直しは別）で、既に再考させた
+ * 質問があるか（上限の判定）。
+ */
+export function hasReconsideredInAttempt(
+  run: TaskRun,
+  taskId: string,
+  question: Pick<StageQuestion, 'attemptId' | 'stage'>,
+): boolean {
+  const task = run.tasks[taskId];
+  if (task === undefined) {
+    return false;
+  }
+  const ids = sameExecutionAttemptIds(task, question.stage, question.attemptId);
+  return (task.questions ?? []).some((q) => ids.has(q.attemptId) && q.reconsidered !== undefined);
 }
 
 /**
@@ -194,15 +223,11 @@ export function hasReconsideredInAttempt(run: TaskRun, taskId: string, attemptId
 export async function stageReconsiderContextFor(
   run: TaskRun,
   taskId: string,
-  question: Pick<StageQuestion, 'attemptId' | 'blocking'>,
+  question: Pick<StageQuestion, 'attemptId' | 'blocking' | 'stage'>,
   readLedger: (workspaceRoot: string) => Promise<string[] | undefined> = readRejectedProposals,
 ): Promise<StageReconsiderContext | undefined> {
   const task = run.tasks[taskId];
-  if (
-    task === undefined ||
-    !question.blocking ||
-    hasReconsideredInAttempt(run, taskId, question.attemptId)
-  ) {
+  if (task === undefined || !question.blocking || hasReconsideredInAttempt(run, taskId, question)) {
     return undefined;
   }
   return buildStageReconsiderContext({
