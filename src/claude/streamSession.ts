@@ -485,10 +485,14 @@ export class ClaudeStreamSession {
     return this.launchedModel;
   }
 
-  /** 工程セッションでpluginのStop hook（skill-retro）を止める環境変数を渡すか（Issue #2087）。 */
+  /**
+   * 工程セッションでpluginのhookを止める環境変数を渡すか。Stop hook（skill-retro。Issue #2087）の
+   * `SKILL_RETRO_DISABLE`と、推奨・回答・判断のツールの直前に審査を挟むhookの
+   * `DECISION_GATE_DISABLE`（Issue #2238。工程の送信上限とぶつかる）を一緒に渡す。
+   */
   private suppressSkillRetro = false;
 
-  /** `SKILL_RETRO_DISABLE=1`を次回起動から渡す。起動前に呼ぶ。 */
+  /** `SKILL_RETRO_DISABLE=1`と`DECISION_GATE_DISABLE=1`を次回起動から渡す。起動前に呼ぶ。 */
   setSuppressSkillRetro(on: boolean): void {
     this.suppressSkillRetro = on;
   }
@@ -537,8 +541,11 @@ export class ClaudeStreamSession {
           ? {}
           : { CLAUDE_CONFIG_DIR: this.configDir }),
         ...(this.state.autoHandoff ? { AGENT_EXTENSION_AUTO_HANDOFF: '1' } : {}),
-        // 工程セッションでpluginのStop hookが停止を止めないようにする（Issue #2087）
-        ...(this.suppressSkillRetro ? { SKILL_RETRO_DISABLE: '1' } : {}),
+        // 工程セッションでpluginのStop hookが停止を止めないようにする（Issue #2087）。
+        // 判断の審査hookも工程では外す（Issue #2238）。未知の環境変数は無視される
+        ...(this.suppressSkillRetro
+          ? { SKILL_RETRO_DISABLE: '1', DECISION_GATE_DISABLE: '1' }
+          : {}),
       },
     });
     this.proc = proc;
