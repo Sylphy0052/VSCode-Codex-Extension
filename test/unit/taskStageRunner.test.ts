@@ -1050,6 +1050,11 @@ describe('TaskStageRunner 工程の報告', () => {
       expect(outcome).toMatchObject({ isError: false });
       await flush();
       expect(t.task().review).toMatchObject({ passed: true });
+      // 台帳を読めない報告（kind: 'none'）の経路を通っていないことを、集計の値で確かめる
+      expect(t.task().review?.ledger).toMatchObject({
+        kind: 'parsed',
+        digest: { genuineSceneCount: 1, unsettledSceneCount: 0, openFindingCount: 1 },
+      });
       expect(t.task().metricsTally?.reviewRejected).toBeUndefined();
     });
 
