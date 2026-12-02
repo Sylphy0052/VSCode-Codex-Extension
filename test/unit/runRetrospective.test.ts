@@ -15,6 +15,7 @@ import {
   metricValue,
   readAllRunMetrics,
   renderProposalBody,
+  renderProposalTitle,
   RunRetrospective,
   selectTargetMetric,
   SELF_IMPROVE_RUN_TITLE_PREFIX,
@@ -37,6 +38,7 @@ import {
   SELF_IMPROVE_LABEL,
   selfImproveMergeDenial,
 } from '../../src/orchestrator/selfImproveGuard';
+import { TASK_METRIC_TEMPLATES } from '../../src/orchestrator/retrospectiveMetrics/taskMetricTemplates';
 import { createTaskRun } from '../../src/orchestrator/taskRunState';
 import { makeRun, makeTask } from '../helpers/taskRunFixture';
 
@@ -168,6 +170,90 @@ describe('純関数', () => {
     const p = buildProposal({ runId: 'r', lessons: [lesson('r')], current, history: [] });
     expect(p?.spec).toMatchObject({ metric: 'sendBacks', minRuns: 5, thresholdPct: 20 });
     expect(p?.spec.files).toEqual(['src/orchestrator/taskStagePrompts.ts']);
+  });
+
+  it('昇格できる教訓が無いtask runは、悪化した指標の固定文を加える案を作る（Issue #2246）', () => {
+    const history = [1, 2, 3, 4, 5].map((i) => metrics(`h${i}`, T0 + i * DAY, '1.0.0', 0));
+    const at = (runId: string, sendBacks: number, ls: LessonRecord[] = []) =>
+      buildProposal({
+        runId,
+        lessons: ls,
+        current: metrics(runId, T0 + 9 * DAY, '1.0.0', sendBacks),
+        history,
+      });
+    const p = at('r1', 1, [lesson('r1', 'external')]);
+    expect(p?.source).toBe('metricTemplate');
+    expect(p?.promoted).toBe(TASK_METRIC_TEMPLATES.sendBacks);
+    expect(p?.spec).toMatchObject({
+      target: 'metricTemplate:src/orchestrator/taskStagePrompts.ts',
+      files: ['src/orchestrator/taskStagePrompts.ts'],
+      metric: 'sendBacks',
+      evidence: ['metricTemplate:sendBacks:v1'],
+      thresholdPct: 20,
+      minRuns: 5,
+    });
+    // 別のrunでも同じ指標・版なら冪等キーが同じ
+    expect(at('r2', 2)?.spec.key).toBe(p?.spec.key);
+    // 悪化していなければ作らない（先頭の指標へ退避しない）
+    expect(at('r3', 0)).toBeUndefined();
+    // 昇格できる教訓があれば、そちらを優先する
+    expect(at('r4', 1, [lesson('r4')])?.source).toBe('lesson');
+    // task以外の種別では作らない
+    expect(
+      buildProposal({
+        runId: 'r5',
+        lessons: [],
+        current: metrics('r5', T0 + 9 * DAY, '1.0.0', 1),
+        history,
+        kind: 'workflow',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('固定文の案の題名・本文は教訓idも手元の記録も参照せず、根拠節は指標名と計算値だけ（Issue #2246）', () => {
+    const history = [1, 2, 3, 4, 5].map((i) => metrics(`h${i}`, T0 + i * DAY, '1.0.0', 0));
+    const proposal = buildProposal({
+      runId: 'r1',
+      lessons: [],
+      current: metrics('r1', T0 + 9 * DAY, '1.0.0', 1),
+      history,
+    });
+    if (proposal === undefined) {
+      throw new Error('改善案が無い');
+    }
+    const body = renderProposalBody({
+      proposal,
+      kind: 'improvement',
+      protectedTouches: [],
+      runId: 'r1',
+      openRemaining: 0,
+      visibility: 'public',
+      ownRepo: 'owner/repo',
+    });
+    expect(body).toContain(`> ${TASK_METRIC_TEMPLATES.sendBacks}`);
+    const evidence = body?.split('## 根拠')[1]?.split('## 改善の内容')[0] ?? '';
+    expect(evidence).toContain('差し戻し（子Issueあたり）');
+    expect(evidence).toContain('今回のrunの値: 1.000');
+    expect(evidence).toContain('過去のrunの平均: 0.000（5本）');
+    expect(evidence).toContain('`metricTemplate:sendBacks:v1`');
+    expect(body).not.toContain(LESSON_ID);
+    expect(body).not.toContain('run-notes');
+    expect(body).toContain(`\`${proposal.spec.key}\``);
+    expect(renderProposalTitle(proposal, 'improvement')).toBe(
+      '自己改善: 差し戻し（子Issueあたり）の悪化に対し、工程プロンプトの定型文へ固定文を加える',
+    );
+    // 宛先の公開範囲が分からなければ起票しない
+    expect(
+      renderProposalBody({
+        proposal,
+        kind: 'improvement',
+        protectedTouches: [],
+        runId: 'r1',
+        openRemaining: 0,
+        visibility: 'unknown',
+        ownRepo: 'owner/repo',
+      }),
+    ).toBeUndefined();
   });
 
   it('改善案の昇格先はrun種別で決まる（Issue #2121）', () => {
@@ -659,6 +745,8 @@ describe('RunRetrospective', () => {
       pullRequestNumber: 7,
       mergeCommit: 'abc',
     };
+    // mergeしたのは#100だけ。後で出る固定文の案（Issue #2246）は未mergeのまま評価しない
+    forge.readMergeState = async (_root, n) => (n === 100 ? forge.merge : { state: 'open' });
     // 改善前5本（0回）、改善後4本（1回）→ 保留
     for (const i of [1, 2, 3, 4, 5]) {
       await writeMetrics(metrics(`b${i}`, now - (10 - i) * DAY, '1.0.0', 0));
@@ -669,7 +757,8 @@ describe('RunRetrospective', () => {
     now = mergedAt + 10 * DAY;
     lessons = [];
     await retro().onRunFinished(run('a4'));
-    expect(forge.created).toHaveLength(1);
+    // 改善後のrunは差し戻しが増えているので、固定文の案（Issue #2246）は出てよい。教訓の昇格は増えない
+    expect(forge.created.filter((c) => c.title.includes('教訓'))).toHaveLength(1);
     expect(logs.join('\n')).toContain('4/5本のため判定を保留する');
     // 5本目で悪化と判定 → revertを1件
     await writeMetrics(metrics('a5', mergedAt + 5 * DAY, '1.0.1', 1));
@@ -692,6 +781,68 @@ describe('RunRetrospective', () => {
     await retro().onRunFinished(run('r9'));
     expect(forge.created).toHaveLength(1);
     expect(logs.join('\n')).toContain('墓標');
+  });
+
+  it('悪化した指標の固定文を起票し、同じ指標の2回目は別のrunでも起票済み、revert後は墓標で拒む（Issue #2246）', async () => {
+    for (const i of [1, 2, 3, 4, 5]) {
+      await writeMetrics(metrics(`h${i}`, now - (10 - i) * DAY, '1.0.0', 0));
+    }
+    const worsenedRun = async (runId: string) => {
+      await writeMetrics(metrics(runId, now - DAY, '1.0.0', 2));
+      return run(runId);
+    };
+    // 昇格できる教訓は無い（外部由来だけ）
+    lessons = [lesson('r1', 'external')];
+    await retro().onRunFinished(await worsenedRun('r1'));
+    expect(forge.created).toHaveLength(1);
+    const issue = createdAt(0);
+    expect(issue.labels).toEqual(['self-improve']);
+    expect(issue.title).toContain('固定文');
+    expect(issue.body).toContain(`> ${TASK_METRIC_TEMPLATES.sendBacks}`);
+    expect(issue.body).not.toContain(LESSON_ID);
+    const key = improvementKey('metricTemplate:src/orchestrator/taskStagePrompts.ts', 'sendBacks', [
+      'metricTemplate:sendBacks:v1',
+    ]);
+    expect(issue.body).toContain(`\`${key}\``);
+    const stateFile = path.join(stateDir(), 'retrospective.json');
+    const state = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    expect(state.improvements[0].spec.evidence).toEqual(['metricTemplate:sendBacks:v1']);
+
+    // 別のrunで同じ指標が悪化しても、手元の状態で起票済みとして扱う
+    lessons = [];
+    await retro().onRunFinished(await worsenedRun('r2'));
+    expect(forge.created).toHaveLength(1);
+    expect(logs.join('\n')).toContain(`同じ改善（${key}）を起票済み`);
+
+    // 手元の状態が無い（別のclone）ときも、GitHubの冪等キーで起票済みとして扱う
+    await fs.writeFile(stateFile, JSON.stringify({ ...state, improvements: [] }));
+    await retro().onRunFinished(await worsenedRun('r3'));
+    expect(forge.created).toHaveLength(1);
+    expect(logs.join('\n')).toContain(`同じ改善（${key}）が#100で起票済み`);
+
+    // revert後は、同じ指標・版の固定文を墓標で拒む
+    const spec = state.improvements[0].spec as ImprovementSpec;
+    await fs.writeFile(
+      stateFile,
+      JSON.stringify({
+        v: 1,
+        improvements: [],
+        tombstones: [
+          {
+            target: spec.target,
+            metric: spec.metric,
+            evidence: spec.evidence,
+            improvementIssue: 100,
+            revertIssue: 101,
+            at: now,
+          },
+        ],
+      }),
+    );
+    forge.created = [];
+    await retro().onRunFinished(await worsenedRun('r4'));
+    expect(forge.created).toHaveLength(0);
+    expect(logs.join('\n')).toContain('#100をrevertした墓標と同じ対象・指標（sendBacks）');
   });
 
   it('評価中の改善があるときと週次使用率が高いときは着手しない', async () => {

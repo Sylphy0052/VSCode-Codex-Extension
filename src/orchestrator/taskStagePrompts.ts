@@ -122,6 +122,8 @@ export function stageScopeReminder(ref: StageReportRef): string {
 
 // 教訓をこのファイルの定型文へ昇格するときは、`lessonPromotion.ts`の`renderPromotedLesson`
 // の戻り値（出典がrepo成果物の教訓だけ、固定テンプレート）以外の文を入れない（Issue #2085）。
+// 自己改善で定型文へ足してよい文は、ほかに`retrospectiveMetrics/taskMetricTemplates.ts`の
+// `TASK_METRIC_TEMPLATES`の文（悪化した指標ごとの固定文）だけ（Issue #2246）。
 function untrusted(
   text: string,
   taskId: string,
