@@ -115,10 +115,17 @@ function dummyTask(): OrchestratedTask {
  * 分岐を通す固定の入力（Issue #2245）。`buildStagePrompt`は状態で文を切り替える（implementはPRの有無で
  * 初回と差し戻し、reviewは前回の結果の有無、全工程は目的・過去の失敗の有無）。1つの入力では片側の分岐しか
  * 通らず、もう片側の雛形を変えてもハッシュが変わらなかった（初回implementの文を変えた#2221で発覚）。
- * そこで、どの分岐も少なくとも1つの入力で通るように、何も無い入力と全部ある入力の2つで組む。
+ * そこで、どの分岐も少なくとも1つの入力で通るように、何も無い入力・全部ある入力・PRだけある入力 (ブランチ無し) で組む。
  */
 function stagePromptVariants(): { task: OrchestratedTask; goal: TaskRunGoal | undefined }[] {
-  const bare: OrchestratedTask = { ...dummyTask(), pullRequest: undefined };
+  // 何も無い入力。Issue・ブランチ・PR・下書きが無いときの代わりの文（「(不明)」「#<番号>」等）も通す
+  const bare: OrchestratedTask = {
+    ...dummyTask(),
+    issueNumber: undefined,
+    branch: undefined,
+    pullRequest: undefined,
+    issueDraft: undefined,
+  };
   const full: OrchestratedTask = {
     ...dummyTask(),
     review: { summary: 'review', remainingFindings: ['finding'], passed: false },
@@ -133,9 +140,12 @@ function stagePromptVariants(): { task: OrchestratedTask; goal: TaskRunGoal | un
       openedAt: '1970-01-01T00:00:00.000Z',
     })),
   };
+  // PRはあるがブランチが無い入力。差し戻しのimplementの「ブランチ (不明)」はbareでもfullでも通らない
+  const noBranch: OrchestratedTask = { ...dummyTask(), branch: undefined };
   return [
     { task: bare, goal: undefined },
     { task: full, goal: { objective: 'objective', completionCriteria: 'criteria' } },
+    { task: noBranch, goal: undefined },
   ];
 }
 

@@ -11,7 +11,7 @@ import { hashStagePrompts, stagePromptHashInput } from '../../src/orchestrator/r
  * 入力が通っていない（#2221の初回implementの文がこれで鍵に効かなかった）。
  */
 const EXPECTED_STAGE_PROMPT_HASH =
-  'cc7f86b247ed04902f3266f917d88ad0f09be0bf7ceb5571ff9fa13727ce0824';
+  '9f50c4ee0450ec8eb295a86fb16569d8a7c6bcb17c9649859efaa0953b367306';
 
 describe('hashStagePrompts', () => {
   it('雛形のハッシュが期待値と一致する', () => {
@@ -31,6 +31,9 @@ describe('hashStagePrompts', () => {
     ['runの目的と完了条件', 'runの目的と完了条件:'],
     ['前回までの失敗', '前回までの失敗'],
     ['Orchestratorからの追加の指示', 'Orchestratorからの追加の指示:'],
+    ['Issueが無いときの代わりの文', '#<番号>'],
+    ['PRが無いときの代わりの文', '<PR番号>'],
+    ['ブランチが無いときの代わりの文', 'ブランチ (不明)'],
   ])('ハッシュの入力が%sの分岐を通る', (_name, text) => {
     expect(stagePromptHashInput()).toContain(text);
   });
