@@ -53,6 +53,7 @@ import {
   countReconsideredQuestions,
   formatReconsiderAnswer,
   formatReconsiderLog,
+  hasReconsideredInAttempt,
   stageReconsiderContextFor,
   type StageReconsiderContext,
   type StageReconsiderPerspective,
@@ -2499,13 +2500,37 @@ export class TaskStageRunner {
     if (run === undefined) {
       return;
     }
-    const answered = await this.applyAnswer(runId, taskId, question.questionId, {
-      by: 'reflex',
-      text: formatReconsiderAnswer(verdict.perspectives, run),
-      reflexSummary: `考え直しを求めた: ${verdict.summary}`,
-      reconsidered: verdict.perspectives,
-    });
+    // 同じ工程の実行で並行して判定された質問が先に再考させていたら、こちらは再考させず人へ回す。
+    // 上限の確認と回答の書き込みを同じ直列の中で行い、判定の前に作った材料とのずれを防ぐ
+    let capped = false;
+    const answered = await this.applyAnswer(
+      runId,
+      taskId,
+      question.questionId,
+      {
+        by: 'reflex',
+        text: formatReconsiderAnswer(verdict.perspectives, run),
+        reflexSummary: `考え直しを求めた: ${verdict.summary}`,
+        reconsidered: verdict.perspectives,
+      },
+      (r) => {
+        capped = hasReconsideredInAttempt(r, taskId, question);
+        return capped;
+      },
+    );
     if (answered === undefined) {
+      if (capped) {
+        await this.mutate(runId, (r) =>
+          markQuestionAwaitingUser(
+            r,
+            taskId,
+            question.questionId,
+            `考え直しは同じ工程の実行で既に1回求めたため人へ回す: ${verdict.summary}`,
+            this.now(),
+            false,
+          ),
+        );
+      }
       return;
     }
     const after = this.deps.store.find(runId);
@@ -2531,9 +2556,14 @@ export class TaskStageRunner {
       reflexSummary?: string;
       reconsidered?: readonly StageReconsiderPerspective[];
     },
+    /** 真なら記録せず`undefined`を返す（回答を書き込む直列の中で確かめたい条件）。 */
+    skipIf?: (run: TaskRun) => boolean,
   ): Promise<StageQuestion | undefined> {
     let applied = false;
     const next = await this.mutate(runId, (r) => {
+      if (skipIf?.(r) === true) {
+        return r;
+      }
       const updated = answerStageQuestion(r, taskId, questionId, answer, this.now());
       applied = updated !== r;
       return updated;

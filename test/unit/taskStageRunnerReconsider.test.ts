@@ -182,6 +182,41 @@ describe('TaskStageRunner.routeQuestion の再考（Issue #2237）', () => {
     expect(judgeAnswerer.mock.calls[0]?.[2].reconsider).toBeUndefined();
   });
 
+  it('同じ実行回で2件の質問が並行して判定されても、再考させるのは1件まで', async () => {
+    const judgeQuestion = vi.fn<QuestionJudge>(async () => RECONSIDER);
+    const judgeAnswerer = vi.fn<AnswererJudge>(async () => ({
+      kind: 'user',
+      summary: undefined,
+    }));
+    const t = setup({}, { judgeQuestion, judgeAnswerer });
+    const [first, second] = await Promise.all([t.ask(ASK), t.ask(ASK)]);
+    const reconsidered = [first, second].filter((q) => q?.reconsidered !== undefined);
+    expect(reconsidered).toHaveLength(1);
+    expect(t.deliverAnswer).toHaveBeenCalledTimes(1);
+    // 上限で再考させなかった質問は、判定中のまま残さず人の判断へ回す
+    expect([first, second].map((q) => q?.status).sort()).toEqual([
+      'answeredByReflex',
+      'awaitingUser',
+    ]);
+  });
+
+  it('Reflexが例外を投げたら人の判断へ回し、回答者判定には照らす材料を渡さない', async () => {
+    const judgeQuestion = vi.fn<QuestionJudge>(async () => {
+      throw new Error('boom');
+    });
+    const judgeAnswerer = vi.fn<AnswererJudge>(async () => ({
+      kind: 'user',
+      summary: undefined,
+    }));
+    const t = setup({}, { judgeQuestion, judgeAnswerer });
+    const question = await t.ask(ASK);
+    expect(judgeQuestion.mock.calls[0]?.[3]).toBeDefined();
+    expect(judgeAnswerer.mock.calls[0]?.[2].reconsider).toBeUndefined();
+    expect(question?.status).toBe('awaitingUser');
+    expect(question?.reconsidered).toBeUndefined();
+    expect(t.deliverAnswer).not.toHaveBeenCalled();
+  });
+
   it('blocking=falseの質問は照らさない', async () => {
     const judgeQuestion = vi.fn<QuestionJudge>(async () => ({ kind: 'human', summary: '0.40' }));
     const judgeAnswerer = vi.fn<AnswererJudge>(async () => ({

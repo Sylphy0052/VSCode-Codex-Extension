@@ -16,7 +16,11 @@ import {
   type StageReconsiderContext,
 } from '../../src/orchestrator/stageQuestionReconsider';
 import { addStageQuestion, answerStageQuestion } from '../../src/orchestrator/taskRunQuestions';
-import { startStageAttempt, type TaskRun } from '../../src/orchestrator/taskRunState';
+import {
+  markStageReloadResuming,
+  startStageAttempt,
+  type TaskRun,
+} from '../../src/orchestrator/taskRunState';
 import { judgeQuestionAnswerer } from '../../src/reflex/answererJudge';
 import type { ReflexJudgeDeps } from '../../src/reflex/reflexJudge';
 import { FIXTURE_NOW, haltedTask, makeRun, runningTask } from '../helpers/taskRunFixture';
@@ -300,6 +304,19 @@ describe('stageReconsiderContextFor（引き継ぎ・やり直しをまたぐ上
         run,
         'T1',
         { attemptId: 'a3', stage: 'implement', blocking: true },
+        noLedger,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('再読み込み後に同じ会話を開き直しても（実行回は同じ）、2回目の再考はさせない', async () => {
+    const resumed = markStageReloadResuming(reconsideredInA1(), 'T1', '再読み込み', FIXTURE_NOW);
+    expect(resumed.tasks.T1?.currentAttemptId).toBe('a1');
+    expect(
+      await stageReconsiderContextFor(
+        resumed,
+        'T1',
+        { attemptId: 'a1', stage: 'implement', blocking: true },
         noLedger,
       ),
     ).toBeUndefined();
