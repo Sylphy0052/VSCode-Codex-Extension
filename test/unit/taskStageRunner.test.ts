@@ -1036,6 +1036,23 @@ describe('TaskStageRunner 工程の報告', () => {
       expect(t.task().metricsTally?.reviewRejected).toBeUndefined();
     });
 
+    it('trueで未実測が0件なら、未対応の指摘が残っていても受け付ける', async () => {
+      const t = await startReview();
+      const ledger = [
+        '要約',
+        '対象: x',
+        '場面:',
+        '  S1 場面A | 種別: 本来の場面 | 状態: 実測済み | 根拠: npm test',
+        '指摘:',
+        '  F1 未対応の指摘 | 由来の場面: S1 | 状態: 未対応',
+      ].join('\n');
+      const outcome = await reviewReport(t, ledger, true);
+      expect(outcome).toMatchObject({ isError: false });
+      await flush();
+      expect(t.task().review).toMatchObject({ passed: true });
+      expect(t.task().metricsTally?.reviewRejected).toBeUndefined();
+    });
+
     it('falseの報告は台帳に未実測が残っていても受け付ける', async () => {
       const t = await startReview();
       const outcome = await reviewReport(t, UNSETTLED_LEDGER, false);
