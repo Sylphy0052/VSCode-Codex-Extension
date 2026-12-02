@@ -44,7 +44,7 @@ import type { OptimizeLoopHost } from './optimizeLoopHost';
 import type { StartPolicy } from './resourceMonitor';
 import type { RunNotesStore } from './runNotes';
 import { RELOAD_RESUME_PROMPT } from './reloadResumePrompt';
-import { recordMaxReached } from './runMetrics';
+import { recordMaxReached, recordReviewRejected } from './runMetrics';
 import { SELF_IMPROVE_RUN_TITLE_PREFIX } from './runRetrospective';
 import { RELOAD_HALT_REASON, restartStageAfterReload } from './taskRunReload';
 import { SerialQueue } from './serialQueue';
@@ -142,7 +142,11 @@ import {
   stageApprovalHandler,
 } from './taskStageApproval';
 import { cleanupAfterMerge } from './taskStageCleanup';
-import { observeStageCompletion, type StageObservationPorts } from './taskStageObservation';
+import {
+  checkReviewAgainstLedger,
+  observeStageCompletion,
+  type StageObservationPorts,
+} from './taskStageObservation';
 import {
   buildStageHandoffPrompt,
   buildStagePrompt,
@@ -1787,6 +1791,13 @@ export class TaskStageRunner {
         );
         this.markReported(entry);
         return { text: '失敗の報告を受け付けました。このターンで作業を終える。', isError: false };
+      }
+      // 合格の申告と台帳の未実測の食い違い（Issue #2247）。照合（上のcheckStageReport・entry.reported）を
+      // 通った報告だけを拒否の回数に数える。拒否の文は固定文と件数だけ（台帳の本文は入れない）
+      const mismatch = checkReviewAgainstLedger(report.output);
+      if (!mismatch.ok) {
+        await this.mutate(entry.runId, (r) => recordReviewRejected(r, taskId));
+        return { text: mismatch.text, isError: true };
       }
       const observed = await observeStageCompletion(
         this.deps.observation,

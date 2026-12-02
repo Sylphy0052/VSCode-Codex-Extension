@@ -1,3 +1,4 @@
+import { digestLedger } from '../secondOpinion/ledger';
 import { fetchPullRequestStatus } from './forge';
 import {
   detectRoadmapForgeHost,
@@ -35,6 +36,35 @@ export interface StageObservationPorts {
 export type StageObservation = { ok: true; output: StageOutput } | { ok: false; reason: string };
 
 const ACCEPTANCE_HEADING = /^#{1,6}\s*受入基準/mu;
+
+/**
+ * review工程の報告で、`reviewPassed`の申告と台帳（`reviewSummary`）の食い違いを調べる（Issue #2247）。
+ * 食い違うのは、`reviewPassed`が真なのに、読めた台帳に未実測の本来の場面が残るときだけ。
+ * 台帳を読めない報告・`reviewPassed`が偽の報告・review以外の工程は食い違いとしない。
+ * 戻り値の`text`は固定の文と件数だけで、台帳の本文（外部由来）は入れない。LLMは呼ばない。
+ */
+export type ReviewLedgerMismatch =
+  { ok: true } | { ok: false; unsettledSceneCount: number; text: string };
+
+export function checkReviewAgainstLedger(reported: StageOutput): ReviewLedgerMismatch {
+  if (reported.stage !== 'review' || !reported.review.passed) {
+    return { ok: true };
+  }
+  const digest = digestLedger(reported.review.summary);
+  if (digest === undefined || digest.unsettledSceneCount === 0) {
+    return { ok: true };
+  }
+  const count = digest.unsettledSceneCount;
+  return {
+    ok: false,
+    unsettledSceneCount: count,
+    text:
+      `reviewPassedをtrueで報告しましたが、reviewSummaryの台帳に未実測の本来の場面が${String(count)}件残っています。` +
+      '次のどちらかで報告し直す。' +
+      '(1) 本来の場面を実測し、reviewSummaryの台帳を実測の結果へ直してから報告し直す。' +
+      '(2) 実測できないなら、その理由を台帳の根拠に書き、reviewPassedをfalseにして報告し直す。',
+  };
+}
 
 /**
  * 報告された成果と観測した事実を突き合わせ、完了条件を満たせば確定する成果を返す。
