@@ -48,6 +48,15 @@ import { recordMaxReached } from './runMetrics';
 import { SELF_IMPROVE_RUN_TITLE_PREFIX } from './runRetrospective';
 import { RELOAD_HALT_REASON, restartStageAfterReload } from './taskRunReload';
 import { SerialQueue } from './serialQueue';
+import type { StageQuestionVerdict } from './stageQuestionJudge';
+import {
+  countReconsideredQuestions,
+  formatReconsiderAnswer,
+  formatReconsiderLog,
+  stageReconsiderContextFor,
+  type StageReconsiderContext,
+  type StageReconsiderPerspective,
+} from './stageQuestionReconsider';
 import {
   checkStageReport,
   clearStagePause,
@@ -242,7 +251,9 @@ export interface TaskStageRunnerDeps {
     engine: TaskRunEngine,
     question: StageQuestion,
     reflexEnabled: boolean | undefined,
-  ) => Promise<RoadmapQuestionVerdict>;
+    /** 質問を照らす材料（Issue #2237）。渡したときだけ「再考させる」を返しうる。 */
+    reconsider?: StageReconsiderContext,
+  ) => Promise<StageQuestionVerdict>;
   /**
    * 工程の失敗とレビュー後の残った指摘で開いた関門（`taskRunGates.ts`）をReflexで判定する。
    * 無ければすべての関門をユーザーの判断待ちにする。ユーザーの判断はControllerが受ける。
@@ -290,6 +301,8 @@ export interface TaskStageRunnerDeps {
   onRunChanged?: (run: TaskRun) => void;
   /** 実行を止めずに人へ知らせる事象（後片付けに失敗した等）。 */
   onWarning?: (runId: string, taskId: string, message: string) => void;
+  /** 判定ログの1行（質問を再考させた件数と観点。Issue #2237）。 */
+  logInfo?: (message: string) => void;
   /**
    * タスクのmergeが済み、後片付けを試みた後（後片付けの成否は問わない）。ロードマップへの書き戻しと
    * 読み直しに使う（Issue #1623）。
@@ -2350,6 +2363,8 @@ export class TaskStageRunner {
    * 選択肢のある質問はReflexで判定して答え、答えられなければ（選択肢の無い質問・escalationの付いた
    * 質問・Reflexが無効なときも）回答者判定（Issue #1708・#1763）にかけ、オーケストレーターが決めてよければその判断待ち、
    * それ以外はユーザーへ回す。質問したエージェントの推奨はReflexへ渡さない（Issue #1712）。
+   * blockingな質問は、runの目的・taskの範囲・台帳の却下した案でも照らし、外れていれば答えずに
+   * 考え直しを求める（Issue #2237。同じ実行回で1回まで）。
    */
   private async routeQuestion(
     entry: LiveStageSession,
@@ -2361,13 +2376,20 @@ export class TaskStageRunner {
     const run = this.deps.store.find(runId);
     const reflexEnabled = entry.session.reflexEnabled?.();
     const judge = this.deps.judgeQuestion;
-    let verdict: RoadmapQuestionVerdict;
+    let verdict: StageQuestionVerdict;
     const dangers = findQuestionDangers(args);
     const userOnlyEscalations = findUserOnlyEscalations(args.escalation);
     // secrets・破壊的操作の危険語を含む質問と、同じ種類のescalationの付いた質問は、ユーザーが決める。
     // それ以外の危険語・escalationの付いた質問は回答者判定にかける（Issue #1763・#1771）
     const userOnly = dangers.userOnly.length > 0 || userOnlyEscalations.length > 0;
-    if (needsUserDecision(args) || judge === undefined || run === undefined) {
+    // 目的・taskの範囲・却下した案で質問を照らす材料（Issue #2237）。ユーザーが決める質問は照らさない。
+    // Reflexと回答者判定の片方にだけ渡す（Reflexで照らした質問を回答者判定で照らし直さない）
+    const reflexJudges = !needsUserDecision(args) && judge !== undefined;
+    let reconsider =
+      userOnly || run === undefined || (!reflexJudges && this.deps.judgeAnswerer === undefined)
+        ? undefined
+        : await stageReconsiderContextFor(run, taskId, question);
+    if (!reflexJudges || run === undefined) {
       verdict = {
         kind: 'human',
         summary:
@@ -2379,10 +2401,20 @@ export class TaskStageRunner {
       };
     } else {
       try {
-        verdict = await judge(run.engine, { ...question, recommended: undefined }, reflexEnabled);
+        verdict = await judge(
+          run.engine,
+          { ...question, recommended: undefined },
+          reflexEnabled,
+          reconsider,
+        );
       } catch (e) {
         verdict = { kind: 'human', summary: `Reflexの判定に失敗: ${errorMessage(e)}` };
       }
+      reconsider = undefined;
+    }
+    if (verdict.kind === 'reconsider') {
+      await this.reconsiderQuestion(entry, question, verdict, 'reflex');
+      return;
     }
     if (verdict.kind === 'human') {
       let summary = verdict.summary;
@@ -2403,9 +2435,19 @@ export class TaskStageRunner {
             ]
               .filter((line) => line !== undefined)
               .join('\n'),
+            reconsider,
           },
           reflexEnabled,
         );
+        if (answerer.kind === 'reconsider') {
+          await this.reconsiderQuestion(
+            entry,
+            question,
+            { ...answerer, summary: joinSummaries(summary, `回答者判定: ${answerer.summary}`) },
+            'answerer',
+          );
+          return;
+        }
         if (answerer.kind === 'orchestrator') {
           const marked = await this.mutate(runId, (r) =>
             markQuestionAwaitingOrchestrator(
@@ -2441,12 +2483,54 @@ export class TaskStageRunner {
     }
   }
 
+  /**
+   * 質問に答えず、外れた観点を理由にして考え直しを求める（Issue #2237）。回答は既存の経路
+   * （次の指示の冒頭）で届け、判定ログに再考させた件数と観点を残す。
+   */
+  private async reconsiderQuestion(
+    entry: LiveStageSession,
+    question: StageQuestion,
+    verdict: { perspectives: readonly StageReconsiderPerspective[]; summary: string },
+    route: 'reflex' | 'answerer',
+  ): Promise<void> {
+    const { runId } = entry;
+    const { taskId } = entry.ref;
+    const run = this.deps.store.find(runId);
+    if (run === undefined) {
+      return;
+    }
+    const answered = await this.applyAnswer(runId, taskId, question.questionId, {
+      by: 'reflex',
+      text: formatReconsiderAnswer(verdict.perspectives, run),
+      reflexSummary: `考え直しを求めた: ${verdict.summary}`,
+      reconsidered: verdict.perspectives,
+    });
+    if (answered === undefined) {
+      return;
+    }
+    const after = this.deps.store.find(runId);
+    this.deps.logInfo?.(
+      formatReconsiderLog(
+        route,
+        verdict.perspectives,
+        after === undefined ? 1 : countReconsideredQuestions(after),
+        question.question,
+      ),
+    );
+    await this.deliverAnswer(entry, answered);
+  }
+
   /** 回答を記録する。この呼び出しで回答済みになったときだけ、その質問を返す。 */
   private async applyAnswer(
     runId: string,
     taskId: string,
     questionId: string,
-    answer: { by: StageDecider; text: string; reflexSummary?: string },
+    answer: {
+      by: StageDecider;
+      text: string;
+      reflexSummary?: string;
+      reconsidered?: readonly StageReconsiderPerspective[];
+    },
   ): Promise<StageQuestion | undefined> {
     let applied = false;
     const next = await this.mutate(runId, (r) => {

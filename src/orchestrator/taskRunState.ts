@@ -386,7 +386,15 @@ export interface StageQuestion {
   userOnly?: true;
   /** 質問したエージェントが付けたescalationの説明（`describeEscalations`）。回答者を判定し直す材料に使う。 */
   escalationNote?: string;
+  /**
+   * 答えずに考え直しを求めた質問だけ。外れていると判定した観点（Issue #2237）。同じ実行回で
+   * 2回目の再考をさせない判定と、再考させた件数の数え上げに使う。
+   */
+  reconsidered?: readonly StageReconsiderPerspective[];
 }
+
+/** 工程の質問を照らす観点（Issue #2237）: runの目的 / 台帳の却下した案 / taskの範囲。 */
+export type StageReconsiderPerspective = 'goal' | 'rejected' | 'scope';
 
 /** 計画の状態: Orchestratorが作成中 / ユーザーの承認待ち / 承認済み。 */
 export type TaskPlanStatus = 'drafting' | 'awaitingApproval' | 'approved';

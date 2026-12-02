@@ -126,6 +126,36 @@ describe('judgeByReflex（Issue #1731）', () => {
   });
 });
 
+describe('judgeStageQuestionByReflex（Issue #2237）', () => {
+  it('照らす材料が無ければ関門と同じ判定（judgeRoadmapQuestion）をする', async () => {
+    setAgentConfig({
+      'chat.reflex.enabled': true,
+      'chat.autoReply.reflex.answerThreshold': 0.7,
+    });
+    const { judgeStageQuestionByReflex } = makeJudges();
+
+    await expect(
+      judgeStageQuestionByReflex('claude', GATE_QUESTION, undefined, undefined),
+    ).resolves.toEqual({ kind: 'answer', answer: '進める', summary: 'Reflexの判定' });
+    expect(judgeRoadmapQuestion).toHaveBeenCalledWith(REFLEX_DEPS, GATE_QUESTION, 0.7);
+  });
+
+  it('タブのReflexが無効なら、照らす材料があっても人へ回しReflexを呼ばない', async () => {
+    setAgentConfig({ 'chat.reflex.enabled': true });
+    const { judgeStageQuestionByReflex, reflexDeps } = makeJudges();
+
+    await expect(
+      judgeStageQuestionByReflex('claude', GATE_QUESTION, false, {
+        perspectives: ['goal', 'scope'],
+        goal: { objective: '目的' },
+        task: { title: 't', summary: 's', acceptanceCriteria: [] },
+        rejected: [],
+      }),
+    ).resolves.toEqual({ kind: 'human', summary: undefined });
+    expect(reflexDeps).not.toHaveBeenCalled();
+  });
+});
+
 describe('judgeAnswerer（Issue #1731）', () => {
   it('タブのReflexが無効なら、全体設定が有効でもユーザーへ回しReflexを呼ばない', async () => {
     setAgentConfig({ 'chat.reflex.enabled': true, 'chat.answererJudge.enabled': true });

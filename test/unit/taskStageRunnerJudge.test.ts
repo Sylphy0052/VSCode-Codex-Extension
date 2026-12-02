@@ -404,6 +404,8 @@ describe('TaskStageRunner.routeQuestion', () => {
       'claude',
       expect.objectContaining({ recommended: undefined }),
       true,
+      // 目的も台帳も無いrunでは照らす材料を渡さない（Issue #2237）
+      undefined,
     );
     expect(t.question()).toMatchObject({
       status: 'answeredByReflex',

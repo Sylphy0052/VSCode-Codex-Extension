@@ -228,7 +228,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
 
   // 回答者判定の結果（Issue #1819）。基準の文言・閾値を実際の判定結果から調整できるよう残す
   const logAnswerer = (message: string): void => log.info(`[task run] ${message}`);
-  const { judgeByReflex, judgeAnswerer } = createStageReflexJudges({
+  const { judgeByReflex, judgeStageQuestionByReflex, judgeAnswerer } = createStageReflexJudges({
     reflexDeps,
     canDecide: (runId) => orchestrator.canDecide(runId),
     logInfo: logAnswerer,
@@ -504,7 +504,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     lowPriority: readTaskRunLowPriorityEnabled,
     mcpServer: questionServer,
     // Reflexモードが無効なら判定せず、すべての質問と関門をユーザーへ回す
-    judgeQuestion: judgeByReflex,
+    judgeQuestion: judgeStageQuestionByReflex,
     judgeGate: judgeByReflex,
     judgeAnswerer,
     applyPendingReload: (runId) =>
@@ -512,6 +512,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     onRunChanged: (run) => holder.controller?.handleRunChanged(run),
     onTaskMerged: (runId, taskId) => holder.controller?.handleTaskMerged(runId, taskId),
     onWarning: (runId, taskId, message) => warn(`${runId} ${taskId}: ${message}`),
+    logInfo: logAnswerer,
     autoResumeAfterReload: readTaskRunAutoResumeAfterReloadEnabled,
     ...(deps.runNotes === undefined ? {} : { runNotes: deps.runNotes }),
   });
