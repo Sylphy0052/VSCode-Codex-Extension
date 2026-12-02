@@ -28,6 +28,8 @@ export interface TaskMetricsTally {
   questionsAsked?: number;
   /** 工程の送信回数を使い切って止まった（`maxReached`）回数。 */
   maxReached?: number;
+  /** review報告を「合格の申告と台帳の未実測が食い違う」として拒否した回数（Issue #2247）。 */
+  reviewRejected?: number;
 }
 
 /** 群分けの鍵。比べるのは鍵が同じrun同士だけ。 */
@@ -60,6 +62,17 @@ export interface RunMetrics {
   /** 工程の自動やり直し（Reflexかオーケストレーターが決めた）の回数。 */
   autoRetries: number;
   maxReached: number;
+  /**
+   * review報告の受付で、合格の申告と台帳の未実測が食い違うとして拒否した回数の合計（Issue #2247）。
+   * #2247より前の記録には無く、読むときは0として扱う。
+   */
+  reviewRejections?: number;
+  /** review結果のうち、台帳を読めた件数（Issue #2247）。無ければ0として扱う。 */
+  reviewLedgerParsed?: number;
+  /** review結果のうち、台帳を読めなかった件数（Issue #2247）。無ければ0として扱う。 */
+  reviewLedgerUnreadable?: number;
+  /** `passed`が真で、台帳に未対応の指摘が残ったreview結果の件数（記録だけ。Issue #2247）。無ければ0として扱う。 */
+  reviewPassedWithOpenFindings?: number;
   questions: number;
   /**
    * 最適化のループ（Issue #2111）が回した試行の回数の合計（中断を含む）。試行のセッションは
@@ -173,6 +186,25 @@ export function recordMaxReached(run: TaskRun, taskId: string): TaskRun {
   };
 }
 
+/** タスクのreview拒否の回数を1つ増やしたrunを返す（Issue #2247）。タスクが無ければそのまま。 */
+export function recordReviewRejected(run: TaskRun, taskId: string): TaskRun {
+  const task = run.tasks[taskId];
+  if (task === undefined) {
+    return run;
+  }
+  const tally = task.metricsTally ?? {};
+  return {
+    ...run,
+    tasks: {
+      ...run.tasks,
+      [taskId]: {
+        ...task,
+        metricsTally: { ...tally, reviewRejected: (tally.reviewRejected ?? 0) + 1 },
+      },
+    },
+  };
+}
+
 /** runの指標を計算する。純関数。`run.finishedAt`が無ければ`undefined`。 */
 export function computeRunMetrics(run: TaskRun, keys: RunMetricsKeys): RunMetrics | undefined {
   if (run.finishedAt === undefined) {
@@ -185,11 +217,25 @@ export function computeRunMetrics(run: TaskRun, keys: RunMetricsKeys): RunMetric
   let maxReached = 0;
   let questions = 0;
   let optimizeTrials = 0;
+  let reviewRejections = 0;
+  let reviewLedgerParsed = 0;
+  let reviewLedgerUnreadable = 0;
+  let reviewPassedWithOpenFindings = 0;
   for (const task of tasks) {
     const tally = task.metricsTally;
     sendBacks += task.reviewRounds ?? 0;
     optimizeTrials += task.optimizeLoop?.trials ?? 0;
     maxReached += tally?.maxReached ?? 0;
+    reviewRejections += tally?.reviewRejected ?? 0;
+    const ledger = task.review?.ledger;
+    if (ledger?.kind === 'parsed') {
+      reviewLedgerParsed += 1;
+      if (task.review?.passed === true && ledger.digest.openFindingCount > 0) {
+        reviewPassedWithOpenFindings += 1;
+      }
+    } else if (ledger?.kind === 'none') {
+      reviewLedgerUnreadable += 1;
+    }
     questions += Math.max(tally?.questionsAsked ?? 0, task.questions?.length ?? 0);
     autoRetries += tally?.prunedAutoRetries ?? 0;
     for (const decider of DECIDERS) {
@@ -215,6 +261,10 @@ export function computeRunMetrics(run: TaskRun, keys: RunMetricsKeys): RunMetric
     sendBacks,
     autoRetries,
     maxReached,
+    reviewRejections,
+    reviewLedgerParsed,
+    reviewLedgerUnreadable,
+    reviewPassedWithOpenFindings,
     questions,
     optimizeTrials,
     gatesResolved,
