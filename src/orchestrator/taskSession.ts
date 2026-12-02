@@ -224,7 +224,8 @@ export interface TaskSessionInput {
   autoHandoffAutoApprove?: boolean;
   /**
    * 環境変数`SKILL_RETRO_DISABLE=1`を渡し、pluginのStop hook（skill使用後に振り返りを促して停止を
-   * 止める）が工程を邪魔しないようにする。工程セッションだけが`true`を渡す（Issue #2087）。
+   * 止める）が工程を邪魔しないようにする。判断の審査hook用の`DECISION_GATE_DISABLE=1`も一緒に
+   * 渡す（Issue #2238）。工程セッションだけが`true`を渡す（Issue #2087）。
    */
   suppressSkillRetro?: boolean;
   /**
