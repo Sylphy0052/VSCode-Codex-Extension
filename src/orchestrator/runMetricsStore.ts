@@ -17,6 +17,7 @@ import {
   type OrchestratedTask,
   type StageReportRef,
   type TaskRun,
+  type TaskRunGoal,
   type TaskStageRecord,
 } from './taskRunState';
 
@@ -110,23 +111,63 @@ function dummyTask(): OrchestratedTask {
   };
 }
 
-/** 固定の入力で組んだ工程プロンプトのハッシュ。雛形が変われば変わる。 */
-export function hashStagePrompts(): string {
-  const task = dummyTask();
-  const parts = TASK_STAGES.map((stage) => {
-    const ref: StageReportRef = {
-      taskId: task.taskId,
-      executionId: 'execution',
+/**
+ * 分岐を通す固定の入力（Issue #2245）。`buildStagePrompt`は状態で文を切り替える（implementはPRの有無で
+ * 初回と差し戻し、reviewは前回の結果の有無、全工程は目的・過去の失敗の有無）。1つの入力では片側の分岐しか
+ * 通らず、もう片側の雛形を変えてもハッシュが変わらなかった（初回implementの文を変えた#2221で発覚）。
+ * そこで、どの分岐も少なくとも1つの入力で通るように、何も無い入力と全部ある入力の2つで組む。
+ */
+function stagePromptVariants(): { task: OrchestratedTask; goal: TaskRunGoal | undefined }[] {
+  const bare: OrchestratedTask = { ...dummyTask(), pullRequest: undefined };
+  const full: OrchestratedTask = {
+    ...dummyTask(),
+    review: { summary: 'review', remainingFindings: ['finding'], passed: false },
+    gates: TASK_STAGES.map((stage) => ({
+      gateId: `gate-${stage}`,
+      kind: 'stageFailed',
       stage,
-      attemptId: 'attempt',
-    };
-    try {
-      return buildStagePrompt({ task, ref, instruction: 'instruction', cwd: '/cwd' }, 'nonce');
-    } catch {
-      return `unbuildable:${stage}`;
-    }
-  });
-  return sha256(parts.join('\n---\n'));
+      status: 'resolved',
+      detail: 'failure',
+      reflexSummary: undefined,
+      resolution: undefined,
+      openedAt: '1970-01-01T00:00:00.000Z',
+    })),
+  };
+  return [
+    { task: bare, goal: undefined },
+    { task: full, goal: { objective: 'objective', completionCriteria: 'criteria' } },
+  ];
+}
+
+/**
+ * 工程プロンプトのハッシュの入力。固定の入力で全工程・全分岐の指示文を組んで連結する。テストが分岐を
+ * 通したかを確かめられるよう、ハッシュ前の文字列を返す。
+ */
+export function stagePromptHashInput(): string {
+  const parts = stagePromptVariants().flatMap(({ task, goal }) =>
+    TASK_STAGES.map((stage) => {
+      const ref: StageReportRef = {
+        taskId: task.taskId,
+        executionId: 'execution',
+        stage,
+        attemptId: 'attempt',
+      };
+      try {
+        return buildStagePrompt(
+          { task, ref, instruction: 'instruction', cwd: '/cwd', extra: 'extra', goal },
+          'nonce',
+        );
+      } catch {
+        return `unbuildable:${stage}`;
+      }
+    }),
+  );
+  return parts.join('\n---\n');
+}
+
+/** 固定の入力で組んだ工程プロンプトのハッシュ。雛形のどの分岐が変わっても変わる。 */
+export function hashStagePrompts(): string {
+  return sha256(stagePromptHashInput());
 }
 
 /**
