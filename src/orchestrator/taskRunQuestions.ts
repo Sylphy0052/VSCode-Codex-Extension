@@ -6,6 +6,7 @@ import {
   type OrchestratedTask,
   type StageDecider,
   type StageQuestion,
+  type StageReconsiderPerspective,
   type StageReportRef,
   type TaskRun,
 } from './taskRunState';
@@ -241,7 +242,13 @@ export function answerStageQuestion(
   run: TaskRun,
   taskId: string,
   questionId: string,
-  answer: { by: StageDecider; text: string; reflexSummary?: string },
+  answer: {
+    by: StageDecider;
+    text: string;
+    reflexSummary?: string;
+    /** 答えずに考え直しを求めたときの、外れた観点（Issue #2237）。 */
+    reconsidered?: readonly StageReconsiderPerspective[];
+  },
   now: Date,
 ): TaskRun {
   return updateQuestion(run, taskId, questionId, now, (q) => {
@@ -254,6 +261,7 @@ export function answerStageQuestion(
       answer: answer.text,
       reflexSummary: answer.reflexSummary ?? q.reflexSummary,
       answeredAt: now.toISOString(),
+      ...(answer.reconsidered === undefined ? {} : { reconsidered: [...answer.reconsidered] }),
     };
   });
 }

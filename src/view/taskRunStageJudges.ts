@@ -3,6 +3,8 @@ import {
   judgeRoadmapQuestion,
   type RoadmapQuestionVerdict,
 } from '../orchestrator/roadmapQuestionMcp';
+import { judgeStageQuestion, type StageQuestionVerdict } from '../orchestrator/stageQuestionJudge';
+import type { StageReconsiderContext } from '../orchestrator/stageQuestionReconsider';
 import type { GateJudgeQuestion } from '../orchestrator/taskRunGates';
 import type { TaskRunEngine } from '../orchestrator/taskRunState';
 import {
@@ -23,11 +25,21 @@ export interface StageReflexJudgeDeps {
 }
 
 export interface StageReflexJudges {
+  /** 関門の判定。 */
   judgeByReflex: (
     engine: TaskRunEngine,
     question: GateJudgeQuestion,
     reflexEnabled: boolean | undefined,
   ) => Promise<RoadmapQuestionVerdict>;
+  /**
+   * 工程の質問の判定（Issue #2237）。`reconsider`が無ければ`judgeByReflex`と同じ判定をする。
+   */
+  judgeStageQuestionByReflex: (
+    engine: TaskRunEngine,
+    question: GateJudgeQuestion,
+    reflexEnabled: boolean | undefined,
+    reconsider?: StageReconsiderContext,
+  ) => Promise<StageQuestionVerdict>;
   judgeAnswerer: (
     runId: string,
     engine: TaskRunEngine,
@@ -42,12 +54,24 @@ export interface StageReflexJudges {
  */
 export function createStageReflexJudges(deps: StageReflexJudgeDeps): StageReflexJudges {
   return {
-    // 工程の質問・関門の自動回答。工程セッションのタブのReflex（`reflexEnabled`。`undefined`なら
+    // 関門の自動回答。工程セッションのタブのReflex（`reflexEnabled`。`undefined`なら
     // グローバル設定）と`agent.chat.autoReply.reflex.enabled`のどちらかが無効ならユーザーへ回す（Issue #1727）
     judgeByReflex: async (engine, question, reflexEnabled) => {
       const settings = readAutoReplyReflexConfig(reflexEnabled ?? readReflexEnabled());
       return settings.enabled
         ? judgeRoadmapQuestion(deps.reflexDeps(engine), question, settings.answerThreshold)
+        : { kind: 'human', summary: undefined };
+    },
+    // 工程の質問の自動回答。Reflexの設定の扱いは`judgeByReflex`と同じ
+    judgeStageQuestionByReflex: async (engine, question, reflexEnabled, reconsider) => {
+      const settings = readAutoReplyReflexConfig(reflexEnabled ?? readReflexEnabled());
+      return settings.enabled
+        ? judgeStageQuestion(
+            deps.reflexDeps(engine),
+            question,
+            settings.answerThreshold,
+            reconsider,
+          )
         : { kind: 'human', summary: undefined };
     },
     // 回答者判定（Issue #1708）。無効、またはOrchestratorへ任せられないならすべてユーザーへ回す。

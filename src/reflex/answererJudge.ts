@@ -1,4 +1,14 @@
 import { describeCautionDangers, findQuestionDangers } from '../orchestrator/roadmapQuestionMcp';
+import {
+  describePerspectiveAnswers,
+  failedPerspectives,
+  formatReconsiderState,
+  RECONSIDER_OPTION,
+  reconsiderChoiceGuidance,
+  reconsiderNoulQuestions,
+  type ReconsiderVerdict,
+  type StageReconsiderContext,
+} from '../orchestrator/stageQuestionReconsider';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import {
   choiceAnswer,
@@ -39,6 +49,7 @@ const USER = 'ユーザー';
 const ORCHESTRATOR = 'オーケストレーター';
 const NO_QUESTION = '問いなし';
 const QUESTION_OPTIONS = [USER, ORCHESTRATOR] as const;
+const RECONSIDER_QUESTION_OPTIONS = [USER, ORCHESTRATOR, RECONSIDER_OPTION] as const;
 const TURN_END_OPTIONS = [USER, ORCHESTRATOR, NO_QUESTION] as const;
 
 // 推奨案のある「Aで進めてよいか」をユーザーへ回さないよう、方針の選択と承認は推奨案が無いときに
@@ -72,7 +83,9 @@ export type AnswererVerdict =
   /** ユーザーが答える。判定の失敗（`summary`が`undefined`）もここへ入れる。 */
   | { readonly kind: 'user'; readonly summary: string | undefined }
   /** ターン末の出力に問いが無い（`judgeTurnEndAnswerer`だけが返す）。 */
-  | { readonly kind: 'noQuestion'; readonly summary: string };
+  | { readonly kind: 'noQuestion'; readonly summary: string }
+  /** 答えずに考え直させる（`reconsider`を渡した工程の質問だけが返す。Issue #2237）。 */
+  | ReconsiderVerdict;
 
 /** 判定が無効・失敗したときにユーザーへ回す結果（理由を添えないもの）。 */
 export const ANSWERER_USER_FALLBACK: AnswererVerdict = { kind: 'user', summary: undefined };
@@ -95,6 +108,11 @@ export interface AnswererQuestion {
    * 呼び出し側（`isJudgeableMergeCommand`）が確かめる。
    */
   command?: string | undefined;
+  /**
+   * 工程の質問を照らす材料（Issue #2237）。渡すと状態へ足し、選択肢「再考させる」と観点ごとの
+   * `noul`を同じ判定に並べる。渡さなければ従来の判定と同じ問いになる。
+   */
+  reconsider?: StageReconsiderContext | undefined;
 }
 
 /** secrets・破壊的操作の危険語を含むなら、Reflexを通さずユーザーへ回す判定を返す。 */
@@ -170,30 +188,53 @@ async function judgeQuestion(
         'この問いをユーザーへ回すか、オーケストレーターに自分で決めさせるかを決めようとしている。状態は問いの内容である。'
       : 'オーケストレーター（複数のAIエージェントの作業を指揮するAIエージェント）が、ユーザーへ問いを出そうとしている。' +
         'この問いを本当にユーザーへ出すか、オーケストレーターに自分で決めさせるかを決めようとしている。状態は問いの内容である。';
+  const reconsider = question.reconsider;
+  const options = reconsider === undefined ? QUESTION_OPTIONS : RECONSIDER_QUESTION_OPTIONS;
+  const state = buildQuestionState(
+    caution === undefined
+      ? question
+      : {
+          ...question,
+          evidence: [question.evidence, caution].filter((l) => l !== undefined).join('\n'),
+        },
+  );
   const answers = await judge(deps, {
     caller: '問いの回答者判定',
     situation,
-    state: buildQuestionState(
-      caution === undefined
-        ? question
-        : {
-            ...question,
-            evidence: [question.evidence, caution].filter((l) => l !== undefined).join('\n'),
-          },
-    ),
+    state:
+      reconsider === undefined ? state : [state, '', formatReconsiderState(reconsider)].join('\n'),
     questions: [
       {
         kind: 'choice',
-        question: `この問いに答えるべきなのは誰か。${USER_CRITERIA}${ORCHESTRATOR_CRITERIA}迷うときは「${USER}」とする。`,
-        options: QUESTION_OPTIONS,
+        question:
+          `この問いに答えるべきなのは誰か。${USER_CRITERIA}${ORCHESTRATOR_CRITERIA}迷うときは「${USER}」とする。` +
+          (reconsider === undefined ? '' : reconsiderChoiceGuidance(reconsider)),
+        options,
       },
+      ...(reconsider === undefined ? [] : reconsiderNoulQuestions(reconsider)),
     ],
   });
   const answer = choiceAnswer(answers?.[0]);
   if (answer === undefined) {
     return ANSWERER_USER_FALLBACK;
   }
-  const summary = describeReflexChoice(QUESTION_OPTIONS, answer.probabilities);
+  const choiceSummary = describeReflexChoice(options, answer.probabilities);
+  if (reconsider === undefined) {
+    return choiceProbability(answer, ORCHESTRATOR) >= threshold
+      ? { kind: 'orchestrator', summary: choiceSummary }
+      : { kind: 'user', summary: choiceSummary };
+  }
+  const perspectiveAnswers = answers?.slice(1) ?? [];
+  const summary = `${choiceSummary} / 観点: ${describePerspectiveAnswers(reconsider, perspectiveAnswers)}`;
+  const failed = failedPerspectives(reconsider, perspectiveAnswers);
+  // 外れた観点を理由にして返すので、観点のどれも外れていなければ再考させない
+  if (
+    answer.best === RECONSIDER_OPTION &&
+    choiceProbability(answer, RECONSIDER_OPTION) >= threshold &&
+    failed.length > 0
+  ) {
+    return { kind: 'reconsider', perspectives: failed, summary };
+  }
   return choiceProbability(answer, ORCHESTRATOR) >= threshold
     ? { kind: 'orchestrator', summary }
     : { kind: 'user', summary };
