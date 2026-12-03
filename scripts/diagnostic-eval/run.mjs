@@ -184,9 +184,7 @@ function attachment(test, cwd, condition) {
   if (!snippet?.includes(test.start) || definitionIndex < 0) {
     throw new Error(`診断範囲や定義先が見つからない: ${test.id}`);
   }
-  const diagnostic = asMeasured
-    ? (test.diagnosticAsMeasured ?? test.diagnostic)
-    : test.diagnostic;
+  const diagnostic = asMeasured ? (test.diagnosticAsMeasured ?? test.diagnostic) : test.diagnostic;
   const lines = [`診断: ${diagnostic}`];
   if (condition === 'C') lines.push('定義先:', `${definitionFile}:${definitionIndex + 1}`);
   if (condition !== 'A') lines.push('該当コード:', snippet);
@@ -416,7 +414,12 @@ async function main() {
           const mark = grade(test.id, cwd, gradeMode, join(run, folder + '-judge.log'));
           const withoutElapsedLabel =
             test.id === 'projection'
-              ? grade(test.id, cwd, 'grade-without-elapsed-label', join(run, folder + '-no-label.log'))
+              ? grade(
+                  test.id,
+                  cwd,
+                  'grade-without-elapsed-label',
+                  join(run, folder + '-no-label.log'),
+                )
               : undefined;
           const gate =
             test.id === 'projection'
