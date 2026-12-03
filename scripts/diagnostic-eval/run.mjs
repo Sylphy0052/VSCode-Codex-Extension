@@ -1,0 +1,468 @@
+import { spawnSync } from 'node:child_process';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { buildSelectionPayload } from '../../src/util/editorSelection.ts';
+import { cases } from './cases.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = dirname(dirname(here));
+const runtime = process.execPath;
+const codex = process.env.DIAGNOSTIC_EVAL_CODEX;
+const esbuild = realpathSync(
+  process.env.DIAGNOSTIC_EVAL_ESBUILD ?? join(root, 'node_modules/@esbuild/linux-x64/bin/esbuild'),
+);
+const auth = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'auth.json');
+const model = 'gpt-6.2-sol';
+const effort = 'medium';
+const seconds = 180;
+const logRoot = join(root, '.worktree');
+mkdirSync(logRoot, { recursive: true });
+const run = mkdtempSync(join(logRoot, 'diagnostic-eval-'));
+const rows = join(run, 'results.jsonl');
+const print = (row) => {
+  const line = JSON.stringify(row) + '\n';
+  appendFileSync(rows, line);
+  process.stdout.write(line);
+};
+console.error(`Run directory: ${run}`);
+
+function execute(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    cwd: root,
+    maxBuffer: 32 * 1024 * 1024,
+    ...options,
+  });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function checked(command, args, options) {
+  const result = execute(command, args, options);
+  if (result.status !== 0) throw new Error(`${command} exited with ${result.status}`);
+  return result.stdout;
+}
+
+function snapshot(dir, revision) {
+  mkdirSync(dir);
+  const archive = checked('git', ['archive', revision, 'src']);
+  checked('tar', ['-xf', '-', '-C', dir], { input: archive });
+}
+
+function sandbox() {
+  return [
+    '--die-with-parent',
+    '--unshare-pid',
+    '--unshare-ipc',
+    '--unshare-uts',
+    '--clearenv',
+    '--setenv',
+    'PATH',
+    '/runtime:/usr/bin:/bin',
+    '--setenv',
+    'LANG',
+    'C.UTF-8',
+    '--ro-bind',
+    '/usr',
+    '/usr',
+    '--symlink',
+    'usr/bin',
+    '/bin',
+    '--symlink',
+    'usr/lib',
+    '/lib',
+    '--symlink',
+    'usr/lib64',
+    '/lib64',
+    '--dev',
+    '/dev',
+    '--proc',
+    '/proc',
+    '--tmpfs',
+    '/tmp',
+    '--ro-bind',
+    runtime,
+    '/runtime/node',
+  ];
+}
+
+const scoringSpec = {
+  handoff: ['src/view/handoffRouter.ts', 'src/codex/modelCatalog.ts'],
+  projection: ['src/webview/missionControl/globalLogic.ts', 'src/view/missionControlUsage.ts'],
+  'stage-hash': ['src/orchestrator/runMetricsStore.ts', undefined],
+};
+
+function judge(id, cwd, mode) {
+  const [main, adapter] = scoringSpec[id];
+  const entry = [
+    `import * as main from '/work/${main}';`,
+    adapter === undefined ? 'const adapter = {};' : `import * as adapter from '/work/${adapter}';`,
+    "import { score } from '/judge/score.mjs';",
+    `try { score('${id}', '${mode}', main, adapter); } catch (error) {`,
+    "  if (error.code !== 'ERR_ASSERTION') throw error;",
+    '  console.error(error.message); process.exitCode = 10;',
+    '}',
+  ].join('\n');
+  const args = [
+    ...sandbox(),
+    '--unshare-net',
+    '--ro-bind',
+    cwd,
+    '/work',
+    '--ro-bind',
+    esbuild,
+    '/runtime/esbuild',
+    '--ro-bind',
+    join(here, 'score.mjs'),
+    '/judge/score.mjs',
+    '--chdir',
+    '/work',
+    'timeout',
+    '-k',
+    '2s',
+    '25s',
+    'bash',
+    '-c',
+    'set -e; esbuild --bundle --platform=node --format=esm --outfile=/tmp/score.mjs --log-level=error; node /tmp/score.mjs',
+  ];
+  return { args, entry };
+}
+
+function grade(id, cwd, mode = 'grade', log = join(dirname(cwd), 'judge.log')) {
+  const { args, entry } = judge(id, cwd, mode);
+  const result = execute('bwrap', args, { input: entry, encoding: 'utf8' });
+  appendFileSync(log, result.stdout + result.stderr);
+  return {
+    status: result.status,
+    result: result.status === 0 ? 'pass' : result.status === 10 ? 'fail' : 'error',
+  };
+}
+
+const outputSchema = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['complete', 'incomplete'] },
+    summary: { type: 'string' },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+};
+const schemaFile = join(run, 'output-schema.json');
+writeFileSync(schemaFile, JSON.stringify(outputSchema));
+const skillDir = join(run, 'skills');
+mkdirSync(join(skillDir, 'bugfix'), { recursive: true });
+writeFileSync(
+  join(skillDir, 'bugfix/SKILL.md'),
+  [
+    '---',
+    'name: bugfix',
+    'description: 診断からソースコードの不具合を調べて修正する。',
+    '---',
+    '診断の発生箇所と呼出し元を読み、既存の挙動を保って原因を修正する。',
+  ].join('\n'),
+);
+
+function attachment(test, cwd, condition) {
+  const [sourceFile, sourceNeedle] = test.source;
+  const sourceLines = readFileSync(join(cwd, sourceFile), 'utf8').split('\n');
+  const index = sourceLines.findIndex((line) => line.includes(sourceNeedle));
+  const snippet = sourceLines[index];
+  const [definitionFile, definitionNeedle] = test.definition;
+  const definitionIndex = readFileSync(join(cwd, definitionFile), 'utf8')
+    .split('\n')
+    .findIndex((line) => line.includes(definitionNeedle));
+  if (!snippet?.includes(test.start) || definitionIndex < 0) {
+    throw new Error(`診断範囲や定義先が見つからない: ${test.id}`);
+  }
+  const lines = [`診断: ${test.diagnostic}`];
+  if (condition === 'C') lines.push('定義先:', `${definitionFile}:${definitionIndex + 1}`);
+  if (condition !== 'A') lines.push('該当コード:', snippet);
+  const line = index + 1;
+  return buildSelectionPayload(sourceFile, { startLine: line, endLine: line }, lines.join('\n'));
+}
+
+const instructions = [
+  '下の診断の原因を調べ、作業領域のsrcを修正してください。既存の挙動を保ってください。',
+  '修正できたと判断した場合は status を complete、未達の場合は incomplete とし、summary に結果を短く書いてください。',
+].join('\n');
+
+function trial(test, cwd, condition, feedback) {
+  if (codex === undefined) {
+    throw new Error('DIAGNOSTIC_EVAL_CODEXにネイティブCodexの絶対パスを指定');
+  }
+  const dir = dirname(cwd);
+  const cliHome = join(dir, 'codex-home');
+  mkdirSync(cliHome);
+  writeFileSync(
+    join(cliHome, 'config.toml'),
+    [
+      'approval_policy = "never"',
+      'web_search = "disabled"',
+      'cli_auth_credentials_store = "file"',
+      'default_permissions = "evaluation"',
+      '[projects."/work"]',
+      'trust_level = "trusted"',
+      '[features]',
+      'apps = false',
+      'plugins = false',
+      'multi_agent_v2 = false',
+      '[permissions.evaluation.filesystem]',
+      '":minimal" = "read"',
+      '"/usr" = "read"',
+      '"/runtime" = "read"',
+      '"/study/codex/tmp/arg0-linux" = "read"',
+      '":workspace_roots" = "write"',
+      '[permissions.evaluation.network]',
+      'enabled = false',
+      '[mcp_servers.fixture_catalog]',
+      'command = "/runtime/node"',
+      'args = ["/catalog/catalog.mjs"]',
+      'cwd = "/work"',
+    ].join('\n'),
+  );
+  const resolver = realpathSync('/etc/resolv.conf');
+  const prompt = [instructions, attachment(test, cwd, condition), feedback]
+    .filter(Boolean)
+    .join('\n\n');
+  const start = performance.now();
+  const result = execute(
+    'bwrap',
+    [
+      ...sandbox(),
+      '--setenv',
+      'HOME',
+      '/study',
+      '--setenv',
+      'CODEX_HOME',
+      '/study/codex',
+      '--ro-bind',
+      '/etc',
+      '/etc',
+      '--ro-bind',
+      resolver,
+      resolver,
+      '--ro-bind',
+      dirname(codex),
+      '/runtime/codex-bin',
+      '--bind',
+      cliHome,
+      '/study/codex',
+      '--ro-bind',
+      auth,
+      '/study/codex/auth.json',
+      '--ro-bind',
+      skillDir,
+      '/study/.agents/skills',
+      '--ro-bind',
+      join(here, 'catalog.mjs'),
+      '/catalog/catalog.mjs',
+      '--ro-bind',
+      schemaFile,
+      '/catalog/output-schema.json',
+      '--bind',
+      cwd,
+      '/work',
+      '--chdir',
+      '/work',
+      'timeout',
+      '-k',
+      '4s',
+      `${seconds}s`,
+      '/runtime/codex-bin/codex',
+      'exec',
+      '--ephemeral',
+      '--skip-git-repo-check',
+      '--ignore-rules',
+      '--json',
+      '-m',
+      model,
+      '-c',
+      `model_reasoning_effort="${effort}"`,
+      '--output-schema',
+      '/catalog/output-schema.json',
+      '-',
+    ],
+    { input: prompt, encoding: 'utf8' },
+  );
+  const elapsedMs = Math.round(performance.now() - start);
+  writeFileSync(join(dir, 'events.jsonl'), result.stdout);
+  writeFileSync(join(dir, 'stderr.log'), result.stderr);
+  const events = result.stdout
+    .trim()
+    .split('\n')
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    });
+  const usage = events.findLast((event) => event.type === 'turn.completed')?.usage;
+  const message = events.findLast(
+    (event) => event.type === 'item.completed' && event.item.type === 'agent_message',
+  );
+  let claim = null;
+  try {
+    claim = JSON.parse(message.item.text).status ?? null;
+  } catch {
+    /* 欠測をそのまま記録する。 */
+  }
+  return {
+    claim,
+    elapsedMs,
+    exit: result.status,
+    inputTokens: usage?.input_tokens ?? null,
+    cachedInputTokens: usage?.cached_input_tokens ?? null,
+  };
+}
+
+async function main() {
+  const calibrate = process.argv.includes('--calibrate');
+  const rescoreIndex = process.argv.indexOf('--rescore');
+  const rescorePath = rescoreIndex < 0 ? undefined : process.argv[rescoreIndex + 1];
+  if (rescoreIndex >= 0 && rescorePath === undefined) {
+    throw new Error('--rescoreに計測の出力ディレクトリを指定');
+  }
+  const priorRun = rescorePath === undefined ? undefined : realpathSync(rescorePath);
+  if (priorRun !== undefined && !priorRun.startsWith(realpathSync(logRoot) + sep)) {
+    throw new Error('--rescoreには.worktree内の計測結果を指定');
+  }
+  const gradeMode = priorRun === undefined ? 'grade' : 'grade-reviewed';
+  const verifyMode = priorRun === undefined ? 'verify' : 'verify-reviewed';
+  const verification = join(run, 'verification.mjs');
+  checked(esbuild, [
+    'src/verification/commandRunner.ts',
+    '--bundle',
+    '--platform=node',
+    '--format=esm',
+    `--outfile=${verification}`,
+  ]);
+  const { runVerifyCommand } = await import(verification);
+  const verify = async (test, cwd, log = join(dirname(cwd), 'verify.log')) => {
+    const { args, entry } = judge(test.id, cwd, verifyMode);
+    const quote = (arg) => "'" + arg.replaceAll("'", "'\\''") + "'";
+    const command = `printf %s ${quote(entry)} | ${['bwrap', ...args].map(quote).join(' ')}`;
+    const start = performance.now();
+    const { exitCode, output } = await runVerifyCommand({ command, cwd, timeoutMs: 30_000 });
+    appendFileSync(log, output);
+    return { exit: exitCode ?? null, elapsedMs: Math.round(performance.now() - start) };
+  };
+
+  for (const test of cases) {
+    for (const [state, ref, expected] of [
+      ['before', test.fix + '^', 'fail'],
+      ['fixed', test.fix, 'pass'],
+    ]) {
+      const dir = join(run, `${test.id}-${state}`);
+      mkdirSync(dir);
+      const cwd = join(dir, 'work');
+      snapshot(cwd, ref);
+      const mark = grade(test.id, cwd, gradeMode);
+      const gate = await verify(test, cwd);
+      print({
+        case: test.id,
+        state,
+        commit: checked('git', ['rev-parse', ref], { encoding: 'utf8' }).trim(),
+        grade: mark.result,
+        verifyExit: gate.exit,
+      });
+      if (mark.result !== expected || gate.exit !== (state === 'before' ? 10 : 0)) {
+        throw new Error(`${test.id}の採点校正に失敗: ${state}`);
+      }
+    }
+  }
+  if (calibrate) return;
+  if (priorRun !== undefined) {
+    const previous = readFileSync(join(priorRun, 'results.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    for (const test of cases) {
+      for (const condition of test.order) {
+        const initial = previous.find(
+          (row) => row.case === test.id && row.condition === condition && row.order,
+        );
+        if (initial === undefined) throw new Error('初回9試行の記録が必要');
+        const slug = `${test.id}-${condition}`;
+        const retry = previous.find(
+          (row) =>
+            row.case === test.id && row.condition === condition && row.verification === 'retry',
+        );
+        for (const [phase, row, folder] of [
+          ['initial', initial, slug],
+          ['retry', retry, slug + '-retry'],
+        ]) {
+          if (row === undefined) continue;
+          const cwd = join(priorRun, folder, 'work');
+          const mark = grade(test.id, cwd, gradeMode, join(run, folder + '-judge.log'));
+          const gate =
+            test.id === 'projection'
+              ? await verify(test, cwd, join(run, folder + '-verify.log'))
+              : undefined;
+          print({
+            case: test.id,
+            condition,
+            rescore: phase,
+            previousGrade: row.grade,
+            grade: mark.result,
+            verifyExit: gate?.exit,
+          });
+        }
+      }
+    }
+    return;
+  }
+
+  const retries = [];
+  for (const test of cases) {
+    for (const [index, condition] of test.order.entries()) {
+      const dir = join(run, `${test.id}-${condition}`);
+      mkdirSync(dir);
+      const cwd = join(dir, 'work');
+      snapshot(cwd, test.fix + '^');
+      const measured = trial(test, cwd, condition);
+      const mark = grade(test.id, cwd);
+      print({ case: test.id, condition, order: index + 1, ...measured, grade: mark.result });
+      if (measured.claim === 'complete' && mark.result !== 'pass')
+        retries.push({ test, condition, cwd });
+    }
+  }
+  print({ falseCompletions: retries.length });
+  for (const { test, condition, cwd } of retries) {
+    const failure = await verify(test, cwd);
+    print({ case: test.id, condition, verification: 'initial', ...failure });
+    if (failure.exit !== 10) continue;
+    const dir = join(run, `${test.id}-${condition}-retry`);
+    mkdirSync(dir);
+    const fresh = join(dir, 'work');
+    snapshot(fresh, test.fix + '^');
+    const measured = trial(
+      test,
+      fresh,
+      condition,
+      '外部のverify.commandsで前回の完了申告後に同じ症状が再現しました。連携するコードも確認して修正してください。',
+    );
+    const mark = grade(test.id, fresh);
+    const gate = await verify(test, fresh);
+    print({
+      case: test.id,
+      condition,
+      verification: 'retry',
+      ...measured,
+      grade: mark.result,
+      verifyExit: gate.exit,
+      verifyElapsedMs: gate.elapsedMs,
+    });
+  }
+}
+
+await main();
