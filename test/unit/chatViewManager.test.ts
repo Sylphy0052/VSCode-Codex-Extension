@@ -1234,6 +1234,33 @@ describe('ChatViewManager', () => {
     });
   });
 
+  it('診断の下書きは検索開始時のタブが再表示されたときに追記する', async () => {
+    const { manager, connection } = createManager();
+    const first = manager.openNew('/workspace/root');
+    await tick();
+    connection.resolveFirst('thread/start', threadStartResult('thread-diagnostic'));
+    await first;
+    const originalPanel = __mock.lastCreatedPanel();
+    originalPanel?.webview.simulateMessage({ type: 'ready' });
+
+    const insert = manager.getActiveComposerDraftTarget('/workspace/root');
+    originalPanel?.simulateVisibilityChange(false);
+    const second = manager.openNew('/workspace/root');
+    await tick();
+    connection.resolveFirst('thread/start', threadStartResult('thread-later'));
+    await second;
+    const laterPanel = __mock.lastCreatedPanel();
+    const draft = { type: 'insertComposerText', text: '診断と定義先' };
+
+    expect(insert?.(draft.text)).toBe(true);
+    expect(originalPanel?.visible).toBe(false);
+    expect(originalPanel?.webview.sent).not.toContainEqual(draft);
+    expect(laterPanel?.webview.sent).not.toContainEqual(draft);
+
+    originalPanel?.simulateVisibilityChange(true);
+    expect(originalPanel?.webview.sent).toContainEqual(draft);
+  });
+
   describe('Mission Controlで選んだセッションへの操作（Issue #2160）', () => {
     const openTwo = async () => {
       const env = createManager();

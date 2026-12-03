@@ -167,7 +167,7 @@ export interface BaseChatPanel {
    * 入力欄へ入れたい文は`pendingComposerText`に溜め、`ready`で送る（読み込み前に送ると消える）。
    */
   webviewReady?: boolean;
-  /** `webviewReady`になったら入力欄へ入れる文（Issue #2180）。 */
+  /** webviewの表示と`ready`を待って入力欄へ入れる文（Issue #2180）。 */
   pendingComposerText?: string | undefined;
   /**
    * 自動引き継ぎを発火させないタブか（Issue #1465 分割案8b、`TaskSessionInput.disableAutoHandoff`）。
@@ -1449,6 +1449,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const onViewState = panel.onDidChangeViewState(() => {
       if (panel.visible) {
         entry.lastKnownViewColumn = panel.viewColumn;
+        this.flushPendingComposerText(entry);
         // タブを表示したら返事待ちを既読にする（Issue #2171）
         this.markReplyRead(entry);
       }
@@ -2309,7 +2310,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /**
    * `id`の会話の入力欄へ`text`を入れる（送信しない。Issue #2180のTodoからの起動）。
-   * 開いた直後でwebviewがまだ読み込み中なら、`ready`が届いてから入れる。会話が無い・入力欄を
+   * webviewが非表示または読み込み中なら、表示されて`ready`が届いてから入れる。会話が無い・入力欄を
    * 閉じたタブなら`false`。
    */
   insertComposerDraft(id: string, text: string): boolean {
@@ -2324,14 +2325,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   private queueComposerText(entry: TPanel, text: string): void {
     entry.pendingComposerText =
       entry.pendingComposerText === undefined ? text : `${entry.pendingComposerText}\n${text}`;
-    if (entry.webviewReady === true) {
-      this.flushPendingComposerText(entry);
-    }
+    this.flushPendingComposerText(entry);
   }
 
   private flushPendingComposerText(entry: TPanel): void {
     const text = entry.pendingComposerText;
-    if (text === undefined || entry.panel === undefined) {
+    if (text === undefined || entry.webviewReady !== true || entry.panel?.visible !== true) {
       return;
     }
     entry.pendingComposerText = undefined;
@@ -2363,15 +2362,22 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     };
   }
 
-  /** 同じ作業ディレクトリのアクティブな会話に下書きを追加し、そのタブを表示する。 */
-  insertActiveComposerDraft(cwd: string, text: string): boolean {
+  /** 非同期の下書き作成中にタブが切り替わっても、最初の会話を追記先にする。 */
+  getActiveComposerDraftTarget(cwd: string): ((text: string) => boolean) | undefined {
     const entry = this.active;
     if (entry === undefined || entry.cwd !== cwd || entry.panel === undefined || entry.inputLock) {
-      return false;
+      return undefined;
     }
-    this.showPanel(entry, false);
-    this.queueComposerText(entry, text);
-    return true;
+    return (text) => {
+      if (entry.disposed || entry.cwd !== cwd || entry.panel === undefined || entry.inputLock) {
+        return false;
+      }
+      if (this.active === entry) {
+        this.showPanel(entry, false);
+      }
+      this.queueComposerText(entry, text);
+      return true;
+    };
   }
 
   /**
