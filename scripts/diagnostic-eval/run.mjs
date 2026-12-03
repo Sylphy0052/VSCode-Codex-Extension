@@ -106,6 +106,7 @@ const scoringSpec = {
 
 function judge(id, cwd, mode, promptVariant) {
   const [main, adapter] = scoringSpec[id];
+  const scoreUsageDialog = id === 'projection' && mode.includes('-retest');
   const entry = [
     `import * as main from '/work/${main}';`,
     ...(mode === 'hash'
@@ -114,8 +115,11 @@ function judge(id, cwd, mode, promptVariant) {
           adapter === undefined
             ? 'const adapter = {};'
             : `import * as adapter from '/work/${adapter}';`,
+          ...(scoreUsageDialog
+            ? ["import { UsageDialog } from '/work/src/webview/missionControl/globalPanels.tsx';"]
+            : ['const UsageDialog = undefined;']),
           "import { score } from '/judge/score.mjs';",
-          `try { score('${id}', '${mode}', main, adapter); } catch (error) {`,
+          `try { score('${id}', '${mode}', main, adapter, UsageDialog); } catch (error) {`,
           "  if (error.code !== 'ERR_ASSERTION') throw error;",
           '  console.error(error.message); process.exitCode = 10;',
           '}',
@@ -136,6 +140,19 @@ function judge(id, cwd, mode, promptVariant) {
     '--ro-bind',
     join(here, 'score.mjs'),
     '/judge/score.mjs',
+    ...(scoreUsageDialog
+      ? [
+          '--ro-bind',
+          join(root, 'node_modules/preact'),
+          '/judge/node_modules/preact',
+          '--setenv',
+          'NODE_PATH',
+          '/judge/node_modules',
+          '--setenv',
+          'TZ',
+          'UTC',
+        ]
+      : []),
     '--chdir',
     '/work',
     'timeout',
@@ -144,7 +161,7 @@ function judge(id, cwd, mode, promptVariant) {
     '25s',
     'bash',
     '-c',
-    'set -e; esbuild --bundle --platform=node --format=esm --outfile=/tmp/score.mjs --log-level=error; node /tmp/score.mjs',
+    'set -e; esbuild --bundle --platform=node --format=esm --jsx=automatic --jsx-import-source=preact --outfile=/tmp/score.mjs --log-level=error; node /tmp/score.mjs',
   ];
   return { args, entry };
 }
@@ -431,9 +448,12 @@ async function main() {
   if (priorRun !== undefined && !priorRun.startsWith(realpathSync(logRoot) + sep)) {
     throw new Error('--rescoreには.worktree内の計測結果を指定');
   }
-  const reviewed = !asMeasured || priorRun !== undefined;
-  const gradeMode = reviewed ? 'grade-reviewed' : 'grade';
-  const verifyMode = reviewed ? 'verify-reviewed' : 'verify';
+  const gradeMode = !asMeasured
+    ? 'grade-retest'
+    : priorRun !== undefined
+      ? 'grade-reviewed'
+      : 'grade';
+  const verifyMode = gradeMode.replace('grade', 'verify');
   const verification = join(run, 'verification.mjs');
   checked(esbuild, [
     'src/verification/commandRunner.ts',
@@ -506,7 +526,7 @@ async function main() {
               ? grade(
                   test.id,
                   cwd,
-                  'grade-without-elapsed-label',
+                  asMeasured ? 'grade-without-elapsed-label' : 'grade-retest-without-elapsed-label',
                   join(run, folder + '-no-label.log'),
                 )
               : undefined;
