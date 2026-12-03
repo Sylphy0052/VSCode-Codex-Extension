@@ -10,6 +10,7 @@
  * - `options.open`: 開いた状態で作る（再描画で閉じないよう、呼び出し側が開閉を覚えておく）
  * - `options.onToggle(open)`: 開閉が変わったとき
  * - `options.onRefresh()`: 渡すと「再確認」ボタンを出す（表示時点のソースで導き直す）
+ * - `options.onDraftFailure(entry)`: 渡すとタスクの失敗記録に下書きへ追加するボタンを出す
  */
 export const COMPLETION_EVIDENCE_SOURCE = `var EVIDENCE_LABEL = {
     verified: '確認済み',
@@ -98,6 +99,14 @@ export const COMPLETION_EVIDENCE_SOURCE = `var EVIDENCE_LABEL = {
       item.appendChild(evidenceText('div', 'evidence-meta', meta.join(' ・ ')));
       if (entry.outputTail) {
         item.appendChild(evidenceText('div', 'evidence-output', entry.outputTail));
+      }
+      if (opts.onDraftFailure && entry.outcome === 'fail' && entry.stage === 'task') {
+        var draft = evidenceText('button', 'secondary', '失敗内容を入力欄に追加');
+        draft.type = 'button';
+        draft.addEventListener('click', function () {
+          opts.onDraftFailure(entry);
+        });
+        item.appendChild(draft);
       }
       list.appendChild(item);
     });

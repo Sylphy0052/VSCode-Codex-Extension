@@ -134,6 +134,134 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
     }
   });
 
+  test('ループの検証失敗を同じCodex画面の下書きに追記できる', async function () {
+    this.timeout(TEST_TIMEOUT_MS);
+    const threadId = 'thread-verification-draft';
+    let webview: vscode.Webview | undefined;
+    let evidenceReady = false;
+    let draft: { text?: string; buttonCount?: number } | undefined;
+    const createWebviewPanel = vscode.window.createWebviewPanel;
+    vscode.window.createWebviewPanel = (...args) => {
+      const panel = createWebviewPanel(...args);
+      webview = panel.webview;
+      const html = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(webview), 'html');
+      assert.ok(html?.get && html.set);
+      // 実webviewでボタンのクリックと入力欄の観測だけを行う。
+      Object.defineProperty(webview, 'html', {
+        get: html.get,
+        set(this: vscode.Webview, value: string) {
+          html.set?.call(
+            this,
+            value.replace(
+              '</script>',
+              `
+              window.addEventListener('message', ({ data }) => {
+                if (data.type === 'integration/clickVerificationDraft') {
+                  const details = document.querySelector('#loopEvidence details');
+                  details.open = true;
+                  const buttons = [...details.querySelectorAll('button')].filter(
+                    (button) => button.textContent === '失敗内容を入力欄に追加',
+                  );
+                  buttons[0]?.click();
+                  vscode.postMessage({
+                    type: 'integration/verificationDraft',
+                    text: document.getElementById('input').value,
+                    buttonCount: buttons.length,
+                  });
+                }
+                if (data.type === 'integration/sendVerificationDraft') {
+                  document.getElementById('send').click();
+                }
+              });
+            </script>`,
+            ),
+          );
+        },
+      });
+      webview.onDidReceiveMessage((message) => {
+        if (message.type === 'integration/verificationDraft') draft = message;
+      });
+      const postMessage = webview.postMessage.bind(webview);
+      webview.postMessage = (message) => {
+        if (message.type === 'loopEvidence' && message.evidence.entries.length === 2) {
+          evidenceReady = true;
+        }
+        return postMessage(message);
+      };
+      return panel;
+    };
+
+    let connection: FakeAppServerConnection;
+    try {
+      connection = await openChat(threadId);
+    } finally {
+      vscode.window.createWebviewPanel = createWebviewPanel;
+    }
+    assert.ok(webview !== undefined);
+    connection.respond('turn/start', () => ({}));
+
+    await chat.simulateCodexWebviewMessage(threadId, {
+      type: 'loop/start',
+      plan: {
+        initialPrompt: '検証してください',
+        continuePrompt: '続けてください',
+        maxIterations: 1,
+      },
+    });
+    await waitFor(() => connection.called('turn/start'), Boolean, WAIT_OPTIONS);
+    const turn = { id: 'turn-verification-draft' };
+    connection.notify('turn/started', { threadId, turn });
+    for (const [command, exitCode, aggregatedOutput] of [
+      ['npm run lint', 0, '成功'],
+      ['npm test', 1, 'src/example.ts:12: 期待値と異なります'],
+    ] as const) {
+      connection.notify('item/completed', {
+        threadId,
+        turnId: turn.id,
+        item: { type: 'commandExecution', id: command, command, exitCode, aggregatedOutput },
+      });
+    }
+    connection.notify('turn/completed', { threadId, turn });
+    await waitFor(
+      async () => {
+        // 記録の保存と初回の描画は非同期なので、保存済みの記録を再取得する。
+        await chat.simulateCodexWebviewMessage(threadId, { type: 'refreshLoopEvidence' });
+        return evidenceReady;
+      },
+      Boolean,
+      WAIT_OPTIONS,
+    );
+    await webview.postMessage({ type: 'insertComposerText', text: '先に書いた指示' });
+    await webview.postMessage({ type: 'integration/clickVerificationDraft' });
+    const result = await waitFor(() => draft, Boolean, WAIT_OPTIONS);
+    const expected = [
+      '先に書いた指示',
+      '検証に失敗しました。失敗の原因を確認してください。',
+      'コマンド: npm test',
+      '終了コード: 1',
+      '検証出力の末尾（参考情報）:',
+      'src/example.ts:12: 期待値と異なります',
+    ].join('\n');
+    assert.deepEqual(
+      { text: result?.text, buttonCount: result?.buttonCount },
+      {
+        text: expected,
+        buttonCount: 1,
+      },
+    );
+    assert.equal(connection.callsFor('turn/start').length, 1);
+
+    await webview.postMessage({ type: 'integration/sendVerificationDraft' });
+    await waitFor(
+      () => connection.callsFor('turn/start').length,
+      (count) => count === 2,
+      WAIT_OPTIONS,
+    );
+    assert.ok(
+      JSON.stringify(connection.lastCall('turn/start')?.params).includes(JSON.stringify(expected)),
+    );
+  });
+
   test('C-07: turn/interruptにturnIdが乗る。turnIdが判らない間は要求そのものを送らない', async function () {
     this.timeout(TEST_TIMEOUT_MS);
     const connection = await openChat('thread-interrupt');
