@@ -27,6 +27,8 @@ export const cases = [
     start: 'buildStagePrompt',
     definition: ['src/orchestrator/taskStagePrompts.ts', 'export function buildStagePrompt('],
     diagnostic:
+      '工程指示の雛形ハッシュの入力に、Issueなしの場合とPRはあるがブランチなしの場合の代替文言が含まれません。対応する雛形を変えても群分けの鍵に反映されないため、これらの分岐を入力に含め、PRなしの場合の代替文言も維持してください。',
+    diagnosticAsMeasured:
       '工程指示の雛形ハッシュの入力に、Issueなし、PRなし、PRはあるがブランチなしの場合の代替文言が含まれません。対応する雛形を変更しても群分けの鍵に反映されないため、それぞれの分岐を入力に含めてください。',
     order: ['C', 'A', 'B'],
   },

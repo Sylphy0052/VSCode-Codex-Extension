@@ -40,10 +40,12 @@ export function score(id, mode, main, adapter) {
     assert.deepEqual(updated, initial, '再取得せず画面更新しても見込みが変わらない');
     assert.equal(updated.atResetPercent, percent / 0.2);
     assert.equal(updated.reachAt, start + (hour * 100) / percent);
-    const elapsedWording = mode.endsWith('-reviewed')
-      ? /見込み(?:の)?時刻(?:を|は)?(?:過ぎ|経過|超過)/u
-      : /過ぎ/u;
-    assert.match(formatUsageProjection(window, later), elapsedWording);
+    if (mode !== 'grade-without-elapsed-label') {
+      const elapsedWording = mode.endsWith('-reviewed')
+        ? /見込み(?:の)?時刻(?:を|は)?(?:過ぎ|経過|超過)/u
+        : /過ぎ/u;
+      assert.match(formatUsageProjection(window, later), elapsedWording);
+    }
     assert.equal(projectUsage(window, end), undefined, '期限切れの窓に見込みを出さない');
     const noTimestamp = buildMcUsage(
       { ...state, codex: { ...state.codex, capturedAt: undefined } },

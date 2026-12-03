@@ -25,6 +25,7 @@ const auth = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'auth.jso
 const model = 'gpt-6.2-sol';
 const effort = 'medium';
 const seconds = 180;
+const asMeasured = process.argv.includes('--as-measured');
 const logRoot = join(root, '.worktree');
 mkdirSync(logRoot, { recursive: true });
 const run = mkdtempSync(join(logRoot, 'diagnostic-eval-'));
@@ -183,7 +184,10 @@ function attachment(test, cwd, condition) {
   if (!snippet?.includes(test.start) || definitionIndex < 0) {
     throw new Error(`診断範囲や定義先が見つからない: ${test.id}`);
   }
-  const lines = [`診断: ${test.diagnostic}`];
+  const diagnostic = asMeasured
+    ? (test.diagnosticAsMeasured ?? test.diagnostic)
+    : test.diagnostic;
+  const lines = [`診断: ${diagnostic}`];
   if (condition === 'C') lines.push('定義先:', `${definitionFile}:${definitionIndex + 1}`);
   if (condition !== 'A') lines.push('該当コード:', snippet);
   const line = index + 1;
@@ -220,6 +224,7 @@ function trial(test, cwd, condition, feedback) {
       '"/usr" = "read"',
       '"/runtime" = "read"',
       '"/study/codex/tmp/arg0-linux" = "read"',
+      ...(asMeasured ? [] : ['"/study/.agents/skills" = "read"']),
       '":workspace_roots" = "write"',
       '[permissions.evaluation.network]',
       'enabled = false',
@@ -227,6 +232,7 @@ function trial(test, cwd, condition, feedback) {
       'command = "/runtime/node"',
       'args = ["/catalog/catalog.mjs"]',
       'cwd = "/work"',
+      ...(asMeasured ? [] : ['default_tools_approval_mode = "approve"', 'required = true']),
     ].join('\n'),
   );
   const resolver = realpathSync('/etc/resolv.conf');
@@ -306,15 +312,19 @@ function trial(test, cwd, condition, feedback) {
         return [];
       }
     });
-  const usage = events.findLast((event) => event.type === 'turn.completed')?.usage;
-  const message = events.findLast(
-    (event) => event.type === 'item.completed' && event.item.type === 'agent_message',
-  );
+  const completedTurn = events.findLastIndex((event) => event.type === 'turn.completed');
+  const usage = events[completedTurn]?.usage;
   let claim = null;
-  try {
-    claim = JSON.parse(message.item.text).status ?? null;
-  } catch {
-    /* 欠測をそのまま記録する。 */
+  if (result.status === 0 && completedTurn >= 0) {
+    const message = events
+      .slice(0, completedTurn)
+      .findLast((event) => event.type === 'item.completed' && event.item.type === 'agent_message');
+    try {
+      const status = JSON.parse(message?.item.text ?? 'null')?.status;
+      if (status === 'complete' || status === 'incomplete') claim = status;
+    } catch {
+      /* 欠測をそのまま記録する。 */
+    }
   }
   return {
     claim,
@@ -404,6 +414,10 @@ async function main() {
           if (row === undefined) continue;
           const cwd = join(priorRun, folder, 'work');
           const mark = grade(test.id, cwd, gradeMode, join(run, folder + '-judge.log'));
+          const withoutElapsedLabel =
+            test.id === 'projection'
+              ? grade(test.id, cwd, 'grade-without-elapsed-label', join(run, folder + '-no-label.log'))
+              : undefined;
           const gate =
             test.id === 'projection'
               ? await verify(test, cwd, join(run, folder + '-verify.log'))
@@ -414,6 +428,7 @@ async function main() {
             rescore: phase,
             previousGrade: row.grade,
             grade: mark.result,
+            gradeWithoutElapsedLabel: withoutElapsedLabel?.result,
             verifyExit: gate?.exit,
           });
         }
