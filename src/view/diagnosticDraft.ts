@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { buildSelectionPayload, computeSelectionLineRange } from '../util/editorSelection';
 import type { ChatViewManager } from './chatView';
@@ -6,6 +7,8 @@ const INSERT_DIAGNOSTIC = 'codex.insertDiagnosticDraft';
 const MAX_CODE_LINES = 12;
 const MAX_CODE_CHARS = 4000;
 const MAX_MESSAGE_CHARS = 1600;
+const MAX_DEFINITION_SITES = 3;
+const DEFINITION_TIMEOUT_MS = 1500;
 
 export function registerDiagnosticDraft(
   context: vscode.ExtensionContext,
@@ -81,18 +84,21 @@ export function registerDiagnosticDraft(
         }
 
         const cwd = folder.uri.fsPath;
-        if (chat.insertActiveComposerDraft(cwd, buildDraft(document, diagnostic))) {
+        const insertInActiveChat = chat.getActiveComposerDraftTarget(cwd);
+        const definitions = await findDefinitionSites(document, diagnostic.range, folder);
+        const current = findDiagnostic();
+        if (current === undefined) {
+          return;
+        }
+        const draft = buildDraft(document, current, definitions);
+        if (insertInActiveChat?.(draft)) {
           return;
         }
         const threadId = await chat.openNew(cwd);
         if (threadId === undefined) {
           return;
         }
-        const current = findDiagnostic();
-        if (
-          current !== undefined &&
-          !chat.insertComposerDraft(threadId, buildDraft(document, current))
-        ) {
+        if (findDiagnostic() !== undefined && !chat.insertComposerDraft(threadId, draft)) {
           void vscode.window.showInformationMessage('Codexの入力欄に診断を追加できませんでした');
         }
       },
@@ -114,7 +120,66 @@ function diagnosticKey(diagnostic: vscode.Diagnostic): string {
   ]);
 }
 
-function buildDraft(document: vscode.TextDocument, diagnostic: vscode.Diagnostic): string {
+async function findDefinitionSites(
+  document: vscode.TextDocument,
+  range: vscode.Range,
+  folder: vscode.WorkspaceFolder,
+): Promise<string[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let definitions: readonly (vscode.Location | vscode.LocationLink)[] | undefined;
+  try {
+    definitions = await Promise.race([
+      vscode.commands.executeCommand<readonly (vscode.Location | vscode.LocationLink)[]>(
+        'vscode.executeDefinitionProvider',
+        document.uri,
+        document.validateRange(range).start,
+      ),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), DEFINITION_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const paths = new Set<string>();
+  for (const definition of definitions ?? []) {
+    const isLink = 'targetUri' in definition;
+    const uri = isLink ? definition.targetUri : definition.uri;
+    if (uri.scheme !== 'file') {
+      continue;
+    }
+    const relative = path.relative(folder.uri.fsPath, uri.fsPath);
+    if (
+      relative === '' ||
+      relative === '..' ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    ) {
+      continue;
+    }
+    const target = isLink
+      ? (definition.targetSelectionRange ?? definition.targetRange)
+      : definition.range;
+    const displayPath = relative
+      .split(path.sep)
+      .join('/')
+      .replace(/[\r\n]/gu, ' ');
+    paths.add(`${displayPath}:${target.start.line + 1}`);
+    if (paths.size === MAX_DEFINITION_SITES) {
+      break;
+    }
+  }
+  return [...paths];
+}
+
+function buildDraft(
+  document: vscode.TextDocument,
+  diagnostic: vscode.Diagnostic,
+  definitions: readonly string[],
+): string {
   const { start, end } = document.validateRange(diagnostic.range);
   const lines = computeSelectionLineRange(start.line, end.line, end.character);
   const lastLine = Math.min(lines.endLine, lines.startLine + MAX_CODE_LINES - 1);
@@ -133,10 +198,11 @@ function buildDraft(document: vscode.TextDocument, diagnostic: vscode.Diagnostic
   const suffix =
     codeRange.end.isBefore(last) || lastLine < lines.endLine ? '\n（以降のコードを省略）' : '';
   const message = excerpt(diagnostic.message, MAX_MESSAGE_CHARS);
+  const definitionList = definitions.length ? `\n定義先:\n${definitions.join('\n')}` : '';
   return buildSelectionPayload(
     vscode.workspace.asRelativePath(document.uri, false),
     lines,
-    `診断: ${message}\n該当コード:\n${prefix}${snippet}${suffix}`,
+    `診断: ${message}${definitionList}\n該当コード:\n${prefix}${snippet}${suffix}`,
   );
 }
 
