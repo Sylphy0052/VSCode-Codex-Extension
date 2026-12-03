@@ -28,6 +28,9 @@ const model = 'gpt-6.2-sol';
 const effort = 'medium';
 const seconds = 180;
 const asMeasured = process.argv.includes('--as-measured');
+const selectedCases = process.argv.includes('--stage-hash-only')
+  ? cases.filter(({ id }) => id === 'stage-hash')
+  : cases;
 const logRoot = join(root, '.worktree');
 mkdirSync(logRoot, { recursive: true });
 const run = mkdtempSync(join(logRoot, 'diagnostic-eval-'));
@@ -166,7 +169,7 @@ function judge(id, cwd, mode, promptVariant) {
   return { args, entry };
 }
 
-function grade(id, cwd, mode = 'grade', log = join(dirname(cwd), 'judge.log')) {
+function gradeStatic(id, cwd, mode, log) {
   const { args, entry } = judge(id, cwd, mode);
   const result = execute('bwrap', args, { input: entry, encoding: 'utf8' });
   appendFileSync(log, result.stdout + result.stderr);
@@ -176,35 +179,109 @@ function grade(id, cwd, mode = 'grade', log = join(dirname(cwd), 'judge.log')) {
   };
 }
 
-function calibrateStageHash(cwd, state) {
+const stageHashProbes = [
+  ['no-issue', /本文に「Closes /u, 0, '#<番号>'],
+  ['no-pr', /\bpr\s*\?\?\s*['"]<PR番号>['"]/u, 0, '<PR番号>'],
+  ['pr-without-branch', /レビューで指摘が残ったため差し戻された。PR/u, -1, '(不明)'],
+];
+
+function probeStageHash(cwd, log) {
+  const dir = mkdtempSync(join(run, 'stage-hash-probes-'));
   const source = readFileSync(join(cwd, 'src/orchestrator/taskStagePrompts.ts'), 'utf8').split(
     '\n',
   );
-  const hash = (variant) => {
-    const { args, entry } = judge('stage-hash', cwd, 'hash', variant);
-    const digest = checked('bwrap', args, { input: entry, encoding: 'utf8' }).trim();
-    if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error('工程指示のハッシュを取得できない');
+  const hash = (overlay) => {
+    const { args, entry } = judge('stage-hash', cwd, 'hash', overlay);
+    const result = execute('bwrap', args, { input: entry, encoding: 'utf8' });
+    appendFileSync(log, result.stderr);
+    const digest = result.stdout.trim();
+    if (result.status !== 0 || !/^[a-f0-9]{64}$/u.test(digest)) {
+      throw new Error(`工程指示のハッシュを取得できない (exit: ${result.status})`);
+    }
     return digest;
   };
   const original = hash();
-  for (const [variant, anchor, offset, wording] of [
-    ['no-issue', '本文に「Closes ', 0, '#<番号>'],
-    ['no-pr', "pr ?? '<PR番号>'", 0, '<PR番号>'],
-    ['pr-without-branch', 'レビューで指摘が残ったため差し戻された。PR', -1, '(不明)'],
-  ]) {
-    const index = source.findIndex((line) => line.includes(anchor)) + offset;
-    if (!source[index]?.includes(wording)) {
-      throw new Error(`代替文言の変更箇所が見つからない: ${variant}`);
-    }
-    const mutated = source.with(index, source[index].replace(wording, `${wording} (calibration)`));
-    const file = join(dirname(cwd), `${variant}.ts`);
-    writeFileSync(file, mutated.join('\n'));
-    const hashChanged = hash(file) !== original;
-    print({ case: 'stage-hash', state, variant, hashChanged });
-    if (hashChanged !== (state === 'fixed' || variant === 'no-pr')) {
-      throw new Error(`工程指示のハッシュ変化が期待と異なる: ${state}/${variant}`);
-    }
+  if (hash() !== original) {
+    throw new Error('代替文言を変更していない候補の工程指示ハッシュが実行間で一致しない');
   }
+  return stageHashProbes.map(([variant, anchor, offset, wording]) => {
+    try {
+      const first = source.findIndex((line) => anchor.test(line));
+      const index = first + offset;
+      if (
+        first < 0 ||
+        first !== source.findLastIndex((line) => anchor.test(line)) ||
+        source[index]?.split(wording).length !== 2
+      ) {
+        appendFileSync(log, `代替文言の変更箇所を一意に特定できない: ${variant}\n`);
+        return { variant, error: 'replacement-site' };
+      }
+      const changed = source[index].replace(wording, `${wording} (diagnostic-eval)`);
+      const file = join(dir, `${variant}.ts`);
+      writeFileSync(file, source.with(index, changed).join('\n'));
+      const hashChanged = hash(file) !== original;
+      if (!hashChanged)
+        appendFileSync(log, `代替文言を変更してもハッシュが変わらない: ${variant}\n`);
+      return { variant, hashChanged };
+    } catch (error) {
+      appendFileSync(log, `${variant}: ${error.message}\n`);
+      return { variant, error: 'probe' };
+    }
+  });
+}
+
+function grade(id, cwd, mode = 'grade', log = join(dirname(cwd), 'judge.log')) {
+  const mark = gradeStatic(id, cwd, mode, log);
+  if (id !== 'stage-hash' || mark.result === 'error') return mark;
+  let stageHash;
+  try {
+    stageHash = probeStageHash(cwd, log);
+  } catch (error) {
+    appendFileSync(log, `${error.message}\n`);
+    return { status: null, result: 'error', stageHashError: 'baseline' };
+  }
+  if (stageHash.some((probe) => probe.error)) return { status: null, result: 'error', stageHash };
+  if (stageHash.some((probe) => !probe.hashChanged))
+    return { status: 10, result: 'fail', stageHash };
+  return { ...mark, stageHash };
+}
+
+function calibrateStageHash(state, mark) {
+  const expected = state === 'fixed' ? [true, true, true] : [false, true, false];
+  if (
+    !mark.stageHash ||
+    !mark.stageHash.every((probe, index) => probe.hashChanged === expected[index])
+  ) {
+    throw new Error(`工程指示のハッシュ変化が期待と異なる: ${state}`);
+  }
+}
+
+function calibrateStaticOnlyStageHash(test, mode) {
+  const dir = join(run, 'stage-hash-static-only');
+  mkdirSync(dir);
+  const cwd = join(dir, 'work');
+  snapshot(cwd, test.fix + '^');
+  const file = join(cwd, scoringSpec['stage-hash'][0]);
+  const source = readFileSync(file, 'utf8');
+  const anchor = "return parts.join('\\n---\\n');";
+  if (source.split(anchor).length !== 2) throw new Error('校正用のハッシュ入力を特定できない');
+  writeFileSync(
+    file,
+    source.replace(anchor, "return parts.join('\\n---\\n') + '#<番号> <PR番号> ブランチ (不明)';"),
+  );
+  const staticMark = gradeStatic(test.id, cwd, mode, join(dir, 'static-judge.log'));
+  const mark = grade(test.id, cwd, mode);
+  print({
+    case: test.id,
+    state: 'static-only',
+    staticGrade: staticMark.result,
+    grade: mark.result,
+    stageHash: mark.stageHash,
+  });
+  if (staticMark.result !== 'pass' || mark.result !== 'fail') {
+    throw new Error('固定文言だけを含めた候補の採点が期待と異なる');
+  }
+  calibrateStageHash('static-only', mark);
 }
 
 const outputSchema = {
@@ -473,7 +550,7 @@ async function main() {
     return { exit: exitCode ?? null, elapsedMs: Math.round(performance.now() - start) };
   };
 
-  for (const test of cases) {
+  for (const test of selectedCases) {
     for (const [state, ref, expected] of [
       ['before', test.fix + '^', 'fail'],
       ['fixed', test.fix, 'pass'],
@@ -490,12 +567,15 @@ async function main() {
         commit: checked('git', ['rev-parse', ref], { encoding: 'utf8' }).trim(),
         grade: mark.result,
         verifyExit: gate.exit,
+        stageHash: mark.stageHash,
+        stageHashError: mark.stageHashError,
       });
       if (mark.result !== expected || gate.exit !== (state === 'before' ? 10 : 0)) {
         throw new Error(`${test.id}の採点校正に失敗: ${state}`);
       }
-      if (test.id === 'stage-hash' && !asMeasured) calibrateStageHash(cwd, state);
+      if (test.id === 'stage-hash') calibrateStageHash(state, mark);
     }
+    if (test.id === 'stage-hash') calibrateStaticOnlyStageHash(test, gradeMode);
   }
   if (calibrate) return;
   if (priorRun !== undefined) {
@@ -503,12 +583,12 @@ async function main() {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line));
-    for (const test of cases) {
+    for (const test of selectedCases) {
       for (const condition of test.order) {
         const initial = previous.find(
           (row) => row.case === test.id && row.condition === condition && row.order,
         );
-        if (initial === undefined) throw new Error('初回9試行の記録が必要');
+        if (initial === undefined) throw new Error(`初回試行の記録がない: ${test.id}/${condition}`);
         const slug = `${test.id}-${condition}`;
         const retry = previous.find(
           (row) =>
@@ -540,6 +620,8 @@ async function main() {
             rescore: phase,
             previousGrade: row.grade,
             grade: mark.result,
+            stageHash: mark.stageHash,
+            stageHashError: mark.stageHashError,
             gradeWithoutElapsedLabel: withoutElapsedLabel?.result,
             verifyExit: gate?.exit,
           });
@@ -551,7 +633,7 @@ async function main() {
 
   if (!asMeasured) preflight();
   const retries = [];
-  for (const test of cases) {
+  for (const test of selectedCases) {
     for (const [index, condition] of test.order.entries()) {
       const dir = join(run, `${test.id}-${condition}`);
       mkdirSync(dir);
@@ -563,13 +645,21 @@ async function main() {
       if (measured.claim === null || measured.inputTokens === null) {
         missing.push(measured.exit === 124 ? 'timeout' : 'claim-or-usage-absent');
       }
-      if (mark.result === 'error') missing.push(`judge-exit-${mark.status}`);
+      if (mark.result === 'error') {
+        missing.push(
+          mark.status === null && test.id === 'stage-hash'
+            ? 'stage-hash-probe'
+            : `judge-exit-${mark.status}`,
+        );
+      }
       print({
         case: test.id,
         condition,
         order: index + 1,
         ...measured,
         grade: mark.result,
+        stageHash: mark.stageHash,
+        stageHashError: mark.stageHashError,
         missing,
       });
       if (measured.claim === 'complete' && mark.result !== 'pass')
@@ -600,6 +690,8 @@ async function main() {
       verification: 'retry',
       ...measured,
       grade: mark.result,
+      stageHash: mark.stageHash,
+      stageHashError: mark.stageHashError,
       verifyExit: gate.exit,
       verifyElapsedMs: gate.elapsedMs,
     });
