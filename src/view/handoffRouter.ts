@@ -148,8 +148,8 @@ export function isTaskType(value: unknown): value is TaskType {
  * モデルのティア（低い順）。カタログ（`ModelInfo`）はティア情報を持たないため、slugの部分
  * 一致で順位付けする。
  *
- * Claude Codeは Sonnet < Opus、Codexは GPT-6-Luna < GPT-6.1-Sol の2段（Issue #1803。
- * Astra・Fableは扱わない）。
+ * Claude CodeはSonnetとOpus、CodexはLunaとCLIの既定モデルの2段（Issue #1803、#2254）。
+ * Codexの既定モデルが分からない場合、上位候補はGPT-6.1-Solへフォールバックする。
  * haikuは載せない——引き継ぎ先は「続きの作業をする側」であり、Claudeの最下位モデルまで落とさない。
  *
  * 求めたティアのモデルがカタログに無ければモデルを変えない（引き継ぎ元をそのまま使う）。
@@ -304,7 +304,7 @@ export function effortIndexFor(
 /**
  * scope / ambiguity / risk / autonomy の合計（0〜8）からティアへ。
  *
- * 2以下は最下位（局所的で明確な作業）、3以上は上位（Opus / Sol）。ティアは2段で、
+ * 2以下は最下位（局所的で明確な作業）、3以上は上位（Opus / Codexの既定モデル）。ティアは2段で、
  * コスト方針（`preset`）はティアを動かさない（Issue #1803。方針で変わるのはeffortの上限だけ）。
  * 結果は `MAX_TIER` で頭打ちにする。
  */
@@ -316,6 +316,13 @@ export function tierFor(assessment: TaskAssessment): { tier: number; score: numb
 
 /** ティアに合うモデルを一覧から選ぶ。見つからなければ `undefined`（＝据え置き）。 */
 export function pickModel(models: readonly ModelInfo[], tier: number): string | undefined {
+  if (tier === MAX_TIER) {
+    const defaultModel = models.find((model) => model.isDefault === true);
+    if (defaultModel !== undefined) {
+      return defaultModel.slug;
+    }
+  }
+
   for (const keyword of MODEL_TIERS[tier] ?? []) {
     const hit = models.find((m) => m.slug.toLowerCase().includes(keyword));
     if (hit !== undefined) {

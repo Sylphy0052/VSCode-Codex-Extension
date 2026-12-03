@@ -8,6 +8,8 @@ export interface ModelInfo {
   displayName: string;
   description: string | undefined;
   defaultEffort: string | undefined;
+  /** Codexのmodel/listが返した既定モデルの印。 */
+  isDefault?: boolean;
   /**
    * そもそもeffortを選べるモデルか。
    *
@@ -147,6 +149,7 @@ export function parseModelList(result: unknown): ModelInfo[] {
       displayName: displayName === '' ? slug : displayName,
       description: typeof description === 'string' && description !== '' ? description : undefined,
       defaultEffort: typeof defaultEffort === 'string' ? defaultEffort : undefined,
+      ...(typeof m['isDefault'] === 'boolean' ? { isDefault: m['isDefault'] } : {}),
       supportsEffort: true,
       efforts: parseEfforts(m['supportedReasoningEfforts'], 'reasoningEffort'),
     });

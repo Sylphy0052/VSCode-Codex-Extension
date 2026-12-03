@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code のセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1203.4",
+  "version": "2026.1203.5",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -1133,7 +1133,7 @@
           ],
           "default": "balanced",
           "scope": "window",
-          "markdownDescription": "Codex画面での自動引き継ぎ先のmodel/effortにどこまでコストを掛けるか（Issue #1214、CLIごとに分けたのはIssue #1216）。`agent.autoHandoff.router` の判定結果に上限を被せるだけで、判定そのものは変えない。`low` はeffortをhighまでに制限する（使用量の上限が近いとき向け）。モデルは2段（Codexはgpt-6-luna / gpt-6.1-sol、Claudeはsonnet / opus）で、方針では変わらない。`balanced`（既定）と `full` はeffortを制限しない。`agent.autoHandoff.model` / `.effort` で明示した値はこの制限より優先する。未設定のときは旧設定 `agent.autoHandoff.costPreset` の値を初期値として使う。入力欄の「…」メニューの「引き継ぎのコスト方針」からも切り替えられる。"
+          "markdownDescription": "Codex画面での自動引き継ぎ先のmodel/effortにどこまでコストを掛けるか（Issue #1214、CLIごとに分けたのはIssue #1216）。`agent.autoHandoff.router` の判定結果に上限を被せるだけで、判定そのものは変えない。`low` はeffortをhighまでに制限する（使用量の上限が近いとき向け）。モデルは2段（Codexはgpt-6-luna / CLIの既定モデル、Claudeはsonnet / opus）で、方針では変わらない。`balanced`（既定）と `full` はeffortを制限しない。`agent.autoHandoff.model` / `.effort` で明示した値はこの制限より優先する。未設定のときは旧設定 `agent.autoHandoff.costPreset` の値を初期値として使う。入力欄の「…」メニューの「引き継ぎのコスト方針」からも切り替えられる。"
         },
         "agent.autoHandoff.costPreset.claude": {
           "type": "string",
@@ -1149,7 +1149,7 @@
           ],
           "default": "balanced",
           "scope": "window",
-          "markdownDescription": "Claude Code画面での自動引き継ぎ先のmodel/effortにどこまでコストを掛けるか（Issue #1214、CLIごとに分けたのはIssue #1216）。`agent.autoHandoff.router` の判定結果に上限を被せるだけで、判定そのものは変えない。`low` はeffortをhighまでに制限する（使用量の上限が近いとき向け）。モデルは2段（Codexはgpt-6-luna / gpt-6.1-sol、Claudeはsonnet / opus）で、方針では変わらない。`balanced`（既定）と `full` はeffortを制限しない。`agent.autoHandoff.model` / `.effort` で明示した値はこの制限より優先する。未設定のときは旧設定 `agent.autoHandoff.costPreset` の値を初期値として使う。入力欄の「…」メニューの「引き継ぎのコスト方針」からも切り替えられる。"
+          "markdownDescription": "Claude Code画面での自動引き継ぎ先のmodel/effortにどこまでコストを掛けるか（Issue #1214、CLIごとに分けたのはIssue #1216）。`agent.autoHandoff.router` の判定結果に上限を被せるだけで、判定そのものは変えない。`low` はeffortをhighまでに制限する（使用量の上限が近いとき向け）。モデルは2段（Codexはgpt-6-luna / CLIの既定モデル、Claudeはsonnet / opus）で、方針では変わらない。`balanced`（既定）と `full` はeffortを制限しない。`agent.autoHandoff.model` / `.effort` で明示した値はこの制限より優先する。未設定のときは旧設定 `agent.autoHandoff.costPreset` の値を初期値として使う。入力欄の「…」メニューの「引き継ぎのコスト方針」からも切り替えられる。"
         },
         "agent.autoHandoff.router": {
           "type": "boolean",
