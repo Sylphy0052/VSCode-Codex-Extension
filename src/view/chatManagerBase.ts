@@ -2317,12 +2317,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (entry === undefined || entry.panel === undefined || entry.inputLock) {
       return false;
     }
+    this.queueComposerText(entry, text);
+    return true;
+  }
+
+  private queueComposerText(entry: TPanel, text: string): void {
     entry.pendingComposerText =
       entry.pendingComposerText === undefined ? text : `${entry.pendingComposerText}\n${text}`;
     if (entry.webviewReady === true) {
       this.flushPendingComposerText(entry);
     }
-    return true;
   }
 
   private flushPendingComposerText(entry: TPanel): void {
@@ -2357,6 +2361,17 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         this.showPanel(entry, false);
       },
     };
+  }
+
+  /** 同じ作業ディレクトリのアクティブな会話に下書きを追加し、そのタブを表示する。 */
+  insertActiveComposerDraft(cwd: string, text: string): boolean {
+    const entry = this.active;
+    if (entry === undefined || entry.cwd !== cwd || entry.panel === undefined || entry.inputLock) {
+      return false;
+    }
+    this.showPanel(entry, false);
+    this.queueComposerText(entry, text);
+    return true;
   }
 
   /**

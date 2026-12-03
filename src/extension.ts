@@ -193,6 +193,7 @@ import {
   MAX_SELECTION_BYTES,
 } from './util/editorSelection';
 import { ChatViewManager } from './view/chatView';
+import { registerDiagnosticDraft } from './view/diagnosticDraft';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
 import { ApprovalStatusBar, SHOW_APPROVAL_PENDING_COMMAND } from './view/approvalStatusBar';
@@ -823,6 +824,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     },
     warn: (message) => log.warn(message),
   });
+  registerDiagnosticDraft(context, chat);
   const claudeChat = new ClaudeChatViewManager(
     claudePath,
     nodeFileSystem,
