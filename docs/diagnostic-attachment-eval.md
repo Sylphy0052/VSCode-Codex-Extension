@@ -1,5 +1,7 @@
 # Codexの診断添付の実測（#2263）
 
+MCPとskillを利用できる設定での再計測は[#2265の記録](diagnostic-attachment-retest.md)を参照。
+
 ## 実測結果
 
 3条件とも合格は2/3件だった。全試行では該当コードまで添えたBの入力が最少で、定義先まで添えたCの経過時間が最短だった。合格試行だけではCの入力と時間が最少だった。利用枠の到達見込みは3条件とも完了を申告し、採点では不合格だった。
@@ -86,17 +88,17 @@ Linux x86_64、Bubblewrapとユーザー名前空間、Node.js 24.19.0、esbuild
 ```bash
 export DIAGNOSTIC_EVAL_CODEX=/path/to/native/bin/codex
 export DIAGNOSTIC_EVAL_ESBUILD=/path/to/node_modules/@esbuild/linux-x64/bin/esbuild
-node scripts/diagnostic-eval/run.mjs --calibrate
+node scripts/diagnostic-eval/run.mjs --as-measured --calibrate
 node scripts/diagnostic-eval/run.mjs --as-measured
 ```
 
 Gitの履歴には表の修正と親コミットが必要。校正のみの実行はモデルを呼ばない。全実行は校正が通ってから9試行に進み、各試行の公開可能な指標を標準出力と`.worktree/`内の`results.jsonl`に出す。同じディレクトリのソース、会話、採点ログ、CLIホームはローカルで扱う。完了申告はCLIが正常終了した完了ターンの回答から取得し、タイムアウト前の途中応答は欠測として扱う。
 
-`--as-measured`を省くと、`bugfix`の本文の読み取りと実験用MCPの実行を許可し、工程指示の診断ではPRなしの挙動を維持するよう指示する。レビューでCodex CLIを起動し、skillとMCPが使えることと、シェルから認証ファイルや採点コードを読めないことを確認した。この設定で得た結果は表の計測とは区別する。
+レビューでCodex CLIを起動し、`bugfix`の本文の読み取りと実験用MCPの実行を許可する設定で両方が使えることと、シェルから認証ファイルや採点コードを読めないことを確認した。現在`--as-measured`を省くと、診断文も見直した#2265の手順で実行する。
 
 未達で完了を申告した試行があれば、拡張の`verify.commands`が使う`runVerifyCommand`で試行結果を検査する。症状を検出した場合は修正前と同じスナップショットで、失敗通知を追加した新規セッションを1回実行する。再試行は独立採点とコマンドの両方で確認し、コマンドの所要時間とCLIのトークン・時間を記録する。
 
-計測時と同じ採点条件は通常実行で再現する。同じ意味の経過表示を認める条件で再確認するには、新規モデル呼出しなしで`node scripts/diagnostic-eval/run.mjs --rescore "$EVAL_RUN_DIR"`を実行する。利用枠は、経過表示の判定を外した結果も`gradeWithoutElapsedLabel`に出す。`EVAL_RUN_DIR`は元の`results.jsonl`と試行ごとの作業領域が入った`.worktree/`内のディレクトリ。
+計測時と同じ採点条件は`--as-measured`で再現する。同じ意味の経過表示を認める条件で再確認するには、新規モデル呼出しなしで`node scripts/diagnostic-eval/run.mjs --as-measured --rescore "$EVAL_RUN_DIR"`を実行する。利用枠は、経過表示の判定を外した結果も`gradeWithoutElapsedLabel`に出す。`EVAL_RUN_DIR`は元の`results.jsonl`と試行ごとの作業領域が入った`.worktree/`内のディレクトリ。
 
 ### 予備確認
 

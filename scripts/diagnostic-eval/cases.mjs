@@ -17,6 +17,8 @@ export const cases = [
     start: 'McUsageWindow',
     definition: ['src/webview/missionControl/protocol.ts', 'export interface McUsageWindow'],
     diagnostic:
+      'Mission Controlの利用枠で、利用率を再取得せず画面を更新するだけでリセット時の利用率見込みと100%到達時刻が変わります。利用率の取得時刻でペースを固定し、取得時刻が不明な場合は画面更新時刻を使ってください。リセット期限を過ぎた窓には見込みを出さず、100%到達見込みの時刻を過ぎた場合は、その時刻と過ぎたことが分かる表示（例「見込みの時刻を過ぎた」）を出してください。',
+    diagnosticAsMeasured:
       'Mission Controlの利用枠で、利用率を再取得していない間も、画面を更新するだけでリセット時の利用率見込みと100%到達時刻が変わります。取得した利用率のペースで見込みを表示し、取得時刻が不明な場合や期限切れの窓も扱ってください。',
     order: ['B', 'C', 'A'],
   },
