@@ -201,6 +201,9 @@ function probeStageHash(cwd, log) {
     return digest;
   };
   const original = hash();
+  if (hash() !== original) {
+    throw new Error('代替文言を変更していない候補の工程指示ハッシュが実行間で一致しない');
+  }
   return stageHashProbes.map(([variant, anchor, offset, wording]) => {
     try {
       const first = source.findIndex((line) => anchor.test(line));
