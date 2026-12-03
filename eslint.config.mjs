@@ -10,6 +10,8 @@ export default tseslint.config(
       'coverage/**',
       '.vscode-test/**',
       '.claude/**',
+      // 診断添付の計測で展開した過去のソースと試行の出力。
+      '.worktree/diagnostic-eval-*/**',
       // test/integration（tsconfig.integration.json）のコンパイル出力。ソースは
       // test/integration/**/*.ts 側で検査する
       'out/**',

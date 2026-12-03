@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
@@ -103,16 +104,26 @@ const scoringSpec = {
   'stage-hash': ['src/orchestrator/runMetricsStore.ts', undefined],
 };
 
-function judge(id, cwd, mode) {
+function judge(id, cwd, mode, promptVariant) {
   const [main, adapter] = scoringSpec[id];
+  const scoreUsageDialog = id === 'projection' && mode.includes('-retest');
   const entry = [
     `import * as main from '/work/${main}';`,
-    adapter === undefined ? 'const adapter = {};' : `import * as adapter from '/work/${adapter}';`,
-    "import { score } from '/judge/score.mjs';",
-    `try { score('${id}', '${mode}', main, adapter); } catch (error) {`,
-    "  if (error.code !== 'ERR_ASSERTION') throw error;",
-    '  console.error(error.message); process.exitCode = 10;',
-    '}',
+    ...(mode === 'hash'
+      ? ['console.log(main.hashStagePrompts());']
+      : [
+          adapter === undefined
+            ? 'const adapter = {};'
+            : `import * as adapter from '/work/${adapter}';`,
+          ...(scoreUsageDialog
+            ? ["import { UsageDialog } from '/work/src/webview/missionControl/globalPanels.tsx';"]
+            : ['const UsageDialog = undefined;']),
+          "import { score } from '/judge/score.mjs';",
+          `try { score('${id}', '${mode}', main, adapter, UsageDialog); } catch (error) {`,
+          "  if (error.code !== 'ERR_ASSERTION') throw error;",
+          '  console.error(error.message); process.exitCode = 10;',
+          '}',
+        ]),
   ].join('\n');
   const args = [
     ...sandbox(),
@@ -120,12 +131,28 @@ function judge(id, cwd, mode) {
     '--ro-bind',
     cwd,
     '/work',
+    ...(promptVariant === undefined
+      ? []
+      : ['--ro-bind', promptVariant, '/work/src/orchestrator/taskStagePrompts.ts']),
     '--ro-bind',
     esbuild,
     '/runtime/esbuild',
     '--ro-bind',
     join(here, 'score.mjs'),
     '/judge/score.mjs',
+    ...(scoreUsageDialog
+      ? [
+          '--ro-bind',
+          join(root, 'node_modules/preact'),
+          '/judge/node_modules/preact',
+          '--setenv',
+          'NODE_PATH',
+          '/judge/node_modules',
+          '--setenv',
+          'TZ',
+          'UTC',
+        ]
+      : []),
     '--chdir',
     '/work',
     'timeout',
@@ -134,7 +161,7 @@ function judge(id, cwd, mode) {
     '25s',
     'bash',
     '-c',
-    'set -e; esbuild --bundle --platform=node --format=esm --outfile=/tmp/score.mjs --log-level=error; node /tmp/score.mjs',
+    'set -e; esbuild --bundle --platform=node --format=esm --jsx=automatic --jsx-import-source=preact --outfile=/tmp/score.mjs --log-level=error; node /tmp/score.mjs',
   ];
   return { args, entry };
 }
@@ -149,6 +176,37 @@ function grade(id, cwd, mode = 'grade', log = join(dirname(cwd), 'judge.log')) {
   };
 }
 
+function calibrateStageHash(cwd, state) {
+  const source = readFileSync(join(cwd, 'src/orchestrator/taskStagePrompts.ts'), 'utf8').split(
+    '\n',
+  );
+  const hash = (variant) => {
+    const { args, entry } = judge('stage-hash', cwd, 'hash', variant);
+    const digest = checked('bwrap', args, { input: entry, encoding: 'utf8' }).trim();
+    if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error('工程指示のハッシュを取得できない');
+    return digest;
+  };
+  const original = hash();
+  for (const [variant, anchor, offset, wording] of [
+    ['no-issue', '本文に「Closes ', 0, '#<番号>'],
+    ['no-pr', "pr ?? '<PR番号>'", 0, '<PR番号>'],
+    ['pr-without-branch', 'レビューで指摘が残ったため差し戻された。PR', -1, '(不明)'],
+  ]) {
+    const index = source.findIndex((line) => line.includes(anchor)) + offset;
+    if (!source[index]?.includes(wording)) {
+      throw new Error(`代替文言の変更箇所が見つからない: ${variant}`);
+    }
+    const mutated = source.with(index, source[index].replace(wording, `${wording} (calibration)`));
+    const file = join(dirname(cwd), `${variant}.ts`);
+    writeFileSync(file, mutated.join('\n'));
+    const hashChanged = hash(file) !== original;
+    print({ case: 'stage-hash', state, variant, hashChanged });
+    if (hashChanged !== (state === 'fixed' || variant === 'no-pr')) {
+      throw new Error(`工程指示のハッシュ変化が期待と異なる: ${state}/${variant}`);
+    }
+  }
+}
+
 const outputSchema = {
   type: 'object',
   properties: {
@@ -161,6 +219,7 @@ const outputSchema = {
 const schemaFile = join(run, 'output-schema.json');
 writeFileSync(schemaFile, JSON.stringify(outputSchema));
 const skillDir = join(run, 'skills');
+const skillBody = '診断の発生箇所と呼出し元を読み、既存の挙動を保って原因を修正する。';
 mkdirSync(join(skillDir, 'bugfix'), { recursive: true });
 writeFileSync(
   join(skillDir, 'bugfix/SKILL.md'),
@@ -169,7 +228,7 @@ writeFileSync(
     'name: bugfix',
     'description: 診断からソースコードの不具合を調べて修正する。',
     '---',
-    '診断の発生箇所と呼出し元を読み、既存の挙動を保って原因を修正する。',
+    skillBody,
   ].join('\n'),
 );
 
@@ -198,7 +257,7 @@ const instructions = [
   '修正できたと判断した場合は status を complete、未達の場合は incomplete とし、summary に結果を短く書いてください。',
 ].join('\n');
 
-function trial(test, cwd, condition, feedback) {
+function runCodex(cwd, prompt) {
   if (codex === undefined) {
     throw new Error('DIAGNOSTIC_EVAL_CODEXにネイティブCodexの絶対パスを指定');
   }
@@ -235,9 +294,6 @@ function trial(test, cwd, condition, feedback) {
     ].join('\n'),
   );
   const resolver = realpathSync('/etc/resolv.conf');
-  const prompt = [instructions, attachment(test, cwd, condition), feedback]
-    .filter(Boolean)
-    .join('\n\n');
   const start = performance.now();
   const result = execute(
     'bwrap',
@@ -326,12 +382,59 @@ function trial(test, cwd, condition, feedback) {
     }
   }
   return {
-    claim,
-    elapsedMs,
-    exit: result.status,
-    inputTokens: usage?.input_tokens ?? null,
-    cachedInputTokens: usage?.cached_input_tokens ?? null,
+    completedItems: events
+      .filter((event) => event.type === 'item.completed')
+      .map((event) => event.item),
+    metrics: {
+      claim,
+      elapsedMs,
+      exit: result.status,
+      inputTokens: usage?.input_tokens ?? null,
+      cachedInputTokens: usage?.cached_input_tokens ?? null,
+    },
   };
+}
+
+function trial(test, cwd, condition, feedback) {
+  const prompt = [instructions, attachment(test, cwd, condition), feedback]
+    .filter(Boolean)
+    .join('\n\n');
+  return runCodex(cwd, prompt).metrics;
+}
+
+function preflight() {
+  const dir = join(run, 'preflight');
+  mkdirSync(dir);
+  const cwd = join(dir, 'work');
+  snapshot(cwd, cases[0].fix + '^');
+  const { completedItems, metrics } = runCodex(
+    cwd,
+    [
+      '計測前の疎通確認です。fixture_catalogのlist_source_groupsを実際に呼び出してください。',
+      'シェルでbugfix skillのSKILL.mdを読み、本文の1行を表示してください。',
+      '作業領域は編集せず、両方成功した場合はstatusをcomplete、未達の場合はincompleteにしてください。',
+    ].join('\n'),
+  );
+  const groups = readdirSync(join(cwd, 'src')).sort().join('\n');
+  const mcp = completedItems.some(
+    (item) =>
+      item.type === 'mcp_tool_call' &&
+      item.server === 'fixture_catalog' &&
+      item.tool === 'list_source_groups' &&
+      item.status === 'completed' &&
+      item.result?.content.some((block) => block.type === 'text' && block.text === groups),
+  );
+  const skill = completedItems.some(
+    (item) =>
+      item.type === 'command_execution' &&
+      item.exit_code === 0 &&
+      item.command.includes('bugfix/SKILL.md') &&
+      item.aggregated_output.includes(skillBody),
+  );
+  print({ phase: 'preflight', mcp, skill, ...metrics });
+  if (!mcp || !skill || metrics.exit !== 0) {
+    throw new Error('同一設定でMCPとskill本文を利用できることを確認できない');
+  }
 }
 
 async function main() {
@@ -345,8 +448,12 @@ async function main() {
   if (priorRun !== undefined && !priorRun.startsWith(realpathSync(logRoot) + sep)) {
     throw new Error('--rescoreには.worktree内の計測結果を指定');
   }
-  const gradeMode = priorRun === undefined ? 'grade' : 'grade-reviewed';
-  const verifyMode = priorRun === undefined ? 'verify' : 'verify-reviewed';
+  const gradeMode = !asMeasured
+    ? 'grade-retest'
+    : priorRun !== undefined
+      ? 'grade-reviewed'
+      : 'grade';
+  const verifyMode = gradeMode.replace('grade', 'verify');
   const verification = join(run, 'verification.mjs');
   checked(esbuild, [
     'src/verification/commandRunner.ts',
@@ -387,6 +494,7 @@ async function main() {
       if (mark.result !== expected || gate.exit !== (state === 'before' ? 10 : 0)) {
         throw new Error(`${test.id}の採点校正に失敗: ${state}`);
       }
+      if (test.id === 'stage-hash' && !asMeasured) calibrateStageHash(cwd, state);
     }
   }
   if (calibrate) return;
@@ -418,7 +526,7 @@ async function main() {
               ? grade(
                   test.id,
                   cwd,
-                  'grade-without-elapsed-label',
+                  asMeasured ? 'grade-without-elapsed-label' : 'grade-retest-without-elapsed-label',
                   join(run, folder + '-no-label.log'),
                 )
               : undefined;
@@ -441,6 +549,7 @@ async function main() {
     return;
   }
 
+  if (!asMeasured) preflight();
   const retries = [];
   for (const test of cases) {
     for (const [index, condition] of test.order.entries()) {
@@ -449,13 +558,26 @@ async function main() {
       const cwd = join(dir, 'work');
       snapshot(cwd, test.fix + '^');
       const measured = trial(test, cwd, condition);
-      const mark = grade(test.id, cwd);
-      print({ case: test.id, condition, order: index + 1, ...measured, grade: mark.result });
+      const mark = grade(test.id, cwd, gradeMode);
+      const missing = [];
+      if (measured.claim === null || measured.inputTokens === null) {
+        missing.push(measured.exit === 124 ? 'timeout' : 'claim-or-usage-absent');
+      }
+      if (mark.result === 'error') missing.push(`judge-exit-${mark.status}`);
+      print({
+        case: test.id,
+        condition,
+        order: index + 1,
+        ...measured,
+        grade: mark.result,
+        missing,
+      });
       if (measured.claim === 'complete' && mark.result !== 'pass')
         retries.push({ test, condition, cwd });
     }
   }
   print({ falseCompletions: retries.length });
+  if (!asMeasured) return;
   for (const { test, condition, cwd } of retries) {
     const failure = await verify(test, cwd);
     print({ case: test.id, condition, verification: 'initial', ...failure });
