@@ -62,6 +62,78 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
     return vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => tab.label));
   }
 
+  test('診断のクイックフィックスは該当コードを入力欄に追加し、発言を送らない', async function () {
+    this.timeout(TEST_TIMEOUT_MS);
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    assert.ok(folder !== undefined);
+    const uri = vscode.Uri.joinPath(folder.uri, 'diagnostic-draft.txt');
+    const source = 'const value = missing;\n';
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(source));
+    const document = await vscode.workspace.openTextDocument(uri);
+    const range = new vscode.Range(0, 14, 0, 21);
+    const diagnostics = vscode.languages.createDiagnosticCollection();
+    const message = 'missingが定義されていません';
+    diagnostics.set(uri, [new vscode.Diagnostic(range, message)]);
+    try {
+      let connection: FakeAppServerConnection | undefined;
+      chat.setCodexConnection((onNotification, onServerRequest) => {
+        connection = new FakeAppServerConnection(onNotification, onServerRequest);
+        connection.respond('thread/start', () => ({ thread: { id: 'thread-diagnostic-draft' } }));
+        return connection;
+      });
+      await vscode.window.showTextDocument(document);
+
+      const actions = await waitFor(
+        () =>
+          Promise.resolve(
+            vscode.commands.executeCommand<vscode.CodeAction[]>(
+              'vscode.executeCodeActionProvider',
+              uri,
+              range,
+              vscode.CodeActionKind.QuickFix.value,
+            ),
+          ),
+        (items) => items.some((item) => item.title.startsWith('Codexの入力欄に追加')),
+        WAIT_OPTIONS,
+      );
+      const action = actions.find((item) => item.title.startsWith('Codexの入力欄に追加'));
+      assert.ok(action?.command !== undefined);
+
+      const messages: unknown[] = [];
+      const createWebviewPanel = vscode.window.createWebviewPanel;
+      vscode.window.createWebviewPanel = (...args) => {
+        const panel = createWebviewPanel(...args);
+        const postMessage = panel.webview.postMessage.bind(panel.webview);
+        panel.webview.postMessage = (value: unknown) => {
+          messages.push(value);
+          return postMessage(value);
+        };
+        return panel;
+      };
+      try {
+        await vscode.commands.executeCommand(
+          action.command.command,
+          ...(action.command.arguments ?? []),
+        );
+        const expected = {
+          type: 'insertComposerText',
+          text: `diagnostic-draft.txt:1-1\n診断: ${message}\n該当コード:\n${source.trimEnd()}`,
+        };
+        await waitFor(
+          () => messages,
+          (items) => items.some((item) => JSON.stringify(item) === JSON.stringify(expected)),
+          WAIT_OPTIONS,
+        );
+        assert.ok(connection !== undefined);
+        assert.equal(connection.called('turn/start'), false);
+      } finally {
+        vscode.window.createWebviewPanel = createWebviewPanel;
+      }
+    } finally {
+      diagnostics.dispose();
+    }
+  });
+
   test('C-07: turn/interruptにturnIdが乗る。turnIdが判らない間は要求そのものを送らない', async function () {
     this.timeout(TEST_TIMEOUT_MS);
     const connection = await openChat('thread-interrupt');
