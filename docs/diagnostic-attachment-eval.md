@@ -98,7 +98,7 @@ Gitの履歴には表の修正と親コミットが必要。校正のみの実�
 
 未達で完了を申告した試行があれば、拡張の`verify.commands`が使う`runVerifyCommand`で試行結果を検査する。症状を検出した場合は修正前と同じスナップショットで、失敗通知を追加した新規セッションを1回実行する。再試行は独立採点とコマンドの両方で確認し、コマンドの所要時間とCLIのトークン・時間を記録する。
 
-計測時と同じ採点条件は`--as-measured`で再現する。同じ意味の経過表示を認める条件で再確認するには、新規モデル呼出しなしで`node scripts/diagnostic-eval/run.mjs --as-measured --rescore "$EVAL_RUN_DIR"`を実行する。利用枠は、経過表示の判定を外した結果も`gradeWithoutElapsedLabel`に出す。`EVAL_RUN_DIR`は元の`results.jsonl`と試行ごとの作業領域が入った`.worktree/`内のディレクトリ。
+`--as-measured`で計測時の診断文と検証コマンドを使う。雛形ハッシュの独立採点には[#2267の動的検査](diagnostic-attachment-retest.md#雛形ハッシュの採点補強2267)も適用する。同じ意味の経過表示を認める条件で再確認するには、新規モデル呼出しなしで`node scripts/diagnostic-eval/run.mjs --as-measured --rescore "$EVAL_RUN_DIR"`を実行する。利用枠は、経過表示の判定を外した結果も`gradeWithoutElapsedLabel`に出す。`EVAL_RUN_DIR`は元の`results.jsonl`と試行ごとの作業領域が入った`.worktree/`内のディレクトリ。
 
 ### 予備確認
 
