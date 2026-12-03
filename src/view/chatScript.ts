@@ -3163,8 +3163,29 @@ export function chatScript(
           loopEvidenceOpen = open;
         },
         onRefresh: () => vscode.postMessage({ type: 'refreshLoopEvidence' }),
+        onDraftFailure: APPROVAL_PROVIDER === 'codex' && el('input') ? draftVerificationFailure : undefined,
       }),
     );
+  }
+
+  function draftVerificationFailure(entry) {
+    if (el('input').disabled) return;
+    const lines = [
+      '検証に失敗しました。失敗の原因を確認してください。',
+      'コマンド: ' + entry.command,
+    ];
+    if (entry.exitCode !== null) lines.push('終了コード: ' + entry.exitCode);
+    if (entry.outputTail) lines.push('検証出力の末尾（参考情報）:', entry.outputTail);
+    insertComposerText(lines.join('\\n'));
+  }
+
+  function insertComposerText(text) {
+    const input = el('input');
+    if (!input) return;
+    const needsNewline = input.value.length > 0 && !input.value.endsWith('\\n');
+    input.value = input.value + (needsNewline ? '\\n' : '') + text;
+    input.selectionStart = input.selectionEnd = input.value.length;
+    input.focus();
   }
 
   function applyLoop(loop) {
@@ -4450,11 +4471,7 @@ export function chatScript(
       // claudeChatView.ts）が挿す先のタブと本文を決め、ここは受け取って反映するだけ。
       // 既に入力中の内容は壊さず末尾へ追記する（空でも改行を余分に挟まないよう分ける）。
       // 送信はしない（人が指示を書き足してから自分で送る）
-      const input = el('input');
-      const needsNewline = input.value.length > 0 && input.value.slice(-1) !== '\\n';
-      input.value = input.value + (needsNewline ? '\\n' : '') + data.text;
-      input.selectionStart = input.selectionEnd = input.value.length;
-      input.focus();
+      insertComposerText(data.text);
     }
   });
 
