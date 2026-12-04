@@ -54,7 +54,7 @@ export type BlockToken =
  * `(url)`部分が二重にマッチすることはない。
  */
 const INLINE_RE =
-  /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|~~([^~]+)~~|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*|_([^_]+)_|(https?:\/\/[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+)/g;
+  /`([^`]+)`|\[([^\]]+)\]\((<[^<>\r\n]+>|[^<)\s][^)\s]*)\)|~~([^~]+)~~|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*|_([^_]+)_|(https?:\/\/[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+)/g;
 
 /** 生URLマッチの末尾に付いた文末記号は本文側へ戻す（`〜を見て。`のURLに句点を含めない）。 */
 const URL_TRAILING_PUNCT_RE = /[.,;:!?、。！？]+$/;
@@ -77,7 +77,12 @@ export function parseInline(line: string): InlineToken[] {
     if (match[1] !== undefined) {
       tokens.push({ type: 'code', value: match[1] });
     } else if (match[2] !== undefined) {
-      tokens.push({ type: 'link', value: match[2], url: match[3] ?? '' });
+      const url = match[3] ?? '';
+      tokens.push({
+        type: 'link',
+        value: match[2],
+        url: url.startsWith('<') ? url.slice(1, -1) : url,
+      });
     } else if (match[4] !== undefined) {
       tokens.push({ type: 'strike', value: match[4] });
     } else if (match[5] !== undefined) {
@@ -348,7 +353,7 @@ export const MARKDOWN_PARSE_SOURCE = `
   var BACKTICK = String.fromCharCode(96);
   var INLINE_RE = new RegExp(
     BACKTICK + '([^' + BACKTICK + ']+)' + BACKTICK +
-      '|\\\\[([^\\\\]]+)\\\\]\\\\(([^)\\\\s]+)\\\\)' +
+      '|\\\\[([^\\\\]]+)\\\\]\\\\((<[^<>\\\\r\\\\n]+>|[^<)\\\\s][^)\\\\s]*)\\\\)' +
       '|~~([^~]+)~~' +
       '|\\\\*\\\\*([^*]+)\\\\*\\\\*' +
       '|__([^_]+)__' +
@@ -377,7 +382,8 @@ export const MARKDOWN_PARSE_SOURCE = `
       if (match[1] !== undefined) {
         tokens.push({ type: 'code', value: match[1] });
       } else if (match[2] !== undefined) {
-        tokens.push({ type: 'link', value: match[2], url: match[3] || '' });
+        var url = match[3] || '';
+        tokens.push({ type: 'link', value: match[2], url: url.charAt(0) === '<' ? url.slice(1, -1) : url });
       } else if (match[4] !== undefined) {
         tokens.push({ type: 'strike', value: match[4] });
       } else if (match[5] !== undefined) {
