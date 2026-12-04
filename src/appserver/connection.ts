@@ -196,6 +196,7 @@ export class AppServerConnection {
     try {
       await this.request('initialize', {
         clientInfo: { name: CLIENT_NAME, version: CLIENT_VERSION },
+        capabilities: { experimentalApi: true },
       });
     } catch (e) {
       this.log.error(`app-serverの初期化に失敗しました: ${errorMessage(e)}`);

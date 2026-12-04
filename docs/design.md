@@ -664,6 +664,8 @@ turn/completed
 
 `thread/fork` に `beforeTurnId` を渡すと、**そのターンとそれ以降を除いた**新しいスレッドができる（元は無傷）。押した指示自身のターンを渡す。CLIの `codex fork` はターンを指定できないため、この操作はapp-server経由でのみ実現できる。
 
+`beforeTurnId`は実験的APIの項目なので、チャット画面の常駐接続と会話閲覧画面の単発接続は、どちらも`initialize`で`capabilities.experimentalApi: true`を送る（Issue #2269）。
+
 #### なぜ `lastTurnId` ではなく `beforeTurnId` か（Issue #1161）
 
 CLIの指定は2種類ある（`codex app-server generate-ts --experimental` の `v2/ThreadForkParams.ts`、codex-cli 0.154.0で確認）。

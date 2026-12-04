@@ -101,6 +101,12 @@ describe('AppServerConnection.ensureStarted（issue #354・1点目）', () => {
     // 修正前は`this.proc`が残ったままで、ここが早期returnして再起動しなかった
     const second = connection.ensureStarted();
     const id = initializeRequestId(proc2.writes);
+    expect(proc2.writes.map((line) => JSON.parse(line) as unknown)).toContainEqual(
+      expect.objectContaining({
+        method: 'initialize',
+        params: expect.objectContaining({ capabilities: { experimentalApi: true } }),
+      }),
+    );
     proc2.emitStdout(JSON.stringify({ jsonrpc: '2.0', id, result: {} }));
     await expect(second).resolves.toBeUndefined();
 
