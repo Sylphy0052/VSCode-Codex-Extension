@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { realpath as fsRealpath } from 'node:fs/promises';
+import { realpath as fsRealpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import { type ChatItem, type ChatState, type FileDiff } from '../appserver/chatState';
 import {
@@ -464,32 +466,51 @@ export async function openCodeInNewFile(code: string, lang: string): Promise<voi
 }
 
 /**
- * 会話本文のMarkdownリンクが指すローカルファイルをエディタで開く。
+ * 会話本文のMarkdownリンクが指すローカルファイルを開く。HTMLは外部アプリへ渡す。
  *
  * `file:` URIと、会話の作業ディレクトリからの相対パスだけを扱う。外部URLや
  * `command:`などは呼び出し元の外部URL経路へ委ね、この関数から実行しない。
  */
 export async function openChatFileLink(url: string, cwd: string | undefined): Promise<boolean> {
-  let filePath: string | undefined;
-  const parsed = vscode.Uri.parse(url);
-  let line = lineFromFileLink(parsed.fragment);
-
-  if (parsed.scheme === 'file') {
-    filePath = parsed.fsPath;
-  } else if (/^[a-z]:[\\/]/iu.test(url)) {
-    filePath = url.split('#', 1)[0];
-  } else if (parsed.scheme === '' && path.isAbsolute(parsed.path)) {
-    filePath = parsed.path;
-  } else if (parsed.scheme === '' && cwd !== undefined && parsed.path !== '') {
-    filePath = path.resolve(cwd, parsed.path);
-  }
-
-  if (filePath === undefined) {
+  const windowsPath = /^[a-z]:[\\/]/iu.test(url);
+  const scheme = /^[a-z][a-z\d+.-]*:/iu.exec(url)?.[0].toLowerCase();
+  const fileUri = scheme === 'file:';
+  const fileWithLine = /^[^:/?#]+\.[^:/?#]+:\d+(?:#.*)?$/u.test(url);
+  if (scheme !== undefined && !fileUri && !windowsPath && !fileWithLine) {
     return false;
   }
+
+  // Uri.parseはスキームなしの相対パスにも先頭のスラッシュを補う。
+  // 相対パスのままパーセントエンコードとフラグメントを解析するため、仮のスキームを使う。
+  const networkPath = url.startsWith('//');
+  let parsed: vscode.Uri;
+  try {
+    parsed = vscode.Uri.parse(
+      fileUri ? 'file:' + url.slice(5) : (networkPath ? 'file:' : 'chat-file:') + url,
+      true,
+    );
+  } catch {
+    return false;
+  }
+  let filePath = fileUri || networkPath ? parsed.fsPath : parsed.path;
+  if (filePath === '') {
+    return false;
+  }
+  if (!windowsPath && !fileUri && !networkPath && !path.isAbsolute(filePath)) {
+    if (cwd === undefined) return false;
+    filePath = path.resolve(cwd, filePath);
+  }
+
   const location = splitFileLinkLine(filePath);
   const target = vscode.Uri.file(location.filePath);
-  line ??= location.line;
+  if (/\.html?$/iu.test(location.filePath)) {
+    const remoteName = vscode.env.remoteName;
+    if (remoteName === undefined || remoteName === 'wsl') {
+      await openChatHtmlLink(target, parsed, url, remoteName === 'wsl');
+      return true;
+    }
+  }
+  const line = lineFromFileLink(parsed.fragment) ?? location.line;
 
   try {
     await vscode.commands.executeCommand('vscode.open', target, {
@@ -507,6 +528,87 @@ export async function openChatFileLink(url: string, cwd: string | undefined): Pr
     void vscode.window.showWarningMessage(`ファイルを開けません: ${target.fsPath}`);
   }
   return true;
+}
+
+const execFileAsync = promisify(execFile);
+
+async function openChatHtmlLink(
+  target: vscode.Uri,
+  link: vscode.Uri,
+  url: string,
+  isWsl: boolean,
+): Promise<void> {
+  try {
+    if (!(await stat(target.fsPath)).isFile()) {
+      throw new Error('HTMLリンクの対象がファイルではありません');
+    }
+    if (isWsl || process.platform === 'win32') {
+      // WSLのopenExternalはfile:をリモートURIに変換するため、Windows側で起動する。
+      const windowsTarget = isWsl
+        ? vscode.Uri.file(
+            (
+              await execFileAsync('wslpath', ['-m', target.fsPath], { timeout: 3000 })
+            ).stdout.trimEnd(),
+          )
+        : target;
+      const fileUrl = windowsTarget
+        .toString()
+        .replace(/^file:\/\/\/([a-z])%3a\//iu, 'file:///$1:/');
+      const suffix = /[?#].*$/u.exec(url)?.[0] ?? '';
+      await openWindowsBrowser(new URL(fileUrl + suffix).href);
+      return;
+    }
+    if (
+      await vscode.env.openExternal(target.with({ query: link.query, fragment: link.fragment }))
+    ) {
+      return;
+    }
+  } catch {
+    // 一時的なファイルの欠落やWSLのパス変換失敗も同じ警告で知らせる。
+  }
+  void vscode.window.showWarningMessage('HTMLを外部で開けません: ' + target.fsPath);
+}
+
+async function openWindowsBrowser(fileUrl: string): Promise<void> {
+  // HTTPSの既定ハンドラーの実行ファイルを取得する。ファイルURLはコマンドの引数にだけ渡す。
+  const encodedUrl = Buffer.from(fileUrl, 'utf8').toString('base64');
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -Namespace AgentSessions -Name BrowserAssociation -MemberDefinition @'
+[DllImport("Shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+public static extern int AssocQueryStringW(uint flags, uint type, string association, string verb,
+  System.Text.StringBuilder result, ref uint length);
+'@
+[uint32]$length = 32768
+$browser = [Text.StringBuilder]::new([int]$length)
+# ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE
+$result = [AgentSessions.BrowserAssociation]::AssocQueryStringW(0x1000, 2, 'https', 'open', $browser, [ref]$length)
+if ($result -ne 0 -or $browser.Length -eq 0) {
+  throw 'Default browser executable not found'
+}
+$uri = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedUrl}'))
+Start-Process -FilePath $browser.ToString() -ArgumentList ('"' + $uri + '"')
+`;
+  const powershell =
+    process.platform === 'win32'
+      ? path.join(
+          process.env.SystemRoot ?? 'C:\\Windows',
+          'System32',
+          'WindowsPowerShell',
+          'v1.0',
+          'powershell.exe',
+        )
+      : 'powershell.exe';
+  await execFileAsync(
+    powershell,
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+      Buffer.from(script, 'utf16le').toString('base64'),
+    ],
+    { timeout: 10000, windowsHide: true },
+  );
 }
 
 /** `/path/to/file.ts:12` の末尾に付く、会話リンク用の行番号を分ける。 */
