@@ -930,6 +930,7 @@ export class AppServerClient {
       void (async () => {
         const init = await request('initialize', {
           clientInfo: { name: CLIENT_NAME, version: CLIENT_VERSION },
+          capabilities: { experimentalApi: true },
         });
         if (init.error !== undefined) {
           finish({ ok: false, error: init.error.message });

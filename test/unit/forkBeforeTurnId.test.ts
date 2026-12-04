@@ -138,7 +138,9 @@ describe('AppServerClient.forkThread（Issue #1161）', () => {
     );
     await vi.advanceTimersByTimeAsync(0);
 
-    fake.emitStdout(respond(sentRequest(fake.writes, 'initialize').id, {}));
+    const initialize = sentRequest(fake.writes, 'initialize');
+    expect(initialize.params).toMatchObject({ capabilities: { experimentalApi: true } });
+    fake.emitStdout(respond(initialize.id, {}));
     await vi.advanceTimersByTimeAsync(0);
 
     const fork = sentRequest(fake.writes, 'thread/fork');
