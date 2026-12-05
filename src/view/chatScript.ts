@@ -1548,11 +1548,28 @@ export function chatScript(
     const end = el('sessionCloseHint');
     const seen = new Set();
     let previousTurnId;
+    const asyncQuestionsByTurn = new Map();
 
     for (const item of items) {
       // Skill起動時にCLIが注入するSKILL.md全文は会話に出さない（issue #1968）。
       // 起動したことはSkillツールのカードや /名前 の発言で判る。項目自体はhandoffの検出が使うため残す
       if (HIDDEN_KINDS.has(item.kind)) continue;
+      // Codexが質問を同じターンの最終応答でも繰り返した場合は質問の表示を残す。
+      if (
+        item.codexMessageKind &&
+        item.turnId &&
+        !item.truncated &&
+        !item.outputOffloaded &&
+        item.text.trim() !== ''
+      ) {
+        const questions = asyncQuestionsByTurn.get(item.turnId);
+        if (item.codexMessageKind === 'asyncQuestion') {
+          if (questions) questions.add(item.text);
+          else asyncQuestionsByTurn.set(item.turnId, new Set([item.text]));
+        } else if (item.codexMessageKind === 'finalAnswer' && questions?.has(item.text)) {
+          continue;
+        }
+      }
       seen.add(item.id);
       let node = nodes.get(item.id);
       if (!node) {

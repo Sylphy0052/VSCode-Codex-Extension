@@ -92,6 +92,8 @@ export interface ChatItem {
   kind: string;
   /** 本文。agentMessage はデルタで伸びる。 */
   text: string;
+  /** 二重表示の判定に使う、確定したCodexの質問または最終応答。 */
+  codexMessageKind?: 'asyncQuestion' | 'finalAnswer';
   /** コマンド行やファイル名など、種類ごとの補足。 */
   detail: string;
   status: string | undefined;
@@ -1191,8 +1193,11 @@ function readContentText(content: unknown): string {
     .join('\n');
 }
 
-/** 生の ThreadItem を表示用に正規化する。未知の種類は種類名だけ残す。 */
-export function normalizeItem(raw: unknown): ChatItem | undefined {
+/**
+ * 生のThreadItemを表示用に正規化する。未知の種類は種類名だけ残す。
+ * メッセージの分類は項目の完了通知または完了済みの履歴で確定する。
+ */
+export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem | undefined {
   const item = rec(raw);
   const id = item?.['id'];
   const kind = item?.['type'];
@@ -1223,7 +1228,28 @@ export function normalizeItem(raw: unknown): ChatItem | undefined {
         text: readContentText(item['content']),
         images: readUserInputImages(item['content']),
       };
-    case 'agentMessage':
+    case 'agentMessage': {
+      const message = { ...base, text: str(item['text']) };
+      const completedAtMs = item['completedAtMs'];
+      if (!messageFinalized && !(typeof completedAtMs === 'number' && completedAtMs > 0)) {
+        return message;
+      }
+      const delivery = item['delivery'];
+      const questions = item['questions'];
+      if (delivery === 'async' && Array.isArray(questions) && questions.length > 0) {
+        return { ...message, codexMessageKind: 'asyncQuestion' };
+      }
+      if (
+        item['phase'] === 'final_answer' &&
+        (delivery === null || delivery === undefined) &&
+        (questions === null ||
+          questions === undefined ||
+          (Array.isArray(questions) && questions.length === 0))
+      ) {
+        return { ...message, codexMessageKind: 'finalAnswer' };
+      }
+      return message;
+    }
     case 'plan':
       return { ...base, text: str(item['text']) };
     case 'reasoning': {
@@ -1813,7 +1839,7 @@ export function applyEvent(
     case 'item/started':
     case 'item/updated':
     case 'item/completed': {
-      const item = normalizeItem(params['item']);
+      const item = normalizeItem(params['item'], method === 'item/completed');
       if (item === undefined) {
         return state;
       }
