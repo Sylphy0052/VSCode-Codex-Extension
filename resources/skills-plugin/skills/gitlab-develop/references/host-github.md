@@ -12,7 +12,14 @@
 | Issue一覧 | `gh issue list --repo "github.com/$GITHUB_REPO" --state open --limit 20` |
 | Issueを読む | `gh issue view "$ISSUE" --repo "github.com/$GITHUB_REPO" --json number,title,body,labels,state` |
 
-- 開いているPRのheadが対象のブランチ・リポジトリと一致することを確かめる。複数候補、別fork、対象外のbase、意図と違うhead、閉じたPRしかない場合は対象を推測しない。マージ済みPRは`codex-ext:gitlab-cleanup`のGitHub手順へ渡す。
+- PRのheadブランチ・リポジトリ・SHAと対象baseを照合する。複数候補、別fork、対象外のbase、意図と違うhead、マージされずに閉じたPRしかない場合は対象を確認してから進む。取得に失敗した場合はPRが無いと判断しない。
+- 取得結果から対象PRが無いと確認できたら、Issueを確認して下の着手・実装手順に進む。既存PRがあれば、次の表から再開先を決める。
+
+| 状態 | 再開先 |
+| --- | --- |
+| Draft | [自己レビューとready化](#自己レビューとready化)。現headの自己レビュー記録が無いか、対応が残っていれば自己レビュー・指摘対応から再開する。現headの記録と対応完了を確認できれば、本文の同期とready化の確認へ進む。 |
+| ready済み | [レビュー依頼の確認](#レビュー依頼の確認)。指摘対応が必要なら`codex-ext:gitlab-review`のGitHub手順へ渡す。 |
+| マージ済み | `codex-ext:gitlab-cleanup`のGitHub手順へ渡す。 |
 - roadmapを使っている場合は`codex-ext:gitlab-roadmap`のGitHub手順を使う。Issueの新規作成が必要なら`codex-ext:gitlab-issue`のGitHub手順へ進む。着手前に未回答の`要確認:`、受入基準、既存ブランチ、依存を確認する。
 - 取得に失敗した応答でローカルMarkdownを上書きしない。ローカルにIssue本文がない場合は、取得した正常なJSONから`body`を`docs/issue/issue-<番号>.md`へ保存する。
 
@@ -29,6 +36,10 @@ gh issue edit "$ISSUE" --repo "github.com/$GITHUB_REPO" --body-file "$ISSUE_BODY
 
 ## Draft PRと自己レビュー
 
+### Draft PRの作成
+
+PRが存在しない場合にこの手順を使う。既存PRでは確認済みのPR番号を引き継ぎ、その状態に対応する手順から再開する。
+
 1. 作成に先立ち、[ホスト判定](host-routing.md)に従ってpush先も確認する。変更範囲と許可を確かめ、[コミットとpushの手順](../../gitlab-commit/SKILL.md)に従う。push前にブランチがPRの対象と一致することも確認する。
 2. [本文テンプレート](mr-template.md)に沿ってPR本文を準備し、`Closes #<Issue番号>`を入れる。`BASE`は対象リポジトリの明示された対象ブランチとし、通常は既定ブランチを使う。
 3. PRはDraftで作成する。応答から番号、headとbaseを確認し、ローカル本文のファイル名は`docs/mr/mr-<PR番号>.md`に揃える。
@@ -37,8 +48,12 @@ gh issue edit "$ISSUE" --repo "github.com/$GITHUB_REPO" --body-file "$ISSUE_BODY
 gh pr create --repo "github.com/$GITHUB_REPO" --draft --base "$BASE" --head "$BRANCH" --title "$TITLE" --body-file "$PR_BODY"
 ```
 
-4. [自己レビュー](../SKILL.md#フェーズ5-自己レビューする)の観点・巡数・実行方法を使う。GitHubの取得・投稿にはこのページのコマンドを使う。baseとheadをSHAで固定し、agentには機密情報を除いた差分と受入基準の要約だけを渡す。GitHubに送る資料は対象者に開示できる情報だけを含める。[自己レビューノート](mr-template.md#自己レビュー結果のnote)に`reviewed-head: <確認したHEADのSHA>`を単独行で記録する。指摘修正をpushしたら、現headの対応を確認して記録を更新する。
-5. 自己レビューの記録と本文を以下のコマンドで反映する。ready化の直前に[レビュー状態の取得手順](../../gitlab-review/references/host-github.md#対象と状態を取得する)を使い、PRコメント、レビュー総評、行単位の指摘とスレッドの解決状態を全ページ確認する。現headの記録と必要な指摘対応を確認できた場合にready化する。取得が不完全な場合や必要な対応が残る場合はDraftのまま理由を報告する。
+### 自己レビューとready化
+
+[レビュー状態の取得手順](../../gitlab-review/references/host-github.md#対象と状態を取得する)で、既存の自己レビュー記録と未対応の指摘を確かめる。自分が投稿した現headの記録があり、必要な対応も済んでいれば、同じノートの投稿を省く。Issue・PRの本文は取得し直し、許可済みの更新が反映されていなければ同期を完了してからready化の直前確認へ進む。
+
+1. [自己レビュー](../SKILL.md#フェーズ5-自己レビューする)の観点・巡数・実行方法を使う。GitHubの取得・投稿にはこのページのコマンドを使う。baseとheadをSHAで固定し、agentには機密情報を除いた差分と受入基準の要約だけを渡す。GitHubに送る資料は対象者に開示できる情報だけを含める。[自己レビューノート](mr-template.md#自己レビュー結果のnote)に`reviewed-head: <確認したHEADのSHA>`を単独行で記録する。指摘修正をpushしたら、現headの対応を確認して記録を更新する。
+2. 自己レビューの記録と本文を以下のコマンドで反映する。ready化の直前に[レビュー状態の取得手順](../../gitlab-review/references/host-github.md#対象と状態を取得する)を使い、PRコメント、レビュー総評、行単位の指摘とスレッドの解決状態を全ページ確認する。現headの記録と必要な指摘対応を確認できた場合にready化する。取得が不完全な場合や必要な対応が残る場合はDraftのまま理由を報告する。
 
 ```bash
 gh pr comment "$PR" --repo "github.com/$GITHUB_REPO" --body-file "$SELF_REVIEW_NOTE"
@@ -51,5 +66,9 @@ ready化の直前に`gh pr view "$PR" --repo "github.com/$GITHUB_REPO" --json st
 ```bash
 gh pr ready "$PR" --repo "github.com/$GITHUB_REPO"
 ```
+
+### レビュー依頼の確認
+
+対象PRがopen・ready済みで、現headのレビュー記録と指摘の対応状況を先に確認する。依頼が残っている、または現headへのレビューが済んでいる相手には同じ依頼を重ねない。修正後の再依頼は[PR本文の同期と再レビュー依頼](../../gitlab-review/references/host-github.md#pr本文の同期と再レビュー依頼)に従う。
 
 reviewerを指定する場合は許可された相手について`gh pr edit "$PR" --repo "github.com/$GITHUB_REPO" --add-reviewer "$REVIEWER"`を使う。操作後は`gh pr view "$PR" --repo "github.com/$GITHUB_REPO" --json url,isDraft,reviewRequests`でPRのURL、Draft解除、依頼先を確認し、結果を伝える。取得や書き込みが失敗したら成功を前提に先へ進まない。
