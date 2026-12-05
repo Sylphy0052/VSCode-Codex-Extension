@@ -1193,8 +1193,11 @@ function readContentText(content: unknown): string {
     .join('\n');
 }
 
-/** 生の ThreadItem を表示用に正規化する。未知の種類は種類名だけ残す。 */
-export function normalizeItem(raw: unknown, completed = false): ChatItem | undefined {
+/**
+ * 生のThreadItemを表示用に正規化する。未知の種類は種類名だけ残す。
+ * メッセージの分類は項目の完了通知または完了済みの履歴で確定する。
+ */
+export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem | undefined {
   const item = rec(raw);
   const id = item?.['id'];
   const kind = item?.['type'];
@@ -1227,7 +1230,8 @@ export function normalizeItem(raw: unknown, completed = false): ChatItem | undef
       };
     case 'agentMessage': {
       const message = { ...base, text: str(item['text']) };
-      if (!completed && typeof item['completedAtMs'] !== 'number') {
+      const completedAtMs = item['completedAtMs'];
+      if (!messageFinalized && !(typeof completedAtMs === 'number' && completedAtMs > 0)) {
         return message;
       }
       const questions = item['questions'];
