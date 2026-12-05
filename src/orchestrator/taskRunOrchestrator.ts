@@ -355,7 +355,7 @@ interface LiveOrchestrator {
       }
     | undefined;
   answererCheck?: Promise<AnswererVerdict | undefined> | undefined;
-  noQuestionTurnSeq?: number;
+  noQuestionAnswer?: { seq: number; id: string; text: string };
   /**
    * まだ知らせていない工程の開始（「T1 実装」の形。Issue #1981）。開始だけではターンを起こさず、
    * 次に送るイベントの先頭へ1行にまとめて添える。`eventsSent`も消費しない。
@@ -1048,12 +1048,17 @@ export class TaskRunOrchestrator {
         const check = this.nudgeTurnEndAnswerer(runId, live, state);
         if (check !== undefined) {
           live.answererCheck = check;
+          const answer = lastAgentMessage(state.items);
           void check
             .then((verdict) => {
               if (live.answererCheck === check) {
                 live.answererCheck = undefined;
-                if (verdict?.kind === 'noQuestion') {
-                  live.noQuestionTurnSeq = state.turnCompletionSeq;
+                if (verdict?.kind === 'noQuestion' && answer !== undefined) {
+                  live.noQuestionAnswer = {
+                    seq: state.turnCompletionSeq,
+                    id: answer.id,
+                    text: answer.text,
+                  };
                 }
                 this.refreshCloseHint(runId, live);
               }
@@ -1084,6 +1089,7 @@ export class TaskRunOrchestrator {
     const { finishedAt, seq, prompt, priorUserMessageId } = live.closeHintTurn;
     const run = this.deps.controller.find(runId);
     const state = live.lastState;
+    const questionCheck = live.noQuestionAnswer;
     const show =
       run !== undefined &&
       isCloseHintEligibleRun(run, finishedAt) &&
@@ -1091,7 +1097,7 @@ export class TaskRunOrchestrator {
       !live.handingOff &&
       live.pending.length === 0 &&
       live.answererCheck === undefined &&
-      live.noQuestionTurnSeq === seq &&
+      questionCheck?.seq === seq &&
       state?.turnCompletionSeq === seq &&
       state.successfulTurnSeq === seq;
     if (!show) {
@@ -1106,7 +1112,8 @@ export class TaskRunOrchestrator {
       userMessage !== undefined &&
       userMessage.id !== priorUserMessageId &&
       userMessage.text.trim() === prompt &&
-      answer !== undefined &&
+      answer?.id === questionCheck.id &&
+      answer.text === questionCheck.text &&
       items.lastIndexOf(answer) > items.lastIndexOf(userMessage);
     live.session.setCloseHint?.(matched ? seq : undefined);
   }
