@@ -115,6 +115,7 @@ function harness(provider: 'codex' | 'claude'): Harness {
     'APPROVAL_PROVIDER',
     'askUserQuestionNodes',
     'renderAskUserQuestion',
+    'restoreChatForm',
     'renderDiffs',
     `${block}\nreturn renderApproval;`,
   ) as (
@@ -123,6 +124,7 @@ function harness(provider: 'codex' | 'claude'): Harness {
     provider: string,
     askUserQuestionNodes: Map<string, FakeNode>,
     renderAskUserQuestion: () => FakeNode,
+    restoreChatForm: () => void,
     renderDiffs: () => void,
   ) => RenderApproval;
 
@@ -133,6 +135,7 @@ function harness(provider: 'codex' | 'claude'): Harness {
       provider,
       new Map<string, FakeNode>(),
       renderAskUserQuestion,
+      () => undefined,
       renderDiffs,
     ),
     posted,

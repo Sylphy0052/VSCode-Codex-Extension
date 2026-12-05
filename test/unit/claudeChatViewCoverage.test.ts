@@ -658,10 +658,10 @@ describe('webviewメッセージの振り分け: 設定の切替', () => {
   it('readyはwebviewへ設定・ゴール自動生成の可否を送り直す', async () => {
     stubStartCapturing();
     const manager = createManager();
-    const id = await openSession(manager);
+    await openSession(manager);
     const panel = __mock.lastCreatedPanel();
 
-    await manager.simulateWebviewMessage(id, { type: 'ready' });
+    panel?.webview.simulateMessage({ type: 'ready' });
     await flush();
 
     expect(sentOfType(panel, 'loopAutoGoal')).toHaveLength(1);
@@ -674,6 +674,7 @@ describe('webviewメッセージの振り分け: 設定の切替', () => {
     const manager = createManager();
     const id = await openSession(manager);
     const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
     const before = sentOfType(panel, 'state').length;
 
     await manager.simulateWebviewMessage(id, { type: 'stateFull' });
@@ -702,6 +703,7 @@ describe('webviewメッセージの振り分け: 添付・ファイル・URL', (
     const manager = createManager();
     const id = await openSession(manager);
     const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
     const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
 
     await manager.simulateWebviewMessage(id, { type: 'attach', name: 'a.png', dataUrl });
@@ -2303,6 +2305,7 @@ describe('ゴールの下書き（loop/planGoal）', () => {
     const manager = createManager();
     const id = await openSession(manager);
     const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
 
     await manager.simulateWebviewMessage(id, { type: 'loop/planGoal', id: 7, text: '   ' });
 
@@ -2327,6 +2330,7 @@ describe('ゴールの下書き（loop/planGoal）', () => {
     const manager = createManager();
     const id = await openSession(manager);
     const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
 
     await manager.simulateWebviewMessage(id, { type: 'loop/planGoal', id: 8, text: ' 直したい ' });
 
@@ -2350,6 +2354,7 @@ describe('ゴールの下書き（loop/planGoal）', () => {
     const manager = createManager();
     const id = await openSession(manager);
     const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
 
     await manager.simulateWebviewMessage(id, { type: 'loop/planGoal', id: 9, text: '直したい' });
 
