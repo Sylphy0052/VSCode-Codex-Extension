@@ -53,7 +53,7 @@ gh pr create --repo "github.com/$GITHUB_REPO" --draft --base "$BASE" --head "$BR
 [レビュー状態の取得手順](../../gitlab-review/references/host-github.md#対象と状態を取得する)で、既存の自己レビュー記録と未対応の指摘を確かめる。自分が投稿した現headの記録があり、必要な対応も済んでいれば、同じノートの投稿を省く。Issue・PRの本文は取得し直し、許可済みの更新が反映されていなければ同期を完了してからready化の直前確認へ進む。
 
 1. [自己レビュー](../SKILL.md#フェーズ5-自己レビューする)の観点・巡数・実行方法を使う。GitHubの取得・投稿にはこのページのコマンドを使う。baseとheadをSHAで固定し、agentには機密情報を除いた差分と受入基準の要約だけを渡す。GitHubに送る資料は対象者に開示できる情報だけを含める。[自己レビューノート](mr-template.md#自己レビュー結果のnote)に`reviewed-head: <確認したHEADのSHA>`を単独行で記録する。指摘修正をpushしたら、現headの対応を確認して記録を更新する。
-2. 自己レビューの記録と本文を以下のコマンドで反映する。ready化の直前に[レビュー状態の取得手順](../../gitlab-review/references/host-github.md#対象と状態を取得する)を使い、PRコメント、レビュー総評、行単位の指摘とスレッドの解決状態を全ページ確認する。現headの記録と必要な指摘対応を確認できた場合にready化する。取得が不完全な場合や必要な対応が残る場合はDraftのまま理由を報告する。
+2. 自己レビューの記録と本文を以下のコマンドで反映する。ready化の直前に[レビュー状態の取得手順](../../gitlab-review/references/host-github.md#対象と状態を取得する)を使い、PRコメント、レビュー総評、行単位の指摘とスレッドの解決状態を全ページ確認する。現headの記録と必要な指摘対応を確認できた場合にready化する。取得が不完全な場合や必要な対応が残る場合はPRの状態を保ち、理由を報告する。
 
 ```bash
 gh pr comment "$PR" --repo "github.com/$GITHUB_REPO" --body-file "$SELF_REVIEW_NOTE"
@@ -69,6 +69,6 @@ gh pr ready "$PR" --repo "github.com/$GITHUB_REPO"
 
 ### レビュー依頼の確認
 
-対象PRがopen・ready済みで、現headのレビュー記録と指摘の対応状況を先に確認する。依頼が残っている、または現headへのレビューが済んでいる相手には同じ依頼を重ねない。修正後の再依頼は[PR本文の同期と再レビュー依頼](../../gitlab-review/references/host-github.md#pr本文の同期と再レビュー依頼)に従う。
+対象PRがopen・ready済みで、現headの自己レビュー記録と指摘の対応状況を先に確認する。現headの記録が無ければ、PRの状態を保ったまま[自己レビュー](#自己レビューとready化)と本文同期を済ませる。依頼直前に`gh pr view "$PR" --repo "github.com/$GITHUB_REPO" --json state,isDraft,headRefOid,reviewRequests`と[レビュー総評](../../gitlab-review/references/host-github.md#対象と状態を取得する)を取り直す。依頼が残っている、または現headへのレビューが済んでいる相手には同じ依頼を重ねない。修正後の再依頼は[PR本文の同期と再レビュー依頼](../../gitlab-review/references/host-github.md#pr本文の同期と再レビュー依頼)に従う。
 
 reviewerを指定する場合は許可された相手について`gh pr edit "$PR" --repo "github.com/$GITHUB_REPO" --add-reviewer "$REVIEWER"`を使う。操作後は`gh pr view "$PR" --repo "github.com/$GITHUB_REPO" --json url,isDraft,reviewRequests`でPRのURL、Draft解除、依頼先を確認し、結果を伝える。取得や書き込みが失敗したら成功を前提に先へ進まない。
