@@ -1545,6 +1545,7 @@ export function chatScript(
 
   function syncItems(items) {
     const log = el('log');
+    const end = el('logEnd');
     const seen = new Set();
     let previousTurnId;
 
@@ -1557,7 +1558,7 @@ export function chatScript(
       if (!node) {
         node = createNode(item);
         nodes.set(item.id, node);
-        log.appendChild(node.wrap);
+        log.insertBefore(node.wrap, end);
       }
       updateNode(node, item, turnForkTarget(item, previousTurnId), previousTurnId === undefined);
       if (item.kind === 'userMessage' && item.turnId) previousTurnId = item.turnId;

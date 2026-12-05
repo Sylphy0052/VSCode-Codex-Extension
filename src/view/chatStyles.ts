@@ -122,6 +122,18 @@ ${completionEvidenceStyles()}
   .item { margin-bottom: var(--chat-item-gap); }
   .item.user { margin-top: var(--chat-turn-gap); }
   .item.reasoning, .item.tool { margin-bottom: var(--chat-sub-gap); }
+  /*
+   * 画面外の会話項目も検索対象に残し、描画を表示直前まで省く（Issue #2277）。
+   * 初回の高さは推定値を使い、描画後は実際の高さを覚えてスクロールのずれを抑える。
+   */
+  #log > .item {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 120px;
+  }
+  #log > .item.tool { contain-intrinsic-block-size: auto 54px; }
+  /* 末尾に追従している間は、追記の高さが確定しても末尾をスクロールアンカーにする。 */
+  #logWrap:has(#scrollToBottom[hidden]) #log > .item { overflow-anchor: none; }
+  #logEnd { height: 1px; }
   /* 会話の先頭が不自然に落ちないよう、最初の項目だけは上を空けない */
   #log > .item:first-child { margin-top: 0; }
   /*
