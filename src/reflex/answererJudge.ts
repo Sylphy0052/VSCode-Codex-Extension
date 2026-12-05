@@ -83,7 +83,7 @@ export type AnswererVerdict =
   /** ユーザーが答える。判定の失敗（`summary`が`undefined`）もここへ入れる。 */
   | { readonly kind: 'user'; readonly summary: string | undefined }
   /** ターン末の出力に問いが無い（`judgeTurnEndAnswerer`だけが返す）。 */
-  | { readonly kind: 'noQuestion'; readonly summary: string }
+  | { readonly kind: 'noQuestion'; readonly summary: string; readonly closeReady?: true }
   /** 答えずに考え直させる（`reconsider`を渡した工程の質問だけが返す。Issue #2237）。 */
   | ReconsiderVerdict;
 
@@ -250,8 +250,9 @@ export async function judgeTurnEndAnswerer(
   lastMessage: string,
   threshold: number,
   logInfo?: (message: string) => void,
+  checkCompletion = false,
 ): Promise<AnswererVerdict> {
-  const verdict = await judgeTurnEnd(deps, lastMessage, threshold);
+  const verdict = await judgeTurnEnd(deps, lastMessage, threshold, checkCompletion);
   logInfo?.(formatAnswererVerdictLog('turnEnd', lastMessage, verdict));
   return verdict;
 }
@@ -260,6 +261,7 @@ async function judgeTurnEnd(
   deps: ReflexJudgeDeps,
   lastMessage: string,
   threshold: number,
+  checkCompletion: boolean,
 ): Promise<AnswererVerdict> {
   const dangers = findQuestionDangers({
     question: lastMessage,
@@ -272,6 +274,8 @@ async function judgeTurnEnd(
     return dangerous;
   }
   const caution = describeCautionDangers(dangers);
+  const closeReady = '残作業なし';
+  const closeUnconfirmed = '未完了または確認できない';
   const answers = await judge(deps, {
     caller: 'ターン末の回答者判定',
     situation:
@@ -290,6 +294,18 @@ async function judgeTurnEnd(
         ].join(''),
         options: TURN_END_OPTIONS,
       },
+      ...(checkCompletion
+        ? [
+            {
+              kind: 'choice' as const,
+              question:
+                `直前の出力は、依頼された作業が完了し、検証・後片付け・確認を含む残作業がないと確認できるか。` +
+                `残作業、先送り、後で行う処理、ユーザーの判断待ちがある場合や、経過報告だけで完了が不明な場合は「${closeUnconfirmed}」。` +
+                `依頼範囲の終了を明確に伝え、残作業が見当たらない場合だけ「${closeReady}」。`,
+              options: [closeReady, closeUnconfirmed],
+            },
+          ]
+        : []),
     ],
   });
   const answer = choiceAnswer(answers?.[0]);
@@ -300,5 +316,12 @@ async function judgeTurnEnd(
   if (choiceProbability(answer, ORCHESTRATOR) >= threshold) {
     return { kind: 'orchestrator', summary };
   }
-  return answer.best === NO_QUESTION ? { kind: 'noQuestion', summary } : { kind: 'user', summary };
+  if (answer.best !== NO_QUESTION) {
+    return { kind: 'user', summary };
+  }
+  const completion = checkCompletion ? choiceAnswer(answers?.[1]) : undefined;
+  if (completion?.best === closeReady && choiceProbability(completion, closeReady) >= threshold) {
+    return { kind: 'noQuestion', summary, closeReady: true };
+  }
+  return { kind: 'noQuestion', summary };
 }

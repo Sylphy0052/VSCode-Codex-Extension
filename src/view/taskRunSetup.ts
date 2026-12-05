@@ -233,11 +233,21 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     canDecide: (runId) => orchestrator.canDecide(runId),
     logInfo: logAnswerer,
   });
-  const judgeTurnEnd = async (runId: string, lastMessage: string): Promise<AnswererVerdict> => {
+  const judgeTurnEnd = async (
+    runId: string,
+    lastMessage: string,
+    checkCompletion = false,
+  ): Promise<AnswererVerdict> => {
     const settings = readAnswererJudgeConfig();
     const engine = controller.find(runId)?.engine;
     return settings.enabled && engine !== undefined
-      ? judgeTurnEndAnswerer(reflexDeps(engine), lastMessage, settings.threshold, logAnswerer)
+      ? judgeTurnEndAnswerer(
+          reflexDeps(engine),
+          lastMessage,
+          settings.threshold,
+          logAnswerer,
+          checkCompletion,
+        )
       : ANSWERER_USER_FALLBACK;
   };
   // OrchestratorのAskUserQuestion（Issue #1763）。1回に複数の問いがあれば1問ずつ判定し、

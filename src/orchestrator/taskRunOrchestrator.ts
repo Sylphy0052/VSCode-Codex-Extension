@@ -297,9 +297,13 @@ export interface TaskRunOrchestratorDeps {
   startPolicy?: () => StartPolicy;
   /**
    * ターン末の問いかけの回答者判定（Issue #1708）。Orchestratorが自分で決めてよい問いかけなら
-   * `orchestrator`を返し、自分で決めるよう促す。省略時は判定しない。
+   * `orchestrator`を返し、自分で決めるよう促す。終了案内の候補なら応答の残作業も判定する。
    */
-  judgeTurnEndAnswerer?: (runId: string, lastMessage: string) => Promise<AnswererVerdict>;
+  judgeTurnEndAnswerer?: (
+    runId: string,
+    lastMessage: string,
+    checkCompletion?: boolean,
+  ) => Promise<AnswererVerdict>;
   /**
    * `AskUserQuestion`の回答者判定（Issue #1763）。Orchestratorが自分で決めてよい問いなら
    * `orchestrator`を返し、選択UIを出さずに拒否して自分で決めさせる。省略時は判定せず人へ回す。
@@ -1053,7 +1057,11 @@ export class TaskRunOrchestrator {
             .then((verdict) => {
               if (live.answererCheck === check) {
                 live.answererCheck = undefined;
-                if (verdict?.kind === 'noQuestion' && answer !== undefined) {
+                if (
+                  verdict?.kind === 'noQuestion' &&
+                  verdict.closeReady === true &&
+                  answer !== undefined
+                ) {
                   live.noQuestionAnswer = {
                     seq: state.turnCompletionSeq,
                     id: answer.id,
@@ -1134,10 +1142,13 @@ export class TaskRunOrchestrator {
     if (judge === undefined) {
       return;
     }
+    const checkCompletion =
+      live.closeHintTurn?.seq === state.turnCompletionSeq &&
+      state.successfulTurnSeq === state.turnCompletionSeq;
     return live.answererNudge
       .onIdle(
         state.items,
-        (lastMessage) => judge(runId, lastMessage),
+        (lastMessage) => judge(runId, lastMessage, checkCompletion),
         (text) => {
           if (this.live.get(runId) !== live || live.busy || live.handingOff) {
             return false;
