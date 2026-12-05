@@ -801,8 +801,8 @@ describe('会話の一番下へジャンプするボタン', () => {
     expect(wrapMatch).not.toBeNull();
     const wrapHtml = wrapMatch![1];
 
-    expect(wrapHtml).toContain(
-      '<div id="log" tabindex="-1"><div id="logEnd" aria-hidden="true"></div></div>',
+    expect(wrapHtml).toMatch(
+      /<div id="log" tabindex="-1">\s*<p id="sessionCloseHint" hidden>セッションを閉じられます<\/p>\s*<div id="logEnd" aria-hidden="true"><\/div>\s*<\/div>/u,
     );
     expect(wrapHtml).toContain('<div id="conversationNavigation">');
     for (const { id, label } of [
