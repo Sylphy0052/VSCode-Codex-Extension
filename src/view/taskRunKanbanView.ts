@@ -4,6 +4,7 @@ import { readChatSkinConfig } from '../config';
 import type { Logger } from '../log';
 import type { OptimizeTrialRecord } from '../orchestrator/optimizeLedger';
 import { MAX_USER_ANSWER_LENGTH, parseUserAnswer } from '../orchestrator/roadmapQuestionMcp';
+import { RETAIN_MERGE_LABEL } from '../orchestrator/taskMergeRetention';
 import type { TaskRunController } from '../orchestrator/taskRunController';
 import type { TaskRunOrchestratorStatus } from '../orchestrator/taskRunOrchestrator';
 import {
@@ -377,6 +378,9 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
       case 'retryStage':
         warnIfRejected(await controller.retryStage(runId, taskId));
         return;
+      case 'approveMergeRetention':
+        await this.approveMergeRetention(runId, taskId);
+        return;
       case 'closeTask':
         await this.closeTask(runId, taskId);
         return;
@@ -396,6 +400,27 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
           );
         }
         return;
+    }
+  }
+
+  private async approveMergeRetention(runId: string, taskId: string): Promise<void> {
+    const card = this.findCard(runId, taskId);
+    const pr = card?.pullRequest;
+    if (card?.canApproveMergeRetention !== true || pr === undefined) {
+      return;
+    }
+    const choice = await vscode.window.showWarningMessage(
+      `run ${runId}の${taskId}、PR #${String(pr.number)}（${pr.url}）のブランチとworktreeを保持しますか？`,
+      { modal: true },
+      RETAIN_MERGE_LABEL,
+    );
+    if (choice === RETAIN_MERGE_LABEL) {
+      const result = await this.deps.controller.approveTaskMergeRetention(runId, taskId, pr);
+      if (result.ok) {
+        void vscode.window.showInformationMessage(result.message);
+      } else {
+        warnIfRejected(result);
+      }
     }
   }
 
@@ -1336,6 +1361,7 @@ const script = `
     const actions = el('div', 'actions');
     if (card.canReveal) { actions.appendChild(button('セッションを開く', '', function () { send('revealStage', { taskId: card.taskId }); })); }
     if (card.canStop) { actions.appendChild(button('停止', '', function () { send('stopStage', { taskId: card.taskId }); })); }
+    if (card.canApproveMergeRetention) { actions.appendChild(button('ブランチとworktreeの保持を承認', '', function () { send('approveMergeRetention', { taskId: card.taskId }); })); }
     if (card.canRetry) { actions.appendChild(button('やり直す', 'primary', function () { send('retryStage', { taskId: card.taskId }); })); }
     if (card.canRetry) { actions.appendChild(button('mergeせずに完了にする', '', function () { send('closeTask', { taskId: card.taskId }); })); }
     if (actions.childNodes.length > 0) { c.appendChild(actions); }

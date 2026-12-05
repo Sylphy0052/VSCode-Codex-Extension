@@ -23,6 +23,7 @@ import {
   type TaskRun,
   type TaskStage,
 } from './taskRunState';
+import { mergeRetention } from './taskMergeRetention';
 import type { IssueState, PullRequestState } from './taskStageObservation';
 
 /**
@@ -61,6 +62,12 @@ export interface TaskExternalFacts {
   pullRequestState: PullRequestState | undefined;
   worktreeExists: boolean | undefined;
   issueState: IssueState | undefined;
+  retainedMerge?: {
+    pullRequest: OrchestratedTask['pullRequest'];
+    issueNumber: OrchestratedTask['issueNumber'];
+    branch: OrchestratedTask['branch'];
+    problem: string | undefined;
+  };
 }
 
 type HaltAttention = Extract<TaskAttention, 'needsAction' | 'failed'>;
@@ -71,7 +78,7 @@ type HaltAttention = Extract<TaskAttention, 'needsAction' | 'failed'>;
  * （mergeとcleanupを除く）へ、専有権を取れたら自動でやり直す印（`reloadRetry`）を残す。人が止めた
  * runと中断したrunには印を残さない（Issue #2225）。
  * タスクごとの規則:
- * - PRがmerge済み: 止め方に関係なく（人が止めたタスクも）残りの工程を完了にする
+ * - PRがmerge済み: 残りの工程を完了にする。保持指定のあるタスクは承認、通常マージ、Issueのクローズを要する
  * - 人が止めていたタスク: そのまま残す
  * - PRがmergeされずに閉じられた、記録したworktreeが無い、既存のIssueが閉じられた: 工程を止めて理由を残す
  * - 実行中だった工程で会話が残っているもの: 同じ会話を開き直す再開待ちにする（Issue #1670）。
@@ -106,11 +113,30 @@ export function reconcileTaskRunOnReload(
     }
     const status = task.stages[stage].status;
     const fact = facts.get(task.taskId);
-    const merged = fact?.pullRequestState === 'merged';
+    const retention = mergeRetention(run.runId, task);
+    const retained = fact?.retainedMerge;
+    const retainedProblem =
+      retention === 'default'
+        ? undefined
+        : retained !== undefined &&
+            retained.pullRequest?.number === task.pullRequest?.number &&
+            retained.pullRequest?.url === task.pullRequest?.url &&
+            retained.issueNumber === task.issueNumber &&
+            retained.branch === task.branch
+          ? retained.problem
+          : '記録済みPRと関連Issueの状態を再判定してください';
+    const merged =
+      retention === 'default'
+        ? fact?.pullRequestState === 'merged'
+        : retention === 'retain' && retainedProblem === undefined;
     // 前回の再読み込みで止めた工程は人が止めたものとして扱わない
     const userStopped = status === 'halted' && task.attention === 'stopped' && !isReloadHalt(task);
     const problem =
-      merged || userStopped || fact === undefined ? undefined : findExternalProblem(task, fact);
+      retainedProblem !== undefined
+        ? { attention: 'needsAction' as const, failure: retainedProblem }
+        : merged || userStopped || fact === undefined
+          ? undefined
+          : findExternalProblem(task, fact);
     if (status === 'running' || merged || problem !== undefined) {
       next = cancelOpenQuestions(next, task.taskId, task.currentAttemptId ?? '', now);
     }

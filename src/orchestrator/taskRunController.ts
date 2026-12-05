@@ -133,7 +133,13 @@ import { requestPlanSecondOpinion } from './planSecondOpinion';
 import { reviewTaskRunPlanProposal } from './taskRunPlanReview';
 import { reviewGateResolution, type TaskRunGateReview } from './taskRunGateReview';
 import type { TaskRunStore } from './taskRunStore';
-import type { StageObservationPorts } from './taskStageObservation';
+import {
+  approveMergeRetention,
+  mergeRecoveryOnly,
+  mergeRetention,
+  RETENTION_APPROVAL_REQUIRED,
+} from './taskMergeRetention';
+import { retainedMergeProblem, type StageObservationPorts } from './taskStageObservation';
 import type { PauseStageOutcome, TaskStageRunner } from './taskStageRunner';
 import {
   buildStageClassifierInput,
@@ -222,7 +228,10 @@ export interface TaskRunControllerDeps {
    */
   autoResumeAfterReload?(): boolean;
   /** 計画で指定された既存のIssueがopenかを確かめる。再読み込み後の復元ではPRの状態も見る。 */
-  observation: Pick<StageObservationPorts, 'fetchIssueState' | 'fetchPullRequestState'>;
+  observation: Pick<
+    StageObservationPorts,
+    'fetchIssueState' | 'fetchPullRequestState' | 'fetchMergeEvidence'
+  >;
   /**
    * 再読み込み後の復元で、記録したworktreeが残っているかを確かめる。無ければ`false`、
    * 確かめられなければreject（消えたと誤判定しないため）。
@@ -1825,6 +1834,12 @@ export class TaskRunController {
    * ユーザーの「やり直す」判断として決着させる（Reflexの判定より優先する）。
    */
   async retryStage(runId: string, taskId: string): Promise<ControllerResult> {
+    if (mergeRecoveryOnly(runId, taskId)) {
+      return {
+        ok: false,
+        message: '復旧対象です。保持を承認してウィンドウを再読み込みしてください',
+      };
+    }
     const leased = await this.ensureLease(runId);
     if (!leased.ok) {
       return leased;
@@ -1880,6 +1895,31 @@ export class TaskRunController {
       return { ok: false, message: `${taskId}をやり直せない: ${rejection}` };
     }
     return { ok: true, message: `${taskId}をやり直せる状態へ戻した。Orchestratorが設定を決め直す` };
+  }
+
+  /** Kanbanのネイティブ確認で選択したPRに保持承認を保存する。 */
+  async approveTaskMergeRetention(
+    runId: string,
+    taskId: string,
+    pullRequest: NonNullable<OrchestratedTask['pullRequest']>,
+  ): Promise<ControllerResult> {
+    const leased = await this.ensureLease(runId);
+    if (!leased.ok) {
+      return leased;
+    }
+    let saved = false;
+    await this.updateRun(runId, (run) => {
+      const next = approveMergeRetention(run, taskId, pullRequest, this.now());
+      saved = next !== run;
+      return next;
+    });
+    return saved
+      ? {
+          ok: true,
+          message:
+            '保持を承認しました。すでにマージ済みの場合はウィンドウを再読み込みして再判定してください',
+        }
+      : { ok: false, message: '対象PRが変わったか、mergeとcleanupが実行中または完了しています' };
   }
 
   /**
@@ -1965,19 +2005,26 @@ export class TaskRunController {
       let merged: string[] = [];
       try {
         const facts = await this.collectReloadFacts(run);
-        const next = await this.deps.store.update(run.runId, (current) =>
-          reconcileTaskRunOnReload(current ?? run, facts, this.now(), { autoResume }),
-        );
+        const next = await this.deps.store.update(run.runId, (current) => {
+          const previous = current ?? run;
+          const reconciled = reconcileTaskRunOnReload(previous, facts, this.now(), { autoResume });
+          merged = listTasks(reconciled)
+            .filter(
+              (task) =>
+                task.stages.mergeCleanup.status === 'done' &&
+                getTask(previous, task.taskId)?.stages.mergeCleanup.status !== 'done',
+            )
+            .map((task) => task.taskId);
+          return reconciled;
+        });
         if (autoResume && !next.haltedByUser && next.suspendedAt === undefined) {
           // 以降の`pump`は、どの経路からでも工程を選ぶ前に自動再開の操作を反映する
           this.unappliedReloads.add(run.runId);
         }
         this.lastSeen.set(run.runId, next);
         restored.push(next);
-        merged = [...facts]
-          .filter(([, fact]) => fact.pullRequestState === 'merged')
-          .map(([taskId]) => taskId);
       } catch (e: unknown) {
+        merged = [];
         // 1件の保存失敗で残りのrunの復元を止めない
         this.deps.log(`[task run] ${run.runId}を復元できませんでした: ${String(e)}`);
       }
@@ -2367,7 +2414,23 @@ export class TaskRunController {
       listTasks(run)
         .filter((task) => !isTaskDone(task))
         .map(async (task): Promise<[string, TaskExternalFacts]> => {
-          const { pullRequest, worktreePath, issueNumber } = task;
+          const { pullRequest, worktreePath, issueNumber, branch } = task;
+          const retention = mergeRetention(run.runId, task);
+          if (retention !== 'default') {
+            const problem =
+              retention === 'awaitingApproval'
+                ? RETENTION_APPROVAL_REQUIRED
+                : await retainedMergeProblem(observation, root, run.runId, task);
+            return [
+              task.taskId,
+              {
+                pullRequestState: undefined,
+                worktreeExists: undefined,
+                issueState: undefined,
+                retainedMerge: { pullRequest, issueNumber, branch, problem },
+              },
+            ];
+          }
           const [pullRequestState, worktreeExists, issueState] = await Promise.all([
             pullRequest === undefined
               ? undefined

@@ -80,6 +80,7 @@ export function normalizeFailureCause(detail: string): string {
 
 /** 指示文を作るのに要る値。 */
 export interface StagePromptInput {
+  retainMergeArtifacts?: boolean;
   task: OrchestratedTask;
   ref: StageReportRef;
   /** Orchestratorが`start_stage`で付けた追加の指示。 */
@@ -338,8 +339,21 @@ function stageBody(input: StagePromptInput, nonce: string): string[] {
     case 'mergeCleanup':
       return [
         `作業ディレクトリはこのタスク専用のworktree（ブランチ ${task.branch ?? '(不明)'}）。mergeの鍵はこのセッションが持っている。`,
+        ...(input.retainMergeArtifacts === true
+          ? [
+              '着手前にPRの状態を確かめる。マージ済みなら関連Issueのクローズを確認して報告し、マージ操作を繰り返さない。状態を取得できない場合はfailedで報告する。',
+            ]
+          : []),
         `手順: git fetch origin → 最新のorigin/mainを取り込む → リポジトリの規約（CLAUDE.md／AGENTS.md）にある` +
-          `merge直前の手順（版上げ等）を行いcommitしてpush → PR ${pr ?? '(不明)'}をsquash以外の方法でmerge → リモートブランチを消す。`,
+          `merge直前の手順（版上げ等）を行いcommitしてpush → PR ${pr ?? '(不明)'}` +
+          (input.retainMergeArtifacts === true
+            ? 'を2親のマージコミットで通常merge → 関連Issueのクローズを確認する。'
+            : 'をsquash以外の方法でmerge → リモートブランチを消す。'),
+        ...(input.retainMergeArtifacts === true
+          ? [
+              'ユーザー承認によりリモート・ローカルブランチとworktreeを保持する。ブランチ削除オプションは使わず、forgeのマージ後自動削除が無効と確認してからmergeする。確認できない場合はfailedで報告する。',
+            ]
+          : []),
         `merge前に \`gh pr view ${pr ?? '<PR番号>'} --json labels\` でラベルを確かめる。\`self-improvement\`ラベルのPR（この拡張自身を直すPR）は\`--admin\`を使わず、` +
           '`checks`と`external-cli`が成功するまでmergeしない。未完了なら待ち、失敗ならmergeせずfailedで報告する。',
         '自己改善のPRをmergeしても、vsixのビルド・インストール・Reloadはこの工程でしない（全runが終わってから人が行い、自動Reloadはしない）。' +

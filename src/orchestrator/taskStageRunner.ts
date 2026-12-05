@@ -141,6 +141,11 @@ import {
   shouldAutoApproveStageElicitation,
   stageApprovalHandler,
 } from './taskStageApproval';
+import {
+  mergeRecoveryOnly,
+  mergeRetention,
+  RETENTION_APPROVAL_REQUIRED,
+} from './taskMergeRetention';
 import { cleanupAfterMerge } from './taskStageCleanup';
 import {
   checkReviewAgainstLedger,
@@ -1123,6 +1128,20 @@ export class TaskStageRunner {
     if (!listQueuedStages(run).some(matches)) {
       return false;
     }
+    const queuedMergeTask = getTask(run, taskId);
+    if (stage === 'mergeCleanup' && queuedMergeTask !== undefined) {
+      const retention = mergeRetention(runId, queuedMergeTask);
+      const reason =
+        retention === 'awaitingApproval'
+          ? RETENTION_APPROVAL_REQUIRED
+          : mergeRecoveryOnly(runId, taskId)
+            ? '保持を承認済みの復旧対象です。ウィンドウを再読み込みして再判定してください'
+            : undefined;
+      if (reason !== undefined) {
+        await this.haltAndOpenGate(runId, taskId, 'needsAction', reason);
+        return false;
+      }
+    }
     let cwd = run.workspaceRoot;
     if (WORKTREE_STAGES.has(stage)) {
       const worktree = await this.ensureWorktree(run, taskId, stage === 'implement');
@@ -1220,6 +1239,7 @@ export class TaskStageRunner {
           {
             task,
             ref,
+            retainMergeArtifacts: mergeRetention(runId, task) === 'retain',
             instruction: decision.instruction,
             cwd,
             ...(extra === undefined ? {} : { extra }),
@@ -1804,6 +1824,7 @@ export class TaskStageRunner {
         run.workspaceRoot,
         checked.task,
         report.output,
+        entry.runId,
       ).catch((e: unknown) => ({
         ok: false as const,
         reason: `観測に失敗しました: ${errorMessage(e)}`,
@@ -2175,17 +2196,7 @@ export class TaskStageRunner {
       if (run === undefined || task === undefined || task.stages.mergeCleanup.status !== 'done') {
         return;
       }
-      const result = await cleanupAfterMerge(this.deps, {
-        repoRoot: run.workspaceRoot,
-        runId,
-        task,
-      });
-      result.warnings.forEach((w) => this.warn(runId, taskId, w));
-      if (!result.ok) {
-        this.warn(runId, taskId, `${taskId}のmerge後の後片付けに失敗しました: ${result.message}`);
-      }
-      await this.cleanupOptimize(run, task);
-      this.deps.onTaskMerged?.(runId, taskId);
+      await this.finishMergedTask(run, task);
     });
   }
 
@@ -2200,12 +2211,25 @@ export class TaskStageRunner {
     if (task.stages.mergeCleanup.status !== 'done') {
       return;
     }
+    await this.finishMergedTask(run, task);
+  }
+
+  private async finishMergedTask(run: TaskRun, task: OrchestratedTask): Promise<void> {
+    const { runId } = run;
+    const { taskId } = task;
+    const retention = mergeRetention(runId, task);
+    if (retention === 'awaitingApproval') {
+      this.warn(runId, taskId, RETENTION_APPROVAL_REQUIRED);
+      return;
+    }
     const result = await cleanupAfterMerge(this.deps, { repoRoot: run.workspaceRoot, runId, task });
     result.warnings.forEach((w) => this.warn(runId, taskId, w));
     if (!result.ok) {
       this.warn(runId, taskId, `${taskId}のmerge後の後片付けに失敗しました: ${result.message}`);
     }
-    await this.cleanupOptimize(run, task);
+    if (retention === 'default') {
+      await this.cleanupOptimize(run, task);
+    }
     this.deps.onTaskMerged?.(runId, taskId);
   }
 
