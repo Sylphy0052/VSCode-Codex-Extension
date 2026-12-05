@@ -1752,11 +1752,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     };
     entry.ordinaryCloseHint = check;
     const warn = (message: string): void => log.warn(message);
-    void judgeOrdinaryChatCloseHint(
-      reflexJudgeDeps(this.favoriteProvider, executable(), warn, abort.signal),
-      material,
-      settings.threshold,
-    )
+    void Promise.resolve()
+      .then(() =>
+        abort.signal.aborted
+          ? false
+          : judgeOrdinaryChatCloseHint(
+              reflexJudgeDeps(this.favoriteProvider, executable(), warn, abort.signal),
+              material,
+              settings.threshold,
+            ),
+      )
       .then((complete) => {
         if (entry.disposed || entry.ordinaryCloseHint !== check || abort.signal.aborted) return;
         const current = entry.session.getState();

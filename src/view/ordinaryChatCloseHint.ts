@@ -1,8 +1,28 @@
-import { currentTurnIndex, type ChatState } from '../appserver/chatState';
+import { currentTurnIndex, type ChatItem, type ChatState } from '../appserver/chatState';
 import type { HeadlessProvider } from '../loop/headlessCli';
 import { truncateByCodePoint } from '../orchestrator/untrustedText';
 import { choiceAnswer, choiceProbability } from '../reflex/reflexAnswer';
 import { judge, REFLEX_STATE_LIMIT, type ReflexJudgeDeps } from '../reflex/reflexJudge';
+
+function hasUnconfirmedToolResult(item: ChatItem, provider: HeadlessProvider): boolean {
+  switch (item.kind) {
+    case 'commandExecution':
+      // Codexのコマンドは終了コード、Claude Codeはtool_resultの成否を正とする。
+      return item.status !== 'exit 0' && !(provider === 'claude' && item.status === 'completed');
+    case 'mcpToolCall':
+    case 'fileChange':
+    case 'fileRead':
+      return item.status !== 'completed';
+    case 'dynamicToolCall':
+    case 'error':
+      // dynamicToolCallの成否はこの画面の状態に格納されない。
+      return true;
+    default:
+      return /^(?:failed|error|エラー|interrupted|cancelled|canceled|denied)$/iu.test(
+        item.status ?? '',
+      );
+  }
+}
 
 export function ordinaryChatCloseHintMaterial(
   state: ChatState,
@@ -34,15 +54,7 @@ export function ordinaryChatCloseHintMaterial(
     return undefined;
   }
   const currentTurn = state.items.slice(state.items.lastIndexOf(user) + 1);
-  if (
-    currentTurn.some(
-      (item) =>
-        item.kind === 'error' ||
-        /^(?:failed|error|エラー|interrupted|cancelled|canceled|denied|background|exit (?!0$).+)$/u.test(
-          item.status ?? '',
-        ),
-    )
-  ) {
+  if (currentTurn.some((item) => hasUnconfirmedToolResult(item, provider))) {
     return undefined;
   }
 
