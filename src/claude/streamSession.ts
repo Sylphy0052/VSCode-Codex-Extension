@@ -177,6 +177,8 @@ export class ClaudeStreamSession {
   private interruptedUsagePending = false;
   /** 中断の直後に送った発言をCLIが取り込んだことを見分ける。 */
   private interruptedUsageBoundary: string | undefined;
+  /** 中断応答より先にエコーされた取り込み待ちの発言。 */
+  private readonly earlyInterruptEchoes = new Set<string>();
   /** 承認要求が一度でも届いたか。届かない構成を利用者へ知らせるために見る。 */
   private sawApprovalRequest = false;
   private handshakeDone = false;
@@ -431,7 +433,7 @@ export class ClaudeStreamSession {
     // 解放しておく。現状の呼び出し方では各Mapは常に空のため、この呼び出しは実質no-op
     // （issue #355のレビュー指摘: 断定していた「複数回呼ばれる」根拠が誤りだったため
     // 訂正）。
-    this.recordMissingInterruptedUsage();
+    this.recordUnfinishedTurnUsage();
     this.releasePendingWaiters();
     // 分岐先のtranscriptは最初のresultまで無い。それまでの再起動は元idからの分岐でやり直す
     this.pendingFork =
@@ -675,6 +677,7 @@ export class ClaudeStreamSession {
       s.threadId !== undefined &&
       s.restore === undefined &&
       !s.busy &&
+      this.interruptedUsageBoundary === undefined &&
       s.approvals.length === 0 &&
       s.prompts.length === 0 &&
       s.queued.length === 0 &&
@@ -792,7 +795,7 @@ export class ClaudeStreamSession {
   private finishSuspend(): void {
     this.lifecycle = 'suspended';
     this.buffer = '';
-    this.recordMissingInterruptedUsage();
+    this.recordUnfinishedTurnUsage();
     this.releasePendingWaiters();
     this.update({
       ...this.state,
@@ -1959,15 +1962,24 @@ export class ClaudeStreamSession {
               : next.turnFailed
                 ? 'failed'
                 : 'completed';
+            if (!this.interruptedUsagePending) {
+              this.interruptedUsageBoundary = undefined;
+            }
             this.interruptedUsagePending = false;
-            this.interruptedUsageBoundary = undefined;
+            this.earlyInterruptEchoes.clear();
             this.log.info(formatTurnUsageLine('claude', outcome, next.turnTokens));
           } else if (
+            this.interruptedUsagePending &&
             next.held.length < this.state.held.length &&
-            this.interruptDeferred === false
+            typeof event['uuid'] === 'string'
           ) {
-            // 中断応答後、取り込み待ちの指示がエコーされたら次のターンが始まっている。
-            this.recordMissingInterruptedUsage();
+            if (this.interruptDeferred) {
+              this.earlyInterruptEchoes.add(event['uuid']);
+            } else {
+              // 中断応答後、取り込み待ちの指示がエコーされたら次のターンが始まっている。
+              this.interruptedUsageBoundary ??= event['uuid'];
+              this.recordMissingInterruptedUsage();
+            }
           }
           this.update(next);
         }
@@ -2098,6 +2110,14 @@ export class ClaudeStreamSession {
     const stillQueued = new Set(
       Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : [],
     );
+    const echoed = deferred
+      ? [...this.earlyInterruptEchoes].find((id) => stillQueued.has(id))
+      : undefined;
+    if (echoed !== undefined) {
+      this.interruptedUsageBoundary ??= echoed;
+      this.recordMissingInterruptedUsage();
+    }
+    this.earlyInterruptEchoes.clear();
     const held = this.state.held.filter((m) => stillQueued.has(m.uuid));
     if (held.length > 0 || !deferred) {
       if (held.length !== this.state.held.length) {
@@ -2311,9 +2331,7 @@ export class ClaudeStreamSession {
    * チャット画面の外周が黄色（バックグラウンド実行中）のままになる。
    */
   private stateAfterProcessGone(): ChatState {
-    if (!this.recordMissingInterruptedUsage() && this.state.busy) {
-      this.log.info(formatTurnUsageLine('claude', 'failed', undefined));
-    }
+    this.recordUnfinishedTurnUsage(true);
     return {
       ...this.state,
       busy: false,
@@ -2335,14 +2353,24 @@ export class ClaudeStreamSession {
     };
   }
 
-  private recordMissingInterruptedUsage(): boolean {
+  private recordMissingInterruptedUsage(): void {
     if (!this.interruptedUsagePending) {
-      return false;
+      return;
     }
     this.interruptedUsagePending = false;
-    this.interruptedUsageBoundary = undefined;
+    this.earlyInterruptEchoes.clear();
     this.log.info(formatTurnUsageLine('claude', 'interrupted', undefined));
-    return true;
+  }
+
+  private recordUnfinishedTurnUsage(includeBusy = false): void {
+    const outstanding =
+      this.interruptedUsageBoundary !== undefined ||
+      (includeBusy && this.state.busy && !this.interruptedUsagePending);
+    this.recordMissingInterruptedUsage();
+    this.interruptedUsageBoundary = undefined;
+    if (outstanding) {
+      this.log.info(formatTurnUsageLine('claude', 'failed', undefined));
+    }
   }
 
   /**
@@ -2408,7 +2436,7 @@ export class ClaudeStreamSession {
   }
 
   dispose(): void {
-    this.recordMissingInterruptedUsage();
+    this.recordUnfinishedTurnUsage();
     this.releasePendingWaiters();
     // 休止の段階を待つ呼び出しは、`proc`が無いまま`running`でも`resumeFailed`でもなく残り得る。
     // 再開に失敗したのではないため`resumeFailed`にはしない（送信の文言が変わってしまう）

@@ -294,7 +294,7 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
     ]);
   });
 
-  it('中断応答が取り込み待ちを残したら、エコーで前のターンの欠測を確定する', () => {
+  it.each([false, true])('中断応答とエコーの順序が逆でも欠測を確定する (%s)', (echoFirst) => {
     const { session, usage, writes } = fixture();
     session.send('fixture-prompt');
     session.sendOrQueue('fixture-next');
@@ -303,6 +303,9 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
     const request = JSON.parse(writes.at(-1) ?? '{}') as { request_id: string };
     const held = session.getState().held[0];
     expect(held).toBeDefined();
+    if (echoFirst) {
+      session.receive(echo(held?.uuid ?? ''));
+    }
     session.receive(
       JSON.stringify({
         type: 'control_response',
@@ -312,8 +315,10 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
         },
       }) + '\n',
     );
-    expect(usage).toEqual([]);
-    session.receive(echo(held?.uuid ?? ''));
+    if (!echoFirst) {
+      expect(usage).toEqual([]);
+      session.receive(echo(held?.uuid ?? ''));
+    }
     session.receive(result('result-held', 7));
     expect(usage).toEqual([
       { provider: 'claude', outcome: 'interrupted', ...missing },
@@ -326,6 +331,40 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
         output: 0,
         total: 7,
       },
+    ]);
+  });
+
+  it('中断後の次の入力がエコーされる前にCLIが落ちたら欠測を2件記録する', () => {
+    const { session, proc, usage } = fixture();
+    session.send('fixture-prompt');
+    session.interrupt();
+    session.send('fixture-next');
+    proc.emit('exit', 1);
+    expect(usage).toEqual([
+      { provider: 'claude', outcome: 'interrupted', ...missing },
+      { provider: 'claude', outcome: 'failed', ...missing },
+    ]);
+  });
+
+  it('中断したターンの遅延resultを計上しても次のターンの失敗は記録する', () => {
+    const { session, proc, usage } = fixture();
+    session.send('fixture-prompt');
+    session.interrupt();
+    session.send('fixture-next', [], 'echo-next');
+    session.receive(result('result-interrupted', 9));
+    session.receive(echo('echo-next'));
+    proc.emit('exit', 1);
+    expect(usage).toEqual([
+      {
+        provider: 'claude',
+        outcome: 'interrupted',
+        input: 9,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        total: 9,
+      },
+      { provider: 'claude', outcome: 'failed', ...missing },
     ]);
   });
 });
