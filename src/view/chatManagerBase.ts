@@ -254,6 +254,8 @@ export interface BaseChatPanel {
    * 状態なので、セッションの活動状態（`handoffPending`）の判定材料としてここに持つ。
    */
   pendingHandoff?: PendingHandoffChoice | undefined;
+  closeHintTurnSeq?: number | undefined;
+  refreshCloseHint?: () => void;
   /** 状態送信の間引き（issue #246）。予約中のタイマー。 */
   postTimer?: ReturnType<typeof setTimeout> | undefined;
 }
@@ -1616,10 +1618,42 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       wasActive = nowActive;
       entry.pendingHandoff = nowActive ? pending : undefined;
       this.refreshPanelTitle(entry);
+      entry.refreshCloseHint?.();
       this.panelsChanged.fire();
     });
     entry.pendingHandoff = pending;
     return pending;
+  }
+
+  protected setCloseHint(entry: TPanel, turnSeq: number | undefined, refresh: () => void): void {
+    if (entry.closeHintTurnSeq === turnSeq) {
+      return;
+    }
+    entry.closeHintTurnSeq = turnSeq;
+    entry.refreshCloseHint = turnSeq === undefined ? undefined : refresh;
+    refresh();
+  }
+
+  protected showCloseHint(entry: TPanel, state: ChatState): boolean {
+    return (
+      entry.closeHintTurnSeq !== undefined &&
+      entry.closeHintTurnSeq === state.turnCompletionSeq &&
+      state.successfulTurnSeq === state.turnCompletionSeq &&
+      state.restore === undefined &&
+      this.activityStateOf(entry) === 'idle' &&
+      !state.turnFailed &&
+      !state.autoReply &&
+      !state.autoHandoffBackgroundWait &&
+      !entry.loop.running &&
+      state.queued.length === 0 &&
+      state.held.length === 0 &&
+      state.todos.every((todo) => todo.status === 'completed') &&
+      !state.items.some(
+        (item) =>
+          (item.kind === 'plan' && item.id.startsWith('plan:') && item.planCompleted !== true) ||
+          (item.kind === 'secondOpinion' && item.status === 'inProgress'),
+      )
+    );
   }
 
   /** タブ名の印を今の活動状態で付け直す（Issue #1280）。 */

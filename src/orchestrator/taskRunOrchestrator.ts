@@ -35,7 +35,9 @@ import {
   type TaskRunOrchestratorCall,
 } from './taskRunOrchestratorTools';
 import type { IssueReader } from './taskRunRoadmapForge';
+import { isQuestionOpen } from './taskRunQuestions';
 import {
+  findOpenGate,
   GATE_CHOICE_LABELS,
   HUMAN_ONLY_GATE_MESSAGE,
   MAX_AUTO_RETRIES,
@@ -151,6 +153,19 @@ export interface TaskRunOrchestratorEvent {
     | 'eventsCapReached'
     | 'resourcePressure';
   body: string;
+  closeHintFinishedAt?: string | undefined;
+}
+
+function canCloseFinishedRun(run: TaskRun, finishedAt: string): boolean {
+  return (
+    run.finishedAt === finishedAt &&
+    run.suspendedAt === undefined &&
+    !run.haltedByUser &&
+    isEndReviewTarget(run) &&
+    listTasks(run).every(
+      (task) => findOpenGate(task) === undefined && !task.questions?.some(isQuestionOpen),
+    )
+  );
 }
 
 export const TASK_RUN_EVENT_ENVELOPE: OrchestratorEventEnvelope = {
@@ -318,6 +333,9 @@ interface LiveOrchestrator {
   token: string;
   busy: boolean;
   pending: TaskRunOrchestratorEvent[];
+  lastState?: ChatState;
+  closeHintTurn?: { finishedAt: string; seq: number } | undefined;
+  answererCheck?: Promise<void> | undefined;
   /**
    * まだ知らせていない工程の開始（「T1 実装」の形。Issue #1981）。開始だけではターンを起こさず、
    * 次に送るイベントの先頭へ1行にまとめて添える。`eventsSent`も消費しない。
@@ -579,6 +597,7 @@ export class TaskRunOrchestrator {
     }
     // 次の世代が立ち上がるまでに届いたイベントを前の世代へ送らせない
     live.handingOff = true;
+    this.clearCloseHint(live);
     this.deps.log(
       `[task run orchestrator] ${runId}のOrchestrator（第${String(generation)}世代）を${trigger === 'autoHandoff' ? 'コンテキストが少なくなったため' : 'ユーザーの操作で'}次の世代へ引き継ぎます`,
     );
@@ -644,6 +663,9 @@ export class TaskRunOrchestrator {
     if (prev === undefined || live === undefined) {
       return;
     }
+    if (live.closeHintTurn !== undefined && !canCloseFinishedRun(next, live.closeHintTurn.finishedAt)) {
+      this.clearCloseHint(live);
+    }
     const finishedNow = prev.finishedAt === undefined && next.finishedAt !== undefined;
     const endReview = finishedNow && this.endReviewApplies(next);
     for (const event of diffTaskRunEvents(prev, next)) {
@@ -651,7 +673,14 @@ export class TaskRunOrchestrator {
       if (endReview && event.kind === 'runFinished') {
         continue;
       }
-      this.notify(next.runId, withLessonReminder(event, this.deps.runNotes !== undefined));
+      const closeHintFinishedAt = next.finishedAt;
+      const readyEvent =
+        event.kind === 'runFinished' &&
+        closeHintFinishedAt !== undefined &&
+        canCloseFinishedRun(next, closeHintFinishedAt)
+          ? { ...event, closeHintFinishedAt }
+          : event;
+      this.notify(next.runId, withLessonReminder(readyEvent, this.deps.runNotes !== undefined));
     }
     if (finishedNow) {
       this.closeRemainingOfCompletedTasks(next);
@@ -727,7 +756,15 @@ export class TaskRunOrchestrator {
     const delivered = this.notify(
       run.runId,
       withLessonReminder(
-        { kind: 'runEndReview', body: buildEndReviewBody(current, verdict, config) },
+        {
+          kind: 'runEndReview',
+          body: buildEndReviewBody(current, verdict, config),
+          closeHintFinishedAt:
+            canCloseFinishedRun(current, finishedAt) &&
+            (verdict.kind === 'judged' ? verdict.met : readTaskRunGoal(current) === undefined)
+              ? finishedAt
+              : undefined,
+        },
         this.deps.runNotes !== undefined,
       ),
     );
@@ -958,7 +995,17 @@ export class TaskRunOrchestrator {
     if (this.live.get(runId) !== live) {
       return;
     }
+    const previousTurnSeq = live.lastState?.turnCompletionSeq;
+    live.lastState = state;
+    if (state.busy && live.closeHintTurn?.seq === state.turnCompletionSeq) {
+      this.clearCloseHint(live);
+    }
     const finishedTurn = live.busy && !state.busy;
+    const resultArrived =
+      previousTurnSeq !== undefined &&
+      state.turnCompletionSeq !== previousTurnSeq &&
+      state.turnId === undefined &&
+      !state.busy;
     const changed = live.busy !== state.busy;
     if (!live.busy && state.busy) {
       // 会話画面からの発言など、`flush`を通らずに始まったターン
@@ -971,27 +1018,67 @@ export class TaskRunOrchestrator {
       live.runStateShown = undefined;
     }
     live.busy = state.busy;
-    if (finishedTurn) {
+    const finalEventWaiting =
+      resultArrived && live.pending.some((event) => event.closeHintFinishedAt !== undefined);
+    if (finishedTurn || finalEventWaiting) {
       this.flush(runId, live);
-      if (!live.busy) {
-        this.nudgeTurnEndAnswerer(runId, live, state);
+      if (!live.busy && state.turnId === undefined) {
+        const check = this.nudgeTurnEndAnswerer(runId, live, state);
+        if (check !== undefined) {
+          live.answererCheck = check;
+          void check.finally(() => {
+            if (live.answererCheck === check) {
+              live.answererCheck = undefined;
+              this.refreshCloseHint(runId, live);
+            }
+          });
+        }
       }
     }
+    this.refreshCloseHint(runId, live);
     if (changed) {
       this.deps.onDidChange();
     }
+  }
+
+  private clearCloseHint(live: LiveOrchestrator): void {
+    live.closeHintTurn = undefined;
+    live.session.setCloseHint?.(undefined);
+  }
+
+  private refreshCloseHint(runId: string, live: LiveOrchestrator): void {
+    if (this.live.get(runId) !== live || live.closeHintTurn === undefined) {
+      return;
+    }
+    const { finishedAt, seq } = live.closeHintTurn;
+    const run = this.deps.controller.find(runId);
+    const state = live.lastState;
+    const show =
+      run !== undefined &&
+      canCloseFinishedRun(run, finishedAt) &&
+      !live.busy &&
+      !live.handingOff &&
+      live.pending.length === 0 &&
+      live.answererCheck === undefined &&
+      state?.turnCompletionSeq === seq &&
+      state.successfulTurnSeq === seq;
+    live.session.setCloseHint?.(show ? seq : undefined);
   }
 
   /**
    * 待機へ戻ったOrchestratorの直前の問いかけを回答者判定にかけ（Issue #1708）、自分で決めてよい
    * 問いなら促しを送る。判定は非同期で、その間に次のターンが始まったら送らない。
    */
-  private nudgeTurnEndAnswerer(runId: string, live: LiveOrchestrator, state: ChatState): void {
+  private nudgeTurnEndAnswerer(
+    runId: string,
+    live: LiveOrchestrator,
+    state: ChatState,
+  ): Promise<void> | undefined {
     const judge = this.deps.judgeTurnEndAnswerer;
     if (judge === undefined) {
       return;
     }
-    void live.answererNudge
+    return live.answererNudge
       .onIdle(
         state.items,
         (lastMessage) => judge(runId, lastMessage),
@@ -1165,6 +1252,12 @@ export class TaskRunOrchestrator {
       return;
     }
     const pending = live.pending;
+    const finishedAt = pending.find((event) => event.closeHintFinishedAt !== undefined)
+      ?.closeHintFinishedAt;
+    // Codexはターン結果より先にidleを送る。直前のターンの結果を終了案内の根拠にしない。
+    if (finishedAt !== undefined && live.lastState?.turnId !== undefined) {
+      return;
+    }
     const started = live.startedStages;
     const autoStarted = live.autoStartedStages;
     const events: TaskRunOrchestratorEvent[] = [
@@ -1190,7 +1283,7 @@ export class TaskRunOrchestrator {
     }
     live.answererNudge.reset();
     try {
-      this.startTurn(live, text);
+      this.startTurn(live, text, finishedAt);
     } catch (e) {
       // 送れなかったイベントは次の機会に送り直す
       live.pending = [...pending, ...live.pending];
@@ -1222,12 +1315,18 @@ export class TaskRunOrchestrator {
    * Orchestratorのターンを始める。送れなかったら`busy`を戻す。立ったままだと、次の状態変化が
    * 届くまでイベントを送らず、ターン末の促しも止まる（Issue #1726）。
    */
-  private startTurn(live: LiveOrchestrator, text: string): void {
+  private startTurn(live: LiveOrchestrator, text: string, finishedAt?: string): void {
+    this.clearCloseHint(live);
+    const state = live.lastState;
+    if (finishedAt !== undefined && state !== undefined) {
+      live.closeHintTurn = { finishedAt, seq: state.turnCompletionSeq + 1 };
+    }
     live.busy = true;
     try {
       live.session.send(text);
     } catch (e) {
       live.busy = false;
+      this.clearCloseHint(live);
       throw e;
     }
   }

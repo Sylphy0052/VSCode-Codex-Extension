@@ -130,6 +130,7 @@ function applySystem(state: ChatState, event: Record<string, unknown>): ChatStat
     // initはターン開始時に届く。resultで解除する
     busy: true,
     turnFailed: false,
+    successfulTurnSeq: undefined,
     // 前のターンのメッセージのブロック数を次のターンへ持ち越さない（issue #1239）
     completedBlockOffset: undefined,
     // 前のターンの成果を次のターンへ持ち越さない
@@ -619,6 +620,8 @@ function applyResult(state: ChatState, event: Record<string, unknown>): ChatStat
     items: settleUnansweredCommands(state.items),
     busy: continuing,
     turnFailed: failed,
+    successfulTurnSeq:
+      subtype === 'success' && !failed && !continuing ? state.turnCompletionSeq + 1 : undefined,
     turnResultText: str(event['result']),
     turnTokens,
     // ターンの結果が確定した（issue #939）。Codexの `turn/completed` に対応する

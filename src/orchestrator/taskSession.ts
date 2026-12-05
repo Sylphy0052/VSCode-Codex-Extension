@@ -306,6 +306,8 @@ export interface TaskSessionHost {
 
 export interface TaskSession {
   readonly sessionId: string;
+  /** 管理対象の作業が完了したターンの末尾にだけ終了案内を出す。 */
+  setCloseHint?(turnSeq: number | undefined): void;
   /** 終了条件つきの繰り返しを始める（LoopControllerをそのまま使う）。 */
   runLoop(plan: LoopPlan): void;
   /**

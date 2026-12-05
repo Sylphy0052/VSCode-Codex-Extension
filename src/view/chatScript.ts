@@ -1545,7 +1545,7 @@ export function chatScript(
 
   function syncItems(items) {
     const log = el('log');
-    const end = el('logEnd');
+    const end = el('sessionCloseHint');
     const seen = new Set();
     let previousTurnId;
 
@@ -2610,6 +2610,7 @@ export function chatScript(
     const atBottom = isLogNearBottom(log);
     lastItems = state.items;
     syncItems(state.items);
+    el('sessionCloseHint').hidden = state.showCloseHint !== true;
     // 承認カードは一時的なので作り直してよい（会話本文の選択は壊れない）。
     // ただしAskUserQuestionの選択状態はaskUserQuestionNodes（renderApproval）側で
     // 要素ごと使い回すため、解決済み（一覧から消えた）分だけここで掃除する
@@ -3592,6 +3593,7 @@ export function chatScript(
     renderArgumentHint();
     renderInputModeHint();
     resetHistory();
+    el('sessionCloseHint').hidden = true;
     vscode.postMessage({ type: 'send', text });
   }
 

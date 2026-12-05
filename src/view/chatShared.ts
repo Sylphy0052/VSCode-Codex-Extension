@@ -1723,7 +1723,10 @@ ${chatStyles()}
   <div id="logWrap">
     <!-- tabindex="-1": 本文を選んだときにfocusを#logへ置く。bodyのままだとVS Codeが
          Ctrl+Cの前に最後にfocusした入力欄へfocusを戻してしまう（Issue #2012） -->
-    <div id="log" tabindex="-1"><div id="logEnd" aria-hidden="true"></div></div>
+    <div id="log" tabindex="-1">
+      <p id="sessionCloseHint" hidden>セッションを閉じられます</p>
+      <div id="logEnd" aria-hidden="true"></div>
+    </div>
     <div id="deferredRestore" hidden>
       <span id="deferredRestoreMessage"></span>
       <button id="loadDeferredRestore" type="button">会話を読み込む</button>

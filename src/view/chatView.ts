@@ -3169,6 +3169,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       // 呼ぶかどうかは`contextLow.ts`が判断済みで、ここで止めるとループごと停止してしまう
       compact: () => entry.session.compact(),
       note: (id, text) => entry.session.noteLocalEvent(id, text),
+      setCloseHint: (seq) => this.setCloseHint(entry, seq, () => this.postState(entry)),
       reveal: () => this.showPanel(entry, false),
       open: (options) => this.showPanel(entry, options.preserveFocus, options.viewColumn),
       onLockedAction: (listener) => entry.lockedActionListeners.push(listener),
@@ -4599,6 +4600,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       type: 'state',
       state: {
         ...stripHostOnlyState(state),
+        showCloseHint: this.showCloseHint(entry, state),
         items: [],
         settings: this.settingsSnapshotFor(entry),
         loop: entry.loop.getStatus(),
