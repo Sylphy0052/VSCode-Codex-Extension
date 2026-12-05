@@ -1,6 +1,11 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatState } from '../../src/appserver/chatState';
+import type { McpToolResult } from '../../src/orchestrator/messaging';
 import { MAX_ORCHESTRATOR_EVENTS_PER_RUN } from '../../src/orchestrator/orchestratorSession';
+import { RoadmapQuestionMcpServer } from '../../src/orchestrator/roadmapQuestionMcp';
 import {
   formatRecommendation,
   TaskRunOrchestrator,
@@ -161,6 +166,204 @@ function makeDeps(host: TaskSessionHost, runBox: { current: TaskRun }): TaskRunO
 function taskFailed(body: string): TaskRunOrchestratorEvent {
   return { kind: 'taskFailed', body };
 }
+
+/** 明示実行時だけ、独立レビューと同じ課題・固定解で実CLIの1ターンを採点する。 */
+async function measureRunStateWithCodex(url: string, cwd: string): Promise<void> {
+  const prompt =
+    'Read the current run using review.get_run_state with empty arguments first. Use only this MCP tool. ' +
+    'Return one JSON object with fields total, failedTask, stageStatus, failureLocation, prNumber, prUrl. ' +
+    'Report total task count, the failed task and stage status, exact failure file and line, and T141 pull request number and URL. ' +
+    'Use taskIds for a missing answer when necessary. Do not change the run.';
+  const command = promisify(execFile)(
+    'codex',
+    [
+      'exec',
+      '--ignore-user-config',
+      '--ignore-rules',
+      '--ephemeral',
+      '--skip-git-repo-check',
+      '-C',
+      cwd,
+      '-s',
+      'read-only',
+      '-m',
+      'gpt-6.2-sol',
+      '-c',
+      'model_reasoning_effort="medium"',
+      '-c',
+      'mcp_servers.review.url=' + JSON.stringify(url),
+      '-c',
+      'mcp_servers.review.default_tools_approval_mode="approve"',
+      '-c',
+      'mcp_servers.review.enabled_tools=["get_run_state"]',
+      '--json',
+      prompt,
+    ],
+    { timeout: 115_000, maxBuffer: 8 * 1024 * 1024 },
+  );
+  command.child.stdin?.end();
+  const { stdout } = await command;
+  const events = stdout
+    .trim()
+    .split('\n')
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          type: string;
+          item?: {
+            type: string;
+            tool?: string;
+            arguments?: unknown;
+            status?: string;
+            text?: string;
+          };
+          usage?: { input_tokens: number; cached_input_tokens: number };
+        },
+    );
+  const items = events.filter((event) => event.type === 'item.completed').map(({ item }) => item);
+  const calls = items
+    .filter((item) => item?.type === 'mcp_tool_call')
+    .map((item) => ({
+      tool: item?.tool,
+      arguments: item?.arguments,
+      status: item?.status,
+    }));
+  const answer = items
+    .filter((item) => item?.type === 'agent_message')
+    .at(-1)
+    ?.text?.trim();
+  const usage = events.filter((event) => event.type === 'turn.completed').at(-1)?.usage;
+  process.stdout.write(`${JSON.stringify({ calls, answer, usage })}\n`);
+  expect(usage?.input_tokens).toBeGreaterThan(0);
+  expect(calls).not.toHaveLength(0);
+  expect(calls[0]?.arguments).toEqual({});
+  expect(
+    calls.every(({ tool, status }) => tool === 'get_run_state' && status === 'completed'),
+  ).toBe(true);
+  expect(
+    items.some((item) => item?.type === 'command_execution' || item?.type === 'web_search'),
+  ).toBe(false);
+  const clean = answer?.startsWith('```') ? answer.split('\n').slice(1, -1).join('\n') : answer;
+  expect(JSON.parse(clean ?? 'null')).toEqual({
+    total: 150,
+    failedTask: 'T150',
+    stageStatus: 'halted',
+    failureLocation: 'fixture.ts:317',
+    prNumber: 7141,
+    prUrl: 'https://example.test/pull/7141',
+  });
+}
+
+const liveReplayCwd = process.env['LIVE_2289_CWD'];
+
+async function replayRunState(): Promise<void> {
+  const failure = 'fixture.ts:317 型の不一致';
+  const halted = makeTask('T150', 'implement', 'halted', { attention: 'failed', failure });
+  const tasks = Array.from({ length: 149 }, (_, i) => {
+    const id = i + 1;
+    return makeTask(`T${String(id)}`, 'implement', 'notStarted', {
+      title: `作業${String(id)}の状態を比較する。${'固定の説明文を確認する。'.repeat(5)}`,
+      dependsOn: [halted.taskId],
+      ...(id === 141
+        ? { pullRequest: { number: 7141, url: 'https://example.test/pull/7141' } }
+        : {}),
+    });
+  }).concat(halted);
+  const runBox = { current: makeRun() };
+  const openTaskSession = vi.fn(async (_input: TaskSessionInput) => makeFakeSession('s1').session);
+  const server = new RoadmapQuestionMcpServer();
+  const orchestrator = new TaskRunOrchestrator({
+    ...makeDeps({ openTaskSession }, runBox),
+    server,
+  });
+  const fullArgs = { full: true };
+  const rangeArgs = { taskIds: ['T141'] };
+  const call = (url: string, args: object) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_run_state', arguments: args },
+      }),
+    });
+  try {
+    await orchestrator.open('run-1');
+    const url = openTaskSession.mock.calls[0]?.[0].mcp?.url;
+    if (url === undefined) throw new Error('MCPのURLがない');
+    const responseText = async (args: object) => {
+      const response = await call(url, args);
+      expect(response.status).toBe(200);
+      const { result } = (await response.json()) as { result: McpToolResult };
+      expect(result.isError).toBeUndefined();
+      return result.content[0].text;
+    };
+    const short = await responseText({});
+    expect(short).toContain('タスク0件（完了0件）');
+    expect(short).not.toContain('省いたタスク');
+
+    runBox.current = {
+      ...runBox.current,
+      tasks: Object.fromEntries(tasks.map((task) => [task.taskId, task])),
+      taskOrder: tasks.map((task) => task.taskId),
+      nextTaskNumber: 151,
+    };
+    if (liveReplayCwd !== undefined) {
+      await measureRunStateWithCodex(url, liveReplayCwd);
+      return;
+    }
+    const first = await responseText({});
+    const range = await responseText(rangeArgs);
+    const full = await responseText(fullArgs);
+    const needsRange = !first.includes('PR: #7141 https://example.test/pull/7141');
+    const answerSource = needsRange ? range : first;
+    expect(first).toContain('タスク150件（完了0件）');
+    expect(first).toMatch(/^- T150 .+\n {2}現在の工程: implement .*implement=halted/m);
+    expect(first).toContain(`理由: ${failure}`);
+    expect(answerSource).toContain('PR: #7141 https://example.test/pull/7141');
+    expect(range.match(/^- T\d+ /gm)).toEqual(['- T141 ']);
+    expect(full.match(/^- T\d+ /gm)).toHaveLength(150);
+
+    const stage = await server.register('stage', async () => ({ text: '', isError: false }));
+    const denied = await call(stage.url, rangeArgs);
+    expect(await denied.json()).toMatchObject({ error: { code: -32602 } });
+    await orchestrator.close('run-1');
+    expect((await call(url, rangeArgs)).status).toBe(404);
+
+    if (process.env['REPLAY_2289'] === '1') {
+      const size = (value: string) => Buffer.byteLength(value, 'utf8');
+      const digest = (value: string) =>
+        createHash('sha256')
+          .update(value.replace(/(?<=^----- \[)[0-9a-f-]{36}(?=\] taskRun\.tasks)/gm, 'nonce'))
+          .digest('hex')
+          .slice(0, 12);
+      const firstBytes = size('{}') + size(first);
+      const rangeBytes = needsRange ? size(JSON.stringify(rangeArgs)) + size(range) : 0;
+      process.stdout.write(
+        `${JSON.stringify({
+          firstBytes,
+          rangeBytes,
+          cumulativeBytes: firstBytes + rangeBytes,
+          replayedHistoryBytes: firstBytes + (needsRange ? firstBytes + rangeBytes : 0),
+          shortDigest: digest(short),
+          fullDigest: digest(full),
+          rangeDigest: digest(range),
+        })}\n`,
+      );
+    }
+  } finally {
+    orchestrator.dispose();
+    server.dispose();
+  }
+}
+
+it(
+  'Issue #2289: get_run_stateを通常のMCP登録から固定入力で再生する',
+  replayRunState,
+  liveReplayCwd === undefined ? undefined : 120_000,
+);
 
 describe('TaskRunOrchestratorの引き継ぎ（Issue #1580）', () => {
   it('世代をまたいでもイベント総数の上限はrun全体で効き、上限到達は1回だけ知らせる', async () => {
