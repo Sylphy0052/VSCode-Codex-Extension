@@ -165,6 +165,57 @@ describe.each(['codex', 'claude'] as const)('%sの背面復元', (provider) => {
       view.window.close();
     }
   });
+
+  it.each([false, true])(
+    '仮の高さで丸められた復元位置を描画後に合わせる（手動移動%s）',
+    (manual) => {
+      const view = boot(provider);
+      try {
+        const log = view.element('#log');
+        let height = 500;
+        let top = 0;
+        const frames: FrameRequestCallback[] = [];
+        view.window.requestAnimationFrame = (callback) => frames.push(callback);
+        Object.defineProperties(log, {
+          clientHeight: { value: 100 },
+          scrollHeight: { get: () => height },
+          scrollTop: {
+            get: () => top,
+            set: (next: number) => {
+              top = Math.min(next, height - log.clientHeight);
+            },
+          },
+        });
+        const rect = view.window.HTMLElement.prototype.getBoundingClientRect;
+        view.window.HTMLElement.prototype.getBoundingClientRect = function () {
+          if (this.dataset.chatItemId === 'answer') {
+            const anchorTop = height === 500 ? 340 : 390;
+            return new view.window.DOMRect(0, anchorTop - top, 100, 100);
+          }
+          return rect.call(this);
+        };
+        view.deliver({
+          type: 'restoreChatView',
+          position: { top: 480, atBottom: false, anchor: 'answer', offset: 90 },
+        });
+        view.deliver({ type: 'state', state });
+        expect(top).toBe(400);
+        log.dispatchEvent(new view.window.Event('scroll'));
+        expect(view.posted.some((message) => message['type'] === 'saveChatPosition')).toBe(false);
+
+        height = 600;
+        top = manual ? 440 : 500;
+        frames.shift()?.(16);
+        frames.shift()?.(32);
+        expect(top).toBe(manual ? 440 : 480);
+        expect(view.posted).toContainEqual(
+          expect.objectContaining({ type: 'saveChatPosition', top, atBottom: false }),
+        );
+      } finally {
+        view.window.close();
+      }
+    },
+  );
 });
 
 it('Codexの検証失敗を下書きに追加した時点で保存する', () => {

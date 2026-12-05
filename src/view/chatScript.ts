@@ -2577,11 +2577,16 @@ export function chatScript(
   }
 
   let positionToRestore;
+  let positionLayoutRetry;
   let savedPosition;
+  function isLogAtBottom(log) {
+    return log.scrollHeight - log.scrollTop - log.clientHeight <= 1;
+  }
+
   function saveChatPosition(log) {
-    if (!RESTORE_HIDDEN_VIEW || positionToRestore || !nodes.size || !log.clientHeight) return;
+    if (!RESTORE_HIDDEN_VIEW || positionToRestore || positionLayoutRetry || !nodes.size || !log.clientHeight) return;
     // 末尾へ追従する際の余裕幅を、保存する位置の丸めには使わない。
-    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight <= 1;
+    const atBottom = isLogAtBottom(log);
     const position = { top: atBottom ? 0 : log.scrollTop, atBottom };
     if (!atBottom) {
       // 最初に見える発言を基準にする。再描画で発言の高さが変わっても同じ箇所に戻れる。
@@ -2605,15 +2610,26 @@ export function chatScript(
     vscode.postMessage(Object.assign({ type: 'saveChatPosition' }, position));
   }
 
-  function restoreChatPosition(log, position) {
+  function restoreChatPosition(log, position, waitForLayout = true) {
     if (position.atBottom) {
       log.scrollTop = log.scrollHeight;
       return;
     }
     const anchor = nodes.get(position.anchor)?.wrap;
-    log.scrollTop = anchor
+    const top = anchor
       ? log.scrollTop + anchor.getBoundingClientRect().top - log.getBoundingClientRect().top + position.offset
       : position.top;
+    log.scrollTop = top;
+    if (waitForLayout && anchor && log.scrollTop + 1 < top) {
+      // 画面外の発言が仮の高さだと末尾で丸められる。表示範囲の描画後にもう一度合わせる。
+      positionLayoutRetry = position;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (positionLayoutRetry !== position) return;
+        positionLayoutRetry = undefined;
+        if (isLogAtBottom(log)) restoreChatPosition(log, position, false);
+        updateScrollNavigation();
+      }));
+    }
   }
 
   // 一番下から離れているときだけ「一番下へ」ボタンを出す
