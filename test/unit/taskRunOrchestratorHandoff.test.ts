@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatState } from '../../src/appserver/chatState';
+import type { McpToolResult } from '../../src/orchestrator/messaging';
 import { MAX_ORCHESTRATOR_EVENTS_PER_RUN } from '../../src/orchestrator/orchestratorSession';
+import { RoadmapQuestionMcpServer } from '../../src/orchestrator/roadmapQuestionMcp';
 import {
   formatRecommendation,
   TaskRunOrchestrator,
@@ -161,6 +164,105 @@ function makeDeps(host: TaskSessionHost, runBox: { current: TaskRun }): TaskRunO
 function taskFailed(body: string): TaskRunOrchestratorEvent {
   return { kind: 'taskFailed', body };
 }
+
+it('Issue #2289: get_run_stateを通常のMCP登録から固定入力で再生する', async () => {
+  const failure = 'fixture.ts:317 型の不一致';
+  const halted = makeTask('T150', 'implement', 'halted', { attention: 'failed', failure });
+  const tasks = Array.from({ length: 149 }, (_, i) => {
+    const id = i + 1;
+    return makeTask(`T${String(id)}`, 'implement', 'notStarted', {
+      title: `作業${String(id)}の状態を比較する。${'固定の説明文を確認する。'.repeat(5)}`,
+      dependsOn: [halted.taskId],
+      ...(id === 141
+        ? { pullRequest: { number: 7141, url: 'https://example.test/pull/7141' } }
+        : {}),
+    });
+  }).concat(halted);
+  const runBox = { current: makeRun() };
+  const openTaskSession = vi.fn(async (_input: TaskSessionInput) => makeFakeSession('s1').session);
+  const server = new RoadmapQuestionMcpServer();
+  const orchestrator = new TaskRunOrchestrator({
+    ...makeDeps({ openTaskSession }, runBox),
+    server,
+  });
+  const fullArgs = { full: true };
+  const rangeArgs = { taskIds: ['T141'] };
+  const call = (url: string, args: object) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_run_state', arguments: args },
+      }),
+    });
+  try {
+    await orchestrator.open('run-1');
+    const url = openTaskSession.mock.calls[0]?.[0].mcp?.url;
+    if (url === undefined) throw new Error('MCPのURLがない');
+    const responseText = async (args: object) => {
+      const response = await call(url, args);
+      expect(response.status).toBe(200);
+      const { result } = (await response.json()) as { result: McpToolResult };
+      expect(result.isError).toBeUndefined();
+      return result.content[0].text;
+    };
+    const short = await responseText({});
+    expect(short).toContain('タスク0件（完了0件）');
+    expect(short).not.toContain('省いたタスク');
+
+    runBox.current = {
+      ...runBox.current,
+      tasks: Object.fromEntries(tasks.map((task) => [task.taskId, task])),
+      taskOrder: tasks.map((task) => task.taskId),
+      nextTaskNumber: 151,
+    };
+    const first = await responseText({});
+    const range = await responseText(rangeArgs);
+    const full = await responseText(fullArgs);
+    const needsRange = !first.includes('PR: #7141 https://example.test/pull/7141');
+    const answerSource = needsRange ? range : first;
+    expect(first).toContain('タスク150件（完了0件）');
+    expect(first).toMatch(/^- T150 .+\n {2}現在の工程: implement .*implement=halted/m);
+    expect(first).toContain(`理由: ${failure}`);
+    expect(answerSource).toContain('PR: #7141 https://example.test/pull/7141');
+    expect(range.match(/^- T\d+ /gm)).toEqual(['- T141 ']);
+    expect(full.match(/^- T\d+ /gm)).toHaveLength(150);
+
+    const stage = await server.register('stage', async () => ({ text: '', isError: false }));
+    const denied = await call(stage.url, rangeArgs);
+    expect(await denied.json()).toMatchObject({ error: { code: -32602 } });
+    await orchestrator.close('run-1');
+    expect((await call(url, rangeArgs)).status).toBe(404);
+
+    if (process.env['REPLAY_2289'] === '1') {
+      const size = (value: string) => Buffer.byteLength(value, 'utf8');
+      const digest = (value: string) =>
+        createHash('sha256')
+          .update(value.replace(/(?<=^----- \[)[0-9a-f-]{36}(?=\] taskRun\.tasks)/gm, 'nonce'))
+          .digest('hex')
+          .slice(0, 12);
+      const firstBytes = size('{}') + size(first);
+      const rangeBytes = needsRange ? size(JSON.stringify(rangeArgs)) + size(range) : 0;
+      process.stdout.write(
+        `${JSON.stringify({
+          firstBytes,
+          rangeBytes,
+          cumulativeBytes: firstBytes + rangeBytes,
+          replayedHistoryBytes: firstBytes + (needsRange ? firstBytes + rangeBytes : 0),
+          shortDigest: digest(short),
+          fullDigest: digest(full),
+          rangeDigest: digest(range),
+        })}\n`,
+      );
+    }
+  } finally {
+    orchestrator.dispose();
+    server.dispose();
+  }
+});
 
 describe('TaskRunOrchestratorの引き継ぎ（Issue #1580）', () => {
   it('世代をまたいでもイベント総数の上限はrun全体で効き、上限到達は1回だけ知らせる', async () => {
