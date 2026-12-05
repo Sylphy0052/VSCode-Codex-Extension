@@ -1,3 +1,11 @@
+import {
+  finishCodexTurnUsage,
+  replayCodexTurnUsage,
+  startCodexTurnUsage,
+  updateCodexTurnUsage,
+  type CodexTurnUsage,
+} from './codexTurnUsage';
+import type { TurnTokens } from '../provider/turnUsage';
 import type { RewindChange } from './fileRewind';
 import type { AskUserQuestionItem } from '../claude/askUserQuestion';
 import type { Attachment, CodexSkillInput } from '../provider/attachments';
@@ -497,26 +505,6 @@ export interface ContextUsage {
 }
 
 /**
- * 直近のターンで消費したトークンの内訳（Issue #1320）。
- *
- * コンテキスト残量（`ContextUsage`）が「いま載っている総量」なのに対し、こちらは
- * 「そのターンのAPI呼び出しで何トークン投入したか」を見るための値。送信本文の文字数と
- * 突き合わせて、実行契約の再送がどれだけ入力を押し上げているかを測るのに使う。
- *
- * **Codexの値はターン厳密ではない**。`thread/tokenUsage/updated` の `last` は直近の
- * API呼び出し1回分で、1ターンが複数回の呼び出しに分かれると最後の1回しか映らない
- * （design.md §14.9）。Claude Codeの `result` イベントはターン単位の集計なので厳密。
- */
-export interface TurnTokens {
-  /** キャッシュ読み取り分を含まない新規入力トークン。 */
-  inputTokens: number | undefined;
-  /** キャッシュから読んだ入力トークン。対応しないCLIでは undefined。 */
-  cachedInputTokens: number | undefined;
-  /** 出力トークン。 */
-  outputTokens: number | undefined;
-}
-
-/**
  * 使用量と上限から表示用の値を作る。
  *
  * 上限が無い・0以下・使用量が負といった信用できない値では割合を出さない。
@@ -805,10 +793,13 @@ export interface ChatState {
   /**
    * 直近のターンで消費したトークンの内訳（Issue #1320）。まだ届いていない間は undefined。
    *
-   * 送信本文の計測（`src/orchestrator/promptMetrics.ts`）と同じ行へ並べる用途だけに使う。
-   * 画面表示には使っていない。
+   * ローカルの利用量計測と送信本文の計測に使う。画面表示には使わない。
    */
   turnTokens: TurnTokens | undefined;
+  /** Codexの累計からターン差分を求めるための基準。 */
+  codexTurnUsage?: CodexTurnUsage | undefined;
+  /** Claude Codeの処理済みresult UUID。 */
+  claudeResultIds?: ReadonlySet<string> | undefined;
   /**
    * 追加クレジット（usage credits）の状態（Claude Codeのみ、issue #204、design.md §14.38）。
    *
@@ -1749,11 +1740,20 @@ export function applyEvent(
   switch (method) {
     case 'turn/started': {
       // turnIdはトップレベルではなく turn オブジェクトの中にある（実機で確認）
-      const turnId = str(rec(params['turn'])?.['id']);
+      const turnId = str(rec(params['turn'])?.['id']) || undefined;
+      if (
+        turnId !== undefined &&
+        (turnId === state.codexTurnUsage?.turnId ||
+          state.codexTurnUsage?.completedTurnIds?.has(turnId) === true)
+      ) {
+        return state;
+      }
       return {
         ...state,
         busy: true,
-        turnId: turnId === '' ? undefined : turnId,
+        turnId,
+        turnTokens: undefined,
+        codexTurnUsage: startCodexTurnUsage(state.codexTurnUsage, turnId),
         turnFailed: false,
         turnFailureKind: undefined,
         successfulTurnSeq: undefined,
@@ -1781,6 +1781,15 @@ export function applyEvent(
     }
 
     case 'turn/completed': {
+      const completedId = str(rec(params['turn'])?.['id']) || undefined;
+      const activeId = state.codexTurnUsage?.turnId;
+      if (
+        completedId !== undefined &&
+        (state.codexTurnUsage?.completedTurnIds?.has(completedId) === true ||
+          (activeId !== undefined && completedId !== activeId))
+      ) {
+        return state;
+      }
       const summary = summarizeTurn(state.items, state.turnId);
       // 失敗はこの通知が`turn.status`で運ぶ（issue #1199）。`turn/failed`という通知は
       // Codex CLI 0.154.0の`ServerNotification`に無く、下の`turn/failed`分岐は古いCLI
@@ -1793,6 +1802,8 @@ export function applyEvent(
         ...state,
         busy: false,
         turnId: undefined,
+        turnTokens: activeId === undefined ? undefined : state.turnTokens,
+        codexTurnUsage: finishCodexTurnUsage(state.codexTurnUsage, completedId),
         turnFailed: failed,
         successfulTurnSeq: status === 'completed' ? state.turnCompletionSeq + 1 : undefined,
         turnFailureKind: failed ? classifyTurnFailure(rec(turn?.['error'])) : undefined,
@@ -1811,6 +1822,8 @@ export function applyEvent(
         ...state,
         busy: false,
         turnId: undefined,
+        turnTokens: state.codexTurnUsage?.turnId === undefined ? undefined : state.turnTokens,
+        codexTurnUsage: finishCodexTurnUsage(state.codexTurnUsage, undefined),
         turnFailed: true,
         // 古いCLI向けの分岐なので理由の区別は持たない（issue #1199）。上限かどうかは
         // `usage.limited`側の判定に委ねる
@@ -1940,31 +1953,53 @@ export function applyEvent(
       // `total` はスレッド全体の累計。コンテキストの占有量は `last` 側で、
       // 圧縮すると（実測で 21541 → 4831 のように）そちらだけが下がる
       const tokenUsage = rec(params['tokenUsage']);
-      const last = rec(tokenUsage?.['last']);
-      const usedTokens = numberOf(last?.['totalTokens']);
-      if (tokenUsage === undefined || usedTokens === undefined) {
+      if (tokenUsage === undefined) {
         return state;
       }
-      // 直近のAPI呼び出し1回分の内訳（Issue #1320）。`totalTokens` と同じ `last` の中にある。
-      // 1ターンが複数回の呼び出しに分かれると最後の1回しか映らない（design.md §14.9）
-      const turnTokens: TurnTokens = {
-        inputTokens: numberOf(last?.['inputTokens']),
-        cachedInputTokens: numberOf(last?.['cachedInputTokens']),
-        outputTokens: numberOf(last?.['outputTokens']),
-      };
-      const context = buildContextUsage(
-        usedTokens,
-        numberOf(tokenUsage['modelContextWindow']),
-        state.autoCompactLimit,
-      );
-      if (context === undefined) {
-        // 上限が読めず残量を出せない場合でも、内訳だけは計測へ回せるので残す
-        return { ...state, turnTokens };
+      const total = rec(tokenUsage['total']);
+      const last = rec(tokenUsage['last']);
+      const tracker = state.codexTurnUsage;
+      const matchesActiveTurn =
+        tracker?.turnId !== undefined &&
+        tracker.turnId === params['turnId'] &&
+        (state.threadId === undefined || state.threadId === params['threadId']);
+      const measurement = matchesActiveTurn
+        ? updateCodexTurnUsage(tracker, total, last)
+        : undefined;
+      if (matchesActiveTurn && measurement === undefined) {
+        return state;
       }
-      // セッション累計のトークン数（issue #294）。読めない更新では前の値を保つ
-      // （`account/rateLimits/updated` の usedPercent と同じ倒し方）
-      const sessionTokens = numberOf(rec(tokenUsage['total'])?.['totalTokens']);
-      return { ...state, context, turnTokens, sessionTokens: sessionTokens ?? state.sessionTokens };
+      // thread/resumeが返す履歴の累計は次のターンの基準にだけ使う。
+      const replay =
+        tracker?.acceptReplay === true && state.threadId === params['threadId']
+          ? replayCodexTurnUsage(tracker, total)
+          : undefined;
+      const usedTokens = numberOf(last?.['totalTokens']);
+      const context =
+        usedTokens === undefined
+          ? undefined
+          : buildContextUsage(
+              usedTokens,
+              numberOf(tokenUsage['modelContextWindow']),
+              state.autoCompactLimit,
+            );
+      // セッション表示とターン計測は個別に更新する。コンテキストの値は引き続きlastを使う。
+      const sessionTokens = numberOf(total?.['totalTokens']);
+      if (
+        context === undefined &&
+        sessionTokens === undefined &&
+        measurement === undefined &&
+        replay === undefined
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        context: context ?? state.context,
+        sessionTokens: sessionTokens ?? state.sessionTokens,
+        turnTokens: measurement === undefined ? state.turnTokens : measurement.tokens,
+        codexTurnUsage: measurement?.usage ?? replay ?? tracker,
+      };
     }
 
     case 'turn/plan/updated': {

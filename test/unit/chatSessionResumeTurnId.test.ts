@@ -111,3 +111,63 @@ describe('復元した会話のターンID（Issue #1155）', () => {
     expect(items.map((i) => [i.id, i.turnId])).toEqual([['ok', 'turn-3']]);
   });
 });
+
+describe('thread/resumeの利用量再送 (#2287)', () => {
+  it('応答と同時に届く履歴の累計を基準にし、過去のターンを再計上しない', async () => {
+    const lines: string[] = [];
+    const counters = (inputTokens: number, cachedInputTokens: number, outputTokens: number) => ({
+      totalTokens: inputTokens + outputTokens,
+      inputTokens,
+      cachedInputTokens,
+      outputTokens,
+    });
+    const notify = (turnId: string, total: object, last: object) => {
+      session.applyNotification('thread/tokenUsage/updated', {
+        threadId: 'th-1',
+        turnId,
+        tokenUsage: { total, last },
+      });
+    };
+    let baseline = counters(100, 30, 10);
+    let priorTurn = 'turn-2';
+    const connection = {
+      async ensureStarted() {},
+      async request(method: string) {
+        if (method === 'thread/resume') {
+          notify(priorTurn, baseline, baseline);
+          notify(priorTurn, baseline, baseline);
+        }
+        return { result: RESUME_RESULT };
+      },
+    } as unknown as AppServerConnection;
+    const log: Logger = {
+      info: (line) => lines.push(line),
+      warn() {},
+      error() {},
+      show() {},
+    };
+    const session = new ChatSession(connection, log, () => undefined);
+
+    await session.resume('th-1', undefined);
+    expect(lines).toEqual([]);
+
+    session.applyNotification('turn/started', { turn: { id: 'turn-3' } });
+    baseline = counters(145, 45, 16);
+    priorTurn = 'turn-3';
+    notify(priorTurn, baseline, counters(45, 15, 6));
+    const completed = { turn: { id: priorTurn, status: 'completed' } };
+    session.applyNotification('turn/completed', completed);
+
+    await session.resume('th-1', undefined);
+    session.applyNotification('turn/completed', completed);
+    session.applyNotification('turn/started', { turn: { id: 'turn-4' } });
+    notify('turn-4', counters(150, 45, 16), counters(5, 0, 0));
+    session.applyNotification('turn/completed', { turn: { id: 'turn-4', status: 'completed' } });
+    session.applyNotification('turn/started', { turn: { id: priorTurn } });
+    session.applyNotification('turn/completed', completed);
+    expect(lines).toEqual([
+      '[turnUsage] {"provider":"codex","outcome":"completed","input":30,"cacheRead":15,"cacheWrite":null,"output":6,"total":51}',
+      '[turnUsage] {"provider":"codex","outcome":"completed","input":5,"cacheRead":0,"cacheWrite":null,"output":0,"total":5}',
+    ]);
+  });
+});

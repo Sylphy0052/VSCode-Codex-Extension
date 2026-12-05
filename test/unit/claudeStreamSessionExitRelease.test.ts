@@ -13,15 +13,16 @@ const fakeLogger: Logger = {
 };
 
 /** `start()` まで済ませたセッションと、フェイクプロセスを返す。 */
-function createStartedSession(): {
+function createStartedSession(log: Logger = fakeLogger): {
   session: ClaudeStreamSession;
   proc: ChildProcessWithoutNullStreams;
+  writes: string[];
 } {
-  const { proc } = createFakeChildProcess();
+  const { proc, writes } = createFakeChildProcess();
   const spawnProcess: ClaudeSpawnPort = () => proc;
   const session = new ClaudeStreamSession(
     () => 'claude',
-    fakeLogger,
+    log,
     () => undefined,
     () => undefined,
     () => undefined,
@@ -34,7 +35,7 @@ function createStartedSession(): {
     sessionId: '11111111-1111-1111-1111-111111111111',
     config: emptyClaudeConfig,
   });
-  return { session, proc };
+  return { session, proc, writes };
 }
 
 // `ensureProcess()`（Issue #1835）を待ってから書き込むため、応答待ちが積まれるまで待つ
@@ -194,5 +195,176 @@ describe('ClaudeStreamSession: ターンの結果が確定した回数（issue #
     // 応答が終わっている状態でもう一度押されても、無かった完了を作らない
     session.interrupt();
     expect(session.getState().turnCompletionSeq).toBe(before + 1);
+  });
+});
+
+describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
+  const missing = { input: null, cacheRead: null, cacheWrite: null, output: null, total: null };
+  const fixture = () => {
+    const usage: unknown[] = [];
+    const started = createStartedSession({
+      ...fakeLogger,
+      info: (line) => {
+        if (line.startsWith('[turnUsage] ')) {
+          usage.push(JSON.parse(line.slice('[turnUsage] '.length)) as unknown);
+        }
+      },
+    });
+    return { ...started, usage };
+  };
+  const result = (uuid: string, input: number) =>
+    JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      uuid,
+      result: 'fixture-response',
+      usage: {
+        input_tokens: input,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        output_tokens: 0,
+      },
+    }) + '\n';
+  const echo = (uuid: string) =>
+    JSON.stringify({
+      type: 'user',
+      isReplay: true,
+      uuid,
+      message: { content: [{ type: 'text', text: 'fixture-next' }] },
+    }) + '\n';
+
+  it('result前のCLI終了を欠測1件として集計する', () => {
+    const { session, proc, usage } = fixture();
+    session.send('fixture-prompt');
+    proc.emit('exit', 1);
+    proc.emit('exit', 1);
+    expect(usage).toEqual([{ provider: 'claude', outcome: 'failed', ...missing }]);
+  });
+
+  it('中断後にresultが無い場合を欠測とし、次のターンの実測0と分ける', () => {
+    const { session, usage } = fixture();
+    session.send('fixture-prompt');
+    session.interrupt();
+    session.send('fixture-next', [], 'echo-next');
+    session.receive(echo('echo-next'));
+    session.receive(result('result-next', 0));
+    expect(usage).toEqual([
+      { provider: 'claude', outcome: 'interrupted', ...missing },
+      {
+        provider: 'claude',
+        outcome: 'completed',
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        total: 0,
+      },
+    ]);
+  });
+
+  it('中断したターンのresultが届いたら内訳を1回だけ集計する', () => {
+    const { session, proc, usage } = fixture();
+    session.send('fixture-prompt');
+    session.interrupt();
+    session.send('fixture-next', [], 'echo-next');
+    session.receive(result('result-interrupted', 9));
+    session.receive(result('result-interrupted', 9));
+    session.receive(echo('echo-next'));
+    session.receive(result('result-next', 3));
+    proc.emit('exit', 1);
+    expect(usage).toEqual([
+      {
+        provider: 'claude',
+        outcome: 'interrupted',
+        input: 9,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        total: 9,
+      },
+      {
+        provider: 'claude',
+        outcome: 'completed',
+        input: 3,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        total: 3,
+      },
+    ]);
+  });
+
+  it.each([false, true])('中断応答とエコーの順序が逆でも欠測を確定する (%s)', (echoFirst) => {
+    const { session, usage, writes } = fixture();
+    session.send('fixture-prompt');
+    session.sendOrQueue('fixture-next');
+    session.flushQueue();
+    session.interrupt();
+    const request = JSON.parse(writes.at(-1) ?? '{}') as { request_id: string };
+    const held = session.getState().held[0];
+    expect(held).toBeDefined();
+    if (echoFirst) {
+      session.receive(echo(held?.uuid ?? ''));
+    }
+    session.receive(
+      JSON.stringify({
+        type: 'control_response',
+        response: {
+          request_id: request.request_id,
+          response: { still_queued: [held?.uuid] },
+        },
+      }) + '\n',
+    );
+    if (!echoFirst) {
+      expect(usage).toEqual([]);
+      session.receive(echo(held?.uuid ?? ''));
+    }
+    session.receive(result('result-held', 7));
+    expect(usage).toEqual([
+      { provider: 'claude', outcome: 'interrupted', ...missing },
+      {
+        provider: 'claude',
+        outcome: 'completed',
+        input: 7,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        total: 7,
+      },
+    ]);
+  });
+
+  it('中断後の次の入力がエコーされる前にCLIが落ちたら欠測を2件記録する', () => {
+    const { session, proc, usage } = fixture();
+    session.send('fixture-prompt');
+    session.interrupt();
+    session.send('fixture-next');
+    proc.emit('exit', 1);
+    expect(usage).toEqual([
+      { provider: 'claude', outcome: 'interrupted', ...missing },
+      { provider: 'claude', outcome: 'failed', ...missing },
+    ]);
+  });
+
+  it('中断したターンの遅延resultを計上しても次のターンの失敗は記録する', () => {
+    const { session, proc, usage } = fixture();
+    session.send('fixture-prompt');
+    session.interrupt();
+    session.send('fixture-next', [], 'echo-next');
+    session.receive(result('result-interrupted', 9));
+    session.receive(echo('echo-next'));
+    proc.emit('exit', 1);
+    expect(usage).toEqual([
+      {
+        provider: 'claude',
+        outcome: 'interrupted',
+        input: 9,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        total: 9,
+      },
+      { provider: 'claude', outcome: 'failed', ...missing },
+    ]);
   });
 });

@@ -7,6 +7,15 @@ import { isEffortToken } from '../codex/modelCatalog';
 import { killWithEscalation } from '../process/childProcess';
 import { canWriteStdin, guardStdinErrors } from '../process/stdinSafety';
 import {
+  readClaudeTurnTokens,
+  sumTokenCounts,
+  tokenCount,
+  tokenLogFields,
+  uncachedInput,
+  type TurnTokens,
+} from '../provider/turnUsage';
+import { consumeNdjson } from '../util/ndjson';
+import {
   HeadlessSlotLock,
   priorityRank,
   type HeadlessPriority,
@@ -142,6 +151,7 @@ export const CODEX_CONFIG_OVERRIDES = [
  *
  * - `--sandbox read-only`: ローカルへの書き込みを塞ぐ。**読み取りは止まらない**ため、
  *   これ単体を隔離の根拠にしない（`CODEX_DENIED_FEATURES`を参照）。
+ * - `--json`: ターン終了イベントの利用量を読む。
  * - `--ephemeral`: セッションファイルを残さない。毎回statelessという方針と一致する。
  * - `--ignore-user-config`: Claudeの`--setting-sources ""`に相当する汚染対策。
  * - `--skip-git-repo-check`: リポジトリの外でも走らせられるようにする。
@@ -164,6 +174,7 @@ export function buildCodexHeadlessArgs(model: string, outputFile: string, effort
     '--ephemeral',
     '--ignore-user-config',
     '--skip-git-repo-check',
+    '--json',
     ...denyArgs,
     ...configArgs,
     ...modelArgs,
@@ -272,6 +283,7 @@ export async function runHeadlessPromptDetailed(
   const cached = cacheKey === undefined ? undefined : readCache(cacheKey);
   if (cached !== undefined) {
     recordCall(kind, 'cache', 0, 0);
+    recordUsage(deps, 'cache');
     return cached;
   }
   const outcome = await enqueue(deps, prompt, kind);
@@ -308,6 +320,7 @@ let runningCount = 0;
 function enqueue(deps: HeadlessCliDeps, prompt: string, kind: string): Promise<HeadlessOutcome> {
   return new Promise((resolve) => {
     if (deps.signal?.aborted === true) {
+      recordUsage(deps, 'aborted');
       resolve({ ok: false, reason: 'process-error' });
       return;
     }
@@ -315,7 +328,8 @@ function enqueue(deps: HeadlessCliDeps, prompt: string, kind: string): Promise<H
       const index = waiting.indexOf(request);
       if (index >= 0) {
         waiting.splice(index, 1);
-        resolve({ ok: false, reason: 'process-error' });
+        recordUsage(deps, 'aborted');
+        request.settle({ ok: false, reason: 'process-error' });
         // 待ち印を外すため。高い段の待ちが消えたら、他のウィンドウへすぐ知らせる
         drain();
       }
@@ -337,6 +351,7 @@ function enqueue(deps: HeadlessCliDeps, prompt: string, kind: string): Promise<H
         const [old] = waiting.splice(index, 1);
         if (old !== undefined) {
           recordCall(old.kind, 'coalesced', Date.now() - old.enqueuedAt, 0);
+          recordUsage(old.deps, 'coalesced');
           old.settle({ ok: false, reason: 'process-error', superseded: true });
         }
       }
@@ -497,7 +512,11 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
     }
   }, PREEMPT_POLL_MS);
   watcher.unref?.();
-  const run = deps.provider === 'claude' ? runClaude(runDeps, prompt) : runCodex(runDeps, prompt);
+  const usage: ProcessUsage = { launched: false };
+  const run =
+    deps.provider === 'claude'
+      ? runClaude(runDeps, prompt, usage)
+      : runCodex(runDeps, prompt, usage);
   void run
     .catch((): HeadlessOutcome => ({ ok: false, reason: 'process-error' }))
     .then((outcome) => {
@@ -509,6 +528,18 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
         preempted ? 'preempted' : outcome.ok ? 'ok' : outcome.reason,
         startedAt - request.enqueuedAt,
         Date.now() - startedAt,
+      );
+      recordUsage(
+        deps,
+        outcome.ok
+          ? 'ok'
+          : preempted
+            ? 'preempted'
+            : deps.signal?.aborted === true
+              ? 'aborted'
+              : outcome.reason,
+        usage,
+        request.preemptions > 0,
       );
       if (preempted) {
         requeuePreempted(request);
@@ -539,6 +570,7 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
 function requeuePreempted(request: QueuedRequest): void {
   const key = request.deps.coalesceKey;
   if (key !== undefined && waiting.some((r) => r.deps.coalesceKey === key)) {
+    recordUsage(request.deps, 'coalesced');
     request.settle({ ok: false, reason: 'process-error', superseded: true });
     return;
   }
@@ -603,6 +635,37 @@ function recordCall(kind: string, result: string, waitMs: number, runMs: number)
   );
 }
 
+interface ProcessUsage {
+  launched: boolean;
+  tokens?: TurnTokens | undefined;
+}
+
+type UsageOutcome = 'ok' | 'cache' | 'coalesced' | 'aborted' | 'preempted' | HeadlessFailureReason;
+
+function recordUsage(
+  deps: HeadlessCliDeps,
+  outcome: UsageOutcome,
+  usage?: ProcessUsage,
+  retry = false,
+): void {
+  const launched = usage?.launched === true;
+  const interrupted = outcome === 'aborted' || outcome === 'preempted' || outcome === 'timeout';
+  headlessLog?.(
+    `[auxUsage] ${JSON.stringify({
+      provider: deps.provider,
+      purpose: deps.kind ?? 'unknown',
+      outcome,
+      launches: Number(launched),
+      skipped: Number(
+        outcome === 'cache' || outcome === 'coalesced' || (outcome === 'aborted' && !launched),
+      ),
+      interrupted: Number(launched && interrupted),
+      retries: Number(launched && retry),
+      ...tokenLogFields(usage?.tokens),
+    })}`,
+  );
+}
+
 /** テスト用: 順番待ち・キャッシュ・回数を初期状態へ戻す。 */
 export function resetHeadlessCliStateForTest(): void {
   waiting.length = 0;
@@ -617,44 +680,104 @@ export function resetHeadlessCliStateForTest(): void {
   callCounts.clear();
 }
 
-async function runClaude(deps: HeadlessCliDeps, prompt: string): Promise<HeadlessOutcome> {
+async function runClaude(
+  deps: HeadlessCliDeps,
+  prompt: string,
+  usage: ProcessUsage,
+): Promise<HeadlessOutcome> {
   const result = await runProcess(
     deps.executable,
     buildClaudeHeadlessArgs(deps.model, deps.effort),
     prompt,
     deps.timeoutMs,
+    usage,
     undefined,
     deps.signal,
   );
+  const parsed = parseObject(result.stdout);
+  usage.tokens = readClaudeTurnTokens(parsed?.['usage']);
   if (!result.ok) {
     // 打ち切りは利用者が止めた結果であり、CLIの不調ではない。警告として残さない
     if (deps.signal?.aborted !== true) {
       deps.logWarn?.('claudeのヘッドレス実行が応答しませんでした');
     }
-    return result;
+    return { ok: false, reason: result.reason };
   }
-  const body = readClaudeResult(result.text);
+  const body = claudeResultText(result.stdout, parsed);
   // `result`が空文字だった場合も「何も返らなかった」として扱う
   return body === undefined ? { ok: false, reason: 'process-error' } : { ok: true, text: body };
 }
 
-/** `--output-format json` の応答から本文（`result`）だけを取り出す。 */
-export function readClaudeResult(stdout: string): string | undefined {
+function parseObject(text: string): Record<string, unknown> | undefined {
   try {
-    const parsed: unknown = JSON.parse(stdout);
-    if (typeof parsed === 'object' && parsed !== null) {
-      const value = (parsed as Record<string, unknown>)['result'];
-      if (typeof value === 'string') {
-        return value;
-      }
-    }
+    return asObject(JSON.parse(text));
   } catch {
-    // JSONでなければ本文そのものとして扱う（出力形式が変わっても壊さない）
+    return undefined;
   }
-  return stdout.trim() === '' ? undefined : stdout;
 }
 
-async function runCodex(deps: HeadlessCliDeps, prompt: string): Promise<HeadlessOutcome> {
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** `--output-format json` の応答から本文（`result`）だけを取り出す。 */
+export function readClaudeResult(stdout: string): string | undefined {
+  return claudeResultText(stdout, parseObject(stdout));
+}
+
+function claudeResultText(
+  stdout: string,
+  result: Record<string, unknown> | undefined,
+): string | undefined {
+  const text = result?.['result'];
+  return typeof text === 'string' ? text : stdout.trim() === '' ? undefined : stdout;
+}
+
+function readCodexOutput(stdout: string): {
+  text: string | undefined;
+  tokens: TurnTokens | undefined;
+} {
+  const { values } = consumeNdjson(`${stdout}\n`);
+  let text: string | undefined;
+  let tokens: TurnTokens | undefined;
+  let completed = false;
+  for (const event of values) {
+    if (event['type'] === 'item.completed') {
+      const item = asObject(event['item']);
+      if (item?.['type'] === 'agent_message' && typeof item['text'] === 'string') {
+        text = item['text'];
+      }
+    } else if (event['type'] === 'turn.completed' && !completed) {
+      completed = true;
+      const fields = asObject(event['usage']);
+      const input = tokenCount(fields?.['input_tokens']);
+      const cacheRead = tokenCount(fields?.['cached_input_tokens']);
+      const cacheWrite = tokenCount(fields?.['cache_write_input_tokens']);
+      const output = tokenCount(fields?.['output_tokens']);
+      // execは通知が無い場合にも0で埋めたusageを返す。全0では実測値と区別できない。
+      if (
+        [input, cacheRead, cacheWrite, output].some((count) => count !== undefined && count > 0)
+      ) {
+        tokens = {
+          inputTokens: uncachedInput(input, cacheRead),
+          cachedInputTokens: cacheRead,
+          cacheWriteInputTokens: cacheWrite,
+          outputTokens: output,
+          totalTokens: sumTokenCounts(input, output),
+        };
+      }
+    }
+  }
+  return { text, tokens };
+}
+
+async function runCodex(
+  deps: HeadlessCliDeps,
+  prompt: string,
+  usage: ProcessUsage,
+): Promise<HeadlessOutcome> {
   const dir = await mkdtemp(join(tmpdir(), 'loop-headless-'));
   const outputFile = join(dir, `${randomUUID()}.txt`);
   try {
@@ -665,21 +788,27 @@ async function runCodex(deps: HeadlessCliDeps, prompt: string): Promise<Headless
       buildCodexHeadlessArgs(deps.model, outputFile, deps.effort),
       prompt,
       deps.timeoutMs,
+      usage,
       dir,
       deps.signal,
     );
+    const parsed = readCodexOutput(result.stdout);
+    usage.tokens = parsed.tokens;
     if (!result.ok) {
       if (deps.signal?.aborted !== true) {
         deps.logWarn?.('codexのヘッドレス実行が応答しませんでした');
       }
-      return result;
+      return { ok: false, reason: result.reason };
     }
     const written = await readFile(outputFile, 'utf8').catch(() => '');
-    return { ok: true, text: written.trim() === '' ? result.text : written };
+    return { ok: true, text: written.trim() === '' ? (parsed.text ?? '') : written };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
+
+type ProcessResult =
+  { ok: true; stdout: string } | { ok: false; reason: HeadlessFailureReason; stdout: string };
 
 /**
  * プロンプトを標準入力から渡してCLIを1回だけ実行し、標準出力を返す。
@@ -696,23 +825,25 @@ function runProcess(
   args: string[],
   stdin: string,
   timeoutMs: number,
+  usage: ProcessUsage,
   cwd?: string,
   signal?: AbortSignal,
-): Promise<HeadlessOutcome> {
+): Promise<ProcessResult> {
   return new Promise((resolve) => {
     // 起動前に既に打ち切られていれば、プロセスを作らずに返す
     if (signal?.aborted === true) {
-      resolve({ ok: false, reason: 'process-error' });
+      resolve({ ok: false, reason: 'process-error', stdout: '' });
       return;
     }
     const proc = spawn(executable, args, {
       stdio: ['pipe', 'pipe', 'ignore'],
       ...(cwd === undefined ? {} : { cwd }),
     });
+    usage.launched = proc.pid !== undefined;
     let stdout = '';
     let settled = false;
 
-    const finish = (value: HeadlessOutcome): void => {
+    const finish = (value: ProcessResult): void => {
       if (settled) {
         return;
       }
@@ -723,7 +854,7 @@ function runProcess(
       killWithEscalation(proc);
       resolve(value);
     };
-    const fail = (reason: HeadlessFailureReason): void => finish({ ok: false, reason });
+    const fail = (reason: HeadlessFailureReason): void => finish({ ok: false, reason, stdout });
 
     // 打ち切りは時間切れとは分けて`process-error`にする。時間切れなら設定を延ばす、が
     // 次の手になるが、打ち切りは利用者が止めただけで設定は関係ない
@@ -732,12 +863,12 @@ function runProcess(
 
     const timer = setTimeout(() => fail('timeout'), timeoutMs);
 
-    proc.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8');
+    proc.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
     });
     proc.on('error', () => fail('process-error'));
     proc.on('close', (code) => {
-      finish(code === 0 ? { ok: true, text: stdout } : { ok: false, reason: 'process-error' });
+      finish(code === 0 ? { ok: true, stdout } : { ok: false, reason: 'process-error', stdout });
     });
 
     // 起動後に相手が終了した状態への書き込みで飛ぶEPIPE等は、ここで捕まえないと

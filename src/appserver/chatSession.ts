@@ -1,3 +1,5 @@
+import { formatTurnUsageLine } from '../provider/turnUsage';
+import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
 import type { Logger } from '../log';
 import { isBlockedByReview, readAutoApprovalReview } from './autoApprovalReview';
@@ -224,6 +226,8 @@ export class ChatSession {
     this.update({
       ...this.state,
       threadId,
+      turnTokens: undefined,
+      codexTurnUsage: NEW_CODEX_TURN_USAGE,
       ...(startedModel === undefined
         ? {}
         : { observedModel: { model: startedModel, source: 'threadStart' as const } }),
@@ -252,6 +256,14 @@ export class ChatSession {
       ...this.state,
       threadId,
       restore: { state: 'loading', message: undefined },
+      turnTokens: undefined,
+      codexTurnUsage: {
+        acceptReplay: true,
+        completedTurnIds:
+          this.state.threadId === threadId
+            ? this.state.codexTurnUsage?.completedTurnIds
+            : undefined,
+      },
     });
     await this.connection.ensureStarted();
     const params: Record<string, unknown> = {
@@ -848,6 +860,21 @@ export class ChatSession {
     }
     const next = applyEvent(this.state, method, params);
     if (next !== this.state) {
+      if (next.turnCompletionSeq !== this.state.turnCompletionSeq) {
+        const turn = params['turn'];
+        const interrupted =
+          typeof turn === 'object' &&
+          turn !== null &&
+          'status' in turn &&
+          turn.status === 'interrupted';
+        this.log.info(
+          formatTurnUsageLine(
+            'codex',
+            next.turnFailed ? 'failed' : interrupted ? 'interrupted' : 'completed',
+            next.turnTokens,
+          ),
+        );
+      }
       this.update(next);
     }
   }
@@ -1021,11 +1048,17 @@ export class ChatSession {
     if (!hasOutstandingTurn) {
       return;
     }
+    this.log.info(formatTurnUsageLine('codex', 'failed', undefined));
     this.update({
       ...this.state,
       busy: false,
       turnId: undefined,
       turnFailed: true,
+      turnTokens: undefined,
+      codexTurnUsage: {
+        completedTurnIds: finishCodexTurnUsage(this.state.codexTurnUsage, this.state.turnId)
+          .completedTurnIds,
+      },
       // 走っていたターンが「失敗として確定した」（issue #939）。`turn/completed`を
       // 受け取れないと確定した経路なので、ここが唯一の確定点になる
       turnCompletionSeq: this.state.turnCompletionSeq + 1,

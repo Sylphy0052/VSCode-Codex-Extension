@@ -1,3 +1,4 @@
+import { readClaudeTurnTokens } from '../provider/turnUsage';
 import {
   appendNotice,
   appendTodoSnapshot,
@@ -597,21 +598,13 @@ function contextFromAssistant(
  * （作業記録の成果行に使う。`turnEditedFiles` は tool_use から積んだものをそのまま使う）。
  */
 function applyResult(state: ChatState, event: Record<string, unknown>): ChatState {
+  const resultId = str(event['uuid']);
+  const resultIds = state.claudeResultIds;
+  if (resultId !== '' && resultIds?.has(resultId) === true) {
+    return state;
+  }
   const subtype = str(event['subtype']);
   const failed = event['is_error'] === true || (subtype !== '' && subtype !== 'success');
-  // そのターンのトークン内訳（Issue #1320）。`result` はターン単位の集計なので、
-  // Codexの `last`（直近のAPI呼び出し1回分）と違ってターンと1対1で対応する。
-  // キャッシュ読み取り分は `cache_read_input_tokens`、初回書き込み分は
-  // `cache_creation_input_tokens` に分かれて来るため、投入量として両方を足す
-  const usage = rec(event['usage']);
-  const turnTokens =
-    usage === undefined
-      ? state.turnTokens
-      : {
-          inputTokens: num(usage['input_tokens']),
-          cachedInputTokens: cachedInputTokensOf(usage),
-          outputTokens: num(usage['output_tokens']),
-        };
   // 取り込み待ちの指示が残っていれば、CLIはそれを次のターンとして続けて処理する
   // （Issue #2022）。応答中のままにし、待ち行列の次の指示を先に送らせない
   const continuing = state.held.length > 0;
@@ -623,7 +616,8 @@ function applyResult(state: ChatState, event: Record<string, unknown>): ChatStat
     successfulTurnSeq:
       subtype === 'success' && !failed && !continuing ? state.turnCompletionSeq + 1 : undefined,
     turnResultText: str(event['result']),
-    turnTokens,
+    turnTokens: readClaudeTurnTokens(event['usage']),
+    claudeResultIds: resultId === '' ? resultIds : new Set(resultIds).add(resultId),
     // ターンの結果が確定した（issue #939）。Codexの `turn/completed` に対応する
     turnCompletionSeq: continuing ? state.turnCompletionSeq : state.turnCompletionSeq + 1,
   };

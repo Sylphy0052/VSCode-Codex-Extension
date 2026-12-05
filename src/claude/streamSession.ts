@@ -1,3 +1,4 @@
+import { formatTurnUsageLine } from '../provider/turnUsage';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { ApprovalDecision } from '../appserver/approvals';
@@ -172,6 +173,12 @@ export class ClaudeStreamSession {
   private readonly outgoing = new Map<string, Outgoing>();
   /** 取り込み待ちがあるため、`interrupt()`がターンの確定を中断の応答まで見送った（Issue #2022）。 */
   private interruptDeferred = false;
+  /** 中断後にもresultが届くことがあるため、欠測の記録は次のターンかプロセス終了まで待つ。 */
+  private interruptedUsagePending = false;
+  /** 中断の直後に送った発言をCLIが取り込んだことを見分ける。 */
+  private interruptedUsageBoundary: string | undefined;
+  /** 中断応答より先にエコーされた取り込み待ちの発言。 */
+  private readonly earlyInterruptEchoes = new Set<string>();
   /** 承認要求が一度でも届いたか。届かない構成を利用者へ知らせるために見る。 */
   private sawApprovalRequest = false;
   private handshakeDone = false;
@@ -426,6 +433,7 @@ export class ClaudeStreamSession {
     // 解放しておく。現状の呼び出し方では各Mapは常に空のため、この呼び出しは実質no-op
     // （issue #355のレビュー指摘: 断定していた「複数回呼ばれる」根拠が誤りだったため
     // 訂正）。
+    this.recordUnfinishedTurnUsage();
     this.releasePendingWaiters();
     // 分岐先のtranscriptは最初のresultまで無い。それまでの再起動は元idからの分岐でやり直す
     this.pendingFork =
@@ -669,6 +677,7 @@ export class ClaudeStreamSession {
       s.threadId !== undefined &&
       s.restore === undefined &&
       !s.busy &&
+      this.interruptedUsageBoundary === undefined &&
       s.approvals.length === 0 &&
       s.prompts.length === 0 &&
       s.queued.length === 0 &&
@@ -786,6 +795,7 @@ export class ClaudeStreamSession {
   private finishSuspend(): void {
     this.lifecycle = 'suspended';
     this.buffer = '';
+    this.recordUnfinishedTurnUsage();
     this.releasePendingWaiters();
     this.update({
       ...this.state,
@@ -1708,6 +1718,10 @@ export class ClaudeStreamSession {
     if (this.proc === undefined) {
       throw new Error('セッションが起動していません');
     }
+    if (this.interruptedUsagePending && !this.state.busy) {
+      uuid ??= randomUUID();
+      this.interruptedUsageBoundary = uuid;
+    }
     this.update({ ...this.state, busy: true, turnFailed: false });
     this.write(buildUserMessage(text, attachments, uuid));
   }
@@ -1788,6 +1802,9 @@ export class ClaudeStreamSession {
       return;
     }
     this.write(buildControlRequest(this.claim('interrupt'), { subtype: 'interrupt' }));
+    if (updateState && this.state.busy) {
+      this.interruptedUsagePending = true;
+    }
     // 取り込み待ちの指示は中断しても捨てられない（Issue #2022）。CLIは`interrupt`の応答の
     // `still_queued`にそのuuidを返し、中断の直後に次のターンとして処理する（実測: CLI 2.1.296）。
     // 残っている間は応答中のままにする（`result`での扱いと同じ）。CLIが持っていない分は
@@ -1801,6 +1818,7 @@ export class ClaudeStreamSession {
       this.update({
         ...this.state,
         busy: false,
+        turnTokens: undefined,
         turnCompletionSeq: this.state.busy
           ? this.state.turnCompletionSeq + 1
           : this.state.turnCompletionSeq,
@@ -1884,6 +1902,14 @@ export class ClaudeStreamSession {
       // しまう（後続の一括解放で待機自体は解けるが、本来成功していたターンが失敗扱いへ
       // すり替わってしまう）。
       for (const event of values) {
+        if (
+          this.interruptedUsageBoundary !== undefined &&
+          event['type'] === 'user' &&
+          event['isReplay'] === true &&
+          event['uuid'] === this.interruptedUsageBoundary
+        ) {
+          this.recordMissingInterruptedUsage();
+        }
         // コマンドの増減。CLIは差分ではなく一覧を押し付けてくるので入れ替える
         const changed = readCommandsChanged(event);
         if (changed !== undefined) {
@@ -1930,6 +1956,31 @@ export class ClaudeStreamSession {
         const wasBusy = this.state.busy;
         const next = applyStreamEvent(this.state, event);
         if (next !== this.state) {
+          if (event['type'] === 'result') {
+            const outcome = this.interruptedUsagePending
+              ? 'interrupted'
+              : next.turnFailed
+                ? 'failed'
+                : 'completed';
+            if (!this.interruptedUsagePending) {
+              this.interruptedUsageBoundary = undefined;
+            }
+            this.interruptedUsagePending = false;
+            this.earlyInterruptEchoes.clear();
+            this.log.info(formatTurnUsageLine('claude', outcome, next.turnTokens));
+          } else if (
+            this.interruptedUsagePending &&
+            next.held.length < this.state.held.length &&
+            typeof event['uuid'] === 'string'
+          ) {
+            if (this.interruptDeferred) {
+              this.earlyInterruptEchoes.add(event['uuid']);
+            } else {
+              // 中断応答後、取り込み待ちの指示がエコーされたら次のターンが始まっている。
+              this.interruptedUsageBoundary ??= event['uuid'];
+              this.recordMissingInterruptedUsage();
+            }
+          }
           this.update(next);
         }
         // ターンが終わるたびに読み直す。圧縮の効果もここで表示へ反映される
@@ -2059,6 +2110,14 @@ export class ClaudeStreamSession {
     const stillQueued = new Set(
       Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : [],
     );
+    const echoed = deferred
+      ? [...this.earlyInterruptEchoes].find((id) => stillQueued.has(id))
+      : undefined;
+    if (echoed !== undefined) {
+      this.interruptedUsageBoundary ??= echoed;
+      this.recordMissingInterruptedUsage();
+    }
+    this.earlyInterruptEchoes.clear();
     const held = this.state.held.filter((m) => stillQueued.has(m.uuid));
     if (held.length > 0 || !deferred) {
       if (held.length !== this.state.held.length) {
@@ -2071,6 +2130,7 @@ export class ClaudeStreamSession {
       ...this.state,
       held,
       busy: false,
+      turnTokens: undefined,
       turnCompletionSeq: this.state.busy
         ? this.state.turnCompletionSeq + 1
         : this.state.turnCompletionSeq,
@@ -2224,6 +2284,9 @@ export class ClaudeStreamSession {
   }
 
   private update(next: ChatState): void {
+    if (!this.state.busy && next.busy && this.interruptedUsageBoundary === undefined) {
+      this.recordMissingInterruptedUsage();
+    }
     this.state = next;
     this.onChange(next);
     // 総量が上限を超えていれば古いツール出力をディスクへ移す（issue #1325）。書き出しは
@@ -2268,10 +2331,12 @@ export class ClaudeStreamSession {
    * チャット画面の外周が黄色（バックグラウンド実行中）のままになる。
    */
   private stateAfterProcessGone(): ChatState {
+    this.recordUnfinishedTurnUsage(true);
     return {
       ...this.state,
       busy: false,
       turnFailed: true,
+      turnTokens: undefined,
       // CLIが消えれば取り込み待ちの指示も届かない（Issue #2022）
       held: [],
       // 走っていたターンが「失敗として確定した」（issue #939）。`result`を受け取れない
@@ -2286,6 +2351,26 @@ export class ClaudeStreamSession {
       // 次に起動するまで効いている承認方法は無い。画面はタブの値を出す（Issue #1888）
       permissionMode: undefined,
     };
+  }
+
+  private recordMissingInterruptedUsage(): void {
+    if (!this.interruptedUsagePending) {
+      return;
+    }
+    this.interruptedUsagePending = false;
+    this.earlyInterruptEchoes.clear();
+    this.log.info(formatTurnUsageLine('claude', 'interrupted', undefined));
+  }
+
+  private recordUnfinishedTurnUsage(includeBusy = false): void {
+    const outstanding =
+      this.interruptedUsageBoundary !== undefined ||
+      (includeBusy && this.state.busy && !this.interruptedUsagePending);
+    this.recordMissingInterruptedUsage();
+    this.interruptedUsageBoundary = undefined;
+    if (outstanding) {
+      this.log.info(formatTurnUsageLine('claude', 'failed', undefined));
+    }
   }
 
   /**
@@ -2351,6 +2436,7 @@ export class ClaudeStreamSession {
   }
 
   dispose(): void {
+    this.recordUnfinishedTurnUsage();
     this.releasePendingWaiters();
     // 休止の段階を待つ呼び出しは、`proc`が無いまま`running`でも`resumeFailed`でもなく残り得る。
     // 再開に失敗したのではないため`resumeFailed`にはしない（送信の文言が変わってしまう）
