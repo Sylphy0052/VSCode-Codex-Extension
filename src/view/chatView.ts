@@ -3350,6 +3350,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
     this.maybeAutoReply(entry, state, turnFinished);
+    this.observeOrdinaryCloseHint(
+      entry,
+      turnFinished,
+      this.isTaskManagedThread,
+      () => readConfig().executablePath,
+      () => this.postState(entry),
+      this.log,
+    );
     // ターンの完了を見て次の指示を送るため、描画より先にループへ渡す
     entry.loop.observe(state);
     this.postState(entry);
@@ -3413,6 +3421,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    */
   refreshReflex(): void {
     for (const entry of this.allPanels()) {
+      this.cancelOrdinaryCloseHintOnSettingsChange(entry);
       // タブ単位で上書きしたタブ（Issue #1505）はグローバル設定の変更で表示を変えない
       void entry.panel?.webview.postMessage({
         type: 'reflex',

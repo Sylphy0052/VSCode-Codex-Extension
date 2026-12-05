@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code のセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1205.4",
+  "version": "2026.1205.5",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -1538,7 +1538,7 @@
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "markdownDescription": "Reflexモード（`#agent.chat.reflex.enabled#`）が有効のとき、この機能だけを止めるには `false` にする。Reflexモードが無効なら、この値によらず判定しない。オーケストレーターへの問いを、ユーザーが答えるべきか、オーケストレーターが自分で決めてよいかをReflex判定（issue #1708）で振り分ける。対象は、オーケストレータモードの工程の質問と関門、ワークフローの `ask_user`、オーケストレーターのターン末の問いかけと `AskUserQuestion`・`stop_stage`、承認の自動許可から外していたPRのmergeとリモートブランチの削除（Issue #1771）。オーケストレーターへ回すのは「オーケストレーター」の確率が `#agent.chat.answererJudge.threshold#` 以上のときだけで、オーケストレーターが決められなければユーザーへ回す。判定が失敗・時間切れのときはユーザーへ回す。secretsか破壊的操作に関わる質問（escalationの `destructiveOperation`・`secrets` を含む）は判定せずユーザーへ回す（Issue #1771）。"
+          "markdownDescription": "Reflexモード（`#agent.chat.reflex.enabled#`）が有効のとき、この機能だけを止めるには `false` にする。Reflexモードが無効なら、この値によらず判定しない。オーケストレーターへの問いを、ユーザーが答えるべきか、オーケストレーターが自分で決めてよいかをReflex判定（issue #1708）で振り分ける。対象は、オーケストレータモードの工程の質問と関門、ワークフローの `ask_user`、オーケストレーターのターン末の問いかけと `AskUserQuestion`・`stop_stage`、承認の自動許可から外していたPRのmergeとリモートブランチの削除（Issue #1771）。通常チャットでは依頼の完了を確かめる終了案内の判定にも使う。オーケストレーターへ回すのは「オーケストレーター」の確率が `#agent.chat.answererJudge.threshold#` 以上のときだけで、オーケストレーターが決められなければユーザーへ回す。判定が失敗・時間切れのときはユーザーへ回す。secretsか破壊的操作に関わる質問（escalationの `destructiveOperation`・`secrets` を含む）は判定せずユーザーへ回す（Issue #1771）。"
         },
         "agent.chat.answererJudge.threshold": {
           "type": "number",
