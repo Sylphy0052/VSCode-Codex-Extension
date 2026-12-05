@@ -45,10 +45,40 @@ export function chatScript(
    * （対象は直前の発言のturnId）。`chatShared.ts` の `ChatShellOptions.showTurnFork` 参照。
    */
   showTurnFork = false,
+  restoreHiddenView = false,
 ): string {
   return `
   const vscode = acquireVsCodeApi();
   const el = (id) => document.getElementById(id);
+  const RESTORE_HIDDEN_VIEW = ${restoreHiddenView};
+  function saveComposerDraft() {
+    if (RESTORE_HIDDEN_VIEW) {
+      vscode.postMessage({ type: 'saveComposerDraft', text: el('input').value });
+    }
+  }
+  let chatFormDrafts;
+  function restoreChatForm(key, card) {
+    if (!RESTORE_HIDDEN_VIEW) return;
+    // 伏せ字の回答は画面にだけ保持し、下書きとしてホストへ送らない。
+    const fields = [...card.querySelectorAll('input:not([type=password]), select, textarea')];
+    const values = chatFormDrafts?.[key];
+    const isChoice = (field) => field.type === 'radio' || field.type === 'checkbox';
+    if (Array.isArray(values)) {
+      delete chatFormDrafts[key];
+      fields.forEach((field, index) => {
+        const value = values[index];
+        if (isChoice(field) && typeof value === 'boolean') field.checked = value;
+        else if (!isChoice(field) && typeof value === 'string') field.value = value;
+      });
+    }
+    const save = (event) => {
+      if (!fields.includes(event.target)) return;
+      const values = fields.map((field) => isChoice(field) ? field.checked : field.value);
+      vscode.postMessage({ type: 'saveChatForm', key, values });
+    };
+    card.addEventListener('input', save);
+    card.addEventListener('change', save);
+  }
   /**
    * webviewのstateを部分更新する。stateはスレッドIDと設定の開閉を相乗りさせているため、
    * setStateで丸ごと置き換えると片方が消える。
@@ -347,6 +377,7 @@ export function chatScript(
     const wrap = document.createElement('div');
     const kindClass = CLASS_OF[item.kind] || '';
     wrap.className = 'item ' + kindClass;
+    if (RESTORE_HIDDEN_VIEW) wrap.dataset.chatItemId = item.id;
 
     const head = document.createElement('div');
     head.className = 'head';
@@ -1597,6 +1628,7 @@ export function chatScript(
       const existing = askUserQuestionNodes.get(key);
       if (existing) return existing;
       const node = renderAskUserQuestion(approval);
+      restoreChatForm('approval:' + key, node);
       askUserQuestionNodes.set(key, node);
       return node;
     }
@@ -2189,6 +2221,7 @@ export function chatScript(
         continue;
       }
       const created = renderPrompt(prompt);
+      restoreChatForm('prompt:' + id, created);
       created.dataset.requestId = id;
       if (created.applyPromptErrors) created.applyPromptErrors(prompt.errors);
       next.push(created);
@@ -2543,6 +2576,62 @@ export function chatScript(
     return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   }
 
+  let positionToRestore;
+  let positionLayoutRetry;
+  let savedPosition;
+  function isLogAtBottom(log) {
+    return log.scrollHeight - log.scrollTop - log.clientHeight <= 1;
+  }
+
+  function saveChatPosition(log) {
+    if (!RESTORE_HIDDEN_VIEW || positionToRestore || positionLayoutRetry || !nodes.size || !log.clientHeight) return;
+    // 末尾へ追従する際の余裕幅を、保存する位置の丸めには使わない。
+    const atBottom = isLogAtBottom(log);
+    const position = { top: atBottom ? 0 : log.scrollTop, atBottom };
+    if (!atBottom) {
+      // 最初に見える発言を基準にする。再描画で発言の高さが変わっても同じ箇所に戻れる。
+      const viewportTop = log.getBoundingClientRect().top;
+      const children = log.children;
+      let first = 0;
+      let end = children.length;
+      while (first < end) {
+        const middle = Math.floor((first + end) / 2);
+        if (children[middle].getBoundingClientRect().bottom <= viewportTop) first = middle + 1;
+        else end = middle;
+      }
+      const anchor = children[first];
+      if (anchor?.dataset.chatItemId !== undefined) {
+        position.anchor = anchor.dataset.chatItemId;
+        position.offset = viewportTop - anchor.getBoundingClientRect().top;
+      }
+    }
+    if (JSON.stringify(position) === savedPosition) return;
+    savedPosition = JSON.stringify(position);
+    vscode.postMessage(Object.assign({ type: 'saveChatPosition' }, position));
+  }
+
+  function restoreChatPosition(log, position, waitForLayout = true) {
+    if (position.atBottom) {
+      log.scrollTop = log.scrollHeight;
+      return;
+    }
+    const anchor = nodes.get(position.anchor)?.wrap;
+    const top = anchor
+      ? log.scrollTop + anchor.getBoundingClientRect().top - log.getBoundingClientRect().top + position.offset
+      : position.top;
+    log.scrollTop = top;
+    if (waitForLayout && anchor && log.scrollTop + 1 < top) {
+      // 画面外の発言が仮の高さだと末尾で丸められる。表示範囲の描画後にもう一度合わせる。
+      positionLayoutRetry = position;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (positionLayoutRetry !== position) return;
+        positionLayoutRetry = undefined;
+        if (isLogAtBottom(log)) restoreChatPosition(log, position, false);
+        updateScrollNavigation();
+      }));
+    }
+  }
+
   // 一番下から離れているときだけ「一番下へ」ボタンを出す
   function updateScrollToBottomVisibility() {
     el('scrollToBottom').hidden = isLogNearBottom(el('log'));
@@ -2681,7 +2770,12 @@ export function chatScript(
     renderStatus(state);
     // todos/queue/backgroundTerminals等、#logと高さを取り合う兄弟要素の描画が
     // 全部済んでからでないと、#logの実際の最下部（clientHeight）が確定しない
-    if (atBottom) log.scrollTop = log.scrollHeight;
+    if (positionToRestore && nodes.size > 0) {
+      restoreChatPosition(log, positionToRestore);
+      positionToRestore = undefined;
+    } else if (atBottom) {
+      log.scrollTop = log.scrollHeight;
+    }
     updateScrollToBottomVisibility();
     updateUserMessageNavigation();
   }
@@ -3201,12 +3295,13 @@ export function chatScript(
     if (!input) return;
     const needsNewline = input.value.length > 0 && !input.value.endsWith('\\n');
     input.value = input.value + (needsNewline ? '\\n' : '') + text;
+    saveComposerDraft();
     input.selectionStart = input.selectionEnd = input.value.length;
     input.focus();
   }
 
   function applyLoop(loop) {
-    el('loopStart').disabled = !!(loop && loop.running);
+    el('loopStart').disabled = !!(loop && loop.running) || goalDraftRequest !== undefined;
     const bar = el('loopBar');
     const stoppedShown = !!(loop && !loop.running && loop.stopReason);
     if (loopStoppedShown !== stoppedShown) {
@@ -3241,6 +3336,7 @@ export function chatScript(
     const panel = el('loop');
     panel.hidden = !panel.hidden;
     if (!panel.hidden) el('loopContinue').focus();
+    saveLoopDraftView();
   });
 
   el('loopStart').addEventListener('click', () => {
@@ -3281,6 +3377,7 @@ export function chatScript(
       return;
     }
     el('loop').hidden = true;
+    saveLoopDraftView();
     vscode.postMessage({ type: 'loop/start', plan });
   });
 
@@ -3297,6 +3394,36 @@ export function chatScript(
   let goalDraftSeq = 0;
   /** 準備ターンを使うか。拡張機能側の設定（agent.chat.loop.autoGoal.enabled）を反映する。 */
   let autoGoalEnabled = true;
+
+  const loopDraftFields = [
+    'loopInitial', 'loopContinue', 'loopMax', 'loopMaxDuration', 'loopCondition',
+    'loopGoalPurpose', 'loopGoalCriteria', 'loopGoalConstraints',
+  ];
+  function saveLoopDraftView() {
+    if (!RESTORE_HIDDEN_VIEW) return;
+    const notice = el('loopGoalNotice');
+    vscode.postMessage({
+      type: 'saveLoopDraftView',
+      values: loopDraftFields.map((id) => el(id).value),
+      hidden: el('loop').hidden,
+      goalOpen: el('loopGoalBox').open,
+      request: goalDraftRequest,
+      sequence: goalDraftSeq,
+      notice: notice.hidden ? undefined : notice.textContent,
+    });
+  }
+  function restoreLoopDraftView(view) {
+    if (!view) return;
+    loopDraftFields.forEach((id, index) => { el(id).value = view.values[index]; });
+    el('loop').hidden = view.hidden;
+    el('loopGoalBox').open = view.goalOpen;
+    goalDraftRequest = view.request;
+    goalDraftSeq = view.sequence;
+    el('loopStart').disabled = goalDraftRequest !== undefined;
+    if (view.notice !== undefined) showGoalNotice(view.notice);
+  }
+  el('loop').addEventListener('input', saveLoopDraftView);
+  el('loopGoalBox').addEventListener('toggle', saveLoopDraftView);
 
   /** ゴールの3欄が全て空か（issue #961）。 */
   function goalFieldsEmpty(goal) {
@@ -3319,6 +3446,7 @@ export function chatScript(
     goalDraftRequest = { id: goalDraftSeq, before: goalDraftSnapshot() };
     el('loopStart').disabled = true;
     showGoalNotice('ゴールの下書きを組み立てています…');
+    saveLoopDraftView();
     vscode.postMessage({ type: 'loop/planGoal', text: initialPrompt, id: goalDraftSeq });
   }
 
@@ -3373,17 +3501,20 @@ export function chatScript(
     el('loopStart').disabled = false;
     if (!data.ok) {
       showGoalNotice(data.message || 'ゴールの下書きを作れませんでした');
+      saveLoopDraftView();
       el('loopGoalPurpose').focus();
       return;
     }
     if (!goalDraftInputUnchanged(request.before)) {
       showGoalNotice('入力が変わったため、組み立てた下書きは反映しませんでした');
+      saveLoopDraftView();
       return;
     }
     el('loopGoalPurpose').value = data.goal.purpose || '';
     el('loopGoalCriteria').value = data.goal.acceptanceCriteria || '';
     el('loopGoalConstraints').value = data.goal.constraints || '';
     showGoalNotice(goalDraftNotice(data));
+    saveLoopDraftView();
     if (data.start) {
       el('loopStart').click();
       return;
@@ -3396,6 +3527,7 @@ export function chatScript(
   function updateScrollNavigation() {
     updateScrollToBottomVisibility();
     updateUserMessageNavigation();
+    saveChatPosition(el('log'));
   }
   el('log').addEventListener('scroll', updateScrollNavigation);
   el('previousUserMessage').addEventListener('click', () => scrollToUserMessage('previous'));
@@ -3595,6 +3727,7 @@ export function chatScript(
       input.selectionStart = input.selectionEnd = lineStart + inserted.length;
     }
 
+    saveComposerDraft();
     closeMenu();
     // 候補が閉じた後こそ書き方が要る。確定した時点でヒントへ切り替える（issue #9）
     renderArgumentHint();
@@ -3607,6 +3740,7 @@ export function chatScript(
     // 画像だけ送るのも許す。本文が無くても添付があれば送る意味がある
     if (!text.trim() && attachmentCount === 0) return;
     input.value = '';
+    saveComposerDraft();
     renderArgumentHint();
     renderInputModeHint();
     resetHistory();
@@ -3652,6 +3786,7 @@ export function chatScript(
     historyIndex = index;
     const entries = historyEntries();
     input.value = index === -1 ? draft : entries[index];
+    saveComposerDraft();
     // 呼び出した直後に続きを書けるよう末尾へ置く
     input.selectionStart = input.selectionEnd = input.value.length;
   }
@@ -4224,6 +4359,7 @@ export function chatScript(
   });
 
   el('input').addEventListener('input', (e) => {
+    saveComposerDraft();
     // 文字を打った時点で履歴の連続移動は終わり（issue #698）
     historyNavigating = false;
     renderArgumentHint();
@@ -4364,6 +4500,19 @@ export function chatScript(
   window.addEventListener('message', (event) => {
     const data = event.data;
     if (!data) return;
+    if (data.type === 'restoreChatView' && RESTORE_HIDDEN_VIEW) {
+      positionToRestore = data.position;
+      chatFormDrafts = data.forms;
+      restoreLoopDraftView(data.loopDraft);
+      if (typeof data.draft === 'string') {
+        const input = el('input');
+        input.value = data.draft;
+        input.selectionStart = input.selectionEnd = input.value.length;
+        renderArgumentHint();
+        renderInputModeHint();
+      }
+      return;
+    }
     if (data.type === 'state') {
       // items（差し分）を送ってこない送信元は state.items を全量としてそのまま使う
       if (!data.items) {
@@ -4451,6 +4600,7 @@ export function chatScript(
       // 入力欄へそのまま書き戻すだけでよい
       const input = el('input');
       input.value = data.text;
+      saveComposerDraft();
       input.selectionStart = input.selectionEnd = input.value.length;
       input.focus();
     }

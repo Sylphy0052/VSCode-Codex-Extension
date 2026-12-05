@@ -448,6 +448,7 @@ describe('chatView.ts の補完カバレッジ', () => {
 
     it('attach は添付を状態へ載せ、removeAttachment で外せる', async () => {
       const chat = await openChat();
+      chat.panel.webview.simulateMessage({ type: 'ready' });
       await chat.post({
         type: 'attach',
         name: 'a.png',
@@ -642,6 +643,7 @@ describe('chatView.ts の補完カバレッジ', () => {
 
     it('loop/stop はループを止める', async () => {
       const chat = await openChat();
+      chat.panel.webview.simulateMessage({ type: 'ready' });
       await chat.post({
         type: 'loop/start',
         plan: { initialPrompt: '最初の指示', continuePrompt: '続けて', maxIterations: 3 },
@@ -656,6 +658,7 @@ describe('chatView.ts の補完カバレッジ', () => {
 
     it('loop/planGoal はゴールの下書きの応答を必ず1回返す', async () => {
       const chat = await openChat();
+      chat.panel.webview.simulateMessage({ type: 'ready' });
       await chat.post({ type: 'loop/planGoal', id: 7, text: '' });
       const replies = sentOfType(chat, 'loop/goalDraft');
       expect(replies).toHaveLength(1);
@@ -854,16 +857,19 @@ describe('chatView.ts の補完カバレッジ', () => {
     it('config の model は会話ごとの設定へ入れて状態を再送する（共有設定は更新しない）', async () => {
       const updates: unknown[][] = [];
       const chat = await openChat({ settings: fakeSettingsProvider({}, updates) });
+      chat.panel.webview.simulateMessage({ type: 'ready' });
+      const before = sentOfType(chat, 'state').length;
       await chat.post({ type: 'config', key: 'model', value: 'gpt-x' });
       await chat.post({ type: 'config', key: 'reasoningEffort', value: 'high' });
       await flushStatePosts();
       expect(updates).toHaveLength(0);
       const states = sentOfType(chat, 'state');
-      expect(states.length).toBeGreaterThan(0);
+      expect(states.length).toBeGreaterThan(before);
     });
 
     it('stateFull は差し分ではなく会話の全量を送り直す', async () => {
       const chat = await openChat();
+      chat.panel.webview.simulateMessage({ type: 'ready' });
       await sendText(chat, '最初の指示');
       chat.connection.notify('item/completed', {
         threadId: 'thread-A',
@@ -1764,6 +1770,7 @@ describe('chatView.ts の補完カバレッジ', () => {
     /** 上限で失敗したターンを作る。 */
     async function limitedChat(): Promise<OpenedChat> {
       const chat = await openChat();
+      chat.panel.webview.simulateMessage({ type: 'ready' });
       chat.connection.notify('turn/started', { threadId: 'thread-A', turn: { id: 'turn-1' } });
       chat.connection.notify('turn/completed', {
         threadId: 'thread-A',

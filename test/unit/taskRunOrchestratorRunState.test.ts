@@ -14,6 +14,7 @@ import {
   type TaskDraft,
   type TaskRun,
 } from '../../src/orchestrator/taskRunState';
+import { haltedTask, makeTask } from '../helpers/taskRunFixture';
 
 /** Issue #1980: get_run_stateの差分取得・full・taskIds・完了済みタスクの畳み込み。 */
 
@@ -172,6 +173,114 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
     const second = formatTaskRunState(removed, none, [], undefined, first.shown);
     expect(second.text).toContain('計画から外れたタスク: T3');
     expect(second.shown.has('T3')).toBe(false);
+  });
+
+  it('通常の1タスクが既定表示の目安より長くても差分で取得できる', () => {
+    const created = createTaskRun({
+      runId: 'run-wide-task',
+      workspaceRoot: '/ws',
+      engine: 'codex',
+      maxParallel: 2,
+      now: NOW,
+    });
+    const dependencies = Array.from({ length: 1100 }, (_, i) => draft(`T${String(i + 1)}`));
+    const target = draft('T1101', {
+      existingIssueNumber: 1101,
+      dependsOn: dependencies.map((task) => task.taskId),
+    });
+    const run = approveTaskPlan(
+      proposeTaskPlan(created, [...dependencies, target], (id) => `exec-${id}`, NOW),
+    );
+    const ids = dependencies.map((task) => task.taskId);
+    let previous: ReadonlyMap<string, string> | undefined;
+    for (let start = 0; start < ids.length; start += 250) {
+      previous = formatTaskRunState(
+        run,
+        none,
+        [],
+        { full: false, taskIds: ids.slice(start, start + 250) },
+        previous,
+      ).shown;
+    }
+    expect(previous?.size).toBe(ids.length);
+    const first = formatTaskRunState(run, none, [], undefined, previous);
+    expect(first.text).toContain('- T1101 タスクT1101');
+    expect(first.text).toContain('T1100(未)');
+    expect(first.shown.has('T1101')).toBe(true);
+  });
+
+  it('長い既定表示は見せたタスクだけを記録し、次の差分で続きを返す', () => {
+    const created = createTaskRun({
+      runId: 'run-long',
+      workspaceRoot: '/ws',
+      engine: 'codex',
+      maxParallel: 2,
+      now: NOW,
+    });
+    const drafts = Array.from({ length: 100 }, (_, i) =>
+      draft(`T${String(i + 1)}`, {
+        title: `タスク${String(i + 1)} ${'固定の長いタイトル'.repeat(18)}`,
+        existingIssueNumber: i + 1,
+        completedInRoadmap: true,
+      }),
+    );
+    const approved = approveTaskPlan(proposeTaskPlan(created, drafts, (id) => `exec-${id}`, NOW));
+    const failed = haltedTask('T101', { failure: 'fixture.ts:317 型の不一致' });
+    const failedWithoutReason = haltedTask('T102', { attention: 'failed' });
+    const run = {
+      ...approved,
+      taskOrder: [...approved.taskOrder, failed.taskId, failedWithoutReason.taskId],
+      tasks: {
+        ...approved.tasks,
+        [failed.taskId]: failed,
+        [failedWithoutReason.taskId]: failedWithoutReason,
+      },
+      nextTaskNumber: 103,
+    };
+    const first = formatTaskRunState(run, none);
+    expect(first.text).toContain('表示: この世代で初めての呼出し（続きあり）');
+    expect(first.text).toContain(`続きのタスク: ${String(102 - first.shown.size)}件`);
+    expect(first.text).toMatch(
+      /続きのタスク:[\s\S]+^- T101 [\s\S]+理由: fixture\.ts:317 型の不一致\n- T102 [\s\S]+^- T1 /m,
+    );
+    expect(first.shown.has('T1')).toBe(true);
+    expect(first.shown.has('T100')).toBe(false);
+    const second = formatTaskRunState(run, none, [], undefined, first.shown);
+    expect(second.text).toContain('表示: 差分の一部');
+    expect(second.text).not.toMatch(/^- T1 /m);
+    expect(second.shown.size).toBeGreaterThan(first.shown.size);
+    const full = formatTaskRunState(run, none, [], { full: true, taskIds: undefined });
+    expect(full.shown.size).toBe(102);
+    expect(full.text).not.toContain('続きのタスク');
+  });
+
+  it('長い既定表示では失敗に続けて未完了タスクのPRを返し、全件取得は計画順を保つ', () => {
+    const failed = haltedTask('T102', { failure: 'fixture.ts:317 型の不一致' });
+    const tasks = Array.from({ length: 100 }, (_, i) =>
+      makeTask(`T${String(i + 1)}`, 'implement', 'notStarted', {
+        title: '固定の長いタイトル'.repeat(18),
+        dependsOn: [failed.taskId],
+      }),
+    );
+    const pullRequest = { number: 101, url: 'https://example.test/pull/101' };
+    const review = makeTask('T101', 'implement', 'notStarted', {
+      dependsOn: [failed.taskId],
+      pullRequest,
+    });
+    tasks.push(review, failed);
+    const large = {
+      ...makeRun(),
+      taskOrder: tasks.map(({ taskId }) => taskId),
+      tasks: Object.fromEntries(tasks.map((task) => [task.taskId, task])),
+    };
+    const first = formatTaskRunState(large, none);
+    expect(first.text.match(/^- T\d+ /gm)?.slice(0, 3)).toEqual(['- T102 ', '- T101 ', '- T1 ']);
+    expect(first.text).toContain('PR: #101 https://example.test/pull/101');
+    expect(first.shown.has(review.taskId)).toBe(true);
+    const second = formatTaskRunState(large, none, [], undefined, first.shown);
+    expect(second.text).not.toMatch(/^- T101 /m);
+    const full = formatTaskRunState(large, none, [], { full: true, taskIds: undefined });
+    expect(full.text.match(/^- T\d+ /gm)?.slice(-3)).toEqual(['- T100 ', '- T101 ', '- T102 ']);
   });
 
   it('導入文向けの要約はタスク数と状態別の件数を1行で返す', () => {
