@@ -1255,6 +1255,8 @@ describe('ClaudeChatViewManager', () => {
       await manager.openThread('session-y', '2つ目', '/workspace/root');
       const secondPanel = __mock.lastCreatedPanel();
       expect(calls).toHaveLength(2);
+      firstPanel?.webview.simulateMessage({ type: 'ready' });
+      secondPanel?.webview.simulateMessage({ type: 'ready' });
 
       await manager.reloadSkillsForOpenSessions();
       await flush();
@@ -2569,6 +2571,7 @@ describe('webviewへ送る項目からeditReplaceを落とす（issue #320）', 
       throw new Error('セッションが記録されていません');
     }
     session.receive(initLine('session-320'));
+    __mock.lastCreatedPanel()?.webview.simulateMessage({ type: 'ready' });
     session.receive(editToolLine());
     await flush();
     return session;
@@ -2636,9 +2639,8 @@ describe('Claude側のpostState間引きと差分送信（issue #356）', () => 
     if (session === undefined || panel === undefined) {
       throw new Error('セッションかパネルが記録されていません');
     }
-    // 最初の1件は間引きに巻き込まれず即座に送られる（`postState`のJSDoc参照）。
-    // ここで送信済みにしてから、以降の連続更新の挙動を見る
     session.receive(initLine('session-throttle'));
+    panel.webview.simulateMessage({ type: 'ready' });
     return { session, panel };
   }
 
@@ -2709,6 +2711,8 @@ describe('Claude側のpostState間引きと差分送信（issue #356）', () => 
 
   it('再表示のreadyで背面応答を含む全量を1回送り、次の応答から差分に戻る', async () => {
     const { session, panel } = await openWithSession();
+    const send = vi.spyOn(session, 'sendOrQueue').mockReturnValue('sent');
+    panel.webview.simulateMessage({ type: 'send', text: '送信済みの指示' });
     session.receive(assistantTextLine('item-a', '1件目'));
     await flush();
 
@@ -2740,6 +2744,7 @@ describe('Claude側のpostState間引きと差分送信（issue #356）', () => 
       mode: 'delta',
       items: [{ id: 'item-c:text:0' }],
     });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -2788,6 +2793,7 @@ describe('X3: 脇道の質問のmanager層配線（issue #334、issue #340横断
       });
     const panel = await openPanel();
 
+    panel.webview.simulateMessage({ type: 'ready' });
     panel.webview.simulateMessage({ type: 'send', text: '/btw 今何時？' });
     await flush();
 

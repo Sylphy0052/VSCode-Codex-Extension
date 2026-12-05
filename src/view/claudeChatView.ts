@@ -1028,7 +1028,7 @@ export class ClaudeChatViewManager
       plan: (text) => planGoalDraft(entry.cwd, text, 'claude', this.log),
       logWarn: (message) => this.log.warn(message),
     });
-    void entry.panel?.webview.postMessage(reply);
+    this.postLoopDraftReply(entry, reply);
   }
 
   /**
@@ -3943,11 +3943,11 @@ export class ClaudeChatViewManager
         buildExecutionRecordMarkdown(entry.session.getState().items, 'Claude Code'),
       note: (id, display) => entry.session.noteSecondOpinion(id, display),
       setRunning: (running) => {
-        void entry.panel?.webview.postMessage({ type: 'secondOpinionRunning', running });
+        this.postSecondOpinionView(entry, { type: 'secondOpinionRunning', running });
       },
       isParentDisposed: () => entry.disposed,
       setAdvisorItem: (itemId, options) => {
-        void entry.panel?.webview.postMessage({
+        this.postSecondOpinionView(entry, {
           type: 'secondOpinionAdvisor',
           itemId,
           // 材料を更新できる相談かどうか（Issue #975）。ボタンを出すかの判定に使う
@@ -3971,7 +3971,7 @@ export class ClaudeChatViewManager
         // 承認の対象は画面ではなく拡張機能側が持つ（Issue #929）。webviewへ渡すのは
         // ボタンを出すかどうかの真偽値だけで、指示文そのものは往復させない
         this.handoffDrafts.set(entry.secondOpinionKey, draft);
-        void entry.panel?.webview.postMessage({
+        this.postSecondOpinionView(entry, {
           type: 'secondOpinionHandoff',
           hasDraft: draft !== undefined,
         });

@@ -1271,6 +1271,7 @@ describe('ChatViewManager', () => {
     connection.resolveFirst('thread/start', threadStartResult('thread-reveal'));
     await opening;
     const panel = __mock.lastCreatedPanel()!;
+    expect(stateMessagesOf(panel)).toHaveLength(0);
     panel.webview.simulateMessage({ type: 'ready' });
     panel.webview.simulateMessage({ type: 'saveComposerDraft', text: '送信する内容' });
     panel.webview.simulateMessage({ type: 'saveComposerDraft', text: '' });
@@ -1287,7 +1288,16 @@ describe('ChatViewManager', () => {
     await tick();
 
     panel.simulateVisibilityChange(true);
+    expect(stateMessagesOf(panel).filter((message) => message.items?.mode === 'full')).toHaveLength(
+      1,
+    );
+    expect(panel.webview.sent.slice(before)).not.toContainEqual(
+      expect.objectContaining({ type: 'state' }),
+    );
     panel.webview.simulateMessage({ type: 'ready' });
+    expect(stateMessagesOf(panel).filter((message) => message.items?.mode === 'full')).toHaveLength(
+      2,
+    );
     expect(panel.webview.sent.slice(before)).toContainEqual(
       expect.objectContaining({
         type: 'state',
@@ -1303,6 +1313,49 @@ describe('ChatViewManager', () => {
     expect(connection.requests.filter((request) => request.method === 'turn/start')).toHaveLength(
       1,
     );
+    connection.notify('item/agentMessage/delta', {
+      threadId: 'thread-reveal',
+      itemId: 'background-message',
+      delta: 'の続き',
+    });
+    await flushStatePosts();
+    expect(stateMessagesOf(panel).at(-1)?.items).toMatchObject({
+      mode: 'delta',
+      items: [expect.objectContaining({ text: '背面の応答の続き' })],
+    });
+  });
+
+  it('背面で更新された相談先と承認待ちを再表示時に正しい順で送る', async () => {
+    const { manager, connection } = createManager();
+    const opening = manager.openNew();
+    await tick();
+    connection.resolveFirst('thread/start', threadStartResult('thread-advisor'));
+    await opening;
+    const panel = __mock.lastCreatedPanel()!;
+    panel.webview.simulateMessage({ type: 'ready' });
+    panel.simulateVisibilityChange(false);
+    const viewManager = manager as unknown as {
+      panels: Map<string, unknown>;
+      postSecondOpinionView: (entry: unknown, message: unknown) => void;
+    };
+    const entry = viewManager.panels.get('thread-advisor');
+    viewManager.postSecondOpinionView(entry, {
+      type: 'secondOpinionAdvisor',
+      itemId: 'advisor-answer',
+      canUpdateMaterial: true,
+    });
+    viewManager.postSecondOpinionView(entry, { type: 'secondOpinionHandoff', hasDraft: true });
+    viewManager.postSecondOpinionView(entry, { type: 'secondOpinionRunning', running: false });
+    const before = panel.webview.sent.length;
+    panel.simulateVisibilityChange(true);
+    panel.webview.simulateMessage({ type: 'ready' });
+
+    expect(panel.webview.sent.slice(before + 1, before + 4)).toEqual([
+      { type: 'secondOpinionAdvisor', itemId: 'advisor-answer', canUpdateMaterial: true },
+      { type: 'secondOpinionHandoff', hasDraft: true },
+      { type: 'secondOpinionRunning', running: false },
+    ]);
+    expect(connection.requests.some((request) => request.method === 'turn/start')).toBe(false);
   });
 
   describe('Mission Controlで選んだセッションへの操作（Issue #2160）', () => {
@@ -1839,6 +1892,7 @@ describe('ChatViewManager', () => {
       await p;
 
       const panel = __mock.lastCreatedPanel();
+      panel?.webview.simulateMessage({ type: 'ready' });
       panel?.webview.simulateMessage({ type: 'recap' });
       await tick();
 
