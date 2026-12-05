@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatState } from '../../src/appserver/chatState';
 import type { McpToolResult } from '../../src/orchestrator/messaging';
@@ -165,7 +167,96 @@ function taskFailed(body: string): TaskRunOrchestratorEvent {
   return { kind: 'taskFailed', body };
 }
 
-it('Issue #2289: get_run_stateを通常のMCP登録から固定入力で再生する', async () => {
+/** 明示実行時だけ、独立レビューと同じ課題・固定解で実CLIの1ターンを採点する。 */
+async function measureRunStateWithCodex(url: string, cwd: string): Promise<void> {
+  const prompt =
+    'Read the current run using review.get_run_state with empty arguments first. Use only this MCP tool. ' +
+    'Return one JSON object with fields total, failedTask, stageStatus, failureLocation, prNumber, prUrl. ' +
+    'Report total task count, the failed task and stage status, exact failure file and line, and T141 pull request number and URL. ' +
+    'Use taskIds for a missing answer when necessary. Do not change the run.';
+  const command = promisify(execFile)(
+    'codex',
+    [
+      'exec',
+      '--ignore-user-config',
+      '--ignore-rules',
+      '--ephemeral',
+      '--skip-git-repo-check',
+      '-C',
+      cwd,
+      '-s',
+      'read-only',
+      '-m',
+      'gpt-6.2-sol',
+      '-c',
+      'model_reasoning_effort="medium"',
+      '-c',
+      'mcp_servers.review.url=' + JSON.stringify(url),
+      '-c',
+      'mcp_servers.review.default_tools_approval_mode="approve"',
+      '-c',
+      'mcp_servers.review.enabled_tools=["get_run_state"]',
+      '--json',
+      prompt,
+    ],
+    { timeout: 115_000, maxBuffer: 8 * 1024 * 1024 },
+  );
+  command.child.stdin?.end();
+  const { stdout } = await command;
+  const events = stdout
+    .trim()
+    .split('\n')
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          type: string;
+          item?: {
+            type: string;
+            tool?: string;
+            arguments?: unknown;
+            status?: string;
+            text?: string;
+          };
+          usage?: { input_tokens: number; cached_input_tokens: number };
+        },
+    );
+  const items = events.filter((event) => event.type === 'item.completed').map(({ item }) => item);
+  const calls = items
+    .filter((item) => item?.type === 'mcp_tool_call')
+    .map((item) => ({
+      tool: item?.tool,
+      arguments: item?.arguments,
+      status: item?.status,
+    }));
+  const answer = items
+    .filter((item) => item?.type === 'agent_message')
+    .at(-1)
+    ?.text?.trim();
+  const usage = events.filter((event) => event.type === 'turn.completed').at(-1)?.usage;
+  process.stdout.write(`${JSON.stringify({ calls, answer, usage })}\n`);
+  expect(usage?.input_tokens).toBeGreaterThan(0);
+  expect(calls).not.toHaveLength(0);
+  expect(calls[0]?.arguments).toEqual({});
+  expect(
+    calls.every(({ tool, status }) => tool === 'get_run_state' && status === 'completed'),
+  ).toBe(true);
+  expect(
+    items.some((item) => item?.type === 'command_execution' || item?.type === 'web_search'),
+  ).toBe(false);
+  const clean = answer?.startsWith('```') ? answer.split('\n').slice(1, -1).join('\n') : answer;
+  expect(JSON.parse(clean ?? 'null')).toEqual({
+    total: 150,
+    failedTask: 'T150',
+    stageStatus: 'halted',
+    failureLocation: 'fixture.ts:317',
+    prNumber: 7141,
+    prUrl: 'https://example.test/pull/7141',
+  });
+}
+
+const liveReplayCwd = process.env['LIVE_2289_CWD'];
+
+async function replayRunState(): Promise<void> {
   const failure = 'fixture.ts:317 型の不一致';
   const halted = makeTask('T150', 'implement', 'halted', { attention: 'failed', failure });
   const tasks = Array.from({ length: 149 }, (_, i) => {
@@ -219,6 +310,10 @@ it('Issue #2289: get_run_stateを通常のMCP登録から固定入力で再生�
       taskOrder: tasks.map((task) => task.taskId),
       nextTaskNumber: 151,
     };
+    if (liveReplayCwd !== undefined) {
+      await measureRunStateWithCodex(url, liveReplayCwd);
+      return;
+    }
     const first = await responseText({});
     const range = await responseText(rangeArgs);
     const full = await responseText(fullArgs);
@@ -262,7 +357,13 @@ it('Issue #2289: get_run_stateを通常のMCP登録から固定入力で再生�
     orchestrator.dispose();
     server.dispose();
   }
-});
+}
+
+it(
+  'Issue #2289: get_run_stateを通常のMCP登録から固定入力で再生する',
+  replayRunState,
+  liveReplayCwd === undefined ? undefined : 120_000,
+);
 
 describe('TaskRunOrchestratorの引き継ぎ（Issue #1580）', () => {
   it('世代をまたいでもイベント総数の上限はrun全体で効き、上限到達は1回だけ知らせる', async () => {

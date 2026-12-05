@@ -1201,10 +1201,11 @@ export function formatTaskRunState(
       }
       candidates.push({ task, block, priority });
     }
-    // 判断待ちの優先（Issue #2035）に続けて失敗を収め、既定表示の残りを通常のタスクに使う。
+    // 判断待ちと失敗の後は、PRを確認できるタスクから収めて再取得を減らす。
     const included = new Map<string, string>();
     for (const priority of priorities) {
       const previouslyUsed = used;
+      const group = candidates.filter((candidate) => candidate.priority === priority);
       const limit =
         priority === 'ordinary' && !request.full
           ? Math.min(
@@ -1212,16 +1213,19 @@ export function formatTaskRunState(
               Math.max(RUN_STATE_DEFAULT_LENGTH, used + RUN_STATE_ORDINARY_ALLOWANCE),
             )
           : MAX_RUN_STATE_LENGTH;
-      for (const { task, block, priority: candidatePriority } of candidates) {
-        if (candidatePriority === priority && fits([block], limit)) {
+      if (priority === 'ordinary' && !request.full) {
+        const hasActivePullRequest = ({ task }: (typeof group)[number]): boolean =>
+          task.pullRequest !== undefined && !isTaskDone(task);
+        group.sort((a, b) => Number(hasActivePullRequest(b)) - Number(hasActivePullRequest(a)));
+      }
+      for (const { task, block } of group) {
+        if (fits([block], limit)) {
           included.set(task.taskId, block);
         }
       }
       // 依存先が多いタスクなどが目安を超えても、差分を繰り返せば取得できるようにする。
       if (priority === 'ordinary' && !request.full && used === previouslyUsed) {
-        const next = candidates.find(
-          (candidate) => candidate.priority === 'ordinary' && fits([candidate.block]),
-        );
+        const next = group.find(({ block }) => fits([block]));
         if (next !== undefined) {
           included.set(next.task.taskId, next.block);
         }
@@ -1284,6 +1288,7 @@ export function formatTaskRunState(
     ...header,
     `表示: ${runStateModeLabel(request, previous !== undefined, showContinuation)}`,
     ...(showContinuation ? footer : []),
+    ...(showContinuation ? ['工程一覧の「工程名=状態」では、等号の右側がその工程の状態。'] : []),
     'タスク:',
     ...(body === '' ? [] : [body]),
     ...(showContinuation ? [] : footer),
