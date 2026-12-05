@@ -3597,12 +3597,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return;
       }
       if (type === 'openUrl' && typeof m['url'] === 'string') {
-        // Markdownのfile: URI・相対パスは会話の作業ディレクトリから開く。
-        // それ以外のhttp(s) URLだけが従来どおり外部ブラウザへ渡る。
-        if (await openChatFileLink(m['url'], entry.cwd)) {
+        const openAsSource = m['openAsSource'] === true;
+        if (await openChatFileLink(m['url'], entry.cwd, openAsSource)) {
           return;
         }
-        if (isOpenableSearchUrl(m['url'])) {
+        if (!openAsSource && isOpenableSearchUrl(m['url'])) {
           void vscode.env.openExternal(vscode.Uri.parse(m['url']));
         }
         return;

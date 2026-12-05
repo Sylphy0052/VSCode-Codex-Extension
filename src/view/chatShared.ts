@@ -466,12 +466,16 @@ export async function openCodeInNewFile(code: string, lang: string): Promise<voi
 }
 
 /**
- * 会話本文のMarkdownリンクが指すローカルファイルを開く。HTMLは外部アプリへ渡す。
+ * 会話本文のローカルファイルを開く。HTMLのソース表示を指定されたらテキストエディタで開く。
  *
  * `file:` URIと、会話の作業ディレクトリからの相対パスだけを扱う。外部URLや
  * `command:`などは呼び出し元の外部URL経路へ委ね、この関数から実行しない。
  */
-export async function openChatFileLink(url: string, cwd: string | undefined): Promise<boolean> {
+export async function openChatFileLink(
+  url: string,
+  cwd: string | undefined,
+  openAsSource = false,
+): Promise<boolean> {
   const windowsPath = /^[a-z]:[\\/]/iu.test(url);
   const scheme = /^[a-z][a-z\d+.-]*:/iu.exec(url)?.[0].toLowerCase();
   const fileUri = scheme === 'file:';
@@ -502,8 +506,12 @@ export async function openChatFileLink(url: string, cwd: string | undefined): Pr
   }
 
   const location = splitFileLinkLine(filePath);
+  const isHtml = /\.html?$/iu.test(location.filePath);
+  if (openAsSource && !isHtml) {
+    return false;
+  }
   const target = vscode.Uri.file(location.filePath);
-  if (/\.html?$/iu.test(location.filePath)) {
+  if (isHtml && !openAsSource) {
     const remoteName = vscode.env.remoteName;
     if (remoteName === undefined || remoteName === 'wsl') {
       await openChatHtmlLink(target, parsed, url, remoteName === 'wsl');
@@ -513,7 +521,7 @@ export async function openChatFileLink(url: string, cwd: string | undefined): Pr
   const line = lineFromFileLink(parsed.fragment) ?? location.line;
 
   try {
-    await vscode.commands.executeCommand('vscode.open', target, {
+    const options: vscode.TextDocumentShowOptions = {
       preview: false,
       ...(line === undefined
         ? {}
@@ -523,7 +531,13 @@ export async function openChatFileLink(url: string, cwd: string | undefined): Pr
               new vscode.Position(line - 1, 0),
             ),
           }),
-    });
+    };
+    if (openAsSource) {
+      const document = await vscode.workspace.openTextDocument(target);
+      await vscode.window.showTextDocument(document, options);
+    } else {
+      await vscode.commands.executeCommand('vscode.open', target, options);
+    }
   } catch {
     void vscode.window.showWarningMessage(`ファイルを開けません: ${target.fsPath}`);
   }
