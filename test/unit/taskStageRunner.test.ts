@@ -1136,36 +1136,44 @@ describe('TaskStageRunner merge後の後片付け', () => {
     expect(t.warnings).toEqual([]);
   });
 
-  it('保持承認を再試行の指示に反映し、報告後はブランチとworktreeを保持して同期する', async () => {
-    const previous = queuedTask('T1', 'mergeCleanup', WORKTREE_TASK);
-    const prior = runningTask('T1', 'mergeCleanup', undefined, WORKTREE_TASK);
-    previous.stages.mergeCleanup.attempts = prior.stages.mergeCleanup.attempts;
-    const approved = approveMergeRetention(
-      makeRun([previous]),
-      'T1',
-      { number: 5, url: 'https://example.com/pull/5' },
-      FIXTURE_NOW,
-    );
-    const t = build([approved]);
-    await t.runner.pump('run-1');
-    expect(t.task().stages.mergeCleanup.attempts.at(-1)?.kind).toBe('retry');
-    expect(JSON.stringify(t.session().plans)).toContain('ブランチ削除オプションは使わず');
-    expect(JSON.stringify(t.session().plans)).not.toContain('リモートブランチを消す');
-    const report = { ...refArgs(t), outcome: 'done', summary: 'mergeした' };
-    expect(await callTool(t, REPORT_STAGE_RESULT_TOOL, report)).toMatchObject({ isError: true });
-    expect(t.task().stages.mergeCleanup.status).toBe('running');
-    t.observation.fetchIssueState.mockResolvedValue('closed');
-    expect(await callTool(t, REPORT_STAGE_RESULT_TOOL, report)).toMatchObject({ isError: false });
-    expect(await callTool(t, REPORT_STAGE_RESULT_TOOL, report)).toMatchObject({ isError: true });
-    t.session().emitState(false);
-    await flush();
-    expect(t.worktreeQueue.remove).not.toHaveBeenCalled();
-    expect(t.observation.remoteBranchHead).not.toHaveBeenCalled();
-    const gitCalls = t.git.run.mock.calls.map(([args]) => args.join(' '));
-    expect(gitCalls).toEqual(['fetch origin', 'pull --ff-only']);
-    expect(t.onTaskMerged).toHaveBeenCalledExactlyOnceWith('run-1', 'T1');
-    expect((t.deps.mergeKeys as TaskRunMergeKeys).isBusy('/tmp/ws')).toBe(false);
-  });
+  it.each([
+    ['残っている', 'sha1'],
+    ['既にない', null],
+  ] as const)(
+    '保持承認を再試行に引き継ぎ、リモート参照が%s場合も報告後に削除せず同期する',
+    async (_refState, remoteHead) => {
+      const previous = queuedTask('T1', 'mergeCleanup', WORKTREE_TASK);
+      const prior = runningTask('T1', 'mergeCleanup', undefined, WORKTREE_TASK);
+      previous.stages.mergeCleanup.attempts = prior.stages.mergeCleanup.attempts;
+      const approved = approveMergeRetention(
+        makeRun([previous]),
+        'T1',
+        { number: 5, url: 'https://example.com/pull/5' },
+        FIXTURE_NOW,
+      );
+      const t = build([approved]);
+      t.observation.remoteBranchHead.mockResolvedValue(remoteHead);
+      await t.runner.pump('run-1');
+      expect(t.task().stages.mergeCleanup.attempts.at(-1)?.kind).toBe('retry');
+      expect(JSON.stringify(t.session().plans)).toContain('ブランチ削除オプションは使わず');
+      expect(JSON.stringify(t.session().plans)).not.toContain('リモートブランチを消す');
+      const report = { ...refArgs(t), outcome: 'done', summary: 'mergeした' };
+      expect(await callTool(t, REPORT_STAGE_RESULT_TOOL, report)).toMatchObject({ isError: true });
+      expect(t.task().stages.mergeCleanup.status).toBe('running');
+      t.observation.fetchIssueState.mockResolvedValue('closed');
+      expect(await callTool(t, REPORT_STAGE_RESULT_TOOL, report)).toMatchObject({ isError: false });
+      expect(t.task().stages.mergeCleanup.status).toBe('done');
+      expect(await callTool(t, REPORT_STAGE_RESULT_TOOL, report)).toMatchObject({ isError: true });
+      t.session().emitState(false);
+      await flush();
+      expect(t.worktreeQueue.remove).not.toHaveBeenCalled();
+      expect(t.observation.remoteBranchHead).not.toHaveBeenCalled();
+      const gitCalls = t.git.run.mock.calls.map(([args]) => args.join(' '));
+      expect(gitCalls).toEqual(['fetch origin', 'pull --ff-only']);
+      expect(t.onTaskMerged).toHaveBeenCalledExactlyOnceWith('run-1', 'T1');
+      expect((t.deps.mergeKeys as TaskRunMergeKeys).isBusy('/tmp/ws')).toBe(false);
+    },
+  );
 
   it('復元で保持を承認した完了タスクは削除せず同期して通知する', async () => {
     const retained = approveMergeRetention(

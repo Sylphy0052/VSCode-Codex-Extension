@@ -1048,8 +1048,13 @@ describe('closeTask', () => {
 const RECOVERY_RUN = 'a0b28bc0-40c0-47c7-bc3a-a40d522e9814';
 const ORIGINAL_REPO = 'Sylphy0052/VSCode-Codex-Extension';
 
-function recoveryTask(taskId: string, issueNumber: number, number: number): OrchestratedTask {
-  return makeTask(taskId, 'mergeCleanup', 'halted', {
+function recoveryTask(
+  taskId: string,
+  issueNumber: number,
+  number: number,
+  status: 'halted' | 'done' = 'halted',
+): OrchestratedTask {
+  return makeTask(taskId, 'mergeCleanup', status, {
     issueNumber,
     branch: `feature/${String(issueNumber)}/${taskId.toLowerCase()}-a0b28bc0`,
     pullRequest: { number, url: `https://github.com/${ORIGINAL_REPO}/pull/${String(number)}` },
@@ -1162,6 +1167,34 @@ describe('保持指定のあるタスクの復元', () => {
       [RECOVERY_RUN, 'T3'],
       [RECOVERY_RUN, 'T4'],
     ]);
+  });
+
+  it('旧runが既に4件とも完了していれば、保持承認と復元による再判定の対象外になる', async () => {
+    const task = recoveryTask('T2', 2288, 2297, 'done');
+    const run = {
+      ...makeRun([
+        makeTask('T1', 'mergeCleanup', 'done'),
+        task,
+        recoveryTask('T3', 2289, 2298, 'done'),
+        recoveryTask('T4', 2290, 2296, 'done'),
+      ]),
+      runId: RECOVERY_RUN,
+      finishedAt: FIXTURE_NOW.toISOString(),
+    };
+    const h = await setup([run]);
+
+    if (task.pullRequest === undefined) {
+      throw new Error('復旧用PRが無い');
+    }
+    expect(
+      await h.controller.approveTaskMergeRetention(RECOVERY_RUN, 'T2', task.pullRequest),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('完了しています') });
+    await h.controller.restore();
+
+    expect(runOf(h, RECOVERY_RUN)).toEqual(run);
+    expect(h.observation.fetchPullRequestState).not.toHaveBeenCalled();
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
   });
 
   it.each([
