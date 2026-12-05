@@ -92,6 +92,8 @@ export interface ChatItem {
   kind: string;
   /** 本文。agentMessage はデルタで伸びる。 */
   text: string;
+  /** 二重表示の判定に使う、確定したCodexの質問または最終応答。 */
+  codexMessageKind?: 'asyncQuestion' | 'finalAnswer';
   /** コマンド行やファイル名など、種類ごとの補足。 */
   detail: string;
   status: string | undefined;
@@ -1192,7 +1194,7 @@ function readContentText(content: unknown): string {
 }
 
 /** 生の ThreadItem を表示用に正規化する。未知の種類は種類名だけ残す。 */
-export function normalizeItem(raw: unknown): ChatItem | undefined {
+export function normalizeItem(raw: unknown, completed = false): ChatItem | undefined {
   const item = rec(raw);
   const id = item?.['id'];
   const kind = item?.['type'];
@@ -1223,7 +1225,24 @@ export function normalizeItem(raw: unknown): ChatItem | undefined {
         text: readContentText(item['content']),
         images: readUserInputImages(item['content']),
       };
-    case 'agentMessage':
+    case 'agentMessage': {
+      const message = { ...base, text: str(item['text']) };
+      if (!completed && typeof item['completedAtMs'] !== 'number') {
+        return message;
+      }
+      const questions = item['questions'];
+      if (item['delivery'] === 'async' && Array.isArray(questions) && questions.length > 0) {
+        return { ...message, codexMessageKind: 'asyncQuestion' };
+      }
+      if (
+        item['phase'] === 'final_answer' &&
+        item['delivery'] == null &&
+        (questions == null || (Array.isArray(questions) && questions.length === 0))
+      ) {
+        return { ...message, codexMessageKind: 'finalAnswer' };
+      }
+      return message;
+    }
     case 'plan':
       return { ...base, text: str(item['text']) };
     case 'reasoning': {
@@ -1813,7 +1832,7 @@ export function applyEvent(
     case 'item/started':
     case 'item/updated':
     case 'item/completed': {
-      const item = normalizeItem(params['item']);
+      const item = normalizeItem(params['item'], method === 'item/completed');
       if (item === undefined) {
         return state;
       }

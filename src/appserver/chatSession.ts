@@ -1106,7 +1106,7 @@ function readInitialItems(result: unknown): ChatState['items'] {
       continue;
     }
     for (const raw of turnItems) {
-      const normalized = normalizeItem(raw);
+      const normalized = normalizeItem(raw, t['status'] === 'completed');
       if (normalized !== undefined) {
         items.push(turnId === undefined ? normalized : { ...normalized, turnId });
       }
