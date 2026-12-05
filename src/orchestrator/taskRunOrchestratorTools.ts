@@ -1204,6 +1204,7 @@ export function formatTaskRunState(
     // 判断待ちの優先（Issue #2035）に続けて失敗を収め、既定表示の残りを通常のタスクに使う。
     const included = new Map<string, string>();
     for (const priority of priorities) {
+      const previouslyUsed = used;
       const limit =
         priority === 'ordinary' && !request.full
           ? Math.min(
@@ -1214,6 +1215,15 @@ export function formatTaskRunState(
       for (const { task, block, priority: candidatePriority } of candidates) {
         if (candidatePriority === priority && fits([block], limit)) {
           included.set(task.taskId, block);
+        }
+      }
+      // 依存先が多いタスクなどが目安を超えても、差分を繰り返せば取得できるようにする。
+      if (priority === 'ordinary' && !request.full && used === previouslyUsed) {
+        const next = candidates.find(
+          (candidate) => candidate.priority === 'ordinary' && fits([candidate.block]),
+        );
+        if (next !== undefined) {
+          included.set(next.task.taskId, next.block);
         }
       }
     }
@@ -1272,7 +1282,7 @@ export function formatTaskRunState(
   const showContinuation = !request.full && requested === undefined && omitted.length > 0;
   const text = [
     ...header,
-    `表示: ${runStateModeLabel(request, previous !== undefined)}`,
+    `表示: ${runStateModeLabel(request, previous !== undefined, showContinuation)}`,
     ...(showContinuation ? footer : []),
     'タスク:',
     ...(body === '' ? [] : [body]),
@@ -1349,12 +1359,19 @@ function hasOpenDecision(task: OrchestratedTask): boolean {
   );
 }
 
-function runStateModeLabel(request: RunStateRequest, hasPrevious: boolean): string {
+function runStateModeLabel(
+  request: RunStateRequest,
+  hasPrevious: boolean,
+  showContinuation: boolean,
+): string {
   if (request.taskIds !== undefined) {
     return '指定したタスクだけを全項目で返した';
   }
   if (request.full) {
     return '全タスク（full: true。全工程が終わったタスクは1行に畳んだ）';
+  }
+  if (showContinuation) {
+    return hasPrevious ? '差分の一部' : 'この世代で初めての呼出し（続きあり）';
   }
   return hasPrevious
     ? '差分（この世代で前回返したときから行が変わったタスクだけ。全件はfull: true、個別の全項目はtaskIdsで取り直す）'

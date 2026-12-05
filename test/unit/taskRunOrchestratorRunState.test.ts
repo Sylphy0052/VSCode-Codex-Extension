@@ -175,6 +175,40 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
     expect(second.shown.has('T3')).toBe(false);
   });
 
+  it('通常の1タスクが既定表示の目安より長くても差分で取得できる', () => {
+    const created = createTaskRun({
+      runId: 'run-wide-task',
+      workspaceRoot: '/ws',
+      engine: 'codex',
+      maxParallel: 2,
+      now: NOW,
+    });
+    const dependencies = Array.from({ length: 1100 }, (_, i) => draft(`T${String(i + 1)}`));
+    const target = draft('T1101', {
+      existingIssueNumber: 1101,
+      dependsOn: dependencies.map((task) => task.taskId),
+    });
+    const run = approveTaskPlan(
+      proposeTaskPlan(created, [...dependencies, target], (id) => `exec-${id}`, NOW),
+    );
+    const ids = dependencies.map((task) => task.taskId);
+    let previous: ReadonlyMap<string, string> | undefined;
+    for (let start = 0; start < ids.length; start += 250) {
+      previous = formatTaskRunState(
+        run,
+        none,
+        [],
+        { full: false, taskIds: ids.slice(start, start + 250) },
+        previous,
+      ).shown;
+    }
+    expect(previous?.size).toBe(ids.length);
+    const first = formatTaskRunState(run, none, [], undefined, previous);
+    expect(first.text).toContain('- T1101 タスクT1101');
+    expect(first.text).toContain('T1100(未)');
+    expect(first.shown.has('T1101')).toBe(true);
+  });
+
   it('長い既定表示は見せたタスクだけを記録し、次の差分で続きを返す', () => {
     const created = createTaskRun({
       runId: 'run-long',
@@ -204,6 +238,7 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
       nextTaskNumber: 103,
     };
     const first = formatTaskRunState(run, none);
+    expect(first.text).toContain('表示: この世代で初めての呼出し（続きあり）');
     expect(first.text).toContain(`続きのタスク: ${String(102 - first.shown.size)}件`);
     expect(first.text).toMatch(
       /続きのタスク:[\s\S]+^- T101 [\s\S]+理由: fixture\.ts:317 型の不一致\n- T102 [\s\S]+^- T1 /m,
@@ -211,6 +246,7 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
     expect(first.shown.has('T1')).toBe(true);
     expect(first.shown.has('T100')).toBe(false);
     const second = formatTaskRunState(run, none, [], undefined, first.shown);
+    expect(second.text).toContain('表示: 差分の一部');
     expect(second.text).not.toMatch(/^- T1 /m);
     expect(second.shown.size).toBeGreaterThan(first.shown.size);
     const full = formatTaskRunState(run, none, [], { full: true, taskIds: undefined });
