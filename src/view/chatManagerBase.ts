@@ -1,12 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ApprovalDecision } from '../appserver/approvals';
-import {
-  isRunningCommand,
-  type ChatItem,
-  type ChatState,
-  type PendingApproval,
-} from '../appserver/chatState';
+import type { ChatItem, ChatState, PendingApproval } from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatConversationTracker';
@@ -1666,7 +1661,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       !state.items.some(
         (item) =>
           (item.kind === 'secondOpinion' && item.status === 'inProgress') ||
-          (item.interruptedWhileRunning === true && isRunningCommand(item)) ||
+          item.interruptedWhileRunning === true ||
           // Claude Codeのこの2種類の台帳はチャット状態では追跡していない。
           (item.kind === 'mcpToolCall' &&
             (item.detail === 'TaskCreate' || item.detail === 'CronCreate')),
