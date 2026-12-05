@@ -76,6 +76,7 @@ function harness(initial: Partial<Record<string, string>> = {}): Harness {
       set disabled(v: boolean) {
         state.startDisabled = v;
       },
+      addEventListener: () => undefined,
       focus: () => undefined,
       click: () => {
         state.clicks += 1;
@@ -87,13 +88,15 @@ function harness(initial: Partial<Record<string, string>> = {}): Harness {
   const factory = new Function(
     'el',
     'vscode',
+    'RESTORE_HIDDEN_VIEW',
     `${extractGoalDraftBlock()}
      return { requestGoalDraft, applyGoalDraft, goalFieldsEmpty };`,
   ) as (
     elFn: typeof el,
     vscodeApi: typeof vscode,
+    restoreHiddenView: boolean,
   ) => Pick<Harness, 'requestGoalDraft' | 'applyGoalDraft' | 'goalFieldsEmpty'>;
-  const api = factory(el, vscode);
+  const api = factory(el, vscode, false);
   return {
     fields,
     notice: () => fields['loopGoalNotice'] ?? '',

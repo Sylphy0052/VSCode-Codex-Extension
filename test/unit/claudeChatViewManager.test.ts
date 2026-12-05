@@ -1255,6 +1255,8 @@ describe('ClaudeChatViewManager', () => {
       await manager.openThread('session-y', '2つ目', '/workspace/root');
       const secondPanel = __mock.lastCreatedPanel();
       expect(calls).toHaveLength(2);
+      firstPanel?.webview.simulateMessage({ type: 'ready' });
+      secondPanel?.webview.simulateMessage({ type: 'ready' });
 
       await manager.reloadSkillsForOpenSessions();
       await flush();
@@ -1715,6 +1717,7 @@ describe('エディタの選択範囲の送り先（getActiveComposerTarget、is
 
     const panel = __mock.lastCreatedPanel();
     const revealCountBefore = panel?.revealCount ?? 0;
+    panel?.webview.simulateMessage({ type: 'ready' });
 
     target?.insert('src/foo.ts:1-1\nconst x = 1;');
 
@@ -2495,10 +2498,10 @@ describe('タブ名の状態表示・通知（issue #286、design.md §14.55）'
 });
 
 describe('buildClaudeChatPanelOptions（Ctrl+Fの検索窓、issue #287、design.md §14.48）', () => {
-  it('enableFindWidgetをtrueにし、既存のenableScripts/retainContextWhenHiddenを保つ', () => {
-    expect(buildClaudeChatPanelOptions()).toEqual({
+  it.each([false, true])('検索を有効にし、非表示コンテキスト保持を%sにする', (retain) => {
+    expect(retain ? buildClaudeChatPanelOptions(true) : buildClaudeChatPanelOptions()).toEqual({
       enableScripts: true,
-      retainContextWhenHidden: true,
+      retainContextWhenHidden: retain,
       enableFindWidget: true,
     });
   });
@@ -2568,6 +2571,7 @@ describe('webviewへ送る項目からeditReplaceを落とす（issue #320）', 
       throw new Error('セッションが記録されていません');
     }
     session.receive(initLine('session-320'));
+    __mock.lastCreatedPanel()?.webview.simulateMessage({ type: 'ready' });
     session.receive(editToolLine());
     await flush();
     return session;
@@ -2635,9 +2639,8 @@ describe('Claude側のpostState間引きと差分送信（issue #356）', () => 
     if (session === undefined || panel === undefined) {
       throw new Error('セッションかパネルが記録されていません');
     }
-    // 最初の1件は間引きに巻き込まれず即座に送られる（`postState`のJSDoc参照）。
-    // ここで送信済みにしてから、以降の連続更新の挙動を見る
     session.receive(initLine('session-throttle'));
+    panel.webview.simulateMessage({ type: 'ready' });
     return { session, panel };
   }
 
@@ -2706,38 +2709,42 @@ describe('Claude側のpostState間引きと差分送信（issue #356）', () => 
     expect(panel.webview.sent.length).toBe(sentBefore);
   });
 
-  it('readyの後、次のflushStateはdeltaではなくmode: fullで送る（issue #420レビュー指摘、HIGH）', async () => {
+  it('再表示のreadyで背面応答を含む全量を1回送り、次の応答から差分に戻る', async () => {
     const { session, panel } = await openWithSession();
-    // webview側の積み先（mergedItems）を実際に進めておく（1件目はすでに送信済み）
+    const send = vi.spyOn(session, 'sendOrQueue').mockReturnValue('sent');
+    panel.webview.simulateMessage({ type: 'send', text: '送信済みの指示' });
     session.receive(assistantTextLine('item-a', '1件目'));
     await flush();
-    expect(stateMessagesOf(panel).at(-1)?.items?.mode).toBe('delta');
 
-    // webviewを作り直した（`ready`）。`refreshSettings`はitemsキーを付けずに送るため、
-    // webview側のmergedItemsはこの時点では更新されない（`chatScript.ts`の
-    // `!data.items`分岐がstate.itemsをそのまま`apply`するだけで、差し分の基準は
-    // 進まない）。ホスト側の基準（entry.sentItems）だけ`undefined`へ戻る
-    panel.webview.simulateMessage({ type: 'ready' });
-    const sentBeforeNextChange = panel.webview.sent.length;
-
-    // ready直後に会話が進む。次のflushStateは「前回との差分」ではなく、
-    // entry.sentItemsがundefinedのままであることを根拠に全量（mode: 'full'）を送らないと、
-    // webviewの古いmergedItemsを基準にした差分計算がtotal不一致でstateFullの
-    // 往復を招く（回帰前の実際の壊れ方）
-    session.receive(assistantTextLine('item-b', '2件目'));
+    panel.webview.simulateMessage({ type: 'saveComposerDraft', text: '未送信の下書き' });
+    panel.webview.simulateMessage({ type: 'saveChatPosition', top: 120, atBottom: false });
+    panel.simulateVisibilityChange(false);
+    const before = stateMessagesOf(panel).length;
+    session.receive(assistantTextLine('item-b', '背面の応答'));
     await flush();
+    expect(stateMessagesOf(panel)).toHaveLength(before);
 
-    const sentAfterReady = panel.webview.sent.slice(sentBeforeNextChange);
-    const stateMessagesAfterReady = sentAfterReady.filter(
-      (m): m is StateMessage =>
-        typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'state',
-    );
-    expect(stateMessagesAfterReady.length).toBe(1);
-    expect(stateMessagesAfterReady[0]?.items?.mode).toBe('full');
-    expect(stateMessagesAfterReady[0]?.items?.items.map((i) => i.id)).toEqual([
-      'item-a:text:0',
-      'item-b:text:0',
-    ]);
+    panel.simulateVisibilityChange(true);
+    expect(stateMessagesOf(panel)).toHaveLength(before);
+    panel.webview.simulateMessage({ type: 'ready' });
+    expect(panel.webview.sent).toContainEqual({
+      type: 'restoreChatView',
+      draft: '未送信の下書き',
+      position: { top: 120, atBottom: false },
+    });
+    expect(stateMessagesOf(panel).slice(before)).toHaveLength(1);
+    expect(stateMessagesOf(panel).at(-1)?.items).toMatchObject({
+      mode: 'full',
+      items: [{ id: 'item-a:text:0' }, { id: 'item-b:text:0' }],
+    });
+
+    session.receive(assistantTextLine('item-c', '再表示後の応答'));
+    await flush();
+    expect(stateMessagesOf(panel).at(-1)?.items).toMatchObject({
+      mode: 'delta',
+      items: [{ id: 'item-c:text:0' }],
+    });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -2786,6 +2793,7 @@ describe('X3: 脇道の質問のmanager層配線（issue #334、issue #340横断
       });
     const panel = await openPanel();
 
+    panel.webview.simulateMessage({ type: 'ready' });
     panel.webview.simulateMessage({ type: 'send', text: '/btw 今何時？' });
     await flush();
 
