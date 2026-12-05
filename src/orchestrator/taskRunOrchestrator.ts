@@ -1,3 +1,4 @@
+import { lastAgentMessage } from '../loop/loopEngineering';
 import type { ChatItem, ChatState } from '../appserver/chatState';
 import { MESSAGING_MCP_SERVER_NAME, type McpToolDefinition } from './messaging';
 import {
@@ -58,6 +59,7 @@ import {
   isTaskRunActive,
   isValidTaskId,
   listTasks,
+  listTasksInScope,
   MAX_HANDOFF_NOTE_LENGTH,
   MAX_PAUSE_REASON_LENGTH,
   nextOrchestratorGeneration,
@@ -172,7 +174,7 @@ function isCloseHintEligibleRun(run: TaskRun, finishedAt: string): boolean {
     run.suspendedAt === undefined &&
     !run.haltedByUser &&
     isEndReviewTarget(run) &&
-    listTasks(run).every(
+    listTasksInScope(run).every(
       (task) => findOpenGate(task) === undefined && !task.questions?.some(isQuestionOpen),
     )
   );
@@ -344,14 +346,16 @@ interface LiveOrchestrator {
   busy: boolean;
   pending: TaskRunOrchestratorEvent[];
   lastState?: ChatState;
-  closeHintTurn?: {
-    finishedAt: string;
-    seq: number;
-    prompt: string;
-    priorUserMessageId: string | undefined;
-  } | undefined;
+  closeHintTurn?:
+    | {
+        finishedAt: string;
+        seq: number;
+        prompt: string;
+        priorUserMessageId: string | undefined;
+      }
+    | undefined;
   answererCheck?: Promise<AnswererVerdict | undefined> | undefined;
-  turnWithoutQuestion?: number;
+  noQuestionTurnSeq?: number;
   /**
    * まだ知らせていない工程の開始（「T1 実装」の形。Issue #1981）。開始だけではターンを起こさず、
    * 次に送るイベントの先頭へ1行にまとめて添える。`eventsSent`も消費しない。
@@ -679,7 +683,10 @@ export class TaskRunOrchestrator {
     if (prev === undefined || live === undefined) {
       return;
     }
-    if (live.closeHintTurn !== undefined && !isCloseHintEligibleRun(next, live.closeHintTurn.finishedAt)) {
+    if (
+      live.closeHintTurn !== undefined &&
+      !isCloseHintEligibleRun(next, live.closeHintTurn.finishedAt)
+    ) {
       this.clearCloseHint(live);
     }
     const finishedNow = prev.finishedAt === undefined && next.finishedAt !== undefined;
@@ -1046,7 +1053,7 @@ export class TaskRunOrchestrator {
               if (live.answererCheck === check) {
                 live.answererCheck = undefined;
                 if (verdict?.kind === 'noQuestion') {
-                  live.turnWithoutQuestion = state.turnCompletionSeq;
+                  live.noQuestionTurnSeq = state.turnCompletionSeq;
                 }
                 this.refreshCloseHint(runId, live);
               }
@@ -1084,15 +1091,23 @@ export class TaskRunOrchestrator {
       !live.handingOff &&
       live.pending.length === 0 &&
       live.answererCheck === undefined &&
-      live.turnWithoutQuestion === seq &&
+      live.noQuestionTurnSeq === seq &&
       state?.turnCompletionSeq === seq &&
-      state.turnResultText.trim() !== '' &&
       state.successfulTurnSeq === seq;
-    const userMessage = show ? latestUserMessage(state.items) : undefined;
+    if (!show) {
+      live.session.setCloseHint?.(undefined);
+      return;
+    }
+    const items = state.items;
+    const userMessage = latestUserMessage(items);
+    const answer = lastAgentMessage(items);
+    // 回答者判定が古い応答を見ていた場合は、今回のターンに問いが無い根拠に使わない。
     const matched =
       userMessage !== undefined &&
       userMessage.id !== priorUserMessageId &&
-      userMessage.text.trim() === prompt;
+      userMessage.text.trim() === prompt &&
+      answer !== undefined &&
+      items.lastIndexOf(answer) > items.lastIndexOf(userMessage);
     live.session.setCloseHint?.(matched ? seq : undefined);
   }
 
@@ -1126,6 +1141,7 @@ export class TaskRunOrchestrator {
         this.deps.log(
           `[task run orchestrator] ${runId}: ターン末の回答者判定の促しを送れませんでした: ${e instanceof Error ? e.message : String(e)}`,
         );
+        return undefined;
       });
   }
 

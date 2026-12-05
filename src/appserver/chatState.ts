@@ -1956,7 +1956,8 @@ export function applyEvent(
           kind: 'plan',
           text,
           planCompleted:
-            Array.isArray(plan) && plan.every((step: unknown) => rec(step)?.['status'] === 'completed'),
+            Array.isArray(plan) &&
+            plan.every((step: unknown) => rec(step)?.['status'] === 'completed'),
           detail: str(params['explanation']),
           status: undefined,
           turnId: turnId === '' ? undefined : turnId,
