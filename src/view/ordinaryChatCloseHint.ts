@@ -117,7 +117,7 @@ export async function judgeOrdinaryChatCloseHint(
   const unknown = '未完了または確認できない';
   const answers = await judge(deps, {
     caller: '通常チャットの終了案内',
-    priority: 'background',
+    priority: 'stage',
     situation:
       '通常チャットの依頼全体が完了したかを判定する。messagesは順に並んだ利用者とアシスタントの発言。' +
       'completedPlanがあれば現在のターンで完了した計画またはTODO。userMentionedCompletionは発言中に完了を表す語があったことだけを示す。' +
