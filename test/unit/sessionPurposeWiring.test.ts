@@ -282,7 +282,8 @@ describe('セッションの目的の閲覧時生成（Issue #2288）', () => {
   it('自動返信・ループ・タスク管理下（工程セッション）の材料は詳細を見ても要約しない', async () => {
     const { manager, session, sessionId } = await openPanel(true);
     const entry = entryOf(manager);
-    const request = () => manager.controlSession(sessionId, { kind: 'sessionPurpose' });
+    const screen = openMissionControl(remoteWindow, manager);
+    const request = () => screen.select(sessionId);
 
     session.setAutoReply(true);
     session.receive(userLine('u1', '自動返信中の発話'));
@@ -316,6 +317,15 @@ describe('セッションの目的の閲覧時生成（Issue #2288）', () => {
     request();
     expect(purposeCalls()).toBe(1);
     await flush();
+
+    __mock.setConfig('agent', { 'missionControl.sessionPurpose.enabled': false });
+    session.receive(userLine('u5', '設定OFFの発話'));
+    session.receive(resultLine());
+    await flush();
+    request();
+    expect(purposeCalls()).toBe(1);
+    expect(manager.managedSessions()[0]?.purpose).toBe('ログイン画面の不具合を直す');
+    screen.close();
     manager.dispose();
   });
 

@@ -2882,14 +2882,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** ターン終了時に材料だけ更新し、前の材料の結果を一覧から外す。 */
   protected recordSessionPurposeMaterial(entry: TPanel, state: ChatState): void {
-    const eligible = readSessionPurposeConfig().enabled && this.canSummarizePurpose(entry, state);
-    if (eligible) {
-      entry.sessionPurpose ??= new SessionPurposeRunner();
+    if (!readSessionPurposeConfig().enabled || !this.canSummarizePurpose(entry, state)) {
+      // 除外ターンでの再起動と未反映の応答を防ぎ、表示済みの結果は保持する。
+      entry.sessionPurpose?.updateMaterial([]);
+      return;
     }
-    if (
-      entry.sessionPurpose?.updateMaterial(eligible ? state.items : []) === true &&
-      entry.purpose !== undefined
-    ) {
+    entry.sessionPurpose ??= new SessionPurposeRunner();
+    if (entry.sessionPurpose.updateMaterial(state.items) && entry.purpose !== undefined) {
       entry.purpose = undefined;
       entry.purposeBranch = undefined;
       this.panelsChanged.fire();

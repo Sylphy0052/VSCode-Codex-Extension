@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   PromptForm,
   QuestionForm,
@@ -420,11 +420,31 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     ],
     [pending, resumable, groups],
   );
+  const selectedPending = pending.find((item) => pendingRowId(item) === selected);
+  const selectedResume = resumable.find((item) => resumeRowId(item) === selected);
+  const selectedSession =
+    selectedPending === undefined
+      ? sessions.find((session) => sessionRowId(session) === selected)
+      : undefined;
+  const lastSelectedSession = useRef<McSession>(undefined);
+  const previousSession = lastSelectedSession.current;
+  const unavailableSession =
+    selectedSession === undefined &&
+    previousSession !== undefined &&
+    !previousSession.isCurrentWindow &&
+    sessionRowId(previousSession) === selected &&
+    snapshot !== undefined &&
+    !snapshot.sessions.some((session) => session.windowId === previousSession.windowId)
+      ? previousSession
+      : undefined;
+  useLayoutEffect(() => {
+    lastSelectedSession.current = selectedSession ?? unavailableSession;
+  }, [selectedSession, unavailableSession]);
 
   // 選択中の行が消えた（回答済み・絞り込み）ら選択を外す。同じ位置の別の行へ移すと、遅れて
-  // 押した回答キーが別の項目へ届く。先頭を選ぶのは最初のスナップショットのときだけ
+  // 押した回答キーが別の項目へ届く。所有側が消えた詳細は選択を変えるまで読み取り専用で残す。
   useEffect(() => {
-    if (snapshot === undefined) {
+    if (snapshot === undefined || unavailableSession !== undefined) {
       return;
     }
     const next = reconcileSelection(rowIds, selected, autoSelect.current);
@@ -432,7 +452,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     if (next !== selected) {
       setSelected(next);
     }
-  }, [snapshot, rowIds, selected]);
+  }, [snapshot, rowIds, selected, unavailableSession]);
 
   // 履歴から開き直したセッション（Issue #2178）。一覧に現れたら選び、開いたときの検索語を
   // 会話内検索（#2157）へ入れて該当位置へ飛ばす。現れないまま1分経ったら諦める
@@ -467,12 +487,6 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     );
   }, [sessions]);
 
-  const selectedPending = pending.find((item) => pendingRowId(item) === selected);
-  const selectedResume = resumable.find((item) => resumeRowId(item) === selected);
-  const selectedSession =
-    selectedPending === undefined
-      ? sessions.find((session) => sessionRowId(session) === selected)
-      : undefined;
   const detailTarget: McTarget | undefined =
     selectedPending !== undefined
       ? selectedPending.kind === 'taskRunQuestion'
@@ -1906,6 +1920,16 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 onLifecycle={(op) => runLifecycle(op, [selectedSession])}
                 onToggleMark={() => toggleMark(selectedSession)}
               />
+            ) : unavailableSession !== undefined ? (
+              <div class="detail">
+                <h2>
+                  <ProviderIcon provider={unavailableSession.provider} /> {unavailableSession.title}
+                </h2>
+                <p class="notice">セッションに接続できません。</p>
+                {unavailableSession.lastOutput === undefined ? null : (
+                  <p>{unavailableSession.lastOutput}</p>
+                )}
+              </div>
             ) : selectedResume !== undefined ? (
               <ResumeDetail
                 key={selectedResume.id}
