@@ -1234,14 +1234,17 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
       if (!messageFinalized && !(typeof completedAtMs === 'number' && completedAtMs > 0)) {
         return message;
       }
+      const delivery = item['delivery'];
       const questions = item['questions'];
-      if (item['delivery'] === 'async' && Array.isArray(questions) && questions.length > 0) {
+      if (delivery === 'async' && Array.isArray(questions) && questions.length > 0) {
         return { ...message, codexMessageKind: 'asyncQuestion' };
       }
       if (
         item['phase'] === 'final_answer' &&
-        item['delivery'] == null &&
-        (questions == null || (Array.isArray(questions) && questions.length === 0))
+        (delivery === null || delivery === undefined) &&
+        (questions === null ||
+          questions === undefined ||
+          (Array.isArray(questions) && questions.length === 0))
       ) {
         return { ...message, codexMessageKind: 'finalAnswer' };
       }
