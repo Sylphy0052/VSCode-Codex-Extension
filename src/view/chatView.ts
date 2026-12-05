@@ -34,7 +34,6 @@ import {
   isOpenableSearchUrl,
   readRewindChanges,
   lastNonEmptyAgentMessageText,
-  type ChatItem,
   type ChatState,
 } from '../appserver/chatState';
 import { FileRewindJournal, type FileRewindPlan } from '../appserver/fileRewind';
@@ -346,8 +345,10 @@ const LIMIT_AUTO_RESUME_FALLBACK_MS = 30 * 60_000;
  * 関数として切り出すことで、`createWebviewPanel`（vscode本体のAPI）を実際に呼ばずとも
  * 内容をテストできるようにしている。
  */
-export function buildChatPanelOptions(): vscode.WebviewPanelOptions & vscode.WebviewOptions {
-  return { enableScripts: true, retainContextWhenHidden: true, enableFindWidget: true };
+export function buildChatPanelOptions(
+  retainContextWhenHidden = false,
+): vscode.WebviewPanelOptions & vscode.WebviewOptions {
+  return { enableScripts: true, retainContextWhenHidden, enableFindWidget: true };
 }
 
 /**
@@ -443,14 +444,6 @@ interface ChatPanel extends BaseChatPanel {
   mcpStartupListeners: Array<(name: string, status: string) => void>;
   /** 状態送信の間引き（issue #246）。最後に実際へ送った時刻。 */
   lastPostAt?: number | undefined;
-  /**
-   * 前回webviewへ送った会話項目（issue #262）。次の送信で差し分を選ぶために持つ。
-   *
-   * `undefined` は「webviewが何を持っているか判らない」状態で、次の送信は全量になる。
-   * webviewを作り直したとき（`ready`）と、webviewが取りこぼしに気付いたとき
-   * （`stateFull`）に戻す。
-   */
-  sentItems?: readonly ChatItem[] | undefined;
   limitAutoResumeTimer: ReturnType<typeof setTimeout> | undefined;
   limitAutoResumeAt: number | undefined;
   limitAutoResumeAwaitingResult: boolean;
@@ -3063,7 +3056,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       VIEW_TYPE,
       entry.title,
       { viewColumn: targetViewColumn ?? vscode.ViewColumn.Active, preserveFocus },
-      buildChatPanelOptions(),
+      buildChatPanelOptions(!this.releasesHiddenWebview(entry)),
     );
   }
 
@@ -3082,6 +3075,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     return renderShell(panel.webview, {
       inputLock: entry.inputLock,
+      restoreHiddenView: this.releasesHiddenWebview(entry),
       agentLabel: 'Codex',
       provider: 'codex',
       approvalModes: APPROVAL_MODES,
@@ -3587,10 +3581,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
                   : undefined;
               if (signal.aborted) {
                 entry.attachments.restore(attachments);
-                void entry.panel?.webview.postMessage({
-                  type: 'restoreQueuedText',
-                  text: gate.collectAborted(text),
-                });
+                this.restoreQueuedText(entry, gate.collectAborted(text));
                 return false;
               }
               await entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill);
@@ -3946,8 +3937,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       if (type === 'popLastQueuedForInput') {
         // 常に拡張側の最新stateから取り出す（UI側の古いスナップショット由来のズレを防ぐ）
         const popped = entry.session.popLastQueuedForInput();
-        if (popped !== undefined && entry.panel !== undefined) {
-          void entry.panel.webview.postMessage({ type: 'restoreQueuedText', text: popped.text });
+        if (popped !== undefined) {
+          this.restoreQueuedText(entry, popped.text);
         }
         return;
       }
@@ -4166,7 +4157,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       if (type === 'ready') {
         // webviewを作り直した直後は会話が空。差し分ではなく全量から送り直す（issue #262）
         entry.sentItems = undefined;
-        this.refreshSettings();
+        if (this.releasesHiddenWebview(entry)) this.flushState(entry);
+        else this.refreshSettings();
         void entry.panel?.webview.postMessage({
           type: 'loopAutoGoal',
           enabled: readGoalDraftConfig().enabled,
@@ -4598,9 +4590,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const state = entry.session.getState();
     // 進捗画面（issue #721）へはタブの有無によらず配る
     this.fireStateChanged(entry, state);
-    if (entry.panel === undefined) {
-      // タブが閉じている間は差し分を送らない。`entry.sentItems`もここでは進めない
-      // （進めると、タブを開き直したときに送られていない項目が画面から抜ける）
+    if (entry.panel === undefined || !this.canPostChatState(entry)) {
+      // 背面と再表示直後は差分の基準を進めず、新しい画面のreadyを待つ。
       return;
     }
     const items = buildItemsDelta(entry.sentItems, state.items);

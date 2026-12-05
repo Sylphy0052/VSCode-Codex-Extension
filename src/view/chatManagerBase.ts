@@ -90,6 +90,13 @@ export interface ChatSessionLike {
   answerPrompt?(requestId: number | string, submission: PromptSubmission): void;
 }
 
+interface ChatPosition {
+  top: number;
+  atBottom: boolean;
+  anchor?: string;
+  offset?: number;
+}
+
 /**
  * `ChatViewManager`（chatView.ts）と`ClaudeChatViewManager`（claudeChatView.ts）が
  * 共に持つパネルエントリの最小集合（issue #410）。両ファイルの`ChatPanel`/`ClaudePanel`は
@@ -170,6 +177,13 @@ export interface BaseChatPanel {
    * 入力欄へ入れたい文は`pendingComposerText`に溜め、`ready`で送る（読み込み前に送ると消える）。
    */
   webviewReady?: boolean;
+  /** 背面のiframeを破棄した後、新しい画面からのreadyを待つ。 */
+  waitingForWebviewReady?: boolean;
+  /** 最後に同期した会話項目。画面を破棄したら差分の基準を解放する。 */
+  sentItems?: readonly ChatItem[] | undefined;
+  /** 未送信の入力はホストのメモリにだけ保持する。 */
+  composerDraft?: string;
+  chatPosition?: ChatPosition;
   /** webviewの表示と`ready`を待って入力欄へ入れる文（Issue #2180）。 */
   pendingComposerText?: string | undefined;
   /**
@@ -1204,28 +1218,63 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   /** webviewから届いたメッセージを実際に処理する（`handleMessage`）。 */
   protected abstract dispatchMessage(entry: TPanel, message: unknown): void;
 
+  protected releasesHiddenWebview(entry: TPanel): boolean {
+    return !entry.taskManaged && entry.displayOnly !== true;
+  }
+
+  protected canPostChatState(entry: TPanel): boolean {
+    const panel = entry.panel;
+    return (
+      panel !== undefined &&
+      (!this.releasesHiddenWebview(entry) ||
+        (panel.visible && entry.waitingForWebviewReady !== true))
+    );
+  }
+
   /**
    * webviewから届いたメッセージの入口。入力欄を閉じたタブ（`inputLock`）では、タブ専用の
    * 操作（指示・即時停止）をここで受け、それ以外は`LOCKED_TAB_MESSAGE_TYPES`に載る操作だけを
    * `dispatchMessage`へ渡す。画面で隠すだけだと、古いwebviewや細工したメッセージで送れてしまう。
    */
   private receiveWebviewMessage(entry: TPanel, message: unknown): void {
-    if (
-      typeof message === 'object' &&
-      message !== null &&
-      (message as Record<string, unknown>)['type'] === 'ready'
-    ) {
+    const data =
+      typeof message === 'object' && message !== null ? (message as Record<string, unknown>) : {};
+    const type = data['type'];
+    if (type === 'ready') {
       entry.webviewReady = true;
+      entry.waitingForWebviewReady = false;
+      if (this.releasesHiddenWebview(entry)) {
+        void entry.panel?.webview.postMessage({
+          type: 'restoreChatView',
+          draft: entry.composerDraft,
+          position: entry.chatPosition,
+        });
+      }
       this.flushPendingComposerText(entry);
     }
     if (!entry.inputLock) {
+      if (this.releasesHiddenWebview(entry)) {
+        if (type === 'saveComposerDraft' && typeof data['text'] === 'string') {
+          entry.composerDraft = data['text'];
+          return;
+        }
+        if (type === 'saveChatPosition') {
+          const top = data['top'];
+          const anchor = data['anchor'];
+          const offset = data['offset'];
+          const atBottom = data['atBottom'];
+          if (typeof top === 'number' && Number.isFinite(top) && typeof atBottom === 'boolean') {
+            entry.chatPosition =
+              typeof anchor === 'string' && typeof offset === 'number' && Number.isFinite(offset)
+                ? { top, atBottom, anchor, offset }
+                : { top, atBottom };
+          }
+          return;
+        }
+      }
       this.dispatchMessage(entry, message);
       return;
     }
-    const type =
-      typeof message === 'object' && message !== null
-        ? (message as Record<string, unknown>)['type']
-        : undefined;
     if (type === 'lockedInstruct') {
       void this.promptLockedInstruction(entry);
       return;
@@ -1468,6 +1517,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         this.flushPendingComposerText(entry);
         // タブを表示したら返事待ちを既読にする（Issue #2171）
         this.markReplyRead(entry);
+      } else if (this.releasesHiddenWebview(entry)) {
+        entry.webviewReady = false;
+        entry.waitingForWebviewReady = true;
+        entry.sentItems = undefined;
       }
       if (panel.active) {
         this.active = entry;
@@ -2520,7 +2573,19 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       return;
     }
     entry.pendingComposerText = undefined;
+    if (this.releasesHiddenWebview(entry)) {
+      const draft = entry.composerDraft ?? '';
+      const separator = draft.length > 0 && !draft.endsWith('\n') ? '\n' : '';
+      entry.composerDraft = draft + separator + text;
+    }
     void entry.panel.webview.postMessage({ type: 'insertComposerText', text });
+  }
+
+  protected restoreQueuedText(entry: TPanel, text: string): void {
+    if (this.releasesHiddenWebview(entry)) {
+      entry.composerDraft = text;
+    }
+    void entry.panel?.webview.postMessage({ type: 'restoreQueuedText', text });
   }
 
   /**
@@ -2542,7 +2607,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         if (entry.panel === undefined) {
           return;
         }
-        void entry.panel.webview.postMessage({ type: 'insertComposerText', text });
+        if (this.releasesHiddenWebview(entry)) {
+          this.queueComposerText(entry, text);
+        } else {
+          void entry.panel.webview.postMessage({ type: 'insertComposerText', text });
+        }
         this.showPanel(entry, false);
       },
     };

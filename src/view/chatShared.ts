@@ -1150,6 +1150,8 @@ export interface ChatShellOptions {
    * ボタンだけを出す。host側でも操作を捨てる（`BaseChatViewManager.receiveWebviewMessage`）。
    */
   inputLock?: boolean;
+  /** 非表示時にiframeを破棄する通常チャットの状態をホストに預ける。 */
+  restoreHiddenView?: boolean;
   /**
    * この画面のプロバイダ。承認レベル（3段階）が実際にどの値へ展開されるかの
    * 出し分けに使う（Codexは承認方法とサンドボックスの2軸、Claude Codeは1軸）。
@@ -1889,7 +1891,7 @@ ${chatStyles()}
   </details>
 
 <script nonce="${nonce}">
-${chatScript(options.agentLabel, options.review, options.showRewind === true, options.approvalCycle ?? [], options.showInputModeHints === true, options.renderMarkdown !== false, sendOn, JSON.stringify(approvalLevelMeta()), options.provider, options.showTurnFork === true)}
+${chatScript(options.agentLabel, options.review, options.showRewind === true, options.approvalCycle ?? [], options.showInputModeHints === true, options.renderMarkdown !== false, sendOn, JSON.stringify(approvalLevelMeta()), options.provider, options.showTurnFork === true, options.restoreHiddenView === true)}
 </script>
 </body>
 </html>`;

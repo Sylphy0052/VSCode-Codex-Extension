@@ -30,7 +30,6 @@ import type { OutputOffloadPort } from '../appserver/outputOffload';
 import {
   isOpenableSearchUrl,
   lastNonEmptyAgentMessageText,
-  type ChatItem,
   type ChatState,
   type ChatUsage,
 } from '../appserver/chatState';
@@ -405,8 +404,6 @@ interface ClaudePanel extends BaseChatPanel {
   finishedListeners: Array<(reason: LoopStopReason, state: ChatState) => void>;
   /** 直近に`flushState`が送信した時刻（`STATE_POST_INTERVAL_MS`の間引き判定に使う）。 */
   lastPostAt?: number | undefined;
-  /** 直近に送った会話項目。`buildItemsDelta`が次回との差分を取るための基準。 */
-  sentItems?: readonly ChatItem[] | undefined;
   /**
    * このタブで送った脇道の質問の履歴（issue #334、design.md §14.62）。
    *
@@ -660,8 +657,10 @@ const LIMIT_AUTO_RESUME_FALLBACK_MS = 30 * 60_000;
  * 関数として切り出すことで、`createWebviewPanel`（vscode本体のAPI）を実際に呼ばずとも
  * 内容をテストできるようにしている。
  */
-export function buildClaudeChatPanelOptions(): vscode.WebviewPanelOptions & vscode.WebviewOptions {
-  return { enableScripts: true, retainContextWhenHidden: true, enableFindWidget: true };
+export function buildClaudeChatPanelOptions(
+  retainContextWhenHidden = false,
+): vscode.WebviewPanelOptions & vscode.WebviewOptions {
+  return { enableScripts: true, retainContextWhenHidden, enableFindWidget: true };
 }
 
 /** 行頭 `!` のシェルコマンド（issue #5）を入力するターミナルの名前。既存があれば使い回す。 */
@@ -1186,6 +1185,10 @@ export class ClaudeChatViewManager
    * 従来通り`flushState`だけが更新する。
    */
   private refreshSettings(entry: ClaudePanel): void {
+    if (this.releasesHiddenWebview(entry)) {
+      this.flushState(entry);
+      return;
+    }
     if (entry.disposed || entry.panel === undefined) {
       return;
     }
@@ -1267,9 +1270,8 @@ export class ClaudeChatViewManager
     const state = entry.session.getState();
     // 進捗画面（issue #721）へはタブの有無によらず配る
     this.fireStateChanged(entry, state);
-    if (entry.panel === undefined) {
-      // タブが閉じている間は差し分を送らない。`entry.sentItems`もここでは進めない
-      // （進めると、タブを開き直したときに送られていない項目が画面から抜ける）
+    if (entry.panel === undefined || !this.canPostChatState(entry)) {
+      // 背面と再表示直後は差分の基準を進めず、新しい画面のreadyを待つ。
       return;
     }
     const items = buildItemsDelta(entry.sentItems, state.items);
@@ -4548,7 +4550,7 @@ export class ClaudeChatViewManager
       VIEW_TYPE,
       entry.title,
       { viewColumn: targetViewColumn ?? vscode.ViewColumn.Active, preserveFocus },
-      buildClaudeChatPanelOptions(),
+      buildClaudeChatPanelOptions(!this.releasesHiddenWebview(entry)),
     );
   }
 
@@ -4567,6 +4569,7 @@ export class ClaudeChatViewManager
     }
     return renderShell(panel.webview, {
       inputLock: entry.inputLock,
+      restoreHiddenView: this.releasesHiddenWebview(entry),
       agentLabel: LABEL,
       provider: 'claude',
       approvalModes: CLAUDE_PERMISSION_MODES,
@@ -5480,10 +5483,7 @@ export class ClaudeChatViewManager
             : undefined;
         if (signal.aborted) {
           entry.attachments.restore(attachments);
-          void entry.panel?.webview.postMessage({
-            type: 'restoreQueuedText',
-            text: gate.collectAborted(text),
-          });
+          this.restoreQueuedText(entry, gate.collectAborted(text));
           this.postState(entry);
           return;
         }
@@ -6025,8 +6025,8 @@ export class ClaudeChatViewManager
       if (type === 'popLastQueuedForInput') {
         // 常に拡張側の最新stateから取り出す（UI側の古いスナップショット由来のズレを防ぐ）
         const popped = entry.session.popLastQueuedForInput();
-        if (popped !== undefined && entry.panel !== undefined) {
-          void entry.panel.webview.postMessage({ type: 'restoreQueuedText', text: popped.text });
+        if (popped !== undefined) {
+          this.restoreQueuedText(entry, popped.text);
         }
         return;
       }
@@ -6102,7 +6102,8 @@ export class ClaudeChatViewManager
         // webviewを作り直した直後は会話項目の積み直し状態（`mergedItems`）が空に戻る。
         // 差し分ではなく全量から送り直す（issue #262、#356）
         entry.sentItems = undefined;
-        this.refreshSettings(entry);
+        if (this.releasesHiddenWebview(entry)) this.flushState(entry);
+        else this.refreshSettings(entry);
         void entry.panel?.webview.postMessage({
           type: 'loopAutoGoal',
           enabled: readGoalDraftConfig().enabled,

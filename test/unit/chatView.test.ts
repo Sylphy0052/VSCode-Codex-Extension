@@ -785,10 +785,10 @@ describe('renderShellの入力欄プレースホルダ（送信キー設定 agen
 });
 
 describe('buildChatPanelOptions（Ctrl+Fの検索窓、issue #287、design.md §14.48）', () => {
-  it('enableFindWidgetをtrueにし、既存のenableScripts/retainContextWhenHiddenを保つ', () => {
-    expect(buildChatPanelOptions()).toEqual({
+  it.each([false, true])('検索を有効にし、非表示コンテキスト保持を%sにする', (retain) => {
+    expect(retain ? buildChatPanelOptions(true) : buildChatPanelOptions()).toEqual({
       enableScripts: true,
-      retainContextWhenHidden: true,
+      retainContextWhenHidden: retain,
       enableFindWidget: true,
     });
   });

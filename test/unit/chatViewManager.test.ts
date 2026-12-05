@@ -1203,6 +1203,7 @@ describe('ChatViewManager', () => {
 
       const panel = __mock.lastCreatedPanel();
       const revealCountBefore = panel?.revealCount ?? 0;
+      panel?.webview.simulateMessage({ type: 'ready' });
 
       target?.insert('src/foo.ts:1-1\nconst x = 1;');
 
@@ -1258,7 +1259,50 @@ describe('ChatViewManager', () => {
     expect(laterPanel?.webview.sent).not.toContainEqual(draft);
 
     originalPanel?.simulateVisibilityChange(true);
+    expect(originalPanel?.webview.sent).not.toContainEqual(draft);
+    originalPanel?.webview.simulateMessage({ type: 'ready' });
     expect(originalPanel?.webview.sent).toContainEqual(draft);
+  });
+
+  it('背面のCodex応答を復元し、送信後の空の下書きから送信を繰り返さない', async () => {
+    const { manager, connection } = createManager();
+    const opening = manager.openNew();
+    await tick();
+    connection.resolveFirst('thread/start', threadStartResult('thread-reveal'));
+    await opening;
+    const panel = __mock.lastCreatedPanel()!;
+    panel.webview.simulateMessage({ type: 'ready' });
+    panel.webview.simulateMessage({ type: 'saveComposerDraft', text: '送信する内容' });
+    panel.webview.simulateMessage({ type: 'saveComposerDraft', text: '' });
+    panel.webview.simulateMessage({ type: 'send', text: '送信する内容' });
+    await tick();
+    connection.resolveFirst('turn/start', {});
+    panel.simulateVisibilityChange(false);
+    const before = panel.webview.sent.length;
+    connection.notify('item/agentMessage/delta', {
+      threadId: 'thread-reveal',
+      itemId: 'background-message',
+      delta: '背面の応答',
+    });
+    await tick();
+
+    panel.simulateVisibilityChange(true);
+    panel.webview.simulateMessage({ type: 'ready' });
+    expect(panel.webview.sent.slice(before)).toContainEqual(
+      expect.objectContaining({
+        type: 'state',
+        items: expect.objectContaining({
+          mode: 'full',
+          items: expect.arrayContaining([
+            expect.objectContaining({ id: 'background-message', text: '背面の応答' }),
+          ]),
+        }),
+      }),
+    );
+    expect(panel.webview.sent.at(before)).toMatchObject({ type: 'restoreChatView', draft: '' });
+    expect(connection.requests.filter((request) => request.method === 'turn/start')).toHaveLength(
+      1,
+    );
   });
 
   describe('Mission Controlで選んだセッションへの操作（Issue #2160）', () => {

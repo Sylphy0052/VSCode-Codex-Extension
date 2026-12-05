@@ -45,10 +45,17 @@ export function chatScript(
    * （対象は直前の発言のturnId）。`chatShared.ts` の `ChatShellOptions.showTurnFork` 参照。
    */
   showTurnFork = false,
+  restoreHiddenView = false,
 ): string {
   return `
   const vscode = acquireVsCodeApi();
   const el = (id) => document.getElementById(id);
+  const RESTORE_HIDDEN_VIEW = ${restoreHiddenView};
+  function saveComposerDraft() {
+    if (RESTORE_HIDDEN_VIEW) {
+      vscode.postMessage({ type: 'saveComposerDraft', text: el('input').value });
+    }
+  }
   /**
    * webviewのstateを部分更新する。stateはスレッドIDと設定の開閉を相乗りさせているため、
    * setStateで丸ごと置き換えると片方が消える。
@@ -347,6 +354,7 @@ export function chatScript(
     const wrap = document.createElement('div');
     const kindClass = CLASS_OF[item.kind] || '';
     wrap.className = 'item ' + kindClass;
+    if (RESTORE_HIDDEN_VIEW) wrap.dataset.chatItemId = item.id;
 
     const head = document.createElement('div');
     head.className = 'head';
@@ -2543,6 +2551,45 @@ export function chatScript(
     return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   }
 
+  let positionToRestore;
+  let savedPosition;
+  function saveChatPosition(log) {
+    if (!RESTORE_HIDDEN_VIEW || positionToRestore || !nodes.size || !log.clientHeight) return;
+    const atBottom = isLogNearBottom(log);
+    const position = { top: atBottom ? 0 : log.scrollTop, atBottom };
+    if (!atBottom) {
+      // 最初に見える発言を基準にする。再描画で発言の高さが変わっても同じ箇所に戻れる。
+      const viewportTop = log.getBoundingClientRect().top;
+      const children = log.children;
+      let first = 0;
+      let end = children.length;
+      while (first < end) {
+        const middle = Math.floor((first + end) / 2);
+        if (children[middle].getBoundingClientRect().bottom <= viewportTop) first = middle + 1;
+        else end = middle;
+      }
+      const anchor = children[first];
+      if (anchor?.dataset.chatItemId !== undefined) {
+        position.anchor = anchor.dataset.chatItemId;
+        position.offset = viewportTop - anchor.getBoundingClientRect().top;
+      }
+    }
+    if (JSON.stringify(position) === savedPosition) return;
+    savedPosition = JSON.stringify(position);
+    vscode.postMessage(Object.assign({ type: 'saveChatPosition' }, position));
+  }
+
+  function restoreChatPosition(log, position) {
+    if (position.atBottom) {
+      log.scrollTop = log.scrollHeight;
+      return;
+    }
+    const anchor = nodes.get(position.anchor)?.wrap;
+    log.scrollTop = anchor
+      ? log.scrollTop + anchor.getBoundingClientRect().top - log.getBoundingClientRect().top + position.offset
+      : position.top;
+  }
+
   // 一番下から離れているときだけ「一番下へ」ボタンを出す
   function updateScrollToBottomVisibility() {
     el('scrollToBottom').hidden = isLogNearBottom(el('log'));
@@ -2681,7 +2728,12 @@ export function chatScript(
     renderStatus(state);
     // todos/queue/backgroundTerminals等、#logと高さを取り合う兄弟要素の描画が
     // 全部済んでからでないと、#logの実際の最下部（clientHeight）が確定しない
-    if (atBottom) log.scrollTop = log.scrollHeight;
+    if (positionToRestore && nodes.size > 0) {
+      restoreChatPosition(log, positionToRestore);
+      positionToRestore = undefined;
+    } else if (atBottom) {
+      log.scrollTop = log.scrollHeight;
+    }
     updateScrollToBottomVisibility();
     updateUserMessageNavigation();
   }
@@ -3396,6 +3448,7 @@ export function chatScript(
   function updateScrollNavigation() {
     updateScrollToBottomVisibility();
     updateUserMessageNavigation();
+    saveChatPosition(el('log'));
   }
   el('log').addEventListener('scroll', updateScrollNavigation);
   el('previousUserMessage').addEventListener('click', () => scrollToUserMessage('previous'));
@@ -3595,6 +3648,7 @@ export function chatScript(
       input.selectionStart = input.selectionEnd = lineStart + inserted.length;
     }
 
+    saveComposerDraft();
     closeMenu();
     // 候補が閉じた後こそ書き方が要る。確定した時点でヒントへ切り替える（issue #9）
     renderArgumentHint();
@@ -3607,6 +3661,7 @@ export function chatScript(
     // 画像だけ送るのも許す。本文が無くても添付があれば送る意味がある
     if (!text.trim() && attachmentCount === 0) return;
     input.value = '';
+    saveComposerDraft();
     renderArgumentHint();
     renderInputModeHint();
     resetHistory();
@@ -3652,6 +3707,7 @@ export function chatScript(
     historyIndex = index;
     const entries = historyEntries();
     input.value = index === -1 ? draft : entries[index];
+    saveComposerDraft();
     // 呼び出した直後に続きを書けるよう末尾へ置く
     input.selectionStart = input.selectionEnd = input.value.length;
   }
@@ -4224,6 +4280,7 @@ export function chatScript(
   });
 
   el('input').addEventListener('input', (e) => {
+    saveComposerDraft();
     // 文字を打った時点で履歴の連続移動は終わり（issue #698）
     historyNavigating = false;
     renderArgumentHint();
@@ -4364,6 +4421,17 @@ export function chatScript(
   window.addEventListener('message', (event) => {
     const data = event.data;
     if (!data) return;
+    if (data.type === 'restoreChatView' && RESTORE_HIDDEN_VIEW) {
+      positionToRestore = data.position;
+      if (typeof data.draft === 'string') {
+        const input = el('input');
+        input.value = data.draft;
+        input.selectionStart = input.selectionEnd = input.value.length;
+        renderArgumentHint();
+        renderInputModeHint();
+      }
+      return;
+    }
     if (data.type === 'state') {
       // items（差し分）を送ってこない送信元は state.items を全量としてそのまま使う
       if (!data.items) {
