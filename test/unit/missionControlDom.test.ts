@@ -269,7 +269,10 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     await tick();
     expect(posted.filter((m) => m.type === 'watch').at(-1)).toMatchObject({
       target: { windowId: 'w2', provider: 'claude', threadId: 't9' },
+      sessionDetail: true,
     });
+    expect(window.document.querySelector('.detail-purpose')).toBeNull();
+    expect(window.document.body.textContent).toContain('会話');
     // 外部由来の最終出力はテキストとして出し、出力が止まっていれば停滞になる
     expect(window.document.querySelector('b')).toBeNull();
     expect(window.document.body.textContent).toContain('<b>build</b>');

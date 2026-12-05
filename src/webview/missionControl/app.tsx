@@ -613,9 +613,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   // みなして返事待ちを既読にしてしまう（Issue #2171）ので、Sessionsタブの間だけ伝える
   const watchTarget = tab === 'sessions' ? detailTarget : undefined;
   const watchKey = watchTarget === undefined ? undefined : targetKey(watchTarget);
+  const watchingSessionDetail = watchTarget !== undefined && selectedSession !== undefined;
   useEffect(() => {
-    bridge.watch(watchTarget);
-  }, [watchKey]);
+    bridge.watch(watchTarget, watchingSessionDetail);
+  }, [watchKey, watchingSessionDetail]);
   useEffect(() => {
     const off = bridge.onLiveTurns((live) => {
       const key = targetKey(live.target);

@@ -195,7 +195,7 @@ export interface BaseChatPanel {
   skillSelectGate?: SkillSelectGate;
   /** 要約エージェント（issue #1473）の実行役。初めて要約するときに作る。 */
   endSummary?: EndSummaryRunner;
-  /** セッションの目的の1文要約（Issue #2172）の実行役。初めて要約するときに作る。 */
+  /** セッションの目的の1文要約の実行役。最初の対象ターンで作る。 */
   sessionPurpose?: SessionPurposeRunner;
   /** セッションの目的の1文要約（Issue #2172）。まだ無ければ`undefined`。 */
   purpose?: string | undefined;
@@ -354,6 +354,7 @@ export type SessionControlAction =
    * `before`を付けると、その件数目より前を取る（Issue #2157。古いやり取りを遡る）。
    */
   | { kind: 'recentTurns'; limit: number; before?: number | undefined }
+  | { kind: 'sessionPurpose' }
   /** 脇道の質問を投げる（Issue #1261）。回答を待たず、受け付けたことだけを返す。 */
   | { kind: 'sideQuestion'; text: string }
   /** 投げた脇道の質問の進み具合を取りに行く（Issue #1261）。 */
@@ -1963,6 +1964,9 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           sideQuestion: toSideQuestionView(this.beginSideQuestionRun(entry, question)),
         };
       }
+      case 'sessionPurpose':
+        this.startSessionPurpose(entry);
+        return { ok: true };
       case 'approvalDetail':
         return { ok: true, approvals: describePendingApprovals(entry.session.getState()) };
       case 'recentTurns': {
@@ -2872,37 +2876,65 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     });
   }
 
-  /**
-   * セッションの目的の1文要約（Issue #2172）の発火判定。ターン完了時に呼ぶ。
-   *
-   * 無効のときは何も起動しない。ループ・ワークフロー（タスク管理下のセッション）・自動返信の
-   * 実行中は、発話が人のものではないため要約しない。呼び直すかどうか（発話が増えたか・回数の
-   * 上限）は`SessionPurposeRunner`が判定する。要約ができたら一覧を数え直させる。
-   */
-  protected maybeSessionPurpose(
+  private canSummarizePurpose(entry: TPanel, state: ChatState): boolean {
+    return !entry.taskManaged && !entry.loop.running && !state.autoReply;
+  }
+
+  /** ターン終了時に材料だけ更新し、前の材料の結果を一覧から外す。 */
+  protected recordSessionPurposeMaterial(entry: TPanel, state: ChatState): void {
+    const eligible = readSessionPurposeConfig().enabled && this.canSummarizePurpose(entry, state);
+    if (eligible) {
+      entry.sessionPurpose ??= new SessionPurposeRunner();
+    }
+    if (
+      entry.sessionPurpose?.updateMaterial(eligible ? state.items : []) === true &&
+      entry.purpose !== undefined
+    ) {
+      entry.purpose = undefined;
+      entry.purposeBranch = undefined;
+      this.panelsChanged.fire();
+    }
+  }
+
+  protected abstract startSessionPurpose(entry: TPanel): void;
+
+  /** 詳細からの要求を所有ウィンドウで受け、結果はセッションの一覧へ反映する。 */
+  protected requestSessionPurpose(
     entry: TPanel,
-    state: ChatState,
     host: HeadlessProvider,
     executableFor: (provider: HeadlessProvider) => string,
     log: Logger,
   ): void {
+    const runner = entry.sessionPurpose;
     const settings = readSessionPurposeConfig();
-    if (!settings.enabled || entry.taskManaged || entry.loop.running || state.autoReply) {
+    if (
+      runner === undefined ||
+      !settings.enabled ||
+      !this.canSummarizePurpose(entry, entry.session.getState())
+    ) {
       return;
     }
-    entry.sessionPurpose ??= new SessionPurposeRunner();
-    entry.sessionPurpose.maybeStart({
+    const revision = runner.materialRevision;
+    runner.maybeStart({
       settings,
       host,
       executableFor,
-      items: state.items,
       onPurpose: (purpose) => {
+        if (entry.purpose === purpose) {
+          return;
+        }
+        // Gitの結果待ち中にも、材料が変わったりセッションが閉じられたりする。
         void this.resolvePurposeBranch(entry.cwd).then((branch) => {
-          if (entry.disposed) {
+          if (
+            entry.disposed ||
+            runner.materialRevision !== revision ||
+            entry.purpose === purpose ||
+            !readSessionPurposeConfig().enabled
+          ) {
             return;
           }
           entry.purpose = purpose;
-          // ブランチ名はgitが制御文字を拒むが、双方向制御文字は通るため同じ処理で1行へ畳む
+          // gitのブランチ名に含まれる双方向制御文字も除く。
           entry.purposeBranch = inlineText(branch, MAX_SHARED_BRANCH_CHARS);
           this.panelsChanged.fire();
         });

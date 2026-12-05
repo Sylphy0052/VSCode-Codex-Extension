@@ -882,6 +882,7 @@ export type SessionHubRequestKind =
   | 'approvalDetail'
   | 'approvalDecision'
   | 'recentTurns'
+  | 'sessionPurpose'
   | 'sideQuestion'
   | 'sideQuestionResult'
   | 'handoffDetail'

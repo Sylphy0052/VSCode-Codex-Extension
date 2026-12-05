@@ -50,7 +50,6 @@ function makeRunner(): { runner: SessionPurposeRunner; calls: Call[] } {
 }
 
 function options(
-  items: readonly ChatItem[],
   purposes: string[],
   settings: SessionPurposeSettings = enabled,
 ): SessionPurposeRunOptions {
@@ -58,7 +57,6 @@ function options(
     settings,
     host: 'claude',
     executableFor: (provider) => `/bin/${provider}`,
-    items,
     onPurpose: (purpose) => purposes.push(purpose),
   };
 }
@@ -116,10 +114,12 @@ describe('normalizeSessionPurpose', () => {
 });
 
 describe('SessionPurposeRunner', () => {
-  it('ターン終了後に1文要約を返す', async () => {
+  it('詳細を開くと1文要約を返し、同じ材料に戻った場合も再利用する', async () => {
     const { runner, calls } = makeRunner();
     const purposes: string[] = [];
-    expect(runner.maybeStart(options([user('直して'), agent('はい')], purposes))).toBe(true);
+    runner.updateMaterial([user('直して'), agent('はい')]);
+    expect(calls).toHaveLength(0);
+    expect(runner.maybeStart(options(purposes))).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.deps.provider).toBe('claude');
     expect(calls[0]?.deps.executable).toBe('/bin/claude');
@@ -127,34 +127,46 @@ describe('SessionPurposeRunner', () => {
     calls[0]?.resolve({ ok: true, text: 'ログイン画面の不具合を直す' });
     await settle();
     expect(purposes).toEqual(['ログイン画面の不具合を直す']);
+    runner.updateMaterial([user('直して'), user('次も')]);
+    runner.updateMaterial([user('直して'), agent('はい')]);
+    expect(runner.maybeStart(options(purposes))).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(purposes).toHaveLength(2);
   });
 
   it('発話が増えないターンでは呼び直さない（失敗した回も含む）', async () => {
     const { runner, calls } = makeRunner();
     const purposes: string[] = [];
     const items = [user('直して'), agent('はい')];
-    runner.maybeStart(options(items, purposes));
+    runner.updateMaterial(items);
+    runner.maybeStart(options(purposes));
     calls[0]?.resolve({ ok: false, reason: 'timeout' });
     await settle();
-    expect(runner.maybeStart(options([...items, agent('続き')], purposes))).toBe(false);
+    expect(runner.updateMaterial([...items, agent('続き')])).toBe(false);
+    expect(runner.maybeStart(options(purposes))).toBe(false);
     expect(calls).toHaveLength(1);
     expect(purposes).toEqual([]);
-    expect(runner.maybeStart(options([...items, user('次も')], purposes))).toBe(true);
+    runner.updateMaterial([...items, user('次も')]);
+    expect(runner.maybeStart(options(purposes))).toBe(true);
     expect(calls).toHaveLength(2);
   });
 
   it('無効なら追加のCLIを起動しない', () => {
     const { runner, calls } = makeRunner();
     const disabled = { ...enabled, enabled: false };
-    expect(runner.maybeStart(options([user('直して')], [], disabled))).toBe(false);
+    runner.updateMaterial([user('直して')]);
+    expect(runner.maybeStart(options([], disabled))).toBe(false);
     expect(calls).toHaveLength(0);
   });
 
   it('走っている間に発話が増えたら前の分を取り消す', async () => {
     const { runner, calls } = makeRunner();
     const purposes: string[] = [];
-    runner.maybeStart(options([user('1')], purposes));
-    runner.maybeStart(options([user('1'), user('2')], purposes));
+    runner.updateMaterial([user('1')]);
+    runner.maybeStart(options(purposes));
+    runner.updateMaterial([user('1'), user('2')]);
+    expect(calls).toHaveLength(1);
+    runner.maybeStart(options(purposes));
     expect(calls[0]?.deps.signal?.aborted).toBe(true);
     calls[0]?.resolve({ ok: true, text: '古い' });
     calls[1]?.resolve({ ok: true, text: '新しい' });
@@ -167,7 +179,8 @@ describe('SessionPurposeRunner', () => {
     const items: ChatItem[] = [];
     for (let i = 0; i < MAX_PURPOSE_CALLS_PER_SESSION + 3; i++) {
       items.push(user(String(i)));
-      runner.maybeStart(options([...items], []));
+      runner.updateMaterial(items);
+      runner.maybeStart(options([]));
     }
     expect(calls).toHaveLength(MAX_PURPOSE_CALLS_PER_SESSION);
     expect(runner.callCount).toBe(MAX_PURPOSE_CALLS_PER_SESSION);
@@ -176,13 +189,15 @@ describe('SessionPurposeRunner', () => {
   it('資格情報らしい文字列を伏せてから送る', () => {
     const { runner, calls } = makeRunner();
     const key = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
-    runner.maybeStart(options([user(`キーは ${key} です`)], []));
+    runner.updateMaterial([user(`キーは ${key} です`)]);
+    runner.maybeStart(options([]));
     expect(calls[0]?.prompt).not.toContain(key);
   });
 
   it('disposeで実行中の要約を止める', () => {
     const { runner, calls } = makeRunner();
-    runner.maybeStart(options([user('1')], []));
+    runner.updateMaterial([user('1')]);
+    runner.maybeStart(options([]));
     runner.dispose();
     expect(calls[0]?.deps.signal?.aborted).toBe(true);
   });

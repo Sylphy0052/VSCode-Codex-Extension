@@ -958,7 +958,7 @@ export type McWebviewMessage =
   | { type: 'todoDone'; seq: number; id: string; done: boolean }
   | { type: 'todoDelete'; seq: number; id: string }
   /** ライブtailの対象。`target`が無ければ止める。 */
-  | { type: 'watch'; target?: McTarget | undefined }
+  | { type: 'watch'; target?: McTarget | undefined; sessionDetail?: boolean | undefined }
   /** レビュー待ちの1ファイルをdiffエディタで開く（Issue #2138の1）。 */
   | ({ type: 'openDiff'; seq: number; path: string } & McTarget)
   /** レビュー待ちを「確認済み」にする。 */

@@ -3281,6 +3281,16 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry.autoReplyReflexAbort.abort();
   }
 
+  protected startSessionPurpose(entry: ChatPanel): void {
+    this.requestSessionPurpose(
+      entry,
+      'codex',
+      (provider) =>
+        provider === 'claude' ? readClaudeConfig().executablePath : readConfig().executablePath,
+      this.log,
+    );
+  }
+
   private onSessionChange(entry: ChatPanel, state: ChatState): void {
     if (entry.disposed) {
       return;
@@ -3321,15 +3331,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         this.log,
         (id, display) => entry.session.noteEndSummary(id, display),
       );
-      // セッションの目的の1文要約（Issue #2172）。発話が増えたターンだけ呼ぶ
-      this.maybeSessionPurpose(
-        entry,
-        state,
-        'codex',
-        (provider) =>
-          provider === 'claude' ? readClaudeConfig().executablePath : readConfig().executablePath,
-        this.log,
-      );
+      this.recordSessionPurposeMaterial(entry, state);
     }
     const title = deriveTitle(state, entry.pinnedName);
     if (title !== undefined && entry.title !== title) {
