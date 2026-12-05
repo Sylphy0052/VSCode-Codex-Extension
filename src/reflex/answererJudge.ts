@@ -274,23 +274,12 @@ async function judgeTurnEnd(
     return dangerous;
   }
   const caution = describeCautionDangers(dangers);
-  const closeReady = '残作業なし';
-  const closeUnconfirmed = '未完了または確認できない';
-  const withCaution = (text: string): string =>
-    caution === undefined ? text : `${text}\n\n判断の材料: ${caution}`;
-  const fullReport = completionReport === undefined ? undefined : withCaution(completionReport);
-  // 途中を省くと残作業の記述が失われる。全文を渡せる場合だけ終了可否を判定する。
-  const reportForCheck =
-    fullReport !== undefined && !truncateByCodePoint(fullReport, REFLEX_STATE_LIMIT).truncated
-      ? fullReport
-      : undefined;
-  const checkCompletion = reportForCheck !== undefined;
   const answers = await judge(deps, {
     caller: 'ターン末の回答者判定',
     situation:
       'オーケストレーター（複数のAIエージェントの作業を指揮するAIエージェント）が1ターンを終えて、ユーザーの発言を待っている。' +
       '状態はその直前の出力である。出力がユーザーへ問いかけているなら、その問いをオーケストレーターに自分で決めさせるかを決めようとしている。',
-    state: reportForCheck ?? withCaution(lastMessage),
+    state: caution === undefined ? lastMessage : `${lastMessage}\n\n判断の材料: ${caution}`,
     questions: [
       {
         kind: 'choice',
@@ -303,18 +292,6 @@ async function judgeTurnEnd(
         ].join(''),
         options: TURN_END_OPTIONS,
       },
-      ...(checkCompletion
-        ? [
-            {
-              kind: 'choice' as const,
-              question:
-                `このターンの出力全体から、依頼された作業が完了し、検証・後片付け・確認を含む残作業がないと確認できるか。` +
-                `残作業、先送り、後で行う処理、ユーザーの判断待ちがある場合や、経過報告だけで完了が不明な場合は「${closeUnconfirmed}」。` +
-                `依頼範囲の終了を明確に伝え、残作業が見当たらない場合だけ「${closeReady}」。`,
-              options: [closeReady, closeUnconfirmed],
-            },
-          ]
-        : []),
     ],
   });
   const answer = choiceAnswer(answers?.[0]);
@@ -328,7 +305,32 @@ async function judgeTurnEnd(
   if (answer.best !== NO_QUESTION) {
     return { kind: 'user', summary };
   }
-  const completion = checkCompletion ? choiceAnswer(answers?.[1]) : undefined;
+  // 途中を省くと残作業の記述が失われる。全文を渡せる場合だけ終了可否を判定する。
+  if (
+    completionReport === undefined ||
+    truncateByCodePoint(completionReport, REFLEX_STATE_LIMIT).truncated
+  ) {
+    return { kind: 'noQuestion', summary };
+  }
+  const closeReady = '残作業なし';
+  const closeUnconfirmed = '未完了または確認できない';
+  const completionAnswers = await judge(deps, {
+    caller: '終了案内の確認',
+    situation:
+      '承認済み計画のタスクは完了している。状態欄は、終了の知らせを受け取ったオーケストレーターの応答全文である。',
+    state: completionReport,
+    questions: [
+      {
+        kind: 'choice',
+        question:
+          '依頼された作業が完了し、検証・後片付け・確認を含む残作業がないと確認できるか。' +
+          `残作業、先送り、後で行う処理、ユーザーの判断待ちがある場合や、経過報告だけで完了が不明な場合は「${closeUnconfirmed}」。` +
+          `依頼範囲の終了を明確に伝え、残作業が見当たらない場合だけ「${closeReady}」。`,
+        options: [closeReady, closeUnconfirmed],
+      },
+    ],
+  });
+  const completion = choiceAnswer(completionAnswers?.[0]);
   if (completion?.best === closeReady && choiceProbability(completion, closeReady) >= threshold) {
     return { kind: 'noQuestion', summary, closeReady: true };
   }
