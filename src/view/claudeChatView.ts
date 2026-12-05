@@ -5674,11 +5674,10 @@ export class ClaudeChatViewManager
         return;
       }
       if (type === 'openUrl' && typeof m['url'] === 'string') {
-        // Markdownのfile: URI・相対パスは会話の作業ディレクトリから開く。
-        // それ以外のhttp(s) URLだけが従来どおり外部ブラウザへ渡る。
         const url = m['url'];
-        void openChatFileLink(url, entry.cwd).then((opened) => {
-          if (!opened && isOpenableSearchUrl(url)) {
+        const openAsSource = m['openAsSource'] === true;
+        void openChatFileLink(url, entry.cwd, openAsSource).then((opened) => {
+          if (!opened && !openAsSource && isOpenableSearchUrl(url)) {
             void vscode.env.openExternal(vscode.Uri.parse(url));
           }
         });
