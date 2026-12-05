@@ -1090,17 +1090,19 @@ export class TaskRunOrchestrator {
     const run = this.deps.controller.find(runId);
     const state = live.lastState;
     const questionCheck = live.noQuestionAnswer;
-    const show =
-      run !== undefined &&
-      isCloseHintEligibleRun(run, finishedAt) &&
-      !live.busy &&
-      !live.handingOff &&
-      live.pending.length === 0 &&
-      live.answererCheck === undefined &&
-      questionCheck?.seq === seq &&
-      state?.turnCompletionSeq === seq &&
-      state.successfulTurnSeq === seq;
-    if (!show) {
+    if (
+      run === undefined ||
+      state === undefined ||
+      questionCheck === undefined ||
+      !isCloseHintEligibleRun(run, finishedAt) ||
+      live.busy ||
+      live.handingOff ||
+      live.pending.length !== 0 ||
+      live.answererCheck !== undefined ||
+      questionCheck.seq !== seq ||
+      state.turnCompletionSeq !== seq ||
+      state.successfulTurnSeq !== seq
+    ) {
       live.session.setCloseHint?.(undefined);
       return;
     }
@@ -1112,7 +1114,8 @@ export class TaskRunOrchestrator {
       userMessage !== undefined &&
       userMessage.id !== priorUserMessageId &&
       userMessage.text.trim() === prompt &&
-      answer?.id === questionCheck.id &&
+      answer !== undefined &&
+      answer.id === questionCheck.id &&
       answer.text === questionCheck.text &&
       items.lastIndexOf(answer) > items.lastIndexOf(userMessage);
     live.session.setCloseHint?.(matched ? seq : undefined);

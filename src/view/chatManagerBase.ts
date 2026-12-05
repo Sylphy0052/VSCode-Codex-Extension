@@ -255,7 +255,7 @@ export interface BaseChatPanel {
    */
   pendingHandoff?: PendingHandoffChoice | undefined;
   closeHintTurnSeq?: number | undefined;
-  refreshCloseHint?: () => void;
+  refreshCloseHint?: (() => void) | undefined;
   /** 状態送信の間引き（issue #246）。予約中のタイマー。 */
   postTimer?: ReturnType<typeof setTimeout> | undefined;
 }
