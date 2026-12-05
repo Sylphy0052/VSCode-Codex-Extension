@@ -799,7 +799,7 @@ export interface ChatState {
   /** Codexの累計からターン差分を求めるための基準。 */
   codexTurnUsage?: CodexTurnUsage | undefined;
   /** Claude Codeの処理済みresult UUID。 */
-  claudeResultIds?: readonly string[] | undefined;
+  claudeResultIds?: ReadonlySet<string> | undefined;
   /**
    * 追加クレジット（usage credits）の状態（Claude Codeのみ、issue #204、design.md §14.38）。
    *
@@ -1744,7 +1744,7 @@ export function applyEvent(
       if (
         turnId !== undefined &&
         (turnId === state.codexTurnUsage?.turnId ||
-          turnId === state.codexTurnUsage?.completedTurnId)
+          state.codexTurnUsage?.completedTurnIds?.has(turnId) === true)
       ) {
         return state;
       }
@@ -1785,7 +1785,7 @@ export function applyEvent(
       const activeId = state.codexTurnUsage?.turnId;
       if (
         completedId !== undefined &&
-        (completedId === state.codexTurnUsage?.completedTurnId ||
+        (state.codexTurnUsage?.completedTurnIds?.has(completedId) === true ||
           (activeId !== undefined && completedId !== activeId))
       ) {
         return state;
@@ -1959,12 +1959,16 @@ export function applyEvent(
       const total = rec(tokenUsage['total']);
       const last = rec(tokenUsage['last']);
       const tracker = state.codexTurnUsage;
-      const measurement =
+      const matchesActiveTurn =
         tracker?.turnId !== undefined &&
         tracker.turnId === params['turnId'] &&
-        (state.threadId === undefined || state.threadId === params['threadId'])
-          ? updateCodexTurnUsage(tracker, total, last)
-          : undefined;
+        (state.threadId === undefined || state.threadId === params['threadId']);
+      const measurement = matchesActiveTurn
+        ? updateCodexTurnUsage(tracker, total, last)
+        : undefined;
+      if (matchesActiveTurn && measurement === undefined) {
+        return state;
+      }
       // thread/resumeが返す履歴の累計は次のターンの基準にだけ使う。
       const replay =
         tracker?.acceptReplay === true && state.threadId === params['threadId']

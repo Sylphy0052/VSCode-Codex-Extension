@@ -13,11 +13,12 @@ type Totals = Partial<Record<Counter, number>>;
 
 export interface CodexTurnUsage {
   turnId?: string | undefined;
-  completedTurnId?: string | undefined;
+  completedTurnIds?: ReadonlySet<string> | undefined;
   acceptReplay?: boolean | undefined;
   baseline?: Totals | undefined;
   latest?: Totals | undefined;
   highWater?: Totals | undefined;
+  seenSnapshots?: ReadonlySet<string> | undefined;
 }
 
 export const NEW_CODEX_TURN_USAGE: CodexTurnUsage = {
@@ -34,14 +35,19 @@ export function startCodexTurnUsage(
   usage: CodexTurnUsage | undefined,
   turnId: string | undefined,
 ): CodexTurnUsage {
-  return { turnId, completedTurnId: usage?.completedTurnId, baseline: usage?.latest };
+  return { turnId, completedTurnIds: usage?.completedTurnIds, baseline: usage?.latest };
 }
 
 export function finishCodexTurnUsage(
   usage: CodexTurnUsage | undefined,
   turnId: string | undefined,
 ): CodexTurnUsage {
-  return { completedTurnId: turnId ?? usage?.turnId, latest: usage?.latest };
+  const completedId = turnId ?? usage?.turnId;
+  const completedTurnIds =
+    completedId === undefined
+      ? usage?.completedTurnIds
+      : new Set(usage?.completedTurnIds).add(completedId);
+  return { completedTurnIds, latest: usage?.latest };
 }
 
 export function replayCodexTurnUsage(
@@ -66,8 +72,15 @@ export function updateCodexTurnUsage(
   usage: CodexTurnUsage,
   rawTotal: Record<string, unknown> | undefined,
   rawLast: Record<string, unknown> | undefined,
-): { usage: CodexTurnUsage; tokens: TurnTokens | undefined } {
+): { usage: CodexTurnUsage; tokens: TurnTokens | undefined } | undefined {
   const latest = readTotals(rawTotal);
+  const hasTotals = Object.keys(latest).length > 0;
+  const last = readTotals(rawLast);
+  // 既出の累計と直近値の組は再送として扱い、最後に観測した累計を巻き戻さない。
+  const snapshot = JSON.stringify(COUNTERS.map((counter) => [latest[counter], last[counter]]));
+  if (hasTotals && usage.seenSnapshots?.has(snapshot) === true) {
+    return undefined;
+  }
   const previous = usage.highWater ?? usage.baseline;
   const reset = COUNTERS.some((counter) => {
     const before = previous?.[counter];
@@ -81,13 +94,13 @@ export function updateCodexTurnUsage(
     COUNTERS.some((counter) => {
       const before = usage.baseline?.[counter];
       const after = latest[counter];
-      const last = tokenCount(rawLast?.[counter]);
+      const lastCount = last[counter];
       return (
         before !== undefined &&
         after !== undefined &&
         after > before &&
-        last !== undefined &&
-        after - before !== last
+        lastCount !== undefined &&
+        after - before !== lastCount
       );
     });
   const baseline = reset || gap ? undefined : usage.baseline;
@@ -102,10 +115,8 @@ export function updateCodexTurnUsage(
       ...usage,
       baseline,
       latest,
-      highWater:
-        Object.keys(latest).length === 0
-          ? usage.highWater
-          : { ...(reset ? undefined : previous), ...latest },
+      highWater: hasTotals ? { ...(reset ? undefined : previous), ...latest } : usage.highWater,
+      seenSnapshots: hasTotals ? new Set(usage.seenSnapshots).add(snapshot) : usage.seenSnapshots,
     },
     tokens: knownTurnTokens({
       inputTokens: uncachedInput(delta('inputTokens'), cacheRead),

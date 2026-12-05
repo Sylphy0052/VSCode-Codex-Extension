@@ -599,8 +599,8 @@ function contextFromAssistant(
  */
 function applyResult(state: ChatState, event: Record<string, unknown>): ChatState {
   const resultId = str(event['uuid']);
-  const resultIds = state.claudeResultIds ?? [];
-  if (resultId !== '' && resultIds.includes(resultId)) {
+  const resultIds = state.claudeResultIds;
+  if (resultId !== '' && resultIds?.has(resultId) === true) {
     return state;
   }
   const subtype = str(event['subtype']);
@@ -617,8 +617,7 @@ function applyResult(state: ChatState, event: Record<string, unknown>): ChatStat
       subtype === 'success' && !failed && !continuing ? state.turnCompletionSeq + 1 : undefined,
     turnResultText: str(event['result']),
     turnTokens: readClaudeTurnTokens(event['usage']),
-    // 保持するのは直近の結果IDだけ。再接続時の再送を抑え、長いセッションでも肥大化させない。
-    claudeResultIds: resultId === '' ? resultIds : [...resultIds.slice(-127), resultId],
+    claudeResultIds: resultId === '' ? resultIds : new Set(resultIds).add(resultId),
     // ターンの結果が確定した（issue #939）。Codexの `turn/completed` に対応する
     turnCompletionSeq: continuing ? state.turnCompletionSeq : state.turnCompletionSeq + 1,
   };

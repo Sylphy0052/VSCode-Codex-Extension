@@ -1,5 +1,5 @@
 import { formatTurnUsageLine } from '../provider/turnUsage';
-import { NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
+import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
 import type { Logger } from '../log';
 import { isBlockedByReview, readAutoApprovalReview } from './autoApprovalReview';
@@ -259,8 +259,10 @@ export class ChatSession {
       turnTokens: undefined,
       codexTurnUsage: {
         acceptReplay: true,
-        completedTurnId:
-          this.state.threadId === threadId ? this.state.codexTurnUsage?.completedTurnId : undefined,
+        completedTurnIds:
+          this.state.threadId === threadId
+            ? this.state.codexTurnUsage?.completedTurnIds
+            : undefined,
       },
     });
     await this.connection.ensureStarted();
@@ -1053,7 +1055,10 @@ export class ChatSession {
       turnId: undefined,
       turnFailed: true,
       turnTokens: undefined,
-      codexTurnUsage: { completedTurnId: this.state.codexTurnUsage?.turnId },
+      codexTurnUsage: {
+        completedTurnIds: finishCodexTurnUsage(this.state.codexTurnUsage, this.state.turnId)
+          .completedTurnIds,
+      },
       // 走っていたターンが「失敗として確定した」（issue #939）。`turn/completed`を
       // 受け取れないと確定した経路なので、ここが唯一の確定点になる
       turnCompletionSeq: this.state.turnCompletionSeq + 1,

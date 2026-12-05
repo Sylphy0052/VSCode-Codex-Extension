@@ -160,8 +160,14 @@ describe('thread/resumeの利用量再送 (#2287)', () => {
 
     await session.resume('th-1', undefined);
     session.applyNotification('turn/completed', completed);
+    session.applyNotification('turn/started', { turn: { id: 'turn-4' } });
+    notify('turn-4', counters(150, 45, 16), counters(5, 0, 0));
+    session.applyNotification('turn/completed', { turn: { id: 'turn-4', status: 'completed' } });
+    session.applyNotification('turn/started', { turn: { id: priorTurn } });
+    session.applyNotification('turn/completed', completed);
     expect(lines).toEqual([
       '[turnUsage] {"provider":"codex","outcome":"completed","input":30,"cacheRead":15,"cacheWrite":null,"output":6,"total":51}',
+      '[turnUsage] {"provider":"codex","outcome":"completed","input":5,"cacheRead":0,"cacheWrite":null,"output":0,"total":5}',
     ]);
   });
 });

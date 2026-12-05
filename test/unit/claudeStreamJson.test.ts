@@ -1833,5 +1833,14 @@ describe('resultの利用量の固定イベント再生 (#2287)', () => {
     const next = applyStreamEvent(state, { type: 'result', subtype: 'success', uuid: 'result-2' });
     expect(next.turnTokens).toBeUndefined();
     expect(applyStreamEvent(next, result)).toBe(next);
+    let afterManyResults = next;
+    for (let i = 0; i < 128; i++) {
+      afterManyResults = applyStreamEvent(afterManyResults, {
+        type: 'result',
+        subtype: 'success',
+        uuid: `later-${i}`,
+      });
+    }
+    expect(applyStreamEvent(afterManyResults, result)).toBe(afterManyResults);
   });
 });

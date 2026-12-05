@@ -1880,6 +1880,25 @@ describe('ターン利用量の固定イベント再生 (#2287)', () => {
     });
   });
 
+  it('同じターンの古い累計が遅れて再送されてもリセットと見なさない', () => {
+    const first = usage(TURN, fields(110, 20, 12), fields(10, 0, 2));
+    const second = usage(TURN, fields(130, 25, 14), fields(20, 5, 2));
+    const state = replay([...previous, start(TURN), first, second, first, end(TURN)]);
+    expect(state.turnTokens?.totalTokens).toBe(34);
+    const next = replay([
+      ...previous,
+      start(TURN),
+      first,
+      second,
+      first,
+      end(TURN),
+      start(NEXT_TURN),
+      usage(NEXT_TURN, fields(136, 25, 15), fields(6, 0, 1)),
+      end(NEXT_TURN),
+    ]);
+    expect(next.turnTokens?.totalTokens).toBe(7);
+  });
+
   it('累計の欠測では直近値や前ターンを持ち込まない', () => {
     const zero = fields(0, 0, 0);
     const state = replay([...previous, start(TURN), usage(TURN, {}, zero), end(TURN)]);

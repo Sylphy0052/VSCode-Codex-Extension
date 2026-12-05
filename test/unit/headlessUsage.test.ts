@@ -117,7 +117,12 @@ describe('補助処理の固定イベント再生 (#2287)', () => {
       type: 'item.completed',
       item: { type: 'agent_message', text: 'fixture-response' },
     };
-    const usage = { input_tokens: 70, cached_input_tokens: 25, output_tokens: 6 };
+    const usage = {
+      input_tokens: 70,
+      cached_input_tokens: 25,
+      cache_write_input_tokens: 0,
+      output_tokens: 6,
+    };
     const completion = { type: 'turn.completed', usage };
     fakeProcess([agent, completion, completion].map((event) => JSON.stringify(event)).join('\n'));
     const options = { ...deps, provider: 'codex' as const, kind: 'evaluator' };
@@ -128,7 +133,12 @@ describe('補助処理の固定イベント再生 (#2287)', () => {
     fakeProcess(
       JSON.stringify({
         type: 'turn.completed',
-        usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 },
+        usage: {
+          input_tokens: 0,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: 0,
+        },
       }),
     );
     await runHeadlessPromptDetailed(options, 'fixture-prompt');
@@ -139,7 +149,7 @@ describe('補助処理の固定イベント再生 (#2287)', () => {
         launches: 1,
         input: 45,
         cacheRead: 25,
-        cacheWrite: null,
+        cacheWrite: 0,
         output: 6,
         total: 76,
       },
@@ -151,6 +161,7 @@ describe('補助処理の固定イベント再生 (#2287)', () => {
         cacheRead: null,
         cacheWrite: null,
         output: null,
+        total: null,
       },
     ]);
     expect(lines.join()).not.toMatch(/fixture-(response|prompt)/u);
@@ -202,6 +213,23 @@ describe('補助処理の固定イベント再生 (#2287)', () => {
     expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([
       { outcome: 'aborted', launches: 1, interrupted: 1, skipped: 0, input: null },
       { outcome: 'aborted', launches: 0, interrupted: 0, skipped: 1, input: null },
+    ]);
+  });
+
+  it('待ち行列で集約した要求を起動に含めず、後から来た要求を1回だけ起動する', async () => {
+    const lines = collectUsage();
+    fakeProcess(JSON.stringify({ result: 'fixture-response', usage: { input_tokens: 4 } }));
+    fakeProcess(JSON.stringify({ result: 'fixture-response', usage: { input_tokens: 6 } }));
+    const busy = runHeadlessPromptDetailed({ ...deps, kind: 'skillSelect' }, 'fixture-active');
+    const options = { ...deps, coalesceKey: 'fixture-key' };
+    const skipped = runHeadlessPromptDetailed(options, 'fixture-superseded');
+    const kept = runHeadlessPromptDetailed(options, 'fixture-new');
+    await Promise.all([busy, skipped, kept]);
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([
+      { purpose: 'sessionPurpose', outcome: 'coalesced', launches: 0, skipped: 1, input: null },
+      { purpose: 'skillSelect', outcome: 'ok', launches: 1, skipped: 0, input: 4 },
+      { purpose: 'sessionPurpose', outcome: 'ok', launches: 1, skipped: 0, input: 6 },
     ]);
   });
 });
