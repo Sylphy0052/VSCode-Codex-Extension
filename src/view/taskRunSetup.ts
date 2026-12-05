@@ -236,7 +236,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
   const judgeTurnEnd = async (
     runId: string,
     lastMessage: string,
-    checkCompletion = false,
+    completionReport?: string,
   ): Promise<AnswererVerdict> => {
     const settings = readAnswererJudgeConfig();
     const engine = controller.find(runId)?.engine;
@@ -246,7 +246,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
           lastMessage,
           settings.threshold,
           logAnswerer,
-          checkCompletion,
+          completionReport,
         )
       : ANSWERER_USER_FALLBACK;
   };

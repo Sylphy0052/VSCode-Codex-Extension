@@ -9,14 +9,14 @@ import {
   type ReconsiderVerdict,
   type StageReconsiderContext,
 } from '../orchestrator/stageQuestionReconsider';
-import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { sanitizeInlineText, truncateByCodePoint } from '../orchestrator/untrustedText';
 import {
   choiceAnswer,
   choiceProbability,
   describeReflexChoice,
   type ReflexFallback,
 } from './reflexAnswer';
-import { judge, type ReflexJudgeDeps } from './reflexJudge';
+import { judge, REFLEX_STATE_LIMIT, type ReflexJudgeDeps } from './reflexJudge';
 
 /** 判定できなければ、問いを人（ユーザー）へ回す。 */
 export const ANSWERER_JUDGE_FALLBACK: ReflexFallback = 'askHuman';
@@ -250,9 +250,9 @@ export async function judgeTurnEndAnswerer(
   lastMessage: string,
   threshold: number,
   logInfo?: (message: string) => void,
-  checkCompletion = false,
+  completionReport?: string,
 ): Promise<AnswererVerdict> {
-  const verdict = await judgeTurnEnd(deps, lastMessage, threshold, checkCompletion);
+  const verdict = await judgeTurnEnd(deps, lastMessage, threshold, completionReport);
   logInfo?.(formatAnswererVerdictLog('turnEnd', lastMessage, verdict));
   return verdict;
 }
@@ -261,7 +261,7 @@ async function judgeTurnEnd(
   deps: ReflexJudgeDeps,
   lastMessage: string,
   threshold: number,
-  checkCompletion: boolean,
+  completionReport: string | undefined,
 ): Promise<AnswererVerdict> {
   const dangers = findQuestionDangers({
     question: lastMessage,
@@ -276,12 +276,21 @@ async function judgeTurnEnd(
   const caution = describeCautionDangers(dangers);
   const closeReady = '残作業なし';
   const closeUnconfirmed = '未完了または確認できない';
+  const withCaution = (text: string): string =>
+    caution === undefined ? text : `${text}\n\n判断の材料: ${caution}`;
+  const fullReport = completionReport === undefined ? undefined : withCaution(completionReport);
+  // 途中を省くと残作業の記述が失われる。全文を渡せる場合だけ終了可否を判定する。
+  const reportForCheck =
+    fullReport !== undefined && !truncateByCodePoint(fullReport, REFLEX_STATE_LIMIT).truncated
+      ? fullReport
+      : undefined;
+  const checkCompletion = reportForCheck !== undefined;
   const answers = await judge(deps, {
     caller: 'ターン末の回答者判定',
     situation:
       'オーケストレーター（複数のAIエージェントの作業を指揮するAIエージェント）が1ターンを終えて、ユーザーの発言を待っている。' +
       '状態はその直前の出力である。出力がユーザーへ問いかけているなら、その問いをオーケストレーターに自分で決めさせるかを決めようとしている。',
-    state: caution === undefined ? lastMessage : `${lastMessage}\n\n判断の材料: ${caution}`,
+    state: reportForCheck ?? withCaution(lastMessage),
     questions: [
       {
         kind: 'choice',
@@ -299,7 +308,7 @@ async function judgeTurnEnd(
             {
               kind: 'choice' as const,
               question:
-                `直前の出力は、依頼された作業が完了し、検証・後片付け・確認を含む残作業がないと確認できるか。` +
+                `このターンの出力全体から、依頼された作業が完了し、検証・後片付け・確認を含む残作業がないと確認できるか。` +
                 `残作業、先送り、後で行う処理、ユーザーの判断待ちがある場合や、経過報告だけで完了が不明な場合は「${closeUnconfirmed}」。` +
                 `依頼範囲の終了を明確に伝え、残作業が見当たらない場合だけ「${closeReady}」。`,
               options: [closeReady, closeUnconfirmed],

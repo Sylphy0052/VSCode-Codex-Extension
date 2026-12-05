@@ -1,4 +1,3 @@
-import { lastAgentMessage } from '../loop/loopEngineering';
 import type { ChatItem, ChatState } from '../appserver/chatState';
 import { MESSAGING_MCP_SERVER_NAME, type McpToolDefinition } from './messaging';
 import {
@@ -158,6 +157,13 @@ export interface TaskRunOrchestratorEvent {
   closeHintFinishedAt?: string | undefined;
 }
 
+interface CloseHintTurn {
+  finishedAt: string;
+  seq: number;
+  prompt: string;
+  priorUserMessageId: string | undefined;
+}
+
 function latestUserMessage(items: readonly ChatItem[]): ChatItem | undefined {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
@@ -166,6 +172,28 @@ function latestUserMessage(items: readonly ChatItem[]): ChatItem | undefined {
     }
   }
   return undefined;
+}
+
+function readCloseHintReport(items: readonly ChatItem[], turn: CloseHintTurn): string | undefined {
+  const userMessage = latestUserMessage(items);
+  if (
+    userMessage === undefined ||
+    userMessage.id === turn.priorUserMessageId ||
+    userMessage.text.trim() !== turn.prompt
+  ) {
+    return undefined;
+  }
+  const answers = items
+    .slice(items.lastIndexOf(userMessage) + 1)
+    .filter((item) => item.kind === 'agentMessage');
+  if (answers.some((item) => item.truncated === true || item.outputOffloaded === true)) {
+    return undefined;
+  }
+  const report = answers
+    .map((item) => item.text)
+    .join('\n\n')
+    .trim();
+  return report === '' ? undefined : report;
 }
 
 function isCloseHintEligibleRun(run: TaskRun, finishedAt: string): boolean {
@@ -302,7 +330,7 @@ export interface TaskRunOrchestratorDeps {
   judgeTurnEndAnswerer?: (
     runId: string,
     lastMessage: string,
-    checkCompletion?: boolean,
+    completionReport?: string,
   ) => Promise<AnswererVerdict>;
   /**
    * `AskUserQuestion`の回答者判定（Issue #1763）。Orchestratorが自分で決めてよい問いなら
@@ -350,16 +378,9 @@ interface LiveOrchestrator {
   busy: boolean;
   pending: TaskRunOrchestratorEvent[];
   lastState?: ChatState;
-  closeHintTurn?:
-    | {
-        finishedAt: string;
-        seq: number;
-        prompt: string;
-        priorUserMessageId: string | undefined;
-      }
-    | undefined;
+  closeHintTurn?: CloseHintTurn | undefined;
   answererCheck?: Promise<AnswererVerdict | undefined> | undefined;
-  noQuestionAnswer?: { seq: number; id: string; text: string };
+  confirmedCloseReport?: { seq: number; text: string };
   /**
    * まだ知らせていない工程の開始（「T1 実装」の形。Issue #1981）。開始だけではターンを起こさず、
    * 次に送るイベントの先頭へ1行にまとめて添える。`eventsSent`も消費しない。
@@ -1049,10 +1070,15 @@ export class TaskRunOrchestrator {
     if (finishedTurn || resultArrived) {
       this.flush(runId, live);
       if (!live.busy && state.turnId === undefined) {
-        const check = this.nudgeTurnEndAnswerer(runId, live, state);
+        const turn = live.closeHintTurn;
+        const report =
+          turn?.seq === state.turnCompletionSeq &&
+          state.successfulTurnSeq === state.turnCompletionSeq
+            ? readCloseHintReport(state.items, turn)
+            : undefined;
+        const check = this.nudgeTurnEndAnswerer(runId, live, state, report);
         if (check !== undefined) {
           live.answererCheck = check;
-          const answer = lastAgentMessage(state.items);
           void check
             .then((verdict) => {
               if (live.answererCheck === check) {
@@ -1060,13 +1086,9 @@ export class TaskRunOrchestrator {
                 if (
                   verdict?.kind === 'noQuestion' &&
                   verdict.closeReady === true &&
-                  answer !== undefined
+                  report !== undefined
                 ) {
-                  live.noQuestionAnswer = {
-                    seq: state.turnCompletionSeq,
-                    id: answer.id,
-                    text: answer.text,
-                  };
+                  live.confirmedCloseReport = { seq: state.turnCompletionSeq, text: report };
                 }
                 this.refreshCloseHint(runId, live);
               }
@@ -1094,10 +1116,10 @@ export class TaskRunOrchestrator {
     if (this.live.get(runId) !== live || live.closeHintTurn === undefined) {
       return;
     }
-    const { finishedAt, seq, prompt, priorUserMessageId } = live.closeHintTurn;
+    const { finishedAt, seq } = live.closeHintTurn;
     const run = this.deps.controller.find(runId);
     const state = live.lastState;
-    const questionCheck = live.noQuestionAnswer;
+    const questionCheck = live.confirmedCloseReport;
     if (
       run === undefined ||
       state === undefined ||
@@ -1114,19 +1136,8 @@ export class TaskRunOrchestrator {
       live.session.setCloseHint?.(undefined);
       return;
     }
-    const items = state.items;
-    const userMessage = latestUserMessage(items);
-    const answer = lastAgentMessage(items);
-    // 回答者判定が古い応答を見ていた場合は、今回のターンに問いが無い根拠に使わない。
-    const matched =
-      userMessage !== undefined &&
-      userMessage.id !== priorUserMessageId &&
-      userMessage.text.trim() === prompt &&
-      answer !== undefined &&
-      answer.id === questionCheck.id &&
-      answer.text === questionCheck.text &&
-      items.lastIndexOf(answer) > items.lastIndexOf(userMessage);
-    live.session.setCloseHint?.(matched ? seq : undefined);
+    const report = readCloseHintReport(state.items, live.closeHintTurn);
+    live.session.setCloseHint?.(report === questionCheck.text ? seq : undefined);
   }
 
   /**
@@ -1137,18 +1148,16 @@ export class TaskRunOrchestrator {
     runId: string,
     live: LiveOrchestrator,
     state: ChatState,
+    report: string | undefined,
   ): Promise<AnswererVerdict | undefined> | undefined {
     const judge = this.deps.judgeTurnEndAnswerer;
     if (judge === undefined) {
       return;
     }
-    const checkCompletion =
-      live.closeHintTurn?.seq === state.turnCompletionSeq &&
-      state.successfulTurnSeq === state.turnCompletionSeq;
     return live.answererNudge
       .onIdle(
         state.items,
-        (lastMessage) => judge(runId, lastMessage, checkCompletion),
+        (lastMessage) => judge(runId, lastMessage, report),
         (text) => {
           if (this.live.get(runId) !== live || live.busy || live.handingOff) {
             return false;
