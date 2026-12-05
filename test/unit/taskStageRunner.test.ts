@@ -8,6 +8,7 @@ import { applyReloadAutoResume, RELOAD_HALT_REASON } from '../../src/orchestrato
 import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
 import { TaskRunMergeKeys } from '../../src/orchestrator/taskRunMergeKey';
 import {
+  completeMergedTask,
   currentStage,
   haltStage,
   isTaskRunActive,
@@ -1194,6 +1195,38 @@ describe('TaskStageRunner merge後の後片付け', () => {
     expect(t.onTaskMerged).toHaveBeenCalledExactlyOnceWith('run-1', 'T1');
   });
 
+  it('保持付きの報告を観測中に復元が先に完了を保存しても、同期と通知は1回にする', async () => {
+    const approved = approveMergeRetention(
+      makeRun([queuedTask('T1', 'mergeCleanup', WORKTREE_TASK)]),
+      'T1',
+      { number: 5, url: 'https://example.com/pull/5' },
+      FIXTURE_NOW,
+    );
+    const t = build([approved]);
+    await t.runner.pump('run-1');
+    t.observation.fetchIssueState.mockImplementationOnce(async () => {
+      await t.store.update('run-1', () => completeMergedTask(t.run(), 'T1', FIXTURE_NOW));
+      return 'closed';
+    });
+
+    expect(
+      await callTool(t, REPORT_STAGE_RESULT_TOOL, {
+        ...refArgs(t),
+        outcome: 'done',
+        summary: 'mergeした',
+      }),
+    ).toMatchObject({ isError: false });
+    await t.runner.cleanupRestoredTask('run-1', 'T1');
+    t.session().emitState(false);
+    await flush();
+
+    expect(t.onTaskMerged).toHaveBeenCalledExactlyOnceWith('run-1', 'T1');
+    expect(t.git.run.mock.calls.map(([args]) => args.join(' '))).toEqual([
+      'fetch origin',
+      'pull --ff-only',
+    ]);
+  });
+
   it('後片付けの失敗は警告にとどめ、鍵は放す', async () => {
     const t = build([makeRun([queuedTask('T1', 'mergeCleanup', WORKTREE_TASK)])]);
     t.worktreeQueue.remove.mockResolvedValue({ ok: false, message: '使用中' } as never);
@@ -1757,6 +1790,24 @@ function delegateOf(t: Harness, index = 0): (request: TaskHandoffRequest) => Pro
 }
 
 describe('TaskStageRunner 引き継ぎ', () => {
+  it('保持付きのmergeCleanupを引き継ぐときも保持と再マージの禁止を指示する', async () => {
+    const approved = approveMergeRetention(
+      makeRun([queuedTask('T1', 'mergeCleanup', WORKTREE_TASK)]),
+      'T1',
+      { number: 5, url: 'https://example.com/pull/5' },
+      FIXTURE_NOW,
+    );
+    const t = build([approved]);
+    await t.runner.pump('run-1');
+
+    expect(await delegateOf(t)(HANDOFF)).toBe(true);
+
+    const prompt = t.session(1).plans[0]?.initialPrompt;
+    expect(prompt).toContain(HANDOFF.prompt);
+    expect(prompt).toContain('ブランチ削除オプションは使わず');
+    expect(prompt).toContain('マージ操作を繰り返さない');
+  });
+
   it('新しいセッションを同じ工程のhandoffの実行回として開き、古いセッションは残す', async () => {
     const t = await started();
     const oldAttemptId = lastAttemptId(t);

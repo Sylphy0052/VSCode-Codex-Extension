@@ -1059,7 +1059,7 @@ function recoveryTask(taskId: string, issueNumber: number, number: number): Orch
 describe('保持指定のあるタスクの復元', () => {
   it('旧版で修正PRの完了が保留された場合も、対象PRの明示承認まで復元と削除を保留する', async () => {
     const runId = '115cce85-9833-4123-8a31-023bd6441a64';
-    const pullRequest = { number: 2400, url: `https://github.com/${ORIGINAL_REPO}/pull/2400` };
+    const pullRequest = { number: 2300, url: `https://github.com/${ORIGINAL_REPO}/pull/2300` };
     const task = makeTask('T1', 'mergeCleanup', 'halted', {
       issueNumber: 2299,
       branch: 'feature/2299/t1-115cce85',
@@ -1084,6 +1084,22 @@ describe('保持指定のあるタスクの復元', () => {
     await h.controller.restore();
     expect(stored(h, runId, 'T1')).toMatchObject({ stages: { mergeCleanup: { status: 'done' } } });
     expect(h.runner.cleanupRestoredTask).toHaveBeenCalledExactlyOnceWith(runId, 'T1');
+  });
+
+  it('修正runの同じブランチでも別のPRには保持承認を保存できない', async () => {
+    const runId = '115cce85-9833-4123-8a31-023bd6441a64';
+    const pullRequest = { number: 2400, url: `https://github.com/${ORIGINAL_REPO}/pull/2400` };
+    const task = makeTask('T1', 'mergeCleanup', 'halted', {
+      issueNumber: 2299,
+      branch: 'feature/2299/t1-115cce85',
+      pullRequest,
+    });
+    const h = await setup([{ ...makeRun([task]), runId }]);
+
+    expect((await h.controller.approveTaskMergeRetention(runId, 'T1', pullRequest)).ok).toBe(false);
+    await h.controller.restore();
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
   });
 
   it('旧runは承認がそろうまで保留し、正規の承認と観測で4件を一度ずつ完了にする', async () => {
@@ -1149,11 +1165,11 @@ describe('保持指定のあるタスクの復元', () => {
   });
 
   it.each([
-    { status: 'answeredByUser', reason: undefined },
-    { status: 'answeredByOrchestrator', reason: '保持を承認' },
-    { status: 'answeredByUser', answer: 'ブランチはそのままで', reason: '保持を承認' },
-    { status: 'answeredByUser', attemptId: '別の実行回', reason: '保持を承認' },
-  ] as const)('旧runで対象工程に紐付いた人の選択だけを承認に使う（%j）', async (sample) => {
+    { status: 'answeredByUser', question: '別のPR #2001の後片付け' },
+    { status: 'answeredByOrchestrator' },
+    { status: 'answeredByUser', answer: 'ブランチはそのままで' },
+    { status: 'answeredByUser', attemptId: '別の実行回' },
+  ] as const)('旧runで対象PRを記録していない質問は明示承認を要する（%j）', async (sample) => {
     const old = recoveryTask('T2', 2288, 2297);
     const { stages, currentAttemptId } = runningTask('T2', 'mergeCleanup');
     const question: StageQuestion = {
@@ -1167,13 +1183,11 @@ describe('保持指定のあるタスクの復元', () => {
       blocking: true,
       evidence: undefined,
       reflexSummary: undefined,
-      status: sample.status,
       userOnly: true,
       answer: RETAIN_MERGE_LABEL,
       askedAt: FIXTURE_NOW.toISOString(),
       answeredAt: FIXTURE_NOW.toISOString(),
-      ...('answer' in sample ? { answer: sample.answer } : {}),
-      ...('attemptId' in sample ? { attemptId: sample.attemptId } : {}),
+      ...sample,
     };
     const task: OrchestratedTask = {
       ...old,
@@ -1191,15 +1205,76 @@ describe('保持指定のあるタスクの復元', () => {
 
     await h.controller.restore();
 
-    const next = stored(h, RECOVERY_RUN, 'T2') as OrchestratedTask;
-    if (sample.reason === undefined) {
-      expect(next.stages.mergeCleanup.status).toBe('done');
-      expect(h.runner.cleanupRestoredTask).toHaveBeenCalledExactlyOnceWith(RECOVERY_RUN, 'T2');
-    } else {
-      expect(next.stages.mergeCleanup.status).toBe('halted');
-      expect(next.failure).toContain(sample.reason);
-      expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
-    }
+    expect(stored(h, RECOVERY_RUN, 'T2')).toMatchObject({
+      stages: { mergeCleanup: { status: 'halted' } },
+      failure: expect.stringContaining('保持を承認'),
+    });
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+  });
+
+  it('保持承認後に未マージのPRをレビュー中なら同じ会話の再開待ちにする', async () => {
+    const pullRequest = { number: 42, url: `https://github.com/${ORIGINAL_REPO}/pull/42` };
+    const task = runningTask('T1', 'review', 'review-session', {
+      issueNumber: 8,
+      branch: 'feature/8/t1',
+      worktreePath: '/tmp/ws/wt',
+      pullRequest,
+    });
+    const h = await setup([makeRun([task])]);
+    h.observation.fetchMergeEvidence.mockResolvedValue({ ok: false, reason: 'PRは未マージ' });
+    expect((await h.controller.approveTaskMergeRetention(RUN_ID, 'T1', pullRequest)).ok).toBe(true);
+
+    await h.controller.restore();
+
+    expect(taskOf(h, 'T1')).toMatchObject({
+      stages: { review: { status: 'running' } },
+      currentAttemptId: task.currentAttemptId,
+      pause: { reload: true, phase: 'resuming' },
+    });
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { by: 'orchestrator' },
+    { runId: '別のrun' },
+    { taskId: 'T1' },
+    { pullRequestNumber: 2298 },
+    { pullRequestUrl: `https://github.com/${ORIGINAL_REPO}/pull/2298` },
+    { at: '不明' },
+  ])('保存済み承認の主体・対象が一致しなければ復元時に保留する（%j）', async (mismatch) => {
+    const task = recoveryTask('T2', 2288, 2297);
+    const h = await setup([
+      {
+        ...makeRun([task]),
+        runId: RECOVERY_RUN,
+        tasks: {
+          T2: {
+            ...task,
+            mergeRetentionApproval: {
+              by: 'user',
+              choice: 'retain',
+              at: FIXTURE_NOW.toISOString(),
+              runId: RECOVERY_RUN,
+              taskId: 'T2',
+              pullRequestNumber: 2297,
+              pullRequestUrl: `https://github.com/${ORIGINAL_REPO}/pull/2297`,
+              ...mismatch,
+            } as NonNullable<OrchestratedTask['mergeRetentionApproval']>,
+          },
+        },
+      },
+    ]);
+    h.observation.fetchPullRequestState.mockResolvedValue('merged');
+
+    await h.controller.restore();
+
+    expect(stored(h, RECOVERY_RUN, 'T2')).toMatchObject({
+      stages: { mergeCleanup: { status: 'halted' } },
+      failure: expect.stringContaining('保持を承認'),
+    });
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
   });
 
   it.each(['open', 'unknown'] as const)(

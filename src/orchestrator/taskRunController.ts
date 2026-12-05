@@ -2416,18 +2416,29 @@ export class TaskRunController {
         .map(async (task): Promise<[string, TaskExternalFacts]> => {
           const { pullRequest, worktreePath, issueNumber, branch } = task;
           const retention = mergeRetention(run.runId, task);
-          if (retention !== 'default') {
-            const problem =
-              retention === 'awaitingApproval'
-                ? RETENTION_APPROVAL_REQUIRED
-                : await retainedMergeProblem(observation, root, run.runId, task);
+          const retainedMerge =
+            retention === 'default'
+              ? undefined
+              : {
+                  pullRequest,
+                  issueNumber,
+                  branch,
+                  problem:
+                    retention === 'awaitingApproval'
+                      ? RETENTION_APPROVAL_REQUIRED
+                      : await retainedMergeProblem(observation, root, run.runId, task),
+                };
+          if (
+            retainedMerge !== undefined &&
+            (retainedMerge.problem === undefined || currentStage(task) === 'mergeCleanup')
+          ) {
             return [
               task.taskId,
               {
                 pullRequestState: undefined,
                 worktreeExists: undefined,
                 issueState: undefined,
-                retainedMerge: { pullRequest, issueNumber, branch, problem },
+                retainedMerge,
               },
             ];
           }
@@ -2443,7 +2454,15 @@ export class TaskRunController {
               ? undefined
               : orUndefined(observation.fetchIssueState(root, issueNumber)),
           ]);
-          return [task.taskId, { pullRequestState, worktreeExists, issueState }];
+          return [
+            task.taskId,
+            {
+              pullRequestState,
+              worktreeExists,
+              issueState,
+              ...(retainedMerge === undefined ? {} : { retainedMerge }),
+            },
+          ];
         }),
     );
     return new Map(entries);

@@ -132,7 +132,7 @@ export function reconcileTaskRunOnReload(
     // 前回の再読み込みで止めた工程は人が止めたものとして扱わない
     const userStopped = status === 'halted' && task.attention === 'stopped' && !isReloadHalt(task);
     const problem =
-      retainedProblem !== undefined
+      stage === 'mergeCleanup' && retainedProblem !== undefined
         ? { attention: 'needsAction' as const, failure: retainedProblem }
         : merged || userStopped || fact === undefined
           ? undefined

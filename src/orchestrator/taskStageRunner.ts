@@ -390,6 +390,8 @@ interface LiveStageSession {
   lease: MergeKeyLease | undefined;
   /** 報告を受け付けて工程を確定した（または失敗の申告で止めた）。以後は後片付けだけ行う。 */
   reported: boolean;
+  /** 復元に先を越されず、このセッションの報告がmergeの完了を保存した。 */
+  mergeCompletionRecorded: boolean;
   /** 人の停止の要求中。`onFinished`はこの要求の結果として扱う。 */
   stopping: boolean;
   /** 帳簿から外した。後片付けを二重に行わないため。 */
@@ -1622,6 +1624,7 @@ export class TaskStageRunner {
       token: channel.token,
       lease,
       reported: false,
+      mergeCompletionRecorded: false,
       stopping: false,
       closed: false,
       pendingPrefix: undefined,
@@ -1837,6 +1840,7 @@ export class TaskStageRunner {
       }
       const treeMismatch = await this.checkOptimizePullRequest(run, binding.ref, observed.output);
       const gateId = this.newId();
+      let mergeCompletionRecorded = false;
       const next = await this.mutate(entry.runId, (r) => {
         const completed = completeStage(
           r,
@@ -1845,6 +1849,7 @@ export class TaskStageRunner {
           this.now(),
           report.summary,
         );
+        mergeCompletionRecorded = binding.ref.stage === 'mergeCleanup' && completed !== r;
         // PRのHEADの木が最良の候補と違えば、人だけが決着できる最適化の関門にする（Issue #2111 仕様6）
         const gated =
           treeMismatch === undefined
@@ -1861,6 +1866,7 @@ export class TaskStageRunner {
       if (done?.stages[binding.ref.stage].status !== 'done') {
         return { text: '完了を記録できませんでした。改めて報告する。', isError: true };
       }
+      entry.mergeCompletionRecorded = mergeCompletionRecorded;
       this.markReported(entry);
       this.recordReviewFindings(entry.runId, run.workspaceRoot, taskId, observed.output);
       this.judgeGateLater(entry.runId, taskId, gateId, next, entry.session.reflexEnabled?.());
@@ -2056,7 +2062,8 @@ export class TaskStageRunner {
             this.now(),
           ),
         );
-    if (next === undefined || getTask(next, ref.taskId)?.currentAttemptId !== ref.attemptId) {
+    const task = next === undefined ? undefined : getTask(next, ref.taskId);
+    if (task?.currentAttemptId !== ref.attemptId) {
       this.deps.mcpServer.unregister(channel.token);
       session.dispose();
       previous.resumeLoop();
@@ -2081,7 +2088,13 @@ export class TaskStageRunner {
     // 引き継ぎ文書は旧世代が書き終えた後でここへ届く。新世代が最初の指示を受け取る前に、
     // 同じ作業場所を触る旧世代のプロセスを止める（Issue #2146）
     await this.haltPreviousGeneration(entry, previous, generation - 1);
-    this.runLoop(entry, this.buildLoopPlan(ref, buildStageHandoffPrompt(ref, request.prompt)));
+    this.runLoop(
+      entry,
+      this.buildLoopPlan(
+        ref,
+        buildStageHandoffPrompt(ref, request.prompt, mergeRetention(run.runId, task) === 'retain'),
+      ),
+    );
     return true;
   }
 
@@ -2201,11 +2214,14 @@ export class TaskStageRunner {
   }
 
   private async cleanupIfMerged(entry: LiveStageSession): Promise<void> {
+    if (!entry.mergeCompletionRecorded) {
+      return;
+    }
     const { runId } = entry;
-    const { taskId, stage } = entry.ref;
+    const { taskId } = entry.ref;
     const run = this.deps.store.find(runId);
     const task = run === undefined ? undefined : getTask(run, taskId);
-    if (run === undefined || task === undefined || stage !== 'mergeCleanup') {
+    if (run === undefined || task === undefined) {
       return;
     }
     if (task.stages.mergeCleanup.status !== 'done') {
