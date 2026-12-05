@@ -1,6 +1,6 @@
 ---
 name: gitlab-init
-description: "GitLabでリポジトリを開発可能にする。glabの用意・認証・remoteのホスト確認と、リポジトリ作成者向けのGitLab設定点検。Use when: 「初期設定」「セットアップ」「clone後準備」「glabが使えない」、他のgitlab-* skillが前提の不足で止まったとき。Do not use: Issue起票・実装、無断変更。"
+description: "GitLabまたはGitHubでリポジトリを開発可能にする。glab・ghの用意・認証・remoteのホスト確認と、リポジトリ作成者向けのGitLab設定点検。Use when: 「初期設定」「セットアップ」「clone後準備」「glabが使えない」、他のgitlab-* skillが前提の不足で止まったとき。Do not use: Issue起票・実装、無断変更。"
 ---
 
 # gitlab-init
@@ -9,6 +9,7 @@ description: "GitLabでリポジトリを開発可能にする。glabの用意�
 
 ## 前提
 
+- 最初に[ホスト判定](../gitlab-develop/references/host-routing.md)を行う。GitHubでは[GitHub手順](references/host-github.md)で認証の確認とリポジトリ設定の点検を行う。以下の`glab`コマンドとGitLab専用スクリプトはGitLabの場合に使う。
 - GitLabのホストは決め打ちしない。`git remote get-url origin`のURLから求める。**他の`codex-ext:gitlab-*`のskillも、ホストの求め方と`glab`への渡し方はここに書く方法に揃える**。URLの形は次のいずれか。
   - `https://<ホスト>[:<port>]/<group>/<project>.git`
   - `git@<ホスト>:<group>/<project>.git`
@@ -24,8 +25,6 @@ description: "GitLabでリポジトリを開発可能にする。glabの用意�
   - httpで運用しているGitLabでは、`GITLAB_HOST`にホストだけを渡すと`glab`はhttpsで接続する (schemeを付けても同じ。glab 1.117で確認)。`glab config set -h <ホスト> api_protocol http`が要る。グローバル設定の変更なので利用者の承認を得てから行う
   - サブパス配置のGitLab (`https://example.com/gitlab/g/p.git`など) はこの式では扱えない。`GITLAB_HOST`の代わりに`-R <URL全体>`を使う
   - 式が扱えない形 (`file://`、ローカルパスなど) では`HOST`が空になる。空なら`glab`を呼ばず、remoteの形を確かめるよう伝えて止まる。空の`GITLAB_HOST`では`glab`が既定のホストへ向かい、別のホストの認証で成功して見えることがある。URLには認証情報が含まれることがあるので、URLをそのまま表示しない
-
-  ホストが`github.com`ならGitLabのリポジトリではない。このskillと`codex-ext:gitlab-*`の他のskillは使えないので、そう伝えて止まる。
 
 - GitLabの操作は`glab` CLIで行う。ホストは**各`glab`コマンドの前に`GITLAB_HOST=<求めたホスト>`を付けて**渡す (例: `GITLAB_HOST=gitlab.example.com glab auth status`)。Bash呼び出しごとにシェルが変わるため、`export`は次の呼び出しへ残らない。例示が必要なときは`gitlab.example.com`を使う
 - 点検と適用を分ける。差分を提示して、利用者が選んだものだけ適用する。プロジェクト設定は他の人にも影響し、元に戻しにくい

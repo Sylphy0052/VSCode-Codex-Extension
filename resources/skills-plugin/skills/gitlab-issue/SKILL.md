@@ -1,6 +1,6 @@
 ---
 name: gitlab-issue
-description: "GitLabにIssueを起票する。SDD仕様書兼実装計画として概要・詳細・確認点の3部構成で書き、現状を残す。Use when: 「Issue作成」「起票」「チケット切って」「仕様書」「バグ報告」「調査したい」。Do not use: 既存Issue更新、GitHub issue。"
+description: "GitLabまたはGitHubにIssueを起票する。SDD仕様書兼実装計画として概要・詳細・確認点の3部構成で書き、現状を残す。Use when: 「Issue作成」「起票」「チケット切って」「仕様書」「バグ報告」「調査したい」。Do not use: 既存Issue更新、GitHub issue。"
 ---
 
 # gitlab-issue
@@ -11,6 +11,7 @@ GitLabのIssueを起票する。起票のみを担当し、起票後の本文更
 
 ## 前提
 
+- 最初に[ホスト判定](../gitlab-develop/references/host-routing.md)を行う。GitHubでは[GitHub手順](references/host-github.md)で重複確認と起票を行い、本文の作成と確認はこのページに従う。以下の`glab`コマンドとGitLab専用スクリプトはGitLabの場合に使う。
 - `glab` CLIを使う。無い、または認証が通らないときは `codex-ext:gitlab-init` を案内して止まる
 - GitLabのホストは `git remote get-url origin` のURLから求め、**各 `glab` コマンドの前に `GITLAB_HOST=<ホスト>` を付けて**渡す (Bash呼び出しごとにシェルが変わるため、`export` しても次の呼び出しには残らない)。特定のホスト名を決め打ちしない
 
