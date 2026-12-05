@@ -303,7 +303,7 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
   });
 
   it('所有ウィンドウが消えた詳細には選択を変えるまでタイトルと最新出力を残す', async () => {
-    const { window, posted, deliver, key } = boot();
+    const { window, posted, deliver } = boot();
     await tick();
     const base = snapshot([]);
     const ownerSession: McSession = {
@@ -345,7 +345,9 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     expect(detail?.querySelector('form.composer')).toBeNull();
     expect(posted.filter((m) => m.type === 'watch').at(-1)?.target).toBeUndefined();
 
-    key('j');
+    const localRow = window.document.querySelector<HTMLElement>('[data-row="s:local-session"]');
+    expect(localRow).not.toBeNull();
+    localRow?.click();
     await tick();
     expect(detail?.textContent).toContain('手元の会話');
     expect(detail?.textContent).not.toContain('消失直前の出力');
