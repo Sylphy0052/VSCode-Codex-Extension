@@ -237,6 +237,7 @@ export class ChatSession {
    * スレッド限定のconfig）を`thread/resume`へ載せる（一時停止した工程の再開。Issue #1629）。
    * `config`を省くとスレッド限定のconfigだけを載せ、権限・モデルはスレッドの保存値のままにする
    * （履歴から開いた会話へ会話ごとのMCPを渡す。Issue #2051）。
+   * `permissionProfile`を明示すると、指定したプロファイルで再開する。
    */
   async resume(
     threadId: string,
@@ -244,6 +245,7 @@ export class ChatSession {
     settings?: {
       config?: CodexConfig | undefined;
       threadConfig?: Record<string, unknown> | undefined;
+      permissionProfile?: string;
     },
   ): Promise<void> {
     this.update({
@@ -264,6 +266,9 @@ export class ChatSession {
     };
     if (cwd !== undefined) {
       params['cwd'] = cwd;
+    }
+    if (settings?.permissionProfile !== undefined) {
+      params['permissions'] = settings.permissionProfile;
     }
     const response = await this.connection.request('thread/resume', params);
     this.applyThreadSnapshot(threadId, response.result);

@@ -906,6 +906,45 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return { threadConfig: { mcp_servers: messagingMcpServers(messaging.url) } };
   }
 
+  private async resumeHistoryThread(
+    entry: ChatPanel,
+    threadId: string,
+    cwd: string | undefined,
+  ): Promise<void> {
+    const settings = this.resumeThreadConfig(entry, threadId);
+    try {
+      await entry.session.resume(threadId, cwd, settings);
+    } catch (error) {
+      const message = errorMessage(error);
+      if (
+        cwd === undefined ||
+        entry.disposed ||
+        !message.includes('failed to load AGENTS.md instructions') ||
+        !message.includes("bwrap: Can't mkdir /.git: Permission denied")
+      ) {
+        throw error;
+      }
+
+      const response = await this.connection.request('config/read', { cwd }).catch(() => undefined);
+      const result = response?.result as { config?: { default_permissions?: unknown } } | undefined;
+      const profile = result?.config?.default_permissions;
+      if (entry.disposed || typeof profile !== 'string' || profile.trim() === '') {
+        throw error;
+      }
+
+      const retry = '既定の権限で再開';
+      const choice = await vscode.window.showWarningMessage(
+        '保存済みの権限で会話を再開できませんでした。',
+        { modal: true, detail: `「${profile}」プロファイルで再開しますか？\n${cwd}` },
+        retry,
+      );
+      if (choice !== retry || entry.disposed) {
+        throw error;
+      }
+      await entry.session.resume(threadId, cwd, { ...settings, permissionProfile: profile });
+    }
+  }
+
   /**
    * 再開に失敗した会話のメッセージング用MCPを失効させる（Issue #2051）。読み込めていない
    * スレッドのURLを残さない。再試行（`resume`）では`resumeThreadConfig`が発行し直す。
@@ -2853,7 +2892,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.showPanel(entry, false);
     this.panels.set(threadId, entry);
     try {
-      await entry.session.resume(threadId, cwd, this.resumeThreadConfig(entry, threadId));
+      await this.resumeHistoryThread(entry, threadId, cwd);
     } catch (e) {
       this.releaseSessionMessaging(entry);
       const message = resumeFailureMessage(e);
@@ -3569,11 +3608,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           return;
         }
         try {
-          await entry.session.resume(
-            threadId,
-            entry.cwd,
-            entry.taskManaged ? undefined : this.resumeThreadConfig(entry, threadId),
-          );
+          if (entry.taskManaged) {
+            await entry.session.resume(threadId, entry.cwd);
+          } else {
+            await this.resumeHistoryThread(entry, threadId, entry.cwd);
+          }
         } catch (e) {
           if (!entry.taskManaged) this.releaseSessionMessaging(entry);
           const message = resumeFailureMessage(e);
