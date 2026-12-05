@@ -9,14 +9,14 @@ import {
   type ReconsiderVerdict,
   type StageReconsiderContext,
 } from '../orchestrator/stageQuestionReconsider';
-import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { sanitizeInlineText, truncateByCodePoint } from '../orchestrator/untrustedText';
 import {
   choiceAnswer,
   choiceProbability,
   describeReflexChoice,
   type ReflexFallback,
 } from './reflexAnswer';
-import { judge, type ReflexJudgeDeps } from './reflexJudge';
+import { judge, REFLEX_STATE_LIMIT, type ReflexJudgeDeps } from './reflexJudge';
 
 /** 判定できなければ、問いを人（ユーザー）へ回す。 */
 export const ANSWERER_JUDGE_FALLBACK: ReflexFallback = 'askHuman';
@@ -83,7 +83,7 @@ export type AnswererVerdict =
   /** ユーザーが答える。判定の失敗（`summary`が`undefined`）もここへ入れる。 */
   | { readonly kind: 'user'; readonly summary: string | undefined }
   /** ターン末の出力に問いが無い（`judgeTurnEndAnswerer`だけが返す）。 */
-  | { readonly kind: 'noQuestion'; readonly summary: string }
+  | { readonly kind: 'noQuestion'; readonly summary: string; readonly closeReady?: true }
   /** 答えずに考え直させる（`reconsider`を渡した工程の質問だけが返す。Issue #2237）。 */
   | ReconsiderVerdict;
 
@@ -250,8 +250,9 @@ export async function judgeTurnEndAnswerer(
   lastMessage: string,
   threshold: number,
   logInfo?: (message: string) => void,
+  completionReport?: string,
 ): Promise<AnswererVerdict> {
-  const verdict = await judgeTurnEnd(deps, lastMessage, threshold);
+  const verdict = await judgeTurnEnd(deps, lastMessage, threshold, completionReport);
   logInfo?.(formatAnswererVerdictLog('turnEnd', lastMessage, verdict));
   return verdict;
 }
@@ -260,6 +261,7 @@ async function judgeTurnEnd(
   deps: ReflexJudgeDeps,
   lastMessage: string,
   threshold: number,
+  completionReport: string | undefined,
 ): Promise<AnswererVerdict> {
   const dangers = findQuestionDangers({
     question: lastMessage,
@@ -300,5 +302,37 @@ async function judgeTurnEnd(
   if (choiceProbability(answer, ORCHESTRATOR) >= threshold) {
     return { kind: 'orchestrator', summary };
   }
-  return answer.best === NO_QUESTION ? { kind: 'noQuestion', summary } : { kind: 'user', summary };
+  if (answer.best !== NO_QUESTION) {
+    return { kind: 'user', summary };
+  }
+  // 途中を省くと残作業の記述が失われる。全文を渡せる場合だけ終了可否を判定する。
+  if (
+    completionReport === undefined ||
+    truncateByCodePoint(completionReport, REFLEX_STATE_LIMIT).truncated
+  ) {
+    return { kind: 'noQuestion', summary };
+  }
+  const closeReady = '残作業なし';
+  const closeUnconfirmed = '未完了または確認できない';
+  const completionAnswers = await judge(deps, {
+    caller: '終了案内の確認',
+    situation:
+      '承認済み計画のタスクは完了している。状態欄は、終了の知らせを受け取ったオーケストレーターの応答全文である。',
+    state: completionReport,
+    questions: [
+      {
+        kind: 'choice',
+        question:
+          '依頼された作業が完了し、検証・後片付け・確認を含む残作業がないと確認できるか。' +
+          `残作業、先送り、後で行う処理、ユーザーの判断待ちがある場合や、経過報告だけで完了が不明な場合は「${closeUnconfirmed}」。` +
+          `依頼範囲の終了を明確に伝え、残作業が見当たらない場合だけ「${closeReady}」。`,
+        options: [closeReady, closeUnconfirmed],
+      },
+    ],
+  });
+  const completion = choiceAnswer(completionAnswers?.[0]);
+  if (completion?.best === closeReady && choiceProbability(completion, closeReady) >= threshold) {
+    return { kind: 'noQuestion', summary, closeReady: true };
+  }
+  return { kind: 'noQuestion', summary };
 }

@@ -95,6 +95,8 @@ export interface ChatItem {
   /** コマンド行やファイル名など、種類ごとの補足。 */
   detail: string;
   status: string | undefined;
+  /** 進捗つき計画の全項目が完了した場合だけ真。 */
+  planCompleted?: boolean;
   /** このitemが属するターン。会話内から分岐する際の `beforeTurnId` になる（Issue #1161）。 */
   turnId: string | undefined;
   /** ファイル変更の差分。他の種類では空。 */
@@ -958,6 +960,8 @@ export interface ChatState {
    * も、`turnResultText` が正当に空でも、完了そのものは判定できる。
    */
   turnCompletionSeq: number;
+  /** プロバイダーが正常終了を確定したターンの番号。 */
+  successfulTurnSeq?: number | undefined;
   /**
    * 直前に完了/失敗したターンで編集したファイルパス。
    * Codexは items を turnId で辿って作るため、ここは常に turn/completed・turn/failed 時点で埋める。
@@ -1726,6 +1730,7 @@ export function applyEvent(
         turnId: turnId === '' ? undefined : turnId,
         turnFailed: false,
         turnFailureKind: undefined,
+        successfulTurnSeq: undefined,
         // 前のターンの成果を次のターンへ持ち越さない
         turnResultText: '',
         turnEditedFiles: [],
@@ -1756,12 +1761,14 @@ export function applyEvent(
       // 向けに残してあるだけで現行では届かない。statusを読まないと、上限で落ちたターンが
       // 成功として扱われ、自動再開の対象から外れる
       const turn = rec(params['turn']);
-      const failed = str(turn?.['status']) === 'failed';
+      const status = str(turn?.['status']);
+      const failed = status === 'failed';
       return {
         ...state,
         busy: false,
         turnId: undefined,
         turnFailed: failed,
+        successfulTurnSeq: status === 'completed' ? state.turnCompletionSeq + 1 : undefined,
         turnFailureKind: failed ? classifyTurnFailure(rec(turn?.['error'])) : undefined,
         // ターンが終われば走っているコマンドも無い。`item/completed` を取り逃した項目が
         // `inProgress` のまま残ると、画面の外周が黄色のままになる（issue #897）
@@ -1936,7 +1943,8 @@ export function applyEvent(
 
     case 'turn/plan/updated': {
       // 計画は進むたびに全体が届く。1件の項目を書き換えて、増やさない
-      const text = describePlan(params['plan']);
+      const plan = params['plan'];
+      const text = describePlan(plan);
       if (text === '') {
         return state;
       }
@@ -1947,6 +1955,9 @@ export function applyEvent(
           id: `plan:${turnId}`,
           kind: 'plan',
           text,
+          planCompleted:
+            Array.isArray(plan) &&
+            plan.every((step: unknown) => rec(step)?.['status'] === 'completed'),
           detail: str(params['explanation']),
           status: undefined,
           turnId: turnId === '' ? undefined : turnId,

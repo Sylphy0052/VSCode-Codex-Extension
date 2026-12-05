@@ -1194,6 +1194,7 @@ export class ClaudeChatViewManager
       type: 'state',
       state: {
         ...stripHostOnlyState(state),
+        showCloseHint: this.shouldShowCloseHint(entry, state),
         // 描画に使わない項目を落としてから送る（issue #320）。Editツール由来の
         // `editReplace` を持つのはClaude Codeの会話項目だけなので、この経路が本命
         items: stripHostOnlyItems(state.items),
@@ -1277,6 +1278,7 @@ export class ClaudeChatViewManager
       type: 'state',
       state: {
         ...stripHostOnlyState(state),
+        showCloseHint: this.shouldShowCloseHint(entry, state),
         items: [],
         loop: entry.loop.getStatus(),
         attachments: entry.attachments.snapshot(),
@@ -4677,6 +4679,7 @@ export class ClaudeChatViewManager
         return Promise.resolve();
       },
       note: (id, text) => entry.session.noteLocalEvent(id, text),
+      setCloseHint: (seq) => this.setCloseHint(entry, seq, () => this.postState(entry)),
       reveal: () => this.showPanel(entry, false),
       open: (options) => this.showPanel(entry, options.preserveFocus, options.viewColumn),
       onLockedAction: (listener) => entry.lockedActionListeners.push(listener),

@@ -133,6 +133,7 @@ ${completionEvidenceStyles()}
   #log > .item.tool { contain-intrinsic-block-size: auto 54px; }
   /* 末尾に追従している間は、追記の高さが確定しても末尾をスクロールアンカーにする。 */
   #logWrap:has(#scrollToBottom[hidden]) #log > .item { overflow-anchor: none; }
+  #sessionCloseHint { color: var(--vscode-descriptionForeground); }
   #logEnd { height: 1px; }
   /* 会話の先頭が不自然に落ちないよう、最初の項目だけは上を空けない */
   #log > .item:first-child { margin-top: 0; }
