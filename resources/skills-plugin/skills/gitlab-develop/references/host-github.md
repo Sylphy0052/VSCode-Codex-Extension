@@ -18,7 +18,7 @@
 
 ## 着手と実装
 
-ブランチ・worktree・PRの要否はリポジトリ規約を優先する。作業ブランチが必要で命名規則がなければ、対象のbaseを確認し、`<type>/<Issue番号>/<slug>`を使う。mainで直接運用する規約なら、以下のDraft PRとready化はその規約に従って扱い、Issueの読み取りや更新にはこのページの`gh`手順を使う。[実装手順](implement.md)から計画、コミット、明示された検証、試行記録を適用する。GitHubへの着手記録と、内容が変わったIssue本文は、許可されたときに対応するMarkdownファイルで送る。既存本文が他者によって変わった場合は差分を確認してから更新する。
+ブランチ・worktree・PRの要否はリポジトリ規約を優先する。作業ブランチが必要で命名規則がなければ、対象のbaseを確認し、`<type>/<Issue番号>/<slug>`を使う。直接pushを求めるリポジトリ規約がある場合は、検証・commit後のpush先と手順もその規約に従う。[共通のコミット手順](../../gitlab-commit/SKILL.md)のpushガードは作業ブランチからPRを作る場合に適用する。PRを使わない場合も、Issueの読み取りと更新にはこのページの`gh`手順を使う。[実装手順](implement.md)から計画、コミット、明示された検証、試行記録を適用する。GitHubへの着手記録と、内容が変わったIssue本文は、許可されたときに対応するMarkdownファイルで送る。既存本文が他者によって変わった場合は差分を確認してから更新する。
 
 ```bash
 gh issue comment "$ISSUE" --repo "github.com/$GITHUB_REPO" --body-file "$START_COMMENT"
