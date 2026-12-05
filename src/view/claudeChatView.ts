@@ -4724,6 +4724,15 @@ export class ClaudeChatViewManager
     };
   }
 
+  protected startSessionPurpose(entry: ClaudePanel): void {
+    this.requestSessionPurpose(
+      entry,
+      'claude',
+      (provider) => (provider === 'claude' ? this.claudePath() : readConfig().executablePath),
+      this.log,
+    );
+  }
+
   private onSessionChange(entry: ClaudePanel, state: ChatState): void {
     if (entry.disposed) {
       return;
@@ -4760,14 +4769,7 @@ export class ClaudeChatViewManager
         this.log,
         (id, display) => entry.session.noteEndSummary(id, display),
       );
-      // セッションの目的の1文要約（Issue #2172）。発話が増えたターンだけ呼ぶ
-      this.maybeSessionPurpose(
-        entry,
-        state,
-        'claude',
-        (provider) => (provider === 'claude' ? this.claudePath() : readConfig().executablePath),
-        this.log,
-      );
+      this.recordSessionPurposeMaterial(entry, state);
     }
     const next = deriveTitle(state, entry.pinnedName);
     if (next !== undefined && entry.title !== next) {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ChatItem } from '../appserver/chatState';
 import {
   runHeadlessPromptDetailed,
@@ -21,10 +22,8 @@ import {
  * （`endSummary.ts`、Issue #1473）と同じで、`runHeadlessPromptDetailed`でツールを渡さない
  * statelessな1回の実行とする。作業中のAIへは何も送らない。
  *
- * 呼び出しはターン終了ごとに最大1回で、利用者の発話が前回より増えたときだけにする。
- * 1つの会話で呼ぶ回数にも上限（`MAX_PURPOSE_CALLS_PER_SESSION`）を設ける。数は実行役（タブ）ごとに
- * メモリへ持つだけなので、ウィンドウの再読み込みや会話の開き直しで0へ戻る。それでも呼ぶのは
- * 利用者の発話が増えたターンだけなので、呼ぶ回数は利用者の発話の数を超えない。
+ * ターン終了時に材料を記録し、Mission Controlで詳細を開いたときに起動する。同じ材料の
+ * 結果は再利用し、起動回数は会話を開いている間に10回までとする。
  *
  * このファイルは`vscode`に依存しない。設定の読み出しと発火条件の判定は画面側が持つ。
  */
@@ -53,7 +52,7 @@ export interface SessionPurposeMaterial {
   first: string;
   /** 最初の1件より後ろの直近の発話（古い順）。 */
   recent: string[];
-  /** 会話の中の利用者の発話の総数。呼び直しの判定に使う。 */
+  /** 会話の中の利用者の発話の総数。 */
   userCount: number;
 }
 
@@ -155,24 +154,39 @@ export interface SessionPurposeRunOptions {
   host: HeadlessProvider;
   /** 起動するCLIの実行ファイル。プロバイダごとに画面側が解決する。 */
   executableFor: (provider: HeadlessProvider) => string;
-  items: readonly ChatItem[];
-  /** 要約ができたときに呼ぶ。失敗・取り消しでは呼ばない（前の要約を残す）。 */
+  /** 現在の材料に対応する要約があるときに呼ぶ。 */
   onPurpose: (purpose: string) => void;
   logWarn?: (message: string) => void;
   logInfo?: (message: string) => void;
 }
 
-/**
- * 1つの会話で目的の要約を走らせる係。**同時に走らせるのは1本だけ。**
- *
- * 前回の要約を始めたときから利用者の発話が増えていなければ何もしない（失敗した回も、
- * 同じ発話のまま呼び直さない）。前の要約が終わる前に発話が増えたら、前の要約を取り消して
- * 新しい発話までの分を走らせる。会話を閉じたときは`dispose`で実行中のものを止める。
- */
+/** 所有ウィンドウで材料と試行を管理する。要求元が複数でも実行役は会話ごとに1つ。 */
 export class SessionPurposeRunner {
   private current: AbortController | undefined;
-  private summarizedUserCount = 0;
-  private calls = 0;
+  private material: { prompt: string; key: string } | undefined;
+  private revision = 0;
+  /** 同じ材料の実行中・失敗・取り消しも記録し、重ねて起動しない。 */
+  private readonly attempts = new Map<string, string | undefined>();
+
+  get materialRevision(): number {
+    return this.revision;
+  }
+
+  /** 発話が変わったら進行中の要約を止める。ここでは起動しない。 */
+  updateMaterial(items: readonly ChatItem[]): boolean {
+    const material = buildSessionPurposeMaterial(items);
+    const prompt = material === undefined ? undefined : buildSessionPurposePrompt(material);
+    if (prompt === this.material?.prompt) {
+      return false;
+    }
+    this.cancel();
+    this.material =
+      prompt === undefined
+        ? undefined
+        : { prompt, key: createHash('sha256').update(prompt).digest('hex') };
+    this.revision += 1;
+    return true;
+  }
 
   constructor(
     private readonly run: (
@@ -183,30 +197,32 @@ export class SessionPurposeRunner {
 
   /** これまでにCLIを起動した回数。 */
   get callCount(): number {
-    return this.calls;
+    return this.attempts.size;
   }
 
-  /**
-   * ターンが終わったときに呼ぶ。無効・発話が増えていない・上限に達したときはCLIを起動せず
-   * `false`を返す。起動したら`true`。
-   */
+  /** 詳細が開かれたときに呼ぶ。CLIを起動した場合は`true`を返す。 */
   maybeStart(options: SessionPurposeRunOptions): boolean {
-    if (!options.settings.enabled || this.calls >= MAX_PURPOSE_CALLS_PER_SESSION) {
+    const material = this.material;
+    if (!options.settings.enabled || material === undefined) {
       return false;
     }
-    const material = buildSessionPurposeMaterial(options.items);
-    if (material === undefined || material.userCount <= this.summarizedUserCount) {
+    if (this.attempts.has(material.key)) {
+      const cached = this.attempts.get(material.key);
+      if (cached !== undefined) {
+        options.onPurpose(cached);
+      }
       return false;
     }
-    this.cancel();
-    this.summarizedUserCount = material.userCount;
-    this.calls += 1;
+    if (this.callCount >= MAX_PURPOSE_CALLS_PER_SESSION) {
+      return false;
+    }
+    this.attempts.set(material.key, undefined);
     const { runner } = options.settings;
     const provider = runner.provider === 'inherit' ? options.host : runner.provider;
     const model = resolveEndSummaryModel(runner.model, provider);
     const abort = new AbortController();
     this.current = abort;
-    const redaction = redactCredentials(buildSessionPurposePrompt(material));
+    const redaction = redactCredentials(material.prompt);
     const redacted = describeRedaction(redaction);
     if (redacted !== undefined) {
       options.logInfo?.(`セッションの目的の要約へ送る前に伏せました: ${redacted}`);
@@ -235,6 +251,7 @@ export class SessionPurposeRunner {
           );
           return;
         }
+        this.attempts.set(material.key, purpose);
         options.onPurpose(purpose);
       })
       .catch((error: unknown) => {

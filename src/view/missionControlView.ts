@@ -151,6 +151,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   private windowId: string | undefined;
   /** ライブtailの対象（詳細で選択中のセッション）。 */
   private watched: McTarget | undefined;
+  private watchingSessionDetail = false;
   private liveTimer: ReturnType<typeof setInterval> | undefined;
   private liveInFlight = false;
   private latestSnapshot: McSnapshot | undefined;
@@ -236,6 +237,7 @@ export class MissionControlViewManager implements vscode.Disposable {
 
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
+    let wasVisible = panel.visible;
     panel.webview.html = renderMissionControlHtml(
       panel.webview,
       vscode.Uri.joinPath(this.extensionUri, ...SCRIPT_PATH),
@@ -245,6 +247,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.clearTimer();
         this.stopLive();
         this.watched = undefined;
+        this.watchingSessionDetail = false;
         this.dirty = false;
         this.panel = undefined;
         for (const d of this.panelDisposables.splice(0)) {
@@ -257,6 +260,10 @@ export class MissionControlViewManager implements vscode.Disposable {
         if (this.panel?.visible === true && this.dirty) {
           this.schedulePost();
         }
+        if (panel.visible && !wasVisible) {
+          this.requestWatchedPurpose();
+        }
+        wasVisible = panel.visible;
         this.restartLive();
         this.markWatchedRead();
       }),
@@ -346,7 +353,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.handleControl(m);
         return;
       case 'watch':
-        this.setWatch(m.target);
+        this.setWatch(m.target, m.sessionDetail === true);
         return;
       case 'launchOptions':
       case 'pickFolder':
@@ -407,14 +414,37 @@ export class MissionControlViewManager implements vscode.Disposable {
    * ライブtailの対象を差し替える（Issue #2137の3）。自ウィンドウのセッションは状態の変化で
    * 送り、他ウィンドウのセッションは選択中の間だけ`recentTurns`を間隔を空けて取り直す。
    */
-  private setWatch(raw: unknown): void {
+  private setWatch(raw: unknown, sessionDetail: boolean): void {
     const target =
       typeof raw === 'object' && raw !== null
         ? parseTarget(raw as Record<string, unknown>)
         : undefined;
     this.watched = target;
+    this.watchingSessionDetail = sessionDetail;
+    this.requestWatchedPurpose();
     this.restartLive();
     this.markWatchedRead();
+  }
+
+  private requestWatchedPurpose(): void {
+    const target = this.watched;
+    if (
+      this.panel?.visible !== true ||
+      !this.watchingSessionDetail ||
+      target === undefined ||
+      !this.latestSnapshot?.sessions.some(
+        (session) =>
+          session.windowId === target.windowId &&
+          session.provider === target.provider &&
+          session.threadId === target.threadId,
+      )
+    ) {
+      return;
+    }
+    // 応答は受領確認だけ。結果は宛先のセッション一覧を通るため、選択が変わっても混ざらない。
+    void this.control(target, { kind: 'sessionPurpose' }).catch((e: unknown) => {
+      this.log.warn(`Mission Control: 目的の要約を依頼できませんでした: ${String(e)}`);
+    });
   }
 
   private restartLive(): void {

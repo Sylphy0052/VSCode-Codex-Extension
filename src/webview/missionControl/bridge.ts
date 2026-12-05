@@ -152,7 +152,7 @@ export interface Bridge {
   /** 作業履歴から利用枠の推移を組ませる（Issue #2176）。 */
   usageHistory(): Promise<ReplyResult>;
   /** ライブtailの対象を伝える。`undefined`で止める。 */
-  watch(target: McTarget | undefined): void;
+  watch(target: McTarget | undefined, sessionDetail?: boolean): void;
   onLiveTurns(listener: (live: LiveTurns) => void): () => void;
   onSnapshot(listener: (snapshot: McSnapshot) => void): () => void;
   /** 画面がメッセージを受けられるようになったことを知らせる。拡張ホストは最初の一覧を返す。 */
@@ -377,9 +377,10 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     saveFilter: (name, filter) => call({ type: 'saveFilter', name, filter }),
     deleteFilter: (name) => call({ type: 'deleteFilter', name }),
     usageHistory: () => call({ type: 'usageHistory' }),
-    watch(target) {
+    watch(target, sessionDetail) {
       api.postMessage({
         type: 'watch',
+        sessionDetail,
         target:
           target === undefined
             ? undefined

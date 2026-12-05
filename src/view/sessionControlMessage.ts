@@ -280,6 +280,8 @@ export function toSessionControlAction(
       return text === undefined ? undefined : { kind: 'send', text };
     case 'approvalDetail':
       return { kind: 'approvalDetail' };
+    case 'sessionPurpose':
+      return { kind: 'sessionPurpose' };
     case 'recentTurns':
       // 件数は受信側（`controlSession`）が範囲へ丸める。ここでは形だけ確かめる
       return {

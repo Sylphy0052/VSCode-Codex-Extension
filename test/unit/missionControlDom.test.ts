@@ -3,7 +3,11 @@ import { JSDOM, type DOMWindow } from 'jsdom';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { COMPOSER_KEY_HELP, KEY_HELP } from '../../src/webview/missionControl/keys';
-import type { McPendingItem, McSnapshot } from '../../src/webview/missionControl/protocol';
+import type {
+  McPendingItem,
+  McSession,
+  McSnapshot,
+} from '../../src/webview/missionControl/protocol';
 
 /**
  * Mission Control（Issue #2136）のwebviewを、配布物と同じ手順でbundleしてJSDOMの上で動かす。
@@ -269,7 +273,10 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     await tick();
     expect(posted.filter((m) => m.type === 'watch').at(-1)).toMatchObject({
       target: { windowId: 'w2', provider: 'claude', threadId: 't9' },
+      sessionDetail: true,
     });
+    expect(window.document.querySelector('.detail-purpose')).toBeNull();
+    expect(window.document.body.textContent).toContain('会話');
     // 外部由来の最終出力はテキストとして出し、出力が止まっていれば停滞になる
     expect(window.document.querySelector('b')).toBeNull();
     expect(window.document.body.textContent).toContain('<b>build</b>');
@@ -293,6 +300,61 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       threadId: 't9',
       text: '続けて',
     });
+  });
+
+  it('所有ウィンドウが消えた詳細には選択を変えるまでタイトルと最新出力を残す', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    const base = snapshot([]);
+    const ownerSession: McSession = {
+      key: 'remote-session',
+      windowId: 'w2',
+      threadId: 'remote',
+      provider: 'claude',
+      isCurrentWindow: false,
+      repoKey: '/w/app',
+      title: '所有側の会話',
+      activity: 'idle',
+      activitySince: 0,
+      cwdLabel: 'app',
+      cwdFull: '/w/app',
+      pendingCount: 0,
+      lastOutput: '消失直前の出力',
+      purpose: '以前の目的',
+    };
+    const localSession: McSession = {
+      ...ownerSession,
+      key: 'local-session',
+      windowId: 'w1',
+      threadId: 'local',
+      isCurrentWindow: true,
+      title: '手元の会話',
+      lastOutput: '手元の出力',
+      purpose: undefined,
+    };
+    deliver({ type: 'snapshot', snapshot: { ...base, sessions: [ownerSession] } });
+    await tick();
+    const detail = window.document.querySelector('[data-pane="detail"]');
+    expect(detail?.textContent).toContain('以前の目的');
+
+    deliver({ type: 'snapshot', snapshot: { ...base, sessions: [localSession] } });
+    await tick();
+    expect(detail?.textContent).toContain('所有側の会話');
+    expect(detail?.textContent).toContain('消失直前の出力');
+    expect(detail?.textContent).not.toContain('以前の目的');
+    expect(detail?.querySelector('form.composer')).toBeNull();
+    expect(posted.filter((m) => m.type === 'watch').at(-1)?.target).toBeUndefined();
+
+    const localRow = window.document.querySelector<HTMLElement>('[data-row="s:local-session"]');
+    expect(localRow).not.toBeNull();
+    localRow?.click();
+    await tick();
+    expect(detail?.textContent).toContain('手元の会話');
+    expect(detail?.textContent).not.toContain('消失直前の出力');
+
+    deliver({ type: 'snapshot', snapshot: base });
+    await tick();
+    expect(detail?.textContent).not.toContain('手元の会話');
   });
 
   const runningSession = {
