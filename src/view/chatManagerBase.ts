@@ -265,6 +265,9 @@ export interface BaseChatPanel {
         material: string;
         abort: AbortController;
         refresh: () => void;
+        isOrdinaryChat: () => boolean;
+        threshold: number;
+        ready: boolean;
       }
     | undefined;
   /** 状態送信の間引き（issue #246）。予約中のタイマー。 */
@@ -1649,18 +1652,17 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   protected shouldShowCloseHint(entry: TPanel, state: ChatState): boolean {
-    if (
-      entry.closeHintTurnSeq !== state.turnCompletionSeq ||
-      !this.canShowCloseHint(entry, state)
-    ) {
+    if (entry.closeHintTurnSeq === state.turnCompletionSeq) {
+      return this.canShowCloseHint(entry, state);
+    }
+    const check = entry.ordinaryCloseHint;
+    if (check?.ready !== true || check.seq !== state.turnCompletionSeq || !check.isOrdinaryChat()) {
       return false;
     }
     return (
-      entry.taskManaged ||
-      (entry.ordinaryCloseHint !== undefined &&
-        readAnswererJudgeConfig(this.reflexEnabledFor(entry)).enabled &&
-        ordinaryChatCloseHintMaterial(state, this.favoriteProvider) ===
-          entry.ordinaryCloseHint.material)
+      this.canShowCloseHint(entry, state) &&
+      this.ordinaryCloseHintSettingsMatch(entry, check.threshold) &&
+      ordinaryChatCloseHintMaterial(state, this.favoriteProvider) === check.material
     );
   }
 
@@ -1700,13 +1702,26 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   protected observeOrdinaryCloseHint(
     entry: TPanel,
     turnFinished: boolean,
+    isTaskManagedThread: (id: string) => boolean,
     executable: () => string,
     refresh: () => void,
     log: Logger,
   ): void {
-    if (entry.taskManaged || entry.displayOnly || entry.inputLock) return;
     const previous = entry.ordinaryCloseHint;
     if (!turnFinished && previous === undefined) return;
+    const threadId = entry.session.threadId;
+    const isOrdinaryChat = (): boolean =>
+      threadId !== undefined &&
+      entry.session.threadId === threadId &&
+      !entry.disposed &&
+      !entry.taskManaged &&
+      !entry.displayOnly &&
+      !entry.inputLock &&
+      !isTaskManagedThread(threadId);
+    if (!isOrdinaryChat()) {
+      this.clearOrdinaryCloseHint(entry);
+      return;
+    }
 
     const state = entry.session.getState();
     const settings = readAnswererJudgeConfig(this.reflexEnabledFor(entry));
@@ -1714,13 +1729,27 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       settings.enabled && this.canShowCloseHint(entry, state)
         ? ordinaryChatCloseHintMaterial(state, this.favoriteProvider)
         : undefined;
-    if (previous?.seq === state.turnCompletionSeq && previous.material === material) return;
+    if (
+      previous?.seq === state.turnCompletionSeq &&
+      previous.threshold === settings.threshold &&
+      previous.material === material
+    ) {
+      return;
+    }
     this.clearOrdinaryCloseHint(entry);
     if (!turnFinished || material === undefined) return;
 
     const seq = state.turnCompletionSeq;
     const abort = new AbortController();
-    const check = { seq, material, abort, refresh };
+    const check = {
+      seq,
+      material,
+      abort,
+      refresh,
+      isOrdinaryChat,
+      threshold: settings.threshold,
+      ready: false,
+    };
     entry.ordinaryCloseHint = check;
     const warn = (message: string): void => log.warn(message);
     void judgeOrdinaryChatCloseHint(
@@ -1733,7 +1762,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         const current = entry.session.getState();
         if (
           !complete ||
-          !readAnswererJudgeConfig(this.reflexEnabledFor(entry)).enabled ||
+          !check.isOrdinaryChat() ||
+          !this.ordinaryCloseHintSettingsMatch(entry, check.threshold) ||
           current.turnCompletionSeq !== seq ||
           !this.canShowCloseHint(entry, current) ||
           ordinaryChatCloseHintMaterial(current, this.favoriteProvider) !== material
@@ -1741,7 +1771,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           this.clearOrdinaryCloseHint(entry);
           return;
         }
-        this.setCloseHint(entry, seq, refresh);
+        check.ready = true;
+        refresh();
       })
       .catch(() => {
         if (entry.ordinaryCloseHint === check) {
@@ -1756,7 +1787,19 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (check === undefined) return;
     entry.ordinaryCloseHint = undefined;
     check.abort.abort();
-    this.setCloseHint(entry, undefined, check.refresh);
+    if (check.ready) check.refresh();
+  }
+
+  private ordinaryCloseHintSettingsMatch(entry: TPanel, threshold: number): boolean {
+    const settings = readAnswererJudgeConfig(this.reflexEnabledFor(entry));
+    return settings.enabled && settings.threshold === threshold;
+  }
+
+  protected cancelOrdinaryCloseHintOnSettingsChange(entry: TPanel): void {
+    const check = entry.ordinaryCloseHint;
+    if (check !== undefined && !this.ordinaryCloseHintSettingsMatch(entry, check.threshold)) {
+      this.clearOrdinaryCloseHint(entry);
+    }
   }
 
   /** タブ名の印を今の活動状態で付け直す（Issue #1280）。 */
