@@ -1,6 +1,6 @@
 ---
 name: gitlab-roadmap
-description: "label=roadmapのGitLab Issueをフェーズ別チェックリストと依存関係図で維持し、次に着手すべきIssueを提示する。Use when: 「ロードマップ」「次のIssue」「roadmap更新」、/codex-ext:gitlab-roadmap。Do not use: 後片付け、単一Issue起票。"
+description: "label=roadmapのGitLab/GitHub Issueをフェーズ別チェックリストと依存関係図で維持し、次に着手すべきIssueを提示する。Use when: 「ロードマップ」「次のIssue」「roadmap更新」、/codex-ext:gitlab-roadmap。Do not use: 後片付け、単一Issue起票。"
 ---
 
 # gitlab-roadmap
@@ -11,6 +11,7 @@ description: "label=roadmapのGitLab Issueをフェーズ別チェックリス�
 
 ## 前提
 
+- 最初に[ホスト判定](../gitlab-develop/references/host-routing.md)を行う。GitHubでは[GitHub手順](references/host-github.md)で各モードの取得・更新を行う。以下の`glab`コマンドとGitLab専用スクリプトはGitLabの場合に使う。
 - GitLabのホストは`git remote get-url origin`のURLから求める。式とポート・http・サブパス配置の扱いは[`codex-ext:gitlab-init`のSKILL.md](../gitlab-init/SKILL.md)の前提に従う。`glab` CLIを使い、**各`glab`コマンドの前に`GITLAB_HOST=<求めたホスト>`を付けて**渡す (サブパス配置のGitLabは`-R <URL全体>`)。Bash呼び出しごとにシェルが変わるため、`export`は次の呼び出しへ残らない。`references/`内の`glab`コマンドも同じ
 - 認証確認: `GITLAB_HOST=<求めたホスト> glab auth status`。`glab`が無い、または認証できていないときは`codex-ext:gitlab-init`へ案内する (Claude Codeは`/codex-ext:gitlab-init`、Codexは`$codex-ext:gitlab-init`)
 - 分類スクリプトの実行に`python3`が要る (標準ライブラリだけで動く)。無ければ利用者にインストールを求める

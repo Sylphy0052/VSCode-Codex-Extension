@@ -1,6 +1,6 @@
 ---
 name: gitlab-review
-description: "GitLabでMRのレビューからマージまでを通す。自分のMRは自己モード (自己レビュー・指摘対応・マージ)、他人のMRは他者モード (初回レビュー・再レビュー・マージ) として、MRの作成者と状態から進め方を自動判定する。Use when: 「レビューして」「自己レビューして」「MR見て」「再レビュー」「指摘に対応」「マージして」「approve」、/codex-ext:gitlab-review。Do not use: gitlab-develop実行中のフェーズ5 (手順書を直接読む)、Issue起票、実装、後片付け。"
+description: "GitLabまたはGitHubでMR/PRのレビューからマージまでを通す。自分のMRは自己モード (自己レビュー・指摘対応・マージ)、他人のMRは他者モード (初回レビュー・再レビュー・マージ) として、MRの作成者と状態から進め方を自動判定する。Use when: 「レビューして」「自己レビューして」「MR見て」「再レビュー」「指摘に対応」「マージして」「approve」、/codex-ext:gitlab-review。Do not use: gitlab-develop実行中のフェーズ5 (手順書を直接読む)、Issue起票、実装、後片付け。"
 ---
 
 # gitlab-review
@@ -16,7 +16,8 @@ MRを1件選び、その作成者と状態に応じて次のいずれかを進�
 
 ## 前提
 
-- GitLabのホストは `git remote get-url origin` のURLから求める (例: `https://gitlab.example.com/group/project.git` や `git@gitlab.example.com:group/project.git` ならホストは `gitlab.example.com`)。remoteが `github.com` ならこのskillの対象外。`glab` CLIを使う。`glab` が無い、認証が済んでいないときは、`codex-ext:gitlab-init` を案内する
+- 最初に[ホスト判定](../gitlab-develop/references/host-routing.md)を行う。GitHubでは[GitHub手順](references/host-github.md)で対象判定から指摘対応・マージまで進める。以下の`glab`コマンドとGitLab専用スクリプトはGitLabの場合に使う。
+- GitLabのホストは `git remote get-url origin` のURLから求める (例: `https://gitlab.example.com/group/project.git` や `git@gitlab.example.com:group/project.git` ならホストは `gitlab.example.com`)。`glab` CLIを使う。`glab` が無い、認証が済んでいないときは、`codex-ext:gitlab-init` を案内する
   - 求め方: `HOST=$(printf '%s' "$(git remote get-url origin)" | sed -E -e 's#^https?://([^/]*@)?([^/]+).*#\2#;t' -e 's#^(ssh|git|git\+ssh|ssh\+git)://([^/]*@)?([^/:]+).*#\3#;t' -e 's#^[a-z+]+://.*##;t' -e 's#^([^/]*@)?([^/:]+):.*#\2#;t' -e 's#.*##')`。https・httpのURLはポートを残し (`gitlab.example.com:8443`)、ssh://・scp形式はポートを落とす。サブパス配置のGitLab (`https://example.com/gitlab/g/p.git`) はこの式では扱えないので、`glab` に `-R <URL全体>` を渡す。式が扱えない形 (`file://`、ローカルパスなど) では `HOST` が空になる。空なら `glab` を呼ばず、remoteの形を確かめるよう伝えて止まる (空の `GITLAB_HOST` では `glab` が既定のホストへ向かう。URLは認証情報を含みうるのでそのまま表示しない)
   - 各 `glab` コマンドの前に `GITLAB_HOST=<ホスト>` を付けて渡す (Bash呼び出しごとにシェルが変わるため、`export` は次の呼び出しに残らない)。httpで運用しているGitLabでは、`GITLAB_HOST` にホストだけを渡すと `glab` はhttpsで接続する (schemeを付けても同じ。glab 1.117で確認)。`glab config set -h <ホスト> api_protocol http` が要る (設定変更なので利用者の承認を得てから行う。詳細は `codex-ext:gitlab-init`)
 - 認証確認: `GITLAB_HOST=<ホスト> glab auth status --hostname <ホスト>`

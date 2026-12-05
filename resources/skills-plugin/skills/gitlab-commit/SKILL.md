@@ -1,6 +1,6 @@
 ---
 name: gitlab-commit
-description: "GitLabで変更を論理単位でConventional Commits短形commit・pushする。Use when: 「コミット」「commit」、/codex-ext:gitlab-commit、codex-ext:gitlab-develop呼出時。Do not use: 実装、MR作成、マージ、直接push、無指示commit。"
+description: "GitLabまたはGitHubで変更を論理単位でConventional Commits短形commit・pushする。Use when: 「コミット」「commit」、/codex-ext:gitlab-commit、codex-ext:gitlab-develop呼出時。Do not use: 実装、MR作成、マージ、直接push、無指示commit。"
 ---
 
 # gitlab-commit
@@ -214,4 +214,4 @@ esac
 
 ## 前提
 
-`git` が使えること。このskill自体は `glab` を使わないが、pushする先はGitLabのリポジトリを前提にしている。pushの認証が通らないなど、GitLab側の準備が足りないときは `codex-ext:gitlab-init` を案内する。
+`git` が使えること。このskillはGitLabとGitHubで共通の`git`操作を使う。push前に[ホスト判定](../gitlab-develop/references/host-routing.md)で対象と送信先を照合する。リモートの認証や設定が不足しているときは`codex-ext:gitlab-init`を案内する。
