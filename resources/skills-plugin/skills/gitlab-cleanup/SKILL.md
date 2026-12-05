@@ -1,6 +1,6 @@
 ---
 name: gitlab-cleanup
-description: "GitLabでマージ後の後片付けをする。ブランチ削除、Issue完了記録とクローズ、roadmap更新。Use when: 「マージした」「後片付け」「ブランチ整理」「Issue閉じて」、/codex-ext:gitlab-cleanup。Do not use: マージ前、レビュー対応、Issue起票、roadmap新規作成。"
+description: "GitLabまたはGitHubでマージ後の後片付けをする。ブランチ削除、Issue完了記録とクローズ、roadmap更新。Use when: 「マージした」「後片付け」「ブランチ整理」「Issue閉じて」、/codex-ext:gitlab-cleanup。Do not use: マージ前、レビュー対応、Issue起票、roadmap新規作成。"
 ---
 
 # gitlab-cleanup
@@ -11,6 +11,7 @@ description: "GitLabでマージ後の後片付けをする。ブランチ削除
 
 ## 前提
 
+- 最初に[ホスト判定](../gitlab-develop/references/host-routing.md)を行う。GitHubでは[GitHub手順](references/host-github.md)でマージの確認から後片付けまで進める。以下の`glab`コマンドとGitLab専用スクリプトはGitLabの場合に使う。
 - GitLabのホストは`git remote get-url origin`のURLから求める。式とポート・http・サブパス配置の扱いは[`codex-ext:gitlab-init`のSKILL.md](../gitlab-init/SKILL.md)の前提に従う。`glab`へは**各`glab`コマンドの前に`GITLAB_HOST=<求めたホスト>`を付けて**渡す (サブパス配置のGitLabは`-R <URL全体>`)。Bash呼び出しごとにシェルが変わるため、`export`は次の呼び出しへ残らない。以降のコードブロックの`glab`コマンドも同じ。`glab`が無い、または認証できていないときは`codex-ext:gitlab-init`へ案内する (Claude Codeは`/codex-ext:gitlab-init`、Codexは`$codex-ext:gitlab-init`)
 - デフォルトブランチ (以下`<default>`) は`main`と決め打ちしない。`origin/HEAD`から求める
 

@@ -1779,7 +1779,7 @@ CLIの古い版で`skills/extraRoots/set`が無い場合は、会話を止めず
 
 #### 同梱skillの中身（Issue #1821）
 
-Forge HubのGitLab側が使う`gitlab-*` skillと、そのレビュー段が使うsubagentを同梱する。
+Forge HubのGitLab側が使う`gitlab-*` skillと、そのレビュー段が使うsubagentを同梱する。チャットから同梱skillを呼ぶ場合は、対象リポジトリのホストに応じてGitLabでは`glab`、GitHubでは`gh`の手順を使う。
 
 - skill（`resources/skills-plugin/skills/`）: `gitlab-develop`・`gitlab-review`・`gitlab-cleanup`と、
   そこから呼ばれる`gitlab-commit`・`gitlab-issue`・`gitlab-screenshot`・`gitlab-roadmap`・`gitlab-init`
@@ -1798,6 +1798,7 @@ GitLabのホストは`git remote`のURLから求め、規約は利用者のリ�
 更新方法:
 
 - `resources/skills-plugin/`配下を直接編集し、通常のPRで変える。VSIXの版上げで配布される
+- 開発手順を同期するときはホスト判定とGitHub用の参照手順を照合し、同梱版の呼び出し名と利用者のリポジトリ規約を優先する
 - Claude Code用とCodex用で中身を分けない。違いが要る箇所は本文中で書き分ける
 - 同梱範囲を広げるときは、Forge Hubから辿れるか（Forge Hubが呼ぶskillから参照されるか）で決める
 - skillやsubagentを足す・消すときは、`test/unit/bundledSkills.test.ts`の一覧も合わせて直し、

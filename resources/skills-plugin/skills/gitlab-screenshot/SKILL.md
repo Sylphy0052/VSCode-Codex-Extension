@@ -1,6 +1,6 @@
 ---
 name: gitlab-screenshot
-description: "GitLabで画面を撮りIssue・MR・noteへ貼る。Playwrightで撮影し、codex-ext:gitlab-develop・codex-ext:gitlab-reviewから呼ばれる。Use when: 「スクリーンショット」「スクショ」、画面の見た目が変わるIssue・MRの証跡。Do not use: UI実装、撮影を伴わない更新。"
+description: "GitLabまたはGitHubで画面を撮りIssue・MR/PR・コメントへ貼る。Playwrightで撮影し、codex-ext:gitlab-develop・codex-ext:gitlab-reviewから呼ばれる。Use when: 「スクリーンショット」「スクショ」、画面の見た目が変わるIssue・MRの証跡。Do not use: UI実装、撮影を伴わない更新。"
 ---
 
 # gitlab-screenshot
@@ -11,6 +11,8 @@ UI変更を見つけたら、明示の指示を待たずに撮る。撮影を人
 
 ## 前提
 
+- 最初に[ホスト判定](../gitlab-develop/references/host-routing.md)を行う。GitHubでは[GitHub手順](references/host-github.md)で公開範囲の確認と添付を行う。撮影と目視確認はこのページに従う。以下の`glab`コマンドとGitLab専用スクリプトはGitLabの場合に使う。
+
 | 呼出元 | 場面 |
 | --- | --- |
 | `codex-ext:gitlab-develop` | Issue起票直後にBefore、実装完了時にAfterをMR本文へ |
@@ -19,7 +21,7 @@ UI変更を見つけたら、明示の指示を待たずに撮る。撮影を人
 
 - GitLabの操作は`glab` CLIで行う。ホストは`git remote get-url origin`のURLから求める。式とポート・http・サブパス配置の扱いは[`codex-ext:gitlab-init`のSKILL.md](../gitlab-init/SKILL.md)の前提に従う。**各`glab`コマンドの前に`GITLAB_HOST=<求めたホスト>`を付けて**渡す (サブパス配置のGitLabは`-R <URL全体>`)。Bash呼び出しごとにシェルが変わるため、`export`は次の呼び出しへ残らない。以降のコードブロックの`glab`コマンドも同じ。`glab`が無い、認証が済んでいない、`jq`が無いときは`codex-ext:gitlab-init`へ案内する
 - 撮影にはPlaywrightを使う。MCP経路 (PlaywrightのMCPサーバ) かCLI経路 (`npx playwright`) のどちらかが使える環境で動く。どちらも無いときの扱いは「Playwrightが無いとき」に書く
-- 貼り付けた画像の見える範囲は、プロジェクトの可視性に従う。`internal`ならログインしている全員が、`public`なら誰でも見られる。貼る前に確認する
+- GitLabに貼り付けた画像の見える範囲は、プロジェクトの可視性に従う。`internal`ならログインしている全員が、`public`なら誰でも見られる。貼る前に確認する
 
   ```bash
   GITLAB_HOST=<求めたホスト> glab api "projects/:id"
