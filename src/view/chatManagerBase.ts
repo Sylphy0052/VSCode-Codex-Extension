@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ApprovalDecision } from '../appserver/approvals';
-import type { ChatItem, ChatState, PendingApproval } from '../appserver/chatState';
+import {
+  isRunningCommand,
+  type ChatItem,
+  type ChatState,
+  type PendingApproval,
+} from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatConversationTracker';
@@ -1634,24 +1639,37 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     refresh();
   }
 
-  protected showCloseHint(entry: TPanel, state: ChatState): boolean {
+  protected shouldShowCloseHint(entry: TPanel, state: ChatState): boolean {
+    if (
+      entry.closeHintTurnSeq === undefined ||
+      entry.closeHintTurnSeq !== state.turnCompletionSeq ||
+      state.successfulTurnSeq !== state.turnCompletionSeq ||
+      state.turnId !== undefined ||
+      state.restore !== undefined ||
+      this.activityStateOf(entry) !== 'idle' ||
+      state.turnFailed ||
+      state.reviewing ||
+      state.autoReply ||
+      state.autoHandoffBackgroundWait ||
+      entry.loop.running ||
+      state.queued.length > 0 ||
+      state.held.length > 0 ||
+      state.todos.some((todo) => todo.status !== 'completed')
+    ) {
+      return false;
+    }
+    const latestPlan = [...state.items]
+      .reverse()
+      .find((item) => item.kind === 'plan' && item.id.startsWith('plan:'));
     return (
-      entry.closeHintTurnSeq !== undefined &&
-      entry.closeHintTurnSeq === state.turnCompletionSeq &&
-      state.successfulTurnSeq === state.turnCompletionSeq &&
-      state.restore === undefined &&
-      this.activityStateOf(entry) === 'idle' &&
-      !state.turnFailed &&
-      !state.autoReply &&
-      !state.autoHandoffBackgroundWait &&
-      !entry.loop.running &&
-      state.queued.length === 0 &&
-      state.held.length === 0 &&
-      state.todos.every((todo) => todo.status === 'completed') &&
+      (latestPlan === undefined || latestPlan.planCompleted === true) &&
       !state.items.some(
         (item) =>
-          (item.kind === 'plan' && item.id.startsWith('plan:') && item.planCompleted !== true) ||
-          (item.kind === 'secondOpinion' && item.status === 'inProgress'),
+          (item.kind === 'secondOpinion' && item.status === 'inProgress') ||
+          (item.interruptedWhileRunning === true && isRunningCommand(item)) ||
+          // Claude Codeのこの2種類の台帳はチャット状態では追跡していない。
+          (item.kind === 'mcpToolCall' &&
+            (item.detail === 'TaskCreate' || item.detail === 'CronCreate')),
       )
     );
   }

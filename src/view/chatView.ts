@@ -4600,7 +4600,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       type: 'state',
       state: {
         ...stripHostOnlyState(state),
-        showCloseHint: this.showCloseHint(entry, state),
+        showCloseHint: this.shouldShowCloseHint(entry, state),
         items: [],
         settings: this.settingsSnapshotFor(entry),
         loop: entry.loop.getStatus(),

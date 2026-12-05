@@ -74,7 +74,7 @@ export class TurnEndAnswererNudge {
     items: readonly ChatItem[],
     judge: (lastMessage: string) => Promise<AnswererVerdict>,
     deliver: (text: string) => boolean,
-  ): Promise<void> {
+  ): Promise<AnswererVerdict | undefined> {
     const message = lastAgentMessage(items);
     if (this.disposed || this.nudged || message === undefined || message.text.trim() === '') {
       return;
@@ -104,12 +104,13 @@ export class TurnEndAnswererNudge {
     } catch {
       return;
     }
-    if (verdict.kind !== 'orchestrator' || epoch !== this.epoch || this.nudged) {
+    if (epoch !== this.epoch || this.nudged) {
       return;
     }
-    if (deliver(buildAnswererNudge(verdict.summary))) {
+    if (verdict.kind === 'orchestrator' && deliver(buildAnswererNudge(verdict.summary))) {
       this.nudged = true;
     }
+    return verdict;
   }
 }
 

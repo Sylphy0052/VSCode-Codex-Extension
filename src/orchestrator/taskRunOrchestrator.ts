@@ -156,7 +156,17 @@ export interface TaskRunOrchestratorEvent {
   closeHintFinishedAt?: string | undefined;
 }
 
-function canCloseFinishedRun(run: TaskRun, finishedAt: string): boolean {
+function latestUserMessage(items: readonly ChatItem[]): ChatItem | undefined {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (item?.kind === 'userMessage') {
+      return item;
+    }
+  }
+  return undefined;
+}
+
+function isCloseHintEligibleRun(run: TaskRun, finishedAt: string): boolean {
   return (
     run.finishedAt === finishedAt &&
     run.suspendedAt === undefined &&
@@ -334,8 +344,14 @@ interface LiveOrchestrator {
   busy: boolean;
   pending: TaskRunOrchestratorEvent[];
   lastState?: ChatState;
-  closeHintTurn?: { finishedAt: string; seq: number } | undefined;
-  answererCheck?: Promise<void> | undefined;
+  closeHintTurn?: {
+    finishedAt: string;
+    seq: number;
+    prompt: string;
+    priorUserMessageId: string | undefined;
+  } | undefined;
+  answererCheck?: Promise<AnswererVerdict | undefined> | undefined;
+  turnWithoutQuestion?: number;
   /**
    * まだ知らせていない工程の開始（「T1 実装」の形。Issue #1981）。開始だけではターンを起こさず、
    * 次に送るイベントの先頭へ1行にまとめて添える。`eventsSent`も消費しない。
@@ -663,7 +679,7 @@ export class TaskRunOrchestrator {
     if (prev === undefined || live === undefined) {
       return;
     }
-    if (live.closeHintTurn !== undefined && !canCloseFinishedRun(next, live.closeHintTurn.finishedAt)) {
+    if (live.closeHintTurn !== undefined && !isCloseHintEligibleRun(next, live.closeHintTurn.finishedAt)) {
       this.clearCloseHint(live);
     }
     const finishedNow = prev.finishedAt === undefined && next.finishedAt !== undefined;
@@ -677,7 +693,8 @@ export class TaskRunOrchestrator {
       const readyEvent =
         event.kind === 'runFinished' &&
         closeHintFinishedAt !== undefined &&
-        canCloseFinishedRun(next, closeHintFinishedAt)
+        readTaskRunGoal(next) === undefined &&
+        isCloseHintEligibleRun(next, closeHintFinishedAt)
           ? { ...event, closeHintFinishedAt }
           : event;
       this.notify(next.runId, withLessonReminder(readyEvent, this.deps.runNotes !== undefined));
@@ -760,7 +777,7 @@ export class TaskRunOrchestrator {
           kind: 'runEndReview',
           body: buildEndReviewBody(current, verdict, config),
           closeHintFinishedAt:
-            canCloseFinishedRun(current, finishedAt) &&
+            isCloseHintEligibleRun(current, finishedAt) &&
             (verdict.kind === 'judged' ? verdict.met : readTaskRunGoal(current) === undefined)
               ? finishedAt
               : undefined,
@@ -1018,20 +1035,27 @@ export class TaskRunOrchestrator {
       live.runStateShown = undefined;
     }
     live.busy = state.busy;
-    const finalEventWaiting =
-      resultArrived && live.pending.some((event) => event.closeHintFinishedAt !== undefined);
-    if (finishedTurn || finalEventWaiting) {
+    if (finishedTurn || resultArrived) {
       this.flush(runId, live);
       if (!live.busy && state.turnId === undefined) {
         const check = this.nudgeTurnEndAnswerer(runId, live, state);
         if (check !== undefined) {
           live.answererCheck = check;
-          void check.finally(() => {
-            if (live.answererCheck === check) {
-              live.answererCheck = undefined;
-              this.refreshCloseHint(runId, live);
-            }
-          });
+          void check
+            .then((verdict) => {
+              if (live.answererCheck === check) {
+                live.answererCheck = undefined;
+                if (verdict?.kind === 'noQuestion') {
+                  live.turnWithoutQuestion = state.turnCompletionSeq;
+                }
+                this.refreshCloseHint(runId, live);
+              }
+            })
+            .catch((e: unknown) => {
+              this.deps.log(
+                `[task run orchestrator] ${runId}: 終了案内を更新できませんでした: ${String(e)}`,
+              );
+            });
         }
       }
     }
@@ -1050,19 +1074,26 @@ export class TaskRunOrchestrator {
     if (this.live.get(runId) !== live || live.closeHintTurn === undefined) {
       return;
     }
-    const { finishedAt, seq } = live.closeHintTurn;
+    const { finishedAt, seq, prompt, priorUserMessageId } = live.closeHintTurn;
     const run = this.deps.controller.find(runId);
     const state = live.lastState;
     const show =
       run !== undefined &&
-      canCloseFinishedRun(run, finishedAt) &&
+      isCloseHintEligibleRun(run, finishedAt) &&
       !live.busy &&
       !live.handingOff &&
       live.pending.length === 0 &&
       live.answererCheck === undefined &&
+      live.turnWithoutQuestion === seq &&
       state?.turnCompletionSeq === seq &&
+      state.turnResultText.trim() !== '' &&
       state.successfulTurnSeq === seq;
-    live.session.setCloseHint?.(show ? seq : undefined);
+    const userMessage = show ? latestUserMessage(state.items) : undefined;
+    const matched =
+      userMessage !== undefined &&
+      userMessage.id !== priorUserMessageId &&
+      userMessage.text.trim() === prompt;
+    live.session.setCloseHint?.(matched ? seq : undefined);
   }
 
   /**
@@ -1073,7 +1104,7 @@ export class TaskRunOrchestrator {
     runId: string,
     live: LiveOrchestrator,
     state: ChatState,
-  ): Promise<void> | undefined {
+  ): Promise<AnswererVerdict | undefined> | undefined {
     const judge = this.deps.judgeTurnEndAnswerer;
     if (judge === undefined) {
       return;
@@ -1252,8 +1283,8 @@ export class TaskRunOrchestrator {
       return;
     }
     const pending = live.pending;
-    const finishedAt = pending.find((event) => event.closeHintFinishedAt !== undefined)
-      ?.closeHintFinishedAt;
+    // 古いイベントは送信上限で省かれることがあるため、末尾の終了イベントだけを対象にする。
+    const finishedAt = pending.at(-1)?.closeHintFinishedAt;
     // Codexはターン結果より先にidleを送る。直前のターンの結果を終了案内の根拠にしない。
     if (finishedAt !== undefined && live.lastState?.turnId !== undefined) {
       return;
@@ -1319,7 +1350,12 @@ export class TaskRunOrchestrator {
     this.clearCloseHint(live);
     const state = live.lastState;
     if (finishedAt !== undefined && state !== undefined) {
-      live.closeHintTurn = { finishedAt, seq: state.turnCompletionSeq + 1 };
+      live.closeHintTurn = {
+        finishedAt,
+        seq: state.turnCompletionSeq + 1,
+        prompt: text.trim(),
+        priorUserMessageId: latestUserMessage(state.items)?.id,
+      };
     }
     live.busy = true;
     try {
