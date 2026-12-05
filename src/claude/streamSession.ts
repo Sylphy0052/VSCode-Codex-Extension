@@ -1,3 +1,4 @@
+import { formatTurnUsageLine } from '../provider/turnUsage';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { ApprovalDecision } from '../appserver/approvals';
@@ -1801,6 +1802,7 @@ export class ClaudeStreamSession {
       this.update({
         ...this.state,
         busy: false,
+        turnTokens: undefined,
         turnCompletionSeq: this.state.busy
           ? this.state.turnCompletionSeq + 1
           : this.state.turnCompletionSeq,
@@ -1930,6 +1932,15 @@ export class ClaudeStreamSession {
         const wasBusy = this.state.busy;
         const next = applyStreamEvent(this.state, event);
         if (next !== this.state) {
+          if (event['type'] === 'result') {
+            this.log.info(
+              formatTurnUsageLine(
+                'claude',
+                next.turnFailed ? 'failed' : 'completed',
+                next.turnTokens,
+              ),
+            );
+          }
           this.update(next);
         }
         // ターンが終わるたびに読み直す。圧縮の効果もここで表示へ反映される
@@ -2071,6 +2082,7 @@ export class ClaudeStreamSession {
       ...this.state,
       held,
       busy: false,
+      turnTokens: undefined,
       turnCompletionSeq: this.state.busy
         ? this.state.turnCompletionSeq + 1
         : this.state.turnCompletionSeq,
@@ -2272,6 +2284,7 @@ export class ClaudeStreamSession {
       ...this.state,
       busy: false,
       turnFailed: true,
+      turnTokens: undefined,
       // CLIが消えれば取り込み待ちの指示も届かない（Issue #2022）
       held: [],
       // 走っていたターンが「失敗として確定した」（issue #939）。`result`を受け取れない

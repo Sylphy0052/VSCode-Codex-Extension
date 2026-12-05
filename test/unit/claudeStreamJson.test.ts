@@ -1808,3 +1808,30 @@ describe('turnCompletionSeq（ターン結果の確定、issue #939）', () => {
     expect(state.turnCompletionSeq).toBe(2);
   });
 });
+
+describe('resultの利用量の固定イベント再生 (#2287)', () => {
+  it('UUIDの重複を無視し、次のresultの欠測と明示された0を区別する', () => {
+    const result = {
+      type: 'result',
+      subtype: 'success',
+      uuid: 'result-1',
+      usage: {
+        input_tokens: 0,
+        cache_read_input_tokens: 20,
+        cache_creation_input_tokens: 5,
+        output_tokens: 10,
+      },
+    };
+    const state = applyStreamEvent(initialClaudeState, result);
+    expect(state.turnTokens).toMatchObject({
+      inputTokens: 0,
+      cachedInputTokens: 20,
+      cacheWriteInputTokens: 5,
+      outputTokens: 10,
+      totalTokens: 35,
+    });
+    const next = applyStreamEvent(state, { type: 'result', subtype: 'success', uuid: 'result-2' });
+    expect(next.turnTokens).toBeUndefined();
+    expect(applyStreamEvent(next, result)).toBe(next);
+  });
+});

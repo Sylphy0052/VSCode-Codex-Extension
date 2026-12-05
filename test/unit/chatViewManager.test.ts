@@ -2799,12 +2799,12 @@ describe('人が止めた自動続行を状態更新で復活させない（Issu
   }
 
   /** 上限に当たってターンが失敗した形（issue #1199で読むようにした`turn/completed`のstatus）。 */
-  function failByUsageLimit(connection: FakeAppServerConnection): void {
-    connection.notify('turn/started', { threadId: 'thread-A', turn: { id: 'turn-1' } });
+  function failByUsageLimit(connection: FakeAppServerConnection, turnId = 'turn-1'): void {
+    connection.notify('turn/started', { threadId: 'thread-A', turn: { id: turnId } });
     connection.notify('turn/completed', {
       threadId: 'thread-A',
       turn: {
-        id: 'turn-1',
+        id: turnId,
         status: 'failed',
         error: { message: '上限に達しました', codexErrorInfo: 'usageLimitExceeded' },
       },
@@ -2874,7 +2874,7 @@ describe('人が止めた自動続行を状態更新で復活させない（Issu
 
     panel?.webview.simulateMessage({ type: 'send', text: '続けて' });
     await tick();
-    failByUsageLimit(connection);
+    failByUsageLimit(connection, 'turn-2');
     await flushStatePosts();
 
     expect(lastResumeStatus(panel)?.suppressed).toBe(false);

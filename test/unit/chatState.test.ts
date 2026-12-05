@@ -1821,3 +1821,77 @@ describe('turnCompletionSeq（ターン結果の確定、issue #939）', () => {
     expect(after.turnCompletionSeq).toBe(base.turnCompletionSeq);
   });
 });
+
+describe('ターン利用量の固定イベント再生 (#2287)', () => {
+  const fields = (inputTokens: number, cachedInputTokens: number, outputTokens: number) => ({
+    totalTokens: inputTokens + outputTokens,
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
+  });
+  const start = (id: string) => ['turn/started', { turn: { id } }] as const;
+  const end = (id: string) => ['turn/completed', { turn: { id, status: 'completed' } }] as const;
+  const usage = (turnId: string, total: object, last: object) =>
+    ['thread/tokenUsage/updated', { threadId: 't1', turnId, tokenUsage: { total, last } }] as const;
+  const previous = [
+    start('previous'),
+    usage('previous', fields(100, 20, 10), fields(100, 20, 10)),
+    end('previous'),
+  ] as const;
+
+  const replay = (events: ReadonlyArray<readonly [string, Record<string, unknown>]>) =>
+    events.reduce((state, [method, params]) => applyEvent(state, method, params), initialChatState);
+
+  it('2回のAPI呼び出しを足し、同じ累計・完了通知と別ターンの再送を無視する', () => {
+    const first = usage(TURN, fields(140, 25, 14), fields(40, 5, 4));
+    const second = usage(TURN, fields(210, 55, 20), fields(70, 30, 6));
+    const state = replay([...previous, start(TURN), first, start(TURN), second, second, end(TURN)]);
+    expect(state.turnTokens).toMatchObject({
+      inputTokens: 75,
+      cachedInputTokens: 35,
+      outputTokens: 10,
+      totalTokens: 120,
+    });
+    expect(applyEvent(state, ...end(TURN))).toBe(state);
+    const next = applyEvent(state, ...start(NEXT_TURN));
+    expect(applyEvent(next, ...second).turnTokens).toBeUndefined();
+  });
+
+  it('累計がリセットされたターンは欠測とし、次のターンでは0を保持する', () => {
+    const zero = fields(0, 0, 0);
+    const reset = [
+      ...previous,
+      start(TURN),
+      usage(TURN, fields(12, 2, 2), fields(12, 2, 2)),
+      end(TURN),
+    ] as const;
+    expect(replay(reset).turnTokens).toBeUndefined();
+    const state = replay([
+      ...reset,
+      start(NEXT_TURN),
+      usage(NEXT_TURN, fields(12, 2, 2), zero),
+      end(NEXT_TURN),
+    ]);
+    expect(state.turnTokens).toMatchObject({
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    });
+  });
+
+  it('累計の欠測では直近値や前ターンを持ち込まない', () => {
+    const zero = fields(0, 0, 0);
+    const state = replay([...previous, start(TURN), usage(TURN, {}, zero), end(TURN)]);
+    expect(state.turnTokens).toBeUndefined();
+    const after = replay([
+      ...previous,
+      start(TURN),
+      end(TURN),
+      start(NEXT_TURN),
+      usage(NEXT_TURN, fields(140, 20, 15), fields(10, 0, 1)),
+      end(NEXT_TURN),
+    ]);
+    expect(after.turnTokens).toBeUndefined();
+  });
+});
