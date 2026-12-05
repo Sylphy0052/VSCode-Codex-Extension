@@ -4,7 +4,7 @@ import { truncateByCodePoint } from '../orchestrator/untrustedText';
 import { choiceAnswer, choiceProbability } from '../reflex/reflexAnswer';
 import { judge, REFLEX_STATE_LIMIT, type ReflexJudgeDeps } from '../reflex/reflexJudge';
 
-function hasUnconfirmedToolResult(item: ChatItem, provider: HeadlessProvider): boolean {
+function turnItemHasUnconfirmedResult(item: ChatItem, provider: HeadlessProvider): boolean {
   switch (item.kind) {
     case 'commandExecution':
       // Codexのコマンドは終了コード、Claude Codeはtool_resultの成否を正とする。
@@ -54,7 +54,7 @@ export function ordinaryChatCloseHintMaterial(
     return undefined;
   }
   const currentTurn = state.items.slice(state.items.lastIndexOf(user) + 1);
-  if (currentTurn.some((item) => hasUnconfirmedToolResult(item, provider))) {
+  if (currentTurn.some((item) => turnItemHasUnconfirmedResult(item, provider))) {
     return undefined;
   }
 

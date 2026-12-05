@@ -1752,6 +1752,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     };
     entry.ordinaryCloseHint = check;
     const warn = (message: string): void => log.warn(message);
+    // CLIパス取得時の同期例外も、判定の失敗と同じ経路で扱う。
     void Promise.resolve()
       .then(() =>
         abort.signal.aborted
