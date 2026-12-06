@@ -11,6 +11,7 @@ import { ChatViewManager, confirmGenerateAgentsFile, deriveTitle } from '../../s
 import { readChatLimitAutoResumeEnabled, readReflexEnabled } from '../../src/config';
 import { STATE_POST_INTERVAL_MS } from '../../src/view/chatShared';
 import type { ChatState } from '../../src/appserver/chatState';
+import * as skillSelection from '../../src/reflex/skillSelect';
 import type { ChatSession } from '../../src/appserver/chatSession';
 import type { TaskSession, TaskSessionInput } from '../../src/orchestrator/taskSession';
 import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
@@ -444,6 +445,64 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(__mock.createdPanels.length).toBe(before + 1);
       expect(chat.manager.isOpen('thread-A')).toBe(false);
       expect(chat.manager.isOpen('thread-B')).toBe(true);
+    });
+
+    it('明示選択と定型応答は判定を省き、先行する依頼の後ろに添付付きで送る', async () => {
+      __mock.setConfig('agent', { chat: { reflex: { enabled: true } } });
+      Object.assign(vscode.window, { setStatusBarMessage: vi.fn() });
+      const chat = await openChat();
+      const send = (text: string) => chat.post({ type: 'send', text });
+      const classify = vi.spyOn(skillSelection, 'selectSkill');
+      let finishJudging: (r: skillSelection.SkillSelectResult) => void = () => undefined;
+      classify.mockReturnValue(
+        new Promise((resolve) => {
+          finishJudging = resolve;
+        }),
+      );
+      const sendOrQueue = vi.spyOn(chat.session(), 'sendOrQueue').mockResolvedValue('sent');
+
+      const ambiguous = 'レビューかコミットが必要か、候補を判断して';
+      const pending = send(ambiguous);
+      await tick();
+      chat.connection.resolveFirst('skills/list', {
+        data: [{ skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] }],
+      });
+      await tick();
+      expect(classify.mock.calls.map((call) => call[1])).toEqual([ambiguous]);
+
+      const data = 'iVBORw0KGgo=';
+      await chat.post({
+        type: 'attach',
+        name: 'skill.png',
+        dataUrl: `data:image/png;base64,${data}`,
+      });
+      const explicit = send('$review この差分');
+      const thanks = send('ありがとう');
+      await tick();
+      expect(sendOrQueue).not.toHaveBeenCalled();
+
+      finishJudging({ kind: 'none' });
+      await tick(15);
+      chat.connection.resolveFirst('skills/list', {
+        data: [{ skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] }],
+      });
+      await Promise.all([pending, explicit, thanks]);
+
+      expect(classify).toHaveBeenCalledTimes(1);
+      expect(
+        sendOrQueue.mock.calls.map(([text, , attachments, skill]) => [text, attachments, skill]),
+      ).toEqual([
+        [ambiguous, [], undefined],
+        [
+          '$review この差分',
+          [expect.objectContaining({ name: 'skill.png', data })],
+          {
+            name: 'review',
+            path: '/skills/review/SKILL.md',
+          },
+        ],
+        ['ありがとう', [], undefined],
+      ]);
     });
 
     it('attach は添付を状態へ載せ、removeAttachment で外せる', async () => {

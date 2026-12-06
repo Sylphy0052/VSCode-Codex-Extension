@@ -2046,6 +2046,44 @@ describe('Reflexのskill選択を通る送信', () => {
     expect(selectSkill).not.toHaveBeenCalled();
   });
 
+  it('明示選択と定型応答は判定を省き、先行する依頼の後ろに添付付きで送る', async () => {
+    stubStartCapturing();
+    enableSkillSelect();
+    const sendOrQueue = stubSend();
+    vi.spyOn(ClaudeStreamSession.prototype, 'prepareSkillSelection').mockResolvedValue([]);
+    let finishJudging: (r: { kind: 'none' }) => void = () => undefined;
+    vi.mocked(selectSkill).mockReturnValue(
+      new Promise((resolve) => {
+        finishJudging = resolve;
+      }),
+    );
+    const manager = createManager();
+    const id = await openSession(manager);
+    const send = (text: string) => manager.simulateWebviewMessage(id, { type: 'send', text });
+
+    const ambiguous = 'レビューかコミットが必要か、候補を判断して';
+    await send(ambiguous);
+    await vi.waitFor(() => expect(selectSkill).toHaveBeenCalledTimes(1));
+    const data = 'iVBORw0KGgo=';
+    await manager.simulateWebviewMessage(id, {
+      type: 'attach',
+      name: 'skill.png',
+      dataUrl: `data:image/png;base64,${data}`,
+    });
+    await send('/review この差分');
+    await send('ありがとう');
+    expect(sendOrQueue).not.toHaveBeenCalled();
+
+    finishJudging({ kind: 'none' });
+    await vi.waitFor(() => expect(sendOrQueue).toHaveBeenCalledTimes(3));
+    expect(selectSkill).toHaveBeenCalledTimes(1);
+    expect(sendOrQueue.mock.calls).toEqual([
+      [ambiguous, []],
+      ['/review この差分', [expect.objectContaining({ name: 'skill.png', data })]],
+      ['ありがとう', []],
+    ]);
+  });
+
   it('判定中に中断したら送らず、本文を入力欄へ戻す', async () => {
     stubStartCapturing();
     enableSkillSelect();
