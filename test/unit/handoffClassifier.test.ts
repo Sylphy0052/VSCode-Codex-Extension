@@ -89,6 +89,15 @@ describe('buildClassifierPrompt', () => {
     expect(prompt).toContain('"awaiting_user_answer_reason"');
   });
 
+  it('モデル選定だけなら区切りの質問を除き、分類と根拠は求める', () => {
+    const prompt = buildClassifierPrompt(input({ profileOnly: true }));
+    expect(prompt).toContain('"task_type"');
+    expect(prompt).toContain('"reasons"');
+    for (const field of ['switch_safe', 'handoff_suggested', 'awaiting_user_answer']) {
+      expect(prompt).not.toContain(field);
+    }
+  });
+
   it('材料が無いときは「記録が無い」と明示する（空欄にしない）', () => {
     const prompt = buildClassifierPrompt(input());
     expect(prompt).toContain('（記録が無い）');

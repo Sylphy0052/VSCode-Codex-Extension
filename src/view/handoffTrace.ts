@@ -77,8 +77,8 @@ export function describeGate(input: SafeBoundaryGateInput): string {
   ].join(' ');
 }
 
-/** 分類器が返した見立て。5軸と判定に効く2つのbooleanを1行へ。 */
-export function describeAssessment(assessment: TaskAssessment): string {
+/** 分類器が返した見立て。区切りを判定した場合はその根拠も記録する。 */
+export function describeAssessment(assessment: TaskAssessment, profileOnly = false): string {
   return [
     `taskType=${assessment.taskType}`,
     `difficulty=${assessment.difficulty}`,
@@ -87,20 +87,26 @@ export function describeAssessment(assessment: TaskAssessment): string {
     `risk=${assessment.risk}`,
     `autonomy=${assessment.autonomy}`,
     `confidence=${assessment.confidence.toFixed(2)}`,
-    `switchSafe=${assessment.switchSafe}`,
-    `handoffSuggested=${assessment.handoffSuggested}`,
-    `awaitingUserAnswer=${assessment.awaitingUserAnswer}`,
-    `switchReason=${assessment.switchReason || '(なし)'}`,
-    `handoffSuggestReason=${assessment.handoffSuggestReason || '(なし)'}`,
+    ...(profileOnly
+      ? []
+      : [
+          `switchSafe=${assessment.switchSafe}`,
+          `handoffSuggested=${assessment.handoffSuggested}`,
+          `awaitingUserAnswer=${assessment.awaitingUserAnswer}`,
+          `switchReason=${assessment.switchReason || '(なし)'}`,
+          `handoffSuggestReason=${assessment.handoffSuggestReason || '(なし)'}`,
+        ]),
   ].join(' ');
 }
 
 /** 解決したmodel/effortと `isProfileChange` の結果。 */
-export function describeProfile(probe: SafeBoundaryProbe): string {
+export function describeProfile(probe: SafeBoundaryProbe, profileOnly = false): string {
   return [
     `model=${probe.profile.model || '既定'}`,
     `effort=${probe.profile.effort || '既定'}`,
-    `profileChanged=${probe.profileChanged}`,
+    profileOnly
+      ? `profileDiffers=${probe.profileDiffers}`
+      : `profileChanged=${probe.profileChanged}`,
   ].join(' ');
 }
 

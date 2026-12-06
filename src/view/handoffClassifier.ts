@@ -40,6 +40,8 @@ export const CLASSIFIER_TIMEOUT_MS = 120_000;
 
 /** 分類の材料。`HandoffPointerInput` が既に集めている値だけで構成する。 */
 export interface HandoffClassifierInput {
+  /** 区切りの判定を使わず、引き継ぎ先のmodel/effortに必要な分類だけを求める。 */
+  profileOnly?: boolean;
   /** 直近のユーザー指示（会話順）。 */
   recentUserMessages: readonly string[];
   /**
@@ -182,55 +184,59 @@ export function buildClassifierPrompt(input: HandoffClassifierInput): string {
   lines.push('- 材料が乏しいときは各軸を1へ寄せる。分からないことを理由に0へ落とさない');
   lines.push('- confidenceは0〜1の小数で、この分類にどれだけ自信があるか');
   lines.push('');
-  lines.push('## 切り替えてよいか（switch_safe）');
-  lines.push('');
-  lines.push(
-    'あわせて、いま会話を新しいセッションへ切り替えてしまってよいかを判定してください。判断の基準は「作業が完結したか」ではなく、**新しいセッションがtranscriptと引き継ぎメモから続きを始められるか**です。',
-  );
-  lines.push('');
-  lines.push('- true: 直前の指示が一段落し、次に何をするかが文面から追える');
-  lines.push(
-    '- false: 議論の途中、ユーザーの質問に答えきっていない、出しかけの成果物がある、直前の指示の実行が終わっていない',
-  );
-  lines.push('- switch_reasonにはその根拠を1文で書く');
-  lines.push('');
-  lines.push('## 引き継ぎを提案しているか（handoff_suggested）');
-  lines.push('');
-  lines.push(
-    'さらに、**直前のアシスタントの応答**が、いまのセッションを終えて新しいセッションへ移ることを自分から提案しているかを判定してください。判定するのはアシスタントの応答だけで、ユーザーの指示は対象にしません。',
-  );
-  lines.push('');
-  lines.push(
-    '- true: 「別セッションで実装することを推奨」「次は新しいチャットへ引き継ぐ」「/clear してから続きを」「handoffして」のように、セッションを切り替える提案が応答に含まれる（言い回しは問わない）',
-  );
-  lines.push(
-    '- false: そうした提案が無い。作業の完了報告・次にやることの説明だけで、セッションの切り替えに触れていないものは false',
-  );
-  lines.push('- handoff_suggest_reasonには根拠を1文で書く。提案が無ければ空文字にする');
-  lines.push('');
-  lines.push('## ユーザーの回答を待っているか（awaiting_user_answer）');
-  lines.push('');
-  lines.push(
-    '最後に、**直前のアシスタントの応答**が、ユーザーへ質問・確認をして回答を待った状態で終わっているかを判定してください。',
-  );
-  lines.push('');
-  lines.push(
-    '- true: 「この方針で実装してよいか」「A案とB案のどちらにするか」のように、ユーザーが答えないと次へ進めない問いで終わっている（疑問符の有無は問わない）',
-  );
-  lines.push(
-    '- false: 問いかけが無い。完了報告・次にやることの説明・確認不要の連絡だけのものは false。応答の途中で検討のために自問しているだけで、最後は結論を述べているものも false',
-  );
-  lines.push('- awaiting_user_answer_reasonには根拠を1文で書く。回答待ちでなければ空文字にする');
-  lines.push('');
+  if (input.profileOnly !== true) {
+    lines.push('## 切り替えてよいか（switch_safe）');
+    lines.push('');
+    lines.push(
+      'あわせて、いま会話を新しいセッションへ切り替えてしまってよいかを判定してください。判断の基準は「作業が完結したか」ではなく、**新しいセッションがtranscriptと引き継ぎメモから続きを始められるか**です。',
+    );
+    lines.push('');
+    lines.push('- true: 直前の指示が一段落し、次に何をするかが文面から追える');
+    lines.push(
+      '- false: 議論の途中、ユーザーの質問に答えきっていない、出しかけの成果物がある、直前の指示の実行が終わっていない',
+    );
+    lines.push('- switch_reasonにはその根拠を1文で書く');
+    lines.push('');
+    lines.push('## 引き継ぎを提案しているか（handoff_suggested）');
+    lines.push('');
+    lines.push(
+      'さらに、**直前のアシスタントの応答**が、いまのセッションを終えて新しいセッションへ移ることを自分から提案しているかを判定してください。判定するのはアシスタントの応答だけで、ユーザーの指示は対象にしません。',
+    );
+    lines.push('');
+    lines.push(
+      '- true: 「別セッションで実装することを推奨」「次は新しいチャットへ引き継ぐ」「/clear してから続きを」「handoffして」のように、セッションを切り替える提案が応答に含まれる（言い回しは問わない）',
+    );
+    lines.push(
+      '- false: そうした提案が無い。作業の完了報告・次にやることの説明だけで、セッションの切り替えに触れていないものは false',
+    );
+    lines.push('- handoff_suggest_reasonには根拠を1文で書く。提案が無ければ空文字にする');
+    lines.push('');
+    lines.push('## ユーザーの回答を待っているか（awaiting_user_answer）');
+    lines.push('');
+    lines.push(
+      '最後に、**直前のアシスタントの応答**が、ユーザーへ質問・確認をして回答を待った状態で終わっているかを判定してください。',
+    );
+    lines.push('');
+    lines.push(
+      '- true: 「この方針で実装してよいか」「A案とB案のどちらにするか」のように、ユーザーが答えないと次へ進めない問いで終わっている（疑問符の有無は問わない）',
+    );
+    lines.push(
+      '- false: 問いかけが無い。完了報告・次にやることの説明・確認不要の連絡だけのものは false。応答の途中で検討のために自問しているだけで、最後は結論を述べているものも false',
+    );
+    lines.push('- awaiting_user_answer_reasonには根拠を1文で書く。回答待ちでなければ空文字にする');
+    lines.push('');
+  }
   lines.push('## 出力');
   lines.push('');
   lines.push(
     'JSONオブジェクトを1つだけ出力してください。前後に説明・コードブロックの記号・その他の文字を付けないこと。',
   );
   lines.push('');
-  lines.push(
-    '{"task_type": "<上の一覧から1つ>", "difficulty": 0, "scope": 0, "ambiguity": 0, "risk": 0, "autonomy": 0, "confidence": 0.0, "reasons": ["<根拠を日本語で短く>", "..."], "switch_safe": true, "switch_reason": "<根拠を日本語で1文>", "handoff_suggested": false, "handoff_suggest_reason": "<根拠を日本語で1文。提案が無ければ空文字>", "awaiting_user_answer": false, "awaiting_user_answer_reason": "<根拠を日本語で1文。回答待ちでなければ空文字>"}',
-  );
+  const taskFields =
+    '"task_type": "<上の一覧から1つ>", "difficulty": 0, "scope": 0, "ambiguity": 0, "risk": 0, "autonomy": 0, "confidence": 0.0, "reasons": ["<根拠を日本語で短く>", "..."]';
+  const boundaryFields =
+    ', "switch_safe": true, "switch_reason": "<根拠を日本語で1文>", "handoff_suggested": false, "handoff_suggest_reason": "<根拠を日本語で1文。提案が無ければ空文字>", "awaiting_user_answer": false, "awaiting_user_answer_reason": "<根拠を日本語で1文。回答待ちでなければ空文字>"';
+  lines.push(`{${taskFields}${input.profileOnly === true ? '' : boundaryFields}}`);
   return lines.join('\n');
 }
 
