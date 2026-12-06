@@ -242,7 +242,7 @@ export class TaskRunRoadmapFollower {
     }
     const { snapshot } = run.roadmap;
     // 区画に書く内容が前回読んだ・書いた区画と同じなら書かない（開始時に人の区画を整形し直さない）
-    const known = buildRoadmapPlanNodes(run, snapshot.children.map(toRoadmapChild));
+    const known = buildRoadmapPlanNodes(run, snapshot.children);
     if (snapshot.plan !== undefined && planText(known) === planText(snapshot.plan)) {
       return;
     }
@@ -364,10 +364,6 @@ function ownRoadmapChanges(run: TaskRun): OwnRoadmapChanges {
     scope: run.roadmap?.scope,
     fixedScope: run.roadmap?.selection !== undefined && run.roadmap.scope !== undefined,
   };
-}
-
-function toRoadmapChild(child: TaskRunRoadmapSnapshot['children'][number]): RoadmapChild {
-  return { issueNumber: child.issueNumber, title: child.title, checked: child.completed };
 }
 
 /** 計画区画へ書く内容に効くもの（Issueを持つタスクの並びと依存）。 */

@@ -185,7 +185,7 @@ export function parseRoadmapPlanSection(content: readonly string[]): ParsedRoadm
  */
 export function validateRoadmapPlan(
   nodes: readonly RoadmapPlanNode[],
-  children: readonly RoadmapChild[],
+  children: readonly Pick<RoadmapChild, 'issueNumber'>[],
 ): string[] {
   const errors: string[] = [];
   if (nodes.length > MAX_ROADMAP_PLAN_NODES) {
