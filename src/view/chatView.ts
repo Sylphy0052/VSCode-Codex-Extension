@@ -2664,6 +2664,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           ? probeSafeBoundary(
               entry.modelSettings,
               {
+                profileOnly: true,
                 turnFailed: state.turnFailed,
                 recentUserMessages: messages,
                 recentAssistantMessages: ctx.assistantMessages,
@@ -2693,8 +2694,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     entry.trace.info(`Reflexの判定の応答まで${Date.now() - startedAt}ms`);
     if (probe !== undefined) {
-      entry.trace.info(describeAssessment(probe.assessment));
-      entry.trace.info(describeProfile(probe));
+      entry.trace.info(describeAssessment(probe.assessment, true));
+      entry.trace.info(describeProfile(probe, true));
     }
     if (verdict === undefined) {
       // 失敗の理由（時間切れ / 起動失敗 / JSON不正）は `judge` がwarnで出す

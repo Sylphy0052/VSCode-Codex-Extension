@@ -131,7 +131,7 @@ export async function proposeHandoffModelSettings(
           ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
           ...(deps.logWarn === undefined ? {} : { logWarn: deps.logWarn }),
         },
-        input,
+        { ...input, profileOnly: true },
       ));
     if (assessment === undefined) {
       reasons.push('作業の分類に失敗したため引き継ぎ元を踏襲');
