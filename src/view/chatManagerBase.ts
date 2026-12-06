@@ -7,11 +7,17 @@ import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatConversationTracker';
 import {
+  findReasoningSuggestion,
+  hasRepeatedVerificationFailure,
+} from '../chat/reasoningSuggestion';
+import { findModel, type ModelInfo } from '../codex/modelCatalog';
+import {
   readAnswererJudgeConfig,
   readChatEndSummaryConfig,
   readNotificationsConfig,
   readReflexEnabled,
   readSessionPurposeConfig,
+  readSessionPresetsConfig,
 } from '../config';
 import type { HeadlessProvider } from '../loop/headlessCli';
 import { reflexJudgeDeps } from '../reflex/reflexJudge';
@@ -2808,6 +2814,76 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       taskManaged: entry.taskManaged,
       state: toTrackedChatState(state),
     });
+  }
+
+  protected async suggestHigherReasoning(
+    entry: TPanel,
+    completed: ChatState,
+    current: SessionModelSettings,
+    getSettings: () => {
+      models: ModelInfo[];
+      defaultModel: string | undefined;
+      defaultEffort: string | undefined;
+    },
+    applyEffort: (effort: string) => Promise<unknown>,
+  ): Promise<void> {
+    const suggestion = (state: ChatState) => {
+      if (
+        entry.disposed ||
+        entry.panel?.active !== true ||
+        entry.taskManaged ||
+        entry.inputLock ||
+        entry.loop.running ||
+        state.autoReply ||
+        state.busy ||
+        state.queued.length > 0 ||
+        state.backgroundTerminals.length > 0 ||
+        state.turnCompletionSeq !== completed.turnCompletionSeq ||
+        state.successfulTurnSeq !== completed.turnCompletionSeq
+      ) {
+        return undefined;
+      }
+      const { models, defaultModel, defaultEffort } = getSettings();
+      const observed = state.observedModel;
+      if (observed?.rerouted !== undefined) {
+        return undefined;
+      }
+      const slug = current.model || observed?.model || defaultModel;
+      const model = slug === undefined ? undefined : findModel(models, slug);
+      const effort = current.effort || observed?.effort || defaultEffort || model?.defaultEffort;
+      const preset = findReasoningSuggestion(
+        this.favoriteProvider,
+        model,
+        effort,
+        readSessionPresetsConfig().presets,
+      );
+      return preset === undefined ? undefined : { slug, effort, preset };
+    };
+    if (!hasRepeatedVerificationFailure(completed.items)) {
+      return;
+    }
+    const proposed = suggestion(completed);
+    if (proposed === undefined) {
+      return;
+    }
+    const { preset, effort } = proposed;
+    const action = `${sanitizeForNotification(preset.name)}に切り替える（${effort} → ${preset.effort}）`;
+    const choice = await vscode.window.showInformationMessage(
+      'このターンで同じ検証が続けて失敗しました。次の応答から推論を引き上げますか？',
+      action,
+    );
+    if (choice !== action) {
+      return;
+    }
+    const latest = suggestion(entry.session.getState());
+    if (
+      latest?.slug === proposed.slug &&
+      latest?.effort === effort &&
+      latest?.preset.name === preset.name &&
+      latest.preset.effort === preset.effort
+    ) {
+      await applyEffort(preset.effort);
+    }
   }
 
   /**

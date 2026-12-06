@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import type { ChatItem } from '../../src/appserver/chatState';
+import {
+  findReasoningSuggestion,
+  hasRepeatedVerificationFailure,
+} from '../../src/chat/reasoningSuggestion';
+import type { ModelInfo } from '../../src/codex/modelCatalog';
+import { parseSessionPresets } from '../../src/sessionPresets';
+
+const prompt: ChatItem = {
+  id: 'prompt',
+  kind: 'userMessage',
+  detail: '',
+  text: 'Run the check',
+  status: undefined,
+  turnId: undefined,
+  diffs: [],
+};
+
+function check(id: string, status: string, detail = "/bin/bash -lc 'npm test'"): ChatItem {
+  return { ...prompt, id, kind: 'commandExecution', detail, status };
+}
+
+describe('hasRepeatedVerificationFailure', () => {
+  const failed = check('first', 'exit 1');
+  const retry = check('retry', 'exit 1');
+
+  it('detects a verified retry failure within the current turn', () => {
+    expect(hasRepeatedVerificationFailure([prompt, failed, retry])).toBe(true);
+  });
+
+  it.each([
+    ['one failure', [prompt, failed]],
+    ['success after retry', [prompt, failed, retry, check('pass', 'exit 0')]],
+    ['unconfirmed result', [prompt, failed, retry, check('unknown', 'completed')]],
+    ['older turn', [prompt, failed, retry, { ...prompt, id: 'later' }]],
+    ['no known turn boundary', [failed, retry]],
+    ['different directories', [prompt, failed, { ...retry, cwd: 'another' }]],
+    [
+      'non-verification commands',
+      [prompt, check('a', 'exit 1', 'cat test/a'), check('b', 'exit 1', 'cat test/a')],
+    ],
+  ])('ignores %s', (_label, items) => {
+    expect(hasRepeatedVerificationFailure(items)).toBe(false);
+  });
+});
+
+describe('findReasoningSuggestion', () => {
+  const model: ModelInfo = {
+    slug: 'gpt-test',
+    displayName: 'GPT Test',
+    description: undefined,
+    supportsEffort: true,
+    defaultEffort: 'medium',
+    efforts: ['medium', 'high', 'xhigh'].map((effort) => ({ effort, description: undefined })),
+  };
+  const { presets } = parseSessionPresets([
+    { name: 'Maximum', provider: 'codex', effort: 'max' },
+    { name: 'Extra', provider: 'codex', effort: 'xhigh' },
+    { name: 'Other provider', provider: 'claude', effort: 'high' },
+    { name: 'Other model', provider: 'codex', model: 'gpt-other', effort: 'high' },
+    { name: 'Higher', provider: 'codex', model: 'gpt-test', effort: 'high' },
+  ]);
+
+  it('offers the closest supported preset for the current provider and model', () => {
+    expect(findReasoningSuggestion('codex', model, 'medium', presets)?.name).toBe('Higher');
+  });
+
+  it('requires known settings and strictly higher supported effort', () => {
+    expect(findReasoningSuggestion('codex', model, 'xhigh', presets)).toBeUndefined();
+    expect(findReasoningSuggestion('codex', model, undefined, presets)).toBeUndefined();
+    expect(findReasoningSuggestion('codex', undefined, 'medium', presets)).toBeUndefined();
+  });
+});
