@@ -259,12 +259,16 @@ export class AppServerClient {
     }
     const result = await this.call<boolean>(async (request) => {
       const response = await request('thread/read', { threadId, includeTurns: false });
-      return {
-        ok: true,
-        value: response.error === undefined && readThreadResponseId(response.result) === threadId,
-      };
+      if (response.error !== undefined) {
+        return { ok: false, error: `thread/readがエラーを返しました (code ${response.error.code})` };
+      }
+      return { ok: true, value: readThreadResponseId(response.result) === threadId };
     });
-    return result.ok && result.value;
+    if (!result.ok) {
+      this.log.warn(`引き継ぎ元の保存状況を照会できませんでした: ${result.error}`);
+      return false;
+    }
+    return result.value;
   }
 
   /**
