@@ -146,8 +146,10 @@ const TRANSCRIPT_TOKEN = '{{TRANSCRIPT}}';
 const CLAUDE_COMMANDS: readonly HandoffExtractCommand[] = [
   {
     title: '自動圧縮の要約（圧縮前の情報が必要なときに読む）',
-    command: String.raw`jq -r 'select(.isCompactSummary==true) | .message.content' {{TRANSCRIPT}} | tail -1`,
-    note: '何も出なければ、このセッションでは自動圧縮が走っていない。次のユーザー指示の方を見る',
+    // 1件を1行のJSONにして最後の要約を選んでから、複数行の本文へ戻す。
+    command: String.raw`jq -c 'select(.type=="user" and .isCompactSummary==true) | .message.content' {{TRANSCRIPT}} | tail -n 1 |
+  jq -r 'if type=="string" then . elif type=="array" then map(objects | .text | strings) | join("") else empty end'`,
+    note: '空なら最新の圧縮要約からは情報を取得できない。ユーザー指示などを参照する',
   },
   {
     title: 'ユーザー指示（末尾20件）',
@@ -190,6 +192,12 @@ const CODEX_COMMANDS: readonly HandoffExtractCommand[] = [
     note: '行が出れば圧縮済み。出なければ圧縮は走っていない',
   },
   {
+    title: '自動圧縮の要約（圧縮前の情報が必要なときに読む）',
+    command: String.raw`jq -c 'select(.type=="compacted") | .payload.message' {{TRANSCRIPT}} | tail -n 1 |
+  jq -r 'strings'`,
+    note: '最新の圧縮要約が平文の場合に取り出せる。空ならユーザー指示などを参照する',
+  },
+  {
     title: 'ユーザー指示（末尾20件）',
     command: String.raw`jq -r 'select(.type=="response_item" and .payload.type=="message" and .payload.role=="user")
 | (.payload.content|map(.text//.input_text//"")|join("")|gsub("^\\s+";"")) as $s
@@ -207,7 +215,7 @@ const CODEX_COMMANDS: readonly HandoffExtractCommand[] = [
   {
     title: 'セッションのメタ情報',
     command: String.raw`jq -c 'select(.type=="turn_context") | .payload | {cwd, model, effort, summary}' {{TRANSCRIPT}} | tail -1`,
-    note: 'session_meta の payload に git のキーは無い（実測）。ブランチはこのファイルの先頭に書いてある値を使う',
+    note: 'session_meta の payload に git のキーは無い（実測）。ブランチは「引き継ぎ元」の値を使う',
   },
 ];
 

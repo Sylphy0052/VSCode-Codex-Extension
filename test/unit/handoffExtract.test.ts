@@ -6,7 +6,11 @@ import { promisify } from 'node:util';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { fillTranscriptPath, handoffExtractCommands } from '../../src/view/handoff';
+import {
+  buildHandoffPointerMarkdown,
+  fillTranscriptPath,
+  handoffExtractCommands,
+} from '../../src/view/handoff';
 
 /**
  * ポインタファイルへ埋め込む `jq` 式を、実物と同じ形のJSONLに対して実行して確かめる
@@ -370,6 +374,60 @@ describe('Codexのrolloutからの抽出', () => {
       effort: 'high',
       summary: 'auto',
     });
+  });
+});
+
+describe('ポインタの上限で省いた圧縮要約', () => {
+  const summaryTitle = '自動圧縮の要約（圧縮前の情報が必要なときに読む）';
+  const summary = '例外ID: R-123\n次回の確認順: 承認から';
+
+  it.each(['codex', 'claude'] as const)('%sは最新の要約を全行抽出する', async (provider) => {
+    const compaction = (text: string) =>
+      provider === 'codex'
+        ? { type: 'compacted', payload: { message: text } }
+        : {
+            type: 'user',
+            isCompactSummary: true,
+            message: { content: [{ type: 'text', text }] },
+          };
+    const path = join(dir, `summary-${provider}.jsonl`);
+    await writeFile(path, toJsonl([compaction('以前の要約'), compaction(summary)]), 'utf8');
+    const pointer = buildHandoffPointerMarkdown({
+      provider,
+      sessionId: 'summary-test',
+      transcriptPath: path,
+      trigger: { kind: 'manual' },
+      busy: false,
+      turnFailed: false,
+      recentUserMessages: [],
+      turnEditedFiles: [],
+      createdAt: new Date('2026-12-07T00:00:00Z'),
+      digest: {
+        compactSummary: summary,
+        compactSummaryUnreadable: false,
+        userMessages: ['最新の指示を優先する'],
+        runningJobs: [],
+        editedFiles: Array.from({ length: 100 }, (_, index) => `${index}-${'a'.repeat(300)}`),
+        failedTools: [],
+      },
+    });
+    expect(pointer).toContain('最新の指示を優先する');
+    expect(pointer).not.toContain('R-123');
+    expect(pointer).toContain(commandFor(provider, summaryTitle, path));
+    expect((await runCommand(commandFor(provider, summaryTitle, path))).trimEnd()).toBe(summary);
+  });
+
+  it('直近のCodex圧縮が暗号化されていれば古い平文要約を返さない', async () => {
+    const path = join(dir, 'encrypted-rollout.jsonl');
+    await writeFile(
+      path,
+      toJsonl([
+        { type: 'compacted', payload: { message: '古い平文' } },
+        { type: 'compacted', payload: { replacement_history: [{ type: 'compaction' }] } },
+      ]),
+      'utf8',
+    );
+    expect((await runCommand(commandFor('codex', summaryTitle, path))).trim()).toBe('');
   });
 });
 
