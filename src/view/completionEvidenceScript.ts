@@ -58,8 +58,12 @@ export const COMPLETION_EVIDENCE_SOURCE = `var EVIDENCE_LABEL = {
     });
 
     var summary = document.createElement('summary');
+    var label = EVIDENCE_LABEL[view.category] || view.category;
+    if (view.requiresReverification) {
+      label = view.category === 'failed' ? '失敗 ・ 再検証が必要' : '再検証が必要';
+    }
     summary.appendChild(
-      evidenceText('span', 'evidence-badge', EVIDENCE_LABEL[view.category] || view.category),
+      evidenceText('span', 'evidence-badge', label),
     );
     box.appendChild(summary);
 
@@ -90,13 +94,27 @@ export const COMPLETION_EVIDENCE_SOURCE = `var EVIDENCE_LABEL = {
       item.appendChild(evidenceText('code', 'evidence-command', entry.command));
       var meta = [
         'exit code ' + (entry.exitCode === null ? 'なし' : entry.exitCode),
-        EVIDENCE_OUTCOME_LABEL[entry.outcome] || entry.outcome,
+        (entry.sourceMatch === 'match' ? '' : '記録上の') +
+          (EVIDENCE_OUTCOME_LABEL[entry.outcome] || entry.outcome),
         EVIDENCE_ACQUISITION_LABEL[entry.acquisition] || entry.acquisition,
         (EVIDENCE_TIME_KIND_LABEL[entry.timeKind] || '') + ' ' + evidenceTime(entry.time),
         'ソース ' + (EVIDENCE_SOURCE_MATCH_LABEL[entry.sourceMatch] || entry.sourceMatch),
       ];
       if (EVIDENCE_STAGE_LABEL[entry.stage]) meta.unshift(EVIDENCE_STAGE_LABEL[entry.stage]);
       item.appendChild(evidenceText('div', 'evidence-meta', meta.join(' ・ ')));
+      if (entry.criterionIds && entry.criterionIds.length) {
+        item.appendChild(evidenceText('div', 'evidence-meta', '受入基準: ' + entry.criterionIds.join(', ')));
+      }
+      var source = '検証対象SHA: ' + (entry.sourceHead || '不明');
+      if (entry.sourceDirtyStateId) {
+        source += ' ・ 差分ID: ' + entry.sourceDirtyStateId;
+      }
+      item.appendChild(evidenceText('div', 'evidence-meta', source));
+      if (entry.outcome === 'fail') {
+        var locations = entry.failureLocations || [];
+        item.appendChild(evidenceText('div', 'evidence-meta',
+          '失敗箇所: ' + (locations.length ? locations.join(', ') : '出力から特定できません')));
+      }
       if (entry.outputTail) {
         item.appendChild(evidenceText('div', 'evidence-output', entry.outputTail));
       }
@@ -151,7 +169,7 @@ export function completionEvidenceStyles(): string {
     white-space: normal;
   }
   .completion-evidence .evidence-command { overflow-wrap: anywhere; }
-  .completion-evidence .evidence-meta { opacity: 0.85; }
+  .completion-evidence .evidence-meta { opacity: 0.85; overflow-wrap: anywhere; }
   .completion-evidence .evidence-output {
     font-family: var(--vscode-editor-font-family);
     opacity: 0.85;

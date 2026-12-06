@@ -117,6 +117,18 @@ describe('deriveCompletionEvidence', () => {
       'verified',
     );
   });
+
+  it('別の受入基準に古い記録しかない場合は部分的な成功で確認済みにしない', () => {
+    const stale = record('observed', 'pass', {
+      command: 'npm run lint',
+      link: { criterionIds: ['AC-2'] },
+      subject: { ...EDITED, sourceChanged: false },
+    });
+    expect(deriveCompletionEvidence([stale, record('observed', 'pass')], SOURCE)).toMatchObject({
+      category: 'unverified',
+      requiresReverification: true,
+    });
+  });
 });
 
 describe('buildCompletionEvidenceView', () => {

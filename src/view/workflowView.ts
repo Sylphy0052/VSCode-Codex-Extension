@@ -192,10 +192,10 @@ export class WorkflowViewManager implements vscode.Disposable {
   private evidenceRefresh: Promise<void> | undefined;
   private evidenceRefreshQueued = false;
   /**
-   * 最後に完了根拠を導いたときの、表示中のrunと完了タスクの組。feedの変化（実行中は
+   * 最後に検証記録を読んだときの、表示中のrunと対象タスクの組。feedの変化（実行中は
    * タスクの状態が変わるたびに届く）では、この組が変わったときだけ導き直す。
    */
-  private evidenceDoneKey: string | undefined;
+  private evidenceKey: string | undefined;
   /**
    * 単発runの変化・状態を扱う口（Issue #1272）。Viewが購読するイベントも、読む
    * スナップショットもこれ1つだけにする（`workflowFeed.ts`のJSDoc参照）。
@@ -324,7 +324,7 @@ export class WorkflowViewManager implements vscode.Disposable {
     const affectsActiveRun = change.runId === this.activeRunId;
     // 完了根拠もgitの起動を伴う。完了タスクの顔ぶれが変わらない変化では導き直さない
     // （完了後のファイル変更は、画面を開き直すか「再確認」で反映する）
-    this.postAll({ refreshRoadmap: affectsActiveRun, evidenceOnlyIfDoneChanged: true });
+    this.postAll({ refreshRoadmap: affectsActiveRun, evidenceOnlyIfTaskChanged: true });
   }
 
   /**
@@ -336,7 +336,7 @@ export class WorkflowViewManager implements vscode.Disposable {
    * 50タスクという上限があるため、スナップショット全体を送っても軽い）。
    */
   private postAll(
-    options: { refreshRoadmap?: boolean; evidenceOnlyIfDoneChanged?: boolean } = {},
+    options: { refreshRoadmap?: boolean; evidenceOnlyIfTaskChanged?: boolean } = {},
   ): void {
     if (this.panel === undefined) {
       return;
@@ -360,10 +360,10 @@ export class WorkflowViewManager implements vscode.Disposable {
       void this.postRoadmap(snapshot?.roadmapPath);
     }
     void this.postLessons();
-    const doneKey =
+    const evidenceKey =
       feed.activeRun === undefined ? undefined : completionEvidenceKey(feed.activeRun);
-    if (options.evidenceOnlyIfDoneChanged !== true || doneKey !== this.evidenceDoneKey) {
-      this.evidenceDoneKey = doneKey;
+    if (options.evidenceOnlyIfTaskChanged !== true || evidenceKey !== this.evidenceKey) {
+      this.evidenceKey = evidenceKey;
       this.refreshCompletionEvidence();
     }
   }
@@ -398,30 +398,38 @@ export class WorkflowViewManager implements vscode.Disposable {
     if (snapshot === undefined) {
       return;
     }
-    // 完了（done）したタスクだけを対象にする。途中のタスクの区分は完了根拠ではない
-    const tasks = snapshot.tasks
-      .filter((task) => task.state === 'done')
-      .map((task) => ({
-        id: task.id,
-        cwd: task.cwd,
-        commandsRequested: (task.verification?.commandCount ?? 0) > 0,
-      }));
+    const tasks = evidenceTasks(snapshot);
     let evidence: Record<string, CompletionEvidenceView>;
     try {
-      evidence = await loadTaskCompletionEvidence(store, snapshot.runId, tasks);
+      evidence = await loadTaskCompletionEvidence(
+        store,
+        snapshot.runId,
+        tasks.map((task) => ({
+          id: task.id,
+          cwd: task.cwd,
+          commandsRequested: (task.verification?.commandCount ?? 0) > 0,
+        })),
+      );
     } catch (e) {
       this.log.warn(
         `[workflowView] 完了根拠を読めません: ${e instanceof Error ? e.message : String(e)}`,
       );
       return;
     }
-    if (this.panel === undefined) {
+    if (this.panel === undefined || this.evidenceRefreshQueued) {
       return;
     }
     void this.panel.webview.postMessage({
       type: 'completionEvidence',
       runId: snapshot.runId,
-      tasks: evidence,
+      tasks: Object.fromEntries(
+        tasks.flatMap((task) => {
+          const view = evidence[task.id];
+          return view !== undefined && (task.state === 'done' || view.entries.length > 0)
+            ? [[task.id, view]]
+            : [];
+        }),
+      ),
     });
   }
 
@@ -1334,8 +1342,20 @@ function buildPreviewSnapshot(
   };
 }
 
-/** 完了根拠を導き直すかの判定に使う、runと完了タスクの組（Issue #1380） */
+function evidenceTasks(snapshot: WorkflowRunSnapshot): WorkflowRunSnapshot['tasks'] {
+  return snapshot.tasks.filter(
+    (task) =>
+      task.state === 'done' ||
+      (task.verification?.status === 'failed' && task.verification.commandCount > 0),
+  );
+}
+
+/** 完了根拠を導き直すかの判定に使う、runと対象タスクの組 */
 function completionEvidenceKey(snapshot: WorkflowRunSnapshot): string {
-  const done = snapshot.tasks.filter((task) => task.state === 'done').map((task) => task.id);
-  return JSON.stringify([snapshot.runId, done]);
+  const tasks = evidenceTasks(snapshot).map((task) => [
+    task.id,
+    task.state,
+    task.verification?.attempts,
+  ]);
+  return JSON.stringify([snapshot.runId, tasks]);
 }
