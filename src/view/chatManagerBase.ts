@@ -1,3 +1,4 @@
+import { turnUsageRefFor } from '../provider/turnUsage';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ApprovalDecision } from '../appserver/approvals';
@@ -3009,6 +3010,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       host,
       executableFor,
       material,
+      turnUsageRef: turnUsageRefFor(state),
       note,
       logWarn: (message) => log.warn(message),
       logInfo: (message) => log.info(message),

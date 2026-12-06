@@ -199,7 +199,15 @@ describe('ClaudeStreamSession: ターンの結果が確定した回数（issue #
 });
 
 describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
-  const missing = { input: null, cacheRead: null, cacheWrite: null, output: null, total: null };
+  const missing = {
+    input: null,
+    cacheRead: null,
+    cacheWrite: null,
+    output: null,
+    total: null,
+    totalInput: null,
+  };
+  const identity = { session: expect.any(String), turn: expect.any(String) };
   const fixture = () => {
     const usage: unknown[] = [];
     const started = createStartedSession({
@@ -238,7 +246,7 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
     session.send('fixture-prompt');
     proc.emit('exit', 1);
     proc.emit('exit', 1);
-    expect(usage).toEqual([{ provider: 'claude', outcome: 'failed', ...missing }]);
+    expect(usage).toEqual([{ provider: 'claude', ...identity, outcome: 'failed', ...missing }]);
   });
 
   it('中断後にresultが無い場合を欠測とし、次のターンの実測0と分ける', () => {
@@ -249,15 +257,17 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
     session.receive(echo('echo-next'));
     session.receive(result('result-next', 0));
     expect(usage).toEqual([
-      { provider: 'claude', outcome: 'interrupted', ...missing },
+      { provider: 'claude', ...identity, outcome: 'interrupted', ...missing },
       {
         provider: 'claude',
+        ...identity,
         outcome: 'completed',
         input: 0,
         cacheRead: 0,
         cacheWrite: 0,
         output: 0,
         total: 0,
+        totalInput: 0,
       },
     ]);
   });
@@ -275,21 +285,25 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
     expect(usage).toEqual([
       {
         provider: 'claude',
+        ...identity,
         outcome: 'interrupted',
         input: 9,
         cacheRead: 0,
         cacheWrite: 0,
         output: 0,
         total: 9,
+        totalInput: 9,
       },
       {
         provider: 'claude',
+        ...identity,
         outcome: 'completed',
         input: 3,
         cacheRead: 0,
         cacheWrite: 0,
         output: 0,
         total: 3,
+        totalInput: 3,
       },
     ]);
   });
@@ -321,15 +335,17 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
     }
     session.receive(result('result-held', 7));
     expect(usage).toEqual([
-      { provider: 'claude', outcome: 'interrupted', ...missing },
+      { provider: 'claude', ...identity, outcome: 'interrupted', ...missing },
       {
         provider: 'claude',
+        ...identity,
         outcome: 'completed',
         input: 7,
         cacheRead: 0,
         cacheWrite: 0,
         output: 0,
         total: 7,
+        totalInput: 7,
       },
     ]);
   });
@@ -341,8 +357,8 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
     session.send('fixture-next');
     proc.emit('exit', 1);
     expect(usage).toEqual([
-      { provider: 'claude', outcome: 'interrupted', ...missing },
-      { provider: 'claude', outcome: 'failed', ...missing },
+      { provider: 'claude', ...identity, outcome: 'interrupted', ...missing },
+      { provider: 'claude', ...identity, outcome: 'failed', ...missing },
     ]);
   });
 
@@ -357,14 +373,16 @@ describe('Claude Codeの欠測と中断の利用量再生 (#2287)', () => {
     expect(usage).toEqual([
       {
         provider: 'claude',
+        ...identity,
         outcome: 'interrupted',
         input: 9,
         cacheRead: 0,
         cacheWrite: 0,
         output: 0,
         total: 9,
+        totalInput: 9,
       },
-      { provider: 'claude', outcome: 'failed', ...missing },
+      { provider: 'claude', ...identity, outcome: 'failed', ...missing },
     ]);
   });
 });

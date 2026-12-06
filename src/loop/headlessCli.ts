@@ -13,6 +13,7 @@ import {
   tokenLogFields,
   uncachedInput,
   type TurnTokens,
+  type TurnUsageRef,
 } from '../provider/turnUsage';
 import { consumeNdjson } from '../util/ndjson';
 import {
@@ -207,6 +208,8 @@ export interface HeadlessCliDeps {
    * のに使う（Issue #1807）。省略時は`unknown`。
    */
   kind?: string;
+  /** 呼び出し時にターンとの対応が確定している場合だけ渡す。 */
+  turnUsageRef?: TurnUsageRef | undefined;
   /**
    * 同じ値を持つ要求が順番待ちに溜まったら、古いものを捨てて最新だけを実行する（Issue #1807）。
    * 捨てた要求は`superseded: true`の失敗で返す。省略時はまとめない。
@@ -279,14 +282,19 @@ export async function runHeadlessPromptDetailed(
   prompt: string,
 ): Promise<HeadlessOutcome> {
   const kind = deps.kind ?? 'unknown';
+  const usageRequest: UsageRequest = {
+    id: randomUUID(),
+    session: deps.turnUsageRef?.session ?? null,
+    turn: deps.turnUsageRef?.turn ?? null,
+  };
   const cacheKey = deps.cacheable === undefined ? undefined : headlessCacheKey(deps, prompt);
   const cached = cacheKey === undefined ? undefined : readCache(cacheKey);
   if (cached !== undefined) {
     recordCall(kind, 'cache', 0, 0);
-    recordUsage(deps, 'cache');
+    recordUsage(deps, usageRequest, 'cache', 0);
     return cached;
   }
-  const outcome = await enqueue(deps, prompt, kind);
+  const outcome = await enqueue(deps, prompt, kind, usageRequest);
   if (
     cacheKey !== undefined &&
     outcome.ok &&
@@ -303,7 +311,14 @@ export async function runHeadlessPromptDetailed(
  * CPUを30%前後使うため、並べて起こさない。ウィンドウ内はこの順番待ちで、ウィンドウの間は
  * `HeadlessSlotLock`の実行枠で絞る（Issue #1912。枠は1つなので、上限も1のまま）。
  */
+interface UsageRequest {
+  readonly id: string;
+  readonly session: string | null;
+  readonly turn: string | null;
+}
+
 interface QueuedRequest {
+  usageRequest: UsageRequest;
   deps: HeadlessCliDeps;
   prompt: string;
   kind: string;
@@ -317,10 +332,15 @@ const MAX_CONCURRENT_HEADLESS = 1;
 const waiting: QueuedRequest[] = [];
 let runningCount = 0;
 
-function enqueue(deps: HeadlessCliDeps, prompt: string, kind: string): Promise<HeadlessOutcome> {
+function enqueue(
+  deps: HeadlessCliDeps,
+  prompt: string,
+  kind: string,
+  usageRequest: UsageRequest,
+): Promise<HeadlessOutcome> {
   return new Promise((resolve) => {
     if (deps.signal?.aborted === true) {
-      recordUsage(deps, 'aborted');
+      recordUsage(deps, usageRequest, 'aborted', 0);
       resolve({ ok: false, reason: 'process-error' });
       return;
     }
@@ -328,17 +348,18 @@ function enqueue(deps: HeadlessCliDeps, prompt: string, kind: string): Promise<H
       const index = waiting.indexOf(request);
       if (index >= 0) {
         waiting.splice(index, 1);
-        recordUsage(deps, 'aborted');
+        recordUsage(deps, usageRequest, 'aborted', elapsedMs(request.enqueuedAt));
         request.settle({ ok: false, reason: 'process-error' });
         // 待ち印を外すため。高い段の待ちが消えたら、他のウィンドウへすぐ知らせる
         drain();
       }
     };
     const request: QueuedRequest = {
+      usageRequest,
       deps,
       prompt,
       kind,
-      enqueuedAt: Date.now(),
+      enqueuedAt: performance.now(),
       preemptions: 0,
       settle: (outcome) => {
         deps.signal?.removeEventListener('abort', onAbort);
@@ -350,8 +371,9 @@ function enqueue(deps: HeadlessCliDeps, prompt: string, kind: string): Promise<H
       if (index >= 0) {
         const [old] = waiting.splice(index, 1);
         if (old !== undefined) {
-          recordCall(old.kind, 'coalesced', Date.now() - old.enqueuedAt, 0);
-          recordUsage(old.deps, 'coalesced');
+          const waitMs = elapsedMs(old.enqueuedAt);
+          recordCall(old.kind, 'coalesced', waitMs, 0);
+          recordUsage(old.deps, old.usageRequest, 'coalesced', waitMs);
           old.settle({ ok: false, reason: 'process-error', superseded: true });
         }
       }
@@ -485,7 +507,8 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
     return false;
   }
   runningCount += 1;
-  const startedAt = Date.now();
+  const startedAt = performance.now();
+  const waitMs = Math.round(startedAt - request.enqueuedAt);
   const { deps, prompt } = request;
   // 人の要求に譲るときだけ打ち切る。呼び出し元が止めた場合とは区別する
   const yielding = new AbortController();
@@ -513,6 +536,12 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
   }, PREEMPT_POLL_MS);
   watcher.unref?.();
   const usage: ProcessUsage = { launched: false };
+  // Codexは実行枠を取った後にも起動準備がある。準備中の取消しでは、取消し時点までを待ちとする。
+  let abortedAt: number | undefined;
+  const recordAbortTime = (): void => {
+    abortedAt = performance.now();
+  };
+  runDeps.signal?.addEventListener('abort', recordAbortTime, { once: true });
   const run =
     deps.provider === 'claude'
       ? runClaude(runDeps, prompt, usage)
@@ -521,16 +550,18 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
     .catch((): HeadlessOutcome => ({ ok: false, reason: 'process-error' }))
     .then((outcome) => {
       clearInterval(watcher);
+      runDeps.signal?.removeEventListener('abort', recordAbortTime);
       // 打ち切る前に応答が揃っていれば、その結果を使う
       const preempted = !outcome.ok && yielding.signal.aborted && deps.signal?.aborted !== true;
       recordCall(
         request.kind,
         preempted ? 'preempted' : outcome.ok ? 'ok' : outcome.reason,
-        startedAt - request.enqueuedAt,
-        Date.now() - startedAt,
+        waitMs,
+        elapsedMs(startedAt),
       );
       recordUsage(
         deps,
+        request.usageRequest,
         outcome.ok
           ? 'ok'
           : preempted
@@ -538,6 +569,7 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
             : deps.signal?.aborted === true
               ? 'aborted'
               : outcome.reason,
+        Math.round((usage.startedAt ?? abortedAt ?? performance.now()) - request.enqueuedAt),
         usage,
         request.preemptions > 0,
       );
@@ -570,13 +602,13 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
 function requeuePreempted(request: QueuedRequest): void {
   const key = request.deps.coalesceKey;
   if (key !== undefined && waiting.some((r) => r.deps.coalesceKey === key)) {
-    recordUsage(request.deps, 'coalesced');
+    recordUsage(request.deps, request.usageRequest, 'coalesced', 0);
     request.settle({ ok: false, reason: 'process-error', superseded: true });
     return;
   }
   request.preemptions += 1;
   // 打ち切るまでの待ちと実行は記録済み。次の記録の「待ち」は戻した時点から数える
-  request.enqueuedAt = Date.now();
+  request.enqueuedAt = performance.now();
   insertWaiting(request, true);
 }
 
@@ -635,7 +667,13 @@ function recordCall(kind: string, result: string, waitMs: number, runMs: number)
   );
 }
 
+function elapsedMs(start: number): number {
+  return Math.round(performance.now() - start);
+}
+
 interface ProcessUsage {
+  startedAt?: number;
+  runMs?: number;
   launched: boolean;
   tokens?: TurnTokens | undefined;
 }
@@ -644,7 +682,9 @@ type UsageOutcome = 'ok' | 'cache' | 'coalesced' | 'aborted' | 'preempted' | Hea
 
 function recordUsage(
   deps: HeadlessCliDeps,
+  request: UsageRequest,
   outcome: UsageOutcome,
+  waitMs: number,
   usage?: ProcessUsage,
   retry = false,
 ): void {
@@ -655,12 +695,17 @@ function recordUsage(
       provider: deps.provider,
       purpose: deps.kind ?? 'unknown',
       outcome,
+      request: request.id,
+      session: request.session,
+      turn: request.turn,
+      waitMs,
+      runMs: usage?.runMs ?? 0,
       launches: Number(launched),
       skipped: Number(
         outcome === 'cache' || outcome === 'coalesced' || (outcome === 'aborted' && !launched),
       ),
       interrupted: Number(launched && interrupted),
-      retries: Number(launched && retry),
+      retries: Number(retry),
       ...tokenLogFields(usage?.tokens),
     })}`,
   );
@@ -762,6 +807,7 @@ function readCodexOutput(stdout: string): {
       ) {
         tokens = {
           inputTokens: uncachedInput(input, cacheRead),
+          totalInputTokens: input,
           cachedInputTokens: cacheRead,
           cacheWriteInputTokens: cacheWrite,
           outputTokens: output,
@@ -835,6 +881,8 @@ function runProcess(
       resolve({ ok: false, reason: 'process-error', stdout: '' });
       return;
     }
+    const launchedAt = performance.now();
+    usage.startedAt = launchedAt;
     const proc = spawn(executable, args, {
       stdio: ['pipe', 'pipe', 'ignore'],
       ...(cwd === undefined ? {} : { cwd }),
@@ -848,6 +896,7 @@ function runProcess(
         return;
       }
       settled = true;
+      if (usage.launched) usage.runMs = elapsedMs(launchedAt);
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       // SIGTERMに応答しないプロセスも回収できるよう、共通処理へ寄せる
