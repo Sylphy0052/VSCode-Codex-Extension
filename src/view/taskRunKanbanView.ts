@@ -1134,6 +1134,24 @@ const script = `
         return '#' + target.issueNumber + ' ' + target.title;
       }).join(' / ')));
       box.appendChild(el('div', 'question-note', '主な見送り理由 ' + scope.deferredReason));
+      if (scope.proposalId) {
+        const tasks = el('details');
+        tasks.open = true;
+        tasks.appendChild(el('summary', undefined, '実行するタスクの詳細'));
+        scope.targets.forEach(function (target) {
+          tasks.appendChild(el('div', 'question-text', '#' + target.issueNumber + ' ' + target.title));
+          tasks.appendChild(el('div', 'question-note', target.summary));
+          const criteria = el('ul');
+          target.acceptanceCriteria.forEach(function (criterion) {
+            criteria.appendChild(el('li', undefined, criterion));
+          });
+          tasks.appendChild(criteria);
+          if (target.dependsOn.length > 0) {
+            tasks.appendChild(el('div', 'question-note', '依存 ' + target.dependsOn.map(function (n) { return '#' + n; }).join(', ')));
+          }
+        });
+        box.appendChild(tasks);
+      }
     } else if (!run.finished && !scope.problem) {
       box.appendChild(el('div', 'question-text', 'Orchestratorが今回の成果と対象を計画中です。'));
     }

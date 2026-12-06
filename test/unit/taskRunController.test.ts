@@ -2628,15 +2628,22 @@ describe('ロードマップ', () => {
   };
 
   it('#2308: 範囲承認時だけタスクを作り、後続追加後も範囲と履歴を保って終了する', async () => {
-    const read = vi.fn().mockResolvedValue({
-      kind: 'read',
-      children: [...scopeInput.children, { issueNumber: 106, title: '追加', checked: false }],
-      plan: {
-        kind: 'valid',
-        nodes: [...scopeInput.planNodes, { issueNumber: 106, dependsOn: [104] }],
-        sectionHash: 'updated',
-      },
-    });
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'read',
+        children: scopeInput.children,
+        plan: { kind: 'valid', nodes: scopeInput.planNodes, sectionHash: undefined },
+      })
+      .mockResolvedValue({
+        kind: 'read',
+        children: [...scopeInput.children, { issueNumber: 106, title: '追加', checked: false }],
+        plan: {
+          kind: 'valid',
+          nodes: [...scopeInput.planNodes, { issueNumber: 106, dependsOn: [104] }],
+          sectionHash: 'updated',
+        },
+      });
     const writePlan = vi.fn();
     const planAutoApprove = vi.fn(() => ({ reflex: REFLEX, threshold: 0.8 }));
     const h = await completedChildrenHarness({
@@ -2658,7 +2665,15 @@ describe('ロードマップ', () => {
       objective: '成果を再現できる',
       completionCriteria: '固定データで結果を確認する',
       deferredReason: '#105は次回の改善',
-      targets: [{ issueNumber: 103 }, { issueNumber: 104 }],
+      targets: [
+        {
+          issueNumber: 103,
+          summary: '概要',
+          acceptanceCriteria: ['基準を満たす'],
+          dependsOn: [101, 102],
+        },
+        { issueNumber: 104, dependsOn: [103] },
+      ],
     });
     expect(before?.children).toHaveLength(5);
     expect(h.runner.pump).not.toHaveBeenCalled();
@@ -2745,8 +2760,91 @@ describe('ロードマップ', () => {
         tasks: blocked ? selectionPlan.tasks : selectionPlan.tasks.slice(1),
       }),
     ).toMatchObject({ ok: false, message: expect.stringContaining(reason) });
-    expect(h.controller.board(runId, [ROOT]).run?.roadmap?.selection?.problem).toContain(reason);
+    const problem = h.controller.board(runId, [ROOT]).run?.roadmap?.selection?.problem;
+    expect(problem).toContain(reason);
+    if (!blocked) {
+      expect(problem).toContain('新しいrun');
+      expect(problem).not.toContain('同じロードマップと広げたissueNumbersで呼び直す');
+    }
     expect((await h.controller.approvePlan(runId, undefined, 'human')).ok).toBe(false);
+    expect(listTasks(runOf(h, runId))).toHaveLength(0);
+    expect(h.runner.pump).not.toHaveBeenCalled();
+  });
+
+  it('#2308: 提案後に完了済みの必須依存が再開されたら古い提案を承認しない', async () => {
+    const read = vi.fn().mockResolvedValue({
+      kind: 'read',
+      children: scopeInput.children,
+      plan: { kind: 'valid', nodes: scopeInput.planNodes, sectionHash: undefined },
+    });
+    const h = await completedChildrenHarness({
+      roadmap: { read, edit: vi.fn(), writePlan: vi.fn() },
+    });
+    const started = await h.controller.startRoadmapRun(scopeInput);
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    const { runId } = started;
+    expect((await h.controller.proposePlan(runId, selectionPlan)).ok).toBe(true);
+    const proposalId = runOf(h, runId).roadmap!.selection!.proposal!.id;
+    h.observation.fetchIssueState.mockResolvedValue('open');
+    const result = await h.controller.approvePlan(runId, proposalId, 'human');
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('範囲外の#102') });
+    expect(h.controller.board(runId, [ROOT]).run?.roadmap?.selection?.problem).toContain(
+      '範囲外の#102',
+    );
+    expect(listTasks(runOf(h, runId))).toHaveLength(0);
+    expect(h.runner.pump).not.toHaveBeenCalled();
+  });
+
+  it('#2308: 承認時の着手条件確認中に提案が変わったら新旧どちらも承認しない', async () => {
+    const issue = {
+      kind: 'read' as const,
+      issue: { title: '固定データ', state: 'OPEN', body: '' },
+    };
+    const readIssue = vi.fn().mockResolvedValue(issue);
+    const h = await completedChildrenHarness({ readIssue });
+    const started = await h.controller.startRoadmapRun(scopeInput);
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    const { runId } = started;
+    expect((await h.controller.proposePlan(runId, selectionPlan)).ok).toBe(true);
+    const proposal = () => runOf(h, runId).roadmap!.selection!.proposal!;
+    const oldId = proposal().id;
+    let resumeRead!: () => void;
+    let signalRead!: () => void;
+    const readPending = new Promise<void>((resolve) => {
+      signalRead = resolve;
+    });
+    const waitForResume = new Promise<void>((resolve) => {
+      resumeRead = resolve;
+    });
+    readIssue.mockImplementationOnce(async () => {
+      signalRead();
+      await waitForResume;
+      return issue;
+    });
+    const approving = h.controller.approvePlan(runId, oldId, 'human');
+    await readPending;
+    try {
+      expect(
+        (
+          await h.controller.proposePlan(runId, {
+            ...selectionPlan,
+            roadmapScope: { ...selectionPlan.roadmapScope, objective: '修正した成果' },
+          })
+        ).ok,
+      ).toBe(true);
+    } finally {
+      resumeRead();
+    }
+    expect(await approving).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('最新の提案'),
+    });
+    expect(proposal()).toMatchObject({ goal: { objective: '修正した成果' } });
+    expect(proposal().id).not.toBe(oldId);
     expect(listTasks(runOf(h, runId))).toHaveLength(0);
     expect(h.runner.pump).not.toHaveBeenCalled();
   });

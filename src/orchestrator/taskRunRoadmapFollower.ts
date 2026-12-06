@@ -11,6 +11,7 @@ import {
   type OwnRoadmapChanges,
   type RoadmapChangeDraft,
 } from './taskRunRoadmap';
+import { resolveRoadmapScope } from './taskRunRoadmapScope';
 import {
   getTask,
   listTasks,
@@ -185,25 +186,20 @@ export class TaskRunRoadmapFollower {
           return r;
         }
         const selection = roadmap.selection;
-        const changed =
-          snapshotChanged && roadmap.scope === undefined && selection?.proposal !== undefined;
+        const updated = { ...r, roadmap: { ...roadmap, snapshot: after } };
+        const proposal = roadmap.scope === undefined ? selection?.proposal : undefined;
+        if (snapshotChanged && proposal !== undefined) {
+          const resolved = resolveRoadmapScope(updated, proposal.tasks);
+          updated.planStatus = 'drafting';
+          updated.roadmap.selection = {
+            ...(selection?.limit === undefined ? {} : { limit: selection.limit }),
+            problem:
+              'ロードマップが変わりました。今回の対象範囲を選び直してください。' +
+              (resolved.ok ? '' : resolved.message),
+          };
+        }
         return withRoadmapNotices(
-          {
-            ...r,
-            ...(changed ? { planStatus: 'drafting' as const } : {}),
-            roadmap: {
-              ...roadmap,
-              snapshot: after,
-              ...(changed
-                ? {
-                    selection: {
-                      ...(selection.limit === undefined ? {} : { limit: selection.limit }),
-                      problem: 'ロードマップが変わりました。今回の対象範囲を選び直してください。',
-                    },
-                  }
-                : {}),
-            },
-          },
+          updated,
           [...drafts, ...warnings.map((body) => ({ kind: 'warning' as const, body }))],
           this.deps.now(),
           () => this.deps.newId(),

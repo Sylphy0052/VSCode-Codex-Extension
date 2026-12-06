@@ -277,7 +277,13 @@ export interface TaskRunKanbanRun {
           objective: string | undefined;
           completionCriteria: string | undefined;
           deferredReason: string | undefined;
-          targets: { issueNumber: number; title: string }[];
+          targets: {
+            issueNumber: number;
+            title: string;
+            summary: string;
+            acceptanceCriteria: readonly string[];
+            dependsOn: number[];
+          }[];
           result: string | undefined;
         };
         children?: {
@@ -731,6 +737,9 @@ function kanbanRoadmapScope(run: TaskRun) {
   const dependencies = new Map(
     roadmap.snapshot.plan?.map((node) => [node.issueNumber, node.dependsOn]),
   );
+  const issueByProposalId = new Map(
+    proposal?.tasks.map((task) => [task.id, task.existingIssueNumber!]),
+  );
   const review = readTaskRunEndReview(run);
   const verdict = review?.finishedAt === run.finishedAt ? review?.lastVerdict : undefined;
   const tasks = listTasksForDisplay(run);
@@ -751,6 +760,14 @@ function kanbanRoadmapScope(run: TaskRun) {
       targets: (proposal?.tasks ?? []).map((t) => ({
         issueNumber: t.existingIssueNumber!,
         title: t.title,
+        summary: t.summary,
+        acceptanceCriteria: t.acceptanceCriteria,
+        dependsOn: [
+          ...new Set([
+            ...t.dependsOn.map((id) => issueByProposalId.get(id)!),
+            ...(dependencies.get(t.existingIssueNumber!) ?? []),
+          ]),
+        ],
       })),
       result:
         run.finishedAt === undefined

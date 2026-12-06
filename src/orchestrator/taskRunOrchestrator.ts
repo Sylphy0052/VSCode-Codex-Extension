@@ -2323,7 +2323,8 @@ function buildRoadmapLines(roadmapIssueNumber: number, selectsScope: boolean): s
     return [
       `- このrunはロードマップIssue #${roadmapIssueNumber}の成果を一段落まで進める。初回に既存のpropose_planで成果（roadmapScope.objective）、合否と確認方法（completionCriteria）、主な見送り理由（deferredReason）、今回の対象（tasks）を提案する。`,
       '- ロードマップの目的、優先度、依存関係、着手条件、直近の検証結果を確認する。get_run_stateに候補と依存がある。get_issueでロードマップと対象候補・依存先の本文を読み、検証記録があれば参照する。',
-      '- 件数や優先度の境界で切らず、確認できる成果とその検証に必要な未完了Issueを選ぶ。tasksのexistingIssueNumberに指定し、未完了の必須依存を同じ提案に含める。完了済みの子は依存を満たしている。起動時の上限外や着手条件待ちの必須依存があれば、Issue番号・理由・選び直しに必要な情報を示し、判断を待つ。',
+      '- 件数や優先度の境界で切らず、確認できる成果とその検証に必要な未完了Issueを選ぶ。tasksのexistingIssueNumberに指定し、上限内の未完了の必須依存を同じ提案に含める。完了済みの子は依存を満たしている。',
+      '- 必須依存が上限外か着手条件待ちで、実施できる成果を選べない場合も、上限内で実施したい対象と成果をpropose_planに渡す。Controllerの検証結果をKanbanに表示する。理由を伝え、利用者の判断を待つ。',
       '- 範囲は利用者がKanbanで承認する。承認後にロードマップを読み直して候補が増えても、承認範囲は変わらない。今回の結果を報告し、後続候補は新しいロードマップrunに残す。',
     ];
   }

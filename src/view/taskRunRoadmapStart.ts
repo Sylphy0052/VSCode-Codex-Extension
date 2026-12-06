@@ -198,7 +198,7 @@ export async function startRoadmapRunFromChat(
     if (
       selection !== undefined &&
       input.issueNumbers !== undefined &&
-      JSON.stringify(selection.limit) !== JSON.stringify(input.issueNumbers)
+      !matchesIssueLimit(selection.limit, input.issueNumbers)
     ) {
       return {
         accepted: false,
@@ -309,8 +309,10 @@ export async function startRoadmapRunFromChat(
   if (
     outcome.reused &&
     input.issueNumbers !== undefined &&
-    JSON.stringify(deps.controller.find(outcome.runId)?.roadmap?.selection?.limit) !==
-      JSON.stringify(input.issueNumbers)
+    !matchesIssueLimit(
+      deps.controller.find(outcome.runId)?.roadmap?.selection?.limit,
+      input.issueNumbers,
+    )
   ) {
     const problem = await replaceRunScope(deps, outcome.runId, input.issueNumbers);
     if (problem !== undefined) {
@@ -336,6 +338,13 @@ export async function startRoadmapRunFromChat(
         })
       : started;
   return input.issueNumbers === undefined ? result : withScopeNote(deps, outcome.runId, result);
+}
+
+function matchesIssueLimit(limit: readonly number[] | undefined, issueNumbers: readonly number[]) {
+  const requested = new Set(issueNumbers);
+  return (
+    limit !== undefined && limit.length === requested.size && limit.every((n) => requested.has(n))
+  );
 }
 
 /** 範囲にチェックリストに無い番号があれば、起動しない理由を返す（Issue #2221）。 */
@@ -411,12 +420,16 @@ function withScopeNote(
   const run = deps.controller.find(runId);
   if (run?.roadmap?.selection !== undefined) {
     const { scope, selection } = run.roadmap;
+    if (scope !== undefined) {
+      return {
+        ...result,
+        reason: `Kanbanで承認した範囲は${formatIssueNumbers(scope)}です。${result.reason}`,
+      };
+    }
     const scopeNote =
-      scope === undefined
-        ? selection.limit === undefined
-          ? ''
-          : `起動時の上限は${formatIssueNumbers(selection.limit)}です。`
-        : `Kanbanで承認した範囲は${formatIssueNumbers(scope)}です。`;
+      selection.limit === undefined
+        ? ''
+        : `起動時の上限は${formatIssueNumbers(selection.limit)}です。`;
     return { ...result, reason: scopeNote + result.reason };
   }
   const scope = run?.roadmap?.scope;

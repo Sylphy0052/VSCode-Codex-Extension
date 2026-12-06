@@ -765,6 +765,21 @@ export class TaskRunController {
     if (proposal === undefined || proposal.id !== proposalId) {
       return { ok: false, message: '提案が変わりました。Kanbanの最新の提案を確かめてください' };
     }
+    if (this.roadmapFollower !== undefined) {
+      const synced = await this.roadmapFollower.sync(run.runId);
+      if (!synced.ok) {
+        return synced;
+      }
+      const current = this.deps.store.find(run.runId);
+      if (current?.roadmap !== run.roadmap) {
+        return {
+          ok: false,
+          message:
+            current?.roadmap?.selection?.problem ??
+            '提案が変わりました。Kanbanの最新の提案を確かめてください',
+        };
+      }
+    }
     const resolved = resolveRoadmapScope(run, proposal.tasks);
     const externalProblem = resolved.ok
       ? ((await this.checkExistingIssues(run.runId, proposal.tasks)) ??
@@ -3295,14 +3310,14 @@ function issuesOutsideRoadmap(run: TaskRun, drafts: readonly TaskDraft[]): numbe
     .filter((n): n is number => n !== undefined && !children.has(n));
 }
 
-/**
- * ロードマップIssueから始めたrunの計画で、ロードマップに無い既存のIssueのうち新しく入ったもの。
- * このrunが作ったIssue（チェックリストへ足す途中）は除く。ロードマップから始めていなければ空。
- */
 function selectionLimit(selection: { limit?: readonly number[] }) {
   return selection.limit === undefined ? {} : { limit: selection.limit };
 }
 
+/**
+ * ロードマップIssueから始めたrunの計画で、ロードマップに無い既存のIssueのうち新しく入ったもの。
+ * このrunが作ったIssue（チェックリストへ足す途中）は除く。ロードマップから始めていなければ空。
+ */
 function newIssuesOutsideRoadmap(before: TaskRun, tasks: readonly PlanTaskInput[]): number[] {
   if (before.roadmap === undefined) {
     return [];
