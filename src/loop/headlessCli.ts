@@ -536,6 +536,12 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
   }, PREEMPT_POLL_MS);
   watcher.unref?.();
   const usage: ProcessUsage = { launched: false };
+  // Codexは実行枠を取った後にも起動準備がある。準備中の取消しでは、取消し時点までを待ちとする。
+  let abortedAt: number | undefined;
+  const recordAbortTime = (): void => {
+    abortedAt = performance.now();
+  };
+  runDeps.signal?.addEventListener('abort', recordAbortTime, { once: true });
   const run =
     deps.provider === 'claude'
       ? runClaude(runDeps, prompt, usage)
@@ -544,6 +550,7 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
     .catch((): HeadlessOutcome => ({ ok: false, reason: 'process-error' }))
     .then((outcome) => {
       clearInterval(watcher);
+      runDeps.signal?.removeEventListener('abort', recordAbortTime);
       // 打ち切る前に応答が揃っていれば、その結果を使う
       const preempted = !outcome.ok && yielding.signal.aborted && deps.signal?.aborted !== true;
       recordCall(
@@ -562,7 +569,7 @@ function startNext(slot: HeadlessSlot | undefined): boolean {
             : deps.signal?.aborted === true
               ? 'aborted'
               : outcome.reason,
-        waitMs,
+        Math.round((usage.startedAt ?? abortedAt ?? performance.now()) - request.enqueuedAt),
         usage,
         request.preemptions > 0,
       );
@@ -665,6 +672,7 @@ function elapsedMs(start: number): number {
 }
 
 interface ProcessUsage {
+  startedAt?: number;
   runMs?: number;
   launched: boolean;
   tokens?: TurnTokens | undefined;
@@ -874,6 +882,7 @@ function runProcess(
       return;
     }
     const launchedAt = performance.now();
+    usage.startedAt = launchedAt;
     const proc = spawn(executable, args, {
       stdio: ['pipe', 'pipe', 'ignore'],
       ...(cwd === undefined ? {} : { cwd }),

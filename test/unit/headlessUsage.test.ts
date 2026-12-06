@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { ChatSession } from '../../src/appserver/chatSession';
@@ -7,7 +9,9 @@ import { ClaudeStreamSession } from '../../src/claude/streamSession';
 import { emptyClaudeConfig } from '../../src/claude/types';
 import { emptyConfig } from '../../src/codex/types';
 import type { Logger } from '../../src/log';
-import { EndSummaryRunner } from '../../src/view/endSummary';
+import { ChatViewManager } from '../../src/view/chatView';
+import { ClaudeChatViewManager } from '../../src/view/claudeChatView';
+import { __mock } from '../mocks/vscode';
 import { createFakeChildProcess } from '../helpers/fakeChildProcess';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -17,8 +21,21 @@ import {
   type HeadlessCliDeps,
 } from '../../src/loop/headlessCli';
 
-const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
-vi.mock('node:child_process', () => ({ spawn: spawnMock }));
+const { spawnMock, mkdtempMock } = vi.hoisted(() => ({
+  spawnMock: vi.fn(),
+  mkdtempMock: vi.fn<(prefix: string) => Promise<string>>(),
+}));
+vi.mock(import('node:child_process'), async (original) => ({
+  ...(await original()),
+  spawn: spawnMock,
+}));
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    mkdtemp: mkdtempMock.mockImplementation((prefix) => actual.mkdtemp(prefix)),
+  };
+});
 
 const deps: HeadlessCliDeps = {
   provider: 'claude',
@@ -62,6 +79,7 @@ afterEach(() => {
   resetHeadlessCliStateForTest();
   spawnMock.mockReset();
   vi.useRealTimers();
+  __mock.reset();
 });
 
 describe('補助処理の固定イベント再生 (#2287)', () => {
@@ -257,6 +275,43 @@ describe('補助処理の固定イベント再生 (#2287)', () => {
   });
 });
 
+it.each([
+  { cancel: true, outcome: 'aborted', waitMs: 20, runMs: 0, launches: 0 },
+  { cancel: false, outcome: 'ok', waitMs: 25, runMs: 10, launches: 1 },
+])('Codexの起動準備を実行時間と分ける (cancel=$cancel)', async ({ cancel, ...expected }) => {
+  vi.useFakeTimers();
+  const lines = collectUsage();
+  const abort = new AbortController();
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const dir = await fs.mkdtemp(join(tmpdir(), 'usage-fixture-'));
+  mkdtempMock.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    return dir;
+  });
+  if (!cancel) {
+    delayedProcess(
+      10,
+      JSON.stringify({
+        type: 'item.completed',
+        item: {
+          type: 'agent_message',
+          text: 'fixture-response',
+        },
+      }),
+    );
+  }
+  const pending = runHeadlessPromptDetailed(
+    { ...deps, provider: 'codex', signal: abort.signal },
+    'fixture-prompt',
+  );
+  await vi.advanceTimersByTimeAsync(20);
+  if (cancel) abort.abort();
+  await vi.advanceTimersByTimeAsync(15);
+  await pending;
+  expect(spawnMock).toHaveBeenCalledTimes(expected.launches);
+  expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([expected]);
+});
+
 function claudeResult(input: number, cacheRead = 0, cacheWrite = 0, output = 0): string {
   return JSON.stringify({
     type: 'result',
@@ -287,9 +342,138 @@ function delayedProcess(delay: number, output: string, code: number | null = 0):
   });
 }
 
+function notifyChatView(
+  managerClass: typeof ChatViewManager | typeof ClaudeChatViewManager,
+  log: Logger,
+  session: ChatSession | ClaudeStreamSession,
+): { notify: (state: ChatState) => void; deactivate: () => void } {
+  // 描画や別の補助処理だけ差し替え、両ViewManagerの完了判定と要約起動は実物を使う。
+  const noop = () => undefined;
+  const manager = Object.assign(
+    Object.create(managerClass.prototype) as {
+      onSessionChange: (entry: object, state: ChatState) => void;
+      active: object | undefined;
+    },
+    {
+      log,
+      onActivity: noop,
+      shouldStopTurnAfterHandoff: () => false,
+      trackConversation: noop,
+      recordLoopCommands: noop,
+      notifyTurnComplete: noop,
+      maybeAutoName: noop,
+      recordSessionPurposeMaterial: noop,
+      notifyNewApprovals: noop,
+      maybeAutoAnswerAskUserQuestion: noop,
+      onUsage: noop,
+      refreshUsage: noop,
+      scheduleIdleShutdown: noop,
+      scheduleLimitAutoResume: noop,
+      maybeSwitchOnLimit: noop,
+      maybeAutoHandoff: noop,
+      maybeAutoReply: noop,
+      observeOrdinaryCloseHint: noop,
+      postState: noop,
+      claudePath: () => '/fixture-private-path/claude',
+    },
+  );
+  const entry = {
+    session,
+    title: 'fixture',
+    lastTurnCompletionSeq: session.getState().turnCompletionSeq,
+    loop: { running: false, observe: noop },
+    stateListeners: [],
+  };
+  manager.active = entry;
+  return {
+    notify: (state) => manager.onSessionChange(entry, state),
+    deactivate: () => {
+      manager.active = undefined;
+    },
+  };
+}
+
+function enableClaudeEndSummary(): void {
+  __mock.setConfig('agent', {
+    'chat.endSummary.enabled': true,
+    'chat.endSummary.provider': 'claude',
+  });
+}
+
+function codexMessage(
+  session: ChatSession,
+  turnId: string,
+  kind: 'userMessage' | 'agentMessage',
+  text: string,
+): void {
+  session.applyNotification('item/completed', {
+    turnId,
+    item: {
+      id: `${turnId}-${kind}`,
+      type: kind,
+      ...(kind === 'userMessage' ? { content: [{ type: 'text', text }] } : { text }),
+    },
+  });
+}
+
+function claudeUser(session: ClaudeStreamSession, id: string): void {
+  session.receive(
+    JSON.stringify({
+      type: 'user',
+      uuid: id,
+      message: { role: 'user', content: [{ type: 'text', text: 'fixture-prompt' }] },
+    }) + '\n',
+  );
+}
+
+it('Codexが次のturn/started前に切断した時、前の要約材料を失敗ターンに配賦しない', async () => {
+  enableClaudeEndSummary();
+  const lines = collectUsage();
+  const main: string[] = [];
+  const log: Logger = {
+    info: (line) => {
+      if (line.startsWith('[turnUsage] ')) main.push(line.slice('[turnUsage] '.length));
+    },
+    warn() {},
+    error() {},
+    show() {},
+  };
+  const connection = {
+    async ensureStarted() {},
+    async request(method: string) {
+      return {
+        result: method === 'thread/start' ? { thread: { id: 'fixture-codex-session' } } : {},
+      };
+    },
+  } as unknown as AppServerConnection;
+  const codex = new ChatSession(connection, log, (state) => view.notify(state));
+  const view = notifyChatView(ChatViewManager, log, codex);
+  await codex.start('/fixture-private-path', emptyConfig);
+
+  fakeProcess(claudeResult(1));
+  fakeProcess(claudeResult(2));
+  const turnId = 'fixture-codex-first';
+  codex.applyNotification('turn/started', { turn: { id: turnId } });
+  codexMessage(codex, turnId, 'userMessage', 'fixture-previous-prompt');
+  codexMessage(codex, turnId, 'agentMessage', 'fixture-previous-response');
+  codex.applyNotification('turn/completed', { turn: { id: turnId, status: 'completed' } });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  await codex.send('fixture-next-prompt', emptyConfig);
+  codex.markTurnFailed();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const [first, failed] = main.map((line) => JSON.parse(line) as { turn: string });
+  expect(first?.turn).not.toBe(failed?.turn);
+  expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([
+    { outcome: 'ok', totalInput: 1, turn: first?.turn },
+    { outcome: 'ok', totalInput: 2, session: null, turn: null },
+  ]);
+});
+
 it('CodexとClaude Codeを並行させて主会話と終了時要約を固定再生する (#2301)', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
+  enableClaudeEndSummary();
   const lines: string[] = [];
   const log: Logger = {
     info: (line) => {
@@ -309,18 +493,20 @@ it('CodexとClaude Codeを並行させて主会話と終了時要約を固定再
       };
     },
   } as unknown as AppServerConnection;
-  const codex = new ChatSession(connection, log, () => undefined);
+  const codex = new ChatSession(connection, log, (state) => codexView.notify(state));
+  const codexView = notifyChatView(ChatViewManager, log, codex);
   await codex.start('/fixture-private-path', emptyConfig);
   const { proc } = createFakeChildProcess({ syncExitOnKill: true });
   const claude = new ClaudeStreamSession(
     () => '/fixture-private-path/claude',
     log,
-    () => undefined,
+    (state) => claudeView.notify(state),
     () => undefined,
     () => undefined,
     undefined,
     () => proc,
   );
+  const claudeView = notifyChatView(ClaudeChatViewManager, log, claude);
   claude.start({
     cwd: '/fixture-private-path',
     target: { kind: 'new' },
@@ -328,29 +514,15 @@ it('CodexとClaude Codeを並行させて主会話と終了時要約を固定再
     config: emptyClaudeConfig,
   });
 
-  // 基準コミットでも同じイベントを再生できるよう、所属を取り出すAPIだけ追加有無を確認する。
-  const { turnUsageRefFor } = await vi.importActual<{
-    turnUsageRefFor?: (state: ChatState) => { session: string; turn: string } | undefined;
-  }>('../../src/provider/turnUsage');
-  const summarize = (runner: EndSummaryRunner, state: ChatState) => {
-    runner.start({
-      host: 'claude',
-      settings: { enabled: true, provider: 'inherit', model: 'auto', effort: '' },
-      executableFor: () => '/fixture-private-path/claude',
-      note: () => undefined,
-      material: {
-        user: 'fixture-prompt Authorization: Bearer fixture-credential',
-        response: 'fixture-response',
-        commands: [],
-        editedFiles: ['/fixture-private-path'],
-      },
-      ...{ turnUsageRef: turnUsageRefFor?.(state) },
-    });
-  };
-  const codexSummary = new EndSummaryRunner();
-  const claudeSummary = new EndSummaryRunner();
   const codexTurn = (id: string, input: number, cached: number, output: number, status: string) => {
     codex.applyNotification('turn/started', { turn: { id } });
+    codexMessage(
+      codex,
+      id,
+      'userMessage',
+      'fixture-prompt /fixture-private-path Authorization: Bearer fixture-credential',
+    );
+    if (status === 'failed') codexMessage(codex, id, 'agentMessage', 'fixture-response');
     const counters = (inputTokens: number, cachedInputTokens: number, outputTokens: number) => ({
       inputTokens,
       cachedInputTokens,
@@ -382,15 +554,15 @@ it('CodexとClaude Codeを並行させて主会話と終了時要約を固定再
   delayedProcess(15, JSON.stringify({ result: 'fixture-response' }));
 
   claude.send('fixture-prompt');
+  claudeUser(claude, 'fixture-claude-user-1');
   codexTurn('fixture-codex-first', 50, 10, 3, 'failed');
-  summarize(codexSummary, codex.getState());
+  codexView.deactivate();
   await vi.advanceTimersByTimeAsync(30);
   claudeTurn('fixture-claude-first', claudeResult(0, 12, 4, 2), false);
-  summarize(claudeSummary, claude.getState());
   claude.send('fixture-retry-prompt');
+  claudeUser(claude, 'fixture-claude-user-2');
   await vi.advanceTimersByTimeAsync(40);
   claudeTurn('fixture-claude-second', claudeResult(8, 0, 2, 0), true);
-  summarize(claudeSummary, claude.getState());
   await vi.advanceTimersByTimeAsync(10);
 
   const purposeOptions = { ...deps, coalesceKey: 'fixture-key', cacheable: () => true };
@@ -411,7 +583,7 @@ it('CodexとClaude Codeを並行させて主会話と終了時要約を固定再
   expect(spawnMock).toHaveBeenCalledTimes(5);
   expect(lines.join('\n')).not.toMatch(/fixture-|11111111/u);
   if (process.env['USAGE_REPLAY'] === '1') process.stdout.write(lines.join('\n') + '\n');
-  if (turnUsageRefFor === undefined && process.env['USAGE_REPLAY_BASELINE'] === '1') return;
+  if (process.env['USAGE_REPLAY_BASELINE'] === '1') return;
 
   type UsageRow = {
     provider: string;

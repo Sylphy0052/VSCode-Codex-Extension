@@ -873,12 +873,25 @@ export class ChatSession {
             'codex',
             next.turnFailed ? 'failed' : interrupted ? 'interrupted' : 'completed',
             next.turnTokens,
-            next,
+            this.endSummaryUsageState(next),
           ),
         );
       }
       this.update(next);
     }
+  }
+
+  /** 要約が選ぶ直近の利用者発言を、完了したターンのものと確認できたときだけ結び付ける。 */
+  private endSummaryUsageState(next: ChatState): ChatState | undefined {
+    const turnId = this.state.codexTurnUsage?.turnId;
+    if (turnId === undefined) return undefined;
+    for (let i = next.items.length - 1; i >= 0; i -= 1) {
+      const item = next.items[i];
+      if (item?.kind === 'userMessage' && item.text.trim() !== '') {
+        return item.turnId === turnId ? next : undefined;
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -1064,7 +1077,9 @@ export class ChatSession {
       // 受け取れないと確定した経路なので、ここが唯一の確定点になる
       turnCompletionSeq: this.state.turnCompletionSeq + 1,
     };
-    this.log.info(this.turnUsageLog.line('codex', 'failed', undefined, next));
+    this.log.info(
+      this.turnUsageLog.line('codex', 'failed', undefined, this.endSummaryUsageState(next)),
+    );
     this.update(next);
   }
 
