@@ -209,6 +209,7 @@ export interface ResolvedTaskPlan {
  * - 着手済みのタスクの既存のIssue番号は変えられない（Issue #1679）
  * - 未着手のタスクは、省くと計画から外れる。新しいタスクの追加は通す
  * - 既存のIssue番号は計画内で重複させない
+ * - ロードマップで完了済みのIssueは、新しいタスクに割り当てない
  * - runに範囲があるときは、範囲外の既存Issueを新しく足せない（Issue #2221）。範囲外のタスクは
  *   省いても計画に残し、未着手の範囲内のタスクから、計画区画にある範囲外の終わっていない依存先への
  *   依存を外させない（依存先を待たずに始まるため）
@@ -255,6 +256,11 @@ export function resolveTaskPlan(
     return fail(`依存が循環している: ${cycles.map((group) => group.join(' → ')).join(' / ')}`);
   }
   const issueOwner = new Map<number, string>();
+  const completedRoadmapIssues = new Set(
+    run.roadmap?.snapshot.children
+      .filter((child) => child.completed)
+      .map((child) => child.issueNumber),
+  );
   for (const task of tasks) {
     if (task.existingIssueNumber === undefined) {
       continue;
@@ -266,6 +272,14 @@ export function resolveTaskPlan(
       );
     }
     issueOwner.set(task.existingIssueNumber, task.id);
+    if (
+      completedRoadmapIssues.has(task.existingIssueNumber) &&
+      getTask(run, task.id)?.existingIssueNumber !== task.existingIssueNumber
+    ) {
+      return fail(
+        `ロードマップで完了済みのIssue #${String(task.existingIssueNumber)}は計画に足せない`,
+      );
+    }
   }
   const outside = findAddedOutOfScopeIssues(run, tasks);
   if (outside.length > 0) {

@@ -230,8 +230,8 @@ export function findIssuesOutsideRoadmap(
 /**
  * 承認された計画を、計画区画のノードにする。区画は子Issueと1対1でなければならない
  * （`validateRoadmapPlan`）ため、計画の順に子Issueのタスクを並べ、計画に無い子Issue（外した・
- * まだ入れていない）は前回の区画の依存のまま後ろに置く。初期計画で省いた完了済みの子への依存も
- * 前回の区画から戻す。Issueの無いタスクへの依存は落とす。
+ * まだ入れていない）は前回の区画の依存のまま後ろに置く。完了済みの子は前回の位置と依存を維持し、
+ * 初期計画で省いた完了済みの子への依存も戻す。Issueの無いタスクへの依存は落とす。
  */
 export function buildRoadmapPlanNodes(
   run: TaskRun,
@@ -265,16 +265,32 @@ export function buildRoadmapPlanNodes(
       continue;
     }
     placed.add(n);
+    const taskDependencies = new Set(task.dependsOn.map((id) => issueByTaskId.get(id)));
     nodes.push({
       issueNumber: n,
       dependsOn: [
         ...new Set([
-          ...(previous.get(n) ?? []).filter((d) => completed.has(d)),
-          ...task.dependsOn.map((id) => issueByTaskId.get(id)),
+          ...(previous.get(n) ?? []).filter((d) => completed.has(d) || taskDependencies.has(d)),
+          ...taskDependencies,
         ]),
       ].filter((d): d is number => d !== undefined && childNumbers.has(d)),
       wave: undefined,
     });
+  }
+  // 承認だけで既存の計画区画を整形し直さないよう、省いた完了済みの行を前回の位置へ戻す。
+  for (const [index, node] of (snapshot?.plan ?? []).entries()) {
+    if (
+      completed.has(node.issueNumber) &&
+      childNumbers.has(node.issueNumber) &&
+      !placed.has(node.issueNumber)
+    ) {
+      placed.add(node.issueNumber);
+      nodes.splice(index, 0, {
+        issueNumber: node.issueNumber,
+        dependsOn: node.dependsOn.filter((d) => childNumbers.has(d)),
+        wave: undefined,
+      });
+    }
   }
   for (const child of children) {
     if (placed.has(child.issueNumber)) {
