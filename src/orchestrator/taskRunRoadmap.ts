@@ -1,5 +1,5 @@
 import { ISSUE_CHECKLIST_LINE_PATTERN } from './roadmap';
-import type { RoadmapChild } from './roadmapImport';
+import { validateRoadmapPlan, type RoadmapChild } from './roadmapImport';
 import type { RoadmapPlanNode } from './roadmapShared';
 import { MAX_PLAN_TITLE_LENGTH, type PlanTaskInput } from './taskRunPlan';
 import {
@@ -245,7 +245,7 @@ export function findIssuesOutsideRoadmap(
  */
 export function buildRoadmapPlanNodes(
   run: TaskRun,
-  children: readonly RoadmapChild[],
+  children: readonly Pick<RoadmapChild, 'issueNumber'>[],
 ): RoadmapPlanNode[] {
   const childNumbers = new Set(children.map((c) => c.issueNumber));
   const tasks = listTasks(run);
@@ -313,6 +313,16 @@ export function buildRoadmapPlanNodes(
     });
   }
   return nodes;
+}
+
+/** 書き戻しを行う旧runでは、承認前に保存済みの完了行を含めて計画区画の候補を検証する。 */
+export function legacyRoadmapPlanProblem(run: TaskRun): string | undefined {
+  if (run.roadmap === undefined || run.roadmap.selection !== undefined) {
+    return undefined;
+  }
+  const { children } = run.roadmap.snapshot;
+  const errors = validateRoadmapPlan(buildRoadmapPlanNodes(run, children), children);
+  return errors.length === 0 ? undefined : errors.join(' / ');
 }
 
 /**

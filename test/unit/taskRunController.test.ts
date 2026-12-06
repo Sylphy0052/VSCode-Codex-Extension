@@ -53,6 +53,7 @@ import {
 import {
   listResumingStages,
   listStagesAwaitingDecision,
+  pickStagesToStart,
   unmetTaskDependencies,
 } from '../../src/orchestrator/taskRunScheduler';
 import { RELOAD_STALE_TEXT } from '../../src/orchestrator/taskRunReloadNotice';
@@ -2606,6 +2607,18 @@ describe('ロードマップ', () => {
     return Object.values(board.columns).flat();
   }
 
+  function startImplementation(h: Harness, runId: string, taskId: string) {
+    return h.controller.startStage(runId, {
+      tool: 'start_stage',
+      taskId,
+      stage: 'implement',
+      model: 'm1',
+      effort: 'high',
+      reason: '固定データで工程開始を確認する',
+      instruction: undefined,
+    });
+  }
+
   const selectionPlan = {
     roadmapScope: {
       objective: '成果を再現できる',
@@ -2676,6 +2689,12 @@ describe('ロードマップ', () => {
       ],
     });
     expect(before?.children).toHaveLength(5);
+    expect(await startImplementation(h, runId, 'T1')).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('そのタスクは計画に無い'),
+    });
+    expect(listStagesAwaitingDecision(runOf(h, runId))).toEqual([]);
+    expect(pickStagesToStart(runOf(h, runId), new Set(), false)).toEqual([]);
     expect(h.runner.pump).not.toHaveBeenCalled();
     expect(await h.controller.approvePlanByReview(runId)).toMatchObject({ decided: { ok: false } });
     expect(planAutoApprove).not.toHaveBeenCalled();
@@ -2695,6 +2714,11 @@ describe('ロードマップ', () => {
     expect((await h.controller.syncRoadmap(runId)).ok).toBe(true);
     expect(writePlan).not.toHaveBeenCalled();
     expect(listTasks(runOf(h, runId))).toHaveLength(2);
+    expect(await startImplementation(h, runId, 'T3')).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('そのタスクは計画に無い'),
+    });
+    expect(pickStagesToStart(runOf(h, runId), new Set(), false)).toEqual([]);
     expect(h.runner.pump).toHaveBeenCalledTimes(1);
     expect(
       (
@@ -2865,6 +2889,158 @@ describe('ロードマップ', () => {
     expect(kanbanCards(h, started.runId).map((c) => c.issueNumber)).toEqual([103]);
   });
 
+  const legacyChecklist = '- [ ] #101: A\n- [x] #102: B\n- [ ] #103: C\n';
+  const legacyPlan = [
+    { issueNumber: 101, dependsOn: [], wave: undefined },
+    { issueNumber: 102, dependsOn: [101], wave: undefined },
+    { issueNumber: 103, dependsOn: [102], wave: undefined },
+  ];
+
+  function roadmapBodyFixture(original: string) {
+    let body = original;
+    const writes: string[] = [];
+    const roadmap = createTaskRunRoadmapPort({
+      cli: {
+        run: async (_command, args) => {
+          if (args[1] === 'edit') {
+            const bodyFile = args[3]?.replace(/^--body-file=/u, '');
+            if (bodyFile === undefined) {
+              throw new Error('Issue本文の書き戻しファイルが無い');
+            }
+            body = await readFile(bodyFile, 'utf8');
+            writes.push(body);
+          }
+          return { code: 0, stdout: JSON.stringify({ body }), stderr: '' };
+        },
+      },
+      git: {
+        run: async () => ({ code: 0, stdout: 'git@github.com:example/repo.git', stderr: '' }),
+      },
+    });
+    return {
+      roadmap,
+      writes,
+      editPlanRemotely: (remoteBody: string) => {
+        body = remoteBody;
+      },
+      readRemoteBody: () => body,
+      readRemote: () => roadmap.read(ROOT, input.roadmapIssueNumber),
+    };
+  }
+
+  async function legacyReplanFixture(autoApprove = false) {
+    const remote = roadmapBodyFixture(
+      legacyChecklist + formatRoadmapPlanSection(legacyPlan).join('\n'),
+    );
+    const read = await remote.readRemote();
+    if (read.kind !== 'read' || read.plan.kind !== 'valid') {
+      throw new Error('元の計画区画を読めない');
+    }
+    const h = await setup([], {
+      roadmap: remote.roadmap,
+      ...(autoApprove ? { planAutoApprove: () => ({ reflex: REFLEX, threshold: 0.8 }) } : {}),
+    });
+    const started = await seedLegacyRoadmapRun(h.controller, {
+      ...input,
+      children: read.children,
+      planNodes: read.plan.nodes,
+      planSectionHash: read.plan.sectionHash,
+    });
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    expect(listTasks(runOf(h, started.runId)).map((task) => task.issueNumber)).toEqual([101, 103]);
+    return {
+      ...h,
+      ...remote,
+      runId: started.runId,
+      propose: (cyclic: boolean) =>
+        h.controller.proposePlan(started.runId, {
+          tasks: [
+            {
+              ...planArgs('T1').tasks[0],
+              existingIssueNumber: 101,
+              dependsOn: cyclic ? ['T2'] : [],
+            },
+            {
+              ...planArgs('T2').tasks[0],
+              existingIssueNumber: 103,
+              dependsOn: cyclic ? [] : ['T1'],
+            },
+          ],
+        }),
+      approve: () => h.controller.approvePlan(started.runId, undefined, 'human'),
+    };
+  }
+
+  it.each([false, true])(
+    '#2316: 旧runの循環を承認前に拒む（Reflex自動承認=%s）',
+    async (autoApprove) => {
+      const h = await legacyReplanFixture(autoApprove);
+      if (autoApprove) {
+        reviewPlan.mockResolvedValueOnce({ kind: 'approved', summary: '妥当' });
+      }
+      const proposed = await h.propose(true);
+      if (!autoApprove) {
+        expect(proposed.ok).toBe(true);
+      }
+      const rejected = autoApprove ? proposed : await h.approve();
+      expect(rejected).toMatchObject({ ok: false, message: expect.stringContaining('循環') });
+      expect(rejected.message.match(/#\d+/gu)?.sort()).toEqual(['#101', '#102', '#103']);
+      expect(runOf(h, h.runId).planStatus).toBe('awaitingApproval');
+      expect(await startImplementation(h, h.runId, 'T1')).toMatchObject({ ok: false });
+      expect(listStagesAwaitingDecision(runOf(h, h.runId))).toEqual([]);
+      expect(pickStagesToStart(runOf(h, h.runId), new Set(), false)).toEqual([]);
+      expect(h.runner.pump).not.toHaveBeenCalled();
+      expect((await h.controller.syncRoadmap(h.runId)).ok).toBe(true);
+      expect(h.writes).toHaveLength(0);
+    },
+  );
+
+  it('#2316: 旧runの非循環案を承認し、完了行と依存を保って書き戻す', async () => {
+    const h = await legacyReplanFixture();
+    expect((await h.propose(false)).ok).toBe(true);
+    expect((await h.approve()).ok).toBe(true);
+    expect(runOf(h, h.runId).planStatus).toBe('approved');
+    expect(h.runner.pump).toHaveBeenCalledTimes(1);
+    expect(await startImplementation(h, h.runId, 'T1')).toMatchObject({ ok: true });
+    expect(pickStagesToStart(runOf(h, h.runId), new Set(), false)).toEqual([
+      { taskId: 'T1', stage: 'implement' },
+    ]);
+    expect((await h.controller.syncRoadmap(h.runId)).ok).toBe(true);
+    expect(h.writes).toHaveLength(1);
+    expect(h.writes[0]?.startsWith(legacyChecklist)).toBe(true);
+    expect(await h.readRemote()).toMatchObject({
+      kind: 'read',
+      plan: {
+        kind: 'valid',
+        nodes: [
+          { issueNumber: 101, dependsOn: [] },
+          { issueNumber: 102, dependsOn: [101] },
+          { issueNumber: 103, dependsOn: [102, 101] },
+        ],
+      },
+    });
+  });
+
+  it('#2316: 再計画の提案後に計画区画が手で変わったら上書きしない', async () => {
+    const h = await legacyReplanFixture();
+    expect((await h.propose(false)).ok).toBe(true);
+    const remotePlan = [{ ...legacyPlan[0]!, wave: 2 }, ...legacyPlan.slice(1)];
+    const remoteBody = legacyChecklist + formatRoadmapPlanSection(remotePlan).join('\n');
+    h.editPlanRemotely(remoteBody);
+    expect((await h.approve()).ok).toBe(true);
+    expect((await h.controller.syncRoadmap(h.runId)).ok).toBe(true);
+    expect(h.writes).toHaveLength(0);
+    expect(h.readRemoteBody()).toBe(remoteBody);
+    expect(runOf(h, h.runId).roadmap?.notices).toContainEqual(
+      expect.objectContaining({
+        kind: 'warning',
+        body: expect.stringContaining('区画が手で直されています'),
+      }),
+    );
+  });
+
   it.each([false, true])('#2307: 計画変更=%s の承認で完了行と依存を維持する', async (editPlan) => {
     const checklistWithD = checklist + '- [ ] #104: D\n';
     const original =
@@ -2873,32 +3049,12 @@ describe('ロードマップ', () => {
         ...completedChildrenInput.planNodes,
         { issueNumber: 104, dependsOn: [], wave: 5 },
       ]).join('\n');
-    let body = original;
-    const cli = vi.fn(async (_command: string, args: readonly string[]) => {
-      if (args[1] === 'edit') {
-        const bodyFile = args[3]?.replace(/^--body-file=/u, '');
-        if (bodyFile === undefined) {
-          throw new Error('Issue本文の書き戻しファイルが無い');
-        }
-        body = await readFile(bodyFile, 'utf8');
-      }
-      return { code: 0, stdout: JSON.stringify({ body }), stderr: '' };
-    });
-    const roadmap = createTaskRunRoadmapPort({
-      cli: { run: cli },
-      git: {
-        run: async () => ({
-          code: 0,
-          stdout: 'git@github.com:example/repo.git',
-          stderr: '',
-        }),
-      },
-    });
-    const read = await roadmap.read(ROOT, input.roadmapIssueNumber);
+    const remote = roadmapBodyFixture(original);
+    const read = await remote.readRemote();
     if (read.kind !== 'read' || read.plan.kind !== 'valid') {
       throw new Error('元の計画区画を読めない');
     }
-    const h = await completedChildrenHarness({ roadmap });
+    const h = await completedChildrenHarness({ roadmap: remote.roadmap });
     const started = await seedLegacyRoadmapRun(h.controller, {
       ...input,
       children: read.children,
@@ -2920,8 +3076,8 @@ describe('ロードマップ', () => {
     expect((await h.controller.approvePlan(started.runId, undefined, 'human')).ok).toBe(true);
     // 読み直しは承認に伴う書き戻しと同じキューを通る。
     expect((await h.controller.syncRoadmap(started.runId)).ok).toBe(true);
-    expect(cli.mock.calls.filter(([, args]) => args[1] === 'edit')).toHaveLength(editPlan ? 1 : 0);
-    expect(body.startsWith(checklistWithD)).toBe(true);
+    expect(remote.writes).toHaveLength(editPlan ? 1 : 0);
+    expect(remote.readRemoteBody().startsWith(checklistWithD)).toBe(true);
     expect(runOf(h, started.runId).roadmap?.snapshot.plan).toEqual([
       { issueNumber: 101, dependsOn: [] },
       { issueNumber: 102, dependsOn: [101] },
@@ -2929,7 +3085,7 @@ describe('ロードマップ', () => {
       { issueNumber: 104, dependsOn: [] },
     ]);
     if (!editPlan) {
-      expect(body).toBe(original);
+      expect(remote.readRemoteBody()).toBe(original);
     }
   });
 

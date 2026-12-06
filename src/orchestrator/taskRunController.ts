@@ -16,7 +16,12 @@ import {
   resolveTaskPlan,
   type PlanTaskInput,
 } from './taskRunPlan';
-import { buildRoadmapSnapshot, findIssuesOutsideRoadmap, taskIssueNumber } from './taskRunRoadmap';
+import {
+  buildRoadmapSnapshot,
+  findIssuesOutsideRoadmap,
+  legacyRoadmapPlanProblem,
+  taskIssueNumber,
+} from './taskRunRoadmap';
 import {
   checkApprovedRoadmapTasks,
   parseRoadmapScope,
@@ -922,6 +927,10 @@ export class TaskRunController {
             reviewedAt: this.now().toISOString(),
           });
           if (approve) {
+            failure = legacyRoadmapPlanProblem(proposed);
+            if (failure !== undefined) {
+              return r;
+            }
             proposed = this.finishScopedRunIfDone(approveTaskPlan(proposed, 'orchestrator'));
             autoApproved = true;
           }
@@ -1149,7 +1158,7 @@ export class TaskRunController {
     if (checks === undefined) {
       return this.closedWhileReading(runId);
     }
-    let conflict: string | undefined;
+    let approvalProblem: string | undefined;
     let changed = false;
     const next = await this.updateRun(runId, (r) => {
       // 審査・確認した計画から書き込み時までに変わっていれば、承認を当てはめない
@@ -1157,8 +1166,8 @@ export class TaskRunController {
         changed = true;
         return r;
       }
-      conflict = this.findIssueConflict(r);
-      return conflict === undefined
+      approvalProblem = this.findIssueConflict(r) ?? legacyRoadmapPlanProblem(r);
+      return approvalProblem === undefined
         ? this.finishScopedRunIfDone(
             approveTaskPlan(
               openStartConditionGates(r, checks, () => this.newId(), this.now()),
@@ -1173,10 +1182,10 @@ export class TaskRunController {
         message: '審査・確認の間に計画が変わりました。もう一度approve_planを呼んでください',
       };
     }
-    if (conflict !== undefined) {
+    if (approvalProblem !== undefined) {
       return {
         ok: false,
-        message: `計画を承認できません: ${conflict}。Orchestratorに計画を直させてください`,
+        message: `計画を承認できません: ${approvalProblem}。Orchestratorに計画を直させてください`,
       };
     }
     if (next?.planStatus !== 'approved') {
