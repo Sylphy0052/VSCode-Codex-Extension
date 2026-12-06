@@ -218,7 +218,7 @@ export interface BaseChatPanel {
   /** skill選択（issue #1451）で人の発言を順に送る関門。初めて使うときに作る。 */
   skillSelectGate?: SkillSelectGate;
   composerSend?: {
-    phase: 'checkingSkill' | 'sending' | 'sent' | 'queued' | 'cancelled' | 'failed';
+    phase: 'checkingSkill' | 'sending' | 'sent' | 'cancelled' | 'failed';
     attachmentCount: number;
   };
   /** 要約エージェント（issue #1473）の実行役。初めて要約するときに作る。 */
@@ -2660,13 +2660,14 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   ): Promise<boolean> {
     const attachments = entry.attachments.take();
     let currentStatus: BaseChatPanel['composerSend'];
-    const setStatus = (phase: NonNullable<BaseChatPanel['composerSend']>['phase']): void => {
+    const setStatus = (phase?: NonNullable<BaseChatPanel['composerSend']>['phase']): void => {
       if (
         phase === 'checkingSkill' ||
         phase === 'sending' ||
         entry.composerSend === currentStatus
       ) {
-        currentStatus = { phase, attachmentCount: attachments.length };
+        currentStatus =
+          phase === undefined ? undefined : { phase, attachmentCount: attachments.length };
         entry.composerSend = currentStatus;
       }
       postState();
@@ -2689,7 +2690,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         setStatus('failed');
         throw error;
       }
-      setStatus(result);
+      // 待ち行列は既存の一覧に表示する。入力欄に追加結果を残すと、取り消しや送信後も表示が残る。
+      setStatus(result === 'sent' ? 'sent' : undefined);
       return true;
     };
     if (!useSkillGate && !entry.skillSelectGate?.busy) return deliver(undefined);

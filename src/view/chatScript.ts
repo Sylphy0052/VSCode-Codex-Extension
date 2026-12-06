@@ -2794,7 +2794,6 @@ export function chatScript(
       checkingSkill: 'skillを選んでいます…',
       sending: '送信中…',
       sent: '送信済み',
-      queued: '待ち行列に追加しました',
       cancelled: '取消済み（未送信）',
       failed: '送信を確認できませんでした',
     }[phase];
@@ -4465,12 +4464,18 @@ export function chatScript(
       }
     }
 
-    // 待ち行列の末尾を入力欄へ戻す（Codex CLI本家のEsc相当）。中断（グローバルの
-    // Escハンドラ）より優先し、stopPropagationで中断側へ流さない。書きかけの文章を
+    // skill選択中のEscはグローバルハンドラに任せる。それ以外は応答の中断より先に
+    // 待ち行列の末尾を入力欄へ戻す（Codex CLI本家のEsc相当）。書きかけの文章を
     // 消さないよう、入力欄が空のときだけ戻す。取り出しは拡張側の最新stateに対して
     // 行う（ここで持つqueuedMessagesは直近のapply()時点のスナップショットでしかなく、
     // ターン完了時の自動デキューと競合すると別の指示を取り消しかねないため）
-    if (e.key === 'Escape' && !menuOpen() && queuedMessages.length > 0 && e.target.value.trim() === '') {
+    if (
+      e.key === 'Escape' &&
+      composerSend?.phase !== 'checkingSkill' &&
+      !menuOpen() &&
+      queuedMessages.length > 0 &&
+      e.target.value.trim() === ''
+    ) {
       e.preventDefault();
       e.stopPropagation();
       vscode.postMessage({ type: 'popLastQueuedForInput' });
