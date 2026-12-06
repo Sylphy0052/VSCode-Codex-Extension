@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
+import type { ChatUsageMetric } from '../../provider/chatUsageMetrics';
 import type { Bridge } from './bridge';
 import {
   activeSavedFilter,
@@ -16,6 +17,8 @@ import { keyLabelFor } from './keys';
 import type { McFilter } from './logic';
 import type {
   McBooleanPrefKey,
+  McChatUsage,
+  McChatUsageRow,
   McNumberPrefKey,
   McPrefs,
   McSavedFilter,
@@ -124,6 +127,7 @@ export function McHeader(props: {
 export function UsageDialog(props: {
   sessions: readonly McSession[];
   usage: McUsage | undefined;
+  chatUsage: McChatUsage | undefined;
   now: number;
   onClose: () => void;
   /** 利用枠の推移グラフへ切り替える（Issue #2176）。 */
@@ -132,7 +136,7 @@ export function UsageDialog(props: {
   const total = totalCost(props.sessions);
   return (
     <div class="help" role="dialog" aria-label="費用と利用枠">
-      <div class="help-box">
+      <div class="help-box usage-detail">
         <h2>費用と利用枠</h2>
         <h3>費用（開いているセッションの合計）</h3>
         <p data-usage-detail="cost">{formatCostTotal(total)}</p>
@@ -140,6 +144,7 @@ export function UsageDialog(props: {
           費用はClaude
           Codeのセッションだけ、トークン数はCodexのセッションだけが持ちます。閉じたセッションの分は含みません。
         </p>
+        <ChatUsageDetails usage={props.chatUsage} />
         {PROVIDER_USAGE.map(([provider, label]) => (
           <UsageSourceDetail
             key={provider}
@@ -168,6 +173,100 @@ export function UsageDialog(props: {
       </div>
     </div>
   );
+}
+
+const CHAT_USAGE_COLUMNS = [
+  ['totalInput', '総入力'],
+  ['input', '非キャッシュ入力'],
+  ['cacheRead', 'キャッシュ読取'],
+  ['cacheWrite', 'キャッシュ書込'],
+  ['output', '出力'],
+  ['waitMs', '待ち（ms）'],
+  ['runMs', '実行（ms）'],
+] as const satisfies ReadonlyArray<readonly [ChatUsageMetric, string]>;
+
+const CHAT_USAGE_LABELS: Readonly<Record<string, string>> = {
+  sessionPurpose: '目的要約',
+  endSummary: '終了時要約',
+  goalDraft: 'ゴール案',
+  advisor: 'ループの助言',
+  evaluator: 'ゴール判定',
+  other: 'その他',
+};
+
+function ChatUsageDetails({ usage }: { usage: McChatUsage | undefined }): JSX.Element {
+  return (
+    <section>
+      <h3>処理別の利用量</h3>
+      {usage === undefined ? (
+        <p class="notice">処理別の計測データを取得できません。</p>
+      ) : (
+        <>
+          <p class="notice">
+            開いているウィンドウの起動後の記録です。トークン数と時間は取得できた値の合計です。
+          </p>
+          {usage.unavailableWindows > 0 ? (
+            <p class="notice">
+              旧版などで集計を取得できないウィンドウ {usage.unavailableWindows}件
+            </p>
+          ) : null}
+          <div class="chat-usage-table">
+            <table aria-label="処理別の利用量">
+              <thead>
+                <tr>
+                  <th scope="col">処理</th>
+                  <th scope="col">記録</th>
+                  <th scope="col">起動</th>
+                  <th scope="col">再試行</th>
+                  {CHAT_USAGE_COLUMNS.map(([key, label]) => (
+                    <th scope="col" key={key}>
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {usage.rows.map((row) => (
+                  <tr key={`${row.kind}:${row.purpose}`}>
+                    <th scope="row">
+                      {row.kind === 'main'
+                        ? '会話'
+                        : row.purpose === ''
+                          ? '補助処理の合計'
+                          : (CHAT_USAGE_LABELS[row.purpose] ?? 'その他')}
+                    </th>
+                    <td>{row.records}</td>
+                    <td>{row.kind === 'aux' ? row.launches : '—'}</td>
+                    <td>{row.kind === 'aux' ? row.retries : '—'}</td>
+                    {CHAT_USAGE_COLUMNS.map(([key]) => (
+                      <td key={key}>{formatChatUsageMeasurement(row, key)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function formatChatUsageMeasurement(row: McChatUsageRow, key: ChatUsageMetric): string {
+  const time = key === 'waitMs' || key === 'runMs';
+  if (time && row.kind === 'main') {
+    return '—';
+  }
+  const samples = time ? row.records : row.records - row.skipped;
+  const { known, missing } = row.metrics[key];
+  if (samples === 0) {
+    return '—';
+  }
+  if (missing >= samples) {
+    return `欠測${missing}件`;
+  }
+  const total = known.toLocaleString('ja-JP');
+  return missing === 0 ? total : `${total}（欠測${missing}件）`;
 }
 
 function UsageSourceDetail(props: {
