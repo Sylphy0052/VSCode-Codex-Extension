@@ -702,7 +702,9 @@ function recordUsage(
       runMs: usage?.runMs ?? 0,
       launches: Number(launched),
       skipped: Number(
-        outcome === 'cache' || outcome === 'coalesced' || (outcome === 'aborted' && !launched),
+        outcome === 'cache' ||
+          outcome === 'coalesced' ||
+          (!launched && (outcome === 'aborted' || outcome === 'preempted')),
       ),
       interrupted: Number(launched && interrupted),
       retries: Number(retry),
