@@ -181,8 +181,7 @@ export class ClaudeStreamSession {
   /** 中断応答より先にエコーされた取り込み待ちの発言。 */
   private readonly earlyInterruptEchoes = new Set<string>();
   private pendingUserEcho:
-    | { uuid: string; text: string; attachments: readonly Attachment[] }
-    | undefined;
+    { uuid: string; text: string; attachments: readonly Attachment[] } | undefined;
   /** 承認要求が一度でも届いたか。届かない構成を利用者へ知らせるために見る。 */
   private sawApprovalRequest = false;
   private handshakeDone = false;
