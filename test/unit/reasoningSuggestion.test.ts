@@ -29,6 +29,19 @@ describe('hasRepeatedVerificationFailure', () => {
     expect(hasRepeatedVerificationFailure([prompt, failed, retry])).toBe(true);
   });
 
+  it('detects repeated failures from a non-login shell', () => {
+    const first = check('first', 'exit 1', "/bin/bash -c 'npm test'");
+    const second = check('second', 'exit 1', "/bin/bash -c 'npm test'");
+    expect(hasRepeatedVerificationFailure([prompt, first, second])).toBe(true);
+  });
+
+  it('matches the same verification across shell wrappers and direct runs', () => {
+    const wrapped = check('wrapped', 'exit 1', "/bin/bash -c 'npm test'");
+    const passed = check('passed', 'exit 0', 'npm test');
+    expect(hasRepeatedVerificationFailure([prompt, failed, wrapped])).toBe(true);
+    expect(hasRepeatedVerificationFailure([prompt, failed, wrapped, passed])).toBe(false);
+  });
+
   it('detects repeated TypeScript diagnostics reported with exit code 2', () => {
     const first = check('tsc-first', 'exit 2', 'tsc --noEmit');
     const second = check('tsc-retry', 'exit 2', 'tsc --noEmit');
@@ -48,6 +61,14 @@ describe('hasRepeatedVerificationFailure', () => {
     [
       'non-verification commands',
       [prompt, check('a', 'exit 1', 'cat test/a'), check('b', 'exit 1', 'cat test/a')],
+    ],
+    [
+      'compound commands in a non-login shell',
+      [
+        prompt,
+        check('a', 'exit 1', "/bin/bash -c 'npm test && npm run lint'"),
+        check('b', 'exit 1', "/bin/bash -c 'npm test && npm run lint'"),
+      ],
     ],
   ])('ignores %s', (_label, items) => {
     expect(hasRepeatedVerificationFailure(items)).toBe(false);

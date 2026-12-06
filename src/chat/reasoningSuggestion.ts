@@ -6,16 +6,16 @@ import type { SessionPreset } from '../sessionPresets';
 
 const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-function isVerificationCommand(command: string): boolean {
+function verificationInvocation(command: string): string | undefined {
   // Codexのシェルラッパーを外してから、検証ツールの直接呼び出しだけを見る。
-  const shell = /^\/\S+\/(?:bash|sh|zsh) -lc '([^']+)'$/u.exec(command);
+  const shell = /^\/\S+\/(?:bash|sh|zsh) -l?c '([^']+)'$/u.exec(command);
   const invocation = shell?.[1] ?? command;
-  return (
-    !/[;&|\n`$]/u.test(invocation) &&
+  return !/[;&|\n`$]/u.test(invocation) &&
     /^(?:(?:npm|pnpm|yarn|bun) (?:run )?(?:test|lint|check|typecheck|build)|(?:go|cargo) test|node --test|python3? -m pytest|pytest|jest|vitest|mocha|eslint|tsc)(?:\s|$)/u.test(
       invocation,
     )
-  );
+    ? invocation
+    : undefined;
 }
 
 /**
@@ -33,14 +33,14 @@ export function hasRepeatedVerificationFailure(items: readonly ChatItem[]): bool
     if (item.kind === 'userMessage') {
       return repeatedFailure;
     }
-    if (
-      item.kind !== 'commandExecution' ||
-      item.background === true ||
-      !isVerificationCommand(item.detail)
-    ) {
+    if (item.kind !== 'commandExecution' || item.background === true) {
       continue;
     }
-    const key = JSON.stringify([item.cwd, item.detail]);
+    const invocation = verificationInvocation(item.detail);
+    if (invocation === undefined) {
+      continue;
+    }
+    const key = JSON.stringify([item.cwd, invocation]);
     const exitCode = readSettledCommand(item)?.exitCode;
     // 126以降はシェルの起動失敗やシグナル終了にも使われるため、検証失敗の根拠にしない。
     const isFailure = exitCode !== undefined && exitCode > 0 && exitCode < 126;
