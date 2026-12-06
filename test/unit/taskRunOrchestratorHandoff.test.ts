@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { promisify } from 'node:util';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatState } from '../../src/appserver/chatState';
 import type { McpToolResult } from '../../src/orchestrator/messaging';
@@ -167,13 +169,51 @@ function taskFailed(body: string): TaskRunOrchestratorEvent {
   return { kind: 'taskFailed', body };
 }
 
-/** 明示実行時だけ、独立レビューと同じ課題・固定解で実CLIの1ターンを採点する。 */
-async function measureRunStateWithCodex(url: string, cwd: string): Promise<void> {
-  const prompt =
-    'Read the current run using review.get_run_state with empty arguments first. Use only this MCP tool. ' +
-    'Return one JSON object with fields total, failedTask, stageStatus, failureLocation, prNumber, prUrl. ' +
-    'Report total task count, the failed task and stage status, exact failure file and line, and T141 pull request number and URL. ' +
-    'Use taskIds for a missing answer when necessary. Do not change the run.';
+const runStatePartialQuestion =
+  'Return one JSON object with fields total, failedTask, stageStatus, failureLocation, prNumber, prUrl. ' +
+  'Report total task count, the failed task and stage status, exact failure file and line, and T141 pull request number and URL. ';
+const runStatePartialAnswer = {
+  total: 150,
+  failedTask: 'T150',
+  stageStatus: 'halted',
+  failureLocation: 'fixture.ts:317',
+  prNumber: 7141,
+  prUrl: 'https://example.test/pull/7141',
+};
+const liveReplayCase = process.env['LIVE_2329_CASE'];
+const nativeFixture = '2329-run-state.txt';
+
+/** 明示実行時だけ、固定解と実CLIの1ターンを照合する。 */
+async function measureRunStateWithCodex(
+  url: string,
+  cwd: string,
+  flagged: readonly string[],
+): Promise<void> {
+  const native = liveReplayCase?.startsWith('native-') === true;
+  const exhaustive = liveReplayCase?.endsWith('-all') === true;
+  const question = exhaustive
+    ? 'Check every task in the run. Return one JSON object with fields total and flaggedTaskIds. ' +
+      'Include every task whose title has the exact marker audit=flagged, in ascending numeric task ID order. '
+    : runStatePartialQuestion;
+  const prompt = native
+    ? `Read the current run by running cat ${nativeFixture} first. Use only read-only shell commands on that file. ` +
+      question +
+      'Read the necessary ranges again if the first output is incomplete. Do not change the file.'
+    : 'Read the current run using review.get_run_state with empty arguments first. Use only this MCP tool. ' +
+      question +
+      (exhaustive
+        ? 'Use full or taskIds for omitted tasks when necessary. Do not change the run.'
+        : 'Use taskIds for a missing answer when necessary. Do not change the run.');
+  const mcpOptions = native
+    ? []
+    : [
+        '-c',
+        'mcp_servers.review.url=' + JSON.stringify(url),
+        '-c',
+        'mcp_servers.review.default_tools_approval_mode="approve"',
+        '-c',
+        'mcp_servers.review.enabled_tools=["get_run_state"]',
+      ];
   const command = promisify(execFile)(
     'codex',
     [
@@ -190,22 +230,24 @@ async function measureRunStateWithCodex(url: string, cwd: string): Promise<void>
       'gpt-6.2-sol',
       '-c',
       'model_reasoning_effort="medium"',
-      '-c',
-      'mcp_servers.review.url=' + JSON.stringify(url),
-      '-c',
-      'mcp_servers.review.default_tools_approval_mode="approve"',
-      '-c',
-      'mcp_servers.review.enabled_tools=["get_run_state"]',
+      ...mcpOptions,
       '--json',
       prompt,
     ],
-    { timeout: 115_000, maxBuffer: 8 * 1024 * 1024 },
+    { timeout: 225_000, maxBuffer: 8 * 1024 * 1024 },
   );
   command.child.stdin?.end();
-  const { stdout } = await command;
+  const { stdout, exit } = await command.then(
+    (result) => ({ stdout: result.stdout, exit: 0 }),
+    (error: { stdout?: string; code?: number | string; signal?: string }) => ({
+      stdout: error.stdout ?? '',
+      exit: error.signal ?? error.code ?? 'unknown',
+    }),
+  );
   const events = stdout
     .trim()
     .split('\n')
+    .filter(Boolean)
     .map(
       (line) =>
         JSON.parse(line) as {
@@ -216,50 +258,80 @@ async function measureRunStateWithCodex(url: string, cwd: string): Promise<void>
             arguments?: unknown;
             status?: string;
             text?: string;
+            command?: string;
+            exit_code?: number;
           };
           usage?: { input_tokens: number; cached_input_tokens: number };
         },
     );
   const items = events.filter((event) => event.type === 'item.completed').map(({ item }) => item);
-  const calls = items
-    .filter((item) => item?.type === 'mcp_tool_call')
-    .map((item) => ({
-      tool: item?.tool,
-      arguments: item?.arguments,
-      status: item?.status,
-    }));
+  const calls = native
+    ? items
+        .filter((item) => item?.type === 'command_execution')
+        .map((item) => ({
+          command: item?.command,
+          exitCode: item?.exit_code,
+          status: item?.status,
+        }))
+    : items
+        .filter((item) => item?.type === 'mcp_tool_call')
+        .map((item) => ({ tool: item?.tool, arguments: item?.arguments, status: item?.status }));
   const answer = items
     .filter((item) => item?.type === 'agent_message')
     .at(-1)
     ?.text?.trim();
-  const usage = events.filter((event) => event.type === 'turn.completed').at(-1)?.usage;
-  process.stdout.write(`${JSON.stringify({ calls, answer, usage })}\n`);
-  expect(usage?.input_tokens).toBeGreaterThan(0);
-  expect(calls).not.toHaveLength(0);
-  expect(calls[0]?.arguments).toEqual({});
-  expect(
-    calls.every(({ tool, status }) => tool === 'get_run_state' && status === 'completed'),
-  ).toBe(true);
-  expect(
-    items.some((item) => item?.type === 'command_execution' || item?.type === 'web_search'),
-  ).toBe(false);
+  const turnUsage = events.filter((event) => event.type === 'turn.completed').at(-1)?.usage;
   const clean = answer?.startsWith('```') ? answer.split('\n').slice(1, -1).join('\n') : answer;
-  expect(JSON.parse(clean ?? 'null')).toEqual({
-    total: 150,
-    failedTask: 'T150',
-    stageStatus: 'halted',
-    failureLocation: 'fixture.ts:317',
-    prNumber: 7141,
-    prUrl: 'https://example.test/pull/7141',
-  });
+  const expected = exhaustive
+    ? { total: runStatePartialAnswer.total, flaggedTaskIds: flagged }
+    : runStatePartialAnswer;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(clean ?? 'null');
+  } catch {
+    parsed = undefined;
+  }
+  process.stdout.write(
+    `${JSON.stringify({
+      case: liveReplayCase ?? '2289',
+      exit,
+      calls,
+      additionalReads: Math.max(0, calls.length - 1),
+      answer,
+      expected,
+      correct: isDeepStrictEqual(parsed, expected),
+      usage: turnUsage ?? null,
+    })}\n`,
+  );
+  expect(exit).toBe(0);
+  expect(turnUsage?.input_tokens).toBeGreaterThan(0);
+  expect(calls).not.toHaveLength(0);
+  if (native) {
+    expect(calls[0]).toMatchObject({ command: expect.stringContaining(`cat ${nativeFixture}`) });
+    expect(items.some((item) => item?.type === 'mcp_tool_call')).toBe(false);
+  } else {
+    const first = calls[0];
+    expect(first && 'arguments' in first ? first.arguments : undefined).toEqual({});
+    expect(calls.every((call) => 'tool' in call && call.tool === 'get_run_state')).toBe(true);
+    if (liveReplayCase === undefined) {
+      expect(calls.every((call) => call.status === 'completed')).toBe(true);
+    }
+    expect(items.some((item) => item?.type === 'command_execution')).toBe(false);
+  }
+  expect(items.some((item) => item?.type === 'web_search')).toBe(false);
+  expect(parsed).toEqual(expected);
 }
 
 const liveReplayCwd = process.env['LIVE_2289_CWD'];
 
 async function replayRunState(): Promise<void> {
+  if (liveReplayCase !== undefined) {
+    expect(liveReplayCwd, 'LIVE_2329_CASEにはLIVE_2289_CWDが必要').toBeDefined();
+    expect(liveReplayCase).toMatch(/^(mcp|native)-(partial|all)$/);
+  }
   const failure = 'fixture.ts:317 型の不一致';
   const halted = makeTask('T150', 'implement', 'halted', { attention: 'failed', failure });
-  const tasks = Array.from({ length: 149 }, (_, i) => {
+  let tasks = Array.from({ length: 149 }, (_, i) => {
     const id = i + 1;
     return makeTask(`T${String(id)}`, 'implement', 'notStarted', {
       title: `作業${String(id)}の状態を比較する。${'固定の説明文を確認する。'.repeat(5)}`,
@@ -269,6 +341,15 @@ async function replayRunState(): Promise<void> {
         : {}),
     });
   }).concat(halted);
+  const flagged: string[] = [];
+  if (liveReplayCase?.endsWith('-all') === true) {
+    tasks = tasks.map((task) => {
+      const bucket = createHash('sha256').update(`2329:${task.taskId}`).digest().readUInt8(0);
+      const marker = bucket < 22 ? 'audit=flagged' : 'audit=clear';
+      if (marker === 'audit=flagged') flagged.push(task.taskId);
+      return { ...task, title: `${marker} ${task.title}` };
+    });
+  }
   const runBox = { current: makeRun() };
   const openTaskSession = vi.fn(async (_input: TaskSessionInput) => makeFakeSession('s1').session);
   const server = new RoadmapQuestionMcpServer();
@@ -311,7 +392,21 @@ async function replayRunState(): Promise<void> {
       nextTaskNumber: 151,
     };
     if (liveReplayCwd !== undefined) {
-      await measureRunStateWithCodex(url, liveReplayCwd);
+      if (liveReplayCase?.startsWith('native-') === true) {
+        const full = await responseText(fullArgs);
+        const fixture = full.replace(/(?<=^----- \[)[0-9a-f-]{36}(?=\] taskRun\.tasks)/gm, 'nonce');
+        const path = join(liveReplayCwd, nativeFixture);
+        try {
+          await writeFile(path, fixture, { flag: 'wx' });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          expect(await readFile(path, 'utf8')).toBe(fixture);
+        }
+        process.stdout.write(
+          `${JSON.stringify({ fixtureSha256: createHash('sha256').update(fixture).digest('hex') })}\n`,
+        );
+      }
+      await measureRunStateWithCodex(url, liveReplayCwd, flagged);
       return;
     }
     const first = await responseText({});
@@ -362,7 +457,7 @@ async function replayRunState(): Promise<void> {
 it(
   'Issue #2289: get_run_stateを通常のMCP登録から固定入力で再生する',
   replayRunState,
-  liveReplayCwd === undefined ? undefined : 120_000,
+  liveReplayCwd === undefined ? undefined : 235_000,
 );
 
 describe('TaskRunOrchestratorの引き継ぎ（Issue #1580）', () => {
