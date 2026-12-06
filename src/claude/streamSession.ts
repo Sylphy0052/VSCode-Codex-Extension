@@ -2040,8 +2040,10 @@ export class ClaudeStreamSession {
       return this.state;
     }
     const type = event['type'];
+    const parentToolUse = event['parent_tool_use_id'];
     const mainReply =
-      (type === 'stream_event' || type === 'assistant') && event['parent_tool_use_id'] == null;
+      (type === 'stream_event' || type === 'assistant') &&
+      (parentToolUse === null || parentToolUse === undefined);
     const newResult =
       type === 'result' &&
       (typeof event['uuid'] !== 'string' || !this.state.claudeResultIds?.has(event['uuid']));
