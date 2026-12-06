@@ -9,6 +9,7 @@ import { ClaudeStreamSession } from '../../src/claude/streamSession';
 import { emptyClaudeConfig } from '../../src/claude/types';
 import { emptyConfig } from '../../src/codex/types';
 import type { Logger } from '../../src/log';
+import { TurnUsageLog, turnUsageRefFor } from '../../src/provider/turnUsage';
 import { ChatViewManager } from '../../src/view/chatView';
 import { ClaudeChatViewManager } from '../../src/view/claudeChatView';
 import { __mock } from '../mocks/vscode';
@@ -310,6 +311,97 @@ it.each([
   await pending;
   expect(spawnMock).toHaveBeenCalledTimes(expected.launches);
   expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([expected]);
+});
+
+it.each([
+  { scenario: '起動前の譲渡', preparationMs: 750, firstInput: null, launched: false },
+  { scenario: '起動後の譲渡（利用量あり）', preparationMs: 0, firstInput: 3, launched: true },
+  { scenario: '起動後の譲渡（利用量欠測）', preparationMs: 0, firstInput: null, launched: true },
+])('Codexの$scenarioを固定再生する (#2305)', async ({ preparationMs, firstInput, launched }) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const lines = collectUsage();
+  const completedState = {};
+  const main = new TurnUsageLog().line(
+    'codex',
+    'completed',
+    {
+      inputTokens: 20,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: undefined,
+      outputTokens: 4,
+      totalTokens: 24,
+      totalInputTokens: 20,
+    },
+    completedState,
+  );
+  const turnUsageRef = turnUsageRefFor(completedState);
+  expect(turnUsageRef).toBeDefined();
+
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const dir = await fs.mkdtemp(join(tmpdir(), 'usage-fixture-'));
+  mkdtempMock.mockImplementationOnce(async () => {
+    if (preparationMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, preparationMs));
+    }
+    return dir;
+  });
+  const completion = (input: number) =>
+    JSON.stringify({
+      type: 'turn.completed',
+      usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: 1 },
+    });
+  if (launched) {
+    delayedProcess(50, firstInput === null ? '' : completion(firstInput) + '\n', null);
+  }
+  fakeProcess(claudeResult(4));
+  fakeProcess(completion(8));
+
+  const background = runHeadlessPromptDetailed(
+    { ...deps, provider: 'codex', kind: 'endSummary', turnUsageRef },
+    'fixture-background',
+  );
+  await vi.advanceTimersByTimeAsync(100);
+  expect(spawnMock).toHaveBeenCalledTimes(Number(launched));
+  const human = runHeadlessPromptDetailed(
+    { ...deps, kind: 'skillSelect', priority: 'human' },
+    'fixture-human',
+  );
+  await vi.advanceTimersByTimeAsync(400);
+  if (preparationMs > 500) await vi.advanceTimersByTimeAsync(preparationMs - 500);
+  const outcomes = await Promise.all([background, human]);
+
+  if (process.env['USAGE_REPLAY'] === '1') {
+    process.stdout.write([main, ...lines.map((line) => `[auxUsage] ${line}`)].join('\n') + '\n');
+  }
+  expect(outcomes).toMatchObject([{ ok: true }, { ok: true }]);
+  expect(spawnMock).toHaveBeenCalledTimes(launched ? 3 : 2);
+  const rows = lines.map((line) => JSON.parse(line) as { request: string });
+  expect(rows).toMatchObject([
+    {
+      ...turnUsageRef,
+      purpose: 'endSummary',
+      outcome: 'preempted',
+      waitMs: launched ? 0 : 500,
+      runMs: launched ? 500 : 0,
+      launches: Number(launched),
+      skipped: Number(!launched),
+      interrupted: Number(launched),
+      retries: 0,
+      totalInput: firstInput,
+    },
+    { purpose: 'skillSelect', outcome: 'ok', launches: 1, retries: 0 },
+    {
+      ...turnUsageRef,
+      purpose: 'endSummary',
+      outcome: 'ok',
+      launches: 1,
+      skipped: 0,
+      retries: 1,
+      totalInput: 8,
+    },
+  ]);
+  expect(rows[2]?.request).toBe(rows[0]?.request);
 });
 
 function claudeResult(input: number, cacheRead = 0, cacheWrite = 0, output = 0): string {
