@@ -1060,7 +1060,7 @@ async function startRunCommand(
   }
   const source = await pick('始め方', [
     ['free', '自由な指示から始める（Orchestratorと話して計画を作ります）'],
-    ['roadmap', 'ロードマップIssueから始める（子Issueをタスクにします）'],
+    ['roadmap', 'ロードマップIssueから始める（今回の成果と対象を提案します）'],
   ] as const);
   if (source === undefined) {
     return;

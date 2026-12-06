@@ -202,6 +202,20 @@ export const TASK_RUN_ORCHESTRATOR_TOOLS: readonly McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        roadmapScope: {
+          type: 'object',
+          description: '新規ロードマップrunの初回提案に必須。tasksで今回の対象Issueを指定する',
+          properties: {
+            objective: { type: 'string', description: '今回の確認可能な成果' },
+            completionCriteria: { type: 'string', description: '成果の合否を決める条件と確認方法' },
+            deferredReason: {
+              type: 'string',
+              description: '主な見送り理由。全件を選ぶ場合はその理由',
+            },
+          },
+          required: ['objective', 'completionCriteria', 'deferredReason'],
+          additionalProperties: false,
+        },
         tasks: {
           type: 'array',
           minItems: 1,
@@ -1114,6 +1128,46 @@ export function formatTaskRunState(
           '（外の既存のIssueのタスクは始めず、propose_planで足せない。完了の判定でも数えない）',
       );
     }
+    const selection = run.roadmap.selection;
+    if (selection !== undefined && run.roadmap.scope === undefined) {
+      const allowed = selection.limit;
+      if (allowed !== undefined) {
+        lines.push(`  起動時の上限: ${allowed.map((n) => `#${n}`).join(', ')}`);
+      }
+      if (selection.problem !== undefined) {
+        lines.push(`  対象範囲を確定できない理由: ${inline(selection.problem)}`);
+      }
+      if (selection.proposal !== undefined) {
+        const { goal, deferredReason, tasks } = selection.proposal;
+        lines.push(
+          '  Kanban承認待ちの提案:',
+          ...formatGoalTextLines(goal),
+          `  対象: ${tasks.map((task) => `#${task.existingIssueNumber!}`).join(', ')}`,
+          `  主な見送り理由: ${inline(deferredReason, 2000)}`,
+        );
+      }
+      const dependencies = new Map(
+        snapshot.plan?.map((node) => [node.issueNumber, node.dependsOn]),
+      );
+      lines.push('  候補（優先度・着手条件・検証結果の詳細はget_issueで読む）:');
+      for (const child of snapshot.children) {
+        const n = child.issueNumber;
+        const status = child.completed
+          ? '完了'
+          : allowed?.includes(n) === false
+            ? '上限外'
+            : '候補';
+        const deps = dependencies.get(n) ?? [];
+        const line =
+          `  #${n} [${status}] ${inline(child.title, STATE_TITLE_MAX_LENGTH)}` +
+          (deps.length === 0 ? '' : ` 依存: ${deps.map((d) => `#${d}`).join(', ')}`);
+        lines.push(line);
+        if (lines.length >= 200) {
+          lines.push('  残りの候補はロードマップIssueをget_issueで読む');
+          break;
+        }
+      }
+    }
     // 読み直しで知った子Issueの完了（[x]またはclose）は、propose_planで計画を出し直すまでタスクへ反映されない。
     // その間は完了数と完了済みのタスクの数が食い違って見えるため、出し直し待ちのIssueを添える。
     // runがmergeを見届けた子Issueは除く（後片付けの結果次第でmergeCleanupがdoneにならないため、
@@ -1129,7 +1183,9 @@ export function formatTaskRunState(
     if (awaitingReplan.length > 0) {
       lines.push(
         `  計画の出し直し待ち: ${awaitingReplan.map((n) => `#${String(n)}`).join(', ')}はロードマップで完了したが、` +
-          'タスクは計画に残っている（外すならpropose_planでそのタスクを除いた計画を出す）',
+          (run.roadmap.selection === undefined
+            ? 'タスクは計画に残っている（外すならpropose_planでそのタスクを除いた計画を出す）'
+            : '承認済みのタスクと実行履歴はこのrunに残る'),
       );
     }
     for (const notice of (run.roadmap.notices ?? []).slice(-STATE_ROADMAP_NOTICES_SHOWN)) {

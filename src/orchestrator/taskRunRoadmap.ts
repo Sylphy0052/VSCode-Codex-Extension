@@ -113,6 +113,8 @@ export interface OwnRoadmapChanges {
   mergedIssueNumbers: ReadonlySet<number>;
   /** runの範囲（Issue #2221）。範囲外の既存Issueは`propose_plan`で足せないため、追加の知らせ方を変える。 */
   scope?: readonly number[] | undefined;
+  /** Kanbanで範囲を確定したrunは、読み直しで対象と必須依存を増減しない。 */
+  fixedScope?: boolean;
 }
 
 /**
@@ -126,6 +128,7 @@ export function diffRoadmapSnapshots(
   own: OwnRoadmapChanges,
 ): RoadmapChangeDraft[] {
   const drafts: RoadmapChangeDraft[] = [];
+  const fixedScopeNote = 'このrunの承認済み範囲は維持し、次のrunで再評価してください';
   const beforeByNumber = new Map(before.children.map((c) => [c.issueNumber, c]));
   const afterNumbers = new Set(after.children.map((c) => c.issueNumber));
   const added = after.children
@@ -136,10 +139,12 @@ export function diffRoadmapSnapshots(
       kind: 'childrenAdded',
       body:
         `ロードマップに子Issueが追加されました: ${formatIssueList(added)}。` +
-        (own.scope === undefined
-          ? '計画に入れるならpropose_planで既存Issue（existingIssueNumber）のタスクとして足してください'
-          : 'このrunの範囲の外のため、propose_planでは足せません。入れるなら、チャットで' +
-            'start_roadmap_orchestratorを広げたissueNumbersで呼び直すよう人に頼んでください'),
+        (own.fixedScope
+          ? fixedScopeNote
+          : own.scope === undefined
+            ? '計画に入れるならpropose_planで既存Issue（existingIssueNumber）のタスクとして足してください'
+            : 'このrunの範囲の外のため、propose_planでは足せません。入れるなら、チャットで' +
+              'start_roadmap_orchestratorを広げたissueNumbersで呼び直すよう人に頼んでください'),
     });
   }
   const removed = before.children.map((c) => c.issueNumber).filter((n) => !afterNumbers.has(n));
@@ -158,7 +163,9 @@ export function diffRoadmapSnapshots(
       kind: 'childrenRemoved',
       body:
         `ロードマップの子Issueが削除・closeされました（${parts.join('、')}）。` +
-        '計画から外すならpropose_planでそのタスクを除いた計画を出してください',
+        (own.fixedScope
+          ? fixedScopeNote
+          : '計画から外すならpropose_planでそのタスクを除いた計画を出してください'),
     });
   }
   if (!samePlan(before, after)) {
@@ -167,7 +174,10 @@ export function diffRoadmapSnapshots(
       body:
         'ロードマップの計画区画の依存・並び順が変わりました。新しい区画: ' +
         (after.plan === undefined ? '（区画なし）' : formatPlan(after.plan)) +
-        '。反映するならpropose_planで依存を合わせた計画を出してください',
+        '。' +
+        (own.fixedScope
+          ? fixedScopeNote
+          : '反映するならpropose_planで依存を合わせた計画を出してください'),
     });
   }
   return drafts;

@@ -1,3 +1,4 @@
+import { seedLegacyRoadmapRun } from '../helpers/legacyRoadmapRun';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import {
   TaskRunController,
@@ -216,10 +217,11 @@ async function startApproved(
   h: ReturnType<typeof setup>,
   extra: Partial<typeof input> & { scope?: number[] } = {},
 ): Promise<string> {
-  const started = await h.controller.startRoadmapRun({ ...input, ...extra });
+  const started = await seedLegacyRoadmapRun(h.controller, { ...input, ...extra });
   if (!started.ok) {
     throw new Error(started.message);
   }
+  await h.controller.checkStartConditionsInScope(started.runId);
   await h.controller.approvePlan(started.runId, undefined, 'human');
   return started.runId;
 }

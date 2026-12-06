@@ -1,3 +1,4 @@
+import { seedLegacyRoadmapRun } from '../helpers/legacyRoadmapRun';
 import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MementoLike } from '../../src/util/memento';
@@ -27,6 +28,8 @@ import {
   approveTaskPlan,
   createTaskRun,
   getTask,
+  finishTaskRunIfDone,
+  closeTaskBeforeStart,
   isTaskOutOfScope,
   listTasks,
   proposeTaskPlan,
@@ -2555,7 +2558,7 @@ describe('ロードマップ', () => {
     expect(() => h.controller.handleTaskMerged(RUN_ID, 'T1')).not.toThrow();
   });
 
-  it('子Issueから初期計画を作ってrunを始め、同じロードマップのrunは再利用する', async () => {
+  it('子Issueを候補として読み込み、同じロードマップのrunは再利用する', async () => {
     const h = await setup();
 
     const started = await h.controller.startRoadmapRun(input);
@@ -2564,10 +2567,11 @@ describe('ロードマップ', () => {
     if (!started.ok) {
       throw new Error('開始できなかった');
     }
-    expect(started.planMessage?.ok).toBe(true);
     const run = runOf(h, started.runId);
     expect(run.roadmap?.issueNumber).toBe(100);
-    expect(run.taskOrder).toHaveLength(1);
+    expect(run.planStatus).toBe('drafting');
+    expect(run.taskOrder).toHaveLength(0);
+    expect(h.runner.pump).not.toHaveBeenCalled();
     expect(h.controller.findRoadmapRun(ROOT, 100)?.runId).toBe(started.runId);
     expect(h.controller.findRoadmapRun(ROOT, 999)).toBeUndefined();
 
@@ -2602,9 +2606,154 @@ describe('ロードマップ', () => {
     return Object.values(board.columns).flat();
   }
 
+  const selectionPlan = {
+    roadmapScope: {
+      objective: '成果を再現できる',
+      completionCriteria: '固定データで結果を確認する',
+      deferredReason: '#105は次回の改善',
+    },
+    tasks: planArgs('c', 'd').tasks.map((t, i) => ({ ...t, existingIssueNumber: 103 + i })),
+  };
+  const scopeInput = {
+    ...completedChildrenInput,
+    children: [
+      ...completedChildrenInput.children,
+      ...extractRoadmapChildren('- [ ] #104: D\n- [ ] #105: E').children,
+    ],
+    planNodes: [
+      ...completedChildrenInput.planNodes,
+      { issueNumber: 104, dependsOn: [103], wave: undefined },
+      { issueNumber: 105, dependsOn: [], wave: undefined },
+    ],
+  };
+
+  it('#2308: 範囲承認時だけタスクを作り、後続追加後も範囲と履歴を保って終了する', async () => {
+    const read = vi.fn().mockResolvedValue({
+      kind: 'read',
+      children: [...scopeInput.children, { issueNumber: 106, title: '追加', checked: false }],
+      plan: {
+        kind: 'valid',
+        nodes: [...scopeInput.planNodes, { issueNumber: 106, dependsOn: [104] }],
+        sectionHash: 'updated',
+      },
+    });
+    const writePlan = vi.fn();
+    const planAutoApprove = vi.fn(() => ({ reflex: REFLEX, threshold: 0.8 }));
+    const h = await completedChildrenHarness({
+      roadmap: { read, edit: vi.fn(), writePlan },
+      planAutoApprove,
+    });
+    const started = await h.controller.startRoadmapRun(scopeInput);
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    const { runId } = started;
+    expect((await h.controller.proposePlan(runId, selectionPlan)).ok).toBe(true);
+    const pending = runOf(h, runId);
+    const proposal = pending.roadmap!.selection!.proposal!;
+    expect(pending.planStatus).toBe('awaitingApproval');
+    expect(listTasks(pending)).toHaveLength(0);
+    const before = h.controller.board(runId, [ROOT]).run?.roadmap;
+    expect(before?.selection).toMatchObject({
+      objective: '成果を再現できる',
+      completionCriteria: '固定データで結果を確認する',
+      deferredReason: '#105は次回の改善',
+      targets: [{ issueNumber: 103 }, { issueNumber: 104 }],
+    });
+    expect(before?.children).toHaveLength(5);
+    expect(h.runner.pump).not.toHaveBeenCalled();
+    expect(await h.controller.approvePlanByReview(runId)).toMatchObject({ decided: { ok: false } });
+    expect(planAutoApprove).not.toHaveBeenCalled();
+    expect((await h.controller.approvePlan(runId, proposal.id, 'human')).ok).toBe(true);
+    const approved = runOf(h, runId);
+    expect(approved.roadmap?.scope).toEqual([103, 104]);
+    const [first, second] = listTasks(approved);
+    expect([first!.issueNumber, second!.issueNumber]).toEqual([103, 104]);
+    expect(second!.dependsOn).toEqual([first!.taskId]);
+    expect(approved.roadmap?.snapshot.plan).toContainEqual({
+      issueNumber: 103,
+      dependsOn: [101, 102],
+    });
+    expect(listStagesAwaitingDecision(approved)).toEqual([
+      { taskId: first!.taskId, stage: 'implement' },
+    ]);
+    expect((await h.controller.syncRoadmap(runId)).ok).toBe(true);
+    expect(writePlan).not.toHaveBeenCalled();
+    expect(listTasks(runOf(h, runId))).toHaveLength(2);
+    expect(h.runner.pump).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await h.controller.proposePlan(runId, {
+          tasks: [
+            ...selectionPlan.tasks,
+            { ...selectionPlan.tasks[0], id: 'extra', existingIssueNumber: 106 },
+          ],
+        })
+      ).ok,
+    ).toBe(false);
+
+    const attempt = runningTask(first!.taskId, 'implement', 'trial-session').stages.implement
+      .attempts[0]!;
+    const after = await h.controller.updateRun(runId, (r) => {
+      const withAttempt = {
+        ...r,
+        tasks: {
+          ...r.tasks,
+          [first!.taskId]: {
+            ...first!,
+            stages: {
+              ...first!.stages,
+              implement: { ...first!.stages.implement, attempts: [attempt] },
+            },
+          },
+        },
+      };
+      const closure = { reason: '固定再生で未達', by: 'user' as const };
+      const closedFirst = closeTaskBeforeStart(withAttempt, first!.taskId, closure, FIXTURE_NOW);
+      const closedBoth = closeTaskBeforeStart(closedFirst, second!.taskId, closure, FIXTURE_NOW);
+      return finishTaskRunIfDone(closedBoth, FIXTURE_NOW);
+    });
+    expect(after?.finishedAt).toBe(FIXTURE_NOW.toISOString());
+    expect(after?.tasks[first!.taskId]?.stages.implement.attempts).toEqual([attempt]);
+    const end = h.controller.board(runId, [ROOT]).run?.roadmap;
+    expect(end?.children).toHaveLength(6);
+    expect(end?.selection?.result).toBe('完了条件は未達');
+  });
+
+  it.each([
+    { scope: [104], blocked: false, reason: '範囲外の#103' },
+    { scope: [103, 104], blocked: true, reason: '#103 着手条件待ち' },
+  ])('#2308: 上限と着手条件の確認で工程を止める $reason', async ({ scope, blocked, reason }) => {
+    const h = await completedChildrenHarness({
+      readIssue: async (_root, n) => ({
+        kind: 'read',
+        issue: {
+          title: '固定データ',
+          state: 'OPEN',
+          body: blocked && n === 103 ? '着手条件: 先行検証が通るまで' : '',
+        },
+      }),
+    });
+    const started = await h.controller.startRoadmapRun({ ...scopeInput, scope });
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    const { runId } = started;
+    expect(
+      await h.controller.proposePlan(runId, {
+        ...selectionPlan,
+        tasks: blocked ? selectionPlan.tasks : selectionPlan.tasks.slice(1),
+      }),
+    ).toMatchObject({ ok: false, message: expect.stringContaining(reason) });
+    expect(h.controller.board(runId, [ROOT]).run?.roadmap?.selection?.problem).toContain(reason);
+    expect((await h.controller.approvePlan(runId, undefined, 'human')).ok).toBe(false);
+    expect(listTasks(runOf(h, runId))).toHaveLength(0);
+    expect(h.runner.pump).not.toHaveBeenCalled();
+  });
+
   it('#2307: 完了済みのチェックがあるopen Issueを再計画に足せない', async () => {
     const h = await completedChildrenHarness();
-    const started = await h.controller.startRoadmapRun(completedChildrenInput);
+    const started = await seedLegacyRoadmapRun(h.controller, completedChildrenInput);
     if (!started.ok) {
       throw new Error(started.message);
     }
@@ -2652,7 +2801,7 @@ describe('ロードマップ', () => {
       throw new Error('元の計画区画を読めない');
     }
     const h = await completedChildrenHarness({ roadmap });
-    const started = await h.controller.startRoadmapRun({
+    const started = await seedLegacyRoadmapRun(h.controller, {
       ...input,
       children: read.children,
       planNodes: read.plan.nodes,
@@ -2690,11 +2839,13 @@ describe('ロードマップ', () => {
     '#2307: 対象範囲 %j の初期計画・盤面・進捗',
     async (scope) => {
       const h = await completedChildrenHarness();
-      const started = await h.controller.startRoadmapRun({ ...completedChildrenInput, scope });
+      const started = await seedLegacyRoadmapRun(h.controller, {
+        ...completedChildrenInput,
+        scope,
+      });
       if (!started.ok) {
         throw new Error(started.message);
       }
-      expect(started.planMessage?.ok).toBe(true);
       const run = runOf(h, started.runId);
       expect.soft(listTasks(run).map((t) => t.issueNumber)).toEqual([103]);
       expect.soft(kanbanCards(h, run.runId).map((c) => c.issueNumber)).toEqual([103]);
@@ -2724,7 +2875,7 @@ describe('ロードマップ', () => {
     '#2307: 対象範囲 %j でCは未完了のDを待つ',
     async (scope) => {
       const h = await completedChildrenHarness();
-      const started = await h.controller.startRoadmapRun({
+      const started = await seedLegacyRoadmapRun(h.controller, {
         ...completedChildrenInput,
         children: [
           ...completedChildrenInput.children,
@@ -2740,7 +2891,6 @@ describe('ロードマップ', () => {
       if (!started.ok) {
         throw new Error(started.message);
       }
-      expect(started.planMessage?.ok).toBe(true);
       const run = runOf(h, started.runId);
       const tasks = listTasks(run);
       const taskC = tasks.find((t) => t.issueNumber === 103)!;
@@ -2767,7 +2917,7 @@ describe('ロードマップ', () => {
         writePlan: vi.fn(),
       },
     });
-    const started = await h.controller.startRoadmapRun(completedChildrenInput);
+    const started = await seedLegacyRoadmapRun(h.controller, completedChildrenInput);
     if (!started.ok) {
       throw new Error(started.message);
     }
@@ -2861,7 +3011,7 @@ describe('ロードマップ', () => {
 
   it('範囲外の子はstart_stageでも自動開始でも始まらず、足す提案を拒む（Issue #2221）', async () => {
     const h = await setup();
-    const started = await h.controller.startRoadmapRun({
+    const started = await seedLegacyRoadmapRun(h.controller, {
       ...input,
       children: [
         { issueNumber: 101, title: '子1', checked: false },
@@ -2872,7 +3022,6 @@ describe('ロードマップ', () => {
     if (!started.ok) {
       throw new Error('開始できなかった');
     }
-    expect(started.planMessage?.ok).toBe(true);
     expect((await h.controller.approvePlan(started.runId, undefined, 'human')).ok).toBe(true);
     const run = runOf(h, started.runId);
     expect(run.roadmap?.scope).toEqual([101]);
@@ -2914,8 +3063,8 @@ describe('ロードマップ', () => {
       { issueNumber: 101, title: '子1', checked: false },
       { issueNumber: 103, title: '子3', checked: false },
     ];
-    const first = await h.controller.startRoadmapRun({ ...input, children, scope: [101] });
-    const second = await h.controller.startRoadmapRun({
+    const first = await seedLegacyRoadmapRun(h.controller, { ...input, children, scope: [101] });
+    const second = await seedLegacyRoadmapRun(h.controller, {
       ...input,
       roadmapIssueNumber: 200,
       children,
@@ -2924,7 +3073,6 @@ describe('ロードマップ', () => {
     if (!first.ok || !second.ok) {
       throw new Error('開始できなかった');
     }
-    expect(second.planMessage?.ok).toBe(true);
 
     const widened = await h.controller.setRoadmapScope(first.runId, [101, 103]);
     expect(widened.ok).toBe(false);

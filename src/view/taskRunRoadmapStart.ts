@@ -92,9 +92,10 @@ export async function startRoadmapRunCommand(
     return;
   }
   if (imported.plan.kind === 'invalid') {
-    void vscode.window.showWarningMessage(
-      `オーケストレータモード: ロードマップの計画区画を読めないため、子Issueの並び順で始めます（${formatPlanErrors(imported.plan.errors)}）`,
+    showError(
+      `ロードマップの計画区画を直してから起動してください（${formatPlanErrors(imported.plan.errors)}）`,
     );
+    return;
   }
   const roadmapTitle = roadmap.title ?? `ロードマップIssue #${String(roadmap.issueNumber)}`;
   const settings = await deps.askSettings(
@@ -125,12 +126,6 @@ export async function startRoadmapRunCommand(
   if (outcome.reused) {
     void vscode.window.showInformationMessage(
       'このロードマップIssueのrunがあるため、それを開きます（選んだCLI・並列上限・名前は使いません）',
-    );
-  }
-  if (outcome.planMessage !== undefined && !outcome.planMessage.ok) {
-    deps.log.warn(`[task run] ロードマップの初期計画: ${outcome.planMessage.message}`);
-    void vscode.window.showWarningMessage(
-      `オーケストレータモード: ロードマップから作った計画を置けませんでした。Orchestratorが計画を提案し直します（${outcome.planMessage.message}）`,
     );
   }
   deps.showRun(outcome.runId);
@@ -178,7 +173,7 @@ export const START_CONDITIONS_DEFERRED_NOTE =
 /**
  * チャットのモデルからロードマップのrunを起動する（Issue #2070）。QuickPickやInputBoxは出さない。
  * 同じIssueのrunが既にあれば新しく作らず、中断中なら再開してからロードマップを読み直させる。
- * 人の関門は従来どおり計画承認（runは`awaitingApproval`で始まる）。新しく作るときは、計画区画が
+ * 初回計画をKanbanで承認する。新しく作るときは、計画区画が
  * 検証に落ちると起動しない（Issue #2221）。
  */
 export async function startRoadmapRunFromChat(
@@ -199,9 +194,21 @@ export async function startRoadmapRunFromChat(
   }
   const existing = deps.controller.findRoadmapRun(folder, picked.issueNumber);
   if (existing !== undefined) {
+    const selection = existing.roadmap?.selection;
+    if (
+      selection !== undefined &&
+      input.issueNumbers !== undefined &&
+      JSON.stringify(selection.limit) !== JSON.stringify(input.issueNumbers)
+    ) {
+      return {
+        accepted: false,
+        runId: existing.runId,
+        reason: '既存runの起動時の上限は変更できません。続きは新しいrunで計画してください',
+      };
+    }
     let startConditionsDeferred = false;
     // 再開した途端に範囲外の工程が始まらないよう、範囲は再開より先に置き換える（Issue #2221）
-    if (input.issueNumbers !== undefined) {
+    if (input.issueNumbers !== undefined && selection === undefined) {
       const imported = await importRoadmap(
         { cli: deps.cli, fs: nodeForgeFileSystem },
         { host, cwd: folder, roadmapIssueNumber: picked.issueNumber },
@@ -266,7 +273,7 @@ export async function startRoadmapRunFromChat(
   if (scopeProblem !== undefined) {
     return { accepted: false, reason: scopeProblem };
   }
-  // 区画なしで始めると全子Issueが依存なしになるため、起動を止める（Issue #2221）
+  // 区画が壊れた状態で始めると全子Issueが依存なしになるため、起動を止める（Issue #2221）
   if (imported.plan.kind === 'invalid') {
     return {
       accepted: false,
@@ -299,7 +306,12 @@ export async function startRoadmapRunFromChat(
   }
   deps.showRun(outcome.runId);
   // 起動の待ち行列で同じIssueのrunが先にできていたら、渡された範囲と目的はそのrunへ適用する
-  if (outcome.reused && input.issueNumbers !== undefined) {
+  if (
+    outcome.reused &&
+    input.issueNumbers !== undefined &&
+    JSON.stringify(deps.controller.find(outcome.runId)?.roadmap?.selection?.limit) !==
+      JSON.stringify(input.issueNumbers)
+  ) {
     const problem = await replaceRunScope(deps, outcome.runId, input.issueNumbers);
     if (problem !== undefined) {
       return { accepted: false, runId: outcome.runId, reason: problem };
@@ -311,7 +323,7 @@ export async function startRoadmapRunFromChat(
     reused: outcome.reused,
     ...(input.goal === undefined ? {} : { goalApplied: !outcome.reused }),
     reason:
-      `ロードマップIssue #${String(picked.issueNumber)}のrunを始めました。計画は承認待ちで、` +
+      `ロードマップIssue #${String(picked.issueNumber)}のrunを始めました。初回計画で今回の成果と対象を提案し、` +
       '利用者がKanbanで承認すると工程が進みます。このターンは終えてください',
   };
   const result =
@@ -397,6 +409,16 @@ function withScopeNote(
   result: RoadmapRunFromChatResult,
 ): RoadmapRunFromChatResult {
   const run = deps.controller.find(runId);
+  if (run?.roadmap?.selection !== undefined) {
+    const { scope, selection } = run.roadmap;
+    const scopeNote =
+      scope === undefined
+        ? selection.limit === undefined
+          ? ''
+          : `起動時の上限は${formatIssueNumbers(selection.limit)}です。`
+        : `Kanbanで承認した範囲は${formatIssueNumbers(scope)}です。`;
+    return { ...result, reason: scopeNote + result.reason };
+  }
   const scope = run?.roadmap?.scope;
   if (run === undefined || scope === undefined) {
     return result;

@@ -16,11 +16,13 @@ import {
   resolveTaskPlan,
   type PlanTaskInput,
 } from './taskRunPlan';
+import { buildRoadmapSnapshot, findIssuesOutsideRoadmap, taskIssueNumber } from './taskRunRoadmap';
 import {
-  buildRoadmapInitialPlan,
-  findIssuesOutsideRoadmap,
-  taskIssueNumber,
-} from './taskRunRoadmap';
+  checkApprovedRoadmapTasks,
+  parseRoadmapScope,
+  resolveRoadmapScope,
+  roadmapStartConditionProblem,
+} from './taskRunRoadmapScope';
 import type { IssueReader, TaskRunRoadmapPort } from './taskRunRoadmapForge';
 import {
   checkStartConditions,
@@ -669,15 +671,161 @@ export class TaskRunController {
    */
   async proposePlan(runId: string, rawArgs: unknown): Promise<ControllerResult> {
     const parsed = parsePlanArgs(rawArgs);
+    const run = this.deps.store.find(runId);
+    if (run?.roadmap?.selection !== undefined && run.roadmap.scope === undefined) {
+      return this.proposeRoadmapScope(run, parsed, rawArgs);
+    }
     if (!parsed.ok) {
       return parsed;
     }
     return this.applyPlan(runId, parsed.value);
   }
 
+  private async proposeRoadmapScope(
+    run: TaskRun,
+    parsed: ReturnType<typeof parsePlanArgs>,
+    raw: unknown,
+  ): Promise<ControllerResult> {
+    const leased = await this.ensureLease(run.runId);
+    if (!leased.ok) {
+      return leased;
+    }
+    const roadmap = run.roadmap!;
+    const selection = roadmap.selection!;
+    const metadata = parseRoadmapScope(raw);
+    const resolved = parsed.ok ? resolveRoadmapScope(run, parsed.value) : parsed;
+    const problem = !resolved.ok ? resolved.message : !metadata.ok ? metadata.message : undefined;
+    const scope = resolved.ok ? resolved.value.run.roadmap!.scope! : [];
+    const externalProblem =
+      problem === undefined && parsed.ok
+        ? ((await this.checkExistingIssues(run.runId, parsed.value)) ??
+          roadmapStartConditionProblem(await this.readStartConditions(run, scope)))
+        : problem;
+    if (this.disposed) {
+      return this.closedWhileReading(run.runId);
+    }
+    let result: ControllerResult = {
+      ok: false,
+      message: 'runが変わりました。現在の状態を読み直してください',
+    };
+    await this.updateRun(run.runId, (current) => {
+      if (
+        current.roadmap !== roadmap ||
+        current.finishedAt !== undefined ||
+        current.suspendedAt !== undefined
+      ) {
+        return current;
+      }
+      const failure =
+        externalProblem ??
+        (parsed.ok ? this.findIssueConflict(current, parsed.value) : parsed.message);
+      if (failure !== undefined || !metadata.ok || !parsed.ok) {
+        const message = failure ?? '成果と対象Issueを選び直してください';
+        result = { ok: false, message };
+        return {
+          ...current,
+          planStatus: 'drafting',
+          roadmap: { ...roadmap, selection: { ...selectionLimit(selection), problem: message } },
+        };
+      }
+      result = {
+        ok: true,
+        message:
+          '成果と対象Issueの提案を保存しました。利用者がKanbanで承認するまで工程は始まりません。',
+      };
+      return {
+        ...current,
+        planStatus: 'awaitingApproval',
+        roadmap: {
+          ...roadmap,
+          selection: {
+            ...selectionLimit(selection),
+            proposal: {
+              id: this.newId(),
+              goal: metadata.goal,
+              deferredReason: metadata.deferredReason,
+              tasks: parsed.value,
+            },
+          },
+        },
+      };
+    });
+    return result;
+  }
+
+  private async approveRoadmapScope(
+    run: TaskRun,
+    proposalId: string | undefined,
+    approver: PlanApprover,
+  ): Promise<ControllerResult> {
+    const proposal = run.roadmap?.selection?.proposal;
+    if (approver !== 'human') {
+      return { ok: false, message: '今回の範囲はKanbanで利用者が承認してください' };
+    }
+    if (proposal === undefined || proposal.id !== proposalId) {
+      return { ok: false, message: '提案が変わりました。Kanbanの最新の提案を確かめてください' };
+    }
+    const resolved = resolveRoadmapScope(run, proposal.tasks);
+    const externalProblem = resolved.ok
+      ? ((await this.checkExistingIssues(run.runId, proposal.tasks)) ??
+        roadmapStartConditionProblem(
+          await this.readStartConditions(run, resolved.value.run.roadmap!.scope!),
+        ))
+      : resolved.message;
+    if (this.disposed) {
+      return this.closedWhileReading(run.runId);
+    }
+    let result: ControllerResult = {
+      ok: false,
+      message: '提案かロードマップが変わりました。Kanbanの最新の提案を確かめてください',
+    };
+    await this.updateRun(run.runId, (current) => {
+      const roadmap = current.roadmap;
+      if (
+        roadmap !== run.roadmap ||
+        roadmap?.selection === undefined ||
+        current.planStatus !== 'awaitingApproval' ||
+        !isTaskRunActive(current)
+      ) {
+        return current;
+      }
+      const failure = externalProblem ?? this.findIssueConflict(current, proposal.tasks);
+      if (failure !== undefined) {
+        result = { ok: false, message: failure };
+        return {
+          ...current,
+          planStatus: 'drafting',
+          roadmap: {
+            ...roadmap,
+            selection: { ...selectionLimit(roadmap.selection), problem: failure },
+          },
+        };
+      }
+      // 採番、範囲の確定、タスク生成、承認を一度の保存で行う。
+      const plan = resolveRoadmapScope(current, proposal.tasks);
+      if (!plan.ok) {
+        result = plan;
+        return current;
+      }
+      const now = this.now();
+      const scoped = setTaskRunGoal(
+        plan.value.run,
+        proposal.goal,
+        'Kanbanで今回の成果を承認',
+        now.toISOString(),
+      );
+      const planned = proposeTaskPlan(scoped, plan.value.drafts, () => this.newId(), now);
+      result = { ok: true, message: '今回の範囲と計画を承認しました' };
+      return approveTaskPlan(planned, approver);
+    });
+    if (result.ok) {
+      this.pumpLater(run.runId);
+    }
+    return result;
+  }
+
   /**
-   * 形式の検証を済ませた計画を受け付ける（`proposePlan`と、ロードマップIssueから作る初期計画
-   * `startRoadmapRun`が共有する。Issue #1623）。Issueの検証とReflex審査は両者で同じ。
+   * 通常の計画と、範囲承認後の再提案を受け付ける。
    */
   private async applyPlan(
     runId: string,
@@ -689,7 +837,9 @@ export class TaskRunController {
     }
     const current = this.deps.store.find(runId);
     const issueProblem =
-      (current === undefined ? undefined : this.findIssueConflict(current, tasks)) ??
+      (current === undefined
+        ? undefined
+        : (checkApprovedRoadmapTasks(current, tasks) ?? this.findIssueConflict(current, tasks))) ??
       (await this.checkExistingIssues(runId, tasks));
     if (issueProblem !== undefined) {
       return { ok: false, message: `計画を受け付けられない: ${issueProblem}` };
@@ -714,7 +864,7 @@ export class TaskRunController {
     let reopened = false;
     const next = await this.updateRun(runId, (r) => {
       // forgeへの問い合わせの間に別のrunが同じIssueを計画へ入れていないか、書き込みの直列の中で確かめ直す
-      const conflict = this.findIssueConflict(r, tasks);
+      const conflict = checkApprovedRoadmapTasks(r, tasks) ?? this.findIssueConflict(r, tasks);
       if (conflict !== undefined) {
         failure = conflict;
         return r;
@@ -972,6 +1122,9 @@ export class TaskRunController {
     if (run?.planStatus !== 'awaitingApproval') {
       return { ok: false, message: '承認待ちの計画がありません' };
     }
+    if (run.roadmap?.selection !== undefined && run.roadmap.scope === undefined) {
+      return this.approveRoadmapScope(run, reviewedPlan, approver);
+    }
     if (approver !== 'human' && planRequiresHumanApproval(run)) {
       return { ok: false, message: HUMAN_ONLY_PLAN_MESSAGE };
     }
@@ -1045,6 +1198,9 @@ export class TaskRunController {
     const run = this.deps.store.find(runId);
     if (run?.planStatus !== 'awaitingApproval') {
       return { decided: { ok: false, message: '承認待ちの計画がありません' } };
+    }
+    if (run.roadmap?.selection !== undefined && run.roadmap.scope === undefined) {
+      return { decided: { ok: false, message: '今回の範囲はKanbanで利用者が承認してください' } };
     }
     if (planRequiresHumanApproval(run)) {
       return { decided: { ok: false, message: HUMAN_ONLY_PLAN_MESSAGE } };
@@ -1266,12 +1422,7 @@ export class TaskRunController {
     );
   }
 
-  /**
-   * ロードマップIssueから始める（Issue #1623）。子Issueをタスクにした初期計画を`propose_plan`と
-   * 同じ経路（`applyPlan`）で受け付ける。同じロードマップIssueの終わっていないrunがあれば新しく作らず
-   * それを返す。他のrunとは並行して動かす（同じIssueの重複は`findIssueConflict`が防ぐ）。
-   * 初期計画が受け付けられなくてもrunは作り、理由を`planMessage`で返す（Orchestratorが提案し直す）。
-   */
+  /** ロードマップ全体を読み込み、Orchestratorによる初回提案を待つ。 */
   async startRoadmapRun(input: {
     workspaceRoot: string;
     engine: TaskRunEngine;
@@ -1288,28 +1439,32 @@ export class TaskRunController {
      * 呼び出し側が決める。どちらも無ければ`undefined`で、goalを置かない（固定文は入れない）。
      */
     goal?: TaskRunGoal | undefined;
-    /** このrunで着手する子Issue（Issue #2221）。省けば全子Issue。呼び出し側が子Issueと照らす。 */
+    /** 起動時に指定した範囲の上限。呼び出し側が子Issueと照らす。 */
     scope?: readonly number[] | undefined;
-  }): Promise<StartTaskRunOutcome & { planMessage?: ControllerResult }> {
+  }): Promise<StartTaskRunOutcome> {
     const closedIssueNumbers = await findClosedRoadmapChildren(
       (n) => this.deps.observation.fetchIssueState(input.workspaceRoot, n),
       input.children,
     );
-    const plan = buildRoadmapInitialPlan({
-      roadmapIssueNumber: input.roadmapIssueNumber,
+    const snapshot = buildRoadmapSnapshot({
       children: input.children,
       planNodes: input.planNodes,
       planSectionHash: input.planSectionHash,
       closedIssueNumbers,
-      scope: input.scope,
       now: this.now(),
     });
-    const started = await this.startQueue.enqueue(async (): Promise<StartTaskRunOutcome> => {
+    return this.startQueue.enqueue(async (): Promise<StartTaskRunOutcome> => {
       const existing = this.findRoadmapRun(input.workspaceRoot, input.roadmapIssueNumber);
       if (existing !== undefined) {
         return { ok: true, runId: existing.runId, reused: true };
       }
-      if (!plan.tasks.some((task) => task.outOfScope !== true)) {
+      if (
+        !snapshot.children.some(
+          (child) =>
+            !child.completed &&
+            (input.scope === undefined || input.scope.includes(child.issueNumber)),
+        )
+      ) {
         return {
           ok: false,
           message: '対象の子Issueはすべて完了済みのため、着手対象がありません。',
@@ -1329,8 +1484,8 @@ export class TaskRunController {
         roadmap: {
           issueNumber: input.roadmapIssueNumber,
           title: sanitizeInlineText(input.roadmapTitle, MAX_PLAN_TITLE_LENGTH),
-          snapshot: plan.snapshot,
-          ...(input.scope === undefined ? {} : { scope: [...input.scope] }),
+          snapshot,
+          selection: input.scope === undefined ? {} : { limit: [...input.scope] },
         },
         ...(input.goal === undefined ? {} : { goal: input.goal }),
         runId: this.newId(),
@@ -1340,10 +1495,6 @@ export class TaskRunController {
       this.handleRunChanged(run);
       return { ok: true, runId: run.runId, reused: false };
     });
-    if (!started.ok || started.reused) {
-      return started;
-    }
-    return { ...started, planMessage: await this.applyPlan(started.runId, plan.tasks) };
   }
 
   /**
@@ -1459,6 +1610,13 @@ export class TaskRunController {
     const leased = await this.ensureLease(runId);
     if (!leased.ok) {
       return leased;
+    }
+    if (this.deps.store.find(runId)?.roadmap?.selection !== undefined) {
+      return {
+        ok: false,
+        message:
+          '初回計画の上限と承認済み範囲は変更できません。続きは新しいロードマップrunで計画してください',
+      };
     }
     const list = scope.map((n) => `#${String(n)}`).join(', ');
     // 範囲内の未確認のタスクの着手条件をすべて確かめる（Issue #2222・#2226）。範囲外だったタスクに加え、
@@ -3141,6 +3299,10 @@ function issuesOutsideRoadmap(run: TaskRun, drafts: readonly TaskDraft[]): numbe
  * ロードマップIssueから始めたrunの計画で、ロードマップに無い既存のIssueのうち新しく入ったもの。
  * このrunが作ったIssue（チェックリストへ足す途中）は除く。ロードマップから始めていなければ空。
  */
+function selectionLimit(selection: { limit?: readonly number[] }) {
+  return selection.limit === undefined ? {} : { limit: selection.limit };
+}
+
 function newIssuesOutsideRoadmap(before: TaskRun, tasks: readonly PlanTaskInput[]): number[] {
   if (before.roadmap === undefined) {
     return [];

@@ -4,6 +4,7 @@ import {
   mergeRecoveryOnly,
 } from '../orchestrator/taskMergeRetention';
 import type { OptimizeTrialRecord } from '../orchestrator/optimizeLedger';
+import { readTaskRunEndReview } from '../orchestrator/taskRunEndReview';
 import { describeOptimization } from '../orchestrator/optimizeSpec';
 import {
   findLastResolvedGate,
@@ -270,6 +271,21 @@ export interface TaskRunKanbanRun {
     | {
         issueNumber: number;
         title: string;
+        selection?: {
+          problem: string | undefined;
+          proposalId: string | undefined;
+          objective: string | undefined;
+          completionCriteria: string | undefined;
+          deferredReason: string | undefined;
+          targets: { issueNumber: number; title: string }[];
+          result: string | undefined;
+        };
+        children?: {
+          issueNumber: number;
+          title: string;
+          completed: boolean;
+          dependsOn: readonly number[];
+        }[];
         notices: { kind: TaskRunRoadmapNotice['kind']; body: string; at: string }[];
       }
     | undefined;
@@ -689,6 +705,7 @@ export function buildTaskRunKanban(
           : {
               issueNumber: selected.roadmap.issueNumber,
               title: sanitizeInlineText(selected.roadmap.title, TITLE_MAX_LENGTH),
+              ...kanbanRoadmapScope(selected),
               notices: (selected.roadmap.notices ?? [])
                 .slice(-KANBAN_ROADMAP_NOTICES_SHOWN)
                 .map((n) => ({
@@ -701,6 +718,56 @@ export function buildTaskRunKanban(
       goal: toKanbanGoal(selected),
       columns,
     },
+  };
+}
+
+function kanbanRoadmapScope(run: TaskRun) {
+  const roadmap = run.roadmap;
+  const selection = roadmap?.selection;
+  if (roadmap === undefined || selection === undefined) {
+    return {};
+  }
+  const { proposal } = selection;
+  const dependencies = new Map(
+    roadmap.snapshot.plan?.map((node) => [node.issueNumber, node.dependsOn]),
+  );
+  const review = readTaskRunEndReview(run);
+  const verdict = review?.finishedAt === run.finishedAt ? review?.lastVerdict : undefined;
+  const tasks = listTasksForDisplay(run);
+  const failed = tasks.some(
+    (task) =>
+      task.closedWithoutMerge !== undefined ||
+      task.review?.passed === false ||
+      (task.review?.remainingFindings.length ?? 0) > 0 ||
+      (task.review?.ledger?.kind === 'parsed' && task.review.ledger.digest.unsettledSceneCount > 0),
+  );
+  return {
+    selection: {
+      problem: selection.problem,
+      proposalId: roadmap.scope === undefined ? proposal?.id : undefined,
+      objective: proposal?.goal.objective,
+      completionCriteria: proposal?.goal.completionCriteria,
+      deferredReason: proposal?.deferredReason,
+      targets: (proposal?.tasks ?? []).map((t) => ({
+        issueNumber: t.existingIssueNumber!,
+        title: t.title,
+      })),
+      result:
+        run.finishedAt === undefined
+          ? undefined
+          : roadmap.scope === undefined
+            ? '範囲の承認前に終了'
+            : failed || verdict === 'unmet'
+              ? '完了条件は未達'
+              : verdict === 'met'
+                ? '完了条件を達成'
+                : '完了条件は未確認',
+    },
+    children: roadmap.snapshot.children.map((child) => ({
+      ...child,
+      title: sanitizeInlineText(child.title, TITLE_MAX_LENGTH),
+      dependsOn: dependencies.get(child.issueNumber) ?? [],
+    })),
   };
 }
 

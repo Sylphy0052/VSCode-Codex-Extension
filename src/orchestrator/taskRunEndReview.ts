@@ -149,7 +149,7 @@ export function checkFinishedRunReplan(
   config: TaskRunEndReviewConfig,
   now: Date,
 ): FinishedRunReplan {
-  if (!config.enabled || run.finishedAt === undefined) {
+  if (!config.enabled || run.finishedAt === undefined || run.roadmap?.selection !== undefined) {
     return { ok: false, reason: FINISHED_RUN_REFUSAL };
   }
   const review = readTaskRunEndReview(run);
@@ -300,7 +300,7 @@ export async function judgeEndReview(
   threshold: number = END_REVIEW_JUDGE_THRESHOLD,
   deadlineMs: number = END_REVIEW_JUDGE_DEADLINE_MS,
 ): Promise<EndReviewVerdict> {
-  const goal = readTaskRunGoal(run);
+  const goal = run.roadmap?.selection?.proposal?.goal ?? readTaskRunGoal(run);
   if (goal === undefined) {
     return { kind: 'skipped' };
   }
@@ -432,7 +432,7 @@ export function buildEndReviewBody(
       }),
     );
   }
-  const goal = readTaskRunGoal(run);
+  const goal = run.roadmap?.selection?.proposal?.goal ?? readTaskRunGoal(run);
   if (goal === undefined) {
     lines.push('このrunには目的（goal）がありません。');
   } else {
@@ -449,6 +449,10 @@ export function buildEndReviewBody(
   const verdictLine = formatEndReviewVerdictLine(verdict);
   if (verdictLine !== undefined) {
     lines.push(verdictLine);
+  }
+  if (run.roadmap?.selection !== undefined) {
+    lines.push('次の成果は新しいロードマップrunで計画してください。');
+    return lines.join('\n');
   }
   const reopens = endReviewReopenCount(run);
   if (reopens >= config.maxReopens) {

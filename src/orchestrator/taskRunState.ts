@@ -22,6 +22,7 @@ import { sameOptimization, type OptimizationSpec } from './optimizeSpec';
 import type { TaskMetricsTally } from './runMetrics';
 import { stripControlChars } from './sanitize';
 import { sanitizeInlineText } from './untrustedText';
+import type { RoadmapScopeSelection } from './taskRunRoadmapScope';
 import type { MergeRetentionApproval } from './taskMergeRetention';
 
 /** 工程セッションの実行エンジン。runの開始時に1つ選び、全工程で共通にする。 */
@@ -616,6 +617,8 @@ export interface TaskRunRoadmap {
    * 外の既存Issueのタスクは始めない（`isTaskOutOfScope`）。
    */
   scope?: readonly number[];
+  /** 初回提案と起動時の上限。scopeはKanbanで承認した時点で確定する。 */
+  selection?: RoadmapScopeSelection;
 }
 
 /** ロードマップの読み直し・書き戻しの記録を残す上限。古いものから捨てる。 */
