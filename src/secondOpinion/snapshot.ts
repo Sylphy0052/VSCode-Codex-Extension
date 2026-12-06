@@ -54,6 +54,8 @@ export const MAX_UNTRACKED_TOTAL_BYTES = 100_000;
  * ファイルとして置く分は切らない——Advisorが `changes.diff` を読めば全量に届く。
  */
 export interface ReviewMaterial {
+  /** 変更パスまたは未追跡ファイルの一覧を読み取れなかった。 */
+  readonly incomplete?: true;
   /** 上限で切る前の差分。 */
   fullDiff: string;
   /**
@@ -234,7 +236,12 @@ export async function captureWorkspaceSnapshot(
   const budgeted = applyDiffBudget(diff, Math.max(0, maxDiffBytes - untrackedBytes));
   return {
     ok: true,
-    material: { fullDiff: diff, applyDiff, changedPaths },
+    material: {
+      fullDiff: diff,
+      applyDiff,
+      changedPaths,
+      ...(named.code !== 0 || untracked.failed === true ? { incomplete: true } : {}),
+    },
     snapshot: {
       baseCommit: baseCommit.commit,
       diff: budgeted.diff,
@@ -265,6 +272,7 @@ async function captureUntracked(
 ): Promise<{
   files: WorkspaceSnapshot['untrackedFiles'];
   omissions: WorkspaceSnapshot['untrackedOmissions'];
+  failed?: true;
 }> {
   if (totalBudgetBytes <= 0) {
     return { files: [], omissions: [] };
@@ -273,7 +281,7 @@ async function captureUntracked(
   // ないため、通過したパスの内容は `untracked.ts` の検査を通してからでないと読まない
   const listed = await git.run(['ls-files', '--others', '--exclude-standard', '-z'], cwd);
   if (listed.code !== 0) {
-    return { files: [], omissions: [] };
+    return { files: [], omissions: [], failed: true };
   }
   const paths = parseUntrackedList(listed.stdout);
   if (paths.length === 0) {

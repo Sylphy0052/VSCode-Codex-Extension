@@ -7,8 +7,12 @@
  *   （要約は本体の前に直列で走るため、開いた回数がそのまま待ち時間になる）
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { __mock } from '../mocks/vscode';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __mock, window } from '../mocks/vscode';
 import { initialChatState, type ChatState } from '../../src/appserver/chatState';
 import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
 import type { Logger } from '../../src/log';
@@ -24,6 +28,8 @@ import {
   type SecondOpinionPanelPort,
 } from '../../src/view/secondOpinionCommand';
 import type { SecondOpinionDisplay } from '../../src/secondOpinion/display';
+import { buildVerificationRecord } from '../../src/verification/record';
+import { captureSourceIdentity } from '../../src/verification/sourceIdentity';
 
 class FakeSession implements TaskSession {
   readonly sessionId = 'speed-session';
@@ -130,6 +136,7 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     __mock.reset();
   });
 
@@ -221,4 +228,92 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
     // 要約セッションもMCPを載せない
     expect(host.inputs[0]?.disableMcpServers).toBe(true);
   });
+
+  it.each(['current', 'stale', 'selfReported', 'missingCriteria', 'ordinary'] as const)(
+    '選んだ資料と検証対象が揃う場合だけ要約を省く（%s）',
+    async (variant) => {
+      const cwd = await mkdtemp(join(tmpdir(), 'second-opinion-evidence-'));
+      try {
+        const git = (...args: string[]): void => {
+          execFileSync('git', args, { cwd });
+        };
+        git('init', '-q');
+        const file = join(cwd, 'average.js');
+        await writeFile(file, 'export const average = () => 0;\n');
+        git('add', 'average.js');
+        git(
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.invalid',
+          'commit',
+          '-qm',
+          'base',
+        );
+        await writeFile(file, 'export const average = () => 1;\n');
+        const source = await captureSourceIdentity(cwd);
+        expect(source).toBeDefined();
+
+        const selfReported = variant === 'selfReported';
+        const record = buildVerificationRecord({
+          before: source,
+          after: source,
+          cwd,
+          command: 'node check.mjs',
+          acquisition: selfReported ? 'agent-reported' : 'observed',
+          actor: selfReported ? 'worker:codex' : 'extension',
+          exitCode: 1,
+          startedAt: undefined,
+          endedAt: undefined,
+          output: 'at average.js:1:1',
+          link: { criterionIds: ['average'] },
+        });
+        if (variant === 'stale') {
+          await writeFile(file, 'export const average = () => 2;\n');
+        }
+
+        __mock.setConfig('agent', { 'secondOpinion.autoSend': false });
+        __mock.showQuickPickAnswer = (items) =>
+          (items as Array<{ artifactKind?: string; directReview?: boolean }>).find(
+            (item) =>
+              item.artifactKind === 'workspaceChanges' &&
+              item.directReview === (variant !== 'ordinary'),
+          );
+        vi.spyOn(window, 'showInputBox')
+          .mockResolvedValueOnce('空配列を確認してください')
+          .mockResolvedValueOnce(variant === 'missingCriteria' ? '' : '空配列の平均は0');
+        const host = new RecordingHost();
+        const transcript = vi.fn(() => '他の相談の会話\n'.repeat(600));
+        const list = vi.fn(async () => [record]);
+
+        await startSecondOpinion(
+          { ...port(''), cwd, conversationTranscript: transcript, reviewEvidenceStore: { list } },
+          host,
+          new SecondOpinionRegistry(),
+          noopLog,
+          undefined,
+          () => ['high'],
+        );
+
+        const advisorPrompt = host.prompts.at(-1);
+        expect(advisorPrompt).toContain('空配列を確認してください');
+        if (variant === 'current') {
+          expect(host.inputs).toHaveLength(1);
+          expect(transcript).not.toHaveBeenCalled();
+          expect(advisorPrompt).toContain('空配列の平均は0');
+          expect(advisorPrompt).toContain(source?.head);
+          expect(advisorPrompt).toContain('"failureLocations":["average.js:1:1"]');
+          expect(advisorPrompt).toContain('"criterionIds":["average"]');
+          expect(advisorPrompt).toContain('"exitCode":1');
+        } else {
+          expect(host.inputs).toHaveLength(2);
+          expect(transcript).toHaveBeenCalledOnce();
+          expect(advisorPrompt).not.toContain('差分と同じソースで実行した検証記録');
+          if (variant === 'ordinary') expect(list).not.toHaveBeenCalled();
+        }
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 });

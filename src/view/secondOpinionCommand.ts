@@ -88,6 +88,10 @@ import { captureWorkspaceSnapshot, type ReviewMaterial } from '../secondOpinion/
 import { summarizeConversation } from '../secondOpinion/summary';
 import type { SummaryRolloutDeps } from '../secondOpinion/summaryRollout';
 import { waitForParentIdle, type SecondOpinionParentPort } from '../secondOpinion/wait';
+import { buildCompletionEvidenceView, sourceMatchOf } from '../verification/completionEvidence';
+import { isSameSource } from '../verification/record';
+import { captureSourceIdentity, type SourceIdentity } from '../verification/sourceIdentity';
+import type { VerificationStore } from '../verification/store';
 
 /**
  * 画面1つ分の差し込み口。`ChatPanel` / `ClaudePanel` の違いをここへ閉じ込める。
@@ -103,6 +107,7 @@ export interface SecondOpinionPanelPort extends SecondOpinionParentPort {
   parentSessionId: string;
   /** 親セッションの作業ディレクトリ。未設定ならワークスペースを使う。 */
   cwd: string | undefined;
+  reviewEvidenceStore?: Pick<VerificationStore, 'list'> | undefined;
   /** 直近のエージェント応答（`lastAssistantResponse` を選んだときだけ使う）。 */
   lastAssistantResponse(): string;
   /**
@@ -245,23 +250,31 @@ async function pickEffort(
 
 async function pickArtifactKind(
   summaryEnabled: boolean,
-): Promise<SecondOpinionArtifactKind | undefined> {
-  const picked = await vscode.window.showQuickPick(
-    SECOND_OPINION_ARTIFACT_KINDS.map((kind) => ({
-      label: ARTIFACT_KIND_LABELS[kind],
-      detail: ARTIFACT_KIND_DETAILS[kind],
-      // `kind` は QuickPickItem の予約フィールド（区切り行の指定）なので別名で持つ
-      artifactKind: kind,
-    })),
-    {
-      title: '今回とくに見てほしい資料',
-      // 何を選んでも会話そのものは渡らない。要約の有無で「背景が届くか」が変わるため書き分ける
-      placeHolder: summaryEnabled
+  canUseReviewEvidence: boolean,
+): Promise<{ artifactKind: SecondOpinionArtifactKind; directReview: boolean } | undefined> {
+  const choices = SECOND_OPINION_ARTIFACT_KINDS.map((kind) => ({
+    label: ARTIFACT_KIND_LABELS[kind],
+    detail: ARTIFACT_KIND_DETAILS[kind],
+    artifactKind: kind,
+    directReview: false,
+  }));
+  if (canUseReviewEvidence) {
+    choices.push({
+      label: '差分・受入基準・検証記録でレビュー',
+      detail: '差分と検証記録が一致する場合は会話の要約を省きます',
+      artifactKind: 'workspaceChanges',
+      directReview: true,
+    });
+  }
+  const picked = await vscode.window.showQuickPick(choices, {
+    title: '今回とくに見てほしい資料',
+    placeHolder: canUseReviewEvidence
+      ? '資料を直接渡すレビューには、差分と一致する検証記録が必要です'
+      : summaryEnabled
         ? 'この会話そのものは、どれを選んでも渡りません（背景は別セッションが作った要約で届きます）'
         : 'この会話の内容は、どれを選んでも渡りません',
-    },
-  );
-  return picked?.artifactKind;
+  });
+  return picked;
 }
 
 /**
@@ -278,6 +291,41 @@ interface CapturedArtifact {
    * それ以外の資料は本文の中で完結しており、作業ディレクトリへ置くものが無い。
    */
   material?: ReviewMaterial | undefined;
+}
+
+async function collectDirectReviewEvidence(
+  store: Pick<VerificationStore, 'list'>,
+  cwd: string,
+  before: SourceIdentity,
+  captured: CapturedArtifact,
+): Promise<string | undefined> {
+  const artifact = captured.artifact;
+  if (
+    artifact.kind !== 'workspaceChanges' ||
+    artifact.snapshot.baseCommit !== before.head ||
+    captured.material?.incomplete === true ||
+    artifact.snapshot.truncated ||
+    artifact.snapshot.diffIndex?.hasBinary === true ||
+    artifact.snapshot.untrackedOmissions.length > 0 ||
+    (artifact.snapshot.diff.trim() === '' && artifact.snapshot.untrackedFiles.length === 0)
+  ) {
+    return undefined;
+  }
+  const after = await captureSourceIdentity(cwd);
+  if (after === undefined || !isSameSource(before, after)) {
+    return undefined;
+  }
+  const records = (await store.list()).filter(
+    (record) =>
+      record.acquisition === 'observed' &&
+      (record.link.stage ?? 'task') === 'task' &&
+      sourceMatchOf(record, after) === 'match',
+  );
+  const evidence = buildCompletionEvidenceView(records, after);
+  if (!evidence.entries.some((record) => record.exitCode !== null)) {
+    return undefined;
+  }
+  return JSON.stringify({ entries: evidence.entries, omitted: evidence.omitted });
 }
 
 async function captureArtifact(
@@ -442,11 +490,14 @@ export async function startSecondOpinion(
   }
   // 今回だけの上書き。設定の候補（`candidates.ts`）は変えない（Issue #944）
   const candidate: SecondOpinionCandidate = { ...picked, effort };
-  const artifactKind =
-    reconsider === undefined ? await pickArtifactKind(config.summary.enabled) : 'workspaceChanges';
-  if (artifactKind === undefined) {
+  const selection =
+    reconsider === undefined
+      ? await pickArtifactKind(config.summary.enabled, port.reviewEvidenceStore !== undefined)
+      : { artifactKind: 'workspaceChanges' as const, directReview: false };
+  if (selection === undefined) {
     return;
   }
+  const { artifactKind, directReview } = selection;
   // 画面へ出す依頼の文。台帳で再考するときは、長い依頼文ではなく操作の名前を出す
   const reconsiderLabel =
     previousLedger === undefined ? '場面の台帳で再考する' : '場面の台帳で再考する（2回目以降）';
@@ -457,18 +508,33 @@ export async function startSecondOpinion(
           previousLedger !== undefined && isLedgerFilled(previousLedger),
         )
       : await vscode.window.showInputBox({
-          title: 'セカンドオピニオンへの依頼',
+          title: directReview ? '独立して確認したい未解決点' : 'セカンドオピニオンへの依頼',
           // 要約を添える設定では「会話の内容は渡らない」は事実と食い違う。何が渡るかを正しく出す。
           // 用途はレビューに限らないため、聞けることの幅も文面に出す（Issue #926 P0）
-          prompt: config.summary.enabled
-            ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話そのものは渡らず、別セッションが作った背景要約だけが渡ります）'
-            : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話の内容は渡りません）',
-          value: config.template,
+          prompt: directReview
+            ? '判断が残っている点を入力してください'
+            : config.summary.enabled
+              ? 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話そのものは渡らず、別セッションが作った背景要約だけが渡ります）'
+              : 'レビュー・設計判断・案の比較・次の一手など、聞きたいことを書いてください（この会話の内容は渡りません）',
+          ...(directReview ? {} : { value: config.template }),
         });
   if (request === undefined || request.trim() === '') {
     return;
   }
   const displayRequest = reconsider === undefined ? request : reconsiderLabel;
+  let reviewCriteria: string | undefined;
+  if (directReview) {
+    reviewCriteria = await vscode.window.showInputBox({
+      title: 'レビューの受入基準',
+      prompt: '未解決点に関係する受入基準を入力してください。空欄の場合は通常の依頼として続けます',
+    });
+    if (reviewCriteria === undefined) {
+      return;
+    }
+  }
+  const before = reviewCriteria?.trim()
+    ? await captureSourceIdentity(cwd).catch(() => undefined)
+    : undefined;
   const captured = await captureArtifact(artifactKind, cwd, port, git);
   if (captured === undefined) {
     return;
@@ -495,6 +561,21 @@ export async function startSecondOpinion(
   // （選択UIを触っている最中にタブを閉じられる経路で実際に踏みうる。Issue #926 B）
   try {
     port.setRunning(true);
+    const verification =
+      before !== undefined && port.reviewEvidenceStore !== undefined
+        ? await collectDirectReviewEvidence(port.reviewEvidenceStore, cwd, before, captured).catch(
+            () => undefined,
+          )
+        : undefined;
+    const reviewMaterials =
+      reviewCriteria && reviewCriteria.trim() !== ''
+        ? { criteria: reviewCriteria, verification }
+        : undefined;
+    if (directReview && verification === undefined) {
+      void vscode.window.showInformationMessage(
+        '受入基準または差分に対応する検証記録を確認できないため、通常の依頼として続けます',
+      );
+    }
     // Advisorの作業ディレクトリを、押下時点の材料だけを置いた一時ディレクトリにする
     // （Issue #926 E）。作れなかったときは実行しない。親セッションの作業ツリーで開く形へ
     // 戻すのは、この変更で無くしたかった状態そのものである
@@ -539,22 +620,29 @@ export async function startSecondOpinion(
     }
     port.note(id, pendingSecondOpinionDisplay(candidate, artifactKind, displayRequest));
     // 要約は本体より先に作る（本体のプロンプトへ載せるため）。失敗しても本体は続ける
-    const summary = await buildConversationSummary(port, host, config, log, controller.signal);
-    if (summary.failure !== undefined) {
+    const summary =
+      verification === undefined
+        ? await buildConversationSummary(port, host, config, log, controller.signal)
+        : undefined;
+    if (summary?.failure !== undefined) {
       log.warn(`[secondOpinion] 会話の要約を作れませんでした: ${summary.failure}`);
     }
     // 要約中に止められた場合と、要約が終わってから本体を始めるまでの間に止められた場合
     // （Issue #940）。ここで返さないと「止めたのに本体が走り出す」——要約の失敗は本来
     // 本体を続ける理由になるため、利用者停止をその経路へ流してはならない
-    if (summary.cancelledByUser || controller.signal.aborted) {
+    if (summary?.cancelledByUser || controller.signal.aborted) {
       log.info('[secondOpinion] 利用者の操作で停止しました（本体は開始していません）');
       port.note(id, cancelledSecondOpinionDisplay(candidate, artifactKind, displayRequest));
       return;
     }
     // 相談を続ける設定なら、回答の後もセッションを残す（Issue #929）。残ったセッションは
-    // この後 `handOverAdvisorSession` が引き取り、引き取れなければそこで閉じる
+    // この後 `handOverAdvisorSession` が引き取る。検証記録を渡したときは、材料更新後に
+    // 古い検証記録を再利用しないよう、固定した差分の確認を1ターンで終える。
     const keepSession =
-      reconsider === undefined && config.advisor.enabled && advisorStore !== undefined;
+      reconsider === undefined &&
+      verification === undefined &&
+      config.advisor.enabled &&
+      advisorStore !== undefined;
     const result = await runSecondOpinion(
       host,
       {
@@ -565,8 +653,9 @@ export async function startSecondOpinion(
         artifact,
         headless: config.headless,
         timeoutMs: config.timeoutMs,
-        conversationSummary: summary.text,
-        conversationBackgroundKind: summary.kind,
+        conversationSummary: summary?.text,
+        conversationBackgroundKind: summary?.kind,
+        reviewMaterials,
         // 台帳で再考するときだけ、要約とは別に実行記録を渡す（Issue #2065）
         executionRecords: reconsider === undefined ? undefined : port.executionRecords?.(),
         signal: controller.signal,
@@ -582,11 +671,11 @@ export async function startSecondOpinion(
       log,
     );
     const summaryStatus: SecondOpinionSummaryStatus =
-      summary.text !== undefined
+      summary?.text !== undefined
         ? summary.kind === 'transcript'
           ? 'transcript'
           : 'attached'
-        : summary.failure === undefined
+        : summary?.failure === undefined
           ? 'off'
           : 'failed';
     port.note(id, resultDisplay(candidate, artifactKind, displayRequest, result, summaryStatus));

@@ -2813,7 +2813,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   /**
    * ループ終了表示の完了根拠（Issue #1380）を読む口。渡されていなければ表示しない。
    */
-  private completionEvidenceStore: Pick<VerificationStore, 'list'> | undefined;
+  protected completionEvidenceStore: Pick<VerificationStore, 'list'> | undefined;
 
   /**
    * 直近のループを始めた時刻。同じ会話の前のループの記録を完了根拠へ混ぜないために使う
