@@ -30,7 +30,7 @@ import {
   FrameBuffer,
   encodeNotification,
   encodeRequest,
-  readForkedThreadId,
+  readThreadResponseId,
   type JsonRpcMessage,
 } from './jsonRpc';
 import { killWithEscalation, MAX_APP_SERVER_LINE_BYTES } from '../process/childProcess';
@@ -132,7 +132,7 @@ export class AppServerClient {
       if (forked.error !== undefined) {
         return { ok: false, error: forked.error.message };
       }
-      const newId = readForkedThreadId(forked.result);
+      const newId = readThreadResponseId(forked.result);
       return newId === undefined
         ? { ok: false, error: '分岐後のスレッドidを読み取れませんでした' }
         : { ok: true, value: newId };
@@ -250,6 +250,21 @@ export class AppServerClient {
       return { ok: false, error: result.error };
     }
     return { ok: true, sessions: normalizeThreadList(result.value, archivedSessionsDir) };
+  }
+
+  /** 別プロセスから、保存済みのスレッドを履歴本文なしで取得できるか確認する。 */
+  async hasPersistedThread(threadId: string): Promise<boolean> {
+    if (!isSessionId(threadId)) {
+      return false;
+    }
+    const result = await this.call<boolean>(async (request) => {
+      const response = await request('thread/read', { threadId, includeTurns: false });
+      return {
+        ok: true,
+        value: response.error === undefined && readThreadResponseId(response.result) === threadId,
+      };
+    });
+    return result.ok && result.value;
   }
 
   /**

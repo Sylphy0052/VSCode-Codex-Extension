@@ -564,9 +564,10 @@ describe('SessionStore.list（thread/listのページ走査、issue #1346）', (
 });
 
 describe('SessionStore.resolveHandoffRolloutPath', () => {
-  it('JSONLの先頭IDとthread/listの両方が一致するときだけ返す', async () => {
+  it('履歴一覧に出ないセッションもJSONLの先頭IDと直接照会が一致すれば返す', async () => {
     const store = new SessionStore(buildFs(), paths, new InMemoryMetaCache());
-    store.attachThreadList(okPort([threadSession(ID_A, '/work/alpha', '2026-08-06T15:09:29Z')]));
+    store.attachThreadList(emptyPort);
+    store.attachPersistedThreadLookup(async (threadId) => threadId === ID_A);
 
     await expect(store.resolveHandoffRolloutPath(ID_A)).resolves.toBe(
       rollout(`${paths.sessions}/2026/08/07`, ID_A),
@@ -575,12 +576,13 @@ describe('SessionStore.resolveHandoffRolloutPath', () => {
 
   it('ロールアウト自体が存在しないセッションIDは返さない', async () => {
     const store = new SessionStore(buildFs(), paths, new InMemoryMetaCache());
+    store.attachPersistedThreadLookup(async () => true);
     await expect(store.resolveHandoffRolloutPath('not-a-known-id')).resolves.toBeUndefined();
   });
 
-  it('thread/listに無い間は返さない', async () => {
+  it('直接照会で保存済みのスレッドを確認できない間は返さない', async () => {
     const store = new SessionStore(buildFs(), paths, new InMemoryMetaCache());
-    store.attachThreadList(emptyPort);
+    store.attachPersistedThreadLookup(async () => false);
 
     await expect(store.resolveHandoffRolloutPath(ID_A)).resolves.toBeUndefined();
   });
@@ -589,12 +591,12 @@ describe('SessionStore.resolveHandoffRolloutPath', () => {
     const path = rollout(`${paths.sessions}/2026/08/07`, ID_A);
     const fs = new FakeFs({ [path]: metaLine(ID_B, '/work/alpha') });
     const store = new SessionStore(fs, paths, new InMemoryMetaCache());
-    store.attachThreadList(okPort([threadSession(ID_A, '/work/alpha', '2026-08-06T15:09:29Z')]));
+    store.attachPersistedThreadLookup(async () => true);
 
     await expect(store.resolveHandoffRolloutPath(ID_A)).resolves.toBeUndefined();
   });
 
-  it('attachThreadListを呼んでいなければIDが一致しても返さない', async () => {
+  it('直接照会が未接続ならJSONLの先頭IDが一致しても返さない', async () => {
     const store = new SessionStore(buildFs(), paths, new InMemoryMetaCache());
     await expect(store.resolveHandoffRolloutPath(ID_A)).resolves.toBeUndefined();
   });

@@ -166,8 +166,8 @@ export function isServerRequest(message: JsonRpcMessage): boolean {
   return message.method !== undefined && message.id !== undefined;
 }
 
-/** `thread/fork` の応答から新しいスレッドidを取り出す。 */
-export function readForkedThreadId(result: unknown): string | undefined {
+/** `thread/fork`や`thread/read`の応答からスレッドIDを取り出す。 */
+export function readThreadResponseId(result: unknown): string | undefined {
   if (typeof result !== 'object' || result === null) {
     return undefined;
   }

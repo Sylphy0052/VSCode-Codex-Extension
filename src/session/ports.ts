@@ -120,6 +120,9 @@ export type ThreadListPort = (
   consumePage?: ThreadListPageConsumer,
 ) => Promise<ThreadListOutcome>;
 
+/** 指定IDのスレッドを会話用とは別のapp-serverから取得できるか確認する口。 */
+export type PersistedThreadLookupPort = (threadId: string) => Promise<boolean>;
+
 /** `thread/list`で名前が空だったスレッドだけへ、導出した名前を保存する口。 */
 export type ThreadNameSetterPort = (threadId: string, name: string) => Promise<boolean>;
 
