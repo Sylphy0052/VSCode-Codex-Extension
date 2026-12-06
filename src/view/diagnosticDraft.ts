@@ -146,7 +146,7 @@ export function registerDiagnosticDraft(
 }
 
 function formatRelatedContext(sections: readonly string[]): string {
-  return `添付資料（不足する情報だけ追加で確認）\n${sections.join('\n\n')}`;
+  return `添付を使い、不足分は参照をたどって確認。\n${sections.join('\n\n')}`;
 }
 
 async function insertDraft(
