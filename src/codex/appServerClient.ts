@@ -260,7 +260,10 @@ export class AppServerClient {
     const result = await this.call<boolean>(async (request) => {
       const response = await request('thread/read', { threadId, includeTurns: false });
       if (response.error !== undefined) {
-        return { ok: false, error: `thread/readがエラーを返しました (code ${response.error.code})` };
+        return {
+          ok: false,
+          error: `thread/readがエラーを返しました (code ${response.error.code})`,
+        };
       }
       return { ok: true, value: readThreadResponseId(response.result) === threadId };
     });
