@@ -6,7 +6,8 @@ import {
 } from './reflexAnswer';
 import { normalizeReflexLabel, judge, type ReflexJudgeDeps } from './reflexJudge';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
-import type { SkillView } from '../provider/skills';
+import type { CodexSkillInput } from '../provider/attachments';
+import { isValidSkillPath, type SkillView } from '../provider/skills';
 
 /**
  * 依頼に合うskillの選択（issue #1451）。
@@ -65,12 +66,38 @@ export type SkillSelectResult =
   | { readonly kind: 'unavailable' };
 
 /**
- * 判定にかける依頼か。空の依頼と、`/`で始まる依頼（利用者がコマンドやskillを自分で選んでいる）は
- * 対象外。
+ * 本文全体で判定を省ける場合だけ除外する。定型の礼に添付があれば、依頼の可能性を残す。
+ * `/`で始まる入力は従来どおりCLIのコマンドまたはskillとして送る。
  */
-export function shouldSelectSkill(text: string): boolean {
+export function shouldSelectSkill(text: string, hasAttachments: boolean): boolean {
   const trimmed = text.trim();
-  return trimmed !== '' && !trimmed.startsWith('/');
+  if (
+    trimmed === '' ||
+    trimmed.startsWith('/') ||
+    /^(?:skill|スキル)は使わないで。?$/u.test(trimmed)
+  ) {
+    return false;
+  }
+  return hasAttachments || !/^ありがとう(?:ございます)?[。！!]?$/u.test(trimmed);
+}
+
+/**
+ * Codexの明示指定（先頭の単独の`$名前`）を一覧で照合する。
+ * 複数の参照、同名、無効・未知の名前は従来の判定へ戻す。
+ */
+export function findExplicitCodexSkill(
+  text: string,
+  skills: readonly SkillView[],
+): CodexSkillInput | undefined {
+  const name = /^\$([a-zA-Z0-9_:-]{1,64})(?:\s[^$]*)?$/u.exec(text.trim())?.[1];
+  if (name === undefined) {
+    return undefined;
+  }
+  const [match, duplicate] = skills.filter((skill) => skill.enabled && skill.name === name);
+  if (match === undefined || duplicate !== undefined || !isValidSkillPath(match.key)) {
+    return undefined;
+  }
+  return { name, path: match.key };
 }
 
 /**
