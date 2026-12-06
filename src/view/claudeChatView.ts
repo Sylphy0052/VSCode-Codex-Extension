@@ -5491,7 +5491,7 @@ export class ClaudeChatViewManager
     try {
       await gate.run(async (signal) => {
         const skillName =
-          shouldSelectSkill(text) && !signal.aborted
+          !signal.aborted && shouldSelectSkill(text, attachments.length > 0)
             ? await this.chooseClaudeSkill(entry, text, threshold, signal)
             : undefined;
         if (signal.aborted) {
