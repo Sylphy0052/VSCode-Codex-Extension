@@ -146,6 +146,7 @@ describe('proposeHandoffModelSettings', () => {
       provider: 'claude',
       executable: '/usr/bin/claude',
     });
+    expect(spy.mock.calls[0]?.[1]).toMatchObject({ profileOnly: true });
     // difficulty 1 → 失敗で2 → xhigh
     expect(settings.effort).toBe('xhigh');
   });
