@@ -1725,7 +1725,7 @@ export class ClaudeStreamSession {
       uuid ??= randomUUID();
       this.interruptedUsageBoundary = uuid;
     }
-    if (!this.state.busy && !this.interruptedUsagePending && attachments.length > 0) {
+    if (!this.state.busy && !this.interruptedUsagePending) {
       uuid ??= randomUUID();
       this.pendingUserEcho = { uuid, text, attachments };
     }
