@@ -195,7 +195,7 @@ describe('Claude Codeのtranscriptからの抽出', () => {
 
   it('自動圧縮の要約を取り出す', async () => {
     const stdout = await runCommand(
-      commandFor('claude', '自動圧縮の要約（あれば最初にこれを読む）', transcript),
+      commandFor('claude', '自動圧縮の要約（圧縮前の情報が必要なときに読む）', transcript),
     );
     expect(stdout.trim()).toBe('COMPACT_SUMMARY_BODY');
   });
@@ -205,7 +205,7 @@ describe('Claude Codeのtranscriptからの抽出', () => {
     await writeFile(path, toJsonl([rows[0]]), 'utf8');
 
     const stdout = await runCommand(
-      commandFor('claude', '自動圧縮の要約（あれば最初にこれを読む）', path),
+      commandFor('claude', '自動圧縮の要約（圧縮前の情報が必要なときに読む）', path),
     );
     expect(stdout.trim()).toBe('');
   });

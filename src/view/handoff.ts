@@ -145,7 +145,7 @@ const TRANSCRIPT_TOKEN = '{{TRANSCRIPT}}';
  */
 const CLAUDE_COMMANDS: readonly HandoffExtractCommand[] = [
   {
-    title: '自動圧縮の要約（あれば最初にこれを読む）',
+    title: '自動圧縮の要約（圧縮前の情報が必要なときに読む）',
     command: String.raw`jq -r 'select(.isCompactSummary==true) | .message.content' {{TRANSCRIPT}} | tail -1`,
     note: '何も出なければ、このセッションでは自動圧縮が走っていない。次のユーザー指示の方を見る',
   },
@@ -239,15 +239,13 @@ export function fillTranscriptPath(command: string, transcriptPath: string): str
  */
 const READING_RULES = [
   'transcriptを全文読み込みしない。数MBから十数MBあり、読んだ時点でこのセッションのコンテキストが埋まる。',
-  'まず下の「抽出コマンド」を上から順に打ち、出力だけを読む。',
-  '自動圧縮の要約が出たら、それが圧縮前の全履歴の代わりになる。最初にそれを読む。出なければユーザー指示の末尾から遡る。',
-  '上の出力だけで判らないことが出てきたときに限り、grep で語を絞ってから該当行の前後だけを読む。「念のため」で遡らない。',
+  '現行の指示と申し送りを先に確認する。足りない情報だけ、下の抽出コマンドや自動圧縮の要約で補う。',
 ] as const;
 
 /** 会話の要点（Issue #1749）を載せたときの読み方。抽出コマンドは要点で足りないときの補いに回す。 */
 const DIGEST_READING_RULES = [
   READING_RULES[0],
-  'まず下の「会話の要点」を読む。自動圧縮の要約があれば、それが圧縮前の全履歴の代わりになる。',
+  '直近のユーザー発話と作業状況を先に確認する。圧縮前の情報が必要なときは自動圧縮の要約を参照する。',
   '要点だけで判らないことが出てきたときに限り、下の「抽出コマンド」を打つ。それでも足りなければ grep で語を絞ってから該当行の前後だけを読む。「念のため」で遡らない。',
 ] as const;
 
@@ -316,19 +314,9 @@ export function buildHandoffPointerMarkdown(input: HandoffPointerInput): string 
       : 'これは前のセッションの続きです。会話の要点をtranscriptから機械的に抜き出して下に載せてあります。全部は下のtranscriptに残っているので、足りない分だけ取り出して読んでください。',
   );
   lines.push('');
-  lines.push('## 引き継ぎ元');
-  lines.push('');
-  lines.push(`- CLI: ${PROVIDER_LABEL[input.provider]}`);
-  lines.push(`- セッションID: ${input.sessionId}`);
-  lines.push(`- ${TRANSCRIPT_LABEL[input.provider]}: ${input.transcriptPath}`);
-  lines.push(`- 作業ディレクトリ: ${input.cwd ?? '不明'}`);
-  lines.push(`- gitブランチ: ${input.gitBranch ?? '不明'}`);
-  lines.push(`- モデル: ${input.model === undefined || input.model === '' ? '既定' : input.model}`);
-  lines.push(`- 引き継いだ契機: ${triggerLabel(input.trigger)}`);
-  if (input.routerReasons !== undefined && input.routerReasons.length > 0) {
-    lines.push(`- 引き継ぎ先のmodel/effortの判定: ${input.routerReasons.join(' / ')}`);
-  }
-  lines.push(`- 生成時刻: ${input.createdAt.toISOString()}`);
+  lines.push(
+    '現行の目的、受入基準、進捗、変更箇所、未解決事項を以下の申し送りとユーザー指示で確認する。Issueなど仕様の正本が示されていれば、受入基準は正本で確認する。',
+  );
   lines.push('');
   lines.push('## 引き継ぎ時点の状態');
   lines.push('');
@@ -377,6 +365,20 @@ export function buildHandoffPointerMarkdown(input: HandoffPointerInput): string 
   } else {
     lines.push(...renderHandoffDigest(digest));
   }
+  lines.push('## 引き継ぎ元');
+  lines.push('');
+  lines.push(`- CLI: ${PROVIDER_LABEL[input.provider]}`);
+  lines.push(`- セッションID: ${input.sessionId}`);
+  lines.push(`- ${TRANSCRIPT_LABEL[input.provider]}: ${input.transcriptPath}`);
+  lines.push(`- 作業ディレクトリ: ${input.cwd ?? '不明'}`);
+  lines.push(`- gitブランチ: ${input.gitBranch ?? '不明'}`);
+  lines.push(`- モデル: ${input.model === undefined || input.model === '' ? '既定' : input.model}`);
+  lines.push(`- 引き継いだ契機: ${triggerLabel(input.trigger)}`);
+  if (input.routerReasons !== undefined && input.routerReasons.length > 0) {
+    lines.push(`- 引き継ぎ先のmodel/effortの判定: ${input.routerReasons.join(' / ')}`);
+  }
+  lines.push(`- 生成時刻: ${input.createdAt.toISOString()}`);
+  lines.push('');
   lines.push('## 抽出コマンド');
   lines.push('');
   lines.push('そのまま実行できる。パスは埋め込み済み。');

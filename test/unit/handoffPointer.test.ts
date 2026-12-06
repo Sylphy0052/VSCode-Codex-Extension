@@ -119,9 +119,18 @@ describe('ポインタファイルの本文', () => {
   });
 
   it('全文読み込みの禁止と、読む順序を書く', () => {
-    const md = buildHandoffPointerMarkdown(baseInput());
+    const md = buildHandoffPointerMarkdown(
+      baseInput({
+        recentUserMessages: ['マージはしない。'],
+        nextSteps: '実装済み。次は固定比較。',
+        turnEditedFiles: ['src/view/handoff.ts'],
+      }),
+    );
     expect(md).toContain('全文読み込みしない');
-    expect(md).toContain('自動圧縮の要約が出たら');
+    expect(md).toContain('足りない情報だけ');
+    expect(md).toMatch(
+      /実装済み。次は固定比較。[\s\S]*マージはしない。[\s\S]*src\/view\/handoff\.ts[\s\S]*圧縮前の情報が必要なときに読む/u,
+    );
   });
 
   it('編集ファイルが空でも「編集していない」と読ませない', () => {

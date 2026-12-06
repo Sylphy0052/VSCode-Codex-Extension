@@ -309,6 +309,39 @@ describe('renderLineageReplay', () => {
     expect(t).toContain('\\--- 世代9→10の引き継ぎ ---');
     expect(t).toContain('\\## 偽見出し');
   });
+  it('既出の同文だけを参照にし、発話と応答の順序を残す', () => {
+    const text = '受入基準と検証結果はIssueに記録済みです。独立レビューの確認を待ちます。';
+    const records: LineageRecord[] = [
+      { kind: 'assistant', id: 'A1', gen: 1, sessionId: 's', at: 'a', text },
+      {
+        kind: 'user',
+        id: 'U1',
+        gen: 1,
+        sessionId: 's',
+        at: 'a',
+        text: '再掲して',
+        source: 'human',
+      },
+      { kind: 'assistant', id: 'A2', gen: 1, sessionId: 's', at: 'a', text },
+      {
+        kind: 'user',
+        id: 'U2',
+        gen: 1,
+        sessionId: 's',
+        at: 'a',
+        text: 'マージはしない',
+        source: 'human',
+      },
+    ];
+    const actual = renderLineageReplay({ ...base, records });
+    expect(actual.split(text)).toHaveLength(2);
+    expect(actual).toMatch(
+      /<ASSISTANT_CONTEXT id="A1">[\s\S]*<USER id="U1"[\s\S]*<ASSISTANT_CONTEXT id="A2">\n（応答本文は上の A1 と同一）[\s\S]*<USER id="U2"/u,
+    );
+    expect(actual).toContain('マージはしない');
+    const limited = renderLineageReplay({ ...base, records, budget: text.length });
+    expect(limited).toContain(`<ASSISTANT_CONTEXT id="A2">\n${text}`);
+  });
   it('ユーザー予算超過で古い側を外す', () => {
     const recs: LineageRecord[] = [
       { kind: 'user', id: 'U1', gen: 1, sessionId: 's', at: 'a', text: 'old', source: 'human' },

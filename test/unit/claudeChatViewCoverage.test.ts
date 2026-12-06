@@ -3078,16 +3078,17 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
     expect(judgeHandoffBoundary).toHaveBeenCalledTimes(1);
   });
 
-  it('モデル切替の契機がONで分類器も有効なら、Reflexと分類器を並列に呼ぶ', async () => {
+  it('Reflexで区切りを判定し、並行する分類器にはモデル選定だけを頼む', async () => {
     vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict());
     vi.mocked(probeSafeBoundary).mockResolvedValue(
-      probeOf({ profileDiffers: true, profileChanged: true }),
+      probeOf({ switchSafe: false, profileDiffers: true, profileChanged: false }),
     );
 
     const { requestHandoff } = await finishedTurn({ reflex: true, router: true });
 
     await vi.waitFor(() => expect(requestHandoff).toHaveBeenCalledTimes(1));
     expect(probeSafeBoundary).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(probeSafeBoundary).mock.calls[0]?.[1]).toMatchObject({ profileOnly: true });
     expect(requestHandoff.mock.calls[0]?.[1]).toMatchObject({ kind: 'profileChanged' });
     expect(requestHandoff.mock.calls[0]?.[2]).toBe(assessment);
   });

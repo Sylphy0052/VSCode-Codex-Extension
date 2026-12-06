@@ -665,6 +665,7 @@ export function renderLineageReplay(input: RenderReplayInput): string {
     );
     lines.push('');
   }
+  const inlineAssistantIds = new Map<string, string>();
   for (const record of records) {
     if (record.kind === 'handoff') {
       lines.push(
@@ -675,8 +676,14 @@ export function renderLineageReplay(input: RenderReplayInput): string {
     }
     if (record.kind === 'assistant') {
       if (kept.has(record.id)) {
+        const body = neutralize(record.text);
+        const priorId = inlineAssistantIds.get(record.text);
+        // 同文でも発話との対応は元の位置とIDで示す。参照先は本文内に残す。
+        const reference =
+          priorId === undefined ? undefined : `（応答本文は上の ${priorId} と同一）`;
+        inlineAssistantIds.set(record.text, priorId ?? record.id);
         lines.push(`<ASSISTANT_CONTEXT id="${record.id}">`);
-        lines.push(neutralize(record.text));
+        lines.push(reference !== undefined && reference.length < body.length ? reference : body);
         lines.push('</ASSISTANT_CONTEXT>');
       }
       continue;
