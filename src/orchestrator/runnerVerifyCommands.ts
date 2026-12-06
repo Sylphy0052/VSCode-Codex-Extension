@@ -8,6 +8,7 @@ import {
 import {
   buildSubject,
   maskOutputTail,
+  type VerificationRecord,
   type VerificationRecordInput,
   type VerificationStage,
 } from '../verification/record';
@@ -47,7 +48,7 @@ export interface WorkflowVerifyCommandDeps {
   isWorkspaceTrusted: () => boolean;
   /** 実行するコマンドを示して許可を得る。許可なら `true` */
   confirm: (request: VerifyCommandConsentRequest) => Promise<boolean>;
-  store: { append: (input: VerificationRecordInput) => Promise<unknown> };
+  store: { append: (input: VerificationRecordInput) => Promise<Pick<VerificationRecord, 'id'>> };
   /** テスト用の差し替え口 */
   run?: (options: RunVerifyCommandOptions) => Promise<VerifyCommandResult>;
   /** テスト用の差し替え口 */
@@ -230,8 +231,9 @@ export async function executeVerifyCommands(input: {
     }
     const after = await safeCapture();
     const criterionIds = criteria.filter(([, target]) => target === command).map(([id]) => id);
+    let recordId: string | undefined;
     try {
-      await deps.store.append({
+      const record = await deps.store.append({
         before,
         after,
         command,
@@ -250,6 +252,7 @@ export async function executeVerifyCommands(input: {
           ...(input.stage === undefined || input.stage === 'task' ? {} : { stage: input.stage }),
         },
       });
+      recordId = record.id;
     } catch (error) {
       log.warn(
         `[workflow ${input.runId}/${input.taskId}] 検証記録を保存できませんでした: ${
@@ -260,6 +263,7 @@ export async function executeVerifyCommands(input: {
     executed.push({ command, result });
     const failure = describeFailure(command, result, input.taskId, {
       criterionIds,
+      recordId,
       subject: result.exitCode === undefined ? undefined : buildSubject(before, after),
     });
     if (failure !== undefined) {
@@ -276,6 +280,7 @@ export function describeFailure(
   taskId: string,
   evidence?: {
     readonly criterionIds: readonly string[];
+    readonly recordId?: string | undefined;
     readonly subject: ReturnType<typeof buildSubject>;
   },
 ): string | undefined {
@@ -291,8 +296,7 @@ export function describeFailure(
   }
   const output = maskOutputTail(result.output, homedir(), FEEDBACK_OUTPUT_MAX_CHARS);
   const locations = verificationFailureLocations(output);
-  const details = [
-    ...(evidence?.criterionIds.length ? [`受入基準: ${evidence.criterionIds.join(', ')}`] : []),
+  const sourceAndLocations = [
     ...(evidence?.subject === undefined
       ? []
       : [
@@ -303,6 +307,27 @@ export function describeFailure(
         ]),
     ...(locations.length === 0 ? [] : [`失敗箇所: ${locations.join(', ')}`]),
   ].join('\n');
+  let details = sourceAndLocations;
+  const criterionIds = evidence?.criterionIds ?? [];
+  const recordReference =
+    evidence?.recordId === undefined
+      ? '検証記録は保存できませんでした'
+      : `受入基準の全件は検証記録ID: ${evidence.recordId}`;
+  // SHAと位置を先に確保し、上限に収まるIDだけを途中で切らずに載せる。
+  for (let count = criterionIds.length; count >= 0; count--) {
+    const omitted = criterionIds.length - count;
+    const candidate = [
+      count === 0 ? '' : `受入基準: ${criterionIds.slice(0, count).join(', ')}`,
+      sourceAndLocations,
+      omitted === 0 ? '' : `受入基準IDを${omitted}件省略。${recordReference}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    if (candidate.length <= FEEDBACK_OUTPUT_MAX_CHARS) {
+      details = candidate;
+      break;
+    }
+  }
   const tail = formatUntrusted(output, {
     id: taskId,
     field: 'verify',

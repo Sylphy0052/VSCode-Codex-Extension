@@ -14219,6 +14219,7 @@ tasks:
       store: {
         append: async (input) => {
           appended.push(input);
+          return { id: 'record-1' };
         },
       },
       run: vi.fn(async () => ({
