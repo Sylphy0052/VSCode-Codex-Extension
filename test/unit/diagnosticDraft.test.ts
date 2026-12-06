@@ -81,7 +81,7 @@ const document = {
 
 const insert = vi.fn(() => true);
 const chat = {
-  getActiveComposerDraftTarget: vi.fn(() => insert),
+  getActiveComposerDraftTarget: vi.fn<ChatViewManager['getActiveComposerDraftTarget']>(),
   openNew: vi.fn(),
 };
 
