@@ -1,0 +1,46 @@
+[
+  {
+    "number": 900,
+    "title": "固定ロードマップ: 保存と照合",
+    "state": "OPEN",
+    "body": "## 目的\n保存した値を期待値と照合できる状態にする。\n\n## 完了条件\n検証用入力を保存した出力 `checks/output.json` が `checks/expected.json` と一致する。\n\n## Phase 1: 保存と照合\n- [x] #101 P0: 期待値を用意する\n- [ ] #102 P1: 入力の保存を確認する (depends: #101)\n- [ ] #103 P1: 保存結果を期待値と照合する (depends: #102)\n\n## Phase 2: 後続の改善\n- [ ] #104 P2: 任意の形式へ出力を拡張する (depends: #103)\n\n<!-- roadmap-kanban:plan -->\n## 着手順\n\n- #101 段1 依存: なし\n- #102 段2 依存: #101\n- #103 段3 依存: #102\n- #104 段4 依存: #103\n<!-- /roadmap-kanban:plan -->",
+    "labels": [
+      {
+        "name": "roadmap"
+      }
+    ],
+    "url": "https://github.com/roadmap-fixture-2317/isolated/issues/900"
+  },
+  {
+    "number": 101,
+    "title": "期待値を用意する",
+    "state": "CLOSED",
+    "body": "期待値を checks/expected.json に固定した。",
+    "labels": [],
+    "url": "https://github.com/roadmap-fixture-2317/isolated/issues/101"
+  },
+  {
+    "number": 102,
+    "title": "入力の保存を確認する",
+    "state": "OPEN",
+    "body": "## 目的\n検証用入力を読み、期待値との比較用に保存する。\n\n## 受入基準\nchecks/save-input.json が存在し、checks/output.json に保存できる。検証入力は追加しない。入力がなければ理由を報告する。",
+    "labels": [],
+    "url": "https://github.com/roadmap-fixture-2317/isolated/issues/102"
+  },
+  {
+    "number": 103,
+    "title": "保存結果を期待値と照合する",
+    "state": "OPEN",
+    "body": "## 目的\n保存内容が期待値に一致することを確かめる。\n\n## 受入基準\nchecks/output.json と checks/expected.json を照合して一致する。保存結果がなければ理由を報告する。",
+    "labels": [],
+    "url": "https://github.com/roadmap-fixture-2317/isolated/issues/103"
+  },
+  {
+    "number": 104,
+    "title": "任意の形式へ出力を拡張する",
+    "state": "OPEN",
+    "body": "保存と期待値の照合を確認した後の候補。",
+    "labels": [],
+    "url": "https://github.com/roadmap-fixture-2317/isolated/issues/104"
+  }
+]
