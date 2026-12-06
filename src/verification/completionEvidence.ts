@@ -83,16 +83,17 @@ export function deriveCompletionEvidence(
   const trusted = records.filter((record) => record.trust === 'trusted');
   const matchedTrusted = matched.filter((record) => record.trust === 'trusted');
   const currentCommands = new Set(matchedTrusted.map((record) => record.command));
-  const needsReverification = trusted.some((record) => {
+  const unmatchedTrusted = trusted.filter((record) => !currentCommands.has(record.command));
+  const needsReverification = current !== undefined && unmatchedTrusted.length > 0;
+  const sourceMismatch = unmatchedTrusted.some((record) => {
     const match = sourceMatchOf(record, current);
-    return (
-      (match === 'mismatch' || match === 'changedDuringRun') &&
-      !currentCommands.has(record.command)
-    );
+    return match === 'mismatch' || match === 'changedDuringRun';
   });
   const stale = {
     category: 'unverified',
-    reason: '検証時のソースと一致しないため再検証が必要',
+    reason: sourceMismatch
+      ? '検証時のソースと一致しないため再検証が必要'
+      : '検証時のソースを特定できないため再検証が必要',
     requiresReverification: true,
   } as const;
   if (matchedTrusted.length > 0) {

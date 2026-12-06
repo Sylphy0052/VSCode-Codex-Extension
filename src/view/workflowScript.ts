@@ -88,6 +88,7 @@ export function workflowScript(): string {
     pending: '未検証',
     checking: '検証中',
     stale: '再検証が必要',
+    unverified: '未確認',
     passed: '合格',
     failed: '要修正',
   };
@@ -1237,10 +1238,14 @@ export function workflowScript(): string {
         (task.state === 'done' || verification.status === 'failed')
           ? completionEvidence.tasks[task.id]
           : undefined;
-      const verificationStatus =
-        verification.status === 'passed' && evidence && evidence.requiresReverification
-          ? 'stale'
-          : verification.status;
+      let verificationStatus = verification.status;
+      if (verificationStatus === 'passed' && verification.commandCount > 0) {
+        if (evidence?.requiresReverification) {
+          verificationStatus = 'stale';
+        } else if (!evidence || evidence.category === 'unverified' || evidence.category === 'selfReportedOnly') {
+          verificationStatus = 'unverified';
+        }
+      }
       const verificationText =
         (VERIFICATION_LABEL[verificationStatus] || verificationStatus) +
         (verification.attempts > 0 ? '（' + verification.attempts + '回）' : '');

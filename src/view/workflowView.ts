@@ -376,6 +376,8 @@ export class WorkflowViewManager implements vscode.Disposable {
     if (this.verificationStore === undefined) {
       return;
     }
+    // 再確認中や読出に失敗した場合に、前のソースへの合格を残さない。
+    void this.panel?.webview.postMessage({ type: 'completionEvidence', tasks: {} });
     if (this.evidenceRefresh !== undefined) {
       this.evidenceRefreshQueued = true;
       return;

@@ -8,6 +8,7 @@ import {
   loadTaskCompletionEvidence,
 } from '../../src/verification/completionEvidence';
 import {
+  buildVerificationRecord,
   VERIFICATION_RECORD_SCHEMA_VERSION,
   trustForAcquisition,
   type VerificationAcquisition,
@@ -125,6 +126,23 @@ describe('deriveCompletionEvidence', () => {
       subject: { ...EDITED, sourceChanged: false },
     });
     expect(deriveCompletionEvidence([stale, record('observed', 'pass')], SOURCE)).toMatchObject({
+      category: 'unverified',
+      requiresReverification: true,
+    });
+  });
+
+  it('ソースを特定できない別コマンドを現在の合格に含めない', () => {
+    const unknown = buildVerificationRecord({
+      command: 'npm run lint',
+      cwd: '/work',
+      exitCode: 0,
+      startedAt: undefined,
+      endedAt: undefined,
+      acquisition: 'observed',
+      actor: 'extension',
+      output: '',
+    });
+    expect(deriveCompletionEvidence([unknown, record('observed', 'pass')], SOURCE)).toMatchObject({
       category: 'unverified',
       requiresReverification: true,
     });
