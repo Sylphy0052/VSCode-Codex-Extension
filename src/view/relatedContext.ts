@@ -139,24 +139,26 @@ export async function chooseRelatedContext(
     document.uri,
     position,
   );
-  const definitions = await candidatesFor(
-    locations.map((location): Site => {
-      if ('targetUri' in location) {
-        return {
-          uri: location.targetUri,
-          range: location.targetRange,
-          anchor: (location.targetSelectionRange ?? location.targetRange).start,
-        };
-      }
-      return { uri: location.uri, range: location.range, anchor: location.range.start };
-    }),
-    document,
-    root,
-    realRoot,
-    '定義',
-  );
+  const sites = locations.map((location): Site => {
+    if ('targetUri' in location) {
+      return {
+        uri: location.targetUri,
+        range: location.targetRange,
+        anchor: (location.targetSelectionRange ?? location.targetRange).start,
+      };
+    }
+    return { uri: location.uri, range: location.range, anchor: location.range.start };
+  });
+  const definitions = await candidatesFor(sites, document, root, realRoot, '定義');
+  // 同一ファイルの定義は候補に出さず、別ファイルのテストを探す起点には使う。
+  const referenceSites = [
+    ...definitions.map(({ site }) => site),
+    ...sites
+      .filter(({ uri }) => uri.scheme === 'file' && uri.fsPath === document.uri.fsPath)
+      .slice(0, MAX_SITES),
+  ];
   const references = await Promise.all(
-    definitions.map(({ site }) =>
+    referenceSites.map((site) =>
       lookup<vscode.Location>('vscode.executeReferenceProvider', site.uri, site.anchor),
     ),
   );
