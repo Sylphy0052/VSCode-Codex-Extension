@@ -42,14 +42,14 @@ export interface PlanTaskInput {
   dependsOn: readonly string[];
   existingIssueNumber: number | undefined;
   /**
-   * ロードマップで完了済み（`- [x] #N`、またはcloseされた）の子Issue（Issue #1623）。Controllerが
-   * ロードマップから作る初期計画だけが付ける（`propose_plan`の引数からは読まない）。
+   * 旧runがロードマップから取り込んだ完了済みの子Issue（Issue #1623）。計画の出し直しで
+   * Controllerが引き継ぐ（`propose_plan`の引数からは読まない）。
    */
   completedInRoadmap?: true;
   /**
-   * runの範囲外の子Issue（始めない。Issue #2221）。`completedInRoadmap`と同じくロードマップからの
-   * 初期計画だけが付け、範囲外の既存Issueを足す提案の拒否から除く。状態には持たず、タスクが範囲外か
-   * はrunの範囲から求める（`isTaskOutOfScope`）。
+   * runの範囲外の子Issue（始めない。Issue #2221）。Controllerがロードマップから引き継ぎ、
+   * 範囲外の既存Issueを足す提案の拒否から除く。状態には持たず、タスクが範囲外かはrunの範囲から
+   * 求める（`isTaskOutOfScope`）。
    */
   outOfScope?: true;
   /** 最適化の仕様（Issue #2106）。検証済み。承認は人だけが行う。 */

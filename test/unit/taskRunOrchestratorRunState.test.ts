@@ -32,7 +32,7 @@ function draft(taskId: string, overrides: Partial<TaskDraft> = {}): TaskDraft {
   };
 }
 
-/** T1・T2は未着手、T3はロードマップで完了済み（全工程を飛ばした）のrun。 */
+/** T1・T2は未着手、T3はrunで完了済み。 */
 function makeRun(): TaskRun {
   const created = createTaskRun({
     runId: 'run-1',
@@ -42,18 +42,23 @@ function makeRun(): TaskRun {
     now: NOW,
   });
   const run = { ...created, taskOrder: ['T1', 'T2', 'T3'], nextTaskNumber: 4 };
-  return approveTaskPlan(
+  const approved = approveTaskPlan(
     proposeTaskPlan(
       run,
-      [
-        draft('T1'),
-        draft('T2', { existingIssueNumber: 12 }),
-        draft('T3', { existingIssueNumber: 13, completedInRoadmap: true }),
-      ],
+      [draft('T1'), draft('T2', { existingIssueNumber: 12 })],
       (id) => `exec-${id}`,
       NOW,
     ),
   );
+  const done = makeTask('T3', 'mergeCleanup', 'done', {
+    title: 'タスクT3',
+    issueNumber: 13,
+  });
+  return {
+    ...approved,
+    taskOrder: [...approved.taskOrder, 'T3'],
+    tasks: { ...approved.tasks, T3: done },
+  };
 }
 
 /** T2の実装工程を実行中にする。 */
@@ -151,7 +156,7 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
     const full = formatTaskRunState(run, none, [], { full: true, taskIds: undefined }, first.shown);
     expect(full.text).toContain('- T1 タスクT1');
     expect(full.text).toContain('- T2 タスクT2');
-    expect(full.text).toMatch(/- T3 タスクT3 \/ Issue #13 \/ 終わり方: ロードマップで完了済み/);
+    expect(full.text).toMatch(/- T3 タスクT3 \/ Issue #13 \/ 終わり方: merge済み/);
     expect(full.text).not.toContain('変化なし');
     expect(full.text.match(/現在の工程:/g)?.length).toBe(2);
   });
@@ -161,7 +166,7 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
     const view = formatTaskRunState(run, none, [], { full: false, taskIds: ['T3', 'T9'] });
     expect(view.text).toContain('- T3 タスクT3');
     expect(view.text).toContain('現在の工程: 完了');
-    expect(view.text).toContain('ロードマップで完了済み（全工程を飛ばした');
+    expect(view.text).toContain('mergeCleanup=done');
     expect(view.text).not.toContain('- T1');
     expect(view.text).toContain('見つからないtaskId: T9');
   });
@@ -217,21 +222,20 @@ describe('get_run_stateの差分取得（Issue #1980）', () => {
       maxParallel: 2,
       now: NOW,
     });
-    const drafts = Array.from({ length: 100 }, (_, i) =>
-      draft(`T${String(i + 1)}`, {
+    const done = Array.from({ length: 100 }, (_, i) =>
+      makeTask(`T${String(i + 1)}`, 'mergeCleanup', 'done', {
         title: `タスク${String(i + 1)} ${'固定の長いタイトル'.repeat(18)}`,
-        existingIssueNumber: i + 1,
-        completedInRoadmap: true,
+        issueNumber: i + 1,
       }),
     );
-    const approved = approveTaskPlan(proposeTaskPlan(created, drafts, (id) => `exec-${id}`, NOW));
+    const approved = approveTaskPlan(created);
     const failed = haltedTask('T101', { failure: 'fixture.ts:317 型の不一致' });
     const failedWithoutReason = haltedTask('T102', { attention: 'failed' });
     const run = {
       ...approved,
-      taskOrder: [...approved.taskOrder, failed.taskId, failedWithoutReason.taskId],
+      taskOrder: [...done.map((task) => task.taskId), failed.taskId, failedWithoutReason.taskId],
       tasks: {
-        ...approved.tasks,
+        ...Object.fromEntries(done.map((task) => [task.taskId, task])),
         [failed.taskId]: failed,
         [failedWithoutReason.taskId]: failedWithoutReason,
       },

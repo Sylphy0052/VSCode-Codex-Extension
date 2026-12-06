@@ -754,6 +754,11 @@ export function listTasks(run: TaskRun): OrchestratedTask[] {
     .filter((task): task is OrchestratedTask => task !== undefined);
 }
 
+/** 旧runの依存解決に残しているロードマップ完了済みタスクを、今回のタスク表示・集計から除く。 */
+export function listTasksForDisplay(run: TaskRun): OrchestratedTask[] {
+  return listTasks(run).filter((task) => task.completedInRoadmap !== true);
+}
+
 /** いま進めている工程（終わっても飛ばしてもいない最初の工程）。すべて終わっていれば`undefined`。 */
 export function currentStage(task: OrchestratedTask): TaskStage | undefined {
   return TASK_STAGES.find((stage) => {
@@ -869,7 +874,7 @@ function emptyStage(status: StageStatus): TaskStageRecord {
 }
 
 function newTask(draft: TaskDraft, executionId: string, at: string): OrchestratedTask {
-  // ロードマップで完了済みの子Issueは全工程を飛ばす（完了済みとして盤面に出し、依存を満たす）
+  // 旧計画に含まれるロードマップ完了済みの子Issueは全工程を飛ばし、依存を満たす
   const completed = draft.completedInRoadmap === true;
   const skipIssueStages = completed || draft.existingIssueNumber !== undefined;
   const issueStage = skipIssueStages ? 'skipped' : 'notStarted';
@@ -1735,7 +1740,7 @@ export function finishTaskRunIfDone(run: TaskRun, now: Date): TaskRun {
     return run;
   }
   const tasks = listTasksInScope(run);
-  if (tasks.length === 0 || !tasks.every(isTaskDone)) {
+  if (!tasks.every(isTaskDone) || (tasks.length === 0 && !isRoadmapScopeCompleted(run.roadmap))) {
     return run;
   }
   if (isReopenedWithoutProgress(run)) {
@@ -1744,6 +1749,17 @@ export function finishTaskRunIfDone(run: TaskRun, now: Date): TaskRun {
   const next: TaskRun = { ...run, finishedAt: now.toISOString() };
   delete next.reopenedAt;
   return next;
+}
+
+/** 範囲を絞った結果、初期計画から省いた完了済みの子Issueだけになった。 */
+function isRoadmapScopeCompleted(roadmap: TaskRunRoadmap | undefined): boolean {
+  if (roadmap?.scope === undefined || roadmap.scope.length === 0) {
+    return false;
+  }
+  const completed = new Set(
+    roadmap.snapshot.children.filter((child) => child.completed).map((child) => child.issueNumber),
+  );
+  return roadmap.scope.every((issueNumber) => completed.has(issueNumber));
 }
 
 /**

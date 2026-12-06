@@ -25,12 +25,13 @@ import {
 import {
   currentStage,
   DEPENDENCY_GATED_STAGES,
+  getTask,
   hasStarted,
   isTaskDone,
   isTaskOutOfScope,
   isTaskPlanApproved,
   isTaskRunActive,
-  listTasks,
+  listTasksForDisplay,
   planRequiresHumanApproval,
   TASK_RUN_TITLE_MAX_LENGTH,
   taskRunLabel,
@@ -366,10 +367,7 @@ function badgesFor(
   unmet: readonly string[],
 ): TaskRunKanbanBadge[] {
   if (isTaskDone(task)) {
-    // ロードマップで完了済みの子Issue（Issue #1623）は工程を通していないことを示す
-    return task.completedInRoadmap === true
-      ? [{ label: 'ロードマップで完了済み', tone: 'ok' }]
-      : [];
+    return [];
   }
   const gate = findOpenGate(task);
   if (gate !== undefined) {
@@ -485,7 +483,9 @@ function buildCard(
     summary: sanitizeInlineText(task.summary, SUMMARY_MAX_LENGTH),
     column: columnFor(run, task),
     badges: badgesFor(run, task, unmet),
-    dependsOn: task.dependsOn.map((taskId) => ({ taskId, satisfied: !unmet.includes(taskId) })),
+    dependsOn: task.dependsOn
+      .filter((taskId) => getTask(run, taskId)?.completedInRoadmap !== true)
+      .map((taskId) => ({ taskId, satisfied: !unmet.includes(taskId) })),
     issueNumber: task.issueNumber,
     pullRequest: task.pullRequest,
     canApproveMergeRetention:
@@ -646,7 +646,8 @@ export function buildTaskRunKanban(
     return { runs: summaries, run: undefined };
   }
   const columns = emptyColumns();
-  for (const task of listTasks(selected)) {
+  const tasks = listTasksForDisplay(selected);
+  for (const task of tasks) {
     const card = buildCard(selected, task, optimizeTrials?.get(task.taskId));
     columns[card.column].push(card);
   }
@@ -663,7 +664,7 @@ export function buildTaskRunKanban(
       engine: selected.engine,
       maxParallel: selected.maxParallel,
       planStatus: selected.planStatus,
-      optimizationApprovals: listTasks(selected).flatMap((task) =>
+      optimizationApprovals: tasks.flatMap((task) =>
         task.optimization === undefined
           ? []
           : [

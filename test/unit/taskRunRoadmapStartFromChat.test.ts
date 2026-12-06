@@ -107,6 +107,19 @@ describe('startRoadmapRunFromChat', () => {
     ],
   };
 
+  it('着手対象がなければ理由を返して盤面を開かない（#2307）', async () => {
+    h.importRoadmap.mockResolvedValue(twoChildren);
+    const message = '対象の子Issueはすべて完了済みのため、着手対象がありません。';
+    const { deps, raw } = makeDeps({
+      startRoadmapRun: vi.fn().mockResolvedValue({ ok: false, message }),
+    });
+    expect(await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [11, 12] })).toEqual({
+      accepted: false,
+      reason: message,
+    });
+    expect(raw.showRun).not.toHaveBeenCalled();
+  });
+
   it('範囲をControllerへ渡す（Issue #2221）', async () => {
     h.importRoadmap.mockResolvedValue(twoChildren);
     const { deps, controller } = makeDeps({ find: vi.fn(() => undefined) });
