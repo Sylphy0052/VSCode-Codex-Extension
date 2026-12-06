@@ -1560,7 +1560,7 @@ export function parseWebGptDiscussionToolArgs(
  * 1セッション用のhubで、`startRoadmapOrchestrator`が渡されているときだけ見せる。Orchestratorと
  * 工程セッション（タスク実行の会話）には渡さない（run内から別のrunを立てる再帰を防ぐため）。
  *
- * 起動前の確認は出さない。人の関門はKanbanの計画承認（runは`awaitingApproval`で始まる）。
+ * 起動前の確認は出さない。新規runは初回計画で成果と範囲を提案し、利用者がKanbanで承認する。
  */
 export const START_ROADMAP_ORCHESTRATOR_TOOL: McpToolDefinition = {
   name: 'start_roadmap_orchestrator',
@@ -1571,7 +1571,7 @@ export const START_ROADMAP_ORCHESTRATOR_TOOL: McpToolDefinition = {
     '調査だけ、質問への回答、ロードマップに載せない小さな修正では呼ばない。' +
     '同じロードマップIssueのrunが既にあれば新しく作らず、ロードマップを読み直させる' +
     '（中断中なら再開してから読み直させる）。一部の子Issueだけを頼まれたときは`issueNumbers`に' +
-    'その番号を渡す。ロードマップの計画区画が検証に落ちると起動しない。起動したrunの計画は承認待ちで始まり、' +
+    'その番号を渡す。ロードマップの計画区画が検証に落ちると起動しない。新規runは今回の成果と対象を初回計画で提案し、' +
     '利用者がKanbanで承認すると工程が進む。結果が`accepted: true`なら**このターンをすぐ終えること**。' +
     '`accepted: false`なら`reason`を利用者へ伝え、runは始まっていない。' +
     '利用者の意図からrunの目的が分かるときは`goal`に渡す。' +
@@ -1595,9 +1595,8 @@ export const START_ROADMAP_ORCHESTRATOR_TOOL: McpToolDefinition = {
         items: { type: 'integer', minimum: 1 },
         minItems: 1,
         description:
-          'このrunで着手する子Issueの番号（任意）。チェックリストにある番号だけを渡せる。外の子Issueは始めない。' +
-          '範囲内のIssueの依存先が範囲外で未完了なら、そのIssueは始まらない。省略すると新しいrunは全子Issue。' +
-          '既存のrunに渡すと範囲を置き換え、省略すると前回の範囲のままにする（着手済みのタスクは範囲に関係なく進める）。',
+          '初回計画で選べる子Issueの上限（任意）。チェックリストにある番号だけを渡せる。' +
+          '省略時は全未完了Issueが候補になる。着手する範囲はKanbanで承認する。',
       },
       goal: {
         type: 'object',

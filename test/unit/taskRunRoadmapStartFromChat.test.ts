@@ -130,6 +130,25 @@ describe('startRoadmapRunFromChat', () => {
     );
   });
 
+  it.each([false, true])(
+    '#2308: 同じIssue集合なら指定順が違っても既存runを開く（起動時競合=%s）',
+    async (raced) => {
+      h.importRoadmap.mockResolvedValue(twoChildren);
+      const roadmap = { selection: { limit: [11, 12] } };
+      const existing = { runId: 'r1', roadmap };
+      const setRoadmapScope = vi.fn(async () => ({ ok: false, message: '上限は変更できません' }));
+      const { deps } = makeDeps({
+        findRoadmapRun: vi.fn(() => (raced ? undefined : existing)),
+        startRoadmapRun: vi.fn(async () => ({ ok: true, runId: 'r1', reused: true })),
+        find: vi.fn(() => existing),
+        setRoadmapScope,
+      });
+      const result = await startRoadmapRunFromChat(deps, { ...input, issueNumbers: [12, 11] });
+      expect(result).toMatchObject({ accepted: true, runId: 'r1', reused: true });
+      expect(setRoadmapScope).not.toHaveBeenCalled();
+    },
+  );
+
   it('チェックリストに無い番号があれば起動しない（Issue #2221）', async () => {
     h.importRoadmap.mockResolvedValue(twoChildren);
     const { deps, controller } = makeDeps();

@@ -1,3 +1,4 @@
+import { seedLegacyRoadmapRun } from '../helpers/legacyRoadmapRun';
 import { describe, expect, it, vi } from 'vitest';
 import {
   TaskRunController,
@@ -110,7 +111,7 @@ async function startRun(
   h: ReturnType<typeof setup>,
   input: Parameters<TaskRunController['startRoadmapRun']>[0],
 ): Promise<string> {
-  const started = await h.controller.startRoadmapRun(input);
+  const started = await seedLegacyRoadmapRun(h.controller, input);
   if (!started.ok) {
     throw new Error(started.message);
   }
@@ -146,7 +147,11 @@ describe('propose_plan（範囲外のタスクと依存）', () => {
 
   it('初期計画が落ちた後に、範囲外の依存先を除いた計画を拒む', async () => {
     const h = setup((_root, n) => Promise.resolve(n === 103 ? undefined : 'open'));
-    const runId = await startRun(h, dependentInput);
+    const started = await seedLegacyRoadmapRun(h.controller, dependentInput, false);
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    const { runId } = started;
     expect(listTasks(h.store.find(runId)!)).toEqual([]);
     const dropped = await h.controller.proposePlan(runId, { tasks: [draft('a', 101)] });
     expect(dropped.ok).toBe(false);

@@ -370,6 +370,17 @@ function findDroppedOutOfScopeDependency(
     );
     if (missing.length > 0) {
       const list = missing.map((n) => `#${String(n)}`).join(', ');
+      if (run.roadmap?.selection !== undefined) {
+        const limit = run.roadmap.selection.limit;
+        const outsideLimit = missing.filter((n) => limit?.includes(n) === false);
+        const next =
+          listTasks(run).length > 0
+            ? '後続のIssueは新しいrunで計画してください。'
+            : outsideLimit.length > 0
+              ? '依存が上限外です。上限内で別の成果を選ぶか、上限を広げた新しいrunを計画してください。'
+              : `${list}も今回の対象に含めて提案し直してください。`;
+        return `#${String(issueNumber)}は範囲外の${list}に依存し、${list}は未完了です。${next}`;
+      }
       return (
         `#${String(issueNumber)}はロードマップの計画区画で範囲外の${list}に依存し、${list}は終わっていない。` +
         `依存を外すと待たずに始まるため、計画に${list}のタスクを残して依存を付ける。` +

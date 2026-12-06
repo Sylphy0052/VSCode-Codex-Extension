@@ -312,7 +312,13 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
     switch (message.type) {
       case 'approvePlan':
         // 承認者`human`を渡してよいのはこのメッセージの処理だけ（Issue #2106）
-        warnIfRejected(await controller.approvePlan(runId, undefined, 'human'));
+        warnIfRejected(
+          await controller.approvePlan(
+            runId,
+            typeof message.proposalId === 'string' ? message.proposalId : undefined,
+            'human',
+          ),
+        );
         return;
       case 'syncRoadmap': {
         const result = await controller.syncRoadmap(runId);
@@ -1115,10 +1121,70 @@ const script = `
     controls.appendChild(button('runを終える', '', function () { send('finishRun'); }));
   }
 
+  function renderRoadmapScope(run) {
+    const scope = run.roadmap.selection;
+    const box = el('div', 'plan-box');
+    if (scope.problem && !run.finished) {
+      box.appendChild(el('div', 'question-note', scope.problem));
+    }
+    if (scope.objective) {
+      box.appendChild(el('div', 'question-text', '今回の成果 ' + scope.objective));
+      box.appendChild(el('div', 'question-note', '合否条件 ' + scope.completionCriteria));
+      box.appendChild(el('div', 'question-note', '今回の対象 ' + scope.targets.map(function (target) {
+        return '#' + target.issueNumber + ' ' + target.title;
+      }).join(' / ')));
+      box.appendChild(el('div', 'question-note', '主な見送り理由 ' + scope.deferredReason));
+      if (scope.proposalId) {
+        const tasks = el('details');
+        tasks.open = true;
+        tasks.appendChild(el('summary', undefined, '実行するタスクの詳細'));
+        scope.targets.forEach(function (target) {
+          tasks.appendChild(el('div', 'question-text', '#' + target.issueNumber + ' ' + target.title));
+          tasks.appendChild(el('div', 'question-note', target.summary));
+          const criteria = el('ul');
+          target.acceptanceCriteria.forEach(function (criterion) {
+            criteria.appendChild(el('li', undefined, criterion));
+          });
+          tasks.appendChild(criteria);
+          if (target.dependsOn.length > 0) {
+            tasks.appendChild(el('div', 'question-note', '依存 ' + target.dependsOn.map(function (n) { return '#' + n; }).join(', ')));
+          }
+        });
+        box.appendChild(tasks);
+      }
+    } else if (!run.finished && !scope.problem) {
+      box.appendChild(el('div', 'question-text', 'Orchestratorが今回の成果と対象を計画中です。'));
+    }
+    if (scope.result) {
+      box.appendChild(el('div', 'question-text', scope.result));
+    }
+    const children = run.roadmap.children || [];
+    const details = el('details');
+    details.appendChild(el('summary', undefined, 'ロードマップ全体 ' + children.length + '件（完了' +
+      children.filter(function (child) { return child.completed; }).length + '件）'));
+    children.forEach(function (child) {
+      const dependencies = child.dependsOn.map(function (n) { return '#' + n; });
+      details.appendChild(el('div', 'question-note', (child.completed ? '完了 ' : '未完了 ') +
+        '#' + child.issueNumber + ' ' + child.title + (dependencies.length === 0 ? '' : ' / 依存 ' + dependencies.join(', '))));
+    });
+    box.appendChild(details);
+    if (scope.proposalId && !run.finished && !run.suspended) {
+      box.appendChild(button('計画を承認', 'primary', function () {
+        send('approvePlan', { proposalId: scope.proposalId });
+      }));
+    }
+    planEl.appendChild(box);
+  }
+
   function renderPlan(board) {
     planEl.replaceChildren();
     const run = board.run;
-    if (!run || run.finished || run.suspended) { return; }
+    if (!run) { return; }
+    if (run.roadmap && run.roadmap.selection) {
+      renderRoadmapScope(run);
+      if (run.roadmap.selection.proposalId || !run.roadmap.selection.objective) { return; }
+    }
+    if (run.finished || run.suspended) { return; }
     if (run.planStatus === 'approved') {
       // 自動承認（Issue #1554）のときだけ、判定理由を短く残す
       if (run.planReview && run.planReview.autoApproved) {

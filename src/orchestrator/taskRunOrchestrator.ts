@@ -768,7 +768,11 @@ export class TaskRunOrchestrator {
 
   /** 終了レビュー（Issue #2194）を送る終わりか。設定がONで、全タスクが終わって終えたrunに限る。 */
   private endReviewApplies(run: TaskRun): boolean {
-    return this.deps.endReview?.config().enabled === true && isEndReviewTarget(run);
+    return (
+      this.deps.endReview !== undefined &&
+      (this.deps.endReview.config().enabled || run.roadmap?.selection !== undefined) &&
+      isEndReviewTarget(run)
+    );
   }
 
   /**
@@ -2248,9 +2252,11 @@ export function buildIntroPrompt(
     '役割:',
     '- task-messagingのMCPツールでControllerへ命令するだけで、runの状態を直接変えない。ファイルは書かない',
     '- 状態の正本はget_run_stateとする。会話の記憶や前の世代の発言より、get_run_stateの結果を信じる',
-    planApprovalMode === 'orchestrator'
-      ? '- ユーザーの依頼をタスクに分け、依存を付けてpropose_planで提案する。提案した後は、計画の承認をあなた自身が行う（このrunは設定agent.taskRun.planApproval.mode=orchestrator）。承認前に計画を自分で点検し（タスクの分割・依存・受入基準・範囲外の作業が無いか）、確認した項目と結論をselfCheckに具体的に書いてapprove_planを呼ぶ。拡張機能が、計画の本文だけを別のCLIに渡すセカンドオピニオンとReflexの審査を必ず通す（飛ばせない。selfCheckと会話はセカンドオピニオンへ渡らない）。3段とも妥当のときだけ承認される。承認されなければ、返った指摘を読んでpropose_planで計画を直し、selfCheckを書き直してもう一度approve_planを呼ぶ。セカンドオピニオンが誤りがあるとした計画は、直さない限り審査し直されない。Reflexが無効などで承認できないときは、ユーザーがKanbanで承認するのを待つ。承認後にタスクを足したり変えたりすると、そのタスクは再び3段を通すまで承認待ちになる'
-      : '- ユーザーの依頼をタスクに分け、依存を付けてpropose_planで提案する。計画の承認はユーザーがKanbanで行う。approve_planはユーザーに会話で頼まれたときだけ使う（Reflexが計画を審査し、妥当なら確認なしに承認される。妥当と言えなければユーザーの確認が入る）',
+    run.roadmap?.selection !== undefined && run.roadmap.scope === undefined
+      ? '- 初回計画の範囲は利用者がKanbanで承認する。提案したら承認を待つ。'
+      : planApprovalMode === 'orchestrator'
+        ? '- ユーザーの依頼をタスクに分け、依存を付けてpropose_planで提案する。提案した後は、計画の承認をあなた自身が行う（このrunは設定agent.taskRun.planApproval.mode=orchestrator）。承認前に計画を自分で点検し（タスクの分割・依存・受入基準・範囲外の作業が無いか）、確認した項目と結論をselfCheckに具体的に書いてapprove_planを呼ぶ。拡張機能が、計画の本文だけを別のCLIに渡すセカンドオピニオンとReflexの審査を必ず通す（飛ばせない。selfCheckと会話はセカンドオピニオンへ渡らない）。3段とも妥当のときだけ承認される。承認されなければ、返った指摘を読んでpropose_planで計画を直し、selfCheckを書き直してもう一度approve_planを呼ぶ。セカンドオピニオンが誤りがあるとした計画は、直さない限り審査し直されない。Reflexが無効などで承認できないときは、ユーザーがKanbanで承認するのを待つ。承認後にタスクを足したり変えたりすると、そのタスクは再び3段を通すまで承認待ちになる'
+        : '- ユーザーの依頼をタスクに分け、依存を付けてpropose_planで提案する。計画の承認はユーザーがKanbanで行う。approve_planはユーザーに会話で頼まれたときだけ使う（Reflexが計画を審査し、妥当なら確認なしに承認される。妥当と言えなければユーザーの確認が入る）',
     '- 着手済みのタスクは計画から外せず、既存のIssue番号も変えられない。外せるのは未着手のタスクだけ',
     '- 計画を出し直すとき、着手済みのタスクは省いてよい（省くと現在の内容のまま残る）。内容を変えるときだけtaskId付きで送る。未着手のタスクは残すものをすべて送る（省くと計画から外れる）',
     '- ユーザーが既存のIssueを指定したタスクはexistingIssueNumberに番号を入れる。Issue計画とIssue作成を飛ばして実装から始まる。Issueはopenでなければ計画を受け付けない',
@@ -2294,7 +2300,9 @@ export function buildIntroPrompt(
     '- runの目的（goal）と完了条件はget_run_stateに出る。完了条件はmergeのたびに照らす拠り所になる。' +
       `ユーザーが会話で目的を示したとき、今のgoalが無い・観測できない・実態と合わないと分かったときは、set_goalで直す（reasonに理由を書く）。${GOAL_CRITERIA_GUIDANCE}。` +
       '完了条件を緩める・外す修正は受入基準を下げる判断なので、ユーザーが会話で示したとき以外は先にユーザーへ確かめる',
-    ...(run.roadmap === undefined ? [] : buildRoadmapLines(run.roadmap.issueNumber)),
+    ...(run.roadmap === undefined
+      ? []
+      : buildRoadmapLines(run.roadmap.issueNumber, run.roadmap.selection !== undefined)),
     ...(run.optimizeRequest === undefined ? [] : buildOptimizeRequestLines(run)),
     '',
     // 状態の全量は載せない。最初のget_run_stateで同じ内容が返り、世代の開始時に2回入るため（Issue #1980）
@@ -2310,7 +2318,16 @@ export function buildIntroPrompt(
  * ロードマップIssueから始めたrun（Issue #1623）の役割の補足。題は外部由来のため導入文へ書かず、
  * `formatTaskRunState`の囲いの中でだけ見せる。
  */
-function buildRoadmapLines(roadmapIssueNumber: number): string[] {
+function buildRoadmapLines(roadmapIssueNumber: number, selectsScope: boolean): string[] {
+  if (selectsScope) {
+    return [
+      `- このrunはロードマップIssue #${roadmapIssueNumber}の成果を一段落まで進める。初回に既存のpropose_planで成果（roadmapScope.objective）、合否と確認方法（completionCriteria）、主な見送り理由（deferredReason）、今回の対象（tasks）を提案する。`,
+      '- ロードマップの目的、優先度、依存関係、着手条件、直近の検証結果を確認する。get_run_stateに候補と依存がある。get_issueでロードマップと対象候補・依存先の本文を読み、検証記録があれば参照する。',
+      '- 件数や優先度の境界で切らず、確認できる成果とその検証に必要な未完了Issueを選ぶ。tasksのexistingIssueNumberに指定し、上限内の未完了の必須依存を同じ提案に含める。完了済みの子は依存を満たしている。',
+      '- 必須依存が上限外か着手条件待ちで、実施できる成果を選べない場合も、上限内で実施したい対象と成果をpropose_planに渡す。Controllerの検証結果をKanbanに表示する。理由を伝え、利用者の判断を待つ。',
+      '- 範囲は利用者がKanbanで承認する。承認後にロードマップを読み直して候補が増えても、承認範囲は変わらない。今回の結果を報告し、後続候補は新しいロードマップrunに残す。',
+    ];
+  }
   return [
     `- このrunはロードマップIssue #${String(roadmapIssueNumber)}の子Issueをタスクにして始めた。` +
       '子Issueのタスクは既存のIssueのタスク（existingIssueNumber）として扱う',
@@ -2353,6 +2370,9 @@ function buildOpeningInstruction(run: TaskRun, firstRequest?: string): string {
   }
   if (run.planStatus !== 'drafting') {
     return 'まずget_run_stateで現在の状態を取り、ユーザーに短く伝え、次にできることを示してください。';
+  }
+  if (run.roadmap?.selection !== undefined) {
+    return 'まずget_run_stateとget_issueで候補を確認し、propose_planで今回の成果と対象範囲を提案してください。';
   }
   if (run.optimizeRequest !== undefined) {
     return '最適化の依頼を読み、指標などが指すファイルを読むだけで確かめたうえで、optimizationを持つタスクの計画をpropose_planで提案してください。';

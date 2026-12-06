@@ -11,6 +11,7 @@ import {
   type OwnRoadmapChanges,
   type RoadmapChangeDraft,
 } from './taskRunRoadmap';
+import { resolveRoadmapScope } from './taskRunRoadmapScope';
 import {
   getTask,
   listTasks,
@@ -120,6 +121,7 @@ export class TaskRunRoadmapFollower {
       }
     }
     if (
+      next.roadmap.selection === undefined &&
       next.planStatus === 'approved' &&
       (prev.planStatus !== 'approved' || planKey(prev) !== planKey(next))
     ) {
@@ -178,16 +180,31 @@ export class TaskRunRoadmapFollower {
     const drafts = diffRoadmapSnapshots(before, after, ownRoadmapChanges(run));
     const snapshotChanged = snapshotKey(before) !== snapshotKey(after);
     if (snapshotChanged || drafts.length > 0 || warnings.length > 0) {
-      await this.deps.updateRun(runId, (r) =>
-        r.roadmap === undefined
-          ? r
-          : withRoadmapNotices(
-              { ...r, roadmap: { ...r.roadmap, snapshot: after } },
-              [...drafts, ...warnings.map((body) => ({ kind: 'warning' as const, body }))],
-              this.deps.now(),
-              () => this.deps.newId(),
-            ),
-      );
+      await this.deps.updateRun(runId, (r) => {
+        const roadmap = r.roadmap;
+        if (roadmap === undefined) {
+          return r;
+        }
+        const selection = roadmap.selection;
+        const updated = { ...r, roadmap: { ...roadmap, snapshot: after } };
+        const proposal = roadmap.scope === undefined ? selection?.proposal : undefined;
+        if (snapshotChanged && proposal !== undefined) {
+          const resolved = resolveRoadmapScope(updated, proposal.tasks);
+          updated.planStatus = 'drafting';
+          updated.roadmap.selection = {
+            ...(selection?.limit === undefined ? {} : { limit: selection.limit }),
+            problem:
+              'ロードマップが変わりました。今回の対象範囲を選び直してください。' +
+              (resolved.ok ? '' : resolved.message),
+          };
+        }
+        return withRoadmapNotices(
+          updated,
+          [...drafts, ...warnings.map((body) => ({ kind: 'warning' as const, body }))],
+          this.deps.now(),
+          () => this.deps.newId(),
+        );
+      });
     }
     return {
       ok: true,
@@ -216,7 +233,11 @@ export class TaskRunRoadmapFollower {
 
   private async writePlan(runId: string): Promise<void> {
     const run = this.deps.find(runId);
-    if (run?.roadmap === undefined || run.planStatus !== 'approved') {
+    if (
+      run?.roadmap === undefined ||
+      run.roadmap.selection !== undefined ||
+      run.planStatus !== 'approved'
+    ) {
       return;
     }
     const { snapshot } = run.roadmap;
@@ -341,6 +362,7 @@ function ownRoadmapChanges(run: TaskRun): OwnRoadmapChanges {
       ),
     ]),
     scope: run.roadmap?.scope,
+    fixedScope: run.roadmap?.selection !== undefined && run.roadmap.scope !== undefined,
   };
 }
 
