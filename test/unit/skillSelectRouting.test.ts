@@ -33,6 +33,24 @@ describe('Reflexのskill選択を省く境界', () => {
       name: 'review',
       path: review.key,
     });
+    expect(findExplicitCodexSkill('$review かんたんに見て', [review])?.name).toBe('review');
+    const qualified = { ...review, name: 'team.review' };
+    expect(findExplicitCodexSkill('$team.review この差分', [qualified])).toEqual({
+      name: qualified.name,
+      path: qualified.key,
+    });
+  });
+
+  it.each([
+    '$review は使わないで、変更をコミットして',
+    '$review を使わずにコミットして',
+    '$review は実行しないで、コミットして',
+    '$review について説明して',
+    '$review かコミットか判断して',
+    '$review is not needed. Commit the changes.',
+  ])('先頭のskill名への言及を明示選択と見なさない: %s', (text) => {
+    expect(findExplicitCodexSkill(text, [review])).toBeUndefined();
+    expect(shouldSelectSkill(text, true)).toBe(true);
   });
 
   it('同名、無効、未知、複数指定は従来判定へ戻す', () => {

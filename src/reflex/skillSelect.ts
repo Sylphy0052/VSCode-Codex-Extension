@@ -51,6 +51,13 @@ const SKILL_NONE = 'なし';
  */
 const SKILL_NAME_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/u;
 
+// 先頭の名前について否定・比較・質問を続ける文は、名前を指定する構文と区別する。
+const SKILL_REFERENCE_CONTINUATIONS = [
+  /^(?:ではなく|じゃなく|以外|について|に関して|か(?:どうか|[^\p{Script=Hiragana}])|または|もしくは)/u,
+  /^(?:は|を|が|の)?\s*(?:使わ|使うな|使用しな|使用せ|実行しな|実行せ|呼ばな|呼び出さ|選ばな|不要|要らな|いらな|なし|無し|必要|代わり)/u,
+  /^(?:is\s+not|isn't|not|or|versus|vs|instead)\b/iu,
+];
+
 export interface SkillCandidate {
   name: string;
   description: string;
@@ -89,8 +96,12 @@ export function findExplicitCodexSkill(
   text: string,
   skills: readonly SkillView[],
 ): CodexSkillInput | undefined {
-  const name = /^\$([a-zA-Z0-9_:-]{1,64})(?:\s[^$]*)?$/u.exec(text.trim())?.[1];
-  if (name === undefined) {
+  const [, name, request = ''] = /^\$([^\s$]+)(?:\s+([^$]*))?$/u.exec(text.trim()) ?? [];
+  if (
+    name === undefined ||
+    !SKILL_NAME_PATTERN.test(name) ||
+    SKILL_REFERENCE_CONTINUATIONS.some((pattern) => pattern.test(request))
+  ) {
     return undefined;
   }
   const [match, duplicate] = skills.filter((skill) => skill.enabled && skill.name === name);
