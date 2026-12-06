@@ -2693,20 +2693,25 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /** 非同期の下書き作成中にタブが切り替わっても、最初の会話を追記先にする。 */
-  getActiveComposerDraftTarget(cwd: string): ((text: string) => boolean) | undefined {
+  getActiveComposerDraftTarget(
+    cwd: string,
+  ): { title: string; insert: (text: string) => boolean } | undefined {
     const entry = this.active;
     if (entry === undefined || entry.cwd !== cwd || entry.panel === undefined || entry.inputLock) {
       return undefined;
     }
-    return (text) => {
-      if (entry.disposed || entry.cwd !== cwd || entry.panel === undefined || entry.inputLock) {
-        return false;
-      }
-      if (this.active === entry) {
-        this.showPanel(entry, false);
-      }
-      this.queueComposerText(entry, text);
-      return true;
+    return {
+      title: entry.panel.title,
+      insert: (text) => {
+        if (entry.disposed || entry.cwd !== cwd || entry.panel === undefined || entry.inputLock) {
+          return false;
+        }
+        if (this.active === entry) {
+          this.showPanel(entry, false);
+        }
+        this.queueComposerText(entry, text);
+        return true;
+      },
     };
   }
 
