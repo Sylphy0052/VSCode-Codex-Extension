@@ -42,7 +42,13 @@ export function buildHandoffAcceptanceInstruction(
   handoffId: string,
   withChecklist = false,
 ): string {
-  const steps = ['「前セッションでやったこと / 未解決・未履行 / これからやること」の3点を出す'];
+  const steps: string[] = [];
+  if (withChecklist) {
+    steps.push(
+      '現在有効な指示で旧ログの照合を求められたら、系列ファイルを検索してから結果を報告する',
+    );
+  }
+  steps.push('「前セッションでやったこと / 未解決・未履行 / これからやること」の3点を出す');
   if (withChecklist) {
     steps.push(
       '「引き継ぎ系列のユーザー発話」から確認一覧を出す。「現在有効な指示」「撤回・置換された指示」「曖昧な指示」の3つに分け、各項目に出典のU ID（例: U3）を付ける。確認一覧はファイルに保存しない',
