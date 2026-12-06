@@ -12,7 +12,7 @@
 | 拡張のMCP       | 通常のタスクrun登録を使うローカルHTTP MCPで`get_run_state`を公開。初回は両版で空の引数。対象タスクの追加取得と全件取得はモデルが選ぶ                                                                                         |
 | Codexネイティブ | 明示的な全件応答をファイルに固定し、最初に`cat`で読む。両版で同じファイルを使い、Codexが必要に応じて同じファイルを再読取する。MCPを登録しない対照経路                                                                        |
 
-採点にはモデルを起動せず、試行後のJSONを固定解と照合する。初回読取に続く完了済みの読取を追加回数とし、ステータスと終了コードも記録する。累計入力はCLIの`turn.completed.usage.input_tokens`を使い、追加読取を伴う入力とキャッシュ済み入力を含める。セッション間の再試行は、失敗を含めて試行ごとの値を加算する。CLIが報告しない内部の再試行とトークンは観測できない。
+採点にはモデルを起動せず、試行後のJSONを固定解と照合する。初回読取に続く完了済みの読取を追加回数とし、ステータスと終了コードも記録する。表の入力はCLIの`turn.completed.usage.input_tokens`の取得値で、追加読取を伴う入力とキャッシュ済み入力を含める。セッション間の再試行は、失敗を含めて試行ごとの取得値を加算する。試行内の再送とその消費には欠測がある。観測範囲は「S8 試行内の再送と使用量」に記す。
 
 ## 課題と正解
 
@@ -67,6 +67,26 @@
 | ネイティブ・全件 |            1/1 → 1/1 |          85,942 → 96,118 |                        1 → 1 |
 
 MCP部分読取の失敗・再試行込みの増減は、最初の計測と再計測で逆転した。全件照合では増加を再確認した。ネイティブ部分読取の不一致4件は再計測でも同じ表記差だけだった。ネイティブ用ファイルのハッシュも両課題で最初の計測と一致した。いずれの経路も展開は保留する。
+
+### S8 試行内の再送と使用量
+
+既存の24試行（初回比較12、独立レビュー12）の保存ログを再集計した。各版は比較ごとに6試行で、全件でCLIのターン入力を取得した。各課題の取得値は、再送も含めた入力総量の下限として扱う。保存ログにはリクエスト単位の診断トレースとスレッドIDがなく、当時の試行内の再送回数、再送分の入力、消費は欠測のまま残る。
+
+| 計測         | 基準版の取得入力（トークン） | 短縮版の取得入力（トークン） | 試行内の再送回数・消費 |
+| ------------ | ---------------------------: | ---------------------------: | ---------------------- |
+| 初回比較     |                      494,449 |                      546,912 | 欠測                   |
+| 独立レビュー |                      494,219 |                      521,935 | 欠測                   |
+
+- CLIの`turn.completed.usage`はApp Serverの`thread/tokenUsage/updated`の最終累計を返す。通知が一度もなければ既定のゼロ値を返すため、ゼロ値だけで未消費を確認できない。公開される再接続通知には試行別の使用量が付かず、リリース版は条件により初回WebSocket再接続通知も省く。ターンの終了コードと使用量から試行内の再送回数は求められない。[CLIのJSONL変換](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs)・[再送処理](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/responses_retry.rs)
+- CLIの診断トレースは、クライアントが記録したHTTP・ストリームの再送を`codex.retry`の層・操作・番号で確認できる。再送予定を待機前に記録するため、その行だけで次のリクエスト送信完了までは確認できない。トークン数は使用量付きの`response.completed`で得られ、失敗や切断で完了イベントを受け取れなかったリクエストとサービス内部の再試行には使用量を割り当てられない。[再送トレース](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/codex-client/src/retry.rs)・[リクエストと完了イベントの計測](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/otel/src/events/session_telemetry.rs)
+- ChatGPTの使用量画面で確認できるのはアカウントやチャットなどの集計単位。App Serverの`account/usage/read`でスレッドを指定した場合も、取得できるのはモデル・推論・速度別の推定集計で、リクエストや再送番号との対応はない。取得経路が利用できない場合は`threadUsage`が`null`になる。[ChatGPTの使用量](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)・[App Serverの使用量スキーマ](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server-protocol/schema/json/v2/GetAccountTokenUsageResponse.json)
+
+2026-12-07に同じCLI・モデル・推論設定とChatGPTログインを使い、ツールなしの固定入力`Reply with OK only. Do not use tools.`で観測経路を1回確認した。比較試行とは別に、空の作業ディレクトリで`codex exec --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check -s read-only -m gpt-6.2-sol -c 'model_reasoning_effort="medium"' --json`を実行した。`RUST_LOG=error,codex_otel.trace_safe=trace,codex_otel.log_only=info`を設定し、`otel.log_user_prompt=false`と`otel.log_sse_deltas=false`を指定した。診断の件数は`trace_safe`側だけを数え、同じイベントを出す`log_only`側との二重計上を避けた。
+
+- 正答`OK`、終了コード0。CLIの入力24,888、キャッシュ済み入力7,296、出力5は診断の完了イベント1件と一致した。別の完了イベントに入力2・出力0があり、ターン集計には含まれなかった。成功したWebSocketリクエストの診断は2行で、`codex.retry`の該当行はなかった。完了イベントの差分やリクエスト数を再送数としては扱わない。CLIは推論の前に`generate=false`で接続を準備する経路も持つ。[WebSocket接続準備](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/client.rs)
+- `thread.started`のIDを同じログインのApp Serverへ渡し、`account/usage/read`を照会した。応答は`threadUsage: null`で、24,888トークンと照合できるアカウント側の値は取得できなかった。診断に現れない再送の有無と消費、別の完了イベントの課金有無は不明。
+
+全件照合の追加読取増と取得入力の増加を根拠に、展開保留を維持する。観測下限の差から再送込みの総入力や課金の増減は判定できない。再開時は両版で同じ入力・設定を使い、ターン出力、クライアントの試行記録、同一リクエストを識別できるサービス側使用量を揃える。切断や失敗の試行も使用量に結び付け、正答と追加読取を確認した上で、累計入力を比較する。試行単位の使用量が取れない間は、取得値と欠測を記録して展開を保留する。
 
 ## 再現
 
