@@ -20,7 +20,8 @@ const GITHUB_TARGET = /^\/([^/]+\/[^/]+)\/(issues|pull)\/(\d+)(?:\/|$)/u;
 const GITLAB_TARGET = /^\/(.+)\/-\/(issues|merge_requests)\/(\d+)(?:\/|$)/u;
 const SHORT_TARGET =
   /(?<![\w./@#!-])(?:(?<label>issue|pr|mr)[ \t]*(?<mark>[#!])?|(?:(?<path>[\w.-]+(?:\/[\w.-]+)+))?(?<shortMark>[#!]))(?<number>\d+)(?![\w/#!-]|\.\d)/giu;
-const THIS_TARGET = /(?:この|同じ)(Issue|PR|MR)(?![A-Za-z\d])/giu;
+const THIS_TARGET =
+  /(?:この|同じ)(Issue|PR|MR)(?![A-Za-z\d])(?:[ \t]*(以外|を除|(?:で(?:は|も)?|じゃ)(?:なく|ない|ありません)|と(?:は|も)?(?:別|異な|違)))?/giu;
 
 function repository(forge: ForgeHost, host: string, path: string): Repository | undefined {
   const normalized = path.replace(/\.git$/u, '');
@@ -145,20 +146,28 @@ export function sessionWorkTarget(
         }
         return ' ';
       })
-      .replace(THIS_TARGET, (_match: string, kind: string) => {
-        mentioned = true;
-        mentions.push(kind.toLowerCase() as TargetKind);
+      .replace(THIS_TARGET, (_match: string, kind: string, exclusion: string | undefined) => {
+        if (exclusion === undefined) {
+          mentioned = true;
+          mentions.push(kind.toLowerCase() as TargetKind);
+        } else {
+          unresolved = true;
+        }
         return ' ';
       });
     unresolved ||= hasWorkReference(remaining);
     return mentioned;
   };
   const userMentioned = scan(user);
-  const userIdentifiedTarget = targets.length > 0 || userMentioned;
+  if (userMentioned) {
+    if (previous === undefined) return undefined;
+    targets.push(previous);
+  }
+  if (targets.length === 0) return undefined;
   scan(assistant);
-  if (unresolved || !userIdentifiedTarget) return undefined;
-  const target = targets[0] ?? (userMentioned ? previous : undefined);
-  return target !== undefined &&
+  const target = targets[0];
+  return !unresolved &&
+    target !== undefined &&
     targets.every((other) => sameSessionWorkTarget(target, other)) &&
     mentions.every((kind) => kind === target.kind)
     ? target

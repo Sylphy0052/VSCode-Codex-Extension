@@ -353,6 +353,9 @@ describe('同じ対象への追記', () => {
       1,
     ],
     ['再言及', user('このIssueに追記'), agent('完了しました'), 0],
+    ['除外', user('このIssue以外を調べて'), agent('完了しました'), 1],
+    ['否定', user('このIssueではなく別件を調べて'), agent('完了しました'), 1],
+    ['別件', user('このIssueとは別の作業を調べて'), agent('完了しました'), 1],
     ['別repo', user('https://github.com/acme/another/issues/41'), agent('完了しました'), 1],
     ['別番号', user('https://github.com/acme/project/issues/42'), agent('完了しました'), 1],
     ['別種別', user('https://github.com/acme/project/pull/41'), agent('完了しました'), 1],
@@ -401,6 +404,59 @@ describe('同じ対象への追記', () => {
         items: [first, continuation],
       },
     );
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  const otherRepoUrl = 'https://github.com/acme/another/issues/41';
+  it.each([
+    [`このIssueと ${otherRepoUrl} を比較`, '確認しました'],
+    ['このIssueを確認', `${otherRepoUrl} を確認しました`],
+  ])('再言及と別リポジトリが混ざるターンからは対象を記憶しない: %s', async (message, response) => {
+    const target = new SessionAutoNameTarget();
+    const run = vi.fn(async (): Promise<HeadlessOutcome> => ({
+      ok: true,
+      text: '{"issue": 41, "slug": "名前"}',
+    }));
+    const deps = { provider: 'codex' as const, executable: 'codex', run };
+    const input = { sessionId: 'thread', cwd: undefined, currentName: undefined, items: [first] };
+    const previous = await target.suggest(deps, input);
+    if (previous === undefined) throw new Error('初回の名前を取得できない');
+    target.remember(input.sessionId, previous);
+
+    const items = [first, user(message), agent(response)];
+    const next = await target.suggest(deps, { ...input, currentName: previous.name, items });
+    if (next === undefined) throw new Error('複数対象のターンで命名が省略された');
+    target.remember(input.sessionId, next);
+    run.mockClear();
+
+    await target.suggest(deps, {
+      ...input,
+      currentName: next.name,
+      items: [...items, user(otherRepoUrl)],
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('名前の判定を挟まなかったターンがあるときは再言及の対象を推定しない', async () => {
+    const target = new SessionAutoNameTarget();
+    const run = vi.fn(async (): Promise<HeadlessOutcome> => ({
+      ok: true,
+      text: '{"issue": 41, "slug": "名前"}',
+    }));
+    const deps = { provider: 'codex' as const, executable: 'codex', run };
+    const input = { sessionId: 'thread', cwd: undefined, currentName: undefined, items: [first] };
+    const previous = await target.suggest(deps, input);
+    if (previous === undefined) throw new Error('初回の名前を取得できない');
+    target.remember(input.sessionId, previous);
+
+    const intervening = [first, user('#42 を確認'), agent('確認しました')];
+    expect(shouldAutoName(intervening)).toBe(false);
+    run.mockClear();
+    await target.suggest(deps, {
+      ...input,
+      currentName: previous.name,
+      items: [...intervening, user(`このIssueと https://github.com/acme/project/issues/41 を比較`)],
+    });
     expect(run).toHaveBeenCalledTimes(1);
   });
 });
