@@ -1253,7 +1253,7 @@ describe('ChatViewManager', () => {
     const laterPanel = __mock.lastCreatedPanel();
     const draft = { type: 'insertComposerText', text: '診断と定義先' };
 
-    expect(insert?.(draft.text)).toBe(true);
+    expect(insert?.insert(draft.text)).toBe(true);
     expect(originalPanel?.visible).toBe(false);
     expect(originalPanel?.webview.sent).not.toContainEqual(draft);
     expect(laterPanel?.webview.sent).not.toContainEqual(draft);

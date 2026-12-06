@@ -1,14 +1,13 @@
-import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { buildSelectionPayload, computeSelectionLineRange } from '../util/editorSelection';
 import type { ChatViewManager } from './chatView';
+import { chooseRelatedContext } from './relatedContext';
 
 const INSERT_DIAGNOSTIC = 'codex.insertDiagnosticDraft';
+const INSERT_RELATED_CONTEXT = 'codex.insertRelatedContext';
 const MAX_CODE_LINES = 12;
 const MAX_CODE_CHARS = 4000;
 const MAX_MESSAGE_CHARS = 1600;
-const MAX_DEFINITION_SITES = 3;
-const DEFINITION_TIMEOUT_MS = 1500;
 
 export function registerDiagnosticDraft(
   context: vscode.ExtensionContext,
@@ -84,26 +83,89 @@ export function registerDiagnosticDraft(
         }
 
         const cwd = folder.uri.fsPath;
-        const insertInActiveChat = chat.getActiveComposerDraftTarget(cwd);
-        const definitions = await findDefinitionSites(document, diagnostic.range, folder);
-        const current = findDiagnostic();
-        if (current === undefined) {
+        const target = chat.getActiveComposerDraftTarget(cwd);
+        const selected = await chooseRelatedContext(
+          document,
+          document.validateRange(diagnostic.range).start,
+          folder,
+          target?.title ?? '新しいCodex会話',
+          () => findDiagnostic() !== undefined,
+        );
+        const current = selected === undefined ? undefined : findDiagnostic();
+        if (current === undefined || selected === undefined) {
           return;
         }
-        const draft = buildDraft(document, current, definitions);
-        if (insertInActiveChat?.(draft)) {
-          return;
-        }
-        const threadId = await chat.openNew(cwd);
-        if (threadId === undefined) {
-          return;
-        }
-        if (findDiagnostic() !== undefined && !chat.insertComposerDraft(threadId, draft)) {
-          void vscode.window.showInformationMessage('Codexの入力欄に診断を追加できませんでした');
-        }
+        const diagnosticDraft = buildDraft(document, current);
+        const draft =
+          selected.length === 0
+            ? diagnosticDraft
+            : `${diagnosticDraft}\n\n${formatRelatedContext(selected)}`;
+        await insertDraft(chat, cwd, target, draft, () => findDiagnostic() !== undefined);
       },
     ),
+    vscode.commands.registerCommand(INSERT_RELATED_CONTEXT, async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (editor === undefined || editor.document.uri.scheme !== 'file') {
+        return;
+      }
+      const { document, selection } = editor;
+      const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+      if (folder === undefined) {
+        return;
+      }
+      const cwd = folder.uri.fsPath;
+      const target = chat.getActiveComposerDraftTarget(cwd);
+      const version = document.version;
+      const isCurrent = () => {
+        if (!document.isClosed && document.version === version) {
+          return true;
+        }
+        void vscode.window.showInformationMessage(
+          'コードが更新されました。候補を検索し直してください',
+        );
+        return false;
+      };
+      const selected = await chooseRelatedContext(
+        document,
+        selection.start,
+        folder,
+        target?.title ?? '新しいCodex会話',
+        isCurrent,
+      );
+      if (selected === undefined || !isCurrent()) {
+        return;
+      }
+      if (selected.length > 0) {
+        await insertDraft(chat, cwd, target, formatRelatedContext(selected), isCurrent);
+      } else {
+        // 未選択での確定も、候補が得られなかった場合も、入力欄に何も加えない。
+        void vscode.window.showInformationMessage('添付する定義・関連テストがありません');
+      }
+    }),
   );
+}
+
+function formatRelatedContext(sections: readonly string[]): string {
+  return `添付を使い、不足分は参照をたどって確認。\n${sections.join('\n\n')}`;
+}
+
+async function insertDraft(
+  chat: ChatViewManager,
+  cwd: string,
+  target: ReturnType<ChatViewManager['getActiveComposerDraftTarget']>,
+  draft: string,
+  isCurrent: () => boolean,
+): Promise<void> {
+  if (target !== undefined) {
+    if (!target.insert(draft)) {
+      void vscode.window.showInformationMessage('選択したCodex会話の入力欄に追加できませんでした');
+    }
+    return;
+  }
+  const id = await chat.openNew(cwd);
+  if (id !== undefined && isCurrent() && !chat.insertComposerDraft(id, draft)) {
+    void vscode.window.showInformationMessage('Codexの入力欄に追加できませんでした');
+  }
 }
 
 function diagnosticKey(diagnostic: vscode.Diagnostic): string {
@@ -120,66 +182,7 @@ function diagnosticKey(diagnostic: vscode.Diagnostic): string {
   ]);
 }
 
-async function findDefinitionSites(
-  document: vscode.TextDocument,
-  range: vscode.Range,
-  folder: vscode.WorkspaceFolder,
-): Promise<string[]> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let definitions: readonly (vscode.Location | vscode.LocationLink)[] | undefined;
-  try {
-    definitions = await Promise.race([
-      vscode.commands.executeCommand<readonly (vscode.Location | vscode.LocationLink)[]>(
-        'vscode.executeDefinitionProvider',
-        document.uri,
-        document.validateRange(range).start,
-      ),
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), DEFINITION_TIMEOUT_MS);
-      }),
-    ]);
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
-
-  const paths = new Set<string>();
-  for (const definition of definitions ?? []) {
-    const isLink = 'targetUri' in definition;
-    const uri = isLink ? definition.targetUri : definition.uri;
-    if (uri.scheme !== 'file') {
-      continue;
-    }
-    const relative = path.relative(folder.uri.fsPath, uri.fsPath);
-    if (
-      relative === '' ||
-      relative === '..' ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    ) {
-      continue;
-    }
-    const target = isLink
-      ? (definition.targetSelectionRange ?? definition.targetRange)
-      : definition.range;
-    const displayPath = relative
-      .split(path.sep)
-      .join('/')
-      .replace(/[\r\n]/gu, ' ');
-    paths.add(`${displayPath}:${target.start.line + 1}`);
-    if (paths.size === MAX_DEFINITION_SITES) {
-      break;
-    }
-  }
-  return [...paths];
-}
-
-function buildDraft(
-  document: vscode.TextDocument,
-  diagnostic: vscode.Diagnostic,
-  definitions: readonly string[],
-): string {
+function buildDraft(document: vscode.TextDocument, diagnostic: vscode.Diagnostic): string {
   const { start, end } = document.validateRange(diagnostic.range);
   const lines = computeSelectionLineRange(start.line, end.line, end.character);
   const lastLine = Math.min(lines.endLine, lines.startLine + MAX_CODE_LINES - 1);
@@ -198,11 +201,10 @@ function buildDraft(
   const suffix =
     codeRange.end.isBefore(last) || lastLine < lines.endLine ? '\n（以降のコードを省略）' : '';
   const message = excerpt(diagnostic.message, MAX_MESSAGE_CHARS);
-  const definitionList = definitions.length ? `\n定義先:\n${definitions.join('\n')}` : '';
   return buildSelectionPayload(
     vscode.workspace.asRelativePath(document.uri, false),
     lines,
-    `診断: ${message}${definitionList}\n該当コード:\n${prefix}${snippet}${suffix}`,
+    `診断: ${message}\n該当コード:\n${prefix}${snippet}${suffix}`,
   );
 }
 

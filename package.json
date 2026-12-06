@@ -183,6 +183,11 @@
           "group": "9_agent@1"
         },
         {
+          "command": "codex.insertRelatedContext",
+          "when": "resourceScheme == file",
+          "group": "9_agent@1.1"
+        },
+        {
           "command": "agent.localReview.send",
           "when": "editorHasSelection && agent.localReviewActive",
           "group": "9_agent@2"
@@ -625,6 +630,11 @@
         "command": "agent.sendSelectionToChat",
         "title": "Agentへ送る",
         "category": "Agent"
+      },
+      {
+        "command": "codex.insertRelatedContext",
+        "title": "関連する定義・テストを入力欄に追加…",
+        "category": "Codex"
       },
       {
         "command": "agent.attention.open",
