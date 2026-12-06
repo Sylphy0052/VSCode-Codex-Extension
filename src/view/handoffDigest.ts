@@ -617,18 +617,6 @@ export function renderHandoffDigest(digest: HandoffDigest): string[] {
     '最後の自動圧縮より後だけを、拡張機能がtranscriptから機械的に抜き出したもの。要約ではない。ここに無いことは下の抽出コマンドで読む。',
   );
   lines.push('');
-  lines.push('### 最後の自動圧縮の要約');
-  lines.push('');
-  if (digest.compactSummary !== undefined) {
-    lines.push(fenceText(digest.compactSummary));
-  } else if (digest.compactSummaryUnreadable) {
-    lines.push(
-      '自動圧縮は走っているが、要約は暗号化された形でしか残っておらず読めない。圧縮より前の経緯は下の発話と抽出コマンドから辿る。',
-    );
-  } else {
-    lines.push(NONE);
-  }
-  lines.push('');
   lines.push(`### ユーザー発話（末尾${MAX_USER_MESSAGES}件まで）`);
   lines.push('');
   if (digest.userMessages.length === 0) {
@@ -676,6 +664,18 @@ export function renderHandoffDigest(digest: HandoffDigest): string[] {
       lines.push(fenceText(failure.error));
       lines.push('');
     }
+  }
+  lines.push('');
+  lines.push('### 最後の自動圧縮の要約');
+  lines.push('');
+  if (digest.compactSummary !== undefined) {
+    lines.push(fenceText(digest.compactSummary));
+  } else if (digest.compactSummaryUnreadable) {
+    lines.push(
+      '自動圧縮は走っているが、要約は暗号化された形でしか残っておらず読めない。圧縮より前の経緯は上の発話と抽出コマンドから辿る。',
+    );
+  } else {
+    lines.push(NONE);
   }
   lines.push('');
   return capLines(lines, HANDOFF_DIGEST_LIMIT);

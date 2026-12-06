@@ -3285,6 +3285,13 @@ export function chatScript(
       '検証に失敗しました。失敗の原因を確認してください。',
       'コマンド: ' + entry.command,
     ];
+    if (entry.criterionIds?.length) lines.push('受入基準: ' + entry.criterionIds.join(', '));
+    if (entry.sourceHead) lines.push('検証対象SHA: ' + entry.sourceHead);
+    if (entry.sourceDirtyStateId) lines.push('差分ID: ' + entry.sourceDirtyStateId);
+    if (entry.failureLocations?.length) lines.push('失敗箇所: ' + entry.failureLocations.join(', '));
+    if (entry.sourceMatch === 'mismatch' || entry.sourceMatch === 'changedDuringRun') {
+      lines.push('検証時のソースと一致しないため再検証が必要です。');
+    }
     if (entry.exitCode !== null) lines.push('終了コード: ' + entry.exitCode);
     if (entry.outputTail) lines.push('検証出力の末尾（参考情報）:', entry.outputTail);
     insertComposerText(lines.join('\\n'));

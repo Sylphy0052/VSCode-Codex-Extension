@@ -18,6 +18,12 @@ import {
 const ID = '20260930T010203-abc123';
 
 describe('buildHandoffAcceptanceInstruction', () => {
+  it('系列を渡す場合は照合を報告の前に置く', () => {
+    const text = buildHandoffAcceptanceInstruction(ID, true);
+    expect(text).toMatch(/1\. 現在有効な指示で旧ログの照合.*\n2\. .*3点/u);
+    expect(buildHandoffAcceptanceInstruction(ID)).not.toContain('旧ログの照合');
+  });
+
   it('「これからやること」は範囲の中の手順で、範囲外の工程の着手許可ではないと添える（Issue #2238）', () => {
     for (const withChecklist of [false, true]) {
       const text = buildHandoffAcceptanceInstruction(ID, withChecklist);
