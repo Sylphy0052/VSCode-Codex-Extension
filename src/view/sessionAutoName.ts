@@ -2,8 +2,15 @@ import type { ChatItem } from '../appserver/chatState';
 import type { HeadlessCliDeps, HeadlessOutcome, HeadlessProvider } from '../loop/headlessCli';
 import { runReflexJson } from '../reflex/reflexCli';
 import type { MementoLike } from '../util/memento';
-import { generationMarkOf, stripGeneration } from './handoff';
+import { generationMarkOf, resolveGitBranch, stripGeneration } from './handoff';
 import { CLASSIFIER_TIMEOUT_MS } from './handoffClassifier';
+import {
+  hasWorkUrl,
+  resolveSessionRepository,
+  sameSessionWorkTarget,
+  sessionWorkTarget,
+  type SessionWorkTarget,
+} from './sessionWorkTarget';
 
 /**
  * タブ名の自動付け直し（Issue #1426）。
@@ -70,7 +77,7 @@ export function hasWorkReference(text: string): boolean {
  * ターン完了時に付け直すか（Issue #1426の契機）。
  *
  * 最初のターンなら必ず付け直す。以降は、そのターンのユーザー発言か応答に `Issue` / `MR` /
- * `PR` の語が出たときだけにする。毎ターン呼ぶとCLIの使用量がかさむため。
+ * `PR` の語か対象URLが出たときに絞る。
  */
 export function shouldAutoName(items: readonly ChatItem[]): boolean {
   const turns = splitTurns(items);
@@ -78,7 +85,8 @@ export function shouldAutoName(items: readonly ChatItem[]): boolean {
   if (latest === undefined) {
     return false;
   }
-  return turns.length === 1 || hasWorkReference(`${latest.user}\n${latest.assistant}`);
+  const text = `${latest.user}\n${latest.assistant}`;
+  return turns.length === 1 || hasWorkReference(text) || hasWorkUrl(text);
 }
 
 /** 要約の材料。 */
@@ -336,6 +344,76 @@ export async function summarizeSessionName(
     deps.logWarn?.('タブ名の自動付け直しの応答に番号もslugもありませんでした');
   }
   return name;
+}
+
+interface SessionNameSuggestion {
+  name: string;
+  target: SessionWorkTarget | undefined;
+  turnCount: number;
+}
+
+/** タブ名にリポジトリは含まれないため、保存できた名前と、その材料から特定できた対象を結び付ける。 */
+export class SessionAutoNameTarget {
+  private saved: (SessionNameSuggestion & { sessionId: string }) | undefined;
+
+  async suggest(
+    deps: SessionAutoNameDeps,
+    input: Omit<SessionAutoNameInput, 'gitBranch'> & { sessionId: string; cwd: string | undefined },
+  ): Promise<SessionNameSuggestion | undefined> {
+    const turns = splitTurns(input.items);
+    const latest = turns.at(-1);
+    if (latest === undefined) return undefined;
+
+    const saved =
+      this.saved?.sessionId === input.sessionId && this.saved.name === input.currentName
+        ? this.saved
+        : undefined;
+    const origin = await resolveSessionRepository(input.cwd);
+    const target = sessionWorkTarget(
+      latest.user,
+      latest.assistant,
+      origin,
+      saved?.turnCount === turns.length - 1 ? saved.target : undefined,
+      hasWorkReference,
+    );
+    if (
+      turns.length > 1 &&
+      saved?.target !== undefined &&
+      target !== undefined &&
+      sameSessionWorkTarget(saved.target, target)
+    ) {
+      saved.turnCount = turns.length;
+      return undefined;
+    }
+
+    this.saved = undefined;
+    const name = await summarizeSessionName(deps, {
+      items: input.items,
+      currentName: input.currentName,
+      gitBranch: await resolveGitBranch(input.cwd),
+    });
+    if (name === undefined) return undefined;
+
+    // 番号を含まない名前や複数の番号を採った名前では、次回の省略を許可しない。
+    const prefix = /^(#\d+|!\d+|PR#\d+)(?:\s+|$)/u;
+    const match = prefix.exec(name);
+    const expected =
+      target === undefined
+        ? undefined
+        : `${{ issue: '#', pr: 'PR#', mr: '!' }[target.kind]}${target.number}`;
+    return {
+      name,
+      target:
+        match !== null && match[1] === expected && !prefix.test(name.slice(match[0].length))
+          ? target
+          : undefined,
+      turnCount: turns.length,
+    };
+  }
+
+  remember(sessionId: string, suggestion: SessionNameSuggestion): void {
+    this.saved = { ...suggestion, sessionId };
+  }
 }
 
 /**

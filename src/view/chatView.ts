@@ -256,8 +256,8 @@ import type { TaskAssessment } from './handoffRouter';
 import {
   SerialRerun,
   type SessionAutoNameHost,
+  SessionAutoNameTarget,
   shouldAutoName,
-  summarizeSessionName,
 } from './sessionAutoName';
 import type { SessionStore } from '../session/sessionStore';
 import { pinKeyFor, type PinnedSessionStore } from '../util/pinnedSessions';
@@ -1986,8 +1986,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     let runner = this.autoNamers.get(entry);
     if (runner === undefined) {
+      const target = new SessionAutoNameTarget();
       runner = new SerialRerun(
-        () => this.runAutoName(entry),
+        () => this.runAutoName(entry, target),
         (e) =>
           this.log.warn(
             `タブ名の自動付け直しで例外が出ました: ${e instanceof Error ? e.message : String(e)}`,
@@ -1999,33 +2000,42 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   /** 要約して名前を付け直す。材料は実行の時点の会話から読む（走らせ直しで最新を拾うため）。 */
-  private async runAutoName(entry: ChatPanel): Promise<void> {
+  private async runAutoName(entry: ChatPanel, target: SessionAutoNameTarget): Promise<void> {
     const threadId = entry.session.threadId;
-    if (entry.disposed || threadId === undefined) {
+    if (
+      entry.disposed ||
+      threadId === undefined ||
+      this.autoName?.marks.has(pinKeyFor({ provider: 'codex', id: threadId }))
+    ) {
       return;
     }
     const state = entry.session.getState();
-    const name = await summarizeSessionName(
+    const suggestion = await target.suggest(
       {
         provider: 'codex',
         executable: readConfig().executablePath,
         logWarn: (message) => this.log.warn(message),
         run: this.autoName?.run,
       },
-      { items: state.items, currentName: state.name, gitBranch: await resolveGitBranch(entry.cwd) },
+      { items: state.items, currentName: state.name, sessionId: threadId, cwd: entry.cwd },
     );
     // 待っている間にタブが閉じられた・会話が切り替わった・手で名前を変えられたときは捨てる
     if (
-      name === undefined ||
+      suggestion === undefined ||
       entry.disposed ||
       entry.session.threadId !== threadId ||
-      this.autoName?.marks.has(pinKeyFor({ provider: 'codex', id: threadId })) ||
-      name === entry.session.getState().name
+      this.autoName?.marks.has(pinKeyFor({ provider: 'codex', id: threadId }))
     ) {
+      return;
+    }
+    const { name } = suggestion;
+    if (name === entry.session.getState().name) {
+      target.remember(threadId, suggestion);
       return;
     }
     try {
       await entry.session.setName(name);
+      target.remember(threadId, suggestion);
       this.log.info(`タブ名を自動で付け直しました: ${name}`);
     } catch (e) {
       this.log.warn(
