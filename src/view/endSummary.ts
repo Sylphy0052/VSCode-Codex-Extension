@@ -8,6 +8,7 @@ import {
   type HeadlessProvider,
   type HeadlessProviderSetting,
 } from '../loop/headlessCli';
+import type { TurnUsageRef } from '../provider/turnUsage';
 import { resolveAdvisorModel } from '../loop/loopAdvisor';
 import { describeRedaction, redactCredentials } from '../secondOpinion/redact';
 
@@ -227,6 +228,7 @@ export interface EndSummaryRunOptions {
   /** 起動するCLIの実行ファイル。プロバイダごとに画面側が解決する。 */
   executableFor: (provider: HeadlessProvider) => string;
   material: EndSummaryMaterial;
+  turnUsageRef?: TurnUsageRef | undefined;
   /** 会話へ注記カードを残す/更新する。同じidで呼び直すと上書きする。 */
   note: (id: string, display: EndSummaryDisplay) => void;
   logWarn?: (message: string) => void;
@@ -285,6 +287,7 @@ export class EndSummaryRunner {
         timeoutMs: END_SUMMARY_TIMEOUT_MS,
         signal: abort.signal,
         kind: 'endSummary',
+        turnUsageRef: options.turnUsageRef,
         ...(options.logWarn === undefined ? {} : { logWarn: options.logWarn }),
       },
       redaction.text,

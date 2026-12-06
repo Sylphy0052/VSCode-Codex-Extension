@@ -165,9 +165,37 @@ describe('thread/resumeの利用量再送 (#2287)', () => {
     session.applyNotification('turn/completed', { turn: { id: 'turn-4', status: 'completed' } });
     session.applyNotification('turn/started', { turn: { id: priorTurn } });
     session.applyNotification('turn/completed', completed);
-    expect(lines).toEqual([
-      '[turnUsage] {"provider":"codex","outcome":"completed","input":30,"cacheRead":15,"cacheWrite":null,"output":6,"total":51}',
-      '[turnUsage] {"provider":"codex","outcome":"completed","input":5,"cacheRead":0,"cacheWrite":null,"output":0,"total":5}',
+    const results = lines.map((line) => {
+      expect(line).toMatch(/^\[turnUsage\] /u);
+      return JSON.parse(line.slice('[turnUsage] '.length)) as { session: string; turn: string };
+    });
+    expect(results).toEqual([
+      {
+        provider: 'codex',
+        outcome: 'completed',
+        session: expect.any(String),
+        turn: expect.any(String),
+        input: 30,
+        cacheRead: 15,
+        cacheWrite: null,
+        output: 6,
+        total: 51,
+        totalInput: 45,
+      },
+      {
+        provider: 'codex',
+        outcome: 'completed',
+        session: expect.any(String),
+        turn: expect.any(String),
+        input: 5,
+        cacheRead: 0,
+        cacheWrite: null,
+        output: 0,
+        total: 5,
+        totalInput: 5,
+      },
     ]);
+    expect(results[1]?.session).toBe(results[0]?.session);
+    expect(results[1]?.turn).not.toBe(results[0]?.turn);
   });
 });

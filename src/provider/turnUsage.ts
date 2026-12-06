@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /** ターンの利用量。取得できたカウンターだけを持ち、明示された0を保持する。 */
 export interface TurnTokens {
   /** キャッシュ読み取りを除く入力。Claude Codeのキャッシュ書き込み分は別項目。 */
@@ -6,6 +8,8 @@ export interface TurnTokens {
   cacheWriteInputTokens: number | undefined;
   outputTokens: number | undefined;
   totalTokens: number | undefined;
+  /** キャッシュを含む入力の合計。プロバイダーの入力カウンターから算出する。 */
+  totalInputTokens?: number | undefined;
 }
 
 export function tokenCount(value: unknown): number | undefined {
@@ -41,6 +45,7 @@ export function readClaudeTurnTokens(usage: unknown): TurnTokens | undefined {
     cachedInputTokens,
     cacheWriteInputTokens,
     outputTokens,
+    totalInputTokens: sumTokenCounts(inputTokens, cachedInputTokens, cacheWriteInputTokens),
     totalTokens: sumTokenCounts(
       inputTokens,
       cachedInputTokens,
@@ -68,13 +73,36 @@ export function tokenLogFields(tokens: TurnTokens | undefined): Record<string, n
     cacheWrite: tokens?.cacheWriteInputTokens ?? null,
     output: tokens?.outputTokens ?? null,
     total: tokens?.totalTokens ?? null,
+    totalInput: tokens?.totalInputTokens ?? null,
   };
 }
 
-export function formatTurnUsageLine(
-  provider: 'codex' | 'claude',
-  outcome: 'completed' | 'failed' | 'interrupted',
-  tokens: TurnTokens | undefined,
-): string {
-  return `[turnUsage] ${JSON.stringify({ provider, outcome, ...tokenLogFields(tokens) })}`;
+/** 拡張ホスト内で生成する、ログの関連付け専用の識別子。 */
+export interface TurnUsageRef {
+  readonly session: string;
+  readonly turn: string;
+}
+
+// 完了通知で受け取ったスナップショットにだけ所属を付ける。状態本体や保存データには加えない。
+const turnUsageRefs = new WeakMap<object, TurnUsageRef>();
+
+export function turnUsageRefFor(completedState: object): TurnUsageRef | undefined {
+  return turnUsageRefs.get(completedState);
+}
+
+export class TurnUsageLog {
+  private readonly session = randomUUID();
+
+  line(
+    provider: 'codex' | 'claude',
+    outcome: 'completed' | 'failed' | 'interrupted',
+    tokens: TurnTokens | undefined,
+    completedState?: object,
+  ): string {
+    const ref = { session: this.session, turn: randomUUID() };
+    if (completedState !== undefined) {
+      turnUsageRefs.set(completedState, ref);
+    }
+    return `[turnUsage] ${JSON.stringify({ provider, outcome, ...ref, ...tokenLogFields(tokens) })}`;
+  }
 }

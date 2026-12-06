@@ -1,4 +1,4 @@
-import { formatTurnUsageLine } from '../provider/turnUsage';
+import { TurnUsageLog } from '../provider/turnUsage';
 import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
 import type { Logger } from '../log';
@@ -96,6 +96,7 @@ interface WaitingPrompt {
  */
 export class ChatSession {
   private state: ChatState = initialChatState;
+  private readonly turnUsageLog = new TurnUsageLog();
   private readonly waiting = new Map<number | string, WaitingApproval>();
   /** 回答待ちの問い合わせ。応答を返すまでapp-serverは待ち続ける。 */
   private readonly waitingPrompts = new Map<number | string, WaitingPrompt>();
@@ -868,10 +869,11 @@ export class ChatSession {
           'status' in turn &&
           turn.status === 'interrupted';
         this.log.info(
-          formatTurnUsageLine(
+          this.turnUsageLog.line(
             'codex',
             next.turnFailed ? 'failed' : interrupted ? 'interrupted' : 'completed',
             next.turnTokens,
+            next,
           ),
         );
       }
@@ -1048,8 +1050,7 @@ export class ChatSession {
     if (!hasOutstandingTurn) {
       return;
     }
-    this.log.info(formatTurnUsageLine('codex', 'failed', undefined));
-    this.update({
+    const next: ChatState = {
       ...this.state,
       busy: false,
       turnId: undefined,
@@ -1062,7 +1063,9 @@ export class ChatSession {
       // 走っていたターンが「失敗として確定した」（issue #939）。`turn/completed`を
       // 受け取れないと確定した経路なので、ここが唯一の確定点になる
       turnCompletionSeq: this.state.turnCompletionSeq + 1,
-    });
+    };
+    this.log.info(this.turnUsageLog.line('codex', 'failed', undefined, next));
+    this.update(next);
   }
 
   /** 画面を閉じるときなど。保留中の要求を全て拒否して解放し、覚えていた状態も破棄する。 */

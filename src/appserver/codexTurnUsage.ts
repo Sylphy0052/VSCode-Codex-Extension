@@ -110,6 +110,7 @@ export function updateCodexTurnUsage(
     return before === undefined || after === undefined ? undefined : after - before;
   };
   const cacheRead = delta('cachedInputTokens');
+  const totalInput = delta('inputTokens');
   return {
     usage: {
       ...usage,
@@ -119,7 +120,8 @@ export function updateCodexTurnUsage(
       seenSnapshots: hasTotals ? new Set(usage.seenSnapshots).add(snapshot) : usage.seenSnapshots,
     },
     tokens: knownTurnTokens({
-      inputTokens: uncachedInput(delta('inputTokens'), cacheRead),
+      inputTokens: uncachedInput(totalInput, cacheRead),
+      totalInputTokens: totalInput,
       cachedInputTokens: cacheRead,
       cacheWriteInputTokens: delta('cacheWriteInputTokens'),
       outputTokens: delta('outputTokens'),

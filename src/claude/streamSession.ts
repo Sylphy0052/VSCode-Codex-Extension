@@ -1,4 +1,4 @@
-import { formatTurnUsageLine } from '../provider/turnUsage';
+import { TurnUsageLog } from '../provider/turnUsage';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { ApprovalDecision } from '../appserver/approvals';
@@ -156,6 +156,7 @@ export type ClaudeSpawnPort = (
  * プロセスは使い回し、発言のたびに起動し直さない（文脈が切れるため）。
  */
 export class ClaudeStreamSession {
+  private readonly turnUsageLog = new TurnUsageLog();
   private proc: ChildProcessWithoutNullStreams | undefined;
   /** `halt`で止めた直後は、待ち行列の指示を送ってCLIを起こさない（Issue #2146）。 */
   private holdQueueAfterStop = false;
@@ -1967,7 +1968,14 @@ export class ClaudeStreamSession {
             }
             this.interruptedUsagePending = false;
             this.earlyInterruptEchoes.clear();
-            this.log.info(formatTurnUsageLine('claude', outcome, next.turnTokens));
+            // 中断後の遅延resultと、取り込み待ちが残るresultには要約の確定点がない。
+            const completedState =
+              outcome !== 'interrupted' && next.turnCompletionSeq !== this.state.turnCompletionSeq
+                ? next
+                : undefined;
+            this.log.info(
+              this.turnUsageLog.line('claude', outcome, next.turnTokens, completedState),
+            );
           } else if (
             this.interruptedUsagePending &&
             next.held.length < this.state.held.length &&
@@ -2359,7 +2367,7 @@ export class ClaudeStreamSession {
     }
     this.interruptedUsagePending = false;
     this.earlyInterruptEchoes.clear();
-    this.log.info(formatTurnUsageLine('claude', 'interrupted', undefined));
+    this.log.info(this.turnUsageLog.line('claude', 'interrupted', undefined));
   }
 
   private recordUnfinishedTurnUsage(includeBusy = false): void {
@@ -2369,7 +2377,7 @@ export class ClaudeStreamSession {
     this.recordMissingInterruptedUsage();
     this.interruptedUsageBoundary = undefined;
     if (outstanding) {
-      this.log.info(formatTurnUsageLine('claude', 'failed', undefined));
+      this.log.info(this.turnUsageLog.line('claude', 'failed', undefined));
     }
   }
 
