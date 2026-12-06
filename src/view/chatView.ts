@@ -3325,6 +3325,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       reportTurnResult(this.onActivity, entry.session.threadId, entry.cwd, state);
       // ループを止めうる`loop.observe`より前に記録する（最後のターンも残すため。issue #1379）
       this.recordLoopCommands(entry, state);
+      void this.suggestHigherReasoning(
+        entry,
+        state,
+        entry.modelSettings,
+        () => {
+          const { models, defaults } = this.settings.snapshot();
+          return { models, defaultModel: defaults.model, defaultEffort: defaults.reasoningEffort };
+        },
+        (effort) => this.updateModelSettings(entry, { model: entry.modelSettings.model, effort }),
+      ).catch((error: unknown) =>
+        this.log.warn(`推論の提案を処理できませんでした: ${String(error)}`),
+      );
       this.notifyTurnComplete(entry, state);
       this.maybeAutoName(entry, state);
       // 会話しているのと別のCLIを指定されることがあるため、実行ファイルは要約先に合わせて読む

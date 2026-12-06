@@ -5,6 +5,8 @@ export interface EffortInfo {
 
 export interface ModelInfo {
   slug: string;
+  /** Claude Codeがモデルの別名を解決した後のID。 */
+  resolvedModel?: string;
   displayName: string;
   description: string | undefined;
   defaultEffort: string | undefined;

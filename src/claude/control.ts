@@ -188,10 +188,12 @@ export function readModelList(source: unknown): ModelInfo[] | undefined {
     }
     const displayName = str(model['displayName']);
     const description = str(model['description']);
+    const resolvedModel = str(model['resolvedModel']);
     const supportsEffort = model['supportsEffort'] === true;
 
     models.push({
       slug,
+      ...(resolvedModel === '' ? {} : { resolvedModel }),
       displayName: displayName === '' ? slug : displayName,
       description: description === '' ? undefined : description,
       // Claude Codeは既定のeffortを返さない（CLI側の設定に委ねる）
