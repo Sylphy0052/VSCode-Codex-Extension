@@ -139,6 +139,7 @@ import { checkAutoReplyCompletion, checkAutoReplyDanger } from '../chat/autoRepl
 import { reflexJudgeDeps, type ReflexJudgeDeps } from '../reflex/reflexJudge';
 import {
   describeSkillSelect,
+  findExplicitCodexSkill,
   selectSkill,
   shouldSelectSkill,
   toSkillCandidates,
@@ -3588,7 +3589,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             const gate = (entry.skillSelectGate ??= new SkillSelectGate());
             const delivered = await gate.run(async (signal) => {
               const skill =
-                shouldSelectSkill(text) && !signal.aborted
+                !signal.aborted && shouldSelectSkill(text, attachments.length > 0)
                   ? await this.chooseCodexSkill(entry, text, skillSelect.threshold, signal)
                   : undefined;
               if (signal.aborted) {
@@ -5208,8 +5209,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   /**
-   * 発言に合うskillをReflex判定で1つ選ぶ（issue #1451）。選ばなかったとき・判定できなかった
-   * ときは`undefined`で、発言はskillなしで送る。選んだときは会話へ1行残す。
+   * 明示指定を一覧で解決し、それ以外はReflexで発言に合うskillを1つ選ぶ。
+   * Reflexで選んだときは会話へ判定結果を残す。
    */
   private async chooseCodexSkill(
     entry: ChatPanel,
@@ -5217,14 +5218,21 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     threshold: number,
     signal: AbortSignal,
   ): Promise<CodexSkillInput | undefined> {
-    const judging = (async () => {
+    try {
       const response = await this.connection.request('skills/list', { cwds: [entry.cwd] });
+      if (signal.aborted) {
+        return undefined;
+      }
       if (response.error !== undefined) {
         this.log.warn(`skill選択: skill一覧を取得できませんでした: ${response.error.message}`);
         return undefined;
       }
-      const candidates = toSkillCandidates(parseSkillsList(response.result).skills, true);
-      return selectSkill(
+      const { skills } = parseSkillsList(response.result);
+      const explicit = findExplicitCodexSkill(text, skills);
+      if (explicit !== undefined) {
+        return explicit;
+      }
+      const judging = selectSkill(
         reflexJudgeDeps(
           'codex',
           readConfig().executablePath,
@@ -5232,27 +5240,24 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           signal,
         ),
         text,
-        candidates,
+        toSkillCandidates(skills, true),
         threshold,
       );
-    })();
-    vscode.window.setStatusBarMessage('$(sync~spin) skillを選んでいます…', judging);
-    let result;
-    try {
-      result = await judging;
+      vscode.window.setStatusBarMessage('$(sync~spin) skillを選んでいます…', judging);
+      const result = await judging;
+      if (signal.aborted) {
+        return undefined;
+      }
+      const note = describeSkillSelect(result);
+      if (result.kind !== 'selected' || result.skill.path === undefined || note === undefined) {
+        return undefined;
+      }
+      entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, note);
+      return { name: result.skill.name, path: result.skill.path };
     } catch (e) {
       this.log.warn(`skill選択に失敗しました: ${e instanceof Error ? e.message : e}`);
       return undefined;
     }
-    if (result === undefined || signal.aborted) {
-      return undefined;
-    }
-    const note = describeSkillSelect(result);
-    if (result.kind !== 'selected' || result.skill.path === undefined || note === undefined) {
-      return undefined;
-    }
-    entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, note);
-    return { name: result.skill.name, path: result.skill.path };
   }
 
   /**
