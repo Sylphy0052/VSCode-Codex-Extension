@@ -14,6 +14,7 @@ import {
   DEFAULT_CONTEXT_LOW_ACTION,
   isContextLowAction,
 } from './contextLow';
+import { MAX_VERIFICATION_CRITERIA, VERIFICATION_CRITERION_ID } from '../verification/record';
 import { isTeamRole, roleDefaults, TEAM_ROLES, type TeamRole } from './rolePresets';
 import { formatUntrusted, truncateByCodePoint } from './untrustedText';
 
@@ -185,6 +186,8 @@ export interface WorkflowTask {
   /** DONE宣言後に別セッションと拡張機能側で確認する検証契約。 */
   verify?: {
     commands: string[];
+    /** 受入基準IDから、その基準を検証する commands の要素への対応。 */
+    criteria?: Readonly<Record<string, string>>;
     files: string[];
     diff: string[];
     semantic: boolean;
@@ -736,6 +739,11 @@ function resolveTask(raw: unknown, defaults: ResolvedDefaults): WorkflowTask {
   const verifyCommands = filterStringArray(
     arrayField(verifyRaw?.['commands'], 'verify.commands', 'commands: ["npm test"]', parseErrors),
   );
+  const criteria = resolveVerifyCriteria(
+    verifyRaw?.['criteria'],
+    verifyCommands.values,
+    parseErrors,
+  );
   const verifyFiles = filterStringArray(
     arrayField(verifyRaw?.['files'], 'verify.files', 'files: ["src/index.ts"]', parseErrors),
   );
@@ -766,6 +774,7 @@ function resolveTask(raw: unknown, defaults: ResolvedDefaults): WorkflowTask {
       ? {
           verify: {
             commands: verifyCommands.values,
+            ...(criteria === undefined ? {} : { criteria }),
             files: verifyFiles.values,
             diff: verifyDiff.values,
             semantic: bool(verifyRaw['semantic'], true),
@@ -807,6 +816,32 @@ function resolveTask(raw: unknown, defaults: ResolvedDefaults): WorkflowTask {
     parseErrors,
     parseWarnings,
   };
+}
+
+function resolveVerifyCriteria(
+  raw: unknown,
+  commands: readonly string[],
+  errors: string[],
+): Readonly<Record<string, string>> | undefined {
+  if (raw === undefined) return undefined;
+  const criteria = Array.isArray(raw) ? undefined : rec(raw);
+  const entries = Object.entries(criteria ?? {});
+  if (
+    criteria === undefined ||
+    entries.length > MAX_VERIFICATION_CRITERIA ||
+    !entries.every(
+      ([id, command]) =>
+        VERIFICATION_CRITERION_ID.test(id) &&
+        typeof command === 'string' &&
+        commands.includes(command),
+    )
+  ) {
+    errors.push(
+      `verify.criteria は受入基準IDから verify.commands 内のコマンドへの対応を${MAX_VERIFICATION_CRITERIA}件以内で指定してください`,
+    );
+    return undefined;
+  }
+  return Object.fromEntries(entries) as Record<string, string>;
 }
 
 /**
@@ -866,6 +901,9 @@ export function buildOrchestratorTask(
   const continuePromptRaw = str(raw['continuePrompt']);
   const issueResult = resolveIssue(raw['issue']);
   const verifyRaw = rec(raw['verify']);
+  const commands = filterStringArray(arr(verifyRaw?.['commands'])).values;
+  const parseErrors = issueResult.error === undefined ? [] : [issueResult.error];
+  const criteria = resolveVerifyCriteria(verifyRaw?.['criteria'], commands, parseErrors);
   const task: WorkflowTask = {
     id: str(raw['id']),
     ...(str(raw['outcome']) !== '' ? { outcome: str(raw['outcome']) } : {}),
@@ -879,7 +917,8 @@ export function buildOrchestratorTask(
     ...(verifyRaw !== undefined
       ? {
           verify: {
-            commands: filterStringArray(arr(verifyRaw['commands'])).values,
+            commands,
+            ...(criteria === undefined ? {} : { criteria }),
             files: filterStringArray(arr(verifyRaw['files'])).values,
             diff: filterStringArray(arr(verifyRaw['diff'])).values,
             semantic: bool(verifyRaw['semantic'], true),
@@ -914,7 +953,7 @@ export function buildOrchestratorTask(
     // `add_task`（design.md §16.29）は残量対策を受け取らない。オーケストレーターが足す
     // タスクにも既定（何もしない）を入れておき、指定できるフィールドを増やさない
     onContextLow: DEFAULT_CONTEXT_LOW_ACTION,
-    parseErrors: issueResult.error !== undefined ? [issueResult.error] : [],
+    parseErrors,
     parseWarnings: [],
   };
   return { task };

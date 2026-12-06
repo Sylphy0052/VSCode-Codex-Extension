@@ -1,4 +1,5 @@
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { verificationFailureLocations } from './failureLocations';
 import {
   isSameSource,
   type VerificationAcquisition,
@@ -19,7 +20,7 @@ import type { VerificationRecordFilter, VerificationStore } from './store';
  * AIの判定（Evaluatorの `achieved`、意味レビューの合格）はここへ入れない。区分は
  * 検証記録だけから決め、AIの判定は表示側で別の欄に示す。
  *
- * - `verified`: ソースが一致する `trusted` の記録があり、すべて成功
+ * - `verified`: ソースが一致する `trusted` の記録がすべて成功し、再検証が必要なコマンドが無い
  * - `failed`: ソースが一致する `trusted` の記録に成功以外（失敗・結果不明）がある
  * - `selfReportedOnly`: `trusted` の記録が無く、ソースが一致する `agent-reported` の記録だけがある
  * - `notRequested`: `verify.commands` が指定されておらず、記録も無い（完了は自己申告だけで確定した。Issue #1468）
@@ -45,6 +46,7 @@ export interface CompletionEvidenceDerivation {
   readonly category: CompletionEvidenceCategory;
   /** 区分の理由（固定文言。記録由来の文字列は含めない） */
   readonly reason: string;
+  readonly requiresReverification?: true;
 }
 
 export function sourceMatchOf(
@@ -78,26 +80,44 @@ export function deriveCompletionEvidence(
 ): CompletionEvidenceDerivation {
   const records = allRecords.filter((record) => stageOf(record) === 'task');
   const matched = records.filter((record) => sourceMatchOf(record, current) === 'match');
+  const trusted = records.filter((record) => record.trust === 'trusted');
   const matchedTrusted = matched.filter((record) => record.trust === 'trusted');
+  const currentCommands = new Set(matchedTrusted.map((record) => record.command));
+  const needsReverification = trusted.some((record) => {
+    const match = sourceMatchOf(record, current);
+    return (
+      (match === 'mismatch' || match === 'changedDuringRun') &&
+      !currentCommands.has(record.command)
+    );
+  });
+  const stale = {
+    category: 'unverified',
+    reason: '検証時のソースと一致しないため再検証が必要',
+    requiresReverification: true,
+  } as const;
   if (matchedTrusted.length > 0) {
     // 時間切れ・起動失敗（exit codeが無く `unknown`）も成功とは数えない
     if (matchedTrusted.every((record) => record.outcome === 'pass')) {
-      return { category: 'verified', reason: '拡張機能が実行した検証がすべて成功' };
+      return needsReverification
+        ? stale
+        : { category: 'verified', reason: '拡張機能が実行した検証がすべて成功' };
     }
     return {
       category: 'failed',
+      ...(needsReverification ? { requiresReverification: true as const } : {}),
       reason: matchedTrusted.some((record) => record.outcome === 'fail')
         ? '拡張機能が実行した検証に失敗がある'
         : '拡張機能が実行した検証に結果不明（時間切れ・起動失敗）がある',
     };
   }
-  if (records.some((record) => record.trust === 'trusted')) {
+  if (needsReverification) return stale;
+  if (trusted.length > 0) {
     return {
       category: 'unverified',
       reason:
         current === undefined
           ? '現在のソースの状態を取得できない'
-          : '拡張機能が実行した検証は現在のソースと一致しない',
+          : '拡張機能が実行した検証のソースを特定できない',
     };
   }
   if (matched.some((record) => record.acquisition === 'agent-reported')) {
@@ -128,6 +148,10 @@ export interface CompletionEvidenceEntryView {
   readonly sourceMatch: SourceMatch;
   readonly outputTail: string;
   readonly stage: VerificationStage;
+  readonly criterionIds?: readonly string[];
+  readonly sourceHead?: string;
+  readonly sourceDirtyStateId?: string;
+  readonly failureLocations?: readonly string[];
 }
 
 export interface CompletionEvidenceView extends CompletionEvidenceDerivation {
@@ -182,6 +206,16 @@ function toEntryView(
     time,
     timeKind,
     sourceMatch: sourceMatchOf(record, current),
+    ...(record.link.criterionIds === undefined ? {} : { criterionIds: record.link.criterionIds }),
+    ...(record.subject?.head === undefined
+      ? {}
+      : { sourceHead: sanitizeInlineText(record.subject.head, 64) }),
+    ...(record.subject === undefined
+      ? {}
+      : { sourceDirtyStateId: sanitizeInlineText(record.subject.dirtyStateId, 64) }),
+    ...(record.outcome !== 'fail'
+      ? {}
+      : { failureLocations: verificationFailureLocations(record.outputRef.tail) }),
     // 末尾を見せたいので、先に後ろから切り出してから1行化する
     outputTail: sanitizeInlineText(
       record.outputRef.tail.slice(-EVIDENCE_OUTPUT_TAIL_MAX_CHARS),
