@@ -103,6 +103,11 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .help-box { min-width: 280px; padding: 12px 16px; background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); border-radius: 6px; }
 .help-box table { border-collapse: collapse; }
 .help-box td { padding: 2px 10px 2px 0; }
+.help-box.usage-detail { box-sizing: border-box; min-width: 0; width: min(1060px, 96vw); max-height: 86vh; overflow: auto; }
+.chat-usage-table { overflow-x: auto; }
+.chat-usage-table table { width: 100%; font-variant-numeric: tabular-nums; }
+.chat-usage-table th, .chat-usage-table td { padding: 4px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--vscode-panel-border); }
+.chat-usage-table th[scope="row"], .chat-usage-table th:first-child { text-align: left; }
 .help-box.usage-history { width: min(560px, 92vw); max-height: 86vh; overflow-y: auto; }
 .usage-history-series { margin: 4px 0 12px; }
 .usage-history-series h4 { margin: 6px 0 2px; }
