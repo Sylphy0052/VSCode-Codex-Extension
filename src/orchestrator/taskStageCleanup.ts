@@ -1,4 +1,5 @@
 import { cleanupMergedBranch, type CleanupMergedBranchDeps } from './mergeLanes';
+import { mergeRetention, RETENTION_APPROVAL_REQUIRED } from './taskMergeRetention';
 import type { OrchestratedTask } from './taskRunState';
 
 /**
@@ -20,19 +21,26 @@ export async function cleanupAfterMerge(
   request: { repoRoot: string; runId: string; task: OrchestratedTask },
 ): Promise<StageCleanupResult> {
   const { repoRoot, runId, task } = request;
-  const cleaned = await cleanupMergedBranch(deps, {
-    repoRoot,
-    runId,
-    worktreeTaskId: task.taskId,
-    branch: task.branch,
-    worktreePath: task.worktreePath,
-    // 工程セッションが消し損ねていても、mergeを確かめた後なので消してよい
-    deleteRemoteBranch: true,
-  });
-  if (!cleaned.ok) {
-    return cleaned;
+  const retention = mergeRetention(runId, task);
+  if (retention === 'awaitingApproval') {
+    return { ok: false, message: RETENTION_APPROVAL_REQUIRED, warnings: [] };
   }
-  const warnings = [...cleaned.warnings];
+  const warnings: string[] = [];
+  if (retention === 'default') {
+    const cleaned = await cleanupMergedBranch(deps, {
+      repoRoot,
+      runId,
+      worktreeTaskId: task.taskId,
+      branch: task.branch,
+      worktreePath: task.worktreePath,
+      // 工程セッションが消し損ねていても、mergeを確かめた後なので消してよい
+      deleteRemoteBranch: true,
+    });
+    if (!cleaned.ok) {
+      return cleaned;
+    }
+    warnings.push(...cleaned.warnings);
+  }
   // `--prune`は付けない（resolveRoadmapBaseCommitと同じ理由）
   const fetched = await deps.git.run(['fetch', 'origin'], repoRoot);
   if (fetched.code !== 0) {

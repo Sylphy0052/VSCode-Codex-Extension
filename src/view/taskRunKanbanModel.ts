@@ -1,3 +1,8 @@
+import {
+  canApproveMergeRetention,
+  mergeRetention,
+  mergeRecoveryOnly,
+} from '../orchestrator/taskMergeRetention';
 import type { OptimizeTrialRecord } from '../orchestrator/optimizeLedger';
 import { describeOptimization } from '../orchestrator/optimizeSpec';
 import {
@@ -173,6 +178,7 @@ export interface TaskRunKanbanCard {
   attempts: number;
   canStop: boolean;
   canRetry: boolean;
+  canApproveMergeRetention?: boolean;
   canReveal: boolean;
   /** 工程セッションが動作中で、人から直接指示を送れる（Issue #1627）。 */
   canInstruct: boolean;
@@ -482,6 +488,8 @@ function buildCard(
     dependsOn: task.dependsOn.map((taskId) => ({ taskId, satisfied: !unmet.includes(taskId) })),
     issueNumber: task.issueNumber,
     pullRequest: task.pullRequest,
+    canApproveMergeRetention:
+      canApproveMergeRetention(run, task) && mergeRetention(run.runId, task) !== 'retain',
     failure:
       task.failure === undefined ? undefined : sanitizeInlineText(task.failure, FAILURE_MAX_LENGTH),
     pauseReason:
@@ -496,6 +504,7 @@ function buildCard(
       !stopping &&
       (task.pause === undefined || task.pause.phase === 'requested'),
     canRetry:
+      !mergeRecoveryOnly(run.runId, task.taskId) &&
       record?.status === 'halted' &&
       !stopping &&
       isTaskRunActive(run) &&

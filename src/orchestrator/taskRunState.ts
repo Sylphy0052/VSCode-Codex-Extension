@@ -14,7 +14,6 @@
  * 永続化は`taskRunStore.ts`が担う。`workspaceState`は素の`JSON`を通るため`Record`で持ち、
  * キーは`taskId`（`T1`、`T2`…）だけに限る（`__proto__`等の危険なキーが入らない）。
  */
-
 import { digestLedger, type LedgerDigest } from '../secondOpinion/ledger';
 import type { OptimizeSummary } from './optimizeLedger';
 import type { OptimizeRequest } from './optimizeRequest';
@@ -23,6 +22,7 @@ import { sameOptimization, type OptimizationSpec } from './optimizeSpec';
 import type { TaskMetricsTally } from './runMetrics';
 import { stripControlChars } from './sanitize';
 import { sanitizeInlineText } from './untrustedText';
+import type { MergeRetentionApproval } from './taskMergeRetention';
 
 /** 工程セッションの実行エンジン。runの開始時に1つ選び、全工程で共通にする。 */
 export type TaskRunEngine = 'codex' | 'claude';
@@ -246,6 +246,7 @@ export interface OrchestratedTask {
   branch: string | undefined;
   pullRequest: { number: number; url: string } | undefined;
   review: StageReviewResult | undefined;
+  mergeRetentionApproval?: MergeRetentionApproval;
   /**
    * 工程報告（`done`）の`summary`（Issue #2192）。工程ごとに最後の報告だけを残し、
    * `MAX_STORED_STAGE_SUMMARY_LENGTH`で切る。外部由来（LLMの出力）のテキスト。追加前に保存したrunには無い。

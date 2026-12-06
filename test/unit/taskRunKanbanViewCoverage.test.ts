@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/log';
 import { MAX_USER_ANSWER_LENGTH } from '../../src/orchestrator/roadmapQuestionMcp';
 import { TASK_LEASE_HEARTBEAT_MS } from '../../src/orchestrator/taskRunLease';
+import { RETAIN_MERGE_LABEL } from '../../src/orchestrator/taskMergeRetention';
 import type { TaskRun } from '../../src/orchestrator/taskRunState';
 import {
   currentWorkspaceFolders,
@@ -164,6 +165,7 @@ function open(options: OpenOptions = {}): Harness {
     transferLease: vi.fn(() => Promise.resolve(OK)),
     retryStage: vi.fn(() => Promise.resolve(OK)),
     stopStage: vi.fn(() => Promise.resolve(OK)),
+    approveTaskMergeRetention: vi.fn(() => Promise.resolve(OK)),
     closeTask: vi.fn(() => Promise.resolve(OK)),
     answerQuestion: vi.fn(() => Promise.resolve(OK)),
     instructTask: vi.fn(() => Promise.resolve(OK)),
@@ -198,6 +200,45 @@ function open(options: OpenOptions = {}): Harness {
   }
   return { view, panel, controller, orchestrator, deps };
 }
+
+describe('ブランチとworktreeの保持承認', () => {
+  it('ネイティブ確認の選択後にだけ、コントローラーの盤面から取得したPRを渡す', async () => {
+    const pr = { number: 42, url: 'https://github.com/owner/repo/pull/42' };
+    const h = open({
+      board: {
+        runs: [],
+        run: kanbanRun('run-1', [card('T2', { pullRequest: pr, canApproveMergeRetention: true })]),
+      },
+    });
+    const confirm = vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined);
+    const message = {
+      type: 'approveMergeRetention',
+      runId: 'run-1',
+      taskId: 'T2',
+      pullRequestNumber: 99,
+    };
+    try {
+      send(h, message);
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      expect(h.controller.approveTaskMergeRetention).not.toHaveBeenCalled();
+
+      __mock.showWarningMessageAnswer = RETAIN_MERGE_LABEL;
+      confirm.mockRestore();
+      send(h, message);
+      await vi.waitFor(() =>
+        expect(h.controller.approveTaskMergeRetention).toHaveBeenCalledExactlyOnceWith(
+          'run-1',
+          'T2',
+          pr,
+        ),
+      );
+    } finally {
+      confirm.mockRestore();
+      h.view.dispose();
+      __mock.reset();
+    }
+  });
+});
 
 function send(h: Harness, message: unknown): void {
   h.panel.webview.simulateMessage(message);

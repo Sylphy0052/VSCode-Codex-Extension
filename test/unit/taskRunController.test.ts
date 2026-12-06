@@ -12,6 +12,7 @@ import {
   openOptimizeGate,
   resolveStageGate,
 } from '../../src/orchestrator/taskRunGates';
+import { RETAIN_MERGE_LABEL } from '../../src/orchestrator/taskMergeRetention';
 import { reviewGateResolution } from '../../src/orchestrator/taskRunGateReview';
 import { reviewTaskRunPlanProposal } from '../../src/orchestrator/taskRunPlanReview';
 import {
@@ -27,6 +28,7 @@ import {
   type OptimizeGateReason,
   type OrchestratedTask,
   type StageGate,
+  type StageQuestion,
   type StageGateChoice,
   type TaskRun,
 } from '../../src/orchestrator/taskRunState';
@@ -92,6 +94,9 @@ interface Harness {
     fetchIssueState: ReturnType<
       typeof vi.fn<TaskRunControllerDeps['observation']['fetchIssueState']>
     >;
+    fetchMergeEvidence: ReturnType<
+      typeof vi.fn<NonNullable<TaskRunControllerDeps['observation']['fetchMergeEvidence']>>
+    >;
     fetchPullRequestState: ReturnType<
       typeof vi.fn<TaskRunControllerDeps['observation']['fetchPullRequestState']>
     >;
@@ -121,6 +126,7 @@ async function setup(
       .mockResolvedValue(undefined),
   };
   const observation: Harness['observation'] = {
+    fetchMergeEvidence: vi.fn(),
     fetchIssueState: vi
       .fn<TaskRunControllerDeps['observation']['fetchIssueState']>()
       .mockResolvedValue('open'),
@@ -1038,6 +1044,297 @@ describe('closeTask', () => {
 // ---------------------------------------------------------------------------
 // 復元
 // ---------------------------------------------------------------------------
+
+const RECOVERY_RUN = 'a0b28bc0-40c0-47c7-bc3a-a40d522e9814';
+const ORIGINAL_REPO = 'Sylphy0052/VSCode-Codex-Extension';
+
+function recoveryTask(
+  taskId: string,
+  issueNumber: number,
+  number: number,
+  status: 'halted' | 'done' = 'halted',
+): OrchestratedTask {
+  return makeTask(taskId, 'mergeCleanup', status, {
+    issueNumber,
+    branch: `feature/${String(issueNumber)}/${taskId.toLowerCase()}-a0b28bc0`,
+    pullRequest: { number, url: `https://github.com/${ORIGINAL_REPO}/pull/${String(number)}` },
+  });
+}
+
+describe('保持指定のあるタスクの復元', () => {
+  it('旧版で修正PRの完了が保留された場合も、対象PRの明示承認まで復元と削除を保留する', async () => {
+    const runId = '115cce85-9833-4123-8a31-023bd6441a64';
+    const pullRequest = { number: 2300, url: `https://github.com/${ORIGINAL_REPO}/pull/2300` };
+    const task = makeTask('T1', 'mergeCleanup', 'halted', {
+      issueNumber: 2299,
+      branch: 'feature/2299/t1-115cce85',
+      pullRequest,
+    });
+    const h = await setup([{ ...makeRun([task]), runId }]);
+    h.observation.fetchPullRequestState.mockResolvedValue('merged');
+    h.observation.fetchMergeEvidence.mockResolvedValue({
+      ok: true,
+      repository: { forge: 'github', host: 'github.com', path: ORIGINAL_REPO },
+    });
+    h.observation.fetchIssueState.mockResolvedValue('closed');
+
+    await h.controller.restore();
+    expect(stored(h, runId, 'T1')).toMatchObject({
+      stages: { mergeCleanup: { status: 'halted' } },
+      failure: expect.stringContaining('保持を承認'),
+    });
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+
+    expect((await h.controller.approveTaskMergeRetention(runId, 'T1', pullRequest)).ok).toBe(true);
+    await h.controller.restore();
+    expect(stored(h, runId, 'T1')).toMatchObject({ stages: { mergeCleanup: { status: 'done' } } });
+    expect(h.runner.cleanupRestoredTask).toHaveBeenCalledExactlyOnceWith(runId, 'T1');
+  });
+
+  it('修正runの同じブランチでも別のPRには保持承認を保存できない', async () => {
+    const runId = '115cce85-9833-4123-8a31-023bd6441a64';
+    const pullRequest = { number: 2400, url: `https://github.com/${ORIGINAL_REPO}/pull/2400` };
+    const task = makeTask('T1', 'mergeCleanup', 'halted', {
+      issueNumber: 2299,
+      branch: 'feature/2299/t1-115cce85',
+      pullRequest,
+    });
+    const h = await setup([{ ...makeRun([task]), runId }]);
+
+    expect((await h.controller.approveTaskMergeRetention(runId, 'T1', pullRequest)).ok).toBe(false);
+    await h.controller.restore();
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+  });
+
+  it('旧runは承認がそろうまで保留し、正規の承認と観測で4件を一度ずつ完了にする', async () => {
+    const tasks = [
+      recoveryTask('T2', 2288, 2297),
+      recoveryTask('T3', 2289, 2298),
+      recoveryTask('T4', 2290, 2296),
+    ];
+    const h = await setup([
+      {
+        ...makeRun([makeTask('T1', 'mergeCleanup', 'done'), ...tasks]),
+        runId: RECOVERY_RUN,
+      },
+    ]);
+    h.observation.fetchPullRequestState.mockResolvedValue('merged');
+    h.observation.fetchMergeEvidence.mockResolvedValue({
+      ok: true,
+      repository: { forge: 'github', host: 'github.com', path: ORIGINAL_REPO },
+    });
+    h.observation.fetchIssueState.mockResolvedValue('closed');
+
+    await h.controller.restore();
+    for (const task of tasks) {
+      expect(stored(h, RECOVERY_RUN, task.taskId)).toMatchObject({
+        stages: { mergeCleanup: { status: 'halted' } },
+        failure: expect.stringContaining('保持を承認'),
+      });
+    }
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+    expect((await h.controller.retryStage(RECOVERY_RUN, 'T2')).ok).toBe(false);
+    expect(
+      (
+        await h.controller.approveTaskMergeRetention(RECOVERY_RUN, 'T2', {
+          number: 2298,
+          url: `https://github.com/${ORIGINAL_REPO}/pull/2298`,
+        })
+      ).ok,
+    ).toBe(false);
+    for (const task of tasks) {
+      if (task.pullRequest === undefined) {
+        throw new Error('復旧用PRが無い');
+      }
+      expect(
+        (await h.controller.approveTaskMergeRetention(RECOVERY_RUN, task.taskId, task.pullRequest))
+          .ok,
+      ).toBe(true);
+    }
+    // 同時に復元が要求されても、完了へ遷移した呼び出しだけが後片付けと通知に進む。
+    await Promise.all([h.controller.restore(), h.controller.restore()]);
+    await h.controller.restore();
+    expect(runOf(h, RECOVERY_RUN).finishedAt).toBeDefined();
+    for (const taskId of ['T1', 'T2', 'T3', 'T4']) {
+      expect(stored(h, RECOVERY_RUN, taskId)).toMatchObject({
+        stages: { mergeCleanup: { status: 'done' } },
+      });
+    }
+    expect(h.runner.cleanupRestoredTask.mock.calls).toEqual([
+      [RECOVERY_RUN, 'T2'],
+      [RECOVERY_RUN, 'T3'],
+      [RECOVERY_RUN, 'T4'],
+    ]);
+  });
+
+  it('旧runが既に4件とも完了していれば、保持承認と復元による再判定の対象外になる', async () => {
+    const task = recoveryTask('T2', 2288, 2297, 'done');
+    const run = {
+      ...makeRun([
+        makeTask('T1', 'mergeCleanup', 'done'),
+        task,
+        recoveryTask('T3', 2289, 2298, 'done'),
+        recoveryTask('T4', 2290, 2296, 'done'),
+      ]),
+      runId: RECOVERY_RUN,
+      finishedAt: FIXTURE_NOW.toISOString(),
+    };
+    const h = await setup([run]);
+
+    if (task.pullRequest === undefined) {
+      throw new Error('復旧用PRが無い');
+    }
+    expect(
+      await h.controller.approveTaskMergeRetention(RECOVERY_RUN, 'T2', task.pullRequest),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('完了しています') });
+    await h.controller.restore();
+
+    expect(runOf(h, RECOVERY_RUN)).toEqual(run);
+    expect(h.observation.fetchPullRequestState).not.toHaveBeenCalled();
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'answeredByUser', question: '別のPR #2001の後片付け' },
+    { status: 'answeredByOrchestrator' },
+    { status: 'answeredByUser', answer: 'ブランチはそのままで' },
+    { status: 'answeredByUser', attemptId: '別の実行回' },
+  ] as const)('旧runで対象PRを記録していない質問は明示承認を要する（%j）', async (sample) => {
+    const old = recoveryTask('T2', 2288, 2297);
+    const { stages, currentAttemptId } = runningTask('T2', 'mergeCleanup');
+    const question: StageQuestion = {
+      questionId: 'q1',
+      stage: 'mergeCleanup',
+      attemptId: currentAttemptId ?? '',
+      question: '後片付けの選択',
+      reason: '',
+      options: [RETAIN_MERGE_LABEL, '削除する'],
+      recommended: undefined,
+      blocking: true,
+      evidence: undefined,
+      reflexSummary: undefined,
+      userOnly: true,
+      answer: RETAIN_MERGE_LABEL,
+      askedAt: FIXTURE_NOW.toISOString(),
+      answeredAt: FIXTURE_NOW.toISOString(),
+      ...sample,
+    };
+    const task: OrchestratedTask = {
+      ...old,
+      stages,
+      currentAttemptId,
+      questions: [question],
+      stageSummaries: { mergeCleanup: RETAIN_MERGE_LABEL },
+    };
+    const h = await setup([{ ...makeRun([task]), runId: RECOVERY_RUN }]);
+    h.observation.fetchMergeEvidence.mockResolvedValue({
+      ok: true,
+      repository: { forge: 'github', host: 'github.com', path: ORIGINAL_REPO },
+    });
+    h.observation.fetchIssueState.mockResolvedValue('closed');
+
+    await h.controller.restore();
+
+    expect(stored(h, RECOVERY_RUN, 'T2')).toMatchObject({
+      stages: { mergeCleanup: { status: 'halted' } },
+      failure: expect.stringContaining('保持を承認'),
+    });
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+  });
+
+  it('保持承認後に未マージのPRをレビュー中なら同じ会話の再開待ちにする', async () => {
+    const pullRequest = { number: 42, url: `https://github.com/${ORIGINAL_REPO}/pull/42` };
+    const task = runningTask('T1', 'review', 'review-session', {
+      issueNumber: 8,
+      branch: 'feature/8/t1',
+      worktreePath: '/tmp/ws/wt',
+      pullRequest,
+    });
+    const h = await setup([makeRun([task])]);
+    h.observation.fetchMergeEvidence.mockResolvedValue({ ok: false, reason: 'PRは未マージ' });
+    expect((await h.controller.approveTaskMergeRetention(RUN_ID, 'T1', pullRequest)).ok).toBe(true);
+
+    await h.controller.restore();
+
+    expect(taskOf(h, 'T1')).toMatchObject({
+      stages: { review: { status: 'running' } },
+      currentAttemptId: task.currentAttemptId,
+      pause: { reload: true, phase: 'resuming' },
+    });
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { by: 'orchestrator' },
+    { runId: '別のrun' },
+    { taskId: 'T1' },
+    { pullRequestNumber: 2298 },
+    { pullRequestUrl: `https://github.com/${ORIGINAL_REPO}/pull/2298` },
+    { at: '不明' },
+  ])('保存済み承認の主体・対象が一致しなければ復元時に保留する（%j）', async (mismatch) => {
+    const task = recoveryTask('T2', 2288, 2297);
+    const h = await setup([
+      {
+        ...makeRun([task]),
+        runId: RECOVERY_RUN,
+        tasks: {
+          T2: {
+            ...task,
+            mergeRetentionApproval: {
+              by: 'user',
+              choice: 'retain',
+              at: FIXTURE_NOW.toISOString(),
+              runId: RECOVERY_RUN,
+              taskId: 'T2',
+              pullRequestNumber: 2297,
+              pullRequestUrl: `https://github.com/${ORIGINAL_REPO}/pull/2297`,
+              ...mismatch,
+            } as NonNullable<OrchestratedTask['mergeRetentionApproval']>,
+          },
+        },
+      },
+    ]);
+    h.observation.fetchPullRequestState.mockResolvedValue('merged');
+
+    await h.controller.restore();
+
+    expect(stored(h, RECOVERY_RUN, 'T2')).toMatchObject({
+      stages: { mergeCleanup: { status: 'halted' } },
+      failure: expect.stringContaining('保持を承認'),
+    });
+    expect(h.observation.fetchMergeEvidence).not.toHaveBeenCalled();
+    expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+  });
+
+  it.each(['open', 'unknown'] as const)(
+    '保持承認後もIssueが%sなら復元で完了と削除を保留する',
+    async (issueState) => {
+      const task = recoveryTask('T2', 2288, 2297);
+      const h = await setup([{ ...makeRun([task]), runId: RECOVERY_RUN }]);
+      h.observation.fetchMergeEvidence.mockResolvedValue({
+        ok: true,
+        repository: { forge: 'github', host: 'github.com', path: ORIGINAL_REPO },
+      });
+      h.observation.fetchIssueState.mockResolvedValue(issueState);
+      if (task.pullRequest === undefined) {
+        throw new Error('復旧用PRが無い');
+      }
+      expect(
+        (await h.controller.approveTaskMergeRetention(RECOVERY_RUN, 'T2', task.pullRequest)).ok,
+      ).toBe(true);
+      await h.controller.restore();
+      expect(stored(h, RECOVERY_RUN, 'T2')).toMatchObject({
+        stages: { mergeCleanup: { status: 'halted' } },
+        failure: expect.stringContaining('クローズを確認できない'),
+      });
+      expect(h.runner.cleanupRestoredTask).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('restore', () => {
   it('終わったrunは復元の対象にせず、動いていたrunは止めたまま外部の状態と突き合わせる', async () => {

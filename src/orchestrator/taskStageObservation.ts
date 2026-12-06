@@ -5,6 +5,8 @@ import {
   findRoadmapPullRequest,
   type RoadmapRunForgePorts,
 } from './roadmapRunForge';
+import { fetchMergeEvidence, type MergeEvidence, type MergeRepository } from './taskMergeEvidence';
+import { mergeRetention, RETENTION_APPROVAL_REQUIRED } from './taskMergeRetention';
 import type { OrchestratedTask, StageOutput } from './taskRunState';
 
 /**
@@ -21,7 +23,12 @@ export type IssueState = 'open' | 'closed' | 'unknown';
 /** 観測に使う外部の口。`undefined`は「確かめられなかった」を表す。 */
 export interface StageObservationPorts {
   fetchIssueTitle(repoRoot: string, issueNumber: number): Promise<string | undefined>;
-  fetchIssueState(repoRoot: string, issueNumber: number): Promise<IssueState>;
+  fetchIssueState(
+    repoRoot: string,
+    issueNumber: number,
+    repository?: MergeRepository,
+  ): Promise<IssueState>;
+  fetchMergeEvidence?(repoRoot: string, task: OrchestratedTask): Promise<MergeEvidence>;
   findPullRequest(
     repoRoot: string,
     branch: string,
@@ -75,6 +82,7 @@ export async function observeStageCompletion(
   repoRoot: string,
   task: OrchestratedTask,
   reported: StageOutput,
+  runId: string,
 ): Promise<StageObservation> {
   const fail = (reason: string): StageObservation => ({ ok: false, reason });
   switch (reported.stage) {
@@ -137,6 +145,10 @@ export async function observeStageCompletion(
       return { ok: true, output: reported };
     }
     case 'mergeCleanup': {
+      if (mergeRetention(runId, task) !== 'default') {
+        const problem = await retainedMergeProblem(ports, repoRoot, runId, task);
+        return problem === undefined ? { ok: true, output: reported } : fail(problem);
+      }
       if (task.pullRequest === undefined || task.branch === undefined) {
         return fail('タスクのPRかブランチが記録されていない');
       }
@@ -154,6 +166,32 @@ export async function observeStageCompletion(
       }
       return { ok: true, output: reported };
     }
+  }
+}
+
+export async function retainedMergeProblem(
+  ports: Pick<StageObservationPorts, 'fetchIssueState' | 'fetchMergeEvidence'>,
+  root: string,
+  runId: string,
+  task: OrchestratedTask,
+): Promise<string | undefined> {
+  if (mergeRetention(runId, task) !== 'retain') {
+    return RETENTION_APPROVAL_REQUIRED;
+  }
+  try {
+    const evidence = await ports.fetchMergeEvidence?.(root, task);
+    if (evidence === undefined || task.issueNumber === undefined) {
+      return 'PRと関連Issueのマージ完了を観測できない';
+    }
+    if (!evidence.ok) {
+      return evidence.reason;
+    }
+    const issue = await ports.fetchIssueState(root, task.issueNumber, evidence.repository);
+    return issue === 'closed'
+      ? undefined
+      : `Issue #${String(task.issueNumber)}のクローズを確認できない（${issue}）`;
+  } catch {
+    return 'PRまたはIssueの状態を取得できない';
   }
 }
 
@@ -188,11 +226,12 @@ async function viewIssue(
   ports: RoadmapRunForgePorts,
   repoRoot: string,
   issueNumber: number,
+  repository?: MergeRepository,
 ): Promise<Record<string, unknown> | undefined> {
   if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) {
     return undefined;
   }
-  const host = await detectRoadmapForgeHost(ports, repoRoot);
+  const host = repository?.forge ?? (await detectRoadmapForgeHost(ports, repoRoot));
   if (host === undefined) {
     return undefined;
   }
@@ -200,12 +239,25 @@ async function viewIssue(
     host === 'github'
       ? await ports.cli.run(
           'gh',
-          ['issue', 'view', String(issueNumber), '--json', 'title,state'],
+          [
+            'issue',
+            'view',
+            String(issueNumber),
+            '--json',
+            'title,state',
+            ...(repository === undefined
+              ? []
+              : ['--repo', `${repository.host}/${repository.path}`]),
+          ],
           repoRoot,
         )
       : await ports.cli.run(
           'glab',
-          ['api', `projects/:id/issues/${String(issueNumber)}`],
+          [
+            'api',
+            ...(repository === undefined ? [] : ['--hostname', repository.host]),
+            `projects/${repository === undefined ? ':id' : encodeURIComponent(repository.path)}/issues/${String(issueNumber)}`,
+          ],
           repoRoot,
         );
   return result.code === 0 ? parseIssueView(result.stdout) : undefined;
@@ -218,9 +270,10 @@ export function createStageObservationPorts(ports: RoadmapRunForgePorts): StageO
       const title = (await viewIssue(ports, repoRoot, issueNumber))?.title;
       return typeof title === 'string' ? title : undefined;
     },
-    async fetchIssueState(repoRoot, issueNumber) {
-      return toIssueState((await viewIssue(ports, repoRoot, issueNumber))?.state);
+    async fetchIssueState(repoRoot, issueNumber, repository) {
+      return toIssueState((await viewIssue(ports, repoRoot, issueNumber, repository))?.state);
     },
+    fetchMergeEvidence: (repoRoot, task) => fetchMergeEvidence(ports, repoRoot, task),
     findPullRequest: (repoRoot, branch) => findRoadmapPullRequest(ports, repoRoot, branch),
     async fetchPullRequestState(repoRoot, pullRequestNumber) {
       const host = await detectRoadmapForgeHost(ports, repoRoot);
