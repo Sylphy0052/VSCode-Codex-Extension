@@ -29,6 +29,12 @@ describe('hasRepeatedVerificationFailure', () => {
     expect(hasRepeatedVerificationFailure([prompt, failed, retry])).toBe(true);
   });
 
+  it('detects repeated TypeScript diagnostics reported with exit code 2', () => {
+    const first = check('tsc-first', 'exit 2', 'tsc --noEmit');
+    const second = check('tsc-retry', 'exit 2', 'tsc --noEmit');
+    expect(hasRepeatedVerificationFailure([prompt, first, second])).toBe(true);
+  });
+
   it.each([
     ['one failure', [prompt, failed]],
     ['success after retry', [prompt, failed, retry, check('pass', 'exit 0')]],
@@ -36,6 +42,9 @@ describe('hasRepeatedVerificationFailure', () => {
     ['older turn', [prompt, failed, retry, { ...prompt, id: 'later' }]],
     ['no known turn boundary', [failed, retry]],
     ['different directories', [prompt, failed, { ...retry, cwd: 'another' }]],
+    ['missing executable', [prompt, check('a', 'exit 127'), check('b', 'exit 127')]],
+    ['terminated process', [prompt, check('a', 'exit 130'), check('b', 'exit 130')]],
+    ['background launch', [prompt, failed, { ...retry, background: true }]],
     [
       'non-verification commands',
       [prompt, check('a', 'exit 1', 'cat test/a'), check('b', 'exit 1', 'cat test/a')],

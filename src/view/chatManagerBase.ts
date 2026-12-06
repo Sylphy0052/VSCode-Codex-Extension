@@ -2825,7 +2825,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       defaultModel: string | undefined;
       defaultEffort: string | undefined;
     },
-    applyEffort: (effort: string) => Promise<unknown>,
+    applyEffort: (effort: string) => Promise<boolean>,
   ): Promise<void> {
     const suggestion = (state: ChatState) => {
       if (
@@ -2849,13 +2849,33 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         return undefined;
       }
       const slug = current.model || observed?.model || defaultModel;
-      const model = slug === undefined ? undefined : findModel(models, slug);
+      const model =
+        slug === undefined
+          ? undefined
+          : (findModel(models, slug) ??
+            models.find((candidate) => candidate.resolvedModel === slug));
+      const resolvedModel = model?.resolvedModel;
+      if (
+        resolvedModel !== undefined &&
+        observed?.model !== undefined &&
+        observed.model !== model?.slug &&
+        observed.model !== resolvedModel
+      ) {
+        return undefined;
+      }
+      const modelAliases =
+        resolvedModel === undefined
+          ? []
+          : models
+              .filter((candidate) => candidate.resolvedModel === resolvedModel)
+              .map((candidate) => candidate.slug);
       const effort = current.effort || observed?.effort || defaultEffort || model?.defaultEffort;
       const preset = findReasoningSuggestion(
         this.favoriteProvider,
         model,
         effort,
         readSessionPresetsConfig().presets,
+        modelAliases,
       );
       return preset === undefined ? undefined : { slug, effort, preset };
     };
@@ -2882,7 +2902,18 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       latest?.preset.name === preset.name &&
       latest.preset.effort === preset.effort
     ) {
-      await applyEffort(preset.effort);
+      try {
+        if (!(await applyEffort(preset.effort))) {
+          void vscode.window.showWarningMessage(
+            '推論設定を保存できませんでした。会話を開き直した場合は設定を確認してください。',
+          );
+        }
+      } catch (error) {
+        void vscode.window.showWarningMessage(
+          '推論設定の切り替えを完了できませんでした。この会話の設定を確認してください。',
+        );
+        throw error;
+      }
     }
   }
 

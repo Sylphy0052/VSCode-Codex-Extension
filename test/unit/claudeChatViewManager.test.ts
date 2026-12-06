@@ -123,6 +123,7 @@ function createManager(options?: {
   store?: ClaudeSessionStore;
   onActivity?: (activity: ChatActivity) => void;
   sessionSettings?: SessionModelSettingsStore;
+  settings?: SettingsProvider;
   /** 引き継ぎのポインタファイル（Issue #1079）の置き場所。 */
   globalStorageDir?: string;
   /** タブ名の自動付け直し（Issue #1426）。 */
@@ -145,7 +146,7 @@ function createManager(options?: {
     fakeMentions(),
     '/fake/claude-home',
     store,
-    fakeSettingsProvider(),
+    options?.settings ?? fakeSettingsProvider(),
     fakeLogger,
     options?.onActivity ?? (() => undefined),
     () => undefined,
@@ -300,6 +301,99 @@ describe('ClaudeChatViewManager', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each(['accept', 'dismiss', 'save-error'] as const)(
+    '提案の選択と推論の適用をClaudeの完了イベントで確認する (%s)',
+    async (choice) => {
+      __mock.setConfig('claude', { effort: 'medium' });
+      __mock.setConfig('agent', {
+        sessionPresets: [
+          { name: 'Deep verification', provider: 'claude', model: 'sonnet', effort: 'high' },
+        ],
+      });
+      if (choice === 'dismiss') {
+        __mock.showInformationMessageAnswer = undefined;
+      }
+      const { calls, sessions } = stubStartCapturing();
+      const applyEffort = vi
+        .spyOn(ClaudeStreamSession.prototype, 'setEffortBySlashCommand')
+        .mockImplementation(() => undefined);
+      const settings = fakeSettingsProvider();
+      const snapshot = settings.claudeSnapshot();
+      vi.spyOn(settings, 'claudeSnapshot').mockReturnValue({
+        ...snapshot,
+        models: [
+          {
+            slug: 'sonnet',
+            resolvedModel: 'claude-sonnet-5-5',
+            displayName: 'Sonnet',
+            description: undefined,
+            supportsEffort: true,
+            defaultEffort: undefined,
+            efforts: ['medium', 'high'].map((effort) => ({ effort, description: undefined })),
+          },
+        ],
+      });
+      const sessionSettings = new SessionModelSettingsStore();
+      if (choice === 'save-error') {
+        vi.spyOn(sessionSettings, 'set').mockRejectedValue(new Error('write failed'));
+      }
+      const { manager } = createManager({ settings, sessionSettings });
+      await manager.openNew('/workspace/root');
+      const session = sessions[0];
+      if (session === undefined) {
+        throw new Error('セッションが記録されていません');
+      }
+      session.receive(
+        '{"type":"system","subtype":"init","session_id":"reasoning-suggestion","model":"claude-sonnet-5-5"}\n',
+      );
+      session.receive(userTextLine('request', 'Run npm test twice'));
+      for (const id of ['first', 'retry']) {
+        session.receive(
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              id: `message-${id}`,
+              content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'npm test' } }],
+            },
+          }) + '\n',
+        );
+        session.receive(
+          JSON.stringify({
+            type: 'user',
+            message: {
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: id,
+                  is_error: true,
+                  content: 'Exit code 1\nFAIL',
+                },
+              ],
+            },
+          }) + '\n',
+        );
+      }
+      expect(applyEffort).not.toHaveBeenCalled();
+      session.receive('{"type":"result","subtype":"success","uuid":"completed"}\n');
+      await flush();
+
+      expect(calls).toHaveLength(1);
+      expect(__mock.messages.infos).toContain(
+        'このターンで同じ検証が続けて失敗しました。次の応答から推論を引き上げますか？',
+      );
+      if (choice === 'dismiss') {
+        expect(applyEffort).not.toHaveBeenCalled();
+      } else {
+        expect(applyEffort).toHaveBeenCalledExactlyOnceWith('high');
+      }
+      if (choice === 'save-error') {
+        expect(__mock.messages.warnings).toContain(
+          '推論設定を保存できませんでした。会話を開き直した場合は設定を確認してください。',
+        );
+      }
+    },
+  );
 
   describe('セッションの寿命をパネルから切り離す（design.md §16.10の4）', () => {
     it('タスク管理下のセッションはタブを閉じても追跡され続け、開き直しても再起動しない', async () => {

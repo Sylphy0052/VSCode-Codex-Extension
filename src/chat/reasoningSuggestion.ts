@@ -33,14 +33,20 @@ export function hasRepeatedVerificationFailure(items: readonly ChatItem[]): bool
     if (item.kind === 'userMessage') {
       return repeatedFailure;
     }
-    if (item.kind !== 'commandExecution' || !isVerificationCommand(item.detail)) {
+    if (
+      item.kind !== 'commandExecution' ||
+      item.background === true ||
+      !isVerificationCommand(item.detail)
+    ) {
       continue;
     }
     const key = JSON.stringify([item.cwd, item.detail]);
-    const isFailure = readSettledCommand(item)?.exitCode === 1;
-    const newerFailed = attempts.get(key);
-    repeatedFailure ||= newerFailed === true && isFailure;
-    attempts.set(key, (newerFailed ?? true) && isFailure);
+    const exitCode = readSettledCommand(item)?.exitCode;
+    // 126以降はシェルの起動失敗やシグナル終了にも使われるため、検証失敗の根拠にしない。
+    const isFailure = exitCode !== undefined && exitCode > 0 && exitCode < 126;
+    const allNewerAttemptsFailed = attempts.get(key);
+    repeatedFailure ||= allNewerAttemptsFailed === true && isFailure;
+    attempts.set(key, allNewerAttemptsFailed !== false && isFailure);
   }
   return false;
 }
@@ -51,6 +57,7 @@ export function findReasoningSuggestion(
   model: ModelInfo | undefined,
   effort: string | undefined,
   presets: readonly SessionPreset[],
+  modelAliases: readonly string[] = [],
 ): SessionPreset | undefined {
   if (model?.supportsEffort !== true || effort === undefined) {
     return undefined;
@@ -65,7 +72,10 @@ export function findReasoningSuggestion(
     const rank = EFFORT_ORDER.indexOf(preset.effort);
     if (
       preset.provider === provider &&
-      (preset.model === '' || preset.model === model.slug) &&
+      (preset.model === '' ||
+        preset.model === model.slug ||
+        preset.model === model.resolvedModel ||
+        modelAliases.includes(preset.model)) &&
       rank > current &&
       rank < bestRank &&
       model.efforts.some((option) => option.effort === preset.effort)

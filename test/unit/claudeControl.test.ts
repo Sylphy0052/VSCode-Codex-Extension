@@ -498,6 +498,7 @@ describe('readModelList', () => {
   it('表示名・説明・effortを取り出す', () => {
     expect(readModelList(payload)?.[0]).toEqual({
       slug: 'default',
+      resolvedModel: 'claude-opus-5[1m]',
       displayName: 'Default (recommended)',
       description: 'Opus 5 with 1M context · Best for everyday, complex tasks',
       defaultEffort: undefined,
