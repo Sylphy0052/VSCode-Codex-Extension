@@ -1,3 +1,4 @@
+import { registerHooks } from 'node:module';
 import { createInterface } from 'node:readline';
 
 // Agent Sessionsのログを標準入力から読む。採点した成功件数を指定すると、所属が分かる分の比率も出す。
@@ -11,8 +12,19 @@ if (
   process.exit(1);
 }
 
-const metrics = ['input', 'cacheRead', 'cacheWrite', 'output', 'totalInput'];
-const count = (value) => Number.isSafeInteger(value) && value >= 0;
+// ESMの構文を持つ共有TypeScriptだけ、Nodeの再判定が不要なよう形式を明示する。
+const metricsUrl = import.meta.resolve('../src/provider/chatUsageMetrics.ts');
+const metricsLoader = registerHooks({
+  load(url, context, nextLoad) {
+    return nextLoad(
+      url,
+      url === metricsUrl ? { ...context, format: 'module-typescript' } : context,
+    );
+  },
+});
+const { addUsageMeasurement, chatTokenMetrics, parseChatUsageLine } = await import(metricsUrl);
+metricsLoader.deregister();
+
 const id = (value) =>
   typeof value === 'string' &&
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(value);
@@ -24,9 +36,7 @@ function summed(group, includeTimes = false) {
   const sum = (rows, key) =>
     rows.reduce(
       (acc, row) => {
-        const value = row[key];
-        if (count(value)) acc.known += value;
-        else acc.missing += 1;
+        addUsageMeasurement(acc, row[key]);
         return acc;
       },
       { known: 0, missing: 0 },
@@ -41,7 +51,7 @@ function summed(group, includeTimes = false) {
     ...(includeTimes
       ? { launches, retries, waitMs: sum(group, 'waitMs'), runMs: sum(group, 'runMs') }
       : {}),
-    tokens: Object.fromEntries(metrics.map((key) => [key, sum(used, key)])),
+    tokens: Object.fromEntries(chatTokenMetrics.map((key) => [key, sum(used, key)])),
   };
 }
 
@@ -51,28 +61,13 @@ function addTo(map, key, row) {
   map.set(key, group);
 }
 
-// 旧ログにはtotalInputが無い。既存の定義で必要な内訳がそろっているときだけ復元する。
-function totalInput(row) {
-  if ('totalInput' in row) return row.totalInput;
-  const parts = [row.input, row.cacheRead];
-  if (row.provider === 'claude') parts.push(row.cacheWrite);
-  return parts.every(count) ? parts.reduce((total, part) => total + part, 0) : null;
-}
-
 const main = [];
 const aux = [];
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-  const match = /^(?:\[[^\]]+\] INFO +)?\[(turnUsage|auxUsage)\] (\{.*\})$/u.exec(line);
-  if (match === null) continue;
-  let row;
-  try {
-    row = JSON.parse(match[2]);
-  } catch {
-    continue;
+  const entry = parseChatUsageLine(line);
+  if (entry !== undefined) {
+    (entry.kind === 'turnUsage' ? main : aux).push(entry.row);
   }
-  if (row.provider !== 'codex' && row.provider !== 'claude') continue;
-  row.totalInput = totalInput(row);
-  (match[1] === 'turnUsage' ? main : aux).push(row);
 }
 
 const sessions = new Map();
