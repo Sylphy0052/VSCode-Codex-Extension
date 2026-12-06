@@ -1,9 +1,5 @@
+import { registerHooks } from 'node:module';
 import { createInterface } from 'node:readline';
-import {
-  addUsageMeasurement,
-  chatTokenMetrics,
-  parseChatUsageLine,
-} from '../src/provider/chatUsageMetrics.ts';
 
 // Agent Sessionsのログを標準入力から読む。採点した成功件数を指定すると、所属が分かる分の比率も出す。
 const successArg = process.argv[2];
@@ -15,6 +11,19 @@ if (
   console.error('Usage: node scripts/summarize-chat-usage.mjs [scored-successes] < usage.log');
   process.exit(1);
 }
+
+// ESMの構文を持つ共有TypeScriptだけ、Nodeの再判定が不要なよう形式を明示する。
+const metricsUrl = import.meta.resolve('../src/provider/chatUsageMetrics.ts');
+const metricsLoader = registerHooks({
+  load(url, context, nextLoad) {
+    return nextLoad(
+      url,
+      url === metricsUrl ? { ...context, format: 'module-typescript' } : context,
+    );
+  },
+});
+const { addUsageMeasurement, chatTokenMetrics, parseChatUsageLine } = await import(metricsUrl);
+metricsLoader.deregister();
 
 const id = (value) =>
   typeof value === 'string' &&
