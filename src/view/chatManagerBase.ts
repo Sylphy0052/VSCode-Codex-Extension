@@ -2668,7 +2668,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       ) {
         currentStatus =
           phase === undefined ? undefined : { phase, attachmentCount: attachments.length };
-        entry.composerSend = currentStatus;
+        if (currentStatus === undefined) {
+          delete entry.composerSend;
+        } else {
+          entry.composerSend = currentStatus;
+        }
       }
       postState();
     };
