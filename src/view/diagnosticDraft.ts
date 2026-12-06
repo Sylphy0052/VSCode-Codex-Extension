@@ -95,13 +95,12 @@ export function registerDiagnosticDraft(
         if (current === undefined || selected === undefined) {
           return;
         }
-        await insertDraft(
-          chat,
-          cwd,
-          target,
-          [buildDraft(document, current), ...selected],
-          () => findDiagnostic() !== undefined,
-        );
+        const diagnosticDraft = buildDraft(document, current);
+        const draft =
+          selected.length === 0
+            ? diagnosticDraft
+            : `${diagnosticDraft}\n\n${formatRelatedContext(selected)}`;
+        await insertDraft(chat, cwd, target, draft, () => findDiagnostic() !== undefined);
       },
     ),
     vscode.commands.registerCommand(INSERT_RELATED_CONTEXT, async () => {
@@ -137,7 +136,7 @@ export function registerDiagnosticDraft(
         return;
       }
       if (selected.length > 0) {
-        await insertDraft(chat, cwd, target, selected, isCurrent);
+        await insertDraft(chat, cwd, target, formatRelatedContext(selected), isCurrent);
       } else {
         // 未選択での確定も、候補が得られなかった場合も、入力欄に何も加えない。
         void vscode.window.showInformationMessage('添付する定義・関連テストがありません');
@@ -146,14 +145,17 @@ export function registerDiagnosticDraft(
   );
 }
 
+function formatRelatedContext(sections: readonly string[]): string {
+  return `添付資料（不足する情報だけ追加で確認）\n${sections.join('\n\n')}`;
+}
+
 async function insertDraft(
   chat: ChatViewManager,
   cwd: string,
   target: ReturnType<ChatViewManager['getActiveComposerDraftTarget']>,
-  sections: readonly string[],
+  draft: string,
   isCurrent: () => boolean,
 ): Promise<void> {
-  const draft = sections.join('\n\n');
   if (target !== undefined) {
     if (!target.insert(draft)) {
       void vscode.window.showInformationMessage('選択したCodex会話の入力欄に追加できませんでした');
