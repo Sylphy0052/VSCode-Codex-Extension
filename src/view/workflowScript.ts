@@ -87,6 +87,8 @@ export function workflowScript(): string {
     notConfigured: '指定なし',
     pending: '未検証',
     checking: '検証中',
+    stale: '再検証が必要',
+    unverified: '未確認',
     passed: '合格',
     failed: '要修正',
   };
@@ -1231,14 +1233,27 @@ export function workflowScript(): string {
       row.appendChild(stateCell);
 
       const verification = task.verification || { status: 'notConfigured', attempts: 0 };
+      const evidence =
+        completionEvidence.runId === snapshot.runId &&
+        (task.state === 'done' || verification.status === 'failed')
+          ? completionEvidence.tasks[task.id]
+          : undefined;
+      let verificationStatus = verification.status;
+      if (verificationStatus === 'passed' && verification.commandCount > 0) {
+        if (evidence?.requiresReverification) {
+          verificationStatus = 'stale';
+        } else if (!evidence || evidence.category === 'unverified' || evidence.category === 'selfReportedOnly') {
+          verificationStatus = 'unverified';
+        }
+      }
       const verificationText =
-        (VERIFICATION_LABEL[verification.status] || verification.status) +
+        (VERIFICATION_LABEL[verificationStatus] || verificationStatus) +
         (verification.attempts > 0 ? '（' + verification.attempts + '回）' : '');
-      noteColumn('verification', verification.status + '|' + verification.attempts, verificationText);
+      noteColumn('verification', verificationStatus + '|' + verification.attempts, verificationText);
       row.appendChild(
         text(
           'td',
-          'verification-cell verification-' + verification.status + ' col-verification',
+          'verification-cell verification-' + verificationStatus + ' col-verification',
           verificationText,
         ),
       );
@@ -1246,8 +1261,6 @@ export function workflowScript(): string {
       // 完了根拠（Issue #1380）。上の検証列（意味レビューなどAIの判定を含む）とは別の列に出し、
       // 拡張機能が観測した検証記録だけから導いた区分を示す
       const evidenceCell = el2('td', 'evidence-cell col-evidence');
-      const evidence =
-        completionEvidence.runId === snapshot.runId ? completionEvidence.tasks[task.id] : undefined;
       if (evidence) {
         evidenceCell.appendChild(
           renderCompletionEvidence(evidence, {
@@ -1259,7 +1272,7 @@ export function workflowScript(): string {
             onRefresh: () => vscode.postMessage({ type: 'refreshCompletionEvidence' }),
           }),
         );
-        noteColumn('evidence', evidence.kind || 'x', 'あり');
+        noteColumn('evidence', evidence.category, 'あり');
       } else {
         evidenceCell.textContent = '—';
         noteColumn('evidence', '', '—');

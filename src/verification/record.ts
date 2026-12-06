@@ -30,6 +30,9 @@ export type VerificationActor = 'extension' | `worker:${string}` | 'external';
 
 export type VerificationOutcome = 'pass' | 'fail' | 'unknown';
 
+export const VERIFICATION_CRITERION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
+export const MAX_VERIFICATION_CRITERIA = 32;
+
 /**
  * 検証したソース。HEADだけでは同一性を決めず、未コミット変更の内容（`dirtyStateId`）と
  * 組で見る。`sourceChanged` は実行の前後で同一性が変わったことを表す。
@@ -52,6 +55,8 @@ export interface VerificationLink {
   readonly attempt?: number;
   readonly sessionId?: string;
   readonly iteration?: number;
+  /** コマンドが確かめる受入基準のID。旧記録・未指定の検証には無い。 */
+  readonly criterionIds?: readonly string[];
   /**
    * 記録を取った段階（Issue #1468）。省略は `task`（従来の記録）。
    * - `task`: タスクの変更をそのまま検証した実行。完了根拠はこれだけで導く
@@ -312,6 +317,12 @@ export function parseVerificationRecord(value: unknown): VerificationRecord | un
     !isOptionalInt(link.attempt) ||
     !isOptionalString(link.sessionId) ||
     !isOptionalInt(link.iteration) ||
+    (link.criterionIds !== undefined &&
+      (!Array.isArray(link.criterionIds) ||
+        link.criterionIds.length > MAX_VERIFICATION_CRITERIA ||
+        !link.criterionIds.every(
+          (id: unknown) => typeof id === 'string' && VERIFICATION_CRITERION_ID.test(id),
+        ))) ||
     !(
       link.stage === undefined ||
       link.stage === 'task' ||

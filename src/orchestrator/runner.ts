@@ -6509,6 +6509,7 @@ export class WorkflowRunner {
           taskId,
           attempt,
           stage,
+          criteria: task.verify?.criteria,
           deps,
           signal: controller.signal,
           log: this.deps.log,

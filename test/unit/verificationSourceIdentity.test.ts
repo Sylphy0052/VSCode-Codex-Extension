@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -59,6 +59,20 @@ describe('captureSourceIdentity', () => {
     const staged = await captureSourceIdentity(repo);
     expect(staged).toEqual(unstaged);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    '変更済みファイルの実行ビットを変更すると dirtyStateId が変わる',
+    async () => {
+      const file = join(repo, 'a.txt');
+      await writeFile(file, 'two\n');
+      await chmod(file, 0o644);
+      const before = await captureSourceIdentity(repo);
+      await chmod(file, 0o755);
+      const after = await captureSourceIdentity(repo);
+      expect(before?.head).toBe(after?.head);
+      expect(before?.dirtyStateId).not.toBe(after?.dirtyStateId);
+    },
+  );
 
   it('未追跡ファイルの内容も含め、無視されたファイルは含めない', async () => {
     await writeFile(join(repo, 'new.txt'), 'x');
