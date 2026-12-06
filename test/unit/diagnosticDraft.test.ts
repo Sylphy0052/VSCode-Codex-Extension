@@ -214,6 +214,31 @@ describe('診断の下書き', () => {
     expect(chat.openNew).not.toHaveBeenCalled();
   });
 
+  it.each(['診断', '通常チャット'])(
+    '%sで同じファイルの定義に対応する別ファイルのテストを選べる',
+    async (channel) => {
+      const runDiagnostic = quickFix();
+      const runRelated = api.registerCommand.mock.calls.find(
+        ([id]) => id === 'codex.insertRelatedContext',
+      )?.[1];
+      api.executeCommand.mockImplementation(async (method) =>
+        method === 'vscode.executeDefinitionProvider'
+          ? [location('/repo/example.ts', 0)]
+          : [location('/repo/missing.test.ts', 0)],
+      );
+      api.openTextDocument.mockResolvedValue({ ...document, lineCount: 1 });
+      api.showQuickPick.mockImplementation(async (items) => [items[0]]);
+
+      await (channel === '診断' ? runDiagnostic() : runRelated());
+
+      const [items] = api.showQuickPick.mock.lastCall ?? [];
+      expect(items).toEqual([expect.objectContaining({ label: 'missing.test.ts:1-1' })]);
+      expect(insert).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('missing.test.ts:1-1'),
+      );
+    },
+  );
+
   it('定義の検索が失敗しても診断とコードを追記する', async () => {
     api.executeCommand.mockRejectedValue(new Error('provider failed'));
 
