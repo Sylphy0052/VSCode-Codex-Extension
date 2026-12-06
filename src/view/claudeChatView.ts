@@ -320,8 +320,8 @@ import type { TaskAssessment } from './handoffRouter';
 import {
   SerialRerun,
   type SessionAutoNameHost,
+  SessionAutoNameTarget,
   shouldAutoName,
-  summarizeSessionName,
 } from './sessionAutoName';
 import { appendManualSendInstructions } from './prosCons';
 import type { ReviewDeliveryResult } from './localReview';
@@ -2261,8 +2261,9 @@ export class ClaudeChatViewManager
     }
     let runner = this.autoNamers.get(entry);
     if (runner === undefined) {
+      const target = new SessionAutoNameTarget();
       runner = new SerialRerun(
-        () => this.runAutoName(entry),
+        () => this.runAutoName(entry, target),
         (e) =>
           this.log.warn(
             `タブ名の自動付け直しで例外が出ました: ${e instanceof Error ? e.message : String(e)}`,
@@ -2274,30 +2275,38 @@ export class ClaudeChatViewManager
   }
 
   /** 要約して名前を付け直す。材料は実行の時点の会話から読む（走らせ直しで最新を拾うため）。 */
-  private async runAutoName(entry: ClaudePanel): Promise<void> {
+  private async runAutoName(entry: ClaudePanel, target: SessionAutoNameTarget): Promise<void> {
     const sessionId = entry.session.threadId;
-    if (entry.disposed || sessionId === undefined) {
+    if (
+      entry.disposed ||
+      sessionId === undefined ||
+      this.autoName?.marks.has(pinKeyFor({ provider: 'claude', id: sessionId }))
+    ) {
       return;
     }
     const state = entry.session.getState();
     const currentName = state.name ?? this.store.getName(sessionId);
-    const name = await summarizeSessionName(
+    const suggestion = await target.suggest(
       {
         provider: 'claude',
         executable: this.claudePath(),
         logWarn: (message) => this.log.warn(message),
         run: this.autoName?.run,
       },
-      { items: state.items, currentName, gitBranch: await resolveGitBranch(entry.cwd) },
+      { items: state.items, currentName, sessionId, cwd: entry.cwd },
     );
     // 待っている間にタブが閉じられた・会話が切り替わった・手で名前を変えられたときは捨てる
     if (
-      name === undefined ||
+      suggestion === undefined ||
       entry.disposed ||
       entry.session.threadId !== sessionId ||
-      this.autoName?.marks.has(pinKeyFor({ provider: 'claude', id: sessionId })) ||
-      name === (entry.session.getState().name ?? this.store.getName(sessionId))
+      this.autoName?.marks.has(pinKeyFor({ provider: 'claude', id: sessionId }))
     ) {
+      return;
+    }
+    const { name } = suggestion;
+    if (name === (entry.session.getState().name ?? this.store.getName(sessionId))) {
+      target.remember(sessionId, suggestion);
       return;
     }
     try {
@@ -2312,6 +2321,7 @@ export class ClaudeChatViewManager
         return;
       }
       entry.session.setName(name);
+      target.remember(sessionId, suggestion);
       this.log.info(`タブ名を自動で付け直しました: ${name}`);
     } catch (e) {
       this.log.warn(

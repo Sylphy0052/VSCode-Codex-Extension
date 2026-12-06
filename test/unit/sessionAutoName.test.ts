@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '../../src/appserver/chatState';
 import type { HeadlessCliDeps, HeadlessOutcome } from '../../src/loop/headlessCli';
 import type { MementoLike } from '../../src/util/memento';
@@ -9,6 +9,7 @@ import {
   MANUALLY_NAMED_SESSIONS_KEY,
   parseAutoNameResponse,
   SerialRerun,
+  SessionAutoNameTarget,
   shouldAutoName,
   SLUG_MAX,
   splitTurns,
@@ -330,5 +331,132 @@ describe('ManuallyNamedSessionStore', () => {
     const reloaded = new ManuallyNamedSessionStore(memento);
     expect(reloaded.has('claude:a')).toBe(true);
     expect(reloaded.has('codex:a')).toBe(false);
+  });
+});
+
+describe('同じ対象への追記', () => {
+  const first = user('https://github.com/Acme/Project/issues/41 を確認');
+  const continuation = user('https://github.com/acme/project/issues/41#issuecomment-2 を確認');
+
+  it.each([
+    ['同一URL', continuation, agent('このIssueを確認しました'), 0],
+    [
+      '種別付きの同一URL',
+      user('Issue https://github.com/ACME/project/issues/41.'),
+      agent('完了しました'),
+      0,
+    ],
+    [
+      'URLと種別が矛盾する',
+      user('PR https://github.com/acme/project/issues/41'),
+      agent('完了しました'),
+      1,
+    ],
+    ['再言及', user('このIssueに追記'), agent('完了しました'), 0],
+    ['除外', user('このIssue以外を調べて'), agent('完了しました'), 1],
+    ['否定', user('このIssueではなく別件を調べて'), agent('完了しました'), 1],
+    ['別件', user('このIssueとは別の作業を調べて'), agent('完了しました'), 1],
+    ['別repo', user('https://github.com/acme/another/issues/41'), agent('完了しました'), 1],
+    ['別番号', user('https://github.com/acme/project/issues/42'), agent('完了しました'), 1],
+    ['別種別', user('https://github.com/acme/project/pull/41'), agent('完了しました'), 1],
+    ['複数対象', continuation, agent('https://github.com/acme/project/issues/42 も確認'), 1],
+    ['不明な対象', user('別のIssueに着手'), agent('完了しました'), 1],
+    [
+      '応答だけに対象',
+      user('次の依頼を調査'),
+      agent('https://github.com/acme/project/issues/41'),
+      1,
+    ],
+  ] as const)('%sの付け直し回数を判定する', async (_case, message, response, launches) => {
+    const target = new SessionAutoNameTarget();
+    const run = vi.fn(async (): Promise<HeadlessOutcome> => ({
+      ok: true,
+      text: '{"issue": 41, "slug": "名前"}',
+    }));
+    const deps = { provider: 'codex' as const, executable: 'codex', run };
+    const input = { sessionId: 'thread', cwd: undefined, currentName: undefined, items: [first] };
+    const name = await target.suggest(deps, input);
+    expect(name?.name).toBe('#41 名前');
+    if (name === undefined) throw new Error('初回の名前を取得できない');
+    target.remember(input.sessionId, name);
+    run.mockClear();
+
+    await target.suggest(deps, {
+      ...input,
+      items: [first, message, response],
+      currentName: name.name,
+    });
+    expect(run).toHaveBeenCalledTimes(launches);
+  });
+
+  it('同じ名前でも以前のリポジトリを特定できなければ付け直す', async () => {
+    const target = new SessionAutoNameTarget();
+    const run = vi.fn(async (): Promise<HeadlessOutcome> => ({
+      ok: true,
+      text: '{"issue": 41, "slug": "名前"}',
+    }));
+    await target.suggest(
+      { provider: 'codex', executable: 'codex', run },
+      {
+        sessionId: 'thread',
+        cwd: undefined,
+        currentName: '#41 名前',
+        items: [first, continuation],
+      },
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  const otherRepoUrl = 'https://github.com/acme/another/issues/41';
+  it.each([
+    [`このIssueと ${otherRepoUrl} を比較`, '確認しました'],
+    ['このIssueを確認', `${otherRepoUrl} を確認しました`],
+  ])('再言及と別リポジトリが混ざるターンからは対象を記憶しない: %s', async (message, response) => {
+    const target = new SessionAutoNameTarget();
+    const run = vi.fn(async (): Promise<HeadlessOutcome> => ({
+      ok: true,
+      text: '{"issue": 41, "slug": "名前"}',
+    }));
+    const deps = { provider: 'codex' as const, executable: 'codex', run };
+    const input = { sessionId: 'thread', cwd: undefined, currentName: undefined, items: [first] };
+    const previous = await target.suggest(deps, input);
+    if (previous === undefined) throw new Error('初回の名前を取得できない');
+    target.remember(input.sessionId, previous);
+
+    const items = [first, user(message), agent(response)];
+    const next = await target.suggest(deps, { ...input, currentName: previous.name, items });
+    if (next === undefined) throw new Error('複数対象のターンで命名が省略された');
+    target.remember(input.sessionId, next);
+    run.mockClear();
+
+    await target.suggest(deps, {
+      ...input,
+      currentName: next.name,
+      items: [...items, user(otherRepoUrl)],
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('名前の判定を挟まなかったターンがあるときは再言及の対象を推定しない', async () => {
+    const target = new SessionAutoNameTarget();
+    const run = vi.fn(async (): Promise<HeadlessOutcome> => ({
+      ok: true,
+      text: '{"issue": 41, "slug": "名前"}',
+    }));
+    const deps = { provider: 'codex' as const, executable: 'codex', run };
+    const input = { sessionId: 'thread', cwd: undefined, currentName: undefined, items: [first] };
+    const previous = await target.suggest(deps, input);
+    if (previous === undefined) throw new Error('初回の名前を取得できない');
+    target.remember(input.sessionId, previous);
+
+    const intervening = [first, user('#42 を確認'), agent('確認しました')];
+    expect(shouldAutoName(intervening)).toBe(false);
+    run.mockClear();
+    await target.suggest(deps, {
+      ...input,
+      currentName: previous.name,
+      items: [...intervening, user(`このIssueと https://github.com/acme/project/issues/41 を比較`)],
+    });
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });

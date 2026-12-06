@@ -2455,6 +2455,10 @@ CLI側に永続化される経路が見つかったにもかかわらず、Codex
 
 テストは`test/unit/claudeSessionNames.test.ts`（`ClaudeSessionNameStore`単体）・`test/unit/claudeSessionStore.test.ts`（一覧生成での解決順）・`test/unit/claudeChatViewManager.test.ts`（`renameActive`とタブ名への反映、`deriveTitle`の解決順）で検証する。手動確認手順は`docs/manual-test.md`のL群に追加する。
 
+#### Codex・Claude Codeの自動命名（Issue #2318）
+
+タブ名を保存したとき、そのターンから一意に特定できたリポジトリ・種類・番号をセッションIDと名前に結び付ける。後続ターンで現在の名前と対象が一致すれば、タブ名の生成を省く。リポジトリは明示URLか作業ディレクトリの`origin`から解決する。対象が複数ある場合、対象を確定できない場合、タブを開き直して照合に使える記録がない場合は既存の命名経路を使う。手動名を設定したセッションは自動命名の対象外とする。[PC版VS Codeの固定再生](investigations/2318-session-auto-name.md)
+
 ### 14.36 Claude Code画面の会話の1行要約（`/recap`、issue #203、TP-91）
 
 issue #195の再抽出で見つかった機能。Claude Codeの`initialize`応答の`commands`一覧にも`recap`（`description: "Generate a one-line session recap now"`）が実在する。§14.34（他エージェント設定インポート）と同じく、TUIにあってチャット画面に無い操作を足す。
