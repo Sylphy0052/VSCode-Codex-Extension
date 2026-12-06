@@ -86,7 +86,17 @@ MCP部分読取の失敗・再試行込みの増減は、最初の計測と再�
 - 正答`OK`、終了コード0。CLIの入力24,888、キャッシュ済み入力7,296、出力5は診断の完了イベント1件と一致した。別の完了イベントに入力2・出力0があり、ターン集計には含まれなかった。成功したWebSocketリクエストの診断は2行で、`codex.retry`の該当行はなかった。完了イベントの差分やリクエスト数を再送数としては扱わない。CLIは推論の前に`generate=false`で接続を準備する経路も持つ。[WebSocket接続準備](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/client.rs)
 - `thread.started`のIDを同じログインのApp Serverへ渡し、`account/usage/read`を照会した。応答は`threadUsage: null`で、24,888トークンと照合できるアカウント側の値は取得できなかった。診断に現れない再送の有無と消費、別の完了イベントの課金有無は不明。
 
-全件照合の追加読取増と取得入力の増加を根拠に、展開保留を維持する。観測下限の差から再送込みの総入力や課金の増減は判定できない。再開時は両版で同じ入力・設定を使い、ターン出力、クライアントの試行記録、同一リクエストを識別できるサービス側使用量を揃える。切断や失敗の試行も使用量に結び付け、正答と追加読取を確認した上で、累計入力を比較する。試行単位の使用量が取れない間は、取得値と欠測を記録して展開を保留する。
+#### 同じChatGPTログインでの取得可否
+
+Codex CLI 0.173.0の`codex login status`とApp Serverの`account/read`（`refreshToken: false`）で、この環境のCLIがChatGPTの個人プランでログイン済みと確認した。確認ではモデルを起動せず、アカウント種別とプラン区分だけを参照した。
+
+- 個人プランの使用量画面は残り枠、リセット時刻、クレジット残高などを表示する。利用できる場合のチャット別表示もチャット全体の集計で、失敗・切断した試行を含むリクエスト別記録は公式案内で確認できなかった。[ChatGPTプランでのCodex使用量](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
+- Compliance APIはローカルCLIのCodexログを対象に含む。EnterpriseまたはEduの対象ワークスペースと、必要なログ権限を付けたワークスペース用Adminキーが必要なため、今回の個人プランでは取得できない。全失敗・切断やサービス内再試行の使用量まで照合できるかは未確認。Analytics APIの使用量はワークスペースの日次集計で、同一リクエストにはひも付けられない。[CLIのログ範囲](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)・[Compliance APIの取得条件](https://help.openai.com/en/articles/9261474-openai-compliance-platform-for-enterprise-and-edu-customers)・[Analytics APIの集計単位](https://learn.chatgpt.com/docs/enterprise/analytics-api)
+- OpenAI PlatformのAPIキーで取得できるレスポンス別使用量は、そのAPI認証経路の値。今回のChatGPTログイン経路での再送・使用量の欠測を埋めるデータには含めない。[Codexの認証と課金](https://learn.chatgpt.com/docs/auth)・[APIのリクエスト別使用量](https://help.openai.com/en/articles/10478918-reviewing-api-usage-and-costs)
+
+同じログイン経路で利用できるリクエスト別のサービス側記録を確認できなかったため、固定入力の照合は見送った。既存の診断トレースと`account/usage/read`の欠測を記録に残し、観測下限の差から再送込みの総入力や課金の増減は判定しない。全件照合は、取得入力と追加読取が初回・独立レビューとも増えたため、展開保留を維持する。
+
+再開条件は、同じChatGPTログイン・CLI経路で、閲覧を許可されたサービス側の試行別記録を取得できること。CLIターンから各リクエストをたどれる共通IDと、サービス内再試行を含む各試行の識別子・成否・使用量が必要になる。失敗・切断した試行も対象にし、未消費が明示された試行と記録が欠けた試行を区別する。課金を比較する場合は試行に対応する課金記録も必要。まず固定入力1件でCLI集計とサービス側記録を突合し、差分を説明できることを確認する。その後、両版を同じ入力・モデル・設定で実行し、正答、追加読取、失敗・再送を含む累計入力を比較する。
 
 ## 再現
 
