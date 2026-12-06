@@ -10,7 +10,13 @@ import {
 import type { SessionMeta, SessionSummary } from '../codex/types';
 import { mapWithLimit } from '../util/concurrency';
 import { basenameOf, isWithinAnyRoot } from '../util/paths';
-import type { FileSystemPort, MetaCachePort, ThreadListPort, ThreadNameSetterPort } from './ports';
+import type {
+  FileSystemPort,
+  MetaCachePort,
+  PersistedThreadLookupPort,
+  ThreadListPort,
+  ThreadNameSetterPort,
+} from './ports';
 
 export type HistoryScope = 'workspace' | 'all';
 
@@ -24,8 +30,6 @@ export type HistoryScope = 'workspace' | 'all';
  */
 export const MTIME_CONCURRENCY_LIMIT = 32;
 
-/** 引き継ぎ元が履歴DBへ反映されたことを確認するために読む最新スレッド数。 */
-const HANDOFF_THREAD_LIST_LIMIT = 20;
 const FILE_FALLBACK_CACHE_MS = 30_000;
 
 const THREAD_LIST_BATCH_SIZE = 100;
@@ -89,6 +93,7 @@ export class SessionStore {
    * 常にファイル読みだけを使う。
    */
   private threadList: ThreadListPort | undefined;
+  private persistedThreadLookup: PersistedThreadLookupPort | undefined;
   private threadNameSetter: ThreadNameSetterPort | undefined;
   /** app-serverの反映待ちに同じスレッドへ更新要求を重ねない。 */
   private readonly requestedThreadNameUpdates = new Set<string>();
@@ -103,6 +108,10 @@ export class SessionStore {
   /** `thread/list` を使えるようにする。呼ばなければ従来どおりファイル読みのみで動く。 */
   attachThreadList(port: ThreadListPort): void {
     this.threadList = port;
+  }
+
+  attachPersistedThreadLookup(port: PersistedThreadLookupPort): void {
+    this.persistedThreadLookup = port;
   }
 
   attachThreadNameSetter(port: ThreadNameSetterPort): void {
@@ -434,8 +443,8 @@ export class SessionStore {
   /**
    * 新セッションへの引き継ぎに使えるロールアウトを解決する。
    *
-   * ファイルが作成された直後は、Codexの履歴DB（`thread/list`）からまだ読めない場合がある。
-   * JSONLの先頭メタデータと履歴一覧の両方で同じセッションを確認できるまで待たせる。
+   * JSONLの先頭メタデータが一致し、Codexが同じIDを`thread/read`で取得できるまで待たせる。
+   * 作成日時が古いセッションも確認できるよう、履歴一覧の掲載順には依存しない。
    */
   async resolveHandoffRolloutPath(sessionId: string): Promise<string | undefined> {
     const filePath = await this.resolveRolloutPath(sessionId);
@@ -443,13 +452,10 @@ export class SessionStore {
       return undefined;
     }
     const meta = parseSessionMeta((await this.fs.readFirstLine(filePath)) ?? '');
-    if (meta?.sessionId !== sessionId || this.threadList === undefined) {
+    if (meta?.sessionId !== sessionId || this.persistedThreadLookup === undefined) {
       return undefined;
     }
-    const outcome = await this.threadList(HANDOFF_THREAD_LIST_LIMIT, this.paths.archivedSessions);
-    return outcome.ok && outcome.sessions.some((session) => session.id === sessionId)
-      ? filePath
-      : undefined;
+    return (await this.persistedThreadLookup(sessionId)) ? filePath : undefined;
   }
 
   /** id → ロールアウトの所在。archived_sessions 配下かどうかがアーカイブ状態そのもの。 */

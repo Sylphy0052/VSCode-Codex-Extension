@@ -5,7 +5,7 @@ import {
   FrameBuffer,
   encodeNotification,
   encodeRequest,
-  readForkedThreadId,
+  readThreadResponseId,
 } from '../../src/codex/jsonRpc';
 import { MAX_APP_SERVER_LINE_BYTES, MAX_LINE_BUFFER_BYTES } from '../../src/process/childProcess';
 
@@ -197,7 +197,7 @@ describe('encodeRequest / encodeNotification', () => {
   });
 });
 
-describe('readForkedThreadId', () => {
+describe('readThreadResponseId', () => {
   it('実際の応答形からidを取り出す', () => {
     const result = {
       thread: {
@@ -206,17 +206,17 @@ describe('readForkedThreadId', () => {
         forkedFromId: '019fd857-e74b-7462-aefc-0534a981ca7f',
       },
     };
-    expect(readForkedThreadId(result)).toBe('019fd880-dd5b-7a03-a07a-bfd9a1fc4808');
+    expect(readThreadResponseId(result)).toBe('019fd880-dd5b-7a03-a07a-bfd9a1fc4808');
   });
 
   it('idが無ければsessionIdで代用する', () => {
-    expect(readForkedThreadId({ thread: { sessionId: 'abc' } })).toBe('abc');
+    expect(readThreadResponseId({ thread: { sessionId: 'abc' } })).toBe('abc');
   });
 
   it('想定外の形はundefined', () => {
-    expect(readForkedThreadId(undefined)).toBeUndefined();
-    expect(readForkedThreadId({})).toBeUndefined();
-    expect(readForkedThreadId({ thread: {} })).toBeUndefined();
-    expect(readForkedThreadId({ thread: { id: '' } })).toBeUndefined();
+    expect(readThreadResponseId(undefined)).toBeUndefined();
+    expect(readThreadResponseId({})).toBeUndefined();
+    expect(readThreadResponseId({ thread: {} })).toBeUndefined();
+    expect(readThreadResponseId({ thread: { id: '' } })).toBeUndefined();
   });
 });

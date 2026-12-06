@@ -313,6 +313,45 @@ function requestIdAt(writes: string[], method: string, occurrence: number): numb
   return (JSON.parse(line) as { id: number }).id;
 }
 
+describe('AppServerClient.hasPersistedThread', () => {
+  const threadId = '11111111-1111-1111-1111-111111111111';
+  const otherThreadId = '22222222-2222-2222-2222-222222222222';
+
+  beforeEach(() => {
+    spawnMock.mockReset();
+  });
+
+  it.each([
+    { response: { result: { thread: { id: threadId } } }, expected: true },
+    { response: { result: { thread: { id: otherThreadId } } }, expected: false },
+    { response: { error: { code: -32600, message: 'thread not found' } }, expected: false },
+  ])(
+    '会話本文なしでIDを直接照会し、一致した場合だけtrueを返す（$expected）',
+    async ({ response, expected }) => {
+      const fake = fakeChildProcess();
+      spawnMock.mockReturnValueOnce(fake.proc);
+      const client = new AppServerClient(() => 'codex', fakeLogger());
+
+      const pending = client.hasPersistedThread(threadId);
+      fake.emitStdout(respond(requestId(fake.writes, 'initialize'), {}));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const readId = requestId(fake.writes, 'thread/read');
+      expect(fake.writes.map((line) => JSON.parse(line) as JsonRpcMessage)).toContainEqual(
+        expect.objectContaining({
+          id: readId,
+          method: 'thread/read',
+          params: { threadId, includeTurns: false },
+        }),
+      );
+      const reply = JSON.stringify({ jsonrpc: '2.0', id: readId, ...response });
+      fake.emitStdout(reply);
+      await expect(pending).resolves.toBe(expected);
+    },
+  );
+});
+
 describe('AppServerClient.listThreads（issue #1346: cursorページングの頑健化）', () => {
   beforeEach(() => {
     spawnMock.mockReset();

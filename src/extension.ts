@@ -617,6 +617,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   store.attachThreadList((limit, archivedSessionsDir, consumePage) =>
     appServer.listThreads(limit, archivedSessionsDir, consumePage),
   );
+  store.attachPersistedThreadLookup((threadId) => appServer.hasPersistedThread(threadId));
   store.attachThreadNameSetter((threadId, name) => appServer.setThreadName(threadId, name));
   const claudeModels = new ClaudeModelProbe(claudePath, log);
   const claudeAgents = new ClaudeAgentProbe(claudePath, log);

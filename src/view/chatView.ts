@@ -52,7 +52,7 @@ import {
 } from '../appserver/connection';
 import { codexPaths } from '../codex/cliLocator';
 import { summarize } from '../codex/conversation';
-import { readForkedThreadId } from '../codex/jsonRpc';
+import { readThreadResponseId } from '../codex/jsonRpc';
 import {
   buildDisabledMcpServersOverlay,
   type DisabledMcpServersOverlayResult,
@@ -4886,7 +4886,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         ),
     );
 
-    const newThreadId = readForkedThreadId(response.result);
+    const newThreadId = readThreadResponseId(response.result);
     if (newThreadId === undefined) {
       void vscode.window.showErrorMessage('分岐後のスレッドidを読み取れませんでした');
       return undefined;
