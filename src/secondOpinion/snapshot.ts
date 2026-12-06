@@ -98,6 +98,8 @@ export type CaptureSnapshotResult =
   | { ok: false; reason: string };
 
 export interface CaptureSnapshotOptions {
+  /** 資料の充足を確認する場合に、一覧の取得失敗を `material.incomplete` で返す。 */
+  reportIncomplete?: boolean;
   /** 材料全体の上限（UTF-8 byte）。既定は {@link MAX_DIFF_BYTES}。 */
   maxDiffBytes?: number;
   /** 未追跡ファイルが使える上限。既定は {@link MAX_UNTRACKED_TOTAL_BYTES}。 */
@@ -240,7 +242,9 @@ export async function captureWorkspaceSnapshot(
       fullDiff: diff,
       applyDiff,
       changedPaths,
-      ...(named.code !== 0 || untracked.failed === true ? { incomplete: true } : {}),
+      ...(options.reportIncomplete === true && (named.code !== 0 || untracked.failed === true)
+        ? { incomplete: true }
+        : {}),
     },
     snapshot: {
       baseCommit: baseCommit.commit,

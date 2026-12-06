@@ -21,7 +21,7 @@ import type {
   TaskSessionHost,
   TaskSessionInput,
 } from '../../src/orchestrator/taskSession';
-import type { GitCommandRunner } from '../../src/orchestrator/worktree';
+import { nodeGitCommandRunner, type GitCommandRunner } from '../../src/orchestrator/worktree';
 import { SecondOpinionRegistry } from '../../src/secondOpinion/run';
 import {
   startSecondOpinion,
@@ -229,7 +229,7 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
     expect(host.inputs[0]?.disableMcpServers).toBe(true);
   });
 
-  it.each(['current', 'stale', 'selfReported', 'missingCriteria', 'ordinary'] as const)(
+  it.each(['current', 'stale', 'reported', 'noCriteria', 'incomplete', 'ordinary'] as const)(
     '選んだ資料と検証対象が揃う場合だけ要約を省く（%s）',
     async (variant) => {
       const cwd = await mkdtemp(join(tmpdir(), 'second-opinion-evidence-'));
@@ -254,7 +254,7 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
         const source = await captureSourceIdentity(cwd);
         expect(source).toBeDefined();
 
-        const selfReported = variant === 'selfReported';
+        const selfReported = variant === 'reported';
         const record = buildVerificationRecord({
           before: source,
           after: source,
@@ -281,17 +281,23 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
           );
         vi.spyOn(window, 'showInputBox')
           .mockResolvedValueOnce('空配列を確認してください')
-          .mockResolvedValueOnce(variant === 'missingCriteria' ? '' : '空配列の平均は0');
+          .mockResolvedValueOnce(variant === 'noCriteria' ? '' : '空配列の平均は0');
         const host = new RecordingHost();
         const transcript = vi.fn(() => '他の相談の会話\n'.repeat(600));
         const list = vi.fn(async () => [record]);
+        const gitRunner: GitCommandRunner = {
+          run: (args, workingDirectory, options) =>
+            variant === 'incomplete' && args[0] === 'ls-files' && args.includes('--others')
+              ? Promise.resolve({ code: 1, stdout: '', stderr: 'cannot list files' })
+              : nodeGitCommandRunner.run(args, workingDirectory, options),
+        };
 
         await startSecondOpinion(
           { ...port(''), cwd, conversationTranscript: transcript, reviewEvidenceStore: { list } },
           host,
           new SecondOpinionRegistry(),
           noopLog,
-          undefined,
+          gitRunner,
           () => ['high'],
         );
 

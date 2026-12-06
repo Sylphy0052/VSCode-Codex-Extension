@@ -333,6 +333,7 @@ async function captureArtifact(
   cwd: string,
   port: SecondOpinionPanelPort,
   git: GitCommandRunner,
+  directReview: boolean,
 ): Promise<CapturedArtifact | undefined> {
   if (kind === 'none') {
     return { artifact: { kind: 'none' } };
@@ -349,7 +350,7 @@ async function captureArtifact(
   }
   const captured = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Window, title: '変更のスナップショットを取得しています…' },
-    () => captureWorkspaceSnapshot(cwd, git),
+    () => captureWorkspaceSnapshot(cwd, git, { reportIncomplete: directReview }),
   );
   if (!captured.ok) {
     void vscode.window.showErrorMessage(`セカンドオピニオン: ${captured.reason}`);
@@ -535,7 +536,7 @@ export async function startSecondOpinion(
   const before = reviewCriteria?.trim()
     ? await captureSourceIdentity(cwd).catch(() => undefined)
     : undefined;
-  const captured = await captureArtifact(artifactKind, cwd, port, git);
+  const captured = await captureArtifact(artifactKind, cwd, port, git, directReview);
   if (captured === undefined) {
     return;
   }
