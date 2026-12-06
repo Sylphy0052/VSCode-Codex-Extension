@@ -40,9 +40,9 @@ export interface RoadmapInitialPlan {
 }
 
 /**
- * 子Issueを計画のタスクへ変える。`- [ ] #N`は既存Issueのタスク、`- [x] #N`とcloseされた子は
- * 完了済みのタスクにする。計画区画があれば依存と並び順をそこから取る（区画は子と1対1で
- * 検証済みの前提。`validateRoadmapPlan`）。範囲があれば、外の未完了の子は`outOfScope`のタスクにする。
+ * 未完了の子Issueを計画のタスクへ変える。完了済みの子とその依存はスナップショットに残す。
+ * 計画区画があれば依存と並び順をそこから取る（区画は子と1対1で検証済みの前提。
+ * `validateRoadmapPlan`）。範囲があれば、外の未完了の子は`outOfScope`のタスクにする。
  */
 export function buildRoadmapInitialPlan(input: RoadmapInitialPlanInput): RoadmapInitialPlan {
   const completed = new Set(
@@ -58,26 +58,22 @@ export function buildRoadmapInitialPlan(input: RoadmapInitialPlanInput): Roadmap
           const child = byNumber.get(node.issueNumber);
           return child === undefined ? [] : [{ child, dependsOn: node.dependsOn }];
         });
-  const tasks = ordered.map(({ child, dependsOn }): PlanTaskInput => ({
-    id: roadmapTaskKey(child.issueNumber),
-    title:
-      child.title === ''
-        ? `Issue #${String(child.issueNumber)}`
-        : sanitizeInlineText(child.title, MAX_PLAN_TITLE_LENGTH),
-    summary: `ロードマップIssue #${String(input.roadmapIssueNumber)}の子Issue #${String(child.issueNumber)}。内容はIssueの本文に従う。`,
-    acceptanceCriteria: [`Issue #${String(child.issueNumber)}の受入基準を満たす`],
-    // 完了済みの子の依存は着手の判断に使わないため持たせない
-    dependsOn: completed.has(child.issueNumber)
-      ? []
-      : dependsOn.filter((n) => byNumber.has(n)).map(roadmapTaskKey),
-    existingIssueNumber: child.issueNumber,
-    ...(completed.has(child.issueNumber) ? { completedInRoadmap: true as const } : {}),
-    ...(input.scope !== undefined &&
-    !input.scope.includes(child.issueNumber) &&
-    !completed.has(child.issueNumber)
-      ? { outOfScope: true as const }
-      : {}),
-  }));
+  const tasks = ordered
+    .filter(({ child }) => !completed.has(child.issueNumber))
+    .map(({ child, dependsOn }): PlanTaskInput => ({
+      id: roadmapTaskKey(child.issueNumber),
+      title:
+        child.title === ''
+          ? `Issue #${String(child.issueNumber)}`
+          : sanitizeInlineText(child.title, MAX_PLAN_TITLE_LENGTH),
+      summary: `ロードマップIssue #${String(input.roadmapIssueNumber)}の子Issue #${String(child.issueNumber)}。内容はIssueの本文に従う。`,
+      acceptanceCriteria: [`Issue #${String(child.issueNumber)}の受入基準を満たす`],
+      dependsOn: dependsOn.filter((n) => byNumber.has(n) && !completed.has(n)).map(roadmapTaskKey),
+      existingIssueNumber: child.issueNumber,
+      ...(input.scope !== undefined && !input.scope.includes(child.issueNumber)
+        ? { outOfScope: true as const }
+        : {}),
+    }));
   return { tasks, snapshot: buildRoadmapSnapshot(input) };
 }
 
@@ -234,7 +230,8 @@ export function findIssuesOutsideRoadmap(
 /**
  * 承認された計画を、計画区画のノードにする。区画は子Issueと1対1でなければならない
  * （`validateRoadmapPlan`）ため、計画の順に子Issueのタスクを並べ、計画に無い子Issue（外した・
- * まだ入れていない）は前回の区画の依存のまま後ろに置く。Issueの無いタスクへの依存は落とす。
+ * まだ入れていない）は前回の区画の依存のまま後ろに置く。完了済みの子は前回の位置と依存を維持し、
+ * 初期計画で省いた完了済みの子への依存も戻す。Issueの無いタスクへの依存は落とす。
  */
 export function buildRoadmapPlanNodes(
   run: TaskRun,
@@ -242,6 +239,13 @@ export function buildRoadmapPlanNodes(
 ): RoadmapPlanNode[] {
   const childNumbers = new Set(children.map((c) => c.issueNumber));
   const tasks = listTasks(run);
+  const snapshot = run.roadmap?.snapshot;
+  const completed = new Set(
+    snapshot?.children.filter((c) => c.completed).map((c) => c.issueNumber),
+  );
+  const previous = new Map(
+    (snapshot?.plan ?? []).map((node) => [node.issueNumber, node.dependsOn]),
+  );
   const issueByTaskId = new Map(
     tasks.flatMap((t) => {
       const n = taskIssueNumber(t);
@@ -252,21 +256,42 @@ export function buildRoadmapPlanNodes(
   const placed = new Set<number>();
   for (const task of tasks) {
     const n = taskIssueNumber(task);
-    if (n === undefined || !childNumbers.has(n) || placed.has(n)) {
+    if (
+      n === undefined ||
+      !childNumbers.has(n) ||
+      placed.has(n) ||
+      task.completedInRoadmap === true
+    ) {
       continue;
     }
     placed.add(n);
+    const taskDependencies = new Set(task.dependsOn.map((id) => issueByTaskId.get(id)));
     nodes.push({
       issueNumber: n,
-      dependsOn: task.dependsOn
-        .map((id) => issueByTaskId.get(id))
-        .filter((d): d is number => d !== undefined && childNumbers.has(d)),
+      dependsOn: [
+        ...new Set([
+          ...(previous.get(n) ?? []).filter((d) => completed.has(d) || taskDependencies.has(d)),
+          ...taskDependencies,
+        ]),
+      ].filter((d): d is number => d !== undefined && childNumbers.has(d)),
       wave: undefined,
     });
   }
-  const previous = new Map(
-    (run.roadmap?.snapshot.plan ?? []).map((node) => [node.issueNumber, node.dependsOn]),
-  );
+  // 承認だけで既存の計画区画を整形し直さないよう、省いた完了済みの行を前回の位置へ戻す。
+  for (const [index, node] of (snapshot?.plan ?? []).entries()) {
+    if (
+      completed.has(node.issueNumber) &&
+      childNumbers.has(node.issueNumber) &&
+      !placed.has(node.issueNumber)
+    ) {
+      placed.add(node.issueNumber);
+      nodes.splice(index, 0, {
+        issueNumber: node.issueNumber,
+        dependsOn: node.dependsOn.filter((d) => childNumbers.has(d)),
+        wave: undefined,
+      });
+    }
+  }
   for (const child of children) {
     if (placed.has(child.issueNumber)) {
       continue;

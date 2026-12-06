@@ -1,7 +1,7 @@
 import {
   isTaskDone,
   isTaskOutOfScope,
-  listTasks,
+  listTasksForDisplay,
   TASK_STAGES,
   type OrchestratedTask,
   type StageReviewResult,
@@ -20,7 +20,7 @@ import { sanitizeInlineText } from './untrustedText';
 
 /** run全体の集計。 */
 export interface TaskRunTally {
-  /** タスク数（ロードマップで完了済みのタスクも含む。runの範囲外のタスクは含まない）。 */
+  /** タスク数（ロードマップで完了済みだったタスクとrunの範囲外のタスクは除く）。 */
   taskCount: number;
   /** runの範囲外で始めないタスクの数（Issue #2221）。他の項目には数えない。 */
   outOfScopeTaskCount: number;
@@ -59,7 +59,7 @@ export function tallyTaskRun(run: TaskRun): TaskRunTally {
     missingLedgerCount: 0,
     repeatedFailureCount: 0,
   };
-  for (const task of listTasks(run)) {
+  for (const task of listTasksForDisplay(run)) {
     if (isTaskOutOfScope(run, task)) {
       tally.outOfScopeTaskCount += 1;
       continue;

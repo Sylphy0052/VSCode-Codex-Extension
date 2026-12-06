@@ -58,6 +58,7 @@ import {
   isTaskRunActive,
   isValidTaskId,
   listTasks,
+  listTasksForDisplay,
   listTasksInScope,
   MAX_HANDOFF_NOTE_LENGTH,
   MAX_PAUSE_REASON_LENGTH,
@@ -1689,7 +1690,7 @@ export class TaskRunOrchestrator {
     }
     const confirmed = await this.deps.confirmPlanApproval({
       runLabel: taskRunLabel(run),
-      taskCount: run.taskOrder.length,
+      taskCount: listTasksForDisplay(run).length,
       reflexSummary: reviewed.needsUser.summary,
     });
     if (!confirmed) {

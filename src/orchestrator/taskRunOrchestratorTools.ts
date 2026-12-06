@@ -50,7 +50,7 @@ import {
   getTask,
   isTaskPlanApproved,
   isValidTaskId,
-  listTasks,
+  listTasksForDisplay,
   MAX_PAUSE_REASON_LENGTH,
   MAX_TASK_RUN_PARALLEL,
   TASK_RUN_TITLE_MAX_LENGTH,
@@ -1090,6 +1090,7 @@ export function formatTaskRunState(
   request: RunStateRequest = DEFAULT_RUN_STATE_REQUEST,
   previous?: ReadonlyMap<string, string>,
 ): RunStateView {
+  const tasks = listTasksForDisplay(run);
   const awaiting = listStagesAwaitingDecision(run);
   const header = [
     `run: ${run.runId}`,
@@ -1121,13 +1122,8 @@ export function formatTaskRunState(
     const completedChildren = new Set(
       snapshot.children.filter((c) => c.completed).map((c) => c.issueNumber),
     );
-    const awaitingReplan = listTasks(run)
-      .filter(
-        (t) =>
-          t.completedInRoadmap !== true &&
-          t.closedWithoutMerge === undefined &&
-          t.stages.mergeCleanup.status !== 'done',
-      )
+    const awaitingReplan = tasks
+      .filter((t) => t.closedWithoutMerge === undefined && t.stages.mergeCleanup.status !== 'done')
       .map(taskIssueNumber)
       .filter((n): n is number => n !== undefined && completedChildren.has(n) && !merged.has(n));
     if (awaitingReplan.length > 0) {
@@ -1141,7 +1137,6 @@ export function formatTaskRunState(
     }
   }
   const requested = request.taskIds === undefined ? undefined : new Set(request.taskIds);
-  const tasks = listTasks(run);
   const shown = new Map(previous ?? []);
   const unchanged: string[] = [];
   // タスク数に上限が無いため、本文が`MAX_RUN_STATE_LENGTH`を超えうる。`formatUntrusted`の切り詰めに
@@ -1404,12 +1399,7 @@ function formatFinishedTaskLine(task: OrchestratedTask): string {
   if (task.pullRequest !== undefined) {
     parts.push(`PR #${String(task.pullRequest.number)}`);
   }
-  const ending =
-    task.closedWithoutMerge !== undefined
-      ? 'mergeせずに完了'
-      : task.completedInRoadmap === true
-        ? 'ロードマップで完了済み'
-        : 'merge済み';
+  const ending = task.closedWithoutMerge === undefined ? 'merge済み' : 'mergeせずに完了';
   parts.push(`終わり方: ${ending}（全項目はtaskIdsで取得）`);
   return parts.join(' / ');
 }
@@ -1452,10 +1442,13 @@ function formatTaskLines(
   const stages = TASK_STAGES.map((s) => `${s}=${task.stages[s].status}`).join(' ');
   lines.push(`- ${task.taskId} ${inline(task.title, STATE_TITLE_MAX_LENGTH)}`);
   lines.push(`  現在の工程: ${stage ?? '完了'} / 注意: ${task.attention} / ${stages}`);
-  if (task.dependsOn.length > 0) {
+  const dependencies = task.dependsOn.filter(
+    (taskId) => getTask(run, taskId)?.completedInRoadmap !== true,
+  );
+  if (dependencies.length > 0) {
     const unmet = new Set(unmetTaskDependencies(run, task));
     lines.push(
-      `  依存: ${task.dependsOn.map((d) => `${d}${unmet.has(d) ? unmetLabel(run, task, d) : '(済)'}`).join(' ')}`,
+      `  依存: ${dependencies.map((d) => `${d}${unmet.has(d) ? unmetLabel(run, task, d) : '(済)'}`).join(' ')}`,
     );
   }
   if (task.issueNumber !== undefined) {
@@ -1467,9 +1460,6 @@ function formatTaskLines(
   }
   if (isTaskOutOfScope(run, task)) {
     lines.push('  範囲外（始めない。提案で省いても計画に残る）');
-  }
-  if (task.completedInRoadmap === true) {
-    lines.push('  ロードマップで完了済み（全工程を飛ばした。提案で省いても計画に残る）');
   }
   if (
     run.planStatus === 'awaitingApproval' &&
@@ -1576,7 +1566,7 @@ function formatTaskLines(
 /** 導入文に載せるrun全体の要約の1行（Issue #1980）。状態の全量は`get_run_state`で取らせる。 */
 export function formatTaskRunSummary(run: TaskRun): string {
   const counts = { done: 0, running: 0, halted: 0, notStarted: 0 };
-  for (const task of listTasks(run)) {
+  for (const task of listTasksForDisplay(run)) {
     const stage = currentStage(task);
     if (stage === undefined) {
       counts.done += 1;
@@ -1609,7 +1599,7 @@ function runStatusLabel(run: TaskRun): string {
 export function formatTaskRunList(runs: readonly TaskRun[], selfRunId: string): string {
   const sorted = [...runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const lines = sorted.map((run) => {
-    const tasks = listTasks(run);
+    const tasks = listTasksForDisplay(run);
     const done = tasks.filter(isTaskDone).length;
     const self = run.runId === selfRunId ? '（この実行）' : '';
     return [

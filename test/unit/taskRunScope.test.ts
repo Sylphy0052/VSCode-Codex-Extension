@@ -97,7 +97,7 @@ describe('初期計画と区画', () => {
     { issueNumber: 13, dependsOn: [], wave: undefined },
   ];
 
-  it('範囲外の未完了の子に印を付け、全子Issueをタスクにする', () => {
+  it('未完了の子をタスクにし、範囲外の子に印を付ける', () => {
     const plan = buildRoadmapInitialPlan({
       roadmapIssueNumber: 1,
       children,
@@ -111,8 +111,8 @@ describe('初期計画と区画', () => {
     expect(plan.tasks.map((t) => [t.existingIssueNumber, t.outOfScope])).toEqual([
       [12, true],
       [11, undefined],
-      [13, undefined],
     ]);
+    expect(plan.snapshot.children.find((c) => c.issueNumber === 13)?.completed).toBe(true);
     expect(plan.tasks[1]?.dependsOn).toEqual(['issue12']);
     // 初期計画の範囲外の子は、範囲外の既存Issueの追加として拒まない
     const run = scopedRun([], [11]);

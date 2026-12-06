@@ -8,7 +8,12 @@ import { buildEndReviewJudgeState } from '../../src/orchestrator/taskRunEndRevie
 import { diffRoadmapSnapshots } from '../../src/orchestrator/taskRunRoadmap';
 import { listStagesAwaitingDecision } from '../../src/orchestrator/taskRunScheduler';
 import { findOpenGate } from '../../src/orchestrator/taskRunGates';
-import { listTasks, type TaskRun } from '../../src/orchestrator/taskRunState';
+import {
+  createTaskRun,
+  listTasks,
+  proposeTaskPlan,
+  type TaskRun,
+} from '../../src/orchestrator/taskRunState';
 import { TaskRunStore } from '../../src/orchestrator/taskRunStore';
 import type { TaskRunLeasePort } from '../../src/orchestrator/taskRunLease';
 import type { MementoLike } from '../../src/util/memento';
@@ -205,14 +210,35 @@ describe('範囲内が終わったrunの終了', () => {
     expect(h.store.find(runId)?.finishedAt).toBeDefined();
   });
 
-  it('範囲の無いrunは承認だけでは終えない（従来どおり）', async () => {
+  it('範囲の無い旧runは承認だけでは終えない（従来どおり）', async () => {
     const h = setup();
-    const runId = await startRun(h, {
-      ...doneInScope,
-      children: [{ issueNumber: 101, title: '子1', checked: true }],
+    const legacy = createTaskRun({
+      runId: 'legacy',
+      workspaceRoot: doneInScope.workspaceRoot,
+      engine: doneInScope.engine,
+      maxParallel: doneInScope.maxParallel,
+      now: FIXTURE_NOW,
+      roadmap: {
+        issueNumber: doneInScope.roadmapIssueNumber,
+        title: doneInScope.roadmapTitle,
+        snapshot: {
+          children: [{ issueNumber: 101, title: '子1', completed: true }],
+          plan: undefined,
+          readAt: FIXTURE_NOW.toISOString(),
+        },
+      },
     });
-    await h.controller.approvePlan(runId, undefined, 'human');
-    expect(h.store.find(runId)?.finishedAt).toBeUndefined();
+    const { id: taskId, ...task } = draft('T1', 101);
+    await h.store.update(legacy.runId, () =>
+      proposeTaskPlan(
+        legacy,
+        [{ ...task, taskId, completedInRoadmap: true }],
+        () => 'legacy-task',
+        FIXTURE_NOW,
+      ),
+    );
+    expect((await h.controller.approvePlan(legacy.runId, undefined, 'human')).ok).toBe(true);
+    expect(h.store.find(legacy.runId)?.finishedAt).toBeUndefined();
   });
 });
 

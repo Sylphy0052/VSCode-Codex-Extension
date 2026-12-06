@@ -106,6 +106,7 @@ import {
   isTaskRunActive,
   isValidMaxParallel,
   listTasks,
+  listTasksForDisplay,
   markStagePaused,
   MAX_TASK_RUN_PARALLEL,
   proposeTaskPlan,
@@ -779,6 +780,7 @@ export class TaskRunController {
       this.pumpLater(runId);
     }
     const mapping = [...assigned].map(([key, taskId]) => `${key} → ${taskId}`).join(', ');
+    const taskCount = listTasksForDisplay(next).length;
     const gated = listTasks(next)
       .filter((t) => findOpenGate(t)?.kind === 'startCondition')
       .map((t) => t.taskId);
@@ -792,8 +794,8 @@ export class TaskRunController {
               `着手条件の関門が開いているタスク: ${gated.join(', ')}。ユーザーがKanbanで決めるまで始まらない（resolve_gateでは決着できない）。`,
             ]),
         autoApproved
-          ? `計画を受け付け、Reflexの判定により自動承認した（${String(next.taskOrder.length)}タスク）。工程を始める。`
-          : `計画を受け付けた（${String(next.taskOrder.length)}タスク）。ユーザーの承認を待っている。承認されるまで工程は始まらない。`,
+          ? `計画を受け付け、Reflexの判定により自動承認した（${String(taskCount)}タスク）。工程を始める。`
+          : `計画を受け付けた（${String(taskCount)}タスク）。ユーザーの承認を待っている。承認されるまで工程は始まらない。`,
         mapping === '' ? '新しいタスクは無い。' : `採番したtaskId: ${mapping}`,
       ].join('\n'),
     };
@@ -1306,6 +1308,12 @@ export class TaskRunController {
       const existing = this.findRoadmapRun(input.workspaceRoot, input.roadmapIssueNumber);
       if (existing !== undefined) {
         return { ok: true, runId: existing.runId, reused: true };
+      }
+      if (!plan.tasks.some((task) => task.outOfScope !== true)) {
+        return {
+          ok: false,
+          message: '対象の子Issueはすべて完了済みのため、着手対象がありません。',
+        };
       }
       if (!isValidMaxParallel(input.maxParallel)) {
         return {

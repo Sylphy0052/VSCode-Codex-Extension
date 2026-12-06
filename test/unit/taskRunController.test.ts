@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MementoLike } from '../../src/util/memento';
 import type { ReflexJudgeDeps } from '../../src/orchestrator/planReflexReview';
@@ -23,8 +24,12 @@ import {
 import { TaskRunStore } from '../../src/orchestrator/taskRunStore';
 import {
   MAX_TASK_RUN_PARALLEL,
+  approveTaskPlan,
   createTaskRun,
   getTask,
+  isTaskOutOfScope,
+  listTasks,
+  proposeTaskPlan,
   type OptimizeGateReason,
   type OrchestratedTask,
   type StageGate,
@@ -45,9 +50,22 @@ import {
 import {
   listResumingStages,
   listStagesAwaitingDecision,
+  unmetTaskDependencies,
 } from '../../src/orchestrator/taskRunScheduler';
 import { RELOAD_STALE_TEXT } from '../../src/orchestrator/taskRunReloadNotice';
 import { MAX_RELOAD_RESUMES } from '../../src/orchestrator/reloadResumePrompt';
+import {
+  buildRoadmapInitialPlan,
+  buildRoadmapPlanNodes,
+} from '../../src/orchestrator/taskRunRoadmap';
+import { formatTaskRunState } from '../../src/orchestrator/taskRunOrchestratorTools';
+import { createTaskRunRoadmapPort } from '../../src/orchestrator/taskRunRoadmapForge';
+import {
+  extractRoadmapChildren,
+  formatRoadmapPlanSection,
+  replaceRoadmapPlanSection,
+  validateRoadmapPlan,
+} from '../../src/orchestrator/roadmapImport';
 
 /**
  * Issue #1854・#1856: `TaskRunController`の単体テスト。storeは実物の`TaskRunStore`（メモリ上の
@@ -2549,13 +2567,297 @@ describe('ロードマップ', () => {
     expect(started.planMessage?.ok).toBe(true);
     const run = runOf(h, started.runId);
     expect(run.roadmap?.issueNumber).toBe(100);
-    expect(run.taskOrder).toHaveLength(2);
+    expect(run.taskOrder).toHaveLength(1);
     expect(h.controller.findRoadmapRun(ROOT, 100)?.runId).toBe(started.runId);
     expect(h.controller.findRoadmapRun(ROOT, 999)).toBeUndefined();
 
     const again = await h.controller.startRoadmapRun(input);
     expect(again).toEqual({ ok: true, runId: started.runId, reused: true });
   });
+
+  const checklist = '- [x] #101: A\n- [ ] #102: B\n- [ ] #103: C\n';
+  const completedChildrenInput = {
+    ...input,
+    children: extractRoadmapChildren(checklist).children,
+    planNodes: [
+      { issueNumber: 101, dependsOn: [], wave: undefined },
+      { issueNumber: 102, dependsOn: [101], wave: undefined },
+      { issueNumber: 103, dependsOn: [101, 102], wave: undefined },
+    ],
+  };
+
+  async function completedChildrenHarness(overrides: Partial<TaskRunControllerDeps> = {}) {
+    const h = await setup([], overrides);
+    h.observation.fetchIssueState.mockImplementation(async (_root, issueNumber) =>
+      issueNumber === 102 ? 'closed' : 'open',
+    );
+    return h;
+  }
+
+  function kanbanCards(h: Harness, runId: string) {
+    const { run: board } = h.controller.board(runId, [ROOT]);
+    if (board === undefined) {
+      throw new Error('Kanbanにrunが無い');
+    }
+    return Object.values(board.columns).flat();
+  }
+
+  it('#2307: 完了済みのチェックがあるopen Issueを再計画に足せない', async () => {
+    const h = await completedChildrenHarness();
+    const started = await h.controller.startRoadmapRun(completedChildrenInput);
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    const result = await h.controller.proposePlan(started.runId, {
+      tasks: [
+        { ...planArgs('T1').tasks[0], existingIssueNumber: 103 },
+        { ...planArgs('completed-a').tasks[0], existingIssueNumber: 101 },
+      ],
+    });
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('#101') });
+    expect(kanbanCards(h, started.runId).map((c) => c.issueNumber)).toEqual([103]);
+  });
+
+  it.each([false, true])('#2307: 計画変更=%s の承認で完了行と依存を維持する', async (editPlan) => {
+    const checklistWithD = checklist + '- [ ] #104: D\n';
+    const original =
+      checklistWithD +
+      formatRoadmapPlanSection([
+        ...completedChildrenInput.planNodes,
+        { issueNumber: 104, dependsOn: [], wave: 5 },
+      ]).join('\n');
+    let body = original;
+    const cli = vi.fn(async (_command: string, args: readonly string[]) => {
+      if (args[1] === 'edit') {
+        const bodyFile = args[3]?.replace(/^--body-file=/u, '');
+        if (bodyFile === undefined) {
+          throw new Error('Issue本文の書き戻しファイルが無い');
+        }
+        body = await readFile(bodyFile, 'utf8');
+      }
+      return { code: 0, stdout: JSON.stringify({ body }), stderr: '' };
+    });
+    const roadmap = createTaskRunRoadmapPort({
+      cli: { run: cli },
+      git: {
+        run: async () => ({
+          code: 0,
+          stdout: 'git@github.com:example/repo.git',
+          stderr: '',
+        }),
+      },
+    });
+    const read = await roadmap.read(ROOT, input.roadmapIssueNumber);
+    if (read.kind !== 'read' || read.plan.kind !== 'valid') {
+      throw new Error('元の計画区画を読めない');
+    }
+    const h = await completedChildrenHarness({ roadmap });
+    const started = await h.controller.startRoadmapRun({
+      ...input,
+      children: read.children,
+      planNodes: read.plan.nodes,
+      planSectionHash: read.plan.sectionHash,
+    });
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    if (editPlan) {
+      const changed = await h.controller.proposePlan(started.runId, {
+        tasks: [
+          { ...planArgs('T1').tasks[0], existingIssueNumber: 103, dependsOn: ['T2'] },
+          { ...planArgs('T2').tasks[0], existingIssueNumber: 104 },
+        ],
+      });
+      expect(changed.ok).toBe(true);
+    }
+    expect((await h.controller.approvePlan(started.runId, undefined, 'human')).ok).toBe(true);
+    // 読み直しは承認に伴う書き戻しと同じキューを通る。
+    expect((await h.controller.syncRoadmap(started.runId)).ok).toBe(true);
+    expect(cli.mock.calls.filter(([, args]) => args[1] === 'edit')).toHaveLength(editPlan ? 1 : 0);
+    expect(body.startsWith(checklistWithD)).toBe(true);
+    expect(runOf(h, started.runId).roadmap?.snapshot.plan).toEqual([
+      { issueNumber: 101, dependsOn: [] },
+      { issueNumber: 102, dependsOn: [101] },
+      { issueNumber: 103, dependsOn: editPlan ? [101, 102, 104] : [101, 102] },
+      { issueNumber: 104, dependsOn: [] },
+    ]);
+    if (!editPlan) {
+      expect(body).toBe(original);
+    }
+  });
+
+  it.each([[undefined], [[103]]] as const)(
+    '#2307: 対象範囲 %j の初期計画・盤面・進捗',
+    async (scope) => {
+      const h = await completedChildrenHarness();
+      const started = await h.controller.startRoadmapRun({ ...completedChildrenInput, scope });
+      if (!started.ok) {
+        throw new Error(started.message);
+      }
+      expect(started.planMessage?.ok).toBe(true);
+      const run = runOf(h, started.runId);
+      expect.soft(listTasks(run).map((t) => t.issueNumber)).toEqual([103]);
+      expect.soft(kanbanCards(h, run.runId).map((c) => c.issueNumber)).toEqual([103]);
+      const taskC = listTasks(run).find((t) => t.issueNumber === 103)!;
+      expect(taskC.dependsOn).toEqual([]);
+      expect(unmetTaskDependencies(run, taskC)).toEqual([]);
+      const state = formatTaskRunState(run, new Map()).text;
+      expect(state).toContain('子Issue 3件、うち完了2件');
+      expect.soft(state).toContain('タスク1件（完了0件）');
+
+      const nodes = buildRoadmapPlanNodes(run, completedChildrenInput.children);
+      expect(validateRoadmapPlan(nodes, completedChildrenInput.children)).toEqual([]);
+      const before =
+        checklist + formatRoadmapPlanSection(completedChildrenInput.planNodes).join('\n');
+      const written = replaceRoadmapPlanSection(before, formatRoadmapPlanSection(nodes));
+      expect(written?.startsWith(checklist)).toBe(true);
+      expect.soft(nodes.find((n) => n.issueNumber === 102)?.dependsOn).toEqual([101]);
+      expect.soft(nodes.find((n) => n.issueNumber === 103)?.dependsOn).toEqual([101, 102]);
+      expect((await h.controller.approvePlan(run.runId, undefined, 'human')).ok).toBe(true);
+      expect(listStagesAwaitingDecision(runOf(h, run.runId))).toEqual([
+        { taskId: taskC.taskId, stage: 'implement' },
+      ]);
+    },
+  );
+
+  it.each([[undefined], [[103]]] as const)(
+    '#2307: 対象範囲 %j でCは未完了のDを待つ',
+    async (scope) => {
+      const h = await completedChildrenHarness();
+      const started = await h.controller.startRoadmapRun({
+        ...completedChildrenInput,
+        children: [
+          ...completedChildrenInput.children,
+          { issueNumber: 104, title: 'D', checked: false },
+        ],
+        planNodes: [
+          ...completedChildrenInput.planNodes.slice(0, 2),
+          { issueNumber: 104, dependsOn: [], wave: undefined },
+          { issueNumber: 103, dependsOn: [101, 102, 104], wave: undefined },
+        ],
+        scope,
+      });
+      if (!started.ok) {
+        throw new Error(started.message);
+      }
+      expect(started.planMessage?.ok).toBe(true);
+      const run = runOf(h, started.runId);
+      const tasks = listTasks(run);
+      const taskC = tasks.find((t) => t.issueNumber === 103)!;
+      const taskD = tasks.find((t) => t.issueNumber === 104)!;
+      expect(isTaskOutOfScope(run, taskD)).toBe(scope !== undefined);
+      expect(taskC.dependsOn).toEqual([taskD.taskId]);
+      expect(unmetTaskDependencies(run, taskC)).toEqual([taskD.taskId]);
+      expect((await h.controller.approvePlan(run.runId, undefined, 'human')).ok).toBe(true);
+      expect(listStagesAwaitingDecision(runOf(h, run.runId))).toEqual(
+        scope === undefined ? [{ taskId: taskD.taskId, stage: 'implement' }] : [],
+      );
+    },
+  );
+
+  it('#2307: 読み直しで完了を知った未完了タスクは引き続き出し直し待ちになる（#1632）', async () => {
+    const h = await completedChildrenHarness({
+      roadmap: {
+        read: vi.fn().mockResolvedValue({
+          kind: 'read',
+          children: completedChildrenInput.children,
+          plan: { kind: 'valid', nodes: completedChildrenInput.planNodes, sectionHash: 'fixed' },
+        }),
+        edit: vi.fn(),
+        writePlan: vi.fn(),
+      },
+    });
+    const started = await h.controller.startRoadmapRun(completedChildrenInput);
+    if (!started.ok) {
+      throw new Error(started.message);
+    }
+    expect(formatTaskRunState(runOf(h, started.runId), new Map()).text).toContain(
+      '子Issue 3件、うち完了2件',
+    );
+    h.observation.fetchIssueState.mockResolvedValue('closed');
+    expect((await h.controller.syncRoadmap(started.runId)).ok).toBe(true);
+    const state = formatTaskRunState(runOf(h, started.runId), new Map()).text;
+    expect(state).toContain('子Issue 3件、うち完了3件');
+    expect(state).toContain('タスク1件（完了0件）');
+    expect(state).toContain('計画の出し直し待ち: #103');
+  });
+
+  it('#2307: 旧run自身で完了した履歴を保存し、外部の完了済みカードを数えない', async () => {
+    const { snapshot } = buildRoadmapInitialPlan({
+      ...completedChildrenInput,
+      closedIssueNumbers: new Set([102]),
+      now: FIXTURE_NOW,
+    });
+    const legacy = approveTaskPlan(
+      proposeTaskPlan(
+        { ...makeRun([]), roadmap: { issueNumber: 100, title: 'ロードマップ', snapshot } },
+        [101, 102, 103].map((n, i) => ({
+          taskId: `T${String(i + 1)}`,
+          title: `子Issue #${String(n)}`,
+          summary: '',
+          acceptanceCriteria: [],
+          existingIssueNumber: n,
+          dependsOn: n === 103 ? ['T1', 'T2'] : [],
+          ...(n === 103 ? {} : { completedInRoadmap: true as const }),
+        })),
+        (id) => `exec-${id}`,
+        FIXTURE_NOW,
+      ),
+    );
+    const finished = makeTask('T3', 'mergeCleanup', 'done', {
+      existingIssueNumber: 103,
+      issueNumber: 103,
+      dependsOn: ['T1', 'T2'],
+      pullRequest: { number: 201, url: 'https://example.com/pull/201' },
+    });
+    const implement = runningTask('T3', 'implement', 'legacy-session').stages.implement;
+    finished.stages.implement = {
+      ...implement,
+      status: 'done',
+      completedAt: FIXTURE_NOW.toISOString(),
+      attempts: implement.attempts.map((a) => ({ ...a, endedAt: FIXTURE_NOW.toISOString() })),
+    };
+    const h = await setup([{ ...legacy, tasks: { ...legacy.tasks, T3: finished } }]);
+    const restored = runOf(h);
+    expect(restored.tasks['T3']).toEqual(finished);
+    const cards = kanbanCards(h, restored.runId);
+    expect.soft(cards.map((c) => c.issueNumber)).toEqual([103]);
+    expect(cards.find((c) => c.issueNumber === 103)).toMatchObject({
+      column: 'done',
+      dependsOn: [],
+      pullRequest: finished.pullRequest,
+    });
+    const state = formatTaskRunState(restored, new Map()).text;
+    expect(state).toContain('子Issue 3件、うち完了2件');
+    expect.soft(state).toContain('タスク1件（完了1件）');
+    expect.soft(state).not.toMatch(/^- T[12] /mu);
+    const nodes = buildRoadmapPlanNodes(restored, completedChildrenInput.children);
+    expect.soft(nodes.find((n) => n.issueNumber === 102)?.dependsOn).toEqual([101]);
+  });
+
+  it.each([[undefined], [[101, 102]]] as const)(
+    '#2307: 全件完了の対象範囲 %j は何も起動しない',
+    async (scope) => {
+      const h = await completedChildrenHarness();
+      const write = vi.spyOn(h.store, 'update');
+      const started = await h.controller.startRoadmapRun({
+        ...completedChildrenInput,
+        children:
+          scope === undefined
+            ? completedChildrenInput.children.slice(0, 2)
+            : completedChildrenInput.children,
+        planNodes:
+          scope === undefined
+            ? completedChildrenInput.planNodes.slice(0, 2)
+            : completedChildrenInput.planNodes,
+        scope,
+      });
+      expect.soft(started).toEqual({ ok: false, message: expect.stringContaining('着手対象') });
+      expect.soft(h.store.list()).toHaveLength(0);
+      expect.soft(write).not.toHaveBeenCalled();
+      expect(h.runner.pump).not.toHaveBeenCalled();
+    },
+  );
 
   it('範囲外の子はstart_stageでも自動開始でも始まらず、足す提案を拒む（Issue #2221）', async () => {
     const h = await setup();
