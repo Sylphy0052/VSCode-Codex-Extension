@@ -244,26 +244,33 @@ async function measureRunStateWithCodex(
       exit: error.signal ?? error.code ?? 'unknown',
     }),
   );
+  let invalidEventLines = 0;
   const events = stdout
     .trim()
     .split('\n')
     .filter(Boolean)
-    .map(
-      (line) =>
-        JSON.parse(line) as {
-          type: string;
-          item?: {
+    .flatMap((line) => {
+      try {
+        return [
+          JSON.parse(line) as {
             type: string;
-            tool?: string;
-            arguments?: unknown;
-            status?: string;
-            text?: string;
-            command?: string;
-            exit_code?: number;
-          };
-          usage?: { input_tokens: number; cached_input_tokens: number };
-        },
-    );
+            item?: {
+              type: string;
+              tool?: string;
+              arguments?: unknown;
+              status?: string;
+              text?: string;
+              command?: string;
+              exit_code?: number;
+            };
+            usage?: { input_tokens: number; cached_input_tokens: number };
+          },
+        ];
+      } catch {
+        invalidEventLines += 1;
+        return [];
+      }
+    });
   const items = events.filter((event) => event.type === 'item.completed').map(({ item }) => item);
   const calls = native
     ? items
@@ -295,6 +302,7 @@ async function measureRunStateWithCodex(
     `${JSON.stringify({
       case: liveReplayCase ?? '2289',
       exit,
+      invalidEventLines,
       calls,
       additionalReads: Math.max(0, calls.length - 1),
       answer,
@@ -304,6 +312,7 @@ async function measureRunStateWithCodex(
     })}\n`,
   );
   expect(exit).toBe(0);
+  expect(invalidEventLines).toBe(0);
   expect(turnUsage?.input_tokens).toBeGreaterThan(0);
   expect(calls).not.toHaveLength(0);
   if (native) {
