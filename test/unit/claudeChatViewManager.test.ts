@@ -1,3 +1,4 @@
+import { createFakeClaudeSpawn } from '../integration/helpers/chat';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,6 +135,8 @@ function createManager(options?: {
   };
   /** transcriptの読み出し口（Issue #2210）。 */
   fs?: FileSystemPort;
+  spawn?: ConstructorParameters<typeof ClaudeStreamSession>[6];
+  limitResumeStore?: MementoLike;
 }): {
   manager: ClaudeChatViewManager;
   store: ClaudeSessionStore;
@@ -150,7 +153,7 @@ function createManager(options?: {
     options?.onActivity ?? (() => undefined),
     () => undefined,
     options?.isTaskManagedThread ?? (() => false),
-    undefined,
+    () => options?.spawn,
     options?.sessionSettings,
     options?.globalStorageDir ?? mkdtempSync(join(tmpdir(), 'claude-handoff-')),
     undefined,
@@ -158,6 +161,7 @@ function createManager(options?: {
     undefined,
     undefined,
     options?.pendingForks,
+    options?.limitResumeStore,
   );
   return { manager, store };
 }
@@ -3279,6 +3283,107 @@ describe('人が止めた自動続行を状態更新で復活させない（Issu
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain('前回の作業を続けて');
+  });
+
+  async function replayClaude(saved = fakeMemento()) {
+    vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+    const fake = createFakeClaudeSpawn();
+    const input = {
+      type: 'user',
+      uuid: 'input-1',
+      message: { role: 'user', content: [{ type: 'text', text: '固定入力' }] },
+    };
+    const options = {
+      spawn: fake.spawn as unknown as ConstructorParameters<typeof ClaudeStreamSession>[6],
+      store: fakeStore({
+        resolveCwd: async () => '/workspace/root',
+        resolveTranscriptPath: async () => '/fixture.jsonl',
+      }),
+      fs: { ...fakeFileSystem, readTextFile: async () => JSON.stringify(input) },
+      limitResumeStore: saved,
+    };
+    const { manager } = createManager(options);
+    await manager.openNew('/workspace/root');
+    const panel = __mock.lastCreatedPanel();
+    panel?.webview.simulateMessage({ type: 'ready' });
+    const process = fake.processes[0]!;
+    const sessionId = '5a940000-0000-4000-8000-000000000001';
+    process.emitLine(JSON.parse(initLine(sessionId)));
+    process.emitLine(input);
+    const sendCount = (index = 0) =>
+      fake.processes[index]
+        ?.writtenLines()
+        .filter(
+          (line) => line['type'] === 'user' && JSON.stringify(line).includes('前回の作業を続けて'),
+        ).length ?? 0;
+    const rate = (status: string, resetsAt?: number, limitType: string | null = 'five_hour') =>
+      process.emitLine({
+        type: 'rate_limit_event',
+        rate_limit_info: { status, rateLimitType: limitType, resetsAt },
+      });
+    const finish = () => process.emitLine(JSON.parse(failedResultLine()));
+    const reload = async (limitAutoResumeId: unknown) => {
+      const { manager } = createManager(options);
+      const panel = fakeWindow.createWebviewPanel('claude', 'x', ViewColumn.Active, {});
+      await manager.restorePanel(panel, { threadId: sessionId, limitAutoResumeId });
+      return manager;
+    };
+    return { manager, panel, sendCount, rate, finish, reload };
+  }
+
+  it('T10: Claude stdinで遅着・重複した拒否通知と回復を計測する', async () => {
+    const chat = await replayClaude();
+    chat.rate('rejected');
+    chat.finish();
+    const resetAt = Math.floor(Date.now() / 1000) + 3600;
+    chat.rate('rejected', resetAt);
+    chat.rate('rejected', resetAt);
+    await vi.advanceTimersByTimeAsync(resetAt * 1000 - Date.now());
+    const before = chat.sendCount();
+    chat.rate('allowed');
+    await vi.advanceTimersByTimeAsync(30_001);
+    const after = chat.sendCount() - before;
+    chat.manager.dispose();
+    expect([before, after]).toEqual([0, 1]);
+  });
+
+  it.each([
+    ['時刻欠測', undefined, 'five_hour'],
+    ['枠欠測', 1796605200, null],
+  ] as const)(
+    'T10: Claude stdinで%sの既存の待機時間を計測する',
+    async (_label, resetAt, limitType) => {
+      const chat = await replayClaude();
+      chat.rate('rejected', resetAt, limitType);
+      chat.finish();
+      await vi.advanceTimersByTimeAsync(29 * 60_000);
+      const before = chat.sendCount();
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      const after = chat.sendCount() - before;
+      chat.manager.dispose();
+      expect([before, after]).toEqual([0, 1]);
+    },
+  );
+
+  it('T10: Claudeの予約を再読み込みで復元し、送信後は再復元しない', async () => {
+    const chat = await replayClaude();
+    const resetAt = Math.floor(Date.now() / 1000) + 3600;
+    chat.rate('rejected', resetAt);
+    chat.finish();
+    await flush();
+    const limitAutoResumeId = (lastResumeStatus(chat.panel) as { id?: string } | undefined)?.id;
+    chat.manager.dispose();
+    const resumed = await chat.reload(limitAutoResumeId);
+    await vi.advanceTimersByTimeAsync(resetAt * 1000 - Date.now());
+    const before = chat.sendCount(1);
+    await vi.advanceTimersByTimeAsync(30_001);
+    const after = chat.sendCount(1) - before;
+    resumed.dispose();
+    const reloaded = await chat.reload(limitAutoResumeId);
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    const duplicate = chat.sendCount(2);
+    reloaded.dispose();
+    expect([before, after, duplicate]).toEqual([0, 1, 0]);
   });
 
   it('拒否通知の回復時刻まで待ち、allowed通知後に継続指示を1回送る', async () => {

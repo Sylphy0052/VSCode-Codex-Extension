@@ -17,6 +17,7 @@ interface SavedResume {
 interface Reservation {
   at: number;
   confirmed: boolean;
+  resetAt?: number;
   saved?: SavedResume;
   restored?: boolean;
   retry?: boolean;
@@ -124,15 +125,22 @@ export class LimitAutoResume {
       return;
     }
     const resetAt = state.usage?.blockingResetAt;
-    const at = resetAt === undefined ? 0 : resetAt * 1000 + GRACE_MS;
-    if ((stopped || current?.retry) && Number.isFinite(at) && at > Date.now()) {
-      if (current?.confirmed && current.at === at) return;
+    const now = Date.now();
+    const resetTime = (resetAt ?? 0) * 1000;
+    if (
+      (stopped || current?.retry) &&
+      resetAt !== undefined &&
+      Number.isFinite(resetTime) &&
+      (!retry || resetTime + GRACE_MS > now)
+    ) {
+      if (current?.resetAt === resetAt) return;
+      const at = Math.max(resetTime, now) + GRACE_MS;
       const inputId = latestInputId(state);
       const saved = inputId ? { at, inputId } : undefined;
       if (saved !== undefined) this.save(saved);
-      this.arm({ at, confirmed: true, ...(saved === undefined ? {} : { saved }) });
+      this.arm({ at, confirmed: true, resetAt, ...(saved === undefined ? {} : { saved }) });
     } else if (current === undefined) {
-      this.arm({ at: Date.now() + (retry ? RETRY_MS : FALLBACK_MS), confirmed: false, retry });
+      this.arm({ at: now + (retry ? RETRY_MS : FALLBACK_MS), confirmed: false, retry });
     }
   }
 
@@ -169,7 +177,7 @@ export class LimitAutoResume {
     if (!Number.isFinite(at) || at <= Math.max(Date.now(), reservation.at)) return false;
     const saved = reservation.saved === undefined ? undefined : { ...reservation.saved, at };
     if (saved !== undefined) this.save(saved);
-    this.arm({ ...reservation, at, ...(saved === undefined ? {} : { saved }) });
+    this.arm({ ...reservation, at, resetAt, ...(saved === undefined ? {} : { saved }) });
     return true;
   }
 

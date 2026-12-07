@@ -1865,6 +1865,81 @@ describe('chatView.ts の補完カバレッジ', () => {
       });
     }
 
+    it('T10: 枠が不明な時刻を予約に使わない', async () => {
+      vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+      const chat = await openChat();
+      chat.connection.notify('account/rateLimits/updated', {
+        rateLimits: { primary: { usedPercent: 100, resetsAt: Date.now() / 1000 + 3600 } },
+      });
+      chat.connection.notify('turn/completed', {
+        threadId: 'thread-A',
+        turn: { id: 'turn-1', status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' } },
+      });
+      await vi.advanceTimersByTimeAsync(29 * 60_000);
+      const before = requestsOf(chat, 'turn/start').length;
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect([before, requestsOf(chat, 'turn/start').length - before]).toEqual([0, 1]);
+    });
+
+    it('T10: 回復時刻を過ぎてから失敗が確定しても30秒後に送る', async () => {
+      vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+      const chat = await openChat();
+      rateLimit(chat, Math.floor(Date.now() / 1000) - 90);
+      chat.connection.notify('turn/completed', {
+        threadId: 'thread-A',
+        turn: { id: 'turn-1', status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' } },
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      rateLimit(chat, Math.floor(Date.now() / 1000) - 105);
+      await vi.advanceTimersByTimeAsync(14_999);
+      const before = requestsOf(chat, 'turn/start').length;
+      await vi.advanceTimersByTimeAsync(2);
+      expect([before, requestsOf(chat, 'turn/start').length - before]).toEqual([0, 1]);
+    });
+
+    it('T10: 保存先の消費待ちに取り消すと送らず、再読み込みでも復元しない', async () => {
+      vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+      const saved = new Map<string, unknown>();
+      const pending: (() => void)[] = [];
+      const limitResumeStore: MementoLike = {
+        get: <T>(key: string, fallback: T) => (saved.get(key) as T | undefined) ?? fallback,
+        update: async (key, value) => {
+          if (value !== undefined) saved.set(key, value);
+          else
+            await new Promise<void>((resolve) => {
+              pending.push(() => {
+                saved.delete(key);
+                resolve();
+              });
+            });
+        },
+      };
+      const chat = await limitedChat({ limitResumeStore });
+      const resetAt = Math.floor(Date.now() / 1000) + 3600;
+      rateLimit(chat, resetAt);
+      await flushStatePosts();
+      const limitAutoResumeId = limitStatusOf(chat)['id'];
+      await vi.advanceTimersByTimeAsync(resetAt * 1000 + 30_000 - Date.now());
+      const atBoundary = requestsOf(chat, 'turn/start').length;
+      const consuming = pending.length;
+      await chat.post({ type: 'interrupt' });
+      for (const finish of pending) finish();
+      await flushStatePosts();
+      const afterCancel = requestsOf(chat, 'turn/start').length;
+      chat.manager.dispose();
+      const restored = createManager({ limitResumeStore });
+      await restored.manager.restorePanel(
+        vscode.window.createWebviewPanel('codex.chat', 'x', vscode.ViewColumn.Active, {}),
+        { threadId: 'thread-A', limitAutoResumeId },
+      );
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      const afterRestore = restored.connection.requests.filter(
+        (r) => r.method === 'turn/start',
+      ).length;
+      restored.manager.dispose();
+      expect([atBoundary, consuming, afterCancel, afterRestore]).toEqual([0, 1, 0, 0]);
+    });
+
     it('遅れて届いた回復時刻まで待ち、通知が重複しても回復後に1回送る', async () => {
       vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
       const chat = await limitedChat();
