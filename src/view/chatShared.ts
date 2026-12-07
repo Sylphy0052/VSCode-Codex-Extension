@@ -1144,6 +1144,7 @@ export async function fileMentionCandidates(
 export interface ChatShellOptions {
   /** 画面に出すCLIの名前。発言の見出しと入力欄の案内に使う。 */
   agentLabel: string;
+  composerPlaceholder?: string | undefined;
   /**
    * 入力欄を閉じるか（Issue #1465 分割案6b。ロードマップ実行のIssueセッション）。
    * `true`なら入力欄・ループ・設定を隠し、閲覧・Orchestrator経由の指示・即時停止の
@@ -1780,7 +1781,7 @@ ${chatStyles()}
       <button id="cancelSkillSelection" type="button" class="secondary" hidden>skill選択を取り消す</button>
     </div>
     <div id="composerInputRow">
-      <textarea id="input" placeholder="${options.agentLabel}への指示を入力（${sendKeyHint}、画像はCtrl+Vで貼り付け）"></textarea>
+      <textarea id="input" placeholder="${escapeHtml(options.composerPlaceholder ?? `${options.agentLabel}への指示を入力（${sendKeyHint}、画像はCtrl+Vで貼り付け）`)}"></textarea>
       <button id="send" type="button">送信</button>
       <button id="stop" type="button" class="secondary" aria-label="中断" title="Escでも中断できます" hidden>${COMPOSER_ICONS.stop}</button>
     </div>

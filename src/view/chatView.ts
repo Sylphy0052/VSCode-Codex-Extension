@@ -402,6 +402,8 @@ interface ChatPanel extends BaseChatPanel {
   modelSettings: SessionModelSettings;
   /** ephemeralな脇道は再開不能なので、永続化対象外にする。 */
   persistModelSettings: boolean;
+  /** 元の会話を引き継がず、入力欄で確認した内容で始める一時会話。 */
+  selectedSideQuestion?: true;
   /**
    * セカンドオピニオン（Issue #894）の重複起動判定に使うキー。
    *
@@ -3105,6 +3107,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       inputLock: entry.inputLock,
       restoreHiddenView: this.releasesHiddenWebview(entry),
       agentLabel: 'Codex',
+      composerPlaceholder: entry.selectedSideQuestion
+        ? '質問と、送る本文・差分・ファイルパスを入力'
+        : undefined,
       provider: 'codex',
       approvalModes: APPROVAL_MODES,
       approvalCycle: APPROVAL_LEVEL_CYCLE,
@@ -3505,21 +3510,24 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         }
         // 手動の発言にだけメリデメ説明・要約の指示を足す（issue #1474・#709）。擬似コマンドより
         // 後に置いてあるので、CLIへ送らない入力には付かない。ループの自動送信（`sendFromLoop`）も対象外
-        const sent = appendManualSendInstructions(
-          text,
-          readChatProsConsConfig(),
-          readChatTurnSummaryConfig(),
-        );
+        const sent = entry.selectedSideQuestion
+          ? text
+          : appendManualSendInstructions(
+              text,
+              readChatProsConsConfig(),
+              readChatTurnSummaryConfig(),
+            );
         const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
+        const selectSkill = !entry.selectedSideQuestion && skillSelect.enabled;
         const select =
-          skillSelect.enabled && shouldSelectSkill(text, entry.attachments.list.length > 0)
+          selectSkill && shouldSelectSkill(text, entry.attachments.list.length > 0)
             ? (signal: AbortSignal) =>
                 this.chooseCodexSkill(entry, text, skillSelect.threshold, signal)
             : undefined;
         const delivered = await this.runComposerSend(
           entry,
           text,
-          skillSelect.enabled,
+          selectSkill,
           select,
           (attachments, skill) =>
             entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill),
@@ -4160,6 +4168,55 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return;
       }
       await this.startSideQuestion(entry, question);
+      return;
+    }
+    if (call.action === 'selectedSideQuestion') {
+      const draft = call.args.trim();
+      try {
+        await this.openSelectedSideQuestion(entry, draft);
+      } catch (error) {
+        const threadId = entry.session.threadId;
+        if (threadId !== undefined && draft !== '') {
+          this.insertComposerDraft(threadId, `/${call.name} ${draft}`);
+        }
+        throw error;
+      }
+    }
+  }
+
+  private async openSelectedSideQuestion(entry: ChatPanel, draft: string): Promise<void> {
+    const cwd = entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath;
+    if (cwd === undefined) {
+      throw new Error('補足質問を始めるにはフォルダを開いてください');
+    }
+    const sideEntry = this.buildEntry(
+      cwd,
+      '補足質問（選択した資料）',
+      false,
+      entry.taskConfig,
+      undefined,
+      { ...entry.modelSettings },
+      false,
+    );
+    sideEntry.selectedSideQuestion = true;
+    sideEntry.session.setAutoHandoff(false);
+    sideEntry.session.setAutoReply(false);
+    const pendingKey = this.pendingStarts.begin(sideEntry);
+    try {
+      const threadId = await sideEntry.session.start(
+        cwd,
+        this.configFor(sideEntry),
+        SKILLS_DISABLED_CONFIG_OVERLAY,
+        true,
+      );
+      this.panels.set(threadId, sideEntry);
+      this.showPanel(sideEntry, false);
+      if (draft !== '') this.insertComposerDraft(threadId, draft);
+    } catch (error) {
+      this.teardown(sideEntry);
+      throw error;
+    } finally {
+      this.pendingStarts.end(pendingKey);
     }
   }
 

@@ -13,7 +13,8 @@ import type { SlashCommand } from './slashCommands';
  */
 
 /** 擬似コマンドが起こす動作。 */
-export type PseudoAction = 'compact' | 'generateAgentsFile' | 'sideQuestion' | 'clearConversation';
+export type PseudoAction =
+  'compact' | 'generateAgentsFile' | 'sideQuestion' | 'selectedSideQuestion' | 'clearConversation';
 
 export interface PseudoCommand extends SlashCommand {
   action: PseudoAction;
@@ -47,6 +48,12 @@ export const CODEX_PSEUDO_COMMANDS: readonly PseudoCommand[] = [
     description: '脇道の質問を送る（本流を汚さない使い捨てのスレッドで聞く。issue #24）',
     argumentHint: '<質問>',
     action: 'sideQuestion',
+  },
+  {
+    name: 'btw-selected',
+    description: '一時会話を開き、質問と選んだ資料を入力欄で確認してから送る',
+    argumentHint: '[質問]',
+    action: 'selectedSideQuestion',
   },
   {
     name: 'clear',
