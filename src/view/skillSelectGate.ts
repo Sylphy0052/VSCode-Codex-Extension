@@ -8,7 +8,6 @@
 export class SkillSelectGate {
   private tail: Promise<unknown> = Promise.resolve();
   private readonly controllers = new Set<AbortController>();
-  private aborted: string[] = [];
 
   /** 判定中・待機中の処理があるか。 */
   get busy(): boolean {
@@ -32,18 +31,25 @@ export class SkillSelectGate {
 
   /** 判定中・待機中の処理をすべて中止する。 */
   abortAll(): void {
-    this.aborted = [];
     for (const controller of this.controllers) {
       controller.abort();
     }
   }
 
-  /**
-   * 中止で送らなかった本文を覚え、同じ中止で戻す本文をまとめて返す。入力欄への書き戻しは
-   * 上書きのため、待機中の発言が複数あっても最後の1件だけが残らないようにする。
-   */
-  collectAborted(text: string): string {
-    this.aborted = [...this.aborted, text];
-    return this.aborted.join('\n\n');
+  /** CLIからの一覧取得が終わる前でも、取消しが届いたら送信キューを先へ進める。 */
+  async waitForSelection<T>(
+    select: (signal: AbortSignal) => Promise<T | undefined>,
+    signal: AbortSignal,
+  ): Promise<T | undefined> {
+    let cancel = (): void => {};
+    const cancelled = new Promise<undefined>((resolve) => {
+      cancel = () => resolve(undefined);
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+    try {
+      return await Promise.race([select(signal), cancelled]);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
   }
 }

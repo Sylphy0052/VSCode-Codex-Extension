@@ -39,7 +39,12 @@ import {
   type QueuedMessage,
 } from './chatState';
 import { OutputOffloadRunner, type OutputOffloadPort } from './outputOffload';
-import { buildCodexInput, type Attachment, type CodexSkillInput } from '../provider/attachments';
+import {
+  buildCodexInput,
+  toDataUrl,
+  type Attachment,
+  type CodexSkillInput,
+} from '../provider/attachments';
 import type { AppServerConnectionPort, ServerRequest } from './connection';
 import { readTurnPolicy, turnPolicyFor, type TurnPolicy } from './planMode';
 import {
@@ -114,6 +119,15 @@ export class ChatSession {
    * 握り潰さないため。
    */
   private interruptingTurnId: string | undefined;
+  private pendingTurnInput:
+    | {
+        threadId: string;
+        previousTurnId: string | undefined;
+        text: string;
+        images: string[];
+        confirm: () => void;
+      }
+    | undefined;
   /**
    * 自動レビューが止めた操作。`reviewId` から、届いた完了通知そのものを引けるようにする。
    *
@@ -591,15 +605,33 @@ export class ChatSession {
       this.policyOverridden = this.state.planMode;
     }
 
+    // RPC応答が失われても、このスレッドに同じ本文と画像が現れればCLIの受理を確認できる。
+    let confirmReceipt: (() => void) | undefined;
+    const receipt = new Promise<void>((resolve) => {
+      confirmReceipt = resolve;
+    });
+    const pending = this.state.busy
+      ? undefined
+      : {
+          threadId,
+          previousTurnId: this.state.codexTurnUsage?.turnId,
+          text,
+          images: attachments.map(toDataUrl),
+          confirm: () => confirmReceipt?.(),
+        };
+    if (pending !== undefined) this.pendingTurnInput = pending;
     this.update({ ...this.state, busy: true, turnFailed: false, turnFailureKind: undefined });
     try {
-      await this.connection.request('turn/start', params);
+      const request = this.connection.request('turn/start', params);
+      await (pending === undefined ? request : Promise.race([request, receipt]));
     } catch (e) {
       // 送信に失敗したらターンは始まっていない。`busy`を戻さないと、画面はスピナーと停止ボタンを
       // 出したまま固まり、使用量上限の自動再開の再試行も`busy`を見て送られずに終わる
       // （`startReview`の失敗経路と同じ。issue #1873）
       this.update({ ...this.state, busy: false });
       throw e;
+    } finally {
+      if (this.pendingTurnInput === pending) this.pendingTurnInput = undefined;
     }
   }
 
@@ -858,6 +890,25 @@ export class ChatSession {
     }
     if (method === AUTO_APPROVAL_REVIEW_COMPLETED) {
       this.rememberDeniedReview(params);
+    }
+    const pending = this.pendingTurnInput;
+    if (
+      pending !== undefined &&
+      (method === 'item/started' || method === 'item/completed') &&
+      params['threadId'] === pending.threadId &&
+      typeof params['turnId'] === 'string' &&
+      params['turnId'] === this.state.codexTurnUsage?.turnId &&
+      params['turnId'] !== pending.previousTurnId
+    ) {
+      const item = normalizeItem(params['item']);
+      if (
+        item?.kind === 'userMessage' &&
+        item.text === pending.text &&
+        (item.images?.length ?? 0) === pending.images.length &&
+        (item.images?.every((image, index) => image.dataUrl === pending.images[index]) ?? true)
+      ) {
+        pending.confirm();
+      }
     }
     const next = applyEvent(this.state, method, params);
     if (next !== this.state) {

@@ -42,13 +42,13 @@ import {
   type OldTabKeptReason,
 } from './handoff';
 import { PendingHandoffChoice } from './handoffPending';
-import type { SkillSelectGate } from './skillSelectGate';
+import { SkillSelectGate } from './skillSelectGate';
 import { buildEndSummaryMaterial, EndSummaryRunner, type EndSummaryDisplay } from './endSummary';
 import { playNotificationSound } from './notificationSound';
 import { judgeOrdinaryChatCloseHint, ordinaryChatCloseHintMaterial } from './ordinaryChatCloseHint';
 import { SessionPurposeRunner } from './sessionPurpose';
 import { ALREADY_ANSWERED_MESSAGE, validateAskUserQuestionAnswers } from './pendingItem';
-import type { AttachmentBox, AttachmentInput } from '../provider/attachments';
+import type { Attachment, AttachmentBox, AttachmentInput } from '../provider/attachments';
 import type { SlashCommand } from '../provider/slashCommands';
 import type {
   SessionApprovalDetail,
@@ -217,6 +217,10 @@ export interface BaseChatPanel {
   lockedActionListeners: Array<(action: LockedTabAction) => void>;
   /** skill選択（issue #1451）で人の発言を順に送る関門。初めて使うときに作る。 */
   skillSelectGate?: SkillSelectGate;
+  composerSend?: {
+    phase: 'checkingSkill' | 'sending' | 'sent' | 'cancelled' | 'failed';
+    attachmentCount: number;
+  };
   /** 要約エージェント（issue #1473）の実行役。初めて要約するときに作る。 */
   endSummary?: EndSummaryRunner;
   /** セッションの目的の1文要約の実行役。最初の対象ターンで作る。 */
@@ -1292,11 +1296,15 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       this.flushPendingComposerText(entry);
     }
     if (!entry.inputLock) {
+      if (type === 'saveComposerDraft' && typeof data['text'] === 'string') {
+        entry.composerDraft = data['text'];
+        return;
+      }
+      if (type === 'cancelSkillSelection') {
+        if (entry.composerSend?.phase === 'checkingSkill') entry.skillSelectGate?.abortAll();
+        return;
+      }
       if (this.releasesHiddenWebview(entry)) {
-        if (type === 'saveComposerDraft' && typeof data['text'] === 'string') {
-          entry.composerDraft = data['text'];
-          return;
-        }
         if (type === 'saveChatForm') {
           const key = data['key'];
           const values = data['values'];
@@ -2631,19 +2639,82 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       return;
     }
     entry.pendingComposerText = undefined;
-    if (this.releasesHiddenWebview(entry)) {
-      const draft = entry.composerDraft ?? '';
-      const separator = draft.length > 0 && !draft.endsWith('\n') ? '\n' : '';
-      entry.composerDraft = draft + separator + text;
-    }
+    const draft = entry.composerDraft ?? '';
+    const separator = draft.length > 0 && !draft.endsWith('\n') ? '\n' : '';
+    entry.composerDraft = draft + separator + text;
     void entry.panel.webview.postMessage({ type: 'insertComposerText', text });
   }
 
   protected restoreQueuedText(entry: TPanel, text: string): void {
-    if (this.releasesHiddenWebview(entry)) {
-      entry.composerDraft = text;
-    }
+    entry.composerDraft = text;
     void entry.panel?.webview.postMessage({ type: 'restoreQueuedText', text });
+  }
+
+  protected async runComposerSend<T>(
+    entry: TPanel,
+    text: string,
+    useSkillGate: boolean,
+    select: ((signal: AbortSignal) => Promise<T | undefined>) | undefined,
+    send: (attachments: Attachment[], selection: T | undefined) => Promise<'sent' | 'queued'>,
+    postState: () => void,
+  ): Promise<boolean> {
+    const attachments = entry.attachments.take();
+    let currentStatus: BaseChatPanel['composerSend'];
+    const setStatus = (phase?: NonNullable<BaseChatPanel['composerSend']>['phase']): void => {
+      if (
+        phase === 'checkingSkill' ||
+        phase === 'sending' ||
+        entry.composerSend === currentStatus
+      ) {
+        currentStatus =
+          phase === undefined ? undefined : { phase, attachmentCount: attachments.length };
+        if (currentStatus === undefined) {
+          delete entry.composerSend;
+        } else {
+          entry.composerSend = currentStatus;
+        }
+      }
+      postState();
+    };
+    const restore = (): void => {
+      if (entry.disposed) return;
+      entry.attachments.restore(attachments);
+      if (text !== '') {
+        const draft = entry.composerDraft ?? '';
+        this.restoreQueuedText(entry, draft === '' ? text : `${draft}\n\n${text}`);
+      }
+    };
+    const deliver = async (selection: T | undefined): Promise<boolean> => {
+      setStatus('sending');
+      let result: 'sent' | 'queued';
+      try {
+        result = await send(attachments, selection);
+      } catch (error) {
+        restore();
+        setStatus('failed');
+        throw error;
+      }
+      // 待ち行列は既存の一覧に表示する。入力欄に追加結果を残すと、取り消しや送信後も表示が残る。
+      setStatus(result === 'sent' ? 'sent' : undefined);
+      return true;
+    };
+    if (!useSkillGate && !entry.skillSelectGate?.busy) return deliver(undefined);
+
+    const gate = (entry.skillSelectGate ??= new SkillSelectGate());
+    return gate.run(async (signal) => {
+      let selection: T | undefined;
+      if (select !== undefined && !signal.aborted) {
+        setStatus('checkingSkill');
+        selection = await gate.waitForSelection(select, signal);
+      }
+      if (signal.aborted) {
+        restore();
+        if (currentStatus !== undefined) setStatus('cancelled');
+        else postState();
+        return false;
+      }
+      return deliver(selection);
+    });
   }
 
   protected postSecondOpinionView(entry: TPanel, message: SecondOpinionViewMessage): void {
