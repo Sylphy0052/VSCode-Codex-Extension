@@ -54,6 +54,8 @@ export const MAX_UNTRACKED_TOTAL_BYTES = 100_000;
  * ファイルとして置く分は切らない——Advisorが `changes.diff` を読めば全量に届く。
  */
 export interface ReviewMaterial {
+  /** 同じworktree全体の差分をレビュー資料として確認できなかった。 */
+  readonly incomplete?: true;
   /** 上限で切る前の差分。 */
   fullDiff: string;
   /**
@@ -96,6 +98,8 @@ export type CaptureSnapshotResult =
   | { ok: false; reason: string };
 
 export interface CaptureSnapshotOptions {
+  /** 資料の充足を確認する場合に、取得漏れを `material.incomplete` で返す。 */
+  reportIncomplete?: boolean;
   /** 材料全体の上限（UTF-8 byte）。既定は {@link MAX_DIFF_BYTES}。 */
   maxDiffBytes?: number;
   /** 未追跡ファイルが使える上限。既定は {@link MAX_UNTRACKED_TOTAL_BYTES}。 */
@@ -232,9 +236,19 @@ export async function captureWorkspaceSnapshot(
   // 未追跡ファイルで使った分を引いた残りが差分の予算になる。切るのはhunkの境界で、
   // 落としたファイルは理由付きで返る（Issue #926 H）
   const budgeted = applyDiffBudget(diff, Math.max(0, maxDiffBytes - untrackedBytes));
+  const incomplete =
+    options.reportIncomplete === true &&
+    (named.code !== 0 ||
+      untracked.failed === true ||
+      !(await hasCompleteReviewScope(cwd, git, baseCommit.commit)));
   return {
     ok: true,
-    material: { fullDiff: diff, applyDiff, changedPaths },
+    material: {
+      fullDiff: diff,
+      applyDiff,
+      changedPaths,
+      ...(incomplete ? { incomplete: true } : {}),
+    },
     snapshot: {
       baseCommit: baseCommit.commit,
       diff: budgeted.diff,
@@ -251,6 +265,31 @@ export async function captureWorkspaceSnapshot(
   };
 }
 
+async function hasCompleteReviewScope(
+  cwd: string,
+  git: GitCommandRunner,
+  base: string,
+): Promise<boolean> {
+  // ls-filesはcwd配下だけを列挙する。検証記録の対象はworktree全体。
+  const prefix = await git.run(['rev-parse', '--show-prefix'], cwd);
+  if (prefix.code !== 0 || prefix.stdout.replace(/\r?\n$/u, '') !== '') {
+    return false;
+  }
+  // gitlink配下の状態は親worktreeの検証対象IDでは区別できない。
+  const raw = await git.run(
+    ['diff', '--raw', '-z', '--no-renames', '--ignore-submodules=none', base, '--'],
+    cwd,
+  );
+  return (
+    raw.code === 0 &&
+    !raw.stdout
+      .split('\0')
+      .some(
+        (field, index) => index % 2 === 0 && /^:(?:160000 [0-7]{6}|[0-7]{6} 160000) /u.test(field),
+      )
+  );
+}
+
 /**
  * 未追跡ファイルを取る。
  *
@@ -265,6 +304,7 @@ async function captureUntracked(
 ): Promise<{
   files: WorkspaceSnapshot['untrackedFiles'];
   omissions: WorkspaceSnapshot['untrackedOmissions'];
+  failed?: true;
 }> {
   if (totalBudgetBytes <= 0) {
     return { files: [], omissions: [] };
@@ -273,7 +313,7 @@ async function captureUntracked(
   // ないため、通過したパスの内容は `untracked.ts` の検査を通してからでないと読まない
   const listed = await git.run(['ls-files', '--others', '--exclude-standard', '-z'], cwd);
   if (listed.code !== 0) {
-    return { files: [], omissions: [] };
+    return { files: [], omissions: [], failed: true };
   }
   const paths = parseUntrackedList(listed.stdout);
   if (paths.length === 0) {
