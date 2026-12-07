@@ -17,7 +17,13 @@ const pseudo: PseudoCommand[] = [
 describe('CODEX_PSEUDO_COMMANDS', () => {
   it('拡張機能側で実行できるものだけを載せる', () => {
     // 対応する動作が無いものを載せると「押しても何も起きない」状態に戻る
-    expect(CODEX_PSEUDO_COMMANDS.map((c) => c.name)).toEqual(['compact', 'init', 'btw', 'clear']);
+    expect(CODEX_PSEUDO_COMMANDS.map((c) => c.name)).toEqual([
+      'compact',
+      'init',
+      'btw',
+      'btw-selected',
+      'clear',
+    ]);
   });
 
   it('説明が付いている', () => {

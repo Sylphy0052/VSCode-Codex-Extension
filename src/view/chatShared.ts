@@ -1144,6 +1144,7 @@ export async function fileMentionCandidates(
 export interface ChatShellOptions {
   /** 画面に出すCLIの名前。発言の見出しと入力欄の案内に使う。 */
   agentLabel: string;
+  composerPlaceholder?: string | undefined;
   /**
    * 入力欄を閉じるか（Issue #1465 分割案6b。ロードマップ実行のIssueセッション）。
    * `true`なら入力欄・ループ・設定を隠し、閲覧・Orchestrator経由の指示・即時停止の
@@ -1315,8 +1316,8 @@ export interface ChatShellOptions {
    * 「…」メニューのトグルの初期状態に使う（issue #994）。
    */
   loopAdvisorEnabled?: boolean;
-  /** CodexまたはClaude Codeの使用量上限解除後の自動続行が有効か。 */
-  limitAutoResumeEnabled?: boolean;
+  /** 使用量上限解除後の自動続行が有効か。未指定の画面にはトグルを出さない。 */
+  limitAutoResumeEnabled?: boolean | undefined;
   /** Claude Codeのアカウント自動切り替えが有効か。未指定（Codex画面）ならトグルを出さない。 */
   claudeAutoSwitchEnabled?: boolean;
   /**
@@ -1780,7 +1781,7 @@ ${chatStyles()}
       <button id="cancelSkillSelection" type="button" class="secondary" hidden>skill選択を取り消す</button>
     </div>
     <div id="composerInputRow">
-      <textarea id="input" placeholder="${options.agentLabel}への指示を入力（${sendKeyHint}、画像はCtrl+Vで貼り付け）"></textarea>
+      <textarea id="input" placeholder="${escapeHtml(options.composerPlaceholder ?? `${options.agentLabel}への指示を入力（${sendKeyHint}、画像はCtrl+Vで貼り付け）`)}"></textarea>
       <button id="send" type="button">送信</button>
       <button id="stop" type="button" class="secondary" aria-label="中断" title="Escでも中断できます" hidden>${COMPOSER_ICONS.stop}</button>
     </div>
@@ -1801,7 +1802,11 @@ ${chatStyles()}
           <button id="endSummaryToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.endSummaryEnabled === true}" aria-label="要約エージェントを${options.endSummaryEnabled === true ? '無効にする' : '有効にする'}" title="ターンが終わるたびに、そのターンでやったことを別のAIに要約させて会話へ表示するか切り替えます（作業中のAIには送りません）">${COMPOSER_ICONS.endSummary}<span class="composerOverflowLabel">要約エージェントを${options.endSummaryEnabled === true ? '無効にする' : '有効にする'}</span></button>
           <button id="loopEngineeringToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.loopEngineeringEnabled === true}" aria-label="ループエンジニアリングを${options.loopEngineeringEnabled === true ? '無効にする' : '有効にする'}" title="ループが送る指示の末尾へ、機械的な検証・方針変更・撤退の申告の方針を毎回付けるか切り替えます">${COMPOSER_ICONS.loop}<span class="composerOverflowLabel">ループエンジニアリングを${options.loopEngineeringEnabled === true ? '無効にする' : '有効にする'}</span></button>
           <button id="loopAdvisorToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.loopAdvisorEnabled === true}" aria-label="ループAdvisorを${options.loopAdvisorEnabled === true ? '無効にする' : '有効にする'}" title="ゴール駆動ループの各ターンのあとに、独立したAdvisorセッション（既定ではCodexのgpt-6.1-sol）へ進め方の妥当性を確認させるか切り替えます。目的と受入基準を入れたループでのみ動きます。毎ターンCLIの呼び出しが1本増え、Claude Codeの会話でも抜粋はCodexへ送られます。相談先を変えるにはsettings.jsonのagent.chat.loopAdvisor.provider / .modelを指定します">${COMPOSER_ICONS.secondOpinion}<span class="composerOverflowLabel">ループAdvisorを${options.loopAdvisorEnabled === true ? '無効にする' : '有効にする'}</span></button>
-          <button id="limitAutoResumeToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.limitAutoResumeEnabled === true}" aria-label="上限解除後に自動続行を${options.limitAutoResumeEnabled === true ? '無効にする' : '有効にする'}" title="使用量上限のリセット時刻から30秒後に継続指示を送ります。時刻がない場合は30分後に確認し、再開しても上限中なら1分後に再試行します。会話を閉じた場合、承認待ちの場合、手動で中断した場合は送信しません。">${COMPOSER_ICONS.loop}<span class="composerOverflowLabel">上限解除後に自動続行を${options.limitAutoResumeEnabled === true ? '無効にする' : '有効にする'}</span></button>
+          ${
+            options.limitAutoResumeEnabled === undefined
+              ? ''
+              : `<button id="limitAutoResumeToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.limitAutoResumeEnabled}" aria-label="上限解除後に自動続行を${options.limitAutoResumeEnabled ? '無効にする' : '有効にする'}" title="使用量上限のリセット時刻から30秒後に継続指示を送ります。時刻がない場合は30分後に確認し、再開しても上限中なら1分後に再試行します。会話を閉じた場合、承認待ちの場合、手動で中断した場合は送信しません。">${COMPOSER_ICONS.loop}<span class="composerOverflowLabel">上限解除後に自動続行を${options.limitAutoResumeEnabled ? '無効にする' : '有効にする'}</span></button>`
+          }
           ${
             options.claudeAutoSwitchEnabled === undefined
               ? ''

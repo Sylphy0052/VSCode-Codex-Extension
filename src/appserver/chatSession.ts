@@ -224,9 +224,11 @@ export class ChatSession {
     cwd: string,
     config: CodexConfig,
     threadConfig?: Record<string, unknown>,
+    ephemeral = false,
   ): Promise<string> {
     await this.connection.ensureStarted();
     const params: Record<string, unknown> = { cwd, ...threadSettingsParams(config, threadConfig) };
+    if (ephemeral) params['ephemeral'] = true;
     const response = await this.connection.request('thread/start', params);
     const threadId = readThreadId(response.result);
     if (threadId === undefined) {
