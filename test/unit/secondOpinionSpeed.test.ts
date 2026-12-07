@@ -7,8 +7,12 @@
  *   （要約は本体の前に直列で走るため、開いた回数がそのまま待ち時間になる）
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { __mock } from '../mocks/vscode';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __mock, window } from '../mocks/vscode';
 import { initialChatState, type ChatState } from '../../src/appserver/chatState';
 import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
 import type { Logger } from '../../src/log';
@@ -17,13 +21,15 @@ import type {
   TaskSessionHost,
   TaskSessionInput,
 } from '../../src/orchestrator/taskSession';
-import type { GitCommandRunner } from '../../src/orchestrator/worktree';
+import { nodeGitCommandRunner, type GitCommandRunner } from '../../src/orchestrator/worktree';
 import { SecondOpinionRegistry } from '../../src/secondOpinion/run';
 import {
   startSecondOpinion,
   type SecondOpinionPanelPort,
 } from '../../src/view/secondOpinionCommand';
 import type { SecondOpinionDisplay } from '../../src/secondOpinion/display';
+import { buildVerificationRecord } from '../../src/verification/record';
+import { captureSourceIdentity } from '../../src/verification/sourceIdentity';
 
 class FakeSession implements TaskSession {
   readonly sessionId = 'speed-session';
@@ -130,6 +136,7 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     __mock.reset();
   });
 
@@ -221,4 +228,153 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
     // 要約セッションもMCPを載せない
     expect(host.inputs[0]?.disableMcpServers).toBe(true);
   });
+
+  const evidenceVariants = [
+    'current',
+    'stale',
+    'otherHead',
+    'otherWorktree',
+    'reported',
+    'noEvidence',
+    'noCriteria',
+    'incomplete',
+    'submodule',
+    'subdirectory',
+    'ordinary',
+  ] as const;
+  it.each(evidenceVariants)(
+    '選んだ資料と検証対象が揃う場合だけ要約を省く（%s）',
+    async (variant) => {
+      const root = await mkdtemp(join(tmpdir(), 'second-opinion-evidence-'));
+      try {
+        const cwd = join(root, 'repo');
+        const git = (...args: string[]): void => {
+          execFileSync('git', args, { cwd });
+        };
+        const commit = (directory: string, message: string): void => {
+          execFileSync(
+            'git',
+            [
+              '-c',
+              'user.name=Test',
+              '-c',
+              'user.email=test@example.invalid',
+              'commit',
+              '-qm',
+              message,
+              '--allow-empty',
+            ],
+            { cwd: directory },
+          );
+        };
+        execFileSync('git', ['init', '-q', cwd]);
+        const file = join(cwd, 'average.js');
+        await writeFile(file, 'export const average = () => 0;\n');
+        git('add', 'average.js');
+        const moduleDir = join(cwd, 'module');
+        if (variant === 'submodule') {
+          execFileSync('git', ['init', '-q', moduleDir]);
+          commit(moduleDir, 'base module');
+          git('add', '--no-warn-embedded-repo', 'module');
+        }
+        commit(cwd, 'base');
+        let evidenceCwd = cwd;
+        if (variant === 'otherWorktree') {
+          evidenceCwd = join(root, 'other');
+          git('worktree', 'add', '-qd', evidenceCwd);
+          await writeFile(join(evidenceCwd, 'average.js'), 'export const average = () => 1;\n');
+        }
+        await writeFile(file, 'export const average = () => 1;\n');
+        if (variant === 'submodule') commit(moduleDir, 'tested module');
+        const reviewCwd = variant === 'subdirectory' ? join(cwd, 'nested') : cwd;
+        if (variant === 'subdirectory') {
+          await mkdir(reviewCwd);
+          await writeFile(join(cwd, 'extra.js'), 'changes omitted by ls-files in nested/\n');
+        }
+        const source = await captureSourceIdentity(evidenceCwd);
+        expect(source).toBeDefined();
+        if (variant === 'otherWorktree') {
+          const current = await captureSourceIdentity(cwd);
+          expect(current).toEqual({ ...source, worktreeId: current?.worktreeId });
+          expect(current?.worktreeId).not.toBe(source?.worktreeId);
+        }
+
+        const selfReported = variant === 'reported';
+        const record = buildVerificationRecord({
+          before: source,
+          after: source,
+          cwd: evidenceCwd,
+          command: 'node check.mjs',
+          acquisition: selfReported ? 'agent-reported' : 'observed',
+          actor: selfReported ? 'worker:codex' : 'extension',
+          exitCode: 1,
+          startedAt: undefined,
+          endedAt: undefined,
+          output: 'at average.js:1:1',
+          link: { criterionIds: ['average'] },
+        });
+        if (variant === 'stale') {
+          await writeFile(file, 'export const average = () => 2;\n');
+        }
+        if (variant === 'otherHead') commit(cwd, 'new head');
+        if (variant === 'submodule') {
+          commit(moduleDir, 'changed module');
+          expect(await captureSourceIdentity(cwd)).toEqual(source);
+        }
+
+        __mock.setConfig('agent', { 'secondOpinion.autoSend': false });
+        __mock.showQuickPickAnswer = (items) =>
+          (items as Array<{ artifactKind?: string; directReview?: boolean }>).find(
+            (item) =>
+              item.artifactKind === 'workspaceChanges' &&
+              item.directReview === (variant !== 'ordinary'),
+          );
+        vi.spyOn(window, 'showInputBox')
+          .mockResolvedValueOnce('空配列を確認してください')
+          .mockResolvedValueOnce(variant === 'noCriteria' ? '' : '空配列の平均は0');
+        const host = new RecordingHost();
+        const transcript = vi.fn(() => '他の相談の会話\n'.repeat(600));
+        const list = vi.fn(async () => (variant === 'noEvidence' ? [] : [record]));
+        const gitRunner: GitCommandRunner = {
+          run: (args, workingDirectory, options) =>
+            variant === 'incomplete' && args[0] === 'ls-files' && args.includes('--others')
+              ? Promise.resolve({ code: 1, stdout: '', stderr: 'cannot list files' })
+              : nodeGitCommandRunner.run(args, workingDirectory, options),
+        };
+
+        await startSecondOpinion(
+          {
+            ...port(''),
+            cwd: reviewCwd,
+            conversationTranscript: transcript,
+            reviewEvidenceStore: { list },
+          },
+          host,
+          new SecondOpinionRegistry(),
+          noopLog,
+          gitRunner,
+          () => ['high'],
+        );
+
+        const advisorPrompt = host.prompts.at(-1);
+        expect(advisorPrompt).toContain('空配列を確認してください');
+        if (variant === 'current') {
+          expect(host.inputs).toHaveLength(1);
+          expect(transcript).not.toHaveBeenCalled();
+          expect(advisorPrompt).toContain('空配列の平均は0');
+          expect(advisorPrompt).toContain(source?.head);
+          expect(advisorPrompt).toContain('"failureLocations":["average.js:1:1"]');
+          expect(advisorPrompt).toContain('"criterionIds":["average"]');
+          expect(advisorPrompt).toContain('"exitCode":1');
+        } else {
+          expect(host.inputs).toHaveLength(2);
+          expect(transcript).toHaveBeenCalledOnce();
+          expect(advisorPrompt).not.toContain('差分と同じソースで実行した検証記録');
+          if (variant === 'ordinary') expect(list).not.toHaveBeenCalled();
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -4291,6 +4291,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       ...secondOpinionParentPortFor(entry),
       parentSessionId: entry.secondOpinionKey,
       cwd: entry.cwd,
+      reviewEvidenceStore: this.completionEvidenceStore,
       lastAssistantResponse: () => lastNonEmptyAgentMessageText(entry.session.getState().items),
       // 要約（Issue #903）の入力。画面が持っている項目から組み立てるだけで、
       // 親セッションへは何も送らない

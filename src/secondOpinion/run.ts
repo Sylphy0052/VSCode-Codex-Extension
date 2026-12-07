@@ -25,6 +25,7 @@ import {
   resolveDiffPresentationTier,
   type ConversationBackgroundKind,
   type SecondOpinionArtifact,
+  type SecondOpinionInput,
 } from './prompt';
 import { describeRedaction, redactCredentials } from './redact';
 
@@ -82,6 +83,7 @@ export interface SecondOpinionRequest {
   candidate: SecondOpinionCandidate;
   /** 利用者が編集した依頼文。 */
   request: string;
+  reviewMaterials?: SecondOpinionInput['reviewMaterials'];
   /** 押下時に固定した追加資料（Issue #926 P0）。 */
   artifact: SecondOpinionArtifact;
   /**
@@ -195,6 +197,7 @@ export async function runSecondOpinion(
 ): Promise<SecondOpinionResult> {
   const prompt = buildSecondOpinionPrompt({
     userRequest: request.request,
+    reviewMaterials: request.reviewMaterials,
     artifact: request.artifact,
     conversationSummary: request.conversationSummary,
     conversationBackgroundKind: request.conversationBackgroundKind,
