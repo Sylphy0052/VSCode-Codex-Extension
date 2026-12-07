@@ -74,11 +74,13 @@ async function describeWorktreeFile(absPath: string): Promise<string> {
     // サブモジュール。中身の変化はサブモジュール側のHEADで表れるので、ここでは印だけ
     return 'dir';
   }
+  // Gitの実行ビット。内容変更済みのファイルでもモード変更を識別する。
+  const executable = (stats.mode & 0o100) !== 0 ? 'executable:' : '';
   if (stats.size > CONTENT_HASH_MAX_BYTES) {
-    return `large:${stats.size}:${stats.mtimeMs}`;
+    return `${executable}large:${stats.size}:${stats.mtimeMs}`;
   }
   try {
-    return `sha256:${await hashFileContent(absPath)}`;
+    return `${executable}sha256:${await hashFileContent(absPath)}`;
   } catch {
     return 'unreadable';
   }
@@ -96,7 +98,7 @@ export function parseStatusPaths(stdout: string): string[] {
 }
 
 /**
- * 未コミット変更（追跡中ファイルの変更・削除と、無視されていない未追跡ファイル）の内容から
+ * 未コミット変更（追跡中ファイルの変更・削除と、無視されていない未追跡ファイル）の内容と実行ビットから
  * 識別子を作る。索引へ載せたかどうかは見ず、worktree上の内容だけで決める（検証コマンドが
  * 読むのはworktreeの内容なので）。`.gitignore` で無視されたファイルは含めない。
  */

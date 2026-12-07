@@ -12,8 +12,14 @@ import {
   type VerifyCommandConsent,
   type WorkflowVerifyCommandDeps,
 } from '../../src/orchestrator/runnerVerifyCommands';
-import type { WorkflowDefinition } from '../../src/orchestrator/workflow';
+import {
+  parseWorkflowYaml,
+  validateWorkflow,
+  type WorkflowDefinition,
+} from '../../src/orchestrator/workflow';
 import type { VerifyCommandResult } from '../../src/verification/commandRunner';
+import { loadTaskCompletionEvidence } from '../../src/verification/completionEvidence';
+import { MAX_VERIFICATION_CRITERIA } from '../../src/verification/record';
 import type { SourceIdentity } from '../../src/verification/sourceIdentity';
 import { VerificationStore } from '../../src/verification/store';
 
@@ -207,6 +213,97 @@ describe('executeVerifyCommands', () => {
       log: logger,
     });
 
+  it('合格・失敗・同じSHAの差分変更を記録と表示に反映する', async () => {
+    const workflow = parseWorkflowYaml(`
+name: replay
+tasks:
+  - id: t1
+    prompt: 検証する
+    done: 検証が終わった
+    verify:
+      commands: ["npm test", "npm run lint"]
+      criteria: { AC-1: "npm test", AC-2: "npm run lint" }
+`);
+    expect(validateWorkflow(workflow).errors).toEqual([]);
+    const verify = workflow.tasks[0]?.verify;
+    expect(verify?.criteria).toEqual({ 'AC-1': 'npm test', 'AC-2': 'npm run lint' });
+    let source = identity('clean');
+    const load = async (runId: string) =>
+      (
+        await loadTaskCompletionEvidence(store, runId, [{ id: 't1', cwd: '/repo' }], {
+          capture: async () => source,
+        })
+      ).t1;
+    const run = (runId: string, exitCode: number) =>
+      executeVerifyCommands({
+        commands: verify?.commands ?? [],
+        criteria: verify?.criteria,
+        cwd: '/repo',
+        runId,
+        taskId: 't1',
+        attempt: 1,
+        deps: deps(
+          async ({ command }) =>
+            command === 'npm test'
+              ? result({
+                  exitCode,
+                  output:
+                    exitCode === 0 ? 'PASS sample' : 'FAIL sample\n    ❯ test/sample.test.ts:12:5',
+                })
+              : result(),
+          async () => source,
+        ),
+        signal: new AbortController().signal,
+        log: log(),
+      });
+    await run('pass', 0);
+    expect(await load('pass')).toMatchObject({
+      category: 'verified',
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          criterionIds: ['AC-1'],
+          sourceHead: 'abc',
+          sourceMatch: 'match',
+        }),
+      ]),
+    });
+    const failed = await run('fail', 1);
+    expect(failed.failures).toHaveLength(1);
+    expect(failed.failures[0]).toContain('受入基準: AC-1');
+    expect(failed.failures[0]).toContain('検証対象SHA: abc');
+    expect(failed.failures[0]).toContain('失敗箇所: test/sample.test.ts:12:5');
+    expect(failed.failures[0]).not.toContain('省略');
+    expect(await load('fail')).toMatchObject({
+      category: 'failed',
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          criterionIds: ['AC-1'],
+          sourceHead: 'abc',
+          failureLocations: ['test/sample.test.ts:12:5'],
+        }),
+      ]),
+    });
+    source = identity('edited');
+    expect(await load('pass')).toMatchObject({
+      category: 'unverified',
+      requiresReverification: true,
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          criterionIds: ['AC-1'],
+          sourceHead: 'abc',
+          sourceMatch: 'mismatch',
+        }),
+      ]),
+    });
+    source = { ...identity('clean'), head: 'def' };
+    expect(await load('pass')).toMatchObject({
+      category: 'unverified',
+      requiresReverification: true,
+    });
+    await run('pass', 0);
+    expect(await load('pass')).toMatchObject({ category: 'verified' });
+  });
+
   it('各コマンドをタスクのworktreeで実行し、observed / trusted の記録を残す', async () => {
     const run = vi.fn<NonNullable<WorkflowVerifyCommandDeps['run']>>(async () => result());
     const outcome = await execute(['npm run lint', 'npm test'], deps(run));
@@ -229,6 +326,42 @@ describe('executeVerifyCommands', () => {
         subject: { repoId: 'repo', dirtyStateId: 'clean', sourceChanged: false },
       });
     }
+  });
+
+  it('受入基準IDが上限に達してもSHA・失敗箇所・全件の参照先を修正依頼に残す', async () => {
+    const command = 'npm test';
+    const criterionIds = Array.from({ length: MAX_VERIFICATION_CRITERIA }, (_, i) =>
+      `AC-${i}-`.padEnd(64, 'x'),
+    );
+    const locations = [1, 2, 3].map((line) => `test/${'a'.repeat(240)}/sample.ts:${line}:5`);
+    const sha = 'a'.repeat(40);
+    const { failures } = await executeVerifyCommands({
+      commands: [command],
+      criteria: Object.fromEntries(criterionIds.map((id) => [id, command])),
+      cwd: '/repo',
+      runId: 'run-1',
+      taskId: 't1',
+      attempt: 2,
+      deps: deps(
+        async () =>
+          result({ exitCode: 1, output: locations.map((location) => `❯ ${location}`).join('\n') }),
+        async () => ({ ...identity('clean'), head: sha }),
+      ),
+      signal: new AbortController().signal,
+      log: log(),
+    });
+    const [record] = await store.list();
+    expect(record?.link.criterionIds).toEqual(criterionIds);
+    const evidence = failures[0]?.split('\n').slice(2).join('\n').split('\n-----')[0] ?? '';
+    expect(evidence.length).toBeLessThanOrEqual(2_000);
+    expect(evidence).toContain(`検証対象SHA: ${sha} ・差分ID: clean`);
+    expect(evidence).toContain(`失敗箇所: ${locations.join(', ')}`);
+    expect(evidence).toContain(`受入基準の全件は検証記録ID: ${record?.id}`);
+    const displayedIds = evidence.match(/^受入基準: (.*)$/m)?.[1]?.split(', ') ?? [];
+    expect(displayedIds.length).toBeGreaterThan(0);
+    expect(displayedIds).toEqual(criterionIds.slice(0, displayedIds.length));
+    expect(evidence).toContain(`受入基準IDを${criterionIds.length - displayedIds.length}件省略`);
+    expect(evidence).not.toContain('以下省略。上限');
   });
 
   it('exit codeが0以外のコマンドがあれば失敗にし、残りのコマンドも実行する', async () => {

@@ -309,6 +309,53 @@ describe('renderLineageReplay', () => {
     expect(t).toContain('\\--- 世代9→10の引き継ぎ ---');
     expect(t).toContain('\\## 偽見出し');
   });
+  it('省略した応答の照合には、引用した系列ファイルのパスで検索を案内する', () => {
+    const text = renderLineageReplay({
+      ...base,
+      snapshotPath: "/old logs/a'b.jsonl",
+      budget: 0,
+      records: [
+        { kind: 'assistant', id: 'A1', gen: 1, sessionId: 's', at: undefined, text: '例外ID' },
+      ],
+    });
+
+    expect(text).not.toContain('<ASSISTANT_CONTEXT id="A1">');
+    expect(text).toContain('受領報告の前に系列ファイル（省いた応答も含む）を検索');
+    expect(text).toContain("rg -n -F -m 10 -- '検索語' '/old logs/a'\\''b.jsonl'");
+  });
+  it('既出の同文だけを参照にし、発話と応答の順序を残す', () => {
+    const text = '受入基準と検証結果はIssueに記録済みです。独立レビューの確認を待ちます。';
+    const records: LineageRecord[] = [
+      { kind: 'assistant', id: 'A1', gen: 1, sessionId: 's', at: 'a', text },
+      {
+        kind: 'user',
+        id: 'U1',
+        gen: 1,
+        sessionId: 's',
+        at: 'a',
+        text: '再掲して',
+        source: 'human',
+      },
+      { kind: 'assistant', id: 'A2', gen: 1, sessionId: 's', at: 'a', text },
+      {
+        kind: 'user',
+        id: 'U2',
+        gen: 1,
+        sessionId: 's',
+        at: 'a',
+        text: 'マージはしない',
+        source: 'human',
+      },
+    ];
+    const actual = renderLineageReplay({ ...base, records });
+    expect(actual.split(text)).toHaveLength(2);
+    expect(actual).toMatch(
+      /<ASSISTANT_CONTEXT id="A1">[\s\S]*<USER id="U1"[\s\S]*<ASSISTANT_CONTEXT id="A2">\n（応答本文は上の A1 と同一）[\s\S]*<USER id="U2"/u,
+    );
+    expect(actual).toContain('マージはしない');
+    const limited = renderLineageReplay({ ...base, records, budget: text.length });
+    expect(limited).toContain(`<ASSISTANT_CONTEXT id="A2">\n${text}`);
+  });
   it('ユーザー予算超過で古い側を外す', () => {
     const recs: LineageRecord[] = [
       { kind: 'user', id: 'U1', gen: 1, sessionId: 's', at: 'a', text: 'old', source: 'human' },

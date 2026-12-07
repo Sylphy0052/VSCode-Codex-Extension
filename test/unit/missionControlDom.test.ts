@@ -2,6 +2,7 @@ import { buildSync } from 'esbuild';
 import { JSDOM, type DOMWindow } from 'jsdom';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildMcChatUsage, WindowChatUsage } from '../../src/view/missionControlChatUsage';
 import { COMPOSER_KEY_HELP, KEY_HELP } from '../../src/webview/missionControl/keys';
 import type {
   McPendingItem,
@@ -117,6 +118,43 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('処理別の利用量では実測0、部分欠測、旧版ウィンドウを区別する', async () => {
+    const { window, deliver } = boot();
+    await tick();
+    const measured = new WindowChatUsage();
+    measured.record(
+      '[auxUsage] {"provider":"codex","purpose":"sessionPurpose","launches":1,"totalInput":8,"waitMs":0,"runMs":20}',
+    );
+    measured.record(
+      '[auxUsage] {"provider":"codex","purpose":"sessionPurpose","launches":1,"totalInput":null,"waitMs":0,"runMs":15}',
+    );
+    deliver({
+      type: 'snapshot',
+      snapshot: { ...snapshot([]), chatUsage: buildMcChatUsage([measured.rows(), undefined]) },
+    });
+    await tick();
+    window.document.querySelector<HTMLElement>('.mc-header-usage')?.click();
+    await tick();
+    const cells = [
+      ...window.document.querySelectorAll('[aria-label="処理別の利用量"] tbody tr:last-child td'),
+    ].map((cell) => cell.textContent);
+    expect(cells).toEqual([
+      '2',
+      '2',
+      '0',
+      '8（欠測1件）',
+      '欠測2件',
+      '欠測2件',
+      '欠測2件',
+      '欠測2件',
+      '0',
+      '35',
+    ]);
+    expect(window.document.body.textContent).toContain(
+      '旧版などで集計を取得できないウィンドウ 1件',
+    );
   });
 
   it('ツール承認をキーボードだけで承認でき、外部由来の文字列はテキストとして出す', async () => {
