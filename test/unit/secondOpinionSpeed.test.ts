@@ -8,7 +8,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -229,36 +229,81 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
     expect(host.inputs[0]?.disableMcpServers).toBe(true);
   });
 
-  it.each(['current', 'stale', 'reported', 'noCriteria', 'incomplete', 'ordinary'] as const)(
+  const evidenceVariants = [
+    'current',
+    'stale',
+    'otherHead',
+    'otherWorktree',
+    'reported',
+    'noEvidence',
+    'noCriteria',
+    'incomplete',
+    'submodule',
+    'subdirectory',
+    'ordinary',
+  ] as const;
+  it.each(evidenceVariants)(
     '選んだ資料と検証対象が揃う場合だけ要約を省く（%s）',
     async (variant) => {
-      const cwd = await mkdtemp(join(tmpdir(), 'second-opinion-evidence-'));
+      const root = await mkdtemp(join(tmpdir(), 'second-opinion-evidence-'));
       try {
+        const cwd = join(root, 'repo');
         const git = (...args: string[]): void => {
           execFileSync('git', args, { cwd });
         };
-        git('init', '-q');
+        const commit = (directory: string, message: string): void => {
+          execFileSync(
+            'git',
+            [
+              '-c',
+              'user.name=Test',
+              '-c',
+              'user.email=test@example.invalid',
+              'commit',
+              '-qm',
+              message,
+              '--allow-empty',
+            ],
+            { cwd: directory },
+          );
+        };
+        execFileSync('git', ['init', '-q', cwd]);
         const file = join(cwd, 'average.js');
         await writeFile(file, 'export const average = () => 0;\n');
         git('add', 'average.js');
-        git(
-          '-c',
-          'user.name=Test',
-          '-c',
-          'user.email=test@example.invalid',
-          'commit',
-          '-qm',
-          'base',
-        );
+        const moduleDir = join(cwd, 'module');
+        if (variant === 'submodule') {
+          execFileSync('git', ['init', '-q', moduleDir]);
+          commit(moduleDir, 'base module');
+          git('add', '--no-warn-embedded-repo', 'module');
+        }
+        commit(cwd, 'base');
+        let evidenceCwd = cwd;
+        if (variant === 'otherWorktree') {
+          evidenceCwd = join(root, 'other');
+          git('worktree', 'add', '-qd', evidenceCwd);
+          await writeFile(join(evidenceCwd, 'average.js'), 'export const average = () => 1;\n');
+        }
         await writeFile(file, 'export const average = () => 1;\n');
-        const source = await captureSourceIdentity(cwd);
+        if (variant === 'submodule') commit(moduleDir, 'tested module');
+        const reviewCwd = variant === 'subdirectory' ? join(cwd, 'nested') : cwd;
+        if (variant === 'subdirectory') {
+          await mkdir(reviewCwd);
+          await writeFile(join(cwd, 'extra.js'), 'changes omitted by ls-files in nested/\n');
+        }
+        const source = await captureSourceIdentity(evidenceCwd);
         expect(source).toBeDefined();
+        if (variant === 'otherWorktree') {
+          const current = await captureSourceIdentity(cwd);
+          expect(current).toEqual({ ...source, worktreeId: current?.worktreeId });
+          expect(current?.worktreeId).not.toBe(source?.worktreeId);
+        }
 
         const selfReported = variant === 'reported';
         const record = buildVerificationRecord({
           before: source,
           after: source,
-          cwd,
+          cwd: evidenceCwd,
           command: 'node check.mjs',
           acquisition: selfReported ? 'agent-reported' : 'observed',
           actor: selfReported ? 'worker:codex' : 'extension',
@@ -270,6 +315,11 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
         });
         if (variant === 'stale') {
           await writeFile(file, 'export const average = () => 2;\n');
+        }
+        if (variant === 'otherHead') commit(cwd, 'new head');
+        if (variant === 'submodule') {
+          commit(moduleDir, 'changed module');
+          expect(await captureSourceIdentity(cwd)).toEqual(source);
         }
 
         __mock.setConfig('agent', { 'secondOpinion.autoSend': false });
@@ -284,7 +334,7 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
           .mockResolvedValueOnce(variant === 'noCriteria' ? '' : '空配列の平均は0');
         const host = new RecordingHost();
         const transcript = vi.fn(() => '他の相談の会話\n'.repeat(600));
-        const list = vi.fn(async () => [record]);
+        const list = vi.fn(async () => (variant === 'noEvidence' ? [] : [record]));
         const gitRunner: GitCommandRunner = {
           run: (args, workingDirectory, options) =>
             variant === 'incomplete' && args[0] === 'ls-files' && args.includes('--others')
@@ -293,7 +343,12 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
         };
 
         await startSecondOpinion(
-          { ...port(''), cwd, conversationTranscript: transcript, reviewEvidenceStore: { list } },
+          {
+            ...port(''),
+            cwd: reviewCwd,
+            conversationTranscript: transcript,
+            reviewEvidenceStore: { list },
+          },
           host,
           new SecondOpinionRegistry(),
           noopLog,
@@ -318,7 +373,7 @@ describe('セカンドオピニオンの実行時の選択（Issue #944）', () 
           if (variant === 'ordinary') expect(list).not.toHaveBeenCalled();
         }
       } finally {
-        await rm(cwd, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
