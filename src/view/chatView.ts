@@ -1,3 +1,4 @@
+import type { MementoLike } from '../util/memento';
 import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -327,17 +328,14 @@ import {
   runExportTranscript,
   runOpenItemOutput,
   STATE_POST_INTERVAL_MS,
-  stoppedByUsageLimit,
   type ChatActivity,
 } from './chatShared';
+import { LimitAutoResume } from './limitAutoResume';
 
 const VIEW_TYPE = 'codex.chat';
 const LIMIT_AUTO_RESUME_INSTRUCTION = '前回の作業を続けて。現在の状態を確認してから再開して。';
-const LIMIT_AUTO_RESUME_GRACE_MS = 30_000;
 /** Mission Controlから閉じる前の`turn/interrupt`の応答を待つ上限（Issue #2149の1）。 */
 const CLOSE_INTERRUPT_TIMEOUT_MS = 5_000;
-const LIMIT_AUTO_RESUME_RETRY_MS = 60_000;
-const LIMIT_AUTO_RESUME_FALLBACK_MS = 30 * 60_000;
 
 /**
  * Codexチャットパネルの生成オプション（design.md §14.48、issue #287）。
@@ -444,17 +442,7 @@ interface ChatPanel extends BaseChatPanel {
   mcpStartupListeners: Array<(name: string, status: string) => void>;
   /** 状態送信の間引き（issue #246）。最後に実際へ送った時刻。 */
   lastPostAt?: number | undefined;
-  limitAutoResumeTimer: ReturnType<typeof setTimeout> | undefined;
-  limitAutoResumeAt: number | undefined;
-  limitAutoResumeAwaitingResult: boolean;
-  /**
-   * 人が中断・ループ停止で自動再開を打ち切ったか（Issue #1202）。
-   *
-   * タイマーを消すだけでは、その後の状態更新で同じ条件（上限による失敗）から予約が
-   * 作り直される。人が止めた事実はターンの状態に残らないため、画面側で持つ。
-   * 解除は明示的な操作だけ（手動送信・ループ開始・自動続行設定のOFF→ON）。
-   */
-  limitAutoResumeSuppressed: boolean;
+  limitAutoResume: LimitAutoResume;
   /**
    * 自動引き継ぎ（Issue #1079）を既に始めたか。閾値契機と圧縮契機のどちらが先に成立
    * しても、1セッションにつき1回しか引き継がない（`claudeChatView.ts`と同じ扱い）。
@@ -774,6 +762,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     pinnedSessions?: PinnedSessionStore,
     /** タブ名の自動付け直し（Issue #1426）。渡さなければ自動で付け直さない。 */
     private readonly autoName?: SessionAutoNameHost,
+    private readonly limitResumeStore?: MementoLike,
   ) {
     super(pinnedSessions, 'codex');
     this.catalog = new CommandCatalog(this.fs);
@@ -2972,6 +2961,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.attachPanel(entry, panel);
     this.panels.set(threadId, entry);
     entry.session.deferResume(threadId);
+    entry.limitAutoResume.restore(state);
   }
 
   /** セッションとループだけを組み立てる。パネルはまだ作らない。 */
@@ -3037,10 +3027,37 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       approvalResolvedListeners: [],
       mcpStartupListeners: [],
       notifiedApprovalRequestIds: new Set(),
-      limitAutoResumeTimer: undefined,
-      limitAutoResumeAt: undefined,
-      limitAutoResumeAwaitingResult: false,
-      limitAutoResumeSuppressed: false,
+      limitAutoResume: new LimitAutoResume({
+        enabled: () =>
+          !entry.disposed && entry.panel !== undefined && readChatLimitAutoResumeEnabled(),
+        state: () => entry.session.getState(),
+        post: () => this.postState(entry),
+        prepare: async () => {
+          const threadId = entry.session.threadId;
+          if (threadId !== undefined && entry.session.getState().restore !== undefined) {
+            try {
+              await this.resumeHistoryThread(entry, threadId, entry.cwd);
+            } catch (error) {
+              this.releaseSessionMessaging(entry);
+              entry.session.resumeFailed(resumeFailureMessage(error));
+              throw error;
+            }
+          }
+        },
+        send: () => {
+          entry.session.noteLocalEvent(
+            `limitAutoResume:${Date.now()}`,
+            '使用量上限の解除後に自動続行しています',
+          );
+          return entry.session.send(LIMIT_AUTO_RESUME_INSTRUCTION, this.configFor(entry));
+        },
+        reportError: (error) => this.reportError(error),
+        store: taskManaged ? undefined : this.limitResumeStore,
+        storeKey: () => {
+          const threadId = entry.session.getState().threadId;
+          return threadId === undefined ? undefined : `codex.limitAutoResume.${threadId}`;
+        },
+      }),
       autoHandoffStarted: false,
       autoHandoffFailedTurnSeq: undefined,
       autoHandoffOfferedTurnSeq: undefined,
@@ -3273,7 +3290,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.sessionMessagingRegistrations.delete(entry);
     // 確認中・開始待ちのWebGPTとの議論（Issue #2051）を破棄する
     this.webGptToolRequests.cancel(entry);
-    this.cancelLimitAutoResume(entry);
+    entry.limitAutoResume.cancel(this.disposing);
     this.pendingStarts.remove(entry);
     // 相談相手を残さない（Issue #929）。会話が消えた後もセッションが生き残ると、
     // 誰にも見えないままCodexのプロセスとロールアウトだけが増える
@@ -3377,12 +3394,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   private cancelLimitAutoResume(entry: ChatPanel): void {
-    if (entry.limitAutoResumeTimer !== undefined) {
-      clearTimeout(entry.limitAutoResumeTimer);
-      entry.limitAutoResumeTimer = undefined;
-    }
-    entry.limitAutoResumeAt = undefined;
-    entry.limitAutoResumeAwaitingResult = false;
+    entry.limitAutoResume.cancel();
   }
 
   /**
@@ -3391,12 +3403,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    */
   private suppressLimitAutoResume(entry: ChatPanel): void {
     this.cancelLimitAutoResume(entry);
-    entry.limitAutoResumeSuppressed = true;
+    entry.limitAutoResume.suppressed = true;
   }
 
   /** 明示的な送信・再開操作で、手動中断による抑止を解く（Issue #1202）。 */
   private clearLimitAutoResumeSuppression(entry: ChatPanel): void {
-    entry.limitAutoResumeSuppressed = false;
+    entry.limitAutoResume.suppressed = false;
   }
 
   /**
@@ -3438,94 +3450,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   private limitAutoResumeStatus(entry: ChatPanel): Record<string, unknown> {
-    return {
-      enabled: readChatLimitAutoResumeEnabled(),
-      scheduledAt: entry.limitAutoResumeAt,
-      awaitingResult: entry.limitAutoResumeAwaitingResult,
-      suppressed: entry.limitAutoResumeSuppressed,
-    };
+    return entry.limitAutoResume.status(readChatLimitAutoResumeEnabled());
   }
 
   private scheduleLimitAutoResume(entry: ChatPanel, state: ChatState, turnFinished = false): void {
-    if (!readChatLimitAutoResumeEnabled() || entry.panel === undefined) {
-      this.cancelLimitAutoResume(entry);
-      return;
-    }
-    // 人が止めた後は、上限の条件が残っていても予約し直さない（Issue #1202）
-    if (entry.limitAutoResumeSuppressed) {
-      this.cancelLimitAutoResume(entry);
-      return;
-    }
-    const stoppedByLimit = stoppedByUsageLimit(state);
-    if (entry.limitAutoResumeAwaitingResult) {
-      if (!turnFinished) {
-        return;
-      }
-      entry.limitAutoResumeAwaitingResult = false;
-      if (stoppedByLimit) {
-        this.armLimitAutoResume(entry, LIMIT_AUTO_RESUME_RETRY_MS);
-      } else {
-        this.cancelLimitAutoResume(entry);
-      }
-      return;
-    }
-    if (!stoppedByLimit) {
-      this.cancelLimitAutoResume(entry);
-      return;
-    }
-    if (entry.limitAutoResumeTimer !== undefined) {
-      return;
-    }
-    // レート制限の通知が未着なら（`turnFailureKind`だけで上限と判った場合）リセット時刻は
-    // 判らない。その場合は下のフォールバックの待ち時間を使う（issue #1199）
-    const resetAt = state.usage?.resetsAt;
-    const waitMs =
-      resetAt === undefined
-        ? LIMIT_AUTO_RESUME_FALLBACK_MS
-        : Math.max(0, resetAt * 1_000 - Date.now()) + LIMIT_AUTO_RESUME_GRACE_MS;
-    this.armLimitAutoResume(entry, waitMs);
-  }
-
-  private armLimitAutoResume(entry: ChatPanel, waitMs: number): void {
-    if (entry.limitAutoResumeTimer !== undefined) {
-      clearTimeout(entry.limitAutoResumeTimer);
-    }
-    entry.limitAutoResumeAt = Date.now() + waitMs;
-    this.postState(entry);
-    entry.limitAutoResumeTimer = setTimeout(() => {
-      entry.limitAutoResumeTimer = undefined;
-      entry.limitAutoResumeAt = undefined;
-      const latest = entry.session.getState();
-      if (
-        entry.disposed ||
-        entry.panel === undefined ||
-        !readChatLimitAutoResumeEnabled() ||
-        // 人が中断・ループ停止で止めた後は送らない（Issue #1202）
-        entry.limitAutoResumeSuppressed ||
-        latest.busy ||
-        latest.approvals.length > 0 ||
-        latest.prompts.length > 0
-      ) {
-        this.postState(entry);
-        return;
-      }
-      entry.limitAutoResumeAwaitingResult = true;
-      this.postState(entry);
-      entry.session.noteLocalEvent(
-        `limitAutoResume:${Date.now()}`,
-        '使用量上限の解除後に自動続行しています',
-      );
-      void entry.session
-        .send(LIMIT_AUTO_RESUME_INSTRUCTION, this.configFor(entry))
-        .catch((e: unknown) => {
-          const shouldRetry = entry.limitAutoResumeAwaitingResult;
-          entry.limitAutoResumeAwaitingResult = false;
-          this.reportError(e);
-          if (shouldRetry && readChatLimitAutoResumeEnabled() && entry.panel !== undefined) {
-            this.armLimitAutoResume(entry, LIMIT_AUTO_RESUME_RETRY_MS);
-          }
-        });
-    }, waitMs);
+    entry.limitAutoResume.observe(state, turnFinished);
   }
 
   /** ループの状態変化。停止（running: true→false）を検知して `onFinished` を1度だけ呼ぶ。 */

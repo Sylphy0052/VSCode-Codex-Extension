@@ -3202,7 +3202,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     // 既定では何もしない
   }
 
+  protected disposing = false;
+
   dispose(): void {
+    this.disposing = true;
     // 走っている脇道の質問も打ち切る（Issue #1261）。待ち続けている実装側へ伝えないと、
     // forkしたスレッドや応答待ちが解けないまま残る
     for (const run of this.sideQuestions.values()) {

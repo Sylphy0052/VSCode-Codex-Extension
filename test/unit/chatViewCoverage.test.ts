@@ -14,6 +14,7 @@ import type { ChatState } from '../../src/appserver/chatState';
 import * as skillSelection from '../../src/reflex/skillSelect';
 import type { ChatSession } from '../../src/appserver/chatSession';
 import type { TaskSession, TaskSessionInput } from '../../src/orchestrator/taskSession';
+import type { MementoLike } from '../../src/util/memento';
 import { SessionRecordMissingError } from '../../src/orchestrator/taskSession';
 import * as vscode from 'vscode';
 import { __mock } from '../mocks/vscode';
@@ -93,6 +94,7 @@ function makeTempDir(): string {
 }
 
 interface ManagerOptions {
+  limitResumeStore?: MementoLike;
   settings?: SettingsProvider;
   revealImportSection?: () => void | Promise<void>;
   onActivity?: (activity: unknown) => void;
@@ -118,6 +120,9 @@ function createManager(options: ManagerOptions = {}): {
     undefined,
     undefined,
     makeTempDir(),
+    undefined,
+    undefined,
+    options.limitResumeStore,
   );
   return { manager, connection: connection() };
 }
@@ -1827,10 +1832,15 @@ describe('chatView.ts の補完カバレッジ', () => {
     }
 
     /** 上限で失敗したターンを作る。 */
-    async function limitedChat(): Promise<OpenedChat> {
-      const chat = await openChat();
+    async function limitedChat(options?: ManagerOptions): Promise<OpenedChat> {
+      const chat = await openChat(options);
       chat.panel.webview.simulateMessage({ type: 'ready' });
       chat.connection.notify('turn/started', { threadId: 'thread-A', turn: { id: 'turn-1' } });
+      chat.connection.notify('item/completed', {
+        threadId: 'thread-A',
+        turnId: 'turn-1',
+        item: replayUserMessage,
+      });
       chat.connection.notify('turn/completed', {
         threadId: 'thread-A',
         turn: {
@@ -1842,6 +1852,103 @@ describe('chatView.ts の補完カバレッジ', () => {
       await flushStatePosts();
       return chat;
     }
+
+    const replayUserMessage = {
+      id: 'input-1',
+      type: 'userMessage',
+      content: [{ type: 'text', text: '固定入力' }],
+    };
+
+    function rateLimit(chat: OpenedChat, resetsAt?: number, usedPercent = 100): void {
+      chat.connection.notify('account/rateLimits/updated', {
+        rateLimits: { limitId: 'codex', primary: { usedPercent, resetsAt } },
+      });
+    }
+
+    it('遅れて届いた回復時刻まで待ち、通知が重複しても回復後に1回送る', async () => {
+      vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+      const chat = await limitedChat();
+      const recoveredAt = Math.floor(Date.now() / 1000) + 3_600;
+      rateLimit(chat, recoveredAt);
+      rateLimit(chat, recoveredAt);
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      const duringLimit = requestsOf(chat, 'turn/start').length;
+      rateLimit(chat, recoveredAt + 3_600, 0);
+      await vi.advanceTimersByTimeAsync(recoveredAt * 1000 + 30_001 - Date.now());
+      expect([duringLimit, requestsOf(chat, 'turn/start').length - duringLimit]).toEqual([0, 1]);
+    });
+
+    it('時刻欠測の通知は既存の待機時間で1回送る', async () => {
+      const chat = await limitedChat();
+      rateLimit(chat);
+      await vi.advanceTimersByTimeAsync(29 * 60_000);
+      const beforeFallback = requestsOf(chat, 'turn/start').length;
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect([beforeFallback, requestsOf(chat, 'turn/start').length]).toEqual([0, 1]);
+    });
+
+    it('取消後は新しい上限通知が届いても送らない', async () => {
+      const chat = await limitedChat();
+      const recoveredAt = Math.floor(Date.now() / 1000) + 3_600;
+      rateLimit(chat, recoveredAt);
+      await chat.post({ type: 'interrupt' });
+      rateLimit(chat, recoveredAt + 600);
+      await vi.advanceTimersByTimeAsync(75 * 60_000);
+      expect(requestsOf(chat, 'turn/start')).toHaveLength(0);
+    });
+
+    it('待機中に再読み込みしても回復後に1回送り、消費した予約は再復元しない', async () => {
+      vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+      const saved = new Map<string, unknown>();
+      const limitResumeStore: MementoLike = {
+        get: <T>(key: string, fallback: T) => (saved.get(key) as T | undefined) ?? fallback,
+        update: async (key, value) => {
+          if (value === undefined) saved.delete(key);
+          else saved.set(key, value);
+        },
+      };
+      const chat = await limitedChat({ limitResumeStore });
+      const recoveredAt = Math.floor(Date.now() / 1000) + 3_600;
+      rateLimit(chat, recoveredAt);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      const limitAutoResumeId = limitStatusOf(chat)['id'];
+      chat.manager.dispose();
+
+      async function reload() {
+        const restored = createManager({ limitResumeStore });
+        const panel = vscode.window.createWebviewPanel(
+          'codex.chat',
+          'x',
+          vscode.ViewColumn.Active,
+          {},
+        );
+        await restored.manager.restorePanel(panel, { threadId: 'thread-A', limitAutoResumeId });
+        return restored;
+      }
+
+      const restored = await reload();
+      await vi.advanceTimersByTimeAsync(recoveredAt * 1000 - Date.now());
+      const duringLimit = restored.connection.requests.filter((r) => r.method === 'turn/start');
+      await vi.advanceTimersByTimeAsync(30_001);
+      if (restored.connection.requests.some((r) => r.method === 'thread/resume')) {
+        restored.connection.resolveFirst('thread/resume', {
+          thread: {
+            id: 'thread-A',
+            turns: [{ id: 'turn-1', status: 'failed', items: [replayUserMessage] }],
+          },
+        });
+        await tick(20);
+      }
+      const afterRecovery = restored.connection.requests.filter((r) => r.method === 'turn/start');
+      restored.manager.dispose();
+      const reloaded = await reload();
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      expect([
+        duringLimit.length,
+        afterRecovery.length,
+        reloaded.connection.requests.filter((r) => r.method === 'turn/start').length,
+      ]).toEqual([0, 1, 0]);
+    });
 
     it('上限で止まると予約を表示し、時間が来たら継続指示を1回送る', async () => {
       const chat = await limitedChat();

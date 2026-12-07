@@ -795,6 +795,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     context.globalStorageUri.fsPath,
     pinnedSessions,
     { marks: manuallyNamedSessions },
+    context.workspaceState,
   );
   context.subscriptions.push(chat);
 
@@ -861,6 +862,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // 5時間枠と週次の使用率とリセット時刻（Issue #2174）。ステータスバーの表示には使わない
     (probed) => usageBar.updateClaudeSlots(probed),
     // 最初のresult前の分岐の保存先（Issue #2209）
+    context.workspaceState,
     context.workspaceState,
   );
   context.subscriptions.push(claudeChat);

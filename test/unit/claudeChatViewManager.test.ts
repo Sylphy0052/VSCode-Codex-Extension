@@ -3281,6 +3281,25 @@ describe('人が止めた自動続行を状態更新で復活させない（Issu
     expect(sent[0]).toContain('前回の作業を続けて');
   });
 
+  it('拒否通知の回復時刻まで待ち、allowed通知後に継続指示を1回送る', async () => {
+    vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+    const { session, sent } = await openChat();
+    session.receive(rateLimitLine('rejected'));
+    finishTurn(session);
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    const rejected = JSON.stringify({
+      type: 'rate_limit_event',
+      rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt },
+    });
+    session.receive(rejected + '\n');
+    session.receive(rejected + '\n');
+    await vi.advanceTimersByTimeAsync(resetsAt * 1000 - Date.now());
+    const duringLimit = sent.length;
+    session.receive(rateLimitLine('allowed'));
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect([duringLimit, sent.length - duringLimit]).toEqual([0, 1]);
+  });
+
   it('手動中断の後にターンの確定が届いても予約が復活しない', async () => {
     const { session, panel } = await openChat();
     session.receive(rateLimitLine('rejected'));
