@@ -3031,7 +3031,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       notifiedApprovalRequestIds: new Set(),
       limitAutoResume: new LimitAutoResume({
         enabled: () =>
-          !entry.disposed && entry.panel !== undefined && readChatLimitAutoResumeEnabled(),
+          !entry.disposed && entry.panel !== undefined && this.limitAutoResumeEnabled(entry),
         state: () => entry.session.getState(),
         post: () => this.postState(entry),
         prepare: async () => {
@@ -3121,7 +3121,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       endSummaryEnabled: readChatEndSummaryConfig().enabled,
       loopEngineeringEnabled: readChatLoopEngineeringConfig().enabled,
       loopAdvisorEnabled: readLoopAdvisorConfig().enabled,
-      limitAutoResumeEnabled: readChatLimitAutoResumeEnabled(),
+      limitAutoResumeEnabled: entry.selectedSideQuestion
+        ? undefined
+        : readChatLimitAutoResumeEnabled(),
       reflexEnabled: this.reflexEnabledFor(entry),
       // review/startはapp-serverの標準機能なので、コマンド一覧を待たずに常に出す
       review: { mode: 'quickPick' },
@@ -3425,6 +3427,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   refreshLimitAutoResume(): void {
     const enabled = readChatLimitAutoResumeEnabled();
     for (const entry of this.allPanels()) {
+      if (entry.selectedSideQuestion) continue;
       if (!enabled) {
         this.cancelLimitAutoResume(entry);
       } else {
@@ -3454,8 +3457,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
   }
 
+  private limitAutoResumeEnabled(entry: ChatPanel): boolean {
+    // 一時会話では入力欄で確認した内容だけを送り、上限解除後の継続指示を自動送信しない。
+    return !entry.selectedSideQuestion && readChatLimitAutoResumeEnabled();
+  }
+
   private limitAutoResumeStatus(entry: ChatPanel): Record<string, unknown> {
-    return entry.limitAutoResume.status(readChatLimitAutoResumeEnabled());
+    return entry.limitAutoResume.status(this.limitAutoResumeEnabled(entry));
   }
 
   private scheduleLimitAutoResume(entry: ChatPanel, state: ChatState, turnFinished = false): void {
@@ -4027,6 +4035,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return;
       }
       if (type === 'toggleLimitAutoResume') {
+        if (entry.selectedSideQuestion) return;
         await setChatLimitAutoResumeEnabled(!readChatLimitAutoResumeEnabled());
         // 共通設定なので、操作したタブだけでなく全会話へ反映する（Issue #1209）。ここで
         // 届くのはCodex画面の会話だけで、Claude Code画面へは`extension.ts`の
