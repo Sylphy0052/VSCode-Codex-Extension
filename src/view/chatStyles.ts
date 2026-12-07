@@ -512,6 +512,13 @@ ${completionEvidenceStyles()}
     flex: 1 1 100%;
     opacity: 0.8;
   }
+  #composerSendRow:not([hidden]) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #composerSendStatus { color: var(--vscode-descriptionForeground); }
   #composerInputRow {
     display: flex;
     gap: 8px;

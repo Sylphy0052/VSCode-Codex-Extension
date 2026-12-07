@@ -15,6 +15,8 @@ import {
   type PendingAnswerMode,
   type PendingItem,
 } from './pendingItem';
+import type { McChatUsageRow } from '../webview/missionControl/protocol';
+import { readSharedChatUsage } from './missionControlChatUsage';
 import type { SessionActivityState } from './sessionActivity';
 
 /**
@@ -197,6 +199,7 @@ interface SharedSessionFile {
    * 会話に属さない待ち項目（task runの質問。Issue #2135）。古い版のファイルには無い。
    */
   pending?: PendingItem[] | undefined;
+  chatUsage?: McChatUsageRow[] | undefined;
 }
 
 /** 読み込み側が扱う、他ウィンドウ1つ分のスナップショット。 */
@@ -206,6 +209,7 @@ export interface SharedWindowSessions {
   sessions: SharedSession[];
   /** 会話に属さない待ち項目（Issue #2135）。無ければ空配列。 */
   pending?: PendingItem[] | undefined;
+  chatUsage?: McChatUsageRow[] | undefined;
 }
 
 /** heartbeatの間隔。状態変化時はこれを待たず、下の間引きの範囲で書く。 */
@@ -400,6 +404,7 @@ function parseSharedSessionFile(raw: string, windowId: string): SharedSessionFil
       .filter(isSharedSession)
       .map((session) => normalizeSharedSession(session, windowId)),
     pending: withOwnerWindow(parsePendingItems(v.pending), windowId),
+    chatUsage: readSharedChatUsage(v.chatUsage),
   };
 }
 
@@ -451,6 +456,7 @@ export class SessionHubWriter {
     private readonly log: Logger,
     /** 会話に属さない待ち項目（task runの質問。Issue #2135）。省略時は書かない。 */
     private readonly getWindowPending: () => readonly PendingItem[] = () => [],
+    private readonly getWindowChatUsage?: () => McChatUsageRow[],
   ) {
     this.filePath = path.join(sessionsDir(this.root), `${this.windowId}.json`);
   }
@@ -509,6 +515,7 @@ export class SessionHubWriter {
         updatedAt: Date.now(),
         sessions: [...this.getSessions()],
         pending: [...this.getWindowPending()],
+        chatUsage: this.getWindowChatUsage?.(),
       };
       try {
         await mkdir(sessionsDir(this.root), { recursive: true });
@@ -792,7 +799,10 @@ export class SessionHubReader implements vscode.Disposable {
     // 知らせる（Issue #1809）
     const signature = JSON.stringify(
       this.cache
-        .map((state): [string, unknown] => [state.windowId, [state.sessions, state.pending]])
+        .map((state): [string, unknown] => [
+          state.windowId,
+          [state.sessions, state.pending, state.chatUsage],
+        ])
         .sort(compareBySignatureKey),
     );
     if (signature === this.lastFiredSignature) {

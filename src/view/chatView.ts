@@ -144,7 +144,6 @@ import {
   shouldSelectSkill,
   toSkillCandidates,
 } from '../reflex/skillSelect';
-import { SkillSelectGate } from './skillSelectGate';
 import type { Logger } from '../log';
 import type { FileSystemPort } from '../session/ports';
 import { APPROVAL_MODES, SANDBOX_MODES, type CodexConfig } from '../codex/types';
@@ -3582,39 +3581,22 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           readChatProsConsConfig(),
           readChatTurnSummaryConfig(),
         );
-        const attachments = entry.attachments.take();
-        try {
-          const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
-          if (skillSelect.enabled) {
-            // 判定中に来た発言が追い越さないよう、有効な間は`/`始まりも含めて関門を通す
-            const gate = (entry.skillSelectGate ??= new SkillSelectGate());
-            const delivered = await gate.run(async (signal) => {
-              const skill =
-                !signal.aborted && shouldSelectSkill(text, attachments.length > 0)
-                  ? await this.chooseCodexSkill(entry, text, skillSelect.threshold, signal)
-                  : undefined;
-              if (signal.aborted) {
-                entry.attachments.restore(attachments);
-                this.restoreQueuedText(entry, gate.collectAborted(text));
-                return false;
-              }
-              await entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill);
-              return true;
-            });
-            if (!delivered) {
-              this.postState(entry);
-              return;
-            }
-          } else {
-            await entry.session.sendOrQueue(sent, this.configFor(entry), attachments);
-          }
-        } catch (e) {
-          // 取り出したまま失わない。貼り直しを強いない
-          entry.attachments.restore(attachments);
-          throw e;
-        }
-        this.reportActivity(entry, text);
-        this.postState(entry);
+        const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
+        const select =
+          skillSelect.enabled && shouldSelectSkill(text, entry.attachments.list.length > 0)
+            ? (signal: AbortSignal) =>
+                this.chooseCodexSkill(entry, text, skillSelect.threshold, signal)
+            : undefined;
+        const delivered = await this.runComposerSend(
+          entry,
+          text,
+          skillSelect.enabled,
+          select,
+          (attachments, skill) =>
+            entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill),
+          () => this.postState(entry),
+        );
+        if (delivered) this.reportActivity(entry, text);
         return;
       }
       if (type === 'resume') {
@@ -4620,6 +4602,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         settings: this.settingsSnapshotFor(entry),
         loop: entry.loop.getStatus(),
         attachments: entry.attachments.snapshot(),
+        composerSend: entry.composerSend,
         limitAutoResumeStatus: this.limitAutoResumeStatus(entry),
         // 差分の見出し行の操作（issue #291）をWebview側でも出し分けるための一覧。
         // 権威ある判定はホスト側（handleOpenDiffFile等）が行うため、ここは

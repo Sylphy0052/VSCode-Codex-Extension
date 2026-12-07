@@ -1949,6 +1949,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         <UsageDialog
           sessions={snapshot.sessions}
           usage={snapshot.usage}
+          chatUsage={snapshot.chatUsage}
           now={now}
           onClose={() => setUsageOpen(false)}
           onHistory={() => {

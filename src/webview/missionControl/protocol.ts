@@ -2,9 +2,27 @@
  * Mission Control（Issue #2136）の拡張ホストとwebviewの間でやり取りする形。
  *
  * webview側のbundle（`main.tsx`）と拡張ホスト側（`missionControlView.ts`）の両方が読む。
- * webviewのbundleへNode向けのモジュールが紛れ込まないよう、このファイルは何もimportしない。
+ * webviewのbundleへNode向けのモジュールが紛れ込まないよう、このファイルは実行時のimportを持たない。
  * 元の型（`PendingItem`・`SessionApprovalDetail`など）と同じ形を、ここで独立に書く。
  */
+
+import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
+
+export interface McChatUsageRow {
+  kind: 'main' | 'aux';
+  /** 空文字は会話または補助処理全体。 */
+  purpose: string;
+  records: number;
+  launches: number;
+  retries: number;
+  skipped: number;
+  metrics: Record<ChatUsageMetric, UsageMeasurement>;
+}
+
+export interface McChatUsage {
+  rows: McChatUsageRow[];
+  unavailableWindows: number;
+}
 
 export type McProvider = 'codex' | 'claude';
 
@@ -174,6 +192,7 @@ export interface McSnapshot {
   runs?: McRunsSnapshot | undefined;
   /** 利用枠（Issue #2162）。ステータスバーと同じ取得元。古い版の拡張ホストでは無い。 */
   usage?: McUsage | undefined;
+  chatUsage?: McChatUsage | undefined;
   /** MCから変えられる設定の今の値（Issue #2162）。古い版の拡張ホストでは無い。 */
   prefs?: McPrefs | undefined;
   /** 名前を付けて保存した絞り込み（Issue #2162）。古い版の拡張ホストでは無い。 */

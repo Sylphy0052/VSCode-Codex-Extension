@@ -1775,6 +1775,10 @@ ${chatStyles()}
   ${options.inputLock === true ? LOCKED_TAB_BAR : ''}
   <div id="composer">
     <div id="commands" hidden></div>
+    <div id="composerSendRow" hidden>
+      <span id="composerSendStatus" role="status"></span>
+      <button id="cancelSkillSelection" type="button" class="secondary" hidden>skill選択を取り消す</button>
+    </div>
     <div id="composerInputRow">
       <textarea id="input" placeholder="${options.agentLabel}への指示を入力（${sendKeyHint}、画像はCtrl+Vで貼り付け）"></textarea>
       <button id="send" type="button">送信</button>

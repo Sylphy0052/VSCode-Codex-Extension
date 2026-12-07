@@ -52,9 +52,8 @@ export function chatScript(
   const el = (id) => document.getElementById(id);
   const RESTORE_HIDDEN_VIEW = ${restoreHiddenView};
   function saveComposerDraft() {
-    if (RESTORE_HIDDEN_VIEW) {
-      vscode.postMessage({ type: 'saveComposerDraft', text: el('input').value });
-    }
+    vscode.postMessage({ type: 'saveComposerDraft', text: el('input').value });
+    renderComposerSend();
   }
   let chatFormDrafts;
   function restoreChatForm(key, card) {
@@ -2766,6 +2765,8 @@ export function chatScript(
     applyAutoReply(state.autoReply);
     applyFastMode(state);
     renderAttachments(state.attachments);
+    composerSend = state.composerSend;
+    renderComposerSend();
     applyLoop(state.loop);
     renderStatus(state);
     // todos/queue/backgroundTerminals等、#logと高さを取り合う兄弟要素の描画が
@@ -2786,6 +2787,29 @@ export function chatScript(
 
   // いま添えている枚数。本文が空でも送れるかの判定に使う
   let attachmentCount = 0;
+  let composerSend;
+  function renderComposerSend() {
+    const phase = composerSend?.phase;
+    const label = {
+      checkingSkill: 'skillを選んでいます…',
+      sending: '送信中…',
+      sent: '送信済み',
+      cancelled: '取消済み（未送信）',
+      failed: '送信を確認できませんでした',
+    }[phase];
+    const parts = label ? [label] : [];
+    const checkingSkill = phase === 'checkingSkill';
+    if ((checkingSkill || phase === 'sending') && composerSend.attachmentCount > 0) {
+      parts.push('送信予定の添付 ' + composerSend.attachmentCount + '件');
+    }
+    if (el('input').value !== '') parts.push('下書きあり');
+    if (attachmentCount > 0) parts.push('下書きの添付 ' + attachmentCount + '件');
+    el('composerSendRow').hidden = parts.length === 0;
+    el('cancelSkillSelection').hidden = !checkingSkill;
+    const status = el('composerSendStatus');
+    const text = parts.join(' · ');
+    if (status.textContent !== text) status.textContent = text;
+  }
 
   /**
    * 送信前の添付。サムネイルを並べ、送る前に個別に取り消せるようにする。
@@ -4348,6 +4372,9 @@ export function chatScript(
   }
   el('flushQueue').addEventListener('click', () => vscode.postMessage({ type: 'flushQueue' }));
   el('stop').addEventListener('click', () => vscode.postMessage({ type: 'interrupt' }));
+  el('cancelSkillSelection').addEventListener('click', () => {
+    vscode.postMessage({ type: 'cancelSkillSelection' });
+  });
   // 入力を閉じたタブの操作列（issue #1465）。通常のタブには無い
   const lockedTabActions = [
     ['lockedInspect', 'openProgress'],
@@ -4360,7 +4387,13 @@ export function chatScript(
   }
   // 応答中のEscで中断する。画面のどこにフォーカスがあっても効くようにする
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || el('stop').hidden) return;
+    if (e.key !== 'Escape') return;
+    if (composerSend?.phase === 'checkingSkill') {
+      e.preventDefault();
+      vscode.postMessage({ type: 'cancelSkillSelection' });
+      return;
+    }
+    if (el('stop').hidden) return;
     e.preventDefault();
     vscode.postMessage({ type: 'interrupt' });
   });
@@ -4438,12 +4471,18 @@ export function chatScript(
       }
     }
 
-    // 待ち行列の末尾を入力欄へ戻す（Codex CLI本家のEsc相当）。中断（グローバルの
-    // Escハンドラ）より優先し、stopPropagationで中断側へ流さない。書きかけの文章を
+    // skill選択中のEscはグローバルハンドラに任せる。それ以外は応答の中断より先に
+    // 待ち行列の末尾を入力欄へ戻す（Codex CLI本家のEsc相当）。書きかけの文章を
     // 消さないよう、入力欄が空のときだけ戻す。取り出しは拡張側の最新stateに対して
     // 行う（ここで持つqueuedMessagesは直近のapply()時点のスナップショットでしかなく、
     // ターン完了時の自動デキューと競合すると別の指示を取り消しかねないため）
-    if (e.key === 'Escape' && !menuOpen() && queuedMessages.length > 0 && e.target.value.trim() === '') {
+    if (
+      e.key === 'Escape' &&
+      composerSend?.phase !== 'checkingSkill' &&
+      !menuOpen() &&
+      queuedMessages.length > 0 &&
+      e.target.value.trim() === ''
+    ) {
       e.preventDefault();
       e.stopPropagation();
       vscode.postMessage({ type: 'popLastQueuedForInput' });
@@ -4515,6 +4554,7 @@ export function chatScript(
         const input = el('input');
         input.value = data.draft;
         input.selectionStart = input.selectionEnd = input.value.length;
+        renderComposerSend();
         renderArgumentHint();
         renderInputModeHint();
       }
@@ -4607,7 +4647,9 @@ export function chatScript(
       // 入力欄へそのまま書き戻すだけでよい
       const input = el('input');
       input.value = data.text;
-      saveComposerDraft();
+      renderComposerSend();
+      renderArgumentHint();
+      renderInputModeHint();
       input.selectionStart = input.selectionEnd = input.value.length;
       input.focus();
     }

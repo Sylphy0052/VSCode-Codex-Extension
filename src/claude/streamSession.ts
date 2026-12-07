@@ -71,7 +71,7 @@ import {
 } from './control';
 import { describeResumedMcp, readInitMcpServers, type InitMcpServer } from './idleShutdown';
 import { mergeDynamicMcpServer } from './mcpDynamic';
-import type { Attachment } from '../provider/attachments';
+import { buildClaudeContent, type Attachment } from '../provider/attachments';
 import type { McpServerView } from '../provider/mcpServers';
 import type { SkillView, SkillsSnapshot } from '../provider/skills';
 import type { SlashCommand } from '../provider/slashCommands';
@@ -180,6 +180,8 @@ export class ClaudeStreamSession {
   private interruptedUsageBoundary: string | undefined;
   /** 中断応答より先にエコーされた取り込み待ちの発言。 */
   private readonly earlyInterruptEchoes = new Set<string>();
+  private pendingUserEcho:
+    { uuid: string; text: string; attachments: readonly Attachment[] } | undefined;
   /** 承認要求が一度でも届いたか。届かない構成を利用者へ知らせるために見る。 */
   private sawApprovalRequest = false;
   private handshakeDone = false;
@@ -1723,6 +1725,10 @@ export class ClaudeStreamSession {
       uuid ??= randomUUID();
       this.interruptedUsageBoundary = uuid;
     }
+    if (!this.state.busy && !this.interruptedUsagePending) {
+      uuid ??= randomUUID();
+      this.pendingUserEcho = { uuid, text, attachments };
+    }
     this.update({ ...this.state, busy: true, turnFailed: false });
     this.write(buildUserMessage(text, attachments, uuid));
   }
@@ -1805,6 +1811,7 @@ export class ClaudeStreamSession {
     this.write(buildControlRequest(this.claim('interrupt'), { subtype: 'interrupt' }));
     if (updateState && this.state.busy) {
       this.interruptedUsagePending = true;
+      this.pendingUserEcho = undefined;
     }
     // 取り込み待ちの指示は中断しても捨てられない（Issue #2022）。CLIは`interrupt`の応答の
     // `still_queued`にそのuuidを返し、中断の直後に次のターンとして処理する（実測: CLI 2.1.296）。
@@ -1955,7 +1962,7 @@ export class ClaudeStreamSession {
         }
 
         const wasBusy = this.state.busy;
-        const next = applyStreamEvent(this.state, event);
+        const next = applyStreamEvent(this.restoreInputWithoutEcho(event), event);
         if (next !== this.state) {
           if (event['type'] === 'result') {
             const outcome = this.interruptedUsagePending
@@ -2022,6 +2029,33 @@ export class ClaudeStreamSession {
         this.update(this.stateAfterProcessGone());
       }
     }
+  }
+
+  private restoreInputWithoutEcho(event: Record<string, unknown>): ChatState {
+    const pending = this.pendingUserEcho;
+    if (pending === undefined) return this.state;
+    if (event['type'] === 'user' && event['isReplay'] === true && event['uuid'] === pending.uuid) {
+      this.pendingUserEcho = undefined;
+      return this.state;
+    }
+    const type = event['type'];
+    const parentToolUse = event['parent_tool_use_id'];
+    const mainReply =
+      (type === 'stream_event' || type === 'assistant') &&
+      (parentToolUse === null || parentToolUse === undefined);
+    const newResult =
+      type === 'result' &&
+      (typeof event['uuid'] !== 'string' || !this.state.claudeResultIds?.has(event['uuid']));
+    if (!mainReply && !newResult) return this.state;
+
+    // エコーが欠けても、このターンの応答が来たら送った本文と画像を会話に残す。
+    // 遅れて来たエコーも同じuuidで反映される。
+    this.pendingUserEcho = undefined;
+    return applyStreamEvent(this.state, {
+      type: 'user',
+      uuid: pending.uuid,
+      message: { content: buildClaudeContent(pending.text, pending.attachments) },
+    });
   }
 
   private handleControlRequest(request: IncomingControlRequest): void {
@@ -2400,6 +2434,7 @@ export class ClaudeStreamSession {
    * `waiting`が空になった後の再呼び出しも安全。
    */
   private releasePendingWaiters(): void {
+    this.pendingUserEcho = undefined;
     // 保留中の承認は拒否側で解放する。放置するとCLIが待ち続ける
     for (const [requestId] of this.waiting) {
       this.decide(requestId, 'cancel');

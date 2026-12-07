@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '../../src/appserver/chatState';
+import { buildMcChatUsage, WindowChatUsage } from '../../src/view/missionControlChatUsage';
 import type { Logger } from '../../src/log';
 import { readTurnPage } from '../../src/view/chatManagerBase';
 import { parseAction } from '../../src/view/sessionControlMessage';
@@ -581,6 +582,47 @@ describe('SessionHubReader', () => {
     expect(reader.getOthers().find((o) => o.windowId === ids[0])?.sessions[0]?.activity).toBe(
       'running',
     );
+  });
+
+  it('補助処理の計測だけが変わっても別ウィンドウへ通知し、全体を1回ずつ合算する', async () => {
+    const { reader, internals } = makeReader();
+    const fired = vi.fn();
+    reader.onDidChange(fired);
+    const id = randomUUID();
+    const remote = new WindowChatUsage();
+    await putSessionFile(id, { ...fileBody(id, []), chatUsage: remote.rows() });
+    await internals.reconcileAll();
+    expect(fired).toHaveBeenCalledTimes(1);
+
+    remote.record(
+      '[auxUsage] {"provider":"codex","purpose":"sessionPurpose","launches":0,"skipped":1,"waitMs":500,"runMs":0}',
+    );
+    remote.record(
+      '[auxUsage] {"provider":"codex","purpose":"sessionPurpose","launches":1,"retries":1,"waitMs":10,"runMs":20,"totalInput":8,"output":0}',
+    );
+    await replaceSessionFile(id, { ...fileBody(id, []), chatUsage: remote.rows() });
+    await internals.reconcileAll();
+    expect(fired).toHaveBeenCalledTimes(2);
+
+    const local = new WindowChatUsage();
+    local.record('[turnUsage] {"provider":"codex","input":10,"cacheRead":10,"output":1}');
+    local.record('[turnUsage] {"provider":"codex","totalInput":null,"output":2}');
+    const result = buildMcChatUsage([local.rows(), reader.getOthers()[0]?.chatUsage, undefined]);
+    expect(result.unavailableWindows).toBe(1);
+    expect(result.rows).toMatchObject([
+      { kind: 'main', records: 2, metrics: { totalInput: { known: 20, missing: 1 } } },
+      { kind: 'aux', purpose: '', launches: 1, retries: 1, records: 2, skipped: 1 },
+      {
+        kind: 'aux',
+        purpose: 'sessionPurpose',
+        metrics: {
+          waitMs: { known: 510, missing: 0 },
+          runMs: { known: 20, missing: 0 },
+          totalInput: { known: 8, missing: 0 },
+          output: { known: 0, missing: 0 },
+        },
+      },
+    ]);
   });
 
   it('変化の無いファイルは再読込せず、キャッシュの中身を保つ', async () => {

@@ -329,6 +329,7 @@ import { SessionTreeProvider } from './view/sessionTreeProvider';
 import { FavoritesTreeProvider } from './view/favoritesTreeProvider';
 import { SettingsProvider } from './view/settingsProvider';
 import { UsageStatusBar } from './view/usageStatusBar';
+import { buildMcChatUsage, WindowChatUsage } from './view/missionControlChatUsage';
 import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
 import { loadUsageHistory } from './view/usageHistory';
@@ -512,7 +513,18 @@ function isIntegrationTestMode(): boolean {
 
 export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const channel = vscode.window.createOutputChannel('Agent Sessions');
-  const log = createLogger(channel);
+  const channelLog = createLogger(channel);
+  const chatUsage = new WindowChatUsage();
+  const chatUsageListener: { notify?: () => void } = {};
+  const log: Logger = {
+    ...channelLog,
+    info: (message) => {
+      channelLog.info(message);
+      if (chatUsage.record(message)) {
+        chatUsageListener.notify?.();
+      }
+    },
+  };
   context.subscriptions.push(channel);
   // 短命CLIの呼び出し元ごとの回数と所要時間（Issue #1807）
   configureHeadlessCliLog((message) => log.info(message));
@@ -1746,6 +1758,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     currentWindowSessions,
     log,
     currentWindowPending,
+    () => chatUsage.rows(),
   );
   sessionHubWriter.start();
   const sessionHubReader = new SessionHubReader(sessionHubRootDir, windowId, log);
@@ -2305,13 +2318,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   };
   const missionControl: MissionControlViewManager = new MissionControlViewManager(
     () => {
+      const otherWindows = sessionHubReader.getOthers();
       const sessions = [
         ...currentWindowSessions().map((session) => ({ ...session, windowId })),
-        ...sessionHubReader
-          .getOthers()
-          .flatMap((window) =>
-            window.sessions.map((session) => ({ ...session, windowId: window.windowId })),
-          ),
+        ...otherWindows.flatMap((window) =>
+          window.sessions.map((session) => ({ ...session, windowId: window.windowId })),
+        ),
       ];
       const snapshot = buildMissionControlSnapshot({
         sessions,
@@ -2325,7 +2337,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         resumable: [...missionControlResumable.values()],
         windowPending: [
           ...currentWindowPending(),
-          ...sessionHubReader.getOthers().flatMap((window) => window.pending ?? []),
+          ...otherWindows.flatMap((window) => window.pending ?? []),
         ],
         currentWindowId: windowId,
         resolveRepo: missionControlRepoResolver,
@@ -2338,7 +2350,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           pinnedSessions.isPinned(pinKeyFor({ provider, id: threadId })),
       });
       const runsPort = missionControlRunsHolder.current;
-      const withUsage = { ...snapshot, usage: buildMcUsage(usageBar.current(), snapshot.now) };
+      const withUsage = {
+        ...snapshot,
+        usage: buildMcUsage(usageBar.current(), snapshot.now),
+        chatUsage: buildMcChatUsage([
+          chatUsage.rows(),
+          ...otherWindows.map((window) => window.chatUsage),
+        ]),
+      };
       return runsPort === undefined
         ? withUsage
         : { ...withUsage, runs: runsPort.snapshot(workspaceFolderPaths()) };
@@ -2593,6 +2612,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     (provider, cwd) =>
       provider === 'claude' ? claudeSkills.read(cwd) : appServer.listSkills([cwd]),
   );
+  chatUsageListener.notify = () => {
+    missionControl.refresh();
+    sessionHubWriter.requestWrite();
+  };
   const onSessionHubRelevantChange = (): void => {
     // 実行中のターンを書き残し、走り出した会話は再開待ちから外す（Issue #2138の3）
     const managed = currentWindowManagedSessions();
