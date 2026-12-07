@@ -2686,7 +2686,10 @@ export function chatScript(
   function apply(state) {
     // リロード後にVSCodeがパネルを復元したとき、どのスレッドかを思い出すために保持する
     if (state.threadId) {
-      patchState({ threadId: state.threadId });
+      patchState({
+        threadId: state.threadId,
+        limitAutoResumeId: state.limitAutoResumeStatus?.id,
+      });
     }
     // 届かない・配列でない回（未知の状態）では前回の値を保つ（issue #291）
     if (Array.isArray(state.workspaceRoots)) {

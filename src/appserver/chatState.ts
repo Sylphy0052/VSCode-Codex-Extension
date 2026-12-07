@@ -464,6 +464,8 @@ export interface ChatUsage {
    * Codexで上限に達した窓が複数あれば、そのうち最も遅いもの（自動再開の待ち時間の基準）
    */
   resetsAt: number | undefined;
+  /** 上限に達した枠と回復時刻を通知で確認できた場合のepoch秒。 */
+  blockingResetAt?: number | undefined;
   /** 制限の種類の表示名（`5時間` など） */
   limitLabel: string | undefined;
   /** 制限に到達しているか。Codexは既知の枠のどれかの窓が100%以上なら true */
@@ -1935,13 +1937,24 @@ export function applyEvent(
       if (incoming.length === 0) {
         return state;
       }
-      const windows = mergeRateLimitWindows(state.usage?.windows ?? [], incoming);
+      const windows = mergeRateLimitWindows(
+        state.usage?.windows ?? [],
+        incoming.map((window) => ({ ...window, resetAtReported: window.resetsAt !== undefined })),
+      );
       const summary = summarizeRateLimitWindows(windows);
+      const exhausted = windows.filter((window) => window.usedPercent >= 100);
+      const confirmed =
+        exhausted.length > 0 &&
+        exhausted.every(
+          (window) =>
+            window.limitId !== undefined && window.resetAtReported && (window.resetsAt ?? 0) > 0,
+        );
       return {
         ...state,
         usage: {
           usedPercent: summary.usedPercent,
           resetsAt: summary.resetsAt,
+          ...(confirmed ? { blockingResetAt: summary.resetsAt } : {}),
           limitLabel: state.usage?.limitLabel,
           limited: summary.limited,
           windows,

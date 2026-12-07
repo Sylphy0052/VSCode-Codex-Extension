@@ -27,6 +27,8 @@ export type RateLimitWindowSlot = 'primary' | 'secondary';
  * `windowMinutes` で読む。取得応答は複数の枠を `rateLimitsByLimitId` で返すため、枠の識別子も持つ。
  */
 export interface RateLimitWindowInfo {
+  /** チャット通知の今回の値にリセット時刻が含まれていたか。 */
+  resetAtReported?: boolean;
   /** 制限枠の識別子（`codex` など）。通知に無ければ undefined。 */
   limitId: string | undefined;
   slot: RateLimitWindowSlot;

@@ -802,12 +802,21 @@ function applyRateLimit(state: ChatState, event: Record<string, unknown>): ChatS
   }
 
   const status = str(info['status']);
+  const resetAt = num(info['resetsAt']);
+  const limitType = str(info['rateLimitType']);
+  const confirmed =
+    status === 'rejected' &&
+    limitType !== '' &&
+    resetAt !== undefined &&
+    resetAt > 0 &&
+    info['isUsingOverage'] !== true;
   return {
     ...state,
     usage: {
       usedPercent: state.usage?.usedPercent,
-      resetsAt: num(info['resetsAt']) ?? state.usage?.resetsAt,
-      limitLabel: limitLabelOf(str(info['rateLimitType'])) ?? state.usage?.limitLabel,
+      resetsAt: resetAt ?? state.usage?.resetsAt,
+      ...(confirmed ? { blockingResetAt: resetAt } : {}),
+      limitLabel: limitLabelOf(limitType) ?? state.usage?.limitLabel,
       limited: status === '' ? state.usage?.limited : status !== 'allowed',
     },
   };
