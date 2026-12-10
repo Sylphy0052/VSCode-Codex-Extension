@@ -596,7 +596,7 @@ if ($command -notmatch '^\s*(?:"(?<exe>[^"\r\n]+\.exe)"|(?<exe>[^"\r\n]+?\.exe))
   throw 'Default browser executable not found'
 }
 $browser = $Matches['exe']
-if ($browser -match '^[^\\/:\s]+\.exe$') {
+if ($browser -match '^[^\\/:]+\.exe$') {
   $appPath = ':\Software\Microsoft\Windows\CurrentVersion\App Paths\' + $browser
   $entry = Get-Item -LiteralPath ('HKCU' + $appPath), ('HKLM' + $appPath) -ErrorAction SilentlyContinue |
     Select-Object -First 1
