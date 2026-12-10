@@ -569,7 +569,7 @@ async function openChatHtmlLink(
         .toString()
         .replace(/^file:\/\/\/([a-z])%3a\//iu, 'file:///$1:/');
       const suffix = /[?#].*$/u.exec(url)?.[0] ?? '';
-      await openWindowsBrowser(new URL(fileUrl + suffix).href);
+      await openWindowsBrowser(new URL(fileUrl + suffix).href, isWsl);
       return;
     }
     if (
@@ -583,26 +583,35 @@ async function openChatHtmlLink(
   void vscode.window.showWarningMessage('HTMLを外部で開けません: ' + target.fsPath);
 }
 
-async function openWindowsBrowser(fileUrl: string): Promise<void> {
-  // HTTPSの既定ハンドラーの実行ファイルを取得する。ファイルURLはコマンドの引数にだけ渡す。
-  const encodedUrl = Buffer.from(fileUrl, 'utf8').toString('base64');
-  const script = `
+async function openWindowsBrowser(fileUrl: string, isWsl: boolean): Promise<void> {
+  // HTTPSの既定ハンドラーをWindowsの関連付けから取得し、URLはデータとして渡す。
+  const script = String.raw`
 $ErrorActionPreference = 'Stop'
-Add-Type -Namespace AgentSessions -Name BrowserAssociation -MemberDefinition @'
-[DllImport("Shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-public static extern int AssocQueryStringW(uint flags, uint type, string association, string verb,
-  System.Text.StringBuilder result, ref uint length);
-'@
-[uint32]$length = 32768
-$browser = [Text.StringBuilder]::new([int]$length)
-# ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE
-$result = [AgentSessions.BrowserAssociation]::AssocQueryStringW(0x1000, 2, 'https', 'open', $browser, [ref]$length)
-if ($result -ne 0 -or $browser.Length -eq 0) {
+$userChoice = 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice'
+$progId = Get-ItemPropertyValue -LiteralPath $userChoice -Name ProgId -ErrorAction SilentlyContinue
+if (!$progId) { $progId = 'https' }
+$commandKey = 'Registry::HKEY_CLASSES_ROOT\' + $progId + '\shell\open\command'
+$command = (Get-Item -LiteralPath $commandKey).GetValue('')
+if ($command -notmatch '^\s*(?:"(?<exe>[^"\r\n]+\.exe)"|(?<exe>[^"\r\n]+?\.exe))(?=\s|$)') {
   throw 'Default browser executable not found'
 }
-$uri = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedUrl}'))
-Start-Process -FilePath $browser.ToString() -ArgumentList ('"' + $uri + '"')
-`;
+$browser = $Matches['exe']
+if ($browser -match '^[^\\/:\s]+\.exe$') {
+  $appPath = ':\Software\Microsoft\Windows\CurrentVersion\App Paths\' + $browser
+  $entry = Get-Item -LiteralPath ('HKCU' + $appPath), ('HKLM' + $appPath) -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($entry) { $browser = $entry.GetValue('') }
+}
+if ($browser -notmatch '^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+\\).+\.exe$') {
+  throw 'Default browser executable is not an absolute path'
+}
+Start-Process -FilePath $browser -ArgumentList ('"' + $env:VSCODE_CODEX_CHAT_HTML_URL + '"')
+`.trim();
+  const env: NodeJS.ProcessEnv = { ...process.env, VSCODE_CODEX_CHAT_HTML_URL: fileUrl };
+  if (isWsl) {
+    // /wでWSLからWindowsへ渡す。file: URLはパス変換しない。
+    env.WSLENV = [process.env.WSLENV, 'VSCODE_CODEX_CHAT_HTML_URL/w'].filter(Boolean).join(':');
+  }
   const powershell =
     process.platform === 'win32'
       ? path.join(
@@ -613,16 +622,11 @@ Start-Process -FilePath $browser.ToString() -ArgumentList ('"' + $uri + '"')
           'powershell.exe',
         )
       : 'powershell.exe';
-  await execFileAsync(
-    powershell,
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-EncodedCommand',
-      Buffer.from(script, 'utf16le').toString('base64'),
-    ],
-    { timeout: 10000, windowsHide: true },
-  );
+  await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env,
+    timeout: 10000,
+    windowsHide: true,
+  });
 }
 
 /** `/path/to/file.ts:12` の末尾に付く、会話リンク用の行番号を分ける。 */
