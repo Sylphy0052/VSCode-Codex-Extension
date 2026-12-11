@@ -2993,6 +2993,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       await vscode.commands.executeCommand('codex.controlPanel.focus');
       await readUsage();
     }),
+    vscode.commands.registerCommand('claude.disconnectMcpServer', () => claudeChat.disconnectMcp()),
+    vscode.commands.registerCommand('codex.disconnectMcpServer', () => chat.disconnectMcp()),
     vscode.commands.registerCommand('codex.newChat', () => chat.openNew()),
     vscode.commands.registerCommand('claude.newChat', () => claudeChat.openNew()),
     // セッション引き継ぎ（issue #694）。現在開いているセッションのtranscriptを新セッションへ渡す

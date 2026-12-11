@@ -407,6 +407,16 @@
         "icon": "$(pin)"
       },
       {
+        "command": "claude.disconnectMcpServer",
+        "title": "MCPサーバーを切断する…",
+        "category": "Claude Code"
+      },
+      {
+        "command": "codex.disconnectMcpServer",
+        "title": "MCPサーバーを切断する…",
+        "category": "Codex"
+      },
+      {
         "command": "codex.newChat",
         "title": "新しい会話（Codex）",
         "category": "Agent",
@@ -650,6 +660,18 @@
     "configuration": {
       "title": "Agent Sessions",
       "properties": {
+        "claude.onDemandMcp": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "description": "通常のClaude Code会話で、Playwright・Codegraph（未登録または標準のローカル登録）をツール使用時だけ起動します。"
+        },
+        "codex.onDemandMcp": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "description": "通常のCodex会話で、登録済みで無効なPlaywright・Codegraphをツール使用時だけ起動します。"
+        },
         "agent.webGpt.cdpEndpoint": {
           "type": "string",
           "default": "http://127.0.0.1:9222",

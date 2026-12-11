@@ -1,3 +1,4 @@
+import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import {
@@ -925,6 +926,46 @@ export class ClaudeChatViewManager
     return doneCheck === undefined ? plan : { ...plan, doneCheck };
   }
 
+  private readonly autoMcp = new Map<ClaudePanel, OnDemandMcp>();
+
+  private automaticServers(entry: ClaudePanel, args: readonly string[]): OnDemandMcp | undefined {
+    // Called for each CLI launch, including resume after idle shutdown.
+    try {
+      this.autoMcp.get(entry)?.close();
+      this.autoMcp.delete(entry);
+      if (
+        entry.disposed ||
+        entry.taskManaged ||
+        !this.globalStorageDir ||
+        !autoMcpEnabled('claude')
+      )
+        return undefined;
+      if (args.some((arg) => arg === '--strict-mcp-config' || arg.split('=')[0] === '--mcp-config'))
+        return undefined;
+      const session = OnDemandMcp.forClaude(this.globalStorageDir, entry.cwd, this.claudeHome);
+      if (session) this.autoMcp.set(entry, session);
+      return session;
+    } catch (error) {
+      this.log.warn(
+        `自動MCPを準備できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  async disconnectMcp(): Promise<void> {
+    const session = this.active && this.autoMcp.get(this.active);
+    if (!session) {
+      void vscode.window.showInformationMessage('自動接続を使うClaude Code会話を開いてください');
+      return;
+    }
+    try {
+      await session.disconnect();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
   /** Global設定のうちモデルとeffortと承認方法を、このセッションの値で上書きする。 */
   private configFor(entry: ClaudePanel): ClaudeConfig {
     const config = entry.taskConfig ?? readClaudeConfig().claude;
@@ -941,7 +982,9 @@ export class ClaudeChatViewManager
     // 可変長のため、後ろに別の引数が続くとそれも設定として読まれる。`additionalArgs`の
     // 末尾に足すこの形に頼っており、後ろへ他の引数を足さないこと（`argvBuilder.ts`も参照）。
     // メッセージングも設定ファイルで渡す。書けなかったときだけURLを直接渡す（Issue #1905）
+    const automatic = this.automaticServers(entry, config.additionalArgs);
     const mcpConfigs = [
+      ...(automatic ? [JSON.stringify({ mcpServers: automatic.servers })] : []),
       ...(messaging === undefined
         ? []
         : [
@@ -3763,6 +3806,14 @@ export class ClaudeChatViewManager
    * ロールアウトだけが増える。
    */
   protected override onTeardown(entry: ClaudePanel): void {
+    try {
+      this.autoMcp.get(entry)?.close();
+    } catch (error) {
+      this.log.warn(
+        `自動MCPを解放できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    this.autoMcp.delete(entry);
     // タブを閉じたら、この会話に割り当てたメッセージング用MCPのURLを失効させる（Issue #1305）
     this.sessionMessagingRegistrations.get(entry)?.dispose();
     this.sessionMessagingRegistrations.delete(entry);
@@ -4889,6 +4940,10 @@ export class ClaudeChatViewManager
       entry.idleShutdownTimer = undefined;
       // 待っている間に状態が変わっていたら終了しない
       if (!this.idleShutdownAllowed(entry)) {
+        return;
+      }
+      if (this.autoMcp.get(entry)?.hasOpenBrowser()) {
+        this.scheduleIdleShutdown(entry);
         return;
       }
       const pid = entry.session.pid;
