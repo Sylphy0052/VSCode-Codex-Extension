@@ -111,7 +111,7 @@ function start() {
     try {
       msg = JSON.parse(line);
     } catch {
-      gone();
+      if (upstream === server) stop(server, new Error('Invalid JSON from MCP server'));
       return;
     }
     if (msg.method) {
