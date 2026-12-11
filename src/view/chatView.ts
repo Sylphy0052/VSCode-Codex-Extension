@@ -1,3 +1,4 @@
+import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
 import type { MementoLike } from '../util/memento';
 import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
@@ -869,23 +870,60 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     );
   }
 
+  private readonly autoMcp = new Map<ChatPanel, OnDemandMcp>();
+
+  private async automaticServers(entry: ChatPanel): Promise<Record<string, unknown>> {
+    if (!autoMcpEnabled() || !this.globalStorageDir || entry.taskManaged) return {};
+    const existing = this.autoMcp.get(entry);
+    if (existing) return existing.servers;
+    try {
+      await this.connection.ensureStarted();
+      const response = await this.connection.request('config/read', { cwd: entry.cwd });
+      if (entry.disposed) return {};
+      const session =
+        this.autoMcp.get(entry) ?? OnDemandMcp.create(this.globalStorageDir, response.result);
+      if (!session) return {};
+      this.autoMcp.set(entry, session);
+      return session.servers;
+    } catch (error) {
+      this.log.warn(`自動MCPを準備できませんでした: ${errorMessage(error)}`);
+      return {};
+    }
+  }
+
+  async disconnectMcp(): Promise<void> {
+    const connection = this.active && this.autoMcp.get(this.active);
+    if (!connection) {
+      void vscode.window.showInformationMessage('自動接続を使うCodex会話を開いてください');
+      return;
+    }
+    try {
+      await connection.disconnect();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
   /**
    * 履歴から開いた会話（`thread/resume`）にもメッセージング用MCPを渡す（Issue #2051）。
    * スレッドidは既に判っているため、発行と同時に宛先を束縛する。既に割り当て済みなら
    * それを使う（再読込の`resume`で二重に発行しない）。
    */
-  private resumeThreadConfig(
+  private async resumeThreadConfig(
     entry: ChatPanel,
     threadId: string,
-  ): { threadConfig: Record<string, unknown> } | undefined {
+  ): Promise<{ threadConfig: Record<string, unknown> } | undefined> {
+    const servers = await this.automaticServers(entry);
+    if (entry.disposed) throw new Error('会話は閉じられました');
     let messaging = this.sessionMessagingRegistrations.get(entry);
     if (messaging === undefined) {
       messaging = this.registerSessionMessaging(entry);
-      if (messaging === undefined) return undefined;
+      if (messaging === undefined)
+        return Object.keys(servers).length ? { threadConfig: { mcp_servers: servers } } : undefined;
       messaging.bind(threadId);
       this.sessionMessagingRegistrations.set(entry, messaging);
     }
-    return { threadConfig: { mcp_servers: messagingMcpServers(messaging.url) } };
+    return { threadConfig: { mcp_servers: { ...servers, ...messagingMcpServers(messaging.url) } } };
   }
 
   private async resumeHistoryThread(
@@ -893,7 +931,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     threadId: string,
     cwd: string | undefined,
   ): Promise<void> {
-    const settings = this.resumeThreadConfig(entry, threadId);
+    const settings = await this.resumeThreadConfig(entry, threadId);
     try {
       await entry.session.resume(threadId, cwd, settings);
     } catch (error) {
@@ -1114,26 +1152,28 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const hideSkills = readSkillSelectConfig(this.reflexEnabledFor(entry)).enabled;
     // 画像生成のMCPサーバ（Issue #1901）はタスクのセッションへは渡さない
     const imageUrl = entry.taskManaged ? undefined : this.imageGenerationMcp()?.url;
-    const mcpServers = {
-      ...(messaging === undefined ? {} : messagingMcpServers(messaging.url)),
-      ...(imageUrl === undefined
-        ? {}
-        : {
-            [IMAGE_GENERATION_MCP_SERVER_NAME]: {
-              url: imageUrl,
-              type: 'streamable_http',
-              tool_timeout_sec: IMAGE_GENERATION_TOOL_TIMEOUT_SEC,
-            },
-          }),
-    };
-    const threadConfig =
-      Object.keys(mcpServers).length === 0 && !hideSkills
-        ? undefined
-        : {
-            ...(Object.keys(mcpServers).length === 0 ? {} : { mcp_servers: mcpServers }),
-            ...(hideSkills ? SKILLS_DISABLED_CONFIG_OVERLAY : {}),
-          };
     try {
+      const mcpServers = {
+        ...(await this.automaticServers(entry)),
+        ...(messaging === undefined ? {} : messagingMcpServers(messaging.url)),
+        ...(imageUrl === undefined
+          ? {}
+          : {
+              [IMAGE_GENERATION_MCP_SERVER_NAME]: {
+                url: imageUrl,
+                type: 'streamable_http',
+                tool_timeout_sec: IMAGE_GENERATION_TOOL_TIMEOUT_SEC,
+              },
+            }),
+      };
+      const threadConfig =
+        Object.keys(mcpServers).length === 0 && !hideSkills
+          ? undefined
+          : {
+              ...(Object.keys(mcpServers).length === 0 ? {} : { mcp_servers: mcpServers }),
+              ...(hideSkills ? SKILLS_DISABLED_CONFIG_OVERLAY : {}),
+            };
+      if (entry.disposed) throw new Error('会話は閉じられました');
       const threadId = await entry.session.start(targetCwd, this.configFor(entry), threadConfig);
       messaging?.bind(threadId);
       if (messaging !== undefined) {
@@ -3285,6 +3325,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   protected override onTeardown(entry: ChatPanel): void {
+    try {
+      this.autoMcp.get(entry)?.close();
+    } catch (error) {
+      this.log.warn(`自動MCPを解放できませんでした: ${errorMessage(error)}`);
+    }
+    this.autoMcp.delete(entry);
     // タブを閉じたら、この会話に割り当てたメッセージング用MCPのURLを失効させる（Issue #1305）
     this.sessionMessagingRegistrations.get(entry)?.dispose();
     this.sessionMessagingRegistrations.delete(entry);
