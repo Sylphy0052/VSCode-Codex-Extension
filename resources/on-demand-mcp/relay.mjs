@@ -50,11 +50,12 @@ function stop(server = upstream, reason = new Error('MCP server disconnected')) 
   }
   for (const waiter of server.pending.values()) waiter.reject(reason);
   server.pending.clear();
-  server.child.stdin.end();
+  const { child } = server;
+  child.stdin.end();
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   // This child leads its own Linux process group. Signal only while Node owns the live child.
   const signal = (kind) => {
-    const child = server.child;
-    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    if (child.exitCode !== null || child.signalCode !== null) return;
     try {
       process.kill(-child.pid, kind);
     } catch (error) {
@@ -63,7 +64,7 @@ function stop(server = upstream, reason = new Error('MCP server disconnected')) 
   };
   signal('SIGTERM');
   const escalation = setTimeout(() => signal('SIGKILL'), 2000);
-  server.child.once('close', () => clearTimeout(escalation));
+  child.once('close', () => clearTimeout(escalation));
 }
 function request(server, method, params, operation) {
   if (server !== upstream) return Promise.reject(server.stopReason);
@@ -102,7 +103,8 @@ function start() {
   };
   child.on('error', gone);
   child.stdin.on('error', gone);
-  child.once('exit', gone);
+  // stdout may still contain the final response when the child exits.
+  child.once('close', gone);
   const output = readline.createInterface({ input: child.stdout });
   output.once('close', gone);
   output.on('error', gone);
