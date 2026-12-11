@@ -1,19 +1,23 @@
 // Runs under the MCP client's stdio transport. Discovery never launches the upstream server.
-const { spawn } = require('node:child_process');
-const fs = require('node:fs');
-const path = require('node:path');
-const readline = require('node:readline');
-const { isDeepStrictEqual } = require('node:util');
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import readline from 'node:readline';
+import { clearInterval, clearTimeout, setInterval, setTimeout } from 'node:timers';
+import { URL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { findBrowser, started } from './browser-process.mjs';
+
 const [name, marker, command, ...args] = process.argv.slice(2);
 if (!['codegraph', 'playwright'].includes(name)) throw new Error('Unknown MCP server');
-const { findBrowser, started } = require('./browser-process.cjs');
 const browserMarker =
   name === 'playwright' &&
   process.env.AGENT_MCP_BROWSER_MARKER === path.join(path.dirname(marker), 'browser.pid')
     ? process.env.AGENT_MCP_BROWSER_MARKER
     : undefined;
-const tools =
-  name === 'codegraph' ? require('./codegraph-tools.json') : require('./playwright.json');
+const catalog = name === 'codegraph' ? './codegraph-tools.json' : './playwright.json';
+const tools = JSON.parse(fs.readFileSync(new URL(catalog, import.meta.url), 'utf8'));
 let upstream,
   idleTimer,
   generation,

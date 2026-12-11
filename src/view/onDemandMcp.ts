@@ -72,7 +72,7 @@ export class OnDemandMcp {
             : {}),
           command: process.execPath,
           args: [
-            path.resolve(__dirname, '../resources/on-demand-mcp/relay.cjs'),
+            path.resolve(__dirname, '../resources/on-demand-mcp/relay.mjs'),
             name,
             marker,
             ...command,

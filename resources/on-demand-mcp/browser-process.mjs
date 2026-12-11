@@ -1,6 +1,7 @@
 // Observe only the Chromium launched below this MCP process. No signals are sent here.
-const fs = require('node:fs');
-function findBrowser(root) {
+import fs from 'node:fs';
+
+export function findBrowser(root) {
   const pending = [root];
   const seen = new Set();
   while (pending.length) {
@@ -22,7 +23,7 @@ function findBrowser(root) {
     }
   }
 }
-function started(pid) {
+export function started(pid) {
   try {
     const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
     const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
@@ -31,4 +32,3 @@ function started(pid) {
     return undefined;
   }
 }
-module.exports = { findBrowser, started };
