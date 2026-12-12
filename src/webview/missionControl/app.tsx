@@ -550,6 +550,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         s.threadId === target.threadId,
     );
 
+  const removeResolved = (item: McPendingItem): void => {
+    resolved.add(pendingRowId(item));
+    setSnapshot((prev) => prev && withoutResolved(prev, resolved));
+  };
   const loadApprovals = (item: McPendingItem & McTarget): void => {
     const generation = ++detailGeneration.current;
     loadedFor.current = pendingRowId(item);
@@ -563,8 +567,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       const value = result.approvals;
       if (findApproval(value, item) === undefined) {
         // 共有一覧が所有画面より遅れていても、同じ要求を再表示しない。
-        resolved.add(pendingRowId(item));
-        setSnapshot((prev) => prev && withoutResolved(prev, resolved));
+        removeResolved(item);
         setToast('この項目は既に回答済みか、取り下げられました。');
         bridge.refreshSnapshot();
         return;
@@ -734,8 +737,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       const result: ControlResult = await bridge.request(item, action);
       if (result.ok) {
         const id = pendingRowId(item);
-        if (needsApprovalDetail(item.kind)) resolved.add(id);
-        setSent((prev) => new Set(prev).add(id));
+        if (needsApprovalDetail(item.kind)) removeResolved(item);
+        else setSent((prev) => new Set(prev).add(id));
         setToast('回答を送りました');
         return undefined;
       }
@@ -1965,7 +1968,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                   </span>
                   <PendingBadges
                     session={target}
-                    pending={pending}
+                    pending={snapshot.pending}
                     onSelectPending={selectPending}
                   />
                 </div>
