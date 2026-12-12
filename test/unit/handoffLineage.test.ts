@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   appendGeneration,
   classifyUtterance,
@@ -14,6 +14,7 @@ import {
   readTranscriptUtterances,
   recordAutoSentPrompt,
   renderLineageReplay,
+  sendRecordedAutoPrompt,
   type ExtractedUtterance,
   type LineageRecord,
 } from '../../src/view/handoffLineage';
@@ -67,6 +68,55 @@ describe('auto-sent', () => {
     expect(m('new', '2026-10-01T02:00:00Z')).toBe(true);
     const raw = await readFile(join(dir, 'handoff', 'auto-sent.jsonl'), 'utf8');
     expect(raw.trim().split('\n')).toHaveLength(1);
+  });
+});
+
+describe('セッション別の自動送信記録', () => {
+  it('1時間後でも送信前後の同文は本人の発話として残し、別セッションに影響しない', async () => {
+    const before = new Date(Date.now() - 60000);
+    await sendRecordedAutoPrompt(dir, 's', '続けて', () => {});
+    const after = new Date(Date.now() + 60000).toISOString();
+    const later = new Date(Date.now() + 3600000);
+    const match = await loadAutoSentMatcher(dir, later, 's');
+    expect(match('続けて', before.toISOString())).toBe(false);
+    expect(match('続けて', new Date().toISOString())).toBe(true);
+    expect(match('続けて', after)).toBe(false);
+    expect((await loadAutoSentMatcher(dir, later, 'other'))('続けて', after)).toBe(false);
+  });
+
+  it('送信前に記録できなければ送信しない', async () => {
+    await writeFile(join(dir, 'handoff'), 'block');
+    const send = vi.fn();
+    await expect(sendRecordedAutoPrompt(dir, 's', '続けて', send)).rejects.toThrow('保存できない');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('送信後に確定できなければ、未確定の同文を本人の発話と判定しない', async () => {
+    const logs = join(dir, 'handoff', 'auto-sent');
+    const pending = join(dir, 'pending');
+    const send = vi.fn(() => rename(logs, pending));
+    await expect(sendRecordedAutoPrompt(dir, 's', '続けて', send)).rejects.toThrow(
+      '確定できません',
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    await rename(pending, logs);
+    const match = await loadAutoSentMatcher(dir, new Date(), 's');
+    expect(() => match('続けて', new Date().toISOString())).toThrow('成否を確認できません');
+  });
+
+  it('旧共有ログの同文は送信元を断定しない', async () => {
+    const at = new Date();
+    await recordAutoSentPrompt(dir, ['続けて'], at);
+    const match = await loadAutoSentMatcher(dir, at, 's');
+    expect(() => match('続けて', at.toISOString())).toThrow('送信元を特定できません');
+  });
+
+  it('セッション別のログが破損していれば判定を中止する', async () => {
+    await recordAutoSentPrompt(dir, ['続けて'], new Date(), 's');
+    const logs = join(dir, 'handoff', 'auto-sent');
+    const [file] = await readdir(logs);
+    await writeFile(join(logs, file!), '{');
+    await expect(loadAutoSentMatcher(dir, new Date(), 's')).rejects.toThrow('読めない行');
   });
 });
 
@@ -516,5 +566,84 @@ describe('prepareHandoffReplay', () => {
     const r = await prepareHandoffReplay(dir, input(p), (m) => warns.push(m));
     expect(r).toBeUndefined();
     expect(warns[0]).toContain('記録できませんでした');
+  });
+});
+
+describe('自動引き継ぎの系列', () => {
+  const suffix = '要約を付けてください。'.repeat(5);
+  async function replay(sessionId: string, messages: string[]) {
+    const transcriptPath = join(dir, sessionId + '.jsonl');
+    await writeFile(
+      transcriptPath,
+      messages.map((content) => j({ type: 'user', message: { content } })).join('\n'),
+    );
+    const result = await prepareHandoffReplay(
+      dir,
+      {
+        provider: 'claude',
+        sessionId,
+        transcriptPath,
+        trigger: { kind: 'compactBoundary' },
+        createdAt: new Date(),
+        instructions: [suffix],
+      },
+      vi.fn(),
+    );
+    expect(result).toBeDefined();
+    return result!;
+  }
+
+  it('2MiBを超える親の先頭とIDを継承し、定型文付きの返答が続いても依頼と制約を残す', async () => {
+    const parent = await replay('parent', [
+      '最初の発話',
+      'x'.repeat(2 * 1024 * 1024),
+      '資料を整理して',
+      '出典を残して',
+    ]);
+    const replies = ['はい', '次へ', '了解', '続けて'].map((text) => text + '\n\n' + suffix);
+    const child = await replay('child', ['前セッションの続き。\n' + parent.marker, ...replies]);
+    expect(child.ref.lineageId).toBe(parent.ref.lineageId);
+    expect(child.requests).toEqual([replies.at(-1), '出典を残して', '資料を整理して']);
+    expect(child.text).not.toContain('資料を整理して');
+    const records = await readLineageSnapshot(dir, child.ref, 'inherit');
+    expect(records?.[0]).toMatchObject({ id: 'U1', text: '最初の発話' });
+    expect(records?.at(-2)).toMatchObject({ id: 'U8', gen: 2 });
+  });
+
+  it.each(['途中の破損', '発話の欠落', '世代境界で切断'])(
+    '%sを親子関係から検出し、欠落を明記して次世代へ継ぐ',
+    async (failure) => {
+      const first = await replay('first', ['最初']);
+      const parent = await replay('parent', ['前セッションの続き。\n' + first.marker, '次の依頼']);
+      const path = lineageSnapshotPath(dir, parent.ref);
+      const lines = (await readFile(path, 'utf8')).trimEnd().split('\n');
+      if (failure === '途中の破損') lines[0] = '{';
+      else if (failure === '発話の欠落') lines.shift();
+      else lines.splice(2);
+      await writeFile(path, lines.join('\n'));
+      await recordHandoffLinks(dir, {
+        provider: 'claude',
+        parent: 'parent',
+        child: 'child',
+        ...parent.ref,
+      });
+      const child = await replay('child', ['復旧後の依頼']);
+      expect(child.ref.lineageId).not.toBe(parent.ref.lineageId);
+      expect(child.requests).toBeUndefined();
+      expect(child.marker).toContain('欠落');
+      const next = await replay('next', ['前セッションの続き。\n' + child.marker, '続けて']);
+      expect(next.ref.lineageId).toBe(child.ref.lineageId);
+      expect(next.marker).toContain('欠落');
+      expect(next.requests).toEqual(['続けて', '復旧後の依頼']);
+    },
+  );
+
+  it('初回プロンプトが指す親が存在しなければ確認済みの依頼を返さない', async () => {
+    const child = await replay('child', [
+      '前セッションの続き。\n<HANDOFF_REPLAY lineage="gone" snapshot="x">',
+      '続けて',
+    ]);
+    expect(child.marker).toContain('欠落');
+    expect(child.requests).toBeUndefined();
   });
 });
