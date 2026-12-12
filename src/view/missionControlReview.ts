@@ -1,3 +1,4 @@
+import type { GitChanges } from '../webview/missionControl/gitProtocol';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { GitCommandRunner } from '../orchestrator/worktree';
@@ -28,15 +29,65 @@ export interface WorkingChanges {
   truncated: boolean;
 }
 
+// レビューの比較元（origin/mainとの分岐点）と混ぜず、Git画面を開いたときだけ読む。
+export function parseGitStatusZ(text: string): GitChanges {
+  const staged: GitChanges['staged'] = [];
+  const unstaged: GitChanges['unstaged'] = [];
+  if (text.includes('\ufffd')) throw new Error('ファイル名を読み取れません');
+  const records = splitZ(text);
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i]!;
+    const xy = record.slice(0, 2);
+    const path = record.slice(3);
+    const from = /[RC]/u.test(xy) ? records[++i] : undefined;
+    if (!path || record[2] !== ' ' || (/[RC]/u.test(xy) && !from)) {
+      throw new Error('変更ファイルを識別できません');
+    }
+    if (xy.includes('U') || xy === 'AA' || xy === 'DD') {
+      throw new Error('競合を解消してから更新してください');
+    }
+    const partial = xy !== '??' && !xy.includes(' ');
+    const file = { path, partial, ...(from ? { from } : {}) };
+    if (xy[0] !== ' ' && xy !== '??') staged.push({ ...file, status: xy.charAt(0) });
+    if (xy[1] !== ' ') unstaged.push({ path, partial, status: xy.charAt(1) });
+  }
+  return { staged, unstaged };
+}
+
+export function readWorkingChanges(
+  git: GitCommandRunner,
+  cwd: string,
+  mode: 'index',
+): Promise<GitChanges>;
 /**
  * `cwd`の作業ツリーの変更を読む。`origin/main`があれば`HEAD`との分岐点、無ければ`HEAD`を
  * 比較元にし、作業ツリー（未commit分を含む）との差分と未追跡のファイルを返す。
  * gitのrepoでない・HEADが無いときは`undefined`。
  */
+export function readWorkingChanges(
+  git: GitCommandRunner,
+  cwd: string,
+): Promise<WorkingChanges | undefined>;
 export async function readWorkingChanges(
   git: GitCommandRunner,
   cwd: string,
-): Promise<WorkingChanges | undefined> {
+  mode?: 'index',
+): Promise<WorkingChanges | GitChanges | undefined> {
+  if (mode === 'index') {
+    const status = await git.run(
+      [
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--renames',
+        '--untracked-files=all',
+        '--ignore-submodules=none',
+      ],
+      cwd,
+    );
+    if (status.code !== 0) throw new Error('Gitの変更一覧を読めません');
+    return parseGitStatusZ(status.stdout);
+  }
   const top = await git.run(['rev-parse', '--show-toplevel'], cwd);
   const toplevel = top.stdout.trim();
   if (top.code !== 0 || toplevel === '') {
