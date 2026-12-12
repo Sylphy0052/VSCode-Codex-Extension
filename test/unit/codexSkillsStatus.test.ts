@@ -112,6 +112,11 @@ describe('parseSkillsList', () => {
     expect(skills[0]?.origin).toBe('unknown');
   });
 
+  it('一覧が欠けていてもCLIのエラー理由が先頭に残る', () => {
+    const { warnings } = parseSkillsList({ data: [{ errors: [{ message: 'read failed' }] }] });
+    expect(warnings[0]).toBe('read failed');
+  });
+
   it.each([undefined, null, {}, { data: 'x' }, { data: [{}] }])(
     '応答形式が壊れている場合は正常な0件と区別する',
     (raw) => {

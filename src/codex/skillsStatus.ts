@@ -45,12 +45,7 @@ export function parseSkillsList(
 
   for (const rawEntry of data) {
     const entry = rec(rawEntry);
-    if (entry === undefined || !Array.isArray(entry['skills'])) {
-      warnings.push('skills/listの応答にskills配列がありません');
-      continue;
-    }
-
-    for (const rawError of arrayOf(entry['errors'])) {
+    for (const rawError of arrayOf(entry?.['errors'])) {
       const error = rec(rawError);
       const message = str(error?.['message']);
       if (message === '') {
@@ -60,7 +55,12 @@ export function parseSkillsList(
       warnings.push(path === '' ? message : `${message} (${path})`);
     }
 
-    for (const rawSkill of arrayOf(entry['skills'])) {
+    const rawSkills = entry?.['skills'];
+    if (!Array.isArray(rawSkills)) {
+      warnings.push('skills/listの応答にskills配列がありません');
+      continue;
+    }
+    for (const rawSkill of rawSkills) {
       const skill = parseSkillMetadata(rawSkill, extensionRoots);
       if (skill === undefined || seenKeys.has(skill.key)) {
         continue;
