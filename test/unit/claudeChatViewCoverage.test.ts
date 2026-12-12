@@ -1974,8 +1974,7 @@ describe('Reflexのskill選択を通る送信', () => {
     vi.spyOn(ClaudeStreamSession.prototype, 'prepareSkillSelection').mockResolvedValue([]);
     vi.mocked(selectSkill).mockResolvedValue({
       kind: 'selected',
-      skill: { name: 'review', description: '' },
-      probability: 0.9,
+      recommendations: [{ skill: { name: 'review', description: '' }, probability: 0.9 }],
     });
     const manager = createManager();
     const id = await openSession(manager);

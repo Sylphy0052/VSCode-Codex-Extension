@@ -113,6 +113,8 @@ export interface CodexSkillInput {
   path: string;
 }
 
+export type CodexSkillSelection = CodexSkillInput | readonly CodexSkillInput[];
+
 /**
  * Codexの `turn/start` へ渡す `input`。
  *
@@ -123,15 +125,15 @@ export interface CodexSkillInput {
 export function buildCodexInput(
   text: string,
   attachments: readonly Attachment[],
-  skill?: CodexSkillInput,
+  skill?: CodexSkillSelection,
 ): unknown[] {
   const input: unknown[] = attachments.map((a) => ({
     type: 'image',
     url: toDataUrl(a),
   }));
   input.push({ type: 'text', text });
-  if (skill !== undefined) {
-    input.push({ type: 'skill', name: skill.name, path: skill.path });
+  for (const selected of skill === undefined ? [] : 'path' in skill ? [skill] : skill) {
+    input.push({ type: 'skill', name: selected.name, path: selected.path });
   }
   return input;
 }

@@ -1,10 +1,5 @@
-import {
-  bestChoiceProbability,
-  choiceAnswer,
-  formatReflexProbability,
-  type ReflexFallback,
-} from './reflexAnswer';
-import { normalizeReflexLabel, judge, type ReflexJudgeDeps } from './reflexJudge';
+import { noulAnswer, type ReflexFallback } from './reflexAnswer';
+import { judge, type ReflexJudgeDeps } from './reflexJudge';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type { CodexSkillInput } from '../provider/attachments';
 import { isValidSkillPath, type SkillView } from '../provider/skills';
@@ -14,10 +9,10 @@ import { isValidSkillPath, type SkillView } from '../provider/skills';
  *
  * CLIは会話の最初にskillの一覧（名前と説明）をモデルへ渡し、使うかどうかをモデルに任せている。
  * skillが増えるほど一覧が長くなり、毎ターンの入力を圧迫する。この機能を有効にすると、
- * 発言のたびにReflex判定で合うskillを1つ選んで読み込ませる。Codexでは一覧もモデルへ渡さない。
+ * 発言のたびにReflex判定で必要なskillを選んで読み込ませる。Codexでは一覧もモデルへ渡さない。
  *
  * - Codex: `thread/start`の`config`で一覧を外し、`turn/start`の`input`へskillを足す
- * - Claude Code: 一覧は隠さず、発言を`/<skill名>`で始める（issue #1529）。隠すとモデルが
+ * - Claude Code: 単独はスラッシュコマンド、複数はSkillツールの呼び出しを指示する。一覧を隠すとモデルが
  *   自分でSkillツールを呼んだときに拒否されるため、一覧を減らす効果は諦める（issue #1531）
  *
  * `vscode`へは依存させず、設定の読み出しと判定の実行手段は呼び出し側（view層）から渡す。
@@ -26,6 +21,7 @@ import { isValidSkillPath, type SkillView } from '../provider/skills';
 /** `agent.chat.skillSelect.*`の設定値。`config.ts`が読み出し、ここへは値だけを渡す。 */
 export interface SkillSelectSettings {
   enabled: boolean;
+  confirmBeforeSend: boolean;
   /** 選んだskillの確率がこれ以上なら読み込ませる。 */
   threshold: number;
 }
@@ -41,9 +37,6 @@ export const SKILL_SELECT_CANDIDATE_LIMIT = 40;
 
 const REQUEST_MAX_LENGTH = 4000;
 const DESCRIPTION_MAX_LENGTH = 200;
-
-/** 「どれも合わない」の選択肢。skill名として使えない文字（全角）なので名前と重ならない。 */
-const SKILL_NONE = 'なし';
 
 /**
  * skill名として受け付ける形。名前は選択肢として判定器へ渡し、Claudeではスラッシュコマンドにするため、
@@ -63,10 +56,14 @@ export interface SkillCandidate {
   description: string;
   /** Codexで`turn/start`へ渡すSKILL.mdのパス。Claude Codeでは使わない。 */
   path?: string;
+  origin?: SkillView['origin'];
 }
 
 export type SkillSelectResult =
-  | { readonly kind: 'selected'; readonly skill: SkillCandidate; readonly probability: number }
+  | {
+      readonly kind: 'selected';
+      readonly recommendations: readonly { skill: SkillCandidate; probability: number }[];
+    }
   /** 合うskillが無い、または確率が閾値に届かなかった。 */
   | { readonly kind: 'none' }
   /** 判定が失敗した（時間切れ・読み取れない応答など）。 */
@@ -112,34 +109,31 @@ export function findExplicitCodexSkill(
 }
 
 /**
- * skill一覧を候補へ変換する。無効なもの・名前の形が合わないもの・名前が重なるものを外し、
- * `SKILL_SELECT_CANDIDATE_LIMIT`件までにする。
- *
- * @param withPath Codexのように、`SkillView.key`をパスとして候補へ持たせるか
+ * 有効な候補を一覧にする。Codexではパス、Claudeではコマンド名で区別する。
+ * 手動選択にも使うので、自動判定の件数制限はここでは掛けない。
  */
 export function toSkillCandidates(
   skills: readonly SkillView[],
   withPath: boolean,
 ): SkillCandidate[] {
-  const seen = new Set<string>([normalizeReflexLabel(SKILL_NONE)]);
+  const seen = new Set<string>();
   const candidates: SkillCandidate[] = [];
-  for (const s of skills) {
-    if (!s.enabled || !SKILL_NAME_PATTERN.test(s.name)) {
+  for (const skill of skills) {
+    const key = withPath ? skill.key : skill.name;
+    if (
+      !skill.enabled ||
+      !SKILL_NAME_PATTERN.test(skill.name) ||
+      (withPath && !isValidSkillPath(key)) ||
+      seen.has(key)
+    )
       continue;
-    }
-    const label = normalizeReflexLabel(s.name);
-    if (seen.has(label)) {
-      continue;
-    }
-    seen.add(label);
-    candidates.push(
-      withPath
-        ? { name: s.name, description: s.description, path: s.key }
-        : { name: s.name, description: s.description },
-    );
-    if (candidates.length >= SKILL_SELECT_CANDIDATE_LIMIT) {
-      break;
-    }
+    seen.add(key);
+    candidates.push({
+      name: skill.name,
+      description: skill.description,
+      origin: skill.origin,
+      ...(withPath ? { path: key } : {}),
+    });
   }
   return candidates;
 }
@@ -197,7 +191,7 @@ export function buildSkillSelectState(text: string, candidates: readonly SkillCa
 }
 
 /**
- * 依頼に合うskillを1つ選ぶ。`deps.signal`でプロセスを止められる。
+ * 依頼に必要なskillを選ぶ。`deps.signal`でプロセスを止められる。
  */
 export async function selectSkill(
   deps: ReflexJudgeDeps,
@@ -208,6 +202,15 @@ export async function selectSkill(
   if (candidates.length === 0) {
     return { kind: 'none' };
   }
+  // 同名候補は出所を人が選べるようにし、自動推薦では重ねて指定しない。
+  const names = new Set<string>();
+  const judged = candidates
+    .filter(({ name }) => {
+      if (names.has(name)) return false;
+      names.add(name);
+      return true;
+    })
+    .slice(0, SKILL_SELECT_CANDIDATE_LIMIT);
   const answers = await judge(deps, {
     caller: 'skill選択',
     // 人の発言の送信を止めて待たせる判定のため、背景処理より先に実行枠を取る（Issue #2005）
@@ -215,44 +218,29 @@ export async function selectSkill(
     situation: [
       'AIエージェントに利用者の依頼を渡す前に、依頼に合うskill（エージェントが読み込む手順書）を選びたい。',
       '読み込ませたskillの手順にエージェントは従うため、依頼の内容に明らかに合うものだけを選ぶ。',
-      '依頼に関係する語が説明に出てくるだけのものは選ばない。',
+      '依頼で必要な別々の作業には複数選べる。同じ作業の代替候補は最も適したものだけを選ぶ。依頼で否定されたものや関連語が一致するだけのものは選ばない。',
     ].join(''),
-    state: buildSkillSelectState(text, candidates),
-    questions: [
-      {
-        kind: 'choice',
-        question: `この依頼に最も合うskillはどれか。明らかに合うものが無ければ「${SKILL_NONE}」。`,
-        options: [...candidates.map((c) => c.name), SKILL_NONE],
-      },
-    ],
+    state: buildSkillSelectState(text, judged),
+    questions: judged.map(({ name }) => ({
+      kind: 'noul',
+      question: `今回の依頼の実行にskill「${name}」が必要か。`,
+    })),
   });
-  if (answers === undefined) {
-    return { kind: 'unavailable' };
+  if (!answers || answers.length !== judged.length) return { kind: 'unavailable' };
+  const recommendations = [];
+  for (const [index, skill] of judged.entries()) {
+    const answer = noulAnswer(answers[index]);
+    if (!answer) return { kind: 'unavailable' };
+    if (answer.yes >= threshold) recommendations.push({ skill, probability: answer.yes });
   }
-  const answer = choiceAnswer(answers[0]);
-  if (answer === undefined) {
-    return { kind: 'unavailable' };
-  }
-  const skill = candidates.find((c) => c.name === answer.best);
-  const probability = bestChoiceProbability(answer);
-  if (skill === undefined || probability < threshold) {
-    return { kind: 'none' };
-  }
-  return { kind: 'selected', skill, probability };
+  return recommendations.length ? { kind: 'selected', recommendations } : { kind: 'none' };
 }
 
-/**
- * Claude Codeへ送る本文。`/<skill名> <依頼>`にして、CLIにskillを展開させる。依頼はskillの
- * 引数として渡る。埋め込むのは`SKILL_NAME_PATTERN`を通った名前だけ。
- */
-export function buildClaudeSkillPrompt(skillName: string, text: string): string {
-  return `/${skillName} ${text}`;
-}
+export function buildClaudeSkillPrompt(names: readonly string[], text: string): string {
+  if (names.length === 0) return text;
+  if (names.length === 1) return `/${names[0]} ${text}`;
+  return `次のskillをSkillツールでそれぞれ呼び出して依頼を進めてください。呼び出せないskillがあれば、その名前と理由を報告してください。
+${names.join('、')}
 
-/** 会話へ残す1行。選んだときだけ残す。 */
-export function describeSkillSelect(result: SkillSelectResult): string | undefined {
-  if (result.kind !== 'selected') {
-    return undefined;
-  }
-  return `Reflex判定（skill選択）: ${result.skill.name} ${formatReflexProbability(result.probability)} のため読み込ませます`;
+${text}`;
 }

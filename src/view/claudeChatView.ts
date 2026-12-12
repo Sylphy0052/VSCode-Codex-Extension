@@ -163,11 +163,11 @@ import {
 import { reflexJudgeDeps, type ReflexJudgeDeps } from '../reflex/reflexJudge';
 import {
   buildClaudeSkillPrompt,
-  describeSkillSelect,
-  selectSkill,
+  type SkillSelectSettings,
   shouldSelectSkill,
   toSkillCandidates,
 } from '../reflex/skillSelect';
+import { chooseChatSkills } from './chatSkillSelection';
 import type { Logger } from '../log';
 import type { SummaryRolloutDeps } from '../secondOpinion/summaryRollout';
 import type { FileSystemPort } from '../session/ports';
@@ -5464,42 +5464,33 @@ export class ClaudeChatViewManager
     }
   }
 
-  /** 発言に合うskillの名前。選ばなかったとき・判定できなかったときは`undefined`。 */
   private async chooseClaudeSkill(
     entry: ClaudePanel,
     text: string,
-    threshold: number,
+    settings: SkillSelectSettings,
     signal: AbortSignal,
-  ): Promise<string | undefined> {
-    const judging = (async () => {
+  ): Promise<readonly string[] | null | undefined> {
+    try {
       const skills = await entry.session.prepareSkillSelection();
-      if (skills === undefined || signal.aborted) {
+      if (signal.aborted) return null;
+      if (skills === undefined) {
+        if (settings.confirmBeforeSend) throw new Error('skill一覧を取得できませんでした');
         return undefined;
       }
-      return selectSkill(
-        reflexJudgeDeps('claude', this.claudePath(), (message) => this.log.warn(message), signal),
+      const selected = await chooseChatSkills(
         text,
         toSkillCandidates(skills, false),
-        threshold,
+        settings,
+        reflexJudgeDeps('claude', this.claudePath(), (message) => this.log.warn(message), signal),
+        signal,
+        (message) => entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, message),
       );
-    })();
-    vscode.window.setStatusBarMessage('$(sync~spin) skillを選んでいます…', judging);
-    let result;
-    try {
-      result = await judging;
-    } catch (e) {
-      this.log.warn(`skill選択に失敗しました: ${e instanceof Error ? e.message : e}`);
+      return selected === null ? null : selected.map((skill) => skill.name);
+    } catch (error) {
+      if (settings.confirmBeforeSend) throw error;
+      this.log.warn(`skill選択に失敗しました: ${error instanceof Error ? error.message : error}`);
       return undefined;
     }
-    if (result === undefined || signal.aborted) {
-      return undefined;
-    }
-    const note = describeSkillSelect(result);
-    if (result.kind !== 'selected' || note === undefined) {
-      return undefined;
-    }
-    entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, note);
-    return result.skill.name;
   }
 
   /**
@@ -5634,8 +5625,7 @@ export class ClaudeChatViewManager
         const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
         const select =
           skillSelect.enabled && shouldSelectSkill(text, entry.attachments.list.length > 0)
-            ? (signal: AbortSignal) =>
-                this.chooseClaudeSkill(entry, text, skillSelect.threshold, signal)
+            ? (signal: AbortSignal) => this.chooseClaudeSkill(entry, text, skillSelect, signal)
             : undefined;
         void this.runComposerSend(
           entry,

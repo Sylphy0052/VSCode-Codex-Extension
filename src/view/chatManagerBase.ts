@@ -2654,7 +2654,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry: TPanel,
     text: string,
     useSkillGate: boolean,
-    select: ((signal: AbortSignal) => Promise<T | undefined>) | undefined,
+    select: ((signal: AbortSignal) => Promise<T | null | undefined>) | undefined,
     send: (attachments: Attachment[], selection: T | undefined) => Promise<'sent' | 'queued'>,
     postState: () => void,
   ): Promise<boolean> {
@@ -2702,12 +2702,18 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
     const gate = (entry.skillSelectGate ??= new SkillSelectGate());
     return gate.run(async (signal) => {
-      let selection: T | undefined;
+      let selection: T | null | undefined;
       if (select !== undefined && !signal.aborted) {
         setStatus('checkingSkill');
-        selection = await gate.waitForSelection(select, signal);
+        try {
+          selection = await gate.waitForSelection(select, signal);
+        } catch (error) {
+          restore();
+          setStatus('failed');
+          throw error;
+        }
       }
-      if (signal.aborted) {
+      if (signal.aborted || selection === null) {
         restore();
         if (currentStatus !== undefined) setStatus('cancelled');
         else postState();
