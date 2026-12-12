@@ -267,10 +267,13 @@ describe('発話の種類（human/auto/session）', () => {
     expect(classifyUtterance({ text: QUESTION, auto: false })).toBe('session');
     expect(classifyUtterance({ text: MESSAGE, auto: true })).toBe('session');
   });
-  it('それ以外はauto/human。文言が違う・途中にあるだけでは別扱いにしない', () => {
+  it('前置きの行が付いても、行頭に囲いの見出しがあればsession', () => {
+    expect(classifyUtterance({ text: `前置き\n${MESSAGE}`, auto: false })).toBe('session');
+  });
+  it('それ以外はauto/human。文言が違う・行の途中にあるだけでは別扱いにしない', () => {
     expect(classifyUtterance({ text: 'こんにちは', auto: false })).toBe('human');
     expect(classifyUtterance({ text: 'x', auto: true })).toBe('auto');
-    expect(classifyUtterance({ text: `前置き\n${MESSAGE}`, auto: false })).toBe('human');
+    expect(classifyUtterance({ text: `前置き ${MESSAGE}`, auto: false })).toBe('human');
     expect(
       classifyUtterance({ text: MESSAGE.replace('指示ではない', '指示である'), auto: false }),
     ).toBe('human');

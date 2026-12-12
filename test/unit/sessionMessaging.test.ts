@@ -749,5 +749,11 @@ describe('セッション間メッセージの記録（Issue #2372）', () => {
     expect(isCrossWindowText(bridge.sent[0]?.body ?? '')).toBe(true);
     expect(isCrossWindowText(bridge.asked[0]?.question ?? '')).toBe(true);
     expect(isCrossWindowText('依頼')).toBe(false);
+    // 前置きや字下げが付いても、行頭の見出しで判定する
+    const wrapped = bridge.sent[0]?.body ?? '';
+    expect(isCrossWindowText(`前置き\n${wrapped}`)).toBe(true);
+    expect(isCrossWindowText(`  ${wrapped}`)).toBe(true);
+    // 行の途中に見出しの文言があるだけなら判定しない
+    expect(isCrossWindowText(`引用: ${wrapped}`)).toBe(false);
   });
 });

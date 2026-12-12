@@ -485,17 +485,21 @@ const CROSS_WINDOW_NOTICE = {
 } as const;
 
 const CROSS_WINDOW_HEAD = new RegExp(
-  String.raw`^----- \[[^\]\n]+\] [^\n]+\.(?:message|question)の出力（(?:${CROSS_WINDOW_NOTICE.question}|${CROSS_WINDOW_NOTICE.message})）ここから -----(?:\n|$)`,
-  'u',
+  String.raw`^[ \t]*----- \[[^\]\n]+\] [^\n]+\.(?:message|question)の出力（(?:${CROSS_WINDOW_NOTICE.question}|${CROSS_WINDOW_NOTICE.message})）ここから -----(?:\n|$)`,
+  'mu',
 );
 
 /**
  * 発話が別のセッションから届いた本文（`wrapCrossWindowText`の囲い）か。固定の文言と
  * `<from>.message` / `<from>.question`の見出しで判定する（Issue #2372）。受け側の送信口は
  * 人の送信と共通なので、囲いで見分ける。
+ *
+ * 見出しはどの行頭にあっても認める。前置きが付いた本文を人の発話とみなすと、別のセッションの
+ * 文が人の指示と同じ重みで扱われる。逆向きの誤り（囲いを貼った人の発話をセッション由来とみなす）
+ * は、人の発話を軽く扱う側に倒れるだけなので許容する。
  */
 export function isCrossWindowText(text: string): boolean {
-  return CROSS_WINDOW_HEAD.test(text.trimStart());
+  return CROSS_WINDOW_HEAD.test(text);
 }
 
 /** `\n\n` の固定区切り。合成の各セグメント間で共通して使う。 */
