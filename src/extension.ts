@@ -333,6 +333,7 @@ import { buildMcChatUsage, WindowChatUsage } from './view/missionControlChatUsag
 import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
 import { recordHandoffLinks, recordMessageLink } from './view/sessionLinks';
+import { recallLineage } from './view/lineageRecall';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
 import { buildWorkCalendar } from './view/workCalendar';
@@ -2091,6 +2092,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       windowId,
       sessionBridge: () => sessionBridgeHolder.current,
       recordSessionLink,
+      recallLineage: (args) => recallLineage(context.globalStorageUri.fsPath, args),
       logPort: { error: (message) => log.error(message) },
       toolUsageMetrics: { enabled: readToolUsageMetricsEnabled, log: (line) => log.info(line) },
       configDir: path.join(context.globalStorageUri.fsPath, 'session-messaging-mcp'),

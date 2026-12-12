@@ -109,4 +109,56 @@ describe('startSessionMessagingHost（Issue #1305）', () => {
     const rejectedAsk = (await askOrchestrator.json()) as { error?: { code: number } };
     expect(rejectedAsk.error?.code).toBe(-32602);
   });
+
+  it('recall_lineageは口があるときだけ見え、呼び出し元は接続から決まる（Issue #2372）', async () => {
+    const bridge = fakeBridge();
+    const calls: { callerSessionId: string; sessionId?: string | undefined }[] = [];
+    host = await startSessionMessagingHost({
+      windowId: WINDOW_ID,
+      sessionBridge: () => bridge,
+      recallLineage: async (args) => {
+        calls.push(args);
+        return { ok: args.sessionId !== 'denied', text: `年表 ${args.callerSessionId}` };
+      },
+    });
+    const registration = host.register('claude');
+    registration.bind('thread-9');
+
+    const listed = await toolsList(registration.url);
+    const body = (await listed.json()) as {
+      result: { tools: { name: string; description: string }[] };
+    };
+    const tool = body.result.tools.find((t) => t.name === 'recall_lineage');
+    expect(tool?.description).toContain('一連の作業・経緯・最初の目的を問われたら呼ぶ');
+
+    const ok = await toolCall(registration.url, 'recall_lineage', { sessionId: 'x1' });
+    const okBody = (await ok.json()) as {
+      result: { content: { text: string }[]; isError?: boolean };
+    };
+    expect(okBody.result.content[0]?.text).toBe('年表 thread-9');
+    expect(okBody.result.isError).toBeUndefined();
+    expect(calls[0]).toMatchObject({ callerSessionId: 'thread-9', sessionId: 'x1' });
+
+    const denied = await toolCall(registration.url, 'recall_lineage', { sessionId: 'denied' });
+    const deniedBody = (await denied.json()) as { result: { isError?: boolean } };
+    expect(deniedBody.result.isError).toBe(true);
+
+    const badArg = await toolCall(registration.url, 'recall_lineage', { sessionId: 5 });
+    const badBody = (await badArg.json()) as { result: { isError?: boolean } };
+    expect(badBody.result.isError).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('recall_lineageの口が無ければ見えず、呼んでも拒否される', async () => {
+    const bridge = fakeBridge();
+    host = await startSessionMessagingHost({ windowId: WINDOW_ID, sessionBridge: () => bridge });
+    const registration = host.register('codex');
+    registration.bind('thread-1');
+    const listed = await toolsList(registration.url);
+    const body = (await listed.json()) as { result: { tools: { name: string }[] } };
+    expect(body.result.tools.map((t) => t.name)).not.toContain('recall_lineage');
+    const res = await toolCall(registration.url, 'recall_lineage', {});
+    const rejected = (await res.json()) as { error?: { code: number } };
+    expect(rejected.error?.code).toBe(-32602);
+  });
 });
