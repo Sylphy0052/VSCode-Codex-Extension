@@ -253,6 +253,17 @@ function App() {
           follow.current = l.scrollHeight - l.scrollTop - l.clientHeight < 64;
         }}
       >
+        {state && !items.length && (
+          <div style={{ maxWidth: '46em', margin: '10vh auto', lineHeight: 1.7 }}>
+            <h2>Antigravityで作業を始める</h2>
+            <p>
+              下の欄でモデルと実行モードを選び、依頼を入力してください。過去の会話は「履歴」から再開できます。
+            </p>
+            <p class="muted">
+              入力内容や添付ファイルは選択したサービスで処理されます。ファイル編集やコマンド実行にはCLIの許可設定が適用されます。
+            </p>
+          </div>
+        )}
         {items.map((m, index) =>
           m.type === 'image' ? (
             <div key={index}>

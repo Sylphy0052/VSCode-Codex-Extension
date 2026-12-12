@@ -1,6 +1,6 @@
 # Agent Sessions (VSCode Extension)
 
-CLIコーディングエージェント（Codex / Claude Code）のセッションを、VSCodeのファイルタブと同じ感覚でエディタタブとして扱う拡張機能。
+CLIコーディングエージェント（Codex / Claude Code / Antigravity）のセッションを、VSCodeのファイルタブと同じ感覚でエディタタブとして扱う拡張機能。
 
 - 1ボタンで新規セッションをエディタタブとして開く
 - 過去セッションをサイドバーの履歴から選んで再開する（CodexとClaude Codeを1つの一覧で扱う）
@@ -33,11 +33,28 @@ CLIコーディングエージェント（Codex / Claude Code）のセッショ�
 
 **状態: 動作するが実機での検証は途上。** 詳細は[開発状況](#開発状況)を参照。
 
+## Antigravityで会話する
+
+[Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)をVSCodeの拡張機能が動く環境に入れ、ターミナルで`agy login`を実行する。WSLで開いたプロジェクトならWSL側でログインする。`agy models`で使えるモデルを確認できる。
+
+信頼済みのフォルダーを開き、コマンドパレットで「Agent: 新しい会話（Antigravity）」を選ぶ。下の欄でモデルと実行モードを選び、Ctrl+Enter（MacはCmd+Enter）で送信する。送信キーは他の会話と共通の`agent.chat.sendOn`で変更できる。入力や添付内容は選択したサービスで処理される。
+
+| 操作 | Antigravityの動作と制限 |
+| --- | --- |
+| モデル・思考レベル | CLIが会話用の接続（ACP）に返した組み合わせから選ぶ。CLIだけで使えるモデルは同じフォルダーのターミナルで新規に開く。会話は転送しない。 |
+| 計画・編集・コマンド | PlanなどCLIが返したモードを選ぶ。CLIの許可設定に従い、確認が届いた操作は今回だけ許可するか拒否できる。変更前後の内容はCLIが返した場合に表示する。 |
+| 会話・履歴 | 応答中は「追加指示」か「停止」を使える。「履歴」には同じフォルダーの会話だけが並ぶ。再起動時は会話IDからタブを復元する。「分岐」は会話全体を別のタブに複製する。 |
+| 選択範囲・添付 | エディタの右クリックから直近の会話へ選択範囲を挿入できる。画像は貼り付けかファイル選択、他のファイルは入力欄にパスを挿入する。 |
+| 画像生成 | 「画像生成」で依頼文を挿入し、描いてほしい内容を加えて送る。生成にはCLI側のツールと利用権限が必要。画像データが届くとプレビューから新規保存できる。パスやURLだけが返った場合は自動で読み込まない。 |
+| コマンド・スキル・MCP | ACPが通知したコマンドを選べる。スキルとMCPの管理はCLI側で行う。CodexやClaude Codeの設定は引き継がない。 |
+| 使用量・レビュー | CLIが通知した使用量を表示する。「レビュー」は変更の確認を依頼する文を入力欄に挿入する。 |
+| 自動引き継ぎ・ループ | 既存の自動処理はCodexとClaude Codeの履歴形式や完了判定に依存するため未対応。 |
+
 ## 必要環境
 
 - VSCode 1.90以降
 - Node.js 20以降
-- [Codex CLI](https://developers.openai.com/codex/) または [Claude Code](https://code.claude.com/docs/en/quickstart) がPATH上にあること（両方でも片方でもよい）
+- [Codex CLI](https://developers.openai.com/codex/) 、[Claude Code](https://code.claude.com/docs/en/quickstart)、Antigravity CLIのうち、使うものをPATHに追加する
 
 WSL RemoteやDev Containerなどリモート環境で開発している場合、CLIもその環境側に必要になる。この拡張機能は `extensionKind: ["workspace"]` として動作するため、UI側（Windows等）のCLIは参照しない。
 
