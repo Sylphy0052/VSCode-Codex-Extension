@@ -77,6 +77,11 @@ export function withHandoffAcceptance(
   return `${text}\n${buildHandoffAcceptanceInstruction(handoffId, withChecklist)}`;
 }
 
+/** 自動では受領行だけ求め、履歴や進捗の再掲を省く。 */
+export function withAutoHandoffAcceptance(text: string, handoffId: string): string {
+  return `${text}\n確認後、次の1行を単独で書いて続ける。\n${HANDOFF_ACCEPTED_TOKEN} ${handoffId}`;
+}
+
 const ACCEPTED_LINE = new RegExp(`^\\s*${HANDOFF_ACCEPTED_TOKEN}\\s+(\\S+)\\s*$`, 'gmu');
 
 /** 応答本文が `HANDOFF_ACCEPTED <expectedId>` の行を持つか。idが違う行は数えない。 */

@@ -291,6 +291,7 @@ import {
   extractCreatedReferences,
   newHandoffId,
   resolveHandoffGitFacts,
+  withAutoHandoffAcceptance,
   withHandoffAcceptance,
 } from './handoffAcceptance';
 import { prepareHandoffReplay, recordAutoSentPrompt } from './handoffLineage';
@@ -1767,6 +1768,13 @@ export class ClaudeChatViewManager
     );
     let pointerPath: string;
     const createdAt = new Date();
+    // 系列を保存し、自動では直近の本人の依頼だけをポインタに載せる。
+    const replay = await prepareHandoffReplay(
+      this.globalStorageDir,
+      { provider: 'claude', sessionId, transcriptPath, trigger, createdAt },
+      (message) => this.log.warn(message),
+    );
+    const createdReferences = extractCreatedReferences(state.items);
     try {
       pointerPath = await writeHandoffPointer(this.globalStorageDir, {
         provider: 'claude',
@@ -1787,6 +1795,8 @@ export class ClaudeChatViewManager
           lastAssistantMessage !== undefined &&
           endsWithUserQuestion(lastAssistantMessage),
         recentUserMessages: recentUserMessages(state),
+        latestRequest: replay?.latestRequest,
+        createdReferences,
         // 引き継ぎ元の最終応答をそのまま申し送りにする（Issue #1097）。要約しない
         ...(lastAssistantMessage === undefined ? {} : { nextSteps: lastAssistantMessage }),
         turnEditedFiles: state.turnEditedFiles,
@@ -1797,12 +1807,6 @@ export class ClaudeChatViewManager
       this.reportError(e);
       return 'failed';
     }
-    // 系列全体のユーザー発話を本文へ入れる（Issue #1896）。記録できなければreplay無しで引き継ぐ
-    const replay = await prepareHandoffReplay(
-      this.globalStorageDir,
-      { provider: 'claude', sessionId, transcriptPath, trigger, createdAt },
-      (message) => this.log.warn(message),
-    );
     // 渡す本文を、新セッションを作る前に残す（Issue #1750）。書けなければポインタを指す本文へ戻す
     const pointerHead = buildHandoffPrompt(pointerPath);
     // replayの本文を載せずポインタだけを指す本文にも系列の在処を付け、次の世代で系列を切らない
@@ -1811,7 +1815,7 @@ export class ClaudeChatViewManager
     const milestonePrompt = buildMilestonePrompt({
       trigger,
       cwd: entry.cwd,
-      createdReferences: extractCreatedReferences(state.items),
+      createdReferences,
       ...(choice.settings.model === entry.modelSettings.model &&
       choice.settings.effort === entry.modelSettings.effort
         ? {}
@@ -1885,15 +1889,17 @@ export class ClaudeChatViewManager
       // ポインタだけを指す本文へ戻した試行にはreplayが無いので、確認一覧も求めない
       const asksChecklist = attemptText !== pointerText && (replay?.userCount ?? 0) > 0;
       const isBareAttempt = isBareHandoffAttempt(chosen, attemptText);
-      if (!isBareAttempt) {
+      if (!isBareAttempt && trigger.kind === 'manual') {
         factsSection ??= buildHandoffFactsSection(
           await resolveHandoffGitFacts(entry.cwd, gitBranch),
-          extractCreatedReferences(state.items),
+          createdReferences,
         );
       }
       const promptText = isBareAttempt
         ? attemptText
-        : withHandoffAcceptance(`${attemptText}\n\n${factsSection}`, handoffId, asksChecklist);
+        : trigger.kind === 'manual'
+          ? withHandoffAcceptance(`${attemptText}\n\n${factsSection}`, handoffId, asksChecklist)
+          : withAutoHandoffAcceptance(attemptText, handoffId);
       // 開いて初回プロンプトを送るまで。model/effortがズレたときの作り直し（Issue #2016）でも
       // 同じ内容をもう一度送るため、まとめておく。開けない・送れないときは`undefined`
       // 作業履歴の親子（Issue #2175）に使う、開けた引き継ぎ先のid
@@ -2030,7 +2036,7 @@ export class ClaudeChatViewManager
           trigger: trigger.kind,
           lineageId: replay?.ref.lineageId,
           snapshot: replay?.ref.snapshot,
-          issues: extractCreatedReferences(state.items).map((r) => r.url),
+          issues: createdReferences.map((r) => r.url),
         });
       }
       if (autoReply) {
@@ -2055,7 +2061,7 @@ export class ClaudeChatViewManager
               trigger: trigger.kind,
               lineageId: replay?.ref.lineageId,
               snapshot: replay?.ref.snapshot,
-              issues: extractCreatedReferences(state.items).map((r) => r.url),
+              issues: createdReferences.map((r) => r.url),
             });
           }
           return relaunched;

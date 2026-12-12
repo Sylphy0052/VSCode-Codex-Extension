@@ -229,6 +229,7 @@ import {
   extractCreatedReferences,
   newHandoffId,
   resolveHandoffGitFacts,
+  withAutoHandoffAcceptance,
   withHandoffAcceptance,
 } from './handoffAcceptance';
 import { prepareHandoffReplay, recordAutoSentPrompt } from './handoffLineage';
@@ -1445,6 +1446,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     );
     let pointerPath: string;
     const createdAt = new Date();
+    // 系列を保存し、自動では直近の本人の依頼だけをポインタに載せる。
+    const replay = await prepareHandoffReplay(
+      this.globalStorageDir,
+      { provider: 'codex', sessionId: threadId, transcriptPath: rolloutPath, trigger, createdAt },
+      (message) => this.log.warn(message),
+    );
+    const createdReferences = extractCreatedReferences(state.items);
     try {
       pointerPath = await writeHandoffPointer(this.globalStorageDir, {
         provider: 'codex',
@@ -1465,6 +1473,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           lastAssistantMessage !== undefined &&
           endsWithUserQuestion(lastAssistantMessage),
         recentUserMessages: recentUserMessages(state),
+        latestRequest: replay?.latestRequest,
+        createdReferences,
         // 引き継ぎ元の最終応答をそのまま申し送りにする（Issue #1097）。要約しない
         ...(lastAssistantMessage === undefined ? {} : { nextSteps: lastAssistantMessage }),
         turnEditedFiles: state.turnEditedFiles,
@@ -1475,12 +1485,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.reportError(e);
       return 'failed';
     }
-    // 系列全体のユーザー発話を本文へ入れる（Issue #1896）。記録できなければreplay無しで引き継ぐ
-    const replay = await prepareHandoffReplay(
-      this.globalStorageDir,
-      { provider: 'codex', sessionId: threadId, transcriptPath: rolloutPath, trigger, createdAt },
-      (message) => this.log.warn(message),
-    );
     // 渡す本文を、新セッションを作る前に残す（Issue #1750）。書けなければポインタを指す本文へ戻す
     const pointerHead = buildHandoffPrompt(pointerPath);
     // replayの本文を載せずポインタだけを指す本文にも系列の在処を付け、次の世代で系列を切らない
@@ -1489,7 +1493,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const milestonePrompt = buildMilestonePrompt({
       trigger,
       cwd: entry.cwd,
-      createdReferences: extractCreatedReferences(state.items),
+      createdReferences,
       ...(choice.settings.model === entry.modelSettings.model &&
       choice.settings.effort === entry.modelSettings.effort
         ? {}
@@ -1592,7 +1596,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         trigger: trigger.kind,
         lineageId: replay?.ref.lineageId,
         snapshot: replay?.ref.snapshot,
-        issues: extractCreatedReferences(state.items).map((r) => r.url),
+        issues: createdReferences.map((r) => r.url),
       });
     }
     // 自動返信のON/OFFも持ち越し、引き継ぎ元では止める（`claudeChatView.ts`と同じ理由。
@@ -1660,14 +1664,16 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const isBare = isBareHandoffAttempt(chosen, firstText);
     const text = isBare
       ? firstText
-      : withHandoffAcceptance(
-          `${firstText}\n\n${buildHandoffFactsSection(
-            await resolveHandoffGitFacts(entry.cwd, gitBranch),
-            extractCreatedReferences(state.items),
-          )}`,
-          handoffId,
-          asksChecklist,
-        );
+      : trigger.kind === 'manual'
+        ? withHandoffAcceptance(
+            `${firstText}\n\n${buildHandoffFactsSection(
+              await resolveHandoffGitFacts(entry.cwd, gitBranch),
+              createdReferences,
+            )}`,
+            handoffId,
+            asksChecklist,
+          )
+        : withAutoHandoffAcceptance(firstText, handoffId);
     // pointerファイルを指して渡したときは、それを読んだことも受領とみなす（Issue #1797）。
     // 系列のreplay（Issue #1896）はポインタを指す文の後ろへ足すので、前方一致で見る
     const sentPointerPath = firstText.startsWith(pointerHead) ? pointerPath : undefined;
@@ -1784,7 +1790,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
               trigger: trigger.kind,
               lineageId: replay?.ref.lineageId,
               snapshot: replay?.ref.snapshot,
-              issues: extractCreatedReferences(state.items).map((r) => r.url),
+              issues: createdReferences.map((r) => r.url),
             });
           }
           return sent;
