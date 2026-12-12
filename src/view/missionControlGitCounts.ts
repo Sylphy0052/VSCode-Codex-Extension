@@ -9,8 +9,9 @@ const limit = 200;
 const options = {
   env: {
     GIT_OPTIONAL_LOCKS: '0',
-    GIT_DIR: undefined,
-    GIT_WORK_TREE: undefined,
+    // cwdは確認済みの作業ツリー。壊れた.gitでも親のリポジトリを探索させない。
+    GIT_DIR: '.git',
+    GIT_WORK_TREE: '.',
     GIT_COMMON_DIR: undefined,
     GIT_INDEX_FILE: undefined,
     GIT_NO_LAZY_FETCH: '1',
