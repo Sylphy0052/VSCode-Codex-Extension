@@ -18,6 +18,7 @@ import {
   type ConversationState,
   type ConversationTarget,
 } from '../provider/conversation';
+import { readThreadResponseId } from './jsonRpc';
 import type { CodexConfig } from './types';
 
 const stale = { ok: false, reason: 'stale', recovery: 'reload' } as const;
@@ -25,6 +26,12 @@ const cancelled = { ok: false, reason: 'cancelled', recovery: 'reload' } as cons
 const unsupported = { ok: false, reason: 'unsupported', recovery: 'checkCapabilities' } as const;
 
 type Emit = (event: ConversationEvent) => void;
+
+interface Registration {
+  dispose(): void;
+  isPending?(requestId: string): boolean;
+}
+
 type EventBody =
   | { kind: 'output'; turnId: string; text: string }
   | { kind: 'approval'; approvalId: string }
@@ -50,7 +57,7 @@ export class CodexConversations {
         state: ConversationState,
         adapter: ConversationAdapter,
         reload: (target: ConversationTarget) => number,
-      ): { dispose(): void };
+      ): Registration;
     },
     roots: () => readonly string[],
     windowId: string,
@@ -126,7 +133,7 @@ export class CodexConversations {
 
 /** ホストで解決した1会話・1起動世代に固定する。再接続時は新しい世代で登録し直す。 */
 class CodexConversationAdapter implements ConversationAdapter {
-  registration?: { dispose(): void };
+  registration?: Registration;
   readonly provider = 'codex';
   readonly capabilities: ConversationAdapter['capabilities'] = {
     start: 'supported',
@@ -220,19 +227,37 @@ class CodexConversationAdapter implements ConversationAdapter {
           return fail(stale);
         const session = new ChatSession(this.connection, this.log, () => {});
         this.session = session;
+        const wasCancelled = () => this.registration?.isPending?.(requestId) === false;
+        const cancelOpening = () => {
+          this.unsubscribeIfConnected(session);
+          this.close();
+          return fail(cancelled);
+        };
         if (feature === 'start') {
-          const sessionId = await session.start(this.cwd, this.config());
-          if (this.disposed) {
-            // ルートを外した時点ではまだ解除先のIDがなかった。
-            this.unsubscribeIfConnected(session);
-            return fail(cancelled);
+          const { threadId, paginated } = await session.startWithHistoryMode(
+            this.cwd,
+            this.config(),
+          );
+          // 取消時にはまだ解除先のIDがなかった。元の新規行はそのまま使える。
+          if (this.disposed || wasCancelled()) return cancelOpening();
+          if (paginated) {
+            // Codex 0.177.3は初回送信まで履歴を保存しない。空の履歴を読み出して
+            // 保存を確定し、直後に購読を解除しても同じIDで再開できるようにする。
+            const { result } = await this.connection.request('thread/read', {
+              threadId,
+              includeTurns: true,
+            });
+            if (this.disposed) return fail(cancelled);
+            if (wasCancelled()) return cancelOpening();
+            if (readThreadResponseId(result) !== threadId) throw new Error('会話IDが一致しません');
           }
-          this.target = { ...target, sessionId };
+          this.target = { ...target, sessionId: threadId };
           this.capabilities.resume = 'supported';
-          this.onStarted(sessionId);
+          this.onStarted(threadId);
         } else {
           await session.resume(target.sessionId, this.cwd);
           if (this.disposed) return fail(cancelled);
+          if (wasCancelled()) return cancelOpening();
         }
         this.emit = emit;
         this.revision = success.revision;
@@ -289,7 +314,11 @@ class CodexConversationAdapter implements ConversationAdapter {
           return fail(unsupported);
       }
     } catch (error) {
-      if (!current) this.close();
+      if (!current) {
+        if (feature === 'start' && this.session?.threadId)
+          this.unsubscribeIfConnected(this.session);
+        this.close();
+      }
       return fail(this.disposed ? cancelled : this.failure(feature, error));
     } finally {
       this.pending = false;

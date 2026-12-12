@@ -225,6 +225,15 @@ export class ChatSession {
     config: CodexConfig,
     threadConfig?: Record<string, unknown>,
   ): Promise<string> {
+    return (await this.startWithHistoryMode(cwd, config, threadConfig)).threadId;
+  }
+
+  /** 共通画面では、初回送信前に購読を閉じる場合に備えて履歴形式も確認する。 */
+  async startWithHistoryMode(
+    cwd: string,
+    config: CodexConfig,
+    threadConfig?: Record<string, unknown>,
+  ): Promise<{ threadId: string; paginated: boolean }> {
     await this.connection.ensureStarted();
     const params: Record<string, unknown> = { cwd, ...threadSettingsParams(config, threadConfig) };
     const response = await this.connection.request('thread/start', params);
@@ -248,7 +257,8 @@ export class ChatSession {
         : { observedModel: { model: startedModel, source: 'threadStart' as const } }),
     });
     void this.loadAutoCompactLimit(threadId, cwd);
-    return threadId;
+    const { thread } = response.result as { thread: { historyMode?: unknown } };
+    return { threadId, paginated: thread.historyMode === 'paginated' };
   }
 
   /**
