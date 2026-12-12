@@ -2625,6 +2625,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
     () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
   );
+  context.subscriptions.push(
+    claudeChat.registerConversations(missionControl.conversations, windowId),
+  );
   // 利用枠と、MCから変えられる設定（Issue #2162）が変わったら画面へ反映する。設定はMCの外
   // （設定エディタ・別ウィンドウ）で変わることもある
   context.subscriptions.push(
