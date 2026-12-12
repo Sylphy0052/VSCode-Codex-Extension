@@ -36,7 +36,7 @@ export function parseSkillsList(
 ): { skills: SkillView[]; warnings: string[] } {
   const data = rec(raw)?.['data'];
   if (!Array.isArray(data)) {
-    return { skills: [], warnings: [] };
+    return { skills: [], warnings: ['skills/listの応答にdata配列がありません'] };
   }
 
   const skills: SkillView[] = [];
@@ -45,7 +45,8 @@ export function parseSkillsList(
 
   for (const rawEntry of data) {
     const entry = rec(rawEntry);
-    if (entry === undefined) {
+    if (entry === undefined || !Array.isArray(entry['skills'])) {
+      warnings.push('skills/listの応答にskills配列がありません');
       continue;
     }
 

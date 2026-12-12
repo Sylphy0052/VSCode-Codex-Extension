@@ -112,10 +112,13 @@ describe('parseSkillsList', () => {
     expect(skills[0]?.origin).toBe('unknown');
   });
 
-  it('想定外の形では空を返す', () => {
-    expect(parseSkillsList(undefined)).toEqual({ skills: [], warnings: [] });
-    expect(parseSkillsList(null)).toEqual({ skills: [], warnings: [] });
-    expect(parseSkillsList({})).toEqual({ skills: [], warnings: [] });
-    expect(parseSkillsList({ data: 'x' })).toEqual({ skills: [], warnings: [] });
-  });
+  it.each([undefined, null, {}, { data: 'x' }, { data: [{}] }])(
+    '応答形式が壊れている場合は正常な0件と区別する',
+    (raw) => {
+      expect(parseSkillsList(raw)).toEqual({
+        skills: [],
+        warnings: [expect.stringContaining('配列がありません')],
+      });
+    },
+  );
 });
