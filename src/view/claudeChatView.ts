@@ -4666,6 +4666,7 @@ export class ClaudeChatViewManager
       limitAutoResumeEnabled: readChatLimitAutoResumeEnabled(),
       claudeAutoSwitchEnabled: readClaudeAutoSwitchConfig().enabled,
       reflexEnabled: this.reflexEnabledFor(entry),
+      skillConfirmBeforeSend: readSkillSelectConfig().confirmBeforeSend,
       // effort・エージェントだけ扱いが違う。黙って効かないより、効くタイミングを書くほうがまし
       settingsNote:
         'モデルと承認は今の会話にすぐ効きます。Effortは送りますが、CLIが結果を返さないため反映は確かめられません。エージェントは起動引数でのみ決まるため、変更は次のセッションから効きます。「既定」へ戻す操作も次のセッションから効きます。',

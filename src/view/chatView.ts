@@ -3159,6 +3159,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       loopAdvisorEnabled: readLoopAdvisorConfig().enabled,
       limitAutoResumeEnabled: readChatLimitAutoResumeEnabled(),
       reflexEnabled: this.reflexEnabledFor(entry),
+      skillConfirmBeforeSend: readSkillSelectConfig().confirmBeforeSend,
       // review/startはapp-serverの標準機能なので、コマンド一覧を待たずに常に出す
       review: { mode: 'quickPick' },
       // 会話の1行要約（issue #228、design.md §14.41）。拡張機能の独自機能として、

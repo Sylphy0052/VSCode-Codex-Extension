@@ -4077,6 +4077,13 @@ export function chatScript(
     vscode.postMessage({ type: 'toggleReflex' }),
   );
 
+  el('skillConfirmToggle').addEventListener('click', () =>
+    vscode.postMessage({
+      type: 'setSkillConfirmBeforeSend',
+      enabled: el('skillConfirmToggle').getAttribute('aria-checked') !== 'true',
+    }),
+  );
+
   function applyReflexEnabled(enabled) {
     const button = el('reflexToggle');
     const action = enabled ? '無効にする' : '有効にする';
@@ -4610,6 +4617,10 @@ export function chatScript(
     }
     if (data.type === 'claudeAutoSwitch' && typeof data.enabled === 'boolean') {
       applyClaudeAutoSwitchEnabled(data.enabled);
+    }
+    if (data.type === 'skillConfirmBeforeSend' && typeof data.enabled === 'boolean') {
+      el('skillConfirmToggle').setAttribute('aria-checked', String(data.enabled));
+      el('skillConfirmStatus').textContent = data.enabled ? 'オン' : 'オフ';
     }
     if (data.type === 'reflex' && typeof data.enabled === 'boolean') {
       applyReflexEnabled(data.enabled);
