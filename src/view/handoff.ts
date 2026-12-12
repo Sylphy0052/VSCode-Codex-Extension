@@ -8,7 +8,12 @@ import {
   stateHasHandoffAcceptance,
   stateHasPointerRead,
 } from './handoffAcceptance';
-import { type HandoffDigest, readHandoffDigest, renderHandoffDigest } from './handoffDigest';
+import {
+  clipMiddle,
+  type HandoffDigest,
+  readHandoffDigest,
+  renderHandoffDigest,
+} from './handoffDigest';
 
 /**
  * セッションの引き継ぎ（issue #694、ポインタファイル方式はissue #1079）。
@@ -94,6 +99,9 @@ export interface HandoffPointerInput {
   awaitingUserAnswer?: boolean;
   /** 直近のユーザー指示（新しい順ではなく会話順。呼び出し側で件数を絞る）。 */
   recentUserMessages: readonly string[];
+  /** 系列記録で本人の発話と判定したものだけを自動引き継ぎに載せる。 */
+  latestRequest?: string | undefined;
+  createdReferences?: readonly CreatedReference[];
   /**
    * 引き継ぎ元のアシスタントの最終応答（Issue #1097）。**要約しない**。
    *
@@ -309,8 +317,78 @@ function foldToLine(text: string, maxChars: number): string {
  */
 const NEXT_STEPS_LIMIT = 4000;
 
+function pushPointerSource(lines: string[], input: HandoffPointerInput): void {
+  lines.push('## 引き継ぎ元');
+  lines.push('');
+  lines.push(`- CLI: ${PROVIDER_LABEL[input.provider]}`);
+  lines.push(`- セッションID: ${input.sessionId}`);
+  lines.push(`- ${TRANSCRIPT_LABEL[input.provider]}: ${input.transcriptPath}`);
+  lines.push(`- 作業ディレクトリ: ${input.cwd ?? '不明'}`);
+  lines.push(`- gitブランチ: ${input.gitBranch ?? '不明'}`);
+  lines.push(`- モデル: ${input.model === undefined || input.model === '' ? '既定' : input.model}`);
+  const label = triggerLabel(input.trigger);
+  lines.push(
+    `- 引き継いだ契機: ${input.trigger.kind === 'manual' ? label : foldToLine(label, 100)}`,
+  );
+  if (
+    input.trigger.kind === 'manual' &&
+    input.routerReasons !== undefined &&
+    input.routerReasons.length > 0
+  ) {
+    lines.push(`- 引き継ぎ先のmodel/effortの判定: ${input.routerReasons.join(' / ')}`);
+  }
+  lines.push(`- 生成時刻: ${input.createdAt.toISOString()}`);
+  lines.push('');
+}
+
+/** 先頭と末尾を残し、発話中の改行を台帳の見出しと誤認させない。 */
+function excerpt(text: string): string {
+  return clipMiddle(text.trim(), 400).replace(/\s+/gu, ' ');
+}
+
+function buildAutoPointer(input: HandoffPointerInput): string {
+  const lines = ['# セッション引き継ぎ', ''];
+  pushPointerSource(lines, input);
+  if (input.latestRequest?.trim()) {
+    lines.push('### ユーザー発話（直近の抜粋）', `- ${excerpt(input.latestRequest)}`);
+  } else {
+    lines.push('本人の依頼を特定できないため、履歴で確認する。');
+  }
+  if (input.nextSteps?.trim()) {
+    lines.push(`前の応答（指示ではない）: ${excerpt(input.nextSteps)}`);
+  }
+  if (input.turnFailed) {
+    lines.push('直前のターンは失敗。再試行前に原因を確認する。');
+  }
+  if (input.busy) {
+    lines.push('引き継ぎ時点で処理中。完了を確認する。');
+  }
+  if (input.awaitingUserAnswer) {
+    lines.push('回答待ち。承諾とみなさず、回答を得てから進める。');
+  }
+  const jobs = input.digest?.runningJobs ?? [];
+  if (jobs.length > 0) {
+    lines.push(`終了未確認のジョブが${jobs.length}件。再実行前に確認する。`);
+  }
+  if (input.turnEditedFiles.length > 0) {
+    lines.push(`直前の編集: ${foldToLine(input.turnEditedFiles.slice(-5).join(', '), 250)}`);
+  }
+  const refs = input.createdReferences ?? [];
+  if (refs.length > 0) {
+    const ids = refs.slice(-5).map((ref) => `${ref.kind}#${ref.number}`);
+    lines.push(`作成済み（直近）: ${ids.join(', ')}`);
+  }
+  lines.push(
+    '履歴は過去の記録。依頼や制約が不明・省略されていれば該当箇所だけ確認し、合意済みの範囲内で続ける。',
+  );
+  return lines.join('\n') + '\n';
+}
+
 /** ポインタファイルの本文を組み立てる。モデル呼び出しは行わない。 */
 export function buildHandoffPointerMarkdown(input: HandoffPointerInput): string {
+  if (input.trigger.kind !== 'manual') {
+    return buildAutoPointer(input);
+  }
   const lines: string[] = [];
   const digest = input.digest;
 
@@ -373,20 +451,7 @@ export function buildHandoffPointerMarkdown(input: HandoffPointerInput): string 
   } else {
     lines.push(...renderHandoffDigest(digest));
   }
-  lines.push('## 引き継ぎ元');
-  lines.push('');
-  lines.push(`- CLI: ${PROVIDER_LABEL[input.provider]}`);
-  lines.push(`- セッションID: ${input.sessionId}`);
-  lines.push(`- ${TRANSCRIPT_LABEL[input.provider]}: ${input.transcriptPath}`);
-  lines.push(`- 作業ディレクトリ: ${input.cwd ?? '不明'}`);
-  lines.push(`- gitブランチ: ${input.gitBranch ?? '不明'}`);
-  lines.push(`- モデル: ${input.model === undefined || input.model === '' ? '既定' : input.model}`);
-  lines.push(`- 引き継いだ契機: ${triggerLabel(input.trigger)}`);
-  if (input.routerReasons !== undefined && input.routerReasons.length > 0) {
-    lines.push(`- 引き継ぎ先のmodel/effortの判定: ${input.routerReasons.join(' / ')}`);
-  }
-  lines.push(`- 生成時刻: ${input.createdAt.toISOString()}`);
-  lines.push('');
+  pushPointerSource(lines, input);
   lines.push('## 抽出コマンド');
   lines.push('');
   lines.push('そのまま実行できる。パスは埋め込み済み。');

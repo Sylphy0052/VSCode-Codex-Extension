@@ -1,6 +1,5 @@
 /**
- * 引き継ぎの系列（lineage）全体のユーザー発話を、原文のまま新セッションの初回プロンプトへ入れる
- * （Issue #1896。X1b: sparse dialogue replay）。
+ * 系列の発話を保存し、手動では原文を、自動では参照先を初回プロンプトへ入れる。
  *
  * ポインタファイルの要点（`handoffDigest.ts`）は最後の圧縮より後の末尾10件だけを載せるため、
  * 圧縮より前の指示と、前の世代の指示が引き継ぎのたびに消えていた。ここでは引き継ぎのたびに
@@ -753,11 +752,30 @@ function renderLineageMarker(ref: LineageRef, snapshotPath: string): string {
   return `<${REPLAY_TAG} lineage="${ref.lineageId}" snapshot="${ref.snapshot}">\n引き継ぎ系列のユーザー発話は本文に入れていない。全件は下の検索例の系列ファイルにある。\n${lineageLookupInstruction(snapshotPath)}\n</${REPLAY_TAG}>`;
 }
 
+/** 節目の開始文は過去の系列でも人の発話として記録されていることがある。 */
+const MILESTONE_PROMPT = /^前提: cwd=.+\r?\n次: .+(?:\r?\nmodel\/effort: .+)?$/u;
+
+function latestHumanRequest(records: readonly LineageRecord[]): string | undefined {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (
+      record?.kind === 'user' &&
+      effectiveSource(record) === 'human' &&
+      !MILESTONE_PROMPT.test(record.text)
+    ) {
+      return record.text;
+    }
+  }
+  return undefined;
+}
+
 export interface HandoffReplay {
-  /** 初回プロンプトへ入れる節。 */
+  /** 自動では系列の参照だけを渡し、手動では発話も載せる。 */
   text: string;
   /** replayの本文を載せない初回プロンプトに付ける、系列の在処だけの印。 */
   marker: string;
+  /** 自動返信と他セッションの発言を除いた直近の依頼。 */
+  latestRequest: string | undefined;
   ref: LineageRef;
   /** 系列全体のユーザー発話の件数。0件なら確認一覧を求めない。 */
   userCount: number;
@@ -850,14 +868,20 @@ export async function prepareHandoffReplay(
       mode: 0o600,
     });
     await rename(tmpPath, snapshotPath);
+    const parentMissing = parent !== undefined && parentRecords === undefined;
+    const manual = input.trigger.kind === 'manual';
+    const marker = manual
+      ? renderLineageMarker(ref, snapshotPath)
+      : [
+          `<${REPLAY_TAG} lineage="${ref.lineageId}" snapshot="${ref.snapshot}">`,
+          `不足時のみ検索する系列記録: ${snapshotPath}`,
+          ...(parentMissing ? ['前の世代の系列ファイルが読めなかった。'] : []),
+          `</${REPLAY_TAG}>`,
+        ].join('\n');
     return {
-      text: renderLineageReplay({
-        ref,
-        records,
-        snapshotPath,
-        parentMissing: parent !== undefined && parentRecords === undefined,
-      }),
-      marker: renderLineageMarker(ref, snapshotPath),
+      text: manual ? renderLineageReplay({ ref, records, snapshotPath, parentMissing }) : marker,
+      marker,
+      latestRequest: manual ? undefined : latestHumanRequest(records),
       ref,
       userCount: records.filter((r) => r.kind === 'user').length,
     };
