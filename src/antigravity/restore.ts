@@ -53,7 +53,7 @@ export async function restoreEdit(cwd: string, edit: EditSnapshot, current: () =
       '現在の内容 ↔ 復元候補　' + path,
     );
     const choice = await vscode.window.showWarningMessage(
-      '差分の右側はCLIが提示した復元候補です。全文を確認後、エディタに反映しますか？　' + path,
+      'CLIが提示した復元候補です。差分の全文を確認後、エディタに反映しますか？　' + path,
       '変更を戻す',
     );
     if (choice !== '変更を戻す') return;
