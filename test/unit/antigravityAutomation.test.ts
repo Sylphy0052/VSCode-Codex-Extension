@@ -213,9 +213,33 @@ it.each(['通常', '割り込み', 'ツール失敗', '質問'])(
     const { auto, reply } = setup();
     auto.begin('依頼', false);
     if (scenario === '割り込み') auto.interrupt();
-    if (scenario === 'ツール失敗') auto.update({ sessionUpdate: 'tool_call', status: 'failed' }, true);
+    if (scenario === 'ツール失敗')
+      auto.update({ sessionUpdate: 'tool_call', status: 'failed' }, true);
     reply(scenario === '質問' ? '続けますか？' : '完了');
     auto.finish(true, false);
     expect(auto.canSendQueued).toBe(scenario === '通常');
   },
 );
+
+it('ゴールの判定先が未承認なら開始せず、承認後は判定結果で終了する', async () => {
+  const { auto, sent, reply } = setup();
+  const input = { ...plan, goal: { purpose: '目的', acceptanceCriteria: '条件' } };
+  expect(() => auto.start(input)).toThrow('判定先');
+  expect(sent).toEqual([]);
+  const evaluate = vi
+    .fn()
+    .mockResolvedValue({
+      verdict: 'achieved',
+      reason: '達成',
+      evidence: [],
+      gaps: [],
+      nextFocus: '',
+    });
+  auto.start(input, { options: { evaluate }, advisor: undefined });
+  reply('達成の証拠');
+  auto.finish(true, true);
+  await vi.waitFor(() => expect(auto.loop.getStatus().stopReason).toBe('done'));
+  expect(evaluate).toHaveBeenCalledTimes(1);
+  expect(evaluate.mock.calls[0]![0].goal).toEqual(input.goal);
+  expect(sent).toEqual(['初回']);
+});

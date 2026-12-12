@@ -1,7 +1,14 @@
 import * as vscode from 'vscode';
-import { randomBytes } from 'node:crypto';
+import type {
+  SessionMessagingHost,
+  SessionMessagingRegistration,
+} from '../orchestrator/sessionMessagingHost';
+import { formatSessionTarget, type SessionSummary } from '../orchestrator/sessionBridge';
+import { MESSAGING_MCP_SERVER_NAME } from '../orchestrator/messaging';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   currentWorkspaceFolder,
+  readSessionMessagingEnabled,
   readAutoHandoffEnabled,
   readAutoHandoffAutoApprove,
   readChatSendOnConfig,
@@ -22,7 +29,10 @@ import { chatStyles } from '../view/chatStyles';
 import { pickAttachmentFiles } from '../view/missionControlAttachments';
 import { Acp, cliModels, executable, record, rows, str, type Fields } from './acp';
 import { Automation, restoreHandoffSettings, type Handoff } from './automation';
-import { pickSkill } from './skills';
+import type { Logger } from '../log';
+import { confirmGoal } from './goal';
+import { restoreEdit } from './restore';
+import { pickSkill, pickPersonalInstruction } from './skills';
 import { ConversationContent, permission } from './content';
 import type { State, Event } from './protocol';
 
@@ -34,6 +44,7 @@ type Action =
         | 'ready'
         | 'history'
         | 'options'
+        | 'personal'
         | 'skill'
         | 'handoff'
         | 'recap'
@@ -51,7 +62,8 @@ type Action =
   | { type: 'autoHandoff' | 'autoApprove'; enabled: boolean }
   | { type: 'model' | 'mode' | 'remove' | 'cli'; id: string }
   | { type: 'paste'; name: string; url: string }
-  | { type: 'save' | 'unqueue'; index: number }
+  | { type: 'branch'; text: string }
+  | { type: 'save' | 'unqueue' | 'restore'; index: number }
   | { type: 'queue'; text: string; model: string; mode: string }
   | { type: 'send'; text: string; model: string; mode: string };
 
@@ -73,6 +85,7 @@ function action(value: unknown): Action | undefined {
     case 'handoff':
     case 'review':
     case 'recap':
+    case 'personal':
     case 'skill':
     case 'options':
     case 'history':
@@ -91,6 +104,10 @@ function action(value: unknown): Action | undefined {
     case 'paste':
       if (str(url)) return { type, name: str(name), url: str(url) };
       break;
+    case 'branch':
+      if (str(text).trim() && str(text).length <= 100000) return { type, text: str(text) };
+      break;
+    case 'restore':
     case 'unqueue':
     case 'save':
       if (typeof index === 'number' && Number.isSafeInteger(index)) return { type, index };
@@ -105,14 +122,22 @@ function action(value: unknown): Action | undefined {
 type Preferences = Pick<State, 'autoHandoff' | 'autoApprove'>;
 type Continuation = Pick<State, 'model' | 'mode'> & { text: string; claim: () => boolean };
 type Source = (
-  { kind: 'new'; continuation?: Continuation } | { kind: 'load' | 'fork'; sessionId: string }
+  | {
+      kind: 'new';
+      messaging?: boolean;
+      continuation?: Continuation;
+      settings?: Pick<State, 'model' | 'mode'>;
+    }
+  | { kind: 'load' | 'fork'; sessionId: string }
 ) &
   Partial<Preferences>;
 
 function trusted(cwd: string) {
   return (
     vscode.workspace.isTrusted &&
-    vscode.workspace.workspaceFolders?.some((f) => f.uri.scheme === 'file' && f.uri.fsPath === cwd)
+    vscode.workspace.workspaceFolders?.some(
+      (f) => f.uri.scheme === 'file' && f.uri.fsPath === cwd,
+    ) === true
   );
 }
 function check(cwd: string) {
@@ -124,7 +149,19 @@ function reason(e: unknown) {
 
 export class AntigravityChats {
   private readonly tabs = new Set<Chat>();
-  constructor(private readonly context: vscode.ExtensionContext) {
+  messaging?: SessionMessagingHost;
+  messagingSessions(windowId: string): SessionSummary[] {
+    return [...this.tabs].flatMap((t) => t.summary(windowId) ?? []);
+  }
+  async receiveMessage(id: string, body: string) {
+    const tab = [...this.tabs].find((t) => t.messagingId === id);
+    if (!tab || !id) return { ok: false, error: '連携中の会話がありません。' };
+    return tab.receiveMessage(body);
+  }
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    readonly log: Logger,
+  ) {
     context.subscriptions.push(
       vscode.commands.registerCommand('antigravity.newChat', () => this.open()),
       vscode.commands.registerCommand('antigravity.history', () => this.history()),
@@ -152,6 +189,12 @@ export class AntigravityChats {
         },
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
+        if (
+          event.affectsConfiguration('agent.sessions.messaging') &&
+          !readSessionMessagingEnabled()
+        ) {
+          for (const tab of this.tabs) tab.disconnectMessaging();
+        }
         if (event.affectsConfiguration('agent.chat')) {
           for (const tab of this.tabs) tab.postSettings();
         }
@@ -249,6 +292,76 @@ class Chat implements ActiveComposerTarget {
   activeSequence = nextActivePanelSequence();
   sessionId = '';
   private acp?: Acp;
+  private registration: SessionMessagingRegistration | undefined;
+  readonly messagingId = randomUUID();
+
+  summary(windowId: string): SessionSummary | undefined {
+    if (!this.live || !this.registration || !trusted(this.cwd) || !readSessionMessagingEnabled())
+      return;
+    const provider = 'antigravity';
+    return {
+      ref: formatSessionTarget({ windowId, provider, threadId: this.messagingId }),
+      provider,
+      title: this.panel.title,
+      cwd: this.cwd,
+      activity: this.turns ? 'busy' : 'idle',
+      sameWindow: true,
+    };
+  }
+
+  async receiveMessage(text: string) {
+    const available = () =>
+      this.live &&
+      trusted(this.cwd) &&
+      this.registration &&
+      readSessionMessagingEnabled() &&
+      !this.locked &&
+      !this.turns &&
+      !this.stopping &&
+      !this.automation.loop.running &&
+      !this.pendingPermissions;
+    const generation = this.generation;
+    if (!available()) return { ok: false, error: '会話が使用中か連携が無効です。' };
+    const choice = await vscode.window.showWarningMessage(
+      '別の会話から届いた内容をAntigravityへ送信しますか？',
+      { modal: true, detail: this.panel.title + '\n' + this.cwd + '\n\n' + text },
+      '今回だけ送信',
+    );
+    if (!choice || !available() || generation !== this.generation || !this.state || !this.acp)
+      return { ok: false, error: '送信が取り消されました。' };
+    const { model, mode } = this.state;
+    // send_messageは受付時に返す。応答終了まで待つと、会話間で相互に待つ可能性がある。
+    void this.send(this.state, this.acp, { type: 'send', model, mode, text }, 'automatic').catch(
+      (e) => this.post({ type: 'error', text: reason(e) }),
+    );
+    return { ok: true };
+  }
+
+  disconnectMessaging() {
+    this.registration?.dispose();
+    this.registration = undefined;
+    if (this.state?.messaging) {
+      this.state.messaging = false;
+      this.post({ type: 'state', state: this.state });
+    }
+  }
+
+  private servers(caps: Fields) {
+    if (this.source.kind !== 'new' || !this.source.messaging) return [];
+    if (
+      !this.manager.messaging ||
+      !readSessionMessagingEnabled() ||
+      record(caps.mcpCapabilities).http !== true
+    )
+      throw new Error('会話間連携の設定とCLIのHTTP MCP対応を確認してください。');
+    check(this.cwd);
+    // CLIはsession/newの応答を返す前にMCPへ接続するため、タブ固有のIDで先に束縛する。
+    this.registration = this.manager.messaging.register('antigravity');
+    this.registration.bind(this.messagingId);
+    return [
+      { name: MESSAGING_MCP_SERVER_NAME, type: 'http', url: this.registration.url, headers: [] },
+    ];
+  }
   private state?: State;
   private readonly box = new AttachmentBox();
   private readonly abort = new AbortController();
@@ -332,6 +445,7 @@ class Chat implements ActiveComposerTarget {
   }
   dispose() {
     this.abort.abort();
+    this.disconnectMessaging();
     this.automation.loop.stop('manual');
     this.live = false;
     this.acp?.dispose();
@@ -391,6 +505,7 @@ class Chat implements ActiveComposerTarget {
       },
       closed: (text) => {
         this.live = false;
+        this.disconnectMessaging();
         this.automation.loop.stop('failed');
         this.post({ type: 'fatal', text });
       },
@@ -399,11 +514,13 @@ class Chat implements ActiveComposerTarget {
     const { source, cwd } = this;
     if (source.kind === 'load' && !caps.loadSession)
       throw new Error('このCLIでは履歴を再開できません。');
+    if (this.abort.signal.aborted) return;
     const result = await acp.request('session/' + source.kind, {
       cwd,
-      mcpServers: [],
+      mcpServers: this.servers(caps),
       ...(source.kind === 'new' ? {} : { sessionId: source.sessionId }),
     });
+    if (this.abort.signal.aborted) return;
     const id = source.kind === 'load' ? source.sessionId : str(result.sessionId);
     if (!id || (source.kind === 'fork' && id === source.sessionId))
       throw new Error('会話IDを取得できませんでした。');
@@ -413,6 +530,7 @@ class Chat implements ActiveComposerTarget {
     const state: State = (this.state = {
       cwd,
       sessionId: id,
+      messaging: !!this.registration,
       sendOn: readChatSendOnConfig(),
       markdown: readChatRenderMarkdownConfig(),
       prosCons: readChatProsConsConfig().enabled,
@@ -432,6 +550,8 @@ class Chat implements ActiveComposerTarget {
       image: record(caps.promptCapabilities).image === true,
     });
     const continuation = source.kind === 'new' ? source.continuation : undefined;
+    if (source.kind === 'new' && source.settings)
+      await restoreHandoffSettings(acp, state, source.settings);
     if (source.kind === 'new' && continuation) {
       delete source.continuation;
       try {
@@ -495,9 +615,13 @@ class Chat implements ActiveComposerTarget {
         await this.connect();
       } catch (e) {
         this.acp?.dispose();
+        this.disconnectMessaging();
         this.post({
           type: 'fatal',
-          text: reason(e) + ' 対処後にタブを開き直してください。',
+          text:
+            (this.source.kind === 'new' && this.source.messaging
+              ? '会話間連携を開始できませんでした。'
+              : reason(e)) + ' 対処後にタブを開き直してください。',
         });
       }
       return;
@@ -522,10 +646,11 @@ class Chat implements ActiveComposerTarget {
       return;
     }
     if (type === 'options') return this.options();
-    if (type === 'skill' && this.live) {
-      const text = await pickSkill(
-        vscode.Uri.joinPath(this.uri, 'resources', 'skills-plugin').fsPath,
-      );
+    if ((type === 'skill' || type === 'personal') && this.live) {
+      const text =
+        type === 'personal'
+          ? await pickPersonalInstruction()
+          : await pickSkill(vscode.Uri.joinPath(this.uri, 'resources', 'skills-plugin').fsPath);
       if (text && this.live && trusted(this.cwd)) this.post({ type: 'insert', text });
       return;
     }
@@ -549,6 +674,31 @@ class Chat implements ActiveComposerTarget {
     }
     if (this.locked || this.stopping) return;
     const loop = this.automation.loop;
+    if (type === 'branch' || type === 'restore') {
+      const generation = this.generation;
+      const current = () =>
+        this.live &&
+        trusted(this.cwd) &&
+        !this.turns &&
+        !loop.running &&
+        !this.pendingPermissions &&
+        this.generation === generation;
+      if (!current()) throw new Error('応答とループの終了を待ってください。');
+      if (type === 'branch')
+        return this.manager.open(
+          this.cwd,
+          {
+            kind: 'new',
+            settings: { model: state.model, mode: state.mode },
+            autoHandoff: state.autoHandoff,
+            autoApprove: state.autoApprove,
+          },
+          m.text,
+        );
+      const edit = this.content.edit(m.index);
+      if (!edit) throw new Error('戻せるのは直近20件の変更です。');
+      return restoreEdit(this.cwd, edit, current);
+    }
     if (type === 'handoff' || type === 'recap') {
       if (this.turns || this.pendingPermissions || loop.running)
         throw new Error('応答とループの終了を待ってください。');
@@ -589,7 +739,20 @@ class Chat implements ActiveComposerTarget {
       if (this.turns || this.pendingPermissions || loop.running)
         throw new Error('応答とループの終了を待ってください。');
       if (this.box.snapshot().length) throw new Error('ループ開始前に添付を外してください。');
-      this.automation.start(m.plan);
+      if (record(m.plan).goal) {
+        this.locked = true;
+        this.activity();
+        try {
+          const goal = await confirmGoal(record(m.plan).goal, this.manager.log, (text) =>
+            this.post({ type: 'chunk', role: 'tool', text }),
+          );
+          if (goal && this.live && trusted(this.cwd) && !this.turns && !loop.running)
+            this.automation.start(m.plan, goal);
+        } finally {
+          this.locked = false;
+          this.activity();
+        }
+      } else this.automation.start(m.plan);
       return;
     }
     if (type === 'stopLoop') {
@@ -643,6 +806,28 @@ class Chat implements ActiveComposerTarget {
         },
         { label: 'ターン要約' + toggle(summary), run: () => setChatTurnSummaryEnabled(!summary) },
         { label: 'メリデメ説明' + toggle(prosCons), run: () => setChatProsConsEnabled(!prosCons) },
+        {
+          label: this.registration
+            ? 'このタブの会話間連携を切断'
+            : '会話間連携を有効にした新しい会話',
+          run: async () => {
+            if (this.registration) return this.disconnectMessaging();
+            if (!this.manager.messaging || !readSessionMessagingEnabled())
+              throw new Error(
+                'agent.sessions.messagingを有効にしてウィンドウを再読み込みしてください。',
+              );
+            const answer = await vscode.window.showWarningMessage(
+              '会話間連携を有効にした新しいタブを開きますか？',
+              {
+                modal: true,
+                detail:
+                  'このタブの名前と作業場所が同じウィンドウの他の会話に表示されます。AIは他のウィンドウを含む会話を一覧し、メッセージや質問を送信できます。連携は新しいタブだけで有効です。',
+              },
+              '新規タブで有効にする',
+            );
+            if (answer && this.live) this.manager.open(this.cwd, { kind: 'new', messaging: true });
+          },
+        },
         {
           label: '拡張機能の設定',
           run: () => vscode.commands.executeCommand('codex.controlPanel.focus'),

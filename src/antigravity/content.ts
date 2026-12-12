@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import { MAX_IMAGE_BYTES, mediaTypeForPath } from '../provider/imageRefs';
 import { SUPPORTED_MEDIA_TYPES } from '../provider/attachments';
 import { MAX_CONVERSATION_IMAGE_BYTES, record, rows, str, type Fields } from './acp';
+import type { EditSnapshot } from './restore';
 import type { Event } from './protocol';
 
 export function toolText(tool: Fields) {
@@ -44,6 +45,31 @@ export class ConversationContent {
     return this.images.length;
   }
   private total = 0;
+  private readonly edits = new Map<number, EditSnapshot>();
+  private nextEdit = 0;
+  edit(index: number) {
+    return this.edits.get(index);
+  }
+  private snapshots(tool: Fields) {
+    const refs: { index: number; path: string }[] = [];
+    for (const { type, path, oldText, newText } of rows(tool.content)) {
+      if (
+        type !== 'diff' ||
+        typeof path !== 'string' ||
+        !path ||
+        typeof oldText !== 'string' ||
+        typeof newText !== 'string' ||
+        oldText === newText ||
+        oldText.length + newText.length > 1024 * 1024
+      )
+        continue;
+      const index = ++this.nextEdit;
+      this.edits.set(index, { path, oldText, newText });
+      this.edits.delete(index - 20);
+      refs.push({ index, path });
+    }
+    return refs;
+  }
   private readonly tools = new Map<string, string>();
   constructor(private readonly post: (e: Event) => void) {}
   update(u: Fields, replay = false) {
@@ -74,10 +100,12 @@ export class ConversationContent {
       const id = str(u.toolCallId);
       if (str(u.title)) this.tools.set(id, str(u.title));
       this.post({ type: 'end' });
+      const edits = !replay && u.status !== 'failed' ? this.snapshots(u) : [];
       this.post({
         type: 'chunk',
         role: 'tool',
         text: toolText({ ...u, title: this.tools.get(id) }) || id,
+        ...(edits.length ? { edits } : {}),
       });
       for (const c of rows(u.content)) {
         const b = record(c.content);

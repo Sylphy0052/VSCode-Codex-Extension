@@ -7,6 +7,7 @@ import {
   readChatLoopEngineeringConfig,
   readWorkflowsConfig,
 } from '../config';
+import type { confirmGoal } from './goal';
 import { LoopController, normalizeLoopPlan } from '../loop/loopController';
 import {
   decideAutoHandoff,
@@ -70,8 +71,14 @@ export class Automation {
     );
   }
 
-  start(raw: unknown) {
-    const plan = normalizeLoopPlan(raw, readChatLoopEngineeringConfig());
+  start(raw: unknown, goal?: Awaited<ReturnType<typeof confirmGoal>>) {
+    const plan = normalizeLoopPlan(
+      raw,
+      readChatLoopEngineeringConfig(),
+      goal?.options,
+      goal?.advisor,
+    );
+    if (record(raw).goal && !plan?.goal) throw new Error('ゴールの判定先を確認してください。');
     if (!plan) throw new Error('継続指示と1以上の最大回数を入力してください。');
     this.loop.start(plan);
   }

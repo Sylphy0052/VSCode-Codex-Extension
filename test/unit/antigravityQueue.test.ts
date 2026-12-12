@@ -4,6 +4,7 @@ import type { ExtensionContext } from 'vscode';
 import { AntigravityChats } from '../../src/antigravity/chat';
 
 const bridge = vi.hoisted(() => ({
+  warning: vi.fn(),
   receive: vi.fn<(message: unknown) => void>(),
   postMessage: vi.fn(),
   request: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock('vscode', () => ({
   ViewColumn: { Active: 1 },
   Uri: { joinPath: () => ({ fsPath: '' }) },
   window: {
+    showWarningMessage: bridge.warning,
     registerWebviewPanelSerializer: vi.fn(),
     createWebviewPanel: () => ({
       onDidChangeViewState: vi.fn(),
@@ -36,6 +38,7 @@ vi.mock('vscode', () => ({
   },
 }));
 vi.mock('../../src/config', () => ({
+  readSessionMessagingEnabled: () => true,
   readWorkflowsConfig: () => ({ stallRepeatCount: 4 }),
   readChatSendOnConfig: () => 'enter',
   readChatRenderMarkdownConfig: () => true,
@@ -53,12 +56,14 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
       bridge.update.mockImplementation(events.update);
     }
     initialize() {
-      return {};
+      return { mcpCapabilities: { http: true } };
     }
     request = bridge.request;
+    dispose() {}
   },
 }));
 
+let manager: AntigravityChats;
 beforeEach(async () => {
   vi.clearAllMocks();
   bridge.request
@@ -68,9 +73,16 @@ beforeEach(async () => {
       models: { currentModelId: 'm', availableModels: [{ modelId: 'm', name: 'Model' }] },
     })
     .mockResolvedValue({ stopReason: 'end_turn' });
-  new AntigravityChats({ subscriptions: [], extensionUri: {} } as unknown as ExtensionContext).open(
-    'test',
+  manager = new AntigravityChats(
+    { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
+    {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      show: vi.fn(),
+    },
   );
+  manager.open('test');
   bridge.receive({ type: 'ready' });
   await vi.waitFor(() =>
     expect(bridge.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'state' })),
@@ -116,4 +128,40 @@ it('待機先頭の送信が失敗したら後続を送らず、追記前の本�
       .filter(([event]) => event.type === 'insert')
       .map(([event]) => event.text),
   ).toEqual(['A', 'B', 'C']);
+});
+
+it('連携を選んだ会話だけを登録し、受信拒否・タブ終了で送信を防ぐ', async () => {
+  const bind = vi.fn(),
+    dispose = vi.fn();
+  manager.messaging = {
+    register: vi.fn(() => ({
+      url: 'http://127.0.0.1/test',
+      bind,
+      dispose,
+      claudeConfigPath: undefined,
+    })),
+    close: vi.fn(),
+  };
+  expect(manager.messagingSessions('w')).toEqual([]);
+  expect(bridge.request.mock.calls[0]![1].mcpServers).toEqual([]);
+  bridge.request.mockResolvedValueOnce({
+    sessionId: 'linked',
+    models: { currentModelId: 'm', availableModels: [{ modelId: 'm' }] },
+  });
+  manager.open('test', { kind: 'new', messaging: true });
+  bridge.receive({ type: 'ready' });
+  await vi.waitFor(() => expect(manager.messagingSessions('w')).toHaveLength(1));
+  expect(manager.messaging.register).toHaveBeenCalledWith('antigravity');
+  expect(bridge.request.mock.calls[1]![1].mcpServers[0].name).toBe('task-messaging');
+  const id = bind.mock.calls[0]![0];
+  expect(manager.messagingSessions('w')[0]?.ref).toBe('session:antigravity:w:' + id);
+  expect((await manager.receiveMessage(id, '質問')).ok).toBe(false);
+  expect(bridge.request).toHaveBeenCalledTimes(2);
+  bridge.warning.mockResolvedValueOnce('今回だけ送信');
+  expect((await manager.receiveMessage(id, '質問')).ok).toBe(true);
+  expect(bridge.request).toHaveBeenCalledTimes(3);
+  (manager.getActiveComposerTarget() as { dispose(): void }).dispose();
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(manager.messagingSessions('w')).toEqual([]);
+  expect((await manager.receiveMessage(id, '質問')).ok).toBe(false);
 });

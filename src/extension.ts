@@ -873,7 +873,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     context.workspaceState,
   );
   context.subscriptions.push(claudeChat);
-  const antigravity = new AntigravityChats(context);
+  const antigravity = new AntigravityChats(context, log);
 
   const workflowStore = new WorkflowRunStore(context.workspaceState);
   // 統合テスト（Issue #158）だけがここへフェイクを入れる。空のままなら常に実物へ委譲
@@ -2070,6 +2070,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // この変数を読む関数として渡してある（値そのものではなく）
   sessionBridgeHolder.current = {
     listSessions: () => [
+      ...antigravity.messagingSessions(windowId),
       ...currentWindowSessions().map((session) => toSessionSummary(windowId, session, windowId)),
       ...sessionHubReader
         .getOthers()
@@ -2078,18 +2079,36 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         ),
     ],
     send: async (target, body) => {
-      const result = await controlSessionAnywhere(target, { kind: 'send', text: body });
+      if (target.provider === 'antigravity')
+        return antigravity.receiveMessage(
+          target.windowId === windowId ? target.threadId : '',
+          body,
+        );
+      const result = await controlSessionAnywhere(
+        { ...target, provider: target.provider },
+        { kind: 'send', text: body },
+      );
       return { ok: result.ok, error: result.error };
     },
     ask: async (target, question) => {
-      const result = await controlSessionAnywhere(target, { kind: 'sideQuestion', text: question });
+      if (target.provider === 'antigravity')
+        return { ok: false, error: 'Antigravityにはsend_messageを使ってください。' };
+      const result = await controlSessionAnywhere(
+        { ...target, provider: target.provider },
+        { kind: 'sideQuestion', text: question },
+      );
       return { ok: result.ok, error: result.error, questionId: result.sideQuestion?.id };
     },
     askResult: async (target, questionId) => {
-      const result = await controlSessionAnywhere(target, {
-        kind: 'sideQuestionResult',
-        sideQuestionId: questionId,
-      });
+      if (target.provider === 'antigravity')
+        return { ok: false, error: 'Antigravityのサイド質問には対応していません。' };
+      const result = await controlSessionAnywhere(
+        { ...target, provider: target.provider },
+        {
+          kind: 'sideQuestionResult',
+          sideQuestionId: questionId,
+        },
+      );
       const side = result.sideQuestion;
       if (!result.ok || side === undefined) {
         return { ok: false, error: result.error ?? '問いの進み具合を読めませんでした' };
@@ -2114,6 +2133,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       .then((host) => {
         chat.setSessionMessaging(host);
         claudeChat.setSessionMessaging(host);
+        antigravity.messaging = host;
         context.subscriptions.push({ dispose: () => void host.close() });
         log.info('セッション間メッセージングのMCPサーバを起動しました');
       })

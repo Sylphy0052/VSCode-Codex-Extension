@@ -114,13 +114,19 @@ const stopLabels: Record<string, string> = {
   failed: '送信または応答に失敗しました',
   stalled: '同じ応答が続きました',
   timedOut: '時間上限に達しました',
-  escalated: '解決できないとの申告がありました',
+  escalated: '続行には確認が必要です',
+  advised: 'Advisorが停止を推奨しました',
+  conflicted: '判定とAdvisorの意見が異なります',
 };
 
 function LoopControls({ loop, disabled }: { loop: LoopState | undefined; disabled: boolean }) {
   const [open, setOpen] = useState(false);
   const [initialPrompt, setInitial] = useState('');
   const [continuePrompt, setContinue] = useState('');
+  const [goal, setGoal] = useState(false);
+  const [purpose, setPurpose] = useState('');
+  const [criteria, setCriteria] = useState('');
+  const [constraints, setConstraints] = useState('');
   const [condition, setCondition] = useState('');
   const [maxIterations, setMax] = useState('3');
   const [duration, setDuration] = useState('');
@@ -154,31 +160,64 @@ function LoopControls({ loop, disabled }: { loop: LoopState | undefined; disable
       </div>
       {open && (
         <div class="loopPlan">
+          <div class="row" style={{ gridColumn: '1/-1' }}>
+            <label>
+              <input
+                type="checkbox"
+                checked={goal}
+                onChange={(e) => setGoal(e.currentTarget.checked)}
+              />
+              別AIで達成判定（ゴール駆動）
+            </label>
+            {goal && <span>開始前に判定先を確認します</span>}
+          </div>
           <label>
             初回指示
             <textarea
               rows={2}
               value={initialPrompt}
-              placeholder="空なら継続指示から開始"
+              placeholder={goal ? '空なら目的から開始' : '空なら継続指示から開始'}
               onInput={(e) => setInitial(e.currentTarget.value)}
             />
           </label>
-          <label>
-            継続指示
-            <textarea
-              rows={2}
-              value={continuePrompt}
-              onInput={(e) => setContinue(e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            終了条件
-            <input
-              value={condition}
-              placeholder="任意"
-              onInput={(e) => setCondition(e.currentTarget.value)}
-            />
-          </label>
+          {goal ? (
+            <>
+              <label>
+                目的
+                <textarea value={purpose} onInput={(e) => setPurpose(e.currentTarget.value)} />
+              </label>
+              <label>
+                達成条件
+                <textarea value={criteria} onInput={(e) => setCriteria(e.currentTarget.value)} />
+              </label>
+              <label>
+                制約（任意）
+                <textarea
+                  value={constraints}
+                  onInput={(e) => setConstraints(e.currentTarget.value)}
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <label>
+                継続指示
+                <textarea
+                  rows={2}
+                  value={continuePrompt}
+                  onInput={(e) => setContinue(e.currentTarget.value)}
+                />
+              </label>
+              <label>
+                終了条件
+                <input
+                  value={condition}
+                  placeholder="任意"
+                  onInput={(e) => setCondition(e.currentTarget.value)}
+                />
+              </label>
+            </>
+          )}
           <div class="row">
             <label>
               最大回数
@@ -205,7 +244,7 @@ function LoopControls({ loop, disabled }: { loop: LoopState | undefined; disable
               disabled={
                 disabled ||
                 (!!duration && (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) ||
-                !continuePrompt.trim() ||
+                (goal ? !purpose.trim() || !criteria.trim() : !continuePrompt.trim()) ||
                 !Number.isInteger(max) ||
                 max < 1 ||
                 max > 200
@@ -214,8 +253,9 @@ function LoopControls({ loop, disabled }: { loop: LoopState | undefined; disable
                 post('startLoop', {
                   plan: {
                     initialPrompt,
-                    continuePrompt,
-                    condition,
+                    ...(goal
+                      ? { goal: { purpose, acceptanceCriteria: criteria, constraints } }
+                      : { continuePrompt, condition }),
                     maxIterations: max,
                     maxDurationMinutes: minutes,
                   },
@@ -229,6 +269,24 @@ function LoopControls({ loop, disabled }: { loop: LoopState | undefined; disable
         </div>
       )}
     </>
+  );
+}
+
+function branchDraft(items: Entry[], index: number) {
+  const transcript = items
+    .slice(0, index + 1)
+    .flatMap((m) =>
+      m.type === 'chunk' && m.role !== 'tool'
+        ? [(m.role === 'user' ? '利用者' : 'Antigravity') + '\n' + m.text]
+        : [],
+    )
+    .join('\n\n');
+  const excerpt =
+    transcript.length > 90000 ? '（前半を省略）\n' + transcript.slice(-90000) : transcript;
+  return (
+    '以下は選んだ発言までの会話の記録です。添付とツール出力は含みません。\n\n' +
+    excerpt +
+    '\n\nここからの依頼\n'
   );
 }
 
@@ -425,9 +483,13 @@ function App() {
             圧縮
           </button>
         )}
+        <button disabled={disabled} onClick={() => post('personal')}>
+          個人規約・Skill
+        </button>
         <button disabled={disabled} onClick={() => post('options')}>
           その他の操作
         </button>
+        {state?.messaging && <span>会話間連携オン</span>}
         <span class="muted">{usage}</span>
       </div>
       <div
@@ -459,6 +521,23 @@ function App() {
             <div class={'item ' + m.role} key={index}>
               <div class="muted">
                 {{ agent: 'Antigravity', tool: '処理', user: 'あなた' }[m.role]}
+                {m.role !== 'tool' && (
+                  <button
+                    title="ここまでの本文を新しいタブの下書きにコピーします"
+                    disabled={disabled || busy || loop?.running}
+                    onClick={() => post('branch', { text: branchDraft(items, index) })}
+                  >
+                    ここから分岐
+                  </button>
+                )}
+                {m.edits?.map((edit) => (
+                  <button
+                    disabled={disabled || busy || loop?.running}
+                    onClick={() => post('restore', { index: edit.index })}
+                  >
+                    変更を戻す（{edit.path}）
+                  </button>
+                ))}
               </div>
               <div class="body">
                 {state?.markdown && m.role === 'agent' ? <Markdown text={m.text} /> : m.text}

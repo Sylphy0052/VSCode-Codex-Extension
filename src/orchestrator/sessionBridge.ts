@@ -13,8 +13,8 @@
  * 同じ「実体は呼び出し側が持ち、ここには薄い口だけ置く」流儀）。
  */
 
-/** セッションのプロバイダ。`src/view/sessionHub.ts`の`SharedSession.provider`と同じ2値。 */
-export type SessionProvider = 'codex' | 'claude';
+/** MCPで指定できるプロバイダ。Antigravityの宛先は同じウィンドウに限定する。 */
+export type SessionProvider = 'codex' | 'claude' | 'antigravity';
 
 /**
  * セッション宛先の接頭辞。
@@ -36,7 +36,7 @@ export interface SessionTarget {
 /**
  * 宛先表記を組み立てる: `session:<provider>:<windowId>:<threadId>`。
  *
- * `windowId`はUUID（`:`を含まない）、`provider`は2値のいずれかなので、前から2つの`:`で
+ * `windowId`はUUID（`:`を含まない）、`provider`は固定の名前なので、前から2つの`:`で
  * 割れば`threadId`に`:`が含まれていても壊れない（`parseSessionTarget`参照）。
  */
 export function formatSessionTarget(target: SessionTarget): string {
@@ -63,7 +63,7 @@ export function parseSessionTarget(
     return { kind: 'malformed' };
   }
   const provider = rest.slice(0, firstCut);
-  if (provider !== 'codex' && provider !== 'claude') {
+  if (provider !== 'codex' && provider !== 'claude' && provider !== 'antigravity') {
     return { kind: 'malformed' };
   }
   const afterProvider = rest.slice(firstCut + 1);

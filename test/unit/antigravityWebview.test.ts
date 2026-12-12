@@ -48,6 +48,17 @@ it('送信の通知が遅れても、送信直後に入力した追加指示だ�
       mode: '',
     });
 
+    receive({ type: 'chunk', role: 'agent', text: '返答' });
+    receive({ type: 'chunk', role: 'tool', text: '処理内容' });
+    receive({ type: 'sent', text: '次の質問' });
+    await vi.waitFor(() => expect(window.document.querySelectorAll('#log button')).toHaveLength(3));
+    (window.document.querySelectorAll('#log button')[1] as HTMLButtonElement).click();
+    const branch = postMessage.mock.lastCall?.[0];
+    expect(branch.type).toBe('branch');
+    expect(branch.text).toContain('最初の質問');
+    expect(branch.text).toContain('返答');
+    expect(branch.text).not.toContain('次の質問');
+    expect(branch.text).not.toContain('処理内容');
     receive({ type: 'activity', busy: true, locked: false });
     const waitButton = () =>
       Array.from(window.document.querySelectorAll('button')).find((b) => b.textContent === '待機');

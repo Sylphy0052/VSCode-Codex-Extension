@@ -13,6 +13,7 @@ export interface State {
   model: string;
   mode: string;
   cliOnly: Choice[];
+  messaging: boolean;
   fork: boolean;
   image: boolean;
   sendOn: SendOnMode;
@@ -38,6 +39,11 @@ export type Event =
       stopReason: string | undefined;
     }
   | { type: 'sent'; text: string }
-  | { type: 'chunk'; role: 'user' | 'agent' | 'tool'; text: string }
+  | {
+      type: 'chunk';
+      role: 'user' | 'agent' | 'tool';
+      text: string;
+      edits?: { index: number; path: string }[];
+    }
   | { type: 'image'; url: string; index: number }
   | { type: 'end' };
