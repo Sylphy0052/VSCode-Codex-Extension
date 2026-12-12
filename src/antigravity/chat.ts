@@ -20,6 +20,7 @@ import {
   setChatTurnSummaryEnabled,
   readChatRenderMarkdownConfig,
 } from '../config';
+import { linkReportSession, reportChat } from '../htmlReport';
 import { AttachmentBox } from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
 import { RECAP_INSTRUCTION } from '../appserver/chatSession';
@@ -121,7 +122,11 @@ function action(value: unknown): Action | undefined {
   return undefined;
 }
 type Preferences = Pick<State, 'autoHandoff' | 'autoApprove'>;
-type Continuation = Pick<State, 'model' | 'mode'> & { text: string; claim: () => boolean };
+type Continuation = Pick<State, 'model' | 'mode'> & {
+  text: string;
+  reportRequest: string | undefined;
+  claim: (sessionId: string) => boolean;
+};
 type Source = (
   | {
       kind: 'new';
@@ -566,7 +571,7 @@ class Chat implements ActiveComposerTarget {
     this.post({ type: 'state', state });
     this.post({ type: 'end' });
     if (continuation) {
-      if (continuation.claim()) {
+      if (continuation.claim(id)) {
         void this.send(
           state,
           acp,
@@ -577,6 +582,7 @@ class Chat implements ActiveComposerTarget {
             mode: continuation.mode,
           },
           'automatic',
+          continuation.reportRequest,
         ).catch((e) => {
           this.post({ type: 'insert', text: continuation.text });
           this.post({ type: 'error', text: reason(e) });
@@ -914,7 +920,7 @@ class Chat implements ActiveComposerTarget {
     });
   }
 
-  private async handoff(state: State, handoff: Handoff, manual = false) {
+  private async handoff(state: State, handoff: Handoff, manual = false, reportRequest?: string) {
     const { model, mode, autoApprove, autoHandoff } = state;
     const current = () =>
       this.live &&
@@ -933,9 +939,9 @@ class Chat implements ActiveComposerTarget {
         { modal: true, detail: handoff.text },
         '引き継ぐ',
       );
-      if (choice !== '引き継ぐ') return;
+      if (choice !== '引き継ぐ') return false;
     }
-    if (!current()) return;
+    if (!current()) return false;
     this.manager.open(this.cwd, {
       kind: 'new',
       autoHandoff,
@@ -944,8 +950,10 @@ class Chat implements ActiveComposerTarget {
         model,
         mode,
         text: handoff.text,
-        claim: () => {
+        reportRequest,
+        claim: (id) => {
           if (!current() || (!manual && this.handedOff)) return false;
+          linkReportSession('antigravity', this.sessionId, 'antigravity', id);
           if (!manual) this.handedOff = true;
           return true;
         },
@@ -955,6 +963,7 @@ class Chat implements ActiveComposerTarget {
       type: 'status',
       text: '引き継ぎ先を開きました。送信結果は新しいタブで確認してください。',
     });
+    return true;
   }
 
   private async send(
@@ -962,6 +971,7 @@ class Chat implements ActiveComposerTarget {
     acp: Acp,
     m: Extract<Action, { type: 'send' }>,
     source: 'manual' | 'queued' | 'automatic' = 'manual',
+    handoffRequest?: string,
   ) {
     check(this.cwd);
     const sessionId = this.sessionId;
@@ -973,14 +983,11 @@ class Chat implements ActiveComposerTarget {
     )
       throw new Error('モデルとモードを選択し直してください。');
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
-    const text =
-      source === 'automatic' || /^[/!#]/u.test(m.text.trimStart())
-        ? m.text
-        : appendManualSendInstructions(
-            m.text,
-            readChatProsConsConfig(),
-            readChatTurnSummaryConfig(),
-          );
+    const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
+    const reportRequest = ordinary ? m.text : handoffRequest;
+    const text = ordinary
+      ? appendManualSendInstructions(m.text, readChatProsConsConfig(), readChatTurnSummaryConfig())
+      : m.text;
     const previousImages = this.content.imageCount;
     const images = source === 'manual' ? this.box.take() : [];
     const prompt: Fields[] = [
@@ -1031,15 +1038,39 @@ class Chat implements ActiveComposerTarget {
         const success = completed && this.live && !this.stopping && !this.pendingPermissions;
         this.stopping = false;
         this.post({ type: 'end' });
+        // finishは履歴へ応答を移してから継続の要否を決める。
+        const response = this.automation.currentAnswer;
         const next = this.automation.finish(
           success,
           state.autoHandoff && !this.handedOff && !this.queue.length,
         );
+        const record = () => {
+          if (
+            success &&
+            !this.queue.length &&
+            this.automation.canSendQueued &&
+            !this.automation.loop.running &&
+            reportRequest !== undefined
+          ) {
+            // ACPには復元可能なターン番号がない。実送信の完了時だけIDを発行し、
+            // 履歴再生や画面更新では報告しない。
+            reportChat({
+              provider: 'antigravity',
+              sessionId,
+              turnId: randomUUID(),
+              request: reportRequest,
+              response,
+            });
+          }
+        };
+        if (!next) record();
         this.continueQueue(state, acp, success);
         if (next)
-          void this.handoff(state, next).catch((e) =>
-            this.post({ type: 'error', text: reason(e) }),
-          );
+          void this.handoff(state, next, false, reportRequest)
+            .then((started) => {
+              if (!started && this.live && !this.turns && next.isCurrent()) record();
+            })
+            .catch((e) => this.post({ type: 'error', text: reason(e) }));
       }
       this.activity();
     }

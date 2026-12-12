@@ -311,6 +311,7 @@ import {
   describeProfile,
 } from './handoffTrace';
 import { appendHandoffLog } from './handoffLog';
+import { linkReportSession } from '../htmlReport';
 import { reportWorkHistoryHandoff } from './workHistoryRecorder';
 import {
   applyHandoffReflexThresholds,
@@ -2055,6 +2056,8 @@ export class ClaudeChatViewManager
         );
         try {
           // 引き継ぎ元がhandoffプロンプトを出していれば、その本文だけを渡す（Issue #1354）
+          this.prepareHandoffReport(newEntry, promptText, replay?.requests);
+          linkReportSession('claude', sessionId, 'claude', newSessionId);
           this.dispatch(newEntry, promptText);
         } catch (e) {
           // 標準入力への書き込みで投げるため、初回プロンプトは届いていない。届いていない
@@ -2472,6 +2475,9 @@ export class ClaudeChatViewManager
       return;
     }
     const wasOn = entry.session.getState().autoReply;
+    if (wasOn && reason !== 'stopMarker' && reason !== 'reflexCompleted') {
+      entry.pendingHtmlReport = undefined;
+    }
     entry.session.setAutoReply(false);
     entry.autoReplyTurnCount = 0;
     entry.autoReplyHistory = [];
@@ -4944,6 +4950,7 @@ export class ClaudeChatViewManager
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
     this.maybeAutoReply(entry, state, turnFinished);
+    this.observeHtmlReport(entry, turnFinished, this.isTaskManagedThread);
     this.observeOrdinaryCloseHint(
       entry,
       turnFinished,
