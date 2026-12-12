@@ -83,11 +83,16 @@ export async function readTailText(
   }
   const handle = await open(path, 'r');
   try {
-    const buf = Buffer.alloc(maxBytes);
-    const { bytesRead } = await handle.read(buf, 0, maxBytes, size - maxBytes);
-    const text = buf.subarray(0, bytesRead).toString('utf8');
-    const nl = text.indexOf('\n');
-    return nl < 0 ? '' : text.slice(nl + 1);
+    // 読み始めの直前1バイトも読む。それが改行なら読み始めが行頭なので先頭行を捨てない
+    const buf = Buffer.alloc(maxBytes + 1);
+    const { bytesRead } = await handle.read(buf, 0, maxBytes + 1, size - maxBytes - 1);
+    const bytes = buf.subarray(0, bytesRead);
+    if (bytes[0] === 0x0a) {
+      return bytes.subarray(1).toString('utf8');
+    }
+    const nl = bytes.indexOf(0x0a);
+    // 改行バイトで切るので、多バイト文字の途中で切れた先頭は捨てる側に入る
+    return nl < 0 ? '' : bytes.subarray(nl + 1).toString('utf8');
   } finally {
     await handle.close();
   }

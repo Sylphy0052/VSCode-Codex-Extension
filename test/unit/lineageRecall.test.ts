@@ -223,7 +223,14 @@ describe('recallLineage', () => {
   });
 
   it('2MiBを超えるsessionリンクは末尾だけを読み、読める行が残る', async () => {
-    await recordHandoffLinks(dir, { provider: 'claude', parent: 'big-a', child: 'big-b', at: 1 });
+    await appendSessionLink(dir, 'big-a', {
+      kind: 'msgOut',
+      at: 1,
+      msgKind: 'message',
+      peer: 'session:headline',
+      preview: 'p',
+      bodyBytes: 1,
+    });
     const path = sessionLinksPath(dir, 'big-a')!;
     await appendFile(path, `${'x'.repeat(3 * 1024 * 1024)}\n`);
     await appendSessionLink(dir, 'big-a', {
@@ -236,6 +243,8 @@ describe('recallLineage', () => {
     });
     const r = await recallLineage(dir, { callerSessionId: 'big-a' });
     expect(r.ok).toBe(true);
+    expect(r.text).toContain('session:z');
+    expect(r.text).not.toContain('headline');
   });
 
   it('申し送りmdのフォールバックは別セッションの前方一致を拾わない', async () => {

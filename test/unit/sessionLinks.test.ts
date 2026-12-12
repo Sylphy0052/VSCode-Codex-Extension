@@ -13,6 +13,7 @@ import {
   isValidSessionId,
   readHandoffIn,
   readSessionLinks,
+  readTailText,
   recordHandoffLinks,
   recordMessageLink,
   sessionLinksPath,
@@ -79,6 +80,24 @@ describe('sessionLinks', () => {
     const out = await readSessionLinks(dir, 'iss-p');
     expect(out[0]).toMatchObject({ kind: 'handoffOut', child: 'iss-c' });
     expect((out[0] as { issues?: string[] }).issues).toBeUndefined();
+  });
+
+  it('readTailTextは先頭の欠けた行を捨て、末尾の行と多バイト文字を壊さず残す', async () => {
+    const p = join(dir, 'tail.txt');
+    await writeFile(p, 'AAAA\nBBBB\nCCCC\n');
+    // 末尾10バイト: 'BBBB\nCCCC\n'の手前の改行がちょうど読み始めの直前なので先頭行は捨てない
+    expect(await readTailText(p, 10)).toBe('BBBB\nCCCC\n');
+    // 途中から読み始めるときは欠けた先頭行を捨てる
+    expect(await readTailText(p, 8)).toBe('CCCC\n');
+    expect(await readTailText(p, 7)).toBe('CCCC\n');
+    // 多バイト文字の途中で切れても置換文字は混ざらない
+    await writeFile(p, 'あいう\nえお\n');
+    const out = await readTailText(p, 10);
+    expect(out).toBe('えお\n');
+    expect(out).not.toContain('�');
+    // 改行が1つも無いときは空
+    await writeFile(p, 'x'.repeat(100));
+    expect(await readTailText(p, 10)).toBe('');
   });
 
   it('1行の上限を超える記録は書かない', async () => {
@@ -242,12 +261,16 @@ describe('backfillHandoffLinksFromWorkHistory', () => {
 
   it('書込みに失敗した回は完了日を進めない', async () => {
     await history([{ at: Date.UTC(2026, 10, 28), parent: 'f1', child: 'f2' }]);
-    // 記録の置き場がファイルで塞がれていて、どの行も書けない
-    await mkdir(join(dir, 'handoff'), { recursive: true });
-    await writeFile(join(dir, 'handoff', 'sessions'), 'x');
-    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(0);
-    await rm(join(dir, 'handoff', 'sessions'));
-    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(2);
+    // 子の記録ファイルだけがディレクトリで塞がれ、追記は失敗するが完了日は書ける状態
+    const blocked = join(dir, 'handoff', 'sessions', 'f2.jsonl');
+    await mkdir(blocked, { recursive: true });
+    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(1);
+    await expect(
+      readFile(join(dir, 'handoff', 'sessions', 'work-history-backfill.json'), 'utf8'),
+    ).rejects.toThrow();
+    await rm(blocked, { recursive: true });
+    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(1);
+    expect(await readSessionLinks(dir, 'f2')).toHaveLength(1);
   });
 
   it('作り直しは後の子が正で、再実行しても前の子を足し直さない', async () => {
