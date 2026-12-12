@@ -52,6 +52,15 @@ it.each(['codex', 'antigravity'] as const)(
         expect.objectContaining({ reveal: true, selected: expect.any(String) }),
       );
     }
+    if (provider === 'antigravity') {
+      // 再読込は選択を残して購読と表示を消す。ACPは終了していない。
+      host.receive({ action: 'reload', seq: 1 });
+      expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ output: '' }));
+      expect(await open()).toEqual({ kind: 'terminal' });
+      expect(post).toHaveBeenLastCalledWith(
+        expect.objectContaining({ reveal: true, subscribed: false, output: '履歴1' }),
+      );
+    }
     original.dispose();
     register(2);
     post.mockClear();

@@ -91,8 +91,10 @@ export class MissionControlConversations {
         // 購読済みなら選び直さない。切替時も開始・再開・送信は実行しない。
         if (this.selected?.entry !== entry) {
           this.leave(entry);
-          this.selected = { entry, output: live.history() };
+          this.selected = { entry, output: '' };
         }
+        // 再読込や購読解除で選択だけ残った場合も、復帰時点の発話を表示する。
+        if (!this.selected.subscription) this.selected.output = live.history();
         this.publish(true);
       },
     };
