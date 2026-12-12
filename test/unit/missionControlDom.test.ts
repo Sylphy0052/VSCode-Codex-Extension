@@ -410,6 +410,118 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     pendingCount: 0,
   };
 
+  it('共通画面では購読した行のキーだけでGitを開き、同じIDの別行を選んだ時点で閉じる', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: snapshot([]) });
+    const entries = ['a', 'b'].map((key) => ({
+      key,
+      target: {
+        provider: 'antigravity',
+        sessionId: 'same',
+        windowId: 'w1',
+        rootId: '/w/' + key,
+        accountRef: 'account',
+        environmentId: 'local',
+        generation: 1,
+      },
+      revision: 1,
+      capabilities: {},
+    }));
+    const view = {
+      type: 'conversations',
+      version: 1,
+      seq: 0,
+      entries,
+      selected: 'a',
+      subscribed: false,
+    };
+    deliver(view);
+    await tick();
+    const doc = window.document;
+    const open = () =>
+      [...doc.querySelectorAll<HTMLButtonElement>('details button')].find(
+        (button) => button.textContent === 'Gitを開く',
+      );
+    expect(open()).toBeUndefined();
+    deliver({ ...view, version: 2, subscribed: true });
+    await tick();
+    open()?.click();
+    await tick();
+    const request = posted.find((m) => m.type === 'gitChange');
+    expect(request).toEqual({
+      type: 'gitChange',
+      conversationKey: 'a',
+      seq: expect.any(Number),
+      request: { action: 'read' },
+    });
+    expect(doc.querySelector('.git-panel')).not.toBeNull();
+    const select = doc.querySelector<HTMLSelectElement>('[aria-label="接続する会話"]')!;
+    select.value = 'b';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await tick();
+    expect(doc.querySelector('.git-panel')).toBeNull();
+    deliver({ type: 'reply', seq: request?.seq, ok: false, error: '古い確認' });
+    await tick();
+    expect(doc.body.textContent).not.toContain('古い確認');
+  });
+
+  it('Git画面は差分を確認してから実行でき、同じIDの別接続へ移ると確認を引き継がない', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    const other = { ...runningSession, key: 's2', provider: 'claude', cwdFull: '/w/other' };
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession, other] } });
+    await tick();
+    const doc = window.document;
+    const open = () =>
+      [...doc.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent === 'Gitを開く')
+        ?.click();
+    const last = () => posted.filter((m) => m.type === 'gitChange').at(-1);
+    open();
+    await tick();
+    expect(last()).toMatchObject({
+      provider: 'codex',
+      threadId: 't1',
+      request: { action: 'read' },
+    });
+    const git = {
+      root: '/w/app',
+      repository: '/w/app',
+      branch: 'topic',
+      head: 'abcdef',
+      branches: ['topic'],
+      staged: [],
+      unstaged: [{ status: 'M', path: 'same', partial: true }],
+      token: 'read',
+    };
+    deliver({ type: 'reply', seq: last()?.seq, ok: true, git });
+    await tick();
+    doc.querySelector<HTMLButtonElement>('.git-file')?.click();
+    await tick();
+    const selection = { op: 'stage', index: 0 };
+    expect(last()?.request).toEqual({ action: 'preview', token: 'read', selection });
+    deliver({
+      type: 'reply',
+      seq: last()?.seq,
+      ok: true,
+      git: { ...git, token: 'preview', preview: { selection, diff: '+<img>' } },
+    });
+    await tick();
+    expect(doc.querySelector('.git-panel pre')?.textContent).toBe('+<img>');
+    expect(doc.querySelector('.git-panel')?.textContent).toContain('部分ステージ済み');
+    doc.querySelector<HTMLElement>('[data-row="s:s2"]')?.click();
+    await tick();
+    expect(doc.querySelector('.git-panel')).toBeNull();
+    open();
+    await tick();
+    expect(last()).toMatchObject({
+      provider: 'claude',
+      threadId: 't1',
+      request: { action: 'read' },
+    });
+  });
+
   it('送信キューは一覧の外から↓で先頭へ入り、先頭が送られて繰り上がってもフォーカスが残る（Issue #2158のレビュー）', async () => {
     const { window, posted, deliver } = boot();
     await tick();

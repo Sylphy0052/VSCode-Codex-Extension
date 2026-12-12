@@ -17,8 +17,10 @@ import {
   ReviewSection,
   SideQuestionForm,
 } from './extras';
+import { GitPanel } from './gitPanel';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
+import { ConversationControls } from './conversationControls';
 import { McHeader, PrefsDialog, SaveFilterDialog, UsageDialog } from './globalPanels';
 import { UsageHistoryDialog } from './usageHistory';
 import { WorkUnitsDialog } from './workUnits';
@@ -628,8 +630,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const watchTarget = tab === 'sessions' ? detailTarget : undefined;
   const watchKey = watchTarget === undefined ? undefined : targetKey(watchTarget);
   const watchingSessionDetail = watchTarget !== undefined && selectedSession !== undefined;
-  useEffect(() => {
-    bridge.watch(watchTarget, watchingSessionDetail);
+  useLayoutEffect(() => {
+    if (snapshot) bridge.watch(watchTarget, watchingSessionDetail);
   }, [watchKey, watchingSessionDetail]);
   useEffect(() => {
     const off = bridge.onLiveTurns((live) => {
@@ -1797,6 +1799,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               </button>
             </div>
             <section class="section" aria-label="Inbox">
+              <ConversationControls bridge={bridge} />
               <h2 class="pane-title">
                 Inbox（{String(pending.length + resumable.length)}）
                 {pending.length > 0 ? (
@@ -2293,6 +2296,68 @@ function EmptyGuide(props: { filtered: boolean }): JSX.Element {
   );
 }
 
+function SessionGitCounts({ session }: { session: McSession }): JSX.Element {
+  const [open, setOpen] = useState<'changes' | 'commits'>();
+  const counts = session.gitCounts;
+  if (!counts) return <span class="row-sub">Git情報を取得中…</span>;
+  const reason = {
+    outside: '許可範囲内にGit作業ツリーがありません',
+    failed: 'Git取得失敗',
+    unconfigured: '追跡先なし',
+    unborn: '初回コミット前',
+    detached: 'HEAD切り離し中',
+    available: '',
+  }[counts.upstreamState];
+  const items =
+    open === 'changes' ? counts.changedPaths : open === 'commits' ? counts.commits : undefined;
+  const total = open === 'changes' ? counts.changedCount : counts.ahead;
+  return (
+    <div
+      class="row-sub row-git"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+      }}
+    >
+      {counts.changedCount === undefined ? (
+        '未コミット 取得不能'
+      ) : (
+        <button
+          type="button"
+          aria-expanded={open === 'changes'}
+          onClick={() => setOpen(open === 'changes' ? undefined : 'changes')}
+        >
+          未コミット {counts.changedCount}ファイル{counts.changesStale ? '（前回）' : ''}
+        </button>
+      )}
+      {counts.ahead === undefined ? (
+        <span>未送信 取得不能（{reason}）</span>
+      ) : (
+        <button
+          type="button"
+          aria-expanded={open === 'commits'}
+          onClick={() => setOpen(open === 'commits' ? undefined : 'commits')}
+        >
+          未送信 {counts.ahead}コミット
+        </button>
+      )}
+      <time title={new Date(counts.checkedAt).toLocaleString()}>
+        {new Date(counts.checkedAt).toLocaleTimeString()}
+      </time>
+      {items && (
+        <div class="git-list">
+          {items.length === 0 ? '該当なし' : items.map((item) => <div key={item}>{item}</div>)}
+          {total !== undefined && total > items.length && (
+            <div>
+              先頭{items.length}件を表示（全{total}件）
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SessionRow(props: {
   session: McSession;
   /** 目的の1文要約（Issue #2172）。似た要約が並ぶときはブランチ名が付いている。 */
@@ -2366,6 +2431,7 @@ function SessionRow(props: {
           {session.lastOutput}
         </span>
       )}
+      <SessionGitCounts key={session.cwdFull} session={session} />
       <span class="row-sub" title={session.cwdFull}>
         {session.cwdLabel}
         {session.isCurrentWindow ? ' · このウィンドウ' : ' · 別ウィンドウ'}
@@ -2629,6 +2695,9 @@ function SessionDetail(props: {
             ))}
           </div>
         </div>
+      )}
+      {session.isCurrentWindow && (
+        <GitPanel key={session.key} session={session} bridge={props.bridge} />
       )}
       <ReviewList session={session} bridge={props.bridge} onToast={props.onToast} />
       <SessionSettingsPanel session={session} bridge={props.bridge} onToast={props.onToast} />

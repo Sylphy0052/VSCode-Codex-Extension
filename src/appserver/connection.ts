@@ -122,9 +122,7 @@ export class AppServerConnection {
 
   /** 起動と初期化。多重呼び出しは同じ処理を共有する。 */
   async ensureStarted(): Promise<void> {
-    if (this.proc !== undefined) {
-      return;
-    }
+    // 別の会話が初期化中なら、同じハンドシェイクの完了を待つ。
     this.starting ??= this.start();
     try {
       await this.starting;
@@ -358,7 +356,7 @@ export class AppServerConnection {
       this.pending.set(id, (message) => {
         clearTimeout(timer);
         if (message.error !== undefined) {
-          reject(new Error(message.error.message));
+          reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
           return;
         }
         resolve(message);

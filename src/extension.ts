@@ -120,6 +120,7 @@ import { purgeRoadmapRunSavedData } from './orchestrator/roadmapRunPurge';
 import { purgeLegacyProgramState } from './orchestrator/programStatePurge';
 import { WorkflowRunStore } from './orchestrator/runStore';
 import { TaskRunStore } from './orchestrator/taskRunStore';
+import { setupHtmlReport } from './view/htmlReportMenu';
 import { WorkflowRunner, nodeWorkflowFilePort } from './orchestrator/runner';
 import { RunNotesStore } from './orchestrator/runNotes';
 import { nodeRunNotesFileSystem } from './orchestrator/nodeRunNotesFileSystem';
@@ -194,6 +195,7 @@ import {
 } from './util/editorSelection';
 import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
+import { UnreadNotifications } from './view/unreadNotifications';
 import { AntigravityChats } from './antigravity/chat';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
@@ -268,6 +270,7 @@ import {
   MISSION_CONTROL_OPEN_COMMAND,
   MissionControlViewManager,
 } from './view/missionControlView';
+import { GitChangeController } from './view/missionControlGitChange';
 import { withSafeGitConfig } from './view/missionControlGit';
 import { ReviewTracker } from './view/missionControlReview';
 import {
@@ -879,6 +882,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   );
   context.subscriptions.push(claudeChat);
   const antigravity = new AntigravityChats(context, log);
+  const reportTarget = setupHtmlReport(context, home, chat, claudeChat, antigravity, taskRunStore);
 
   const workflowStore = new WorkflowRunStore(context.workspaceState);
   // 統合テスト（Issue #158）だけがここへフェイクを入れる。空のままなら常に実物へ委譲
@@ -1129,6 +1133,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
 
   // このウィンドウ（拡張ホストの起動）の識別子。セッション統括（下の`sessionHubRootDir`）で使うため先に作る
   const windowId = generateWindowId();
+  const unread = new UnreadNotifications(windowId);
+  chat.unreadNotifications = unread;
+  claudeChat.unreadNotifications = unread;
+  antigravity.unreadNotifications = unread;
+  context.subscriptions.push(
+    vscode.commands.registerCommand('agent.attention.openUnread', () =>
+      unread.openUnread(windowId),
+    ),
+  );
   // task runの質問をsession-hubへ公開する口（Issue #2135）。実体は`setupTaskRun`が入れる
   const taskRunPendingHolder: { current?: TaskRunPendingPort | undefined } = {};
   // Mission ControlのRunsタブ（Issue #2150）の口。実体は`setupTaskRun`が入れる
@@ -1137,6 +1150,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // オーケストレータモード（Issue #1505）
   context.subscriptions.push(
     ...setupTaskRun({
+      reportTarget,
       store: taskRunStore,
       windowId,
       pendingPort: taskRunPendingHolder,
@@ -2255,6 +2269,38 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   ];
   const missionControlHost = createMissionControlHost({
     review: missionControlReview,
+    gitScreen: {
+      controller: new GitChangeController(nodeGitCommandRunner, (root) =>
+        vscode.workspace.textDocuments.some(
+          (doc) =>
+            doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
+        ),
+      ),
+      resolve: (target) => {
+        if (!vscode.workspace.isTrusted || target.windowId !== windowId) return undefined;
+        if ('sessionId' in target) {
+          // ClaudeのrootIdは不透明な登録ID。通常タブが起動したプロセスのcwdだけを使う。
+          // CodexとACPは登録時の作業フォルダーをそのままrootIdにしている。
+          const session =
+            target.provider === 'claude'
+              ? claudeChat.gitSession(target.sessionId)
+              : { cwd: target.rootId, session: target };
+          if (
+            !session ||
+            !vscode.workspace.workspaceFolders?.some(
+              ({ uri }) => uri.scheme === 'file' && uri.fsPath === session.cwd,
+            )
+          )
+            return undefined;
+          return target.provider === 'codex'
+            ? { ...session, verify: () => chat.matchesThreadRoot(target.sessionId, session.cwd) }
+            : session;
+        }
+        if (target.provider === 'codex') return chat.gitSession(target.threadId);
+        if (target.provider === 'claude') return claudeChat.gitSession(target.threadId);
+        return undefined;
+      },
+    },
     git: withSafeGitConfig(nodeGitCommandRunner),
     windowId,
     resumable: missionControlResumable,
@@ -2263,7 +2309,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       (provider === 'codex' ? chat : claudeChat).openThread(threadId, title, cwd),
     runningTurnCount: () =>
       currentWindowManagedSessions().filter((session) => isRunningTurn(session.activity)).length,
-    showMissionControl: () => missionControl.show(),
+    showMissionControl: () => showMissionControl(),
     log,
   });
   context.subscriptions.push(
@@ -2691,6 +2737,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
     () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
   );
+  antigravity.registerConversations(missionControl, windowId);
+  context.subscriptions.push(
+    claudeChat.registerConversations(missionControl.conversations, windowId),
+  );
   // 利用枠と、MCから変えられる設定（Issue #2162）が変わったら画面へ反映する。設定はMCの外
   // （設定エディタ・別ウィンドウ）で変わることもある
   context.subscriptions.push(
@@ -2752,8 +2802,26 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // （実際の書き込みはWriter側でまとめる）
     sessionHubWriter.requestWrite();
   };
+  // CORE（#2384）と並行して統合する。登録口のない版ではCLIを起動しない。
+  function registerCodexConversations(): void {
+    if (!vscode.workspace.isTrusted || !('conversations' in missionControl) || !codex.locate().ok)
+      return;
+    const host = missionControl.conversations as Parameters<
+      typeof chat.conversations.registerRoots
+    >[0];
+    void chat.conversations
+      .registerRoots(host, workspaceFolderPaths, windowId, vscode.env.remoteName ?? 'local')
+      .catch(() => log.warn('共通画面にCodexの会話を登録できませんでした'));
+  }
+  function showMissionControl(): void {
+    missionControl.show();
+    registerCodexConversations();
+  }
   context.subscriptions.push(
     forgeHub,
+    vscode.workspace.onDidChangeWorkspaceFolders(({ removed }) => {
+      for (const folder of removed) chat.conversations.removeRoot(folder.uri.fsPath);
+    }),
     sessionHubReader,
     sessionHubRequestWatcher,
     { dispose: () => void sessionHubWriter.dispose() },
@@ -2765,12 +2833,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       missionControl.refresh();
     }),
     missionControl,
-    vscode.commands.registerCommand(MISSION_CONTROL_OPEN_COMMAND, () => missionControl.show()),
+    vscode.commands.registerCommand(MISSION_CONTROL_OPEN_COMMAND, showMissionControl),
     vscode.commands.registerCommand(MISSION_CONTROL_CLOSE_COMMAND, () => missionControl.close()),
     // Reload後にタブを復元する（Issue #2136）
     vscode.window.registerWebviewPanelSerializer(MissionControlViewManager.viewType, {
       deserializeWebviewPanel: (panel: vscode.WebviewPanel) => {
         missionControl.restore(panel);
+        registerCodexConversations();
         return Promise.resolve();
       },
     }),
@@ -3227,7 +3296,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     vscode.commands.registerCommand('agent.workflows.stop', () => stopWorkflow(workflowRunner)),
     vscode.commands.registerCommand('agent.workflows.view', () => workflowView.show()),
     // 旧セッション統括ページ（Issue #2138で廃止）のコマンドは、Mission Controlを開く別名として残す
-    vscode.commands.registerCommand('agent.sessionKanban', () => missionControl.show()),
+    vscode.commands.registerCommand('agent.sessionKanban', showMissionControl),
     vscode.commands.registerCommand('agent.forgeHub', (providerHint?: unknown) =>
       forgeHub.show(providerHint === 'claude' ? 'claude' : 'codex'),
     ),

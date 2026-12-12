@@ -48,4 +48,5 @@ export type Event =
       edits?: { index: number; path: string }[];
     }
   | { type: 'image'; url: string; index: number }
-  | { type: 'end' };
+  | { type: 'end'; operationId?: string }
+  | { type: 'showUnread'; requestId: number; row: { kind: 'end'; id: string } };
