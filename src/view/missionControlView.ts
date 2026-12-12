@@ -156,10 +156,16 @@ export class MissionControlViewManager implements vscode.Disposable {
   readonly conversations = new MissionControlConversations(
     (view) => {
       void this.panel?.webview.postMessage(view);
+      const id = view.approvalId;
+      if (id !== this.lastApprovalId) {
+        this.lastApprovalId = id;
+        this.refresh();
+      }
     },
     () => this.log.warn('Mission Control: 会話の購読を解除できませんでした'),
   );
   private readonly panelDisposables: vscode.Disposable[] = [];
+  private lastApprovalId: string | undefined;
   private dirty = false;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
   private lastPostAt = 0;

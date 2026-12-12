@@ -1,3 +1,4 @@
+import type { RefObject } from 'preact';
 import { useLayoutEffect, useState } from 'preact/hooks';
 import type {
   ConversationFailure,
@@ -36,7 +37,13 @@ function targetLabel(t: ConversationTarget): string {
   ].join(' / ');
 }
 
-export function ConversationControls({ bridge }: { bridge: Bridge }) {
+export function ConversationControls({
+  bridge,
+  rejectionRef,
+}: {
+  bridge: Bridge;
+  rejectionRef: RefObject<HTMLButtonElement | null>;
+}) {
   const channel = bridge.conversations;
   const [, update] = useState(0);
   useLayoutEffect(() => channel.subscribe(() => update((n) => n + 1)), [channel]);
@@ -52,6 +59,8 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
       <button
         type="button"
         class="btn"
+        key={feature === 'reject' ? (view.approvalId ?? feature) : feature}
+        ref={feature === 'reject' ? rejectionRef : null}
         disabled={channel.busy || !!reason || (feature === 'send' && !channel.draft.trim())}
         onClick={() =>
           channel.dispatch({

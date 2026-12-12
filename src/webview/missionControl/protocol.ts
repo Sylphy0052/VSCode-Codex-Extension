@@ -51,6 +51,8 @@ export type McAnswerMode = 'decision' | 'choices' | 'text';
 
 /** Inboxの1行。`PendingItem`から、画面に要る分だけを持つ。 */
 export interface McPendingItem {
+  /** COREで購読中の項目だけが持つ。従来のセッション操作の宛先には使わない。 */
+  conversationKey?: string;
   id: string;
   kind: McPendingKind;
   windowId: string;
@@ -805,6 +807,7 @@ export interface McConversationView {
   subscribed: boolean;
   running: boolean;
   approval: boolean;
+  approvalId?: string | undefined;
   output: string;
 }
 

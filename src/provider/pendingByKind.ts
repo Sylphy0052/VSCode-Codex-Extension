@@ -2,12 +2,13 @@ import { formatSessionTarget, type SessionTarget } from '../orchestrator/session
 import { sameConversationTarget, type ConversationTarget } from './conversation';
 
 // 既存の共有一覧はSessionTargetだけを持つ。BASEの対象と部分一致させない。
-type Target = ConversationTarget | SessionTarget;
+type Target = ConversationTarget | (SessionTarget & { conversationKey?: string });
 
 function sameTarget(a: Target, b: Target): boolean {
   if ('sessionId' in a) return 'sessionId' in b && sameConversationTarget(a, b);
   return (
     !('sessionId' in b) &&
+    a.conversationKey === b.conversationKey &&
     a.provider === b.provider &&
     a.windowId === b.windowId &&
     a.threadId === b.threadId
@@ -16,6 +17,7 @@ function sameTarget(a: Target, b: Target): boolean {
 
 interface Request {
   kind: string;
+  conversationKey?: string;
   requestId?: string | undefined;
   id: string;
   payload?: { requestId?: string | undefined };
@@ -29,7 +31,10 @@ export function pendingIdentity(
   item: Request & (SessionTarget | { session: SessionTarget }),
 ): string {
   const target = 'session' in item ? item.session : item;
-  return JSON.stringify([formatSessionTarget(target), pendingRequestKey(item)]);
+  return JSON.stringify([
+    item.conversationKey ?? formatSessionTarget(target),
+    pendingRequestKey(item),
+  ]);
 }
 
 /** 所有側の未処理一覧から毎回作り直す。回答・取消・失効で消えた要求を持ち越さない。 */

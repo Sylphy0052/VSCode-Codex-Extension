@@ -11,6 +11,7 @@ import {
   type ConversationState,
   type ConversationTarget,
 } from '../provider/conversation';
+import type { PendingItem } from './pendingItem';
 import type { McConversationView } from '../webview/missionControl/protocol';
 
 interface Entry {
@@ -26,7 +27,7 @@ interface Selection {
   subscription?: string;
   turn?: string;
   interrupted?: Set<string>;
-  approval?: string;
+  approval?: { id: string; createdAt: number };
   lastEvent?: number;
   output: string;
 }
@@ -48,7 +49,7 @@ function operation(s: Selection, m: Record<string, unknown>): ConversationReques
       }
       break;
     case 'reject':
-      if (s.approval) return { ...base, feature: 'reject', payload: { approvalId: s.approval } };
+      if (s.approval) return { ...base, feature: 'reject', payload: { approvalId: s.approval.id } };
       break;
     case 'interrupt':
       if (s.turn) return { ...base, feature: 'interrupt', payload: { turnId: s.turn } };
@@ -124,6 +125,26 @@ export class MissionControlConversations {
     this.seq = 0;
   }
 
+  /** Claudeは質問もapprovalで通知する。種別が確定したチャット側の一覧だけを使う。 */
+  pendingApproval(): (PendingItem & { conversationKey: string }) | undefined {
+    const s = this.selected;
+    if (!s?.subscription || !s.approval) return undefined;
+    const { provider, windowId, sessionId, rootId } = s.entry.state.target;
+    if (provider === 'claude') return undefined;
+    const { id, createdAt } = s.approval;
+    return {
+      conversationKey: s.entry.key,
+      session: { provider, windowId, threadId: sessionId },
+      cwd: rootId,
+      id,
+      createdAt,
+      kind: 'toolApproval',
+      title: `${provider === 'codex' ? 'Codex' : 'Antigravity'} · ${sessionId}`,
+      payload: { requestId: id, summary: '会話の接続で操作の承認を待っています' },
+      answer: 'decision',
+    };
+  }
+
   publish(): void {
     const s = this.selected;
     this.post({
@@ -143,6 +164,7 @@ export class MissionControlConversations {
       subscribed: !!s?.subscription,
       running: !!s?.turn,
       approval: !!s?.approval,
+      approvalId: s?.entry.state.target.provider === 'claude' ? undefined : s?.approval?.id,
       output: s?.output ?? '',
     });
   }
@@ -353,7 +375,9 @@ export class MissionControlConversations {
         }
         break;
       case 'approval':
-        s.approval = event.approvalId;
+        if (s.approval?.id !== event.approvalId) {
+          s.approval = { id: event.approvalId, createdAt: Date.now() };
+        }
         break;
     }
     this.publish();

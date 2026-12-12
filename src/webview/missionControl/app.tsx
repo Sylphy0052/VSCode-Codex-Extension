@@ -179,19 +179,20 @@ const PROVIDER_FILTERS: ReadonlyArray<[McProviderFilter, string]> = [
 type Loadable<T> =
   { status: 'loading' } | { status: 'ok'; value: T } | { status: 'error'; error: string };
 
-// 旧セッションの操作経路にはAntigravityを渡さない。
+// COREの承認と共有一覧のAntigravityは旧セッションの操作先にできない。
 function canControl(item: McPendingItem): item is McPendingItem & McTarget {
-  return item.provider !== 'antigravity';
+  return item.provider !== 'antigravity' && !item.conversationKey;
 }
 
 function targetKey(target: McTarget | McPendingItem): string {
+  if ('conversationKey' in target && target.conversationKey) return target.conversationKey;
   return `${target.windowId}|${target.provider}|${target.threadId}`;
 }
 
-function antigravitySessions(pending: readonly McPendingItem[]): McPendingItem[] {
+function pendingOnlySessions(pending: readonly McPendingItem[]): McPendingItem[] {
   const rows = new Map<string, McPendingItem>();
   for (const item of pending) {
-    if (item.provider === 'antigravity' && !rows.has(targetKey(item))) {
+    if (!canControl(item) && !rows.has(targetKey(item))) {
       rows.set(targetKey(item), item);
     }
   }
@@ -351,6 +352,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [toast, setToast] = useState('');
   const searchRef = useRef<HTMLInputElement | null>(null);
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const rejectionRef = useRef<HTMLButtonElement>(null);
   const formKeys: FormKeysRef = useRef(null);
   const conversationKeys: ConversationKeysRef = useRef(null);
   const composerKeys: ComposerKeysRef = useRef(null);
@@ -465,9 +467,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   );
   const selectedItem = pending.find((item) => pendingRowId(item) === selected);
   const selectedPending = selectedItem && canControl(selectedItem) ? selectedItem : undefined;
-  const filteredAntigravity = useMemo(() => antigravitySessions(pending), [pending]);
-  const antigravityRows =
-    !filter.activity || filter.activity === 'approvalPending' ? filteredAntigravity : [];
+  const filteredPendingOnly = useMemo(() => pendingOnlySessions(pending), [pending]);
+  const pendingOnlyRows =
+    !filter.activity || filter.activity === 'approvalPending' ? filteredPendingOnly : [];
   const selectedResume = resumable.find((item) => resumeRowId(item) === selected);
   const selectedSession =
     selectedPending === undefined
@@ -999,6 +1001,28 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         query: '',
         repoKey: item.repoKey === prev.repoKey ? prev.repoKey : undefined,
       }));
+    }
+    if (item.conversationKey) {
+      const { view, busy } = bridge.conversations;
+      const button = rejectionRef.current;
+      const controls = button?.closest('details');
+      if (
+        busy ||
+        !view?.subscribed ||
+        view.selected !== item.conversationKey ||
+        view.approvalId !== item.id ||
+        !button ||
+        !controls
+      ) {
+        bridge.refreshSnapshot();
+        return;
+      }
+      setPaneFocus('list');
+      controls.open = true;
+      button.focus();
+      button.scrollIntoView({ block: 'nearest' });
+      setSelected(pendingRowId(item));
+      return;
     }
     if (!canControl(item)) {
       bridge.refreshSnapshot();
@@ -1734,7 +1758,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         onSaveFilter={() => setSaveFilterOpen(true)}
       />
       <Rail
-        antigravityCount={filteredAntigravity.length}
+        pendingOnlyCount={filteredPendingOnly.length}
         focused={effectivePane === 'rail'}
         repos={repos}
         snapshot={snapshot}
@@ -1879,7 +1903,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               </button>
             </div>
             <section class="section" aria-label="Inbox">
-              <ConversationControls bridge={bridge} />
+              <ConversationControls bridge={bridge} rejectionRef={rejectionRef} />
               <h2 class="pane-title">
                 Inbox（{String(pending.length + resumable.length)}）
                 {pending.length > 0 ? (
@@ -1923,10 +1947,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             />
             <section class="section" aria-label="セッション一覧">
               <h2 class="pane-title">
-                セッション（{String(sessions.length + antigravityRows.length)}）
+                セッション（{String(sessions.length + pendingOnlyRows.length)}）
               </h2>
               <MarkBar count={marks.size} onOp={runLifecycle} onClear={() => setMarks(new Set())} />
-              {antigravityRows.map((target) => (
+              {pendingOnlyRows.map((target) => (
                 <div
                   key={targetKey(target)}
                   class="row session-row attention status-approvalPending"
@@ -1934,7 +1958,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 >
                   <StatusIcon status="approvalPending" label="入力待ち" />
                   <span class="row-title" title={target.threadId}>
-                    Antigravity · {target.threadId}
+                    {target.conversationKey ? target.title : `Antigravity · ${target.threadId}`}
                   </span>
                   <span class="row-sub">
                     {target.isCurrentWindow ? 'このウィンドウ' : '別ウィンドウ'} · {target.windowId}
@@ -1946,7 +1970,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                   />
                 </div>
               ))}
-              {groups.length === 0 && antigravityRows.length === 0 ? (
+              {groups.length === 0 && pendingOnlyRows.length === 0 ? (
                 <EmptyGuide filtered={(snapshot.sessions ?? []).length > 0} />
               ) : (
                 groups.map((group) => (
@@ -1984,12 +2008,18 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             tabIndex={-1}
             aria-label="詳細"
           >
-            {selectedItem?.provider === 'antigravity' ? (
+            {selectedItem && !canControl(selectedItem) ? (
               <div class="detail">
                 <h2>{selectedItem.title}</h2>
-                <p class="notice">Antigravity · {PENDING_KIND_LABELS[selectedItem.kind]}</p>
+                <p class="notice">{PENDING_KIND_LABELS[selectedItem.kind]}</p>
                 <p class="turn-text">{selectedItem.summary}</p>
-                <p class="notice">この一覧からは回答できません。接続元で確認してください。</p>
+                {selectedItem.conversationKey ? (
+                  <button type="button" class="btn" onClick={() => selectPending(selectedItem)}>
+                    会話の接続へ移動
+                  </button>
+                ) : (
+                  <p class="notice">この一覧からは回答できません。接続元で確認してください。</p>
+                )}
               </div>
             ) : selectedPending !== undefined ? (
               <PendingDetail
@@ -2022,6 +2052,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 composerKeys={composerKeys}
                 pending={(snapshot.pending ?? []).filter(
                   (p) =>
+                    !p.conversationKey &&
                     p.kind !== 'taskRunQuestion' &&
                     p.windowId === selectedSession.windowId &&
                     p.threadId === selectedSession.threadId &&
@@ -2196,7 +2227,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
 }
 
 function Rail(props: {
-  antigravityCount: number;
+  pendingOnlyCount: number;
   focused: boolean;
   repos: readonly McRepo[];
   snapshot: McSnapshot;
@@ -2206,9 +2237,9 @@ function Rail(props: {
   const { filter, onFilter } = props;
   const providers = PROVIDER_FILTERS;
   const activityCounts = countByActivity(props.snapshot.sessions, props.repos, filter);
-  activityCounts.approvalPending += props.antigravityCount;
-  const allAntigravity = useMemo(
-    () => antigravitySessions(props.snapshot.pending),
+  activityCounts.approvalPending += props.pendingOnlyCount;
+  const allPendingOnly = useMemo(
+    () => pendingOnlySessions(props.snapshot.pending),
     [props.snapshot.pending],
   );
   return (
@@ -2225,7 +2256,7 @@ function Rail(props: {
         onClick={() => onFilter({ ...filter, repoKey: undefined })}
       >
         <span class="rail-label">すべて</span>
-        <span class="count">{String(props.snapshot.sessions.length + allAntigravity.length)}</span>
+        <span class="count">{String(props.snapshot.sessions.length + allPendingOnly.length)}</span>
         {props.snapshot.pending.length > 0 ? (
           <span class="badge">{String(props.snapshot.pending.length)}</span>
         ) : null}
@@ -2241,7 +2272,7 @@ function Rail(props: {
           <span class="rail-label">{repo.label}</span>
           <span class="count">
             {String(
-              repo.sessionCount + allAntigravity.filter((item) => item.repoKey === repo.key).length,
+              repo.sessionCount + allPendingOnly.filter((item) => item.repoKey === repo.key).length,
             )}
           </span>
           {repo.pendingCount > 0 ? <span class="badge">{String(repo.pendingCount)}</span> : null}
@@ -2307,7 +2338,11 @@ function PendingRow(props: {
   const meta = [
     kindLabel,
     repo?.label,
-    item.provider === 'antigravity' ? 'Antigravity' : props.session?.title,
+    item.conversationKey
+      ? '会話の接続'
+      : item.provider === 'antigravity'
+        ? 'Antigravity'
+        : props.session?.title,
   ].filter((v): v is string => v !== undefined && v !== '');
   const classes = ['row', props.selected ? 'selected' : '', props.sent ? 'sent' : ''];
   return (
