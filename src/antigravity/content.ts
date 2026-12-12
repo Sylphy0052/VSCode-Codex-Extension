@@ -1,6 +1,9 @@
 import { writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { nodeFileSystem } from '../session/nodeFileSystem';
 import * as vscode from 'vscode';
-import { MAX_IMAGE_BYTES } from '../provider/imageRefs';
+import { MAX_IMAGE_BYTES, mediaTypeForPath } from '../provider/imageRefs';
 import { SUPPORTED_MEDIA_TYPES } from '../provider/attachments';
 import { MAX_CONVERSATION_IMAGE_BYTES, record, rows, str, type Fields } from './acp';
 import type { Event } from './protocol';
@@ -128,6 +131,27 @@ export class ConversationContent {
     this.total += data.length;
     const index = this.images.push({ mime, data }) - 1;
     this.post({ type: 'image', url: 'data:' + mime + ';base64,' + data.toString('base64'), index });
+  }
+  async preview(sessionId: string) {
+    // CLIがパスだけを返す場合も、利用者がダイアログで選んだファイルだけを読む。
+    const folder = /^[a-f0-9-]{36}$/iu.test(sessionId)
+      ? join(homedir(), '.gemini', 'antigravity-cli', 'brain', sessionId)
+      : undefined;
+    const [target] =
+      (await vscode.window.showOpenDialog({
+        title: '生成画像を開く（会話に表示するだけで送信しません）',
+        filters: { 画像: ['png', 'jpeg', 'jpg', 'gif', 'webp'] },
+        canSelectMany: false,
+        ...(folder ? { defaultUri: vscode.Uri.file(folder) } : {}),
+      })) ?? [];
+    if (!target) return;
+    const mimeType = mediaTypeForPath(target.fsPath);
+    if (target.scheme !== 'file' || target.authority || !mimeType)
+      throw new Error('ローカルの画像ファイルを選んでください。');
+    const data = await nodeFileSystem.readBase64File(target.fsPath, MAX_IMAGE_BYTES);
+    if (!data)
+      throw new Error('画像を読み込めません。ファイルと容量（10MBまで）を確認してください。');
+    this.image({ mimeType, data });
   }
   async save(index: number) {
     const image = this.images[index];

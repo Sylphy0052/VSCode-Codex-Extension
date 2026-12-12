@@ -168,6 +168,8 @@ function App() {
           split = true;
           break;
         case 'image':
+          setStatus('');
+          follow.current = true;
           entries.push(m);
           split = true;
           break;
@@ -193,9 +195,10 @@ function App() {
       cancelAnimationFrame(frame);
     };
   }, []);
-  useEffect(() => {
+  function followLatest() {
     if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [items]);
+  }
+  useEffect(followLatest, [items]);
   useEffect(() => {
     document.body.classList.toggle('busy', busy);
   }, [busy]);
@@ -267,7 +270,7 @@ function App() {
         {items.map((m, index) =>
           m.type === 'image' ? (
             <div key={index}>
-              <img src={m.url} alt="会話の画像" />
+              <img src={m.url} alt="会話の画像" onLoad={followLatest} />
               <button onClick={() => post('save', { index: m.index })}>画像を保存</button>
             </div>
           ) : (
@@ -319,11 +322,14 @@ function App() {
             disabled={disabled}
             onClick={() =>
               insert(
-                'generate_imageで画像を生成してください。利用できない場合は理由を教えてください。\n',
+                'Antigravity内蔵の画像生成機能（generate_imageまたはimage-generator）で画像を生成してください。他のサービスには転送しないでください。利用できない場合は理由を教えてください。\n',
               )
             }
           >
             画像生成
+          </button>
+          <button disabled={disabled} onClick={() => post('preview')}>
+            生成画像を開く
           </button>
           <button
             disabled={disabled}

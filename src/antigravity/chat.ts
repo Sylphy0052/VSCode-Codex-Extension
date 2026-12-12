@@ -17,7 +17,7 @@ import type { State, Event } from './protocol';
 const viewType = 'antigravity.chat';
 
 type Action =
-  | { type: 'ready' | 'history' | 'new' | 'stop' | 'fork' | 'attach' }
+  | { type: 'ready' | 'history' | 'new' | 'stop' | 'fork' | 'attach' | 'preview' }
   | { type: 'model' | 'mode' | 'remove' | 'cli'; id: string }
   | { type: 'paste'; name: string; url: string }
   | { type: 'save'; index: number }
@@ -31,6 +31,7 @@ function action(value: unknown): Action | undefined {
     case 'new':
     case 'stop':
     case 'fork':
+    case 'preview':
     case 'attach':
       return { type };
     case 'model':
@@ -340,6 +341,7 @@ class Chat implements ActiveComposerTarget {
       }
       return;
     }
+    if (type === 'preview') return this.content.preview(this.sessionId);
     if (type === 'save') return this.content.save(m.index);
     if (type === 'history') return this.manager.history(this.cwd);
     if (type === 'new') return this.manager.open(this.cwd);
@@ -445,7 +447,7 @@ class Chat implements ActiveComposerTarget {
       ) {
         this.post({
           type: 'status',
-          text: '画像データは届いていません。生成ツールの対応状況、利用権限、出力先を応答で確認してください。',
+          text: '画像データは届いていません。保存先が表示されたら「生成画像を開く」でファイルを選んでください。',
         });
       }
       if (result.stopReason !== 'end_turn')

@@ -1,0 +1,53 @@
+import { buildSync } from 'esbuild';
+import { JSDOM } from 'jsdom';
+import { expect, it, vi } from 'vitest';
+
+it('送信の通知が遅れても、送信直後に入力した追加指示だけが入力欄に残る', async () => {
+  const bundle = buildSync({
+    entryPoints: ['src/webview/antigravity/main.tsx'],
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  });
+  const { window } = new JSDOM('<body></body>', {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  try {
+    const postMessage = vi.fn();
+    window.acquireVsCodeApi = () => ({ postMessage, setState: vi.fn() });
+    window.eval(bundle.outputFiles[0]!.text);
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({ type: 'ready' }));
+    const receive = (data: object) =>
+      window.dispatchEvent(new window.MessageEvent('message', { data }));
+    receive({
+      type: 'state',
+      state: { model: 'm', mode: '', models: [{ id: 'm' }], modes: [], cliOnly: [] },
+    });
+    const input = window.document.querySelector('textarea')!;
+    const button = window.document.querySelector('#send')!;
+    const type = (text: string) => {
+      input.value = text;
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    type('最初の質問');
+    await vi.waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+    button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await vi.waitFor(() => expect(input.value).toBe(''));
+    type('追加指示');
+    receive({ type: 'sent', text: '最初の質問' });
+    await vi.waitFor(() =>
+      expect(window.document.querySelector('#log .user .body')?.textContent).toBe('最初の質問'),
+    );
+    expect(input.value).toBe('追加指示');
+    expect(postMessage).toHaveBeenLastCalledWith({
+      type: 'send',
+      text: '最初の質問',
+      model: 'm',
+      mode: '',
+    });
+  } finally {
+    window.close();
+  }
+});
