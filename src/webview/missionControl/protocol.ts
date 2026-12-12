@@ -62,8 +62,19 @@ export interface McPendingItem {
   options?: string[] | undefined;
 }
 
+export interface McGitCounts {
+  checkedAt: number;
+  changedPaths?: string[];
+  changedCount?: number;
+  changesStale?: boolean;
+  upstreamState: 'available' | 'unconfigured' | 'unborn' | 'detached' | 'failed' | 'outside';
+  ahead?: number;
+  commits?: string[];
+}
+
 /** セッション一覧の1行。 */
 export interface McSession {
+  gitCounts?: McGitCounts | undefined;
   /** `session:<provider>:<windowId>:<threadId>`。一覧の中で一意。 */
   key: string;
   windowId: string;

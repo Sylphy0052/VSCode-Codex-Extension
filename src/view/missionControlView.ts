@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import { GitCountsTracker } from './missionControlGitCounts';
 import type { Logger } from '../log';
 import { formatSessionTarget } from '../orchestrator/sessionBridge';
 import type {
@@ -154,6 +155,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   private watchingSessionDetail = false;
   private liveTimer: ReturnType<typeof setInterval> | undefined;
   private liveInFlight = false;
+  private readonly gitCounts = new GitCountsTracker(() => this.refresh());
   private latestSnapshot: McSnapshot | undefined;
   /** 詳細ペインで表示した返事待ちの既読（Issue #2171）。 */
   private readonly readMarker = new ReadMarker();
@@ -245,6 +247,7 @@ export class MissionControlViewManager implements vscode.Disposable {
     this.panelDisposables.push(
       panel.onDidDispose(() => {
         this.clearTimer();
+        this.gitCounts.stop();
         this.stopLive();
         this.watched = undefined;
         this.watchingSessionDetail = false;
@@ -257,7 +260,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       // 非表示の間の更新は溜めておき、表に戻った時点で送り直す。ライブtailの取り直しも
       // 非表示の間は止め、表に戻ったら再開する
       panel.onDidChangeViewState(() => {
-        if (this.panel?.visible === true && this.dirty) {
+        if (!panel.visible) this.gitCounts.stop();
+        if (this.panel?.visible === true && (this.dirty || !wasVisible)) {
           this.schedulePost();
         }
         if (panel.visible && !wasVisible) {
@@ -309,6 +313,14 @@ export class MissionControlViewManager implements vscode.Disposable {
     if (this.dirty) {
       return;
     }
+    this.gitCounts.observe(
+      snapshot.sessions,
+      vscode.workspace?.isTrusted
+        ? (vscode.workspace.workspaceFolders ?? [])
+            .filter((f) => f.uri.scheme === 'file')
+            .map((f) => f.uri.fsPath)
+        : [],
+    );
     void panel.webview.postMessage({ type: 'snapshot', snapshot });
     // 自ウィンドウのセッションは状態の変化（このpostの契機）ごとにやり取りを送り直す
     if (this.watched !== undefined && this.watched.windowId === this.windowId) {
