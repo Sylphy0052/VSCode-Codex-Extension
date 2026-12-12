@@ -39,6 +39,20 @@ export function advisorEnabled() {
   return settings() !== undefined;
 }
 
+export async function openAntigravityAdvisor(
+  http: boolean,
+  cwd: string,
+  current: () => Turn | undefined,
+  closed: () => boolean,
+  budget?: { used: number },
+) {
+  if (!advisorEnabled() || closed()) return;
+  if (http) return openAdvisor('antigravity', cwd, current, closed, budget);
+  void vscode.window.showWarningMessage(
+    'このAntigravity接続はHTTP MCP非対応のためAdvisorは無効です。',
+  );
+}
+
 // 会話ごとに許可を取り、ワークスペース設定やツール引数からは相談先を選ばせない。
 export async function openAdvisor(
   provider: Provider,

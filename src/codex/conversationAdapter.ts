@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { advisorEnabled, type Advisor } from '../advisor/advisor';
+import { openCodexAdvisor } from './advisor';
 import {
   defaultDenyResponse,
   describeApproval,
@@ -41,7 +43,7 @@ type EventBody =
 export class CodexConversations {
   private generation = 1;
   private readonly registered = new Map<string, Set<CodexConversationAdapter>>();
-  private readonly history = new Map<string, Set<string>>();
+  private readonly history = new Map<string, Map<string, { used: number }>>();
 
   constructor(
     private readonly connection: AppServerConnectionPort,
@@ -71,9 +73,9 @@ export class CodexConversations {
       if (this.registered.has(cwd)) continue;
       const entries = new Set<CodexConversationAdapter>();
       this.registered.set(cwd, entries);
-      const history = this.history.get(cwd) ?? new Set<string>();
+      const history = this.history.get(cwd) ?? new Map<string, { used: number }>();
       this.history.set(cwd, history);
-      const add = (sessionId?: string) => {
+      const add = (sessionId?: string, budget = { used: 0 }) => {
         const state: ConversationState = {
           target: {
             provider: 'codex',
@@ -94,8 +96,9 @@ export class CodexConversations {
           this.config,
           () => generation === this.generation,
           (id) => this.panelOpen(id) || this.owner(id) !== undefined,
+          budget,
           (id) => {
-            history.add(id);
+            history.set(id, budget);
             add();
           },
         );
@@ -103,7 +106,7 @@ export class CodexConversations {
         adapter.registration = host.register(state, adapter, adapter.reload);
         entries.add(adapter);
       };
-      for (const id of history) add(id);
+      for (const [id, budget] of history) add(id, budget);
       add();
     }
   }
@@ -146,6 +149,8 @@ class CodexConversationAdapter implements ConversationAdapter {
   private target: ConversationTarget;
   private revision: number;
   private session: ChatSession | undefined;
+  private advisor: Advisor | undefined;
+  private model = '';
   private subscriptionId: string | undefined;
   private emit: Emit | undefined;
   private disposed = false;
@@ -164,6 +169,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     private readonly config: () => CodexConfig,
     private readonly connected: () => boolean,
     private readonly occupied: (id: string) => boolean,
+    private readonly budget: { used: number },
     private readonly onStarted: (id: string) => void,
   ) {
     this.target = { ...state.target };
@@ -233,11 +239,51 @@ class CodexConversationAdapter implements ConversationAdapter {
           this.close();
           return fail(cancelled);
         };
+        const resumeId = feature === 'resume' ? target.sessionId : undefined;
+        if (advisorEnabled()) {
+          const closed = () =>
+            this.disposed ||
+            !this.connected() ||
+            this.session !== session ||
+            wasCancelled() ||
+            (resumeId !== undefined && this.occupied(resumeId));
+          this.advisor = await openCodexAdvisor({
+            connection: this.connection,
+            log: this.log,
+            cwd: this.cwd,
+            resumeId,
+            budget: this.budget,
+            closed,
+            busy: () => session.getState().busy,
+            current: () => {
+              const { threadId, turnId, busy, restore } = session.getState();
+              if (
+                this.session !== session ||
+                !this.subscriptionId ||
+                !this.connected() ||
+                !busy ||
+                restore ||
+                !turnId ||
+                !threadId ||
+                threadId !== this.target.sessionId ||
+                !this.model
+              )
+                return;
+              return { sessionId: threadId, revision: turnId, model: this.model };
+            },
+          });
+          if (closed()) return cancelOpening();
+        }
+        const threadConfig = this.advisor?.active()
+          ? { mcp_servers: this.advisor.codexServers() }
+          : undefined;
         if (feature === 'start') {
           const { threadId, paginated } = await session.startWithHistoryMode(
             this.cwd,
             this.config(),
+            threadConfig,
           );
+          this.model = session.getState().observedModel?.model ?? '';
           // 取消時にはまだ解除先のIDがなかった。元の新規行はそのまま使える。
           if (this.disposed || wasCancelled()) return cancelOpening();
           if (paginated) {
@@ -255,7 +301,17 @@ class CodexConversationAdapter implements ConversationAdapter {
           this.capabilities.resume = 'supported';
           this.onStarted(threadId);
         } else {
-          await session.resume(target.sessionId, this.cwd);
+          await session.resume(
+            target.sessionId,
+            this.cwd,
+            threadConfig && {
+              threadConfig,
+              onResumed: (id, model) => {
+                if (id !== target.sessionId) throw new Error('会話IDが一致しません');
+                this.model = model ?? '';
+              },
+            },
+          );
           if (this.disposed) return fail(cancelled);
           if (wasCancelled()) return cancelOpening();
         }
@@ -272,7 +328,8 @@ class CodexConversationAdapter implements ConversationAdapter {
       switch (request.feature) {
         case 'send': {
           if (turnId || !request.payload.text.trim()) return fail(stale);
-          const id = await current.startConversationTurn(request.payload.text, this.config());
+          const config = this.config();
+          const id = await current.startConversationTurn(request.payload.text, config);
           // turn/startの応答直後はまだ中断できない。応答より先に届く開始通知も照合する。
           if (this.session === current && !this.started.has(id)) {
             await new Promise<void>((resolve) => {
@@ -287,6 +344,7 @@ class CodexConversationAdapter implements ConversationAdapter {
           if (this.session !== current) return fail(cancelled);
           const started = this.started.get(id);
           if (!started) return fail({ ok: false, reason: 'timeout', recovery: 'reload' });
+          if (config.model) this.model = config.model;
           current.applyNotification('turn/started', started);
           this.emit = emit;
           this.revision = success.revision;
@@ -294,6 +352,7 @@ class CodexConversationAdapter implements ConversationAdapter {
         }
         case 'interrupt':
           if (!turnId || request.payload.turnId !== turnId) return fail(stale);
+          this.advisor?.interrupt();
           await current.interrupt();
           if (this.session !== current) return fail(cancelled);
           // 失敗した要求の通知はCOREが捨てるため、成功までは送信時の購読を保つ。
@@ -367,6 +426,7 @@ class CodexConversationAdapter implements ConversationAdapter {
       return;
     }
     if (
+      method !== 'model/rerouted' &&
       method !== 'item/agentMessage/delta' &&
       method !== 'turn/completed' &&
       method !== 'turn/failed'
@@ -378,11 +438,16 @@ class CodexConversationAdapter implements ConversationAdapter {
     }
     const turnId = session.getState().turnId;
     if (!turnId || id !== turnId) return;
+    if (method === 'model/rerouted') {
+      if (typeof params.toModel === 'string') this.model = params.toModel;
+      return;
+    }
     if (method === 'item/agentMessage/delta') {
       if (typeof params.delta === 'string')
         this.publish({ kind: 'output', turnId, text: params.delta });
       return;
     }
+    this.advisor?.endTurn();
     session.applyNotification(method, params);
     this.clearApprovals();
     this.publish({ kind: 'turnEnded', turnId });
@@ -423,6 +488,9 @@ class CodexConversationAdapter implements ConversationAdapter {
   }
 
   private close(): void {
+    this.advisor?.dispose();
+    this.advisor = undefined;
+    this.model = '';
     this.wakeStart?.();
     this.subscriptionId = undefined;
     this.emit = undefined;

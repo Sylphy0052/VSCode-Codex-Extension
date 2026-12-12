@@ -1,4 +1,4 @@
-import { advisorEnabled, openAdvisor, type Advisor } from '../advisor/advisor';
+import { advisorEnabled, type Advisor } from '../advisor/advisor';
 import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
 import type { MementoLike } from '../util/memento';
 import { randomUUID } from 'node:crypto';
@@ -53,6 +53,7 @@ import {
   type ServerRequest,
   type ServerRequestHandler,
 } from '../appserver/connection';
+import { openCodexAdvisor } from '../codex/advisor';
 import { CodexConversations } from '../codex/conversationAdapter';
 import { codexPaths } from '../codex/cliLocator';
 import { summarize } from '../codex/conversation';
@@ -894,10 +895,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private async advisorServers(entry: ChatPanel, resumeId?: string) {
     entry.advisor?.dispose();
     if (entry.taskManaged || !advisorEnabled()) return {};
-    entry.advisor = await openAdvisor(
-      'codex',
-      entry.cwd,
-      () => {
+    entry.advisor = await openCodexAdvisor({
+      connection: this.connection,
+      log: this.log,
+      cwd: entry.cwd,
+      resumeId,
+      current: () => {
         const state = entry.session.getState();
         if (
           entry.disposed ||
@@ -915,46 +918,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           model: state.observedModel?.model ?? entry.modelSettings.model,
         };
       },
-      () => entry.disposed,
-      (entry.advisorBudget ??= { used: 0 }),
-    );
-    if (!entry.advisor) return {};
-    if (resumeId && !(await this.prepareAdvisorResume(entry, resumeId))) {
-      entry.advisor.dispose();
-      if (!entry.disposed)
-        void vscode.window.showWarningMessage(
-          'Codexの接続を更新できないためAdvisorは無効です。作業終了後に会話を開き直してください。',
-        );
-      return {};
-    }
-    return entry.advisor.codexServers();
-  }
-
-  // 読み込み済みのスレッドへのthread/resumeは古いMCP設定を使い続ける。
-  // 進行中の作業には触れず、対象の会話が待機中のときだけ購読を外す。
-  private async prepareAdvisorResume(entry: ChatPanel, threadId: string): Promise<boolean> {
-    try {
-      await this.connection.ensureStarted();
-      const { result } = await this.connection.request('thread/read', {
-        threadId,
-        includeTurns: false,
-      });
-      if (
-        entry.disposed ||
-        this.panels.get(threadId) !== entry ||
-        readThreadResponseId(result) !== threadId
-      )
-        return false;
-      const { thread } = result as { thread: { status?: { type?: string } } };
-      if (thread.status?.type === 'notLoaded') return true;
-      if (thread.status?.type !== 'idle' || entry.session.getState().busy) return false;
-      const reply = await this.connection.request('thread/unsubscribe', { threadId });
-      const status = (reply.result as { status?: string } | undefined)?.status;
-      return status === 'unsubscribed' || status === 'notLoaded';
-    } catch (error) {
-      this.log.warn(`Advisorの再接続を準備できませんでした: ${errorMessage(error)}`);
-      return false;
-    }
+      closed: () => entry.disposed || (!!resumeId && this.panels.get(resumeId) !== entry),
+      busy: () => entry.session.getState().busy,
+      budget: (entry.advisorBudget ??= { used: 0 }),
+    });
+    return entry.advisor?.codexServers() ?? {};
   }
 
   private async automaticServers(entry: ChatPanel): Promise<Record<string, unknown>> {

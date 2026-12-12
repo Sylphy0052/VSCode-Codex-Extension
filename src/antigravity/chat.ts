@@ -1,4 +1,4 @@
-import { advisorEnabled, openAdvisor, type Advisor } from '../advisor/advisor';
+import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import * as vscode from 'vscode';
 import type {
   SessionMessagingHost,
@@ -173,6 +173,7 @@ export class AntigravityChats {
       state: ConversationState,
       seen = new Set<string>(),
       resume = false,
+      budget = { used: 0 },
     ) => {
       const entries = folders.get(cwd);
       if (!entries) return;
@@ -193,6 +194,7 @@ export class AntigravityChats {
             },
             seen,
             loaded,
+            budget,
           );
       };
       // 一時IDでは開始だけを受け付け、ユーザーが操作するまでCLIを起動しない。
@@ -224,7 +226,15 @@ export class AntigravityChats {
               [...this.tabs].some((t) => t.cwd === cwd && t.sessionId === state.target.sessionId)
             )
               throw new Error('この会話はAntigravityのタブで開いています。');
-            connection = new AntigravityConversation(state, cwd, () => trusted(cwd), onClose, seen);
+            connection = new AntigravityConversation(
+              state,
+              cwd,
+              () => trusted(cwd),
+              onClose,
+              seen,
+              budget,
+              (id) => registration.isPending(id),
+            );
             this.conversations.add(connection);
           }
           const live = await connection.ready;
@@ -668,37 +678,29 @@ class Chat implements ActiveComposerTarget {
     if (source.kind === 'load' && !caps.loadSession)
       throw new Error('このCLIでは履歴を再開できません。');
     if (this.abort.signal.aborted) return;
-    if (advisorEnabled()) {
-      if (record(caps.mcpCapabilities).http === true) {
-        this.advisor = await openAdvisor(
-          'antigravity',
-          cwd,
-          () => {
-            if (
-              !this.live ||
-              !this.state ||
-              !this.turns ||
-              this.stopping ||
-              !trusted(cwd) ||
-              this.automation.loop.running ||
-              this.acp !== acp
-            )
-              return;
-            return {
-              sessionId: this.sessionId,
-              revision: this.generation,
-              model: this.state.model,
-            };
-          },
-          () => this.abort.signal.aborted,
-        );
-      } else {
-        void vscode.window.showWarningMessage(
-          'このAntigravity接続はHTTP MCP非対応のためAdvisorは無効です。',
-        );
-      }
-      if (this.abort.signal.aborted) return;
-    }
+    this.advisor = await openAntigravityAdvisor(
+      record(caps.mcpCapabilities).http === true,
+      cwd,
+      () => {
+        if (
+          !this.live ||
+          !this.state ||
+          !this.turns ||
+          this.stopping ||
+          !trusted(cwd) ||
+          this.automation.loop.running ||
+          this.acp !== acp
+        )
+          return;
+        return {
+          sessionId: this.sessionId,
+          revision: this.generation,
+          model: this.state.model,
+        };
+      },
+      () => this.abort.signal.aborted,
+    );
+    if (this.abort.signal.aborted) return;
     const result = await acp.request('session/' + source.kind, {
       cwd,
       mcpServers: [...this.servers(caps), ...(this.advisor?.acpServers() ?? [])],
