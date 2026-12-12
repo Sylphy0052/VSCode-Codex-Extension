@@ -200,55 +200,56 @@ function autoSentPath(baseDir: string, sessionId?: string): string {
  * 引き継ぐときにここと突き合わせて `auto` の印を付ける。本文は残さずハッシュだけを残す。
  */
 export async function recordAutoSentPrompt(
-  baseDir: string | undefined,
+  baseDir: string,
   texts: readonly string[],
   now: Date = new Date(),
   sessionId?: string,
-  send?: () => void | Promise<void>,
 ): Promise<void> {
-  const hashes = [...new Set(texts.filter((t) => t.trim() !== '').map(hashText))];
-  if (!baseDir || (send && (!sessionId || hashes.length === 0))) {
-    throw new Error('保存先、セッションID、本文が揃わないため、自動送信を停止しました');
-  }
-  if (!hashes.length) return;
-  const path = autoSentPath(baseDir, sessionId);
-  const pending = send ? randomUUID() : undefined;
-  // ループ開始と最初の送信の間に停止や次の発話を割り込ませない。
-  // 履歴の読み込みは引き継ぎ時に行い、ここではハッシュと時刻だけを同期追記する。
-  try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    appendFileSync(path, JSON.stringify({ at: now.toISOString(), h: hashes, pending }) + '\n', {
-      mode: 0o600,
-    });
-  } catch (error) {
-    throw new Error('送信記録を保存できないため、自動送信を停止しました', { cause: error });
-  }
-  if (!send) return;
-  const startedAt = new Date().toISOString();
-  await send();
-  try {
-    appendFileSync(path, JSON.stringify({ sent: pending, startedAt }) + '\n', { mode: 0o600 });
-  } catch (error) {
-    throw new Error('送信済みですが記録を確定できません。以後の自動送信を停止しました', {
-      cause: error,
-    });
-  }
+  appendAutoSentRecord(autoSentPath(baseDir, sessionId), texts, now);
 }
 
-/** 本文から通知を除く抽出処理に合わせ、変換前後を同じ送信として扱う。 */
-export function sendRecordedAutoPrompt(
+function appendAutoSentRecord(
+  path: string,
+  texts: readonly string[],
+  now: Date,
+  pending?: string,
+): void {
+  const hashes = [...new Set(texts.filter((t) => t.trim() !== '').map(hashText))];
+  if (!hashes.length) return;
+  // ループ開始と最初の送信の間に停止や次の発話を割り込ませない。
+  // 履歴の読み込みは引き継ぎ時に行い、ここではハッシュと時刻だけを同期追記する。
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  appendFileSync(path, JSON.stringify({ at: now.toISOString(), h: hashes, pending }) + '\n', {
+    mode: 0o600,
+  });
+}
+
+/** 送信前に記録し、送信が成功した場合だけ確定する。成否不明の発話は本人の指示と区別する。 */
+export async function sendRecordedAutoPrompt(
   baseDir: string | undefined,
   sessionId: string | undefined,
   text: string,
   send: () => void | Promise<void>,
 ): Promise<void> {
-  return recordAutoSentPrompt(
-    baseDir,
-    [text, stripOrchestratorEvents(text)],
-    new Date(),
-    sessionId,
-    send,
-  );
+  if (!baseDir || !sessionId || !text.trim()) {
+    throw new Error('保存先、セッションID、本文が揃わないため、自動送信を停止しました');
+  }
+  const path = autoSentPath(baseDir, sessionId);
+  const id = randomUUID();
+  try {
+    appendAutoSentRecord(path, [text, stripOrchestratorEvents(text)], new Date(), id);
+  } catch (error) {
+    throw new Error('送信記録を保存できないため、自動送信を停止しました', { cause: error });
+  }
+  const startedAt = new Date().toISOString();
+  await send();
+  try {
+    appendFileSync(path, JSON.stringify({ sent: id, startedAt }) + '\n', { mode: 0o600 });
+  } catch (error) {
+    throw new Error('送信済みですが記録を確定できません。以後の自動送信を停止しました', {
+      cause: error,
+    });
+  }
 }
 
 /** 未作成以外は上位へ伝え、自動返信を本人の依頼と誤認させない。 */
@@ -272,58 +273,62 @@ export async function loadAutoSentMatcher(
 ): Promise<AutoSentMatcher> {
   const shared = await readAutoSentLog(autoSentPath(baseDir));
   const scoped = sessionId ? await readAutoSentLog(autoSentPath(baseDir, sessionId), true) : '';
-  type Send = { at: number; used: boolean; confirmed: boolean };
+  type Send = { at: number; used: boolean; confirmed: boolean; unscoped: boolean };
   const sentAt = new Map<string, Send[]>();
   const pending = new Map<string, Send>();
   const keptLines: string[] = [];
   let dropped = false;
   // セッションの全期間を照合する。15分の許容は発話と送信の時刻差だけに使う。
   const cutoff = sessionId ? -Infinity : now.getTime() - 2 * AUTO_SENT_WINDOW_MS;
-  for (const line of `${shared}\n${scoped}`.split('\n')) {
-    if (!line.trim()) continue;
-    const entry = parseLine(line);
-    const sent = entry?.['sent'];
-    if (typeof sent === 'string') {
-      const send = pending.get(sent);
-      const startedAt = Date.parse(str(entry?.['startedAt']) ?? '');
-      if (!send || Number.isNaN(startedAt) || startedAt < send.at)
-        throw new Error('自動送信の確定記録が不正です');
-      send.at = startedAt;
-      send.confirmed = true;
-      pending.delete(sent);
-      continue;
+  const collect = (raw: string, unscoped: boolean): void => {
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      const entry = parseLine(line);
+      const sent = entry?.['sent'];
+      if (typeof sent === 'string') {
+        const send = pending.get(sent);
+        const startedAt = Date.parse(str(entry?.['startedAt']) ?? '');
+        if (!send || Number.isNaN(startedAt) || startedAt < send.at)
+          throw new Error('自動送信の確定記録が不正です');
+        send.at = startedAt;
+        send.confirmed = true;
+        pending.delete(sent);
+        continue;
+      }
+      const at = Date.parse(str(entry?.['at']) ?? '');
+      const hashes = entry?.['h'];
+      const id = entry?.['pending'];
+      if (
+        Number.isNaN(at) ||
+        !Array.isArray(hashes) ||
+        hashes.length === 0 ||
+        !hashes.every((h) => typeof h === 'string' && /^[0-9a-f]{64}$/u.test(h)) ||
+        (id !== undefined && (typeof id !== 'string' || !id || pending.has(id)))
+      ) {
+        if (sessionId) throw new Error('自動送信の記録に読めない行があります');
+        dropped = true;
+        continue;
+      }
+      if (at < cutoff) {
+        // 窓より古い行は判定に効かないので、次の書き戻しで落とす
+        dropped = true;
+        continue;
+      }
+      if (!sessionId) {
+        keptLines.push(line);
+      }
+      // 変換前後のハッシュは同じ1件を指す。どちらかが一致したら両方を消費する。
+      const send = { at, used: false, confirmed: id === undefined, unscoped };
+      if (typeof id === 'string') pending.set(id, send);
+      for (const h of hashes) {
+        const list = sentAt.get(h) ?? [];
+        list.push(send);
+        sentAt.set(h, list);
+      }
     }
-    const at = Date.parse(str(entry?.['at']) ?? '');
-    const hashes = entry?.['h'];
-    const id = entry?.['pending'];
-    if (
-      Number.isNaN(at) ||
-      !Array.isArray(hashes) ||
-      hashes.length === 0 ||
-      !hashes.every((h) => typeof h === 'string' && /^[0-9a-f]{64}$/u.test(h)) ||
-      (id !== undefined && (typeof id !== 'string' || !id || pending.has(id)))
-    ) {
-      if (sessionId) throw new Error('自動送信の記録に読めない行があります');
-      dropped = true;
-      continue;
-    }
-    if (at < cutoff) {
-      // 窓より古い行は判定に効かないので、次の書き戻しで落とす
-      dropped = true;
-      continue;
-    }
-    if (!sessionId) {
-      keptLines.push(line);
-    }
-    // 変換前後のハッシュは同じ1件を指す。どちらかが一致したら両方を消費する。
-    const send = { at, used: false, confirmed: id === undefined };
-    if (typeof id === 'string') pending.set(id, send);
-    for (const h of hashes) {
-      const list = sentAt.get(h) ?? [];
-      list.push(send);
-      sentAt.set(h, list);
-    }
-  }
+  };
+  collect(shared, Boolean(sessionId));
+  if (sessionId) collect(scoped, false);
   if (!sessionId && dropped) {
     // 書き戻せなくても判定には影響しない。次の読み込みでもう一度試す
     try {
@@ -346,6 +351,10 @@ export async function loadAutoSentMatcher(
     if (Number.isNaN(t)) {
       if (sessionId) throw new Error('自動送信と同文の発話に時刻がありません');
       return false;
+    }
+    // 旧共有ログにセッションIDはない。照合先を一意に決められないので、候補を除外せず未確認扱いにする。
+    if (times.some((s) => s.unscoped && Math.abs(t - s.at) <= AUTO_SENT_WINDOW_MS)) {
+      throw new Error('旧版の自動送信記録から送信元を特定できません');
     }
     // 記録より前の本人の発話は対象外。1回の送信で後続の同文まで除外しない。
     const match = times.find((s) => !s.used && s.at <= t && t - s.at <= AUTO_SENT_WINDOW_MS);
