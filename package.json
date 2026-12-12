@@ -1335,6 +1335,12 @@
           "scope": "window",
           "markdownDescription": "保持した相談相手のセッションを、無操作が続いたときに閉じるまでの時間（ミリ秒）。既定は30分。1分〜4時間の範囲に丸める。"
         },
+        "agent.htmlReport.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "markdownDescription": "会話系列・runごとに、依頼と最終回答の抜粋やタスク結果を拡張機能のglobalStorage内のhtml-reportsに保存し、完了時に同じHTMLを更新します。CODEX_HOME/skillsにhtml-report-templateが必要です。資格情報の伏せ字は完全ではありません。OFFにしても保存済みの報告は残ります。"
+        },
         "agent.chat.turnSummary.enabled": {
           "type": "boolean",
           "default": false,

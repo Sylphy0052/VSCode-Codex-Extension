@@ -130,6 +130,10 @@ import { normalizeSendOn, type SendOnMode } from './view/sendKey';
 import type { HistoryGroupBy } from './util/sessionGrouping';
 import { parseSessionPresets, type SessionPreset } from './sessionPresets';
 
+export function readHtmlReportEnabled(): boolean {
+  return vscode.workspace.getConfiguration('agent').get<boolean>('htmlReport.enabled', true);
+}
+
 export interface ExtensionConfig {
   executablePath: string;
   codexHome: string;
