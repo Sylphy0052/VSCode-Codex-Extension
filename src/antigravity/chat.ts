@@ -371,7 +371,7 @@ class Chat implements ActiveComposerTarget {
     if (type === 'attach' || type === 'remove' || type === 'paste') {
       if (type === 'attach') await this.pickFiles();
       else if (type === 'paste') this.add(m.name, m.url);
-      else this.box.remove(m.id);
+      else if (type === 'remove') this.box.remove(m.id);
       this.post({ type: 'attachments', items: this.box.snapshot() });
     } else if (type === 'mode' || type === 'model') {
       if (this.turns) {
