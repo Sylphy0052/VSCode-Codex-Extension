@@ -40,8 +40,18 @@ export const runReportId = (id: string) => hash('run:' + id);
 function clean(value: string, limit: number): string {
   // 認証方式についての説明は残し、値の提示を示す区切りがあれば行末まで伏せる。
   const text = redactCredentials(value.trim()).text.replace(
-    /((?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン|\b(?:password|passwd|passphrase|credentials?)\b)(?:は|が|[：:=]|[ \t]+)).+$/gimu,
-    '$1［認証情報を含む可能性があるため省略］',
+    /((?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン|\b(?:password|passwd|passphrase|credentials?)\b)(?:は|が|[：:=]|[ \t]+))(.+)$/gimu,
+    (line: string, label: string, rest: string) => {
+      // 「ログインは成功しました」のような、値や記号を含まない日本語の状況説明。
+      if (
+        /[はが]$/u.test(label) &&
+        /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、]+(?:した|する|したい|している|します|です|ます|ません|だった|できた|できない|済み|完了|成功|失敗)。?$/u.test(
+          rest,
+        )
+      )
+        return line;
+      return label + '［認証情報を含む可能性があるため省略］';
+    },
   );
   return text.length > limit ? text.slice(0, limit) + '…（後略）' : text;
 }
@@ -98,14 +108,25 @@ function readFigures(text: string | undefined): Figure[] {
   });
 }
 
-function validChange(change: Change): boolean {
+function isReportEvent(value: unknown): value is ReportEvent {
+  if (!value || typeof value !== 'object') return false;
+  const event = value as Partial<ReportEvent>;
   return (
-    typeof change?.summary === 'string' &&
-    Array.isArray(change.events) &&
-    change.events.length > 0 &&
-    change.events.every((e: ReportEvent) =>
-      [e.id, e.title, e.result, e.at].every((s) => typeof s === 'string'),
-    )
+    [event.id, event.title, event.result, event.at].every((s) => typeof s === 'string') &&
+    (event.requestOmitted === undefined || typeof event.requestOmitted === 'boolean')
+  );
+}
+
+function isChange(value: unknown): value is Change {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    'summary' in value &&
+    typeof value.summary === 'string' &&
+    'events' in value &&
+    Array.isArray(value.events) &&
+    value.events.length > 0 &&
+    value.events.every(isReportEvent)
   );
 }
 
@@ -113,7 +134,7 @@ function readSource(text: string | undefined): Source | undefined {
   if (text === undefined) return undefined;
   const source = JSON.parse(text) as Source;
   if (
-    !validChange(source) ||
+    !isChange(source) ||
     typeof source.prepared !== 'string' ||
     typeof source.generation !== 'string' ||
     !/^[0-9a-f-]{36}$/u.test(source.generation)
@@ -128,9 +149,9 @@ async function readQueue(dir: string) {
   for (const file of files) {
     const text = await optionalFile(join(dir, file));
     const batch: unknown = text && JSON.parse(text);
-    if (!Array.isArray(batch) || !batch.length || !batch.every(validChange))
+    if (!Array.isArray(batch) || !batch.length || !batch.every(isChange))
       throw new ReportError('保存待ちの記録を読み取れません');
-    changes.push(...(batch as Change[]));
+    changes.push(...batch);
   }
   return { files, changes };
 }
