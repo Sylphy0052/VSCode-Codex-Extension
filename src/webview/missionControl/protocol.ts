@@ -6,6 +6,12 @@
  * 元の型（`PendingItem`・`SessionApprovalDetail`など）と同じ形を、ここで独立に書く。
  */
 
+import type {
+  ConversationAdapter,
+  ConversationFailure,
+  ConversationFeature,
+  ConversationState,
+} from '../../provider/conversation';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 
 export interface McChatUsageRow {
@@ -62,8 +68,19 @@ export interface McPendingItem {
   options?: string[] | undefined;
 }
 
+export interface McGitCounts {
+  checkedAt: number;
+  changedPaths?: string[];
+  changedCount?: number;
+  changesStale?: boolean;
+  upstreamState: 'available' | 'unconfigured' | 'unborn' | 'detached' | 'failed' | 'outside';
+  ahead?: number;
+  commits?: string[];
+}
+
 /** セッション一覧の1行。 */
 export interface McSession {
+  gitCounts?: McGitCounts | undefined;
   /** `session:<provider>:<windowId>:<threadId>`。一覧の中で一意。 */
   key: string;
   windowId: string;
@@ -768,8 +785,41 @@ export interface McTurn {
   id?: string | undefined;
 }
 
+// 登録ごとにホストが発行するkeyで対象を引く。画面からパスや承認IDは受け取らない。
+export interface McConversation extends ConversationState {
+  key: string;
+  capabilities: ConversationAdapter['capabilities'];
+}
+
+export interface McConversationView {
+  type: 'conversations';
+  version: number;
+  seq: number;
+  entries: McConversation[];
+  selected: string | undefined;
+  pending: string | undefined;
+  failure: ConversationFailure | undefined;
+  completed: ConversationFeature | undefined;
+  subscribed: boolean;
+  running: boolean;
+  approval: boolean;
+  output: string;
+}
+
+export type McConversationAction =
+  | { action: 'select'; key: string }
+  | { action: 'reload' }
+  | {
+      action: 'execute';
+      key: string;
+      expectedRevision: number;
+      feature: ConversationFeature;
+      text?: string;
+    };
+
 /** 拡張ホスト → webview。 */
 export type McHostMessage =
+  | McConversationView
   | { type: 'snapshot'; snapshot: McSnapshot }
   | {
       type: 'controlResult';
@@ -954,6 +1004,7 @@ export interface McQueuedMessage {
 }
 
 export type McWebviewMessage =
+  | ({ type: 'conversation'; seq: number } & McConversationAction)
   | { type: 'ready' }
   | ({ type: 'control'; seq: number } & McTarget & McControlAction)
   | { type: 'launchOptions'; seq: number }
