@@ -6,6 +6,9 @@ import type {
   McHandoffListing,
   McHandoffQuery,
   McHistoryItem,
+  McOpenMode,
+  McOpening,
+  McOpenResult,
   McHostMessage,
   McIssueListing,
   McIssueStartRequest,
@@ -67,6 +70,7 @@ export interface ReplyResult {
   cwd?: string | undefined;
   choices?: McLaunchChoices | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
+  opened?: McOpenResult | undefined;
   history?: McHistoryItem[] | undefined;
   historyOmitted?: number | undefined;
   handoffs?: McHandoffListing | undefined;
@@ -102,6 +106,7 @@ export interface Bridge {
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
   /** 履歴（archive済みを含む）を取り寄せる。 */
   history(): Promise<ReplyResult>;
+  openSession(opening: McOpening, sessionId: string, mode: McOpenMode): Promise<ReplyResult>;
   /** 履歴の1件を開き直す。 */
   historyOpen(provider: McProvider, threadId: string): Promise<ReplyResult>;
   /** handoff台帳を絞り込んで取り寄せる（Issue #2178）。 */
@@ -246,6 +251,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           cwd: message.cwd,
           choices: message.choices,
           outcomes: message.outcomes,
+          opened: message.opened,
           history: message.history,
           historyOmitted: message.historyOmitted,
           handoffs: message.handoffs,
@@ -338,6 +344,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       }),
     lifecycle: (op, targets) => call({ type: 'lifecycle', op, targets: targets.map(targetOnly) }),
     history: () => call({ type: 'history' }),
+    openSession: ({ windowId, generation }, sessionId, mode) =>
+      call({ type: 'openSession', windowId, generation, sessionId, mode }),
     historyOpen: (provider, threadId) => call({ type: 'historyOpen', provider, threadId }),
     handoffLedger: (query) => call({ type: 'handoffLedger', query }),
     handoffOpen: (name) => call({ type: 'handoffOpen', name }),

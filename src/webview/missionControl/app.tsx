@@ -2037,6 +2037,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           onOpened={(message, item, query) => {
             setHistoryOpen(false);
             setToast(message);
+            if (item.provider === 'antigravity') return;
             setHistoryFocus({
               provider: item.provider,
               threadId: item.threadId,
@@ -2273,7 +2274,7 @@ function EmptyGuide(props: { filtered: boolean }): JSX.Element {
   }
   const steps: ReadonlyArray<[McKeyCommand['kind'], string]> = [
     ['newSession', '新しいセッションを始める'],
-    ['history', '履歴から会話を再開する'],
+    ['history', '会話に復帰する・履歴を開く・再開する'],
     ['issues', 'roadmap・Issueから起動する'],
     ['help', 'キー操作の一覧を見る'],
   ];

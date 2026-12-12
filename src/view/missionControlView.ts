@@ -6,6 +6,8 @@ import type {
   McHandoffListing,
   McHandoffQuery,
   McHistoryItem,
+  McOpenMode,
+  McOpenResult,
   McLaunchChoices,
   McLaunchRepo,
   McLaunchRequest,
@@ -111,6 +113,13 @@ export interface McSessionPort {
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<McLifecycleRunResult>;
   /** archive済みを含む過去のセッション（新しい順）。 */
   history(): Promise<McHistoryItem[]>;
+  resetOpenings?(): void;
+  openSession?(
+    windowId: string,
+    sessionId: string,
+    generation: number,
+    mode: McOpenMode,
+  ): Promise<McOpenResult>;
   /** 直前の`history`で、件数の上限により載せなかった古いセッションの数（Issue #2178）。 */
   historyOmitted?(): number;
   /** 履歴の1件をこのウィンドウで開き直す。失敗したら理由の文を返す。 */
@@ -154,6 +163,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private watchingSessionDetail = false;
   private liveTimer: ReturnType<typeof setInterval> | undefined;
   private liveInFlight = false;
+  // webviewを読み直すとseqは1から始まる。以前の履歴を新しい要求に返さない。
+  private historyEpoch = 0;
   private latestSnapshot: McSnapshot | undefined;
   /** 詳細ペインで表示した返事待ちの既読（Issue #2171）。 */
   private readonly readMarker = new ReadMarker();
@@ -244,6 +255,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     );
     this.panelDisposables.push(
       panel.onDidDispose(() => {
+        this.historyEpoch++;
+        this.sessionPort?.resetOpenings?.();
         this.clearTimer();
         this.stopLive();
         this.watched = undefined;
@@ -347,6 +360,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     const m = message as Record<string, unknown>;
     switch (m.type) {
       case 'ready':
+        this.historyEpoch++;
+        this.sessionPort?.resetOpenings?.();
         this.post();
         return;
       case 'control':
@@ -378,6 +393,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'lifecycle':
       case 'history':
+      case 'openSession':
       case 'historyOpen':
       case 'handoffLedger':
       case 'handoffOpen':
@@ -568,6 +584,9 @@ export class MissionControlViewManager implements vscode.Disposable {
 
   /** 閉じる・archive・delete・履歴の要求（Issue #2149）。応答は`reply`で返す。 */
   private handleSessions(message: Record<string, unknown>): void {
+    const epoch = this.historyEpoch;
+    const expired = () =>
+      (message.type === 'history' || message.type === 'openSession') && this.historyEpoch !== epoch;
     const seq = message.seq;
     if (typeof seq !== 'number') {
       return;
@@ -615,6 +634,20 @@ export class MissionControlViewManager implements vscode.Disposable {
         }
         return { ok: true, calendar: await port.workCalendar(year as number, month as number) };
       }
+      if (message.type === 'openSession') {
+        const { windowId, sessionId, generation, mode } = message;
+        if (
+          !port.openSession ||
+          typeof windowId !== 'string' ||
+          typeof sessionId !== 'string' ||
+          typeof generation !== 'number' ||
+          !Number.isSafeInteger(generation) ||
+          (mode !== 'terminal' && mode !== 'history' && mode !== 'resume')
+        ) {
+          return { ok: false, error: '会話の指定が正しくありません' };
+        }
+        return { ok: true, opened: await port.openSession(windowId, sessionId, generation, mode) };
+      }
       if (message.type === 'historyOpen') {
         const { provider, threadId } = message;
         if ((provider !== 'codex' && provider !== 'claude') || typeof threadId !== 'string') {
@@ -650,10 +683,12 @@ export class MissionControlViewManager implements vscode.Disposable {
     };
     void run()
       .then((reply) => {
+        if (expired()) return;
         this.postReply(seq, reply);
         this.refresh();
       })
       .catch((e: unknown) => {
+        if (expired()) return;
         this.log.warn(
           `Mission Control: 操作に失敗しました（${String(message.type)}）: ${String(e)}`,
         );

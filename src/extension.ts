@@ -194,6 +194,8 @@ import {
 } from './util/editorSelection';
 import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
+import { SessionOpenings } from './view/sessionOpening';
+import { readTranscriptUtterances } from './view/handoffLineage';
 import { AntigravityChats } from './antigravity/chat';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
@@ -788,6 +790,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         onDisconnect,
       );
       return {
+        get processIdentity() {
+          return (chatConnectionOverride.port ?? real).processIdentity;
+        },
         ensureStarted: () => (chatConnectionOverride.port ?? real).ensureStarted(),
         request: (method, params) => (chatConnectionOverride.port ?? real).request(method, params),
         dispose: () => {
@@ -2272,6 +2277,71 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   let missionControlOffList: McOffListSession[] = [];
   /** 直前の履歴で、件数の上限により載せなかった古いセッションの数（Issue #2178）。 */
   let missionControlHistoryOmitted = 0;
+  let historyRequest = 0;
+  const resumeHistory = async (provider: 'codex' | 'claude', threadId: string) => {
+    // webviewから届いたidは、直前に渡した履歴に載っていたものだけを開く
+    const target = resolveHistoryOpen(
+      missionControlHistory,
+      missionControlOffList,
+      provider,
+      threadId,
+    );
+    return openHistoryTarget(target, {
+      unarchive: (id) => actions.run('unarchive', id),
+      unarchived: (session) => {
+        log.info(`Mission Control: 履歴から再開するためarchiveを解除しました（${session.id}）`);
+        missionControlHistory = missionControlHistory.map((s) =>
+          s === session ? { ...s, archived: false } : s,
+        );
+        missionControlOffList = missionControlOffList.map((s) =>
+          s.provider === session.provider && s.threadId === session.id
+            ? { ...s, archived: false }
+            : s,
+        );
+      },
+      open: (session) => openSession(chat, claudeChat, log, session),
+    });
+  };
+  const openings = new SessionOpenings(
+    windowId,
+    () => [
+      ...chat.sessionEndpoints(),
+      ...claudeChat.sessionEndpoints(),
+      ...antigravity.sessionEndpoints(),
+    ],
+    async (item) => {
+      if (item.provider === 'antigravity') return '';
+      const session = missionControlHistory.find(
+        (s) =>
+          s.provider === item.provider && s.id === item.threadId && (s.cwd ?? '') === item.cwdFull,
+      );
+      const file = item.provider === 'claude' ? session?.transcriptPath : session?.rolloutPath;
+      if (!file) return item.firstPrompt ?? item.handoffRequest ?? '';
+      const { items, readError } = await readTranscriptUtterances(item.provider, file);
+      return (
+        items.map((i) => (i.role === 'user' ? '利用者' : '応答') + '\n' + i.text).join('\n\n') +
+        (readError ? '\n記録を最後まで読めませんでした。' : '')
+      );
+    },
+    async (item) => {
+      if (!vscode.workspace.isTrusted) return '信頼済みのワークスペースで再開してください';
+      if (item.provider === 'antigravity') {
+        antigravity.open(item.cwdFull, { kind: 'load', sessionId: item.threadId });
+        return;
+      }
+      const target = resolveHistoryOpen(
+        missionControlHistory,
+        missionControlOffList,
+        item.provider,
+        item.threadId,
+      );
+      if (target.kind === 'error') return target.message;
+      if ((target.session.cwd ?? '') !== item.cwdFull)
+        return '作業場所が変わりました。履歴を開き直してください';
+      return resumeHistory(item.provider, item.threadId);
+    },
+  );
+  chat.onSessionEnded = claudeChat.onSessionEnded = antigravity.onSessionEnded = openings.ended;
   const missionControlStateDir = path.join(context.globalStorageUri.fsPath, 'mission-control');
   const handoffLedger = new HandoffLedger(
     path.join(context.globalStorageUri.fsPath, 'handoff'),
@@ -2502,6 +2572,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         });
       },
       history: async () => {
+        const request = ++historyRequest;
         const options = {
           scope: 'all' as const,
           workspaceFolders: workspaceFolderPaths(),
@@ -2525,7 +2596,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           readStateDbThreads(paths.home, log),
         ]);
         const sessions = mergeArchivedSessions(listed, [...archived, ...claudeMore]);
-        missionControlHistory = sessions;
         // 全期間（Issue #2178）: 一覧で見かけたセッションを目録へ書き留め、目録とhandoffに
         // 残ったセッション（transcriptが消えたものを含む）を重ねる
         const [catalog, handoffs] = await Promise.all([
@@ -2550,6 +2620,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           missing,
           resolveRepo: missionControlHistoryRepoResolver,
         });
+        if (request !== historyRequest) return [];
+        missionControlHistory = sessions;
         missionControlOffList = built.offList;
         missionControlHistoryOmitted = built.omitted;
         if (built.omitted > 0) {
@@ -2557,7 +2629,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             `Mission Control: 履歴は新しい${String(built.items.length)}件だけ渡しました（古い${String(built.omitted)}件は載せていません）`,
           );
         }
-        return built.items;
+        return openings.list(built.items);
       },
       historyOmitted: () => missionControlHistoryOmitted,
       workUnits: async (days) => {
@@ -2576,30 +2648,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         });
         return buildWorkCalendar(records, year, month);
       },
-      historyOpen: async (provider, threadId) => {
-        // webviewから届いたidは、直前に渡した履歴に載っていたものだけを開く
-        const target = resolveHistoryOpen(
-          missionControlHistory,
-          missionControlOffList,
-          provider,
-          threadId,
-        );
-        return openHistoryTarget(target, {
-          unarchive: (id) => actions.run('unarchive', id),
-          unarchived: (session) => {
-            log.info(`Mission Control: 履歴から再開するためarchiveを解除しました（${session.id}）`);
-            missionControlHistory = missionControlHistory.map((s) =>
-              s === session ? { ...s, archived: false } : s,
-            );
-            missionControlOffList = missionControlOffList.map((s) =>
-              s.provider === session.provider && s.threadId === session.id
-                ? { ...s, archived: false }
-                : s,
-            );
-          },
-          open: (session) => openSession(chat, claudeChat, log, session),
-        });
+      historyOpen: resumeHistory,
+      resetOpenings: () => {
+        historyRequest++;
+        openings.reset();
       },
+      openSession: (windowId, sessionId, generation, mode) =>
+        openings.openSession(windowId, sessionId, generation, mode),
       handoffLedger: async (query) =>
         toHandoffListing(await handoffLedger.search(query), missionControlHistoryRepoResolver),
       handoffOpen: async (name) => {

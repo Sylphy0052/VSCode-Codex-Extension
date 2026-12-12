@@ -181,6 +181,17 @@ export class ChatSession {
   /** ツール出力のセッション総量の上限（issue #1325）を受け持つ係。 */
   private readonly offload: OutputOffloadRunner | undefined;
 
+  private boundProcess: object | undefined;
+  get processEnded(): boolean {
+    return this.boundProcess !== undefined && this.boundProcess !== this.connection.processIdentity;
+  }
+
+  get processIdentity(): object | undefined {
+    return !this.state.restore && this.boundProcess === this.connection.processIdentity
+      ? this.boundProcess
+      : undefined;
+  }
+
   get threadId(): string | undefined {
     return this.state.threadId;
   }
@@ -227,6 +238,7 @@ export class ChatSession {
   ): Promise<string> {
     await this.connection.ensureStarted();
     const params: Record<string, unknown> = { cwd, ...threadSettingsParams(config, threadConfig) };
+    const process = this.connection.processIdentity;
     const response = await this.connection.request('thread/start', params);
     const threadId = readThreadId(response.result);
     if (threadId === undefined) {
@@ -238,6 +250,7 @@ export class ChatSession {
     // 載せない。effortは`thread/start`へ渡さず`turn/start`で毎ターン渡すため、応答の値は
     // config.tomlの既定値で、実際に使う値とは限らない
     const startedModel = readStartedModel(response.result);
+    this.boundProcess = process;
     this.update({
       ...this.state,
       threadId,
@@ -297,7 +310,9 @@ export class ChatSession {
     if (settings?.permissionProfile !== undefined) {
       params['permissions'] = settings.permissionProfile;
     }
+    const process = this.connection.processIdentity;
     const response = await this.connection.request('thread/resume', params);
+    this.boundProcess = process;
     this.applyThreadSnapshot(threadId, response.result);
     void this.loadAutoCompactLimit(threadId, cwd);
   }
