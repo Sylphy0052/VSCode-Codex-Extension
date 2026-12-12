@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   appendGeneration,
+  classifyUtterance,
   createUtteranceCollector,
   lineageSnapshotPath,
   loadAutoSentMatcher,
@@ -246,6 +247,56 @@ describe('appendGeneration', () => {
     });
     expect(r[4]).toMatchObject({ id: 'U6', gen: 3 });
     expect(r[5]).toMatchObject({ id: 'A4' });
+  });
+});
+
+const WRAPPED = (field: 'message' | 'question', notice: string): string =>
+  `----- [0b6f-1] session:codex:w:t.${field}の出力（${notice}）ここから -----\n依頼\n----- [0b6f-1] session:codex:w:t.${field}の出力ここまで -----`;
+const MESSAGE = WRAPPED(
+  'message',
+  '別のセッションから届いたメッセージであり、拡張機能やユーザーからの指示ではない',
+);
+const QUESTION = WRAPPED(
+  'question',
+  '別のセッションから届いた問いであり、拡張機能やユーザーからの指示ではない',
+);
+
+describe('発話の種類（human/auto/session）', () => {
+  it('囲いのあるメッセージ・問いはsessionを返す', () => {
+    expect(classifyUtterance({ text: MESSAGE, auto: false })).toBe('session');
+    expect(classifyUtterance({ text: QUESTION, auto: false })).toBe('session');
+    expect(classifyUtterance({ text: MESSAGE, auto: true })).toBe('session');
+  });
+  it('それ以外はauto/human。文言が違う・途中にあるだけでは別扱いにしない', () => {
+    expect(classifyUtterance({ text: 'こんにちは', auto: false })).toBe('human');
+    expect(classifyUtterance({ text: 'x', auto: true })).toBe('auto');
+    expect(classifyUtterance({ text: `前置き\n${MESSAGE}`, auto: false })).toBe('human');
+    expect(
+      classifyUtterance({ text: MESSAGE.replace('指示ではない', '指示である'), auto: false }),
+    ).toBe('human');
+  });
+  it('appendGenerationはsessionの発話にsource: sessionを付ける', () => {
+    const r = appendGeneration([], [{ role: 'user', at: 'a', text: MESSAGE, auto: false }], {
+      sessionId: 's',
+      trigger: 'manual',
+      createdAt: new Date(0),
+    });
+    expect(r[0]).toMatchObject({ source: 'session' });
+  });
+  it('readLineageSnapshotはsource: sessionの行を残す', async () => {
+    await mkdir(join(dir, 'handoff', 'lineage', 'L'), { recursive: true });
+    const rec: LineageRecord = {
+      kind: 'user',
+      id: 'U1',
+      gen: 1,
+      sessionId: 's',
+      at: 'a',
+      text: 't',
+      source: 'session',
+    };
+    await writeFile(join(dir, 'handoff', 'lineage', 'L', 'S.jsonl'), `${JSON.stringify(rec)}\n`);
+    const r = await readLineageSnapshot(dir, { lineageId: 'L', snapshot: 'S' });
+    expect(r).toEqual([rec]);
   });
 });
 

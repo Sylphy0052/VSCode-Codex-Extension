@@ -4,6 +4,7 @@ import {
   MAX_MESSAGE_BODY_LENGTH,
   MAX_MESSAGES_PER_RUN,
   MessagingMcpServer,
+  isCrossWindowText,
   SESSION_TOOLS,
   TaskMessagingHub,
   type SessionLinkEvent,
@@ -714,5 +715,17 @@ describe('セッション間メッセージの記録（Issue #2372）', () => {
     call(conn, 'send_message', { to: SESSION_REF, body: '依頼' });
     await flush();
     expect(events).toHaveLength(0);
+  });
+
+  it('実際に送る囲いはisCrossWindowTextで判定できる（message・question）', async () => {
+    const bridge = new FakeSessionBridge();
+    const { conn } = wire('T1', { bridge });
+    call(conn, 'send_message', { to: SESSION_REF, body: '依頼' });
+    await flush();
+    call(conn, 'ask_session', { to: SESSION_REF, question: '質問' });
+    await flush();
+    expect(isCrossWindowText(bridge.sent[0]?.body ?? '')).toBe(true);
+    expect(isCrossWindowText(bridge.asked[0]?.question ?? '')).toBe(true);
+    expect(isCrossWindowText('依頼')).toBe(false);
   });
 });
