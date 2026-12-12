@@ -186,6 +186,16 @@ function targetKey(target: McTarget | McPendingItem): string {
   return `${target.windowId}|${target.provider}|${target.threadId}`;
 }
 
+function antigravitySessions(pending: readonly McPendingItem[]): McPendingItem[] {
+  const rows = new Map<string, McPendingItem>();
+  for (const item of pending) {
+    if (item.provider === 'antigravity' && !rows.has(targetKey(item))) {
+      rows.set(targetKey(item), item);
+    }
+  }
+  return Array.from(rows.values());
+}
+
 function pendingRowId(item: McPendingItem): string {
   return `p:${pendingIdentity(item)}:${item.createdAt}`;
 }
@@ -453,17 +463,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   );
   const selectedItem = pending.find((item) => pendingRowId(item) === selected);
   const selectedPending = selectedItem && canControl(selectedItem) ? selectedItem : undefined;
-  const antigravityRows = useMemo(() => {
-    const rows = new Map<string, McPendingItem>();
-    for (const item of pending) {
-      if (
-        item.provider === 'antigravity' &&
-        (!filter.activity || filter.activity === 'approvalPending')
-      )
-        rows.set(targetKey(item), item);
-    }
-    return Array.from(rows.values());
-  }, [pending, filter.activity]);
+  const filteredAntigravity = useMemo(() => antigravitySessions(pending), [pending]);
+  const antigravityRows =
+    !filter.activity || filter.activity === 'approvalPending' ? filteredAntigravity : [];
   const selectedResume = resumable.find((item) => resumeRowId(item) === selected);
   const selectedSession =
     selectedPending === undefined
@@ -1730,6 +1732,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         onSaveFilter={() => setSaveFilterOpen(true)}
       />
       <Rail
+        antigravityCount={filteredAntigravity.length}
         focused={effectivePane === 'rail'}
         repos={repos}
         snapshot={snapshot}
@@ -1921,8 +1924,15 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               </h2>
               <MarkBar count={marks.size} onOp={runLifecycle} onClear={() => setMarks(new Set())} />
               {antigravityRows.map((target) => (
-                <div key={targetKey(target)} class="row session-row attention">
-                  <span class="row-title">Antigravity · {target.threadId}</span>
+                <div
+                  key={targetKey(target)}
+                  class="row session-row attention status-approvalPending"
+                  onClick={() => selectPending(target)}
+                >
+                  <StatusIcon status="approvalPending" label="入力待ち" />
+                  <span class="row-title" title={target.threadId}>
+                    Antigravity · {target.threadId}
+                  </span>
                   <span class="row-sub">
                     {target.isCurrentWindow ? 'このウィンドウ' : '別ウィンドウ'} · {target.windowId}
                   </span>
@@ -2183,6 +2193,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
 }
 
 function Rail(props: {
+  antigravityCount: number;
   focused: boolean;
   repos: readonly McRepo[];
   snapshot: McSnapshot;
@@ -2192,6 +2203,11 @@ function Rail(props: {
   const { filter, onFilter } = props;
   const providers = PROVIDER_FILTERS;
   const activityCounts = countByActivity(props.snapshot.sessions, props.repos, filter);
+  activityCounts.approvalPending += props.antigravityCount;
+  const allAntigravity = useMemo(
+    () => antigravitySessions(props.snapshot.pending),
+    [props.snapshot.pending],
+  );
   return (
     <nav
       class={props.focused ? 'pane pane-focused' : 'pane'}
@@ -2206,7 +2222,7 @@ function Rail(props: {
         onClick={() => onFilter({ ...filter, repoKey: undefined })}
       >
         <span class="rail-label">すべて</span>
-        <span class="count">{String(props.snapshot.sessions.length)}</span>
+        <span class="count">{String(props.snapshot.sessions.length + allAntigravity.length)}</span>
         {props.snapshot.pending.length > 0 ? (
           <span class="badge">{String(props.snapshot.pending.length)}</span>
         ) : null}
@@ -2220,7 +2236,11 @@ function Rail(props: {
           onClick={() => onFilter({ ...filter, repoKey: repo.key })}
         >
           <span class="rail-label">{repo.label}</span>
-          <span class="count">{String(repo.sessionCount)}</span>
+          <span class="count">
+            {String(
+              repo.sessionCount + allAntigravity.filter((item) => item.repoKey === repo.key).length,
+            )}
+          </span>
           {repo.pendingCount > 0 ? <span class="badge">{String(repo.pendingCount)}</span> : null}
         </button>
       ))}
