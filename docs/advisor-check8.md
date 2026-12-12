@@ -1,8 +1,24 @@
 # F207 Advisorの実機確認（CHECK8・S11）
 
-2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**実Copilotを含む合格は0/3件。** 3CLIとも相談先のモデルを選べなかった。さらにMission Controlの「会話の接続」では、CodexとAntigravityでAdvisorの利用確認が出なかった。
+2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**実Copilotを含む合格は0/3件。** 検証用プロファイルでGitHubにサインインできていない。CodexとAntigravityの共通画面で利用確認が出なかった問題は修正し、開始・再開時の確認とMCP登録までを検証した。
 
-## PC版VS Codeと実CLI
+## 修正後の共通画面（実CLI、相談先候補は模擬）
+
+PRの`120a8586`（mainの`541c943f`を含む）で`npm run build`を実行した。Linux版VS Code 1.150.0、拡張2026.1213.8、Xvfb、Playwrightを使った。空の作業フォルダーと検証専用プロファイルでAdvisorを有効にし、上限2回、期限5秒とした。Mission Controlの「会話の接続」で開始、購読解除、同じ行の再開、購読解除の順に操作した。
+
+- **利用を辞退**　ビルドした拡張で、開始と再開の両方で利用確認をEscで閉じた。両CLIとも購読でき、会話IDは変わらなかった。
+- **候補を選択**　検証用に複製したビルドで、候補取得を固定の1件に置き換え、実モデルへの要求を無効にした。開始と再開のたびに利用確認から`S11Fixture`を選んだ。実CLIからの`tools/list`に、各回とも`consult`を返した。会話IDと作業モデルは開始・再開で一致した。表のIDは会話IDのSHA-256の先頭10桁。どちらの操作でも行の版は0→1→2と進んだ。
+
+| CLI                      | 辞退時の会話ID | 選択時の会話ID | 選択時の作業モデル   | 登録の証跡                                                                |
+| ------------------------ | -------------- | -------------- | -------------------- | ------------------------------------------------------------------------- |
+| Codex 0.177.3            | `4b13983d57`   | `9df7b8d3c4`   | `gpt-6.2-sol`        | `thread/start`と`thread/resume`に別々のMCP接続を指定。`tools/list`は各1回 |
+| Antigravity（agy）1.5.30 | `643114abbf`   | `3d6c91697e`   | `gemini-4-neon-high` | `session/new`と`session/load`に別々のMCP接続を指定。`tools/list`は各1回   |
+
+初回はCodexで再開時の`tools/list`がなかった。購読解除後も`thread/read`は`idle`を返し、再開準備の`thread/unsubscribe`は`notSubscribed`を返した。[再開処理](../src/codex/advisor.ts)で対象IDと待機状態を照合し、解除済みの応答も受け付けて再確認した。
+
+今回は相談本文を送っていない。CLI側が承認を要求した場合、[Codex](codex-conversation-operations.md)と[Antigravity](antigravity-conversation.md)の共通画面では拒否だけが可能。Advisorの利用確認や外部送信の同意でツール実行を許可する処理は追加していない。実行中の再購読、Claude Code、実Copilotへの相談は今回の再確認に含めていない。
+
+## 修正前のPC版VS Codeと実CLI
 
 専用の検証用worktreeでPRの`c8b1b6b3`とmainの`541c943f`（AGY接続を含む）を合わせ、`npm run build`で拡張2026.1213.8をビルドした。Linux版VS Code 1.150.0をXvfb上で起動し、Playwrightで操作した。検証専用のプロファイルと空の作業フォルダーを使い、`agent.advisor.enabled`を有効、上限を2回、期限を5秒にした。
 
@@ -61,6 +77,6 @@
 
 ## 実Copilotでの再確認条件
 
-1. CodexとAntigravityは「会話の接続」の開始・再開でも、通常タブと同じ利用確認と会話専用のMCP登録が必要。CLI側のツール実行許可と外部送信への同意を別々に確認する。
+1. PRの最終HEADを含むPC版で「会話の接続」を使う。CLI側のツール実行許可と外部送信への同意を別々に確認する。
 2. PCの検証プロファイルでGitHub Copilotにサインインし、作業役と異なるモデルが候補に出ることを確認する。合成データだけを使い、各回の宛先・本文を確認して拒否と許可を試す。
 3. 各CLIで相談の省略、許可後の正常応答、ファイル操作と再相談の禁止、並行中の個別中断、期限切れ、重複、上限、再開後の配送先と作業モデルの維持を確認する。これらはすべて実Copilotでは未判定。単体・静的検査とVS Code統合テスト一式も今回の実機確認には含めていない。
