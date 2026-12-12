@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { pendingByKind, pendingIdentity } from '../../provider/pendingByKind';
+import { AnsweredPendingIds, pendingByKind, pendingIdentity } from '../../provider/pendingByKind';
 import {
   PromptForm,
   QuestionForm,
@@ -185,9 +185,9 @@ function pendingRowId(item: McPendingItem): string {
   return `p:${pendingIdentity(item)}:${item.createdAt}`;
 }
 
-function withoutResolved(snapshot: McSnapshot, ids: ReadonlySet<string>): McSnapshot {
-  if (ids.size === 0) return snapshot;
+function withoutResolved(snapshot: McSnapshot, ids: AnsweredPendingIds): McSnapshot {
   const removed = snapshot.pending.filter((item) => ids.has(pendingRowId(item)));
+  if (removed.length === 0) return snapshot;
   return {
     ...snapshot,
     pending: snapshot.pending.filter((item) => !ids.has(pendingRowId(item))),
@@ -316,7 +316,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [approvals, setApprovals] = useState<Loadable<McApprovalDetail[]>>();
   const loadedFor = useRef<string>(undefined);
   const detailGeneration = useRef(0);
-  const resolved = useRef(new Set<string>());
+  // 一度一覧から消えた後に古い一覧が再送されても、同じ発生時刻の要求を復活させない。
+  const resolved = useMemo(() => new AnsweredPendingIds(), []);
   const [turns, setTurns] = useState<Record<string, TurnLogState>>({});
   /**
    * 会話を取り直した回数（宛先ごと）。古いやり取りの読み足しは始めた時の値を覚えておき、
@@ -388,16 +389,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   useEffect(() => {
     const off = bridge.onSnapshot((next) => {
       setClockOffset(next.now - Date.now());
-      const live = new Set(next.pending.map(pendingRowId));
-      for (const id of resolved.current) {
-        if (!live.has(id)) resolved.current.delete(id);
-      }
-      setSnapshot(withoutResolved(next, resolved.current));
+      setSnapshot(withoutResolved(next, resolved));
     });
     // 初回の一覧は`ready`に対して送られる（listenerを張る前に送られても届かないため）
     bridge.ready();
     return off;
-  }, [bridge]);
+  }, [bridge, resolved]);
 
   useEffect(() => {
     const timer = setInterval(() => setTick((t) => t + 1), TICK_MS);
@@ -543,8 +540,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       const value = result.approvals;
       if (findApproval(value, item) === undefined) {
         // 共有一覧が所有画面より遅れていても、同じ要求を再表示しない。
-        resolved.current.add(pendingRowId(item));
-        setSnapshot((prev) => prev && withoutResolved(prev, resolved.current));
+        resolved.add(pendingRowId(item));
+        setSnapshot((prev) => prev && withoutResolved(prev, resolved));
         setToast('この項目は既に回答済みか、取り下げられました。');
         bridge.ready();
         return;
@@ -713,7 +710,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       setAnswerError(pendingRowId(item), undefined);
       const result: ControlResult = await bridge.request(item, action);
       if (result.ok) {
-        setSent((prev) => new Set(prev).add(pendingRowId(item)));
+        const id = pendingRowId(item);
+        if (needsApprovalDetail(item.kind)) resolved.add(id);
+        setSent((prev) => new Set(prev).add(id));
         setToast('回答を送りました');
         return undefined;
       }

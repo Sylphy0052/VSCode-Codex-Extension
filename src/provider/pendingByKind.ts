@@ -67,3 +67,31 @@ export function pendingByKind<T extends Request>(
   }
   return { questions, approvals, handoffs, unknown };
 }
+
+/**
+ * 回答済みの項目id（Issue #2135の二重回答の防止）。
+ *
+ * 所有側の状態から項目が消えていれば回答済みと判るが、消えるまでの間に届いた2件目を
+ * 確実に止めるため、回答を送った時点でidを覚える。上限を超えたら古いものから忘れる
+ * （忘れた頃には状態側から項目が消えている）。
+ */
+export class AnsweredPendingIds {
+  private readonly ids = new Set<string>();
+
+  constructor(private readonly max = 500) {}
+
+  has(id: string): boolean {
+    return this.ids.has(id);
+  }
+
+  add(id: string): void {
+    this.ids.add(id);
+    while (this.ids.size > this.max) {
+      const oldest = this.ids.values().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      this.ids.delete(oldest);
+    }
+  }
+}
