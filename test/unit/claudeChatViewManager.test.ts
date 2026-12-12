@@ -3176,10 +3176,25 @@ describe('handoffPrecheckとrearmAutoHandoff（Issue #1580）', () => {
       session.receive(buildControlResponse(requestId, { totalTokens, maxTokens: contextWindow }));
     }
 
+    // 履歴が読めないとき、画面の直近5件よりも前にある依頼も未確認のまま残す。
+    const messages = ['資料を整理して', '出典を残して', 'はい', '次へ', '了解', 'お願い', '続けて'];
+    messages.forEach((text, index) => {
+      session.receive(userTextLine('user-' + index, text));
+    });
     finishTurn('t1', 5);
     await vi.waitFor(() => {
       expect(handoffDelegate).toHaveBeenCalledTimes(1);
     });
+
+    const prompt = handoffDelegate.mock.calls[0]![0].prompt;
+    const pointerPath = /(\/\S+\.md)/u.exec(prompt)?.[1];
+    expect(pointerPath).toBeDefined();
+    const pointer = readFileSync(pointerPath!, 'utf8');
+    expect(pointer).toContain('画面の発話（送信者未確認）');
+    expect(pointer).toContain('本人の依頼を確認するまで実行しない');
+    expect(pointer).toContain('- 続けて');
+    expect(pointer).toContain('- 資料を整理して\n- 出典を残して');
+    expect(pointer).not.toContain('- はい');
 
     // もう一度同じ契機（残量僅少）を満たしても、発火済みなので再発火しない
     finishTurn('t2', 5);
