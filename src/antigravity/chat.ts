@@ -835,7 +835,10 @@ class Chat implements ActiveComposerTarget {
       for (const item of images)
         this.add(item.name, 'data:' + item.mediaType + ';base64,' + item.data);
       this.post({ type: 'attachments', items: this.box.snapshot() });
-      throw e;
+      if (source === 'automatic') throw e;
+      // finallyで後続の待機指示を戻す前に、送信できなかった本文を戻す。
+      this.post({ type: 'insert', text: m.text });
+      this.post({ type: 'error', text: reason(e) });
     } finally {
       this.turns--;
       if (!this.turns) {

@@ -54,7 +54,7 @@ export class Automation {
   private request = '';
   private readonly history: string[] = [];
   private interrupted = false;
-  private lastBlock: string | undefined;
+  private lastHandoffBlock: string | undefined;
   private queueSafe = false;
   private sequence = 0;
   private handoffRevision = 0;
@@ -90,7 +90,7 @@ export class Automation {
 
   private remember() {
     if (!this.request) return;
-    this.lastBlock = extractHandoffPrompt(this.answer.trim());
+    this.lastHandoffBlock = extractHandoffPrompt(this.answer.trim());
     this.history.push(
       '利用者\n' +
         clipMiddle(this.request, 4000) +
@@ -188,7 +188,7 @@ export class Automation {
       return;
     }
     if (!enabled || this.interrupted || !this.queueSafe) return;
-    const block = readAutoHandoffOnHandoffPrompt() ? this.lastBlock : undefined;
+    const block = readAutoHandoffOnHandoffPrompt() ? this.lastHandoffBlock : undefined;
     const trigger = decideAutoHandoff({
       enabled,
       busy: false,
@@ -215,7 +215,7 @@ export class Automation {
     this.remember();
     if (!this.history.length) throw new Error('引き継ぐ会話がありません。');
     this.invalidateHandoff();
-    return this.makeHandoff(this.lastBlock, true);
+    return this.makeHandoff(this.lastHandoffBlock, true);
   }
 
   private makeHandoff(block: string | undefined, confirm: boolean): Handoff {
