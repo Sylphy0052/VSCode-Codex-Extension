@@ -1,0 +1,82 @@
+import { formatTaskResultDetailLines, tallyTaskRun } from './taskRunDigest';
+import {
+  currentStage,
+  getTask,
+  isTaskDone,
+  isTaskOutOfScope,
+  listTasksForDisplay,
+  taskRunLabel,
+  type OrchestratedTask,
+  type TaskRun,
+} from './taskRunState';
+import { STAGE_LABELS } from './taskStagePrompts';
+import { sanitizeInlineText } from './untrustedText';
+
+interface ReportEvent {
+  id: string;
+  title: string;
+  result: string;
+  at: string;
+}
+
+function taskCompletion(task: OrchestratedTask): ReportEvent {
+  const at = task.stages.mergeCleanup.completedAt ?? task.updatedAt;
+  const result = [
+    task.closedWithoutMerge === undefined
+      ? 'タスク完了'
+      : `マージせず終了（${sanitizeInlineText(task.closedWithoutMerge.reason, 500)}）`,
+  ];
+  if (task.issueNumber !== undefined) result.push(`Issue #${String(task.issueNumber)}`);
+  if (task.pullRequest !== undefined) result.push(`PR/MR #${String(task.pullRequest.number)}`);
+  if (task.review === undefined) result.push('レビュー結果の記録なし');
+  result.push(...formatTaskResultDetailLines(task, 500));
+  if (task.handoffNote) result.push(`申し送り｜${sanitizeInlineText(task.handoffNote, 500)}`);
+  return {
+    id: `task:${task.taskId}:${task.executionId}:${at}`,
+    title: `${task.taskId} ${sanitizeInlineText(task.title, 200)}`,
+    result: result.join('\n'),
+    at,
+  };
+}
+
+/** 保存された差分から、今回終わったタスクとrunの終了を一緒に報告する（Issue #2444）。 */
+export function buildTaskRunReport(
+  prev: TaskRun,
+  next: TaskRun,
+): { events: ReportEvent[]; summary: string } | undefined {
+  const events: ReportEvent[] = [];
+  const tasks = listTasksForDisplay(next).filter((task) => !isTaskOutOfScope(next, task));
+  for (const task of tasks) {
+    const before = getTask(prev, task.taskId);
+    if (before && before !== task && !isTaskDone(before) && isTaskDone(task)) {
+      events.push(taskCompletion(task));
+    }
+  }
+  const finishedAt = next.finishedAt !== prev.finishedAt ? next.finishedAt : undefined;
+  if (finishedAt === undefined && events.length === 0) return undefined;
+
+  const tally = tallyTaskRun(next);
+  const phase = next.finishedAt === undefined ? '進捗' : 'run終了';
+  const lines = [
+    `${taskRunLabel(next)}（${phase}）${String(tally.doneTaskCount)}/${String(tally.taskCount)}完了`,
+    `レビュー済み${String(tally.reviewedTaskCount)}件、残った指摘${String(tally.remainingFindingCount)}件`,
+  ];
+  for (const task of tasks) {
+    const stage = currentStage(task);
+    if (stage !== undefined) {
+      const running =
+        next.finishedAt === undefined && task.stages[stage].status === 'running' && !task.pause;
+      lines.push(`${task.taskId}｜${STAGE_LABELS[stage]}（${running ? '実行中' : '未完了'}）`);
+    }
+  }
+  const summary = lines.join('\n');
+  if (finishedAt !== undefined) {
+    events.push({
+      id: `run:${finishedAt}`,
+      title: 'run終了',
+      result: summary,
+      at: finishedAt,
+    });
+  }
+  return { events, summary };
+}

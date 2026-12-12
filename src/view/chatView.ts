@@ -245,6 +245,7 @@ import {
   describeProfile,
 } from './handoffTrace';
 import { appendHandoffLog } from './handoffLog';
+import { linkReportSession } from '../htmlReport';
 import { reportWorkHistoryHandoff } from './workHistoryRecorder';
 import {
   applyHandoffReflexThresholds,
@@ -1586,7 +1587,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           targetViewColumn,
         );
         const opened = newThreadId === undefined ? undefined : this.panels.get(newThreadId);
-        if (opened !== undefined) {
+        if (opened !== undefined && newThreadId !== undefined) {
+          linkReportSession('codex', threadId, 'codex', newThreadId);
           destinationThreadId = newThreadId;
           return opened;
         }
@@ -1755,6 +1757,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             }),
       );
       try {
+        this.prepareHandoffReport(destination, text, replay?.requests);
         await destination.session.sendOrQueue(text, config);
       } catch (e) {
         giveUp.abort();
@@ -2154,6 +2157,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     const wasOn = entry.session.getState().autoReply;
+    if (wasOn && reason !== 'stopMarker' && reason !== 'reflexCompleted') {
+      entry.pendingHtmlReport = undefined;
+    }
     entry.session.setAutoReply(false);
     entry.autoReplyTurnCount = 0;
     entry.autoReplyHistory = [];
@@ -3455,6 +3461,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
     this.maybeAutoReply(entry, state, turnFinished);
+    this.observeHtmlReport(entry, turnFinished, this.isTaskManagedThread);
     this.observeOrdinaryCloseHint(
       entry,
       turnFinished,

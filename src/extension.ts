@@ -120,6 +120,7 @@ import { purgeRoadmapRunSavedData } from './orchestrator/roadmapRunPurge';
 import { purgeLegacyProgramState } from './orchestrator/programStatePurge';
 import { WorkflowRunStore } from './orchestrator/runStore';
 import { TaskRunStore } from './orchestrator/taskRunStore';
+import { setupHtmlReport } from './view/htmlReportMenu';
 import { WorkflowRunner, nodeWorkflowFilePort } from './orchestrator/runner';
 import { RunNotesStore } from './orchestrator/runNotes';
 import { nodeRunNotesFileSystem } from './orchestrator/nodeRunNotesFileSystem';
@@ -874,6 +875,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   );
   context.subscriptions.push(claudeChat);
   const antigravity = new AntigravityChats(context, log);
+  const reportTarget = setupHtmlReport(context, home, chat, claudeChat, antigravity, taskRunStore);
 
   const workflowStore = new WorkflowRunStore(context.workspaceState);
   // 統合テスト（Issue #158）だけがここへフェイクを入れる。空のままなら常に実物へ委譲
@@ -1132,6 +1134,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // オーケストレータモード（Issue #1505）
   context.subscriptions.push(
     ...setupTaskRun({
+      reportTarget,
       store: taskRunStore,
       windowId,
       pendingPort: taskRunPendingHolder,
