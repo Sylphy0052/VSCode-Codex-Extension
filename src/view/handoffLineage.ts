@@ -14,8 +14,8 @@
  * 初回プロンプト自体は発話として記録しない（replayがreplayされないように）。
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFileSync, createReadStream, mkdirSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import * as readline from 'node:readline';
 
@@ -27,7 +27,6 @@ import {
   isHandoffPromptBody,
   shellQuote,
 } from './handoff';
-import type { BaseChatPanel } from './chatManagerBase';
 import type { ChatState } from '../appserver/chatState';
 import { CHAT_PROMOTED_GUIDANCE } from '../chat/chatPrompts';
 import { DEFAULT_PROS_CONS_INSTRUCTION } from './prosCons';
@@ -201,75 +200,55 @@ function autoSentPath(baseDir: string, sessionId?: string): string {
  * 引き継ぐときにここと突き合わせて `auto` の印を付ける。本文は残さずハッシュだけを残す。
  */
 export async function recordAutoSentPrompt(
-  baseDir: string,
+  baseDir: string | undefined,
   texts: readonly string[],
   now: Date = new Date(),
   sessionId?: string,
-  pending?: string,
+  send?: () => void | Promise<void>,
 ): Promise<void> {
   const hashes = [...new Set(texts.filter((t) => t.trim() !== '').map(hashText))];
-  if (hashes.length === 0) {
-    return;
+  if (!baseDir || (send && (!sessionId || hashes.length === 0))) {
+    throw new Error('保存先、セッションID、本文が揃わないため、自動送信を停止しました');
   }
+  if (!hashes.length) return;
   const path = autoSentPath(baseDir, sessionId);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await appendFile(path, `${JSON.stringify({ at: now.toISOString(), h: hashes, pending })}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-}
-
-/**
- * 送信前に記録を確保する。送信失敗・途中終了で確定できなかったものは、
- * 同文の発話が後で見つかっても自動送信とも本人の依頼とも断定しない。
- */
-export async function sendRecordedAutoPrompt(
-  baseDir: string | undefined,
-  entry: BaseChatPanel,
-  text: string,
-  autoReply: boolean,
-  send: () => void | Promise<void>,
-): Promise<void> {
-  const sessionId = entry.session.threadId;
-  const loop = entry.loop.getStatus();
-  if (!baseDir || !sessionId || !text.trim()) {
-    throw new Error(
-      '送信記録の保存先、セッションID、本文のいずれかがないため、自動送信を停止しました',
-    );
-  }
-  const id = randomUUID();
-  const body = stripOrchestratorEvents(text).trim();
+  const pending = send ? randomUUID() : undefined;
+  // ループ開始と最初の送信の間に停止や次の発話を割り込ませない。
+  // 履歴の読み込みは引き継ぎ時に行い、ここではハッシュと時刻だけを同期追記する。
   try {
-    await recordAutoSentPrompt(baseDir, [text, body], new Date(), sessionId, id);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    appendFileSync(path, JSON.stringify({ at: now.toISOString(), h: hashes, pending }) + '\n', {
+      mode: 0o600,
+    });
   } catch (error) {
     throw new Error('送信記録を保存できないため、自動送信を停止しました', { cause: error });
   }
-  // 記録の保存中に手動送信、停止、タブの破棄があったら送らない。
-  const state = entry.session.getState();
-  if (
-    entry.disposed ||
-    sessionId !== entry.session.threadId ||
-    state.busy ||
-    (autoReply ? !state.autoReply : entry.loop.getStatus() !== loop || entry.loop.isPaused)
-  ) {
-    throw new Error('自動送信の待機中にセッションまたは送信状態が変わりました');
-  }
+  if (!send) return;
   const startedAt = new Date().toISOString();
   await send();
   try {
-    await appendFile(
-      autoSentPath(baseDir, sessionId),
-      JSON.stringify({ sent: id, startedAt }) + '\n',
-      {
-        encoding: 'utf8',
-        mode: 0o600,
-      },
-    );
+    appendFileSync(path, JSON.stringify({ sent: pending, startedAt }) + '\n', { mode: 0o600 });
   } catch (error) {
     throw new Error('送信済みですが記録を確定できません。以後の自動送信を停止しました', {
       cause: error,
     });
   }
+}
+
+/** 本文から通知を除く抽出処理に合わせ、変換前後を同じ送信として扱う。 */
+export function sendRecordedAutoPrompt(
+  baseDir: string | undefined,
+  sessionId: string | undefined,
+  text: string,
+  send: () => void | Promise<void>,
+): Promise<void> {
+  return recordAutoSentPrompt(
+    baseDir,
+    [text, stripOrchestratorEvents(text)],
+    new Date(),
+    sessionId,
+    send,
+  );
 }
 
 /** 未作成以外は上位へ伝え、自動返信を本人の依頼と誤認させない。 */

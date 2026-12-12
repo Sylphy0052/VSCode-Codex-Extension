@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { noDefaults } from '../../src/codex/configToml';
 import type { Logger } from '../../src/log';
 import type { FileSystemPort } from '../../src/session/ports';
@@ -150,7 +153,10 @@ tasks:
 `;
 
 /** `extension.ts` と同じ配線パターン（箱＋クロージャ）で `ChatViewManager` と `WorkflowRunner` を組み立てる。 */
-function wireWindow(memento: WorkflowRunMemento): {
+function wireWindow(
+  memento: WorkflowRunMemento,
+  globalStorageDir?: string,
+): {
   chat: ChatViewManager;
   runner: WorkflowRunner;
   connection: FakeAppServerConnection;
@@ -168,6 +174,9 @@ function wireWindow(memento: WorkflowRunMemento): {
     (id) => workflowRunnerRef.current?.isTaskManagedSessionId(id) ?? false,
     () => undefined,
     factory,
+    undefined,
+    undefined,
+    globalStorageDir,
   );
   const store = new WorkflowRunStore(memento);
   const hosts: Record<Provider, TaskSessionHost> = { codex: chat, claude: chat };
@@ -201,7 +210,9 @@ describe('isTaskManagedThreadの結線（design.md §16.10の7、レビュー指
   it('リロードでChatViewManager/WorkflowRunnerが作り直されても、タスク管理下スレッドの復元は汎用復元に拾われない', async () => {
     // ウィンドウ1（リロード前）。workspaceStateに相当するmementoだけが生き残る想定
     const memento = fakeMemento();
-    const before = wireWindow(memento);
+    const storage = mkdtempSync(join(tmpdir(), 'workflow-wiring-'));
+    onTestFinished(() => rmSync(storage, { recursive: true, force: true }));
+    const before = wireWindow(memento, storage);
     const result = await before.runner.start('/repo/.agents/workflows/w.yaml', '/repo');
     expect(result.ok).toBe(true);
     await flush();
@@ -224,7 +235,7 @@ describe('isTaskManagedThreadの結線（design.md §16.10の7、レビュー指
 
     // ウィンドウ2（リロード後）。ChatViewManager・WorkflowRunnerとも新しいインスタンスだが、
     // mementoは同じインスタンスを渡す（workspaceStateの永続化を模す）
-    const after = wireWindow(memento);
+    const after = wireWindow(memento, storage);
     const restoredPanel = fakeWindow.createWebviewPanel('codex.chat', 'x', ViewColumn.Active, {});
 
     await after.chat.restorePanel(restoredPanel, { threadId: 'thread-task' });

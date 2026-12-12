@@ -2278,7 +2278,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry.autoReplyTurnToken = undefined;
     entry.session.noteLocalEvent(`autoReply:${Date.now()}`, `自動返信: ${message}`);
     try {
-      await this.sendFromLoop(entry, message, true);
+      await this.sendFromLoop(entry, message);
     } catch {
       // 失敗は`sendFromLoop`内で既に報告済み。自動返信はここで止める
       this.stopAutoReply(entry, 'turnFailed');
@@ -4659,10 +4659,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
   }
 
-  private async sendFromLoop(entry: ChatPanel, text: string, autoReply = false): Promise<void> {
+  private async sendFromLoop(entry: ChatPanel, text: string): Promise<void> {
     const toSend = entry.promptTransform?.(text) ?? text;
     try {
-      await sendRecordedAutoPrompt(this.globalStorageDir, entry, toSend, autoReply, () => {
+      await sendRecordedAutoPrompt(this.globalStorageDir, entry.session.threadId, toSend, () => {
         return entry.session.send(toSend, this.configFor(entry));
       });
       this.reportActivity(entry, text);

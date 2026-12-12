@@ -2564,7 +2564,7 @@ export class ClaudeChatViewManager
     entry.autoReplyTurnToken = undefined;
     entry.session.noteLocalEvent(`autoReply:${Date.now()}`, `自動返信: ${message}`);
     try {
-      await this.sendFromLoop(entry, message, true);
+      await this.sendFromLoop(entry, message);
     } catch {
       // 失敗は`sendFromLoop`内で既に報告済み。自動返信はここで止める
       this.stopAutoReply(entry, 'turnFailed');
@@ -5577,10 +5577,13 @@ export class ClaudeChatViewManager
    * `promptTransform` が設定されていれば、実際にCLIへ送る本文だけそちらを通す。
    * 作業記録には変換前の `text`（テンプレート展開前）を残す（design.md §16.12）。
    */
-  private async sendFromLoop(entry: ClaudePanel, text: string, autoReply = false): Promise<void> {
+  private async sendFromLoop(entry: ClaudePanel, text: string): Promise<void> {
     const toSend = entry.promptTransform?.(text) ?? text;
+    // CLIの初回通知より先にループを開始するときも、起動時に割り当てたIDを使う。
+    const sessionId =
+      entry.session.threadId ?? [...this.panels].find(([, panel]) => panel === entry)?.[0];
     try {
-      await sendRecordedAutoPrompt(this.globalStorageDir, entry, toSend, autoReply, () => {
+      await sendRecordedAutoPrompt(this.globalStorageDir, sessionId, toSend, () => {
         this.dispatch(entry, toSend, false, text);
       });
     } catch (e) {
