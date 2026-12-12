@@ -16,6 +16,10 @@
 /** MCPで指定できるプロバイダ。Antigravityの宛先は同じウィンドウに限定する。 */
 export type SessionProvider = 'codex' | 'claude' | 'antigravity';
 
+export function isSessionProvider(value: unknown): value is SessionProvider {
+  return value === 'codex' || value === 'claude' || value === 'antigravity';
+}
+
 /**
  * セッション宛先の接頭辞。
  *
@@ -63,7 +67,7 @@ export function parseSessionTarget(
     return { kind: 'malformed' };
   }
   const provider = rest.slice(0, firstCut);
-  if (provider !== 'codex' && provider !== 'claude' && provider !== 'antigravity') {
+  if (!isSessionProvider(provider)) {
     return { kind: 'malformed' };
   }
   const afterProvider = rest.slice(firstCut + 1);
