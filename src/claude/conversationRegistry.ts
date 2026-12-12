@@ -90,7 +90,7 @@ export class ClaudeConversationRegistry {
       }
     };
     const adapter = new ClaudeConversationAdapter(target, existing ?? open, () => entry.dispose());
-    const registration = this.host.register(adapter.state, adapter, () => adapter.state.revision);
+    const registration = this.host.register(adapter.state, adapter, (t) => adapter.reload(t));
     const entry = {
       dispose: () => {
         registration.dispose();

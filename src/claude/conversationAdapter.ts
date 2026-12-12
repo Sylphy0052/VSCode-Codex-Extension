@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   prepareConversationRequest,
+  sameConversationTarget,
   type ConversationAdapter,
   type ConversationEvent,
   type ConversationRequest,
@@ -23,7 +24,7 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
   private connecting = false;
   private disposed = false;
   private unsupported = false;
-  private readonly temporary: boolean;
+  private readonly initialTarget: ConversationTarget;
   private version = 0;
 
   constructor(
@@ -31,7 +32,7 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
     private readonly source: Open | ClaudeStreamSession,
     private readonly onClose: () => void = () => undefined,
   ) {
-    this.temporary = target.sessionId.startsWith('new:');
+    this.initialTarget = target;
     if (typeof source !== 'function') this.bind(source);
   }
 
@@ -44,12 +45,28 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
     return { target: this.target, revision: this.version };
   }
 
+  reload(target: ConversationTarget): number {
+    if (sameConversationTarget(target, this.target)) return this.version;
+    // 開始を明示的に取り消すと、COREには一時ID、通常タブには確定IDが残る。
+    // 元の行の再読込時だけ、次の「開始」で同じタブに接続できるようにする。
+    if (
+      !sameConversationTarget(target, this.initialTarget) ||
+      !target.sessionId.startsWith('new:') ||
+      this.session?.threadId !== this.target.sessionId ||
+      this.connecting ||
+      this.subscription
+    ) {
+      throw new Error('再読込するClaude Codeの会話が一致しません');
+    }
+    this.target = this.initialTarget;
+    return this.version;
+  }
+
   get capabilities(): ConversationAdapter['capabilities'] {
     if (this.disposed || this.unsupported) return {};
-    // 開始待ちに画面が切り替わった場合、COREは開始要求を再照合してから購読を解除する。
     const starting = this.target.sessionId.startsWith('new:');
     return {
-      start: starting || (this.temporary && this.subscription) ? 'supported' : 'unsupported',
+      start: starting ? 'supported' : 'unsupported',
       resume: starting ? 'unsupported' : 'supported',
       ...(this.subscription && {
         send: 'supported',
