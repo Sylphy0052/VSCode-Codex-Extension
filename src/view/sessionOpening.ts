@@ -28,6 +28,21 @@ function recentHistory(text: string): string {
   return text.length > 64000 ? '…（直近の発話を表示）\n' + text.slice(-64000) : text;
 }
 
+/** 通常タブに発話が残らない共通画面の接続用。履歴から指示は送らない。 */
+export class ConversationTranscript {
+  private text = '';
+
+  start(prompt: string): void {
+    this.append((this.text ? '\n\n' : '') + '利用者\n' + prompt + '\n応答\n');
+  }
+
+  append(delta: string): void {
+    this.text = recentHistory(this.text + delta);
+  }
+
+  readonly read = (): string => this.text;
+}
+
 /** この拡張ホストのローカル接続だけを扱う。画面にはプロセスやファイルパスを選ばせない。 */
 export class SessionOpenings {
   private readonly closed = new Map<string, Saved>();

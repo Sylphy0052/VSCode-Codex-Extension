@@ -1,3 +1,4 @@
+import type { RegisteredConversation } from '../view/missionControlConversations';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import * as vscode from 'vscode';
 import type { UnreadNotifications } from '../view/unreadNotifications';
@@ -30,11 +31,7 @@ import { appendManualSendInstructions } from '../view/prosCons';
 import { chatCsp } from '../view/chatCsp';
 import { chatStyles } from '../view/chatStyles';
 import { pickAttachmentFiles } from '../view/missionControlAttachments';
-import {
-  sameConversationTarget,
-  type ConversationState,
-  type ConversationAdapter,
-} from '../provider/conversation';
+import { sameConversationTarget, type ConversationState } from '../provider/conversation';
 import type { MissionControlViewManager } from '../view/missionControlView';
 import { AntigravityConversation } from './conversation';
 import { Acp, cliModels, executable, record, rows, str, type Fields } from './acp';
@@ -198,7 +195,11 @@ export class AntigravityChats {
           );
       };
       // 一時IDでは開始だけを受け付け、ユーザーが操作するまでCLIを起動しない。
-      const adapter: ConversationAdapter = {
+      const adapter: RegisteredConversation = {
+        endpoint: (target) =>
+          connection && trusted(cwd) && sameConversationTarget(target, connection.state.target)
+            ? connection.endpoint()
+            : undefined,
         provider: 'antigravity',
         get capabilities() {
           if (connection) return connection.capabilities;

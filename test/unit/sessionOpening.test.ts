@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MissionControlConversations } from '../../src/view/missionControlConversations';
 import { SessionOpenings, type SessionEndpoint } from '../../src/view/sessionOpening';
 
 function endpoint(provider: SessionEndpoint['provider']): SessionEndpoint {
@@ -14,6 +15,51 @@ function endpoint(provider: SessionEndpoint['provider']): SessionEndpoint {
     reveal: vi.fn(),
   };
 }
+
+it.each(['codex', 'antigravity'] as const)(
+  '共通画面だけで開いた%sに復帰し、同じID・PIDの再登録後は元の履歴を返す',
+  async (provider) => {
+    const post = vi.fn();
+    const execute = vi.fn();
+    const host = new MissionControlConversations(post, vi.fn());
+    const openings = new SessionOpenings('w', () => host.sessionEndpoints(), vi.fn(), vi.fn());
+    host.onSessionEnded = openings.ended;
+    const register = (generation: number) => {
+      const live = endpoint(provider);
+      live.history = () => '履歴' + String(generation);
+      const target = {
+        provider,
+        generation,
+        sessionId: live.threadId,
+        rootId: live.cwd,
+        environmentId: 'local',
+        accountRef: 'account',
+        windowId: 'w',
+      };
+      return host.register(
+        { target, revision: 0 },
+        { provider, capabilities: {}, execute, endpoint: () => live },
+        () => 0,
+      );
+    };
+    const original = register(1);
+    const { generation, status } = openings.list([])[0]!.opening!;
+    expect(status).toBe('running');
+    const open = () => openings.openSession('w', 'same', generation, 'terminal');
+    for (let i = 0; i < 2; i++) {
+      expect(await open()).toEqual({ kind: 'terminal' });
+      expect(post).toHaveBeenLastCalledWith(
+        expect.objectContaining({ reveal: true, selected: expect.any(String) }),
+      );
+    }
+    original.dispose();
+    register(2);
+    post.mockClear();
+    expect(await open()).toMatchObject({ kind: 'history', text: '履歴1' });
+    expect(post).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  },
+);
 
 describe.each(['claude', 'codex', 'antigravity'] as const)('%sの履歴と復帰', (provider) => {
   function setup() {

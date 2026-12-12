@@ -808,6 +808,7 @@ export interface McConversation extends ConversationState {
 }
 
 export interface McConversationView {
+  reveal?: boolean;
   type: 'conversations';
   version: number;
   seq: number;

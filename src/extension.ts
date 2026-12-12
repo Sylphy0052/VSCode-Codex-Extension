@@ -2359,6 +2359,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       ...chat.sessionEndpoints(),
       ...claudeChat.sessionEndpoints(),
       ...antigravity.sessionEndpoints(),
+      ...missionControl.conversations.sessionEndpoints(),
     ],
     async (item) => {
       if (item.provider === 'antigravity') return '';
@@ -2737,6 +2738,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
     () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
   );
+  missionControl.conversations.onSessionEnded = openings.ended;
   antigravity.registerConversations(missionControl, windowId);
   context.subscriptions.push(
     claudeChat.registerConversations(missionControl.conversations, windowId),

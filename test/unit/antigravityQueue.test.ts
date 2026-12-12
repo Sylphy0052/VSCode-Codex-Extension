@@ -248,7 +248,7 @@ it('手動引き継ぎ先の最初の回答は同じ報告に残し、引き継�
 });
 
 it('未完了の計画を次の応答にも引き継ぎ、全項目が完了したときだけ記録する', async () => {
-  for (const status of ['in_progress', undefined, 'completed']) {
+  for (const [index, status] of ['in_progress', undefined, 'completed'].entries()) {
     bridge.postMessage.mockClear();
     bridge.receive({ type: 'send', text: '続き', model: 'm', mode: '' });
     if (status)
@@ -257,7 +257,12 @@ it('未完了の計画を次の応答にも引き継ぎ、全項目が完了し�
         update: { sessionUpdate: 'plan', entries: [{ status: 'completed' }, { status }] },
       });
     answer('s', '応答');
-    await vi.waitFor(() => expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'end' }));
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({
+        type: 'end',
+        operationId: String(index + 1),
+      }),
+    );
     expect(bridge.report).toHaveBeenCalledTimes(status === 'completed' ? 1 : 0);
   }
 });

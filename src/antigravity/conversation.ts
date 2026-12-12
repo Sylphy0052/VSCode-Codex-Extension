@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ConversationTranscript, type SessionEndpoint } from '../view/sessionOpening';
 import {
   prepareConversationRequest,
   type ConversationAdapter,
@@ -45,6 +46,24 @@ export class AntigravityConversation implements ConversationAdapter {
     this.ready = this.initialize();
   }
 
+  private transcript = new ConversationTranscript();
+
+  endpoint(): Omit<SessionEndpoint, 'reveal'> | undefined {
+    if (!this.loaded) return;
+    const threadId = this.current.target.sessionId;
+    return {
+      provider: this.provider,
+      threadId,
+      cwd: this.cwd,
+      title: 'Antigravity: ' + threadId.slice(0, 8),
+      session: this,
+      process: !this.closed && this.acp.running ? this.acp : undefined,
+      ended: this.closed || !this.acp.running,
+      request: this.acp.activeRequests,
+      history: this.transcript.read,
+    };
+  }
+
   get state() {
     return this.current;
   }
@@ -88,6 +107,7 @@ export class AntigravityConversation implements ConversationAdapter {
     if (update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text') return;
     const text = str(content.text);
     if (!text) return;
+    this.transcript.append(text);
     const turnId = this.turn.id;
     if (this.emit) {
       this.emit({ ...this.nextEvent(), kind: 'output', turnId, text });
@@ -205,6 +225,7 @@ export class AntigravityConversation implements ConversationAdapter {
         if (!this.emit || this.turn || !str(request.payload.text).trim()) return stale;
         const turnId = randomUUID();
         this.turn = { id: turnId, stopping: false };
+        this.transcript.start(request.payload.text);
         this.emit = emit;
         this.current = { target: this.current.target, revision };
         // 送信受付時にturnIdを返し、応答を待っている間も中断を受け付ける。
