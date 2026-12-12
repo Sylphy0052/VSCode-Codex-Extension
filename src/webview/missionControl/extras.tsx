@@ -7,6 +7,7 @@ import type {
   McHandoffDecision,
   McHandoffDetail,
   McPendingItem,
+  McTarget,
   McRepo,
   McResumeItem,
   McSession,
@@ -29,7 +30,7 @@ type HandoffState =
 
 /** 引き継ぎ確認の回答欄（Issue #2138の2）。選んだら中身を取り寄せ、4つの決定を送る。 */
 export function HandoffForm(props: {
-  item: McPendingItem;
+  item: McPendingItem & McTarget;
   bridge: Bridge;
   submit: Submit;
 }): JSX.Element {

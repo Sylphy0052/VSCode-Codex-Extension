@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 import { formatSessionTarget } from '../orchestrator/sessionBridge';
+import { pendingIdentity } from '../provider/pendingByKind';
 import { normalizeWorkspacePath } from '../util/paths';
 import type {
   McActivity,
@@ -285,11 +286,9 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
   const pending: McPendingItem[] = [];
   const seenPending = new Set<string>();
   const addPending = (item: PendingItem): void => {
-    // 同じ項目が2つの経路で届いても1行にする（idは項目ごとに一意）
-    if (seenPending.has(item.id)) {
-      return;
-    }
-    seenPending.add(item.id);
+    const key = pendingIdentity(item);
+    if (seenPending.has(key)) return;
+    seenPending.add(key);
     const repo = touchRepo(item.cwd);
     repo.pendingCount += 1;
     pending.push(toMcPending(item, repo.key, input.currentWindowId));
@@ -302,7 +301,8 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
       provider: session.provider,
       threadId: session.threadId,
     });
-    const items = session.pending ?? [];
+    const before = pending.length;
+    for (const item of session.pending ?? []) addPending(item);
     sessions.push({
       key,
       windowId: session.windowId,
@@ -316,7 +316,7 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
       cwdLabel: session.cwd === undefined ? '(不明)' : path.basename(session.cwd),
       cwdFull: session.cwd === undefined ? '(不明)' : normalizeWorkspacePath(session.cwd),
       loop: session.loop,
-      pendingCount: items.length,
+      pendingCount: pending.length - before,
       lastOutput: session.lastOutput,
       lastOutputAt: session.lastOutputAt,
       model: session.model,
@@ -334,9 +334,6 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
       // 起動したskill（Issue #2173）
       skills: session.skills,
     });
-    for (const item of items) {
-      addPending(item);
-    }
   }
   for (const item of input.windowPending) {
     addPending(item);

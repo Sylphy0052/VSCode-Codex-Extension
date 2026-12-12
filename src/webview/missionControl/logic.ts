@@ -41,7 +41,7 @@ export const EMPTY_FILTER: McFilter = {
 };
 
 interface Filterable {
-  provider: 'codex' | 'claude';
+  provider: McPendingItem['provider'];
   isCurrentWindow: boolean;
   repoKey: string;
 }
@@ -253,6 +253,7 @@ export const ACTIVITY_LABELS: Record<McActivity, string> = {
 };
 
 export const PENDING_KIND_LABELS: Record<McPendingKind, string> = {
+  unclassified: '要確認',
   toolApproval: 'ツール承認',
   askUserQuestion: '質問',
   codexPrompt: 'Codexの質問',

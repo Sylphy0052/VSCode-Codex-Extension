@@ -1,3 +1,4 @@
+import { isSessionProvider, type SessionProvider } from '../orchestrator/sessionBridge';
 import type { ChatState } from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
@@ -15,6 +16,7 @@ import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/a
  * 要約だけにする。選択肢やフォームの全文は、既存の`approvalDetail`と同じく要求時に取る。
  */
 export type PendingItemKind =
+  | 'unclassified'
   | 'toolApproval'
   | 'askUserQuestion'
   | 'codexPrompt'
@@ -31,7 +33,7 @@ export interface PendingItemSession {
    * 会話のid。task runの質問は会話に属さないため、runIdを入れる（宛先の解決にだけ使う）。
    */
   threadId: string;
-  provider: 'codex' | 'claude';
+  provider: SessionProvider;
 }
 
 /** 一覧に要る要約だけを持つ。全文は要求時に取る。 */
@@ -61,7 +63,16 @@ export interface PendingItem {
   answer: PendingAnswerMode;
 }
 
+const TOOL_APPROVAL_KINDS = new Set([
+  'command',
+  'fileChange',
+  'permissions',
+  'applyPatch',
+  'execCommand',
+]);
+
 const PENDING_KINDS: readonly PendingItemKind[] = [
+  'unclassified',
   'toolApproval',
   'askUserQuestion',
   'codexPrompt',
@@ -155,7 +166,11 @@ export function buildChatPendingItems(
   const items: PendingItem[] = [];
   for (const approval of state.approvals) {
     const kind: PendingItemKind =
-      approval.kind === 'askUserQuestion' ? 'askUserQuestion' : 'toolApproval';
+      approval.kind === 'askUserQuestion'
+        ? 'askUserQuestion'
+        : TOOL_APPROVAL_KINDS.has(approval.kind)
+          ? 'toolApproval'
+          : 'unclassified';
     const id = chatPendingId(context.provider, context.threadId, kind, approval.requestId);
     const firstQuestion = approval.questions?.[0]?.question;
     items.push({
@@ -304,7 +319,7 @@ export function parsePendingItems(value: unknown): PendingItem[] {
       session === null ||
       typeof session.windowId !== 'string' ||
       typeof session.threadId !== 'string' ||
-      (session.provider !== 'codex' && session.provider !== 'claude') ||
+      !isSessionProvider(session.provider) ||
       typeof v.title !== 'string' ||
       typeof v.createdAt !== 'number' ||
       (v.cwd !== undefined && typeof v.cwd !== 'string') ||
@@ -330,33 +345,7 @@ export function parsePendingItems(value: unknown): PendingItem[] {
   return items;
 }
 
-/**
- * 回答済みの項目id（Issue #2135の二重回答の防止）。
- *
- * 所有側の状態から項目が消えていれば回答済みと判るが、消えるまでの間に届いた2件目を
- * 確実に止めるため、回答を送った時点でidを覚える。上限を超えたら古いものから忘れる
- * （忘れた頃には状態側から項目が消えている）。
- */
-export class AnsweredPendingIds {
-  private readonly ids = new Set<string>();
-
-  constructor(private readonly max = 500) {}
-
-  has(id: string): boolean {
-    return this.ids.has(id);
-  }
-
-  add(id: string): void {
-    this.ids.add(id);
-    while (this.ids.size > this.max) {
-      const oldest = this.ids.values().next().value;
-      if (oldest === undefined) {
-        break;
-      }
-      this.ids.delete(oldest);
-    }
-  }
-}
+export { AnsweredPendingIds } from '../provider/pendingByKind';
 
 /** 共有ディレクトリを跨ぐ回答の上限。 */
 const MAX_ANSWER_KEYS = 20;

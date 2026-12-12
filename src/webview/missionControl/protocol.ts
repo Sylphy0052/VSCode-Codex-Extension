@@ -37,8 +37,9 @@ export type McProvider = 'codex' | 'claude';
 export type McActivity =
   'idle' | 'running' | 'approvalPending' | 'handoffPending' | 'backgroundRunning';
 
-/** `PendingItemKind`と同じ6値。 */
+/** `PendingItemKind`と同じ区分。 */
 export type McPendingKind =
+  | 'unclassified'
   | 'toolApproval'
   | 'askUserQuestion'
   | 'codexPrompt'
@@ -55,7 +56,7 @@ export interface McPendingItem {
   windowId: string;
   /** 会話のid。task runの質問ではrunId。 */
   threadId: string;
-  provider: McProvider;
+  provider: McProvider | 'antigravity';
   isCurrentWindow: boolean;
   repoKey: string;
   title: string;
@@ -1008,6 +1009,7 @@ export interface McQueuedMessage {
 export type McWebviewMessage =
   | ({ type: 'conversation'; seq: number } & McConversationAction)
   | { type: 'ready' }
+  | { type: 'refreshSnapshot' }
   | ({ type: 'control'; seq: number } & McTarget & McControlAction)
   | { type: 'launchOptions'; seq: number }
   | { type: 'pickFolder'; seq: number }

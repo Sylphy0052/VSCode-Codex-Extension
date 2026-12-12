@@ -387,6 +387,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.conversations.publish();
         this.post();
         return;
+      case 'refreshSnapshot':
+        this.post();
+        return;
       case 'control':
         this.handleControl(m);
         return;

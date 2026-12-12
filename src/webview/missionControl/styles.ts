@@ -217,6 +217,8 @@ button:focus-visible, .row:focus-visible { outline: 2px solid var(--vscode-focus
 .detail-skills .muted { color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
 .detail-purpose { margin: 0; }
 .detail-purpose .muted { color: var(--vscode-descriptionForeground); }
+.pending-kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+.pending-kinds button { cursor: pointer; }
 .row-sub .badge { margin-left: 6px; }
 .badge.attention { display: inline-block; color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-charts-yellow) 28%, transparent); border: 1px solid var(--vscode-charts-yellow); line-height: 15px; }
 .pane-title .badge { margin-left: 6px; letter-spacing: 0; }

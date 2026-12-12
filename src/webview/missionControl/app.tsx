@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { AnsweredPendingIds, pendingByKind, pendingIdentity } from '../../provider/pendingByKind';
 import {
   PromptForm,
   QuestionForm,
@@ -178,12 +179,46 @@ const PROVIDER_FILTERS: ReadonlyArray<[McProviderFilter, string]> = [
 type Loadable<T> =
   { status: 'loading' } | { status: 'ok'; value: T } | { status: 'error'; error: string };
 
-function targetKey(target: McTarget): string {
+// 旧セッションの操作経路にはAntigravityを渡さない。
+function canControl(item: McPendingItem): item is McPendingItem & McTarget {
+  return item.provider !== 'antigravity';
+}
+
+function targetKey(target: McTarget | McPendingItem): string {
   return `${target.windowId}|${target.provider}|${target.threadId}`;
 }
 
+function antigravitySessions(pending: readonly McPendingItem[]): McPendingItem[] {
+  const rows = new Map<string, McPendingItem>();
+  for (const item of pending) {
+    if (item.provider === 'antigravity' && !rows.has(targetKey(item))) {
+      rows.set(targetKey(item), item);
+    }
+  }
+  return Array.from(rows.values());
+}
+
 function pendingRowId(item: McPendingItem): string {
-  return `p:${item.id}`;
+  return `p:${pendingIdentity(item)}:${item.createdAt}`;
+}
+
+function withoutResolved(snapshot: McSnapshot, ids: AnsweredPendingIds): McSnapshot {
+  const removed = snapshot.pending.filter((item) => ids.has(pendingRowId(item)));
+  if (removed.length === 0) return snapshot;
+  return {
+    ...snapshot,
+    pending: snapshot.pending.filter((item) => !ids.has(pendingRowId(item))),
+    sessions: snapshot.sessions.map((session) => ({
+      ...session,
+      pendingCount:
+        session.pendingCount -
+        removed.filter((item) => targetKey(item) === targetKey(session)).length,
+    })),
+    repos: snapshot.repos.map((repo) => ({
+      ...repo,
+      pendingCount: repo.pendingCount - removed.filter((item) => item.repoKey === repo.key).length,
+    })),
+  };
 }
 
 function sessionRowId(session: McSession): string {
@@ -278,7 +313,9 @@ function findApproval(
   return approvals.find(
     (a) =>
       a.requestId === item.requestId &&
-      (item.kind === 'codexPrompt' ? a.kind === 'codexPrompt' : a.kind !== 'codexPrompt'),
+      (item.kind === 'toolApproval'
+        ? a.kind !== 'codexPrompt' && a.kind !== 'askUserQuestion'
+        : a.kind === item.kind),
   );
 }
 
@@ -293,7 +330,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [selected, setSelected] = useState<string | undefined>(initial.selected);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(initial.viewMode);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [approvals, setApprovals] = useState<Record<string, Loadable<McApprovalDetail[]>>>({});
+  const [approvals, setApprovals] = useState<Loadable<McApprovalDetail[]>>();
+  const loadedFor = useRef<string>(undefined);
+  const detailGeneration = useRef(0);
+  // 一度一覧から消えた後に古い一覧が再送されても、同じ発生時刻の要求を復活させない。
+  const resolved = useMemo(() => new AnsweredPendingIds(), []);
   const [turns, setTurns] = useState<Record<string, TurnLogState>>({});
   /**
    * 会話を取り直した回数（宛先ごと）。古いやり取りの読み足しは始めた時の値を覚えておき、
@@ -365,12 +406,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   useEffect(() => {
     const off = bridge.onSnapshot((next) => {
       setClockOffset(next.now - Date.now());
-      setSnapshot(next);
+      setSnapshot(withoutResolved(next, resolved));
     });
     // 初回の一覧は`ready`に対して送られる（listenerを張る前に送られても届かないため）
     bridge.ready();
     return off;
-  }, [bridge]);
+  }, [bridge, resolved]);
 
   useEffect(() => {
     const timer = setInterval(() => setTick((t) => t + 1), TICK_MS);
@@ -422,7 +463,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     ],
     [pending, resumable, groups],
   );
-  const selectedPending = pending.find((item) => pendingRowId(item) === selected);
+  const selectedItem = pending.find((item) => pendingRowId(item) === selected);
+  const selectedPending = selectedItem && canControl(selectedItem) ? selectedItem : undefined;
+  const filteredAntigravity = useMemo(() => antigravitySessions(pending), [pending]);
+  const antigravityRows =
+    !filter.activity || filter.activity === 'approvalPending' ? filteredAntigravity : [];
   const selectedResume = resumable.find((item) => resumeRowId(item) === selected);
   const selectedSession =
     selectedPending === undefined
@@ -495,7 +540,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         ? undefined
         : selectedPending
       : selectedSession;
-  const sessionOf = (target: McTarget): McSession | undefined =>
+  const sessionOf = (target: McTarget | McPendingItem): McSession | undefined =>
     snapshot?.sessions.find(
       (s) =>
         s.windowId === target.windowId &&
@@ -503,16 +548,26 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         s.threadId === target.threadId,
     );
 
-  const loadApprovals = (target: McTarget): void => {
-    const key = targetKey(target);
-    setApprovals((prev) => ({ ...prev, [key]: { status: 'loading' } }));
-    void bridge.request(target, { action: 'approvalDetail' }).then((result) => {
-      setApprovals((prev) => ({
-        ...prev,
-        [key]: result.ok
-          ? { status: 'ok', value: result.approvals ?? [] }
-          : { status: 'error', error: result.error ?? '中身を取り寄せられませんでした' },
-      }));
+  const loadApprovals = (item: McPendingItem & McTarget): void => {
+    const generation = ++detailGeneration.current;
+    loadedFor.current = pendingRowId(item);
+    setApprovals({ status: 'loading' });
+    void bridge.request(item, { action: 'approvalDetail' }).then((result) => {
+      if (generation !== detailGeneration.current) return;
+      if (!result.ok || result.approvals === undefined) {
+        setApprovals({ status: 'error', error: result.error ?? '中身を取り寄せられませんでした' });
+        return;
+      }
+      const value = result.approvals;
+      if (findApproval(value, item) === undefined) {
+        // 共有一覧が所有画面より遅れていても、同じ要求を再表示しない。
+        resolved.add(pendingRowId(item));
+        setSnapshot((prev) => prev && withoutResolved(prev, resolved));
+        setToast('この項目は既に回答済みか、取り下げられました。');
+        bridge.refreshSnapshot();
+        return;
+      }
+      setApprovals({ status: 'ok', value });
     });
   };
   const loadTurns = (target: McTarget): void => {
@@ -609,15 +664,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
 
   // 選んだ項目の全文と直近のやり取りを取り寄せる。回答には全文の取り寄せが先に要る
   // （拡張ホストは中身を見せていない要求への回答を断る。Issue #1259）
-  const selectedPendingId = selectedPending?.id;
-  const needsDetail = selectedPending !== undefined && needsApprovalDetail(selectedPending.kind);
+  const selectedPendingId = selectedPending && pendingRowId(selectedPending);
+  useLayoutEffect(() => {
+    if (selectedPending && needsApprovalDetail(selectedPending.kind)) {
+      loadApprovals(selectedPending);
+    }
+    return () => {
+      loadedFor.current = undefined;
+      detailGeneration.current += 1;
+    };
+  }, [selectedPendingId]);
   const detailKey = detailTarget === undefined ? undefined : targetKey(detailTarget);
   useEffect(() => {
     if (detailTarget === undefined) {
       return;
-    }
-    if (needsDetail) {
-      loadApprovals(detailTarget);
     }
     loadTurns(detailTarget);
     // 選択が変わったときだけ取り寄せ直す
@@ -665,12 +725,15 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   }, [bridge]);
 
   const submitFor =
-    (item: McPendingItem): Submit =>
+    (item: McPendingItem & McTarget): Submit =>
     async (action: McControlAction) => {
-      setAnswerError(item.id, undefined);
+      const generation = detailGeneration.current;
+      setAnswerError(pendingRowId(item), undefined);
       const result: ControlResult = await bridge.request(item, action);
       if (result.ok) {
-        setSent((prev) => new Set(prev).add(item.id));
+        const id = pendingRowId(item);
+        if (needsApprovalDetail(item.kind)) resolved.add(id);
+        setSent((prev) => new Set(prev).add(id));
         setToast('回答を送りました');
         return undefined;
       }
@@ -678,8 +741,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       // 取り寄せた中身は1回の回答で使い切る。失敗したら取り寄せ直して答え直せるようにする。
       // 回答欄は作り直されて理由を持てないため、理由は詳細ペインの側で出す
       if (needsApprovalDetail(item.kind)) {
-        setAnswerError(item.id, failure);
-        loadApprovals(item);
+        setAnswerError(pendingRowId(item), failure);
+        if (generation === detailGeneration.current) loadApprovals(item);
         return undefined;
       }
       return failure;
@@ -928,6 +991,22 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const focusPane = (pane: McPane): void => {
     setPaneFocus(pane);
     document.querySelector<HTMLElement>(`[data-pane="${pane}"]`)?.focus({ preventScroll: true });
+  };
+  const selectPending = (item: McPendingItem): void => {
+    if (!pending.includes(item)) {
+      setFilter((prev) => ({
+        ...prev,
+        query: '',
+        repoKey: item.repoKey === prev.repoKey ? prev.repoKey : undefined,
+      }));
+    }
+    if (!canControl(item)) {
+      bridge.refreshSnapshot();
+    } else if (selected === pendingRowId(item) && needsApprovalDetail(item.kind)) {
+      loadApprovals(item);
+    }
+    setSelected(pendingRowId(item));
+    focusPane('detail');
   };
   /** repo一覧の`j` / `k`。「すべて」→各repoの順に選ぶ。 */
   const moveRepo = (delta: 1 | -1): void => {
@@ -1655,6 +1734,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         onSaveFilter={() => setSaveFilterOpen(true)}
       />
       <Rail
+        antigravityCount={filteredAntigravity.length}
         focused={effectivePane === 'rail'}
         repos={repos}
         snapshot={snapshot}
@@ -1813,14 +1893,14 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               ) : (
                 pending.map((item) => (
                   <PendingRow
-                    key={item.id}
+                    key={pendingRowId(item)}
                     item={item}
                     repos={repos}
                     session={sessionOf(item)}
                     now={now}
                     selected={selected === pendingRowId(item)}
-                    sent={sent.has(item.id)}
-                    onSelect={() => setSelected(pendingRowId(item))}
+                    sent={sent.has(pendingRowId(item))}
+                    onSelect={() => selectPending(item)}
                   />
                 ))
               )}
@@ -1842,9 +1922,31 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               onSelect={setSelected}
             />
             <section class="section" aria-label="セッション一覧">
-              <h2 class="pane-title">セッション（{String(sessions.length)}）</h2>
+              <h2 class="pane-title">
+                セッション（{String(sessions.length + antigravityRows.length)}）
+              </h2>
               <MarkBar count={marks.size} onOp={runLifecycle} onClear={() => setMarks(new Set())} />
-              {groups.length === 0 ? (
+              {antigravityRows.map((target) => (
+                <div
+                  key={targetKey(target)}
+                  class="row session-row attention status-approvalPending"
+                  onClick={() => selectPending(target)}
+                >
+                  <StatusIcon status="approvalPending" label="入力待ち" />
+                  <span class="row-title" title={target.threadId}>
+                    Antigravity · {target.threadId}
+                  </span>
+                  <span class="row-sub">
+                    {target.isCurrentWindow ? 'このウィンドウ' : '別ウィンドウ'} · {target.windowId}
+                  </span>
+                  <PendingBadges
+                    session={target}
+                    pending={pending}
+                    onSelectPending={selectPending}
+                  />
+                </div>
+              ))}
+              {groups.length === 0 && antigravityRows.length === 0 ? (
                 <EmptyGuide filtered={(snapshot.sessions ?? []).length > 0} />
               ) : (
                 groups.map((group) => (
@@ -1858,6 +1960,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                         <SessionRow
                           key={session.key}
                           session={session}
+                          pending={snapshot.pending}
+                          onSelectPending={selectPending}
                           purpose={purposes.get(session.key)}
                           now={now}
                           stallMs={snapshot.stallMs}
@@ -1880,17 +1984,24 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             tabIndex={-1}
             aria-label="詳細"
           >
-            {selectedPending !== undefined ? (
+            {selectedItem?.provider === 'antigravity' ? (
+              <div class="detail">
+                <h2>{selectedItem.title}</h2>
+                <p class="notice">Antigravity · {PENDING_KIND_LABELS[selectedItem.kind]}</p>
+                <p class="turn-text">{selectedItem.summary}</p>
+                <p class="notice">この一覧からは回答できません。接続元で確認してください。</p>
+              </div>
+            ) : selectedPending !== undefined ? (
               <PendingDetail
-                key={selectedPending.id}
+                key={pendingRowId(selectedPending)}
                 item={selectedPending}
                 bridge={bridge}
                 repos={repos}
                 session={sessionOf(selectedPending)}
                 now={now}
-                sent={sent.has(selectedPending.id)}
-                answerError={answerErrors.get(selectedPending.id)}
-                approvals={approvals[targetKey(selectedPending)]}
+                sent={sent.has(pendingRowId(selectedPending))}
+                answerError={answerErrors.get(pendingRowId(selectedPending))}
+                approvals={loadedFor.current === selectedPendingId ? approvals : undefined}
                 conversation={conversationFor(selectedPending)}
                 formKeys={formKeys}
                 submit={submitFor(selectedPending)}
@@ -1911,12 +2022,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 composerKeys={composerKeys}
                 pending={(snapshot.pending ?? []).filter(
                   (p) =>
+                    p.kind !== 'taskRunQuestion' &&
                     p.windowId === selectedSession.windowId &&
                     p.threadId === selectedSession.threadId &&
                     p.provider === selectedSession.provider,
                 )}
                 conversation={conversationFor(selectedSession)}
-                onSelectPending={(item) => setSelected(pendingRowId(item))}
+                onSelectPending={selectPending}
                 onSessionAction={sessionAction}
                 marked={marks.has(selectedSession.key)}
                 // 詳細のボタンは、複数選択があってもこのセッションだけに効かせる
@@ -2084,6 +2196,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
 }
 
 function Rail(props: {
+  antigravityCount: number;
   focused: boolean;
   repos: readonly McRepo[];
   snapshot: McSnapshot;
@@ -2093,6 +2206,11 @@ function Rail(props: {
   const { filter, onFilter } = props;
   const providers = PROVIDER_FILTERS;
   const activityCounts = countByActivity(props.snapshot.sessions, props.repos, filter);
+  activityCounts.approvalPending += props.antigravityCount;
+  const allAntigravity = useMemo(
+    () => antigravitySessions(props.snapshot.pending),
+    [props.snapshot.pending],
+  );
   return (
     <nav
       class={props.focused ? 'pane pane-focused' : 'pane'}
@@ -2107,7 +2225,7 @@ function Rail(props: {
         onClick={() => onFilter({ ...filter, repoKey: undefined })}
       >
         <span class="rail-label">すべて</span>
-        <span class="count">{String(props.snapshot.sessions.length)}</span>
+        <span class="count">{String(props.snapshot.sessions.length + allAntigravity.length)}</span>
         {props.snapshot.pending.length > 0 ? (
           <span class="badge">{String(props.snapshot.pending.length)}</span>
         ) : null}
@@ -2121,7 +2239,11 @@ function Rail(props: {
           onClick={() => onFilter({ ...filter, repoKey: repo.key })}
         >
           <span class="rail-label">{repo.label}</span>
-          <span class="count">{String(repo.sessionCount)}</span>
+          <span class="count">
+            {String(
+              repo.sessionCount + allAntigravity.filter((item) => item.repoKey === repo.key).length,
+            )}
+          </span>
           {repo.pendingCount > 0 ? <span class="badge">{String(repo.pendingCount)}</span> : null}
         </button>
       ))}
@@ -2182,9 +2304,11 @@ function PendingRow(props: {
   const { item } = props;
   const kindLabel = PENDING_KIND_LABELS[item.kind];
   const repo = props.repos.find((r) => r.key === item.repoKey);
-  const meta = [kindLabel, repo?.label, props.session?.title].filter(
-    (v): v is string => v !== undefined && v !== '',
-  );
+  const meta = [
+    kindLabel,
+    repo?.label,
+    item.provider === 'antigravity' ? 'Antigravity' : props.session?.title,
+  ].filter((v): v is string => v !== undefined && v !== '');
   const classes = ['row', props.selected ? 'selected' : '', props.sent ? 'sent' : ''];
   return (
     <div
@@ -2358,6 +2482,8 @@ function SessionGitCounts({ session }: { session: McSession }): JSX.Element {
 }
 
 function SessionRow(props: {
+  pending: readonly McPendingItem[];
+  onSelectPending: (item: McPendingItem) => void;
   session: McSession;
   /** 目的の1文要約（Issue #2172）。似た要約が並ぶときはブランチ名が付いている。 */
   purpose?: string | undefined;
@@ -2439,13 +2565,51 @@ function SessionRow(props: {
             ? ' · ループ停止中'
             : ' · ループ中'
           : ''}
-        {session.pendingCount > 0 ? (
-          <span class="badge attention" title="このセッションで回答を待っている項目の数">
-            ! 要対応 {String(session.pendingCount)}
-          </span>
-        ) : null}
       </span>
+      {session.pendingCount > 0 && (
+        <PendingBadges
+          session={session}
+          pending={props.pending}
+          onSelectPending={props.onSelectPending}
+        />
+      )}
     </div>
+  );
+}
+
+function PendingBadges(props: {
+  session: McSession | McPendingItem;
+  pending: readonly McPendingItem[];
+  onSelectPending: (item: McPendingItem) => void;
+}): JSX.Element {
+  const { session } = props;
+  const groups = useMemo(
+    () => pendingByKind(session, props.pending, (item) => item),
+    [session, props.pending],
+  );
+  const badge = (label: string, items: McPendingItem[]): JSX.Element | null => {
+    const first = items[0];
+    if (!first) return null;
+    return (
+      <button
+        type="button"
+        class="badge attention"
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onSelectPending(first);
+        }}
+      >
+        {label} {String(items.length)}件
+      </button>
+    );
+  };
+  return (
+    <span class="row-sub pending-kinds">
+      {badge('質問', groups.questions)}
+      {badge('承認待ち', groups.approvals)}
+      {badge('引き継ぎ', groups.handoffs)}
+      {badge('要確認', groups.unknown)}
+    </span>
   );
 }
 
@@ -2509,7 +2673,7 @@ function SessionActions(props: {
 }
 
 function PendingDetail(props: {
-  item: McPendingItem;
+  item: McPendingItem & McTarget;
   bridge: Bridge;
   repos: readonly McRepo[];
   session: McSession | undefined;
