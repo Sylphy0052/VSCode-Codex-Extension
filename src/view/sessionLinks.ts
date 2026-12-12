@@ -296,3 +296,26 @@ export async function readHandoffIn(
   }
   return undefined;
 }
+
+export interface MessageLinkInput {
+  sessionId: string;
+  direction: 'out' | 'in';
+  msgKind: SessionMessageKind;
+  peer: string;
+  questionId?: string | undefined;
+  body: string;
+  at?: number;
+}
+
+/** メッセージ1件を`msgOut`/`msgIn`として書く。sessionIdが不正なら書かない。 */
+export async function recordMessageLink(baseDir: string, input: MessageLinkInput): Promise<void> {
+  await appendSessionLink(baseDir, input.sessionId, {
+    kind: input.direction === 'out' ? 'msgOut' : 'msgIn',
+    at: input.at ?? Date.now(),
+    msgKind: input.msgKind,
+    peer: input.peer,
+    questionId: input.questionId,
+    preview: input.body,
+    bodyBytes: Buffer.byteLength(input.body, 'utf8'),
+  });
+}

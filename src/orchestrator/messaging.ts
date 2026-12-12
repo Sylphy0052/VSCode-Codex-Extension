@@ -12,7 +12,12 @@ import { TEAM_ROLES } from './rolePresets';
 import { GOAL_CRITERIA_GUIDANCE, parseGoalInput } from './taskRunGoal';
 import type { TaskRunGoal } from './taskRunState';
 import { RECORD_LESSON_TOOL, parseLessonArgs } from './runNotes';
-import { parseSessionTarget, type SessionBridgePort, type SessionTarget } from './sessionBridge';
+import {
+  formatSessionTarget,
+  parseSessionTarget,
+  type SessionBridgePort,
+  type SessionTarget,
+} from './sessionBridge';
 import { MAX_HANDOFF_BYTES, type HandoffEntry, type HandoffResult } from './teamHandoff';
 import { formatUntrusted, sanitizeInlineText } from './untrustedText';
 import { RESERVED_ORCHESTRATOR_TASK_ID, truncateByCodePoint } from './workflow';
@@ -1867,6 +1872,19 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
  * TaskMessagingHub: run1件分のメッセージングの状態と操作をまとめた薄いラッパー
  * ------------------------------------------------------------------------ */
 
+/**
+ * セッション間メッセージの記録の1件（Issue #2372）。`sessionId`のファイルへ、`direction`が
+ * `out`なら`msgOut`、`in`なら`msgIn`として書く。peerは`session:…`か`run:<taskId>`。
+ */
+export interface SessionLinkEvent {
+  sessionId: string;
+  direction: 'out' | 'in';
+  msgKind: 'message' | 'question' | 'answer';
+  peer: string;
+  questionId?: string | undefined;
+  body: string;
+}
+
 /** `TaskMessagingHub` が実行層（将来の `runner.ts`）から受け取る依存。 */
 export interface TaskMessagingHubDeps {
   /** 呼び出し時点の同じrunのタスク一覧（id・状態・直近の応答の1行要約）を返す。 */
@@ -1920,6 +1938,11 @@ export interface TaskMessagingHubDeps {
    * 入っても次の`tools/list`から効く。
    */
   sessionBridge?: (() => SessionBridgePort | undefined) | undefined;
+  /**
+   * セッション間メッセージの記録の口（Issue #2372）。VS Code・ファイルに依存しないよう、
+   * 実際の書込みは`extension.ts`が`sessionBridge`と同じ注入方式で渡す。失敗しても送受信は止めない。
+   */
+  recordSessionLink?: ((event: SessionLinkEvent) => void) | undefined;
   /**
    * このhubがワークフローのrunではなく、1つのチャットセッションのためのものか（Issue #1305）。
    *
@@ -2019,6 +2042,8 @@ export class TaskMessagingHub {
    * 再構築をまたいでも同じhubインスタンスが生きている限り引き継がれる。
    */
   private crossWindowSentCount = 0;
+  /** 記録済みのanswer（ポーリングで重複して書かないため）。 */
+  private readonly recordedAnswers = new Set<string>();
   /**
    * 応答待ちの指示（Issue #1502）。キーは指示id（＝指示メッセージの`StoredMessage.id`）。
    * 永続化しない。再読み込みで消えた指示への応答は「応答待ちの指示ではない」として拒否する。
@@ -2116,9 +2141,11 @@ export class TaskMessagingHub {
     }
     this.crossWindowSentCount += 1;
     const result = await bridge.send(target, wrapCrossWindowText(from, body, 'message'));
-    return result.ok
-      ? { accepted: true, reason: '受け付けました' }
-      : { accepted: false, reason: result.error ?? '届けられませんでした' };
+    if (!result.ok) {
+      return { accepted: false, reason: result.error ?? '届けられませんでした' };
+    }
+    this.recordLink(from, target, 'message', body, undefined);
+    return { accepted: true, reason: '受け付けました' };
   }
 
   /**
@@ -2143,7 +2170,64 @@ export class TaskMessagingHub {
     if (!result.ok || result.questionId === undefined) {
       return { accepted: false, reason: result.error ?? '問いを投げられませんでした' };
     }
+    this.recordLink(from, target, 'question', question, result.questionId);
     return { accepted: true, reason: '受け付けました', questionId: result.questionId };
+  }
+
+  /**
+   * 送信の受付後に、送信元（セッションのときだけ）と宛先の両方へ記録する（Issue #2372）。
+   * runからの送信は宛先側だけ（peerは`run:<taskId>`）。answerは`from`（問いを投げた側）が
+   * 受け取り、`target`（回答した側）が送ったものとして書く。
+   */
+  private recordLink(
+    from: string,
+    target: SessionTarget,
+    msgKind: SessionLinkEvent['msgKind'],
+    body: string,
+    questionId: string | undefined,
+  ): void {
+    const record = this.deps.recordSessionLink;
+    if (record === undefined) {
+      return;
+    }
+    const targetRef = formatSessionTarget(target);
+    const sender = parseSessionTarget(from);
+    const fromPeer = sender?.kind === 'session' ? from : `run:${from}`;
+    const emit = (event: SessionLinkEvent): void => {
+      try {
+        record(event);
+      } catch {
+        // 記録の失敗で送受信を止めない
+      }
+    };
+    const answer = msgKind === 'answer';
+    const askerId = sender?.kind === 'session' ? sender.target.threadId : undefined;
+    // 問い・メッセージは送信元=from、answerは送信元=target
+    if (answer) {
+      emit({
+        sessionId: target.threadId,
+        direction: 'out',
+        msgKind,
+        peer: fromPeer,
+        questionId,
+        body,
+      });
+      if (askerId !== undefined) {
+        emit({ sessionId: askerId, direction: 'in', msgKind, peer: targetRef, questionId, body });
+      }
+      return;
+    }
+    if (askerId !== undefined) {
+      emit({ sessionId: askerId, direction: 'out', msgKind, peer: targetRef, questionId, body });
+    }
+    emit({
+      sessionId: target.threadId,
+      direction: 'in',
+      msgKind,
+      peer: fromPeer,
+      questionId,
+      body,
+    });
   }
 
   /**
@@ -2151,6 +2235,7 @@ export class TaskMessagingHub {
    * `MAX_MESSAGES_PER_RUN`のカウンタは増やさない。
    */
   async askSessionResult(
+    from: string,
     target: SessionTarget,
     questionId: string,
   ): Promise<{
@@ -2173,6 +2258,12 @@ export class TaskMessagingHub {
         reason: result.status === 'running' ? '回答待ちです' : (result.reason ?? '失敗しました'),
         status: result.status,
       };
+    }
+    // 完了を見たときに1回だけ記録する（ポーリングで何度も書かない。Reloadをまたぐ重複は読む側で除く）
+    const answerKey = `${from}\u0000${questionId}`;
+    if (!this.recordedAnswers.has(answerKey)) {
+      this.recordedAnswers.add(answerKey);
+      this.recordLink(from, target, 'answer', result.answer ?? '', questionId);
     }
     // 回答はそのセッションのエージェントが書いた自由記述。`read_handoff`と同じく
     // 囲ってから返す（このメソッドの返り値は呼び出し元のプロンプトへそのまま入る）
@@ -3109,7 +3200,7 @@ export class MessagingMcpServer {
     }
 
     // name === ASK_SESSION_RESULT_TOOL.name
-    const result = await this.hub.askSessionResult(parsed.target, str(args['questionId']));
+    const result = await this.hub.askSessionResult(taskId, parsed.target, str(args['questionId']));
     return success(
       request.id,
       toolTextResult(JSON.stringify({ ...result, crossWindow: true }), !result.accepted),

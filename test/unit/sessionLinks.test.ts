@@ -11,6 +11,7 @@ import {
   readHandoffIn,
   readSessionLinks,
   recordHandoffLinks,
+  recordMessageLink,
   sessionLinksPath,
 } from '../../src/view/sessionLinks';
 
@@ -113,5 +114,59 @@ describe('sessionLinks', () => {
     const r = records[0];
     expect(r?.kind === 'msgOut' && Array.from(r.preview).length).toBe(200);
     expect(r?.kind === 'msgOut' && r.preview.includes('\n')).toBe(false);
+  });
+
+  it('3種のメッセージをmsgOut/msgInで書き、本文は先頭200字・バイト数付き', async () => {
+    for (const msgKind of ['message', 'question', 'answer'] as const) {
+      await recordMessageLink(dir, {
+        sessionId: 's-1',
+        direction: 'out',
+        msgKind,
+        peer: 'session:codex:w:t',
+        questionId: msgKind === 'message' ? undefined : 'q-1',
+        body: 'あ'.repeat(300),
+        at: 1,
+      });
+    }
+    await recordMessageLink(dir, {
+      sessionId: 's-1',
+      direction: 'in',
+      msgKind: 'message',
+      peer: 'run:T1',
+      body: 'hi',
+      at: 2,
+    });
+    const records = await readSessionLinks(dir, 's-1');
+    expect(records.map((r) => r.kind)).toEqual(['msgOut', 'msgOut', 'msgOut', 'msgIn']);
+    const first = records[0];
+    expect(first?.kind === 'msgOut' && first.bodyBytes).toBe(900);
+    expect(first?.kind === 'msgOut' && Array.from(first.preview).length).toBe(200);
+    const last = records[3];
+    expect(last?.kind === 'msgIn' && last.peer).toBe('run:T1');
+  });
+
+  it('不正なsessionIdにはメッセージを書かない', async () => {
+    await recordMessageLink(dir, {
+      sessionId: '../x',
+      direction: 'in',
+      msgKind: 'message',
+      peer: 'run:T1',
+      body: 'hi',
+    });
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('同じquestionIdのanswerは重複を除いて読む', async () => {
+    for (let i = 0; i < 2; i++) {
+      await recordMessageLink(dir, {
+        sessionId: 's-2',
+        direction: 'in',
+        msgKind: 'answer',
+        peer: 'session:codex:w:t',
+        questionId: 'q-1',
+        body: '回答',
+      });
+    }
+    expect(await readSessionLinks(dir, 's-2')).toHaveLength(1);
   });
 });

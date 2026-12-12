@@ -82,6 +82,7 @@ import {
   type PromptMetrics,
 } from './promptMetrics';
 import type { SessionBridgePort } from './sessionBridge';
+import type { SessionLinkEvent } from './messaging';
 import { ToolUsageCounter } from './toolUsageMetrics';
 import {
   applyLoopStopReason,
@@ -492,6 +493,8 @@ export interface WorkflowRunnerMessagingDeps {
    * `SESSION_TOOLS`が見えず、セッション宛の送信もできない。
    */
   sessionBridge?: () => SessionBridgePort | undefined;
+  /** セッション間メッセージの記録の口（Issue #2372）。 */
+  recordSessionLink?: (event: SessionLinkEvent) => void;
 }
 
 /**
@@ -2763,6 +2766,7 @@ export class WorkflowRunner {
         // ここで値へ解決すると、復元されたrunだけが`undefined`を掴んだままになる
         // （`TaskMessagingHubDeps.sessionBridge`のJSDoc参照）
         sessionBridge: messaging.sessionBridge,
+        recordSessionLink: messaging.recordSessionLink,
         // タスクからオーケストレーターへ送るときに、宛先が今受け取れるかを返す（Issue #1513）。
         // `live.orchestrator`は立て直し・断念で入れ替わるため、値ではなく関数で渡す
         orchestratorStatus: () => {
