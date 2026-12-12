@@ -1,0 +1,166 @@
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { join, isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
+import { resolveExecutable, nodeLocatorDeps } from '../codex/cliLocator';
+import {
+  FrameBuffer,
+  encodeRequest,
+  encodeResponse,
+  encodeNotification,
+  encodeErrorResponse,
+  type JsonRpcMessage,
+} from '../codex/jsonRpc';
+import { killWithEscalation, MAX_LINE_BUFFER_BYTES } from '../process/childProcess';
+import { guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
+
+export type Fields = Record<string, unknown>;
+export function record(v: unknown): Fields {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {};
+}
+export function rows(v: unknown): Fields[] {
+  return Array.isArray(v) ? v.map(record) : [];
+}
+export function str(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
+export function executable() {
+  const found = resolveExecutable('', 'agy', nodeLocatorDeps);
+  if (found.ok && isAbsolute(found.path)) return found.path;
+  const local = join(homedir(), '.local', 'bin', 'agy');
+  if (nodeLocatorDeps.isExecutable(local)) return local;
+  throw new Error(
+    'Antigravity CLIを導入し、PATHにagyを追加してから、ターミナルでagy loginを実行してください。',
+  );
+}
+
+export async function cliModels(file: string, cwd: string, signal: AbortSignal) {
+  const { stdout } = await promisify(execFile)(file, ['models'], {
+    cwd,
+    signal,
+    timeout: 30000,
+    windowsHide: true,
+  });
+  const models = new Map<string, string>();
+  for (const line of stdout.split(/\r?\n/u)) {
+    const [id, name] = line.trim().split('\t');
+    if (id && name && !id.startsWith('-')) models.set(id, name);
+  }
+  if (!models.size) throw new Error('agy modelsでモデル一覧を取得できません。');
+  return models;
+}
+
+interface Events {
+  update(params: Fields): void;
+  permission(params: Fields): Promise<string | undefined>;
+  closed(reason: string): void;
+}
+
+// タブごとにプロセスを分け、別の会話への許可や通知の混入を防ぐ。
+export class Acp {
+  private readonly proc: import('node:child_process').ChildProcessWithoutNullStreams;
+  private readonly pending = new Map<number, (response: JsonRpcMessage) => void>();
+  private sequence = 0;
+  private closed = false;
+  private cancelTimer: NodeJS.Timeout | undefined;
+  constructor(
+    file: string,
+    cwd: string,
+    private readonly events: Events,
+  ) {
+    const proc = (this.proc = spawn(file, ['acp'], { cwd, windowsHide: true }));
+    const frames = new FrameBuffer(2 * MAX_LINE_BUFFER_BYTES);
+    proc.stderr.resume();
+    const failed = (e: Error) => this.close(e.message);
+    proc.once('error', failed);
+    proc.stdout.on('error', failed);
+    proc.stderr.on('error', failed);
+    guardStdinErrors(proc, failed);
+    proc.once('close', () =>
+      this.close('agy acpが終了しました。agy loginでログインを確認してください。'),
+    );
+    proc.stdout.on('data', (data: Buffer) => {
+      const { overflow, messages } = frames.push(data);
+      if (overflow) {
+        this.close('ACPの応答が上限を超えました。');
+        return;
+      }
+      for (const msg of messages) if (!this.closed) this.receive(msg);
+    });
+  }
+  private receive(msg: JsonRpcMessage) {
+    const { id, method, params } = msg;
+    if (method === undefined) {
+      if (typeof id === 'number') this.pending.get(id)?.(msg);
+    } else if (id === undefined) {
+      if (method === 'session/update') this.events.update(record(params));
+    } else if (method === 'session/request_permission') {
+      const answer = (optionId?: string) =>
+        this.write(
+          encodeResponse(id, {
+            outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' },
+          }),
+        );
+      void this.events.permission(record(params)).then(answer, () => answer());
+    } else this.write(encodeErrorResponse(id, 'Unsupported ACP request'));
+  }
+  private write(data: string) {
+    if (!this.closed && !safeWriteStdin(this.proc, data))
+      this.close('agy acpへの送信に失敗しました。');
+  }
+  request(method: string, params: Fields): Promise<Fields> {
+    if (this.closed) return Promise.reject(new Error('Antigravityに再接続してください。'));
+    return new Promise((resolve, reject) => {
+      const id = ++this.sequence;
+      const timer =
+        method === 'session/prompt'
+          ? undefined
+          : setTimeout(() => this.close(method + 'がタイムアウトしました。'), 60000);
+      this.pending.set(id, (msg) => {
+        clearTimeout(timer);
+        if (method === 'session/prompt') clearTimeout(this.cancelTimer);
+        this.pending.delete(id);
+        if (msg.error)
+          reject(
+            new Error(
+              msg.error.code === -32000
+                ? 'ターミナルでagy loginを実行してください。'
+                : msg.error.message,
+            ),
+          );
+        else resolve(record(msg.result));
+      });
+      this.write(encodeRequest(id, method, params));
+    });
+  }
+  async initialize() {
+    const result = await this.request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: 'agent-sessions', version: '1' },
+    });
+    if (result.protocolVersion !== 1) throw new Error('対応していないACPバージョンです。');
+    return record(result.agentCapabilities);
+  }
+  cancel(sessionId: string) {
+    this.write(encodeNotification('session/cancel', { sessionId }));
+    clearTimeout(this.cancelTimer);
+    this.cancelTimer = setTimeout(
+      () => this.close('停止の応答がないため接続を終了しました。'),
+      10000,
+    );
+  }
+  private close(reason: string) {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.cancelTimer);
+    for (const finish of this.pending.values()) finish({ error: { code: -1, message: reason } });
+    if (this.proc.pid && this.proc.exitCode === null && this.proc.signalCode === null)
+      killWithEscalation(this.proc);
+    this.events.closed(reason);
+  }
+  dispose() {
+    this.close('接続を閉じました。');
+  }
+}
