@@ -1,0 +1,143 @@
+import { writeFile } from 'node:fs/promises';
+import * as vscode from 'vscode';
+import { MAX_IMAGE_BYTES } from '../provider/imageRefs';
+import { SUPPORTED_MEDIA_TYPES } from '../provider/attachments';
+import { record, rows, str, type Fields } from './acp';
+import type { Event } from './protocol';
+
+export function toolText(tool: Fields) {
+  const lines = [str(tool.title), str(tool.status)];
+  for (const item of rows(tool.content)) {
+    if (item.type === 'diff') {
+      lines.push('変更元 ' + str(item.path), str(item.oldText), '変更後', str(item.newText));
+    } else if (item.type === 'content') lines.push(str(record(item.content).text));
+    else if (item.type === 'terminal') lines.push('ターミナル ' + str(item.terminalId));
+  }
+  return lines.filter(Boolean).join('\n');
+}
+
+export async function permission(params: Fields) {
+  const tool = record(params.toolCall);
+  const options = rows(params.options);
+  const allow = options.find((o) => o.kind === 'allow_once');
+  const reject = options.find((o) => o.kind === 'reject_once');
+  if (!allow) return str(reject?.optionId);
+  const detail = [toolText(tool), JSON.stringify(tool.rawInput, null, 2)]
+    .filter(Boolean)
+    .join('\n');
+  if (!detail) return undefined;
+  const answer = await vscode.window.showWarningMessage(
+    'Antigravityの操作を今回だけ許可しますか？',
+    { modal: true, detail },
+    '今回だけ許可',
+    '拒否',
+  );
+  return answer === '今回だけ許可' ? str(allow.optionId) : str(reject?.optionId);
+}
+
+export class ConversationContent {
+  private readonly images: { mime: string; data: Buffer }[] = [];
+  private total = 0;
+  private readonly tools = new Map<string, string>();
+  constructor(private readonly post: (e: Event) => void) {}
+  update(u: Fields) {
+    const kind = u.sessionUpdate;
+    const block = record(u.content);
+    if (
+      kind === 'agent_message_chunk' ||
+      kind === 'user_message_chunk' ||
+      kind === 'agent_thought_chunk'
+    ) {
+      if (block.type === 'image') {
+        this.image(block);
+        return;
+      }
+      const text = str(block.text) || str(block.uri) || str(record(block.resource).text);
+      if (text)
+        this.post({
+          type: 'chunk',
+          role:
+            kind === 'user_message_chunk'
+              ? 'user'
+              : kind === 'agent_message_chunk'
+                ? 'agent'
+                : 'tool',
+          text,
+        });
+    } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+      const id = str(u.toolCallId);
+      if (str(u.title)) this.tools.set(id, str(u.title));
+      this.post({ type: 'end' });
+      this.post({
+        type: 'chunk',
+        role: 'tool',
+        text: toolText({ ...u, title: this.tools.get(id) }) || id,
+      });
+      for (const c of rows(u.content)) {
+        const b = record(c.content);
+        if (b.type === 'image') this.image(b);
+      }
+      if (u.status === 'failed')
+        this.post({
+          type: 'error',
+          text:
+            (this.tools.get(id) || 'ツール') +
+            'の実行に失敗しました。利用権限と実行結果を確認してください。',
+        });
+    } else if (kind === 'plan') {
+      this.post({
+        type: 'chunk',
+        role: 'tool',
+        text:
+          '\n' +
+          rows(u.entries)
+            .map((e) => str(e.status) + ' ' + str(e.content))
+            .join('\n'),
+      });
+    } else if (kind === 'available_commands_update') {
+      this.post({
+        type: 'commands',
+        items: rows(u.availableCommands).map((c) => ({
+          id: str(c.name),
+          name: '/' + str(c.name),
+          description: str(c.description),
+        })),
+      });
+    } else if (kind === 'usage_update') {
+      this.post({ type: 'usage', text: '使用量 ' + String(u.used) + ' / ' + String(u.size) });
+    }
+  }
+  private image(b: Fields) {
+    const mime = str(b.mimeType);
+    const data = Buffer.from(str(b.data), 'base64');
+    if (
+      !SUPPORTED_MEDIA_TYPES.some((t) => t === mime) ||
+      !data.length ||
+      data.length > MAX_IMAGE_BYTES ||
+      this.total + data.length > 50 * 1024 * 1024
+    ) {
+      this.post({
+        type: 'error',
+        text: '画像を表示できません。形式または容量を確認してください（1枚10MB、会話合計50MBまで）。',
+      });
+      return;
+    }
+    this.total += data.length;
+    const index = this.images.push({ mime, data }) - 1;
+    this.post({ type: 'image', url: 'data:' + mime + ';base64,' + data.toString('base64'), index });
+  }
+  async save(index: number) {
+    const image = this.images[index];
+    if (!image) return;
+    const ext = image.mime.slice(6);
+    const target = await vscode.window.showSaveDialog({
+      filters: { 画像: [ext] },
+      saveLabel: '画像を新規保存',
+    });
+    if (!target) return;
+    if (target.scheme !== 'file' || !target.fsPath.toLowerCase().endsWith('.' + ext))
+      throw new Error('保存先には新しい.' + ext + 'ファイルを選んでください。');
+    await writeFile(target.fsPath, image.data, { flag: 'wx' });
+    this.post({ type: 'status', text: '保存しました ' + target.fsPath });
+  }
+}

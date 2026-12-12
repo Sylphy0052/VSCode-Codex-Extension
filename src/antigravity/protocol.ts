@@ -1,0 +1,30 @@
+import type { SendOnMode } from '../view/sendKey';
+import type { AttachmentView } from '../provider/attachments';
+export interface Choice {
+  id: string;
+  name: string;
+  description: string;
+}
+export interface State {
+  cwd: string;
+  sessionId: string;
+  models: Choice[];
+  modes: Choice[];
+  model: string;
+  mode: string;
+  cliOnly: Choice[];
+  fork: boolean;
+  image: boolean;
+  sendOn: SendOnMode;
+  markdown: boolean;
+}
+export type Event =
+  | { type: 'state'; state: State }
+  | { type: 'insert' | 'error' | 'status' | 'fatal' | 'usage'; text: string }
+  | { type: 'attachments'; items: AttachmentView[] }
+  | { type: 'commands'; items: Choice[] }
+  | { type: 'activity'; busy: boolean; locked: boolean }
+  | { type: 'sent'; text: string }
+  | { type: 'chunk'; role: 'user' | 'agent' | 'tool'; text: string }
+  | { type: 'image'; url: string; index: number }
+  | { type: 'end' };
