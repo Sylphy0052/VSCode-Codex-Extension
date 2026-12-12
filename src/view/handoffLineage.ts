@@ -29,7 +29,7 @@ import {
   shellQuote,
 } from './handoff';
 import { isCrossWindowText } from '../orchestrator/messaging';
-import { readHandoffIn } from './sessionLinks';
+import { readHandoffIn, readTailText } from './sessionLinks';
 import {
   CLAUDE_INJECTED_USER_TEXT,
   CODEX_INJECTED_USER_TEXT,
@@ -100,7 +100,10 @@ export function classifyUtterance(item: { text: string; auto: boolean }): Uttera
 }
 
 /** 過去のスナップショットは別セッション由来も`human`で持つので、本文の囲いで見直す。 */
-function effectiveSource(record: { text: string; source: UtteranceSource }): UtteranceSource {
+export function effectiveSource(record: {
+  text: string;
+  source: UtteranceSource;
+}): UtteranceSource {
   return record.source === 'human' && isCrossWindowText(record.text) ? 'session' : record.source;
 }
 
@@ -556,7 +559,7 @@ export async function readLineageSnapshot(
 ): Promise<LineageRecord[] | undefined> {
   let raw: string;
   try {
-    raw = await readFile(lineageSnapshotPath(baseDir, ref), 'utf8');
+    raw = await readTailText(lineageSnapshotPath(baseDir, ref));
   } catch {
     return undefined;
   }

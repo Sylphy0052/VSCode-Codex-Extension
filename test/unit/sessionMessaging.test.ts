@@ -717,6 +717,28 @@ describe('セッション間メッセージの記録（Issue #2372）', () => {
     expect(events).toHaveLength(0);
   });
 
+  it('recordSessionLinkがthrowしても送信は成功する', async () => {
+    const bridge = new FakeSessionBridge();
+    const transport = new FakeTransport();
+    const hub = new TaskMessagingHub({
+      listRunTasks: () => [],
+      sessionBridge: () => bridge,
+      recordSessionLink: () => {
+        throw new Error('書込み失敗');
+      },
+    });
+    new MessagingMcpServer(hub, transport);
+    const conn = new FakeConnection(FROM_REF);
+    transport.connect(conn);
+    call(conn, 'send_message', { to: SESSION_REF, body: '依頼' });
+    await flush();
+    expect(bridge.sent).toHaveLength(1);
+    call(conn, 'ask_session', { to: SESSION_REF, question: '質問' });
+    await flush();
+    expect(bridge.asked).toHaveLength(1);
+    expect(conn.sent[conn.sent.length - 1]).not.toHaveProperty('error');
+  });
+
   it('実際に送る囲いはisCrossWindowTextで判定できる（message・question）', async () => {
     const bridge = new FakeSessionBridge();
     const { conn } = wire('T1', { bridge });

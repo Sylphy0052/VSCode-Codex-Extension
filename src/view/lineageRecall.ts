@@ -1,16 +1,17 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { formatUntrusted, sanitizeInlineText } from '../orchestrator/untrustedText';
 import { parseSessionTarget } from '../orchestrator/sessionBridge';
 
-import { type LineageRecord, readLineageSnapshot } from './handoffLineage';
+import { effectiveSource, type LineageRecord, readLineageSnapshot } from './handoffLineage';
 import { isHandoffBodyFileName, parseHandoffText } from './handoffLedger';
 import {
   type HandoffOutLink,
   isValidSessionId,
   type MessageLink,
   readHandoffIn,
+  readTailText,
   readSessionLinks,
 } from './sessionLinks';
 
@@ -161,6 +162,17 @@ async function loadUtterances(
   return records?.filter((r) => r.kind === 'user' && r.sessionId === sessionId);
 }
 
+const HANDOFF_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}\.md$/u;
+
+/** `<sessionId>-YYYY-MM-DDTHH-MM-SS-mmm.md`の形で、idが完全一致するときだけ。 */
+function isHandoffBodyOf(name: string, sessionId: string): boolean {
+  return (
+    isHandoffBodyFileName(name) &&
+    name.startsWith(`${sessionId}-`) &&
+    HANDOFF_STAMP.test(name.slice(sessionId.length + 1))
+  );
+}
+
 async function loadGeneration(
   baseDir: string,
   sessionId: string,
@@ -184,19 +196,19 @@ async function loadGeneration(
   let mdBody: string | undefined;
   if (mdName !== undefined) {
     try {
-      mdBody = await readFile(join(dir, mdName), 'utf8');
+      mdBody = await readTailText(join(dir, mdName));
     } catch {
       mdBody = undefined;
     }
   }
   if (mdBody === undefined) {
     mdName = handoffNames
-      .filter((n) => n.startsWith(`${sessionId}-`) && isHandoffBodyFileName(n))
+      .filter((n) => isHandoffBodyOf(n, sessionId))
       .sort()
       .at(-1);
     if (mdName !== undefined) {
       try {
-        mdBody = await readFile(join(dir, mdName), 'utf8');
+        mdBody = await readTailText(join(dir, mdName));
       } catch {
         mdBody = undefined;
       }
@@ -220,7 +232,7 @@ async function loadGeneration(
 }
 
 function humanUtterances(g: Generation): LineageRecord[] {
-  return (g.utterances ?? []).filter((r) => r.kind === 'user' && r.source === 'human');
+  return (g.utterances ?? []).filter((r) => r.kind === 'user' && effectiveSource(r) === 'human');
 }
 
 function clip(text: string, max: number): string {
@@ -229,7 +241,11 @@ function clip(text: string, max: number): string {
 }
 
 function day(at: number | undefined): string {
-  return at === undefined ? '?' : new Date(at).toISOString().slice(0, 16).replace('T', ' ');
+  if (at === undefined) {
+    return '?';
+  }
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? '?' : d.toISOString().slice(0, 16).replace('T', ' ');
 }
 
 function generationLine(g: Generation, index: number, firstMax: number, withPath: boolean): string {

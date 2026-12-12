@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -62,6 +62,23 @@ describe('sessionLinks', () => {
     expect(await readSessionLinks(dir, '../evil')).toEqual([]);
     const files = await readdir(join(dir, 'handoff', 'sessions'));
     expect(files).toEqual(['c-1.jsonl']);
+  });
+
+  it('issuesで上限を超えるhandoffOutはissuesを捨てて親子を残す', async () => {
+    const ok = await appendSessionLink(dir, 'iss-p', {
+      kind: 'handoffOut',
+      at: 1,
+      child: 'iss-c',
+      provider: 'claude',
+      trigger: 'manual',
+      snapshot: 'x'.repeat(1500),
+      lineageId: 'y'.repeat(1500),
+      issues: Array.from({ length: 20 }, (_, i) => `https://e.com/${'u'.repeat(290)}${String(i)}`),
+    });
+    expect(ok).toBe(true);
+    const out = await readSessionLinks(dir, 'iss-p');
+    expect(out[0]).toMatchObject({ kind: 'handoffOut', child: 'iss-c' });
+    expect((out[0] as { issues?: string[] }).issues).toBeUndefined();
   });
 
   it('1行の上限を超える記録は書かない', async () => {
@@ -221,6 +238,16 @@ describe('backfillHandoffLinksFromWorkHistory', () => {
     const out = await readSessionLinks(dir, 'h1');
     expect(out[0]).toMatchObject({ kind: 'handoffOut', child: 'h2', trigger: 'unknown' });
     expect((out[0] as { lineageId?: string }).lineageId).toBeUndefined();
+  });
+
+  it('書込みに失敗した回は完了日を進めない', async () => {
+    await history([{ at: Date.UTC(2026, 10, 28), parent: 'f1', child: 'f2' }]);
+    // 記録の置き場がファイルで塞がれていて、どの行も書けない
+    await mkdir(join(dir, 'handoff'), { recursive: true });
+    await writeFile(join(dir, 'handoff', 'sessions'), 'x');
+    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(0);
+    await rm(join(dir, 'handoff', 'sessions'));
+    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(2);
   });
 
   it('作り直しは後の子が正で、再実行しても前の子を足し直さない', async () => {

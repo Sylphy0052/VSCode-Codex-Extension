@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { dayFileName, readWorkHistory } from './workHistory';
@@ -15,6 +15,7 @@ export type SessionMessageKind = 'message' | 'question' | 'answer';
 /** 1行の上限（バイト）。超える行は書かない（追記の原子性を保つため）。 */
 export const SESSION_LINK_LINE_MAX = 8 * 1024;
 export const SESSION_LINK_PREVIEW_MAX = 200;
+export const READ_TAIL_MAX = 2 * 1024 * 1024;
 const ISSUES_MAX = 20;
 const URL_MAX = 300;
 const FIELD_MAX = 200;
@@ -68,6 +69,30 @@ export function sessionLinksPath(baseDir: string, sessionId: string): string | u
     : undefined;
 }
 
+/**
+ * ファイルを文字列で読む。`maxBytes`を超えるときは末尾`maxBytes`だけを読み、先頭の欠けた行を捨てる。
+ * 読めなければ例外を投げる。
+ */
+export async function readTailText(
+  path: string,
+  maxBytes: number = READ_TAIL_MAX,
+): Promise<string> {
+  const size = (await stat(path)).size;
+  if (size <= maxBytes) {
+    return readFile(path, 'utf8');
+  }
+  const handle = await open(path, 'r');
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const { bytesRead } = await handle.read(buf, 0, maxBytes, size - maxBytes);
+    const text = buf.subarray(0, bytesRead).toString('utf8');
+    const nl = text.indexOf('\n');
+    return nl < 0 ? '' : text.slice(nl + 1);
+  } finally {
+    await handle.close();
+  }
+}
+
 function clip(text: string, max: number): string {
   const chars = Array.from(text);
   return chars.length <= max ? text : chars.slice(0, max).join('');
@@ -107,7 +132,15 @@ export async function appendSessionLink(
   if (path === undefined) {
     return false;
   }
-  const line = JSON.stringify(normalize(record)) + '\n';
+  let normalized = normalize(record);
+  let line = JSON.stringify(normalized) + '\n';
+  if (Buffer.byteLength(line, 'utf8') > SESSION_LINK_LINE_MAX && normalized.kind === 'handoffOut') {
+    // 親子のsessionIdは残し、issuesだけ捨てて書き直す
+    const rest = { ...normalized };
+    delete rest.issues;
+    normalized = rest;
+    line = JSON.stringify(normalized) + '\n';
+  }
   if (Buffer.byteLength(line, 'utf8') > SESSION_LINK_LINE_MAX) {
     return false;
   }
@@ -207,7 +240,7 @@ async function readRawSessionLinks(
   }
   let text: string;
   try {
-    text = await readFile(path, 'utf8');
+    text = await readTailText(path);
   } catch {
     return [];
   }
@@ -364,6 +397,7 @@ export async function backfillHandoffLinksFromWorkHistory(
   const since = await readBackfillSince(baseDir);
   const history = await readWorkHistory(baseDir, { kind: 'session', since });
   let written = 0;
+  let failed = false;
   for (const r of history) {
     if (r.kind !== 'session' || r.event !== 'handoff' || r.childThreadId === undefined) {
       continue;
@@ -377,30 +411,40 @@ export async function backfillHandoffLinksFromWorkHistory(
     const outExists = parentLinks.some(
       (l) => l.kind === 'handoffOut' && (l.child === child || l.at > r.at),
     );
-    if (
-      !outExists &&
-      (await appendSessionLink(baseDir, parent, {
-        kind: 'handoffOut',
-        at: r.at,
-        child,
-        provider: r.provider,
-        trigger: 'unknown',
-      }))
-    ) {
-      written += 1;
+    if (!outExists) {
+      if (
+        await appendSessionLink(baseDir, parent, {
+          kind: 'handoffOut',
+          at: r.at,
+          child,
+          provider: r.provider,
+          trigger: 'unknown',
+        })
+      ) {
+        written += 1;
+      } else {
+        failed = true;
+      }
     }
     const childLinks = await readRawSessionLinks(baseDir, child);
-    if (
-      !childLinks.some((l) => l.kind === 'handoffIn') &&
-      (await appendSessionLink(baseDir, child, {
-        kind: 'handoffIn',
-        at: r.at,
-        parent,
-        provider: r.provider,
-      }))
-    ) {
-      written += 1;
+    if (!childLinks.some((l) => l.kind === 'handoffIn')) {
+      if (
+        await appendSessionLink(baseDir, child, {
+          kind: 'handoffIn',
+          at: r.at,
+          parent,
+          provider: r.provider,
+        })
+      ) {
+        written += 1;
+      } else {
+        failed = true;
+      }
     }
+  }
+  if (failed) {
+    // 1件でも書けなければ完了日を進めない（次回、冪等なので再度写せる）
+    return written;
   }
   try {
     await mkdir(sessionLinksDir(baseDir), { recursive: true, mode: 0o700 });
