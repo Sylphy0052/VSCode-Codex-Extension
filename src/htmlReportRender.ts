@@ -1,11 +1,21 @@
 import { createHash } from 'node:crypto';
 
-interface ReportEvent {
+export interface ReportEvent {
   id: string;
   requestOmitted?: boolean;
   title: string;
   result: string;
   at: string;
+  doneCount?: number;
+  runFinished?: boolean;
+}
+
+// 同一時刻ならrun終了、次に完了件数を優先。古い通知を後から取り込んでも見出しと集計を揃える。
+export function latestEvent(a: ReportEvent | undefined, b: ReportEvent): ReportEvent {
+  if (!a || a.at < b.at) return b;
+  if (a.at > b.at) return a;
+  if (!!a.runFinished !== !!b.runFinished) return a.runFinished ? a : b;
+  return (a.doneCount ?? 0) > (b.doneCount ?? 0) ? a : b;
 }
 
 interface Explanation {
@@ -33,6 +43,11 @@ function excerpt(text: string, limit: number): string {
 /** 信頼済みskillの共通部分だけを採用し、記入例・部品見本を持ち込まない。 */
 function readLayout(template: string) {
   const source = template.replace(/\r\n?/gu, '\n');
+  // 雛形には版番号がないため、改行を統一した配布版のSHA-256で照合する。
+  const digest = createHash('sha256').update(source).digest('hex');
+  if (digest !== 'a487324b231fb3b154c2b5e9bf78ae37db76bdc140bbeb548f7d9bc1d2494810') {
+    throw new Error('未対応のhtml-report-templateです。');
+  }
   function between(start: string, end: string): string {
     const from = source.indexOf(start);
     const to = source.indexOf(end, from + start.length);
@@ -74,6 +89,65 @@ function explanation(item: Explanation, index: number): string {
     <h2>${title}</h2><p class="report-text">${escapeText(item.description)}</p>${figure}</section>`;
 }
 
+interface Note {
+  id: string;
+  text: string;
+  refs: string[];
+}
+
+// 回答や工程結果に明記された項目だけを抽出する。追記順に採番し、過去の参照先を保つ。
+export function recordNotes(tasks: readonly { id: string; result: string }[]) {
+  const premises: Note[] = [];
+  const constraints: Note[] = [];
+  const pending: Note[] = [];
+  const decisions: Note[] = [];
+  for (const task of tasks) {
+    let section = '';
+    let fence = false;
+    let hasBody = false;
+    for (const raw of task.result.split('\n')) {
+      if (/^\s*(?:```|~~~)/u.test(raw)) {
+        fence = !fence;
+        section = '';
+        continue;
+      }
+      if (fence) continue;
+      if (/^\s*(?:#{1,6}\s|\*\*[^*]+\*\*|---+$)/u.test(raw) || (!raw.trim() && hasBody)) {
+        section = '';
+      }
+      const line = raw
+        .trim()
+        .replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+/u, '')
+        .replace(/^\*\*([^*]+)\*\*\s+(?![：:｜])/u, '$1｜')
+        .replaceAll('**', '');
+      const match =
+        /^(前提条件|前提|制約|判断理由|判断|決定事項|決定|残課題|未解決点|残作業|残った指摘|未実測の場面|review)(?:[：:｜]\s*(.*))?$/u.exec(
+          line,
+        );
+      if (match) {
+        section = match[1] ?? '';
+        hasBody = false;
+      } else if (hasBody && !/^\s*(?:[-*+]|\d+\.)\s+/u.test(raw)) section = '';
+      const value = (match ? match[2] : line)?.trim();
+      if (!section || !value) continue;
+      const add = (list: Note[], prefix: string) => {
+        list.push({
+          id: prefix + String(list.length + 1).padStart(2, '0'),
+          text: section + '｜' + value,
+          refs: [task.id],
+        });
+      };
+      if (section.startsWith('前提')) add(premises, 'P');
+      else if (section === '制約') add(constraints, 'C');
+      else if (/^(?:判断|決定|review)/u.test(section)) add(decisions, 'E');
+      else if (!/^(?:なし|ありません|解決済み|0件)。?$/u.test(value)) add(pending, 'Q');
+      hasBody = true;
+      if (match) section = '';
+    }
+  }
+  return { premises, constraints, pending, decisions };
+}
+
 /**
  * eventsは追記順のまま受け取る。表示を畳んでも既存の項目番号とリンクは変えない。
  * 仕上げの図は呼び出し側で検証済みのPNG・JPEG・WebPのdata URIに限る。
@@ -87,7 +161,7 @@ export function renderReport(
   const first = events[0];
   if (!first) throw new Error('報告できる記録がありません。');
   // 複数の窓からの通知順と完了順が違う場合も、本文のIDは追記順で固定する。
-  const latest = events.reduce((a, b) => (a.at > b.at ? a : b), first);
+  const latest = events.reduce(latestEvent, first);
   const layout = readLayout(template);
   const chat = first.id.startsWith('chat:');
   const scope = chat ? '通常チャット' : 'オーケストレータ';
@@ -120,12 +194,9 @@ export function renderReport(
             source: `${scope}（応答完了日時｜${task.source}）`,
           }))
       : [],
-    premises: [],
-    constraints: [],
+    ...recordNotes(tasks),
     status: [{ id: 'R01', title: '現在の状況', detail: summary, refs: tasks.map((t) => t.id) }],
     tasks,
-    pending: [],
-    decisions: [],
   };
   // scriptのraw textではHTMLエンティティが展開されない。JSONのエスケープを使う。
   const json = JSON.stringify(record).replaceAll('<', '\\u003c').replaceAll('{{', '\\u007b\\u007b');

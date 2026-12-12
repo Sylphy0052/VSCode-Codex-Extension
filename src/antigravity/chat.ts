@@ -852,7 +852,8 @@ class Chat implements ActiveComposerTarget {
     if (type === 'handoff' || type === 'recap') {
       if (this.turns || this.pendingPermissions || loop.running)
         throw new Error('応答とループの終了を待ってください。');
-      if (type === 'handoff') return this.handoff(state, this.automation.manualHandoff(), true);
+      // 空文字は依頼文なしで回答のみを記録する。自動生成した申し送りは保存しない。
+      if (type === 'handoff') return this.handoff(state, this.automation.manualHandoff(), true, '');
       return this.send(
         state,
         acp,
@@ -1193,6 +1194,7 @@ class Chat implements ActiveComposerTarget {
             !this.queue.length &&
             this.automation.canSendQueued &&
             !this.automation.loop.running &&
+            !this.automation.hasUnfinishedPlan &&
             reportRequest !== undefined
           ) {
             // ACPには復元可能なターン番号がない。実送信の完了時だけIDを発行し、
