@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { createReadStream, lstatSync, realpathSync } from 'node:fs';
+import { lstat, readlink } from 'node:fs/promises';
 import * as path from 'node:path';
 import { SerialQueue } from '../orchestrator/serialQueue';
 import type { GitCommandRunner } from '../orchestrator/worktree';
@@ -175,6 +176,17 @@ async function snapshot(
       ? '現在のHEADから作成します'
       : await read(...diffArgs, '--stat', 'HEAD', 'refs/heads/' + name, '--');
     hash.update(await read(...diffArgs, '--cached', '--')).update(await read(...diffArgs, '--'));
+    // git diffに出ない未追跡ファイルも照合する。リンク先の内容は読み込まない。
+    for (const file of changes.unstaged) {
+      if (file.status !== '?') continue;
+      const name = path.join(root, file.path);
+      const stat = await lstat(name);
+      hash.update(JSON.stringify([file.path, stat.mode, stat.size]));
+      if (stat.isSymbolicLink()) hash.update(await readlink(name, 'buffer'));
+      else if (stat.isFile()) {
+        for await (const chunk of createReadStream(name)) hash.update(chunk as Buffer);
+      }
+    }
     command = ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c'] : []), name];
   }
   hash.update(diff);
