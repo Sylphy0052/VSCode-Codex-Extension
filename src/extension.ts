@@ -194,6 +194,7 @@ import {
 } from './util/editorSelection';
 import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
+import { AntigravityChats } from './antigravity/chat';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
 import { ApprovalStatusBar, SHOW_APPROVAL_PENDING_COMMAND } from './view/approvalStatusBar';
@@ -872,6 +873,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     context.workspaceState,
   );
   context.subscriptions.push(claudeChat);
+  const antigravity = new AntigravityChats(context, log);
 
   const workflowStore = new WorkflowRunStore(context.workspaceState);
   // 統合テスト（Issue #158）だけがここへフェイクを入れる。空のままなら常に実物へ委譲
@@ -2068,6 +2070,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // この変数を読む関数として渡してある（値そのものではなく）
   sessionBridgeHolder.current = {
     listSessions: () => [
+      ...antigravity.messagingSessions(windowId),
       ...currentWindowSessions().map((session) => toSessionSummary(windowId, session, windowId)),
       ...sessionHubReader
         .getOthers()
@@ -2076,18 +2079,36 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         ),
     ],
     send: async (target, body) => {
-      const result = await controlSessionAnywhere(target, { kind: 'send', text: body });
+      if (target.provider === 'antigravity')
+        return antigravity.receiveMessage(
+          target.windowId === windowId ? target.threadId : '',
+          body,
+        );
+      const result = await controlSessionAnywhere(
+        { ...target, provider: target.provider },
+        { kind: 'send', text: body },
+      );
       return { ok: result.ok, error: result.error };
     },
     ask: async (target, question) => {
-      const result = await controlSessionAnywhere(target, { kind: 'sideQuestion', text: question });
+      if (target.provider === 'antigravity')
+        return { ok: false, error: 'Antigravityにはsend_messageを使ってください。' };
+      const result = await controlSessionAnywhere(
+        { ...target, provider: target.provider },
+        { kind: 'sideQuestion', text: question },
+      );
       return { ok: result.ok, error: result.error, questionId: result.sideQuestion?.id };
     },
     askResult: async (target, questionId) => {
-      const result = await controlSessionAnywhere(target, {
-        kind: 'sideQuestionResult',
-        sideQuestionId: questionId,
-      });
+      if (target.provider === 'antigravity')
+        return { ok: false, error: 'Antigravityのサイド質問には対応していません。' };
+      const result = await controlSessionAnywhere(
+        { ...target, provider: target.provider },
+        {
+          kind: 'sideQuestionResult',
+          sideQuestionId: questionId,
+        },
+      );
       const side = result.sideQuestion;
       if (!result.ok || side === undefined) {
         return { ok: false, error: result.error ?? '問いの進み具合を読めませんでした' };
@@ -2112,6 +2133,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       .then((host) => {
         chat.setSessionMessaging(host);
         claudeChat.setSessionMessaging(host);
+        antigravity.messaging = host;
         context.subscriptions.push({ dispose: () => void host.close() });
         log.info('セッション間メッセージングのMCPサーバを起動しました');
       })
@@ -3128,7 +3150,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // エディタの選択範囲をチャットへ送る（issue #292、design.md §14.57）。
     // 送信はしない（入力欄へ挿すだけ）
     vscode.commands.registerCommand('agent.sendSelectionToChat', () =>
-      sendEditorSelectionToChat(chat, claudeChat),
+      sendEditorSelectionToChat(chat, claudeChat, antigravity),
     ),
     vscode.commands.registerCommand('agent.workflows.run', () =>
       runWorkflow(workflowRunner, workflowView, log),
@@ -3679,6 +3701,7 @@ async function resolvePlannerProvider(hint: unknown): Promise<Provider | undefin
 async function sendEditorSelectionToChat(
   chat: ChatViewManager,
   claudeChat: ClaudeChatViewManager,
+  antigravity: AntigravityChats,
 ): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (editor === undefined || editor.selection.isEmpty) {
@@ -3704,9 +3727,14 @@ async function sendEditorSelectionToChat(
     text,
   );
 
-  // 複数開いているときは直近にアクティブだったタブを使う（Codex/Claude Codeを横断して
+  // 複数開いているときは直近にアクティブだったタブを使う（3種類の会話を横断して
   // `activeSequence`で比べる。`ChatViewManager.getActiveComposerTarget`のJSDoc参照）
   const target = pickActiveComposerTarget(chat, claudeChat);
+  const agy = antigravity.getActiveComposerTarget();
+  if (agy && (!target || agy.activeSequence > target.activeSequence)) {
+    agy.insert(payload);
+    return;
+  }
   if (target !== undefined) {
     target.insert(payload);
     return;
@@ -3717,6 +3745,10 @@ async function sendEditorSelectionToChat(
   // （`resolvePlannerProvider`と同じ形だが、文言が「生成」専用のため使い回さない）
   const provider = await pickProviderForNewChat();
   if (provider === undefined) {
+    return;
+  }
+  if (provider === 'antigravity') {
+    antigravity.open(undefined, undefined, payload);
     return;
   }
   const manager = provider === 'codex' ? chat : claudeChat;
@@ -3771,7 +3803,7 @@ function pickActiveComposerTarget(
  * `resolvePlannerProvider`（issue #266）と同じ形のQuickPickだが、あちらの文言は
  * 「生成」専用（ワークフローの分解・ロードマップ生成）のためこの用途では使い回さない。
  */
-async function pickProviderForNewChat(): Promise<Provider | undefined> {
+async function pickProviderForNewChat(): Promise<Provider | 'antigravity' | undefined> {
   const picked = await vscode.window.showQuickPick(
     [
       {
@@ -3783,6 +3815,11 @@ async function pickProviderForNewChat(): Promise<Provider | undefined> {
         label: 'Claude Code',
         description: 'claude CLIで新しい会話を開きます',
         provider: 'claude' as const,
+      },
+      {
+        label: 'Antigravity',
+        description: 'agy CLIで新しい会話を開きます',
+        provider: 'antigravity' as const,
       },
     ],
     { placeHolder: '新しい会話を開くエージェントを選択', ignoreFocusOut: true },

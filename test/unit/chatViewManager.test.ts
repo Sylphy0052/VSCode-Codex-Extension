@@ -1309,7 +1309,10 @@ describe('ChatViewManager', () => {
         }),
       }),
     );
-    expect(panel.webview.sent.at(before)).toMatchObject({ type: 'restoreChatView', draft: '' });
+    expect(panel.webview.sent.slice(before, before + 2)).toMatchObject([
+      { type: 'skillConfirmBeforeSend', enabled: false },
+      { type: 'restoreChatView', draft: '' },
+    ]);
     expect(connection.requests.filter((request) => request.method === 'turn/start')).toHaveLength(
       1,
     );
@@ -1350,7 +1353,9 @@ describe('ChatViewManager', () => {
     panel.simulateVisibilityChange(true);
     panel.webview.simulateMessage({ type: 'ready' });
 
-    expect(panel.webview.sent.slice(before + 1, before + 4)).toEqual([
+    expect(panel.webview.sent.slice(before, before + 5)).toEqual([
+      { type: 'skillConfirmBeforeSend', enabled: false },
+      expect.objectContaining({ type: 'restoreChatView' }),
       { type: 'secondOpinionAdvisor', itemId: 'advisor-answer', canUpdateMaterial: true },
       { type: 'secondOpinionHandoff', hasDraft: true },
       { type: 'secondOpinionRunning', running: false },

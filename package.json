@@ -1,8 +1,8 @@
 {
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
-  "description": "Codex / Claude Code のセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1212.11",
+  "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
+  "version": "2026.1212.12",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -22,7 +22,8 @@
   ],
   "activationEvents": [
     "onStartupFinished",
-    "onWebviewPanel:agent.missionControl"
+    "onWebviewPanel:agent.missionControl",
+    "onWebviewPanel:antigravity.chat"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -59,7 +60,7 @@
     "viewsWelcome": [
       {
         "view": "codex.sessions",
-        "contents": "このワークスペースのセッションはまだありません。\n[新しい会話（Codex）](command:codex.newChat)\n[新しい会話（Claude Code）](command:claude.newChat)\n全ワークスペースのセッションを見るには表示範囲を切り替えてください。"
+        "contents": "このワークスペースのセッションはまだありません。\n[新しい会話（Codex）](command:codex.newChat)\n[新しい会話（Claude Code）](command:claude.newChat)\n[新しい会話（Antigravity）](command:antigravity.newChat)\n全ワークスペースのセッションを見るには表示範囲を切り替えてください。"
       },
       {
         "view": "agent.favorites",
@@ -132,6 +133,16 @@
           "command": "agent.openPresetChat",
           "when": "view == codex.sessions && agent.hasSessionPresets",
           "group": "navigation@8"
+        },
+        {
+          "command": "antigravity.newChat",
+          "when": "view == codex.sessions",
+          "group": "navigation@2.5"
+        },
+        {
+          "command": "antigravity.history",
+          "when": "view == codex.sessions",
+          "group": "navigation@2.6"
         }
       ],
       "editor/title": [
@@ -174,6 +185,11 @@
           "command": "claude.clearChat",
           "when": "activeWebviewPanelId == claude.chat",
           "group": "navigation@102"
+        },
+        {
+          "command": "antigravity.newChat",
+          "when": "resourceScheme == file || activeWebviewPanelId == antigravity.chat",
+          "group": "1_new@2"
         }
       ],
       "editor/context": [
@@ -655,6 +671,18 @@
         "command": "agent.localReview.list",
         "title": "保存したレビュー指摘の一覧",
         "category": "Agent"
+      },
+      {
+        "command": "antigravity.newChat",
+        "title": "新しい会話（Antigravity）",
+        "category": "Agent",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "antigravity.history",
+        "title": "履歴から再開（Antigravity）",
+        "category": "Agent",
+        "icon": "$(history)"
       }
     ],
     "configuration": {
@@ -837,7 +865,7 @@
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "markdownDescription": "拡張機能に同梱したskill（呼び出し名 `codex-ext:<skill名>`）をCodex・Claude Codeの会話へ読み込ませる。`false` にすると両方のCLIへ渡さない。`~/.codex/skills`・`~/.claude/skills` には書き込まず、その会話だけに読み込ませる。画面から追加したskill（`codex-ext-user:<skill名>`）はこの設定に関係なく読み込む。"
+          "markdownDescription": "拡張機能に同梱したskill（呼び出し名 `codex-ext:<skill名>`）をCodex・Claude Codeの会話へ読み込ませる。`false` にすると両方のCLIへ渡さず、Antigravityの「Skill」の候補からも外す。`~/.codex/skills`・`~/.claude/skills` には書き込まず、その会話だけに読み込ませる。画面から追加したskill（`codex-ext-user:<skill名>`）はこの設定に関係なく利用できる。Antigravityでは選んだSKILL.mdを入力欄に挿入する。"
         },
         "agent.activityLog.enabled": {
           "type": "boolean",
@@ -1311,7 +1339,7 @@
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "markdownDescription": "チャット画面から手動で送る発言の末尾へ、`agent.chat.turnSummary.instruction` の指示文を毎回付け足す。応答の最後に指示・実施内容の要約・次の推奨アクションを必ず出させるための設定（Codex/Claude Code両画面共通）。既定は無効で、有効にするまで送信内容は変わらない。擬似コマンド（`/btw` 等）・入力モード（行頭 `!` `#`）・ループの自動送信には付かない。"
+          "markdownDescription": "チャット画面から手動で送る発言の末尾へ、`agent.chat.turnSummary.instruction` の指示文を毎回付け足す。応答の最後に指示・実施内容の要約・次の推奨アクションを必ず出させるための設定（Codex・Claude Code・Antigravity共通）。既定は無効で、有効にするまで送信内容は変わらない。擬似コマンド（`/btw` 等）・入力モード（行頭 `!` `#`）・ループの自動送信には付かない。Antigravityでは行頭のスラッシュコマンドと引き継ぎの自動送信にも付かない。"
         },
         "agent.chat.turnSummary.instruction": {
           "type": "string",
@@ -1323,7 +1351,7 @@
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "markdownDescription": "チャット画面から手動で送る発言の末尾へ、`agent.chat.prosCons.instruction` の指示文を毎回付け足す。AIが複数の案を示すとき、案ごとのメリット・デメリットと推奨案を添えさせるための設定（Codex/Claude Code両画面共通）。既定は無効で、有効にするまで送信内容は変わらない。`agent.chat.turnSummary.enabled` と両方有効なときは、本文 → この指示 → ターン要約の指示の順に付く。擬似コマンド（`/btw` 等）・入力モード（行頭 `!` `#`）・ループの自動送信には付かない。"
+          "markdownDescription": "チャット画面から手動で送る発言の末尾へ、`agent.chat.prosCons.instruction` の指示文を毎回付け足す。AIが複数の案を示すとき、案ごとのメリット・デメリットと推奨案を添えさせるための設定（Codex・Claude Code・Antigravity共通）。既定は無効で、有効にするまで送信内容は変わらない。`agent.chat.turnSummary.enabled` と両方有効なときは、本文 → この指示 → ターン要約の指示の順に付く。擬似コマンド（`/btw` 等）・入力モード（行頭 `!` `#`）・ループの自動送信には付かない。Antigravityでは行頭のスラッシュコマンドと引き継ぎの自動送信にも付かない。"
         },
         "agent.chat.prosCons.instruction": {
           "type": "string",
@@ -1369,7 +1397,7 @@
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "markdownDescription": "ループが送る指示の末尾へ、`agent.chat.loopEngineering.initialInstruction` / `agent.chat.loopEngineering.continueInstruction` の方針を毎回付け足す（issue #891、Codex/Claude Code両画面共通）。機械的な検証で完了を判断させ、効かない手を繰り返させず、エラーを次のターンへ折り返させ、行き詰まったら `<<LOOP_ESCALATE>>` で撤退を申告させるための設定。既定は無効で、有効にするまでループの送信内容は変わらない。手動で送る発言には付かない（そちらは `agent.chat.turnSummary.*`）。"
+          "markdownDescription": "ループが送る指示の末尾へ、`agent.chat.loopEngineering.initialInstruction` / `agent.chat.loopEngineering.continueInstruction` の方針を毎回付け足す（issue #891、Codex・Claude Code・Antigravity共通）。機械的な検証で完了を判断させ、効かない手を繰り返させず、エラーを次のターンへ折り返させ、行き詰まったら `<<LOOP_ESCALATE>>` で撤退を申告させるための設定。既定は無効で、有効にするまでループの送信内容は変わらない。手動で送る発言には付かない（そちらは `agent.chat.turnSummary.*`）。"
         },
         "agent.chat.loopEngineering.initialInstruction": {
           "type": "string",
@@ -1755,7 +1783,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "会話どうしが直接メッセージをやり取りできるようにする。有効にすると、会話を開くたびにメッセージング用のMCPサーバ（`task-messaging`）がその会話にだけ渡り、エージェントは`list_sessions`で他の会話（別のVS Codeウィンドウのものを含む）を一覧し、`send_message` / `ask_session`で話しかけられるようになる。Codexの会話とClaude Codeの会話のどちらからどちらへでも送れる。\n\n宛先は`list_sessions`が返すセッションIDを使う。サーバは`127.0.0.1`のエフェメラルポートで待ち受け、会話ごとに発行した推測不能なトークン付きURLでしか到達できない。\n\n無効にすると、会話にはMCPサーバが渡らず、その分ツール定義がターンに載らない。ワークフローのタスク間メッセージング（run単位のサーバ）はこの設定とは無関係に動く。"
+          "markdownDescription": "会話どうしが直接メッセージをやり取りできるようにする。有効にすると、会話を開くたびにメッセージング用のMCPサーバ（`task-messaging`）がその会話にだけ渡り、エージェントは`list_sessions`で他の会話（別のVS Codeウィンドウのものを含む）を一覧し、`send_message` / `ask_session`で話しかけられるようになる。Codexの会話とClaude Codeの会話のどちらからどちらへでも送れる。Antigravityでは「その他の操作」で連携に同意した新規タブだけが参加する。Antigravity宛は同じウィンドウの`send_message`に限る。\n\n宛先は`list_sessions`が返すセッションIDを使う。サーバは`127.0.0.1`のエフェメラルポートで待ち受け、会話ごとに発行した推測不能なトークン付きURLでしか到達できない。\n\n無効にすると、会話にはMCPサーバが渡らず、その分ツール定義がターンに載らない。ワークフローのタスク間メッセージング（run単位のサーバ）はこの設定とは無関係に動く。"
         },
         "agent.orchestrator.promptMetrics.enabled": {
           "type": "boolean",
@@ -2380,7 +2408,7 @@
   },
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node20 && npm run build:webview",
-    "build:webview": "esbuild src/webview/missionControl/main.tsx --bundle --outfile=dist/missionControl.js --format=iife --platform=browser --target=es2022 --jsx=automatic --jsx-import-source=preact --minify",
+    "build:webview": "esbuild src/webview/missionControl/main.tsx --bundle --outfile=dist/missionControl.js --format=iife --platform=browser --target=es2022 --jsx=automatic --jsx-import-source=preact --minify && esbuild src/webview/antigravity/main.tsx --bundle --outfile=dist/antigravity.js --format=iife --platform=browser --target=es2022 --jsx=automatic --jsx-import-source=preact --minify",
     "watch": "npm run build -- --sourcemap --watch",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.webview.json",
     "lint": "eslint .",
