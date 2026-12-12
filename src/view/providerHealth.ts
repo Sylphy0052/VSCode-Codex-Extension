@@ -34,7 +34,12 @@ async function readSummary(officialUrl: string): Promise<Observation | FetchErro
     )
       return 'time';
     const updatedAt = Date.parse(time);
-    if (!Number.isFinite(updatedAt)) return 'time';
+    // Date.parseは2月31日などを翌月に繰り上げる。時差を適用する前の日付で確かめる。
+    if (
+      !Number.isFinite(updatedAt) ||
+      new Date(time.slice(0, 10)).getUTCDate() !== Number(time.slice(8, 10))
+    )
+      return 'time';
     const indicator = body?.status?.indicator;
     if (
       indicator !== 'none' &&

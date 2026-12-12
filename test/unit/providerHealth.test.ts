@@ -58,6 +58,26 @@ describe('提供元の状態（#2395）', () => {
     expect(recovered.fetchError).toBeUndefined();
   });
 
+  it('存在しない日付の障害を採用せず、翌月の正しい更新を受け取る', async () => {
+    const health = new ProviderHealth();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn()
+        .mockResolvedValueOnce(summary('none', '2026-02-28T10:00:00Z'))
+        .mockResolvedValueOnce(summary('critical', '2026-02-31T10:00:00Z'))
+        .mockResolvedValueOnce(summary('minor', '2026-03-01T00:00:00+09:00')),
+    );
+    const first = await health.providerHealth('codex', true);
+    expect(await health.providerHealth('codex', true)).toMatchObject({
+      incident: 'none',
+      observedAt: first.observedAt,
+      fetchError: 'time',
+    });
+    const recovered = await health.providerHealth('codex', true);
+    expect(recovered.incident).toBe('minor');
+    expect(recovered.fetchError).toBeUndefined();
+  });
+
   it('Antigravityは情報源未登録のため外部照会を行わない', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
