@@ -129,6 +129,10 @@ export class Automation {
       this.loop.observe({ ...initialChatState, busy: true, turnCompletionSeq: this.sequence });
   }
 
+  get currentAnswer() {
+    return this.answer.trim();
+  }
+
   get canSendQueued() {
     return this.queueSafe;
   }
@@ -204,7 +208,7 @@ export class Automation {
       this.loop.stop('failed');
       return;
     }
-    const answer = this.answer.trim();
+    const answer = this.currentAnswer;
     this.remember();
     if (!answer || endsWithUserQuestion(answer)) this.queueSafe = false;
     if (this.loop.running) {

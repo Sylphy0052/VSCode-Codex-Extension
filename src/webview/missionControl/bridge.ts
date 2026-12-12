@@ -3,6 +3,9 @@ import type {
   McApprovalDetail,
   McAttachment,
   McControlAction,
+  McConversation,
+  McConversationAction,
+  McConversationView,
   McHandoffDetail,
   McHandoffListing,
   McHandoffQuery,
@@ -94,6 +97,7 @@ export interface LiveTurns {
 }
 
 export interface Bridge {
+  conversations: ConversationBridge;
   request(target: McTarget, action: McControlAction): Promise<ControlResult>;
   /** 起動先の候補を取り寄せる。 */
   launchOptions(): Promise<ReplyResult>;
@@ -205,6 +209,7 @@ const REPLY_TIMEOUT_MS = 10 * 60_000;
  * 拡張ホストから届くメッセージは`type`で振り分け、知らない形は捨てる。
  */
 export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
+  const conversations = new ConversationBridge(api);
   let seq = 0;
   const waiting = new Map<number, (result: ControlResult) => void>();
   const replies = new Map<number, (result: ReplyResult) => void>();
@@ -229,6 +234,10 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
   target.addEventListener('message', (event) => {
     const message = event.data as McHostMessage | undefined;
     if (typeof message !== 'object' || message === null) {
+      return;
+    }
+    if (message.type === 'conversations') {
+      conversations.receive(message);
       return;
     }
     if (message.type === 'snapshot') {
@@ -301,6 +310,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     }
   });
   return {
+    conversations,
     request(to, action) {
       seq += 1;
       const id = seq;
@@ -413,4 +423,79 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
 /** 宛先の3つの値だけを取り出す（行の項目をそのまま渡されても、余計な値を送らない）。 */
 function targetOnly(target: McTarget): McTarget {
   return { windowId: target.windowId, provider: target.provider, threadId: target.threadId };
+}
+
+/** タブを切り替えても下書きは会話ごとに保持し、webviewの永続状態には入れない。 */
+export class ConversationBridge {
+  private seq = 0;
+  private readonly drafts = new Map<string, string>();
+  private readonly listeners = new Set<() => void>();
+  private sending: { key: string; text: string } | undefined;
+  view: McConversationView | undefined;
+  readonly disconnectedDrafts = new Map<
+    string,
+    { target: McConversation['target']; text: string }
+  >();
+
+  constructor(private readonly api: VsCodeApi) {}
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  get draft(): string {
+    return this.drafts.get(this.view?.selected ?? '') ?? '';
+  }
+
+  set draft(text: string) {
+    const key = this.view?.selected;
+    if (key) this.drafts.set(key, text);
+    this.notify();
+  }
+
+  get busy(): boolean {
+    return !!this.view?.pending || this.view?.seq !== this.seq;
+  }
+
+  dispatch(action: McConversationAction): void {
+    if (action.action === 'execute' && this.busy) return;
+    this.sending =
+      action.action === 'execute' && action.feature === 'send' && action.text
+        ? { key: action.key, text: action.text }
+        : undefined;
+    this.api.postMessage({ type: 'conversation', seq: ++this.seq, ...action });
+    this.notify();
+  }
+
+  receive(view: McConversationView): void {
+    if (view.seq !== this.seq || !(view.version > (this.view?.version ?? 0))) return;
+    if (this.view && this.drafts.size) {
+      const keys = new Set(view.entries.map((entry) => entry.key));
+      for (const { key, target } of this.view.entries) {
+        if (keys.has(key)) continue;
+        const text = this.drafts.get(key);
+        if (text) this.disconnectedDrafts.set(key, { target, text });
+        this.drafts.delete(key);
+      }
+    }
+    this.view = view;
+    if (!view.pending && this.sending) {
+      if (
+        view.completed === 'send' &&
+        this.sending.key === view.selected &&
+        this.draft === this.sending.text
+      ) {
+        this.drafts.delete(this.sending.key);
+      }
+      this.sending = undefined;
+    }
+    this.notify();
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) listener();
+  }
 }

@@ -48,6 +48,9 @@ button, input, textarea, select { font: inherit; }
 .row.sent { opacity: .55; }
 .row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .row-sub { grid-column: 2 / 4; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: 12px; }
+.row-sub.row-git { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; white-space: normal; cursor: auto; }
+.row-git button { cursor: pointer; padding: 0; background: transparent; color: var(--vscode-textLink-foreground); text-decoration: underline; border: none; }
+.git-list { flex: 1 0 100%; min-width: 0; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family); }
 .row-meta { color: var(--vscode-descriptionForeground); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .group-title { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; align-items: center; margin: 0; padding: 4px 10px; font-size: 12px; font-weight: 700; color: var(--vscode-descriptionForeground); background: var(--vscode-editor-background); border-bottom: 1px solid var(--vscode-panel-border); }
