@@ -1,4 +1,7 @@
-import { CLAUDE_EFFORTS } from '../claude/types';
+import { createHash } from 'node:crypto';
+import type { ClaudeDefaults } from '../claude/settingsJson';
+import type { CodexDefaults } from '../codex/configToml';
+import { CLAUDE_EFFORTS, CLAUDE_PERMISSION_MODES } from '../claude/types';
 import { effortsFor, FALLBACK_EFFORTS, type ModelInfo } from '../codex/modelCatalog';
 import { buildEffectivePresetConfig, type SessionPreset } from '../sessionPresets';
 import {
@@ -6,6 +9,7 @@ import {
   clampClaudePermissionMode,
   clampCodexApprovalMode,
   CODEX_APPROVAL_SAFETY_ORDER,
+  SANDBOX_SAFETY_ORDER,
   type SafetyBaseline,
 } from '../util/safetyClamp';
 import type {
@@ -13,6 +17,8 @@ import type {
   McLaunchDefaults,
   McLaunchProviderChoices,
   McLaunchSettings,
+  McPresetPreview,
+  McPresetRow,
   McProvider,
 } from '../webview/missionControl/protocol';
 
@@ -39,6 +45,11 @@ export interface LaunchCurrentSettings {
 }
 
 export interface LaunchCatalog {
+  invalidFields?: Map<string, string[]> | undefined;
+  bypass?: boolean;
+  claudeArgs?: readonly string[];
+  claudeDefaults?: ClaudeDefaults;
+  codexDefaults?: CodexDefaults;
   models: Record<McProvider, readonly ModelInfo[]>;
   presets: readonly SessionPreset[];
   baseline: SafetyBaseline;
@@ -137,6 +148,9 @@ export function buildLaunchChoices(
 
 /** 起動に使う実効値。`openNew`へ渡す設定の上書き分。 */
 export interface EffectiveLaunchSettings {
+  preview?: McPresetPreview;
+  /** 会話の接続待ちを挟む場合は最初の送信直前にも照合する。 */
+  confirmSend?: () => Promise<boolean>;
   model: string;
   effort: string;
   approvalMode: string;
@@ -154,6 +168,7 @@ export function resolveLaunchSettings(
   provider: McProvider,
   settings: McLaunchSettings,
   catalog: LaunchCatalog,
+  directory?: { cwd: string; worktree: boolean },
 ): EffectiveLaunchSettings | undefined | { error: string } {
   if (
     settings.model === undefined &&
@@ -163,25 +178,18 @@ export function resolveLaunchSettings(
   ) {
     return undefined;
   }
-  let preset: SessionPreset | undefined;
   if (settings.preset !== undefined) {
-    preset = catalog.presets.find((p) => p.name === settings.preset);
-    if (preset === undefined) {
-      return { error: `プリセット「${settings.preset}」が見つかりません` };
-    }
-    if (preset.provider !== provider) {
-      return { error: `プリセット「${preset.name}」は${preset.provider}用です` };
-    }
+    return previewPreset(settings.preset, settings, provider, catalog, directory);
   }
   const current = catalog.current[provider];
   const models = catalog.models[provider];
-  const model = settings.model ?? (preset?.model || current.model);
+  const model = settings.model ?? current.model;
   if (settings.model !== undefined && models.length > 0) {
     if (!models.some((m) => m.slug === settings.model)) {
       return { error: `model「${settings.model}」は候補にありません` };
     }
   }
-  const effort = settings.effort ?? (preset?.effort || current.effort);
+  const effort = settings.effort ?? current.effort;
   if (settings.effort !== undefined) {
     const allowed = effortsFor([...models], model, effortFallback(provider));
     if (!allowed.includes(settings.effort)) {
@@ -196,12 +204,12 @@ export function resolveLaunchSettings(
   }
   const effective = buildEffectivePresetConfig(
     {
-      name: preset?.name ?? 'Mission Control',
+      name: 'Mission Control',
       provider,
       model,
       effort,
-      approvalMode: settings.approval ?? preset?.approvalMode ?? '',
-      sandbox: preset?.sandbox ?? '',
+      approvalMode: settings.approval ?? '',
+      sandbox: '',
       workingDirectory: '',
     },
     catalog.baseline,
@@ -247,4 +255,198 @@ export function rememberLaunchDefaults(
   const entries = Object.entries(current).filter(([key]) => key !== repoKey);
   entries.push([repoKey, value]);
   return Object.fromEntries(entries.slice(-MAX_LAUNCH_DEFAULTS));
+}
+
+/** 候補と現在の設定だけから解決する。CLIを起動せず、画面から実効値を受け取らない。 */
+export function previewPreset(
+  presetId: string,
+  overrides: McLaunchSettings,
+  provider: McProvider,
+  catalog: LaunchCatalog,
+  directory?: { cwd: string; worktree: boolean },
+): (EffectiveLaunchSettings & { preview: McPresetPreview }) | { error: string } {
+  const preset = catalog.presets.find((p) => p.name === presetId);
+  if (!preset) return { error: `プリセット「${presetId}」が見つかりません` };
+  if (preset.provider !== provider)
+    return { error: `プリセット「${presetId}」は${preset.provider}用です` };
+  const current = catalog.current[provider];
+  const models = catalog.models[provider];
+  const claude = provider === 'claude';
+  const invalid = catalog.invalidFields?.get(presetId) ?? [];
+  const rows: McPresetRow[] = [];
+  const add = (
+    key: McPresetRow['key'],
+    value: string,
+    override?: string,
+    reason = '',
+    source = '',
+  ): void => {
+    const requested = preset[key];
+    if (invalid.includes(key)) reason = '値が不正（文字列以外）';
+    else if (!reason && override !== undefined && override !== requested)
+      reason = '会話の指定で上書き';
+    rows.push({
+      key,
+      requested: invalid.includes(key) ? '文字列以外' : requested,
+      effective: value,
+      reason,
+      source:
+        source ||
+        (override !== undefined
+          ? '会話'
+          : requested && !reason
+            ? 'プリセット'
+            : value
+              ? '拡張機能'
+              : 'CLIの設定'),
+    });
+  };
+  const rawModel = overrides.model ?? preset.model;
+  if (overrides.model && models.length && !models.some((m) => m.slug === overrides.model))
+    return { error: '指定したモデルは候補にありません。選び直してください' };
+  // Claudeのカタログにはエイリアスだけが並ぶ場合がある。完全なIDを一律に除外しない。
+  const unknownModel =
+    !claude && rawModel !== '' && models.length > 0 && !models.some((m) => m.slug === rawModel);
+  const badModel = readSetting(rawModel) === false || rawModel.startsWith('-');
+  const model = badModel || unknownModel ? current.model : rawModel || current.model;
+  const file = claude
+    ? {
+        model: catalog.claudeDefaults?.model,
+        effort: catalog.claudeDefaults?.effort,
+        approvalMode: catalog.claudeDefaults?.permissionMode,
+        sandbox: undefined,
+      }
+    : { ...catalog.codexDefaults, effort: catalog.codexDefaults?.reasoningEffort };
+  const args = claude ? (catalog.claudeArgs ?? []) : [];
+  const extra = (flag: string) => {
+    let index = args.length - 1;
+    while (index >= 0 && args[index] !== flag && !args[index]?.startsWith(flag + '=')) index--;
+    if (index < 0) return undefined;
+    const value = args[index] === flag ? args[index + 1] : args[index]?.slice(flag.length + 1);
+    return value && !value.startsWith('-') && readSetting(value) ? value : undefined;
+  };
+  const extraValues = {
+    model: extra('--model'),
+    effort: extra('--effort'),
+    approvalMode: args.includes('--dangerously-skip-permissions')
+      ? 'bypassPermissions'
+      : extra('--permission-mode'),
+    sandbox: undefined,
+  };
+  const rawEffort = overrides.effort ?? preset.effort;
+  const allowed = effortsFor(
+    [...models],
+    extraValues.model || model || file.model || '',
+    effortFallback(provider),
+  );
+  const validEffort = (value: string) =>
+    allowed.includes(value) && (!claude || CLAUDE_EFFORTS.some((e) => e === value));
+  if (overrides.effort && !validEffort(overrides.effort))
+    return { error: '指定したeffortはこのモデルでは選べません' };
+  const effort = validEffort(rawEffort)
+    ? rawEffort
+    : validEffort(current.effort)
+      ? current.effort
+      : '';
+  const approval = overrides.approval ?? preset.approvalMode;
+  const effective = buildEffectivePresetConfig(
+    { ...preset, model, effort, approvalMode: approval },
+    catalog.baseline,
+  );
+  add(
+    'model',
+    model,
+    overrides.model,
+    badModel ? '値が不正' : unknownModel ? 'モデル候補にないため未適用' : '',
+  );
+  const ignored = (rawEffort || current.effort) !== effort;
+  add(
+    'effort',
+    effort,
+    overrides.effort,
+    ignored
+      ? effortFallback(provider).includes(rawEffort || current.effort)
+        ? 'このモデルでは未対応'
+        : '値が不正'
+      : '',
+    ignored ? (effort ? '拡張機能' : 'CLIの設定') : '',
+  );
+  const permissionReason = (input: string, output: string, known: readonly string[]) =>
+    !input || input === output ? '' : known.includes(input) ? '拡張機能の権限制約' : '値が不正';
+  if (!claude && catalog.bypass) {
+    add(
+      'approvalMode',
+      'never',
+      undefined,
+      '承認とサンドボックスの無効化で上書き',
+      'Codexのターン設定',
+    );
+    add(
+      'sandbox',
+      'externalSandbox',
+      undefined,
+      '承認とサンドボックスの無効化で上書き',
+      'Codexのターン設定',
+    );
+  } else {
+    const reason = permissionReason(
+      approval,
+      effective.approvalMode,
+      claude ? CLAUDE_PERMISSION_MODES : CODEX_APPROVAL_SAFETY_ORDER,
+    );
+    add(
+      'approvalMode',
+      effective.approvalMode,
+      overrides.approval,
+      reason,
+      reason ? '拡張機能' : '',
+    );
+    if (!claude)
+      add(
+        'sandbox',
+        effective.sandbox,
+        undefined,
+        permissionReason(preset.sandbox, effective.sandbox, SANDBOX_SAFETY_ORDER),
+      );
+    else if (preset.sandbox || invalid.includes('sandbox'))
+      add('sandbox', '指定なし', undefined, 'Claude Codeの起動引数では未対応', '未適用');
+  }
+  if (directory && (preset.workingDirectory || invalid.includes('workingDirectory'))) {
+    const cwd = directory.worktree ? directory.cwd + ' の新規worktree' : directory.cwd;
+    add(
+      'workingDirectory',
+      cwd,
+      undefined,
+      cwd === preset.workingDirectory ? '' : '起動先で上書き',
+      'Mission Control',
+    );
+  }
+  // 追加引数は通常の引数より後に付く。設定ファイルの既定値は表示だけに使い、引数に昇格させない。
+  for (const row of rows) {
+    if (row.key === 'workingDirectory') continue;
+    const arg = extraValues[row.key];
+    if (arg) {
+      if (row.effective !== arg) row.reason = '追加の起動引数で上書き';
+      row.effective = arg;
+      row.source = 'claude.additionalArgs';
+    } else if (!row.effective && file[row.key]) {
+      row.effective = file[row.key] ?? '';
+      row.source = claude ? 'settings.json' : 'config.toml';
+    }
+  }
+  const revision = createHash('sha256')
+    .update(
+      JSON.stringify([
+        provider,
+        presetId,
+        rows,
+        effective,
+        directory?.cwd,
+        directory?.worktree,
+        preset.workingDirectory,
+        claude ? extraValues : catalog.bypass,
+      ]),
+    )
+    .digest('hex');
+  return { ...effective, preview: { rows, revision } };
 }

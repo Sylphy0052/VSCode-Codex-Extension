@@ -1508,6 +1508,7 @@ export function readNotificationSoundConfig(): NotificationSoundConfig {
 }
 
 export interface SessionPresetsConfig {
+  invalidFields?: Map<string, string[]>;
   presets: SessionPreset[];
   /** 検証で無視した項目の理由。呼び出し側（`extension.ts`）がログ・通知へ出す。 */
   warnings: string[];
@@ -1525,8 +1526,7 @@ export interface SessionPresetsConfig {
  */
 export function readSessionPresetsConfig(): SessionPresetsConfig {
   const c = vscode.workspace.getConfiguration('agent');
-  const { presets, warnings } = parseSessionPresets(c.get<unknown>('sessionPresets'));
-  return { presets, warnings };
+  return parseSessionPresets(c.get<unknown>('sessionPresets'));
 }
 
 /** ワークフロー実行（design.md §16）の設定。 */

@@ -17,6 +17,7 @@ import type {
   McHistoryItem,
   McLaunchChoices,
   McLaunchSettings,
+  McPresetPreview,
   McLifecycleOp,
   McProvider,
 } from './protocol';
@@ -73,14 +74,15 @@ export function LaunchSettingsFields(props: {
   const list = choices.providers[provider];
   const preset = choices.presets.find((p) => p.name === value.preset);
   const model = list.models.find((m) => m.slug === value.model);
-  const efforts = model === undefined ? list.efforts : model.efforts;
+  const baseModel = list.models.find((m) => m.slug === (preset?.model || list.current.model));
+  const efforts = (model ?? baseModel)?.efforts ?? list.efforts;
   // 「既定」が何になるかを見せる。プリセットを選んでいればその値、無ければ拡張機能の設定
   const base = {
     model: preset?.model || list.current.model,
     effort: preset?.effort || list.current.effort,
     approval: preset?.approval || list.current.approval,
   };
-  const baseLabel = preset === undefined ? '設定のまま' : 'プリセットのまま';
+  const baseLabel = preset === undefined ? '設定のまま' : 'プリセット指定';
   const approvalLabel = (v: string): string =>
     list.approvals.find((a) => a.value === v)?.label ?? v;
   const set = (patch: McLaunchSettings): void => props.onChange({ ...value, ...patch });
@@ -99,8 +101,10 @@ export function LaunchSettingsFields(props: {
             const next = choices.presets.find((p) => p.name === name);
             if (next !== undefined && next.provider !== provider) {
               props.onProvider(next.provider);
+              props.onChange({ preset: next.name });
+            } else {
+              set({ preset: next?.name });
             }
-            set({ preset: next?.name });
           }}
         >
           <option value="">使わない</option>
@@ -121,7 +125,7 @@ export function LaunchSettingsFields(props: {
           onChange={(e) => {
             const slug = e.currentTarget.value;
             const next = list.models.find((m) => m.slug === slug);
-            const nextEfforts = next === undefined ? list.efforts : next.efforts;
+            const nextEfforts = (next ?? baseModel)?.efforts ?? list.efforts;
             set({
               model: next?.slug,
               effort:
@@ -538,5 +542,31 @@ export function HistoryDialog(props: {
         </div>
       </div>
     </div>
+  );
+}
+
+export function PresetPreview({ preview }: { preview: McPresetPreview }): JSX.Element {
+  const changed = preview.rows.filter((row) => row.reason);
+  const unchanged = preview.rows.filter((row) => !row.reason);
+  return (
+    <section aria-label="起動値の確認" aria-live="polite" style={{ overflowWrap: 'anywhere' }}>
+      <strong>起動値の確認</strong>
+      {changed.map((row) => (
+        <div key={row.key}>
+          {row.key}：{row.requested || '未指定'} → {row.effective || 'CLIの設定'}（{row.reason}、
+          {row.source}）
+        </div>
+      ))}
+      {unchanged.length > 0 && (
+        <details key={preview.revision}>
+          <summary>変更なし（{unchanged.length}件）</summary>
+          {unchanged.map((row) => (
+            <div key={row.key}>
+              {row.key}：{row.effective || '指定なし'}（{row.source}）
+            </div>
+          ))}
+        </details>
+      )}
+    </section>
   );
 }

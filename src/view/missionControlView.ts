@@ -10,6 +10,7 @@ import type {
   McLaunchChoices,
   McLaunchRepo,
   McLaunchRequest,
+  McPresetPreview,
   McLifecycleOp,
   McProvider,
   McSnapshot,
@@ -87,6 +88,7 @@ export interface McLaunchPort {
   choices?(): Promise<McLaunchChoices>;
   /** フォルダ選択のダイアログを出す。選ばれなければ`undefined`。 */
   pickFolder(): Promise<McLaunchRepo | undefined>;
+  previewPreset?(request: McLaunchRequest): Promise<McPresetPreview | { error: string }>;
   launch(request: McLaunchRequest): Promise<McLaunchResult>;
 }
 
@@ -380,6 +382,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'watch':
         this.setWatch(m.target, m.sessionDetail === true);
         return;
+      case 'previewPreset':
       case 'launchOptions':
       case 'pickFolder':
       case 'launch':
@@ -549,6 +552,11 @@ export class MissionControlViewManager implements vscode.Disposable {
       const request = parseLaunchRequest(message);
       if (typeof request === 'string') {
         return { ok: false, error: request };
+      }
+      if (message.type === 'previewPreset') {
+        const preview = await launcher.previewPreset?.(request);
+        if (!preview) return { ok: false, error: 'プレビューを取得できません' };
+        return 'error' in preview ? { ok: false, error: preview.error } : { ok: true, preview };
       }
       const result = await launcher.launch(request);
       if (!result.ok) {

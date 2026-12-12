@@ -1712,11 +1712,42 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       preset.dispatchEvent(new window.Event('change', { bubbles: true }));
       await tick();
       expect(draft()).toBe('/gitlab-develop 設計を詰める');
+      const request = posted.filter((m) => m.type === 'previewPreset').at(-1);
+      expect(request).toMatchObject({ provider: 'claude', preset: 'cl', prompt: '' });
+      expect(dialog.querySelector('button[type=submit]')?.hasAttribute('disabled')).toBe(true);
+      deliver({
+        type: 'reply',
+        seq: request?.seq,
+        ok: true,
+        preview: {
+          revision: 'a'.repeat(64),
+          rows: [
+            {
+              key: 'sandbox',
+              requested: 'read-only',
+              effective: '指定なし',
+              reason: '未対応',
+              source: '未適用',
+            },
+            {
+              key: 'model',
+              requested: 'opus',
+              effective: 'opus',
+              reason: '',
+              source: 'プリセット',
+            },
+          ],
+        },
+      });
+      await tick();
+      expect(dialog.textContent).toContain('read-only → 指定なし（未対応');
+      expect(dialog.querySelector('details')?.open).toBe(false);
       (dialog.querySelector('form') as HTMLFormElement).requestSubmit();
       await tick();
       expect(posted.filter((m) => m.type === 'launch').at(-1)).toMatchObject({
         provider: 'claude',
         preset: 'cl',
+        previewRevision: 'a'.repeat(64),
         draft: '/gitlab-develop 設計を詰める',
       });
     });

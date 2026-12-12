@@ -353,6 +353,10 @@ export class SettingsProvider {
 
   private pendingModelRefresh: Promise<void> | undefined;
 
+  cachedModelCandidates(provider: 'codex' | 'claude'): readonly ModelInfo[] {
+    return provider === 'codex' ? this.models : this.claudeModels;
+  }
+
   /** modelの候補（Mission Controlの起動オプション。Issue #2149の2）。未取得なら取りに行く。 */
   async modelCandidates(provider: 'codex' | 'claude'): Promise<readonly ModelInfo[]> {
     if ((provider === 'codex' ? this.models : this.claudeModels).length === 0) {

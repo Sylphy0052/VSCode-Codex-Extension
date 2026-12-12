@@ -15,6 +15,7 @@ import type {
   McLaunchChoices,
   McLaunchRepo,
   McLaunchRequest,
+  McPresetPreview,
   McLifecycleOp,
   McLifecycleOutcome,
   McProvider,
@@ -69,6 +70,7 @@ export interface ReplyResult {
   repo?: McLaunchRepo | undefined;
   cwd?: string | undefined;
   choices?: McLaunchChoices | undefined;
+  preview?: McPresetPreview | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
   history?: McHistoryItem[] | undefined;
   historyOmitted?: number | undefined;
@@ -101,6 +103,7 @@ export interface Bridge {
   launchOptions(): Promise<ReplyResult>;
   /** フォルダ選択のダイアログを出させる。 */
   pickFolder(): Promise<ReplyResult>;
+  previewPreset(request: McLaunchRequest): Promise<ReplyResult>;
   launch(request: McLaunchRequest): Promise<ReplyResult>;
   /** 閉じる・archive・delete（Issue #2149の1）。確認は拡張ホストが出す。 */
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
@@ -254,6 +257,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           repo: message.repo,
           cwd: message.cwd,
           choices: message.choices,
+          preview: message.preview,
           outcomes: message.outcomes,
           history: message.history,
           historyOmitted: message.historyOmitted,
@@ -333,6 +337,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     },
     launchOptions: () => call({ type: 'launchOptions' }),
     pickFolder: () => call({ type: 'pickFolder' }),
+    previewPreset: (request) => call({ ...request, type: 'previewPreset' }),
     launch: (request) =>
       call({
         type: 'launch',
@@ -345,6 +350,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
         effort: request.effort,
         approval: request.approval,
         preset: request.preset,
+        previewRevision: request.previewRevision,
       }),
     lifecycle: (op, targets) => call({ type: 'lifecycle', op, targets: targets.map(targetOnly) }),
     history: () => call({ type: 'history' }),

@@ -1416,9 +1416,11 @@ export class ClaudeChatViewManager
     cwd: string,
     prompt: string,
     config?: ClaudeConfig,
+    confirmSend?: () => Promise<boolean>,
   ): Promise<string | undefined> {
     const sessionId = await this.openNew(cwd, config);
     if (sessionId === undefined) return undefined;
+    if (confirmSend && !(await confirmSend())) return undefined;
     const entry = this.panels.get(sessionId);
     if (entry === undefined) return undefined;
     this.dispatch(entry, prompt);
