@@ -15,6 +15,42 @@ import { ConversationContent, permission } from './content';
 import type { State, Event } from './protocol';
 
 const viewType = 'antigravity.chat';
+
+type Action =
+  | { type: 'ready' | 'history' | 'new' | 'stop' | 'fork' | 'attach' }
+  | { type: 'model' | 'mode' | 'remove' | 'cli'; id: string }
+  | { type: 'paste'; name: string; url: string }
+  | { type: 'save'; index: number }
+  | { type: 'send'; text: string; model: string; mode: string };
+
+function action(value: unknown): Action | undefined {
+  const { type, id, name, url, index, text, model, mode } = record(value);
+  switch (type) {
+    case 'ready':
+    case 'history':
+    case 'new':
+    case 'stop':
+    case 'fork':
+    case 'attach':
+      return { type };
+    case 'model':
+    case 'mode':
+    case 'remove':
+    case 'cli':
+      if (str(id)) return { type, id: str(id) };
+      break;
+    case 'paste':
+      if (str(url)) return { type, name: str(name), url: str(url) };
+      break;
+    case 'save':
+      if (typeof index === 'number' && Number.isSafeInteger(index)) return { type, index };
+      break;
+    case 'send':
+      if (str(text).trim()) return { type, text: str(text), model: str(model), mode: str(mode) };
+      break;
+  }
+  return undefined;
+}
 type Source = { kind: 'new' } | { kind: 'load' | 'fork'; sessionId: string };
 
 function trusted(cwd: string) {
@@ -170,7 +206,12 @@ class Chat implements ActiveComposerTarget {
     const dist = vscode.Uri.joinPath(uri, 'dist');
     web.options = { enableScripts: true, localResourceRoots: [dist] };
     web.onDidReceiveMessage((value: unknown) => {
-      void this.handle(record(value)).catch((e) => this.post({ type: 'error', text: reason(e) }));
+      const message = action(value);
+      if (!message) return;
+      void this.handle(message).catch((e) => {
+        if (message.type === 'send') this.post({ type: 'insert', text: message.text });
+        this.post({ type: 'error', text: reason(e) });
+      });
     });
     const nonce = randomBytes(16).toString('hex');
     const script = web.asWebviewUri(vscode.Uri.joinPath(dist, 'antigravity.js'));
@@ -210,6 +251,10 @@ class Chat implements ActiveComposerTarget {
         const u = record(p.update);
         if (str(u.title) && u.sessionUpdate === 'session_info_update')
           this.panel.title = 'Antigravity · ' + str(u.title).slice(0, 60);
+        if (this.state && u.sessionUpdate === 'current_mode_update') {
+          this.state.mode = str(u.currentModeId);
+          this.post({ type: 'state', state: this.state });
+        }
         this.content.update(u);
       },
       permission: async (p) => {
@@ -278,9 +323,9 @@ class Chat implements ActiveComposerTarget {
       });
     }
   }
-  private async handle(m: Fields) {
+  private async handle(m: Action) {
     check(this.cwd);
-    const type = m.type;
+    const { type } = m;
     if (type === 'ready' && !this.started) {
       this.started = true;
       if (this.draft) this.post({ type: 'insert', text: this.draft });
@@ -290,16 +335,18 @@ class Chat implements ActiveComposerTarget {
         this.acp?.dispose();
         this.post({
           type: 'fatal',
-          text: reason(e) + ' ターミナルでagy loginを確認し、タブを開き直してください。',
+          text: reason(e) + ' 対処後にタブを開き直してください。',
         });
       }
       return;
     }
-    if (type === 'save' && typeof m.index === 'number') return this.content.save(m.index);
+    if (type === 'save') return this.content.save(m.index);
     if (type === 'history') return this.manager.history(this.cwd);
     if (type === 'new') return this.manager.open(this.cwd);
     const state = this.state,
       acp = this.acp;
+    if (type === 'send' && (!this.live || !state || !acp || this.locked || this.stopping))
+      throw new Error('送信できませんでした。接続と設定を確認してください。');
     if (!state || !acp || !this.live) return;
     const sessionId = this.sessionId;
     if (type === 'stop' && this.turns && !this.stopping) {
@@ -321,40 +368,52 @@ class Chat implements ActiveComposerTarget {
       terminal.show();
       return;
     }
-    if (type === 'remove') this.box.remove(str(m.id));
-    if (type === 'attach') {
-      const files = await pickAttachmentFiles(this.cwd);
-      if (!files) return;
-      if (files.paths.length)
-        this.insert(files.paths.map((p) => '@' + JSON.stringify(p)).join(' ') + ' ');
-      for (const item of files.attachments) this.add(item.name, item.dataUrl);
-      for (const text of files.skipped) this.post({ type: 'error', text });
-    }
-    if (type === 'paste') this.add(str(m.name), str(m.url));
     if (type === 'attach' || type === 'remove' || type === 'paste') {
+      if (type === 'attach') await this.pickFiles();
+      else if (type === 'paste') this.add(m.name, m.url);
+      else this.box.remove(m.id);
       this.post({ type: 'attachments', items: this.box.snapshot() });
-      return;
-    }
-    if ((type === 'model' || type === 'mode') && !this.turns) {
-      const value = str(m.id);
-      if (!(type === 'model' ? state.models : state.modes).some((o) => o.id === value)) return;
-      this.locked = true;
-      this.activity();
-      try {
-        if (type === 'model') await acp.request('session/set_model', { sessionId, modelId: value });
-        else await acp.request('session/set_mode', { sessionId, modeId: value });
-        state[type] = value;
-      } catch (e) {
-        state[type] = '';
-        throw e;
-      } finally {
-        this.locked = false;
-        this.post({ type: 'state', state });
+    } else if (type === 'mode' || type === 'model') {
+      if (this.turns) {
         this.activity();
+        return;
       }
+      await this.changeSetting(state, acp, type, m.id);
+    } else if (type === 'send') await this.send(state, acp, m);
+  }
+  private async pickFiles() {
+    const files = await pickAttachmentFiles(this.cwd);
+    if (!files) return;
+    if (files.paths.length)
+      this.insert(files.paths.map((p) => '@' + JSON.stringify(p)).join(' ') + ' ');
+    for (const item of files.attachments) this.add(item.name, item.dataUrl);
+    for (const text of files.skipped) this.post({ type: 'error', text });
+  }
+
+  private async changeSetting(state: State, acp: Acp, type: 'mode' | 'model', value: string) {
+    const sessionId = this.sessionId;
+    if (!(type === 'model' ? state.models : state.modes).some((o) => o.id === value)) {
+      this.activity();
       return;
     }
-    if (type !== 'send' || !str(m.text).trim()) return;
+    this.locked = true;
+    this.activity();
+    try {
+      if (type === 'model') await acp.request('session/set_model', { sessionId, modelId: value });
+      else await acp.request('session/set_mode', { sessionId, modeId: value });
+      state[type] = value;
+    } catch (e) {
+      state[type] = '';
+      throw e;
+    } finally {
+      this.locked = false;
+      this.post({ type: 'state', state });
+      this.activity();
+    }
+  }
+
+  private async send(state: State, acp: Acp, m: Extract<Action, { type: 'send' }>) {
+    const sessionId = this.sessionId;
     if (
       m.model !== state.model ||
       m.mode !== state.mode ||
@@ -362,7 +421,8 @@ class Chat implements ActiveComposerTarget {
       (state.modes.length && !state.modes.some((v) => v.id === state.mode))
     )
       throw new Error('モデルとモードを選択し直してください。');
-    const text = str(m.text);
+    const text = m.text;
+    const previousImages = this.content.imageCount;
     const images = this.box.take();
     const prompt: Fields[] = [
       { type: 'text', text },
@@ -378,10 +438,20 @@ class Chat implements ActiveComposerTarget {
       const usage = record(result.usage);
       if (typeof usage.totalTokens === 'number')
         this.post({ type: 'usage', text: usage.totalTokens + ' tokens' });
+      if (
+        result.stopReason === 'end_turn' &&
+        text.includes('generate_image') &&
+        previousImages === this.content.imageCount
+      ) {
+        this.post({
+          type: 'status',
+          text: '画像データは届いていません。生成ツールの対応状況、利用権限、出力先を応答で確認してください。',
+        });
+      }
       if (result.stopReason !== 'end_turn')
         this.post({ type: 'status', text: '終了理由 ' + str(result.stopReason) });
     } catch (e) {
-      this.insert(text);
+      if (this.abort.signal.aborted) return;
       for (const item of images)
         this.add(item.name, 'data:' + item.mediaType + ';base64,' + item.data);
       this.post({ type: 'attachments', items: this.box.snapshot() });

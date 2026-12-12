@@ -90,11 +90,11 @@ function Markdown({ text }: { text: string }) {
             );
           case 'paragraph':
             return (
-              <p>
+              <div>
                 {b.lines.map((l) => (
                   <div>{inline(l)}</div>
                 ))}
-              </p>
+              </div>
             );
         }
       })}
@@ -163,7 +163,6 @@ function App() {
           break;
         case 'sent':
           follow.current = true;
-          setDraft((old) => (old === m.text ? '' : old));
           setStatus('');
           entries.push({ type: 'chunk', role: 'user', text: m.text });
           split = true;
@@ -204,6 +203,7 @@ function App() {
   function send() {
     if (disabled || !draft.trim()) return;
     setError('');
+    setDraft('');
     post('send', { text: draft, model: state.model, mode: state.mode });
   }
   function select(type: 'model' | 'mode', choices: Choice[], id: string) {

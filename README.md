@@ -54,7 +54,7 @@ CLIコーディングエージェント（Codex / Claude Code / Antigravity）�
 
 - VSCode 1.90以降
 - Node.js 20以降
-- [Codex CLI](https://developers.openai.com/codex/) 、[Claude Code](https://code.claude.com/docs/en/quickstart)、Antigravity CLIのうち、使うものをPATHに追加する
+- [Codex CLI](https://developers.openai.com/codex/)、[Claude Code](https://code.claude.com/docs/en/quickstart)、Antigravity CLIのうち、使うものをPATHに追加する
 
 WSL RemoteやDev Containerなどリモート環境で開発している場合、CLIもその環境側に必要になる。この拡張機能は `extensionKind: ["workspace"]` として動作するため、UI側（Windows等）のCLIは参照しない。
 

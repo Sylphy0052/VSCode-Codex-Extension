@@ -14,6 +14,10 @@ import {
 import { killWithEscalation, MAX_LINE_BUFFER_BYTES } from '../process/childProcess';
 import { guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
 
+export const MAX_CONVERSATION_IMAGES = 50 * 1024 * 1024;
+// 画像のbase64化による増加と同じ通知のテキスト・JSONを見込む。
+const MAX_FRAME = 4 * Math.ceil(MAX_CONVERSATION_IMAGES / 3) + MAX_LINE_BUFFER_BYTES;
+
 export type Fields = Record<string, unknown>;
 export function record(v: unknown): Fields {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {};
@@ -71,16 +75,28 @@ export class Acp {
     private readonly events: Events,
   ) {
     const proc = (this.proc = spawn(file, ['acp'], { cwd, windowsHide: true }));
-    const frames = new FrameBuffer(2 * MAX_LINE_BUFFER_BYTES);
-    proc.stderr.resume();
+    const frames = new FrameBuffer(MAX_FRAME);
+    // 診断には末尾だけを使い、認証情報を含み得る生の標準エラーは転送しない。
+    let diagnostic = '';
+    proc.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      diagnostic = (diagnostic + chunk).slice(-4096);
+    });
     const failed = (e: Error) => this.close(e.message);
     proc.once('error', failed);
     proc.stdout.on('error', failed);
     proc.stderr.on('error', failed);
     guardStdinErrors(proc, failed);
-    proc.once('close', () =>
-      this.close('agy acpが終了しました。agy loginでログインを確認してください。'),
-    );
+    proc.once('close', (code, signal) => {
+      const hint =
+        /not logged in|login required|authentication required|unauthenticated|sign in/i.test(
+          diagnostic,
+        )
+          ? 'ターミナルでagy loginを実行してください。'
+          : /unknown (command|flag)|unrecognized|unsupported/i.test(diagnostic)
+            ? 'agy acpに対応するCLIに更新してください。'
+            : 'ターミナルでagy acpの起動と設定を確認してください。';
+      this.close('agy acpが終了しました（' + String(signal ?? code) + '）。' + hint);
+    });
     proc.stdout.on('data', (data: Buffer) => {
       const { overflow, messages } = frames.push(data);
       if (overflow) {

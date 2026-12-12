@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { MAX_IMAGE_BYTES } from '../provider/imageRefs';
 import { SUPPORTED_MEDIA_TYPES } from '../provider/attachments';
-import { record, rows, str, type Fields } from './acp';
+import { MAX_CONVERSATION_IMAGES, record, rows, str, type Fields } from './acp';
 import type { Event } from './protocol';
 
 export function toolText(tool: Fields) {
@@ -37,6 +37,9 @@ export async function permission(params: Fields) {
 
 export class ConversationContent {
   private readonly images: { mime: string; data: Buffer }[] = [];
+  get imageCount() {
+    return this.images.length;
+  }
   private total = 0;
   private readonly tools = new Map<string, string>();
   constructor(private readonly post: (e: Event) => void) {}
@@ -114,7 +117,7 @@ export class ConversationContent {
       !SUPPORTED_MEDIA_TYPES.some((t) => t === mime) ||
       !data.length ||
       data.length > MAX_IMAGE_BYTES ||
-      this.total + data.length > 50 * 1024 * 1024
+      this.total + data.length > MAX_CONVERSATION_IMAGES
     ) {
       this.post({
         type: 'error',
