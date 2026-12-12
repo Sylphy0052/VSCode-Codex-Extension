@@ -19,6 +19,7 @@ import {
 } from './extras';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
+import { ConversationControls } from './conversationControls';
 import { McHeader, PrefsDialog, SaveFilterDialog, UsageDialog } from './globalPanels';
 import { UsageHistoryDialog } from './usageHistory';
 import { WorkUnitsDialog } from './workUnits';
@@ -1797,6 +1798,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               </button>
             </div>
             <section class="section" aria-label="Inbox">
+              <ConversationControls channel={bridge.conversations} />
               <h2 class="pane-title">
                 Inbox（{String(pending.length + resumable.length)}）
                 {pending.length > 0 ? (

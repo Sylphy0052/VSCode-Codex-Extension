@@ -23,6 +23,7 @@ import { parseTodoInput, type TodoChange, type TodoStore } from './missionContro
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
+import { MissionControlConversations } from './missionControlConversations';
 import { missionControlTitle } from './missionControlModel';
 import {
   parseIssueStart,
@@ -144,6 +145,12 @@ const MAX_WORK_UNIT_DAYS = 3650;
 export class MissionControlViewManager implements vscode.Disposable {
   static readonly viewType = 'agent.missionControl';
   private panel: vscode.WebviewPanel | undefined;
+  readonly conversations = new MissionControlConversations(
+    (view) => {
+      void this.panel?.webview.postMessage(view);
+    },
+    () => this.log.warn('Mission Control: 会話の購読を解除できませんでした'),
+  );
   private readonly panelDisposables: vscode.Disposable[] = [];
   private dirty = false;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
@@ -246,6 +253,7 @@ export class MissionControlViewManager implements vscode.Disposable {
     );
     this.panelDisposables.push(
       panel.onDidDispose(() => {
+        this.conversations.reset();
         this.clearTimer();
         this.gitCounts.stop();
         this.stopLive();
@@ -358,7 +366,12 @@ export class MissionControlViewManager implements vscode.Disposable {
     }
     const m = message as Record<string, unknown>;
     switch (m.type) {
+      case 'conversation':
+        this.conversations.receive(m);
+        return;
       case 'ready':
+        this.conversations.reset();
+        this.conversations.publish();
         this.post();
         return;
       case 'control':
