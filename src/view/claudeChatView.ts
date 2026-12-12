@@ -1,3 +1,4 @@
+import { ADVISOR_SERVER, advisorEnabled, openAdvisor, type Advisor } from '../advisor/advisor';
 import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -359,6 +360,7 @@ import type {
 import type { ChatActivity } from './chatShared';
 
 interface ClaudePanel extends BaseChatPanel {
+  advisor?: Advisor | undefined;
   // `panel` / `loop` / `disposed` / `title` / `taskManaged` / `postTimer` /
   // `approvalResolvedListeners` / `notifiedApprovalRequestIds` は`BaseChatPanel`
   // （chatManagerBase.ts）が定義済み（issue #420、#410のフォローアップ）。ここでは
@@ -870,6 +872,31 @@ export class ClaudeChatViewManager
     this.imageGenerationMcp = host;
   }
 
+  private async registerAdvisor(entry: ClaudePanel, sessionId: string) {
+    if (entry.taskManaged || !this.globalStorageDir) return;
+    entry.advisor = await openAdvisor(
+      'claude',
+      entry.cwd,
+      () => {
+        const state = entry.session.getState();
+        if (
+          entry.disposed ||
+          !state.busy ||
+          entry.loop.running ||
+          state.threadId !== sessionId ||
+          !entry.session.connectedMcp(ADVISOR_SERVER)
+        )
+          return;
+        return {
+          sessionId,
+          revision: state.turnCompletionSeq,
+          model: state.observedModel?.model ?? entry.modelSettings.model,
+        };
+      },
+      () => entry.disposed,
+    );
+  }
+
   /**
    * この会話にメッセージング用MCPのURLを割り当て、宛先を束縛する（Issue #1305）。
    * **`session.start`より前に呼ぶ**——`configFor`が起動引数を組むときに読むため。
@@ -989,6 +1016,7 @@ export class ClaudeChatViewManager
     // メッセージングも設定ファイルで渡す。書けなかったときだけURLを直接渡す（Issue #1905）
     const automatic = this.automaticServers(entry, config.additionalArgs);
     const mcpConfigs = [
+      ...(this.globalStorageDir ? (entry.advisor?.claudeConfig(this.globalStorageDir) ?? []) : []),
       ...(automatic ? [JSON.stringify({ mcpServers: automatic.servers })] : []),
       ...(messaging === undefined
         ? []
@@ -1397,6 +1425,8 @@ export class ClaudeChatViewManager
     this.showPanel(entry, preserveFocus, targetViewColumn);
     this.panels.set(sessionId, entry);
     // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
+    if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
+    if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
     entry.session.start({
       cwd: targetCwd,
@@ -3406,6 +3436,8 @@ export class ClaudeChatViewManager
     this.showPanel(entry, false);
     this.panels.set(sessionId, entry);
     // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
+    if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
+    if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
     const transcript = await this.readTranscript(sessionId);
     entry.session.start({
@@ -3474,6 +3506,8 @@ export class ClaudeChatViewManager
     this.showPanel(entry, false);
     this.panels.set(forkId, entry);
     // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
+    if (advisorEnabled()) await this.registerAdvisor(entry, forkId);
+    if (entry.disposed) return;
     this.registerSessionMessaging(entry, forkId);
     const transcript = cutTranscript(await this.readTranscript(sourceId), cut);
     // 最初のresultまで分岐先のtranscriptは無い。再読込で復元するときは元idから分岐し直す
@@ -3833,6 +3867,7 @@ export class ClaudeChatViewManager
    * ロールアウトだけが増える。
    */
   protected override onTeardown(entry: ClaudePanel): void {
+    entry.advisor?.dispose();
     try {
       this.autoMcp.get(entry)?.close();
     } catch (error) {
@@ -4298,6 +4333,8 @@ export class ClaudeChatViewManager
     this.attachPanel(entry, panel);
     this.panels.set(sessionId, entry);
     // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
+    if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
+    if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
     const transcript = await this.readTranscript(sessionId);
     entry.session.start({
@@ -4332,6 +4369,8 @@ export class ClaudeChatViewManager
     );
     this.attachPanel(entry, panel);
     this.panels.set(forkId, entry);
+    if (advisorEnabled()) await this.registerAdvisor(entry, forkId);
+    if (entry.disposed) return;
     this.registerSessionMessaging(entry, forkId);
     // 途中の発言からの分岐は、最初の起動と同じ位置で切って起動し直す（Issue #2210）
     const cut = readForkCut(pending.cut);
@@ -4858,6 +4897,7 @@ export class ClaudeChatViewManager
     // 起きないが、境目の意味を両画面で揃える
     const turnFinished = entry.lastTurnCompletionSeq !== state.turnCompletionSeq;
     entry.lastTurnCompletionSeq = state.turnCompletionSeq;
+    if (turnFinished || !state.busy) entry.advisor?.endTurn();
     // 会話の区切りの追跡（Issue #2123）。次の指示を送る前に、終わったターンを確定させる
     this.trackConversation(entry, state);
     if (turnFinished && state.queued.length > 0) {
@@ -5754,6 +5794,7 @@ export class ClaudeChatViewManager
         return;
       }
       if (type === 'interrupt') {
+        entry.advisor?.interrupt();
         // `ClaudeStreamSession.interrupt`は`usage`を残したまま`busy:false`を通知する。
         // タイマーを消すだけでは、その通知から予約が作り直される（Issue #1202）
         this.suppressLimitAutoResume(entry);

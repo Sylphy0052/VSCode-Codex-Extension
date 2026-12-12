@@ -1,3 +1,4 @@
+import { advisorEnabled, openAdvisor, type Advisor } from '../advisor/advisor';
 import * as vscode from 'vscode';
 import type {
   SessionMessagingHost,
@@ -294,6 +295,7 @@ class Chat implements ActiveComposerTarget {
   sessionId = '';
   private acp?: Acp;
   private registration: SessionMessagingRegistration | undefined;
+  private advisor: Advisor | undefined;
   readonly messagingId = randomUUID();
 
   summary(windowId: string): SessionSummary | undefined {
@@ -446,6 +448,7 @@ class Chat implements ActiveComposerTarget {
   }
   dispose() {
     this.abort.abort();
+    this.advisor?.dispose();
     this.disconnectMessaging();
     this.automation.loop.stop('manual');
     this.live = false;
@@ -506,6 +509,7 @@ class Chat implements ActiveComposerTarget {
       },
       closed: (text) => {
         this.live = false;
+        this.advisor?.dispose();
         this.disconnectMessaging();
         this.automation.loop.stop('failed');
         this.post({ type: 'fatal', text });
@@ -516,9 +520,40 @@ class Chat implements ActiveComposerTarget {
     if (source.kind === 'load' && !caps.loadSession)
       throw new Error('このCLIでは履歴を再開できません。');
     if (this.abort.signal.aborted) return;
+    if (advisorEnabled()) {
+      if (record(caps.mcpCapabilities).http === true) {
+        this.advisor = await openAdvisor(
+          'antigravity',
+          cwd,
+          () => {
+            if (
+              !this.live ||
+              !this.state ||
+              !this.turns ||
+              this.stopping ||
+              !trusted(cwd) ||
+              this.automation.loop.running ||
+              this.acp !== acp
+            )
+              return;
+            return {
+              sessionId: this.sessionId,
+              revision: this.generation,
+              model: this.state.model,
+            };
+          },
+          () => this.abort.signal.aborted,
+        );
+      } else {
+        void vscode.window.showWarningMessage(
+          'このAntigravity接続はHTTP MCP非対応のためAdvisorは無効です。',
+        );
+      }
+      if (this.abort.signal.aborted) return;
+    }
     const result = await acp.request('session/' + source.kind, {
       cwd,
-      mcpServers: this.servers(caps),
+      mcpServers: [...this.servers(caps), ...(this.advisor?.acpServers() ?? [])],
       ...(source.kind === 'new' ? {} : { sessionId: source.sessionId }),
     });
     if (this.abort.signal.aborted) return;
@@ -616,6 +651,7 @@ class Chat implements ActiveComposerTarget {
         await this.connect();
       } catch (e) {
         this.acp?.dispose();
+        this.advisor?.dispose();
         this.disconnectMessaging();
         this.post({
           type: 'fatal',
@@ -668,6 +704,7 @@ class Chat implements ActiveComposerTarget {
     const sessionId = this.sessionId;
     if (type === 'stop' && this.turns && !this.stopping) {
       this.automation.interrupt();
+      this.advisor?.interrupt();
       this.stopping = true;
       this.activity();
       acp.cancel(sessionId);
@@ -1028,6 +1065,7 @@ class Chat implements ActiveComposerTarget {
     } finally {
       this.turns--;
       if (!this.turns) {
+        this.advisor?.endTurn();
         const success = completed && this.live && !this.stopping && !this.pendingPermissions;
         this.stopping = false;
         this.post({ type: 'end' });

@@ -367,6 +367,12 @@ export class ClaudeStreamSession {
     return this.proc?.pid;
   }
 
+  connectedMcp(name: string): boolean {
+    return (
+      this.lastInitMcpServers?.some((s) => s.name === name && s.status === 'connected') === true
+    );
+  }
+
   get threadId(): string | undefined {
     return this.state.threadId;
   }
@@ -515,6 +521,7 @@ export class ClaudeStreamSession {
   private launch(
     options: Pick<ClaudeStreamOptions, 'cwd' | 'target' | 'sessionId' | 'config'>,
   ): void {
+    this.lastInitMcpServers = undefined;
     const { args, warnings } = buildClaudeStreamArgs({
       target: options.target,
       sessionId: options.sessionId,

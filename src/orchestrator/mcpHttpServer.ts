@@ -33,6 +33,7 @@ export interface McpHttpTarget {
   connectionId: string;
   /** 1リクエスト分の接続をMCPサーバへ渡す。 */
   handle(connection: McpConnection): void;
+  cancel?(requestId: string | number): void;
 }
 
 export interface HttpMcpServerHandle {
@@ -140,6 +141,13 @@ export function startHttpMcpServer(
       if (!('id' in parsed)) {
         const method = (parsed as { method: unknown }).method;
         if (typeof method === 'string' && method.startsWith('notifications/')) {
+          if (method === 'notifications/cancelled' && 'params' in parsed) {
+            const params = parsed.params;
+            if (params && typeof params === 'object' && 'requestId' in params) {
+              const id = params.requestId;
+              if (typeof id === 'string' || typeof id === 'number') current.cancel?.(id);
+            }
+          }
           res.writeHead(202).end();
         } else {
           res.writeHead(200, { 'content-type': 'application/json' }).end(
