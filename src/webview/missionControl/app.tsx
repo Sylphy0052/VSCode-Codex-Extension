@@ -17,6 +17,7 @@ import {
   ReviewSection,
   SideQuestionForm,
 } from './extras';
+import { GitPanel } from './gitPanel';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
 import { McHeader, PrefsDialog, SaveFilterDialog, UsageDialog } from './globalPanels';
@@ -628,8 +629,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const watchTarget = tab === 'sessions' ? detailTarget : undefined;
   const watchKey = watchTarget === undefined ? undefined : targetKey(watchTarget);
   const watchingSessionDetail = watchTarget !== undefined && selectedSession !== undefined;
-  useEffect(() => {
-    bridge.watch(watchTarget, watchingSessionDetail);
+  useLayoutEffect(() => {
+    if (snapshot) bridge.watch(watchTarget, watchingSessionDetail);
   }, [watchKey, watchingSessionDetail]);
   useEffect(() => {
     const off = bridge.onLiveTurns((live) => {
@@ -2628,6 +2629,9 @@ function SessionDetail(props: {
             ))}
           </div>
         </div>
+      )}
+      {session.isCurrentWindow && (
+        <GitPanel key={session.key} session={session} bridge={props.bridge} />
       )}
       <ReviewList session={session} bridge={props.bridge} onToast={props.onToast} />
       <SessionSettingsPanel session={session} bridge={props.bridge} onToast={props.onToast} />

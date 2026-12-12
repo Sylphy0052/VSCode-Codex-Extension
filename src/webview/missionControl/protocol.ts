@@ -6,6 +6,7 @@
  * 元の型（`PendingItem`・`SessionApprovalDetail`など）と同じ形を、ここで独立に書く。
  */
 
+import type { GitRequest, GitScreen } from './gitProtocol';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 
 export interface McChatUsageRow {
@@ -799,6 +800,7 @@ export type McHostMessage =
   | {
       /** `launchOptions`・`pickFolder`・`launch`への応答（Issue #2137）。 */
       type: 'reply';
+      git?: GitScreen | undefined;
       seq: number;
       ok: boolean;
       error?: string | undefined;
@@ -981,6 +983,7 @@ export type McWebviewMessage =
   /** レビュー待ちの1ファイルをdiffエディタで開く（Issue #2138の1）。 */
   | ({ type: 'openDiff'; seq: number; path: string } & McTarget)
   /** レビュー待ちを「確認済み」にする。 */
+  | ({ type: 'gitChange'; seq: number; request: GitRequest } & McTarget)
   | ({ type: 'reviewAck'; seq: number } & McTarget)
   /** runの操作（Issue #2150）。 */
   | { type: 'runOp'; seq: number; op: McRunOp; runId: string }

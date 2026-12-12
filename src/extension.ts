@@ -268,6 +268,7 @@ import {
   MISSION_CONTROL_OPEN_COMMAND,
   MissionControlViewManager,
 } from './view/missionControlView';
+import { GitChangeController } from './view/missionControlGitChange';
 import { withSafeGitConfig } from './view/missionControlGit';
 import { ReviewTracker } from './view/missionControlReview';
 import {
@@ -2250,6 +2251,20 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   ];
   const missionControlHost = createMissionControlHost({
     review: missionControlReview,
+    gitScreen: {
+      controller: new GitChangeController(nodeGitCommandRunner, (root) =>
+        vscode.workspace.textDocuments.some(
+          (doc) =>
+            doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
+        ),
+      ),
+      resolve: (target) => {
+        if (!vscode.workspace.isTrusted || target.windowId !== windowId) return undefined;
+        if (target.provider === 'codex') return chat.gitSession(target.threadId);
+        if (target.provider === 'claude') return claudeChat.gitSession(target.threadId);
+        return undefined;
+      },
+    },
     git: withSafeGitConfig(nodeGitCommandRunner),
     windowId,
     resumable: missionControlResumable,

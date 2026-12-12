@@ -410,6 +410,62 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     pendingCount: 0,
   };
 
+  it('Git画面は差分を確認してから実行でき、同じIDの別接続へ移ると確認を引き継がない', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    const other = { ...runningSession, key: 's2', provider: 'claude', cwdFull: '/w/other' };
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession, other] } });
+    await tick();
+    const doc = window.document;
+    const open = () =>
+      [...doc.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent === 'Gitを開く')
+        ?.click();
+    const last = () => posted.filter((m) => m.type === 'gitChange').at(-1);
+    open();
+    await tick();
+    expect(last()).toMatchObject({
+      provider: 'codex',
+      threadId: 't1',
+      request: { action: 'read' },
+    });
+    const git = {
+      root: '/w/app',
+      repository: '/w/app',
+      branch: 'topic',
+      head: 'abcdef',
+      branches: ['topic'],
+      staged: [],
+      unstaged: [{ status: 'M', path: 'same', partial: true }],
+      token: 'read',
+    };
+    deliver({ type: 'reply', seq: last()?.seq, ok: true, git });
+    await tick();
+    doc.querySelector<HTMLButtonElement>('.git-file')?.click();
+    await tick();
+    const selection = { op: 'stage', index: 0 };
+    expect(last()?.request).toEqual({ action: 'preview', token: 'read', selection });
+    deliver({
+      type: 'reply',
+      seq: last()?.seq,
+      ok: true,
+      git: { ...git, token: 'preview', preview: { selection, diff: '+<img>' } },
+    });
+    await tick();
+    expect(doc.querySelector('.git-panel pre')?.textContent).toBe('+<img>');
+    expect(doc.querySelector('.git-panel')?.textContent).toContain('部分ステージ済み');
+    doc.querySelector<HTMLElement>('[data-row="s:s2"]')?.click();
+    await tick();
+    expect(doc.querySelector('.git-panel')).toBeNull();
+    open();
+    await tick();
+    expect(last()).toMatchObject({
+      provider: 'claude',
+      threadId: 't1',
+      request: { action: 'read' },
+    });
+  });
+
   it('送信キューは一覧の外から↓で先頭へ入り、先頭が送られて繰り上がってもフォーカスが残る（Issue #2158のレビュー）', async () => {
     const { window, posted, deliver } = boot();
     await tick();
