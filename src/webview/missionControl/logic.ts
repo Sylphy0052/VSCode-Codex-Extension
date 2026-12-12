@@ -41,7 +41,7 @@ export const EMPTY_FILTER: McFilter = {
 };
 
 interface Filterable {
-  provider: 'codex' | 'claude';
+  provider: McPendingItem['provider'];
   isCurrentWindow: boolean;
   repoKey: string;
 }

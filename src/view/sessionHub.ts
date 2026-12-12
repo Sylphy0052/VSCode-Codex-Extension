@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ApprovalDecision } from '../appserver/approvals';
 import type { Logger } from '../log';
+import { isSessionProvider } from '../orchestrator/sessionBridge';
 import { stripControlChars } from '../orchestrator/sanitize';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import { isApprovalLevel, type ApprovalLevel } from '../provider/approvalLevel';
@@ -207,7 +208,7 @@ export interface SharedWindowSessions {
   windowId: string;
   updatedAt: number;
   sessions: SharedSession[];
-  /** 会話に属さない待ち項目（Issue #2135）。無ければ空配列。 */
+  /** task runの質問と、従来のセッション操作に対応しない会話の待ち項目。 */
   pending?: PendingItem[] | undefined;
   chatUsage?: McChatUsageRow[] | undefined;
 }
@@ -292,7 +293,10 @@ function isSharedLoopState(value: unknown): value is SharedLoopState {
   return typeof v.running === 'boolean' && typeof v.paused === 'boolean';
 }
 
-function isSharedSession(value: unknown): value is SharedSession {
+type SessionSummary =
+  SharedSession | (Omit<SharedSession, 'provider'> & { provider: 'antigravity' });
+
+function isSessionSummary(value: unknown): value is SessionSummary {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
@@ -301,8 +305,15 @@ function isSharedSession(value: unknown): value is SharedSession {
     typeof v.threadId === 'string' &&
     typeof v.title === 'string' &&
     (v.cwd === undefined || typeof v.cwd === 'string') &&
-    (v.provider === 'codex' || v.provider === 'claude') &&
+    isSessionProvider(v.provider) &&
     ACTIVITY_STATES.includes(v.activity as SessionActivityState)
+  );
+}
+
+function sessionPending(session: SessionSummary, windowId: string): PendingItem[] {
+  return withOwnerWindow(parsePendingItems(session.pending), windowId).filter(
+    (item) =>
+      item.session.provider === session.provider && item.session.threadId === session.threadId,
   );
 }
 
@@ -313,7 +324,7 @@ function isSharedSession(value: unknown): value is SharedSession {
  * ファイル名から取った`windowId`で上書きする（要求ファイルの置き場所になるため）。
  */
 function normalizeSharedSession(session: SharedSession, windowId: string): SharedSession {
-  const pending = withOwnerWindow(parsePendingItems(session.pending), windowId);
+  const pending = sessionPending(session, windowId);
   const loop = isSharedLoopState(session.loop) ? session.loop : undefined;
   // 最終出力（Issue #2137）は形と長さを確かめ、合わなければ無かったものとして落とす
   const lastOutput =
@@ -397,13 +408,22 @@ function parseSharedSessionFile(raw: string, windowId: string): SharedSessionFil
   if (!Array.isArray(v.sessions)) {
     return undefined;
   }
+  const sessions: SharedSession[] = [];
+  const pending = withOwnerWindow(parsePendingItems(v.pending), windowId);
+  for (const session of v.sessions) {
+    if (!isSessionSummary(session)) continue;
+    if (session.provider === 'antigravity') {
+      // Antigravityは従来のセッション操作の対象外。未処理項目だけを一覧へ渡す。
+      pending.push(...sessionPending(session, windowId));
+    } else {
+      sessions.push(normalizeSharedSession(session, windowId));
+    }
+  }
   return {
     windowId: v.windowId,
     updatedAt: v.updatedAt,
-    sessions: v.sessions
-      .filter(isSharedSession)
-      .map((session) => normalizeSharedSession(session, windowId)),
-    pending: withOwnerWindow(parsePendingItems(v.pending), windowId),
+    sessions,
+    pending,
     chatUsage: readSharedChatUsage(v.chatUsage),
   };
 }

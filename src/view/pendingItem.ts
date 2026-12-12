@@ -1,3 +1,4 @@
+import { isSessionProvider, type SessionProvider } from '../orchestrator/sessionBridge';
 import type { ChatState } from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
@@ -32,7 +33,7 @@ export interface PendingItemSession {
    * 会話のid。task runの質問は会話に属さないため、runIdを入れる（宛先の解決にだけ使う）。
    */
   threadId: string;
-  provider: 'codex' | 'claude';
+  provider: SessionProvider;
 }
 
 /** 一覧に要る要約だけを持つ。全文は要求時に取る。 */
@@ -318,7 +319,7 @@ export function parsePendingItems(value: unknown): PendingItem[] {
       session === null ||
       typeof session.windowId !== 'string' ||
       typeof session.threadId !== 'string' ||
-      (session.provider !== 'codex' && session.provider !== 'claude') ||
+      !isSessionProvider(session.provider) ||
       typeof v.title !== 'string' ||
       typeof v.createdAt !== 'number' ||
       (v.cwd !== undefined && typeof v.cwd !== 'string') ||
