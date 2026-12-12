@@ -2315,9 +2315,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         (s) =>
           s.provider === item.provider && s.id === item.threadId && (s.cwd ?? '') === item.cwdFull,
       );
-      const file = item.provider === 'claude' ? session?.transcriptPath : session?.rolloutPath;
+      const file = session
+        ? item.provider === 'claude'
+          ? (session.transcriptPath ?? (await claudeStore.resolveTranscriptPath(item.threadId)))
+          : (session.rolloutPath ?? (await store.resolveRolloutPath(item.threadId)))
+        : missionControlOffList.find(
+            (s) =>
+              s.provider === item.provider &&
+              s.threadId === item.threadId &&
+              (s.cwd ?? '') === item.cwdFull,
+          )?.transcriptPath;
       if (!file) return item.firstPrompt ?? item.handoffRequest ?? '';
-      const { items, readError } = await readTranscriptUtterances(item.provider, file);
+      const { items, readError } = await readTranscriptUtterances(item.provider, file, 'history');
       return (
         items.map((i) => (i.role === 'user' ? '利用者' : '応答') + '\n' + i.text).join('\n\n') +
         (readError ? '\n記録を最後まで読めませんでした。' : '')

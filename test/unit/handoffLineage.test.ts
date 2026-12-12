@@ -252,6 +252,19 @@ describe('readTranscriptUtterances', () => {
     expect(r.items).toHaveLength(1);
     expect(r.readError).toBeUndefined();
   });
+  it.each(['claude', 'codex'] as const)('%sの最後の応答は履歴にだけ含める', async (provider) => {
+    const p = join(dir, 'history.jsonl');
+    const message = { role: 'assistant', content: [{ type: 'text', text: '最後の応答' }] };
+    const entry =
+      provider === 'claude'
+        ? { type: 'assistant', message }
+        : { type: 'response_item', payload: { type: 'message', ...message } };
+    await writeFile(p, j(entry) + '\n', 'utf8');
+    expect((await readTranscriptUtterances(provider, p)).items).toEqual([]);
+    const history = await readTranscriptUtterances(provider, p, 'history');
+    expect(history.items.map((item) => item.text)).toEqual(['最後の応答']);
+  });
+
   it('読めなければreadErrorを付ける', async () => {
     const r = await readTranscriptUtterances('claude', join(dir, 'missing.jsonl'));
     expect(r.readError).toBeTypeOf('string');

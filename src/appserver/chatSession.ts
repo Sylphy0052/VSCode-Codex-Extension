@@ -453,6 +453,7 @@ export class ChatSession {
       items.length > 0
         ? items
         : sourceItems.filter((item) => item.kind === 'userMessage' || item.kind === 'agentMessage');
+    this.boundProcess = this.connection.processIdentity;
     this.applyThreadSnapshot(threadId, result, history);
     return threadId;
   }

@@ -71,6 +71,42 @@ describe.each(['claude', 'codex', 'antigravity'] as const)('%sの履歴と復帰
     expect(resume).not.toHaveBeenCalled();
   });
 
+  it('同じID・PIDの交代先も閉じた後、元の行には元の履歴だけを返す', async () => {
+    const { original, terminals, sessions, row } = setup();
+    const { generation } = row();
+    sessions.ended(original);
+    terminals.shift();
+    const replacement = { ...endpoint(provider), history: () => '交代後' };
+    terminals.push(replacement);
+    sessions.ended(replacement);
+    terminals.pop();
+    expect(await sessions.openSession('window', 'same', generation, 'terminal')).toMatchObject({
+      kind: 'history',
+      text: provider + 'の履歴',
+    });
+    expect(await sessions.openSession('window', 'same', row().generation, 'history')).toMatchObject(
+      {
+        text: '交代後',
+      },
+    );
+  });
+
+  it('記録ファイルが消えても終了タブの発話は閲覧でき、再開はできない', async () => {
+    const { original, terminals, sessions, resume } = setup();
+    const item = sessions.list([]).find((i) => i.provider === provider)!;
+    sessions.ended(original);
+    terminals.shift();
+    const saved = sessions.list([{ ...item, transcriptMissing: true }])[0]!;
+    expect(saved.transcriptMissing).not.toBe(true);
+    expect(saved.opening?.resumable).toBe(false);
+    const generation = saved.opening!.generation;
+    expect(await sessions.openSession('window', 'same', generation, 'history')).toMatchObject({
+      text: provider + 'の履歴',
+    });
+    await sessions.openSession('window', 'same', generation, 'resume');
+    expect(resume).not.toHaveBeenCalled();
+  });
+
   it('プロセスだけが終了した場合もタブに残る履歴を読む', async () => {
     const { original, sessions, row, resume } = setup();
     const { generation } = row();
@@ -83,6 +119,19 @@ describe.each(['claude', 'codex', 'antigravity'] as const)('%sの履歴と復帰
     });
     expect(row().status).toBe('ended');
     expect(original.reveal).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it('画面の復元待ちで発話が空でも記録を読める', async () => {
+    const { original, sessions, row, resume } = setup();
+    original.process = undefined;
+    original.history = () => '';
+    expect(await sessions.openSession('window', 'same', row().generation, 'history')).toMatchObject(
+      {
+        kind: 'history',
+        text: '記録',
+      },
+    );
     expect(resume).not.toHaveBeenCalled();
   });
 
@@ -108,8 +157,20 @@ describe.each(['claude', 'codex', 'antigravity'] as const)('%sの履歴と復帰
     expect(resume).not.toHaveBeenCalled();
   });
 
+  it('一覧外でタブにだけ残る履歴は、直接ロードできるAntigravityだけ再開できる', async () => {
+    const { original, sessions, terminals, row, resume } = setup();
+    sessions.ended(original);
+    terminals.shift();
+    const { generation, resumable } = row();
+    expect(resumable).toBe(provider === 'antigravity');
+    await sessions.openSession('window', 'same', generation, 'resume');
+    expect(resume).toHaveBeenCalledTimes(provider === 'antigravity' ? 1 : 0);
+  });
+
   it('再読込しても過去の要求を拒否し、明示した再開だけを一度行う', async () => {
-    const { original, terminals, sessions, row, resume } = setup();
+    const { original, terminals, sessions, resume } = setup();
+    const [stored] = sessions.list([]);
+    const row = () => sessions.list([stored!])[0]!.opening!;
     sessions.ended(original);
     terminals.shift();
     const first = row();

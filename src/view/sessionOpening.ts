@@ -35,6 +35,8 @@ export class SessionOpenings {
     number,
     {
       item: McHistoryItem;
+      saved: Saved | undefined;
+      resumable: boolean;
       process?: WeakRef<object> | undefined;
       session?: WeakRef<object> | undefined;
       request?: string | undefined;
@@ -54,14 +56,25 @@ export class SessionOpenings {
     const { provider, threadId, cwd, title } = endpoint;
     const id = key(provider, threadId, cwd);
     this.closed.delete(id);
-    this.closed.set(id, {
+    const saved = {
       provider,
       threadId,
       cwd,
       title,
       text: recentHistory(endpoint.history()),
       updatedAt: Date.now(),
-    });
+    };
+    this.closed.set(id, saved);
+    // 行を渡した後に同じ会話を開き直して閉じても、元の行には元のタブの発話を残す。
+    for (const row of this.rows.values()) {
+      if (
+        row.session?.deref() === endpoint.session &&
+        key(row.item.provider, row.item.threadId, row.item.cwdFull) === id &&
+        (!endpoint.process || row.process?.deref() === endpoint.process)
+      ) {
+        row.saved = saved;
+      }
+    }
     // 終了済みタブを保持せず、直近の表示用テキストだけを残す。
     if (this.closed.size > 50) this.closed.delete(this.closed.keys().next().value!);
   };
@@ -76,24 +89,34 @@ export class SessionOpenings {
     const all = new Map(
       items.map((item) => [key(item.provider, item.threadId, item.cwdFull), item]),
     );
+    const memoryOnly = new Set<string>();
     for (const [id, e] of [...this.closed, ...live]) {
-      if (!all.has(id))
-        all.set(id, {
-          provider: e.provider,
-          threadId: e.threadId,
-          cwdFull: e.cwd,
-          title: e.title,
-          repoKey: e.cwd,
-          repoLabel: e.cwd,
-          archived: false,
-          updatedAt: 'updatedAt' in e ? e.updatedAt : Date.now(),
-        });
+      if (all.has(id)) continue;
+      memoryOnly.add(id);
+      all.set(id, {
+        provider: e.provider,
+        threadId: e.threadId,
+        cwdFull: e.cwd,
+        title: e.title,
+        repoKey: e.cwd,
+        repoLabel: e.cwd,
+        archived: false,
+        updatedAt: 'updatedAt' in e ? e.updatedAt : Date.now(),
+      });
     }
     return Array.from(all, ([id, item]) => {
       const endpoint = live.get(id);
+      const saved = endpoint ? undefined : this.closed.get(id);
+      // CodexとClaude Codeの再開先は履歴一覧から解決する。ACPはIDで直接ロードできる。
+      const resumable =
+        !endpoint &&
+        !item.transcriptMissing &&
+        (!memoryOnly.has(id) || item.provider === 'antigravity');
       const generation = ++this.generation;
       this.rows.set(generation, {
         item,
+        saved,
+        resumable,
         process: endpoint?.process && new WeakRef(endpoint.process),
         session: endpoint && new WeakRef(endpoint.session),
         request: endpoint?.request,
@@ -105,7 +128,16 @@ export class SessionOpenings {
           : 'unknown';
       return {
         ...item,
-        opening: { windowId: this.windowId, generation, status, resumable: !endpoint },
+        // ファイルが消えてもタブに残った履歴は読める。再開の可否は元の記録で判断する。
+        ...(item.transcriptMissing && (saved?.text || endpoint)
+          ? { transcriptMissing: false }
+          : {}),
+        opening: {
+          windowId: this.windowId,
+          generation,
+          status,
+          resumable,
+        },
       };
     });
   }
@@ -137,7 +169,12 @@ export class SessionOpenings {
       return { kind: 'terminal' };
     }
     if (mode === 'resume') {
-      if (row.session || candidates.length || this.resuming.has(id) || item.transcriptMissing)
+      if (
+        !row.resumable ||
+        row.saved !== this.closed.get(id) ||
+        candidates.length ||
+        this.resuming.has(id)
+      )
         return { kind: 'unknown' };
       // 再開の要求は一度だけ消費する。結果不明でも自動で再試行しない。
       this.rows.delete(generation);
@@ -149,13 +186,14 @@ export class SessionOpenings {
         this.resuming.delete(id);
       }
     }
-    const saved = this.closed.get(id);
-    const text =
+    const { saved } = row;
+    const tabHistory =
       current &&
       current.session === row.session?.deref() &&
       (!current.process || current.process === row.process?.deref())
         ? current.history()
-        : saved?.text || (await this.read(item));
+        : undefined;
+    const text = tabHistory || saved?.text || (await this.read(item));
     if (this.rows.get(generation) !== row) return { kind: 'unknown' };
     return {
       kind: 'history',

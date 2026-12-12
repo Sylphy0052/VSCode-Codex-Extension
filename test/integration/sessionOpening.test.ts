@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import { FakeAppServerConnection, createFakeClaudeSpawn } from './helpers/chat';
 import { activateExtension } from './helpers/extension';
+import { readManifest } from './helpers/manifest';
 import { waitFor } from './helpers/waitFor';
 
 interface Opening {
@@ -18,7 +19,7 @@ interface Reply {
     provider: string;
     opening: Opening;
   }>;
-  opened?: { kind: string };
+  opened?: { kind: string; text?: string };
 }
 
 suite('Mission Controlの会話履歴', () => {
@@ -75,6 +76,20 @@ suite('Mission Controlの会話履歴', () => {
       await vscode.commands.executeCommand('agent.missionControl.open');
       requests.fire({ type: 'ready' });
       const { history } = await call({ type: 'history' });
+      const fixture = readManifest();
+      for (const stored of [fixture.codex.unnamed, fixture.claude.inScope]) {
+        const opening = history?.find((i) => i.threadId === stored.id)?.opening;
+        assert.ok(opening);
+        const result = await call({
+          type: 'openSession',
+          sessionId: stored.id,
+          windowId: opening.windowId,
+          generation: opening.generation,
+          mode: 'history',
+        });
+        assert.equal(result.opened?.kind, 'history');
+        assert.ok(result.opened.text?.includes(stored.firstMessage));
+      }
       for (const provider of ['codex', 'claude']) {
         const opening: Opening | undefined = history?.find(
           (i) => i.threadId === sessionId && i.provider === provider,
