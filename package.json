@@ -1350,7 +1350,13 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "会話系列・runごとに、依頼と最終回答の抜粋やタスク結果を拡張機能のglobalStorage内のhtml-reportsに保存し、完了時に同じHTMLを更新します。CODEX_HOME/skillsにhtml-report-templateが必要です。資格情報の伏せ字は完全ではありません。OFFにしても保存済みの報告は残ります。"
+          "markdownDescription": "会話系列・runごとに、最終回答の抜粋やタスク結果を拡張機能のglobalStorage内のhtml-reportsに保存し、完了時に同じHTMLを更新します。CODEX_HOME/skillsにhtml-report-templateが必要です。資格情報の伏せ字は完全ではありません。OFFにしても保存済みの報告は残ります。"
+        },
+        "agent.htmlReport.includeRequest": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "markdownDescription": "通常チャットの依頼文の抜粋もHTML報告に平文で保存します。OFFにしても保存済みの記録は残ります。"
         },
         "agent.chat.turnSummary.enabled": {
           "type": "boolean",

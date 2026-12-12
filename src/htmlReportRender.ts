@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 interface ReportEvent {
   id: string;
+  requestOmitted?: boolean;
   title: string;
   result: string;
   at: string;
@@ -99,7 +100,7 @@ export function renderReport(
       result: event.result,
       source: event.at,
       report: `e-T${number}`,
-      ...(chat ? { user_refs: [`S${number}`] } : {}),
+      ...(chat && !event.requestOmitted ? { user_refs: [`S${number}`] } : {}),
     };
   });
   const record = {
@@ -111,11 +112,13 @@ export function renderReport(
     scope,
     prior_record: null,
     instructions: chat
-      ? tasks.map((task) => ({
-          id: `S${task.id.slice(1)}`,
-          text: task.title,
-          source: `${scope}（応答完了日時　${task.source}）`,
-        }))
+      ? tasks
+          .filter((task) => task.user_refs)
+          .map((task) => ({
+            id: `S${task.id.slice(1)}`,
+            text: task.title,
+            source: `${scope}（応答完了日時｜${task.source}）`,
+          }))
       : [],
     premises: [],
     constraints: [],
@@ -128,7 +131,7 @@ export function renderReport(
   const json = JSON.stringify(record).replaceAll('<', '\\u003c').replaceAll('{{', '\\u007b\\u007b');
   const cards = tasks.map(
     (task) => `<li id="c-${task.id}">
-      <p class="step">${task.id}　${escapeText(task.source)}</p>
+      <p class="step">${task.id}｜${escapeText(task.source)}</p>
       <h3>${excerpt(task.title, 72)}</h3>
       <div class="res"><b>結果</b>${excerpt(task.result, 180)}</div>
       <p class="src"><a href="#${task.report}">詳細を見る→</a></p></li>`,
@@ -139,13 +142,13 @@ export function renderReport(
        <ol class="path">${cards.slice(0, -6).join('')}</ol></details>`
       : '';
   const links = tasks.map(
-    (task) => `<li><a href="#${task.report}">${task.id}　${excerpt(task.title, 40)}</a></li>`,
+    (task) => `<li><a href="#${task.report}">${task.id}｜${excerpt(task.title, 40)}</a></li>`,
   );
   const details = tasks.map(
     (task) => `<details class="tsec" id="${task.report}" data-since="${escapeText(task.source)}">
       <summary><span class="id">${task.id}</span><span class="ttl">${excerpt(task.title, 90)}</span>
       <span class="badge b-plain">${chat ? '回答済み' : '完了'}</span></summary>
-      <section class="block task"><h3>${chat ? '依頼' : '対象'}</h3>
+      <section class="block task"><h3>${chat ? (task.user_refs ? '依頼' : '回答の抜粋') : '対象'}</h3>
       <p class="report-text">${escapeText(task.title)}</p>
       <div class="table-wrap"><table>
         <caption><span class="figlabel fl-table">結果表｜</span>${escapeText(task.source)}</caption>
@@ -182,7 +185,7 @@ export function renderReport(
 </div>
 <div class="view" id="logic" data-title="仕組み" hidden>
   <section class="block" id="l-overview"><h1>報告の仕組み</h1>
-    <p>${chat ? '依頼に対する応答が完了した時点で、依頼と回答を記録します。' : 'タスクやrunの完了を保存した時点で、結果と全体の進捗を記録します。'}
+    <p>${chat ? '依頼に対する応答が完了した時点で、回答を記録します。依頼文は保存を選んだ場合だけ表示します。' : 'タスクやrunの完了を保存した時点で、結果と全体の進捗を記録します。'}
     検証結果の記載がない項目は未確認です。</p>
     <a href="#engineering">記録の詳細を見る→</a></section>
   ${explanations.map(explanation).join('')}

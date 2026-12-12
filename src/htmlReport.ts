@@ -3,12 +3,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { renderReport } from './htmlReportRender';
-import { withFileLock } from './orchestrator/selfImproveBudget';
+import { withFileLock } from './util/keyedStateFile';
 import { SerialQueue } from './orchestrator/serialQueue';
 import { redactCredentials } from './secondOpinion/redact';
 
 interface ReportEvent {
   id: string;
+  requestOmitted?: boolean;
   title: string;
   result: string;
   at: string;
@@ -37,7 +38,11 @@ const sessionKey = (provider: string, id: string) => hash(JSON.stringify([provid
 export const runReportId = (id: string) => hash('run:' + id);
 
 function clean(value: string, limit: number): string {
-  const { text } = redactCredentials(value.trim());
+  // 代入式でない認証情報も、値の終端を推測せず該当行を伏せる。
+  const text = redactCredentials(value.trim()).text.replace(
+    /^.*(?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログインは|\b(?:password|passwd|passphrase|credentials?)\b).*$/gimu,
+    '［認証情報を含む可能性があるため省略］',
+  );
   return text.length > limit ? text.slice(0, limit) + '…（後略）' : text;
 }
 
@@ -128,6 +133,7 @@ export class HtmlReports {
     readonly root: string,
     readonly skill: string,
     readonly enabled: () => boolean,
+    readonly includeRequest: () => boolean,
     private readonly warn: (reason: string) => void,
   ) {}
 
@@ -181,12 +187,16 @@ export class HtmlReports {
         const dir = join(this.root, id);
         await mkdir(dir, { recursive: true, mode: 0o700 });
         if (!(await lstat(dir)).isDirectory()) throw new ReportError('保存先を確認できません');
-        await withFileLock(join(dir, '.lock'), async () => {
-          if (!this.enabled() || epoch !== this.epoch) return;
-          await this.publish(dir, changes, epoch, () => {
-            this.pending = this.pending.filter((p) => p.id !== id);
-          });
-        });
+        await withFileLock(
+          join(dir, '.lock'),
+          async () => {
+            if (!this.enabled() || epoch !== this.epoch) return;
+            await this.publish(dir, changes, epoch, () => {
+              this.pending = this.pending.filter((p) => p.id !== id);
+            });
+          },
+          { keepLiveOwner: true },
+        );
       })
       .catch((error: unknown) => {
         this.warn(
@@ -309,13 +319,15 @@ export function reportChat(input: {
     return;
   const key = sessionKey(input.provider, input.sessionId);
   const result = clean(input.response, 6000);
+  const includeRequest = active?.includeRequest() === true;
   void active?.update(
     key,
     {
       events: [
         {
           id: 'chat:' + hash(key + input.turnId),
-          title: clean(input.request, 1200) || '添付への回答',
+          title: includeRequest ? clean(input.request, 1200) || '添付への回答' : clean(result, 80),
+          requestOmitted: !includeRequest,
           result,
           at: new Date().toISOString(),
         },

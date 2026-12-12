@@ -181,7 +181,11 @@ async function reclaimLock(lockPath: string, staleToken: string): Promise<void> 
  * かつ3つ以上のウィンドウが同時に回収しに来たときに限られる。OSのファイルlockを
  * 使わない限り、これ以上は詰められない。
  */
-async function withFileLock<R>(lockPath: string, body: () => Promise<R>): Promise<R> {
+export async function withFileLock<R>(
+  lockPath: string,
+  body: () => Promise<R>,
+  options: { keepLiveOwner?: boolean } = {},
+): Promise<R> {
   const token = `${process.pid}-${randomUUID()}`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
@@ -206,7 +210,10 @@ async function withFileLock<R>(lockPath: string, body: () => Promise<R>): Promis
     try {
       const seen = await stat(lockPath);
       const owner = await readFile(lockPath, 'utf8');
-      if (Date.now() - seen.mtimeMs > LOCK_STALE_MS || isDeadOwner(owner)) {
+      // 図を含む報告の生成中は経過時間だけで他の窓のロックを回収しない。
+      // トークンを書き込む前に落ちた場合は従来どおり経過時間で回収する。
+      const expires = !options.keepLiveOwner || !/^\d+-[a-f0-9-]{36}$/u.test(owner);
+      if ((expires && Date.now() - seen.mtimeMs > LOCK_STALE_MS) || isDeadOwner(owner)) {
         staleToken = owner;
       }
     } catch (error) {

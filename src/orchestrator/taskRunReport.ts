@@ -30,7 +30,7 @@ function taskCompletion(task: OrchestratedTask): ReportEvent {
   if (task.pullRequest !== undefined) result.push(`PR/MR #${String(task.pullRequest.number)}`);
   if (task.review === undefined) result.push('レビュー結果の記録なし');
   result.push(...formatTaskResultDetailLines(task, 500));
-  if (task.handoffNote) result.push(`申し送り　${sanitizeInlineText(task.handoffNote, 500)}`);
+  if (task.handoffNote) result.push(`申し送り｜${sanitizeInlineText(task.handoffNote, 500)}`);
   return {
     id: `task:${task.taskId}:${task.executionId}:${at}`,
     title: `${task.taskId} ${sanitizeInlineText(task.title, 200)}`,
@@ -66,7 +66,7 @@ export function buildTaskRunReport(
     if (stage !== undefined) {
       const running =
         next.finishedAt === undefined && task.stages[stage].status === 'running' && !task.pause;
-      lines.push(`${task.taskId}　${STAGE_LABELS[stage]}（${running ? '実行中' : '未完了'}）`);
+      lines.push(`${task.taskId}｜${STAGE_LABELS[stage]}（${running ? '実行中' : '未完了'}）`);
     }
   }
   const summary = lines.join('\n');
