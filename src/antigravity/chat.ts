@@ -32,7 +32,8 @@ import {
   type ConversationState,
   type ConversationAdapter,
 } from '../provider/conversation';
-import { AntigravityConversation, hasConversationRegistry } from './conversation';
+import type { MissionControlViewManager } from '../view/missionControlView';
+import { AntigravityConversation } from './conversation';
 import { Acp, cliModels, executable, record, rows, str, type Fields } from './acp';
 import { Automation, restoreHandoffSettings, type Handoff } from './automation';
 import type { Logger } from '../log';
@@ -158,8 +159,7 @@ export class AntigravityChats {
   private readonly tabs = new Set<Chat>();
   private readonly conversations = new Set<AntigravityConversation>();
 
-  registerConversations(host: object, windowId: string) {
-    if (!hasConversationRegistry(host)) return;
+  registerConversations(host: Pick<MissionControlViewManager, 'conversations'>, windowId: string) {
     const registry = host.conversations;
     const folders = new Map<string, Set<vscode.Disposable>>();
     const register = (

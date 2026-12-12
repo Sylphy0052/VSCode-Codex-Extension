@@ -184,6 +184,8 @@ export class AntigravityConversation implements ConversationAdapter {
           this.current = { target: { ...target, sessionId: id }, revision };
           this.emit = emit;
           this.loaded = true;
+          // 確定済みの行では再開を使う。新規開始は別の一時IDの行で受け付ける。
+          this.capabilities.start = 'unsupported';
           const subscriptionId = this.subscriptionId;
           return start
             ? { ...success, feature: 'start', data: { sessionId: id, subscriptionId } }
@@ -254,17 +256,4 @@ export class AntigravityConversation implements ConversationAdapter {
       this.acp.dispose();
     }
   }
-}
-
-// CORE（#2384）と独立して導入できるよう、登録に必要なBASEの型だけに依存する。
-interface Registry {
-  register(
-    state: ConversationState,
-    adapter: ConversationAdapter,
-    reload: (target: ConversationState['target']) => number,
-  ): { dispose(): void };
-}
-
-export function hasConversationRegistry(host: object): host is { conversations: Registry } {
-  return 'conversations' in host && typeof record(host.conversations).register === 'function';
 }
