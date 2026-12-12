@@ -242,17 +242,15 @@ it('ゴールの判定先が未承認なら開始せず、承認後は判定結�
   expect(sent).toEqual(['初回']);
 });
 
-it('同意した判定にだけ現ターンのコマンド結果を重複なく渡す', async () => {
+it('ゴールループの判定に現在のターンのコマンド結果を重複なく渡す', async () => {
   const { auto, reply } = setup();
-  const evaluate = vi
-    .fn()
-    .mockResolvedValue({
-      verdict: 'achieved',
-      reason: '確認',
-      evidence: [],
-      gaps: [],
-      nextFocus: '',
-    });
+  const evaluate = vi.fn().mockResolvedValue({
+    verdict: 'achieved',
+    reason: '確認',
+    evidence: [],
+    gaps: [],
+    nextFocus: '',
+  });
   auto.start(
     { ...plan, goal: { purpose: '出力', acceptanceCriteria: 'ORANGE' } },
     { options: { evaluate }, advisor: undefined },

@@ -59,7 +59,7 @@ export class Automation {
   private lastHandoffBlock: string | undefined;
   private queueSafe = false;
   private sequence = 0;
-  private readonly commands = new Map<string, ChatItem>();
+  private readonly commandEvidenceItems = new Map<string, ChatItem>();
   private handoffRevision = 0;
 
   constructor(
@@ -120,7 +120,7 @@ export class Automation {
     this.invalidateHandoff();
     this.remaining = undefined;
     this.remember();
-    this.commands.clear();
+    this.commandEvidenceItems.clear();
     this.request = text;
     this.answer = '';
     this.interrupted = automatic;
@@ -166,14 +166,15 @@ export class Automation {
       u.name === 'run_command' &&
       u.status === 'completed'
     ) {
-      // 終了コードはCLIの構造化通知だけを信頼する。本文の成功表記は根拠にしない。
+      // CLIは非0終了もcompletedで通知する。failedはツール自体の失敗なので従来どおり中断する。
+      // 終了コードは構造化通知だけを信頼し、本文の成功表記は根拠にしない。
       const id = str(u.toolCallId);
       const command = str(record(u.rawInput).CommandLine);
       const output = record(u.rawOutput);
       const code = output.exit_code;
       if (id && command && Number.isSafeInteger(code)) {
         const turnId = String(this.sequence + 1);
-        this.commands.set(id, {
+        this.commandEvidenceItems.set(id, {
           id: turnId + ':' + id,
           kind: 'commandExecution',
           turnId,
@@ -182,8 +183,8 @@ export class Automation {
           text: str(output.output).slice(-MAX_EVIDENCE_DETAIL_LENGTH),
           diffs: [],
         });
-        if (this.commands.size > MAX_EVIDENCE_ITEMS)
-          this.commands.delete(this.commands.keys().next().value!);
+        if (this.commandEvidenceItems.size > MAX_EVIDENCE_ITEMS)
+          this.commandEvidenceItems.delete(this.commandEvidenceItems.keys().next().value!);
       }
     }
     if (u.sessionUpdate === 'agent_message_chunk') this.answer += str(record(u.content).text);
@@ -213,7 +214,7 @@ export class Automation {
         turnCompletionSeq: this.sequence,
         turnResultText: answer,
         items: [
-          ...this.commands.values(),
+          ...this.commandEvidenceItems.values(),
           {
             id,
             kind: 'agentMessage',
