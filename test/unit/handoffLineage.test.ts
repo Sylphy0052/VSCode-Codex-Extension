@@ -16,6 +16,7 @@ import {
   type ExtractedUtterance,
   type LineageRecord,
 } from '../../src/view/handoffLineage';
+import { recordHandoffLinks } from '../../src/view/sessionLinks';
 
 let dir: string;
 beforeEach(async () => {
@@ -412,6 +413,40 @@ describe('prepareHandoffReplay', () => {
     const r3 = await prepareHandoffReplay(dir, input(p3), (m) => warns.push(m));
     expect(r3?.text).toContain('前の世代の系列ファイルが読めなかった');
     expect(warns).toEqual([]);
+  });
+  it('親の印が無くても、handoffInから親の系列を継ぐ', async () => {
+    const p1 = join(dir, 't1.jsonl');
+    await writeFile(p1, j({ type: 'user', message: { content: 'first' } }) + '\n', 'utf8');
+    const r1 = await prepareHandoffReplay(dir, input(p1), () => {});
+    await recordHandoffLinks(dir, {
+      provider: 'claude',
+      parent: 'parent-sess',
+      child: 'sess',
+      lineageId: r1!.ref.lineageId,
+      snapshot: r1!.ref.snapshot,
+    });
+    const p2 = join(dir, 't2.jsonl');
+    await writeFile(p2, j({ type: 'user', message: { content: 'second' } }) + '\n', 'utf8');
+    const r2 = await prepareHandoffReplay(dir, input(p2), () => {});
+    expect(r2?.ref.lineageId).toBe(r1!.ref.lineageId);
+    expect(r2?.userCount).toBe(2);
+    expect(r2?.text).not.toContain('前の世代の系列ファイルが読めなかった');
+  });
+  it('handoffInの親が読めない・無いときは新規に採番する', async () => {
+    const p = join(dir, 't.jsonl');
+    await writeFile(p, j({ type: 'user', message: { content: 'x' } }) + '\n', 'utf8');
+    const none = await prepareHandoffReplay(dir, input(p), () => {});
+    expect(none?.userCount).toBe(1);
+    await recordHandoffLinks(dir, {
+      provider: 'claude',
+      parent: 'parent-sess',
+      child: 'sess',
+      lineageId: 'gone',
+      snapshot: 'x',
+    });
+    const missing = await prepareHandoffReplay(dir, input(p), () => {});
+    expect(missing?.ref.lineageId).not.toBe('gone');
+    expect(missing?.userCount).toBe(1);
   });
   it('transcriptが読めなければundefinedで警告', async () => {
     const warns: string[] = [];

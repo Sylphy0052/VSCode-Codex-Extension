@@ -28,6 +28,7 @@ import {
   isHandoffPromptBody,
   shellQuote,
 } from './handoff';
+import { readHandoffIn } from './sessionLinks';
 import {
   CLAUDE_INJECTED_USER_TEXT,
   CODEX_INJECTED_USER_TEXT,
@@ -128,6 +129,8 @@ const REPLAY_TAG = 'HANDOFF_REPLAY';
  */
 const REPLAY_OPEN =
   /<HANDOFF_REPLAY lineage="([A-Za-z0-9][A-Za-z0-9._-]*)" snapshot="([A-Za-z0-9][A-Za-z0-9._-]*)">/u;
+
+const SAFE_REF_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
 /** 囲いのタグに見える文字列。外部由来の本文の中にあれば無害化する。 */
 const REPLAY_TAG_LIKE = /<(\/?)(HANDOFF_REPLAY|USER|ASSISTANT_CONTEXT)\b/giu;
@@ -772,12 +775,34 @@ export async function prepareHandoffReplay(
       );
       return undefined;
     }
-    const parentRecords =
-      extracted.parent === undefined
-        ? undefined
-        : await readLineageSnapshot(baseDir, extracted.parent);
+    let parent = extracted.parent;
+    let parentRecords =
+      parent === undefined ? undefined : await readLineageSnapshot(baseDir, parent);
+    if (parent === undefined) {
+      // handoff本文だけの引き継ぎで受けたセッションは、transcriptに親の印が無い。自分の
+      // つながり記録（handoffIn）から親のsnapshotを引いて系列を継ぐ（Issue #2372）。
+      // 読めなければ今どおり新規に採番する
+      const inherited = await readHandoffIn(baseDir, input.sessionId);
+      if (
+        inherited?.lineageId !== undefined &&
+        inherited.snapshot !== undefined &&
+        // パスの部品になるので、囲いと同じ字種だけを受ける
+        SAFE_REF_PART.test(inherited.lineageId) &&
+        SAFE_REF_PART.test(inherited.snapshot)
+      ) {
+        const candidate: LineageRef = {
+          lineageId: inherited.lineageId,
+          snapshot: inherited.snapshot,
+        };
+        const records = await readLineageSnapshot(baseDir, candidate);
+        if (records !== undefined) {
+          parent = candidate;
+          parentRecords = records;
+        }
+      }
+    }
     const ref: LineageRef = {
-      lineageId: extracted.parent?.lineageId ?? newLineageId(input.createdAt),
+      lineageId: parent?.lineageId ?? newLineageId(input.createdAt),
       // ポインタファイルと同じ名前にして、どの引き継ぎの記録か辿れるようにする
       snapshot: handoffPointerFileName(input.sessionId, input.createdAt).replace(/\.md$/u, ''),
     };
@@ -803,7 +828,7 @@ export async function prepareHandoffReplay(
         ref,
         records,
         snapshotPath,
-        parentMissing: extracted.parent !== undefined && parentRecords === undefined,
+        parentMissing: parent !== undefined && parentRecords === undefined,
       }),
       marker: renderLineageMarker(ref, snapshotPath),
       ref,
