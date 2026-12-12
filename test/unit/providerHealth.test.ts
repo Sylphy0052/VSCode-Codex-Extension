@@ -62,7 +62,8 @@ describe('提供元の状態（#2395）', () => {
     const health = new ProviderHealth();
     vi.stubGlobal(
       'fetch',
-      vi.fn()
+      vi
+        .fn()
         .mockResolvedValueOnce(summary('none', '2026-02-28T10:00:00Z'))
         .mockResolvedValueOnce(summary('critical', '2026-02-31T10:00:00Z'))
         .mockResolvedValueOnce(summary('minor', '2026-03-01T00:00:00+09:00')),
