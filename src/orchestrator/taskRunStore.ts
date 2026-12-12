@@ -52,6 +52,9 @@ export class TaskRunStore extends MementoRunStore<TaskRun> {
    */
   onRunFinished: ((run: TaskRun) => void) | undefined;
 
+  /** タスクの状態かrunの終了時刻を保存した後に通知する。初期登録・読み込みでは呼ばない。 */
+  onProgressSaved: ((prev: TaskRun, next: TaskRun) => void) | undefined;
+
   constructor(memento: MementoLike, log?: (message: string) => void) {
     super(memento, {
       key: TASK_RUNS_KEY,
@@ -87,6 +90,9 @@ export class TaskRunStore extends MementoRunStore<TaskRun> {
     if (next.finishedAt !== undefined && prev?.finishedAt !== next.finishedAt) {
       this.onRunFinished?.(next);
     }
+    if (prev && (prev.tasks !== next.tasks || prev.finishedAt !== next.finishedAt)) {
+      this.onProgressSaved?.(prev, next);
+    }
   }
 
   /**
@@ -110,7 +116,7 @@ export class TaskRunStore extends MementoRunStore<TaskRun> {
   }
 }
 
-function runHasSessionRef(run: TaskRun, sessionId: string): boolean {
+export function runHasSessionRef(run: TaskRun, sessionId: string): boolean {
   return (
     run.orchestratorSessionRefs.includes(sessionId) ||
     Object.values(run.tasks).some((task) =>
