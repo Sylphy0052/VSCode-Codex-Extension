@@ -60,6 +60,7 @@ import {
   type DisabledMcpServersOverlayResult,
 } from '../codex/mcpDisable';
 import { SKILLS_DISABLED_CONFIG_OVERLAY } from '../codex/skillDisable';
+import { extensionPluginRoots } from '../provider/extensionSkills';
 import { parseSkillsList } from '../codex/skillsStatus';
 import { effortsFor } from '../codex/modelCatalog';
 import { readSkillsList } from '../codex/skillsList';
@@ -140,12 +141,12 @@ import {
 import { checkAutoReplyCompletion, checkAutoReplyDanger } from '../chat/autoReplyReflex';
 import { reflexJudgeDeps, type ReflexJudgeDeps } from '../reflex/reflexJudge';
 import {
-  describeSkillSelect,
+  type SkillSelectSettings,
   findExplicitCodexSkill,
-  selectSkill,
   shouldSelectSkill,
   toSkillCandidates,
 } from '../reflex/skillSelect';
+import { chooseChatSkills } from './chatSkillSelection';
 import type { Logger } from '../log';
 import type { FileSystemPort } from '../session/ports';
 import { APPROVAL_MODES, SANDBOX_MODES, type CodexConfig } from '../codex/types';
@@ -273,7 +274,7 @@ import {
   isApprovalLevel,
   levelFromCodexSettings,
 } from '../provider/approvalLevel';
-import { AttachmentBox, type CodexSkillInput } from '../provider/attachments';
+import { AttachmentBox, type CodexSkillSelection } from '../provider/attachments';
 import { CommandCatalog } from '../provider/commandCatalog';
 import { FileMentionCatalog } from '../provider/fileMentions';
 import {
@@ -3559,8 +3560,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
         const select =
           skillSelect.enabled && shouldSelectSkill(text, entry.attachments.list.length > 0)
-            ? (signal: AbortSignal) =>
-                this.chooseCodexSkill(entry, text, skillSelect.threshold, signal)
+            ? (signal: AbortSignal) => this.chooseCodexSkill(entry, text, skillSelect, signal)
             : undefined;
         const delivered = await this.runComposerSend(
           entry,
@@ -5168,54 +5168,38 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
   }
 
-  /**
-   * 明示指定を一覧で解決し、それ以外はReflexで発言に合うskillを1つ選ぶ。
-   * Reflexで選んだときは会話へ判定結果を残す。
-   */
   private async chooseCodexSkill(
     entry: ChatPanel,
     text: string,
-    threshold: number,
+    settings: SkillSelectSettings,
     signal: AbortSignal,
-  ): Promise<CodexSkillInput | undefined> {
+  ): Promise<CodexSkillSelection | null | undefined> {
     try {
       const response = await this.connection.request('skills/list', { cwds: [entry.cwd] });
-      if (signal.aborted) {
-        return undefined;
-      }
-      if (response.error !== undefined) {
-        this.log.warn(`skill選択: skill一覧を取得できませんでした: ${response.error.message}`);
-        return undefined;
-      }
-      const { skills } = parseSkillsList(response.result);
+      if (signal.aborted) return null;
+      if (response.error !== undefined) throw new Error(response.error.message);
+      const { skills } = parseSkillsList(response.result, extensionPluginRoots());
       const explicit = findExplicitCodexSkill(text, skills);
-      if (explicit !== undefined) {
-        return explicit;
-      }
-      const judging = selectSkill(
+      if (explicit) return explicit;
+      const selected = await chooseChatSkills(
+        text,
+        toSkillCandidates(skills, true),
+        settings,
         reflexJudgeDeps(
           'codex',
           readConfig().executablePath,
           (message) => this.log.warn(message),
           signal,
         ),
-        text,
-        toSkillCandidates(skills, true),
-        threshold,
+        signal,
+        (message) => entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, message),
       );
-      vscode.window.setStatusBarMessage('$(sync~spin) skillを選んでいます…', judging);
-      const result = await judging;
-      if (signal.aborted) {
-        return undefined;
-      }
-      const note = describeSkillSelect(result);
-      if (result.kind !== 'selected' || result.skill.path === undefined || note === undefined) {
-        return undefined;
-      }
-      entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, note);
-      return { name: result.skill.name, path: result.skill.path };
-    } catch (e) {
-      this.log.warn(`skill選択に失敗しました: ${e instanceof Error ? e.message : e}`);
+      if (selected === null) return null;
+      if (!selected.length) return undefined;
+      return selected.flatMap(({ name, path }) => (path === undefined ? [] : [{ name, path }]));
+    } catch (error) {
+      if (settings.confirmBeforeSend) throw error;
+      this.log.warn(`skill選択に失敗しました: ${error instanceof Error ? error.message : error}`);
       return undefined;
     }
   }

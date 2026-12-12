@@ -43,7 +43,7 @@ import {
   buildCodexInput,
   toDataUrl,
   type Attachment,
-  type CodexSkillInput,
+  type CodexSkillSelection,
 } from '../provider/attachments';
 import type { AppServerConnectionPort, ServerRequest } from './connection';
 import { readTurnPolicy, turnPolicyFor, type TurnPolicy } from './planMode';
@@ -551,7 +551,7 @@ export class ChatSession {
     text: string,
     config: CodexConfig,
     attachments: readonly Attachment[] = [],
-    skill?: CodexSkillInput,
+    skill?: CodexSkillSelection,
   ): Promise<void> {
     const threadId = this.state.threadId;
     if (threadId === undefined) {
@@ -644,7 +644,7 @@ export class ChatSession {
   async steer(
     text: string,
     attachments: readonly Attachment[] = [],
-    skill?: CodexSkillInput,
+    skill?: CodexSkillSelection,
   ): Promise<void> {
     const threadId = this.state.threadId;
     const turnId = this.state.turnId;
@@ -667,7 +667,7 @@ export class ChatSession {
     text: string,
     config: CodexConfig,
     attachments: Attachment[] = [],
-    skill?: CodexSkillInput,
+    skill?: CodexSkillSelection,
   ): Promise<'sent' | 'queued'> {
     if (!this.state.busy) {
       await this.send(text, config, attachments, skill);

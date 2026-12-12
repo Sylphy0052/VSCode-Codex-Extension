@@ -8,7 +8,7 @@ import {
 import type { TurnTokens } from '../provider/turnUsage';
 import type { RewindChange } from './fileRewind';
 import type { AskUserQuestionItem } from '../claude/askUserQuestion';
-import type { Attachment, CodexSkillInput } from '../provider/attachments';
+import type { Attachment, CodexSkillSelection } from '../provider/attachments';
 import { NO_IMAGES, readUserInputImages, type ChatImage } from '../provider/imageRefs';
 import {
   mergeRateLimitWindows,
@@ -418,7 +418,7 @@ export interface QueuedMessage {
   text: string;
   attachments: Attachment[];
   /** 送るときに読み込ませるskill（issue #1451）。 */
-  skill?: CodexSkillInput;
+  skill?: CodexSkillSelection;
 }
 
 /**
@@ -2186,7 +2186,7 @@ export function enqueue(
   state: ChatState,
   text: string,
   attachments: Attachment[] = [],
-  skill?: CodexSkillInput,
+  skill?: CodexSkillSelection,
 ): ChatState {
   if (text.trim() === '' && attachments.length === 0) {
     return state;

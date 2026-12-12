@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { SkillView } from '../../src/provider/skills';
-import { findExplicitCodexSkill, shouldSelectSkill } from '../../src/reflex/skillSelect';
+import { reflexAnswers, reflexStub } from '../helpers/reflexStub';
+import {
+  buildClaudeSkillPrompt,
+  selectSkill,
+  findExplicitCodexSkill,
+  shouldSelectSkill,
+} from '../../src/reflex/skillSelect';
 
 describe('Reflexのskill選択を省く境界', () => {
   it.each([
@@ -61,5 +67,32 @@ describe('Reflexのskill選択を省く境界', () => {
     expect(findExplicitCodexSkill('$review', [])).toBeUndefined();
     expect(findExplicitCodexSkill('$review と $commit', [review])).toBeUndefined();
     expect(findExplicitCodexSkill('候補は $review', [review])).toBeUndefined();
+  });
+});
+
+describe('Reflexの複数推薦', () => {
+  const candidates = ['review', 'docs', 'deploy'].map((name) => ({ name, description: name }));
+  it('候補ごとの要否を1回で判定し、閾値以上のskillを返す', async () => {
+    const stub = reflexStub(reflexAnswers({ p: 0.9 }, { p: 0.6 }, { p: 0.2 }));
+    const result = await selectSkill(stub.deps, 'レビューして文書を更新', candidates, 0.6);
+    expect(stub.prompts).toHaveLength(1);
+    expect(result).toEqual({
+      kind: 'selected',
+      recommendations: [
+        { skill: candidates[0], probability: 0.9 },
+        { skill: candidates[1], probability: 0.6 },
+      ],
+    });
+  });
+
+  it('判定が欠けたときは不完全な推薦を送らない', async () => {
+    const stub = reflexStub(reflexAnswers({ p: 0.9 }));
+    expect(await selectSkill(stub.deps, '依頼', candidates, 0.6)).toEqual({ kind: 'unavailable' });
+  });
+
+  it('Claudeの複数指定は全skillと元の依頼を1件の本文にまとめる', () => {
+    expect(buildClaudeSkillPrompt(['review', 'docs'], '依頼')).toMatch(
+      /Skillツール[\s\S]*review、docs\n\n依頼$/u,
+    );
   });
 });

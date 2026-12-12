@@ -1380,6 +1380,7 @@ export function readSkillSelectConfig(
   const c = vscode.workspace.getConfiguration('agent');
   return {
     enabled: reflexFeatureEnabled(reflexEnabled, c, 'chat.skillSelect.enabled'),
+    confirmBeforeSend: c.get<boolean>('chat.skillSelect.confirmBeforeSend', false),
     threshold: reflexThreshold(c, 'chat.skillSelect.threshold', DEFAULT_SKILL_SELECT_THRESHOLD),
   };
 }
