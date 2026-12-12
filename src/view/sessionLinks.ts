@@ -1,4 +1,4 @@
-import { appendFile, mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { dayFileName, readWorkHistory } from './workHistory';
@@ -71,18 +71,21 @@ export function sessionLinksPath(baseDir: string, sessionId: string): string | u
 
 /**
  * ファイルを文字列で読む。`maxBytes`を超えるときは末尾`maxBytes`だけを読み、先頭の欠けた行を捨てる。
- * 読めなければ例外を投げる。
+ * 読めなければ例外を投げる。大きさは開いたハンドルで測り、そのハンドルから測った分だけ読む。
+ * 測ってから読むまでにファイルが伸びても、読む量は`maxBytes`を超えない。
  */
 export async function readTailText(
   path: string,
   maxBytes: number = READ_TAIL_MAX,
 ): Promise<string> {
-  const size = (await stat(path)).size;
-  if (size <= maxBytes) {
-    return readFile(path, 'utf8');
-  }
   const handle = await open(path, 'r');
   try {
+    const size = (await handle.stat()).size;
+    if (size <= maxBytes) {
+      const whole = Buffer.alloc(size);
+      const { bytesRead } = await handle.read(whole, 0, size, 0);
+      return whole.subarray(0, bytesRead).toString('utf8');
+    }
     // 読み始めの直前1バイトも読む。それが改行なら読み始めが行頭なので先頭行を捨てない
     const buf = Buffer.alloc(maxBytes + 1);
     const { bytesRead } = await handle.read(buf, 0, maxBytes + 1, size - maxBytes - 1);

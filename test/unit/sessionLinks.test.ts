@@ -98,6 +98,11 @@ describe('sessionLinks', () => {
     // 改行が1つも無いときは空
     await writeFile(p, 'x'.repeat(100));
     expect(await readTailText(p, 10)).toBe('');
+    // 上限以下なら全体をそのまま返す
+    await writeFile(p, 'AB\nあ\n');
+    expect(await readTailText(p, 100)).toBe('AB\nあ\n');
+    await writeFile(p, '');
+    expect(await readTailText(p, 100)).toBe('');
   });
 
   it('1行の上限を超える記録は書かない', async () => {
