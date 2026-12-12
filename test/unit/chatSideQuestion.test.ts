@@ -17,6 +17,7 @@ const FORK_RESULT = {
         id: 'turn-1',
         items: [
           { type: 'userMessage', id: 'item-1', content: [{ type: 'text', text: 'hi' }] },
+          { type: 'commandExecution', id: 'cmd-1', command: 'pwd', status: 'inProgress' },
           { type: 'agentMessage', id: 'item-2', text: 'こんにちは', phase: 'final_answer' },
         ],
       },
@@ -55,12 +56,14 @@ describe('ChatSession.loadForkedThread', () => {
     expect(() => session.loadForkedThread({})).toThrow(/脇道のスレッドid/u);
   });
 
-  it('元のセッションの状態には触れない（別インスタンスなので独立）', () => {
+  it('履歴のない分岐では本流を変更せず、発言だけを元の順で表示する', () => {
     const original = noopSession();
+    original.loadForkedThread(FORK_RESULT);
     const side = noopSession();
-    side.loadForkedThread(FORK_RESULT);
+    side.loadForkedThread({ thread: { id: 'th-side-2', turns: [] } }, original.getState().items);
 
-    expect(original.threadId).toBeUndefined();
-    expect(original.getState().items).toEqual([]);
+    expect(original.threadId).toBe('th-side-1');
+    expect(original.getState().items.map((item) => item.id)).toEqual(['item-1', 'cmd-1', 'item-2']);
+    expect(side.getState().items.map((item) => item.text)).toEqual(['hi', 'こんにちは']);
   });
 });
