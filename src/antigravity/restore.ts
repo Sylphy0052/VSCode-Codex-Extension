@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { hasGitSegment, isPathWithinRoot } from '../orchestrator/escalation';
 
+export const MAX_EDIT_BYTES = 1024 * 1024;
 export interface EditSnapshot {
   path: string;
   oldText: string;
@@ -17,8 +19,9 @@ export async function matchingFile(cwd: string, edit: EditSnapshot) {
   const root = await realpath(cwd);
   if (actual !== resolve(root, relative(cwd, path))) return;
   const stat = await lstat(path);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) return;
-  if (edit.oldText.includes('\0') || edit.newText.includes('\0')) return;
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_EDIT_BYTES) return;
+  if (!edit.oldText || !edit.newText || edit.oldText.includes('\0') || edit.newText.includes('\0'))
+    return;
   if ((await readFile(path)).equals(Buffer.from(edit.newText))) return path;
 }
 
@@ -34,20 +37,37 @@ export async function restoreEdit(cwd: string, edit: EditSnapshot, current: () =
     doc.version === version &&
     doc.getText() === edit.newText;
   if (!unchanged()) throw new Error('編集中のファイルは戻せません。');
+  const manualSave = () =>
+    vscode.workspace.getConfiguration('files', doc.uri).get('autoSave', 'off') === 'off';
+  if (!manualSave()) throw new Error('復元するにはVSCodeの自動保存をオフにしてください。');
+  // 変更前の全文も外部由来。適用する前に読み取り専用の比較画面で確認できるようにする。
+  const scheme = 'agy-restore-' + randomUUID();
+  const preview = vscode.workspace.registerTextDocumentContentProvider(scheme, {
+    provideTextDocumentContent: (uri) => (uri.path === '/current' ? edit.newText : edit.oldText),
+  });
+  try {
+    await vscode.commands.executeCommand(
+      'vscode.diff',
+      vscode.Uri.parse(scheme + ':/current'),
+      vscode.Uri.parse(scheme + ':/before'),
+      '現在の内容 ↔ 復元候補　' + path,
+    );
+    const choice = await vscode.window.showWarningMessage(
+      '差分の右側はCLIが提示した復元候補です。全文を確認後、エディタに反映しますか？　' + path,
+      '変更を戻す',
+    );
+    if (choice !== '変更を戻す') return;
+  } finally {
+    preview.dispose();
+  }
+  if (!unchanged()) throw new Error('確認中に状態が変わったため中止しました。');
   const editor = await vscode.window.showTextDocument(doc, { preview: false });
-  const choice = await vscode.window.showWarningMessage(
-    'このファイルをCLIの差分にある変更前の内容に戻しますか？',
-    {
-      modal: true,
-      detail:
-        path +
-        '\nエディタの全文を置き換えます。VSCodeの自動保存設定が適用されます。\n\n変更前の先頭\n' +
-        edit.oldText.slice(0, 800),
-    },
-    '変更を戻す',
-  );
-  if (!choice) return;
-  if ((await matchingFile(cwd, edit)) !== path || !unchanged() || editor.document !== doc)
+  if (
+    (await matchingFile(cwd, edit)) !== path ||
+    !manualSave() ||
+    !unchanged() ||
+    editor.document !== doc
+  )
     throw new Error('確認中に状態が変わったため中止しました。');
   const range = new vscode.Range(doc.positionAt(0), doc.positionAt(edit.newText.length));
   if (!(await editor.edit((builder) => builder.replace(range, edit.oldText))))

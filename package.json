@@ -1783,7 +1783,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "会話どうしが直接メッセージをやり取りできるようにする。有効にすると、会話を開くたびにメッセージング用のMCPサーバ（`task-messaging`）がその会話にだけ渡り、エージェントは`list_sessions`で他の会話（別のVS Codeウィンドウのものを含む）を一覧し、`send_message` / `ask_session`で話しかけられるようになる。Codexの会話とClaude Codeの会話のどちらからどちらへでも送れる。Antigravityでは「その他の操作」で連携に同意した新規タブだけが参加する。Antigravity宛は同じウィンドウのsend_messageに限る。\n\n宛先は`list_sessions`が返すセッションIDを使う。サーバは`127.0.0.1`のエフェメラルポートで待ち受け、会話ごとに発行した推測不能なトークン付きURLでしか到達できない。\n\n無効にすると、会話にはMCPサーバが渡らず、その分ツール定義がターンに載らない。ワークフローのタスク間メッセージング（run単位のサーバ）はこの設定とは無関係に動く。"
+          "markdownDescription": "会話どうしが直接メッセージをやり取りできるようにする。有効にすると、会話を開くたびにメッセージング用のMCPサーバ（`task-messaging`）がその会話にだけ渡り、エージェントは`list_sessions`で他の会話（別のVS Codeウィンドウのものを含む）を一覧し、`send_message` / `ask_session`で話しかけられるようになる。Codexの会話とClaude Codeの会話のどちらからどちらへでも送れる。Antigravityでは「その他の操作」で連携に同意した新規タブだけが参加する。Antigravity宛は同じウィンドウの`send_message`に限る。\n\n宛先は`list_sessions`が返すセッションIDを使う。サーバは`127.0.0.1`のエフェメラルポートで待ち受け、会話ごとに発行した推測不能なトークン付きURLでしか到達できない。\n\n無効にすると、会話にはMCPサーバが渡らず、その分ツール定義がターンに載らない。ワークフローのタスク間メッセージング（run単位のサーバ）はこの設定とは無関係に動く。"
         },
         "agent.orchestrator.promptMetrics.enabled": {
           "type": "boolean",

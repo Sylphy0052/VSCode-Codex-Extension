@@ -34,7 +34,7 @@ import { confirmGoal } from './goal';
 import { restoreEdit } from './restore';
 import { pickSkill, pickPersonalInstruction } from './skills';
 import { ConversationContent, permission } from './content';
-import type { State, Event } from './protocol';
+import { BRANCH_DRAFT_LIMIT, type State, type Event } from './protocol';
 
 const viewType = 'antigravity.chat';
 
@@ -105,7 +105,8 @@ function action(value: unknown): Action | undefined {
       if (str(url)) return { type, name: str(name), url: str(url) };
       break;
     case 'branch':
-      if (str(text).trim() && str(text).length <= 100000) return { type, text: str(text) };
+      if (str(text).trim() && str(text).length <= BRANCH_DRAFT_LIMIT)
+        return { type, text: str(text) };
       break;
     case 'restore':
     case 'unqueue':

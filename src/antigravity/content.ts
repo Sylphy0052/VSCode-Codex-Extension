@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import { MAX_IMAGE_BYTES, mediaTypeForPath } from '../provider/imageRefs';
 import { SUPPORTED_MEDIA_TYPES } from '../provider/attachments';
 import { MAX_CONVERSATION_IMAGE_BYTES, record, rows, str, type Fields } from './acp';
-import type { EditSnapshot } from './restore';
+import { MAX_EDIT_BYTES, type EditSnapshot } from './restore';
 import type { Event } from './protocol';
 
 export function toolText(tool: Fields) {
@@ -39,16 +39,17 @@ export async function permission(params: Fields) {
   return answer === '今回だけ許可' ? str(allow.optionId) : str(reject?.optionId);
 }
 
+const MAX_EDITS = 20;
 export class ConversationContent {
   private readonly images: { mime: string; data: Buffer }[] = [];
   get imageCount() {
     return this.images.length;
   }
   private total = 0;
-  private readonly edits = new Map<number, EditSnapshot>();
+  private readonly edits = new Map<number, { edit: EditSnapshot; id: string }>();
   private nextEdit = 0;
   edit(index: number) {
-    return this.edits.get(index);
+    return this.edits.get(index)?.edit;
   }
   private snapshots(tool: Fields) {
     const refs: { index: number; path: string }[] = [];
@@ -59,13 +60,26 @@ export class ConversationContent {
         !path ||
         typeof oldText !== 'string' ||
         typeof newText !== 'string' ||
+        !oldText ||
+        !newText ||
         oldText === newText ||
-        oldText.length + newText.length > 1024 * 1024
+        Buffer.byteLength(oldText) + Buffer.byteLength(newText) > MAX_EDIT_BYTES
+      )
+        continue;
+      const id = str(tool.toolCallId);
+      if (
+        [...this.edits.values()].some(
+          (entry) =>
+            entry.id === id &&
+            entry.edit.path === path &&
+            entry.edit.oldText === oldText &&
+            entry.edit.newText === newText,
+        )
       )
         continue;
       const index = ++this.nextEdit;
-      this.edits.set(index, { path, oldText, newText });
-      this.edits.delete(index - 20);
+      this.edits.set(index, { id, edit: { path, oldText, newText } });
+      this.edits.delete(index - MAX_EDITS);
       refs.push({ index, path });
     }
     return refs;

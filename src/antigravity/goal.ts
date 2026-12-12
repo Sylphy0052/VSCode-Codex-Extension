@@ -10,7 +10,7 @@ export async function confirmGoal(raw: unknown, log: Logger, note: (text: string
   const goal = normalizeGoalDefinition(raw);
   if (!goal) throw new Error('目的と達成条件を入力してください。');
   const configured = readGoalEvaluatorConfig().provider;
-  const fallback =
+  const selectedProvider =
     configured === 'inherit'
       ? (
           await vscode.window.showQuickPick(
@@ -22,9 +22,9 @@ export async function confirmGoal(raw: unknown, log: Logger, note: (text: string
           )
         )?.id
       : configured;
-  if (!fallback) return;
+  if (!selectedProvider) return;
   // 確認中に設定が変わっても、表示した送信先と実際の送信先を一致させる。
-  const evaluator = resolveHeadlessProvider(readGoalEvaluatorConfig().provider, fallback);
+  const evaluator = resolveHeadlessProvider(readGoalEvaluatorConfig().provider, selectedProvider);
   const options = createGoalLoopOptions(evaluator, log);
   const settings = readLoopAdvisorConfig();
   const advisor = createLoopAdvisorConfig(evaluator, log, (value, iteration) => {

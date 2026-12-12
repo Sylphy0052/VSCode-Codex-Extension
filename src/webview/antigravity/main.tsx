@@ -1,6 +1,11 @@
 import { render } from 'preact';
 import { useState, useRef, useEffect } from 'preact/hooks';
-import type { Choice, Event as ChatEvent, State } from '../../antigravity/protocol';
+import {
+  BRANCH_TEXT_LIMIT,
+  type Choice,
+  type Event as ChatEvent,
+  type State,
+} from '../../antigravity/protocol';
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
@@ -282,7 +287,9 @@ function branchDraft(items: Entry[], index: number) {
     )
     .join('\n\n');
   const excerpt =
-    transcript.length > 90000 ? '（前半を省略）\n' + transcript.slice(-90000) : transcript;
+    transcript.length > BRANCH_TEXT_LIMIT
+      ? '（前半を省略）\n' + transcript.slice(-BRANCH_TEXT_LIMIT)
+      : transcript;
   return (
     '以下は選んだ発言までの会話の記録です。添付とツール出力は含みません。\n\n' +
     excerpt +
