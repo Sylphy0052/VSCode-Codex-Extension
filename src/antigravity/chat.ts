@@ -5,15 +5,21 @@ import {
   readAutoHandoffEnabled,
   readAutoHandoffAutoApprove,
   readChatSendOnConfig,
+  readChatProsConsConfig,
+  readChatTurnSummaryConfig,
+  setChatProsConsEnabled,
+  setChatTurnSummaryEnabled,
   readChatRenderMarkdownConfig,
 } from '../config';
 import { AttachmentBox } from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
+import { appendManualSendInstructions } from '../view/prosCons';
 import { chatCsp } from '../view/chatCsp';
 import { chatStyles } from '../view/chatStyles';
 import { pickAttachmentFiles } from '../view/missionControlAttachments';
 import { Acp, cliModels, executable, record, rows, str, type Fields } from './acp';
 import { Automation, restoreHandoffSettings, type Handoff } from './automation';
+import { pickSkill } from './skills';
 import { ConversationContent, permission } from './content';
 import type { State, Event } from './protocol';
 
@@ -24,6 +30,8 @@ type Action =
       type:
         | 'ready'
         | 'history'
+        | 'options'
+        | 'skill'
         | 'new'
         | 'stop'
         | 'fork'
@@ -55,6 +63,8 @@ function action(value: unknown): Action | undefined {
     case 'resumeLoop':
     case 'stopLoop':
     case 'ready':
+    case 'skill':
+    case 'options':
     case 'history':
     case 'new':
     case 'stop':
@@ -128,6 +138,11 @@ export class AntigravityChats {
             '',
           );
         },
+      }),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration('agent.chat')) {
+          for (const tab of this.tabs) tab.postSettings();
+        }
       }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
         for (const tab of this.tabs) if (!trusted(tab.cwd)) tab.panel.dispose();
@@ -260,7 +275,7 @@ class Chat implements ActiveComposerTarget {
     private readonly source: Source,
     draft: string,
     private readonly manager: AntigravityChats,
-    uri: vscode.Uri,
+    private readonly uri: vscode.Uri,
   ) {
     this.draft = draft;
     if (source.kind === 'load') this.sessionId = source.sessionId;
@@ -380,6 +395,8 @@ class Chat implements ActiveComposerTarget {
       sessionId: id,
       sendOn: readChatSendOnConfig(),
       markdown: readChatRenderMarkdownConfig(),
+      prosCons: readChatProsConsConfig().enabled,
+      turnSummary: readChatTurnSummaryConfig().enabled,
       autoHandoff: source.autoHandoff ?? readAutoHandoffEnabled(),
       autoApprove: source.autoApprove ?? readAutoHandoffAutoApprove(),
       model: str(models.currentModelId),
@@ -467,6 +484,14 @@ class Chat implements ActiveComposerTarget {
     }
     if (type === 'preview') return this.content.preview(this.sessionId);
     if (type === 'save') return this.content.save(m.index);
+    if (type === 'options') return this.options();
+    if (type === 'skill' && this.live) {
+      const text = await pickSkill(
+        vscode.Uri.joinPath(this.uri, 'resources', 'skills-plugin').fsPath,
+      );
+      if (text && this.live && trusted(this.cwd)) this.post({ type: 'insert', text });
+      return;
+    }
     if (type === 'history') return this.manager.history(this.cwd);
     if (type === 'new') return this.manager.open(this.cwd);
     const state = this.state,
@@ -536,6 +561,45 @@ class Chat implements ActiveComposerTarget {
       await this.send(state, acp, m);
     }
   }
+  private async options() {
+    const summary = readChatTurnSummaryConfig().enabled;
+    const prosCons = readChatProsConsConfig().enabled;
+    const toggle = (on: boolean) => (on ? 'を無効にする' : 'を有効にする');
+    const selected = await vscode.window.showQuickPick(
+      [
+        { label: 'ターン要約' + toggle(summary), run: () => setChatTurnSummaryEnabled(!summary) },
+        { label: 'メリデメ説明' + toggle(prosCons), run: () => setChatProsConsEnabled(!prosCons) },
+        {
+          label: '拡張機能の設定',
+          run: () => vscode.commands.executeCommand('codex.controlPanel.focus'),
+        },
+        {
+          label: 'Mission Controlを開く',
+          run: () => vscode.commands.executeCommand('agent.missionControl.open'),
+        },
+        { label: 'Forge Hubを開く', run: () => vscode.commands.executeCommand('agent.forgeHub') },
+        {
+          label: 'ワークフローViewを開く',
+          run: () => vscode.commands.executeCommand('agent.workflows.view'),
+        },
+      ],
+      { title: 'その他の操作', placeHolder: '要約とメリデメ説明は3種類の会話で共通です' },
+    );
+    if (selected && this.live) {
+      await selected.run();
+      this.postSettings();
+    }
+  }
+
+  postSettings() {
+    if (!this.state) return;
+    this.state.sendOn = readChatSendOnConfig();
+    this.state.markdown = readChatRenderMarkdownConfig();
+    this.state.prosCons = readChatProsConsConfig().enabled;
+    this.state.turnSummary = readChatTurnSummaryConfig().enabled;
+    this.post({ type: 'state', state: this.state });
+  }
+
   private async pickFiles() {
     const files = await pickAttachmentFiles(this.cwd);
     if (!files) return;
@@ -626,7 +690,15 @@ class Chat implements ActiveComposerTarget {
       (state.modes.length && !state.modes.some((v) => v.id === state.mode))
     )
       throw new Error('モデルとモードを選択し直してください。');
-    const text = m.text;
+    // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
+    const text =
+      automatic || /^[\/!#]/u.test(m.text.trimStart())
+        ? m.text
+        : appendManualSendInstructions(
+            m.text,
+            readChatProsConsConfig(),
+            readChatTurnSummaryConfig(),
+          );
     const previousImages = this.content.imageCount;
     const images = automatic ? [] : this.box.take();
     const prompt: Fields[] = [

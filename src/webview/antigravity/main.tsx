@@ -358,6 +358,9 @@ function App() {
             分岐
           </button>
         )}
+        <button disabled={disabled} onClick={() => post('options')}>
+          その他の操作
+        </button>
         <span class="muted">{usage}</span>
       </div>
       <div
@@ -399,6 +402,14 @@ function App() {
       </div>
       <div id="composer">
         {status && <div role="status">{status}</div>}
+        {(state?.prosCons || state?.turnSummary) && (
+          <div class="muted">
+            通常の送信に追加　
+            {[state.prosCons && 'メリデメ説明', state.turnSummary && 'ターン要約']
+              .filter(Boolean)
+              .join('・')}
+          </div>
+        )}
         {error && (
           <div class="notice" role="alert">
             {error}
@@ -451,17 +462,26 @@ function App() {
           >
             レビュー
           </button>
+          <button
+            disabled={disabled}
+            onClick={() => post('skill')}
+            title="同梱・追加したSkillの本文を確認して送信します"
+          >
+            Skill
+          </button>
           {commands.length > 0 && (
             <select
               aria-label="コマンド"
               disabled={disabled}
               onChange={(e) => {
-                insert(e.currentTarget.value + ' ');
+                const command = e.currentTarget.value;
+                setDraft((old) => command + ' ' + old);
+                input.current?.focus();
                 e.currentTarget.selectedIndex = 0;
               }}
             >
               <option disabled selected>
-                コマンド
+                CLIのコマンド・Skill
               </option>
               {commands.map((c) => (
                 <option title={c.description} value={c.name}>

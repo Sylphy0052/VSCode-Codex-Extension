@@ -983,7 +983,7 @@ ${controlPanelStyles()}
   <div class="sectionBody">
   <p class="note">skillsはモデルへ渡す指示（プロンプト）です。特にプロジェクト側で定義されたskillは、cloneしただけで効く経路になりえます。どこ由来かを確認してから使ってください。</p>
   <div class="skillsList" id="skillsListCodex"></div>
-  <p class="note">拡張機能のskill（同梱は<code>codex-ext:</code>、画面から追加したものは<code>codex-ext-user:</code>で始まる名前）は、ホームのskillディレクトリへ書き込まず会話ごとに読み込ませています。同梱skillは設定<code>agent.bundledSkills.enabled</code>で止められます。画面から追加したskillは、削除するまで拡張機能から開く全ての会話で有効です。</p>
+  <p class="note">拡張機能のskill（同梱は<code>codex-ext:</code>、画面から追加したものは<code>codex-ext-user:</code>で始まる名前）は、ホームのskillディレクトリへ書き込まず会話ごとに読み込ませています。同梱skillは設定<code>agent.bundledSkills.enabled</code>で止められます。画面から追加したskillはCodexとClaude Codeで利用できます。Antigravityでは「Skill」から選ぶと、同梱・追加したskillの本文を入力欄で確認して送れます。</p>
   <div class="userSkills" id="userSkillsCodex"></div>
   </div>
   </details>
@@ -1086,7 +1086,7 @@ ${controlPanelStyles()}
     <button id="reloadClaudeSkills" type="button">skillsを読み直す</button>
     <p class="note">会話中にディスク上へ増減したskillを読み直します。開いている会話があれば、そちらのスラッシュコマンド候補も入れ替わります。</p>
     <div class="skillsList" id="skillsListClaude"></div>
-    <p class="note">拡張機能のskill（同梱は<code>codex-ext:</code>、画面から追加したものは<code>codex-ext-user:</code>で始まる名前）は、ホームのskillディレクトリへ書き込まず会話ごとに読み込ませています。同梱skillは設定<code>agent.bundledSkills.enabled</code>で止められます。画面から追加したskillは、削除するまで拡張機能から開く全ての会話で有効です。</p>
+    <p class="note">拡張機能のskill（同梱は<code>codex-ext:</code>、画面から追加したものは<code>codex-ext-user:</code>で始まる名前）は、ホームのskillディレクトリへ書き込まず会話ごとに読み込ませています。同梱skillは設定<code>agent.bundledSkills.enabled</code>で止められます。画面から追加したskillはCodexとClaude Codeで利用できます。Antigravityでは「Skill」から選ぶと、同梱・追加したskillの本文を入力欄で確認して送れます。</p>
     <div class="userSkills" id="userSkillsClaude"></div>
     </div>
     </details>

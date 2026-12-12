@@ -17,6 +17,8 @@ export interface State {
   image: boolean;
   sendOn: SendOnMode;
   markdown: boolean;
+  prosCons: boolean;
+  turnSummary: boolean;
   autoHandoff: boolean;
   autoApprove: boolean;
 }
