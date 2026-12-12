@@ -43,6 +43,7 @@ export async function restoreHandoffSettings(
 export interface Handoff {
   text: string;
   confirm: boolean;
+  isCurrent(): boolean;
 }
 
 // ACPの通知は履歴の再生でも届く。現在の送信に対する応答だけで自動処理を進める。
@@ -54,6 +55,7 @@ export class Automation {
   private readonly history: string[] = [];
   private interrupted = false;
   private sequence = 0;
+  private handoffRevision = 0;
 
   constructor(
     send: (text: string) => Promise<void>,
@@ -98,7 +100,13 @@ export class Automation {
     this.answer = '';
   }
 
+  invalidateHandoff() {
+    this.handoffRevision++;
+  }
+
   begin(text: string, automatic: boolean) {
+    this.invalidateHandoff();
+    this.remaining = undefined;
     this.remember();
     this.request = text;
     this.answer = '';
@@ -113,7 +121,7 @@ export class Automation {
   }
 
   update(u: Fields, active: boolean, replay = false) {
-    if (u.sessionUpdate === 'usage_update') {
+    if (active && !replay && u.sessionUpdate === 'usage_update') {
       const { used, size } = u;
       this.remaining =
         typeof used === 'number' &&
@@ -181,7 +189,9 @@ export class Automation {
       handoffSuggested: !!block,
     });
     if (!trigger) return;
+    const revision = this.handoffRevision;
     return {
+      isCurrent: () => revision === this.handoffRevision,
       confirm: offersInsteadOfAutoHandoff(
         trigger,
         this.remaining,

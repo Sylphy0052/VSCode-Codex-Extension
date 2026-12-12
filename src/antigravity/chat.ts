@@ -485,6 +485,7 @@ class Chat implements ActiveComposerTarget {
     if (this.locked || this.stopping) return;
     const loop = this.automation.loop;
     if (type === 'autoHandoff' || type === 'autoApprove') {
+      if (state[type] !== m.enabled) this.automation.invalidateHandoff();
       state[type] = m.enabled;
       if (type === 'autoHandoff' && !m.enabled) this.handedOff = false;
       this.post({ type: 'state', state });
@@ -550,6 +551,7 @@ class Chat implements ActiveComposerTarget {
       this.activity();
       return;
     }
+    this.automation.invalidateHandoff();
     this.locked = true;
     this.activity();
     try {
@@ -567,14 +569,13 @@ class Chat implements ActiveComposerTarget {
   }
 
   private async handoff(state: State, handoff: Handoff) {
-    const generation = this.generation;
     const { model, mode, autoApprove } = state;
     const current = () =>
       this.live &&
       state.autoHandoff &&
       state.autoApprove === autoApprove &&
       !this.turns &&
-      this.generation === generation &&
+      handoff.isCurrent() &&
       state.model === model &&
       state.mode === mode &&
       !this.locked &&

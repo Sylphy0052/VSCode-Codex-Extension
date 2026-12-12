@@ -83,12 +83,36 @@ describe('Antigravityの自動引き継ぎ', () => {
     expect(next?.text).not.toMatch(/思考|道具/u);
   });
 
+  it('前回の残量と履歴の残量では引き継がない', () => {
+    const { auto, reply, usage } = setup();
+    auto.begin('最初', false);
+    usage(95);
+    reply('結果');
+    auto.finish(true, false);
+    auto.begin('今回', false);
+    auto.update({ sessionUpdate: 'usage_update', used: 99, size: 100 }, false, true);
+    reply('結果');
+    expect(auto.finish(true, true)).toBeUndefined();
+  });
+
+  it('準備中に設定を変更して元に戻しても、以前の引き継ぎは失効する', () => {
+    const { auto, reply, usage } = setup();
+    auto.begin('依頼', false);
+    usage(95);
+    reply('結果');
+    const pending = auto.finish(true, true);
+    expect(pending?.isCurrent()).toBe(true);
+    auto.invalidateHandoff();
+    auto.invalidateHandoff();
+    expect(pending?.isCurrent()).toBe(false);
+  });
+
   it('引き継ぎ文の本文を取り出し、提案設定を尊重する', () => {
     const { auto, reply } = setup();
     vi.mocked(readAutoHandoffBoundaryAction).mockReturnValueOnce('offer');
     auto.begin('引き継いで', false);
     reply(fenced);
-    expect(auto.finish(true, true)).toEqual({ text: block, confirm: true });
+    expect(auto.finish(true, true)).toMatchObject({ text: block, confirm: true });
   });
 
   it.each(['無効', '失敗', '割り込み', '転送直後', '履歴', '回答待ち', '残量不明', '余裕あり'])(
