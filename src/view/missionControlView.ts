@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import type { ConversationTarget } from '../provider/conversation';
+import type { GitChangeController, GitSession } from './missionControlGitChange';
 import { GitCountsTracker } from './missionControlGitCounts';
 import type { Logger } from '../log';
 import { ProviderHealth } from './providerHealth';
@@ -96,6 +98,12 @@ export interface McLaunchPort {
  * 失敗したときは理由の文を返し、成功なら`undefined`を返す。
  */
 export interface McHostPort {
+  gitScreen?:
+    | {
+        controller: GitChangeController;
+        resolve(target: McTarget | ConversationTarget): GitSession | undefined;
+      }
+    | undefined;
   openDiff(target: McTarget, file: string): Promise<string | undefined>;
   reviewAck(target: McTarget): string | undefined;
   resume(target: McTarget): Promise<string | undefined>;
@@ -260,6 +268,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.clearTimer();
         this.gitCounts.stop();
         this.stopLive();
+        this.host?.gitScreen?.controller.cancel();
         this.watched = undefined;
         this.watchingSessionDetail = false;
         this.dirty = false;
@@ -370,16 +379,23 @@ export class MissionControlViewManager implements vscode.Disposable {
     const m = message as Record<string, unknown>;
     switch (m.type) {
       case 'conversation':
+        if (m.action === 'select' || m.action === 'reload')
+          this.host?.gitScreen?.controller.cancel();
         this.conversations.receive(m);
         return;
       case 'ready':
         this.healthGeneration++;
+        this.host?.gitScreen?.controller.cancel();
+        this.watched = undefined;
         this.conversations.reset();
         this.conversations.publish();
         this.post();
         return;
       case 'control':
         this.handleControl(m);
+        return;
+      case 'gitChange':
+        this.handleGitChange(m);
         return;
       case 'watch':
         this.setWatch(m.target, m.sessionDetail === true);
@@ -466,6 +482,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       typeof raw === 'object' && raw !== null
         ? parseTarget(raw as Record<string, unknown>)
         : undefined;
+    this.host?.gitScreen?.controller.cancel();
     this.watched = target;
     this.watchingSessionDetail = sessionDetail;
     this.requestWatchedPurpose();
@@ -860,6 +877,52 @@ export class MissionControlViewManager implements vscode.Disposable {
         );
         this.postReply(seq, { ok: false, error: '操作に失敗しました' });
       });
+  }
+
+  private handleGitChange(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number') return;
+    const git = this.host?.gitScreen;
+    const key = message.conversationKey;
+    const current = () => {
+      if ('conversationKey' in message) {
+        return typeof key === 'string' ? this.conversations.gitSelection(key) : undefined;
+      }
+      const watch = this.watched;
+      const target = parseTarget(message);
+      if (
+        watch &&
+        target &&
+        this.watchingSessionDetail &&
+        target.windowId === watch.windowId &&
+        target.provider === watch.provider &&
+        target.threadId === watch.threadId
+      )
+        return { watch, target: watch };
+      return undefined;
+    };
+    const { watch, target } = current() ?? {};
+    if (!git || !watch || !target || target.windowId !== this.windowId) {
+      this.postReply(seq, { ok: false, error: 'このウィンドウで会話を選び直してください' });
+      return;
+    }
+    const resolve = (): GitSession | undefined =>
+      current()?.watch === watch && this.panel?.visible ? git.resolve(target) : undefined;
+    void git.controller.gitChange(watch, resolve, message.request).then(
+      (screen) => {
+        if (current()?.watch === watch) this.postReply(seq, { ok: true, git: screen });
+      },
+      (error: unknown) => {
+        if (current()?.watch === watch)
+          this.postReply(seq, {
+            ok: false,
+            error:
+              error instanceof Error && !('code' in error)
+                ? error.message
+                : '作業場所を確認して更新してください',
+          });
+      },
+    );
   }
 
   /** レビュー待ち・再開待ち・Reloadの要求（Issue #2138）。応答は`reply`で返す。 */

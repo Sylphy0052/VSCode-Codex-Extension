@@ -91,6 +91,8 @@ export class MissionControlConversations {
     this.entries.set(key, entry);
     this.publish();
     return {
+      // 開始応答を待つ間に、別行への移動と明示的な取消を接続側でも区別する。
+      isPending: (requestId: string) => entry.pending?.id === requestId,
       dispose: () => {
         if (!this.entries.delete(key)) return;
         if (this.selected?.entry === entry) {
@@ -106,6 +108,14 @@ export class MissionControlConversations {
     return Array.from(this.entries.values()).find((e) =>
       sameConversationTarget(e.state.target, target),
     );
+  }
+
+  /** 開通済みの選択だけを返す。再選択や再読込では同じ登録でも別の選択になる。 */
+  gitSelection(key: string): { watch: object; target: ConversationTarget } | undefined {
+    const s = this.selected;
+    return s?.subscription && !s.entry.pending && s.entry.key === key
+      ? { watch: s, target: s.entry.state.target }
+      : undefined;
   }
 
   reset(): void {

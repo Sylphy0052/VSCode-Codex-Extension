@@ -2,18 +2,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { renderReport } from './htmlReportRender';
+import { latestEvent, renderReport, type ReportEvent } from './htmlReportRender';
 import { withFileLock } from './util/keyedStateFile';
 import { SerialQueue } from './orchestrator/serialQueue';
 import { redactCredentials } from './secondOpinion/redact';
-
-interface ReportEvent {
-  id: string;
-  requestOmitted?: boolean;
-  title: string;
-  result: string;
-  at: string;
-}
 
 interface Change {
   events: readonly ReportEvent[];
@@ -39,8 +31,8 @@ export const runReportId = (id: string) => hash('run:' + id);
 
 function clean(value: string, limit: number): string {
   // 認証方式についての説明は残し、値の提示を示す区切りがあれば行末まで伏せる。
-  const text = redactCredentials(value.trim()).text.replace(
-    /((?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン|\b(?:password|passwd|passphrase|credentials?)\b)(?:は|が|[：:=]|[ \t]+))(.+)$/gimu,
+  const text = redactCredentials(value.trim(), 'report').text.replace(
+    /((?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン|\b(?:password|passwd|passphrase|credentials?)\b)(?:["']?[ \t]*[：:=][ \t]*|は|が|[ \t]+))(.+)$/gimu,
     (line: string, label: string, rest: string) => {
       // 「ログインは成功しました」のような、値や記号を含まない日本語の状況説明。
       if (
@@ -54,6 +46,10 @@ function clean(value: string, limit: number): string {
     },
   );
   return text.length > limit ? text.slice(0, limit) + '…（後略）' : text;
+}
+
+function cleanEvent(event: ReportEvent): ReportEvent {
+  return { ...event, title: clean(event.title, Infinity), result: clean(event.result, Infinity) };
 }
 
 class ReportError extends Error {}
@@ -113,6 +109,9 @@ function isReportEvent(value: unknown): value is ReportEvent {
   const event = value as Partial<ReportEvent>;
   return (
     [event.id, event.title, event.result, event.at].every((s) => typeof s === 'string') &&
+    (event.doneCount === undefined ||
+      (Number.isSafeInteger(event.doneCount) && event.doneCount >= 0)) &&
+    (event.runFinished === undefined || typeof event.runFinished === 'boolean') &&
     (event.requestOmitted === undefined || typeof event.requestOmitted === 'boolean')
   );
 }
@@ -280,20 +279,21 @@ export class HtmlReports {
           ? pending
           : undefined
         : (pending ?? published);
-    const events = [...(source?.events ?? [])];
+    // 旧版で伏せられなかった値を次の版に転記しない。未反映分も同じ処理を通す。
+    const events = (source?.events ?? []).map(cleanEvent);
     const ids = new Set(events.map((e) => e.id));
-    let latest = events.reduce((max, e) => (e.at > max ? e.at : max), '');
-    let summary = source?.summary ?? '';
+    let latest = events.reduce<ReportEvent | undefined>(latestEvent, undefined);
+    let summary = clean(source?.summary ?? '', Infinity);
     let added = false;
     for (const change of changes) {
       for (const event of change.events) {
         if (ids.has(event.id)) continue;
-        events.push(event);
+        events.push(cleanEvent(event));
         ids.add(event.id);
         added = true;
-        if (event.at >= latest) {
-          summary = change.summary;
-          latest = event.at;
+        if (latestEvent(latest, event) === event) {
+          summary = clean(change.summary, Infinity);
+          latest = event;
         }
       }
     }
@@ -318,7 +318,7 @@ export class HtmlReports {
       rendered = renderReport(template, events, summary, figures);
     } catch {
       throw new ReportError(
-        'html-report-templateの雛形が非対応です。版と必須項目を確認してください',
+        'html-report-templateの雛形が非対応です。READMEの「HTML報告を自動更新する」で対応版を確認してください',
       );
     }
     const prepared = hash(rendered);
