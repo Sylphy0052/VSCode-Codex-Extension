@@ -85,6 +85,20 @@ describe('Reflexの複数推薦', () => {
     });
   });
 
+  it('同名の別パスを1回で区別し、2番目だけを推薦できる', async () => {
+    const first = { name: 'review', path: '/a/SKILL.md', description: '文章の校正' };
+    const second = { name: 'review', path: '/b/SKILL.md', description: '実装の点検' };
+    const stub = reflexStub(reflexAnswers({ p: 0.1 }, { p: 0.9 }));
+    const result = await selectSkill(stub.deps, 'コードをレビュー', [first, second], 0.6);
+    expect(stub.prompts).toHaveLength(1);
+    expect(stub.prompts[0]).toContain('候補1「review」: 文章の校正');
+    expect(stub.prompts[0]).toContain('候補2「review」: 実装の点検');
+    expect(result).toEqual({
+      kind: 'selected',
+      recommendations: [{ skill: second, probability: 0.9 }],
+    });
+  });
+
   it('判定が欠けたときは不完全な推薦を送らない', async () => {
     const stub = reflexStub(reflexAnswers({ p: 0.9 }));
     expect(await selectSkill(stub.deps, '依頼', candidates, 0.6)).toEqual({ kind: 'unavailable' });

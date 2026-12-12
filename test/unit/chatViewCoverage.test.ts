@@ -468,6 +468,45 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(chat.manager.isOpen('thread-B')).toBe(true);
     });
 
+    it.each([true, false])(
+      '確認オンで候補0件なら一覧のエラー有無に従う（エラー %s）',
+      async (failed) => {
+        __mock.setConfig('agent', {
+          chat: { reflex: { enabled: true }, skillSelect: { confirmBeforeSend: true } },
+        });
+        Object.assign(vscode.window, { setStatusBarMessage: vi.fn() });
+        const chat = await openChat();
+        chat.panel.webview.simulateMessage({ type: 'ready' });
+        await chat.post({
+          type: 'attach',
+          name: 'skill.png',
+          dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        });
+        const send = vi.spyOn(chat.session(), 'sendOrQueue').mockResolvedValue('sent');
+        const pending = chat.post({ type: 'send', text: 'レビュー依頼' });
+        await tick();
+        chat.connection.resolveFirst('skills/list', {
+          data: [{ skills: [], errors: failed ? [{ message: 'read failed' }] : [] }],
+        });
+        await pending;
+        if (failed) {
+          expect(send).not.toHaveBeenCalled();
+          expect(sentOfType(chat, 'restoreQueuedText').at(-1)?.['text']).toBe('レビュー依頼');
+          await flushStatePosts();
+          expect(sentOfType(chat, 'state').at(-1)?.['state']).toMatchObject({
+            attachments: [{ name: 'skill.png' }],
+          });
+        } else {
+          expect(send).toHaveBeenCalledWith(
+            'レビュー依頼',
+            expect.anything(),
+            [expect.objectContaining({ name: 'skill.png' })],
+            undefined,
+          );
+        }
+      },
+    );
+
     it('明示選択と定型応答は判定を省き、先行する依頼の後ろに添付付きで送る', async () => {
       __mock.setConfig('agent', { chat: { reflex: { enabled: true } } });
       Object.assign(vscode.window, { setStatusBarMessage: vi.fn() });

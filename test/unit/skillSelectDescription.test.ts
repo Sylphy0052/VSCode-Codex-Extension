@@ -3,8 +3,8 @@ import { buildSkillSelectState } from '../../src/reflex/skillSelect';
 
 function lineOf(description: string): string {
   const state = buildSkillSelectState('依頼', [{ name: 's', description }]);
-  const line = state.split('\n').find((l) => l.startsWith('- s: '));
-  return (line ?? '').slice('- s: '.length);
+  const line = state.split('\n').find((l) => l.startsWith('- 候補1「s」: '));
+  return (line ?? '').slice('- 候補1「s」: '.length);
 }
 
 describe('buildSkillSelectState の説明文', () => {

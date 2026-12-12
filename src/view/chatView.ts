@@ -5179,12 +5179,16 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       const response = await this.connection.request('skills/list', { cwds: [entry.cwd] });
       if (signal.aborted) return null;
       if (response.error !== undefined) throw new Error(response.error.message);
-      const { skills } = parseSkillsList(response.result, extensionPluginRoots());
+      const { skills, warnings } = parseSkillsList(response.result, extensionPluginRoots());
       const explicit = findExplicitCodexSkill(text, skills);
       if (explicit) return explicit;
+      const candidates = toSkillCandidates(skills, true);
+      if (candidates.length === 0 && warnings.length > 0) {
+        throw new Error(`skill一覧を取得できませんでした: ${warnings[0]}`);
+      }
       const selected = await chooseChatSkills(
         text,
-        toSkillCandidates(skills, true),
+        candidates,
         settings,
         reflexJudgeDeps(
           'codex',
