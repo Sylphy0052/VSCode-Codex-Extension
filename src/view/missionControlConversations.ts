@@ -16,7 +16,7 @@ import type { McConversationView } from '../webview/missionControl/protocol';
 interface Entry {
   key: string;
   state: ConversationState;
-  switchedRequestId?: string;
+  pending?: { id: string; feature: ConversationRequest['feature']; cancel(): void };
   adapter: ConversationAdapter;
   reload: (target: ConversationTarget) => number;
 }
@@ -66,8 +66,6 @@ export class MissionControlConversations {
   private selected: Selection | undefined;
   private version = 0;
   private seq = 0;
-  private pending:
-    { id: string; feature: ConversationRequest['feature']; cancel(): void } | undefined;
   private failure: ConversationFailure | undefined;
   private completed: McConversationView['completed'];
 
@@ -98,7 +96,7 @@ export class MissionControlConversations {
         if (this.selected?.entry === entry) {
           this.leave();
           this.failure = failed;
-        }
+        } else entry.pending?.cancel();
         this.publish();
       },
     };
@@ -112,6 +110,7 @@ export class MissionControlConversations {
 
   reset(): void {
     this.leave();
+    for (const entry of this.entries.values()) entry.pending?.cancel();
     this.seq = 0;
   }
 
@@ -128,7 +127,7 @@ export class MissionControlConversations {
         capabilities: adapter.capabilities,
       })),
       selected: s?.entry.key,
-      pending: this.pending?.id,
+      pending: s?.entry.pending?.id,
       failure: this.failure,
       completed: this.completed,
       subscribed: !!s?.subscription,
@@ -151,7 +150,6 @@ export class MissionControlConversations {
       const entry = this.selected?.entry;
       this.leave();
       if (entry) {
-        delete entry.switchedRequestId;
         this.selected = { entry, output: '' };
         try {
           const revision = entry.reload(entry.state.target);
@@ -162,7 +160,7 @@ export class MissionControlConversations {
           this.failure = failed;
         }
       }
-    } else if (m.action === 'execute' && !this.pending) {
+    } else if (m.action === 'execute' && !this.selected?.entry.pending) {
       const s = this.selected;
       if (!s || s.entry.key !== m.key || s.entry.state.revision !== m.expectedRevision) {
         this.failure = stale;
@@ -177,22 +175,14 @@ export class MissionControlConversations {
 
   private leave(next?: Entry): void {
     const s = this.selected;
-    if (
-      s &&
-      next &&
-      next !== s.entry &&
-      this.pending &&
-      (this.pending.feature === 'start' || this.pending.feature === 'resume')
-    ) {
-      s.entry.switchedRequestId = this.pending.id;
-    }
-    const unsubscribing = this.pending?.feature === 'unsubscribe';
-    this.pending?.cancel();
-    this.pending = undefined;
+    const pending = s?.entry.pending;
+    // 別行への切替では開通待ちだけを元の登録に残す。戻ったときの二重開始も防ぐ。
+    const opening = pending?.feature === 'start' || pending?.feature === 'resume';
+    if (!next || next === s?.entry || !opening) pending?.cancel();
     this.failure = undefined;
     this.completed = undefined;
     this.selected = undefined;
-    if (!unsubscribing && s?.subscription)
+    if (pending?.feature !== 'unsubscribe' && s?.subscription)
       this.unsubscribe(s.entry.adapter, s.entry.state, s.subscription);
   }
 
@@ -233,17 +223,19 @@ export class MissionControlConversations {
       this.failure = waiting;
       return;
     }
-    delete entry.switchedRequestId;
     this.failure = undefined;
-    // 開通後の購読解除には送信時の照合が必要。画面への適用はactiveで止める。
+    const pending = () => entry.pending?.id === request.requestId;
+    const active = () => pending() && this.selected === s;
     const stopWaiting = () => {
       clearTimeout(timer);
+      delete entry.pending;
+      // 取消後に開通した購読も、送信時の要求と照合してから閉じる。
       if (request.feature !== 'start' && request.feature !== 'resume') waiting.cancel();
     };
-    const active = () => this.pending?.id === request.requestId && this.selected === s;
     const finish = (failure?: ConversationFailure) => {
+      if (!pending()) return;
       stopWaiting();
-      this.pending = undefined;
+      if (this.selected?.entry !== entry) return;
       this.failure = failure;
       this.publish();
     };
@@ -251,7 +243,7 @@ export class MissionControlConversations {
       () => finish({ ok: false, reason: 'timeout', recovery: 'reload' }),
       60_000,
     );
-    this.pending = {
+    entry.pending = {
       id: request.requestId,
       feature: request.feature,
       cancel: stopWaiting,
@@ -265,37 +257,24 @@ export class MissionControlConversations {
       else if (active()) events.push(event);
     };
     const apply = (result: ConversationResult) => {
-      if (!active()) {
-        // 別行への切替時だけ元の登録を確定する。取消後も購読は元の接続で閉じる。
-        if (result.ok && (result.feature === 'start' || result.feature === 'resume')) {
-          const accepted = waiting.accept(result, state);
-          if (!accepted) return;
-          const next = { target: accepted.nextTarget, revision: result.revision };
-          const owner = this.find(next.target);
-          if (
-            entry.switchedRequestId === request.requestId &&
-            this.entries.get(entry.key) === entry &&
-            entry.state === state &&
-            (!owner || owner === entry)
-          ) {
-            delete entry.switchedRequestId;
-            entry.state = next;
-          }
-          this.unsubscribe(adapter, next, result.data.subscriptionId);
-        }
-        return;
-      }
-      const accepted = waiting.accept(result, entry.state);
+      // 取消後に開通した購読の解除には、送信時の対象と版を使う。
+      const accepted = waiting.accept(result, pending() ? entry.state : state);
       if (!accepted) return finish(stale);
-      const owner = this.find(accepted.nextTarget);
-      if (owner && owner !== entry) return finish(stale);
-      entry.state = { target: accepted.nextTarget, revision: result.revision };
+      const next = { target: accepted.nextTarget, revision: result.revision };
+      if (!active() && result.ok && (result.feature === 'start' || result.feature === 'resume')) {
+        this.unsubscribe(adapter, next, result.data.subscriptionId);
+      }
+      const owner = this.find(next.target);
+      if (!pending() || (owner && owner !== entry)) return finish(stale);
+      entry.state = next;
       if (!result.ok)
         return finish({
           ok: false,
           reason: result.reason,
           recovery: result.recovery,
         } as ConversationFailure);
+      // 切替後は登録だけ確定し、以前の画面の購読や通知を引き継がない。
+      if (!active()) return finish();
       this.completed = result.feature;
       switch (result.feature) {
         case 'start':
@@ -327,7 +306,7 @@ export class MissionControlConversations {
         .execute(request, emit)
         .then(apply)
         .catch(() => {
-          if (active()) finish(failed);
+          finish(failed);
         });
     } catch {
       finish(failed);
