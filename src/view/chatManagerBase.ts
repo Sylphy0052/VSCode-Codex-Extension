@@ -1,6 +1,7 @@
 import { turnUsageRefFor } from '../provider/turnUsage';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
+import type { UnreadNotifications } from './unreadNotifications';
 import type { ApprovalDecision } from '../appserver/approvals';
 import type { ChatItem, ChatState, PendingApproval } from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
@@ -116,6 +117,7 @@ type SecondOpinionViewMessage =
  * 消したときにここへ移設したもの（元は両サブクラスがほぼ同文のJSDocを重複して持っていた）。
  */
 export interface BaseChatPanel {
+  notifyUnread?: ReturnType<UnreadNotifications['bind']> | undefined;
   /**
    * 今そのタブが開いているか。`undefined` はタブが閉じられている状態を表す。
    *
@@ -984,6 +986,7 @@ const MAX_LOCKED_INSTRUCTION_LENGTH = 2000;
 export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   implements vscode.Disposable
 {
+  unreadNotifications?: UnreadNotifications;
   protected readonly panels = new Map<string, TPanel>();
   /**
    * 統括ページから投げられた脇道の質問（Issue #1261）。
@@ -1588,6 +1591,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    */
   protected attachPanel(entry: TPanel, panel: vscode.WebviewPanel): void {
     entry.panel = panel;
+    entry.notifyUnread = this.unreadNotifications?.bind(
+      panel,
+      this.favoriteProvider,
+      entry.cwd ?? 'workspace',
+      () => entry.session.threadId,
+    );
     trackChatPanel(panel);
     if (panel.visible) {
       entry.lastKnownViewColumn = panel.viewColumn;
@@ -1599,12 +1608,18 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const onMessage = panel.webview.onDidReceiveMessage((message: unknown) =>
       this.receiveWebviewMessage(entry, message),
     );
+    let wasVisible = panel.visible;
     const onViewState = panel.onDidChangeViewState(() => {
+      const becameVisible = !wasVisible && panel.visible;
+      wasVisible = panel.visible;
       if (panel.visible) {
         entry.lastKnownViewColumn = panel.viewColumn;
         this.flushPendingComposerText(entry);
-        // タブを表示したら返事待ちを既読にする（Issue #2171）
-        this.markReplyRead(entry);
+        // 通知から移動中は該当行の表示を待つ。通常のタブ切替は従来どおり。
+        if (becameVisible && !this.unreadNotifications?.moving(panel)) {
+          this.unreadNotifications?.clear(panel);
+          this.markReplyRead(entry);
+        }
       } else if (this.releasesHiddenWebview(entry)) {
         entry.webviewReady = false;
         entry.sentItems = undefined;
@@ -1615,6 +1630,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
     });
     const onDispose = panel.onDidDispose(() => {
+      entry.notifyUnread = undefined;
       entry.panel = undefined;
       if (entry.displayOnly === true) {
         // 預かっていた表示専用のタブ（Issue #1775）は、人が閉じたら預かりも終える
@@ -2195,6 +2211,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         // 履歴の印は会話に属さない。`extension.ts`が要求元のウィンドウで済ませる
         return { ok: false, error: 'ピン留めは会話への操作として扱えません' };
       case 'markRead':
+        if (entry.panel) this.unreadNotifications?.clear(entry.panel, (row) => row.kind === 'item');
         this.markReplyRead(entry);
         return { ok: true };
       case 'rename':
@@ -2835,6 +2852,18 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    * 二度と判定し直さない（同じ要求で通知を重複させないため）。
    */
   protected notifyNewApprovals(entry: TPanel, state: ChatState): void {
+    if (entry.panel && entry.notifyUnread) {
+      this.unreadNotifications?.clear(entry.panel, (row) => {
+        if (row.kind === 'approval')
+          return !state.approvals.some((a) => String(a.requestId) === row.id);
+        if (row.kind === 'prompt')
+          return !state.prompts.some((p) => String(p.requestId) === row.id);
+        return false;
+      });
+      for (const prompt of state.prompts) {
+        entry.notifyUnread({ kind: 'prompt', id: String(prompt.requestId) });
+      }
+    }
     let firstNew: PendingApproval | undefined;
     for (const approval of state.approvals) {
       const key = String(approval.requestId);
@@ -2843,6 +2872,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
       entry.notifiedApprovalRequestIds.add(key);
       firstNew ??= approval;
+      entry.notifyUnread?.({ kind: 'approval', id: key });
       this.notifyApprovalPending(entry, approval);
     }
     // 音は1回だけ（issue #1242）。1ターンで複数の承認要求が同時に現れることがあり、
@@ -3006,6 +3036,19 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    * @param state ターンが確定した時点の会話の状態。音を鳴らすかの判定にだけ使う
    */
   protected notifyTurnComplete(entry: TPanel, state: ChatState): void {
+    const item = state.items.at(-1);
+    const seq = state.turnCompletionSeq;
+    if (item && item.kind !== 'userMessage' && item.kind !== 'skillContext' && !entry.handoffKept) {
+      entry.notifyUnread?.(
+        { kind: 'item', id: item.id },
+        () => {
+          if (entry.session.getState().turnCompletionSeq === seq) {
+            this.markReplyRead(entry);
+          }
+        },
+        item.turnId ?? String(seq),
+      );
+    }
     // 音は通知（`agent.notifications.turnComplete`、既定オフ）とは別の設定で判定する
     // （issue #1242）。通知を出さずに音だけ鳴らしたい場合があるため、先に鳴らす。
     // ただしバックグラウンド実行だけが残る状態（会話画面の外周が黄枠、issue #905）では

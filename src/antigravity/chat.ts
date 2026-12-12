@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import type { UnreadNotifications } from '../view/unreadNotifications';
 import type {
   SessionMessagingHost,
   SessionMessagingRegistration,
@@ -149,6 +150,7 @@ function reason(e: unknown) {
 }
 
 export class AntigravityChats {
+  unreadNotifications?: UnreadNotifications;
   private readonly tabs = new Set<Chat>();
   messaging?: SessionMessagingHost;
   messagingSessions(windowId: string): SessionSummary[] {
@@ -366,7 +368,16 @@ class Chat implements ActiveComposerTarget {
   private state?: State;
   private readonly box = new AttachmentBox();
   private readonly abort = new AbortController();
-  private readonly content = new ConversationContent((e) => this.post(e));
+  private hasTurnOutput = false;
+  private readonly content = new ConversationContent((event) => {
+    if (
+      this.turns &&
+      (event.type === 'image' || (event.type === 'chunk' && event.role !== 'user'))
+    ) {
+      this.hasTurnOutput = true;
+    }
+    this.post(event);
+  });
   private readonly automation = new Automation(
     async (text) => {
       try {
@@ -393,6 +404,7 @@ class Chat implements ActiveComposerTarget {
   private locked = false;
   private turns = 0;
   private generation = 0;
+  private readonly notifyUnread: ReturnType<UnreadNotifications['bind']> | undefined;
   private pendingPermissions = 0;
   private stopping = false;
   private live = false;
@@ -407,7 +419,14 @@ class Chat implements ActiveComposerTarget {
   ) {
     this.draft = draft;
     if (source.kind === 'load') this.sessionId = source.sessionId;
+    const unread = manager.unreadNotifications;
+    this.notifyUnread = unread?.bind(panel, 'antigravity', cwd, () =>
+      this.live ? this.sessionId : undefined,
+    );
+    let wasVisible = panel.visible;
     panel.onDidChangeViewState(() => {
+      if (!wasVisible && panel.visible && !unread?.moving(panel)) unread?.clear(panel);
+      wasVisible = panel.visible;
       if (panel.active) this.activeSequence = nextActivePanelSequence();
     });
     const web = panel.webview;
@@ -989,6 +1008,7 @@ class Chat implements ActiveComposerTarget {
     ];
     if (!this.turns) {
       this.generation++;
+      this.hasTurnOutput = false;
       this.automation.begin(text, source === 'automatic');
     }
     let completed = false;
@@ -1030,7 +1050,9 @@ class Chat implements ActiveComposerTarget {
       if (!this.turns) {
         const success = completed && this.live && !this.stopping && !this.pendingPermissions;
         this.stopping = false;
-        this.post({ type: 'end' });
+        const operationId = String(this.generation);
+        this.post({ type: 'end', operationId });
+        if (success && this.hasTurnOutput) this.notifyUnread?.({ kind: 'end', id: operationId });
         const next = this.automation.finish(
           success,
           state.autoHandoff && !this.handedOff && !this.queue.length,

@@ -49,9 +49,20 @@ it('送信の通知が遅れても、送信直後に入力した追加指示だ�
     });
 
     receive({ type: 'chunk', role: 'agent', text: '返答' });
+    receive({ type: 'end', operationId: '1' });
     receive({ type: 'chunk', role: 'tool', text: '処理内容' });
     receive({ type: 'sent', text: '次の質問' });
     await vi.waitFor(() => expect(window.document.querySelectorAll('#log button')).toHaveLength(3));
+    // F046 後続の発言が届いても、指定した操作の応答行を表示してから確認を返す。
+    const reply = window.document.querySelector<HTMLElement>('#log .agent')!;
+    const scroll = vi.fn();
+    reply.scrollIntoView = scroll;
+    reply.getClientRects = () => [new window.DOMRect()] as unknown as DOMRectList;
+    receive({ type: 'showUnread', row: { kind: 'end', id: '1' }, requestId: 3 });
+    await vi.waitFor(() =>
+      expect(postMessage).toHaveBeenLastCalledWith({ type: 'unreadShown', requestId: 3 }),
+    );
+    expect(scroll).toHaveBeenCalledOnce();
     (window.document.querySelectorAll('#log button')[1] as HTMLButtonElement).click();
     const branch = postMessage.mock.lastCall?.[0];
     expect(branch.type).toBe('branch');

@@ -658,6 +658,11 @@
         "category": "Agent"
       },
       {
+        "command": "agent.attention.openUnread",
+        "title": "最新の未読通知の会話を開く",
+        "category": "Agent"
+      },
+      {
         "command": "agent.localReview.start",
         "title": "この会話の変更をレビュー",
         "category": "Agent"
@@ -2368,6 +2373,11 @@
       }
     },
     "keybindings": [
+      {
+        "command": "agent.attention.openUnread",
+        "key": "ctrl+k ctrl+alt+u",
+        "mac": "cmd+k cmd+alt+u"
+      },
       {
         "command": "codex.newChat",
         "key": "ctrl+k x",

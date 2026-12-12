@@ -1,3 +1,4 @@
+import { UnreadNotifications } from '../../src/view/unreadNotifications';
 import { createFakeClaudeSpawn } from '../integration/helpers/chat';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2487,6 +2488,34 @@ describe('タブ名の状態表示・通知（issue #286、design.md §14.55）'
     session.receive(resultLine());
 
     expect(__mock.messages.infos).toHaveLength(0);
+  });
+
+  it('F046 Claudeのストリームで通知した発言を開く', async () => {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
+    await manager.openNew('/workspace/root');
+    const session = sessions.at(-1)!;
+    session.receive(initLine('same'));
+    const panel = __mock.lastCreatedPanel()!;
+    panel.simulateVisibilityChange(false);
+    session.receive(userTextLine('u1', '質問'));
+    session.receive(assistantTextLine('a1', '応答'));
+    session.receive(resultLine());
+    await flush();
+    const result = unread.openUnread('w');
+    await Promise.resolve();
+    panel.simulateVisibilityChange(true);
+    expect(panel.webview.sent).toContainEqual({
+      type: 'showUnread',
+      requestId: 1,
+      row: { kind: 'item', id: session.getState().items.at(-1)?.id },
+    });
+    panel.webview.simulateMessage({ type: 'unreadShown', requestId: 1 });
+    expect(await result).toMatchObject({
+      opened: true,
+      target: { provider: 'claude', sessionId: 'same' },
+    });
   });
 
   it('設定 agent.notifications.turnComplete を true にすると非表示タブでターン完了の通知が出る', async () => {

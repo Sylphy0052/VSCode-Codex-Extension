@@ -2729,7 +2729,9 @@ export function chatScript(
     }
     approvals.replaceChildren();
     for (const approval of state.approvals) {
-      approvals.appendChild(renderApproval(approval, state.items || []));
+      const card = renderApproval(approval, state.items || []);
+      card.dataset.requestId = String(approval.requestId);
+      approvals.appendChild(card);
     }
     renderPrompts(state.prompts);
 
@@ -2782,7 +2784,31 @@ export function chatScript(
     }
     updateScrollToBottomVisibility();
     updateUserMessageNavigation();
+    showUnread();
   }
+
+  // 背面で解放されたタブでは、ready直後に会話の再描画を待つ。
+  let unreadRequest;
+  function showUnread() {
+    if (!unreadRequest || document.hidden) return;
+    if (Date.now() > unreadRequest.expires) {
+      unreadRequest = undefined;
+      return;
+    }
+    const { requestId, row } = unreadRequest;
+    const node = row.kind === 'item' ? nodes.get(row.id)?.wrap :
+      Array.from(el(row.kind === 'approval' ? 'approvals' : 'prompts').children)
+        .find(card => card.dataset.requestId === row.id);
+    if (!node || !node.getClientRects().length) return;
+    node.scrollIntoView({ block: 'center' });
+    unreadRequest = undefined;
+    vscode.postMessage({ type: 'unreadShown', requestId });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) unreadRequest = undefined;
+    else showUnread();
+  });
 
   el('loadDeferredRestore').addEventListener('click', () => {
     vscode.postMessage({ type: 'resume' });
@@ -4556,6 +4582,11 @@ export function chatScript(
   window.addEventListener('message', (event) => {
     const data = event.data;
     if (!data) return;
+    if (data.type === 'showUnread') {
+      unreadRequest = { ...data, expires: Date.now() + 5000 };
+      showUnread();
+      return;
+    }
     if (data.type === 'restoreChatView' && RESTORE_HIDDEN_VIEW) {
       positionToRestore = data.position;
       chatFormDrafts = data.forms;

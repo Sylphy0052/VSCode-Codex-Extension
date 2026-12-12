@@ -194,6 +194,7 @@ import {
 } from './util/editorSelection';
 import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
+import { UnreadNotifications } from './view/unreadNotifications';
 import { AntigravityChats } from './antigravity/chat';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
@@ -1124,6 +1125,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
 
   // このウィンドウ（拡張ホストの起動）の識別子。セッション統括（下の`sessionHubRootDir`）で使うため先に作る
   const windowId = generateWindowId();
+  const unread = new UnreadNotifications(windowId);
+  chat.unreadNotifications = unread;
+  claudeChat.unreadNotifications = unread;
+  antigravity.unreadNotifications = unread;
+  context.subscriptions.push(
+    vscode.commands.registerCommand('agent.attention.openUnread', () =>
+      unread.openUnread(windowId),
+    ),
+  );
   // task runの質問をsession-hubへ公開する口（Issue #2135）。実体は`setupTaskRun`が入れる
   const taskRunPendingHolder: { current?: TaskRunPendingPort | undefined } = {};
   // Mission ControlのRunsタブ（Issue #2150）の口。実体は`setupTaskRun`が入れる
