@@ -14,9 +14,9 @@ import {
 import { killWithEscalation, MAX_LINE_BUFFER_BYTES } from '../process/childProcess';
 import { guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
 
-export const MAX_CONVERSATION_IMAGES = 50 * 1024 * 1024;
+export const MAX_CONVERSATION_IMAGE_BYTES = 50 * 1024 * 1024;
 // 画像のbase64化による増加と同じ通知のテキスト・JSONを見込む。
-const MAX_FRAME = 4 * Math.ceil(MAX_CONVERSATION_IMAGES / 3) + MAX_LINE_BUFFER_BYTES;
+const MAX_FRAME = 4 * Math.ceil(MAX_CONVERSATION_IMAGE_BYTES / 3) + MAX_LINE_BUFFER_BYTES;
 
 export type Fields = Record<string, unknown>;
 export function record(v: unknown): Fields {
