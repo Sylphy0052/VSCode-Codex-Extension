@@ -13,8 +13,8 @@ import type {
   ConversationFeature,
   ConversationState,
 } from '../../provider/conversation';
-import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
+import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 
 export interface McChatUsageRow {
   kind: 'main' | 'aux';
