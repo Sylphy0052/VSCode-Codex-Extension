@@ -1328,6 +1328,7 @@ export interface ChatShellOptions {
    * 「…」メニューのトグルの初期状態に使う。
    */
   reflexEnabled?: boolean;
+  skillConfirmBeforeSend?: boolean;
 }
 
 /** 設定から来る文字列をHTMLへ埋め込む前に無害化する。 */
@@ -1812,6 +1813,7 @@ ${chatStyles()}
               : `<button id="claudeAutoSwitchToggle" type="button" class="secondary" role="menuitem" aria-pressed="${options.claudeAutoSwitchEnabled}" aria-label="アカウント自動切り替えを${options.claudeAutoSwitchEnabled ? '無効にする' : '有効にする'}" title="使用率が閾値に達したら、登録済みのClaudeアカウントを優先度順に自動で切り替えます。設定として保存され、すべてのウィンドウ・会話に効きます">${COMPOSER_ICONS.loop}<span class="composerOverflowLabel">アカウント自動切り替えを${options.claudeAutoSwitchEnabled ? '無効にする' : '有効にする'}</span></button>`
           }
           <button id="reflexToggle"type="button" class="secondary" role="menuitem" aria-pressed="${options.reflexEnabled === true}" aria-label="Reflexモードを${options.reflexEnabled === true ? '無効にする' : '有効にする'}" title="会話しているCLIの軽量モデルで、自動返信の完了検証・質問への自動回答・危険度ゲート、条件付きループの完了宣言の検証、依頼ごとのskill選択を判定します。判定1回に数秒〜十数秒かかり、利用枠も使います。Codexのskill選択は、有効にした後に開いた会話から効きます。設定として保存され、すべての会話に効きます">${COMPOSER_ICONS.reflex}<span class="composerOverflowLabel">Reflexモードを${options.reflexEnabled === true ? '無効にする' : '有効にする'}</span></button>
+          <button id="skillConfirmToggle" type="button" class="secondary" role="menuitemcheckbox" aria-checked="${options.skillConfirmBeforeSend === true}" title="Reflexでskillを選ぶとき、送信前に今回使うskillを追加・解除できます">${COMPOSER_ICONS.review}<span class="composerOverflowLabel">送信前にskillを確認（<span id="skillConfirmStatus">${options.skillConfirmBeforeSend === true ? 'オン' : 'オフ'}</span>）</span></button>
           <button id="favoriteToggle" type="button" class="secondary" role="menuitem" aria-pressed="false" aria-label="後で実施に追加" title="サイドバーの「後で実施」ビューへ追加します。タブを閉じても一覧に残り、クリックで再開できます（Issue #1366）" hidden>${COMPOSER_ICONS.favorite}<span class="composerOverflowLabel">後で実施に追加</span></button>
         </div>
       </div>

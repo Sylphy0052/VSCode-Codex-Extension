@@ -11,6 +11,8 @@ import {
   readChatEndSummaryConfig,
   readNotificationsConfig,
   readReflexEnabled,
+  readSkillSelectConfig,
+  setSkillConfirmBeforeSend,
   readSessionPurposeConfig,
 } from '../config';
 import type { HeadlessProvider } from '../loop/headlessCli';
@@ -1261,6 +1263,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (type === 'ready') {
       if (this.releasesHiddenWebview(entry) && entry.panel?.visible !== true) return;
       entry.webviewReady = true;
+      this.postSkillConfirmation(entry);
       if (this.releasesHiddenWebview(entry)) {
         const forms = entry.chatFormDrafts;
         if (forms !== undefined) {
@@ -1298,6 +1301,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (!entry.inputLock) {
       if (type === 'saveComposerDraft' && typeof data['text'] === 'string') {
         entry.composerDraft = data['text'];
+        return;
+      }
+      if (type === 'setSkillConfirmBeforeSend' && typeof data['enabled'] === 'boolean') {
+        void setSkillConfirmBeforeSend(data['enabled'])
+          .then(() => this.postSkillConfirmation(entry))
+          .catch((error: unknown) =>
+            vscode.window.showErrorMessage(
+              `skillの送信前確認を変更できませんでした: ${String(error)}`,
+            ),
+          );
         return;
       }
       if (type === 'cancelSkillSelection') {
@@ -1431,6 +1444,17 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    */
   protected reflexEnabledFor(entry: TPanel): boolean {
     return entry.reflexOverride ?? readReflexEnabled();
+  }
+
+  private postSkillConfirmation(entry: TPanel): void {
+    void entry.panel?.webview.postMessage({
+      type: 'skillConfirmBeforeSend',
+      enabled: readSkillSelectConfig().confirmBeforeSend,
+    });
+  }
+
+  refreshSkillConfirmation(): void {
+    for (const entry of this.allPanels()) this.postSkillConfirmation(entry);
   }
 
   /**

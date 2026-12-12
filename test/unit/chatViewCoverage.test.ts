@@ -8,7 +8,11 @@ import type { FileSystemPort } from '../../src/session/ports';
 import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMentions';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
 import { ChatViewManager, confirmGenerateAgentsFile, deriveTitle } from '../../src/view/chatView';
-import { readChatLimitAutoResumeEnabled, readReflexEnabled } from '../../src/config';
+import {
+  readChatLimitAutoResumeEnabled,
+  readReflexEnabled,
+  readSkillSelectConfig,
+} from '../../src/config';
 import { STATE_POST_INTERVAL_MS } from '../../src/view/chatShared';
 import type { ChatState } from '../../src/appserver/chatState';
 import * as skillSelection from '../../src/reflex/skillSelect';
@@ -250,6 +254,18 @@ describe('chatView.ts の補完カバレッジ', () => {
       const before = readReflexEnabled();
       await chat.post({ type: 'toggleReflex' });
       expect(readReflexEnabled()).toBe(!before);
+    });
+
+    it('会話下のskill確認設定を送信経路に反映し、実効値をメニューへ返す', async () => {
+      const chat = await openChat();
+      const reflex = readReflexEnabled();
+      for (const enabled of [true, false]) {
+        chat.panel.webview.simulateMessage({ type: 'setSkillConfirmBeforeSend', enabled });
+        await tick();
+        expect(readSkillSelectConfig().confirmBeforeSend).toBe(enabled);
+        expect(sentOfType(chat, 'skillConfirmBeforeSend').at(-1)?.['enabled']).toBe(enabled);
+        expect(readReflexEnabled()).toBe(reflex);
+      }
     });
 
     it('toggleFavorite は例外なく通る', async () => {
