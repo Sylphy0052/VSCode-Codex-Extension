@@ -134,7 +134,7 @@ it('保存先が競合したら上書きせず、成功を通知しない', asyn
   expect(mocks.writeFile).toHaveBeenCalledWith('new.png', Buffer.alloc(4), { flag: 'wx' });
   expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'status' }));
   await content.save(0);
-  expect(post).toHaveBeenLastCalledWith({ type: 'status', text: '保存しました new.png' });
+  expect(post).toHaveBeenLastCalledWith({ type: 'status', text: '「new.png」に保存しました。' });
 });
 
 it('パスの通知や選択の取消では読まず、選択したローカル画像だけを表示する', async () => {
@@ -158,4 +158,25 @@ it('パスの通知や選択の取消では読まず、選択したローカル�
     index: 0,
     url: 'data:image/jpeg;base64,AQID',
   });
+});
+
+it('再開時は過去の失敗をログに残し、進行中の失敗だけを通知する', () => {
+  const post = vi.fn();
+  const content = new ConversationContent(post);
+  const failure = { sessionUpdate: 'tool_call_update', title: 'edit', status: 'failed' };
+  content.update(failure, true);
+  expect(post).toHaveBeenCalledWith({ type: 'chunk', role: 'tool', text: 'edit\nfailed' });
+  expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  content.update(failure);
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+});
+
+it('選択した画像を読み込めない場合は理由を示し、画像を追加しない', async () => {
+  const post = vi.fn();
+  const content = new ConversationContent(post);
+  mocks.open.mockResolvedValueOnce([{ scheme: 'file', fsPath: '/missing.png' }]);
+  mocks.read.mockResolvedValueOnce(undefined);
+  await expect(content.preview('s')).rejects.toThrow('画像を読み込めません');
+  expect(content.imageCount).toBe(0);
+  expect(post).not.toHaveBeenCalled();
 });

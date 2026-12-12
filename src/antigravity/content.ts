@@ -46,7 +46,7 @@ export class ConversationContent {
   private total = 0;
   private readonly tools = new Map<string, string>();
   constructor(private readonly post: (e: Event) => void) {}
-  update(u: Fields) {
+  update(u: Fields, replay = false) {
     const kind = u.sessionUpdate;
     const block = record(u.content);
     if (
@@ -83,7 +83,7 @@ export class ConversationContent {
         const b = record(c.content);
         if (b.type === 'image') this.image(b);
       }
-      if (u.status === 'failed')
+      if (!replay && u.status === 'failed')
         this.post({
           type: 'error',
           text:
@@ -165,6 +165,6 @@ export class ConversationContent {
     if (target.scheme !== 'file' || !target.fsPath.toLowerCase().endsWith('.' + ext))
       throw new Error('保存先には新しい.' + ext + 'ファイルを選んでください。');
     await writeFile(target.fsPath, image.data, { flag: 'wx' });
-    this.post({ type: 'status', text: '保存しました ' + target.fsPath });
+    this.post({ type: 'status', text: '「' + target.fsPath + '」に保存しました。' });
   }
 }

@@ -256,7 +256,8 @@ class Chat implements ActiveComposerTarget {
           this.state.mode = str(u.currentModeId);
           this.post({ type: 'state', state: this.state });
         }
-        this.content.update(u);
+        // 履歴の失敗はログに残し、現在の操作のエラーとしては通知しない。
+        this.content.update(u, !this.state && this.source.kind !== 'new');
       },
       permission: async (p) => {
         const gen = this.generation;
