@@ -13,10 +13,10 @@
  * 引き継ぎ先は、初回プロンプトの `<HANDOFF_REPLAY lineage="…" snapshot="…">` から親の1枚を知る。
  * 初回プロンプト自体は発話として記録しない（replayがreplayされないように）。
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as readline from 'node:readline';
 
 import {
@@ -27,6 +27,11 @@ import {
   isHandoffPromptBody,
   shellQuote,
 } from './handoff';
+import type { BaseChatPanel } from './chatManagerBase';
+import type { ChatState } from '../appserver/chatState';
+import { CHAT_PROMOTED_GUIDANCE } from '../chat/chatPrompts';
+import { DEFAULT_PROS_CONS_INSTRUCTION } from './prosCons';
+import { DEFAULT_TURN_SUMMARY_INSTRUCTION } from './turnSummary';
 import { isCrossWindowText } from '../orchestrator/messaging';
 import { readHandoffIn, readTailText } from './sessionLinks';
 import {
@@ -78,6 +83,10 @@ export type LineageRecord =
       sessionId: string;
       at: string;
       trigger: HandoffTrigger['kind'];
+      /** 親の記録を継げず、ここから保存を再開した。 */
+      parentMissing?: true;
+      /** この境目を含む累計行数。旧版にはない。 */
+      recordCount?: number;
     };
 
 /** 初回プロンプトに埋めた、親の世代の系列ファイルの在処。 */
@@ -119,6 +128,7 @@ export interface TranscriptUtterances {
   items: ExtractedUtterance[];
   /** 引き継ぎで始まったセッションなら、その初回プロンプトにあった親の在処。 */
   parent: LineageRef | undefined;
+  startedByHandoff?: boolean;
   /** transcriptを最後まで読めなかったときの理由。集めた発話は全件ではない。 */
   readError?: string;
 }
@@ -170,7 +180,7 @@ const CLAUDE_SLASH_ARGS = /<command-args>([\s\S]*?)<\/command-args>/u;
 /** Codexが `$skill` の指定に応じて差し込むskill本文。人の発話は直前の別メッセージにある。 */
 const CODEX_INJECTED_SKILL = /^<skill>/u;
 
-/** 自動返信として送った本文か。transcriptの時刻が分からなければ人の発話として扱う。 */
+/** 自動返信として送った本文か。発話を時系列順に1回ずつ照合する。 */
 export type AutoSentMatcher = (text: string, at: string | undefined) => boolean;
 
 const NO_AUTO_SENT: AutoSentMatcher = () => false;
@@ -179,54 +189,143 @@ function hashText(text: string): string {
   return createHash('sha256').update(text.trim(), 'utf8').digest('hex');
 }
 
-function autoSentPath(baseDir: string): string {
-  return join(baseDir, 'handoff', 'auto-sent.jsonl');
+function autoSentPath(baseDir: string, sessionId?: string): string {
+  // 旧版の記録は従来の共有ファイルで照合する。
+  return sessionId
+    ? join(baseDir, 'handoff', 'auto-sent', `${hashText(sessionId)}.jsonl`)
+    : join(baseDir, 'handoff', 'auto-sent.jsonl');
 }
 
 /**
  * 自動返信・ループが送った本文を記録する。transcript上は人の発話と同じ形で残るため、
  * 引き継ぐときにここと突き合わせて `auto` の印を付ける。本文は残さずハッシュだけを残す。
- *
- * 記録できなくても送信は止めない（呼び出し側は待たずに捨ててよい）。
  */
 export async function recordAutoSentPrompt(
   baseDir: string,
   texts: readonly string[],
   now: Date = new Date(),
+  sessionId?: string,
+  pending?: string,
 ): Promise<void> {
   const hashes = [...new Set(texts.filter((t) => t.trim() !== '').map(hashText))];
   if (hashes.length === 0) {
     return;
   }
-  await mkdir(join(baseDir, 'handoff'), { recursive: true, mode: 0o700 });
-  await appendFile(
-    autoSentPath(baseDir),
-    `${JSON.stringify({ at: now.toISOString(), h: hashes })}\n`,
-    { encoding: 'utf8', mode: 0o600 },
-  );
+  const path = autoSentPath(baseDir, sessionId);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await appendFile(path, `${JSON.stringify({ at: now.toISOString(), h: hashes, pending })}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
 }
 
-/** 自動返信の記録を読む。読めなければ何も一致しない判定を返す。 */
+/**
+ * 送信前に記録を確保する。送信失敗・途中終了で確定できなかったものは、
+ * 同文の発話が後で見つかっても自動送信とも本人の依頼とも断定しない。
+ */
+export async function sendRecordedAutoPrompt(
+  baseDir: string | undefined,
+  entry: BaseChatPanel,
+  text: string,
+  autoReply: boolean,
+  send: () => void | Promise<void>,
+): Promise<void> {
+  const sessionId = entry.session.threadId;
+  const loop = entry.loop.getStatus();
+  if (!baseDir || !sessionId || !text.trim()) {
+    throw new Error(
+      '送信記録の保存先、セッションID、本文のいずれかがないため、自動送信を停止しました',
+    );
+  }
+  const id = randomUUID();
+  const body = stripOrchestratorEvents(text).trim();
+  try {
+    await recordAutoSentPrompt(baseDir, [text, body], new Date(), sessionId, id);
+  } catch (error) {
+    throw new Error('送信記録を保存できないため、自動送信を停止しました', { cause: error });
+  }
+  // 記録の保存中に手動送信、停止、タブの破棄があったら送らない。
+  const state = entry.session.getState();
+  if (
+    entry.disposed ||
+    sessionId !== entry.session.threadId ||
+    state.busy ||
+    (autoReply ? !state.autoReply : entry.loop.getStatus() !== loop || entry.loop.isPaused)
+  ) {
+    throw new Error('自動送信の待機中にセッションまたは送信状態が変わりました');
+  }
+  const startedAt = new Date().toISOString();
+  await send();
+  try {
+    await appendFile(
+      autoSentPath(baseDir, sessionId),
+      JSON.stringify({ sent: id, startedAt }) + '\n',
+      {
+        encoding: 'utf8',
+        mode: 0o600,
+      },
+    );
+  } catch (error) {
+    throw new Error('送信済みですが記録を確定できません。以後の自動送信を停止しました', {
+      cause: error,
+    });
+  }
+}
+
+/** 未作成以外は上位へ伝え、自動返信を本人の依頼と誤認させない。 */
+async function readAutoSentLog(path: string, scoped = false): Promise<string> {
+  try {
+    const raw = await readFile(path, 'utf8');
+    if (scoped && !raw.trim()) throw new Error('セッションの自動送信記録が空です');
+    return raw;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return '';
+    }
+    throw error;
+  }
+}
+
 export async function loadAutoSentMatcher(
   baseDir: string,
   now: Date = new Date(),
+  sessionId?: string,
 ): Promise<AutoSentMatcher> {
-  let raw: string;
-  try {
-    raw = await readFile(autoSentPath(baseDir), 'utf8');
-  } catch {
-    return NO_AUTO_SENT;
-  }
-  const sentAt = new Map<string, number[]>();
+  const shared = await readAutoSentLog(autoSentPath(baseDir));
+  const scoped = sessionId ? await readAutoSentLog(autoSentPath(baseDir, sessionId), true) : '';
+  type Send = { at: number; used: boolean; confirmed: boolean };
+  const sentAt = new Map<string, Send[]>();
+  const pending = new Map<string, Send>();
   const keptLines: string[] = [];
   let dropped = false;
-  const cutoff = now.getTime() - 2 * AUTO_SENT_WINDOW_MS;
-  for (const line of raw.split('\n')) {
+  // セッションの全期間を照合する。15分の許容は発話と送信の時刻差だけに使う。
+  const cutoff = sessionId ? -Infinity : now.getTime() - 2 * AUTO_SENT_WINDOW_MS;
+  for (const line of `${shared}\n${scoped}`.split('\n')) {
+    if (!line.trim()) continue;
     const entry = parseLine(line);
+    const sent = entry?.['sent'];
+    if (typeof sent === 'string') {
+      const send = pending.get(sent);
+      const startedAt = Date.parse(str(entry?.['startedAt']) ?? '');
+      if (!send || Number.isNaN(startedAt) || startedAt < send.at)
+        throw new Error('自動送信の確定記録が不正です');
+      send.at = startedAt;
+      send.confirmed = true;
+      pending.delete(sent);
+      continue;
+    }
     const at = Date.parse(str(entry?.['at']) ?? '');
     const hashes = entry?.['h'];
-    if (Number.isNaN(at) || !Array.isArray(hashes)) {
-      dropped = dropped || line.trim() !== '';
+    const id = entry?.['pending'];
+    if (
+      Number.isNaN(at) ||
+      !Array.isArray(hashes) ||
+      hashes.length === 0 ||
+      !hashes.every((h) => typeof h === 'string' && /^[0-9a-f]{64}$/u.test(h)) ||
+      (id !== undefined && (typeof id !== 'string' || !id || pending.has(id)))
+    ) {
+      if (sessionId) throw new Error('自動送信の記録に読めない行があります');
+      dropped = true;
       continue;
     }
     if (at < cutoff) {
@@ -234,14 +333,19 @@ export async function loadAutoSentMatcher(
       dropped = true;
       continue;
     }
-    keptLines.push(line);
+    if (!sessionId) {
+      keptLines.push(line);
+    }
+    // 変換前後のハッシュは同じ1件を指す。どちらかが一致したら両方を消費する。
+    const send = { at, used: false, confirmed: id === undefined };
+    if (typeof id === 'string') pending.set(id, send);
     for (const h of hashes) {
-      if (typeof h === 'string') {
-        sentAt.set(h, [...(sentAt.get(h) ?? []), at]);
-      }
+      const list = sentAt.get(h) ?? [];
+      list.push(send);
+      sentAt.set(h, list);
     }
   }
-  if (dropped) {
+  if (!sessionId && dropped) {
     // 書き戻せなくても判定には影響しない。次の読み込みでもう一度試す
     try {
       const tmp = `${autoSentPath(baseDir)}.tmp`;
@@ -260,7 +364,16 @@ export async function loadAutoSentMatcher(
       return false;
     }
     const t = Date.parse(at ?? '');
-    return !Number.isNaN(t) && times.some((s) => Math.abs(s - t) <= AUTO_SENT_WINDOW_MS);
+    if (Number.isNaN(t)) {
+      if (sessionId) throw new Error('自動送信と同文の発話に時刻がありません');
+      return false;
+    }
+    // 記録より前の本人の発話は対象外。1回の送信で後続の同文まで除外しない。
+    const match = times.find((s) => !s.used && s.at <= t && t - s.at <= AUTO_SENT_WINDOW_MS);
+    if (!match) return false;
+    if (!match.confirmed) throw new Error('自動送信の成否を確認できません');
+    match.used = true;
+    return true;
   };
 }
 
@@ -275,7 +388,7 @@ export function parseLineageRef(text: string): LineageRef | undefined {
 
 /** transcriptを1行ずつ取り込み、最後に発話を返す。 */
 interface UtteranceCollector {
-  push(line: string): void;
+  push(line: string, strict?: boolean): void;
   result(): TranscriptUtterances;
 }
 
@@ -288,6 +401,7 @@ function createAccumulator(isAutoSent: AutoSentMatcher) {
   const items: ExtractedUtterance[] = [];
   let pending: ExtractedUtterance | undefined;
   let parent: LineageRef | undefined;
+  let startedByHandoff = false;
   return {
     assistant(text: string, at: string | undefined): void {
       const trimmed = text.trim();
@@ -300,19 +414,17 @@ function createAccumulator(isAutoSent: AutoSentMatcher) {
           : { ...pending, at, text: `${pending.text}\n\n${trimmed}` };
     },
     user(text: string, at: string | undefined, auto: boolean): void {
-      if (text.startsWith(HANDOFF_PROMPT_HEAD)) {
-        // 引き継ぎで拡張が組み立てた初回プロンプト。発話として記録せず、親の在処だけ読む
-        parent ??= parseLineageRef(text);
+      const pointer = text.startsWith(HANDOFF_PROMPT_HEAD);
+      if (pointer || isHandoffPromptBody(text)) {
+        // 本文だけの引き継ぎには親の印がない。後で親子関係の記録から補う。
+        if (items.length === 0) {
+          startedByHandoff = true;
+          if (pointer) parent ??= parseLineageRef(text);
+        }
         pending = undefined;
         return;
       }
-      if (isHandoffPromptBody(text)) {
-        // handoffプロンプトの本文だけを渡した初回プロンプト（Issue #1950）。親の在処は載らないため
-        // 系列はここで切れ、引き継ぎ元が作ったreplayは使われない。ポインタ文へ戻る試行が
-        // replayの在処を使うので、引き継ぎ元はreplayの準備を省かない
-        pending = undefined;
-        return;
-      }
+      if (items.length === 0 && MILESTONE_PROMPT.test(text.trim())) startedByHandoff = true;
       const body = stripOrchestratorEvents(text).trim();
       if (body === '') {
         return;
@@ -321,10 +433,10 @@ function createAccumulator(isAutoSent: AutoSentMatcher) {
         items.push(pending);
         pending = undefined;
       }
-      items.push({ role: 'user', at, text: detach(body), auto: auto || isAutoSent(body, at) });
+      items.push({ role: 'user', at, text: detach(body), auto: isAutoSent(body, at) || auto });
     },
     result(): TranscriptUtterances {
-      return { items, parent };
+      return { items, parent, startedByHandoff };
     },
   };
 }
@@ -336,6 +448,12 @@ function claudeSlashCommand(text: string): string | undefined {
   return name === undefined || name === '' || args === undefined || args === ''
     ? undefined
     : `${name} ${args}`;
+}
+
+function transcriptEntry(line: string, strict: boolean): JsonObject | undefined {
+  const entry = parseLine(line);
+  if (strict && line.trim() && !entry) throw new Error('発話履歴に読めない行があります');
+  return entry;
 }
 
 function createClaudeUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceCollector {
@@ -359,8 +477,8 @@ function createClaudeUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceC
   };
 
   return {
-    push(line: string): void {
-      const entry = parseLine(line);
+    push(line: string, strict = false): void {
+      const entry = transcriptEntry(line, strict);
       if (entry === undefined || entry['isSidechain'] === true) {
         return;
       }
@@ -396,8 +514,8 @@ function createClaudeUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceC
 function createCodexUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceCollector {
   const acc = createAccumulator(isAutoSent);
   return {
-    push(line: string): void {
-      const entry = parseLine(line);
+    push(line: string, strict = false): void {
+      const entry = transcriptEntry(line, strict);
       const payload = entry?.['payload'];
       if (
         entry === undefined ||
@@ -438,6 +556,7 @@ export async function readTranscriptUtterances(
   provider: HandoffProvider,
   transcriptPath: string,
   isAutoSent: AutoSentMatcher = NO_AUTO_SENT,
+  strict = false,
 ): Promise<TranscriptUtterances> {
   const collector = createUtteranceCollector(provider, isAutoSent);
   let readError: string | undefined;
@@ -445,7 +564,7 @@ export async function readTranscriptUtterances(
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
   try {
     for await (const line of rl) {
-      collector.push(line);
+      collector.push(line, strict);
     }
   } catch (e) {
     readError = e instanceof Error ? e.message : String(e);
@@ -465,7 +584,12 @@ function idNumber(id: string): number {
 export function appendGeneration(
   parent: readonly LineageRecord[],
   items: readonly ExtractedUtterance[],
-  source: { sessionId: string; trigger: HandoffTrigger['kind']; createdAt: Date },
+  source: {
+    sessionId: string;
+    trigger: HandoffTrigger['kind'];
+    createdAt: Date;
+    parentMissing?: boolean;
+  },
 ): LineageRecord[] {
   let gen = 0;
   let lastU = 0;
@@ -514,6 +638,8 @@ export function appendGeneration(
     sessionId: source.sessionId,
     at: source.createdAt.toISOString(),
     trigger: source.trigger,
+    recordCount: records.length + 1,
+    ...(source.parentMissing ? { parentMissing: true as const } : {}),
   });
   return records;
 }
@@ -551,25 +677,77 @@ export function lineageSnapshotPath(baseDir: string, ref: LineageRef): string {
   return join(baseDir, 'handoff', 'lineage', ref.lineageId, `${ref.snapshot}.jsonl`);
 }
 
-/** 系列ファイルを読む。無い・読めないときは `undefined`。形の合わない行は捨てる。 */
+/** 系列ファイルを読む。無い・読めないときは `undefined`。年表だけは形の合わない行を飛ばして表示する。 */
 export async function readLineageSnapshot(
   baseDir: string,
   ref: LineageRef,
+  purpose: 'recall' | 'inherit' = 'recall',
 ): Promise<LineageRecord[] | undefined> {
-  let raw: string;
-  try {
-    raw = await readTailText(lineageSnapshotPath(baseDir, ref));
-  } catch {
-    return undefined;
-  }
+  const path = lineageSnapshotPath(baseDir, ref);
   const records: LineageRecord[] = [];
-  for (const line of raw.split('\n')) {
+  const collect = (line: string): void => {
     const value = parseLine(line);
     if (isLineageRecord(value)) {
       records.push(value);
+    } else if (purpose === 'inherit' && line.trim()) {
+      throw new Error('系列ファイルに読めない行があります');
+    }
+  };
+  try {
+    if (purpose === 'recall') {
+      (await readTailText(path)).split('\n').forEach(collect);
+    } else {
+      // 年表の表示上限を継承に適用すると、古い発話が次世代から失われる。
+      const stream = createReadStream(path, { encoding: 'utf8' });
+      const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      try {
+        for await (const line of lines) {
+          collect(line);
+        }
+      } finally {
+        lines.close();
+        stream.destroy();
+      }
+    }
+    if (purpose === 'inherit' && !completeLineage(records, ref.snapshot)) {
+      return undefined;
+    }
+    return records;
+  } catch {
+    return undefined;
+  }
+}
+
+// 途中の行や末尾が丸ごと欠けた場合も、既存の発話IDを再利用しない。
+function completeLineage(records: readonly LineageRecord[], snapshot: string): boolean {
+  let gen = 1;
+  let users = 0;
+  let assistants = 0;
+  for (const [i, record] of records.entries()) {
+    if (record.gen !== gen || typeof record.sessionId !== 'string' || !record.sessionId)
+      return false;
+    if (record.kind === 'handoff') {
+      if (record.recordCount !== undefined && record.recordCount !== i + 1) return false;
+      if (!record.at || Number.isNaN(Date.parse(record.at))) return false;
+      gen++;
+    } else if (record.kind === 'user') {
+      if (record.id !== `U${++users}`) return false;
+    } else if (record.id !== `A${++assistants}`) {
+      return false;
     }
   }
-  return records;
+  // 前世代の境目で丸ごと切れたファイルも、参照先のセッションと生成時刻が違えば検出できる。
+  const last = records.at(-1);
+  return (
+    last?.kind === 'handoff' &&
+    handoffPointerFileName(last.sessionId, new Date(last.at)) === `${snapshot}.md`
+  );
+}
+
+function* snapshotLines(records: readonly LineageRecord[]): Generator<string> {
+  for (const record of records) {
+    yield JSON.stringify(record) + '\n';
+  }
 }
 
 const TRIGGER_LABEL: Record<HandoffTrigger['kind'], string> = {
@@ -755,18 +933,71 @@ function renderLineageMarker(ref: LineageRef, snapshotPath: string): string {
 /** 節目の開始文は過去の系列でも人の発話として記録されていることがある。 */
 const MILESTONE_PROMPT = /^前提: cwd=.+\r?\n次: .+(?:\r?\nmodel\/effort: .+)?$/u;
 
-function latestHumanRequest(records: readonly LineageRecord[]): string | undefined {
+// 短い返答が続いても、元の依頼や制約を押し出さない。
+const CONTINUATION =
+  /^(?:続けて|続きを?|次へ?|進めて|お願い(?:します)?|はい|了解|ok|continue|keep going)[。！!\s]*$/iu;
+
+// 空行の後にも本人の制約があり得るため、既知の定型文だけを末尾から外して判定する。
+function recentRequests(messages: Iterable<string>, instructions: readonly string[]): string[] {
+  const suffixes = [
+    ...instructions.map((text) => text.trim().replace(/\r\n/gu, '\n')),
+    DEFAULT_TURN_SUMMARY_INSTRUCTION,
+    DEFAULT_PROS_CONS_INSTRUCTION,
+    CHAT_PROMOTED_GUIDANCE.join('\n'),
+  ];
+  const requests: string[] = [];
+  const seen = new Set<string>();
+  for (const text of messages) {
+    if (!text || MILESTONE_PROMPT.test(text)) continue;
+    let body = text.replace(/\r\n/gu, '\n');
+    for (const suffix of suffixes) {
+      if (suffix && body.endsWith(`\n\n${suffix}`)) {
+        body = body.slice(0, -suffix.length).trimEnd();
+      }
+    }
+    if (seen.has(body) || (requests.length > 0 && CONTINUATION.test(body))) continue;
+    seen.add(body);
+    requests.push(text);
+    const firstParagraph = body.split('\n\n', 1)[0] ?? body;
+    if (requests.length === 3 || (requests.length === 1 && firstParagraph.length > 32)) break;
+  }
+  return requests;
+}
+
+function* humanMessages(records: readonly LineageRecord[]): Generator<string> {
   for (let i = records.length - 1; i >= 0; i--) {
     const record = records[i];
-    if (
-      record?.kind === 'user' &&
-      effectiveSource(record) === 'human' &&
-      !MILESTONE_PROMPT.test(record.text)
-    ) {
-      return record.text;
+    if (record?.kind === 'user' && effectiveSource(record) === 'human') {
+      yield record.text.trim();
     }
   }
-  return undefined;
+}
+
+/** 系列の読み書きが失敗したときだけ使う。画面上では送信者を確定できない。 */
+function* screenMessages(state: ChatState): Generator<string> {
+  for (let i = state.items.length - 1; i >= 0; i--) {
+    const item = state.items[i];
+    if (item?.kind !== 'userMessage') continue;
+    const text = stripOrchestratorEvents(item.text.trim()).trim();
+    if (
+      !text.startsWith(HANDOFF_PROMPT_HEAD) &&
+      !isHandoffPromptBody(text) &&
+      !isCrossWindowText(text) &&
+      !CLAUDE_INTERRUPTED.test(text) &&
+      !CLAUDE_INJECTED_USER_TEXT.test(text) &&
+      !CODEX_INJECTED_USER_TEXT.test(text) &&
+      !CODEX_INJECTED_SKILL.test(text)
+    ) {
+      yield text;
+    }
+  }
+}
+
+export function screenRequestCandidates(
+  state: ChatState,
+  instructions: readonly string[],
+): string[] {
+  return recentRequests(screenMessages(state), instructions);
 }
 
 export interface HandoffReplay {
@@ -774,8 +1005,8 @@ export interface HandoffReplay {
   text: string;
   /** replayの本文を載せない初回プロンプトに付ける、系列の在処だけの印。 */
   marker: string;
-  /** 自動返信と他セッションの発言を除いた直近の依頼。 */
-  latestRequest: string | undefined;
+  /** 本人の発話を新しい順に並べる。親が欠けているときは未確認の画面表示から補う。 */
+  requests: readonly string[] | undefined;
   ref: LineageRef;
   /** 系列全体のユーザー発話の件数。0件なら確認一覧を求めない。 */
   userCount: number;
@@ -787,6 +1018,7 @@ export interface PrepareReplayInput {
   transcriptPath: string;
   trigger: HandoffTrigger;
   createdAt: Date;
+  instructions?: readonly string[];
 }
 
 function newLineageId(createdAt: Date): string {
@@ -807,11 +1039,13 @@ export async function prepareHandoffReplay(
   logWarn: (message: string) => void,
 ): Promise<HandoffReplay | undefined> {
   try {
-    const isAutoSent = await loadAutoSentMatcher(baseDir);
+    const manual = input.trigger.kind === 'manual';
+    const isAutoSent = await loadAutoSentMatcher(baseDir, input.createdAt, input.sessionId);
     const extracted = await readTranscriptUtterances(
       input.provider,
       input.transcriptPath,
       isAutoSent,
+      !manual,
     );
     if (extracted.readError !== undefined) {
       // 途中までの発話を「全件」として渡すと、落ちた指示が無かったことになる
@@ -821,30 +1055,29 @@ export async function prepareHandoffReplay(
       return undefined;
     }
     let parent = extracted.parent;
-    let parentRecords =
-      parent === undefined ? undefined : await readLineageSnapshot(baseDir, parent);
+    let expectedParent = extracted.startedByHandoff === true;
     if (parent === undefined) {
-      // handoff本文だけの引き継ぎで受けたセッションは、transcriptに親の印が無い。自分の
-      // つながり記録（handoffIn）から親のsnapshotを引いて系列を継ぐ（Issue #2372）。
-      // 読めなければ今どおり新規に採番する
-      const inherited = await readHandoffIn(baseDir, input.sessionId);
+      // 本文だけで始まったセッションにも、親子関係の記録から同じ継承条件を適用する。
+      const inherited = await readHandoffIn(
+        baseDir,
+        input.sessionId,
+        manual ? 'recall' : 'inherit',
+      );
+      expectedParent ||= inherited !== undefined;
       if (
-        inherited?.lineageId !== undefined &&
-        inherited.snapshot !== undefined &&
-        // パスの部品になるので、囲いと同じ字種だけを受ける
+        inherited?.lineageId &&
+        inherited.snapshot &&
         SAFE_REF_PART.test(inherited.lineageId) &&
         SAFE_REF_PART.test(inherited.snapshot)
       ) {
-        const candidate: LineageRef = {
-          lineageId: inherited.lineageId,
-          snapshot: inherited.snapshot,
-        };
-        const records = await readLineageSnapshot(baseDir, candidate);
-        if (records !== undefined) {
-          parent = candidate;
-          parentRecords = records;
-        }
+        parent = { lineageId: inherited.lineageId, snapshot: inherited.snapshot };
       }
+    }
+    const parentRecords = parent && (await readLineageSnapshot(baseDir, parent, 'inherit'));
+    const parentMissing = (expectedParent || parent !== undefined) && parentRecords === undefined;
+    if (parentMissing) {
+      if (!manual) logWarn('親の系列が不完全なため、欠落を記録し、この世代から保存を再開します');
+      if (!manual || !extracted.parent) parent = undefined;
     }
     const ref: LineageRef = {
       lineageId: parent?.lineageId ?? newLineageId(input.createdAt),
@@ -855,6 +1088,7 @@ export async function prepareHandoffReplay(
       sessionId: input.sessionId,
       trigger: input.trigger.kind,
       createdAt: input.createdAt,
+      parentMissing,
     });
     const snapshotPath = lineageSnapshotPath(baseDir, ref);
     await mkdir(join(baseDir, 'handoff', 'lineage', ref.lineageId), {
@@ -863,25 +1097,32 @@ export async function prepareHandoffReplay(
     });
     // 書きかけで止まった1枚を親として読まないよう、書き終えてから名前を付ける
     const tmpPath = `${snapshotPath}.tmp`;
-    await writeFile(tmpPath, records.map((r) => JSON.stringify(r)).join('\n') + '\n', {
+    await writeFile(tmpPath, snapshotLines(records), {
       encoding: 'utf8',
       mode: 0o600,
     });
     await rename(tmpPath, snapshotPath);
-    const parentMissing = parent !== undefined && parentRecords === undefined;
-    const manual = input.trigger.kind === 'manual';
+    const hasGap = records.some((r) => r.kind === 'handoff' && r.parentMissing);
     const marker = manual
       ? renderLineageMarker(ref, snapshotPath)
       : [
           `<${REPLAY_TAG} lineage="${ref.lineageId}" snapshot="${ref.snapshot}">`,
           `不足時のみ検索する系列記録: ${snapshotPath}`,
-          ...(parentMissing ? ['前の世代の系列ファイルが読めなかった。'] : []),
+          ...(hasGap
+            ? ['一部の世代の記録が欠落している。過去の依頼と制約を確認してから進める。']
+            : []),
           `</${REPLAY_TAG}>`,
         ].join('\n');
     return {
-      text: manual ? renderLineageReplay({ ref, records, snapshotPath, parentMissing }) : marker,
+      text: manual
+        ? renderLineageReplay({ ref, records, snapshotPath, parentMissing: hasGap })
+        : marker,
       marker,
-      latestRequest: manual ? undefined : latestHumanRequest(records),
+      requests: manual
+        ? []
+        : parentMissing
+          ? undefined
+          : recentRequests(humanMessages(records), input.instructions ?? []),
       ref,
       userCount: records.filter((r) => r.kind === 'user').length,
     };

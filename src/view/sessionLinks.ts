@@ -338,7 +338,30 @@ export async function recordHandoffLinks(baseDir: string, input: HandoffLinkInpu
 export async function readHandoffIn(
   baseDir: string,
   sessionId: string,
+  purpose: 'recall' | 'inherit' = 'recall',
 ): Promise<HandoffInLink | undefined> {
+  // 親の記録は先頭付近にある。継承時だけ年表の読み取り上限を外す。
+  if (purpose === 'inherit') {
+    const path = sessionLinksPath(baseDir, sessionId);
+    if (path === undefined) return undefined;
+    const file = await open(path, 'r').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (!file) return undefined;
+    let parent: HandoffInLink | undefined;
+    try {
+      for await (const line of file.readLines()) {
+        if (!line.trim()) continue;
+        const record = parseLine(line);
+        if (!record) throw new Error('親子関係の記録に読めない行があります');
+        if (record.kind === 'handoffIn') parent = record;
+      }
+      return parent;
+    } finally {
+      await file.close();
+    }
+  }
   const records = await readSessionLinks(baseDir, sessionId);
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
