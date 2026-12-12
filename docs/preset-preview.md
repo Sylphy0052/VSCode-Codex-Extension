@@ -23,7 +23,17 @@ Mission Controlで「新規セッション」を開き、プリセットを選�
 | 実機・Codex 0.177.3       | model/listの既定gpt-6.3-astra、effortにinvalid、承認にnever、sandboxにdanger-full-access。拡張はuntrustedとread-only | [thread/startとthread/resume](../src/appserver/chatSession.ts)の応答は同じスレッドでgpt-6.3-astra、untrusted、readOnly。1ターン完了。無効なeffortは送らず、サーバーの応答はmedium                                                                                                  | 開始、送信、再開を確認 |
 | 実機・Antigravity 1.5.30  | agy acpでinitializeだけを送り、session/newは呼ばない                                                                 | [初期化](../src/antigravity/acp.ts)でACP v1とsessionCapabilitiesのresume、close、load、list、additionalDirectories、forkを確認。モデル・モードの現在値と選択肢は含まれない                                                                                                         | 保留。合格に含めない   |
 
-Antigravityの[既存処理](../src/antigravity/chat.ts)はsession/newの応答からcurrentModelId、currentModeId、availableModels、availableModesを読む。agy help acpにもモデルとモードの事前指定はない。effort、承認、sandboxのセッション実効値も初期化応答からは確定できない。セッションを作らずに取得できるようになり、公開設定の拡張が承認された段階で再開する。
+### Antigravityの起動前と実セッションの比較（S9・S10）
+
+受入基準3は保留。起動前に取得できたのはCLIのモデル候補までで、どの値が選ばれるかは確定できなかった。[公開設定](../package.json)の`agent.sessionPresets`と[プリセットの解析処理](../src/sessionPresets.ts)が受け付ける接続先はCodexとClaude Codeに限られる。
+
+追加調査では拡張のプレビューとは別に、空の作業フォルダーで実機のagy 1.5.30を使った。[cliModelsとAcp](../src/antigravity/acp.ts)で`agy models`を実行してからACP v1で`session/new`を1回呼んだ。MCPサーバーは指定せず、設定変更もプロンプト送信もしていない。
+
+- 起動前の`agy models`と、[既存のチャット画面](../src/antigravity/chat.ts)が読む`models.availableModels`のモデルIDは今回の20件すべてが一致した。`agy models`には現在値の表示がなかった。
+- 作成時の`models.currentModelId`は`gemini-4-neon-high`、`modes.currentModeId`は`default`だった。同じ応答の`configOptions`では`model`が8候補中の`gemini-4-neon`、`thought_level`が4候補中の`high`、`mode`が4候補中の`default`だった。モデルIDの末尾から推論の深さを推定していない。
+- [AntigravityのACP仕様](https://antigravity.google/docs/ide/extensions/acp/)にあるこの3項目は、[ACP v1のセッション作成時に返る設定](https://agentclientprotocol.com/protocol/v1/session-config-options)に含まれていた。承認方針とsandboxの実効値はこの3項目からは確認できない。[CLIの設定](https://antigravity.google/docs/cli/reference/)にある既定値も、環境やアカウントによって適用条件が変わる。
+
+プリセット選択時に会話は作らない。セッションを作らずに対象の実効値を取得でき、公開設定の拡張が承認された段階で再開する。
 
 ### 検証で分かった制約
 
