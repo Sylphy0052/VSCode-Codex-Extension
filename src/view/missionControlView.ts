@@ -4,7 +4,8 @@ import type { ConversationTarget } from '../provider/conversation';
 import type { GitChangeController, GitSession } from './missionControlGitChange';
 import { GitCountsTracker } from './missionControlGitCounts';
 import type { Logger } from '../log';
-import { formatSessionTarget } from '../orchestrator/sessionBridge';
+import { ProviderHealth } from './providerHealth';
+import { formatSessionTarget, isSessionProvider } from '../orchestrator/sessionBridge';
 import type {
   McHandoffListing,
   McHandoffQuery,
@@ -162,6 +163,8 @@ const MAX_WORK_UNIT_DAYS = 3650;
 export class MissionControlViewManager implements vscode.Disposable {
   static readonly viewType = 'agent.missionControl';
   private panel: vscode.WebviewPanel | undefined;
+  private readonly health = new ProviderHealth();
+  private healthGeneration = 0;
   readonly conversations = new MissionControlConversations(
     (view) => {
       void this.panel?.webview.postMessage(view);
@@ -399,6 +402,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.conversations.receive(m);
         return;
       case 'ready':
+        this.healthGeneration++;
         this.host?.gitScreen?.controller.cancel();
         this.watched = undefined;
         this.conversations.reset();
@@ -462,6 +466,24 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'deleteFilter':
         this.handleSettings(m);
         return;
+      case 'providerHealth': {
+        const { seq, sourceId, refresh } = m;
+        if (
+          typeof seq !== 'number' ||
+          !Number.isSafeInteger(seq) ||
+          !isSessionProvider(sourceId) ||
+          typeof refresh !== 'boolean'
+        )
+          return;
+        const panel = this.panel;
+        const generation = this.healthGeneration;
+        void this.health.providerHealth(sourceId, refresh).then((providerHealth) => {
+          if (this.panel === panel && generation === this.healthGeneration) {
+            this.postReply(seq, { ok: true, providerHealth });
+          }
+        });
+        return;
+      }
       case 'usageHistory':
         this.handleUsageHistory(m);
         return;

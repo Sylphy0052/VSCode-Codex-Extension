@@ -16,6 +16,17 @@ import type {
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 
+export interface McProviderHealth {
+  sourceId: SessionProvider;
+  officialUrl: string | undefined;
+  /** 直近の取得試行、最終成功、提供元での更新の各時刻（ミリ秒）。 */
+  fetchedAt?: number;
+  observedAt?: number;
+  updatedAt?: number;
+  incident?: 'none' | 'minor' | 'major' | 'critical' | 'maintenance';
+  fetchError?: 'auth' | 'http' | 'time' | 'format' | 'timeout' | 'network' | 'noSource' | 'stale';
+}
+
 export interface McChatUsageRow {
   kind: 'main' | 'aux';
   /** 空文字は会話または補助処理全体。 */
@@ -901,6 +912,7 @@ export type McHostMessage =
       paths?: string[] | undefined;
       /** `usageHistory`の応答（Issue #2176）。 */
       usageHistory?: McUsageHistory | undefined;
+      providerHealth?: McProviderHealth | undefined;
     }
   | {
       /** 詳細で選択中のセッションの直近のやり取り（ライブtail。Issue #2137の3）。 */
@@ -1100,5 +1112,11 @@ export type McWebviewMessage =
   | { type: 'saveFilter'; seq: number; name: string; filter: McFilterSpec }
   /** 保存した絞り込みを消す。 */
   | { type: 'deleteFilter'; seq: number; name: string }
+  | {
+      type: 'providerHealth';
+      seq: number;
+      sourceId: McProviderHealth['sourceId'];
+      refresh: boolean;
+    }
   /** 作業履歴から利用枠の推移を組ませる（Issue #2176）。応答は`reply`の`usageHistory`。 */
   | { type: 'usageHistory'; seq: number };
