@@ -2148,10 +2148,10 @@ Codex TUIの `/btw` は「本流の会話を汚さずに、ephemeralなforkで�
 
 #### 実装
 
-- `src/codex/sideQuestion.ts`: `buildSideQuestionForkParams(threadId)` が `{ threadId, ephemeral: true }` を組み立てる（純粋関数）。`lastTurnId` は指定しない。分岐が過去の特定ターンを指す運用なのに対し、脇道の質問は「今の文脈まで」を引き継ぐため
-- `src/appserver/chatSession.ts`: `resume()` と `loadForkedThread(result)` の共通部分を `applyThreadSnapshot` へ切り出した。`loadForkedThread` はfork応答（`thread/resume` と同じ形）を通信なしでそのままこの画面の状態にする。`thread/resume` が使えない（前述の実測）ため専用の経路にした
+- `src/codex/sideQuestion.ts`: `buildSideQuestionForkParams(threadId)` が `{ threadId, ephemeral: true, excludeTurns: true }` を組み立てる。CLI 0.177.3ではページ単位の履歴を一時分岐する際に`excludeTurns: true`が必要になる。`lastTurnId` は指定しない。分岐が過去の特定ターンを指す運用なのに対し、脇道の質問は「今の文脈まで」を引き継ぐため
+- `src/appserver/chatSession.ts`: `resume()` と `loadForkedThread` は `applyThreadSnapshot` を共有する。分岐先のモデルにはCLIが本流の文脈を引き継ぐ。応答に履歴がない場合、脇道のタブには分岐要求時の利用者とCodexの発言を表示する。表示用の履歴は再送しない。一時スレッドでは`thread/turns/list`が使えない（CLI 0.177.3で確認）
 - `src/provider/pseudoCommands.ts`: 既存の擬似コマンド（`/compact`）に `/btw <質問>` を追加。`PseudoAction` に `sideQuestion` を追加し、`trimmedArgsOrUndefined` で引数（質問文）の有無を判定する。組込コマンドがapp-serverに存在しない事情は §9.8 と同じ
-- `src/view/chatView.ts`: `runPseudoCommand` に `sideQuestion` の分岐を追加。質問が空なら送らずエラーを出す。`startSideQuestion` が実際の流れを持つ: 現在のスレッドを `buildSideQuestionForkParams` でephemeral fork → 新しい `ChatPanel`（見出し「脇道」）を作り `loadForkedThread` で会話を差し込む → その画面へ質問を送る。元のスレッド（呼び出し元の `entry`）の状態には一切触れないため、本流の会話は汚れない
+- `src/view/chatView.ts`: `runPseudoCommand` に `sideQuestion` の分岐を追加。質問が空なら送らずエラーを出す。`startSideQuestion` が実際の流れを持つ: 現在のスレッドを `buildSideQuestionForkParams` でephemeral fork → 新しい `ChatPanel`（見出し「脇道」）を作り `loadForkedThread` で会話を差し込む → その画面へ質問を送る。新しい脇道のタブでは自動引き継ぎをオフにしておく。元のスレッド（呼び出し元の `entry`）の状態には一切触れないため、本流の会話は汚れない
 - タブの復元: 脇道のタブはephemeralで `thread/resume` が使えないため、既存の「復元できないパネルは残さず閉じる」（§9.5「タブ復元」）がそのまま働く。専用の分岐は追加していない（ウィンドウ再読み込み後、`thread/resume` が失敗してパネルが閉じる）
 
 ### 14.28 サブエージェントの状況表示と履歴の親子関係（issue #34、design.mdのTP-55）

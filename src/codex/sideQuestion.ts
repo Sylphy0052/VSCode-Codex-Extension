@@ -30,5 +30,7 @@
  * 全体を引き継ぐ。
  */
 export function buildSideQuestionForkParams(threadId: string): Record<string, unknown> {
-  return { threadId, ephemeral: true };
+  // CLI 0.177.3ではページ単位の履歴を一時分岐するときに必須。省くのは応答の履歴だけで、
+  // 分岐先のモデルには本流の文脈が引き継がれる。
+  return { threadId, ephemeral: true, excludeTurns: true };
 }

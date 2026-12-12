@@ -421,26 +421,34 @@ export class ChatSession {
    * ephemeralスレッドは `thread/resume` で読み直せない（実測: CLI 0.147.0。
    * ロールアウトファイルが存在しないため `no rollout found for thread id ...` で
    * 拒否される。`Thread.path` が `null` になっているのと符合する。詳細は
-   * `codex/sideQuestion.ts` のコメント参照）。fork応答自体が `thread/resume` と
-   * 同じ形（`thread` に加えて `approvalPolicy` / `sandbox` 等がルートに乗る）で
-   * 完全な `turns` を持っているため、通信を増やさずそのままこの画面の初期状態にする。
+   * `codex/sideQuestion.ts` のコメント参照）。CLI 0.177.3では一時スレッドの
+   * `thread/turns/list`も使えない。応答に履歴がなければ本流の発言だけを表示し、
+   * 実行中のコマンドやレビュー状態は引き継がない。
    *
    * 呼び出し元（`ChatViewManager`）は、この画面用に新しく作った `ChatSession` へ
    * fork応答をそのまま渡す。元のスレッドの状態には一切触れない。
    */
-  loadForkedThread(result: unknown): string {
+  loadForkedThread(result: unknown, sourceItems: ChatState['items'] = []): string {
     const threadId = readThreadId(result);
     if (threadId === undefined) {
       throw new Error('脇道のスレッドidを読み取れませんでした');
     }
-    this.applyThreadSnapshot(threadId, result);
+    const items = readInitialItems(result);
+    const history =
+      items.length > 0
+        ? items
+        : sourceItems.filter((item) => item.kind === 'userMessage' || item.kind === 'agentMessage');
+    this.applyThreadSnapshot(threadId, result, history);
     return threadId;
   }
 
   /** `thread/resume` / ephemeralな `thread/fork` の応答を、この画面の状態へ適用する。 */
-  private applyThreadSnapshot(threadId: string, result: unknown): void {
+  private applyThreadSnapshot(
+    threadId: string,
+    result: unknown,
+    items = readInitialItems(result),
+  ): void {
     this.baseline = readTurnPolicy(result);
-    const items = readInitialItems(result);
     this.update({
       ...this.state,
       threadId,

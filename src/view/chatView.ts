@@ -4484,6 +4484,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
 
+    const sourceItems = entry.session.getState().items;
     const response = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: '脇道の質問を準備しています…' },
       () => this.connection.request('thread/fork', buildSideQuestionForkParams(threadId)),
@@ -4494,14 +4495,17 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       SIDE_QUESTION_TAB_TITLE,
       false,
       entry.taskConfig,
-      undefined,
+      SIDE_QUESTION_TAB_TITLE,
       { ...entry.modelSettings },
       false,
     );
+    // 本流の残量が少なくても、一時的な質問から永続的な引き継ぎ先を作らない。
+    sideEntry.session.setAutoHandoff(false);
     let sideThreadId: string;
     try {
-      sideThreadId = sideEntry.session.loadForkedThread(response.result);
+      sideThreadId = sideEntry.session.loadForkedThread(response.result, sourceItems);
     } catch (e) {
+      sideEntry.session.dispose();
       this.reportError(e);
       return;
     }
