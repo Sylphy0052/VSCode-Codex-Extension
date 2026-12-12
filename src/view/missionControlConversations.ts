@@ -16,6 +16,7 @@ import type { McConversationView } from '../webview/missionControl/protocol';
 interface Entry {
   key: string;
   state: ConversationState;
+  switchedRequestId?: string;
   adapter: ConversationAdapter;
   reload: (target: ConversationTarget) => number;
 }
@@ -142,14 +143,15 @@ export class MissionControlConversations {
     this.seq = m.seq;
     this.completed = undefined;
     if (m.action === 'select' && typeof m.key === 'string') {
-      this.leave();
       const entry = this.entries.get(m.key);
+      this.leave(entry);
       if (entry) this.selected = { entry, output: '' };
       else if (m.key) this.failure = stale;
     } else if (m.action === 'reload') {
       const entry = this.selected?.entry;
       this.leave();
       if (entry) {
+        delete entry.switchedRequestId;
         this.selected = { entry, output: '' };
         try {
           const revision = entry.reload(entry.state.target);
@@ -173,13 +175,22 @@ export class MissionControlConversations {
     this.publish();
   }
 
-  private leave(): void {
+  private leave(next?: Entry): void {
+    const s = this.selected;
+    if (
+      s &&
+      next &&
+      next !== s.entry &&
+      this.pending &&
+      (this.pending.feature === 'start' || this.pending.feature === 'resume')
+    ) {
+      s.entry.switchedRequestId = this.pending.id;
+    }
     const unsubscribing = this.pending?.feature === 'unsubscribe';
     this.pending?.cancel();
     this.pending = undefined;
     this.failure = undefined;
     this.completed = undefined;
-    const s = this.selected;
     this.selected = undefined;
     if (!unsubscribing && s?.subscription)
       this.unsubscribe(s.entry.adapter, s.entry.state, s.subscription);
@@ -222,11 +233,16 @@ export class MissionControlConversations {
       this.failure = waiting;
       return;
     }
+    delete entry.switchedRequestId;
     this.failure = undefined;
+    // 開通後の購読解除には送信時の照合が必要。画面への適用はactiveで止める。
+    const stopWaiting = () => {
+      clearTimeout(timer);
+      if (request.feature !== 'start' && request.feature !== 'resume') waiting.cancel();
+    };
     const active = () => this.pending?.id === request.requestId && this.selected === s;
     const finish = (failure?: ConversationFailure) => {
-      clearTimeout(timer);
-      waiting.cancel();
+      stopWaiting();
       this.pending = undefined;
       this.failure = failure;
       this.publish();
@@ -238,10 +254,7 @@ export class MissionControlConversations {
     this.pending = {
       id: request.requestId,
       feature: request.feature,
-      cancel: () => {
-        clearTimeout(timer);
-        waiting.cancel();
-      },
+      cancel: stopWaiting,
     };
     const events: ConversationEvent[] = [];
     let buffering = true;
@@ -253,16 +266,22 @@ export class MissionControlConversations {
     };
     const apply = (result: ConversationResult) => {
       if (!active()) {
-        // 切替中に開通した購読も元の接続で閉じる。
+        // 別行への切替時だけ元の登録を確定する。取消後も購読は元の接続で閉じる。
         if (result.ok && (result.feature === 'start' || result.feature === 'resume')) {
-          const check = prepareConversationRequest(request, state, adapter);
-          const accepted = check.ok && check.accept(result, state);
-          if (accepted)
-            this.unsubscribe(
-              adapter,
-              { target: accepted.nextTarget, revision: result.revision },
-              result.data.subscriptionId,
-            );
+          const accepted = waiting.accept(result, state);
+          if (!accepted) return;
+          const next = { target: accepted.nextTarget, revision: result.revision };
+          const owner = this.find(next.target);
+          if (
+            entry.switchedRequestId === request.requestId &&
+            this.entries.get(entry.key) === entry &&
+            entry.state === state &&
+            (!owner || owner === entry)
+          ) {
+            delete entry.switchedRequestId;
+            entry.state = next;
+          }
+          this.unsubscribe(adapter, next, result.data.subscriptionId);
         }
         return;
       }
