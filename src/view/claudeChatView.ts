@@ -2022,6 +2022,8 @@ export class ClaudeChatViewManager
         );
         try {
           // 引き継ぎ元がhandoffプロンプトを出していれば、その本文だけを渡す（Issue #1354）
+          this.prepareHandoffReport(newEntry, promptText, replay?.requests);
+          linkReportSession('claude', sessionId, 'claude', newSessionId);
           this.dispatch(newEntry, promptText);
         } catch (e) {
           // 標準入力への書き込みで投げるため、初回プロンプトは届いていない。届いていない
@@ -2033,7 +2035,6 @@ export class ClaudeChatViewManager
           this.teardown(newEntry);
           return undefined;
         }
-        linkReportSession('claude', sessionId, 'claude', newSessionId);
         launchedSessionId = newSessionId;
         return { entry: newEntry, firstResponse, abandon: () => giveUp.abort(), launchMismatch };
       };

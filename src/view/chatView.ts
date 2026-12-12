@@ -1757,6 +1757,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             }),
       );
       try {
+        this.prepareHandoffReport(destination, text, replay?.requests);
         await destination.session.sendOrQueue(text, config);
       } catch (e) {
         giveUp.abort();

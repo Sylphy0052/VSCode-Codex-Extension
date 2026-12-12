@@ -367,14 +367,14 @@ export function reportChat(input: {
     return;
   const key = sessionKey(input.provider, input.sessionId);
   const result = clean(input.response, 6000);
-  const includeRequest = active?.includeRequest() === true;
+  const includeRequest = active?.includeRequest() === true && !!input.request.trim();
   void active?.update(
     key,
     {
       events: [
         {
           id: 'chat:' + hash(key + input.turnId),
-          title: includeRequest ? clean(input.request, 1200) || '添付への回答' : clean(result, 80),
+          title: includeRequest ? clean(input.request, 1200) : clean(result, 80),
           requestOmitted: !includeRequest,
           result,
           at: new Date().toISOString(),

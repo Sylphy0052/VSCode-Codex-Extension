@@ -9,6 +9,7 @@ import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatCo
 import {
   readAnswererJudgeConfig,
   readChatEndSummaryConfig,
+  readHtmlReportIncludeRequest,
   readNotificationsConfig,
   readReflexEnabled,
   readSkillSelectConfig,
@@ -292,6 +293,7 @@ export interface BaseChatPanel {
   pendingHandoff?: PendingHandoffChoice | undefined;
   /** 自動返信の途中は最初の依頼のIDだけを保持し、最後の応答と組にする。 */
   pendingHtmlReport?: { seq: number; requestId: string } | undefined;
+  handoffHtmlReport?: { prompt: string; request: string } | undefined;
   closeHintTurnSeq?: number | undefined;
   refreshCloseHint?: (() => void) | undefined;
   ordinaryCloseHint?:
@@ -1848,6 +1850,21 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     );
   }
 
+  /** 生成した引き継ぎ文と人の依頼を分け、引き継ぎ先の初回回答も同じ報告に残す。 */
+  protected prepareHandoffReport(
+    destination: TPanel,
+    prompt: string,
+    requests: readonly string[] | undefined,
+  ): void {
+    if (!htmlReportEnabled()) return;
+    const request = requests?.[0] ?? '';
+    if (request.startsWith('[HTML報告の仕上げ]')) return;
+    destination.handoffHtmlReport = {
+      prompt: prompt.trim(),
+      request: readHtmlReportIncludeRequest() ? request : '',
+    };
+  }
+
   /** 成功を確定した応答だけを対象にする。履歴表示やidleへの遷移だけでは報告を作らない。 */
   protected observeHtmlReport(
     entry: TPanel,
@@ -1905,8 +1922,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     );
     if (user === undefined) return;
     // 申し送りの再掲や別セッションの連絡を人の指示として保存しない。
-    const [request] = screenRequestCandidates({ ...state, items: [user] }, []);
-    if (!request && (user.text.trim() || !user.images?.length)) return;
+    const handoff = entry.handoffHtmlReport;
+    entry.handoffHtmlReport = undefined;
+    const inherited = handoff && user.text.trim() === handoff.prompt;
+    const request = inherited
+      ? handoff.request
+      : screenRequestCandidates({ ...state, items: [user] }, [])[0];
+    if (!inherited && !request && (user.text.trim() || !user.images?.length)) return;
     const last = [...state.items]
       .reverse()
       .find((item) => item.kind === 'userMessage' || item.kind === 'agentMessage');
