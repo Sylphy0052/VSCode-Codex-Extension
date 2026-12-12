@@ -1,3 +1,4 @@
+import type { SessionEndpoint } from './sessionOpening';
 import { turnUsageRefFor } from '../provider/turnUsage';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -84,6 +85,8 @@ import {
  * 追加のラップ無しでそのまま代入できる。
  */
 export interface ChatSessionLike {
+  readonly processIdentity?: object | undefined;
+  readonly processEnded?: boolean;
   readonly threadId: string | undefined;
   getState(): ChatState;
   dispose(): void;
@@ -1100,6 +1103,38 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       });
     }
     return sessions;
+  }
+
+  onSessionEnded?: (endpoint: SessionEndpoint) => void;
+
+  private endpoint(entry: TPanel): SessionEndpoint | undefined {
+    const { session } = entry;
+    const threadId = session.threadId;
+    if (!threadId || entry.disposed || this.panels.get(threadId) !== entry) return;
+    const state = session.getState();
+    return {
+      provider: this.favoriteProvider,
+      threadId,
+      cwd: entry.cwd ?? '',
+      title: entry.title,
+      session,
+      process:
+        this.favoriteProvider === 'codex' && state.busy && !state.turnId
+          ? undefined
+          : session.processIdentity,
+      ended: session.processEnded === true,
+      request: state.turnId,
+      history: () =>
+        state.items
+          .filter((i) => i.kind === 'userMessage' || i.kind === 'agentMessage')
+          .map((i) => (i.kind === 'userMessage' ? '利用者' : '応答') + '\n' + i.text)
+          .join('\n\n'),
+      reveal: () => this.showPanel(entry, false),
+    };
+  }
+
+  sessionEndpoints(): SessionEndpoint[] {
+    return Array.from(this.panels.values()).flatMap((entry) => this.endpoint(entry) ?? []);
   }
 
   /**
@@ -3208,6 +3243,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   protected teardown(entry: TPanel): void {
     if (entry.disposed) {
       return;
+    }
+    if (this.onSessionEnded) {
+      const endpoint = this.endpoint(entry);
+      if (endpoint) this.onSessionEnded(endpoint);
     }
     entry.disposed = true;
     entry.ordinaryCloseHint?.abort.abort();

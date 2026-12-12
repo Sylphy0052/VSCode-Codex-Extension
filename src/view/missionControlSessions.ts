@@ -345,6 +345,8 @@ export interface McOffListSession {
   title: string;
   cwd: string | undefined;
   transcriptMissing: boolean | undefined;
+  /** 目録の記録先はホスト内だけに残す。 */
+  transcriptPath?: string | undefined;
   /** archive済みか（Codexの状態DB・前に見かけた一覧から）。開き直す前に解除する。 */
   archived: boolean;
 }
@@ -452,7 +454,15 @@ export function buildAllPeriodHistory(input: {
         group,
       ),
     );
-    offList.push({ provider, threadId, title, cwd, transcriptMissing, archived });
+    offList.push({
+      provider,
+      threadId,
+      title,
+      cwd,
+      transcriptMissing,
+      transcriptPath: entry?.transcriptPath,
+      archived,
+    });
   }
   items.sort((a, b) => b.updatedAt - a.updatedAt);
   // 上限で切ったことは黙らず件数を返す（画面で、古い分はhandoff台帳で探すよう案内する）

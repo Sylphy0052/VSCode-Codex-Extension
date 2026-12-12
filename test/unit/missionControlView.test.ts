@@ -43,6 +43,49 @@ function open(read: () => McSnapshot, control = vi.fn()) {
 }
 
 describe('MissionControlViewManager（Issue #2136）', () => {
+  it('再読込前の履歴の応答は同じseqでも返さず、不正な操作は渡さない', async () => {
+    const resetOpenings = vi.fn();
+    const openSession = vi.fn(
+      async () => ({ kind: 'history', status: 'unknown', text: '旧画面' }) as const,
+    );
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      {
+        lifecycle: async () => ({ cancelled: true }),
+        history: async () => [],
+        historyOpen: async () => undefined,
+        resetOpenings,
+        openSession,
+      },
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const message = {
+      type: 'openSession',
+      seq: 1,
+      windowId: 'w',
+      sessionId: 's',
+      generation: 2,
+      mode: 'history',
+    };
+    panel.webview.simulateMessage(message);
+    panel.webview.simulateMessage({ type: 'ready' });
+    panel.webview.simulateMessage({ ...message, mode: 'send' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(resetOpenings).toHaveBeenCalledTimes(1);
+    expect(openSession).toHaveBeenCalledTimes(1);
+    expect(openSession).toHaveBeenCalledWith('w', 's', 2, 'history');
+    expect(panel.webview.sent.filter((m) => (m as { type: string }).type === 'reply')).toEqual([
+      { type: 'reply', seq: 1, ok: false, error: '会話の指定が正しくありません' },
+    ]);
+    view.dispose();
+  });
+
   it('copyRef: 確かめた宛先からセッションidを組み立ててコピーし、形の合わない宛先は断る（Issue #2138）', async () => {
     const { panel } = open(() => snapshot(0));
     env.clipboard.written.length = 0;

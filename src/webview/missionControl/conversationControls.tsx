@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type {
   ConversationFailure,
   ConversationFeature,
@@ -41,6 +41,13 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
   const [, update] = useState(0);
   useLayoutEffect(() => channel.subscribe(() => update((n) => n + 1)), [channel]);
   const view = channel.view;
+  const controls = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    if (view?.reveal && controls.current) {
+      controls.current.open = true;
+      controls.current.querySelector('select')?.focus();
+    }
+  }, [view]);
   if (!view) return null;
   const selected = view.entries.find((entry) => entry.key === view.selected);
   const button = (feature: ConversationFeature) => {
@@ -69,7 +76,7 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
     );
   };
   return (
-    <details>
+    <details ref={controls}>
       <summary class="pane-title">会話の接続（{view.entries.length}）</summary>
       <div class="toolbar">
         <select

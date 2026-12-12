@@ -1,3 +1,5 @@
+import type { RegisteredConversation } from '../view/missionControlConversations';
+import type { SessionEndpoint } from '../view/sessionOpening';
 import * as vscode from 'vscode';
 import type { UnreadNotifications } from '../view/unreadNotifications';
 import type {
@@ -29,11 +31,7 @@ import { appendManualSendInstructions } from '../view/prosCons';
 import { chatCsp } from '../view/chatCsp';
 import { chatStyles } from '../view/chatStyles';
 import { pickAttachmentFiles } from '../view/missionControlAttachments';
-import {
-  sameConversationTarget,
-  type ConversationState,
-  type ConversationAdapter,
-} from '../provider/conversation';
+import { sameConversationTarget, type ConversationState } from '../provider/conversation';
 import type { MissionControlViewManager } from '../view/missionControlView';
 import { AntigravityConversation } from './conversation';
 import { Acp, cliModels, executable, record, rows, str, type Fields } from './acp';
@@ -197,7 +195,11 @@ export class AntigravityChats {
           );
       };
       // 一時IDでは開始だけを受け付け、ユーザーが操作するまでCLIを起動しない。
-      const adapter: ConversationAdapter = {
+      const adapter: RegisteredConversation = {
+        endpoint: (target) =>
+          connection && trusted(cwd) && sameConversationTarget(target, connection.state.target)
+            ? connection.endpoint()
+            : undefined,
         provider: 'antigravity',
         get capabilities() {
           if (connection) return connection.capabilities;
@@ -352,6 +354,10 @@ export class AntigravityChats {
       },
     );
   }
+  onSessionEnded?: (endpoint: SessionEndpoint) => void;
+  sessionEndpoints(): SessionEndpoint[] {
+    return [...this.tabs].flatMap((tab) => tab.endpoint() ?? []);
+  }
   getActiveComposerTarget() {
     return [...this.tabs].sort((a, b) => b.activeSequence - a.activeSequence)[0];
   }
@@ -390,6 +396,8 @@ export class AntigravityChats {
     const chat = new Chat(panel, cwd, source, draft, this, this.context.extensionUri);
     this.tabs.add(chat);
     panel.onDidDispose(() => {
+      const endpoint = chat.endpoint();
+      if (endpoint) this.onSessionEnded?.(endpoint);
       this.tabs.delete(chat);
       chat.dispose();
     });
@@ -445,6 +453,26 @@ class Chat implements ActiveComposerTarget {
   private acp?: Acp;
   private registration: SessionMessagingRegistration | undefined;
   readonly messagingId = randomUUID();
+
+  private historyTitle = 'Antigravity';
+  endpoint(): SessionEndpoint | undefined {
+    if (!this.sessionId || !trusted(this.cwd)) return;
+    return {
+      provider: 'antigravity',
+      threadId: this.sessionId,
+      cwd: this.cwd,
+      title: this.historyTitle,
+      session: this,
+      process:
+        this.live && this.acp?.running && this.state?.sessionId === this.sessionId
+          ? this.acp
+          : undefined,
+      ended: this.acp?.running === false,
+      request: this.acp?.activeRequests,
+      history: () => this.automation.recentHistory(),
+      reveal: () => this.panel.reveal(),
+    };
+  }
 
   summary(windowId: string): SessionSummary | undefined {
     if (!this.live || !this.registration || !trusted(this.cwd) || !readSessionMessagingEnabled())
@@ -640,7 +668,7 @@ class Chat implements ActiveComposerTarget {
         if (this.sessionId && p.sessionId !== this.sessionId) return;
         const u = record(p.update);
         if (str(u.title) && u.sessionUpdate === 'session_info_update')
-          this.panel.title = 'Antigravity · ' + str(u.title).slice(0, 60);
+          this.panel.title = this.historyTitle = 'Antigravity · ' + str(u.title).slice(0, 60);
         if (this.state && u.sessionUpdate === 'current_mode_update') {
           if (this.state.mode !== str(u.currentModeId)) {
             this.automation.invalidateHandoff();

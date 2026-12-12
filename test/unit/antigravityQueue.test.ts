@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { RECAP_INSTRUCTION } from '../../src/appserver/chatSession';
 import type { ExtensionContext } from 'vscode';
+import { SessionOpenings } from '../../src/view/sessionOpening';
 import { AntigravityChats } from '../../src/antigravity/chat';
 
 const bridge = vi.hoisted(() => ({
@@ -10,6 +11,8 @@ const bridge = vi.hoisted(() => ({
   receive: vi.fn<(message: unknown) => void>(),
   postMessage: vi.fn(),
   request: vi.fn(),
+  reveal: vi.fn(),
+  close: vi.fn<() => void>(),
   update: vi.fn<(message: unknown) => void>(),
 }));
 
@@ -34,7 +37,8 @@ vi.mock('vscode', () => ({
     registerWebviewPanelSerializer: vi.fn(),
     createWebviewPanel: () => ({
       onDidChangeViewState: vi.fn(),
-      onDidDispose: vi.fn(),
+      reveal: bridge.reveal,
+      onDidDispose: (handler: () => void) => bridge.close.mockImplementation(handler),
       webview: {
         onDidReceiveMessage: (handler: (message: unknown) => void) =>
           bridge.receive.mockImplementation(handler),
@@ -60,6 +64,7 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
   executable: () => 'agy',
   cliModels: async () => new Map([['m', 'Model']]),
   Acp: class {
+    running = true;
     constructor(_file: string, _cwd: string, events: { update: (message: unknown) => void }) {
       bridge.update.mockImplementation(events.update);
     }
@@ -95,6 +100,39 @@ beforeEach(async () => {
   await vi.waitFor(() =>
     expect(bridge.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'state' })),
   );
+});
+
+it('ACPに連続復帰し、画面を開き直しても送信を繰り返さず終了後に応答を読める', async () => {
+  const sessions = new SessionOpenings(
+    'w',
+    () => manager.sessionEndpoints(),
+    async () => '',
+    vi.fn(),
+  );
+  manager.onSessionEnded = sessions.ended;
+  bridge.receive({ type: 'send', text: '質問', model: 'm', mode: '' });
+  bridge.update({
+    sessionId: 's',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回答' } },
+  });
+  for (let i = 0; i < 2; i++) {
+    bridge.receive({ type: 'ready' });
+    const { generation } = sessions.list([])[0]!.opening!;
+    expect(await sessions.openSession('w', 's', generation, 'terminal')).toEqual({
+      kind: 'terminal',
+    });
+  }
+  bridge.close();
+  const { generation } = sessions.list([])[0]!.opening!;
+  expect(await sessions.openSession('w', 's', generation, 'history')).toMatchObject({
+    kind: 'history',
+    text: expect.stringContaining('回答'),
+  });
+  expect(bridge.reveal).toHaveBeenCalledTimes(2);
+  expect(bridge.request.mock.calls.map(([method]) => method)).toEqual([
+    'session/new',
+    'session/prompt',
+  ]);
 });
 
 it.each(['/compact', '!command', '#file'])('コマンドや参照の入力%sは変更しない', (text) => {
@@ -210,7 +248,7 @@ it('手動引き継ぎ先の最初の回答は同じ報告に残し、引き継�
 });
 
 it('未完了の計画を次の応答にも引き継ぎ、全項目が完了したときだけ記録する', async () => {
-  for (const status of ['in_progress', undefined, 'completed']) {
+  for (const [index, status] of ['in_progress', undefined, 'completed'].entries()) {
     bridge.postMessage.mockClear();
     bridge.receive({ type: 'send', text: '続き', model: 'm', mode: '' });
     if (status)
@@ -219,7 +257,12 @@ it('未完了の計画を次の応答にも引き継ぎ、全項目が完了し�
         update: { sessionUpdate: 'plan', entries: [{ status: 'completed' }, { status }] },
       });
     answer('s', '応答');
-    await vi.waitFor(() => expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'end' }));
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({
+        type: 'end',
+        operationId: String(index + 1),
+      }),
+    );
     expect(bridge.report).toHaveBeenCalledTimes(status === 'completed' ? 1 : 0);
   }
 });

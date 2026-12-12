@@ -10,6 +10,8 @@ import type {
   McHandoffListing,
   McHandoffQuery,
   McHistoryItem,
+  McOpenMode,
+  McOpenResult,
   McLaunchChoices,
   McLaunchRepo,
   McLaunchRequest,
@@ -122,6 +124,13 @@ export interface McSessionPort {
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<McLifecycleRunResult>;
   /** archive済みを含む過去のセッション（新しい順）。 */
   history(): Promise<McHistoryItem[]>;
+  resetOpenings?(): void;
+  openSession?(
+    windowId: string,
+    sessionId: string,
+    generation: number,
+    mode: McOpenMode,
+  ): Promise<McOpenResult>;
   /** 直前の`history`で、件数の上限により載せなかった古いセッションの数（Issue #2178）。 */
   historyOmitted?(): number;
   /** 履歴の1件をこのウィンドウで開き直す。失敗したら理由の文を返す。 */
@@ -166,6 +175,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private dirty = false;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
   private lastPostAt = 0;
+  // webviewを読み直すとseqは1から始まる。以前の履歴を新しい要求に返さない。
+  private historyEpoch = 0;
   /** 最後に送ったスナップショットのウィンドウid（自ウィンドウか他ウィンドウかの判定に使う）。 */
   private windowId: string | undefined;
   /** ライブtailの対象（詳細で選択中のセッション）。 */
@@ -271,6 +282,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.host?.gitScreen?.controller.cancel();
         this.watched = undefined;
         this.watchingSessionDetail = false;
+        this.resetHistory();
         this.dirty = false;
         this.panel = undefined;
         for (const d of this.panelDisposables.splice(0)) {
@@ -372,11 +384,17 @@ export class MissionControlViewManager implements vscode.Disposable {
       });
   }
 
+  private resetHistory(): void {
+    this.historyEpoch++;
+    this.sessionPort?.resetOpenings?.();
+  }
+
   private receive(message: unknown): void {
     if (typeof message !== 'object' || message === null) {
       return;
     }
     const m = message as Record<string, unknown>;
+    if (m.type === 'ready') this.resetHistory();
     switch (m.type) {
       case 'conversation':
         if (m.action === 'select' || m.action === 'reload')
@@ -423,6 +441,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'lifecycle':
       case 'history':
+      case 'openSession':
       case 'historyOpen':
       case 'handoffLedger':
       case 'handoffOpen':
@@ -632,6 +651,9 @@ export class MissionControlViewManager implements vscode.Disposable {
 
   /** 閉じる・archive・delete・履歴の要求（Issue #2149）。応答は`reply`で返す。 */
   private handleSessions(message: Record<string, unknown>): void {
+    const epoch = this.historyEpoch;
+    const expired = () =>
+      (message.type === 'history' || message.type === 'openSession') && this.historyEpoch !== epoch;
     const seq = message.seq;
     if (typeof seq !== 'number') {
       return;
@@ -679,6 +701,20 @@ export class MissionControlViewManager implements vscode.Disposable {
         }
         return { ok: true, calendar: await port.workCalendar(year as number, month as number) };
       }
+      if (message.type === 'openSession') {
+        const { windowId, sessionId, generation, mode } = message;
+        if (
+          !port.openSession ||
+          typeof windowId !== 'string' ||
+          typeof sessionId !== 'string' ||
+          typeof generation !== 'number' ||
+          !Number.isSafeInteger(generation) ||
+          (mode !== 'terminal' && mode !== 'history' && mode !== 'resume')
+        ) {
+          return { ok: false, error: '会話の指定が正しくありません' };
+        }
+        return { ok: true, opened: await port.openSession(windowId, sessionId, generation, mode) };
+      }
       if (message.type === 'historyOpen') {
         const { provider, threadId } = message;
         if ((provider !== 'codex' && provider !== 'claude') || typeof threadId !== 'string') {
@@ -714,10 +750,12 @@ export class MissionControlViewManager implements vscode.Disposable {
     };
     void run()
       .then((reply) => {
+        if (expired()) return;
         this.postReply(seq, reply);
         this.refresh();
       })
       .catch((e: unknown) => {
+        if (expired()) return;
         this.log.warn(
           `Mission Control: 操作に失敗しました（${String(message.type)}）: ${String(e)}`,
         );

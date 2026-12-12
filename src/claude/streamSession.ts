@@ -160,6 +160,16 @@ export type ClaudeConversationNotice =
  */
 export class ClaudeStreamSession {
   private readonly turnUsageLog = new TurnUsageLog();
+  private identity: object | undefined;
+  get processEnded(): boolean {
+    return this.identity !== undefined && this.proc === undefined;
+  }
+  get processIdentity(): object | undefined {
+    return this.proc?.exitCode === null && this.proc.signalCode === null && !this.proc.killed
+      ? this.identity
+      : undefined;
+  }
+
   private proc: ChildProcessWithoutNullStreams | undefined;
   /** `halt`で止めた直後は、待ち行列の指示を送ってCLIを起こさない（Issue #2146）。 */
   private holdQueueAfterStop = false;
@@ -569,6 +579,7 @@ export class ClaudeStreamSession {
           : {}),
       },
     });
+    this.identity = {};
     this.proc = proc;
 
     // `proc.on('error')`は起動失敗しか拾わない。起動後に相手が終了した状態へ書き込むと

@@ -126,6 +126,8 @@ export class FakeClaudeProcess extends EventEmitter {
   readonly written: string[] = [];
   killed = false;
   readonly pid = 4242;
+  readonly exitCode = null;
+  readonly signalCode = null;
   readonly stdin: Writable;
 
   constructor() {

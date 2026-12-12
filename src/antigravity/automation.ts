@@ -98,6 +98,12 @@ export class Automation {
     });
   }
 
+  recentHistory(): string {
+    return [...this.history, this.request && '利用者\n' + this.request + '\n応答\n' + this.answer]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
   private remember() {
     if (!this.request) return;
     this.lastHandoffBlock = extractHandoffPrompt(this.answer.trim());

@@ -377,7 +377,7 @@ export function parseLineageRef(text: string): LineageRef | undefined {
 /** transcriptを1行ずつ取り込み、最後に発話を返す。 */
 interface UtteranceCollector {
   push(line: string, strict?: boolean): void;
-  result(): TranscriptUtterances;
+  result(includeLastAnswer?: boolean): TranscriptUtterances;
 }
 
 /**
@@ -423,8 +423,13 @@ function createAccumulator(isAutoSent: AutoSentMatcher) {
       }
       items.push({ role: 'user', at, text: detach(body), auto: isAutoSent(body, at) || auto });
     },
-    result(): TranscriptUtterances {
-      return { items, parent, startedByHandoff };
+    result(includeLastAnswer = false): TranscriptUtterances {
+      // 閲覧時には、引き継ぎの申し送りに回す最後の応答も表示する。
+      return {
+        items: includeLastAnswer && pending ? [...items, pending] : items,
+        parent,
+        startedByHandoff,
+      };
     },
   };
 }
@@ -495,7 +500,7 @@ function createClaudeUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceC
       }
       onUserText(entry, textOf(content));
     },
-    result: () => acc.result(),
+    result: acc.result,
   };
 }
 
@@ -523,7 +528,7 @@ function createCodexUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceCo
         }
       }
     },
-    result: () => acc.result(),
+    result: acc.result,
   };
 }
 
@@ -543,10 +548,13 @@ export function createUtteranceCollector(
 export async function readTranscriptUtterances(
   provider: HandoffProvider,
   transcriptPath: string,
-  isAutoSent: AutoSentMatcher = NO_AUTO_SENT,
+  source: AutoSentMatcher | 'history' = NO_AUTO_SENT,
   strict = false,
 ): Promise<TranscriptUtterances> {
-  const collector = createUtteranceCollector(provider, isAutoSent);
+  const collector = createUtteranceCollector(
+    provider,
+    source === 'history' ? NO_AUTO_SENT : source,
+  );
   let readError: string | undefined;
   const stream = createReadStream(transcriptPath, { encoding: 'utf8' });
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -560,7 +568,8 @@ export async function readTranscriptUtterances(
     rl.close();
     stream.destroy();
   }
-  return readError === undefined ? collector.result() : { ...collector.result(), readError };
+  const result = collector.result(source === 'history');
+  return readError === undefined ? result : { ...result, readError };
 }
 
 function idNumber(id: string): number {
