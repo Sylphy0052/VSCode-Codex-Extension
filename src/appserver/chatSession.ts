@@ -547,25 +547,13 @@ export class ChatSession {
     this.update({ ...this.state, autoHandoffBackgroundWait: waiting });
   }
 
-  /**
-   * 発言を送る。モデル・effort・承認方針・サンドボックスはここで毎回渡す。
-   *
-   * `turn/start` の指定は「このターン以降」に効くため、会話の途中で権限を変えられる。
-   * 設定が空（CLIのconfig.tomlへ委譲）のときだけスレッド開始時の指定に任せる。
-   * Plan mode中は設定より優先して読み取り専用へ落とし、抜けたあとの最初のターンで
-   * 開始時の権限を送り直す。
-   */
-  async send(
+  private turnParams(
+    threadId: string,
     text: string,
     config: CodexConfig,
-    attachments: readonly Attachment[] = [],
+    attachments: readonly Attachment[],
     skill?: CodexSkillSelection,
-  ): Promise<void> {
-    const threadId = this.state.threadId;
-    if (threadId === undefined) {
-      throw new Error('スレッドが開始されていません');
-    }
-
+  ): Record<string, unknown> {
     const params: Record<string, unknown> = {
       threadId,
       input: buildCodexInput(text, attachments, skill),
@@ -612,6 +600,41 @@ export class ChatSession {
       }
       this.policyOverridden = this.state.planMode;
     }
+
+    return params;
+  }
+
+  /** 共通画面は中断先を確定するため、本文の受領通知だけでは成功にしない。 */
+  async startConversationTurn(text: string, config: CodexConfig): Promise<string> {
+    const threadId = this.threadId;
+    if (!threadId) throw new Error('スレッドが開始されていません');
+    const params = this.turnParams(threadId, text, config, []);
+    const { result } = await this.connection.request('turn/start', params);
+    const turn = (result as { turn?: { id?: unknown } } | undefined)?.turn;
+    if (typeof turn?.id !== 'string' || !turn.id) throw new Error('ターンIDがありません');
+    return turn.id;
+  }
+
+  /**
+   * 発言を送る。モデル・effort・承認方針・サンドボックスはここで毎回渡す。
+   *
+   * `turn/start` の指定は「このターン以降」に効くため、会話の途中で権限を変えられる。
+   * 設定が空（CLIのconfig.tomlへ委譲）のときだけスレッド開始時の指定に任せる。
+   * Plan mode中は設定より優先して読み取り専用へ落とし、抜けたあとの最初のターンで
+   * 開始時の権限を送り直す。
+   */
+  async send(
+    text: string,
+    config: CodexConfig,
+    attachments: readonly Attachment[] = [],
+    skill?: CodexSkillSelection,
+  ): Promise<void> {
+    const threadId = this.state.threadId;
+    if (threadId === undefined) {
+      throw new Error('スレッドが開始されていません');
+    }
+
+    const params = this.turnParams(threadId, text, config, attachments, skill);
 
     // RPC応答が失われても、このスレッドに同じ本文と画像が現れればCLIの受理を確認できる。
     let confirmReceipt: (() => void) | undefined;
