@@ -1821,8 +1821,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           return undefined;
         }
       },
-      unverifiedRequests ||
-        (trigger.kind === 'assistantSuggested' && trigger.keepOldTab === true),
+      unverifiedRequests || (trigger.kind === 'assistantSuggested' && trigger.keepOldTab === true),
     );
     return 'started';
   }
