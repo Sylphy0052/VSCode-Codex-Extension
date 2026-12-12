@@ -1,6 +1,6 @@
 // Issue #2444。拡張ホストでのみ初期化し、タスクの状態保存や応答の終了を待たせない。
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { renderReport } from './htmlReportRender';
 import { withFileLock } from './util/keyedStateFile';
@@ -38,10 +38,10 @@ const sessionKey = (provider: string, id: string) => hash(JSON.stringify([provid
 export const runReportId = (id: string) => hash('run:' + id);
 
 function clean(value: string, limit: number): string {
-  // 代入式でない認証情報も、値の終端を推測せず該当行を伏せる。
+  // 認証方式についての説明は残し、値の提示を示す区切りがあれば行末まで伏せる。
   const text = redactCredentials(value.trim()).text.replace(
-    /^.*(?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログインは|\b(?:password|passwd|passphrase|credentials?)\b).*$/gimu,
-    '［認証情報を含む可能性があるため省略］',
+    /((?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン|\b(?:password|passwd|passphrase|credentials?)\b)(?:は|が|[：:=]|[ \t]+)).+$/gimu,
+    '$1［認証情報を含む可能性があるため省略］',
   );
   return text.length > limit ? text.slice(0, limit) + '…（後略）' : text;
 }
@@ -98,22 +98,41 @@ function readFigures(text: string | undefined): Figure[] {
   });
 }
 
+function validChange(change: Change): boolean {
+  return (
+    typeof change?.summary === 'string' &&
+    Array.isArray(change.events) &&
+    change.events.length > 0 &&
+    change.events.every((e: ReportEvent) =>
+      [e.id, e.title, e.result, e.at].every((s) => typeof s === 'string'),
+    )
+  );
+}
+
 function readSource(text: string | undefined): Source | undefined {
   if (text === undefined) return undefined;
   const source = JSON.parse(text) as Source;
   if (
-    typeof source?.summary !== 'string' ||
+    !validChange(source) ||
     typeof source.prepared !== 'string' ||
     typeof source.generation !== 'string' ||
-    !/^[0-9a-f-]{36}$/u.test(source.generation) ||
-    !Array.isArray(source.events) ||
-    !source.events.every((e: ReportEvent) =>
-      [e.id, e.title, e.result, e.at].every((s) => typeof s === 'string'),
-    )
-  ) {
+    !/^[0-9a-f-]{36}$/u.test(source.generation)
+  )
     throw new ReportError('生成元の記録を読み取れません');
-  }
   return source;
+}
+
+async function readQueue(dir: string) {
+  const files = (await readdir(dir)).filter((name) => /^queued-[0-9a-f-]{36}\.json$/u.test(name));
+  const changes: Change[] = [];
+  for (const file of files) {
+    const text = await optionalFile(join(dir, file));
+    const batch: unknown = text && JSON.parse(text);
+    if (!Array.isArray(batch) || !batch.length || !batch.every(validChange))
+      throw new ReportError('保存待ちの記録を読み取れません');
+    changes.push(...(batch as Change[]));
+  }
+  return { files, changes };
 }
 
 // 閲覧ファイルを削除した後、新しい報告に以前の図解を取り込まない。
@@ -187,12 +206,20 @@ export class HtmlReports {
         const dir = join(this.root, id);
         await mkdir(dir, { recursive: true, mode: 0o700 });
         if (!(await lstat(dir)).isDirectory()) throw new ReportError('保存先を確認できません');
+        // 別の窓が生成中でも、ロック待ちの前に今回の結果を永続化する。
+        if (!this.enabled() || epoch !== this.epoch) return;
+        if (changes.length) {
+          await replace(join(dir, 'queued-' + randomUUID() + '.json'), JSON.stringify(changes));
+          this.pending = this.pending.filter((p) => p.id !== id);
+        }
         await withFileLock(
           join(dir, '.lock'),
           async () => {
             if (!this.enabled() || epoch !== this.epoch) return;
-            await this.publish(dir, changes, epoch, () => {
-              this.pending = this.pending.filter((p) => p.id !== id);
+            const batch = await readQueue(dir);
+            if (change && !batch.files.length) return; // 別の窓が取り込み済み
+            await this.publish(dir, batch.changes, epoch, async () => {
+              for (const file of batch.files) await rm(join(dir, file), { force: true });
             });
           },
           { keepLiveOwner: true },
@@ -211,7 +238,7 @@ export class HtmlReports {
     dir: string,
     changes: Change[],
     epoch: number,
-    saved: () => void,
+    saved: () => Promise<void>,
   ): Promise<void> {
     const sourcePath = join(dir, 'source.json');
     const htmlPath = join(dir, 'report.html');
@@ -251,7 +278,7 @@ export class HtmlReports {
     }
     if (!events.length) throw new ReportError('次の作業完了時に報告を作成します');
     if (!pending && changes.length && !added && previous === source?.prepared) {
-      saved();
+      await saved();
       return;
     }
     if (epoch !== this.epoch || !this.enabled()) return;
@@ -260,7 +287,7 @@ export class HtmlReports {
     // 前回のHTML置換後、生成元の確定前に終了していた場合。
     if (pending && previous === pending.prepared) await rename(staging, sourcePath);
     await replace(staging, JSON.stringify(next));
-    saved();
+    await saved();
     const template = await optionalFile(join(this.skill, 'assets', 'report.src.html'));
     if (!template)
       throw new ReportError('CODEX_HOMEのskillsにhtml-report-templateを導入し、再試行してください');
