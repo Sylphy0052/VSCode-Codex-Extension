@@ -2032,7 +2032,7 @@ export class ClaudeStreamSession {
         }
 
         const wasBusy = this.state.busy;
-        const next = applyStreamEvent(this.restoreInputWithoutEcho(event), event);
+        let next = applyStreamEvent(this.restoreInputWithoutEcho(event), event);
         if (next !== this.state) {
           if (event['type'] === 'result') {
             const outcome = this.interruptedUsagePending
@@ -2040,6 +2040,8 @@ export class ClaudeStreamSession {
               : next.turnFailed
                 ? 'failed'
                 : 'completed';
+            // 中断後に遅れて届いたsuccessを完了通知の対象にしない。
+            if (outcome === 'interrupted') next = { ...next, successfulTurnSeq: undefined };
             if (!this.interruptedUsagePending) {
               this.interruptedUsageBoundary = undefined;
             }
