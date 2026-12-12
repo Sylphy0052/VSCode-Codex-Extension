@@ -30,8 +30,9 @@ export type McProvider = 'codex' | 'claude';
 export type McActivity =
   'idle' | 'running' | 'approvalPending' | 'handoffPending' | 'backgroundRunning';
 
-/** `PendingItemKind`と同じ6値。 */
+/** `PendingItemKind`と同じ区分。 */
 export type McPendingKind =
+  | 'unclassified'
   | 'toolApproval'
   | 'askUserQuestion'
   | 'codexPrompt'

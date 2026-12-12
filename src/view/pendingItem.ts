@@ -15,6 +15,7 @@ import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/a
  * 要約だけにする。選択肢やフォームの全文は、既存の`approvalDetail`と同じく要求時に取る。
  */
 export type PendingItemKind =
+  | 'unclassified'
   | 'toolApproval'
   | 'askUserQuestion'
   | 'codexPrompt'
@@ -61,7 +62,16 @@ export interface PendingItem {
   answer: PendingAnswerMode;
 }
 
+const TOOL_APPROVAL_KINDS = new Set([
+  'command',
+  'fileChange',
+  'permissions',
+  'applyPatch',
+  'execCommand',
+]);
+
 const PENDING_KINDS: readonly PendingItemKind[] = [
+  'unclassified',
   'toolApproval',
   'askUserQuestion',
   'codexPrompt',
@@ -155,7 +165,11 @@ export function buildChatPendingItems(
   const items: PendingItem[] = [];
   for (const approval of state.approvals) {
     const kind: PendingItemKind =
-      approval.kind === 'askUserQuestion' ? 'askUserQuestion' : 'toolApproval';
+      approval.kind === 'askUserQuestion'
+        ? 'askUserQuestion'
+        : TOOL_APPROVAL_KINDS.has(approval.kind)
+          ? 'toolApproval'
+          : 'unclassified';
     const id = chatPendingId(context.provider, context.threadId, kind, approval.requestId);
     const firstQuestion = approval.questions?.[0]?.question;
     items.push({

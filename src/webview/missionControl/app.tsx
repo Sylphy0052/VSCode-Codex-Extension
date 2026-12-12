@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { pendingByKind, pendingIdentity } from '../../provider/pendingByKind';
 import {
   PromptForm,
   QuestionForm,
@@ -181,7 +182,26 @@ function targetKey(target: McTarget): string {
 }
 
 function pendingRowId(item: McPendingItem): string {
-  return `p:${item.id}`;
+  return `p:${pendingIdentity(item)}:${item.createdAt}`;
+}
+
+function withoutResolved(snapshot: McSnapshot, ids: ReadonlySet<string>): McSnapshot {
+  if (ids.size === 0) return snapshot;
+  const removed = snapshot.pending.filter((item) => ids.has(pendingRowId(item)));
+  return {
+    ...snapshot,
+    pending: snapshot.pending.filter((item) => !ids.has(pendingRowId(item))),
+    sessions: snapshot.sessions.map((session) => ({
+      ...session,
+      pendingCount:
+        session.pendingCount -
+        removed.filter((item) => targetKey(item) === targetKey(session)).length,
+    })),
+    repos: snapshot.repos.map((repo) => ({
+      ...repo,
+      pendingCount: repo.pendingCount - removed.filter((item) => item.repoKey === repo.key).length,
+    })),
+  };
 }
 
 function sessionRowId(session: McSession): string {
@@ -276,7 +296,9 @@ function findApproval(
   return approvals.find(
     (a) =>
       a.requestId === item.requestId &&
-      (item.kind === 'codexPrompt' ? a.kind === 'codexPrompt' : a.kind !== 'codexPrompt'),
+      (item.kind === 'toolApproval'
+        ? a.kind !== 'codexPrompt' && a.kind !== 'askUserQuestion'
+        : a.kind === item.kind),
   );
 }
 
@@ -291,7 +313,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [selected, setSelected] = useState<string | undefined>(initial.selected);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(initial.viewMode);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [approvals, setApprovals] = useState<Record<string, Loadable<McApprovalDetail[]>>>({});
+  const [approvals, setApprovals] = useState<Loadable<McApprovalDetail[]>>();
+  const loadedFor = useRef<string>(undefined);
+  const detailGeneration = useRef(0);
+  const resolved = useRef(new Set<string>());
   const [turns, setTurns] = useState<Record<string, TurnLogState>>({});
   /**
    * 会話を取り直した回数（宛先ごと）。古いやり取りの読み足しは始めた時の値を覚えておき、
@@ -363,7 +388,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   useEffect(() => {
     const off = bridge.onSnapshot((next) => {
       setClockOffset(next.now - Date.now());
-      setSnapshot(next);
+      const live = new Set(next.pending.map(pendingRowId));
+      for (const id of resolved.current) {
+        if (!live.has(id)) resolved.current.delete(id);
+      }
+      setSnapshot(withoutResolved(next, resolved.current));
     });
     // 初回の一覧は`ready`に対して送られる（listenerを張る前に送られても届かないため）
     bridge.ready();
@@ -501,16 +530,26 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         s.threadId === target.threadId,
     );
 
-  const loadApprovals = (target: McTarget): void => {
-    const key = targetKey(target);
-    setApprovals((prev) => ({ ...prev, [key]: { status: 'loading' } }));
-    void bridge.request(target, { action: 'approvalDetail' }).then((result) => {
-      setApprovals((prev) => ({
-        ...prev,
-        [key]: result.ok
-          ? { status: 'ok', value: result.approvals ?? [] }
-          : { status: 'error', error: result.error ?? '中身を取り寄せられませんでした' },
-      }));
+  const loadApprovals = (item: McPendingItem): void => {
+    const generation = ++detailGeneration.current;
+    loadedFor.current = pendingRowId(item);
+    setApprovals({ status: 'loading' });
+    void bridge.request(item, { action: 'approvalDetail' }).then((result) => {
+      if (generation !== detailGeneration.current) return;
+      if (!result.ok || result.approvals === undefined) {
+        setApprovals({ status: 'error', error: result.error ?? '中身を取り寄せられませんでした' });
+        return;
+      }
+      const value = result.approvals;
+      if (findApproval(value, item) === undefined) {
+        // 共有一覧が所有画面より遅れていても、同じ要求を再表示しない。
+        resolved.current.add(pendingRowId(item));
+        setSnapshot((prev) => prev && withoutResolved(prev, resolved.current));
+        setToast('この項目は既に回答済みか、取り下げられました。');
+        bridge.ready();
+        return;
+      }
+      setApprovals({ status: 'ok', value });
     });
   };
   const loadTurns = (target: McTarget): void => {
@@ -607,15 +646,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
 
   // 選んだ項目の全文と直近のやり取りを取り寄せる。回答には全文の取り寄せが先に要る
   // （拡張ホストは中身を見せていない要求への回答を断る。Issue #1259）
-  const selectedPendingId = selectedPending?.id;
-  const needsDetail = selectedPending !== undefined && needsApprovalDetail(selectedPending.kind);
+  const selectedPendingId = selectedPending && pendingRowId(selectedPending);
+  useLayoutEffect(() => {
+    if (selectedPending && needsApprovalDetail(selectedPending.kind)) {
+      loadApprovals(selectedPending);
+    }
+    return () => {
+      loadedFor.current = undefined;
+      detailGeneration.current += 1;
+    };
+  }, [selectedPendingId]);
   const detailKey = detailTarget === undefined ? undefined : targetKey(detailTarget);
   useEffect(() => {
     if (detailTarget === undefined) {
       return;
-    }
-    if (needsDetail) {
-      loadApprovals(detailTarget);
     }
     loadTurns(detailTarget);
     // 選択が変わったときだけ取り寄せ直す
@@ -665,10 +709,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const submitFor =
     (item: McPendingItem): Submit =>
     async (action: McControlAction) => {
-      setAnswerError(item.id, undefined);
+      const generation = detailGeneration.current;
+      setAnswerError(pendingRowId(item), undefined);
       const result: ControlResult = await bridge.request(item, action);
       if (result.ok) {
-        setSent((prev) => new Set(prev).add(item.id));
+        setSent((prev) => new Set(prev).add(pendingRowId(item)));
         setToast('回答を送りました');
         return undefined;
       }
@@ -676,8 +721,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       // 取り寄せた中身は1回の回答で使い切る。失敗したら取り寄せ直して答え直せるようにする。
       // 回答欄は作り直されて理由を持てないため、理由は詳細ペインの側で出す
       if (needsApprovalDetail(item.kind)) {
-        setAnswerError(item.id, failure);
-        loadApprovals(item);
+        setAnswerError(pendingRowId(item), failure);
+        if (generation === detailGeneration.current) loadApprovals(item);
         return undefined;
       }
       return failure;
@@ -926,6 +971,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const focusPane = (pane: McPane): void => {
     setPaneFocus(pane);
     document.querySelector<HTMLElement>(`[data-pane="${pane}"]`)?.focus({ preventScroll: true });
+  };
+  const selectPending = (item: McPendingItem): void => {
+    if (!pending.includes(item)) {
+      setFilter((prev) => ({
+        ...prev,
+        query: '',
+        repoKey: item.repoKey === prev.repoKey ? prev.repoKey : undefined,
+      }));
+    }
+    if (selected === pendingRowId(item) && needsApprovalDetail(item.kind)) {
+      loadApprovals(item);
+    }
+    setSelected(pendingRowId(item));
+    focusPane('detail');
   };
   /** repo一覧の`j` / `k`。「すべて」→各repoの順に選ぶ。 */
   const moveRepo = (delta: 1 | -1): void => {
@@ -1810,14 +1869,14 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               ) : (
                 pending.map((item) => (
                   <PendingRow
-                    key={item.id}
+                    key={pendingRowId(item)}
                     item={item}
                     repos={repos}
                     session={sessionOf(item)}
                     now={now}
                     selected={selected === pendingRowId(item)}
-                    sent={sent.has(item.id)}
-                    onSelect={() => setSelected(pendingRowId(item))}
+                    sent={sent.has(pendingRowId(item))}
+                    onSelect={() => selectPending(item)}
                   />
                 ))
               )}
@@ -1855,6 +1914,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                         <SessionRow
                           key={session.key}
                           session={session}
+                          pending={snapshot.pending}
+                          onSelectPending={selectPending}
                           purpose={purposes.get(session.key)}
                           now={now}
                           stallMs={snapshot.stallMs}
@@ -1879,15 +1940,15 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           >
             {selectedPending !== undefined ? (
               <PendingDetail
-                key={selectedPending.id}
+                key={pendingRowId(selectedPending)}
                 item={selectedPending}
                 bridge={bridge}
                 repos={repos}
                 session={sessionOf(selectedPending)}
                 now={now}
-                sent={sent.has(selectedPending.id)}
-                answerError={answerErrors.get(selectedPending.id)}
-                approvals={approvals[targetKey(selectedPending)]}
+                sent={sent.has(pendingRowId(selectedPending))}
+                answerError={answerErrors.get(pendingRowId(selectedPending))}
+                approvals={loadedFor.current === selectedPendingId ? approvals : undefined}
                 conversation={conversationFor(selectedPending)}
                 formKeys={formKeys}
                 submit={submitFor(selectedPending)}
@@ -1908,12 +1969,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 composerKeys={composerKeys}
                 pending={(snapshot.pending ?? []).filter(
                   (p) =>
+                    p.kind !== 'taskRunQuestion' &&
                     p.windowId === selectedSession.windowId &&
                     p.threadId === selectedSession.threadId &&
                     p.provider === selectedSession.provider,
                 )}
                 conversation={conversationFor(selectedSession)}
-                onSelectPending={(item) => setSelected(pendingRowId(item))}
+                onSelectPending={selectPending}
                 onSessionAction={sessionAction}
                 marked={marks.has(selectedSession.key)}
                 // 詳細のボタンは、複数選択があってもこのセッションだけに効かせる
@@ -2293,6 +2355,8 @@ function EmptyGuide(props: { filtered: boolean }): JSX.Element {
 }
 
 function SessionRow(props: {
+  pending: readonly McPendingItem[];
+  onSelectPending: (item: McPendingItem) => void;
   session: McSession;
   /** 目的の1文要約（Issue #2172）。似た要約が並ぶときはブランチ名が付いている。 */
   purpose?: string | undefined;
@@ -2307,6 +2371,26 @@ function SessionRow(props: {
   const { session } = props;
   const status: McCardStatus = cardStatus(session, props.now, props.stallMs, props.replyWaitMs);
   const attention = needsAttention(session);
+  const groups = useMemo(
+    () => pendingByKind(session, props.pending, (item) => item),
+    [session, props.pending],
+  );
+  const badge = (label: string, items: McPendingItem[]): JSX.Element | null => {
+    const first = items[0];
+    if (!first) return null;
+    return (
+      <button
+        type="button"
+        class="badge attention"
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onSelectPending(first);
+        }}
+      >
+        {label} {String(items.length)}件
+      </button>
+    );
+  };
   const facts = sessionFacts(session);
   // 直近に起動したskill（Issue #2173）
   const recentSkills = recentSkillNames(session.skills);
@@ -2373,12 +2457,15 @@ function SessionRow(props: {
             ? ' · ループ停止中'
             : ' · ループ中'
           : ''}
-        {session.pendingCount > 0 ? (
-          <span class="badge attention" title="このセッションで回答を待っている項目の数">
-            ! 要対応 {String(session.pendingCount)}
-          </span>
-        ) : null}
       </span>
+      {session.pendingCount > 0 && (
+        <span class="row-sub pending-kinds">
+          {badge('質問', groups.questions)}
+          {badge('承認待ち', groups.approvals)}
+          {badge('引き継ぎ', groups.handoffs)}
+          {badge('要確認', groups.unknown)}
+        </span>
+      )}
     </div>
   );
 }
