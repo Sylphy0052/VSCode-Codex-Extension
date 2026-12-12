@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ConversationTranscript, type SessionEndpoint } from '../view/sessionOpening';
 import {
   defaultDenyResponse,
   describeApproval,
@@ -174,6 +175,30 @@ class CodexConversationAdapter implements ConversationAdapter {
     return this.session?.threadId;
   }
 
+  private transcript = new ConversationTranscript();
+
+  endpoint(target: ConversationTarget): Omit<SessionEndpoint, 'reveal'> | undefined {
+    const session = this.session;
+    if (
+      !this.subscriptionId ||
+      !session ||
+      session.threadId !== target.sessionId ||
+      !sameConversationTarget(target, this.target)
+    )
+      return;
+    return {
+      provider: this.provider,
+      threadId: target.sessionId,
+      cwd: this.cwd,
+      title: 'Codex: ' + target.sessionId.slice(0, 8),
+      session,
+      process: session.processIdentity,
+      ended: session.processEnded,
+      request: session.getState().turnId,
+      history: this.transcript.read,
+    };
+  }
+
   readonly reload = (target: ConversationTarget): number => {
     if (this.disposed || !sameConversationTarget(this.target, target))
       throw new Error('接続が無効です');
@@ -288,6 +313,7 @@ class CodexConversationAdapter implements ConversationAdapter {
           const started = this.started.get(id);
           if (!started) return fail({ ok: false, reason: 'timeout', recovery: 'reload' });
           current.applyNotification('turn/started', started);
+          this.transcript.start(request.payload.text);
           this.emit = emit;
           this.revision = success.revision;
           return { ...success, feature: 'send', data: { turnId: id } };
@@ -379,8 +405,10 @@ class CodexConversationAdapter implements ConversationAdapter {
     const turnId = session.getState().turnId;
     if (!turnId || id !== turnId) return;
     if (method === 'item/agentMessage/delta') {
-      if (typeof params.delta === 'string')
+      if (typeof params.delta === 'string') {
+        this.transcript.append(params.delta);
         this.publish({ kind: 'output', turnId, text: params.delta });
+      }
       return;
     }
     session.applyNotification(method, params);
@@ -429,6 +457,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     this.approvals.clear();
     this.session?.dispose();
     this.session = undefined;
+    this.transcript = new ConversationTranscript();
   }
 
   private unsubscribeIfConnected(session: ChatSession): void {

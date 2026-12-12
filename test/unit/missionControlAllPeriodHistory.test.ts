@@ -174,6 +174,8 @@ describe('一覧に無いセッションを開く', () => {
     expect(resolveHistoryOpen([], built.offList, 'claude', 'gone').kind).toBe('error');
     const arch = resolveHistoryOpen([], built.offList, 'codex', 'arch');
     expect(arch.kind === 'offList' && arch.session.archived).toBe(true);
+    expect(built.offList.find((o) => o.threadId === 'arch')?.transcriptPath).toBe('/r/arch.jsonl');
+    expect(built.items.find((i) => i.threadId === 'arch')).not.toHaveProperty('transcriptPath');
     expect(built.omitted).toBe(0);
   });
 

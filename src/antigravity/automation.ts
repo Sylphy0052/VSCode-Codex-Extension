@@ -17,7 +17,7 @@ import {
   offersInsteadOfAutoHandoff,
 } from '../view/handoff';
 import { clipMiddle } from '../view/handoffDigest';
-import { record, str, type Acp, type Fields } from './acp';
+import { record, rows, str, type Acp, type Fields } from './acp';
 import type { Event, State } from './protocol';
 
 export async function restoreHandoffSettings(
@@ -58,6 +58,7 @@ export class Automation {
   private interrupted = false;
   private lastHandoffBlock: string | undefined;
   private queueSafe = false;
+  private unfinishedPlan = false;
   private sequence = 0;
   private readonly commandEvidenceItems = new Map<string, ChatItem>();
   private handoffRevision = 0;
@@ -97,6 +98,12 @@ export class Automation {
     });
   }
 
+  recentHistory(): string {
+    return [...this.history, this.request && '利用者\n' + this.request + '\n応答\n' + this.answer]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
   private remember() {
     if (!this.request) return;
     this.lastHandoffBlock = extractHandoffPrompt(this.answer.trim());
@@ -133,6 +140,10 @@ export class Automation {
     return this.answer.trim();
   }
 
+  get hasUnfinishedPlan() {
+    return this.unfinishedPlan;
+  }
+
   get canSendQueued() {
     return this.queueSafe;
   }
@@ -161,6 +172,10 @@ export class Automation {
       this.request += str(record(u.content).text);
     }
     if (!active && !replay) return;
+    // ACPのplanは最新の全項目。次のターンでも完了・取り消しの通知まで維持する。
+    if (u.sessionUpdate === 'plan') {
+      this.unfinishedPlan = rows(u.entries).some((entry) => entry.status !== 'completed');
+    }
     if (
       active &&
       !replay &&

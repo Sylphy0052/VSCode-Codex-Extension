@@ -1,3 +1,4 @@
+import { UnreadNotifications } from '../../src/view/unreadNotifications';
 import * as nodeFs from 'node:fs';
 import * as nodePath from 'node:path';
 import * as nodeOs from 'node:os';
@@ -2228,6 +2229,55 @@ describe('ChatViewManager', () => {
       connection.notify('turn/completed', { turn: { id: 't1' } });
 
       expect(__mock.messages.infos).toHaveLength(0);
+    });
+
+    async function finishHiddenTurn(status: 'completed' | 'interrupted') {
+      const { manager, connection } = createManager();
+      const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
+      const opened = manager.openNew('/workspace/root');
+      await tick();
+      connection.resolveFirst('thread/start', threadStartResult('same'));
+      await opened;
+      const panel = __mock.lastCreatedPanel()!;
+      panel.simulateVisibilityChange(false);
+      connection.notify('turn/started', { threadId: 'same', turn: { id: 'turn' } });
+      await flushStatePosts();
+      connection.notify('item/completed', {
+        threadId: 'same',
+        turnId: 'turn',
+        item: { id: 'reply', type: 'agentMessage', text: '応答' },
+      });
+      connection.notify('turn/completed', { threadId: 'same', turn: { id: 'turn', status } });
+      connection.notify('thread/status/changed', { threadId: 'same', status: { type: 'idle' } });
+      await flushStatePosts();
+      return { manager, unread, panel };
+    }
+
+    it('F046 中断した応答へ移動しない', async () => {
+      const { unread, panel } = await finishHiddenTurn('interrupted');
+      const result = unread.openUnread('w');
+      await tick();
+      expect(panel.revealCount).toBe(0);
+      expect(await result).toBeUndefined();
+    });
+
+    it('F046 通知先のタブを表示しても応答行の確認が届くまでは既読にしない', async () => {
+      const { manager, unread, panel } = await finishHiddenTurn('completed');
+      const result = unread.openUnread('w');
+      await tick();
+      panel.simulateVisibilityChange(true);
+      expect(panel.webview.sent).toContainEqual({
+        type: 'showUnread',
+        requestId: 1,
+        row: { kind: 'item', id: 'reply' },
+      });
+      expect(manager.managedSessions()[0]?.replyUnread).toBe(true);
+      panel.webview.simulateMessage({ type: 'unreadShown', requestId: 1 });
+      expect(await result).toMatchObject({
+        opened: true,
+        target: { provider: 'codex', sessionId: 'same' },
+      });
+      expect(manager.managedSessions()[0]?.replyUnread).toBe(false);
     });
 
     it('設定 agent.notifications.turnComplete を true にすると非表示タブでターン完了の通知が出る', async () => {
