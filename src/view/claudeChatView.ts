@@ -1,4 +1,8 @@
 import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
+import {
+  ClaudeConversationRegistry,
+  type ClaudeConversationHost,
+} from '../claude/conversationRegistry';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import {
@@ -726,6 +730,36 @@ export class ClaudeChatViewManager
   extends BaseChatViewManager<ClaudePanel>
   implements TaskSessionHost
 {
+  registerConversations(host: ClaudeConversationHost, windowId: string): vscode.Disposable {
+    // アカウント参照はこのウィンドウのClaude設定に対応する。パスや認証情報は渡さない。
+    const registry = new ClaudeConversationRegistry(
+      host,
+      { windowId, environmentId: vscode.env.remoteName ?? 'local', accountRef: randomUUID() },
+      async (cwd) => {
+        const id = await this.openNew(cwd, undefined, undefined, true);
+        return id ? this.panels.get(id)?.session : undefined;
+      },
+    );
+    const track = (id: string) => {
+      const entry = this.panels.get(id);
+      if (entry && !entry.disposed && !entry.taskManaged && entry.session.threadId === id) {
+        registry.track(entry.cwd, entry.session);
+      }
+    };
+    const refresh = () => {
+      for (const id of this.panels.keys()) track(id);
+    };
+    const roots = () => registry.updateRoots(workspaceFolderPaths());
+    roots();
+    refresh();
+    return vscode.Disposable.from(
+      this.onDidChangeState(({ threadId }) => track(threadId)),
+      this.onDidChangePanels(refresh),
+      vscode.workspace.onDidChangeWorkspaceFolders(roots),
+      registry,
+    );
+  }
+
   private approvalWarned = false;
 
   private readonly catalog: CommandCatalog;

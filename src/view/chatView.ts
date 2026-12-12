@@ -52,6 +52,7 @@ import {
   type ServerRequest,
   type ServerRequestHandler,
 } from '../appserver/connection';
+import { CodexConversations } from '../codex/conversationAdapter';
 import { codexPaths } from '../codex/cliLocator';
 import { summarize } from '../codex/conversation';
 import { readThreadResponseId } from '../codex/jsonRpc';
@@ -692,6 +693,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   private readonly connection: AppServerConnectionPort;
+  readonly conversations: CodexConversations;
   /**
    * `thread/start` の応答待ち。複数件を同時に持てる（design.md §16.10の3）。
    * 「最後に開始した1件」を決め打ちで返すと、並列開始時に別タスク宛の通知・承認要求を
@@ -778,6 +780,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       (method, params) => this.routeNotification(method, params),
       (request) => this.routeServerRequest(request),
       () => this.handleConnectionLost(),
+    );
+    this.conversations = new CodexConversations(
+      this.connection,
+      log,
+      () => readConfig().codex,
+      (id) => this.findExactByThreadId(id) !== undefined,
     );
   }
 
@@ -1098,6 +1106,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 捕まえ損ねるとNodeの未捕捉例外になる）。
    */
   private handleConnectionLost(): void {
+    this.conversations.disconnect();
     for (const entry of this.allPanels()) {
       try {
         entry.session.releasePendingApprovals();
@@ -2911,7 +2920,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     // 同じスレッドを2つのタブで購読させない（人が履歴から開いている等）。表示専用で預かった
     // タブ（Issue #1775）は購読していないので、`openTaskSession`が引き取る
-    if (this.panels.has(resumeId) && this.panels.get(resumeId)?.displayOnly !== true) {
+    if (
+      this.conversations.owner(resumeId) ||
+      (this.panels.has(resumeId) && this.panels.get(resumeId)?.displayOnly !== true)
+    ) {
       throw new Error(
         '再開する会話が別のタブで開かれています。そのタブを閉じてから再開してください',
       );
@@ -2960,6 +2972,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   /** 既存のスレッドを開く。 */
   async openThread(threadId: string, title: string, cwd: string | undefined): Promise<void> {
+    if (this.conversations.owner(threadId)) {
+      throw new Error('共通画面で購読中の会話です。購読を解除してから開いてください');
+    }
     const existing = this.panels.get(threadId);
     if (existing !== undefined) {
       this.showPanel(existing, false);
@@ -5315,6 +5330,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
 
+    const conversation = this.conversations.owner(params['threadId']);
+    if (conversation) {
+      conversation.notify(method, params);
+      return;
+    }
     const target = this.findNotificationTarget(params['threadId']);
     if (method === 'mcpServer/startupStatus/updated') {
       // MCPツールの可視性確認（design.md §16.21）専用の内部状態。会話には無関係なため
@@ -5346,6 +5366,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   private async routeServerRequest(request: ServerRequest): Promise<unknown> {
+    const conversation = this.conversations.owner(request.params['threadId']);
+    if (conversation) return conversation.requestApproval(request);
     const target = this.findExactByThreadId(request.params['threadId']);
     if (target === undefined) {
       // 対応する画面が無い要求に「許可」を返してはいけない
@@ -5442,6 +5464,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   protected override onDispose(): void {
     this.advisorStore.closeAll('shutdown');
     this.handoffDrafts.clear();
+    this.conversations.disconnect();
     this.connection.dispose();
   }
 }

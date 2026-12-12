@@ -2294,7 +2294,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       (provider === 'codex' ? chat : claudeChat).openThread(threadId, title, cwd),
     runningTurnCount: () =>
       currentWindowManagedSessions().filter((session) => isRunningTurn(session.activity)).length,
-    showMissionControl: () => missionControl.show(),
+    showMissionControl: () => showMissionControl(),
     log,
   });
   context.subscriptions.push(
@@ -2658,6 +2658,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
     () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
   );
+  antigravity.registerConversations(missionControl, windowId);
+  context.subscriptions.push(
+    claudeChat.registerConversations(missionControl.conversations, windowId),
+  );
   // 利用枠と、MCから変えられる設定（Issue #2162）が変わったら画面へ反映する。設定はMCの外
   // （設定エディタ・別ウィンドウ）で変わることもある
   context.subscriptions.push(
@@ -2719,8 +2723,26 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // （実際の書き込みはWriter側でまとめる）
     sessionHubWriter.requestWrite();
   };
+  // CORE（#2384）と並行して統合する。登録口のない版ではCLIを起動しない。
+  function registerCodexConversations(): void {
+    if (!vscode.workspace.isTrusted || !('conversations' in missionControl) || !codex.locate().ok)
+      return;
+    const host = missionControl.conversations as Parameters<
+      typeof chat.conversations.registerRoots
+    >[0];
+    void chat.conversations
+      .registerRoots(host, workspaceFolderPaths, windowId, vscode.env.remoteName ?? 'local')
+      .catch(() => log.warn('共通画面にCodexの会話を登録できませんでした'));
+  }
+  function showMissionControl(): void {
+    missionControl.show();
+    registerCodexConversations();
+  }
   context.subscriptions.push(
     forgeHub,
+    vscode.workspace.onDidChangeWorkspaceFolders(({ removed }) => {
+      for (const folder of removed) chat.conversations.removeRoot(folder.uri.fsPath);
+    }),
     sessionHubReader,
     sessionHubRequestWatcher,
     { dispose: () => void sessionHubWriter.dispose() },
@@ -2732,12 +2754,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       missionControl.refresh();
     }),
     missionControl,
-    vscode.commands.registerCommand(MISSION_CONTROL_OPEN_COMMAND, () => missionControl.show()),
+    vscode.commands.registerCommand(MISSION_CONTROL_OPEN_COMMAND, showMissionControl),
     vscode.commands.registerCommand(MISSION_CONTROL_CLOSE_COMMAND, () => missionControl.close()),
     // Reload後にタブを復元する（Issue #2136）
     vscode.window.registerWebviewPanelSerializer(MissionControlViewManager.viewType, {
       deserializeWebviewPanel: (panel: vscode.WebviewPanel) => {
         missionControl.restore(panel);
+        registerCodexConversations();
         return Promise.resolve();
       },
     }),
@@ -3194,7 +3217,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     vscode.commands.registerCommand('agent.workflows.stop', () => stopWorkflow(workflowRunner)),
     vscode.commands.registerCommand('agent.workflows.view', () => workflowView.show()),
     // 旧セッション統括ページ（Issue #2138で廃止）のコマンドは、Mission Controlを開く別名として残す
-    vscode.commands.registerCommand('agent.sessionKanban', () => missionControl.show()),
+    vscode.commands.registerCommand('agent.sessionKanban', showMissionControl),
     vscode.commands.registerCommand('agent.forgeHub', (providerHint?: unknown) =>
       forgeHub.show(providerHint === 'claude' ? 'claude' : 'codex'),
     ),
