@@ -1068,6 +1068,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     return entry === undefined || entry.disposed ? undefined : entry.session.getState();
   }
 
+  /** 登録時のcwdとセッションの同一性はホスト内だけで照合する。 */
+  gitSession(threadId: string): { cwd: string; session: object } | undefined {
+    const entry = this.panels.get(threadId);
+    if (!entry?.cwd || entry.disposed || entry.session.threadId !== threadId) return undefined;
+    return { cwd: entry.cwd, session: entry.session };
+  }
+
   /** この拡張機能が現在管理している会話だけを返す。履歴だけの会話は含めない。 */
   managedSessions(): ManagedChatSession[] {
     const sessions: ManagedChatSession[] = [];

@@ -1,3 +1,4 @@
+import type { GitRequest, GitScreen } from './gitProtocol';
 import type {
   McApprovalDetail,
   McAttachment,
@@ -63,6 +64,7 @@ export interface ControlResult {
 
 /** `launchOptions`・`pickFolder`・`launch`の応答（Issue #2137）。 */
 export interface ReplyResult {
+  git?: GitScreen | undefined;
   ok: boolean;
   error?: string | undefined;
   repos?: McLaunchRepo[] | undefined;
@@ -123,6 +125,10 @@ export interface Bridge {
   todoDelete(id: string): Promise<ReplyResult>;
   /** レビュー待ちの1ファイルをdiffエディタで開かせる（Issue #2138の1）。 */
   openDiff(target: McTarget, path: string): Promise<ReplyResult>;
+  gitChange(
+    target: McTarget | { conversationKey: string },
+    request: GitRequest,
+  ): Promise<ReplyResult>;
   /** レビュー待ちを「確認済み」にする。 */
   reviewAck(target: McTarget): Promise<ReplyResult>;
   /** 再開待ちの会話を開き直す（Issue #2138の3）。 */
@@ -250,6 +256,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
         resolve({
           ok: message.ok,
           error: message.error,
+          git: message.git,
           repos: message.repos,
           repo: message.repo,
           cwd: message.cwd,
@@ -358,6 +365,12 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     todoDone: (id, done) => call({ type: 'todoDone', id, done }),
     todoDelete: (id) => call({ type: 'todoDelete', id }),
     openDiff: (to, file) => call({ type: 'openDiff', ...targetOnly(to), path: file }),
+    gitChange: (to, request) =>
+      call({
+        type: 'gitChange',
+        ...('conversationKey' in to ? { conversationKey: to.conversationKey } : targetOnly(to)),
+        request,
+      }),
     reviewAck: (to) => call({ type: 'reviewAck', ...targetOnly(to) }),
     resume: (to) => call({ type: 'resume', ...targetOnly(to) }),
     resumeDismiss: (to) => call({ type: 'resumeDismiss', ...targetOnly(to) }),
