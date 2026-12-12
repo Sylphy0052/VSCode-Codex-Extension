@@ -1,7 +1,7 @@
 {
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
-  "description": "Codex / Claude Code のセッションをエディタタブとして開き、履歴から復元する",
+  "description": "Codex / Claude Code / Antigravity のセッションをエディタタブとして開き、履歴から復元する",
   "version": "2026.1212.8",
   "license": "MIT",
   "publisher": "Sylphy0052",
@@ -22,7 +22,8 @@
   ],
   "activationEvents": [
     "onStartupFinished",
-    "onWebviewPanel:agent.missionControl"
+    "onWebviewPanel:agent.missionControl",
+    "onWebviewPanel:antigravity.chat"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -59,7 +60,7 @@
     "viewsWelcome": [
       {
         "view": "codex.sessions",
-        "contents": "このワークスペースのセッションはまだありません。\n[新しい会話（Codex）](command:codex.newChat)\n[新しい会話（Claude Code）](command:claude.newChat)\n全ワークスペースのセッションを見るには表示範囲を切り替えてください。"
+        "contents": "このワークスペースのセッションはまだありません。\n[新しい会話（Codex）](command:codex.newChat)\n[新しい会話（Claude Code）](command:claude.newChat)\n[新しい会話（Antigravity）](command:antigravity.newChat)\n全ワークスペースのセッションを見るには表示範囲を切り替えてください。"
       },
       {
         "view": "agent.favorites",
@@ -132,6 +133,16 @@
           "command": "agent.openPresetChat",
           "when": "view == codex.sessions && agent.hasSessionPresets",
           "group": "navigation@8"
+        },
+        {
+          "command": "antigravity.newChat",
+          "when": "view == codex.sessions",
+          "group": "navigation@2.5"
+        },
+        {
+          "command": "antigravity.history",
+          "when": "view == codex.sessions",
+          "group": "navigation@2.6"
         }
       ],
       "editor/title": [
@@ -174,6 +185,11 @@
           "command": "claude.clearChat",
           "when": "activeWebviewPanelId == claude.chat",
           "group": "navigation@102"
+        },
+        {
+          "command": "antigravity.newChat",
+          "when": "resourceScheme == file || activeWebviewPanelId == antigravity.chat",
+          "group": "1_new@2"
         }
       ],
       "editor/context": [
@@ -655,6 +671,18 @@
         "command": "agent.localReview.list",
         "title": "保存したレビュー指摘の一覧",
         "category": "Agent"
+      },
+      {
+        "command": "antigravity.newChat",
+        "title": "新しい会話（Antigravity）",
+        "category": "Agent",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "antigravity.history",
+        "title": "履歴から再開（Antigravity）",
+        "category": "Agent",
+        "icon": "$(history)"
       }
     ],
     "configuration": {
@@ -2380,7 +2408,7 @@
   },
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node20 && npm run build:webview",
-    "build:webview": "esbuild src/webview/missionControl/main.tsx --bundle --outfile=dist/missionControl.js --format=iife --platform=browser --target=es2022 --jsx=automatic --jsx-import-source=preact --minify",
+    "build:webview": "esbuild src/webview/missionControl/main.tsx --bundle --outfile=dist/missionControl.js --format=iife --platform=browser --target=es2022 --jsx=automatic --jsx-import-source=preact --minify && esbuild src/webview/antigravity/main.tsx --bundle --outfile=dist/antigravity.js --format=iife --platform=browser --target=es2022 --jsx=automatic --jsx-import-source=preact --minify",
     "watch": "npm run build -- --sourcemap --watch",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.webview.json",
     "lint": "eslint .",
