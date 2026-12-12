@@ -18,6 +18,7 @@ import type {
   McLifecycleOp,
   McLifecycleOutcome,
   McProvider,
+  McProviderHealth,
   McFilterSpec,
   McPrefKey,
   McQueuedMessage,
@@ -82,6 +83,7 @@ export interface ReplyResult {
   paths?: string[] | undefined;
   /** `usageHistory`の応答（Issue #2176）。 */
   usageHistory?: McUsageHistory | undefined;
+  providerHealth?: McProviderHealth | undefined;
 }
 
 /** ライブtailで届いた直近のやり取り。 */
@@ -155,6 +157,7 @@ export interface Bridge {
   deleteFilter(name: string): Promise<ReplyResult>;
   /** 作業履歴から利用枠の推移を組ませる（Issue #2176）。 */
   usageHistory(): Promise<ReplyResult>;
+  providerHealth(sourceId: McProviderHealth['sourceId'], refresh: boolean): Promise<ReplyResult>;
   /** ライブtailの対象を伝える。`undefined`で止める。 */
   watch(target: McTarget | undefined, sessionDetail?: boolean): void;
   onLiveTurns(listener: (live: LiveTurns) => void): () => void;
@@ -266,6 +269,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           attachments: message.attachments,
           paths: message.paths,
           usageHistory: message.usageHistory,
+          providerHealth: message.providerHealth,
         });
       }
       return;
@@ -386,6 +390,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     setPref: (key, value) => call({ type: 'setPref', key, value }),
     saveFilter: (name, filter) => call({ type: 'saveFilter', name, filter }),
     deleteFilter: (name) => call({ type: 'deleteFilter', name }),
+    providerHealth: (sourceId, refresh) => call({ type: 'providerHealth', sourceId, refresh }),
     usageHistory: () => call({ type: 'usageHistory' }),
     watch(target, sessionDetail) {
       api.postMessage({
