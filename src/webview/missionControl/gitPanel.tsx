@@ -2,7 +2,7 @@ import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
 import type { GitRequest, GitScreen, GitSelection } from './gitProtocol';
-import type { McSession } from './protocol';
+import type { McTarget } from './protocol';
 
 function confirmation(screen: GitScreen, selection: GitSelection): string {
   if ('branch' in selection) {
@@ -20,7 +20,13 @@ function confirmation(screen: GitScreen, selection: GitSelection): string {
   return warning + file.path + (stage ? 'をステージ' : 'のステージを解除');
 }
 
-export function GitPanel({ session, bridge }: { session: McSession; bridge: Bridge }): JSX.Element {
+export function GitPanel({
+  session,
+  bridge,
+}: {
+  session: McTarget | { conversationKey: string };
+  bridge: Bridge;
+}): JSX.Element {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [screen, setScreen] = useState<GitScreen>();
@@ -47,6 +53,7 @@ export function GitPanel({ session, bridge }: { session: McSession; bridge: Brid
     return (
       <button
         type="button"
+        class="btn"
         onClick={() => {
           setOpen(true);
           read();
@@ -62,11 +69,12 @@ export function GitPanel({ session, bridge }: { session: McSession; bridge: Brid
     <section class="git-panel" aria-label="Git" aria-busy={busy}>
       <header>
         <strong>Git</strong>
-        <button type="button" disabled={busy} onClick={read}>
+        <button type="button" class="btn" disabled={busy} onClick={read}>
           更新
         </button>
         <button
           type="button"
+          class="btn"
           disabled={busy}
           onClick={() => {
             setScreen(undefined);
@@ -95,12 +103,13 @@ export function GitPanel({ session, bridge }: { session: McSession; bridge: Brid
             <pre>{screen.preview.diff || 'テキストの差分はありません'}</pre>
             <button
               type="button"
+              class="btn primary"
               disabled={busy}
               onClick={() => run({ action: 'apply', token: screen.token })}
             >
               {confirmation(screen, screen.preview.selection)}
             </button>
-            <button type="button" disabled={busy} onClick={read}>
+            <button type="button" class="btn" disabled={busy} onClick={read}>
               戻る
             </button>
           </div>
@@ -108,6 +117,7 @@ export function GitPanel({ session, bridge }: { session: McSession; bridge: Brid
           <>
             <div>
               <input
+                class="search"
                 aria-label="新しいブランチ名"
                 placeholder="新しいブランチ名"
                 disabled={busy}
@@ -116,12 +126,14 @@ export function GitPanel({ session, bridge }: { session: McSession; bridge: Brid
               />
               <button
                 type="button"
+                class="btn"
                 disabled={busy || !branch}
                 onClick={() => preview({ op: 'create', branch })}
               >
                 作成を確認
               </button>
               <select
+                class="search"
                 aria-label="切り替え先"
                 disabled={busy}
                 value=""
@@ -148,7 +160,7 @@ export function GitPanel({ session, bridge }: { session: McSession; bridge: Brid
                 {screen[group].map((file, index) => (
                   <button
                     type="button"
-                    class="git-file"
+                    class="btn git-file"
                     key={file.path}
                     disabled={busy}
                     onClick={() => preview({ op: group === 'staged' ? 'unstage' : 'stage', index })}

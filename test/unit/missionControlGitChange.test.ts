@@ -159,3 +159,16 @@ it('実行直前の差分再取得中に選択が変わっても書き込まな�
   await expect(c.apply(preview.token)).rejects.toThrow('選び直');
   expect(f.git('show', ':same')).toBe('base');
 });
+
+it('スレッドの作業場所を確認できなければ、確認済みのステージも実行しない', async () => {
+  const f = fixture();
+  f.write('changed');
+  let matches = true;
+  const active = { ...f.session, verify: async () => matches };
+  const c = client(new GitChangeController(nodeGitCommandRunner, () => false), active);
+  const { token } = await c.preview({ op: 'stage', index: 0 });
+  matches = false;
+  await expect(c.apply(token)).rejects.toThrow('選び直');
+  expect(f.git('show', ':same')).toBe('base');
+  expect(readFileSync(join(f.root, 'same'), 'utf8')).toBe('changed');
+});

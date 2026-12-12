@@ -2263,6 +2263,24 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       ),
       resolve: (target) => {
         if (!vscode.workspace.isTrusted || target.windowId !== windowId) return undefined;
+        if ('sessionId' in target) {
+          // ClaudeのrootIdは不透明な登録ID。通常タブが起動したプロセスのcwdだけを使う。
+          // CodexとACPは登録時の作業フォルダーをそのままrootIdにしている。
+          const session =
+            target.provider === 'claude'
+              ? claudeChat.gitSession(target.sessionId)
+              : { cwd: target.rootId, session: target };
+          if (
+            !session ||
+            !vscode.workspace.workspaceFolders?.some(
+              ({ uri }) => uri.scheme === 'file' && uri.fsPath === session.cwd,
+            )
+          )
+            return undefined;
+          return target.provider === 'codex'
+            ? { ...session, verify: () => chat.matchesThreadRoot(target.sessionId, session.cwd) }
+            : session;
+        }
         if (target.provider === 'codex') return chat.gitSession(target.threadId);
         if (target.provider === 'claude') return claudeChat.gitSession(target.threadId);
         return undefined;

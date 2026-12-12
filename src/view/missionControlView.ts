@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import type { ConversationTarget } from '../provider/conversation';
 import type { GitChangeController, GitSession } from './missionControlGitChange';
 import { GitCountsTracker } from './missionControlGitCounts';
 import type { Logger } from '../log';
@@ -97,7 +98,10 @@ export interface McLaunchPort {
  */
 export interface McHostPort {
   gitScreen?:
-    | { controller: GitChangeController; resolve(target: McTarget): GitSession | undefined }
+    | {
+        controller: GitChangeController;
+        resolve(target: McTarget | ConversationTarget): GitSession | undefined;
+      }
     | undefined;
   openDiff(target: McTarget, file: string): Promise<string | undefined>;
   reviewAck(target: McTarget): string | undefined;
@@ -372,6 +376,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     const m = message as Record<string, unknown>;
     switch (m.type) {
       case 'conversation':
+        if (m.action === 'select' || m.action === 'reload')
+          this.host?.gitScreen?.controller.cancel();
         this.conversations.receive(m);
         return;
       case 'ready':
@@ -855,29 +861,37 @@ export class MissionControlViewManager implements vscode.Disposable {
     const { seq } = message;
     if (typeof seq !== 'number') return;
     const git = this.host?.gitScreen;
-    const watch = this.watched;
-    const target = parseTarget(message);
-    if (
-      !git ||
-      !watch ||
-      !target ||
-      !this.watchingSessionDetail ||
-      watch.windowId !== this.windowId ||
-      target.windowId !== watch.windowId ||
-      target.provider !== watch.provider ||
-      target.threadId !== watch.threadId
-    ) {
+    const key = message.conversationKey;
+    const current = () => {
+      if ('conversationKey' in message) {
+        return typeof key === 'string' ? this.conversations.gitSelection(key) : undefined;
+      }
+      const watch = this.watched;
+      const target = parseTarget(message);
+      if (
+        watch &&
+        target &&
+        this.watchingSessionDetail &&
+        target.windowId === watch.windowId &&
+        target.provider === watch.provider &&
+        target.threadId === watch.threadId
+      )
+        return { watch, target: watch };
+      return undefined;
+    };
+    const { watch, target } = current() ?? {};
+    if (!git || !watch || !target || target.windowId !== this.windowId) {
       this.postReply(seq, { ok: false, error: 'このウィンドウで会話を選び直してください' });
       return;
     }
     const resolve = (): GitSession | undefined =>
-      this.watched === watch && this.panel?.visible ? git.resolve(watch) : undefined;
+      current()?.watch === watch && this.panel?.visible ? git.resolve(target) : undefined;
     void git.controller.gitChange(watch, resolve, message.request).then(
       (screen) => {
-        if (this.watched === watch) this.postReply(seq, { ok: true, git: screen });
+        if (current()?.watch === watch) this.postReply(seq, { ok: true, git: screen });
       },
       (error: unknown) => {
-        if (this.watched === watch)
+        if (current()?.watch === watch)
           this.postReply(seq, {
             ok: false,
             error:

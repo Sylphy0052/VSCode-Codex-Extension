@@ -1033,8 +1033,10 @@ export type McWebviewMessage =
   | { type: 'watch'; target?: McTarget | undefined; sessionDetail?: boolean | undefined }
   /** レビュー待ちの1ファイルをdiffエディタで開く（Issue #2138の1）。 */
   | ({ type: 'openDiff'; seq: number; path: string } & McTarget)
+  | ({ type: 'gitChange'; seq: number; request: GitRequest } & (
+      McTarget | { conversationKey: string }
+    ))
   /** レビュー待ちを「確認済み」にする。 */
-  | ({ type: 'gitChange'; seq: number; request: GitRequest } & McTarget)
   | ({ type: 'reviewAck'; seq: number } & McTarget)
   /** runの操作（Issue #2150）。 */
   | { type: 'runOp'; seq: number; op: McRunOp; runId: string }

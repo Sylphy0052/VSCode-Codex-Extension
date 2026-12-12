@@ -12,6 +12,7 @@ export interface GitSession {
   cwd: string;
   /** 同じ会話IDで開き直しても元の確認を引き継がない。 */
   session: object;
+  verify?(): Promise<boolean>;
 }
 
 interface Snapshot {
@@ -259,6 +260,10 @@ export class GitChangeController {
     this.queues.set(root, queue);
     return queue.enqueue(async () => {
       check();
+      if (active.verify) {
+        if (!(await active.verify().catch(() => false))) throw new Error(stale);
+        check();
+      }
       let state = await snapshot(this.git, root, selection);
       check();
       if (action === 'preview' && state.listingHash !== previous?.snapshot.listingHash) {

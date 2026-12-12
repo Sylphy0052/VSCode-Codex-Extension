@@ -71,8 +71,11 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .detail h2 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .detail h3 { margin: 0 0 4px; font-size: 12px; color: var(--vscode-descriptionForeground); }
 .git-panel { min-width: 0; max-height: 65vh; overflow: auto; overflow-wrap: anywhere; border: 1px solid var(--vscode-panel-border); padding: 0 8px 8px; }
+.mc:has(.center details[open] .git-panel) .mc-header { padding-right: max(260px, 38vw); }
+.center:has(details[open] .git-panel) + [data-pane="detail"] { visibility: hidden; }
+.center .git-panel { position: fixed; inset: 0 0 0 auto; width: max(260px, 38%); max-height: none; z-index: 2; background: var(--vscode-editor-background); }
 .git-panel header { position: sticky; top: 0; background: var(--vscode-editor-background); padding: 6px 0; }
-.git-panel button, .git-panel input, .git-panel select { max-width: 100%; margin: 3px; }
+.git-panel .btn, .git-panel input, .git-panel select { max-width: calc(100% - 6px); margin: 3px; white-space: normal; }
 .git-panel span { color: var(--vscode-descriptionForeground); margin-right: 0.7em; }
 .git-panel .git-file { display: block; text-align: left; white-space: pre-wrap; }
 .git-panel pre { overflow: auto; max-height: 32vh; font-family: var(--vscode-editor-font-family); }

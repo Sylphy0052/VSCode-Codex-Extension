@@ -1799,7 +1799,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               </button>
             </div>
             <section class="section" aria-label="Inbox">
-              <ConversationControls channel={bridge.conversations} />
+              <ConversationControls bridge={bridge} />
               <h2 class="pane-title">
                 Inbox（{String(pending.length + resumable.length)}）
                 {pending.length > 0 ? (

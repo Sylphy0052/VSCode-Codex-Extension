@@ -898,6 +898,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
   }
 
+  /** 共通画面で購読したスレッドの実際の作業場所を、Git操作の前に読み直す。 */
+  async matchesThreadRoot(threadId: string, cwd: string): Promise<boolean> {
+    const { result } = await this.connection.request('thread/read', {
+      threadId,
+      includeTurns: false,
+    });
+    return (
+      readThreadResponseId(result) === threadId &&
+      (result as { thread: { cwd?: unknown } }).thread.cwd === cwd
+    );
+  }
+
   async disconnectMcp(): Promise<void> {
     const connection = this.active && this.autoMcp.get(this.active);
     if (!connection) {

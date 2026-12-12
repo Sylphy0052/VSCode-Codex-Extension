@@ -410,6 +410,62 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     pendingCount: 0,
   };
 
+  it('共通画面では購読した行のキーだけでGitを開き、同じIDの別行を選んだ時点で閉じる', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: snapshot([]) });
+    const entries = ['a', 'b'].map((key) => ({
+      key,
+      target: {
+        provider: 'antigravity',
+        sessionId: 'same',
+        windowId: 'w1',
+        rootId: '/w/' + key,
+        accountRef: 'account',
+        environmentId: 'local',
+        generation: 1,
+      },
+      revision: 1,
+      capabilities: {},
+    }));
+    const view = {
+      type: 'conversations',
+      version: 1,
+      seq: 0,
+      entries,
+      selected: 'a',
+      subscribed: false,
+    };
+    deliver(view);
+    await tick();
+    const doc = window.document;
+    const open = () =>
+      [...doc.querySelectorAll<HTMLButtonElement>('details button')].find(
+        (button) => button.textContent === 'Gitを開く',
+      );
+    expect(open()).toBeUndefined();
+    deliver({ ...view, version: 2, subscribed: true });
+    await tick();
+    open()?.click();
+    await tick();
+    const request = posted.find((m) => m.type === 'gitChange');
+    expect(request).toEqual({
+      type: 'gitChange',
+      conversationKey: 'a',
+      seq: expect.any(Number),
+      request: { action: 'read' },
+    });
+    expect(doc.querySelector('.git-panel')).not.toBeNull();
+    const select = doc.querySelector<HTMLSelectElement>('[aria-label="接続する会話"]')!;
+    select.value = 'b';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await tick();
+    expect(doc.querySelector('.git-panel')).toBeNull();
+    deliver({ type: 'reply', seq: request?.seq, ok: false, error: '古い確認' });
+    await tick();
+    expect(doc.body.textContent).not.toContain('古い確認');
+  });
+
   it('Git画面は差分を確認してから実行でき、同じIDの別接続へ移ると確認を引き継がない', async () => {
     const { window, posted, deliver } = boot();
     await tick();

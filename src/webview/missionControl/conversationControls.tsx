@@ -4,7 +4,8 @@ import type {
   ConversationFeature,
   ConversationTarget,
 } from '../../provider/conversation';
-import type { ConversationBridge } from './bridge';
+import type { Bridge } from './bridge';
+import { GitPanel } from './gitPanel';
 
 const labels: Record<ConversationFeature, string> = {
   start: '開始',
@@ -35,7 +36,8 @@ function targetLabel(t: ConversationTarget): string {
   ].join(' / ');
 }
 
-export function ConversationControls({ channel }: { channel: ConversationBridge }) {
+export function ConversationControls({ bridge }: { bridge: Bridge }) {
+  const channel = bridge.conversations;
   const [, update] = useState(0);
   useLayoutEffect(() => channel.subscribe(() => update((n) => n + 1)), [channel]);
   const view = channel.view;
@@ -121,6 +123,9 @@ export function ConversationControls({ channel }: { channel: ConversationBridge 
               ? labels[view.completed] + 'しました'
               : ''}
       </div>
+      {selected && view.subscribed && !channel.busy && (
+        <GitPanel key={selected.key} session={{ conversationKey: selected.key }} bridge={bridge} />
+      )}
       {!selected &&
         Array.from(channel.disconnectedDrafts, ([key, { target, text }]) => (
           <label key={key}>
