@@ -157,7 +157,7 @@ export class AntigravityConversation implements ConversationAdapter {
           this.emit = emit;
           this.current = { target: this.current.target, revision };
           // COREは本文通知でターンIDを受け取る。最初の本文を待つ間も中断できるようにする。
-          const turnId = this.turn?.stopping ? undefined : this.turn?.id ?? this.unread?.turnId;
+          const turnId = this.turn?.stopping ? undefined : (this.turn?.id ?? this.unread?.turnId);
           if (turnId) {
             const text = this.unread?.text ?? '';
             delete this.unread;
