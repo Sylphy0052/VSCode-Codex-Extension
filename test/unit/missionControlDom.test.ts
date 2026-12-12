@@ -728,6 +728,50 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(posted.find((m) => m.type === 'launch')).toMatchObject({ cwd: '/w/app' });
     });
 
+    it('effort非対応のプリセットに切り替えたら、選択済みのeffortを送らない', async () => {
+      const { window, posted, deliver } = boot();
+      await tick();
+      deliver({ type: 'snapshot', snapshot: snapshot([]) });
+      await tick();
+      press(window, 'n');
+      await tick();
+      const choices = {
+        models: [{ slug: 'fixed', label: 'fixed', efforts: [] }],
+        efforts: ['high'],
+        approvals: [],
+        current: { model: '', effort: '', approval: '' },
+      };
+      deliver({
+        type: 'reply',
+        seq: posted.find((m) => m.type === 'launchOptions')?.seq,
+        ok: true,
+        repos: [{ path: '/w/app', key: '/w/app', label: 'app', source: 'session' }],
+        choices: {
+          providers: { codex: choices, claude: choices },
+          presets: [{ name: 'p', provider: 'codex', model: 'fixed', effort: '', approval: '' }],
+          defaults: {},
+        },
+      });
+      await tick();
+      const select = (label: string, value: string) => {
+        const field = window.document.querySelector(
+          `select[aria-label="${label}"]`,
+        ) as HTMLSelectElement;
+        field.value = value;
+        field.dispatchEvent(new window.Event('change', { bubbles: true }));
+        return field;
+      };
+      const effort = select('effort', 'high');
+      await tick();
+      expect(effort.value).toBe('high');
+      select('プリセット', 'p');
+      await tick();
+      expect(effort.disabled).toBe(true);
+      const request = posted.filter((m) => m.type === 'previewPreset').at(-1);
+      expect(request?.preset).toBe('p');
+      expect(request?.effort).toBeUndefined();
+    });
+
     it('チェックボックスをアクセスキーで押した後も、次のアクセスキーが効く', async () => {
       const { window, posted, deliver } = boot();
       await tick();

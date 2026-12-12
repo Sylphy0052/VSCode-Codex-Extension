@@ -43,7 +43,8 @@ export function normalizeLaunchSettings(
   const list = choices.providers[provider];
   const preset = choices.presets.find((p) => p.name === settings.preset && p.provider === provider);
   const model = list.models.find((m) => m.slug === settings.model);
-  const efforts = model === undefined ? list.efforts : model.efforts;
+  const baseModel = list.models.find((m) => m.slug === (preset?.model || list.current.model));
+  const efforts = (model ?? baseModel)?.efforts ?? list.efforts;
   return {
     preset: preset?.name,
     model: model?.slug,
@@ -103,7 +104,9 @@ export function LaunchSettingsFields(props: {
               props.onProvider(next.provider);
               props.onChange({ preset: next.name });
             } else {
-              set({ preset: next?.name });
+              props.onChange(
+                normalizeLaunchSettings(provider, { ...value, preset: next?.name }, choices),
+              );
             }
           }}
         >

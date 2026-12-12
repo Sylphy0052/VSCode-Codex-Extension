@@ -317,7 +317,8 @@ export function previewPreset(
         sandbox: undefined,
       }
     : { ...catalog.codexDefaults, effort: catalog.codexDefaults?.reasoningEffort };
-  const args = claude ? (catalog.claudeArgs ?? []) : [];
+  // argvBuilderと同様、空の追加引数を除いてからフラグと値を対応させる。
+  const args = claude ? (catalog.claudeArgs ?? []).filter((arg) => arg !== '') : [];
   const extra = (flag: string) => {
     let index = args.length - 1;
     while (index >= 0 && args[index] !== flag && !args[index]?.startsWith(flag + '=')) index--;
@@ -389,17 +390,23 @@ export function previewPreset(
       'Codexのターン設定',
     );
   } else {
-    const reason = permissionReason(
-      approval,
-      effective.approvalMode,
-      claude ? CLAUDE_PERMISSION_MODES : CODEX_APPROVAL_SAFETY_ORDER,
-    );
+    const invalidMode =
+      claude &&
+      effective.approvalMode !== '' &&
+      !CLAUDE_PERMISSION_MODES.some((mode) => mode === effective.approvalMode);
+    const reason = invalidMode
+      ? '拡張機能の承認設定が不正なため未適用'
+      : permissionReason(
+          approval,
+          effective.approvalMode,
+          claude ? CLAUDE_PERMISSION_MODES : CODEX_APPROVAL_SAFETY_ORDER,
+        );
     add(
       'approvalMode',
-      effective.approvalMode,
+      invalidMode ? '' : effective.approvalMode,
       overrides.approval,
       reason,
-      reason ? '拡張機能' : '',
+      invalidMode ? 'CLIの設定' : reason ? '拡張機能' : '',
     );
     if (!claude)
       add(
@@ -432,6 +439,14 @@ export function previewPreset(
     } else if (!row.effective && file[row.key]) {
       row.effective = file[row.key] ?? '';
       row.source = claude ? 'settings.json' : 'config.toml';
+    }
+    if (
+      row.key === 'approvalMode' &&
+      overrides.approval &&
+      overrides.approval !== row.requested &&
+      overrides.approval !== row.effective
+    ) {
+      row.reason = `会話の指定「${overrides.approval}」も未適用（${row.reason}）`;
     }
   }
   const revision = createHash('sha256')

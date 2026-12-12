@@ -77,6 +77,40 @@ describe('起動前のプリセット確認（#2394）', () => {
     ]);
     expect(result.effort).toBe('');
   });
+  it('Claudeの引数生成が除く不正な権限と空の追加引数をプレビューにも反映する', () => {
+    const config = catalog('claude');
+    config.baseline.claudePermissionMode = 'invalid';
+    config.claudeDefaults = { permissionMode: 'manual', model: undefined, effort: undefined };
+    for (const claudeArgs of [[], ['--permission-mode', '', 'plan']]) {
+      const result = previewPreset('p', {}, 'claude', { ...config, claudeArgs });
+      if ('error' in result) throw new Error(result.error);
+      const { args } = buildClaudeStreamArgs({
+        target: { kind: 'new' },
+        cwd: undefined,
+        sessionId: undefined,
+        config: {
+          ...result,
+          agent: '',
+          permissionMode: result.approvalMode,
+          additionalArgs: claudeArgs,
+        },
+      });
+      const index = args.lastIndexOf('--permission-mode');
+      expect(result.preview.rows[2]).toMatchObject({
+        effective: index < 0 ? 'manual' : args[index + 1],
+        source: index < 0 ? 'settings.json' : 'claude.additionalArgs',
+      });
+    }
+  });
+  it('会話で上書きした承認が制限されたとき、無視した会話の指定も示す', () => {
+    const result = previewPreset('p', { approval: 'manual' }, 'claude', catalog('claude'));
+    if ('error' in result) throw new Error(result.error);
+    expect(result.preview.rows[2]).toMatchObject({
+      requested: 'acceptEdits',
+      effective: 'plan',
+      reason: expect.stringContaining('manual'),
+    });
+  });
   it('Codexの候補外モデルと非対応のeffortを除き、無効化設定による上書きも表示する', () => {
     const config = catalog('codex');
     config.models.codex = [
