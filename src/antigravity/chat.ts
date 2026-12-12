@@ -28,6 +28,13 @@ import { appendManualSendInstructions } from '../view/prosCons';
 import { chatCsp } from '../view/chatCsp';
 import { chatStyles } from '../view/chatStyles';
 import { pickAttachmentFiles } from '../view/missionControlAttachments';
+import {
+  sameConversationTarget,
+  type ConversationState,
+  type ConversationAdapter,
+} from '../provider/conversation';
+import type { MissionControlViewManager } from '../view/missionControlView';
+import { AntigravityConversation } from './conversation';
 import { Acp, cliModels, executable, record, rows, str, type Fields } from './acp';
 import { Automation, restoreHandoffSettings, type Handoff } from './automation';
 import type { Logger } from '../log';
@@ -155,6 +162,134 @@ function reason(e: unknown) {
 
 export class AntigravityChats {
   private readonly tabs = new Set<Chat>();
+  private readonly conversations = new Set<AntigravityConversation>();
+
+  registerConversations(host: Pick<MissionControlViewManager, 'conversations'>, windowId: string) {
+    const registry = host.conversations;
+    const folders = new Map<string, Set<vscode.Disposable>>();
+    const register = (
+      cwd: string,
+      state: ConversationState,
+      seen = new Set<string>(),
+      resume = false,
+    ) => {
+      const entries = folders.get(cwd);
+      if (!entries) return;
+      let connection: AntigravityConversation | undefined;
+      const onClose = () => {
+        if (!connection) return;
+        this.conversations.delete(connection);
+        if (!entries.delete(entry)) return;
+        registration.dispose();
+        const latest = connection.state;
+        const loaded = resume || latest.target.sessionId !== state.target.sessionId;
+        if (trusted(cwd) && (!loaded || connection.capabilities.resume !== 'unsupported'))
+          register(
+            cwd,
+            {
+              target: { ...latest.target, generation: latest.target.generation + 1 },
+              revision: latest.revision,
+            },
+            seen,
+            loaded,
+          );
+      };
+      // 一時IDでは開始だけを受け付け、ユーザーが操作するまでCLIを起動しない。
+      const adapter: ConversationAdapter = {
+        provider: 'antigravity',
+        get capabilities() {
+          if (connection) return connection.capabilities;
+          return resume ? { resume: 'supported' as const } : { start: 'supported' as const };
+        },
+        execute: async (request, emit) => {
+          if (!connection) {
+            if (
+              !entries.has(entry) ||
+              !sameConversationTarget(request.target, state.target) ||
+              request.feature !== (resume ? 'resume' : 'start') ||
+              request.expectedRevision !== state.revision
+            )
+              return {
+                feature: request.feature,
+                requestId: request.requestId,
+                ...state,
+                ok: false,
+                reason: 'stale',
+                recovery: 'reload',
+              };
+            check(cwd);
+            if (
+              resume &&
+              [...this.tabs].some((t) => t.cwd === cwd && t.sessionId === state.target.sessionId)
+            )
+              throw new Error('この会話はAntigravityのタブで開いています。');
+            connection = new AntigravityConversation(state, cwd, () => trusted(cwd), onClose, seen);
+            this.conversations.add(connection);
+          }
+          const live = await connection.ready;
+          const result = await live.execute(request, emit);
+          if (result.ok && result.feature === 'start') register(cwd, initial(cwd));
+          return result;
+        },
+      };
+      const registration = registry.register(state, adapter, (target) => {
+        const current = connection?.state ?? state;
+        if (!sameConversationTarget(current.target, target))
+          throw new Error('接続先が変更されました。');
+        return current.revision;
+      });
+      const entry = {
+        dispose() {
+          entries.delete(entry);
+          registration.dispose();
+          connection?.dispose();
+        },
+      };
+      entries.add(entry);
+    };
+    const initial = (cwd: string): ConversationState => ({
+      target: {
+        provider: 'antigravity',
+        windowId,
+        environmentId: vscode.env.remoteName ?? 'local',
+        accountRef: 'agy-default',
+        rootId: cwd,
+        generation: 1,
+        sessionId: randomUUID(),
+      },
+      revision: 0,
+    });
+    const refresh = () => {
+      for (const [cwd, entries] of folders) {
+        if (trusted(cwd)) continue;
+        for (const entry of entries) entry.dispose();
+        folders.delete(cwd);
+      }
+      for (const { uri } of vscode.workspace.workspaceFolders ?? []) {
+        const cwd = uri.fsPath;
+        if (folders.has(cwd) || !trusted(cwd)) continue;
+        try {
+          executable();
+        } catch {
+          return; // CLI未導入なら登録しない。
+        }
+        folders.set(cwd, new Set());
+        register(cwd, initial(cwd));
+      }
+    };
+    this.context.subscriptions.push(
+      vscode.workspace.onDidChangeWorkspaceFolders(refresh),
+      vscode.workspace.onDidGrantWorkspaceTrust(refresh),
+      {
+        dispose() {
+          for (const entries of folders.values()) for (const entry of entries) entry.dispose();
+          folders.clear();
+        },
+      },
+    );
+    refresh();
+  }
+
   messaging?: SessionMessagingHost;
   messagingSessions(windowId: string): SessionSummary[] {
     return [...this.tabs].flatMap((t) => t.summary(windowId) ?? []);
@@ -225,6 +360,14 @@ export class AntigravityChats {
   ) {
     check(cwd);
     if (source.kind === 'load') {
+      if (
+        [...this.conversations].some(
+          (c) => c.cwd === cwd && c.state.target.sessionId === source.sessionId,
+        )
+      ) {
+        void vscode.window.showInformationMessage('共通画面でこの会話を開いています。');
+        return;
+      }
       const existing = [...this.tabs].find(
         (t) => t.cwd === cwd && t.sessionId === source.sessionId,
       );
