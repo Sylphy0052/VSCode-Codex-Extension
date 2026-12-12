@@ -605,6 +605,7 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
     assert.deepEqual(connection.firstCall('thread/fork')?.params, {
       threadId: 'thread-btw-src',
       ephemeral: true,
+      excludeTurns: true,
     });
 
     // 脇道の質問は新しいスレッド（fork応答をそのまま使う。thread/resumeは呼ばない）へ
