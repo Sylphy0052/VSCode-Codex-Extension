@@ -24,6 +24,7 @@ interface Selection {
   entry: Entry;
   subscription?: string;
   turn?: string;
+  interrupted?: Set<string>;
   approval?: string;
   lastEvent?: number;
   output: string;
@@ -244,9 +245,10 @@ export class MissionControlConversations {
     };
     const events: ConversationEvent[] = [];
     let buffering = true;
+    let sentTurn: string | undefined;
     const emit = (event: ConversationEvent) => {
       if (this.selected !== s) return;
-      if (!buffering) this.event(s, event);
+      if (!buffering) this.event(s, event, sentTurn);
       else if (active()) events.push(event);
     };
     const apply = (result: ConversationResult) => {
@@ -282,13 +284,16 @@ export class MissionControlConversations {
           s.subscription = result.data.subscriptionId;
           break;
         case 'send':
-          s.turn = result.data.turnId;
+          sentTurn = result.data.turnId;
+          s.turn = sentTurn;
           break;
         case 'reject':
           delete s.approval;
           break;
         case 'interrupt':
+          if (s.turn) (s.interrupted ??= new Set()).add(s.turn);
           delete s.turn;
+          delete s.approval;
           break;
         case 'unsubscribe':
           this.selected = { entry, output: '' };
@@ -296,7 +301,7 @@ export class MissionControlConversations {
       }
       buffering = false;
       finish();
-      for (const event of events.splice(0)) this.event(s, event);
+      for (const event of events.splice(0)) this.event(s, event, sentTurn);
     };
     try {
       void adapter
@@ -310,13 +315,17 @@ export class MissionControlConversations {
     }
   }
 
-  private event(s: Selection, event: ConversationEvent): void {
+  private event(s: Selection, event: ConversationEvent, sentTurn: string | undefined): void {
     const { state } = s.entry;
     if (
       s !== this.selected ||
       !s.subscription ||
       event.subscriptionId !== s.subscription ||
       !sameConversationTarget(state.target, event.target) ||
+      // 中断後も終了通知で版を同期する。遅れて届いた本文でターンを復活させない。
+      (event.kind === 'output' && s.interrupted?.has(event.turnId)) ||
+      // 承認通知にはturnIdがないので、送信時に渡したコールバックのターンで照合する。
+      (event.kind === 'approval' && (sentTurn ? sentTurn !== s.turn : !s.turn && s.interrupted)) ||
       !Number.isSafeInteger(event.revision) ||
       event.revision < state.revision ||
       event.revision <= (s.lastEvent ?? -1)

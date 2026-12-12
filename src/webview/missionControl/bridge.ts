@@ -2,6 +2,7 @@ import type {
   McApprovalDetail,
   McAttachment,
   McControlAction,
+  McConversation,
   McConversationAction,
   McConversationView,
   McHandoffDetail,
@@ -426,7 +427,10 @@ export class ConversationBridge {
   private readonly listeners = new Set<() => void>();
   private sending: { key: string; text: string } | undefined;
   view: McConversationView | undefined;
-  disconnectedDraft = '';
+  readonly disconnectedDrafts = new Map<
+    string,
+    { target: McConversation['target']; text: string }
+  >();
 
   constructor(private readonly api: VsCodeApi) {}
 
@@ -463,14 +467,13 @@ export class ConversationBridge {
 
   receive(view: McConversationView): void {
     if (view.seq !== this.seq || !(view.version > (this.view?.version ?? 0))) return;
-    const previous = this.view?.selected;
-    if (previous && !view.entries.some((entry) => entry.key === previous)) {
-      this.disconnectedDraft = this.draft;
-    }
-    if (this.view && this.view.entries.length > view.entries.length) {
+    if (this.view && this.drafts.size) {
       const keys = new Set(view.entries.map((entry) => entry.key));
-      for (const key of this.drafts.keys()) {
-        if (!keys.has(key)) this.drafts.delete(key);
+      for (const { key, target } of this.view.entries) {
+        if (keys.has(key)) continue;
+        const text = this.drafts.get(key);
+        if (text) this.disconnectedDrafts.set(key, { target, text });
+        this.drafts.delete(key);
       }
     }
     this.view = view;

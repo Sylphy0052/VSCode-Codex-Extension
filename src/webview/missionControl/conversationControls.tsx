@@ -1,5 +1,9 @@
 import { useLayoutEffect, useState } from 'preact/hooks';
-import type { ConversationFailure, ConversationFeature } from '../../provider/conversation';
+import type {
+  ConversationFailure,
+  ConversationFeature,
+  ConversationTarget,
+} from '../../provider/conversation';
 import type { ConversationBridge } from './bridge';
 
 const labels: Record<ConversationFeature, string> = {
@@ -18,6 +22,18 @@ const failures: Record<ConversationFailure['reason'], string> = {
   failed: '接続または操作に失敗しました。再読込して結果を確認してください。',
   timeout: '応答がありません。再送する前に再読込して結果を確認してください。',
 };
+
+function targetLabel(t: ConversationTarget): string {
+  return [
+    t.provider,
+    t.environmentId,
+    t.accountRef,
+    t.sessionId,
+    t.windowId,
+    t.rootId,
+    t.generation,
+  ].join(' / ');
+}
 
 export function ConversationControls({ channel }: { channel: ConversationBridge }) {
   const [, update] = useState(0);
@@ -65,15 +81,7 @@ export function ConversationControls({ channel }: { channel: ConversationBridge 
           </option>
           {view.entries.map(({ key, target: t }) => (
             <option key={key} value={key}>
-              {[
-                t.provider,
-                t.environmentId,
-                t.accountRef,
-                t.sessionId,
-                t.windowId,
-                t.rootId,
-                t.generation,
-              ].join(' / ')}
+              {targetLabel(t)}
             </option>
           ))}
         </select>
@@ -113,12 +121,13 @@ export function ConversationControls({ channel }: { channel: ConversationBridge 
               ? labels[view.completed] + 'しました'
               : ''}
       </div>
-      {!selected && channel.disconnectedDraft && (
-        <label>
-          切断した会話の下書き
-          <textarea class="search" readOnly value={channel.disconnectedDraft} />
-        </label>
-      )}
+      {!selected &&
+        Array.from(channel.disconnectedDrafts, ([key, { target, text }]) => (
+          <label key={key}>
+            切断した会話の下書き（{targetLabel(target)}）
+            <textarea class="search" readOnly value={text} />
+          </label>
+        ))}
       {view.output && <pre>{view.output}</pre>}
     </details>
   );
