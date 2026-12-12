@@ -2026,7 +2026,12 @@ export class ClaudeChatViewManager
       await recordHandoff();
       // 作業履歴へ親子を残す（Issue #2175）
       if (launchedSessionId !== undefined) {
-        reportWorkHistoryHandoff('claude', sessionId, launchedSessionId);
+        reportWorkHistoryHandoff('claude', sessionId, launchedSessionId, {
+          trigger: trigger.kind,
+          lineageId: replay?.ref.lineageId,
+          snapshot: replay?.ref.snapshot,
+          issues: extractCreatedReferences(state.items).map((r) => r.url),
+        });
       }
       if (autoReply) {
         this.stopAutoReply(entry, 'handedOff');
@@ -2046,7 +2051,12 @@ export class ClaudeChatViewManager
         async () => {
           const relaunched = await launch();
           if (relaunched !== undefined && launchedSessionId !== undefined) {
-            reportWorkHistoryHandoff('claude', sessionId, launchedSessionId);
+            reportWorkHistoryHandoff('claude', sessionId, launchedSessionId, {
+              trigger: trigger.kind,
+              lineageId: replay?.ref.lineageId,
+              snapshot: replay?.ref.snapshot,
+              issues: extractCreatedReferences(state.items).map((r) => r.url),
+            });
           }
           return relaunched;
         },

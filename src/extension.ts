@@ -332,6 +332,7 @@ import { UsageStatusBar } from './view/usageStatusBar';
 import { buildMcChatUsage, WindowChatUsage } from './view/missionControlChatUsage';
 import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
+import { recordHandoffLinks } from './view/sessionLinks';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
 import { buildWorkCalendar } from './view/workCalendar';
@@ -2258,8 +2259,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   });
   void workHistory.pruneIfDue(true);
   stopWorkHistoryOnDeactivate = () => workHistory.stop();
-  setWorkHistoryHandoffSink((provider, parentThreadId, childThreadId) => {
+  setWorkHistoryHandoffSink((provider, parentThreadId, childThreadId, detail) => {
     workHistory.recordHandoff(provider, parentThreadId, childThreadId);
+    // セッションごとのつながり記録へも親子を残す（Issue #2372）。失敗は握りつぶして引き継ぎを止めない
+    void recordHandoffLinks(context.globalStorageUri.fsPath, {
+      provider,
+      parent: parentThreadId,
+      child: childThreadId,
+      ...detail,
+    });
   });
   const workHistoryTimer = setInterval(() => {
     workHistory.observeSessions(currentWindowSessions());

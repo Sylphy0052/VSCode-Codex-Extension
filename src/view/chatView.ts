@@ -1588,7 +1588,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     await recordHandoff();
     // 作業履歴へ親子を残す（Issue #2175）
     if (destinationThreadId !== undefined) {
-      reportWorkHistoryHandoff('codex', threadId, destinationThreadId);
+      reportWorkHistoryHandoff('codex', threadId, destinationThreadId, {
+        trigger: trigger.kind,
+        lineageId: replay?.ref.lineageId,
+        snapshot: replay?.ref.snapshot,
+        issues: extractCreatedReferences(state.items).map((r) => r.url),
+      });
     }
     // 自動返信のON/OFFも持ち越し、引き継ぎ元では止める（`claudeChatView.ts`と同じ理由。
     // Issue #1362）
@@ -1775,7 +1780,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           const sent = await sendTo(target, canRebuildAgain);
           // 作り直した引き継ぎ先も親子として残す（Issue #2175）
           if (sent !== undefined && destinationThreadId !== undefined) {
-            reportWorkHistoryHandoff('codex', threadId, destinationThreadId);
+            reportWorkHistoryHandoff('codex', threadId, destinationThreadId, {
+              trigger: trigger.kind,
+              lineageId: replay?.ref.lineageId,
+              snapshot: replay?.ref.snapshot,
+              issues: extractCreatedReferences(state.items).map((r) => r.url),
+            });
           }
           return sent;
         } catch (e) {

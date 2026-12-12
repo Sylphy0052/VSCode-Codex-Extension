@@ -341,8 +341,21 @@ export class WorkHistoryRecorder {
 
 /** 引き継ぎの親子を記録係へ渡す口。チャットの画面（Codex・Claude）が引き継げた後に呼ぶ。 */
 let handoffSink:
-  | ((provider: WorkHistoryProvider, parentThreadId: string, childThreadId: string) => void)
+  | ((
+      provider: WorkHistoryProvider,
+      parentThreadId: string,
+      childThreadId: string,
+      detail?: WorkHistoryHandoffDetail,
+    ) => void)
   | undefined;
+
+/** 引き継ぎの付随情報（Issue #2372）。つながり記録（sessionLinks）へ渡す。 */
+export interface WorkHistoryHandoffDetail {
+  trigger?: string | undefined;
+  lineageId?: string | undefined;
+  snapshot?: string | undefined;
+  issues?: string[] | undefined;
+}
 
 export function setWorkHistoryHandoffSink(sink: typeof handoffSink): void {
   handoffSink = sink;
@@ -352,9 +365,10 @@ export function reportWorkHistoryHandoff(
   provider: WorkHistoryProvider,
   parentThreadId: string,
   childThreadId: string,
+  detail?: WorkHistoryHandoffDetail,
 ): void {
   try {
-    handoffSink?.(provider, parentThreadId, childThreadId);
+    handoffSink?.(provider, parentThreadId, childThreadId, detail);
   } catch {
     // 記録の失敗で引き継ぎを止めない（書き込みの失敗は記録係がwarnへ出している）
   }
