@@ -14,7 +14,9 @@ import {
   type DispatchErrorLogPort,
   type McpConnection,
   type McpTransportPort,
+  type RecallLineagePort,
   type SessionProfilePort,
+  type SessionLinkEvent,
   type StartRoadmapOrchestratorPort,
   type WebGptDiscussionPort,
 } from './messaging';
@@ -96,6 +98,10 @@ export interface SessionMessagingHostDeps {
   windowId: string;
   /** セッション宛の解決。`extension.ts`が組み立てた実体を毎回読む（値で持たない）。 */
   sessionBridge: () => SessionBridgePort | undefined;
+  /** セッション間メッセージの記録の口（Issue #2372）。 */
+  recordSessionLink?: ((event: SessionLinkEvent) => void) | undefined;
+  /** 引き継ぎ系列の年表を作る口（Issue #2372）。 */
+  recallLineage?: RecallLineagePort | undefined;
   logPort?: DispatchErrorLogPort;
   /**
    * ツールの実利用率の記録（Issue #1324 受入基準1）。会話ごとにカウンタを持ち、有効な間の
@@ -150,6 +156,8 @@ export async function startSessionMessagingHost(
         // 通常の会話はワークフローのrunに属さない。run内のタスクは1つも無い
         listRunTasks: () => [],
         sessionBridge: deps.sessionBridge,
+        recordSessionLink: deps.recordSessionLink,
+        recallLineage: deps.recallLineage,
         sessionOnly: true,
         webGptDiscussion: options?.webGptDiscussion,
         sessionProfile: options?.sessionProfile,

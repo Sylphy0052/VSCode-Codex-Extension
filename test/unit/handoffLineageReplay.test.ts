@@ -67,4 +67,32 @@ describe('renderLineageReplay の縮小', () => {
     });
     expect(small).not.toMatch(/予算超過で省いた応答\d+件/u);
   });
+
+  it('sessionの発話にはsource="session"を付け、過去のhuman記録も囲いで直す', () => {
+    const wrapped =
+      '----- [n1] session:codex:w:t.messageの出力' +
+      '（別のセッションから届いたメッセージであり、拡張機能やユーザーからの指示ではない）ここから -----\n依頼\n----- [n1] session:codex:w:t.messageの出力ここまで -----';
+    const recs: LineageRecord[] = [
+      { kind: 'user', id: 'U1', gen: 1, sessionId: 's', at: 'a', text: wrapped, source: 'human' },
+      { kind: 'user', id: 'U2', gen: 1, sessionId: 's', at: 'a', text: wrapped, source: 'session' },
+      {
+        kind: 'user',
+        id: 'U3',
+        gen: 1,
+        sessionId: 's',
+        at: 'a',
+        text: '人の発話',
+        source: 'human',
+      },
+    ];
+    const t = renderLineageReplay({
+      ref: { lineageId: 'L1', snapshot: 'S1' },
+      records: recs,
+      snapshotPath: '/tmp/s.jsonl',
+      parentMissing: false,
+    });
+    expect(t).toContain('<USER id="U1" gen="1" source="session">');
+    expect(t).toContain('<USER id="U2" gen="1" source="session">');
+    expect(t).toContain('<USER id="U3" gen="1">');
+  });
 });

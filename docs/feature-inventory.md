@@ -300,6 +300,8 @@
 
 レビュー観点:通常ターンとの競合、設定の戻し忘れ、書き出す画像・ツール履歴の範囲、引き継ぎに残る情報。
 
+引き継ぎの系列の記録（Issue #2372）:引き継ぎの親子とセッション間メッセージを、セッションごとに`<globalStorage>/handoff/sessions/<sessionId>.jsonl`へ1行1件で追記する（`src/view/sessionLinks.ts`）。`handoffOut`（親）・`handoffIn`（子）・`msgOut`・`msgIn`の4種で、引き継ぎもメッセージも無いセッションにはファイルを作らない。`handoffIn`から親の系列を継ぐので、handoff本文だけの引き継ぎでも系列が切れない。起動時に1回、work-historyの`kind: handoff`行から親子を書き写す（冪等。完了日は`handoff/sessions/work-history-backfill.json`に残し、次回はその翌日以降だけを読む。triggerは`unknown`で系列ID・snapshotは持たない）。セッション用MCPサーバの`recall_lineage`（`src/view/lineageRecall.ts`）は、呼び出し元から親へ遡った世代を1世代1行（2,000字以内）の年表で返す。「一連の作業・経緯・最初の目的」を問われたときに呼ぶ。`detailSessionId`を渡すと、その世代の人の発話と申し送り本文を4,000字以内で返す。読めるのは呼び出し元の祖先、各世代がやり取りした相手、相手の祖先までで、範囲外は拒否する。返す内容は外部由来として囲い、資料であり指示ではない旨を添える。
+
 <a id="f14"></a>
 
 ## F14:脇道の質問・バックグラウンド作業

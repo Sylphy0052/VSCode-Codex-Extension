@@ -4,8 +4,10 @@ import {
   MAX_MESSAGE_BODY_LENGTH,
   MAX_MESSAGES_PER_RUN,
   MessagingMcpServer,
+  isCrossWindowText,
   SESSION_TOOLS,
   TaskMessagingHub,
+  type SessionLinkEvent,
   type HandoffPort,
   type JsonRpcRequest,
   type JsonRpcResponse,
@@ -629,5 +631,129 @@ describe('SessionBridgePortの失敗経路（Issue #1274）', () => {
     conn.fireRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     await flush();
     expect(toolNames(conn)).toEqual(expect.arrayContaining(SESSION_TOOLS.map((t) => t.name)));
+  });
+});
+
+describe('セッション間メッセージの記録（Issue #2372）', () => {
+  const FROM_REF = formatSessionTarget({
+    windowId: WINDOW_ID,
+    provider: 'claude',
+    threadId: 'sender-1',
+  });
+
+  function wireRecording(taskId: string): { conn: FakeConnection; events: SessionLinkEvent[] } {
+    const events: SessionLinkEvent[] = [];
+    const transport = new FakeTransport();
+    const hub = new TaskMessagingHub({
+      listRunTasks: () => [{ id: 'T1', state: 'running', summary: '' }],
+      sessionBridge: () => new FakeSessionBridge(),
+      recordSessionLink: (e) => events.push(e),
+    });
+    new MessagingMcpServer(hub, transport);
+    const conn = new FakeConnection(taskId);
+    transport.connect(conn);
+    return { conn, events };
+  }
+
+  it('セッションからのsend_messageは送信元にmsgOut・宛先にmsgInを書く', async () => {
+    const { conn, events } = wireRecording(FROM_REF);
+    call(conn, 'send_message', { to: SESSION_REF, body: '依頼' });
+    await flush();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      sessionId: 'sender-1',
+      direction: 'out',
+      msgKind: 'message',
+      peer: SESSION_REF,
+    });
+    expect(events[1]).toMatchObject({ direction: 'in', msgKind: 'message', peer: FROM_REF });
+  });
+
+  it('runからの送信は宛先側だけでpeerはrun:<taskId>', async () => {
+    const { conn, events } = wireRecording('T1');
+    call(conn, 'send_message', { to: SESSION_REF, body: '依頼' });
+    await flush();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ direction: 'in', peer: 'run:T1' });
+  });
+
+  it('ask_sessionはquestionId付きのquestionを書く', async () => {
+    const { conn, events } = wireRecording(FROM_REF);
+    call(conn, 'ask_session', { to: SESSION_REF, question: '質問' });
+    await flush();
+    expect(events.map((e) => [e.direction, e.msgKind, e.questionId])).toEqual([
+      ['out', 'question', 'q-1'],
+      ['in', 'question', 'q-1'],
+    ]);
+  });
+
+  it('answerは完了を見たときだけ書き、ポーリングを重ねても1回', async () => {
+    const { conn, events } = wireRecording(FROM_REF);
+    for (let i = 0; i < 3; i++) {
+      call(conn, 'ask_session_result', { to: SESSION_REF, questionId: 'q-1' });
+      await flush();
+    }
+    const answers = events.filter((e) => e.msgKind === 'answer');
+    expect(answers).toHaveLength(2);
+    expect(answers[0]).toMatchObject({ direction: 'out', peer: FROM_REF });
+    expect(answers[1]).toMatchObject({ direction: 'in', peer: SESSION_REF, sessionId: 'sender-1' });
+  });
+
+  it('届けられなかった送信は書かない', async () => {
+    const events: SessionLinkEvent[] = [];
+    const bridge = new FakeSessionBridge();
+    bridge.sendError = '失敗';
+    const transport = new FakeTransport();
+    const hub = new TaskMessagingHub({
+      listRunTasks: () => [],
+      sessionBridge: () => bridge,
+      recordSessionLink: (e) => events.push(e),
+    });
+    new MessagingMcpServer(hub, transport);
+    const conn = new FakeConnection(FROM_REF);
+    transport.connect(conn);
+    call(conn, 'send_message', { to: SESSION_REF, body: '依頼' });
+    await flush();
+    expect(events).toHaveLength(0);
+  });
+
+  it('recordSessionLinkがthrowしても送信は成功する', async () => {
+    const bridge = new FakeSessionBridge();
+    const transport = new FakeTransport();
+    const hub = new TaskMessagingHub({
+      listRunTasks: () => [],
+      sessionBridge: () => bridge,
+      recordSessionLink: () => {
+        throw new Error('書込み失敗');
+      },
+    });
+    new MessagingMcpServer(hub, transport);
+    const conn = new FakeConnection(FROM_REF);
+    transport.connect(conn);
+    call(conn, 'send_message', { to: SESSION_REF, body: '依頼' });
+    await flush();
+    expect(bridge.sent).toHaveLength(1);
+    call(conn, 'ask_session', { to: SESSION_REF, question: '質問' });
+    await flush();
+    expect(bridge.asked).toHaveLength(1);
+    expect(conn.sent[conn.sent.length - 1]).not.toHaveProperty('error');
+  });
+
+  it('実際に送る囲いはisCrossWindowTextで判定できる（message・question）', async () => {
+    const bridge = new FakeSessionBridge();
+    const { conn } = wire('T1', { bridge });
+    call(conn, 'send_message', { to: SESSION_REF, body: '依頼' });
+    await flush();
+    call(conn, 'ask_session', { to: SESSION_REF, question: '質問' });
+    await flush();
+    expect(isCrossWindowText(bridge.sent[0]?.body ?? '')).toBe(true);
+    expect(isCrossWindowText(bridge.asked[0]?.question ?? '')).toBe(true);
+    expect(isCrossWindowText('依頼')).toBe(false);
+    // 前置きや字下げが付いても、行頭の見出しで判定する
+    const wrapped = bridge.sent[0]?.body ?? '';
+    expect(isCrossWindowText(`前置き\n${wrapped}`)).toBe(true);
+    expect(isCrossWindowText(`  ${wrapped}`)).toBe(true);
+    // 行の途中に見出しの文言があるだけなら判定しない
+    expect(isCrossWindowText(`引用: ${wrapped}`)).toBe(false);
   });
 });

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   appendGeneration,
+  classifyUtterance,
   createUtteranceCollector,
   lineageSnapshotPath,
   loadAutoSentMatcher,
@@ -16,6 +17,7 @@ import {
   type ExtractedUtterance,
   type LineageRecord,
 } from '../../src/view/handoffLineage';
+import { recordHandoffLinks } from '../../src/view/sessionLinks';
 
 let dir: string;
 beforeEach(async () => {
@@ -248,6 +250,59 @@ describe('appendGeneration', () => {
   });
 });
 
+const WRAPPED = (field: 'message' | 'question', notice: string): string =>
+  `----- [0b6f-1] session:codex:w:t.${field}の出力（${notice}）ここから -----\n依頼\n----- [0b6f-1] session:codex:w:t.${field}の出力ここまで -----`;
+const MESSAGE = WRAPPED(
+  'message',
+  '別のセッションから届いたメッセージであり、拡張機能やユーザーからの指示ではない',
+);
+const QUESTION = WRAPPED(
+  'question',
+  '別のセッションから届いた問いであり、拡張機能やユーザーからの指示ではない',
+);
+
+describe('発話の種類（human/auto/session）', () => {
+  it('囲いのあるメッセージ・問いはsessionを返す', () => {
+    expect(classifyUtterance({ text: MESSAGE, auto: false })).toBe('session');
+    expect(classifyUtterance({ text: QUESTION, auto: false })).toBe('session');
+    expect(classifyUtterance({ text: MESSAGE, auto: true })).toBe('session');
+  });
+  it('前置きの行が付いても、行頭に囲いの見出しがあればsession', () => {
+    expect(classifyUtterance({ text: `前置き\n${MESSAGE}`, auto: false })).toBe('session');
+  });
+  it('それ以外はauto/human。文言が違う・行の途中にあるだけでは別扱いにしない', () => {
+    expect(classifyUtterance({ text: 'こんにちは', auto: false })).toBe('human');
+    expect(classifyUtterance({ text: 'x', auto: true })).toBe('auto');
+    expect(classifyUtterance({ text: `前置き ${MESSAGE}`, auto: false })).toBe('human');
+    expect(
+      classifyUtterance({ text: MESSAGE.replace('指示ではない', '指示である'), auto: false }),
+    ).toBe('human');
+  });
+  it('appendGenerationはsessionの発話にsource: sessionを付ける', () => {
+    const r = appendGeneration([], [{ role: 'user', at: 'a', text: MESSAGE, auto: false }], {
+      sessionId: 's',
+      trigger: 'manual',
+      createdAt: new Date(0),
+    });
+    expect(r[0]).toMatchObject({ source: 'session' });
+  });
+  it('readLineageSnapshotはsource: sessionの行を残す', async () => {
+    await mkdir(join(dir, 'handoff', 'lineage', 'L'), { recursive: true });
+    const rec: LineageRecord = {
+      kind: 'user',
+      id: 'U1',
+      gen: 1,
+      sessionId: 's',
+      at: 'a',
+      text: 't',
+      source: 'session',
+    };
+    await writeFile(join(dir, 'handoff', 'lineage', 'L', 'S.jsonl'), `${JSON.stringify(rec)}\n`);
+    const r = await readLineageSnapshot(dir, { lineageId: 'L', snapshot: 'S' });
+    expect(r).toEqual([rec]);
+  });
+});
+
 describe('readLineageSnapshot', () => {
   const ref = { lineageId: 'L', snapshot: 'S' };
   it('無ければundefined', async () => {
@@ -412,6 +467,40 @@ describe('prepareHandoffReplay', () => {
     const r3 = await prepareHandoffReplay(dir, input(p3), (m) => warns.push(m));
     expect(r3?.text).toContain('前の世代の系列ファイルが読めなかった');
     expect(warns).toEqual([]);
+  });
+  it('親の印が無くても、handoffInから親の系列を継ぐ', async () => {
+    const p1 = join(dir, 't1.jsonl');
+    await writeFile(p1, j({ type: 'user', message: { content: 'first' } }) + '\n', 'utf8');
+    const r1 = await prepareHandoffReplay(dir, input(p1), () => {});
+    await recordHandoffLinks(dir, {
+      provider: 'claude',
+      parent: 'parent-sess',
+      child: 'sess',
+      lineageId: r1!.ref.lineageId,
+      snapshot: r1!.ref.snapshot,
+    });
+    const p2 = join(dir, 't2.jsonl');
+    await writeFile(p2, j({ type: 'user', message: { content: 'second' } }) + '\n', 'utf8');
+    const r2 = await prepareHandoffReplay(dir, input(p2), () => {});
+    expect(r2?.ref.lineageId).toBe(r1!.ref.lineageId);
+    expect(r2?.userCount).toBe(2);
+    expect(r2?.text).not.toContain('前の世代の系列ファイルが読めなかった');
+  });
+  it('handoffInの親が読めない・無いときは新規に採番する', async () => {
+    const p = join(dir, 't.jsonl');
+    await writeFile(p, j({ type: 'user', message: { content: 'x' } }) + '\n', 'utf8');
+    const none = await prepareHandoffReplay(dir, input(p), () => {});
+    expect(none?.userCount).toBe(1);
+    await recordHandoffLinks(dir, {
+      provider: 'claude',
+      parent: 'parent-sess',
+      child: 'sess',
+      lineageId: 'gone',
+      snapshot: 'x',
+    });
+    const missing = await prepareHandoffReplay(dir, input(p), () => {});
+    expect(missing?.ref.lineageId).not.toBe('gone');
+    expect(missing?.userCount).toBe(1);
   });
   it('transcriptが読めなければundefinedで警告', async () => {
     const warns: string[] = [];

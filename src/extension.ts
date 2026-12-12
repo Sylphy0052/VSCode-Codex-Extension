@@ -77,7 +77,7 @@ import {
 } from './orchestrator/forge';
 import { ForgeHubService } from './forge/hub';
 import { ForgeOrchestrator } from './forge/orchestrator';
-import { startHttpMcpTransport } from './orchestrator/messaging';
+import { startHttpMcpTransport, type SessionLinkEvent } from './orchestrator/messaging';
 import { startSessionMessagingHost } from './orchestrator/sessionMessagingHost';
 import { DEFAULT_CDP_ENDPOINT } from './webGpt/discussion';
 import {
@@ -332,6 +332,12 @@ import { UsageStatusBar } from './view/usageStatusBar';
 import { buildMcChatUsage, WindowChatUsage } from './view/missionControlChatUsage';
 import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
+import {
+  backfillHandoffLinksFromWorkHistory,
+  recordHandoffLinks,
+  recordMessageLink,
+} from './view/sessionLinks';
+import { recallLineage } from './view/lineageRecall';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
 import { buildWorkCalendar } from './view/workCalendar';
@@ -921,6 +927,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
    * には毎回`current`を読む関数を渡す。
    */
   const sessionBridgeHolder: { current: SessionBridgePort | undefined } = { current: undefined };
+  // セッション間メッセージのつながり記録（Issue #2372）。失敗しても送受信は止めない
+  const recordSessionLink = (event: SessionLinkEvent): void => {
+    void recordMessageLink(context.globalStorageUri.fsPath, event);
+  };
+  // 起動時に1回、work-historyの引き継ぎの親子をつながり記録へ書き写す（冪等。Issue #2372）
+  void backfillHandoffLinksFromWorkHistory(context.globalStorageUri.fsPath).catch(
+    (error: unknown) => {
+      log.warn(
+        `引き継ぎの親子の書き写しに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    },
+  );
   // worktreeの作成はワークフローとオーケストレータモードで同じ列に並べる
   const worktreeQueue = new WorktreeCreationQueue();
   // runをまたいで教訓を蓄積する仕組み（Issue #1599）。拡張機能全体で1インスタンスを
@@ -1027,6 +1045,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       // 別ウィンドウを含むセッションへの宛先解決（design.md §16.21、Issue #1274）。
       // 実体はこの下で`SessionHub`一式を作り終えてから入る
       sessionBridge: () => sessionBridgeHolder.current,
+      recordSessionLink,
     },
     // 衝突解決セッションの承認待ちアイドルタイムアウト（design.md §16.17「承認待ちの
     // アイドルタイムアウト」、Issue #413 PR5）。`messaging`（省略可能な機能）とは無関係に
@@ -2084,6 +2103,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     void startSessionMessagingHost({
       windowId,
       sessionBridge: () => sessionBridgeHolder.current,
+      recordSessionLink,
+      recallLineage: (args) => recallLineage(context.globalStorageUri.fsPath, args),
       logPort: { error: (message) => log.error(message) },
       toolUsageMetrics: { enabled: readToolUsageMetricsEnabled, log: (line) => log.info(line) },
       configDir: path.join(context.globalStorageUri.fsPath, 'session-messaging-mcp'),
@@ -2258,8 +2279,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   });
   void workHistory.pruneIfDue(true);
   stopWorkHistoryOnDeactivate = () => workHistory.stop();
-  setWorkHistoryHandoffSink((provider, parentThreadId, childThreadId) => {
+  setWorkHistoryHandoffSink((provider, parentThreadId, childThreadId, detail) => {
     workHistory.recordHandoff(provider, parentThreadId, childThreadId);
+    // セッションごとのつながり記録へも親子を残す（Issue #2372）。失敗は握りつぶして引き継ぎを止めない
+    void recordHandoffLinks(context.globalStorageUri.fsPath, {
+      provider,
+      parent: parentThreadId,
+      child: childThreadId,
+      ...detail,
+    });
   });
   const workHistoryTimer = setInterval(() => {
     workHistory.observeSessions(currentWindowSessions());

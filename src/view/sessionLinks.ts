@@ -1,0 +1,468 @@
+import { appendFile, mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { dayFileName, readWorkHistory } from './workHistory';
+
+/**
+ * セッションごとのつながり記録（Issue #2372）。
+ * `<globalStorage>/handoff/sessions/<sessionId>.jsonl`に、引き継ぎの親子とセッション間メッセージを
+ * 1行1件で追記する。引き継ぎもメッセージも無いセッションにはファイルを作らない。
+ */
+
+export type SessionLinkProvider = 'claude' | 'codex';
+export type SessionMessageKind = 'message' | 'question' | 'answer';
+
+/** 1行の上限（バイト）。超える行は書かない（追記の原子性を保つため）。 */
+export const SESSION_LINK_LINE_MAX = 8 * 1024;
+export const SESSION_LINK_PREVIEW_MAX = 200;
+export const READ_TAIL_MAX = 2 * 1024 * 1024;
+const ISSUES_MAX = 20;
+const URL_MAX = 300;
+const FIELD_MAX = 200;
+const SESSION_ID_PATTERN = /^[A-Za-z0-9-]+$/u;
+
+export interface HandoffOutLink {
+  kind: 'handoffOut';
+  at: number;
+  child: string;
+  provider: SessionLinkProvider;
+  trigger?: string | undefined;
+  lineageId?: string | undefined;
+  snapshot?: string | undefined;
+  issues?: string[] | undefined;
+}
+
+export interface HandoffInLink {
+  kind: 'handoffIn';
+  at: number;
+  parent: string;
+  provider: SessionLinkProvider;
+  lineageId?: string | undefined;
+  snapshot?: string | undefined;
+}
+
+/** `msgKind`がメッセージの種別（`kind`は記録の種別）。peerは`session:…`か`run:<taskId>`。 */
+export interface MessageLink {
+  kind: 'msgOut' | 'msgIn';
+  at: number;
+  msgKind: SessionMessageKind;
+  peer: string;
+  questionId?: string | undefined;
+  preview: string;
+  bodyBytes: number;
+}
+
+export type SessionLinkRecord = HandoffOutLink | HandoffInLink | MessageLink;
+
+/** パスの部品になるので`[A-Za-z0-9-]`だけを許す。 */
+export function isValidSessionId(sessionId: string): boolean {
+  return SESSION_ID_PATTERN.test(sessionId);
+}
+
+export function sessionLinksDir(baseDir: string): string {
+  return join(baseDir, 'handoff', 'sessions');
+}
+
+export function sessionLinksPath(baseDir: string, sessionId: string): string | undefined {
+  return isValidSessionId(sessionId)
+    ? join(sessionLinksDir(baseDir), `${sessionId}.jsonl`)
+    : undefined;
+}
+
+/**
+ * ファイルを文字列で読む。`maxBytes`を超えるときは末尾`maxBytes`だけを読み、先頭の欠けた行を捨てる。
+ * 読めなければ例外を投げる。大きさは開いたハンドルで測り、そのハンドルから測った分だけ読む。
+ * 測ってから読むまでにファイルが伸びても、読む量は`maxBytes`を超えない。
+ */
+export async function readTailText(
+  path: string,
+  maxBytes: number = READ_TAIL_MAX,
+): Promise<string> {
+  const handle = await open(path, 'r');
+  try {
+    const size = (await handle.stat()).size;
+    if (size <= maxBytes) {
+      const whole = Buffer.alloc(size);
+      const { bytesRead } = await handle.read(whole, 0, size, 0);
+      return whole.subarray(0, bytesRead).toString('utf8');
+    }
+    // 読み始めの直前1バイトも読む。それが改行なら読み始めが行頭なので先頭行を捨てない
+    const buf = Buffer.alloc(maxBytes + 1);
+    const { bytesRead } = await handle.read(buf, 0, maxBytes + 1, size - maxBytes - 1);
+    const bytes = buf.subarray(0, bytesRead);
+    if (bytes[0] === 0x0a) {
+      return bytes.subarray(1).toString('utf8');
+    }
+    const nl = bytes.indexOf(0x0a);
+    // 改行バイトで切るので、多バイト文字の途中で切れた先頭は捨てる側に入る
+    return nl < 0 ? '' : bytes.subarray(nl + 1).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+function clip(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length <= max ? text : chars.slice(0, max).join('');
+}
+
+function oneLine(text: string, max: number): string {
+  return clip(text.replace(/\s+/gu, ' ').trim(), max);
+}
+
+function normalize(record: SessionLinkRecord): SessionLinkRecord {
+  switch (record.kind) {
+    case 'handoffOut': {
+      const issues = record.issues?.slice(0, ISSUES_MAX).map((u) => clip(u, URL_MAX));
+      return {
+        ...record,
+        ...(record.trigger === undefined ? {} : { trigger: oneLine(record.trigger, FIELD_MAX) }),
+        ...(issues === undefined || issues.length === 0 ? {} : { issues }),
+      };
+    }
+    case 'handoffIn':
+      return record;
+    default:
+      return { ...record, preview: oneLine(record.preview, SESSION_LINK_PREVIEW_MAX) };
+  }
+}
+
+/**
+ * 1件を追記する。sessionIdが不正・1行が上限超過・書込み失敗のときは書かずにfalseを返す
+ * （記録の失敗で引き継ぎやメッセージを止めない）。
+ */
+export async function appendSessionLink(
+  baseDir: string,
+  sessionId: string,
+  record: SessionLinkRecord,
+): Promise<boolean> {
+  const path = sessionLinksPath(baseDir, sessionId);
+  if (path === undefined) {
+    return false;
+  }
+  let normalized = normalize(record);
+  let line = JSON.stringify(normalized) + '\n';
+  if (Buffer.byteLength(line, 'utf8') > SESSION_LINK_LINE_MAX && normalized.kind === 'handoffOut') {
+    // 親子のsessionIdは残し、issuesだけ捨てて書き直す
+    const rest = { ...normalized };
+    delete rest.issues;
+    normalized = rest;
+    line = JSON.stringify(normalized) + '\n';
+  }
+  if (Buffer.byteLength(line, 'utf8') > SESSION_LINK_LINE_MAX) {
+    return false;
+  }
+  try {
+    await mkdir(sessionLinksDir(baseDir), { recursive: true, mode: 0o700 });
+    await appendFile(path, line, { encoding: 'utf8', mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function parseLine(line: string): SessionLinkRecord | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== 'object' || raw === null) {
+    return undefined;
+  }
+  const o = raw as Record<string, unknown>;
+  const at = typeof o['at'] === 'number' && Number.isFinite(o['at']) ? o['at'] : undefined;
+  const provider =
+    o['provider'] === 'claude' || o['provider'] === 'codex' ? o['provider'] : undefined;
+  if (at === undefined) {
+    return undefined;
+  }
+  if (o['kind'] === 'handoffOut') {
+    const child = str(o['child']);
+    if (child === undefined || provider === undefined) {
+      return undefined;
+    }
+    const issues = Array.isArray(o['issues'])
+      ? o['issues'].filter((v): v is string => typeof v === 'string')
+      : undefined;
+    return {
+      kind: 'handoffOut',
+      at,
+      child,
+      provider,
+      trigger: str(o['trigger']),
+      lineageId: str(o['lineageId']),
+      snapshot: str(o['snapshot']),
+      issues,
+    };
+  }
+  if (o['kind'] === 'handoffIn') {
+    const parent = str(o['parent']);
+    if (parent === undefined || provider === undefined) {
+      return undefined;
+    }
+    return {
+      kind: 'handoffIn',
+      at,
+      parent,
+      provider,
+      lineageId: str(o['lineageId']),
+      snapshot: str(o['snapshot']),
+    };
+  }
+  if (o['kind'] === 'msgOut' || o['kind'] === 'msgIn') {
+    const msgKind = o['msgKind'];
+    const peer = str(o['peer']);
+    if (
+      (msgKind !== 'message' && msgKind !== 'question' && msgKind !== 'answer') ||
+      peer === undefined
+    ) {
+      return undefined;
+    }
+    return {
+      kind: o['kind'],
+      at,
+      msgKind,
+      peer,
+      questionId: str(o['questionId']),
+      preview: typeof o['preview'] === 'string' ? o['preview'] : '',
+      bodyBytes: typeof o['bodyBytes'] === 'number' ? o['bodyBytes'] : 0,
+    };
+  }
+  return undefined;
+}
+
+/** 記録を畳まずに全件読む。壊れた行は飛ばす。 */
+async function readRawSessionLinks(
+  baseDir: string,
+  sessionId: string,
+): Promise<SessionLinkRecord[]> {
+  const path = sessionLinksPath(baseDir, sessionId);
+  if (path === undefined) {
+    return [];
+  }
+  let text: string;
+  try {
+    text = await readTailText(path);
+  } catch {
+    return [];
+  }
+  const parsed: SessionLinkRecord[] = [];
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') {
+      continue;
+    }
+    const record = parseLine(line);
+    if (record !== undefined) {
+      parsed.push(record);
+    }
+  }
+  return parsed;
+}
+
+/**
+ * セッションの記録を読む。壊れた行は飛ばす。
+ * - `handoffOut`は同じ親の作り直しで複数並びうるので、最後の1件だけを残す（前の子は放棄）
+ * - `answer`はReloadをまたぐと重複しうるので、記録の種別とquestionIdで最初の1件だけを残す
+ */
+export async function readSessionLinks(
+  baseDir: string,
+  sessionId: string,
+): Promise<SessionLinkRecord[]> {
+  const parsed = await readRawSessionLinks(baseDir, sessionId);
+  let lastOut = -1;
+  parsed.forEach((r, i) => {
+    if (r.kind === 'handoffOut') {
+      lastOut = i;
+    }
+  });
+  const seenAnswers = new Set<string>();
+  return parsed.filter((r, i) => {
+    if (r.kind === 'handoffOut') {
+      return i === lastOut;
+    }
+    if ((r.kind === 'msgOut' || r.kind === 'msgIn') && r.msgKind === 'answer') {
+      if (r.questionId === undefined) {
+        return true;
+      }
+      const key = `${r.kind}:${r.questionId}`;
+      if (seenAnswers.has(key)) {
+        return false;
+      }
+      seenAnswers.add(key);
+    }
+    return true;
+  });
+}
+
+export interface HandoffLinkInput {
+  provider: SessionLinkProvider;
+  parent: string;
+  child: string;
+  at?: number;
+  trigger?: string | undefined;
+  lineageId?: string | undefined;
+  snapshot?: string | undefined;
+  issues?: string[] | undefined;
+}
+
+/** 引き継ぎの親子を、親の`handoffOut`と子の`handoffIn`として書く。 */
+export async function recordHandoffLinks(baseDir: string, input: HandoffLinkInput): Promise<void> {
+  const at = input.at ?? Date.now();
+  await appendSessionLink(baseDir, input.parent, {
+    kind: 'handoffOut',
+    at,
+    child: input.child,
+    provider: input.provider,
+    trigger: input.trigger,
+    lineageId: input.lineageId,
+    snapshot: input.snapshot,
+    issues: input.issues,
+  });
+  await appendSessionLink(baseDir, input.child, {
+    kind: 'handoffIn',
+    at,
+    parent: input.parent,
+    provider: input.provider,
+    lineageId: input.lineageId,
+    snapshot: input.snapshot,
+  });
+}
+
+/** 自分のファイルの最後の`handoffIn`（親の系列IDとsnapshotを引く）。 */
+export async function readHandoffIn(
+  baseDir: string,
+  sessionId: string,
+): Promise<HandoffInLink | undefined> {
+  const records = await readSessionLinks(baseDir, sessionId);
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (r?.kind === 'handoffIn') {
+      return r;
+    }
+  }
+  return undefined;
+}
+
+export interface MessageLinkInput {
+  sessionId: string;
+  direction: 'out' | 'in';
+  msgKind: SessionMessageKind;
+  peer: string;
+  questionId?: string | undefined;
+  body: string;
+  at?: number;
+}
+
+/** メッセージ1件を`msgOut`/`msgIn`として書く。sessionIdが不正なら書かない。 */
+export async function recordMessageLink(baseDir: string, input: MessageLinkInput): Promise<void> {
+  await appendSessionLink(baseDir, input.sessionId, {
+    kind: input.direction === 'out' ? 'msgOut' : 'msgIn',
+    at: input.at ?? Date.now(),
+    msgKind: input.msgKind,
+    peer: input.peer,
+    questionId: input.questionId,
+    preview: input.body,
+    bodyBytes: Buffer.byteLength(input.body, 'utf8'),
+  });
+}
+
+const BACKFILL_MARKER = 'work-history-backfill.json';
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 完了した日付（`YYYY-MM-DD`）の翌日0時（ローカル時刻、ms）。読めなければ`undefined`（全期間を読む）。 */
+async function readBackfillSince(baseDir: string): Promise<number | undefined> {
+  try {
+    const raw = JSON.parse(await readFile(join(sessionLinksDir(baseDir), BACKFILL_MARKER), 'utf8'));
+    const done: unknown = (raw as { doneThrough?: unknown }).doneThrough;
+    const m = typeof done === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/u.exec(done) : null;
+    if (m === null) {
+      return undefined;
+    }
+    const since = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime();
+    return Number.isNaN(since) ? undefined : since;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * work-historyの`kind: handoff`行から`handoffOut`/`handoffIn`を書き写す（Issue #2372）。
+ * 拡張の起動時に1回呼ぶ。何度走っても結果は変わらない（同じ子の`handoffOut`、既に親のある子の
+ * `handoffIn`、より新しい`handoffOut`がある親の古い行は書かない）。完了した日付（前日まで）を
+ * 記録の置き場に残し、次回はその翌日以降だけを読む。triggerは`unknown`、系列ID・snapshotは無い。
+ * 書いた行数を返す。
+ */
+export async function backfillHandoffLinksFromWorkHistory(
+  baseDir: string,
+  now: number = Date.now(),
+): Promise<number> {
+  const since = await readBackfillSince(baseDir);
+  const history = await readWorkHistory(baseDir, { kind: 'session', since });
+  let written = 0;
+  let failed = false;
+  for (const r of history) {
+    if (r.kind !== 'session' || r.event !== 'handoff' || r.childThreadId === undefined) {
+      continue;
+    }
+    const parent = r.threadId;
+    const child = r.childThreadId;
+    if (!isValidSessionId(parent) || !isValidSessionId(child)) {
+      continue;
+    }
+    const parentLinks = await readRawSessionLinks(baseDir, parent);
+    const outExists = parentLinks.some(
+      (l) => l.kind === 'handoffOut' && (l.child === child || l.at > r.at),
+    );
+    if (!outExists) {
+      if (
+        await appendSessionLink(baseDir, parent, {
+          kind: 'handoffOut',
+          at: r.at,
+          child,
+          provider: r.provider,
+          trigger: 'unknown',
+        })
+      ) {
+        written += 1;
+      } else {
+        failed = true;
+      }
+    }
+    const childLinks = await readRawSessionLinks(baseDir, child);
+    if (!childLinks.some((l) => l.kind === 'handoffIn')) {
+      if (
+        await appendSessionLink(baseDir, child, {
+          kind: 'handoffIn',
+          at: r.at,
+          parent,
+          provider: r.provider,
+        })
+      ) {
+        written += 1;
+      } else {
+        failed = true;
+      }
+    }
+  }
+  if (failed) {
+    // 1件でも書けなければ完了日を進めない（次回、冪等なので再度写せる）
+    return written;
+  }
+  try {
+    await mkdir(sessionLinksDir(baseDir), { recursive: true, mode: 0o700 });
+    await writeFile(
+      join(sessionLinksDir(baseDir), BACKFILL_MARKER),
+      JSON.stringify({ doneThrough: dayFileName(now - DAY_MS).replace(/\.jsonl$/u, '') }),
+      { encoding: 'utf8', mode: 0o600 },
+    );
+  } catch {
+    // 残せなければ次回も全期間を読む（重複は書かないので結果は同じ）
+  }
+  return written;
+}
