@@ -139,6 +139,7 @@ const OPEN_KANBAN = 'Kanbanを開く';
 export type { SupersededSessionHolder };
 
 export interface TaskRunSetupDeps {
+  reportTarget?: { kanban?: () => { runId: string | undefined } | undefined };
   supersededSessions?: SupersededSessionHolder;
   /**
    * `extension.ts`が先に作って渡す。リロード後の汎用復元が工程セッションとOrchestratorの
@@ -761,6 +762,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     log,
   });
   holder.view = view;
+  if (deps.reportTarget) deps.reportTarget.kanban = () => view.activeReportTarget();
 
   // 動いているrunはOrchestratorのタブも合わせる。中断中・終了したrunはKanbanだけに出す（Issue #1561）
   const switchToRun = (runId: string): void => {
