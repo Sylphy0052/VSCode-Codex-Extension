@@ -29,6 +29,7 @@ import {
   readTaskRunResourceThresholds,
   readToolUsageMetricsEnabled,
 } from '../config';
+import { htmlReportEnabled, reportRun } from '../htmlReport';
 import type { Logger } from '../log';
 import type { CliCommandRunner } from '../orchestrator/forge';
 import { parseIssueNumbersInput } from '../orchestrator/messaging';
@@ -82,6 +83,7 @@ import { judgeEndReview } from '../orchestrator/taskRunEndReview';
 import { TaskRunMergeKeys } from '../orchestrator/taskRunMergeKey';
 import { TaskRunOrchestrator } from '../orchestrator/taskRunOrchestrator';
 import { createIssueReader, createTaskRunRoadmapPort } from '../orchestrator/taskRunRoadmapForge';
+import { buildTaskRunReport } from '../orchestrator/taskRunReport';
 import { assessTaskRun, describeStalled } from '../orchestrator/taskRunScheduler';
 import {
   getTask,
@@ -403,6 +405,13 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
   });
   store.onRunFinished = (run) => {
     void recordRunMetrics(run).then(() => retrospective.onRunFinished(taskRunSummary(run)));
+  };
+  store.onProgressSaved = (prev, next) => {
+    if (!htmlReportEnabled()) return;
+    const report = buildTaskRunReport(prev, next);
+    if (report !== undefined) {
+      reportRun(next.runId, report.events, report.summary);
+    }
   };
   // 通常チャットの会話の区切りも同じ振り返りへ渡す（Issue #2123）
   const chatRetrospective = setupChatRetrospective({
