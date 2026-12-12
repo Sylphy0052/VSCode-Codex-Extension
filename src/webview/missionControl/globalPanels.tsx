@@ -21,6 +21,7 @@ import type {
   McChatUsageRow,
   McNumberPrefKey,
   McPrefs,
+  McProviderHealth,
   McSavedFilter,
   McSession,
   McUsage,
@@ -75,7 +76,7 @@ export function McHeader(props: {
         type="button"
         class="mc-header-usage"
         onClick={props.onUsage}
-        title={`費用と利用枠の詳細（${keyLabelFor('usage') ?? ''}）`}
+        title={`費用・利用枠と提供元の状態（${keyLabelFor('usage') ?? ''}）`}
         data-key-label={keyLabelFor('usage')}
       >
         <span class="mc-header-item" data-usage="cost">
@@ -125,6 +126,7 @@ export function McHeader(props: {
 }
 
 export function UsageDialog(props: {
+  bridge: Bridge;
   sessions: readonly McSession[];
   usage: McUsage | undefined;
   chatUsage: McChatUsage | undefined;
@@ -144,6 +146,26 @@ export function UsageDialog(props: {
           費用はClaude
           Codeのセッションだけ、トークン数はCodexのセッションだけが持ちます。閉じたセッションの分は含みません。
         </p>
+        <h3>提供元の状態</h3>
+        <p class="notice">
+          確認を押すと、選んだ提供元の公式情報を取得します。提供元全体の発表で、個別のCLIの稼働状況とは異なる場合があります。
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>接続先・公式情報</th>
+              <th>最終確認時の状態</th>
+              <th>最終確認</th>
+              <th>取得結果</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <HealthRow bridge={props.bridge} sourceId="claude" label="Claude Code" />
+            <HealthRow bridge={props.bridge} sourceId="codex" label="Codex" />
+            <HealthRow bridge={props.bridge} sourceId="antigravity" label="Antigravity" />
+          </tbody>
+        </table>
         <ChatUsageDetails usage={props.chatUsage} />
         {PROVIDER_USAGE.map(([provider, label]) => (
           <UsageSourceDetail
@@ -530,5 +552,94 @@ export function SaveFilterDialog(props: {
         </div>
       </form>
     </div>
+  );
+}
+
+const healthErrors = {
+  noSource: '確認不能（公式情報源の登録なし）',
+  network: '取得失敗（通信エラー）',
+  timeout: '取得失敗（タイムアウト）',
+  auth: '取得失敗（認証・アクセス拒否）',
+  http: '取得失敗（HTTPエラー）',
+  time: '取得失敗（更新時刻が不明）',
+  format: '取得失敗（状態情報の形式が不明）',
+  stale: '取得失敗（前回より古い情報）',
+} satisfies Record<NonNullable<McProviderHealth['fetchError']>, string>;
+
+const healthLabels = {
+  none: '障害の報告なし',
+  minor: '軽微な障害',
+  major: '大規模な障害',
+  critical: '重大な障害',
+  maintenance: 'メンテナンス中',
+};
+
+function HealthRow({
+  bridge,
+  sourceId,
+  label,
+}: {
+  bridge: Bridge;
+  sourceId: McProviderHealth['sourceId'];
+  label: string;
+}): JSX.Element {
+  const [health, setHealth] = useState<McProviderHealth>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(true);
+  const generation = useRef(0);
+
+  function load(refresh: boolean): void {
+    const request = ++generation.current;
+    setBusy(true);
+    setError(undefined);
+    void bridge.providerHealth(sourceId, refresh).then((reply) => {
+      if (request !== generation.current) return;
+      setBusy(false);
+      if (reply.ok && reply.providerHealth?.sourceId === sourceId) {
+        setHealth(reply.providerHealth);
+      } else {
+        setError(reply.error ?? '取得失敗（応答が不正です）');
+      }
+    });
+  }
+  useEffect(() => {
+    load(false);
+    return () => {
+      generation.current++;
+    };
+  }, [bridge, sourceId]);
+
+  return (
+    <tr>
+      <td>
+        {label}
+        {health?.officialUrl && (
+          <div>
+            <a href={health.officialUrl}>{new URL(health.officialUrl).host}</a>
+          </div>
+        )}
+      </td>
+      <td>{health?.incident ? healthLabels[health.incident] : '未確認'}</td>
+      <td>
+        {health?.observedAt === undefined ? '—' : new Date(health.observedAt).toLocaleString()}
+      </td>
+      <td aria-live="polite">
+        {busy
+          ? '確認中…'
+          : (error ??
+            (health?.fetchError
+              ? healthErrors[health.fetchError]
+              : health?.observedAt === undefined
+                ? '未取得'
+                : '取得成功'))}
+      </td>
+      <td>
+        {health?.fetchError !== 'noSource' && (
+          <button class="btn" type="button" disabled={busy} onClick={() => load(true)}>
+            {health?.fetchedAt === undefined ? '確認' : '再取得'}
+          </button>
+        )}
+      </td>
+    </tr>
   );
 }

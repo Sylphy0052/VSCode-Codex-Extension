@@ -1950,6 +1950,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       {helpOpen ? <HelpOverlay onClose={() => setHelpOpen(false)} /> : null}
       {usageOpen ? (
         <UsageDialog
+          bridge={bridge}
           sessions={snapshot.sessions}
           usage={snapshot.usage}
           chatUsage={snapshot.chatUsage}

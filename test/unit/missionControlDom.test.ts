@@ -120,6 +120,52 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     vi.useRealTimers();
   });
 
+  it('提供元ごとに最終確認時の状態と取得失敗を別の列に表示する（#2395）', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: snapshot([]) });
+    await tick();
+    window.document.querySelector<HTMLElement>('.mc-header-usage')?.click();
+    await tick();
+    const requests = posted.filter((m) => m.type === 'providerHealth');
+    expect(requests).toHaveLength(3);
+    for (const { seq, sourceId, refresh } of requests) {
+      expect(refresh).toBe(false);
+      const providerHealth =
+        sourceId === 'antigravity'
+          ? { sourceId, fetchError: 'noSource' }
+          : { sourceId, observedAt: 100, fetchedAt: 100, incident: 'none' };
+      deliver({ type: 'reply', seq, ok: true, providerHealth });
+    }
+    await tick();
+    const rows = [...window.document.querySelectorAll('.usage-detail tbody tr')];
+    const claude = rows.find((row) => row.textContent?.includes('Claude Code'));
+    expect(rows.some((row) => row.textContent?.includes('確認不能（公式情報源の登録なし）'))).toBe(
+      true,
+    );
+    const time = claude?.children[2]?.textContent;
+    expect(time).toBe(new Date(100).toLocaleString());
+    claude?.querySelector('button')?.click();
+    const request = posted.at(-1);
+    expect(request).toMatchObject({ type: 'providerHealth', sourceId: 'claude', refresh: true });
+    deliver({
+      type: 'reply',
+      seq: request?.seq,
+      ok: true,
+      providerHealth: {
+        sourceId: 'claude',
+        observedAt: 100,
+        fetchedAt: 200,
+        incident: 'none',
+        fetchError: 'network',
+      },
+    });
+    await tick();
+    expect(claude?.children[1]?.textContent).toBe('障害の報告なし');
+    expect(claude?.children[2]?.textContent).toBe(time);
+    expect(claude?.children[3]?.textContent).toBe('取得失敗（通信エラー）');
+  });
+
   it('処理別の利用量では実測0、部分欠測、旧版ウィンドウを区別する', async () => {
     const { window, deliver } = boot();
     await tick();
