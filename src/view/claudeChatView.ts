@@ -1,5 +1,9 @@
 import { ADVISOR_SERVER, advisorEnabled, openAdvisor, type Advisor } from '../advisor/advisor';
 import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
+import {
+  ClaudeConversationRegistry,
+  type ClaudeConversationHost,
+} from '../claude/conversationRegistry';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import {
@@ -308,6 +312,7 @@ import {
   describeProfile,
 } from './handoffTrace';
 import { appendHandoffLog } from './handoffLog';
+import { linkReportSession } from '../htmlReport';
 import { reportWorkHistoryHandoff } from './workHistoryRecorder';
 import {
   applyHandoffReflexThresholds,
@@ -727,6 +732,36 @@ export class ClaudeChatViewManager
   extends BaseChatViewManager<ClaudePanel>
   implements TaskSessionHost
 {
+  registerConversations(host: ClaudeConversationHost, windowId: string): vscode.Disposable {
+    // アカウント参照はこのウィンドウのClaude設定に対応する。パスや認証情報は渡さない。
+    const registry = new ClaudeConversationRegistry(
+      host,
+      { windowId, environmentId: vscode.env.remoteName ?? 'local', accountRef: randomUUID() },
+      async (cwd) => {
+        const id = await this.openNew(cwd, undefined, undefined, true);
+        return id ? this.panels.get(id)?.session : undefined;
+      },
+    );
+    const track = (id: string) => {
+      const entry = this.panels.get(id);
+      if (entry && !entry.disposed && !entry.taskManaged && entry.session.threadId === id) {
+        registry.track(entry.cwd, entry.session);
+      }
+    };
+    const refresh = () => {
+      for (const id of this.panels.keys()) track(id);
+    };
+    const roots = () => registry.updateRoots(workspaceFolderPaths());
+    roots();
+    refresh();
+    return vscode.Disposable.from(
+      this.onDidChangeState(({ threadId }) => track(threadId)),
+      this.onDidChangePanels(refresh),
+      vscode.workspace.onDidChangeWorkspaceFolders(roots),
+      registry,
+    );
+  }
+
   private approvalWarned = false;
 
   private readonly catalog: CommandCatalog;
@@ -2051,6 +2086,8 @@ export class ClaudeChatViewManager
         );
         try {
           // 引き継ぎ元がhandoffプロンプトを出していれば、その本文だけを渡す（Issue #1354）
+          this.prepareHandoffReport(newEntry, promptText, replay?.requests);
+          linkReportSession('claude', sessionId, 'claude', newSessionId);
           this.dispatch(newEntry, promptText);
         } catch (e) {
           // 標準入力への書き込みで投げるため、初回プロンプトは届いていない。届いていない
@@ -2468,6 +2505,9 @@ export class ClaudeChatViewManager
       return;
     }
     const wasOn = entry.session.getState().autoReply;
+    if (wasOn && reason !== 'stopMarker' && reason !== 'reflexCompleted') {
+      entry.pendingHtmlReport = undefined;
+    }
     entry.session.setAutoReply(false);
     entry.autoReplyTurnCount = 0;
     entry.autoReplyHistory = [];
@@ -4950,6 +4990,7 @@ export class ClaudeChatViewManager
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
     this.maybeAutoReply(entry, state, turnFinished);
+    this.observeHtmlReport(entry, turnFinished, this.isTaskManagedThread);
     this.observeOrdinaryCloseHint(
       entry,
       turnFinished,

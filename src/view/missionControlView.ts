@@ -1,5 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import type { ConversationTarget } from '../provider/conversation';
+import type { GitChangeController, GitSession } from './missionControlGitChange';
+import { GitCountsTracker } from './missionControlGitCounts';
 import type { Logger } from '../log';
 import { formatSessionTarget } from '../orchestrator/sessionBridge';
 import type {
@@ -22,6 +25,7 @@ import { parseTodoInput, type TodoChange, type TodoStore } from './missionContro
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
+import { MissionControlConversations } from './missionControlConversations';
 import { missionControlTitle } from './missionControlModel';
 import {
   parseIssueStart,
@@ -93,6 +97,12 @@ export interface McLaunchPort {
  * 失敗したときは理由の文を返し、成功なら`undefined`を返す。
  */
 export interface McHostPort {
+  gitScreen?:
+    | {
+        controller: GitChangeController;
+        resolve(target: McTarget | ConversationTarget): GitSession | undefined;
+      }
+    | undefined;
   openDiff(target: McTarget, file: string): Promise<string | undefined>;
   reviewAck(target: McTarget): string | undefined;
   resume(target: McTarget): Promise<string | undefined>;
@@ -143,6 +153,12 @@ const MAX_WORK_UNIT_DAYS = 3650;
 export class MissionControlViewManager implements vscode.Disposable {
   static readonly viewType = 'agent.missionControl';
   private panel: vscode.WebviewPanel | undefined;
+  readonly conversations = new MissionControlConversations(
+    (view) => {
+      void this.panel?.webview.postMessage(view);
+    },
+    () => this.log.warn('Mission Control: 会話の購読を解除できませんでした'),
+  );
   private readonly panelDisposables: vscode.Disposable[] = [];
   private dirty = false;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
@@ -154,6 +170,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   private watchingSessionDetail = false;
   private liveTimer: ReturnType<typeof setInterval> | undefined;
   private liveInFlight = false;
+  private readonly gitCounts = new GitCountsTracker(() => this.refresh());
   private latestSnapshot: McSnapshot | undefined;
   /** 詳細ペインで表示した返事待ちの既読（Issue #2171）。 */
   private readonly readMarker = new ReadMarker();
@@ -244,8 +261,11 @@ export class MissionControlViewManager implements vscode.Disposable {
     );
     this.panelDisposables.push(
       panel.onDidDispose(() => {
+        this.conversations.reset();
         this.clearTimer();
+        this.gitCounts.stop();
         this.stopLive();
+        this.host?.gitScreen?.controller.cancel();
         this.watched = undefined;
         this.watchingSessionDetail = false;
         this.dirty = false;
@@ -257,7 +277,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       // 非表示の間の更新は溜めておき、表に戻った時点で送り直す。ライブtailの取り直しも
       // 非表示の間は止め、表に戻ったら再開する
       panel.onDidChangeViewState(() => {
-        if (this.panel?.visible === true && this.dirty) {
+        if (!panel.visible) this.gitCounts.stop();
+        if (this.panel?.visible === true && (this.dirty || !wasVisible)) {
           this.schedulePost();
         }
         if (panel.visible && !wasVisible) {
@@ -309,6 +330,14 @@ export class MissionControlViewManager implements vscode.Disposable {
     if (this.dirty) {
       return;
     }
+    this.gitCounts.observe(
+      snapshot.sessions,
+      vscode.workspace?.isTrusted
+        ? (vscode.workspace.workspaceFolders ?? [])
+            .filter((f) => f.uri.scheme === 'file')
+            .map((f) => f.uri.fsPath)
+        : [],
+    );
     void panel.webview.postMessage({ type: 'snapshot', snapshot });
     // 自ウィンドウのセッションは状態の変化（このpostの契機）ごとにやり取りを送り直す
     if (this.watched !== undefined && this.watched.windowId === this.windowId) {
@@ -346,11 +375,23 @@ export class MissionControlViewManager implements vscode.Disposable {
     }
     const m = message as Record<string, unknown>;
     switch (m.type) {
+      case 'conversation':
+        if (m.action === 'select' || m.action === 'reload')
+          this.host?.gitScreen?.controller.cancel();
+        this.conversations.receive(m);
+        return;
       case 'ready':
+        this.host?.gitScreen?.controller.cancel();
+        this.watched = undefined;
+        this.conversations.reset();
+        this.conversations.publish();
         this.post();
         return;
       case 'control':
         this.handleControl(m);
+        return;
+      case 'gitChange':
+        this.handleGitChange(m);
         return;
       case 'watch':
         this.setWatch(m.target, m.sessionDetail === true);
@@ -419,6 +460,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       typeof raw === 'object' && raw !== null
         ? parseTarget(raw as Record<string, unknown>)
         : undefined;
+    this.host?.gitScreen?.controller.cancel();
     this.watched = target;
     this.watchingSessionDetail = sessionDetail;
     this.requestWatchedPurpose();
@@ -813,6 +855,52 @@ export class MissionControlViewManager implements vscode.Disposable {
         );
         this.postReply(seq, { ok: false, error: '操作に失敗しました' });
       });
+  }
+
+  private handleGitChange(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number') return;
+    const git = this.host?.gitScreen;
+    const key = message.conversationKey;
+    const current = () => {
+      if ('conversationKey' in message) {
+        return typeof key === 'string' ? this.conversations.gitSelection(key) : undefined;
+      }
+      const watch = this.watched;
+      const target = parseTarget(message);
+      if (
+        watch &&
+        target &&
+        this.watchingSessionDetail &&
+        target.windowId === watch.windowId &&
+        target.provider === watch.provider &&
+        target.threadId === watch.threadId
+      )
+        return { watch, target: watch };
+      return undefined;
+    };
+    const { watch, target } = current() ?? {};
+    if (!git || !watch || !target || target.windowId !== this.windowId) {
+      this.postReply(seq, { ok: false, error: 'このウィンドウで会話を選び直してください' });
+      return;
+    }
+    const resolve = (): GitSession | undefined =>
+      current()?.watch === watch && this.panel?.visible ? git.resolve(target) : undefined;
+    void git.controller.gitChange(watch, resolve, message.request).then(
+      (screen) => {
+        if (current()?.watch === watch) this.postReply(seq, { ok: true, git: screen });
+      },
+      (error: unknown) => {
+        if (current()?.watch === watch)
+          this.postReply(seq, {
+            ok: false,
+            error:
+              error instanceof Error && !('code' in error)
+                ? error.message
+                : '作業場所を確認して更新してください',
+          });
+      },
+    );
   }
 
   /** レビュー待ち・再開待ち・Reloadの要求（Issue #2138）。応答は`reply`で返す。 */
