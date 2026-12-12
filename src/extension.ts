@@ -2302,6 +2302,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       open: (session) => openSession(chat, claudeChat, log, session),
     });
   };
+  // 履歴を読むだけでthread/listやタイトル補完用のapp-serverを起動しない。
+  const historyProviders = new ProviderRegistry([
+    new CodexProvider(new SessionStore(nodeFileSystem, paths, cache)),
+    claude,
+  ]);
   const openings = new SessionOpenings(
     windowId,
     () => [
@@ -2587,13 +2592,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           workspaceFolders: workspaceFolderPaths(),
           maxEntries: readConfig().historyMaxEntries,
         };
-        // `thread/list`由来の一覧はarchive済みを含まないため、ファイルから拾って重ねる
+        // 履歴一覧の件数制限で古いarchive済みの会話が落ちないよう、別枠で重ねる
         // 全期間を探すため（Issue #2178）、Claude Codeは索引から多めに読む（読むだけで軽い）。
         // ここで読んだ分は目録へ書き留めるので、transcriptが消えた後も引ける。Codexの
-        // `thread/list`はrolloutが残るスレッドしか返さないので、状態DBのthreadsから読んで
+        // ファイル一覧はrolloutが残るスレッドしか返さないので、状態DBのthreadsから読んで
         // 目録へだけ入れる（一覧には混ぜない。rolloutの有無は目録の側でstatして確かめる）
         const [listed, archived, claudeMore, codexStateDb] = await Promise.all([
-          providers.listSessions(options, log),
+          historyProviders.listSessions(options, log),
           store.listArchived(options).catch((e: unknown) => {
             log.warn(`Mission Control: archive済みのセッションを読めませんでした: ${String(e)}`);
             return [];
