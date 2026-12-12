@@ -85,6 +85,7 @@ export class CodexConversations {
           this.connection,
           this.log,
           this.config,
+          () => generation === this.generation,
           (id) => this.panelOpen(id) || this.owner(id) !== undefined,
           (id) => {
             history.add(id);
@@ -117,7 +118,7 @@ export class CodexConversations {
   disconnect(): void {
     this.generation++;
     for (const entries of this.registered.values()) {
-      for (const entry of entries) entry.dispose(true);
+      for (const entry of entries) entry.dispose();
     }
     this.registered.clear();
   }
@@ -154,6 +155,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     private readonly connection: AppServerConnectionPort,
     private readonly log: Logger,
     private readonly config: () => CodexConfig,
+    private readonly connected: () => boolean,
     private readonly occupied: (id: string) => boolean,
     private readonly onStarted: (id: string) => void,
   ) {
@@ -190,9 +192,13 @@ class CodexConversationAdapter implements ConversationAdapter {
       )
         return fail(stale);
       const session = this.session;
+      // 開始中に画面を切り替えたCOREは、開始要求を再照合してから購読を閉じる。
+      // それまではstartの対応状況を保持し、二重開始は下のcurrentで防ぐ。
+      this.capabilities.start = 'unsupported';
       this.close();
       try {
-        await session.unsubscribe();
+        // 登録の破棄でCOREが購読解除を呼び返す。切断済みの世代には送らない。
+        if (this.connected()) await session.unsubscribe();
         return { ...base, feature, ok: true, data: null };
       } catch (error) {
         return fail(this.failure(feature, error));
@@ -216,9 +222,12 @@ class CodexConversationAdapter implements ConversationAdapter {
         this.session = session;
         if (feature === 'start') {
           const sessionId = await session.start(this.cwd, this.config());
-          if (this.disposed) return fail(cancelled);
+          if (this.disposed) {
+            // ルートを外した時点ではまだ解除先のIDがなかった。
+            this.unsubscribeIfConnected(session);
+            return fail(cancelled);
+          }
           this.target = { ...target, sessionId };
-          this.capabilities.start = 'unsupported';
           this.capabilities.resume = 'supported';
           this.onStarted(sessionId);
         } else {
@@ -238,7 +247,6 @@ class CodexConversationAdapter implements ConversationAdapter {
       switch (request.feature) {
         case 'send': {
           if (turnId || !request.payload.text.trim()) return fail(stale);
-          this.emit = emit;
           const id = await current.startConversationTurn(request.payload.text, this.config());
           // turn/startの応答直後はまだ中断できない。応答より先に届く開始通知も照合する。
           if (this.session === current && !this.started.has(id)) {
@@ -255,14 +263,16 @@ class CodexConversationAdapter implements ConversationAdapter {
           const started = this.started.get(id);
           if (!started) return fail({ ok: false, reason: 'timeout', recovery: 'reload' });
           current.applyNotification('turn/started', started);
+          this.emit = emit;
           this.revision = success.revision;
           return { ...success, feature: 'send', data: { turnId: id } };
         }
         case 'interrupt':
           if (!turnId || request.payload.turnId !== turnId) return fail(stale);
-          this.emit = emit;
           await current.interrupt();
           if (this.session !== current) return fail(cancelled);
+          // 失敗した要求の通知はCOREが捨てるため、成功までは送信時の購読を保つ。
+          this.emit = emit;
           this.clearApprovals();
           this.revision = success.revision;
           return { ...success, feature: 'interrupt', data: null };
@@ -270,8 +280,8 @@ class CodexConversationAdapter implements ConversationAdapter {
           const id = this.approvals.get(request.payload.approvalId);
           if (id === undefined || !turnId) return fail(stale);
           this.approvals.delete(request.payload.approvalId);
-          this.emit = emit;
           current.decide(id, 'decline');
+          this.emit = emit;
           this.revision = success.revision;
           return { ...success, feature: 'reject', data: null };
         }
@@ -392,12 +402,16 @@ class CodexConversationAdapter implements ConversationAdapter {
     this.session = undefined;
   }
 
-  dispose(disconnected = false): void {
+  private unsubscribeIfConnected(session: ChatSession): void {
+    if (this.connected()) {
+      void session.unsubscribe().catch(() => this.log.warn('Codexの購読解除に失敗しました'));
+    }
+  }
+
+  dispose(): void {
     this.registration?.dispose();
     this.disposed = true;
-    if (!disconnected && this.session?.threadId) {
-      void this.session.unsubscribe().catch(() => this.log.warn('Codexの購読解除に失敗しました'));
-    }
+    if (this.session?.threadId) this.unsubscribeIfConnected(this.session);
     this.close();
   }
 }
