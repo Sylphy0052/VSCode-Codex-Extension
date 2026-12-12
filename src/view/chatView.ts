@@ -232,7 +232,11 @@ import {
   withAutoHandoffAcceptance,
   withHandoffAcceptance,
 } from './handoffAcceptance';
-import { prepareHandoffReplay, recordAutoSentPrompt } from './handoffLineage';
+import {
+  prepareHandoffReplay,
+  sendRecordedAutoPrompt,
+  screenRequestCandidates,
+} from './handoffLineage';
 import {
   HandoffTrace,
   describeAssessment,
@@ -1446,12 +1450,24 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     );
     let pointerPath: string;
     const createdAt = new Date();
-    // 系列を保存し、自動では直近の本人の依頼だけをポインタに載せる。
+    // 系列を保存し、短い返答には直前の経緯も添える。
+    const instructions = [
+      readChatTurnSummaryConfig().instruction,
+      readChatProsConsConfig().instruction,
+    ];
     const replay = await prepareHandoffReplay(
       this.globalStorageDir,
-      { provider: 'codex', sessionId: threadId, transcriptPath: rolloutPath, trigger, createdAt },
+      {
+        provider: 'codex',
+        sessionId: threadId,
+        transcriptPath: rolloutPath,
+        trigger,
+        createdAt,
+        instructions,
+      },
       (message) => this.log.warn(message),
     );
+    const unverifiedRequests = trigger.kind !== 'manual' && replay?.requests === undefined;
     const createdReferences = extractCreatedReferences(state.items);
     try {
       pointerPath = await writeHandoffPointer(this.globalStorageDir, {
@@ -1473,7 +1489,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           lastAssistantMessage !== undefined &&
           endsWithUserQuestion(lastAssistantMessage),
         recentUserMessages: recentUserMessages(state),
-        latestRequest: replay?.latestRequest,
+        requests: replay?.requests ?? screenRequestCandidates(state, instructions),
+        unverifiedRequests,
         createdReferences,
         // 引き継ぎ元の最終応答をそのまま申し送りにする（Issue #1097）。要約しない
         ...(lastAssistantMessage === undefined ? {} : { nextSteps: lastAssistantMessage }),
@@ -1642,7 +1659,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         type: 'reflex',
         enabled: this.reflexEnabledFor(target),
       });
-      target.session.setAutoReply(autoReply);
+      target.session.setAutoReply(autoReply && !unverifiedRequests);
       void target.session
         .setName(handoffName)
         .catch((e: unknown) =>
@@ -1804,7 +1821,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           return undefined;
         }
       },
-      trigger.kind === 'assistantSuggested' && trigger.keepOldTab === true,
+      unverifiedRequests || (trigger.kind === 'assistantSuggested' && trigger.keepOldTab === true),
     );
     return 'started';
   }
@@ -4644,27 +4661,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   private async sendFromLoop(entry: ChatPanel, text: string): Promise<void> {
     const toSend = entry.promptTransform?.(text) ?? text;
-    this.recordAutoSent([toSend, text]);
     try {
-      await entry.session.send(toSend, this.configFor(entry));
+      await sendRecordedAutoPrompt(this.globalStorageDir, entry.session.threadId, toSend, () => {
+        return entry.session.send(toSend, this.configFor(entry));
+      });
       this.reportActivity(entry, text);
     } catch (e) {
       this.reportError(e);
       throw e;
     }
-  }
-
-  /**
-   * 自動返信・ループが送った本文を残す（Issue #1896）。transcript上は人の発話と同じ形になるため、
-   * 引き継ぐときに突き合わせて人の発話と見分ける。残せなくても送信は止めない。
-   */
-  private recordAutoSent(texts: readonly string[]): void {
-    if (this.globalStorageDir === undefined) {
-      return;
-    }
-    recordAutoSentPrompt(this.globalStorageDir, texts).catch((e: unknown) =>
-      this.log.warn(`自動送信の記録を追記できませんでした: ${errorMessage(e)}`),
-    );
   }
 
   /**

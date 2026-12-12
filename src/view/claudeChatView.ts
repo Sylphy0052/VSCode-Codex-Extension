@@ -294,7 +294,11 @@ import {
   withAutoHandoffAcceptance,
   withHandoffAcceptance,
 } from './handoffAcceptance';
-import { prepareHandoffReplay, recordAutoSentPrompt } from './handoffLineage';
+import {
+  prepareHandoffReplay,
+  sendRecordedAutoPrompt,
+  screenRequestCandidates,
+} from './handoffLineage';
 import {
   HandoffTrace,
   describeAssessment,
@@ -1768,12 +1772,17 @@ export class ClaudeChatViewManager
     );
     let pointerPath: string;
     const createdAt = new Date();
-    // 系列を保存し、自動では直近の本人の依頼だけをポインタに載せる。
+    // 系列を保存し、短い返答には直前の経緯も添える。
+    const instructions = [
+      readChatTurnSummaryConfig().instruction,
+      readChatProsConsConfig().instruction,
+    ];
     const replay = await prepareHandoffReplay(
       this.globalStorageDir,
-      { provider: 'claude', sessionId, transcriptPath, trigger, createdAt },
+      { provider: 'claude', sessionId, transcriptPath, trigger, createdAt, instructions },
       (message) => this.log.warn(message),
     );
+    const unverifiedRequests = trigger.kind !== 'manual' && replay?.requests === undefined;
     const createdReferences = extractCreatedReferences(state.items);
     try {
       pointerPath = await writeHandoffPointer(this.globalStorageDir, {
@@ -1795,7 +1804,8 @@ export class ClaudeChatViewManager
           lastAssistantMessage !== undefined &&
           endsWithUserQuestion(lastAssistantMessage),
         recentUserMessages: recentUserMessages(state),
-        latestRequest: replay?.latestRequest,
+        requests: replay?.requests ?? screenRequestCandidates(state, instructions),
+        unverifiedRequests,
         createdReferences,
         // 引き継ぎ元の最終応答をそのまま申し送りにする（Issue #1097）。要約しない
         ...(lastAssistantMessage === undefined ? {} : { nextSteps: lastAssistantMessage }),
@@ -1944,7 +1954,7 @@ export class ClaudeChatViewManager
         // 持ち越したら引き継ぎ元では止める。旧タブを残したとき、新旧2つのセッションが同じ作業を
         // 自動で進めるのを防ぐ。`state`は確認ダイアログの前に取った値のため、待っている間の
         // トグル操作を拾えるよう`autoReply`は読み直した値を使う
-        newEntry.session.setAutoReply(autoReply);
+        newEntry.session.setAutoReply(autoReply && !unverifiedRequests);
         // 引き継ぎ先へ名前を付ける（Issue #1145）。付けないと引き継ぎ先の表示名が初回
         // プロンプトの「前セッションの続き。…」になり、履歴もタブも見分けがつかなくなる。
         // `renameActive`と同じく保存を先にし、CLIへは副送信にする。名前を付けられなくても
@@ -2066,7 +2076,8 @@ export class ClaudeChatViewManager
           }
           return relaunched;
         },
-        trigger.kind === 'assistantSuggested' && trigger.keepOldTab === true,
+        unverifiedRequests ||
+          (trigger.kind === 'assistantSuggested' && trigger.keepOldTab === true),
       );
       return 'started';
     }
@@ -2553,7 +2564,7 @@ export class ClaudeChatViewManager
     entry.autoReplyTurnToken = undefined;
     entry.session.noteLocalEvent(`autoReply:${Date.now()}`, `自動返信: ${message}`);
     try {
-      this.sendFromLoop(entry, message);
+      await this.sendFromLoop(entry, message);
     } catch {
       // 失敗は`sendFromLoop`内で既に報告済み。自動返信はここで止める
       this.stopAutoReply(entry, 'turnFailed');
@@ -5566,30 +5577,19 @@ export class ClaudeChatViewManager
    * `promptTransform` が設定されていれば、実際にCLIへ送る本文だけそちらを通す。
    * 作業記録には変換前の `text`（テンプレート展開前）を残す（design.md §16.12）。
    */
-  private sendFromLoop(entry: ClaudePanel, text: string): void {
+  private async sendFromLoop(entry: ClaudePanel, text: string): Promise<void> {
     const toSend = entry.promptTransform?.(text) ?? text;
+    // CLIの初回通知より先にループを開始するときも、起動時に割り当てたIDを使う。
+    const sessionId =
+      entry.session.threadId ?? [...this.panels].find(([, panel]) => panel === entry)?.[0];
     try {
-      this.dispatch(entry, toSend, false, text);
+      await sendRecordedAutoPrompt(this.globalStorageDir, sessionId, toSend, () => {
+        this.dispatch(entry, toSend, false, text);
+      });
     } catch (e) {
       this.reportError(e);
       throw e;
     }
-    this.recordAutoSent([toSend, text]);
-  }
-
-  /**
-   * 自動返信・ループが送った本文を残す（Issue #1896）。transcript上は人の発話と同じ形になるため、
-   * 引き継ぐときに突き合わせて人の発話と見分ける。残せなくても送信は止めない。
-   */
-  private recordAutoSent(texts: readonly string[]): void {
-    if (this.globalStorageDir === undefined) {
-      return;
-    }
-    recordAutoSentPrompt(this.globalStorageDir, texts).catch((e: unknown) =>
-      this.log.warn(
-        `自動送信の記録を追記できませんでした: ${e instanceof Error ? e.message : String(e)}`,
-      ),
-    );
   }
 
   private reportError(e: unknown): void {
