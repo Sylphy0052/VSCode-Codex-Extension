@@ -366,6 +366,7 @@ export function chatScript(
 
   // 全体を作り直すと選択中のテキストが消えてコピーできないため、要素を使い回す
   const nodes = new Map();
+  const repeatedAnswers = new Map();
 
   // 承認カードは毎回作り直す設計（下のrequestId→要素の対応）だが、AskUserQuestionだけは
   // 選択中のradio/checkboxの状態を持つため、他のツールの再描画（stateが変わるたびに
@@ -1578,6 +1579,7 @@ export function chatScript(
     const end = el('sessionCloseHint');
     const seen = new Set();
     let previousTurnId;
+    repeatedAnswers.clear();
     const asyncQuestionsByTurn = new Map();
 
     for (const item of items) {
@@ -1594,9 +1596,10 @@ export function chatScript(
       ) {
         const questions = asyncQuestionsByTurn.get(item.turnId);
         if (item.codexMessageKind === 'asyncQuestion') {
-          if (questions) questions.add(item.text);
-          else asyncQuestionsByTurn.set(item.turnId, new Set([item.text]));
+          if (questions) questions.set(item.text, item.id);
+          else asyncQuestionsByTurn.set(item.turnId, new Map([[item.text, item.id]]));
         } else if (item.codexMessageKind === 'finalAnswer' && questions?.has(item.text)) {
+          repeatedAnswers.set(item.id, questions.get(item.text));
           continue;
         }
       }
@@ -2796,7 +2799,7 @@ export function chatScript(
       return;
     }
     const { requestId, row } = unreadRequest;
-    const node = row.kind === 'item' ? nodes.get(row.id)?.wrap :
+    const node = row.kind === 'item' ? nodes.get(repeatedAnswers.get(row.id) ?? row.id)?.wrap :
       Array.from(el(row.kind === 'approval' ? 'approvals' : 'prompts').children)
         .find(card => card.dataset.requestId === row.id);
     if (!node || !node.getClientRects().length) return;

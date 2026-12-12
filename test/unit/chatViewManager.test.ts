@@ -2231,7 +2231,7 @@ describe('ChatViewManager', () => {
       expect(__mock.messages.infos).toHaveLength(0);
     });
 
-    it('F046 通知先のタブを表示しても応答行の確認が届くまでは既読にしない', async () => {
+    async function finishHiddenTurn(status: 'completed' | 'interrupted') {
       const { manager, connection } = createManager();
       const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
       const opened = manager.openNew('/workspace/root');
@@ -2247,9 +2247,22 @@ describe('ChatViewManager', () => {
         turnId: 'turn',
         item: { id: 'reply', type: 'agentMessage', text: '応答' },
       });
-      connection.notify('turn/completed', { threadId: 'same', turn: { id: 'turn' } });
+      connection.notify('turn/completed', { threadId: 'same', turn: { id: 'turn', status } });
       connection.notify('thread/status/changed', { threadId: 'same', status: { type: 'idle' } });
       await flushStatePosts();
+      return { manager, unread, panel };
+    }
+
+    it('F046 中断した応答へ移動しない', async () => {
+      const { unread, panel } = await finishHiddenTurn('interrupted');
+      const result = unread.openUnread('w');
+      await tick();
+      expect(panel.revealCount).toBe(0);
+      expect(await result).toBeUndefined();
+    });
+
+    it('F046 通知先のタブを表示しても応答行の確認が届くまでは既読にしない', async () => {
+      const { manager, unread, panel } = await finishHiddenTurn('completed');
       const result = unread.openUnread('w');
       await tick();
       panel.simulateVisibilityChange(true);

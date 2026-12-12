@@ -3038,7 +3038,14 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   protected notifyTurnComplete(entry: TPanel, state: ChatState): void {
     const item = state.items.at(-1);
     const seq = state.turnCompletionSeq;
-    if (item && item.kind !== 'userMessage' && item.kind !== 'skillContext' && !entry.handoffKept) {
+    // 中断時にも完了連番は進む。成功が確定したターンだけを移動先にする。
+    if (
+      state.successfulTurnSeq === seq &&
+      item &&
+      item.kind !== 'userMessage' &&
+      item.kind !== 'skillContext' &&
+      !entry.handoffKept
+    ) {
       entry.notifyUnread?.(
         { kind: 'item', id: item.id },
         () => {

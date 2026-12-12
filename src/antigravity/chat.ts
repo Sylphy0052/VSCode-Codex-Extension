@@ -471,7 +471,11 @@ class Chat implements ActiveComposerTarget {
     this.acp?.dispose();
   }
   private post(event: Event) {
-    if (!this.abort.signal.aborted) void this.panel.webview.postMessage(event);
+    if (this.abort.signal.aborted) return;
+    // 読み込み直後の履歴の終端には操作IDを付けない。
+    if (event.type === 'end' && this.generation)
+      event = { ...event, operationId: String(this.generation) };
+    void this.panel.webview.postMessage(event);
   }
   insert(text: string) {
     this.panel.reveal();
@@ -1049,10 +1053,10 @@ class Chat implements ActiveComposerTarget {
       this.turns--;
       if (!this.turns) {
         const success = completed && this.live && !this.stopping && !this.pendingPermissions;
+        if (success && this.hasTurnOutput)
+          this.notifyUnread?.({ kind: 'end', id: String(this.generation) });
         this.stopping = false;
-        const operationId = String(this.generation);
-        this.post({ type: 'end', operationId });
-        if (success && this.hasTurnOutput) this.notifyUnread?.({ kind: 'end', id: operationId });
+        this.post({ type: 'end' });
         const next = this.automation.finish(
           success,
           state.autoHandoff && !this.handedOff && !this.queue.length,

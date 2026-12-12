@@ -2490,6 +2490,32 @@ describe('タブ名の状態表示・通知（issue #286、design.md §14.55）'
     expect(__mock.messages.infos).toHaveLength(0);
   });
 
+  it('F046 中断後にClaudeの成功応答が遅れても移動しない', async () => {
+    const fake = createFakeClaudeSpawn();
+    const { manager } = createManager({
+      spawn: fake.spawn as unknown as ConstructorParameters<typeof ClaudeStreamSession>[6],
+    });
+    const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
+    await manager.openNew('/workspace/root');
+    const panel = __mock.lastCreatedPanel()!;
+    const process = fake.processes[0]!;
+    process.emitLine(JSON.parse(initLine('same')));
+    process.emitLine(JSON.parse(userTextLine('u1', '質問')));
+    process.emitLine(JSON.parse(assistantTextLine('a1', '途中')));
+    panel.simulateVisibilityChange(false);
+    panel.webview.simulateMessage({ type: 'interrupt' });
+    await flush();
+    expect(process.writtenLines().some((line) => JSON.stringify(line).includes('interrupt'))).toBe(
+      true,
+    );
+    process.emitLine({ type: 'result', subtype: 'success' });
+    await flush();
+    const result = unread.openUnread('w');
+    await Promise.resolve();
+    expect(panel.revealCount).toBe(0);
+    expect(await result).toBeUndefined();
+  });
+
   it('F046 Claudeのストリームで通知した発言を開く', async () => {
     const { sessions } = stubStartCapturing();
     const { manager } = createManager();
@@ -2501,7 +2527,7 @@ describe('タブ名の状態表示・通知（issue #286、design.md §14.55）'
     panel.simulateVisibilityChange(false);
     session.receive(userTextLine('u1', '質問'));
     session.receive(assistantTextLine('a1', '応答'));
-    session.receive(resultLine());
+    session.receive('{"type":"result","subtype":"success"}\n');
     await flush();
     const result = unread.openUnread('w');
     await Promise.resolve();
