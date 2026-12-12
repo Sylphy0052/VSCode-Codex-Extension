@@ -180,12 +180,12 @@ function pickDescriptionForJudge(description: string): string {
 
 export function buildSkillSelectState(text: string, candidates: readonly SkillCandidate[]): string {
   const request = text.length > REQUEST_MAX_LENGTH ? `${text.slice(0, REQUEST_MAX_LENGTH)}…` : text;
-  const lines = candidates.map((c) => {
+  const lines = candidates.map((c, index) => {
     const description = sanitizeInlineText(
       pickDescriptionForJudge(c.description.replace(/\s+/gu, ' ').trim()),
       DESCRIPTION_MAX_LENGTH,
     );
-    return `- ${c.name}: ${description === '' ? '（説明なし）' : description}`;
+    return `- 候補${index + 1}「${c.name}」: ${description === '' ? '（説明なし）' : description}`;
   });
   return ['### 利用者の依頼', '', request, '', '### skillの候補', '', ...lines].join('\n');
 }
@@ -202,15 +202,8 @@ export async function selectSkill(
   if (candidates.length === 0) {
     return { kind: 'none' };
   }
-  // 同名候補は出所を人が選べるようにし、自動推薦では重ねて指定しない。
-  const names = new Set<string>();
-  const judged = candidates
-    .filter(({ name }) => {
-      if (names.has(name)) return false;
-      names.add(name);
-      return true;
-    })
-    .slice(0, SKILL_SELECT_CANDIDATE_LIMIT);
+  // 同名でもCodexのパスが違えば別候補。質問と応答を同じ配列の順序で対応付ける。
+  const judged = candidates.slice(0, SKILL_SELECT_CANDIDATE_LIMIT);
   const answers = await judge(deps, {
     caller: 'skill選択',
     // 人の発言の送信を止めて待たせる判定のため、背景処理より先に実行枠を取る（Issue #2005）
@@ -221,9 +214,9 @@ export async function selectSkill(
       '依頼で必要な別々の作業には複数選べる。同じ作業の代替候補は最も適したものだけを選ぶ。依頼で否定されたものや関連語が一致するだけのものは選ばない。',
     ].join(''),
     state: buildSkillSelectState(text, judged),
-    questions: judged.map(({ name }) => ({
+    questions: judged.map(({ name }, index) => ({
       kind: 'noul',
-      question: `今回の依頼の実行にskill「${name}」が必要か。`,
+      question: `今回の依頼の実行に候補${index + 1}「${name}」が必要か。`,
     })),
   });
   if (!answers || answers.length !== judged.length) return { kind: 'unavailable' };
