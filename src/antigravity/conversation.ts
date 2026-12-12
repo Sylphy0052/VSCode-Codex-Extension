@@ -21,6 +21,7 @@ export class AntigravityConversation implements ConversationAdapter {
   private readonly approvals = new Map<string, (reject: boolean) => void>();
 
   private turn: { id: string; stopping: boolean } | undefined;
+  private unread?: { turnId: string; text: string };
   private emit?: Emit;
   private opening = false;
   private closed = false;
@@ -68,7 +69,6 @@ export class AntigravityConversation implements ConversationAdapter {
   private active(p: Fields) {
     return (
       !this.closed &&
-      this.emit &&
       this.turn &&
       !this.turn.stopping &&
       p.sessionId === this.current.target.sessionId &&
@@ -87,13 +87,14 @@ export class AntigravityConversation implements ConversationAdapter {
     const content = record(update.content);
     if (update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text') return;
     const text = str(content.text);
-    if (text)
-      this.emit?.({
-        ...this.nextEvent(),
-        kind: 'output',
-        turnId: this.turn.id,
-        text,
-      });
+    if (!text) return;
+    const turnId = this.turn.id;
+    if (this.emit) {
+      this.emit({ ...this.nextEvent(), kind: 'output', turnId, text });
+    } else {
+      // 購読解除中は版を進めず、COREの表示上限まで未配信の本文だけを残す。
+      this.unread = { turnId, text: ((this.unread?.text ?? '') + text).slice(-32000) };
+    }
   }
 
   private async permission(p: Fields) {
@@ -102,7 +103,7 @@ export class AntigravityConversation implements ConversationAdapter {
     this.seenTools.add(toolId);
     const rejectId = str(rows(p.options).find((o) => o.kind === 'reject_once')?.optionId);
     // COREは一度に1件だけ表示する。並行要求で表示中の承認を上書きしない。
-    if (!rejectId || this.approvals.size) return undefined;
+    if (!this.emit || !rejectId || this.approvals.size) return undefined;
     const approvalId = randomUUID();
     return new Promise<string | undefined>((resolve) => {
       this.approvals.set(approvalId, (reject) => resolve(reject ? rejectId : undefined));
@@ -151,10 +152,18 @@ export class AntigravityConversation implements ConversationAdapter {
       case 'resume': {
         if (this.emit) return stale;
         if (this.loaded) {
-          if (request.feature !== 'resume' || this.turn) return stale;
+          if (request.feature !== 'resume') return stale;
           this.subscriptionId = randomUUID();
           this.emit = emit;
           this.current = { target: this.current.target, revision };
+          // COREは本文通知でターンIDを受け取る。最初の本文を待つ間も中断できるようにする。
+          const turnId = this.turn?.stopping ? undefined : this.turn?.id ?? this.unread?.turnId;
+          if (turnId) {
+            const text = this.unread?.text ?? '';
+            delete this.unread;
+            emit({ ...this.nextEvent(), kind: 'output', turnId, text });
+            if (!this.turn) emit({ ...this.nextEvent(), kind: 'turnEnded', turnId });
+          }
           return { ...success, feature: 'resume', data: { subscriptionId: this.subscriptionId } };
         }
         this.opening = true;
