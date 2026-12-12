@@ -1,0 +1,351 @@
+import { randomUUID } from 'node:crypto';
+import { isSessionProvider } from '../orchestrator/sessionBridge';
+import {
+  prepareConversationRequest,
+  sameConversationTarget,
+  type ConversationAdapter,
+  type ConversationEvent,
+  type ConversationFailure,
+  type ConversationRequest,
+  type ConversationResult,
+  type ConversationState,
+  type ConversationTarget,
+} from '../provider/conversation';
+import type { McConversationView } from '../webview/missionControl/protocol';
+
+interface Entry {
+  key: string;
+  state: ConversationState;
+  pending?: { id: string; feature: ConversationRequest['feature']; cancel(): void };
+  adapter: ConversationAdapter;
+  reload: (target: ConversationTarget) => number;
+}
+
+interface Selection {
+  entry: Entry;
+  subscription?: string;
+  turn?: string;
+  interrupted?: Set<string>;
+  approval?: string;
+  lastEvent?: number;
+  output: string;
+}
+
+const failed = { ok: false, reason: 'failed', recovery: 'reload' } as const;
+const stale = { ok: false, reason: 'stale', recovery: 'reload' } as const;
+
+function operation(s: Selection, m: Record<string, unknown>): ConversationRequest | undefined {
+  const { target, revision } = s.entry.state;
+  const base = { requestId: randomUUID(), target, expectedRevision: revision };
+  switch (m.feature) {
+    case 'start':
+    case 'resume':
+      if (!s.subscription) return { ...base, feature: m.feature, payload: null };
+      break;
+    case 'send':
+      if (typeof m.text === 'string' && m.text.trim()) {
+        return { ...base, feature: 'send', payload: { text: m.text } };
+      }
+      break;
+    case 'reject':
+      if (s.approval) return { ...base, feature: 'reject', payload: { approvalId: s.approval } };
+      break;
+    case 'interrupt':
+      if (s.turn) return { ...base, feature: 'interrupt', payload: { turnId: s.turn } };
+      break;
+    case 'unsubscribe':
+      if (s.subscription)
+        return { ...base, feature: 'unsubscribe', payload: { subscriptionId: s.subscription } };
+  }
+  return undefined;
+}
+
+/** 1枚のMission Controlにつき1個。登録はパネルを閉じても接続の破棄まで残す。 */
+export class MissionControlConversations {
+  private readonly entries = new Map<string, Entry>();
+  private selected: Selection | undefined;
+  private version = 0;
+  private seq = 0;
+  private failure: ConversationFailure | undefined;
+  private completed: McConversationView['completed'];
+
+  constructor(
+    private readonly post: (view: McConversationView) => void,
+    private readonly warn: () => void,
+  ) {}
+
+  register(state: ConversationState, adapter: ConversationAdapter, reload: Entry['reload']) {
+    if (
+      !isSessionProvider(adapter.provider) ||
+      adapter.provider !== state.target.provider ||
+      this.find(state.target)
+    ) {
+      throw new Error('会話の接続先が一致しないか、既に登録されています');
+    }
+    const key = randomUUID();
+    // 登録元のセッションオブジェクトをそのままwebviewへ渡さない。
+    const { provider, windowId, rootId, environmentId, accountRef, sessionId, generation } =
+      state.target;
+    const target = { provider, windowId, rootId, environmentId, accountRef, sessionId, generation };
+    const entry: Entry = { key, state: { target, revision: state.revision }, adapter, reload };
+    this.entries.set(key, entry);
+    this.publish();
+    return {
+      dispose: () => {
+        if (!this.entries.delete(key)) return;
+        if (this.selected?.entry === entry) {
+          this.leave();
+          this.failure = failed;
+        } else entry.pending?.cancel();
+        this.publish();
+      },
+    };
+  }
+
+  private find(target: ConversationTarget) {
+    return Array.from(this.entries.values()).find((e) =>
+      sameConversationTarget(e.state.target, target),
+    );
+  }
+
+  reset(): void {
+    this.leave();
+    for (const entry of this.entries.values()) entry.pending?.cancel();
+    this.seq = 0;
+  }
+
+  publish(): void {
+    const s = this.selected;
+    this.post({
+      type: 'conversations',
+      version: ++this.version,
+      seq: this.seq,
+      entries: Array.from(this.entries.values(), ({ key, state, adapter }) => ({
+        key,
+        target: state.target,
+        revision: state.revision,
+        capabilities: adapter.capabilities,
+      })),
+      selected: s?.entry.key,
+      pending: s?.entry.pending?.id,
+      failure: this.failure,
+      completed: this.completed,
+      subscribed: !!s?.subscription,
+      running: !!s?.turn,
+      approval: !!s?.approval,
+      output: s?.output ?? '',
+    });
+  }
+
+  receive(m: Record<string, unknown>): void {
+    if (typeof m.seq !== 'number' || !Number.isSafeInteger(m.seq) || m.seq <= this.seq) return;
+    this.seq = m.seq;
+    this.completed = undefined;
+    if (m.action === 'select' && typeof m.key === 'string') {
+      const entry = this.entries.get(m.key);
+      this.leave(entry);
+      if (entry) this.selected = { entry, output: '' };
+      else if (m.key) this.failure = stale;
+    } else if (m.action === 'reload') {
+      const entry = this.selected?.entry;
+      this.leave();
+      if (entry) {
+        this.selected = { entry, output: '' };
+        try {
+          const revision = entry.reload(entry.state.target);
+          if (Number.isSafeInteger(revision) && revision >= entry.state.revision) {
+            entry.state = { target: entry.state.target, revision };
+          } else this.failure = stale;
+        } catch {
+          this.failure = failed;
+        }
+      }
+    } else if (m.action === 'execute' && !this.selected?.entry.pending) {
+      const s = this.selected;
+      if (!s || s.entry.key !== m.key || s.entry.state.revision !== m.expectedRevision) {
+        this.failure = stale;
+      } else {
+        const request = operation(s, m);
+        if (request) this.run(s, request);
+        else this.failure = failed;
+      }
+    }
+    this.publish();
+  }
+
+  private leave(next?: Entry): void {
+    const s = this.selected;
+    const pending = s?.entry.pending;
+    // 別行への切替では開通待ちだけを元の登録に残す。戻ったときの二重開始も防ぐ。
+    const opening = pending?.feature === 'start' || pending?.feature === 'resume';
+    if (!next || next === s?.entry || !opening) pending?.cancel();
+    this.failure = undefined;
+    this.completed = undefined;
+    this.selected = undefined;
+    if (pending?.feature !== 'unsubscribe' && s?.subscription)
+      this.unsubscribe(s.entry.adapter, s.entry.state, s.subscription);
+  }
+
+  private unsubscribe(
+    adapter: ConversationAdapter,
+    state: ConversationState,
+    subscriptionId: string,
+  ): void {
+    const request: ConversationRequest = {
+      feature: 'unsubscribe',
+      target: state.target,
+      expectedRevision: state.revision,
+      payload: { subscriptionId },
+      requestId: randomUUID(),
+    };
+    const pending = prepareConversationRequest(request, state, adapter);
+    if (!pending.ok) return;
+    // 元の購読の終了は新しい選択の状態に反映しない。
+    try {
+      void adapter
+        .execute(request, () => {})
+        .then(
+          (result) => {
+            if (!pending.accept(result, state)?.result.ok) this.warn();
+          },
+          () => this.warn(),
+        );
+    } catch {
+      this.warn();
+    }
+  }
+
+  private run(s: Selection, request: ConversationRequest): void {
+    const { entry } = s;
+    const { adapter, state } = entry;
+    const waiting = prepareConversationRequest(request, state, adapter);
+    if (!waiting.ok) {
+      this.failure = waiting;
+      return;
+    }
+    this.failure = undefined;
+    const pending = () => entry.pending?.id === request.requestId;
+    const active = () => pending() && this.selected === s;
+    const stopWaiting = () => {
+      clearTimeout(timer);
+      delete entry.pending;
+      // 取消後に開通した購読も、送信時の要求と照合してから閉じる。
+      if (request.feature !== 'start' && request.feature !== 'resume') waiting.cancel();
+    };
+    const finish = (failure?: ConversationFailure) => {
+      if (!pending()) return;
+      stopWaiting();
+      if (this.selected?.entry !== entry) return;
+      this.failure = failure;
+      this.publish();
+    };
+    const timer = setTimeout(
+      () => finish({ ok: false, reason: 'timeout', recovery: 'reload' }),
+      60_000,
+    );
+    entry.pending = {
+      id: request.requestId,
+      feature: request.feature,
+      cancel: stopWaiting,
+    };
+    const events: ConversationEvent[] = [];
+    let buffering = true;
+    let sentTurn: string | undefined;
+    const emit = (event: ConversationEvent) => {
+      if (this.selected !== s) return;
+      if (!buffering) this.event(s, event, sentTurn);
+      else if (active()) events.push(event);
+    };
+    const apply = (result: ConversationResult) => {
+      // 取消後に開通した購読の解除には、送信時の対象と版を使う。
+      const accepted = waiting.accept(result, pending() ? entry.state : state);
+      if (!accepted) return finish(stale);
+      const next = { target: accepted.nextTarget, revision: result.revision };
+      if (!active() && result.ok && (result.feature === 'start' || result.feature === 'resume')) {
+        this.unsubscribe(adapter, next, result.data.subscriptionId);
+      }
+      const owner = this.find(next.target);
+      if (!pending() || (owner && owner !== entry)) return finish(stale);
+      entry.state = next;
+      if (!result.ok)
+        return finish({
+          ok: false,
+          reason: result.reason,
+          recovery: result.recovery,
+        } as ConversationFailure);
+      // 切替後は登録だけ確定し、以前の画面の購読や通知を引き継がない。
+      if (!active()) return finish();
+      this.completed = result.feature;
+      switch (result.feature) {
+        case 'start':
+        case 'resume':
+          s.subscription = result.data.subscriptionId;
+          break;
+        case 'send':
+          sentTurn = result.data.turnId;
+          s.turn = sentTurn;
+          break;
+        case 'reject':
+          delete s.approval;
+          break;
+        case 'interrupt':
+          if (s.turn) (s.interrupted ??= new Set()).add(s.turn);
+          delete s.turn;
+          delete s.approval;
+          break;
+        case 'unsubscribe':
+          this.selected = { entry, output: '' };
+          break;
+      }
+      buffering = false;
+      finish();
+      for (const event of events.splice(0)) this.event(s, event, sentTurn);
+    };
+    try {
+      void adapter
+        .execute(request, emit)
+        .then(apply)
+        .catch(() => {
+          finish(failed);
+        });
+    } catch {
+      finish(failed);
+    }
+  }
+
+  private event(s: Selection, event: ConversationEvent, sentTurn: string | undefined): void {
+    const { state } = s.entry;
+    if (
+      s !== this.selected ||
+      !s.subscription ||
+      event.subscriptionId !== s.subscription ||
+      !sameConversationTarget(state.target, event.target) ||
+      // 中断後も終了通知で版を同期する。遅れて届いた本文でターンを復活させない。
+      (event.kind === 'output' && s.interrupted?.has(event.turnId)) ||
+      // 承認通知にはturnIdがないので、送信時に渡したコールバックのターンで照合する。
+      (event.kind === 'approval' && (sentTurn ? sentTurn !== s.turn : !s.turn && s.interrupted)) ||
+      !Number.isSafeInteger(event.revision) ||
+      event.revision < state.revision ||
+      event.revision <= (s.lastEvent ?? -1)
+    )
+      return;
+    s.lastEvent = event.revision;
+    s.entry.state = { target: state.target, revision: event.revision };
+    switch (event.kind) {
+      case 'output':
+        s.output = (s.output + event.text).slice(-32000);
+        s.turn = event.turnId;
+        break;
+      case 'turnEnded':
+        if (s.turn === event.turnId) {
+          delete s.turn;
+          delete s.approval;
+        }
+        break;
+      case 'approval':
+        s.approval = event.approvalId;
+        break;
+    }
+    this.publish();
+  }
+}
