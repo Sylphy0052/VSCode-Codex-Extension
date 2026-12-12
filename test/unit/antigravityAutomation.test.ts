@@ -1,0 +1,159 @@
+import { describe, expect, it, vi } from 'vitest';
+import { Automation, restoreHandoffSettings } from '../../src/antigravity/automation';
+import { readAutoHandoffBoundaryAction } from '../../src/config';
+
+vi.mock('../../src/config', () => ({
+  readAutoHandoffBoundaryAction: vi.fn(() => 'start'),
+  readAutoHandoffOnHandoffPrompt: () => true,
+  readAutoHandoffSoftThresholdPercent: () => 40,
+  readAutoHandoffThresholdPercent: () => 20,
+  readWorkflowsConfig: () => ({ stallRepeatCount: 4 }),
+  readChatLoopEngineeringConfig: () => undefined,
+}));
+
+function setup() {
+  const sent: string[] = [];
+  const auto = new Automation(async (text) => {
+    sent.push(text);
+    auto.begin(text, true);
+  }, vi.fn());
+  const reply = (text: string, active = true) =>
+    auto.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }, active);
+  const usage = (used: number, size = 100) =>
+    auto.update({ sessionUpdate: 'usage_update', used, size }, true);
+  return { auto, sent, reply, usage };
+}
+
+const plan = { initialPrompt: '初回', continuePrompt: '続き', maxIterations: 2 };
+const block = '# 継続\nschema: handoff/v1\nhandoff_id: test-2377\n作業を続ける';
+const fenced = ['````text', block, '````'].join('\n');
+
+describe('Antigravityのループ', () => {
+  it('一時停止中は待ち、再開時だけ次を送る。残量が少なくても上限で終わる', () => {
+    const { auto, sent, usage, reply } = setup();
+    auto.start(plan);
+    auto.loop.pause();
+    usage(91);
+    reply('結果1');
+    expect(auto.finish(true, true)).toBeUndefined();
+    expect(sent).toEqual(['初回']);
+    auto.loop.resume();
+    expect(sent).toEqual(['初回', '続き']);
+    reply('結果2');
+    expect(auto.finish(true, true)).toBeUndefined();
+    expect(auto.loop.getStatus().stopReason).toBe('maxReached');
+  });
+
+  it('今回の応答末尾にある終了宣言を分割通知から復元する', () => {
+    const { auto, sent, reply } = setup();
+    auto.start({ ...plan, condition: '完了' });
+    reply('結果\n<<LOOP_');
+    reply('DONE>>');
+    auto.finish(true, true);
+    expect(sent).toHaveLength(1);
+    expect(auto.loop.getStatus().stopReason).toBe('done');
+  });
+
+  it.each(['manual', 'failed', 'interrupted', 'tool'])('%sの後に自動送信しない', (reason) => {
+    const { auto, sent, reply, usage } = setup();
+    auto.start(plan);
+    usage(95);
+    if (reason === 'manual') auto.loop.stop('manual');
+    if (reason === 'interrupted') auto.interrupt();
+    if (reason === 'tool')
+      auto.update({ sessionUpdate: 'tool_call_update', status: 'failed' }, true);
+    reply('結果');
+    expect(auto.finish(reason !== 'failed', true)).toBeUndefined();
+    expect(auto.loop.running).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe('Antigravityの自動引き継ぎ', () => {
+  it('残量が閾値なら依頼と回答だけを渡し、思考やツール出力を除く', () => {
+    const { auto, reply, usage } = setup();
+    auto.begin('利用者の依頼', false);
+    usage(80);
+    auto.update({ sessionUpdate: 'agent_thought_chunk', content: { text: '思考' } }, true);
+    auto.update({ sessionUpdate: 'tool_call_update', title: '道具' }, true);
+    reply('応答結果');
+    const next = auto.finish(true, true);
+    expect(next?.text).toContain('利用者の依頼');
+    expect(next?.text).toContain('応答結果');
+    expect(next?.text).not.toMatch(/思考|道具/u);
+  });
+
+  it('引き継ぎ文の本文を取り出し、提案設定を尊重する', () => {
+    const { auto, reply } = setup();
+    vi.mocked(readAutoHandoffBoundaryAction).mockReturnValueOnce('offer');
+    auto.begin('引き継いで', false);
+    reply(fenced);
+    expect(auto.finish(true, true)).toEqual({ text: block, confirm: true });
+  });
+
+  it.each(['無効', '失敗', '割り込み', '転送直後', '履歴', '回答待ち', '残量不明', '余裕あり'])(
+    '%sでは引き継がない',
+    (reason) => {
+      const { auto, reply, usage } = setup();
+      auto.begin('依頼', reason === '転送直後');
+      usage(reason === '余裕あり' ? 79 : 85, reason === '残量不明' ? 0 : 100);
+      if (reason === '割り込み') auto.interrupt();
+      reply(reason === '回答待ち' ? '続けますか？' : '応答', reason !== '履歴');
+      expect(auto.finish(reason !== '失敗', reason !== '無効')).toBeUndefined();
+    },
+  );
+});
+
+it('再開した会話の最初の依頼も引き継ぐが、古い引き継ぎ文では発火しない', () => {
+  const { auto, reply, usage } = setup();
+  auto.update(
+    { sessionUpdate: 'user_message_chunk', content: { text: '最初の目的' } },
+    false,
+    true,
+  );
+  auto.update({ sessionUpdate: 'agent_message_chunk', content: { text: fenced } }, false, true);
+  auto.begin('次の依頼', false);
+  reply('進行中');
+  expect(auto.finish(true, true)).toBeUndefined();
+  auto.begin('続き', false);
+  reply('進行中');
+  usage(90);
+  expect(auto.finish(true, true)?.text).toContain('最初の目的');
+});
+
+function settings() {
+  const choice = (id: string) => ({ id, name: id, description: '' });
+  return {
+    sessionId: 'new',
+    model: 'a',
+    mode: 'default',
+    models: [choice('a'), choice('b')],
+    modes: [choice('default'), choice('plan')],
+  };
+}
+
+it('引き継ぎ元と異なるモデルとモードを送信前に復元する', async () => {
+  const state = settings();
+  const request = vi.fn().mockResolvedValue({});
+  const target = { model: 'b', mode: 'plan' };
+  await restoreHandoffSettings({ request }, state, target);
+  expect(request.mock.calls).toEqual([
+    ['session/set_model', { sessionId: 'new', modelId: 'b' }],
+    ['session/set_mode', { sessionId: 'new', modeId: 'plan' }],
+  ]);
+  expect(state).toMatchObject(target);
+});
+
+it('未対応のモードや設定失敗で代替モデルに切り替えない', async () => {
+  const state = settings();
+  const request = vi.fn().mockRejectedValue(new Error('unavailable'));
+  await expect(
+    restoreHandoffSettings({ request }, state, { model: 'b', mode: 'x' }),
+  ).rejects.toThrow('利用できません');
+  expect(request).not.toHaveBeenCalled();
+  await expect(
+    restoreHandoffSettings({ request }, state, { model: 'b', mode: 'plan' }),
+  ).rejects.toThrow('unavailable');
+  expect(request).toHaveBeenCalledOnce();
+  expect(state.model).toBe('a');
+});

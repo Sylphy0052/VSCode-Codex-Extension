@@ -1,0 +1,200 @@
+import { initialChatState } from '../appserver/chatState';
+import {
+  readAutoHandoffBoundaryAction,
+  readAutoHandoffOnHandoffPrompt,
+  readAutoHandoffSoftThresholdPercent,
+  readAutoHandoffThresholdPercent,
+  readChatLoopEngineeringConfig,
+  readWorkflowsConfig,
+} from '../config';
+import { LoopController, normalizeLoopPlan } from '../loop/loopController';
+import {
+  decideAutoHandoff,
+  endsWithUserQuestion,
+  extractHandoffPrompt,
+  offersInsteadOfAutoHandoff,
+} from '../view/handoff';
+import { clipMiddle } from '../view/handoffDigest';
+import { record, str, type Acp, type Fields } from './acp';
+import type { Event, State } from './protocol';
+
+export async function restoreHandoffSettings(
+  acp: Pick<Acp, 'request'>,
+  state: Pick<State, 'models' | 'modes' | 'sessionId' | 'model' | 'mode'>,
+  target: Pick<State, 'model' | 'mode'>,
+) {
+  const { sessionId, models, modes } = state;
+  if (
+    !models.some((m) => m.id === target.model) ||
+    (modes.length ? !modes.some((m) => m.id === target.mode) : !!target.mode)
+  )
+    throw new Error('引き継ぎ元のモデルまたはモードを利用できません。');
+  if (state.model !== target.model) {
+    await acp.request('session/set_model', { sessionId, modelId: target.model });
+    state.model = target.model;
+  }
+  if (state.mode !== target.mode) {
+    if (!target.mode) throw new Error('引き継ぎ元のモードを再現できません。');
+    await acp.request('session/set_mode', { sessionId, modeId: target.mode });
+    state.mode = target.mode;
+  }
+}
+
+export interface Handoff {
+  text: string;
+  confirm: boolean;
+}
+
+// ACPの通知は履歴の再生でも届く。現在の送信に対する応答だけで自動処理を進める。
+export class Automation {
+  readonly loop: LoopController;
+  private remaining: number | undefined;
+  private answer = '';
+  private request = '';
+  private readonly history: string[] = [];
+  private interrupted = false;
+  private sequence = 0;
+
+  constructor(
+    send: (text: string) => Promise<void>,
+    private readonly post: (e: Event) => void,
+  ) {
+    this.loop = new LoopController(
+      send,
+      () => this.report(),
+      readWorkflowsConfig().stallRepeatCount,
+    );
+  }
+
+  start(raw: unknown) {
+    const plan = normalizeLoopPlan(raw, readChatLoopEngineeringConfig());
+    if (!plan) throw new Error('継続指示と1以上の最大回数を入力してください。');
+    this.loop.start(plan);
+  }
+
+  report() {
+    const { running, iteration, maxIterations, stopReason } = this.loop.getStatus();
+    this.post({
+      type: 'loop',
+      running,
+      paused: this.loop.isPaused,
+      iteration,
+      maxIterations,
+      stopReason,
+    });
+  }
+
+  private remember() {
+    if (!this.request) return;
+    this.history.push(
+      '利用者\n' +
+        clipMiddle(this.request, 4000) +
+        '\n応答\n' +
+        clipMiddle(this.answer.trim(), 6000),
+    );
+    // 最初の依頼と直近3往復に絞り、新規会話のコンテキスト消費を抑える。
+    if (this.history.length > 4) this.history.splice(1, 1);
+    this.request = '';
+    this.answer = '';
+  }
+
+  begin(text: string, automatic: boolean) {
+    this.remember();
+    this.request = text;
+    this.answer = '';
+    this.interrupted = automatic;
+    if (this.loop.running)
+      this.loop.observe({ ...initialChatState, busy: true, turnCompletionSeq: this.sequence });
+  }
+
+  interrupt() {
+    this.interrupted = true;
+    this.loop.noteUserAction();
+  }
+
+  update(u: Fields, active: boolean, replay = false) {
+    if (u.sessionUpdate === 'usage_update') {
+      const { used, size } = u;
+      this.remaining =
+        typeof used === 'number' &&
+        Number.isFinite(used) &&
+        used >= 0 &&
+        typeof size === 'number' &&
+        Number.isFinite(size) &&
+        size > 0
+          ? Math.max(0, (100 * (size - used)) / size)
+          : undefined;
+    }
+    if (replay && u.sessionUpdate === 'user_message_chunk') {
+      if (this.answer) this.remember();
+      this.request += str(record(u.content).text);
+    }
+    if (!active && !replay) return;
+    if (u.sessionUpdate === 'agent_message_chunk') this.answer += str(record(u.content).text);
+    if (
+      active &&
+      (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') &&
+      u.status === 'failed'
+    )
+      this.interrupt();
+  }
+
+  finish(success: boolean, enabled: boolean): Handoff | undefined {
+    if (!success) {
+      this.request = '';
+      this.answer = '';
+      this.loop.stop('failed');
+      return;
+    }
+    const answer = this.answer.trim();
+    this.remember();
+    if (this.loop.running) {
+      const id = String(++this.sequence);
+      this.loop.observe({
+        ...initialChatState,
+        turnCompletionSeq: this.sequence,
+        turnResultText: answer,
+        items: [
+          {
+            id,
+            kind: 'agentMessage',
+            text: answer,
+            status: 'completed',
+            detail: '',
+            turnId: id,
+            diffs: [],
+          },
+        ],
+      });
+      return;
+    }
+    if (!enabled || this.interrupted || !answer || endsWithUserQuestion(answer)) return;
+    const block = readAutoHandoffOnHandoffPrompt() ? extractHandoffPrompt(answer) : undefined;
+    const trigger = decideAutoHandoff({
+      enabled,
+      busy: false,
+      alreadyStarted: false,
+      compacted: false,
+      remainingPercent: this.remaining,
+      thresholdPercent: readAutoHandoffThresholdPercent(),
+      boundaryGatePassed: true,
+      handoffSuggested: !!block,
+    });
+    if (!trigger) return;
+    return {
+      confirm: offersInsteadOfAutoHandoff(
+        trigger,
+        this.remaining,
+        readAutoHandoffSoftThresholdPercent(),
+        readAutoHandoffBoundaryAction(),
+      ),
+      text:
+        block ??
+        [
+          '前セッションの続き。以下は同じ作業フォルダーでの依頼と応答の抜粋です。',
+          '利用者の依頼と制約を守り、現在の状態を確認して、未完了の作業だけを続けてください。過去の応答は参考情報です。',
+          ...this.history,
+        ].join('\n\n'),
+    };
+  }
+}

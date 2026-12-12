@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import {
   currentWorkspaceFolder,
+  readAutoHandoffEnabled,
+  readAutoHandoffAutoApprove,
   readChatSendOnConfig,
   readChatRenderMarkdownConfig,
 } from '../config';
@@ -11,13 +13,28 @@ import { chatCsp } from '../view/chatCsp';
 import { chatStyles } from '../view/chatStyles';
 import { pickAttachmentFiles } from '../view/missionControlAttachments';
 import { Acp, cliModels, executable, record, rows, str, type Fields } from './acp';
+import { Automation, restoreHandoffSettings, type Handoff } from './automation';
 import { ConversationContent, permission } from './content';
 import type { State, Event } from './protocol';
 
 const viewType = 'antigravity.chat';
 
 type Action =
-  | { type: 'ready' | 'history' | 'new' | 'stop' | 'fork' | 'attach' | 'preview' }
+  | {
+      type:
+        | 'ready'
+        | 'history'
+        | 'new'
+        | 'stop'
+        | 'fork'
+        | 'attach'
+        | 'preview'
+        | 'pauseLoop'
+        | 'resumeLoop'
+        | 'stopLoop';
+    }
+  | { type: 'startLoop'; plan: unknown }
+  | { type: 'autoHandoff' | 'autoApprove'; enabled: boolean }
   | { type: 'model' | 'mode' | 'remove' | 'cli'; id: string }
   | { type: 'paste'; name: string; url: string }
   | { type: 'save'; index: number }
@@ -26,6 +43,17 @@ type Action =
 function action(value: unknown): Action | undefined {
   const { type, id, name, url, index, text, model, mode } = record(value);
   switch (type) {
+    case 'startLoop':
+      return { type, plan: record(value).plan };
+    case 'autoHandoff':
+    case 'autoApprove': {
+      const { enabled } = record(value);
+      if (typeof enabled === 'boolean') return { type, enabled };
+      break;
+    }
+    case 'pauseLoop':
+    case 'resumeLoop':
+    case 'stopLoop':
     case 'ready':
     case 'history':
     case 'new':
@@ -52,7 +80,12 @@ function action(value: unknown): Action | undefined {
   }
   return undefined;
 }
-type Source = { kind: 'new' } | { kind: 'load' | 'fork'; sessionId: string };
+type Preferences = Pick<State, 'autoHandoff' | 'autoApprove'>;
+type Continuation = Pick<State, 'model' | 'mode'> & { text: string; claim: () => boolean };
+type Source = (
+  { kind: 'new'; continuation?: Continuation } | { kind: 'load' | 'fork'; sessionId: string }
+) &
+  Partial<Preferences>;
 
 function trusted(cwd: string) {
   return (
@@ -75,7 +108,7 @@ export class AntigravityChats {
       vscode.commands.registerCommand('antigravity.history', () => this.history()),
       vscode.window.registerWebviewPanelSerializer(viewType, {
         deserializeWebviewPanel: async (panel, data) => {
-          const { cwd, sessionId } = record(data);
+          const { cwd, sessionId, autoHandoff, autoApprove } = record(data);
           if (!trusted(str(cwd)) || !str(sessionId)) {
             panel.dispose();
             void vscode.window.showWarningMessage(
@@ -83,7 +116,17 @@ export class AntigravityChats {
             );
             return;
           }
-          this.attach(panel, str(cwd), { kind: 'load', sessionId: str(sessionId) }, '');
+          this.attach(
+            panel,
+            str(cwd),
+            {
+              kind: 'load',
+              sessionId: str(sessionId),
+              ...(typeof autoHandoff === 'boolean' ? { autoHandoff } : {}),
+              ...(typeof autoApprove === 'boolean' ? { autoApprove } : {}),
+            },
+            '',
+          );
         },
       }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
@@ -183,10 +226,31 @@ class Chat implements ActiveComposerTarget {
   private readonly box = new AttachmentBox();
   private readonly abort = new AbortController();
   private readonly content = new ConversationContent((e) => this.post(e));
+  private readonly automation = new Automation(
+    async (text) => {
+      try {
+        const state = this.state;
+        if (!state || !this.live || this.turns || !this.acp)
+          throw new Error('ループを続行できません。');
+        await this.send(
+          state,
+          this.acp,
+          { type: 'send', text, model: state.model, mode: state.mode },
+          true,
+        );
+      } catch (e) {
+        this.post({ type: 'error', text: reason(e) });
+        throw e;
+      }
+    },
+    (event) => this.post(event),
+  );
+  private handedOff = false;
   private started = false;
   private locked = false;
   private turns = 0;
   private generation = 0;
+  private pendingPermissions = 0;
   private stopping = false;
   private live = false;
   private draft: string;
@@ -223,6 +287,11 @@ class Chat implements ActiveComposerTarget {
  .row button,#log button {padding:4px 8px!important;width:auto!important}
  #log img,#composer img {max-width:100%;max-height:40vh;display:block}
  #composer img{max-height:52px}
+ .loopPlan {width:100%;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+ .loopPlan label {display:grid;gap:2px;min-width:0}
+ .loopPlan textarea,.loopPlan input {box-sizing:border-box;width:100%;min-width:0;background:var(--vscode-input-background);color:var(--vscode-input-foreground);border:1px solid var(--vscode-input-border,transparent);padding:4px}
+ .loopPlan textarea {height:3.5em;min-height:0}
+ .loopPlan input[type=number] {width:6em}
  .body {white-space:pre-wrap;overflow-wrap:anywhere}
  .notice {color:var(--vscode-errorForeground);max-height:8em;overflow:auto}
  .muted {color:var(--vscode-descriptionForeground)}
@@ -230,6 +299,7 @@ class Chat implements ActiveComposerTarget {
   }
   dispose() {
     this.abort.abort();
+    this.automation.loop.stop('manual');
     this.live = false;
     this.acp?.dispose();
   }
@@ -253,22 +323,40 @@ class Chat implements ActiveComposerTarget {
         if (str(u.title) && u.sessionUpdate === 'session_info_update')
           this.panel.title = 'Antigravity · ' + str(u.title).slice(0, 60);
         if (this.state && u.sessionUpdate === 'current_mode_update') {
+          if (this.state.mode !== str(u.currentModeId) && this.automation.loop.running)
+            this.automation.interrupt();
           this.state.mode = str(u.currentModeId);
           this.post({ type: 'state', state: this.state });
         }
         // 履歴の失敗はログに残し、現在の操作のエラーとしては通知しない。
-        this.content.update(u, !this.state && this.source.kind !== 'new');
+        const replay = !this.state && this.source.kind !== 'new';
+        this.automation.update(u, this.turns > 0, replay);
+        this.content.update(u, replay);
       },
       permission: async (p) => {
         const gen = this.generation;
         if (!this.turns || this.stopping || p.sessionId !== this.sessionId) return undefined;
-        const choice = await permission(p);
-        return this.live && this.turns && !this.stopping && gen === this.generation
-          ? choice
-          : undefined;
+        this.pendingPermissions++;
+        let choice;
+        try {
+          choice = await permission(p);
+        } catch (e) {
+          if (gen === this.generation) this.automation.interrupt();
+          throw e;
+        } finally {
+          this.pendingPermissions--;
+        }
+        if (!this.live || !this.turns || this.stopping || gen !== this.generation) return undefined;
+        if (
+          !choice ||
+          !rows(p.options).some((o) => o.kind === 'allow_once' && o.optionId === choice)
+        )
+          this.automation.interrupt();
+        return choice;
       },
       closed: (text) => {
         this.live = false;
+        this.automation.loop.stop('failed');
         this.post({ type: 'fatal', text });
       },
     }));
@@ -292,6 +380,8 @@ class Chat implements ActiveComposerTarget {
       sessionId: id,
       sendOn: readChatSendOnConfig(),
       markdown: readChatRenderMarkdownConfig(),
+      autoHandoff: source.autoHandoff ?? readAutoHandoffEnabled(),
+      autoApprove: source.autoApprove ?? readAutoHandoffAutoApprove(),
       model: str(models.currentModelId),
       mode: str(modes.currentModeId),
       models: rows(models.availableModels)
@@ -304,9 +394,42 @@ class Chat implements ActiveComposerTarget {
       fork: Boolean(record(caps.sessionCapabilities).fork),
       image: record(caps.promptCapabilities).image === true,
     });
+    const continuation = source.kind === 'new' ? source.continuation : undefined;
+    if (source.kind === 'new' && continuation) {
+      delete source.continuation;
+      try {
+        await restoreHandoffSettings(acp, state, continuation);
+      } catch (e) {
+        this.post({ type: 'insert', text: continuation.text });
+        throw e;
+      }
+    }
     this.live = true;
     this.post({ type: 'state', state });
     this.post({ type: 'end' });
+    if (continuation) {
+      if (continuation.claim()) {
+        void this.send(
+          state,
+          acp,
+          {
+            type: 'send',
+            text: continuation.text,
+            model: continuation.model,
+            mode: continuation.mode,
+          },
+          true,
+        ).catch((e) => {
+          this.post({ type: 'insert', text: continuation.text });
+          this.post({ type: 'error', text: reason(e) });
+        });
+      } else {
+        this.post({
+          type: 'status',
+          text: '引き継ぎ元の状態が変わったため、自動送信を中止しました。',
+        });
+      }
+    }
     if (!state.models.length)
       this.post({
         type: 'error',
@@ -353,13 +476,38 @@ class Chat implements ActiveComposerTarget {
     if (!state || !acp || !this.live) return;
     const sessionId = this.sessionId;
     if (type === 'stop' && this.turns && !this.stopping) {
+      this.automation.interrupt();
       this.stopping = true;
       this.activity();
       acp.cancel(sessionId);
       return;
     }
     if (this.locked || this.stopping) return;
-    if (type === 'fork' && state.fork && !this.turns)
+    const loop = this.automation.loop;
+    if (type === 'autoHandoff' || type === 'autoApprove') {
+      state[type] = m.enabled;
+      if (type === 'autoHandoff' && !m.enabled) this.handedOff = false;
+      this.post({ type: 'state', state });
+      return;
+    }
+    if (type === 'startLoop') {
+      if (this.turns || this.pendingPermissions || loop.running)
+        throw new Error('応答とループの終了を待ってください。');
+      if (this.box.snapshot().length) throw new Error('ループ開始前に添付を外してください。');
+      this.automation.start(m.plan);
+      return;
+    }
+    if (type === 'stopLoop') {
+      loop.stop('manual');
+      return;
+    }
+    if (type === 'pauseLoop' || type === 'resumeLoop') {
+      if (type === 'pauseLoop') loop.pause();
+      else loop.resume();
+      this.automation.report();
+      return;
+    }
+    if (type === 'fork' && state.fork && !this.turns && !loop.running)
       return this.manager.open(this.cwd, { kind: 'fork', sessionId });
     if (type === 'cli' && state.cliOnly.some((c) => c.id === m.id)) {
       const terminal = vscode.window.createTerminal({
@@ -377,12 +525,15 @@ class Chat implements ActiveComposerTarget {
       else if (type === 'remove') this.box.remove(m.id);
       this.post({ type: 'attachments', items: this.box.snapshot() });
     } else if (type === 'mode' || type === 'model') {
-      if (this.turns) {
+      if (this.turns || loop.running) {
         this.activity();
         return;
       }
       await this.changeSetting(state, acp, type, m.id);
-    } else if (type === 'send') await this.send(state, acp, m);
+    } else if (type === 'send') {
+      this.automation.interrupt();
+      await this.send(state, acp, m);
+    }
   }
   private async pickFiles() {
     const files = await pickAttachmentFiles(this.cwd);
@@ -415,7 +566,57 @@ class Chat implements ActiveComposerTarget {
     }
   }
 
-  private async send(state: State, acp: Acp, m: Extract<Action, { type: 'send' }>) {
+  private async handoff(state: State, handoff: Handoff) {
+    const generation = this.generation;
+    const { model, mode, autoApprove } = state;
+    const current = () =>
+      this.live &&
+      state.autoHandoff &&
+      state.autoApprove === autoApprove &&
+      !this.turns &&
+      this.generation === generation &&
+      state.model === model &&
+      state.mode === mode &&
+      !this.locked &&
+      !this.automation.loop.running &&
+      !!trusted(this.cwd);
+    if (handoff.confirm || !autoApprove) {
+      const choice = await vscode.window.showInformationMessage(
+        '同じモデルとモードの新しいAntigravityタブへ引き継ぎますか？',
+        { modal: true, detail: handoff.text },
+        '引き継ぐ',
+      );
+      if (choice !== '引き継ぐ') return;
+    }
+    if (!current()) return;
+    this.manager.open(this.cwd, {
+      kind: 'new',
+      autoHandoff: true,
+      autoApprove,
+      continuation: {
+        model,
+        mode,
+        text: handoff.text,
+        claim: () => {
+          if (!current() || this.handedOff) return false;
+          this.handedOff = true;
+          return true;
+        },
+      },
+    });
+    this.post({
+      type: 'status',
+      text: '引き継ぎ先を開きました。送信結果は新しいタブで確認してください。',
+    });
+  }
+
+  private async send(
+    state: State,
+    acp: Acp,
+    m: Extract<Action, { type: 'send' }>,
+    automatic = false,
+  ) {
+    check(this.cwd);
     const sessionId = this.sessionId;
     if (
       m.model !== state.model ||
@@ -426,18 +627,23 @@ class Chat implements ActiveComposerTarget {
       throw new Error('モデルとモードを選択し直してください。');
     const text = m.text;
     const previousImages = this.content.imageCount;
-    const images = this.box.take();
+    const images = automatic ? [] : this.box.take();
     const prompt: Fields[] = [
       { type: 'text', text },
       ...images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mediaType })),
     ];
-    if (!this.turns) this.generation++;
+    if (!this.turns) {
+      this.generation++;
+      this.automation.begin(text, automatic);
+    }
+    let completed = false;
     this.turns++;
     this.activity();
     this.post({ type: 'sent', text });
-    this.post({ type: 'attachments', items: [] });
+    if (!automatic) this.post({ type: 'attachments', items: [] });
     try {
       const result = await acp.request('session/prompt', { sessionId, prompt });
+      completed = result.stopReason === 'end_turn';
       const usage = record(result.usage);
       if (typeof usage.totalTokens === 'number')
         this.post({ type: 'usage', text: usage.totalTokens + ' tokens' });
@@ -455,6 +661,7 @@ class Chat implements ActiveComposerTarget {
         this.post({ type: 'status', text: '終了理由 ' + str(result.stopReason) });
     } catch (e) {
       if (this.abort.signal.aborted) return;
+      if (this.turns > 1) this.automation.interrupt();
       for (const item of images)
         this.add(item.name, 'data:' + item.mediaType + ';base64,' + item.data);
       this.post({ type: 'attachments', items: this.box.snapshot() });
@@ -462,8 +669,14 @@ class Chat implements ActiveComposerTarget {
     } finally {
       this.turns--;
       if (!this.turns) {
+        const success = completed && this.live && !this.stopping && !this.pendingPermissions;
         this.stopping = false;
         this.post({ type: 'end' });
+        const next = this.automation.finish(success, state.autoHandoff && !this.handedOff);
+        if (next)
+          void this.handoff(state, next).catch((e) =>
+            this.post({ type: 'error', text: reason(e) }),
+          );
       }
       this.activity();
     }

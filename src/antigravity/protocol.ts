@@ -17,6 +17,8 @@ export interface State {
   image: boolean;
   sendOn: SendOnMode;
   markdown: boolean;
+  autoHandoff: boolean;
+  autoApprove: boolean;
 }
 export type Event =
   | { type: 'state'; state: State }
@@ -24,6 +26,14 @@ export type Event =
   | { type: 'attachments'; items: AttachmentView[] }
   | { type: 'commands'; items: Choice[] }
   | { type: 'activity'; busy: boolean; locked: boolean }
+  | {
+      type: 'loop';
+      running: boolean;
+      paused: boolean;
+      iteration: number;
+      maxIterations: number;
+      stopReason: string | undefined;
+    }
   | { type: 'sent'; text: string }
   | { type: 'chunk'; role: 'user' | 'agent' | 'tool'; text: string }
   | { type: 'image'; url: string; index: number }

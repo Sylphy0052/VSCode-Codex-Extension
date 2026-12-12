@@ -101,6 +101,109 @@ function Markdown({ text }: { text: string }) {
     </>
   );
 }
+type LoopState = Extract<ChatEvent, { type: 'loop' }>;
+const stopLabels: Record<string, string> = {
+  done: '終了条件が成立しました',
+  maxReached: '指定回数に達しました',
+  manual: '停止しました',
+  interrupted: '操作が割り込みました',
+  failed: '送信または応答に失敗しました',
+  stalled: '同じ応答が続きました',
+  timedOut: '時間上限に達しました',
+  escalated: '解決できないとの申告がありました',
+};
+
+function LoopControls({ loop, disabled }: { loop: LoopState | undefined; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [initialPrompt, setInitial] = useState('');
+  const [continuePrompt, setContinue] = useState('');
+  const [condition, setCondition] = useState('');
+  const [maxIterations, setMax] = useState('3');
+  const max = Number(maxIterations);
+  const count = loop && loop.iteration + '/' + loop.maxIterations + '回';
+  if (loop?.running)
+    return (
+      <div class="row">
+        <span>
+          ループ {count}
+          {loop.paused ? '（一時停止中）' : ''}
+        </span>
+        <button onClick={() => post(loop.paused ? 'resumeLoop' : 'pauseLoop')}>
+          {loop.paused ? '再開' : '一時停止'}
+        </button>
+        <button onClick={() => post('stopLoop')}>ループ停止</button>
+      </div>
+    );
+  return (
+    <>
+      <div class="row">
+        <button aria-expanded={open} onClick={() => setOpen(!open)}>
+          ループ
+        </button>
+        {loop?.stopReason && (
+          <span class="muted">
+            ループ終了（{count}）{stopLabels[loop.stopReason] ?? loop.stopReason}
+          </span>
+        )}
+      </div>
+      {open && (
+        <div class="loopPlan">
+          <label>
+            初回指示
+            <textarea
+              rows={2}
+              value={initialPrompt}
+              placeholder="空なら継続指示から開始"
+              onInput={(e) => setInitial(e.currentTarget.value)}
+            />
+          </label>
+          <label>
+            継続指示
+            <textarea
+              rows={2}
+              value={continuePrompt}
+              onInput={(e) => setContinue(e.currentTarget.value)}
+            />
+          </label>
+          <label>
+            終了条件
+            <input
+              value={condition}
+              placeholder="任意"
+              onInput={(e) => setCondition(e.currentTarget.value)}
+            />
+          </label>
+          <div class="row">
+            <label>
+              最大回数
+              <input
+                type="number"
+                min="1"
+                max="200"
+                value={maxIterations}
+                onInput={(e) => setMax(e.currentTarget.value)}
+              />
+            </label>
+            <button
+              disabled={
+                disabled || !continuePrompt.trim() || !Number.isInteger(max) || max < 1 || max > 200
+              }
+              onClick={() => {
+                post('startLoop', {
+                  plan: { initialPrompt, continuePrompt, condition, maxIterations: max },
+                });
+                setOpen(false);
+              }}
+            >
+              ループ開始
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function App() {
   const [state, setState] = useState<State>();
   const [items, setItems] = useState<Entry[]>([]);
@@ -108,6 +211,7 @@ function App() {
   const [status, setStatus] = useState('Antigravityに接続しています…');
   const [error, setError] = useState('');
   const [fatal, setFatal] = useState(false);
+  const [loop, setLoop] = useState<LoopState>();
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useState(false);
   const [usage, setUsage] = useState('');
@@ -128,7 +232,12 @@ function App() {
       switch (m.type) {
         case 'state':
           setState(m.state);
-          api.setState({ cwd: m.state.cwd, sessionId: m.state.sessionId });
+          api.setState({
+            cwd: m.state.cwd,
+            sessionId: m.state.sessionId,
+            autoHandoff: m.state.autoHandoff,
+            autoApprove: m.state.autoApprove,
+          });
           setStatus('');
           break;
         case 'insert':
@@ -143,6 +252,9 @@ function App() {
         case 'activity':
           setBusy(m.busy);
           setLocked(m.locked);
+          break;
+        case 'loop':
+          setLoop(m);
           break;
         case 'usage':
           setUsage(m.text);
@@ -213,7 +325,7 @@ function App() {
     return (
       <select
         aria-label={type === 'model' ? 'モデル・思考レベル' : '実行モード'}
-        disabled={disabled || busy}
+        disabled={disabled || busy || loop?.running}
         value={id}
         title={choices.find((c) => c.id === id)?.description}
         onChange={(e) => {
@@ -242,7 +354,7 @@ function App() {
         <button onClick={() => post('new')}>新しい会話</button>
         <button onClick={() => post('history')}>履歴</button>
         {state?.fork && (
-          <button disabled={disabled || busy} onClick={() => post('fork')}>
+          <button disabled={disabled || busy || loop?.running} onClick={() => post('fork')}>
             分岐
           </button>
         )}
@@ -368,7 +480,32 @@ function App() {
             ))}
           </div>
         )}
-        <div id="composerInputRow">
+        {state && (
+          <div class="row" key="automation">
+            <label title="残量が少ないときや引き継ぎ文を受け取ったとき、同じモデルとモードの新しい会話へ送ります">
+              <input
+                type="checkbox"
+                disabled={disabled}
+                checked={state.autoHandoff}
+                onChange={(e) => post('autoHandoff', { enabled: e.currentTarget.checked })}
+              />
+              自動引き継ぎ
+            </label>
+            {state.autoHandoff && (
+              <label title="引き継ぎ先への送信だけが対象です。ツールの操作許可は変わりません。">
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={state.autoApprove}
+                  onChange={(e) => post('autoApprove', { enabled: e.currentTarget.checked })}
+                />
+                引き継ぎを自動承認
+              </label>
+            )}
+            <LoopControls loop={loop} disabled={disabled || busy || files.length > 0} />
+          </div>
+        )}
+        <div id="composerInputRow" key="composerInputRow">
           <textarea
             ref={input}
             value={draft}
