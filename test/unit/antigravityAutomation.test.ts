@@ -226,15 +226,13 @@ it('ゴールの判定先が未承認なら開始せず、承認後は判定結�
   const input = { ...plan, goal: { purpose: '目的', acceptanceCriteria: '条件' } };
   expect(() => auto.start(input)).toThrow('判定先');
   expect(sent).toEqual([]);
-  const evaluate = vi
-    .fn()
-    .mockResolvedValue({
-      verdict: 'achieved',
-      reason: '達成',
-      evidence: [],
-      gaps: [],
-      nextFocus: '',
-    });
+  const evaluate = vi.fn().mockResolvedValue({
+    verdict: 'achieved',
+    reason: '達成',
+    evidence: [],
+    gaps: [],
+    nextFocus: '',
+  });
   auto.start(input, { options: { evaluate }, advisor: undefined });
   reply('達成の証拠');
   auto.finish(true, true);
@@ -242,4 +240,55 @@ it('ゴールの判定先が未承認なら開始せず、承認後は判定結�
   expect(evaluate).toHaveBeenCalledTimes(1);
   expect(evaluate.mock.calls[0]![0].goal).toEqual(input.goal);
   expect(sent).toEqual(['初回']);
+});
+
+it('同意した判定にだけ現ターンのコマンド結果を重複なく渡す', async () => {
+  const { auto, reply } = setup();
+  const evaluate = vi
+    .fn()
+    .mockResolvedValue({
+      verdict: 'achieved',
+      reason: '確認',
+      evidence: [],
+      gaps: [],
+      nextFocus: '',
+    });
+  auto.start(
+    { ...plan, goal: { purpose: '出力', acceptanceCriteria: 'ORANGE' } },
+    { options: { evaluate }, advisor: undefined },
+  );
+  const event = {
+    sessionUpdate: 'tool_call_update',
+    name: 'run_command',
+    kind: 'execute',
+    status: 'completed',
+    toolCallId: 'cmd',
+    rawInput: { CommandLine: 'printf ORANGE' },
+    rawOutput: { exit_code: 0, output: 'ORANGE' },
+  };
+  auto.update({ ...event, toolCallId: 'replayed' }, true, true);
+  auto.update({ ...event, toolCallId: 'idle' }, false);
+  auto.update({ ...event, toolCallId: 'textOnly', rawOutput: { output: 'exit 0' } }, true);
+  auto.update({ ...event, toolCallId: 'tool', name: 'other' }, true);
+  auto.update(event, true);
+  auto.update(event, true);
+  auto.update({ ...event, toolCallId: 'bad', rawOutput: { exit_code: 1, output: 'error' } }, true);
+  reply('作業報告');
+  auto.finish(true, true);
+  await vi.waitFor(() => expect(auto.loop.getStatus().stopReason).toBe('done'));
+  expect(evaluate.mock.calls[0]![0].evidence).toEqual([
+    expect.objectContaining({ source: 'printf ORANGE', status: 'pass', detail: 'exit 0\nORANGE' }),
+    expect.objectContaining({ status: 'fail', detail: 'exit 1\nerror' }),
+    expect.objectContaining({ status: 'unknown', kind: 'worker-report' }),
+  ]);
+  auto.start(
+    { ...plan, goal: { purpose: 'もう一度', acceptanceCriteria: 'ORANGE' } },
+    { options: { evaluate }, advisor: undefined },
+  );
+  reply('再試行');
+  auto.finish(true, true);
+  await vi.waitFor(() => expect(auto.loop.getStatus().stopReason).toBe('done'));
+  expect(evaluate.mock.calls[1]![0].evidence).toEqual([
+    expect.objectContaining({ status: 'unknown' }),
+  ]);
 });

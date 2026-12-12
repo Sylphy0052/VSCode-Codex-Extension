@@ -1,4 +1,4 @@
-import { initialChatState } from '../appserver/chatState';
+import { initialChatState, type ChatItem } from '../appserver/chatState';
 import {
   readAutoHandoffBoundaryAction,
   readAutoHandoffOnHandoffPrompt,
@@ -7,6 +7,7 @@ import {
   readChatLoopEngineeringConfig,
   readWorkflowsConfig,
 } from '../config';
+import { MAX_EVIDENCE_DETAIL_LENGTH, MAX_EVIDENCE_ITEMS } from '../loop/goalLoop';
 import type { confirmGoal } from './goal';
 import { LoopController, normalizeLoopPlan } from '../loop/loopController';
 import {
@@ -58,6 +59,7 @@ export class Automation {
   private lastHandoffBlock: string | undefined;
   private queueSafe = false;
   private sequence = 0;
+  private readonly commands = new Map<string, ChatItem>();
   private handoffRevision = 0;
 
   constructor(
@@ -118,6 +120,7 @@ export class Automation {
     this.invalidateHandoff();
     this.remaining = undefined;
     this.remember();
+    this.commands.clear();
     this.request = text;
     this.answer = '';
     this.interrupted = automatic;
@@ -154,6 +157,35 @@ export class Automation {
       this.request += str(record(u.content).text);
     }
     if (!active && !replay) return;
+    if (
+      active &&
+      !replay &&
+      this.loop.running &&
+      (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') &&
+      u.kind === 'execute' &&
+      u.name === 'run_command' &&
+      u.status === 'completed'
+    ) {
+      // 終了コードはCLIの構造化通知だけを信頼する。本文の成功表記は根拠にしない。
+      const id = str(u.toolCallId);
+      const command = str(record(u.rawInput).CommandLine);
+      const output = record(u.rawOutput);
+      const code = output.exit_code;
+      if (id && command && Number.isSafeInteger(code)) {
+        const turnId = String(this.sequence + 1);
+        this.commands.set(id, {
+          id: turnId + ':' + id,
+          kind: 'commandExecution',
+          turnId,
+          status: 'exit ' + String(code),
+          detail: command.slice(0, 200),
+          text: str(output.output).slice(-MAX_EVIDENCE_DETAIL_LENGTH),
+          diffs: [],
+        });
+        if (this.commands.size > MAX_EVIDENCE_ITEMS)
+          this.commands.delete(this.commands.keys().next().value!);
+      }
+    }
     if (u.sessionUpdate === 'agent_message_chunk') this.answer += str(record(u.content).text);
     if (
       active &&
@@ -181,6 +213,7 @@ export class Automation {
         turnCompletionSeq: this.sequence,
         turnResultText: answer,
         items: [
+          ...this.commands.values(),
           {
             id,
             kind: 'agentMessage',

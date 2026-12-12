@@ -41,7 +41,7 @@ export async function confirmGoal(raw: unknown, log: Logger, note: (text: string
       modal: true,
       detail: [
         ...targets,
-        '目的、達成条件、制約、応答内容を判定に使用します。追加の利用料が発生する場合があります。',
+        '目的、達成条件、制約、応答内容と、コマンド・出力の抜粋、終了コードを判定に使用します。追加の利用料が発生する場合があります。',
         goal.purpose,
         goal.acceptanceCriteria,
         goal.constraints,

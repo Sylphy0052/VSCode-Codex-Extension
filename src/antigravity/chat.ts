@@ -258,7 +258,7 @@ export class AntigravityChats {
       const items: vscode.QuickPickItem[] = [];
       const seen = new Set<string>();
       let cursor = '';
-      do {
+      for (;;) {
         const page = await acp.request('session/list', { cwd, ...(cursor ? { cursor } : {}) });
         for (const row of rows(page.sessions)) {
           const id = str(row.sessionId);
@@ -272,7 +272,7 @@ export class AntigravityChats {
         cursor = str(page.nextCursor);
         if (!cursor || seen.has(cursor)) break;
         seen.add(cursor);
-      } while (true);
+      }
       if (!items.length) {
         void vscode.window.showInformationMessage(
           'このフォルダーにはAntigravityの会話がありません。',

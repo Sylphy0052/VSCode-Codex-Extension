@@ -557,7 +557,7 @@ function App() {
         {status && <div role="status">{status}</div>}
         {(state?.prosCons || state?.turnSummary) && (
           <div class="muted">
-            通常の送信に追加　
+            通常の送信に追加{'\u3000'}
             {[state.prosCons && 'メリデメ説明', state.turnSummary && 'ターン要約']
               .filter(Boolean)
               .join('・')}
@@ -681,7 +681,10 @@ function App() {
           <div key="queue" class="queued-list">
             {queue.map((item) => (
               <div class="row" key={item.id}>
-                <span title={item.text}>待機中　{item.text}</span>
+                <span title={item.text}>
+                  待機中{'\u3000'}
+                  {item.text}
+                </span>
                 <button onClick={() => post('unqueue', { index: item.id })}>取り消して編集</button>
               </div>
             ))}
