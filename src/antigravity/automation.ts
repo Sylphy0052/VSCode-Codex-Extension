@@ -54,6 +54,8 @@ export class Automation {
   private request = '';
   private readonly history: string[] = [];
   private interrupted = false;
+  private lastBlock: string | undefined;
+  private queueSafe = false;
   private sequence = 0;
   private handoffRevision = 0;
 
@@ -88,6 +90,7 @@ export class Automation {
 
   private remember() {
     if (!this.request) return;
+    this.lastBlock = extractHandoffPrompt(this.answer.trim());
     this.history.push(
       '利用者\n' +
         clipMiddle(this.request, 4000) +
@@ -111,11 +114,17 @@ export class Automation {
     this.request = text;
     this.answer = '';
     this.interrupted = automatic;
+    this.queueSafe = true;
     if (this.loop.running)
       this.loop.observe({ ...initialChatState, busy: true, turnCompletionSeq: this.sequence });
   }
 
+  get canSendQueued() {
+    return this.queueSafe;
+  }
+
   interrupt() {
+    this.queueSafe = false;
     this.interrupted = true;
     this.loop.noteUserAction();
   }
@@ -149,6 +158,7 @@ export class Automation {
 
   finish(success: boolean, enabled: boolean): Handoff | undefined {
     if (!success) {
+      this.queueSafe = false;
       this.request = '';
       this.answer = '';
       this.loop.stop('failed');
@@ -156,6 +166,7 @@ export class Automation {
     }
     const answer = this.answer.trim();
     this.remember();
+    if (!answer || endsWithUserQuestion(answer)) this.queueSafe = false;
     if (this.loop.running) {
       const id = String(++this.sequence);
       this.loop.observe({
@@ -176,8 +187,8 @@ export class Automation {
       });
       return;
     }
-    if (!enabled || this.interrupted || !answer || endsWithUserQuestion(answer)) return;
-    const block = readAutoHandoffOnHandoffPrompt() ? extractHandoffPrompt(answer) : undefined;
+    if (!enabled || this.interrupted || !this.queueSafe) return;
+    const block = readAutoHandoffOnHandoffPrompt() ? this.lastBlock : undefined;
     const trigger = decideAutoHandoff({
       enabled,
       busy: false,
@@ -189,15 +200,29 @@ export class Automation {
       handoffSuggested: !!block,
     });
     if (!trigger) return;
-    const revision = this.handoffRevision;
-    return {
-      isCurrent: () => revision === this.handoffRevision,
-      confirm: offersInsteadOfAutoHandoff(
+    return this.makeHandoff(
+      block,
+      offersInsteadOfAutoHandoff(
         trigger,
         this.remaining,
         readAutoHandoffSoftThresholdPercent(),
         readAutoHandoffBoundaryAction(),
       ),
+    );
+  }
+
+  manualHandoff(): Handoff {
+    this.remember();
+    if (!this.history.length) throw new Error('引き継ぐ会話がありません。');
+    this.invalidateHandoff();
+    return this.makeHandoff(this.lastBlock, true);
+  }
+
+  private makeHandoff(block: string | undefined, confirm: boolean): Handoff {
+    const revision = this.handoffRevision;
+    return {
+      isCurrent: () => revision === this.handoffRevision,
+      confirm,
       text:
         block ??
         [

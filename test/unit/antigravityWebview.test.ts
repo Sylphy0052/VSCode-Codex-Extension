@@ -47,6 +47,26 @@ it('送信の通知が遅れても、送信直後に入力した追加指示だ�
       model: 'm',
       mode: '',
     });
+
+    receive({ type: 'activity', busy: true, locked: false });
+    const waitButton = () =>
+      Array.from(window.document.querySelectorAll('button')).find((b) => b.textContent === '待機');
+    await vi.waitFor(() => expect(waitButton()).toBeDefined());
+    waitButton()!.click();
+    await vi.waitFor(() => expect(input.value).toBe(''));
+    expect(postMessage).toHaveBeenLastCalledWith({
+      type: 'queue',
+      text: '追加指示',
+      model: 'm',
+      mode: '',
+    });
+    receive({ type: 'queue', items: [{ id: 42, text: '追加指示' }] });
+    await vi.waitFor(() => expect(window.document.querySelector('.queued-list')).not.toBeNull());
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(postMessage).toHaveBeenLastCalledWith({ type: 'unqueue', index: 42 });
+    receive({ type: 'queue', items: [] });
+    receive({ type: 'insert', text: '追加指示' });
+    await vi.waitFor(() => expect(input.value).toBe('追加指示'));
   } finally {
     window.close();
   }

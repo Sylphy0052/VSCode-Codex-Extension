@@ -181,3 +181,41 @@ it('未対応のモードや設定失敗で代替モデルに切り替えない'
   expect(request).toHaveBeenCalledOnce();
   expect(state.model).toBe('a');
 });
+
+it('自動がオフでも手動で抜粋を確認でき、新規送信後は古い確認を使えない', () => {
+  const { auto, reply } = setup();
+  expect(() => auto.manualHandoff()).toThrow('引き継ぐ会話がありません');
+  auto.begin('依頼', false);
+  reply('結果');
+  expect(auto.finish(true, false)).toBeUndefined();
+  const manual = auto.manualHandoff();
+  expect(manual.confirm).toBe(true);
+  expect(manual.text).toContain('依頼');
+  expect(manual.text).toContain('結果');
+  expect(manual.isCurrent()).toBe(true);
+  auto.begin('別件', false);
+  expect(manual.isCurrent()).toBe(false);
+  reply(fenced);
+  auto.finish(true, false);
+  expect(auto.manualHandoff().text).toBe(block);
+});
+
+it('復元した会話も手動で引き継げる', () => {
+  const { auto } = setup();
+  auto.update({ sessionUpdate: 'user_message_chunk', content: { text: '元の依頼' } }, false, true);
+  auto.update({ sessionUpdate: 'agent_message_chunk', content: { text: '結果' } }, false, true);
+  expect(auto.manualHandoff().text).toContain('元の依頼');
+});
+
+it.each(['通常', '割り込み', 'ツール失敗', '質問'])(
+  '%sの直後に待機指示を送れるか判定する',
+  (why) => {
+    const { auto, reply } = setup();
+    auto.begin('依頼', false);
+    if (why === '割り込み') auto.interrupt();
+    if (why === 'ツール失敗') auto.update({ sessionUpdate: 'tool_call', status: 'failed' }, true);
+    reply(why === '質問' ? '続けますか？' : '完了');
+    auto.finish(true, false);
+    expect(auto.canSendQueued).toBe(why === '通常');
+  },
+);

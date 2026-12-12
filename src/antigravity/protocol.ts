@@ -27,6 +27,7 @@ export type Event =
   | { type: 'insert' | 'error' | 'status' | 'fatal' | 'usage'; text: string }
   | { type: 'attachments'; items: AttachmentView[] }
   | { type: 'commands'; items: Choice[] }
+  | { type: 'queue'; items: { id: number; text: string }[] }
   | { type: 'activity'; busy: boolean; locked: boolean }
   | {
       type: 'loop';

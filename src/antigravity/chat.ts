@@ -6,6 +6,8 @@ import {
   readAutoHandoffAutoApprove,
   readChatSendOnConfig,
   readChatProsConsConfig,
+  readChatLoopEngineeringConfig,
+  setChatLoopEngineeringEnabled,
   readChatTurnSummaryConfig,
   setChatProsConsEnabled,
   setChatTurnSummaryEnabled,
@@ -13,6 +15,7 @@ import {
 } from '../config';
 import { AttachmentBox } from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
+import { RECAP_INSTRUCTION } from '../appserver/chatSession';
 import { appendManualSendInstructions } from '../view/prosCons';
 import { chatCsp } from '../view/chatCsp';
 import { chatStyles } from '../view/chatStyles';
@@ -32,6 +35,9 @@ type Action =
         | 'history'
         | 'options'
         | 'skill'
+        | 'handoff'
+        | 'recap'
+        | 'review'
         | 'new'
         | 'stop'
         | 'fork'
@@ -45,7 +51,8 @@ type Action =
   | { type: 'autoHandoff' | 'autoApprove'; enabled: boolean }
   | { type: 'model' | 'mode' | 'remove' | 'cli'; id: string }
   | { type: 'paste'; name: string; url: string }
-  | { type: 'save'; index: number }
+  | { type: 'save' | 'unqueue'; index: number }
+  | { type: 'queue'; text: string; model: string; mode: string }
   | { type: 'send'; text: string; model: string; mode: string };
 
 function action(value: unknown): Action | undefined {
@@ -63,6 +70,9 @@ function action(value: unknown): Action | undefined {
     case 'resumeLoop':
     case 'stopLoop':
     case 'ready':
+    case 'handoff':
+    case 'review':
+    case 'recap':
     case 'skill':
     case 'options':
     case 'history':
@@ -81,9 +91,11 @@ function action(value: unknown): Action | undefined {
     case 'paste':
       if (str(url)) return { type, name: str(name), url: str(url) };
       break;
+    case 'unqueue':
     case 'save':
       if (typeof index === 'number' && Number.isSafeInteger(index)) return { type, index };
       break;
+    case 'queue':
     case 'send':
       if (str(text).trim()) return { type, text: str(text), model: str(model), mode: str(mode) };
       break;
@@ -251,7 +263,7 @@ class Chat implements ActiveComposerTarget {
           state,
           this.acp,
           { type: 'send', text, model: state.model, mode: state.mode },
-          true,
+          'automatic',
         );
       } catch (e) {
         this.post({ type: 'error', text: reason(e) });
@@ -260,6 +272,8 @@ class Chat implements ActiveComposerTarget {
     },
     (event) => this.post(event),
   );
+  private readonly queue: (Extract<Action, { type: 'queue' }> & { id: number })[] = [];
+  private queueId = 0;
   private handedOff = false;
   private started = false;
   private locked = false;
@@ -289,7 +303,8 @@ class Chat implements ActiveComposerTarget {
       const message = action(value);
       if (!message) return;
       void this.handle(message).catch((e) => {
-        if (message.type === 'send') this.post({ type: 'insert', text: message.text });
+        if (message.type === 'send' || message.type === 'queue')
+          this.post({ type: 'insert', text: message.text });
         this.post({ type: 'error', text: reason(e) });
       });
     });
@@ -307,6 +322,9 @@ class Chat implements ActiveComposerTarget {
  .loopPlan textarea,.loopPlan input {box-sizing:border-box;width:100%;min-width:0;background:var(--vscode-input-background);color:var(--vscode-input-foreground);border:1px solid var(--vscode-input-border,transparent);padding:4px}
  .loopPlan textarea {height:3.5em;min-height:0}
  .loopPlan input[type=number] {width:6em}
+ #composer {max-height:70vh;overflow:auto}
+ .queued-list {max-height:6em;overflow:auto}
+ .queued-list span {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  .body {white-space:pre-wrap;overflow-wrap:anywhere}
  .notice {color:var(--vscode-errorForeground);max-height:8em;overflow:auto}
  .muted {color:var(--vscode-descriptionForeground)}
@@ -338,8 +356,10 @@ class Chat implements ActiveComposerTarget {
         if (str(u.title) && u.sessionUpdate === 'session_info_update')
           this.panel.title = 'Antigravity · ' + str(u.title).slice(0, 60);
         if (this.state && u.sessionUpdate === 'current_mode_update') {
-          if (this.state.mode !== str(u.currentModeId) && this.automation.loop.running)
-            this.automation.interrupt();
+          if (this.state.mode !== str(u.currentModeId)) {
+            this.automation.invalidateHandoff();
+            if (this.turns || this.automation.loop.running) this.automation.interrupt();
+          }
           this.state.mode = str(u.currentModeId);
           this.post({ type: 'state', state: this.state });
         }
@@ -435,7 +455,7 @@ class Chat implements ActiveComposerTarget {
             model: continuation.model,
             mode: continuation.mode,
           },
-          true,
+          'automatic',
         ).catch((e) => {
           this.post({ type: 'insert', text: continuation.text });
           this.post({ type: 'error', text: reason(e) });
@@ -484,6 +504,23 @@ class Chat implements ActiveComposerTarget {
     }
     if (type === 'preview') return this.content.preview(this.sessionId);
     if (type === 'save') return this.content.save(m.index);
+    if (type === 'review') {
+      const target = await vscode.window.showQuickPick(
+        [
+          '未コミットの変更',
+          '現在のブランチとベースブランチの差分',
+          '直近のコミット',
+          '入力欄で指定した対象',
+        ],
+        { title: 'レビュー対象', placeHolder: '依頼文を挿入します。送信前に編集できます。' },
+      );
+      if (target && this.live)
+        this.post({
+          type: 'insert',
+          text: target + 'をレビューし、不具合と修正案を優先順に示してください。',
+        });
+      return;
+    }
     if (type === 'options') return this.options();
     if (type === 'skill' && this.live) {
       const text = await pickSkill(
@@ -496,7 +533,10 @@ class Chat implements ActiveComposerTarget {
     if (type === 'new') return this.manager.open(this.cwd);
     const state = this.state,
       acp = this.acp;
-    if (type === 'send' && (!this.live || !state || !acp || this.locked || this.stopping))
+    if (
+      (type === 'send' || type === 'queue') &&
+      (!this.live || !state || !acp || this.locked || this.stopping)
+    )
       throw new Error('送信できませんでした。接続と設定を確認してください。');
     if (!state || !acp || !this.live) return;
     const sessionId = this.sessionId;
@@ -509,6 +549,35 @@ class Chat implements ActiveComposerTarget {
     }
     if (this.locked || this.stopping) return;
     const loop = this.automation.loop;
+    if (type === 'handoff' || type === 'recap') {
+      if (this.turns || this.pendingPermissions || loop.running)
+        throw new Error('応答とループの終了を待ってください。');
+      if (type === 'handoff') return this.handoff(state, this.automation.manualHandoff(), true);
+      return this.send(
+        state,
+        acp,
+        { type: 'send', text: RECAP_INSTRUCTION, model: state.model, mode: state.mode },
+        'automatic',
+      );
+    }
+    if (type === 'queue') {
+      if (!this.turns || loop.running || this.box.snapshot().length)
+        throw new Error('通常の応答中に、添付のない指示だけを待機できます。');
+      if (m.model !== state.model || m.mode !== state.mode)
+        throw new Error('モデルとモードを選択し直してください。');
+      this.queue.push({ ...m, id: ++this.queueId });
+      this.postQueue();
+      return;
+    }
+    if (type === 'unqueue') {
+      const index = this.queue.findIndex((item) => item.id === m.index);
+      if (index >= 0) {
+        const [item] = this.queue.splice(index, 1);
+        if (item) this.post({ type: 'insert', text: item.text });
+        this.postQueue();
+      }
+      return;
+    }
     if (type === 'autoHandoff' || type === 'autoApprove') {
       if (state[type] !== m.enabled) this.automation.invalidateHandoff();
       state[type] = m.enabled;
@@ -562,11 +631,16 @@ class Chat implements ActiveComposerTarget {
     }
   }
   private async options() {
+    const engineering = readChatLoopEngineeringConfig().enabled;
     const summary = readChatTurnSummaryConfig().enabled;
     const prosCons = readChatProsConsConfig().enabled;
     const toggle = (on: boolean) => (on ? 'を無効にする' : 'を有効にする');
     const selected = await vscode.window.showQuickPick(
       [
+        {
+          label: 'ループエンジニアリング' + toggle(engineering),
+          run: () => setChatLoopEngineeringEnabled(!engineering),
+        },
         { label: 'ターン要約' + toggle(summary), run: () => setChatTurnSummaryEnabled(!summary) },
         { label: 'メリデメ説明' + toggle(prosCons), run: () => setChatProsConsEnabled(!prosCons) },
         {
@@ -632,11 +706,33 @@ class Chat implements ActiveComposerTarget {
     }
   }
 
-  private async handoff(state: State, handoff: Handoff) {
-    const { model, mode, autoApprove } = state;
+  private postQueue() {
+    this.post({ type: 'queue', items: this.queue.map(({ id, text }) => ({ id, text })) });
+  }
+
+  private continueQueue(state: State, acp: Acp, success: boolean) {
+    if (!this.queue.length) return;
+    if (!success || !this.automation.canSendQueued) {
+      for (const item of this.queue.splice(0)) this.post({ type: 'insert', text: item.text });
+      this.postQueue();
+      this.post({ type: 'status', text: '待機中の指示を送らず入力欄に戻しました。' });
+      return;
+    }
+    const item = this.queue.shift();
+    if (!item) return;
+    this.postQueue();
+    void this.send(state, acp, { ...item, type: 'send' }, 'queued').catch((error) => {
+      this.post({ type: 'insert', text: item.text });
+      this.continueQueue(state, acp, false);
+      this.post({ type: 'error', text: reason(error) });
+    });
+  }
+
+  private async handoff(state: State, handoff: Handoff, manual = false) {
+    const { model, mode, autoApprove, autoHandoff } = state;
     const current = () =>
       this.live &&
-      state.autoHandoff &&
+      (manual || state.autoHandoff) &&
       state.autoApprove === autoApprove &&
       !this.turns &&
       handoff.isCurrent() &&
@@ -656,15 +752,15 @@ class Chat implements ActiveComposerTarget {
     if (!current()) return;
     this.manager.open(this.cwd, {
       kind: 'new',
-      autoHandoff: true,
+      autoHandoff,
       autoApprove,
       continuation: {
         model,
         mode,
         text: handoff.text,
         claim: () => {
-          if (!current() || this.handedOff) return false;
-          this.handedOff = true;
+          if (!current() || (!manual && this.handedOff)) return false;
+          if (!manual) this.handedOff = true;
           return true;
         },
       },
@@ -679,7 +775,7 @@ class Chat implements ActiveComposerTarget {
     state: State,
     acp: Acp,
     m: Extract<Action, { type: 'send' }>,
-    automatic = false,
+    source: 'manual' | 'queued' | 'automatic' = 'manual',
   ) {
     check(this.cwd);
     const sessionId = this.sessionId;
@@ -692,7 +788,7 @@ class Chat implements ActiveComposerTarget {
       throw new Error('モデルとモードを選択し直してください。');
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const text =
-      automatic || /^[\/!#]/u.test(m.text.trimStart())
+      source === 'automatic' || /^[/!#]/u.test(m.text.trimStart())
         ? m.text
         : appendManualSendInstructions(
             m.text,
@@ -700,23 +796,24 @@ class Chat implements ActiveComposerTarget {
             readChatTurnSummaryConfig(),
           );
     const previousImages = this.content.imageCount;
-    const images = automatic ? [] : this.box.take();
+    const images = source === 'manual' ? this.box.take() : [];
     const prompt: Fields[] = [
       { type: 'text', text },
       ...images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mediaType })),
     ];
     if (!this.turns) {
       this.generation++;
-      this.automation.begin(text, automatic);
+      this.automation.begin(text, source === 'automatic');
     }
     let completed = false;
     this.turns++;
     this.activity();
     this.post({ type: 'sent', text });
-    if (!automatic) this.post({ type: 'attachments', items: [] });
+    if (source === 'manual') this.post({ type: 'attachments', items: [] });
     try {
       const result = await acp.request('session/prompt', { sessionId, prompt });
       completed = result.stopReason === 'end_turn';
+      if (!completed) this.automation.interrupt();
       const usage = record(result.usage);
       if (typeof usage.totalTokens === 'number')
         this.post({ type: 'usage', text: usage.totalTokens + ' tokens' });
@@ -745,7 +842,11 @@ class Chat implements ActiveComposerTarget {
         const success = completed && this.live && !this.stopping && !this.pendingPermissions;
         this.stopping = false;
         this.post({ type: 'end' });
-        const next = this.automation.finish(success, state.autoHandoff && !this.handedOff);
+        const next = this.automation.finish(
+          success,
+          state.autoHandoff && !this.handedOff && !this.queue.length,
+        );
+        this.continueQueue(state, acp, success);
         if (next)
           void this.handoff(state, next).catch((e) =>
             this.post({ type: 'error', text: reason(e) }),

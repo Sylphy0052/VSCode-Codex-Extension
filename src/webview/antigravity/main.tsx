@@ -1,7 +1,11 @@
 import { render } from 'preact';
 import { useState, useRef, useEffect } from 'preact/hooks';
 import type { Choice, Event as ChatEvent, State } from '../../antigravity/protocol';
-import type { AttachmentView } from '../../provider/attachments';
+import {
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  type AttachmentView,
+} from '../../provider/attachments';
 import { decideSendKeyAction } from '../../view/sendKey';
 import { parseMarkdown, type InlineToken } from '../../view/markdown';
 
@@ -119,6 +123,8 @@ function LoopControls({ loop, disabled }: { loop: LoopState | undefined; disable
   const [continuePrompt, setContinue] = useState('');
   const [condition, setCondition] = useState('');
   const [maxIterations, setMax] = useState('3');
+  const [duration, setDuration] = useState('');
+  const minutes = Number(duration);
   const max = Number(maxIterations);
   const count = loop && loop.iteration + '/' + loop.maxIterations + '回';
   if (loop?.running)
@@ -184,13 +190,35 @@ function LoopControls({ loop, disabled }: { loop: LoopState | undefined; disable
                 onInput={(e) => setMax(e.currentTarget.value)}
               />
             </label>
+            <label>
+              時間上限（分）
+              <input
+                type="number"
+                min="1"
+                max="1440"
+                value={duration}
+                placeholder="任意"
+                onInput={(e) => setDuration(e.currentTarget.value)}
+              />
+            </label>
             <button
               disabled={
-                disabled || !continuePrompt.trim() || !Number.isInteger(max) || max < 1 || max > 200
+                disabled ||
+                (!!duration && (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) ||
+                !continuePrompt.trim() ||
+                !Number.isInteger(max) ||
+                max < 1 ||
+                max > 200
               }
               onClick={() => {
                 post('startLoop', {
-                  plan: { initialPrompt, continuePrompt, condition, maxIterations: max },
+                  plan: {
+                    initialPrompt,
+                    continuePrompt,
+                    condition,
+                    maxIterations: max,
+                    maxDurationMinutes: minutes,
+                  },
                 });
                 setOpen(false);
               }}
@@ -216,10 +244,21 @@ function App() {
   const [locked, setLocked] = useState(false);
   const [usage, setUsage] = useState('');
   const [files, setFiles] = useState<AttachmentView[]>([]);
+  const [queue, setQueue] = useState<Extract<ChatEvent, { type: 'queue' }>['items']>([]);
   const [commands, setCommands] = useState<Choice[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  function pasteImage(file: File) {
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setError('画像は1枚5MB以下にしてください。');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => post('paste', { name: file.name, url: reader.result });
+    reader.onerror = () => setError('画像を読み込めませんでした。');
+    reader.readAsDataURL(file);
+  }
   function insert(text: string) {
     setDraft((old) => old + (old ? '\n' : '') + text);
     input.current?.focus();
@@ -242,6 +281,9 @@ function App() {
           break;
         case 'insert':
           insert(m.text);
+          break;
+        case 'queue':
+          setQueue(m.items);
           break;
         case 'commands':
           setCommands(m.items);
@@ -315,12 +357,14 @@ function App() {
     document.body.classList.toggle('busy', busy);
   }, [busy]);
   const disabled = !state || locked || fatal;
-  function send() {
+  function send(type: 'send' | 'queue' = 'send') {
     if (disabled || !draft.trim()) return;
     setError('');
     setDraft('');
-    post('send', { text: draft, model: state.model, mode: state.mode });
+    post(type, { text: draft, model: state.model, mode: state.mode });
   }
+  const idle = !disabled && !busy && !loop?.running;
+  const hasConversation = items.some((entry) => entry.type === 'chunk' && entry.role === 'user');
   function select(type: 'model' | 'mode', choices: Choice[], id: string) {
     return (
       <select
@@ -356,6 +400,29 @@ function App() {
         {state?.fork && (
           <button disabled={disabled || busy || loop?.running} onClick={() => post('fork')}>
             分岐
+          </button>
+        )}
+        <button
+          disabled={!idle || !hasConversation}
+          onClick={() => post('handoff')}
+          title="送信内容を確認し、同じモデルとモードの新しい会話に引き継ぎます"
+        >
+          引き継ぎ
+        </button>
+        <button
+          disabled={!idle || !hasConversation}
+          onClick={() => post('recap')}
+          title="この会話の短い要約を依頼します"
+        >
+          1行要約
+        </button>
+        {commands.some((c) => c.name === '/compact') && (
+          <button
+            disabled={!idle || !hasConversation || !!draft || !!files.length}
+            onClick={() => insert('/compact')}
+            title="入力欄に/compactを挿入します。送信すると圧縮を依頼します"
+          >
+            圧縮
           </button>
         )}
         <button disabled={disabled} onClick={() => post('options')}>
@@ -456,9 +523,8 @@ function App() {
           </button>
           <button
             disabled={disabled}
-            onClick={() =>
-              insert('現在の変更をレビューし、不具合と修正案を優先順に示してください。')
-            }
+            onClick={() => post('review')}
+            title="対象を選んでレビューの依頼文を挿入します"
           >
             レビュー
           </button>
@@ -525,6 +591,16 @@ function App() {
             <LoopControls loop={loop} disabled={disabled || busy || files.length > 0} />
           </div>
         )}
+        {queue.length > 0 && (
+          <div key="queue" class="queued-list">
+            {queue.map((item) => (
+              <div class="row" key={item.id}>
+                <span title={item.text}>待機中　{item.text}</span>
+                <button onClick={() => post('unqueue', { index: item.id })}>取り消して編集</button>
+              </div>
+            ))}
+          </div>
+        )}
         <div id="composerInputRow" key="composerInputRow">
           <textarea
             ref={input}
@@ -536,24 +612,51 @@ function App() {
                 : 'Ctrl / Cmd + Enterで送信'
             }
             onInput={(e) => setDraft(e.currentTarget.value)}
+            onDragOver={(e) => {
+              if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              if (!e.dataTransfer?.files.length) return;
+              e.preventDefault();
+              if (disabled) return;
+              if (e.dataTransfer.files.length + files.length > MAX_ATTACHMENTS) {
+                setError('画像は一度に' + MAX_ATTACHMENTS + '枚までです。');
+                return;
+              }
+              for (const file of Array.from(e.dataTransfer.files)) {
+                if (file.type.startsWith('image/')) pasteImage(file);
+                else setError('画像以外は「ファイル・画像を添付」で選んでください。');
+              }
+            }}
             onPaste={(e) => {
               const file = e.clipboardData?.files[0];
               if (!disabled && file?.type.startsWith('image/')) {
                 e.preventDefault();
-                const reader = new FileReader();
-                reader.onload = () => post('paste', { name: file.name, url: reader.result });
-                reader.onerror = () => setError('画像を読み込めませんでした。');
-                reader.readAsDataURL(file);
+                pasteImage(file);
               }
             }}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && !e.isComposing && !draft && queue.length) {
+                e.preventDefault();
+                post('unqueue', { index: queue[queue.length - 1]!.id });
+                return;
+              }
               if (state && decideSendKeyAction(e, state.sendOn) === 'send') {
                 e.preventDefault();
                 send();
               }
             }}
           />
-          <button id="send" disabled={disabled || !draft.trim()} onClick={send}>
+          {busy && !loop?.running && (
+            <button
+              disabled={disabled || !draft.trim() || files.length > 0}
+              onClick={() => send('queue')}
+              title="応答の完了後に送信します。添付には対応していません"
+            >
+              待機
+            </button>
+          )}
+          <button id="send" disabled={disabled || !draft.trim()} onClick={() => send()}>
             {busy ? '追加指示' : '送信'}
           </button>
           {busy && (
