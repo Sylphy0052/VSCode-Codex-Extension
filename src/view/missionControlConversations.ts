@@ -91,6 +91,8 @@ export class MissionControlConversations {
     this.entries.set(key, entry);
     this.publish();
     return {
+      // 開始応答を待つ間に、別行への移動と明示的な取消を接続側でも区別する。
+      isPending: (requestId: string) => entry.pending?.id === requestId,
       dispose: () => {
         if (!this.entries.delete(key)) return;
         if (this.selected?.entry === entry) {
