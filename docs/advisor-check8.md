@@ -1,6 +1,17 @@
 # F207 Advisorの実機確認（CHECK8・S11）
 
-2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**実Copilotを含む合格は0/3件。** 検証用プロファイルでGitHubにサインインできていない。CodexとAntigravityの共通画面で利用確認が出なかった問題は修正し、開始・再開時の確認とMCP登録までを検証した。
+2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**実Copilotを含む合格は0/3件。** 既存のPCプロファイルで相談先の候補がなく、3CLIとも未判定。CodexとAntigravityの共通画面では、模擬の候補を使って開始・再開時の利用確認とMCP登録までを確認した。
+
+## 既存のPCプロファイルでの候補確認（実機、F3）
+
+PRの`a0882af4`で使う[候補の取得処理](../src/advisor/advisor.ts#L81-L88)に合わせて、確認用の拡張から`vscode.lm.selectChatModels({ vendor: 'copilot' })`を呼び、返ったモデルのうち`vendor`が`copilot`のものを数えた。起動後に初回を測り、5秒待って2回目、さらに10秒待って3回目を測った。
+
+| VS Codeの既存プロファイル   | `chat.disableAIFeatures` | 候補数（初回→2回目→3回目） |
+| --------------------------- | ------------------------ | -------------------------- |
+| Windows版1.149.0（WSL接続） | `true`                   | 0→0→0                      |
+| Linux版1.150.0（Xvfb）      | `false`                  | 0→0→0                      |
+
+どちらの拡張ホストでも`vscode.extensions.getExtension('github.copilot-chat')`から拡張を取得できなかった。サインイン状態は調べていない。設定、認証、権限は変更せず、相談本文も送信していない。今回は候補の確認で止めたため、PR版での3CLIの開始・再開とS11は未実施。
 
 ## 修正後の共通画面（実CLI、相談先候補は模擬）
 
@@ -78,5 +89,5 @@ PRの`120a8586`（mainの`541c943f`を含む）で`npm run build`を実行した
 ## 実Copilotでの再確認条件
 
 1. PRの最終HEADを含むPC版で「会話の接続」を使う。CLI側のツール実行許可と外部送信への同意を別々に確認する。
-2. PCの検証プロファイルでGitHub Copilotにサインインし、作業役と異なるモデルが候補に出ることを確認する。合成データだけを使い、各回の宛先・本文を確認して拒否と許可を試す。
+2. AI機能とGitHub Copilotの利用が許可され、サインイン済みのPCプロファイルを使う。Advisorを実行する拡張ホストで上記のAPIから作業役と異なるモデルを1件以上取得できたら、3CLIの開始・再開時に利用確認と`tools/list`での`consult`登録を確かめる。合成データだけを使い、各回の宛先・本文を確認して拒否と許可を試す。
 3. 各CLIで相談の省略、許可後の正常応答、ファイル操作と再相談の禁止、並行中の個別中断、期限切れ、重複、上限、再開後の配送先と作業モデルの維持を確認する。これらはすべて実Copilotでは未判定。単体・静的検査とVS Code統合テスト一式も今回の実機確認には含めていない。
