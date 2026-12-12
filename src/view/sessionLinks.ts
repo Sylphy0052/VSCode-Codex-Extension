@@ -1,5 +1,7 @@
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+import { dayFileName, readWorkHistory } from './workHistory';
 
 /**
  * セッションごとのつながり記録（Issue #2372）。
@@ -194,12 +196,8 @@ function parseLine(line: string): SessionLinkRecord | undefined {
   return undefined;
 }
 
-/**
- * セッションの記録を読む。壊れた行は飛ばす。
- * - `handoffOut`は同じ親の作り直しで複数並びうるので、最後の1件だけを残す（前の子は放棄）
- * - `answer`はReloadをまたぐと重複しうるので、記録の種別とquestionIdで最初の1件だけを残す
- */
-export async function readSessionLinks(
+/** 記録を畳まずに全件読む。壊れた行は飛ばす。 */
+async function readRawSessionLinks(
   baseDir: string,
   sessionId: string,
 ): Promise<SessionLinkRecord[]> {
@@ -223,6 +221,19 @@ export async function readSessionLinks(
       parsed.push(record);
     }
   }
+  return parsed;
+}
+
+/**
+ * セッションの記録を読む。壊れた行は飛ばす。
+ * - `handoffOut`は同じ親の作り直しで複数並びうるので、最後の1件だけを残す（前の子は放棄）
+ * - `answer`はReloadをまたぐと重複しうるので、記録の種別とquestionIdで最初の1件だけを残す
+ */
+export async function readSessionLinks(
+  baseDir: string,
+  sessionId: string,
+): Promise<SessionLinkRecord[]> {
+  const parsed = await readRawSessionLinks(baseDir, sessionId);
   let lastOut = -1;
   parsed.forEach((r, i) => {
     if (r.kind === 'handoffOut') {
@@ -318,4 +329,88 @@ export async function recordMessageLink(baseDir: string, input: MessageLinkInput
     preview: input.body,
     bodyBytes: Buffer.byteLength(input.body, 'utf8'),
   });
+}
+
+const BACKFILL_MARKER = 'work-history-backfill.json';
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 完了した日付（`YYYY-MM-DD`）の翌日0時（ローカル時刻、ms）。読めなければ`undefined`（全期間を読む）。 */
+async function readBackfillSince(baseDir: string): Promise<number | undefined> {
+  try {
+    const raw = JSON.parse(await readFile(join(sessionLinksDir(baseDir), BACKFILL_MARKER), 'utf8'));
+    const done: unknown = (raw as { doneThrough?: unknown }).doneThrough;
+    const m = typeof done === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/u.exec(done) : null;
+    if (m === null) {
+      return undefined;
+    }
+    const since = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime();
+    return Number.isNaN(since) ? undefined : since;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * work-historyの`kind: handoff`行から`handoffOut`/`handoffIn`を書き写す（Issue #2372）。
+ * 拡張の起動時に1回呼ぶ。何度走っても結果は変わらない（同じ子の`handoffOut`、既に親のある子の
+ * `handoffIn`、より新しい`handoffOut`がある親の古い行は書かない）。完了した日付（前日まで）を
+ * 記録の置き場に残し、次回はその翌日以降だけを読む。triggerは`unknown`、系列ID・snapshotは無い。
+ * 書いた行数を返す。
+ */
+export async function backfillHandoffLinksFromWorkHistory(
+  baseDir: string,
+  now: number = Date.now(),
+): Promise<number> {
+  const since = await readBackfillSince(baseDir);
+  const history = await readWorkHistory(baseDir, { kind: 'session', since });
+  let written = 0;
+  for (const r of history) {
+    if (r.kind !== 'session' || r.event !== 'handoff' || r.childThreadId === undefined) {
+      continue;
+    }
+    const parent = r.threadId;
+    const child = r.childThreadId;
+    if (!isValidSessionId(parent) || !isValidSessionId(child)) {
+      continue;
+    }
+    const parentLinks = await readRawSessionLinks(baseDir, parent);
+    const outExists = parentLinks.some(
+      (l) => l.kind === 'handoffOut' && (l.child === child || l.at > r.at),
+    );
+    if (
+      !outExists &&
+      (await appendSessionLink(baseDir, parent, {
+        kind: 'handoffOut',
+        at: r.at,
+        child,
+        provider: r.provider,
+        trigger: 'unknown',
+      }))
+    ) {
+      written += 1;
+    }
+    const childLinks = await readRawSessionLinks(baseDir, child);
+    if (
+      !childLinks.some((l) => l.kind === 'handoffIn') &&
+      (await appendSessionLink(baseDir, child, {
+        kind: 'handoffIn',
+        at: r.at,
+        parent,
+        provider: r.provider,
+      }))
+    ) {
+      written += 1;
+    }
+  }
+  try {
+    await mkdir(sessionLinksDir(baseDir), { recursive: true, mode: 0o700 });
+    await writeFile(
+      join(sessionLinksDir(baseDir), BACKFILL_MARKER),
+      JSON.stringify({ doneThrough: dayFileName(now - DAY_MS).replace(/\.jsonl$/u, '') }),
+      { encoding: 'utf8', mode: 0o600 },
+    );
+  } catch {
+    // 残せなければ次回も全期間を読む（重複は書かないので結果は同じ）
+  }
+  return written;
 }

@@ -1,11 +1,14 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { dayFileName, workHistoryDir } from '../../src/view/workHistory';
+import { recallLineage } from '../../src/view/lineageRecall';
 import {
   SESSION_LINK_LINE_MAX,
+  backfillHandoffLinksFromWorkHistory,
   appendSessionLink,
   isValidSessionId,
   readHandoffIn,
@@ -168,5 +171,93 @@ describe('sessionLinks', () => {
       });
     }
     expect(await readSessionLinks(dir, 's-2')).toHaveLength(1);
+  });
+});
+
+describe('backfillHandoffLinksFromWorkHistory', () => {
+  async function history(
+    rows: Array<{ at: number; parent: string; child: string }>,
+  ): Promise<void> {
+    await mkdir(workHistoryDir(dir), { recursive: true });
+    for (const row of rows) {
+      await appendFile(
+        join(workHistoryDir(dir), dayFileName(row.at)),
+        `${JSON.stringify({
+          v: 1,
+          kind: 'session',
+          at: row.at,
+          event: 'handoff',
+          windowId: 'w',
+          provider: 'claude',
+          threadId: row.parent,
+          childThreadId: row.child,
+        })}\n`,
+      );
+    }
+  }
+  async function lineCount(): Promise<number> {
+    let n = 0;
+    for (const name of await readdir(join(dir, 'handoff', 'sessions'))) {
+      if (name.endsWith('.jsonl')) {
+        n += (await readFile(join(dir, 'handoff', 'sessions', name), 'utf8'))
+          .split('\n')
+          .filter(Boolean).length;
+      }
+    }
+    return n;
+  }
+  const now = Date.UTC(2026, 11, 12, 3);
+
+  it('親子を写し、2回走らせても行数が変わらない', async () => {
+    await history([
+      { at: Date.UTC(2026, 10, 28), parent: 'h1', child: 'h2' },
+      { at: Date.UTC(2026, 10, 29), parent: 'h2', child: 'h3' },
+    ]);
+    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(4);
+    const before = await lineCount();
+    expect(before).toBe(4);
+    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(0);
+    expect(await lineCount()).toBe(before);
+    const out = await readSessionLinks(dir, 'h1');
+    expect(out[0]).toMatchObject({ kind: 'handoffOut', child: 'h2', trigger: 'unknown' });
+    expect((out[0] as { lineageId?: string }).lineageId).toBeUndefined();
+  });
+
+  it('作り直しは後の子が正で、再実行しても前の子を足し直さない', async () => {
+    await history([
+      { at: Date.UTC(2026, 10, 28), parent: 'r1', child: 'r2' },
+      { at: Date.UTC(2026, 10, 28, 1), parent: 'r1', child: 'r3' },
+    ]);
+    await backfillHandoffLinksFromWorkHistory(dir, now);
+    const before = await lineCount();
+    expect(before).toBe(4);
+    await rm(join(dir, 'handoff', 'sessions', 'work-history-backfill.json'));
+    await backfillHandoffLinksFromWorkHistory(dir, now);
+    expect(await lineCount()).toBe(before);
+    const out = await readSessionLinks(dir, 'r1');
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ kind: 'handoffOut', child: 'r3' });
+  });
+
+  it('完了日より前の行は次回読まない', async () => {
+    await history([{ at: Date.UTC(2026, 10, 28), parent: 'c1', child: 'c2' }]);
+    await backfillHandoffLinksFromWorkHistory(dir, now);
+    await history([{ at: Date.UTC(2026, 10, 29), parent: 'c2', child: 'c3' }]);
+    expect(await backfillHandoffLinksFromWorkHistory(dir, now)).toBe(0);
+    expect(await readSessionLinks(dir, 'c3')).toHaveLength(0);
+  });
+
+  it('写した系列で年表が出る', async () => {
+    await history([
+      { at: Date.UTC(2026, 10, 28), parent: 'k1', child: 'k2' },
+      { at: Date.UTC(2026, 10, 29), parent: 'k2', child: 'k3' },
+    ]);
+    await backfillHandoffLinksFromWorkHistory(dir, now);
+    const r = await recallLineage(dir, { callerSessionId: 'k3' });
+    expect(r.ok).toBe(true);
+    for (const id of ['k1', 'k2', 'k3']) {
+      expect(r.text).toContain(id);
+    }
+    expect(r.text).toContain('unknown');
   });
 });

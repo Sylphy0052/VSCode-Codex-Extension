@@ -332,7 +332,11 @@ import { UsageStatusBar } from './view/usageStatusBar';
 import { buildMcChatUsage, WindowChatUsage } from './view/missionControlChatUsage';
 import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
-import { recordHandoffLinks, recordMessageLink } from './view/sessionLinks';
+import {
+  backfillHandoffLinksFromWorkHistory,
+  recordHandoffLinks,
+  recordMessageLink,
+} from './view/sessionLinks';
 import { recallLineage } from './view/lineageRecall';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
@@ -927,6 +931,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const recordSessionLink = (event: SessionLinkEvent): void => {
     void recordMessageLink(context.globalStorageUri.fsPath, event);
   };
+  // 起動時に1回、work-historyの引き継ぎの親子をつながり記録へ書き写す（冪等。Issue #2372）
+  void backfillHandoffLinksFromWorkHistory(context.globalStorageUri.fsPath).catch(
+    (error: unknown) => {
+      log.warn(
+        `引き継ぎの親子の書き写しに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    },
+  );
   // worktreeの作成はワークフローとオーケストレータモードで同じ列に並べる
   const worktreeQueue = new WorktreeCreationQueue();
   // runをまたいで教訓を蓄積する仕組み（Issue #1599）。拡張機能全体で1インスタンスを
