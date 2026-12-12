@@ -17,11 +17,14 @@ export const consultTool: McpToolDefinition = {
 };
 
 // 参照先を開かない。質問と抜粋を別々に伏せ、送信前に同じ本文を利用者に見せる。
+// 拡張が発行するMCP接続URLではパス自体が認証情報になる。
 function sanitize(value: string): string {
   return redactCredentials(value)
     .text.replace(/(https?:\/\/)[^/\s@]+@/giu, '$1<MASKED>@')
+    .replace(/\/mcp\/[0-9a-f]{32}/giu, '/mcp/<MASKED>')
+    .replace(/--(?:api[-_]?key|[\w-]*token|secret|password|passwd|pwd)\s+.*/giu, '<MASKED>')
     .replace(
-      /(?:authorization|cookie|api[-_ ]?key|token|secret|password|passwd)["']?\s*[:=].*/giu,
+      /(?:authorization|cookie|api[-_ ]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*.*/giu,
       '<MASKED>',
     )
     .replace(/\b(?:bearer|basic)\s+\S+/giu, '<MASKED>');

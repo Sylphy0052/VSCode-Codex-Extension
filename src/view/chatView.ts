@@ -882,7 +882,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   private readonly autoMcp = new Map<ChatPanel, OnDemandMcp>();
 
-  private async advisorServers(entry: ChatPanel) {
+  private async advisorServers(entry: ChatPanel, resumeId?: string) {
     entry.advisor?.dispose();
     if (entry.taskManaged || !advisorEnabled()) return {};
     entry.advisor = await openAdvisor(
@@ -909,7 +909,43 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       () => entry.disposed,
       (entry.advisorBudget ??= { used: 0 }),
     );
-    return entry.advisor?.codexServers() ?? {};
+    if (!entry.advisor) return {};
+    if (resumeId && !(await this.prepareAdvisorResume(entry, resumeId))) {
+      entry.advisor.dispose();
+      if (!entry.disposed)
+        void vscode.window.showWarningMessage(
+          'Codexの接続を更新できないためAdvisorは無効です。作業終了後に会話を開き直してください。',
+        );
+      return {};
+    }
+    return entry.advisor.codexServers();
+  }
+
+  // 読み込み済みのスレッドへのthread/resumeは古いMCP設定を使い続ける。
+  // 進行中の作業には触れず、対象の会話が待機中のときだけ購読を外す。
+  private async prepareAdvisorResume(entry: ChatPanel, threadId: string): Promise<boolean> {
+    try {
+      await this.connection.ensureStarted();
+      const { result } = await this.connection.request('thread/read', {
+        threadId,
+        includeTurns: false,
+      });
+      if (
+        entry.disposed ||
+        this.panels.get(threadId) !== entry ||
+        readThreadResponseId(result) !== threadId
+      )
+        return false;
+      const { thread } = result as { thread: { status?: { type?: string } } };
+      if (thread.status?.type === 'notLoaded') return true;
+      if (thread.status?.type !== 'idle' || entry.session.getState().busy) return false;
+      const reply = await this.connection.request('thread/unsubscribe', { threadId });
+      const status = (reply.result as { status?: string } | undefined)?.status;
+      return status === 'unsubscribed' || status === 'notLoaded';
+    } catch (error) {
+      this.log.warn(`Advisorの再接続を準備できませんでした: ${errorMessage(error)}`);
+      return false;
+    }
   }
 
   private async automaticServers(entry: ChatPanel): Promise<Record<string, unknown>> {
@@ -955,7 +991,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   ): Promise<{ threadConfig: Record<string, unknown> } | undefined> {
     const servers = {
       ...(await this.automaticServers(entry)),
-      ...(await this.advisorServers(entry)),
+      ...(await this.advisorServers(entry, threadId)),
     };
     if (entry.disposed) throw new Error('会話は閉じられました');
     let messaging = this.sessionMessagingRegistrations.get(entry);
