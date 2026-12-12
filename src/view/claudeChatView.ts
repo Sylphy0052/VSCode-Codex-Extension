@@ -307,6 +307,7 @@ import {
   describeProfile,
 } from './handoffTrace';
 import { appendHandoffLog } from './handoffLog';
+import { linkReportSession } from '../htmlReport';
 import { reportWorkHistoryHandoff } from './workHistoryRecorder';
 import {
   applyHandoffReflexThresholds,
@@ -2032,6 +2033,7 @@ export class ClaudeChatViewManager
           this.teardown(newEntry);
           return undefined;
         }
+        linkReportSession('claude', sessionId, 'claude', newSessionId);
         launchedSessionId = newSessionId;
         return { entry: newEntry, firstResponse, abandon: () => giveUp.abort(), launchMismatch };
       };
@@ -2438,6 +2440,9 @@ export class ClaudeChatViewManager
       return;
     }
     const wasOn = entry.session.getState().autoReply;
+    if (wasOn && reason !== 'stopMarker' && reason !== 'reflexCompleted') {
+      entry.pendingHtmlReport = undefined;
+    }
     entry.session.setAutoReply(false);
     entry.autoReplyTurnCount = 0;
     entry.autoReplyHistory = [];
@@ -4910,6 +4915,7 @@ export class ClaudeChatViewManager
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
     this.maybeAutoReply(entry, state, turnFinished);
+    this.observeHtmlReport(entry, turnFinished, this.isTaskManagedThread);
     this.observeOrdinaryCloseHint(
       entry,
       turnFinished,
