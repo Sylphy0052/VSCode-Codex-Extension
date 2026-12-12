@@ -117,21 +117,7 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
         const subscriptionId = randomUUID();
         this.subscription = { id: subscriptionId, emit };
         const revision = ++this.version;
-        // 再購読時は実行中のターンIDも通知し、出力が届く前でも中断できるようにする。
-        if (session.getState().busy) {
-          this.turnId ??= randomUUID();
-          emit({
-            target: this.target,
-            subscriptionId,
-            revision: ++this.version,
-            kind: 'output',
-            turnId: this.turnId,
-            text: '',
-          });
-        }
-        for (const approval of session.getState().approvals) {
-          this.receive({ kind: 'approval', requestId: String(approval.requestId) });
-        }
+        this.replayPending(session, subscriptionId);
         return feature === 'start'
           ? { ...base, feature, revision, ok: true, data: { sessionId, subscriptionId } }
           : { ...base, feature, revision, ok: true, data: { subscriptionId } };
@@ -186,6 +172,39 @@ export class ClaudeConversationAdapter implements ConversationAdapter {
     } finally {
       this.connecting = false;
     }
+  }
+
+  /** 開通応答を受けたCOREが不要な購読を同じ版で解除できるよう、初回通知はその後に送る。 */
+  private replayPending(session: ClaudeStreamSession, subscriptionId: string): void {
+    const { busy, approvals } = session.getState();
+    if (!busy && !approvals.length) return;
+    if (busy) this.turnId ??= randomUUID();
+    const turnId = this.turnId;
+    setImmediate(() => {
+      const sub = this.subscription;
+      if (sub?.id !== subscriptionId || this.turnId !== turnId) return;
+      try {
+        // 出力が届く前でも中断できるよう、実行中のターンIDを通知する。
+        if (turnId) {
+          sub.emit({
+            target: this.target,
+            subscriptionId,
+            revision: ++this.version,
+            kind: 'output',
+            turnId,
+            text: '',
+          });
+        }
+        for (const approval of approvals) {
+          if (this.subscription !== sub || this.turnId !== turnId) return;
+          if (session.getState().approvals.includes(approval)) {
+            this.receive({ kind: 'approval', requestId: String(approval.requestId) });
+          }
+        }
+      } catch (error) {
+        session.reportConversationError(error);
+      }
+    });
   }
 
   private receive(notice: ClaudeConversationNotice): void {

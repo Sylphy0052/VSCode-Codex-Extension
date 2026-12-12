@@ -744,12 +744,16 @@ export class ClaudeStreamSession {
     return () => this.conversationListeners.delete(listener);
   }
 
+  reportConversationError(error: unknown): void {
+    this.log.warn(`会話の通知に失敗しました: ${String(error)}`);
+  }
+
   private notifyConversation(notice: ClaudeConversationNotice): void {
     for (const listener of this.conversationListeners) {
       try {
         listener(notice);
       } catch (error) {
-        this.log.warn(`会話の通知に失敗しました: ${String(error)}`);
+        this.reportConversationError(error);
       }
     }
   }
