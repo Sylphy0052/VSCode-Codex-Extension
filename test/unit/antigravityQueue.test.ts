@@ -6,11 +6,11 @@ import { AntigravityChats } from '../../src/antigravity/chat';
 
 const bridge = vi.hoisted(() => ({
   warning: vi.fn(),
-  reveal: vi.fn(),
-  close: vi.fn<() => void>(),
   receive: vi.fn<(message: unknown) => void>(),
   postMessage: vi.fn(),
   request: vi.fn(),
+  reveal: vi.fn(),
+  close: vi.fn<() => void>(),
   update: vi.fn<(message: unknown) => void>(),
 }));
 

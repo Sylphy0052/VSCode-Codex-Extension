@@ -1064,6 +1064,30 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     return entry === undefined || entry.disposed ? undefined : entry.session.getState();
   }
 
+  /** この拡張機能が現在管理している会話だけを返す。履歴だけの会話は含めない。 */
+  managedSessions(): ManagedChatSession[] {
+    const sessions: ManagedChatSession[] = [];
+    for (const entry of this.allPanels()) {
+      const threadId = entry.session.threadId;
+      if (entry.disposed || threadId === undefined) {
+        continue;
+      }
+      sessions.push({
+        threadId,
+        title: entry.title,
+        cwd: entry.cwd,
+        activity: this.activityStateOf(entry),
+        loop: { running: entry.loop.running, paused: entry.loop.isPaused },
+        handoffKept: entry.handoffKept,
+        taskManaged: entry.taskManaged,
+        replyUnread: entry.replyUnread === true,
+        purpose: entry.purpose,
+        branch: entry.purposeBranch,
+      });
+    }
+    return sessions;
+  }
+
   onSessionEnded?: (endpoint: SessionEndpoint) => void;
 
   private endpoint(entry: TPanel): SessionEndpoint | undefined {
@@ -1094,30 +1118,6 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   sessionEndpoints(): SessionEndpoint[] {
     return Array.from(this.panels.values()).flatMap((entry) => this.endpoint(entry) ?? []);
-  }
-
-  /** この拡張機能が現在管理している会話だけを返す。履歴だけの会話は含めない。 */
-  managedSessions(): ManagedChatSession[] {
-    const sessions: ManagedChatSession[] = [];
-    for (const entry of this.allPanels()) {
-      const threadId = entry.session.threadId;
-      if (entry.disposed || threadId === undefined) {
-        continue;
-      }
-      sessions.push({
-        threadId,
-        title: entry.title,
-        cwd: entry.cwd,
-        activity: this.activityStateOf(entry),
-        loop: { running: entry.loop.running, paused: entry.loop.isPaused },
-        handoffKept: entry.handoffKept,
-        taskManaged: entry.taskManaged,
-        replyUnread: entry.replyUnread === true,
-        purpose: entry.purpose,
-        branch: entry.purposeBranch,
-      });
-    }
-    return sessions;
   }
 
   /**

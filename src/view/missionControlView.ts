@@ -156,6 +156,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private dirty = false;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
   private lastPostAt = 0;
+  // webviewを読み直すとseqは1から始まる。以前の履歴を新しい要求に返さない。
+  private historyEpoch = 0;
   /** 最後に送ったスナップショットのウィンドウid（自ウィンドウか他ウィンドウかの判定に使う）。 */
   private windowId: string | undefined;
   /** ライブtailの対象（詳細で選択中のセッション）。 */
@@ -163,8 +165,6 @@ export class MissionControlViewManager implements vscode.Disposable {
   private watchingSessionDetail = false;
   private liveTimer: ReturnType<typeof setInterval> | undefined;
   private liveInFlight = false;
-  // webviewを読み直すとseqは1から始まる。以前の履歴を新しい要求に返さない。
-  private historyEpoch = 0;
   private latestSnapshot: McSnapshot | undefined;
   /** 詳細ペインで表示した返事待ちの既読（Issue #2171）。 */
   private readonly readMarker = new ReadMarker();
@@ -255,12 +255,11 @@ export class MissionControlViewManager implements vscode.Disposable {
     );
     this.panelDisposables.push(
       panel.onDidDispose(() => {
-        this.historyEpoch++;
-        this.sessionPort?.resetOpenings?.();
         this.clearTimer();
         this.stopLive();
         this.watched = undefined;
         this.watchingSessionDetail = false;
+        this.resetHistory();
         this.dirty = false;
         this.panel = undefined;
         for (const d of this.panelDisposables.splice(0)) {
@@ -353,15 +352,19 @@ export class MissionControlViewManager implements vscode.Disposable {
       });
   }
 
+  private resetHistory(): void {
+    this.historyEpoch++;
+    this.sessionPort?.resetOpenings?.();
+  }
+
   private receive(message: unknown): void {
     if (typeof message !== 'object' || message === null) {
       return;
     }
     const m = message as Record<string, unknown>;
+    if (m.type === 'ready') this.resetHistory();
     switch (m.type) {
       case 'ready':
-        this.historyEpoch++;
-        this.sessionPort?.resetOpenings?.();
         this.post();
         return;
       case 'control':

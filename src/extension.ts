@@ -194,8 +194,6 @@ import {
 } from './util/editorSelection';
 import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
-import { SessionOpenings } from './view/sessionOpening';
-import { readTranscriptUtterances } from './view/handoffLineage';
 import { AntigravityChats } from './antigravity/chat';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
@@ -291,6 +289,8 @@ import {
   transcriptPathsToCheck,
   type McOffListSession,
 } from './view/missionControlSessions';
+import { SessionOpenings } from './view/sessionOpening';
+import { readTranscriptUtterances } from './view/handoffLineage';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
 import { readStateDbThreads } from './codex/stateDbThreads';
 import {

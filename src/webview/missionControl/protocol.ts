@@ -6,8 +6,8 @@
  * 元の型（`PendingItem`・`SessionApprovalDetail`など）と同じ形を、ここで独立に書く。
  */
 
-import type { SessionProvider } from '../../orchestrator/sessionBridge';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
+import type { SessionProvider } from '../../orchestrator/sessionBridge';
 
 export interface McChatUsageRow {
   kind: 'main' | 'aux';

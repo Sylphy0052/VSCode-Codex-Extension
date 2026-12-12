@@ -151,10 +151,6 @@ function reason(e: unknown) {
 
 export class AntigravityChats {
   private readonly tabs = new Set<Chat>();
-  onSessionEnded?: (endpoint: SessionEndpoint) => void;
-  sessionEndpoints(): SessionEndpoint[] {
-    return [...this.tabs].flatMap((tab) => tab.endpoint() ?? []);
-  }
   messaging?: SessionMessagingHost;
   messagingSessions(windowId: string): SessionSummary[] {
     return [...this.tabs].flatMap((t) => t.summary(windowId) ?? []);
@@ -214,6 +210,10 @@ export class AntigravityChats {
         },
       },
     );
+  }
+  onSessionEnded?: (endpoint: SessionEndpoint) => void;
+  sessionEndpoints(): SessionEndpoint[] {
+    return [...this.tabs].flatMap((tab) => tab.endpoint() ?? []);
   }
   getActiveComposerTarget() {
     return [...this.tabs].sort((a, b) => b.activeSequence - a.activeSequence)[0];
