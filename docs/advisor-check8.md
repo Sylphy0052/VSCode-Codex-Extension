@@ -1,6 +1,18 @@
 # F207 Advisorの実機確認（CHECK8・S11）
 
-2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**実Copilotを含む合格は0/3件。** 既存のPCプロファイルで相談先の候補がなく、3CLIとも未判定。CodexとAntigravityの共通画面では、模擬の候補を使って開始・再開時の利用確認とMCP登録までを確認した。
+2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**実Copilotを含む合格は0/3件。** 専用プロファイルでGitHub Copilot Chatは起動したが、サインインに失敗し、相談先の候補は0件だった。3CLIとも未判定。CodexとAntigravityの共通画面では、模擬の候補を使って開始・再開時の利用確認とMCP登録までを確認した。
+
+## 専用プロファイルでの候補確認（実機、F3）
+
+PRの`00ed3c94`を`npm run build`でビルドし、Linux版VS Code 1.150.0をUbuntu-22.04のWSLgで開いた。`--user-data-dir`と`--extensions-dir`で設定と拡張を普段の環境から分け、専用プロファイルだけで`chat.disableAIFeatures=false`、`agent.advisor.enabled=true`とした。
+
+| 操作                                                                                                 | 確認結果                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent Sessions 2026.1213.8とVS Code同梱のGitHub Copilot Chat 0.78.0を専用の拡張ディレクトリに配置    | 両方がインストール一覧に載った。Agent Sessionsは起動したが、確認用拡張からCopilot Chatを取得できず、候補は照会しなかった                                                                 |
+| 同梱の`resources/app/extensions/copilot`を`--extensionDevelopmentPath`で明示して起動                 | 同じ`exthost.log`に両拡張と確認用拡張の起動を記録。両拡張の`isActive`は`true`。Advisorの実行先はLinux版のローカル拡張ホスト（`process.platform=linux`、`vscode.env.remoteName`は未設定） |
+| 両拡張の起動完了から10秒後、同じホストで`vscode.lm.selectChatModels({ vendor: 'copilot' })`を1回実行 | Copilot候補は0件。Copilot Chatのログに`GitHub login failed`があり、AccountsにCopilotのサインイン項目が表示された                                                                         |
+
+認証情報の取得や相談本文の送信はしていない。本人が専用ウィンドウ「S11 Advisor • F207」のAccountsからGitHub Copilotにサインインした後、同じホストで候補を再確認する。作業役と異なる候補が1件以上あれば、[3CLIの実機確認](#実copilotでの再確認条件)に進む。Antigravityで前回確認できたのは模擬の相談先を使った`tools/list`までで、実Copilotへの相談は未確認。
 
 ## 既存のPCプロファイルでの候補確認（実機、F3）
 
