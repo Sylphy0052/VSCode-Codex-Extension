@@ -2,15 +2,22 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { latestEvent, questionLines, renderReport, type ReportEvent } from './htmlReportRender';
+import type { ChatItem } from './appserver/chatState';
+import {
+  exampleLines,
+  latestEvent,
+  questionLines,
+  renderReport,
+  type ReportEvent,
+} from './htmlReportRender';
 import { withFileLock } from './util/keyedStateFile';
 import { endsWithUserQuestion } from './view/handoff';
 import { SerialQueue } from './orchestrator/serialQueue';
-import { PRIVATE_KEY_PATTERN, REDACTION_MARK, redactCredentials } from './secondOpinion/redact';
-
 import { cleanReportText as clean } from './htmlReportRedact';
 
 interface Change {
+  // 旧形式はYAMLのブロック記号だけが伏せ字になり、本文が残っている場合がある。
+  maskedBlocks?: boolean;
   queuedAt?: number;
   events: readonly ReportEvent[];
   summary: string;
@@ -33,12 +40,61 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const sessionKey = (provider: string, id: string) => hash(JSON.stringify([provider, id]));
 export const runReportId = (id: string) => hash('run:' + id);
 
-function cleanEvent(event: ReportEvent, published = false): ReportEvent {
-  const result = clean(event.result, Infinity);
-  const lines = published
-    ? (event.questionLines ?? questionLines(event.result, true))
-    : questionLines(result);
-  return { ...event, title: clean(event.title, Infinity), result, questionLines: lines };
+// 保存待ちのファイルに書く前と、旧版からの再生成時で同じ項目を伏せる。
+function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
+  const result = clean(event.result, Infinity, legacy);
+  const title = clean(event.title, Infinity, legacy);
+  if (event.runQuestions) {
+    const runQuestions = event.runQuestions.map(({ section, value }) => ({
+      section,
+      value: clean(value, Infinity, legacy),
+    }));
+    return { ...event, title, result, runQuestions };
+  }
+  const chat = event.id.startsWith('chat:');
+  const examples = chat ? (event.exampleLines ?? exampleLines(event.result)) : undefined;
+  const lines = event.questionLines?.length
+    ? event.questionLines
+    : questionLines(result, chat ? 'chat' : 'run', examples);
+  return {
+    ...event,
+    title,
+    result,
+    questionLines: lines,
+    ...(examples && { exampleLines: examples }),
+  };
+}
+
+function restoreEvents(source: Source | undefined): ReportEvent[] {
+  if (!source) return [];
+  // 元の行が再マスクで消えても、後続イベントのQ番号を詰めない。
+  let count = 0;
+  const recovered: ReportEvent[] = [];
+  const events = source.events.map((event) => {
+    const cleaned = cleanEvent(event, !source.maskedBlocks);
+    if (cleaned.runQuestions) {
+      cleaned.questionStart = event.questionStart ?? count + 1;
+      count += cleaned.runQuestions.length;
+      return cleaned;
+    }
+    const saved = event.questionLines ?? questionLines(event.result, 'legacy');
+    if (!saved.length && !event.id.startsWith('chat:') && cleaned.questionLines?.length) {
+      recovered.push(cleaned);
+    } else if (saved.length) {
+      cleaned.questionStart = event.questionStart ?? count + 1;
+      cleaned.questionLines = saved;
+      count += saved.length;
+    } else {
+      cleaned.questionLines = [];
+    }
+    return cleaned;
+  });
+  // 旧版でコード扱いされたrunの箇条書きだけを、採番済みの末尾に追加する。
+  for (const event of recovered) {
+    event.questionStart = count + 1;
+    count += event.questionLines?.length ?? 0;
+  }
+  return events;
 }
 
 class ReportError extends Error {}
@@ -93,17 +149,32 @@ function readFigures(text: string | undefined): Figure[] {
   });
 }
 
+function isLineList(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (line, i, lines) => Number.isSafeInteger(line) && line >= 0 && line > (lines[i - 1] ?? -1),
+    )
+  );
+}
+
 function isReportEvent(value: unknown): value is ReportEvent {
   if (!value || typeof value !== 'object') return false;
   const event = value as Partial<ReportEvent>;
   return (
     [event.id, event.title, event.result, event.at].every((s) => typeof s === 'string') &&
-    (event.questionLines === undefined ||
-      (Array.isArray(event.questionLines) &&
-        event.questionLines.every(
-          (line, i, lines) =>
-            Number.isSafeInteger(line) && line >= 0 && line > (lines[i - 1] ?? -1),
+    (event.runQuestions === undefined ||
+      (Array.isArray(event.runQuestions) &&
+        event.runQuestions.every(
+          (question) =>
+            question &&
+            (question.section === '残った指摘' || question.section === '未実測の場面') &&
+            typeof question.value === 'string',
         ))) &&
+    (event.questionStart === undefined ||
+      (Number.isSafeInteger(event.questionStart) && event.questionStart > 0)) &&
+    (event.questionLines === undefined || isLineList(event.questionLines)) &&
+    (event.exampleLines === undefined || isLineList(event.exampleLines)) &&
     (event.doneCount === undefined ||
       (Number.isSafeInteger(event.doneCount) && event.doneCount >= 0)) &&
     (event.runFinished === undefined || typeof event.runFinished === 'boolean') &&
@@ -115,6 +186,7 @@ function isChange(value: unknown): value is Change {
   return (
     !!value &&
     typeof value === 'object' &&
+    (!('maskedBlocks' in value) || typeof value.maskedBlocks === 'boolean') &&
     (!('queuedAt' in value) || Number.isSafeInteger(value.queuedAt)) &&
     'summary' in value &&
     typeof value.summary === 'string' &&
@@ -292,7 +364,12 @@ export class HtmlReports {
           this.lastQueuedAt = Math.max(Date.now() * 1000, this.lastQueuedAt + 1);
           this.pending.push({
             id: chat ? 'session:' + key : key,
-            change: { ...change, queuedAt: this.lastQueuedAt },
+            change: {
+              maskedBlocks: true,
+              queuedAt: this.lastQueuedAt,
+              events: change.events.map((event) => cleanEvent(event, false)),
+              summary: clean(change.summary),
+            },
           });
           if (this.pending.length > 64) {
             this.pending.shift();
@@ -359,31 +436,44 @@ export class HtmlReports {
           : undefined
         : (pending ?? published);
     // 旧版で伏せられなかった値を次の版に転記しない。未反映分も同じ処理を通す。
-    const events = (source?.events ?? []).map((event) => cleanEvent(event, true));
+    const events = restoreEvents(source);
     const ids = new Set(events.map((e) => e.id));
     let latest = events.reduce<ReportEvent | undefined>(latestEvent, undefined);
-    let summary = clean(source?.summary ?? '', Infinity);
+    let summary = clean(source?.summary ?? '', Infinity, !source?.maskedBlocks);
     let added = false;
     for (const change of changes) {
       for (const event of change.events) {
         if (ids.has(event.id)) continue;
-        events.push(cleanEvent(event));
+        events.push(cleanEvent(event, !change.maskedBlocks));
         ids.add(event.id);
         added = true;
         if (latestEvent(latest, event) === event) {
-          summary = clean(change.summary, Infinity);
+          summary = clean(change.summary, Infinity, !change.maskedBlocks);
           latest = event;
         }
       }
     }
     if (!events.length) throw new ReportError('次の作業完了時に報告を作成します');
-    if (!pending && changes.length && !added && previous === source?.prepared) {
+    if (
+      !pending &&
+      changes.length &&
+      !added &&
+      source?.maskedBlocks &&
+      previous === source.prepared
+    ) {
       await saved();
       return;
     }
     if (epoch !== this.epoch || !this.enabled()) return;
     const generation = source?.generation ?? randomUUID();
-    const next: Source = { events, summary, previous, generation, prepared: '' };
+    const next: Source = {
+      maskedBlocks: true,
+      events,
+      summary,
+      previous,
+      generation,
+      prepared: '',
+    };
     // 前回のHTML置換後、生成元の確定前に終了していた場合。
     if (pending && previous === pending.prepared) await rename(staging, sourcePath);
     await replace(staging, JSON.stringify(next));
@@ -512,7 +602,9 @@ export function reportChat(input: {
   )
     return;
   const key = sessionKey(input.provider, input.sessionId);
+  const examples = exampleLines(input.response);
   const result = clean(input.response, 6000);
+  const lineCount = result.split('\n').length;
   const includeRequest = active?.includeRequest() === true && !!input.request.trim();
   void active?.update(
     key,
@@ -522,6 +614,7 @@ export function reportChat(input: {
           id: 'chat:' + hash(key + input.turnId),
           title: includeRequest ? clean(input.request, 1200) : clean(result, 80),
           requestOmitted: !includeRequest,
+          exampleLines: examples.filter((index) => index < lineCount),
           result,
           at: new Date().toISOString(),
         },
