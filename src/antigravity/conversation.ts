@@ -1,5 +1,11 @@
 import { beginConversationReport } from '../htmlReport';
 import { randomUUID } from 'node:crypto';
+import { buildPromptResponse, describePrompt, type PendingPrompt } from '../appserver/prompts';
+import { SERVER_REQUEST_METHODS } from '../appserver/approvals';
+import { validPromptAnswer, promptAnswerBlockedReason } from '../view/pendingItem';
+import { isDeepStrictEqual } from 'node:util';
+import { ADVISOR_SERVER, openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
+import { consultTool } from '../advisor/consult';
 import { ConversationTranscript, type SessionEndpoint } from '../view/sessionOpening';
 import {
   prepareConversationRequest,
@@ -13,14 +19,41 @@ import { Acp, executable, shouldResetReportStart, record, rows, str, type Fields
 
 type Emit = (event: ConversationEvent) => void;
 
+function consultArgs(tool: Fields, server: string) {
+  const args = record(tool.args);
+  if (
+    tool.name === 'call_mcp_tool' &&
+    tool.kind === 'execute' &&
+    server !== '' &&
+    Object.keys(args).length === 3 &&
+    args.ServerName === server &&
+    args.ToolName === consultTool.name &&
+    isDeepStrictEqual(tool.rawInput, args)
+  )
+    return args.Arguments;
+  return undefined;
+}
+
 // 1会話につき1プロセス。ACPの通知にはBASEのturnIdがないので同時送信しない。
 export class AntigravityConversation implements ConversationAdapter {
   readonly provider = 'antigravity';
   readonly capabilities: ConversationAdapter['capabilities'] = {};
   private readonly acp: Acp;
-  private subscriptionId = randomUUID();
+  private subscriptionId = '';
   private loaded = false;
-  private readonly approvals = new Map<string, (reject: boolean) => void>();
+  // 質問も承認も、ターン終了時に解放する同じ要求一覧に置く。
+  private readonly approvals = new Map<
+    string,
+    | { kind: 'toolApproval'; toolId: string; answer(reject: boolean): void }
+    | { kind: 'codexPrompt'; toolId: string; prompt: PendingPrompt; answer(result: unknown): void }
+  >();
+  private httpMcp = false;
+  private model = '';
+  private advisor: Advisor | undefined;
+  private advisorName = '';
+  private refreshMcp = false;
+  private readonly permissionIds = new Set<string | number>();
+  private readonly consults = new Map<string, { args: unknown; requestId?: string | number }>();
 
   private unfinishedPlan = false;
   private turn:
@@ -44,11 +77,15 @@ export class AntigravityConversation implements ConversationAdapter {
     private readonly trusted: () => boolean,
     private readonly onClose: () => void,
     private readonly seenTools = new Set<string>(),
+    private readonly budget = { used: 0 },
+    private readonly pending: (id: string) => boolean = () => true,
   ) {
     this.current = { target: { ...state.target }, revision: state.revision };
     this.acp = new Acp(executable(), cwd, {
       update: (p) => this.update(p),
-      permission: (p) => this.permission(p),
+      question: (p) => this.question(p),
+      duplicate: (id) => this.advisor?.cancelApproval(id),
+      permission: (p, id) => this.permission(p, id),
       closed: () => this.dispose(),
     });
     this.ready = this.initialize();
@@ -80,10 +117,12 @@ export class AntigravityConversation implements ConversationAdapter {
     try {
       const caps = await this.acp.initialize();
       if (this.closed || !this.trusted()) throw new Error('Antigravityの接続が無効です。');
+      this.httpMcp = record(caps.mcpCapabilities).http === true;
       this.capabilities.start = 'supported';
       this.capabilities.resume = caps.loadSession === true ? 'supported' : 'unsupported';
       this.capabilities.send = 'supported';
       this.capabilities.reject = 'supported';
+      this.capabilities.answerPrompt = 'supported';
       this.capabilities.interrupt = 'supported';
       this.capabilities.unsubscribe = 'supported';
       return this;
@@ -111,6 +150,26 @@ export class AntigravityConversation implements ConversationAdapter {
   private update(p: Fields) {
     if (!this.active(p) || !this.turn) return;
     const update = record(p.update);
+    // ACPにturnIdはない。直列のsession/prompt内で開始を観測した呼び出しだけを照合する。
+    const toolId = str(update.toolCallId);
+    if (this.advisor && toolId && this.emit && !this.refreshMcp) {
+      const call = this.consults.get(toolId);
+      if (
+        call &&
+        (update.sessionUpdate !== 'tool_call_update' ||
+          update.status !== 'pending' ||
+          !isDeepStrictEqual(consultArgs(update, this.advisorName), call.args))
+      ) {
+        if (call.requestId !== undefined) this.advisor.cancelApproval(call.requestId);
+        this.consults.delete(toolId);
+      } else if (update.sessionUpdate === 'tool_call' && !this.seenTools.has(toolId)) {
+        const args = consultArgs(update, this.advisorName);
+        if (args && update.status === 'in_progress') {
+          this.seenTools.add(toolId);
+          this.consults.set(toolId, { args });
+        }
+      }
+    }
     if (update.sessionUpdate === 'plan') {
       this.unfinishedPlan = rows(update.entries).some((entry) => entry.status !== 'completed');
     }
@@ -121,6 +180,16 @@ export class AntigravityConversation implements ConversationAdapter {
       this.turn.report = undefined;
     if (shouldResetReportStart(update)) this.turn.report?.discardProgress();
     const content = record(update.content);
+    if (
+      update.sessionUpdate === 'tool_call_update' &&
+      (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled')
+    ) {
+      if (toolId) {
+        this.seenTools.add(toolId);
+        this.cancelApprovals(toolId);
+      }
+      return;
+    }
     if (update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text') return;
     const text = str(content.text);
     if (!text) return;
@@ -135,16 +204,80 @@ export class AntigravityConversation implements ConversationAdapter {
     }
   }
 
-  private async permission(p: Fields) {
-    const toolId = str(record(p.toolCall).toolCallId);
-    if (!this.active(p) || !toolId || this.seenTools.has(toolId)) return undefined;
+  private async question(p: Fields) {
+    const toolId = str(p.toolCallId);
+    const turnId = this.turn?.id;
+    if (
+      !turnId ||
+      !this.emit ||
+      !this.active(p) ||
+      p.mode !== 'form' ||
+      !toolId ||
+      this.seenTools.has(toolId)
+    )
+      return { action: 'cancel' };
+    const id = randomUUID();
+    const prompt = describePrompt(id, SERVER_REQUEST_METHODS.elicitation, {
+      serverName: 'Antigravity',
+      message: p.message,
+      requestedSchema: p.requestedSchema,
+    });
+    if (!prompt?.fields.length || promptAnswerBlockedReason(prompt)) return { action: 'decline' };
     this.seenTools.add(toolId);
+    return new Promise<unknown>((answer) => {
+      this.approvals.set(id, { kind: 'codexPrompt', toolId, prompt, answer });
+      this.emit?.({ ...this.nextEvent(), kind: 'question', turnId, prompt });
+    });
+  }
+
+  private async permission(p: Fields, id: string | number) {
+    const tool = record(p.toolCall);
+    const toolId = str(tool.toolCallId);
+    if (this.permissionIds.has(id)) {
+      this.advisor?.cancelApproval(id);
+      return undefined;
+    }
+    this.permissionIds.add(id);
+    if (!this.active(p) || !toolId) return undefined;
+    const call = this.consults.get(toolId);
+    const advisor = this.advisor;
+    if (call && advisor) {
+      if (call.requestId !== undefined) {
+        advisor.cancelApproval(call.requestId);
+        return undefined;
+      }
+      call.requestId = id;
+      const options = rows(p.options);
+      const allow = str(options.find((o) => o.kind === 'allow_once')?.optionId);
+      const reject = str(options.find((o) => o.kind === 'reject_once')?.optionId);
+      if (
+        !allow.trim() ||
+        !reject.trim() ||
+        allow === reject ||
+        options.length !== 2 ||
+        this.approvals.size ||
+        tool.status !== 'pending' ||
+        !isDeepStrictEqual(consultArgs(tool, this.advisorName), call.args)
+      )
+        return undefined;
+      const accepted = await advisor.confirmConsult(id, call.args);
+      if (!this.active(p) || this.advisor !== advisor || this.consults.get(toolId) !== call)
+        return undefined;
+      return accepted ? allow : reject;
+    }
+    if (this.seenTools.has(toolId)) return undefined;
+    this.seenTools.add(toolId);
+    // このターンで開始を確認できないAdvisor要求は通常の承認待ちにも載せない。
+    if (advisor && record(tool.args).ServerName === this.advisorName) return undefined;
     const rejectId = str(rows(p.options).find((o) => o.kind === 'reject_once')?.optionId);
-    // COREは一度に1件だけ表示する。並行要求で表示中の承認を上書きしない。
-    if (!this.emit || !rejectId || this.approvals.size) return undefined;
+    if (!this.emit || !rejectId) return undefined;
     const approvalId = randomUUID();
     return new Promise<string | undefined>((resolve) => {
-      this.approvals.set(approvalId, (reject) => resolve(reject ? rejectId : undefined));
+      this.approvals.set(approvalId, {
+        kind: 'toolApproval',
+        toolId,
+        answer: (reject) => resolve(reject ? rejectId : undefined),
+      });
       this.emit?.({
         ...this.nextEvent(),
         kind: 'approval',
@@ -153,13 +286,20 @@ export class AntigravityConversation implements ConversationAdapter {
     });
   }
 
-  private cancelApprovals() {
-    for (const answer of this.approvals.values()) answer(false);
-    this.approvals.clear();
+  private cancelApprovals(toolId?: string) {
+    if (!toolId) this.consults.clear();
+    for (const [id, request] of this.approvals) {
+      if (toolId && request.toolId !== toolId) continue;
+      this.approvals.delete(id);
+      if (request.kind === 'codexPrompt') request.answer(toolId ? undefined : { action: 'cancel' });
+      else request.answer(false);
+      if (toolId) this.emit?.({ ...this.nextEvent(), kind: 'resolved', pendingRequestId: id });
+    }
   }
 
   private endTurn(turnId: string, success = false) {
     if (this.closed || this.turn?.id !== turnId) return;
+    this.advisor?.endTurn();
     const report =
       success &&
       !this.turn.stopping &&
@@ -178,11 +318,55 @@ export class AntigravityConversation implements ConversationAdapter {
     });
   }
 
+  private advisorTurn() {
+    if (
+      !this.emit ||
+      !this.turn ||
+      this.turn.stopping ||
+      this.closed ||
+      this.refreshMcp ||
+      !this.trusted() ||
+      !this.model
+    )
+      return;
+    return {
+      sessionId: this.current.target.sessionId,
+      revision: this.turn.id,
+      model: this.model,
+    };
+  }
+
+  private async loadSession(start: boolean) {
+    const { sessionId } = this.current.target;
+    this.refreshMcp = false;
+    // 同名でURLを変えるとagyが別名を割り当てる。認証用URLと無関係の名前を登録ごとに決める。
+    this.advisorName = this.advisor ? ADVISOR_SERVER + '_' + randomUUID().replaceAll('-', '') : '';
+    const result = await this.acp.request(start ? 'session/new' : 'session/load', {
+      cwd: this.cwd,
+      mcpServers: this.advisor?.acpServers(this.advisorName) ?? [],
+      ...(start ? {} : { sessionId }),
+    });
+    const id = start ? str(result.sessionId) : sessionId;
+    if (!id.trim() || (result.sessionId !== undefined && result.sessionId !== id))
+      throw new Error('会話IDが一致しません。');
+    this.model = str(record(result.models).currentModelId);
+    return id;
+  }
+
+  private loadFailure(error: unknown) {
+    this.dispose();
+    const message = error instanceof Error ? error.message : '';
+    if (message.includes('agy login'))
+      return { ok: false, reason: 'denied', recovery: 'checkPermissions' } as const;
+    const reason = message.includes('タイムアウト') ? 'timeout' : 'failed';
+    return { ok: false, reason, recovery: 'reload' } as const;
+  }
+
   async execute(request: ConversationRequest, emit: Emit): Promise<ConversationResult> {
     const { feature, requestId, target, expectedRevision } = request;
     const base = { feature, requestId, target, revision: this.current.revision };
     const stale = { ...base, ok: false, reason: 'stale', recovery: 'reload' } as const;
-    if (this.closed || this.opening) return stale;
+    if (this.closed || (this.opening && feature !== 'unsubscribe')) return stale;
     const check = prepareConversationRequest(request, this.current, this);
     if (!check.ok) return { ...base, ...check };
     if (!this.trusted()) {
@@ -198,11 +382,42 @@ export class AntigravityConversation implements ConversationAdapter {
       case 'start':
       case 'resume': {
         if (this.emit) return stale;
-        if (this.loaded) {
-          if (request.feature !== 'resume') return stale;
-          this.subscriptionId = randomUUID();
+        const start = request.feature === 'start';
+        if (this.loaded && start) return stale;
+        this.opening = true;
+        try {
+          const closed = () => this.closed || !this.trusted() || !this.pending(requestId);
+          this.advisor = await openAntigravityAdvisor(
+            this.httpMcp,
+            this.cwd,
+            () => this.advisorTurn(),
+            closed,
+            this.budget,
+          );
+          if (closed()) {
+            this.advisor?.dispose();
+            this.advisor = undefined;
+            if (!this.trusted()) this.dispose();
+            return { ...base, ok: false, reason: 'cancelled', recovery: 'reload' };
+          }
+          // 実行中のターンに別の相談先を渡さない。再購読中の設定変更は次の送信前に反映する。
+          if (this.advisor) this.refreshMcp = true;
+          const id =
+            !this.loaded || (this.refreshMcp && !this.turn)
+              ? await this.loadSession(start)
+              : sessionId;
+          if (closed()) {
+            this.dispose();
+            return { ...base, ok: false, reason: 'cancelled', recovery: 'reload' };
+          }
+          this.current = { target: { ...target, sessionId: id }, revision };
           this.emit = emit;
-          this.current = { target: this.current.target, revision };
+          this.loaded = true;
+          this.capabilities.start = 'unsupported';
+          const subscriptionId = randomUUID();
+          this.subscriptionId = subscriptionId;
+          if (start)
+            return { ...success, feature: 'start', data: { sessionId: id, subscriptionId } };
           // COREは本文通知でターンIDを受け取る。最初の本文を待つ間も中断できるようにする。
           const turnId = this.turn?.stopping ? undefined : (this.turn?.id ?? this.unread?.turnId);
           if (turnId) {
@@ -211,45 +426,34 @@ export class AntigravityConversation implements ConversationAdapter {
             emit({ ...this.nextEvent(), kind: 'output', turnId, text });
             if (!this.turn) emit({ ...this.nextEvent(), kind: 'turnEnded', turnId });
           }
-          return { ...success, feature: 'resume', data: { subscriptionId: this.subscriptionId } };
-        }
-        this.opening = true;
-        try {
-          const start = request.feature === 'start';
-          const result = await this.acp.request(start ? 'session/new' : 'session/load', {
-            cwd: this.cwd,
-            mcpServers: [],
-            ...(start ? {} : { sessionId }),
-          });
-          if (this.closed || !this.trusted()) {
-            this.dispose();
-            return { ...base, ok: false, reason: 'cancelled', recovery: 'reload' };
-          }
-          const id = start ? str(result.sessionId) : sessionId;
-          if (!id.trim() || (result.sessionId !== undefined && result.sessionId !== id))
-            throw new Error('会話IDが一致しません。');
-          this.current = { target: { ...target, sessionId: id }, revision };
-          this.emit = emit;
-          this.loaded = true;
-          // 確定済みの行では再開を使う。新規開始は別の一時IDの行で受け付ける。
-          this.capabilities.start = 'unsupported';
-          const subscriptionId = this.subscriptionId;
-          return start
-            ? { ...success, feature: 'start', data: { sessionId: id, subscriptionId } }
-            : { ...success, feature: 'resume', data: { subscriptionId } };
+          return { ...success, feature: 'resume', data: { subscriptionId } };
         } catch (error) {
-          this.dispose();
-          const message = error instanceof Error ? error.message : '';
-          if (message.includes('agy login'))
-            return { ...base, ok: false, reason: 'denied', recovery: 'checkPermissions' };
-          const reason = message.includes('タイムアウト') ? 'timeout' : 'failed';
-          return { ...base, ok: false, reason, recovery: 'reload' };
+          return { ...base, ...this.loadFailure(error) };
         } finally {
           this.opening = false;
         }
       }
       case 'send': {
         if (!this.emit || this.turn || !str(request.payload.text).trim()) return stale;
+        if (this.refreshMcp) {
+          const subscription = this.subscriptionId;
+          this.opening = true;
+          try {
+            await this.loadSession(false);
+            if (
+              this.closed ||
+              !this.trusted() ||
+              !this.pending(requestId) ||
+              !this.emit ||
+              this.subscriptionId !== subscription
+            )
+              return stale;
+          } catch (error) {
+            return { ...base, ...this.loadFailure(error) };
+          } finally {
+            this.opening = false;
+          }
+        }
         const turnId = randomUUID();
         this.transcript.start(request.payload.text);
         this.turn = {
@@ -274,22 +478,35 @@ export class AntigravityConversation implements ConversationAdapter {
           );
         return { ...success, feature: 'send', data: { turnId } };
       }
+      case 'answerPrompt': {
+        const { pendingRequestId, submission } = request.payload;
+        const question = this.approvals.get(pendingRequestId);
+        if (question?.kind !== 'codexPrompt' || !validPromptAnswer(question.prompt, submission))
+          return stale;
+        this.approvals.delete(pendingRequestId);
+        question.answer(buildPromptResponse(question.prompt, submission));
+        break;
+      }
       case 'reject': {
-        const answer = this.approvals.get(request.payload.approvalId);
-        if (!answer) return stale;
+        const approval = this.approvals.get(request.payload.approvalId);
+        if (approval?.kind !== 'toolApproval') return stale;
         this.approvals.delete(request.payload.approvalId);
-        answer(true);
+        approval.answer(true);
         break;
       }
       case 'interrupt':
         if (!this.turn || this.turn.stopping || this.turn.id !== request.payload.turnId)
           return stale;
+        this.advisor?.interrupt();
         this.turn.stopping = true;
         this.cancelApprovals();
         this.acp.cancel(sessionId);
         break;
       case 'unsubscribe':
         if (!this.emit || this.subscriptionId !== request.payload.subscriptionId) return stale;
+        if (this.advisor) this.refreshMcp = true;
+        this.advisor?.dispose();
+        this.advisor = undefined;
         delete this.emit;
         this.cancelApprovals();
         break;
@@ -301,6 +518,7 @@ export class AntigravityConversation implements ConversationAdapter {
   dispose() {
     if (this.closed) return;
     this.closed = true;
+    this.advisor?.dispose();
     this.cancelApprovals();
     try {
       this.onClose();

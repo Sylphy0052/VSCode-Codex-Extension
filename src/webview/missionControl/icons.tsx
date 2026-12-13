@@ -13,6 +13,7 @@ function Svg(props: { label: string; children: JSX.Element | JSX.Element[] }): J
 }
 
 const KIND_PATHS: Record<McPendingKind, JSX.Element[]> = {
+  unclassified: [<path key="a" d="M8 1 15 14H1zM8 5v4M8 11v1" />],
   // 盾（承認）
   toolApproval: [<path key="a" d="M8 1.5 13 3.5v4c0 3.2-2.2 5.6-5 7-2.8-1.4-5-3.8-5-7v-4z" />],
   // 疑問符（質問）

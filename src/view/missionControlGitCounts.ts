@@ -139,7 +139,7 @@ export class GitCountsTracker {
     this.roots.clear();
   }
 
-  observe(sessions: McSession[], folders: readonly string[]): void {
+  observe(sessions: Pick<McSession, 'cwdFull' | 'gitCounts'>[], folders: readonly string[]): void {
     const cwds = [...new Set(sessions.map((s) => s.cwdFull))].sort();
     const signature = JSON.stringify([folders, cwds]);
     if (signature !== this.signature || this.due) {

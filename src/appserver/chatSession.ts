@@ -288,6 +288,8 @@ export class ChatSession {
       config?: CodexConfig | undefined;
       threadConfig?: Record<string, unknown> | undefined;
       permissionProfile?: string;
+      /** 共通画面でAdvisorを使うときに、再開先のIDと実際のモデルを照合する。 */
+      onResumed?: (id: string | undefined, model: string | undefined) => void;
     },
   ): Promise<void> {
     this.update({
@@ -322,6 +324,7 @@ export class ChatSession {
     }
     const process = this.connection.processIdentity;
     const response = await this.connection.request('thread/resume', params);
+    settings?.onResumed?.(readThreadId(response.result), readStartedModel(response.result));
     this.boundProcess = process;
     this.applyThreadSnapshot(threadId, response.result);
     void this.loadAutoCompactLimit(threadId, cwd);

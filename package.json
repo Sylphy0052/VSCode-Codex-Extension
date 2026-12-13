@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1213.14",
+  "version": "2026.1213.22",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -1807,6 +1807,28 @@
           "scope": "resource",
           "markdownDescription": "名前付きのセッションプリセット。コマンド`エージェント: プリセットから新しい会話を開く…`（コマンドパレット・履歴ビューのタイトルバー）から選んで、モデル・承認・サンドボックス・作業ディレクトリをまとめて指定した新しい会話を開ける。\n\n`approvalMode`（Codexの承認方針・Claudeの`permissionMode`）と`sandbox`（Codexのみ）は、拡張機能側の現在の設定（`codex.approvalMode` / `codex.sandbox` / `claude.permissionMode`）より緩い方向へは適用されない。緩める指定は無視し、選択時に警告を出す（ワークフロー定義YAMLのクランプと同じ方針。設計書 §14.56・§16.16）。`model` / `effort`はクランプ対象外で自由に指定できる。\n\n`workingDirectory`はワークスペースフォルダ配下の絶対パスに限る。外を指す値は無視して警告を出し、通常の作業ディレクトリの決め方（マルチルートならQuickPickで選択、単一フォルダならそのフォルダ）へフォールバックする。\n\nプリセット自体は拡張機能の設定より権限を緩められないため、`machine`スコープには固定していない。リポジトリの`.vscode/settings.json`からプリセットを追加できる。プリセットが1件も無いときはコマンドを出さない。"
         },
+        "agent.advisor.enabled": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "通常会話を開くときにAdvisorの相談先を選ぶ。GitHub Copilotのモデルを選んだ会話だけで作業役が相談できる。質問と文脈の外部送信は毎回確認する。設定変更後は会話を開き直す。"
+        },
+        "agent.advisor.limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 3,
+          "scope": "application",
+          "description": "会話を開いてから閉じるまでの相談上限。中断、拒否、時間切れも含む。"
+        },
+        "agent.advisor.timeoutSeconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 300,
+          "default": 60,
+          "scope": "application",
+          "description": "Advisorへの相談1回の待ち時間（秒）。送信確認を含む。"
+        },
         "agent.sessions.messaging": {
           "type": "boolean",
           "default": true,
@@ -2399,7 +2421,8 @@
       {
         "command": "agent.attention.openUnread",
         "key": "ctrl+k ctrl+alt+u",
-        "mac": "cmd+k cmd+alt+u"
+        "mac": "cmd+k cmd+alt+u",
+        "when": "!terminalFocus && !inputFocus && !agent.chatInputFocus"
       },
       {
         "command": "codex.newChat",

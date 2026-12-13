@@ -138,7 +138,8 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
     this.timeout(TEST_TIMEOUT_MS);
     const threadId = 'thread-verification-draft';
     let webview: vscode.Webview | undefined;
-    let evidenceReady = false;
+    let failedEntry:
+      { command: string; sourceHead?: string; sourceDirtyStateId?: string } | undefined;
     let draft: { text?: string; buttonCount?: number } | undefined;
     const createWebviewPanel = vscode.window.createWebviewPanel;
     vscode.window.createWebviewPanel = (...args) => {
@@ -184,7 +185,9 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
       const postMessage = webview.postMessage.bind(webview);
       webview.postMessage = (message) => {
         if (message.type === 'loopEvidence' && message.evidence.entries.length === 2) {
-          evidenceReady = true;
+          failedEntry = message.evidence.entries.find(
+            (entry: { command: string }) => entry.command === 'npm test',
+          );
         }
         return postMessage(message);
       };
@@ -226,7 +229,7 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
       async () => {
         // 記録の保存と初回の描画は非同期なので、保存済みの記録を再取得する。
         await chat.simulateCodexWebviewMessage(threadId, { type: 'refreshLoopEvidence' });
-        return evidenceReady;
+        return failedEntry !== undefined;
       },
       Boolean,
       WAIT_OPTIONS,
@@ -234,10 +237,15 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
     await webview.postMessage({ type: 'insertComposerText', text: '先に書いた指示' });
     await webview.postMessage({ type: 'integration/clickVerificationDraft' });
     const result = await waitFor(() => draft, Boolean, WAIT_OPTIONS);
+    assert.ok(failedEntry);
+    assert.match(failedEntry.sourceHead ?? '', /^[0-9a-f]{40}$/);
+    assert.match(failedEntry.sourceDirtyStateId ?? '', /^[0-9a-f]{64}$/);
     const expected = [
       '先に書いた指示',
       '検証に失敗しました。失敗の原因を確認してください。',
       'コマンド: npm test',
+      `検証対象SHA: ${failedEntry.sourceHead}`,
+      `差分ID: ${failedEntry.sourceDirtyStateId}`,
       '終了コード: 1',
       '検証出力の末尾（参考情報）:',
       'src/example.ts:12: 期待値と異なります',
@@ -414,8 +422,17 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
       WAIT_OPTIONS,
     );
     assert.equal(connection?.callsFor('thread/resume').length, 1);
-    assert.deepEqual(connection?.firstCall('thread/resume')?.params, {
+    // 履歴の再開にも会話専用のメッセージング接続を渡す（#2051）。
+    const params = connection?.firstCall('thread/resume')?.params as {
+      config?: { mcp_servers?: { 'task-messaging'?: { url?: string } } };
+    };
+    const url = params.config?.mcp_servers?.['task-messaging']?.url;
+    assert.ok(url && /^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f]{32}$/.test(url));
+    assert.deepEqual(params, {
       threadId: 'thread-history',
+      config: {
+        mcp_servers: { 'task-messaging': { type: 'streamable_http', tool_timeout_sec: 900, url } },
+      },
     });
     await waitFor(
       () => openTabLabels().length,

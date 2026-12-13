@@ -1,3 +1,4 @@
+import { trackWebviewInputFocus } from './chatInputFocus';
 import type { SessionEndpoint } from './sessionOpening';
 import { turnUsageRefFor } from '../provider/turnUsage';
 import { randomUUID } from 'node:crypto';
@@ -59,7 +60,12 @@ import { buildEndSummaryMaterial, EndSummaryRunner, type EndSummaryDisplay } fro
 import { playNotificationSound } from './notificationSound';
 import { judgeOrdinaryChatCloseHint, ordinaryChatCloseHintMaterial } from './ordinaryChatCloseHint';
 import { SessionPurposeRunner } from './sessionPurpose';
-import { ALREADY_ANSWERED_MESSAGE, validateAskUserQuestionAnswers } from './pendingItem';
+import {
+  ALREADY_ANSWERED_MESSAGE,
+  validateAskUserQuestionAnswers,
+  promptDetail,
+  promptAnswerBlockedReason,
+} from './pendingItem';
 import type { Attachment, AttachmentBox, AttachmentInput } from '../provider/attachments';
 import type { SlashCommand } from '../provider/slashCommands';
 import type {
@@ -656,45 +662,7 @@ function describePendingApprovals(
         : undefined,
   }));
   // Codexの問い合わせ（Issue #2135）。伏せ字の値は共有ディレクトリを通さない
-  const prompts = state.prompts.map((prompt): SessionApprovalDetail => ({
-    requestId: String(prompt.requestId),
-    kind: 'codexPrompt',
-    title: prompt.title,
-    detail: [prompt.source === '' ? '' : `出どころ: ${prompt.source}`, prompt.message]
-      .concat(prompt.url === undefined ? [] : [`URL: ${prompt.url}`])
-      .filter((line) => line !== '')
-      .join('\n'),
-    paths: [],
-    decidable: false,
-    answer: 'text',
-    fields: prompt.fields.map((f) => ({
-      id: f.id,
-      label: f.label,
-      description: f.description,
-      options: f.options.map((o) => ({ value: o.value, label: o.label })),
-      multiple: f.multiple,
-      allowOther: f.allowOther,
-      required: f.required,
-    })),
-    answerBlockedReason: promptAnswerBlockedReason(prompt),
-  }));
-  return [...approvals, ...prompts];
-}
-
-/**
- * 統括ページから答えさせない問い合わせの理由（Issue #2135）。答えてよければ`undefined`。
- *
- * 伏せ字の欄の値を要求ファイル（共有ディレクトリ）へ書かせない。真偽値・数値の欄は
- * 統括ページに入力部品が無いため、タブ側で答えさせる。
- */
-function promptAnswerBlockedReason(prompt: PendingPrompt): string | undefined {
-  if (prompt.fields.some((f) => f.secret)) {
-    return '伏せ字の入力欄があるため、会話のタブ側で答えてください';
-  }
-  if (prompt.fields.some((f) => f.input !== 'text')) {
-    return '数値・真偽値の入力欄があるため、会話のタブ側で答えてください';
-  }
-  return undefined;
+  return [...approvals, ...state.prompts.map(promptDetail)];
 }
 
 function readApprovalPaths(state: Pick<ChatState, 'items'>, approval: PendingApproval): string[] {
@@ -1653,6 +1621,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       entry.cwd ?? 'workspace',
       () => entry.session.threadId,
     );
+    trackWebviewInputFocus(panel);
     trackChatPanel(panel);
     if (panel.visible) {
       entry.lastKnownViewColumn = panel.viewColumn;
