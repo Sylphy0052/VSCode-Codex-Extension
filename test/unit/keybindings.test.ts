@@ -36,6 +36,15 @@ describe('既定のキーバインド（contributes.keybindings、issue #289）'
     expect(unknown).toEqual([]);
   });
 
+  it('未読通知への移動はターミナル、通常の入力欄、会話の入力欄を除外する', () => {
+    const binding = keybindings.find((k) => k.command === 'agent.attention.openUnread');
+    expect(binding?.when?.split(/\s*&&\s*/).sort()).toEqual([
+      '!agent.chatInputFocus',
+      '!inputFocus',
+      '!terminalFocus',
+    ]);
+  });
+
   it('when句が空でない', () => {
     const missingWhen = keybindings.filter((k) => (k.when ?? '').trim().length === 0);
     expect(missingWhen).toEqual([]);

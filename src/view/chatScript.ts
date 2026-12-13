@@ -1,3 +1,4 @@
+import { CHAT_INPUT_FOCUS_SOURCE } from './chatInputFocusScript';
 import type { ProviderId } from '../provider/id';
 import { COMPLETION_EVIDENCE_SOURCE } from './completionEvidenceScript';
 import { HIGHLIGHT_SOURCE } from './highlight';
@@ -49,6 +50,7 @@ export function chatScript(
 ): string {
   return `
   const vscode = acquireVsCodeApi();
+  ${CHAT_INPUT_FOCUS_SOURCE}
   const el = (id) => document.getElementById(id);
   const RESTORE_HIDDEN_VIEW = ${restoreHiddenView};
   function saveComposerDraft() {

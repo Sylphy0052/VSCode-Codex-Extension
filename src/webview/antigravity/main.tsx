@@ -1,3 +1,4 @@
+import { observeChatInputFocus } from '../../view/chatInputFocusScript';
 import { render } from 'preact';
 import { useState, useRef, useEffect } from 'preact/hooks';
 import {
@@ -19,6 +20,7 @@ declare function acquireVsCodeApi(): {
   setState(state: unknown): void;
 };
 const api = acquireVsCodeApi();
+observeChatInputFocus(document, window, api);
 function post(type: string, fields: Record<string, unknown> = {}) {
   api.postMessage({ type, ...fields });
 }

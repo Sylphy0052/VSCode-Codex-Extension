@@ -1,3 +1,4 @@
+import { trackChatInputFocus } from './chatInputFocus';
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConversationTarget } from '../provider/conversation';
@@ -280,6 +281,7 @@ export class MissionControlViewManager implements vscode.Disposable {
 
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
+    trackChatInputFocus(panel);
     let wasVisible = panel.visible;
     panel.webview.html = renderMissionControlHtml(
       panel.webview,

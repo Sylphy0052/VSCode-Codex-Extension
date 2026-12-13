@@ -1,3 +1,4 @@
+import { CHAT_INPUT_FOCUS_SOURCE } from './chatInputFocusScript';
 import { COMPLETION_EVIDENCE_SOURCE } from './completionEvidenceScript';
 import { GRAPH_SVG_SOURCE } from './graphSvgScript';
 
@@ -16,6 +17,7 @@ import { GRAPH_SVG_SOURCE } from './graphSvgScript';
 export function workflowScript(): string {
   return `
   const vscode = acquireVsCodeApi();
+  ${CHAT_INPUT_FOCUS_SOURCE}
   ${COMPLETION_EVIDENCE_SOURCE}
   ${GRAPH_SVG_SOURCE}
   const el = (id) => document.getElementById(id);
