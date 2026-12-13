@@ -156,8 +156,8 @@ function* noteEntries(result: string, format: NoteFormat, savedExamples?: readon
   for (const [index, raw] of result.split('\n').entries()) {
     // formatTaskResultDetailLinesの見出しと箇条書き。外部由来の指摘は本文のまま扱う。
     if (format === 'run' && raw.startsWith('    ')) {
-      const heading = /^    (残った指摘|未実測の場面):\s*$/u.exec(raw);
-      const value = /^      - (.+)$/u.exec(raw)?.[1]?.trim();
+      const heading = /^ {4}(残った指摘|未実測の場面):\s*$/u.exec(raw);
+      const value = /^ {6}- (.+)$/u.exec(raw)?.[1]?.trim();
       if (heading) section = heading[1] ?? '';
       else if (value && (section === '残った指摘' || section === '未実測の場面'))
         yield { index, section, value };

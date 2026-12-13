@@ -17,7 +17,7 @@ import { cleanReportText as clean } from './htmlReportRedact';
 
 interface Change {
   // 旧形式はYAMLのブロック記号だけが伏せ字になり、本文が残っている場合がある。
-  maskedBlocks?: boolean;
+  redactionVersion?: 1;
   queuedAt?: number;
   events: readonly ReportEvent[];
   summary: string;
@@ -71,7 +71,7 @@ function restoreEvents(source: Source | undefined): ReportEvent[] {
   let count = 0;
   const recovered: ReportEvent[] = [];
   const events = source.events.map((event) => {
-    const cleaned = cleanEvent(event, !source.maskedBlocks);
+    const cleaned = cleanEvent(event, source.redactionVersion === undefined);
     if (cleaned.runQuestions) {
       cleaned.questionStart = event.questionStart ?? count + 1;
       count += cleaned.runQuestions.length;
@@ -186,7 +186,7 @@ function isChange(value: unknown): value is Change {
   return (
     !!value &&
     typeof value === 'object' &&
-    (!('maskedBlocks' in value) || typeof value.maskedBlocks === 'boolean') &&
+    (!('redactionVersion' in value) || value.redactionVersion === 1) &&
     (!('queuedAt' in value) || Number.isSafeInteger(value.queuedAt)) &&
     'summary' in value &&
     typeof value.summary === 'string' &&
@@ -369,7 +369,7 @@ export class HtmlReports {
           this.pending.push({
             id: chat ? 'session:' + key : key,
             change: {
-              maskedBlocks: true,
+              redactionVersion: 1,
               queuedAt: this.lastQueuedAt,
               events: change.events.map((event) => cleanEvent(event, false)),
               summary: clean(change.summary),
@@ -443,16 +443,16 @@ export class HtmlReports {
     const events = restoreEvents(source);
     const ids = new Set(events.map((e) => e.id));
     let latest = events.reduce<ReportEvent | undefined>(latestEvent, undefined);
-    let summary = clean(source?.summary ?? '', Infinity, !source?.maskedBlocks);
+    let summary = clean(source?.summary ?? '', Infinity, source?.redactionVersion === undefined);
     let added = false;
     for (const change of changes) {
       for (const event of change.events) {
         if (ids.has(event.id)) continue;
-        events.push(cleanEvent(event, !change.maskedBlocks));
+        events.push(cleanEvent(event, change.redactionVersion === undefined));
         ids.add(event.id);
         added = true;
         if (latestEvent(latest, event) === event) {
-          summary = clean(change.summary, Infinity, !change.maskedBlocks);
+          summary = clean(change.summary, Infinity, change.redactionVersion === undefined);
           latest = event;
         }
       }
@@ -462,7 +462,7 @@ export class HtmlReports {
       !pending &&
       changes.length &&
       !added &&
-      source?.maskedBlocks &&
+      source?.redactionVersion === 1 &&
       previous === source.prepared
     ) {
       await saved();
@@ -471,7 +471,7 @@ export class HtmlReports {
     if (epoch !== this.epoch || !this.enabled()) return;
     const generation = source?.generation ?? randomUUID();
     const next: Source = {
-      maskedBlocks: true,
+      redactionVersion: 1,
       events,
       summary,
       previous,
