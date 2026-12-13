@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { latestEvent, renderReport, type ReportEvent } from './htmlReportRender';
+import { latestEvent, questionLines, renderReport, type ReportEvent } from './htmlReportRender';
 import { withFileLock } from './util/keyedStateFile';
 import { SerialQueue } from './orchestrator/serialQueue';
 import { PRIVATE_KEY_PATTERN, REDACTION_MARK, redactCredentials } from './secondOpinion/redact';
@@ -145,8 +145,12 @@ function clean(value: string, limit: number): string {
   return text.length > limit ? text.slice(0, limit) + '…（後略）' : text;
 }
 
-function cleanEvent(event: ReportEvent): ReportEvent {
-  return { ...event, title: clean(event.title, Infinity), result: clean(event.result, Infinity) };
+function cleanEvent(event: ReportEvent, published = false): ReportEvent {
+  const result = clean(event.result, Infinity);
+  const lines = published
+    ? (event.questionLines ?? questionLines(event.result, true))
+    : questionLines(result);
+  return { ...event, title: clean(event.title, Infinity), result, questionLines: lines };
 }
 
 class ReportError extends Error {}
@@ -206,6 +210,12 @@ function isReportEvent(value: unknown): value is ReportEvent {
   const event = value as Partial<ReportEvent>;
   return (
     [event.id, event.title, event.result, event.at].every((s) => typeof s === 'string') &&
+    (event.questionLines === undefined ||
+      (Array.isArray(event.questionLines) &&
+        event.questionLines.every(
+          (line, i, lines) =>
+            Number.isSafeInteger(line) && line >= 0 && line > (lines[i - 1] ?? -1),
+        ))) &&
     (event.doneCount === undefined ||
       (Number.isSafeInteger(event.doneCount) && event.doneCount >= 0)) &&
     (event.runFinished === undefined || typeof event.runFinished === 'boolean') &&
