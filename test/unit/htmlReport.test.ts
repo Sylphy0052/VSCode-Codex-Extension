@@ -411,3 +411,40 @@ it('Tokenizerは見出しとして残し、代入と複合キーは伏せる', (
   expect(cleanReportText(body)).toBe(body);
   expect(cleanReportText('Tokenizer=架空値\n## CLIENT_SECRET\n架空値')).not.toContain('架空値');
 });
+
+it('見出しだけの装飾を外し、本文の演算子を保持する', () => {
+  const tasks = [
+    { id: 'A', result: '**残課題** 2**3' },
+    { id: 'B', result: '解決済み｜23' },
+  ];
+  expect(recordNotes(tasks).pending[0]?.text).toBe('残課題｜2**3');
+  expect(
+    recordNotes([...tasks, { id: 'C', result: '**解決済み：** 2**3' }]).decisions[0]?.refs,
+  ).toEqual(['A', 'C']);
+});
+it('抜粋と完全な候補が競合した場合は番号でのみ解決する', () => {
+  const tasks = [
+    { id: 'A', result: '残課題｜再…（後略）' },
+    { id: 'B', result: '残課題｜再確認' },
+    { id: 'C', result: '解決済み｜再確認' },
+  ];
+  expect(recordNotes(tasks).pending).toHaveLength(2);
+  expect(recordNotes([...tasks, { id: 'D', result: '解決済み｜Q02' }]).decisions[0]?.refs).toEqual([
+    'B',
+    'D',
+  ]);
+});
+it('6000文字を超えた末尾の違いは自動解決の根拠にしない', async () => {
+  configureHtmlReports(reports);
+  const chat = { provider: 'codex', sessionId: 's', request: '' };
+  for (const [turnId, heading, tail] of [
+    ['1', '残課題｜', '甲'],
+    ['2', '解決済み｜', '乙'],
+  ] as const) {
+    reportChat({ ...chat, turnId, response: heading + '長'.repeat(6000 - heading.length) + tail });
+  }
+  const id = await reports.session('codex', 's');
+  const { events } = JSON.parse(await readFile(join(dir, id, 'pending.json'), 'utf8'));
+  expect(events[0].incompleteLines).toEqual([0]);
+  expect(recordNotes(events).pending).toHaveLength(1);
+});

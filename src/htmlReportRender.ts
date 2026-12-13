@@ -184,8 +184,9 @@ function* noteEntries(result: string, format: NoteFormat, savedExamples?: readon
     const line = raw
       .trim()
       .replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+/u, '')
-      .replace(/^\*\*([^*]+)\*\*\s+(?![：:｜])/u, '$1｜')
-      .replaceAll('**', '');
+      .replace(/^\*\*([^*：:｜]+)([：:｜])\*\*\s*/u, '$1$2')
+      .replace(/^\*\*([^*：:｜]+)\*\*\s*(?=[：:｜]|$)/u, '$1')
+      .replace(/^\*\*([^*：:｜]+)\*\*\s+/u, '$1｜');
     const resolution = /^(?:解決済み?|解決|対応済み?)[：:｜]\s*(.+)$/u.exec(line)?.[1]?.trim();
     if (format === 'chat' && resolution) {
       section = '';
@@ -245,8 +246,11 @@ export function recordNotes(
   const pending: Note[] = [];
   const decisions: Note[] = [];
   const resolved = new Map<string, string>();
+  const incomplete = new Map<string, string>();
+  const omitted = /<MASKED>|［認証情報を含む可能性があるため省略］|…（後略）/u;
   let questionCount = 0;
   for (const task of tasks) {
+    const changed = new Set(task.incompleteLines);
     const questions = format === 'run' ? task.runQuestions : undefined;
     const lines = questions
       ? []
@@ -265,7 +269,13 @@ export function recordNotes(
       if (section === '解決') {
         const byId = /^Q\d+$/u.test(value);
         // 伏せ字で同じ文になった異なる課題は、番号を指定した場合だけ閉じる。
-        if (!byId && /<MASKED>|［認証情報を含む可能性があるため省略］/u.test(value)) continue;
+        if (changed.has(index) || omitted.test(value)) continue;
+        // 本文が途中までしか残っていない未解決の候補も、一意性の判定に含める。
+        if (
+          !byId &&
+          [...incomplete].some(([id, prefix]) => !resolved.has(id) && value.startsWith(prefix))
+        )
+          continue;
         const matches = pending.filter(
           (note) =>
             !resolved.has(note.id) &&
@@ -292,8 +302,13 @@ export function recordNotes(
       if (section.startsWith('前提')) add(premises, 'P');
       else if (section === '制約') add(constraints, 'C');
       else if (/^(?:判断|決定|review)/u.test(section)) add(decisions, 'E');
-      else if (numbers.has(index) && isQuestion(section, value))
+      else if (numbers.has(index) && isQuestion(section, value)) {
         add(pending, 'Q', numbers.get(index));
+        if (changed.has(index) || omitted.test(value)) {
+          const note = pending.at(-1);
+          if (note) incomplete.set(note.id, value.split(omitted, 1)[0] ?? '');
+        }
+      }
     }
   }
   // 解決後もQ番号を変えず、元の結果と解決宣言の双方から経緯を辿れるようにする。
