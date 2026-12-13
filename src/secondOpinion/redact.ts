@@ -142,6 +142,10 @@ const authorization: RedactionRule = {
     looksLikeRealSecret(value) ? `${scheme} ${REDACTION_MARK}` : all,
 };
 
+// HTML報告で複数行の値を伏せるときも、代入と同じ複合キーを認識する。
+export const CREDENTIAL_KEY_PATTERN =
+  /[A-Za-z0-9_-]*(?:api[-_]?key|secret|token|password|passwd|pwd|access[-_]?key|client[-_]?secret|private[-_]?key|credentials?)[A-Za-z0-9_-]*/i;
+
 export const PRIVATE_KEY_PATTERN =
   /-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----/g;
 
@@ -193,8 +197,10 @@ const rules = (forReport: boolean): readonly RedactionRule[] => [
     // `redactCredentials` は未参加のキャプチャ（undefined）を落として渡すので、枝ごとに
     // 引数の並びが変わらないよう、閉じが無い枝では空文字を捕捉する `()` を置く
     name: '認証情報の代入',
-    pattern:
-      /(['"`]?)\b([A-Za-z0-9_-]*(?:api[-_]?key|secret|token|password|passwd|pwd|access[-_]?key|client[-_]?secret|private[-_]?key|credentials?)[A-Za-z0-9_-]*)\1(\s*[:=]\s*)(?:(['"`])((?:(?!\4)[^\\\r\n]|\\.)*)(\4)|(['"`]?)([^\s'"`,;)\]}]+)())/gi,
+    pattern: new RegExp(
+      String.raw`(['"\x60]?)\b(${CREDENTIAL_KEY_PATTERN.source})\1(\s*[:=]\s*)(?:(['"\x60])((?:(?!\4)[^\\\r\n]|\\.)*)(\4)|(['"\x60]?)([^\s'"\x60,;)\]}]+)())`,
+      'gi',
+    ),
     replace: (all, keyQuote, key, sep, openQuote, value, closeQuote) =>
       forReport || looksLikeAssignedSecret(value, openQuote !== '')
         ? `${keyQuote}${key}${keyQuote}${sep}${openQuote}${REDACTION_MARK}${closeQuote}`
