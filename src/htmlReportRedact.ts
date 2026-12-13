@@ -115,20 +115,39 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     const masked = /^(?:<MASKED>|［認証情報を含む可能性があるため省略］)/u.test(tail);
     if (masked && !legacy) continue;
     const prefix = /^(?:[ \t]*>[ \t]?)+/u.exec(line)?.[0] ?? '';
-    const indent = line.slice(prefix.length).search(/\S/u);
+    const indent = /^\s*/u.exec(line.slice(prefix.length))?.[0] ?? '';
     while (i + 1 < lines.length) {
       const next = lines[i + 1] ?? '';
       const content = next.startsWith(prefix) ? next.slice(prefix.length) : next;
       const blank = prefix ? !unquote(next) : !content.trim();
       // 旧版はブロック記号が消えている。空行を挟んでも保護し、独立した報告見出しは残す。
-      if (!block && tail && !tail.startsWith('#') && reportHeading.test(content)) break;
-      if (!blank && content.search(/\S/u) <= indent) break;
+      if (!block && !tail.startsWith('#') && reportHeading.test(content)) break;
+      // 空白とタブを文字数で比較しない。親と同じか、親の字下げの途中まで
+      // 一致する行だけで終了し、幅を判定できない混在行は値の続きとして伏せる。
+      const nextIndent = /^\s*/u.exec(content)?.[0] ?? '';
+      if (!blank && indent.startsWith(nextIndent)) break;
       i++;
       if (block) lines[i] = '';
       else continuations.add(i);
     }
   }
   for (const index of quoted) lines[index] = REDACTION_MARK;
+  // 見出しの次に引用符も字下げもない値が続く場合は、段落単位で扱う。
+  // 次の資格情報欄は元の行を残して、後段でその欄の範囲も判定する。
+  function maskValueParagraph(start: number) {
+    for (let j = start + 1; j < lines.length; j++) {
+      const row = unquote(lines[j] ?? '');
+      if (
+        !row ||
+        label.test(row) ||
+        reportHeading.test(row) ||
+        /^(?:#{1,6}\s|`{3,}|~{3,}|[\w.-]+:\s)/u.test(row)
+      )
+        break;
+      continuations.add(j);
+    }
+  }
+
   // 表を先に処理する。「認証情報：」の直後でも、列見出しを消す前に値を伏せる。
   const tables = new Set<number>();
   for (let i = 0; i + 1 < lines.length; i++) {
@@ -181,6 +200,7 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     }
     i++;
     lines[i] = '';
+    if (!fence && !nested && !quoted.has(i)) maskValueParagraph(i);
     if (!fence && /cookie/iu.test(nested ? nested[0] : match[0])) maskCookieContinuation(i);
     if (fence) {
       while (i + 1 < lines.length) {
