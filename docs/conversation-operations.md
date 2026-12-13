@@ -102,6 +102,8 @@ Codex 0.177.3とAntigravity 1.5.30のどちらも、#2391の同時保留を再�
 
 拡張のstdio受信は個別のサーバー要求を非同期に処理する。アダプターは会話操作の処理中に届いた要求をその操作の完了まで保留することがある。有効なthread・turnに対して、質問と承認の応答待ちは別々に登録できる。[stdio受信](../src/appserver/connection.ts#L258)、[アダプター](../src/codex/conversationAdapter.ts#L601)、[応答待ちの登録](../src/appserver/chatSession.ts#L1043)
 
+[#2481の追加計測](investigations/2481-codex-live.md)では、質問を先に依頼すると承認だけが届き、承認を先に依頼すると質問への回答から51.884ms後に承認が届いた。
+
 #### Antigravity 1.5.30
 
 `agy acp`の初期化で`clientCapabilities.elicitation.form`を通知した接続に、`elicitation/create`が届いた。ACPの許可要求は`session/request_permission`で、該当ツールは許可が出るまで開始できない。公開仕様からは、別ツールのフォームを先に出せるか、フォーム回答待ちの間に別ツールの許可を求められるかは確定できない。前回のトレースに、同じターンで承認が質問より先に届いた例は見つからなかった。受信の順序は分かったが、モデルの呼び出し順とCLI内部の待ちを判別できる記録はない。[AntigravityのACP接続](https://antigravity.google/docs/ide/extensions/acp/)、[ACPのツール許可要求](https://agentclientprotocol.com/protocol/v1/tool-calls#requesting-permission)
