@@ -55,3 +55,28 @@ npm test -- test/unit/{conversationOperations,sessionMessaging,sessionStore,clau
 拡張2026.1213.3のCOREと、#2451のCodex接続（`71e93f97`）を模擬サーバーにつないだ。修正前（`f9e508ea`）は、開始応答の前に別行に移ると元の登録が`new-1`・版0のまま残り、再開は`stale`になった。
 
 修正後は、別行で応答を待つ、応答前に元の行へ戻る、戻ってもう一度開始を求める、の3通りを確認した。いずれも元の購読を1回解除し、確定ID`A`・版1で再開して版2になった。模擬アダプターで再読込と選択解除も確認した。どちらも遅れて開通した購読を1回解除し、画面と登録に応答を適用しなかった。
+
+## 会話行の質問と承認待ち（F042、#2391）
+
+「質問」「承認待ち」を選ぶと、その会話で選んだ種類のうち最も古い未処理項目を開く。[件数の集計](../src/provider/pendingByKind.ts)では、会話と種別が同じ要求IDを重複して数えない。Claude Codeは通常タブの保留一覧、CodexとAntigravityは[購読中の接続](../src/view/missionControlConversations.ts)で選択時に照合する。
+
+### PC版VS Codeでの実機記録
+
+2026-12-13の実行回`3f17c202`で、拡張2026.1213.12（`3990ca08`）をLinux版VS Code 1.150.0の拡張開発ホストで動かした。Xvfb上でPlaywrightを使って会話行を操作し、画面の件数とCLIの送受信順を照合した。以下のIDは同じ接続内で要求を区別するためのハッシュの先頭9桁。
+
+- **Claude Code 2.1.346**（`parallel.trace`）はReadを要確認に設定した。Read（`f4f2f4792`）とAskUserQuestion（`121eb259f`）が同じ行に各1件ある状態で質問だけに回答した。応答は後者だけで、承認待ち1件が残った。
+- **Codex 0.177.3**（`parallel.trace`）は検証プロセスで`default_mode_request_user_input`を有効にし、`gpt-5.6-luna`を指定した。`item/tool/requestUserInput`（`5feceb66f`）に回答した24ms後に`item/commandExecution/requestApproval`（`6b86b273f`）が届いた。承認待ちを選んで拒否し、残りは0件になった。既定モデルで試したときは構造化質問が届かなかった。
+- **Antigravity 1.5.30**（`final.trace`）はACPのフォームに対応する接続で、`elicitation/create`（`6b86b273f`）に回答した23ms後に`session/request_permission`（`d4735e3a2`）が届いた。承認待ちを選んで拒否し、残りは0件になった。
+
+別画面で回答し、解決通知後、一覧の再描画前に質問を各1回選び直した。3接続とも古い回答欄の再表示は0回、更新後の質問は0件だった（`alternate.log`、`alternate.trace`）。Claude Codeは通常タブを使った。CodexとAntigravityは検証用の別ウィンドウから中継を通して実CLIの同じ要求に回答した。別のVS Codeプロセスからの回答は未確認。
+
+### 模擬結合の記録
+
+実行回`61369c37`では、CodexとAntigravityの各接続処理に、同一会話の質問（ID 0）と承認（ID 1）を応答前に2回ずつ届けた。COREで集計し、JSDOMで[会話行](../src/webview/missionControl/app.tsx)の質問を開いて回答した。
+
+1. 質問1件・承認待ち1件から、ID 0だけに1回回答した。承認待ち1件が残り、同じ承認を選べた。重複通知で件数は増えなかった。
+2. 回答前の一覧を強制的に再送すると質問件数は一時的に戻った。その質問を選び直すと古い回答欄を開かず、承認待ち1件に更新した（`combined-reselect.log`）。
+3. 自画面で回答、別経路で解決、中断の3通りを各接続で確認した。別会話、別窓、旧世代、旧購読、古い版、重複、解決・取消後の遅延回答による誤適用は0件だった（`contract.log`）。
+4. [共有一覧の読み取り](../src/view/pendingItem.ts)では3形式とも2件中2件を取り込んだ（`replay.log`）。Antigravity形式の共有ファイルを使った実行回`3f17c202`の模擬でも、同じ会話ID・要求IDの2窓に各1件ずつ質問と承認が表示され、質問を除いた窓だけ承認1件になった（`final.log`）。
+
+CodexとAntigravityの実機では、回答前に両要求がそろう条件を確認できていない。両方が届く版または手順で、回答前後の行と要求IDを再確認するまで#2391をOpenで残す。

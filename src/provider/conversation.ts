@@ -51,11 +51,12 @@ export type ConversationFailure = { ok: false } & (
   | { reason: 'stale' | 'cancelled' | 'timeout' | 'failed'; recovery: 'reload' }
 );
 
-export type ConversationResult<F extends ConversationFeature = ConversationFeature> = {
-  [K in F]: ConversationState & { feature: K; requestId: string } & (
-      { ok: true; data: ConversationOperations[K]['data'] } | ConversationFailure
+// 成功時だけ操作ごとにdataが異なる。失敗理由と復旧方法は全操作で共通。
+export type ConversationResult<F extends ConversationFeature = ConversationFeature> =
+  ConversationState & { requestId: string } & (
+      | { [K in F]: { feature: K; ok: true; data: ConversationOperations[K]['data'] } }[F]
+      | ({ feature: F } & ConversationFailure)
     );
-}[F];
 
 /** 各接続処理でCLIの通知を変換する。購読はunsubscribeまで有効。 */
 export type ConversationEventBody =
