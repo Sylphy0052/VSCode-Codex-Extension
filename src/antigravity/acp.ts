@@ -67,6 +67,8 @@ export async function cliModels(file: string, cwd: string, signal: AbortSignal) 
 
 interface Events {
   update(params: Fields): void;
+  question?(params: Fields): Promise<unknown>;
+  duplicate?(requestId: string | number): void;
   permission(params: Fields, requestId: string | number): Promise<string | undefined>;
   closed(reason: string): void;
 }
@@ -78,6 +80,7 @@ export class Acp {
   private sequence = 0;
   private closed = false;
   private readonly prompts = new Set<number>();
+  private readonly received = new Set<number | string>();
 
   get running(): boolean {
     return (
@@ -135,7 +138,20 @@ export class Acp {
       if (typeof id === 'number') this.pending.get(id)?.(msg);
     } else if (id === undefined) {
       if (method === 'session/update') this.events.update(record(params));
+    } else if (this.received.has(id)) {
+      this.events.duplicate?.(id);
+      return;
+    } else if (method === 'elicitation/create' && this.events.question) {
+      this.received.add(id);
+      void this.events.question(record(params)).then(
+        (result) => {
+          // 他の画面が解決済みの操作には二重に応答しない。
+          if (result !== undefined) this.write(encodeResponse(id, result));
+        },
+        () => this.write(encodeErrorResponse(id, 'Unable to answer question')),
+      );
     } else if (method === 'session/request_permission') {
+      if (this.events.question) this.received.add(id);
       const answer = (optionId?: string) =>
         this.write(
           encodeResponse(id, {
@@ -178,7 +194,7 @@ export class Acp {
   async initialize() {
     const result = await this.request('initialize', {
       protocolVersion: 1,
-      clientCapabilities: {},
+      clientCapabilities: this.events.question ? { elicitation: { form: {} } } : {},
       clientInfo: { name: 'agent-sessions', version: '1' },
     });
     if (result.protocolVersion !== 1) throw new Error('対応していないACPバージョンです。');

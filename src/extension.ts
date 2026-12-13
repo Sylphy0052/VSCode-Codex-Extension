@@ -9,6 +9,8 @@ import { AccountAutoSwitcher } from './claude/accountAutoSwitch';
 import { effectivePct } from './claude/accountPolicy';
 import { ClaudeAccountStore } from './claude/accountStore';
 import { StandbyUsageProbe } from './claude/standbyUsageProbe';
+import { extractClaudeDefaults } from './claude/settingsJson';
+import { extractDefaults } from './codex/configToml';
 import { ClaudeAgentProbe } from './claude/agentProbe';
 import { ClaudeAuthActions } from './claude/authActions';
 import { ClaudeAuthProbe } from './claude/authProbe';
@@ -167,10 +169,8 @@ import type { AgentProvider } from './provider/types';
 import { createLogger, type Logger } from './log';
 import { configureHeadlessCliLog, configureHeadlessCliSharedDir } from './loop/headlessCli';
 import {
-  buildEffectivePresetConfig,
   buildSessionPresetQuickPickLabel,
   resolveWorkingDirectory,
-  type PresetSafetyBaseline,
   type SessionPreset,
 } from './sessionPresets';
 import { nodeCommandRunner as nodeAccountCommandRunner } from './process/commandRunner';
@@ -304,7 +304,11 @@ import {
   SessionCatalog,
 } from './view/sessionCatalog';
 import type { McLifecycleOp, McProvider } from './webview/missionControl/protocol';
-import type { EffectiveLaunchSettings } from './view/missionControlLaunchOptions';
+import {
+  previewPreset,
+  type LaunchCatalog,
+  type EffectiveLaunchSettings,
+} from './view/missionControlLaunchOptions';
 import { setupTaskRun, type SupersededSessionHolder } from './view/taskRunSetup';
 import { createRestoredTaskPanelHold } from './orchestrator/restoredTaskPanelHold';
 import type { TaskRunPendingPort } from './view/taskRunPending';
@@ -1271,14 +1275,32 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // Issue #1165）を横断表示する。ここでは状態を保存・更新しないため、元の画面で解決すれば
   // 次の更新で自然に消える。
   const reviewFeedbackStore = new ReviewFeedbackStore(context.workspaceState);
+  // 待ち項目（Issue #2135）を最初に見た時刻。状態側に発生時刻が無いため、ここで覚える
+  const pendingFirstSeen = new PendingFirstSeen();
+  const attentionChats = (provider: 'codex' | 'claude') => {
+    const manager = provider === 'codex' ? chat : claudeChat;
+    return manager.managedSessions().map((session) => {
+      const state = manager.getChatState(session.threadId);
+      const pending =
+        state === undefined
+          ? undefined
+          : buildChatPendingItems(
+              state,
+              {
+                windowId,
+                provider,
+                threadId: session.threadId,
+                cwd: session.cwd,
+                handoffPending: false,
+              },
+              pendingFirstSeen,
+            );
+      return { ...session, provider, pending };
+    });
+  };
   const attention = new AttentionIndexProvider(() =>
     buildAttentionItems(
-      [
-        ...chat.managedSessions().map((session) => ({ ...session, provider: 'codex' as const })),
-        ...claudeChat
-          .managedSessions()
-          .map((session) => ({ ...session, provider: 'claude' as const })),
-      ],
+      [...attentionChats('codex'), ...attentionChats('claude')],
       workflowRunner.listLive().flatMap((run) => {
         const snapshot = workflowRunner.getSnapshot(run.runId);
         return snapshot === undefined ? [] : [snapshot];
@@ -1730,8 +1752,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const sessionHubRootDir = sessionHubRoot(context.globalStorageUri.fsPath);
   // 共有ファイルへ出す項目はここで明示的に選ぶ。`...session`のままだと
   // `ManagedChatSession`へ項目が増えるたびに、意図しない値が共有ファイルへ流れ出す
-  // 待ち項目（Issue #2135）を最初に見た時刻。状態側に発生時刻が無いため、ここで覚える
-  const pendingFirstSeen = new PendingFirstSeen();
   // 出力が最後に動いた時刻（Issue #2137の5、停滞の判定）。状態が変わるたびにここが呼ばれる
   const lastOutputTracker = new LastOutputTracker();
   const toSharedSessions = (provider: 'codex' | 'claude'): SharedSession[] => {
@@ -2485,7 +2505,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             };
       return prompt.trim() === ''
         ? chat.openNew(cwd, config)
-        : chat.openNewWithPrompt(cwd, prompt, undefined, config);
+        : chat.openNewWithPrompt(cwd, prompt, undefined, config, launchSettings?.confirmSend);
     }
     const config: ClaudeConfig | undefined =
       launchSettings === undefined
@@ -2498,7 +2518,41 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           };
     return prompt.trim() === ''
       ? claudeChat.openNew(cwd, config)
-      : claudeChat.openNewWithPrompt(cwd, prompt, config);
+      : claudeChat.openNewWithPrompt(cwd, prompt, config, launchSettings?.confirmSend);
+  };
+  const launchCatalog = async (): Promise<LaunchCatalog> => {
+    const [toml, json] = await Promise.all([
+      nodeFileSystem.readTextFile(paths.configToml),
+      nodeFileSystem.readTextFile(`${claudeDirs.home}/settings.json`),
+    ]);
+    const codexConfig = readConfig().codex;
+    const claudeConfig = readClaudeConfig().claude;
+    const { presets, invalidFields } = readSessionPresetsConfig();
+    return {
+      models: {
+        codex: settings.cachedModelCandidates('codex'),
+        claude: settings.cachedModelCandidates('claude'),
+      },
+      presets,
+      invalidFields,
+      bypass: codexConfig.bypassApprovalsAndSandbox === true,
+      claudeArgs: claudeConfig.additionalArgs,
+      codexDefaults: extractDefaults(toml ?? ''),
+      claudeDefaults: extractClaudeDefaults(json ?? ''),
+      baseline: readSafetyBaseline(),
+      current: {
+        codex: {
+          model: codexConfig.model,
+          effort: codexConfig.reasoningEffort,
+          approval: codexConfig.approvalMode,
+        },
+        claude: {
+          model: claudeConfig.model,
+          effort: claudeConfig.effort,
+          approval: claudeConfig.permissionMode,
+        },
+      },
+    };
   };
   const missionControl: MissionControlViewManager = new MissionControlViewManager(
     () => {
@@ -2519,6 +2573,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           })),
         ),
         resumable: [...missionControlResumable.values()],
+        conversationPending: missionControl.conversations.pendingItems(),
         windowPending: [
           ...currentWindowPending(),
           ...otherWindows.flatMap((window) => window.pending ?? []),
@@ -2577,31 +2632,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           launchSettings,
           draft,
         ),
-      catalog: async () => {
-        const codexConfig = readConfig().codex;
-        const claudeConfig = readClaudeConfig().claude;
-        const { presets } = readSessionPresetsConfig();
-        return {
-          models: {
-            codex: await settings.modelCandidates('codex'),
-            claude: await settings.modelCandidates('claude'),
-          },
-          presets,
-          baseline: readSafetyBaseline(),
-          current: {
-            codex: {
-              model: codexConfig.model,
-              effort: codexConfig.reasoningEffort,
-              approval: codexConfig.approvalMode,
-            },
-            claude: {
-              model: claudeConfig.model,
-              effort: claudeConfig.effort,
-              approval: claudeConfig.permissionMode,
-            },
-          },
-        };
+      loadModels: async () => {
+        await Promise.all([settings.modelCandidates('codex'), settings.modelCandidates('claude')]);
       },
+      catalog: launchCatalog,
       log,
     }),
     missionControlHost.port,
@@ -3206,7 +3240,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // プリセットを選んで新しい会話を開く（issue #295、design.md §14.56）。既存の
     // `codex.newChat` / `claude.newChat` は変えず、別コマンドとして追加する
     vscode.commands.registerCommand('agent.openPresetChat', () =>
-      openPresetChat(chat, claudeChat, log),
+      openPresetChat(chat, claudeChat, log, launchCatalog),
     ),
     vscode.commands.registerCommand(
       'claude.openChat',
@@ -3434,6 +3468,7 @@ async function openPresetChat(
   chat: ChatViewManager,
   claudeChat: ClaudeChatViewManager,
   log: Logger,
+  catalog: () => Promise<LaunchCatalog>,
 ): Promise<void> {
   const { presets, warnings: parseWarnings } = readSessionPresetsConfig();
   for (const w of parseWarnings) {
@@ -3458,7 +3493,7 @@ async function openPresetChat(
     return;
   }
 
-  await applyPresetChat(picked.preset, baseline, chat, claudeChat, log);
+  await applyPresetChat(picked.preset, catalog, chat, claudeChat, log);
 }
 
 /**
@@ -3472,12 +3507,29 @@ async function openPresetChat(
  */
 async function applyPresetChat(
   preset: SessionPreset,
-  baseline: PresetSafetyBaseline,
+  catalog: () => Promise<LaunchCatalog>,
   chat: ChatViewManager,
   claudeChat: ClaudeChatViewManager,
   log: Logger,
 ): Promise<void> {
-  const effective = buildEffectivePresetConfig(preset, baseline);
+  const resolve = async () => {
+    const current = await catalog();
+    // QuickPickの空欄は従来どおりCLIの設定に委ねる。
+    current.current[preset.provider] = {
+      ...current.current[preset.provider],
+      model: '',
+      effort: '',
+    };
+    const selected = current.presets.find((p) => p.name === preset.name);
+    if (JSON.stringify(selected) !== JSON.stringify(preset))
+      return { error: 'プリセットが変わりました。選び直してください。' };
+    return previewPreset(preset.name, {}, preset.provider, current);
+  };
+  const effective = await resolve();
+  if ('error' in effective) {
+    void vscode.window.showWarningMessage(effective.error);
+    return;
+  }
   const warnings = [...effective.warnings];
 
   const resolvedCwd = await resolveWorkingDirectory(
@@ -3510,13 +3562,31 @@ async function applyPresetChat(
     }
   }
 
-  if (warnings.length > 0) {
-    void vscode.window.showWarningMessage(
-      `プリセット「${preset.name}」の一部の指定を無視しました:\n${warnings.join('\n')}`,
+  const changes = effective.preview.rows
+    .filter((row) => row.reason)
+    .map(
+      (row) =>
+        `${row.key}：${row.requested || '未指定'} → ${row.effective || 'CLIの設定'}（${row.reason}、${row.source}）`,
     );
+  if (resolvedCwd.warning) changes.push(resolvedCwd.warning);
+  if (
+    changes.length &&
+    (await vscode.window.showWarningMessage(
+      'プリセット「' + preset.name + '」の起動値を確認してください',
+      { modal: true, detail: changes.join('\n') },
+      '起動',
+    )) !== '起動'
+  )
+    return;
+  const latest = await resolve();
+  if ('error' in latest || latest.preview.revision !== effective.preview.revision) {
+    void vscode.window.showWarningMessage(
+      '権限またはプリセットが変わったため起動を中止しました。プリセットを選び直してください。',
+    );
+    return;
   }
 
-  if (effective.provider === 'codex') {
+  if (preset.provider === 'codex') {
     const base = readConfig().codex;
     const config: CodexConfig = {
       ...base,

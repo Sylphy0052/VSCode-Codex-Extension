@@ -49,8 +49,9 @@ export type McProvider = 'codex' | 'claude';
 export type McActivity =
   'idle' | 'running' | 'approvalPending' | 'handoffPending' | 'backgroundRunning';
 
-/** `PendingItemKind`と同じ6値。 */
+/** `PendingItemKind`と同じ区分。 */
 export type McPendingKind =
+  | 'unclassified'
   | 'toolApproval'
   | 'askUserQuestion'
   | 'codexPrompt'
@@ -62,12 +63,14 @@ export type McAnswerMode = 'decision' | 'choices' | 'text';
 
 /** Inboxの1行。`PendingItem`から、画面に要る分だけを持つ。 */
 export interface McPendingItem {
+  /** COREで購読中の項目だけが持つ。従来のセッション操作の宛先には使わない。 */
+  conversationKey?: string;
   id: string;
   kind: McPendingKind;
   windowId: string;
   /** 会話のid。task runの質問ではrunId。 */
   threadId: string;
-  provider: McProvider;
+  provider: McProvider | 'antigravity';
   isCurrentWindow: boolean;
   repoKey: string;
   title: string;
@@ -458,8 +461,22 @@ export interface McLaunchSettings {
   preset?: string | undefined;
 }
 
+export interface McPresetRow {
+  key: 'model' | 'effort' | 'approvalMode' | 'sandbox' | 'workingDirectory';
+  requested: string;
+  effective: string;
+  reason: string;
+  source: string;
+}
+
+export interface McPresetPreview {
+  rows: McPresetRow[];
+  revision: string;
+}
+
 /** 新規セッションの起動の要求。 */
 export interface McLaunchRequest extends McLaunchSettings {
+  previewRevision?: string | undefined;
   cwd: string;
   provider: McProvider;
   /** 最初の指示。空なら会話を開くだけにする。 */
@@ -831,10 +848,15 @@ export interface McConversationView {
   subscribed: boolean;
   running: boolean;
   approval: boolean;
+  approvalId?: string | undefined;
+  pendingIds: string[];
+  focusRequest?: string;
+  question?: McApprovalDetail;
   output: string;
 }
 
 export type McConversationAction =
+  | { action: 'inspect'; key: string; pendingRequestId: string }
   | { action: 'select'; key: string }
   | { action: 'reload' }
   | {
@@ -842,6 +864,8 @@ export type McConversationAction =
       key: string;
       expectedRevision: number;
       feature: ConversationFeature;
+      pendingRequestId?: string;
+      submission?: Extract<McControlAction, { action: 'answerPrompt' }>['submission'];
       text?: string;
     };
 
@@ -887,6 +911,7 @@ export type McHostMessage =
       cwd?: string | undefined;
       /** `launchOptions`の応答: model・effort・承認方針・プリセットの候補（Issue #2149の2）。 */
       choices?: McLaunchChoices | undefined;
+      preview?: McPresetPreview | undefined;
       /** `lifecycle`の応答: 1件ごとの結果（Issue #2149の1）。確認で取りやめたら無い。 */
       outcomes?: McLifecycleOutcome[] | undefined;
       /** `history`の応答（Issue #2149の3）。 */
@@ -1037,8 +1062,10 @@ export interface McQueuedMessage {
 export type McWebviewMessage =
   | ({ type: 'conversation'; seq: number } & McConversationAction)
   | { type: 'ready' }
+  | { type: 'refreshSnapshot' }
   | ({ type: 'control'; seq: number } & McTarget & McControlAction)
   | { type: 'launchOptions'; seq: number }
+  | ({ type: 'previewPreset'; seq: number } & McLaunchRequest)
   | { type: 'pickFolder'; seq: number }
   | ({ type: 'launch'; seq: number } & McLaunchRequest)
   /** 閉じる・archive・delete（Issue #2149の1）。複数選択はまとめて1件で送る。 */

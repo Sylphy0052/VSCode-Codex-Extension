@@ -17,6 +17,9 @@ import {
 import { killWithEscalation, MAX_APP_SERVER_LINE_BYTES } from '../process/childProcess';
 import { guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
 
+/** 同じJSON-RPC要求の再配信には、元の処理だけが応答を返す。 */
+export const DUPLICATE_REQUEST = Symbol('duplicate');
+
 export interface ServerRequest {
   id: number | string;
   method: string;
@@ -315,7 +318,8 @@ export class AppServerConnection {
     const origin = this.proc;
     try {
       const result = await this.onServerRequest({ id, method, params: asRecord(message.params) });
-      this.writeToOrigin(origin, id, method, encodeResponse(id, result));
+      if (result !== DUPLICATE_REQUEST)
+        this.writeToOrigin(origin, id, method, encodeResponse(id, result));
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       this.log.error(`要求 ${method} の処理に失敗しました: ${reason}`);

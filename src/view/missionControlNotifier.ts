@@ -1,3 +1,4 @@
+import { pendingIdentity } from '../provider/pendingByKind';
 import type { McPendingItem, McSnapshot } from '../webview/missionControl/protocol';
 
 /**
@@ -57,10 +58,11 @@ export class McNotifier {
    * 最初の1回は今ある項目を既読にするだけで通知しない（開いた時点の分を鳴らさない）。
    */
   observe(snapshot: McSnapshot, foreground: boolean): void {
-    const ids = new Set(snapshot.pending.map((item) => item.id));
+    const ids = new Set(snapshot.pending.map(pendingIdentity));
     const fresh = snapshot.pending.filter(
       (item) =>
-        !this.seen.has(item.id) && !(item.isCurrentWindow && SELF_NOTIFIED_KINDS.has(item.kind)),
+        !this.seen.has(pendingIdentity(item)) &&
+        !(item.isCurrentWindow && SELF_NOTIFIED_KINDS.has(item.kind)),
     );
     this.seen = ids;
     if (!this.primed) {
@@ -73,7 +75,7 @@ export class McNotifier {
       return;
     }
     // 答え終わって消えた項目は、まとめの件数から外す
-    this.batch = this.batch.filter((item) => ids.has(item.id));
+    this.batch = this.batch.filter((item) => ids.has(pendingIdentity(item)));
     if (fresh.length === 0) {
       return;
     }

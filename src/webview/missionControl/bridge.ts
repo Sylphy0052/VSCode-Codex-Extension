@@ -19,6 +19,7 @@ import type {
   McLaunchChoices,
   McLaunchRepo,
   McLaunchRequest,
+  McPresetPreview,
   McLifecycleOp,
   McLifecycleOutcome,
   McProvider,
@@ -75,6 +76,7 @@ export interface ReplyResult {
   repo?: McLaunchRepo | undefined;
   cwd?: string | undefined;
   choices?: McLaunchChoices | undefined;
+  preview?: McPresetPreview | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
   opened?: McOpenResult | undefined;
   history?: McHistoryItem[] | undefined;
@@ -109,6 +111,7 @@ export interface Bridge {
   launchOptions(): Promise<ReplyResult>;
   /** フォルダ選択のダイアログを出させる。 */
   pickFolder(): Promise<ReplyResult>;
+  previewPreset(request: McLaunchRequest): Promise<ReplyResult>;
   launch(request: McLaunchRequest): Promise<ReplyResult>;
   /** 閉じる・archive・delete（Issue #2149の1）。確認は拡張ホストが出す。 */
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
@@ -175,6 +178,7 @@ export interface Bridge {
   onSnapshot(listener: (snapshot: McSnapshot) => void): () => void;
   /** 画面がメッセージを受けられるようになったことを知らせる。拡張ホストは最初の一覧を返す。 */
   ready(): void;
+  refreshSnapshot(): void;
   getState(): unknown;
   setState(state: unknown): void;
 }
@@ -269,6 +273,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           repo: message.repo,
           cwd: message.cwd,
           choices: message.choices,
+          preview: message.preview,
           outcomes: message.outcomes,
           opened: message.opened,
           history: message.history,
@@ -350,6 +355,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     },
     launchOptions: () => call({ type: 'launchOptions' }),
     pickFolder: () => call({ type: 'pickFolder' }),
+    previewPreset: (request) => call({ ...request, type: 'previewPreset' }),
     launch: (request) =>
       call({
         type: 'launch',
@@ -362,6 +368,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
         effort: request.effort,
         approval: request.approval,
         preset: request.preset,
+        previewRevision: request.previewRevision,
       }),
     lifecycle: (op, targets) => call({ type: 'lifecycle', op, targets: targets.map(targetOnly) }),
     history: () => call({ type: 'history' }),
@@ -436,6 +443,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       };
     },
     ready: () => api.postMessage({ type: 'ready' }),
+    refreshSnapshot: () => api.postMessage({ type: 'refreshSnapshot' }),
     getState: () => api.getState(),
     setState: (state) => api.setState(state),
   };
@@ -502,7 +510,8 @@ export class ConversationBridge {
         this.drafts.delete(key);
       }
     }
-    this.view = view;
+    // 待ち項目のIDを送らない旧形式では、操作可能な要求はない。
+    this.view = Array.isArray(view.pendingIds) ? view : { ...view, pendingIds: [] };
     if (!view.pending && this.sending) {
       if (
         view.completed === 'send' &&

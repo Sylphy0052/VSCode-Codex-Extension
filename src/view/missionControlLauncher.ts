@@ -7,7 +7,11 @@ import {
   WorktreeCreationQueue,
 } from '../orchestrator/worktree';
 import { withSafeGitConfig } from './missionControlGit';
-import type { McLaunchDefaults, McProvider } from '../webview/missionControl/protocol';
+import type {
+  McLaunchDefaults,
+  McProvider,
+  McLaunchRequest,
+} from '../webview/missionControl/protocol';
 import {
   buildLaunchRepos,
   launchMissionControlSession,
@@ -81,6 +85,7 @@ export interface MissionControlLauncherDeps {
     draft?: string,
   ): Promise<string | undefined>;
   /** model・プリセット・拡張機能の設定（起動オプションの候補と検証に使う）。 */
+  loadModels(): Promise<void>;
   catalog(): Promise<LaunchCatalog>;
   log: Logger;
 }
@@ -93,8 +98,29 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
     values.filter((v): v is string => v !== undefined);
   const defaults = (): Record<string, McLaunchDefaults> =>
     readLaunchDefaults(deps.globalState.get<unknown>(LAUNCH_DEFAULTS_KEY));
+  const resolve = async (request: McLaunchRequest) =>
+    resolveLaunchSettings(request.provider, request, await deps.catalog(), request);
+  const checkRevision = (
+    request: McLaunchRequest,
+    resolved: Awaited<ReturnType<typeof resolve>>,
+  ) => {
+    if (resolved && 'error' in resolved) return resolved.error;
+    if (
+      request.preset &&
+      (!resolved?.preview || request.previewRevision !== resolved.preview.revision)
+    ) {
+      return 'プレビュー後に権限または設定が変わりました。最新の起動値と理由を確認し、再度起動してください。';
+    }
+    return undefined;
+  };
   return {
+    async previewPreset(request) {
+      const resolved = await resolve(request);
+      if (resolved && 'error' in resolved) return resolved;
+      return resolved?.preview ?? { error: 'プリセットを選んでください' };
+    },
     async choices() {
+      await deps.loadModels();
       return buildLaunchChoices(await deps.catalog(), defaults());
     },
     async options() {
@@ -127,12 +153,23 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
       return { path: folder.fsPath, key: info.key, label: info.label, source: 'picked' };
     },
     async launch(request) {
-      const resolved = resolveLaunchSettings(request.provider, request, await deps.catalog());
+      const resolved = await resolve(request);
       if (resolved !== undefined && 'error' in resolved) {
         return { ok: false, error: resolved.error };
       }
+      const changed = checkRevision(request, resolved);
+      if (changed) return { ok: false, error: changed };
       for (const warning of resolved?.warnings ?? []) {
         deps.log.warn(`Mission Control: ${warning}`);
+      }
+      const recheck = async () =>
+        request.preset ? checkRevision(request, await resolve(request)) : undefined;
+      let sendError: string | undefined;
+      if (resolved?.preview && request.prompt.trim()) {
+        resolved.confirmSend = async () => {
+          sendError = await recheck();
+          return !sendError;
+        };
       }
       const result = await launchMissionControlSession(
         request,
@@ -149,10 +186,16 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
             const prefix = current === '' || current.endsWith('\n') ? '' : '\n';
             await fsPromises.appendFile(file, `${prefix}${line}\n`, 'utf8');
           },
+          beforeOpen: recheck,
           open: deps.open,
         },
         resolved,
       );
+      if (sendError)
+        return {
+          ok: false,
+          error: '会話の接続中に設定が変わったため、最初の指示は送信していません。' + sendError,
+        };
       if (result.ok) {
         await deps.globalState.update(RECENT_REPOS_KEY, pushRecentRepo(recent(), request.cwd));
         await deps.globalState.update(

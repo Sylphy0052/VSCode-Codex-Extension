@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
 import type { WorkflowRunSnapshot } from '../orchestrator/runner';
+import { pendingByKind } from '../provider/pendingByKind';
+import type { PendingItem } from './pendingItem';
 import type { ManagedChatSession } from './chatManagerBase';
 import { oldTabKeptLabel } from './handoff';
 import { needsAttention, type ReviewFeedbackRecord } from './reviewFeedbackStore';
@@ -17,14 +19,32 @@ export interface AttentionItem {
 
 /** 人の操作が必要な既存状態を、所有せずにサイドバーへ投影する。 */
 export function buildAttentionItems(
-  chats: readonly (ManagedChatSession & { provider: 'codex' | 'claude' })[],
+  chats: readonly (ManagedChatSession & {
+    provider: 'codex' | 'claude';
+    pending?: readonly PendingItem[] | undefined;
+  })[],
   snapshots: readonly WorkflowRunSnapshot[],
   reviews: readonly ReviewFeedbackRecord[] = [],
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const chat of chats) {
     const provider = chat.provider === 'codex' ? 'Codex' : 'Claude Code';
-    if (chat.activity === 'approvalPending') {
+    const first = chat.pending?.[0];
+    if (first && chat.pending) {
+      const groups = pendingByKind(first.session, chat.pending, (item) => item.session);
+      const counts = [
+        groups.questions.length && `質問 ${groups.questions.length}件`,
+        groups.approvals.length && `承認待ち ${groups.approvals.length}件`,
+        groups.unknown.length && `要確認 ${groups.unknown.length}件`,
+      ].filter(Boolean);
+      if (counts.length > 0) {
+        items.push({
+          label: chat.title,
+          detail: [provider, ...counts].join('・'),
+          target: { kind: 'chat', provider: chat.provider, threadId: chat.threadId },
+        });
+      }
+    } else if (chat.pending === undefined && chat.activity === 'approvalPending') {
       items.push({
         label: chat.title,
         detail: `${provider}・承認待ち`,

@@ -16,6 +16,7 @@ import type {
   McLaunchChoices,
   McLaunchRepo,
   McLaunchRequest,
+  McPresetPreview,
   McLifecycleOp,
   McProvider,
   McSnapshot,
@@ -93,6 +94,7 @@ export interface McLaunchPort {
   choices?(): Promise<McLaunchChoices>;
   /** フォルダ選択のダイアログを出す。選ばれなければ`undefined`。 */
   pickFolder(): Promise<McLaunchRepo | undefined>;
+  previewPreset?(request: McLaunchRequest): Promise<McPresetPreview | { error: string }>;
   launch(request: McLaunchRequest): Promise<McLaunchResult>;
 }
 
@@ -169,6 +171,11 @@ export class MissionControlViewManager implements vscode.Disposable {
   readonly conversations = new MissionControlConversations(
     (view) => {
       void this.panel?.webview.postMessage(view);
+      const id = view.pendingIds.join(',');
+      if (id !== this.lastPendingIds) {
+        this.lastPendingIds = id;
+        this.refresh();
+      }
     },
     () => this.log.warn('Mission Control: 会話の購読を解除できませんでした'),
   );
@@ -177,6 +184,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   }
 
   private readonly panelDisposables: vscode.Disposable[] = [];
+  private lastPendingIds: string | undefined;
   private dirty = false;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
   private lastPostAt = 0;
@@ -406,6 +414,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         if (m.action === 'select' || m.action === 'reload')
           this.host?.gitScreen?.controller.cancel();
         this.conversations.receive(m);
+        if (m.action === 'inspect') this.refresh();
         return;
       case 'ready':
         this.healthGeneration++;
@@ -413,6 +422,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.watched = undefined;
         this.conversations.reset();
         this.conversations.publish();
+        this.post();
+        return;
+      case 'refreshSnapshot':
         this.post();
         return;
       case 'control':
@@ -424,6 +436,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'watch':
         this.setWatch(m.target, m.sessionDetail === true);
         return;
+      case 'previewPreset':
       case 'launchOptions':
       case 'pickFolder':
       case 'launch':
@@ -613,6 +626,11 @@ export class MissionControlViewManager implements vscode.Disposable {
       const request = parseLaunchRequest(message);
       if (typeof request === 'string') {
         return { ok: false, error: request };
+      }
+      if (message.type === 'previewPreset') {
+        const preview = await launcher.previewPreset?.(request);
+        if (!preview) return { ok: false, error: 'プレビューを取得できません' };
+        return 'error' in preview ? { ok: false, error: preview.error } : { ok: true, preview };
       }
       const result = await launcher.launch(request);
       if (!result.ok) {
