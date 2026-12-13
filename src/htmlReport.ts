@@ -18,7 +18,7 @@ import {
   type ReportEvent,
 } from './htmlReportRender';
 import { withFileLock } from './util/keyedStateFile';
-import { endsWithUserQuestion } from './view/handoff';
+import { endsWithUserQuestion, lastProseLine } from './view/handoff';
 import { SerialQueue } from './orchestrator/serialQueue';
 import { cleanReportText as clean } from './htmlReportRedact';
 
@@ -974,7 +974,7 @@ export function reportAnswer<T extends Message>(items: readonly T[]): T | undefi
 export function reportWaitsForReply(text: string) {
   return (
     endsWithUserQuestion(text.trim()) &&
-    !/(?:再起動|再読み込み|リロード)してください[。．]?$/u.test(text.trim())
+    !/(?:再起動|再読み込み|リロード)してください[。．]?$/u.test(lastProseLine(text.trim()))
   );
 }
 

@@ -1409,6 +1409,11 @@ const CODE_FENCE = /^ {0,3}(`{3,}|~{3,})/;
  * 説明を続けて終わる応答は取りこぼすが、その分は分類器の `awaiting_user_answer` が拾う。
  */
 export function endsWithUserQuestion(text: string): boolean {
+  const last = lastProseLine(text);
+  return last !== '' && QUESTION_TAIL_PATTERNS.some((pattern) => pattern.test(last));
+}
+
+export function lastProseLine(text: string): string {
   let fence: string | undefined;
   let last = '';
   for (const rawLine of text.split('\n')) {
@@ -1431,7 +1436,7 @@ export function endsWithUserQuestion(text: string): boolean {
       last = trimmed;
     }
   }
-  return last !== '' && QUESTION_TAIL_PATTERNS.some((pattern) => pattern.test(last));
+  return last;
 }
 
 /**
