@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
+import { isDeepStrictEqual } from 'node:util';
+import { ADVISOR_SERVER, openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
+import { consultTool } from '../advisor/consult';
 import {
   prepareConversationRequest,
   type ConversationAdapter,
@@ -12,6 +14,21 @@ import { Acp, executable, record, rows, str, type Fields } from './acp';
 
 type Emit = (event: ConversationEvent) => void;
 
+function consultArgs(tool: Fields, server: string) {
+  const args = record(tool.args);
+  if (
+    tool.name === 'call_mcp_tool' &&
+    tool.kind === 'execute' &&
+    server !== '' &&
+    Object.keys(args).length === 3 &&
+    args.ServerName === server &&
+    args.ToolName === consultTool.name &&
+    isDeepStrictEqual(tool.rawInput, args)
+  )
+    return args.Arguments;
+  return undefined;
+}
+
 // 1会話につき1プロセス。ACPの通知にはBASEのturnIdがないので同時送信しない。
 export class AntigravityConversation implements ConversationAdapter {
   readonly provider = 'antigravity';
@@ -22,8 +39,11 @@ export class AntigravityConversation implements ConversationAdapter {
   private httpMcp = false;
   private model = '';
   private advisor: Advisor | undefined;
+  private advisorName = '';
   private refreshMcp = false;
   private readonly approvals = new Map<string, (reject: boolean) => void>();
+  private readonly permissionIds = new Set<string | number>();
+  private readonly consults = new Map<string, { args: unknown; requestId?: string | number }>();
 
   private turn: { id: string; stopping: boolean } | undefined;
   private unread?: { turnId: string; text: string };
@@ -46,7 +66,7 @@ export class AntigravityConversation implements ConversationAdapter {
     this.current = { target: { ...state.target }, revision: state.revision };
     this.acp = new Acp(executable(), cwd, {
       update: (p) => this.update(p),
-      permission: (p) => this.permission(p),
+      permission: (p, id) => this.permission(p, id),
       closed: () => this.dispose(),
     });
     this.ready = this.initialize();
@@ -92,6 +112,26 @@ export class AntigravityConversation implements ConversationAdapter {
   private update(p: Fields) {
     if (!this.active(p) || !this.turn) return;
     const update = record(p.update);
+    // ACPにturnIdはない。直列のsession/prompt内で開始を観測した呼び出しだけを照合する。
+    const toolId = str(update.toolCallId);
+    if (this.advisor && toolId && this.emit && !this.refreshMcp) {
+      const call = this.consults.get(toolId);
+      if (
+        call &&
+        (update.sessionUpdate !== 'tool_call_update' ||
+          update.status !== 'pending' ||
+          !isDeepStrictEqual(consultArgs(update, this.advisorName), call.args))
+      ) {
+        if (call.requestId !== undefined) this.advisor.cancelApproval(call.requestId);
+        this.consults.delete(toolId);
+      } else if (update.sessionUpdate === 'tool_call' && !this.seenTools.has(toolId)) {
+        const args = consultArgs(update, this.advisorName);
+        if (args && update.status === 'in_progress') {
+          this.seenTools.add(toolId);
+          this.consults.set(toolId, { args });
+        }
+      }
+    }
     const content = record(update.content);
     if (update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text') return;
     const text = str(content.text);
@@ -105,10 +145,45 @@ export class AntigravityConversation implements ConversationAdapter {
     }
   }
 
-  private async permission(p: Fields) {
-    const toolId = str(record(p.toolCall).toolCallId);
-    if (!this.active(p) || !toolId || this.seenTools.has(toolId)) return undefined;
+  private async permission(p: Fields, id: string | number) {
+    const tool = record(p.toolCall);
+    const toolId = str(tool.toolCallId);
+    if (this.permissionIds.has(id)) {
+      this.advisor?.cancelApproval(id);
+      return undefined;
+    }
+    this.permissionIds.add(id);
+    if (!this.active(p) || !toolId) return undefined;
+    const call = this.consults.get(toolId);
+    const advisor = this.advisor;
+    if (call && advisor) {
+      if (call.requestId !== undefined) {
+        advisor.cancelApproval(call.requestId);
+        return undefined;
+      }
+      call.requestId = id;
+      const options = rows(p.options);
+      const allow = str(options.find((o) => o.kind === 'allow_once')?.optionId);
+      const reject = str(options.find((o) => o.kind === 'reject_once')?.optionId);
+      if (
+        !allow.trim() ||
+        !reject.trim() ||
+        allow === reject ||
+        options.length !== 2 ||
+        this.approvals.size ||
+        tool.status !== 'pending' ||
+        !isDeepStrictEqual(consultArgs(tool, this.advisorName), call.args)
+      )
+        return undefined;
+      const accepted = await advisor.confirmConsult(id, call.args);
+      if (!this.active(p) || this.advisor !== advisor || this.consults.get(toolId) !== call)
+        return undefined;
+      return accepted ? allow : reject;
+    }
+    if (this.seenTools.has(toolId)) return undefined;
     this.seenTools.add(toolId);
+    // このターンで開始を確認できないAdvisor要求は通常の承認待ちにも載せない。
+    if (advisor && record(tool.args).ServerName === this.advisorName) return undefined;
     const rejectId = str(rows(p.options).find((o) => o.kind === 'reject_once')?.optionId);
     // COREは一度に1件だけ表示する。並行要求で表示中の承認を上書きしない。
     if (!this.emit || !rejectId || this.approvals.size) return undefined;
@@ -124,6 +199,7 @@ export class AntigravityConversation implements ConversationAdapter {
   }
 
   private cancelApprovals() {
+    this.consults.clear();
     for (const answer of this.approvals.values()) answer(false);
     this.approvals.clear();
   }
@@ -161,9 +237,11 @@ export class AntigravityConversation implements ConversationAdapter {
   private async loadSession(start: boolean) {
     const { sessionId } = this.current.target;
     this.refreshMcp = false;
+    // 同名でURLを変えるとagyが別名を割り当てる。認証用URLと無関係の名前を登録ごとに決める。
+    this.advisorName = this.advisor ? ADVISOR_SERVER + '_' + randomUUID().replaceAll('-', '') : '';
     const result = await this.acp.request(start ? 'session/new' : 'session/load', {
       cwd: this.cwd,
-      mcpServers: this.advisor?.acpServers() ?? [],
+      mcpServers: this.advisor?.acpServers(this.advisorName) ?? [],
       ...(start ? {} : { sessionId }),
     });
     const id = start ? str(result.sessionId) : sessionId;

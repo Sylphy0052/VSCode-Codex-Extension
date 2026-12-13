@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { advisorEnabled, type Advisor } from '../advisor/advisor';
-import { openCodexAdvisor } from './advisor';
+import { consultApprovalArgs, openCodexAdvisor } from './advisor';
 import {
   defaultDenyResponse,
   describeApproval,
+  SERVER_REQUEST_METHODS,
   SERVER_REQUEST_RESOLVED,
 } from '../appserver/approvals';
 import { ChatSession } from '../appserver/chatSession';
@@ -412,6 +413,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     if (method === SERVER_REQUEST_RESOLVED) {
       if (typeof params.requestId === 'string' || typeof params.requestId === 'number') {
         this.seen.add(params.requestId);
+        this.advisor?.cancelApproval(params.requestId);
       }
       for (const [key, id] of this.approvals) {
         if (id === params.requestId) this.approvals.delete(key);
@@ -460,6 +462,28 @@ class CodexConversationAdapter implements ConversationAdapter {
       await new Promise<void>((resolve) => this.deferred.push(resolve));
     }
     const turnId = session?.getState().turnId;
+    if (method === SERVER_REQUEST_METHODS.elicitation && this.advisor) {
+      const advisor = this.advisor;
+      if (this.seen.has(id)) {
+        advisor.cancelApproval(id);
+        return { action: 'decline' };
+      }
+      this.seen.add(id);
+      if (
+        session &&
+        this.session === session &&
+        turnId &&
+        params.threadId === session.threadId &&
+        params.turnId === turnId &&
+        (await advisor.confirmConsult(id, consultApprovalArgs(params))) &&
+        this.advisor === advisor &&
+        session.getState().turnId === turnId
+      ) {
+        // persistや会話単位の許可を返さない。
+        return { action: 'accept', content: {} };
+      }
+      return { action: 'decline' };
+    }
     if (
       !session ||
       this.session !== session ||

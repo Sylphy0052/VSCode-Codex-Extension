@@ -1,8 +1,105 @@
 # F207 Advisorの実機確認（CHECK8・S11）
 
-2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**S11の合格は0/3件。** 実Copilotの候補は7件。Claude Codeでは相談の回答が届いた。CodexとAntigravityでは共通画面でCLI側のツール実行を許可できず、相談が届かなかった。
+2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**3CLIとも、単純な依頼での相談の省略、実Copilotへの相談、同じ会話を再開した後の相談に合格した。** 作業モデルの維持は自動引き継ぎを無効にして確認した。並行試験は2会話ずつ行い、期限後の応答と重複の再現には試験側で遅延と再送を加えた。
 
-## PC共通画面と実Copilot（F3）
+## 1回限りの承認を追加した後の実機結果（F3）
+
+Ubuntu-22.04のWSLgで、Linux版VS Code 1.150.0、Agent Sessions 2026.1213.8、GitHub Copilot Chat 0.78.0を使った。本人のサインイン後、同じ拡張ホストで取得した候補7件から`gpt-4o-mini`を選んだ。信頼対象は検証用の空フォルダーだけ。PlaywrightでMission Controlの「会話の接続」を操作した。表のIDは会話IDのSHA-256の先頭10桁。
+
+### 操作と確認方法
+
+1. 専用プロファイルで`agent.advisor.enabled=true`、上限2回、期限60秒にした。作業モデルを別の機能が切り替えないよう、試験中は`agent.autoHandoff.enabled=false`とした。
+2. 「開始」から相談先を選び、単純な依頼には`S11OK`だけを返すよう求めた。続いてAかBを選ぶ合成の質問を1回だけ相談し、助言をそのまま答えるよう依頼した。
+3. CodexとAntigravityでは、会話と要求を確認して「今回だけ許可」を選んだ。3CLIとも別のダイアログで相談先、会話、送信本文を照合してから「この内容を送信」を選んだ。
+4. 購読を解除し、同じ会話を再開して今度はCかDを尋ねた。Claude Codeは既存プロセスを再購読し、残り2CLIでは相談先を選び直した。
+
+### 最終ビルドでの画面確認
+
+`npm run build`で生成した`dist/extension.js`を記録処理なしで使った。専用環境と作業ブランチのSHA-256は一致した（先頭12桁は`dc000155d049`）。版は開始→単純な依頼→相談→再開→相談の順。回答欄には画面で確認した選択肢を記した。Codexは説明も返した。
+
+| CLI・会話ID | 画面の版 | 単純な依頼 | 相談→再開後の相談 | 判定 |
+| --- | --- | --- | --- | --- |
+| Claude Code 2.1.346 `097fbdc78f` | 1→4→7→8→11 | `S11OK` | `S11A`→`S11D` | 合格 |
+| Codex 0.177.3 `7ef568350f` | 1→6→22→23→41 | `S11OK` | `S11A`→`S11C` | 合格 |
+| Antigravity 1.5.30 `41cc26c644` | 1→4→7→8→11 | `S11OK` | `S11A`→`S11C` | 合格 |
+
+3CLIとも会話IDは変わらず、単純な依頼では承認も送信同意も求められなかった。2件の相談には毎回送信の確認があり、CodexとAntigravityではそれぞれ先にCLIの承認が1回あった。
+
+### 実CLIの登録と応答の計測
+
+別の試行でビルドの複製に記録処理を加えた。各CLIの`tools/list`に`consult`があり、開始後と再開後の`tools/call`はそれぞれ1回、結果はすべて`ok`、消費は1→2回だった。Claude Codeは承認追加前から同じ接続処理を使っている。
+
+| CLI・会話ID | 登録を確認した操作 | 初回→再開後の所要時間 |
+| --- | --- | --- |
+| Claude Code `d757c754cc` | 起動時に1回。再購読で同じプロセスを継続 | 1938→943ms |
+| Codex `8dcf3c4fa0` | `thread/start`と`thread/resume`で各1回 | 1229→805ms |
+| Antigravity `c1d7f24e8e` | `session/new`と`session/load`で各1回 | 1353→1410ms |
+
+### 許可の範囲
+
+CLIの許可は対象の要求1件だけに返す。CLIの確認と実際の相談には、それぞれ`agent.advisor.timeoutSeconds`の期限がある。CLIの拒否は相談開始前なので回数を消費しない。送信同意の拒否と期限切れは消費する。
+
+- [Codex](../src/codex/conversationAdapter.ts)は[app-serverのフォーム要求](https://developers.openai.com/codex/app-server/#mcp-server-elicitation-requests)で、現在の会話・ターン、要求ID、サーバー名、登録範囲、空のフォーム、[Codexが付ける承認種別とツール名](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/mcp_tool_call.rs#L2593-L2667)を照合する。表示文の一致だけでは許可しない。応答に許可の保存指定を含めない。
+- [Antigravity](../src/antigravity/conversation.ts)の[ACP承認](https://agentclientprotocol.com/protocol/v1/tool-calls#requesting-permission)にはターンIDがない。1会話1プロセスで送信を直列化し、実行中のターンで観測した開始通知と、会話ID、ツール呼び出しID、登録名、ツール名、引数を照合する。同じプロセスで受け取ったJSON-RPCの要求IDも再利用しない。CLIから提示された`allow_once`と`reject_once`だけを使う。固定名のまま再開するとCLIが別名を付けて照合に失敗したため、登録のたびに認証用URLとは独立した名前を発行し、完全一致を求めた。
+- [Advisor](../src/advisor/advisor.ts)は送信時に質問と抜粋だけを1件のテキストとして渡す。モデルの要求オプションは空で、応答はテキストだけを読む。[VS Codeの言語モデルAPI](https://code.visualstudio.com/api/references/vscode-api#LanguageModelChatResponse)では、要求時にツールを渡した場合にだけツール呼び出しが返る。助言役にはファイル操作も再相談も渡していない。実機試験の前後で空フォルダーのファイル数は0件だった。
+
+### 拒否・閉じる・期限・上限
+
+記録処理を加えた複製で、期限を5秒にした。CodexとAntigravityで、CLIの承認を「拒否」、Esc、期限切れの順に試した。6件とも`tools/call`、送信同意の表示、モデルの呼び出しは0件だった。
+
+続いてCLIの実行を許可し、外部送信を拒否、同意を保留、上限後に再度依頼の順に操作した。Claude Codeは承認追加前に同じ境界を確認した。いずれもモデルの呼び出しは0件で、消費は1→2→2回だった。
+
+| CLI・会話ID | 送信拒否 | 同意の期限切れ | 3回目 |
+| --- | --- | --- | --- |
+| Claude Code `49e26fb72f` | `denied` 78ms | `timeout` 5002ms | `limit` 0ms |
+| Codex `ac8b3a9d0c` | `denied` 138ms | `timeout` 5006ms | `limit` 0ms |
+| Antigravity `39d5345f9f` | `denied` 56ms | `timeout` 5002ms | `limit` 0ms |
+
+### 異なるCLIで並行相談
+
+2会話がともに実Copilotの回答待ちになった後、片方の進捗通知だけで中断した。4組すべてで中断側の助言は空で、もう一方だけが受信した。初回はClaude Codeの同意画面でCodexの承認候補が閉じたため、両方の送信を確認できた試行だけを下表に載せた。
+
+| 中断した会話 | 継続した会話 | 継続側の結果 |
+| --- | --- | --- |
+| Claude Code `cb6074aed7`・2563msで`cancelled` | Codex `d69f65ef0e` | 1027msで`ok`、画面に`S11C` |
+| Claude Code `9f8de32fd0`・8201msで`cancelled` | Antigravity `51395caaf4` | 1844msで`ok`、画面に`S11C` |
+| Codex `89ccd3c5f7`・579msで`cancelled` | Claude Code `cd22823893` | 5281msで`ok`、再購読後に1324文字 |
+| Antigravity `9a24fc533e`・564msで`cancelled` | Claude Code `ebe7fb5edb` | 9793msで`ok`、再購読後に1272文字 |
+
+中断したClaude Codeの再購読後の出力は空だった。逆にCodexとAntigravityを中断すると、各作業役の回答に`NONE`があり、相談の助言はなかった。所要時間は送信同意の待ち時間を含む。
+
+### 実応答に遅延と重複を加えた試験
+
+記録処理を加えた複製で、実Copilotが返した最初の空でない断片を検証側で5.5秒保留した。5秒で期限が切れ、保留を解いた時点で3件とも無効だった。作業役の回答に`NONE`があり、遅着した助言の表示は0件。再開後は遅延を加えず、正常回答の直後に検証側で同じMCP要求を同じIDで再度渡した。全件が`stale`で、消費は2回のまま、追加のモデル呼び出しは0件だった。遅延と再送は模擬した。
+
+| CLI・会話ID | 作業モデル（開始・再開で一致） | 期限切れ | 再開後の回答 |
+| --- | --- | --- | --- |
+| Claude Code `a0d4a24472` | `claude-opus-5-5` | 5001ms | 817ms、`S11C`が1回 |
+| Codex `af29464b6c` | `gpt-6.2-sol` | 5001ms | 815ms、`S11C`が1回 |
+| Antigravity `100492d322` | `gemini-4-neon-high` | 5002ms | 1121ms、`S11C`が1回 |
+
+### 回答待ちで購読を解除した場合
+
+CodexとAntigravityで実Copilotの最初の断片を同様に5.5秒保留し、期限を60秒にして、保留中に共通画面で購読を解除した。解除時に2件とも`cancelled`となり、保留を解いた時点で古い要求は無効だった。再開後に再度承認して送信した相談だけが届き、消費はそれぞれ1→2回だった。
+
+| CLI・会話ID | 購読解除まで | 再開時→次の回答 | 結果 |
+| --- | --- | --- | --- |
+| Codex `d1292194e0` | 756ms | 版14→30 | 古い助言なし。837msで`ok`、`S11C`が1回 |
+| Antigravity `78a66c4c3e` | 980ms | 版5→8 | 作業役の`NONE`のみ再表示。831msで`ok`、`S11C`が1回 |
+
+### CLIの承認要求を模擬した照合試験
+
+実装した接続処理に、模擬のCLI要求とVS Codeの選択結果を渡した。別会話、対象外ツール、古いターンやツール呼び出し、フォームや引数の不一致などCodexで10件、Antigravityで8件を拒否した。両CLIで不正な要求ID、一覧取得前、拒否済みIDの再利用も拒否した。
+
+承認待ちの間に中断、破棄、ターン終了、ターン変更、重複、解決通知をそれぞれ発生させた。後から「今回だけ許可」を返しても許可の誤適用は0件。同じIDを使う独立した2接続でも中断した側だけが拒否された。初回は模擬側が同じオブジェクトのターンを書き換えると変更を見落としたため、確認前に値を保存して再検証した。
+
+### 自動引き継ぎと作業モデル
+
+Claude Codeの自動引き継ぎを有効に戻し、会話`a659dd5463`で相談を使わず、開始時と再購読後に単純な依頼だけを送った。どちらも`S11OK`で、`tools/call`は0件。それでも1件目の回答後に`set_model`が`sonnet`を指定し、2件目は`claude-sonnet-5-5`になった。初回の画面操作はパネルを開くときに時間切れになり、キーボードで開き直して計測した。
+
+相談の有無にかかわらず、既存の自動引き継ぎはターン間にモデルを変更することがある。Issueの範囲に従い、この機能は変更していない。
+
+## 承認追加前の記録（52ca275d）
 
 PRの`52ca275d`で確認した。Ubuntu-22.04のWSLgで、Linux版VS Code 1.150.0、Agent Sessions 2026.1213.8、GitHub Copilot Chat 0.78.0を使った。本人のサインイン後、両拡張が動くローカル拡張ホストで`vscode.lm.selectChatModels({ vendor: 'copilot' })`を1回呼び、7件を取得した。
 
@@ -37,12 +134,12 @@ PRの`52ca275d`で確認した。Ubuntu-22.04のWSLgで、Linux版VS Code 1.150.
 | CLI・会話ID | 開始時 | 再開時 | 判定 |
 | --- | --- | --- | --- |
 | Claude Code `d757c754cc` | 版1→4。1回目は1938msで`ok`、`S11A` | 版5→8。別の二択を送り、2回目は943msで`ok`、`S11D` | 既存プロセスを再購読。両方で送信先と本文を確認して許可し、助言と画面の回答のハッシュが一致。自動引き継ぎを無効にした場合にモデルを維持 |
-| Codex `5c8d1142f0` | `thread/start`で版1→18 | `thread/resume`で版19→33 | 両方で`tools/list`に登録。`session_advisor`からの`mcpServer/elicitation/request`は会話とターンが一致しても[既定で拒否](../src/codex/conversationAdapter.ts)。回答はともに`NONE` |
-| Antigravity `4d0f24e71f` | `session/new`で版1→5 | `session/load`で版6→10 | 両方で`tools/list`に登録。CLIは`allow_once`と`reject_once`を提示。[共通画面から選べるのは拒否のみ](../src/antigravity/conversation.ts)で、両方とも拒否した |
+| Codex `5c8d1142f0` | `thread/start`で版1→18 | `thread/resume`で版19→33 | 両方で`tools/list`に登録。`session_advisor`からの`mcpServer/elicitation/request`は会話とターンが一致しても当時は既定で拒否。回答はともに`NONE` |
+| Antigravity `4d0f24e71f` | `session/new`で版1→5 | `session/load`で版6→10 | 両方で`tools/list`に登録。CLIは`allow_once`と`reject_once`を提示。当時の共通画面から選べるのは拒否のみで、両方とも拒否した |
 
 CodexとAntigravityの作業モデルは上表と同じで、再開後も変わらなかった。どちらも`tools/call`とCopilotへの送信は0件。CLIの許可を自動で返していない。
 
-Claude Codeの初回はVS CodeがAgent SessionsにCopilotモデルの利用を許可するか尋ねたところで中断した。専用環境で許可した後、会話`5eefad9139`では`claude-opus-5-5`を明示しても、1件目の回答後に`set_model`で`sonnet`が指定された。2件目は`claude-sonnet-5-5`だった。上表の再試行では`agent.autoHandoff.enabled=false`とし、両ターンで`system/init`、相談時、回答時がすべて`claude-opus-5-5`だった。自動引き継ぎが有効な場合のモデル維持は未解決。
+Claude Codeの初回はVS CodeがAgent SessionsにCopilotモデルの利用を許可するか尋ねたところで中断した。専用環境で許可した後、会話`5eefad9139`では`claude-opus-5-5`を明示しても、1件目の回答後に`set_model`で`sonnet`が指定された。2件目は`claude-sonnet-5-5`だった。上表の再試行では`agent.autoHandoff.enabled=false`とし、両ターンで`system/init`、相談時、回答時がすべて`claude-opus-5-5`だった。相談を省いた場合の対照試験は上記の「自動引き継ぎと作業モデル」に記載した。
 
 ### Claude Codeの拒否、期限と上限
 
@@ -64,10 +161,6 @@ Claude Codeの初回はVS CodeがAgent SessionsにCopilotモデルの利用を�
 | --- | --- | --- |
 | `4212719ee0` | 1035msで`cancelled`、助言なし | 再購読時の出力は空 |
 | `8e1e493e5f` | 1261msで`ok` | `S11C`だけを受信。助言と回答のハッシュはともに`0dcf3ea8f7` |
-
-### 残る確認項目
-
-CodexとAntigravityでCLI側の承認を経て相談を実行できることが、以降の確認の前提となる。両CLIでの送信拒否と許可、正常回答、個別中断、期限、重複、上限、再開後の配送、3CLIをまたぐ並行相談は未確認。実機での旧接続の失効、遅着した応答の破棄、助言役のファイル操作と再相談の禁止も、過去の模擬結果だけでは合格に含めない。
 
 ## サインイン前の専用プロファイル（実機、F3）
 
@@ -106,7 +199,7 @@ PRの`120a8586`（mainの`541c943f`を含む）で`npm run build`を実行した
 
 初回はCodexで再開時の`tools/list`がなかった。購読解除後も`thread/read`は`idle`を返し、再開準備の`thread/unsubscribe`は`notSubscribed`を返した。[再開処理](../src/codex/advisor.ts)で対象IDと待機状態を照合し、解除済みの応答も受け付けて再確認した。
 
-今回は相談本文を送っていない。CLI側が承認を要求した場合、[Codex](codex-conversation-operations.md)と[Antigravity](antigravity-conversation.md)の共通画面では拒否だけが可能。Advisorの利用確認や外部送信の同意でツール実行を許可する処理は追加していない。実行中の再購読、Claude Code、実Copilotへの相談は今回の再確認に含めていない。
+この試行では相談本文を送っていない。当時はCodexとAntigravityの共通画面で選べるのは拒否だけだった。Advisorの利用確認や外部送信の同意でツール実行を許可する処理は追加していない。実行中の再購読、Claude Code、実Copilotへの相談は今回の再確認に含めていない。
 
 ## 修正前のPC版VS Codeと実CLI
 
@@ -152,7 +245,7 @@ PRの`120a8586`（mainの`541c943f`を含む）で`npm run build`を実行した
 
 ## 接続元も模擬した境界条件
 
-3接続の会話IDをすべて`S11`とし、接続ごとに同じ要求IDを使った。上限は各5回、期限は5秒。モデルに届いた計12件は、いずれもメッセージが1件でツール指定はなかった。実Copilotがファイルを操作できないことは未確認。
+3接続の会話IDをすべて`S11`とし、接続ごとに同じ要求IDを使った。上限は各5回、期限は5秒。モデルに届いた計12件は、いずれもメッセージが1件でツール指定はなかった。実Copilotの権限はこの模擬試験の対象外。
 
 | 要求IDと操作                         | 3接続での結果                                                   |
 | ------------------------------------ | --------------------------------------------------------------- |
@@ -165,8 +258,6 @@ PRの`120a8586`（mainの`541c943f`を含む）で`npm run build`を実行した
 
 初回は模擬側で同一オブジェクトの版を書き換えたため、比較元の版も変わり、要求6で3件とも古い助言を受け取った。通常タブの実装に合わせ、状態の取得ごとに独立した値を返すよう模擬側を直して再確認した。
 
-## 実Copilotでの再確認条件
+## 確認範囲
 
-1. PRの最終HEADを含むPC版で「会話の接続」を使う。CLI側のツール実行許可と外部送信への同意を別々に確認する。
-2. AI機能とGitHub Copilotの利用が許可され、サインイン済みのPCプロファイルを使う。Advisorを実行する拡張ホストで上記のAPIから作業役と異なるモデルを1件以上取得できたら、3CLIの開始・再開時に利用確認と`tools/list`での`consult`登録を確かめる。合成データだけを使い、各回の宛先・本文を確認して拒否と許可を試す。
-3. 各CLIで相談の省略、許可後の正常応答、ファイル操作と再相談の禁止、並行中の個別中断、期限切れ、重複、上限、再開後の配送先と作業モデルの維持を確認する。上記で未確認の項目は合格に含めない。単体・静的検査とVS Code統合テスト一式も今回の実機確認には含めていない。
+対象はT6のS11。試験ごとに専用プロファイルを使い、通常の設定は変更していない。合成の質問だけを送信し、認証情報、送信先URLのパラメーター、実際の会話IDは掲載していない。実CLIの自然な再送、3CLIの同時実行、ほかの7機能は判定していない。単体・静的検査、接続契約とVS Code統合のテスト一式は今回の実機試験には含めていない。

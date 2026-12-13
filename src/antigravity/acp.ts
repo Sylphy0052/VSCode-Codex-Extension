@@ -57,7 +57,7 @@ export async function cliModels(file: string, cwd: string, signal: AbortSignal) 
 
 interface Events {
   update(params: Fields): void;
-  permission(params: Fields): Promise<string | undefined>;
+  permission(params: Fields, requestId: string | number): Promise<string | undefined>;
   closed(reason: string): void;
 }
 
@@ -119,7 +119,7 @@ export class Acp {
             outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' },
           }),
         );
-      void this.events.permission(record(params)).then(answer, () => answer());
+      void this.events.permission(record(params), id).then(answer, () => answer());
     } else this.write(encodeErrorResponse(id, 'Unsupported ACP request'));
   }
   private write(data: string) {

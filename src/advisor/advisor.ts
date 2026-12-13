@@ -117,6 +117,8 @@ export class Advisor {
   private configFile: string | undefined;
   private calls: Consultations;
   private listed = false;
+  private cliApproval?: { id: string | number; source: vscode.CancellationTokenSource };
+  private interrupted: Turn['revision'] | undefined;
   private disposed = false;
   private readonly changes: vscode.Disposable;
 
@@ -177,11 +179,9 @@ export class Advisor {
     };
   }
 
-  acpServers() {
+  acpServers(name = ADVISOR_SERVER) {
     if (!this.active() || !this.server) return [];
-    return [
-      { name: ADVISOR_SERVER, type: 'http', url: this.server.urlForToken(this.token), headers: [] },
-    ];
+    return [{ name, type: 'http', url: this.server.urlForToken(this.token), headers: [] }];
   }
 
   // 休止から復帰するたびに旧プロセスのURLを失効させる。
@@ -206,17 +206,71 @@ export class Advisor {
     }
   }
 
+  /** CLIへの応答だけを許可する。実際に届いた本文の送信はaskで別に確認する。 */
+  async confirmConsult(id: string | number, args: unknown): Promise<boolean> {
+    const turn = this.current();
+    if (
+      !turn ||
+      !this.active() ||
+      !this.listed ||
+      this.cliApproval ||
+      this.interrupted === turn.revision ||
+      !(typeof id === 'string' ? /^[A-Za-z0-9._:-]{1,160}$/u.test(id) : Number.isSafeInteger(id)) ||
+      !consultationText(args)
+    )
+      return false;
+
+    const { sessionId, revision, model } = turn;
+    const source = new vscode.CancellationTokenSource();
+    this.cliApproval = { id, source };
+    const timeout = this.options.seconds * 1000;
+    const deadline = performance.now() + timeout;
+    const timer = setTimeout(() => source.cancel(), timeout);
+    try {
+      const allow = '今回だけ許可';
+      const choice = await vscode.window.showQuickPick(
+        ['拒否', allow],
+        {
+          title: this.provider + ' · ' + ADVISOR_SERVER + ' の consult を実行しますか？',
+          placeHolder: '会話 ' + sessionId + ' · 要求 ' + id + '（外部送信は別途確認）',
+        },
+        source.token,
+      );
+      const now = this.current();
+      return (
+        choice === allow &&
+        !source.token.isCancellationRequested &&
+        performance.now() < deadline &&
+        this.active() &&
+        now?.sessionId === sessionId &&
+        now.revision === revision &&
+        now.model === model
+      );
+    } finally {
+      clearTimeout(timer);
+      delete this.cliApproval;
+      source.dispose();
+    }
+  }
+
+  cancelApproval(id: string | number) {
+    if (this.cliApproval?.id === id) this.cliApproval.source.cancel();
+  }
+
   interrupt() {
+    this.interrupted = this.current()?.revision;
+    this.cliApproval?.source.cancel();
     this.calls.interrupt();
   }
   endTurn() {
+    this.cliApproval?.source.cancel();
     this.calls.cancelAll();
   }
 
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.calls.cancelAll();
+    this.endTurn();
     this.changes.dispose();
     if (this.configFile) removeMcpConfigFile(this.configFile);
     void this.server?.close();

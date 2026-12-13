@@ -1,9 +1,30 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as vscode from 'vscode';
-import { openAdvisor } from '../advisor/advisor';
-import type { Turn } from '../advisor/consult';
+import { ADVISOR_SERVER, openAdvisor } from '../advisor/advisor';
+import { consultTool, type Turn } from '../advisor/consult';
 import type { AppServerConnectionPort } from '../appserver/connection';
 import type { Logger } from '../log';
 import { readThreadResponseId } from './jsonRpc';
+
+// 表示文は任意のフォームにも含まれる。Codex自身が発行したMCP実行承認だけを扱う。
+export function consultApprovalArgs(params: Record<string, unknown>): unknown {
+  const meta = params._meta;
+  if (
+    params.serverName !== ADVISOR_SERVER ||
+    params.environmentId !== null ||
+    params.mode !== 'form' ||
+    !isDeepStrictEqual(params.requestedSchema, { type: 'object', properties: {} }) ||
+    !meta ||
+    typeof meta !== 'object' ||
+    !('codex_approval_kind' in meta) ||
+    meta.codex_approval_kind !== 'mcp_tool_call' ||
+    !('tool_name' in meta) ||
+    meta.tool_name !== consultTool.name ||
+    !('tool_params' in meta)
+  )
+    return;
+  return meta.tool_params;
+}
 
 interface CodexAdvisorOptions {
   connection: AppServerConnectionPort;
