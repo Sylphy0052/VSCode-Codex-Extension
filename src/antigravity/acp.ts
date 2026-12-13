@@ -29,6 +29,16 @@ export function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+// 進捗と最終回答を分ける。接続先からメッセージIDが来ない場合にも使う。
+export function shouldResetReportStart(update: Fields): boolean {
+  return (
+    update.sessionUpdate === 'tool_call' ||
+    update.sessionUpdate === 'agent_thought_chunk' ||
+    (update.sessionUpdate === 'plan' &&
+      rows(update.entries).some((entry) => entry.status !== 'completed'))
+  );
+}
+
 export function executable() {
   const found = resolveExecutable('', 'agy', nodeLocatorDeps);
   if (found.ok && isAbsolute(found.path)) return found.path;

@@ -23,7 +23,7 @@ import {
   setChatTurnSummaryEnabled,
   readChatRenderMarkdownConfig,
 } from '../config';
-import { linkReportSession, reportChat } from '../htmlReport';
+import { captureHtmlReportTurn, linkReportSession, reportChat } from '../htmlReport';
 import { AttachmentBox } from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
 import { RECAP_INSTRUCTION } from '../appserver/chatSession';
@@ -579,6 +579,7 @@ class Chat implements ActiveComposerTarget {
   private started = false;
   private locked = false;
   private turns = 0;
+  private reportTurn: ReturnType<typeof captureHtmlReportTurn> | undefined;
   private generation = 0;
   private readonly notifyUnread: ReturnType<UnreadNotifications['bind']> | undefined;
   private pendingPermissions = 0;
@@ -1179,7 +1180,6 @@ class Chat implements ActiveComposerTarget {
       throw new Error('モデルとモードを選択し直してください。');
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
-    const reportRequest = ordinary ? m.text : handoffRequest;
     const text = ordinary
       ? appendManualSendInstructions(m.text, readChatProsConsConfig(), readChatTurnSummaryConfig())
       : m.text;
@@ -1192,8 +1192,17 @@ class Chat implements ActiveComposerTarget {
     if (!this.turns) {
       this.generation++;
       this.hasTurnOutput = false;
+      this.reportTurn = captureHtmlReportTurn();
       this.automation.begin(text, source === 'automatic');
     }
+    const reportTurn = this.reportTurn;
+    const request = ordinary ? m.text : handoffRequest;
+    const reportRequest =
+      request === undefined || request.trimStart().startsWith('[HTML報告の仕上げ]')
+        ? undefined
+        : reportTurn?.includeRequest()
+          ? request
+          : '';
     let completed = false;
     this.turns++;
     this.activity();
@@ -1237,7 +1246,7 @@ class Chat implements ActiveComposerTarget {
         this.stopping = false;
         this.post({ type: 'end' });
         // finishは履歴へ応答を移してから継続の要否を決める。
-        const response = this.automation.currentAnswer;
+        const response = this.automation.reportAnswer;
         const next = this.automation.finish(
           success,
           state.autoHandoff && !this.handedOff && !this.queue.length,
@@ -1245,10 +1254,12 @@ class Chat implements ActiveComposerTarget {
         const record = () => {
           if (
             success &&
+            response &&
             !this.queue.length &&
             this.automation.canSendQueued &&
             !this.automation.loop.running &&
             !this.automation.hasUnfinishedPlan &&
+            reportTurn?.enabled() &&
             reportRequest !== undefined
           ) {
             // ACPには復元可能なターン番号がない。実送信の完了時だけIDを発行し、
@@ -1257,7 +1268,7 @@ class Chat implements ActiveComposerTarget {
               provider: 'antigravity',
               sessionId,
               turnId: randomUUID(),
-              request: reportRequest,
+              request: reportTurn.includeRequest() ? reportRequest : '',
               response,
             });
           }
@@ -1265,7 +1276,12 @@ class Chat implements ActiveComposerTarget {
         if (!next) record();
         this.continueQueue(state, acp, success);
         if (next)
-          void this.handoff(state, next, false, reportRequest)
+          void this.handoff(
+            state,
+            next,
+            false,
+            reportTurn?.enabled() && reportRequest !== undefined ? '' : undefined,
+          )
             .then((started) => {
               if (!started && this.live && !this.turns && next.isCurrent()) record();
             })

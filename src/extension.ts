@@ -120,6 +120,7 @@ import { purgeRoadmapRunSavedData } from './orchestrator/roadmapRunPurge';
 import { purgeLegacyProgramState } from './orchestrator/programStatePurge';
 import { WorkflowRunStore } from './orchestrator/runStore';
 import { TaskRunStore } from './orchestrator/taskRunStore';
+import { flushHtmlReports } from './htmlReport';
 import { setupHtmlReport } from './view/htmlReportMenu';
 import { WorkflowRunner, nodeWorkflowFilePort } from './orchestrator/runner';
 import { RunNotesStore } from './orchestrator/runNotes';
@@ -2739,6 +2740,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
   );
   missionControl.conversations.onSessionEnded = openings.ended;
+  reportTarget.missionControl = () => missionControl.activeReportTarget();
   antigravity.registerConversations(missionControl, windowId);
   context.subscriptions.push(
     claudeChat.registerConversations(missionControl.conversations, windowId),
@@ -5775,12 +5777,13 @@ function debounce(fn: () => void, delayMs: number): () => void {
   };
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   // subscriptions で破棄されるため個別の後始末は不要。ただし作業履歴（Issue #2175）は、
   // チャットの管理が破棄されてセッションが一覧から消える（`closed`として記録される）より前に
   // 止めて`shutdown`を書く。VS Codeは`deactivate`をsubscriptionsの破棄より先に呼ぶ
   stopWorkHistoryOnDeactivate?.();
   stopWorkHistoryOnDeactivate = undefined;
+  await flushHtmlReports();
 }
 
 /** `deactivate`で作業履歴の記録係を止める口（Issue #2175）。`activate`が設定する。 */

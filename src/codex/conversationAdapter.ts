@@ -5,6 +5,8 @@ import {
   describeApproval,
   SERVER_REQUEST_RESOLVED,
 } from '../appserver/approvals';
+import { beginConversationReport } from '../htmlReport';
+import { normalizeItem } from '../appserver/chatState';
 import { ChatSession } from '../appserver/chatSession';
 import type { AppServerConnectionPort, ServerRequest } from '../appserver/connection';
 import type { Logger } from '../log';
@@ -31,6 +33,7 @@ type Emit = (event: ConversationEvent) => void;
 interface Registration {
   dispose(): void;
   isPending?(requestId: string): boolean;
+  saveClosingSession?(): void;
 }
 
 type EventBody =
@@ -155,6 +158,9 @@ class CodexConversationAdapter implements ConversationAdapter {
   private wakeStart: ((id?: string) => void) | undefined;
   private readonly approvals = new Map<string, ServerRequest['id']>();
   private readonly seen = new Set<ServerRequest['id']>();
+  private detached = false;
+  private report: ReturnType<typeof beginConversationReport>;
+  private unfinishedPlan = false;
   private readonly deferred: (() => void)[] = [];
 
   constructor(
@@ -180,7 +186,7 @@ class CodexConversationAdapter implements ConversationAdapter {
   endpoint(target: ConversationTarget): Omit<SessionEndpoint, 'reveal'> | undefined {
     const session = this.session;
     if (
-      !this.subscriptionId ||
+      (!this.subscriptionId && !this.detached) ||
       !session ||
       session.threadId !== target.sessionId ||
       !sameConversationTarget(target, this.target)
@@ -227,6 +233,13 @@ class CodexConversationAdapter implements ConversationAdapter {
       // 開始中に画面を切り替えたCOREは、開始要求を再照合してから購読を閉じる。
       // それまではstartの対応状況を保持し、二重開始は下のcurrentで防ぐ。
       this.capabilities.start = 'unsupported';
+      if (this.report && !this.approvals.size) {
+        // 画面への配信だけ止め、送信中のターンが終わるまで完了通知を受け取る。
+        this.detached = true;
+        this.subscriptionId = undefined;
+        this.emit = undefined;
+        return { ...base, feature, ok: true, data: null };
+      }
       this.close();
       try {
         // 登録の破棄でCOREが購読解除を呼び返す。切断済みの世代には送らない。
@@ -247,6 +260,18 @@ class CodexConversationAdapter implements ConversationAdapter {
     const success = { ...base, ok: true, revision: this.revision + 1 } as const;
     const current = this.session;
     try {
+      if (feature === 'resume' && current && this.detached) {
+        const turnId = current.getState().turnId;
+        if (!turnId) return fail(stale);
+        this.detached = false;
+        const subscriptionId = randomUUID();
+        this.subscriptionId = subscriptionId;
+        this.emit = emit;
+        this.revision = success.revision;
+        // 再選択後も実行中のターンを中断できるようにする。本文の再記録はしない。
+        this.publish({ kind: 'output', turnId, text: '' });
+        return { ...success, feature, data: { subscriptionId } };
+      }
       if (feature === 'start' || feature === 'resume') {
         if (current || (feature === 'resume' && this.occupied(target.sessionId)))
           return fail(stale);
@@ -297,6 +322,11 @@ class CodexConversationAdapter implements ConversationAdapter {
       switch (request.feature) {
         case 'send': {
           if (turnId || !request.payload.text.trim()) return fail(stale);
+          this.report = beginConversationReport(
+            this.provider,
+            target.sessionId,
+            request.payload.text,
+          );
           const id = await current.startConversationTurn(request.payload.text, this.config());
           // turn/startの応答直後はまだ中断できない。応答より先に届く開始通知も照合する。
           if (this.session === current && !this.started.has(id)) {
@@ -314,6 +344,7 @@ class CodexConversationAdapter implements ConversationAdapter {
           if (!started) return fail({ ok: false, reason: 'timeout', recovery: 'reload' });
           current.applyNotification('turn/started', started);
           this.transcript.start(request.payload.text);
+          if (!this.subscriptionId) return fail(cancelled);
           this.emit = emit;
           this.revision = success.revision;
           return { ...success, feature: 'send', data: { turnId: id } };
@@ -322,6 +353,7 @@ class CodexConversationAdapter implements ConversationAdapter {
           if (!turnId || request.payload.turnId !== turnId) return fail(stale);
           await current.interrupt();
           if (this.session !== current) return fail(cancelled);
+          this.report = undefined;
           // 失敗した要求の通知はCOREが捨てるため、成功までは送信時の購読を保つ。
           this.emit = emit;
           this.clearApprovals();
@@ -351,6 +383,15 @@ class CodexConversationAdapter implements ConversationAdapter {
       this.started.clear();
       this.wakeStart = undefined;
       for (const deliver of this.deferred.splice(0)) deliver();
+      if (
+        request.feature === 'send' &&
+        current &&
+        this.session === current &&
+        !current.getState().turnId
+      ) {
+        this.report = undefined;
+        this.closeDetached(current);
+      }
     }
   }
 
@@ -394,6 +435,9 @@ class CodexConversationAdapter implements ConversationAdapter {
     }
     if (
       method !== 'item/agentMessage/delta' &&
+      method !== 'item/started' &&
+      method !== 'item/completed' &&
+      method !== 'turn/plan/updated' &&
       method !== 'turn/completed' &&
       method !== 'turn/failed'
     )
@@ -404,16 +448,55 @@ class CodexConversationAdapter implements ConversationAdapter {
     }
     const turnId = session.getState().turnId;
     if (!turnId || id !== turnId) return;
+    if (method === 'turn/plan/updated') {
+      if (Array.isArray(params.plan))
+        this.unfinishedPlan = params.plan.some(
+          (step: unknown) => (step as { status?: unknown } | null)?.status !== 'completed',
+        );
+      return;
+    }
+    if (method === 'item/started' || method === 'item/completed') {
+      if (!this.report) return;
+      const item = normalizeItem(params.item, method === 'item/completed');
+      if (item?.kind === 'agentMessage') {
+        const phase = (params.item as { phase?: unknown }).phase;
+        this.report.setMessage(
+          item.id,
+          item.text,
+          item.codexMessageKind === 'asyncQuestion' || phase === 'commentary',
+        );
+      }
+      return;
+    }
     if (method === 'item/agentMessage/delta') {
       if (typeof params.delta === 'string') {
         this.transcript.append(params.delta);
+        this.report?.append(params.delta, typeof params.itemId === 'string' ? params.itemId : '');
         this.publish({ kind: 'output', turnId, text: params.delta });
       }
       return;
     }
     session.applyNotification(method, params);
+    const state = session.getState();
+    if (
+      method === 'turn/completed' &&
+      state.successfulTurnSeq === state.turnCompletionSeq &&
+      !this.approvals.size &&
+      !this.unfinishedPlan
+    )
+      this.report?.complete(turnId);
+    this.report = undefined;
     this.clearApprovals();
     this.publish({ kind: 'turnEnded', turnId });
+    this.closeDetached(session);
+  }
+
+  private closeDetached(session: ChatSession): void {
+    if (!this.detached || this.session !== session) return;
+    // 切り替え直前の履歴を、バックグラウンドで届いた回答まで含む履歴に更新する。
+    this.registration?.saveClosingSession?.();
+    this.unsubscribeIfConnected(session);
+    this.close();
   }
 
   async requestApproval(request: ServerRequest): Promise<unknown> {
@@ -425,6 +508,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     const turnId = session?.getState().turnId;
     if (
       !session ||
+      !this.subscriptionId ||
       this.session !== session ||
       !turnId ||
       params.threadId !== session.threadId ||
@@ -452,6 +536,8 @@ class CodexConversationAdapter implements ConversationAdapter {
 
   private close(): void {
     this.wakeStart?.();
+    this.detached = false;
+    this.report = undefined;
     this.subscriptionId = undefined;
     this.emit = undefined;
     this.approvals.clear();
