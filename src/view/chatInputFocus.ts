@@ -1,12 +1,15 @@
 import * as vscode from 'vscode';
 
-// 遅れて届いた別パネルのblurで、現在の入力状態を解除しない。
-let owner: vscode.WebviewPanel | undefined;
+type InputHost = vscode.WebviewPanel | vscode.WebviewView;
 
-export function trackChatInputFocus(panel: vscode.WebviewPanel): void {
+// 遅れて届いた別パネルのblurで、現在の入力状態を解除しない。
+let owner: InputHost | undefined;
+
+export function trackChatInputFocus(panel: InputHost): void {
   let focused = false;
   function update() {
-    if (focused && panel.active && panel.visible) {
+    // サイドバーにはactiveがない。入力欄のフォーカスと表示状態で判定する。
+    if (focused && panel.visible && (!('active' in panel) || panel.active)) {
       if (owner === panel) return;
       owner = panel;
     } else {
@@ -23,13 +26,19 @@ export function trackChatInputFocus(panel: vscode.WebviewPanel): void {
       typeof message.focused !== 'boolean'
     )
       return;
-    focused = message.focused;
+    // サイドバーを隠した後に届いた古い通知を再表示時に使わない。
+    focused = message.focused && ('active' in panel || panel.visible);
     update();
   });
-  panel.onDidChangeViewState(() => {
+  function onViewChange() {
     if (!panel.visible) focused = false;
     update();
-  });
+  }
+  if ('onDidChangeViewState' in panel) {
+    panel.onDidChangeViewState(onViewChange);
+  } else {
+    panel.onDidChangeVisibility(onViewChange);
+  }
   panel.onDidDispose(() => {
     focused = false;
     update();

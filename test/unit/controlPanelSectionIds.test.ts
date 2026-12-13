@@ -135,6 +135,8 @@ function renderedHtml(): string {
       onDidReceiveMessage: () => ({ dispose: () => undefined }),
       postMessage: () => Promise.resolve(true),
     },
+    visible: true,
+    onDidChangeVisibility: () => ({ dispose: () => undefined }),
     onDidDispose: () => ({ dispose: () => undefined }),
   };
   const provider = new ControlPanelViewProvider(fakeSettingsProvider(), fakeLogger());
