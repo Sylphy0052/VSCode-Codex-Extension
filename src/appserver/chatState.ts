@@ -100,8 +100,8 @@ export interface ChatItem {
   kind: string;
   /** 本文。agentMessage はデルタで伸びる。 */
   text: string;
-  /** Codexの進捗、確定した質問、最終応答。 */
-  codexMessageKind?: 'commentary' | 'asyncQuestion' | 'finalAnswer';
+  /** Codexの進捗、回答中、確定した質問、最終応答。 */
+  codexMessageKind?: 'commentary' | 'answering' | 'asyncQuestion' | 'finalAnswer';
   /** コマンド行やファイル名など、種類ごとの補足。 */
   detail: string;
   status: string | undefined;
@@ -1229,7 +1229,11 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
       };
       const completedAtMs = item['completedAtMs'];
       if (!messageFinalized && !(typeof completedAtMs === 'number' && completedAtMs > 0)) {
-        return message;
+        // 更新通知にだけphaseが付く場合も、回答への切り替わりを保持する。
+        // 質問の重複表示を抑えるfinalAnswer判定は確定まで待つ。
+        return item['phase'] === 'final_answer'
+          ? { ...message, codexMessageKind: 'answering' }
+          : message;
       }
       const delivery = item['delivery'];
       const questions = item['questions'];
@@ -1594,6 +1598,11 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
     return [...items, item];
   }
   const existing = items[index];
+  // 同じIDで回答に切り替わったときに、直前の進捗本文を回答として引き継がない。
+  const startsAnswer =
+    existing?.codexMessageKind === 'commentary' &&
+    (item.codexMessageKind === 'answering' || item.codexMessageKind === 'finalAnswer');
+  const keepText = item.text === '' && existing !== undefined && !startsAnswer;
   const next = [...items];
   next[index] = {
     ...item,
@@ -1602,14 +1611,12 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
       ? { codexMessageKind: existing.codexMessageKind }
       : {}),
     // デルタで積んだ本文を、本文が空の completed で消さない
-    text: item.text === '' && existing !== undefined ? existing.text : item.text,
-    truncated: item.text === '' && existing !== undefined ? existing.truncated : item.truncated,
+    text: keepText ? existing.text : item.text,
+    truncated: keepText ? existing.truncated : item.truncated,
     // 退避の印は本文と対で動かす（issue #1325）。本文をデルタの蓄積（退避済みなら
     // プレビュー）で残したのに印だけ落とすと、プレビューを全文として見せてしまう
-    outputOffloaded:
-      item.text === '' && existing !== undefined ? existing.outputOffloaded : item.outputOffloaded,
-    outputChars:
-      item.text === '' && existing !== undefined ? existing.outputChars : item.outputChars,
+    outputOffloaded: keepText ? existing.outputOffloaded : item.outputOffloaded,
+    outputChars: keepText ? existing.outputChars : item.outputChars,
     // reasoningの全文も同様。completedのcontentが空配列で届いてもデルタの蓄積を消さない
     reasoningFull:
       item.reasoningFull === undefined && existing !== undefined

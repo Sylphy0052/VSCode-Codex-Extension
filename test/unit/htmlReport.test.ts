@@ -296,3 +296,33 @@ it.each([false, true])(
     expect(JSON.parse(saved).events).toMatchObject([{ result: '最終回答' }]);
   },
 );
+
+it.each(['本文あり', '本文なし', '非同期の質問'])(
+  '更新通知だけで最終回答に切り替わり、完了通知にphaseがない場合（%s）',
+  async (mode) => {
+    configureHtmlReports(reports);
+    const report = beginConversationReport('codex', 's', '依頼');
+    if (!report) throw new Error('報告を開始できない');
+    const item = { type: 'agentMessage', id: 'a' };
+    const start = { ...item, phase: 'commentary', text: '進捗' };
+    const update = { ...item, phase: 'final_answer', text: mode === '本文なし' ? '' : '最終回答' };
+    const question = mode === '非同期の質問';
+    const end = { ...item, ...(question ? { delivery: 'async', questions: [{}] } : {}) };
+    const started = applyEvent(initialChatState, 'item/started', { item: start });
+    const updated = applyEvent(started, 'item/updated', { item: update });
+    const completed = applyEvent(updated, 'item/completed', { item: end });
+    expect(excludeReportMessage(completed.items[0]!)).toBe(question);
+    expect(completed.items[0]?.text).toBe(update.text);
+    report.setMessage(normalizeItem(start)!);
+    report.setMessage(normalizeItem(update)!);
+    report.setMessage(normalizeItem(end, true)!);
+    report.complete('turn');
+    const id = await reports.session('codex', 's');
+    if (question || !update.text) {
+      expect(await readdir(dir)).not.toContain(id);
+      return;
+    }
+    const saved = await readFile(join(dir, id, 'pending.json'), 'utf8');
+    expect(JSON.parse(saved).events).toMatchObject([{ result: '最終回答' }]);
+  },
+);
