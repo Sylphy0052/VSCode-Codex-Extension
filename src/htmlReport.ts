@@ -212,13 +212,17 @@ function readSource(text: string | undefined): Source | undefined {
 
 const queuedFile = /^queued-[0-9a-f-]{36}\.json$/u;
 
-async function hasReport(dir: string): Promise<boolean> {
+export async function reportDataFile(dir: string): Promise<string | undefined> {
   try {
-    return (await readdir(dir)).some(
-      (name) => name === 'source.json' || name === 'pending.json' || queuedFile.test(name),
+    const files = (await readdir(dir, { withFileTypes: true }))
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name);
+    return (
+      ['pending.json', 'source.json'].find((name) => files.includes(name)) ??
+      files.find((name) => queuedFile.test(name))
     );
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
 }
@@ -302,7 +306,7 @@ export class HtmlReports {
       seen.add(key);
       const id = await this.resolveSession(parent.from, seen);
       // OFF中の引き継ぎでは既存の報告だけをつなぐ。読み取り失敗時は判定自体をやり直す。
-      if (parent.existingOnly && !(await hasReport(join(this.root, id)))) {
+      if (parent.existingOnly && !(await reportDataFile(join(this.root, id)))) {
         this.pendingLinks.delete(key);
         return key;
       }

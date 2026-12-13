@@ -1,11 +1,17 @@
 import { watchFile, unwatchFile, type Stats } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { ConversationRef } from '../provider/conversation';
 import type { AntigravityChats } from '../antigravity/chat';
 import { readHtmlReportEnabled, readHtmlReportIncludeRequest } from '../config';
-import { configureHtmlReports, finishName, HtmlReports, runReportId } from '../htmlReport';
+import {
+  configureHtmlReports,
+  finishName,
+  HtmlReports,
+  reportDataFile,
+  runReportId,
+} from '../htmlReport';
 import { runHasSessionRef, type TaskRunStore } from '../orchestrator/taskRunStore';
 import { openChatFileLink } from './chatShared';
 import type { ChatViewManager } from './chatView';
@@ -111,35 +117,30 @@ export function setupHtmlReport(
     const dir = id && join(reports.root, id);
     const file = dir && join(dir, 'report.html');
     const updated = file
-      ? await stat(file).then(
-          (s) => s.mtime.toLocaleString('ja-JP'),
+      ? await lstat(file).then(
+          (s) => (s.isFile() ? s.mtime.toLocaleString('ja-JP') : undefined),
           (error: NodeJS.ErrnoException) => {
             if (error.code !== 'ENOENT') throw error;
             return undefined;
           },
         )
       : undefined;
-    return { id, dir, file, updated };
+    const data = dir && !updated ? await reportDataFile(dir) : undefined;
+    const reveal = updated ? file : dir && data && join(dir, data);
+    return { id, dir, file, updated, reveal };
   }
 
   async function menu() {
     // 対応表や保存先を読めないときも、自動更新の設定は操作できるようにする。
     const info = await reportInfo().catch(() => undefined);
-    const { id, dir, file, updated } = info ?? {};
+    const { id, dir, file, updated, reveal } = info ?? {};
     const enabled = readHtmlReportEnabled();
     const actions: (vscode.QuickPickItem & {
       action: 'open' | 'retry' | 'finish' | 'toggle' | 'reveal';
     })[] = [];
     if (updated)
       actions.push({ label: '報告を開く', description: '最終更新　' + updated, action: 'open' });
-    if (
-      file &&
-      (updated ||
-        (await stat(join(reports.root, id ?? '', 'pending.json')).then(
-          (s) => s.isFile(),
-          () => false,
-        )))
-    ) {
+    if (reveal) {
       actions.push({
         label: '保存場所を表示',
         description: 'HTML・生成元・未反映の記録を管理',
@@ -166,7 +167,9 @@ export function setupHtmlReport(
         ? '報告を読み取れません。保存先の権限と報告IDを確認してください。'
         : updated
           ? (file ?? '')
-          : '次の依頼・タスクが完了すると報告を作成します',
+          : reveal
+            ? '保存済みの記録があります。HTMLはまだ生成されていません'
+            : '次の依頼・タスクが完了すると報告を作成します',
     });
     if (!choice) return;
     if (choice.action === 'toggle') {
@@ -175,12 +178,9 @@ export function setupHtmlReport(
         .update('htmlReport.enabled', !enabled, vscode.ConfigurationTarget.Global);
     } else if (id && file && dir) {
       if (choice.action === 'open') await openChatFileLink(vscode.Uri.file(file).toString(), dir);
-      else if (choice.action === 'reveal')
-        await vscode.commands.executeCommand(
-          'revealFileInOS',
-          vscode.Uri.file(updated ? file : join(dir, 'pending.json')),
-        );
-      else if (readHtmlReportEnabled()) {
+      else if (choice.action === 'reveal') {
+        if (reveal) await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(reveal));
+      } else if (readHtmlReportEnabled()) {
         warnings.clear();
         if (choice.action === 'finish') await finish(id, dir);
         else await reports.update(id);
