@@ -108,7 +108,8 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     if (quoted.has(i)) continue;
     const line = lines[i] ?? '';
     const match = label.exec(line);
-    if (!match || !/[:：=＝]$/u.test(match[0])) continue;
+    // 区切りのない見出しの下でも、字下げが続く限り空行で値を区切らない。
+    if (!match || (!/[:：=＝]$/u.test(match[0]) && !emptyField(line, match))) continue;
     const tail = valueStart(line, match).trimEnd();
     if (openingQuote(tail)) continue;
     const block = /^[|>][+\d-]*\s*(?:#.*)?$/u.test(tail);
