@@ -11,6 +11,11 @@ const LOOKUP_TIMEOUT_MS = 1500;
 const MAX_SITES = 3;
 const MAX_LINES = 12;
 const MAX_CHARS = 2000;
+const MAX_IMPORT_LINES = 200;
+const IMPORT_LANGUAGES = new Set(['typescript', 'typescriptreact', 'javascript', 'javascriptreact']);
+// 別の文やコメントを巻き込まないよう、相対パスから1つの名前だけを取り込む行に限る。
+const NAMED_IMPORT =
+  /^\s*import\s*\{\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*(?:,\s*)?\}\s*from\s*(['"])(\.{1,2}\/[^'"\\\s]+)\3\s*(?:;\s*)?$/u;
 const TEST_PATH =
   /(?:^|\/)(?:__tests__|tests?|specs?)(?:\/|$)|[._-](?:test|spec)[._-]|(?:^|\/)test_/u;
 
@@ -122,6 +127,68 @@ async function candidatesFor(
   return [...candidates.values()];
 }
 
+async function importCandidate(
+  source: vscode.TextDocument,
+  position: vscode.Position,
+  root: string,
+  realRoot: string,
+  definitions: readonly Site[],
+): Promise<Candidate | undefined> {
+  if (
+    definitions.length === 0 ||
+    !IMPORT_LANGUAGES.has(source.languageId) ||
+    source.uri.scheme !== 'file'
+  ) {
+    return undefined;
+  }
+  const file = source.uri.fsPath;
+  const relative = relativeWorkspacePath(root, file);
+  const word = source.getWordRangeAtPosition(position);
+  if (!relative || !word) {
+    return undefined;
+  }
+  const name = source.getText(word);
+  const limit = Math.min(position.line, MAX_IMPORT_LINES);
+  for (let line = 0; line < limit; line++) {
+    const text = source.lineAt(line).text;
+    // 先頭のimport群だけを見る。コメントや文字列内の例を候補にしない。
+    if (text.length > MAX_CHARS) {
+      break;
+    }
+    if (text.trim() === '' || text.trimStart().startsWith('//')) {
+      continue;
+    }
+    const match = NAMED_IMPORT.exec(text);
+    if (!match) {
+      break;
+    }
+    if ((match[2] ?? match[1]) !== name) {
+      continue;
+    }
+    const target = path.resolve(path.dirname(file), match[4]!);
+    const matchesDefinition = definitions.some(({ uri }) => {
+      const candidate = uri.fsPath;
+      return candidate === target || candidate.replace(/\.[cm]?[jt]sx?$/u, '') === target;
+    });
+    if (!matchesDefinition) {
+      continue;
+    }
+    const resolved = await realpath(file).catch(() => undefined);
+    if (!resolved || !relativeWorkspacePath(realRoot, resolved)) {
+      return undefined;
+    }
+    const displayPath = relative.replace(/[\r\n]/gu, ' ');
+    const lines = { startLine: line + 1, endLine: line + 1 };
+    return {
+      label: formatSelectionHeader(displayPath, lines),
+      description: '呼び出し元のimport',
+      detail: text,
+      payload: buildSelectionPayload(displayPath, lines, text),
+    };
+  }
+  return undefined;
+}
+
 export async function chooseRelatedContext(
   document: vscode.TextDocument,
   position: vscode.Position,
@@ -172,14 +239,27 @@ export async function chooseRelatedContext(
   if (!isCurrent()) {
     return undefined;
   }
-  const items = [...definitions, ...tests];
+  const imported = await importCandidate(
+    document,
+    position,
+    root,
+    realRoot,
+    definitions.map(({ site }) => site),
+  );
+  if (!isCurrent()) {
+    return undefined;
+  }
+  const items: Candidate[] = [...definitions, ...tests];
+  if (imported) {
+    items.push(imported);
+  }
   if (items.length === 0) {
     return [];
   }
   const selected = await vscode.window.showQuickPick(items, {
     canPickMany: true,
     title: `添付先: ${destination}`,
-    placeHolder: '添付する定義・関連テストの行範囲を選択',
+    placeHolder: '添付する行範囲を選択',
   });
   return selected?.map((item) => item.payload);
 }
