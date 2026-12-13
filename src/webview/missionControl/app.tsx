@@ -199,7 +199,13 @@ function pendingOnlySessions(pending: readonly McPendingItem[]): McPendingItem[]
   return Array.from(rows.values());
 }
 
+// 購読中の要求には接続側が毎回新しいIDを発行する。共有一覧のIDは再利用される。
+function conversationRowId(key: string, id: string): string {
+  return `p:conversation:${key}:${id}`;
+}
+
 function pendingRowId(item: McPendingItem): string {
+  if (item.conversationKey) return conversationRowId(item.conversationKey, item.id);
   return `p:${pendingIdentity(item)}:${item.createdAt}`;
 }
 
@@ -406,13 +412,30 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [density, setDensity] = useState<McDensity>(initial.density);
 
   useEffect(() => {
+    // 購読の通知で解決を確認した要求は、遅れて届いた一覧からも除く。
+    const channel = bridge.conversations;
+    let previous = channel.view;
+    const unsubscribe = channel.subscribe(() => {
+      const current = channel.view;
+      if (!current || previous === current) return;
+      if (previous?.selected) {
+        for (const id of previous.pendingIds) {
+          if (current.selected !== previous.selected || !current.pendingIds.includes(id))
+            resolved.add(conversationRowId(previous.selected, id));
+        }
+      }
+      previous = current;
+    });
     const off = bridge.onSnapshot((next) => {
       setClockOffset(next.now - Date.now());
       setSnapshot(withoutResolved(next, resolved));
     });
     // 初回の一覧は`ready`に対して送られる（listenerを張る前に送られても届かないため）
     bridge.ready();
-    return off;
+    return () => {
+      unsubscribe();
+      off();
+    };
   }, [bridge, resolved]);
 
   useEffect(() => {
