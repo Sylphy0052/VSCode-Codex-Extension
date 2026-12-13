@@ -27,3 +27,6 @@ export function observeChatInputFocus(
   win.addEventListener('focus', update);
   win.addEventListener('blur', update);
 }
+
+// インラインスクリプトには取得済みのVS Code APIを渡す。
+export const CHAT_INPUT_FOCUS_SOURCE = `(${observeChatInputFocus.toString()})(document, window, vscode);`;
