@@ -1290,9 +1290,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     prompt: string,
     beforeSend?: () => void,
     config?: CodexConfig,
+    confirmSend?: () => Promise<boolean>,
   ): Promise<string | undefined> {
     const threadId = await this.openNew(cwd, config);
     if (threadId === undefined) return undefined;
+    if (confirmSend && !(await confirmSend())) return undefined;
     const entry = this.panels.get(threadId);
     if (entry === undefined) return undefined;
     beforeSend?.();

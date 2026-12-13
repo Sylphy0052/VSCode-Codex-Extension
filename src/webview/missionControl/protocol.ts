@@ -458,8 +458,22 @@ export interface McLaunchSettings {
   preset?: string | undefined;
 }
 
+export interface McPresetRow {
+  key: 'model' | 'effort' | 'approvalMode' | 'sandbox' | 'workingDirectory';
+  requested: string;
+  effective: string;
+  reason: string;
+  source: string;
+}
+
+export interface McPresetPreview {
+  rows: McPresetRow[];
+  revision: string;
+}
+
 /** 新規セッションの起動の要求。 */
 export interface McLaunchRequest extends McLaunchSettings {
+  previewRevision?: string | undefined;
   cwd: string;
   provider: McProvider;
   /** 最初の指示。空なら会話を開くだけにする。 */
@@ -887,6 +901,7 @@ export type McHostMessage =
       cwd?: string | undefined;
       /** `launchOptions`の応答: model・effort・承認方針・プリセットの候補（Issue #2149の2）。 */
       choices?: McLaunchChoices | undefined;
+      preview?: McPresetPreview | undefined;
       /** `lifecycle`の応答: 1件ごとの結果（Issue #2149の1）。確認で取りやめたら無い。 */
       outcomes?: McLifecycleOutcome[] | undefined;
       /** `history`の応答（Issue #2149の3）。 */
@@ -1039,6 +1054,7 @@ export type McWebviewMessage =
   | { type: 'ready' }
   | ({ type: 'control'; seq: number } & McTarget & McControlAction)
   | { type: 'launchOptions'; seq: number }
+  | ({ type: 'previewPreset'; seq: number } & McLaunchRequest)
   | { type: 'pickFolder'; seq: number }
   | ({ type: 'launch'; seq: number } & McLaunchRequest)
   /** 閉じる・archive・delete（Issue #2149の1）。複数選択はまとめて1件で送る。 */

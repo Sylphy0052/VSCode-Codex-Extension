@@ -38,6 +38,7 @@ import {
 import {
   HistoryDialog,
   LaunchSettingsFields,
+  PresetPreview,
   LifecycleButtons,
   MarkBar,
   normalizeLaunchSettings,
@@ -110,6 +111,7 @@ import type {
   McLaunchChoices,
   McLaunchRepo,
   McLaunchSettings,
+  McLaunchRequest,
   McLifecycleOp,
   McPendingItem,
   McProvider,
@@ -2789,6 +2791,29 @@ function LaunchDialog(props: {
   const running = chosen === undefined ? 0 : countSessionsInRepo(props.sessions, chosen.key);
   const worktree = worktreeChoice ?? running > 0;
 
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const previewRequest = useMemo<McLaunchRequest | undefined>(
+    () =>
+      settings.preset && chosen
+        ? { ...settings, provider, cwd: chosen.path, worktree, prompt: '' }
+        : undefined,
+    [settings, provider, chosen, worktree, previewAttempt],
+  );
+  const [answer, setAnswer] = useState<{ request: McLaunchRequest; result: ReplyResult }>();
+  useEffect(() => {
+    if (!previewRequest) return;
+    let active = true;
+    void bridge.previewPreset(previewRequest).then((result) => {
+      if (active) setAnswer({ request: previewRequest, result });
+    });
+    return () => {
+      active = false;
+    };
+  }, [bridge, previewRequest]);
+  const response = answer && answer.request === previewRequest ? answer.result : undefined;
+  const preview = response?.ok ? response.preview : undefined;
+  const blocked = busy || !chosen || (!!settings.preset && !preview);
+
   // repoを選んだら、そのrepoで前回選んだ値を既定にする
   const chosenKey = chosen?.key;
   useEffect(() => {
@@ -2849,7 +2874,7 @@ function LaunchDialog(props: {
     });
   };
   const launch = (): void => {
-    if (busy || chosen === undefined) {
+    if (blocked || chosen === undefined) {
       return;
     }
     setBusy(true);
@@ -2859,9 +2884,10 @@ function LaunchDialog(props: {
       todo === undefined
         ? { cwd: chosen.path, provider, prompt, worktree, ...settings }
         : { cwd: chosen.path, provider, prompt: '', draft: prompt, worktree, ...settings };
-    void bridge.launch(request).then((result) => {
+    void bridge.launch({ ...request, previewRevision: preview?.revision }).then((result) => {
       setBusy(false);
       if (!result.ok) {
+        if (settings.preset) setPreviewAttempt((n) => n + 1);
         setError(result.error ?? '起動できませんでした');
         return;
       }
@@ -2944,6 +2970,19 @@ function LaunchDialog(props: {
           onChange={setSettings}
           onProvider={switchProvider}
         />
+        {previewRequest &&
+          (preview ? (
+            <PresetPreview preview={preview} />
+          ) : (
+            <div role="status">
+              {response?.error ?? '起動値を確認中…'}
+              {response && (
+                <button type="button" class="btn" onClick={() => setPreviewAttempt((n) => n + 1)}>
+                  再確認
+                </button>
+              )}
+            </div>
+          ))}
         <label>
           {todo === undefined
             ? '最初の指示（空なら会話を開くだけ）'
@@ -2989,7 +3028,7 @@ function LaunchDialog(props: {
           </p>
         )}
         <div class="actions">
-          <button type="submit" class="btn primary" disabled={busy || chosen === undefined}>
+          <button type="submit" class="btn primary" disabled={blocked}>
             {busy ? '起動中…' : '起動'}
           </button>
           <button type="button" class="btn" disabled={busy} onClick={props.onClose}>

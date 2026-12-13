@@ -886,6 +886,50 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(posted.find((m) => m.type === 'launch')).toMatchObject({ cwd: '/w/app' });
     });
 
+    it('effort非対応のプリセットに切り替えたら、選択済みのeffortを送らない', async () => {
+      const { window, posted, deliver } = boot();
+      await tick();
+      deliver({ type: 'snapshot', snapshot: snapshot([]) });
+      await tick();
+      press(window, 'n');
+      await tick();
+      const choices = {
+        models: [{ slug: 'fixed', label: 'fixed', efforts: [] }],
+        efforts: ['high'],
+        approvals: [],
+        current: { model: '', effort: '', approval: '' },
+      };
+      deliver({
+        type: 'reply',
+        seq: posted.find((m) => m.type === 'launchOptions')?.seq,
+        ok: true,
+        repos: [{ path: '/w/app', key: '/w/app', label: 'app', source: 'session' }],
+        choices: {
+          providers: { codex: choices, claude: choices },
+          presets: [{ name: 'p', provider: 'codex', model: 'fixed', effort: '', approval: '' }],
+          defaults: {},
+        },
+      });
+      await tick();
+      const select = (label: string, value: string) => {
+        const field = window.document.querySelector(
+          `select[aria-label="${label}"]`,
+        ) as HTMLSelectElement;
+        field.value = value;
+        field.dispatchEvent(new window.Event('change', { bubbles: true }));
+        return field;
+      };
+      const effort = select('effort', 'high');
+      await tick();
+      expect(effort.value).toBe('high');
+      select('プリセット', 'p');
+      await tick();
+      expect(effort.disabled).toBe(true);
+      const request = posted.filter((m) => m.type === 'previewPreset').at(-1);
+      expect(request?.preset).toBe('p');
+      expect(request?.effort).toBeUndefined();
+    });
+
     it('チェックボックスをアクセスキーで押した後も、次のアクセスキーが効く', async () => {
       const { window, posted, deliver } = boot();
       await tick();
@@ -1920,11 +1964,42 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       preset.dispatchEvent(new window.Event('change', { bubbles: true }));
       await tick();
       expect(draft()).toBe('/gitlab-develop 設計を詰める');
+      const request = posted.filter((m) => m.type === 'previewPreset').at(-1);
+      expect(request).toMatchObject({ provider: 'claude', preset: 'cl', prompt: '' });
+      expect(dialog.querySelector('button[type=submit]')?.hasAttribute('disabled')).toBe(true);
+      deliver({
+        type: 'reply',
+        seq: request?.seq,
+        ok: true,
+        preview: {
+          revision: 'a'.repeat(64),
+          rows: [
+            {
+              key: 'sandbox',
+              requested: 'read-only',
+              effective: '指定なし',
+              reason: '未対応',
+              source: '未適用',
+            },
+            {
+              key: 'model',
+              requested: 'opus',
+              effective: 'opus',
+              reason: '',
+              source: 'プリセット',
+            },
+          ],
+        },
+      });
+      await tick();
+      expect(dialog.textContent).toContain('read-only → 指定なし（未対応');
+      expect(dialog.querySelector('details')?.open).toBe(false);
       (dialog.querySelector('form') as HTMLFormElement).requestSubmit();
       await tick();
       expect(posted.filter((m) => m.type === 'launch').at(-1)).toMatchObject({
         provider: 'claude',
         preset: 'cl',
+        previewRevision: 'a'.repeat(64),
         draft: '/gitlab-develop 設計を詰める',
       });
     });
