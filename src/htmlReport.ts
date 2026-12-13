@@ -764,9 +764,9 @@ export function reportAnswer<T extends Message>(items: readonly T[]): T | undefi
   const completed = answers.filter(
     (item) => item.reportFinalized || item.reportFinalText !== undefined,
   );
-  const candidates = completed.length ? completed : answers;
-  if (candidates.length > 1) return;
-  const candidate = candidates[0];
+  if (answers.length && !completed.length) return;
+  if (completed.length > 1) return;
+  const candidate = completed[0];
   if (candidate)
     return candidate.reportFinalText === undefined
       ? candidate

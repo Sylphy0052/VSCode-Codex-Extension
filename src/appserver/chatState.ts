@@ -963,6 +963,7 @@ export interface ChatState {
   turnCompletionSeq: number;
   /** プロバイダーが正常終了を確定したターンの番号。 */
   successfulTurnSeq?: number | undefined;
+  /** turn/completedで保持し、報告に使う回答を同じターンに絞る。 */
   completedReportTurnId?: string | undefined;
   /**
    * 直前に完了/失敗したターンで編集したファイルパス。

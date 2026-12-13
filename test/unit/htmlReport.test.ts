@@ -535,3 +535,11 @@ it('旧版で太字だった番号指定を移行しても課題を再開しな�
   expect(notes.pending).toEqual([]);
   expect(notes.decisions[0]).toMatchObject({ id: 'Q01', refs: ['chat:a', 'chat:b'] });
 });
+
+it('回答中の断片は確定せず、phaseのない旧版だけ従来の選択を使う', () => {
+  const old = { text: '旧版' };
+  const fragment = { text: '途中', codexMessageKind: 'answering' as const };
+  expect(reportAnswer([old, fragment])).toBeUndefined();
+  expect(reportAnswer([old])).toEqual(old);
+  expect(reportAnswer([{ ...fragment, reportFinalized: true }])?.text).toBe('途中');
+});
