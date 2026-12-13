@@ -81,6 +81,33 @@ const document = {
   getText: () => source,
 };
 
+function relatedDocument(text: string) {
+  const lines = text.split('\n');
+  const offsetAt = ({ line, character }: InstanceType<typeof Position>) =>
+    lines.slice(0, line).reduce((offset, value) => offset + value.length + 1, character);
+  return {
+    ...document,
+    lineCount: lines.length,
+    lineAt(line: number) {
+      const length = lines[line]!.length;
+      return {
+        range: {
+          start: new Position(line, 0),
+          end: new Position(line, length),
+          isEmpty: length === 0,
+        },
+      };
+    },
+    offsetAt,
+    positionAt(offset: number) {
+      const prefix = text.slice(0, offset).split('\n');
+      return new Position(prefix.length - 1, prefix.at(-1)!.length);
+    },
+    getText: (value: InstanceType<typeof Range>) =>
+      text.slice(offsetAt(value.start), offsetAt(value.end)),
+  };
+}
+
 const insert = vi.fn(() => true);
 const chat = {
   getActiveComposerDraftTarget: vi.fn<ChatViewManager['getActiveComposerDraftTarget']>(),
@@ -138,12 +165,7 @@ describe('診断の下書き', () => {
       if (text === undefined) {
         throw new Error(candidate.fsPath);
       }
-      return {
-        ...document,
-        lineCount: 1,
-        lineAt: () => ({ range: { start: new Position(0, 0), end: new Position(0, text.length) } }),
-        getText: () => text,
-      };
+      return relatedDocument(text);
     });
     api.showQuickPick.mockImplementation(async (items) => [items[0], items[2]]);
 
@@ -156,10 +178,10 @@ describe('診断の下書き', () => {
     );
     expect(chat.getActiveComposerDraftTarget).toHaveBeenCalledExactlyOnceWith('/repo');
     const [items, options] = api.showQuickPick.mock.lastCall ?? [];
-    expect(items.map(({ label }: { label: string }) => label)).toEqual([
-      'one.ts:1-1',
-      'two.ts:1-1',
-      'test/one.test.ts:1-1',
+    expect(items).toMatchObject([
+      { label: 'one.ts:1-1', description: '定義（全行）' },
+      { label: 'two.ts:1-1', description: '定義（全行）' },
+      { label: 'test/one.test.ts:1-1', description: '関連テスト（全行）' },
     ]);
     expect(options).toMatchObject({ title: '添付先: 元の会話', canPickMany: true });
     expect(insert).toHaveBeenCalledExactlyOnceWith(
@@ -171,6 +193,37 @@ describe('診断の下書き', () => {
     expect(laterInsert).not.toHaveBeenCalled();
     expect(chat.openNew).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['末尾改行のみ', 'a\n', 0, 0, '1-1', true, 'a'],
+    ['次の行に本文あり', 'a\nb', 0, 0, '1-1', false, 'a'],
+    ['先頭行を除外', 'a\nb', 1, 1, '2-2', false, 'b'],
+    ['12行ちょうど', 'a\n'.repeat(11) + 'b', 0, 11, '1-12', true, 'a\n'.repeat(11) + 'b'],
+    ['13行目を除外', 'a\n'.repeat(12) + 'b', 0, 12, '1-12', false, 'a\n'.repeat(11) + 'a'],
+    ['2000文字ちょうど', 'a'.repeat(2000), 0, 0, '1-1', true, 'a'.repeat(2000)],
+    ['行の途中で省略', 'a'.repeat(2001), 0, 0, '1-1', false, 'a'.repeat(2000) + '…'],
+  ] as const)(
+    '定義の全行表示を候補と下書きで揃える（%s）',
+    async (_, text, first, last, lines, full, body) => {
+      const definition = {
+        uri: file('/repo/definition.ts'),
+        range: new Range(new Position(first, 0), new Position(last, 1)),
+      };
+      api.executeCommand.mockResolvedValueOnce([definition]).mockResolvedValue([]);
+      api.openTextDocument.mockResolvedValue(relatedDocument(text));
+      api.showQuickPick.mockImplementation(async (items) => items);
+
+      await quickFix()();
+
+      const label = `definition.ts:${lines}`;
+      const coverage = full ? '（全行）' : '';
+      const [items] = api.showQuickPick.mock.lastCall ?? [];
+      expect(items).toMatchObject([{ label, description: `定義${coverage}` }]);
+      expect(insert).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(`\n${label}${coverage}\n${body}\n-----`),
+      );
+    },
+  );
 
   it.each([
     { choice: [], inserts: true },
