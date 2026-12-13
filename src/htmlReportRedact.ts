@@ -1,10 +1,12 @@
 import { CREDENTIAL_KEY_PATTERN, REDACTION_MARK, redactCredentials } from './secondOpinion/redact';
 
+// 認証方式だけで行が終わる場合は、方式までを見出しに含めて次行から値を探す。
+const authorization = /\b(?:proxy-)?authorization[ \t]*:(?:[ \t]*(?:Bearer|Basic|Token)[ \t]*$)?/;
+
 // 代入・次行・表の見出し・複合キーで同じ判定を使う。
-const label = new RegExp(
-  String.raw`(?:(?:(?<![a-z0-9])(?:set-cookie|cookie|passphrase)|(?<![a-z0-9_-])${CREDENTIAL_KEY_PATTERN.source})(?![a-z0-9])|パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン)["'*_\x60]*\s*(?:(?:[はが]\s*)?[:：=＝|｜]|[はが](?=\s*["'\x60]|[*_\x60\s]*$))|^[\s>#*_\x60+-]*(?:パスワード|秘密鍵|APIキー|(?:set-)?cookie|password|passphrase|api[-_]?key|private[-_]?key)[*_\x60\s]*$`,
-  'iu',
-);
+const field = String.raw`(?:(?:(?<![a-z0-9])(?:set-cookie|cookie|passphrase)|(?<![a-z0-9_-])${CREDENTIAL_KEY_PATTERN.source})(?![a-z0-9])|パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン)["'*_\x60]*\s*(?:(?:[はが]\s*)?[:：=＝|｜]|[はが](?=\s*["'\x60]|[*_\x60\s]*$))`;
+const heading = String.raw`^[\s>#*_\x60+-]*(?:パスワード|秘密鍵|APIキー|(?:set-)?cookie|passphrase|(?<![a-z0-9_-])${CREDENTIAL_KEY_PATTERN.source})[*_\x60\s]*$`;
+const label = new RegExp(`${authorization.source}|${field}|${heading}`, 'iu');
 
 // YAMLの二重引用符ではバックスラッシュ、単一引用符では引用符の重ね書きを読み飛ばす。
 function quoteEnd(line: string, quote: string): number {
@@ -19,6 +21,14 @@ function quoteEnd(line: string, quote: string): number {
 }
 
 const labels = new RegExp(label.source, 'giu');
+
+// 同じ行に複数の欄があれば、最初の欄から伏せ、最後の欄で次行の扱いを決める。
+function lastLabel(line: string) {
+  let last: RegExpExecArray | undefined;
+  for (const match of line.matchAll(labels)) last = match;
+  return last;
+}
+
 const reportHeading =
   /^ {0,3}(?:(?:#{1,6}|[-*+]|\d+[.)])\s+)?(?:\*\*)?(?:前提条件|前提|制約|判断理由|判断|決定事項|決定|残課題|未解決点|残作業|残った指摘|未実測の場面|review|解決済み?|解決|対応済み?)(?:\*\*\s+|(?:\*\*)?(?:[：:｜]|$))/u;
 
@@ -93,7 +103,7 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     for (let i = index + 1; i < lines.length; i++) {
       const line = lines[i] ?? '';
       if (!/^(?:[ \t]*>)*[ \t]+[^\s=;]+[ \t]*=/u.test(line)) break;
-      const nested = label.exec(line);
+      const nested = lastLabel(line);
       if (nested && emptyField(line, nested)) {
         hiddenLabel = i;
         break;
@@ -107,7 +117,7 @@ function maskCredentialFields(value: string, legacy: boolean): string {
   for (let i = 0; i < lines.length; i++) {
     if (quoted.has(i)) continue;
     const line = lines[i] ?? '';
-    const match = label.exec(line);
+    const match = lastLabel(line);
     // 区切りのない見出しの下でも、字下げが続く限り空行で値を区切らない。
     if (!match || (!/[:：=＝]$/u.test(match[0]) && !emptyField(line, match))) continue;
     const tail = valueStart(line, match).trimEnd();
@@ -175,10 +185,12 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     const line = lines[i] ?? '';
     const match = label.exec(line);
     if (!match) continue;
+    const last = lastLabel(line) ?? match;
     const end = match.index + match[0].length;
-    lines[i] = (i === hiddenLabel ? '' : line.slice(0, end)) + REDACTION_MARK;
-    if (!emptyField(line, match)) {
-      if (/cookie/iu.test(match[0])) maskCookieContinuation(i);
+    const hidden = i === hiddenLabel;
+    lines[i] = (hidden ? '' : line.slice(0, end)) + REDACTION_MARK;
+    if (!emptyField(line, last)) {
+      if (/cookie/iu.test(match[0]) || /cookie/iu.test(last[0])) maskCookieContinuation(i);
       continue;
     }
     while (i + 1 < lines.length && !unquote(lines[i + 1] ?? '')) i++;
@@ -192,9 +204,11 @@ function maskCredentialFields(value: string, legacy: boolean): string {
       continue;
     }
     const next = unquote(lines[i + 1] ?? '');
+    // 値自体が区切りのないキーにも見えたとき、独立した報告見出しを巻き込まない。
+    if (hidden && !/[:：=＝|｜]$/u.test(last[0]) && reportHeading.test(next)) continue;
     const fence = /^(`{3,}|~{3,})/u.exec(next)?.[1];
     // 次の行も資格情報欄なら、欄の前の値は残さず、続きも同じ規則で処理する。
-    const nested = !fence && label.exec(next);
+    const nested = !fence && lastLabel(next);
     if (nested && emptyField(next, nested)) {
       hiddenLabel = i + 1;
       continue;
@@ -202,7 +216,7 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     i++;
     lines[i] = '';
     if (!fence && !nested && !quoted.has(i)) maskValueParagraph(i);
-    if (!fence && /cookie/iu.test(nested ? nested[0] : match[0])) maskCookieContinuation(i);
+    if (!fence && /cookie/iu.test(nested ? nested[0] : last[0])) maskCookieContinuation(i);
     if (fence) {
       while (i + 1 < lines.length) {
         const row = unquote(lines[++i] ?? '');

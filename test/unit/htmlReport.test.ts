@@ -128,6 +128,12 @@ it('明記された判断・前提・制約・残課題を抽出し、追記後�
 });
 
 it.each([
+  ['認証方式直後の改行', 'Authorization: Bearer\n架空値1'],
+  ['引用内の認証方式と空行', '> authorization: basic\r\n>\r\n> 架空値1'],
+  ['複合キーの見出し', '## ACCESS_TOKEN\n架空値1'],
+  ['引用内の複合キーの見出し', '> **CLIENT_SECRET**\n>     架空値1\n>\n>     架空値2'],
+  ['同じ行の2つ目の欄の次行', 'password: 架空値1, client_secret:\n架空値2\n架空値3'],
+  ['2つ目の欄の字下げ', 'password: "架空値1", token:\n  架空値2\n\n  架空値3'],
   ['区切りなしの見出し', '## パスワード\n\n"架空値1\n架空値2"'],
   ['見出し下の複数段落', '## パスワード\n\n    架空値1\n\n    架空値2'],
   ['引用内の複数段落', '> **APIキー**\n>     架空値1\n>\n>     架空値2'],
@@ -143,6 +149,20 @@ it.each([
   const cleaned = cleanReportText(value + '\n  **残課題** 再確認');
   expect(cleaned).not.toContain('架空値');
   expect(cleaned).toContain('  **残課題** 再確認');
+});
+
+it('値が複合キーにも見えるときは値だけを伏せ、次の報告見出しを残す', () => {
+  const cleaned = cleanReportText('## ACCESS_TOKEN\nfake-secret-token\n\n残課題｜再確認');
+  expect(cleaned).not.toContain('fake-secret-token');
+  expect(cleaned).toContain('残課題｜再確認');
+});
+
+it('2つ目の欄がブロックなら字下げ内の見出しも伏せ、字下げの外で再開する', () => {
+  const cleaned = cleanReportText(
+    'password: "架空値1", token: |\n  架空値2\n\n  **残課題** 架空値3\n残課題｜再確認',
+  );
+  expect(cleaned).not.toContain('架空値');
+  expect(cleaned).toContain('残課題｜再確認');
 });
 
 it('生成元を読めない間も保存待ちの依頼、回答、要約、工程の指摘は伏せておく', async () => {
