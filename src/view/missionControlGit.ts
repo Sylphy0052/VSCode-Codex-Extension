@@ -10,6 +10,9 @@ export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
   'core.fsmonitor=false',
   '-c',
   'core.hooksPath=/dev/null',
+  // git diffはGIT_OPTIONAL_LOCKS=0でも内容が同じファイルのstat情報を書き戻すことがある。
+  '-c',
+  'diff.autoRefreshIndex=false',
 ];
 
 /** 全呼び出しの引数の先頭へ{@link SAFE_GIT_CONFIG_ARGS}を付けたrunnerを返す。 */

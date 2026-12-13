@@ -97,7 +97,12 @@ export async function readWorkingChanges(
   if (base === undefined) {
     return undefined;
   }
-  const diff = await git.run(['diff', '--numstat', '-z', '--no-renames', base.sha, '--'], toplevel);
+  // diffがサブモジュール内で起動するstatusにも、indexの更新を抑止する設定を渡す。
+  const diff = await git.run(
+    ['diff', '--numstat', '-z', '--no-renames', base.sha, '--'],
+    toplevel,
+    { env: { GIT_OPTIONAL_LOCKS: '0' } },
+  );
   if (diff.code !== 0) {
     return undefined;
   }
