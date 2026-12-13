@@ -1,3 +1,4 @@
+import { beginConversationReport } from '../htmlReport';
 import { randomUUID } from 'node:crypto';
 import { ConversationTranscript, type SessionEndpoint } from '../view/sessionOpening';
 import {
@@ -8,7 +9,7 @@ import {
   type ConversationResult,
   type ConversationState,
 } from '../provider/conversation';
-import { Acp, executable, record, rows, str, type Fields } from './acp';
+import { Acp, executable, isAnswerBoundary, record, rows, str, type Fields } from './acp';
 
 type Emit = (event: ConversationEvent) => void;
 
@@ -21,7 +22,14 @@ export class AntigravityConversation implements ConversationAdapter {
   private loaded = false;
   private readonly approvals = new Map<string, (reject: boolean) => void>();
 
-  private turn: { id: string; stopping: boolean } | undefined;
+  private unfinishedPlan = false;
+  private turn:
+    | {
+        id: string;
+        stopping: boolean;
+        report: ReturnType<typeof beginConversationReport>;
+      }
+    | undefined;
   private unread?: { turnId: string; text: string };
   private emit?: Emit;
   private opening = false;
@@ -103,11 +111,21 @@ export class AntigravityConversation implements ConversationAdapter {
   private update(p: Fields) {
     if (!this.active(p) || !this.turn) return;
     const update = record(p.update);
+    if (update.sessionUpdate === 'plan') {
+      this.unfinishedPlan = rows(update.entries).some((entry) => entry.status !== 'completed');
+    }
+    if (
+      (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') &&
+      update.status === 'failed'
+    )
+      this.turn.report = undefined;
+    if (isAnswerBoundary(update)) this.turn.report?.discardProgress();
     const content = record(update.content);
     if (update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text') return;
     const text = str(content.text);
     if (!text) return;
     this.transcript.append(text);
+    this.turn.report?.append(text, str(update.messageId));
     const turnId = this.turn.id;
     if (this.emit) {
       this.emit({ ...this.nextEvent(), kind: 'output', turnId, text });
@@ -140,10 +158,19 @@ export class AntigravityConversation implements ConversationAdapter {
     this.approvals.clear();
   }
 
-  private endTurn(turnId: string) {
+  private endTurn(turnId: string, success = false) {
     if (this.closed || this.turn?.id !== turnId) return;
+    const report =
+      success &&
+      !this.turn.stopping &&
+      !this.unfinishedPlan &&
+      !this.approvals.size &&
+      this.trusted()
+        ? this.turn.report
+        : undefined;
     this.turn = undefined;
     this.cancelApprovals();
+    report?.complete(turnId);
     this.emit?.({
       ...this.nextEvent(),
       kind: 'turnEnded',
@@ -224,8 +251,12 @@ export class AntigravityConversation implements ConversationAdapter {
       case 'send': {
         if (!this.emit || this.turn || !str(request.payload.text).trim()) return stale;
         const turnId = randomUUID();
-        this.turn = { id: turnId, stopping: false };
         this.transcript.start(request.payload.text);
+        this.turn = {
+          id: turnId,
+          stopping: false,
+          report: beginConversationReport(this.provider, sessionId, request.payload.text),
+        };
         this.emit = emit;
         this.current = { target: this.current.target, revision };
         // 送信受付時にturnIdを返し、応答を待っている間も中断を受け付ける。
@@ -235,7 +266,7 @@ export class AntigravityConversation implements ConversationAdapter {
             prompt: [{ type: 'text', text: request.payload.text }],
           })
           .then(
-            () => this.endTurn(turnId),
+            (result) => this.endTurn(turnId, result.stopReason === 'end_turn'),
             () => {
               this.endTurn(turnId);
               this.dispose();

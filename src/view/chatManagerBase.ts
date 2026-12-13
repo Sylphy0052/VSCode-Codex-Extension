@@ -11,14 +11,13 @@ import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatCo
 import {
   readAnswererJudgeConfig,
   readChatEndSummaryConfig,
-  readHtmlReportIncludeRequest,
   readNotificationsConfig,
   readReflexEnabled,
   readSkillSelectConfig,
   setSkillConfirmBeforeSend,
   readSessionPurposeConfig,
 } from '../config';
-import { htmlReportEnabled, reportChat } from '../htmlReport';
+import { captureHtmlReportTurn, htmlReportEnabled, reportChat } from '../htmlReport';
 import type { HeadlessProvider } from '../loop/headlessCli';
 import { reflexJudgeDeps } from '../reflex/reflexJudge';
 import type { Logger } from '../log';
@@ -296,9 +295,12 @@ export interface BaseChatPanel {
    * 状態なので、セッションの活動状態（`handoffPending`）の判定材料としてここに持つ。
    */
   pendingHandoff?: PendingHandoffChoice | undefined;
+  /** 応答中に一度でもOFFになった場合は、ONに戻しても保存しない。 */
+  htmlReportTurn?: ReturnType<typeof captureHtmlReportTurn> | undefined;
   /** 自動返信の途中は最初の依頼のIDだけを保持し、最後の応答と組にする。 */
-  pendingHtmlReport?: { seq: number; requestId: string } | undefined;
-  handoffHtmlReport?: { prompt: string; request: string } | undefined;
+  pendingHtmlReport?:
+    { seq: number; requestId: string; turn: ReturnType<typeof captureHtmlReportTurn> } | undefined;
+  handoffHtmlReport?: string | undefined;
   closeHintTurnSeq?: number | undefined;
   refreshCloseHint?: (() => void) | undefined;
   ordinaryCloseHint?:
@@ -1917,10 +1919,21 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (!htmlReportEnabled()) return;
     const request = requests?.[0] ?? '';
     if (request.startsWith('[HTML報告の仕上げ]')) return;
-    destination.handoffHtmlReport = {
-      prompt: prompt.trim(),
-      request: readHtmlReportIncludeRequest() ? request : '',
-    };
+    // 過去の依頼を送った時点の設定は復元できない。引き継ぎ文の識別だけに使う。
+    destination.handoffHtmlReport = prompt.trim();
+  }
+
+  // 待機指示の送信は同期的に次の状態通知を発生させる。その前に終了分を切り離す。
+  protected trackHtmlReportTurn(entry: TPanel, state: ChatState, turnFinished: boolean) {
+    if (turnFinished) {
+      const turn = entry.htmlReportTurn;
+      entry.htmlReportTurn = undefined;
+      return turn;
+    }
+    if (state.busy || state.turnId !== undefined) entry.htmlReportTurn ??= captureHtmlReportTurn();
+    // turn/start失敗時は完了通知が来ない。開始済みのターンはidle通知では捨てない。
+    else entry.htmlReportTurn = undefined;
+    return entry.htmlReportTurn;
   }
 
   /** 成功を確定した応答だけを対象にする。履歴表示やidleへの遷移だけでは報告を作らない。 */
@@ -1928,6 +1941,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry: TPanel,
     turnFinished: boolean,
     isTaskManagedThread: (id: string) => boolean,
+    turn: BaseChatPanel['htmlReportTurn'],
   ): void {
     const pending = entry.pendingHtmlReport;
     if (!turnFinished && pending === undefined) return;
@@ -1949,6 +1963,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       state.turnFailed ||
       state.restore !== undefined ||
       !htmlReportEnabled() ||
+      turn?.enabled() === false ||
+      pending?.turn.enabled() === false ||
       isTaskManagedThread(sessionId)
     ) {
       entry.pendingHtmlReport = undefined;
@@ -1962,6 +1978,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
       entry.pendingHtmlReport = {
         seq,
+        // 開始時の設定が分からない場合は依頼文を残さない。
+        turn:
+          state.autoReply && pending
+            ? pending.turn
+            : (turn ?? { ...captureHtmlReportTurn(), includeRequest: () => false }),
         requestId: state.autoReply && pending !== undefined ? pending.requestId : user.id,
       };
     }
@@ -1982,10 +2003,9 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     // 申し送りの再掲や別セッションの連絡を人の指示として保存しない。
     const handoff = entry.handoffHtmlReport;
     entry.handoffHtmlReport = undefined;
-    const inherited = handoff && user.text.trim() === handoff.prompt;
-    const request = inherited
-      ? handoff.request
-      : screenRequestCandidates({ ...state, items: [user] }, [])[0];
+    const inherited = handoff !== undefined && user.text.trim() === handoff;
+    const request = inherited ? '' : screenRequestCandidates({ ...state, items: [user] }, [])[0];
+    if (request?.trimStart().startsWith('[HTML報告の仕上げ]')) return;
     if (!inherited && !request && (user.text.trim() || !user.images?.length)) return;
     const last = [...state.items]
       .reverse()
@@ -1998,7 +2018,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       provider: this.favoriteProvider,
       sessionId,
       turnId: last.turnId ?? last.id,
-      request: request ?? '',
+      request: candidate.turn.includeRequest() ? (request ?? '') : '',
       response,
     });
   }

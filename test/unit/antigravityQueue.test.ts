@@ -17,6 +17,7 @@ const bridge = vi.hoisted(() => ({
 }));
 
 vi.mock('../../src/htmlReport', () => ({
+  captureHtmlReportTurn: () => ({ enabled: () => true, includeRequest: () => true }),
   linkReportSession: bridge.link,
   reportChat: bridge.report,
 }));

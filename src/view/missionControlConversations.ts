@@ -123,6 +123,7 @@ export class MissionControlConversations {
     return {
       // 開始応答を待つ間に、別行への移動と明示的な取消を接続側でも区別する。
       isPending: (requestId: string) => entry.pending?.id === requestId,
+      saveClosingSession: () => this.saveClosingSession(entry),
       dispose: () => {
         if (!this.entries.delete(key)) return;
         const endpoint = this.endpoint(entry);
@@ -147,6 +148,14 @@ export class MissionControlConversations {
     const s = this.selected;
     return s?.subscription && !s.entry.pending && s.entry.key === key
       ? { watch: s, target: s.entry.state.target }
+      : undefined;
+  }
+
+  reportTarget(): ConversationTarget | undefined {
+    const s = this.selected;
+    if (!s || s.entry.pending?.feature === 'start') return undefined;
+    return s.subscription || s.entry.adapter.capabilities.resume === 'supported'
+      ? s.entry.state.target
       : undefined;
   }
 
@@ -231,7 +240,7 @@ export class MissionControlConversations {
     }
   }
 
-  // Codexは購読解除でChatSessionを破棄する。ACPは購読解除後も接続を保つ。
+  // Codexの報告待ちでは、購読解除時の控えをターン終了時に更新する。ACPは接続を保つ。
   private saveClosingSession(entry: Entry): void {
     if (entry.adapter.provider !== 'codex' || !this.entries.has(entry.key)) return;
     const endpoint = this.endpoint(entry);

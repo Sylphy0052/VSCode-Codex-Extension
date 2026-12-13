@@ -148,7 +148,7 @@
       "editor/title": [
         {
           "command": "agent.htmlReport",
-          "when": "activeWebviewPanelId == codex.chat || activeWebviewPanelId == claude.chat || activeWebviewPanelId == antigravity.chat || activeWebviewPanelId == agent.taskRunKanban",
+          "when": "activeWebviewPanelId == codex.chat || activeWebviewPanelId == claude.chat || activeWebviewPanelId == antigravity.chat || activeWebviewPanelId == agent.taskRunKanban || activeWebviewPanelId == agent.missionControl",
           "group": "navigation@99"
         },
         {

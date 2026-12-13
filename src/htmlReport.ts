@@ -4,6 +4,7 @@ import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/
 import { join } from 'node:path';
 import { latestEvent, questionLines, renderReport, type ReportEvent } from './htmlReportRender';
 import { withFileLock } from './util/keyedStateFile';
+import { endsWithUserQuestion } from './view/handoff';
 import { SerialQueue } from './orchestrator/serialQueue';
 import { PRIVATE_KEY_PATTERN, REDACTION_MARK, redactCredentials } from './secondOpinion/redact';
 
@@ -555,6 +556,59 @@ export function linkReportSession(
   toId: string,
 ): void {
   if (fromId && toId) active?.link(sessionKey(fromProvider, fromId), sessionKey(toProvider, toId));
+}
+
+// 共通画面は履歴の再配信と実送信を区別する。Claudeは通常タブ側で記録する。
+export function beginConversationReport(
+  provider: 'codex' | 'antigravity',
+  sessionId: string,
+  text: string,
+) {
+  if (!active?.enabled() || text.trimStart().startsWith('[HTML報告の仕上げ]')) return undefined;
+  const { enabled, includeRequest } = captureHtmlReportTurn();
+  const request = includeRequest() ? text : '';
+  // Codexは進捗と回答を別のitemで送る。古いitemの完了が遅れても最後の回答を保つ。
+  const messages = new Map<string, { text: string; excluded: boolean }>();
+  let last: { text: string; excluded: boolean } | undefined;
+  function message(id: string) {
+    if (!enabled()) {
+      messages.clear();
+      last = undefined;
+      return;
+    }
+    const existing = messages.get(id);
+    if (existing) return existing;
+    last = { text: '', excluded: false };
+    messages.set(id, last);
+    return last;
+  }
+  return {
+    discardProgress() {
+      messages.clear();
+      last = undefined;
+    },
+    append(chunk: string, id = '') {
+      // ACPで先頭の断片だけにIDがある場合、続きも同じ本文に含める。
+      const item = provider === 'antigravity' && !id && last && enabled() ? last : message(id);
+      if (item && !item.excluded) item.text += chunk;
+    },
+    setMessage(id: string, body: string, excluded: boolean) {
+      const item = message(id);
+      if (!item) return;
+      item.excluded ||= excluded;
+      if (item.excluded || body) item.text = item.excluded ? '' : body;
+    },
+    complete(turnId: string) {
+      if (!enabled() || !last || last.excluded || endsWithUserQuestion(last.text.trim())) return;
+      reportChat({
+        provider,
+        sessionId,
+        turnId,
+        request: includeRequest() ? request : '',
+        response: last.text,
+      });
+    },
+  };
 }
 
 export function reportChat(input: {
