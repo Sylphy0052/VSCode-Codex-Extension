@@ -504,7 +504,8 @@ export class ConversationBridge {
         this.drafts.delete(key);
       }
     }
-    this.view = view;
+    // 待ち項目のIDを送らない旧形式では、操作可能な要求はない。
+    this.view = Array.isArray(view.pendingIds) ? view : { ...view, pendingIds: [] };
     if (!view.pending && this.sending) {
       if (
         view.completed === 'send' &&

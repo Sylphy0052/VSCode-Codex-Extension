@@ -24,6 +24,8 @@ interface Request {
 }
 
 function pendingRequestKey(item: Request): string {
+  // task runの質問は会話の要求IDを共有していても、run・task・質問の組で区別する。
+  if (item.kind === 'taskRunQuestion') return JSON.stringify([item.kind, item.id]);
   return JSON.stringify([item.kind, item.requestId ?? item.payload?.requestId ?? item.id]);
 }
 
