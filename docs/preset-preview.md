@@ -13,7 +13,28 @@ Mission Controlで「新規セッション」を開き、プリセットを選�
 
 ## 2026年12月13日の検証
 
-拡張2026.1213.3、Node.js 24.19.0。実機は検証用ディレクトリで拡張の解決処理を呼び、結果をCLIに渡した。PC版VS Codeから実CLIへの一連の操作は未確認。模擬と実機を合わせて3CLI合格とは数えない。
+### PC版VS Codeからの実機確認
+
+[#2457](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2457)の対象はClaude CodeとCodex。両方で起動前の表示と起動値が一致した。Antigravityは対象外で、起動前の照合は未検証。[#2394](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2394)はマージ後もOpenで保持する。
+
+`3619b417`からビルドした拡張2026.1213.3をLinux版VS Code 1.150.0（Xvfb、1680×1100）で開いた。試行ごとに空の作業フォルダーと専用プロファイルを用意した。PlaywrightでMission Controlの「新規セッション」からプリセットを選び、最初の指示を入力した。画面の表示を、拡張ホストから起動した実CLIの引数と標準入出力に照らした。
+
+1. 両CLIでプリセットのeffortに`invalid`、拡張の設定に`medium`を指定した。画面は「値が不正」と表示し、拡張の`medium`を採用した。モデルは「変更なし（1件）」に折りたたまれた。
+2. プレビュー後にVS Codeの設定で権限を狭めて「起動」を押した。両方で「プレビュー後に権限または設定が変わりました。最新の起動値と理由を確認し、再度起動してください。」と表示され、制限された項目の理由は「拡張機能の権限制約」だった。
+3. 初回の表示から再度「起動」を押すまで、Claude Codeの会話用プロセス起動と`user`送信は各0件、Codexの`thread/start`、`thread/resume`、`turn/start`も各0件だった。候補の取得に使う接続は会話開始に含めていない。
+
+**Claude Code 2.1.346**　承認の指定は`acceptEdits`。起動値は`manual`から`plan`に変わった。sandboxの`read-only`は「Claude Codeの起動引数では未対応」と表示され、起動値は「指定なし」だった。再確認後の起動は1回で、引数は`--model sonnet --effort medium --permission-mode plan`（該当項目のみ）、sandbox引数はなかった。`initialize`の`current_permission_mode`は`plan`、`system.init`は`claude-sonnet-5-5`と`plan`。送信は1件で`result`は`success`だった。
+
+**Codex 0.177.3**　承認の指定は`never`、sandboxは`danger-full-access`。起動値はそれぞれ`on-request`から`untrusted`、`workspace-write`から`read-only`に変わった。再確認後の`thread/start`は1件で、応答は`gpt-6.3-astra`、`untrusted`、`readOnly`。`turn/start`も同じモデルと権限で、effortは`medium`だった。送信は1件で`turn/completed`は`completed`だった。
+
+Codexでは別の試行でプリセットのモデルを`f076-missing`、effortを`medium`にした。画面には「モデル候補にないため未適用」と表示され、拡張で設定した`gpt-6.3-astra`が採用された。同じ手順で権限を狭め、再確認前の起動と送信は各0件、再確認後の`thread/start`応答と`turn/start`のモデルはともに`gpt-6.3-astra`だった。
+
+- Claude Codeの未対応のsandboxと承認方針を[権限変更前](investigations/2394/claude-before.png)と[再計算後](investigations/2394/claude-changed.png)で比較する。
+- Codexの候補外モデル、承認方針、sandboxを[権限変更前](investigations/2394/codex-before.png)と[再計算後](investigations/2394/codex-changed.png)で比較する。
+
+### 先行検証（模擬とCLI単体）
+
+拡張2026.1213.3、Node.js 24.19.0。下表の実機確認では検証用ディレクトリで拡張の解決処理を呼び、結果をCLIに渡した。接続中に権限を変えて送信直前に止める場面は模擬で確認した。
 
 | 対象                      | 指定と条件                                                                                                           | 観測した結果と根拠                                                                                                                                                                                                                                                                 | 判定                   |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
@@ -25,7 +46,7 @@ Mission Controlで「新規セッション」を開き、プリセットを選�
 
 ### Antigravityの起動前と実セッションの比較（S9・S10）
 
-受入基準3は保留。起動前に取得できたのはCLIのモデル候補までで、どの値が選ばれるかは確定できなかった。[公開設定](../package.json)の`agent.sessionPresets`と[プリセットの解析処理](../src/sessionPresets.ts)が受け付ける接続先はCodexとClaude Codeに限られる。
+Antigravityの受入基準3は保留。起動前に取得できたのはCLIのモデル候補までで、どの値が選ばれるかは確定できなかった。[公開設定](../package.json)の`agent.sessionPresets`と[プリセットの解析処理](../src/sessionPresets.ts)が受け付ける接続先はCodexとClaude Codeに限られる。
 
 追加調査では拡張のプレビューとは別に、空の作業フォルダーで実機のagy 1.5.30を使った。[cliModelsとAcp](../src/antigravity/acp.ts)で`agy models`を実行してからACP v1で`session/new`を1回呼んだ。MCPサーバーは指定せず、設定変更もプロンプト送信もしていない。
 
