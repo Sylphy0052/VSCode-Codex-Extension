@@ -5,6 +5,7 @@ import { pendingIdentity } from '../provider/pendingByKind';
 import { normalizeWorkspacePath } from '../util/paths';
 import type {
   McActivity,
+  McAntigravitySession,
   McPendingItem,
   McRepo,
   McResumeItem,
@@ -249,6 +250,12 @@ export class LastOutputTracker {
 
 export interface McSnapshotInput {
   sessions: readonly McSessionInput[];
+  antigravitySessions?: readonly {
+    threadId: string;
+    cwd: string;
+    title: string;
+    running: boolean;
+  }[];
   /** 会話に属さない待ち項目（task runの質問）。全ウィンドウ分。 */
   windowPending: readonly PendingItem[];
   /** 共有ファイルを経由しない、現在の購読に限った質問と承認。 */
@@ -348,6 +355,35 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
       conversationKey: approval.conversationKey,
     });
   }
+  const antigravitySessions = new Map<string, McAntigravitySession>();
+  for (const { threadId, cwd, title, running } of input.antigravitySessions ?? []) {
+    const windowId = input.currentWindowId;
+    const provider = 'antigravity';
+    const key = JSON.stringify([windowId, provider, threadId, cwd]);
+    if (antigravitySessions.has(key)) continue;
+    const repo = touchRepo(cwd);
+    repo.sessionCount++;
+    const approval = input.conversationPending?.find(
+      (item) =>
+        item.session.provider === provider &&
+        item.session.windowId === windowId &&
+        item.session.threadId === threadId &&
+        item.cwd === cwd,
+    );
+    antigravitySessions.set(key, {
+      key,
+      windowId,
+      provider,
+      threadId,
+      title,
+      isCurrentWindow: true,
+      repoKey: repo.key,
+      cwdFull: cwd,
+      cwdLabel: path.basename(cwd),
+      activity: approval ? 'approvalPending' : running ? 'running' : 'idle',
+      ...(approval && { conversationKey: approval.conversationKey }),
+    });
+  }
   const resumable: McResumeItem[] = (input.resumable ?? []).map((entry) => {
     const repo = touchRepo(entry.cwd);
     return {
@@ -371,6 +407,7 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
     windowId: input.currentWindowId,
     repos: repoList,
     sessions,
+    antigravitySessions: [...antigravitySessions.values()],
     pending,
     stallMs: input.stallMs,
     replyWaitMs: input.replyWaitMs ?? DEFAULT_REPLY_WAIT_MS,

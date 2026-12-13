@@ -18,6 +18,8 @@ import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import { TASK_LEASE_HEARTBEAT_MS } from '../orchestrator/taskRunLease';
 import { trackChatPanel } from './backgroundPanelTabs';
 import { chatCsp } from './chatCsp';
+import { trackWebviewInputFocus } from './chatInputFocus';
+import { CHAT_INPUT_FOCUS_SOURCE } from './chatInputFocusScript';
 import { GRAPH_SVG_SOURCE } from './graphSvgScript';
 import { KANBAN_CYBER_BASE_STYLES } from './kanbanCyberStyles';
 import { skinBodyClass } from './skin';
@@ -135,6 +137,7 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
     this.panel = panel;
     // 1列で見ているとき、同じ列へ背面で開く子タブがKanbanを隠さないよう表示し直させる（Issue #1774）
     trackChatPanel(panel);
+    trackWebviewInputFocus(panel);
     panel.onDidDispose(() => {
       this.clearTimer();
       this.clearLeasePollTimer();
@@ -928,6 +931,7 @@ body.skin-cyber.vscode-high-contrast.has-attention::before, body.skin-cyber.vsco
 const script = `
 (function () {
   const vscode = acquireVsCodeApi();
+  ${CHAT_INPUT_FOCUS_SOURCE}
   const COLUMNS = [['planApproval', '計画承認待ち'], ['issuePlan', 'Issue計画'], ['issueCreate', 'Issue作成'], ['implement', '実装'], ['review', 'レビュー'], ['mergeCleanup', 'mergeとcleanup'], ['done', '完了']];
   const ORCHESTRATOR_LABELS = { notStarted: '未起動', idle: '待機中', busy: '応答中', handingOff: '次の世代へ引き継ぎ中' };
   const controls = document.getElementById('controls');

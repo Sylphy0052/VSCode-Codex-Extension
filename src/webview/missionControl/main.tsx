@@ -1,3 +1,4 @@
+import { observeChatInputFocus } from '../../view/chatInputFocusScript';
 import { render } from 'preact';
 import { App } from './app';
 import { createBridge, type VsCodeApi } from './bridge';
@@ -10,5 +11,7 @@ declare function acquireVsCodeApi(): VsCodeApi;
 
 const root = document.getElementById('root');
 if (root !== null) {
-  render(<App bridge={createBridge(acquireVsCodeApi(), window)} />, root);
+  const api = acquireVsCodeApi();
+  observeChatInputFocus(document, window, api);
+  render(<App bridge={createBridge(api, window)} />, root);
 }

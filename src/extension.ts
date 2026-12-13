@@ -2573,6 +2573,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           })),
         ),
         resumable: [...missionControlResumable.values()],
+        antigravitySessions: antigravity.missionControlSessions(),
         conversationPending: missionControl.conversations.pendingItems(),
         windowPending: [
           ...currentWindowPending(),
@@ -2775,6 +2776,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   );
   missionControl.conversations.onSessionEnded = openings.ended;
   reportTarget.missionControl = () => missionControl.activeReportTarget();
+  antigravity.onSessionsChanged = () => missionControl.refresh();
   antigravity.registerConversations(missionControl, windowId);
   context.subscriptions.push(
     claudeChat.registerConversations(missionControl.conversations, windowId),

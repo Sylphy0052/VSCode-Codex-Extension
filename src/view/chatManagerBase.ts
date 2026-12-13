@@ -1,3 +1,4 @@
+import { trackWebviewInputFocus } from './chatInputFocus';
 import type { SessionEndpoint } from './sessionOpening';
 import { turnUsageRefFor } from '../provider/turnUsage';
 import { randomUUID } from 'node:crypto';
@@ -1615,6 +1616,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       entry.cwd ?? 'workspace',
       () => entry.session.threadId,
     );
+    trackWebviewInputFocus(panel);
     trackChatPanel(panel);
     if (panel.visible) {
       entry.lastKnownViewColumn = panel.viewColumn;

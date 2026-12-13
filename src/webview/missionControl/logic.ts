@@ -1,5 +1,6 @@
 import type {
   McActivity,
+  McAntigravitySession,
   McHistoryItem,
   McLifecycleOp,
   McLifecycleOutcome,
@@ -84,11 +85,11 @@ export function filterPending(
   );
 }
 
-export function filterSessions(
-  sessions: readonly McSession[],
+export function filterSessions<T extends McSession | McAntigravitySession>(
+  sessions: readonly T[],
   repos: readonly McRepo[],
   filter: McFilter,
-): McSession[] {
+): T[] {
   return sessions.filter(
     (session) =>
       matchesBase(session, filter) &&
@@ -98,7 +99,7 @@ export function filterSessions(
           session.title,
           session.cwdLabel,
           repoLabelOf(repos, session.repoKey),
-          session.purpose ?? '',
+          'purpose' in session ? (session.purpose ?? '') : '',
         ],
         filter.query,
       ),
@@ -142,7 +143,7 @@ export function purposeLabels(
 
 /** 状態ごとのセッション数（Railの「状態」一覧用。状態以外の絞り込みは掛けて数える）。 */
 export function countByActivity(
-  sessions: readonly McSession[],
+  sessions: readonly (McSession | McAntigravitySession)[],
   repos: readonly McRepo[],
   filter: McFilter,
 ): Record<McActivity, number> {

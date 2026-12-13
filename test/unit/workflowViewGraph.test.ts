@@ -9,6 +9,7 @@ import type {
 import type { GraphLayout } from '../../src/view/workflowGraph';
 import { NODE_GAP_X, NODE_WIDTH } from '../../src/view/workflowGraph';
 import { buildWorkflowPanelOptions, WorkflowViewManager } from '../../src/view/workflowView';
+import { checkChatInputFocus } from './chatInputFocusHelper';
 import { __mock } from '../mocks/vscode';
 
 /**
@@ -168,4 +169,14 @@ describe('buildWorkflowPanelOptions（Ctrl+Fの検索窓、issue #287、design.m
       enableFindWidget: true,
     });
   });
+});
+
+it('ワークフローの指示欄で入力中だけ未読通知の既定キーを抑止する', () => {
+  const view = new WorkflowViewManager(fakeRunner, fakeLogger);
+  try {
+    view.show();
+    checkChatInputFocus(__mock.lastCreatedPanel()!, '#orchInput');
+  } finally {
+    view.dispose();
+  }
 });

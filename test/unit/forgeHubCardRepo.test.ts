@@ -29,6 +29,7 @@ import type {
   GitCommandRunner,
   WorktreeFileSystemPort,
 } from '../../src/orchestrator/worktree';
+import { checkChatInputFocus } from './chatInputFocusHelper';
 import { __mock } from '../mocks/vscode';
 
 /** cwdごとに別のorigin remoteを返す。リポジトリAとBを1つのHubで扱う状況を作る。 */
@@ -255,4 +256,20 @@ describe('ForgeHubViewManager: 「対応する」の送信先（Issue #1108）',
     ).toBe(true);
     view.dispose();
   });
+});
+
+it('Forge Hubの指示欄で入力中だけ未読通知の既定キーを抑止する', async () => {
+  const view = new ForgeHubViewManager(
+    createService(),
+    () => '/repoB',
+    fakeOrchestrator().orchestrator,
+    fakeLogger,
+    noSkills,
+  );
+  try {
+    await view.show('codex');
+    checkChatInputFocus(__mock.lastCreatedPanel()!, '#input');
+  } finally {
+    view.dispose();
+  }
 });
