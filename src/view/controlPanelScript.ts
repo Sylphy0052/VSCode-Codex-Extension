@@ -1,4 +1,5 @@
 import { REGISTER_CURRENT_ACCOUNT_LABEL } from '../claude/accountStore';
+import { CHAT_INPUT_FOCUS_SOURCE } from './chatInputFocusScript';
 import { STATE_ICON_PATHS } from './controlPanelIcons';
 
 /**
@@ -10,6 +11,7 @@ import { STATE_ICON_PATHS } from './controlPanelIcons';
 export function controlPanelScript(approvalLevelMetaJson: string): string {
   return `
   const vscode = acquireVsCodeApi();
+  ${CHAT_INPUT_FOCUS_SOURCE}
   const el = (id) => document.getElementById(id);
   let models = [];
 

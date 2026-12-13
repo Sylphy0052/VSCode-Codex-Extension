@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type * as vscode from 'vscode';
-import { trackChatInputFocus } from '../../src/view/chatInputFocus';
+import { trackWebviewInputFocus } from '../../src/view/chatInputFocus';
 import { commands, window } from '../mocks/vscode';
 
 function tab() {
   const panel = window.createWebviewPanel('chat', 'chat', 1);
-  trackChatInputFocus(panel as unknown as vscode.WebviewPanel);
+  trackWebviewInputFocus(panel as unknown as vscode.WebviewPanel);
   const focus = (focused: boolean) =>
     panel.webview.simulateMessage({ type: 'chatInputFocus', focused });
   return { panel, focus };

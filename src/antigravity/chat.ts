@@ -1,4 +1,4 @@
-import { trackChatInputFocus } from '../view/chatInputFocus';
+import { trackWebviewInputFocus } from '../view/chatInputFocus';
 import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import type { RegisteredConversation } from '../view/missionControlConversations';
 import type { SessionEndpoint } from '../view/sessionOpening';
@@ -627,7 +627,7 @@ class Chat implements ActiveComposerTarget {
   ) {
     this.draft = draft;
     if (source.kind === 'load') this.sessionId = source.sessionId;
-    trackChatInputFocus(panel);
+    trackWebviewInputFocus(panel);
     const unread = manager.unreadNotifications;
     this.notifyUnread = unread?.bind(panel, 'antigravity', cwd, () =>
       this.live ? this.sessionId : undefined,

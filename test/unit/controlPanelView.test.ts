@@ -14,14 +14,14 @@ import { ControlPanelViewProvider } from '../../src/view/controlPanelView';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
 
 /**
- * `vscode.WebviewView` の最小フェイク。`ControlPanelViewProvider` が使うのは
- * `webview.options` / `webview.html` / `webview.onDidReceiveMessage` /
- * `webview.postMessage` / `webview.cspSource` だけなので、それだけを実装する
- * （`test/mocks/vscode.ts` の `FakeWebview` はexportされていないため、ここで最小限を組む）。
+ * 設定処理と入力フォーカスの監視が同じWebviewを購読するため、
+ * メッセージと破棄は登録された全リスナーに届ける。
  */
 function fakeWebviewView(): {
   view: {
     webview: Record<string, unknown>;
+    visible: boolean;
+    onDidChangeVisibility: () => { dispose: () => void };
     onDidDispose: (listener: () => void) => { dispose: () => void };
   };
   sent: unknown[];
@@ -29,14 +29,14 @@ function fakeWebviewView(): {
   simulateDispose: () => void;
 } {
   const sent: unknown[] = [];
-  let handler: ((message: unknown) => void) | undefined;
-  let disposeListener: (() => void) | undefined;
+  const handlers: ((message: unknown) => void)[] = [];
+  const disposeListeners: (() => void)[] = [];
   const webview = {
     options: {},
     html: '',
     cspSource: 'https://fake-webview.test',
     onDidReceiveMessage: (listener: (message: unknown) => void) => {
-      handler = listener;
+      handlers.push(listener);
       return { dispose: () => undefined };
     },
     postMessage: (message: unknown) => {
@@ -47,10 +47,12 @@ function fakeWebviewView(): {
   return {
     view: {
       webview,
+      visible: true,
+      onDidChangeVisibility: () => ({ dispose: () => undefined }),
       // `vscode.WebviewView.onDidDispose`の最小フェイク。破棄をテストから起こせるように
       // 登録されたlistenerを`simulateDispose`から呼べるようにしておく
       onDidDispose: (listener: () => void) => {
-        disposeListener = listener;
+        disposeListeners.push(listener);
         return { dispose: () => undefined };
       },
     },
@@ -58,11 +60,11 @@ function fakeWebviewView(): {
     // handleMessageは非同期なので、送出したメッセージへの反応を待ちたいテスト側は
     // このヘルパーの返すPromiseを待つ
     simulateMessage: async (message: unknown) => {
-      handler?.(message);
+      for (const handler of handlers) handler(message);
       await flushAsync();
     },
     simulateDispose: () => {
-      disposeListener?.();
+      for (const listener of disposeListeners) listener();
     },
   };
 }
