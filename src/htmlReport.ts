@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { latestEvent, renderReport, type ReportEvent } from './htmlReportRender';
 import { withFileLock } from './util/keyedStateFile';
 import { SerialQueue } from './orchestrator/serialQueue';
-import { redactCredentials } from './secondOpinion/redact';
+import { PRIVATE_KEY_PATTERN, REDACTION_MARK, redactCredentials } from './secondOpinion/redact';
 
 interface Change {
   events: readonly ReportEvent[];
@@ -29,9 +29,106 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const sessionKey = (provider: string, id: string) => hash(JSON.stringify([provider, id]));
 export const runReportId = (id: string) => hash('run:' + id);
 
+// ヘッダーやMarkdownの資格情報欄は、値の長さに関係なく伏せる。
+// 次行に値がある場合は空行を飛ばし、コード枠なら閉じるまでを対象にする。
+function maskCredentialFields(value: string): string {
+  // 行末を消す前にPEM全体を伏せ、開始行だけが消えて本文が残るのを防ぐ。
+  const lines = value
+    .replace(
+      PRIVATE_KEY_PATTERN,
+      (block) => REDACTION_MARK + '\n'.repeat(block.split('\n').length - 1),
+    )
+    .split(/\r?\n/u);
+  const unquote = (line: string) => line.trim().replace(/^(?:>\s*)+/u, '');
+  const label =
+    /(?:(?<![a-z0-9])(?:set-cookie|cookie|password|passwd|passphrase|credentials?|api[-_]?key|token|secret)(?![a-z0-9])|パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン)["'*_`]*\s*(?:(?:[はが]\s*)?[:：=＝|｜]|[はが](?=[*_`\s]*$))/iu;
+  const field = (line: string) =>
+    label.exec(line) ?? /^[\s>#*_`+-]*(?:パスワード|(?:set-)?cookie|password)[*_`\s]*$/iu.exec(line);
+  const emptyField = (line: string, match: RegExpExecArray) =>
+    /^[*_`\s]*$/u.test(line.slice(match.index + match[0].length));
+  // 折り返したCookieは行全体を伏せる。途中にtoken=などがあっても前の値を残さない。
+  function maskCookieContinuation(index: number) {
+    for (let i = index + 1; i < lines.length; i++) {
+      const line = lines[i] ?? '';
+      if (!/^(?:[ \t]*>)*[ \t]+[^\s=;]+[ \t]*=/u.test(line)) break;
+      const nested = field(line);
+      if (nested && emptyField(line, nested)) {
+        lines[i] = nested[0];
+        break;
+      }
+      lines[i] = '';
+    }
+  }
+  // 表を先に処理する。「認証情報：」の直後でも、列見出しを消す前に値を伏せる。
+  const tables = new Set<number>();
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const line = lines[i] ?? '';
+    if (!line.includes('|')) continue;
+    const divider = unquote(lines[i + 1] ?? '');
+    if (
+      !divider.includes('|') ||
+      !divider
+        .replace(/^\||\|$/gu, '')
+        .split('|')
+        .every((cell) => /^:?-+:?$/u.test(cell.trim()))
+    )
+      continue;
+    tables.add(i);
+    if (!label.test(line + '|')) continue;
+    lines[i] = REDACTION_MARK;
+    i++;
+    while (i + 1 < lines.length && unquote(lines[i + 1] ?? '').includes('|')) {
+      lines[++i] = REDACTION_MARK;
+    }
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    const match = field(line);
+    if (!match) continue;
+    const end = match.index + match[0].length;
+    lines[i] = line.slice(0, end) + REDACTION_MARK;
+    if (!emptyField(line, match)) {
+      if (/cookie/iu.test(match[0])) maskCookieContinuation(i);
+      continue;
+    }
+    while (i + 1 < lines.length && !unquote(lines[i + 1] ?? '')) i++;
+    if (i + 1 >= lines.length) break;
+    if (tables.has(i + 1)) {
+      // 見出しが「名前」「値」だけでも、資格情報欄に続く表は保存しない。
+      lines[++i] = REDACTION_MARK;
+      i++;
+      while (i + 1 < lines.length && unquote(lines[i + 1] ?? '').includes('|'))
+        lines[++i] = REDACTION_MARK;
+      continue;
+    }
+    const next = unquote(lines[i + 1] ?? '');
+    const fence = /^(`{3,}|~{3,})/u.exec(next)?.[1];
+    // 次の行も資格情報欄なら、欄の前の値は残さず、続きも同じ規則で処理する。
+    const nested = !fence && field(next);
+    if (nested && emptyField(next, nested)) {
+      lines[i + 1] = nested[0];
+      continue;
+    }
+    i++;
+    lines[i] = '';
+    if (!fence && /cookie/iu.test(nested ? nested[0] : match[0])) maskCookieContinuation(i);
+    if (fence) {
+      while (i + 1 < lines.length) {
+        const row = unquote(lines[++i] ?? '');
+        const closing = row.startsWith(fence) && [...row].every((c) => c === fence[0]);
+        lines[i] = '';
+        if (closing) break;
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
 function clean(value: string, limit: number): string {
+  // 代入の置換より先に処理する。**Password:** の末尾の ** は値ではない。
+  const masked = redactCredentials(maskCredentialFields(value.trim()), 'report').text;
   // 認証方式についての説明は残し、値の提示を示す区切りがあれば行末まで伏せる。
-  const text = redactCredentials(value.trim(), 'report').text.replace(
+  const text = masked.replace(
     /((?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン|\b(?:password|passwd|passphrase|credentials?)\b)(?:["']?[ \t]*[：:=][ \t]*|は|が|[ \t]+))(.+)$/gimu,
     (line: string, label: string, rest: string) => {
       // 「ログインは成功しました」のような、値や記号を含まない日本語の状況説明。

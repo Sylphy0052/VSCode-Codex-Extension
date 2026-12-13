@@ -142,6 +142,9 @@ const authorization: RedactionRule = {
     looksLikeRealSecret(value) ? `${scheme} ${REDACTION_MARK}` : all,
 };
 
+export const PRIVATE_KEY_PATTERN =
+  /-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----/g;
+
 const reportAuthorization: RedactionRule = {
   name: authorization.name,
   pattern: /\b(Bearer|Basic|Token)[ \t]+([A-Za-z0-9._~+/-][A-Za-z0-9._~+/=-]*)/gi,
@@ -158,7 +161,7 @@ const rules = (forReport: boolean): readonly RedactionRule[] => [
   {
     // PEM形式の秘密鍵。ブロックごと落とす（1行だけ伏せても鍵は復元されうる）
     name: '秘密鍵',
-    pattern: /-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----/g,
+    pattern: PRIVATE_KEY_PATTERN,
     replace: () => `-----BEGIN PRIVATE KEY-----\n${REDACTION_MARK}\n-----END PRIVATE KEY-----`,
   },
   {
