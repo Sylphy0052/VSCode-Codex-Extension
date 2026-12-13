@@ -3,7 +3,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
-import type { ChatItem } from './appserver/chatState';
+import {
+  completedReportText,
+  reportQuestionPending,
+  type ChatItem,
+  type ReportMessage as Message,
+} from './appserver/chatState';
 import {
   exampleLines,
   latestEvent,
@@ -941,11 +946,6 @@ export function excludeReportMessage(item: ChatItem): boolean {
   );
 }
 
-type Message = Pick<
-  ChatItem,
-  'text' | 'codexMessageKind' | 'reportQuestion' | 'reportFinalized' | 'reportFinalText'
->;
-
 export function reportAnswer<T extends Message>(items: readonly T[]): T | undefined {
   if (items.some((item) => item.reportQuestion || item.codexMessageKind === 'asyncQuestion'))
     return;
@@ -966,7 +966,8 @@ export function reportAnswer<T extends Message>(items: readonly T[]): T | undefi
       ? candidate
       : { ...candidate, text: candidate.reportFinalText };
   const last = items.at(-1);
-  return last?.codexMessageKind === 'commentary' ? undefined : last;
+  if (!last || last.codexMessageKind === 'commentary') return;
+  return last.reportLegacyText === undefined ? last : { ...last, text: last.reportLegacyText };
 }
 
 // 報告では完了後の操作案内を許す。自動引き継ぎの判定は変えない。
@@ -1020,18 +1021,15 @@ export function beginConversationReport(
     setMessage(update: ChatItem) {
       const item = message(update.id);
       if (!item) return;
-      if (
-        item.reportFinalized &&
-        (item.codexMessageKind === 'finalAnswer' || item.codexMessageKind === 'answering') &&
-        !item.reportQuestion &&
-        !update.reportQuestion
-      )
-        return;
-      if (update.reportQuestion) item.reportQuestion = true;
-      else if (update.codexMessageKind === 'finalAnswer') item.reportQuestion = false;
+      const question = reportQuestionPending(item, update);
+      if (question) {
+        delete item.reportFinalText;
+        delete item.reportLegacyText;
+      } else Object.assign(item, completedReportText(item));
+      item.reportQuestion = question;
       if (update.codexMessageKind) item.codexMessageKind = update.codexMessageKind;
       item.reportFinalized = update.reportFinalized === true;
-      if (item.reportQuestion || item.codexMessageKind === 'commentary') item.text = '';
+      if (item.codexMessageKind === 'commentary') item.text = '';
       else if (update.text) item.text = update.text;
     },
     complete(turnId: string) {

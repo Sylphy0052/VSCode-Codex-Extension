@@ -108,6 +108,8 @@ export interface ChatItem {
   reportFinalized?: boolean;
   /** 確定後に表示用本文が変化した場合の、確定時の回答。 */
   reportFinalText?: string;
+  /** 種別がない完了本文。明示された最終回答より優先しない。 */
+  reportLegacyText?: string;
   /** コマンド行やファイル名など、種類ごとの補足。 */
   detail: string;
   status: string | undefined;
@@ -1261,7 +1263,11 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
           questions === undefined ||
           (Array.isArray(questions) && questions.length === 0))
       ) {
-        return { ...message, codexMessageKind: 'finalAnswer' };
+        return {
+          ...message,
+          codexMessageKind: 'finalAnswer',
+          ...(Array.isArray(questions) && questions.length === 0 && { reportQuestion: false }),
+        };
       }
       return message;
     }
@@ -1606,15 +1612,40 @@ export function deriveCodexBackgroundTerminals(
   return result;
 }
 
-// 表示用の本文は従来どおり更新し、遅延通知が来た場合だけ確定時の本文を別に保つ。
-function finalReportText(item: ChatItem | undefined) {
-  if (!item || item.reportQuestion) return;
-  if (item.reportFinalText !== undefined) return item.reportFinalText;
+export type ReportMessage = Pick<
+  ChatItem,
+  | 'text'
+  | 'codexMessageKind'
+  | 'reportQuestion'
+  | 'reportFinalized'
+  | 'reportFinalText'
+  | 'reportLegacyText'
+>;
+
+// 同じ項目の完了通知で質問情報が省略された場合、質問待ちを解除しない。
+export function reportQuestionPending(previous: ReportMessage | undefined, update: ReportMessage) {
+  if (update.reportQuestion) return true;
+  if (!previous?.reportQuestion) return false;
+  return (
+    update.reportQuestion !== false ||
+    !update.text.trim() ||
+    update.text.trim() === previous.text.trim()
+  );
+}
+
+// 表示用の本文が変わっても、報告には確定時の本文を使う。
+export function completedReportText(item: ReportMessage | undefined) {
+  if (!item || item.reportQuestion) return {};
+  if (item.reportFinalText !== undefined) return { reportFinalText: item.reportFinalText };
   if (
     item.reportFinalized &&
     (item.codexMessageKind === 'finalAnswer' || item.codexMessageKind === 'answering')
-  )
-    return item.text;
+  ) {
+    return { reportFinalText: item.text };
+  }
+  if (!item.codexMessageKind && (item.reportFinalized || item.reportLegacyText !== undefined))
+    return { reportLegacyText: item.reportLegacyText ?? item.text };
+  return {};
 }
 
 function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
@@ -1623,7 +1654,7 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
     return [...items, item];
   }
   const existing = items[index];
-  const savedFinalText = item.reportQuestion ? undefined : finalReportText(existing);
+  const question = reportQuestionPending(existing, item);
   // 同じIDで回答に切り替わったときに、直前の進捗本文を回答として引き継がない。
   const startsAnswer =
     existing?.codexMessageKind === 'commentary' &&
@@ -1632,12 +1663,7 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
   const next = [...items];
   next[index] = {
     ...item,
-    ...(savedFinalText !== undefined && { reportFinalText: savedFinalText }),
-    ...(existing?.reportQuestion &&
-      item.codexMessageKind === 'finalAnswer' &&
-      !item.text && { reportFinalText: '' }),
-    ...(existing?.reportQuestion &&
-      item.codexMessageKind !== 'finalAnswer' && { reportQuestion: true }),
+    ...(question ? { reportQuestion: true } : completedReportText(existing)),
     // 開始通知だけにphaseが付く場合も、進捗を最終回答として保存しない。
     ...(existing?.codexMessageKind && !item.codexMessageKind
       ? { codexMessageKind: existing.codexMessageKind }
@@ -1700,11 +1726,10 @@ function appendDelta(
   const next = [...items];
   const existing = next[index];
   if (existing !== undefined) {
-    const savedFinalText = finalReportText(existing);
     const appended = cap(existing.text + delta);
     next[index] = {
       ...existing,
-      ...(savedFinalText !== undefined && { reportFinalText: savedFinalText }),
+      ...(kind === 'agentMessage' && completedReportText(existing)),
       text: appended.text,
       // 一度でも捨てたら、その後の追記で上限を下回っても捨てた事実は残る
       truncated: existing.truncated === true || appended.truncated,
