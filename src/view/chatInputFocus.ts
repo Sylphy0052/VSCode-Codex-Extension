@@ -14,7 +14,9 @@ async function syncInputFocus(): Promise<void> {
       return;
     } catch {
       if (attempt === 1) {
-        void vscode.window.showWarningMessage('未読通知のキー設定を更新できませんでした。');
+        void vscode.window.showWarningMessage(
+          '未読通知のキー設定を更新できませんでした。入力欄を選び直し、直らない場合はウィンドウを再読み込みしてください。',
+        );
       }
     }
   }
