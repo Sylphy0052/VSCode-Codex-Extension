@@ -100,8 +100,8 @@ export interface ChatItem {
   kind: string;
   /** 本文。agentMessage はデルタで伸びる。 */
   text: string;
-  /** 二重表示の判定に使う、確定したCodexの質問または最終応答。 */
-  codexMessageKind?: 'asyncQuestion' | 'finalAnswer';
+  /** Codexの進捗、確定した質問、最終応答。 */
+  codexMessageKind?: 'commentary' | 'asyncQuestion' | 'finalAnswer';
   /** コマンド行やファイル名など、種類ごとの補足。 */
   detail: string;
   status: string | undefined;
@@ -1222,7 +1222,11 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
         images: readUserInputImages(item['content']),
       };
     case 'agentMessage': {
-      const message = { ...base, text: str(item['text']) };
+      const message = {
+        ...base,
+        text: str(item['text']),
+        ...(item['phase'] === 'commentary' ? { codexMessageKind: 'commentary' as const } : {}),
+      };
       const completedAtMs = item['completedAtMs'];
       if (!messageFinalized && !(typeof completedAtMs === 'number' && completedAtMs > 0)) {
         return message;
@@ -1593,6 +1597,10 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
   const next = [...items];
   next[index] = {
     ...item,
+    // 開始通知だけにphaseが付く場合も、進捗を最終回答として保存しない。
+    ...(existing?.codexMessageKind && !item.codexMessageKind
+      ? { codexMessageKind: existing.codexMessageKind }
+      : {}),
     // デルタで積んだ本文を、本文が空の completed で消さない
     text: item.text === '' && existing !== undefined ? existing.text : item.text,
     truncated: item.text === '' && existing !== undefined ? existing.truncated : item.truncated,

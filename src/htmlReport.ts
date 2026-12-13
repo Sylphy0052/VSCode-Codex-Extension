@@ -534,6 +534,11 @@ export function linkReportSession(
   if (fromId && toId) active?.link(sessionKey(fromProvider, fromId), sessionKey(toProvider, toId));
 }
 
+// phaseがない旧版の回答は従来通り扱う。
+export function excludeReportMessage(item: ChatItem): boolean {
+  return item.codexMessageKind === 'asyncQuestion' || item.codexMessageKind === 'commentary';
+}
+
 // 共通画面は履歴の再配信と実送信を区別する。Claudeは通常タブ側で記録する。
 export function beginConversationReport(
   provider: 'codex' | 'antigravity',
@@ -568,11 +573,12 @@ export function beginConversationReport(
       const item = provider === 'antigravity' && !id && last && enabled() ? last : message(id);
       if (item && !item.excluded) item.text += chunk;
     },
-    setMessage(id: string, body: string, excluded: boolean) {
-      const item = message(id);
+    setMessage(update: ChatItem) {
+      const item = message(update.id);
       if (!item) return;
-      item.excluded ||= excluded;
-      if (item.excluded || body) item.text = item.excluded ? '' : body;
+      // phaseの省略時だけ直前の判定を引き継ぎ、確定した回答で進捗を置き換える。
+      if (update.codexMessageKind) item.excluded = excludeReportMessage(update);
+      if (item.excluded || update.text) item.text = item.excluded ? '' : update.text;
     },
     complete(turnId: string) {
       if (!enabled() || !last || last.excluded || endsWithUserQuestion(last.text.trim())) return;

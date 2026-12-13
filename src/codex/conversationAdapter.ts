@@ -436,6 +436,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     if (
       method !== 'item/agentMessage/delta' &&
       method !== 'item/started' &&
+      method !== 'item/updated' &&
       method !== 'item/completed' &&
       method !== 'turn/plan/updated' &&
       method !== 'turn/completed' &&
@@ -455,16 +456,11 @@ class CodexConversationAdapter implements ConversationAdapter {
         );
       return;
     }
-    if (method === 'item/started' || method === 'item/completed') {
+    if (method === 'item/started' || method === 'item/updated' || method === 'item/completed') {
       if (!this.report) return;
       const item = normalizeItem(params.item, method === 'item/completed');
       if (item?.kind === 'agentMessage') {
-        const phase = (params.item as { phase?: unknown }).phase;
-        this.report.setMessage(
-          item.id,
-          item.text,
-          item.codexMessageKind === 'asyncQuestion' || phase === 'commentary',
-        );
+        this.report.setMessage(item);
       }
       return;
     }
