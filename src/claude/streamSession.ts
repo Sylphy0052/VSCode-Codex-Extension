@@ -386,8 +386,12 @@ export class ClaudeStreamSession {
     return this.proc?.pid;
   }
 
-  connectedMcp(name: string): boolean {
+  // 取り込み待ちの指示があると、画面の完了番号は変わらなくても相談のターンは終わる。
+  onAdvisorTurnEnd: (() => void) | undefined;
+
+  canConsult(name: string): boolean {
     return (
+      !this.interruptedUsagePending &&
       this.lastInitMcpServers?.some((s) => s.name === name && s.status === 'connected') === true
     );
   }
@@ -1892,6 +1896,7 @@ export class ClaudeStreamSession {
     this.write(buildControlRequest(this.claim('interrupt'), { subtype: 'interrupt' }));
     if (updateState && this.state.busy) {
       this.interruptedUsagePending = true;
+      this.onAdvisorTurnEnd?.();
       // 中断済みの要求を再購読時に出さない。判定中の要求もこの時点で失効する。
       this.approvalGeneration++;
       if (this.waiting.size) {
@@ -2061,6 +2066,7 @@ export class ClaudeStreamSession {
             // 中断後に遅れて届いたsuccessを完了通知の対象にしない。
             if (outcome === 'interrupted') next = { ...next, successfulTurnSeq: undefined };
             if (!this.interruptedUsagePending) {
+              this.onAdvisorTurnEnd?.();
               this.interruptedUsageBoundary = undefined;
             }
             this.interruptedUsagePending = false;

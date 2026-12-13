@@ -909,6 +909,7 @@ export class ClaudeChatViewManager
 
   private async registerAdvisor(entry: ClaudePanel, sessionId: string) {
     if (entry.taskManaged || !this.globalStorageDir) return;
+    let revision = 0;
     entry.advisor = await openAdvisor(
       'claude',
       entry.cwd,
@@ -919,17 +920,23 @@ export class ClaudeChatViewManager
           !state.busy ||
           entry.loop.running ||
           state.threadId !== sessionId ||
-          !entry.session.connectedMcp(ADVISOR_SERVER)
+          !entry.session.canConsult(ADVISOR_SERVER)
         )
           return;
         return {
           sessionId,
-          revision: state.turnCompletionSeq,
+          revision,
           model: state.observedModel?.model ?? entry.modelSettings.model,
         };
       },
       () => entry.disposed,
     );
+    if (entry.advisor) {
+      entry.session.onAdvisorTurnEnd = () => {
+        revision++;
+        entry.advisor?.endTurn();
+      };
+    }
   }
 
   /**
@@ -4937,7 +4944,7 @@ export class ClaudeChatViewManager
     // 起きないが、境目の意味を両画面で揃える
     const turnFinished = entry.lastTurnCompletionSeq !== state.turnCompletionSeq;
     entry.lastTurnCompletionSeq = state.turnCompletionSeq;
-    if (turnFinished || !state.busy) entry.advisor?.endTurn();
+    if (!state.busy) entry.advisor?.endTurn();
     const reportTurn = this.trackHtmlReportTurn(entry, state, turnFinished);
     // 会話の区切りの追跡（Issue #2123）。次の指示を送る前に、終わったターンを確定させる
     this.trackConversation(entry, state);
@@ -5836,7 +5843,6 @@ export class ClaudeChatViewManager
         return;
       }
       if (type === 'interrupt') {
-        entry.advisor?.interrupt();
         // `ClaudeStreamSession.interrupt`は`usage`を残したまま`busy:false`を通知する。
         // タイマーを消すだけでは、その通知から予約が作り直される（Issue #1202）
         this.suppressLimitAutoResume(entry);
