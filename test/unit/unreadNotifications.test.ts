@@ -108,6 +108,49 @@ describe('F046 最新の未読通知', () => {
     expect(local.read).toHaveBeenCalledTimes(1);
   });
 
+  it('失敗した通知を未読に保ち、新着と古い通知を開いてから再試行する', async () => {
+    const index = new UnreadNotifications('w');
+    const a = tab(index, 'codex');
+    const b = tab(index, 'antigravity');
+    const c = tab(index, 'claude');
+    const d = tab(index, 'codex');
+    a.receive();
+    b.receive();
+    c.receive();
+
+    const first = index.openUnread('w');
+    await Promise.resolve();
+    c.panel.simulateVisibilityChange(true);
+    c.panel.simulateVisibilityChange(false);
+    expect(await first).toMatchObject({ notificationId: 3, opened: false });
+    expect([a, b, c, d].map((t) => t.panel.revealCount)).toEqual([0, 0, 1, 0]);
+
+    d.receive();
+    for (const [t, notificationId, requestId] of [
+      [d, 4, 2],
+      [b, 2, 3],
+      [a, 1, 4],
+    ] as const) {
+      const result = index.openUnread('w');
+      await Promise.resolve();
+      t.panel.simulateVisibilityChange(true);
+      t.shown(requestId);
+      expect(await result).toMatchObject({ notificationId, opened: true });
+      expect(t.read).toHaveBeenCalledTimes(1);
+      expect(c.read).not.toHaveBeenCalled();
+      expect(index.isUnread(c.panel as unknown as vscode.WebviewPanel, 3)).toBe(true);
+    }
+    expect([a, b, c, d].map((t) => t.panel.revealCount)).toEqual([1, 1, 1, 1]);
+
+    const retry = index.openUnread('w');
+    await Promise.resolve();
+    c.panel.simulateVisibilityChange(true);
+    c.shown(5);
+    expect(await retry).toMatchObject({ notificationId: 3, opened: true });
+    expect(c.read).toHaveBeenCalledTimes(1);
+    expect(await index.openUnread('w')).toBeUndefined();
+  });
+
   it('同じ会話の承認と質問は、表示した通知だけを既読にする', async () => {
     const index = new UnreadNotifications('w');
     const t = tab(index, 'claude');
