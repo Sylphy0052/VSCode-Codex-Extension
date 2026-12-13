@@ -77,6 +77,8 @@ export class Consultations {
   ) {}
 
   cancel(id: JsonRpcId) {
+    // 取消通知が別のHTTP接続から相談本文より先に届くことがある。
+    this.seen.add(id);
     this.pending.get(id)?.abort();
   }
 
@@ -91,6 +93,7 @@ export class Consultations {
 
   async consult(
     id: JsonRpcId,
+    turn: Turn | undefined,
     invoke: (turn: Turn, signal: AbortSignal, valid: () => boolean) => Promise<Answer>,
   ) {
     const started = performance.now();
@@ -99,27 +102,28 @@ export class Consultations {
       elapsedMs: Math.round(performance.now() - started),
       usage: { used: this.budget.used, limit: this.limit },
     });
-    const turn = this.current();
-    if (!turn || this.seen.has(id)) return result({ outcome: 'stale' });
-    if (this.stopped === turn.revision) return result({ outcome: 'cancelled' });
-    if (this.budget.used >= this.limit) return result({ outcome: 'limit' });
-    // 最初のawaitより前に予約し、期限切れや拒否でも払い戻さない。
-    this.budget.used++;
+    if (this.seen.has(id)) return result({ outcome: 'stale' });
+    // 中断中やターン外で拒否した要求も、次のターンに持ち越さない。
     this.seen.add(id);
-    const controller = new AbortController();
-    const { signal } = controller;
-    this.pending.set(id, controller);
-    const expired = () => performance.now() - started >= this.timeoutMs;
-    const valid = () => {
+    if (!turn) return result({ outcome: 'stale' });
+    const sameTurn = () => {
       const now = this.current();
       return (
-        !signal.aborted &&
-        !expired() &&
         now?.sessionId === turn.sessionId &&
         now.revision === turn.revision &&
         now.model === turn.model
       );
     };
+    if (!sameTurn()) return result({ outcome: 'stale' });
+    if (this.stopped === turn.revision) return result({ outcome: 'cancelled' });
+    if (this.budget.used >= this.limit) return result({ outcome: 'limit' });
+    // 最初のawaitより前に予約し、期限切れや拒否でも払い戻さない。
+    this.budget.used++;
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.pending.set(id, controller);
+    const expired = () => performance.now() - started >= this.timeoutMs;
+    const valid = () => !signal.aborted && !expired() && sameTurn();
     const timer = setTimeout(() => controller.abort('timeout'), this.timeoutMs);
     const cancelled = new Promise<Answer>((resolve) => {
       signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }), { once: true });

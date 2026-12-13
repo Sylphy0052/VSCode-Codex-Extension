@@ -141,7 +141,11 @@ export function startHttpMcpServer(
       if (!('id' in parsed)) {
         const method = (parsed as { method: unknown }).method;
         if (typeof method === 'string' && method.startsWith('notifications/')) {
-          if (method === 'notifications/cancelled' && 'params' in parsed) {
+          if (
+            parsed.jsonrpc === '2.0' &&
+            method === 'notifications/cancelled' &&
+            'params' in parsed
+          ) {
             const params = parsed.params;
             if (params && typeof params === 'object' && 'requestId' in params) {
               const id = params.requestId;
@@ -180,7 +184,8 @@ export function startHttpMcpServer(
           });
         },
       };
-      current.handle(connection);
+      // 接続先を再照合した上で、ヘッダー受信時のターンを保持するハンドラに渡す。
+      target.handle(connection);
     });
   });
 

@@ -154,9 +154,10 @@ export class Advisor {
     try {
       this.server = await startHttpMcpServer((token) => {
         if (token !== this.token || this.disposed) return;
+        const turn = this.current();
         return {
           connectionId: token,
-          handle: (connection) => this.handle(connection),
+          handle: (connection) => this.handle(connection, turn),
           cancel: (id) => this.calls.cancel(id),
         };
       });
@@ -276,17 +277,22 @@ export class Advisor {
     void this.server?.close();
   }
 
-  private handle(connection: McpConnection) {
+  private handle(connection: McpConnection, turn: Turn | undefined) {
     const calls = this.calls;
     connection.onRequest((request) => {
-      void this.dispatch(connection, request, calls).then(
+      void this.dispatch(connection, request, calls, turn).then(
         (response) => connection.send(response),
         () => connection.send(failure(request.id, -32603, '相談に失敗しました')),
       );
     });
   }
 
-  private async dispatch(connection: McpConnection, request: JsonRpcRequest, calls: Consultations) {
+  private async dispatch(
+    connection: McpConnection,
+    request: JsonRpcRequest,
+    calls: Consultations,
+    received: Turn | undefined,
+  ) {
     const { id, method, params } = request;
     if (request.jsonrpc !== '2.0' || (typeof id !== 'number' && typeof id !== 'string'))
       return failure(id, -32600, '不正な要求です');
@@ -314,7 +320,7 @@ export class Advisor {
       return failure(id, -32602, '相談ツールを利用できません');
     const text = consultationText(params.arguments);
     if (!text) return failure(id, -32602, '質問と抜粋を確認してください');
-    const answer = await calls.consult(id, (turn, signal, valid) => {
+    const answer = await calls.consult(id, received, (turn, signal, valid) => {
       connection.onClose(() => calls.cancel(id));
       return this.ask(text, turn, signal, valid, () => calls.cancel(id));
     });
