@@ -49,6 +49,8 @@ function maskCredentialFields(value: string): string {
     /^[\s>#*_`+-]*(?:パスワード|(?:set-)?cookie|password)[*_`\s]*$/iu.exec(line);
   const emptyField = (line: string, match: RegExpExecArray) =>
     /^[*_`\s]*$/u.test(line.slice(match.index + match[0].length));
+  // 値が次の見出しにも見える場合は、後続の判定にだけ使い、見出し自体も伏せる。
+  let hiddenLabel = -1;
   // 折り返したCookieは行全体を伏せる。途中にtoken=などがあっても前の値を残さない。
   function maskCookieContinuation(index: number) {
     for (let i = index + 1; i < lines.length; i++) {
@@ -56,7 +58,7 @@ function maskCredentialFields(value: string): string {
       if (!/^(?:[ \t]*>)*[ \t]+[^\s=;]+[ \t]*=/u.test(line)) break;
       const nested = field(line);
       if (nested && emptyField(line, nested)) {
-        lines[i] = nested[0];
+        hiddenLabel = i;
         break;
       }
       lines[i] = '';
@@ -89,7 +91,7 @@ function maskCredentialFields(value: string): string {
     const match = field(line);
     if (!match) continue;
     const end = match.index + match[0].length;
-    lines[i] = line.slice(0, end) + REDACTION_MARK;
+    lines[i] = (i === hiddenLabel ? '' : line.slice(0, end)) + REDACTION_MARK;
     if (!emptyField(line, match)) {
       if (/cookie/iu.test(match[0])) maskCookieContinuation(i);
       continue;
@@ -109,7 +111,7 @@ function maskCredentialFields(value: string): string {
     // 次の行も資格情報欄なら、欄の前の値は残さず、続きも同じ規則で処理する。
     const nested = !fence && field(next);
     if (nested && emptyField(next, nested)) {
-      lines[i + 1] = nested[0];
+      hiddenLabel = i + 1;
       continue;
     }
     i++;
