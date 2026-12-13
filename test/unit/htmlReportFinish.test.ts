@@ -87,3 +87,19 @@ it('生成元だけの外部編集と送信待ちの控えの編集を検出す�
   await reports.update('run');
   expect(await readFile(join(dir, 'report.html'), 'utf8')).not.toContain('外部編集');
 });
+
+it('画像の宣言に合わない候補では採用済みの図を置き換えない', async () => {
+  const job = await prepareFinish(dir);
+  const image =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  await writeFile(join(job.folder, 'finish.json'), JSON.stringify([{ ...figures[0], image }]));
+  await reports.update('run');
+  const next = await prepareFinish(dir);
+  await writeFile(
+    join(next.folder, 'finish.json'),
+    JSON.stringify([{ ...figures[0], image: 'data:image/png;base64,AAAA' }]),
+  );
+  await reports.update('run');
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('候補'));
+  expect(await readFile(join(dir, 'report.html'), 'utf8')).toContain(image);
+});

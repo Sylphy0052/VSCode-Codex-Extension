@@ -163,6 +163,43 @@ async function replace(path: string, text: string): Promise<void> {
   }
 }
 
+// data URIの宣言だけで採用しない。復号後の形式・終端も確認する。
+function embeddedImage(value: string): boolean {
+  const match = /^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/]+={0,2})$/u.exec(value);
+  if (!match?.[2]) return false;
+  const bytes = Buffer.from(match[2], 'base64');
+  if (
+    bytes.length < 20 ||
+    bytes.toString('base64').replace(/=+$/u, '') !== match[2].replace(/=+$/u, '')
+  )
+    return false;
+  if (match[1] === 'png') {
+    return (
+      bytes.length > 45 &&
+      bytes.toString('hex', 0, 16) === '89504e470d0a1a0a0000000d49484452' &&
+      bytes.readUInt32BE(16) > 0 &&
+      bytes.readUInt32BE(20) > 0 &&
+      bytes.includes('IDAT', 33) &&
+      bytes.subarray(-12).toString('hex') === '0000000049454e44ae426082'
+    );
+  }
+  if (match[1] === 'jpeg')
+    return (
+      bytes.readUInt16BE(0) === 0xffd8 &&
+      bytes[2] === 0xff &&
+      bytes.includes(Buffer.from([0xff, 0xda])) &&
+      bytes.readUInt16BE(bytes.length - 2) === 0xffd9
+    );
+  return (
+    bytes.toString('latin1', 0, 4) === 'RIFF' &&
+    bytes.readUInt32LE(4) === bytes.length - 8 &&
+    bytes.toString('latin1', 8, 12) === 'WEBP' &&
+    ['VP8 ', 'VP8L', 'VP8X'].includes(bytes.toString('latin1', 12, 16)) &&
+    bytes.readUInt32LE(16) > 0 &&
+    bytes.readUInt32LE(16) <= bytes.length - 20
+  );
+}
+
 function readFigures(text: string | undefined, saved = false): Figure[] {
   if (text === undefined) return [];
   const value: unknown = JSON.parse(text);
@@ -182,10 +219,7 @@ function readFigures(text: string | undefined, saved = false): Figure[] {
       description: saved ? item.description : clean(item.description, 8000),
     };
     if ('image' in item) {
-      if (
-        typeof item.image !== 'string' ||
-        !/^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/u.test(item.image)
-      )
+      if (typeof item.image !== 'string' || !embeddedImage(item.image))
         throw new ReportError('仕上げ画像は埋め込みのPNG・JPEG・WebPに限ります');
       figure.image = item.image;
     }
