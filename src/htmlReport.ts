@@ -1,6 +1,6 @@
 // Issue #2444。拡張ホストでのみ初期化し、タスクの状態保存や応答の終了を待たせない。
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
 import type { ChatItem } from './appserver/chatState';
@@ -174,6 +174,78 @@ async function replace(path: string, text: string): Promise<void> {
     await rename(tmp, path);
   } finally {
     await rm(tmp, { force: true });
+  }
+}
+
+// ロックに参加しない編集も検出する。退避後に同名ファイルが作られてもlinkは上書きしない。
+const recoveryName =
+  /^\.previous-(source\.json|pending\.json|report\.html|queued-[0-9a-f-]{36}\.json)-([0-9a-f]{64})-([0-9a-f]{64}|remove)-[0-9a-f-]{36}$/u;
+
+function conflict(name: string) {
+  return new ReportError(
+    '生成中に' + name + 'が変更されました。外部編集と退避ファイルを確認してください',
+  );
+}
+
+async function verifyFile(dir: string, name: string, expected: string | undefined) {
+  if ((await optionalFile(join(dir, name))) !== expected) throw conflict(name);
+}
+
+// 退避直後の終了なら元に戻す。公開後の終了なら、公開済みの内容を照合して退避を解く。
+async function recoverFiles(dir: string) {
+  for (const file of await readdir(dir)) {
+    const match = recoveryName.exec(file);
+    const name = match?.[1];
+    if (!match || !name) continue;
+    const backup = join(dir, file);
+    const path = join(dir, name);
+    const original = await optionalFile(backup);
+    if (original === undefined || hash(original) !== match[2]) throw conflict(name);
+    const current = await optionalFile(path);
+    if (current === undefined) await link(backup, path);
+    else if (current !== original && hash(current) !== match[3]) throw conflict(name);
+    await rm(backup);
+  }
+}
+
+async function publishFile(dir: string, name: string, before: string | undefined, after?: string) {
+  const path = join(dir, name);
+  const tmp = path + '.' + randomUUID();
+  const backup =
+    before === undefined
+      ? undefined
+      : join(
+          dir,
+          '.previous-' +
+            name +
+            '-' +
+            hash(before) +
+            '-' +
+            (after === undefined ? 'remove' : hash(after)) +
+            '-' +
+            randomUUID(),
+        );
+  await verifyFile(dir, name, before);
+  if (before === after) return;
+  if (after !== undefined) await writeFile(tmp, after, { flag: 'wx', mode: 0o600 });
+  try {
+    if (backup) {
+      await rename(path, backup);
+      if ((await optionalFile(backup)) !== before) {
+        // 退避した編集を元の場所に戻す。競合した場合は両方を残す。
+        await link(backup, path);
+        await rm(backup);
+        throw conflict(name);
+      }
+    }
+    if (after !== undefined) await link(tmp, path);
+    await verifyFile(dir, name, after);
+    if (backup) {
+      if ((await optionalFile(backup)) !== before) throw conflict(name);
+      await rm(backup);
+    }
+  } finally {
+    if (after !== undefined) await rm(tmp, { force: true });
   }
 }
 
@@ -384,6 +456,7 @@ export async function reportDataFile(dir: string): Promise<string | undefined> {
 async function readQueue(dir: string) {
   const files = (await readdir(dir)).filter((name) => queuedFile.test(name));
   const changes: Change[] = [];
+  const originals = new Map<string, string>();
   for (const file of files) {
     const text = await optionalFile(join(dir, file));
     const batch: unknown = text && JSON.parse(text);
@@ -394,6 +467,7 @@ async function readQueue(dir: string) {
       batch.some((change: Change) => change.redactionVersion === 3 && change.queuedAt === undefined)
     )
       throw new ReportError('保存待ちの記録を読み取れません');
+    if (text !== undefined) originals.set(file, text);
     changes.push(...batch);
   }
   // UUIDの列挙順には意味がない。既存の報告は並べ替えず、今回の未反映分だけを復元する。
@@ -401,7 +475,7 @@ async function readQueue(dir: string) {
   const order = (change: Change) =>
     change.queuedAt ?? (Date.parse(change.events[0]?.at ?? '') || 0) * 1000;
   changes.sort((a, b) => order(a) - order(b));
-  return { files, changes };
+  return { files, changes, originals };
 }
 
 interface FinishRequest {
@@ -447,7 +521,9 @@ async function publishedReport(dir: string) {
     !html ||
     hash(html) !== source.prepared ||
     !html.endsWith(sourceStamp(source)) ||
-    (await readdir(dir)).some((name) => name === 'pending.json' || queuedFile.test(name))
+    (await readdir(dir)).some(
+      (name) => name === 'pending.json' || recoveryName.test(name) || queuedFile.test(name),
+    )
   ) {
     throw new ReportError(
       '報告の移行・更新が完了していません。外部編集がある場合は退避し、再試行してください',
@@ -644,10 +720,12 @@ export class HtmlReports {
           join(dir, '.lock'),
           async () => {
             if (!this.enabled() || epoch !== this.epoch) return;
+            await recoverFiles(dir);
             const batch = await readQueue(dir);
             if (change && !batch.files.length) return; // 別の窓が取り込み済み
             await this.publish(dir, batch.changes, epoch, async () => {
-              for (const file of batch.files) await rm(join(dir, file), { force: true });
+              for (const [file, original] of batch.originals)
+                await publishFile(dir, file, original);
             });
           },
           { keepLiveOwner: true },
@@ -674,8 +752,14 @@ export class HtmlReports {
     const previous = current === undefined ? null : hash(current);
     // 生成に失敗した場合は未反映の記録を残し、Reload後も同じ内容から再試行する。
     const staging = join(dir, 'pending.json');
-    const pending = readSource(await optionalFile(staging));
-    const published = readSource(await optionalFile(sourcePath));
+    const pendingText = await optionalFile(staging);
+    let sourceText = await optionalFile(sourcePath);
+    const pending = readSource(pendingText);
+    const published = readSource(sourceText);
+    const verifyPublished = async () => {
+      await verifyFile(dir, 'source.json', sourceText);
+      await verifyFile(dir, 'report.html', current);
+    };
     if (previous !== null && previous !== published?.prepared && previous !== pending?.prepared) {
       throw new ReportError(
         '外部で編集されたreport.htmlを保持しました。変更を退避してから再試行してください',
@@ -753,9 +837,15 @@ export class HtmlReports {
       prepared: '',
     };
     // 前回のHTML置換後、生成元の確定前に終了していた場合。
-    if (pending && previous === pending.prepared) await rename(staging, sourcePath);
+    await verifyPublished();
+    if (pending && previous === pending.prepared && pendingText !== undefined) {
+      await verifyFile(dir, 'pending.json', pendingText);
+      await publishFile(dir, 'source.json', sourceText, pendingText);
+      sourceText = pendingText;
+    }
     next.content = finishContent(next);
-    await replace(staging, JSON.stringify(next));
+    const staged = JSON.stringify(next);
+    await publishFile(dir, 'pending.json', pendingText, staged);
     await saved();
     const template = await optionalFile(join(this.skill, 'assets', 'report.src.html'));
     if (!template)
@@ -797,13 +887,16 @@ export class HtmlReports {
     }
     const prepared = hash(rendered);
     if (epoch !== this.epoch || !this.enabled()) return;
-    await replace(staging, JSON.stringify({ ...next, prepared }));
+    await verifyPublished();
+    const ready = JSON.stringify({ ...next, prepared });
+    await publishFile(dir, 'pending.json', staged, ready);
+    await verifyPublished();
     if (epoch !== this.epoch || !this.enabled()) return;
-    if ((await optionalFile(htmlPath)) !== current)
-      throw new ReportError('生成中にHTMLが変更されました');
-    if (epoch !== this.epoch || !this.enabled()) return;
-    await replace(htmlPath, rendered);
-    await rename(staging, sourcePath);
+    await publishFile(dir, 'report.html', current, rendered);
+    await verifyFile(dir, 'pending.json', ready);
+    await verifyFile(dir, 'report.html', rendered);
+    await publishFile(dir, 'source.json', sourceText, ready);
+    await publishFile(dir, 'pending.json', ready);
   }
 }
 
