@@ -33,7 +33,7 @@ import {
 import { isProviderId } from '../provider/id';
 import type { ImportHistoryItemTypeResultView, ImportHistorySnapshot } from '../provider/import';
 import { chatCsp } from './chatCsp';
-import { trackChatInputFocus } from './chatInputFocus';
+import { trackWebviewInputFocus } from './chatInputFocus';
 import { sectionIcon } from './controlPanelIcons';
 import { buildPanelAlert, type PanelAlert } from './controlPanelAlerts';
 import { controlPanelScript } from './controlPanelScript';
@@ -170,7 +170,7 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
       view.description = `v${this.version}`;
     }
     view.webview.options = { enableScripts: true };
-    trackChatInputFocus(view);
+    trackWebviewInputFocus(view);
     view.webview.html = this.render(view.webview);
 
     view.webview.onDidReceiveMessage((message: unknown) => {

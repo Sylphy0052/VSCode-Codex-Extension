@@ -19,7 +19,7 @@ import type { Logger } from '../log';
 import type { RoadmapIssueSummary } from '../orchestrator/roadmap';
 import type { SkillsSnapshot } from '../provider/skills';
 import { chatCsp } from './chatCsp';
-import { trackChatInputFocus } from './chatInputFocus';
+import { trackWebviewInputFocus } from './chatInputFocus';
 import { CHAT_INPUT_FOCUS_SOURCE } from './chatInputFocusScript';
 
 /** 会話から開始するForge操作の入口。Issue作成は常にこの画面の確認操作を経由する。 */
@@ -75,7 +75,7 @@ export class ForgeHubViewManager implements vscode.Disposable {
         this.snapshot = undefined;
         this.issues = [];
       });
-      trackChatInputFocus(this.panel);
+      trackWebviewInputFocus(this.panel);
       this.panel.webview.html = render(this.panel.webview);
       this.panel.webview.onDidReceiveMessage(
         (message: unknown) => void this.receiveSafely(message),

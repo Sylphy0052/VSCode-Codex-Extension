@@ -24,7 +24,7 @@ import {
   type WorkflowDefinition,
 } from '../orchestrator/workflow';
 import { chatCsp } from './chatCsp';
-import { trackChatInputFocus } from './chatInputFocus';
+import { trackWebviewInputFocus } from './chatInputFocus';
 import {
   aggregateProgress,
   kanbanBucket,
@@ -298,7 +298,7 @@ export class WorkflowViewManager implements vscode.Disposable {
       buildWorkflowPanelOptions(),
     );
     panel.webview.options = { enableScripts: true };
-    trackChatInputFocus(panel);
+    trackWebviewInputFocus(panel);
     panel.webview.html = this.render(panel.webview);
     panel.webview.onDidReceiveMessage((message: unknown) => void this.handleMessage(message));
     panel.onDidDispose(() => {

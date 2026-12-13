@@ -2,21 +2,36 @@ import * as vscode from 'vscode';
 
 type InputHost = vscode.WebviewPanel | vscode.WebviewView;
 
-// 遅れて届いた別パネルのblurで、現在の入力状態を解除しない。
-let owner: InputHost | undefined;
+// 画面間で通知が前後しても、他の入力欄の状態を上書きしない。
+const focusedHosts = new Set<InputHost>();
 
-export function trackChatInputFocus(panel: InputHost): void {
+async function syncInputFocus(): Promise<void> {
+  // 再試行時は画面の切り替えを反映した最新の状態を使う。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const focused = focusedHosts.size > 0;
+      await vscode.commands.executeCommand('setContext', 'agent.chatInputFocus', focused);
+      return;
+    } catch {
+      if (attempt === 1) {
+        void vscode.window.showWarningMessage('未読通知のキー設定を更新できませんでした。');
+      }
+    }
+  }
+}
+
+export function trackWebviewInputFocus(panel: InputHost): void {
   let focused = false;
   function update() {
+    const wasFocused = focusedHosts.size > 0;
     // サイドバーにはactiveがない。入力欄のフォーカスと表示状態で判定する。
     if (focused && panel.visible && (!('active' in panel) || panel.active)) {
-      if (owner === panel) return;
-      owner = panel;
+      focusedHosts.add(panel);
     } else {
-      if (owner !== panel) return;
-      owner = undefined;
+      focusedHosts.delete(panel);
     }
-    void vscode.commands.executeCommand('setContext', 'agent.chatInputFocus', owner !== undefined);
+    const isFocused = focusedHosts.size > 0;
+    if (wasFocused !== isFocused) void syncInputFocus();
   }
   panel.webview.onDidReceiveMessage((message: unknown) => {
     if (!message || typeof message !== 'object' || !('type' in message)) return;
