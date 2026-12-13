@@ -22,10 +22,11 @@ export class AntigravityConversation implements ConversationAdapter {
   private readonly acp: Acp;
   private subscriptionId = randomUUID();
   private loaded = false;
-  private readonly approvals = new Map<string, { toolId: string; answer(reject: boolean): void }>();
-  private readonly questions = new Map<
+  // 質問も承認も、ターン終了時に解放する同じ要求一覧に置く。
+  private readonly approvals = new Map<
     string,
-    { toolId: string; prompt: PendingPrompt; answer(result: unknown): void }
+    | { kind: 'toolApproval'; toolId: string; answer(reject: boolean): void }
+    | { kind: 'codexPrompt'; toolId: string; prompt: PendingPrompt; answer(result: unknown): void }
   >();
 
   private turn: { id: string; stopping: boolean } | undefined;
@@ -112,6 +113,7 @@ export class AntigravityConversation implements ConversationAdapter {
   private update(p: Fields) {
     if (!this.active(p) || !this.turn) return;
     const update = record(p.update);
+    const content = record(update.content);
     if (
       update.sessionUpdate === 'tool_call_update' &&
       (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled')
@@ -119,11 +121,10 @@ export class AntigravityConversation implements ConversationAdapter {
       const toolId = str(update.toolCallId);
       if (toolId) {
         this.seenTools.add(toolId);
-        this.cancelRequests(toolId);
+        this.cancelApprovals(toolId);
       }
       return;
     }
-    const content = record(update.content);
     if (update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text') return;
     const text = str(content.text);
     if (!text) return;
@@ -158,7 +159,7 @@ export class AntigravityConversation implements ConversationAdapter {
     if (!prompt?.fields.length || promptAnswerBlockedReason(prompt)) return { action: 'decline' };
     this.seenTools.add(toolId);
     return new Promise<unknown>((answer) => {
-      this.questions.set(id, { toolId, prompt, answer });
+      this.approvals.set(id, { kind: 'codexPrompt', toolId, prompt, answer });
       this.emit?.({ ...this.nextEvent(), kind: 'question', turnId, prompt });
     });
   }
@@ -172,6 +173,7 @@ export class AntigravityConversation implements ConversationAdapter {
     const approvalId = randomUUID();
     return new Promise<string | undefined>((resolve) => {
       this.approvals.set(approvalId, {
+        kind: 'toolApproval',
         toolId,
         answer: (reject) => resolve(reject ? rejectId : undefined),
       });
@@ -183,22 +185,20 @@ export class AntigravityConversation implements ConversationAdapter {
     });
   }
 
-  private cancelRequests(toolId?: string) {
-    for (const requests of [this.questions, this.approvals]) {
-      for (const [id, request] of requests) {
-        if (toolId && request.toolId !== toolId) continue;
-        requests.delete(id);
-        if ('prompt' in request) request.answer(toolId ? undefined : { action: 'cancel' });
-        else request.answer(false);
-        if (toolId) this.emit?.({ ...this.nextEvent(), kind: 'resolved', pendingRequestId: id });
-      }
+  private cancelApprovals(toolId?: string) {
+    for (const [id, request] of this.approvals) {
+      if (toolId && request.toolId !== toolId) continue;
+      this.approvals.delete(id);
+      if (request.kind === 'codexPrompt') request.answer(toolId ? undefined : { action: 'cancel' });
+      else request.answer(false);
+      if (toolId) this.emit?.({ ...this.nextEvent(), kind: 'resolved', pendingRequestId: id });
     }
   }
 
   private endTurn(turnId: string) {
     if (this.closed || this.turn?.id !== turnId) return;
     this.turn = undefined;
-    this.cancelRequests();
+    this.cancelApprovals();
     this.emit?.({
       ...this.nextEvent(),
       kind: 'turnEnded',
@@ -300,15 +300,16 @@ export class AntigravityConversation implements ConversationAdapter {
       }
       case 'answerPrompt': {
         const { pendingRequestId, submission } = request.payload;
-        const question = this.questions.get(pendingRequestId);
-        if (!question || !validPromptAnswer(question.prompt, submission)) return stale;
-        this.questions.delete(pendingRequestId);
+        const question = this.approvals.get(pendingRequestId);
+        if (question?.kind !== 'codexPrompt' || !validPromptAnswer(question.prompt, submission))
+          return stale;
+        this.approvals.delete(pendingRequestId);
         question.answer(buildPromptResponse(question.prompt, submission));
         break;
       }
       case 'reject': {
         const approval = this.approvals.get(request.payload.approvalId);
-        if (!approval) return stale;
+        if (approval?.kind !== 'toolApproval') return stale;
         this.approvals.delete(request.payload.approvalId);
         approval.answer(true);
         break;
@@ -317,13 +318,13 @@ export class AntigravityConversation implements ConversationAdapter {
         if (!this.turn || this.turn.stopping || this.turn.id !== request.payload.turnId)
           return stale;
         this.turn.stopping = true;
-        this.cancelRequests();
+        this.cancelApprovals();
         this.acp.cancel(sessionId);
         break;
       case 'unsubscribe':
         if (!this.emit || this.subscriptionId !== request.payload.subscriptionId) return stale;
         delete this.emit;
-        this.cancelRequests();
+        this.cancelApprovals();
         break;
     }
     this.current = { target: this.current.target, revision };
@@ -333,7 +334,7 @@ export class AntigravityConversation implements ConversationAdapter {
   dispose() {
     if (this.closed) return;
     this.closed = true;
-    this.cancelRequests();
+    this.cancelApprovals();
     try {
       this.onClose();
     } finally {

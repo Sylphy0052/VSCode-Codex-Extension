@@ -156,8 +156,10 @@ class CodexConversationAdapter implements ConversationAdapter {
   private pending = false;
   private readonly started = new Map<string, Record<string, unknown>>();
   private wakeStart: ((id?: string) => void) | undefined;
-  private readonly approvals = new Map<string, ServerRequest['id']>();
-  private readonly questions = new Map<string, ServerRequest['id']>();
+  private readonly approvals = new Map<
+    string,
+    { kind: 'codexPrompt' | 'toolApproval'; id: ServerRequest['id'] }
+  >();
   private readonly seenItems = new Set<string>();
   private readonly seen = new Set<ServerRequest['id']>();
   private readonly deferred: (() => void)[] = [];
@@ -329,26 +331,27 @@ class CodexConversationAdapter implements ConversationAdapter {
           if (this.session !== current) return fail(cancelled);
           // 失敗した要求の通知はCOREが捨てるため、成功までは送信時の購読を保つ。
           this.emit = emit;
-          this.clearRequests();
+          this.clearApprovals();
           this.revision = success.revision;
           return { ...success, feature: 'interrupt', data: null };
         case 'answerPrompt': {
           const { pendingRequestId, submission } = request.payload;
-          const id = this.questions.get(pendingRequestId);
+          const question = this.approvals.get(pendingRequestId);
+          if (question?.kind !== 'codexPrompt' || !turnId) return fail(stale);
+          const { id } = question;
           const prompt = current.getState().prompts.find((p) => p.requestId === id);
-          if (id === undefined || !turnId || !prompt || !validPromptAnswer(prompt, submission))
-            return fail(stale);
+          if (!prompt || !validPromptAnswer(prompt, submission)) return fail(stale);
           current.answerPrompt(id, submission);
-          this.questions.delete(pendingRequestId);
+          this.approvals.delete(pendingRequestId);
           this.emit = emit;
           this.revision = success.revision;
           return { ...success, feature: 'answerPrompt', data: null };
         }
         case 'reject': {
-          const id = this.approvals.get(request.payload.approvalId);
-          if (id === undefined || !turnId) return fail(stale);
+          const approval = this.approvals.get(request.payload.approvalId);
+          if (approval?.kind !== 'toolApproval' || !turnId) return fail(stale);
           this.approvals.delete(request.payload.approvalId);
-          current.decide(id, 'decline');
+          current.decide(approval.id, 'decline');
           this.emit = emit;
           this.revision = success.revision;
           return { ...success, feature: 'reject', data: null };
@@ -399,15 +402,13 @@ class CodexConversationAdapter implements ConversationAdapter {
       }
       // 中断待ちの間も、別画面で解決した要求には取消応答を返さない。
       session.applyNotification(method, params);
-      for (const requests of [this.approvals, this.questions]) {
-        for (const [key, id] of requests) {
-          if (id !== params.requestId) continue;
-          requests.delete(key);
-          const resolved = () => this.publish({ kind: 'resolved', pendingRequestId: key });
-          if (this.pending) this.deferred.push(resolved);
-          else resolved();
-          return;
-        }
+      for (const [key, { id }] of this.approvals) {
+        if (id !== params.requestId) continue;
+        this.approvals.delete(key);
+        const resolved = () => this.publish({ kind: 'resolved', pendingRequestId: key });
+        if (this.pending) this.deferred.push(resolved);
+        else resolved();
+        return;
       }
       return;
     }
@@ -437,7 +438,7 @@ class CodexConversationAdapter implements ConversationAdapter {
       return;
     }
     session.applyNotification(method, params);
-    this.clearRequests();
+    this.clearApprovals();
     this.publish({ kind: 'turnEnded', turnId });
   }
 
@@ -474,19 +475,17 @@ class CodexConversationAdapter implements ConversationAdapter {
     const response = session.requestApproval(request);
     // JSON-RPCのidは再接続で再利用される。画面には購読をまたいで使えないIDだけを出す。
     const key = randomUUID();
+    this.approvals.set(key, { kind: prompt ? 'codexPrompt' : 'toolApproval', id });
     if (prompt) {
-      this.questions.set(key, id);
       this.publish({ kind: 'question', turnId, prompt: { ...prompt, requestId: key } });
     } else {
-      this.approvals.set(key, id);
       this.publish({ kind: 'approval', approvalId: key });
     }
     return response;
   }
 
-  private clearRequests(): void {
+  private clearApprovals(): void {
     this.approvals.clear();
-    this.questions.clear();
     this.session?.releasePendingApprovals();
   }
 
@@ -495,7 +494,6 @@ class CodexConversationAdapter implements ConversationAdapter {
     this.subscriptionId = undefined;
     this.emit = undefined;
     this.approvals.clear();
-    this.questions.clear();
     this.session?.dispose();
     this.session = undefined;
     this.transcript = new ConversationTranscript();
