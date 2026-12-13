@@ -10,9 +10,15 @@ import {
 const LOOKUP_TIMEOUT_MS = 1500;
 const MAX_SITES = 3;
 const MAX_LINES = 12;
-const MAX_CHARS = 2000;
+const MAX_SNIPPET_CHARS = 2000;
 const MAX_IMPORT_LINES = 200;
-const IMPORT_LANGUAGES = new Set(['typescript', 'typescriptreact', 'javascript', 'javascriptreact']);
+const MAX_IMPORT_LINE_CHARS = 2000;
+const IMPORT_LANGUAGES = new Set([
+  'typescript',
+  'typescriptreact',
+  'javascript',
+  'javascriptreact',
+]);
 // 別の文やコメントを巻き込まないよう、相対パスから1つの名前だけを取り込む行に限る。
 const NAMED_IMPORT =
   /^\s*import\s*\{\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*(?:,\s*)?\}\s*from\s*(['"])(\.{1,2}\/[^'"\\\s]+)\3\s*(?:;\s*)?$/u;
@@ -64,6 +70,7 @@ async function candidatesFor(
   root: string,
   realRoot: string,
   kind: '定義' | '関連テスト',
+  onReadError: (error: unknown) => void,
 ) {
   const candidates = new Map<string, Candidate & { site: Site }>();
   for (const site of sites) {
@@ -80,7 +87,13 @@ async function candidatesFor(
       if (relativeWorkspacePath(realRoot, resolved) === undefined) {
         continue;
       }
-      const document = await vscode.workspace.openTextDocument(uri);
+      // 検査したリンクが差し替わっても、開くのは検査時点の実体に限る。
+      const target = resolved === uri.fsPath ? uri : vscode.Uri.file(resolved);
+      const document = await vscode.workspace.openTextDocument(target);
+      if ((await realpath(target.fsPath)) !== resolved) {
+        onReadError(new Error('参照先の変更'));
+        continue;
+      }
       const valid = document.validateRange(range);
       const lines = computeSelectionLineRange(
         valid.start.line,
@@ -96,7 +109,7 @@ async function candidatesFor(
       const first = document.lineAt(lines.startLine - 1).range.start;
       const start = document.offsetAt(first);
       const end = document.offsetAt(document.lineAt(lines.endLine - 1).range.end);
-      const stop = document.positionAt(Math.min(end, start + MAX_CHARS));
+      const stop = document.positionAt(Math.min(end, start + MAX_SNIPPET_CHARS));
       lines.endLine = computeSelectionLineRange(first.line, stop.line, stop.character).endLine;
       const snippet = document
         .getText(new vscode.Range(first, stop))
@@ -113,18 +126,31 @@ async function candidatesFor(
         payload: buildSelectionPayload(
           displayPath,
           lines,
-          end > start + MAX_CHARS ? `${snippet}…` : snippet,
+          end > start + MAX_SNIPPET_CHARS ? `${snippet}…` : snippet,
         ),
         site,
       });
       if (candidates.size === MAX_SITES) {
         break;
       }
-    } catch {
-      // 言語サービスの結果に、すでに削除されたファイルが含まれることがある。
+    } catch (error) {
+      onReadError(error);
     }
   }
   return [...candidates.values()];
+}
+
+// 定義プロバイダーが返したファイルだけを対象に、相対importの表記と照合する。
+function matchesImport(target: string, file: string): boolean {
+  if (file === target) {
+    return true;
+  }
+  const stem = file.replace(/\.(?:[cm]?[jt]s|[jt]sx)$/u, '');
+  if (stem === target || stem === path.join(target, 'index')) {
+    return true;
+  }
+  // TypeScriptでは出力後の拡張子でソースを参照することがある。
+  return file.replace(/\.([cm]?)tsx?$/u, '.$1js') === target;
 }
 
 async function importCandidate(
@@ -133,6 +159,7 @@ async function importCandidate(
   root: string,
   realRoot: string,
   definitions: readonly Site[],
+  onReadError: (error: unknown) => void,
 ): Promise<Candidate | undefined> {
   if (
     definitions.length === 0 ||
@@ -152,7 +179,7 @@ async function importCandidate(
   for (let line = 0; line < limit; line++) {
     const text = source.lineAt(line).text;
     // 先頭のimport群だけを見る。コメントや文字列内の例を候補にしない。
-    if (text.length > MAX_CHARS) {
+    if (text.length > MAX_IMPORT_LINE_CHARS) {
       break;
     }
     if (text.trim() === '' || text.trimStart().startsWith('//')) {
@@ -166,14 +193,13 @@ async function importCandidate(
       continue;
     }
     const target = path.resolve(path.dirname(file), match[4]!);
-    const matchesDefinition = definitions.some(({ uri }) => {
-      const candidate = uri.fsPath;
-      return candidate === target || candidate.replace(/\.[cm]?[jt]sx?$/u, '') === target;
-    });
-    if (!matchesDefinition) {
+    if (!definitions.some(({ uri }) => matchesImport(target, uri.fsPath))) {
       continue;
     }
-    const resolved = await realpath(file).catch(() => undefined);
+    const resolved = await realpath(file).catch((error: unknown) => {
+      onReadError(error);
+      return undefined;
+    });
     if (!resolved || !relativeWorkspacePath(realRoot, resolved)) {
       return undefined;
     }
@@ -195,10 +221,22 @@ export async function chooseRelatedContext(
   folder: vscode.WorkspaceFolder,
   destination: string,
   isCurrent: () => boolean,
+  emptyMessage?: string,
 ): Promise<readonly string[] | undefined> {
   const root = folder.uri.fsPath;
+  let readFailed = false;
+  const onReadError = (error: unknown) => {
+    // 定義検索の直後に削除されたファイルだけは、従来どおり候補から外す。
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT' && code !== 'FileNotFound') {
+      readFailed = true;
+    }
+  };
   const realRoot = await realpath(root).catch(() => undefined);
   if (realRoot === undefined) {
+    void vscode.window.showInformationMessage(
+      '作業フォルダーを確認できず、関連資料を取得できませんでした。',
+    );
     return [];
   }
   const locations = await lookup<vscode.Location | vscode.LocationLink>(
@@ -216,7 +254,7 @@ export async function chooseRelatedContext(
     }
     return { uri: location.uri, range: location.range, anchor: location.range.start };
   });
-  const definitions = await candidatesFor(sites, document, root, realRoot, '定義');
+  const definitions = await candidatesFor(sites, document, root, realRoot, '定義', onReadError);
   // 同一ファイルの定義は候補に出さず、別ファイルのテストを探す起点には使う。
   const referenceSites = [
     ...definitions.map(({ site }) => site),
@@ -235,6 +273,7 @@ export async function chooseRelatedContext(
     root,
     realRoot,
     '関連テスト',
+    onReadError,
   );
   if (!isCurrent()) {
     return undefined;
@@ -245,21 +284,30 @@ export async function chooseRelatedContext(
     root,
     realRoot,
     definitions.map(({ site }) => site),
+    onReadError,
   );
   if (!isCurrent()) {
     return undefined;
+  }
+  if (readFailed) {
+    void vscode.window.showInformationMessage(
+      '一部の関連資料を読み込めませんでした。ファイルの状態と読み取り権限を確認してください。',
+    );
   }
   const items: Candidate[] = [...definitions, ...tests];
   if (imported) {
     items.push(imported);
   }
-  if (items.length === 0) {
-    return [];
+  const selected =
+    items.length === 0
+      ? []
+      : await vscode.window.showQuickPick(items, {
+          canPickMany: true,
+          title: `添付先: ${destination}`,
+          placeHolder: '添付する行範囲を選択',
+        });
+  if (selected?.length === 0 && !readFailed && emptyMessage && isCurrent()) {
+    void vscode.window.showInformationMessage(emptyMessage);
   }
-  const selected = await vscode.window.showQuickPick(items, {
-    canPickMany: true,
-    title: `添付先: ${destination}`,
-    placeHolder: '添付する行範囲を選択',
-  });
   return selected?.map((item) => item.payload);
 }
