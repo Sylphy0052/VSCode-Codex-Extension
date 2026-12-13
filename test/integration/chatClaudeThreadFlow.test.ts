@@ -170,7 +170,7 @@ suite('Claude Code画面: プロトコルの状態遷移と配線（Issue #188�
     assert.equal(openTabLabels().length, 1, 'タブが二重に開いている');
   });
 
-  test('L-10: forkは-r <id> --fork-sessionで起動し、元のタブとは別の、idが未確定なタブが開く', async function () {
+  test('L-10: forkは元のIDから分岐し、新しいIDで別のタブが開く', async function () {
     this.timeout(TEST_TIMEOUT_MS);
     const manifest = readManifest();
     const fake = createFakeClaudeSpawn();
@@ -205,8 +205,7 @@ suite('Claude Code画面: プロトコルの状態遷移と配線（Issue #188�
       WAIT_OPTIONS,
     );
 
-    // 2件目の起動が実際のfork。`-r <元のid> --fork-session`で、`--session-id`（新規経路）は
-    // 混ざらない（argvBuilder.tsのtargetArgs参照）
+    // 分岐元は-r、起動前に決めた分岐先は--session-idで渡す（#2209）。
     const forkArgs = fake.calls[1]?.args ?? [];
     const idx = forkArgs.indexOf('-r');
     assert.ok(idx >= 0, `-r で起動していない: ${forkArgs.join(' ')}`);
@@ -215,7 +214,12 @@ suite('Claude Code画面: プロトコルの状態遷移と配線（Issue #188�
       forkArgs.includes('--fork-session'),
       `--fork-sessionが渡っていない: ${forkArgs.join(' ')}`,
     );
-    assert.equal(forkArgs.includes('--session-id'), false, 'forkなのに--session-idも渡している');
+    const idIndex = forkArgs.indexOf('--session-id');
+    assert.ok(idIndex >= 0);
+    const forkId = forkArgs[idIndex + 1];
+    assert.ok(forkId);
+    assert.match(forkId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    assert.notEqual(forkId, session.id);
 
     // タブが2枚に増える（元のタブを置き換えたのではなく、別タブが開いた）
     await waitFor(
@@ -227,12 +231,7 @@ suite('Claude Code画面: プロトコルの状態遷移と配線（Issue #188�
     // 元のセッションのタブは、forkの後も引き続き同じidで操作できる（無傷で残っている）
     await chat.simulateClaudeWebviewMessage(session.id, { type: 'ready' });
 
-    // 分岐先の新しいidはCLIが振るため拡張機能からは追跡できず、`this.panels`には元のidとは
-    // 別の合成キーで登録される（design.md §14.40）。外部から確かめられる唯一の手がかりは
-    // 「元のidでは新しいタブを名指しできない」ことで、それはこのテストの前段（元のidが
-    // 引き続き元のタブだけを指すこと）で既に確認済み。復元・作業記録の対象外になることは
-    // `state.threadId`が確定しないという単体テスト側の検証（`claudeChatViewManager.test.ts`）
-    // で担保する
+    await chat.simulateClaudeWebviewMessage(forkId, { type: 'ready' });
   });
 
   test('C-13b: 応答中の送信は待ち行列に積み、ターン完了後に順に送る。「今すぐ送る」は中断せずに差し込む', async function () {
