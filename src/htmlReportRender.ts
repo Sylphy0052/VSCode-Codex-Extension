@@ -1,10 +1,20 @@
 import { createHash } from 'node:crypto';
+import MarkdownIt from 'markdown-it';
+
+export interface RunQuestion {
+  section: '残った指摘' | '未実測の場面';
+  value: string;
+}
 
 export interface ReportEvent {
   id: string;
   requestOmitted?: boolean;
   // 元の行番号を発生順に保持する。再マスクで消えた課題の番号は再利用しない。
   questionLines?: number[];
+  // コード例の閉じ記号が伏せ字や抜粋で失われても、解決宣言に読み替えない。
+  exampleLines?: number[];
+  questionStart?: number;
+  runQuestions?: RunQuestion[];
   title: string;
   result: string;
   at: string;
@@ -98,19 +108,71 @@ interface Note {
 }
 
 // 旧版の行番号を移行するときだけ、当時のコード枠の判定と採番を使う。
-function* noteEntries(result: string, legacy = false) {
+type NoteFormat = 'chat' | 'run' | 'legacy';
+
+// リストの途中で始まるコード枠や引用内の例も、Markdownの元の行番号で除外する。
+// HTMLは生成しない。伏せ字をHTMLタグとして解釈させない。
+const markdown = new MarkdownIt('commonmark');
+
+// markdown-itはインラインコード内の改行を空白に変える。ブロックの解析後に
+// 改行位置を記しておくと、コードと同じ段落にある別の宣言を除外せずに済む。
+markdown.core.ruler.before('inline', 'report_lines', (state) => {
+  for (const token of state.tokens) {
+    if (token.type !== 'inline' || !token.map || !token.content.includes('\x60')) continue;
+    let line = token.map[0];
+    token.content = token.content.replaceAll('\uE000', ' ').replace(/\n/gu, () => {
+      line++;
+      return '\n\uE000' + String(line) + '\uE000';
+    });
+  }
+});
+
+export function exampleLines(result: string): number[] {
+  const excluded = new Set<number>();
+  const source = result.replace(/\u2028|\u2029/gu, '\n').replaceAll('<MASKED>', '［伏せ字］');
+  for (const token of markdown.parse(source, {})) {
+    if (!token.map) continue;
+    if (['fence', 'code_block', 'blockquote_open', 'html_block'].includes(token.type)) {
+      for (let i = token.map[0]; i < token.map[1]; i++) excluded.add(i);
+    }
+    for (const child of token.children ?? []) {
+      if (child.type !== 'code_inline') continue;
+      for (const mark of child.content.matchAll(/\uE000(\d+)\uE000/gu)) {
+        const line = Number(mark[1]);
+        excluded.add(line - 1);
+        excluded.add(line);
+      }
+    }
+  }
+  return [...excluded].sort((a, b) => a - b);
+}
+
+function* noteEntries(result: string, format: NoteFormat, savedExamples?: readonly number[]) {
+  const legacy = format === 'legacy';
   let section = '';
-  let fence = '';
+  const examples = format === 'chat' ? new Set(savedExamples ?? exampleLines(result)) : undefined;
+  let legacyFence = false;
   let hasBody = false;
   for (const [index, raw] of result.split('\n').entries()) {
-    const marks = /^\s*(`{3,}|~{3,})(.*)$/u.exec(raw);
-    if (marks?.[1]) {
-      if (!fence) fence = marks[1];
-      else if (legacy || (marks[1].startsWith(fence) && !marks[2]?.trim())) fence = '';
+    // formatTaskResultDetailLinesの見出しと箇条書き。外部由来の指摘は本文のまま扱う。
+    if (format === 'run' && raw.startsWith('    ')) {
+      const heading = /^ {4}(残った指摘|未実測の場面):\s*$/u.exec(raw);
+      const value = /^ {6}- (.+)$/u.exec(raw)?.[1]?.trim();
+      if (heading) section = heading[1] ?? '';
+      else if (value && (section === '残った指摘' || section === '未実測の場面'))
+        yield { index, section, value };
+      else section = '';
+      continue;
+    }
+    if (legacy && /^\s*(?:`{3,}|~{3,})/u.test(raw)) {
+      legacyFence = !legacyFence;
       section = '';
       continue;
     }
-    if (fence || (!legacy && /^(?: {4}|\t)/u.test(raw))) continue;
+    if (legacyFence || examples?.has(index)) {
+      section = '';
+      continue;
+    }
     if (/^\s*(?:#{1,6}\s|\*\*[^*]+\*\*|---+$)/u.test(raw) || (!raw.trim() && hasBody)) {
       section = '';
     }
@@ -120,7 +182,7 @@ function* noteEntries(result: string, legacy = false) {
       .replace(/^\*\*([^*]+)\*\*\s+(?![：:｜])/u, '$1｜')
       .replaceAll('**', '');
     const resolution = /^(?:解決済み?|解決|対応済み?)[：:｜]\s*(.+)$/u.exec(line)?.[1]?.trim();
-    if (!legacy && resolution) {
+    if (format === 'chat' && resolution) {
       section = '';
       yield { index, section: '解決', value: resolution };
       continue;
@@ -148,14 +210,26 @@ function isQuestion(section: string, value: string) {
   );
 }
 
-export function questionLines(result: string, legacy = false): number[] {
-  return [...noteEntries(result, legacy)]
+export function questionLines(
+  result: string,
+  format: NoteFormat = 'chat',
+  examples?: readonly number[],
+): number[] {
+  return [...noteEntries(result, format, examples)]
     .filter(({ section, value }) => isQuestion(section, value))
     .map(({ index }) => index);
 }
 
 export function recordNotes(
-  tasks: readonly { id: string; result: string; questionLines?: number[] | undefined }[],
+  tasks: readonly {
+    id: string;
+    result: string;
+    questionLines?: number[] | undefined;
+    exampleLines?: readonly number[] | undefined;
+    questionStart?: number | undefined;
+    runQuestions?: readonly RunQuestion[] | undefined;
+  }[],
+  format: 'chat' | 'run' = 'chat',
 ) {
   const premises: Note[] = [];
   const constraints: Note[] = [];
@@ -164,10 +238,21 @@ export function recordNotes(
   const resolved = new Map<string, string>();
   let questionCount = 0;
   for (const task of tasks) {
-    const lines = task.questionLines ?? questionLines(task.result);
-    const numbers = new Map(lines.map((line, i) => [line, questionCount + i + 1]));
-    questionCount += lines.length;
-    for (const { index, section, value } of noteEntries(task.result)) {
+    const questions = format === 'run' ? task.runQuestions : undefined;
+    const lines = questions
+      ? []
+      : (task.questionLines ?? questionLines(task.result, format, task.exampleLines));
+    const start = task.questionStart ?? questionCount + 1;
+    const numbers = new Map(lines.map((line, i) => [line, start + i]));
+    questionCount += questions?.length ?? lines.length;
+    questions?.forEach(({ section, value }, i) => {
+      pending.push({
+        id: 'Q' + String(start + i).padStart(2, '0'),
+        text: section + '｜' + value,
+        refs: [task.id],
+      });
+    });
+    for (const { index, section, value } of noteEntries(task.result, format, task.exampleLines)) {
       if (section === '解決') {
         const byId = /^Q\d+$/u.test(value);
         // 伏せ字で同じ文になった異なる課題は、番号を指定した場合だけ閉じる。
@@ -259,7 +344,14 @@ export function renderReport(
           }))
       : [],
     ...recordNotes(
-      tasks.map((task, index) => ({ ...task, questionLines: events[index]?.questionLines })),
+      tasks.map((task, index) => ({
+        ...task,
+        questionLines: events[index]?.questionLines,
+        exampleLines: events[index]?.exampleLines,
+        questionStart: events[index]?.questionStart,
+        runQuestions: events[index]?.runQuestions,
+      })),
+      chat ? 'chat' : 'run',
     ),
     status: [{ id: 'R01', title: '現在の状況', detail: summary, refs: tasks.map((t) => t.id) }],
     tasks,

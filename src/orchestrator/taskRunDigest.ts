@@ -150,13 +150,14 @@ export function formatUnsettledSceneLines(
   review: StageReviewResult,
   indent: string,
   maxLength: number,
+  inline = sanitizeInlineText,
 ): string[] {
   if (review.ledger?.kind !== 'parsed') {
     return [];
   }
   const { digest } = review.ledger;
   const lines = digest.unsettledScenes.map(
-    (s) => `${indent}${sanitizeInlineText(s.id, 20)} ${sanitizeInlineText(s.text, maxLength)}`,
+    (s) => `${indent}${inline(s.id, 20)} ${inline(s.text, maxLength)}`,
   );
   const rest = digest.unsettledSceneCount - digest.unsettledScenes.length;
   if (rest > 0) {
@@ -175,13 +176,17 @@ export const MAX_DETAIL_FINDINGS = 20;
  * タスクの工程の要約・reviewの結果の全項目（`get_run_state`でtaskIdsを指定したとき）。
  * 外部由来の文はすべて`sanitizeInlineText`で1行に均す。呼び出し側は一覧ごと`formatUntrusted`で囲む。
  */
-export function formatTaskResultDetailLines(task: OrchestratedTask, maxLength: number): string[] {
+export function formatTaskResultDetailLines(
+  task: OrchestratedTask,
+  maxLength: number,
+  inline = sanitizeInlineText,
+): string[] {
   const lines: string[] = [];
   const summaries = task.stageSummaries ?? {};
   for (const stage of TASK_STAGES) {
     const summary = summaries[stage];
     if (summary !== undefined) {
-      lines.push(`  工程の要約 ${stage}: ${sanitizeInlineText(summary, maxLength)}`);
+      lines.push(`  工程の要約 ${stage}: ${inline(summary, maxLength)}`);
     }
   }
   const { review } = task;
@@ -189,18 +194,18 @@ export function formatTaskResultDetailLines(task: OrchestratedTask, maxLength: n
     return lines;
   }
   lines.push(`  ${formatReviewTally(review)}`);
-  lines.push(`    reviewの要約: ${sanitizeInlineText(review.summary, maxLength)}`);
+  lines.push(`    reviewの要約: ${inline(review.summary, maxLength)}`);
   if (review.remainingFindings.length > 0) {
     lines.push('    残った指摘:');
     for (const finding of review.remainingFindings.slice(0, MAX_DETAIL_FINDINGS)) {
-      lines.push(`      - ${sanitizeInlineText(finding, maxLength)}`);
+      lines.push(`      - ${inline(finding, maxLength)}`);
     }
     const rest = review.remainingFindings.length - MAX_DETAIL_FINDINGS;
     if (rest > 0) {
       lines.push(`      - ほか${String(rest)}件`);
     }
   }
-  const scenes = formatUnsettledSceneLines(review, '      - ', maxLength);
+  const scenes = formatUnsettledSceneLines(review, '      - ', maxLength, inline);
   if (scenes.length > 0) {
     lines.push('    未実測の場面:', ...scenes);
   }

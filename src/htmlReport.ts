@@ -2,13 +2,22 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { latestEvent, questionLines, renderReport, type ReportEvent } from './htmlReportRender';
+import type { ChatItem } from './appserver/chatState';
+import {
+  exampleLines,
+  latestEvent,
+  questionLines,
+  renderReport,
+  type ReportEvent,
+} from './htmlReportRender';
 import { withFileLock } from './util/keyedStateFile';
 import { endsWithUserQuestion } from './view/handoff';
 import { SerialQueue } from './orchestrator/serialQueue';
-import { PRIVATE_KEY_PATTERN, REDACTION_MARK, redactCredentials } from './secondOpinion/redact';
+import { cleanReportText as clean } from './htmlReportRedact';
 
 interface Change {
+  // 旧形式はYAMLのブロック記号だけが伏せ字になり、本文が残っている場合がある。
+  redactionVersion?: 1;
   queuedAt?: number;
   events: readonly ReportEvent[];
   summary: string;
@@ -31,131 +40,61 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const sessionKey = (provider: string, id: string) => hash(JSON.stringify([provider, id]));
 export const runReportId = (id: string) => hash('run:' + id);
 
-// ヘッダーやMarkdownの資格情報欄は、値の長さに関係なく伏せる。
-// 次行に値がある場合は空行を飛ばし、コード枠なら閉じるまでを対象にする。
-function maskCredentialFields(value: string): string {
-  // 行末を消す前にPEM全体を伏せ、開始行だけが消えて本文が残るのを防ぐ。
-  const lines = value
-    .replace(
-      PRIVATE_KEY_PATTERN,
-      (block) => REDACTION_MARK + '\n'.repeat(block.split('\n').length - 1),
-    )
-    .split(/\r?\n/u);
-  const unquote = (line: string) => line.trim().replace(/^(?:>\s*)+/u, '');
-  const label =
-    /(?:(?<![a-z0-9])(?:set-cookie|cookie|password|passwd|passphrase|credentials?|api[-_]?key|token|secret)(?![a-z0-9])|パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン)["'*_`]*\s*(?:(?:[はが]\s*)?[:：=＝|｜]|[はが](?=[*_`\s]*$))/iu;
-  const field = (line: string) =>
-    label.exec(line) ??
-    /^[\s>#*_`+-]*(?:パスワード|(?:set-)?cookie|password)[*_`\s]*$/iu.exec(line);
-  const emptyField = (line: string, match: RegExpExecArray) =>
-    /^[*_`\s]*$/u.test(line.slice(match.index + match[0].length));
-  // 値が次の見出しにも見える場合は、後続の判定にだけ使い、見出し自体も伏せる。
-  let hiddenLabel = -1;
-  // 折り返したCookieは行全体を伏せる。途中にtoken=などがあっても前の値を残さない。
-  function maskCookieContinuation(index: number) {
-    for (let i = index + 1; i < lines.length; i++) {
-      const line = lines[i] ?? '';
-      if (!/^(?:[ \t]*>)*[ \t]+[^\s=;]+[ \t]*=/u.test(line)) break;
-      const nested = field(line);
-      if (nested && emptyField(line, nested)) {
-        hiddenLabel = i;
-        break;
-      }
-      lines[i] = '';
-    }
+// 保存待ちのファイルに書く前と、旧版からの再生成時で同じ項目を伏せる。
+function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
+  const result = clean(event.result, Infinity, legacy);
+  const title = clean(event.title, Infinity, legacy);
+  if (event.runQuestions) {
+    const runQuestions = event.runQuestions.map(({ section, value }) => ({
+      section,
+      value: clean(value, Infinity, legacy),
+    }));
+    return { ...event, title, result, runQuestions };
   }
-  // 表を先に処理する。「認証情報：」の直後でも、列見出しを消す前に値を伏せる。
-  const tables = new Set<number>();
-  for (let i = 0; i + 1 < lines.length; i++) {
-    const line = lines[i] ?? '';
-    if (!line.includes('|')) continue;
-    const divider = unquote(lines[i + 1] ?? '');
-    if (
-      !divider.includes('|') ||
-      !divider
-        .replace(/^\||\|$/gu, '')
-        .split('|')
-        .every((cell) => /^:?-+:?$/u.test(cell.trim()))
-    )
-      continue;
-    tables.add(i);
-    if (!label.test(line + '|')) continue;
-    lines[i] = REDACTION_MARK;
-    i++;
-    while (i + 1 < lines.length && unquote(lines[i + 1] ?? '').includes('|')) {
-      lines[++i] = REDACTION_MARK;
-    }
-  }
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? '';
-    const match = field(line);
-    if (!match) continue;
-    const end = match.index + match[0].length;
-    lines[i] = (i === hiddenLabel ? '' : line.slice(0, end)) + REDACTION_MARK;
-    if (!emptyField(line, match)) {
-      if (/cookie/iu.test(match[0])) maskCookieContinuation(i);
-      continue;
-    }
-    while (i + 1 < lines.length && !unquote(lines[i + 1] ?? '')) i++;
-    if (i + 1 >= lines.length) break;
-    if (tables.has(i + 1)) {
-      // 見出しが「名前」「値」だけでも、資格情報欄に続く表は保存しない。
-      lines[++i] = REDACTION_MARK;
-      i++;
-      while (i + 1 < lines.length && unquote(lines[i + 1] ?? '').includes('|'))
-        lines[++i] = REDACTION_MARK;
-      continue;
-    }
-    const next = unquote(lines[i + 1] ?? '');
-    const fence = /^(`{3,}|~{3,})/u.exec(next)?.[1];
-    // 次の行も資格情報欄なら、欄の前の値は残さず、続きも同じ規則で処理する。
-    const nested = !fence && field(next);
-    if (nested && emptyField(next, nested)) {
-      hiddenLabel = i + 1;
-      continue;
-    }
-    i++;
-    lines[i] = '';
-    if (!fence && /cookie/iu.test(nested ? nested[0] : match[0])) maskCookieContinuation(i);
-    if (fence) {
-      while (i + 1 < lines.length) {
-        const row = unquote(lines[++i] ?? '');
-        const closing = row.startsWith(fence) && [...row].every((c) => c === fence[0]);
-        lines[i] = '';
-        if (closing) break;
-      }
-    }
-  }
-  return lines.join('\n');
+  const chat = event.id.startsWith('chat:');
+  const examples = chat ? (event.exampleLines ?? exampleLines(event.result)) : undefined;
+  const lines = event.questionLines?.length
+    ? event.questionLines
+    : questionLines(result, chat ? 'chat' : 'run', examples);
+  return {
+    ...event,
+    title,
+    result,
+    questionLines: lines,
+    ...(examples && { exampleLines: examples }),
+  };
 }
 
-function clean(value: string, limit: number): string {
-  // 代入の置換より先に処理する。**Password:** の末尾の ** は値ではない。
-  const masked = redactCredentials(maskCredentialFields(value.trim()), 'report').text;
-  // 認証方式についての説明は残し、値の提示を示す区切りがあれば行末まで伏せる。
-  const text = masked.replace(
-    /((?:パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン|\b(?:password|passwd|passphrase|credentials?)\b)(?:["']?[ \t]*[：:=][ \t]*|は|が|[ \t]+))(.+)$/gimu,
-    (line: string, label: string, rest: string) => {
-      // 「ログインは成功しました」のような、値や記号を含まない日本語の状況説明。
-      if (
-        /[はが]$/u.test(label) &&
-        /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、]+(?:した|する|したい|している|します|です|ます|ません|だった|できた|できない|済み|完了|成功|失敗)。?$/u.test(
-          rest,
-        )
-      )
-        return line;
-      return label + '［認証情報を含む可能性があるため省略］';
-    },
-  );
-  return text.length > limit ? text.slice(0, limit) + '…（後略）' : text;
-}
-
-function cleanEvent(event: ReportEvent, published = false): ReportEvent {
-  const result = clean(event.result, Infinity);
-  const lines = published
-    ? (event.questionLines ?? questionLines(event.result, true))
-    : questionLines(result);
-  return { ...event, title: clean(event.title, Infinity), result, questionLines: lines };
+function restoreEvents(source: Source | undefined): ReportEvent[] {
+  if (!source) return [];
+  // 元の行が再マスクで消えても、後続イベントのQ番号を詰めない。
+  let count = 0;
+  const recovered: ReportEvent[] = [];
+  const events = source.events.map((event) => {
+    const cleaned = cleanEvent(event, source.redactionVersion === undefined);
+    if (cleaned.runQuestions) {
+      cleaned.questionStart = event.questionStart ?? count + 1;
+      count += cleaned.runQuestions.length;
+      return cleaned;
+    }
+    const saved = event.questionLines ?? questionLines(event.result, 'legacy');
+    if (!saved.length && !event.id.startsWith('chat:') && cleaned.questionLines?.length) {
+      recovered.push(cleaned);
+    } else if (saved.length) {
+      cleaned.questionStart = event.questionStart ?? count + 1;
+      cleaned.questionLines = saved;
+      count += saved.length;
+    } else {
+      cleaned.questionLines = [];
+    }
+    return cleaned;
+  });
+  // 旧版でコード扱いされたrunの箇条書きだけを、採番済みの末尾に追加する。
+  for (const event of recovered) {
+    event.questionStart = count + 1;
+    count += event.questionLines?.length ?? 0;
+  }
+  return events;
 }
 
 class ReportError extends Error {}
@@ -210,17 +149,32 @@ function readFigures(text: string | undefined): Figure[] {
   });
 }
 
+function isLineList(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (line, i, lines) => Number.isSafeInteger(line) && line >= 0 && line > (lines[i - 1] ?? -1),
+    )
+  );
+}
+
 function isReportEvent(value: unknown): value is ReportEvent {
   if (!value || typeof value !== 'object') return false;
   const event = value as Partial<ReportEvent>;
   return (
     [event.id, event.title, event.result, event.at].every((s) => typeof s === 'string') &&
-    (event.questionLines === undefined ||
-      (Array.isArray(event.questionLines) &&
-        event.questionLines.every(
-          (line, i, lines) =>
-            Number.isSafeInteger(line) && line >= 0 && line > (lines[i - 1] ?? -1),
+    (event.runQuestions === undefined ||
+      (Array.isArray(event.runQuestions) &&
+        event.runQuestions.every(
+          (question) =>
+            question &&
+            (question.section === '残った指摘' || question.section === '未実測の場面') &&
+            typeof question.value === 'string',
         ))) &&
+    (event.questionStart === undefined ||
+      (Number.isSafeInteger(event.questionStart) && event.questionStart > 0)) &&
+    (event.questionLines === undefined || isLineList(event.questionLines)) &&
+    (event.exampleLines === undefined || isLineList(event.exampleLines)) &&
     (event.doneCount === undefined ||
       (Number.isSafeInteger(event.doneCount) && event.doneCount >= 0)) &&
     (event.runFinished === undefined || typeof event.runFinished === 'boolean') &&
@@ -232,6 +186,7 @@ function isChange(value: unknown): value is Change {
   return (
     !!value &&
     typeof value === 'object' &&
+    (!('redactionVersion' in value) || value.redactionVersion === 1) &&
     (!('queuedAt' in value) || Number.isSafeInteger(value.queuedAt)) &&
     'summary' in value &&
     typeof value.summary === 'string' &&
@@ -257,13 +212,17 @@ function readSource(text: string | undefined): Source | undefined {
 
 const queuedFile = /^queued-[0-9a-f-]{36}\.json$/u;
 
-async function hasReport(dir: string): Promise<boolean> {
+export async function reportDataFile(dir: string): Promise<string | undefined> {
   try {
-    return (await readdir(dir)).some(
-      (name) => name === 'source.json' || name === 'pending.json' || queuedFile.test(name),
+    const files = (await readdir(dir, { withFileTypes: true }))
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name);
+    return (
+      ['pending.json', 'source.json'].find((name) => files.includes(name)) ??
+      files.find((name) => queuedFile.test(name))
     );
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
 }
@@ -347,7 +306,7 @@ export class HtmlReports {
       seen.add(key);
       const id = await this.resolveSession(parent.from, seen);
       // OFF中の引き継ぎでは既存の報告だけをつなぐ。読み取り失敗時は判定自体をやり直す。
-      if (parent.existingOnly && !(await hasReport(join(this.root, id)))) {
+      if (parent.existingOnly && !(await reportDataFile(join(this.root, id)))) {
         this.pendingLinks.delete(key);
         return key;
       }
@@ -409,7 +368,12 @@ export class HtmlReports {
           this.lastQueuedAt = Math.max(Date.now() * 1000, this.lastQueuedAt + 1);
           this.pending.push({
             id: chat ? 'session:' + key : key,
-            change: { ...change, queuedAt: this.lastQueuedAt },
+            change: {
+              redactionVersion: 1,
+              queuedAt: this.lastQueuedAt,
+              events: change.events.map((event) => cleanEvent(event, false)),
+              summary: clean(change.summary),
+            },
           });
           if (this.pending.length > 64) {
             this.pending.shift();
@@ -476,31 +440,44 @@ export class HtmlReports {
           : undefined
         : (pending ?? published);
     // 旧版で伏せられなかった値を次の版に転記しない。未反映分も同じ処理を通す。
-    const events = (source?.events ?? []).map((event) => cleanEvent(event, true));
+    const events = restoreEvents(source);
     const ids = new Set(events.map((e) => e.id));
     let latest = events.reduce<ReportEvent | undefined>(latestEvent, undefined);
-    let summary = clean(source?.summary ?? '', Infinity);
+    let summary = clean(source?.summary ?? '', Infinity, source?.redactionVersion === undefined);
     let added = false;
     for (const change of changes) {
       for (const event of change.events) {
         if (ids.has(event.id)) continue;
-        events.push(cleanEvent(event));
+        events.push(cleanEvent(event, change.redactionVersion === undefined));
         ids.add(event.id);
         added = true;
         if (latestEvent(latest, event) === event) {
-          summary = clean(change.summary, Infinity);
+          summary = clean(change.summary, Infinity, change.redactionVersion === undefined);
           latest = event;
         }
       }
     }
     if (!events.length) throw new ReportError('次の作業完了時に報告を作成します');
-    if (!pending && changes.length && !added && previous === source?.prepared) {
+    if (
+      !pending &&
+      changes.length &&
+      !added &&
+      source?.redactionVersion === 1 &&
+      previous === source.prepared
+    ) {
       await saved();
       return;
     }
     if (epoch !== this.epoch || !this.enabled()) return;
     const generation = source?.generation ?? randomUUID();
-    const next: Source = { events, summary, previous, generation, prepared: '' };
+    const next: Source = {
+      redactionVersion: 1,
+      events,
+      summary,
+      previous,
+      generation,
+      prepared: '',
+    };
     // 前回のHTML置換後、生成元の確定前に終了していた場合。
     if (pending && previous === pending.prepared) await rename(staging, sourcePath);
     await replace(staging, JSON.stringify(next));
@@ -561,6 +538,11 @@ export function linkReportSession(
   if (fromId && toId) active?.link(sessionKey(fromProvider, fromId), sessionKey(toProvider, toId));
 }
 
+// phaseがない旧版の回答は従来通り扱う。
+export function excludeReportMessage(item: ChatItem): boolean {
+  return item.codexMessageKind === 'asyncQuestion' || item.codexMessageKind === 'commentary';
+}
+
 // 共通画面は履歴の再配信と実送信を区別する。Claudeは通常タブ側で記録する。
 export function beginConversationReport(
   provider: 'codex' | 'antigravity',
@@ -595,11 +577,12 @@ export function beginConversationReport(
       const item = provider === 'antigravity' && !id && last && enabled() ? last : message(id);
       if (item && !item.excluded) item.text += chunk;
     },
-    setMessage(id: string, body: string, excluded: boolean) {
-      const item = message(id);
+    setMessage(update: ChatItem) {
+      const item = message(update.id);
       if (!item) return;
-      item.excluded ||= excluded;
-      if (item.excluded || body) item.text = item.excluded ? '' : body;
+      // phaseの省略時だけ直前の判定を引き継ぎ、確定した回答で進捗を置き換える。
+      if (update.codexMessageKind) item.excluded = excludeReportMessage(update);
+      if (item.excluded || update.text) item.text = item.excluded ? '' : update.text;
     },
     complete(turnId: string) {
       if (!enabled() || !last || last.excluded || endsWithUserQuestion(last.text.trim())) return;
@@ -629,7 +612,9 @@ export function reportChat(input: {
   )
     return;
   const key = sessionKey(input.provider, input.sessionId);
+  const examples = exampleLines(input.response);
   const result = clean(input.response, 6000);
+  const lineCount = result.split('\n').length;
   const includeRequest = active?.includeRequest() === true && !!input.request.trim();
   void active?.update(
     key,
@@ -639,6 +624,7 @@ export function reportChat(input: {
           id: 'chat:' + hash(key + input.turnId),
           title: includeRequest ? clean(input.request, 1200) : clean(result, 80),
           requestOmitted: !includeRequest,
+          exampleLines: examples.filter((index) => index < lineCount),
           result,
           at: new Date().toISOString(),
         },

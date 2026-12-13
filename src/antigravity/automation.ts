@@ -142,7 +142,7 @@ export class Automation {
 
   // ループと引き継ぎには従来の全文を渡し、報告だけを最後の本文に絞る。
   get reportAnswer() {
-    return this.answer.slice(this.reportStart).trim();
+    return this.answer.slice(this.reportStart).trimEnd();
   }
 
   get currentAnswer() {

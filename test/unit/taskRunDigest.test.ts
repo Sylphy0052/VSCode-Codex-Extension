@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { recordNotes } from '../../src/htmlReportRender';
+import { buildTaskRunReport } from '../../src/orchestrator/taskRunReport';
 import { digestLedger, MAX_DIGEST_SCENES } from '../../src/secondOpinion/ledger';
 import { mergeReviewBody } from '../../src/orchestrator/taskRunOrchestrator';
 import { formatTaskRunState } from '../../src/orchestrator/taskRunOrchestratorTools';
@@ -119,6 +121,41 @@ function task(run: TaskRun, taskId = 'T1'): OrchestratedTask {
   }
   return t;
 }
+
+it('HTML報告の本文を抜粋しても全指摘と未実測の場面を元のタスクから参照できる', () => {
+  const scenes = Array.from(
+    { length: MAX_DIGEST_SCENES + 2 },
+    (_, i) => `S${i + 1} 場面${i + 1} | 種別: 本来の場面 | 状態: 未確認`,
+  );
+  const findings = Array.from(
+    { length: MAX_DETAIL_FINDINGS },
+    (_, i) => `指摘${i + 1}` + '長'.repeat(500),
+  );
+  const last = '末尾'.repeat(499) + '終了';
+  const reviewed = implementAndReview(makeRun(), 'T1', {
+    summary: ['場面:', ...scenes].join('\n'),
+    remainingFindings: [...findings, last, 'DB_PASSWORD: |\n  架空値1\n  架空値2'],
+    passed: true,
+  });
+  const done = runStage(reviewed, 'T1', { stage: 'mergeCleanup' }, '完了');
+  const entry = buildTaskRunReport(reviewed, done)?.events[0];
+  if (!entry) throw new Error('タスクの完了記録がない');
+  expect(entry.result.length).toBeGreaterThan(8000);
+  expect(entry.result).not.toContain(last);
+  expect(JSON.stringify(entry)).not.toContain('架空値');
+  const { pending } = recordNotes(
+    [{ ...entry, id: 'T01', result: entry.result.slice(0, 8000) }],
+    'run',
+  );
+  expect(pending).toHaveLength(findings.length + 2 + MAX_DIGEST_SCENES + 1);
+  expect(pending[findings.length]).toEqual({
+    id: 'Q21',
+    text: '残った指摘｜' + last,
+    refs: ['T01'],
+  });
+  expect(pending.at(-2)?.text).toBe('未実測の場面｜S5 場面5');
+  expect(pending.at(-1)?.text).toBe('未実測の場面｜ほか2件');
+});
 
 describe('digestLedger', () => {
   it('未実測の本来の場面と未対応の指摘を数える', () => {
