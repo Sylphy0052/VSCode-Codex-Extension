@@ -2399,7 +2399,8 @@
       {
         "command": "agent.attention.openUnread",
         "key": "ctrl+k ctrl+alt+u",
-        "mac": "cmd+k cmd+alt+u"
+        "mac": "cmd+k cmd+alt+u",
+        "when": "!terminalFocus && !inputFocus"
       },
       {
         "command": "codex.newChat",
