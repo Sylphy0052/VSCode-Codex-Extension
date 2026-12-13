@@ -30,7 +30,7 @@ export function str(v: unknown): string {
 }
 
 // 進捗と最終回答を分ける。接続先からメッセージIDが来ない場合にも使う。
-export function isAnswerBoundary(update: Fields): boolean {
+export function shouldResetReportStart(update: Fields): boolean {
   return (
     update.sessionUpdate === 'tool_call' ||
     update.sessionUpdate === 'agent_thought_chunk' ||

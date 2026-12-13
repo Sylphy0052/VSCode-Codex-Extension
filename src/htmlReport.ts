@@ -45,7 +45,8 @@ function maskCredentialFields(value: string): string {
   const label =
     /(?:(?<![a-z0-9])(?:set-cookie|cookie|password|passwd|passphrase|credentials?|api[-_]?key|token|secret)(?![a-z0-9])|パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン)["'*_`]*\s*(?:(?:[はが]\s*)?[:：=＝|｜]|[はが](?=[*_`\s]*$))/iu;
   const field = (line: string) =>
-    label.exec(line) ?? /^[\s>#*_`+-]*(?:パスワード|(?:set-)?cookie|password)[*_`\s]*$/iu.exec(line);
+    label.exec(line) ??
+    /^[\s>#*_`+-]*(?:パスワード|(?:set-)?cookie|password)[*_`\s]*$/iu.exec(line);
   const emptyField = (line: string, match: RegExpExecArray) =>
     /^[*_`\s]*$/u.test(line.slice(match.index + match[0].length));
   // 折り返したCookieは行全体を伏せる。途中にtoken=などがあっても前の値を残さない。

@@ -9,7 +9,7 @@ import {
   type ConversationResult,
   type ConversationState,
 } from '../provider/conversation';
-import { Acp, executable, isAnswerBoundary, record, rows, str, type Fields } from './acp';
+import { Acp, executable, shouldResetReportStart, record, rows, str, type Fields } from './acp';
 
 type Emit = (event: ConversationEvent) => void;
 
@@ -119,7 +119,7 @@ export class AntigravityConversation implements ConversationAdapter {
       update.status === 'failed'
     )
       this.turn.report = undefined;
-    if (isAnswerBoundary(update)) this.turn.report?.discardProgress();
+    if (shouldResetReportStart(update)) this.turn.report?.discardProgress();
     const content = record(update.content);
     if (update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text') return;
     const text = str(content.text);

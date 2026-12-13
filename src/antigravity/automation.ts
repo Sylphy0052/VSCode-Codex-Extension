@@ -17,7 +17,7 @@ import {
   offersInsteadOfAutoHandoff,
 } from '../view/handoff';
 import { clipMiddle } from '../view/handoffDigest';
-import { isAnswerBoundary, record, rows, str, type Acp, type Fields } from './acp';
+import { shouldResetReportStart, record, rows, str, type Acp, type Fields } from './acp';
 import type { Event, State } from './protocol';
 
 export async function restoreHandoffSettings(
@@ -215,7 +215,7 @@ export class Automation {
           this.commandEvidenceItems.delete(this.commandEvidenceItems.keys().next().value!);
       }
     }
-    if (isAnswerBoundary(u)) this.reportStart = this.answer.length;
+    if (shouldResetReportStart(u)) this.reportStart = this.answer.length;
     if (u.sessionUpdate === 'agent_message_chunk') {
       const id = str(u.messageId);
       if (id && id !== this.messageId) this.reportStart = this.answer.length;
