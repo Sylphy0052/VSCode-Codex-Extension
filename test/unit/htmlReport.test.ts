@@ -557,3 +557,14 @@ it('ターン成功だけでは完了通知のない回答断片を公開しな�
   report.complete('t');
   expect(await readdir(dir)).not.toContain(await reports.session('codex', 's'));
 });
+
+it.each(['：', ':', '｜'])('行全体の太字は外し、式と課題番号と出典を保つ（%s）', (delimiter) => {
+  const tasks = [
+    { id: 'T01', result: '**残課題' + delimiter + '2**3**' },
+    { id: 'T02', result: '**解決済み' + delimiter + '23**' },
+  ];
+  expect(recordNotes(tasks).pending).toEqual([{ id: 'Q01', text: '残課題｜2**3', refs: ['T01'] }]);
+  const solved = recordNotes([...tasks, { id: 'T03', result: '**解決済み' + delimiter + 'Q01**' }]);
+  expect(solved.pending).toEqual([]);
+  expect(solved.decisions[0]?.refs).toEqual(['T01', 'T03']);
+});

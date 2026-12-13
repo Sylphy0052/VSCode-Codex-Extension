@@ -186,7 +186,9 @@ function* noteEntries(result: string, format: NoteFormat, savedExamples?: readon
       .replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+/u, '')
       .replace(/^\*\*([^*：:｜]+)([：:｜])\*\*\s*/u, '$1$2')
       .replace(/^\*\*([^*：:｜]+)\*\*\s*(?=[：:｜]|$)/u, '$1')
-      .replace(/^\*\*([^*：:｜]+)\*\*\s+/u, '$1｜');
+      .replace(/^\*\*([^*：:｜]+)\*\*\s+/u, '$1｜')
+      // 宣言全体の強調は外側だけを外し、値の中の ** は保持する。
+      .replace(/^\*\*([^*：:｜]+[：:｜].+)\*\*$/u, '$1');
     const resolution = /^(?:解決済み?|解決|対応済み?)[：:｜]\s*(.+)$/u.exec(line)?.[1]?.trim();
     if (format === 'chat' && resolution) {
       section = '';
