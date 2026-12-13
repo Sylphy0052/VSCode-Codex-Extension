@@ -29,6 +29,7 @@ export class UnreadNotifications {
   // 閉じたタブを探索対象から外しても既読にしない。タブの破棄後は参照を残さない。
   private readonly panels = new Set<Panel>();
   private readonly notices = new WeakMap<Panel, Map<number, Notice>>();
+  private failedThisCycle = new WeakSet<Notice>();
   private pending?: { panel: Panel; result: Promise<OpenResult> } | undefined;
 
   constructor(readonly windowId: string) {}
@@ -96,14 +97,23 @@ export class UnreadNotifications {
   openUnread(windowId: string, cursor = Infinity): Promise<OpenResult | undefined> {
     if (windowId !== this.windowId) return Promise.resolve(undefined);
     if (this.pending) return this.pending.result;
+    const useRetryCycle = cursor === Infinity;
     let latest: [number, Notice] | undefined;
+    let latestUntried: [number, Notice] | undefined;
     for (const panel of this.panels) {
       for (const pair of this.notices.get(panel) ?? []) {
-        if (pair[0] < cursor && pair[0] > (latest?.[0] ?? 0) && pair[1].current()) latest = pair;
+        if (pair[0] < cursor && pair[1].current()) {
+          if (pair[0] > (latest?.[0] ?? 0)) latest = pair;
+          if (!this.failedThisCycle.has(pair[1]) && pair[0] > (latestUntried?.[0] ?? 0)) {
+            latestUntried = pair;
+          }
+        }
       }
     }
     if (!latest) return Promise.resolve(undefined);
-    const [notificationId, notice] = latest;
+    // 未試行の通知を新着から選び、一巡したら最新の未読を再試行する。
+    if (useRetryCycle && !latestUntried) this.failedThisCycle = new WeakSet();
+    const [notificationId, notice] = (useRetryCycle ? latestUntried : undefined) ?? latest;
     // revealが同期的に表示イベントを起こしても通常の既読処理を先に走らせない。
     const result = Promise.resolve()
       .then(async () => {
@@ -119,6 +129,8 @@ export class UnreadNotifications {
           inbox.delete(notificationId);
           if (!inbox.size) this.panels.delete(notice.panel);
           notice.markRead?.();
+        } else if (useRetryCycle) {
+          this.failedThisCycle.add(notice);
         }
         return { notificationId, target: notice.target, opened };
       })
