@@ -178,6 +178,7 @@ export interface Bridge {
   onSnapshot(listener: (snapshot: McSnapshot) => void): () => void;
   /** 画面がメッセージを受けられるようになったことを知らせる。拡張ホストは最初の一覧を返す。 */
   ready(): void;
+  refreshSnapshot(): void;
   getState(): unknown;
   setState(state: unknown): void;
 }
@@ -442,6 +443,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       };
     },
     ready: () => api.postMessage({ type: 'ready' }),
+    refreshSnapshot: () => api.postMessage({ type: 'refreshSnapshot' }),
     getState: () => api.getState(),
     setState: (state) => api.setState(state),
   };
@@ -508,7 +510,8 @@ export class ConversationBridge {
         this.drafts.delete(key);
       }
     }
-    this.view = view;
+    // 待ち項目のIDを送らない旧形式では、操作可能な要求はない。
+    this.view = Array.isArray(view.pendingIds) ? view : { ...view, pendingIds: [] };
     if (!view.pending && this.sending) {
       if (
         view.completed === 'send' &&

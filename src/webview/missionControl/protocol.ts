@@ -49,8 +49,9 @@ export type McProvider = 'codex' | 'claude';
 export type McActivity =
   'idle' | 'running' | 'approvalPending' | 'handoffPending' | 'backgroundRunning';
 
-/** `PendingItemKind`と同じ6値。 */
+/** `PendingItemKind`と同じ区分。 */
 export type McPendingKind =
+  | 'unclassified'
   | 'toolApproval'
   | 'askUserQuestion'
   | 'codexPrompt'
@@ -62,12 +63,14 @@ export type McAnswerMode = 'decision' | 'choices' | 'text';
 
 /** Inboxの1行。`PendingItem`から、画面に要る分だけを持つ。 */
 export interface McPendingItem {
+  /** COREで購読中の項目だけが持つ。従来のセッション操作の宛先には使わない。 */
+  conversationKey?: string;
   id: string;
   kind: McPendingKind;
   windowId: string;
   /** 会話のid。task runの質問ではrunId。 */
   threadId: string;
-  provider: McProvider;
+  provider: McProvider | 'antigravity';
   isCurrentWindow: boolean;
   repoKey: string;
   title: string;
@@ -845,10 +848,15 @@ export interface McConversationView {
   subscribed: boolean;
   running: boolean;
   approval: boolean;
+  approvalId?: string | undefined;
+  pendingIds: string[];
+  focusRequest?: string;
+  question?: McApprovalDetail;
   output: string;
 }
 
 export type McConversationAction =
+  | { action: 'inspect'; key: string; pendingRequestId: string }
   | { action: 'select'; key: string }
   | { action: 'reload' }
   | {
@@ -856,6 +864,8 @@ export type McConversationAction =
       key: string;
       expectedRevision: number;
       feature: ConversationFeature;
+      pendingRequestId?: string;
+      submission?: Extract<McControlAction, { action: 'answerPrompt' }>['submission'];
       text?: string;
     };
 
@@ -1052,6 +1062,7 @@ export interface McQueuedMessage {
 export type McWebviewMessage =
   | ({ type: 'conversation'; seq: number } & McConversationAction)
   | { type: 'ready' }
+  | { type: 'refreshSnapshot' }
   | ({ type: 'control'; seq: number } & McTarget & McControlAction)
   | { type: 'launchOptions'; seq: number }
   | ({ type: 'previewPreset'; seq: number } & McLaunchRequest)

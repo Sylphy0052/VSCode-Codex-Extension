@@ -170,6 +170,11 @@ export class MissionControlViewManager implements vscode.Disposable {
   readonly conversations = new MissionControlConversations(
     (view) => {
       void this.panel?.webview.postMessage(view);
+      const id = view.pendingIds.join(',');
+      if (id !== this.lastPendingIds) {
+        this.lastPendingIds = id;
+        this.refresh();
+      }
     },
     () => this.log.warn('Mission Control: 会話の購読を解除できませんでした'),
   );
@@ -178,6 +183,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   }
 
   private readonly panelDisposables: vscode.Disposable[] = [];
+  private lastPendingIds: string | undefined;
   private dirty = false;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
   private lastPostAt = 0;
@@ -406,6 +412,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         if (m.action === 'select' || m.action === 'reload')
           this.host?.gitScreen?.controller.cancel();
         this.conversations.receive(m);
+        if (m.action === 'inspect') this.refresh();
         return;
       case 'ready':
         this.healthGeneration++;
@@ -413,6 +420,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.watched = undefined;
         this.conversations.reset();
         this.conversations.publish();
+        this.post();
+        return;
+      case 'refreshSnapshot':
         this.post();
         return;
       case 'control':

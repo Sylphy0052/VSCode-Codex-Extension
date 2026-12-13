@@ -1,5 +1,8 @@
 import { beginConversationReport } from '../htmlReport';
 import { randomUUID } from 'node:crypto';
+import { buildPromptResponse, describePrompt, type PendingPrompt } from '../appserver/prompts';
+import { SERVER_REQUEST_METHODS } from '../appserver/approvals';
+import { validPromptAnswer, promptAnswerBlockedReason } from '../view/pendingItem';
 import { isDeepStrictEqual } from 'node:util';
 import { ADVISOR_SERVER, openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import { consultTool } from '../advisor/consult';
@@ -38,12 +41,17 @@ export class AntigravityConversation implements ConversationAdapter {
   private readonly acp: Acp;
   private subscriptionId = '';
   private loaded = false;
+  // 質問も承認も、ターン終了時に解放する同じ要求一覧に置く。
+  private readonly approvals = new Map<
+    string,
+    | { kind: 'toolApproval'; toolId: string; answer(reject: boolean): void }
+    | { kind: 'codexPrompt'; toolId: string; prompt: PendingPrompt; answer(result: unknown): void }
+  >();
   private httpMcp = false;
   private model = '';
   private advisor: Advisor | undefined;
   private advisorName = '';
   private refreshMcp = false;
-  private readonly approvals = new Map<string, (reject: boolean) => void>();
   private readonly permissionIds = new Set<string | number>();
   private readonly consults = new Map<string, { args: unknown; requestId?: string | number }>();
 
@@ -75,6 +83,8 @@ export class AntigravityConversation implements ConversationAdapter {
     this.current = { target: { ...state.target }, revision: state.revision };
     this.acp = new Acp(executable(), cwd, {
       update: (p) => this.update(p),
+      question: (p) => this.question(p),
+      duplicate: (id) => this.advisor?.cancelApproval(id),
       permission: (p, id) => this.permission(p, id),
       closed: () => this.dispose(),
     });
@@ -112,6 +122,7 @@ export class AntigravityConversation implements ConversationAdapter {
       this.capabilities.resume = caps.loadSession === true ? 'supported' : 'unsupported';
       this.capabilities.send = 'supported';
       this.capabilities.reject = 'supported';
+      this.capabilities.answerPrompt = 'supported';
       this.capabilities.interrupt = 'supported';
       this.capabilities.unsubscribe = 'supported';
       return this;
@@ -169,6 +180,16 @@ export class AntigravityConversation implements ConversationAdapter {
       this.turn.report = undefined;
     if (shouldResetReportStart(update)) this.turn.report?.discardProgress();
     const content = record(update.content);
+    if (
+      update.sessionUpdate === 'tool_call_update' &&
+      (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled')
+    ) {
+      if (toolId) {
+        this.seenTools.add(toolId);
+        this.cancelApprovals(toolId);
+      }
+      return;
+    }
     if (update.sessionUpdate !== 'agent_message_chunk' || content.type !== 'text') return;
     const text = str(content.text);
     if (!text) return;
@@ -181,6 +202,32 @@ export class AntigravityConversation implements ConversationAdapter {
       // 購読解除中は版を進めず、COREの表示上限まで未配信の本文だけを残す。
       this.unread = { turnId, text: ((this.unread?.text ?? '') + text).slice(-32000) };
     }
+  }
+
+  private async question(p: Fields) {
+    const toolId = str(p.toolCallId);
+    const turnId = this.turn?.id;
+    if (
+      !turnId ||
+      !this.emit ||
+      !this.active(p) ||
+      p.mode !== 'form' ||
+      !toolId ||
+      this.seenTools.has(toolId)
+    )
+      return { action: 'cancel' };
+    const id = randomUUID();
+    const prompt = describePrompt(id, SERVER_REQUEST_METHODS.elicitation, {
+      serverName: 'Antigravity',
+      message: p.message,
+      requestedSchema: p.requestedSchema,
+    });
+    if (!prompt?.fields.length || promptAnswerBlockedReason(prompt)) return { action: 'decline' };
+    this.seenTools.add(toolId);
+    return new Promise<unknown>((answer) => {
+      this.approvals.set(id, { kind: 'codexPrompt', toolId, prompt, answer });
+      this.emit?.({ ...this.nextEvent(), kind: 'question', turnId, prompt });
+    });
   }
 
   private async permission(p: Fields, id: string | number) {
@@ -223,11 +270,14 @@ export class AntigravityConversation implements ConversationAdapter {
     // このターンで開始を確認できないAdvisor要求は通常の承認待ちにも載せない。
     if (advisor && record(tool.args).ServerName === this.advisorName) return undefined;
     const rejectId = str(rows(p.options).find((o) => o.kind === 'reject_once')?.optionId);
-    // COREは一度に1件だけ表示する。並行要求で表示中の承認を上書きしない。
-    if (!this.emit || !rejectId || this.approvals.size) return undefined;
+    if (!this.emit || !rejectId) return undefined;
     const approvalId = randomUUID();
     return new Promise<string | undefined>((resolve) => {
-      this.approvals.set(approvalId, (reject) => resolve(reject ? rejectId : undefined));
+      this.approvals.set(approvalId, {
+        kind: 'toolApproval',
+        toolId,
+        answer: (reject) => resolve(reject ? rejectId : undefined),
+      });
       this.emit?.({
         ...this.nextEvent(),
         kind: 'approval',
@@ -236,10 +286,15 @@ export class AntigravityConversation implements ConversationAdapter {
     });
   }
 
-  private cancelApprovals() {
-    this.consults.clear();
-    for (const answer of this.approvals.values()) answer(false);
-    this.approvals.clear();
+  private cancelApprovals(toolId?: string) {
+    if (!toolId) this.consults.clear();
+    for (const [id, request] of this.approvals) {
+      if (toolId && request.toolId !== toolId) continue;
+      this.approvals.delete(id);
+      if (request.kind === 'codexPrompt') request.answer(toolId ? undefined : { action: 'cancel' });
+      else request.answer(false);
+      if (toolId) this.emit?.({ ...this.nextEvent(), kind: 'resolved', pendingRequestId: id });
+    }
   }
 
   private endTurn(turnId: string, success = false) {
@@ -423,11 +478,20 @@ export class AntigravityConversation implements ConversationAdapter {
           );
         return { ...success, feature: 'send', data: { turnId } };
       }
+      case 'answerPrompt': {
+        const { pendingRequestId, submission } = request.payload;
+        const question = this.approvals.get(pendingRequestId);
+        if (question?.kind !== 'codexPrompt' || !validPromptAnswer(question.prompt, submission))
+          return stale;
+        this.approvals.delete(pendingRequestId);
+        question.answer(buildPromptResponse(question.prompt, submission));
+        break;
+      }
       case 'reject': {
-        const answer = this.approvals.get(request.payload.approvalId);
-        if (!answer) return stale;
+        const approval = this.approvals.get(request.payload.approvalId);
+        if (approval?.kind !== 'toolApproval') return stale;
         this.approvals.delete(request.payload.approvalId);
-        answer(true);
+        approval.answer(true);
         break;
       }
       case 'interrupt':

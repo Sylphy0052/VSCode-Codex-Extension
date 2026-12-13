@@ -1275,14 +1275,32 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // Issue #1165）を横断表示する。ここでは状態を保存・更新しないため、元の画面で解決すれば
   // 次の更新で自然に消える。
   const reviewFeedbackStore = new ReviewFeedbackStore(context.workspaceState);
+  // 待ち項目（Issue #2135）を最初に見た時刻。状態側に発生時刻が無いため、ここで覚える
+  const pendingFirstSeen = new PendingFirstSeen();
+  const attentionChats = (provider: 'codex' | 'claude') => {
+    const manager = provider === 'codex' ? chat : claudeChat;
+    return manager.managedSessions().map((session) => {
+      const state = manager.getChatState(session.threadId);
+      const pending =
+        state === undefined
+          ? undefined
+          : buildChatPendingItems(
+              state,
+              {
+                windowId,
+                provider,
+                threadId: session.threadId,
+                cwd: session.cwd,
+                handoffPending: false,
+              },
+              pendingFirstSeen,
+            );
+      return { ...session, provider, pending };
+    });
+  };
   const attention = new AttentionIndexProvider(() =>
     buildAttentionItems(
-      [
-        ...chat.managedSessions().map((session) => ({ ...session, provider: 'codex' as const })),
-        ...claudeChat
-          .managedSessions()
-          .map((session) => ({ ...session, provider: 'claude' as const })),
-      ],
+      [...attentionChats('codex'), ...attentionChats('claude')],
       workflowRunner.listLive().flatMap((run) => {
         const snapshot = workflowRunner.getSnapshot(run.runId);
         return snapshot === undefined ? [] : [snapshot];
@@ -1734,8 +1752,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const sessionHubRootDir = sessionHubRoot(context.globalStorageUri.fsPath);
   // 共有ファイルへ出す項目はここで明示的に選ぶ。`...session`のままだと
   // `ManagedChatSession`へ項目が増えるたびに、意図しない値が共有ファイルへ流れ出す
-  // 待ち項目（Issue #2135）を最初に見た時刻。状態側に発生時刻が無いため、ここで覚える
-  const pendingFirstSeen = new PendingFirstSeen();
   // 出力が最後に動いた時刻（Issue #2137の5、停滞の判定）。状態が変わるたびにここが呼ばれる
   const lastOutputTracker = new LastOutputTracker();
   const toSharedSessions = (provider: 'codex' | 'claude'): SharedSession[] => {
@@ -2557,6 +2573,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           })),
         ),
         resumable: [...missionControlResumable.values()],
+        conversationPending: missionControl.conversations.pendingItems(),
         windowPending: [
           ...currentWindowPending(),
           ...otherWindows.flatMap((window) => window.pending ?? []),
