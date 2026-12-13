@@ -8,6 +8,7 @@ import { SerialQueue } from './orchestrator/serialQueue';
 import { PRIVATE_KEY_PATTERN, REDACTION_MARK, redactCredentials } from './secondOpinion/redact';
 
 interface Change {
+  queuedAt?: number;
   events: readonly ReportEvent[];
   summary: string;
 }
@@ -227,6 +228,7 @@ function isChange(value: unknown): value is Change {
   return (
     !!value &&
     typeof value === 'object' &&
+    (!('queuedAt' in value) || Number.isSafeInteger(value.queuedAt)) &&
     'summary' in value &&
     typeof value.summary === 'string' &&
     'events' in value &&
@@ -249,8 +251,21 @@ function readSource(text: string | undefined): Source | undefined {
   return source;
 }
 
+const queuedFile = /^queued-[0-9a-f-]{36}\.json$/u;
+
+async function hasReport(dir: string): Promise<boolean> {
+  try {
+    return (await readdir(dir)).some(
+      (name) => name === 'source.json' || name === 'pending.json' || queuedFile.test(name),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function readQueue(dir: string) {
-  const files = (await readdir(dir)).filter((name) => /^queued-[0-9a-f-]{36}\.json$/u.test(name));
+  const files = (await readdir(dir)).filter((name) => queuedFile.test(name));
   const changes: Change[] = [];
   for (const file of files) {
     const text = await optionalFile(join(dir, file));
@@ -259,6 +274,11 @@ async function readQueue(dir: string) {
       throw new ReportError('保存待ちの記録を読み取れません');
     changes.push(...batch);
   }
+  // UUIDの列挙順には意味がない。既存の報告は並べ替えず、今回の未反映分だけを復元する。
+  // 旧版のファイルには受付時刻がないので、先頭の完了日時を使う。
+  const order = (change: Change) =>
+    change.queuedAt ?? (Date.parse(change.events[0]?.at ?? '') || 0) * 1000;
+  changes.sort((a, b) => order(a) - order(b));
   return { files, changes };
 }
 
@@ -274,6 +294,10 @@ export class HtmlReports {
   // 保存先自体が使えない場合だけ直近の変更をメモリで預かる。
   private pending: { id: string; change: Change }[] = [];
   private epoch = 0;
+  private requestEpoch = 0;
+  private lastQueuedAt = 0;
+  // 対応表の書き込みが失敗しても、引き継ぎ先のIDで別の報告を作らない。
+  private readonly pendingLinks = new Map<string, { from: string; existingOnly: boolean }>();
 
   constructor(
     readonly root: string,
@@ -283,12 +307,55 @@ export class HtmlReports {
     private readonly warn: (reason: string) => void,
   ) {}
 
+  captureTurn() {
+    const epoch = this.epoch;
+    const requestEpoch = this.requestEpoch;
+    const enabled = this.enabled();
+    const include = enabled && this.includeRequest();
+    return {
+      enabled: () => enabled && epoch === this.epoch && this.enabled(),
+      includeRequest: () => include && requestEpoch === this.requestEpoch && this.includeRequest(),
+    };
+  }
+
+  omitActiveRequests(): void {
+    this.requestEpoch++;
+  }
+
   cancelPending(): void {
     this.epoch++;
     this.pending = [];
   }
 
-  private async resolveSession(key: string): Promise<string> {
+  private async resolveSession(key: string, seen = new Set<string>()): Promise<string> {
+    // 引き継ぎが連続したときも、経路上で解決した各セッションの未保存分を合流させる。
+    const id = await this.resolveLink(key, seen);
+    for (const pending of this.pending) {
+      if (pending.id === 'session:' + key) pending.id = id;
+    }
+    return id;
+  }
+
+  private async resolveLink(key: string, seen: Set<string>): Promise<string> {
+    const parent = this.pendingLinks.get(key);
+    if (parent) {
+      if (seen.has(key)) throw new ReportError('報告の引き継ぎ先が循環しています');
+      seen.add(key);
+      const id = await this.resolveSession(parent.from, seen);
+      // OFF中の引き継ぎでは既存の報告だけをつなぐ。読み取り失敗時は判定自体をやり直す。
+      if (parent.existingOnly && !(await hasReport(join(this.root, id)))) {
+        this.pendingLinks.delete(key);
+        return key;
+      }
+      try {
+        await mkdir(this.root, { recursive: true, mode: 0o700 });
+        await replace(join(this.root, key + '.link'), id);
+        this.pendingLinks.delete(key);
+      } catch {
+        this.warn('報告IDの保存に失敗しました。ウィンドウを閉じる前に再試行してください');
+      }
+      return id;
+    }
     const id = await optionalFile(join(this.root, key + '.link'));
     if (id === undefined) return key;
     if (!/^[a-f0-9]{64}$/u.test(id)) throw new ReportError('報告IDを確認できません');
@@ -300,19 +367,32 @@ export class HtmlReports {
   }
 
   link(from: string, to: string): void {
+    if (from === to) return;
+    const existingOnly = !this.enabled();
     void this.queue
       .enqueue(async () => {
-        const id = await this.resolveSession(from);
-        if (
-          !this.enabled() &&
-          !(await optionalFile(join(this.root, id, 'source.json'))) &&
-          !(await optionalFile(join(this.root, id, 'pending.json')))
-        )
-          return;
-        await mkdir(this.root, { recursive: true, mode: 0o700 });
-        await replace(join(this.root, to + '.link'), id);
+        this.pendingLinks.set(to, { from, existingOnly });
+        await this.resolveSession(to);
       })
       .catch(() => this.warn('引き継ぎ先に報告IDを保存できませんでした'));
+  }
+
+  // 終了時はキューを空にして、メモリにしかない記録も一度だけ保存をやり直す。
+  async flush(): Promise<void> {
+    await this.queue.enqueue(async () => {
+      for (const key of this.pendingLinks.keys()) {
+        try {
+          await this.resolveSession(key);
+        } catch {
+          this.warn('引き継ぎ元の報告IDを読み取れませんでした');
+        }
+      }
+    });
+    for (const id of new Set(this.pending.map((entry) => entry.id))) {
+      if (id.startsWith('session:'))
+        await this.update(id.slice('session:'.length), undefined, true);
+      else await this.update(id);
+    }
   }
 
   update(key: string, change?: Change, chat = false): Promise<void> {
@@ -320,15 +400,20 @@ export class HtmlReports {
     return this.queue
       .enqueue(async () => {
         if (!this.enabled() || epoch !== this.epoch) return;
-        const id = chat ? await this.resolveSession(key) : key;
-        if (epoch !== this.epoch) return;
         if (change) {
-          this.pending.push({ id, change });
+          // 同じミリ秒に受け付けた変更にも、ホスト内で単調増加する順番を付ける。
+          this.lastQueuedAt = Math.max(Date.now() * 1000, this.lastQueuedAt + 1);
+          this.pending.push({
+            id: chat ? 'session:' + key : key,
+            change: { ...change, queuedAt: this.lastQueuedAt },
+          });
           if (this.pending.length > 64) {
             this.pending.shift();
             this.warn('保存に失敗した記録が64件を超えたため、最も古い未保存分を保持できません');
           }
         }
+        const id = chat ? await this.resolveSession(key) : key;
+        if (epoch !== this.epoch) return;
         const changes = this.pending.filter((p) => p.id === id).map((p) => p.change);
         const dir = join(this.root, id);
         await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -387,7 +472,7 @@ export class HtmlReports {
           : undefined
         : (pending ?? published);
     // 旧版で伏せられなかった値を次の版に転記しない。未反映分も同じ処理を通す。
-    const events = (source?.events ?? []).map(cleanEvent);
+    const events = (source?.events ?? []).map((event) => cleanEvent(event, true));
     const ids = new Set(events.map((e) => e.id));
     let latest = events.reduce<ReportEvent | undefined>(latestEvent, undefined);
     let summary = clean(source?.summary ?? '', Infinity);
@@ -445,8 +530,22 @@ export function configureHtmlReports(reports: HtmlReports): void {
   active = reports;
 }
 
+export async function flushHtmlReports(): Promise<void> {
+  await active?.flush();
+}
+
 export function htmlReportEnabled(): boolean {
   return active?.enabled() === true;
+}
+
+// 送信後に依頼文の保存をONにしても、過去の依頼には適用しない。
+export function captureHtmlReportTurn() {
+  const reports = active;
+  const turn = reports?.captureTurn();
+  return {
+    enabled: () => active === reports && turn?.enabled() === true,
+    includeRequest: () => active === reports && turn?.includeRequest() === true,
+  };
 }
 
 export function linkReportSession(
