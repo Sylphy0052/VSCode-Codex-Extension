@@ -251,8 +251,8 @@ export interface McSnapshotInput {
   sessions: readonly McSessionInput[];
   /** 会話に属さない待ち項目（task runの質問）。全ウィンドウ分。 */
   windowPending: readonly PendingItem[];
-  /** 共有ファイルを経由しない、現在の購読に限った承認。 */
-  conversationApproval?: (PendingItem & { conversationKey: string }) | undefined;
+  /** 共有ファイルを経由しない、現在の購読に限った質問と承認。 */
+  conversationPending?: readonly (PendingItem & { conversationKey: string })[];
   currentWindowId: string;
   resolveRepo: McRepoResolver;
   activitySince: ActivitySince;
@@ -340,8 +340,7 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
   for (const item of input.windowPending) {
     addPending(item);
   }
-  const approval = input.conversationApproval;
-  if (approval) {
+  for (const approval of input.conversationPending ?? []) {
     const repo = touchRepo(approval.cwd);
     repo.pendingCount += 1;
     pending.push({

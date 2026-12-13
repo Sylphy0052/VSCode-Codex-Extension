@@ -352,7 +352,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [toast, setToast] = useState('');
   const searchRef = useRef<HTMLInputElement | null>(null);
   const detailRef = useRef<HTMLDivElement | null>(null);
-  const rejectionRef = useRef<HTMLButtonElement>(null);
+
   const formKeys: FormKeysRef = useRef(null);
   const conversationKeys: ConversationKeysRef = useRef(null);
   const composerKeys: ComposerKeysRef = useRef(null);
@@ -466,6 +466,26 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     [pending, resumable, groups],
   );
   const selectedItem = pending.find((item) => pendingRowId(item) === selected);
+  const channel = bridge.conversations;
+  const questionId =
+    selectedItem?.conversationKey && selectedItem.kind === 'codexPrompt'
+      ? selectedItem.id
+      : undefined;
+  // 詳細を使うのは今回の選択に対する照合結果だけ。別画面で解決したら一覧の更新前に閉じる。
+  const [question, setQuestion] = useState<McApprovalDetail>();
+  useLayoutEffect(() => {
+    setQuestion(undefined);
+    if (!questionId) return undefined;
+    return channel.subscribe(() => {
+      const view = channel.view;
+      if (
+        view?.selected !== selectedItem?.conversationKey ||
+        !view?.pendingIds.includes(questionId)
+      )
+        setQuestion(undefined);
+      else if (!channel.busy && view.question?.requestId === questionId) setQuestion(view.question);
+    });
+  }, [channel, questionId, selectedItem?.conversationKey]);
   const selectedPending = selectedItem && canControl(selectedItem) ? selectedItem : undefined;
   const filteredPendingOnly = useMemo(() => pendingOnlySessions(pending), [pending]);
   const pendingOnlyRows =
@@ -1006,25 +1026,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       }));
     }
     if (item.conversationKey) {
-      const { view, busy } = bridge.conversations;
-      const button = rejectionRef.current;
-      const controls = button?.closest('details');
       if (
-        busy ||
-        !view?.subscribed ||
-        view.selected !== item.conversationKey ||
-        view.approvalId !== item.id ||
-        !button ||
-        !controls
+        channel.busy ||
+        !channel.view?.subscribed ||
+        channel.view.selected !== item.conversationKey ||
+        !channel.view.pendingIds.includes(item.id)
       ) {
         bridge.refreshSnapshot();
         return;
       }
-      setPaneFocus('list');
-      controls.open = true;
-      button.focus();
-      button.scrollIntoView({ block: 'nearest' });
+      setQuestion(undefined);
+      channel.dispatch({ action: 'inspect', key: item.conversationKey, pendingRequestId: item.id });
       setSelected(pendingRowId(item));
+      if (item.kind === 'codexPrompt') focusPane('detail');
+      else setPaneFocus('list');
       return;
     }
     if (!canControl(item)) {
@@ -1906,7 +1921,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               </button>
             </div>
             <section class="section" aria-label="Inbox">
-              <ConversationControls bridge={bridge} rejectionRef={rejectionRef} />
+              <ConversationControls bridge={bridge} />
               <h2 class="pane-title">
                 Inbox（{String(pending.length + resumable.length)}）
                 {pending.length > 0 ? (
@@ -2016,9 +2031,49 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 <h2>{selectedItem.title}</h2>
                 <p class="notice">{PENDING_KIND_LABELS[selectedItem.kind]}</p>
                 <p class="turn-text">{selectedItem.summary}</p>
-                {selectedItem.conversationKey ? (
+                {question && question.requestId === questionId ? (
+                  <PromptForm
+                    key={question.requestId}
+                    approval={question}
+                    item={selectedItem}
+                    keys={formKeys}
+                    submit={async (action) => {
+                      const view = channel.view;
+                      const entry = view?.entries.find(
+                        (e) => e.key === selectedItem.conversationKey,
+                      );
+                      if (
+                        action.action !== 'answerPrompt' ||
+                        !entry ||
+                        view?.selected !== entry.key ||
+                        action.pendingRequestId !== questionId ||
+                        !view.pendingIds.includes(action.pendingRequestId) ||
+                        channel.busy
+                      ) {
+                        bridge.refreshSnapshot();
+                        return '質問の状態を確認して、もう一度選んでください。';
+                      }
+                      if (
+                        action.submission.action === 'submit' &&
+                        !Object.values(action.submission.values).some((values) =>
+                          values.some((value) => value.trim()),
+                        )
+                      )
+                        return '回答を選択または入力してください。';
+                      channel.dispatch({
+                        action: 'execute',
+                        key: entry.key,
+                        expectedRevision: entry.revision,
+                        feature: 'answerPrompt',
+                        pendingRequestId: action.pendingRequestId,
+                        submission: action.submission,
+                      });
+                      return undefined;
+                    }}
+                  />
+                ) : selectedItem.conversationKey ? (
                   <button type="button" class="btn" onClick={() => selectPending(selectedItem)}>
-                    会話の接続へ移動
+                    {questionId ? '質問を開く' : '会話の接続へ移動'}
                   </button>
                 ) : (
                   <p class="notice">この一覧からは回答できません。接続元で確認してください。</p>

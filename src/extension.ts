@@ -2534,7 +2534,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           })),
         ),
         resumable: [...missionControlResumable.values()],
-        conversationApproval: missionControl.conversations.pendingApproval(),
+        conversationPending: missionControl.conversations.pendingItems(),
         windowPending: [
           ...currentWindowPending(),
           ...otherWindows.flatMap((window) => window.pending ?? []),

@@ -1,6 +1,11 @@
 import { isSessionProvider, type SessionProvider } from '../orchestrator/sessionBridge';
 import type { ChatState } from '../appserver/chatState';
-import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
+import type { SessionApprovalDetail } from './sessionHub';
+import {
+  validatePromptSubmission,
+  type PendingPrompt,
+  type PromptSubmission,
+} from '../appserver/prompts';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
 
 /**
@@ -221,7 +226,67 @@ export function buildChatPendingItems(
   return items;
 }
 
-function describePromptSummary(prompt: PendingPrompt): string {
+export function promptDetail(prompt: PendingPrompt): SessionApprovalDetail {
+  return {
+    requestId: String(prompt.requestId),
+    kind: 'codexPrompt',
+    title: prompt.title,
+    detail: [prompt.source === '' ? '' : `出どころ: ${prompt.source}`, prompt.message]
+      .concat(prompt.url === undefined ? [] : [`URL: ${prompt.url}`])
+      .filter((line) => line !== '')
+      .join('\n'),
+    paths: [],
+    decidable: false,
+    answer: 'text',
+    fields: prompt.fields.map((f) => ({
+      id: f.id,
+      label: f.label,
+      description: f.description,
+      options: f.options.map((o) => ({ value: o.value, label: o.label })),
+      multiple: f.multiple,
+      allowOther: f.allowOther,
+      required: f.required,
+    })),
+    answerBlockedReason: promptAnswerBlockedReason(prompt),
+  };
+}
+
+/**
+ * 統括ページから答えさせない問い合わせの理由（Issue #2135）。答えてよければ`undefined`。
+ *
+ * 伏せ字の欄の値を要求ファイル（共有ディレクトリ）へ書かせない。真偽値・数値の欄は
+ * 統括ページに入力部品が無いため、タブ側で答えさせる。
+ */
+export function promptAnswerBlockedReason(prompt: PendingPrompt): string | undefined {
+  if (prompt.fields.some((f) => f.secret)) {
+    return '伏せ字の入力欄があるため、会話のタブ側で答えてください';
+  }
+  if (prompt.fields.some((f) => f.input !== 'text')) {
+    return '数値・真偽値の入力欄があるため、会話のタブ側で答えてください';
+  }
+  return undefined;
+}
+
+/** COREの回答は接続側が保持している欄と選択肢に限る。 */
+export function validPromptAnswer(prompt: PendingPrompt, submission: PromptSubmission): boolean {
+  if (submission.action !== 'submit') return submission.action === 'decline';
+  if (promptAnswerBlockedReason(prompt) || !prompt.fields.length) return false;
+  if (Object.keys(validatePromptSubmission(prompt, submission)).length) return false;
+  if (!Object.values(submission.values).some((values) => values.some((value) => value.trim())))
+    return false;
+  return Object.entries(submission.values).every(([id, values]) => {
+    const field = prompt.fields.find((f) => f.id === id);
+    return (
+      field &&
+      (field.multiple || values.length <= 1) &&
+      (field.allowOther ||
+        !field.options.length ||
+        values.every((value) => field.options.some((option) => option.value === value)))
+    );
+  });
+}
+
+export function describePromptSummary(prompt: PendingPrompt): string {
   if (prompt.message !== '') {
     return prompt.message;
   }

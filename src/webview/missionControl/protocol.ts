@@ -835,10 +835,14 @@ export interface McConversationView {
   running: boolean;
   approval: boolean;
   approvalId?: string | undefined;
+  pendingIds: string[];
+  focusRequest?: string;
+  question?: McApprovalDetail;
   output: string;
 }
 
 export type McConversationAction =
+  | { action: 'inspect'; key: string; pendingRequestId: string }
   | { action: 'select'; key: string }
   | { action: 'reload' }
   | {
@@ -846,6 +850,8 @@ export type McConversationAction =
       key: string;
       expectedRevision: number;
       feature: ConversationFeature;
+      pendingRequestId?: string;
+      submission?: Extract<McControlAction, { action: 'answerPrompt' }>['submission'];
       text?: string;
     };
 

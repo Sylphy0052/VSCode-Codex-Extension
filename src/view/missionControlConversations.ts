@@ -12,7 +12,14 @@ import {
   type ConversationState,
   type ConversationTarget,
 } from '../provider/conversation';
-import type { PendingItem } from './pendingItem';
+import {
+  describePromptSummary,
+  parsePromptSubmission,
+  promptDetail,
+  validPromptAnswer,
+  type PendingItem,
+} from './pendingItem';
+import type { PendingPrompt } from '../appserver/prompts';
 import type { McConversationView } from '../webview/missionControl/protocol';
 
 /** 通常タブを持たず、共通画面だけで開いている接続。 */
@@ -33,9 +40,21 @@ interface Selection {
   subscription?: string;
   turn?: string;
   interrupted?: Set<string>;
-  approval?: { id: string; createdAt: number };
+  requests: Map<string, { createdAt: number; prompt?: PendingPrompt }>;
+  focused?: string;
   lastEvent?: number;
   output: string;
+}
+
+function selection(entry: Entry): Selection {
+  return { entry, requests: new Map(), output: '' };
+}
+
+function approvalId(s: Selection): string | undefined {
+  if (s.focused && s.requests.has(s.focused) && !s.requests.get(s.focused)?.prompt)
+    return s.focused;
+  for (const [id, request] of s.requests) if (!request.prompt) return id;
+  return undefined;
 }
 
 const failed = { ok: false, reason: 'failed', recovery: 'reload' } as const;
@@ -54,9 +73,27 @@ function operation(s: Selection, m: Record<string, unknown>): ConversationReques
         return { ...base, feature: 'send', payload: { text: m.text } };
       }
       break;
-    case 'reject':
-      if (s.approval) return { ...base, feature: 'reject', payload: { approvalId: s.approval.id } };
+    case 'answerPrompt': {
+      const id = s.focused;
+      const prompt = id && s.requests.get(id)?.prompt;
+      const submission = parsePromptSubmission(m.submission);
+      if (
+        id &&
+        id === m.pendingRequestId &&
+        prompt &&
+        submission &&
+        validPromptAnswer(prompt, submission)
+      ) {
+        return { ...base, feature: 'answerPrompt', payload: { pendingRequestId: id, submission } };
+      }
       break;
+    }
+    case 'reject': {
+      const id = approvalId(s);
+      if (id && (target.provider === 'claude' || m.pendingRequestId === id))
+        return { ...base, feature: 'reject', payload: { approvalId: id } };
+      break;
+    }
     case 'interrupt':
       if (s.turn) return { ...base, feature: 'interrupt', payload: { turnId: s.turn } };
       break;
@@ -92,7 +129,7 @@ export class MissionControlConversations {
         // 購読済みなら選び直さない。切替時も開始・再開・送信は実行しない。
         if (this.selected?.entry !== entry) {
           this.leave(entry);
-          this.selected = { entry, output: '' };
+          this.selected = selection(entry);
         }
         // 再読込や購読解除で選択だけ残った場合も、復帰時点の発話を表示する。
         if (!this.selected.subscription) this.selected.output = live.history();
@@ -158,27 +195,33 @@ export class MissionControlConversations {
   }
 
   /** Claudeは質問もapprovalで通知する。種別が確定したチャット側の一覧だけを使う。 */
-  pendingApproval(): (PendingItem & { conversationKey: string }) | undefined {
+  pendingItems(): (PendingItem & { conversationKey: string })[] {
     const s = this.selected;
-    if (!s?.subscription || !s.approval) return undefined;
+    if (!s?.subscription) return [];
     const { provider, windowId, sessionId, rootId } = s.entry.state.target;
-    if (provider === 'claude') return undefined;
-    const { id, createdAt } = s.approval;
-    return {
+    if (provider === 'claude') return [];
+    return Array.from(s.requests, ([id, { createdAt, prompt }]) => ({
       conversationKey: s.entry.key,
       session: { provider, windowId, threadId: sessionId },
       cwd: rootId,
       id,
       createdAt,
-      kind: 'toolApproval',
+      kind: prompt ? 'codexPrompt' : 'toolApproval',
       title: `${provider === 'codex' ? 'Codex' : 'Antigravity'} · ${sessionId}`,
-      payload: { requestId: id, summary: '会話の接続で操作の承認を待っています' },
-      answer: 'decision',
-    };
+      payload: {
+        requestId: id,
+        summary: prompt
+          ? describePromptSummary(prompt).slice(0, 200)
+          : '会話の接続で操作の承認を待っています',
+      },
+      answer: prompt ? 'text' : 'decision',
+    }));
   }
 
-  publish(reveal = false): void {
+  publish(reveal = false, focusRequest?: string): void {
     const s = this.selected;
+    const approval = s && approvalId(s);
+    const prompt = focusRequest && s?.requests.get(focusRequest)?.prompt;
     this.post({
       type: 'conversations',
       ...(reveal ? { reveal } : {}),
@@ -196,8 +239,11 @@ export class MissionControlConversations {
       completed: this.completed,
       subscribed: !!s?.subscription,
       running: !!s?.turn,
-      approval: !!s?.approval,
-      approvalId: s?.entry.state.target.provider === 'claude' ? undefined : s?.approval?.id,
+      approval: !!approval,
+      approvalId: s?.entry.state.target.provider === 'claude' ? undefined : approval,
+      pendingIds: s && s.entry.state.target.provider !== 'claude' ? [...s.requests.keys()] : [],
+      ...(prompt ? { question: promptDetail(prompt) } : {}),
+      ...(focusRequest ? { focusRequest } : {}),
       output: s?.output ?? '',
     });
   }
@@ -206,16 +252,33 @@ export class MissionControlConversations {
     if (typeof m.seq !== 'number' || !Number.isSafeInteger(m.seq) || m.seq <= this.seq) return;
     this.seq = m.seq;
     this.completed = undefined;
-    if (m.action === 'select' && typeof m.key === 'string') {
+    if (m.action === 'inspect') {
+      const s = this.selected;
+      const id = m.pendingRequestId;
+      if (
+        s?.subscription &&
+        !s.entry.pending &&
+        s.entry.key === m.key &&
+        typeof id === 'string' &&
+        s.requests.has(id) &&
+        s.entry.state.target.provider !== 'claude'
+      ) {
+        s.focused = id;
+        this.failure = undefined;
+        this.publish(false, id);
+        return;
+      }
+      if (s && s.focused === id) delete s.focused;
+    } else if (m.action === 'select' && typeof m.key === 'string') {
       const entry = this.entries.get(m.key);
       this.leave(entry);
-      if (entry) this.selected = { entry, output: '' };
+      if (entry) this.selected = selection(entry);
       else if (m.key) this.failure = stale;
     } else if (m.action === 'reload') {
       const entry = this.selected?.entry;
       this.leave();
       if (entry) {
-        this.selected = { entry, output: '' };
+        this.selected = selection(entry);
         try {
           const revision = entry.reload(entry.state.target);
           if (Number.isSafeInteger(revision) && revision >= entry.state.revision) {
@@ -360,16 +423,20 @@ export class MissionControlConversations {
           sentTurn = result.data.turnId;
           s.turn = sentTurn;
           break;
+        case 'answerPrompt':
+          if (request.feature === 'answerPrompt')
+            s.requests.delete(request.payload.pendingRequestId);
+          break;
         case 'reject':
-          delete s.approval;
+          if (request.feature === 'reject') s.requests.delete(request.payload.approvalId);
           break;
         case 'interrupt':
           if (s.turn) (s.interrupted ??= new Set()).add(s.turn);
           delete s.turn;
-          delete s.approval;
+          s.requests.clear();
           break;
         case 'unsubscribe':
-          this.selected = { entry, output: '' };
+          this.selected = selection(entry);
           break;
       }
       buffering = false;
@@ -397,6 +464,7 @@ export class MissionControlConversations {
       !sameConversationTarget(state.target, event.target) ||
       // 中断後も終了通知で版を同期する。遅れて届いた本文でターンを復活させない。
       (event.kind === 'output' && s.interrupted?.has(event.turnId)) ||
+      (event.kind === 'question' && event.turnId !== s.turn) ||
       // 承認通知にはturnIdがないので、送信時に渡したコールバックのターンで照合する。
       (event.kind === 'approval' && (sentTurn ? sentTurn !== s.turn : !s.turn && s.interrupted)) ||
       !Number.isSafeInteger(event.revision) ||
@@ -414,13 +482,22 @@ export class MissionControlConversations {
       case 'turnEnded':
         if (s.turn === event.turnId) {
           delete s.turn;
-          delete s.approval;
+          s.requests.clear();
         }
         break;
       case 'approval':
-        if (s.approval?.id !== event.approvalId) {
-          s.approval = { id: event.approvalId, createdAt: Date.now() };
-        }
+        if (state.target.provider === 'claude') s.requests.clear();
+        if (!s.requests.has(event.approvalId))
+          s.requests.set(event.approvalId, { createdAt: Date.now() });
+        break;
+      case 'question': {
+        const id = String(event.prompt.requestId);
+        if (!s.requests.has(id))
+          s.requests.set(id, { createdAt: Date.now(), prompt: event.prompt });
+        break;
+      }
+      case 'resolved':
+        s.requests.delete(event.pendingRequestId);
         break;
     }
     this.publish();

@@ -6,13 +6,20 @@ import {
   SERVER_REQUEST_RESOLVED,
 } from '../appserver/approvals';
 import { ChatSession } from '../appserver/chatSession';
-import type { AppServerConnectionPort, ServerRequest } from '../appserver/connection';
+import { validPromptAnswer, promptAnswerBlockedReason } from '../view/pendingItem';
+import { describePrompt } from '../appserver/prompts';
+import {
+  DUPLICATE_REQUEST,
+  type AppServerConnectionPort,
+  type ServerRequest,
+} from '../appserver/connection';
 import type { Logger } from '../log';
 import {
   prepareConversationRequest,
   sameConversationTarget,
   type ConversationAdapter,
   type ConversationEvent,
+  type ConversationEventBody,
   type ConversationFailure,
   type ConversationRequest,
   type ConversationResult,
@@ -32,11 +39,6 @@ interface Registration {
   dispose(): void;
   isPending?(requestId: string): boolean;
 }
-
-type EventBody =
-  | { kind: 'output'; turnId: string; text: string }
-  | { kind: 'approval'; approvalId: string }
-  | { kind: 'turnEnded'; turnId: string };
 
 /** app-serverの通知には環境やウィンドウがない。1接続内では同じthreadIdの所有者を1つに限る。 */
 export class CodexConversations {
@@ -141,6 +143,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     resume: 'supported',
     send: 'supported',
     reject: 'supported',
+    answerPrompt: 'supported',
     interrupt: 'supported',
     unsubscribe: 'supported',
   };
@@ -154,6 +157,8 @@ class CodexConversationAdapter implements ConversationAdapter {
   private readonly started = new Map<string, Record<string, unknown>>();
   private wakeStart: ((id?: string) => void) | undefined;
   private readonly approvals = new Map<string, ServerRequest['id']>();
+  private readonly questions = new Map<string, ServerRequest['id']>();
+  private readonly seenItems = new Set<string>();
   private readonly seen = new Set<ServerRequest['id']>();
   private readonly deferred: (() => void)[] = [];
 
@@ -324,9 +329,21 @@ class CodexConversationAdapter implements ConversationAdapter {
           if (this.session !== current) return fail(cancelled);
           // 失敗した要求の通知はCOREが捨てるため、成功までは送信時の購読を保つ。
           this.emit = emit;
-          this.clearApprovals();
+          this.clearRequests();
           this.revision = success.revision;
           return { ...success, feature: 'interrupt', data: null };
+        case 'answerPrompt': {
+          const { pendingRequestId, submission } = request.payload;
+          const id = this.questions.get(pendingRequestId);
+          const prompt = current.getState().prompts.find((p) => p.requestId === id);
+          if (id === undefined || !turnId || !prompt || !validPromptAnswer(prompt, submission))
+            return fail(stale);
+          current.answerPrompt(id, submission);
+          this.questions.delete(pendingRequestId);
+          this.emit = emit;
+          this.revision = success.revision;
+          return { ...success, feature: 'answerPrompt', data: null };
+        }
         case 'reject': {
           const id = this.approvals.get(request.payload.approvalId);
           if (id === undefined || !turnId) return fail(stale);
@@ -363,7 +380,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     return { ok: false, reason: timeout ? 'timeout' : 'failed', recovery: 'reload' };
   }
 
-  private publish(body: EventBody): void {
+  private publish(body: ConversationEventBody): void {
     if (this.subscriptionId)
       this.emit?.({
         ...body,
@@ -380,10 +397,18 @@ class CodexConversationAdapter implements ConversationAdapter {
       if (typeof params.requestId === 'string' || typeof params.requestId === 'number') {
         this.seen.add(params.requestId);
       }
-      for (const [key, id] of this.approvals) {
-        if (id === params.requestId) this.approvals.delete(key);
-      }
+      // 中断待ちの間も、別画面で解決した要求には取消応答を返さない。
       session.applyNotification(method, params);
+      for (const requests of [this.approvals, this.questions]) {
+        for (const [key, id] of requests) {
+          if (id !== params.requestId) continue;
+          requests.delete(key);
+          const resolved = () => this.publish({ kind: 'resolved', pendingRequestId: key });
+          if (this.pending) this.deferred.push(resolved);
+          else resolved();
+          return;
+        }
+      }
       return;
     }
     const id = (params.turn as { id?: unknown } | undefined)?.id ?? params.turnId;
@@ -412,7 +437,7 @@ class CodexConversationAdapter implements ConversationAdapter {
       return;
     }
     session.applyNotification(method, params);
-    this.clearApprovals();
+    this.clearRequests();
     this.publish({ kind: 'turnEnded', turnId });
   }
 
@@ -422,31 +447,46 @@ class CodexConversationAdapter implements ConversationAdapter {
     if (this.pending) {
       await new Promise<void>((resolve) => this.deferred.push(resolve));
     }
+    if (this.seen.has(id)) return DUPLICATE_REQUEST;
     const turnId = session?.getState().turnId;
+    const prompt = describePrompt(id, method, params);
+    const itemKey =
+      prompt?.kind === 'userInput'
+        ? JSON.stringify([params.threadId, params.turnId, params.itemId])
+        : undefined;
     if (
       !session ||
       this.session !== session ||
       !turnId ||
       params.threadId !== session.threadId ||
       params.turnId !== turnId ||
-      this.seen.has(id) ||
-      !describeApproval(id, method, params)
+      (itemKey &&
+        (typeof params.itemId !== 'string' || !params.itemId || this.seenItems.has(itemKey))) ||
+      (prompt && (!prompt.fields.length || promptAnswerBlockedReason(prompt))) ||
+      (!prompt && !describeApproval(id, method, params))
     ) {
       const denial = defaultDenyResponse(method, params);
       if (denial === undefined) throw new Error('対応していない要求です');
       return denial;
     }
     this.seen.add(id);
+    if (itemKey) this.seenItems.add(itemKey);
     const response = session.requestApproval(request);
     // JSON-RPCのidは再接続で再利用される。画面には購読をまたいで使えないIDだけを出す。
-    const approvalId = randomUUID();
-    this.approvals.set(approvalId, id);
-    this.publish({ kind: 'approval', approvalId });
+    const key = randomUUID();
+    if (prompt) {
+      this.questions.set(key, id);
+      this.publish({ kind: 'question', turnId, prompt: { ...prompt, requestId: key } });
+    } else {
+      this.approvals.set(key, id);
+      this.publish({ kind: 'approval', approvalId: key });
+    }
     return response;
   }
 
-  private clearApprovals(): void {
+  private clearRequests(): void {
     this.approvals.clear();
+    this.questions.clear();
     this.session?.releasePendingApprovals();
   }
 
@@ -455,6 +495,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     this.subscriptionId = undefined;
     this.emit = undefined;
     this.approvals.clear();
+    this.questions.clear();
     this.session?.dispose();
     this.session = undefined;
     this.transcript = new ConversationTranscript();

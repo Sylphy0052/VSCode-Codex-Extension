@@ -1,4 +1,5 @@
 // BASE（#2382）。ホストとwebviewの両方で使う。履歴一覧のAgentProviderとは独立。
+import type { PendingPrompt, PromptSubmission } from './prompt';
 import { isSessionProvider, type SessionProvider } from '../orchestrator/sessionBridge';
 
 export interface ConversationRef {
@@ -25,6 +26,7 @@ export interface ConversationOperations {
   start: { payload: null; data: { sessionId: string; subscriptionId: string } };
   resume: { payload: null; data: { subscriptionId: string } };
   send: { payload: { text: string }; data: { turnId: string } };
+  answerPrompt: { payload: { pendingRequestId: string; submission: PromptSubmission }; data: null };
   reject: { payload: { approvalId: string }; data: null };
   interrupt: { payload: { turnId: string }; data: null };
   unsubscribe: { payload: { subscriptionId: string }; data: null };
@@ -56,11 +58,16 @@ export type ConversationResult<F extends ConversationFeature = ConversationFeatu
 }[F];
 
 /** 各接続処理でCLIの通知を変換する。購読はunsubscribeまで有効。 */
-export type ConversationEvent = ConversationState & { subscriptionId: string } & (
-    | { kind: 'output'; turnId: string; text: string }
-    | { kind: 'approval'; approvalId: string }
-    | { kind: 'turnEnded'; turnId: string }
-  );
+export type ConversationEventBody =
+  | { kind: 'output'; turnId: string; text: string }
+  | { kind: 'approval'; approvalId: string }
+  | { kind: 'question'; turnId: string; prompt: PendingPrompt }
+  | { kind: 'resolved'; pendingRequestId: string }
+  | { kind: 'turnEnded'; turnId: string };
+
+export type ConversationEvent = ConversationState & {
+  subscriptionId: string;
+} & ConversationEventBody;
 
 export interface ConversationAdapter {
   readonly provider: SessionProvider;

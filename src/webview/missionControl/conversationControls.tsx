@@ -1,4 +1,3 @@
-import type { RefObject } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type {
   ConversationFailure,
@@ -14,6 +13,7 @@ const labels: Record<ConversationFeature, string> = {
   send: '送信',
   interrupt: '中断',
   reject: '拒否',
+  answerPrompt: '回答',
   unsubscribe: '購読解除',
 };
 const failures: Record<ConversationFailure['reason'], string> = {
@@ -37,20 +37,19 @@ function targetLabel(t: ConversationTarget): string {
   ].join(' / ');
 }
 
-export function ConversationControls({
-  bridge,
-  rejectionRef,
-}: {
-  bridge: Bridge;
-  rejectionRef: RefObject<HTMLButtonElement | null>;
-}) {
+export function ConversationControls({ bridge }: { bridge: Bridge }) {
+  const rejectionRef = useRef<HTMLButtonElement>(null);
   const channel = bridge.conversations;
   const [, update] = useState(0);
   useLayoutEffect(() => channel.subscribe(() => update((n) => n + 1)), [channel]);
   const view = channel.view;
   const controls = useRef<HTMLDetailsElement>(null);
   useLayoutEffect(() => {
-    if (view?.reveal && controls.current) {
+    if (view?.focusRequest && view.focusRequest === view.approvalId && controls.current) {
+      controls.current.open = true;
+      rejectionRef.current?.focus();
+      rejectionRef.current?.scrollIntoView({ block: 'nearest' });
+    } else if (view?.reveal && controls.current) {
       controls.current.open = true;
       controls.current.querySelector('select')?.focus();
     }
@@ -75,6 +74,9 @@ export function ConversationControls({
             key: selected.key,
             expectedRevision: selected.revision,
             feature,
+            ...(feature === 'reject' && view.approvalId
+              ? { pendingRequestId: view.approvalId }
+              : {}),
             ...(feature === 'send' ? { text: channel.draft } : {}),
           })
         }
