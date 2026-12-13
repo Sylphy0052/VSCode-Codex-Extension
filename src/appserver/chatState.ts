@@ -102,9 +102,11 @@ export interface ChatItem {
   text: string;
   /** Codexの進捗、回答中、確定した質問、最終応答。 */
   codexMessageKind?: 'commentary' | 'answering' | 'asyncQuestion' | 'finalAnswer';
-  /** 更新時だけ届く非同期質問、回答本文の確定を報告用に保持する。 */
+  /** 更新通知だけに含まれる非同期質問も、解消まで報告から除く。 */
   reportQuestion?: boolean;
+  /** 完了通知または完了日時を受け取った項目。 */
   reportFinalized?: boolean;
+  /** 確定後に表示用本文が変化した場合の、確定時の回答。 */
   reportFinalText?: string;
   /** コマンド行やファイル名など、種類ごとの補足。 */
   detail: string;
@@ -1620,7 +1622,7 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
     return [...items, item];
   }
   const existing = items[index];
-  const fixed = item.reportQuestion ? undefined : finalReportText(existing);
+  const savedFinalText = item.reportQuestion ? undefined : finalReportText(existing);
   // 同じIDで回答に切り替わったときに、直前の進捗本文を回答として引き継がない。
   const startsAnswer =
     existing?.codexMessageKind === 'commentary' &&
@@ -1629,7 +1631,7 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
   const next = [...items];
   next[index] = {
     ...item,
-    ...(fixed !== undefined && { reportFinalText: fixed }),
+    ...(savedFinalText !== undefined && { reportFinalText: savedFinalText }),
     ...(existing?.reportQuestion &&
       item.codexMessageKind === 'finalAnswer' &&
       !item.text && { reportFinalText: '' }),
@@ -1697,11 +1699,11 @@ function appendDelta(
   const next = [...items];
   const existing = next[index];
   if (existing !== undefined) {
-    const fixed = finalReportText(existing);
+    const savedFinalText = finalReportText(existing);
     const appended = cap(existing.text + delta);
     next[index] = {
       ...existing,
-      ...(fixed !== undefined && { reportFinalText: fixed }),
+      ...(savedFinalText !== undefined && { reportFinalText: savedFinalText }),
       text: appended.text,
       // 一度でも捨てたら、その後の追記で上限を下回っても捨てた事実は残る
       truncated: existing.truncated === true || appended.truncated,

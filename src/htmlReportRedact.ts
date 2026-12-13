@@ -5,10 +5,9 @@ const authorization =
   /\b(?:proxy-)?authorization[*_\x60]*[ \t]*[:：](?:[*_\x60 \t]*(?:Bearer|Basic|Token)[*_\x60 \t]*$)?/;
 
 // 代入・次行・表の見出し・複合キーで同じ判定を使う。
-const field = String.raw`(?:(?:(?<![a-z0-9])(?:set-cookie|cookie|passphrase)|(?<![a-z0-9_-])${CREDENTIAL_KEY_PATTERN.source})(?![a-z0-9])|パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン)["'*_\x60]*\s*(?:(?:[はが]\s*)?[:：=＝|｜]|[はが](?=\s*["'\x60]|[*_\x60\s]*$))`;
-// 代入のない見出しでは単語の途中のtoken（Tokenizerなど）を除く。
-const headingKey = String.raw`(?:[a-z0-9_-]+[-_])?(?:api[-_]?key|secret|token|password|passwd|pwd|access[-_]?key|client[-_]?secret|private[-_]?key|credentials?)(?:[-_][a-z0-9_-]+)?`;
-const heading = String.raw`^[\s>#*_\x60+-]*(?:パスワード|秘密鍵|APIキー|(?:set-)?cookie|passphrase|(?<![a-z0-9_-])${headingKey})[*_\x60\s]*$`;
+const field = String.raw`(?:(?:(?<![a-z0-9])(?:set-cookie|cookie|passphrase|github_pat)|(?<![a-z0-9_-])${CREDENTIAL_KEY_PATTERN.source})(?![a-z0-9])|パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン)["'*_\x60]*\s*(?:(?:[はが]\s*)?[:：=＝|｜]|[はが](?=\s*["'\x60]|[*_\x60\s]*$))`;
+// 複合キーは代入時と同じ集合を使う。単独の技術用語をキーと誤認しない。
+const heading = String.raw`^[\s>#*_\x60+-]*(?!tokenizer[*_\x60\s]*$)(?:パスワード|秘密鍵|APIキー|(?:set-)?cookie|passphrase|(?:proxy-)?authorization|github_pat|(?<![a-z0-9_-])${CREDENTIAL_KEY_PATTERN.source})[*_\x60\s]*$`;
 const label = new RegExp(`${authorization.source}|${field}|${heading}`, 'iu');
 
 // YAMLの二重引用符ではバックスラッシュ、単一引用符では引用符の重ね書きを読み飛ばす。

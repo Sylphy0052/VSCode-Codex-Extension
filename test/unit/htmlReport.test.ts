@@ -501,3 +501,12 @@ it('OFF後の再ONは次の応答から反映し、依頼の保存設定は独�
   expect(body).not.toMatch(/依頼1|依頼2|古い回答/u);
   expect(JSON.parse(body).events).toMatchObject([{ result: '回答', requestOmitted: true }]);
 });
+
+it.each(['accessToken', 'myDatabasePassword', 'Authorization', 'GITHUB_PAT', 'CLIENT_SECRET'])(
+  '区切りのない複合キーの次行を保護する（%s）',
+  (key) => {
+    const result = cleanReportText('## ' + key + '\n架空値\n\n判断｜確認した');
+    expect(result).not.toContain('架空値');
+    expect(result).toContain('判断｜確認した');
+  },
+);
