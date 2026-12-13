@@ -74,16 +74,17 @@ function relativeWorkspacePath(root: string, file: string): string | undefined {
 
 async function candidatesFor(
   sites: readonly Site[],
-  source: vscode.TextDocument,
+  sourcePath: string,
   root: string,
   realRoot: string,
   kind: '定義' | '関連テスト',
   onReadError: (error: unknown) => void,
 ) {
+  const sameFile: Site[] = [];
   const candidates = new Map<string, Candidate & { site: Site }>();
   for (const site of sites) {
     const { uri, range } = site;
-    if (uri.scheme !== 'file' || uri.fsPath === source.uri.fsPath) {
+    if (uri.scheme !== 'file') {
       continue;
     }
     const relative = relativeWorkspacePath(root, uri.fsPath);
@@ -93,6 +94,15 @@ async function candidatesFor(
     try {
       const resolved = await realpath(uri.fsPath);
       if (relativeWorkspacePath(realRoot, resolved) === undefined) {
+        continue;
+      }
+      if (resolved === sourcePath) {
+        if (kind === '定義' && sameFile.length < MAX_SITES) {
+          sameFile.push(site);
+        }
+        continue;
+      }
+      if (candidates.size === MAX_SITES) {
         continue;
       }
       // 検査したリンクが差し替わっても、開くのは検査時点の実体に限る。
@@ -138,14 +148,18 @@ async function candidatesFor(
         ),
         site,
       });
-      if (candidates.size === MAX_SITES) {
+      // 定義の候補が上限に達しても、後続の同一ファイルの定義は参照検索に使う。
+      if (
+        candidates.size === MAX_SITES &&
+        (kind === '関連テスト' || sameFile.length === MAX_SITES)
+      ) {
         break;
       }
     } catch (error) {
       onReadError(error);
     }
   }
-  return [...candidates.values()];
+  return { items: [...candidates.values()], sameFile };
 }
 
 // 定義プロバイダーが返したファイルだけを対象に、相対importの表記と照合する。
@@ -244,10 +258,13 @@ export async function chooseRelatedContext(
       readFailed = true;
     }
   };
-  const realRoot = await realpath(root).catch(() => undefined);
-  if (realRoot === undefined) {
+  const [realRoot, sourcePath] = await Promise.all([
+    realpath(root).catch(() => undefined),
+    realpath(document.uri.fsPath).catch(() => undefined),
+  ]);
+  if (!realRoot || !sourcePath || !relativeWorkspacePath(realRoot, sourcePath)) {
     void vscode.window.showInformationMessage(
-      '作業フォルダーを確認できず、関連資料を取得できませんでした。',
+      '作業フォルダー内のファイルを確認できず、関連資料を取得できませんでした。',
     );
     return [];
   }
@@ -267,14 +284,16 @@ export async function chooseRelatedContext(
     }
     return { uri: location.uri, range: location.range, anchor: location.range.start };
   });
-  const definitions = await candidatesFor(sites, document, root, realRoot, '定義', onReadError);
-  // 同一ファイルの定義は候補に出さず、別ファイルのテストを探す起点には使う。
-  const referenceSites = [
-    ...definitions.map(({ site }) => site),
-    ...sites
-      .filter(({ uri }) => uri.scheme === 'file' && uri.fsPath === document.uri.fsPath)
-      .slice(0, MAX_SITES),
-  ];
+  const { items: definitions, sameFile } = await candidatesFor(
+    sites,
+    sourcePath,
+    root,
+    realRoot,
+    '定義',
+    onReadError,
+  );
+  // 同じ実体を指す定義は候補に出さず、テストを探す起点には使う。
+  const referenceSites = [...definitions.map(({ site }) => site), ...sameFile];
   const references = await Promise.all(
     referenceSites.map((site) =>
       lookup<vscode.Location>(
@@ -285,9 +304,9 @@ export async function chooseRelatedContext(
       ),
     ),
   );
-  const tests = await candidatesFor(
+  const { items: tests } = await candidatesFor(
     references.flat().map(({ uri, range }) => ({ uri, range, anchor: range.start })),
-    document,
+    sourcePath,
     root,
     realRoot,
     '関連テスト',
@@ -321,16 +340,16 @@ export async function chooseRelatedContext(
   if (imported) {
     items.push(imported);
   }
-  const selected =
-    items.length === 0
-      ? []
-      : await vscode.window.showQuickPick(items, {
-          canPickMany: true,
-          title: `添付先: ${destination}`,
-          placeHolder: '添付する行範囲を選択',
-        });
-  if (selected?.length === 0 && !lookupFailed && !readFailed && emptyMessage && isCurrent()) {
-    void vscode.window.showInformationMessage(emptyMessage);
+  if (items.length === 0) {
+    if (!lookupFailed && !readFailed && emptyMessage) {
+      void vscode.window.showInformationMessage(emptyMessage);
+    }
+    return [];
   }
+  const selected = await vscode.window.showQuickPick(items, {
+    canPickMany: true,
+    title: `添付先: ${destination}`,
+    placeHolder: '添付する行範囲を選択',
+  });
   return selected?.map((item) => item.payload);
 }
