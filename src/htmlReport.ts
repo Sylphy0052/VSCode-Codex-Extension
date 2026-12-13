@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
 import {
   completedReportText,
-  reportQuestionPending,
+  pendingReportQuestion,
   type ChatItem,
   type ReportMessage as Message,
 } from './appserver/chatState';
@@ -1043,12 +1043,16 @@ export function beginConversationReport(
     setMessage(update: ChatItem) {
       const item = message(update.id);
       if (!item) return;
-      const question = reportQuestionPending(item, update);
-      if (question) {
+      const question = pendingReportQuestion(item, update);
+      if (question !== undefined) {
+        item.reportQuestionText = question;
         delete item.reportFinalText;
         delete item.reportLegacyText;
-      } else Object.assign(item, completedReportText(item));
-      item.reportQuestion = question;
+      } else {
+        delete item.reportQuestionText;
+        Object.assign(item, completedReportText(item));
+      }
+      item.reportQuestion = question !== undefined;
       if (update.codexMessageKind) item.codexMessageKind = update.codexMessageKind;
       item.reportFinalized = update.reportFinalized === true;
       if (item.codexMessageKind === 'commentary') item.text = '';

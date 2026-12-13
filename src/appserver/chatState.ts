@@ -104,6 +104,8 @@ export interface ChatItem {
   codexMessageKind?: 'commentary' | 'answering' | 'asyncQuestion' | 'finalAnswer';
   /** 更新通知だけに含まれる非同期質問も、解消まで報告から除く。 */
   reportQuestion?: boolean;
+  /** 再掲の判定には質問時点の本文を使う。 */
+  reportQuestionText?: string;
   /** 完了通知または完了日時を受け取った項目。 */
   reportFinalized?: boolean;
   /** 確定後に表示用本文が変化した場合の、確定時の回答。 */
@@ -1240,7 +1242,10 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
         ...(finalized && { reportFinalized: true }),
         ...(item['delivery'] === 'async' &&
           Array.isArray(item['questions']) &&
-          item['questions'].length > 0 && { reportQuestion: true }),
+          item['questions'].length > 0 && {
+            reportQuestion: true,
+            reportQuestionText: str(item['text']).trim(),
+          }),
         text: str(item['text']),
         ...(item['phase'] === 'commentary' ? { codexMessageKind: 'commentary' as const } : {}),
       };
@@ -1617,20 +1622,20 @@ export type ReportMessage = Pick<
   | 'text'
   | 'codexMessageKind'
   | 'reportQuestion'
+  | 'reportQuestionText'
   | 'reportFinalized'
   | 'reportFinalText'
   | 'reportLegacyText'
 >;
 
 // 同じ項目の完了通知で質問情報が省略された場合、質問待ちを解除しない。
-export function reportQuestionPending(previous: ReportMessage | undefined, update: ReportMessage) {
-  if (update.reportQuestion) return true;
-  if (!previous?.reportQuestion) return false;
-  return (
-    update.reportQuestion !== false ||
-    !update.text.trim() ||
-    update.text.trim() === previous.text.trim()
-  );
+export function pendingReportQuestion(previous: ReportMessage | undefined, update: ReportMessage) {
+  if (update.reportQuestion) return update.reportQuestionText ?? update.text.trim();
+  if (!previous?.reportQuestion) return;
+  const original = previous.reportQuestionText ?? previous.text.trim();
+  const answer = update.text.trim();
+  if (update.reportQuestion === false && answer && answer !== original) return;
+  return original;
 }
 
 // 表示用の本文が変わっても、報告には確定時の本文を使う。
@@ -1654,7 +1659,7 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
     return [...items, item];
   }
   const existing = items[index];
-  const question = reportQuestionPending(existing, item);
+  const question = pendingReportQuestion(existing, item);
   // 同じIDで回答に切り替わったときに、直前の進捗本文を回答として引き継がない。
   const startsAnswer =
     existing?.codexMessageKind === 'commentary' &&
@@ -1663,7 +1668,9 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
   const next = [...items];
   next[index] = {
     ...item,
-    ...(question ? { reportQuestion: true } : completedReportText(existing)),
+    ...(question !== undefined
+      ? { reportQuestion: true, reportQuestionText: question }
+      : completedReportText(existing)),
     // 開始通知だけにphaseが付く場合も、進捗を最終回答として保存しない。
     ...(existing?.codexMessageKind && !item.codexMessageKind
       ? { codexMessageKind: existing.codexMessageKind }
