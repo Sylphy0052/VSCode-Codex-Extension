@@ -190,7 +190,8 @@ function* noteEntries(result: string, format: NoteFormat, savedExamples?: readon
     const resolution = /^(?:解決済み?|解決|対応済み?)[：:｜]\s*(.+)$/u.exec(line)?.[1]?.trim();
     if (format === 'chat' && resolution) {
       section = '';
-      yield { index, section: '解決', value: resolution };
+      // 旧形式で番号を太字にした宣言も同じ課題を指す。本文中の演算子は保持する。
+      yield { index, section: '解決', value: resolution.replace(/^\*\*(Q\d+)\*\*$/u, '$1') };
       continue;
     }
     const match =

@@ -510,3 +510,28 @@ it.each(['accessToken', 'myDatabasePassword', 'Authorization', 'GITHUB_PAT', 'CL
     expect(result).toContain('判断｜確認した');
   },
 );
+
+it('旧版で太字だった番号指定を移行しても課題を再開しない', async () => {
+  const path = join(dir, 'bold');
+  await mkdir(path);
+  const file = join(path, 'pending.json');
+  await writeFile(
+    file,
+    JSON.stringify({
+      redactionVersion: 1,
+      summary: '完了',
+      generation: 'a'.repeat(36),
+      previous: null,
+      prepared: '',
+      events: [
+        { ...event, id: 'chat:a', result: '残課題｜確認', questionLines: [0] },
+        { ...event, id: 'chat:b', result: '解決済み｜**Q01**', questionLines: [] },
+      ],
+    }),
+  );
+  await reports.update('bold');
+  await reports.update('bold');
+  const notes = recordNotes(JSON.parse(await readFile(file, 'utf8')).events);
+  expect(notes.pending).toEqual([]);
+  expect(notes.decisions[0]).toMatchObject({ id: 'Q01', refs: ['chat:a', 'chat:b'] });
+});
