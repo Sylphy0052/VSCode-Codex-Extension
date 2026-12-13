@@ -102,6 +102,10 @@ export interface ChatItem {
   text: string;
   /** Codexの進捗、回答中、確定した質問、最終応答。 */
   codexMessageKind?: 'commentary' | 'answering' | 'asyncQuestion' | 'finalAnswer';
+  /** 更新時だけ届く非同期質問、回答本文の確定を報告用に保持する。 */
+  reportQuestion?: boolean;
+  reportFinalized?: boolean;
+  reportFinalText?: string;
   /** コマンド行やファイル名など、種類ごとの補足。 */
   detail: string;
   status: string | undefined;
@@ -957,6 +961,7 @@ export interface ChatState {
   turnCompletionSeq: number;
   /** プロバイダーが正常終了を確定したターンの番号。 */
   successfulTurnSeq?: number | undefined;
+  completedReportTurnId?: string | undefined;
   /**
    * 直前に完了/失敗したターンで編集したファイルパス。
    * Codexは items を turnId で辿って作るため、ここは常に turn/completed・turn/failed 時点で埋める。
@@ -1222,13 +1227,19 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
         images: readUserInputImages(item['content']),
       };
     case 'agentMessage': {
+      const completedAtMs = item['completedAtMs'];
+      const finalized =
+        messageFinalized || (typeof completedAtMs === 'number' && completedAtMs > 0);
       const message = {
         ...base,
+        ...(finalized && { reportFinalized: true }),
+        ...(item['delivery'] === 'async' &&
+          Array.isArray(item['questions']) &&
+          item['questions'].length > 0 && { reportQuestion: true }),
         text: str(item['text']),
         ...(item['phase'] === 'commentary' ? { codexMessageKind: 'commentary' as const } : {}),
       };
-      const completedAtMs = item['completedAtMs'];
-      if (!messageFinalized && !(typeof completedAtMs === 'number' && completedAtMs > 0)) {
+      if (!finalized) {
         // 更新通知にだけphaseが付く場合も、回答への切り替わりを保持する。
         // 質問の重複表示を抑えるfinalAnswer判定は確定まで待つ。
         return item['phase'] === 'final_answer'
@@ -1592,12 +1603,24 @@ export function deriveCodexBackgroundTerminals(
   return result;
 }
 
+// 表示用の本文は従来どおり更新し、遅延通知が来た場合だけ確定時の本文を別に保つ。
+function finalReportText(item: ChatItem | undefined) {
+  if (!item || item.reportQuestion) return;
+  if (item.reportFinalText !== undefined) return item.reportFinalText;
+  if (
+    item.reportFinalized &&
+    (item.codexMessageKind === 'finalAnswer' || item.codexMessageKind === 'answering')
+  )
+    return item.text;
+}
+
 function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
   const index = items.findIndex((i) => i.id === item.id);
   if (index === -1) {
     return [...items, item];
   }
   const existing = items[index];
+  const fixed = item.reportQuestion ? undefined : finalReportText(existing);
   // 同じIDで回答に切り替わったときに、直前の進捗本文を回答として引き継がない。
   const startsAnswer =
     existing?.codexMessageKind === 'commentary' &&
@@ -1606,6 +1629,12 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
   const next = [...items];
   next[index] = {
     ...item,
+    ...(fixed !== undefined && { reportFinalText: fixed }),
+    ...(existing?.reportQuestion &&
+      item.codexMessageKind === 'finalAnswer' &&
+      !item.text && { reportFinalText: '' }),
+    ...(existing?.reportQuestion &&
+      item.codexMessageKind !== 'finalAnswer' && { reportQuestion: true }),
     // 開始通知だけにphaseが付く場合も、進捗を最終回答として保存しない。
     ...(existing?.codexMessageKind && !item.codexMessageKind
       ? { codexMessageKind: existing.codexMessageKind }
@@ -1668,9 +1697,11 @@ function appendDelta(
   const next = [...items];
   const existing = next[index];
   if (existing !== undefined) {
+    const fixed = finalReportText(existing);
     const appended = cap(existing.text + delta);
     next[index] = {
       ...existing,
+      ...(fixed !== undefined && { reportFinalText: fixed }),
       text: appended.text,
       // 一度でも捨てたら、その後の追記で上限を下回っても捨てた事実は残る
       truncated: existing.truncated === true || appended.truncated,
@@ -1774,6 +1805,7 @@ export function applyEvent(
         turnFailed: false,
         turnFailureKind: undefined,
         successfulTurnSeq: undefined,
+        completedReportTurnId: undefined,
         // 前のターンの成果を次のターンへ持ち越さない
         turnResultText: '',
         turnEditedFiles: [],
@@ -1822,6 +1854,7 @@ export function applyEvent(
         turnTokens: activeId === undefined ? undefined : state.turnTokens,
         codexTurnUsage: finishCodexTurnUsage(state.codexTurnUsage, completedId),
         turnFailed: failed,
+        completedReportTurnId: completedId ?? state.turnId,
         successfulTurnSeq: status === 'completed' ? state.turnCompletionSeq + 1 : undefined,
         turnFailureKind: failed ? classifyTurnFailure(rec(turn?.['error'])) : undefined,
         // ターンが終われば走っているコマンドも無い。`item/completed` を取り逃した項目が

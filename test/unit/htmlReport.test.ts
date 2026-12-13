@@ -11,6 +11,7 @@ import {
   configureHtmlReports,
   excludeReportMessage,
   reportChat,
+  reportAnswer,
   reportRun,
   runReportId,
 } from '../../src/htmlReport';
@@ -447,4 +448,56 @@ it('6000文字を超えた末尾の違いは自動解決の根拠にしない', 
   const { events } = JSON.parse(await readFile(join(dir, id, 'pending.json'), 'utf8'));
   expect(events[0].incompleteLines).toEqual([0]);
   expect(recordNotes(events).pending).toHaveLength(1);
+});
+
+it.each([false, true])(
+  '確定後の進捗と断片で回答を上書きせず、更新時の質問は保留する（質問=%s）',
+  async (question) => {
+    configureHtmlReports(reports);
+    const report = beginConversationReport('codex', 's', '依頼')!;
+    let state = applyEvent(initialChatState, 'turn/started', { turn: { id: 'turn' } });
+    const notify = (method: string, id: string, fields: Record<string, unknown>) => {
+      const item = { type: 'agentMessage', id, ...fields };
+      state = applyEvent(state, method, { turnId: 'turn', item });
+      report.setMessage(normalizeItem(item, method === 'item/completed')!);
+    };
+    notify('item/started', 'a', { phase: 'commentary', text: '進捗A' });
+    notify('item/started', 'b', { phase: 'commentary', text: '進捗B' });
+    notify('item/updated', 'a', {
+      phase: 'final_answer',
+      text: question ? '選択待ち' : '再起動してください。',
+      ...(question && { delivery: 'async', questions: [{}] }),
+    });
+    notify('item/completed', 'a', {});
+    notify('item/completed', 'b', { phase: 'commentary', text: '古い進捗' });
+    state = applyEvent(state, 'item/agentMessage/delta', { itemId: 'a', delta: '遅延' });
+    report.append('遅延', 'a');
+    state = applyEvent(state, 'turn/completed', { turn: { id: 'turn', status: 'completed' } });
+    expect(state.completedReportTurnId).toBe('turn');
+    expect(reportAnswer(state.items)?.text).toBe(question ? undefined : '再起動してください。');
+    report.complete('turn');
+    report.complete('turn');
+    const id = await reports.session('codex', 's');
+    if (question) expect(await readdir(dir)).not.toContain(id);
+    else
+      expect(
+        JSON.parse(await readFile(join(dir, id, 'pending.json'), 'utf8')).events,
+      ).toMatchObject([{ result: '再起動してください。' }]);
+  },
+);
+
+it('OFF後の再ONは次の応答から反映し、依頼の保存設定は独立して扱う', async () => {
+  configureHtmlReports(reports);
+  const old = beginConversationReport('codex', 's', '依頼1')!;
+  old.append('古い回答', 'a');
+  reports.cancelPending();
+  old.complete('turn');
+  const next = beginConversationReport('codex', 's', '依頼2')!;
+  next.append('回答', 'b');
+  reports.omitActiveRequests();
+  next.complete('turn2');
+  const id = await reports.session('codex', 's');
+  const body = await readFile(join(dir, id, 'pending.json'), 'utf8');
+  expect(body).not.toMatch(/依頼1|依頼2|古い回答/u);
+  expect(JSON.parse(body).events).toMatchObject([{ result: '回答', requestOmitted: true }]);
 });

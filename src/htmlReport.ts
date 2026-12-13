@@ -707,7 +707,47 @@ export function linkReportSession(
 
 // phaseがない旧版の回答は従来通り扱う。
 export function excludeReportMessage(item: ChatItem): boolean {
-  return item.codexMessageKind === 'asyncQuestion' || item.codexMessageKind === 'commentary';
+  return (
+    item.reportQuestion === true ||
+    item.codexMessageKind === 'asyncQuestion' ||
+    item.codexMessageKind === 'commentary'
+  );
+}
+
+type Message = Pick<
+  ChatItem,
+  'text' | 'codexMessageKind' | 'reportQuestion' | 'reportFinalized' | 'reportFinalText'
+>;
+
+export function reportAnswer<T extends Message>(items: readonly T[]): T | undefined {
+  if (items.some((item) => item.reportQuestion || item.codexMessageKind === 'asyncQuestion'))
+    return;
+  const answers = items.filter(
+    (item) =>
+      item.reportFinalText !== undefined ||
+      item.codexMessageKind === 'finalAnswer' ||
+      item.codexMessageKind === 'answering',
+  );
+  const completed = answers.filter(
+    (item) => item.reportFinalized || item.reportFinalText !== undefined,
+  );
+  const candidates = completed.length ? completed : answers;
+  if (candidates.length > 1) return;
+  const candidate = candidates[0];
+  if (candidate)
+    return candidate.reportFinalText === undefined
+      ? candidate
+      : { ...candidate, text: candidate.reportFinalText };
+  const last = items.at(-1);
+  return last?.codexMessageKind === 'commentary' ? undefined : last;
+}
+
+// 報告では完了後の操作案内を許す。自動引き継ぎの判定は変えない。
+export function reportWaitsForReply(text: string) {
+  return (
+    endsWithUserQuestion(text.trim()) &&
+    !/(?:再起動|再読み込み|リロード)してください[。．]?$/u.test(text.trim())
+  );
 }
 
 // 共通画面は履歴の再配信と実送信を区別する。Claudeは通常タブ側で記録する。
@@ -720,8 +760,8 @@ export function beginConversationReport(
   const { enabled, includeRequest } = captureHtmlReportTurn();
   const request = includeRequest() ? text : '';
   // Codexは進捗と回答を別のitemで送る。古いitemの完了が遅れても最後の回答を保つ。
-  const messages = new Map<string, { text: string; excluded: boolean }>();
-  let last: { text: string; excluded: boolean } | undefined;
+  const messages = new Map<string, Message>();
+  let last: Message | undefined;
   function message(id: string) {
     if (!enabled()) {
       messages.clear();
@@ -730,7 +770,7 @@ export function beginConversationReport(
     }
     const existing = messages.get(id);
     if (existing) return existing;
-    last = { text: '', excluded: false };
+    last = { text: '' };
     messages.set(id, last);
     return last;
   }
@@ -742,23 +782,40 @@ export function beginConversationReport(
     append(chunk: string, id = '') {
       // ACPで先頭の断片だけにIDがある場合、続きも同じ本文に含める。
       const item = provider === 'antigravity' && !id && last && enabled() ? last : message(id);
-      if (item && !item.excluded) item.text += chunk;
+      if (
+        item &&
+        !item.reportFinalized &&
+        !item.reportQuestion &&
+        item.codexMessageKind !== 'commentary'
+      )
+        item.text += chunk;
     },
     setMessage(update: ChatItem) {
       const item = message(update.id);
       if (!item) return;
-      // phaseの省略時だけ直前の判定を引き継ぎ、確定した回答で進捗を置き換える。
-      if (update.codexMessageKind) item.excluded = excludeReportMessage(update);
-      if (item.excluded || update.text) item.text = item.excluded ? '' : update.text;
+      if (
+        item.reportFinalized &&
+        (item.codexMessageKind === 'finalAnswer' || item.codexMessageKind === 'answering') &&
+        !item.reportQuestion &&
+        !update.reportQuestion
+      )
+        return;
+      if (update.reportQuestion) item.reportQuestion = true;
+      else if (update.codexMessageKind === 'finalAnswer') item.reportQuestion = false;
+      if (update.codexMessageKind) item.codexMessageKind = update.codexMessageKind;
+      item.reportFinalized = update.reportFinalized === true;
+      if (item.reportQuestion || item.codexMessageKind === 'commentary') item.text = '';
+      else if (update.text) item.text = update.text;
     },
     complete(turnId: string) {
-      if (!enabled() || !last || last.excluded || endsWithUserQuestion(last.text.trim())) return;
+      const answer = provider === 'codex' ? reportAnswer([...messages.values()]) : last;
+      if (!enabled() || !answer || reportWaitsForReply(answer.text)) return;
       reportChat({
         provider,
         sessionId,
         turnId,
         request: includeRequest() ? request : '',
-        response: last.text,
+        response: answer.text,
       });
     },
   };
