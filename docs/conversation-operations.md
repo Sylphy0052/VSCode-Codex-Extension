@@ -90,13 +90,15 @@ Codex 0.177.3とAntigravity 1.5.30のどちらも、#2391の同時保留を再�
 | Codex・`parallel.trace` | 05:35:07.965／`5feceb66f` | 05:35:26.337／`5feceb66f` | 05:35:26.361／`6b86b273f` | +24ms |
 | Antigravity・`final.trace` | 05:33:31.381／`6b86b273f` | 05:33:38.394／`6b86b273f` | 05:33:38.417／`d4735e3a2` | +23ms |
 
-時刻は2026-12-13の中継で記録したCLI出力の受信時刻と、CLI入力へ応答を転送する直前の時刻。各行は1接続の1ターン内で、要求と応答を匿名化したRPC IDで照合した。IDは接続をまたいで比較できない。元のトレースには会話IDがないため、会話の同一性は当時の検証用画面と、各接続で送信した単一の`turn/start`または`session/prompt`から確認した。両試行で、画面に渡す前のCLI出力ですでに質問→回答→承認の順だった。
+時刻は2026-12-13の中継で記録したCLI出力の受信時刻と、CLI入力へ応答を転送する直前の時刻。各行は1接続の1ターン内で、要求と応答を匿名化したRPC IDで照合した。IDは接続をまたいで比較できない。元のトレースには会話IDがないため、会話の同一性は当時の検証用画面と、各接続で送信した単一の`turn/start`または`session/prompt`から確認した。表の両試行では、画面に渡す前のCLI出力ですでに質問→回答→承認の順だった。
 
 #### Codex 0.177.3
 
 前回は検証プロファイルで`gpt-5.6-luna`、`read-only`、承認ポリシー`untrusted`、承認者`user`を指定し、検証プロセスに`--enable default_mode_request_user_input`を付けた。質問のRPCには`isBlocking: false`があった。同版の`request_user_input`はDefaultモードでもハンドラー内で回答を待つ。ツール実行側のロックはハンドラーの完了まで保持され、排他のツールと重なる呼び出しは待機する。トレースにはモデルがコマンド呼び出しを生成した時刻がないため、今回の承認がこのロックで待たされたか、回答後にモデルがコマンドを選んだかは判別できない。[App Server仕様](https://learn.chatgpt.com/docs/app-server)、[質問ハンドラー](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/handlers/request_user_input.rs#L68-L90)、[ツール実行のロック](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/parallel.rs#L337-L412)
 
-`request_user_input_async`はモデルの対応ツール一覧に応じて公開され、同版のハンドラーは回答待ちのRPCを作らず、選択肢付きの`AgentMessage`を発行して戻る。既定モデルに非同期質問を依頼した前回の`async.trace`では承認だけが届いた。このツール名をプロンプトに含めても、#2391で必要な質問RPCを発行する手順は確保できていない。[ツールの公開条件](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/spec_plan.rs#L1548-L1573)、[非同期質問ハンドラー](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/handlers/request_user_input_async.rs#L129-L146)
+`request_user_input_async`はモデルの対応ツール一覧に応じて公開され、同版のハンドラーは回答待ちのRPCを作らず、選択肢付きの`AgentMessage`を発行して戻る。非同期質問を依頼したとき、既定モデルの`async.trace`では承認だけが届き、上表の`parallel.trace`では構造化質問のRPCが届いた。依頼文だけではモデルが選んだツールを特定できない。このツール名を指定しても、質問RPCと承認RPCを初回応答前にそろえる手順は確保できていない。[ツールの公開条件](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/spec_plan.rs#L1548-L1573)、[非同期質問ハンドラー](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/handlers/request_user_input_async.rs#L129-L146)
+
+承認が先に届いた例もある。同じモデルと承認設定でコマンドを先に指定した`read.trace`の単一ターンでは、05:36:56.378 UTCに承認（`5feceb66f`）が届き、05:37:15.862に拒否した。質問（`6b86b273f`）はその12ms後の05:37:15.874に届き、同じミリ秒に解決通知が届いた。この試行で画面から確認できたのは承認の選択と拒否までで、質問への回答記録はない（`read.log`）。この順序でも同時保留は確認できなかった。
 
 拡張のstdio受信は個別のサーバー要求を非同期に処理する。アダプターは会話操作の処理中に届いた要求をその操作の完了まで保留することがある。有効なthread・turnに対して、質問と承認の応答待ちは別々に登録できる。[stdio受信](../src/appserver/connection.ts#L258)、[アダプター](../src/codex/conversationAdapter.ts#L601)、[応答待ちの登録](../src/appserver/chatSession.ts#L1043)
 
@@ -110,6 +112,9 @@ Codex 0.177.3とAntigravity 1.5.30のどちらも、#2391の同時保留を再�
 
 1. **Codex**。モデルと版を固定し、構造化質問が届く上記の検証プロファイルを出発点にする。公開仕様や実CLIの未加工の出力で、同一thread・turnの別IDの質問RPCとコマンド承認RPCを応答前に発行できるモデル・版・操作を確認した時点で再開する。非同期のメッセージが届いたときはRPCかどうかを照合する。
 2. **Antigravity**。フォーム対応を通知するACP接続と、無害なコマンドでも許可を求める検証環境を使う。前回の実効モデル・許可モードの値はトレースにないため、再開時に記録する。同一`sessionId`の1回の`session/prompt`で、選択式フォームと確認対象のコマンドを独立した操作として依頼できる版・操作を調べる。質問が先なら回答前に承認を、承認が先なら拒否前にフォームを待ち、先行要求が未解決の間に後続が届く証跡を得た時点で再開する。[許可の設定](https://antigravity.google/docs/permissions/)
-3. **PC版VS Codeでの判定**。固定版の拡張を専用プロファイルと空の作業場所で起動し、変更を伴わない選択式の質問とコマンド（例は`printf F042`）を新規の検証会話に依頼する。CLIの版、モデル、実効設定と、同じ時計で採った両要求の受信時刻・RPC ID・会話とターンの対応・最初の応答の送信時刻を控える。別IDの両要求を最初の応答より前に受信した場合に限り、会話行の質問1件・承認待ち1件を撮る。質問だけに回答して、同じ承認IDが1件残る画面を記録してから拒否する。公開する証跡には匿名化したID、時刻、メソッド、件数を残す。
+3. **PC版VS Codeでの判定**。固定版の拡張を専用プロファイルと空の作業場所で起動し、変更を伴わない選択式の質問とコマンド（例は`printf F042`）を新規の検証会話に依頼する。CLIの版、モデル、実効設定と、同じ時計で採った両要求の受信時刻・RPC ID・会話とターンの対応・最初の応答の送信時刻を控える。別IDの両要求を最初の応答より前に受信した場合に限り、会話行の質問1件・承認待ち1件を撮る。質問だけに回答し、承認待ち1件が残った画面を記録してから拒否する。
+4. **承認の同一性**。[Codex](../src/codex/conversationAdapter.ts#L664)も[Antigravity](../src/antigravity/conversation.ts#L274)も画面用に別のIDを発行する。検証用Webviewで同じ会話を選択したまま、`conversations`メッセージの`approvalId`が回答前後でともに存在して一致することを確認する。中継では質問への応答と最後の拒否をそれぞれ元のRPC IDに照合し、途中で承認の取消・解決や再発行がないことを確認する。公開する証跡には画面用とRPC用を区別した匿名ID、時刻、メソッド、件数を残す。
 
-今回の実機証跡は前回の記録に限る。新たな実機試行、テスト、型チェック、lintは実施していない。同時保留は両CLIとも未観測で、#2391の未完了2通りは引き続き未合格。
+レビューでは`21ddd802`の接続処理と画面を使い、上記の模擬結合を質問先行と承認先行の両方で実行した。両CLIとも回答前後の画面用承認IDが一致し、質問への回答はRPC ID 0、最後の拒否はID 1だった。古い一覧を再送しても、`dec43365`の修正後は解決済みの質問が再表示されなかった。
+
+実機証跡は前回の記録に限る。同時保留は両CLIとも未観測で、#2391の未完了2通りは引き続き未合格。
