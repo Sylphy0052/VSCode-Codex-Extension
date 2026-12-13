@@ -7,6 +7,7 @@ import {
   exampleLines,
   latestEvent,
   questionLines,
+  recordNotes,
   renderReport,
   type ReportEvent,
 } from './htmlReportRender';
@@ -17,7 +18,7 @@ import { cleanReportText as clean } from './htmlReportRedact';
 
 interface Change {
   // 旧形式はYAMLのブロック記号だけが伏せ字になり、本文が残っている場合がある。
-  redactionVersion?: 1;
+  redactionVersion?: 1 | 2;
   queuedAt?: number;
   events: readonly ReportEvent[];
   summary: string;
@@ -65,36 +66,69 @@ function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
   };
 }
 
+// 既存番号を先に予約する。表示から消えた行にも番号を残す。
 function restoreEvents(source: Source | undefined): ReportEvent[] {
   if (!source) return [];
-  // 元の行が再マスクで消えても、後続イベントのQ番号を詰めない。
+  if (source.redactionVersion === 2) return [...source.events];
+  const before = source.events.map((event) =>
+    event.runQuestions
+      ? event
+      : {
+          ...event,
+          questionLines: event.questionLines ?? questionLines(event.result, 'legacy'),
+        },
+  );
+  const prior = new Map<string, NonNullable<ReportEvent['priorResolutions']>>();
+  if (before[0]?.id.startsWith('chat:')) {
+    recordNotes(before, 'chat', (key, line, id) => {
+      const resolutions = prior.get(key) ?? [];
+      resolutions.push({ line, id });
+      prior.set(key, resolutions);
+    });
+  }
   let count = 0;
-  const recovered: ReportEvent[] = [];
-  const events = source.events.map((event) => {
-    const cleaned = cleanEvent(event, source.redactionVersion === undefined);
-    if (cleaned.runQuestions) {
-      cleaned.questionStart = event.questionStart ?? count + 1;
-      count += cleaned.runQuestions.length;
-      return cleaned;
-    }
-    const saved = event.questionLines ?? questionLines(event.result, 'legacy');
-    if (!saved.length && !event.id.startsWith('chat:') && cleaned.questionLines?.length) {
-      recovered.push(cleaned);
-    } else if (saved.length) {
-      cleaned.questionStart = event.questionStart ?? count + 1;
-      cleaned.questionLines = saved;
-      count += saved.length;
-    } else {
-      cleaned.questionLines = [];
-    }
-    return cleaned;
+  const events = before.map((event) => {
+    const cleaned = cleanEvent(event, true);
+    const start = event.questionStart ?? count + 1;
+    const lines = event.questionLines ?? [];
+    const size = event.runQuestions?.length ?? lines.length;
+    count += size;
+    if (event.runQuestions) return { ...cleaned, questionStart: start };
+    const chat = event.id.startsWith('chat:');
+    return {
+      ...cleaned,
+      questionStart: start,
+      questionLines: lines,
+      questionNumbers: lines.map((_, i) => start + i),
+      ...(chat && { priorResolutions: prior.get(event.id) ?? [] }),
+    };
   });
-  // 旧版でコード扱いされたrunの箇条書きだけを、採番済みの末尾に追加する。
-  for (const event of recovered) {
-    event.questionStart = count + 1;
-    count += event.questionLines?.length ?? 0;
+  count = Math.max(count, nextQuestion(events) - 1);
+  for (const event of events) {
+    if (event.id.startsWith('chat:') || event.runQuestions) continue;
+    const numbers = new Map(
+      event.questionLines?.map((line, i) => [line, event.questionNumbers?.[i]]),
+    );
+    for (const line of questionLines(event.result, 'run')) {
+      if (!numbers.has(line)) numbers.set(line, ++count);
+    }
+    event.questionLines = [...numbers.keys()].sort((a, b) => a - b);
+    event.questionNumbers = event.questionLines.map((line) => numbers.get(line)!);
   }
   return events;
+}
+
+function nextQuestion(events: readonly ReportEvent[]) {
+  let next = 1;
+  for (const event of events) {
+    if (event.questionNumbers) {
+      for (const number of event.questionNumbers) next = Math.max(next, number + 1);
+    } else {
+      const size = event.runQuestions?.length ?? event.questionLines?.length ?? 0;
+      next = Math.max(next, (event.questionStart ?? next) + size);
+    }
+  }
+  return next;
 }
 
 class ReportError extends Error {}
@@ -174,6 +208,21 @@ function isReportEvent(value: unknown): value is ReportEvent {
     (event.questionStart === undefined ||
       (Number.isSafeInteger(event.questionStart) && event.questionStart > 0)) &&
     (event.questionLines === undefined || isLineList(event.questionLines)) &&
+    (event.questionNumbers === undefined ||
+      (Array.isArray(event.questionNumbers) &&
+        event.questionNumbers.length === event.questionLines?.length &&
+        event.questionNumbers.every((n) => Number.isSafeInteger(n) && n > 0))) &&
+    (event.incompleteLines === undefined || isLineList(event.incompleteLines)) &&
+    (event.priorResolutions === undefined ||
+      (Array.isArray(event.priorResolutions) &&
+        event.priorResolutions.every(
+          (r) =>
+            r &&
+            Number.isSafeInteger(r.line) &&
+            r.line >= 0 &&
+            typeof r.id === 'string' &&
+            /^Q\d+$/u.test(r.id),
+        ))) &&
     (event.exampleLines === undefined || isLineList(event.exampleLines)) &&
     (event.doneCount === undefined ||
       (Number.isSafeInteger(event.doneCount) && event.doneCount >= 0)) &&
@@ -186,7 +235,9 @@ function isChange(value: unknown): value is Change {
   return (
     !!value &&
     typeof value === 'object' &&
-    (!('redactionVersion' in value) || value.redactionVersion === 1) &&
+    (!('redactionVersion' in value) ||
+      value.redactionVersion === 1 ||
+      value.redactionVersion === 2) &&
     (!('queuedAt' in value) || Number.isSafeInteger(value.queuedAt)) &&
     'summary' in value &&
     typeof value.summary === 'string' &&
@@ -369,7 +420,7 @@ export class HtmlReports {
           this.pending.push({
             id: chat ? 'session:' + key : key,
             change: {
-              redactionVersion: 1,
+              redactionVersion: 2,
               queuedAt: this.lastQueuedAt,
               events: change.events.map((event) => cleanEvent(event, false)),
               summary: clean(change.summary),
@@ -443,16 +494,23 @@ export class HtmlReports {
     const events = restoreEvents(source);
     const ids = new Set(events.map((e) => e.id));
     let latest = events.reduce<ReportEvent | undefined>(latestEvent, undefined);
-    let summary = clean(source?.summary ?? '', Infinity, source?.redactionVersion === undefined);
+    let summary =
+      source?.redactionVersion === 2
+        ? source.summary
+        : clean(source?.summary ?? '', Infinity, true);
+    let nextNumber = nextQuestion(events);
     let added = false;
     for (const change of changes) {
       for (const event of change.events) {
         if (ids.has(event.id)) continue;
-        events.push(cleanEvent(event, change.redactionVersion === undefined));
+        const incoming = change.redactionVersion === 2 ? event : cleanEvent(event, true);
+        events.push({ ...incoming, questionStart: nextNumber });
+        nextNumber += incoming.runQuestions?.length ?? incoming.questionLines?.length ?? 0;
         ids.add(event.id);
         added = true;
         if (latestEvent(latest, event) === event) {
-          summary = clean(change.summary, Infinity, change.redactionVersion === undefined);
+          summary =
+            change.redactionVersion === 2 ? change.summary : clean(change.summary, Infinity, true);
           latest = event;
         }
       }
@@ -462,7 +520,7 @@ export class HtmlReports {
       !pending &&
       changes.length &&
       !added &&
-      source?.redactionVersion === 1 &&
+      source?.redactionVersion === 2 &&
       previous === source.prepared
     ) {
       await saved();
@@ -471,7 +529,7 @@ export class HtmlReports {
     if (epoch !== this.epoch || !this.enabled()) return;
     const generation = source?.generation ?? randomUUID();
     const next: Source = {
-      redactionVersion: 1,
+      redactionVersion: 2,
       events,
       summary,
       previous,

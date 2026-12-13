@@ -346,3 +346,51 @@ it.each(['本文あり', '本文なし', '非同期の質問'])(
     expect(JSON.parse(saved).events).toMatchObject([{ result: '最終回答' }]);
   },
 );
+
+it.each([undefined, 1])(
+  '同じ工程の未採番分は既存番号の後に一度だけ復元する（版%s）',
+  async (redactionVersion) => {
+    const path = join(dir, 'mixed');
+    await mkdir(path);
+    const file = join(path, 'pending.json');
+    await writeFile(
+      file,
+      JSON.stringify({
+        redactionVersion,
+        summary: '進捗',
+        generation: 'a'.repeat(36),
+        previous: null,
+        prepared: '',
+        events: [
+          { ...event, result: '残課題｜既存\n    残った指摘:\n      - 復元', questionLines: [0] },
+          { ...event, id: 'B', result: '残課題｜後続', questionLines: [0] },
+        ],
+      }),
+    );
+    for (let i = 0; i < 2; i++) {
+      await reports.update('mixed', {
+        summary: '進捗',
+        events: [{ ...event, id: 'C', result: '残課題｜新規' }],
+      });
+      const source = JSON.parse(await readFile(file, 'utf8'));
+      expect(source.redactionVersion).toBe(2);
+      expect(recordNotes(source.events, 'run').pending.map((n) => n.id)).toEqual([
+        'Q01',
+        'Q03',
+        'Q02',
+        'Q04',
+      ]);
+    }
+  },
+);
+
+it('未知の保存形式は未反映分も上書きしない', async () => {
+  const path = join(dir, 'future');
+  await mkdir(path);
+  const file = join(path, 'queued-' + 'a'.repeat(36) + '.json');
+  const content = JSON.stringify([{ redactionVersion: 3, events: [event], summary: '次版' }]);
+  await writeFile(file, content);
+  await reports.update('future');
+  expect(await readFile(file, 'utf8')).toBe(content);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('保存待ち'));
+});
