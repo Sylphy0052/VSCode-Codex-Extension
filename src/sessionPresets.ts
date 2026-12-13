@@ -30,6 +30,7 @@ export interface SessionPreset {
 }
 
 export interface ParsedSessionPresets {
+  invalidFields?: Map<string, string[]>;
   presets: SessionPreset[];
   /** 無視した項目・型違いの理由。呼び出し側がログ・通知へ出す。 */
   warnings: string[];
@@ -77,6 +78,7 @@ export function parseSessionPresets(raw: unknown): ParsedSessionPresets {
   const presets: SessionPreset[] = [];
   const warnings: string[] = [];
   const seenNames = new Set<string>();
+  const invalidFields = new Map<string, string[]>();
 
   raw.forEach((rawEntry, index) => {
     if (typeof rawEntry !== 'object' || rawEntry === null || Array.isArray(rawEntry)) {
@@ -107,6 +109,10 @@ export function parseSessionPresets(raw: unknown): ParsedSessionPresets {
     }
 
     seenNames.add(name);
+    const invalid = ['model', 'effort', 'approvalMode', 'sandbox', 'workingDirectory'].filter(
+      (key) => entry[key] !== undefined && typeof entry[key] !== 'string',
+    );
+    if (invalid.length) invalidFields.set(name, invalid);
     presets.push({
       name,
       provider: rawProvider,
@@ -118,7 +124,7 @@ export function parseSessionPresets(raw: unknown): ParsedSessionPresets {
     });
   });
 
-  return { presets, warnings };
+  return invalidFields.size ? { presets, warnings, invalidFields } : { presets, warnings };
 }
 
 /**

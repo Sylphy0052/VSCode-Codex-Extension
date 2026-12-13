@@ -69,6 +69,12 @@ export function parseLaunchRequest(message: Record<string, unknown>): McLaunchRe
     prompt,
     worktree,
   };
+  if (
+    typeof message.previewRevision === 'string' &&
+    /^[a-f0-9]{64}$/u.test(message.previewRevision)
+  ) {
+    request.previewRevision = message.previewRevision;
+  }
   if (draft !== undefined && draft.trim() !== '') {
     request.draft = draft;
   }
@@ -76,6 +82,8 @@ export function parseLaunchRequest(message: Record<string, unknown>): McLaunchRe
 }
 
 export interface McLaunchDeps {
+  /** フォルダー準備中に設定が変わった場合、会話を開く前に止める。 */
+  beforeOpen?(): Promise<string | undefined>;
   git: GitCommandRunner;
   worktreeFs: WorktreeFileSystemPort;
   worktrees: WorktreeCreationQueue;
@@ -152,6 +160,14 @@ export async function launchMissionControlSession(
     }
     cwd = created.cwd;
   }
+  const changed = await deps.beforeOpen?.();
+  if (changed)
+    return {
+      ok: false,
+      error: request.worktree
+        ? changed + ' 作成済みのworktreeを選び直してください。' + cwd
+        : changed,
+    };
   const threadId =
     request.draft === undefined
       ? await deps.open(request.provider, cwd, request.prompt, settings)
