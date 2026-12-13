@@ -107,6 +107,7 @@ import { hasOlderTurns, logFromPage, mergeTurnPage, TURN_PAGE_SIZE, type TurnLog
 import type {
   McActivity,
   McApprovalDetail,
+  McAntigravitySession,
   McAttachment,
   McControlAction,
   McLaunchChoices,
@@ -191,9 +192,14 @@ function targetKey(target: McTarget | McPendingItem): string {
   return `${target.windowId}|${target.provider}|${target.threadId}`;
 }
 
-function pendingOnlySessions(pending: readonly McPendingItem[]): McPendingItem[] {
+function pendingOnlySessions(
+  pending: readonly McPendingItem[],
+  connected: readonly McAntigravitySession[] = [],
+): McPendingItem[] {
   const rows = new Map<string, McPendingItem>();
   for (const item of pending) {
+    if (item.conversationKey && connected.some((s) => s.conversationKey === item.conversationKey))
+      continue;
     if (!canControl(item) && !rows.has(targetKey(item))) {
       rows.set(targetKey(item), item);
     }
@@ -512,7 +518,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     });
   }, [channel, questionId, selectedItem?.conversationKey]);
   const selectedPending = selectedItem && canControl(selectedItem) ? selectedItem : undefined;
-  const filteredPendingOnly = useMemo(() => pendingOnlySessions(pending), [pending]);
+  const antigravity = filterSessions(snapshot?.antigravitySessions ?? [], repos, filter);
+  const filteredPendingOnly = useMemo(
+    () => pendingOnlySessions(pending, snapshot?.antigravitySessions),
+    [pending, snapshot?.antigravitySessions],
+  );
   const pendingOnlyRows =
     !filter.activity || filter.activity === 'approvalPending' ? filteredPendingOnly : [];
   const selectedResume = resumable.find((item) => resumeRowId(item) === selected);
@@ -1990,7 +2000,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             />
             <section class="section" aria-label="セッション一覧">
               <h2 class="pane-title">
-                セッション（{String(sessions.length + pendingOnlyRows.length)}）
+                セッション（{String(sessions.length + antigravity.length + pendingOnlyRows.length)}
+                ）
               </h2>
               <MarkBar count={marks.size} onOp={runLifecycle} onClear={() => setMarks(new Set())} />
               {pendingOnlyRows.map((target) => (
@@ -2013,8 +2024,32 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                   />
                 </div>
               ))}
-              {groups.length === 0 && pendingOnlyRows.length === 0 ? (
-                <EmptyGuide filtered={(snapshot.sessions ?? []).length > 0} />
+              {antigravity.map((session) => (
+                <div key={session.key} class="row session-row">
+                  <StatusIcon status={session.activity} label={ACTIVITY_LABELS[session.activity]} />
+                  <span class="row-title" title={session.threadId}>
+                    {session.title}{' '}
+                    {session.title.endsWith(session.threadId.slice(0, 8))
+                      ? ''
+                      : '· ' + session.threadId.slice(0, 8)}
+                  </span>
+                  <span class="row-sub" title={session.cwdFull}>
+                    {session.cwdLabel}
+                  </span>
+                  <SessionGitCounts session={session} />
+                  {session.conversationKey && (
+                    <PendingBadges
+                      session={session}
+                      pending={snapshot.pending}
+                      onSelectPending={selectPending}
+                    />
+                  )}
+                </div>
+              ))}
+              {groups.length === 0 && antigravity.length === 0 && pendingOnlyRows.length === 0 ? (
+                <EmptyGuide
+                  filtered={snapshot.sessions.length > 0 || !!snapshot.antigravitySessions?.length}
+                />
               ) : (
                 groups.map((group) => (
                   <div key={group.repo.key}>
@@ -2321,11 +2356,12 @@ function Rail(props: {
 }): JSX.Element {
   const { filter, onFilter } = props;
   const providers = PROVIDER_FILTERS;
-  const activityCounts = countByActivity(props.snapshot.sessions, props.repos, filter);
+  const allSessions = [...props.snapshot.sessions, ...(props.snapshot.antigravitySessions ?? [])];
+  const activityCounts = countByActivity(allSessions, props.repos, filter);
   activityCounts.approvalPending += props.pendingOnlyCount;
   const allPendingOnly = useMemo(
-    () => pendingOnlySessions(props.snapshot.pending),
-    [props.snapshot.pending],
+    () => pendingOnlySessions(props.snapshot.pending, props.snapshot.antigravitySessions),
+    [props.snapshot.pending, props.snapshot.antigravitySessions],
   );
   return (
     <nav
@@ -2341,7 +2377,7 @@ function Rail(props: {
         onClick={() => onFilter({ ...filter, repoKey: undefined })}
       >
         <span class="rail-label">すべて</span>
-        <span class="count">{String(props.snapshot.sessions.length + allPendingOnly.length)}</span>
+        <span class="count">{String(allSessions.length + allPendingOnly.length)}</span>
         {props.snapshot.pending.length > 0 ? (
           <span class="badge">{String(props.snapshot.pending.length)}</span>
         ) : null}
@@ -2539,7 +2575,7 @@ function EmptyGuide(props: { filtered: boolean }): JSX.Element {
   );
 }
 
-function SessionGitCounts({ session }: { session: McSession }): JSX.Element {
+function SessionGitCounts({ session }: { session: Pick<McSession, 'gitCounts'> }): JSX.Element {
   const [open, setOpen] = useState<'changes' | 'commits'>();
   const counts = session.gitCounts;
   if (!counts) return <span class="row-sub">Git情報を取得中…</span>;
@@ -2698,7 +2734,7 @@ function SessionRow(props: {
 }
 
 function PendingBadges(props: {
-  session: McSession | McPendingItem;
+  session: McSession | McAntigravitySession | McPendingItem;
   pending: readonly McPendingItem[];
   onSelectPending: (item: McPendingItem) => void;
 }): JSX.Element {
