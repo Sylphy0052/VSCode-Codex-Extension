@@ -33,7 +33,18 @@ Mission Controlで「新規セッション」を開き、プリセットを選�
 - 作成時の`models.currentModelId`は`gemini-4-neon-high`、`modes.currentModeId`は`default`だった。同じ応答の`configOptions`では`model`が8候補中の`gemini-4-neon`、`thought_level`が4候補中の`high`、`mode`が4候補中の`default`だった。モデルIDの末尾から推論の深さを推定していない。
 - [AntigravityのACP仕様](https://antigravity.google/docs/ide/extensions/acp/)にあるこの3項目は、[ACP v1のセッション作成時に返る設定](https://agentclientprotocol.com/protocol/v1/session-config-options)に含まれていた。承認方針とsandboxの実効値はこの3項目からは確認できない。[CLIの設定](https://antigravity.google/docs/cli/reference/)にある既定値も、環境やアカウントによって適用条件が変わる。
 
-プリセット選択時に会話は作らない。セッションを作らずに対象の実効値を取得でき、公開設定の拡張が承認された段階で再開する。
+### 会話を作らずに設定を照会できるか（S9・S10の再調査）
+
+実機のagy 1.5.30では、モデル、思考レベル、モード、承認方針、sandboxの5項目すべてで起動前の値を照会できなかった。2026年12月13日に確認した[Linux x64の公式配布情報](https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json)も1.5.30だった。[AntigravityのACP仕様](https://antigravity.google/docs/ide/extensions/acp/)と[更新履歴](https://antigravity.google/docs/changelog/)では、`session/options`に対応すると明記された別の版を確認できなかった。
+
+検証用バイナリを複製し、普段の環境から切り離したホームと空の作業フォルダーで`agy acp --disable-telemetry`を起動した。接続ごとに`initialize`だけを1回送った。クライアント名は`agent-sessions`、版は`1`、クライアント側の機能指定は空にした。
+
+- [ACP v1ドラフト](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#options-before-a-session-exists-unstable)で確認するのは`agentCapabilities.sessionCapabilities.options`。v1を要求すると、応答はv1で、`sessionCapabilities`には`resume`、`close`、`load`、`list`、`additionalDirectories`、`fork`の6件があった。
+- [ACP v2ドラフト](https://agentclientprotocol.com/protocol/v2/draft/session-config-options#options-before-a-session-exists-unstable)で確認するのは`capabilities.session.options`。v2を要求すると、サーバーはv1を選び、同じ6件を返した。
+
+両方とも`options`の通知がないため、仕様に従い`session/options`は送らなかった。`agentCapabilities._meta.antigravity.autoReview`の`true`から承認方針の実効値は推定していない。今回の調査では会話を作成せず、同一設定での実起動との照合は見送った。
+
+`initialize`で`options`を通知する版が利用可能になったら、同じ作業場所と設定で`session/options`の現在値と実起動時の応答を5項目ごとに照合する。候補一覧や前回の会話作成後の値で欠落を補わない。5項目を起動前に確認でき、公開設定の拡張が承認された段階で実装を再開する。
 
 ### 検証で分かった制約
 
