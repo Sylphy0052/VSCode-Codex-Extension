@@ -66,7 +66,7 @@ function parseStatus(stdout: string) {
 async function gitCounts(root: string, previous?: McGitCounts): Promise<McGitCounts> {
   const failed: McGitCounts = { checkedAt: Date.now(), upstreamState: 'failed' };
   try {
-    const args = ['status', '--porcelain=v2', '--renames', '-z', '-uall'];
+    const args = ['status', '--porcelain=v2', '--renames', '-z', '-uall', '--ignore-submodules=none'];
     let status = await git.run([...args, '--branch', '--ahead-behind'], root, options);
     // 履歴の照会だけが失敗した場合も、今回の変更ファイルは取得する。
     if (status.code !== 0) status = await git.run(args, root, options);
