@@ -1,9 +1,19 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { HtmlReports, configureHtmlReports, reportChat } from '../../src/htmlReport';
+import { applyEvent, initialChatState, normalizeItem } from '../../src/appserver/chatState';
+import { cleanReportText } from '../../src/htmlReportRedact';
+import {
+  HtmlReports,
+  beginConversationReport,
+  configureHtmlReports,
+  excludeReportMessage,
+  reportChat,
+  reportRun,
+  runReportId,
+} from '../../src/htmlReport';
 import { latestEvent, recordNotes, type ReportEvent } from '../../src/htmlReportRender';
 import { redactCredentials } from '../../src/secondOpinion/redact';
 
@@ -116,3 +126,171 @@ it('明記された判断・前提・制約・残課題を抽出し、追記後�
   ]);
   expect(notes.pending).toEqual([{ id: 'Q01', text: '残った指摘｜表示崩れ', refs: ['T01'] }]);
 });
+
+it.each([
+  ['区切りなしの見出し', '## パスワード\n\n"架空値1\n架空値2"'],
+  ['バッククォート', 'password: `架空値1\n架空値2`'],
+  ['同じ行の2つ目の欄', 'password: "架空値1", client_secret: "架空値2\n架空値3"'],
+  ['引用内の複合キー', "> DB_PASSWORD: '架空値1\r\n> 架空値2'"],
+  ['空白とタブの混在', '  password: |\n\t架空値1\n\n\t架空値2'],
+  ['字下げなしの段落', 'password:\n架空値1\npart: 架空値2\n架空値3'],
+  ['コード枠', 'パスワード：\n~~~\n架空値1\n架空値2\n~~~'],
+  ['折り返したCookie', 'Cookie: a=架空値1;\n b=架空値2'],
+  ['秘密鍵', '-----BEGIN PRIVATE KEY-----\n架空値1\n-----END PRIVATE KEY-----'],
+])('%sでは値の末尾まで伏せ、次の報告見出しを残す', (_, value) => {
+  const cleaned = cleanReportText(value + '\n  **残課題** 再確認');
+  expect(cleaned).not.toContain('架空値');
+  expect(cleaned).toContain('  **残課題** 再確認');
+});
+
+it('生成元を読めない間も保存待ちの依頼、回答、要約、工程の指摘は伏せておく', async () => {
+  const path = join(dir, 'run');
+  await mkdir(path);
+  await writeFile(join(path, 'source.json'), '破損');
+  const partialKey = '-----BEGIN RSA PRIVATE KEY-----\n架空値1\n架空値2';
+  await reports.update('run', {
+    events: [
+      {
+        ...event,
+        title: '依頼\nパスワード\n"架空値3\n架空値4"',
+        result: '回答\n' + partialKey,
+        runQuestions: [{ section: '残った指摘', value: '指摘\n' + partialKey }],
+      },
+    ],
+    summary: '要約\npassword: "架空値5\n架空値6',
+  });
+  const queued = (await readdir(path)).find((file) => file.startsWith('queued-'));
+  if (!queued) throw new Error('保存待ちのファイルがない');
+  const body = await readFile(join(path, queued), 'utf8');
+  expect(body).not.toContain('架空値');
+  for (const text of ['依頼', '回答', '指摘', '要約']) expect(body).toContain(text);
+});
+
+it('旧版の再生成で字下げされた値を伏せ、独立した見出しと後続の課題番号を維持する', async () => {
+  const path = join(dir, 'old');
+  await mkdir(path);
+  const result = 'password:<MASKED>\n\n    残課題｜架空値1\n  **残課題** 再確認';
+  await writeFile(
+    join(path, 'pending.json'),
+    JSON.stringify({
+      events: [
+        { ...event, id: 'chat:1', result, questionLines: [2, 3] },
+        { ...event, id: 'chat:2', result: '残課題｜再実行', questionLines: [0] },
+      ],
+      summary: result,
+      generation: 'a'.repeat(36),
+      previous: null,
+      prepared: '',
+    }),
+  );
+  for (let i = 0; i < 2; i++) {
+    await reports.update('old');
+    const body = await readFile(join(path, 'pending.json'), 'utf8');
+    expect(body).not.toContain('架空値');
+    const { events } = JSON.parse(body) as { events: ReportEvent[] };
+    expect(recordNotes(events).pending).toEqual([
+      { id: 'Q02', text: '残課題｜再確認', refs: ['chat:1'] },
+      { id: 'Q03', text: '残課題｜再実行', refs: ['chat:2'] },
+    ]);
+  }
+});
+
+it('旧版で未採番だった工程の指摘を既存番号の後に復元し、抜粋外の新規指摘も維持する', async () => {
+  configureHtmlReports(reports);
+  const id = runReportId('run');
+  const path = join(dir, id);
+  await mkdir(path);
+  const pending = join(path, 'pending.json');
+  const heading = '    残った指摘:\n      - ';
+  await writeFile(
+    pending,
+    JSON.stringify({
+      events: [
+        { ...event, id: 'old', result: heading + '復元', questionLines: [] },
+        { ...event, id: 'later', result: heading + '既存', questionLines: [1] },
+      ],
+      summary: '進捗',
+      generation: 'a'.repeat(36),
+      previous: null,
+      prepared: '',
+    }),
+  );
+  reportRun(
+    'run',
+    [
+      {
+        ...event,
+        id: 'new',
+        result: '長'.repeat(8000) + '\n' + heading + '新規',
+        runQuestions: [{ section: '残った指摘', value: '新規' }],
+      },
+    ],
+    '完了',
+  );
+  await reports.flush();
+  await reports.update(id);
+  const { events } = JSON.parse(await readFile(pending, 'utf8')) as { events: ReportEvent[] };
+  expect(events[2]?.result).not.toContain('新規');
+  const tasks = events.map((e, i) => ({ ...e, id: 'T' + String(i + 1) }));
+  expect(recordNotes(tasks, 'run').pending).toEqual([
+    { id: 'Q02', text: '残った指摘｜復元', refs: ['T1'] },
+    { id: 'Q01', text: '残った指摘｜既存', refs: ['T2'] },
+    { id: 'Q03', text: '残った指摘｜新規', refs: ['T3'] },
+  ]);
+});
+
+it.each([
+  ['リスト内のコード枠', '- 例\n  ~~~\n  解決済み｜Q01\n  ~~~'],
+  ['伏せ字で閉じ記号が消える例', '例は`開始\n解決済み｜Q01\npassword: 架空値`'],
+  ['抜粋で閉じ記号が消える例', '例は`開始\n解決済み｜Q01\n' + '長'.repeat(6000) + '`'],
+])('%sで課題を閉じず、同じ段落の例の外にある宣言で閉じる', async (_, example) => {
+  configureHtmlReports(reports);
+  const chat = { provider: 'codex', sessionId: 's', request: '依頼' };
+  reportChat({ ...chat, turnId: '1', response: '残課題｜確認' });
+  reportChat({ ...chat, turnId: '2', response: example });
+  const id = await reports.session('codex', 's');
+  async function notes() {
+    const body = await readFile(join(dir, id, 'pending.json'), 'utf8');
+    expect(body).not.toContain('架空値');
+    const { events } = JSON.parse(body) as { events: ReportEvent[] };
+    return recordNotes(events.map((e, i) => ({ ...e, id: 'T' + String(i + 1) })));
+  }
+  await reports.update(id);
+  expect((await notes()).pending).toEqual([{ id: 'Q01', text: '残課題｜確認', refs: ['T1'] }]);
+  reportChat({ ...chat, turnId: '3', response: '`例\nここまで`\n解決済み｜Q01' });
+  await reports.flush();
+  expect((await notes()).decisions).toEqual([
+    { id: 'Q01', text: '解決済み｜残課題｜確認', refs: ['T1', 'T3'] },
+  ]);
+});
+
+it.each([false, true])(
+  '通常タブと共通画面で同一IDの進捗を除外し最終回答だけを保存する（確定=%s）',
+  async (final) => {
+    configureHtmlReports(reports);
+    const report = beginConversationReport('codex', 's', '依頼');
+    if (!report) throw new Error('報告を開始できない');
+    const start = { type: 'agentMessage', id: 'a', text: '進捗', phase: 'commentary' };
+    const end = {
+      type: 'agentMessage',
+      id: 'a',
+      ...(final ? { text: '最終回答', phase: 'final_answer' } : { text: '途中経過' }),
+    };
+    const started = applyEvent(initialChatState, 'item/started', { item: start });
+    const completed = applyEvent(started, 'item/completed', { item: end });
+    expect(excludeReportMessage(started.items[0]!)).toBe(true);
+    expect(excludeReportMessage(completed.items[0]!)).toBe(!final);
+    report.setMessage(normalizeItem(start)!);
+    report.append('途中経過', 'a');
+    report.setMessage(normalizeItem(end, true)!);
+    report.complete('turn');
+    const id = await reports.session('codex', 's');
+    if (!final) {
+      expect(await readdir(dir)).not.toContain(id);
+      return;
+    }
+    const saved = await readFile(join(dir, id, 'pending.json'), 'utf8');
+    expect(saved).not.toMatch(/進捗|途中経過/u);
+    expect(JSON.parse(saved).events).toMatchObject([{ result: '最終回答' }]);
+  },
+);
