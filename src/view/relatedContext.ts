@@ -138,14 +138,16 @@ async function candidatesFor(
       const displayPath = relative.replace(/[\r\n]/gu, ' ');
       const label = formatSelectionHeader(displayPath, lines);
       const key = formatSelectionHeader(relative, lines);
+      // 末尾の改行だけが範囲外なら全行を含む。文字数制限で行の途中までの場合は除く。
+      const reachesEnd =
+        lines.endLine === document.lineCount ||
+        (lines.endLine + 1 === document.lineCount && document.lineAt(lines.endLine).range.isEmpty);
+      const allLines = start === 0 && snippet.length === end && reachesEnd;
+      const coverage = allLines ? '（全行）' : '';
       candidates.set(key, {
         label,
-        description: kind,
-        payload: buildSelectionPayload(
-          displayPath,
-          lines,
-          end > start + MAX_SNIPPET_CHARS ? `${snippet}…` : snippet,
-        ),
+        description: kind + coverage,
+        payload: `${label}${coverage}\n${snippet}${end > start + MAX_SNIPPET_CHARS ? '…' : ''}`,
         site,
       });
       // 定義の候補が上限に達しても、後続の同一ファイルの定義は参照検索に使う。
