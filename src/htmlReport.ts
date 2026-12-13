@@ -43,8 +43,9 @@ export const runReportId = (id: string) => hash('run:' + id);
 
 // 保存待ちのファイルに書く前と、旧版からの再生成時で同じ項目を伏せる。
 function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
-  const result = clean(event.result, Infinity, legacy);
-  const title = clean(event.title, Infinity, legacy);
+  const chat = event.id.startsWith('chat:');
+  const result = clean(event.result, chat ? 6000 : 8000, legacy);
+  const title = clean(event.title, chat ? (event.requestOmitted ? 80 : 1200) : 300, legacy);
   if (event.runQuestions) {
     const runQuestions = event.runQuestions.map(({ section, value }) => ({
       section,
@@ -52,8 +53,14 @@ function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
     }));
     return { ...event, title, result, runQuestions };
   }
-  const chat = event.id.startsWith('chat:');
-  const examples = chat ? (event.exampleLines ?? exampleLines(event.result)) : undefined;
+  const rows = result.split('\n');
+  const examples = chat
+    ? (event.exampleLines ?? exampleLines(event.result)).filter((i) => i < rows.length)
+    : undefined;
+  const original = event.result.replace(/\r\n?|\u2028|\u2029/gu, '\n').split('\n');
+  const incompleteLines = rows.flatMap((row, i) =>
+    row !== original[i]?.trimEnd() || row.endsWith('…（後略）') ? [i] : [],
+  );
   const lines = event.questionLines?.length
     ? event.questionLines
     : questionLines(result, chat ? 'chat' : 'run', examples);
@@ -62,7 +69,7 @@ function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
     title,
     result,
     questionLines: lines,
-    ...(examples && { exampleLines: examples }),
+    ...(examples && { exampleLines: examples, incompleteLines }),
   };
 }
 
@@ -423,7 +430,7 @@ export class HtmlReports {
               redactionVersion: 2,
               queuedAt: this.lastQueuedAt,
               events: change.events.map((event) => cleanEvent(event, false)),
-              summary: clean(change.summary),
+              summary: clean(change.summary, chat ? 500 : 4000),
             },
           });
           if (this.pending.length > 64) {
@@ -670,9 +677,6 @@ export function reportChat(input: {
   )
     return;
   const key = sessionKey(input.provider, input.sessionId);
-  const examples = exampleLines(input.response);
-  const result = clean(input.response, 6000);
-  const lineCount = result.split('\n').length;
   const includeRequest = active?.includeRequest() === true && !!input.request.trim();
   void active?.update(
     key,
@@ -680,14 +684,13 @@ export function reportChat(input: {
       events: [
         {
           id: 'chat:' + hash(key + input.turnId),
-          title: includeRequest ? clean(input.request, 1200) : clean(result, 80),
+          title: includeRequest ? input.request : input.response,
           requestOmitted: !includeRequest,
-          exampleLines: examples.filter((index) => index < lineCount),
-          result,
+          result: input.response,
           at: new Date().toISOString(),
         },
       ],
-      summary: clean(result, 500),
+      summary: input.response,
     },
     true,
   );
@@ -699,9 +702,7 @@ export function reportRun(runId: string, events: readonly ReportEvent[], summary
     events: events.map((e) => ({
       ...e,
       id: hash(e.id),
-      title: clean(e.title, 300),
-      result: clean(e.result, 8000),
     })),
-    summary: clean(summary, 4000),
+    summary,
   });
 }

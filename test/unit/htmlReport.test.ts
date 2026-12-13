@@ -394,3 +394,20 @@ it('未知の保存形式は未反映分も上書きしない', async () => {
   expect(await readFile(file, 'utf8')).toBe(content);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('保存待ち'));
 });
+
+it.each([
+  '> **Authorization:** Bearer\n> 架空値',
+  'password:\n架空値\nprefix-token\n架空値',
+  'password: "架空値\n架空値", client_secret:\n架空値',
+  'password: <MASKED>\n    架空値',
+  'password:\n一行目\n架空値 token:\n架空値',
+])('後続の欄と値の先頭を保護する（%s）', (input) => {
+  const result = cleanReportText(input + '\n\n判断｜次の節');
+  expect(result).not.toMatch(/架空値|prefix-token/u);
+  expect(result).toContain('判断｜次の節');
+});
+it('Tokenizerは見出しとして残し、代入と複合キーは伏せる', () => {
+  const body = '## Tokenizer\n残課題｜確認';
+  expect(cleanReportText(body)).toBe(body);
+  expect(cleanReportText('Tokenizer=架空値\n## CLIENT_SECRET\n架空値')).not.toContain('架空値');
+});

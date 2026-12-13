@@ -1,11 +1,14 @@
 import { CREDENTIAL_KEY_PATTERN, REDACTION_MARK, redactCredentials } from './secondOpinion/redact';
 
 // 認証方式だけで行が終わる場合は、方式までを見出しに含めて次行から値を探す。
-const authorization = /\b(?:proxy-)?authorization[ \t]*:(?:[ \t]*(?:Bearer|Basic|Token)[ \t]*$)?/;
+const authorization =
+  /\b(?:proxy-)?authorization[*_\x60]*[ \t]*[:：](?:[*_\x60 \t]*(?:Bearer|Basic|Token)[*_\x60 \t]*$)?/;
 
 // 代入・次行・表の見出し・複合キーで同じ判定を使う。
 const field = String.raw`(?:(?:(?<![a-z0-9])(?:set-cookie|cookie|passphrase)|(?<![a-z0-9_-])${CREDENTIAL_KEY_PATTERN.source})(?![a-z0-9])|パスワード|ログイン情報|秘密鍵|認証情報|APIキー|ログイン)["'*_\x60]*\s*(?:(?:[はが]\s*)?[:：=＝|｜]|[はが](?=\s*["'\x60]|[*_\x60\s]*$))`;
-const heading = String.raw`^[\s>#*_\x60+-]*(?:パスワード|秘密鍵|APIキー|(?:set-)?cookie|passphrase|(?<![a-z0-9_-])${CREDENTIAL_KEY_PATTERN.source})[*_\x60\s]*$`;
+// 代入のない見出しでは単語の途中のtoken（Tokenizerなど）を除く。
+const headingKey = String.raw`(?:[a-z0-9_-]+[-_])?(?:api[-_]?key|secret|token|password|passwd|pwd|access[-_]?key|client[-_]?secret|private[-_]?key|credentials?)(?:[-_][a-z0-9_-]+)?`;
+const heading = String.raw`^[\s>#*_\x60+-]*(?:パスワード|秘密鍵|APIキー|(?:set-)?cookie|passphrase|(?<![a-z0-9_-])${headingKey})[*_\x60\s]*$`;
 const label = new RegExp(`${authorization.source}|${field}|${heading}`, 'iu');
 
 // YAMLの二重引用符ではバックスラッシュ、単一引用符では引用符の重ね書きを読み飛ばす。
@@ -45,7 +48,7 @@ function openingQuote(value: string) {
 }
 
 // 引用符の開始と終了が別の行でも、閉じた後のキーを調べる。原文の字下げは変更しない。
-function quotedContinuations(lines: readonly string[]): Set<number> {
+function quotedContinuations(lines: string[]): Set<number> {
   const hidden = new Set<number>();
   let open: string | undefined;
   let expectValue = false;
@@ -67,6 +70,13 @@ function quotedContinuations(lines: readonly string[]): Set<number> {
       if (end < 0) continue;
       line = line.slice(end);
       open = undefined;
+      // 終了行に別の欄が続く場合、その欄は字下げ・段落判定にも渡す。
+      const next = label.exec(line);
+      if (next) {
+        lines[i] =
+          (raw.match(/^[\t >]*/u)?.[0] ?? '') + REDACTION_MARK + ' ' + line.slice(next.index);
+        hidden.delete(i);
+      }
     }
     for (const match of line.matchAll(labels)) {
       if (match[0].endsWith('|') && line.trimStart().startsWith('|')) continue;
@@ -124,7 +134,10 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     if (openingQuote(tail)) continue;
     const block = /^[|>][+\d-]*\s*(?:#.*)?$/u.test(tail);
     const masked = /^(?:<MASKED>|［認証情報を含む可能性があるため省略］)/u.test(tail);
-    if (masked && !legacy) continue;
+    // 入力に伏せ字があっても後続の字下げは保護する。
+    if (masked && legacy && !reportHeading.test(lines[i + 1] ?? '')) {
+      maskValueParagraph(i);
+    }
     const prefix = /^(?:[ \t]*>[ \t]?)+/u.exec(line)?.[0] ?? '';
     const indent = /^\s*/u.exec(line.slice(prefix.length))?.[0] ?? '';
     while (i + 1 < lines.length) {
@@ -148,14 +161,10 @@ function maskCredentialFields(value: string, legacy: boolean): string {
   function maskValueParagraph(start: number) {
     for (let j = start + 1; j < lines.length; j++) {
       const row = unquote(lines[j] ?? '');
-      if (
-        !row ||
-        label.test(row) ||
-        reportHeading.test(row) ||
-        /^(?:#{1,6}\s|`{3,}|~{3,})/u.test(row)
-      )
-        break;
+      if (!row || reportHeading.test(row) || /^(?:#{1,6}\s|`{3,}|~{3,})/u.test(row)) break;
       continuations.add(j);
+      // キーらしく見える値は先頭も伏せる。後続欄の走査には原文を残す。
+      if (label.test(row)) break;
     }
   }
 
@@ -187,7 +196,7 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     if (!match) continue;
     const last = lastLabel(line) ?? match;
     const end = match.index + match[0].length;
-    const hidden = i === hiddenLabel;
+    const hidden = i === hiddenLabel || continuations.has(i);
     lines[i] = (hidden ? '' : line.slice(0, end)) + REDACTION_MARK;
     if (!emptyField(line, last)) {
       if (/cookie/iu.test(match[0]) || /cookie/iu.test(last[0])) maskCookieContinuation(i);
@@ -209,13 +218,13 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     const fence = /^(`{3,}|~{3,})/u.exec(next)?.[1];
     // 次の行も資格情報欄なら、欄の前の値は残さず、続きも同じ規則で処理する。
     const nested = !fence && lastLabel(next);
-    if (nested && emptyField(next, nested)) {
+    if (nested && (emptyField(next, nested) || quoted.has(i + 2))) {
       hiddenLabel = i + 1;
       continue;
     }
     i++;
     lines[i] = '';
-    if (!fence && !nested && !quoted.has(i)) maskValueParagraph(i);
+    if (!fence && !quoted.has(i) && !openingQuote(next)) maskValueParagraph(i);
     if (!fence && /cookie/iu.test(nested ? nested[0] : last[0])) maskCookieContinuation(i);
     if (fence) {
       while (i + 1 < lines.length) {
