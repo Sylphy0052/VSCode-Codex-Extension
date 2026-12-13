@@ -74,3 +74,16 @@ it('同じ版の再依頼と追記後の古い候補を区別し、不正な候�
   expect(await html()).toContain('採用済み');
   expect(await html()).not.toContain('古い候補');
 });
+
+it('生成元だけの外部編集と送信待ちの控えの編集を検出する', async () => {
+  const job = await prepareFinish(dir);
+  await writeFile(join(job.folder, 'source.json'), '{}');
+  expect(await job.current()).toBe(false);
+  const file = join(dir, 'source.json');
+  const source = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...source, summary: '外部編集' }));
+  await expect(prepareFinish(dir)).rejects.toThrow('外部編集');
+  await expect(job.current()).rejects.toThrow('外部編集');
+  await reports.update('run');
+  expect(await readFile(join(dir, 'report.html'), 'utf8')).not.toContain('外部編集');
+});

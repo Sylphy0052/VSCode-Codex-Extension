@@ -29,6 +29,7 @@ interface Source extends Change {
   previous: string | null;
   generation: string;
   prepared: string;
+  content?: string;
   figures?: Figure[];
   acceptedFinish?: string;
 }
@@ -269,6 +270,9 @@ function readSource(text: string | undefined): Source | undefined {
     throw new ReportError('生成元の記録を読み取れません');
   if (source.figures !== undefined)
     source.figures = readFigures(JSON.stringify(source.figures), source.redactionVersion === 2);
+  if (source.redactionVersion === 2 && source.content !== finishContent(source)) {
+    throw new ReportError('生成元の外部編集を検出しました。元の記録に戻して再試行してください');
+  }
   return source;
 }
 
@@ -315,7 +319,20 @@ interface FinishRequest {
 }
 
 function finishContent(source: Source) {
-  return hash(JSON.stringify([source.events, source.summary, source.figures]));
+  return hash(
+    JSON.stringify([
+      source.generation,
+      source.events,
+      source.summary,
+      source.figures,
+      source.acceptedFinish,
+    ]),
+  );
+}
+
+// HTMLと生成元のどちらかだけが編集されたとき、控えに転記しない。
+function sourceStamp(source: Source) {
+  return '<!-- report-content ' + finishContent(source) + ' -->';
 }
 
 async function currentFinish(dir: string): Promise<FinishRequest | undefined> {
@@ -335,6 +352,7 @@ async function publishedReport(dir: string) {
     source.redactionVersion !== 2 ||
     !html ||
     hash(html) !== source.prepared ||
+    !html.endsWith(sourceStamp(source)) ||
     (await readdir(dir)).some((name) => name === 'pending.json' || queuedFile.test(name))
   ) {
     throw new ReportError(
@@ -346,6 +364,7 @@ async function publishedReport(dir: string) {
 
 // 手動の仕上げには公開済みの内容だけを渡す。依頼ごとに保存先を分ける。
 export async function prepareFinish(dir: string) {
+  if (!(await lstat(dir)).isDirectory()) throw new ReportError('保存先を確認できません');
   return withFileLock(
     join(dir, '.lock'),
     async () => {
@@ -360,12 +379,11 @@ export async function prepareFinish(dir: string) {
         content: finishContent(source),
       };
       await mkdir(folder, { mode: 0o700 });
+      const snapshot = JSON.stringify({ events: source.events, summary: source.summary });
+      const accepted = JSON.stringify(source.figures ?? []);
       await replace(join(folder, 'report.html'), html);
-      await replace(
-        join(folder, 'source.json'),
-        JSON.stringify({ events: source.events, summary: source.summary }),
-      );
-      await replace(join(folder, 'accepted.json'), JSON.stringify(source.figures ?? []));
+      await replace(join(folder, 'source.json'), snapshot);
+      await replace(join(folder, 'accepted.json'), accepted);
       await replace(join(dir, 'finish-request.json'), JSON.stringify(request));
       return {
         folder,
@@ -375,7 +393,11 @@ export async function prepareFinish(dir: string) {
             latest.generation === request.generation &&
             latest.prepared === request.prepared &&
             finishContent(latest) === request.content &&
-            (await currentFinish(dir))?.job === job
+            (await currentFinish(dir))?.job === job &&
+            (await lstat(folder)).isDirectory() &&
+            (await optionalFile(join(folder, 'source.json'))) === snapshot &&
+            (await optionalFile(join(folder, 'accepted.json'))) === accepted &&
+            (await optionalFile(join(folder, 'report.html'))) === html
           );
         },
       };
@@ -565,6 +587,14 @@ export class HtmlReports {
         '外部で編集されたreport.htmlを保持しました。変更を退避してから再試行してください',
       );
     }
+    const matching = pending?.prepared === previous ? pending : published;
+    if (
+      current !== undefined &&
+      matching?.redactionVersion === 2 &&
+      !current.endsWith(sourceStamp(matching))
+    ) {
+      throw new ReportError('生成元とHTMLが一致しません。外部編集を退避して再試行してください');
+    }
     const source =
       previous === null
         ? pending?.previous === null
@@ -627,6 +657,7 @@ export class HtmlReports {
     };
     // 前回のHTML置換後、生成元の確定前に終了していた場合。
     if (pending && previous === pending.prepared) await rename(staging, sourcePath);
+    next.content = finishContent(next);
     await replace(staging, JSON.stringify(next));
     await saved();
     const template = await optionalFile(join(this.skill, 'assets', 'report.src.html'));
@@ -655,7 +686,9 @@ export class HtmlReports {
     }
     let rendered: string;
     try {
-      rendered = renderReport(template, events, summary, next.figures ?? figures);
+      next.content = finishContent(next);
+      rendered =
+        renderReport(template, events, summary, next.figures ?? figures) + sourceStamp(next);
     } catch {
       throw new ReportError(
         'html-report-templateの雛形が非対応です。READMEの「HTML報告を自動更新する」で対応版を確認してください',
