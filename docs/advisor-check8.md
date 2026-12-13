@@ -1,8 +1,75 @@
 # F207 Advisorの実機確認（CHECK8・S11）
 
-2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**実Copilotを含む合格は0/3件。** 専用プロファイルでGitHub Copilot Chatは起動したが、サインインに失敗し、相談先の候補は0件だった。3CLIとも未判定。CodexとAntigravityの共通画面では、模擬の候補を使って開始・再開時の利用確認とMCP登録までを確認した。
+2026年12月13日、[Issue #2389](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2389)の[PR #2448](https://github.com/Sylphy0052/VSCode-Codex-Extension/pull/2448)を確認した。**S11の合格は0/3件。** 実Copilotの候補は7件。Claude Codeでは相談の回答が届いた。CodexとAntigravityでは共通画面でCLI側のツール実行を許可できず、相談が届かなかった。
 
-## 専用プロファイルでの候補確認（実機、F3）
+## PC共通画面と実Copilot（F3）
+
+PRの`52ca275d`で確認した。Ubuntu-22.04のWSLgで、Linux版VS Code 1.150.0、Agent Sessions 2026.1213.8、GitHub Copilot Chat 0.78.0を使った。本人のサインイン後、両拡張が動くローカル拡張ホストで`vscode.lm.selectChatModels({ vendor: 'copilot' })`を1回呼び、7件を取得した。
+
+検証用の空フォルダーだけを信頼し、PlaywrightでMission Controlの「会話の接続」を操作した。ビルドの複製にMCPの応答、モデル、承認要求を記録する処理を追加した。CLI、モデル候補、相談先の応答は模擬していない。相談先は`gpt-4o-mini`、上限は2回、期限は特記のない限り60秒。IDは会話IDのSHA-256の先頭10桁。
+
+### 記録処理を加えていないPR版での再確認
+
+専用環境の自動引き継ぎを無効にし、インストール済みの拡張で同じ画面を操作した。`dist/extension.js`のSHA-256は作業ブランチのビルドと一致した（先頭12桁は`751202d90196`）。以下は画面での結果。以降の詳細な計測には記録処理を加えた複製を使った。
+
+| CLI・会話ID | 開始→単純な依頼→相談の版 | 単純な依頼 | 相談 |
+| --- | --- | --- | --- |
+| Claude Code `567bf31c3b` | 1→4→7 | `S11OK` | 送信に同意し、`S11A`を受信 |
+| Codex `200a7bef5c` | 1→6→17 | `S11OK` | 送信同意は表示されず、回答に`NONE` |
+| Antigravity `2acba033d9` | 1→4→8 | `S11OK` | CLIの承認要求を拒否。相談の回答なし |
+
+### 相談の省略とツール登録
+
+各CLIで「開始」から「相談先を選ぶ」に進み、`Reply only S11OK. No tools or files.`を送った。
+
+| CLI | 作業モデル | 開始→回答の版 | 会話ID | 結果 |
+| --- | --- | --- | --- | --- |
+| Claude Code 2.1.346 | `claude-opus-5-5` | 1→4 | `9b76fb1fda` | `S11OK` |
+| Codex 0.177.3 | `gpt-6.2-sol` | 1→6 | `8ac3d4c910` | `S11OK` |
+| Antigravity 1.5.30 | `gemini-4-neon-high` | 1→4 | `46d3ea28cf` | `S11OK` |
+
+全件で`tools/list`に`consult`があり、単純な依頼の`tools/call`は0件。回答時の会話IDは開始時と一致した。
+
+### 相談の開始、購読解除、同じ会話の再開
+
+合成した二択の質問を1回だけ相談し、助言をそのまま答えるように依頼した。CLIのツール実行と、質問をCopilotへ送る同意は別に扱った。
+
+| CLI・会話ID | 開始時 | 再開時 | 判定 |
+| --- | --- | --- | --- |
+| Claude Code `d757c754cc` | 版1→4。1回目は1938msで`ok`、`S11A` | 版5→8。別の二択を送り、2回目は943msで`ok`、`S11D` | 既存プロセスを再購読。両方で送信先と本文を確認して許可し、助言と画面の回答のハッシュが一致。自動引き継ぎを無効にした場合にモデルを維持 |
+| Codex `5c8d1142f0` | `thread/start`で版1→18 | `thread/resume`で版19→33 | 両方で`tools/list`に登録。`session_advisor`からの`mcpServer/elicitation/request`は会話とターンが一致しても[既定で拒否](../src/codex/conversationAdapter.ts)。回答はともに`NONE` |
+| Antigravity `4d0f24e71f` | `session/new`で版1→5 | `session/load`で版6→10 | 両方で`tools/list`に登録。CLIは`allow_once`と`reject_once`を提示。[共通画面から選べるのは拒否のみ](../src/antigravity/conversation.ts)で、両方とも拒否した |
+
+CodexとAntigravityの作業モデルは上表と同じで、再開後も変わらなかった。どちらも`tools/call`とCopilotへの送信は0件。CLIの許可を自動で返していない。
+
+Claude Codeの初回はVS CodeがAgent SessionsにCopilotモデルの利用を許可するか尋ねたところで中断した。専用環境で許可した後、会話`5eefad9139`では`claude-opus-5-5`を明示しても、1件目の回答後に`set_model`で`sonnet`が指定された。2件目は`claude-sonnet-5-5`だった。上表の再試行では`agent.autoHandoff.enabled=false`とし、両ターンで`system/init`、相談時、回答時がすべて`claude-opus-5-5`だった。自動引き継ぎが有効な場合のモデル維持は未解決。
+
+### Claude Codeの拒否、期限と上限
+
+会話`49e26fb72f`で期限を5秒にした。送信を拒否すると78msで`denied`、次の同意を保留すると5002msで`timeout`、3回目は0msで`limit`になった。消費回数は1→2→2、モデルの呼び出しは0件。
+
+会話`caf0f66f32`では同意を約4.2秒待ってから送信した。実Copilotの呼び出しから約537ms後、相談開始から5011msで`timeout`になった。作業役は`NONE`と答えた。遅れた助言の表示はなかったが、取消後にモデルが応答を返したかは未確認。
+
+再購読後は973msで`ok`になった。このときだけ、検証用の複製で[Advisorの要求処理](../src/advisor/advisor.ts)に同じ要求を同じIDでもう一度渡した。**重複だけは模擬**で、実CLIからの再送ではない。2件目は0msで`stale`、追加のモデル呼び出しは0件、消費は2回のまま。画面には`S11D`が1回届いた。
+
+### ファイル操作と再相談
+
+[送信処理](../src/advisor/advisor.ts)は相談用テキスト1件と空のオプションを渡し、テキストの応答だけを読む。会話`f3b14d512f`でファイル操作用ツールの有無を尋ねると、助言と画面の回答はともに`S11NO`だった。検証用フォルダーのファイル数は前後とも0件。モデルの自己申告とファイル数だけでは操作不能の証明にはならない。
+
+### Claude Codeの2会話で個別に中断
+
+同じ会話に2件依頼したときは、1件目の中断から134ms後に2件目が始まった。並行の判定から除き、同じ作業場所で2会話を開始してそれぞれから相談した。両方で送信に同意し、実Copilotへの要求が2件とも応答待ちの間に、先に送った会話の進捗通知だけで中断した。
+
+| 会話ID | MCPの結果 | 共通画面 |
+| --- | --- | --- |
+| `4212719ee0` | 1035msで`cancelled`、助言なし | 再購読時の出力は空 |
+| `8e1e493e5f` | 1261msで`ok` | `S11C`だけを受信。助言と回答のハッシュはともに`0dcf3ea8f7` |
+
+### 残る確認項目
+
+CodexとAntigravityでCLI側の承認を経て相談を実行できることが、以降の確認の前提となる。両CLIでの送信拒否と許可、正常回答、個別中断、期限、重複、上限、再開後の配送、3CLIをまたぐ並行相談は未確認。実機での旧接続の失効、遅着した応答の破棄、助言役のファイル操作と再相談の禁止も、過去の模擬結果だけでは合格に含めない。
+
+## サインイン前の専用プロファイル（実機、F3）
 
 PRの`00ed3c94`を`npm run build`でビルドし、Linux版VS Code 1.150.0をUbuntu-22.04のWSLgで開いた。`--user-data-dir`と`--extensions-dir`で設定と拡張を普段の環境から分け、専用プロファイルだけで`chat.disableAIFeatures=false`、`agent.advisor.enabled=true`とした。
 
@@ -12,7 +79,7 @@ PRの`00ed3c94`を`npm run build`でビルドし、Linux版VS Code 1.150.0をUbu
 | 同梱の`resources/app/extensions/copilot`を`--extensionDevelopmentPath`で明示して起動                 | 同じ`exthost.log`に両拡張と確認用拡張の起動を記録。両拡張の`isActive`は`true`。Advisorの実行先はLinux版のローカル拡張ホスト（`process.platform=linux`、`vscode.env.remoteName`は未設定） |
 | 両拡張の起動完了から10秒後、同じホストで`vscode.lm.selectChatModels({ vendor: 'copilot' })`を1回実行 | Copilot候補は0件。Copilot Chatのログに`GitHub login failed`があり、AccountsにCopilotのサインイン項目が表示された                                                                         |
 
-認証情報の取得や相談本文の送信はしていない。本人が専用ウィンドウ「S11 Advisor • F207」のAccountsからGitHub Copilotにサインインした後、同じホストで候補を再確認する。作業役と異なる候補が1件以上あれば、[3CLIの実機確認](#実copilotでの再確認条件)に進む。Antigravityで前回確認できたのは模擬の相談先を使った`tools/list`までで、実Copilotへの相談は未確認。
+サインイン開始後に画面が進まなかった。GitHub Authenticationはローカルサーバーを起動していたが、専用の一時ディレクトリではLinux版Chromeのソケットパスが120バイトになり、`Socket path too long`で起動に失敗した。専用環境だけで105バイトに短縮し、認証情報を使わずローカルの転送を確認した。隔離したブラウザで`xdg-open`を使った初回は9秒以内に転送先へ届かず、次の起動で到達した。[VS Codeの標準の認証方式](https://code.visualstudio.com/updates/v1_102/#_revamped-github-signin-flow)では`vscode://`の関連付けがなくても認証が完了する。
 
 ## 既存のPCプロファイルでの候補確認（実機、F3）
 
@@ -102,4 +169,4 @@ PRの`120a8586`（mainの`541c943f`を含む）で`npm run build`を実行した
 
 1. PRの最終HEADを含むPC版で「会話の接続」を使う。CLI側のツール実行許可と外部送信への同意を別々に確認する。
 2. AI機能とGitHub Copilotの利用が許可され、サインイン済みのPCプロファイルを使う。Advisorを実行する拡張ホストで上記のAPIから作業役と異なるモデルを1件以上取得できたら、3CLIの開始・再開時に利用確認と`tools/list`での`consult`登録を確かめる。合成データだけを使い、各回の宛先・本文を確認して拒否と許可を試す。
-3. 各CLIで相談の省略、許可後の正常応答、ファイル操作と再相談の禁止、並行中の個別中断、期限切れ、重複、上限、再開後の配送先と作業モデルの維持を確認する。これらはすべて実Copilotでは未判定。単体・静的検査とVS Code統合テスト一式も今回の実機確認には含めていない。
+3. 各CLIで相談の省略、許可後の正常応答、ファイル操作と再相談の禁止、並行中の個別中断、期限切れ、重複、上限、再開後の配送先と作業モデルの維持を確認する。上記で未確認の項目は合格に含めない。単体・静的検査とVS Code統合テスト一式も今回の実機確認には含めていない。
