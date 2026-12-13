@@ -33,18 +33,26 @@ type Site = {
 
 type Candidate = vscode.QuickPickItem & { payload: string };
 
-async function lookup<T>(command: string, uri: vscode.Uri, position: vscode.Position) {
+async function lookup<T>(
+  command: string,
+  uri: vscode.Uri,
+  position: vscode.Position,
+  onFailure: () => void,
+): Promise<readonly T[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return (
-      (await Promise.race([
-        vscode.commands.executeCommand<readonly T[]>(command, uri, position),
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), LOOKUP_TIMEOUT_MS);
-        }),
-      ])) ?? []
-    );
+    const result = await Promise.race([
+      vscode.commands.executeCommand<readonly T[]>(command, uri, position),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS);
+      }),
+    ]);
+    if (result === null) {
+      onFailure();
+    }
+    return result ?? [];
   } catch {
+    onFailure();
     return [];
   } finally {
     clearTimeout(timer);
@@ -224,6 +232,10 @@ export async function chooseRelatedContext(
   emptyMessage?: string,
 ): Promise<readonly string[] | undefined> {
   const root = folder.uri.fsPath;
+  let lookupFailed = false;
+  const onLookupFailure = () => {
+    lookupFailed = true;
+  };
   let readFailed = false;
   const onReadError = (error: unknown) => {
     // 定義検索の直後に削除されたファイルだけは、従来どおり候補から外す。
@@ -243,6 +255,7 @@ export async function chooseRelatedContext(
     'vscode.executeDefinitionProvider',
     document.uri,
     position,
+    onLookupFailure,
   );
   const sites = locations.map((location): Site => {
     if ('targetUri' in location) {
@@ -264,7 +277,12 @@ export async function chooseRelatedContext(
   ];
   const references = await Promise.all(
     referenceSites.map((site) =>
-      lookup<vscode.Location>('vscode.executeReferenceProvider', site.uri, site.anchor),
+      lookup<vscode.Location>(
+        'vscode.executeReferenceProvider',
+        site.uri,
+        site.anchor,
+        onLookupFailure,
+      ),
     ),
   );
   const tests = await candidatesFor(
@@ -289,6 +307,11 @@ export async function chooseRelatedContext(
   if (!isCurrent()) {
     return undefined;
   }
+  if (lookupFailed) {
+    void vscode.window.showInformationMessage(
+      '定義または参照の検索を完了できませんでした。時間をおいて再試行してください。',
+    );
+  }
   if (readFailed) {
     void vscode.window.showInformationMessage(
       '一部の関連資料を読み込めませんでした。ファイルの状態と読み取り権限を確認してください。',
@@ -306,7 +329,7 @@ export async function chooseRelatedContext(
           title: `添付先: ${destination}`,
           placeHolder: '添付する行範囲を選択',
         });
-  if (selected?.length === 0 && !readFailed && emptyMessage && isCurrent()) {
+  if (selected?.length === 0 && !lookupFailed && !readFailed && emptyMessage && isCurrent()) {
     void vscode.window.showInformationMessage(emptyMessage);
   }
   return selected?.map((item) => item.payload);
