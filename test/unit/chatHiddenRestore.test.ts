@@ -242,3 +242,26 @@ it('Codexの検証失敗を下書きに追加した時点で保存する', () =>
     view.window.close();
   }
 });
+
+it('F046 最終応答と同文の質問だけを描画した場合はその質問へ移動する', () => {
+  const view = boot('codex');
+  try {
+    const item = { kind: 'agentMessage', text: '確認しますか？', turnId: 't' };
+    const items = [
+      { ...item, id: 'q', codexMessageKind: 'asyncQuestion' },
+      { ...item, id: 'a', codexMessageKind: 'finalAnswer' },
+    ];
+    view.deliver({ type: 'state', state: { ...state, items } });
+    const row = view.element('#log > :first-child');
+    let scrolled = false;
+    row.scrollIntoView = () => {
+      scrolled = true;
+    };
+    row.getClientRects = () => [new view.window.DOMRect()] as unknown as DOMRectList;
+    view.deliver({ type: 'showUnread', row: { kind: 'item', id: 'a' }, requestId: 1 });
+    expect(scrolled).toBe(true);
+    expect(view.posted).toContainEqual({ type: 'unreadShown', requestId: 1 });
+  } finally {
+    view.window.close();
+  }
+});

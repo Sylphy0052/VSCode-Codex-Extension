@@ -29,6 +29,16 @@ export function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+// 進捗と最終回答を分ける。接続先からメッセージIDが来ない場合にも使う。
+export function shouldResetReportStart(update: Fields): boolean {
+  return (
+    update.sessionUpdate === 'tool_call' ||
+    update.sessionUpdate === 'agent_thought_chunk' ||
+    (update.sessionUpdate === 'plan' &&
+      rows(update.entries).some((entry) => entry.status !== 'completed'))
+  );
+}
+
 export function executable() {
   const found = resolveExecutable('', 'agy', nodeLocatorDeps);
   if (found.ok && isAbsolute(found.path)) return found.path;
@@ -67,7 +77,20 @@ export class Acp {
   private readonly pending = new Map<number, (response: JsonRpcMessage) => void>();
   private sequence = 0;
   private closed = false;
-  private prompts = 0;
+  private readonly prompts = new Set<number>();
+
+  get running(): boolean {
+    return (
+      !this.closed &&
+      this.proc.exitCode === null &&
+      this.proc.signalCode === null &&
+      !this.proc.killed
+    );
+  }
+
+  get activeRequests(): string {
+    return [...this.prompts].join(',');
+  }
   private cancelTimer: NodeJS.Timeout | undefined;
   constructor(
     file: string,
@@ -130,14 +153,14 @@ export class Acp {
     if (this.closed) return Promise.reject(new Error('Antigravityに再接続してください。'));
     return new Promise((resolve, reject) => {
       const id = ++this.sequence;
-      if (method === 'session/prompt') this.prompts++;
+      if (method === 'session/prompt') this.prompts.add(id);
       const timer =
         method === 'session/prompt'
           ? undefined
           : setTimeout(() => this.close(method + 'がタイムアウトしました。'), 60000);
       this.pending.set(id, (msg) => {
         clearTimeout(timer);
-        if (method === 'session/prompt' && --this.prompts === 0) clearTimeout(this.cancelTimer);
+        if (this.prompts.delete(id) && !this.prompts.size) clearTimeout(this.cancelTimer);
         this.pending.delete(id);
         if (msg.error)
           reject(

@@ -13,7 +13,19 @@ import type {
   ConversationFeature,
   ConversationState,
 } from '../../provider/conversation';
+import type { SessionProvider } from '../../orchestrator/sessionBridge';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
+
+export interface McProviderHealth {
+  sourceId: SessionProvider;
+  officialUrl: string | undefined;
+  /** 直近の取得試行、最終成功、提供元での更新の各時刻（ミリ秒）。 */
+  fetchedAt?: number;
+  observedAt?: number;
+  updatedAt?: number;
+  incident?: 'none' | 'minor' | 'major' | 'critical' | 'maintenance';
+  fetchError?: 'auth' | 'http' | 'time' | 'format' | 'timeout' | 'network' | 'noSource' | 'stale';
+}
 
 export interface McChatUsageRow {
   kind: 'main' | 'aux';
@@ -549,9 +561,23 @@ export interface McLifecycleOutcome {
   error?: string | undefined;
 }
 
+export type McOpenMode = 'terminal' | 'history' | 'resume';
+export type McOpenResult =
+  | { kind: 'terminal' | 'resumable' }
+  | { kind: 'history'; text: string; status: 'ended' | 'unknown' }
+  | { kind: 'unknown'; error?: string };
+
+export interface McOpening {
+  windowId: string;
+  generation: number;
+  status: 'running' | 'ended' | 'unknown';
+  resumable: boolean;
+}
+
 /** 履歴の1件（Issue #2149の3）。archive済みを含む。 */
 export interface McHistoryItem {
-  provider: McProvider;
+  opening?: McOpening;
+  provider: SessionProvider;
   threadId: string;
   title: string;
   repoKey: string;
@@ -793,6 +819,7 @@ export interface McConversation extends ConversationState {
 }
 
 export interface McConversationView {
+  reveal?: boolean;
   type: 'conversations';
   version: number;
   seq: number;
@@ -863,6 +890,7 @@ export type McHostMessage =
       /** `lifecycle`の応答: 1件ごとの結果（Issue #2149の1）。確認で取りやめたら無い。 */
       outcomes?: McLifecycleOutcome[] | undefined;
       /** `history`の応答（Issue #2149の3）。 */
+      opened?: McOpenResult | undefined;
       history?: McHistoryItem[] | undefined;
       /** `history`の応答: 件数の上限で載せなかった古いセッションの数（Issue #2178）。 */
       historyOmitted?: number | undefined;
@@ -884,6 +912,7 @@ export type McHostMessage =
       paths?: string[] | undefined;
       /** `usageHistory`の応答（Issue #2176）。 */
       usageHistory?: McUsageHistory | undefined;
+      providerHealth?: McProviderHealth | undefined;
     }
   | {
       /** 詳細で選択中のセッションの直近のやり取り（ライブtail。Issue #2137の3）。 */
@@ -1017,6 +1046,14 @@ export type McWebviewMessage =
   /** 履歴の一覧を取り寄せる（Issue #2149の3）。絞り込みはwebviewで行う。 */
   | { type: 'history'; seq: number }
   /** 履歴の1件をこのウィンドウで開き直す。 */
+  | {
+      type: 'openSession';
+      seq: number;
+      windowId: string;
+      sessionId: string;
+      generation: number;
+      mode: McOpenMode;
+    }
   | { type: 'historyOpen'; seq: number; provider: McProvider; threadId: string }
   | { type: 'handoffLedger'; seq: number; query: McHandoffQuery }
   | { type: 'handoffOpen'; seq: number; name: string }
@@ -1075,5 +1112,11 @@ export type McWebviewMessage =
   | { type: 'saveFilter'; seq: number; name: string; filter: McFilterSpec }
   /** 保存した絞り込みを消す。 */
   | { type: 'deleteFilter'; seq: number; name: string }
+  | {
+      type: 'providerHealth';
+      seq: number;
+      sourceId: McProviderHealth['sourceId'];
+      refresh: boolean;
+    }
   /** 作業履歴から利用枠の推移を組ませる（Issue #2176）。応答は`reply`の`usageHistory`。 */
   | { type: 'usageHistory'; seq: number };

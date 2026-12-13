@@ -1,6 +1,8 @@
+import type { SessionEndpoint } from './sessionOpening';
 import { turnUsageRefFor } from '../provider/turnUsage';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
+import type { UnreadNotifications } from './unreadNotifications';
 import type { ApprovalDecision } from '../appserver/approvals';
 import type { ChatItem, ChatState, PendingApproval } from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
@@ -9,14 +11,13 @@ import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatCo
 import {
   readAnswererJudgeConfig,
   readChatEndSummaryConfig,
-  readHtmlReportIncludeRequest,
   readNotificationsConfig,
   readReflexEnabled,
   readSkillSelectConfig,
   setSkillConfirmBeforeSend,
   readSessionPurposeConfig,
 } from '../config';
-import { htmlReportEnabled, reportChat } from '../htmlReport';
+import { captureHtmlReportTurn, htmlReportEnabled, reportChat } from '../htmlReport';
 import type { HeadlessProvider } from '../loop/headlessCli';
 import { reflexJudgeDeps } from '../reflex/reflexJudge';
 import type { Logger } from '../log';
@@ -83,6 +84,8 @@ import {
  * 追加のラップ無しでそのまま代入できる。
  */
 export interface ChatSessionLike {
+  readonly processIdentity?: object | undefined;
+  readonly processEnded?: boolean;
   readonly threadId: string | undefined;
   getState(): ChatState;
   dispose(): void;
@@ -120,6 +123,7 @@ type SecondOpinionViewMessage =
  * 消したときにここへ移設したもの（元は両サブクラスがほぼ同文のJSDocを重複して持っていた）。
  */
 export interface BaseChatPanel {
+  notifyUnread?: ReturnType<UnreadNotifications['bind']> | undefined;
   /**
    * 今そのタブが開いているか。`undefined` はタブが閉じられている状態を表す。
    *
@@ -291,9 +295,12 @@ export interface BaseChatPanel {
    * 状態なので、セッションの活動状態（`handoffPending`）の判定材料としてここに持つ。
    */
   pendingHandoff?: PendingHandoffChoice | undefined;
+  /** 応答中に一度でもOFFになった場合は、ONに戻しても保存しない。 */
+  htmlReportTurn?: ReturnType<typeof captureHtmlReportTurn> | undefined;
   /** 自動返信の途中は最初の依頼のIDだけを保持し、最後の応答と組にする。 */
-  pendingHtmlReport?: { seq: number; requestId: string } | undefined;
-  handoffHtmlReport?: { prompt: string; request: string } | undefined;
+  pendingHtmlReport?:
+    { seq: number; requestId: string; turn: ReturnType<typeof captureHtmlReportTurn> } | undefined;
+  handoffHtmlReport?: string | undefined;
   closeHintTurnSeq?: number | undefined;
   refreshCloseHint?: (() => void) | undefined;
   ordinaryCloseHint?:
@@ -991,6 +998,7 @@ const MAX_LOCKED_INSTRUCTION_LENGTH = 2000;
 export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   implements vscode.Disposable
 {
+  unreadNotifications?: UnreadNotifications;
   protected readonly panels = new Map<string, TPanel>();
   /**
    * 統括ページから投げられた脇道の質問（Issue #1261）。
@@ -1097,6 +1105,38 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       });
     }
     return sessions;
+  }
+
+  onSessionEnded?: (endpoint: SessionEndpoint) => void;
+
+  private endpoint(entry: TPanel): SessionEndpoint | undefined {
+    const { session } = entry;
+    const threadId = session.threadId;
+    if (!threadId || entry.disposed || this.panels.get(threadId) !== entry) return;
+    const state = session.getState();
+    return {
+      provider: this.favoriteProvider,
+      threadId,
+      cwd: entry.cwd ?? '',
+      title: entry.title,
+      session,
+      process:
+        this.favoriteProvider === 'codex' && state.busy && !state.turnId
+          ? undefined
+          : session.processIdentity,
+      ended: session.processEnded === true,
+      request: state.turnId,
+      history: () =>
+        state.items
+          .filter((i) => i.kind === 'userMessage' || i.kind === 'agentMessage')
+          .map((i) => (i.kind === 'userMessage' ? '利用者' : '応答') + '\n' + i.text)
+          .join('\n\n'),
+      reveal: () => this.showPanel(entry, false),
+    };
+  }
+
+  sessionEndpoints(): SessionEndpoint[] {
+    return Array.from(this.panels.values()).flatMap((entry) => this.endpoint(entry) ?? []);
   }
 
   /**
@@ -1602,6 +1642,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    */
   protected attachPanel(entry: TPanel, panel: vscode.WebviewPanel): void {
     entry.panel = panel;
+    entry.notifyUnread = this.unreadNotifications?.bind(
+      panel,
+      this.favoriteProvider,
+      entry.cwd ?? 'workspace',
+      () => entry.session.threadId,
+    );
     trackChatPanel(panel);
     if (panel.visible) {
       entry.lastKnownViewColumn = panel.viewColumn;
@@ -1613,12 +1659,18 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const onMessage = panel.webview.onDidReceiveMessage((message: unknown) =>
       this.receiveWebviewMessage(entry, message),
     );
+    let wasVisible = panel.visible;
     const onViewState = panel.onDidChangeViewState(() => {
+      const becameVisible = !wasVisible && panel.visible;
+      wasVisible = panel.visible;
       if (panel.visible) {
         entry.lastKnownViewColumn = panel.viewColumn;
         this.flushPendingComposerText(entry);
-        // タブを表示したら返事待ちを既読にする（Issue #2171）
-        this.markReplyRead(entry);
+        // 通知から移動中は該当行の表示を待つ。通常のタブ切替は従来どおり。
+        if (becameVisible && !this.unreadNotifications?.moving(panel)) {
+          this.unreadNotifications?.clear(panel);
+          this.markReplyRead(entry);
+        }
       } else if (this.releasesHiddenWebview(entry)) {
         entry.webviewReady = false;
         entry.sentItems = undefined;
@@ -1629,6 +1681,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
     });
     const onDispose = panel.onDidDispose(() => {
+      entry.notifyUnread = undefined;
       entry.panel = undefined;
       if (entry.displayOnly === true) {
         // 預かっていた表示専用のタブ（Issue #1775）は、人が閉じたら預かりも終える
@@ -1866,10 +1919,21 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (!htmlReportEnabled()) return;
     const request = requests?.[0] ?? '';
     if (request.startsWith('[HTML報告の仕上げ]')) return;
-    destination.handoffHtmlReport = {
-      prompt: prompt.trim(),
-      request: readHtmlReportIncludeRequest() ? request : '',
-    };
+    // 過去の依頼を送った時点の設定は復元できない。引き継ぎ文の識別だけに使う。
+    destination.handoffHtmlReport = prompt.trim();
+  }
+
+  // 待機指示の送信は同期的に次の状態通知を発生させる。その前に終了分を切り離す。
+  protected trackHtmlReportTurn(entry: TPanel, state: ChatState, turnFinished: boolean) {
+    if (turnFinished) {
+      const turn = entry.htmlReportTurn;
+      entry.htmlReportTurn = undefined;
+      return turn;
+    }
+    if (state.busy || state.turnId !== undefined) entry.htmlReportTurn ??= captureHtmlReportTurn();
+    // turn/start失敗時は完了通知が来ない。開始済みのターンはidle通知では捨てない。
+    else entry.htmlReportTurn = undefined;
+    return entry.htmlReportTurn;
   }
 
   /** 成功を確定した応答だけを対象にする。履歴表示やidleへの遷移だけでは報告を作らない。 */
@@ -1877,6 +1941,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry: TPanel,
     turnFinished: boolean,
     isTaskManagedThread: (id: string) => boolean,
+    turn: BaseChatPanel['htmlReportTurn'],
   ): void {
     const pending = entry.pendingHtmlReport;
     if (!turnFinished && pending === undefined) return;
@@ -1898,6 +1963,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       state.turnFailed ||
       state.restore !== undefined ||
       !htmlReportEnabled() ||
+      turn?.enabled() === false ||
+      pending?.turn.enabled() === false ||
       isTaskManagedThread(sessionId)
     ) {
       entry.pendingHtmlReport = undefined;
@@ -1911,6 +1978,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
       entry.pendingHtmlReport = {
         seq,
+        // 開始時の設定が分からない場合は依頼文を残さない。
+        turn:
+          state.autoReply && pending
+            ? pending.turn
+            : (turn ?? { ...captureHtmlReportTurn(), includeRequest: () => false }),
         requestId: state.autoReply && pending !== undefined ? pending.requestId : user.id,
       };
     }
@@ -1931,10 +2003,9 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     // 申し送りの再掲や別セッションの連絡を人の指示として保存しない。
     const handoff = entry.handoffHtmlReport;
     entry.handoffHtmlReport = undefined;
-    const inherited = handoff && user.text.trim() === handoff.prompt;
-    const request = inherited
-      ? handoff.request
-      : screenRequestCandidates({ ...state, items: [user] }, [])[0];
+    const inherited = handoff !== undefined && user.text.trim() === handoff;
+    const request = inherited ? '' : screenRequestCandidates({ ...state, items: [user] }, [])[0];
+    if (request?.trimStart().startsWith('[HTML報告の仕上げ]')) return;
     if (!inherited && !request && (user.text.trim() || !user.images?.length)) return;
     const last = [...state.items]
       .reverse()
@@ -1947,7 +2018,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       provider: this.favoriteProvider,
       sessionId,
       turnId: last.turnId ?? last.id,
-      request: request ?? '',
+      request: candidate.turn.includeRequest() ? (request ?? '') : '',
       response,
     });
   }
@@ -2308,6 +2379,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         // 履歴の印は会話に属さない。`extension.ts`が要求元のウィンドウで済ませる
         return { ok: false, error: 'ピン留めは会話への操作として扱えません' };
       case 'markRead':
+        if (entry.panel) this.unreadNotifications?.clear(entry.panel, (row) => row.kind === 'item');
         this.markReplyRead(entry);
         return { ok: true };
       case 'rename':
@@ -2948,6 +3020,18 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    * 二度と判定し直さない（同じ要求で通知を重複させないため）。
    */
   protected notifyNewApprovals(entry: TPanel, state: ChatState): void {
+    if (entry.panel && entry.notifyUnread) {
+      this.unreadNotifications?.clear(entry.panel, (row) => {
+        if (row.kind === 'approval')
+          return !state.approvals.some((a) => String(a.requestId) === row.id);
+        if (row.kind === 'prompt')
+          return !state.prompts.some((p) => String(p.requestId) === row.id);
+        return false;
+      });
+      for (const prompt of state.prompts) {
+        entry.notifyUnread({ kind: 'prompt', id: String(prompt.requestId) });
+      }
+    }
     let firstNew: PendingApproval | undefined;
     for (const approval of state.approvals) {
       const key = String(approval.requestId);
@@ -2956,6 +3040,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
       entry.notifiedApprovalRequestIds.add(key);
       firstNew ??= approval;
+      entry.notifyUnread?.({ kind: 'approval', id: key });
       this.notifyApprovalPending(entry, approval);
     }
     // 音は1回だけ（issue #1242）。1ターンで複数の承認要求が同時に現れることがあり、
@@ -3119,6 +3204,26 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    * @param state ターンが確定した時点の会話の状態。音を鳴らすかの判定にだけ使う
    */
   protected notifyTurnComplete(entry: TPanel, state: ChatState): void {
+    const item = state.items.at(-1);
+    const seq = state.turnCompletionSeq;
+    // 中断時にも完了連番は進む。成功が確定したターンだけを移動先にする。
+    if (
+      state.successfulTurnSeq === seq &&
+      item &&
+      item.kind !== 'userMessage' &&
+      item.kind !== 'skillContext' &&
+      !entry.handoffKept
+    ) {
+      entry.notifyUnread?.(
+        { kind: 'item', id: item.id },
+        () => {
+          if (entry.session.getState().turnCompletionSeq === seq) {
+            this.markReplyRead(entry);
+          }
+        },
+        item.turnId ?? String(seq),
+      );
+    }
     // 音は通知（`agent.notifications.turnComplete`、既定オフ）とは別の設定で判定する
     // （issue #1242）。通知を出さずに音だけ鳴らしたい場合があるため、先に鳴らす。
     // ただしバックグラウンド実行だけが残る状態（会話画面の外周が黄枠、issue #905）では
@@ -3158,6 +3263,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   protected teardown(entry: TPanel): void {
     if (entry.disposed) {
       return;
+    }
+    if (this.onSessionEnded) {
+      const endpoint = this.endpoint(entry);
+      if (endpoint) this.onSessionEnded(endpoint);
     }
     entry.disposed = true;
     entry.ordinaryCloseHint?.abort.abort();

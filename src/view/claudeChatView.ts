@@ -4938,6 +4938,7 @@ export class ClaudeChatViewManager
     const turnFinished = entry.lastTurnCompletionSeq !== state.turnCompletionSeq;
     entry.lastTurnCompletionSeq = state.turnCompletionSeq;
     if (turnFinished || !state.busy) entry.advisor?.endTurn();
+    const reportTurn = this.trackHtmlReportTurn(entry, state, turnFinished);
     // 会話の区切りの追跡（Issue #2123）。次の指示を送る前に、終わったターンを確定させる
     this.trackConversation(entry, state);
     if (turnFinished && state.queued.length > 0) {
@@ -4990,7 +4991,7 @@ export class ClaudeChatViewManager
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
     this.maybeAutoReply(entry, state, turnFinished);
-    this.observeHtmlReport(entry, turnFinished, this.isTaskManagedThread);
+    this.observeHtmlReport(entry, turnFinished, this.isTaskManagedThread, reportTurn);
     this.observeOrdinaryCloseHint(
       entry,
       turnFinished,

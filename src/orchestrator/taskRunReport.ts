@@ -1,3 +1,4 @@
+import type { ReportEvent } from '../htmlReportRender';
 import { formatTaskResultDetailLines, tallyTaskRun } from './taskRunDigest';
 import {
   currentStage,
@@ -12,20 +13,17 @@ import {
 import { STAGE_LABELS } from './taskStagePrompts';
 import { sanitizeInlineText } from './untrustedText';
 
-interface ReportEvent {
-  id: string;
-  title: string;
-  result: string;
-  at: string;
-}
-
-function taskCompletion(task: OrchestratedTask): ReportEvent {
+function taskCompletion(task: OrchestratedTask, maxParallel: number): ReportEvent {
   const at = task.stages.mergeCleanup.completedAt ?? task.updatedAt;
   const result = [
     task.closedWithoutMerge === undefined
       ? 'タスク完了'
-      : `マージせず終了（${sanitizeInlineText(task.closedWithoutMerge.reason, 500)}）`,
+      : `判断｜マージせず終了（${sanitizeInlineText(task.closedWithoutMerge.reason, 500)}）`,
   ];
+  if (task.dependsOn?.length) {
+    result.push(`前提｜依存タスクは${sanitizeInlineText(task.dependsOn.join('、'), 500)}`);
+  }
+  result.push(`制約｜runの並列実行は最大${String(maxParallel)}件`);
   if (task.issueNumber !== undefined) result.push(`Issue #${String(task.issueNumber)}`);
   if (task.pullRequest !== undefined) result.push(`PR/MR #${String(task.pullRequest.number)}`);
   if (task.review === undefined) result.push('レビュー結果の記録なし');
@@ -49,7 +47,7 @@ export function buildTaskRunReport(
   for (const task of tasks) {
     const before = getTask(prev, task.taskId);
     if (before && before !== task && !isTaskDone(before) && isTaskDone(task)) {
-      events.push(taskCompletion(task));
+      events.push(taskCompletion(task, next.maxParallel));
     }
   }
   const finishedAt = next.finishedAt !== prev.finishedAt ? next.finishedAt : undefined;
@@ -78,5 +76,12 @@ export function buildTaskRunReport(
       at: finishedAt,
     });
   }
-  return { events, summary };
+  return {
+    events: events.map((event) => ({
+      ...event,
+      doneCount: tally.doneTaskCount,
+      runFinished: event.id.startsWith('run:'),
+    })),
+    summary,
+  };
 }

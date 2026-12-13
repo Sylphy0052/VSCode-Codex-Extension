@@ -1,3 +1,4 @@
+import type { SessionEndpoint } from './sessionOpening';
 import { randomUUID } from 'node:crypto';
 import { isSessionProvider } from '../orchestrator/sessionBridge';
 import {
@@ -13,11 +14,16 @@ import {
 } from '../provider/conversation';
 import type { McConversationView } from '../webview/missionControl/protocol';
 
+/** 通常タブを持たず、共通画面だけで開いている接続。 */
+export interface RegisteredConversation extends ConversationAdapter {
+  endpoint?(target: ConversationTarget): Omit<SessionEndpoint, 'reveal'> | undefined;
+}
+
 interface Entry {
   key: string;
   state: ConversationState;
   pending?: { id: string; feature: ConversationRequest['feature']; cancel(): void };
-  adapter: ConversationAdapter;
+  adapter: RegisteredConversation;
   reload: (target: ConversationTarget) => number;
 }
 
@@ -74,7 +80,31 @@ export class MissionControlConversations {
     private readonly warn: () => void,
   ) {}
 
-  register(state: ConversationState, adapter: ConversationAdapter, reload: Entry['reload']) {
+  onSessionEnded?: (endpoint: SessionEndpoint) => void;
+
+  private endpoint(entry: Entry): SessionEndpoint | undefined {
+    const live = entry.adapter.endpoint?.(entry.state.target);
+    if (!live) return;
+    return {
+      ...live,
+      reveal: () => {
+        // 購読済みなら選び直さない。切替時も開始・再開・送信は実行しない。
+        if (this.selected?.entry !== entry) {
+          this.leave(entry);
+          this.selected = { entry, output: '' };
+        }
+        // 再読込や購読解除で選択だけ残った場合も、復帰時点の発話を表示する。
+        if (!this.selected.subscription) this.selected.output = live.history();
+        this.publish(true);
+      },
+    };
+  }
+
+  sessionEndpoints(): SessionEndpoint[] {
+    return Array.from(this.entries.values()).flatMap((entry) => this.endpoint(entry) ?? []);
+  }
+
+  register(state: ConversationState, adapter: RegisteredConversation, reload: Entry['reload']) {
     if (
       !isSessionProvider(adapter.provider) ||
       adapter.provider !== state.target.provider ||
@@ -93,8 +123,11 @@ export class MissionControlConversations {
     return {
       // 開始応答を待つ間に、別行への移動と明示的な取消を接続側でも区別する。
       isPending: (requestId: string) => entry.pending?.id === requestId,
+      saveClosingSession: () => this.saveClosingSession(entry),
       dispose: () => {
         if (!this.entries.delete(key)) return;
+        const endpoint = this.endpoint(entry);
+        if (endpoint) this.onSessionEnded?.(endpoint);
         if (this.selected?.entry === entry) {
           this.leave();
           this.failure = failed;
@@ -118,16 +151,25 @@ export class MissionControlConversations {
       : undefined;
   }
 
+  reportTarget(): ConversationTarget | undefined {
+    const s = this.selected;
+    if (!s || s.entry.pending?.feature === 'start') return undefined;
+    return s.subscription || s.entry.adapter.capabilities.resume === 'supported'
+      ? s.entry.state.target
+      : undefined;
+  }
+
   reset(): void {
     this.leave();
     for (const entry of this.entries.values()) entry.pending?.cancel();
     this.seq = 0;
   }
 
-  publish(): void {
+  publish(reveal = false): void {
     const s = this.selected;
     this.post({
       type: 'conversations',
+      ...(reveal ? { reveal } : {}),
       version: ++this.version,
       seq: this.seq,
       entries: Array.from(this.entries.values(), ({ key, state, adapter }) => ({
@@ -192,8 +234,17 @@ export class MissionControlConversations {
     this.failure = undefined;
     this.completed = undefined;
     this.selected = undefined;
-    if (pending?.feature !== 'unsubscribe' && s?.subscription)
+    if (pending?.feature !== 'unsubscribe' && s?.subscription) {
+      this.saveClosingSession(s.entry);
       this.unsubscribe(s.entry.adapter, s.entry.state, s.subscription);
+    }
+  }
+
+  // Codexの報告待ちでは、購読解除時の控えをターン終了時に更新する。ACPは接続を保つ。
+  private saveClosingSession(entry: Entry): void {
+    if (entry.adapter.provider !== 'codex' || !this.entries.has(entry.key)) return;
+    const endpoint = this.endpoint(entry);
+    if (endpoint) this.onSessionEnded?.(endpoint);
   }
 
   private unsubscribe(
@@ -236,6 +287,7 @@ export class MissionControlConversations {
     this.failure = undefined;
     const pending = () => entry.pending?.id === request.requestId;
     const active = () => pending() && this.selected === s;
+    if (request.feature === 'unsubscribe') this.saveClosingSession(entry);
     const stopWaiting = () => {
       clearTimeout(timer);
       delete entry.pending;

@@ -120,6 +120,52 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     vi.useRealTimers();
   });
 
+  it('提供元ごとに最終確認時の状態と取得失敗を別の列に表示する（#2395）', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: snapshot([]) });
+    await tick();
+    window.document.querySelector<HTMLElement>('.mc-header-usage')?.click();
+    await tick();
+    const requests = posted.filter((m) => m.type === 'providerHealth');
+    expect(requests).toHaveLength(3);
+    for (const { seq, sourceId, refresh } of requests) {
+      expect(refresh).toBe(false);
+      const providerHealth =
+        sourceId === 'antigravity'
+          ? { sourceId, fetchError: 'noSource' }
+          : { sourceId, observedAt: 100, fetchedAt: 100, incident: 'none' };
+      deliver({ type: 'reply', seq, ok: true, providerHealth });
+    }
+    await tick();
+    const rows = [...window.document.querySelectorAll('.usage-detail tbody tr')];
+    const claude = rows.find((row) => row.textContent?.includes('Claude Code'));
+    expect(rows.some((row) => row.textContent?.includes('確認不能（公式情報源の登録なし）'))).toBe(
+      true,
+    );
+    const time = claude?.children[2]?.textContent;
+    expect(time).toBe(new Date(100).toLocaleString());
+    claude?.querySelector('button')?.click();
+    const request = posted.at(-1);
+    expect(request).toMatchObject({ type: 'providerHealth', sourceId: 'claude', refresh: true });
+    deliver({
+      type: 'reply',
+      seq: request?.seq,
+      ok: true,
+      providerHealth: {
+        sourceId: 'claude',
+        observedAt: 100,
+        fetchedAt: 200,
+        incident: 'none',
+        fetchError: 'network',
+      },
+    });
+    await tick();
+    expect(claude?.children[1]?.textContent).toBe('障害の報告なし');
+    expect(claude?.children[2]?.textContent).toBe(time);
+    expect(claude?.children[3]?.textContent).toBe('取得失敗（通信エラー）');
+  });
+
   it('処理別の利用量では実測0、部分欠測、旧版ウィンドウを区別する', async () => {
     const { window, deliver } = boot();
     await tick();
@@ -1013,6 +1059,56 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         .querySelector('.history-filter input[type=search]')
         ?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     };
+
+    it.each(['running', 'ended', 'unknown'])(
+      '端末の状態%sに応じて復帰、閲覧、再開を区別する',
+      async (status) => {
+        const { window, posted, deliver, request } = await openHistory();
+        const opening = {
+          windowId: 'window',
+          generation: 3,
+          status,
+          resumable: status !== 'running',
+        };
+        deliver({
+          type: 'reply',
+          seq: request?.seq,
+          ok: true,
+          history: [historyItem({ provider: 'antigravity', opening })],
+        });
+        await tick();
+        const doc = window.document;
+        expect(doc.body.textContent).toContain(
+          status === 'running' ? '復帰（Enter）' : '履歴を開く（Enter）',
+        );
+        expect(posted.some((m) => m.type === 'openSession')).toBe(false);
+        enter(window);
+        await tick();
+        const open = posted.find((m) => m.type === 'openSession');
+        expect(open).toMatchObject({
+          windowId: 'window',
+          sessionId: 't1',
+          generation: 3,
+          mode: status === 'running' ? 'terminal' : 'history',
+        });
+        deliver({
+          type: 'reply',
+          seq: open?.seq,
+          ok: true,
+          opened: { kind: 'history', status: 'ended', text: '記録した応答' },
+        });
+        await tick();
+        expect(doc.querySelector('pre')?.textContent).toContain('記録した応答');
+        expect(posted.some((m) => m.type === 'historyOpen' || m.mode === 'resume')).toBe(false);
+        if (status !== 'running') {
+          Array.from(doc.querySelectorAll('button'))
+            .find((b) => b.textContent === '再開')
+            ?.click();
+          await tick();
+          expect(posted.filter((m) => m.mode === 'resume')).toHaveLength(1);
+        }
+      },
+    );
 
     it('件数の上限で載せなかった古いセッションがあれば、その数と台帳の案内を出す', async () => {
       const { window, deliver, request } = await openHistory();
