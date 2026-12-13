@@ -80,3 +80,36 @@ npm test -- test/unit/{conversationOperations,sessionMessaging,sessionStore,clau
 4. [共有一覧の読み取り](../src/view/pendingItem.ts)では3形式とも2件中2件を取り込んだ（`replay.log`）。Antigravity形式の共有ファイルを使った実行回`3f17c202`の模擬でも、同じ会話ID・要求IDの2窓に各1件ずつ質問と承認が表示され、質問を除いた窓だけ承認1件になった（`final.log`）。
 
 CodexとAntigravityの実機では、回答前に両要求がそろう条件を確認できていない。両方が届く版または手順で、回答前後の行と要求IDを再確認するまで#2391をOpenで残す。
+
+### 同時保留の調査（F042-PROBE、#2477）
+
+Codex 0.177.3とAntigravity 1.5.30のどちらも、#2391の同時保留を再現できる条件は未確定。調査の基準はmainの`21ddd802`（拡張2026.1213.22）。調査用worktreeの`read-task.mjs F042-PROBE`（計画revision 21）と、mainに統合済みのBASE（#2382）を照合した。両CLIの版表示を確認し、実機結果は上記の拡張2026.1213.12で採取した記録を再集計した。
+
+| CLI・記録 | 質問の到着（UTC／要求ID） | 最初の応答（UTC／要求ID） | 承認の到着（UTC／要求ID） | 応答から承認まで |
+| --- | --- | --- | --- | --- |
+| Codex・`parallel.trace` | 05:35:07.965／`5feceb66f` | 05:35:26.337／`5feceb66f` | 05:35:26.361／`6b86b273f` | +24ms |
+| Antigravity・`final.trace` | 05:33:31.381／`6b86b273f` | 05:33:38.394／`6b86b273f` | 05:33:38.417／`d4735e3a2` | +23ms |
+
+時刻は2026-12-13の中継で記録したCLI出力の受信時刻と、CLI入力へ応答を転送する直前の時刻。各行は1接続の1ターン内で、要求と応答を匿名化したRPC IDで照合した。IDは接続をまたいで比較できない。元のトレースには会話IDがないため、会話の同一性は当時の検証用画面と、各接続で送信した単一の`turn/start`または`session/prompt`から確認した。両試行で、画面に渡す前のCLI出力ですでに質問→回答→承認の順だった。
+
+#### Codex 0.177.3
+
+前回は検証プロファイルで`gpt-5.6-luna`、`read-only`、承認ポリシー`untrusted`、承認者`user`を指定し、検証プロセスに`--enable default_mode_request_user_input`を付けた。質問のRPCには`isBlocking: false`があった。同版の`request_user_input`はDefaultモードでもハンドラー内で回答を待つ。ツール実行側のロックはハンドラーの完了まで保持され、排他のツールと重なる呼び出しは待機する。トレースにはモデルがコマンド呼び出しを生成した時刻がないため、今回の承認がこのロックで待たされたか、回答後にモデルがコマンドを選んだかは判別できない。[App Server仕様](https://learn.chatgpt.com/docs/app-server)、[質問ハンドラー](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/handlers/request_user_input.rs#L68-L90)、[ツール実行のロック](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/parallel.rs#L337-L412)
+
+`request_user_input_async`はモデルの対応ツール一覧に応じて公開され、同版のハンドラーは回答待ちのRPCを作らず、選択肢付きの`AgentMessage`を発行して戻る。既定モデルに非同期質問を依頼した前回の`async.trace`では承認だけが届いた。このツール名をプロンプトに含めても、#2391で必要な質問RPCを発行する手順は確保できていない。[ツールの公開条件](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/spec_plan.rs#L1548-L1573)、[非同期質問ハンドラー](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/tools/handlers/request_user_input_async.rs#L129-L146)
+
+拡張のstdio受信は個別のサーバー要求を非同期に処理する。アダプターは会話操作の処理中に届いた要求をその操作の完了まで保留することがある。有効なthread・turnに対して、質問と承認の応答待ちは別々に登録できる。[stdio受信](../src/appserver/connection.ts#L258)、[アダプター](../src/codex/conversationAdapter.ts#L601)、[応答待ちの登録](../src/appserver/chatSession.ts#L1043)
+
+#### Antigravity 1.5.30
+
+`agy acp`の初期化で`clientCapabilities.elicitation.form`を通知した接続に、`elicitation/create`が届いた。ACPの許可要求は`session/request_permission`で、該当ツールは許可が出るまで開始できない。公開仕様からは、別ツールのフォームを先に出せるか、フォーム回答待ちの間に別ツールの許可を求められるかは確定できない。前回のトレースに、同じターンで承認が質問より先に届いた例は見つからなかった。受信の順序は分かったが、モデルの呼び出し順とCLI内部の待ちを判別できる記録はない。[AntigravityのACP接続](https://antigravity.google/docs/ide/extensions/acp/)、[ACPのツール許可要求](https://agentclientprotocol.com/protocol/v1/tool-calls#requesting-permission)
+
+拡張のACP受信はフォームと許可要求を個別の非同期処理に渡す。同じセッションの有効なターンで、別の`toolCallId`、表示可能なフォーム、一回限りの拒否選択肢を持つ通常の許可要求なら、どちらが先でも要求ごとに応答待ちを登録できる。Mission Controlは両CLIから受けた質問と承認をIDごとに保持し、解決したIDを除く。受信から画面までの同時保留は上記の模擬結合で確認済み。[ACP受信と初期化](../src/antigravity/acp.ts#L135)、[アダプター](../src/antigravity/conversation.ts#L207)、[画面の要求一覧](../src/view/missionControlConversations.ts#L497)
+
+#### #2391の再開条件
+
+1. **Codex**。モデルと版を固定し、構造化質問が届く上記の検証プロファイルを出発点にする。公開仕様や実CLIの未加工の出力で、同一thread・turnの別IDの質問RPCとコマンド承認RPCを応答前に発行できるモデル・版・操作を確認した時点で再開する。非同期のメッセージが届いたときはRPCかどうかを照合する。
+2. **Antigravity**。フォーム対応を通知するACP接続と、無害なコマンドでも許可を求める検証環境を使う。前回の実効モデル・許可モードの値はトレースにないため、再開時に記録する。同一`sessionId`の1回の`session/prompt`で、選択式フォームと確認対象のコマンドを独立した操作として依頼できる版・操作を調べる。質問が先なら回答前に承認を、承認が先なら拒否前にフォームを待ち、先行要求が未解決の間に後続が届く証跡を得た時点で再開する。[許可の設定](https://antigravity.google/docs/permissions/)
+3. **PC版VS Codeでの判定**。固定版の拡張を専用プロファイルと空の作業場所で起動し、変更を伴わない選択式の質問とコマンド（例は`printf F042`）を新規の検証会話に依頼する。CLIの版、モデル、実効設定と、同じ時計で採った両要求の受信時刻・RPC ID・会話とターンの対応・最初の応答の送信時刻を控える。別IDの両要求を最初の応答より前に受信した場合に限り、会話行の質問1件・承認待ち1件を撮る。質問だけに回答して、同じ承認IDが1件残る画面を記録してから拒否する。公開する証跡には匿名化したID、時刻、メソッド、件数を残す。
+
+今回の実機証跡は前回の記録に限る。新たな実機試行、テスト、型チェック、lintは実施していない。同時保留は両CLIとも未観測で、#2391の未完了2通りは引き続き未合格。
