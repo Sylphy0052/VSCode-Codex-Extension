@@ -152,7 +152,12 @@ export function exampleLines(result: string): number[] {
   return [...excluded].sort((a, b) => a - b);
 }
 
-function* noteEntries(result: string, format: NoteFormat, savedExamples?: readonly number[]) {
+function* noteEntries(
+  result: string,
+  format: NoteFormat,
+  savedExamples?: readonly number[],
+  version1 = false,
+) {
   const legacy = format === 'legacy';
   let section = '';
   const examples = format === 'chat' ? new Set(savedExamples ?? exampleLines(result)) : undefined;
@@ -181,14 +186,16 @@ function* noteEntries(result: string, format: NoteFormat, savedExamples?: readon
     if (/^\s*(?:#{1,6}\s|\*\*[^*]+\*\*|---+$)/u.test(raw) || (!raw.trim() && hasBody)) {
       section = '';
     }
-    const line = raw
-      .trim()
-      .replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+/u, '')
-      .replace(/^\*\*([^*：:｜]+)([：:｜])\*\*\s*/u, '$1$2')
-      .replace(/^\*\*([^*：:｜]+)\*\*\s*(?=[：:｜]|$)/u, '$1')
-      .replace(/^\*\*([^*：:｜]+)\*\*\s+/u, '$1｜')
-      // 宣言全体の強調は外側だけを外し、値の中の ** は保持する。
-      .replace(/^\*\*([^*：:｜]+[：:｜].+)\*\*$/u, '$1');
+    const body = raw.trim().replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+/u, '');
+    // 版1までの宣言が当時どの課題に一致したかを、移行時だけ再現する。
+    const line = version1
+      ? body.replace(/^\*\*([^*]+)\*\*\s+(?![：:｜])/u, '$1｜').replaceAll('**', '')
+      : body
+          .replace(/^\*\*([^*：:｜]+)([：:｜])\*\*\s*/u, '$1$2')
+          .replace(/^\*\*([^*：:｜]+)\*\*\s*(?=[：:｜]|$)/u, '$1')
+          .replace(/^\*\*([^*：:｜]+)\*\*\s+/u, '$1｜')
+          // 宣言全体の強調は外側だけを外し、値の中の ** は保持する。
+          .replace(/^\*\*([^*：:｜]+[：:｜].+)\*\*$/u, '$1');
     const resolution = /^(?:解決済み?|解決|対応済み?)[：:｜]\s*(.+)$/u.exec(line)?.[1]?.trim();
     if (format === 'chat' && resolution) {
       section = '';
@@ -243,6 +250,7 @@ export function recordNotes(
   }[],
   format: 'chat' | 'run' = 'chat',
   onResolution?: (taskId: string, line: number, id: string) => void,
+  version1 = false,
 ) {
   const premises: Note[] = [];
   const constraints: Note[] = [];
@@ -268,7 +276,12 @@ export function recordNotes(
         refs: [task.id],
       });
     });
-    for (const { index, section, value } of noteEntries(task.result, format, task.exampleLines)) {
+    for (const { index, section, value } of noteEntries(
+      task.result,
+      format,
+      task.exampleLines,
+      version1,
+    )) {
       if (section === '解決') {
         const byId = /^Q\d+$/u.test(value);
         // 伏せ字で同じ文になった異なる課題は、番号を指定した場合だけ閉じる。

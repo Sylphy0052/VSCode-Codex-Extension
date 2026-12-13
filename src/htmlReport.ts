@@ -92,11 +92,23 @@ function restoreEvents(source: Source | undefined): ReportEvent[] {
   );
   const prior = new Map<string, NonNullable<ReportEvent['priorResolutions']>>();
   if (before[0]?.id.startsWith('chat:')) {
-    recordNotes(before, 'chat', (key, line, id) => {
+    // 版2で移行済みの宣言は、保存された制限に加えて旧版の曖昧さも確認する。
+    const capture = (key: string, line: number, id: string) => {
       const resolutions = prior.get(key) ?? [];
       resolutions.push({ line, id });
       prior.set(key, resolutions);
-    });
+    };
+    if (source.redactionVersion !== 2) {
+      recordNotes(before, 'chat', capture, true);
+    } else {
+      const migrated = before.filter((event) => event.priorResolutions);
+      if (migrated.length) recordNotes(migrated, 'chat', capture, true);
+      const checked = before.map((event) =>
+        event.priorResolutions ? { ...event, priorResolutions: prior.get(event.id) ?? [] } : event,
+      );
+      prior.clear();
+      recordNotes(checked, 'chat', capture);
+    }
   }
   let count = 0;
   const events = before.map((event) => {
