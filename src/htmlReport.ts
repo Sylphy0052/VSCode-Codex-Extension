@@ -29,6 +29,8 @@ interface Source extends Change {
   previous: string | null;
   generation: string;
   prepared: string;
+  figures?: Figure[];
+  acceptedFinish?: string;
 }
 
 interface Figure {
@@ -160,7 +162,7 @@ async function replace(path: string, text: string): Promise<void> {
   }
 }
 
-function readFigures(text: string | undefined): Figure[] {
+function readFigures(text: string | undefined, saved = false): Figure[] {
   if (text === undefined) return [];
   const value: unknown = JSON.parse(text);
   if (!Array.isArray(value)) throw new ReportError('finish.jsonは配列で指定してください');
@@ -175,8 +177,8 @@ function readFigures(text: string | undefined): Figure[] {
     )
       throw new ReportError('仕上げの見出しまたは説明がありません');
     const figure: Figure = {
-      title: clean(item.title, 200),
-      description: clean(item.description, 8000),
+      title: saved ? item.title : clean(item.title, 200),
+      description: saved ? item.description : clean(item.description, 8000),
     };
     if ('image' in item) {
       if (
@@ -265,6 +267,8 @@ function readSource(text: string | undefined): Source | undefined {
     !/^[0-9a-f-]{36}$/u.test(source.generation)
   )
     throw new ReportError('生成元の記録を読み取れません');
+  if (source.figures !== undefined)
+    source.figures = readFigures(JSON.stringify(source.figures), source.redactionVersion === 2);
   return source;
 }
 
@@ -303,11 +307,81 @@ async function readQueue(dir: string) {
   return { files, changes };
 }
 
-// 閲覧ファイルを削除した後、新しい報告に以前の図解を取り込まない。
-export async function finishName(dir: string): Promise<string> {
+interface FinishRequest {
+  job: string;
+  content: string;
+  generation: string;
+  prepared: string;
+}
+
+function finishContent(source: Source) {
+  return hash(JSON.stringify([source.events, source.summary, source.figures]));
+}
+
+async function currentFinish(dir: string): Promise<FinishRequest | undefined> {
+  const text = await optionalFile(join(dir, 'finish-request.json'));
+  if (!text) return;
+  const request = JSON.parse(text) as FinishRequest;
+  if (typeof request?.job !== 'string' || !/^finish-[a-f0-9-]{36}$/u.test(request.job))
+    throw new ReportError('仕上げの依頼を確認できません');
+  return request;
+}
+
+async function publishedReport(dir: string) {
   const source = readSource(await optionalFile(join(dir, 'source.json')));
-  if (!source) throw new ReportError('生成元がありません');
-  return 'finish-' + source.generation + '.json';
+  const html = await optionalFile(join(dir, 'report.html'));
+  if (
+    !source ||
+    source.redactionVersion !== 2 ||
+    !html ||
+    hash(html) !== source.prepared ||
+    (await readdir(dir)).some((name) => name === 'pending.json' || queuedFile.test(name))
+  ) {
+    throw new ReportError(
+      '報告の移行・更新が完了していません。外部編集がある場合は退避し、再試行してください',
+    );
+  }
+  return { source, html };
+}
+
+// 手動の仕上げには公開済みの内容だけを渡す。依頼ごとに保存先を分ける。
+export async function prepareFinish(dir: string) {
+  return withFileLock(
+    join(dir, '.lock'),
+    async () => {
+      if (!(await lstat(dir)).isDirectory()) throw new ReportError('保存先を確認できません');
+      const { source, html } = await publishedReport(dir);
+      const job = 'finish-' + randomUUID();
+      const folder = join(dir, job);
+      const request: FinishRequest = {
+        job,
+        generation: source.generation,
+        prepared: source.prepared,
+        content: finishContent(source),
+      };
+      await mkdir(folder, { mode: 0o700 });
+      await replace(join(folder, 'report.html'), html);
+      await replace(
+        join(folder, 'source.json'),
+        JSON.stringify({ events: source.events, summary: source.summary }),
+      );
+      await replace(join(folder, 'accepted.json'), JSON.stringify(source.figures ?? []));
+      await replace(join(dir, 'finish-request.json'), JSON.stringify(request));
+      return {
+        folder,
+        async current() {
+          const { source: latest } = await publishedReport(dir);
+          return (
+            latest.generation === request.generation &&
+            latest.prepared === request.prepared &&
+            finishContent(latest) === request.content &&
+            (await currentFinish(dir))?.job === job
+          );
+        },
+      };
+    },
+    { keepLiveOwner: true },
+  );
 }
 
 export class HtmlReports {
@@ -535,7 +609,15 @@ export class HtmlReports {
     }
     if (epoch !== this.epoch || !this.enabled()) return;
     const generation = source?.generation ?? randomUUID();
+    // 旧版の図は初回移行時だけ読み、以後は採用済みの内容を生成元と一緒に確定する。
+    const figures =
+      source?.figures ??
+      (source && source.redactionVersion !== 2
+        ? readFigures(await optionalFile(join(dir, 'finish-' + generation + '.json')))
+        : []);
     const next: Source = {
+      figures,
+      ...(source?.acceptedFinish && { acceptedFinish: source.acceptedFinish }),
       redactionVersion: 2,
       events,
       summary,
@@ -550,10 +632,30 @@ export class HtmlReports {
     const template = await optionalFile(join(this.skill, 'assets', 'report.src.html'));
     if (!template)
       throw new ReportError('CODEX_HOMEのskillsにhtml-report-templateを導入し、再試行してください');
-    const figures = readFigures(await optionalFile(join(dir, 'finish-' + generation + '.json')));
+    try {
+      const request = await currentFinish(dir);
+      if (request && request.job !== source?.acceptedFinish && request.generation === generation) {
+        const folder = join(dir, request.job);
+        if (!(await lstat(folder)).isDirectory())
+          throw new ReportError('仕上げの保存先を確認できません');
+        const candidate = await optionalFile(join(folder, 'finish.json'));
+        if (candidate !== undefined) {
+          if (added || request.prepared !== previous || finishContent(next) !== request.content) {
+            this.warn('仕上げ中に報告が変わりました。最新の報告で仕上げをやり直してください');
+          } else {
+            next.figures = readFigures(candidate);
+            next.acceptedFinish = request.job;
+          }
+        }
+      }
+    } catch {
+      this.warn(
+        '仕上げの候補を読み取れません。採用済みの図を保持しました。仕上げ用JSONを確認してください',
+      );
+    }
     let rendered: string;
     try {
-      rendered = renderReport(template, events, summary, figures);
+      rendered = renderReport(template, events, summary, next.figures ?? figures);
     } catch {
       throw new ReportError(
         'html-report-templateの雛形が非対応です。READMEの「HTML報告を自動更新する」で対応版を確認してください',
