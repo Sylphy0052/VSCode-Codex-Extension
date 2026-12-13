@@ -18,7 +18,12 @@ import {
   setSkillConfirmBeforeSend,
   readSessionPurposeConfig,
 } from '../config';
-import { captureHtmlReportTurn, htmlReportEnabled, reportChat } from '../htmlReport';
+import {
+  captureHtmlReportTurn,
+  excludeReportMessage,
+  htmlReportEnabled,
+  reportChat,
+} from '../htmlReport';
 import type { HeadlessProvider } from '../loop/headlessCli';
 import { reflexJudgeDeps } from '../reflex/reflexJudge';
 import type { Logger } from '../log';
@@ -1979,9 +1984,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const last = [...state.items]
       .reverse()
       .find((item) => item.kind === 'userMessage' || item.kind === 'agentMessage');
-    if (last?.kind !== 'agentMessage' || last.codexMessageKind === 'asyncQuestion') return;
+    if (last?.kind !== 'agentMessage' || excludeReportMessage(last)) return;
     // CodexのturnResultTextは途中の進捗報告も含む。確定した最後の本文だけを使う。
-    const response = (this.favoriteProvider === 'codex' ? last.text : state.turnResultText).trim();
+    const response = (
+      this.favoriteProvider === 'codex' ? last.text : state.turnResultText
+    ).trimEnd();
     if (!response || !state.turnResultText.trim() || endsWithUserQuestion(response)) return;
     reportChat({
       provider: this.favoriteProvider,
