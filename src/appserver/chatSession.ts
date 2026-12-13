@@ -181,6 +181,17 @@ export class ChatSession {
   /** ツール出力のセッション総量の上限（issue #1325）を受け持つ係。 */
   private readonly offload: OutputOffloadRunner | undefined;
 
+  private boundProcess: object | undefined;
+  get processEnded(): boolean {
+    return this.boundProcess !== undefined && this.boundProcess !== this.connection.processIdentity;
+  }
+
+  get processIdentity(): object | undefined {
+    return !this.state.restore && this.boundProcess === this.connection.processIdentity
+      ? this.boundProcess
+      : undefined;
+  }
+
   get threadId(): string | undefined {
     return this.state.threadId;
   }
@@ -225,8 +236,18 @@ export class ChatSession {
     config: CodexConfig,
     threadConfig?: Record<string, unknown>,
   ): Promise<string> {
+    return (await this.startWithHistoryMode(cwd, config, threadConfig)).threadId;
+  }
+
+  /** 共通画面では、初回送信前に購読を閉じる場合に備えて履歴形式も確認する。 */
+  async startWithHistoryMode(
+    cwd: string,
+    config: CodexConfig,
+    threadConfig?: Record<string, unknown>,
+  ): Promise<{ threadId: string; paginated: boolean }> {
     await this.connection.ensureStarted();
     const params: Record<string, unknown> = { cwd, ...threadSettingsParams(config, threadConfig) };
+    const process = this.connection.processIdentity;
     const response = await this.connection.request('thread/start', params);
     const threadId = readThreadId(response.result);
     if (threadId === undefined) {
@@ -238,6 +259,7 @@ export class ChatSession {
     // 載せない。effortは`thread/start`へ渡さず`turn/start`で毎ターン渡すため、応答の値は
     // config.tomlの既定値で、実際に使う値とは限らない
     const startedModel = readStartedModel(response.result);
+    this.boundProcess = process;
     this.update({
       ...this.state,
       threadId,
@@ -248,7 +270,8 @@ export class ChatSession {
         : { observedModel: { model: startedModel, source: 'threadStart' as const } }),
     });
     void this.loadAutoCompactLimit(threadId, cwd);
-    return threadId;
+    const { thread } = response.result as { thread: { historyMode?: unknown } };
+    return { threadId, paginated: thread.historyMode === 'paginated' };
   }
 
   /**
@@ -265,6 +288,8 @@ export class ChatSession {
       config?: CodexConfig | undefined;
       threadConfig?: Record<string, unknown> | undefined;
       permissionProfile?: string;
+      /** 共通画面でAdvisorを使うときに、再開先のIDと実際のモデルを照合する。 */
+      onResumed?: (id: string | undefined, model: string | undefined) => void;
     },
   ): Promise<void> {
     this.update({
@@ -297,7 +322,10 @@ export class ChatSession {
     if (settings?.permissionProfile !== undefined) {
       params['permissions'] = settings.permissionProfile;
     }
+    const process = this.connection.processIdentity;
     const response = await this.connection.request('thread/resume', params);
+    settings?.onResumed?.(readThreadId(response.result), readStartedModel(response.result));
+    this.boundProcess = process;
     this.applyThreadSnapshot(threadId, response.result);
     void this.loadAutoCompactLimit(threadId, cwd);
   }
@@ -438,6 +466,7 @@ export class ChatSession {
       items.length > 0
         ? items
         : sourceItems.filter((item) => item.kind === 'userMessage' || item.kind === 'agentMessage');
+    this.boundProcess = this.connection.processIdentity;
     this.applyThreadSnapshot(threadId, result, history);
     return threadId;
   }
@@ -547,25 +576,13 @@ export class ChatSession {
     this.update({ ...this.state, autoHandoffBackgroundWait: waiting });
   }
 
-  /**
-   * 発言を送る。モデル・effort・承認方針・サンドボックスはここで毎回渡す。
-   *
-   * `turn/start` の指定は「このターン以降」に効くため、会話の途中で権限を変えられる。
-   * 設定が空（CLIのconfig.tomlへ委譲）のときだけスレッド開始時の指定に任せる。
-   * Plan mode中は設定より優先して読み取り専用へ落とし、抜けたあとの最初のターンで
-   * 開始時の権限を送り直す。
-   */
-  async send(
+  private turnParams(
+    threadId: string,
     text: string,
     config: CodexConfig,
-    attachments: readonly Attachment[] = [],
+    attachments: readonly Attachment[],
     skill?: CodexSkillSelection,
-  ): Promise<void> {
-    const threadId = this.state.threadId;
-    if (threadId === undefined) {
-      throw new Error('スレッドが開始されていません');
-    }
-
+  ): Record<string, unknown> {
     const params: Record<string, unknown> = {
       threadId,
       input: buildCodexInput(text, attachments, skill),
@@ -612,6 +629,41 @@ export class ChatSession {
       }
       this.policyOverridden = this.state.planMode;
     }
+
+    return params;
+  }
+
+  /** 共通画面は中断先を確定するため、本文の受領通知だけでは成功にしない。 */
+  async startConversationTurn(text: string, config: CodexConfig): Promise<string> {
+    const threadId = this.threadId;
+    if (!threadId) throw new Error('スレッドが開始されていません');
+    const params = this.turnParams(threadId, text, config, []);
+    const { result } = await this.connection.request('turn/start', params);
+    const turn = (result as { turn?: { id?: unknown } } | undefined)?.turn;
+    if (typeof turn?.id !== 'string' || !turn.id) throw new Error('ターンIDがありません');
+    return turn.id;
+  }
+
+  /**
+   * 発言を送る。モデル・effort・承認方針・サンドボックスはここで毎回渡す。
+   *
+   * `turn/start` の指定は「このターン以降」に効くため、会話の途中で権限を変えられる。
+   * 設定が空（CLIのconfig.tomlへ委譲）のときだけスレッド開始時の指定に任せる。
+   * Plan mode中は設定より優先して読み取り専用へ落とし、抜けたあとの最初のターンで
+   * 開始時の権限を送り直す。
+   */
+  async send(
+    text: string,
+    config: CodexConfig,
+    attachments: readonly Attachment[] = [],
+    skill?: CodexSkillSelection,
+  ): Promise<void> {
+    const threadId = this.state.threadId;
+    if (threadId === undefined) {
+      throw new Error('スレッドが開始されていません');
+    }
+
+    const params = this.turnParams(threadId, text, config, attachments, skill);
 
     // RPC応答が失われても、このスレッドに同じ本文と画像が現れればCLIの受理を確認できる。
     let confirmReceipt: (() => void) | undefined;

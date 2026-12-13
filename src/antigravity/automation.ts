@@ -17,7 +17,7 @@ import {
   offersInsteadOfAutoHandoff,
 } from '../view/handoff';
 import { clipMiddle } from '../view/handoffDigest';
-import { record, str, type Acp, type Fields } from './acp';
+import { shouldResetReportStart, record, rows, str, type Acp, type Fields } from './acp';
 import type { Event, State } from './protocol';
 
 export async function restoreHandoffSettings(
@@ -53,11 +53,14 @@ export class Automation {
   readonly loop: LoopController;
   private remaining: number | undefined;
   private answer = '';
+  private reportStart = 0;
+  private messageId = '';
   private request = '';
   private readonly history: string[] = [];
   private interrupted = false;
   private lastHandoffBlock: string | undefined;
   private queueSafe = false;
+  private unfinishedPlan = false;
   private sequence = 0;
   private readonly commandEvidenceItems = new Map<string, ChatItem>();
   private handoffRevision = 0;
@@ -97,6 +100,12 @@ export class Automation {
     });
   }
 
+  recentHistory(): string {
+    return [...this.history, this.request && '利用者\n' + this.request + '\n応答\n' + this.answer]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
   private remember() {
     if (!this.request) return;
     this.lastHandoffBlock = extractHandoffPrompt(this.answer.trim());
@@ -123,10 +132,25 @@ export class Automation {
     this.commandEvidenceItems.clear();
     this.request = text;
     this.answer = '';
+    this.reportStart = 0;
+    this.messageId = '';
     this.interrupted = automatic;
     this.queueSafe = true;
     if (this.loop.running)
       this.loop.observe({ ...initialChatState, busy: true, turnCompletionSeq: this.sequence });
+  }
+
+  // ループと引き継ぎには従来の全文を渡し、報告だけを最後の本文に絞る。
+  get reportAnswer() {
+    return this.answer.slice(this.reportStart).trim();
+  }
+
+  get currentAnswer() {
+    return this.answer.trim();
+  }
+
+  get hasUnfinishedPlan() {
+    return this.unfinishedPlan;
   }
 
   get canSendQueued() {
@@ -157,6 +181,10 @@ export class Automation {
       this.request += str(record(u.content).text);
     }
     if (!active && !replay) return;
+    // ACPのplanは最新の全項目。次のターンでも完了・取り消しの通知まで維持する。
+    if (u.sessionUpdate === 'plan') {
+      this.unfinishedPlan = rows(u.entries).some((entry) => entry.status !== 'completed');
+    }
     if (
       active &&
       !replay &&
@@ -187,7 +215,13 @@ export class Automation {
           this.commandEvidenceItems.delete(this.commandEvidenceItems.keys().next().value!);
       }
     }
-    if (u.sessionUpdate === 'agent_message_chunk') this.answer += str(record(u.content).text);
+    if (shouldResetReportStart(u)) this.reportStart = this.answer.length;
+    if (u.sessionUpdate === 'agent_message_chunk') {
+      const id = str(u.messageId);
+      if (id && id !== this.messageId) this.reportStart = this.answer.length;
+      this.messageId = id || this.messageId;
+      this.answer += str(record(u.content).text);
+    }
     if (
       active &&
       (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') &&
@@ -204,7 +238,7 @@ export class Automation {
       this.loop.stop('failed');
       return;
     }
-    const answer = this.answer.trim();
+    const answer = this.currentAnswer;
     this.remember();
     if (!answer || endsWithUserQuestion(answer)) this.queueSafe = false;
     if (this.loop.running) {

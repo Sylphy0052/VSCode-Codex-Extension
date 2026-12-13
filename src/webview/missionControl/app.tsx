@@ -17,6 +17,7 @@ import {
   ReviewSection,
   SideQuestionForm,
 } from './extras';
+import { GitPanel } from './gitPanel';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
 import { ConversationControls } from './conversationControls';
@@ -631,8 +632,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const watchTarget = tab === 'sessions' ? detailTarget : undefined;
   const watchKey = watchTarget === undefined ? undefined : targetKey(watchTarget);
   const watchingSessionDetail = watchTarget !== undefined && selectedSession !== undefined;
-  useEffect(() => {
-    bridge.watch(watchTarget, watchingSessionDetail);
+  useLayoutEffect(() => {
+    if (snapshot) bridge.watch(watchTarget, watchingSessionDetail);
   }, [watchKey, watchingSessionDetail]);
   useEffect(() => {
     const off = bridge.onLiveTurns((live) => {
@@ -1800,7 +1801,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               </button>
             </div>
             <section class="section" aria-label="Inbox">
-              <ConversationControls channel={bridge.conversations} />
+              <ConversationControls bridge={bridge} />
               <h2 class="pane-title">
                 Inbox（{String(pending.length + resumable.length)}）
                 {pending.length > 0 ? (
@@ -1951,6 +1952,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       {helpOpen ? <HelpOverlay onClose={() => setHelpOpen(false)} /> : null}
       {usageOpen ? (
         <UsageDialog
+          bridge={bridge}
           sessions={snapshot.sessions}
           usage={snapshot.usage}
           chatUsage={snapshot.chatUsage}
@@ -2041,6 +2043,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           onOpened={(message, item, query) => {
             setHistoryOpen(false);
             setToast(message);
+            if (item.provider === 'antigravity') return;
             setHistoryFocus({
               provider: item.provider,
               threadId: item.threadId,
@@ -2277,7 +2280,7 @@ function EmptyGuide(props: { filtered: boolean }): JSX.Element {
   }
   const steps: ReadonlyArray<[McKeyCommand['kind'], string]> = [
     ['newSession', '新しいセッションを始める'],
-    ['history', '履歴から会話を再開する'],
+    ['history', '会話に復帰する・履歴を開く・再開する'],
     ['issues', 'roadmap・Issueから起動する'],
     ['help', 'キー操作の一覧を見る'],
   ];
@@ -2695,6 +2698,9 @@ function SessionDetail(props: {
             ))}
           </div>
         </div>
+      )}
+      {session.isCurrentWindow && (
+        <GitPanel key={session.key} session={session} bridge={props.bridge} />
       )}
       <ReviewList session={session} bridge={props.bridge} onToast={props.onToast} />
       <SessionSettingsPanel session={session} bridge={props.bridge} onToast={props.onToast} />

@@ -1,14 +1,25 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { RECAP_INSTRUCTION } from '../../src/appserver/chatSession';
 import type { ExtensionContext } from 'vscode';
+import { SessionOpenings } from '../../src/view/sessionOpening';
 import { AntigravityChats } from '../../src/antigravity/chat';
 
 const bridge = vi.hoisted(() => ({
   warning: vi.fn(),
+  link: vi.fn(),
+  report: vi.fn(),
   receive: vi.fn<(message: unknown) => void>(),
   postMessage: vi.fn(),
   request: vi.fn(),
+  reveal: vi.fn(),
+  close: vi.fn<() => void>(),
   update: vi.fn<(message: unknown) => void>(),
+}));
+
+vi.mock('../../src/htmlReport', () => ({
+  captureHtmlReportTurn: () => ({ enabled: () => true, includeRequest: () => true }),
+  linkReportSession: bridge.link,
+  reportChat: bridge.report,
 }));
 
 vi.mock('vscode', () => ({
@@ -23,10 +34,12 @@ vi.mock('vscode', () => ({
   Uri: { joinPath: () => ({ fsPath: '' }) },
   window: {
     showWarningMessage: bridge.warning,
+    showInformationMessage: async () => '引き継ぐ',
     registerWebviewPanelSerializer: vi.fn(),
     createWebviewPanel: () => ({
       onDidChangeViewState: vi.fn(),
-      onDidDispose: vi.fn(),
+      reveal: bridge.reveal,
+      onDidDispose: (handler: () => void) => bridge.close.mockImplementation(handler),
       webview: {
         onDidReceiveMessage: (handler: (message: unknown) => void) =>
           bridge.receive.mockImplementation(handler),
@@ -52,6 +65,7 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
   executable: () => 'agy',
   cliModels: async () => new Map([['m', 'Model']]),
   Acp: class {
+    running = true;
     constructor(_file: string, _cwd: string, events: { update: (message: unknown) => void }) {
       bridge.update.mockImplementation(events.update);
     }
@@ -87,6 +101,39 @@ beforeEach(async () => {
   await vi.waitFor(() =>
     expect(bridge.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'state' })),
   );
+});
+
+it('ACPに連続復帰し、画面を開き直しても送信を繰り返さず終了後に応答を読める', async () => {
+  const sessions = new SessionOpenings(
+    'w',
+    () => manager.sessionEndpoints(),
+    async () => '',
+    vi.fn(),
+  );
+  manager.onSessionEnded = sessions.ended;
+  bridge.receive({ type: 'send', text: '質問', model: 'm', mode: '' });
+  bridge.update({
+    sessionId: 's',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回答' } },
+  });
+  for (let i = 0; i < 2; i++) {
+    bridge.receive({ type: 'ready' });
+    const { generation } = sessions.list([])[0]!.opening!;
+    expect(await sessions.openSession('w', 's', generation, 'terminal')).toEqual({
+      kind: 'terminal',
+    });
+  }
+  bridge.close();
+  const { generation } = sessions.list([])[0]!.opening!;
+  expect(await sessions.openSession('w', 's', generation, 'history')).toMatchObject({
+    kind: 'history',
+    text: expect.stringContaining('回答'),
+  });
+  expect(bridge.reveal).toHaveBeenCalledTimes(2);
+  expect(bridge.request.mock.calls.map(([method]) => method)).toEqual([
+    'session/new',
+    'session/prompt',
+  ]);
 });
 
 it.each(['/compact', '!command', '#file'])('コマンドや参照の入力%sは変更しない', (text) => {
@@ -164,4 +211,59 @@ it('連携を選んだ会話だけを登録し、受信拒否・タブ終了で�
   expect(dispose).toHaveBeenCalledOnce();
   expect(manager.messagingSessions('w')).toEqual([]);
   expect((await manager.receiveMessage(id, '質問')).ok).toBe(false);
+});
+
+function answer(sessionId: string, text: string) {
+  bridge.update({
+    sessionId,
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+  });
+}
+
+it('手動引き継ぎ先の最初の回答は同じ報告に残し、引き継ぎ文は保存しない', async () => {
+  bridge.receive({ type: 'send', text: '依頼', model: 'm', mode: '' });
+  answer('s', '引き継ぎ前の回答');
+  await vi.waitFor(() => expect(bridge.report).toHaveBeenCalledOnce());
+  bridge.request
+    .mockResolvedValueOnce({
+      sessionId: 'next',
+      models: { currentModelId: 'm', availableModels: [{ modelId: 'm' }] },
+    })
+    .mockImplementationOnce(() => {
+      answer('next', '引き継ぎ後の回答');
+      return { stopReason: 'end_turn' };
+    });
+  const open = vi.spyOn(manager, 'open');
+  bridge.receive({ type: 'handoff' });
+  await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+  bridge.receive({ type: 'ready' });
+  await vi.waitFor(() => expect(bridge.report).toHaveBeenCalledTimes(2));
+  expect(bridge.link).toHaveBeenCalledWith('antigravity', 's', 'antigravity', 'next');
+  expect(bridge.report).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      sessionId: 'next',
+      request: '',
+      response: '引き継ぎ後の回答',
+    }),
+  );
+});
+
+it('未完了の計画を次の応答にも引き継ぎ、全項目が完了したときだけ記録する', async () => {
+  for (const [index, status] of ['in_progress', undefined, 'completed'].entries()) {
+    bridge.postMessage.mockClear();
+    bridge.receive({ type: 'send', text: '続き', model: 'm', mode: '' });
+    if (status)
+      bridge.update({
+        sessionId: 's',
+        update: { sessionUpdate: 'plan', entries: [{ status: 'completed' }, { status }] },
+      });
+    answer('s', '応答');
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({
+        type: 'end',
+        operationId: String(index + 1),
+      }),
+    );
+    expect(bridge.report).toHaveBeenCalledTimes(status === 'completed' ? 1 : 0);
+  }
 });

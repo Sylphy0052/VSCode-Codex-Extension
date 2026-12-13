@@ -372,12 +372,14 @@ export function HistoryDialog(props: {
     setFilter((prev) => ({ ...prev, ...patch }));
     setCursor(0);
   };
-  const open = (item: McHistoryItem | undefined): void => {
+  const selected = shown[index];
+  const [preview, setPreview] = useState<{ item: McHistoryItem; text: string }>();
+  const open = (item: McHistoryItem | undefined, resume = false): void => {
     if (item === undefined || busy) {
       return;
     }
     // 会話記録が消えたセッションは開き直せない。残っているhandoffを詳細として見せる
-    if (item.transcriptMissing === true) {
+    if (item.transcriptMissing === true && item.opening?.status !== 'running') {
       if ((item.handoffCount ?? 0) > 0) {
         props.onShowHandoffs(item.threadId);
       } else {
@@ -387,6 +389,41 @@ export function HistoryDialog(props: {
     }
     setBusy(true);
     setError(undefined);
+    setPreview(undefined);
+    if (item.opening) {
+      const mode = resume ? 'resume' : item.opening.status === 'running' ? 'terminal' : 'history';
+      void bridge.openSession(item.opening, item.threadId, mode).then(({ opened, error }) => {
+        setBusy(false);
+        if (!opened || opened.kind === 'unknown') {
+          setError(error ?? opened?.error ?? '状態不明です。履歴を開き直してください。');
+        } else if (opened.kind === 'history') {
+          if (mode === 'terminal') {
+            setState((prev) =>
+              prev.status === 'ok'
+                ? {
+                    ...prev,
+                    items: prev.items.map((row) =>
+                      row === item && row.opening
+                        ? { ...row, opening: { ...row.opening, status: opened.status } }
+                        : row,
+                    ),
+                  }
+                : prev,
+            );
+          }
+          const notice = mode === 'terminal' ? '端末を確認できないため履歴を表示します。\n' : '';
+          setPreview({ item, text: notice + (opened.text || '表示できる発話がありません。') });
+        } else {
+          props.onOpened('「' + item.title + '」を開きました', item, filter.query.trim());
+        }
+      });
+      return;
+    }
+    if (item.provider === 'antigravity') {
+      setBusy(false);
+      setError('状態不明です。履歴を開き直してください。');
+      return;
+    }
     void bridge.historyOpen(item.provider, item.threadId).then((result) => {
       setBusy(false);
       if (!result.ok) {
@@ -426,7 +463,7 @@ export function HistoryDialog(props: {
 
   return (
     <div class="help" role="dialog" aria-label="履歴" onKeyDown={onKeyDown}>
-      <div class="help-box history-box">
+      <div class="help-box history-box" style={{ maxHeight: '90vh', overflowY: 'auto' }}>
         <h2>履歴（archive済み・会話記録が消えたものを含む）</h2>
         <div class="history-filter">
           <input
@@ -474,7 +511,7 @@ export function HistoryDialog(props: {
         <div class="history-list" ref={listRef} role="listbox" aria-label="履歴の一覧">
           {shown.map((item, i) => (
             <div
-              key={`${item.provider}:${item.threadId}`}
+              key={item.opening?.generation ?? `${item.provider}:${item.threadId}`}
               data-history={String(i)}
               class={i === index ? 'row selected' : 'row'}
               role="option"
@@ -482,11 +519,20 @@ export function HistoryDialog(props: {
               onClick={() => setCursor(i)}
               onDblClick={() => open(item)}
             >
-              <ProviderIcon provider={item.provider} />
+              {item.provider === 'antigravity' ? (
+                <span>Antigravity</span>
+              ) : (
+                <ProviderIcon provider={item.provider} />
+              )}
               <span class="row-title">{item.title}</span>
               <span class="row-meta">{formatDate(item.updatedAt)}</span>
               <span class="row-sub" title={item.cwdFull}>
                 {item.repoLabel}
+                {item.opening &&
+                  ' · ' +
+                    { running: '稼働中', ended: '終了済み', unknown: '状態不明' }[
+                      item.opening.status
+                    ]}
                 {item.archived ? ' · archive済み' : ''}
                 {item.transcriptMissing === true ? ' · 会話記録なし' : ''}
                 {(item.handoffCount ?? 0) > 0 ? ` · handoff ${String(item.handoffCount)}件` : ''}
@@ -497,6 +543,19 @@ export function HistoryDialog(props: {
             </div>
           ))}
         </div>
+        {preview && preview.item.opening?.generation === selected?.opening?.generation && (
+          <pre
+            aria-label="会話の履歴"
+            style={{
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+              overflow: 'auto',
+              maxHeight: '30vh',
+            }}
+          >
+            {preview.text}
+          </pre>
+        )}
         {matched.length > shown.length ? (
           <p class="notice">
             ほか{String(matched.length - shown.length)}件あります。絞り込んでください。
@@ -522,10 +581,19 @@ export function HistoryDialog(props: {
           >
             {busy
               ? '開いています…'
-              : shown[index]?.transcriptMissing === true
-                ? 'handoffを見る（Enter）'
-                : '再開（Enter）'}
+              : selected?.opening?.status === 'running'
+                ? '復帰（Enter）'
+                : selected?.transcriptMissing === true
+                  ? 'handoffを見る（Enter）'
+                  : selected?.opening
+                    ? '履歴を開く（Enter）'
+                    : '再開（Enter）'}
           </button>
+          {selected?.opening?.resumable && !selected.transcriptMissing && (
+            <button type="button" class="btn" disabled={busy} onClick={() => open(selected, true)}>
+              再開
+            </button>
+          )}
           <button
             type="button"
             class="btn"

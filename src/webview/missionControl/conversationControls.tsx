@@ -1,10 +1,11 @@
-import { useLayoutEffect, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type {
   ConversationFailure,
   ConversationFeature,
   ConversationTarget,
 } from '../../provider/conversation';
-import type { ConversationBridge } from './bridge';
+import type { Bridge } from './bridge';
+import { GitPanel } from './gitPanel';
 
 const labels: Record<ConversationFeature, string> = {
   start: '開始',
@@ -35,10 +36,18 @@ function targetLabel(t: ConversationTarget): string {
   ].join(' / ');
 }
 
-export function ConversationControls({ channel }: { channel: ConversationBridge }) {
+export function ConversationControls({ bridge }: { bridge: Bridge }) {
+  const channel = bridge.conversations;
   const [, update] = useState(0);
   useLayoutEffect(() => channel.subscribe(() => update((n) => n + 1)), [channel]);
   const view = channel.view;
+  const controls = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    if (view?.reveal && controls.current) {
+      controls.current.open = true;
+      controls.current.querySelector('select')?.focus();
+    }
+  }, [view]);
   if (!view) return null;
   const selected = view.entries.find((entry) => entry.key === view.selected);
   const button = (feature: ConversationFeature) => {
@@ -67,7 +76,7 @@ export function ConversationControls({ channel }: { channel: ConversationBridge 
     );
   };
   return (
-    <details>
+    <details ref={controls}>
       <summary class="pane-title">会話の接続（{view.entries.length}）</summary>
       <div class="toolbar">
         <select
@@ -121,6 +130,9 @@ export function ConversationControls({ channel }: { channel: ConversationBridge 
               ? labels[view.completed] + 'しました'
               : ''}
       </div>
+      {selected && view.subscribed && !channel.busy && (
+        <GitPanel key={selected.key} session={{ conversationKey: selected.key }} bridge={bridge} />
+      )}
       {!selected &&
         Array.from(channel.disconnectedDrafts, ([key, { target, text }]) => (
           <label key={key}>

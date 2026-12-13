@@ -135,17 +135,33 @@ const KNOWN_TOKEN_FORMATS: readonly string[] = [
   'sig=[A-Za-z0-9%+/=]{40,}', // Azure SAS の署名
 ];
 
+const authorization: RedactionRule = {
+  name: 'Authorizationヘッダ',
+  pattern: /\b(Bearer|Basic|Token)\s+([A-Za-z0-9._~+/=-]{8,})/g,
+  replace: (all, scheme, value) =>
+    looksLikeRealSecret(value) ? `${scheme} ${REDACTION_MARK}` : all,
+};
+
+export const PRIVATE_KEY_PATTERN =
+  /-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----/g;
+
+const reportAuthorization: RedactionRule = {
+  name: authorization.name,
+  pattern: /\b(Bearer|Basic|Token)[ \t]+([A-Za-z0-9._~+/-][A-Za-z0-9._~+/=-]*)/gi,
+  replace: (_all, scheme) => `${scheme} ${REDACTION_MARK}`,
+};
+
 /**
  * 適用するルール。
  *
  * 並びが意味を持つ。範囲の広いもの（秘密鍵ブロック）を先に処理し、後続のルールが
  * その内部を二重に走査しないようにする。
  */
-const RULES: readonly RedactionRule[] = [
+const rules = (forReport: boolean): readonly RedactionRule[] => [
   {
     // PEM形式の秘密鍵。ブロックごと落とす（1行だけ伏せても鍵は復元されうる）
     name: '秘密鍵',
-    pattern: /-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----/g,
+    pattern: PRIVATE_KEY_PATTERN,
     replace: () => `-----BEGIN PRIVATE KEY-----\n${REDACTION_MARK}\n-----END PRIVATE KEY-----`,
   },
   {
@@ -154,12 +170,8 @@ const RULES: readonly RedactionRule[] = [
     pattern: /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/g,
     replace: (_all, scheme, user) => `${scheme}${user}:${REDACTION_MARK}@`,
   },
-  {
-    name: 'Authorizationヘッダ',
-    pattern: /\b(Bearer|Basic|Token)\s+([A-Za-z0-9._~+/=-]{8,})/g,
-    replace: (all, scheme, value) =>
-      looksLikeRealSecret(value) ? `${scheme} ${REDACTION_MARK}` : all,
-  },
+  // 報告では代入を先に伏せる。例えば「Token password=値」でキーだけを消さない。
+  ...(forReport ? [] : [authorization]),
   {
     // 既知の発行元が持つ接頭辞。キー名が無くても値だけで判別できる
     name: '既知の形式のトークン',
@@ -184,11 +196,16 @@ const RULES: readonly RedactionRule[] = [
     pattern:
       /(['"`]?)\b([A-Za-z0-9_-]*(?:api[-_]?key|secret|token|password|passwd|pwd|access[-_]?key|client[-_]?secret|private[-_]?key|credentials?)[A-Za-z0-9_-]*)\1(\s*[:=]\s*)(?:(['"`])((?:(?!\4)[^\\\r\n]|\\.)*)(\4)|(['"`]?)([^\s'"`,;)\]}]+)())/gi,
     replace: (all, keyQuote, key, sep, openQuote, value, closeQuote) =>
-      looksLikeAssignedSecret(value, openQuote !== '')
+      forReport || looksLikeAssignedSecret(value, openQuote !== '')
         ? `${keyQuote}${key}${keyQuote}${sep}${openQuote}${REDACTION_MARK}${closeQuote}`
         : all,
   },
+  ...(forReport ? [reportAuthorization] : []),
 ];
+
+const RULES = rules(false);
+// 平文で保存する報告では、短い値や識別子に見える値も伏せる。
+const REPORT_RULES = rules(true);
 
 /**
  * 既知のsecret形式を伏せる。
@@ -197,10 +214,10 @@ const RULES: readonly RedactionRule[] = [
  * ものは必ず落ちる」ところまでで、社外・外部サービスへ出してよい内容かの最終判断は利用者が行う。
  * 検出しきれない前提で、伏せた件数を必ず呼び出し側へ返し、会話へ残せるようにする。
  */
-export function redactCredentials(text: string): RedactionResult {
+export function redactCredentials(text: string, mode?: 'report'): RedactionResult {
   const counts: Record<string, number> = {};
   let out = text;
-  for (const rule of RULES) {
+  for (const rule of mode === 'report' ? REPORT_RULES : RULES) {
     let hits = 0;
     out = out.replace(rule.pattern, (...args: unknown[]) => {
       // `String.replace` は末尾に offset と入力全体（named groupsがあればその後にも）を渡す。

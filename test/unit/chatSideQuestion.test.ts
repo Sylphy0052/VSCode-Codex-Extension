@@ -27,9 +27,10 @@ const FORK_RESULT = {
   sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false },
 };
 
-function noopSession(): ChatSession {
+function noopSession(processIdentity?: object): ChatSession {
   // loadForkedThreadは通信を行わないため、connectionは呼ばれない前提のダミーでよい
   const connection = {
+    processIdentity,
     async ensureStarted() {
       return undefined;
     },
@@ -49,6 +50,13 @@ describe('ChatSession.loadForkedThread', () => {
     expect(threadId).toBe('th-side-1');
     expect(session.threadId).toBe('th-side-1');
     expect(session.getState().items.length).toBeGreaterThan(0);
+  });
+
+  it('実行中の脇道のタブも同じ接続へ復帰できる', () => {
+    const process = {};
+    const session = noopSession(process);
+    session.loadForkedThread(FORK_RESULT);
+    expect(session.processIdentity).toBe(process);
   });
 
   it('threadIdを読み取れない応答は投げる', () => {

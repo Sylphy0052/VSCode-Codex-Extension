@@ -1,3 +1,4 @@
+import { advisorEnabled, type Advisor } from '../advisor/advisor';
 import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
 import type { MementoLike } from '../util/memento';
 import { randomUUID } from 'node:crypto';
@@ -52,6 +53,8 @@ import {
   type ServerRequest,
   type ServerRequestHandler,
 } from '../appserver/connection';
+import { openCodexAdvisor } from '../codex/advisor';
+import { CodexConversations } from '../codex/conversationAdapter';
 import { codexPaths } from '../codex/cliLocator';
 import { summarize } from '../codex/conversation';
 import { readThreadResponseId } from '../codex/jsonRpc';
@@ -245,6 +248,7 @@ import {
   describeProfile,
 } from './handoffTrace';
 import { appendHandoffLog } from './handoffLog';
+import { linkReportSession } from '../htmlReport';
 import { reportWorkHistoryHandoff } from './workHistoryRecorder';
 import {
   applyHandoffReflexThresholds,
@@ -391,6 +395,9 @@ function resumeFailureMessage(error: unknown): string {
 }
 
 interface ChatPanel extends BaseChatPanel {
+  advisor?: Advisor | undefined;
+  advisorBudget?: { used: number };
+  advisorResume?: Promise<void> | undefined;
   // `panel` / `loop` / `disposed` / `title` / `taskManaged` / `postTimer` /
   // `approvalResolvedListeners` / `notifiedApprovalRequestIds` は`BaseChatPanel`
   // （chatManagerBase.ts）が定義済み（issue #420、#410のフォローアップ）。ここでは
@@ -691,6 +698,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   private readonly connection: AppServerConnectionPort;
+  readonly conversations: CodexConversations;
   /**
    * `thread/start` の応答待ち。複数件を同時に持てる（design.md §16.10の3）。
    * 「最後に開始した1件」を決め打ちで返すと、並列開始時に別タスク宛の通知・承認要求を
@@ -777,6 +785,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       (method, params) => this.routeNotification(method, params),
       (request) => this.routeServerRequest(request),
       () => this.handleConnectionLost(),
+    );
+    this.conversations = new CodexConversations(
+      this.connection,
+      log,
+      () => readConfig().codex,
+      (id) => this.findExactByThreadId(id) !== undefined,
     );
   }
 
@@ -878,6 +892,39 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   private readonly autoMcp = new Map<ChatPanel, OnDemandMcp>();
 
+  private async advisorServers(entry: ChatPanel, resumeId?: string) {
+    entry.advisor?.dispose();
+    if (entry.taskManaged || !advisorEnabled()) return {};
+    entry.advisor = await openCodexAdvisor({
+      connection: this.connection,
+      log: this.log,
+      cwd: entry.cwd,
+      resumeId,
+      current: () => {
+        const state = entry.session.getState();
+        if (
+          entry.disposed ||
+          !state.busy ||
+          state.restore !== undefined ||
+          entry.loop.running ||
+          !state.threadId ||
+          this.panels.get(state.threadId) !== entry ||
+          !state.turnId
+        )
+          return;
+        return {
+          sessionId: state.threadId,
+          revision: state.turnId,
+          model: state.observedModel?.model ?? entry.modelSettings.model,
+        };
+      },
+      closed: () => entry.disposed || (!!resumeId && this.panels.get(resumeId) !== entry),
+      busy: () => entry.session.getState().busy,
+      budget: (entry.advisorBudget ??= { used: 0 }),
+    });
+    return entry.advisor?.codexServers() ?? {};
+  }
+
   private async automaticServers(entry: ChatPanel): Promise<Record<string, unknown>> {
     if (!autoMcpEnabled() || !this.globalStorageDir || entry.taskManaged) return {};
     const existing = this.autoMcp.get(entry);
@@ -895,6 +942,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.log.warn(`自動MCPを準備できませんでした: ${errorMessage(error)}`);
       return {};
     }
+  }
+
+  /** 共通画面で購読したスレッドの実際の作業場所を、Git操作の前に読み直す。 */
+  async matchesThreadRoot(threadId: string, cwd: string): Promise<boolean> {
+    const { result } = await this.connection.request('thread/read', {
+      threadId,
+      includeTurns: false,
+    });
+    return (
+      readThreadResponseId(result) === threadId &&
+      (result as { thread: { cwd?: unknown } }).thread.cwd === cwd
+    );
   }
 
   async disconnectMcp(): Promise<void> {
@@ -919,7 +978,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry: ChatPanel,
     threadId: string,
   ): Promise<{ threadConfig: Record<string, unknown> } | undefined> {
-    const servers = await this.automaticServers(entry);
+    const servers = {
+      ...(await this.automaticServers(entry)),
+      ...(await this.advisorServers(entry, threadId)),
+    };
     if (entry.disposed) throw new Error('会話は閉じられました');
     let messaging = this.sessionMessagingRegistrations.get(entry);
     if (messaging === undefined) {
@@ -933,6 +995,24 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   private async resumeHistoryThread(
+    entry: ChatPanel,
+    threadId: string,
+    cwd: string | undefined,
+  ): Promise<void> {
+    // 相談先を選んでいる間はまだthread/resumeがloadingにならない。再開を重ねても
+    // 同じタブに二つのMCP接続を発行しない。
+    if (entry.advisorResume) return entry.advisorResume;
+    const resume = this.connectHistoryThread(entry, threadId, cwd);
+    if (!advisorEnabled()) return resume;
+    entry.advisorResume = resume;
+    try {
+      await resume;
+    } finally {
+      entry.advisorResume = undefined;
+    }
+  }
+
+  private async connectHistoryThread(
     entry: ChatPanel,
     threadId: string,
     cwd: string | undefined,
@@ -976,6 +1056,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * スレッドのURLを残さない。再試行（`resume`）では`resumeThreadConfig`が発行し直す。
    */
   private releaseSessionMessaging(entry: ChatPanel): void {
+    entry.advisor?.dispose();
     this.sessionMessagingRegistrations.get(entry)?.dispose();
     this.sessionMessagingRegistrations.delete(entry);
   }
@@ -1085,6 +1166,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 捕まえ損ねるとNodeの未捕捉例外になる）。
    */
   private handleConnectionLost(): void {
+    this.conversations.disconnect();
     for (const entry of this.allPanels()) {
       try {
         entry.session.releasePendingApprovals();
@@ -1161,6 +1243,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     try {
       const mcpServers = {
         ...(await this.automaticServers(entry)),
+        ...(await this.advisorServers(entry)),
         ...(messaging === undefined ? {} : messagingMcpServers(messaging.url)),
         ...(imageUrl === undefined
           ? {}
@@ -1588,7 +1671,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           targetViewColumn,
         );
         const opened = newThreadId === undefined ? undefined : this.panels.get(newThreadId);
-        if (opened !== undefined) {
+        if (opened !== undefined && newThreadId !== undefined) {
+          linkReportSession('codex', threadId, 'codex', newThreadId);
           destinationThreadId = newThreadId;
           return opened;
         }
@@ -1757,6 +1841,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             }),
       );
       try {
+        this.prepareHandoffReport(destination, text, replay?.requests);
         await destination.session.sendOrQueue(text, config);
       } catch (e) {
         giveUp.abort();
@@ -2156,6 +2241,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     const wasOn = entry.session.getState().autoReply;
+    if (wasOn && reason !== 'stopMarker' && reason !== 'reflexCompleted') {
+      entry.pendingHtmlReport = undefined;
+    }
     entry.session.setAutoReply(false);
     entry.autoReplyTurnCount = 0;
     entry.autoReplyHistory = [];
@@ -2895,7 +2983,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     // 同じスレッドを2つのタブで購読させない（人が履歴から開いている等）。表示専用で預かった
     // タブ（Issue #1775）は購読していないので、`openTaskSession`が引き取る
-    if (this.panels.has(resumeId) && this.panels.get(resumeId)?.displayOnly !== true) {
+    if (
+      this.conversations.owner(resumeId) ||
+      (this.panels.has(resumeId) && this.panels.get(resumeId)?.displayOnly !== true)
+    ) {
       throw new Error(
         '再開する会話が別のタブで開かれています。そのタブを閉じてから再開してください',
       );
@@ -2944,6 +3035,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   /** 既存のスレッドを開く。 */
   async openThread(threadId: string, title: string, cwd: string | undefined): Promise<void> {
+    if (this.conversations.owner(threadId)) {
+      throw new Error('共通画面で購読中の会話です。購読を解除してから開いてください');
+    }
     const existing = this.panels.get(threadId);
     if (existing !== undefined) {
       this.showPanel(existing, false);
@@ -3362,6 +3456,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   protected override onTeardown(entry: ChatPanel): void {
+    entry.advisor?.dispose();
     try {
       this.autoMcp.get(entry)?.close();
     } catch (error) {
@@ -3415,6 +3510,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // 「前のターンが確定した→次を送ってよい」が正しい順序でもある。
     const turnFinished = entry.lastTurnCompletionSeq !== state.turnCompletionSeq;
     entry.lastTurnCompletionSeq = state.turnCompletionSeq;
+    if (turnFinished || !state.busy) entry.advisor?.endTurn();
+    const reportTurn = this.trackHtmlReportTurn(entry, state, turnFinished);
     // 会話の区切りの追跡（Issue #2123）。次の指示を送る前に、終わったターンを確定させる
     this.trackConversation(entry, state);
     if (turnFinished && state.queued.length > 0) {
@@ -3457,6 +3554,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
     this.maybeAutoReply(entry, state, turnFinished);
+    this.observeHtmlReport(entry, turnFinished, this.isTaskManagedThread, reportTurn);
     this.observeOrdinaryCloseHint(
       entry,
       turnFinished,
@@ -3719,6 +3817,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return;
       }
       if (type === 'interrupt') {
+        entry.advisor?.interrupt();
         // 中断したターンの条件（上限による失敗）は状態に残る。タイマーを消すだけでは
         // 次の状態更新で予約が復活するため、明示的な操作まで止める（Issue #1202）
         this.suppressLimitAutoResume(entry);
@@ -5298,6 +5397,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
 
+    const conversation = this.conversations.owner(params['threadId']);
+    if (conversation) {
+      conversation.notify(method, params);
+      return;
+    }
     const target = this.findNotificationTarget(params['threadId']);
     if (method === 'mcpServer/startupStatus/updated') {
       // MCPツールの可視性確認（design.md §16.21）専用の内部状態。会話には無関係なため
@@ -5329,6 +5433,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   private async routeServerRequest(request: ServerRequest): Promise<unknown> {
+    const conversation = this.conversations.owner(request.params['threadId']);
+    if (conversation) return conversation.requestApproval(request);
     const target = this.findExactByThreadId(request.params['threadId']);
     if (target === undefined) {
       // 対応する画面が無い要求に「許可」を返してはいけない
@@ -5425,6 +5531,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   protected override onDispose(): void {
     this.advisorStore.closeAll('shutdown');
     this.handoffDrafts.clear();
+    this.conversations.disconnect();
     this.connection.dispose();
   }
 }

@@ -85,6 +85,13 @@ export class TaskRunKanbanViewManager implements vscode.Disposable {
 
   constructor(private readonly deps: TaskRunKanbanViewDeps) {}
 
+  activeReportTarget(): { runId: string | undefined } | undefined {
+    if (!this.panel?.active) return undefined;
+    return {
+      runId: this.deps.controller.board(this.selectedRunId, currentWorkspaceFolders()).run?.runId,
+    };
+  }
+
   show(runId?: string): void {
     if (runId !== undefined) {
       this.selectedRunId = runId;

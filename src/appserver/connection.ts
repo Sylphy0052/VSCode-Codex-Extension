@@ -40,6 +40,8 @@ export interface AppServerConnectionPort {
   dispose(): void;
   /** 動いているapp-serverのpid（資源の計測用。Issue #1629）。起動前・終了後は`undefined`。 */
   readonly pid?: number | undefined;
+  /** 接続の起動ごとに変わるホスト内の識別子。 */
+  readonly processIdentity?: object | undefined;
 }
 
 const CLIENT_NAME = 'vscode-codex-extension';
@@ -59,6 +61,16 @@ export class AppServerConnection {
   private nextId = 1;
   private readonly pending = new Map<number, (message: JsonRpcMessage) => void>();
   private starting: Promise<void> | undefined;
+
+  private identity = {};
+  get processIdentity(): object | undefined {
+    return this.handshaken &&
+      this.proc?.exitCode === null &&
+      this.proc.signalCode === null &&
+      !this.proc.killed
+      ? this.identity
+      : undefined;
+  }
 
   get pid(): number | undefined {
     return this.proc?.pid;
@@ -110,9 +122,7 @@ export class AppServerConnection {
 
   /** 起動と初期化。多重呼び出しは同じ処理を共有する。 */
   async ensureStarted(): Promise<void> {
-    if (this.proc !== undefined) {
-      return;
-    }
+    // 別の会話が初期化中なら、同じハンドシェイクの完了を待つ。
     this.starting ??= this.start();
     try {
       await this.starting;
@@ -135,6 +145,7 @@ export class AppServerConnection {
 
   private async start(): Promise<void> {
     const proc = spawn(this.codexPath(), ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.identity = {};
     this.proc = proc;
     this.connected = true;
 
@@ -345,7 +356,7 @@ export class AppServerConnection {
       this.pending.set(id, (message) => {
         clearTimeout(timer);
         if (message.error !== undefined) {
-          reject(new Error(message.error.message));
+          reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
           return;
         }
         resolve(message);

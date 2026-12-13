@@ -120,6 +120,52 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     vi.useRealTimers();
   });
 
+  it('提供元ごとに最終確認時の状態と取得失敗を別の列に表示する（#2395）', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: snapshot([]) });
+    await tick();
+    window.document.querySelector<HTMLElement>('.mc-header-usage')?.click();
+    await tick();
+    const requests = posted.filter((m) => m.type === 'providerHealth');
+    expect(requests).toHaveLength(3);
+    for (const { seq, sourceId, refresh } of requests) {
+      expect(refresh).toBe(false);
+      const providerHealth =
+        sourceId === 'antigravity'
+          ? { sourceId, fetchError: 'noSource' }
+          : { sourceId, observedAt: 100, fetchedAt: 100, incident: 'none' };
+      deliver({ type: 'reply', seq, ok: true, providerHealth });
+    }
+    await tick();
+    const rows = [...window.document.querySelectorAll('.usage-detail tbody tr')];
+    const claude = rows.find((row) => row.textContent?.includes('Claude Code'));
+    expect(rows.some((row) => row.textContent?.includes('確認不能（公式情報源の登録なし）'))).toBe(
+      true,
+    );
+    const time = claude?.children[2]?.textContent;
+    expect(time).toBe(new Date(100).toLocaleString());
+    claude?.querySelector('button')?.click();
+    const request = posted.at(-1);
+    expect(request).toMatchObject({ type: 'providerHealth', sourceId: 'claude', refresh: true });
+    deliver({
+      type: 'reply',
+      seq: request?.seq,
+      ok: true,
+      providerHealth: {
+        sourceId: 'claude',
+        observedAt: 100,
+        fetchedAt: 200,
+        incident: 'none',
+        fetchError: 'network',
+      },
+    });
+    await tick();
+    expect(claude?.children[1]?.textContent).toBe('障害の報告なし');
+    expect(claude?.children[2]?.textContent).toBe(time);
+    expect(claude?.children[3]?.textContent).toBe('取得失敗（通信エラー）');
+  });
+
   it('処理別の利用量では実測0、部分欠測、旧版ウィンドウを区別する', async () => {
     const { window, deliver } = boot();
     await tick();
@@ -409,6 +455,118 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     cwdFull: '/w/app',
     pendingCount: 0,
   };
+
+  it('共通画面では購読した行のキーだけでGitを開き、同じIDの別行を選んだ時点で閉じる', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: snapshot([]) });
+    const entries = ['a', 'b'].map((key) => ({
+      key,
+      target: {
+        provider: 'antigravity',
+        sessionId: 'same',
+        windowId: 'w1',
+        rootId: '/w/' + key,
+        accountRef: 'account',
+        environmentId: 'local',
+        generation: 1,
+      },
+      revision: 1,
+      capabilities: {},
+    }));
+    const view = {
+      type: 'conversations',
+      version: 1,
+      seq: 0,
+      entries,
+      selected: 'a',
+      subscribed: false,
+    };
+    deliver(view);
+    await tick();
+    const doc = window.document;
+    const open = () =>
+      [...doc.querySelectorAll<HTMLButtonElement>('details button')].find(
+        (button) => button.textContent === 'Gitを開く',
+      );
+    expect(open()).toBeUndefined();
+    deliver({ ...view, version: 2, subscribed: true });
+    await tick();
+    open()?.click();
+    await tick();
+    const request = posted.find((m) => m.type === 'gitChange');
+    expect(request).toEqual({
+      type: 'gitChange',
+      conversationKey: 'a',
+      seq: expect.any(Number),
+      request: { action: 'read' },
+    });
+    expect(doc.querySelector('.git-panel')).not.toBeNull();
+    const select = doc.querySelector<HTMLSelectElement>('[aria-label="接続する会話"]')!;
+    select.value = 'b';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await tick();
+    expect(doc.querySelector('.git-panel')).toBeNull();
+    deliver({ type: 'reply', seq: request?.seq, ok: false, error: '古い確認' });
+    await tick();
+    expect(doc.body.textContent).not.toContain('古い確認');
+  });
+
+  it('Git画面は差分を確認してから実行でき、同じIDの別接続へ移ると確認を引き継がない', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    const other = { ...runningSession, key: 's2', provider: 'claude', cwdFull: '/w/other' };
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession, other] } });
+    await tick();
+    const doc = window.document;
+    const open = () =>
+      [...doc.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent === 'Gitを開く')
+        ?.click();
+    const last = () => posted.filter((m) => m.type === 'gitChange').at(-1);
+    open();
+    await tick();
+    expect(last()).toMatchObject({
+      provider: 'codex',
+      threadId: 't1',
+      request: { action: 'read' },
+    });
+    const git = {
+      root: '/w/app',
+      repository: '/w/app',
+      branch: 'topic',
+      head: 'abcdef',
+      branches: ['topic'],
+      staged: [],
+      unstaged: [{ status: 'M', path: 'same', partial: true }],
+      token: 'read',
+    };
+    deliver({ type: 'reply', seq: last()?.seq, ok: true, git });
+    await tick();
+    doc.querySelector<HTMLButtonElement>('.git-file')?.click();
+    await tick();
+    const selection = { op: 'stage', index: 0 };
+    expect(last()?.request).toEqual({ action: 'preview', token: 'read', selection });
+    deliver({
+      type: 'reply',
+      seq: last()?.seq,
+      ok: true,
+      git: { ...git, token: 'preview', preview: { selection, diff: '+<img>' } },
+    });
+    await tick();
+    expect(doc.querySelector('.git-panel pre')?.textContent).toBe('+<img>');
+    expect(doc.querySelector('.git-panel')?.textContent).toContain('部分ステージ済み');
+    doc.querySelector<HTMLElement>('[data-row="s:s2"]')?.click();
+    await tick();
+    expect(doc.querySelector('.git-panel')).toBeNull();
+    open();
+    await tick();
+    expect(last()).toMatchObject({
+      provider: 'claude',
+      threadId: 't1',
+      request: { action: 'read' },
+    });
+  });
 
   it('送信キューは一覧の外から↓で先頭へ入り、先頭が送られて繰り上がってもフォーカスが残る（Issue #2158のレビュー）', async () => {
     const { window, posted, deliver } = boot();
@@ -945,6 +1103,56 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         .querySelector('.history-filter input[type=search]')
         ?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     };
+
+    it.each(['running', 'ended', 'unknown'])(
+      '端末の状態%sに応じて復帰、閲覧、再開を区別する',
+      async (status) => {
+        const { window, posted, deliver, request } = await openHistory();
+        const opening = {
+          windowId: 'window',
+          generation: 3,
+          status,
+          resumable: status !== 'running',
+        };
+        deliver({
+          type: 'reply',
+          seq: request?.seq,
+          ok: true,
+          history: [historyItem({ provider: 'antigravity', opening })],
+        });
+        await tick();
+        const doc = window.document;
+        expect(doc.body.textContent).toContain(
+          status === 'running' ? '復帰（Enter）' : '履歴を開く（Enter）',
+        );
+        expect(posted.some((m) => m.type === 'openSession')).toBe(false);
+        enter(window);
+        await tick();
+        const open = posted.find((m) => m.type === 'openSession');
+        expect(open).toMatchObject({
+          windowId: 'window',
+          sessionId: 't1',
+          generation: 3,
+          mode: status === 'running' ? 'terminal' : 'history',
+        });
+        deliver({
+          type: 'reply',
+          seq: open?.seq,
+          ok: true,
+          opened: { kind: 'history', status: 'ended', text: '記録した応答' },
+        });
+        await tick();
+        expect(doc.querySelector('pre')?.textContent).toContain('記録した応答');
+        expect(posted.some((m) => m.type === 'historyOpen' || m.mode === 'resume')).toBe(false);
+        if (status !== 'running') {
+          Array.from(doc.querySelectorAll('button'))
+            .find((b) => b.textContent === '再開')
+            ?.click();
+          await tick();
+          expect(posted.filter((m) => m.mode === 'resume')).toHaveLength(1);
+        }
+      },
+    );
 
     it('件数の上限で載せなかった古いセッションがあれば、その数と台帳の案内を出す', async () => {
       const { window, deliver, request } = await openHistory();

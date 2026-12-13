@@ -24,7 +24,7 @@ import type { LaunchTarget } from '../codex/types';
 import type { Logger } from '../log';
 import type { ApprovalHandlerResult } from '../orchestrator/taskSession';
 import { killWithEscalation, MAX_LINE_BUFFER_BYTES } from '../process/childProcess';
-import { guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
+import { canWriteStdin, guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
 import { extensionPluginRoots, omitDuplicatedBundledRoot } from '../provider/extensionSkills';
 import { consumeNdjson } from '../util/ndjson';
 import { buildAskUserQuestionDenyResponse, buildAskUserQuestionResponse } from './askUserQuestion';
@@ -149,6 +149,9 @@ export type ClaudeSpawnPort = (
   options: { cwd: string; env: NodeJS.ProcessEnv },
 ) => ChildProcessWithoutNullStreams;
 
+export type ClaudeConversationNotice =
+  { kind: 'approval'; requestId: string } | { kind: 'ended'; text: string } | { kind: 'closed' };
+
 /**
  * `claude --print --input-format stream-json` を1会話につき1つ常駐させる。
  *
@@ -157,6 +160,16 @@ export type ClaudeSpawnPort = (
  */
 export class ClaudeStreamSession {
   private readonly turnUsageLog = new TurnUsageLog();
+  private identity: object | undefined;
+  get processEnded(): boolean {
+    return this.identity !== undefined && this.proc === undefined;
+  }
+  get processIdentity(): object | undefined {
+    return this.proc?.exitCode === null && this.proc.signalCode === null && !this.proc.killed
+      ? this.identity
+      : undefined;
+  }
+
   private proc: ChildProcessWithoutNullStreams | undefined;
   /** `halt`で止めた直後は、待ち行列の指示を送ってCLIを起こさない（Issue #2146）。 */
   private holdQueueAfterStop = false;
@@ -185,6 +198,12 @@ export class ClaudeStreamSession {
   /** 承認要求が一度でも届いたか。届かない構成を利用者へ知らせるために見る。 */
   private sawApprovalRequest = false;
   private handshakeDone = false;
+  private controlReady: boolean | undefined;
+  private readonly readyListeners = new Set<(ready: boolean) => void>();
+  private readonly conversationListeners = new Set<(notice: ClaudeConversationNotice) => void>();
+  private readonly approvalRequests = new Set<string>();
+  private approvalGeneration = 0;
+
   /** CLIが持っている使えるコマンド。取れるまでは空。 */
   private commandList: SlashCommand[] = [];
   /** `rewind_files` の応答待ち。requestIdごとに解決関数を覚える（design.md「Claude Codeの巻き戻し」）。 */
@@ -367,6 +386,16 @@ export class ClaudeStreamSession {
     return this.proc?.pid;
   }
 
+  // 取り込み待ちの指示があると、画面の完了番号は変わらなくても相談のターンは終わる。
+  onAdvisorTurnEnd: (() => void) | undefined;
+
+  canConsult(name: string): boolean {
+    return (
+      !this.interruptedUsagePending &&
+      this.lastInitMcpServers?.some((s) => s.name === name && s.status === 'connected') === true
+    );
+  }
+
   get threadId(): string | undefined {
     return this.state.threadId;
   }
@@ -438,6 +467,7 @@ export class ClaudeStreamSession {
     // 訂正）。
     this.recordUnfinishedTurnUsage();
     this.releasePendingWaiters();
+    this.approvalRequests.clear();
     // 分岐先のtranscriptは最初のresultまで無い。それまでの再起動は元idからの分岐でやり直す
     this.pendingFork =
       options.target.kind === 'fork' && options.sessionId !== undefined
@@ -515,6 +545,7 @@ export class ClaudeStreamSession {
   private launch(
     options: Pick<ClaudeStreamOptions, 'cwd' | 'target' | 'sessionId' | 'config'>,
   ): void {
+    this.lastInitMcpServers = undefined;
     const { args, warnings } = buildClaudeStreamArgs({
       target: options.target,
       sessionId: options.sessionId,
@@ -559,6 +590,7 @@ export class ClaudeStreamSession {
           : {}),
       },
     });
+    this.identity = {};
     this.proc = proc;
 
     // `proc.on('error')`は起動失敗しか拾わない。起動後に相手が終了した状態へ書き込むと
@@ -693,6 +725,59 @@ export class ClaudeStreamSession {
       !this.mcpConfiguring &&
       this.skillsWaiting.size === 0
     );
+  }
+
+  /** 既存の起動経路を使い、実際にinitializeを受けた世代だけを接続する。 */
+  async connectConversation(): Promise<'ready' | 'unsupported' | 'failed' | 'timeout'> {
+    if (this.suspended) this.resumeProcess('', []);
+    if (
+      !this.proc ||
+      this.lifecycle === 'closed' ||
+      this.lifecycle === 'resumeFailed' ||
+      this.lifecycle === 'stopping'
+    )
+      return 'failed';
+    if (this.controlReady !== undefined) return this.controlReady ? 'ready' : 'unsupported';
+    return new Promise((resolve) => {
+      const done = (ready: boolean) => {
+        clearTimeout(timer);
+        this.readyListeners.delete(done);
+        resolve(ready ? 'ready' : this.controlReady === false ? 'unsupported' : 'failed');
+      };
+      const timer = setTimeout(() => {
+        this.readyListeners.delete(done);
+        resolve('timeout');
+      }, 30_000);
+      this.readyListeners.add(done);
+    });
+  }
+
+  get conversationReady(): boolean {
+    return (
+      this.lifecycle === 'running' &&
+      this.controlReady === true &&
+      this.proc !== undefined &&
+      canWriteStdin(this.proc)
+    );
+  }
+
+  observeConversation(listener: (notice: ClaudeConversationNotice) => void): () => void {
+    this.conversationListeners.add(listener);
+    return () => this.conversationListeners.delete(listener);
+  }
+
+  reportConversationError(error: unknown): void {
+    this.log.warn(`会話の通知に失敗しました: ${String(error)}`);
+  }
+
+  private notifyConversation(notice: ClaudeConversationNotice): void {
+    for (const listener of this.conversationListeners) {
+      try {
+        listener(notice);
+      } catch (error) {
+        this.reportConversationError(error);
+      }
+    }
   }
 
   /** CLIのプロセスが動いているか。落ちた・休止した後は`false`。 */
@@ -1811,6 +1896,14 @@ export class ClaudeStreamSession {
     this.write(buildControlRequest(this.claim('interrupt'), { subtype: 'interrupt' }));
     if (updateState && this.state.busy) {
       this.interruptedUsagePending = true;
+      this.onAdvisorTurnEnd?.();
+      // 中断済みの要求を再購読時に出さない。判定中の要求もこの時点で失効する。
+      this.approvalGeneration++;
+      if (this.waiting.size) {
+        this.waiting.clear();
+        this.update({ ...this.state, approvals: [] });
+      }
+      this.notifyConversation({ kind: 'ended', text: '' });
       this.pendingUserEcho = undefined;
     }
     // 取り込み待ちの指示は中断しても捨てられない（Issue #2022）。CLIは`interrupt`の応答の
@@ -1962,7 +2055,7 @@ export class ClaudeStreamSession {
         }
 
         const wasBusy = this.state.busy;
-        const next = applyStreamEvent(this.restoreInputWithoutEcho(event), event);
+        let next = applyStreamEvent(this.restoreInputWithoutEcho(event), event);
         if (next !== this.state) {
           if (event['type'] === 'result') {
             const outcome = this.interruptedUsagePending
@@ -1970,7 +2063,10 @@ export class ClaudeStreamSession {
               : next.turnFailed
                 ? 'failed'
                 : 'completed';
+            // 中断後に遅れて届いたsuccessを完了通知の対象にしない。
+            if (outcome === 'interrupted') next = { ...next, successfulTurnSeq: undefined };
             if (!this.interruptedUsagePending) {
+              this.onAdvisorTurnEnd?.();
               this.interruptedUsageBoundary = undefined;
             }
             this.interruptedUsagePending = false;
@@ -1980,9 +2076,19 @@ export class ClaudeStreamSession {
               outcome !== 'interrupted' && next.turnCompletionSeq !== this.state.turnCompletionSeq
                 ? next
                 : undefined;
+            if (completedState) {
+              this.notifyConversation({ kind: 'ended', text: completedState.turnResultText });
+            }
             this.log.info(
               this.turnUsageLog.line('claude', outcome, next.turnTokens, completedState),
             );
+            // 次の送信後に届いた中断結果は使用量と重複判定にだけ使う。
+            if (outcome === 'interrupted' && this.interruptedUsageBoundary !== undefined) {
+              if (next.claudeResultIds) {
+                this.update({ ...this.state, claudeResultIds: next.claudeResultIds });
+              }
+              continue;
+            }
           } else if (
             this.interruptedUsagePending &&
             next.held.length < this.state.held.length &&
@@ -2075,6 +2181,10 @@ export class ClaudeStreamSession {
       return;
     }
 
+    // 同じ制御要求を受け直しても自動判定・承認カードを二重に実行しない。
+    if (this.approvalRequests.has(request.requestId)) return;
+    this.approvalRequests.add(request.requestId);
+    if (this.interruptedUsagePending && !this.state.busy) return;
     this.sawApprovalRequest = true;
     const approval = describeCanUseTool(request.requestId, request.payload);
     if (approval === undefined) {
@@ -2104,6 +2214,7 @@ export class ClaudeStreamSession {
     // 世代のずれを`this.proc !== proc`で見るのは`start()`の5ハンドラと同じ流儀
     const proc = this.proc;
 
+    const generation = this.approvalGeneration;
     let result: ApprovalHandlerResult;
     try {
       result = await this.interceptApproval(approval, rawPayload);
@@ -2111,12 +2222,13 @@ export class ClaudeStreamSession {
       // 判定自体が失敗しても要求を放置しない。放置するとCLIが応答を待ち続ける
       // （issue #1197）。内容を読み取れない要求と同じく拒否側へ倒す
       this.log.error(`承認の判定に失敗しました: ${e instanceof Error ? e.message : String(e)}`);
-      if (this.proc === proc) {
+      if (this.proc === proc && generation === this.approvalGeneration) {
         this.write(buildControlResponse(requestId, defaultDenyControlResponse()));
       }
       return;
     }
 
+    if (generation !== this.approvalGeneration) return;
     if (this.proc !== proc) {
       this.log.info(`承認: 判定中にプロセスが終了・交代したため捨てました（${approval.kind}）`);
       return;
@@ -2138,6 +2250,9 @@ export class ClaudeStreamSession {
     }
     this.waiting.set(requestId, { approval, input });
     this.update(addApproval(this.state, approval));
+    if (this.waiting.has(requestId) && !this.interruptedUsagePending) {
+      this.notifyConversation({ kind: 'approval', requestId });
+    }
   }
 
   /**
@@ -2276,6 +2391,8 @@ export class ClaudeStreamSession {
     }
 
     if (outgoing?.kind === 'initialize') {
+      this.controlReady = response.ok;
+      for (const listener of this.readyListeners) listener(response.ok);
       this.observeInitializeResponse();
     }
 
@@ -2434,6 +2551,10 @@ export class ClaudeStreamSession {
    * `waiting`が空になった後の再呼び出しも安全。
    */
   private releasePendingWaiters(): void {
+    this.controlReady = undefined;
+    for (const listener of this.readyListeners) listener(false);
+    this.notifyConversation({ kind: 'closed' });
+    this.conversationListeners.clear();
     this.pendingUserEcho = undefined;
     // 保留中の承認は拒否側で解放する。放置するとCLIが待ち続ける
     for (const [requestId] of this.waiting) {

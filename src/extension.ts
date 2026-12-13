@@ -122,6 +122,8 @@ import { purgeRoadmapRunSavedData } from './orchestrator/roadmapRunPurge';
 import { purgeLegacyProgramState } from './orchestrator/programStatePurge';
 import { WorkflowRunStore } from './orchestrator/runStore';
 import { TaskRunStore } from './orchestrator/taskRunStore';
+import { flushHtmlReports } from './htmlReport';
+import { setupHtmlReport } from './view/htmlReportMenu';
 import { WorkflowRunner, nodeWorkflowFilePort } from './orchestrator/runner';
 import { RunNotesStore } from './orchestrator/runNotes';
 import { nodeRunNotesFileSystem } from './orchestrator/nodeRunNotesFileSystem';
@@ -194,6 +196,7 @@ import {
 } from './util/editorSelection';
 import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
+import { UnreadNotifications } from './view/unreadNotifications';
 import { AntigravityChats } from './antigravity/chat';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
@@ -268,6 +271,7 @@ import {
   MISSION_CONTROL_OPEN_COMMAND,
   MissionControlViewManager,
 } from './view/missionControlView';
+import { GitChangeController } from './view/missionControlGitChange';
 import { withSafeGitConfig } from './view/missionControlGit';
 import { ReviewTracker } from './view/missionControlReview';
 import {
@@ -289,6 +293,8 @@ import {
   transcriptPathsToCheck,
   type McOffListSession,
 } from './view/missionControlSessions';
+import { SessionOpenings } from './view/sessionOpening';
+import { readTranscriptUtterances } from './view/handoffLineage';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
 import { readStateDbThreads } from './codex/stateDbThreads';
 import {
@@ -792,6 +798,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         onDisconnect,
       );
       return {
+        get processIdentity() {
+          return (chatConnectionOverride.port ?? real).processIdentity;
+        },
         ensureStarted: () => (chatConnectionOverride.port ?? real).ensureStarted(),
         request: (method, params) => (chatConnectionOverride.port ?? real).request(method, params),
         dispose: () => {
@@ -878,6 +887,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   );
   context.subscriptions.push(claudeChat);
   const antigravity = new AntigravityChats(context, log);
+  const reportTarget = setupHtmlReport(context, home, chat, claudeChat, antigravity, taskRunStore);
 
   const workflowStore = new WorkflowRunStore(context.workspaceState);
   // 統合テスト（Issue #158）だけがここへフェイクを入れる。空のままなら常に実物へ委譲
@@ -1128,6 +1138,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
 
   // このウィンドウ（拡張ホストの起動）の識別子。セッション統括（下の`sessionHubRootDir`）で使うため先に作る
   const windowId = generateWindowId();
+  const unread = new UnreadNotifications(windowId);
+  chat.unreadNotifications = unread;
+  claudeChat.unreadNotifications = unread;
+  antigravity.unreadNotifications = unread;
+  context.subscriptions.push(
+    vscode.commands.registerCommand('agent.attention.openUnread', () =>
+      unread.openUnread(windowId),
+    ),
+  );
   // task runの質問をsession-hubへ公開する口（Issue #2135）。実体は`setupTaskRun`が入れる
   const taskRunPendingHolder: { current?: TaskRunPendingPort | undefined } = {};
   // Mission ControlのRunsタブ（Issue #2150）の口。実体は`setupTaskRun`が入れる
@@ -1136,6 +1155,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // オーケストレータモード（Issue #1505）
   context.subscriptions.push(
     ...setupTaskRun({
+      reportTarget,
       store: taskRunStore,
       windowId,
       pendingPort: taskRunPendingHolder,
@@ -2254,6 +2274,38 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   ];
   const missionControlHost = createMissionControlHost({
     review: missionControlReview,
+    gitScreen: {
+      controller: new GitChangeController(nodeGitCommandRunner, (root) =>
+        vscode.workspace.textDocuments.some(
+          (doc) =>
+            doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
+        ),
+      ),
+      resolve: (target) => {
+        if (!vscode.workspace.isTrusted || target.windowId !== windowId) return undefined;
+        if ('sessionId' in target) {
+          // ClaudeのrootIdは不透明な登録ID。通常タブが起動したプロセスのcwdだけを使う。
+          // CodexとACPは登録時の作業フォルダーをそのままrootIdにしている。
+          const session =
+            target.provider === 'claude'
+              ? claudeChat.gitSession(target.sessionId)
+              : { cwd: target.rootId, session: target };
+          if (
+            !session ||
+            !vscode.workspace.workspaceFolders?.some(
+              ({ uri }) => uri.scheme === 'file' && uri.fsPath === session.cwd,
+            )
+          )
+            return undefined;
+          return target.provider === 'codex'
+            ? { ...session, verify: () => chat.matchesThreadRoot(target.sessionId, session.cwd) }
+            : session;
+        }
+        if (target.provider === 'codex') return chat.gitSession(target.threadId);
+        if (target.provider === 'claude') return claudeChat.gitSession(target.threadId);
+        return undefined;
+      },
+    },
     git: withSafeGitConfig(nodeGitCommandRunner),
     windowId,
     resumable: missionControlResumable,
@@ -2262,7 +2314,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       (provider === 'codex' ? chat : claudeChat).openThread(threadId, title, cwd),
     runningTurnCount: () =>
       currentWindowManagedSessions().filter((session) => isRunningTurn(session.activity)).length,
-    showMissionControl: () => missionControl.show(),
+    showMissionControl: () => showMissionControl(),
     log,
   });
   context.subscriptions.push(
@@ -2276,6 +2328,86 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   let missionControlOffList: McOffListSession[] = [];
   /** 直前の履歴で、件数の上限により載せなかった古いセッションの数（Issue #2178）。 */
   let missionControlHistoryOmitted = 0;
+  let historyRequest = 0;
+  const resumeHistory = async (provider: 'codex' | 'claude', threadId: string) => {
+    // webviewから届いたidは、直前に渡した履歴に載っていたものだけを開く
+    const target = resolveHistoryOpen(
+      missionControlHistory,
+      missionControlOffList,
+      provider,
+      threadId,
+    );
+    return openHistoryTarget(target, {
+      unarchive: (id) => actions.run('unarchive', id),
+      unarchived: (session) => {
+        log.info(`Mission Control: 履歴から再開するためarchiveを解除しました（${session.id}）`);
+        missionControlHistory = missionControlHistory.map((s) =>
+          s === session ? { ...s, archived: false } : s,
+        );
+        missionControlOffList = missionControlOffList.map((s) =>
+          s.provider === session.provider && s.threadId === session.id
+            ? { ...s, archived: false }
+            : s,
+        );
+      },
+      open: (session) => openSession(chat, claudeChat, log, session),
+    });
+  };
+  // 履歴を読むだけでthread/listやタイトル補完用のapp-serverを起動しない。
+  const historyProviders = new ProviderRegistry([
+    new CodexProvider(new SessionStore(nodeFileSystem, paths, cache)),
+    claude,
+  ]);
+  const openings = new SessionOpenings(
+    windowId,
+    () => [
+      ...chat.sessionEndpoints(),
+      ...claudeChat.sessionEndpoints(),
+      ...antigravity.sessionEndpoints(),
+      ...missionControl.conversations.sessionEndpoints(),
+    ],
+    async (item) => {
+      if (item.provider === 'antigravity') return '';
+      const session = missionControlHistory.find(
+        (s) =>
+          s.provider === item.provider && s.id === item.threadId && (s.cwd ?? '') === item.cwdFull,
+      );
+      const file = session
+        ? item.provider === 'claude'
+          ? (session.transcriptPath ?? (await claudeStore.resolveTranscriptPath(item.threadId)))
+          : (session.rolloutPath ?? (await store.resolveRolloutPath(item.threadId)))
+        : missionControlOffList.find(
+            (s) =>
+              s.provider === item.provider &&
+              s.threadId === item.threadId &&
+              (s.cwd ?? '') === item.cwdFull,
+          )?.transcriptPath;
+      if (!file) return item.firstPrompt ?? item.handoffRequest ?? '';
+      const { items, readError } = await readTranscriptUtterances(item.provider, file, 'history');
+      return (
+        items.map((i) => (i.role === 'user' ? '利用者' : '応答') + '\n' + i.text).join('\n\n') +
+        (readError ? '\n記録を最後まで読めませんでした。' : '')
+      );
+    },
+    async (item) => {
+      if (!vscode.workspace.isTrusted) return '信頼済みのワークスペースで再開してください';
+      if (item.provider === 'antigravity') {
+        antigravity.open(item.cwdFull, { kind: 'load', sessionId: item.threadId });
+        return;
+      }
+      const target = resolveHistoryOpen(
+        missionControlHistory,
+        missionControlOffList,
+        item.provider,
+        item.threadId,
+      );
+      if (target.kind === 'error') return target.message;
+      if ((target.session.cwd ?? '') !== item.cwdFull)
+        return '作業場所が変わりました。履歴を開き直してください';
+      return resumeHistory(item.provider, item.threadId);
+    },
+  );
+  chat.onSessionEnded = claudeChat.onSessionEnded = antigravity.onSessionEnded = openings.ended;
   const missionControlStateDir = path.join(context.globalStorageUri.fsPath, 'mission-control');
   const handoffLedger = new HandoffLedger(
     path.join(context.globalStorageUri.fsPath, 'handoff'),
@@ -2519,18 +2651,19 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         });
       },
       history: async () => {
+        const request = ++historyRequest;
         const options = {
           scope: 'all' as const,
           workspaceFolders: workspaceFolderPaths(),
           maxEntries: readConfig().historyMaxEntries,
         };
-        // `thread/list`由来の一覧はarchive済みを含まないため、ファイルから拾って重ねる
+        // 履歴一覧の件数制限で古いarchive済みの会話が落ちないよう、別枠で重ねる
         // 全期間を探すため（Issue #2178）、Claude Codeは索引から多めに読む（読むだけで軽い）。
         // ここで読んだ分は目録へ書き留めるので、transcriptが消えた後も引ける。Codexの
-        // `thread/list`はrolloutが残るスレッドしか返さないので、状態DBのthreadsから読んで
+        // ファイル一覧はrolloutが残るスレッドしか返さないので、状態DBのthreadsから読んで
         // 目録へだけ入れる（一覧には混ぜない。rolloutの有無は目録の側でstatして確かめる）
         const [listed, archived, claudeMore, codexStateDb] = await Promise.all([
-          providers.listSessions(options, log),
+          historyProviders.listSessions(options, log),
           store.listArchived(options).catch((e: unknown) => {
             log.warn(`Mission Control: archive済みのセッションを読めませんでした: ${String(e)}`);
             return [];
@@ -2542,7 +2675,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           readStateDbThreads(paths.home, log),
         ]);
         const sessions = mergeArchivedSessions(listed, [...archived, ...claudeMore]);
-        missionControlHistory = sessions;
         // 全期間（Issue #2178）: 一覧で見かけたセッションを目録へ書き留め、目録とhandoffに
         // 残ったセッション（transcriptが消えたものを含む）を重ねる
         const [catalog, handoffs] = await Promise.all([
@@ -2567,6 +2699,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           missing,
           resolveRepo: missionControlHistoryRepoResolver,
         });
+        if (request !== historyRequest) return [];
+        missionControlHistory = sessions;
         missionControlOffList = built.offList;
         missionControlHistoryOmitted = built.omitted;
         if (built.omitted > 0) {
@@ -2574,7 +2708,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             `Mission Control: 履歴は新しい${String(built.items.length)}件だけ渡しました（古い${String(built.omitted)}件は載せていません）`,
           );
         }
-        return built.items;
+        return openings.list(built.items);
       },
       historyOmitted: () => missionControlHistoryOmitted,
       workUnits: async (days) => {
@@ -2593,30 +2727,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         });
         return buildWorkCalendar(records, year, month);
       },
-      historyOpen: async (provider, threadId) => {
-        // webviewから届いたidは、直前に渡した履歴に載っていたものだけを開く
-        const target = resolveHistoryOpen(
-          missionControlHistory,
-          missionControlOffList,
-          provider,
-          threadId,
-        );
-        return openHistoryTarget(target, {
-          unarchive: (id) => actions.run('unarchive', id),
-          unarchived: (session) => {
-            log.info(`Mission Control: 履歴から再開するためarchiveを解除しました（${session.id}）`);
-            missionControlHistory = missionControlHistory.map((s) =>
-              s === session ? { ...s, archived: false } : s,
-            );
-            missionControlOffList = missionControlOffList.map((s) =>
-              s.provider === session.provider && s.threadId === session.id
-                ? { ...s, archived: false }
-                : s,
-            );
-          },
-          open: (session) => openSession(chat, claudeChat, log, session),
-        });
+      historyOpen: resumeHistory,
+      resetOpenings: () => {
+        historyRequest++;
+        openings.reset();
       },
+      openSession: (windowId, sessionId, generation, mode) =>
+        openings.openSession(windowId, sessionId, generation, mode),
       handoffLedger: async (query) =>
         toHandoffListing(await handoffLedger.search(query), missionControlHistoryRepoResolver),
       handoffOpen: async (name) => {
@@ -2638,6 +2755,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     createMcSettingsPort(context.globalState),
     // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
     () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
+  );
+  missionControl.conversations.onSessionEnded = openings.ended;
+  reportTarget.missionControl = () => missionControl.activeReportTarget();
+  antigravity.registerConversations(missionControl, windowId);
+  context.subscriptions.push(
+    claudeChat.registerConversations(missionControl.conversations, windowId),
   );
   // 利用枠と、MCから変えられる設定（Issue #2162）が変わったら画面へ反映する。設定はMCの外
   // （設定エディタ・別ウィンドウ）で変わることもある
@@ -2700,8 +2823,26 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // （実際の書き込みはWriter側でまとめる）
     sessionHubWriter.requestWrite();
   };
+  // CORE（#2384）と並行して統合する。登録口のない版ではCLIを起動しない。
+  function registerCodexConversations(): void {
+    if (!vscode.workspace.isTrusted || !('conversations' in missionControl) || !codex.locate().ok)
+      return;
+    const host = missionControl.conversations as Parameters<
+      typeof chat.conversations.registerRoots
+    >[0];
+    void chat.conversations
+      .registerRoots(host, workspaceFolderPaths, windowId, vscode.env.remoteName ?? 'local')
+      .catch(() => log.warn('共通画面にCodexの会話を登録できませんでした'));
+  }
+  function showMissionControl(): void {
+    missionControl.show();
+    registerCodexConversations();
+  }
   context.subscriptions.push(
     forgeHub,
+    vscode.workspace.onDidChangeWorkspaceFolders(({ removed }) => {
+      for (const folder of removed) chat.conversations.removeRoot(folder.uri.fsPath);
+    }),
     sessionHubReader,
     sessionHubRequestWatcher,
     { dispose: () => void sessionHubWriter.dispose() },
@@ -2713,12 +2854,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       missionControl.refresh();
     }),
     missionControl,
-    vscode.commands.registerCommand(MISSION_CONTROL_OPEN_COMMAND, () => missionControl.show()),
+    vscode.commands.registerCommand(MISSION_CONTROL_OPEN_COMMAND, showMissionControl),
     vscode.commands.registerCommand(MISSION_CONTROL_CLOSE_COMMAND, () => missionControl.close()),
     // Reload後にタブを復元する（Issue #2136）
     vscode.window.registerWebviewPanelSerializer(MissionControlViewManager.viewType, {
       deserializeWebviewPanel: (panel: vscode.WebviewPanel) => {
         missionControl.restore(panel);
+        registerCodexConversations();
         return Promise.resolve();
       },
     }),
@@ -3175,7 +3317,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     vscode.commands.registerCommand('agent.workflows.stop', () => stopWorkflow(workflowRunner)),
     vscode.commands.registerCommand('agent.workflows.view', () => workflowView.show()),
     // 旧セッション統括ページ（Issue #2138で廃止）のコマンドは、Mission Controlを開く別名として残す
-    vscode.commands.registerCommand('agent.sessionKanban', () => missionControl.show()),
+    vscode.commands.registerCommand('agent.sessionKanban', showMissionControl),
     vscode.commands.registerCommand('agent.forgeHub', (providerHint?: unknown) =>
       forgeHub.show(providerHint === 'claude' ? 'claude' : 'codex'),
     ),
@@ -5688,12 +5830,13 @@ function debounce(fn: () => void, delayMs: number): () => void {
   };
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   // subscriptions で破棄されるため個別の後始末は不要。ただし作業履歴（Issue #2175）は、
   // チャットの管理が破棄されてセッションが一覧から消える（`closed`として記録される）より前に
   // 止めて`shutdown`を書く。VS Codeは`deactivate`をsubscriptionsの破棄より先に呼ぶ
   stopWorkHistoryOnDeactivate?.();
   stopWorkHistoryOnDeactivate = undefined;
+  await flushHtmlReports();
 }
 
 /** `deactivate`で作業履歴の記録係を止める口（Issue #2175）。`activate`が設定する。 */

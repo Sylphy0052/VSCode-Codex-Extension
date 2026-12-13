@@ -331,6 +331,7 @@ function App() {
   useEffect(() => {
     let split = true;
     const entries: Entry[] = [];
+    const ends = new Map<string, number>();
     let frame = 0;
     function receive({ data: m }: MessageEvent<ChatEvent>) {
       switch (m.type) {
@@ -377,9 +378,26 @@ function App() {
         case 'status':
           setStatus(m.text);
           break;
-        case 'end':
+        case 'showUnread': {
+          const index = ends.get(m.row.id);
+          if (index !== undefined)
+            requestAnimationFrame(() => {
+              const row = log.current?.children[index];
+              if (!row || document.hidden || !row.getClientRects().length) return;
+              follow.current = false;
+              row.scrollIntoView({ block: 'center' });
+              post('unreadShown', { requestId: m.requestId });
+            });
+          return;
+        }
+        case 'end': {
+          const last = entries.at(-1);
+          if (m.operationId && last && (last.type === 'image' || last.role !== 'user')) {
+            ends.set(m.operationId, entries.length - 1);
+          }
           split = true;
           break;
+        }
         case 'sent':
           follow.current = true;
           setStatus('');
