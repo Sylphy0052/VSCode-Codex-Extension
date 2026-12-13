@@ -19,7 +19,7 @@ import { cleanReportText as clean } from './htmlReportRedact';
 
 interface Change {
   // 旧形式はYAMLのブロック記号だけが伏せ字になり、本文が残っている場合がある。
-  redactionVersion?: 1 | 2;
+  redactionVersion?: 1 | 2 | 3;
   queuedAt?: number;
   events: readonly ReportEvent[];
   summary: string;
@@ -62,8 +62,9 @@ function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
     ? (event.exampleLines ?? exampleLines(event.result)).filter((i) => i < rows.length)
     : undefined;
   const original = event.result.replace(/\r\n?|\u2028|\u2029/gu, '\n').split('\n');
+  const incomplete = new Set(event.incompleteLines);
   const incompleteLines = rows.flatMap((row, i) =>
-    row !== original[i]?.trimEnd() || row.endsWith('…（後略）') ? [i] : [],
+    incomplete.has(i) || row !== original[i]?.trimEnd() || row.endsWith('…（後略）') ? [i] : [],
   );
   const lines = event.questionLines?.length
     ? event.questionLines
@@ -80,7 +81,7 @@ function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
 // 既存番号を先に予約する。表示から消えた行にも番号を残す。
 function restoreEvents(source: Source | undefined): ReportEvent[] {
   if (!source) return [];
-  if (source.redactionVersion === 2) return [...source.events];
+  if (source.redactionVersion === 3) return [...source.events];
   const before = source.events.map((event) =>
     event.runQuestions
       ? event
@@ -110,7 +111,7 @@ function restoreEvents(source: Source | undefined): ReportEvent[] {
       ...cleaned,
       questionStart: start,
       questionLines: lines,
-      questionNumbers: lines.map((_, i) => start + i),
+      questionNumbers: event.questionNumbers ?? lines.map((_, i) => start + i),
       ...(chat && { priorResolutions: prior.get(event.id) ?? [] }),
     };
   });
@@ -228,7 +229,10 @@ function embeddedImage(value: string): boolean {
   );
 }
 
-function readFigures(text: string | undefined, saved = false): Figure[] {
+function readFigures(
+  text: string | undefined,
+  mode: 'candidate' | 'saved' | 'legacy' = 'candidate',
+): Figure[] {
   if (text === undefined) return [];
   const value: unknown = JSON.parse(text);
   if (!Array.isArray(value)) throw new ReportError('finish.jsonは配列で指定してください');
@@ -243,8 +247,9 @@ function readFigures(text: string | undefined, saved = false): Figure[] {
     )
       throw new ReportError('仕上げの見出しまたは説明がありません');
     const figure: Figure = {
-      title: saved ? item.title : clean(item.title, 200),
-      description: saved ? item.description : clean(item.description, 8000),
+      title: mode === 'saved' ? item.title : clean(item.title, 200, mode === 'legacy'),
+      description:
+        mode === 'saved' ? item.description : clean(item.description, 8000, mode === 'legacy'),
     };
     if ('image' in item) {
       if (typeof item.image !== 'string' || !embeddedImage(item.image))
@@ -309,7 +314,8 @@ function isChange(value: unknown): value is Change {
     typeof value === 'object' &&
     (!('redactionVersion' in value) ||
       value.redactionVersion === 1 ||
-      value.redactionVersion === 2) &&
+      value.redactionVersion === 2 ||
+      value.redactionVersion === 3) &&
     (!('queuedAt' in value) || Number.isSafeInteger(value.queuedAt)) &&
     'summary' in value &&
     typeof value.summary === 'string' &&
@@ -331,8 +337,16 @@ function readSource(text: string | undefined): Source | undefined {
   )
     throw new ReportError('生成元の記録を読み取れません');
   if (source.figures !== undefined)
-    source.figures = readFigures(JSON.stringify(source.figures), source.redactionVersion === 2);
-  if (source.redactionVersion === 2 && source.content !== finishContent(source)) {
+    source.figures = readFigures(JSON.stringify(source.figures), 'saved');
+  if (
+    source.redactionVersion === 3 &&
+    (!source.figures || !(source.previous === null || typeof source.previous === 'string'))
+  )
+    throw new ReportError('生成元の記録が不完全です');
+  if (
+    (source.redactionVersion === 2 || source.redactionVersion === 3) &&
+    source.content !== finishContent(source)
+  ) {
     throw new ReportError('生成元の外部編集を検出しました。元の記録に戻して再試行してください');
   }
   return source;
@@ -361,7 +375,12 @@ async function readQueue(dir: string) {
   for (const file of files) {
     const text = await optionalFile(join(dir, file));
     const batch: unknown = text && JSON.parse(text);
-    if (!Array.isArray(batch) || !batch.length || !batch.every(isChange))
+    if (
+      !Array.isArray(batch) ||
+      !batch.length ||
+      !batch.every(isChange) ||
+      batch.some((change: Change) => change.redactionVersion === 3 && change.queuedAt === undefined)
+    )
       throw new ReportError('保存待ちの記録を読み取れません');
     changes.push(...batch);
   }
@@ -388,6 +407,7 @@ function finishContent(source: Source) {
       source.summary,
       source.figures,
       source.acceptedFinish,
+      ...(source.redactionVersion === 3 ? [3] : []),
     ]),
   );
 }
@@ -411,7 +431,7 @@ async function publishedReport(dir: string) {
   const html = await optionalFile(join(dir, 'report.html'));
   if (
     !source ||
-    source.redactionVersion !== 2 ||
+    source.redactionVersion !== 3 ||
     !html ||
     hash(html) !== source.prepared ||
     !html.endsWith(sourceStamp(source)) ||
@@ -585,7 +605,7 @@ export class HtmlReports {
           this.pending.push({
             id: chat ? 'session:' + key : key,
             change: {
-              redactionVersion: 2,
+              redactionVersion: 3,
               queuedAt: this.lastQueuedAt,
               events: change.events.map((event) => cleanEvent(event, false)),
               summary: clean(change.summary, chat ? 500 : 4000),
@@ -652,7 +672,7 @@ export class HtmlReports {
     const matching = pending?.prepared === previous ? pending : published;
     if (
       current !== undefined &&
-      matching?.redactionVersion === 2 &&
+      (matching?.redactionVersion === 2 || matching?.redactionVersion === 3) &&
       !current.endsWith(sourceStamp(matching))
     ) {
       throw new ReportError('生成元とHTMLが一致しません。外部編集を退避して再試行してください');
@@ -668,7 +688,7 @@ export class HtmlReports {
     const ids = new Set(events.map((e) => e.id));
     let latest = events.reduce<ReportEvent | undefined>(latestEvent, undefined);
     let summary =
-      source?.redactionVersion === 2
+      source?.redactionVersion === 3
         ? source.summary
         : clean(source?.summary ?? '', Infinity, true);
     let nextNumber = nextQuestion(events);
@@ -676,14 +696,14 @@ export class HtmlReports {
     for (const change of changes) {
       for (const event of change.events) {
         if (ids.has(event.id)) continue;
-        const incoming = change.redactionVersion === 2 ? event : cleanEvent(event, true);
+        const incoming = change.redactionVersion === 3 ? event : cleanEvent(event, true);
         events.push({ ...incoming, questionStart: nextNumber });
         nextNumber += incoming.runQuestions?.length ?? incoming.questionLines?.length ?? 0;
         ids.add(event.id);
         added = true;
         if (latestEvent(latest, event) === event) {
           summary =
-            change.redactionVersion === 2 ? change.summary : clean(change.summary, Infinity, true);
+            change.redactionVersion === 3 ? change.summary : clean(change.summary, Infinity, true);
           latest = event;
         }
       }
@@ -693,7 +713,7 @@ export class HtmlReports {
       !pending &&
       changes.length &&
       !added &&
-      source?.redactionVersion === 2 &&
+      source?.redactionVersion === 3 &&
       previous === source.prepared
     ) {
       await saved();
@@ -703,14 +723,17 @@ export class HtmlReports {
     const generation = source?.generation ?? randomUUID();
     // 旧版の図は初回移行時だけ読み、以後は採用済みの内容を生成元と一緒に確定する。
     const figures =
-      source?.figures ??
-      (source && source.redactionVersion !== 2
-        ? readFigures(await optionalFile(join(dir, 'finish-' + generation + '.json')))
-        : []);
+      source?.redactionVersion === 3
+        ? (source.figures ?? [])
+        : source?.figures
+          ? readFigures(JSON.stringify(source.figures), 'legacy')
+          : source && source.redactionVersion !== 2
+            ? readFigures(await optionalFile(join(dir, 'finish-' + generation + '.json')), 'legacy')
+            : [];
     const next: Source = {
       figures,
       ...(source?.acceptedFinish && { acceptedFinish: source.acceptedFinish }),
-      redactionVersion: 2,
+      redactionVersion: 3,
       events,
       summary,
       previous,
