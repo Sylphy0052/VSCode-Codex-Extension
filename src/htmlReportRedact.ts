@@ -141,7 +141,7 @@ function maskCredentialFields(value: string, legacy: boolean): string {
         !row ||
         label.test(row) ||
         reportHeading.test(row) ||
-        /^(?:#{1,6}\s|`{3,}|~{3,}|[\w.-]+:\s)/u.test(row)
+        /^(?:#{1,6}\s|`{3,}|~{3,})/u.test(row)
       )
         break;
       continuations.add(j);
