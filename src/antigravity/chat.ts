@@ -182,6 +182,7 @@ export class AntigravityChats {
       const onClose = () => {
         if (!connection) return;
         this.conversations.delete(connection);
+        this.onSessionsChanged?.();
         if (!entries.delete(entry)) return;
         registration.dispose();
         const latest = connection.state;
@@ -245,6 +246,8 @@ export class AntigravityChats {
           const live = await connection.ready;
           const result = await live.execute(request, emit);
           if (result.ok && result.feature === 'start') register(cwd, initial(cwd));
+          if (result.ok && (result.feature === 'start' || result.feature === 'resume'))
+            this.onSessionsChanged?.();
           return result;
         },
       };
@@ -366,9 +369,23 @@ export class AntigravityChats {
       },
     );
   }
+  onSessionsChanged?: () => void;
   onSessionEnded?: (endpoint: SessionEndpoint) => void;
   sessionEndpoints(): SessionEndpoint[] {
     return [...this.tabs].flatMap((tab) => tab.endpoint() ?? []);
+  }
+  // 連携用IDや接続候補を含めず、ACPが開始・再開を確定した会話だけを返す。
+  missionControlSessions() {
+    const sessions = [];
+    for (const endpoint of [
+      ...this.sessionEndpoints(),
+      ...Array.from(this.conversations, (connection) => connection.endpoint()),
+    ]) {
+      if (!endpoint?.process || endpoint.ended || !trusted(endpoint.cwd)) continue;
+      const { threadId, cwd, title, request } = endpoint;
+      sessions.push({ threadId, cwd, title, running: !!request });
+    }
+    return sessions;
   }
   getActiveComposerTarget() {
     return [...this.tabs].sort((a, b) => b.activeSequence - a.activeSequence)[0];
@@ -412,6 +429,7 @@ export class AntigravityChats {
       if (endpoint) this.onSessionEnded?.(endpoint);
       this.tabs.delete(chat);
       chat.dispose();
+      this.onSessionsChanged?.();
     });
   }
   async history(cwd = currentWorkspaceFolder()?.uri.fsPath ?? '') {
@@ -721,6 +739,7 @@ class Chat implements ActiveComposerTarget {
       },
       closed: (text) => {
         this.live = false;
+        this.manager.onSessionsChanged?.();
         this.advisor?.dispose();
         this.disconnectMessaging();
         this.automation.loop.stop('failed');
@@ -762,7 +781,11 @@ class Chat implements ActiveComposerTarget {
     });
     if (this.abort.signal.aborted) return;
     const id = source.kind === 'load' ? source.sessionId : str(result.sessionId);
-    if (!id || (source.kind === 'fork' && id === source.sessionId))
+    if (
+      !id.trim() ||
+      (result.sessionId !== undefined && result.sessionId !== id) ||
+      (source.kind === 'fork' && id === source.sessionId)
+    )
       throw new Error('会話IDを取得できませんでした。');
     this.sessionId = id;
     const models = record(result.models),
@@ -802,6 +825,7 @@ class Chat implements ActiveComposerTarget {
       }
     }
     this.live = true;
+    this.manager.onSessionsChanged?.();
     this.post({ type: 'state', state });
     this.post({ type: 'end' });
     if (continuation) {

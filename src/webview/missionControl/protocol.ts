@@ -94,6 +94,24 @@ export interface McGitCounts {
   commits?: string[];
 }
 
+/** このウィンドウのACP会話。従来のセッション操作の宛先にはしない。 */
+export interface McAntigravitySession extends Pick<
+  McSession,
+  | 'key'
+  | 'windowId'
+  | 'threadId'
+  | 'repoKey'
+  | 'title'
+  | 'cwdLabel'
+  | 'cwdFull'
+  | 'activity'
+  | 'gitCounts'
+> {
+  provider: 'antigravity';
+  isCurrentWindow: true;
+  conversationKey?: string;
+}
+
 /** セッション一覧の1行。 */
 export interface McSession {
   gitCounts?: McGitCounts | undefined;
@@ -210,6 +228,7 @@ export interface McSnapshot {
   windowId: string;
   repos: McRepo[];
   sessions: McSession[];
+  antigravitySessions?: McAntigravitySession[];
   /** 待ちの長い順（`createdAt`の古い順）。 */
   pending: McPendingItem[];
   /** 実行中のまま出力がこの時間（ms）動かなければ「停滞」とする（Issue #2137の5）。 */

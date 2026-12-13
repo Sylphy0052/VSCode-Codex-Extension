@@ -360,7 +360,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       return;
     }
     this.gitCounts.observe(
-      snapshot.sessions,
+      [...snapshot.sessions, ...(snapshot.antigravitySessions ?? [])],
       vscode.workspace?.isTrusted
         ? (vscode.workspace.workspaceFolders ?? [])
             .filter((f) => f.uri.scheme === 'file')
