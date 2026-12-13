@@ -33,7 +33,7 @@ function* fields(line: string) {
     if (match.index < skip) continue;
     yield match;
     const tail = valueStart(line, match);
-    if (blockStart.test(tail)) break;
+    if (blockStart.test(tail) || tail.startsWith('#')) break;
     const quote = openingQuote(tail);
     if (!quote) continue;
     const end = quoteEnd(tail.slice(quote.length), quote);
@@ -179,7 +179,15 @@ function maskCredentialFields(value: string, legacy: boolean): string {
       if (!blank && indent.startsWith(nextIndent)) break;
       if (!blank && masked && legacy) {
         valueIndent ??= nextIndent;
-        if (valueIndent !== nextIndent && valueIndent.startsWith(nextIndent)) break;
+        // 明示した太字の報告見出しだけを、字下げが戻ったときに再開する。
+        // YAMLの字下げ幅が指定されていた場合、先頭行の余白だけでは終端が分からない。
+        if (
+          valueIndent !== nextIndent &&
+          valueIndent.startsWith(nextIndent) &&
+          content.trimStart().startsWith('**') &&
+          reportHeading.test(content)
+        )
+          break;
       } else if (!tail.startsWith('#') && reportHeading.test(content)) break;
       i++;
       continuations.add(i);
