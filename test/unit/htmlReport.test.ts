@@ -374,7 +374,7 @@ it.each([undefined, 1])(
         events: [{ ...event, id: 'C', result: '残課題｜新規' }],
       });
       const source = JSON.parse(await readFile(file, 'utf8'));
-      expect(source.redactionVersion).toBe(2);
+      expect(source.redactionVersion).toBe(3);
       expect(recordNotes(source.events, 'run').pending.map((n) => n.id)).toEqual([
         'Q01',
         'Q03',
@@ -389,7 +389,7 @@ it('未知の保存形式は未反映分も上書きしない', async () => {
   const path = join(dir, 'future');
   await mkdir(path);
   const file = join(path, 'queued-' + 'a'.repeat(36) + '.json');
-  const content = JSON.stringify([{ redactionVersion: 3, events: [event], summary: '次版' }]);
+  const content = JSON.stringify([{ redactionVersion: 4, events: [event], summary: '次版' }]);
   await writeFile(file, content);
   await reports.update('future');
   expect(await readFile(file, 'utf8')).toBe(content);

@@ -24,10 +24,27 @@ function quoteEnd(line: string, quote: string): number {
 
 const labels = new RegExp(label.source, 'giu');
 
-// 同じ行に複数の欄があれば、最初の欄から伏せ、最後の欄で次行の扱いを決める。
+const blockStart = /^[|>][+\d-]*\s*(?:#.*)?$/u;
+
+// 引用内のキーとブロック指定後のコメントは別の欄として扱わない。
+function* fields(line: string) {
+  let skip = 0;
+  for (const match of line.matchAll(labels)) {
+    if (match.index < skip) continue;
+    yield match;
+    const tail = valueStart(line, match);
+    if (blockStart.test(tail) || tail.startsWith('#')) break;
+    const quote = openingQuote(tail);
+    if (!quote) continue;
+    const end = quoteEnd(tail.slice(quote.length), quote);
+    if (end < 0) break;
+    skip = line.length - tail.length + quote.length + end;
+  }
+}
+
 function lastLabel(line: string) {
   let last: RegExpExecArray | undefined;
-  for (const match of line.matchAll(labels)) last = match;
+  for (const match of fields(line)) last = match;
   return last;
 }
 
@@ -77,10 +94,22 @@ function quotedContinuations(lines: string[]): Set<number> {
         hidden.delete(i);
       }
     }
-    for (const match of line.matchAll(labels)) {
+    for (const match of fields(line)) {
       if (match[0].endsWith('|') && line.trimStart().startsWith('|')) continue;
       const tail = valueStart(line, match);
       expectValue = !tail;
+      if (blockStart.test(tail)) {
+        // ブロック内部の引用符で後続の独立した節まで巻き込まない。
+        const prefix = /^(?:[ \t]*>[ \t]?)+/u.exec(raw)?.[0] ?? '';
+        const indent = /^\s*/u.exec(raw.slice(prefix.length))?.[0] ?? '';
+        for (let j = i + 1; j < lines.length; j++) {
+          const row = lines[j] ?? '';
+          const content = row.startsWith(prefix) ? row.slice(prefix.length) : row;
+          if (content.trim() && indent.startsWith(/^\s*/u.exec(content)?.[0] ?? '')) break;
+          lines[j] = '';
+        }
+        break;
+      }
       const quote = openingQuote(tail);
       if (quote && quoteEnd(tail.slice(quote.length), quote) < 0) {
         open = quote;
@@ -130,8 +159,7 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     // 区切りのない見出しの下でも、字下げが続く限り空行で値を区切らない。
     if (!match || (!/[:：=＝]$/u.test(match[0]) && !emptyField(line, match))) continue;
     const tail = valueStart(line, match).trimEnd();
-    if (openingQuote(tail)) continue;
-    const block = /^[|>][+\d-]*\s*(?:#.*)?$/u.test(tail);
+    if (openingQuote(tail) || blockStart.test(tail)) continue;
     const masked = /^(?:<MASKED>|［認証情報を含む可能性があるため省略］)/u.test(tail);
     // 入力に伏せ字があっても後続の字下げは保護する。
     if (masked && legacy && !reportHeading.test(lines[i + 1] ?? '')) {
@@ -139,19 +167,30 @@ function maskCredentialFields(value: string, legacy: boolean): string {
     }
     const prefix = /^(?:[ \t]*>[ \t]?)+/u.exec(line)?.[0] ?? '';
     const indent = /^\s*/u.exec(line.slice(prefix.length))?.[0] ?? '';
+    let valueIndent: string | undefined;
     while (i + 1 < lines.length) {
       const next = lines[i + 1] ?? '';
       const content = next.startsWith(prefix) ? next.slice(prefix.length) : next;
       const blank = prefix ? !unquote(next) : !content.trim();
       // 旧版はブロック記号が消えている。空行を挟んでも保護し、独立した報告見出しは残す。
-      if (!block && !tail.startsWith('#') && reportHeading.test(content)) break;
       // 空白とタブを文字数で比較しない。親と同じか、親の字下げの途中まで
       // 一致する行だけで終了し、幅を判定できない混在行は値の続きとして伏せる。
       const nextIndent = /^\s*/u.exec(content)?.[0] ?? '';
       if (!blank && indent.startsWith(nextIndent)) break;
+      if (!blank && masked && legacy) {
+        valueIndent ??= nextIndent;
+        // 明示した太字の報告見出しだけを、字下げが戻ったときに再開する。
+        // YAMLの字下げ幅が指定されていた場合、先頭行の余白だけでは終端が分からない。
+        if (
+          valueIndent !== nextIndent &&
+          valueIndent.startsWith(nextIndent) &&
+          content.trimStart().startsWith('**') &&
+          reportHeading.test(content)
+        )
+          break;
+      } else if (!tail.startsWith('#') && reportHeading.test(content)) break;
       i++;
-      if (block) lines[i] = '';
-      else continuations.add(i);
+      continuations.add(i);
     }
   }
   for (const index of quoted) lines[index] = REDACTION_MARK;
