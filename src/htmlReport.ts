@@ -33,6 +33,8 @@ interface Change {
 interface Source extends Change {
   // 生成元の保存後、HTMLを置き換える前に終了しても再試行できるよう両方を記録する。
   previous: string | null;
+  // 公開途中で生成元が差し替わった場合、再試行でも上書きしない。
+  previousSource?: string | null;
   generation: string;
   prepared: string;
   content?: string;
@@ -235,6 +237,12 @@ async function publishFile(dir: string, name: string, before: string | undefined
   if (after !== undefined) await writeFile(tmp, after, { flag: 'wx', mode: 0o600 });
   try {
     if (backup) {
+      // リンクを作れない保存先では既存ファイルを移す前に停止する。
+      if (after !== undefined) {
+        const probe = tmp + '.link';
+        await link(tmp, probe);
+        await rm(probe);
+      }
       await rename(path, backup);
       if ((await optionalFile(backup)) !== before) {
         // 退避した編集を元の場所に戻す。競合した場合は両方を残す。
@@ -450,7 +458,7 @@ export async function reportDataFile(dir: string): Promise<string | undefined> {
       .map((entry) => entry.name);
     return (
       ['pending.json', 'source.json'].find((name) => files.includes(name)) ??
-      files.find((name) => queuedFile.test(name))
+      files.find((name) => queuedFile.test(name) || recoveryName.test(name))
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -761,6 +769,19 @@ export class HtmlReports {
     let sourceText = await optionalFile(sourcePath);
     const pending = readSource(pendingText);
     const published = readSource(sourceText);
+    const recoveredSource =
+      pending?.previousSource === undefined
+        ? pendingText
+        : JSON.stringify({ ...pending, previousSource: undefined });
+    const sourceDigest = () => (sourceText === undefined ? null : hash(sourceText));
+    if (
+      pending &&
+      pending.previousSource !== undefined &&
+      recoveredSource !== sourceText &&
+      pending.previousSource !== sourceDigest()
+    ) {
+      throw conflict('source.json');
+    }
     const verifyPublished = async () => {
       await verifyFile(dir, 'source.json', sourceText);
       await verifyFile(dir, 'report.html', current);
@@ -843,13 +864,14 @@ export class HtmlReports {
     };
     // 前回のHTML置換後、生成元の確定前に終了していた場合。
     await verifyPublished();
-    if (pending && previous === pending.prepared && pendingText !== undefined) {
+    if (pending && previous === pending.prepared && recoveredSource !== undefined) {
       await verifyFile(dir, 'pending.json', pendingText);
-      await publishFile(dir, 'source.json', sourceText, pendingText);
-      sourceText = pendingText;
+      await publishFile(dir, 'source.json', sourceText, recoveredSource);
+      sourceText = recoveredSource;
     }
     next.content = finishContent(next);
-    const staged = JSON.stringify(next);
+    const previousSource = sourceDigest();
+    const staged = JSON.stringify({ ...next, previousSource });
     await publishFile(dir, 'pending.json', pendingText, staged);
     await saved();
     const template = await optionalFile(join(this.skill, 'assets', 'report.src.html'));
@@ -893,14 +915,14 @@ export class HtmlReports {
     const prepared = hash(rendered);
     if (epoch !== this.epoch || !this.enabled()) return;
     await verifyPublished();
-    const ready = JSON.stringify({ ...next, prepared });
+    const ready = JSON.stringify({ ...next, prepared, previousSource });
     await publishFile(dir, 'pending.json', staged, ready);
     await verifyPublished();
     if (epoch !== this.epoch || !this.enabled()) return;
     await publishFile(dir, 'report.html', current, rendered);
     await verifyFile(dir, 'pending.json', ready);
     await verifyFile(dir, 'report.html', rendered);
-    await publishFile(dir, 'source.json', sourceText, ready);
+    await publishFile(dir, 'source.json', sourceText, JSON.stringify({ ...next, prepared }));
     await publishFile(dir, 'pending.json', ready);
   }
 }
