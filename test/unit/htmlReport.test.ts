@@ -543,3 +543,17 @@ it('回答中の断片は確定せず、phaseのない旧版だけ従来の選�
   expect(reportAnswer([old])).toEqual(old);
   expect(reportAnswer([{ ...fragment, reportFinalized: true }])?.text).toBe('途中');
 });
+
+it('ターン成功だけでは完了通知のない回答断片を公開しない', async () => {
+  configureHtmlReports(reports);
+  const report = beginConversationReport('codex', 's', '依頼')!;
+  const item = { type: 'agentMessage', id: 'a', phase: 'final_answer', text: '途中' };
+  const started = applyEvent(initialChatState, 'turn/started', { turn: { id: 't' } });
+  const updated = applyEvent(started, 'item/updated', { turnId: 't', item });
+  const done = applyEvent(updated, 'turn/completed', { turn: { id: 't', status: 'completed' } });
+  expect(done.successfulTurnSeq).toBe(done.turnCompletionSeq);
+  expect(reportAnswer(done.items)).toBeUndefined();
+  report.setMessage(normalizeItem(item)!);
+  report.complete('t');
+  expect(await readdir(dir)).not.toContain(await reports.session('codex', 's'));
+});

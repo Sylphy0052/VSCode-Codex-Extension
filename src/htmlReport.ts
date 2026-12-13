@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { crc32, inflateSync } from 'node:zlib';
 import type { ChatItem } from './appserver/chatState';
 import {
   exampleLines,
@@ -163,6 +164,42 @@ async function replace(path: string, text: string): Promise<void> {
   }
 }
 
+// PNGは終端が残ったまま途中だけが破損することもある。展開量を制限する。
+function validPng(bytes: Buffer) {
+  if (bytes.length <= 45 || bytes.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452')
+    return false;
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  const depth = bytes.readUInt8(24);
+  const channels = [1, 0, 3, 1, 2, 0, 4][bytes.readUInt8(25)];
+  if (!width || !height || !channels || ![1, 2, 4, 8, 16].includes(depth)) return false;
+  const data: Buffer[] = [];
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(offset);
+    const end = offset + 8 + length;
+    if (
+      end + 4 > bytes.length ||
+      crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)
+    )
+      return false;
+    const type = bytes.toString('latin1', offset + 4, offset + 8);
+    if (type === 'IDAT') data.push(bytes.subarray(offset + 8, end));
+    if (type === 'IEND') {
+      if (length || end + 4 !== bytes.length || !data.length) return false;
+      const decoded = inflateSync(Buffer.concat(data), { maxOutputLength: 64 * 1024 * 1024 });
+      if (bytes[28] === 1) return decoded.length > 0;
+      const stride = 1 + Math.ceil((width * depth * channels) / 8);
+      if (bytes[28] !== 0 || decoded.length !== height * stride) return false;
+      for (let row = 0; row < decoded.length; row += stride) {
+        if (decoded.readUInt8(row) > 4) return false;
+      }
+      return true;
+    }
+    offset = end + 4;
+  }
+  return false;
+}
+
 // data URIの宣言だけで採用しない。復号後の形式・終端も確認する。
 function embeddedImage(value: string): boolean {
   const match = /^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/]+={0,2})$/u.exec(value);
@@ -173,16 +210,7 @@ function embeddedImage(value: string): boolean {
     bytes.toString('base64').replace(/=+$/u, '') !== match[2].replace(/=+$/u, '')
   )
     return false;
-  if (match[1] === 'png') {
-    return (
-      bytes.length > 45 &&
-      bytes.toString('hex', 0, 16) === '89504e470d0a1a0a0000000d49484452' &&
-      bytes.readUInt32BE(16) > 0 &&
-      bytes.readUInt32BE(20) > 0 &&
-      bytes.includes('IDAT', 33) &&
-      bytes.subarray(-12).toString('hex') === '0000000049454e44ae426082'
-    );
-  }
+  if (match[1] === 'png') return validPng(bytes);
   if (match[1] === 'jpeg')
     return (
       bytes.readUInt16BE(0) === 0xffd8 &&
@@ -708,7 +736,11 @@ export class HtmlReports {
           if (added || request.prepared !== previous || finishContent(next) !== request.content) {
             this.warn('仕上げ中に報告が変わりました。最新の報告で仕上げをやり直してください');
           } else {
-            next.figures = readFigures(candidate);
+            const proposed = readFigures(candidate);
+            // 画像の構造検査だけでは全画素を復号できる保証がない。元の図も残す。
+            const images = new Set(proposed.map((f) => f.image));
+            const retained = figures.filter((f) => f.image && !images.has(f.image));
+            next.figures = proposed.length ? [...retained, ...proposed] : figures;
             next.acceptedFinish = request.job;
           }
         }
