@@ -2,11 +2,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { crc32, inflateSync } from 'node:zlib';
 import type { ChatItem } from './appserver/chatState';
 import {
   exampleLines,
   latestEvent,
   questionLines,
+  recordNotes,
   renderReport,
   type ReportEvent,
 } from './htmlReportRender';
@@ -17,7 +19,7 @@ import { cleanReportText as clean } from './htmlReportRedact';
 
 interface Change {
   // 旧形式はYAMLのブロック記号だけが伏せ字になり、本文が残っている場合がある。
-  redactionVersion?: 1;
+  redactionVersion?: 1 | 2;
   queuedAt?: number;
   events: readonly ReportEvent[];
   summary: string;
@@ -28,6 +30,9 @@ interface Source extends Change {
   previous: string | null;
   generation: string;
   prepared: string;
+  content?: string;
+  figures?: Figure[];
+  acceptedFinish?: string;
 }
 
 interface Figure {
@@ -42,8 +47,9 @@ export const runReportId = (id: string) => hash('run:' + id);
 
 // 保存待ちのファイルに書く前と、旧版からの再生成時で同じ項目を伏せる。
 function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
-  const result = clean(event.result, Infinity, legacy);
-  const title = clean(event.title, Infinity, legacy);
+  const chat = event.id.startsWith('chat:');
+  const result = clean(event.result, chat ? 6000 : 8000, legacy);
+  const title = clean(event.title, chat ? (event.requestOmitted ? 80 : 1200) : 300, legacy);
   if (event.runQuestions) {
     const runQuestions = event.runQuestions.map(({ section, value }) => ({
       section,
@@ -51,8 +57,14 @@ function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
     }));
     return { ...event, title, result, runQuestions };
   }
-  const chat = event.id.startsWith('chat:');
-  const examples = chat ? (event.exampleLines ?? exampleLines(event.result)) : undefined;
+  const rows = result.split('\n');
+  const examples = chat
+    ? (event.exampleLines ?? exampleLines(event.result)).filter((i) => i < rows.length)
+    : undefined;
+  const original = event.result.replace(/\r\n?|\u2028|\u2029/gu, '\n').split('\n');
+  const incompleteLines = rows.flatMap((row, i) =>
+    row !== original[i]?.trimEnd() || row.endsWith('…（後略）') ? [i] : [],
+  );
   const lines = event.questionLines?.length
     ? event.questionLines
     : questionLines(result, chat ? 'chat' : 'run', examples);
@@ -61,40 +73,73 @@ function cleanEvent(event: ReportEvent, legacy: boolean): ReportEvent {
     title,
     result,
     questionLines: lines,
-    ...(examples && { exampleLines: examples }),
+    ...(examples && { exampleLines: examples, incompleteLines }),
   };
 }
 
+// 既存番号を先に予約する。表示から消えた行にも番号を残す。
 function restoreEvents(source: Source | undefined): ReportEvent[] {
   if (!source) return [];
-  // 元の行が再マスクで消えても、後続イベントのQ番号を詰めない。
+  if (source.redactionVersion === 2) return [...source.events];
+  const before = source.events.map((event) =>
+    event.runQuestions
+      ? event
+      : {
+          ...event,
+          questionLines: event.questionLines ?? questionLines(event.result, 'legacy'),
+        },
+  );
+  const prior = new Map<string, NonNullable<ReportEvent['priorResolutions']>>();
+  if (before[0]?.id.startsWith('chat:')) {
+    recordNotes(before, 'chat', (key, line, id) => {
+      const resolutions = prior.get(key) ?? [];
+      resolutions.push({ line, id });
+      prior.set(key, resolutions);
+    });
+  }
   let count = 0;
-  const recovered: ReportEvent[] = [];
-  const events = source.events.map((event) => {
-    const cleaned = cleanEvent(event, source.redactionVersion === undefined);
-    if (cleaned.runQuestions) {
-      cleaned.questionStart = event.questionStart ?? count + 1;
-      count += cleaned.runQuestions.length;
-      return cleaned;
-    }
-    const saved = event.questionLines ?? questionLines(event.result, 'legacy');
-    if (!saved.length && !event.id.startsWith('chat:') && cleaned.questionLines?.length) {
-      recovered.push(cleaned);
-    } else if (saved.length) {
-      cleaned.questionStart = event.questionStart ?? count + 1;
-      cleaned.questionLines = saved;
-      count += saved.length;
-    } else {
-      cleaned.questionLines = [];
-    }
-    return cleaned;
+  const events = before.map((event) => {
+    const cleaned = cleanEvent(event, true);
+    const start = event.questionStart ?? count + 1;
+    const lines = event.questionLines ?? [];
+    const size = event.runQuestions?.length ?? lines.length;
+    count += size;
+    if (event.runQuestions) return { ...cleaned, questionStart: start };
+    const chat = event.id.startsWith('chat:');
+    return {
+      ...cleaned,
+      questionStart: start,
+      questionLines: lines,
+      questionNumbers: lines.map((_, i) => start + i),
+      ...(chat && { priorResolutions: prior.get(event.id) ?? [] }),
+    };
   });
-  // 旧版でコード扱いされたrunの箇条書きだけを、採番済みの末尾に追加する。
-  for (const event of recovered) {
-    event.questionStart = count + 1;
-    count += event.questionLines?.length ?? 0;
+  count = Math.max(count, nextQuestion(events) - 1);
+  for (const event of events) {
+    if (event.id.startsWith('chat:') || event.runQuestions) continue;
+    const numbers = new Map(
+      event.questionLines?.map((line, i) => [line, event.questionNumbers?.[i]]),
+    );
+    for (const line of questionLines(event.result, 'run')) {
+      if (!numbers.has(line)) numbers.set(line, ++count);
+    }
+    event.questionLines = [...numbers.keys()].sort((a, b) => a - b);
+    event.questionNumbers = event.questionLines.map((line) => numbers.get(line)!);
   }
   return events;
+}
+
+function nextQuestion(events: readonly ReportEvent[]) {
+  let next = 1;
+  for (const event of events) {
+    if (event.questionNumbers) {
+      for (const number of event.questionNumbers) next = Math.max(next, number + 1);
+    } else {
+      const size = event.runQuestions?.length ?? event.questionLines?.length ?? 0;
+      next = Math.max(next, (event.questionStart ?? next) + size);
+    }
+  }
+  return next;
 }
 
 class ReportError extends Error {}
@@ -119,7 +164,71 @@ async function replace(path: string, text: string): Promise<void> {
   }
 }
 
-function readFigures(text: string | undefined): Figure[] {
+// PNGは終端が残ったまま途中だけが破損することもある。展開量を制限する。
+function validPng(bytes: Buffer) {
+  if (bytes.length <= 45 || bytes.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452')
+    return false;
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  const depth = bytes.readUInt8(24);
+  const channels = [1, 0, 3, 1, 2, 0, 4][bytes.readUInt8(25)];
+  if (!width || !height || !channels || ![1, 2, 4, 8, 16].includes(depth)) return false;
+  const data: Buffer[] = [];
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(offset);
+    const end = offset + 8 + length;
+    if (
+      end + 4 > bytes.length ||
+      crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)
+    )
+      return false;
+    const type = bytes.toString('latin1', offset + 4, offset + 8);
+    if (type === 'IDAT') data.push(bytes.subarray(offset + 8, end));
+    if (type === 'IEND') {
+      if (length || end + 4 !== bytes.length || !data.length) return false;
+      const decoded = inflateSync(Buffer.concat(data), { maxOutputLength: 64 * 1024 * 1024 });
+      if (bytes[28] === 1) return decoded.length > 0;
+      const stride = 1 + Math.ceil((width * depth * channels) / 8);
+      if (bytes[28] !== 0 || decoded.length !== height * stride) return false;
+      for (let row = 0; row < decoded.length; row += stride) {
+        if (decoded.readUInt8(row) > 4) return false;
+      }
+      return true;
+    }
+    offset = end + 4;
+  }
+  return false;
+}
+
+// data URIの宣言だけで採用しない。復号後の形式・終端も確認する。
+function embeddedImage(value: string): boolean {
+  const match = /^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/]+={0,2})$/u.exec(value);
+  if (!match?.[2]) return false;
+  const bytes = Buffer.from(match[2], 'base64');
+  if (
+    bytes.length < 20 ||
+    bytes.toString('base64').replace(/=+$/u, '') !== match[2].replace(/=+$/u, '')
+  )
+    return false;
+  if (match[1] === 'png') return validPng(bytes);
+  if (match[1] === 'jpeg')
+    return (
+      bytes.readUInt16BE(0) === 0xffd8 &&
+      bytes[2] === 0xff &&
+      bytes.includes(Buffer.from([0xff, 0xda])) &&
+      bytes.readUInt16BE(bytes.length - 2) === 0xffd9
+    );
+  return (
+    bytes.toString('latin1', 0, 4) === 'RIFF' &&
+    bytes.readUInt32LE(4) === bytes.length - 8 &&
+    bytes.toString('latin1', 8, 12) === 'WEBP' &&
+    ['VP8 ', 'VP8L', 'VP8X'].includes(bytes.toString('latin1', 12, 16)) &&
+    bytes.readUInt32LE(16) > 0 &&
+    bytes.readUInt32LE(16) <= bytes.length - 20
+  );
+}
+
+function readFigures(text: string | undefined, saved = false): Figure[] {
   if (text === undefined) return [];
   const value: unknown = JSON.parse(text);
   if (!Array.isArray(value)) throw new ReportError('finish.jsonは配列で指定してください');
@@ -134,14 +243,11 @@ function readFigures(text: string | undefined): Figure[] {
     )
       throw new ReportError('仕上げの見出しまたは説明がありません');
     const figure: Figure = {
-      title: clean(item.title, 200),
-      description: clean(item.description, 8000),
+      title: saved ? item.title : clean(item.title, 200),
+      description: saved ? item.description : clean(item.description, 8000),
     };
     if ('image' in item) {
-      if (
-        typeof item.image !== 'string' ||
-        !/^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/u.test(item.image)
-      )
+      if (typeof item.image !== 'string' || !embeddedImage(item.image))
         throw new ReportError('仕上げ画像は埋め込みのPNG・JPEG・WebPに限ります');
       figure.image = item.image;
     }
@@ -174,6 +280,21 @@ function isReportEvent(value: unknown): value is ReportEvent {
     (event.questionStart === undefined ||
       (Number.isSafeInteger(event.questionStart) && event.questionStart > 0)) &&
     (event.questionLines === undefined || isLineList(event.questionLines)) &&
+    (event.questionNumbers === undefined ||
+      (Array.isArray(event.questionNumbers) &&
+        event.questionNumbers.length === event.questionLines?.length &&
+        event.questionNumbers.every((n) => Number.isSafeInteger(n) && n > 0))) &&
+    (event.incompleteLines === undefined || isLineList(event.incompleteLines)) &&
+    (event.priorResolutions === undefined ||
+      (Array.isArray(event.priorResolutions) &&
+        event.priorResolutions.every(
+          (r) =>
+            r &&
+            Number.isSafeInteger(r.line) &&
+            r.line >= 0 &&
+            typeof r.id === 'string' &&
+            /^Q\d+$/u.test(r.id),
+        ))) &&
     (event.exampleLines === undefined || isLineList(event.exampleLines)) &&
     (event.doneCount === undefined ||
       (Number.isSafeInteger(event.doneCount) && event.doneCount >= 0)) &&
@@ -186,7 +307,9 @@ function isChange(value: unknown): value is Change {
   return (
     !!value &&
     typeof value === 'object' &&
-    (!('redactionVersion' in value) || value.redactionVersion === 1) &&
+    (!('redactionVersion' in value) ||
+      value.redactionVersion === 1 ||
+      value.redactionVersion === 2) &&
     (!('queuedAt' in value) || Number.isSafeInteger(value.queuedAt)) &&
     'summary' in value &&
     typeof value.summary === 'string' &&
@@ -207,6 +330,11 @@ function readSource(text: string | undefined): Source | undefined {
     !/^[0-9a-f-]{36}$/u.test(source.generation)
   )
     throw new ReportError('生成元の記録を読み取れません');
+  if (source.figures !== undefined)
+    source.figures = readFigures(JSON.stringify(source.figures), source.redactionVersion === 2);
+  if (source.redactionVersion === 2 && source.content !== finishContent(source)) {
+    throw new ReportError('生成元の外部編集を検出しました。元の記録に戻して再試行してください');
+  }
   return source;
 }
 
@@ -245,11 +373,99 @@ async function readQueue(dir: string) {
   return { files, changes };
 }
 
-// 閲覧ファイルを削除した後、新しい報告に以前の図解を取り込まない。
-export async function finishName(dir: string): Promise<string> {
+interface FinishRequest {
+  job: string;
+  content: string;
+  generation: string;
+  prepared: string;
+}
+
+function finishContent(source: Source) {
+  return hash(
+    JSON.stringify([
+      source.generation,
+      source.events,
+      source.summary,
+      source.figures,
+      source.acceptedFinish,
+    ]),
+  );
+}
+
+// HTMLと生成元のどちらかだけが編集されたとき、控えに転記しない。
+function sourceStamp(source: Source) {
+  return '<!-- report-content ' + finishContent(source) + ' -->';
+}
+
+async function currentFinish(dir: string): Promise<FinishRequest | undefined> {
+  const text = await optionalFile(join(dir, 'finish-request.json'));
+  if (!text) return;
+  const request = JSON.parse(text) as FinishRequest;
+  if (typeof request?.job !== 'string' || !/^finish-[a-f0-9-]{36}$/u.test(request.job))
+    throw new ReportError('仕上げの依頼を確認できません');
+  return request;
+}
+
+async function publishedReport(dir: string) {
   const source = readSource(await optionalFile(join(dir, 'source.json')));
-  if (!source) throw new ReportError('生成元がありません');
-  return 'finish-' + source.generation + '.json';
+  const html = await optionalFile(join(dir, 'report.html'));
+  if (
+    !source ||
+    source.redactionVersion !== 2 ||
+    !html ||
+    hash(html) !== source.prepared ||
+    !html.endsWith(sourceStamp(source)) ||
+    (await readdir(dir)).some((name) => name === 'pending.json' || queuedFile.test(name))
+  ) {
+    throw new ReportError(
+      '報告の移行・更新が完了していません。外部編集がある場合は退避し、再試行してください',
+    );
+  }
+  return { source, html };
+}
+
+// 手動の仕上げには公開済みの内容だけを渡す。依頼ごとに保存先を分ける。
+export async function prepareFinish(dir: string) {
+  if (!(await lstat(dir)).isDirectory()) throw new ReportError('保存先を確認できません');
+  return withFileLock(
+    join(dir, '.lock'),
+    async () => {
+      if (!(await lstat(dir)).isDirectory()) throw new ReportError('保存先を確認できません');
+      const { source, html } = await publishedReport(dir);
+      const job = 'finish-' + randomUUID();
+      const folder = join(dir, job);
+      const request: FinishRequest = {
+        job,
+        generation: source.generation,
+        prepared: source.prepared,
+        content: finishContent(source),
+      };
+      await mkdir(folder, { mode: 0o700 });
+      const snapshot = JSON.stringify({ events: source.events, summary: source.summary });
+      const accepted = JSON.stringify(source.figures ?? []);
+      await replace(join(folder, 'report.html'), html);
+      await replace(join(folder, 'source.json'), snapshot);
+      await replace(join(folder, 'accepted.json'), accepted);
+      await replace(join(dir, 'finish-request.json'), JSON.stringify(request));
+      return {
+        folder,
+        async current() {
+          const { source: latest } = await publishedReport(dir);
+          return (
+            latest.generation === request.generation &&
+            latest.prepared === request.prepared &&
+            finishContent(latest) === request.content &&
+            (await currentFinish(dir))?.job === job &&
+            (await lstat(folder)).isDirectory() &&
+            (await optionalFile(join(folder, 'source.json'))) === snapshot &&
+            (await optionalFile(join(folder, 'accepted.json'))) === accepted &&
+            (await optionalFile(join(folder, 'report.html'))) === html
+          );
+        },
+      };
+    },
+    { keepLiveOwner: true },
+  );
 }
 
 export class HtmlReports {
@@ -369,10 +585,10 @@ export class HtmlReports {
           this.pending.push({
             id: chat ? 'session:' + key : key,
             change: {
-              redactionVersion: 1,
+              redactionVersion: 2,
               queuedAt: this.lastQueuedAt,
               events: change.events.map((event) => cleanEvent(event, false)),
-              summary: clean(change.summary),
+              summary: clean(change.summary, chat ? 500 : 4000),
             },
           });
           if (this.pending.length > 64) {
@@ -433,6 +649,14 @@ export class HtmlReports {
         '外部で編集されたreport.htmlを保持しました。変更を退避してから再試行してください',
       );
     }
+    const matching = pending?.prepared === previous ? pending : published;
+    if (
+      current !== undefined &&
+      matching?.redactionVersion === 2 &&
+      !current.endsWith(sourceStamp(matching))
+    ) {
+      throw new ReportError('生成元とHTMLが一致しません。外部編集を退避して再試行してください');
+    }
     const source =
       previous === null
         ? pending?.previous === null
@@ -443,16 +667,23 @@ export class HtmlReports {
     const events = restoreEvents(source);
     const ids = new Set(events.map((e) => e.id));
     let latest = events.reduce<ReportEvent | undefined>(latestEvent, undefined);
-    let summary = clean(source?.summary ?? '', Infinity, source?.redactionVersion === undefined);
+    let summary =
+      source?.redactionVersion === 2
+        ? source.summary
+        : clean(source?.summary ?? '', Infinity, true);
+    let nextNumber = nextQuestion(events);
     let added = false;
     for (const change of changes) {
       for (const event of change.events) {
         if (ids.has(event.id)) continue;
-        events.push(cleanEvent(event, change.redactionVersion === undefined));
+        const incoming = change.redactionVersion === 2 ? event : cleanEvent(event, true);
+        events.push({ ...incoming, questionStart: nextNumber });
+        nextNumber += incoming.runQuestions?.length ?? incoming.questionLines?.length ?? 0;
         ids.add(event.id);
         added = true;
         if (latestEvent(latest, event) === event) {
-          summary = clean(change.summary, Infinity, change.redactionVersion === undefined);
+          summary =
+            change.redactionVersion === 2 ? change.summary : clean(change.summary, Infinity, true);
           latest = event;
         }
       }
@@ -462,7 +693,7 @@ export class HtmlReports {
       !pending &&
       changes.length &&
       !added &&
-      source?.redactionVersion === 1 &&
+      source?.redactionVersion === 2 &&
       previous === source.prepared
     ) {
       await saved();
@@ -470,8 +701,16 @@ export class HtmlReports {
     }
     if (epoch !== this.epoch || !this.enabled()) return;
     const generation = source?.generation ?? randomUUID();
+    // 旧版の図は初回移行時だけ読み、以後は採用済みの内容を生成元と一緒に確定する。
+    const figures =
+      source?.figures ??
+      (source && source.redactionVersion !== 2
+        ? readFigures(await optionalFile(join(dir, 'finish-' + generation + '.json')))
+        : []);
     const next: Source = {
-      redactionVersion: 1,
+      figures,
+      ...(source?.acceptedFinish && { acceptedFinish: source.acceptedFinish }),
+      redactionVersion: 2,
       events,
       summary,
       previous,
@@ -480,15 +719,42 @@ export class HtmlReports {
     };
     // 前回のHTML置換後、生成元の確定前に終了していた場合。
     if (pending && previous === pending.prepared) await rename(staging, sourcePath);
+    next.content = finishContent(next);
     await replace(staging, JSON.stringify(next));
     await saved();
     const template = await optionalFile(join(this.skill, 'assets', 'report.src.html'));
     if (!template)
       throw new ReportError('CODEX_HOMEのskillsにhtml-report-templateを導入し、再試行してください');
-    const figures = readFigures(await optionalFile(join(dir, 'finish-' + generation + '.json')));
+    try {
+      const request = await currentFinish(dir);
+      if (request && request.job !== source?.acceptedFinish && request.generation === generation) {
+        const folder = join(dir, request.job);
+        if (!(await lstat(folder)).isDirectory())
+          throw new ReportError('仕上げの保存先を確認できません');
+        const candidate = await optionalFile(join(folder, 'finish.json'));
+        if (candidate !== undefined) {
+          if (added || request.prepared !== previous || finishContent(next) !== request.content) {
+            this.warn('仕上げ中に報告が変わりました。最新の報告で仕上げをやり直してください');
+          } else {
+            const proposed = readFigures(candidate);
+            // 画像の構造検査だけでは全画素を復号できる保証がない。元の図も残す。
+            const images = new Set(proposed.map((f) => f.image));
+            const retained = figures.filter((f) => f.image && !images.has(f.image));
+            next.figures = proposed.length ? [...retained, ...proposed] : figures;
+            next.acceptedFinish = request.job;
+          }
+        }
+      }
+    } catch {
+      this.warn(
+        '仕上げの候補を読み取れません。採用済みの図を保持しました。仕上げ用JSONを確認してください',
+      );
+    }
     let rendered: string;
     try {
-      rendered = renderReport(template, events, summary, figures);
+      next.content = finishContent(next);
+      rendered =
+        renderReport(template, events, summary, next.figures ?? figures) + sourceStamp(next);
     } catch {
       throw new ReportError(
         'html-report-templateの雛形が非対応です。READMEの「HTML報告を自動更新する」で対応版を確認してください',
@@ -540,7 +806,47 @@ export function linkReportSession(
 
 // phaseがない旧版の回答は従来通り扱う。
 export function excludeReportMessage(item: ChatItem): boolean {
-  return item.codexMessageKind === 'asyncQuestion' || item.codexMessageKind === 'commentary';
+  return (
+    item.reportQuestion === true ||
+    item.codexMessageKind === 'asyncQuestion' ||
+    item.codexMessageKind === 'commentary'
+  );
+}
+
+type Message = Pick<
+  ChatItem,
+  'text' | 'codexMessageKind' | 'reportQuestion' | 'reportFinalized' | 'reportFinalText'
+>;
+
+export function reportAnswer<T extends Message>(items: readonly T[]): T | undefined {
+  if (items.some((item) => item.reportQuestion || item.codexMessageKind === 'asyncQuestion'))
+    return;
+  const answers = items.filter(
+    (item) =>
+      item.reportFinalText !== undefined ||
+      item.codexMessageKind === 'finalAnswer' ||
+      item.codexMessageKind === 'answering',
+  );
+  const completed = answers.filter(
+    (item) => item.reportFinalized || item.reportFinalText !== undefined,
+  );
+  if (answers.length && !completed.length) return;
+  if (completed.length > 1) return;
+  const candidate = completed[0];
+  if (candidate)
+    return candidate.reportFinalText === undefined
+      ? candidate
+      : { ...candidate, text: candidate.reportFinalText };
+  const last = items.at(-1);
+  return last?.codexMessageKind === 'commentary' ? undefined : last;
+}
+
+// 報告では完了後の操作案内を許す。自動引き継ぎの判定は変えない。
+export function reportWaitsForReply(text: string) {
+  return (
+    endsWithUserQuestion(text.trim()) &&
+    !/(?:再起動|再読み込み|リロード)してください[。．]?$/u.test(text.trim())
+  );
 }
 
 // 共通画面は履歴の再配信と実送信を区別する。Claudeは通常タブ側で記録する。
@@ -553,8 +859,8 @@ export function beginConversationReport(
   const { enabled, includeRequest } = captureHtmlReportTurn();
   const request = includeRequest() ? text : '';
   // Codexは進捗と回答を別のitemで送る。古いitemの完了が遅れても最後の回答を保つ。
-  const messages = new Map<string, { text: string; excluded: boolean }>();
-  let last: { text: string; excluded: boolean } | undefined;
+  const messages = new Map<string, Message>();
+  let last: Message | undefined;
   function message(id: string) {
     if (!enabled()) {
       messages.clear();
@@ -563,7 +869,7 @@ export function beginConversationReport(
     }
     const existing = messages.get(id);
     if (existing) return existing;
-    last = { text: '', excluded: false };
+    last = { text: '' };
     messages.set(id, last);
     return last;
   }
@@ -575,23 +881,40 @@ export function beginConversationReport(
     append(chunk: string, id = '') {
       // ACPで先頭の断片だけにIDがある場合、続きも同じ本文に含める。
       const item = provider === 'antigravity' && !id && last && enabled() ? last : message(id);
-      if (item && !item.excluded) item.text += chunk;
+      if (
+        item &&
+        !item.reportFinalized &&
+        !item.reportQuestion &&
+        item.codexMessageKind !== 'commentary'
+      )
+        item.text += chunk;
     },
     setMessage(update: ChatItem) {
       const item = message(update.id);
       if (!item) return;
-      // phaseの省略時だけ直前の判定を引き継ぎ、確定した回答で進捗を置き換える。
-      if (update.codexMessageKind) item.excluded = excludeReportMessage(update);
-      if (item.excluded || update.text) item.text = item.excluded ? '' : update.text;
+      if (
+        item.reportFinalized &&
+        (item.codexMessageKind === 'finalAnswer' || item.codexMessageKind === 'answering') &&
+        !item.reportQuestion &&
+        !update.reportQuestion
+      )
+        return;
+      if (update.reportQuestion) item.reportQuestion = true;
+      else if (update.codexMessageKind === 'finalAnswer') item.reportQuestion = false;
+      if (update.codexMessageKind) item.codexMessageKind = update.codexMessageKind;
+      item.reportFinalized = update.reportFinalized === true;
+      if (item.reportQuestion || item.codexMessageKind === 'commentary') item.text = '';
+      else if (update.text) item.text = update.text;
     },
     complete(turnId: string) {
-      if (!enabled() || !last || last.excluded || endsWithUserQuestion(last.text.trim())) return;
+      const answer = provider === 'codex' ? reportAnswer([...messages.values()]) : last;
+      if (!enabled() || !answer || reportWaitsForReply(answer.text)) return;
       reportChat({
         provider,
         sessionId,
         turnId,
         request: includeRequest() ? request : '',
-        response: last.text,
+        response: answer.text,
       });
     },
   };
@@ -612,9 +935,6 @@ export function reportChat(input: {
   )
     return;
   const key = sessionKey(input.provider, input.sessionId);
-  const examples = exampleLines(input.response);
-  const result = clean(input.response, 6000);
-  const lineCount = result.split('\n').length;
   const includeRequest = active?.includeRequest() === true && !!input.request.trim();
   void active?.update(
     key,
@@ -622,14 +942,13 @@ export function reportChat(input: {
       events: [
         {
           id: 'chat:' + hash(key + input.turnId),
-          title: includeRequest ? clean(input.request, 1200) : clean(result, 80),
+          title: includeRequest ? input.request : input.response,
           requestOmitted: !includeRequest,
-          exampleLines: examples.filter((index) => index < lineCount),
-          result,
+          result: input.response,
           at: new Date().toISOString(),
         },
       ],
-      summary: clean(result, 500),
+      summary: input.response,
     },
     true,
   );
@@ -641,9 +960,7 @@ export function reportRun(runId: string, events: readonly ReportEvent[], summary
     events: events.map((e) => ({
       ...e,
       id: hash(e.id),
-      title: clean(e.title, 300),
-      result: clean(e.result, 8000),
     })),
-    summary: clean(summary, 4000),
+    summary,
   });
 }

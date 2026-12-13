@@ -11,6 +11,7 @@ import {
   configureHtmlReports,
   excludeReportMessage,
   reportChat,
+  reportAnswer,
   reportRun,
   runReportId,
 } from '../../src/htmlReport';
@@ -346,3 +347,224 @@ it.each(['本文あり', '本文なし', '非同期の質問'])(
     expect(JSON.parse(saved).events).toMatchObject([{ result: '最終回答' }]);
   },
 );
+
+it.each([undefined, 1])(
+  '同じ工程の未採番分は既存番号の後に一度だけ復元する（版%s）',
+  async (redactionVersion) => {
+    const path = join(dir, 'mixed');
+    await mkdir(path);
+    const file = join(path, 'pending.json');
+    await writeFile(
+      file,
+      JSON.stringify({
+        redactionVersion,
+        summary: '進捗',
+        generation: 'a'.repeat(36),
+        previous: null,
+        prepared: '',
+        events: [
+          { ...event, result: '残課題｜既存\n    残った指摘:\n      - 復元', questionLines: [0] },
+          { ...event, id: 'B', result: '残課題｜後続', questionLines: [0] },
+        ],
+      }),
+    );
+    for (let i = 0; i < 2; i++) {
+      await reports.update('mixed', {
+        summary: '進捗',
+        events: [{ ...event, id: 'C', result: '残課題｜新規' }],
+      });
+      const source = JSON.parse(await readFile(file, 'utf8'));
+      expect(source.redactionVersion).toBe(2);
+      expect(recordNotes(source.events, 'run').pending.map((n) => n.id)).toEqual([
+        'Q01',
+        'Q03',
+        'Q02',
+        'Q04',
+      ]);
+    }
+  },
+);
+
+it('未知の保存形式は未反映分も上書きしない', async () => {
+  const path = join(dir, 'future');
+  await mkdir(path);
+  const file = join(path, 'queued-' + 'a'.repeat(36) + '.json');
+  const content = JSON.stringify([{ redactionVersion: 3, events: [event], summary: '次版' }]);
+  await writeFile(file, content);
+  await reports.update('future');
+  expect(await readFile(file, 'utf8')).toBe(content);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('保存待ち'));
+});
+
+it.each([
+  '> **Authorization:** Bearer\n> 架空値',
+  'password:\n架空値\nprefix-token\n架空値',
+  'password: "架空値\n架空値", client_secret:\n架空値',
+  'password: <MASKED>\n    架空値',
+  'password:\n一行目\n架空値 token:\n架空値',
+])('後続の欄と値の先頭を保護する（%s）', (input) => {
+  const result = cleanReportText(input + '\n\n判断｜次の節');
+  expect(result).not.toMatch(/架空値|prefix-token/u);
+  expect(result).toContain('判断｜次の節');
+});
+it('Tokenizerは見出しとして残し、代入と複合キーは伏せる', () => {
+  const body = '## Tokenizer\n残課題｜確認';
+  expect(cleanReportText(body)).toBe(body);
+  expect(cleanReportText('Tokenizer=架空値\n## CLIENT_SECRET\n架空値')).not.toContain('架空値');
+});
+
+it('見出しだけの装飾を外し、本文の演算子を保持する', () => {
+  const tasks = [
+    { id: 'A', result: '**残課題** 2**3' },
+    { id: 'B', result: '解決済み｜23' },
+  ];
+  expect(recordNotes(tasks).pending[0]?.text).toBe('残課題｜2**3');
+  expect(
+    recordNotes([...tasks, { id: 'C', result: '**解決済み：** 2**3' }]).decisions[0]?.refs,
+  ).toEqual(['A', 'C']);
+});
+it('抜粋と完全な候補が競合した場合は番号でのみ解決する', () => {
+  const tasks = [
+    { id: 'A', result: '残課題｜再…（後略）' },
+    { id: 'B', result: '残課題｜再確認' },
+    { id: 'C', result: '解決済み｜再確認' },
+  ];
+  expect(recordNotes(tasks).pending).toHaveLength(2);
+  expect(recordNotes([...tasks, { id: 'D', result: '解決済み｜Q02' }]).decisions[0]?.refs).toEqual([
+    'B',
+    'D',
+  ]);
+});
+it('6000文字を超えた末尾の違いは自動解決の根拠にしない', async () => {
+  configureHtmlReports(reports);
+  const chat = { provider: 'codex', sessionId: 's', request: '' };
+  for (const [turnId, heading, tail] of [
+    ['1', '残課題｜', '甲'],
+    ['2', '解決済み｜', '乙'],
+  ] as const) {
+    reportChat({ ...chat, turnId, response: heading + '長'.repeat(6000 - heading.length) + tail });
+  }
+  const id = await reports.session('codex', 's');
+  const { events } = JSON.parse(await readFile(join(dir, id, 'pending.json'), 'utf8'));
+  expect(events[0].incompleteLines).toEqual([0]);
+  expect(recordNotes(events).pending).toHaveLength(1);
+});
+
+it.each([false, true])(
+  '確定後の進捗と断片で回答を上書きせず、更新時の質問は保留する（質問=%s）',
+  async (question) => {
+    configureHtmlReports(reports);
+    const report = beginConversationReport('codex', 's', '依頼')!;
+    let state = applyEvent(initialChatState, 'turn/started', { turn: { id: 'turn' } });
+    const notify = (method: string, id: string, fields: Record<string, unknown>) => {
+      const item = { type: 'agentMessage', id, ...fields };
+      state = applyEvent(state, method, { turnId: 'turn', item });
+      report.setMessage(normalizeItem(item, method === 'item/completed')!);
+    };
+    notify('item/started', 'a', { phase: 'commentary', text: '進捗A' });
+    notify('item/started', 'b', { phase: 'commentary', text: '進捗B' });
+    notify('item/updated', 'a', {
+      phase: 'final_answer',
+      text: question ? '選択待ち' : '再起動してください。',
+      ...(question && { delivery: 'async', questions: [{}] }),
+    });
+    notify('item/completed', 'a', {});
+    notify('item/completed', 'b', { phase: 'commentary', text: '古い進捗' });
+    state = applyEvent(state, 'item/agentMessage/delta', { itemId: 'a', delta: '遅延' });
+    report.append('遅延', 'a');
+    state = applyEvent(state, 'turn/completed', { turn: { id: 'turn', status: 'completed' } });
+    expect(state.completedReportTurnId).toBe('turn');
+    expect(reportAnswer(state.items)?.text).toBe(question ? undefined : '再起動してください。');
+    report.complete('turn');
+    report.complete('turn');
+    const id = await reports.session('codex', 's');
+    if (question) expect(await readdir(dir)).not.toContain(id);
+    else
+      expect(
+        JSON.parse(await readFile(join(dir, id, 'pending.json'), 'utf8')).events,
+      ).toMatchObject([{ result: '再起動してください。' }]);
+  },
+);
+
+it('OFF後の再ONは次の応答から反映し、依頼の保存設定は独立して扱う', async () => {
+  configureHtmlReports(reports);
+  const old = beginConversationReport('codex', 's', '依頼1')!;
+  old.append('古い回答', 'a');
+  reports.cancelPending();
+  old.complete('turn');
+  const next = beginConversationReport('codex', 's', '依頼2')!;
+  next.append('回答', 'b');
+  reports.omitActiveRequests();
+  next.complete('turn2');
+  const id = await reports.session('codex', 's');
+  const body = await readFile(join(dir, id, 'pending.json'), 'utf8');
+  expect(body).not.toMatch(/依頼1|依頼2|古い回答/u);
+  expect(JSON.parse(body).events).toMatchObject([{ result: '回答', requestOmitted: true }]);
+});
+
+it.each(['accessToken', 'myDatabasePassword', 'Authorization', 'GITHUB_PAT', 'CLIENT_SECRET'])(
+  '区切りのない複合キーの次行を保護する（%s）',
+  (key) => {
+    const result = cleanReportText('## ' + key + '\n架空値\n\n判断｜確認した');
+    expect(result).not.toContain('架空値');
+    expect(result).toContain('判断｜確認した');
+  },
+);
+
+it('旧版で太字だった番号指定を移行しても課題を再開しない', async () => {
+  const path = join(dir, 'bold');
+  await mkdir(path);
+  const file = join(path, 'pending.json');
+  await writeFile(
+    file,
+    JSON.stringify({
+      redactionVersion: 1,
+      summary: '完了',
+      generation: 'a'.repeat(36),
+      previous: null,
+      prepared: '',
+      events: [
+        { ...event, id: 'chat:a', result: '残課題｜確認', questionLines: [0] },
+        { ...event, id: 'chat:b', result: '解決済み｜**Q01**', questionLines: [] },
+      ],
+    }),
+  );
+  await reports.update('bold');
+  await reports.update('bold');
+  const notes = recordNotes(JSON.parse(await readFile(file, 'utf8')).events);
+  expect(notes.pending).toEqual([]);
+  expect(notes.decisions[0]).toMatchObject({ id: 'Q01', refs: ['chat:a', 'chat:b'] });
+});
+
+it('回答中の断片は確定せず、phaseのない旧版だけ従来の選択を使う', () => {
+  const old = { text: '旧版' };
+  const fragment = { text: '途中', codexMessageKind: 'answering' as const };
+  expect(reportAnswer([old, fragment])).toBeUndefined();
+  expect(reportAnswer([old])).toEqual(old);
+  expect(reportAnswer([{ ...fragment, reportFinalized: true }])?.text).toBe('途中');
+});
+
+it('ターン成功だけでは完了通知のない回答断片を公開しない', async () => {
+  configureHtmlReports(reports);
+  const report = beginConversationReport('codex', 's', '依頼')!;
+  const item = { type: 'agentMessage', id: 'a', phase: 'final_answer', text: '途中' };
+  const started = applyEvent(initialChatState, 'turn/started', { turn: { id: 't' } });
+  const updated = applyEvent(started, 'item/updated', { turnId: 't', item });
+  const done = applyEvent(updated, 'turn/completed', { turn: { id: 't', status: 'completed' } });
+  expect(done.successfulTurnSeq).toBe(done.turnCompletionSeq);
+  expect(reportAnswer(done.items)).toBeUndefined();
+  report.setMessage(normalizeItem(item)!);
+  report.complete('t');
+  expect(await readdir(dir)).not.toContain(await reports.session('codex', 's'));
+});
+
+it.each(['：', ':', '｜'])('行全体の太字は外し、式と課題番号と出典を保つ（%s）', (delimiter) => {
+  const tasks = [
+    { id: 'T01', result: '**残課題' + delimiter + '2**3**' },
+    { id: 'T02', result: '**解決済み' + delimiter + '23**' },
+  ];
+  expect(recordNotes(tasks).pending).toEqual([{ id: 'Q01', text: '残課題｜2**3', refs: ['T01'] }]);
+  const solved = recordNotes([...tasks, { id: 'T03', result: '**解決済み' + delimiter + 'Q01**' }]);
+  expect(solved.pending).toEqual([]);
+  expect(solved.decisions[0]?.refs).toEqual(['T01', 'T03']);
+});

@@ -14,6 +14,11 @@ export interface ReportEvent {
   // コード例の閉じ記号が伏せ字や抜粋で失われても、解決宣言に読み替えない。
   exampleLines?: number[];
   questionStart?: number;
+  // 旧版で未採番の行を既存の行と混ぜても、後続の番号は変えない。
+  questionNumbers?: number[];
+  // 移行で候補が消えても、以前は曖昧だった宣言を有効にしない。
+  priorResolutions?: { line: number; id: string }[];
+  incompleteLines?: number[];
   runQuestions?: RunQuestion[];
   title: string;
   result: string;
@@ -179,12 +184,16 @@ function* noteEntries(result: string, format: NoteFormat, savedExamples?: readon
     const line = raw
       .trim()
       .replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+/u, '')
-      .replace(/^\*\*([^*]+)\*\*\s+(?![：:｜])/u, '$1｜')
-      .replaceAll('**', '');
+      .replace(/^\*\*([^*：:｜]+)([：:｜])\*\*\s*/u, '$1$2')
+      .replace(/^\*\*([^*：:｜]+)\*\*\s*(?=[：:｜]|$)/u, '$1')
+      .replace(/^\*\*([^*：:｜]+)\*\*\s+/u, '$1｜')
+      // 宣言全体の強調は外側だけを外し、値の中の ** は保持する。
+      .replace(/^\*\*([^*：:｜]+[：:｜].+)\*\*$/u, '$1');
     const resolution = /^(?:解決済み?|解決|対応済み?)[：:｜]\s*(.+)$/u.exec(line)?.[1]?.trim();
     if (format === 'chat' && resolution) {
       section = '';
-      yield { index, section: '解決', value: resolution };
+      // 旧形式で番号を太字にした宣言も同じ課題を指す。本文中の演算子は保持する。
+      yield { index, section: '解決', value: resolution.replace(/^\*\*(Q\d+)\*\*$/u, '$1') };
       continue;
     }
     const match =
@@ -227,23 +236,30 @@ export function recordNotes(
     questionLines?: number[] | undefined;
     exampleLines?: readonly number[] | undefined;
     questionStart?: number | undefined;
+    questionNumbers?: readonly number[] | undefined;
+    priorResolutions?: ReportEvent['priorResolutions'];
+    incompleteLines?: readonly number[] | undefined;
     runQuestions?: readonly RunQuestion[] | undefined;
   }[],
   format: 'chat' | 'run' = 'chat',
+  onResolution?: (taskId: string, line: number, id: string) => void,
 ) {
   const premises: Note[] = [];
   const constraints: Note[] = [];
   const pending: Note[] = [];
   const decisions: Note[] = [];
   const resolved = new Map<string, string>();
+  const incomplete = new Map<string, string>();
+  const omitted = /<MASKED>|［認証情報を含む可能性があるため省略］|…（後略）/u;
   let questionCount = 0;
   for (const task of tasks) {
+    const changed = new Set(task.incompleteLines);
     const questions = format === 'run' ? task.runQuestions : undefined;
     const lines = questions
       ? []
       : (task.questionLines ?? questionLines(task.result, format, task.exampleLines));
     const start = task.questionStart ?? questionCount + 1;
-    const numbers = new Map(lines.map((line, i) => [line, start + i]));
+    const numbers = new Map(lines.map((line, i) => [line, task.questionNumbers?.[i] ?? start + i]));
     questionCount += questions?.length ?? lines.length;
     questions?.forEach(({ section, value }, i) => {
       pending.push({
@@ -256,13 +272,27 @@ export function recordNotes(
       if (section === '解決') {
         const byId = /^Q\d+$/u.test(value);
         // 伏せ字で同じ文になった異なる課題は、番号を指定した場合だけ閉じる。
-        if (!byId && /<MASKED>|［認証情報を含む可能性があるため省略］/u.test(value)) continue;
+        if (changed.has(index) || omitted.test(value)) continue;
+        // 本文が途中までしか残っていない未解決の候補も、一意性の判定に含める。
+        if (
+          !byId &&
+          [...incomplete].some(([id, prefix]) => !resolved.has(id) && value.startsWith(prefix))
+        )
+          continue;
         const matches = pending.filter(
           (note) =>
             !resolved.has(note.id) &&
             (byId ? note.id === value : note.text.slice(note.text.indexOf('｜') + 1) === value),
         );
-        if (matches.length === 1 && matches[0]) resolved.set(matches[0].id, task.id);
+        const target = matches.length === 1 ? matches[0] : undefined;
+        if (
+          target &&
+          (!task.priorResolutions ||
+            task.priorResolutions.some((r) => r.line === index && r.id === target.id))
+        ) {
+          resolved.set(target.id, task.id);
+          onResolution?.(task.id, index, target.id);
+        }
         continue;
       }
       const add = (list: Note[], prefix: string, n = list.length + 1) => {
@@ -275,8 +305,13 @@ export function recordNotes(
       if (section.startsWith('前提')) add(premises, 'P');
       else if (section === '制約') add(constraints, 'C');
       else if (/^(?:判断|決定|review)/u.test(section)) add(decisions, 'E');
-      else if (numbers.has(index) && isQuestion(section, value))
+      else if (numbers.has(index) && isQuestion(section, value)) {
         add(pending, 'Q', numbers.get(index));
+        if (changed.has(index) || omitted.test(value)) {
+          const note = pending.at(-1);
+          if (note) incomplete.set(note.id, value.split(omitted, 1)[0] ?? '');
+        }
+      }
     }
   }
   // 解決後もQ番号を変えず、元の結果と解決宣言の双方から経緯を辿れるようにする。
@@ -349,6 +384,9 @@ export function renderReport(
         questionLines: events[index]?.questionLines,
         exampleLines: events[index]?.exampleLines,
         questionStart: events[index]?.questionStart,
+        questionNumbers: events[index]?.questionNumbers,
+        priorResolutions: events[index]?.priorResolutions,
+        incompleteLines: events[index]?.incompleteLines,
         runQuestions: events[index]?.runQuestions,
       })),
       chat ? 'chat' : 'run',

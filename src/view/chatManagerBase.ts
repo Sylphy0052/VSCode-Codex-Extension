@@ -20,7 +20,8 @@ import {
 } from '../config';
 import {
   captureHtmlReportTurn,
-  excludeReportMessage,
+  reportAnswer,
+  reportWaitsForReply,
   htmlReportEnabled,
   reportChat,
 } from '../htmlReport';
@@ -46,7 +47,6 @@ import { nextActivePanelSequence, type ActiveComposerTarget } from './activePane
 import { planBackgroundOpen, trackChatPanel } from './backgroundPanelTabs';
 import {
   decideStopTurnAfterHandoff,
-  endsWithUserQuestion,
   needsAttentionAfterHandoff,
   resolveGitBranch,
   triggerLabel,
@@ -1981,15 +1981,22 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const request = inherited ? '' : screenRequestCandidates({ ...state, items: [user] }, [])[0];
     if (request?.trimStart().startsWith('[HTML報告の仕上げ]')) return;
     if (!inherited && !request && (user.text.trim() || !user.images?.length)) return;
-    const last = [...state.items]
-      .reverse()
-      .find((item) => item.kind === 'userMessage' || item.kind === 'agentMessage');
-    if (last?.kind !== 'agentMessage' || excludeReportMessage(last)) return;
-    // CodexのturnResultTextは途中の進捗報告も含む。確定した最後の本文だけを使う。
-    const response = (
-      this.favoriteProvider === 'codex' ? last.text : state.turnResultText
-    ).trimEnd();
-    if (!response || !state.turnResultText.trim() || endsWithUserQuestion(response)) return;
+    const codex = this.favoriteProvider === 'codex';
+    const last = codex
+      ? reportAnswer(
+          state.items.filter(
+            (item) =>
+              item.kind === 'agentMessage' &&
+              state.completedReportTurnId !== undefined &&
+              item.turnId === state.completedReportTurnId,
+          ),
+        )
+      : [...state.items]
+          .reverse()
+          .find((item) => item.kind === 'userMessage' || item.kind === 'agentMessage');
+    if (last?.kind !== 'agentMessage') return;
+    const response = (codex ? last.text : state.turnResultText).trimEnd();
+    if (!response || !state.turnResultText.trim() || reportWaitsForReply(response)) return;
     reportChat({
       provider: this.favoriteProvider,
       sessionId,
