@@ -17,7 +17,7 @@ import {
   offersInsteadOfAutoHandoff,
 } from '../view/handoff';
 import { clipMiddle } from '../view/handoffDigest';
-import { record, rows, str, type Acp, type Fields } from './acp';
+import { shouldResetReportStart, record, rows, str, type Acp, type Fields } from './acp';
 import type { Event, State } from './protocol';
 
 export async function restoreHandoffSettings(
@@ -53,6 +53,8 @@ export class Automation {
   readonly loop: LoopController;
   private remaining: number | undefined;
   private answer = '';
+  private reportStart = 0;
+  private messageId = '';
   private request = '';
   private readonly history: string[] = [];
   private interrupted = false;
@@ -130,10 +132,17 @@ export class Automation {
     this.commandEvidenceItems.clear();
     this.request = text;
     this.answer = '';
+    this.reportStart = 0;
+    this.messageId = '';
     this.interrupted = automatic;
     this.queueSafe = true;
     if (this.loop.running)
       this.loop.observe({ ...initialChatState, busy: true, turnCompletionSeq: this.sequence });
+  }
+
+  // ループと引き継ぎには従来の全文を渡し、報告だけを最後の本文に絞る。
+  get reportAnswer() {
+    return this.answer.slice(this.reportStart).trim();
   }
 
   get currentAnswer() {
@@ -206,7 +215,13 @@ export class Automation {
           this.commandEvidenceItems.delete(this.commandEvidenceItems.keys().next().value!);
       }
     }
-    if (u.sessionUpdate === 'agent_message_chunk') this.answer += str(record(u.content).text);
+    if (shouldResetReportStart(u)) this.reportStart = this.answer.length;
+    if (u.sessionUpdate === 'agent_message_chunk') {
+      const id = str(u.messageId);
+      if (id && id !== this.messageId) this.reportStart = this.answer.length;
+      this.messageId = id || this.messageId;
+      this.answer += str(record(u.content).text);
+    }
     if (
       active &&
       (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') &&

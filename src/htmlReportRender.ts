@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 export interface ReportEvent {
   id: string;
   requestOmitted?: boolean;
+  // 元の行番号を発生順に保持する。再マスクで消えた課題の番号は再利用しない。
+  questionLines?: number[];
   title: string;
   result: string;
   at: string;
@@ -95,44 +97,92 @@ interface Note {
   refs: string[];
 }
 
-// 回答や工程結果に明記された項目だけを抽出する。追記順に採番し、過去の参照先を保つ。
-export function recordNotes(tasks: readonly { id: string; result: string }[]) {
+// 旧版の行番号を移行するときだけ、当時のコード枠の判定と採番を使う。
+function* noteEntries(result: string, legacy = false) {
+  let section = '';
+  let fence = '';
+  let hasBody = false;
+  for (const [index, raw] of result.split('\n').entries()) {
+    const marks = /^\s*(`{3,}|~{3,})(.*)$/u.exec(raw);
+    if (marks?.[1]) {
+      if (!fence) fence = marks[1];
+      else if (legacy || (marks[1].startsWith(fence) && !marks[2]?.trim())) fence = '';
+      section = '';
+      continue;
+    }
+    if (fence || (!legacy && /^(?: {4}|\t)/u.test(raw))) continue;
+    if (/^\s*(?:#{1,6}\s|\*\*[^*]+\*\*|---+$)/u.test(raw) || (!raw.trim() && hasBody)) {
+      section = '';
+    }
+    const line = raw
+      .trim()
+      .replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+/u, '')
+      .replace(/^\*\*([^*]+)\*\*\s+(?![：:｜])/u, '$1｜')
+      .replaceAll('**', '');
+    const resolution = /^(?:解決済み?|解決|対応済み?)[：:｜]\s*(.+)$/u.exec(line)?.[1]?.trim();
+    if (!legacy && resolution) {
+      section = '';
+      yield { index, section: '解決', value: resolution };
+      continue;
+    }
+    const match =
+      /^(前提条件|前提|制約|判断理由|判断|決定事項|決定|残課題|未解決点|残作業|残った指摘|未実測の場面|review)(?:[：:｜]\s*(.*))?$/u.exec(
+        line,
+      );
+    if (match) {
+      section = match[1] ?? '';
+      hasBody = false;
+    } else if (hasBody && !/^\s*(?:[-*+]|\d+\.)\s+/u.test(raw)) section = '';
+    const value = (match ? match[2] : line)?.trim();
+    if (!section || !value) continue;
+    yield { index, section, value };
+    hasBody = true;
+    if (match) section = '';
+  }
+}
+
+function isQuestion(section: string, value: string) {
+  return (
+    !/^(?:前提|制約|判断|決定|review|解決)/u.test(section) &&
+    !/^(?:なし|ありません|解決済み|0件)。?$/u.test(value)
+  );
+}
+
+export function questionLines(result: string, legacy = false): number[] {
+  return [...noteEntries(result, legacy)]
+    .filter(({ section, value }) => isQuestion(section, value))
+    .map(({ index }) => index);
+}
+
+export function recordNotes(
+  tasks: readonly { id: string; result: string; questionLines?: number[] | undefined }[],
+) {
   const premises: Note[] = [];
   const constraints: Note[] = [];
   const pending: Note[] = [];
   const decisions: Note[] = [];
+  const resolved = new Map<string, string>();
+  let questionCount = 0;
   for (const task of tasks) {
-    let section = '';
-    let fence = false;
-    let hasBody = false;
-    for (const raw of task.result.split('\n')) {
-      if (/^\s*(?:```|~~~)/u.test(raw)) {
-        fence = !fence;
-        section = '';
+    const lines = task.questionLines ?? questionLines(task.result);
+    const numbers = new Map(lines.map((line, i) => [line, questionCount + i + 1]));
+    questionCount += lines.length;
+    for (const { index, section, value } of noteEntries(task.result)) {
+      if (section === '解決') {
+        const byId = /^Q\d+$/u.test(value);
+        // 伏せ字で同じ文になった異なる課題は、番号を指定した場合だけ閉じる。
+        if (!byId && /<MASKED>|［認証情報を含む可能性があるため省略］/u.test(value)) continue;
+        const matches = pending.filter(
+          (note) =>
+            !resolved.has(note.id) &&
+            (byId ? note.id === value : note.text.slice(note.text.indexOf('｜') + 1) === value),
+        );
+        if (matches.length === 1 && matches[0]) resolved.set(matches[0].id, task.id);
         continue;
       }
-      if (fence) continue;
-      if (/^\s*(?:#{1,6}\s|\*\*[^*]+\*\*|---+$)/u.test(raw) || (!raw.trim() && hasBody)) {
-        section = '';
-      }
-      const line = raw
-        .trim()
-        .replace(/^(?:#{1,6}|[-*+]|\d+\.)\s+/u, '')
-        .replace(/^\*\*([^*]+)\*\*\s+(?![：:｜])/u, '$1｜')
-        .replaceAll('**', '');
-      const match =
-        /^(前提条件|前提|制約|判断理由|判断|決定事項|決定|残課題|未解決点|残作業|残った指摘|未実測の場面|review)(?:[：:｜]\s*(.*))?$/u.exec(
-          line,
-        );
-      if (match) {
-        section = match[1] ?? '';
-        hasBody = false;
-      } else if (hasBody && !/^\s*(?:[-*+]|\d+\.)\s+/u.test(raw)) section = '';
-      const value = (match ? match[2] : line)?.trim();
-      if (!section || !value) continue;
-      const add = (list: Note[], prefix: string) => {
+      const add = (list: Note[], prefix: string, n = list.length + 1) => {
         list.push({
-          id: prefix + String(list.length + 1).padStart(2, '0'),
+          id: prefix + String(n).padStart(2, '0'),
           text: section + '｜' + value,
           refs: [task.id],
         });
@@ -140,12 +190,26 @@ export function recordNotes(tasks: readonly { id: string; result: string }[]) {
       if (section.startsWith('前提')) add(premises, 'P');
       else if (section === '制約') add(constraints, 'C');
       else if (/^(?:判断|決定|review)/u.test(section)) add(decisions, 'E');
-      else if (!/^(?:なし|ありません|解決済み|0件)。?$/u.test(value)) add(pending, 'Q');
-      hasBody = true;
-      if (match) section = '';
+      else if (numbers.has(index) && isQuestion(section, value))
+        add(pending, 'Q', numbers.get(index));
     }
   }
-  return { premises, constraints, pending, decisions };
+  // 解決後もQ番号を変えず、元の結果と解決宣言の双方から経緯を辿れるようにする。
+  for (const note of pending) {
+    const resolution = resolved.get(note.id);
+    if (resolution)
+      decisions.push({
+        id: note.id,
+        text: '解決済み｜' + note.text,
+        refs: [...new Set([...note.refs, resolution])],
+      });
+  }
+  return {
+    premises,
+    constraints,
+    pending: pending.filter((note) => !resolved.has(note.id)),
+    decisions,
+  };
 }
 
 /**
@@ -194,7 +258,9 @@ export function renderReport(
             source: `${scope}（応答完了日時｜${task.source}）`,
           }))
       : [],
-    ...recordNotes(tasks),
+    ...recordNotes(
+      tasks.map((task, index) => ({ ...task, questionLines: events[index]?.questionLines })),
+    ),
     status: [{ id: 'R01', title: '現在の状況', detail: summary, refs: tasks.map((t) => t.id) }],
     tasks,
   };

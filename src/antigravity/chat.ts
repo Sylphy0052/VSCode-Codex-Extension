@@ -1,3 +1,4 @@
+import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import type { RegisteredConversation } from '../view/missionControlConversations';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import * as vscode from 'vscode';
@@ -23,7 +24,7 @@ import {
   setChatTurnSummaryEnabled,
   readChatRenderMarkdownConfig,
 } from '../config';
-import { linkReportSession, reportChat } from '../htmlReport';
+import { captureHtmlReportTurn, linkReportSession, reportChat } from '../htmlReport';
 import { AttachmentBox } from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
 import { RECAP_INSTRUCTION } from '../appserver/chatSession';
@@ -172,6 +173,7 @@ export class AntigravityChats {
       state: ConversationState,
       seen = new Set<string>(),
       resume = false,
+      budget = { used: 0 },
     ) => {
       const entries = folders.get(cwd);
       if (!entries) return;
@@ -192,6 +194,7 @@ export class AntigravityChats {
             },
             seen,
             loaded,
+            budget,
           );
       };
       // 一時IDでは開始だけを受け付け、ユーザーが操作するまでCLIを起動しない。
@@ -227,7 +230,15 @@ export class AntigravityChats {
               [...this.tabs].some((t) => t.cwd === cwd && t.sessionId === state.target.sessionId)
             )
               throw new Error('この会話はAntigravityのタブで開いています。');
-            connection = new AntigravityConversation(state, cwd, () => trusted(cwd), onClose, seen);
+            connection = new AntigravityConversation(
+              state,
+              cwd,
+              () => trusted(cwd),
+              onClose,
+              seen,
+              budget,
+              (id) => registration.isPending(id),
+            );
             this.conversations.add(connection);
           }
           const live = await connection.ready;
@@ -452,6 +463,7 @@ class Chat implements ActiveComposerTarget {
   sessionId = '';
   private acp?: Acp;
   private registration: SessionMessagingRegistration | undefined;
+  private advisor: Advisor | undefined;
   readonly messagingId = randomUUID();
 
   private historyTitle = 'Antigravity';
@@ -579,6 +591,7 @@ class Chat implements ActiveComposerTarget {
   private started = false;
   private locked = false;
   private turns = 0;
+  private reportTurn: ReturnType<typeof captureHtmlReportTurn> | undefined;
   private generation = 0;
   private readonly notifyUnread: ReturnType<UnreadNotifications['bind']> | undefined;
   private pendingPermissions = 0;
@@ -641,6 +654,7 @@ class Chat implements ActiveComposerTarget {
   }
   dispose() {
     this.abort.abort();
+    this.advisor?.dispose();
     this.disconnectMessaging();
     this.automation.loop.stop('manual');
     this.live = false;
@@ -705,6 +719,7 @@ class Chat implements ActiveComposerTarget {
       },
       closed: (text) => {
         this.live = false;
+        this.advisor?.dispose();
         this.disconnectMessaging();
         this.automation.loop.stop('failed');
         this.post({ type: 'fatal', text });
@@ -715,9 +730,32 @@ class Chat implements ActiveComposerTarget {
     if (source.kind === 'load' && !caps.loadSession)
       throw new Error('このCLIでは履歴を再開できません。');
     if (this.abort.signal.aborted) return;
+    this.advisor = await openAntigravityAdvisor(
+      record(caps.mcpCapabilities).http === true,
+      cwd,
+      () => {
+        if (
+          !this.live ||
+          !this.state ||
+          !this.turns ||
+          this.stopping ||
+          !trusted(cwd) ||
+          this.automation.loop.running ||
+          this.acp !== acp
+        )
+          return;
+        return {
+          sessionId: this.sessionId,
+          revision: this.generation,
+          model: this.state.model,
+        };
+      },
+      () => this.abort.signal.aborted,
+    );
+    if (this.abort.signal.aborted) return;
     const result = await acp.request('session/' + source.kind, {
       cwd,
-      mcpServers: this.servers(caps),
+      mcpServers: [...this.servers(caps), ...(this.advisor?.acpServers() ?? [])],
       ...(source.kind === 'new' ? {} : { sessionId: source.sessionId }),
     });
     if (this.abort.signal.aborted) return;
@@ -816,6 +854,7 @@ class Chat implements ActiveComposerTarget {
         await this.connect();
       } catch (e) {
         this.acp?.dispose();
+        this.advisor?.dispose();
         this.disconnectMessaging();
         this.post({
           type: 'fatal',
@@ -868,6 +907,7 @@ class Chat implements ActiveComposerTarget {
     const sessionId = this.sessionId;
     if (type === 'stop' && this.turns && !this.stopping) {
       this.automation.interrupt();
+      this.advisor?.interrupt();
       this.stopping = true;
       this.activity();
       acp.cancel(sessionId);
@@ -1179,7 +1219,6 @@ class Chat implements ActiveComposerTarget {
       throw new Error('モデルとモードを選択し直してください。');
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
-    const reportRequest = ordinary ? m.text : handoffRequest;
     const text = ordinary
       ? appendManualSendInstructions(m.text, readChatProsConsConfig(), readChatTurnSummaryConfig())
       : m.text;
@@ -1192,8 +1231,17 @@ class Chat implements ActiveComposerTarget {
     if (!this.turns) {
       this.generation++;
       this.hasTurnOutput = false;
+      this.reportTurn = captureHtmlReportTurn();
       this.automation.begin(text, source === 'automatic');
     }
+    const reportTurn = this.reportTurn;
+    const request = ordinary ? m.text : handoffRequest;
+    const reportRequest =
+      request === undefined || request.trimStart().startsWith('[HTML報告の仕上げ]')
+        ? undefined
+        : reportTurn?.includeRequest()
+          ? request
+          : '';
     let completed = false;
     this.turns++;
     this.activity();
@@ -1231,13 +1279,14 @@ class Chat implements ActiveComposerTarget {
     } finally {
       this.turns--;
       if (!this.turns) {
+        this.advisor?.endTurn();
         const success = completed && this.live && !this.stopping && !this.pendingPermissions;
         if (success && this.hasTurnOutput)
           this.notifyUnread?.({ kind: 'end', id: String(this.generation) });
         this.stopping = false;
         this.post({ type: 'end' });
         // finishは履歴へ応答を移してから継続の要否を決める。
-        const response = this.automation.currentAnswer;
+        const response = this.automation.reportAnswer;
         const next = this.automation.finish(
           success,
           state.autoHandoff && !this.handedOff && !this.queue.length,
@@ -1245,10 +1294,12 @@ class Chat implements ActiveComposerTarget {
         const record = () => {
           if (
             success &&
+            response &&
             !this.queue.length &&
             this.automation.canSendQueued &&
             !this.automation.loop.running &&
             !this.automation.hasUnfinishedPlan &&
+            reportTurn?.enabled() &&
             reportRequest !== undefined
           ) {
             // ACPには復元可能なターン番号がない。実送信の完了時だけIDを発行し、
@@ -1257,7 +1308,7 @@ class Chat implements ActiveComposerTarget {
               provider: 'antigravity',
               sessionId,
               turnId: randomUUID(),
-              request: reportRequest,
+              request: reportTurn.includeRequest() ? reportRequest : '',
               response,
             });
           }
@@ -1265,7 +1316,12 @@ class Chat implements ActiveComposerTarget {
         if (!next) record();
         this.continueQueue(state, acp, success);
         if (next)
-          void this.handoff(state, next, false, reportRequest)
+          void this.handoff(
+            state,
+            next,
+            false,
+            reportTurn?.enabled() && reportRequest !== undefined ? '' : undefined,
+          )
             .then((started) => {
               if (!started && this.live && !this.turns && next.isCurrent()) record();
             })

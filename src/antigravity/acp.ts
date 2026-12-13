@@ -29,6 +29,16 @@ export function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+// 進捗と最終回答を分ける。接続先からメッセージIDが来ない場合にも使う。
+export function shouldResetReportStart(update: Fields): boolean {
+  return (
+    update.sessionUpdate === 'tool_call' ||
+    update.sessionUpdate === 'agent_thought_chunk' ||
+    (update.sessionUpdate === 'plan' &&
+      rows(update.entries).some((entry) => entry.status !== 'completed'))
+  );
+}
+
 export function executable() {
   const found = resolveExecutable('', 'agy', nodeLocatorDeps);
   if (found.ok && isAbsolute(found.path)) return found.path;
@@ -58,7 +68,8 @@ export async function cliModels(file: string, cwd: string, signal: AbortSignal) 
 interface Events {
   update(params: Fields): void;
   question?(params: Fields): Promise<unknown>;
-  permission(params: Fields): Promise<string | undefined>;
+  duplicate?(requestId: string | number): void;
+  permission(params: Fields, requestId: string | number): Promise<string | undefined>;
   closed(reason: string): void;
 }
 
@@ -128,6 +139,7 @@ export class Acp {
     } else if (id === undefined) {
       if (method === 'session/update') this.events.update(record(params));
     } else if (this.received.has(id)) {
+      this.events.duplicate?.(id);
       return;
     } else if (method === 'elicitation/create' && this.events.question) {
       this.received.add(id);
@@ -146,7 +158,7 @@ export class Acp {
             outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' },
           }),
         );
-      void this.events.permission(record(params)).then(answer, () => answer());
+      void this.events.permission(record(params), id).then(answer, () => answer());
     } else this.write(encodeErrorResponse(id, 'Unsupported ACP request'));
   }
   private write(data: string) {

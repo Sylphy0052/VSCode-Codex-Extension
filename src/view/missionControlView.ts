@@ -176,6 +176,10 @@ export class MissionControlViewManager implements vscode.Disposable {
     },
     () => this.log.warn('Mission Control: 会話の購読を解除できませんでした'),
   );
+  activeReportTarget() {
+    return this.panel?.active ? { conversation: this.conversations.reportTarget() } : undefined;
+  }
+
   private readonly panelDisposables: vscode.Disposable[] = [];
   private lastPendingIds: string | undefined;
   private dirty = false;

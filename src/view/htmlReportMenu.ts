@@ -2,6 +2,7 @@ import { watchFile, unwatchFile, type Stats } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
+import type { ConversationRef } from '../provider/conversation';
 import type { AntigravityChats } from '../antigravity/chat';
 import { readHtmlReportEnabled, readHtmlReportIncludeRequest } from '../config';
 import { configureHtmlReports, finishName, HtmlReports, runReportId } from '../htmlReport';
@@ -11,6 +12,7 @@ import type { ChatViewManager } from './chatView';
 import type { ClaudeChatViewManager } from './claudeChatView';
 
 interface Target {
+  missionControl?: () => { conversation: ConversationRef | undefined } | undefined;
   kanban?: () => { runId: string | undefined } | undefined;
 }
 
@@ -33,7 +35,7 @@ export function setupHtmlReport(
       if (warnings.has(reason)) return;
       warnings.add(reason);
       void vscode.window.showWarningMessage(
-        'HTML報告　' + reason + '（チャット・Kanbanの「HTML報告」から再試行できます）',
+        'HTML報告　' + reason + '（「HTML報告を開く・設定する」から再試行できます）',
       );
     },
   );
@@ -42,6 +44,11 @@ export function setupHtmlReport(
   async function activeId(): Promise<string | undefined> {
     const board = target.kanban?.();
     if (board) return board.runId && runReportId(board.runId);
+    const mission = target.missionControl?.();
+    if (mission) {
+      const tab = mission.conversation;
+      return tab && sessionReport(tab.provider, tab.sessionId);
+    }
     const codexTab = chat.getActiveProgressTarget();
     const claudeTab = claude.getActiveProgressTarget();
     const agy = antigravity.getActiveComposerTarget();
@@ -53,8 +60,12 @@ export function setupHtmlReport(
     const tab = tabs.sort((a, b) => b.seq - a.seq)[0];
     const id = tab?.id;
     if (!tab || !id) return undefined;
+    return sessionReport(tab.provider, id);
+  }
+
+  async function sessionReport(provider: string, id: string) {
     const run = runs.list().find((r) => runHasSessionRef(r, id));
-    return run ? runReportId(run.runId) : reports.session(tab.provider, id);
+    return run ? runReportId(run.runId) : reports.session(provider, id);
   }
 
   // 仕上げは明示操作でのみ起動する。生成したHTMLを直接採用せず、表示用データだけ受け取る。
@@ -95,8 +106,7 @@ export function setupHtmlReport(
     }
   }
 
-  async function menu() {
-    const enabled = readHtmlReportEnabled();
+  async function reportInfo() {
     const id = await activeId();
     const dir = id && join(reports.root, id);
     const file = dir && join(dir, 'report.html');
@@ -109,6 +119,14 @@ export function setupHtmlReport(
           },
         )
       : undefined;
+    return { id, dir, file, updated };
+  }
+
+  async function menu() {
+    // 対応表や保存先を読めないときも、自動更新の設定は操作できるようにする。
+    const info = await reportInfo().catch(() => undefined);
+    const { id, dir, file, updated } = info ?? {};
+    const enabled = readHtmlReportEnabled();
     const actions: (vscode.QuickPickItem & {
       action: 'open' | 'retry' | 'finish' | 'toggle' | 'reveal';
     })[] = [];
@@ -144,7 +162,11 @@ export function setupHtmlReport(
     });
     const choice = await vscode.window.showQuickPick(actions, {
       title: 'HTML報告　' + (enabled ? 'ON' : 'OFF'),
-      placeHolder: updated ? (file ?? '') : '次の依頼・タスクが完了すると報告を作成します',
+      placeHolder: !info
+        ? '報告を読み取れません。保存先の権限と報告IDを確認してください。'
+        : updated
+          ? (file ?? '')
+          : '次の依頼・タスクが完了すると報告を作成します',
     });
     if (!choice) return;
     if (choice.action === 'toggle') {
@@ -165,8 +187,7 @@ export function setupHtmlReport(
       }
     }
   }
-  function stopPending() {
-    reports.cancelPending();
+  function stopWatching() {
     for (const stop of watching.values()) stop();
     warnings.clear();
   }
@@ -179,10 +200,17 @@ export function setupHtmlReport(
       ),
     ),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('agent.htmlReport.enabled') && !readHtmlReportEnabled())
-        stopPending();
+      if (
+        e.affectsConfiguration('agent.htmlReport.includeRequest') &&
+        !readHtmlReportIncludeRequest()
+      )
+        reports.omitActiveRequests();
+      if (e.affectsConfiguration('agent.htmlReport.enabled') && !readHtmlReportEnabled()) {
+        reports.cancelPending();
+        stopWatching();
+      }
     }),
-    { dispose: stopPending },
+    { dispose: stopWatching },
   );
   return target;
 }
