@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import type { AntigravityChats } from '../antigravity/chat';
 import {
   describeIdentity,
   isValidAccountId,
@@ -49,6 +50,14 @@ import {
   type SettingsProvider,
   type SettingsSnapshot,
 } from './settingsProvider';
+
+const AGY_MODES = [
+  ['', '既定', 'CLIの起動時の設定を使います。'],
+  ['plan', 'Plan', '変更を加える前に計画を立てます。'],
+  ['default', 'Default', 'CLIの許可設定に従って編集やコマンドの実行を確認します。'],
+  ['accept-edits', 'Accept edits', '作業フォルダー内の編集を自動で承認します。'],
+  ['auto', 'Auto', '編集とCLIが安全と判断したコマンドを自動で承認します。'],
+] as const;
 
 interface UsageView {
   percent: number;
@@ -129,6 +138,7 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
 
   private view: vscode.WebviewView | undefined;
   private usage: UsageSnapshot | undefined;
+  private readonly agyRequests = new Map<string, AbortController>();
 
   constructor(
     private readonly settings: SettingsProvider,
@@ -139,7 +149,12 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
     private readonly userSkills?: UserSkillStore,
     /** Claude Codeのアカウントの保存先（Issue #1921）。未指定なら切り替えの操作を受け付けない。 */
     private readonly claudeAccounts?: ClaudeAccountDeps,
+    private readonly antigravity?: Pick<AntigravityChats, 'sidebarData' | 'sidebarAction' | 'open'>,
   ) {}
+
+  refreshAgyMcp(): void {
+    void this.view?.webview.postMessage({ type: 'agyMcpChanged' });
+  }
 
   /** 使用量が更新されたときに外から差し込む。読み取りはUsageReaderの責務。 */
   setUsage(snapshot: UsageSnapshot | undefined): void {
@@ -180,6 +195,8 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
     // パネルが破棄されたら参照をクリアする。chatView.tsのteardown（entry.panel = undefined）と
     // 同じく、破棄後にrevealSection/postが古いviewへpostMessageし続けないようにする。
     view.onDidDispose(() => {
+      for (const request of this.agyRequests.values()) request.abort();
+      this.agyRequests.clear();
       this.view = undefined;
     });
 
@@ -373,10 +390,85 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
       return;
     }
 
-    if (m['type'] === 'newSession') {
-      await vscode.commands.executeCommand(
-        m['provider'] === 'claude' ? 'claude.newChat' : 'codex.newChat',
-      );
+    const section = m['type'];
+    if (
+      this.antigravity &&
+      (section === 'agyModels' || section === 'agyAccount' || section === 'agyMcp')
+    ) {
+      this.agyRequests.get(section)?.abort();
+      const request = new AbortController();
+      this.agyRequests.set(section, request);
+      const webview = this.view?.webview;
+      try {
+        const items = await this.antigravity.sidebarData(section, request.signal);
+        if (!request.signal.aborted) await webview?.postMessage({ type: section, items });
+      } catch {
+        if (!request.signal.aborted) {
+          const errors = {
+            agyModels:
+              'モデル一覧を取得できません。信頼済みのフォルダーでagy modelsを確認してください。',
+            agyAccount:
+              'ログイン状態を確認できません。信頼済みのフォルダーとCLIを確認してください。',
+            agyMcp: 'MCP設定を読み込めません。作業フォルダーとmcp_config.jsonを確認してください。',
+          };
+          await webview?.postMessage({ type: section, error: errors[section] });
+        }
+      } finally {
+        if (this.agyRequests.get(section) === request) this.agyRequests.delete(section);
+      }
+      return;
+    }
+
+    if (this.antigravity && (section === 'agyLogin' || section === 'agyChangeMcp')) {
+      if (this.agyRequests.has(section)) return;
+      const request = new AbortController();
+      this.agyRequests.set(section, request);
+      const webview = this.view?.webview;
+      try {
+        await this.antigravity.sidebarAction(m, request.signal);
+      } catch (e) {
+        if (!request.signal.aborted) {
+          const message =
+            section === 'agyLogin'
+              ? 'ログインを確認できませんでした。'
+              : 'MCP設定を変更できませんでした。';
+          void vscode.window.showErrorMessage(
+            e instanceof Error && !('code' in e) ? e.message : message,
+          );
+        }
+      } finally {
+        if (this.agyRequests.get(section) === request) this.agyRequests.delete(section);
+        if (!request.signal.aborted) await webview?.postMessage({ type: 'agyDone', section });
+      }
+      return;
+    }
+
+    if (m['type'] === 'newSession' || m['type'] === 'antigravityHistory') {
+      const provider = m['provider'];
+      try {
+        if (m['type'] === 'antigravityHistory') {
+          await vscode.commands.executeCommand('antigravity.history');
+        } else if (provider === 'antigravity' && this.antigravity) {
+          const model = m['model'];
+          const mode = m['mode'];
+          if (
+            typeof model !== 'string' ||
+            typeof mode !== 'string' ||
+            !AGY_MODES.some(([id]) => id === mode)
+          )
+            return;
+          this.antigravity.open(undefined, {
+            kind: 'new',
+            ...(model || mode ? { sidebar: { model, mode } } : {}),
+          });
+        } else if (isProviderId(provider)) {
+          await vscode.commands.executeCommand(`${provider}.newChat`);
+        }
+      } catch (e) {
+        void vscode.window.showErrorMessage(
+          `会話を開けませんでした: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
       return;
     }
 
@@ -895,15 +987,16 @@ ${controlPanelStyles()}
 </head>
 <body>
   <!-- 折りたたまれたセクションの中にしか出ていない異常のまとめ（issue #741）。
-       タブより上に置き、どちらのプロバイダを見ていても目に入るようにする -->
+       タブより上に置き、どのプロバイダを見ていても目に入るようにする -->
   <button type="button" id="alertBanner" hidden></button>
 
   <div class="tabs" role="tablist">
-    <button id="tabCodex" type="button" role="tab" aria-selected="true">Codex</button>
-    <button id="tabClaude" type="button" role="tab" aria-selected="false">Claude Code</button>
+    <button id="tabCodex" data-provider="codex" aria-controls="panelCodex" type="button" role="tab" aria-selected="true">Codex</button>
+    <button id="tabClaude" data-provider="claude" aria-controls="panelClaude" type="button" role="tab" aria-selected="false">Claude Code</button>
+    <button id="tabAntigravity" data-provider="antigravity" aria-controls="panelAntigravity" type="button" role="tab" aria-selected="false">Agy</button>
   </div>
 
-  <div id="panelCodex">
+  <div id="panelCodex" role="tabpanel" aria-labelledby="tabCodex">
   <div class="usage" id="usage" hidden>
     <div class="usage-head">
       <span id="usageLabel"></span><span class="percent" id="usagePercent"></span>
@@ -1017,7 +1110,7 @@ ${controlPanelStyles()}
   </details>
   </div>
 
-  <div id="panelClaude" hidden>
+  <div id="panelClaude" role="tabpanel" aria-labelledby="tabClaude" hidden>
     <div class="row">
       <label for="claudeModel">モデル</label>
       <select id="claudeModel"></select>
@@ -1099,6 +1192,59 @@ ${controlPanelStyles()}
     <p class="note">pluginは任意のコード（hookやMCPサーバーなど）を持ち込む仕組みです。中身を確認してから使ってください。Claude Codeは <code>claude plugin</code> CLI経由で有効/無効・インストール/アンインストールをすべて操作できます。</p>
     <div class="pluginsList" id="pluginsListClaude"></div>
     </div>
+    </details>
+  </div>
+
+  <div id="panelAntigravity" role="tabpanel" aria-labelledby="tabAntigravity" hidden>
+    <div class="row">
+      <label for="agyModel">モデル</label>
+      <select id="agyModel"></select>
+      <div class="hint" id="agyModelHint" role="status"></div>
+    </div>
+    <div class="row">
+      <label for="agyEffort">思考レベル</label>
+      <select id="agyEffort"></select>
+    </div>
+    <div class="row">
+      <span class="fieldLabel" id="agyModeLabel">承認・実行モード</span>
+      <div class="levelGroup" id="agyMode" role="radiogroup" aria-labelledby="agyModeLabel">
+        ${AGY_MODES.map(
+          ([id, label, description]) => `<label class="levelOption">
+          <input type="radio" name="agyMode" value="${id}">
+          <span class="levelOption-text">
+            <span class="levelOption-label">${label}</span>
+            <span class="levelOption-desc">${description}</span>
+          </span>
+        </label>`,
+        ).join('')}
+      </div>
+    </div>
+    <button id="newAntigravitySession" type="button">この設定で新しい会話を開く</button>
+    <button id="antigravityHistory" type="button">履歴から再開</button>
+    <button id="agyReload" type="button">モデル一覧と表示中の情報を更新</button>
+    <p class="note">設定はここから開く新しい会話に適用します。履歴から再開するときには適用しません。</p>
+    <details class="section" id="agyAccount">
+      <summary class="sectionTitle">${sectionIcon('account')}アカウント</summary>
+      <div class="sectionBody">
+        <div id="agyAccountList" class="accountBox" role="status"></div>
+        <button type="button" id="agyLogin">Googleアカウントでログイン</button>
+        <p class="note">ブラウザーで認証すると、利用枠とモデル一覧を更新します。</p>
+      </div>
+    </details>
+    <details class="section" id="agyMcp">
+      <summary class="sectionTitle">${sectionIcon('mcp')}MCPサーバー</summary>
+      <div class="sectionBody">
+        <div id="agyMcpList" class="mcpList" role="status"></div>
+        <button type="button" id="agyAddMcp">MCPサーバーを追加</button>
+        <p class="note">追加したサーバーは無効です。「設定を編集」で接続先や引数を確認してから有効にしてください。チェックは設定上の有効・無効を示します。CLIによってはワークスペース設定を読み込まないため、接続できない場合はユーザー設定を確認してください。</p>
+      </div>
+    </details>
+    <details class="section" id="agySkills">
+      <summary class="sectionTitle">${sectionIcon('skills')}skills</summary>
+      <div class="sectionBody">
+        <p class="note">会話画面の「Skill」で同梱・追加したskillを選び、送信前に本文を確認できます。追加と削除は3つのタブに共通です。</p>
+        <div class="userSkills" id="userSkillsAntigravity"></div>
+      </div>
     </details>
   </div>
 

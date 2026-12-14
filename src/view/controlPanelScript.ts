@@ -1143,6 +1143,7 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
     renderSection('codexSkills', loadingSections, () => renderSkills('skillsListCodex', state.skills));
     renderUserSkills('userSkillsCodex', state.userSkills);
     renderUserSkills('userSkillsClaude', state.userSkills);
+    renderUserSkills('userSkillsAntigravity', state.userSkills);
     renderClaudeSavedAccounts(state.claudeAccounts);
     renderSection('codexPlugins', loadingSections, () =>
       renderPlugins('pluginsListCodex', 'codex', state.plugins),
@@ -1256,24 +1257,168 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
   // 選択状態と同じstateオブジェクトを使う。setStateは丸ごと置き換えのため、
   // 保存のたびに両方をまとめて書く（片方だけ書くと、もう片方が消える）
   const persisted = vscode.getState() || {};
-  let currentProvider = persisted.provider === 'claude' ? 'claude' : 'codex';
+  const providerTabs = Array.from(document.querySelectorAll('.tabs [data-provider]'));
+  let currentProvider = providerTabs.some(tab => tab.dataset.provider === persisted.provider)
+    ? persisted.provider
+    : 'codex';
   const openSections =
     persisted.openSections && typeof persisted.openSections === 'object'
       ? Object.assign({}, persisted.openSections)
       : {};
 
   function saveState() {
-    vscode.setState({ provider: currentProvider, openSections: openSections });
+    vscode.setState({ provider: currentProvider, openSections, agyModel, agyMode });
+  }
+
+  // 思考レベルはモデルごとに異なる。保存・送信するのはCLIが返した組み合わせのIDだけ。
+  let agyModel = typeof persisted.agyModel === 'string' ? persisted.agyModel : '';
+  const modeInputs = Array.from(el('agyMode').querySelectorAll('input'));
+  let agyMode = modeInputs.some(input => input.value === persisted.agyMode) ? persisted.agyMode : '';
+  for (const input of modeInputs) input.checked = input.value === agyMode;
+  el('agyMode').addEventListener('change', (event) => {
+    agyMode = event.target.value;
+    saveState();
+  });
+
+  let agyModels;
+  function loadAgyModels() {
+    el('agyReload').disabled = true;
+    if (!agyModels) {
+      fill(el('agyModel'), [], '', agyModel || '既定（CLI）');
+      fill(el('agyEffort'), [], '', agyModel ? '取得中…' : '既定（CLI）');
+    }
+    el('agyModelHint').textContent = 'モデル一覧を取得中…';
+    el('agyModel').disabled = true;
+    el('agyEffort').disabled = true;
+    el('newAntigravitySession').disabled = !!agyModel;
+    vscode.postMessage({ type: 'agyModels' });
+  }
+
+  function renderAgyModels(error) {
+    const selected = agyModels.find(m => m.id === agyModel);
+    const missing = agyModel && !selected;
+    const groups = new Map();
+    for (const model of agyModels) {
+      if (!groups.has(model.name)) groups.set(model.name, model.id);
+    }
+    const modelSelect = el('agyModel');
+    fill(modelSelect, Array.from(groups.values()), selected ? groups.get(selected.name) : agyModel,
+      '既定（CLI）', id => agyModels.find(m => m.id === id).name);
+    modelSelect.disabled = !agyModel && !agyModels.length;
+    const efforts = el('agyEffort');
+    efforts.replaceChildren();
+    const variants = selected ? agyModels.filter(m => m.name === selected.name) : [];
+    for (const variant of variants) {
+      efforts.add(new Option(variant.effort || (variants.length > 1 ? variant.id : '指定なし'), variant.id));
+    }
+    if (!variants.length) efforts.add(new Option('既定（CLI）', ''));
+    efforts.value = selected ? selected.id : '';
+    efforts.disabled = variants.length < 2;
+    el('newAntigravitySession').disabled = !!missing;
+    el('agyModelHint').textContent = error || (missing
+      ? '選択したモデルがありません。モデルを選び直してください。'
+      : '会話で利用できるかは開始時に確認します。');
+  }
+
+  el('agyModel').addEventListener('change', (event) => {
+    const next = agyModels.find(m => m.id === event.target.value);
+    const previous = agyModels.find(m => m.id === agyModel);
+    const sameEffort = next && previous && agyModels.find(m =>
+      m.name === next.name && m.effort === previous.effort);
+    agyModel = sameEffort ? sameEffort.id : event.target.value;
+    renderAgyModels();
+    saveState();
+  });
+  el('agyEffort').addEventListener('change', (event) => {
+    agyModel = event.target.value;
+    saveState();
+  });
+  el('agyReload').addEventListener('click', () => {
+    loadAgyModels();
+    if (el('agyAccount').open) loadAgySection('agyAccount');
+    if (el('agyMcp').open) loadAgySection('agyMcp');
+  });
+  el('agyLogin').addEventListener('click', () => {
+    el('agyLogin').disabled = true;
+    el('agyLogin').textContent = 'ログイン中…';
+    vscode.postMessage({ type: 'agyLogin' });
+  });
+
+  function changeAgyMcp(action, item) {
+    if (el('agyAddMcp').disabled) return;
+    el('agyAddMcp').disabled = true;
+    for (const control of el('agyMcpList').querySelectorAll('input, button')) control.disabled = true;
+    vscode.postMessage({ type: 'agyChangeMcp', action, ...item });
+  }
+  el('agyAddMcp').addEventListener('click', () => changeAgyMcp('add'));
+
+  function renderAgyServer(item) {
+    const row = document.createElement('div');
+    row.className = 'mcpServer';
+    const head = document.createElement('div');
+    head.className = 'mcpServer-head';
+    const label = document.createElement('label');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = item.enabled;
+    check.addEventListener('change', () => {
+      check.checked = item.enabled;
+      changeAgyMcp('toggle', item);
+    });
+    const name = document.createElement('span');
+    name.className = 'mcpServer-name';
+    name.textContent = item.name;
+    label.append(check, name);
+    const scope = document.createElement('span');
+    scope.className = 'mcpBadge';
+    scope.textContent = item.scope === 'user' ? 'ユーザー' : 'ワークスペース';
+    head.append(label, scope);
+    const actions = document.createElement('div');
+    actions.className = 'pluginItem-actions';
+    for (const [action, text] of [['edit', '設定を編集'], ['remove', '削除']]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = text;
+      button.addEventListener('click', () => changeAgyMcp(action, item));
+      actions.appendChild(button);
+    }
+    row.append(head, actions);
+    return row;
+  }
+  function loadAgySection(id, refresh = false) {
+    const list = el(id + 'List');
+    if (!refresh && list.getAttribute('aria-busy') === 'true') return;
+    list.setAttribute('aria-busy', 'true');
+    list.replaceChildren();
+    appendState(list, 'loading', '取得中…');
+    vscode.postMessage({ type: id });
+  }
+  for (const id of ['agyAccount', 'agyMcp', 'agySkills']) {
+    const section = el(id);
+    section.open = !!openSections[id];
+    section.addEventListener('toggle', () => {
+      if (section.open && currentProvider === 'antigravity' && id !== 'agySkills') {
+        loadAgySection(id);
+      }
+      openSections[id] = section.open;
+      saveState();
+    });
   }
 
   // タブは1クリックで切り替える。選んだ側はリロードしても残す。
   function selectProvider(provider) {
     currentProvider = provider;
-    const claude = provider === 'claude';
-    el('panelCodex').hidden = claude;
-    el('panelClaude').hidden = !claude;
-    el('tabCodex').setAttribute('aria-selected', String(!claude));
-    el('tabClaude').setAttribute('aria-selected', String(claude));
+    if (provider === 'antigravity') {
+      if (!agyModels && !el('agyReload').disabled) loadAgyModels();
+      for (const id of ['agyAccount', 'agyMcp']) {
+        if (el(id).open) loadAgySection(id);
+      }
+    }
+    for (const tab of providerTabs) {
+      const selected = tab.dataset.provider === provider;
+      el(tab.getAttribute('aria-controls')).hidden = !selected;
+      tab.setAttribute('aria-selected', String(selected));
+    }
     saveState();
   }
 
@@ -1301,8 +1446,9 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
   addModelInput('model', 'update');
   addModelInput('claudeModel', 'updateClaude');
 
-  el('tabCodex').addEventListener('click', () => selectProvider('codex'));
-  el('tabClaude').addEventListener('click', () => selectProvider('claude'));
+  for (const tab of providerTabs) {
+    tab.addEventListener('click', () => selectProvider(tab.dataset.provider));
+  }
 
   for (const key of ['model', 'reasoningEffort', 'approvalMode', 'sandbox']) {
     el(key).addEventListener('change', (e) => {
@@ -1339,6 +1485,14 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
 
   el('newClaudeSession').addEventListener('click', () => {
     vscode.postMessage({ type: 'newSession', provider: 'claude' });
+  });
+
+  el('newAntigravitySession').addEventListener('click', () => {
+    vscode.postMessage({ type: 'newSession', provider: 'antigravity', model: agyModel, mode: agyMode });
+  });
+
+  el('antigravityHistory').addEventListener('click', () => {
+    vscode.postMessage({ type: 'antigravityHistory' });
   });
 
   el('reloadClaudeSkills').addEventListener('click', () => {
@@ -1402,8 +1556,6 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
     }
   }
 
-  selectProvider(currentProvider);
-
   // ホストからの「このセクションを開け」の要求（issue #227）。webview→ホストの
   // toggleSectionとは逆向き（ホスト→webview）で、Codex画面のインポートボタンから
   // 「設定パネルを表示し、対象セクションを展開する」経路を作るために使う。
@@ -1436,6 +1588,46 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
     if (event.data && event.data.type === 'state') {
       apply(event.data.state);
     }
+    if (event.data && event.data.type === 'agyDone') {
+      if (event.data.section === 'agyLogin') {
+        el('agyLogin').disabled = false;
+        el('agyLogin').textContent = 'Googleアカウントでログイン';
+        loadAgySection('agyAccount', true);
+        loadAgyModels();
+      } else {
+        el('agyAddMcp').disabled = false;
+        loadAgySection('agyMcp', true);
+      }
+    }
+    if (event.data && event.data.type === 'agyMcpChanged' && currentProvider === 'antigravity' && el('agyMcp').open &&
+        !el('agyAddMcp').disabled) loadAgySection('agyMcp', true);
+    if (event.data && event.data.type === 'agyModels') {
+      agyModels = event.data.items || [];
+      el('agyReload').disabled = false;
+      renderAgyModels(event.data.error);
+    }
+    if (event.data && ['agyAccount', 'agyMcp'].includes(event.data.type)) {
+      const list = el(event.data.type + 'List');
+      list.setAttribute('aria-busy', 'false');
+      list.replaceChildren();
+      if (event.data.error) {
+        appendError(list, event.data.error);
+      } else if (!event.data.items.length) {
+        appendState(list, 'empty', 'ユーザーとワークスペースのMCP設定はありません。');
+      } else {
+        for (const item of event.data.items) {
+          if (event.data.type === 'agyMcp') {
+            if (item.error) appendError(list, item.error);
+            else list.appendChild(renderAgyServer(item));
+            continue;
+          }
+          const row = document.createElement('div');
+          row.className = 'mcpServer';
+          row.textContent = item;
+          list.appendChild(row);
+        }
+      }
+    }
     if (event.data && event.data.type === 'claudeAccounts') {
       renderClaudeSavedAccounts(event.data.claudeAccounts);
     }
@@ -1444,6 +1636,7 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
     }
   });
 
+  selectProvider(currentProvider);
   vscode.postMessage({ type: 'ready' });
 `;
 }
