@@ -18,6 +18,7 @@ import {
   type StageReportRef,
   type TaskRun,
   type TaskRunGoal,
+  type TaskStage,
   type TaskStageRecord,
 } from './taskRunState';
 
@@ -115,9 +116,14 @@ function dummyTask(): OrchestratedTask {
  * 分岐を通す固定の入力（Issue #2245）。`buildStagePrompt`は状態で文を切り替える（implementはPRの有無で
  * 初回と差し戻し、reviewは前回の結果の有無、全工程は目的・過去の失敗の有無）。1つの入力では片側の分岐しか
  * 通らず、もう片側の雛形を変えてもハッシュが変わらなかった（初回implementの文を変えた#2221で発覚）。
- * そこで、どの分岐も少なくとも1つの入力で通るように、何も無い入力・全部ある入力・PRだけある入力 (ブランチ無し) で組む。
+ * 全工程に共通の3通りに加え、mergeCleanupだけはブランチとworktreeを保持する場合も通す。
  */
-function stagePromptVariants(): { task: OrchestratedTask; goal: TaskRunGoal | undefined }[] {
+function stagePromptVariants(): {
+  task: OrchestratedTask;
+  goal: TaskRunGoal | undefined;
+  stages?: readonly TaskStage[];
+  retainMergeArtifacts?: boolean;
+}[] {
   // 何も無い入力。Issue・ブランチ・PR・下書きが無いときの代わりの文（「(不明)」「#<番号>」等）も通す
   const bare: OrchestratedTask = {
     ...dummyTask(),
@@ -146,6 +152,7 @@ function stagePromptVariants(): { task: OrchestratedTask; goal: TaskRunGoal | un
     { task: bare, goal: undefined },
     { task: full, goal: { objective: 'objective', completionCriteria: 'criteria' } },
     { task: noBranch, goal: undefined },
+    { task: dummyTask(), goal: undefined, stages: ['mergeCleanup'], retainMergeArtifacts: true },
   ];
 }
 
@@ -154,8 +161,9 @@ function stagePromptVariants(): { task: OrchestratedTask; goal: TaskRunGoal | un
  * 通したかを確かめられるよう、ハッシュ前の文字列を返す。
  */
 export function stagePromptHashInput(): string {
-  const parts = stagePromptVariants().flatMap(({ task, goal }) =>
-    TASK_STAGES.map((stage) => {
+  const parts = stagePromptVariants().flatMap((variant) => {
+    const { task, goal, stages = TASK_STAGES, retainMergeArtifacts = false } = variant;
+    return stages.map((stage) => {
       const ref: StageReportRef = {
         taskId: task.taskId,
         executionId: 'execution',
@@ -164,14 +172,22 @@ export function stagePromptHashInput(): string {
       };
       try {
         return buildStagePrompt(
-          { task, ref, instruction: 'instruction', cwd: '/cwd', extra: 'extra', goal },
+          {
+            task,
+            ref,
+            instruction: 'instruction',
+            cwd: '/cwd',
+            extra: 'extra',
+            goal,
+            retainMergeArtifacts,
+          },
           'nonce',
         );
       } catch {
         return `unbuildable:${stage}`;
       }
-    }),
-  );
+    });
+  });
   return parts.join('\n---\n');
 }
 
