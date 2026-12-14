@@ -147,20 +147,20 @@ async function candidatesFor(
   kind: '定義' | '関連テスト',
   onReadError: (error: unknown) => void,
 ) {
-  const sameFile: Site[] = [];
+  const sameSourceSites: Site[] = [];
   const candidates = new Map<string, Candidate & { site: Site }>();
   for (const [index, site] of sites.entries()) {
     const { uri, range } = site;
     if (candidates.size === MAX_SITES) {
-      if (kind === '定義' && sameFile.length < MAX_SITES) {
+      if (kind === '定義' && sameSourceSites.length < MAX_SITES) {
         const remaining = await findSourceSites(
           sites.slice(index),
           root,
           sourcePath,
-          MAX_SITES - sameFile.length,
+          MAX_SITES - sameSourceSites.length,
           onReadError,
         );
-        sameFile.push(...remaining);
+        sameSourceSites.push(...remaining);
       }
       break;
     }
@@ -177,8 +177,8 @@ async function candidatesFor(
         continue;
       }
       if (resolved === sourcePath) {
-        if (kind === '定義' && sameFile.length < MAX_SITES) {
-          sameFile.push(site);
+        if (kind === '定義' && sameSourceSites.length < MAX_SITES) {
+          sameSourceSites.push(site);
         }
         continue;
       }
@@ -251,7 +251,7 @@ async function candidatesFor(
       onReadError(error);
     }
   }
-  return { items: [...candidates.values()], sameFile };
+  return { items: [...candidates.values()], sameSourceSites };
 }
 
 // 定義プロバイダーが返したファイルだけを対象に、相対importの表記と照合する。
@@ -381,7 +381,7 @@ export async function chooseRelatedContext(
     }
     return { uri: location.uri, range: location.range, anchor: location.range.start };
   });
-  const { items: definitions, sameFile } = await candidatesFor(
+  const { items: definitions, sameSourceSites } = await candidatesFor(
     sites,
     sourcePath,
     root,
@@ -390,7 +390,7 @@ export async function chooseRelatedContext(
     onReadError,
   );
   // 同じ実体を指す定義は候補に出さず、テストを探す起点には使う。
-  const referenceSites = [...definitions.map(({ site }) => site), ...sameFile];
+  const referenceSites = [...definitions.map(({ site }) => site), ...sameSourceSites];
   const references = await Promise.all(
     referenceSites.map((site) =>
       lookup<vscode.Location>(

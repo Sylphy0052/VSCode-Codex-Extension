@@ -436,6 +436,22 @@ describe('診断の下書き', () => {
     },
   );
 
+  it('新しい会話の開始に失敗したら挿入せず、開始側のエラー通知を重複させない', async () => {
+    api.executeCommand
+      .mockResolvedValueOnce([location('/repo/definition.ts', 0)])
+      .mockResolvedValue([]);
+    api.openTextDocument.mockResolvedValue(relatedDocument('const missing = 1;'));
+    api.showQuickPick.mockImplementation(async (items) => items);
+    chat.getActiveComposerDraftTarget.mockReturnValue(undefined);
+    chat.openNew.mockResolvedValue(undefined);
+
+    await quickFix()();
+
+    expect(chat.openNew).toHaveBeenCalledOnce();
+    expect(chat.insertComposerDraft).not.toHaveBeenCalled();
+    expect(api.showInformationMessage).not.toHaveBeenCalled();
+  });
+
   it('新しい会話を開く間に選択資料が更新された場合は挿入しない', async () => {
     const candidate = relatedDocument('const missing = 1;');
     api.executeCommand
@@ -513,6 +529,34 @@ describe('診断の下書き', () => {
       `example.ts:1-1\n診断: ${diagnostic.message}\n該当コード:\n${source}`,
     );
   });
+
+  it.each(['定義', '参照'])(
+    '%sの検索が時間切れでも診断とコードを残し、再試行を案内する',
+    async (kind) => {
+      vi.useFakeTimers();
+      try {
+        if (kind === '参照') {
+          api.executeCommand.mockResolvedValueOnce([location('/repo/definition.ts', 0)]);
+          api.openTextDocument.mockResolvedValue(relatedDocument('const missing = 1;'));
+          api.showQuickPick.mockResolvedValue([]);
+        }
+        api.executeCommand.mockReturnValue(new Promise(() => {}));
+        const pending = quickFix()();
+        await vi.advanceTimersByTimeAsync(1500);
+        await pending;
+
+        expect(api.showInformationMessage).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('再試行'),
+        );
+        expect(api.showQuickPick).toHaveBeenCalledTimes(kind === '参照' ? 1 : 0);
+        expect(insert).toHaveBeenCalledExactlyOnceWith(
+          `example.ts:1-1\n診断: ${diagnostic.message}\n該当コード:\n${source}`,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('定義の検索中に診断が更新されたら下書きを追記しない', async () => {
     api.executeCommand.mockImplementation(async () => {
