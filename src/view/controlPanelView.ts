@@ -137,6 +137,7 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
   static readonly viewType = 'codex.controlPanel';
 
   private view: vscode.WebviewView | undefined;
+  private pendingAgyAccount = false;
   private usage: UsageSnapshot | undefined;
   private readonly agyRequests = new Map<string, AbortController>();
 
@@ -171,11 +172,13 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
    * 切り替え、対象の`<details>`を`open = true`にする。それが`toggle`イベントを起こし、
    * 既存の`toggleSection`往復（→`ensureSectionLoaded`）へそのまま合流する。
    *
-   * `view`がまだ無い（パネルを一度も開いていない）間は送り先が無いため何もしない。
+   * Agyの会話タブから初めて設定を開く場合は、Webviewの準備が済むまで要求を保留する。
    * 呼び出し側（`extension.ts`）は`codex.controlPanel.focus`コマンドで先にパネル自体を
    * 開いてから呼ぶ（`codex.showUsage`コマンドと同じ順序）。
    */
-  revealSection(id: SectionId): void {
+  revealSection(id: SectionId | 'agyAccount'): void {
+    // 非表示中にWebviewが再生成される場合にも、表示の確認が届くまでreadyで再送する。
+    if (id === 'agyAccount') this.pendingAgyAccount = true;
     void this.view?.webview.postMessage({ type: 'openSection', id });
   }
 
@@ -197,6 +200,7 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
     view.onDidDispose(() => {
       for (const request of this.agyRequests.values()) request.abort();
       this.agyRequests.clear();
+      this.pendingAgyAccount = false;
       this.view = undefined;
     });
 
@@ -358,7 +362,13 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
     }
     const m = message as Record<string, unknown>;
 
+    if (m['type'] === 'agyAccountShown') {
+      this.pendingAgyAccount = false;
+      return;
+    }
+
     if (m['type'] === 'ready') {
+      if (this.pendingAgyAccount) this.revealSection('agyAccount');
       await this.refresh();
       return;
     }
@@ -406,7 +416,7 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
         if (!request.signal.aborted) {
           const errors = {
             agyModels:
-              'モデル一覧を取得できません。信頼済みのフォルダーでagy modelsを確認してください。',
+              'モデル一覧を取得できません。信頼済みのフォルダーで「アカウント」のログイン状態を確認してください。',
             agyAccount:
               'ログイン状態を確認できません。信頼済みのフォルダーとCLIを確認してください。',
             agyMcp: 'MCP設定を読み込めません。作業フォルダーとmcp_config.jsonを確認してください。',
@@ -1236,7 +1246,8 @@ ${controlPanelStyles()}
       <div class="sectionBody">
         <div id="agyMcpList" class="mcpList" role="status"></div>
         <button type="button" id="agyAddMcp">MCPサーバーを追加</button>
-        <p class="note">追加したサーバーは無効です。「設定を編集」で接続先や引数を確認してから有効にしてください。チェックは設定上の有効・無効を示します。CLIによってはワークスペース設定を読み込まないため、接続できない場合はユーザー設定を確認してください。</p>
+        <p class="note">追加時は無効です。「詳細設定」で内容を確認してから有効にしてください。ヘッダーや環境変数などがある場合は「詳細設定」で編集します。</p>
+        <p class="note">チェックは設定上の有効・無効です。最終呼び出しは、このフォルダーで開いているAgyの会話タブで同名のサーバーを使った結果です。現在の接続状態は分かりません。CLIによってはワークスペース設定を読み込みません。</p>
       </div>
     </details>
     <details class="section" id="agySkills">

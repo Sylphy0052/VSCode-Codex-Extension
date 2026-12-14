@@ -1375,14 +1375,24 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
     head.append(label, scope);
     const actions = document.createElement('div');
     actions.className = 'pluginItem-actions';
-    for (const [action, text] of [['edit', '設定を編集'], ['remove', '削除']]) {
+    const controls = [];
+    if (item.connection === 'HTTP') controls.push(['connection', 'URLを変更']);
+    if (item.connection === 'stdio') controls.push(['connection', '実行ファイルと引数を変更'], ['args', '引数を変更']);
+    controls.push(['edit', '詳細設定'], ['remove', '削除']);
+    for (const [action, text] of controls) {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = text;
       button.addEventListener('click', () => changeAgyMcp(action, item));
       actions.appendChild(button);
     }
-    row.append(head, actions);
+    const result = document.createElement('div');
+    result.className = 'note';
+    result.textContent = item.last
+      ? '最終呼び出し ' + new Date(item.last.at).toLocaleString() +
+        (item.last.status === 'completed' ? ' 完了' : ' 失敗')
+      : '呼び出し未確認';
+    row.append(head, result, actions);
     return row;
   }
   function loadAgySection(id, refresh = false) {
@@ -1563,6 +1573,14 @@ export function controlPanelScript(approvalLevelMetaJson: string): string {
   // 既存のtoggleイベント（上のループ）がtoggleSectionの送信・読み込み中表示を
   // 引き続き担う（新しく取得ロジックを重複させない）
   function openRequestedSection(sectionId) {
+    if (sectionId === 'agyAccount') {
+      selectProvider('antigravity');
+      el('agyAccount').open = true;
+      el('agyLogin').focus();
+      el('agyAccount').scrollIntoView({ block: 'nearest' });
+      vscode.postMessage({ type: 'agyAccountShown' });
+      return;
+    }
     const details = el('section-' + sectionId);
     if (!details) {
       console.error('設定パネル: openSectionで指定されたsection-' + sectionId + ' が見つかりません');

@@ -26,6 +26,8 @@ export interface State {
   autoApprove: boolean;
 }
 export type Event =
+  | { type: 'question'; detail: import('../webview/missionControl/protocol').McApprovalDetail }
+  | { type: 'questionClosed'; id: string }
   | { type: 'state'; state: State }
   | { type: 'insert' | 'error' | 'status' | 'fatal' | 'usage'; text: string }
   | { type: 'attachments'; items: AttachmentView[] }
