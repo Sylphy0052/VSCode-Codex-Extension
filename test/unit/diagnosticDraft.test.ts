@@ -436,7 +436,7 @@ describe('診断の下書き', () => {
     ['./shipping', 'compute', false, false],
     ['./billing', 'other', false, false],
   ] as const)(
-    'import候補の照合と選択 %s %s 候補=%s 選択=%s',
+    'import候補の照合と選択（%s、%s、候補=%s、選択=%s）',
     async (path, symbol, offered, select) => {
       quickFix();
       const command = api.registerCommand.mock.calls.find(
