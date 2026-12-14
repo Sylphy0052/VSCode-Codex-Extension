@@ -11,6 +11,7 @@ import {
   prepareConversationRequest,
   type ConversationAdapter,
   type ConversationEvent,
+  type ConversationFailure,
   type ConversationRequest,
   type ConversationResult,
   type ConversationState,
@@ -25,6 +26,12 @@ import {
   str,
   type Fields,
 } from './acp';
+
+function loginFailure(error: unknown) {
+  const message = error instanceof Error ? error.message : error;
+  if (typeof message === 'string' && message.includes(loginHint))
+    return { ok: false, reason: 'unauthenticated', recovery: 'login' } as const;
+}
 
 type Emit = (event: ConversationEvent) => void;
 
@@ -84,7 +91,7 @@ export class AntigravityConversation implements ConversationAdapter {
     state: ConversationState,
     readonly cwd: string,
     private readonly trusted: () => boolean,
-    private readonly onClose: () => void,
+    private readonly onClose: (failure?: ConversationFailure) => void,
     private readonly seenTools = new Set<string>(),
     private readonly budget = { used: 0 },
     private readonly pending: (id: string) => boolean = () => true,
@@ -95,7 +102,7 @@ export class AntigravityConversation implements ConversationAdapter {
       question: (p) => this.question(p),
       duplicate: (id) => this.advisor?.cancelApproval(id),
       permission: (p, id) => this.permission(p, id),
-      closed: () => this.dispose(),
+      closed: (message) => this.dispose(loginFailure(message)),
     });
     this.ready = this.initialize();
   }
@@ -136,7 +143,7 @@ export class AntigravityConversation implements ConversationAdapter {
       this.capabilities.unsubscribe = 'supported';
       return this;
     } catch (error) {
-      this.dispose();
+      this.dispose(loginFailure(error));
       throw error;
     }
   }
@@ -359,10 +366,10 @@ export class AntigravityConversation implements ConversationAdapter {
   }
 
   private loadFailure(error: unknown) {
-    this.dispose();
     const message = error instanceof Error ? error.message : '';
-    if (message.includes(loginHint))
-      return { ok: false, reason: 'denied', recovery: 'checkPermissions' } as const;
+    const failure = loginFailure(error);
+    this.dispose(failure);
+    if (failure) return failure;
     const reason = message.includes('タイムアウト') ? 'timeout' : 'failed';
     return { ok: false, reason, recovery: 'reload' } as const;
   }
@@ -476,9 +483,9 @@ export class AntigravityConversation implements ConversationAdapter {
           })
           .then(
             (result) => this.endTurn(turnId, result.stopReason === 'end_turn'),
-            () => {
+            (error: unknown) => {
               this.endTurn(turnId);
-              this.dispose();
+              this.dispose(loginFailure(error));
             },
           );
         return { ...success, feature: 'send', data: { turnId } };
@@ -520,13 +527,13 @@ export class AntigravityConversation implements ConversationAdapter {
     return { ...success, feature: request.feature, data: null };
   }
 
-  dispose() {
+  dispose(failure?: ConversationFailure) {
     if (this.closed) return;
     this.closed = true;
     this.advisor?.dispose();
     this.cancelApprovals();
     try {
-      this.onClose();
+      this.onClose(failure);
     } finally {
       this.acp.dispose();
     }

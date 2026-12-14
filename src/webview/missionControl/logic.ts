@@ -1,3 +1,4 @@
+import { MAX_ANSWER_VALUES, MAX_ANSWER_VALUE_CHARS } from '../../provider/prompt';
 import type {
   McActivity,
   McAntigravitySession,
@@ -353,6 +354,10 @@ export function buildPromptValues(
     if (!field.multiple && fieldValues.length > 1) {
       return `1つだけ選ぶ欄です: ${field.label || field.id}`;
     }
+    if (fieldValues.length > MAX_ANSWER_VALUES)
+      return `選択は${MAX_ANSWER_VALUES}件までです: ${field.label || field.id}`;
+    if (fieldValues.some((value) => value.length > MAX_ANSWER_VALUE_CHARS))
+      return `回答は${MAX_ANSWER_VALUE_CHARS}文字までです: ${field.label || field.id}`;
     values.push([field.id, fieldValues]);
   }
   return Object.fromEntries(values);

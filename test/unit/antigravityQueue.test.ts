@@ -1,11 +1,16 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { RECAP_INSTRUCTION } from '../../src/appserver/chatSession';
 import type { ExtensionContext } from 'vscode';
+import { MissionControlConversations } from '../../src/view/missionControlConversations';
+import type { McConversationView } from '../../src/webview/missionControl/protocol';
+import { loginHint } from '../../src/antigravity/protocol';
 import { SessionOpenings } from '../../src/view/sessionOpening';
 import { AntigravityChats } from '../../src/antigravity/chat';
 
 const bridge = vi.hoisted(() => ({
   warning: vi.fn(),
+  error: vi.fn(),
+  disconnected: vi.fn<(reason: string) => void>(),
   link: vi.fn(),
   report: vi.fn(),
   receive: vi.fn<(message: unknown) => void>(),
@@ -23,7 +28,9 @@ vi.mock('../../src/htmlReport', () => ({
 }));
 
 vi.mock('vscode', () => ({
+  env: {},
   workspace: {
+    onDidGrantWorkspaceTrust: vi.fn(),
     isTrusted: true,
     workspaceFolders: [{ uri: { scheme: 'file', fsPath: 'test' } }],
     onDidChangeConfiguration: vi.fn(),
@@ -33,6 +40,7 @@ vi.mock('vscode', () => ({
   ViewColumn: { Active: 1 },
   Uri: { joinPath: () => ({ fsPath: '' }) },
   window: {
+    showErrorMessage: bridge.error,
     showWarningMessage: bridge.warning,
     showInformationMessage: async () => '引き継ぐ',
     registerWebviewPanelSerializer: vi.fn(),
@@ -66,11 +74,16 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
   cliModels: async () => new Map([['m', 'Model']]),
   Acp: class {
     running = true;
-    constructor(_file: string, _cwd: string, events: { update: (message: unknown) => void }) {
+    constructor(
+      _file: string,
+      _cwd: string,
+      events: { update: (message: unknown) => void; closed: (reason: string) => void },
+    ) {
       bridge.update.mockImplementation(events.update);
+      bridge.disconnected.mockImplementation(events.closed);
     }
     initialize() {
-      return { mcpCapabilities: { http: true } };
+      return { loadSession: true, mcpCapabilities: { http: true } };
     }
     request = bridge.request;
     dispose() {}
@@ -266,4 +279,67 @@ it('未完了の計画を次の応答にも引き継ぎ、全項目が完了し�
     );
     expect(bridge.report).toHaveBeenCalledTimes(status === 'completed' ? 1 : 0);
   }
+});
+
+it('再開中は同じタブを表示し、認証失敗後は履歴を選び直したときだけ再接続する', async () => {
+  const source = { kind: 'load', sessionId: 'history' } as const;
+  bridge.request
+    .mockRejectedValueOnce(new Error(loginHint))
+    .mockResolvedValueOnce({ sessionId: source.sessionId });
+  manager.open('test', source);
+  bridge.receive({ type: 'ready' });
+  manager.open('test', source);
+  expect(bridge.reveal).toHaveBeenCalledOnce();
+  await vi.waitFor(() =>
+    expect(bridge.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'fatal', text: expect.stringContaining(loginHint) }),
+    ),
+  );
+  expect(manager.sessionEndpoints().map((e) => e.threadId)).toEqual(['s']);
+  manager.open('test', source);
+  expect(bridge.reveal).toHaveBeenCalledOnce();
+  bridge.receive({ type: 'ready' });
+  await vi.waitFor(() =>
+    expect(manager.sessionEndpoints().find((e) => e.threadId === 'history')?.process).toBeDefined(),
+  );
+  expect(bridge.request.mock.calls.map(([method]) => method)).toEqual([
+    'session/new',
+    'session/load',
+    'session/load',
+  ]);
+});
+
+it('接続済みタブが終了したら履歴を一度だけ保存し、再開を妨げない', () => {
+  const ended = vi.fn();
+  manager.onSessionEnded = ended;
+  bridge.disconnected(loginHint);
+  expect(ended).toHaveBeenCalledWith(expect.objectContaining({ threadId: 's' }));
+  expect(manager.sessionEndpoints()).toEqual([]);
+  const close = bridge.close.getMockImplementation();
+  manager.open('test', { kind: 'load', sessionId: 's' });
+  expect(bridge.reveal).not.toHaveBeenCalled();
+  close?.();
+  expect(ended).toHaveBeenCalledOnce();
+});
+
+it('Mission Controlで認証失敗後もログイン案内を残し、設定を開いても再送しない', async () => {
+  const views: McConversationView[] = [];
+  const conversations = new MissionControlConversations((view) => views.push(view), vi.fn());
+  manager.registerConversations({ conversations }, 'w');
+  manager.showAccount = vi.fn().mockResolvedValue(undefined);
+  bridge.error.mockResolvedValueOnce('アカウントを開く');
+  bridge.request.mockRejectedValueOnce(new Error(loginHint));
+  const key = views.at(-1)!.entries[0]!.key;
+  conversations.receive({ action: 'select', key, seq: 1 });
+  conversations.receive({ action: 'execute', key, seq: 2, feature: 'start', expectedRevision: 0 });
+  await vi.waitFor(() => expect(manager.showAccount).toHaveBeenCalledOnce());
+  expect(views.at(-1)?.failure).toEqual({
+    ok: false,
+    reason: 'unauthenticated',
+    recovery: 'login',
+  });
+  expect(bridge.request.mock.calls.map(([method]) => method)).toEqual([
+    'session/new',
+    'session/new',
+  ]);
 });

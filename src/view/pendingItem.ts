@@ -1,4 +1,5 @@
 import { isSessionProvider, type SessionProvider } from '../orchestrator/sessionBridge';
+import { MAX_ANSWER_KEYS, MAX_ANSWER_VALUES, MAX_ANSWER_VALUE_CHARS } from '../provider/prompt';
 import type { ChatState } from '../appserver/chatState';
 import type { SessionApprovalDetail } from './sessionHub';
 import {
@@ -411,11 +412,6 @@ export function parsePendingItems(value: unknown): PendingItem[] {
 }
 
 export { AnsweredPendingIds } from '../provider/pendingByKind';
-
-/** 共有ディレクトリを跨ぐ回答の上限。 */
-const MAX_ANSWER_KEYS = 20;
-const MAX_ANSWER_VALUES = 20;
-const MAX_ANSWER_VALUE_CHARS = 2_000;
 
 /**
  * AskUserQuestionの回答を、質問と突き合わせて確かめる。

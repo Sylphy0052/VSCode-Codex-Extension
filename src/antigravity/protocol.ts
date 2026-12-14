@@ -1,5 +1,7 @@
 import type { SendOnMode } from '../view/sendKey';
 import type { AttachmentView } from '../provider/attachments';
+export const loginHint =
+  '「設定」→「Agy」→「アカウント」でGoogleアカウントにログインしてください。';
 export const BRANCH_TEXT_LIMIT = 90000;
 export const BRANCH_DRAFT_LIMIT = BRANCH_TEXT_LIMIT + 1000;
 export interface Choice {
