@@ -207,12 +207,13 @@ ${sharedStyles()}
   }
   .tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 2px;
     margin-bottom: 12px;
     border-bottom: 1px solid var(--agent-border);
   }
   /*
-   * どちらのプロバイダを編集しているかを取り違えると、設定が反対側のCLIに入る（issue 743）。
+   * プロバイダを取り違えると、別のCLIの設定を変更してしまう（issue 743）。
    * 太さの差だけではサイドバーの小さい字で判別しにくいので、選択中には背景と2pxの下線を付ける。
    *
    * 非選択を opacity で薄くすると、フォーカスリング（button:focus の outline）まで薄くなる。
@@ -223,7 +224,7 @@ ${sharedStyles()}
    */
   .tabs button {
     width: auto;
-    flex: 1;
+    flex: 1 1 auto;
     margin-top: 0;
     padding: 4px 8px;
     color: var(--vscode-descriptionForeground);

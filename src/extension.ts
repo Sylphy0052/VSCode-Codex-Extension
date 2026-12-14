@@ -751,15 +751,31 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     beforeSwitch: async () => accountAutoSwitcher.measureBeforeSwitch(),
     onSwitched: async () => accountAutoSwitcher.measureAfterSwitch(),
   };
+  const antigravity = new AntigravityChats(context, log);
   const panel = new ControlPanelViewProvider(
     settings,
     log,
     (context.extension.packageJSON as { version?: string }).version,
     userSkills,
     claudeAccounts,
+    antigravity,
   );
+  let mcpFolder = currentWorkspaceFolder()?.uri.toString();
+  const refreshMcpFolder = () => {
+    const folder = currentWorkspaceFolder()?.uri.toString();
+    if (folder !== mcpFolder) {
+      mcpFolder = folder;
+      panel.refreshAgyMcp();
+    }
+  };
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(ControlPanelViewProvider.viewType, panel),
+    vscode.window.onDidChangeActiveTextEditor(refreshMcpFolder),
+    vscode.workspace.onDidChangeWorkspaceFolders(refreshMcpFolder),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc.uri.scheme === 'file' && doc.uri.path.endsWith('/mcp_config.json'))
+        panel.refreshAgyMcp();
+    }),
   );
   const sessionModelSettings = new SessionModelSettingsStore(
     sessionModelSettingsFilePath(context.globalStorageUri.fsPath),
@@ -886,7 +902,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     context.workspaceState,
   );
   context.subscriptions.push(claudeChat);
-  const antigravity = new AntigravityChats(context, log);
   const reportTarget = setupHtmlReport(context, home, chat, claudeChat, antigravity, taskRunStore);
 
   const workflowStore = new WorkflowRunStore(context.workspaceState);

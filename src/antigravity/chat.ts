@@ -41,6 +41,8 @@ import { Automation, restoreHandoffSettings, type Handoff } from './automation';
 import type { Logger } from '../log';
 import { confirmGoal } from './goal';
 import { restoreEdit } from './restore';
+import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from './sidebar';
+import { changeSidebarMcp, sidebarMcp } from './sidebarMcp';
 import { pickSkill, pickPersonalInstruction } from './skills';
 import { ConversationContent, permission } from './content';
 import { BRANCH_DRAFT_LIMIT, type State, type Event } from './protocol';
@@ -141,6 +143,7 @@ type Source = (
       messaging?: boolean;
       continuation?: Continuation;
       settings?: Pick<State, 'model' | 'mode'>;
+      sidebar?: Pick<State, 'model' | 'mode'>;
     }
   | { kind: 'load' | 'fork'; sessionId: string }
 ) &
@@ -431,6 +434,25 @@ export class AntigravityChats {
       chat.dispose();
       this.onSessionsChanged?.();
     });
+  }
+  sidebarData(section: 'agyModels' | 'agyAccount' | 'agyMcp', signal: AbortSignal) {
+    const cwd = currentWorkspaceFolder()?.uri.fsPath ?? '';
+    check(cwd);
+    if (section === 'agyAccount') return sidebarAccount(cwd, signal);
+    if (section === 'agyMcp') return sidebarMcp(cwd);
+    return sidebarModels(cwd, signal);
+  }
+  async sidebarAction(message: Record<string, unknown>, signal: AbortSignal) {
+    const cwd = currentWorkspaceFolder()?.uri.fsPath ?? '';
+    check(cwd);
+    if (message['type'] === 'agyLogin') return loginAgy(signal);
+    if (message['type'] === 'agyChangeMcp') {
+      await changeSidebarMcp(
+        cwd,
+        message,
+        () => !signal.aborted && trusted(cwd) && currentWorkspaceFolder()?.uri.fsPath === cwd,
+      );
+    }
   }
   async history(cwd = currentWorkspaceFolder()?.uri.fsPath ?? '') {
     check(cwd);
@@ -813,6 +835,16 @@ class Chat implements ActiveComposerTarget {
       image: record(caps.promptCapabilities).image === true,
     });
     const continuation = source.kind === 'new' ? source.continuation : undefined;
+    if (source.kind === 'new' && source.sidebar) {
+      const target = await resolveSidebarSettings(state, source.sidebar, this.abort.signal);
+      if (this.abort.signal.aborted) return;
+      if (!target) {
+        this.panel.dispose();
+        return;
+      }
+      check(cwd);
+      await restoreHandoffSettings(acp, state, target);
+    }
     if (source.kind === 'new' && source.settings)
       await restoreHandoffSettings(acp, state, source.settings);
     if (source.kind === 'new' && continuation) {
