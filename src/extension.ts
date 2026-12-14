@@ -760,6 +760,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     claudeAccounts,
     antigravity,
   );
+  antigravity.onMcpChanged = () => panel.refreshAgyMcp();
+  antigravity.showAccount = async () => {
+    await vscode.commands.executeCommand('codex.controlPanel.focus');
+    panel.revealSection('agyAccount');
+  };
   let mcpFolder = currentWorkspaceFolder()?.uri.toString();
   const refreshMcpFolder = () => {
     const folder = currentWorkspaceFolder()?.uri.toString();

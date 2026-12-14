@@ -1,8 +1,8 @@
 import { beginConversationReport } from '../htmlReport';
 import { randomUUID } from 'node:crypto';
-import { buildPromptResponse, describePrompt, type PendingPrompt } from '../appserver/prompts';
-import { SERVER_REQUEST_METHODS } from '../appserver/approvals';
-import { validPromptAnswer, promptAnswerBlockedReason } from '../view/pendingItem';
+import { buildPromptResponse, type PendingPrompt } from '../appserver/prompts';
+import { formPrompt } from './questions';
+import { validPromptAnswer } from '../view/pendingItem';
 import { isDeepStrictEqual } from 'node:util';
 import { ADVISOR_SERVER, openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import { consultTool } from '../advisor/consult';
@@ -15,7 +15,16 @@ import {
   type ConversationResult,
   type ConversationState,
 } from '../provider/conversation';
-import { Acp, executable, shouldResetReportStart, record, rows, str, type Fields } from './acp';
+import {
+  Acp,
+  executable,
+  loginHint,
+  shouldResetReportStart,
+  record,
+  rows,
+  str,
+  type Fields,
+} from './acp';
 
 type Emit = (event: ConversationEvent) => void;
 
@@ -217,12 +226,8 @@ export class AntigravityConversation implements ConversationAdapter {
     )
       return { action: 'cancel' };
     const id = randomUUID();
-    const prompt = describePrompt(id, SERVER_REQUEST_METHODS.elicitation, {
-      serverName: 'Antigravity',
-      message: p.message,
-      requestedSchema: p.requestedSchema,
-    });
-    if (!prompt?.fields.length || promptAnswerBlockedReason(prompt)) return { action: 'decline' };
+    const prompt = formPrompt(id, p);
+    if (!prompt) return { action: 'decline' };
     this.seenTools.add(toolId);
     return new Promise<unknown>((answer) => {
       this.approvals.set(id, { kind: 'codexPrompt', toolId, prompt, answer });
@@ -356,7 +361,7 @@ export class AntigravityConversation implements ConversationAdapter {
   private loadFailure(error: unknown) {
     this.dispose();
     const message = error instanceof Error ? error.message : '';
-    if (message.includes('agy login'))
+    if (message.includes(loginHint))
       return { ok: false, reason: 'denied', recovery: 'checkPermissions' } as const;
     const reason = message.includes('タイムアウト') ? 'timeout' : 'failed';
     return { ok: false, reason, recovery: 'reload' } as const;

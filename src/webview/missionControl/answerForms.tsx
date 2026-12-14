@@ -275,7 +275,12 @@ export function QuestionForm(props: FormProps & { approval: McApprovalDetail }):
   );
 }
 
-export function PromptForm(props: FormProps & { approval: McApprovalDetail }): JSX.Element {
+export function PromptForm(props: {
+  approval: McApprovalDetail;
+  submit: Submit;
+  keys?: FormKeysRef;
+  item?: McPendingItem;
+}): JSX.Element {
   const fields = props.approval.fields ?? [];
   const { drafts, active, setActive, update, otherRefs } = useDrafts(fields.length);
   const { busy, error, setError, send } = useSender(props.submit);
@@ -313,17 +318,18 @@ export function PromptForm(props: FormProps & { approval: McApprovalDetail }): J
       submission: { action: 'decline', values: {} },
     });
   };
-  props.keys.current = {
-    choose: (index) => {
-      const value = fields[active]?.options[index]?.value;
-      if (value !== undefined) {
-        choose(active, value);
-      }
-    },
-    approve: submitValues,
-    decline: declinePrompt,
-    reply: () => otherRefs.current[active]?.focus(),
-  };
+  if (props.keys)
+    props.keys.current = {
+      choose: (index) => {
+        const value = fields[active]?.options[index]?.value;
+        if (value !== undefined) {
+          choose(active, value);
+        }
+      },
+      approve: submitValues,
+      decline: declinePrompt,
+      reply: () => otherRefs.current[active]?.focus(),
+    };
   return (
     <div class="answer" data-submit-scope>
       {props.approval.detail === '' ? null : <pre class="pre">{props.approval.detail}</pre>}

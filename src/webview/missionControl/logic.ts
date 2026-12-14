@@ -344,7 +344,7 @@ export function buildPromptValues(
   fields: readonly McPromptField[],
   drafts: ReadonlyMap<number, ChoiceDraft>,
 ): Record<string, string[]> | string {
-  const values: Record<string, string[]> = {};
+  const values: Array<[string, string[]]> = [];
   for (const [index, field] of fields.entries()) {
     const fieldValues = draftValues(drafts.get(index));
     if (field.required && fieldValues.length === 0) {
@@ -353,9 +353,9 @@ export function buildPromptValues(
     if (!field.multiple && fieldValues.length > 1) {
       return `1つだけ選ぶ欄です: ${field.label || field.id}`;
     }
-    values[field.id] = fieldValues;
+    values.push([field.id, fieldValues]);
   }
-  return values;
+  return Object.fromEntries(values);
 }
 
 // キーの割り当ては`keys.ts`の表にまとめた（Issue #2152）。既存の呼び出し元のため再exportする

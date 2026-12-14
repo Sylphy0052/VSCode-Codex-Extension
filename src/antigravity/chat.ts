@@ -36,23 +36,26 @@ import { pickAttachmentFiles } from '../view/missionControlAttachments';
 import { sameConversationTarget, type ConversationState } from '../provider/conversation';
 import type { MissionControlViewManager } from '../view/missionControlView';
 import { AntigravityConversation } from './conversation';
-import { Acp, cliModels, executable, record, rows, str, type Fields } from './acp';
+import { Acp, cliModels, executable, loginHint, record, rows, str, type Fields } from './acp';
 import { Automation, restoreHandoffSettings, type Handoff } from './automation';
 import type { Logger } from '../log';
 import { confirmGoal } from './goal';
 import { restoreEdit } from './restore';
 import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from './sidebar';
-import { changeSidebarMcp, sidebarMcp } from './sidebarMcp';
+import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
 import { pickSkill, pickPersonalInstruction } from './skills';
+import { ChatQuestions } from './questions';
 import { ConversationContent, permission } from './content';
 import { BRANCH_DRAFT_LIMIT, type State, type Event } from './protocol';
 
 const viewType = 'antigravity.chat';
 
 type Action =
+  | { type: 'answer'; id: string; submission: unknown }
   | {
       type:
         | 'ready'
+        | 'account'
         | 'history'
         | 'options'
         | 'personal'
@@ -81,6 +84,9 @@ type Action =
 function action(value: unknown): Action | undefined {
   const { type, id, name, url, index, text, model, mode } = record(value);
   switch (type) {
+    case 'answer':
+      if (str(id)) return { type, id: str(id), submission: record(value).submission };
+      break;
     case 'startLoop':
       return { type, plan: record(value).plan };
     case 'autoHandoff':
@@ -99,6 +105,7 @@ function action(value: unknown): Action | undefined {
     case 'personal':
     case 'skill':
     case 'options':
+    case 'account':
     case 'history':
     case 'new':
     case 'stop':
@@ -165,6 +172,8 @@ function reason(e: unknown) {
 }
 
 export class AntigravityChats {
+  onMcpChanged?: () => void;
+  showAccount?: () => Promise<void>;
   unreadNotifications?: UnreadNotifications;
   private readonly tabs = new Set<Chat>();
   private readonly conversations = new Set<AntigravityConversation>();
@@ -431,6 +440,7 @@ export class AntigravityChats {
       const endpoint = chat.endpoint();
       if (endpoint) this.onSessionEnded?.(endpoint);
       this.tabs.delete(chat);
+      if (chat.mcp.latest.size) this.onMcpChanged?.();
       chat.dispose();
       this.onSessionsChanged?.();
     });
@@ -439,7 +449,11 @@ export class AntigravityChats {
     const cwd = currentWorkspaceFolder()?.uri.fsPath ?? '';
     check(cwd);
     if (section === 'agyAccount') return sidebarAccount(cwd, signal);
-    if (section === 'agyMcp') return sidebarMcp(cwd);
+    if (section === 'agyMcp')
+      return sidebarMcp(
+        cwd,
+        [...this.tabs].filter((tab) => tab.cwd === cwd).map((tab) => tab.mcp),
+      );
     return sidebarModels(cwd, signal);
   }
   async sidebarAction(message: Record<string, unknown>, signal: AbortSignal) {
@@ -493,6 +507,10 @@ export class AntigravityChats {
         placeHolder: 'Antigravityの会話を再開',
       });
       if (picked?.detail) this.open(cwd, { kind: 'load', sessionId: picked.detail });
+    } catch (e) {
+      if (!reason(e).includes(loginHint) || !this.showAccount) throw e;
+      if (await vscode.window.showErrorMessage(loginHint, 'アカウントを開く'))
+        await this.showAccount();
     } finally {
       acp.dispose();
     }
@@ -635,6 +653,8 @@ class Chat implements ActiveComposerTarget {
   private reportTurn: ReturnType<typeof captureHtmlReportTurn> | undefined;
   private generation = 0;
   private readonly notifyUnread: ReturnType<UnreadNotifications['bind']> | undefined;
+  readonly mcp = new McpActivity();
+  private readonly questions = new ChatQuestions((event) => this.post(event));
   private pendingPermissions = 0;
   private stopping = false;
   private live = false;
@@ -680,6 +700,13 @@ class Chat implements ActiveComposerTarget {
  .row select {max-width:100%;color:var(--vscode-dropdown-foreground);background:var(--vscode-dropdown-background);padding:4px}
  .row button,#log button {padding:4px 8px!important;width:auto!important}
  #log img,#composer img {max-width:100%;max-height:40vh;display:block}
+ .answer {border:1px solid var(--vscode-focusBorder);padding:8px;margin-bottom:8px}
+ .answer pre {white-space:pre-wrap;overflow-wrap:anywhere}
+ .answer .choices,.answer .actions {display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+ .answer button {width:auto!important}
+ .answer button[aria-pressed=true] {outline:2px solid var(--vscode-focusBorder);font-weight:bold}
+ .answer kbd {display:none}
+ .answer input {width:100%;box-sizing:border-box;background:var(--vscode-input-background);color:var(--vscode-input-foreground)}
  #composer img{max-height:52px}
  .loopPlan {width:100%;display:grid;grid-template-columns:1fr 1fr;gap:6px}
  .loopPlan label {display:grid;gap:2px;min-width:0}
@@ -735,8 +762,33 @@ class Chat implements ActiveComposerTarget {
         }
         // 履歴の失敗はログに残し、現在の操作のエラーとしては通知しない。
         const replay = !this.state && this.source.kind !== 'new';
+        if (
+          this.live &&
+          this.turns &&
+          (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') &&
+          str(u.toolCallId) &&
+          ['completed', 'failed', 'cancelled'].includes(str(u.status))
+        )
+          this.questions.cancel(str(u.toolCallId));
+        if (this.live && this.turns && !this.stopping && this.mcp.update(u))
+          this.manager.onMcpChanged?.();
         this.automation.update(u, this.turns > 0, replay);
         this.content.update(u, replay);
+      },
+      question: async (p) => {
+        if (
+          !this.live ||
+          !this.turns ||
+          this.stopping ||
+          p.sessionId !== this.sessionId ||
+          !trusted(this.cwd)
+        )
+          return { action: 'cancel' };
+        const generation = this.generation;
+        const result = await this.questions.ask(p);
+        if (generation === this.generation && this.turns && record(result).action !== 'accept')
+          this.automation.interrupt();
+        return result;
       },
       permission: async (p) => {
         const gen = this.generation;
@@ -760,6 +812,7 @@ class Chat implements ActiveComposerTarget {
         return choice;
       },
       closed: (text) => {
+        this.questions.cancel();
         this.live = false;
         this.manager.onSessionsChanged?.();
         this.advisor?.dispose();
@@ -887,7 +940,7 @@ class Chat implements ActiveComposerTarget {
     if (!state.models.length)
       this.post({
         type: 'error',
-        text: 'ACPで利用できるモデルがありません。agy loginを確認してください。',
+        text: '会話で利用できるモデルがありません。' + loginHint,
       });
     try {
       const all = await cliModels(file, cwd, this.abort.signal);
@@ -917,9 +970,11 @@ class Chat implements ActiveComposerTarget {
         this.post({
           type: 'fatal',
           text:
-            (this.source.kind === 'new' && this.source.messaging
-              ? '会話間連携を開始できませんでした。'
-              : reason(e)) + ' 対処後にタブを開き直してください。',
+            (reason(e).includes(loginHint)
+              ? loginHint
+              : this.source.kind === 'new' && this.source.messaging
+                ? '会話間連携を開始できませんでした。'
+                : reason(e)) + ' 対処後にタブを開き直してください。',
         });
       }
       return;
@@ -952,6 +1007,7 @@ class Chat implements ActiveComposerTarget {
       if (text && this.live && trusted(this.cwd)) this.post({ type: 'insert', text });
       return;
     }
+    if (type === 'account') return this.manager.showAccount?.();
     if (type === 'history') return this.manager.history(this.cwd);
     if (type === 'new') return this.manager.open(this.cwd);
     const state = this.state,
@@ -963,10 +1019,15 @@ class Chat implements ActiveComposerTarget {
       throw new Error('送信できませんでした。接続と設定を確認してください。');
     if (!state || !acp || !this.live) return;
     const sessionId = this.sessionId;
+    if (type === 'answer') {
+      if (this.turns && !this.stopping) this.questions.submit(m.id, m.submission);
+      return;
+    }
     if (type === 'stop' && this.turns && !this.stopping) {
       this.automation.interrupt();
       this.advisor?.interrupt();
       this.stopping = true;
+      this.questions.cancel();
       this.activity();
       acp.cancel(sessionId);
       return;
@@ -1337,8 +1398,15 @@ class Chat implements ActiveComposerTarget {
     } finally {
       this.turns--;
       if (!this.turns) {
+        this.mcp.endTurn();
         this.advisor?.endTurn();
-        const success = completed && this.live && !this.stopping && !this.pendingPermissions;
+        const success =
+          completed &&
+          this.live &&
+          !this.stopping &&
+          !this.pendingPermissions &&
+          !this.questions.size;
+        this.questions.endTurn();
         if (success && this.hasTurnOutput)
           this.notifyUnread?.({ kind: 'end', id: String(this.generation) });
         this.stopping = false;

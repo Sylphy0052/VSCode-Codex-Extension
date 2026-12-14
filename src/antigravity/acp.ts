@@ -39,14 +39,15 @@ export function shouldResetReportStart(update: Fields): boolean {
   );
 }
 
+export const loginHint =
+  '「設定」→「Agy」→「アカウント」でGoogleアカウントにログインしてください。';
+
 export function executable() {
   const found = resolveExecutable('', 'agy', nodeLocatorDeps);
   if (found.ok && isAbsolute(found.path)) return found.path;
   const local = join(homedir(), '.local', 'bin', 'agy');
   if (nodeLocatorDeps.isExecutable(local)) return local;
-  throw new Error(
-    'Antigravity CLIを導入し、PATHにagyを追加してから、ターミナルでagy loginを実行してください。',
-  );
+  throw new Error('Antigravity CLIを導入し、PATHにagyを追加してください。');
 }
 
 export async function cliModels(file: string, cwd: string, signal: AbortSignal) {
@@ -117,7 +118,7 @@ export class Acp {
         /not logged in|login required|authentication required|unauthenticated|sign in/i.test(
           diagnostic,
         )
-          ? 'ターミナルでagy loginを実行してください。'
+          ? loginHint
           : /unknown (command|flag)|unrecognized|unsupported/i.test(diagnostic)
             ? 'agy acpに対応するCLIに更新してください。'
             : 'ターミナルでagy acpの起動と設定を確認してください。';
@@ -178,14 +179,7 @@ export class Acp {
         clearTimeout(timer);
         if (this.prompts.delete(id) && !this.prompts.size) clearTimeout(this.cancelTimer);
         this.pending.delete(id);
-        if (msg.error)
-          reject(
-            new Error(
-              msg.error.code === -32000
-                ? 'ターミナルでagy loginを実行してください。'
-                : msg.error.message,
-            ),
-          );
+        if (msg.error) reject(new Error(msg.error.code === -32000 ? loginHint : msg.error.message));
         else resolve(record(msg.result));
       });
       this.write(encodeRequest(id, method, params));

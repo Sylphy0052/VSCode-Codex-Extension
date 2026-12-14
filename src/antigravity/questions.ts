@@ -1,0 +1,81 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { SERVER_REQUEST_METHODS } from '../appserver/approvals';
+import { buildPromptResponse, describePrompt, type PendingPrompt } from '../appserver/prompts';
+import {
+  parsePromptSubmission,
+  promptAnswerBlockedReason,
+  promptDetail,
+  validPromptAnswer,
+} from '../view/pendingItem';
+import { str, type Fields } from './acp';
+import type { Event } from './protocol';
+
+export function formPrompt(id: string, p: Fields) {
+  const prompt = describePrompt(id, SERVER_REQUEST_METHODS.elicitation, {
+    serverName: str(p.serverName) ? 'Antigravity / ' + str(p.serverName) : 'Antigravity',
+    message: p.message,
+    requestedSchema: p.requestedSchema,
+  });
+  return prompt?.fields.length && !promptAnswerBlockedReason(prompt) ? prompt : undefined;
+}
+
+// ACPの要求IDはWebviewに渡さず、タブごとの未回答の質問だけに応答する。
+export class ChatQuestions {
+  private readonly seen = new Set<string>();
+  private readonly finished = new Set<string>();
+  private readonly pending = new Map<
+    string,
+    { toolId: string; prompt: PendingPrompt; answer(result: unknown): void }
+  >();
+
+  constructor(private readonly post: (event: Event) => void) {}
+
+  get size() {
+    return this.pending.size;
+  }
+
+  async ask(p: Fields) {
+    const toolId = str(p.toolCallId);
+    if (!toolId || this.seen.has(toolId) || this.finished.has(toolId)) return { action: 'cancel' };
+    this.seen.add(toolId);
+    const id = randomUUID();
+    const prompt = p.mode === 'form' && formPrompt(id, p);
+    if (!prompt) return { action: 'decline' };
+    return new Promise<unknown>((answer) => {
+      this.pending.set(id, { toolId, prompt, answer });
+      this.post({ type: 'question', detail: promptDetail(prompt) });
+    });
+  }
+
+  submit(id: string, raw: unknown) {
+    const request = this.pending.get(id);
+    if (!request) return;
+    const submission = parsePromptSubmission(raw);
+    if (
+      !submission ||
+      !isDeepStrictEqual(raw, submission) ||
+      !validPromptAnswer(request.prompt, submission)
+    )
+      throw new Error('回答の内容と長さを確認してください。空の回答は送れません。');
+    this.pending.delete(id);
+    this.post({ type: 'questionClosed', id });
+    request.answer(buildPromptResponse(request.prompt, submission));
+  }
+
+  endTurn() {
+    this.cancel();
+    this.finished.clear();
+  }
+
+  cancel(toolId?: string) {
+    if (toolId) this.finished.add(toolId);
+    for (const [id, request] of this.pending) {
+      if (toolId && request.toolId !== toolId) continue;
+      this.pending.delete(id);
+      this.post({ type: 'questionClosed', id });
+      // CLI側で完了したツールには重ねて応答しない。
+      request.answer(toolId ? undefined : { action: 'cancel' });
+    }
+  }
+}

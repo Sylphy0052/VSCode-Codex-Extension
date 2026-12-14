@@ -1,4 +1,5 @@
 import { observeChatInputFocus } from '../../view/chatInputFocusScript';
+import { PromptForm } from '../missionControl/answerForms';
 import { render } from 'preact';
 import { useState, useRef, useEffect } from 'preact/hooks';
 import {
@@ -305,6 +306,9 @@ function App() {
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState('Antigravityに接続しています…');
   const [error, setError] = useState('');
+  const [questions, setQuestions] = useState<Extract<ChatEvent, { type: 'question' }>['detail'][]>(
+    [],
+  );
   const [fatal, setFatal] = useState(false);
   const [loop, setLoop] = useState<LoopState>();
   const [busy, setBusy] = useState(false);
@@ -369,7 +373,14 @@ function App() {
         case 'usage':
           setUsage(m.text);
           break;
+        case 'question':
+          setQuestions((old) => [...old, m.detail]);
+          break;
+        case 'questionClosed':
+          setQuestions((old) => old.filter((q) => q.requestId !== m.id));
+          break;
         case 'fatal':
+          setQuestions([]);
           setFatal(true);
           setStatus('');
           setError(m.text);
@@ -482,6 +493,7 @@ function App() {
         <b>Antigravity</b>
         <button onClick={() => post('new')}>新しい会話</button>
         <button onClick={() => post('history')}>履歴</button>
+        <button onClick={() => post('account')}>アカウント</button>
         {state?.fork && (
           <button disabled={disabled || busy || loop?.running} onClick={() => post('fork')}>
             分岐
@@ -574,6 +586,17 @@ function App() {
         )}
       </div>
       <div id="composer">
+        {questions.map((question) => (
+          <PromptForm
+            key={question.requestId}
+            approval={question}
+            submit={async (action) => {
+              if (action.action !== 'answerPrompt') return '質問への回答を選んでください。';
+              post('answer', { id: question.requestId, submission: action.submission });
+              return undefined;
+            }}
+          />
+        ))}
         {status && <div role="status">{status}</div>}
         {(state?.prosCons || state?.turnSummary) && (
           <div class="muted">

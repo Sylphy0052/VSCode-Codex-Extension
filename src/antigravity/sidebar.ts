@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
-import { cliModels, executable, record, rows, str } from './acp';
+import { cliModels, executable, loginHint, record, rows, str } from './acp';
 import type { State } from './protocol';
 
 export async function sidebarModels(cwd: string, signal: AbortSignal) {
@@ -115,8 +115,7 @@ export async function resolveSidebarSettings(
         id: '',
       });
     }
-    if (!items.length)
-      throw new Error('会話で利用できるモデルがありません。agy loginを確認してください。');
+    if (!items.length) throw new Error('会話で利用できるモデルがありません。' + loginHint);
     const picked = await vscode.window.showQuickPick(items, {
       title: '指定した' + label + 'はこの会話では使えません',
       placeHolder: 'この会話で使う' + label + 'を選んでください',

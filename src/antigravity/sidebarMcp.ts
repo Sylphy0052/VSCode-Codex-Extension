@@ -11,6 +11,7 @@ import {
   type ParseError,
 } from 'jsonc-parser/lib/esm/main.js';
 import * as vscode from 'vscode';
+import { record, str, type Fields } from './acp';
 
 type Scope = 'user' | 'workspace';
 const changed =
@@ -68,7 +69,13 @@ async function snapshot(cwd: string, scope: Scope) {
     checkObject(entry);
     const disabled = findNodeAtLocation(entry, ['disabled']);
     if (disabled && disabled.type !== 'boolean') throw new Error(invalid);
-    return { name, scope, revision, enabled: disabled?.value !== true };
+    return {
+      name,
+      scope,
+      revision,
+      enabled: disabled?.value !== true,
+      connection: simpleConnection(entry),
+    };
   });
   return { path, exists, text, tree, revision, items };
 }
@@ -83,12 +90,58 @@ async function readScope(cwd: string, scope: Scope) {
   }
 }
 
-export async function sidebarMcp(cwd: string) {
+type CallResult = { at: number; status: 'completed' | 'failed' };
+
+// 会話ごとに開始と終了を照合する。引数、ツール出力、履歴再生は記録しない。
+export class McpActivity {
+  private readonly calls = new Map<string, string>();
+  readonly latest = new Map<string, CallResult>();
+
+  update(u: Fields) {
+    const id = str(u.toolCallId);
+    if (!id) return false;
+    if (u.sessionUpdate === 'tool_call') {
+      const name = str(record(u.args).ServerName) || str(record(u.rawInput).ServerName);
+      if (u.name === 'call_mcp_tool' && name) this.calls.set(id, name);
+      else this.calls.delete(id);
+    } else if (u.sessionUpdate !== 'tool_call_update') return false;
+    const name = this.calls.get(id);
+    if (!name) return false;
+    if (u.status === 'cancelled') this.calls.delete(id);
+    if (u.status !== 'completed' && u.status !== 'failed') return false;
+    this.calls.delete(id);
+    this.latest.set(name, { at: Date.now(), status: u.status });
+    return true;
+  }
+
+  endTurn() {
+    this.calls.clear();
+  }
+}
+
+export async function sidebarMcp(cwd: string, activities: McpActivity[]) {
   const [user, workspace] = await Promise.all([
     readScope(cwd, 'user'),
     readScope(cwd, 'workspace'),
   ]);
-  return [...user, ...workspace];
+  const items = [...user, ...workspace];
+  const names = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const item of items) {
+    if ('error' in item) continue;
+    if (names.has(item.name)) ambiguous.add(item.name);
+    names.add(item.name);
+  }
+  const incomplete = items.some((item) => 'error' in item);
+  return items.map((item) => {
+    if ('error' in item || incomplete || ambiguous.has(item.name)) return item;
+    let last: CallResult | undefined;
+    for (const activity of activities) {
+      const result = activity.latest.get(item.name);
+      if (result && (!last || result.at > last.at)) last = result;
+    }
+    return { ...item, last };
+  });
 }
 
 async function newServer() {
@@ -102,6 +155,11 @@ async function newServer() {
   if (!name) return;
   const type = await vscode.window.showQuickPick(['HTTP', 'stdio'], { title: '接続方法' });
   if (!type) return;
+  const config = await connection(type);
+  if (config) return { name, config: { ...config, disabled: true } };
+}
+
+async function connection(type: string) {
   if (type === 'HTTP') {
     const serverUrl = await vscode.window.showInputBox({
       title: 'MCPサーバーのURL（トークンなどの秘密情報は含めないでください）',
@@ -114,30 +172,47 @@ async function newServer() {
         return '認証情報を含まないHTTPまたはHTTPSのURLを指定してください。';
       },
     });
-    if (serverUrl) return { name, config: { serverUrl, disabled: true } };
-    return;
+    return serverUrl ? { serverUrl } : undefined;
   }
   const command = await vscode.window.showInputBox({
     title: 'MCPサーバーの実行ファイル（引数は次の画面）',
     validateInput: (value) => (value.trim() ? undefined : '実行ファイルを指定してください。'),
   });
   if (!command) return;
-  const input = await vscode.window.showInputBox({
-    title: '引数をJSONの配列で指定（秘密情報は含めないでください）',
-    value: '[]',
-    placeHolder: '["--port", "3000"]',
-    validateInput: (value) => {
-      try {
-        const args: unknown = JSON.parse(value);
-        if (Array.isArray(args) && args.every((arg) => typeof arg === 'string')) return;
-      } catch {
-        return 'JSON形式で入力してください。';
-      }
-      return '文字列の配列を指定してください。';
-    },
-  });
-  if (input)
-    return { name, config: { command, args: JSON.parse(input) as string[], disabled: true } };
+  const args = await inputArgs();
+  return args && { command, args };
+}
+
+async function inputArgs() {
+  const args: string[] = [];
+  for (;;) {
+    const value = await vscode.window.showInputBox({
+      title: '引数' + (args.length + 1) + '（空欄で完了、Escで変更を取り消す）',
+      prompt: '引数を1つずつ入力してください。秘密情報は含めないでください。',
+      placeHolder: args.length ? '次の引数' : '引数なしの場合はEnter',
+    });
+    if (value === undefined) return;
+    if (!value) return args;
+    args.push(value);
+  }
+}
+
+// ヘッダーや環境変数を新しい接続先へ引き継がない。拡張項目があれば詳細編集だけを使う。
+function simpleConnection(node: Node) {
+  const keys = (node.children ?? []).map((entry) => entry.children?.[0]?.value);
+  if (
+    keys.every((key) => ['serverUrl', 'disabled'].includes(key)) &&
+    findNodeAtLocation(node, ['serverUrl'])?.type === 'string'
+  )
+    return 'HTTP';
+  const args = findNodeAtLocation(node, ['args']);
+  if (
+    keys.every((key) => ['command', 'args', 'disabled'].includes(key)) &&
+    findNodeAtLocation(node, ['command'])?.type === 'string' &&
+    (!args || (args.type === 'array' && args.children?.every((arg) => arg.type === 'string')))
+  )
+    return 'stdio';
+  return undefined;
 }
 
 export async function changeSidebarMcp(
@@ -195,7 +270,31 @@ export async function changeSidebarMcp(
       });
       return;
     }
-    if (action === 'remove') {
+    if (action === 'connection' || action === 'args') {
+      if (!item.connection) throw new Error('追加の設定があるため「詳細設定」で編集してください。');
+      if (action === 'args') {
+        if (item.connection !== 'stdio') return;
+        const args = await inputArgs();
+        if (!args) return;
+        keys.push('args');
+        value = args;
+        title =
+          '「' + item.name + '」の引数をすべて置き換えますか？（変更後は' + args.length + '個）';
+      } else {
+        const config = await connection(item.connection);
+        if (!config) return;
+        value = { ...config, disabled: !item.enabled };
+        title =
+          '「' +
+          item.name +
+          '」の' +
+          (item.connection === 'HTTP' ? 'URL' : '実行ファイルと引数') +
+          'を置き換えますか？';
+      }
+      if (item.enabled)
+        title += '有効なため、変更後の設定で外部コマンドの実行や接続が可能になります。';
+      button = '変更';
+    } else if (action === 'remove') {
       button = '削除';
       title = 'MCPサーバー「' + item.name + '」の設定を削除しますか？';
     } else if (action === 'toggle') {
