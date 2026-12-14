@@ -3104,6 +3104,67 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
     expect(requestHandoff).not.toHaveBeenCalled();
   });
 
+  const backgroundLine = (running: boolean): string =>
+    `${JSON.stringify({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: running ? [{ task_id: 'bg', task_type: 'local_bash', description: 'watch' }] : [],
+    })}\n`;
+
+  describe.each([true, false])('判定中の処理開始（Issue #2501、Reflex=%s）', (reflex) => {
+    async function startDuringProbe(result: 'suggest' | 'negative' | 'failure') {
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const suggest = result === 'suggest';
+      vi.mocked(judgeHandoffBoundary).mockImplementation(async () => {
+        await pending;
+        return result === 'failure' ? undefined : verdict({ suggested: suggest ? 0.9 : 0.1 });
+      });
+      vi.mocked(probeSafeBoundary).mockImplementation(async () => {
+        await pending;
+        return result === 'failure' ? undefined : probeOf({ handoffSuggested: suggest });
+      });
+      const { sessions, requestHandoff } = await finishedTurn({ reflex, router: !reflex });
+      const probe = reflex ? judgeHandoffBoundary : probeSafeBoundary;
+      await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+      const session = sessions[0]!;
+      session.receive(backgroundLine(true));
+      expect(session.getState().backgroundTerminals).toHaveLength(1);
+      finish();
+      await flush();
+      expect(requestHandoff).not.toHaveBeenCalled();
+      return { session, probe, requestHandoff };
+    }
+
+    it('終了待ちを表示し、処理終了後に同じ会話を再判定して1回だけ要求する', async () => {
+      const { session, probe, requestHandoff } = await startDuringProbe('suggest');
+      expect(session.getState().autoHandoffBackgroundWait).toBe(true);
+      session.receive(backgroundLine(true));
+      await flush();
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(requestHandoff).not.toHaveBeenCalled();
+
+      session.receive(backgroundLine(false));
+      await vi.waitFor(() => expect(requestHandoff).toHaveBeenCalledTimes(1));
+      session.receive(backgroundLine(false));
+      await flush();
+      expect(session.getState().autoHandoffBackgroundWait).toBe(false);
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(requestHandoff).toHaveBeenCalledTimes(1);
+      expect(requestHandoff.mock.calls[0]?.[1]).toMatchObject({ kind: 'assistantSuggested' });
+    });
+
+    it.each(['negative', 'failure'] as const)('%sなら処理終了後も再判定しない', async (result) => {
+      const { session, probe, requestHandoff } = await startDuringProbe(result);
+      session.receive(backgroundLine(false));
+      await flush();
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(requestHandoff).not.toHaveBeenCalled();
+    });
+  });
+
   it('同じ材料で次の状態更新が来ても、Reflexの判定は1回しか起動しない', async () => {
     vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict({ boundary: 0.1 }));
     const { sessions } = await finishedTurn({ reflex: true });

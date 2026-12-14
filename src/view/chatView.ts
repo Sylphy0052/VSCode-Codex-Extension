@@ -193,6 +193,7 @@ import {
   detectHandoffMilestone,
   countCompactions,
   decideAutoHandoff,
+  decideProbedHandoff,
   offersInsteadOfAutoHandoff,
   probeIsRedundantAfterOffer,
   deriveHandoffBaseName,
@@ -206,6 +207,7 @@ import {
   recentAssistantMessages,
   resolveGitBranch,
   resolveWithRetry,
+  safeBoundaryGate,
   safeBoundaryProbeKey,
   decideOldTabAfterHandoff,
   oldTabKeptMessage,
@@ -2514,27 +2516,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       entry.trace.info('区切り待ちの契機が全部OFFのため分類器を起動しない');
       return;
     }
-    const loopStatus = entry.loop.getStatus();
     const assistantMessages = recentAssistantMessages(state);
     const reflex = readAutoHandoffReflexConfig(this.reflexEnabledFor(entry));
     const questionEnded = endsWithUserQuestion(assistantMessages.at(-1) ?? '');
-    const gate = {
-      busy: state.busy,
-      turnFailed: state.turnFailed,
-      pendingApprovals: state.approvals.length,
-      pendingPrompts: state.prompts.length,
-      // ユーザーへ質問して終わったターンは区切りではない（Issue #1191）。見るのは最終応答
-      // だけで、その前の応答の質問は既に答えられている
-      awaitingUserAnswer: questionEnded,
-      queued: state.queued.length,
-      // `running` は `pause()` 中も true のまま。返信待ちで止まっているループを「実行中」と
-      // 数えると、`/loop` 運用では区切り系の契機が全部塞がる（Issue #1097）
-      loopRunning: loopStatus.running && !entry.loop.isPaused,
-      taskManaged: entry.taskManaged,
-      // バックグラウンドのプロセスが走っている間は区切りではない（Issue #1307）。完了時に
-      // 引き継ぎ元が再び動くため、ここで引き継ぐと両方のセッションが同じ作業を進める
-      backgroundRunning: state.backgroundTerminals.length > 0,
-    };
+    const gate = safeBoundaryGate(state, entry, questionEnded);
     // 止めている理由がバックグラウンド処理の実行中だけなら、終わるまで待っていると示す
     // （Issue #2004）。ログは待ちに入ったときと解けたときだけ出す
     const waitingOnBackground = isWaitingOnlyForBackground(gate, reflex.enabled);
@@ -2694,7 +2679,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry.trace.info(describeAssessment(probe.assessment));
     entry.trace.info(describeProfile(probe));
     // 分類器を待っている間に状況が変わっていることがある（新しい指示・引き継ぎ済み）
-    const latest = entry.session.getState();
+    let latest = entry.session.getState();
     if (
       entry.disposed ||
       this.autoHandoffHeld(entry, latest) ||
@@ -2706,13 +2691,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     if (onProfileChange && probe.switchSafe && probe.switchInPlaceModel !== undefined) {
       await this.switchModelInPlace(entry, probe.switchInPlaceModel);
+      latest = entry.session.getState();
     }
-    const trigger = decideAutoHandoff({
+    const { trigger, waitGate } = decideProbedHandoff(latest, entry, key, {
       enabled: latest.autoHandoff,
       busy: latest.busy,
       alreadyStarted: this.autoHandoffHeld(entry, latest),
-      // 分類器を待つ間にバックグラウンド実行が始まっていれば止める（Issue #1315）
-      backgroundRunning: latest.backgroundTerminals.length > 0,
       remainingPercent,
       compacted: false,
       thresholdPercent: readAutoHandoffThresholdPercent(),
@@ -2729,6 +2713,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       profile: probe.profile,
       switchReason: probe.switchReason,
     });
+    if (waitGate !== undefined) {
+      entry.lastSafeBoundaryKey = undefined;
+      this.markBackgroundWait(entry, describeGate(waitGate));
+      return;
+    }
     entry.trace.info(describeDecision(trigger));
     if (trigger === undefined) {
       return;
@@ -2861,7 +2850,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const reasons = handoffReflexReasons(verdict);
     // 判定を待っている間に状況が変わっていることがある（新しい指示・引き継ぎ済み）
     // 判定を待つ間に短いターンが終わっていれば `busy` は戻っているため、材料の鍵で見る
-    const latest = entry.session.getState();
+    let latest = entry.session.getState();
     if (
       entry.disposed ||
       this.autoHandoffHeld(entry, latest) ||
@@ -2877,12 +2866,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     if (ctx.onProfileChange && reading.switchSafe && probe?.switchInPlaceModel !== undefined) {
       await this.switchModelInPlace(entry, probe.switchInPlaceModel);
+      latest = entry.session.getState();
     }
-    const trigger = decideAutoHandoff({
+    const { trigger, waitGate } = decideProbedHandoff(latest, entry, key, {
       enabled: latest.autoHandoff,
       busy: latest.busy,
       alreadyStarted: this.autoHandoffHeld(entry, latest),
-      backgroundRunning: latest.backgroundTerminals.length > 0,
       remainingPercent: ctx.remainingPercent,
       compacted: false,
       thresholdPercent: readAutoHandoffThresholdPercent(),
@@ -2899,6 +2888,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       ...(probe === undefined ? {} : { profile: probe.profile }),
       switchReason: reasons.switchReason,
     });
+    if (waitGate !== undefined) {
+      entry.lastSafeBoundaryKey = undefined;
+      this.markBackgroundWait(entry, describeGate(waitGate));
+      return;
+    }
     entry.trace.info(describeDecision(trigger));
     if (trigger === undefined) {
       return;

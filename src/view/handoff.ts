@@ -1598,6 +1598,34 @@ export interface SafeBoundaryGateInput {
   backgroundRunning: boolean;
 }
 
+interface BoundaryPanel {
+  disposed: boolean;
+  autoHandoffDisabled: boolean;
+  lastSafeBoundaryKey: string | undefined;
+  taskManaged: boolean;
+  loop: { getStatus(): { running: boolean }; isPaused: boolean };
+}
+
+/** 判定開始時と、応答を待つ間にバックグラウンド処理が始まったときの両方で使う。 */
+export function safeBoundaryGate(
+  state: ChatState,
+  entry: BoundaryPanel,
+  awaitingUserAnswer: boolean,
+): SafeBoundaryGateInput {
+  return {
+    busy: state.busy,
+    turnFailed: state.turnFailed,
+    pendingApprovals: state.approvals.length,
+    pendingPrompts: state.prompts.length,
+    awaitingUserAnswer,
+    queued: state.queued.length,
+    // pause中もrunningは真。返信待ちで止まったループは除く（Issue #1097）。
+    loopRunning: entry.loop.getStatus().running && !entry.loop.isPaused,
+    taskManaged: entry.taskManaged,
+    backgroundRunning: state.backgroundTerminals.length > 0,
+  };
+}
+
 /**
  * 安全な区切りの前段（Issue #1090）。
  *
@@ -1734,6 +1762,45 @@ export function decideAutoHandoff(input: AutoHandoffDecisionInput): HandoffTrigg
     };
   }
   return undefined;
+}
+
+/**
+ * 分類器・Reflexの応答待ちに処理が始まった場合、処理がなければ成立する契機だけを
+ * 延期する（Issue #2501）。判定失敗時や契機がないときに鍵を戻すと、同じ会話で
+ * 状態が更新されるたびに判定を繰り返してしまう。
+ */
+export function decideProbedHandoff(
+  state: ChatState,
+  entry: BoundaryPanel,
+  key: string,
+  input: Omit<AutoHandoffDecisionInput, 'backgroundRunning'>,
+): { trigger: HandoffTrigger | undefined; waitGate?: SafeBoundaryGateInput } {
+  // その場でのモデル変更を待つ間にも、会話が進んだり承認待ちに変わったりする。
+  if (
+    entry.disposed ||
+    entry.autoHandoffDisabled ||
+    entry.lastSafeBoundaryKey !== key ||
+    safeBoundaryProbeKey(recentUserMessages(state), recentAssistantMessages(state)) !== key
+  ) {
+    return { trigger: undefined };
+  }
+  // 質問への回答待ちは分類器・Reflexで判定済み。ここではその結果を使う。
+  const gate = safeBoundaryGate(state, entry, input.awaitingUserAnswer === true);
+  if (!passesSafeBoundaryGate({ ...gate, backgroundRunning: false })) {
+    return { trigger: undefined };
+  }
+  const candidate = decideAutoHandoff(input);
+  if (!gate.backgroundRunning) {
+    return { trigger: candidate };
+  }
+  if (
+    candidate?.kind === 'softThreshold' ||
+    candidate?.kind === 'assistantSuggested' ||
+    candidate?.kind === 'profileChanged'
+  ) {
+    return { trigger: undefined, waitGate: gate };
+  }
+  return { trigger: undefined };
 }
 
 /**
