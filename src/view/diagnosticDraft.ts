@@ -91,6 +91,7 @@ export function registerDiagnosticDraft(
           folder,
           target?.title ?? '新しいCodex会話',
           () => findDiagnostic() !== undefined,
+          'diagnostic',
         );
         const current = selected === undefined ? undefined : findDiagnostic();
         if (current === undefined || selected === undefined) {
@@ -132,7 +133,7 @@ export function registerDiagnosticDraft(
         folder,
         target?.title ?? '新しいCodex会話',
         isCurrent,
-        '添付する定義・関連テストがありません',
+        'chat',
       );
       if (selected === undefined || !isCurrent()) {
         return;

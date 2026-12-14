@@ -13,7 +13,7 @@ const MAX_LINES = 12;
 const MAX_SNIPPET_CHARS = 2000;
 const MAX_IMPORT_LINES = 200;
 const MAX_IMPORT_LINE_CHARS = 2000;
-const IMPORT_LANGUAGES = new Set([
+const CALLER_LANGUAGES = new Set([
   'typescript',
   'typescriptreact',
   'javascript',
@@ -185,7 +185,7 @@ async function importCandidate(
 ): Promise<Candidate | undefined> {
   if (
     definitions.length === 0 ||
-    !IMPORT_LANGUAGES.has(source.languageId) ||
+    !CALLER_LANGUAGES.has(source.languageId) ||
     source.uri.scheme !== 'file'
   ) {
     return undefined;
@@ -225,16 +225,48 @@ async function importCandidate(
     if (!resolved || !relativeWorkspacePath(realRoot, resolved)) {
       return undefined;
     }
-    const displayPath = relative.replace(/[\r\n]/gu, ' ');
-    const lines = { startLine: line + 1, endLine: line + 1 };
-    return {
-      label: formatSelectionHeader(displayPath, lines),
-      description: '呼び出し元のimport',
-      detail: text,
-      payload: buildSelectionPayload(displayPath, lines, text),
-    };
+    return callerLine(relative, line, text, '呼び出し元のimport');
   }
   return undefined;
+}
+
+function callerLine(relative: string, line: number, text: string, description: string): Candidate {
+  const displayPath = relative.replace(/[\r\n]/gu, ' ');
+  const lines = { startLine: line + 1, endLine: line + 1 };
+  return {
+    label: formatSelectionHeader(displayPath, lines),
+    description,
+    detail: text,
+    payload: buildSelectionPayload(displayPath, lines, text),
+  };
+}
+
+// 別の文やコメントを含まない、単一行の直接呼び出しだけを扱う。
+const CALL_ASSIGNMENT =
+  /^(\s*(?:export\s+)?(?:(?:const|let|var)\s+)?[\w$]+\s*=\s*(?:await\s+)?)([\w$]+)\s*\([^();/]*\)\s*(?:;\s*)?$/u;
+
+function assignmentCandidate(
+  source: vscode.TextDocument,
+  position: vscode.Position,
+  root: string,
+): Candidate | undefined {
+  if (!CALLER_LANGUAGES.has(source.languageId)) {
+    return undefined;
+  }
+  const relative = relativeWorkspacePath(root, source.uri.fsPath);
+  const text = source.lineAt(position.line).text;
+  if (!relative || text.length > MAX_SNIPPET_CHARS) {
+    return undefined;
+  }
+  const match = CALL_ASSIGNMENT.exec(text);
+  if (!match) {
+    return undefined;
+  }
+  const start = match[1]!.length;
+  if (position.character < start || position.character > start + match[2]!.length) {
+    return undefined;
+  }
+  return callerLine(relative, position.line, text, '呼び出し元の代入行');
 }
 
 export async function chooseRelatedContext(
@@ -243,7 +275,7 @@ export async function chooseRelatedContext(
   folder: vscode.WorkspaceFolder,
   destination: string,
   isCurrent: () => boolean,
-  emptyMessage?: string,
+  channel: 'diagnostic' | 'chat',
 ): Promise<readonly string[] | undefined> {
   const root = folder.uri.fsPath;
   let lookupFailed = false;
@@ -340,9 +372,16 @@ export async function chooseRelatedContext(
   if (imported) {
     items.push(imported);
   }
+  // 診断の下書きには該当行が既に含まれる。
+  if (channel === 'chat' && definitions.length > 0) {
+    const assignment = assignmentCandidate(document, position, root);
+    if (assignment) {
+      items.push(assignment);
+    }
+  }
   if (items.length === 0) {
-    if (!lookupFailed && !readFailed && emptyMessage) {
-      void vscode.window.showInformationMessage(emptyMessage);
+    if (!lookupFailed && !readFailed && channel === 'chat') {
+      void vscode.window.showInformationMessage('添付する定義・関連テストがありません');
     }
     return [];
   }
