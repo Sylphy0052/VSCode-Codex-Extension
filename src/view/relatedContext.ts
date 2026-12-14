@@ -9,6 +9,7 @@ import {
 
 const LOOKUP_TIMEOUT_MS = 1500;
 const MAX_SITES = 3;
+const PATH_BATCH_SIZE = 8;
 const MAX_LINES = 12;
 const MAX_SNIPPET_CHARS = 2000;
 const MAX_IMPORT_LINES = 200;
@@ -29,9 +30,33 @@ type Site = {
   uri: vscode.Uri;
   range: vscode.Range;
   anchor: vscode.Position;
+  selectionEnd?: vscode.Position;
 };
 
-type Candidate = vscode.QuickPickItem & { payload: string };
+type Candidate = vscode.QuickPickItem & {
+  payload: string;
+  document: vscode.TextDocument;
+  version: number;
+  path: string;
+  resolved: string;
+};
+
+export type RelatedSelection = readonly Candidate[];
+
+export async function selectionIsCurrent(items: RelatedSelection): Promise<boolean> {
+  const paths = await Promise.all(items.map(({ path }) => realpath(path).catch(() => undefined)));
+  // パスの照合中に加わった編集も含め、選択した資料だけをまとめて確認する。
+  if (
+    items.every(
+      ({ document, version, resolved }, i) =>
+        paths[i] === resolved && !document.isClosed && document.version === version,
+    )
+  ) {
+    return true;
+  }
+  void vscode.window.showInformationMessage('関連資料が変更されたため、候補を選び直してください。');
+  return false;
+}
 
 async function lookup<T>(
   command: string,
@@ -72,6 +97,48 @@ function relativeWorkspacePath(root: string, file: string): string | undefined {
   return relative.split(path.sep).join('/');
 }
 
+// 定義候補の上限後も、別名のリンク経由で呼び出し元を指す定義はテスト検索に使う。
+// 同じパスを繰り返し解決せず、プロバイダーの返却順で採用する。
+async function findSourceSites(
+  sites: readonly Site[],
+  root: string,
+  sourcePath: string,
+  limit: number,
+  onReadError: (error: unknown) => void,
+): Promise<Site[]> {
+  const matches = new Map<string, Promise<boolean>>();
+  const result: Site[] = [];
+  for (let i = 0; i < sites.length; i += PATH_BATCH_SIZE) {
+    const batch = sites
+      .slice(i, i + PATH_BATCH_SIZE)
+      .filter(
+        ({ uri }) => uri.scheme === 'file' && relativeWorkspacePath(root, uri.fsPath) !== undefined,
+      );
+    const same = await Promise.all(
+      batch.map(({ uri }) => {
+        const file = uri.fsPath;
+        let match = matches.get(file);
+        if (!match) {
+          match = realpath(file).then(
+            (resolved) => resolved === sourcePath,
+            (error) => {
+              onReadError(error);
+              return false;
+            },
+          );
+          matches.set(file, match);
+        }
+        return match;
+      }),
+    );
+    result.push(...batch.filter((_, j) => same[j]));
+    if (result.length >= limit) {
+      break;
+    }
+  }
+  return result.slice(0, limit);
+}
+
 async function candidatesFor(
   sites: readonly Site[],
   sourcePath: string,
@@ -82,8 +149,21 @@ async function candidatesFor(
 ) {
   const sameFile: Site[] = [];
   const candidates = new Map<string, Candidate & { site: Site }>();
-  for (const site of sites) {
+  for (const [index, site] of sites.entries()) {
     const { uri, range } = site;
+    if (candidates.size === MAX_SITES) {
+      if (kind === '定義' && sameFile.length < MAX_SITES) {
+        const remaining = await findSourceSites(
+          sites.slice(index),
+          root,
+          sourcePath,
+          MAX_SITES - sameFile.length,
+          onReadError,
+        );
+        sameFile.push(...remaining);
+      }
+      break;
+    }
     if (uri.scheme !== 'file') {
       continue;
     }
@@ -102,9 +182,6 @@ async function candidatesFor(
         }
         continue;
       }
-      if (candidates.size === MAX_SITES) {
-        continue;
-      }
       // 検査したリンクが差し替わっても、開くのは検査時点の実体に限る。
       const target = resolved === uri.fsPath ? uri : vscode.Uri.file(resolved);
       const document = await vscode.workspace.openTextDocument(target);
@@ -112,6 +189,7 @@ async function candidatesFor(
         onReadError(new Error('参照先の変更'));
         continue;
       }
+      const version = document.version;
       const valid = document.validateRange(range);
       const lines = computeSelectionLineRange(
         valid.start.line,
@@ -123,6 +201,21 @@ async function candidatesFor(
         lines.startLine = Math.max(1, lines.startLine - 3);
         lines.endLine = Math.min(document.lineCount, lines.endLine + 3);
       }
+      // 前置きが長い場合は定義名・参照行から取り直す。対象自体が入らない候補は出さない。
+      const anchor = site.anchor;
+      const focusEnd =
+        site.selectionEnd ?? (range.start.line === range.end.line ? range.end : anchor);
+      const requiredEnd = Math.max(document.offsetAt(anchor) + 1, document.offsetAt(focusEnd));
+      if (
+        anchor.line + 1 > lines.startLine + MAX_LINES - 1 ||
+        requiredEnd >
+          document.offsetAt(document.lineAt(lines.startLine - 1).range.start) + MAX_SNIPPET_CHARS
+      ) {
+        lines.startLine = anchor.line + 1;
+      }
+      if (lines.startLine > lines.endLine || anchor.line < lines.startLine - 1) {
+        continue;
+      }
       lines.endLine = Math.min(lines.endLine, lines.startLine + MAX_LINES - 1);
       const first = document.lineAt(lines.startLine - 1).range.start;
       const start = document.offsetAt(first);
@@ -132,7 +225,7 @@ async function candidatesFor(
       const snippet = document
         .getText(new vscode.Range(first, stop))
         .replace(/[\uD800-\uDBFF]$/u, '');
-      if (snippet.trim() === '') {
+      if (snippet.trim() === '' || start + snippet.length < requiredEnd) {
         continue;
       }
       const displayPath = relative.replace(/[\r\n]/gu, ' ');
@@ -145,18 +238,15 @@ async function candidatesFor(
       const allLines = start === 0 && snippet.length === end && reachesEnd;
       const coverage = allLines ? '（全行）' : '';
       candidates.set(key, {
+        document,
+        version,
+        path: uri.fsPath,
+        resolved,
         label,
         description: kind + coverage,
         payload: `${label}${coverage}\n${snippet}${end > start + MAX_SNIPPET_CHARS ? '…' : ''}`,
         site,
       });
-      // 定義の候補が上限に達しても、後続の同一ファイルの定義は参照検索に使う。
-      if (
-        candidates.size === MAX_SITES &&
-        (kind === '関連テスト' || sameFile.length === MAX_SITES)
-      ) {
-        break;
-      }
     } catch (error) {
       onReadError(error);
     }
@@ -230,6 +320,10 @@ async function importCandidate(
     const displayPath = relative.replace(/[\r\n]/gu, ' ');
     const lines = { startLine: line + 1, endLine: line + 1 };
     return {
+      document: source,
+      version: source.version,
+      path: file,
+      resolved,
       label: formatSelectionHeader(displayPath, lines),
       description: '呼び出し元のimport',
       detail: text,
@@ -246,7 +340,7 @@ export async function chooseRelatedContext(
   destination: string,
   isCurrent: () => boolean,
   emptyMessage?: string,
-): Promise<readonly string[] | undefined> {
+): Promise<RelatedSelection | undefined> {
   const root = folder.uri.fsPath;
   let lookupFailed = false;
   const onLookupFailure = () => {
@@ -282,6 +376,7 @@ export async function chooseRelatedContext(
         uri: location.targetUri,
         range: location.targetRange,
         anchor: (location.targetSelectionRange ?? location.targetRange).start,
+        ...(location.targetSelectionRange && { selectionEnd: location.targetSelectionRange.end }),
       };
     }
     return { uri: location.uri, range: location.range, anchor: location.range.start };
@@ -307,7 +402,9 @@ export async function chooseRelatedContext(
     ),
   );
   const { items: tests } = await candidatesFor(
-    references.flat().map(({ uri, range }) => ({ uri, range, anchor: range.start })),
+    references
+      .flat()
+      .map(({ uri, range }) => ({ uri, range, anchor: range.start, selectionEnd: range.end })),
     sourcePath,
     root,
     realRoot,
@@ -353,5 +450,5 @@ export async function chooseRelatedContext(
     title: `添付先: ${destination}`,
     placeHolder: '添付する行範囲を選択',
   });
-  return selected?.map((item) => item.payload);
+  return selected && (await selectionIsCurrent(selected)) ? selected : undefined;
 }

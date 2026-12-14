@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   showInformationMessage: vi.fn(),
   showQuickPick: vi.fn(),
   openTextDocument: vi.fn(),
+  realpath: vi.fn(),
   activeTextEditor: undefined as unknown,
   textDocuments: [] as unknown[],
 }));
@@ -43,12 +44,13 @@ const { Position, Range } = vi.hoisted(() => {
 vi.mock('node:crypto', () => ({ randomUUID: () => 'fixed-nonce' }));
 
 vi.mock('node:fs/promises', () => ({
-  realpath: async (file: string) => (file === '/repo/link.ts' ? '/elsewhere/file.ts' : file),
+  realpath: api.realpath,
 }));
 
 vi.mock('vscode', () => ({
   Position,
   Range,
+  Uri: { file: (path: string) => file(path) },
   CodeAction: class {},
   CodeActionKind: { QuickFix: 'quickfix' },
   languages: api,
@@ -91,6 +93,7 @@ function relatedDocument(text: string) {
     lineAt(line: number) {
       const length = lines[line]!.length;
       return {
+        text: lines[line],
         range: {
           start: new Position(line, 0),
           end: new Position(line, length),
@@ -112,6 +115,7 @@ const insert = vi.fn(() => true);
 const chat = {
   getActiveComposerDraftTarget: vi.fn<ChatViewManager['getActiveComposerDraftTarget']>(),
   openNew: vi.fn(),
+  insertComposerDraft: vi.fn(),
 };
 
 function quickFix() {
@@ -128,6 +132,9 @@ function quickFix() {
 describe('診断の下書き', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    api.realpath.mockImplementation(async (path) =>
+      path === '/repo/link.ts' ? '/elsewhere/file.ts' : path,
+    );
     api.textDocuments.splice(0, api.textDocuments.length, document);
     api.activeTextEditor = { document, selection: range };
     api.getWorkspaceFolder.mockImplementation((candidate) => ({
@@ -293,6 +300,180 @@ describe('診断の下書き', () => {
       expect(insert).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining('missing.test.ts:1-1'),
       );
+    },
+  );
+
+  it('長い前置きを省いてLocationLinkの定義名とテストの参照行を含める', async () => {
+    const targetUri = file('/repo/definition.ts');
+    const anchor = new Position(12, 6);
+    api.executeCommand
+      .mockResolvedValueOnce([
+        {
+          targetUri,
+          targetRange: new Range(new Position(0, 0), new Position(12, 18)),
+          targetSelectionRange: new Range(anchor, new Position(12, 13)),
+        },
+      ])
+      .mockResolvedValueOnce([location('/repo/one.test.ts', 1)]);
+    api.openTextDocument
+      .mockResolvedValueOnce(relatedDocument('// comment\n'.repeat(12) + 'const missing = 1;'))
+      .mockResolvedValueOnce(relatedDocument('a'.repeat(2100) + '\nexpect(missing).toBe(1);'));
+    api.showQuickPick.mockImplementation(async (items) => items);
+
+    await quickFix()();
+
+    expect(api.executeCommand).toHaveBeenCalledWith(
+      'vscode.executeReferenceProvider',
+      targetUri,
+      anchor,
+    );
+    expect(insert).toHaveBeenCalledWith(
+      expect.stringContaining('definition.ts:13-13\nconst missing = 1;'),
+    );
+    expect(insert).toHaveBeenCalledWith(
+      expect.stringContaining('one.test.ts:2-2\nexpect(missing).toBe(1);'),
+    );
+  });
+
+  it('定義名の途中で文字数上限になる候補は出さない', async () => {
+    const targetRange = new Range(new Position(0, 1999), new Position(0, 2006));
+    api.executeCommand.mockResolvedValueOnce([
+      {
+        targetUri: file('/repo/long.ts'),
+        targetRange,
+        targetSelectionRange: targetRange,
+      },
+    ]);
+    api.openTextDocument.mockResolvedValue(relatedDocument('x'.repeat(1999) + 'missing'));
+
+    await quickFix()();
+
+    expect(api.showQuickPick).not.toHaveBeenCalled();
+    expect(insert).toHaveBeenCalledWith(expect.not.stringContaining('long.ts'));
+  });
+
+  it.each(['example', 'alias'])(
+    '定義3件の後も呼び出し元を指す%s.tsからテストを探す',
+    async (name) => {
+      api.realpath.mockImplementation(async (path) =>
+        path === '/repo/alias.ts' ? uri.fsPath : path,
+      );
+      const refPath = `/repo/${name}.ts`;
+      api.executeCommand.mockImplementation(async (method, target) => {
+        if (method === 'vscode.executeDefinitionProvider') {
+          return ['one', 'two', 'three', name, 'four', 'four'].map((fileName) =>
+            location(`/repo/${fileName}.ts`, 0),
+          );
+        }
+        return target.fsPath === refPath ? [location('/repo/one.test.ts', 0)] : [];
+      });
+      api.openTextDocument.mockResolvedValue(relatedDocument('missing'));
+      api.showQuickPick.mockResolvedValue([]);
+
+      await quickFix()();
+
+      expect(api.realpath.mock.calls.filter(([path]) => path === '/repo/four.ts')).toHaveLength(1);
+      expect(api.openTextDocument).not.toHaveBeenCalledWith(file('/repo/four.ts'));
+      const [items] = api.showQuickPick.mock.lastCall ?? [];
+      expect(items.map((item: { label: string }) => item.label)).toEqual([
+        'one.ts:1-1',
+        'two.ts:1-1',
+        'three.ts:1-1',
+        'one.test.ts:1-1',
+      ]);
+    },
+  );
+
+  it.each(['編集', '削除', 'リンク先変更', '閉じて再度開く'])(
+    '選択中の資料の%sで追加を中止する',
+    async (change) => {
+      const candidate = relatedDocument('const missing = 1;');
+      api.executeCommand
+        .mockResolvedValueOnce([location('/repo/definition.ts', 0)])
+        .mockResolvedValue([]);
+      api.openTextDocument.mockResolvedValue(candidate);
+      api.showQuickPick.mockImplementation(async (items) => {
+        if (change === '編集') candidate.version++;
+        if (change === '削除') api.realpath.mockRejectedValueOnce(new Error('ENOENT'));
+        if (change === 'リンク先変更') api.realpath.mockResolvedValueOnce('/repo/other.ts');
+        if (change === '閉じて再度開く') candidate.isClosed = true;
+        return items;
+      });
+
+      await quickFix()();
+
+      expect(insert).not.toHaveBeenCalled();
+      expect(api.showInformationMessage).toHaveBeenCalledWith(
+        expect.stringContaining('選び直して'),
+      );
+    },
+  );
+
+  it('新しい会話を開く間に選択資料が更新された場合は挿入しない', async () => {
+    const candidate = relatedDocument('const missing = 1;');
+    api.executeCommand
+      .mockResolvedValueOnce([location('/repo/definition.ts', 0)])
+      .mockResolvedValue([]);
+    api.openTextDocument.mockResolvedValue(candidate);
+    api.showQuickPick.mockImplementation(async (items) => items);
+    chat.getActiveComposerDraftTarget.mockReturnValue(undefined);
+    chat.openNew.mockImplementation(async () => {
+      candidate.version++;
+      return 'new';
+    });
+
+    await quickFix()();
+
+    expect(chat.openNew).toHaveBeenCalledOnce();
+    expect(chat.insertComposerDraft).not.toHaveBeenCalled();
+    expect(api.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining('選び直して'));
+  });
+
+  it.each([
+    ['./billing', 'compute', true, true],
+    ['./billing.js', 'compute as fee', true, true],
+    ['./billing.js', 'compute as fee', true, false],
+    ['./shipping', 'compute', false, false],
+    ['./billing', 'other', false, false],
+  ] as const)(
+    'import候補の照合と選択 %s %s 候補=%s 選択=%s',
+    async (path, symbol, offered, select) => {
+      quickFix();
+      const command = api.registerCommand.mock.calls.find(
+        ([id]) => id === 'codex.insertRelatedContext',
+      )?.[1];
+      const name = symbol.includes(' as ') ? 'fee' : 'compute';
+      const line = `import { ${symbol} } from '${path}';`;
+      const word = new Range(new Position(1, 0), new Position(1, name.length));
+      api.activeTextEditor = {
+        document: {
+          ...relatedDocument(line + '\n' + name + '();'),
+          languageId: 'typescript',
+          getWordRangeAtPosition: () => word,
+        },
+        selection: word,
+      };
+      api.executeCommand
+        .mockResolvedValueOnce([location('/repo/billing.ts', 0)])
+        .mockResolvedValue([]);
+      api.openTextDocument.mockResolvedValue(relatedDocument('export function compute() {}'));
+      api.showQuickPick.mockImplementation(async (items) => (select ? items : [items[0]]));
+
+      await command();
+
+      const [items] = api.showQuickPick.mock.lastCall ?? [];
+      expect(items).toHaveLength(offered ? 2 : 1);
+      if (offered) {
+        expect(items[1]).toMatchObject({ description: '呼び出し元のimport', detail: line });
+        expect(items[1].picked).not.toBe(true);
+      }
+      expect(insert).toHaveBeenCalledOnce();
+      expect(insert).toHaveBeenCalledWith(expect.stringContaining('billing.ts:1-1'));
+      if (select) {
+        expect(insert).toHaveBeenCalledWith(expect.stringContaining(line));
+      } else {
+        expect(insert).not.toHaveBeenCalledWith(expect.stringContaining(line));
+      }
     },
   );
 

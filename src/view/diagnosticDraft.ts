@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { formatUntrusted } from '../orchestrator/untrustedText';
 import { buildSelectionPayload, computeSelectionLineRange } from '../util/editorSelection';
 import type { ChatViewManager } from './chatView';
-import { chooseRelatedContext } from './relatedContext';
+import { chooseRelatedContext, selectionIsCurrent, type RelatedSelection } from './relatedContext';
 
 const INSERT_DIAGNOSTIC = 'codex.insertDiagnosticDraft';
 const INSERT_RELATED_CONTEXT = 'codex.insertRelatedContext';
@@ -101,7 +101,7 @@ export function registerDiagnosticDraft(
           selected.length === 0
             ? diagnosticDraft
             : `${diagnosticDraft}\n\n${formatRelatedContext(selected)}`;
-        await insertDraft(chat, cwd, target, draft, () => findDiagnostic() !== undefined);
+        await insertDraft(chat, cwd, target, draft, selected, () => findDiagnostic() !== undefined);
       },
     ),
     vscode.commands.registerCommand(INSERT_RELATED_CONTEXT, async () => {
@@ -138,14 +138,14 @@ export function registerDiagnosticDraft(
         return;
       }
       if (selected.length > 0) {
-        await insertDraft(chat, cwd, target, formatRelatedContext(selected), isCurrent);
+        await insertDraft(chat, cwd, target, formatRelatedContext(selected), selected, isCurrent);
       }
     }),
   );
 }
 
-function formatRelatedContext(sections: readonly string[]): string {
-  const text = sections.join('\n\n');
+function formatRelatedContext(sections: RelatedSelection): string {
+  const text = sections.map((item) => item.payload).join('\n\n');
   const context = formatUntrusted(text, {
     id: 'Codex',
     field: '関連資料',
@@ -161,6 +161,7 @@ async function insertDraft(
   cwd: string,
   target: ReturnType<ChatViewManager['getActiveComposerDraftTarget']>,
   draft: string,
+  selected: RelatedSelection,
   isCurrent: () => boolean,
 ): Promise<void> {
   if (target !== undefined) {
@@ -170,7 +171,12 @@ async function insertDraft(
     return;
   }
   const id = await chat.openNew(cwd);
-  if (id !== undefined && isCurrent() && !chat.insertComposerDraft(id, draft)) {
+  if (
+    id !== undefined &&
+    (await selectionIsCurrent(selected)) &&
+    isCurrent() &&
+    !chat.insertComposerDraft(id, draft)
+  ) {
     void vscode.window.showInformationMessage('Codexの入力欄に追加できませんでした');
   }
 }
