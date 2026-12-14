@@ -4,6 +4,7 @@ import type {
   ConversationFeature,
   ConversationTarget,
 } from '../../provider/conversation';
+import { loginHint } from '../../antigravity/protocol';
 import type { Bridge } from './bridge';
 import { GitPanel } from './gitPanel';
 
@@ -18,6 +19,7 @@ const labels: Record<ConversationFeature, string> = {
 };
 const failures: Record<ConversationFailure['reason'], string> = {
   unsupported: 'この操作には対応していません。接続先を確認してください。',
+  unauthenticated: loginHint,
   denied: '操作が拒否されました。権限を確認してください。',
   stale: '会話が更新されました。再読込してください。',
   cancelled: '操作を取り消しました。再読込してください。',

@@ -1,5 +1,6 @@
 import type { SessionEndpoint } from './sessionOpening';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { isSessionProvider } from '../orchestrator/sessionBridge';
 import {
   prepareConversationRequest,
@@ -82,6 +83,7 @@ function operation(s: Selection, m: Record<string, unknown>): ConversationReques
         id === m.pendingRequestId &&
         prompt &&
         submission &&
+        (target.provider !== 'antigravity' || isDeepStrictEqual(m.submission, submission)) &&
         validPromptAnswer(prompt, submission)
       ) {
         return { ...base, feature: 'answerPrompt', payload: { pendingRequestId: id, submission } };
@@ -162,13 +164,13 @@ export class MissionControlConversations {
       // 開始応答を待つ間に、別行への移動と明示的な取消を接続側でも区別する。
       isPending: (requestId: string) => entry.pending?.id === requestId,
       saveClosingSession: () => this.saveClosingSession(entry),
-      dispose: () => {
+      dispose: (failure: ConversationFailure = failed) => {
         if (!this.entries.delete(key)) return;
         const endpoint = this.endpoint(entry);
         if (endpoint) this.onSessionEnded?.(endpoint);
         if (this.selected?.entry === entry) {
           this.leave();
-          this.failure = failed;
+          this.failure = failure;
         } else entry.pending?.cancel();
         this.publish();
       },

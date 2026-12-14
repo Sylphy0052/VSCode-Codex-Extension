@@ -62,6 +62,7 @@ async function snapshot(cwd: string, scope: Scope) {
   const revision = createHash('sha256')
     .update(JSON.stringify([path, exists, text]))
     .digest('hex');
+  const fingerprints = new Map<string, string>();
   const items = (servers?.children ?? []).map((property) => {
     const name: unknown = property.children?.[0]?.value;
     const entry = property.children?.[1];
@@ -69,6 +70,13 @@ async function snapshot(cwd: string, scope: Scope) {
     checkObject(entry);
     const disabled = findNodeAtLocation(entry, ['disabled']);
     if (disabled && disabled.type !== 'boolean') throw new Error(invalid);
+    fingerprints.set(
+      name,
+      createHash('sha256')
+        .update(scope)
+        .update(text.slice(entry.offset, entry.offset + entry.length))
+        .digest('hex'),
+    );
     return {
       name,
       scope,
@@ -77,16 +85,20 @@ async function snapshot(cwd: string, scope: Scope) {
       connection: simpleConnection(entry),
     };
   });
-  return { path, exists, text, tree, revision, items };
+  return { path, exists, text, tree, revision, items, fingerprints };
 }
 
 // 設定本文には環境変数や認証ヘッダーを含むためホスト内に留める。
 async function readScope(cwd: string, scope: Scope) {
   try {
-    return (await snapshot(cwd, scope)).items;
+    const { items, fingerprints } = await snapshot(cwd, scope);
+    return { items, fingerprints };
   } catch {
     const label = scope === 'user' ? 'ユーザー' : 'ワークスペース';
-    return [{ error: label + 'のMCP設定を読み込めません。mcp_config.jsonを確認してください。' }];
+    return {
+      items: [{ error: label + 'のMCP設定を読み込めません。mcp_config.jsonを確認してください。' }],
+      fingerprints: undefined,
+    };
   }
 }
 
@@ -96,6 +108,16 @@ type CallResult = { at: number; status: 'completed' | 'failed' };
 export class McpActivity {
   private readonly calls = new Map<string, string>();
   readonly latest = new Map<string, CallResult>();
+
+  private configs = new Map<string, string>();
+
+  async captureSettings(cwd: string) {
+    this.configs = (await readSettings(cwd)).configs;
+  }
+
+  result(name: string, fingerprint: string) {
+    return this.configs.get(name) === fingerprint ? this.latest.get(name) : undefined;
+  }
 
   update(u: Fields) {
     const id = str(u.toolCallId);
@@ -119,25 +141,32 @@ export class McpActivity {
   }
 }
 
-export async function sidebarMcp(cwd: string, activities: McpActivity[]) {
+// 両方の設定を読めて、名前から設定を一意に特定できるサーバーだけ照合する。
+async function readSettings(cwd: string) {
   const [user, workspace] = await Promise.all([
     readScope(cwd, 'user'),
     readScope(cwd, 'workspace'),
   ]);
-  const items = [...user, ...workspace];
-  const names = new Set<string>();
-  const ambiguous = new Set<string>();
-  for (const item of items) {
-    if ('error' in item) continue;
-    if (names.has(item.name)) ambiguous.add(item.name);
-    names.add(item.name);
+  const items = [...user.items, ...workspace.items];
+  const configs = new Map<string, string>();
+  if (user.fingerprints && workspace.fingerprints) {
+    for (const [name, fingerprint] of user.fingerprints)
+      if (!workspace.fingerprints.has(name)) configs.set(name, fingerprint);
+    for (const [name, fingerprint] of workspace.fingerprints)
+      if (!user.fingerprints.has(name)) configs.set(name, fingerprint);
   }
-  const incomplete = items.some((item) => 'error' in item);
+  return { items, configs };
+}
+
+export async function sidebarMcp(cwd: string, activities: McpActivity[]) {
+  const { items, configs } = await readSettings(cwd);
   return items.map((item) => {
-    if ('error' in item || incomplete || ambiguous.has(item.name)) return item;
+    if ('error' in item) return item;
+    const fingerprint = configs.get(item.name);
+    if (!fingerprint) return item;
     let last: CallResult | undefined;
     for (const activity of activities) {
-      const result = activity.latest.get(item.name);
+      const result = activity.result(item.name, fingerprint);
       if (result && (!last || result.at > last.at)) last = result;
     }
     return { ...item, last };

@@ -33,7 +33,11 @@ import { appendManualSendInstructions } from '../view/prosCons';
 import { chatCsp } from '../view/chatCsp';
 import { chatStyles } from '../view/chatStyles';
 import { pickAttachmentFiles } from '../view/missionControlAttachments';
-import { sameConversationTarget, type ConversationState } from '../provider/conversation';
+import {
+  sameConversationTarget,
+  type ConversationFailure,
+  type ConversationState,
+} from '../provider/conversation';
 import type { MissionControlViewManager } from '../view/missionControlView';
 import { AntigravityConversation } from './conversation';
 import { Acp, cliModels, executable, loginHint, record, rows, str, type Fields } from './acp';
@@ -191,12 +195,13 @@ export class AntigravityChats {
       const entries = folders.get(cwd);
       if (!entries) return;
       let connection: AntigravityConversation | undefined;
-      const onClose = () => {
+      const onClose = (failure?: ConversationFailure) => {
         if (!connection) return;
         this.conversations.delete(connection);
         this.onSessionsChanged?.();
         if (!entries.delete(entry)) return;
-        registration.dispose();
+        registration.dispose(failure);
+        if (failure?.reason === 'unauthenticated') void this.offerLogin();
         const latest = connection.state;
         const loaded = resume || latest.target.sessionId !== state.target.sessionId;
         if (trusted(cwd) && (!loaded || connection.capabilities.resume !== 'unsupported'))
@@ -468,6 +473,16 @@ export class AntigravityChats {
       );
     }
   }
+  private async offerLogin() {
+    if (!this.showAccount) return;
+    if (await vscode.window.showErrorMessage(loginHint, 'アカウントを開く')) {
+      try {
+        await this.showAccount();
+      } catch {
+        void vscode.window.showErrorMessage('アカウント画面を開けませんでした。' + loginHint);
+      }
+    }
+  }
   async history(cwd = currentWorkspaceFolder()?.uri.fsPath ?? '') {
     check(cwd);
     const acp = new Acp(executable(), cwd, {
@@ -509,8 +524,7 @@ export class AntigravityChats {
       if (picked?.detail) this.open(cwd, { kind: 'load', sessionId: picked.detail });
     } catch (e) {
       if (!reason(e).includes(loginHint) || !this.showAccount) throw e;
-      if (await vscode.window.showErrorMessage(loginHint, 'アカウントを開く'))
-        await this.showAccount();
+      await this.offerLogin();
     } finally {
       acp.dispose();
     }
@@ -746,6 +760,9 @@ class Chat implements ActiveComposerTarget {
   }
   private async connect() {
     const file = executable();
+    await this.mcp.captureSettings(this.cwd);
+    if (this.abort.signal.aborted) return;
+    check(this.cwd);
     const acp = (this.acp = new Acp(file, this.cwd, {
       update: (p) => {
         if (this.sessionId && p.sessionId !== this.sessionId) return;
@@ -813,7 +830,12 @@ class Chat implements ActiveComposerTarget {
       },
       closed: (text) => {
         this.questions.cancel();
+        // 切断後のタブが再開を妨げないよう、履歴の控えを残してIDを解放する。
+        // パネルを閉じた場合はonDidDisposeで既に保存している。
+        const ended = this.live ? this.endpoint() : undefined;
         this.live = false;
+        this.sessionId = '';
+        if (ended) this.manager.onSessionEnded?.(ended);
         this.manager.onSessionsChanged?.();
         this.advisor?.dispose();
         this.disconnectMessaging();
@@ -964,6 +986,8 @@ class Chat implements ActiveComposerTarget {
       try {
         await this.connect();
       } catch (e) {
+        // CLI起動前に失敗するとclosedは呼ばれない。
+        this.sessionId = '';
         this.acp?.dispose();
         this.advisor?.dispose();
         this.disconnectMessaging();
@@ -979,7 +1003,7 @@ class Chat implements ActiveComposerTarget {
       }
       return;
     }
-    if (type === 'preview') return this.content.preview(this.sessionId);
+    if (type === 'preview') return this.content.preview(this.state?.sessionId ?? this.sessionId);
     if (type === 'save') return this.content.save(m.index);
     if (type === 'review') {
       const target = await vscode.window.showQuickPick(

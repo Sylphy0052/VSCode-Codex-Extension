@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { MAX_ANSWER_KEYS, MAX_ANSWER_VALUE_CHARS } from '../provider/prompt';
 import { SERVER_REQUEST_METHODS } from '../appserver/approvals';
 import { buildPromptResponse, describePrompt, type PendingPrompt } from '../appserver/prompts';
 import {
@@ -17,7 +18,12 @@ export function formPrompt(id: string, p: Fields) {
     message: p.message,
     requestedSchema: p.requestedSchema,
   });
-  return prompt?.fields.length && !promptAnswerBlockedReason(prompt) ? prompt : undefined;
+  // 任意欄も回答のキーになる。受信時に切り詰められるフォームは表示前に断る。
+  if (!prompt?.fields.length || prompt.fields.length > MAX_ANSWER_KEYS) return;
+  if (promptAnswerBlockedReason(prompt)) return;
+  if (prompt.fields.some((f) => f.options.some((o) => o.value.length > MAX_ANSWER_VALUE_CHARS)))
+    return;
+  return prompt;
 }
 
 // ACPの要求IDはWebviewに渡さず、タブごとの未回答の質問だけに応答する。

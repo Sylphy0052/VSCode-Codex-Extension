@@ -1,4 +1,9 @@
 // 共通画面の会話操作でも使うため、拡張ホストの実装に依存させない。
+// Webviewと共有ディレクトリを通る回答の上限。
+export const MAX_ANSWER_KEYS = 20;
+export const MAX_ANSWER_VALUES = 20;
+export const MAX_ANSWER_VALUE_CHARS = 2_000;
+
 /** 選択肢1つ。 */
 export interface PromptOption {
   value: string;

@@ -47,6 +47,7 @@ export type ConversationRequest<F extends ConversationFeature = ConversationFeat
 export type ConversationFailure = { ok: false } & (
   | { reason: 'unsupported'; recovery: 'checkCapabilities' }
   | { reason: 'denied'; recovery: 'checkPermissions' }
+  | { reason: 'unauthenticated'; recovery: 'login' }
   // 結果不明の変更は再送せず、状態を読み直す。
   | { reason: 'stale' | 'cancelled' | 'timeout' | 'failed'; recovery: 'reload' }
 );

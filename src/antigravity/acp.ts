@@ -13,6 +13,7 @@ import {
 } from '../codex/jsonRpc';
 import { killWithEscalation, MAX_LINE_BUFFER_BYTES } from '../process/childProcess';
 import { guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
+import { loginHint } from './protocol';
 
 export const MAX_CONVERSATION_IMAGE_BYTES = 50 * 1024 * 1024;
 // 画像のbase64化による増加と同じ通知のテキスト・JSONを見込む。
@@ -39,8 +40,7 @@ export function shouldResetReportStart(update: Fields): boolean {
   );
 }
 
-export const loginHint =
-  '「設定」→「Agy」→「アカウント」でGoogleアカウントにログインしてください。';
+export { loginHint };
 
 export function executable() {
   const found = resolveExecutable('', 'agy', nodeLocatorDeps);
