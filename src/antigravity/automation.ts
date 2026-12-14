@@ -30,13 +30,13 @@ export async function restoreHandoffSettings(
     !models.some((m) => m.id === target.model) ||
     (modes.length ? !modes.some((m) => m.id === target.mode) : !!target.mode)
   )
-    throw new Error('引き継ぎ元のモデルまたはモードを利用できません。');
+    throw new Error('指定したモデルまたは実行モードを利用できません。設定を選び直してください。');
   if (state.model !== target.model) {
     await acp.request('session/set_model', { sessionId, modelId: target.model });
     state.model = target.model;
   }
   if (state.mode !== target.mode) {
-    if (!target.mode) throw new Error('引き継ぎ元のモードを再現できません。');
+    if (!target.mode) throw new Error('指定した実行モードを再現できません。');
     await acp.request('session/set_mode', { sessionId, modeId: target.mode });
     state.mode = target.mode;
   }
