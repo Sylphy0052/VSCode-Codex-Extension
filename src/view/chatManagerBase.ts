@@ -712,6 +712,11 @@ const TOOL_TURN_PREFIX: Readonly<Record<string, string>> = {
   webSearch: '検索: ',
 };
 
+/** やり取りにツール（`tool` / `diff`）として載せる種類か（#2412。時間の記録の対象を揃える）。 */
+function isToolTurnKind(item: Pick<ChatItem, 'kind'>): boolean {
+  return item.kind === 'fileChange' || TOOL_TURN_PREFIX[item.kind] !== undefined;
+}
+
 function capText(text: string, max: number): { text: string; truncated: boolean } {
   // 切り詰めは末尾ではなく先頭を残す。発言の書き出しの方が何の話か判りやすい
   return text.length > max
@@ -1158,7 +1163,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** サブクラスの`postState`から呼ぶ。webviewへ送るのと同じ内容を進捗画面へも配る。 */
   protected fireStateChanged(entry: TPanel, state: ChatState): void {
-    (entry.toolTimeline ??= new ToolTimeline()).observe(state, Date.now());
+    (entry.toolTimeline ??= new ToolTimeline(isToolTurnKind)).observe(state, Date.now());
     this.clearHandoffKeptIfReused(entry, state);
     this.trackReplyUnread(entry);
     // お気に入り（Issue #1366）はスレッドIDが未確定の間`null`（メニュー非表示）、

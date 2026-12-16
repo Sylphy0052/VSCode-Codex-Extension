@@ -26,7 +26,7 @@ export function isRunningStatus(status: string | undefined): boolean {
 }
 
 export interface ToolTimelineState {
-  readonly items: readonly Pick<ChatItem, 'id' | 'status'>[];
+  readonly items: readonly Pick<ChatItem, 'id' | 'kind' | 'status'>[];
   readonly approvals: readonly Pick<PendingApproval, 'requestId' | 'itemId' | 'toolItemId'>[];
   readonly prompts: readonly Pick<PendingPrompt, 'requestId' | 'blocking'>[];
 }
@@ -52,13 +52,19 @@ export class ToolTimeline {
   private unattributedClosedMs = 0;
 
   /**
+   * @param isTool 記録する項目か。発言・思考など、ツール呼び出しでない項目が実行中の状態を持つと、
+   *   「実行中が1つだけ」の帰属で待機を奪うため、画面にツールとして出す種類だけに絞る
+   */
+  constructor(private readonly isTool: (item: Pick<ChatItem, 'kind'>) => boolean = () => true) {}
+
+  /**
    * 状態を観測し、前回からの変化をイベントとして記録する。
    * 初回の観測は基準にするだけで、その時点で実行中の呼び出しは記録しない (開始時刻が分からないため)。
    */
   observe(state: ToolTimelineState, now: number): void {
     const present = new Set<string>();
     for (const item of state.items) {
-      if (item.id === '') continue;
+      if (item.id === '' || !this.isTool(item)) continue;
       present.add(item.id);
       const isRunning = isRunningStatus(item.status);
       if (isRunning && !this.running.has(item.id)) {

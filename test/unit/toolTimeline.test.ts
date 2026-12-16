@@ -20,16 +20,16 @@ describe('ToolTimeline', () => {
   it('実行中から終了への変化と承認待ちを記録する', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
-    t.observe(state([{ id: 'c1', status: 'inProgress' }]), 0);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'inProgress' }]), 0);
     t.observe(
       state(
-        [{ id: 'c1', status: 'inProgress' }],
+        [{ id: 'c1', kind: 'commandExecution', status: 'inProgress' }],
         [{ requestId: 1, itemId: undefined, toolItemId: 'c1' }],
       ),
       2000,
     );
-    t.observe(state([{ id: 'c1', status: 'inProgress' }]), 5000);
-    t.observe(state([{ id: 'c1', status: 'completed' }]), 10_000);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'inProgress' }]), 5000);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'completed' }]), 10_000);
     const r = t.timingFor('c1', 10_000);
     expect(r?.activeMs).toBe(7000);
     expect(r?.waitingMs).toBe(3000);
@@ -39,8 +39,8 @@ describe('ToolTimeline', () => {
   it('Claude Codeの running も実行中とみなす', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
-    t.observe(state([{ id: 'c1', status: 'running' }]), 1000);
-    t.observe(state([{ id: 'c1', status: 'exit 0' }]), 4000);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'running' }]), 1000);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'exit 0' }]), 4000);
     expect(t.timingFor('c1', 4000)?.activeMs).toBe(3000);
   });
 
@@ -48,12 +48,12 @@ describe('ToolTimeline', () => {
     const t = new ToolTimeline();
     t.observe(
       state([
-        { id: 'old', status: 'inProgress' },
-        { id: 'done', status: 'completed' },
+        { id: 'old', kind: 'commandExecution', status: 'inProgress' },
+        { id: 'done', kind: 'commandExecution', status: 'completed' },
       ]),
       0,
     );
-    t.observe(state([{ id: 'old', status: 'completed' }]), 1000);
+    t.observe(state([{ id: 'old', kind: 'commandExecution', status: 'completed' }]), 1000);
     expect(t.timingFor('old', 1000)).toBeUndefined();
     expect(t.timingFor('done', 1000)).toBeUndefined();
   });
@@ -61,13 +61,17 @@ describe('ToolTimeline', () => {
   it('結び付く手掛かりが無い待機は、実行中が1つだけならそれへ帰属させる', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
-    t.observe(state([{ id: 'c1', status: 'running' }]), 0);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'running' }]), 0);
     t.observe(
-      state([{ id: 'c1', status: 'running' }], [], [{ requestId: 'q', blocking: true }]),
+      state(
+        [{ id: 'c1', kind: 'commandExecution', status: 'running' }],
+        [],
+        [{ requestId: 'q', blocking: true }],
+      ),
       1000,
     );
-    t.observe(state([{ id: 'c1', status: 'running' }]), 3000);
-    t.observe(state([{ id: 'c1', status: 'completed' }]), 5000);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'running' }]), 3000);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'completed' }]), 5000);
     expect(t.timingFor('c1', 5000)?.waitingMs).toBe(2000);
     expect(t.summary(5000).unattributedWaitingMs).toBe(0);
   });
@@ -76,8 +80,8 @@ describe('ToolTimeline', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
     const running = [
-      { id: 'a', status: 'inProgress' },
-      { id: 'b', status: 'inProgress' },
+      { id: 'a', kind: 'commandExecution', status: 'inProgress' },
+      { id: 'b', kind: 'commandExecution', status: 'inProgress' },
     ];
     t.observe(state(running), 0);
     t.observe(state(running, [{ requestId: 7, itemId: undefined }]), 1000);
@@ -90,8 +94,8 @@ describe('ToolTimeline', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
     const running = [
-      { id: 'f1', status: 'inProgress' },
-      { id: 'c2', status: 'inProgress' },
+      { id: 'f1', kind: 'commandExecution', status: 'inProgress' },
+      { id: 'c2', kind: 'commandExecution', status: 'inProgress' },
     ];
     t.observe(state(running), 0);
     t.observe(state(running, [{ requestId: 2, itemId: 'f1' }]), 1000);
@@ -102,19 +106,23 @@ describe('ToolTimeline', () => {
   it('ブロックしない質問は待機に数えない', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
-    t.observe(state([{ id: 'c1', status: 'running' }]), 0);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'running' }]), 0);
     t.observe(
-      state([{ id: 'c1', status: 'running' }], [], [{ requestId: 'q', blocking: false }]),
+      state(
+        [{ id: 'c1', kind: 'commandExecution', status: 'running' }],
+        [],
+        [{ requestId: 'q', blocking: false }],
+      ),
       1000,
     );
-    t.observe(state([{ id: 'c1', status: 'completed' }]), 3000);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'completed' }]), 3000);
     expect(t.timingFor('c1', 3000)?.waitingMs).toBe(0);
   });
 
   it('終了を見ないまま項目が消えたら未確定', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
-    t.observe(state([{ id: 'c1', status: 'running' }]), 0);
+    t.observe(state([{ id: 'c1', kind: 'commandExecution', status: 'running' }]), 0);
     t.observe(state([]), 1000);
     const r = t.timingFor('c1', 1000);
     expect(r?.activeMs).toBeUndefined();
@@ -125,7 +133,7 @@ describe('ToolTimeline', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
     for (let i = 0; i <= MAX_TRACKED_TOOL_CALLS; i += 1) {
-      t.observe(state([{ id: `c${i}`, status: 'running' }]), i);
+      t.observe(state([{ id: `c${i}`, kind: 'commandExecution', status: 'running' }]), i);
     }
     expect(t.timingFor('c0', 0)).toBeUndefined();
     expect(t.timingFor(`c${MAX_TRACKED_TOOL_CALLS}`, 0)).toBeDefined();
@@ -134,30 +142,46 @@ describe('ToolTimeline', () => {
   it('集計は経過時間と延べ時間を分ける', () => {
     const t = new ToolTimeline();
     t.observe(state([]), 0);
-    t.observe(state([{ id: 'a', status: 'running' }]), 0);
+    t.observe(state([{ id: 'a', kind: 'commandExecution', status: 'running' }]), 0);
     t.observe(
       state([
-        { id: 'a', status: 'running' },
-        { id: 'b', status: 'running' },
+        { id: 'a', kind: 'commandExecution', status: 'running' },
+        { id: 'b', kind: 'commandExecution', status: 'running' },
       ]),
       2000,
     );
     t.observe(
       state([
-        { id: 'a', status: 'completed' },
-        { id: 'b', status: 'running' },
+        { id: 'a', kind: 'commandExecution', status: 'completed' },
+        { id: 'b', kind: 'commandExecution', status: 'running' },
       ]),
       6000,
     );
     t.observe(
       state([
-        { id: 'a', status: 'completed' },
-        { id: 'b', status: 'completed' },
+        { id: 'a', kind: 'commandExecution', status: 'completed' },
+        { id: 'b', kind: 'commandExecution', status: 'completed' },
       ]),
       8000,
     );
     const s = t.summary(8000);
     expect(s.elapsedMs).toBe(8000);
     expect(s.totalMs).toBe(12_000);
+  });
+});
+
+describe('ToolTimeline の記録対象', () => {
+  it('ツールでない項目は記録せず、待機の帰属先にもしない', () => {
+    const t = new ToolTimeline((item) => item.kind === 'commandExecution');
+    t.observe(state([]), 0);
+    const items = [
+      { id: 'm1', kind: 'agentMessage', status: 'inProgress' },
+      { id: 'c1', kind: 'commandExecution', status: 'inProgress' },
+    ];
+    t.observe(state(items), 0);
+    t.observe(state(items, [{ requestId: 1, itemId: undefined }]), 1000);
+    t.observe(state(items), 3000);
+    expect(t.timingFor('m1', 3000)).toBeUndefined();
+    expect(t.timingFor('c1', 3000)?.waitingMs).toBe(2000);
   });
 });
