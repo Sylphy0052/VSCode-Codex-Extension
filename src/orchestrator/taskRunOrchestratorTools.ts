@@ -236,6 +236,8 @@ export const TASK_RUN_ORCHESTRATOR_TOOLS: readonly McpToolDefinition[] = [
                 description: `目的（${String(MAX_PLAN_SUMMARY_LENGTH)}文字以内）`,
               },
               acceptanceCriteria: {
+                description:
+                  '複数タスクで共有する条件は同じ文の先頭に[REQ:キー]と半角空白を付ける。キーは英数字・ハイフン・下線の1〜32文字。改訂時はキーを維持する。',
                 type: 'array',
                 minItems: 1,
                 maxItems: MAX_PLAN_CRITERIA,

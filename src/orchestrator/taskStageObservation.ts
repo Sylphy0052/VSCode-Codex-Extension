@@ -1,3 +1,4 @@
+import { sameRequirement } from './taskRequirements';
 import { digestLedger } from '../secondOpinion/ledger';
 import { fetchPullRequestStatus } from './forge';
 import {
@@ -85,6 +86,14 @@ export async function observeStageCompletion(
   runId: string,
 ): Promise<StageObservation> {
   const fail = (reason: string): StageObservation => ({ ok: false, reason });
+  if (reported.stage === 'implement' || reported.stage === 'review') {
+    const refs = task.stages[reported.stage].attempts.at(-1)?.requirementRefs ?? [];
+    if (
+      reported.requirementResults?.some((row) => !refs.some((ref) => sameRequirement(ref, row)))
+    ) {
+      return fail('要件IDまたは版がこの工程の開始時点の受入基準と一致しない');
+    }
+  }
   switch (reported.stage) {
     case 'issuePlan': {
       const { title, body } = reported.issueDraft;
@@ -121,7 +130,13 @@ export async function observeStageCompletion(
       if (state !== 'open') {
         return fail(`PR #${String(pr.number)}がopenでない（${state}）`);
       }
-      return { ok: true, output: { stage: 'implement', pullRequest: pr } };
+      if (
+        reported.changeRef !== undefined &&
+        reported.changeRef !== (await ports.remoteBranchHead(repoRoot, task.branch))
+      ) {
+        return fail('検証対象のchangeRefとpush済みのブランチの先頭が一致しない');
+      }
+      return { ok: true, output: { ...reported, pullRequest: pr } };
     }
     case 'review': {
       if (
@@ -142,7 +157,10 @@ export async function observeStageCompletion(
       if (remote === undefined || remote === null || local === undefined || remote !== local) {
         return fail(`ブランチ ${task.branch} の先頭がpushされていない`);
       }
-      return { ok: true, output: reported };
+      if (reported.changeRef !== undefined && reported.changeRef !== remote) {
+        return fail('検証対象のchangeRefとpush済みのブランチの先頭が一致しない');
+      }
+      return { ok: true, output: { ...reported, changeRef: remote } };
     }
     case 'mergeCleanup': {
       if (mergeRetention(runId, task) !== 'default') {
