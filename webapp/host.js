@@ -2,12 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   lstatSync,
   lutimesSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
+import { readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { makeServer, proof, webAddress } from './server.js';
 
@@ -15,7 +16,7 @@ import { makeServer, proof, webAddress } from './server.js';
 export function attach({ port, storage, control, openBrowser, warn, manual = false }) {
   const origin = webAddress(port).origin;
   const ticket = join(storage, 'mission-web-' + port + '.key');
-  const joinedAt = Date.now();
+  const memberPrefix = 'mission-web-' + port + '.member-';
   let server;
   let key;
   let disposed = false;
@@ -25,8 +26,8 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
   let showRequested = false;
   let membership;
 
-  function prefix(value) {
-    return 'mission-web-' + port + '.member-' + proof(value, 'standby').slice(0, 32) + '.';
+  function generation(value) {
+    return value ? proof(value, 'standby').slice(0, 32) : 'none';
   }
 
   function leave() {
@@ -39,16 +40,18 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     membership = undefined;
   }
 
-  // 配信担当も含め、同じ鍵を使うウィンドウごとに参加記録を1つ持つ。
-  function registerMember(value) {
+  // 鍵の公開前から参加を記録する。待機中は起動時に見えていた旧世代を記録する。
+  function registerMember(value, previous) {
     if (disposed) return;
-    if (key !== value) leave();
-    if (membership) {
+    if (membership && key === value) {
       const now = new Date();
       lutimesSync(membership, now, now);
     } else {
-      const path = join(storage, prefix(value) + process.pid + '.' + randomUUID());
+      const state = value ? generation(value) : 'waiting-' + generation(previous);
+      const name = memberPrefix + state + '.' + process.pid + '.' + randomUUID();
+      const path = join(storage, name);
       writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+      leave();
       membership = path;
     }
     key = value;
@@ -56,12 +59,16 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
   }
 
   function hasMember(value) {
-    const start = prefix(value);
+    const current = generation(value);
     const entries = readdirSync(storage, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.startsWith(start)) continue;
-      const pid = Number(entry.name.slice(start.length).split('.')[0]);
-      if (!Number.isInteger(pid) || pid <= 0) continue;
+      if (!entry.isFile() || !entry.name.startsWith(memberPrefix)) continue;
+      const [state, processId] = entry.name.slice(memberPrefix.length).split('.');
+      // 公開前から待つ参加者は新しい世代に属する。全終了後に残った鍵では再開しない。
+      const waiting = /^waiting-(none|[a-f0-9]{32})$/.test(state) && state !== 'waiting-' + current;
+      if (state !== current && !waiting) continue;
+      const pid = Number(processId);
+      if (!Number.isInteger(pid) || pid <= 0 || pid > 2147483647) continue;
       try {
         // 強制終了で残った記録は、PIDの再利用に備えて更新時刻でも絞る。
         const stat = lstatSync(join(storage, entry.name));
@@ -99,40 +106,32 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
 
   function stop() {
     if (!server) return;
-    // 終了時に待ち受けを解放する前に、同時起動中のウィンドウへ交代時刻を残す。
-    try {
-      const now = new Date();
-      lutimesSync(ticket, now, now);
-    } catch {
-      warn('WebUIの引き継ぎ時刻を記録できませんでした。');
-    }
     server.close();
     server.closeAllConnections();
     server = undefined;
   }
 
-  function handoverKey(contended) {
-    // 同時起動中の交代か、同じ鍵で参加中のウィンドウがある場合だけ引き継ぐ。
+  function joinGeneration() {
+    mkdirSync(storage, { recursive: true, mode: 0o700 });
+    let previous;
     try {
       const stat = lstatSync(ticket);
-      if (!stat.isFile() || stat.size !== 64) return;
-      const value = readFileSync(ticket, 'utf8');
-      if (!/^[a-f0-9]{64}$/.test(value)) return;
-      if (contended && Math.round(stat.mtimeMs) >= joinedAt) return value;
-      if (hasMember(value)) return value;
+      if (stat.isFile() && stat.size === 64) {
+        const value = readFileSync(ticket, 'utf8');
+        if (/^[a-f0-9]{64}$/.test(value)) previous = value;
+      }
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
+    if (previous && hasMember(previous)) registerMember(previous);
+    else registerMember(undefined, previous);
   }
 
   async function acquire(retry = true) {
     if (disposed) return;
     if (server) return registerMember(key);
     // 初回の非同期照合中に配信担当が終了しても、次に起動したウィンドウが参加を検出できる。
-    if (!key) {
-      const shared = handoverKey(!retry);
-      if (shared) registerMember(shared);
-    }
+    if (!key) joinGeneration();
     if (key) {
       try {
         const verified = await existing();
@@ -177,7 +176,6 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     const first = !key;
     const temp = ticket + '.' + randomBytes(8).toString('hex');
     try {
-      await mkdir(storage, { recursive: true, mode: 0o700 });
       await writeFile(temp, candidate, { flag: 'wx', mode: 0o600 });
       if (disposed) {
         await unlink(temp);
