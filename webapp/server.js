@@ -44,7 +44,7 @@ export function createListener() {
 export function makeServer({ port, storage, control, key }, listener = createListener()) {
   const instance = randomBytes(16).toString('hex');
   const used = new Map();
-  const pairing = key && createPairing(storage, port, (text) => proof(key, text));
+  const pairing = key && createPairing((text) => proof(key, text));
 
   function authenticated(req, content, secret) {
     if (!key) return true;
@@ -90,10 +90,8 @@ export function makeServer({ port, storage, control, key }, listener = createLis
     try {
       const url = new URL(origin + req.url);
       const internal = key && req.headers.host === loopback;
-      const client = req.headers['x-mission-client'];
-      const secret =
-        key && /^[a-f0-9]{32}$/.test(client) ? proof(key, 'client:' + client) : undefined;
-      // 固定IPでは拡張ホスト同士の照合と、署名した確認番号の受け付けだけを行う。
+      const secret = pairing?.secretFor(req.headers['x-mission-client']);
+      // 固定IPでは拡張ホスト同士の照合だけを行う。
       if (key && req.method === 'GET' && url.pathname === '/health') {
         const nonce = url.searchParams.get('nonce');
         if (!/^[a-f0-9]{32}$/.test(nonce)) return res.writeHead(400).end();
@@ -101,12 +99,6 @@ export function makeServer({ port, storage, control, key }, listener = createLis
         res.setHeader('Content-Length', '66');
         res.setHeader('X-Mission-Instance', instance);
         return json(proof(internal ? key : secret, 'owner:' + instance + ':' + nonce));
-      }
-      if (internal && req.method === 'POST' && url.pathname === '/pair/confirm') {
-        const code = await body(req);
-        if (!authenticated(req, code, key)) return res.writeHead(401).end();
-        if (res.destroyed || !pairing.confirm(code)) return res.writeHead(410).end();
-        return res.writeHead(204).end();
       }
       if (req.headers.host !== host) return res.writeHead(403).end();
       if (req.method === 'GET') {
@@ -122,10 +114,10 @@ export function makeServer({ port, storage, control, key }, listener = createLis
       if (
         key &&
         req.method === 'POST' &&
-        url.pathname === '/api/pair' &&
+        url.pathname === '/api/connect' &&
         req.headers.origin === origin
       ) {
-        return pairing.poll(req.headers['x-mission-pair'], json);
+        return json(pairing.issue());
       }
       if (
         req.method === 'POST' &&

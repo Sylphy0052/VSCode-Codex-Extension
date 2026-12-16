@@ -19,7 +19,6 @@ interface Host {
     warn: (message: string) => void;
   }): vscode.Disposable & {
     show(): Promise<void>;
-    confirm(code: string): Promise<boolean>;
     ready: Promise<unknown>;
   };
 }
@@ -83,37 +82,6 @@ export function registerMissionControlWeb(
     return dispatch(target, action);
   };
 
-  let prompting = false;
-  async function pairWeb() {
-    if (prompting || disposed) return;
-    if (!active || !vscode.workspace.isTrusted) {
-      warn('信頼済みのウィンドウでMission ControlのWebUIを開いてください。');
-      return;
-    }
-    prompting = true;
-    try {
-      let prompt = '自分で開いたMission Controlの画面に表示された8桁の番号を入力します。';
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const value = await vscode.window.showInputBox({
-          title: 'Mission ControlのWebUIに接続',
-          prompt,
-          placeHolder: '確認番号（8桁）',
-          ignoreFocusOut: true,
-          validateInput: (input) =>
-            /^\d{8}$/.test(input.replace(/\s/g, '')) ? undefined : '数字8桁を入力してください。',
-        });
-        if (value === undefined || disposed || !vscode.workspace.isTrusted) return;
-        if (await active.confirm(value.replace(/\s/g, ''))) return;
-        prompt = '番号が違うか、有効期限が切れています。ブラウザーの番号を確認してください。';
-      }
-      warn('ブラウザーを再読み込みし、「WebUIの確認番号を入力」を実行してください。');
-    } catch {
-      if (!disposed) warn('WebUIに接続できません。再接続してから確認番号を入力してください。');
-    } finally {
-      prompting = false;
-    }
-  }
-
   async function start(manual: boolean) {
     if (!vscode.workspace.isTrusted || disposed) {
       if (manual) warn('WebUIは信頼済みのワークスペースで開いてください。');
@@ -136,11 +104,7 @@ export function registerMissionControlWeb(
         storage: context.globalStorageUri.fsPath,
         control,
         warn,
-        openBrowser: async (address) => {
-          const opened = await vscode.env.openExternal(vscode.Uri.parse(address));
-          if (opened) void pairWeb();
-          return opened;
-        },
+        openBrowser: (address) => vscode.env.openExternal(vscode.Uri.parse(address)),
       });
       await active.ready;
     })()
@@ -159,7 +123,6 @@ export function registerMissionControlWeb(
       },
     },
     vscode.commands.registerCommand('agent.missionControl.openWeb', () => start(true)),
-    vscode.commands.registerCommand('agent.missionControl.pairWeb', pairWeb),
   );
   if (
     context.extensionMode !== vscode.ExtensionMode.Test &&
