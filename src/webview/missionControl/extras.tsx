@@ -337,6 +337,9 @@ export function ReviewList(props: {
             key={file.path}
             type="button"
             class="choice"
+            // ブラウザー版では差分を開けない（P2でブラウザー内の表示を入れるまで）
+            disabled={bridge.browser}
+            title={bridge.browser ? '差分はVS Codeで開いてください' : undefined}
             onClick={() =>
               void bridge.openDiff(session, file.path).then((result) => {
                 if (!result.ok) {

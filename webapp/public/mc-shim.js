@@ -135,6 +135,8 @@
     throw new Error('Stream closed');
   }
 
+  // 画面はこれを見て、VS Codeのダイアログに頼る操作をブラウザーの中で済ませる（browserBridge.ts）
+  window.__missionControlBrowser = true;
   window.acquireVsCodeApi = () => ({
     postMessage(message) {
       queue.push(message);

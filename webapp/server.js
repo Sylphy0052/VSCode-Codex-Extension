@@ -19,8 +19,8 @@ for (const [route, name, type] of [
 }
 
 // MCの画面からの送信のうち、画像付きの送信（control/sendWithAttachments）だけは添付画像
-// （1枚5MB、src/provider/attachments.ts）をbase64で含むので8MBまで受ける。ほかは64KB。
-const MC_POST_LIMIT = 8 * 1024 * 1024;
+// （1回の合計10MB、src/provider/attachments.ts）をbase64で含むので14MBまで受ける。ほかは64KB。
+const MC_POST_LIMIT = 14 * 1024 * 1024;
 const MC_POST_SMALL_LIMIT = 65536;
 const withAttachments = (data) => data?.type === 'control' && data.action === 'sendWithAttachments';
 // 受信のストリームが黙って切れたことに気付くため、間隔を空けて空行を送る。
