@@ -1218,6 +1218,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       return;
     }
     if (onRuns && command.kind === 'detail') {
+      // 切替はKanbanをVS Codeの前面へ出すだけなので、ブラウザーでは使えない（Issue #2518）
+      if (bridge.browser === true) {
+        setToast(BROWSER_UNAVAILABLE_REASON);
+        return;
+      }
       runAction('switch');
       return;
     }
@@ -1439,6 +1444,14 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         return;
       }
       if (onRuns && SESSION_ONLY_COMMANDS.has(command.kind)) {
+        return;
+      }
+      // Runsタブの新規（runの開始はVS CodeのQuickPickを使う）とEnterの切替は、ブラウザーでは使えない（Issue #2518）
+      if (
+        bridge.browser === true &&
+        onRuns &&
+        (command.kind === 'newSession' || command.kind === 'detail')
+      ) {
         return;
       }
       // providerに無い操作は出さない（Issue #2159）。Fast modeはCodexと、CLIが状態を返さない

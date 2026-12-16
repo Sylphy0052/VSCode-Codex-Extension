@@ -114,6 +114,9 @@ function isAllowed(m: Record<string, unknown>): boolean {
     case 'runTaskOp':
       // 停止は拡張ホストがVS Codeに確認を出すので、ブラウザーからは受けない
       return m.op === 'retry';
+    case 'runOp':
+      // 中断・再開・終了はVS Codeにmodalの確認を出し、切替はKanbanをVS Codeの前面へ出す（Issue #2518）
+      return m.op === 'pause' || m.op === 'unpause';
     case 'control':
       if (lookup(ACTION_POLICY, m.action) === 'deny') return false;
       return !(m.action === 'changeSetting' && m.setting === 'approvalLevel');

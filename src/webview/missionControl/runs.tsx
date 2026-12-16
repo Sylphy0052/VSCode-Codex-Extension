@@ -163,17 +163,20 @@ export function RunsPane(props: {
               {String(run.taskDone)}/{String(run.taskTotal)}
             </p>
             <RunProgress run={run} />
+            {/* 切替・中断・再開・終了はVS Code側に結果や確認が出るので、ブラウザーでは出さない（Issue #2518） */}
             <div class="actions">
-              <button
-                type="button"
-                class="btn"
-                disabled={disabled}
-                onClick={() => props.onOp('switch')}
-                title="切替（o / Enter）"
-                data-key-label="o"
-              >
-                切替
-              </button>
+              {props.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={disabled}
+                  onClick={() => props.onOp('switch')}
+                  title="切替（o / Enter）"
+                  data-key-label="o"
+                >
+                  切替
+                </button>
+              )}
               <button
                 type="button"
                 class="btn"
@@ -184,36 +187,42 @@ export function RunsPane(props: {
               >
                 {halted ? '一時停止を解く' : '一時停止'}
               </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={disabled}
-                onClick={() => props.onOp('suspend')}
-                title="中断（z）"
-                data-key-label="z"
-              >
-                中断
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={disabled}
-                onClick={() => props.onOp('resume')}
-                title="再開（u）"
-                data-key-label="u"
-              >
-                再開
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={disabled}
-                onClick={() => props.onOp('finish')}
-                title="終える（Shift+F）"
-                data-key-label="Shift+F"
-              >
-                終える
-              </button>
+              {props.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={disabled}
+                  onClick={() => props.onOp('suspend')}
+                  title="中断（z）"
+                  data-key-label="z"
+                >
+                  中断
+                </button>
+              )}
+              {props.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={disabled}
+                  onClick={() => props.onOp('resume')}
+                  title="再開（u）"
+                  data-key-label="u"
+                >
+                  再開
+                </button>
+              )}
+              {props.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={disabled}
+                  onClick={() => props.onOp('finish')}
+                  title="終える（Shift+F）"
+                  data-key-label="Shift+F"
+                >
+                  終える
+                </button>
+              )}
               <button
                 type="button"
                 class="btn"
