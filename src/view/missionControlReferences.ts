@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import {
-  hasCitationMarker,
+  hasReservedLine,
+  neutralizeReservedLine,
   referenceDenial,
   type ReferenceTarget,
   type UsedCitation,
@@ -141,15 +142,18 @@ export function parseReferenceInput(raw: unknown, now: number): McReferenceInput
   if (body === undefined) {
     return `本文を入れてください（${String(REFERENCE_BODY_MAX)}文字まで）`;
   }
-  if (hasCitationMarker(body)) return '本文に引用の境界の行（[[ref: で始まる行）は入れられません';
+  if (hasReservedLine(body)) {
+    return '本文に引用の境界・区切りの行（[[ref: や --- 参照資料 で始まる行）は入れられません';
+  }
   const source = parseSource(raw.source);
   if (source === undefined) return '出典を入れてください';
+  // 件数は解析の前に見る（大きな配列を回さない）
+  if (Array.isArray(raw.allowed) && raw.allowed.length > MAX_ALLOWED_REFS) {
+    return `共有先は${String(MAX_ALLOWED_REFS)}件までです`;
+  }
   const allowed = parseAllowed(raw.allowed);
   if (allowed === undefined || allowed.length !== (raw.allowed as unknown[]).length) {
     return '共有先の指定が不正です';
-  }
-  if (allowed.length > MAX_ALLOWED_REFS) {
-    return `共有先は${String(MAX_ALLOWED_REFS)}件までです`;
   }
   const { expiresAt } = raw;
   if (!isTime(expiresAt) || expiresAt <= now) return '期限は今より後にしてください';
@@ -193,7 +197,7 @@ function normalizeReference(raw: unknown): McSharedReference | undefined {
   if (
     title === undefined ||
     body === undefined ||
-    hasCitationMarker(body) ||
+    hasReservedLine(body) ||
     source === undefined ||
     allowed === undefined ||
     !isTime(raw.expiresAt)
@@ -480,12 +484,11 @@ export function handoffReferenceDraft(
 ): { title: string; body: string; sourceLabel: string } {
   const cleaned = text.replace(/\r\n?/gu, '\n').replace(BODY_STRIP_PATTERN, '');
   // 境界行を崩すと1字増えるので、崩してから上限で切る
-  const neutralized = cleaned
-    .split('\n')
-    .map((line) => (hasCitationMarker(line) ? line.replace('[[', '[ [') : line))
-    .join('\n');
+  const neutralized = cleaned.split('\n').map(neutralizeReservedLine).join('\n');
   const truncated = neutralized.length > REFERENCE_BODY_MAX;
-  const body = neutralized.slice(0, REFERENCE_BODY_MAX);
+  // サロゲートペアの途中で切らない
+  const cut = neutralized.slice(0, REFERENCE_BODY_MAX);
+  const body = /[\uD800-\uDBFF]$/u.test(cut) ? cut.slice(0, -1) : cut;
   const date =
     entry.createdAt > 0
       ? new Date(entry.createdAt).toISOString().slice(0, 16).replace('T', ' ')

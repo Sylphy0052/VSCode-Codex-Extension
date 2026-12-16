@@ -155,6 +155,11 @@ function isAllowed(m: Record<string, unknown>): boolean {
       // 一覧はループバックへの接続確認を伴い、ポートの開閉がブラウザーに見える。対象は会話の出力に
       // 出たポート（会話の中身はブラウザーから読める）に限り、接続して即切るだけなので受け入れる
       return requestOp(m) === 'list';
+    case 'references':
+    case 'referenceRevoke':
+      // 全件の一覧（共有先の外の資料の本文も入る）はVS Codeの画面だけに返す。ブラウザーからは
+      // 会話を指定した要求だけを受け、その会話で使える資料だけを返させる（Issue #2416）
+      return typeof m.usableBy === 'object' && m.usableBy !== null && !Array.isArray(m.usableBy);
     case 'control':
       if (lookup(ACTION_POLICY, m.action) === 'deny') return false;
       return !(m.action === 'changeSetting' && m.setting === 'approvalLevel');

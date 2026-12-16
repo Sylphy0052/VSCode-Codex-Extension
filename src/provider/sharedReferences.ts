@@ -67,6 +67,38 @@ export function hasCitationMarker(text: string): boolean {
     .some((line) => MARKER_LIKE.test(line));
 }
 
+/**
+ * 値の中の文字列（入れ子の配列・オブジェクトも見る）に境界行があるか。質問への回答など、
+ * 指示欄を通らずに自由記述を運ぶ操作で引用を断るのに使う。
+ */
+export function containsCitationMarker(value: unknown, depth = 0): boolean {
+  if (typeof value === 'string') return hasCitationMarker(value);
+  if (depth > 8 || typeof value !== 'object' || value === null) return false;
+  const items: unknown[] = Array.isArray(value) ? value : Object.values(value);
+  return items.some((v) => containsCitationMarker(v, depth + 1));
+}
+
+/** 送信時に境界行を置き換えた見出し・区切りの行に見える行（資料の本文での偽装を防ぐ）。 */
+const DELIMITER_LIKE = /^\s*---\s*参照資料/u;
+
+/**
+ * 資料の本文に入れさせない行（境界行と、送信時の見出し・区切りの行に見えるもの）があるか。
+ * 本文の中で引用を閉じたように見せ、後ろの文を利用者の指示に見せかけるのを防ぐ。
+ */
+export function hasReservedLine(text: string): boolean {
+  return text
+    .replace(/\r\n?/gu, '\n')
+    .split('\n')
+    .some((line) => MARKER_LIKE.test(line) || DELIMITER_LIKE.test(line));
+}
+
+/** 本文に入れさせない行を、意味を変えずに無害な形へ崩す（handoffの取り込み用）。 */
+export function neutralizeReservedLine(line: string): string {
+  if (MARKER_LIKE.test(line)) return line.replace('[[', '[ [');
+  if (DELIMITER_LIKE.test(line)) return line.replace('---', '- --');
+  return line;
+}
+
 export type ShareResult =
   | { ok: true; citation: string; source: string; revoked: false }
   | { ok: false; reason: 'stale' }
@@ -160,7 +192,10 @@ export function applyCitations(
   for (const span of spans) {
     const ref = lookup(span.id);
     const reason: ReferenceDenial | undefined =
-      ref === undefined ? 'missing' : referenceDenial(ref, target, now);
+      ref === undefined
+        ? 'missing'
+        : (referenceDenial(ref, target, now) ??
+          (ref.revision !== span.revision ? 'stale' : undefined));
     if (reason === undefined) continue;
     const marker = OPEN_LINE.exec(lines[span.open] ?? '');
     removed.push({ id: span.id, title: ref?.title ?? marker?.[3] ?? span.id, reason });
@@ -192,6 +227,7 @@ export function describeRemoved(removed: readonly McRemovedCitation[]): string {
     expired: '期限が切れた',
     notAllowed: 'この会話に共有されていない',
     missing: '削除された',
+    stale: '挿入した後に保存し直された',
   };
   const items = removed.map((r) => `「${r.title}」（${reasonText[r.reason]}）`).join('、');
   return `送信を止め、使えない引用を下書きから外しました: ${items}。残りを確かめてから送ってください`;

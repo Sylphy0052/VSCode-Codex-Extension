@@ -82,7 +82,7 @@ function setup(control = vi.fn(() => Promise.resolve({ ok: true }))) {
     await vi.waitFor(() => expect(sentOf('controlResult', seq)).toBeDefined());
     return sentOf('controlResult', seq) ?? {};
   };
-  return { view, store, control, ask, send };
+  return { view, panel, store, control, ask, send };
 }
 
 /** t1の会話だけに共有した資料を1件保存し、そのidを返す。 */
@@ -141,6 +141,27 @@ describe('MissionControlViewManager 参照資料（Issue #2416）', () => {
     view.dispose();
   });
 
+  it('会話を指定した取消は、応答の一覧と競合の中身をその会話で使える資料に絞る', async () => {
+    const { view, store, ask } = setup();
+    const id = await saveForT1(store);
+    // t2からは使えない資料を取り消すと、一覧はt2で使える分（空）だけを返す
+    expect(
+      await ask(1, { type: 'referenceRevoke', id, revision: 1, usableBy: at('t2') }),
+    ).toMatchObject({ ok: true, references: [] });
+    // 古い版での取消は、会話を指定していれば保存済みの中身を返さない
+    const stale = await ask(2, { type: 'referenceRevoke', id, revision: 1, usableBy: at('t1') });
+    expect(stale).toMatchObject({ ok: false, references: [] });
+    expect(stale.referenceConflict).toBeUndefined();
+    // 会話を指定しない（VS Codeの画面の管理用）なら全件と保存済みの中身を返す
+    const full = await ask(3, { type: 'referenceRevoke', id, revision: 1 });
+    expect(full).toMatchObject({ ok: false, references: [{ id }], referenceConflict: { id } });
+    expect(await ask(4, { type: 'references', usableBy: at('t9') })).toMatchObject({
+      ok: false,
+      error: '参照資料を使う会話が見つかりません',
+    });
+    view.dispose();
+  });
+
   it('送信: 使える引用は見出しへ置き換えて送り、利用を記録する', async () => {
     const { view, store, control, ask, send } = setup();
     const id = await saveForT1(store);
@@ -191,6 +212,27 @@ describe('MissionControlViewManager 参照資料（Issue #2416）', () => {
     // 境界行の無い本文は照合せずに送る
     expect(await send(5, 't2', '普通の本文')).toMatchObject({ ok: true });
     expect(control).toHaveBeenCalledTimes(1);
+    view.dispose();
+  });
+
+  it('指示欄を通らない自由記述（質問への回答）に引用があれば送らない', async () => {
+    const { view, panel, control, store, ask } = setup();
+    const id = await saveForT1(store);
+    const cite = await ask(1, { type: 'referenceCite', ...at('t1'), id, revision: 1 });
+    panel.webview.simulateMessage({
+      type: 'control',
+      seq: 2,
+      ...at('t1'),
+      action: 'answerQuestion',
+      pendingRequestId: 'p',
+      answers: { q: [String(cite.citation)] },
+    });
+    await vi.waitFor(() =>
+      expect(panel.webview.sent).toContainEqual(
+        expect.objectContaining({ type: 'controlResult', seq: 2, ok: false }),
+      ),
+    );
+    expect(control).not.toHaveBeenCalled();
     view.dispose();
   });
 

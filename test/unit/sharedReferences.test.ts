@@ -124,6 +124,16 @@ describe('applyCitations', () => {
     });
   });
 
+  it('挿入した後に資料が保存し直されたら、古い版の引用は送らずに外す', () => {
+    const r = ref();
+    const text = `お願い\n${cite(r)}以上`;
+    expect(applyCitations(text, store({ ...r, revision: 3 }), CLAUDE, NOW)).toEqual({
+      kind: 'stripped',
+      draft: 'お願い\n以上',
+      removed: [{ id: 'r1', title: '設計メモ', reason: 'stale' }],
+    });
+  });
+
   it('別の会話（別のCLI）へ貼り付けた引用は、共有先の外として外す', () => {
     const r = ref();
     const result = applyCitations(cite(r), store(r), CODEX_SAME_ID, NOW);

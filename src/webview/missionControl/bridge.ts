@@ -189,7 +189,11 @@ export interface Bridge {
    */
   references(usableBy?: McTarget): Promise<ReplyResult>;
   referenceSave(reference: McReferenceInput): Promise<ReplyResult>;
-  referenceRevoke(reference: Pick<McSharedReference, 'id' | 'revision'>): Promise<ReplyResult>;
+  /** `usableBy`を付けると、応答の一覧はその会話で使える資料だけになる。 */
+  referenceRevoke(
+    reference: Pick<McSharedReference, 'id' | 'revision'>,
+    usableBy?: McTarget,
+  ): Promise<ReplyResult>;
   referenceDelete(reference: Pick<McSharedReference, 'id' | 'revision'>): Promise<ReplyResult>;
   /** 挿入する引用を受け取る。ホストが共有先・期限・取消・版を照合する。 */
   referenceCite(
@@ -513,7 +517,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     references: (usableBy) =>
       call({ type: 'references', usableBy: usableBy && targetOnly(usableBy) }),
     referenceSave: (reference) => call({ type: 'referenceSave', reference }),
-    referenceRevoke: ({ id, revision }) => call({ type: 'referenceRevoke', id, revision }),
+    referenceRevoke: ({ id, revision }, usableBy) =>
+      call({ type: 'referenceRevoke', id, revision, usableBy: usableBy && targetOnly(usableBy) }),
     referenceDelete: ({ id, revision }) => call({ type: 'referenceDelete', id, revision }),
     referenceCite: (to, { id, revision }) =>
       call({ type: 'referenceCite', ...targetOnly(to), id, revision }),

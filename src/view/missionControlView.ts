@@ -22,6 +22,7 @@ import type {
   McPresetPreview,
   McLifecycleOp,
   McProvider,
+  McSharedReference,
   McSnapshot,
   McTarget,
   McUsageHistory,
@@ -45,6 +46,8 @@ import {
 } from './missionControlReferences';
 import {
   applyCitations,
+  CITATION_ELSEWHERE_ERROR,
+  containsCitationMarker,
   describeRemoved,
   hasCitationMarker,
   shareReference,
@@ -740,6 +743,10 @@ export class MissionControlViewManager implements vscode.Disposable {
       if (typeof request === 'string') {
         return { ok: false, error: request };
       }
+      // 起動時の最初の指示は引用を照合しない（会話がまだ無い）ので、引用入りは断る（Issue #2416）
+      if (hasCitationMarker(request.prompt)) {
+        return { ok: false, error: CITATION_ELSEWHERE_ERROR };
+      }
       if (message.type === 'previewPreset') {
         const preview = await launcher.previewPreset?.(request);
         if (!preview) return { ok: false, error: 'プレビューを取得できません' };
@@ -877,15 +884,17 @@ export class MissionControlViewManager implements vscode.Disposable {
         ? { ok: false, error: draft }
         : { ok: true, referenceDraft: draft };
     }
-    // 会話を指定した一覧と挿入は、その会話で今使える資料だけを扱う
-    if (message.type === 'referenceCite' || (message.type === 'references' && message.usableBy)) {
-      const target = this.referenceTarget(isRecord(message.usableBy) ? message.usableBy : message);
-      if (target === undefined) {
-        return { ok: false, error: '参照資料を使う会話が見つかりません' };
-      }
-      if (message.type === 'references') {
-        return { ok: true, references: store.usable(target) };
-      }
+    // 会話を指定した要求（ブラウザー版はこれだけ）は、その会話で今使える資料だけを返す
+    const scoped = message.type === 'referenceCite' || isRecord(message.usableBy);
+    const target = scoped
+      ? this.referenceTarget(isRecord(message.usableBy) ? message.usableBy : message)
+      : undefined;
+    if (scoped && target === undefined) {
+      return { ok: false, error: '参照資料を使う会話が見つかりません' };
+    }
+    const listing = (): McSharedReference[] =>
+      target === undefined ? store.list() : store.usable(target);
+    if (message.type === 'referenceCite' && target !== undefined) {
       const ref = typeof message.id === 'string' ? store.get(message.id) : undefined;
       if (ref === undefined || typeof message.revision !== 'number') {
         return { ok: false, error: '参照資料は削除されました', references: store.usable(target) };
@@ -904,7 +913,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       return { ok: true, citation: shared.citation };
     }
     if (message.type === 'references') {
-      return { ok: true, references: store.list() };
+      return { ok: true, references: listing() };
     }
     let change: ReferenceChange;
     if (message.type === 'referenceSave') {
@@ -918,7 +927,7 @@ export class MissionControlViewManager implements vscode.Disposable {
     } else {
       return { ok: false, error: '参照資料の操作が正しくありません' };
     }
-    if (change.ok) return { ok: true, references: store.list() };
+    if (change.ok) return { ok: true, references: listing() };
     if ('conflict' in change) {
       return {
         ok: false,
@@ -926,8 +935,9 @@ export class MissionControlViewManager implements vscode.Disposable {
           change.conflict === null
             ? '参照資料は別の画面で削除されました'
             : '参照資料は別の画面で保存し直されました',
-        referenceConflict: change.conflict,
-        references: store.list(),
+        // 会話を指定した要求には、その会話で使えない資料の中身を返さない
+        referenceConflict: target === undefined ? change.conflict : undefined,
+        references: listing(),
       };
     }
     return { ok: false, error: change.error };
@@ -1704,6 +1714,11 @@ export class MissionControlViewManager implements vscode.Disposable {
     const seq = message.seq;
     // 本文を送る操作は、送る直前に引用の共有先・期限・取消を照合する（Issue #2416）
     let record: (() => void) | undefined;
+    if (!('text' in action) && containsCitationMarker(action)) {
+      // 質問への回答などは引用を照合できないので、引用入りは送らない
+      this.postResult(seq, { ok: false, error: CITATION_ELSEWHERE_ERROR });
+      return;
+    }
     if ('text' in action && typeof action.text === 'string') {
       const checked = this.checkCitations(target, action.text);
       if (!checked.ok) {

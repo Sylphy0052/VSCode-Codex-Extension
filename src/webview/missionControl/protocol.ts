@@ -724,7 +724,8 @@ export interface McReferenceInput {
 export interface McRemovedCitation {
   id: string;
   title: string;
-  reason: 'revoked' | 'expired' | 'notAllowed' | 'missing';
+  /** `stale`は引用を挿入した後に資料が保存し直された（引用の本文が今の版と違う）。 */
+  reason: 'revoked' | 'expired' | 'notAllowed' | 'missing' | 'stale';
 }
 
 /** 開始ダイアログのmodelの候補1件。 */
@@ -1403,10 +1404,17 @@ export type McWebviewMessage =
   /**
    * 参照資料（Issue #2416）。`usableBy`を付けた一覧と`referenceCite`は、その会話で今使える
    * 資料だけを扱う（ホストが共有先・期限・取消を照合する）。`revision`は始めた時の版。
+   * `usableBy`を付けた取消は、応答の一覧もその会話で使える資料に絞る（ブラウザー版はこの形だけ）。
    */
   | { type: 'references'; seq: number; usableBy?: McTarget | undefined }
   | { type: 'referenceSave'; seq: number; reference: McReferenceInput }
-  | { type: 'referenceRevoke'; seq: number; id: string; revision: number }
+  | {
+      type: 'referenceRevoke';
+      seq: number;
+      id: string;
+      revision: number;
+      usableBy?: McTarget | undefined;
+    }
   | { type: 'referenceDelete'; seq: number; id: string; revision: number }
   | ({ type: 'referenceCite'; seq: number; id: string; revision: number } & McTarget)
   | { type: 'referenceFromHandoff'; seq: number; name: string }

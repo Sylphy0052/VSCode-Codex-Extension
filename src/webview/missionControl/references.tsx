@@ -175,8 +175,11 @@ export function ReferencesDialog(props: {
   };
 
   /** 変更の応答を反映する。版が合わなければ一覧を読み直した上で理由を出す。 */
-  const applyChange = (result: ReplyResult, fallback: string): boolean => {
-    if (result.references !== undefined && view === 'manage') setReferences(result.references);
+  const applyChange = (result: ReplyResult, fallback: string, scoped = false): boolean => {
+    // 応答の一覧は、会話を指定した要求ならその会話で使えるもの、そうでなければ全件
+    if (result.references !== undefined && (view === 'manage') !== scoped) {
+      setReferences(result.references);
+    }
     if (result.ok) return true;
     setError(result.error ?? fallback);
     if (result.referenceConflict !== undefined) setDraft(undefined);
@@ -221,9 +224,11 @@ export function ReferencesDialog(props: {
   const revoke = (ref: McSharedReference): void => {
     if (!twice(`revoke:${ref.id}`)) return;
     run(async () => {
-      const result = await bridge.referenceRevoke(ref);
+      // 「この会話で使える」の表示から取り消したときは、一覧もその会話の分を受け取る
+      const scope = view === 'usable' ? session : undefined;
+      const result = await bridge.referenceRevoke(ref, scope);
       if (!alive.current) return;
-      if (applyChange(result, '共有を取り消せませんでした')) {
+      if (applyChange(result, '共有を取り消せませんでした', scope !== undefined)) {
         setNotice(
           '共有を取り消しました。未送信の下書きの引用は送信前に外れます。送信済みの内容は取り戻せません',
         );
@@ -305,7 +310,8 @@ export function ReferencesDialog(props: {
           <>
             <div class="actions">
               {tab('usable', 'この会話で使える', !canInsert)}
-              {tab('manage', 'すべて（管理）')}
+              {/* 全件の一覧はVS Codeの画面だけ（共有先の外の資料も入るため。Issue #2416） */}
+              {bridge.browser === true ? null : tab('manage', 'すべて（管理）')}
             </div>
             {references === undefined ? <p class="notice">参照資料を読み込み中…</p> : null}
             {references !== undefined && items.length === 0 ? (
@@ -398,7 +404,7 @@ export function ReferencesDialog(props: {
                 編集…
               </button>
             ) : null}
-            {view === 'manage' ? (
+            {view === 'manage' || bridge.browser === true ? (
               <button
                 type="button"
                 class="btn"

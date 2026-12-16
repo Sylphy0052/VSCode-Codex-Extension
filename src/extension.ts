@@ -3236,12 +3236,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             return 'handoffが見つかりません。台帳を開き直してください';
           }
           try {
-            const handle = await fsPromises.open(file, 'r');
+            // 台帳のディレクトリの外を指すsymlinkは辿らない（Windowsには無いので0）
+            const flags = fsPromises.constants.O_RDONLY | (fsPromises.constants.O_NOFOLLOW ?? 0);
+            const handle = await fsPromises.open(file, flags);
             try {
               // 参照資料の本文の上限（2万字）に足りる分だけ読む
               const buffer = Buffer.alloc(128 * 1024);
               const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-              return handoffReferenceDraft(entry, buffer.subarray(0, bytesRead).toString('utf8'));
+              // 途中で切れた末尾のマルチバイト文字は捨てる（streamにすると次の呼出し待ちで出さない）
+              const text = new TextDecoder().decode(buffer.subarray(0, bytesRead), {
+                stream: true,
+              });
+              return handoffReferenceDraft(entry, text);
             } finally {
               await handle.close();
             }
