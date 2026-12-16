@@ -16,6 +16,7 @@ import type {
   ConversationFeature,
   ConversationState,
 } from '../../provider/conversation';
+import type { ToolTiming } from '../../chat/toolIntervals';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
 import type { ConversationIdentity } from '../../provider/conversationIdentity';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
@@ -970,6 +971,8 @@ export interface McTurn {
   title?: string | undefined;
   /** 人の発言の固定のid（Issue #2160）。巻き戻しの起点の指定に使う。 */
   id?: string | undefined;
+  /** `tool` / `diff`の実行時間と承認・回答待ち（#2412）。計測していない項目には無い。 */
+  timing?: ToolTiming | undefined;
 }
 
 // 登録ごとにホストが発行するkeyで対象を引く。画面からパスや承認IDは受け取らない。

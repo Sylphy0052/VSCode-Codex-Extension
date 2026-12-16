@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { aggregateIntervals, toolIntervals, type ToolEvent } from '../../src/chat/toolIntervals';
+import {
+  aggregateIntervals,
+  MAX_TIMING_SEGMENTS,
+  parseToolTiming,
+  summarizeTimings,
+  toolIntervals,
+  toToolTiming,
+  type ToolEvent,
+} from '../../src/chat/toolIntervals';
 
 const ev = (kind: ToolEvent['kind'], at: number, callId = 'c1', waitId?: string): ToolEvent => ({
   kind,
@@ -171,5 +179,62 @@ describe('aggregateIntervals', () => {
     expect(s.totalMs).toBe(11_000);
     expect(s.waitingMs).toBe(1000);
     expect(s.unresolved).toBe(1);
+  });
+});
+
+describe('toToolTiming / parseToolTiming / summarizeTimings', () => {
+  it('実行中で終了だけが欠けていれば計測中、項目が終わったのに終了が無ければ未確定', () => {
+    const r = toolIntervals('c1', [ev('start', 0)], 1000);
+    expect(toToolTiming(r, true).state).toBe('running');
+    expect(toToolTiming(r, false).state).toBe('partial');
+  });
+
+  it('確定した呼び出しは done', () => {
+    const r = toolIntervals('c1', [ev('start', 0), ev('end', 1000)]);
+    expect(toToolTiming(r, false)).toMatchObject({ state: 'done', activeMs: 1000, waitingMs: 0 });
+  });
+
+  it('形の合わない値・負の値は落とす', () => {
+    expect(parseToolTiming(null)).toBeUndefined();
+    expect(parseToolTiming({ state: 'bogus' })).toBeUndefined();
+    expect(
+      parseToolTiming({
+        state: 'done',
+        activeMs: -1,
+        waitingMs: Number.NaN,
+        segments: [
+          { kind: 'active', startAt: 0, endAt: 10 },
+          { kind: 'active', startAt: 10, endAt: 5 },
+          { kind: 'other', startAt: 0, endAt: 1 },
+        ],
+      }),
+    ).toEqual({ state: 'done', segments: [{ kind: 'active', startAt: 0, endAt: 10 }] });
+  });
+
+  it('区間の上限で切る', () => {
+    const segments = Array.from({ length: MAX_TIMING_SEGMENTS + 5 }, (_, i) => ({
+      kind: 'active',
+      startAt: i,
+      endAt: i + 1,
+    }));
+    expect(parseToolTiming({ state: 'done', segments })?.segments).toHaveLength(
+      MAX_TIMING_SEGMENTS,
+    );
+  });
+
+  it('画面の行から経過時間・延べ時間・待機を集計する', () => {
+    const s = summarizeTimings([
+      { activeMs: 6000, segments: [{ kind: 'active', startAt: 0, endAt: 6000 }] },
+      {
+        activeMs: 5000,
+        segments: [
+          { kind: 'active', startAt: 2000, endAt: 3000 },
+          { kind: 'waiting', startAt: 3000, endAt: 4000 },
+          { kind: 'active', startAt: 4000, endAt: 8000 },
+        ],
+      },
+      {},
+    ]);
+    expect(s).toEqual({ elapsedMs: 8000, totalMs: 11_000, waitingMs: 1000, unresolved: 1 });
   });
 });

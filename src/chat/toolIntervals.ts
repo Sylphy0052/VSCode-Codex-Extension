@@ -28,12 +28,12 @@ export type ToolIntervalMissing = 'start' | 'end' | 'waitEnd' | 'order';
 
 export interface ToolIntervalResult {
   readonly callId: string;
-  readonly startAt?: number;
-  readonly endAt?: number;
+  readonly startAt?: number | undefined;
+  readonly endAt?: number | undefined;
   /** 実行時間 (待機を除く)。開始・終了がそろい順序が正しいときだけ入る */
-  readonly activeMs?: number;
+  readonly activeMs?: number | undefined;
   /** 待機時間 (重なりは合併済み)。開始が分かっているときだけ入る */
-  readonly waitingMs?: number;
+  readonly waitingMs?: number | undefined;
   readonly segments: readonly ToolSegment[];
   readonly partial: boolean;
   readonly missing: readonly ToolIntervalMissing[];
@@ -240,17 +240,87 @@ export interface ToolIntervalSummary {
 
 /** 複数の呼び出しの結果から、経過時間・延べ時間・待機の合計を求める */
 export function aggregateIntervals(results: readonly ToolIntervalResult[]): ToolIntervalSummary {
+  return summarizeTimings(results);
+}
+
+/** 画面へ送るツール1件の時間 (#2412)。`state`は 計測中 / 確定 / 未確定 */
+export interface ToolTiming {
+  readonly state: 'running' | 'done' | 'partial';
+  readonly activeMs?: number | undefined;
+  readonly waitingMs?: number | undefined;
+  /** 実行・待機の区間 (epoch ms)。並行の呼び出しの経過時間を合併で求めるのに使う */
+  readonly segments?: readonly ToolSegment[] | undefined;
+}
+
+/** 1件に載せる区間の上限 */
+export const MAX_TIMING_SEGMENTS = 32;
+
+/** 記録の結果を画面向けに変える。`isRunning`は項目が今も実行中か */
+export function toToolTiming(result: ToolIntervalResult, isRunning: boolean): ToolTiming {
+  const onlyUnfinished = result.missing.every((m) => m === 'end' || m === 'waitEnd');
+  const state =
+    isRunning && result.startAt !== undefined && onlyUnfinished
+      ? 'running'
+      : result.partial
+        ? 'partial'
+        : 'done';
+  return {
+    state,
+    ...(result.activeMs !== undefined ? { activeMs: result.activeMs } : {}),
+    ...(result.waitingMs !== undefined ? { waitingMs: result.waitingMs } : {}),
+    ...(result.segments.length > 0
+      ? { segments: result.segments.slice(0, MAX_TIMING_SEGMENTS) }
+      : {}),
+  };
+}
+
+function isNonNegativeFinite(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+/** 別ウィンドウ・別の版から届いた値を信用せずに読み解く。形が合わなければ undefined */
+export function parseToolTiming(raw: unknown): ToolTiming | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const v = raw as Record<string, unknown>;
+  if (v.state !== 'running' && v.state !== 'done' && v.state !== 'partial') return undefined;
+  const segments: ToolSegment[] = [];
+  if (Array.isArray(v.segments)) {
+    for (const s of v.segments.slice(0, MAX_TIMING_SEGMENTS)) {
+      if (typeof s !== 'object' || s === null) continue;
+      const seg = s as Record<string, unknown>;
+      if (
+        (seg.kind === 'active' || seg.kind === 'waiting') &&
+        isNonNegativeFinite(seg.startAt) &&
+        isNonNegativeFinite(seg.endAt) &&
+        seg.endAt >= seg.startAt
+      ) {
+        segments.push({ kind: seg.kind, startAt: seg.startAt, endAt: seg.endAt });
+      }
+    }
+  }
+  return {
+    state: v.state,
+    ...(isNonNegativeFinite(v.activeMs) ? { activeMs: v.activeMs } : {}),
+    ...(isNonNegativeFinite(v.waitingMs) ? { waitingMs: v.waitingMs } : {}),
+    ...(segments.length > 0 ? { segments } : {}),
+  };
+}
+
+/** 画面に出ている行の時間から集計する (区間の合併で経過時間を求める) */
+export function summarizeTimings(
+  timings: readonly Pick<ToolTiming, 'activeMs' | 'segments'>[],
+): ToolIntervalSummary {
   const active: Span[] = [];
   const waiting: Span[] = [];
   let totalMs = 0;
   let unresolved = 0;
-  for (const r of results) {
-    if (r.activeMs === undefined) {
+  for (const t of timings) {
+    if (t.activeMs === undefined) {
       unresolved += 1;
       continue;
     }
-    totalMs += r.activeMs;
-    for (const s of r.segments) (s.kind === 'active' ? active : waiting).push(s);
+    totalMs += t.activeMs;
+    for (const s of t.segments ?? []) (s.kind === 'active' ? active : waiting).push(s);
   }
   return {
     elapsedMs: sumSpans(mergeSpans(active)),
