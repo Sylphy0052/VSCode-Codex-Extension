@@ -78,22 +78,25 @@ describe('configSync/reader', () => {
     );
   });
 
-  it('先の置き場で読めない同名は、後ろの置き場の同名を代わりに採らない', async () => {
-    const p = paths();
-    await skill(p.antigravitySkillsDir, 'dup', 'first');
-    const locked = join(p.antigravitySkillsDir, 'dup', 'locked');
-    await mkdir(locked);
-    await chmod(locked, 0o000);
-    await skill(join(home, '.agents', 'skills'), 'dup', 'second');
-    try {
-      const result = await readSnapshot('antigravity', p, noCodex, home);
-      if (!result.ok) throw new Error(result.error);
-      expect(result.snapshot.skills.map((s) => s.name)).toEqual([]);
-      expect(result.snapshot.skillProblems.map((s) => s.name)).toEqual(['dup']);
-    } finally {
-      await chmod(locked, 0o700);
-    }
-  });
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    '先の置き場で読めない同名は、後ろの置き場の同名を代わりに採らない',
+    async () => {
+      const p = paths();
+      await skill(p.antigravitySkillsDir, 'dup', 'first');
+      const locked = join(p.antigravitySkillsDir, 'dup', 'locked');
+      await mkdir(locked);
+      await chmod(locked, 0o000);
+      await skill(join(home, '.agents', 'skills'), 'dup', 'second');
+      try {
+        const result = await readSnapshot('antigravity', p, noCodex, home);
+        if (!result.ok) throw new Error(result.error);
+        expect(result.snapshot.skills.map((s) => s.name)).toEqual([]);
+        expect(result.snapshot.skillProblems.map((s) => s.name)).toEqual(['dup']);
+      } finally {
+        await chmod(locked, 0o700);
+      }
+    },
+  );
 
   it('スキル内のシンボリックリンクのファイルは読まない', async () => {
     const root = join(home, '.claude', 'skills');

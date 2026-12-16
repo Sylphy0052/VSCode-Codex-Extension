@@ -1,4 +1,14 @@
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -158,30 +168,35 @@ describe('configSync/apply', () => {
     expect(left).toEqual([]);
   });
 
-  it('MCP反映後にスキルで失敗したらMCPを元へ戻す', async () => {
-    await writeFile(
-      join(home, '.claude.json'),
-      JSON.stringify({ mcpServers: { web: { type: 'http', url: 'https://e.com/mcp' } } }),
-    );
-    await skill(join(home, '.claude', 'skills'), 'bad', 'X');
-    const preview = await previewSync('claude', 'antigravity', deps());
-    if (!preview.ok) throw new Error(preview.error);
-    // 置き場の位置にファイルを置いてスキルのmkdirを失敗させる
-    await mkdir(join(home, '.gemini', 'config'), { recursive: true });
-    await writeFile(join(home, '.gemini', 'config', 'skills'), 'not a dir');
-    const result = await syncConfig(
-      {
-        from: 'claude',
-        to: 'antigravity',
-        destVersion: preview.destVersion,
-        selectedIds: ['mcp:web', 'skill:bad'],
-      },
-      deps(),
-    );
-    expect(result).toMatchObject({ ok: false, kind: 'failed', rolledBack: true });
-    const text = await readFile(join(home, '.gemini', 'config', 'mcp_config.json'), 'utf8');
-    expect(JSON.parse(text).mcpServers).toEqual({});
-  });
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'MCP反映後にスキルで失敗したらMCPを元へ戻す',
+    async () => {
+      await writeFile(
+        join(home, '.claude.json'),
+        JSON.stringify({ mcpServers: { web: { type: 'http', url: 'https://e.com/mcp' } } }),
+      );
+      await skill(join(home, '.claude', 'skills'), 'bad', 'X');
+      const preview = await previewSync('claude', 'antigravity', deps());
+      if (!preview.ok) throw new Error(preview.error);
+      // 置き場を書き込み不可にしてスキルの書き込みを失敗させる
+      const agRoot = join(home, '.gemini', 'config', 'skills');
+      await mkdir(agRoot, { recursive: true });
+      await chmod(agRoot, 0o500);
+      const result = await syncConfig(
+        {
+          from: 'claude',
+          to: 'antigravity',
+          destVersion: preview.destVersion,
+          selectedIds: ['mcp:web', 'skill:bad'],
+        },
+        deps(),
+      );
+      await chmod(agRoot, 0o700);
+      expect(result).toMatchObject({ ok: false, kind: 'failed', rolledBack: true });
+      const text = await readFile(join(home, '.gemini', 'config', 'mcp_config.json'), 'utf8');
+      expect(JSON.parse(text).mcpServers).toEqual({});
+    },
+  );
 
   it('Claude Code→Antigravity: 同名スキルを置き換え、古い版は退避に残る', async () => {
     await writeFile(join(home, '.claude.json'), '{}');
@@ -230,41 +245,69 @@ describe('configSync/apply', () => {
     expect(JSON.parse(await readFile(config, 'utf8')).mcpServers).toEqual({});
   });
 
-  it('読めないスキルは同期元・宛先ともunsupportedの項目になり、選べない', async () => {
+  it('宛先のスキルにリンクが入っていれば置き換えず、宛先そのものがリンクでも置き換えない', async () => {
     const claudeRoot = join(home, '.claude', 'skills');
     const agRoot = join(home, '.gemini', 'config', 'skills');
-    await skill(claudeRoot, 'broken', 'x');
-    await skill(claudeRoot, 'both', 'new');
-    await skill(agRoot, 'both', 'old');
-    const lockedSource = join(claudeRoot, 'broken', 'locked');
-    const lockedDest = join(agRoot, 'both', 'locked');
-    await mkdir(lockedSource);
-    await mkdir(lockedDest);
-    await chmod(lockedSource, 0o000);
-    await chmod(lockedDest, 0o000);
-    try {
+    await skill(claudeRoot, 'withlink', 'new');
+    await skill(agRoot, 'withlink', 'old');
+    await writeFile(join(home, 'outside.txt'), 'outside');
+    await symlink(join(home, 'outside.txt'), join(agRoot, 'withlink', 'link.txt'));
+    await skill(claudeRoot, 'linked', 'new');
+    await skill(join(home, 'elsewhere'), 'linked', 'mine');
+    await symlink(join(home, 'elsewhere', 'linked'), join(agRoot, 'linked'));
+    for (const id of ['skill:withlink', 'skill:linked']) {
       const preview = await previewSync('claude', 'antigravity', deps());
       if (!preview.ok) throw new Error(preview.error);
-      const byId = new Map(preview.diff.items.map((i) => [i.id, i]));
-      expect(byId.get('skill:broken')?.status).toBe('unsupported');
-      expect(byId.get('skill:broken')?.reason).toContain('読めない');
-      expect(byId.get('skill:both')?.status).toBe('unsupported');
-      expect(byId.get('skill:both')?.reason).toContain('宛先の同名スキルを読めない');
       const result = await syncConfig(
-        {
-          from: 'claude',
-          to: 'antigravity',
-          destVersion: preview.destVersion,
-          selectedIds: ['skill:broken'],
-        },
+        { from: 'claude', to: 'antigravity', destVersion: preview.destVersion, selectedIds: [id] },
         deps(),
       );
       expect(result.ok).toBe(false);
-    } finally {
-      await chmod(lockedSource, 0o700);
-      await chmod(lockedDest, 0o700);
     }
+    expect(await readFile(join(agRoot, 'withlink', 'SKILL.md'), 'utf8')).toBe('old');
+    expect((await lstat(join(agRoot, 'withlink', 'link.txt'))).isSymbolicLink()).toBe(true);
+    expect((await lstat(join(agRoot, 'linked'))).isSymbolicLink()).toBe(true);
+    expect(await readFile(join(home, 'elsewhere', 'linked', 'SKILL.md'), 'utf8')).toBe('mine');
   });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    '読めないスキルは同期元・宛先ともunsupportedの項目になり、選べない',
+    async () => {
+      const claudeRoot = join(home, '.claude', 'skills');
+      const agRoot = join(home, '.gemini', 'config', 'skills');
+      await skill(claudeRoot, 'broken', 'x');
+      await skill(claudeRoot, 'both', 'new');
+      await skill(agRoot, 'both', 'old');
+      const lockedSource = join(claudeRoot, 'broken', 'locked');
+      const lockedDest = join(agRoot, 'both', 'locked');
+      await mkdir(lockedSource);
+      await mkdir(lockedDest);
+      await chmod(lockedSource, 0o000);
+      await chmod(lockedDest, 0o000);
+      try {
+        const preview = await previewSync('claude', 'antigravity', deps());
+        if (!preview.ok) throw new Error(preview.error);
+        const byId = new Map(preview.diff.items.map((i) => [i.id, i]));
+        expect(byId.get('skill:broken')?.status).toBe('unsupported');
+        expect(byId.get('skill:broken')?.reason).toContain('読めない');
+        expect(byId.get('skill:both')?.status).toBe('unsupported');
+        expect(byId.get('skill:both')?.reason).toContain('宛先の同名スキルを読めない');
+        const result = await syncConfig(
+          {
+            from: 'claude',
+            to: 'antigravity',
+            destVersion: preview.destVersion,
+            selectedIds: ['skill:broken'],
+          },
+          deps(),
+        );
+        expect(result.ok).toBe(false);
+      } finally {
+        await chmod(lockedSource, 0o700);
+        await chmod(lockedDest, 0o700);
+      }
+    },
+  );
 
   it(`成功のたびに退避を新しい方から${MAX_BACKUP_GENERATIONS}世代へ絞り、他の名前は残す`, async () => {
     const backupRoot = join(home, 'backup');

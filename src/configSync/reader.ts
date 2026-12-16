@@ -99,6 +99,12 @@ async function readFileBased(
   if (!file.ok) return { ok: false, error: file.error };
   const servers = file.value['mcpServers'];
   const listing = await listSkillDirs(roots);
+  if (listing.unreadableRoots.length > 0) {
+    return {
+      ok: false,
+      error: `スキルの置き場を読めません: ${listing.unreadableRoots.join(', ')}`,
+    };
+  }
   return {
     ok: true,
     snapshot: {

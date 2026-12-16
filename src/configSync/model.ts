@@ -284,6 +284,10 @@ function nonEmpty<T extends object>(value: T): T | undefined {
 export function writeMcpEntry(cli: ConfigCli, entry: McpEntry): McpWritten {
   const credential = credentialReason(entry);
   if (credential !== undefined) return { ok: false, reason: credential };
+  if (cli === 'codex' && entry.name.includes('.')) {
+    // `config/batchWrite`のkeyPathはドット区切りで、`a.b`は`mcp_servers.a`の下の`b`になる
+    return { ok: false, reason: 'Codexへは名前に「.」を含むサーバーを書けない' };
+  }
   const out: PlainObject = {};
   const set = (key: string, value: unknown): void => {
     if (value !== undefined) out[key] = value;

@@ -5,7 +5,8 @@
  * 読み直して照合し、失敗したら変更した分を逆順に戻す。
  */
 import { randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { applyEdits, modify } from 'jsonc-parser/lib/esm/main.js';
 import { replaceFile, withCliConfigLock } from '../claude/accountStore';
@@ -83,7 +84,7 @@ function markForeignSkills(diff: ConfigDiff, dest: CliSnapshot, root: string): C
         return {
           ...item,
           status: 'unsupported',
-          reason: `宛先の別の置き場(${dirname(dir)})に同名のスキルがある`,
+          reason: `宛先の別の置き場（${dirname(dir)}）に同名のスキルがある`,
         } satisfies DiffItem;
       }
       return item;
@@ -290,7 +291,7 @@ const BACKUP_NAME =
  * 片付けの失敗は反映の結果を覆さない。
  */
 export async function pruneBackups(backupRoot: string): Promise<void> {
-  let entries;
+  let entries: Dirent[];
   try {
     entries = await readdir(backupRoot, { withFileTypes: true });
   } catch {
@@ -328,10 +329,21 @@ async function putSkill(
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     return `${name}: ${e instanceof Error ? e.message : String(e)}`;
   }
-  const existing = await readSkillDir(dest).catch(() => undefined);
+  // 宛先がシンボリックリンクなら、リンクを実ディレクトリへ黙って置き換えない
+  const destInfo = await lstat(dest).catch(() => undefined);
+  if (destInfo?.isSymbolicLink() === true) {
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    return `${name}: 宛先のスキルがシンボリックリンクです`;
+  }
+  const existing = destInfo === undefined ? undefined : await readSkillDir(dest);
+  if (existing !== undefined && (!existing.ok || existing.skipped > 0)) {
+    // 退避へ全部を写せないものは置き換えない（成功時に古い版を消すため、写せない分が失われる）
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    return `${name}: ${existing.ok ? '宛先のスキルに退避できないファイル（リンクなど）がある' : existing.error}`;
+  }
   let old: string | undefined;
   try {
-    if (existing?.ok === true) {
+    if (existing !== undefined) {
       // 退避へ複写してから、同じ置き場の中でrenameして置き換える
       for (const file of existing.files) {
         await writeNewFile(join(backupDir, 'skills', name, file.path), file.content, 0o600);
@@ -344,8 +356,15 @@ async function putSkill(
     return undefined;
   } catch (e) {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
-    if (old !== undefined) await rename(old, dest).catch(() => undefined);
-    return `${name}: ${e instanceof Error ? e.message : String(e)}`;
+    const message = `${name}: ${e instanceof Error ? e.message : String(e)}`;
+    if (old === undefined) return message;
+    try {
+      await rename(old, dest);
+      return message;
+    } catch (restore) {
+      const detail = restore instanceof Error ? restore.message : String(restore);
+      return `${message}。元のスキルを戻せません（${detail}）。元の内容は${old}と退避先にあります`;
+    }
   }
 }
 
@@ -406,6 +425,8 @@ export async function syncConfig(
   );
   try {
     await mkdir(backupDir, { recursive: true, mode: 0o700 });
+    // 退避には上書き前のenv・headersの実値が入る。既存の置き場はmkdirのmodeが効かないので絞り直す
+    await chmod(deps.backupRoot, 0o700);
   } catch (e) {
     return fail('failed', `退避先を作れません: ${e instanceof Error ? e.message : String(e)}`);
   }

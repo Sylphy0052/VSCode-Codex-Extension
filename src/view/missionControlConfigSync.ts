@@ -1,5 +1,10 @@
 import * as vscode from 'vscode';
-import { previewSync, syncConfig, type SyncDeps } from '../configSync/apply';
+import {
+  MAX_BACKUP_GENERATIONS,
+  previewSync,
+  syncConfig,
+  type SyncDeps,
+} from '../configSync/apply';
 import type {
   McConfigCli,
   McConfigSyncApplied,
@@ -72,7 +77,7 @@ export function createMcConfigSyncPort(deps: () => SyncDeps): McConfigSyncPort {
       const detail = [
         `${CLI_LABEL[request.from]} から ${CLI_LABEL[request.to]} へ ${chosen.length} 件を反映します。`,
         overwrites > 0
-          ? `うち ${overwrites} 件は同名の既存設定を上書きします（反映前の内容は退避します）。`
+          ? `うち ${overwrites} 件は同名の既存設定を上書きします。反映前の内容は、拡張の保存領域へ本人だけが読める権限で退避します。退避には上書き前の値（環境変数などを含む）がそのまま入り、直近 ${MAX_BACKUP_GENERATIONS} 回分を残します。`
           : '同名の既存設定の上書きはありません。',
         '認証情報を含む設定は対象に含まれません。',
       ].join('\n');

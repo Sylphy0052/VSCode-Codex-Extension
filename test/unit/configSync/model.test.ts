@@ -84,6 +84,11 @@ describe('configSync/model 書き出し', () => {
     enabled: true,
   };
 
+  it('Codexへは名前に「.」を含むサーバーを書かない（keyPathで入れ子になる）', () => {
+    expect(writeMcpEntry('codex', { ...stdio, name: 'a.b' })).toMatchObject({ ok: false });
+    expect(writeMcpEntry('antigravity', { ...stdio, name: 'a.b' }).ok).toBe(true);
+  });
+
   it('Claude Codeはcwdと無効化を持てないので未対応、typeは必ず書く', () => {
     expect(writeMcpEntry('claude', stdio).ok).toBe(false);
     expect(writeMcpEntry('claude', { ...stdio, cwd: undefined, enabled: false }).ok).toBe(false);
