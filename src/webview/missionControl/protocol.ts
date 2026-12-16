@@ -376,8 +376,47 @@ export interface McRunTask {
   canRetry?: boolean | undefined;
 }
 
+export interface McRequirementTask {
+  taskId: string;
+  title: string;
+  design: string;
+  implementationHistory?: { status: string; attemptIds: string[] };
+  issueNumber?: number | undefined;
+  change: string;
+  pullRequestUrl?: string | undefined;
+  changeRef?: string | undefined;
+}
+
+export interface McRequirementLink {
+  taskId: string;
+  status: '合格' | '未確認' | '未対応' | '不合格' | '再確認が必要' | '参照切れ';
+  records: {
+    stage: 'implement' | 'review';
+    attemptId: string;
+    changeRef: string;
+    pullRequestNumber: number;
+    result: string;
+    evidence: string;
+  }[];
+}
+
+export interface McRequirement {
+  requirementId: string;
+  specRevision: number;
+  text: string;
+  links: McRequirementLink[];
+}
+
+export interface McRequirementCoverage {
+  coverage: McRequirement[];
+  missing: string[];
+  history: McRequirement[];
+  tasks: McRequirementTask[];
+}
+
 /** run一覧の1行。 */
 export interface McRun {
+  requirements?: McRequirementCoverage;
   runId: string;
   label: string;
   /** 状態の表示名（実行中・一時停止中・中断中・終了など）。 */

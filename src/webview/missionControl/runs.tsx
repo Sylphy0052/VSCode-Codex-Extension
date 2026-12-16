@@ -1,3 +1,4 @@
+import { RequirementButton, Requirements, type RequirementSource } from './requirements';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
@@ -28,6 +29,7 @@ export function orderRuns(runs: readonly McRun[]): McRun[] {
 export function RunsPane(props: {
   runs: McRunsSnapshot | undefined;
   selectedRun: string | undefined;
+  source?: RequirementSource | undefined;
   onSelect: (runId: string) => void;
   onOp: (op: McRunOp) => void;
   onParallel: (delta: 1 | -1) => void;
@@ -224,8 +226,22 @@ export function RunsPane(props: {
                 並列 ＋
               </button>
             </div>
-            <h3>タスク（{String(run.tasks.length)}）</h3>
-            {run.tasks.length === 0 ? <p class="empty">タスクはありません。</p> : null}
+            {props.source && (
+              <p class="notice">
+                移動元&#x3000;{props.source.provider} · {props.source.threadId}
+              </p>
+            )}
+            {run.requirements && (
+              <Requirements
+                data={run.requirements}
+                onTask={run.tasks.length ? props.onSelectTask : undefined}
+              />
+            )}
+            {run.tasks.length ? (
+              <h3>タスク（{String(run.tasks.length)}）</h3>
+            ) : (
+              !run.requirements?.coverage.length && <p class="empty">タスクはありません。</p>
+            )}
             {run.tasks.map((t) => (
               <div
                 key={t.taskId}
@@ -236,6 +252,8 @@ export function RunsPane(props: {
                 ]
                   .filter((c) => c !== '')
                   .join(' ')}
+                id={'implementation-' + t.taskId}
+                tabIndex={-1}
                 data-task={t.taskId}
                 aria-selected={t.taskId === props.selectedTask}
                 onClick={() => props.onSelectTask(t.taskId)}
@@ -253,6 +271,15 @@ export function RunsPane(props: {
                   {t.issueNumber !== undefined ? ` #${String(t.issueNumber)}` : ''}
                   {t.pullRequestNumber !== undefined ? ` PR#${String(t.pullRequestNumber)}` : ''}
                 </span>
+                {run.requirements && (
+                  <span class="run-task-actions">
+                    {run.requirements.coverage
+                      .filter((row) => row.links.some((l) => l.taskId === t.taskId))
+                      .map((row) => (
+                        <RequirementButton key={row.requirementId} id={row.requirementId} />
+                      ))}
+                  </span>
+                )}
                 {t.taskId === props.selectedTask && (t.canRetry === true || t.canStop === true) ? (
                   <span class="run-task-actions">
                     {t.canRetry === true ? (

@@ -1,3 +1,4 @@
+import { RequirementShortcuts, type RequirementSource } from './requirements';
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { AnsweredPendingIds, pendingByKind, pendingIdentity } from '../../provider/pendingByKind';
@@ -951,6 +952,21 @@ export function App(props: { bridge: Bridge }): JSX.Element {
 
   // Runsタブ（Issue #2150）
   const runsSnap = snapshot?.runs;
+  const [origin, setOrigin] = useState<{ runId: string; source: RequirementSource }>();
+  useEffect(() => {
+    if (tab !== 'runs' || origin?.runId !== selectedRun) setOrigin(undefined);
+  }, [tab, selectedRun, origin]);
+  const shortcuts = (session: McSession | McAntigravitySession): JSX.Element => (
+    <RequirementShortcuts
+      session={session}
+      runs={runsSnap?.runs ?? []}
+      onOpen={(runId, source) => {
+        setOrigin({ runId, source });
+        setSelectedRun(runId);
+        setTab('runs');
+      }}
+    />
+  );
   const orderedRuns = useMemo(() => orderRuns(runsSnap?.runs ?? []), [runsSnap]);
   const runIds = orderedRuns.map((r) => r.runId);
   const effectiveRun = orderedRuns.find((r) => r.runId === selectedRun) ?? orderedRuns[0];
@@ -1822,6 +1838,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         <RunsPane
           runs={runsSnap}
           selectedRun={effectiveRun?.runId}
+          source={origin && origin.runId === effectiveRun?.runId ? origin.source : undefined}
           onSelect={setSelectedRun}
           onOp={runAction}
           onParallel={runParallel}
@@ -2037,6 +2054,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                     {session.cwdLabel}
                   </span>
                   <SessionGitCounts session={session} />
+                  {shortcuts(session)}
                   {session.conversationKey && (
                     <PendingBadges
                       session={session}
@@ -2060,6 +2078,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                     <div class={viewMode === 'grid' ? 'grid' : undefined}>
                       {group.sessions.map((session) => (
                         <SessionRow
+                          requirements={shortcuts(session)}
                           key={session.key}
                           session={session}
                           pending={snapshot.pending}
@@ -2638,6 +2657,7 @@ function SessionGitCounts({ session }: { session: Pick<McSession, 'gitCounts'> }
 }
 
 function SessionRow(props: {
+  requirements: JSX.Element;
   pending: readonly McPendingItem[];
   onSelectPending: (item: McPendingItem) => void;
   session: McSession;
@@ -2712,6 +2732,7 @@ function SessionRow(props: {
           {session.lastOutput}
         </span>
       )}
+      {props.requirements}
       <SessionGitCounts key={session.cwdFull} session={session} />
       <span class="row-sub" title={session.cwdFull}>
         {session.cwdLabel}

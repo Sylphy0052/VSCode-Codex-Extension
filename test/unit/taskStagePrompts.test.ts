@@ -11,7 +11,7 @@ import { hashStagePrompts, stagePromptHashInput } from '../../src/orchestrator/r
  * 入力が通っていない（#2221の初回implementの文がこれで鍵に効かなかった）。
  */
 const EXPECTED_STAGE_PROMPT_HASH =
-  'e0a3caec0176a2a098c5843b8f5b6ae681f0e63aaacd92dc4af1116bec01193a';
+  'abdbbaaa1daa6e52029c28953e3e03272e4d2e5da10830c37113ea8cba10ebbc';
 
 describe('hashStagePrompts', () => {
   it('雛形のハッシュが期待値と一致する', () => {
@@ -23,6 +23,8 @@ describe('hashStagePrompts', () => {
   });
 
   it.each([
+    ['受入基準のIDと版', '- T0-R1 v1 criteria'],
+    ['要件別の結果報告', '報告のrequirementResultsに受入基準別の結果を入れる。'],
     ['初回のimplement', 'を入れたPRを作る。'],
     ['差し戻しのimplement', 'レビューで指摘が残ったため差し戻された。'],
     ['前回のレビューで残った指摘（implement）', '前回のレビューで残った指摘:'],

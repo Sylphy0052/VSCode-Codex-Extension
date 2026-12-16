@@ -1,3 +1,6 @@
+import { sameRequirement, type RequirementResult } from './taskRequirements';
+import { sanitizeForLog } from './sanitize';
+import { MAX_PLAN_CRITERIA } from './taskRunPlan';
 import type { McpToolDefinition } from './messaging';
 import { isValidIssueNumber } from './roadmapShared';
 import {
@@ -58,6 +61,29 @@ export const REPORT_STAGE_RESULT_DEFINITION: McpToolDefinition = {
       issueNumber: { type: 'integer', minimum: 1, description: 'issueCreate: 起票したIssueの番号' },
       pullRequestNumber: { type: 'integer', minimum: 1, description: 'implement: 作ったPRの番号' },
       pullRequestUrl: { type: 'string', description: 'implement: 作ったPRのURL' },
+      changeRef: {
+        type: 'string',
+        description: 'implement・reviewの要件別結果の対象commit（完全なSHA）',
+      },
+      requirementResults: {
+        type: 'array',
+        maxItems: MAX_PLAN_CRITERIA,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['requirementId', 'specRevision', 'result', 'evidence'],
+          properties: {
+            requirementId: { type: 'string' },
+            specRevision: { type: 'integer', minimum: 1 },
+            result: { type: 'string', enum: ['passed', 'failed', 'unsupported', 'unverified'] },
+            evidence: {
+              type: 'string',
+              maxLength: MAX_FINDING_LENGTH,
+              description: '操作と根拠。秘密値や会話本文は含めない',
+            },
+          },
+        },
+      },
       reviewSummary: {
         type: 'string',
         description: 'review: レビューの要約と場面の台帳（拡張機能が台帳を集計する）',
@@ -104,6 +130,36 @@ function readText(a: Record<string, unknown>, key: string, maxLength: number): s
 
 function isTaskStage(v: unknown): v is TaskStage {
   return typeof v === 'string' && (TASK_STAGES as readonly string[]).includes(v);
+}
+
+function readResults(raw: unknown): RequirementResult[] | undefined {
+  if (!Array.isArray(raw) || raw.length > MAX_PLAN_CRITERIA) return undefined;
+  const items: RequirementResult[] = [];
+  for (const value of raw) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const entry = value as Record<string, unknown>;
+    const { requirementId, specRevision, result } = entry;
+    const evidence = sanitizeForLog(
+      readText(entry, 'evidence', MAX_FINDING_LENGTH) ?? '',
+      MAX_FINDING_LENGTH,
+    ).trim();
+    if (
+      typeof requirementId !== 'string' ||
+      !/^(?:T[0-9]+-R[0-9]+|REQ:[A-Za-z0-9_-]{1,32})$/u.test(requirementId) ||
+      typeof specRevision !== 'number' ||
+      !Number.isSafeInteger(specRevision) ||
+      specRevision < 1 ||
+      (result !== 'passed' &&
+        result !== 'failed' &&
+        result !== 'unsupported' &&
+        result !== 'unverified') ||
+      !evidence ||
+      items.some((r) => sameRequirement(r, { requirementId, specRevision }))
+    )
+      return undefined;
+    items.push({ requirementId, specRevision, result, evidence });
+  }
+  return items;
 }
 
 function parseOutput(
@@ -245,5 +301,23 @@ export function parseStageReport(raw: unknown, bound: StageReportRef): ParseResu
   if (!parsed.ok) {
     return parsed;
   }
-  return { ok: true, report: { ref, outcome, summary, output: parsed.output } };
+  const { output } = parsed;
+  if (a.requirementResults !== undefined || a.changeRef !== undefined) {
+    const results = readResults(a.requirementResults);
+    if (
+      (output.stage !== 'implement' && output.stage !== 'review') ||
+      typeof a.changeRef !== 'string' ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(a.changeRef) ||
+      !results
+    ) {
+      return {
+        ok: false,
+        message:
+          'implement・reviewでchangeRef（完全なSHA）とrequirementResults（IDと版ごとに結果と根拠を1件）を指定する',
+      };
+    }
+    output.changeRef = a.changeRef;
+    output.requirementResults = results;
+  }
+  return { ok: true, report: { ref, outcome, summary, output } };
 }

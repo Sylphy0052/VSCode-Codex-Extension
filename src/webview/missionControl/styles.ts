@@ -161,7 +161,12 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .run-task.done { opacity: .55; }
 .run-task { cursor: pointer; border-left: 2px solid transparent; padding-left: 4px; }
 .run-task.selected { background: var(--vscode-list-inactiveSelectionBackground); border-left-color: var(--vscode-focusBorder); }
-.run-task-actions { grid-column: 1 / -1; display: flex; gap: 6px; }
+.requirements { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.requirements article { padding: 6px; border-left: 2px solid var(--vscode-panel-border); }
+.requirements article:focus { border-color: var(--vscode-focusBorder); background: var(--vscode-list-inactiveSelectionBackground); }
+.requirements .actions { margin-top: 4px; align-items: center; }
+.requirements summary { cursor: pointer; }
+.run-task-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .run-task .pill { margin-right: 4px; }
 .issue-box { width: min(640px, 94vw); }
 .history-box { width: min(720px, 94vw); display: grid; gap: 8px; }

@@ -1,3 +1,4 @@
+import { sharedRequirementProblem } from './taskRequirements';
 import { parseOptimizationSpec, type OptimizationSpec } from './optimizeSpec';
 import { stripControlCharsPreservingNewlines } from './sanitize';
 import { FINISHED_RUN_REFUSAL, type FinishedRunReplan } from './taskRunEndReview';
@@ -232,6 +233,8 @@ export function resolveTaskPlan(
     }
   }
   const tasks = withCarriedTasks(run, proposed);
+  const problem = sharedRequirementProblem(tasks);
+  if (problem !== undefined) return fail(problem);
   const keys = new Set(tasks.map((t) => t.id));
   if (keys.size !== tasks.length) {
     return fail('idが重複している');

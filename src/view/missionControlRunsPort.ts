@@ -1,3 +1,4 @@
+import { buildRequirementCoverage } from './missionControlRequirements';
 import * as vscode from 'vscode';
 import { readWorkflowsConfig } from '../config';
 import type { Logger } from '../log';
@@ -9,6 +10,7 @@ import type { TaskRunOrchestrator } from '../orchestrator/taskRunOrchestrator';
 import {
   MAX_TASK_RUN_PARALLEL,
   TASK_RUN_TITLE_MAX_LENGTH,
+  type TaskRun,
   type TaskRunEngine,
 } from '../orchestrator/taskRunState';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
@@ -18,6 +20,7 @@ import type {
   McIssueListing,
   McIssueStartRequest,
   McRoadmapOrder,
+  McRequirementCoverage,
   McRunOp,
   McRunTaskOp,
 } from '../webview/missionControl/protocol';
@@ -50,6 +53,8 @@ export interface McRunsPortDeps {
  */
 export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
   const { controller, view, log } = deps;
+  // 会話だけの更新で全runの履歴を走査し直さない。Controllerの状態は遷移ごとに置き換わる。
+  const requirements = new WeakMap<TaskRun, McRequirementCoverage>();
   const failure = (result: { ok: boolean; message: string }): string | undefined =>
     result.ok ? undefined : result.message;
 
@@ -216,13 +221,21 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
         }
       }
       const held = runs.map((r) => r.runId).filter((id) => controller.isReloadHoldUnsaved(id));
-      return buildMcRuns(
+      const snapshot = buildMcRuns(
         runs,
         details,
         currentWorkspaceFolders(),
         MAX_TASK_RUN_PARALLEL,
         new Set(held),
       );
+      for (const row of snapshot.runs) {
+        const run = controller.find(row.runId);
+        if (run && run.runId === row.runId && run.taskOrder.length) {
+          row.requirements = requirements.get(run) ?? buildRequirementCoverage(run);
+          requirements.set(run, row.requirements);
+        }
+      }
+      return snapshot;
     },
     onDidChange: (listener) => controller.onTransition(() => listener()),
     runOp,

@@ -14,6 +14,15 @@
  * 永続化は`taskRunStore.ts`が担う。`workspaceState`は素の`JSON`を通るため`Record`で持ち、
  * キーは`taskId`（`T1`、`T2`…）だけに限る（`__proto__`等の危険なキーが入らない）。
  */
+import {
+  requirementsOf,
+  sharedRevisions,
+  versionRequirements,
+  type Requirement,
+  type RequirementRef,
+  type RequirementReport,
+  type RequirementResult,
+} from './taskRequirements';
 import { digestLedger, type LedgerDigest } from '../secondOpinion/ledger';
 import type { OptimizeSummary } from './optimizeLedger';
 import type { OptimizeRequest } from './optimizeRequest';
@@ -85,6 +94,9 @@ export interface StageDecision {
 }
 
 export interface StageAttempt {
+  /** 実行中の再計画で、古い報告が新しい条件を満たさないようにする。 */
+  requirementRefs?: readonly RequirementRef[];
+  requirementReport?: RequirementReport;
   attemptId: string;
   kind: StageAttemptKind;
   /** ISO8601。 */
@@ -193,6 +205,8 @@ export interface OrchestratedTask {
   summary: string;
   /** 受入基準の案。外部由来のテキスト。 */
   acceptanceCriteria: readonly string[];
+  requirements?: readonly Requirement[];
+  requirementHistory?: readonly Requirement[];
   /** 依存するタスクの`taskId`。「実装とPR作成」だけに効く。 */
   dependsOn: readonly string[];
   /** 計画の時点で指定された既存のIssue番号。 */
@@ -949,16 +963,18 @@ export function proposeTaskPlan(
       );
     }
   }
+  const latest = sharedRevisions(run);
   const tasks: Record<string, OrchestratedTask> = {};
   for (const draft of drafts) {
     const existing = getTask(run, draft.taskId);
     // 未着手のタスクで既存Issueが変わったら、Issue工程を飛ばすかどうかから作り直す（未承認になる）
-    tasks[draft.taskId] =
+    const task =
       existing === undefined
         ? newTask(draft, newExecutionId(draft.taskId), at)
         : existing.existingIssueNumber !== draft.existingIssueNumber
           ? withHadOptimization(newTask(draft, existing.executionId, at), existing)
           : withDraftContent(run, existing, draft, at);
+    tasks[draft.taskId] = versionRequirements(task, existing, latest);
   }
   const next: TaskRun = {
     ...run,
@@ -1200,6 +1216,17 @@ export function startStageAttempt(
         ...closed.stages[stage].attempts,
         {
           attemptId: attempt.attemptId,
+          ...(stage === 'implement' || stage === 'review'
+            ? {
+                requirementRefs:
+                  attempt.kind === 'handoff'
+                    ? (record.attempts.at(-1)?.requirementRefs ?? [])
+                    : requirementsOf(task).map(({ requirementId, specRevision }) => ({
+                        requirementId,
+                        specRevision,
+                      })),
+              }
+            : {}),
           kind: attempt.kind,
           startedAt: at,
           endedAt: undefined,
@@ -1243,11 +1270,16 @@ export function recordAttemptSession(
 }
 
 /** 工程が残す成果。工程ごとに持つ値が違う。 */
+interface ChangeOutput {
+  changeRef?: string;
+  requirementResults?: readonly RequirementResult[];
+}
+
 export type StageOutput =
   | { stage: 'issuePlan'; issueDraft: { title: string; body: string } }
   | { stage: 'issueCreate'; issueNumber: number }
-  | { stage: 'implement'; pullRequest: { number: number; url: string } }
-  | { stage: 'review'; review: StageReviewResult }
+  | ({ stage: 'implement'; pullRequest: { number: number; url: string } } & ChangeOutput)
+  | ({ stage: 'review'; review: StageReviewResult } & ChangeOutput)
   | { stage: 'mergeCleanup'; handoffNote?: string };
 
 /**
@@ -1277,7 +1309,7 @@ export function completeStage(
     status: 'done',
     completedAt: at,
   });
-  const withOutput: OrchestratedTask =
+  let withOutput: OrchestratedTask =
     output.stage === 'issuePlan'
       ? { ...closed, issueDraft: output.issueDraft }
       : output.stage === 'issueCreate'
@@ -1289,6 +1321,22 @@ export function completeStage(
             : output.stage === 'mergeCleanup' && output.handoffNote !== undefined
               ? { ...closed, handoffNote: output.handoffNote.slice(0, MAX_HANDOFF_NOTE_LENGTH) }
               : closed;
+  if (
+    (output.stage === 'implement' || output.stage === 'review') &&
+    output.changeRef &&
+    withOutput.pullRequest
+  ) {
+    const report: RequirementReport = {
+      changeRef: output.changeRef,
+      pullRequestNumber: withOutput.pullRequest.number,
+      results: output.requirementResults ?? [],
+    };
+    withOutput = withStage(withOutput, ref.stage, {
+      attempts: closed.stages[ref.stage].attempts.map((a) =>
+        a.attemptId === ref.attemptId ? { ...a, requirementReport: report } : a,
+      ),
+    });
+  }
   const trimmed = summary?.trim() ?? '';
   const withSummary: OrchestratedTask =
     trimmed === ''
