@@ -42,6 +42,12 @@ describe('describeApproval', () => {
     expect(approval).toMatchObject({ kind: 'fileChange', itemId: 'f1' });
   });
 
+  it('コマンドの承認は待っている呼び出しを toolItemId に持ち、表示用の itemId は空のまま', () => {
+    const approval = describeApproval(4, APPROVAL_METHODS.command, { command: 'ls', itemId: 'c9' });
+    expect(approval?.toolItemId).toBe('c9');
+    expect(approval?.itemId).toBeUndefined();
+  });
+
   it('差分を項目から引けない要求では itemId を持たない', () => {
     expect(
       describeApproval(3, APPROVAL_METHODS.command, { command: 'ls' })?.itemId,

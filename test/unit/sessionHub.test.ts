@@ -1173,6 +1173,33 @@ describe('SessionHubRequestPort', () => {
     expect(turns.payload?.turns?.map((t) => t.id)).toEqual(['u-1', undefined, undefined]);
   });
 
+  it('直近のやり取りはツールの行の実行時間だけを形を確かめて読む（#2412）', async () => {
+    respondWith(target, (requestId) =>
+      JSON.stringify({
+        requestId,
+        ok: true,
+        payload: {
+          capturedAt: 1,
+          turns: [
+            { role: 'tool', text: 'a', truncated: false, timing: { state: 'done', activeMs: 7 } },
+            { role: 'tool', text: 'b', truncated: false, timing: { state: 'weird' } },
+            { role: 'user', text: 'c', truncated: false, timing: { state: 'done', activeMs: 1 } },
+          ],
+        },
+      }),
+    );
+    const turns = await makePort().request(target, {
+      kind: 'recentTurns',
+      provider: 'codex',
+      threadId: 't',
+    });
+    expect(turns.payload?.turns?.map((t) => t.timing)).toEqual([
+      { state: 'done', activeMs: 7 },
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('脇道の質問の応答は不正なstatusならpayloadごと捨てる', async () => {
     respondWith(target, (requestId) =>
       JSON.stringify({

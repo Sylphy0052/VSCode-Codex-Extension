@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatItem } from '../../src/appserver/chatState';
-import { readRecentTurns, readTurnPage } from '../../src/view/chatManagerBase';
+import { ToolTimeline } from '../../src/chat/toolTimeline';
+import { readRecentTurns, readTurnPage, toolTimingOf } from '../../src/view/chatManagerBase';
 
 /**
  * 統括ページのカードへ出す直近のやり取り（Issue #1260）。
@@ -143,5 +144,44 @@ describe('readTurnPage（Issue #2157）', () => {
     expect(turns[1]?.title).toBe('$ npm test');
     expect(turns[1]?.text).toHaveLength(2_000);
     expect(turns[1]?.truncated).toBe(true);
+  });
+});
+
+describe('readTurnPage の実行時間（#2412）', () => {
+  it('ツールの行に記録の時間を付け、記録の無い行・発言には付けない', () => {
+    const timeline = new ToolTimeline();
+    const running = { ...item('commandExecution', 'npm test', 'c1'), status: 'inProgress' };
+    timeline.observe({ items: [], approvals: [], prompts: [] }, 0);
+    timeline.observe({ items: [running], approvals: [], prompts: [] }, 0);
+    timeline.observe(
+      {
+        items: [running],
+        approvals: [{ requestId: 1, itemId: undefined, toolItemId: 'c1' }],
+        prompts: [],
+      },
+      2000,
+    );
+    timeline.observe({ items: [running], approvals: [], prompts: [] }, 5000);
+    const done = { ...running, status: 'completed' };
+    timeline.observe({ items: [done], approvals: [], prompts: [] }, 10_000);
+    const items = [item('userMessage', '質問'), done, item('commandExecution', 'ls', 'c2')];
+    const { turns } = readTurnPage({ items }, 10, undefined, (i) =>
+      toolTimingOf(timeline, i, 10_000),
+    );
+    expect(turns[0]?.timing).toBeUndefined();
+    expect(turns[1]?.timing).toMatchObject({ state: 'done', activeMs: 7000, waitingMs: 3000 });
+    expect(turns[2]?.timing).toBeUndefined();
+  });
+
+  it('実行中の行は計測中', () => {
+    const timeline = new ToolTimeline();
+    const running = { ...item('commandExecution', 'sleep', 'c1'), status: 'running' };
+    timeline.observe({ items: [], approvals: [], prompts: [] }, 0);
+    timeline.observe({ items: [running], approvals: [], prompts: [] }, 1000);
+    const { turns } = readTurnPage({ items: [running] }, 10, undefined, (i) =>
+      toolTimingOf(timeline, i, 3000),
+    );
+    expect(turns[0]?.timing?.state).toBe('running');
+    expect(turns[0]?.timing?.activeMs).toBeUndefined();
   });
 });

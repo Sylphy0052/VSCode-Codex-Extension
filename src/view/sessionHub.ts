@@ -4,6 +4,7 @@ import { mkdir, readFile, readdir, rename, rmdir, stat, unlink, writeFile } from
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ApprovalDecision } from '../appserver/approvals';
+import { parseToolTiming, type ToolTiming } from '../chat/toolIntervals';
 import type { Logger } from '../log';
 import { isSessionProvider } from '../orchestrator/sessionBridge';
 import { stripControlChars } from '../orchestrator/sanitize';
@@ -1106,6 +1107,8 @@ export interface SessionRecentTurn {
    * 表示テキストや位置では、取り寄せてから選ぶまでに会話が進むと別の発言を指すため。
    */
   id?: string | undefined;
+  /** `tool` / `diff`の実行時間と承認・回答待ち（#2412）。計測していない項目には無い。 */
+  timing?: ToolTiming | undefined;
 }
 
 /** 発言のidの長さの上限。ClaudeのメッセージidはUUIDで、これより十分短い（Issue #2160）。 */
@@ -1825,6 +1828,8 @@ function parseRecentTurns(raw: readonly unknown[]): SessionRecentTurn[] {
       title: typeof v.title === 'string' ? cap(v.title, MAX_REPLY_TITLE_CHARS) : undefined,
       // 巻き戻しの起点に使う発言のid（Issue #2160）。受信側が会話と突き合わせるので形だけ見る
       id: v.role === 'user' ? parseTurnId(v.id) : undefined,
+      // 実行時間（#2412）。別の版が書いた値も信用せず、形の合うものだけ通す
+      timing: v.role === 'tool' || v.role === 'diff' ? parseToolTiming(v.timing) : undefined,
     });
   }
   return turns;
