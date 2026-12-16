@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/log';
 import { readMissionControlStallMs } from '../../src/view/missionControlLauncher';
+import { TemplateStore } from '../../src/view/missionControlTemplates';
 import { MissionControlViewManager } from '../../src/view/missionControlView';
 import type { McSnapshot } from '../../src/webview/missionControl/protocol';
 import { __mock, commands, env, Uri, type FakeWebviewPanel } from '../mocks/vscode';
@@ -385,6 +386,92 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     const { view: plain, panel: plainPanel } = open(() => snapshot(0));
     plainPanel.webview.simulateMessage({ type: 'usageHistory', seq: 3 });
     expect(plainPanel.webview.sent.at(-1)).toMatchObject({ type: 'reply', seq: 3, ok: false });
+    plain.dispose();
+  });
+
+  it('定型文: 画面の会話のrepoKeyだけをプロジェクト用に使い、版の競合は保存済みの方を返す（Issue #2415）', async () => {
+    const data = new Map<string, unknown>();
+    const memento = {
+      get: (k: string): unknown => data.get(k),
+      update: (k: string, v: unknown): Promise<void> => {
+        data.set(k, v);
+        return Promise.resolve();
+      },
+    };
+    const base = snapshot(0);
+    const read = (): McSnapshot => ({
+      ...base,
+      sessions: [
+        {
+          windowId: base.windowId,
+          provider: 'claude',
+          threadId: 't1',
+          repoKey: 'r',
+        } as McSnapshot['sessions'][number],
+      ],
+    });
+    const port = { templates: new TemplateStore(memento, () => 1) };
+    const view = new MissionControlViewManager(
+      read,
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      port as never,
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const replyOf = (seq: number): unknown =>
+      panel.webview.sent.find((m) => {
+        const r = m as { type?: string; seq?: number };
+        return r.type === 'reply' && r.seq === seq;
+      });
+    panel.webview.simulateMessage({ type: 'ready' });
+    const template = { title: 'a', body: '/x\n', scope: 'project' };
+    panel.webview.simulateMessage({ type: 'templateSave', seq: 1, repoKey: 'r', template });
+    await vi.waitFor(() =>
+      expect(replyOf(1)).toMatchObject({
+        ok: true,
+        templateRepo: 'r',
+        templates: [{ title: 'a', scope: 'project', revision: 1 }],
+      }),
+    );
+    // 画面に無いrepoKeyは使えない（個人用だけになる）
+    panel.webview.simulateMessage({ type: 'templateSave', seq: 2, repoKey: 'other', template });
+    await vi.waitFor(() => expect(replyOf(2)).toMatchObject({ ok: false }));
+    panel.webview.simulateMessage({ type: 'templates', seq: 3, repoKey: 'other' });
+    await vi.waitFor(() =>
+      expect(replyOf(3)).toMatchObject({
+        ok: true,
+        templateRepo: null,
+        templates: [],
+      }),
+    );
+    // 古い版での保存は、保存済みの方と一覧を添えて断る
+    const reply = replyOf(1) as { templates: { id: string }[] };
+    const id = reply.templates[0]?.id;
+    for (const seq of [4, 5]) {
+      panel.webview.simulateMessage({
+        type: 'templateSave',
+        seq,
+        repoKey: 'r',
+        template: { ...template, id, revision: 1, body: String(seq) },
+      });
+      await vi.waitFor(() => expect(replyOf(seq)).toBeDefined());
+    }
+    expect(replyOf(5)).toMatchObject({
+      ok: false,
+      templateConflict: { id, revision: 2, body: '4' },
+      templateRepo: 'r',
+    });
+    view.dispose();
+    // 保存先を渡していない画面では断る
+    const { view: plain, panel: plainPanel } = open(() => snapshot(0));
+    plainPanel.webview.simulateMessage({ type: 'templates', seq: 6, repoKey: 'r' });
+    await vi.waitFor(() =>
+      expect(plainPanel.webview.sent.at(-1)).toMatchObject({ type: 'reply', seq: 6, ok: false }),
+    );
     plain.dispose();
   });
 

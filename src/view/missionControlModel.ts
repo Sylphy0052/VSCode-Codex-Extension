@@ -14,6 +14,7 @@ import type {
   McSnapshot,
 } from '../webview/missionControl/protocol';
 import type { RunningTurnEntry } from './missionControlResume';
+import { UNKNOWN_REPO_KEY } from './missionControlTemplates';
 import type { PendingItem } from './pendingItem';
 import type { SharedSession } from './sessionHub';
 
@@ -37,7 +38,7 @@ export type McRepoResolver = (cwd: string | undefined) => McRepoInfo;
 /** 返事待ちを強調するまでの既定（`agent.missionControl.replyWaitMinutes`の既定30分。Issue #2171）。 */
 const DEFAULT_REPLY_WAIT_MS = 30 * 60_000;
 
-const UNKNOWN_REPO: McRepoInfo = { key: '(unknown)', label: '(不明)', full: '(不明)' };
+const UNKNOWN_REPO: McRepoInfo = { key: UNKNOWN_REPO_KEY, label: '(不明)', full: '(不明)' };
 
 /** `createRepoResolver`が覚えるcwdの件数の上限。 */
 export const REPO_CACHE_MAX_ENTRIES = 256;
