@@ -21,7 +21,7 @@ import { readAutoApprovalReview } from './autoApprovalReview';
 // （design.md §16.24）の整形を使う。`vscode` にも `src/orchestrator` の状態にも依存しない
 // 純粋な関数のため、この層から呼んでも依存の向きは壊れない。
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
-import type { PendingPrompt } from './prompts';
+import { describeAsyncQuestion, isAsyncPrompt, asyncPromptId, type PendingPrompt } from './prompts';
 
 /**
  * Claude CodeのEditツールが渡す置換前後の生の文字列（issue #310）。
@@ -1972,6 +1972,7 @@ export function applyEvent(
       const items = upsertItem(state.items, withTurn);
       return {
         ...state,
+        prompts: applyAsyncQuestionPrompts(state.prompts, item, rec(params['item'])?.['questions']),
         // turn/started を取り逃しても中断できるよう、item側の値でも補う
         turnId: turnId === '' ? state.turnId : turnId,
         items,
@@ -2284,6 +2285,30 @@ export function routeSend(state: ChatState): SendRoute {
     return 'queue';
   }
   return state.turnId === undefined ? 'queue' : 'steer';
+}
+
+/**
+ * 非同期の質問（Issue #2533）を問い合わせへ出し入れする。
+ *
+ * 質問が確定したら出し、利用者の発言が届いたら外す（答えが別の指示に変わったため）。
+ * ターンの終了では外さない。ターンの後に答えるのが通常の流れのため。
+ */
+function applyAsyncQuestionPrompts(
+  prompts: PendingPrompt[],
+  item: ChatItem,
+  questions: unknown,
+): PendingPrompt[] {
+  if (item.kind === 'userMessage') {
+    return prompts.some(isAsyncPrompt) ? prompts.filter((p) => !isAsyncPrompt(p)) : prompts;
+  }
+  if (item.codexMessageKind !== 'asyncQuestion') {
+    return prompts;
+  }
+  if (prompts.some((p) => p.requestId === asyncPromptId(item.id))) {
+    return prompts;
+  }
+  const prompt = describeAsyncQuestion(item.id, questions);
+  return prompt === undefined ? prompts : [...prompts, prompt];
 }
 
 /** 待ち行列の項目へ振るidの連番。 */

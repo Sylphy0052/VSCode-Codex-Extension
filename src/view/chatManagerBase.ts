@@ -2534,6 +2534,15 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /** 名前を変える（Issue #2160）。値は確かめ済み。変えられなかったときは理由の文を返す。 */
+  /** 非同期の質問への回答を利用者入力として送る（Issue #2533）。Codexだけが実装する。 */
+  protected answerAsyncPrompt(
+    _entry: TPanel,
+    _requestId: number | string,
+    _submission: PromptSubmission,
+  ): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+
   protected abstract renameEntry(entry: TPanel, name: string): Promise<string | undefined>;
 
   /** 会話全体を分岐して新しいタブで開く（Issue #2160）。 */
@@ -2676,7 +2685,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (blocked !== undefined) {
       return { ok: false, error: blocked };
     }
-    answer.call(entry.session, prompt.requestId, submission);
+    if (prompt.asyncItemId !== undefined) {
+      // 非同期の質問（Issue #2533）。答えは利用者入力として送るため、設定を持つ側へ任せる。
+      // 問い合わせの取り外しと差し戻しは送信より前に同期で済む。送信に失敗すると問い合わせが戻る
+      this.answerAsyncPrompt(entry, prompt.requestId, submission).catch(() => undefined);
+    } else {
+      answer.call(entry.session, prompt.requestId, submission);
+    }
     // 差し戻されたら問い合わせは残り、欄ごとの理由が付く
     const after = findPrompt();
     if (after !== undefined) {

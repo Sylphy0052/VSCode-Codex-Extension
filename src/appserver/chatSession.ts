@@ -48,8 +48,10 @@ import {
 import type { AppServerConnectionPort, ServerRequest } from './connection';
 import { readTurnPolicy, turnPolicyFor, type TurnPolicy } from './planMode';
 import {
+  buildAsyncAnswerText,
   buildPromptResponse,
   describePrompt,
+  isAsyncPrompt,
   validatePromptSubmission,
   type PendingPrompt,
   type PromptSubmission,
@@ -1110,6 +1112,11 @@ export class ChatSession {
   answerPrompt(requestId: number | string, submission: PromptSubmission): void {
     const waiting = this.waitingPrompts.get(requestId);
     if (waiting === undefined) {
+      // 非同期の質問は応答の返し先が無い。拒否・取り消しだけここで外す（答えは`answerAsyncPrompt`）
+      const asyncPrompt = this.findAsyncPrompt(requestId);
+      if (asyncPrompt !== undefined && submission.action !== 'submit') {
+        this.update(removePrompt(this.state, requestId));
+      }
       return;
     }
     const errors = validatePromptSubmission(waiting.prompt, submission);
@@ -1124,6 +1131,57 @@ export class ChatSession {
     // 伏せ字の項目があるため、答えの中身はログに出さない
     this.log.info(`問い合わせに回答: ${waiting.prompt.kind} → ${submission.action}`);
     this.update(removePrompt(this.state, requestId));
+  }
+
+  /** 非同期の質問の問い合わせ（Issue #2533）。無ければ`undefined`。 */
+  findAsyncPrompt(requestId: number | string): PendingPrompt | undefined {
+    return this.state.prompts.find((p) => p.requestId === requestId && isAsyncPrompt(p));
+  }
+
+  /**
+   * 非同期の質問（Issue #2533）への回答を、普通の利用者入力として送る。
+   *
+   * この質問にはサーバー要求が無く、答え専用の窓口も無い。応答中なら`turn/steer`、
+   * それ以外は`turn/start`（`routeSend`）。非同期の質問でなければ`false`を返し何もしない。
+   * 検証で止めたときは理由を問い合わせへ載せ、送らず`true`を返す。
+   */
+  async answerAsyncPrompt(
+    requestId: number | string,
+    submission: PromptSubmission,
+    config: CodexConfig,
+  ): Promise<boolean> {
+    const prompt = this.findAsyncPrompt(requestId);
+    if (prompt === undefined) {
+      return false;
+    }
+    if (submission.action !== 'submit') {
+      this.update(removePrompt(this.state, requestId));
+      return true;
+    }
+    const errors = validatePromptSubmission(prompt, submission);
+    if (Object.keys(errors).length > 0) {
+      this.update(setPromptErrors(this.state, requestId, errors));
+      return true;
+    }
+    const text = buildAsyncAnswerText(prompt, submission);
+    const route = routeSend(this.state);
+    // 送る前に外す。二重送信を防ぎ、送れなければ戻す
+    this.update(removePrompt(this.state, requestId));
+    try {
+      if (route === 'queue') {
+        this.update(enqueue(this.state, text, [], undefined));
+      } else if (route === 'steer') {
+        await this.steer(text);
+      } else {
+        await this.send(text, config);
+      }
+    } catch (e) {
+      if (this.findAsyncPrompt(requestId) === undefined) {
+        this.update(addPrompt(this.state, prompt));
+      }
+      throw e instanceof Error ? e : new Error(message(e));
+    }
+    return true;
   }
 
   /**
