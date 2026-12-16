@@ -5,12 +5,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { readFile, rename, writeFile, unlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { makeServer, proof, webAddress } from './server.js';
+import { createListener, makeServer, proof, webAddress } from './server.js';
 
 // OSの排他listenで所有者を決める。ポートの使用だけでは別サービスと区別できない。
 export function attach({ port, storage, control, openBrowser, warn, manual = false }) {
@@ -141,8 +142,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       }
     }
     if (disposed) return;
-    const candidate = key ?? randomBytes(32).toString('hex');
-    const next = makeServer({ port, storage, key: candidate, control });
+    const next = createListener();
     try {
       await new Promise((resolve, reject) => {
         next.once('error', reject);
@@ -172,41 +172,46 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       next.close();
       return;
     }
-    // 公開が終わるまでdisposeから切り離し、後続の所有者と鍵の書き込みを競合させない。
-    const first = !key;
-    const temp = ticket + '.' + randomBytes(8).toString('hex');
+    // 待ち受けを確保する間に別の配信元が起動・終了していても、公開済みの鍵を引き継ぐ。
     try {
-      await writeFile(temp, candidate, { flag: 'wx', mode: 0o600 });
-      if (disposed) {
-        await unlink(temp);
-        next.close();
-        next.closeAllConnections();
-        return;
-      }
-      await rename(temp, ticket);
-      if (!disposed) registerMember(candidate);
+      if (!key) joinGeneration();
+      const first = !key;
+      const candidate = key ?? randomBytes(32).toString('hex');
+      makeServer({ port, storage, key: candidate, control }, next);
+      if (first) publish(candidate);
       server = next;
+      if (first) return reveal(key);
+      return key;
     } catch (error) {
-      await unlink(temp).catch(() => {});
       next.close();
       next.closeAllConnections();
       throw error;
     }
-    if (disposed) {
-      stop();
-      return;
+  }
+
+  // 64文字の鍵の公開から起動要求までの間に、終了処理を挟まない。
+  function publish(candidate) {
+    const temp = ticket + '.' + randomBytes(8).toString('hex');
+    writeFileSync(temp, candidate, { flag: 'wx', mode: 0o600 });
+    try {
+      registerMember(candidate);
+      renameSync(temp, ticket);
+    } catch (error) {
+      leave();
+      key = undefined;
+      unlinkSync(temp);
+      throw error;
     }
-    if (first) showRequested = true;
-    return key;
   }
 
   async function reveal(value) {
-    if (
-      !disposed &&
-      !(await Promise.resolve()
-        .then(() => openBrowser(webAddress(port, value).href))
-        .catch(() => false))
-    )
+    if (disposed) return;
+    try {
+      if (await openBrowser(webAddress(port, value).href)) return;
+    } catch {
+      // 起動関数の例外も、VS Codeが開けなかった場合と同じ手順で案内する。
+    }
+    if (!disposed)
       warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');
   }
 

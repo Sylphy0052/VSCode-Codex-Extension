@@ -37,7 +37,11 @@ export function webAddress(port, key) {
   return new URL('http://' + name + ':' + port);
 }
 
-export function makeServer({ port, storage, control, key }) {
+export function createListener() {
+  return createServer({ requestTimeout: 10000 });
+}
+
+export function makeServer({ port, storage, control, key }, listener = createListener()) {
   const instance = randomBytes(16).toString('hex');
   const used = new Map();
   const pairing = key && createPairing(storage, port, (text) => proof(key, text));
@@ -61,7 +65,7 @@ export function makeServer({ port, storage, control, key }) {
   }
   const { host, origin } = webAddress(port, key);
   const loopback = webAddress(port).host;
-  return createServer({ requestTimeout: 10000 }, async (req, res) => {
+  return listener.on('request', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
       'Content-Security-Policy',
