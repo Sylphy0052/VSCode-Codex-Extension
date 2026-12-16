@@ -330,6 +330,7 @@ export class WorkspaceCheckpoints {
   /** 次の観測で走査を始める位置。未完了の操作のうち最も前の位置か、前回の末尾。 */
   private scanFrom = 0;
   private primed = false;
+  private lastBusy = false;
 
   constructor(
     private readonly store: CheckpointStore = sharedCheckpointStore,
@@ -349,20 +350,31 @@ export class WorkspaceCheckpoints {
       this.lastCwd = cwd;
     }
     if (items === this.lastItems) return [];
-    // 項目が減ったとき（消去・差し替え）は位置が当てにならないので頭から見直す
-    const shrunk = this.lastItems !== undefined && items.length < this.lastItems.length;
+    const previousFirstId = this.lastItems?.[0]?.id;
+    if (previousFirstId !== undefined && items[0]?.id !== previousFirstId) {
+      // 先頭が変わり、前の先頭も見当たらない: 別の会話へ差し替わった（同じ作業ディレクトリでのスレッド切替など）
+      if (!items.some((i) => i.id === previousFirstId)) this.reset();
+    }
+    // 項目が減ったか先頭が変わったとき（消去・差し替え・前への追加）は位置が当てにならないので頭から見直す
+    const moved =
+      this.lastItems !== undefined &&
+      (items.length < this.lastItems.length ||
+        (previousFirstId !== undefined && items[0]?.id !== previousFirstId));
     this.lastItems = items;
+    // 直前の観測まで応答中で、項目が末尾に増えただけなら、ターン終了と同じ更新で現れた編集も今回のターンのものとして扱う
+    const busy = source.busy || (this.lastBusy && !moved);
+    this.lastBusy = source.busy;
     this.store.sweep(now);
     const errors: string[] = [];
     let nextScan = items.length;
-    const start = shrunk ? 0 : Math.min(this.scanFrom, items.length);
+    const start = moved ? 0 : Math.min(this.scanFrom, items.length);
     for (let index = start; index < items.length; index++) {
       const item = items[index] as ChatItem;
       if (item.kind !== 'fileChange' || item.id === '' || this.skipped.has(item.id)) continue;
       const record = this.operations.get(item.id);
       if (record?.after !== undefined) continue;
       const running = isRunningStatus(item.status);
-      if (!this.primed || (!record && !running && !source.busy)) {
+      if (!this.primed || (!record && !running && !busy)) {
         this.skip(item.id);
         continue;
       }
@@ -421,7 +433,9 @@ export class WorkspaceCheckpoints {
     }
     const phaseRecord = previous ?? { checkpointId, at: now, saved: new Map(), bytes: 0 };
     const known = record.paths.size - added.length;
-    const targets = phase === 'after' ? [...record.paths] : added;
+    // 操作前と2回目以降の操作後は足した分だけを読む。初回の操作後は全パスを読み直す
+    const incremental = phase === 'before' || previous !== undefined;
+    const targets = incremental ? added : [...record.paths];
     const excluded: ExcludedPath[] = [];
     const exclude = (shown: string, reason: ExcludeReason): void => {
       record.excluded.set(shown, reason);
@@ -430,8 +444,8 @@ export class WorkspaceCheckpoints {
     const bodies: Buffer[] = [];
     const bodyPaths: string[] = [];
     targets.forEach(([shown, raw], index) => {
-      // 操作前は足した分だけを読むので、既に知っているパスの数を足して上限と比べる
-      if ((phase === 'before' ? known + index : index) >= MAX_FILES_PER_OPERATION) {
+      // 足した分だけを読むときは、既に知っているパスの数を足して上限と比べる
+      if ((incremental ? known + index : index) >= MAX_FILES_PER_OPERATION) {
         exclude(shown, 'unreadable');
         return;
       }
@@ -496,6 +510,7 @@ export class WorkspaceCheckpoints {
     this.lastItems = undefined;
     this.scanFrom = 0;
     this.primed = false;
+    this.lastBusy = false;
   }
 
   private viewOf(record: OperationRecord, now: number): CheckpointView {

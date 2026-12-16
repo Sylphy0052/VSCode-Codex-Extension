@@ -252,7 +252,8 @@ describe('WorkspaceCheckpoints', () => {
 describe('WorkspaceCheckpoints（レビュー指摘への備え）', () => {
   it('ターンの外で初めて見た終了済みの編集は履歴として記録しない', () => {
     write('a.txt', 'v1');
-    const c = primed();
+    const c = new WorkspaceCheckpoints(store);
+    c.observe(cwd, { items: [], busy: false }, 0);
     c.observe(cwd, { items: [edit('h1', 'completed', ['a.txt'])], busy: false }, 1);
     expect(c.viewFor('h1', 2)).toBeUndefined();
     expect(store.usage.blobs).toBe(0);
@@ -336,6 +337,107 @@ describe('WorkspaceCheckpoints（レビュー指摘への備え）', () => {
       return;
     }
     expect(readForCheckpoint(cwd, 'pipe')).toEqual({ kind: 'excluded', reason: 'unreadable' });
+  });
+});
+
+describe('WorkspaceCheckpoints（2巡目の指摘への備え）', () => {
+  it('完了した操作を飛ばしても、手前で未完了の操作と後から足した操作を記録する', () => {
+    write('a.txt', 'v1');
+    const c = primed();
+    c.observe(
+      cwd,
+      { items: [edit('e1', 'running', ['a.txt']), edit('e2', 'running', ['a.txt'])], busy: true },
+      1,
+    );
+    const step2 = [edit('e1', 'completed', ['a.txt']), edit('e2', 'running', ['a.txt'])];
+    c.observe(cwd, { items: step2, busy: true }, 2);
+    c.observe(cwd, { items: [...step2, edit('e3', 'running', ['a.txt'])], busy: true }, 3);
+    c.observe(
+      cwd,
+      {
+        items: [
+          edit('e1', 'completed', ['a.txt']),
+          edit('e2', 'completed', ['a.txt']),
+          edit('e3', 'completed', ['a.txt']),
+        ],
+        busy: true,
+      },
+      4,
+    );
+    expect(c.viewFor('e1', 5)?.afterAt).toBe(2);
+    expect(c.viewFor('e2', 5)?.afterAt).toBe(4);
+    expect(c.viewFor('e3', 5)).toMatchObject({ beforeAt: 3, afterAt: 4 });
+  });
+
+  it('項目が減ったら頭から見直し、差し替わった位置の新しい操作を記録する', () => {
+    write('a.txt', 'v1');
+    const c = primed();
+    const three = ['e1', 'e2', 'e3'].map((id) => edit(id, 'completed', ['a.txt']));
+    c.observe(cwd, { items: three, busy: true }, 1);
+    c.observe(
+      cwd,
+      { items: [edit('e1', 'completed', ['a.txt']), edit('e5', 'running', ['a.txt'])], busy: true },
+      2,
+    );
+    expect(c.viewFor('e5', 3)?.beforeAt).toBe(2);
+  });
+
+  it('同じ作業ディレクトリで別の会話へ差し替わったら、記録を作り直し履歴として扱う', () => {
+    write('a.txt', 'v1');
+    const c = primed();
+    c.observe(cwd, { items: [edit('e1', 'running', ['a.txt'])], busy: true }, 1);
+    const other = [edit('x1', 'completed', ['a.txt']), edit('x2', 'completed', ['a.txt'])];
+    c.observe(cwd, { items: other, busy: false }, 2);
+    expect(c.viewFor('e1', 3)).toBeUndefined();
+    expect(c.viewFor('x1', 3)).toBeUndefined();
+    expect(c.viewFor('x2', 3)).toBeUndefined();
+  });
+
+  it('ターン終了と同じ更新で初めて現れた編集は、操作前の無い復元点として示す', () => {
+    write('a.txt', 'v1');
+    const c = primed();
+    c.observe(cwd, { items: [edit('e1', 'completed', ['a.txt'])], busy: false }, 1);
+    expect(c.viewFor('e1', 2)).toMatchObject({ complete: false, incomplete: 'noBefore' });
+  });
+
+  it('操作前を足す間に前回分が外れていたら、期限切れとして示す', () => {
+    const small = new CheckpointStore({ maxBytes: 10, ttlMs: 60_000 });
+    const c = new WorkspaceCheckpoints(small);
+    write('a.txt', '123456');
+    write('b.txt', 'abcdef');
+    write('c.txt', 'b');
+    c.snapshotChange(cwd, 'e1', ['a.txt'], 'before', 0);
+    c.snapshotChange(cwd, 'e2', ['b.txt'], 'before', 1);
+    const result = c.snapshotChange(cwd, 'e1', ['c.txt'], 'before', 2);
+    expect(result.complete).toBe(false);
+    write('a.txt', 'changed');
+    c.snapshotChange(cwd, 'e1', [], 'after', 3);
+    expect(c.viewFor('e1', 4)?.incomplete).toBe('expired');
+  });
+
+  it('操作後を2回呼んでも読み直すのは足したパスだけ', () => {
+    write('a.txt', 'v1');
+    write('b.txt', 'w1');
+    const c = primed();
+    c.snapshotChange(cwd, 'e1', ['a.txt'], 'before', 1);
+    write('a.txt', 'v2');
+    const first = c.snapshotChange(cwd, 'e1', ['a.txt'], 'after', 2);
+    write('a.txt', 'v3');
+    const second = c.snapshotChange(cwd, 'e1', ['b.txt'], 'after', 3);
+    // a.txtは読み直さないので、1回目の操作後の内容のまま
+    expect(second.hashes.find((h) => h.path === 'a.txt')).toEqual(first.hashes[0]);
+    expect(second.hashes.map((h) => h.path)).toEqual(['a.txt', 'b.txt']);
+    expect(c.viewFor('e1', 4)?.files.map((f) => f.path)).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('ハードリンクと「:」を含む名前は読まずに除外する', () => {
+    write('a.txt', 'v1');
+    fs.linkSync(path.join(cwd, 'a.txt'), path.join(cwd, 'b.txt'));
+    expect(readForCheckpoint(cwd, 'a.txt')).toEqual({ kind: 'excluded', reason: 'link' });
+    expect(readForCheckpoint(cwd, 'a.txt:stream')).toEqual({
+      kind: 'excluded',
+      reason: 'unreadable',
+    });
   });
 });
 
