@@ -124,7 +124,7 @@ export interface StageAttempt {
 export interface StageAttemptFailure {
   /** 止めた理由。タスクの`failure`と同じ文。外部由来の文を含みうる。 */
   reason: string;
-  /** ISO8601。 */
+  /** 失敗で止めた時刻（ISO8601）。 */
   at: string;
   /** 止めた時点で会話の最後にあった項目のid。取れなければ`undefined`。 */
   callId: string | undefined;
@@ -177,6 +177,9 @@ export const MAX_HANDOFF_NOTE_LENGTH = 1000;
  * - resuming: 再開を受け付けた。並列枠と資源の保留が空くのを待っている
  */
 export type TaskStagePausePhase = 'requested' | 'paused' | 'resuming';
+
+/** `failure`が無いまま失敗で止めたときに、実行回の記録へ入れる定型文（Issue #2413）。 */
+export const NO_FAILURE_REASON = '理由の記録がありません';
 
 /**
  * 工程を再読み込みが原因で止めた印（Issue #2225）。
@@ -1150,7 +1153,11 @@ export function checkStageReport(
   return { ok: true, task };
 }
 
-/** 現在の実行回を閉じる。実行回が無ければそのまま返す。 */
+/**
+ * 現在の実行回を閉じる。実行回が無ければそのまま返す。
+ * 実行回が始まる前（`currentAttemptId`が無い）の失敗は実行回に記録せず、タスクの`failure`だけに
+ * 残る（戻る会話が無いため。Issue #2413）。
+ */
 function endCurrentAttempt(
   task: OrchestratedTask,
   at: string,
@@ -1504,6 +1511,10 @@ export function recordTaskWorktree(
  *
  * 既に止まっている工程はそのまま返す。人が止めた直後に古いセッションから遅れて届いた失敗で
  * `stopped`を上書きしないため。止めた状態から動かすのは`resetStageForRetry`だけにする。
+ *
+ * `opts.callId`は止めた時点で会話の最後にあった項目のid（Issue #2413）。拡張の再読み込み後や
+ * 人の停止など、会話の項目を持たない経路では渡さない（`undefined`）。
+ * `failed`/`needsAction`は`failure`が無くても実行回に失敗を記録する（理由は定型文）。
  */
 export function haltStage(
   run: TaskRun,
@@ -1511,9 +1522,7 @@ export function haltStage(
   attention: Extract<TaskAttention, 'needsAction' | 'failed' | 'stopped' | 'awaitingUser'>,
   failure: string | undefined,
   now: Date,
-  cause?: TaskHaltCause,
-  /** 止めた時点で会話の最後にあった項目のid（Issue #2413）。 */
-  callId?: string,
+  opts?: { cause?: TaskHaltCause | undefined; callId?: string | undefined },
 ): TaskRun {
   const task = getTask(run, taskId);
   const stage = task === undefined ? undefined : currentStage(task);
@@ -1523,8 +1532,8 @@ export function haltStage(
   const at = now.toISOString();
   // 人の停止・利用者待ちは失敗ではないので、実行回の失敗の記録に残さない（Issue #2413）
   const attemptFailure =
-    failure !== undefined && (attention === 'failed' || attention === 'needsAction')
-      ? { reason: failure, at, callId }
+    attention === 'failed' || attention === 'needsAction'
+      ? { reason: failure ?? NO_FAILURE_REASON, at, callId: opts?.callId }
       : undefined;
   return withTask(run, {
     ...withStage(endCurrentAttempt(task, at, attemptFailure), stage, {
@@ -1533,7 +1542,7 @@ export function haltStage(
     }),
     attention,
     failure,
-    haltCause: cause,
+    haltCause: opts?.cause,
     updatedAt: at,
   });
 }

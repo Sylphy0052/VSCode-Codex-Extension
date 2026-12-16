@@ -1227,6 +1227,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             },
           },
           target,
+          (message) => log.warn(`[task run] ${message}`),
         ),
       supersededSessions,
       globalStorageDir: context.globalStorageUri.fsPath,

@@ -1865,6 +1865,24 @@ describe('TaskStageRunner 引き継ぎ', () => {
     expect(await reportDone(t)).toMatchObject({ isError: false });
   });
 
+  it('引き継ぎの後に失敗したら、前の会話の項目idを失敗の呼び出しに付けない（Issue #2413）', async () => {
+    const t = await started();
+    t.session(0).emitState(true, ['item-1', 'item-2']);
+    expect(await delegateOf(t)(HANDOFF)).toBe(true);
+    const outcome = await callTool(t, REPORT_STAGE_RESULT_TOOL, {
+      ...refArgs(t),
+      outcome: 'failed',
+      summary: '引き継ぎ後に失敗した',
+    });
+    expect(outcome).toMatchObject({ isError: false });
+    await flush();
+    const attempts = t.task().stages.issuePlan.attempts;
+    expect(attempts[1]?.failure).toMatchObject({
+      reason: expect.stringContaining('引き継ぎ後に失敗した') as unknown,
+      callId: undefined,
+    });
+  });
+
   describe('前の世代のセッションを工程の終わりに閉じる（Issue #2183）', () => {
     it('報告で工程が終わると、今のセッションと一緒に前の世代もすべて閉じる', async () => {
       const t = await started();

@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import { buildRequirementCoverage } from './missionControlRequirements';
 import * as vscode from 'vscode';
 import { readWorkflowsConfig } from '../config';
@@ -61,7 +62,7 @@ export interface McRunsPortDeps {
    * 工程の会話を開く（Issue #2413）。開いていれば前面へ出し、閉じていれば履歴から開く。指示は
    * 送らない。開けなければ理由の文。渡さなければ失敗した会話を開く操作を出さない。
    */
-  openConversation?(target: FailedConversationTarget): Promise<string | undefined>;
+  openFailedConversation?(target: FailedConversationTarget): Promise<string | undefined>;
 }
 
 /** 失敗した実行回の会話（Issue #2413）。 */
@@ -118,9 +119,9 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
     return op === 'stop' ? view.stopTaskStage(runId, taskId) : view.retryTaskStage(runId, taskId);
   };
 
-  const openConversation = deps.openConversation;
+  const openFailedConversation = deps.openFailedConversation;
   const openFailure =
-    openConversation === undefined
+    openFailedConversation === undefined
       ? undefined
       : async (
           runId: string,
@@ -138,12 +139,21 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
           }
           const task = getTask(run, taskId);
           const label = `${taskId} ${STAGE_LABELS[stage]} ${String(attempt)}回目`;
-          const error = await openConversation({
+          // worktreeが消えていたらrunのワークスペースで開く
+          const worktree = task?.worktreePath;
+          const cwd =
+            worktree !== undefined && fs.existsSync(worktree) ? worktree : run.workspaceRoot;
+          const error = await openFailedConversation({
             provider: located.provider,
             sessionId: located.sessionRef,
             title: label,
-            cwd: task?.worktreePath ?? run.workspaceRoot,
-          }).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+            cwd,
+          }).catch((e: unknown) => {
+            log.warn(
+              `Mission Control: ${runId}の${label}の会話を開けませんでした: ${e instanceof Error ? e.message : String(e)}`,
+            );
+            return '会話を開けませんでした';
+          });
           if (error === undefined) {
             log.info(
               `Mission Control: ${runId}の${label}の失敗した会話を開きました（${located.provider} ${located.sessionRef}）`,

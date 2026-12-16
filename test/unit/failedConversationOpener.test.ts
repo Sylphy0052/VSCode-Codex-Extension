@@ -56,12 +56,40 @@ describe('openFailedConversation (Issue #2413)', () => {
     const busy = host({
       openThread: vi.fn(() => Promise.reject(new Error('共通画面で購読中の会話です'))),
     });
-    expect(await openFailedConversation({ claude: busy, codex }, target)).toBe(
-      '会話を開けませんでした: 共通画面で購読中の会話です',
+    const log = vi.fn();
+    expect(await openFailedConversation({ claude: busy, codex }, target, log)).toBe(
+      '会話を開けませんでした',
     );
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('共通画面で購読中の会話です'));
     const broken = host({ resolveRecord: vi.fn(() => Promise.reject(new Error('EACCES'))) });
     expect(await openFailedConversation({ claude: broken, codex }, target)).toBe(
-      '会話の記録を確かめられませんでした: EACCES',
+      '会話の記録を確かめられませんでした',
     );
+  });
+
+  it('does not leak the exception message to the caller when revealSession throws', async () => {
+    const claude = host({
+      revealSession: vi.fn(() => {
+        throw new Error('/home/x/内部パス');
+      }),
+    });
+    const log = vi.fn();
+    const result = await openFailedConversation({ claude, codex: host() }, target, log);
+    expect(result).toBe('会話を開けませんでした');
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('/home/x/内部パス'));
+    expect(claude.openThread).not.toHaveBeenCalled();
+  });
+
+  it('refuses a malformed session id without opening anything', async () => {
+    const claude = host();
+    for (const sessionId of ['', 'a b', '../x', 'x\ny', 'a'.repeat(201)]) {
+      const result = await openFailedConversation(
+        { claude, codex: host() },
+        { ...target, sessionId },
+      );
+      expect(result).toBe('会話のidの形式が正しくないため開きません');
+    }
+    expect(claude.revealSession).not.toHaveBeenCalled();
+    expect(claude.openThread).not.toHaveBeenCalled();
   });
 });

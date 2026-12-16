@@ -173,7 +173,7 @@ export interface TaskRunKanbanFailedAttempt {
   attempt: number;
   /** 無害化して1行にした失敗の理由（外部由来のテキストを含みうる）。 */
   reason: string;
-  /** ISO8601。 */
+  /** 失敗で止めた時刻（ISO8601）。 */
   at: string;
   /** 失敗した時点の会話の最後の項目のid。無害化済み。 */
   callId: string | undefined;

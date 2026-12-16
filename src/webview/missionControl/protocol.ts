@@ -391,7 +391,7 @@ export interface McRunFailure {
   attempt: number;
   /** 無害化済みの失敗の理由。 */
   reason: string;
-  /** ISO8601。 */
+  /** 失敗で止めた時刻（ISO8601）。 */
   at: string;
   /** 失敗した時点の会話の最後の項目のid。 */
   callId?: string | undefined;

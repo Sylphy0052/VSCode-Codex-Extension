@@ -807,7 +807,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
       defaultMaxParallel: readTaskRunMaxParallelPerFolder,
       ...(deps.openFailedConversation === undefined
         ? {}
-        : { openConversation: deps.openFailedConversation }),
+        : { openFailedConversation: deps.openFailedConversation }),
     });
   }
 

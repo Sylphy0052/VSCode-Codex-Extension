@@ -53,15 +53,9 @@ describe('buildMcRuns（保留中のrun。Issue #2235）', () => {
 describe('失敗した実行回（Issue #2413）', () => {
   it('失敗した実行回を工程と1始まりの番号で載せ、理由は1行にする', () => {
     const base = makeRun([runningTask('T1', 'implement', 's1')]);
-    const halted = haltStage(
-      base,
-      'T1',
-      'failed',
-      'テストが落ちた\n偽の行',
-      FIXTURE_NOW,
-      undefined,
-      'item-9',
-    );
+    const halted = haltStage(base, 'T1', 'failed', 'テストが落ちた\n偽の行', FIXTURE_NOW, {
+      callId: 'item-9',
+    });
     expect(build(halted, [])?.tasks[0]?.failures).toEqual([
       {
         stage: 'implement',

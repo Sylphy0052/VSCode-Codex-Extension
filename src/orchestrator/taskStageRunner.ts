@@ -557,7 +557,7 @@ export class TaskStageRunner {
     const reflexEnabled = this.stageReflexEnabled(runId, taskId);
     const callId = this.live.get(liveKey(runId, taskId))?.lastItemId;
     const next = await this.mutate(runId, (r) => {
-      const halted = haltStage(r, taskId, attention, failure, this.now(), undefined, callId);
+      const halted = haltStage(r, taskId, attention, failure, this.now(), { callId });
       return halted === r
         ? r
         : openStageGate(
@@ -601,7 +601,7 @@ export class TaskStageRunner {
         'stopped',
         RELOAD_HALT_REASON,
         this.now(),
-        'reload',
+        { cause: 'reload' },
       );
     });
   }

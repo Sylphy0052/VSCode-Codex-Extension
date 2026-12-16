@@ -1,3 +1,10 @@
+/**
+ * 失敗した工程から、その失敗を起こした呼び出し（実行回の会話）へ戻る（Issue #2413）。
+ *
+ * 実行回ごとに残した失敗の記録（`StageAttempt.failure`）だけを読む。会話の本文や秘密値は
+ * 索引へ複製しない。会話を開くかどうか・開けるかどうかは呼び出し側（拡張ホスト）が決める。
+ */
+
 import {
   getTask,
   TASK_STAGES,
@@ -8,17 +15,13 @@ import {
   type TaskStage,
 } from './taskRunState';
 
-/**
- * 失敗した工程から、その失敗を起こした呼び出し（実行回の会話）へ戻る（Issue #2413）。
- *
- * 実行回ごとに残した失敗の記録（`StageAttempt.failure`）だけを読む。会話の本文や秘密値は
- * 索引へ複製しない。会話を開くかどうか・開けるかどうかは呼び出し側（拡張ホスト）が決める。
- */
-
 /** 失敗で終えた実行回1件。 */
 export interface FailedAttempt {
   stage: TaskStage;
-  /** 同じ工程の中での実行回の番号（1始まり。引き継ぎで替わったセッションも1回と数える）。 */
+  /**
+   * 同じ工程の中での実行回の番号（1始まり。`attempts`の並び順）。引き継ぎで会話が替わった場合も、
+   * 替わった後の会話を別の1回として数える。
+   */
   attempt: number;
   attemptId: string;
   /** 実行回を担った会話のid。開く前に失敗したら`undefined`。 */
@@ -52,6 +55,7 @@ export type LocateFailureResult =
       provider: TaskRunEngine;
       sessionRef: string;
       callId: string | undefined;
+      /** 中身は保存済みの失敗の記録。名前はIssue #2413の成果物名（`errorRef`）に合わせた。 */
       errorRef: StageAttemptFailure;
     }
   | {
