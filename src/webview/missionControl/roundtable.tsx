@@ -8,7 +8,15 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
-import type { RoundtableRecord } from '../../roundtable/roundtable';
+import {
+  PARTICIPANTS_MAX,
+  PARTICIPANTS_MIN,
+  ROTATE,
+  ROUND_LIMIT_MAX,
+  SEND_LIMIT_DEFAULT,
+  SEND_LIMIT_MAX,
+  type RoundtableRecord,
+} from '../../roundtable/types';
 import type { McRoundtableRequest } from './protocol';
 
 type Provider = McRoundtableRequest['participants'][number]['provider'];
@@ -21,14 +29,6 @@ interface Row {
   share: Share;
   model: string;
 }
-
-/** roundtable.tsの定数と同じ値。webviewのbundleへ進行部を入れないため写す。 */
-const ROTATE = 'rotate';
-const PARTICIPANTS_MIN = 2;
-const PARTICIPANTS_MAX = 6;
-const ROUND_LIMIT_MAX = 5;
-const SEND_LIMIT_MAX = 60;
-const DEFAULT_SEND_LIMIT = 12;
 
 const PROVIDER_LABELS: Record<Provider, string> = {
   claude: 'Claude Code',
@@ -80,7 +80,7 @@ export function RoundtableDialog(props: { bridge: Bridge; onClose: () => void })
   const [rows, setRows] = useState<Row[]>(() => [newRow('claude'), newRow('codex')]);
   const [chair, setChair] = useState(ROTATE);
   const [roundLimit, setRoundLimit] = useState(2);
-  const [sendLimit, setSendLimit] = useState(DEFAULT_SEND_LIMIT);
+  const [sendLimit, setSendLimit] = useState(SEND_LIMIT_DEFAULT);
   const [record, setRecord] = useState<RoundtableRecord | undefined>(undefined);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -275,7 +275,7 @@ export function RoundtableDialog(props: { bridge: Bridge; onClose: () => void })
               value={sendLimit}
               disabled={running}
               onInput={(e) =>
-                setSendLimit(clamp(e.currentTarget.value, SEND_LIMIT_MAX, DEFAULT_SEND_LIMIT))
+                setSendLimit(clamp(e.currentTarget.value, SEND_LIMIT_MAX, SEND_LIMIT_DEFAULT))
               }
             />
           </label>

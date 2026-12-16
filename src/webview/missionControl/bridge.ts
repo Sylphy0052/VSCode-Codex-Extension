@@ -3,7 +3,7 @@ import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
-import type { RoundtableRecord } from '../../roundtable/roundtable';
+import type { RoundtableRecord } from '../../roundtable/types';
 import type {
   McApprovalDetail,
   McAttachment,

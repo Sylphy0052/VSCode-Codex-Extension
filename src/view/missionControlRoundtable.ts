@@ -68,8 +68,20 @@ export class RoundtableSession {
     return true;
   }
 
+  /** 画面を閉じたら止めて、同意のmodalを待つ間の議論も含めて手放す。 */
   dispose(): void {
-    this.controller?.abort();
+    const controller = this.controller;
+    controller?.abort();
+    if (controller) this.release(controller);
+  }
+
+  /** 画面への通知の失敗で、議論の後片付けを止めない。 */
+  private post(notice: RoundtableNotice): void {
+    try {
+      this.notify(notice);
+    } catch {
+      // 画面が閉じた後などは届けられない。記録は次の通知か、議論の終了で捨てる。
+    }
   }
 
   private release(controller: AbortController): void {
@@ -88,11 +100,11 @@ export class RoundtableSession {
     try {
       const record = await runRoundtable(request, this.deps.createPort(settings), {
         signal: controller.signal,
-        onUpdate: (update) => this.notify({ discussionId, record: update }),
+        onUpdate: (update) => this.post({ discussionId, record: update }),
       });
-      this.notify({ discussionId, record });
+      this.post({ discussionId, record });
     } catch {
-      this.notify({ discussionId, error: '議論が途中で失敗しました。' });
+      this.post({ discussionId, error: '議論が途中で失敗しました。' });
     } finally {
       this.release(controller);
     }

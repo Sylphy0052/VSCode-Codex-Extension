@@ -175,3 +175,54 @@ describe('consentDetail', () => {
     expect(detail).toContain('120秒');
   });
 });
+
+describe('askAntigravity の後片付け', () => {
+  it('cancelが投げても時間切れとして返し、閉じる', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeAcp({ prompt: () => new Promise(() => {}) });
+      fake.acp.cancel.mockImplementation(() => {
+        throw new Error('stdin closed');
+      });
+      const pending = askAntigravity('問い', '/w', 1000, new AbortController().signal, fake.deps);
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(pending).resolves.toEqual({ ok: false, reason: 'timeout' });
+      expect(fake.acp.dispose).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('作業フォルダーが無ければ起動しない', async () => {
+    const create = vi.fn();
+    const result = await askAntigravity('問い', '', 1000, new AbortController().signal, {
+      executable: () => '/bin/agy',
+      create,
+    });
+    expect(result).toEqual({ ok: false, reason: 'failed' });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('会話を作る前の通知は応答に混ぜない', async () => {
+    const fake = fakeAcp({
+      prompt: async (events) => {
+        events.update(chunk('理由'));
+        return { stopReason: 'end_turn' };
+      },
+    });
+    const original = fake.deps.create!;
+    fake.deps.create = (f, c, e) => {
+      const acp = original(f, c, e);
+      e.update(chunk('前の会話の本文', ''));
+      return acp;
+    };
+    const result = await askAntigravity(
+      '問い',
+      '/w',
+      1000,
+      new AbortController().signal,
+      fake.deps,
+    );
+    expect(result).toEqual({ ok: true, text: '理由' });
+  });
+});

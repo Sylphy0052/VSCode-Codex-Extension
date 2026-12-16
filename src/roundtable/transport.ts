@@ -10,7 +10,11 @@ import { runHeadlessPromptDetailed, type HeadlessCliDeps } from '../loop/headles
 import { Acp, executable as antigravityExecutable, record, str } from '../antigravity/acp';
 import {
   plannedSends,
+  SEND_LIMIT_DEFAULT,
   SEND_LIMIT_MAX,
+  TIMEOUT_DEFAULT_SECONDS,
+  TIMEOUT_MAX_SECONDS,
+  TIMEOUT_MIN_SECONDS,
   type AskResult,
   type Participant,
   type RoundtablePort,
@@ -22,20 +26,18 @@ export interface RoundtableSettings {
   timeoutMs: number;
 }
 
-const TIMEOUT_MIN_SECONDS = 10;
-const TIMEOUT_MAX_SECONDS = 600;
-
 /** 設定を読む。範囲外は既定値に倒す（議論を始められなくしない）。 */
 export function readRoundtableSettings(): RoundtableSettings {
   const config = vscode.workspace.getConfiguration('agent.roundtable');
-  const limit = config.get<number>('sendLimit', 12);
-  const seconds = config.get<number>('timeoutSeconds', 120);
+  const limit = config.get<number>('sendLimit', SEND_LIMIT_DEFAULT);
+  const seconds = config.get<number>('timeoutSeconds', TIMEOUT_DEFAULT_SECONDS);
   return {
-    sendLimit: Number.isInteger(limit) && limit >= 1 && limit <= SEND_LIMIT_MAX ? limit : 12,
+    sendLimit:
+      Number.isInteger(limit) && limit >= 1 && limit <= SEND_LIMIT_MAX ? limit : SEND_LIMIT_DEFAULT,
     timeoutMs:
       (Number.isInteger(seconds) && seconds >= TIMEOUT_MIN_SECONDS && seconds <= TIMEOUT_MAX_SECONDS
         ? seconds
-        : 120) * 1000,
+        : TIMEOUT_DEFAULT_SECONDS) * 1000,
   };
 }
 
@@ -95,6 +97,8 @@ export async function askAntigravity(
   deps: AntigravityDeps = {},
 ): Promise<AskResult> {
   if (signal.aborted) return { ok: false, reason: 'cancelled' };
+  // 作業フォルダーが無いと、CLIが拡張ホストのカレントディレクトリで動いてしまう。
+  if (!cwd) return { ok: false, reason: 'failed' };
   let text = '';
   let sessionId = '';
   let acp: AcpLike;
@@ -102,7 +106,8 @@ export async function askAntigravity(
     const file = (deps.executable ?? antigravityExecutable)();
     acp = (deps.create ?? ((f, c, e) => new Acp(f, c, e)))(file, cwd, {
       update: (params) => {
-        if (sessionId && params.sessionId !== sessionId) return;
+        // 会話を作る前の通知は、この問いの応答ではない。
+        if (!sessionId || params.sessionId !== sessionId) return;
         const update = record(params.update);
         const content = record(update.content);
         if (update.sessionUpdate === 'agent_message_chunk' && content.type === 'text')
@@ -117,15 +122,18 @@ export async function askAntigravity(
   }
   let stop: (result: AskResult) => void = () => {};
   const stopped = new Promise<AskResult>((resolve) => (stop = resolve));
-  const onAbort = () => {
-    if (sessionId) acp.cancel(sessionId);
-    stop({ ok: false, reason: 'cancelled' });
+  // 先に結果を決めてから止める。子プロセスが既に終わっていてcancelが投げても、議論は止まらない。
+  const halt = (reason: 'cancelled' | 'timeout') => {
+    stop({ ok: false, reason });
+    try {
+      if (sessionId) acp.cancel(sessionId);
+    } catch {
+      // 後片付けのdisposeで子プロセスごと止める。
+    }
   };
+  const onAbort = () => halt('cancelled');
   signal.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => {
-    if (sessionId) acp.cancel(sessionId);
-    stop({ ok: false, reason: 'timeout' });
-  }, timeoutMs);
+  const timer = setTimeout(() => halt('timeout'), timeoutMs);
   const run = async (): Promise<AskResult> => {
     await acp.initialize();
     const created = await acp.request('session/new', { cwd, mcpServers: [] });

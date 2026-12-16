@@ -49,10 +49,13 @@ describe('RoundtableSession（Issue #2418）', () => {
     expect(session.running).toBe(false);
   });
 
-  it('設定の送信回数の上限を超える要求は拒否する', async () => {
-    const { session } = setup({ readSettings: () => ({ sendLimit: 3, timeoutMs: 1000 }) });
+  it('設定の送信回数の上限を超える要求は、設定の上限で進める', async () => {
+    const { session, notices } = setup({ readSettings: () => ({ sendLimit: 3, timeoutMs: 1000 }) });
     const result = await session.start(request());
-    expect(result).toMatchObject({ ok: false });
+    expect(result).toEqual({ ok: true });
+    await settled();
+    const last = notices.at(-1);
+    expect(last && 'record' in last && last.record.sends.limit).toBe(3);
   });
 
   it('同意されなければ何も送らない', async () => {
@@ -112,6 +115,36 @@ describe('RoundtableSession（Issue #2418）', () => {
       },
     });
     expect((await session.start(request())).ok).toBe(false);
+    expect(session.running).toBe(false);
+  });
+
+  it('同意を待つ間に画面を閉じたら、次の議論を始められる', async () => {
+    let answer!: (agreed: boolean) => void;
+    const confirm = vi
+      .fn<RoundtableDeps['confirm']>()
+      .mockImplementationOnce(() => new Promise((r) => (answer = r)))
+      .mockResolvedValue(true);
+    const { session } = setup({ confirm });
+    const first = session.start(request('rt-1'));
+    await settled();
+    session.dispose();
+    expect(session.running).toBe(false);
+    answer(true);
+    await expect(first).resolves.toMatchObject({ ok: false });
+    await expect(session.start(request('rt-2'))).resolves.toEqual({ ok: true });
+  });
+
+  it('画面への通知が失敗しても、議論を閉じて手放す', async () => {
+    const deps: RoundtableDeps = {
+      readSettings: () => ({ sendLimit: 12, timeoutMs: 1000 }),
+      confirm: async () => true,
+      createPort: () => ({ ask: async () => ({ ok: true, text: '立場: 提案' }) }),
+    };
+    const session = new RoundtableSession(deps, () => {
+      throw new Error('panel disposed');
+    });
+    await expect(session.start(request())).resolves.toEqual({ ok: true });
+    await settled();
     expect(session.running).toBe(false);
   });
 });

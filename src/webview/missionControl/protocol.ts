@@ -20,7 +20,7 @@ import type { ToolTiming } from '../../chat/toolIntervals';
 import type { CheckpointView } from '../../chat/checkpointView';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
 import type { ConversationIdentity } from '../../provider/conversationIdentity';
-import type { RoundtableRecord } from '../../roundtable/roundtable';
+import type { RoundtableRecord } from '../../roundtable/types';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 
 export interface McProviderHealth {
@@ -1112,7 +1112,7 @@ export type McConversationAction =
       text?: string;
     };
 
-/** 議論の開始要求（Issue #2418）。形は`src/roundtable/roundtable.ts`のRoundtableRequestと同じ。 */
+/** 議論の開始要求（Issue #2418）。形は`src/roundtable/types.ts`のRoundtableRequestと同じ。 */
 export interface McRoundtableRequest {
   discussionId: string;
   topic: string;

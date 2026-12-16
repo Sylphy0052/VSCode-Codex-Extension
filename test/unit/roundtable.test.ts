@@ -208,6 +208,17 @@ describe('parseRoundtableRequest', () => {
     expect(typeof parseRoundtableRequest({ ...raw, ...patch })).toBe('string');
   });
   it('送信回数の上限を設定値で絞る', () => {
-    expect(typeof parseRoundtableRequest({ ...raw, sendLimit: 8 }, 6)).toBe('string');
+    expect(parseRoundtableRequest({ ...raw, sendLimit: 8 }, 6)).toMatchObject({ sendLimit: 6 });
+    expect(typeof parseRoundtableRequest({ ...raw, sendLimit: 61 }, 6)).toBe('string');
+  });
+  it('オプションのように読めるモデル名を拒む', () => {
+    const p0 = { ...participants[0], model: '--model' };
+    expect(typeof parseRoundtableRequest({ ...raw, participants: [p0, participants[1]] })).toBe(
+      'string',
+    );
+    const p1 = { ...participants[0], model: 'gpt-5.1' };
+    expect(parseRoundtableRequest({ ...raw, participants: [p1, participants[1]] })).toMatchObject({
+      participants: [{ model: 'gpt-5.1' }, {}],
+    });
   });
 });
