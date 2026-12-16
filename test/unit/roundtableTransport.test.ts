@@ -174,6 +174,23 @@ describe('consentDetail', () => {
     expect(detail).toContain('最大4回');
     expect(detail).toContain('120秒');
   });
+
+  it('表示名が製品名と同じなら、かっこ内の製品名を省く', () => {
+    const request: RoundtableRequest = {
+      discussionId: 'd',
+      topic: 't',
+      participants: [
+        { id: 'c', provider: 'claude', label: 'Claude Code', share: 'summary' },
+        { id: 'x', provider: 'codex', label: 'Codex', share: 'summary', model: 'gpt-5' },
+      ],
+      chair: 'rotate',
+      roundLimit: 2,
+      sendLimit: 4,
+    };
+    const lines = consentDetail(request, { sendLimit: 12, timeoutMs: 120_000 }).split('\n');
+    expect(lines).toContain('・Claude Code');
+    expect(lines).toContain('・Codex（gpt-5）');
+  });
 });
 
 describe('askAntigravity の後片付け', () => {
