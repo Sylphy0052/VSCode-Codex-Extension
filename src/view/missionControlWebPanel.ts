@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { checkWebMessage } from './missionControlWebPolicy';
 
 /**
  * ブラウザー版Mission Control（Issue #2517）の1タブ分のパネル。
@@ -28,7 +29,10 @@ export class WebMissionControlPanel implements vscode.WebviewPanel {
   readonly onDidDispose = this.disposeEmitter.event;
   readonly onDidChangeViewState = this.viewStateEmitter.event;
 
-  constructor(viewType: string, send: (message: unknown) => boolean) {
+  constructor(
+    viewType: string,
+    private readonly send: (message: unknown) => boolean,
+  ) {
     this.viewType = viewType;
     this.webview = {
       html: '',
@@ -36,13 +40,22 @@ export class WebMissionControlPanel implements vscode.WebviewPanel {
       cspSource: "'self'",
       asWebviewUri: (uri) => uri,
       onDidReceiveMessage: this.messageEmitter.event,
-      postMessage: (message: unknown) => Promise.resolve(!this.disposed && send(message)),
+      postMessage: (message: unknown) => Promise.resolve(!this.disposed && this.send(message)),
     };
   }
 
-  /** ブラウザーから届いたメッセージを、webviewから届いたものとして渡す。 */
+  /**
+   * ブラウザーから届いたメッセージを、webviewから届いたものとして渡す。許可表
+   * （`missionControlWebPolicy.ts`）に無い操作はManagerへ渡さず、拒否の応答だけ返す。
+   */
   receive(message: unknown): void {
-    if (!this.disposed) this.messageEmitter.fire(message);
+    if (this.disposed) return;
+    const check = checkWebMessage(message);
+    if (check.allowed) {
+      this.messageEmitter.fire(message);
+    } else if (check.reply) {
+      this.send(check.reply);
+    }
   }
 
   reveal(): void {

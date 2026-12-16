@@ -1,0 +1,141 @@
+import type { McControlAction, McWebviewMessage } from '../webview/missionControl/protocol';
+
+/**
+ * ブラウザー版Mission Control（Issue #2517）から届くメッセージの許可表。
+ *
+ * ブラウザーのタブはVS Codeの外にあり、同じPCのほかのプログラムからも届きうる。そこで
+ * `McWebviewMessage`の種類（type）と、会話への操作（controlのaction）の2段で絞る。
+ * 表に無い種類は拒否する。`satisfies`で全種を列挙させ、protocol.tsに種類が増えたら型エラーで
+ * ここの見直しを求める。
+ */
+
+type Verdict = 'allow' | 'deny';
+
+const TYPE_POLICY = {
+  // 読み取り
+  ready: 'allow',
+  refreshSnapshot: 'allow',
+  watch: 'allow',
+  conversation: 'allow',
+  launchOptions: 'allow',
+  previewPreset: 'allow',
+  history: 'allow',
+  handoffLedger: 'allow',
+  workUnits: 'allow',
+  workCalendar: 'allow',
+  todos: 'allow',
+  documentLinks: 'allow',
+  artifacts: 'allow',
+  providerHealth: 'allow',
+  usageHistory: 'allow',
+  issueList: 'allow',
+  // 起動・保存
+  control: 'allow',
+  launch: 'allow',
+  openSession: 'allow',
+  historyOpen: 'allow',
+  runStart: 'allow',
+  runOp: 'allow',
+  runParallel: 'allow',
+  issueStart: 'allow',
+  todoSave: 'allow',
+  todoDone: 'allow',
+  saveFilter: 'allow',
+  deleteFilter: 'allow',
+  setPref: 'allow',
+  reviewAck: 'allow',
+  // 切れた会話の再開は、今の動きのまま配信担当のウィンドウでタブを開く
+  resume: 'allow',
+  resumeDismiss: 'allow',
+  // 中身で分ける（下のcheck参照）
+  lifecycle: 'allow',
+  runTaskOp: 'allow',
+  // VS Codeの画面・ダイアログに頼る操作
+  runCommand: 'deny',
+  reloadWindow: 'deny',
+  pickFolder: 'deny',
+  pickAttachments: 'deny',
+  openDiff: 'deny',
+  handoffOpen: 'deny',
+  copyRef: 'deny',
+  // 削除
+  todoDelete: 'deny',
+  // Gitの変更（P2で決め直す）
+  gitChange: 'deny',
+} as const satisfies Record<McWebviewMessage['type'], Verdict>;
+
+const ACTION_POLICY = {
+  open: 'allow',
+  interrupt: 'allow',
+  pauseLoop: 'allow',
+  resumeLoop: 'allow',
+  approvalDetail: 'allow',
+  recentTurns: 'allow',
+  send: 'allow',
+  approvalDecision: 'allow',
+  answerQuestion: 'allow',
+  answerPrompt: 'allow',
+  answerTaskRunQuestion: 'allow',
+  handoffDetail: 'allow',
+  handoffDecision: 'allow',
+  sideQuestion: 'allow',
+  sideQuestionResult: 'allow',
+  sendWithAttachments: 'allow',
+  fileCandidates: 'allow',
+  commandCandidates: 'allow',
+  queuedMessages: 'allow',
+  cancelQueued: 'allow',
+  sessionSettings: 'allow',
+  // 承認レベルだけ下のcheckで拒否する
+  changeSetting: 'allow',
+  rename: 'allow',
+  fork: 'allow',
+  pin: 'allow',
+  unpin: 'allow',
+  handoff: 'allow',
+  rewindPreview: 'allow',
+  markRead: 'allow',
+  clear: 'deny',
+  rewind: 'deny',
+} as const satisfies Record<McControlAction['action'] | 'markRead', Verdict>;
+
+export const WEB_DENIED_MESSAGE = 'この操作はブラウザーからは使えません。VS Codeで操作してください';
+
+function lookup<T extends Record<string, Verdict>>(table: T, key: unknown): Verdict {
+  return (typeof key === 'string' && Object.hasOwn(table, key) && table[key]) || 'deny';
+}
+
+function isAllowed(m: Record<string, unknown>): boolean {
+  if (lookup(TYPE_POLICY, m.type) === 'deny') return false;
+  switch (m.type) {
+    case 'lifecycle':
+      return m.op === 'close' || m.op === 'archive';
+    case 'runTaskOp':
+      // 停止は拡張ホストがVS Codeに確認を出すので、ブラウザーからは受けない
+      return m.op === 'retry';
+    case 'control':
+      if (lookup(ACTION_POLICY, m.action) === 'deny') return false;
+      return !(m.action === 'changeSetting' && m.setting === 'approvalLevel');
+    default:
+      return true;
+  }
+}
+
+export type WebMessageCheck =
+  | { allowed: true }
+  /** `reply`は待っている画面へ返す拒否の応答。要求の番号が無ければ返さない。 */
+  | { allowed: false; reply: Record<string, unknown> | undefined };
+
+/** ブラウザーから届いた1件を許可表で判定する。 */
+export function checkWebMessage(message: unknown): WebMessageCheck {
+  if (typeof message !== 'object' || message === null) return { allowed: false, reply: undefined };
+  const m = message as Record<string, unknown>;
+  if (isAllowed(m)) return { allowed: true };
+  if (typeof m.seq !== 'number') return { allowed: false, reply: undefined };
+  // 会話への操作は`controlResult`、それ以外は共通の`reply`で応答を待っている
+  const type = m.type === 'control' ? 'controlResult' : 'reply';
+  return {
+    allowed: false,
+    reply: { type, seq: m.seq, ok: false, error: WEB_DENIED_MESSAGE },
+  };
+}

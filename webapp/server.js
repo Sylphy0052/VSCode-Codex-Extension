@@ -18,8 +18,11 @@ for (const [route, name, type] of [
   files.set(route, { type, url: new URL('./public/' + name, import.meta.url) });
 }
 
-// MCの画面からの送信は、添付画像（1枚5MB、src/provider/attachments.ts）をbase64で含む。
+// MCの画面からの送信のうち、画像付きの送信（control/sendWithAttachments）だけは添付画像
+// （1枚5MB、src/provider/attachments.ts）をbase64で含むので8MBまで受ける。ほかは64KB。
 const MC_POST_LIMIT = 8 * 1024 * 1024;
+const MC_POST_SMALL_LIMIT = 65536;
+const withAttachments = (data) => data?.type === 'control' && data.action === 'sendWithAttachments';
 // 受信のストリームが黙って切れたことに気付くため、間隔を空けて空行を送る。
 const MC_KEEPALIVE_MS = 25000;
 const MC_CSP = [
@@ -224,12 +227,17 @@ export function makeServer(
         req.headers['content-type'] === 'application/json'
       ) {
         let data;
+        let size;
         try {
           const content = await body(req, MC_POST_LIMIT);
           if (!authenticated(req, content, secret)) return res.writeHead(401).end();
+          size = Buffer.byteLength(content);
           data = JSON.parse(content);
         } catch {
           return json({ error: '操作の形式かサイズを確認してください' }, 400);
+        }
+        if (size > MC_POST_SMALL_LIMIT && !withAttachments(data)) {
+          return json({ error: '操作の形式かサイズを確認してください' }, 413);
         }
         const stream = streams.get(req.headers['x-mission-client']);
         if (!stream) return json({ error: '画面を読み直してください' }, 409);
