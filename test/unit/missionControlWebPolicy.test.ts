@@ -16,6 +16,9 @@ describe('checkWebMessage', () => {
       expectedRevision: 0,
       request: { op: 'list' },
     },
+    { type: 'documentLinks', seq: 1, request: { op: 'refresh', snapshot: 's' } },
+    { type: 'artifacts', seq: 1, request: { op: 'list' } },
+    { type: 'artifacts', seq: 1, request: { op: 'reload', editorRef: 'e' } },
     { type: 'control', seq: 1, action: 'send', text: 'hi' },
     { type: 'control', seq: 1, action: 'answerQuestion', pendingRequestId: 'p', answers: {} },
     { type: 'control', seq: 1, action: 'changeSetting', setting: 'model', value: 'x' },
@@ -46,6 +49,10 @@ describe('checkWebMessage', () => {
     },
     { type: 'previews', seq: 2, conversationKey: 'k', expectedRevision: 0 },
     { type: 'previews', seq: 2, conversationKey: 'k', expectedRevision: 0, request: [] },
+    { type: 'documentLinks', seq: 2, request: { op: 'pick' } },
+    { type: 'documentLinks', seq: 2, request: { op: 'open', snapshot: 's', edge: 0, side: 'to' } },
+    { type: 'artifacts', seq: 2, request: { op: 'open', snapshot: 's', index: 0 } },
+    { type: 'artifacts', seq: 2 },
     { type: 'unknownType', seq: 2 },
     { type: 'toString', seq: 2 },
   ])('拒否して共通の応答を返す: $type $op', (message) => {
@@ -59,6 +66,8 @@ describe('checkWebMessage', () => {
     { action: 'clear' },
     { action: 'rewind', messageId: 'm' },
     { action: 'changeSetting', setting: 'approvalLevel', value: 'full' },
+    { action: 'fork' },
+    { action: 'handoff' },
     { action: 'unknownAction' },
   ])('会話の操作の拒否はcontrolResultで返す: $action', (action) => {
     expect(checkWebMessage({ type: 'control', seq: 3, ...action })).toEqual({

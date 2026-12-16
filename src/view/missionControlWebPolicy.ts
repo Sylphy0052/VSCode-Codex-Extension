@@ -94,10 +94,11 @@ const ACTION_POLICY = {
   // 承認レベルだけ下のcheckで拒否する
   changeSetting: 'allow',
   rename: 'allow',
-  fork: 'allow',
+  // 分岐・引き継ぎは新しい会話がVS Code側に開き、失敗の通知もVS Code側にだけ出る（Issue #2518）
+  fork: 'deny',
   pin: 'allow',
   unpin: 'allow',
-  handoff: 'allow',
+  handoff: 'deny',
   rewindPreview: 'allow',
   markRead: 'allow',
   clear: 'deny',
@@ -108,6 +109,13 @@ export const WEB_DENIED_MESSAGE = 'この操作はブラウザーからは使え
 
 function lookup<T extends Record<string, Verdict>>(table: T, key: unknown): Verdict {
   return (typeof key === 'string' && Object.hasOwn(table, key) && table[key]) || 'deny';
+}
+
+/** `request.op`を取り出す。requestがオブジェクトでなければundefined。 */
+function requestOp(m: Record<string, unknown>): unknown {
+  const request = m.request;
+  if (typeof request !== 'object' || request === null || Array.isArray(request)) return undefined;
+  return (request as Record<string, unknown>).op;
 }
 
 function isAllowed(m: Record<string, unknown>): boolean {
@@ -121,16 +129,17 @@ function isAllowed(m: Record<string, unknown>): boolean {
     case 'runOp':
       // 中断・再開・終了はVS Codeにmodalの確認を出し、切替はKanbanをVS Codeの前面へ出す（Issue #2518）
       return m.op === 'pause' || m.op === 'unpause';
+    case 'documentLinks':
+      // 選ぶ・開く操作はVS Codeの選択欄やエディタに出るので、ブラウザーからは選び直しの再読込だけ受ける（Issue #2518）
+      return requestOp(m) === 'refresh';
+    case 'artifacts':
+      // 開く操作はVS Codeのエディタで開くので、ブラウザーからは一覧と再読込だけ受ける（Issue #2518）
+      return requestOp(m) === 'list' || requestOp(m) === 'reload';
     case 'previews':
       // 開く操作はVS Codeに確認を出し、VS Code側でURLを開くので、ブラウザーからは一覧だけ受ける。
       // 一覧はループバックへの接続確認を伴い、ポートの開閉がブラウザーに見える。対象は会話の出力に
       // 出たポート（会話の中身はブラウザーから読める）に限り、接続して即切るだけなので受け入れる
-      return (
-        typeof m.request === 'object' &&
-        m.request !== null &&
-        !Array.isArray(m.request) &&
-        (m.request as Record<string, unknown>).op === 'list'
-      );
+      return requestOp(m) === 'list';
     case 'control':
       if (lookup(ACTION_POLICY, m.action) === 'deny') return false;
       return !(m.action === 'changeSetting' && m.setting === 'approvalLevel');

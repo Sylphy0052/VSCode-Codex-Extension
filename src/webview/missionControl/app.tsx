@@ -1123,7 +1123,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   };
   /** ヘッダーの要約から会話へ移る（Issue #2518）。絞り込みで隠れているときは絞り込みを外す。 */
   const selectSessionFromSummary = (session: McSession): void => {
-    if (!sessions.includes(session)) {
+    const rowId = sessionRowId(session);
+    if (!sessions.some((s) => sessionRowId(s) === rowId)) {
       setFilter((prev) => ({
         ...prev,
         query: '',
@@ -1132,7 +1133,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       }));
     }
     setTab('sessions');
-    setSelected(sessionRowId(session));
+    setSelected(rowId);
     focusPane('detail');
   };
   /** repo一覧の`j` / `k`。「すべて」→各repoの順に選ぶ。 */

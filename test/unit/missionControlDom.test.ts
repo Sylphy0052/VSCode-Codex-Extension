@@ -767,6 +767,46 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     ).toContain('起動した会話');
   });
 
+  it.each([
+    { name: '返信に会話のIDが無い', reply: { ok: true, cwd: '/w/app' } },
+    { name: '起動に失敗した', reply: { ok: false, error: '起動できません' } },
+  ])('$nameときは、一覧に現れた会話を選び直さない（Issue #2518）', async ({ reply }) => {
+    const { window, posted, deliver, key } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+    await tick();
+    key('n');
+    await tick();
+    deliver({
+      type: 'reply',
+      seq: posted.find((m) => m.type === 'launchOptions')?.seq,
+      ok: true,
+      repos: [{ path: '/w/app', key: '/w/app', label: 'app', source: 'history' }],
+    });
+    await tick();
+    (window.document.querySelector('[role="dialog"] form') as HTMLFormElement).requestSubmit();
+    await tick();
+    deliver({ type: 'reply', seq: posted.find((m) => m.type === 'launch')?.seq, ...reply });
+    await tick();
+    const launched = {
+      ...runningSession,
+      key: 's2',
+      threadId: 't2',
+      repoKey: '/w/app',
+      title: '起動した会話',
+      cwdLabel: 'app',
+      cwdFull: '/w/app',
+    };
+    deliver({
+      type: 'snapshot',
+      snapshot: { ...snapshot([]), sessions: [runningSession, launched] },
+    });
+    await tick();
+    expect(
+      window.document.querySelector('[role="option"][aria-selected="true"]')?.textContent ?? '',
+    ).not.toContain('起動した会話');
+  });
+
   describe('キーボードだけで操作する（Issue #2152）', () => {
     const press = (window: DOMWindow, k: string, init: Partial<KeyboardEventInit> = {}): void => {
       const target = window.document.activeElement ?? window.document.body;

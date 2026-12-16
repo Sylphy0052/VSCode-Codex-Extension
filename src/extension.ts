@@ -2441,7 +2441,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     omitted: number;
   }
   const newHistoryCache = (): McHistoryCache => ({ sessions: [], offList: [], omitted: 0 });
-  const missionControlHistory = newHistoryCache();
+  const missionControlHistoryCache = newHistoryCache();
   const resumeHistoryIn =
     (cache: McHistoryCache) => async (provider: 'codex' | 'claude', threadId: string) => {
       // webviewから届いたidは、直前に渡した履歴に載っていたものだけを開く
@@ -2519,8 +2519,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const openings = new SessionOpenings(
     windowId,
     () => [...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()],
-    readHistoryIn(missionControlHistory),
-    resumeOpeningIn(missionControlHistory),
+    readHistoryIn(missionControlHistoryCache),
+    resumeOpeningIn(missionControlHistoryCache),
   );
   chat.onSessionEnded = claudeChat.onSessionEnded = antigravity.onSessionEnded = openings.ended;
   const missionControlStateDir = path.join(context.globalStorageUri.fsPath, 'mission-control');
@@ -2655,15 +2655,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   };
   // ブラウザー版のタブ（Issue #2517）。接続ごとにManagerを1つ作り、更新を全部へ配る
   const webMissionControls = new Set<MissionControlViewManager>();
-  // ブラウザーのタブ用（Issue #2517）は`webOpenings`（タブ用の履歴の照合表）を渡す。
-  // 履歴の一覧はブラウザーのタブごとに持つ（Issue #2518）。照合表はその一覧を読む
-  // 履歴の読み込みの番号と照合表は画面ごとに持ち、別の画面の読み込みで巻き戻さない
+  // ブラウザーのタブ用（Issue #2517）は`webOpenings`（タブ用の履歴の照合表）を渡す。履歴の一覧・
+  // 読み込みの番号・照合表は画面ごとに持ち（Issue #2518）、別の画面の読み込みで巻き戻さない
   const createMissionControlManager = (
     hostPort: McHostPort,
     webOpenings?: (manager: MissionControlViewManager, history: McHistoryCache) => SessionOpenings,
   ): MissionControlViewManager => {
     const web = webOpenings !== undefined;
-    const history = web ? newHistoryCache() : missionControlHistory;
+    const history = web ? newHistoryCache() : missionControlHistoryCache;
     let historyRequest = 0;
     let viewOpenings = openings;
     const manager: MissionControlViewManager = new MissionControlViewManager(
