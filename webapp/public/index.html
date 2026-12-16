@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mission Control｜AIセッション</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="13" />
+          <ellipse cx="20" cy="20" rx="21" ry="7" transform="rotate(-35 20 20)" />
+          <circle class="planet" cx="31" cy="8" r="3" />
+        </svg>
+        <strong>Mission Control</strong>
+        <span id="connection" role="status">接続中</span>
+        <span class="spacer"></span>
+        <span id="sync"></span>
+        <button id="reload" title="再読み込み" aria-label="再読み込み">
+          <svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6" /></svg>
+        </button>
+        <button id="theme" aria-label="配色を切り替え" title="配色を切り替え">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="8" />
+            <path d="M12 4a8 8 0 0 0 0 16Z" fill="currentColor" />
+          </svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <div class="heading">
+        <h1>会話一覧</h1>
+        <span id="windows"></span><span class="spacer"></span>
+        <nav id="forge" aria-label="外部連携"></nav>
+        <select id="project" aria-label="プロジェクト">
+          <option value="">全プロジェクト</option>
+        </select>
+      </div>
+      <div class="metrics" role="group" aria-label="状態別に絞り込み">
+        <button data-mode="all" aria-pressed="true">
+          <svg viewBox="0 0 44 44" class="ring" aria-hidden="true">
+            <circle cx="22" cy="22" r="18" pathLength="100" />
+            <circle
+              id="unreadArc"
+              cx="22"
+              cy="22"
+              r="18"
+              pathLength="100"
+              stroke-dasharray="0 100"
+            />
+            <circle id="busyArc" cx="22" cy="22" r="18" pathLength="100" stroke-dasharray="0 100" />
+            <circle
+              id="pendingArc"
+              cx="22"
+              cy="22"
+              r="18"
+              pathLength="100"
+              stroke-dasharray="0 100"
+            /></svg
+          >すべて<b>–</b>
+        </button>
+        <button data-mode="pending">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 17h14l-2-4V9a5 5 0 0 0-10 0v4zM10 20h4M12 2v2" /></svg
+          >要対応<b>–</b>
+        </button>
+        <button data-mode="unread">
+          <svg viewBox="0 0 24 24">
+            <path d="M14 4H3v16l4-4h14V9" />
+            <circle cx="19" cy="4" r="3" />
+          </svg>
+          未読の返事<b>–</b>
+        </button>
+        <button data-mode="busy">
+          <svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5" /></svg>実行中<b>–</b>
+        </button>
+        <button data-mode="idle">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l4 2" /></svg
+          >待機中<b>–</b>
+        </button>
+      </div>
+      <p id="notice" role="status" hidden></p>
+      <div class="columns">
+        <section class="list">
+          <div class="toolbar">
+            <label
+              ><svg viewBox="0 0 24 24">
+                <circle cx="10" cy="10" r="6.5" />
+                <path d="m15 15 6 6" />
+              </svg>
+              <input
+                id="query"
+                type="search"
+                placeholder="番号・会話・作業場所を検索"
+                aria-label="会話を検索"
+              /><kbd>/</kbd></label
+            >
+            <select id="agent" aria-label="エージェント">
+              <option value="">全エージェント</option>
+              <option value="codex">Codex</option>
+              <option value="claude">Claude Code</option>
+              <option value="antigravity">Antigravity</option>
+            </select>
+          </div>
+          <div class="labels">
+            <span>状態</span><span>会話 / 直近の出力</span><span>作業場所</span
+            ><span>担当 / 出力時刻</span>
+          </div>
+          <div id="sessions" aria-label="会話を選択"></div>
+          <p id="empty" class="empty">セッションを取得中…</p>
+          <footer>
+            <span id="count"></span><span class="spacer"></span><kbd>↑</kbd><kbd>↓</kbd> 会話を移動
+          </footer>
+        </section>
+        <aside>
+          <section class="inspector">
+            <div class="caption">
+              <h2>会話の詳細</h2>
+              <span class="spacer"></span><small id="access"></small>
+            </div>
+            <div id="detail"></div>
+            <div id="tools" hidden>
+              <div id="actions"></div>
+              <div id="response" hidden></div>
+              <form id="compose">
+                <label id="recipient" for="message"></label>
+                <textarea
+                  id="message"
+                  maxlength="12000"
+                  rows="2"
+                  aria-label="追加の指示"
+                  placeholder="この会話に指示を送る"
+                ></textarea>
+                <div class="send">
+                  <small>Ctrl + Enter</small
+                  ><button id="send" class="primary">
+                    送信<svg viewBox="0 0 24 24"><path d="m3 3 18 9-18 9 3-9zM6 12h15" /></svg>
+                  </button>
+                </div>
+              </form>
+              <details id="more">
+                <summary>その他の操作</summary>
+                <div id="secondary"></div>
+              </details>
+            </div>
+            <p id="feedback" role="status" hidden></p>
+          </section>
+          <section id="dock" hidden>
+            <div class="caption">
+              <h2>NoteDock</h2>
+              <small id="auth"></small>
+            </div>
+            <small id="scope"></small>
+            <div id="notes"></div>
+          </section>
+        </aside>
+      </div>
+    </main>
+    <dialog id="confirm">
+      <form method="dialog">
+        <h2 id="question"></h2>
+        <p id="subject"></p>
+        <input id="name" aria-label="新しい会話名" maxlength="200" hidden />
+        <div class="send">
+          <button value="cancel" autofocus>キャンセル</button
+          ><button id="accept" value="ok" class="primary">実行</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
