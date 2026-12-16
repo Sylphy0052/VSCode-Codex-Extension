@@ -129,11 +129,13 @@ export function describeApproval(
 
   // 旧形式。paramsの形が新しい要求と違うため、取り出し方を分ける
   if (method === APPROVAL_METHODS.applyPatch) {
+    const paths = readFileChangeMap(params['fileChanges']);
     return {
       requestId,
       kind: 'applyPatch',
       title: 'ファイルの変更を許可しますか',
-      detail: describeFileChangeMap(params['fileChanges']) || str(params['reason']),
+      detail: paths.join('\n') || str(params['reason']),
+      fileChangePaths: paths,
       itemId: undefined,
     };
   }
@@ -339,9 +341,19 @@ function joinCommand(command: unknown): string {
 }
 
 /** 旧形式の変更はパスをキーにしたオブジェクトで届く。 */
-function describeFileChangeMap(fileChanges: unknown): string {
-  const changes = rec(fileChanges);
-  return changes === undefined ? '' : Object.keys(changes).join('\n');
+function readFileChangeMap(fileChanges: unknown): string[] {
+  const paths = new Set<string>();
+  for (const [path, value] of Object.entries(rec(fileChanges) ?? {})) {
+    if (!path.trim()) return [];
+    paths.add(path);
+    const change = rec(value);
+    const move = change?.['move_path'] ?? change?.['movePath'];
+    if (move != null) {
+      if (typeof move !== 'string' || !move.trim()) return [];
+      paths.add(move);
+    }
+  }
+  return [...paths];
 }
 
 /**

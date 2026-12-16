@@ -634,8 +634,7 @@ function toSideQuestionView(run: SideQuestionRun): SessionSideQuestion {
  * 承認待ちの中身を、統括ページへ運べる形にする（Issue #1259）。
  *
  * `fileChange`の要求は変更内容を持たず、同じidの項目側に入っている
- * （`PendingApproval.itemId`のJSDoc）。差分が届く前でもパスだけは`detail`
- * （`describeFileChanges`がカンマ区切りで作る）から引けるため、両方を見る。
+ * （`PendingApproval.itemId`のJSDoc）。差分の有無にかかわらず項目のパス一覧を使う。
  */
 function describePendingApprovals(
   state: Pick<ChatState, 'approvals' | 'items' | 'prompts'>,
@@ -667,19 +666,10 @@ function describePendingApprovals(
 
 function readApprovalPaths(state: Pick<ChatState, 'items'>, approval: PendingApproval): string[] {
   if (approval.itemId === undefined) {
-    return [];
+    return approval.fileChangePaths ?? [];
   }
   const item = state.items.find((i) => i.id === approval.itemId);
-  if (item === undefined) {
-    return [];
-  }
-  if (item.diffs.length > 0) {
-    return item.diffs.map((diff) => diff.path);
-  }
-  return item.detail
-    .split(',')
-    .map((p) => p.trim())
-    .filter((p) => p !== '');
+  return item?.fileChangePaths ?? [];
 }
 
 /**

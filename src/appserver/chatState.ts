@@ -121,6 +121,8 @@ export interface ChatItem {
   turnId: string | undefined;
   /** ファイル変更の差分。他の種類では空。 */
   diffs: FileDiff[];
+  /** 差分のないファイルと移動先も含む承認対象。表示用のdetailから復元しない。 */
+  fileChangePaths?: string[] | undefined;
   /** 本文の先頭を捨てたか。コマンド出力が上限を超えたときだけ立つ。 */
   truncated?: boolean | undefined;
   /**
@@ -462,6 +464,8 @@ export interface PendingApproval {
    * 値を写さずidだけを持ち、表示のたびに項目から引く。
    */
   itemId: string | undefined;
+  /** 旧形式のapplyPatchは要求自体が変更対象を持つ。 */
+  fileChangePaths?: string[];
   /** `kind === 'askUserQuestion'` のときだけ入る、選択UIを組むための質問一覧。 */
   questions?: AskUserQuestionItem[] | undefined;
 }
@@ -1299,11 +1303,7 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
       };
     }
     case 'fileChange':
-      return {
-        ...base,
-        detail: describeFileChanges(item['changes']),
-        diffs: readFileDiffs(item['changes']),
-      };
+      return { ...base, ...describeFileChanges(item['changes']) };
     case 'mcpToolCall':
       return { ...base, detail: `${str(item['server'])} / ${str(item['tool'])}` };
     case 'webSearch':
@@ -1514,17 +1514,42 @@ export function describePlan(plan: unknown): string {
     .join('\n');
 }
 
-function describeFileChanges(changes: unknown): string {
-  if (!Array.isArray(changes)) {
-    return '';
+function describeFileChanges(
+  changes: unknown,
+): Pick<ChatItem, 'detail' | 'diffs' | 'fileChangePaths'> {
+  const paths: string[] = [];
+  let complete = true;
+  if (Array.isArray(changes)) {
+    for (const raw of changes) {
+      const change = rec(raw);
+      const path = str(change?.['path']) || str(change?.['file']);
+      const move = rec(change?.['kind'])?.['move_path'];
+      if (path.trim()) paths.push(path);
+      else complete = false;
+      if (move != null) {
+        if (typeof move === 'string' && move.trim()) paths.push(move);
+        else complete = false;
+      }
+    }
   }
-  const paths = changes
-    .map((c) => {
-      const change = rec(c);
-      return str(change?.['path']) || str(change?.['file']);
-    })
-    .filter((p) => p !== '');
-  return paths.join(', ');
+  return {
+    detail: paths.join(', '),
+    diffs: readFileDiffs(changes),
+    // 未着はundefined、一部を読めなかった場合は空配列として承認を保留する。
+    fileChangePaths: complete ? (paths.length ? uniqueOrdered(paths) : undefined) : [],
+  };
+}
+
+// 同じ項目の差分通知に、先に届いたパスがすべて含まれるとは限らない。
+function mergeFileChanges(
+  previous: ChatItem | undefined,
+  update: Pick<ChatItem, 'fileChangePaths'>,
+) {
+  const before = previous?.fileChangePaths;
+  const next = update.fileChangePaths;
+  if (!before?.length || next?.length === 0) return {};
+  const fileChangePaths = next ? uniqueOrdered([...before, ...next]) : before;
+  return { fileChangePaths, detail: fileChangePaths.join(', ') };
 }
 
 /**
@@ -1548,7 +1573,7 @@ export function summarizeTurn(
   const editedFiles = uniqueOrdered(
     turnItems
       .filter((i) => i.kind === 'fileChange')
-      .flatMap((i) => i.detail.split(', '))
+      .flatMap((i) => i.fileChangePaths ?? i.detail.split(', '))
       .map((p) => p.trim())
       .filter((p) => p !== ''),
   );
@@ -1691,6 +1716,7 @@ function upsertItem(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
     turnId: item.turnId ?? existing?.turnId,
     // 差分は patchUpdated が先に届くことがある。空で上書きしない
     diffs: item.diffs.length === 0 && existing !== undefined ? existing.diffs : item.diffs,
+    ...(item.kind === 'fileChange' ? mergeFileChanges(existing, item) : {}),
     // 中断の印は通知には乗らないので、こちらで引き継ぐ（issue #246）
     interruptedWhileRunning:
       existing?.interruptedWhileRunning === true && keepsInterruptedMark(item) ? true : undefined,
@@ -2131,12 +2157,15 @@ export function applyEvent(
       if (index === -1 || existing === undefined) {
         return state;
       }
-      const diffs = readFileDiffs(params['changes']);
-      if (diffs.length === 0) {
-        return state;
-      }
+      const patch = describeFileChanges(params['changes']);
+      if (!patch.fileChangePaths) return state;
       const items = [...state.items];
-      items[index] = { ...existing, diffs, detail: diffs.map((d) => d.path).join(', ') };
+      items[index] = {
+        ...existing,
+        ...patch,
+        ...mergeFileChanges(existing, patch),
+        diffs: patch.diffs.length ? patch.diffs : existing.diffs,
+      };
       return { ...state, items };
     }
 

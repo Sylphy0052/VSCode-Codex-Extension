@@ -164,24 +164,25 @@ function outputTime(row) {
     : time.getMonth() + 1 + '/' + time.getDate() + ' ' + clock.format(time);
 }
 
-function draftSummary() {
-  return '未送信の下書き（' + drafts.size + '件）';
-}
-
-function showDisconnectedDrafts() {
-  const detail = $('detail');
-  // 再試行のたびに作り直すと、コピー中の選択範囲が消える。
-  if (detail.querySelector('details')) return;
-  const recovery = element('details');
-  recovery.open = true;
-  recovery.append(
-    element('summary', draftSummary()),
-    element(
-      'p',
-      'このタブを閉じる前に、必要な文章をコピーしてください。送信中だった場合は、再送前に拡張で結果を確認してください。',
-    ),
-  );
-  for (const [id, { recipient, text }] of drafts) {
+// 検索で隠れただけの会話は除き、再接続後も元の送信先がない下書きを残す。
+function syncDraftRecovery() {
+  const recovery = $('recovery');
+  const missing = new Map(drafts);
+  if (current.connected && !current.error) {
+    for (const row of current.rows) {
+      if (!row.handoffKept) missing.delete(row.id);
+    }
+  }
+  const count = missing.size;
+  // 再試行や別の送信完了で、コピー中の選択範囲を消さない。
+  for (const draft of recovery.querySelectorAll('.draft')) {
+    if (!missing.delete(draft.dataset.id)) draft.remove();
+  }
+  recovery.hidden = !count;
+  if (!count) return;
+  if (missing.size) recovery.open = true;
+  $('draftCount').textContent = '未送信の下書き（' + count + '件）';
+  for (const [id, { recipient, text }] of missing) {
     const draft = element('div', '', 'draft');
     draft.dataset.id = id;
     const field = element('textarea');
@@ -206,7 +207,6 @@ function showDisconnectedDrafts() {
     draft.append(label, copy, status);
     recovery.append(draft);
   }
-  detail.replaceChildren(recovery);
 }
 
 function select(row, focus = false) {
@@ -229,13 +229,15 @@ function select(row, focus = false) {
   if (!row) {
     $('access').textContent = '';
     $('tools').hidden = true;
-    if (current.error && drafts.size) return showDisconnectedDrafts();
+    $('detail').hidden = !$('recovery').hidden;
+    if ($('detail').hidden) return;
     $('detail').replaceChildren(
       element('p', '一覧から会話を選ぶと、状態や直近の出力を確認できます。', 'empty'),
     );
     return;
   }
   const [label, group] = stateLabel(row);
+  $('detail').hidden = false;
   const detail = element('div', '', changed ? 'enter' : '');
   const meta = element('div', '', 'meta');
   meta.append(element('span', label, 'status ' + group), element('small', providers[row.provider]));
@@ -282,7 +284,11 @@ function lock() {
 }
 function approvalContent(item) {
   const content = element('div', '', 'approval');
-  content.append(element('strong', item.title), element('p', item.detail));
+  content.append(
+    element('strong', item.title),
+    element('small', '依頼ID　' + item.requestId),
+    element('p', item.kind === 'applyPatch' && item.paths?.length ? '' : item.detail),
+  );
   if (item.paths?.length) {
     content.append(element('small', '対象ファイル'));
     for (const path of item.paths) content.append(element('code', path));
@@ -421,7 +427,19 @@ function showResult(kind, result) {
   } else if (kind === 'approvalDetail') {
     for (const item of result.approvals ?? []) {
       const card = approvalContent(item);
-      if (item.decidable) {
+      // Claudeのファイル変更はdetailにパスが入る。Codexのdetailは変更理由。
+      const missingTarget =
+        (item.kind === 'fileChange' || item.kind === 'applyPatch') &&
+        !item.paths?.length &&
+        !(item.kind === 'fileChange' && selected.provider === 'claude' && item.detail?.trim());
+      if (missingTarget) {
+        card.append(
+          element(
+            'p',
+            '対象ファイルを取得できません。「承認内容を見る」を押し直すか、VS Codeで確認してください。',
+          ),
+        );
+      } else if (item.decidable) {
         for (const [label, decision] of [
           ['今回だけ承認', 'accept'],
           ['拒否', 'decline'],
@@ -468,13 +486,8 @@ async function run(kind, data = {}) {
     const result = await apiRequest('/api/control', { id: row.id, action: kind, ...data });
     if (result.ok && kind === 'send' && drafts.get(row.id)?.text === data.text) {
       drafts.delete(row.id);
-      if (current.error) {
-        for (const draft of $('detail').querySelectorAll('.draft')) {
-          if (draft.dataset.id === row.id) draft.remove();
-        }
-        if (drafts.size) $('detail').querySelector('summary').textContent = draftSummary();
-        else select(undefined);
-      }
+      syncDraftRecovery();
+      if (!selected) select(undefined);
       if (selected?.id === row.id) $('message').value = '';
     }
     if (selected?.id !== row.id || selected.handoffKept !== row.handoffKept) return;
@@ -543,6 +556,7 @@ function render() {
   }
   visible = rows.filter((row) => matches(row, mode));
   const list = $('sessions');
+  const focused = document.activeElement;
   const existing = new Map([...list.children].map((node) => [node.dataset.id, node]));
   visible.forEach((row, index) => {
     const [label, group] = stateLabel(row);
@@ -587,6 +601,9 @@ function render() {
     button.onclick = () => openConversation(row);
   });
   for (const node of existing.values()) node.remove();
+  // insertBeforeで移動した行はフォーカスが外れ、上下キーが効かなくなる。
+  if (focused?.parentElement === list && document.activeElement !== focused)
+    focused.focus({ preventScroll: true });
   $('empty').hidden = visible.length > 0;
   $('empty').textContent =
     current.error ||
@@ -741,6 +758,7 @@ async function refresh(force = false) {
       project.value = value;
       projectList = names;
     }
+    syncDraftRecovery();
     render();
     refreshNotes(force);
   } finally {
