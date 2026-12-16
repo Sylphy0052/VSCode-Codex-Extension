@@ -302,7 +302,8 @@ export function parseToolTiming(raw: unknown): ToolTiming | undefined {
   }
   const activeMs = isNonNegativeFinite(v.activeMs) ? v.activeMs : undefined;
   const segmentsCut = Array.isArray(v.segments) && v.segments.length > MAX_TIMING_SEGMENTS;
-  // 確定と言いながら実行時間が無い・区間を切った値は、欠測を隠さないよう未確定に落とす
+  // 確定と言いながら実行時間が無い・区間が上限を超える値は、欠測を隠さないよう未確定に落とす。
+  // この版の送り手は上限で切って未確定にしてから送るので、区間の判定は別の版が書いた値への備え
   const state = v.state === 'done' && (activeMs === undefined || segmentsCut) ? 'partial' : v.state;
   return {
     state,
