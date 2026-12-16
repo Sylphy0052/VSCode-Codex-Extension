@@ -76,7 +76,7 @@ function Evidence({ row }: { row: McRequirement }): JSX.Element {
             {link.taskId} · {record.stage === 'review' ? 'レビュー' : '実装'} · PR #
             {record.pullRequestNumber}
             {' · '}
-            <code>{record.changeRef}</code> · 報告時の判定　{record.result}
+            <code>{record.changeRef}</code> · 報告時の判定&#x3000;{record.result}
             <br />
             {record.evidence}
             <br />
@@ -168,17 +168,18 @@ export function Requirements({
             {task.taskId} {task.title}
           </strong>
           {task.issueNumber && ' · #' + String(task.issueNumber)}
-          <p>設計　{task.design || '記録なし'}</p>
+          <p>設計&#x3000;{task.design || '記録なし'}</p>
           <p>
-            変更　{task.pullRequestUrl && <a href={task.pullRequestUrl}>PRを開く</a>}{' '}
+            変更&#x3000;{task.pullRequestUrl && <a href={task.pullRequestUrl}>PRを開く</a>}{' '}
             <code>{task.changeRef}</code> {task.change || '報告なし'}
           </p>
           {task.implementationHistory && (
             <article id={'implementation-' + task.taskId} tabIndex={-1}>
-              <strong>{task.taskId}の実装工程</strong> · 終了時　{task.implementationHistory.status}
+              <strong>{task.taskId}の実装工程</strong> · 終了時&#x3000;
+              {task.implementationHistory.status}
               <br />
               <small>
-                実行回　{task.implementationHistory.attemptIds.join('、') || '記録なし'}
+                実行回&#x3000;{task.implementationHistory.attemptIds.join('、') || '記録なし'}
               </small>
             </article>
           )}

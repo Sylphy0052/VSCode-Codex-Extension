@@ -228,7 +228,7 @@ export function RunsPane(props: {
             </div>
             {props.source && (
               <p class="notice">
-                移動元　{props.source.provider} · {props.source.threadId}
+                移動元&#x3000;{props.source.provider} · {props.source.threadId}
               </p>
             )}
             {run.requirements && (
