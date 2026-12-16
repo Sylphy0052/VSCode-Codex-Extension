@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { GitCommandRunner } from '../orchestrator/worktree';
@@ -10,6 +10,7 @@ import type {
   ArtifactList,
   ArtifactResult,
   ArtifactSource,
+  ArtifactUpdate,
 } from '../webview/missionControl/artifactProtocol';
 import {
   artifactKind,
@@ -42,6 +43,26 @@ interface Candidate {
   kind: ArtifactKind;
   version: string;
   sources: Set<ArtifactSource>;
+}
+
+interface Ref {
+  editorRef: string;
+  watch: object;
+  root: string;
+  path: string;
+  kind: ArtifactKind;
+  full: string;
+  /** 表示した版。 */
+  shown: string;
+  viewType: string;
+  /** 独自パネルのときだけ。 */
+  panel?: vscode.WebviewPanel;
+  /** 正規化したURI文字列。 */
+}
+
+interface Subscription {
+  watcher: vscode.FileSystemWatcher;
+  listeners: vscode.Disposable[];
 }
 
 interface Snapshot {
@@ -80,6 +101,10 @@ export function describeFailure(error: unknown, file: string): string {
 export class MissionControlArtifacts {
   private readonly snapshots = new WeakMap<object, Snapshot>();
   private readonly git: GitCommandRunner;
+  private readonly refs = new Map<string, Ref & { key: string }>();
+  private readonly subs = new Map<string, Subscription>();
+  private notifier: ((update: ArtifactUpdate) => void) | undefined;
+  private tabListener: vscode.Disposable | undefined;
 
   constructor(git: GitCommandRunner = nodeGitCommandRunner) {
     this.git = withSafeGitConfig(git);
@@ -111,6 +136,8 @@ export class MissionControlArtifacts {
         };
       return this.open(selection, entry, resolve);
     }
+    if (request.op === 'reload' && 'editorRef' in request && typeof request.editorRef === 'string')
+      return this.reload(selection, request.editorRef);
     throw new Error('成果物の要求を解釈できません。');
   }
 
@@ -225,12 +252,134 @@ export class MissionControlArtifacts {
         shown = 'sandbox';
       }
     }
-    if (shown === 'sandbox') this.openSandbox(entry, current);
-    return { kind: 'opened', editorRef: randomUUID(), path: entry.path, mode: shown };
+    const panel = shown === 'sandbox' ? this.openSandbox(entry, current) : undefined;
+    const editorRef = randomUUID();
+    await this.subscribe({
+      editorRef,
+      watch: selection.watch,
+      root,
+      path: entry.path,
+      kind: entry.kind,
+      full,
+      shown: current.version,
+      viewType: entry.kind === 'markdown' ? MARKDOWN_VIEW_TYPE : IMAGE_VIEW_TYPE,
+      ...(panel ? { panel } : {}),
+    });
+    return { kind: 'opened', editorRef, path: entry.path, mode: shown };
+  }
+
+  /** 更新の通知先。Mission Controlのパネルごとに差し替える。 */
+  setNotifier(notify: ((update: ArtifactUpdate) => void) | undefined): void {
+    this.notifier = notify;
+  }
+
+  private async subscribe(ref: Ref): Promise<void> {
+    const key = vscode.Uri.file(await realpath(ref.full)).toString();
+    this.refs.set(ref.editorRef, { ...ref, key });
+    let sub = this.subs.get(key);
+    if (!sub) {
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(path.dirname(ref.full), path.basename(ref.full)),
+      );
+      const check = () => void this.recheck(key);
+      sub = {
+        watcher,
+        listeners: [
+          watcher.onDidChange(check),
+          watcher.onDidDelete(check),
+          watcher.onDidCreate(check),
+        ],
+      };
+      this.subs.set(key, sub);
+    }
+    this.tabListener ??= vscode.window.tabGroups.onDidChangeTabs((event) => {
+      for (const tab of event.closed) {
+        const input = tab.input;
+        if (!(input instanceof vscode.TabInputCustom)) continue;
+        const closed = input.uri.toString();
+        for (const [id, r] of [...this.refs])
+          if (!r.panel && r.key === closed && r.viewType === input.viewType) this.release(id);
+      }
+    });
+    ref.panel?.onDidDispose(() => this.release(ref.editorRef));
+  }
+
+  /** 参照を外し、参照が無くなった監視を捨てる。 */
+  private release(editorRef: string): void {
+    const ref = this.refs.get(editorRef);
+    if (!ref) return;
+    this.refs.delete(editorRef);
+    if ([...this.refs.values()].some((r) => r.key === ref.key)) return;
+    const sub = this.subs.get(ref.key);
+    this.subs.delete(ref.key);
+    for (const l of sub?.listeners ?? []) l.dispose();
+    sub?.watcher.dispose();
+  }
+
+  /** 変更・削除を受けて版を取り直し、変わった参照にだけ通知する。 */
+  private async recheck(key: string): Promise<void> {
+    const targets = [...this.refs.values()].filter((r) => r.key === key);
+    const first = targets[0];
+    if (!first) return;
+    let version: string | undefined;
+    try {
+      version = (await readArtifact(first.root, first.path, first.kind)).version;
+    } catch {
+      version = undefined;
+    }
+    for (const r of targets) {
+      if (!this.refs.has(r.editorRef)) continue;
+      if (version === undefined)
+        this.notifier?.({ editorRef: r.editorRef, path: r.path, state: 'missing' });
+      else if (version !== r.shown)
+        this.notifier?.({ editorRef: r.editorRef, path: r.path, state: 'stale' });
+    }
+  }
+
+  /** Mission Controlのパネルを閉じたとき、全ての購読を解除する。 */
+  disposeAll(): void {
+    for (const id of [...this.refs.keys()]) this.release(id);
+    this.tabListener?.dispose();
+    this.tabListener = undefined;
+    this.notifier = undefined;
+  }
+
+  private async reload(selection: ArtifactSelection, editorRef: string): Promise<ArtifactResult> {
+    const ref = this.refs.get(editorRef);
+    if (!ref || ref.watch !== selection.watch || ref.root !== selection.root)
+      return {
+        kind: 'unavailable',
+        path: ref?.path ?? '',
+        reason: 'このプレビューはすでに閉じられています。',
+        stale: true,
+      };
+    let current: Awaited<ReturnType<typeof readArtifact>>;
+    try {
+      current = await readArtifact(ref.root, ref.path, ref.kind);
+    } catch (error) {
+      return {
+        kind: 'unavailable',
+        path: ref.path,
+        reason: describeFailure(error, ref.path),
+        stale: false,
+      };
+    }
+    if (ref.panel) {
+      ref.panel.webview.html = this.sandboxHtml({ path: ref.path, kind: ref.kind }, current);
+    } else if (decideMode(ref.kind, current.text) === 'sandbox') {
+      return {
+        kind: 'unavailable',
+        path: ref.path,
+        reason: `外部参照や埋め込みコードを含むようになったため、標準の表示では再読込しません（元の場所: ${ref.path}）。一覧から開き直してください。`,
+        stale: false,
+      };
+    }
+    ref.shown = current.version;
+    return { kind: 'reloaded', editorRef, path: ref.path };
   }
 
   protected openSandbox(
-    entry: Candidate,
+    entry: Pick<Candidate, 'path' | 'kind'>,
     content: { text?: string; bytes?: Buffer },
   ): vscode.WebviewPanel {
     const panel = vscode.window.createWebviewPanel(
@@ -248,7 +397,10 @@ export class MissionControlArtifacts {
     return panel;
   }
 
-  protected sandboxHtml(entry: Candidate, content: { text?: string; bytes?: Buffer }): string {
+  protected sandboxHtml(
+    entry: Pick<Candidate, 'path' | 'kind'>,
+    content: { text?: string; bytes?: Buffer },
+  ): string {
     const nonce = randomBytes(16).toString('hex');
     const title = path.basename(entry.path);
     return entry.kind === 'markdown'
