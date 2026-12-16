@@ -106,19 +106,23 @@ function parseDocument(from: string, text: string) {
   return { headings, links };
 }
 
+class SkippedPathNode {
+  readonly children = new Map<string, SkippedPathNode>();
+  excluded = false;
+}
+
 // 除外パスに一致する間だけ階層をたどり、深いリンクでも親パスを繰り返し組み立てない。
 class SkippedPaths {
-  private readonly children = new Map<string, SkippedPaths>();
-  private excluded = false;
+  private readonly root = new SkippedPathNode();
 
   get hasEntries() {
-    return this.children.size > 0;
+    return this.root.children.size > 0;
   }
 
   add(path: string): void {
-    let node: SkippedPaths = this;
+    let node = this.root;
     for (const part of path.split('/')) {
-      const child: SkippedPaths = node.children.get(part) ?? new SkippedPaths();
+      const child: SkippedPathNode = node.children.get(part) ?? new SkippedPathNode();
       node.children.set(part, child);
       node = child;
     }
@@ -126,7 +130,7 @@ class SkippedPaths {
   }
 
   contains(path: string): boolean {
-    let node: SkippedPaths | undefined = this;
+    let node: SkippedPathNode | undefined = this.root;
     for (const part of path.split('/')) {
       node = node.children.get(part);
       if (!node) return false;

@@ -123,7 +123,7 @@ export function DocumentPanel({
                   <ul>
                     {screen.broken.map((item) => (
                       <li>
-                        {item.sourceLine + 1}行目　{item.destination}（
+                        {item.sourceLine + 1}行目&#x3000;{item.destination}（
                         {item.reason === 'file' ? '文書' : '見出し'}なし）
                       </li>
                     ))}
