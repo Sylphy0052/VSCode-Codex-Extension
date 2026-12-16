@@ -746,7 +746,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     if (store === undefined) {
       return { ok: false, error: '定型文はこの画面では使えません' };
     }
-    const { repoKey } = message;
+    // 画面に出ている会話のrepoKeyだけを受ける（webviewの値で任意のrepoの定型文へ届かせない）
+    const repoKey = this.knownRepoKey(message.repoKey);
     const listing = (): Record<string, unknown> => ({
       templates: store.list(repoKey),
       templateRepo: templateRepoKey(repoKey) ?? null,
@@ -777,6 +778,14 @@ export class MissionControlViewManager implements vscode.Disposable {
       };
     }
     return { ok: false, error: change.error };
+  }
+
+  /** 最新のsnapshotにある会話のrepoKeyなら、その値。無ければ`undefined`（個人用だけになる）。 */
+  private knownRepoKey(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const snapshot = this.latestSnapshot;
+    const sessions = [...(snapshot?.sessions ?? []), ...(snapshot?.antigravitySessions ?? [])];
+    return sessions.some((s) => s.repoKey === value) ? value : undefined;
   }
 
   /** 閉じる・archive・delete・履歴の要求（Issue #2149）。応答は`reply`で返す。 */

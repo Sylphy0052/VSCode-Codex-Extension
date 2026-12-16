@@ -5,6 +5,8 @@ describe('checkWebMessage', () => {
   it.each([
     { type: 'ready' },
     { type: 'launch', seq: 1 },
+    { type: 'templates', seq: 1, repoKey: 'r' },
+    { type: 'templateSave', seq: 1, repoKey: 'r', template: {} },
     { type: 'lifecycle', seq: 1, op: 'archive', targets: [] },
     { type: 'runTaskOp', seq: 1, op: 'retry', runId: 'r', taskId: 't' },
     { type: 'runOp', seq: 1, op: 'pause', runId: 'r' },
@@ -33,6 +35,7 @@ describe('checkWebMessage', () => {
     { type: 'pickFolder', seq: 2 },
     { type: 'openDiff', seq: 2, path: 'a' },
     { type: 'todoDelete', seq: 2, id: 'x' },
+    { type: 'templateDelete', seq: 2, id: 'x', scope: 'personal', revision: 1 },
     { type: 'gitChange', seq: 2 },
     { type: 'lifecycle', seq: 2, op: 'delete', targets: [] },
     { type: 'runTaskOp', seq: 2, op: 'stop', runId: 'r', taskId: 't' },

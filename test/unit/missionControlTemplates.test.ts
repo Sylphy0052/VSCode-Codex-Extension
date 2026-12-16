@@ -3,6 +3,7 @@ import {
   MAX_TEMPLATE_TOTAL_CHARS,
   MAX_TEMPLATES_PER_SCOPE,
   TEMPLATE_BODY_MAX,
+  TEMPLATES_DROPPED_KEY,
   TEMPLATES_STATE_KEY,
   TemplateStore,
   deleteTemplate,
@@ -234,5 +235,50 @@ describe('TemplateStore', () => {
     ]);
     expect(store.list(REPO).map((t) => t.title)).toEqual(['a', 'b']);
     expect(data.has(TEMPLATES_STATE_KEY)).toBe(true);
+  });
+
+  it('書き込みに失敗したら失敗を返し、後続の保存は止めない', async () => {
+    const data = new Map<string, unknown>();
+    let fail = true;
+    const memento = {
+      get: (k: string): unknown => data.get(k),
+      update: async (k: string, v: unknown): Promise<void> => {
+        await Promise.resolve();
+        if (fail) throw new Error('disk full');
+        data.set(k, v);
+      },
+    };
+    const store = new TemplateStore(memento, () => 10);
+    const first = await store.save({ title: 'a', body: '1', scope: 'personal' }, undefined);
+    expect(first).toEqual({ ok: false, error: '定型文を保存できませんでした' });
+    fail = false;
+    const second = await store.save({ title: 'b', body: '2', scope: 'personal' }, undefined);
+    expect(second.ok).toBe(true);
+    expect(store.list(undefined).map((t) => t.title)).toEqual(['b']);
+  });
+
+  it('読むときに捨てた要素があれば、書き戻す前に元の値を退避する', async () => {
+    const raw = {
+      personal: [
+        { id: 'x', title: 'ok', body: 'b', scope: 'personal', revision: 1, updatedAt: 1 },
+        { broken: true },
+      ],
+      projects: {},
+    };
+    const data = new Map<string, unknown>([[TEMPLATES_STATE_KEY, raw]]);
+    const memento = {
+      get: (k: string): unknown => data.get(k),
+      update: (k: string, v: unknown): Promise<void> => {
+        data.set(k, v);
+        return Promise.resolve();
+      },
+    };
+    const store = new TemplateStore(memento, () => 10);
+    const change = await store.save({ title: 'n', body: '1', scope: 'personal' }, undefined);
+    expect(change.ok).toBe(true);
+    expect(data.get(TEMPLATES_DROPPED_KEY)).toBe(raw);
+    // 捨てる要素が無くなった後の保存では、退避した値を上書きしない
+    await store.save({ title: 'm', body: '2', scope: 'personal' }, undefined);
+    expect(data.get(TEMPLATES_DROPPED_KEY)).toBe(raw);
   });
 });

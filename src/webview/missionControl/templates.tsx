@@ -58,6 +58,15 @@ export function TemplatesDialog(props: {
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const queryRef = useRef<HTMLInputElement | null>(null);
 
+  /** 閉じた後に届いた応答で、状態を変えたり挿入したりしないための印。 */
+  const alive = useRef(true);
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
+
   /** 応答の一覧を反映する。一覧が無い応答（不正な入力など）は今の一覧を残す。 */
   const apply = (result: ReplyResult): void => {
     if (result.templates !== undefined) {
@@ -68,6 +77,7 @@ export function TemplatesDialog(props: {
 
   const reload = (): Promise<ReplyResult> =>
     bridge.templates(repoKey).then((result) => {
+      if (!alive.current) return result;
       apply(result);
       if (!result.ok) setError(result.error ?? '定型文を読み込めませんでした');
       return result;
@@ -84,14 +94,6 @@ export function TemplatesDialog(props: {
   const index = Math.min(cursor, Math.max(items.length - 1, 0));
   const selected = items[index];
 
-  /** 閉じた後に届いた応答で、状態を変えたり挿入したりしないための印。 */
-  const alive = useRef(true);
-  useEffect(
-    () => () => {
-      alive.current = false;
-    },
-    [],
-  );
   /** 処理中か。`busy`の再描画を待たずに二重押下・キーの連打を止める。 */
   const busyRef = useRef(false);
   /** 削除を確かめている定型文（1回目の押下で控え、2回目で消す）。 */
@@ -103,10 +105,14 @@ export function TemplatesDialog(props: {
     setBusy(true);
     setError(undefined);
     setNotice(undefined);
-    void task().finally(() => {
-      busyRef.current = false;
-      if (alive.current) setBusy(false);
-    });
+    void task()
+      .catch(() => {
+        if (alive.current) setError('定型文の操作に失敗しました');
+      })
+      .finally(() => {
+        busyRef.current = false;
+        if (alive.current) setBusy(false);
+      });
   };
 
   /**

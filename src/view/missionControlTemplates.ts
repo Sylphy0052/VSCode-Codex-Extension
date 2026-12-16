@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { UNKNOWN_REPO_KEY } from './missionControlModel';
 import type {
   McPromptTemplate,
   McPromptTemplateInput,
@@ -19,6 +20,8 @@ import type {
  */
 
 export const TEMPLATES_STATE_KEY = 'agent.missionControl.promptTemplates';
+/** 読むときに捨てた要素を含む、書き換える前の値の退避先。 */
+export const TEMPLATES_DROPPED_KEY = `${TEMPLATES_STATE_KEY}.dropped`;
 /** 1つの範囲（個人用、または1つのプロジェクト）の件数の上限。 */
 export const MAX_TEMPLATES_PER_SCOPE = 200;
 /** プロジェクト用を持てるrepoKeyの数の上限。 */
@@ -31,8 +34,6 @@ export const TEMPLATE_REPO_KEY_MAX = 1024;
  * 合計が数億文字まで許され、毎回まるごと書き直すglobalStateが肥大するため。
  */
 export const MAX_TEMPLATE_TOTAL_CHARS = 1_000_000;
-/** repoKeyが分からない会話に付く値（missionControlModel.tsの`UNKNOWN_REPO`）。 */
-const UNKNOWN_REPO_KEY = '(unknown)';
 const ID_MAX = 100;
 
 export interface TemplateState {
@@ -159,6 +160,11 @@ function sortTemplates(list: readonly McPromptTemplate[]): McPromptTemplate[] {
   );
 }
 
+/** repoKeyのプロジェクト用。原型の値（`__proto__`など）は読まない。 */
+function projectList(state: TemplateState, key: string): McPromptTemplate[] {
+  return Object.hasOwn(state.projects, key) ? (state.projects[key] ?? []) : [];
+}
+
 /** 個人用と、`repoKey`のプロジェクト用（repoKeyが使えなければ個人用だけ）。 */
 export function listTemplates(state: TemplateState, repoKey: unknown): McPromptTemplate[] {
   const key = templateRepoKey(repoKey);
@@ -166,16 +172,14 @@ export function listTemplates(state: TemplateState, repoKey: unknown): McPromptT
   return sortTemplates([...state.personal, ...project]);
 }
 
+/**
+ * 保存・削除の結果。版が合わなかったときは`conflict`に保存されている方（消えていれば
+ * `null`）を入れる。
+ */
 export type TemplateChange =
   | { ok: true; state: TemplateState }
   | { ok: false; error: string }
-  /** 版が合わなかった。`current`は保存されている方（消えていれば`null`）。 */
   | { ok: false; conflict: McPromptTemplate | null };
-
-/** repoKeyのプロジェクト用。原型の値（`__proto__`など）は読まない。 */
-function projectList(state: TemplateState, key: string): McPromptTemplate[] {
-  return Object.hasOwn(state.projects, key) ? (state.projects[key] ?? []) : [];
-}
 
 /** 範囲の一覧を取り出す。プロジェクト用でrepoKeyが使えなければ理由の文。 */
 function scopeList(
@@ -199,6 +203,14 @@ function withList(
   return { ...state, projects: list.length === 0 ? rest : { ...rest, [key]: list } };
 }
 
+function totalChars(state: TemplateState): number {
+  const lists = [state.personal, ...Object.values(state.projects)];
+  return lists.reduce(
+    (sum, list) => sum + list.reduce((n, t) => n + t.title.length + t.body.length, 0),
+    0,
+  );
+}
+
 /**
  * 追加（`input.id`が無い）か編集。編集は`input.revision`が保存中の版と同じときだけ書き、
  * 版を1つ増やす。範囲は編集で変えない（範囲を変えるときは作り直す）。
@@ -212,24 +224,14 @@ export function saveTemplate(
 ): TemplateChange {
   const change = applySave(state, input, repoKey, now, newId);
   // 減らす編集は上限を超えていても通す（上限を下げた後でも直せるように）
-  if (
-    change.ok &&
-    totalChars(change.state) > Math.max(MAX_TEMPLATE_TOTAL_CHARS, totalChars(state))
-  ) {
+  const limit = Math.max(MAX_TEMPLATE_TOTAL_CHARS, totalChars(state));
+  if (change.ok && totalChars(change.state) > limit) {
     return {
       ok: false,
       error: `定型文は合計${String(MAX_TEMPLATE_TOTAL_CHARS)}文字までです。使わないものを消してください`,
     };
   }
   return change;
-}
-
-function totalChars(state: TemplateState): number {
-  const lists = [state.personal, ...Object.values(state.projects)];
-  return lists.reduce(
-    (sum, list) => sum + list.reduce((n, t) => n + t.title.length + t.body.length, 0),
-    0,
-  );
 }
 
 function applySave(
@@ -309,6 +311,21 @@ export interface TemplateMemento {
   update(key: string, value: unknown): Thenable<void>;
 }
 
+/** globalStateの値にある要素の数（壊れた要素も数える）。 */
+function rawItemCount(raw: unknown): number {
+  if (!isRecord(raw)) return 0;
+  const count = (value: unknown): number => (Array.isArray(value) ? value.length : 0);
+  const projects = isRecord(raw.projects) ? Object.values(raw.projects) : [];
+  return projects.reduce<number>((sum, list) => sum + count(list), count(raw.personal));
+}
+
+function stateItemCount(state: TemplateState): number {
+  return Object.values(state.projects).reduce(
+    (sum, list) => sum + list.length,
+    state.personal.length,
+  );
+}
+
 /**
  * 保存先。変更は直列にする（続けて届いた2つの変更が、同じ古い値を元に書いて片方を
  * 消さないため）。
@@ -344,8 +361,20 @@ export class TemplateStore {
 
   private change(apply: (state: TemplateState) => TemplateChange): Promise<TemplateChange> {
     const next = this.queue.then(async (): Promise<TemplateChange> => {
-      const result = apply(this.state());
-      if (result.ok) await this.memento.update(TEMPLATES_STATE_KEY, result.state);
+      const raw = this.memento.get(TEMPLATES_STATE_KEY);
+      const state = readTemplateState(raw);
+      const result = apply(state);
+      if (!result.ok) return result;
+      try {
+        // 読むときに捨てた要素（壊れた値・上限超え）は、書き戻すと戻せなくなるので
+        // 元の値を別のキーへ残してから書く
+        if (rawItemCount(raw) > stateItemCount(state)) {
+          await this.memento.update(TEMPLATES_DROPPED_KEY, raw);
+        }
+        await this.memento.update(TEMPLATES_STATE_KEY, result.state);
+      } catch {
+        return { ok: false, error: '定型文を保存できませんでした' };
+      }
       return result;
     });
     this.queue = next.catch(() => undefined);
