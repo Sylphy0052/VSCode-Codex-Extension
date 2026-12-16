@@ -49,6 +49,7 @@ const TYPE_POLICY = {
   // 中身で分ける（下のcheck参照）
   lifecycle: 'allow',
   runTaskOp: 'allow',
+  previews: 'allow',
   // VS Codeの画面・ダイアログに頼る操作
   runCommand: 'deny',
   // VS Codeのコマンド（agent.taskRun.start）で入力欄を出す
@@ -57,6 +58,9 @@ const TYPE_POLICY = {
   pickFolder: 'deny',
   pickAttachments: 'deny',
   openDiff: 'deny',
+  // 閉じた会話を開き直すと拡張ホストでCLIのプロセスを起動する（指示は送らず、再実行もしない）ため、
+  // 遠隔の画面からは受けない（Issue #2413）
+  runTaskOpenFailure: 'deny',
   handoffOpen: 'deny',
   copyRef: 'deny',
   // 削除
@@ -117,6 +121,16 @@ function isAllowed(m: Record<string, unknown>): boolean {
     case 'runOp':
       // 中断・再開・終了はVS Codeにmodalの確認を出し、切替はKanbanをVS Codeの前面へ出す（Issue #2518）
       return m.op === 'pause' || m.op === 'unpause';
+    case 'previews':
+      // 開く操作はVS Codeに確認を出し、VS Code側でURLを開くので、ブラウザーからは一覧だけ受ける。
+      // 一覧はループバックへの接続確認を伴い、ポートの開閉がブラウザーに見える。対象は会話の出力に
+      // 出たポート（会話の中身はブラウザーから読める）に限り、接続して即切るだけなので受け入れる
+      return (
+        typeof m.request === 'object' &&
+        m.request !== null &&
+        !Array.isArray(m.request) &&
+        (m.request as Record<string, unknown>).op === 'list'
+      );
     case 'control':
       if (lookup(ACTION_POLICY, m.action) === 'deny') return false;
       return !(m.action === 'changeSetting' && m.setting === 'approvalLevel');

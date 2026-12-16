@@ -91,26 +91,30 @@ export function trimmedArgsOrUndefined(args: string): string | undefined {
 /**
  * 送信テキストが擬似コマンドかどうか調べる。
  *
- * 1行目だけを見る。`/compact` に続けて本文を書いた場合は、コマンドではなく
- * 普通の発言として扱いたいため、コマンド行だけのときに限って引き受ける。
+ * 原則として1行のときだけ引き受ける。`/compact` に続けて本文を書いた場合は、コマンドではなく
+ * 普通の発言として扱いたいため、コマンド行だけのときに限る。ただし `/btw`（`sideQuestion`）は
+ * 質問文が複数行になりうる（issue #2529）。複数行でも普通の発言へ回すと、応答中は待ち行列に
+ * 積まれて本流の終了まで待たされ、質問が本流の会話にも残る。このため、先頭が `/btw` なら
+ * 2行目以降も含めた全体を質問（`args`）として引き受ける。
  */
 export function routePseudoCommand(
   commands: readonly PseudoCommand[],
   text: string,
 ): PseudoCommandCall | undefined {
   const line = text.trim();
-  if (line.includes('\n')) {
-    return undefined;
-  }
-  const matched = /^\/([\w-]+)(?:\s+(.*))?$/u.exec(line);
+  const matched = /^\/([\w-]+)(?:\s+([\s\S]*))?$/u.exec(line);
   const name = matched?.[1];
   if (matched === null || name === undefined) {
     return undefined;
   }
   const command = commands.find((c) => c.name === name);
-  return command === undefined
-    ? undefined
-    : { name: command.name, action: command.action, args: matched[2] ?? '' };
+  if (command === undefined) {
+    return undefined;
+  }
+  if (line.includes('\n') && command.action !== 'sideQuestion') {
+    return undefined;
+  }
+  return { name: command.name, action: command.action, args: matched[2] ?? '' };
 }
 
 /**

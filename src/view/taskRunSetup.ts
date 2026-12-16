@@ -121,7 +121,7 @@ import { createStageReflexJudges } from './taskRunStageJudges';
 import { sessionHubRoot } from './sessionHub';
 import { listTaskRunPendingItems, type TaskRunPendingPort } from './taskRunPending';
 import type { McRunsPort } from './missionControlRuns';
-import { createMcRunsPort } from './missionControlRunsPort';
+import { createMcRunsPort, type FailedConversationTarget } from './missionControlRunsPort';
 import {
   startRoadmapRunCommand,
   startRoadmapRunFromChat,
@@ -185,6 +185,8 @@ export interface TaskRunSetupDeps {
    * Mission Controlを組み立てる時点でこの箱から読む。
    */
   missionControlRuns?: { current?: McRunsPort | undefined };
+  /** 失敗した実行回の会話を開く口（Issue #2413）。省略時はMission Controlから開けない。 */
+  openFailedConversation?: (target: FailedConversationTarget) => Promise<string | undefined>;
   /** 通常チャットの会話を区切って振り返る画面（Issue #2123）。省略時は追わない。 */
   chatConversationHosts?: readonly ChatConversationHost[];
   /**
@@ -803,6 +805,9 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
       switchToRun,
       roadmapStartDeps: (engine) => roadmapStartDeps(engine),
       defaultMaxParallel: readTaskRunMaxParallelPerFolder,
+      ...(deps.openFailedConversation === undefined
+        ? {}
+        : { openFailedConversation: deps.openFailedConversation }),
     });
   }
 

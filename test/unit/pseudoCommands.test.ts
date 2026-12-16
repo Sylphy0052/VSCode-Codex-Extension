@@ -123,6 +123,23 @@ describe('routePseudoCommand', () => {
     // 「/compact」で始まる長文を書いたときに、意図せず圧縮が走らないようにする
     expect(routePseudoCommand(pseudo, '/compact\nこの続きを書いて')).toBeUndefined();
   });
+
+  it('複数行の/btwも、全体を質問として脇道の質問へ振り分ける（issue #2529）', () => {
+    expect(routePseudoCommand(CLAUDE_PSEUDO_COMMANDS, '/btw 1+1は？\n理由も一言で')).toEqual({
+      name: 'btw',
+      action: 'sideQuestion',
+      args: '1+1は？\n理由も一言で',
+    });
+    expect(routePseudoCommand(CLAUDE_PSEUDO_COMMANDS, '/btw\n1+1は？')).toEqual({
+      name: 'btw',
+      action: 'sideQuestion',
+      args: '1+1は？',
+    });
+  });
+
+  it('/clearに本文が続く複数行は普通の発言として扱う', () => {
+    expect(routePseudoCommand(CLAUDE_PSEUDO_COMMANDS, '/clear\nこの続きを書いて')).toBeUndefined();
+  });
 });
 
 describe('withPseudoCommands', () => {

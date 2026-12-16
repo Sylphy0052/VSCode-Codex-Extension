@@ -8,6 +8,7 @@ import type {
   McProvider,
   McRun,
   McRunOp,
+  McRunFailure,
   McRunsSnapshot,
   McRunState,
   McRunTaskOp,
@@ -44,6 +45,8 @@ export function RunsPane(props: {
    * （確認がVS Code側に出る）を出さない。
    */
   browser?: boolean | undefined;
+  /** 失敗した実行回の会話を開く（Issue #2413）。ブラウザー版では渡さない（Issue #2518）。 */
+  onOpenFailure?: ((taskId: string, stage: string, attempt: number) => void) | undefined;
   tabButtons: JSX.Element;
   /** キーボードのフォーカスがこのペインにあるか（Issue #2152の2）。 */
   focused: boolean;
@@ -330,12 +333,63 @@ export function RunsPane(props: {
                     ) : null}
                   </span>
                 ) : null}
+                {t.taskId === props.selectedTask && t.failures?.length ? (
+                  <FailureList
+                    failures={t.failures}
+                    onOpen={
+                      props.onOpenFailure === undefined
+                        ? undefined
+                        : (stage, attempt) => props.onOpenFailure?.(t.taskId, stage, attempt)
+                    }
+                  />
+                ) : null}
               </div>
             ))}
           </>
         )}
       </section>
     </div>
+  );
+}
+
+/**
+ * 選んだタスクの失敗した実行回（Issue #2413）。工程と何回目かを並べ、その実行回の会話を開く。
+ * 会話を開く前に失敗した実行回はボタンを出さず、保存済みの理由だけを示す。
+ */
+function FailureList(props: {
+  failures: readonly McRunFailure[];
+  onOpen: ((stage: string, attempt: number) => void) | undefined;
+}): JSX.Element {
+  return (
+    <ul class="run-task-failures" aria-label="失敗した実行回">
+      {props.failures.map((f) => (
+        <li
+          key={`${f.stage}#${String(f.attempt)}`}
+          data-failure={`${f.stage}#${String(f.attempt)}`}
+        >
+          <span class="pill error">
+            {f.stageLabel} {String(f.attempt)}回目
+          </span>{' '}
+          <span class="row-meta">{f.reason}</span>
+          {f.callId !== undefined ? <span class="row-meta"> · 呼び出し {f.callId}</span> : null}
+          {f.canOpen && props.onOpen !== undefined ? (
+            <button
+              type="button"
+              class="btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onOpen?.(f.stage, f.attempt);
+              }}
+              title="この実行回の会話を開く（再実行はしない）"
+            >
+              会話を開く
+            </button>
+          ) : (
+            <span class="row-meta"> · 会話なし</span>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 

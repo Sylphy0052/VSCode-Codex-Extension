@@ -1041,6 +1041,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     // 確認（やり直し・停止とも）は拡張ホストのモーダルで出す。ホストもidが今のrunにあるかを確かめる
     void bridge.runTaskOp(op, effectiveRun.runId, taskId).then(reportRunResult);
   };
+  // 失敗した実行回の会話を開く（Issue #2413）。開けなければホストが理由を返す
+  const openTaskFailure = (taskId: string, stage: string, attempt: number): void => {
+    if (effectiveRun === undefined) return;
+    void bridge
+      .runTaskOpenFailure(effectiveRun.runId, taskId, stage, attempt)
+      .then(reportRunResult);
+  };
   // 保存した絞り込み（Issue #2162）
   const savedFilters = snapshot?.savedFilters ?? [];
   const switchSavedFilter = (delta: 1 | -1): void => {
@@ -1920,6 +1927,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           selectedTask={effectiveTask?.taskId}
           onSelectTask={setSelectedTask}
           onTaskOp={runTaskOp}
+          onOpenFailure={bridge.browser === true ? undefined : openTaskFailure}
           tabButtons={tabButtons}
           focused={effectivePane === 'list'}
         />
