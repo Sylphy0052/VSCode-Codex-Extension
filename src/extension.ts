@@ -319,6 +319,7 @@ import { setupTaskRun, type SupersededSessionHolder } from './view/taskRunSetup'
 import { createRestoredTaskPanelHold } from './orchestrator/restoredTaskPanelHold';
 import type { TaskRunPendingPort } from './view/taskRunPending';
 import type { McRunsPort } from './view/missionControlRuns';
+import { openFailedConversation } from './view/failedConversationOpener';
 import {
   ALREADY_ANSWERED_MESSAGE,
   AnsweredPendingIds,
@@ -1210,6 +1211,23 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       windowId,
       pendingPort: taskRunPendingHolder,
       missionControlRuns: missionControlRunsHolder,
+      // 失敗した実行回の会話へ戻る（Issue #2413）。工程はrunのエンジンのCLIで動く
+      openFailedConversation: (target) =>
+        openFailedConversation(
+          {
+            codex: {
+              revealSession: (id) => chat.revealSession(id),
+              resolveRecord: (id) => store.resolveRolloutPath(id),
+              openThread: (id, title, cwd) => chat.openThread(id, title, cwd),
+            },
+            claude: {
+              revealSession: (id) => claudeChat.revealSession(id),
+              resolveRecord: (id) => claudeStore.resolveTranscriptPath(id),
+              openThread: (id, title, cwd) => claudeChat.openThread(id, title, cwd),
+            },
+          },
+          target,
+        ),
       supersededSessions,
       globalStorageDir: context.globalStorageUri.fsPath,
       extensionVersion:

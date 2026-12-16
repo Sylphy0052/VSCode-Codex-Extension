@@ -378,6 +378,25 @@ export interface McRunTask {
   canStop?: boolean | undefined;
   /** 工程をやり直せるか（Kanbanの「やり直す」と同じ条件）。 */
   canRetry?: boolean | undefined;
+  /** 失敗で終えた実行回（Issue #2413）。無ければ省く。 */
+  failures?: McRunFailure[] | undefined;
+}
+
+/** 失敗で終えた実行回1件（Issue #2413）。 */
+export interface McRunFailure {
+  /** 工程のキー。開く要求にそのまま返す。 */
+  stage: string;
+  stageLabel: string;
+  /** 同じ工程の中での実行回の番号（1始まり）。 */
+  attempt: number;
+  /** 無害化済みの失敗の理由。 */
+  reason: string;
+  /** ISO8601。 */
+  at: string;
+  /** 失敗した時点の会話の最後の項目のid。 */
+  callId?: string | undefined;
+  /** 戻る会話があるか。 */
+  canOpen: boolean;
 }
 
 export interface McRequirementTask {
@@ -1251,6 +1270,14 @@ export type McWebviewMessage =
   | ({ type: 'runCommand'; seq: number; command: string } & Partial<McTarget>)
   /** runのタスク1件への操作（Issue #2162）。 */
   | { type: 'runTaskOp'; seq: number; op: McRunTaskOp; runId: string; taskId: string }
+  | {
+      type: 'runTaskOpenFailure';
+      seq: number;
+      runId: string;
+      taskId: string;
+      stage: string;
+      attempt: number;
+    }
   /**
    * MCの設定を1つ変える（Issue #2162）。`key`は許可リストと完全一致するものだけ、値の型と
    * 範囲は拡張ホストが確かめる。

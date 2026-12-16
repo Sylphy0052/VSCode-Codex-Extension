@@ -52,6 +52,7 @@ import {
   type TaskStagePausePhase,
 } from '../orchestrator/taskRunState';
 import { STAGE_LABELS } from '../orchestrator/taskStagePrompts';
+import { listFailedAttempts } from '../orchestrator/failureLocator';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import { readTaskRunGoal, readTaskRunGoalRevisions } from '../orchestrator/taskRunGoal';
 import { buildOptimizeView, type TaskRunKanbanOptimize } from './taskRunKanbanOptimize';
@@ -164,6 +165,22 @@ export interface TaskRunKanbanGate {
   choices: { choice: StageGateChoice; label: string }[];
 }
 
+/** 失敗で終えた実行回1件（Issue #2413）。 */
+export interface TaskRunKanbanFailedAttempt {
+  stage: TaskStage;
+  stageLabel: string;
+  /** 同じ工程の中での実行回の番号（1始まり）。 */
+  attempt: number;
+  /** 無害化して1行にした失敗の理由（外部由来のテキストを含みうる）。 */
+  reason: string;
+  /** ISO8601。 */
+  at: string;
+  /** 失敗した時点の会話の最後の項目のid。無害化済み。 */
+  callId: string | undefined;
+  /** 戻る会話があるか（会話を開く前の失敗では無い）。 */
+  hasSession: boolean;
+}
+
 export interface TaskRunKanbanCard {
   taskId: string;
   title: string;
@@ -178,6 +195,8 @@ export interface TaskRunKanbanCard {
   pauseReason: string | undefined;
   /** 今の工程の実行回数。 */
   attempts: number;
+  /** 失敗で終えた実行回（Issue #2413）。工程の順、同じ工程では古い順。 */
+  failedAttempts: TaskRunKanbanFailedAttempt[];
   canStop: boolean;
   canRetry: boolean;
   canApproveMergeRetention?: boolean;
@@ -519,6 +538,18 @@ function buildCard(
         ? undefined
         : sanitizeInlineText(task.pause.reason, FAILURE_MAX_LENGTH),
     attempts: record?.attempts.length ?? 0,
+    failedAttempts: listFailedAttempts(task).map((f) => ({
+      stage: f.stage,
+      stageLabel: STAGE_LABELS[f.stage],
+      attempt: f.attempt,
+      reason: sanitizeInlineText(f.failure.reason, FAILURE_MAX_LENGTH),
+      at: f.failure.at,
+      callId:
+        f.failure.callId === undefined
+          ? undefined
+          : sanitizeInlineText(f.failure.callId, FAILURE_MAX_LENGTH),
+      hasSession: f.sessionRef !== undefined,
+    })),
     canStop: record?.status === 'running' && !stopping,
     // 一時停止で閉じた工程にはセッションが無く、指示を届ける先が無い
     canInstruct:

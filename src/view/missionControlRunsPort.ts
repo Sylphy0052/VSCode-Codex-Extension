@@ -7,12 +7,16 @@ import { createCliIssueListPort } from '../orchestrator/roadmap';
 import { extractRoadmapChildren } from '../orchestrator/roadmapImport';
 import type { TaskRunController } from '../orchestrator/taskRunController';
 import type { TaskRunOrchestrator } from '../orchestrator/taskRunOrchestrator';
+import { locateFailure } from '../orchestrator/failureLocator';
 import {
+  getTask,
   MAX_TASK_RUN_PARALLEL,
   TASK_RUN_TITLE_MAX_LENGTH,
   type TaskRun,
   type TaskRunEngine,
+  type TaskStage,
 } from '../orchestrator/taskRunState';
+import { STAGE_LABELS } from '../orchestrator/taskStagePrompts';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type { GitCommandRunner } from '../orchestrator/worktree';
 import type {
@@ -32,6 +36,14 @@ import { startRoadmapRunFromChat, type RoadmapRunStartDeps } from './taskRunRoad
 const ISSUE_TITLE_MAX_LENGTH = 200;
 const MESSAGE_MAX_LENGTH = 300;
 
+/** 開けなかった理由に、保存済みの失敗理由を添える（Issue #2413）。外部由来の文は1行にして切り詰める。 */
+function withSavedReason(reason: string, saved: string | undefined): string {
+  const head = sanitizeInlineText(reason, MESSAGE_MAX_LENGTH);
+  return saved === undefined
+    ? head
+    : `${head}。保存済みの失敗理由: ${sanitizeInlineText(saved, MESSAGE_MAX_LENGTH)}`;
+}
+
 export interface McRunsPortDeps {
   controller: TaskRunController;
   view: TaskRunKanbanViewManager;
@@ -45,6 +57,20 @@ export interface McRunsPortDeps {
   roadmapStartDeps(engine: TaskRunEngine): RoadmapRunStartDeps;
   /** 新しいrunの並列上限（`agent.taskRun.maxParallelPerFolder`）。 */
   defaultMaxParallel(): number;
+  /**
+   * 工程の会話を開く（Issue #2413）。開いていれば前面へ出し、閉じていれば履歴から開く。指示は
+   * 送らない。開けなければ理由の文。渡さなければ失敗した会話を開く操作を出さない。
+   */
+  openConversation?(target: FailedConversationTarget): Promise<string | undefined>;
+}
+
+/** 失敗した実行回の会話（Issue #2413）。 */
+export interface FailedConversationTarget {
+  provider: TaskRunEngine;
+  sessionId: string;
+  title: string;
+  /** 工程の作業場所（worktree）。無ければrunのワークスペース。 */
+  cwd: string;
 }
 
 /**
@@ -91,6 +117,42 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
     }
     return op === 'stop' ? view.stopTaskStage(runId, taskId) : view.retryTaskStage(runId, taskId);
   };
+
+  const openConversation = deps.openConversation;
+  const openFailure =
+    openConversation === undefined
+      ? undefined
+      : async (
+          runId: string,
+          taskId: string,
+          stage: TaskStage,
+          attempt: number,
+        ): Promise<string | undefined> => {
+          const run = controller.find(runId);
+          if (run === undefined) {
+            return 'runが見つかりません';
+          }
+          const located = locateFailure(run, taskId, stage, attempt);
+          if (!located.ok) {
+            return withSavedReason(located.reason, located.errorRef?.reason);
+          }
+          const task = getTask(run, taskId);
+          const label = `${taskId} ${STAGE_LABELS[stage]} ${String(attempt)}回目`;
+          const error = await openConversation({
+            provider: located.provider,
+            sessionId: located.sessionRef,
+            title: label,
+            cwd: task?.worktreePath ?? run.workspaceRoot,
+          }).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+          if (error === undefined) {
+            log.info(
+              `Mission Control: ${runId}の${label}の失敗した会話を開きました（${located.provider} ${located.sessionRef}）`,
+            );
+            return undefined;
+          }
+          // 開けなかったら保存済みの失敗理由だけを示し、別の実行回（最新など）へは移らない
+          return withSavedReason(error, located.errorRef.reason);
+        };
 
   const listIssues = async (folder: string): Promise<McIssueListing | string> => {
     const { roadmapIssueLabel } = readWorkflowsConfig();
@@ -240,6 +302,7 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
     onDidChange: (listener) => controller.onTransition(() => listener()),
     runOp,
     taskOp,
+    ...(openFailure === undefined ? {} : { openFailure }),
     setMaxParallel: async (runId, maxParallel) =>
       failure(await controller.setMaxParallel(runId, maxParallel)),
     start: async () => {
