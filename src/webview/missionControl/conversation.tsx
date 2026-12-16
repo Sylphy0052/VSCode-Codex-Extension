@@ -2,6 +2,7 @@ import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { keyLabelFor } from './keys';
 import type { McTurn } from './protocol';
+import { checkpointDetailLines, checkpointLabel } from './checkpointFormat';
 import { timingLabel } from './toolTimingFormat';
 import { ToolTimingSummary } from './toolTimingView';
 import {
@@ -351,7 +352,21 @@ export function Conversation(props: {
                         {timingLabel(turn.timing)}
                       </span>
                     ) : null}
+                    {turn.checkpoint !== undefined ? (
+                      <span
+                        class={`turn-checkpoint ${turn.checkpoint.complete ? 'complete' : 'partial'}`}
+                      >
+                        {checkpointLabel(turn.checkpoint)}
+                      </span>
+                    ) : null}
                   </button>
+                  {open && turn.checkpoint !== undefined ? (
+                    <ul class="turn-checkpoint-detail">
+                      {checkpointDetailLines(turn.checkpoint).map((line, i) => (
+                        <li key={String(i)}>{line}</li>
+                      ))}
+                    </ul>
+                  ) : null}
                   {open ? (
                     <pre class="turn-output">
                       {turn.text === '' ? (

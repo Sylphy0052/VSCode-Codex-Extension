@@ -4678,6 +4678,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   private postState(entry: ChatPanel): void {
+    // 復元点（#2419）は間引きの前に見る。50ms内に始まって終わる編集の操作前を取り逃がさないため
+    this.observeCheckpoints(entry, this.log);
     // タブが閉じていても間引きの経路自体は回す。進捗画面（issue #721）はチャットのタブとは
     // 別のタブで、タスク管理下のセッションはタブを閉じても動き続ける（design.md §16.10）。
     // webviewへの送信は`flushState`側でタブの有無を見て止める

@@ -11,6 +11,8 @@ import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatConversationTracker';
 import { toToolTiming, type ToolTiming } from '../chat/toolIntervals';
 import { isRunningStatus, ToolTimeline } from '../chat/toolTimeline';
+import type { CheckpointView } from '../chat/checkpointView';
+import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
 import {
   readAnswererJudgeConfig,
   readChatEndSummaryConfig,
@@ -294,6 +296,11 @@ export interface BaseChatPanel {
   replyUnread?: boolean | undefined;
   /** ツール呼び出しの開始・終了と承認・回答待ちの記録（#2412）。状態の変化を初めて見たときに作る。 */
   toolTimeline?: ToolTimeline | undefined;
+  /**
+   * ファイル編集の前後に作る復元点（#2419）。表示の間引き（50ms）より前に観測しないと
+   * 短い編集の操作前を取り逃がすため、`postState`の入口で更新する。
+   */
+  checkpoints?: WorkspaceCheckpoints | undefined;
   /**
    * 自動引き継ぎで初回プロンプトを送り終えた引き継ぎ元の印（Issue #1790）。印が無ければ`undefined`。
    *
@@ -752,6 +759,7 @@ export function toolTimingOf(
 function toRecentTurn(
   item: ChatItem,
   timingOf?: (item: ChatItem) => ToolTiming | undefined,
+  checkpointOf?: (item: ChatItem) => CheckpointView | undefined,
 ): SessionRecentTurn | undefined {
   if (!isTurnItem(item)) {
     return undefined;
@@ -774,11 +782,13 @@ function toRecentTurn(
       .join(', ');
     const body = item.diffs.map((diff) => diff.diff).join('\n');
     const timing = timingOf?.(item);
+    const checkpoint = checkpointOf?.(item);
     return {
       role: 'diff',
       ...capText(body, MAX_RECENT_TOOL_CHARS),
       title: capText(title, MAX_RECENT_TITLE_CHARS).text,
       ...(timing !== undefined ? { timing } : {}),
+      ...(checkpoint !== undefined ? { checkpoint } : {}),
     };
   }
   const prefix = TOOL_TURN_PREFIX[item.kind] ?? '';
@@ -806,6 +816,7 @@ export function readTurnPage(
   limit: number,
   before?: number,
   timingOf?: (item: ChatItem) => ToolTiming | undefined,
+  checkpointOf?: (item: ChatItem) => CheckpointView | undefined,
 ): TurnPage {
   // NaN・Infinityは丸めを素通りして件数の比較を常に偽にする（1件も返らない）。
   // 呼び出し側が形だけ確かめて渡すため、ここで使える値へ倒しておく
@@ -823,7 +834,7 @@ export function readTurnPage(
   let chars = 0;
   let start = end;
   while (start > 0 && turns.length < count) {
-    const turn = toRecentTurn(eligible[start - 1] as ChatItem, timingOf);
+    const turn = toRecentTurn(eligible[start - 1] as ChatItem, timingOf, checkpointOf);
     if (turn === undefined) {
       break;
     }
@@ -1159,6 +1170,26 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     }
     entry.replyUnread =
       !entry.taskManaged && entry.handoffKept === undefined && entry.panel?.visible !== true;
+  }
+
+  /**
+   * サブクラスの`postState`の入口（間引きより前）から呼ぶ。ファイル編集の操作前・操作後を
+   * 復元点として保存する（#2419）。作業ディレクトリの無い会話は記録しない。
+   * 記録の失敗で画面の更新を止めないよう、例外はログに残して続ける。
+   */
+  protected observeCheckpoints(entry: TPanel, log: Pick<Logger, 'warn'>): void {
+    if (entry.disposed || entry.cwd === undefined) return;
+    try {
+      (entry.checkpoints ??= new WorkspaceCheckpoints()).observe(
+        entry.cwd,
+        entry.session.getState().items,
+        Date.now(),
+      );
+    } catch (error) {
+      log.warn(
+        `復元点を記録できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /** サブクラスの`postState`から呼ぶ。webviewへ送るのと同じ内容を進捗画面へも配る。 */
@@ -2296,11 +2327,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       case 'recentTurns': {
         const now = Date.now();
         const timeline = entry.toolTimeline;
+        const checkpoints = entry.checkpoints;
         const page = readTurnPage(
           entry.session.getState(),
           action.limit,
           action.before,
           timeline === undefined ? undefined : (item) => toolTimingOf(timeline, item, now),
+          checkpoints === undefined ? undefined : (item) => checkpoints.viewFor(item.id, now),
         );
         return {
           ok: true,
@@ -3297,6 +3330,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       if (endpoint) this.onSessionEnded(endpoint);
     }
     entry.disposed = true;
+    entry.checkpoints?.dispose();
+    entry.checkpoints = undefined;
     entry.ordinaryCloseHint?.abort.abort();
     if (entry.postTimer !== undefined) {
       clearTimeout(entry.postTimer);
