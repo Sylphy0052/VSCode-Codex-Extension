@@ -67,7 +67,8 @@ function parseDocument(from: string, text: string) {
   const duplicates = new Map<string, number>();
   const headings = new Map<string, number>();
   const links: { from: string; to: string; sourceLine: number; heading: string }[] = [];
-  const tokens = markdown.parse(text, {});
+  // 未開封のUTF-8ファイルもエディターと同じ先頭文字から解析する。
+  const tokens = markdown.parse(text.replace(/^\uFEFF/u, ''), {});
   // 表のセルにはmapが付かないので行の開始位置を使う。
   let row: number | undefined;
   for (const [i, token] of tokens.entries()) {
@@ -77,15 +78,27 @@ function parseDocument(from: string, text: string) {
     if (token.type !== 'inline' || start === undefined) continue;
     const children = token.children ?? [];
     if (tokens[i - 1]?.type === 'heading_open') {
-      const base = slug(children.map((part) => part.content).join(''));
+      const base = slug(
+        children
+          .map((part) => {
+            if (part.type === 'softbreak' || part.type === 'hardbreak') return ' ';
+            return part.type === 'html_inline' ? '' : part.content;
+          })
+          .join(''),
+      );
       let key = base;
       let n = duplicates.get(base) ?? 0;
       while (headings.has(key)) key = base + '-' + ++n;
       duplicates.set(base, n);
       headings.set(key, start);
     }
+    let codeDepth = 0;
     for (const child of children) {
-      if (child.type !== 'link_open' || !child.map) continue;
+      if (child.type === 'html_inline') {
+        if (/^<code[\s>]/iu.test(child.content)) codeDepth++;
+        if (/^<\/code\s*>/iu.test(child.content) && codeDepth) codeDepth--;
+      }
+      if (codeDepth || child.type !== 'link_open' || !child.map) continue;
       const target = destination(from, child.attrGet('href') ?? '');
       if (target) links.push({ from, ...target, sourceLine: start + child.map[0] });
     }
@@ -93,11 +106,41 @@ function parseDocument(from: string, text: string) {
   return { headings, links };
 }
 
+// 除外パスに一致する間だけ階層をたどり、深いリンクでも親パスを繰り返し組み立てない。
+class SkippedPaths {
+  private readonly children = new Map<string, SkippedPaths>();
+  private excluded = false;
+
+  get hasEntries() {
+    return this.children.size > 0;
+  }
+
+  add(path: string): void {
+    let node: SkippedPaths = this;
+    for (const part of path.split('/')) {
+      const child: SkippedPaths = node.children.get(part) ?? new SkippedPaths();
+      node.children.set(part, child);
+      node = child;
+    }
+    node.excluded = true;
+  }
+
+  contains(path: string): boolean {
+    let node: SkippedPaths | undefined = this;
+    for (const part of path.split('/')) {
+      node = node.children.get(part);
+      if (!node) return false;
+      if (node.excluded) return true;
+    }
+    return false;
+  }
+}
+
 // URIは作業フォルダーからの相対パスで統一する。更新ごとに同じ版から両方向を作る。
 export class DocumentIndex {
   private readonly files = new Map<string, ReturnType<typeof parseDocument>>();
   private readonly incoming = new Map<string, ReturnType<typeof parseDocument>['links']>();
-  readonly skipped = new Set<string>();
+  readonly skipped = new SkippedPaths();
 
   constructor(private readonly version: string) {}
 
@@ -123,8 +166,7 @@ export class DocumentIndex {
     ]);
     for (const link of links) {
       const { from, to, heading, sourceLine } = link;
-      if (to.split('/').some((_, i, parts) => this.skipped.has(parts.slice(0, i + 1).join('/'))))
-        continue;
+      if (this.skipped.contains(to)) continue;
       const target = this.files.get(to);
       const targetLine = heading ? target?.headings.get(slug(heading)) : 0;
       if (!target || targetLine === undefined) {

@@ -96,7 +96,7 @@ async function scan(root: string, current: string, check: () => void) {
     current,
     snapshot,
     text,
-    incomplete: index.skipped.size > 0,
+    incomplete: index.skipped.hasEntries,
     ...index.documentLinks(current, snapshot, 'both'),
   };
   return { screen, versions };
