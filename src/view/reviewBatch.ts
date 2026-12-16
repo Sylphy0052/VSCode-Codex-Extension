@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { LocalReviewProvider, LocalReviewSource } from './localReview';
+import {
+  reviewCandidates,
+  type LocalReviewProvider,
+  type LocalReviewSession,
+  type LocalReviewSource,
+} from './localReview';
 import type { FeedbackMemento, ReviewFeedbackRecord } from './reviewFeedbackStore';
 
 /**
@@ -173,7 +178,26 @@ function isDraft(value: unknown): value is ReviewDraft {
 
 export function restoreDrafts(raw: unknown): ReviewDraft[] {
   if (!Array.isArray(raw)) return [];
-  return (raw as unknown[]).filter(isDraft).slice(-MAX_STORED_DRAFTS);
+  // 件数の上限は追加時に守る。復元では古い下書きを黙って捨てない
+  return (raw as unknown[]).filter(isDraft);
+}
+
+/**
+ * まとめて送る先の候補。各下書きの差分元と同じworktreeで動いている別会話のうち、
+ * 全件に共通するものだけを返す（1件でも外れる会話へは送らない）。
+ */
+export function commonReviewCandidates(
+  sessions: readonly LocalReviewSession[],
+  drafts: readonly ReviewDraft[],
+  workspaceRoots: readonly string[],
+  toFsPath: (uri: string) => string,
+): LocalReviewSession[] {
+  const lists = drafts.map((d) =>
+    reviewCandidates(sessions, d.source, workspaceRoots, toFsPath(d.uri)),
+  );
+  return (lists[0] ?? []).filter((c) =>
+    lists.every((l) => l.some((x) => x.provider === c.provider && x.threadId === c.threadId)),
+  );
 }
 
 export const REVIEW_DRAFTS_KEY = 'agent.localReview.drafts';

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   batchFileLabel,
+  commonReviewCandidates,
   diffRevisionOf,
   MAX_STORED_DRAFTS,
   restoreDrafts,
@@ -125,6 +126,42 @@ describe('reviewBatchMessages', () => {
     ]);
     expect(batchFileLabel([b, a2, a1])).toBe('a.ts ほか1ファイル');
     expect(batchFileLabel([a1])).toBe('a.ts');
+  });
+});
+
+describe('commonReviewCandidates', () => {
+  const session = (provider: 'codex' | 'claude', threadId: string, cwd: string) => ({
+    provider,
+    threadId,
+    title: threadId,
+    cwd,
+    activity: 'running',
+  });
+  const toFsPath = (uri: string) => uri.replace('file://', '');
+
+  it('全下書きに共通する別会話だけを返し、差分元の会話は除く', () => {
+    const store = new ReviewDraftStore(memento());
+    const drafts = twoFileDrafts(store);
+    const sessions = [
+      session('claude', 'src', '/ws'),
+      session('codex', 'dst', '/ws'),
+      session('codex', 'other-tree', '/ws/.claude/worktrees/x'),
+    ];
+    expect(
+      commonReviewCandidates(sessions, drafts, ['/ws'], toFsPath).map((s) => s.threadId),
+    ).toEqual(['dst']);
+  });
+
+  it('別のworktreeの差分が混ざると共通の送信先は無い', () => {
+    const store = new ReviewDraftStore(memento());
+    const a = store.add(draftInput('file:///ws/a.ts', 'a.ts', textA, 1));
+    const b = store.add({
+      ...draftInput('file:///ws/wt/b.ts', 'b.ts', textB, 1),
+      source: { provider: 'claude', threadId: 'src2', cwd: '/ws/wt' },
+    });
+    if (a === undefined || b === undefined) throw new Error('追加失敗');
+    const sessions = [session('codex', 'dst', '/ws'), session('codex', 'dst2', '/ws/wt')];
+    expect(commonReviewCandidates(sessions, [a, b], ['/ws'], toFsPath)).toEqual([]);
   });
 });
 

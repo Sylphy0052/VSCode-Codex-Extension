@@ -234,6 +234,7 @@ import {
 } from './view/reviewFeedbackStore';
 import {
   batchFileLabel,
+  commonReviewCandidates,
   diffRevisionOf,
   MAX_BATCH_DRAFTS,
   MAX_STORED_DRAFTS,
@@ -1359,8 +1360,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 次の更新で自然に消える。
   const reviewFeedbackStore = new ReviewFeedbackStore(context.workspaceState);
   const reviewDraftStore = new ReviewDraftStore(context.workspaceState);
-  // 送信中のまま終了したまとまりは復元時に失敗になるため、その下書きを戻す
-  reviewDraftStore.settle(settleDraftBatches(reviewDraftStore.list(), reviewFeedbackStore.list()));
+  // 送信中のまま終了したまとまりは復元時に失敗になるため、その下書きを戻す。
+  // 会話へは届いていた可能性があるので、送り直す前に確かめるよう知らせる
+  if (
+    reviewDraftStore.settle(settleDraftBatches(reviewDraftStore.list(), reviewFeedbackStore.list()))
+      .released > 0
+  ) {
+    void vscode.window.showWarningMessage(
+      '送信中に終了したレビュー指摘のまとまりを下書きへ戻しました。会話へ届いていないかを確かめてから送り直してください',
+    );
+  }
   // 待ち項目（Issue #2135）を最初に見た時刻。状態側に発生時刻が無いため、ここで覚える
   const pendingFirstSeen = new PendingFirstSeen();
   const attentionChats = (provider: 'codex' | 'claude') => {
@@ -1454,7 +1463,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 拡張機能が開いたDiffの変更後側で、保存済みかつ開いた時点のままの変更行を選んでいるか。
   // 1件送信と下書きへの追加で同じ条件を使う。
   const checkedReviewSelection = ():
-    { review: NonNullable<typeof localReviewContext>; editor: vscode.TextEditor } | undefined => {
+    | {
+        review: NonNullable<typeof localReviewContext>;
+        editor: vscode.TextEditor;
+        selectionEnd: number;
+      }
+    | undefined => {
     const review = localReviewContext;
     const editor = vscode.window.activeTextEditor;
     if (
@@ -1487,7 +1501,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       void vscode.window.showWarningMessage('変更後の行だけを選択してください');
       return undefined;
     }
-    return { review, editor };
+    return { review, editor, selectionEnd };
   };
   const allLocalReviewSessions = (): LocalReviewSession[] => [
     ...chat.managedSessions().map((session) => ({ ...session, provider: 'codex' as const })),
@@ -1560,9 +1574,26 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       reopen,
       remove,
     );
-    const first = stale[0];
-    if (choice === reopen && first !== undefined) await showDraftRange(first);
-    if (choice === remove) reviewDraftStore.remove(stale.map((d) => d.id));
+    if (choice === remove) {
+      reviewDraftStore.remove(stale.map((d) => d.id));
+      return;
+    }
+    if (choice !== reopen) return;
+    // 複数ある場合は、選び直す指摘を利用者が選ぶ
+    const target =
+      stale.length === 1
+        ? stale[0]
+        : (
+            await vscode.window.showQuickPick(
+              stale.map((draft) => ({
+                label: `$(warning) ${draft.file}:${draft.startLine}-${draft.endLine}`,
+                detail: draft.comment,
+                draft,
+              })),
+              { title: '選び直す失効した指摘' },
+            )
+          )?.draft;
+    if (target !== undefined) await showDraftRange(target);
   };
   context.subscriptions.push(
     vscode.commands.registerCommand('agent.localReview.start', async (target: unknown) => {
@@ -1790,7 +1821,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     vscode.commands.registerCommand('agent.localReview.addDraft', async () => {
       const checked = checkedReviewSelection();
       if (checked === undefined) return;
-      const { review, editor } = checked;
+      const { review, editor, selectionEnd } = checked;
       const comment = await vscode.window.showInputBox({
         title: 'レビュー指摘を下書きに追加',
         prompt: 'この範囲への指摘を書いてください。下書きは後でまとめて1件の依頼として送ります',
@@ -1818,7 +1849,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         side: 'modified',
         diffRevision: diffRevisionOf(review.after),
         startLine: range.start.line + 1,
-        endLine: range.end.line + 1,
+        // 次の行の先頭で終わる選択は、その行を含めない（変更行の判定と同じ範囲にする）
+        endLine: selectionEnd + 1,
         selected,
         comment: comment.trim(),
       });
@@ -1873,20 +1905,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         return;
       }
       // 送信先は、全下書きの差分元と同じworktreeで動いている別会話のうち、全件に共通するもの
-      const commonCandidates = (): LocalReviewSession[] => {
-        const sessions = allLocalReviewSessions();
-        const lists = drafts.map((d) =>
-          reviewCandidates(
-            sessions,
-            d.source,
-            workspaceFolderPaths(),
-            vscode.Uri.parse(d.uri).fsPath,
-          ),
+      const commonCandidates = (): LocalReviewSession[] =>
+        commonReviewCandidates(
+          allLocalReviewSessions(),
+          drafts,
+          workspaceFolderPaths(),
+          (uri) => vscode.Uri.parse(uri).fsPath,
         );
-        return (lists[0] ?? []).filter((c) =>
-          lists.every((l) => l.some((x) => x.provider === c.provider && x.threadId === c.threadId)),
-        );
-      };
       const destinations = commonCandidates();
       const firstSource = drafts[0]?.source;
       if (destinations.length === 0 || firstSource === undefined) {
@@ -1957,7 +1982,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         file: batchFileLabel(drafts),
         startLine: first?.startLine ?? 0,
         endLine: first?.endLine ?? 0,
-        comment: drafts.map((d) => d.comment).join(' / '),
+        comment: `${drafts.length}件: ${drafts.map((d) => d.comment).join(' / ')}`,
         payload: fresh.payload,
         batchId,
       });
