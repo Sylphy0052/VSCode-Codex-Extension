@@ -6,6 +6,7 @@
  * 元の型（`PendingItem`・`SessionApprovalDetail`など）と同じ形を、ここで独立に書く。
  */
 
+import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
 import type {
   ConversationAdapter,
@@ -959,6 +960,7 @@ export type McHostMessage =
   | {
       /** `launchOptions`・`pickFolder`・`launch`への応答（Issue #2137）。 */
       type: 'reply';
+      documents?: DocumentScreen | undefined;
       git?: GitScreen | undefined;
       seq: number;
       ok: boolean;
@@ -1155,6 +1157,13 @@ export type McWebviewMessage =
   | { type: 'watch'; target?: McTarget | undefined; sessionDetail?: boolean | undefined }
   /** レビュー待ちの1ファイルをdiffエディタで開く（Issue #2138の1）。 */
   | ({ type: 'openDiff'; seq: number; path: string } & McTarget)
+  | {
+      type: 'documentLinks';
+      seq: number;
+      conversationKey: string;
+      expectedRevision: number;
+      request: DocumentRequest;
+    }
   | ({ type: 'gitChange'; seq: number; request: GitRequest } & (
       McTarget | { conversationKey: string }
     ))

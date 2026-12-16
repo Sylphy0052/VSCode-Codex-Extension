@@ -6,6 +6,7 @@ import type {
 } from '../../provider/conversation';
 import { loginHint } from '../../antigravity/protocol';
 import type { Bridge } from './bridge';
+import { DocumentPanel } from './documentPanel';
 import { GitPanel } from './gitPanel';
 
 const labels: Record<ConversationFeature, string> = {
@@ -143,6 +144,14 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
               ? labels[view.completed] + 'しました'
               : ''}
       </div>
+      {selected && view.subscribed && !channel.busy && (
+        <DocumentPanel
+          key={'document-' + selected.key}
+          conversationKey={selected.key}
+          revision={selected.revision}
+          bridge={bridge}
+        />
+      )}
       {selected && view.subscribed && !channel.busy && (
         <GitPanel key={selected.key} session={{ conversationKey: selected.key }} bridge={bridge} />
       )}

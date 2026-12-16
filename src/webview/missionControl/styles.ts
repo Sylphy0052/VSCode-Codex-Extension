@@ -7,6 +7,12 @@
  */
 export const MISSION_CONTROL_STYLES = `
 * { box-sizing: border-box; }
+.document-preview { max-height: 45vh; overflow: auto; overflow-wrap: anywhere; padding: 8px; }
+.document-preview pre { white-space: pre-wrap; }
+.document-map { border-left: 2px solid var(--vscode-textLink-foreground); margin: 6px; }
+.document-node { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
+.document-node > span { font-size: 20px; color: var(--vscode-textLink-foreground); }
+.document-node > div { border: 1px solid var(--vscode-panel-border); border-radius: 4px; padding: 6px; min-width: 0; }
 html, body { height: 100%; }
 body { margin: 0; padding: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size, 13px); }
 button, input, textarea, select { font: inherit; }
