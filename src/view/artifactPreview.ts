@@ -106,20 +106,57 @@ function decodeCssEscapes(text: string): string {
   );
 }
 
+const SVG_DOCTYPE_OR_ENTITY = /<\s*!\s*(?:DOCTYPE|ENTITY)\b/iu;
+const SVG_ATTRIBUTE_NAME = /\battributeName\s*=\s*(?:"\s*([^"]*)"|'\s*([^']*)'|([^\s>]+))/giu;
+const SVG_HREF_NAME = /^(?:[\w.-]+:)?href$/iu;
+const SVG_STYLE_ELEMENT =
+  /<\s*(?:[\w.-]+:)?style\b[^>]*>([\s\S]*?)<\s*\/\s*(?:[\w.-]+:)?style\s*>/giu;
+const SVG_STYLE_ATTRIBUTE = /[\s/"']style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/giu;
+const CSS_STRING = /"([^"]*)"|'([^']*)'/gu;
+// 引用符なしの関数引数（`image-set(http://…)`）。`fill:red`のような宣言は`(`の直後でないので拾わない。
+const CSS_UNQUOTED_ARGUMENT = /\(\s*(?:(?!data:)[A-Za-z][A-Za-z0-9+.-]*:(?=\S)|\/\/)/iu;
+
+/**
+ * CSSに、data:以外のスキーム付きURLか`//`始まりの参照があるか。文字列リテラル（`image-set("...")`）と
+ * 引用符なしの関数引数を見る。
+ */
+function cssStringsReference(css: string): boolean {
+  if (CSS_UNQUOTED_ARGUMENT.test(css)) return true;
+  for (const match of css.matchAll(CSS_STRING)) {
+    const value = (match[1] ?? match[2] ?? '').trim();
+    if (SCHEME_URL.test(value) || PROTOCOL_RELATIVE.test(value)) return true;
+  }
+  return false;
+}
+
 /** 外部参照またはスクリプトを含むSVGか。 */
 export function svgNeedsSandbox(source: string): boolean {
+  // 名前付き実体で`&h;=`のように属性を組む迂回があるため、DTD宣言は常にsandboxにする。
+  if (SVG_DOCTYPE_OR_ENTITY.test(source)) return true;
   const text = decodeCssEscapes(decodeEntities(source));
+  if (SVG_DOCTYPE_OR_ENTITY.test(text)) return true;
   for (const match of text.matchAll(SVG_HREF)) {
     const value = (match[1] ?? match[2] ?? match[3] ?? '').trim();
     if (!value.startsWith('#')) return true;
   }
+  // SMILが`set`・`animate`でhrefを外部URLへ差し替える経路。
+  for (const match of text.matchAll(SVG_ATTRIBUTE_NAME)) {
+    if (SVG_HREF_NAME.test((match[1] ?? match[2] ?? match[3] ?? '').trim())) return true;
+  }
   for (const match of text.matchAll(CSS_URL_FUNCTION)) {
     if (!(match[2] ?? '').trim().startsWith('#')) return true;
   }
+  // `url()`を使わない文字列参照。xmlns等で誤検知しないよう、styleの要素・属性の中だけを見る。
+  for (const match of text.matchAll(SVG_STYLE_ELEMENT)) {
+    if (cssStringsReference(match[1] ?? '')) return true;
+  }
+  for (const match of text.matchAll(SVG_STYLE_ATTRIBUTE)) {
+    if (cssStringsReference(match[1] ?? match[2] ?? match[3] ?? '')) return true;
+  }
   return (
     /@import\b/iu.test(text) ||
-    /<\s*script\b/iu.test(text) ||
-    /<\s*foreignObject\b/iu.test(text) ||
+    /<\s*(?:[\w.-]+:)?script\b/iu.test(text) ||
+    /<\s*(?:[\w.-]+:)?foreignObject\b/iu.test(text) ||
     SVG_EVENT_ATTRIBUTE.test(text)
   );
 }

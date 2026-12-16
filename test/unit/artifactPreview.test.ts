@@ -65,6 +65,25 @@ describe('artifactPreview', () => {
     expect(svgNeedsSandbox('<rect onclick="x()"/>')).toBe(true);
     expect(svgNeedsSandbox('<foreignObject/>')).toBe(true);
     expect(svgNeedsSandbox('<use href="#a"/><rect fill="url(#g)"/>')).toBe(false);
+    expect(
+      svgNeedsSandbox('<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:red"/></svg>'),
+    ).toBe(false);
+    expect(svgNeedsSandbox('<svg:script>1</svg:script>')).toBe(true);
+    expect(svgNeedsSandbox('<x:foreignObject/>')).toBe(true);
+    expect(svgNeedsSandbox('<!DOCTYPE svg [<!ENTITY h "x">]><svg/>')).toBe(true);
+    expect(svgNeedsSandbox('<set attributeName="href" to="http://e.com/a"/>')).toBe(true);
+    expect(svgNeedsSandbox('<animate attributeName = xlink:HREF values="//e.com/a"/>')).toBe(true);
+    expect(svgNeedsSandbox('<animate attributeName="fill" values="red;blue"/>')).toBe(false);
+    expect(
+      svgNeedsSandbox('<style>rect{background:image-set("http://e.com/a.png" 1x)}</style>'),
+    ).toBe(true);
+    expect(svgNeedsSandbox('<rect style="background:src(\'//e.com/a\')"/>')).toBe(true);
+    expect(svgNeedsSandbox('<style>text{font-family:"Arial"}</style>')).toBe(false);
+    expect(
+      svgNeedsSandbox('<style>rect{background:image-set(http://e.com/a.png 1x)}</style>'),
+    ).toBe(true);
+    expect(svgNeedsSandbox('<rect style="background:image-set( //e.com/a 1x)"/>')).toBe(true);
+    expect(svgNeedsSandbox('<rect style="fill:rgb(0,0,0);stroke:red"/>')).toBe(false);
   });
 
   it('表示方式を決める', () => {
