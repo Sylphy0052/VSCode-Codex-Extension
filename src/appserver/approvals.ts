@@ -348,7 +348,7 @@ function readFileChangeMap(fileChanges: unknown): string[] {
     paths.add(path);
     const change = rec(value);
     const move = change?.['move_path'] ?? change?.['movePath'];
-    if (move != null) {
+    if (move !== undefined && move !== null) {
       if (typeof move !== 'string' || !move.trim()) return [];
       paths.add(move);
     }

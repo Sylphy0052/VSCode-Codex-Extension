@@ -1526,7 +1526,7 @@ function describeFileChanges(
       const move = rec(change?.['kind'])?.['move_path'];
       if (path.trim()) paths.push(path);
       else complete = false;
-      if (move != null) {
+      if (move !== undefined && move !== null) {
         if (typeof move === 'string' && move.trim()) paths.push(move);
         else complete = false;
       }
