@@ -1,5 +1,6 @@
 import { ArtifactStates } from './artifactStates';
 import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
+import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
 import type {
@@ -75,6 +76,8 @@ export interface ControlResult {
 export interface ReplyResult {
   documents?: DocumentScreen | undefined;
   artifact?: ArtifactResult | undefined;
+  /** `previews`の応答（Issue #2410）。 */
+  portPreview?: PreviewResult | undefined;
   git?: GitScreen | undefined;
   ok: boolean;
   error?: string | undefined;
@@ -153,6 +156,12 @@ export interface Bridge {
     conversationKey: string,
     expectedRevision: number,
     request: ArtifactRequest,
+  ): Promise<ReplyResult>;
+  /** 会話のプレビュー用ポートの一覧・開く（Issue #2410）。 */
+  previews(
+    conversationKey: string,
+    expectedRevision: number,
+    request: PreviewRequest,
   ): Promise<ReplyResult>;
   /** 成果物ごとの更新状態（editorRefで引く）。会話画面を閉じても残す。 */
   artifactStates: ArtifactStates;
@@ -296,6 +305,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           error: message.error,
           documents: message.documents,
           artifact: message.artifact,
+          portPreview: message.portPreview,
           git: message.git,
           repos: message.repos,
           repo: message.repo,
@@ -417,6 +427,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       call({ type: 'documentLinks', conversationKey, expectedRevision, request }),
     artifacts: (conversationKey, expectedRevision, request) =>
       call({ type: 'artifacts', conversationKey, expectedRevision, request }),
+    previews: (conversationKey, expectedRevision, request) =>
+      call({ type: 'previews', conversationKey, expectedRevision, request }),
     artifactStates,
     gitChange: (to, request) =>
       call({

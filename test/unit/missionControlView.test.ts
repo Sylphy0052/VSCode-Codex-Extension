@@ -429,4 +429,33 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     fresh.restore(panel2 as never);
     expect(panel2.webview.html).toContain('missionControl.js');
   });
+
+  it('previews: 会話を選べなければ理由を返し、形の崩れた要求には応答しない（Issue #2410）', async () => {
+    const { view, panel } = open(() => snapshot(0));
+    panel.webview.simulateMessage({
+      type: 'previews',
+      seq: 'x',
+      conversationKey: 'k',
+      expectedRevision: 0,
+      request: { op: 'list' },
+    });
+    panel.webview.simulateMessage({
+      type: 'previews',
+      seq: 7,
+      conversationKey: 'unknown',
+      expectedRevision: 0,
+      request: { op: 'list' },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const replies = panel.webview.sent.filter((m) => (m as { type: string }).type === 'reply');
+    expect(replies).toEqual([
+      {
+        type: 'reply',
+        seq: 7,
+        ok: false,
+        error: 'このウィンドウで作業フォルダーの会話に接続してください。',
+      },
+    ]);
+    view.dispose();
+  });
 });

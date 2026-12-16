@@ -7,6 +7,7 @@
  */
 
 import type { ArtifactRequest, ArtifactResult, ArtifactUpdate } from './artifactProtocol';
+import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
 import type {
@@ -995,6 +996,8 @@ export type McHostMessage =
       type: 'reply';
       documents?: DocumentScreen | undefined;
       artifact?: ArtifactResult | undefined;
+      /** `previews`の応答（Issue #2410）。 */
+      portPreview?: PreviewResult | undefined;
       git?: GitScreen | undefined;
       seq: number;
       ok: boolean;
@@ -1206,6 +1209,14 @@ export type McWebviewMessage =
       conversationKey: string;
       expectedRevision: number;
       request: ArtifactRequest;
+    }
+  /** プレビュー用ポートの一覧・開く（Issue #2410）。 */
+  | {
+      type: 'previews';
+      seq: number;
+      conversationKey: string;
+      expectedRevision: number;
+      request: PreviewRequest;
     }
   | ({ type: 'gitChange'; seq: number; request: GitRequest } & (
       McTarget | { conversationKey: string }

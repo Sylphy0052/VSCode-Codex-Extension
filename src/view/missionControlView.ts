@@ -1,5 +1,6 @@
 import { MissionControlArtifacts } from './missionControlArtifacts';
 import { MissionControlDocuments } from './missionControlDocuments';
+import { MissionControlPreviews, probeLoopbackPort } from './missionControlPreviews';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -173,6 +174,13 @@ export class MissionControlViewManager implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private readonly documents = new MissionControlDocuments();
   private readonly artifacts = new MissionControlArtifacts();
+  /** 会話ごとのプレビュー用ポート（Issue #2410）。 */
+  private readonly previews = new MissionControlPreviews({
+    hostEnvironmentId: vscode.env.remoteName ?? 'local',
+    probe: (port) => probeLoopbackPort(port),
+    confirm: confirmPreview,
+    open: openPreview,
+  });
   private readonly health = new ProviderHealth();
   private healthGeneration = 0;
   readonly conversations = new MissionControlConversations(
@@ -362,6 +370,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     // タブ名の件数は非表示の間も合わせる（タブ自体は見えている）
     panel.title = missionControlTitle(snapshot.pending.length);
     this.windowId = snapshot.windowId;
+    // 終了した会話のプレビュー台帳を、次の一覧要求を待たずに消す
+    this.previews.retain(this.conversations.liveTargets());
     this.host?.observe?.(snapshot, panel.active && vscode.window.state.focused);
     this.dirty = !panel.visible;
     if (this.dirty) {
@@ -442,6 +452,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'artifacts':
         this.handleArtifacts(m);
+        return;
+      case 'previews':
+        this.handlePreviews(m);
         return;
       case 'documentLinks':
         this.handleDocumentLinks(m);
@@ -1051,6 +1064,48 @@ export class MissionControlViewManager implements vscode.Disposable {
     );
   }
 
+  private handlePreviews(message: Record<string, unknown>): void {
+    const { seq, conversationKey, expectedRevision } = message;
+    if (
+      typeof seq !== 'number' ||
+      !Number.isSafeInteger(seq) ||
+      typeof conversationKey !== 'string'
+    )
+      return;
+    const panel = this.panel;
+    const epoch = this.historyEpoch;
+    // 終了した会話・切り替わった接続の登録を、一覧や開く前に消す
+    this.previews.retain(this.conversations.liveTargets());
+    const selected = this.conversations.gitSelection(conversationKey);
+    const selection =
+      selected &&
+      selected.revision === expectedRevision &&
+      panel?.visible === true &&
+      selected.target.windowId === this.windowId
+        ? { target: selected.target, output: selected.output }
+        : undefined;
+    const isCurrent = () => this.panel === panel && epoch === this.historyEpoch;
+    const reply = (result: Record<string, unknown>) => {
+      if (isCurrent()) this.postReply(seq, result);
+    };
+    const unavailableReason = () =>
+      panel?.visible !== true
+        ? 'Mission Controlの画面が表示されていないため開けません。'
+        : selected && selected.target.windowId !== this.windowId
+          ? '別のウィンドウの会話です。その会話のウィンドウで確かめてください。'
+          : selected && selected.revision !== expectedRevision
+            ? '会話が更新されました。一覧を更新してから選び直してください。'
+            : undefined;
+    void this.previews.run(selection, message.request, unavailableReason, isCurrent).then(
+      (portPreview) => reply({ ok: true, portPreview }),
+      (error: unknown) =>
+        reply({
+          ok: false,
+          error: error instanceof Error ? error.message : 'プレビューを開けませんでした。',
+        }),
+    );
+  }
+
   private handleGitChange(message: Record<string, unknown>): void {
     const { seq } = message;
     if (typeof seq !== 'number') return;
@@ -1307,4 +1362,45 @@ function escapeAttribute(value: string): string {
   return value.replace(/[&"<>]/gu, (c) =>
     c === '&' ? '&amp;' : c === '"' ? '&quot;' : c === '<' ? '&lt;' : '&gt;',
   );
+}
+
+/**
+ * 確認済みのプレビューURLをエディタの隣で開く（Issue #2410）。リモートでは`asExternalUri`で
+ * ポートの転送先へ変換する。内蔵ブラウザが使えなければ既定のブラウザで開く。
+ */
+async function openPreview(uri: string): Promise<void> {
+  let external: vscode.Uri;
+  try {
+    external = await vscode.env.asExternalUri(vscode.Uri.parse(uri));
+  } catch {
+    throw new Error(
+      'ポートの転送先を用意できませんでした。「ポート」ビューで転送の状態を確かめてください。',
+    );
+  }
+  try {
+    await vscode.commands.executeCommand('simpleBrowser.api.open', external, {
+      viewColumn: vscode.ViewColumn.Beside,
+      preserveFocus: true,
+    });
+    return;
+  } catch {
+    // 内蔵ブラウザ（Simple Browser）が無効・未導入なら既定のブラウザへ倒す
+  }
+  if (!(await vscode.env.openExternal(external)))
+    throw new Error(
+      'プレビューを開けませんでした。内蔵ブラウザが有効か、既定のブラウザを開けるかを確かめてください。',
+    );
+}
+
+/** 開く前に、URL・ポート・実行環境を示して確かめる。会話の出力（外部由来）に出たURLのため。 */
+async function confirmPreview(uri: string, port: number, environmentId: string): Promise<boolean> {
+  const choice = await vscode.window.showWarningMessage(
+    `会話の出力に出たURLを開きます: ${uri}（${environmentId}・ポート${String(port)}）`,
+    {
+      modal: true,
+      detail: '開発サーバーのURLであることを確かめてから開いてください。',
+    },
+    '開く',
+  );
+  return choice === '開く';
 }
