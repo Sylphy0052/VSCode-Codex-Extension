@@ -235,6 +235,7 @@ import {
 import {
   batchFileLabel,
   commonReviewCandidates,
+  feedbackLocation,
   diffRevisionOf,
   MAX_BATCH_DRAFTS,
   MAX_STORED_DRAFTS,
@@ -1360,15 +1361,33 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 次の更新で自然に消える。
   const reviewFeedbackStore = new ReviewFeedbackStore(context.workspaceState);
   const reviewDraftStore = new ReviewDraftStore(context.workspaceState);
-  // 送信中のまま終了したまとまりは復元時に失敗になるため、その下書きを戻す。
-  // 会話へは届いていた可能性があるので、送り直す前に確かめるよう知らせる
-  if (
-    reviewDraftStore.settle(settleDraftBatches(reviewDraftStore.list(), reviewFeedbackStore.list()))
-      .released > 0
-  ) {
-    void vscode.window.showWarningMessage(
-      '送信中に終了したレビュー指摘のまとまりを下書きへ戻しました。会話へ届いていないかを確かめてから送り直してください',
+  // 送信中のまま終了したまとまりは復元時に失敗になる。会話へ届いたかが分からないため
+  // 下書きを自動では戻さず、利用者が会話を確かめてから戻すか破棄するかを選ぶ（Issue #2407）
+  const REVIEW_BATCH_RESTORE_ACTION = '下書きへ戻す';
+  const REVIEW_BATCH_DROP_ACTION = '下書きごと破棄';
+  const resolveUncertainReviewBatch = (batchId: string, choice: string | undefined): void => {
+    if (choice !== REVIEW_BATCH_RESTORE_ACTION && choice !== REVIEW_BATCH_DROP_ACTION) return;
+    const record = reviewFeedbackStore.list().find((r) => r.batchId === batchId);
+    if (record !== undefined && canTransition(record.state, 'discarded')) {
+      reviewFeedbackStore.transition(record.id, 'discarded');
+    }
+    reviewDraftStore.settle(
+      choice === REVIEW_BATCH_DROP_ACTION
+        ? { completed: [batchId], released: [] }
+        : { completed: [], released: [batchId] },
     );
+    refreshAttention();
+  };
+  const restoredBatches = settleDraftBatches(reviewDraftStore.list(), reviewFeedbackStore.list());
+  reviewDraftStore.settle(restoredBatches);
+  for (const batchId of restoredBatches.uncertain) {
+    void vscode.window
+      .showWarningMessage(
+        `送信中に終了したレビュー指摘のまとまりがあります（${batchId}）。会話へ届いていないかを確かめてから選んでください`,
+        REVIEW_BATCH_RESTORE_ACTION,
+        REVIEW_BATCH_DROP_ACTION,
+      )
+      .then((choice) => resolveUncertainReviewBatch(batchId, choice));
   }
   // 待ち項目（Issue #2135）を最初に見た時刻。状態側に発生時刻が無いため、ここで覚える
   const pendingFirstSeen = new PendingFirstSeen();
@@ -1415,9 +1434,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       (provider, threadId) =>
         provider === 'codex' ? chat.getChatState(threadId) : claudeChat.getChatState(threadId),
     )) {
-      reviewFeedbackStore.transition(id, to);
+      const moved = reviewFeedbackStore.transition(id, to);
+      // まとめて送った指摘が会話の終了で届かなかった場合は、下書きが送り直しの経路になる
+      if (to === 'failed' && moved.batchId !== undefined) {
+        reviewFeedbackStore.transition(id, 'discarded');
+      }
     }
-    // まとめて送った下書きは送信済みで消し、失敗・取り消しで下書きへ戻す（Issue #2407）
+    // まとめて送った下書きは送信済みで消し、届かなかったものは下書きへ戻す（Issue #2407）
     reviewDraftStore.settle(
       settleDraftBatches(reviewDraftStore.list(), reviewFeedbackStore.list()),
     );
@@ -1810,7 +1833,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       };
       await vscode.window.showQuickPick(
         [...records].reverse().map((r) => ({
-          label: `${labels[r.state] ?? r.state}  ${r.file}:${r.startLine}-${r.endLine}`,
+          label: `${labels[r.state] ?? r.state}  ${feedbackLocation(r)}`,
           description: new Date(r.updatedAt).toLocaleString(),
           detail: r.comment,
         })),
@@ -2059,6 +2082,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         const item = reviewFeedbackStore.get(target.id);
         if (item === undefined) {
           refreshAttention();
+          return;
+        }
+        // まとめて送った指摘は下書きが送り直しの経路になる（Issue #2407）
+        const batchId = item.batchId;
+        if (batchId !== undefined) {
+          void vscode.window
+            .showWarningMessage(
+              `${feedbackLocation(item)}へのレビュー指摘のまとまりは、送信中に終了しました。会話へ届いていないかを確かめてから選んでください\n${item.comment}`,
+              REVIEW_BATCH_RESTORE_ACTION,
+              REVIEW_BATCH_DROP_ACTION,
+            )
+            .then((choice) => resolveUncertainReviewBatch(batchId, choice));
           return;
         }
         // 再読込後は送り直しの経路が無いため、破棄できないと要対応一覧に残り続ける

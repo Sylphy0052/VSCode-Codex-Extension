@@ -75,8 +75,12 @@ export function buildAttentionItems(
   // ローカルレビュー指摘（Issue #1381）は失敗と古いものだけ。下書きと送信済みは出さない
   for (const review of reviews.filter(needsAttention)) {
     items.push({
-      label: `${review.file}:${review.startLine}`,
-      detail: `レビュー指摘・${review.state === 'stale' ? '古い' : '送信失敗'}`,
+      // まとめて送った指摘（Issue #2407）は範囲が複数あるので代表のファイル表示だけにする
+      label: review.batchId !== undefined ? review.file : `${review.file}:${review.startLine}`,
+      detail:
+        review.batchId !== undefined
+          ? 'レビュー指摘のまとまり・送信中に終了'
+          : `レビュー指摘・${review.state === 'stale' ? '古い' : '送信失敗'}`,
       target: { kind: 'review', id: review.id },
     });
   }

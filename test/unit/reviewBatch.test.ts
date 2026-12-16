@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   batchFileLabel,
   commonReviewCandidates,
+  feedbackLocation,
   diffRevisionOf,
   MAX_STORED_DRAFTS,
   restoreDrafts,
@@ -197,6 +198,28 @@ describe('ReviewDraftStore', () => {
   });
 });
 
+describe('feedbackLocation', () => {
+  it('まとめて送った記録は代表のファイル表示だけ、1件送信は行範囲付き', () => {
+    const base = {
+      id: 'r',
+      provider: 'codex' as const,
+      threadId: 't',
+      file: 'a.ts',
+      startLine: 3,
+      endLine: 5,
+      comment: 'c',
+      payload: 'p',
+      state: 'failed' as const,
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    expect(feedbackLocation(base)).toBe('a.ts:3-5');
+    expect(feedbackLocation({ ...base, file: 'a.ts ほか1ファイル', batchId: 'b1' })).toBe(
+      'a.ts ほか1ファイル',
+    );
+  });
+});
+
 describe('settleDraftBatches', () => {
   it('送信成功の通知が重なっても送信済みは1回だけで、別の下書きは残る', () => {
     let now = 1_000;
@@ -240,7 +263,7 @@ describe('settleDraftBatches', () => {
     expect(drafts.list().map((d) => d.id)).toEqual([other.id]);
   });
 
-  it('失敗・記録なしのまとまりは下書きへ戻す', () => {
+  it('破棄・記録なしのまとまりは下書きへ戻す', () => {
     const feedback = new ReviewFeedbackStore(memento());
     const drafts = new ReviewDraftStore(memento());
     const [a, b] = twoFileDrafts(drafts);
@@ -259,6 +282,7 @@ describe('settleDraftBatches', () => {
     });
     feedback.transition(record.id, 'sending');
     feedback.transition(record.id, 'failed');
+    feedback.transition(record.id, 'discarded');
     expect(drafts.settle(settleDraftBatches(drafts.list(), feedback.list()))).toEqual({
       removed: 0,
       released: 2,
@@ -266,7 +290,7 @@ describe('settleDraftBatches', () => {
     expect(drafts.available()).toHaveLength(2);
   });
 
-  it('送信中のまま終了したまとまりは、復元時に失敗となり下書きへ戻る', () => {
+  it('送信中のまま終了したまとまりは、届いたかが分からないので自動では戻さない', () => {
     const m = memento();
     const feedback = new ReviewFeedbackStore(m);
     const drafts = new ReviewDraftStore(memento());
@@ -286,7 +310,12 @@ describe('settleDraftBatches', () => {
     feedback.transition(record.id, 'sending');
     const restored = new ReviewFeedbackStore(m);
     expect(restored.get(record.id)?.batchId).toBe('b1');
-    drafts.settle(settleDraftBatches(drafts.list(), restored.list()));
+    const result = settleDraftBatches(drafts.list(), restored.list());
+    expect(result).toEqual({ completed: [], released: [], uncertain: ['b1'] });
+    drafts.settle(result);
+    expect(drafts.get(a.id)?.batchId).toBe('b1');
+    // 利用者が会話を確かめて「下書きへ戻す」を選んだ場合
+    drafts.settle({ completed: [], released: ['b1'] });
     expect(drafts.get(a.id)?.batchId).toBeUndefined();
   });
 });

@@ -133,23 +133,39 @@ export function batchFileLabel(drafts: readonly ReviewDraft[]): string {
 
 /**
  * 送信結果の記録とまとめた下書きを突き合わせる。送信済みになったまとまりの下書きは消し、
- * 失敗・古い・破棄・記録なしのまとまりは下書きへ戻す。送信中とキュー待ちは据え置く。
+ * 届かなかったと分かっている（破棄・古い・下書き・記録なし）まとまりは下書きへ戻す。
+ * 送信中・キュー待ちは据え置く。`failed` は送信中のまま終了して復元されたもので、会話へ
+ * 届いたかが分からないため自動では戻さず `uncertain` として返す（送信時の失敗は呼出し側が
+ * その場で `discarded` にする）。
  * 何度呼んでも結果は同じなので、送信成功の通知が重なっても下書きは一度だけ消える。
  */
 export function settleDraftBatches(
   drafts: readonly ReviewDraft[],
   records: readonly ReviewFeedbackRecord[],
-): { readonly completed: readonly string[]; readonly released: readonly string[] } {
+): {
+  readonly completed: readonly string[];
+  readonly released: readonly string[];
+  readonly uncertain: readonly string[];
+} {
   const completed: string[] = [];
   const released: string[] = [];
+  const uncertain: string[] = [];
   for (const batchId of new Set(
     drafts.flatMap((d) => (d.batchId === undefined ? [] : [d.batchId])),
   )) {
     const state = records.find((r) => r.batchId === batchId)?.state;
     if (state === 'sent') completed.push(batchId);
+    else if (state === 'failed') uncertain.push(batchId);
     else if (state !== 'sending' && state !== 'queued') released.push(batchId);
   }
-  return { completed, released };
+  return { completed, released, uncertain };
+}
+
+/** 要対応一覧・保存一覧に出す指摘の場所。まとめて送った記録は代表のファイル表示だけにする。 */
+export function feedbackLocation(record: ReviewFeedbackRecord): string {
+  return record.batchId !== undefined
+    ? record.file
+    : `${record.file}:${record.startLine}-${record.endLine}`;
 }
 
 function isDraft(value: unknown): value is ReviewDraft {
@@ -260,7 +276,10 @@ export class ReviewDraftStore {
   }
 
   /** `settleDraftBatches` の結果を反映する。消えた件数と戻した件数を返す。 */
-  settle(result: ReturnType<typeof settleDraftBatches>): { removed: number; released: number } {
+  settle(result: Pick<ReturnType<typeof settleDraftBatches>, 'completed' | 'released'>): {
+    removed: number;
+    released: number;
+  } {
     const completed = new Set(result.completed);
     const released = new Set(result.released);
     let removed = 0;
