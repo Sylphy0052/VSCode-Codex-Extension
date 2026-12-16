@@ -1,6 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { lutimesSync, unlinkSync, writeFileSync } from 'node:fs';
-import { lstat, mkdir, readFile, readdir, rename, writeFile, unlink } from 'node:fs/promises';
+import {
+  lstatSync,
+  lutimesSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { makeServer, proof, webAddress } from './server.js';
 
@@ -19,7 +26,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
   let membership;
 
   function prefix(value) {
-    return 'mission-web-' + port + '.wait-' + proof(value, 'standby').slice(0, 32) + '.';
+    return 'mission-web-' + port + '.member-' + proof(value, 'standby').slice(0, 32) + '.';
   }
 
   function leave() {
@@ -27,13 +34,13 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     try {
       unlinkSync(membership);
     } catch (error) {
-      if (error.code !== 'ENOENT') warn('WebUIの待機記録を解除できませんでした。');
+      if (error.code !== 'ENOENT') warn('WebUIの参加記録を解除できませんでした。');
     }
     membership = undefined;
   }
 
-  // 配信担当の終了と次の照合の間に起動したウィンドウにも、待機中の参加者を知らせる。
-  function joinStandby(value) {
+  // 配信担当も含め、同じ鍵を使うウィンドウごとに参加記録を1つ持つ。
+  function registerMember(value) {
     if (disposed) return;
     if (key !== value) leave();
     if (membership) {
@@ -48,16 +55,16 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     return key;
   }
 
-  async function hasStandby(value) {
+  function hasMember(value) {
     const start = prefix(value);
-    const entries = await readdir(storage, { withFileTypes: true });
+    const entries = readdirSync(storage, { withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.startsWith(start)) continue;
       const pid = Number(entry.name.slice(start.length).split('.')[0]);
       if (!Number.isInteger(pid) || pid <= 0) continue;
       try {
         // 強制終了で残った記録は、PIDの再利用に備えて更新時刻でも絞る。
-        const stat = await lstat(join(storage, entry.name));
+        const stat = lstatSync(join(storage, entry.name));
         if (!stat.isFile() || Date.now() - stat.mtimeMs > 45000) continue;
         process.kill(pid, 0);
         return true;
@@ -104,15 +111,15 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     server = undefined;
   }
 
-  async function handoverKey(contended) {
-    // 同時起動中の交代か、同じ鍵を照合済みの待機者がいる場合だけ引き継ぐ。
+  function handoverKey(contended) {
+    // 同時起動中の交代か、同じ鍵で参加中のウィンドウがある場合だけ引き継ぐ。
     try {
-      const stat = await lstat(ticket);
+      const stat = lstatSync(ticket);
       if (!stat.isFile() || stat.size !== 64) return;
-      const value = await readFile(ticket, 'utf8');
+      const value = readFileSync(ticket, 'utf8');
       if (!/^[a-f0-9]{64}$/.test(value)) return;
       if (contended && Math.round(stat.mtimeMs) >= joinedAt) return value;
-      if (await hasStandby(value)) return value;
+      if (hasMember(value)) return value;
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
@@ -120,18 +127,22 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
 
   async function acquire(retry = true) {
     if (disposed) return;
-    if (server) return key;
+    if (server) return registerMember(key);
+    // 初回の非同期照合中に配信担当が終了しても、次に起動したウィンドウが参加を検出できる。
+    if (!key) {
+      const shared = handoverKey(!retry);
+      if (shared) registerMember(shared);
+    }
     if (key) {
       try {
         const verified = await existing();
-        if (verified) return joinStandby(verified.candidate);
+        if (verified) return registerMember(verified.candidate);
       } catch {
         // 終了した所有者に代わり、このウィンドウも排他listenを試す。
       }
     }
-    const inherited = key ?? (await handoverKey(!retry));
     if (disposed) return;
-    const candidate = inherited ?? randomBytes(32).toString('hex');
+    const candidate = key ?? randomBytes(32).toString('hex');
     const next = makeServer({ port, storage, key: candidate, control });
     try {
       await new Promise((resolve, reject) => {
@@ -147,7 +158,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
         if (disposed) return;
         try {
           const verified = await existing();
-          if (verified) return joinStandby(verified.candidate);
+          if (verified) return registerMember(verified.candidate);
         } catch {
           // 所有者の終了や起動途中なら、次の照合まで待つ。
         }
@@ -163,7 +174,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       return;
     }
     // 公開が終わるまでdisposeから切り離し、後続の所有者と鍵の書き込みを競合させない。
-    const first = !inherited;
+    const first = !key;
     const temp = ticket + '.' + randomBytes(8).toString('hex');
     try {
       await mkdir(storage, { recursive: true, mode: 0o700 });
@@ -175,9 +186,8 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
         return;
       }
       await rename(temp, ticket);
+      if (!disposed) registerMember(candidate);
       server = next;
-      leave();
-      key = candidate;
     } catch (error) {
       await unlink(temp).catch(() => {});
       next.close();
@@ -239,7 +249,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       .finally(() => {
         showRequested = false;
         inFlight = undefined;
-        if (!disposed && !server) timer = setTimeout(() => ensure(false), 10000);
+        if (!disposed) timer = setTimeout(() => ensure(false), 10000);
       });
     return inFlight;
   }
