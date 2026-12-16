@@ -38,7 +38,8 @@ export type ArtifactResult =
 export interface ArtifactUpdate {
   editorRef: string;
   path: string;
-  state: 'stale' | 'missing' | 'unreadable' | 'closed';
-  /** 読めない理由（unreadable・missingのとき）。 */
+  /** `ok`は読めない・更新ありの状態から元の版に戻ったこと。 */
+  state: 'stale' | 'missing' | 'unreadable' | 'closed' | 'ok';
+  /** 読めない理由（unreadable・missingのとき）、または閉じた理由（closedのとき）。 */
   reason?: string;
 }

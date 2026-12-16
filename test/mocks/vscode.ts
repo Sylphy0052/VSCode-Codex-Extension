@@ -612,6 +612,12 @@ const tabGroupsMock = {
   activeTabGroup: tabGroup,
   all: [tabGroup],
   onDidChangeTabs: tabChanges.event,
+  /** テスト用: 渡されたタブを閉じて `onDidChangeTabs` を発火する。 */
+  close(tabs: FakeTab | readonly FakeTab[], _preserveFocus?: boolean): Promise<boolean> {
+    const list = Array.isArray(tabs) ? (tabs as readonly FakeTab[]) : [tabs as FakeTab];
+    for (const tab of list) __tabs.close(tab);
+    return Promise.resolve(true);
+  },
 };
 
 /** テスト用: タブの追加・削除と、`onDidChangeTabs` の発火。 */

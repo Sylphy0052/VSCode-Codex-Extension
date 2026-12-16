@@ -7,6 +7,8 @@ import type { ArtifactUpdate } from './artifactProtocol';
 export class ArtifactStates {
   private readonly states = new Map<string, ArtifactUpdate>();
   readonly opened = new OpenedArtifacts();
+  /** 理由付きで閉じられたときの説明。次の操作まで画面に残す。 */
+  notice = '';
   private readonly listeners = new Set<() => void>();
 
   set(update: ArtifactUpdate): void {
@@ -14,6 +16,10 @@ export class ArtifactStates {
       // タブやパネルが閉じられた。更新の対象ではなくなるので一覧から外す。
       this.states.delete(update.editorRef);
       this.opened.remove(update.editorRef);
+      if (update.reason) this.notice = update.reason;
+    } else if (update.state === 'ok') {
+      // 元の版に戻った。バナーを消す。
+      this.states.delete(update.editorRef);
     } else this.states.set(update.editorRef, update);
     for (const listener of [...this.listeners]) listener();
   }

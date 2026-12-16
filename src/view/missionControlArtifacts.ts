@@ -57,6 +57,10 @@ interface Ref {
   viewType: string;
   /** 独自パネルのときだけ。 */
   panel?: vscode.WebviewPanel;
+  /** `panel.onDidDispose` の購読。解放時に捨てる。 */
+  panelListener?: vscode.Disposable;
+  /** 画面へ通知済みの状態。版が戻ったときに回復を知らせるために持つ。 */
+  flag?: 'stale' | 'missing' | 'unreadable' | undefined;
 }
 
 interface Subscription {
@@ -92,8 +96,18 @@ export async function readArtifact(
   const limit = artifactLimit(kind);
   const stat = await regularFile(root, file, limit);
   if (!stat) throw new Error('UNSUPPORTED');
-  if (kind === 'raster') return { version: `${String(stat.size)}:${String(stat.mtimeMs)}` };
   const handle = await open(path.join(root, file), constants.O_RDONLY | constants.O_NOFOLLOW);
+  if (kind === 'raster') {
+    // 拡張子だけで標準ビューへ渡さない。先頭の数バイトが形式と合うかを確かめる。
+    try {
+      const head = Buffer.alloc(12);
+      const { bytesRead } = await handle.read(head, 0, 12, 0);
+      if (!matchesRaster(file, head.subarray(0, bytesRead))) throw new Error('UNSUPPORTED');
+    } finally {
+      await handle.close();
+    }
+    return { version: `${String(stat.size)}:${String(stat.mtimeMs)}` };
+  }
   try {
     const opened = await handle.stat();
     if (!opened.isFile() || opened.size > limit) throw new Error('UNSUPPORTED');
@@ -110,12 +124,33 @@ export async function readArtifact(
   }
 }
 
+const startsWith = (head: Buffer, bytes: readonly number[], offset = 0): boolean =>
+  head.length >= offset + bytes.length && bytes.every((b, i) => head[offset + i] === b);
+const ascii = (text: string): number[] => [...text].map((c) => c.charCodeAt(0));
+
+/** 画像の先頭バイトが拡張子の形式と合うか。 */
+function matchesRaster(file: string, head: Buffer): boolean {
+  switch (path.extname(file).toLowerCase()) {
+    case '.png':
+      return startsWith(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case '.jpg':
+    case '.jpeg':
+      return startsWith(head, [0xff, 0xd8, 0xff]);
+    case '.gif':
+      return startsWith(head, ascii('GIF87a')) || startsWith(head, ascii('GIF89a'));
+    case '.webp':
+      return startsWith(head, ascii('RIFF')) && startsWith(head, ascii('WEBP'), 8);
+    default:
+      return false;
+  }
+}
+
 export function describeFailure(error: unknown, file: string): string {
   const code = error instanceof Error && 'code' in error ? String(error.code) : '';
   if (code === 'ENOENT')
     return `見つかりません（元の場所: ${file}）。削除または移動された可能性があります。`;
   if (code === 'ELOOP' || (error instanceof Error && error.message === 'UNSUPPORTED'))
-    return `開けません（元の場所: ${file}）。通常のファイルで、上限（Markdownとsvgは2MB、画像は20MB）以内のものだけ開けます。`;
+    return `開けません（元の場所: ${file}）。通常のファイルで、上限（Markdownとsvgは2MB、画像は20MB）以内のものだけ開けます。画像は中身の形式が拡張子と合わないものも開けません。`;
   return `読み取れません（元の場所: ${file}）。読み取り権限を確認してください。`;
 }
 
@@ -128,6 +163,8 @@ export class MissionControlArtifacts {
   private tabListener: vscode.Disposable | undefined;
   /** disposeAllで増やす。開く途中でパネルが閉じられたかを見分ける。 */
   private generation = 0;
+  /** 実行中の確認。値は実行中にもう一度要求が来たか。 */
+  private readonly rechecking = new Map<string, boolean>();
 
   constructor(git: GitCommandRunner = nodeGitCommandRunner) {
     this.git = withSafeGitConfig(git);
@@ -136,10 +173,12 @@ export class MissionControlArtifacts {
   async run(
     resolve: () => ArtifactSelection | undefined,
     request: unknown,
+    /** 選べない理由が接続以外にあるときの文言。 */
+    why?: () => string | undefined,
   ): Promise<ArtifactResult> {
     const selection = resolve();
     if (!selection || !request || typeof request !== 'object' || !('op' in request))
-      throw new Error('このウィンドウで作業フォルダーの会話に接続してください。');
+      throw new Error(why?.() ?? 'このウィンドウで作業フォルダーの会話に接続してください。');
     if (request.op === 'list') return { kind: 'list', list: await this.list(selection) };
     if (
       request.op === 'open' &&
@@ -256,6 +295,9 @@ export class MissionControlArtifacts {
     let real: string;
     try {
       real = await realpath(full);
+      const rel = path.relative(await realpath(root), real);
+      if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel))
+        return unavailable(describeFailure(new Error('UNSUPPORTED'), entry.path));
     } catch (error) {
       return unavailable(describeFailure(error, entry.path));
     }
@@ -294,6 +336,7 @@ export class MissionControlArtifacts {
     // await後にパネルが閉じられた・会話が変わったときは、購読を作らない。
     if (!valid()) {
       panel?.dispose();
+      if (shown === 'standard') await this.closeTabs(viewType, [vscode.Uri.file(real).toString()]);
       return unavailable(closedMessage, true);
     }
     const editorRef = randomUUID();
@@ -321,7 +364,8 @@ export class MissionControlArtifacts {
   }
 
   private subscribe(ref: Ref, key: string, real: string): void {
-    this.refs.set(ref.editorRef, { ...ref, key });
+    const stored = { ...ref, key };
+    this.refs.set(ref.editorRef, stored);
     if (!this.subs.has(key)) {
       // ファイル名にglobの特殊文字があっても一致するよう、ディレクトリ全体を見て通知側で絞る。
       const watcher = vscode.workspace.createFileSystemWatcher(
@@ -342,7 +386,8 @@ export class MissionControlArtifacts {
     this.tabListener ??= vscode.window.tabGroups.onDidChangeTabs((event) =>
       this.tabsClosed(event.closed),
     );
-    ref.panel?.onDidDispose(() => this.release(ref.editorRef, true));
+    if (ref.panel)
+      stored.panelListener = ref.panel.onDidDispose(() => this.release(ref.editorRef, true));
   }
 
   /** 閉じたタブのうち、同じファイル・同じビューのタブがもう残っていないものの参照を外す。 */
@@ -377,6 +422,7 @@ export class MissionControlArtifacts {
     const ref = this.refs.get(editorRef);
     if (!ref) return;
     this.refs.delete(editorRef);
+    ref.panelListener?.dispose();
     if (notify) this.notifier?.({ editorRef, path: ref.path, state: 'closed' });
     if ([...this.refs.values()].some((r) => r.key === ref.key)) return;
     const sub = this.subs.get(ref.key);
@@ -385,37 +431,95 @@ export class MissionControlArtifacts {
     sub?.watcher.dispose();
   }
 
+  /** 実体のURI文字列に一致する標準タブを閉じる。 */
+  private async closeTabs(viewType: string, uris: readonly string[]): Promise<void> {
+    const tabs = vscode.window.tabGroups.all.flatMap((group) =>
+      group.tabs.filter(
+        (t) =>
+          t.input instanceof vscode.TabInputCustom &&
+          t.input.viewType === viewType &&
+          uris.includes(t.input.uri.toString()),
+      ),
+    );
+    if (tabs.length === 0) return;
+    try {
+      await vscode.window.tabGroups.close(tabs, true);
+    } catch {
+      // 閉じられなくても、参照は外してあるので更新は追わない。
+    }
+  }
+
+  private async closeStandard(ref: Ref & { key: string }): Promise<void> {
+    await this.closeTabs(ref.viewType, [ref.key, vscode.Uri.file(ref.full).toString()]);
+  }
+
+  private sandboxReason(file: string): string {
+    return `外部参照や埋め込みコードを含むようになったため、標準の表示を閉じました（元の場所: ${file}）。一覧から開き直してください。`;
+  }
+
+  /** キーごとに実行中の確認を1本にまとめる。実行中に来た分は終了後に1回だけ回す。 */
+  private recheck(key: string): Promise<void> {
+    if (this.rechecking.has(key)) {
+      this.rechecking.set(key, true);
+      return Promise.resolve();
+    }
+    this.rechecking.set(key, false);
+    return this.recheckOnce(key).finally(() => {
+      const again = this.rechecking.get(key) === true;
+      this.rechecking.delete(key);
+      if (again) void this.recheck(key);
+    });
+  }
+
   /** 変更・削除を受けて版を取り直し、変わった参照にだけ通知する。 */
-  private async recheck(key: string): Promise<void> {
-    const targets = [...this.refs.values()].filter((r) => r.key === key);
-    const first = targets[0];
+  private async recheckOnce(key: string): Promise<void> {
+    // 読む前の表示版を控え、読んでいる間に再読込などで変わった参照には通知しない。
+    const targets = [...this.refs.values()]
+      .filter((r) => r.key === key)
+      .map((r) => ({ ref: r, shown: r.shown }));
+    const first = targets[0]?.ref;
     if (!first) return;
-    let version: string | undefined;
+    let content: ArtifactContent | undefined;
     let failure: unknown;
     try {
-      version = (await readArtifact(first.root, first.path, first.kind)).version;
+      content = await readArtifact(first.root, first.path, first.kind);
     } catch (error) {
       failure = error;
     }
-    for (const r of targets) {
-      if (!this.refs.has(r.editorRef)) continue;
-      if (version === undefined) {
+    for (const { ref: r, shown } of targets) {
+      if (this.refs.get(r.editorRef) !== r || r.shown !== shown) continue;
+      if (content === undefined) {
         const code = failure instanceof Error && 'code' in failure ? String(failure.code) : '';
+        r.flag = code === 'ENOENT' ? 'missing' : 'unreadable';
         this.notifier?.({
           editorRef: r.editorRef,
           path: r.path,
-          state: code === 'ENOENT' ? 'missing' : 'unreadable',
+          state: r.flag,
           reason: describeFailure(failure, r.path),
         });
-      } else if (version !== r.shown)
+      } else if (!r.panel && decideMode(r.kind, content.text) === 'sandbox') {
+        // 標準の表示は書き換え後に自動で再描画し、外部の取得が走る。タブを閉じて追跡をやめる。
+        const reason = this.sandboxReason(r.path);
+        this.release(r.editorRef);
+        await this.closeStandard(r);
+        this.notifier?.({ editorRef: r.editorRef, path: r.path, state: 'closed', reason });
+      } else if (content.version !== r.shown) {
+        r.flag = 'stale';
         this.notifier?.({ editorRef: r.editorRef, path: r.path, state: 'stale' });
+      } else if (r.flag) {
+        r.flag = undefined;
+        this.notifier?.({ editorRef: r.editorRef, path: r.path, state: 'ok' });
+      }
     }
   }
 
   /** Mission Controlのパネルを閉じたとき・画面を再読込したとき、全ての購読を解除する。 */
   disposeAll(): void {
     this.generation += 1;
-    for (const id of [...this.refs.keys()]) this.release(id);
+    for (const ref of [...this.refs.values()]) {
+      this.release(ref.editorRef);
+      ref.panel?.dispose();
+    }
     this.tabListener?.dispose();
     this.tabListener = undefined;
     this.notifier = undefined;
@@ -448,14 +552,18 @@ export class MissionControlArtifacts {
     if (ref.panel) {
       ref.panel.webview.html = this.sandboxHtml({ path: ref.path, kind: ref.kind }, current);
     } else if (decideMode(ref.kind, current.text) === 'sandbox') {
+      this.release(editorRef);
+      await this.closeStandard(ref);
       return {
         kind: 'unavailable',
         path: ref.path,
-        reason: `外部参照や埋め込みコードを含むようになったため、標準の表示では再読込しません（元の場所: ${ref.path}）。一覧から開き直してください。`,
+        reason: this.sandboxReason(ref.path),
         stale: false,
+        closed: true,
       };
     }
     ref.shown = current.version;
+    ref.flag = undefined;
     return { kind: 'reloaded', editorRef, path: ref.path };
   }
 

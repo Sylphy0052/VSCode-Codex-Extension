@@ -1026,7 +1026,11 @@ export class MissionControlViewManager implements vscode.Disposable {
     this.artifacts.setNotifier((update) => {
       if (this.panel === panel) void panel?.webview.postMessage({ type: 'artifactUpdate', update });
     });
-    void this.artifacts.run(resolve, message.request).then(
+    const why = () =>
+      panel?.visible === false
+        ? 'Mission Controlの画面が表示されていないため開けません。'
+        : undefined;
+    void this.artifacts.run(resolve, message.request, why).then(
       (artifact) => reply({ ok: true, artifact }),
       (error: unknown) =>
         reply({

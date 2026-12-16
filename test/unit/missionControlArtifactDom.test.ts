@@ -162,4 +162,16 @@ describe('成果物パネル（Issue #2421）', () => {
     expect(states.get('r')).toBeUndefined();
     expect(states.opened.forConversation('a')).toEqual([]);
   });
+
+  it('回復の通知でバナーを消し、理由付きで閉じた説明を残す', () => {
+    const states = new ArtifactStates();
+    states.opened.add({ editorRef: 'r', conversationKey: 'a', path: 'x.md', mode: 'standard' });
+    states.set({ editorRef: 'r', path: 'x.md', state: 'missing', reason: '消えた' });
+    states.set({ editorRef: 'r', path: 'x.md', state: 'ok' });
+    expect(states.get('r')).toBeUndefined();
+    expect(states.opened.forConversation('a')).toHaveLength(1);
+    states.set({ editorRef: 'r', path: 'x.md', state: 'closed', reason: '閉じました' });
+    expect(states.notice).toBe('閉じました');
+    expect(states.opened.forConversation('a')).toEqual([]);
+  });
 });

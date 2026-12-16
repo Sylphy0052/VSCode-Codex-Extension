@@ -34,10 +34,16 @@ export function relativeIn(
 const relative = (root: string, uri: vscode.Uri) => relativeIn(root, uri);
 
 // 画面からファイル名を受け取らない。探索時も移動直前もリンクをたどらない。
+// 作業ルート自体がリンク配下でも使えるよう、ルートの実体を基準に比べる。
 export async function regularFile(root: string, file: string, limit = maxBytes) {
   const full = path.join(root, file);
   const stat = await lstat(full);
-  if (!stat.isFile() || stat.size > limit || (await realpath(full)) !== full) return;
+  if (
+    !stat.isFile() ||
+    stat.size > limit ||
+    (await realpath(full)) !== path.join(await realpath(root), file)
+  )
+    return;
   return stat;
 }
 
@@ -45,6 +51,7 @@ async function scan(root: string, current: string, check: () => void) {
   const snapshot = randomUUID();
   const index = new DocumentIndex(snapshot);
   const versions = new Map<string, string>();
+  const realRoot = await realpath(root);
   const open = new Map(vscode.workspace.textDocuments.map((doc) => [relative(root, doc.uri), doc]));
   let text: string | undefined;
   let remaining = 64 * 1024 * 1024;
@@ -66,7 +73,7 @@ async function scan(root: string, current: string, check: () => void) {
       if (entry.isDirectory()) {
         if (!excludedFolder.has(entry.name)) {
           const child = path.join(root, name);
-          if ((await realpath(child)) === child) await visit(name);
+          if ((await realpath(child)) === path.join(realRoot, name)) await visit(name);
           else index.skipped.add(name);
         }
         continue;

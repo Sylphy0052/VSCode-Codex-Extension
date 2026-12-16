@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,7 @@ import {
   workspace as mockWorkspace,
 } from '../mocks/vscode';
 
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 let root: string;
 const watch = {};
 const selection =
@@ -56,7 +57,7 @@ describe('MissionControlArtifacts', () => {
   it('一覧は作業ルート内・対応形式・通常ファイルだけにする', async () => {
     await mkdir(join(root, 'docs'));
     await writeFile(join(root, 'a.md'), '# a');
-    await writeFile(join(root, 'b.png'), 'png');
+    await writeFile(join(root, 'b.png'), PNG);
     await writeFile(join(root, 'docs', 'c.svg'), '<svg/>');
     await writeFile(join(root, 'note.txt'), 'x');
     await writeFile(join(root, 'big.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
@@ -86,7 +87,7 @@ describe('MissionControlArtifacts', () => {
 
   it('標準のビューで隣に開く', async () => {
     await writeFile(join(root, 'a.md'), '# a\n[x](https://e.com)');
-    await writeFile(join(root, 'p.png'), 'png');
+    await writeFile(join(root, 'p.png'), PNG);
     const spy = vi.spyOn(vscode.commands, 'executeCommand');
     const artifacts = new MissionControlArtifacts(fakeGit('?? p.png\0?? a.md\0'));
     const l = await list(artifacts);
@@ -344,6 +345,197 @@ describe('MissionControlArtifacts', () => {
       expect(
         await artifacts.run(selection(), { op: 'reload', editorRef: r.editorRef }),
       ).toMatchObject({ kind: 'unavailable', closed: true });
+    });
+  });
+
+  describe('自己レビューの指摘', () => {
+    const MD = 'vscode.markdown.preview.editor';
+    const EXTERNAL = '![x](https://e.com/a.png)';
+    const updates: ArtifactUpdate[] = [];
+    let artifacts: MissionControlArtifacts;
+    const asUser = process.getuid?.() !== 0;
+
+    async function openFirst(files: Record<string, string | Buffer>, status: string) {
+      for (const [name, body] of Object.entries(files)) await writeFile(join(root, name), body);
+      artifacts = new MissionControlArtifacts(fakeGit(status));
+      artifacts.setNotifier((u) => updates.push(u));
+      const l = await list(artifacts);
+      const r = await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+      return { l, r };
+    }
+    const uriOf = (name: string) => vscode.Uri.file(join(root, name));
+
+    beforeEach(() => {
+      updates.length = 0;
+      __watchers.length = 0;
+      __tabs.reset();
+    });
+    afterEach(() => artifacts.disposeAll());
+
+    it('開く直前に作業ルート外へのリンクへ差し替えられたら開かない', async () => {
+      await writeFile(join(root, 'a.md'), '# a');
+      const outside = await mkdtemp(join(tmpdir(), 'artifacts-outside-'));
+      try {
+        await writeFile(join(outside, 'x.md'), '# x');
+        artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
+        const l = await list(artifacts);
+        await rm(join(root, 'a.md'));
+        await symlink(join(outside, 'x.md'), join(root, 'a.md'));
+        const spy = vi.spyOn(vscode.commands, 'executeCommand');
+        const r = await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+        expect(r).toMatchObject({ kind: 'unavailable', path: 'a.md' });
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('作業ルート自体がリンク配下でも一覧に出る', async () => {
+      const link = `${root}-link`;
+      await symlink(root, link);
+      try {
+        await writeFile(join(root, 'a.md'), '# a');
+        artifacts = new MissionControlArtifacts(fakeGit());
+        const l = await artifacts.run(() => ({ watch, root: link, output: 'a.md' }), {
+          op: 'list',
+        });
+        expect(l.kind === 'list' && l.list.entries.map((e) => e.path)).toEqual(['a.md']);
+      } finally {
+        await rm(link, { force: true });
+      }
+    });
+
+    it('拡張子と先頭バイトが合わない画像は開けない', async () => {
+      await writeFile(join(root, 'ok.png'), PNG);
+      await writeFile(join(root, 'fake.png'), 'not an image at all');
+      await writeFile(join(root, 'g.gif'), 'GIF89a......');
+      await writeFile(join(root, 'w.webp'), 'RIFF....WEBP');
+      await writeFile(join(root, 'j.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+      await writeFile(join(root, 'bad.webp'), 'RIFF....WAVE');
+      artifacts = new MissionControlArtifacts(
+        fakeGit('?? ok.png\0?? fake.png\0?? g.gif\0?? w.webp\0?? j.jpg\0?? bad.webp\0'),
+      );
+      const l = await list(artifacts);
+      expect(l.entries.map((e) => e.path)).toEqual(['g.gif', 'j.jpg', 'ok.png', 'w.webp']);
+    });
+
+    it('標準で開いたあと外部参照入りに書き換わると、タブを閉じて理由を通知する', async () => {
+      const { r } = await openFirst({ 'a.md': '# a' }, '?? a.md\0');
+      if (r.kind !== 'opened') throw new Error('opened expected');
+      __tabs.open(new TabInputCustom(uriOf('a.md'), MD));
+      await writeFile(join(root, 'a.md'), EXTERNAL);
+      __watchers[0]?.fireChange(uriOf('a.md'));
+      await vi.waitFor(() => expect(updates).toHaveLength(1));
+      expect(updates[0]).toMatchObject({ editorRef: r.editorRef, state: 'closed' });
+      expect(updates[0]?.reason).toContain('標準の表示を閉じました（元の場所: a.md）');
+      expect(vscode.window.tabGroups.all[0]?.tabs).toHaveLength(0);
+      expect(__watchers[0]?.disposed).toBe(true);
+    });
+
+    it('再読込で外部参照入りと分かったら、タブを閉じて解放する', async () => {
+      const { r } = await openFirst({ 'a.md': '# a' }, '?? a.md\0');
+      if (r.kind !== 'opened') throw new Error('opened expected');
+      __tabs.open(new TabInputCustom(uriOf('a.md'), MD));
+      await writeFile(join(root, 'a.md'), EXTERNAL);
+      const reloaded = await artifacts.run(selection(), { op: 'reload', editorRef: r.editorRef });
+      expect(reloaded).toMatchObject({ kind: 'unavailable', closed: true });
+      expect(JSON.stringify(reloaded)).toContain('標準の表示を閉じました');
+      expect(vscode.window.tabGroups.all[0]?.tabs).toHaveLength(0);
+      expect(__watchers[0]?.disposed).toBe(true);
+    });
+
+    it('消えたあと同じ内容で戻ると回復を通知し、違う内容ならstale', async () => {
+      const { r } = await openFirst({ 'a.md': '# a' }, '?? a.md\0');
+      if (r.kind !== 'opened') throw new Error('opened expected');
+      await rm(join(root, 'a.md'));
+      __watchers[0]?.fireDelete(uriOf('a.md'));
+      await vi.waitFor(() => expect(updates.map((u) => u.state)).toEqual(['missing']));
+      await writeFile(join(root, 'a.md'), '# a');
+      __watchers[0]?.fireCreate(uriOf('a.md'));
+      await vi.waitFor(() => expect(updates.map((u) => u.state)).toEqual(['missing', 'ok']));
+      await rm(join(root, 'a.md'));
+      __watchers[0]?.fireDelete(uriOf('a.md'));
+      await vi.waitFor(() => expect(updates).toHaveLength(3));
+      await writeFile(join(root, 'a.md'), '# b');
+      __watchers[0]?.fireCreate(uriOf('a.md'));
+      await vi.waitFor(() => expect(updates.at(-1)?.state).toBe('stale'));
+    });
+
+    it('連続した変更は確認を1本にまとめる', async () => {
+      const { r } = await openFirst({ 'a.md': '# a' }, '?? a.md\0');
+      if (r.kind !== 'opened') throw new Error('opened expected');
+      await writeFile(join(root, 'a.md'), '# a2');
+      for (let i = 0; i < 5; i++) __watchers[0]?.fireChange(uriOf('a.md'));
+      await vi.waitFor(() => expect(updates.length).toBeGreaterThan(0));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(updates.length).toBeLessThanOrEqual(2);
+    });
+
+    it('標準のビューを開いたあとに会話が変わったら、開いたタブを閉じる', async () => {
+      await writeFile(join(root, 'a.md'), '# a');
+      artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
+      const l = await list(artifacts);
+      let gone = false;
+      vi.spyOn(vscode.commands, 'executeCommand').mockImplementation(() => {
+        __tabs.open(new TabInputCustom(uriOf('a.md'), MD));
+        gone = true;
+        return Promise.resolve(undefined);
+      });
+      const r = await artifacts.run(() => (gone ? undefined : { watch, root, output: '' }), {
+        op: 'open',
+        snapshot: l.snapshot,
+        index: 0,
+      });
+      expect(r).toMatchObject({ kind: 'unavailable', stale: true });
+      expect(vscode.window.tabGroups.all[0]?.tabs).toHaveLength(0);
+    });
+
+    it('全解除で独自パネルも閉じる', async () => {
+      const { r } = await openFirst({ 'a.md': EXTERNAL }, '?? a.md\0');
+      expect(r).toMatchObject({ kind: 'opened', mode: 'sandbox' });
+      const panel = __mock.createdPanels[0];
+      expect(panel?.visible).toBe(true);
+      artifacts.disposeAll();
+      expect(panel?.visible).toBe(false);
+      expect(updates).toHaveLength(0);
+    });
+
+    it('再読込の途中で解放されたらclosedを返す', async () => {
+      const { r } = await openFirst({ 'a.md': '# a' }, '?? a.md\0');
+      if (r.kind !== 'opened') throw new Error('opened expected');
+      const pending = artifacts.run(selection(), { op: 'reload', editorRef: r.editorRef });
+      artifacts.disposeAll();
+      expect(await pending).toMatchObject({ kind: 'unavailable', closed: true });
+    });
+
+    it.runIf(asUser)('読み取り権限が無いとopenもreloadも読めない理由を返す', async () => {
+      const { r } = await openFirst({ 'a.md': '# a', 'b.md': '# b' }, '?? a.md\0?? b.md\0');
+      if (r.kind !== 'opened') throw new Error('opened expected');
+      const l = await list(artifacts);
+      await chmod(join(root, 'b.md'), 0o000);
+      const opened = await artifacts.run(selection(), {
+        op: 'open',
+        snapshot: l.snapshot,
+        index: indexOf(l, 'b.md'),
+      });
+      expect(JSON.stringify(opened)).toContain('読み取れません（元の場所: b.md）');
+      await chmod(join(root, 'a.md'), 0o000);
+      const reloaded = await artifacts.run(selection(), { op: 'reload', editorRef: r.editorRef });
+      expect(reloaded).toMatchObject({ kind: 'unavailable', stale: false });
+      expect(JSON.stringify(reloaded)).toContain('読み取れません（元の場所: a.md）');
+    });
+
+    it('独自パネルを作れなかったら安全な表示を開けなかったと返す', async () => {
+      class Failing extends MissionControlArtifacts {
+        protected override openSandbox(): never {
+          throw new Error('boom');
+        }
+      }
+      await writeFile(join(root, 'a.md'), EXTERNAL);
+      artifacts = new Failing(fakeGit('?? a.md\0'));
+      const l = await list(artifacts);
+      const r = await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+      expect(JSON.stringify(r)).toContain('安全な表示を開けませんでした（元の場所: a.md）');
     });
   });
 });

@@ -22,6 +22,7 @@ export function ArtifactPanel({
 
   const run = (request: ArtifactRequest, done: (result: ArtifactResult) => void) => {
     setMessage('');
+    states.notice = '';
     setBusy(true);
     void bridge.artifacts(conversationKey, revision, request).then((reply) => {
       setBusy(false);
@@ -75,7 +76,7 @@ export function ArtifactPanel({
           </button>
         )}
       </div>
-      <div role="status">{busy ? '成果物を確認中…' : message}</div>
+      <div role="status">{busy ? '成果物を確認中…' : message || states.notice}</div>
       {list && (
         <div class="artifact-list">
           {list.notes.map((note) => (
