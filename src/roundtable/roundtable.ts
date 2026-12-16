@@ -20,6 +20,8 @@ export interface Participant {
   provider: RoundtableProvider;
   label: string;
   share: ShareScope;
+  /** 空なら各CLIの既定のモデル。 */
+  model?: string;
 }
 
 export interface RoundtableRequest {
@@ -117,12 +119,20 @@ function inRange(value: unknown, min: number, max: number): value is number {
 
 function participant(raw: unknown): Participant | undefined {
   if (!isRecord(raw)) return;
-  const { id, provider, label, share } = raw;
+  const { id, provider, label, share, model = '' } = raw;
   if (typeof id !== 'string' || !/^[\w-]{1,40}$/u.test(id)) return;
   if (!PROVIDERS.includes(provider as RoundtableProvider)) return;
   if (typeof label !== 'string' || !label.trim() || label.length > LABEL_MAX) return;
   if (share !== 'summary' && share !== 'statements') return;
-  return { id, provider: provider as RoundtableProvider, label: label.trim(), share };
+  // CLIの引数になるため、モデル名は記号を絞る。空ならCLIの既定に任せる。
+  if (typeof model !== 'string' || !/^[\w.:-]{0,60}$/u.test(model)) return;
+  return {
+    id,
+    provider: provider as RoundtableProvider,
+    label: label.trim(),
+    share,
+    ...(model ? { model } : {}),
+  };
 }
 
 /** 画面から届いた開始要求を検証する。不正なら理由を返す。 */

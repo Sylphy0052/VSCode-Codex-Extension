@@ -1888,6 +1888,22 @@
           "scope": "application",
           "description": "Advisorへの相談1回の待ち時間（秒）。送信確認を含む。"
         },
+        "agent.roundtable.sendLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 12,
+          "scope": "application",
+          "description": "複数のAIの議論1回でCLIへ送る回数の上限。参加者の発言と進行役の整理を合わせて数え、失敗・時間切れ・取消も含む。"
+        },
+        "agent.roundtable.timeoutSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 600,
+          "default": 120,
+          "scope": "application",
+          "description": "複数のAIの議論で、CLIへの1回の送信を待つ時間（秒）。超えた参加者は離脱として扱い、合意に数えない。"
+        },
         "agent.sessions.messaging": {
           "type": "boolean",
           "default": true,
