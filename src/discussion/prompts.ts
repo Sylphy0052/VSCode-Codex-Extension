@@ -40,13 +40,18 @@ export interface ChairReply {
   done: boolean;
 }
 
-/** 発言の囲い。外部由来の本文の中に同じ並びがあっても囲いを破れないよう、先に置き換える。 */
-function neutralize(text: string): string {
-  return text.replace(/<</gu, '＜＜').replace(/>>/gu, '＞＞');
+/** 外部由来の本文が囲い（<<…>>）を偽造できないよう、山括弧をすべて全角へ置き換える。 */
+export function neutralize(text: string): string {
+  return text.replace(/</gu, '＜').replace(/>/gu, '＞');
 }
 
 function oneLine(text: string): string {
   return neutralize(text).replace(/\s+/gu, ' ').trim();
+}
+
+/** 議題が指示文へ実際に載る形（1行化・無害化・600文字まで）。同意の画面にも同じ文字列を出す。 */
+export function topicForPrompt(topic: string): string {
+  return clip(oneLine(topic), TOPIC_MAX_CHARS);
 }
 
 export function clip(text: string, limit: number): string {
@@ -124,7 +129,7 @@ export interface ParticipantPromptInput {
 }
 
 export function buildParticipantPrompt(input: ParticipantPromptInput): string {
-  const topic = clip(oneLine(input.topic), TOPIC_MAX_CHARS);
+  const topic = topicForPrompt(input.topic);
   return fillSections(
     ([summary = '', points = '', others = '']) =>
       [
@@ -157,7 +162,7 @@ export interface ChairPromptInput {
 }
 
 export function buildChairPrompt(input: ChairPromptInput): string {
-  const topic = clip(oneLine(input.topic), TOPIC_MAX_CHARS);
+  const topic = topicForPrompt(input.topic);
   return fillSections(
     ([points = '', statements = '']) =>
       [

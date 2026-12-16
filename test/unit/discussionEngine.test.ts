@@ -233,7 +233,69 @@ describe('runDiscussion', () => {
     );
     const chairPrompt = sent.find((s) => s.ref === CHAIR)?.text ?? '';
     expect(chairPrompt).not.toContain('abc123');
-    expect(chairPrompt).toContain('<MASKED>');
+    expect(chairPrompt).toContain('MASKED');
+  });
+
+  it('roundLimitが不正・参加者が空なら送らずfailedで返す', async () => {
+    const { port, sent } = scripted({});
+    for (const bad of [0, -1, 1.5, Number.NaN]) {
+      const result = await runDiscussion(
+        input({ roundLimit: bad }),
+        port,
+        new AbortController().signal,
+      );
+      expect(result.outcome).toBe('failed');
+      expect(result.error).toBeTruthy();
+    }
+    const empty = await runDiscussion(
+      input({ participants: [] }),
+      port,
+      new AbortController().signal,
+    );
+    expect(empty.outcome).toBe('failed');
+    expect(sent).toEqual([]);
+  });
+
+  it('想定外の例外でもここまでの記録を残してfailedで返す', async () => {
+    let n = 0;
+    const port: DiscussionAskPort = {
+      async ask(ref) {
+        n += 1;
+        if (n === 1) return { ok: true, text: participantJson('Aの意見', []) };
+        if (ref === B) return { ok: true, text: participantJson('Bの意見', []) };
+        throw new Error('想定外');
+      },
+    };
+    const result = await runDiscussion(
+      input({
+        participants: [
+          { ref: A, share: 'summary' },
+          { ref: B, share: 'summary' },
+        ],
+        // 進行役の問いで例外を投げさせるため、maskを例外にする
+        mask: (text) => {
+          if (text.includes('Bの意見')) throw new Error('mask失敗');
+          return text;
+        },
+      }),
+      port,
+      new AbortController().signal,
+    );
+    expect(result.outcome).toBe('failed');
+    expect(result.error).toContain('mask失敗');
+    expect(result.statements.map((s) => s.text)).toEqual(['Aの意見']);
+    expect(result.sends.used).toBe(2);
+  });
+
+  it('他の参加者と同じ本文の発言は賛成に数えない', async () => {
+    const { port } = scripted({
+      [A]: [participantJson('A1', []), participantJson('A2', [['P1', 'agree']])],
+      [B]: [participantJson('B1', []), participantJson('A2', [['P1', 'agree']])],
+      [CHAIR]: [chairJson(['論点']), chairJson([], true)],
+    });
+    const result = await runDiscussion(input(), port, new AbortController().signal);
+    expect(result.agreements).toEqual([]);
+    expect(result.statements.filter((s) => s.duplicate === true)).toHaveLength(1);
   });
 
   it('3人の参加者でも直列に問う', async () => {

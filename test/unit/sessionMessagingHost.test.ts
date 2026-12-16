@@ -206,5 +206,8 @@ describe('startSessionMessagingHost（Issue #1305）', () => {
     const ok = (await res.json()) as { result: { isError?: boolean } };
     expect(ok.result.isError).toBeUndefined();
     expect(calls).toEqual([`session:antigravity:${WINDOW_ID}:thread-7`]);
+    const empty = await toolCall(registration.url, 'discuss_result', { discussionId: '' });
+    const emptyBody = (await empty.json()) as { result: { isError?: boolean } };
+    expect(emptyBody.result.isError).toBe(true);
   });
 });

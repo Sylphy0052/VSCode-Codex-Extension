@@ -99,6 +99,8 @@ export interface DiscussionResult {
   sends: { used: number; max: number };
   /** 最後に進行役が作った要約。 */
   summary: string;
+  /** `outcome`が`failed`で原因があるときの理由（入力の不正・想定外の例外）。 */
+  error?: string;
 }
 
 type SendResult =
@@ -122,6 +124,24 @@ export async function runDiscussion(
   signal: AbortSignal,
 ): Promise<DiscussionResult> {
   const count = input.participants.length;
+  if (!Number.isInteger(input.roundLimit) || input.roundLimit < 1 || count < 1) {
+    return {
+      discussionId: input.discussionId,
+      topic: input.topic,
+      chair: input.chair,
+      participants: [...input.participants],
+      roundLimit: input.roundLimit,
+      outcome: 'failed',
+      statements: [],
+      agreements: [],
+      dissents: [],
+      openQuestions: [],
+      departures: [],
+      sends: { used: 0, max: 0 },
+      summary: '',
+      error: 'roundLimitは1以上の整数、参加者は1件以上が必要です',
+    };
+  }
   const max = input.roundLimit * (count + 1);
   const mask = input.mask ?? ((text: string) => text);
   const labelOf = (index: number): string => `参加者${index + 1}`;
@@ -168,122 +188,131 @@ export async function runDiscussion(
     });
   };
 
-  rounds: for (let round = 1; round <= input.roundLimit; round += 1) {
-    const roundStances = new Map<number, Map<string, Stance>>();
-    const roundStatements: { label: string; text: string; index: number }[] = [];
+  let error: string | undefined;
+  try {
+    rounds: for (let round = 1; round <= input.roundLimit; round += 1) {
+      const roundStances = new Map<number, Map<string, Stance>>();
+      const roundStatements: { label: string; text: string; index: number }[] = [];
 
-    for (let index = 0; index < count; index += 1) {
-      if (departed.has(index)) continue;
-      const participant = input.participants[index];
-      if (participant === undefined) continue;
-      const others =
-        participant.share === 'statements'
-          ? latestStatementsOf(statements, input.participants, index, labelOf)
-          : [];
-      const prompt = buildParticipantPrompt({
+      for (let index = 0; index < count; index += 1) {
+        if (departed.has(index)) continue;
+        const participant = input.participants[index];
+        if (participant === undefined) continue;
+        const others =
+          participant.share === 'statements'
+            ? latestStatementsOf(statements, input.participants, index, labelOf)
+            : [];
+        const prompt = buildParticipantPrompt({
+          topic: input.topic,
+          round,
+          roundLimit: input.roundLimit,
+          label: labelOf(index),
+          summary,
+          points: presented,
+          others,
+        });
+        progress(round, participant.ref);
+        const sent = await send(`${input.discussionId}:${round}:${index}`, participant.ref, prompt);
+        if (sent.kind === 'cancelled') {
+          outcome = 'cancelled';
+          break rounds;
+        }
+        if (sent.kind === 'limit') break rounds;
+        if (sent.kind === 'duplicate') continue;
+        if (!sent.reply.ok || !(sent.reply.text ?? '').trim()) {
+          departed.add(index);
+          departures.push({ from: participant.ref, round, reason: failureReason(sent.reply) });
+          continue;
+        }
+        const parsed = parseParticipantReply(mask(sent.reply.text ?? ''));
+        // 同じ参加者の前の発言や、他の参加者の発言と同じ本文は新しい賛否として数えない
+        const repeated = statements.some(
+          (s) =>
+            s.role === 'participant' && normalizeText(s.text) === normalizeText(parsed.statement),
+        );
+        const stances = repeated ? [] : parsed.stances;
+        seq += 1;
+        statements.push({
+          round,
+          seq,
+          from: participant.ref,
+          role: 'participant',
+          text: parsed.statement,
+          stances,
+          ...(repeated ? { duplicate: true } : {}),
+        });
+        roundStatements.push({ label: labelOf(index), text: parsed.statement, index });
+        const byPoint = new Map<string, Stance>();
+        for (const stance of stances) {
+          if (!presented.some((p) => p.id === stance.point)) continue;
+          byPoint.set(stance.point, stance.stance);
+          if (stance.stance === 'disagree') {
+            dissents.push({
+              round,
+              point: stance.point,
+              pointText: presented.find((p) => p.id === stance.point)?.text ?? '',
+              from: participant.ref,
+              reason: stance.reason,
+            });
+          }
+        }
+        roundStances.set(index, byPoint);
+      }
+
+      basisPoints = presented;
+      basisStances = roundStances;
+
+      if (departed.size >= count) {
+        outcome = 'allLeft';
+        break;
+      }
+
+      const chairPrompt = buildChairPrompt({
         topic: input.topic,
         round,
         roundLimit: input.roundLimit,
-        label: labelOf(index),
-        summary,
         points: presented,
-        others,
+        statements: roundStatements.map(({ label, text }) => ({ label, text })),
       });
-      progress(round, participant.ref);
-      const sent = await send(`${input.discussionId}:${round}:${index}`, participant.ref, prompt);
-      if (sent.kind === 'cancelled') {
+      progress(round, input.chair);
+      const chairSent = await send(
+        `${input.discussionId}:${round}:chair`,
+        input.chair,
+        chairPrompt,
+      );
+      if (chairSent.kind === 'cancelled') {
         outcome = 'cancelled';
-        break rounds;
+        break;
       }
-      if (sent.kind === 'limit') break rounds;
-      if (sent.kind === 'duplicate') continue;
-      if (!sent.reply.ok || !(sent.reply.text ?? '').trim()) {
-        departed.add(index);
-        departures.push({ from: participant.ref, round, reason: failureReason(sent.reply) });
-        continue;
+      if (chairSent.kind !== 'reply') break;
+      if (!chairSent.reply.ok || !(chairSent.reply.text ?? '').trim()) {
+        departures.push({ from: input.chair, round, reason: failureReason(chairSent.reply) });
+        outcome = 'failed';
+        break;
       }
-      const parsed = parseParticipantReply(mask(sent.reply.text ?? ''));
-      const previous = statements.filter(
-        (s) => s.role === 'participant' && s.from === participant.ref,
-      );
-      const repeated = previous.some(
-        (s) => normalizeText(s.text) === normalizeText(parsed.statement),
-      );
-      // 前の発言の使い回しは、新しい賛否として数えない
-      const stances = repeated ? [] : parsed.stances;
+      const chair = parseChairReply(mask(chairSent.reply.text ?? ''));
+      summary = chair.summary;
       seq += 1;
       statements.push({
         round,
         seq,
-        from: participant.ref,
-        role: 'participant',
-        text: parsed.statement,
-        stances,
-        ...(repeated ? { duplicate: true } : {}),
+        from: input.chair,
+        role: 'chair',
+        text: chair.summary,
+        stances: [],
       });
-      roundStatements.push({ label: labelOf(index), text: parsed.statement, index });
-      const byPoint = new Map<string, Stance>();
-      for (const stance of stances) {
-        if (!presented.some((p) => p.id === stance.point)) continue;
-        byPoint.set(stance.point, stance.stance);
-        if (stance.stance === 'disagree') {
-          dissents.push({
-            round,
-            point: stance.point,
-            pointText: presented.find((p) => p.id === stance.point)?.text ?? '',
-            from: participant.ref,
-            reason: stance.reason,
-          });
-        }
+      presented = chair.points.map((text, i) => ({ id: `P${i + 1}`, text }));
+      finalChairPoints = chair.points;
+      finalChairOpen = chair.openQuestions;
+      if (chair.done) {
+        outcome = 'completed';
+        break;
       }
-      roundStances.set(index, byPoint);
     }
-
-    basisPoints = presented;
-    basisStances = roundStances;
-
-    if (departed.size >= count) {
-      outcome = 'allLeft';
-      break;
-    }
-
-    const chairPrompt = buildChairPrompt({
-      topic: input.topic,
-      round,
-      roundLimit: input.roundLimit,
-      points: presented,
-      statements: roundStatements.map(({ label, text }) => ({ label, text })),
-    });
-    progress(round, input.chair);
-    const chairSent = await send(`${input.discussionId}:${round}:chair`, input.chair, chairPrompt);
-    if (chairSent.kind === 'cancelled') {
-      outcome = 'cancelled';
-      break;
-    }
-    if (chairSent.kind !== 'reply') break;
-    if (!chairSent.reply.ok || !(chairSent.reply.text ?? '').trim()) {
-      departures.push({ from: input.chair, round, reason: failureReason(chairSent.reply) });
-      outcome = 'failed';
-      break;
-    }
-    const chair = parseChairReply(mask(chairSent.reply.text ?? ''));
-    summary = chair.summary;
-    seq += 1;
-    statements.push({
-      round,
-      seq,
-      from: input.chair,
-      role: 'chair',
-      text: chair.summary,
-      stances: [],
-    });
-    presented = chair.points.map((text, i) => ({ id: `P${i + 1}`, text }));
-    finalChairPoints = chair.points;
-    finalChairOpen = chair.openQuestions;
-    if (chair.done) {
-      outcome = 'completed';
-      break;
-    }
+  } catch (caught) {
+    // 想定外の例外でも、ここまでの発言・離脱・送信数は失わず、失敗として返す
+    outcome = 'failed';
+    error = caught instanceof Error ? caught.message : String(caught);
   }
 
   const evaluated = outcome === 'completed' || outcome === 'roundLimit' || outcome === 'allLeft';
@@ -324,6 +353,7 @@ export async function runDiscussion(
     departures,
     sends: { used, max },
     summary,
+    ...(error === undefined ? {} : { error }),
   };
 }
 

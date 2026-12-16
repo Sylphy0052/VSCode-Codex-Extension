@@ -1591,7 +1591,12 @@ export type DiscussStartResult =
   { accepted: true; discussionId: string; reason: string } | { accepted: false; reason: string };
 
 export type DiscussResultToolResult =
-  | { status: 'running' | 'unknown'; reason: string }
+  | {
+      status: 'running';
+      reason: string;
+      progress?: { round: number; roundLimit: number; sends: { used: number; max: number } };
+    }
+  | { status: 'unknown'; reason: string }
   | { status: 'done'; outcome: string; record: string };
 
 /**

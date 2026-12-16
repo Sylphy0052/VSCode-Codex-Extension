@@ -51,10 +51,9 @@ import { pickSkill, pickPersonalInstruction } from './skills';
 import { ChatQuestions } from './questions';
 import { ConversationContent, permission } from './content';
 import { BRANCH_DRAFT_LIMIT, type State, type Event } from './protocol';
+import { runSideAsk, type SideAskResult } from './sideAsk';
 
 const viewType = 'antigravity.chat';
-/** 議論の一時質問で受け取る回答の上限（Claude/Codexの一時質問と同じ6,000字）。 */
-const SIDE_ASK_MAX_ANSWER = 6000;
 
 type Action =
   | { type: 'answer'; id: string; submission: unknown }
@@ -346,71 +345,32 @@ export class AntigravityChats {
    * 議論（Issue #2418）用の一時質問。本流の会話に残さないよう、対象タブの会話を`session/fork`で
    * 複製し、複製側へだけ問う。一時のAcpプロセスを立て、権限要求はすべて拒否し、終わったら破棄する。
    * このウィンドウのタブだけが対象。`fork`に対応しないCLIは`unsupported`で返す。
+   * ACPには会話を消す要求が無く、複製した会話はAntigravityの履歴に残り得る。
    */
   async sideAsk(
     threadId: string,
     text: string,
     signal: AbortSignal,
     timeoutMs: number,
-  ): Promise<{ ok: true; text: string } | { ok: false; error: string; unsupported?: boolean }> {
+  ): Promise<SideAskResult> {
     const tab = [...this.tabs].find((t) => t.messagingId === threadId);
     if (!tab || !threadId || !tab.sessionId || !trusted(tab.cwd))
       return { ok: false, error: '連携中の会話がありません。', unsupported: true };
     const cwd = tab.cwd;
-    const sourceId = tab.sessionId;
-    let forkedId = '';
-    let answer = '';
-    let acp: Acp | undefined;
-    const timer = setTimeout(() => acp?.dispose(), timeoutMs);
-    const onAbort = () => acp?.dispose();
-    signal.addEventListener('abort', onAbort, { once: true });
     try {
       check(cwd);
-      acp = new Acp(executable(), cwd, {
-        update: (params) => {
-          const update = record(params.update);
-          const content = record(update.content);
-          if (
-            forkedId &&
-            params.sessionId === forkedId &&
-            update.sessionUpdate === 'agent_message_chunk' &&
-            content.type === 'text'
-          )
-            // 一時質問（Claude/Codex）の回答上限とそろえ、残りは捨てる
-            answer = (answer + str(content.text)).slice(0, SIDE_ASK_MAX_ANSWER);
-        },
-        // 一時質問ではツールの実行を許可しない（取消として返す）
-        permission: async () => undefined,
-        closed: () => {},
-      });
-      if (signal.aborted) return { ok: false, error: '取り消されました。' };
-      const caps = await acp.initialize();
-      if (!record(caps.sessionCapabilities).fork)
-        return {
-          ok: false,
-          error: 'このAntigravity CLIは会話の複製に対応していません。',
-          unsupported: true,
-        };
-      const forked = await acp.request('session/fork', {
-        cwd,
-        mcpServers: [],
-        sessionId: sourceId,
-      });
-      forkedId = str(forked.sessionId);
-      if (!forkedId || forkedId === sourceId) return { ok: false, error: '複製に失敗しました。' };
-      await acp.request('session/prompt', {
-        sessionId: forkedId,
-        prompt: [{ type: 'text', text }],
-      });
-      if (signal.aborted) return { ok: false, error: '取り消されました。' };
-      return answer.trim() ? { ok: true, text: answer } : { ok: false, error: '回答が空でした。' };
     } catch (e) {
-      return { ok: false, error: signal.aborted ? '取り消されました。' : reason(e) };
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-      acp?.dispose();
+      return { ok: false, error: reason(e) };
     }
+    return runSideAsk({
+      sourceId: tab.sessionId,
+      cwd,
+      text,
+      signal,
+      timeoutMs,
+      create: (events) => new Acp(executable(), cwd, events),
+      describeError: reason,
+    });
   }
   constructor(
     private readonly context: vscode.ExtensionContext,
