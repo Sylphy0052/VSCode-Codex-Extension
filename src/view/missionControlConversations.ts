@@ -184,10 +184,12 @@ export class MissionControlConversations {
   }
 
   /** 開通済みの選択だけを返す。再選択や再読込では同じ登録でも別の選択になる。 */
-  gitSelection(key: string): { watch: object; target: ConversationTarget } | undefined {
+  gitSelection(
+    key: string,
+  ): { watch: object; target: ConversationTarget; revision: number } | undefined {
     const s = this.selected;
     return s?.subscription && !s.entry.pending && s.entry.key === key
-      ? { watch: s, target: s.entry.state.target }
+      ? { watch: s, ...s.entry.state }
       : undefined;
   }
 
