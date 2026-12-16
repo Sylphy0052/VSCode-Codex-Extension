@@ -68,11 +68,14 @@ export function McHeader(props: {
   onPrefs: () => void;
   onConfigSync: () => void;
   onSaveFilter: () => void;
+  /** 要約の区画（Issue #2518）。 */
+  summary: JSX.Element;
 }): JSX.Element {
   const cost = formatCostTotal(totalCost(props.sessions));
   const active = activeSavedFilter(props.savedFilters, props.filter);
   return (
-    <header class="mc-header" aria-label="費用と利用枠">
+    <header class="mc-header" aria-label="要約と費用・利用枠">
+      {props.summary}
       <button
         type="button"
         class="mc-header-usage"

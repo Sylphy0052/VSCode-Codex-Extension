@@ -143,7 +143,11 @@ export function createMissionControlHost(deps: McHostDeps): {
     async resume(target) {
       const key = resumeKey(target);
       const entry = deps.resumable.get(key);
-      if (entry === undefined || target.windowId !== deps.windowId) {
+      if (target.windowId !== deps.windowId) {
+        // 再開は会話を持つウィンドウでしかできない（Issue #2518。ブラウザーからは配信担当の分だけ）
+        return '別のVS Codeウィンドウの会話です。そのウィンドウのMission Controlで開き直してください';
+      }
+      if (entry === undefined) {
         return 'この会話は再開待ちではありません';
       }
       // 開き終わるまでの間に重ねて押されても二重に開かないよう、先に一覧から外す

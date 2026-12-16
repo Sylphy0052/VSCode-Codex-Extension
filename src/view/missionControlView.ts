@@ -676,7 +676,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       }
       this.log.info(`Mission Control: ${request.provider}の会話を起動した（${result.cwd}）`);
       this.refresh();
-      return { ok: true, cwd: result.cwd };
+      // 起動した会話を画面で選べるよう、会話のIDも返す（Issue #2518）
+      return { ok: true, cwd: result.cwd, threadId: result.threadId };
     };
     void run()
       .then((reply) => this.postReply(seq, reply))

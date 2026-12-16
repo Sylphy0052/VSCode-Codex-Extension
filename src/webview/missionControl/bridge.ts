@@ -87,6 +87,8 @@ export interface ReplyResult {
   repos?: McLaunchRepo[] | undefined;
   repo?: McLaunchRepo | undefined;
   cwd?: string | undefined;
+  /** `launch`で起動した会話のID（Issue #2518）。 */
+  threadId?: string | undefined;
   choices?: McLaunchChoices | undefined;
   preview?: McPresetPreview | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
@@ -332,6 +334,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           repos: message.repos,
           repo: message.repo,
           cwd: message.cwd,
+          threadId: message.threadId,
           choices: message.choices,
           preview: message.preview,
           outcomes: message.outcomes,
