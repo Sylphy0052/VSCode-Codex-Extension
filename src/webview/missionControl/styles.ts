@@ -199,6 +199,12 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .run-task .pill { margin-right: 4px; }
 .issue-box { width: min(640px, 94vw); }
 .history-box { width: min(720px, 94vw); display: grid; gap: 8px; }
+.roundtable-box { max-height: 88vh; overflow-y: auto; }
+.roundtable-participants { display: grid; gap: 4px; border: 1px solid var(--vscode-panel-border); }
+.roundtable-box textarea { width: 100%; box-sizing: border-box; }
+.roundtable-result h4 { margin: 6px 0 2px; }
+.roundtable-result ul { margin: 0; padding-left: 18px; }
+.roundtable-round { border-top: 1px solid var(--vscode-panel-border); padding-top: 4px; white-space: pre-wrap; }
 .history-filter { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto auto; gap: 6px; }
 .ledger-filter { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) auto auto auto; gap: 6px; }
 .history-list .row-sub.prompt { font-style: italic; }

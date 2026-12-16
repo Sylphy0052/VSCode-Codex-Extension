@@ -3,6 +3,7 @@ import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
+import type { RoundtableRecord } from '../../roundtable/types';
 import type {
   McApprovalDetail,
   McAttachment,
@@ -49,6 +50,7 @@ import type {
   McPromptTemplate,
   McPromptTemplateInput,
   McReferenceInput,
+  McRoundtableRequest,
   McRemovedCitation,
   McSharedReference,
   McWorkCalendar,
@@ -85,6 +87,13 @@ export interface ControlResult {
 }
 
 /** `launchOptions`・`pickFolder`・`launch`の応答（Issue #2137）。 */
+/** 議論の更新（Issue #2418）。記録か、失敗の理由のどちらか。 */
+export interface RoundtableUpdate {
+  discussionId: string;
+  record?: RoundtableRecord | undefined;
+  error?: string | undefined;
+}
+
 export interface ReplyResult {
   documents?: DocumentScreen | undefined;
   artifact?: ArtifactResult | undefined;
@@ -201,6 +210,10 @@ export interface Bridge {
     reference: Pick<McSharedReference, 'id' | 'revision'>,
   ): Promise<ReplyResult>;
   referenceFromHandoff(name: string): Promise<ReplyResult>;
+  /** 議論を始める（Issue #2418）。同意の後に応答し、進み具合は`onRoundtable`で受ける。 */
+  roundtableStart(request: McRoundtableRequest): Promise<ReplyResult>;
+  roundtableCancel(discussionId: string): Promise<ReplyResult>;
+  onRoundtable(listener: (update: RoundtableUpdate) => void): () => void;
   /** レビュー待ちの1ファイルをdiffエディタで開かせる（Issue #2138の1）。 */
   openDiff(target: McTarget, path: string): Promise<ReplyResult>;
   documentLinks(
@@ -335,6 +348,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
   const replies = new Map<number, (result: ReplyResult) => void>();
   const listeners = new Set<(snapshot: McSnapshot) => void>();
   const liveListeners = new Set<(live: LiveTurns) => void>();
+  const roundtableListeners = new Set<(update: RoundtableUpdate) => void>();
   const call = (message: Record<string, unknown>): Promise<ReplyResult> => {
     seq += 1;
     const id = seq;
@@ -358,6 +372,16 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     }
     if (message.type === 'conversations') {
       conversations.receive(message);
+      return;
+    }
+    if (message.type === 'roundtableUpdate') {
+      for (const listener of roundtableListeners) {
+        listener({
+          discussionId: message.discussionId,
+          record: message.record,
+          error: message.error,
+        });
+      }
       return;
     }
     if (message.type === 'artifactUpdate') {
@@ -523,6 +547,14 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     referenceCite: (to, { id, revision }) =>
       call({ type: 'referenceCite', ...targetOnly(to), id, revision }),
     referenceFromHandoff: (name) => call({ type: 'referenceFromHandoff', name }),
+    roundtableStart: (request) => call({ type: 'roundtableStart', request }),
+    roundtableCancel: (discussionId) => call({ type: 'roundtableCancel', discussionId }),
+    onRoundtable(listener) {
+      roundtableListeners.add(listener);
+      return () => {
+        roundtableListeners.delete(listener);
+      };
+    },
     openDiff: (to, file) => call({ type: 'openDiff', ...targetOnly(to), path: file }),
     documentLinks: (conversationKey, expectedRevision, request) =>
       call({ type: 'documentLinks', conversationKey, expectedRevision, request }),

@@ -72,6 +72,8 @@ describe('checkWebMessage', () => {
     { type: 'referenceSave', seq: 2, reference: {} },
     { type: 'referenceFromHandoff', seq: 2, name: 'h.md' },
     { type: 'referenceDelete', seq: 2, id: 'x', revision: 1 },
+    { type: 'roundtableStart', seq: 2, request: {} },
+    { type: 'roundtableCancel', seq: 2, discussionId: 'rt-1' },
     { type: 'unknownType', seq: 2 },
     { type: 'toString', seq: 2 },
   ])('拒否して共通の応答を返す: $type $op', (message) => {

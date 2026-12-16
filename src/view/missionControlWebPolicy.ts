@@ -51,6 +51,9 @@ const TYPE_POLICY = {
   // 共有先・期限を広げられる保存と、台帳の本文の読み出しはVS Codeの画面だけ（Issue #2416）
   referenceSave: 'deny',
   referenceFromHandoff: 'deny',
+  // 利用者のCLIへ議題を送る。同意はVS Codeのmodalで取るので、ブラウザー版からは受けない（Issue #2418）
+  roundtableStart: 'deny',
+  roundtableCancel: 'deny',
   saveFilter: 'allow',
   deleteFilter: 'allow',
   setPref: 'allow',

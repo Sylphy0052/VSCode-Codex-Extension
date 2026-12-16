@@ -109,6 +109,7 @@ import { Conversation, type ConversationKeysRef, type TurnLogState } from './con
 import { BROWSER_UNAVAILABLE_REASON, isBrowserHiddenCommand } from './browserLimits';
 import { HandoffLedgerDialog } from './ledger';
 import { ReferencesDialog, type ReferenceDraft } from './references';
+import { RoundtableDialog } from './roundtable';
 import { hasOlderTurns, logFromPage, mergeTurnPage, TURN_PAGE_SIZE, type TurnLog } from './turnLog';
 import type {
   McActivity,
@@ -379,6 +380,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   /** 最初のスナップショットを受けるまでは先頭を自動で選ぶ。 */
   const autoSelect = useRef(true);
   const [launchOpen, setLaunchOpen] = useState(false);
+  const [roundtableOpen, setRoundtableOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // 履歴を開いたときの検索語（handoff台帳から来たとき。Issue #2178）
   const [historyQuery, setHistoryQuery] = useState<string | undefined>(undefined);
@@ -2055,6 +2057,16 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 <button
                   type="button"
                   class="btn"
+                  onClick={() => setRoundtableOpen(true)}
+                  title="複数のAIに議論させる"
+                >
+                  議論
+                </button>
+              )}
+              {bridge.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
                   title="ウィンドウをReloadする"
                   onClick={reloadWindow}
                 >
@@ -2350,6 +2362,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         </>
       ) : null}
       {helpOpen ? <HelpOverlay onClose={() => setHelpOpen(false)} /> : null}
+      {roundtableOpen ? (
+        <RoundtableDialog bridge={bridge} onClose={() => setRoundtableOpen(false)} />
+      ) : null}
       {usageOpen ? (
         <UsageDialog
           bridge={bridge}
