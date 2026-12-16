@@ -91,17 +91,19 @@
       '（' +
       response.status +
       '）';
+    // `conversation`は送った番号の更新が届くまで操作を止める（bridge.tsの`busy`）。失敗を
+    // 返す形が無いので、読み直して状態をそろえる
+    if (message?.type === 'conversation') throw new Error('Conversation rejected');
     notify(error);
     reject(message, error);
   }
 
-  // 応答を待っている画面へ、届かなかったことを返す（bridge.tsの`request`と`call`の待ち合わせ）。
-  // `conversation`は別の番号で数えるので返さない
+  // 応答を待っている画面へ、届かなかったことを返す（bridge.tsの`request`と`call`の待ち合わせ）
   function reject(message, error) {
     if (typeof message?.seq !== 'number') return;
     if (message.type === 'control') {
       deliver(JSON.stringify({ type: 'controlResult', seq: message.seq, ok: false, error }));
-    } else if (message.type !== 'conversation') {
+    } else {
       deliver(JSON.stringify({ type: 'reply', seq: message.seq, ok: false, error }));
     }
   }
