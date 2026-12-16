@@ -28,7 +28,7 @@ const encode = (value) => new TextEncoder().encode(value);
 
 class StaleTabError extends Error {}
 
-async function fetchMission(path, options) {
+async function fetchWithStaleTabCheck(path, options) {
   const response = await fetch(path, options);
   if (linked && response.status === 403) {
     const data = await response.json();
@@ -40,7 +40,7 @@ async function fetchMission(path, options) {
 
 let session;
 async function connect() {
-  const response = await fetchMission('/api/connect', {
+  const response = await fetchWithStaleTabCheck('/api/connect', {
     method: 'POST',
     headers: { 'X-Mission-Control': '1' },
     redirect: 'error',
@@ -73,7 +73,7 @@ async function sign(text) {
 }
 async function owner() {
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const response = await fetchMission('/health?nonce=' + nonce, {
+  const response = await fetchWithStaleTabCheck('/health?nonce=' + nonce, {
     redirect: 'error',
     headers: { 'X-Mission-Client': session.client },
     signal: AbortSignal.timeout(3000),
@@ -98,7 +98,7 @@ async function apiRequest(path, payload, retry = true) {
       headers.Authorization = 'MC ' + nonce + '.' + signature;
     }
     if (path === '/api/sessions' && tag) headers['If-None-Match'] = tag;
-    const response = await fetchMission(path, {
+    const response = await fetchWithStaleTabCheck(path, {
       headers,
       method,
       body,
@@ -618,16 +618,16 @@ async function refreshNotes(force = false) {
 
 let timer;
 let failures = 0;
-const slowRetryAfter = 4; // 配信担当が交代する約10秒間は通常の間隔で再試行する。
+const failuresBeforeSlowRetry = 4; // 配信担当が交代する約10秒間は通常の間隔で再試行する。
 async function refresh(force = false) {
   if (syncing || document.hidden || current.reopen) return;
-  clearTimeout(timer);
+  globalThis.clearTimeout(timer);
   syncing = true;
   if (force) $('reload').disabled = true;
   try {
     const data = await apiRequest('/api/sessions');
     failures = data?.unreachable ? failures + 1 : 0;
-    if (failures >= slowRetryAfter) {
+    if (failures >= failuresBeforeSlowRetry) {
       data.error +=
         ' ポートを変更した場合は、VS CodeのMission Controlで地球儀ボタンを押してWebUIを開き直してください。';
     }
@@ -685,7 +685,8 @@ async function refresh(force = false) {
     syncing = false;
     $('reload').disabled = false;
     if (!document.hidden && !current.reopen) {
-      timer = setTimeout(() => refresh(), failures >= slowRetryAfter ? 30000 : 5000);
+      const delay = failures >= failuresBeforeSlowRetry ? 30000 : 5000;
+      timer = globalThis.setTimeout(() => refresh(), delay);
     }
   }
 }
@@ -745,7 +746,7 @@ $('theme').onclick = () =>
     document.documentElement.classList.toggle('light') ? 'light' : 'dark',
   );
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) clearTimeout(timer);
+  if (document.hidden) globalThis.clearTimeout(timer);
   else refresh();
 });
 refresh();
