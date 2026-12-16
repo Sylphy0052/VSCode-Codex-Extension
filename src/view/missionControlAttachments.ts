@@ -3,13 +3,6 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { formatSize, MAX_ATTACHMENT_BYTES, type AttachmentInput } from '../provider/attachments';
 
-/**
- * Mission ControlのComposerで添付するファイルを選ぶ（Issue #2158）。
- *
- * 画像（png / jpeg / gif / webp）は中身をデータURLにして返し、会話へ画像として添える。
- * 画像以外は会話へ添付する経路が無い（チャットタブも`@パス`でCLIに読ませている）ため、パスを
- * 返して本文へ`@パス`を差し込ませる。
- */
 /** 選んだ画像の元ファイルの控え（Issue #2402）。送り直す直前の照合に使う。 */
 export interface AttachmentFileStamp {
   path: string;
@@ -22,6 +15,13 @@ export interface PickedImage extends AttachmentInput {
   file: AttachmentFileStamp;
 }
 
+/**
+ * Mission ControlのComposerで添付するファイルを選ぶ（Issue #2158）。
+ *
+ * 画像（png / jpeg / gif / webp）は中身をデータURLにして返し、会話へ画像として添える。
+ * 画像以外は会話へ添付する経路が無い（チャットタブも`@パス`でCLIに読ませている）ため、パスを
+ * 返して本文へ`@パス`を差し込ませる。
+ */
 export interface PickedAttachments {
   attachments: PickedImage[];
   paths: string[];

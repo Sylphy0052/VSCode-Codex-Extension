@@ -61,10 +61,10 @@ import {
   parseAttachmentFileStamps,
   pickAttachmentFiles,
 } from './missionControlAttachments';
+import { parseAction, parseTarget, type SessionControl } from './sessionControlMessage';
 
 /** 照合のために覚える、選ばせたファイルの数（Issue #2402）。 */
 const MAX_PICKED_ATTACHMENT_FILES = 200;
-import { parseAction, parseTarget, type SessionControl } from './sessionControlMessage';
 
 export const MISSION_CONTROL_OPEN_COMMAND = 'agent.missionControl.open';
 /** Mission Controlのタブを閉じる（Issue #2152の5。開いていなければ何もしない）。 */
