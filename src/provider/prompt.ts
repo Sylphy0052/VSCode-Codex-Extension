@@ -71,6 +71,12 @@ export interface PendingPrompt {
    * ユーザーに判断させる。
    */
   url: string | undefined;
+  /**
+   * Codexの非同期の質問（`agentMessage`の`delivery: "async"`）から作った問い合わせのときの、元の項目id。
+   *
+   * サーバー要求ではないので応答の返し先が無い。答えは普通の利用者入力として送る（Issue #2533）。
+   */
+  asyncItemId?: string | undefined;
 }
 
 /** 画面から返ってくる回答。 */

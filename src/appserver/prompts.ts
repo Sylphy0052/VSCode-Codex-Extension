@@ -373,3 +373,95 @@ function buildElicitationContent(
   // 項目名がそのまま鍵になる。`content[id] = v` だと `__proto__` で値が消える
   return Object.fromEntries(content);
 }
+
+/** 非同期の質問の問い合わせidの接頭辞。サーバー要求のidと混ざらないよう文字列にする。 */
+export const ASYNC_PROMPT_ID_PREFIX = 'async:';
+
+/** 非同期の質問の問い合わせid。 */
+export function asyncPromptId(itemId: string): string {
+  return `${ASYNC_PROMPT_ID_PREFIX}${itemId}`;
+}
+
+/** 問い合わせが非同期の質問（応答の返し先がサーバー要求に無いもの）か。 */
+export function isAsyncPrompt(prompt: PendingPrompt): boolean {
+  return prompt.asyncItemId !== undefined;
+}
+
+function readAsyncOptions(raw: unknown): PromptOption[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw
+    .filter((o): o is string => typeof o === 'string' && o.trim() !== '')
+    .map((label) => ({ value: label, label, description: '' }));
+}
+
+/**
+ * `agentMessage`の`questions`（`{ title, options? }`の並び）を問い合わせにする。
+ * 質問が読めなければ`undefined`（出す先が無いものを要対応に残さない）。
+ */
+export function describeAsyncQuestion(
+  itemId: string,
+  questions: unknown,
+): PendingPrompt | undefined {
+  if (!Array.isArray(questions)) {
+    return undefined;
+  }
+  const fields: PromptField[] = [];
+  questions.forEach((entry, index) => {
+    const question = rec(entry);
+    const title = str(question?.['title']).trim();
+    if (question === undefined || title === '') {
+      return;
+    }
+    const options = readAsyncOptions(question['options']);
+    fields.push({
+      id: `q${String(index)}`,
+      label: title,
+      description: '',
+      options,
+      multiple: false,
+      // 答えは普通の指示文として送る。選択肢以外の返事も許す
+      allowOther: true,
+      secret: false,
+      input: 'text',
+      required: true,
+      defaultValue: '',
+      integer: false,
+      minimum: undefined,
+      maximum: undefined,
+    });
+  });
+  if (fields.length === 0) {
+    return undefined;
+  }
+  return {
+    requestId: asyncPromptId(itemId),
+    kind: 'userInput',
+    title: 'Codexからの質問です',
+    source: '',
+    message: '',
+    blocking: true,
+    fields,
+    errors: {},
+    url: undefined,
+    asyncItemId: itemId,
+  };
+}
+
+/**
+ * 非同期の質問への回答を、利用者入力の本文にする。
+ * 質問が複数あっても1通で返すため、質問の題ごとに1行で並べる。
+ */
+export function buildAsyncAnswerText(prompt: PendingPrompt, submission: PromptSubmission): string {
+  const lines: string[] = [];
+  for (const field of prompt.fields) {
+    const given = valuesOf(submission.values, field.id).filter((v) => v.trim() !== '');
+    if (given.length > 0) {
+      lines.push(
+        prompt.fields.length === 1 ? given.join(', ') : `${field.label}: ${given.join(', ')}`,
+      );
+    }
+  }
+  return lines.join('\n');
+}
