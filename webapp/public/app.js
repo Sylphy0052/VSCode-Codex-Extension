@@ -679,10 +679,20 @@ function pair() {
   $('pairing').hidden = false;
   $('connection').textContent = '確認待ち';
   $('reload').hidden = true;
-  $('reissue').onclick = () => location.reload();
-  let token;
+  $('reissue').onclick = () => {
+    sessionStorage.removeItem('mc-pair');
+    location.reload();
+  };
+  const saved = /^([a-f0-9]{64}):(\d{8})$/.exec(sessionStorage.getItem('mc-pair'));
+  let token = saved?.[1];
+  let disconnected;
+  function display(code) {
+    $('pairCode').textContent = code.slice(0, 4) + ' ' + code.slice(4);
+    status.textContent = '有効期限は発行から2分です。';
+  }
   let waiting = false;
   const status = $('pairStatus');
+  if (saved) display(saved[2]);
   function stop(message) {
     clearInterval(timer);
     document.removeEventListener('visibilitychange', poll);
@@ -702,24 +712,37 @@ function pair() {
         redirect: 'error',
         signal: AbortSignal.timeout(5000),
       });
-      if (response.status === 410) return stop('確認番号の有効期限が切れました。');
+      if (response.status === 410) {
+        sessionStorage.removeItem('mc-pair');
+        return stop('確認番号の有効期限が切れました。');
+      }
       if (response.status === 429)
         return stop('確認待ちのタブが多すぎます。2分後にお試しください。');
-      if (response.status === 202) return;
+      if (response.status === 202) {
+        disconnected = undefined;
+        status.textContent = '有効期限は発行から2分です。';
+        return;
+      }
       if (!response.ok) throw new Error('Pairing failed');
       const data = await response.json();
       if (!token && /^\d{8}$/.test(data.code) && /^[a-f0-9]{64}$/.test(data.token)) {
         token = data.token;
-        $('pairCode').textContent = data.code.slice(0, 4) + ' ' + data.code.slice(4);
-        status.textContent = '有効期限は発行から2分です。';
+        sessionStorage.setItem('mc-pair', token + ':' + data.code);
+        display(data.code);
         return;
       }
       if (!token || !/^[a-f0-9]{32}$/.test(data.client) || !/^[a-f0-9]{64}$/.test(data.secret))
         throw new Error('Invalid pairing response');
       clearInterval(timer);
       sessionStorage.setItem('mc-tab', data.client + ':' + data.secret);
+      sessionStorage.removeItem('mc-pair');
       location.reload();
     } catch {
+      disconnected ??= Date.now();
+      if (Date.now() - disconnected < 20000) {
+        status.textContent = 'VS Codeに再接続しています…';
+        return;
+      }
       stop('接続できません。VS CodeでWebUIの起動を確認してください。');
     } finally {
       waiting = false;

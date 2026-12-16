@@ -26,6 +26,7 @@ webapp/**
 !webapp/package.json
 !webapp/host.js
 !webapp/server.js
+!webapp/pairing.js
 !webapp/forge.js
 !webapp/notedock.js
 !webapp/sessions.js

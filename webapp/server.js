@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { createPairing } from './pairing.js';
 import { forgeLinks } from './forge.js';
 import { sessions } from './sessions.js';
 import { notes, projects } from './notedock.js';
@@ -39,30 +40,7 @@ export function webAddress(port, key) {
 export function makeServer({ port, storage, control, key }) {
   const instance = randomBytes(16).toString('hex');
   const used = new Map();
-  // 確認番号はVS Codeへの入力用。引き換えには発行元のタブだけが持つ別の値を使う。
-  const pending = new Map();
-  function pair(req, json) {
-    const now = Date.now();
-    for (const [token, item] of pending) if (item.expires <= now) pending.delete(token);
-    const token = req.headers['x-mission-pair'];
-    if (token === undefined) {
-      if (pending.size >= 16) return json(null, 429);
-      const id = randomBytes(32).toString('hex');
-      let code;
-      do {
-        code = String(randomInt(100000000)).padStart(8, '0');
-      } while ([...pending.values()].some((item) => item.code === code));
-      pending.set(id, { code, expires: now + 120000, approved: false });
-      return json({ token: id, code });
-    }
-    const item = pending.get(token);
-    if (!item) return json(null, 410);
-    if (!item.approved) return json(null, 202);
-    pending.delete(token);
-    // 配信担当が交代しても同じ鍵から再計算できる。拡張ホスト用の鍵は渡さない。
-    const client = randomBytes(16).toString('hex');
-    return json({ client, secret: proof(key, 'client:' + client) });
-  }
+  const pairing = key && createPairing(storage, port, (text) => proof(key, text));
 
   function authenticated(req, content, secret) {
     if (!key) return true;
@@ -123,11 +101,7 @@ export function makeServer({ port, storage, control, key }) {
       if (internal && req.method === 'POST' && url.pathname === '/pair/confirm') {
         const code = await body(req);
         if (!authenticated(req, code, key)) return res.writeHead(401).end();
-        const item = [...pending.values()].find((entry) => entry.code === code);
-        if (!item || item.approved || item.expires <= Date.now()) return res.writeHead(410).end();
-        item.approved = true;
-        // 期限直前に入力しても、ブラウザーに戻るまでに受け取り期限が切れないようにする。
-        item.expires = Date.now() + 120000;
+        if (res.destroyed || !pairing.confirm(code)) return res.writeHead(410).end();
         return res.writeHead(204).end();
       }
       if (req.headers.host !== host) return res.writeHead(403).end();
@@ -147,7 +121,7 @@ export function makeServer({ port, storage, control, key }) {
         url.pathname === '/api/pair' &&
         req.headers.origin === origin
       ) {
-        return pair(req, json);
+        return pairing.poll(req.headers['x-mission-pair'], json);
       }
       if (
         req.method === 'POST' &&
