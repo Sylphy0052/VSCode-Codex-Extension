@@ -1,3 +1,5 @@
+import { ArtifactStates } from './artifactStates';
+import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
 import type {
@@ -71,6 +73,7 @@ export interface ControlResult {
 /** `launchOptions`・`pickFolder`・`launch`の応答（Issue #2137）。 */
 export interface ReplyResult {
   documents?: DocumentScreen | undefined;
+  artifact?: ArtifactResult | undefined;
   git?: GitScreen | undefined;
   ok: boolean;
   error?: string | undefined;
@@ -142,6 +145,13 @@ export interface Bridge {
     expectedRevision: number,
     request: DocumentRequest,
   ): Promise<ReplyResult>;
+  artifacts(
+    conversationKey: string,
+    expectedRevision: number,
+    request: ArtifactRequest,
+  ): Promise<ReplyResult>;
+  /** 成果物ごとの更新状態（editorRefで引く）。会話画面を閉じても残す。 */
+  artifactStates: ArtifactStates;
   gitChange(
     target: McTarget | { conversationKey: string },
     request: GitRequest,
@@ -232,6 +242,7 @@ const REPLY_TIMEOUT_MS = 10 * 60_000;
  */
 export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
   const conversations = new ConversationBridge(api);
+  const artifactStates = new ArtifactStates();
   let seq = 0;
   const waiting = new Map<number, (result: ControlResult) => void>();
   const replies = new Map<number, (result: ReplyResult) => void>();
@@ -262,6 +273,10 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       conversations.receive(message);
       return;
     }
+    if (message.type === 'artifactUpdate') {
+      artifactStates.set(message.update);
+      return;
+    }
     if (message.type === 'snapshot') {
       for (const listener of listeners) {
         listener(message.snapshot);
@@ -276,6 +291,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           ok: message.ok,
           error: message.error,
           documents: message.documents,
+          artifact: message.artifact,
           git: message.git,
           repos: message.repos,
           repo: message.repo,
@@ -394,6 +410,9 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     openDiff: (to, file) => call({ type: 'openDiff', ...targetOnly(to), path: file }),
     documentLinks: (conversationKey, expectedRevision, request) =>
       call({ type: 'documentLinks', conversationKey, expectedRevision, request }),
+    artifacts: (conversationKey, expectedRevision, request) =>
+      call({ type: 'artifacts', conversationKey, expectedRevision, request }),
+    artifactStates,
     gitChange: (to, request) =>
       call({
         type: 'gitChange',

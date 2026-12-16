@@ -1,3 +1,4 @@
+import { MissionControlArtifacts } from './missionControlArtifacts';
 import { MissionControlDocuments } from './missionControlDocuments';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import { randomBytes } from 'node:crypto';
@@ -168,6 +169,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   static readonly viewType = 'agent.missionControl';
   private panel: vscode.WebviewPanel | undefined;
   private readonly documents = new MissionControlDocuments();
+  private readonly artifacts = new MissionControlArtifacts();
   private readonly health = new ProviderHealth();
   private healthGeneration = 0;
   readonly conversations = new MissionControlConversations(
@@ -296,6 +298,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.gitCounts.stop();
         this.stopLive();
         this.host?.gitScreen?.controller.cancel();
+        this.artifacts.disposeAll();
         this.watched = undefined;
         this.watchingSessionDetail = false;
         this.resetHistory();
@@ -431,6 +434,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'control':
         this.handleControl(m);
+        return;
+      case 'artifacts':
+        this.handleArtifacts(m);
         return;
       case 'documentLinks':
         this.handleDocumentLinks(m);
@@ -976,6 +982,50 @@ export class MissionControlViewManager implements vscode.Disposable {
     };
     void this.documents.run(resolve, message.request).then(
       (documents) => reply({ ok: true, documents }),
+      (error: unknown) =>
+        reply({
+          ok: false,
+          error:
+            error instanceof Error && !('code' in error)
+              ? error.message
+              : '作業場所と読み取り権限を確認してください。',
+        }),
+    );
+  }
+
+  private handleArtifacts(message: Record<string, unknown>): void {
+    const { seq, conversationKey, expectedRevision } = message;
+    if (
+      typeof seq !== 'number' ||
+      !Number.isSafeInteger(seq) ||
+      typeof conversationKey !== 'string'
+    )
+      return;
+    const panel = this.panel;
+    const epoch = this.historyEpoch;
+    const resolve = () => {
+      const selected = this.conversations.gitSelection(conversationKey);
+      if (
+        !selected ||
+        selected.revision !== expectedRevision ||
+        !panel?.visible ||
+        panel !== this.panel ||
+        epoch !== this.historyEpoch ||
+        selected.target.windowId !== this.windowId
+      )
+        return;
+      // 読み取りだけ。会話への実行要求（execute）やthread/readは行わない。
+      const session = this.host?.gitScreen?.resolve(selected.target);
+      return session && { watch: selected.watch, root: session.cwd, output: selected.output };
+    };
+    const reply = (result: Record<string, unknown>) => {
+      if (this.panel === panel && epoch === this.historyEpoch) this.postReply(seq, result);
+    };
+    this.artifacts.setNotifier((update) => {
+      if (this.panel === panel) void panel?.webview.postMessage({ type: 'artifactUpdate', update });
+    });
+    void this.artifacts.run(resolve, message.request).then(
+      (artifact) => reply({ ok: true, artifact }),
       (error: unknown) =>
         reply({
           ok: false,
