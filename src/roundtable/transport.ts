@@ -47,11 +47,18 @@ const PROVIDER_LABEL = {
   antigravity: 'Antigravity',
 } as const;
 
+/** 送信先1件の行。表示名が製品名と同じなら、かっこ内の製品名は省く（Issue #2549）。 */
+function destinationLine(p: Participant): string {
+  const provider = PROVIDER_LABEL[p.provider];
+  const notes = [p.label === provider ? undefined : provider, p.model || undefined].filter(
+    (n): n is string => n !== undefined,
+  );
+  return notes.length > 0 ? `・${p.label}（${notes.join('、')}）` : `・${p.label}`;
+}
+
 /** 同意の文面。送信先と、最大の送信回数・1回あたりの期限を示す。 */
 export function consentDetail(request: RoundtableRequest, settings: RoundtableSettings): string {
-  const destinations = request.participants
-    .map((p) => `・${p.label}（${PROVIDER_LABEL[p.provider]}${p.model ? `、${p.model}` : ''}）`)
-    .join('\n');
+  const destinations = request.participants.map(destinationLine).join('\n');
   const planned = plannedSends(request);
   return [
     '議題と各周の発言・整理を、次のCLIへ送ります。利用者の会話には送りません。',
