@@ -71,9 +71,10 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       const pid = Number(processId);
       if (!Number.isInteger(pid) || pid <= 0 || pid > 2147483647) continue;
       try {
-        // 強制終了で残った記録は、PIDの再利用に備えて更新時刻でも絞る。
-        const stat = lstatSync(join(storage, entry.name));
-        if (!stat.isFile() || Date.now() - stat.mtimeMs > 45000) continue;
+        // 自分の待機記録は起動中に更新できない。他の記録はPIDの再利用に備えて期限を設ける。
+        const path = join(storage, entry.name);
+        const stat = lstatSync(path);
+        if (!stat.isFile() || (path !== membership && Date.now() - stat.mtimeMs > 45000)) continue;
         process.kill(pid, 0);
         return true;
       } catch (error) {
