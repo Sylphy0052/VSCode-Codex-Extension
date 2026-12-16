@@ -182,7 +182,11 @@ export class AntigravityChats {
   private readonly tabs = new Set<Chat>();
   private readonly conversations = new Set<AntigravityConversation>();
 
-  registerConversations(host: Pick<MissionControlViewManager, 'conversations'>, windowId: string) {
+  /** 画面（VS Code版・ブラウザーのタブ）ごとに呼ぶ。返り値を破棄すると、その画面の会話を閉じる。 */
+  registerConversations(
+    host: Pick<MissionControlViewManager, 'conversations'>,
+    windowId: string,
+  ): vscode.Disposable {
     const registry = host.conversations;
     const folders = new Map<string, Set<vscode.Disposable>>();
     const register = (
@@ -313,17 +317,18 @@ export class AntigravityChats {
         register(cwd, initial(cwd));
       }
     };
-    this.context.subscriptions.push(
+    const listeners = [
       vscode.workspace.onDidChangeWorkspaceFolders(refresh),
       vscode.workspace.onDidGrantWorkspaceTrust(refresh),
-      {
-        dispose() {
-          for (const entries of folders.values()) for (const entry of entries) entry.dispose();
-          folders.clear();
-        },
-      },
-    );
+    ];
     refresh();
+    return {
+      dispose() {
+        for (const listener of listeners) listener.dispose();
+        for (const entries of folders.values()) for (const entry of entries) entry.dispose();
+        folders.clear();
+      },
+    };
   }
 
   messaging?: SessionMessagingHost;

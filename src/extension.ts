@@ -2388,7 +2388,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   let missionControlOffList: McOffListSession[] = [];
   /** 直前の履歴で、件数の上限により載せなかった古いセッションの数（Issue #2178）。 */
   let missionControlHistoryOmitted = 0;
-  let historyRequest = 0;
   const resumeHistory = async (provider: 'codex' | 'claude', threadId: string) => {
     // webviewから届いたidは、直前に渡した履歴に載っていたものだけを開く
     const target = resolveHistoryOpen(
@@ -2418,16 +2417,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     new CodexProvider(new SessionStore(nodeFileSystem, paths, cache)),
     claude,
   ]);
+  // 通常タブの会話はどの画面からも照合する。共通画面の会話は、その画面のManagerの分だけを
+  // 照合する（別の画面のendpointをrevealすると、その画面の側で会話が選ばれるため）
+  const tabSessionEndpoints = () => [
+    ...chat.sessionEndpoints(),
+    ...claudeChat.sessionEndpoints(),
+    ...antigravity.sessionEndpoints(),
+  ];
   const openings = new SessionOpenings(
     windowId,
-    () => [
-      ...chat.sessionEndpoints(),
-      ...claudeChat.sessionEndpoints(),
-      ...antigravity.sessionEndpoints(),
-      ...[missionControl, ...webMissionControls].flatMap((manager) =>
-        manager.conversations.sessionEndpoints(),
-      ),
-    ],
+    () => [...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()],
     async (item) => {
       if (item.provider === 'antigravity') return '';
       const session = missionControlHistory.find(
@@ -2602,12 +2601,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   };
   // ブラウザー版のタブ（Issue #2517）。接続ごとにManagerを1つ作り、更新を全部へ配る
   const webMissionControls = new Set<MissionControlViewManager>();
-  // ブラウザーのタブ用（Issue #2517）は`web`。VS Code版と共有している部品（履歴を開く処理の
-  // 待ち合わせ）をタブの読み込み直しで巻き戻さない
+  // ブラウザーのタブ用（Issue #2517）は`webOpenings`（タブ用の履歴の照合表）を渡す。
+  // 履歴の読み込みの番号と照合表は画面ごとに持ち、別の画面の読み込みで巻き戻さない
   const createMissionControlManager = (
     hostPort: McHostPort,
-    web = false,
+    webOpenings?: (manager: MissionControlViewManager) => SessionOpenings,
   ): MissionControlViewManager => {
+    const web = webOpenings !== undefined;
+    let historyRequest = 0;
+    let viewOpenings = openings;
     const manager: MissionControlViewManager = new MissionControlViewManager(
       () => {
         const otherWindows = sessionHubReader.getOthers();
@@ -2786,7 +2788,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
               `Mission Control: 履歴は新しい${String(built.items.length)}件だけ渡しました（古い${String(built.omitted)}件は載せていません）`,
             );
           }
-          return openings.list(built.items);
+          return viewOpenings.list(built.items);
         },
         historyOmitted: () => missionControlHistoryOmitted,
         workUnits: async (days) => {
@@ -2807,12 +2809,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         },
         historyOpen: resumeHistory,
         resetOpenings: () => {
-          if (web) return;
           historyRequest++;
-          openings.reset();
+          viewOpenings.reset();
         },
         openSession: (windowId, sessionId, generation, mode) =>
-          openings.openSession(windowId, sessionId, generation, mode),
+          viewOpenings.openSession(windowId, sessionId, generation, mode),
         handoffLedger: async (query) =>
           toHandoffListing(await handoffLedger.search(query), missionControlHistoryRepoResolver),
         handoffOpen: async (name) => {
@@ -2835,6 +2836,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
       () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
     );
+    if (webOpenings) viewOpenings = webOpenings(manager);
     return manager;
   };
   const missionControl = createMissionControlManager(missionControlHost.port);
@@ -2849,16 +2851,29 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     const gitScreen = missionControlHost.port.gitScreen;
     if (gitScreen)
       webHostPort.gitScreen = { ...gitScreen, controller: createGitChangeController() };
-    const manager = createMissionControlManager(webHostPort, true);
+    let view: SessionOpenings | undefined;
+    const manager = createMissionControlManager(webHostPort, (target) => {
+      view = openings.forView(() => [
+        ...tabSessionEndpoints(),
+        ...target.conversations.sessionEndpoints(),
+      ]);
+      return view;
+    });
+    // ブラウザーで終えた会話も、履歴で「終了」として控える
+    manager.conversations.onSessionEnded = openings.ended;
     const panel = new WebMissionControlPanel(MissionControlViewManager.viewType, send);
-    const registration = claudeChat.registerConversations(manager.conversations, windowId);
+    const registrations = [
+      claudeChat.registerConversations(manager.conversations, windowId),
+      antigravity.registerConversations(manager, windowId),
+    ];
     webMissionControls.add(manager);
     manager.restore(panel);
     return {
       receive: (message) => panel.receive(message),
       close: () => {
         webMissionControls.delete(manager);
-        registration.dispose();
+        for (const registration of registrations) registration.dispose();
+        view?.dispose();
         panel.dispose();
         manager.dispose();
       },
@@ -2867,7 +2882,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   missionControl.conversations.onSessionEnded = openings.ended;
   reportTarget.missionControl = () => missionControl.activeReportTarget();
   antigravity.onSessionsChanged = () => refreshMissionControls();
-  antigravity.registerConversations(missionControl, windowId);
+  context.subscriptions.push(antigravity.registerConversations(missionControl, windowId));
   context.subscriptions.push(
     claudeChat.registerConversations(missionControl.conversations, windowId),
   );

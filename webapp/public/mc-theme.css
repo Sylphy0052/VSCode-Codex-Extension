@@ -108,3 +108,19 @@ body {
   color: var(--vscode-foreground);
   background: var(--vscode-editor-background);
 }
+
+/* 送信を断られたときの知らせ（mc-shim.js）。画面は読み直さず、書きかけの指示を残す */
+#mc-notice {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 1000;
+  max-width: min(480px, calc(100vw - 32px));
+  padding: 8px 12px;
+  border: 1px solid var(--vscode-notifications-border);
+  border-left: 3px solid var(--vscode-errorForeground);
+  background: var(--vscode-notifications-background);
+  color: var(--vscode-notifications-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}

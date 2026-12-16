@@ -43,29 +43,52 @@ export class ConversationTranscript {
   readonly read = (): string => this.text;
 }
 
+interface Row {
+  item: McHistoryItem;
+  saved: Saved | undefined;
+  resumable: boolean;
+  process?: WeakRef<object> | undefined;
+  session?: WeakRef<object> | undefined;
+  request?: string | undefined;
+}
+
 /** この拡張ホストのローカル接続だけを扱う。画面にはプロセスやファイルパスを選ばせない。 */
 export class SessionOpenings {
-  private readonly closed = new Map<string, Saved>();
-  private readonly rows = new Map<
-    number,
-    {
-      item: McHistoryItem;
-      saved: Saved | undefined;
-      resumable: boolean;
-      process?: WeakRef<object> | undefined;
-      session?: WeakRef<object> | undefined;
-      request?: string | undefined;
-    }
-  >();
-  private generation = 0;
-  private readonly resuming = new Set<string>();
+  private readonly closed: Map<string, Saved>;
+  /** この画面へ渡した行。画面ごとに持ち、ほかの画面の一覧の読み込みで消さない。 */
+  private readonly rows = new Map<number, Row>();
+  /** 全画面の行。会話の終了をどの画面の行にも反映する。 */
+  private readonly views: Set<Map<number, Row>>;
+  private readonly counter: { value: number };
+  private readonly resuming: Set<string>;
 
   constructor(
     private readonly windowId: string,
     private readonly current: () => SessionEndpoint[],
     private readonly read: (item: McHistoryItem) => Promise<string>,
     private readonly resume: (item: McHistoryItem) => Promise<string | undefined>,
-  ) {}
+    parent?: SessionOpenings,
+  ) {
+    this.closed = parent?.closed ?? new Map();
+    this.views = parent?.views ?? new Set();
+    this.counter = parent?.counter ?? { value: 0 };
+    this.resuming = parent?.resuming ?? new Set();
+    this.views.add(this.rows);
+  }
+
+  /**
+   * 別の画面（ブラウザーのタブ。Issue #2517）用。終了した会話の控え・再開中の印・行の番号は
+   * 共有し、渡した行と照合する接続（その画面のManagerの会話）だけを分ける。
+   */
+  forView(current: () => SessionEndpoint[]): SessionOpenings {
+    return new SessionOpenings(this.windowId, current, this.read, this.resume, this);
+  }
+
+  /** forViewで作った画面を閉じたときに呼ぶ。 */
+  dispose(): void {
+    this.views.delete(this.rows);
+    this.rows.clear();
+  }
 
   ended = (endpoint: SessionEndpoint): void => {
     const { provider, threadId, cwd, title } = endpoint;
@@ -81,7 +104,7 @@ export class SessionOpenings {
     };
     this.closed.set(id, saved);
     // 行を渡した後に同じ会話を開き直して閉じても、元の行には元のタブの発話を残す。
-    for (const row of this.rows.values()) {
+    for (const row of [...this.views].flatMap((rows) => [...rows.values()])) {
       if (
         row.session?.deref() === endpoint.session &&
         key(row.item.provider, row.item.threadId, row.item.cwdFull) === id &&
@@ -127,7 +150,7 @@ export class SessionOpenings {
         !endpoint &&
         !item.transcriptMissing &&
         (!memoryOnly.has(id) || item.provider === 'antigravity');
-      const generation = ++this.generation;
+      const generation = ++this.counter.value;
       this.rows.set(generation, {
         item,
         saved,

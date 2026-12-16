@@ -5,6 +5,12 @@
   const encode = (value) => new TextEncoder().encode(value);
   const STATE_KEY = 'mission-control-state';
   const RECONNECT_MS = 1000;
+  // ホストは25秒ごとに空行を送る（server.jsのMC_KEEPALIVE_MS）。2回分届かなければ切れたとみなす
+  const SILENCE_MS = 60000;
+  // 配信担当の交代中は、MCの画面を持たない応答（404）が一時的に返ることがある
+  const UNAVAILABLE_KEY = 'mission-control-unavailable';
+  const UNAVAILABLE_RETRIES = 5;
+  const NOTICE_MS = 8000;
   let session;
   let instance;
   let streamOpen = false;
@@ -70,7 +76,35 @@
       body,
       redirect: 'error',
     });
-    if (!response.ok) throw new Error('Post failed: ' + response.status);
+    if (response.ok) return;
+    // 409は接続が閉じた（画面の読み直しが要る）。ほかの拒否は、この1件だけの問題として扱う
+    if (response.status === 409) throw new Error('Stream gone');
+    let reason;
+    try {
+      reason = (await response.json())?.error;
+    } catch {
+      // 本文の無い拒否（401など）
+    }
+    notify(
+      (typeof reason === 'string' ? reason : '操作を送れませんでした') +
+        '（' +
+        response.status +
+        '）',
+    );
+  }
+
+  let noticeTimer;
+  function notify(text) {
+    let notice = document.getElementById('mc-notice');
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.id = 'mc-notice';
+      notice.setAttribute('role', 'alert');
+      document.body.append(notice);
+    }
+    notice.textContent = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => notice.remove(), NOTICE_MS);
   }
 
   function flush() {
@@ -125,22 +159,38 @@
       redirect: 'error',
     });
     if (response.status === 404) {
-      // 配信担当のウィンドウがMCの画面を持たない（拡張なしの単独起動など）。読み直しても変わらない
+      // 配信担当のウィンドウがMCの画面を持たない（拡張なしの単独起動など）。交代中にも一時的に
+      // 返るので、数回は読み直してから諦める
+      const count = Number(sessionStorage.getItem(UNAVAILABLE_KEY) ?? 0) + 1;
+      sessionStorage.setItem(UNAVAILABLE_KEY, String(count));
+      if (count <= UNAVAILABLE_RETRIES) throw new Error('Stream unavailable');
+      sessionStorage.removeItem(UNAVAILABLE_KEY);
       document.body.textContent = 'このWebUIではMission Controlの画面を使えません。';
       return;
     }
     if (!response.ok || !response.body) throw new Error('Stream failed: ' + response.status);
+    sessionStorage.removeItem(UNAVAILABLE_KEY);
     streamOpen = true;
     flush();
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let silence;
+    const watch = () => {
+      clearTimeout(silence);
+      silence = setTimeout(() => reader.cancel().catch(() => {}), SILENCE_MS);
+    };
     let buffered = '';
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffered += value;
-      const lines = buffered.split('\n');
-      buffered = lines.pop() ?? '';
-      for (const line of lines) deliver(line);
+    try {
+      for (;;) {
+        watch();
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffered += value;
+        const lines = buffered.split('\n');
+        buffered = lines.pop() ?? '';
+        for (const line of lines) deliver(line);
+      }
+    } finally {
+      clearTimeout(silence);
     }
     throw new Error('Stream closed');
   }

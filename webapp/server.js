@@ -107,13 +107,19 @@ export function makeServer(
   function openStream(req, res, client) {
     streams.get(client)?.res.destroy();
     if (!streams.has(client) && streams.size >= MC_MAX_STREAMS) return res.writeHead(429).end();
-    res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
-    res.flushHeaders();
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     const write = (line) => !res.destroyed && res.write(line + '\n');
-    const entry = { res, view: undefined };
+    // 画面を開けなかった接続は登録しない。登録した後で失敗すると、viewの無い接続へ送信が届いて落ちる
+    let view;
+    try {
+      view = missionControl.open((message) => write(JSON.stringify(message)));
+    } catch {
+      return res.headersSent ? res.destroy() : res.writeHead(500).end();
+    }
+    res.flushHeaders();
+    const entry = { res, view };
     streams.set(client, entry);
     const keepAlive = setInterval(() => write(''), MC_KEEPALIVE_MS);
-    entry.view = missionControl.open((message) => write(JSON.stringify(message)));
     res.on('close', () => {
       clearInterval(keepAlive);
       if (streams.get(client) === entry) streams.delete(client);
@@ -257,7 +263,7 @@ export function makeServer(
       if (req.method !== 'GET') return res.writeHead(405).end();
       if (!authenticated(req, '', secret)) return res.writeHead(401).end();
       if (url.pathname === '/api/mc/stream') {
-        if (!missionControl) return res.writeHead(404).end();
+        if (!missionControl || !key) return res.writeHead(404).end();
         return openStream(req, res, req.headers['x-mission-client']);
       }
       if (url.pathname === '/api/sessions') {

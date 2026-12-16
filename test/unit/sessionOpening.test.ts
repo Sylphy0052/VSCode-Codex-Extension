@@ -248,3 +248,35 @@ describe.each(['claude', 'codex', 'antigravity'] as const)('%sの履歴と復帰
     expect(resume.mock.calls[0]?.[0]).not.toHaveProperty('text');
   });
 });
+
+describe('forView（ブラウザーのタブ。Issue #2517）', () => {
+  it('別の画面の一覧の読み込みで、先に渡した行を消さない', async () => {
+    const live = endpoint('claude');
+    const openings = new SessionOpenings('w', () => [live], vi.fn(), vi.fn());
+    const view = openings.forView(() => [live]);
+    const { generation } = openings.list([])[0]!.opening!;
+    view.list([]);
+    view.reset();
+    expect(await openings.openSession('w', 'same', generation, 'terminal')).toEqual({
+      kind: 'terminal',
+    });
+  });
+
+  it('画面ごとに照合する接続を分け、終了の控えは共有する', async () => {
+    const shown = endpoint('claude');
+    const other = { ...endpoint('claude'), session: {}, reveal: vi.fn() };
+    const openings = new SessionOpenings('w', () => [shown], vi.fn(), vi.fn());
+    const view = openings.forView(() => [other]);
+    const row = view.list([])[0]!.opening!;
+    expect(await view.openSession('w', 'same', row.generation, 'terminal')).toEqual({
+      kind: 'terminal',
+    });
+    expect(other.reveal).toHaveBeenCalled();
+    expect(shown.reveal).not.toHaveBeenCalled();
+    // ブラウザーで終えた会話も、VS Code版の履歴に終了として出る
+    openings.ended({ ...shown, process: undefined, history: () => '終えた履歴' });
+    view.dispose();
+    const parent = openings.forView(() => []);
+    expect(parent.list([])[0]!.opening!.status).toBe('ended');
+  });
+});

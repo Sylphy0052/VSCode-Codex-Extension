@@ -84,6 +84,7 @@ export default tseslint.config(
         TextDecoderStream: 'readonly',
         TextEncoder: 'readonly',
         clearInterval: 'readonly',
+        clearTimeout: 'readonly',
         crypto: 'readonly',
         document: 'readonly',
         fetch: 'readonly',
