@@ -782,6 +782,7 @@ export interface McUnitCost {
     /** 完了1件あたり。算出できないときは無く、`unavailable`に理由が入る。 */
     perTask?: number | undefined;
     countedTasks?: number | undefined;
+    /** 算出できない理由: 完了0件 / 欠測あり / 完了タスクにこの単位の使用量が1件も無い。 */
     unavailable?: 'noCompleted' | 'missing' | 'unitAbsent' | undefined;
     /** 未完了のタスクが使った分（完了1件あたりには入れない）。 */
     unfinishedTotal: number;

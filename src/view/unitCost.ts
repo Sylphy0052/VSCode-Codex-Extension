@@ -20,7 +20,6 @@ export interface UnitCostTask {
   issue: number | undefined;
   /** 識別子（Issue番号が無いときのまとめ方）。 */
   key: string;
-  taskType: string;
   /** 完了時刻（ms）。未完了なら`undefined`。 */
   completedAt: number | undefined;
   /** 再試行の回数。 */
@@ -41,11 +40,15 @@ export function unitCostTasks(run: TaskRun): UnitCostTask[] {
       retries += Math.max((task.stages[stage]?.attempts.length ?? 0) - 1, 0);
     }
     const final = task.stages.mergeCleanup;
-    const at = final?.status === 'done' ? Date.parse(final.completedAt ?? '') : Number.NaN;
+    // 完了時刻が記録されていない「完了」は、最後の実行回の終了、それも無ければrunの終了で代える
+    const lastAttempt = final?.attempts[final.attempts.length - 1];
+    const at =
+      final?.status === 'done'
+        ? Date.parse(final.completedAt ?? lastAttempt?.endedAt ?? run.finishedAt ?? '')
+        : Number.NaN;
     result.push({
       issue: task.issueNumber ?? task.existingIssueNumber,
       key: `${run.runId}:${task.taskId}`,
-      taskType: 'task',
       completedAt: Number.isFinite(at) ? at : undefined,
       retries,
     });
@@ -53,7 +56,7 @@ export function unitCostTasks(run: TaskRun): UnitCostTask[] {
   return result;
 }
 
-/** 同じIssue番号のタスクを1件にする。完了は最後の完了時刻、増えた記録は再試行に数える。 */
+/** 同じIssue番号のタスクを1件にする。1つでも未完了があれば未完了（再実行中を完了に数えない）。増えた記録は再試行に数える。 */
 function mergeByIssue(tasks: readonly UnitCostTask[]): UnitCostTask[] {
   const byKey = new Map<string, UnitCostTask>();
   for (const task of tasks) {
@@ -67,7 +70,7 @@ function mergeByIssue(tasks: readonly UnitCostTask[]): UnitCostTask[] {
       ...prev,
       completedAt:
         prev.completedAt === undefined || task.completedAt === undefined
-          ? (prev.completedAt ?? task.completedAt)
+          ? undefined
           : Math.max(prev.completedAt, task.completedAt),
       retries: prev.retries + task.retries + 1,
     });
@@ -82,8 +85,6 @@ export interface UnitCostInput {
   /** 期間（完了時刻で判定）。無ければ制限なし。 */
   from?: number | undefined;
   to?: number | undefined;
-  /** 作業の種類。無ければ全部。 */
-  taskType?: string | undefined;
 }
 
 function usageOf(usage: UnitCostUsage | undefined, unit: McUnitCostUnit): number | undefined {
@@ -94,11 +95,9 @@ function hasAnyUsage(usage: UnitCostUsage | undefined): boolean {
   return usage?.costUsd !== undefined || usage?.tokens !== undefined;
 }
 
-/** `unitCost(period, taskType) → completed, retries, tokensPerTask, costPerTask, missing` */
+/** 期間内に完了したタスクの件数・再試行・単位別の完了1件あたり・欠測件数を集計する。 */
 export function unitCost(input: UnitCostInput): McUnitCost {
-  const tasks = mergeByIssue(
-    input.tasks.filter((t) => input.taskType === undefined || t.taskType === input.taskType),
-  );
+  const tasks = mergeByIssue(input.tasks);
   const inPeriod = (at: number): boolean =>
     (input.from === undefined || at >= input.from) && (input.to === undefined || at < input.to);
   const completed = tasks.filter((t) => t.completedAt !== undefined && inPeriod(t.completedAt));

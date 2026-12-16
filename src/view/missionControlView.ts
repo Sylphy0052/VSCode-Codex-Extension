@@ -724,7 +724,8 @@ export class MissionControlViewManager implements vscode.Disposable {
         return {
           ok: true,
           workUnits: await port.workUnits(days),
-          unitCost: await port.unitCost?.(days),
+          // 完了1件あたりの集計が失敗しても、作業単位の一覧は返す
+          unitCost: await port.unitCost?.(days).catch(() => undefined),
         };
       }
       if (

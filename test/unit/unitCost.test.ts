@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { unitCost, type UnitCostTask, type UnitCostUsage } from '../../src/view/unitCost';
+import {
+  unitCost,
+  usageByIssue,
+  type UnitCostTask,
+  type UnitCostUsage,
+} from '../../src/view/unitCost';
+import type { McWorkUnit } from '../../src/webview/missionControl/protocol';
 import { formatUnitCostLines } from '../../src/webview/missionControl/workUnitsLogic';
 
 const DONE = Date.UTC(2026, 11, 10);
@@ -8,7 +14,6 @@ function task(issue: number | undefined, extra: Partial<UnitCostTask> = {}): Uni
   return {
     issue,
     key: `run:${String(issue)}`,
-    taskType: 'task',
     completedAt: DONE,
     retries: 0,
     ...extra,
@@ -89,5 +94,47 @@ describe('unitCost', () => {
     expect(result.completed).toBe(1);
     expect(result.retries).toBe(3);
     expect(result.units[0]?.perTask).toBe(60);
+  });
+
+  it('同じIssue番号に未完了の記録が混ざれば未完了として扱う', () => {
+    const result = unitCost({
+      tasks: [task(1), task(1, { completedAt: undefined })],
+      usageByIssue: usage([[1, { tokens: 50 }]]),
+    });
+    expect(result.completed).toBe(0);
+    expect(result.unfinished).toBe(1);
+    expect(result.units[0]?.unfinishedTotal).toBe(50);
+  });
+
+  it('費用はドル表記で、使用量が取れない単位は算出不能になる', () => {
+    const result = unitCost({
+      tasks: [task(1)],
+      usageByIssue: usage([[1, { costUsd: 2 }]]),
+    });
+    expect(result.units.find((u) => u.unit === 'tokens')?.unavailable).toBe('unitAbsent');
+    expect(formatUnitCostLines(result).join('\n')).toContain('$2.00');
+  });
+
+  it('期間の終端は含めない', () => {
+    const result = unitCost({
+      tasks: [task(1)],
+      usageByIssue: usage([[1, { tokens: 10 }]]),
+      to: DONE,
+    });
+    expect(result.completed).toBe(0);
+  });
+});
+
+describe('usageByIssue', () => {
+  const unit = (extra: Partial<McWorkUnit>): McWorkUnit => extra as McWorkUnit;
+
+  it('Issue番号の無い単位を除き、同じ番号は足し、片方が無ければもう片方を使う', () => {
+    const map = usageByIssue([
+      unit({ issue: 1, tokens: 10 }),
+      unit({ issue: 1, tokens: 5, costUsd: 2 }),
+      unit({ issue: undefined, tokens: 99 }),
+    ]);
+    expect(map.size).toBe(1);
+    expect(map.get(1)).toEqual({ tokens: 15, costUsd: 2 });
   });
 });
