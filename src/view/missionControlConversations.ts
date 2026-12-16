@@ -196,6 +196,11 @@ export class MissionControlConversations {
       : undefined;
   }
 
+  /** 登録中の会話の対象。終了・切替で外れた会話の付随情報を消すのに使う（Issue #2410）。 */
+  liveTargets(): ConversationTarget[] {
+    return Array.from(this.entries.values(), (e) => e.state.target);
+  }
+
   reportTarget(): ConversationTarget | undefined {
     const s = this.selected;
     if (!s || s.entry.pending?.feature === 'start') return undefined;

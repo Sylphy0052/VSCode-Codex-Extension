@@ -1,5 +1,6 @@
 import { MissionControlArtifacts } from './missionControlArtifacts';
 import { MissionControlDocuments } from './missionControlDocuments';
+import { MissionControlPreviews, probeLoopbackPort } from './missionControlPreviews';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -173,6 +174,12 @@ export class MissionControlViewManager implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private readonly documents = new MissionControlDocuments();
   private readonly artifacts = new MissionControlArtifacts();
+  /** 会話ごとのプレビュー用ポート（Issue #2410）。 */
+  private readonly previews = new MissionControlPreviews({
+    hostEnvironmentId: vscode.env.remoteName ?? 'local',
+    probe: (port) => probeLoopbackPort(port),
+    open: openPreview,
+  });
   private readonly health = new ProviderHealth();
   private healthGeneration = 0;
   readonly conversations = new MissionControlConversations(
@@ -442,6 +449,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'artifacts':
         this.handleArtifacts(m);
+        return;
+      case 'previews':
+        this.handlePreviews(m);
         return;
       case 'documentLinks':
         this.handleDocumentLinks(m);
@@ -1051,6 +1061,43 @@ export class MissionControlViewManager implements vscode.Disposable {
     );
   }
 
+  private handlePreviews(message: Record<string, unknown>): void {
+    const { seq, conversationKey, expectedRevision } = message;
+    if (
+      typeof seq !== 'number' ||
+      !Number.isSafeInteger(seq) ||
+      typeof conversationKey !== 'string'
+    )
+      return;
+    const panel = this.panel;
+    const epoch = this.historyEpoch;
+    // 終了した会話・切り替わった接続の登録を、一覧や開く前に消す
+    this.previews.retain(this.conversations.liveTargets());
+    const selected = this.conversations.gitSelection(conversationKey);
+    const selection =
+      selected &&
+      selected.revision === expectedRevision &&
+      panel?.visible === true &&
+      selected.target.windowId === this.windowId
+        ? { target: selected.target, output: selected.output }
+        : undefined;
+    const reply = (result: Record<string, unknown>) => {
+      if (this.panel === panel && epoch === this.historyEpoch) this.postReply(seq, result);
+    };
+    const why = () =>
+      panel?.visible === false
+        ? 'Mission Controlの画面が表示されていないため開けません。'
+        : undefined;
+    void this.previews.run(selection, message.request, why).then(
+      (portPreview) => reply({ ok: true, portPreview }),
+      (error: unknown) =>
+        reply({
+          ok: false,
+          error: error instanceof Error ? error.message : 'プレビューを開けませんでした。',
+        }),
+    );
+  }
+
   private handleGitChange(message: Record<string, unknown>): void {
     const { seq } = message;
     if (typeof seq !== 'number') return;
@@ -1307,4 +1354,21 @@ function escapeAttribute(value: string): string {
   return value.replace(/[&"<>]/gu, (c) =>
     c === '&' ? '&amp;' : c === '"' ? '&quot;' : c === '<' ? '&lt;' : '&gt;',
   );
+}
+
+/**
+ * 確認済みのプレビューURLをエディタの隣で開く（Issue #2410）。リモートでは`asExternalUri`で
+ * ポートの転送先へ変換する。内蔵ブラウザが使えなければ既定のブラウザで開く。
+ */
+async function openPreview(uri: string): Promise<void> {
+  const external = await vscode.env.asExternalUri(vscode.Uri.parse(uri));
+  try {
+    await vscode.commands.executeCommand('simpleBrowser.api.open', external, {
+      viewColumn: vscode.ViewColumn.Beside,
+      preserveFocus: true,
+    });
+  } catch {
+    if (!(await vscode.env.openExternal(external)))
+      throw new Error('プレビューを開けませんでした。');
+  }
 }

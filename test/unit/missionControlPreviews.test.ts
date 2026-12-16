@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import * as net from 'node:net';
+import type { ConversationTarget } from '../../src/provider/conversation';
+import { MissionControlPreviews, probeLoopbackPort } from '../../src/view/missionControlPreviews';
+
+const target: ConversationTarget = {
+  provider: 'claude',
+  environmentId: 'wsl',
+  accountRef: 'acc',
+  sessionId: 's1',
+  windowId: 'w1',
+  rootId: '/repo/a',
+  generation: 3,
+};
+
+function setup(open = new Set<number>(), hostEnvironmentId = 'wsl') {
+  const opened: string[] = [];
+  const previews = new MissionControlPreviews({
+    hostEnvironmentId,
+    probe: (port) => Promise.resolve(open.has(port)),
+    open: (uri) => {
+      opened.push(uri);
+      return Promise.resolve();
+    },
+  });
+  return { previews, opened, open };
+}
+
+async function list(previews: MissionControlPreviews, output: string, t = target) {
+  const result = await previews.run({ target: t, output }, { op: 'list' });
+  if (result.kind !== 'list') throw new Error(result.kind);
+  return result.list;
+}
+
+describe('MissionControlPreviews', () => {
+  it('一覧を出しても開かず、選んだ確認済みのURLだけを開く', async () => {
+    const { previews, opened } = setup(new Set([5173]));
+    const output = 'Local: http://localhost:5173/\nalso http://localhost:3000/';
+    const view = await list(previews, output);
+    expect(opened).toEqual([]);
+    expect(view.owner).toBe('claude · s1');
+    expect(view.entries.map((e) => [e.port, e.verified])).toEqual([
+      [5173, true],
+      [3000, false],
+    ]);
+
+    const unverified = await previews.run(
+      { target, output },
+      { op: 'open', snapshot: view.snapshot, index: 1 },
+    );
+    expect(unverified).toMatchObject({ kind: 'unavailable', reason: 'ポートが応答しません' });
+    const ok = await previews.run(
+      { target, output },
+      { op: 'open', snapshot: view.snapshot, index: 0 },
+    );
+    expect(ok).toEqual({ kind: 'opened', uri: 'http://localhost:5173/' });
+    expect(opened).toEqual(['http://localhost:5173/']);
+  });
+
+  it('別の実行環境の会話は確かめず、開かない', async () => {
+    const { previews, opened } = setup(new Set([3000]), 'local');
+    const view = await list(previews, 'http://localhost:3000/');
+    expect(view.entries[0]?.verified).toBe(false);
+    expect(view.notes[0]).toContain('wsl');
+    const result = await previews.run(
+      { target, output: 'http://localhost:3000/' },
+      { op: 'open', snapshot: view.snapshot, index: 0 },
+    );
+    expect(result.kind).toBe('unavailable');
+    expect(opened).toEqual([]);
+  });
+
+  it('一覧の後にポートを別のプロセスへ取られたら開かない', async () => {
+    const { previews, opened, open } = setup(new Set([3000]));
+    const output = 'http://localhost:3000/';
+    const view = await list(previews, output);
+    // サーバーが止まって、別のプロセスが同じポートで待ち受け直した
+    open.delete(3000);
+    await list(previews, output);
+    open.add(3000);
+    const stale = await previews.run(
+      { target, output },
+      { op: 'open', snapshot: view.snapshot, index: 0 },
+    );
+    expect(stale.kind).toBe('unavailable');
+    expect(opened).toEqual([]);
+  });
+
+  it('世代が替わった会話や古い一覧の番号では開かない', async () => {
+    const { previews, opened } = setup(new Set([3000]));
+    const output = 'http://localhost:3000/';
+    const view = await list(previews, output);
+    const next = { ...target, generation: 4 };
+    previews.retain([next]);
+    const result = await previews.run(
+      { target: next, output },
+      { op: 'open', snapshot: view.snapshot, index: 0 },
+    );
+    expect(result).toMatchObject({ kind: 'unavailable', stale: true });
+    expect(opened).toEqual([]);
+  });
+
+  it('会話に接続していなければ理由を返す', async () => {
+    const { previews } = setup();
+    await expect(
+      previews.run(undefined, { op: 'list' }, () => '画面が出ていません'),
+    ).rejects.toThrow('画面が出ていません');
+    await expect(previews.run({ target, output: '' }, { op: 'x' })).rejects.toThrow(
+      'プレビューの要求を解釈できません。',
+    );
+  });
+});
+
+describe('probeLoopbackPort', () => {
+  it('待ち受けているポートだけ真になる', async () => {
+    const server = net.createServer((socket) => socket.end());
+    await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('no port');
+    try {
+      expect(await probeLoopbackPort(address.port)).toBe(true);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    expect(await probeLoopbackPort(address.port, 300)).toBe(false);
+  });
+
+  it('待ち受けの無いポートは偽になる', async () => {
+    expect(await probeLoopbackPort(1, 50)).toBe(false);
+  });
+});
