@@ -3638,8 +3638,8 @@ export class ClaudeChatViewManager
    * 押したときの事前検証をして、分岐先を開く。開けたら`true`。
    *
    * 切る位置は元のtranscript（生のjsonl）で対象の発言の`parentUuid`を引いて決める
-   * （`forkPoint.ts`）。compactより前の発言・見つからない発言・応答中の会話では、タブを開かずに
-   * 理由を出して止める。対象が会話の最初の発言なら、分岐ではなく新しい会話として開く。
+   * （`forkPoint.ts`）。compactより前の発言・見つからない発言・応答中にファイルも戻す修正では、タブを
+   * 開かずに理由を出して止める。対象が会話の最初の発言なら、分岐ではなく新しい会話として開く。
    *
    * ファイルも戻す書き直しでは、ファイルを戻してから分岐先を開く（送った本文が戻した後の
    * ファイルで動くように）。そのため分岐先の起動に失敗しても、戻したファイルはそのまま残る。
@@ -3654,7 +3654,10 @@ export class ClaudeChatViewManager
       void vscode.window.showErrorMessage(message);
       return false;
     };
-    if (entry.session.getState().busy) {
+    // 分岐は元のCLIプロセスへ何も送らず、別プロセスを起動するだけなので、応答中でも開ける
+    // （Issue #2528）。止めるのはファイルも戻すときだけ。走っているターンがファイルを
+    // 書き換えている最中に戻すと、どちらの変更が残るか決まらない
+    if (restoreFiles && entry.session.getState().busy) {
       return fail('応答が終わってから分岐してください');
     }
     const threadId = entry.session.threadId;
@@ -6037,8 +6040,11 @@ export class ClaudeChatViewManager
         typeof m['text'] === 'string'
       ) {
         // 送った指示の書き直し（issue #1073）。分岐と同じく新しいタブを開くだけで、
-        // この会話（entry）そのものには何も送らない
-        this.noteUserAction(entry);
+        // この会話（entry）そのものには何も送らない。ファイルを戻さないときは元のタブの
+        // 自動ループ・自動返信にも触れない（応答中の修正でループを止めない。Issue #2528）
+        if (m['restoreFiles'] === true) {
+          this.noteUserAction(entry);
+        }
         void this.forkFromTurn(entry, m['turnId'], m['text'], m['restoreFiles'] === true);
         return;
       }
