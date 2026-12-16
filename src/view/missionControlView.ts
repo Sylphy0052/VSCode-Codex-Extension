@@ -31,6 +31,12 @@ import type {
 } from '../webview/missionControl/protocol';
 import { validCalendarMonth } from './workCalendar';
 import { parseTodoInput, type TodoChange, type TodoStore } from './missionControlTodos';
+import {
+  parseTemplateInput,
+  templateRepoKey,
+  type TemplateChange,
+  type TemplateStore,
+} from './missionControlTemplates';
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
@@ -169,6 +175,8 @@ export interface McSessionPort {
   workCalendar?(year: number, month: number): Promise<McWorkCalendar>;
   /** 期日付きのTodoの保存先（Issue #2180）。 */
   todos?: TodoStore;
+  /** 会話の入力欄へ挿入する定型文の保存先（Issue #2415）。 */
+  templates?: TemplateStore;
 }
 
 /** 作業単位の集計で受け付ける日数の上限（保持期間の上限と同じ）。 */
@@ -518,6 +526,9 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'todoSave':
       case 'todoDone':
       case 'todoDelete':
+      case 'templates':
+      case 'templateSave':
+      case 'templateDelete':
         this.handleSessions(m);
         return;
       case 'runOp':
@@ -727,6 +738,47 @@ export class MissionControlViewManager implements vscode.Disposable {
     return change.ok ? { ok: true, todos: change.todos } : { ok: false, error: change.error };
   }
 
+  /** 定型文の一覧・追加・編集・削除（Issue #2415）。 */
+  private async handleTemplates(
+    store: TemplateStore | undefined,
+    message: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (store === undefined) {
+      return { ok: false, error: '定型文はこの画面では使えません' };
+    }
+    const { repoKey } = message;
+    const listing = (): Record<string, unknown> => ({
+      templates: store.list(repoKey),
+      templateRepo: templateRepoKey(repoKey) ?? null,
+    });
+    if (message.type === 'templates') {
+      return { ok: true, ...listing() };
+    }
+    let change: TemplateChange;
+    if (message.type === 'templateSave') {
+      const input = parseTemplateInput(message.template);
+      if (typeof input === 'string') {
+        return { ok: false, error: input };
+      }
+      change = await store.save(input, repoKey);
+    } else {
+      change = await store.remove(message.id, message.scope, message.revision, repoKey);
+    }
+    if (change.ok) return { ok: true, ...listing() };
+    if ('conflict' in change) {
+      return {
+        ok: false,
+        error:
+          change.conflict === null
+            ? '定型文は別の画面で削除されました'
+            : '定型文は別の画面で保存し直されました',
+        templateConflict: change.conflict,
+        ...listing(),
+      };
+    }
+    return { ok: false, error: change.error };
+  }
+
   /** 閉じる・archive・delete・履歴の要求（Issue #2149）。応答は`reply`で返す。 */
   private handleSessions(message: Record<string, unknown>): void {
     const epoch = this.historyEpoch;
@@ -773,6 +825,13 @@ export class MissionControlViewManager implements vscode.Disposable {
         message.type === 'todoDelete'
       ) {
         return this.handleTodos(port.todos, message);
+      }
+      if (
+        message.type === 'templates' ||
+        message.type === 'templateSave' ||
+        message.type === 'templateDelete'
+      ) {
+        return this.handleTemplates(port.templates, message);
       }
       if (message.type === 'workCalendar') {
         const { year, month } = message;

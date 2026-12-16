@@ -1,0 +1,193 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_TEMPLATES_PER_SCOPE,
+  TEMPLATES_STATE_KEY,
+  TemplateStore,
+  deleteTemplate,
+  listTemplates,
+  parseTemplateInput,
+  readTemplateState,
+  saveTemplate,
+  templateRepoKey,
+  type TemplateState,
+} from '../../src/view/missionControlTemplates';
+
+const REPO = '/home/u/repo';
+const EMPTY: TemplateState = { personal: [], projects: {} };
+let counter = 0;
+const nextId = (): string => `id${String(++counter)}`;
+
+function mustOk(change: ReturnType<typeof saveTemplate>): TemplateState {
+  if (!change.ok) throw new Error(JSON.stringify(change));
+  return change.state;
+}
+
+describe('parseTemplateInput', () => {
+  it('タイトルを1行にし、本文の改行をそろえる', () => {
+    expect(
+      parseTemplateInput({ title: ' a\n b ', body: '/clear\r\n次\0', scope: 'personal' }),
+    ).toEqual({ title: 'a b', body: '/clear\n次', scope: 'personal' });
+  });
+
+  it('不正な入力は理由の文を返す', () => {
+    expect(parseTemplateInput(null)).toBe('定型文の内容が不正です');
+    expect(parseTemplateInput({ title: ' ', body: 'x', scope: 'personal' })).toBe(
+      '名前を入れてください',
+    );
+    expect(typeof parseTemplateInput({ title: 'a', body: '  ', scope: 'personal' })).toBe('string');
+    expect(parseTemplateInput({ title: 'a', body: 'x', scope: 'other' })).toBe(
+      '個人用かプロジェクト用を選んでください',
+    );
+    expect(parseTemplateInput({ id: 'x', title: 'a', body: 'x', scope: 'personal' })).toBe(
+      '定型文の版が不正です',
+    );
+  });
+});
+
+describe('templateRepoKey', () => {
+  it('不明・空・制御文字のrepoKeyはプロジェクト用に使わない', () => {
+    expect(templateRepoKey(REPO)).toBe(REPO);
+    expect(templateRepoKey('(unknown)')).toBeUndefined();
+    expect(templateRepoKey('')).toBeUndefined();
+    expect(templateRepoKey('/a\nb')).toBeUndefined();
+    expect(templateRepoKey(undefined)).toBeUndefined();
+  });
+});
+
+describe('saveTemplate / listTemplates', () => {
+  it('同名の個人用とプロジェクト用を作れ、一覧はそのrepoの分だけ出す', () => {
+    let state = mustOk(
+      saveTemplate(EMPTY, { title: '依頼', body: 'P', scope: 'personal' }, REPO, 1, nextId),
+    );
+    state = mustOk(
+      saveTemplate(state, { title: '依頼', body: 'Q', scope: 'project' }, REPO, 2, nextId),
+    );
+    const listed = listTemplates(state, REPO);
+    expect(listed.map((t) => [t.title, t.scope, t.revision])).toEqual([
+      ['依頼', 'personal', 1],
+      ['依頼', 'project', 1],
+    ]);
+    expect(listTemplates(state, '/other').map((t) => t.scope)).toEqual(['personal']);
+    expect(listTemplates(state, undefined).map((t) => t.scope)).toEqual(['personal']);
+  });
+
+  it('repoKeyが使えない会話ではプロジェクト用を保存しない', () => {
+    const change = saveTemplate(EMPTY, { title: 'a', body: 'b', scope: 'project' }, '(unknown)', 1);
+    expect(change).toEqual({ ok: false, error: 'この会話ではプロジェクト用の定型文を使えません' });
+  });
+
+  it('編集は版を照合して1つ増やし、古い版なら保存されている方を返す', () => {
+    const state = mustOk(
+      saveTemplate(EMPTY, { title: 'a', body: 'b', scope: 'personal' }, undefined, 1, () => 'x'),
+    );
+    const edited = mustOk(
+      saveTemplate(
+        state,
+        { id: 'x', revision: 1, title: 'a', body: 'B2', scope: 'personal' },
+        undefined,
+        5,
+      ),
+    );
+    expect(edited.personal[0]).toMatchObject({ body: 'B2', revision: 2, updatedAt: 5 });
+    const stale = saveTemplate(
+      edited,
+      { id: 'x', revision: 1, title: 'a', body: 'B3', scope: 'personal' },
+      undefined,
+      6,
+    );
+    expect(stale).toEqual({ ok: false, conflict: edited.personal[0] });
+  });
+
+  it('消えた定型文の編集は競合（null）にする', () => {
+    expect(
+      saveTemplate(
+        EMPTY,
+        { id: 'gone', revision: 1, title: 'a', body: 'b', scope: 'personal' },
+        undefined,
+        1,
+      ),
+    ).toEqual({ ok: false, conflict: null });
+  });
+
+  it('1つの範囲の件数に上限がある', () => {
+    const personal = Array.from({ length: MAX_TEMPLATES_PER_SCOPE }, (_, i) => ({
+      id: `t${String(i)}`,
+      title: 't',
+      body: 'b',
+      scope: 'personal' as const,
+      revision: 1,
+      updatedAt: 0,
+    }));
+    const change = saveTemplate(
+      { personal, projects: {} },
+      { title: 'a', body: 'b', scope: 'personal' },
+      undefined,
+      1,
+    );
+    expect(change.ok).toBe(false);
+  });
+});
+
+describe('deleteTemplate', () => {
+  const state = mustOk(
+    saveTemplate(EMPTY, { title: 'a', body: 'b', scope: 'project' }, REPO, 1, () => 'p'),
+  );
+
+  it('版が合えば消し、空になったプロジェクトのキーも消す', () => {
+    expect(deleteTemplate(state, 'p', 'project', 1, REPO)).toEqual({ ok: true, state: EMPTY });
+  });
+
+  it('版が違えば消さない', () => {
+    expect(deleteTemplate(state, 'p', 'project', 2, REPO)).toEqual({
+      ok: false,
+      conflict: state.projects[REPO]?.[0],
+    });
+  });
+
+  it('指定が不正なら理由を返す', () => {
+    expect(deleteTemplate(state, 1, 'project', 1, REPO)).toEqual({
+      ok: false,
+      error: '定型文の指定が不正です',
+    });
+  });
+});
+
+describe('readTemplateState', () => {
+  it('壊れた要素・idの重複・使えないrepoKeyを捨て、範囲は置き場所で決める', () => {
+    const ok = { id: 'a', title: 't', body: 'b', revision: 1, updatedAt: 1, scope: 'project' };
+    const state = readTemplateState({
+      personal: [ok, ok, { id: 'b', title: '', body: 'x', revision: 1 }, 'junk'],
+      projects: {
+        [REPO]: [
+          { ...ok, revision: 0 },
+          { ...ok, id: 'c' },
+        ],
+        '(unknown)': [ok],
+      },
+    });
+    expect(state.personal.map((t) => [t.id, t.scope])).toEqual([['a', 'personal']]);
+    expect(Object.keys(state.projects)).toEqual([REPO]);
+    expect(state.projects[REPO]?.map((t) => t.id)).toEqual(['c']);
+    expect(readTemplateState('x')).toEqual(EMPTY);
+  });
+});
+
+describe('TemplateStore', () => {
+  it('続けて届いた保存を直列にし、両方を残す', async () => {
+    const data = new Map<string, unknown>();
+    const memento = {
+      get: (k: string): unknown => data.get(k),
+      update: async (k: string, v: unknown): Promise<void> => {
+        await Promise.resolve();
+        data.set(k, v);
+      },
+    };
+    const store = new TemplateStore(memento, () => 10);
+    await Promise.all([
+      store.save({ title: 'a', body: '1', scope: 'personal' }, undefined),
+      store.save({ title: 'b', body: '2', scope: 'project' }, REPO),
+    ]);
+    expect(store.list(REPO).map((t) => t.title)).toEqual(['a', 'b']);
+    expect(data.has(TEMPLATES_STATE_KEY)).toBe(true);
+  });
+});

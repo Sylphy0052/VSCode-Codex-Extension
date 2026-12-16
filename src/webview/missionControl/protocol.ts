@@ -1112,6 +1112,8 @@ export type McHostMessage =
       templates?: McPromptTemplate[] | undefined;
       /** `templateSave`・`templateDelete`で版が合わなかったとき: 保存されている方（消えていれば無い）。 */
       templateConflict?: McPromptTemplate | null | undefined;
+      /** 定型文の応答: プロジェクト用に使ったrepoKey。会話のリポジトリが分からなければ`null`。 */
+      templateRepo?: string | null | undefined;
       /** `issueList`の応答（Issue #2150）。 */
       issues?: McIssueListing | undefined;
       /** run・roadmapの操作の結果の説明（Issue #2150）。 */
