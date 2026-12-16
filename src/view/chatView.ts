@@ -1074,6 +1074,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   /** Global設定のうちモデルとeffortだけを、このセッションの値で上書きする。 */
+  protected override answerAsyncPrompt(
+    entry: ChatPanel,
+    requestId: number | string,
+    submission: PromptSubmission,
+  ): Promise<boolean> {
+    return entry.session.answerAsyncPrompt(requestId, submission, this.configFor(entry));
+  }
+
   private configFor(entry: ChatPanel): CodexConfig {
     const config = entry.taskConfig ?? readConfig().codex;
     return {
@@ -4116,7 +4124,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         const requestId = m['requestId'];
         const submission = readSubmission(m['submission']);
         if ((typeof requestId === 'number' || typeof requestId === 'string') && submission) {
-          entry.session.answerPrompt(requestId, submission);
+          if (entry.session.findAsyncPrompt(requestId) !== undefined) {
+            try {
+              await entry.session.answerAsyncPrompt(requestId, submission, this.configFor(entry));
+            } catch (e) {
+              this.reportError(e);
+            }
+          } else {
+            entry.session.answerPrompt(requestId, submission);
+          }
         }
         return;
       }
