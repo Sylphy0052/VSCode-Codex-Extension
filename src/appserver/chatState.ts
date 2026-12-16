@@ -464,6 +464,11 @@ export interface PendingApproval {
    * 値を写さずidだけを持ち、表示のたびに項目から引く。
    */
   itemId: string | undefined;
+  /**
+   * 承認を待っているツール呼び出しの項目id（#2412）。実行時間から承認待ちを除くのに使う。
+   * 表示用の`itemId`とは別に持つ（コマンドの承認は`itemId`を表示に使わないため）。
+   */
+  toolItemId?: string | undefined;
   /** 旧形式のapplyPatchは要求自体が変更対象を持つ。 */
   fileChangePaths?: string[];
   /** `kind === 'askUserQuestion'` のときだけ入る、選択UIを組むための質問一覧。 */
