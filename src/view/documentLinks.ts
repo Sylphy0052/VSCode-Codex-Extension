@@ -71,7 +71,19 @@ function parseDocument(from: string, text: string) {
   const tokens = markdown.parse(text.replace(/^\uFEFF/u, ''), {});
   // 表のセルにはmapが付かないので行の開始位置を使う。
   let row: number | undefined;
+  // 空行を挟むと開始タグと終了タグが別の段落やHTMLブロックに分かれる。
+  let codeDepth = 0;
+  function trackCode(tag: string): void {
+    if (/^<code[\s>]/iu.test(tag)) codeDepth++;
+    if (/^<\/code\s*>/iu.test(tag) && codeDepth) codeDepth--;
+  }
   for (const [i, token] of tokens.entries()) {
+    if (token.type === 'html_block' && /^\s*<\/?code[\s>]/iu.test(token.content)) {
+      for (const child of markdown.parseInline(token.content, {})[0]?.children ?? []) {
+        if (child.type === 'html_inline') trackCode(child.content);
+      }
+      continue;
+    }
     if (token.type === 'tr_open') row = token.map?.[0];
     if (token.type === 'tr_close') row = undefined;
     const start = token.map?.[0] ?? row;
@@ -92,12 +104,8 @@ function parseDocument(from: string, text: string) {
       duplicates.set(base, n);
       headings.set(key, start);
     }
-    let codeDepth = 0;
     for (const child of children) {
-      if (child.type === 'html_inline') {
-        if (/^<code[\s>]/iu.test(child.content)) codeDepth++;
-        if (/^<\/code\s*>/iu.test(child.content) && codeDepth) codeDepth--;
-      }
+      if (child.type === 'html_inline') trackCode(child.content);
       if (codeDepth || child.type !== 'link_open' || !child.map) continue;
       const target = destination(from, child.attrGet('href') ?? '');
       if (target) links.push({ from, ...target, sourceLine: start + child.map[0] });
