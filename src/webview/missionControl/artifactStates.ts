@@ -6,6 +6,7 @@ import type { ArtifactUpdate } from './artifactProtocol';
  */
 export class ArtifactStates {
   private readonly states = new Map<string, ArtifactUpdate>();
+  readonly opened = new OpenedArtifacts();
   private readonly listeners = new Set<() => void>();
 
   set(update: ArtifactUpdate): void {
@@ -24,5 +25,29 @@ export class ArtifactStates {
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+}
+
+export interface OpenedArtifact {
+  editorRef: string;
+  conversationKey: string;
+  path: string;
+  mode: 'standard' | 'sandbox';
+}
+
+/** 隣で開いた成果物の控え。会話画面の再描画やbusyによるアンマウントをまたいで残す。 */
+export class OpenedArtifacts {
+  private readonly items = new Map<string, OpenedArtifact>();
+
+  add(item: OpenedArtifact): void {
+    this.items.set(item.editorRef, item);
+  }
+
+  remove(editorRef: string): void {
+    this.items.delete(editorRef);
+  }
+
+  forConversation(conversationKey: string): OpenedArtifact[] {
+    return [...this.items.values()].filter((i) => i.conversationKey === conversationKey);
   }
 }
