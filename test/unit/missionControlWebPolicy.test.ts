@@ -7,6 +7,13 @@ describe('checkWebMessage', () => {
     { type: 'launch', seq: 1 },
     { type: 'lifecycle', seq: 1, op: 'archive', targets: [] },
     { type: 'runTaskOp', seq: 1, op: 'retry', runId: 'r', taskId: 't' },
+    {
+      type: 'previews',
+      seq: 1,
+      conversationKey: 'k',
+      expectedRevision: 0,
+      request: { op: 'list' },
+    },
     { type: 'control', seq: 1, action: 'send', text: 'hi' },
     { type: 'control', seq: 1, action: 'answerQuestion', pendingRequestId: 'p', answers: {} },
     { type: 'control', seq: 1, action: 'changeSetting', setting: 'model', value: 'x' },
@@ -24,6 +31,14 @@ describe('checkWebMessage', () => {
     { type: 'gitChange', seq: 2 },
     { type: 'lifecycle', seq: 2, op: 'delete', targets: [] },
     { type: 'runTaskOp', seq: 2, op: 'stop', runId: 'r', taskId: 't' },
+    {
+      type: 'previews',
+      seq: 2,
+      conversationKey: 'k',
+      expectedRevision: 0,
+      request: { op: 'open', snapshot: 's', index: 0 },
+    },
+    { type: 'previews', seq: 2, conversationKey: 'k', expectedRevision: 0 },
     { type: 'unknownType', seq: 2 },
     { type: 'toString', seq: 2 },
   ])('拒否して共通の応答を返す: $type $op', (message) => {

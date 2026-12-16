@@ -49,6 +49,7 @@ const TYPE_POLICY = {
   // 中身で分ける（下のcheck参照）
   lifecycle: 'allow',
   runTaskOp: 'allow',
+  previews: 'allow',
   // VS Codeの画面・ダイアログに頼る操作
   runCommand: 'deny',
   // VS Codeのコマンド（agent.taskRun.start）で入力欄を出す
@@ -114,6 +115,13 @@ function isAllowed(m: Record<string, unknown>): boolean {
     case 'runTaskOp':
       // 停止は拡張ホストがVS Codeに確認を出すので、ブラウザーからは受けない
       return m.op === 'retry';
+    case 'previews':
+      // 開く操作はVS Codeに確認を出し、VS Code側でURLを開くので、ブラウザーからは一覧だけ受ける
+      return (
+        typeof m.request === 'object' &&
+        m.request !== null &&
+        (m.request as Record<string, unknown>).op === 'list'
+      );
     case 'control':
       if (lookup(ACTION_POLICY, m.action) === 'deny') return false;
       return !(m.action === 'changeSetting' && m.setting === 'approvalLevel');
