@@ -1,0 +1,272 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createListener, makeServer, proof, webAddress } from './server.js';
+
+// OSの排他listenで所有者を決める。ポートの使用だけでは別サービスと区別できない。
+export function attach({ port, storage, control, openBrowser, warn, manual = false }) {
+  const origin = webAddress(port).origin;
+  const ticket = join(storage, 'mission-web-' + port + '.key');
+  const memberPrefix = 'mission-web-' + port + '.member-';
+  let server;
+  let key;
+  let disposed = false;
+  let timer;
+  let inFlight;
+  let warned = false;
+  let showRequested = false;
+  let membership;
+
+  function generation(value) {
+    return value ? proof(value, 'standby').slice(0, 32) : 'none';
+  }
+
+  function leave() {
+    if (!membership) return;
+    try {
+      unlinkSync(membership);
+    } catch (error) {
+      if (error.code !== 'ENOENT') warn('WebUIの参加記録を解除できませんでした。');
+    }
+    membership = undefined;
+  }
+
+  // 鍵の公開前から参加を記録する。待機中は起動時に見えていた旧世代を記録する。
+  function registerMember(value, previous) {
+    if (disposed) return;
+    if (membership && key === value) {
+      const now = new Date();
+      lutimesSync(membership, now, now);
+    } else {
+      const state = value ? generation(value) : 'waiting-' + generation(previous);
+      const name = memberPrefix + state + '.' + process.pid + '.' + randomUUID();
+      const path = join(storage, name);
+      writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+      leave();
+      membership = path;
+    }
+    key = value;
+    return key;
+  }
+
+  function hasMember(value) {
+    const current = generation(value);
+    const entries = readdirSync(storage, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.startsWith(memberPrefix)) continue;
+      const [state, processId] = entry.name.slice(memberPrefix.length).split('.');
+      // 公開前から待つ参加者は新しい世代に属する。全終了後に残った鍵では再開しない。
+      const waiting = /^waiting-(none|[a-f0-9]{32})$/.test(state) && state !== 'waiting-' + current;
+      if (state !== current && !waiting) continue;
+      const pid = Number(processId);
+      if (!Number.isInteger(pid) || pid <= 0 || pid > 2147483647) continue;
+      try {
+        // 自分の待機記録は起動中に更新できない。他の記録はPIDの再利用に備えて期限を設ける。
+        const path = join(storage, entry.name);
+        const stat = lstatSync(path);
+        if (!stat.isFile() || (path !== membership && Date.now() - stat.mtimeMs > 45000)) continue;
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        if (error.code === 'EPERM') return true;
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+      }
+    }
+    return false;
+  }
+
+  async function existing() {
+    const candidate = await readFile(ticket, 'utf8');
+    if (!/^[a-f0-9]{64}$/.test(candidate)) return;
+    const nonce = randomBytes(16).toString('hex');
+    const response = await fetch(origin + '/health?nonce=' + nonce, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500),
+    });
+    const instance = response.headers.get('X-Mission-Instance');
+    if (
+      !response.ok ||
+      !/^[a-f0-9]{32}$/.test(instance) ||
+      response.headers.get('content-length') !== '66'
+    ) {
+      await response.body?.cancel();
+      return;
+    }
+    if ((await response.json()) === proof(candidate, 'owner:' + instance + ':' + nonce))
+      return { candidate, instance };
+  }
+
+  function stop() {
+    if (!server) return;
+    server.close();
+    server.closeAllConnections();
+    server = undefined;
+  }
+
+  function joinGeneration() {
+    mkdirSync(storage, { recursive: true, mode: 0o700 });
+    let previous;
+    try {
+      const stat = lstatSync(ticket);
+      if (stat.isFile() && stat.size === 64) {
+        const value = readFileSync(ticket, 'utf8');
+        if (/^[a-f0-9]{64}$/.test(value)) previous = value;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (previous && hasMember(previous)) registerMember(previous);
+    else registerMember(undefined, previous);
+  }
+
+  async function acquire(retry = true) {
+    if (disposed) return;
+    if (server) return registerMember(key);
+    // 初回の非同期照合中に配信担当が終了しても、次に起動したウィンドウが参加を検出できる。
+    if (!key) joinGeneration();
+    if (key) {
+      try {
+        const verified = await existing();
+        if (verified) return registerMember(verified.candidate);
+      } catch {
+        // 終了した所有者に代わり、このウィンドウも排他listenを試す。
+      }
+    }
+    if (disposed) return;
+    const next = createListener();
+    try {
+      await new Promise((resolve, reject) => {
+        next.once('error', reject);
+        next.listen({ host: '127.0.0.1', port, exclusive: true }, resolve);
+      });
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+      if (!retry) throw new Error('Port in use');
+      // 同時起動した別ウィンドウが鍵の公開を終えるのを待つ。
+      for (const delay of [100, 300, 800]) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (disposed) return;
+        try {
+          const verified = await existing();
+          if (verified) return registerMember(verified.candidate);
+        } catch {
+          // 所有者の終了や起動途中なら、次の照合まで待つ。
+        }
+      }
+      // 鍵だけでは相手を信用しない。署名を確認できなければ、自分でポートを確保する。
+      return acquire(false);
+    }
+    next.on('error', () => {
+      if (!disposed) warn('WebUIとの接続に失敗しました。');
+    });
+    if (disposed) {
+      next.close();
+      return;
+    }
+    // 待ち受けを確保する間に別の配信元が起動・終了していても、公開済みの鍵を引き継ぐ。
+    try {
+      if (!key) joinGeneration();
+      const first = !key;
+      const candidate = key ?? randomBytes(32).toString('hex');
+      makeServer({ port, storage, key: candidate, control }, next);
+      if (first) publish(candidate);
+      server = next;
+      if (first) return reveal(key);
+      return key;
+    } catch (error) {
+      next.close();
+      next.closeAllConnections();
+      throw error;
+    }
+  }
+
+  // 64文字の鍵の公開から起動要求までの間に、終了処理を挟まない。
+  function publish(candidate) {
+    const temp = ticket + '.' + randomBytes(8).toString('hex');
+    writeFileSync(temp, candidate, { flag: 'wx', mode: 0o600 });
+    try {
+      registerMember(candidate);
+      renameSync(temp, ticket);
+    } catch (error) {
+      leave();
+      key = undefined;
+      unlinkSync(temp);
+      throw error;
+    }
+  }
+
+  async function reveal(value) {
+    if (disposed) return;
+    try {
+      if (await openBrowser(webAddress(port, value).href)) return;
+    } catch {
+      // 起動関数の例外も、VS Codeが開けなかった場合と同じ手順で案内する。
+    }
+    if (!disposed)
+      warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');
+  }
+
+  // 番号を入力したウィンドウが配信担当とは限らない。担当を照合してから署名して渡す。
+  async function confirm(code) {
+    if (disposed || !/^\d{8}$/.test(code)) return false;
+    const owner = await existing();
+    if (disposed || !owner || owner.candidate !== key) return false;
+    const path = '/pair/confirm';
+    const nonce = Date.now() + '.' + randomUUID();
+    const content = [owner.instance, nonce, 'POST', path, code].join('\n');
+    const response = await fetch(origin + path, {
+      method: 'POST',
+      headers: { Authorization: 'MC ' + nonce + '.' + proof(key, content) },
+      body: code,
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+    await response.body?.cancel();
+    return response.status === 204;
+  }
+
+  function ensure(manual) {
+    showRequested ||= manual;
+    if (inFlight) return inFlight;
+    clearTimeout(timer);
+    inFlight = acquire()
+      .then((value) => {
+        if (value && showRequested) return reveal(value);
+      })
+      .catch(() => {
+        if (!disposed && (!warned || showRequested))
+          warn(
+            'WebUIを起動できません。ポート' + port + 'の使用状況と拡張の保存先を確認してください。',
+          );
+        warned = true;
+      })
+      .finally(() => {
+        showRequested = false;
+        inFlight = undefined;
+        if (!disposed) timer = setTimeout(() => ensure(false), 10000);
+      });
+    return inFlight;
+  }
+
+  return {
+    ready: ensure(manual),
+    confirm,
+    show: () => ensure(true),
+    dispose() {
+      disposed = true;
+      clearTimeout(timer);
+      leave();
+      stop();
+    },
+  };
+}

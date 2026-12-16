@@ -1,0 +1,761 @@
+const $ = (id) => document.getElementById(id);
+const project = $('project');
+const buttons = document.querySelectorAll('[data-mode]');
+const states = {
+  approvalPending: ['承認・回答待ち', 'pending'],
+  handoffPending: ['引き継ぎ待ち', 'pending'],
+  running: ['実行中', 'busy'],
+  backgroundRunning: ['バックグラウンド', 'busy'],
+  idle: ['待機中', 'idle'],
+};
+const providers = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
+let current = { rows: [], projects: {}, integrations: {} };
+let mode = 'all';
+let request = 0;
+let syncing = false;
+let lastScope;
+let projectList = [];
+
+function element(tag, text, className) {
+  const el = document.createElement(tag);
+  if (text) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
+
+const linked = location.hostname.endsWith('.localhost');
+const session = linked && /^([a-f0-9]{32}):([a-f0-9]{64})$/.exec(sessionStorage.getItem('mc-tab'));
+const encode = (value) => new TextEncoder().encode(value);
+const signingKey =
+  session &&
+  crypto.subtle.importKey('raw', encode(session[2]), { name: 'HMAC', hash: 'SHA-256' }, false, [
+    'sign',
+  ]);
+let tag;
+let selected;
+const drafts = new Map();
+const performing = new Set();
+let visible = [];
+
+let instance;
+async function sign(text) {
+  const bytes = await crypto.subtle.sign('HMAC', await signingKey, encode(text));
+  return Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, '0')).join('');
+}
+async function owner() {
+  const nonce = crypto.randomUUID().replaceAll('-', '');
+  const response = await fetch('/health?nonce=' + nonce, {
+    redirect: 'error',
+    headers: { 'X-Mission-Client': session[1] },
+    signal: AbortSignal.timeout(3000),
+  });
+  const id = response.headers.get('X-Mission-Instance');
+  if (!response.ok || !/^[a-f0-9]{32}$/.test(id)) return;
+  if ((await response.json()) === (await sign('owner:' + id + ':' + nonce))) return id;
+}
+async function apiRequest(path, payload, retry = true) {
+  try {
+    const headers = { 'X-Mission-Control': '1' };
+    const method = payload ? 'POST' : 'GET';
+    const body = payload ? JSON.stringify(payload) : undefined;
+    if (body) headers['Content-Type'] = 'application/json';
+    if (signingKey) {
+      headers['X-Mission-Client'] = session[1];
+      if (!instance || payload) instance = await owner();
+      if (!instance) return { error: '拡張の地球儀ボタンからWebUIを開き直してください。' };
+      const nonce = Date.now() + '.' + crypto.randomUUID();
+      const signature = await sign([instance, nonce, method, path, body].join('\n'));
+      headers.Authorization = 'MC ' + nonce + '.' + signature;
+    }
+    if (path === '/api/sessions' && tag) headers['If-None-Match'] = tag;
+    const response = await fetch(path, {
+      headers,
+      method,
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(payload ? 125000 : 12000),
+    });
+    if (response.status === 304) return null;
+    if (response.status === 401 && signingKey && retry && !payload) {
+      instance = undefined;
+      return apiRequest(path, undefined, false);
+    }
+    if (response.status === 401)
+      return { error: '拡張のMission Controlで地球儀ボタンを押して接続してください。' };
+    const value = await response.json();
+    if (path === '/api/sessions') tag = response.headers.get('etag');
+    return value;
+  } catch {
+    return {
+      error: payload
+        ? '操作結果を確認できません。再送前に拡張で確認してください。'
+        : '拡張との接続を確認しています。',
+    };
+  }
+}
+
+function destination(row) {
+  return [row.project, row.folder, row.branch].filter(Boolean).join(' / ');
+}
+
+// 拡張のworkHistoryRecorderと同じくブランチの番号を優先する。外部リンクには使わない。
+function issueLabel(row) {
+  const match = /^[a-z]+\/(\d{1,7})\//i.exec(row.branch) ?? /#(\d{1,7})(?!\d)/.exec(row.title);
+  return Number(match?.[1]) > 0 ? '#' + Number(match[1]) : '';
+}
+
+function hasReply(row) {
+  return row.activity === 'idle' && row.unread && !row.handoffKept && !row.taskManaged;
+}
+
+function priority(row) {
+  if (row.handoffKept) return 4;
+  if (states[row.activity][1] === 'pending') return 0;
+  if (hasReply(row)) return 1;
+  if (states[row.activity][1] === 'busy') return 2;
+  return 3;
+}
+
+function stateLabel(row) {
+  if (row.handoffKept) return ['引き継ぎ元', 'idle'];
+  if (hasReply(row)) return ['未読の返事', 'unread'];
+  return states[row.activity];
+}
+
+const clock = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit' });
+function outputTime(row) {
+  if (!row.changed) return '—';
+  const time = new Date(row.changed);
+  if (Number.isNaN(time.getTime())) return '—';
+  return time.toDateString() === new Date().toDateString()
+    ? clock.format(time)
+    : time.getMonth() + 1 + '/' + time.getDate() + ' ' + clock.format(time);
+}
+
+function select(row, focus = false) {
+  const previous = selected;
+  selected = row;
+  const changed = previous?.id !== row?.id || previous?.handoffKept !== row?.handoffKept;
+  if (changed) {
+    $('more').open = false;
+    $('message').value = drafts.get(row?.id) ?? '';
+    $('response').hidden = $('feedback').hidden = true;
+    $('response').replaceChildren();
+    if ($('confirm').open) $('confirm').close('cancel');
+  }
+  for (const button of $('sessions').children) {
+    const match = button.dataset.id === row?.id;
+    button.setAttribute('aria-pressed', String(match));
+    button.tabIndex = match || (!row && button === $('sessions').firstElementChild) ? 0 : -1;
+    if (focus && match) button.focus();
+  }
+  if (!row) {
+    $('access').textContent = '';
+    $('tools').hidden = true;
+    $('detail').replaceChildren(
+      element('p', '一覧から会話を選ぶと、状態や直近の出力を確認できます。', 'empty'),
+    );
+    return;
+  }
+  const [label, group] = stateLabel(row);
+  const detail = element('div', '', changed ? 'enter' : '');
+  const meta = element('div', '', 'meta');
+  meta.append(element('span', label, 'status ' + group), element('small', providers[row.provider]));
+  if (row.taskManaged) meta.append(element('small', '子タスク'));
+  detail.append(meta, element('h3', row.title), element('small', destination(row), 'place'));
+  if (row.purpose) detail.append(element('p', row.purpose));
+  if (row.output) {
+    const output = element('div', '', 'output');
+    output.append(element('small', '直近の出力　' + outputTime(row)), element('p', row.output));
+    detail.append(output);
+  }
+  if (row.reportAt)
+    detail.append(element('small', 'HTML報告　' + new Date(row.reportAt).toLocaleString('ja-JP')));
+  const metrics = [
+    row.model,
+    Number.isFinite(row.tokens) && row.tokens.toLocaleString('ja-JP') + 'トークン',
+    Number.isFinite(row.cost) && '推定 $' + row.cost.toFixed(3),
+  ].filter(Boolean);
+  if (metrics.length) detail.append(element('small', metrics.join('　·　'), 'usage'));
+  $('detail').replaceChildren(detail);
+  $('tools').hidden = !current.connected || row.provider === 'antigravity';
+  $('access').textContent = $('tools').hidden
+    ? '閲覧のみ'
+    : row.handoffKept
+      ? '引き継ぎ元'
+      : '操作可能';
+  $('compose').hidden = $('more').hidden = Boolean(row.handoffKept);
+  $('recipient').textContent =
+    '送信先　' + [row.project, row.folder, issueLabel(row), row.title].filter(Boolean).join(' / ');
+  if (
+    changed ||
+    previous?.activity !== row.activity ||
+    previous?.loop !== row.loop ||
+    previous?.unread !== row.unread ||
+    !$('actions').childElementCount
+  )
+    showActions(row);
+  lock();
+}
+
+function lock() {
+  for (const button of $('tools').querySelectorAll('button'))
+    button.disabled = performing.has(selected?.id);
+}
+function action(label, kind, data = {}, confirm = false) {
+  const button = element('button', label);
+  const id = selected.id;
+  button.onclick = () => {
+    if (id !== selected?.id || performing.has(id)) return;
+    if (!confirm) return run(kind, data);
+    const dialog = $('confirm');
+    $('question').textContent = label + 'を実行しますか？';
+    $('subject').textContent = destination(selected) + ' / ' + selected.title;
+    $('name').hidden = kind !== 'rename';
+    $('name').value = selected.title;
+    $('accept').textContent = label;
+    dialog.returnValue = 'cancel';
+    dialog.onclose = () => {
+      if (id === selected?.id && dialog.returnValue === 'ok')
+        run(kind, kind === 'rename' ? { name: $('name').value } : data);
+    };
+    dialog.showModal();
+    if (kind === 'rename') $('name').select();
+  };
+  return button;
+}
+function showActions(row) {
+  const area = $('actions');
+  const secondary = $('secondary');
+  area.replaceChildren();
+  secondary.replaceChildren();
+  if (row.handoffKept) {
+    area.append(action('直近の会話', 'recentTurns'), action('VS Codeで開く', 'open'));
+    return;
+  }
+  if (row.activity === 'approvalPending') area.append(action('承認内容を見る', 'approvalDetail'));
+  if (row.activity === 'handoffPending') area.append(action('引き継ぎを確認', 'handoffDetail'));
+  area.append(action('直近の会話', 'recentTurns'), action('VS Codeで開く', 'open'));
+  if (hasReply(row)) area.append(action('既読にする', 'markRead'));
+  secondary.append(action('送信待ち', 'queuedMessages'), action('モデル設定', 'sessionSettings'));
+  if (row.loop)
+    area.append(
+      row.loop === 'paused'
+        ? action('ループ再開', 'resumeLoop', {}, true)
+        : action('ループ停止', 'pauseLoop'),
+    );
+  if (row.activity !== 'idle') area.append(action('中断', 'interrupt', {}, true));
+  else secondary.append(action('分岐', 'fork', {}, true), action('引き継ぎ', 'handoff', {}, true));
+  secondary.append(
+    action('名前変更', 'rename', {}, true),
+    action('ピン留め', 'pin'),
+    action('ピン解除', 'unpin'),
+  );
+}
+function showResult(kind, result) {
+  const box = $('response');
+  box.replaceChildren();
+  box.hidden = false;
+  const close = element('button', '閉じる');
+  close.onclick = () => {
+    box.hidden = true;
+    box.replaceChildren();
+  };
+  box.append(close);
+  const line = (title, text) => box.append(element('strong', title), element('p', text));
+  if (kind === 'recentTurns') {
+    for (const turn of result.turns ?? [])
+      line(
+        turn.title ||
+          ({ user: 'あなた', agent: 'AI', assistant: 'AI', tool: 'ツール', diff: '差分' }[
+            turn.role
+          ] ??
+            turn.role),
+        turn.text + (turn.truncated ? '…' : ''),
+      );
+    if (!result.turns?.length) line('会話', 'まだ発言がありません。');
+    box.scrollTop = box.scrollHeight;
+  } else if (kind === 'queuedMessages') {
+    for (const [index, item] of (result.queued ?? []).entries()) {
+      line('送信待ち', item.text);
+      box.append(action('送信を取り消す', 'cancelQueued', { index, queuedId: item.id }, true));
+    }
+    if (!result.queued?.length) line('送信待ち', 'ありません');
+  } else if (result.settings) {
+    const settings = result.settings;
+    line('現在のモデル', [settings.model || '既定', settings.effort].filter(Boolean).join(' / '));
+    if (!settings.editable) return;
+    const choices = (title, setting, options) => {
+      if (!options.length) return;
+      const select = element('select');
+      select.setAttribute('aria-label', title);
+      for (const [value, name] of options) select.add(new Option(name, value));
+      select.value = settings[setting];
+      const change = { setting, value: select.value };
+      select.onchange = () => {
+        change.value = select.value;
+      };
+      box.append(select, action(title + 'を変更', 'changeSetting', change, true), element('br'));
+    };
+    choices(
+      'モデル',
+      'model',
+      settings.models.map((model) => [model.slug, model.label]),
+    );
+    const model = settings.models.find((model) => model.slug === settings.model);
+    if (model?.efforts.length)
+      choices(
+        '推論',
+        'effort',
+        model.efforts.map((e) => [e, e || '既定']),
+      );
+    for (const [key, name] of [
+      ['planMode', 'プラン'],
+      ['fastMode', '高速'],
+    ]) {
+      if (typeof settings[key] === 'boolean')
+        box.append(
+          action(
+            name + 'モードを' + (settings[key] ? 'オフ' : 'オン'),
+            'changeSetting',
+            { setting: key, value: !settings[key] },
+            true,
+          ),
+        );
+    }
+  } else if (kind === 'approvalDetail') {
+    for (const item of result.approvals ?? []) {
+      line(item.title, [item.detail, ...item.paths].join('\n'));
+      if (item.decidable)
+        for (const [label, decision] of [
+          ['今回だけ承認', 'accept'],
+          ['拒否', 'decline'],
+        ])
+          box.append(
+            action(
+              label,
+              'approvalDecision',
+              { approvalRequestId: item.requestId, decision },
+              true,
+            ),
+          );
+      else line('回答方法', item.answerBlockedReason || 'VS Codeで開いて回答してください。');
+    }
+    if (!result.approvals?.length) line('承認待ち', 'ありません');
+  } else if (kind === 'handoffDetail' && result.handoff) {
+    const item = result.handoff;
+    line(item.trigger, [item.model, item.effort, ...item.reasons].filter(Boolean).join('\n'));
+    for (const [label, decision] of [
+      ['続行', 'proceed'],
+      ['中止', 'cancel'],
+    ])
+      box.append(
+        action(label, 'handoffDecision', { handoffRequestId: item.requestId, decision }, true),
+      );
+  } else box.hidden = true;
+}
+async function run(kind, data = {}) {
+  const row = selected;
+  if (!row || !current.connected || performing.has(row.id)) return;
+  if ($('tools').hidden || (row.handoffKept && !['open', 'recentTurns'].includes(kind))) return;
+  performing.add(row.id);
+  lock();
+  const feedback = $('feedback');
+  feedback.hidden = false;
+  feedback.className = '';
+  feedback.textContent = '処理中…';
+  try {
+    const result = await apiRequest('/api/control', { id: row.id, action: kind, ...data });
+    if (result.ok && kind === 'send' && drafts.get(row.id) === data.text) {
+      drafts.delete(row.id);
+      if (selected?.id === row.id) $('message').value = '';
+    }
+    if (selected?.id !== row.id || selected.handoffKept !== row.handoffKept) return;
+    feedback.className = result.ok ? '' : 'error';
+    feedback.textContent = result.ok
+      ? '操作を受け付けました。'
+      : result.error || '操作できませんでした。';
+    if (result.ok) {
+      showResult(kind, result);
+      if (!$('response').hidden) $('response').scrollIntoView({ block: 'nearest' });
+    }
+  } finally {
+    performing.delete(row.id);
+    lock();
+  }
+}
+
+let initialSelection = true;
+function render() {
+  const query = $('query').value.trim().toLowerCase();
+  const rows = current.rows.filter(
+    (row) =>
+      (!project.value || row.project === project.value) &&
+      (!$('agent').value || row.provider === $('agent').value) &&
+      (/^#\d+$/.test(query)
+        ? issueLabel(row) === query
+        : [
+            row.title,
+            destination(row),
+            row.model,
+            providers[row.provider],
+            row.purpose,
+            row.output,
+          ].some((value) => value?.toLowerCase().includes(query))),
+  );
+  const matches = (row, key) => key === 'all' || stateLabel(row)[1] === key;
+  const counts = {};
+  for (const button of buttons) {
+    const key = button.dataset.mode;
+    button.setAttribute('aria-pressed', String(key === mode));
+    counts[key] = rows.filter((row) => matches(row, key)).length;
+    button.querySelector('b').textContent = current.error ? '–' : counts[key];
+  }
+  const ratio = 100 / (counts.all || 1);
+  let offset = 0;
+  for (const key of ['pending', 'unread', 'busy']) {
+    const arc = $(key + 'Arc');
+    arc.setAttribute('stroke-dasharray', counts[key] * ratio + ' 100');
+    arc.setAttribute('stroke-dashoffset', -offset);
+    offset += counts[key] * ratio;
+  }
+  visible = rows.filter((row) => matches(row, mode));
+  const list = $('sessions');
+  const existing = new Map([...list.children].map((node) => [node.dataset.id, node]));
+  visible.forEach((row, index) => {
+    const [label, group] = stateLabel(row);
+    const button = existing.get(row.id) || element('button', '', 'row');
+    existing.delete(row.id);
+    button.dataset.id = row.id;
+    const subtitle = destination(row);
+    const number = issueLabel(row);
+    const time = outputTime(row);
+    const preview = row.output || row.purpose || '出力待ち';
+    const signature = JSON.stringify([
+      row.title,
+      subtitle,
+      label,
+      preview,
+      time,
+      row.handoffKept,
+      row.taskManaged,
+      row.unread,
+    ]);
+    if (button.dataset.signature !== signature) {
+      const info = element('span', '', 'summary');
+      const title = element('strong', row.title);
+      if (number && row.title.match(/#\d+/g)?.includes(number) !== true)
+        title.prepend(element('em', number));
+      info.append(title, element('small', preview));
+      const place = element('span');
+      place.append(element('span', row.project), element('small', row.folder || row.branch));
+      const agent = element('span', providers[row.provider], 'agent');
+      agent.append(element('small', time));
+      const status = element('span', label, 'status ' + group);
+      if (row.taskManaged) status.append(element('small', '子タスク'));
+      button.title = row.title + '\n' + subtitle + '\n' + preview;
+      button.replaceChildren(status, info, place, agent);
+      if (button.dataset.signature && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+        button.animate?.([{ opacity: 0.4 }, { opacity: 1 }], {
+          duration: 350,
+        });
+      button.dataset.signature = signature;
+    }
+    if (list.children[index] !== button) list.insertBefore(button, list.children[index] ?? null);
+    button.onclick = () => select(row);
+  });
+  for (const node of existing.values()) node.remove();
+  $('empty').hidden = visible.length > 0;
+  $('empty').textContent =
+    current.error ||
+    (!current.windows
+      ? 'VS Codeで会話を開いてください。'
+      : '該当する会話はありません。絞り込みを変更してください。');
+  $('count').textContent = visible.length + '件表示';
+  const next = visible.find((row) => row.id === selected?.id);
+  select(next ?? (initialSelection ? visible[0] : undefined));
+  if (visible.length) initialSelection = false;
+}
+function renderForge() {
+  const links = current.integrations.forge;
+  const nav = $('forge');
+  if (links === null) {
+    nav.textContent = 'FORGE_REPOSITORIESの設定を確認してください';
+    return;
+  }
+  const forge = links && Object.hasOwn(links, project.value) ? links[project.value] : null;
+  if (forge && nav.firstElementChild?.href === forge.issues) return;
+  nav.replaceChildren();
+  if (!forge) return;
+  for (const [label, href] of [
+    ['Issue', forge.issues],
+    [forge.name === 'GitHub' ? 'PR' : 'MR', forge.reviews],
+  ]) {
+    const a = element('a', forge.name + ' ' + label);
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    nav.append(a);
+  }
+}
+
+async function refreshNotes(force = false) {
+  renderForge();
+  $('dock').hidden = !current.integrations.notedock;
+  if ($('dock').hidden) return;
+  const id = Object.hasOwn(current.projects, project.value)
+    ? current.projects[project.value]
+    : null;
+  const scope = JSON.stringify([project.value, id]);
+  if (!force && lastScope === scope) return;
+  lastScope = scope;
+  const sequence = ++request;
+  $('auth').textContent = '';
+  $('scope').textContent = id ? project.value + 'のノート・更新順' : 'すべてのノート・更新順';
+  const panel = $('notes');
+  if (project.value && !id) {
+    $('scope').textContent = project.value;
+    panel.replaceChildren(
+      element(
+        'p',
+        'このプロジェクトのNoteDock IDを.envのNOTEDOCK_PROJECTSに登録してください。',
+        'empty',
+      ),
+    );
+    return;
+  }
+  panel.replaceChildren(element('p', '取得中…', 'empty'));
+  const result = await apiRequest('/api/notes' + (id ? '?project=' + id : ''));
+  if (sequence !== request) return;
+  if (result.error) {
+    panel.replaceChildren(element('p', result.error, 'empty'));
+    return;
+  }
+  $('auth').textContent = result.guest ? 'ゲスト' : '認証済み';
+  if (!result.items.length) {
+    panel.replaceChildren(element('p', '閲覧できるノートはありません', 'empty'));
+    return;
+  }
+  panel.replaceChildren(
+    ...result.items.map((note) => {
+      const link = element('a');
+      link.href = note.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.append(
+        element('strong', note.title || '無題'),
+        element(
+          'small',
+          [note.project, new Date(note.updated).toLocaleString('ja-JP')]
+            .filter(Boolean)
+            .join('  /  '),
+        ),
+      );
+      return link;
+    }),
+  );
+}
+
+async function refresh(force = false) {
+  if (syncing || document.hidden) return;
+  syncing = true;
+  if (force) $('reload').disabled = true;
+  try {
+    const data = await apiRequest('/api/sessions');
+    $('sync').textContent = data?.error
+      ? '更新停止'
+      : '最終確認 ' + new Date().toLocaleTimeString('ja-JP');
+    if (data === null) {
+      if (force) refreshNotes(true);
+      return;
+    }
+    if (data.error) tag = null;
+    current = { rows: [], projects: {}, integrations: {}, ...data };
+    current.rows.sort((a, b) => priority(a) - priority(b) || (b.changed ?? 0) - (a.changed ?? 0));
+    $('connection').className = data.error ? '' : 'online';
+    $('connection').textContent = data.error
+      ? '未接続'
+      : data.connected
+        ? '拡張に接続中'
+        : '単独起動';
+    $('windows').textContent = data.error ? '' : data.windows + 'ウィンドウ';
+    const messages = [];
+    if (data.pending)
+      messages.push(
+        '会話以外に' + data.pending + '件の回答待ちがあります。拡張で確認してください。',
+      );
+    if (data.skipped)
+      messages.push(data.skipped + '件のファイルまたは会話を読み取れませんでした。');
+    $('notice').hidden = !messages.length;
+    $('notice').textContent = messages.join(' ');
+    const names = [
+      ...new Set(
+        [
+          ...Object.keys(current.projects),
+          ...Object.keys(current.integrations.forge ?? {}),
+          ...current.rows.map((row) => row.project),
+          project.value,
+        ].filter(Boolean),
+      ),
+    ].sort((a, b) => a.localeCompare(b, 'ja'));
+    if (JSON.stringify(names) !== JSON.stringify(projectList)) {
+      const value = project.value;
+      project.replaceChildren(
+        new Option('全プロジェクト', ''),
+        ...names.map((name) => new Option(name, name)),
+      );
+      project.value = value;
+      projectList = names;
+    }
+    render();
+    refreshNotes(force);
+  } finally {
+    syncing = false;
+    $('reload').disabled = false;
+  }
+}
+for (const button of buttons)
+  button.onclick = () => {
+    mode = button.dataset.mode;
+    render();
+  };
+$('query').oninput = render;
+$('agent').onchange = render;
+project.onchange = () => {
+  render();
+  refreshNotes();
+};
+$('reload').onclick = () => refresh(true);
+$('message').oninput = () => {
+  if (selected) drafts.set(selected.id, $('message').value);
+};
+$('compose').onsubmit = (event) => {
+  event.preventDefault();
+  const text = $('message').value;
+  if (text.trim()) run('send', { text });
+};
+document.onkeydown = (event) => {
+  if (linked && !session) return;
+  if ($('confirm').open) return;
+  if (
+    event.target === $('message') &&
+    (event.ctrlKey || event.metaKey) &&
+    event.key === 'Enter' &&
+    !event.isComposing
+  )
+    $('compose').requestSubmit();
+  if (
+    event.target.matches('textarea,input,select') ||
+    event.altKey ||
+    event.metaKey ||
+    event.ctrlKey
+  )
+    return;
+  if (event.key === '/') {
+    event.preventDefault();
+    $('query').focus();
+  }
+  if (['ArrowUp', 'ArrowDown'].includes(event.key) && visible.length) {
+    event.preventDefault();
+    const index = visible.indexOf(selected) + (event.key === 'ArrowUp' ? -1 : 1);
+    select(visible[Math.max(0, Math.min(index, visible.length - 1))], true);
+  }
+};
+document.documentElement.classList.toggle('light', localStorage.getItem('theme') === 'light');
+$('theme').onclick = () =>
+  localStorage.setItem(
+    'theme',
+    document.documentElement.classList.toggle('light') ? 'light' : 'dark',
+  );
+let timer;
+function schedule() {
+  clearInterval(timer);
+  if (!document.hidden) {
+    refresh();
+    timer = setInterval(() => refresh(), 5000);
+  }
+}
+function pair() {
+  $('pairing').hidden = false;
+  $('connection').textContent = '確認待ち';
+  $('reload').hidden = true;
+  $('reissue').onclick = () => {
+    sessionStorage.removeItem('mc-pair');
+    location.reload();
+  };
+  const saved = /^([a-f0-9]{64}):(\d{8})$/.exec(sessionStorage.getItem('mc-pair'));
+  let token = saved?.[1];
+  let disconnected;
+  function display(code) {
+    $('pairCode').textContent = code.slice(0, 4) + ' ' + code.slice(4);
+    status.textContent = '有効期限は発行から2分です。';
+  }
+  let waiting = false;
+  const status = $('pairStatus');
+  if (saved) display(saved[2]);
+  function stop(message) {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', poll);
+    $('pairCode').hidden = true;
+    status.textContent = message;
+    $('reissue').hidden = false;
+  }
+  async function poll() {
+    if (waiting || document.hidden) return;
+    waiting = true;
+    try {
+      const headers = { 'X-Mission-Control': '1' };
+      if (token) headers['X-Mission-Pair'] = token;
+      const response = await fetch('/api/pair', {
+        method: 'POST',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.status === 410) {
+        sessionStorage.removeItem('mc-pair');
+        return stop('確認番号の有効期限が切れました。');
+      }
+      if (response.status === 429)
+        return stop('確認待ちのタブが多すぎます。2分後にお試しください。');
+      if (response.status === 202) {
+        disconnected = undefined;
+        status.textContent = '有効期限は発行から2分です。';
+        return;
+      }
+      if (!response.ok) throw new Error('Pairing failed');
+      const data = await response.json();
+      if (!token && /^\d{8}$/.test(data.code) && /^[a-f0-9]{64}$/.test(data.token)) {
+        token = data.token;
+        sessionStorage.setItem('mc-pair', token + ':' + data.code);
+        display(data.code);
+        return;
+      }
+      if (!token || !/^[a-f0-9]{32}$/.test(data.client) || !/^[a-f0-9]{64}$/.test(data.secret))
+        throw new Error('Invalid pairing response');
+      clearInterval(timer);
+      sessionStorage.setItem('mc-tab', data.client + ':' + data.secret);
+      sessionStorage.removeItem('mc-pair');
+      location.reload();
+    } catch {
+      disconnected ??= Date.now();
+      if (Date.now() - disconnected < 20000) {
+        status.textContent = 'VS Codeに再接続しています…';
+        return;
+      }
+      stop('接続できません。VS CodeでWebUIの起動を確認してください。');
+    } finally {
+      waiting = false;
+    }
+  }
+  document.addEventListener('visibilitychange', poll);
+  timer = setInterval(poll, 2000);
+  poll();
+}
+
+if (linked && !session) pair();
+else {
+  document.querySelector('main').hidden = false;
+  document.addEventListener('visibilitychange', schedule);
+  schedule();
+}
