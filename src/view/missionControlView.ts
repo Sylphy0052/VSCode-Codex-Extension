@@ -48,6 +48,7 @@ import {
 import { parseRunCommand } from './missionControlCommands';
 import { applyDeleteFilter, applySaveFilter, parseSetPref } from './missionControlPrefs';
 import type { McSettingsPort } from './missionControlSettings';
+import { isConfigCli, type McConfigSyncPort } from './missionControlConfigSync';
 import {
   parseHandoffQuery,
   parseLifecycleRequest,
@@ -232,6 +233,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     private readonly settingsPort?: McSettingsPort,
     /** 作業履歴から利用枠の推移を組む（Issue #2176）。 */
     private readonly usageHistory?: () => Promise<McUsageHistory>,
+    /** 3つのCLIの間の設定の同期（Issue #2414）。 */
+    private readonly configSync?: McConfigSyncPort,
   ) {}
 
   /** webviewの設定。`createWebviewPanel`と、Reload後の復元の両方で使う。 */
@@ -537,6 +540,10 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'usageHistory':
         this.handleUsageHistory(m);
         return;
+      case 'configSyncPreview':
+      case 'configSyncApply':
+        this.handleConfigSync(m);
+        return;
       default:
         return;
     }
@@ -821,6 +828,59 @@ export class MissionControlViewManager implements vscode.Disposable {
         );
         this.postReply(seq, { ok: false, error: '操作に失敗しました' });
       });
+  }
+
+  /**
+   * 設定の同期の比較・反映（Issue #2414）。webviewから届いた値は信頼せず、CLI名・版・選択idの形を
+   * ここで確かめる。宛先の版と選択idが差分に合うかは`syncConfig`が確かめ、確認ダイアログはポートが出す。
+   */
+  private handleConfigSync(message: Record<string, unknown>): void {
+    const seq = message.seq;
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return;
+    const port = this.configSync;
+    const { from, to } = message;
+    if (port === undefined || !isConfigCli(from) || !isConfigCli(to) || from === to) {
+      this.postReply(seq, { ok: false, error: 'この操作はこの画面では使えません' });
+      return;
+    }
+    const fail = (e: unknown): void => {
+      this.log.warn(`Mission Control: 設定の同期に失敗しました: ${String(e)}`);
+      this.postReply(seq, { ok: false, error: '設定の同期に失敗しました' });
+    };
+    if (message.type === 'configSyncPreview') {
+      void port
+        .preview(from, to)
+        .then((r) =>
+          this.postReply(
+            seq,
+            r.ok ? { ok: true, configSyncPreview: r.preview } : { ok: false, error: r.error },
+          ),
+        )
+        .catch(fail);
+      return;
+    }
+    const { destVersion, selectedIds } = message;
+    if (
+      typeof destVersion !== 'string' ||
+      destVersion.length > 200 ||
+      !Array.isArray(selectedIds) ||
+      selectedIds.length > 2000 ||
+      !selectedIds.every((id): id is string => typeof id === 'string' && id.length <= 200)
+    ) {
+      this.postReply(seq, { ok: false, error: '選択の形が正しくありません' });
+      return;
+    }
+    void port
+      .apply({ from, to, destVersion, selectedIds })
+      .then((r) =>
+        this.postReply(
+          seq,
+          r.ok
+            ? { ok: true, configSyncApplied: r.applied }
+            : { ok: false, error: r.error, stale: r.stale === true },
+        ),
+      )
+      .catch(fail);
   }
 
   /** 利用枠の推移の要求（Issue #2176）。応答は`reply`の`usageHistory`で返す。 */

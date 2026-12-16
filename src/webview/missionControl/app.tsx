@@ -23,6 +23,7 @@ import { GitPanel } from './gitPanel';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
 import { ConversationControls } from './conversationControls';
+import { ConfigSyncDialog } from './configSyncDialog';
 import { McHeader, PrefsDialog, SaveFilterDialog, UsageDialog } from './globalPanels';
 import { UsageHistoryDialog } from './usageHistory';
 import { WorkUnitsDialog } from './workUnits';
@@ -411,6 +412,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     setLaunchOpen(true);
   };
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [configSyncOpen, setConfigSyncOpen] = useState(false);
   const [saveFilterOpen, setSaveFilterOpen] = useState(false);
   /** 複数選択（`x`）したセッションの`McSession.key`（Issue #2149の1）。 */
   const [marks, setMarks] = useState<ReadonlySet<string>>(new Set());
@@ -1593,7 +1595,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     ledgerOpen: ledger !== undefined,
     issuesOpen,
     opDialogOpen: opDialog !== undefined,
-    globalDialogOpen: prefsOpen || saveFilterOpen || workUnitsOpen || calendarOpen || todosOpen,
+    globalDialogOpen:
+      prefsOpen || configSyncOpen || saveFilterOpen || workUnitsOpen || calendarOpen || todosOpen,
     paletteOpen: palette !== undefined,
     tab,
     dispatch,
@@ -1608,7 +1611,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     ledgerOpen: ledger !== undefined,
     issuesOpen,
     opDialogOpen: opDialog !== undefined,
-    globalDialogOpen: prefsOpen || saveFilterOpen || workUnitsOpen || calendarOpen || todosOpen,
+    globalDialogOpen:
+      prefsOpen || configSyncOpen || saveFilterOpen || workUnitsOpen || calendarOpen || todosOpen,
     paletteOpen: palette !== undefined,
     tab,
     dispatch,
@@ -1664,6 +1668,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           setIssuesOpen(false);
           setOpDialog(undefined);
           setPrefsOpen(false);
+          setConfigSyncOpen(false);
           setSaveFilterOpen(false);
           setWorkUnitsOpen(false);
           setCalendarOpen(false);
@@ -1831,6 +1836,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         filter={filter}
         onUsage={() => setUsageOpen((open) => !open)}
         onPrefs={() => setPrefsOpen(true)}
+        onConfigSync={() => setConfigSyncOpen(true)}
         onSaveFilter={() => setSaveFilterOpen(true)}
       />
       <Rail
@@ -2275,6 +2281,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           bridge={bridge}
           prefs={snapshot.prefs}
           onClose={() => setPrefsOpen(false)}
+          onDone={(message) => setToast(message)}
+        />
+      ) : null}
+      {configSyncOpen ? (
+        <ConfigSyncDialog
+          bridge={bridge}
+          onClose={() => setConfigSyncOpen(false)}
           onDone={(message) => setToast(message)}
         />
       ) : null}

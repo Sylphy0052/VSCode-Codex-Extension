@@ -31,6 +31,42 @@ export interface McProviderHealth {
   fetchError?: 'auth' | 'http' | 'time' | 'format' | 'timeout' | 'network' | 'noSource' | 'stale';
 }
 
+/** 設定の同期（Issue #2414）の画面向けの型。`env`・`headers`の値は持たず、キー名だけを送る。 */
+export type McConfigCli = 'claude' | 'codex' | 'antigravity';
+
+export interface McConfigSyncItem {
+  id: string;
+  kind: 'mcp' | 'skill';
+  name: string;
+  status: 'add' | 'update' | 'same' | 'unsupported';
+  reason?: string | undefined;
+  summary?:
+    | {
+        transport: 'stdio' | 'http';
+        command?: string | undefined;
+        url?: string | undefined;
+        envKeys: string[];
+        headerKeys: string[];
+      }
+    | undefined;
+}
+
+export interface McConfigSyncPreview {
+  from: McConfigCli;
+  to: McConfigCli;
+  /** 反映時に宛先の変化を照合するための版。 */
+  destVersion: string;
+  items: McConfigSyncItem[];
+  /** 読めずに対象から外れたスキルなど。 */
+  problems: string[];
+}
+
+export interface McConfigSyncApplied {
+  applied: string[];
+  /** 反映前の退避の置き場。 */
+  backupDir: string;
+}
+
 export interface McChatUsageRow {
   kind: 'main' | 'aux';
   /** 空文字は会話または補助処理全体。 */
@@ -1056,6 +1092,12 @@ export type McHostMessage =
       /** `usageHistory`の応答（Issue #2176）。 */
       usageHistory?: McUsageHistory | undefined;
       providerHealth?: McProviderHealth | undefined;
+      /** `configSyncPreview`の応答（Issue #2414）。 */
+      configSyncPreview?: McConfigSyncPreview | undefined;
+      /** `configSyncApply`の応答（Issue #2414）。 */
+      configSyncApplied?: McConfigSyncApplied | undefined;
+      /** 画面を比較し直すべきか（宛先がプレビュー後に変わった）。 */
+      stale?: boolean | undefined;
     }
   | {
       /** 詳細で選択中のセッションの直近のやり取り（ライブtail。Issue #2137の3）。 */
@@ -1294,4 +1336,18 @@ export type McWebviewMessage =
       refresh: boolean;
     }
   /** 作業履歴から利用枠の推移を組ませる（Issue #2176）。応答は`reply`の`usageHistory`。 */
-  | { type: 'usageHistory'; seq: number };
+  | { type: 'usageHistory'; seq: number }
+  /** 設定の同期の比較（Issue #2414）。何も書かない。応答は`reply`の`configSyncPreview`。 */
+  | { type: 'configSyncPreview'; seq: number; from: McConfigCli; to: McConfigCli }
+  /**
+   * 設定の同期の反映（Issue #2414）。拡張ホストが確認ダイアログを出し、宛先の版と選択idを
+   * 確かめてから書く。応答は`reply`の`configSyncApplied`。
+   */
+  | {
+      type: 'configSyncApply';
+      seq: number;
+      from: McConfigCli;
+      to: McConfigCli;
+      destVersion: string;
+      selectedIds: string[];
+    };

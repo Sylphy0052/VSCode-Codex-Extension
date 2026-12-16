@@ -66,6 +66,7 @@ export function McHeader(props: {
   filter: McFilter;
   onUsage: () => void;
   onPrefs: () => void;
+  onConfigSync: () => void;
   onSaveFilter: () => void;
 }): JSX.Element {
   const cost = formatCostTotal(totalCost(props.sessions));
@@ -120,6 +121,14 @@ export function McHeader(props: {
         data-key-label={keyLabelFor('prefs')}
       >
         設定
+      </button>
+      <button
+        type="button"
+        class="btn"
+        onClick={props.onConfigSync}
+        title="3つのCLIの間でMCPサーバーとスキルを同期"
+      >
+        設定の同期
       </button>
     </header>
   );
