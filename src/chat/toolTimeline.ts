@@ -148,7 +148,8 @@ export class ToolTimeline {
     const results = [...this.events.entries()].map(([id, list]) => toolIntervals(id, list, now));
     let unattributedWaitingMs = this.unattributedClosedMs;
     for (const w of this.openWaits.values()) {
-      if (w.callId === undefined && !w.ignored) unattributedWaitingMs += Math.max(0, now - w.startAt);
+      if (w.callId === undefined && !w.ignored)
+        unattributedWaitingMs += Math.max(0, now - w.startAt);
     }
     return { ...aggregateIntervals(results), unattributedWaitingMs };
   }
