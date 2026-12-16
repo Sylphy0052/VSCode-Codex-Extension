@@ -74,6 +74,16 @@ export interface FailedConversationTarget {
   cwd: string;
 }
 
+/** パスが今もあるか。拡張ホストを止めないよう非同期で確かめる。 */
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fs.promises.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Mission ControlのRunsタブ（Issue #2150）からの操作を、Kanban・コマンドと同じ関数へ渡す。
  * 引数の形は`missionControlView.ts`が`missionControlRuns.ts`の関数で確かめてから呼ぶ。
@@ -142,7 +152,7 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
           // worktreeが消えていたらrunのワークスペースで開く
           const worktree = task?.worktreePath;
           const cwd =
-            worktree !== undefined && fs.existsSync(worktree) ? worktree : run.workspaceRoot;
+            worktree !== undefined && (await pathExists(worktree)) ? worktree : run.workspaceRoot;
           const error = await openFailedConversation({
             provider: located.provider,
             sessionId: located.sessionRef,

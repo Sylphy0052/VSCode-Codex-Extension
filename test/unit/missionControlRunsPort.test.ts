@@ -57,4 +57,12 @@ describe('createMcRunsPort の openFailure（Issue #2413）', () => {
     expect(await port.openFailure?.('run-1', 'T1', 'implement', 1)).toBeUndefined();
     expect(open.mock.calls[0]?.[0]).toMatchObject({ sessionId: 's1', cwd: run.workspaceRoot });
   });
+
+  it('worktreeが残っていればworktreeをcwdにして開く', async () => {
+    const open = vi.fn((_target: FailedConversationTarget) => Promise.resolve(undefined));
+    const run = failedRun({ worktreePath: __dirname });
+    const { port } = portOf(run, open);
+    expect(await port.openFailure?.('run-1', 'T1', 'implement', 1)).toBeUndefined();
+    expect(open.mock.calls[0]?.[0]).toMatchObject({ sessionId: 's1', cwd: __dirname });
+  });
 });

@@ -92,4 +92,13 @@ describe('openFailedConversation (Issue #2413)', () => {
     expect(claude.revealSession).not.toHaveBeenCalled();
     expect(claude.openThread).not.toHaveBeenCalled();
   });
+
+  it('accepts UUID session ids used by Claude Code and Codex', async () => {
+    const claude = host();
+    const sessionId = '0199a3b2-7c4d-7e8f-9a0b-1c2d3e4f5a6b';
+    expect(
+      await openFailedConversation({ claude, codex: host() }, { ...target, sessionId }),
+    ).toBeUndefined();
+    expect(claude.openThread).toHaveBeenCalledWith(sessionId, 'T1 実装 2回目', '/w');
+  });
 });
