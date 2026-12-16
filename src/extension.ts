@@ -14,6 +14,9 @@ import { extractDefaults } from './codex/configToml';
 import { ClaudeAgentProbe } from './claude/agentProbe';
 import { ClaudeAuthActions } from './claude/authActions';
 import { ClaudeAuthProbe } from './claude/authProbe';
+import type { AccountSnapshot } from './provider/account';
+import { IdentityResolver } from './provider/identity';
+import type { SessionProvider } from './orchestrator/sessionBridge';
 import { claudePaths, resolveClaudeGlobalConfig, resolveClaudeHome } from './claude/cliLocator';
 import { createProfileIdentifier } from './claude/oauthProfile';
 import { ClaudeHooksProbe } from './claude/hooksProbe';
@@ -665,6 +668,26 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const claudePlugins = new ClaudePluginsProbe(claudePath, log);
   const claudePluginActions = new ClaudePluginActions(nodeAccountCommandRunner, claudePath);
 
+  // 会話ごとの実行先とアカウントの表示（Issue #2403）。アカウントはこの拡張ホストの実行環境で読んだもの
+  // なので、別の実行環境の会話には使わない。認証の更新で世代を進め、古い読み取りの応答は捨てる
+  const identity = new IdentityResolver();
+  const hostEnvironmentId = vscode.env.remoteName ?? 'local';
+  const republishConversations = (): void => missionControl.conversations.publish();
+  const trackAccount =
+    (provider: SessionProvider, read: () => Promise<AccountSnapshot>) =>
+    (): Promise<AccountSnapshot> =>
+      identity.track(provider, hostEnvironmentId, read, Date.now, republishConversations);
+  const readCodexAccount = trackAccount('codex', () => appServer.readAccount());
+  const readClaudeAccount = trackAccount('claude', () => claudeAuth.read());
+  // 認証を変える操作の前後で世代を進め、終わったら読み直す（失敗しても旧アカウントを残さない）
+  const aroundAuth = <T>(
+    provider: SessionProvider,
+    reread: () => Promise<AccountSnapshot>,
+    action: () => Promise<T>,
+  ): Promise<T> =>
+    identity
+      .around(provider, hostEnvironmentId, action, republishConversations)
+      .finally(() => void reread().catch(() => undefined));
   const settings = new SettingsProvider(
     nodeFileSystem,
     paths.modelsCache,
@@ -687,11 +710,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     () => appServer.listSkills(workspaceFolderPaths()),
     () => claudeSkills.read(),
     (path, enabled) => appServer.setSkillEnabled(path, enabled),
-    () => appServer.readAccount(),
-    () => claudeAuth.read(),
-    () => codexAccountActions.logout(),
-    () => claudeAuthActions.logout(),
-    (apiKey) => codexAccountActions.loginWithApiKey(apiKey),
+    readCodexAccount,
+    readClaudeAccount,
+    () => aroundAuth('codex', readCodexAccount, () => codexAccountActions.logout()),
+    () => aroundAuth('claude', readClaudeAccount, () => claudeAuthActions.logout()),
+    (apiKey) =>
+      aroundAuth('codex', readCodexAccount, () => codexAccountActions.loginWithApiKey(apiKey)),
     () => appServer.listPlugins(),
     () => claudePlugins.read(),
     (pluginName, marketplace) => appServer.installPlugin(pluginName, marketplace),
@@ -2891,6 +2915,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     }
   };
   missionControl.conversations.onSessionEnded = openings.ended;
+  missionControl.conversations.identityFor = (target) => identity.resolveIdentity(target);
+  // 設定画面を開く前でも表示名を出せるよう、起動時に1回読む。失敗しても未確認のまま
+  void readCodexAccount().catch(() => undefined);
+  void readClaudeAccount().catch(() => undefined);
+  // ターミナルなど拡張の外でログインやアカウントが変わった場合に備え、ウィンドウに戻ったときも読み直す
+  context.subscriptions.push(
+    vscode.window.onDidChangeWindowState((state) => {
+      if (!state.focused) return;
+      void readCodexAccount().catch(() => undefined);
+      void readClaudeAccount().catch(() => undefined);
+    }),
+  );
   reportTarget.missionControl = () => missionControl.activeReportTarget();
   antigravity.onSessionsChanged = () => refreshMissionControls();
   context.subscriptions.push(antigravity.registerConversations(missionControl, windowId));

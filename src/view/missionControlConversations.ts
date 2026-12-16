@@ -21,6 +21,7 @@ import {
   type PendingItem,
 } from './pendingItem';
 import type { PendingPrompt } from '../appserver/prompts';
+import type { ConversationIdentity } from '../provider/identity';
 import type { McConversationView } from '../webview/missionControl/protocol';
 
 /** 通常タブを持たず、共通画面だけで開いている接続。 */
@@ -121,6 +122,8 @@ export class MissionControlConversations {
   ) {}
 
   onSessionEnded?: (endpoint: SessionEndpoint) => void;
+  /** 会話の実行先とアカウントの表示を引く（Issue #2403）。無ければ載せない。 */
+  identityFor?: (target: ConversationTarget) => ConversationIdentity;
 
   private endpoint(entry: Entry): SessionEndpoint | undefined {
     const live = entry.adapter.endpoint?.(entry.state.target);
@@ -242,6 +245,7 @@ export class MissionControlConversations {
       seq: this.seq,
       entries: Array.from(this.entries.values(), ({ key, state, adapter }) => ({
         key,
+        identity: this.identityFor?.(state.target),
         target: state.target,
         revision: state.revision,
         capabilities: adapter.capabilities,
