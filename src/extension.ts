@@ -672,7 +672,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // なので、別の実行環境の会話には使わない。認証の更新で世代を進め、古い読み取りの応答は捨てる
   const identity = new IdentityResolver();
   const hostEnvironmentId = vscode.env.remoteName ?? 'local';
-  const republishConversations = (): void => missionControl.conversations.publish();
+  const republishConversations = (): void => {
+    for (const manager of [missionControl, ...webMissionControls]) manager.conversations.publish();
+  };
   const trackAccount =
     (provider: SessionProvider, read: () => Promise<AccountSnapshot>) =>
     (): Promise<AccountSnapshot> =>
@@ -2901,6 +2903,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       parts.push(manager);
       // ブラウザーで終えた会話も、履歴で「終了」として控える
       manager.conversations.onSessionEnded = openings.ended;
+      manager.conversations.identityFor = (target) => identity.resolveIdentity(target);
       const panel = new WebMissionControlPanel(MissionControlViewManager.viewType, send);
       parts.push(panel);
       parts.push(claudeChat.registerConversations(manager.conversations, windowId));
