@@ -56,6 +56,42 @@ export default tseslint.config(
       eqeqeq: ['error', 'always'],
     },
   },
+  // WebUIは配信側とブラウザー側で使えるAPIが異なる。
+  {
+    files: ['webapp/*.js'],
+    languageOptions: {
+      globals: {
+        AbortSignal: 'readonly',
+        Buffer: 'readonly',
+        URL: 'readonly',
+        URLSearchParams: 'readonly',
+        clearTimeout: 'readonly',
+        fetch: 'readonly',
+        process: 'readonly',
+        setTimeout: 'readonly',
+      },
+    },
+  },
+  {
+    files: ['webapp/public/*.js'],
+    languageOptions: {
+      globals: {
+        AbortSignal: 'readonly',
+        Option: 'readonly',
+        TextEncoder: 'readonly',
+        clearInterval: 'readonly',
+        crypto: 'readonly',
+        document: 'readonly',
+        fetch: 'readonly',
+        history: 'readonly',
+        localStorage: 'readonly',
+        location: 'readonly',
+        matchMedia: 'readonly',
+        sessionStorage: 'readonly',
+        setInterval: 'readonly',
+      },
+    },
+  },
   // 開発用スクリプト（scripts/*.mjs）。Nodeで直接動かす道具であり、結果を標準出力へ
   // 書くのが仕事なので`no-console`を外す。拡張本体のバンドルには入らない。
   // `js.configs.recommended`はNodeのグローバルを知らないため、使うものだけ宣言する

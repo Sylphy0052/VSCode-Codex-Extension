@@ -175,8 +175,8 @@ function select(row, focus = false) {
     detail.append(element('small', 'HTML報告　' + new Date(row.reportAt).toLocaleString('ja-JP')));
   const metrics = [
     row.model,
-    row.tokens != null && row.tokens.toLocaleString('ja-JP') + 'トークン',
-    row.cost != null && '推定 $' + row.cost.toFixed(3),
+    Number.isFinite(row.tokens) && row.tokens.toLocaleString('ja-JP') + 'トークン',
+    Number.isFinite(row.cost) && '推定 $' + row.cost.toFixed(3),
   ].filter(Boolean);
   if (metrics.length) detail.append(element('small', metrics.join('　·　'), 'usage'));
   $('detail').replaceChildren(detail);
