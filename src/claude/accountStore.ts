@@ -1436,7 +1436,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
  * `task` を走らせる。CLIが持っていれば待ち、取れなければ投げる（古いロックも奪わない。
  * 奪うかどうかの判断はCLIに任せる）。
  */
-async function withCliConfigLock<T>(path: string, task: () => Promise<T>): Promise<T> {
+export async function withCliConfigLock<T>(path: string, task: () => Promise<T>): Promise<T> {
   const lock = `${path}.lock`;
   const deadline = Date.now() + CONFIG_LOCK_WAIT_MS;
   for (;;) {
@@ -1467,7 +1467,7 @@ async function withCliConfigLock<T>(path: string, task: () => Promise<T>): Promi
  * CLIの全体設定を一時ファイル経由で置き換える。権限は元のファイルに合わせる（`writeSecret`
  * と違い、置き場（ホームディレクトリ）の権限は触らない）。
  */
-async function replaceFile(path: string, data: Buffer, mode: number): Promise<void> {
+export async function replaceFile(path: string, data: Buffer, mode: number): Promise<void> {
   const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
   try {
     await writeFile(tmp, data, { mode, flag: 'wx' });

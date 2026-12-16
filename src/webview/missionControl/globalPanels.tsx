@@ -66,6 +66,8 @@ export function McHeader(props: {
   filter: McFilter;
   onUsage: () => void;
   onPrefs: () => void;
+  /** 無ければ「設定の同期」を出さない（ブラウザー版は許可表で拒否されるため）。 */
+  onConfigSync: (() => void) | undefined;
   onSaveFilter: () => void;
   /** 要約の区画（Issue #2518）。 */
   summary: JSX.Element;
@@ -124,6 +126,16 @@ export function McHeader(props: {
       >
         設定
       </button>
+      {props.onConfigSync === undefined ? null : (
+        <button
+          type="button"
+          class="btn"
+          onClick={props.onConfigSync}
+          title="3つのCLIの間でMCPサーバーとスキルを同期"
+        >
+          設定の同期
+        </button>
+      )}
     </header>
   );
 }

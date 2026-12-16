@@ -368,6 +368,8 @@ import {
   WorkHistoryRecorder,
 } from './view/workHistoryRecorder';
 import { createMcSettingsPort } from './view/missionControlSettings';
+import { createMcConfigSyncPort } from './view/missionControlConfigSync';
+import { buildSyncPaths } from './configSync/reader';
 import { buildWorkflowMenuEntries } from './view/workflowMenu';
 import {
   WorkflowViewManager,
@@ -2898,6 +2900,19 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       createMcSettingsPort(context.globalState),
       // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
       () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
+      // 3つのCLIの間の設定の同期（Issue #2414）
+      createMcConfigSyncPort(() => ({
+        paths: buildSyncPaths({
+          homedir: nodeLocatorDeps.homedir(),
+          claudeHome,
+          claudeConfigFile: resolveClaudeGlobalConfig(claudeHome, nodeLocatorDeps),
+          codexHome: home,
+        }),
+        codex: appServer,
+        cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? nodeLocatorDeps.homedir(),
+        backupRoot: path.join(context.globalStorageUri.fsPath, 'config-sync-backups'),
+        now: () => new Date(),
+      })),
     );
     if (webOpenings) viewOpenings = webOpenings(manager, history);
     return manager;

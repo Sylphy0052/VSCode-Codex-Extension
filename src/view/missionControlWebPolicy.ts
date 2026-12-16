@@ -28,6 +28,9 @@ const TYPE_POLICY = {
   artifacts: 'allow',
   providerHealth: 'allow',
   usageHistory: 'allow',
+  // ユーザー単位の設定ファイルを読み書きするため、VS Codeの画面からだけ受ける（Issue #2414）
+  configSyncPreview: 'deny',
+  configSyncApply: 'deny',
   issueList: 'allow',
   // 起動・保存
   control: 'allow',

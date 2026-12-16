@@ -380,6 +380,114 @@ export class AppServerClient {
   }
 
   /**
+   * 設定同期（issue #2414）用に、ユーザー層の`mcp_servers`と版を読む。
+   *
+   * `config/read`（`includeLayers: true`）の`layers`のうち`name.type === 'user'`の層は、
+   * 正規化前の`config.mcp_servers`と、ファイル本文のsha256の`version`を持つ（codex-cli 0.177.3の実測）。
+   * 版は`config/batchWrite`の`expectedVersion`にそのまま渡せる。
+   */
+  async readUserMcpConfig(): Promise<
+    { ok: true; mcpServers: unknown; version: string; file: string } | { ok: false; error: string }
+  > {
+    const result = await this.call<{ mcpServers: unknown; version: string; file: string }>(
+      async (request) => {
+        const response = await request('config/read', { includeLayers: true });
+        if (response.error !== undefined) {
+          return { ok: false, error: response.error.message };
+        }
+        const layers = (response.result as { layers?: unknown } | undefined)?.layers;
+        for (const layer of Array.isArray(layers) ? layers : []) {
+          const entry = layer as {
+            name?: { type?: unknown; file?: unknown };
+            version?: unknown;
+            config?: { mcp_servers?: unknown };
+          };
+          if (entry.name?.type === 'user') {
+            if (typeof entry.version !== 'string' || typeof entry.name.file !== 'string') {
+              return { ok: false, error: 'ユーザー層の版を読めませんでした' };
+            }
+            return {
+              ok: true,
+              value: {
+                mcpServers: entry.config?.mcp_servers ?? {},
+                version: entry.version,
+                file: entry.name.file,
+              },
+            };
+          }
+        }
+        return { ok: false, error: 'ユーザー層の設定が見つかりませんでした' };
+      },
+    );
+    return result.ok ? { ok: true, ...result.value } : { ok: false, error: result.error };
+  }
+
+  /** 設定同期（issue #2414）用に、`scope: user`のスキルの名前とSKILL.mdのパスを返す。 */
+  async listUserSkillPaths(
+    cwd: string,
+  ): Promise<
+    { ok: true; skills: { name: string; path: string }[] } | { ok: false; error: string }
+  > {
+    const result = await this.call<{ name: string; path: string }[]>(async (request) => {
+      const response = await request('skills/list', { cwds: [cwd] });
+      if (response.error !== undefined) {
+        return { ok: false, error: response.error.message };
+      }
+      const data = (response.result as { data?: unknown } | undefined)?.data;
+      const skills: { name: string; path: string }[] = [];
+      for (const group of Array.isArray(data) ? data : []) {
+        const list = (group as { skills?: unknown }).skills;
+        for (const skill of Array.isArray(list) ? list : []) {
+          const s = skill as { name?: unknown; path?: unknown; scope?: unknown };
+          if (s.scope === 'user' && typeof s.name === 'string' && typeof s.path === 'string') {
+            skills.push({ name: s.name, path: s.path });
+          }
+        }
+      }
+      return { ok: true, value: skills };
+    });
+    return result.ok ? { ok: true, skills: result.value } : { ok: false, error: result.error };
+  }
+
+  /**
+   * 設定同期（issue #2414）用に、`mcp_servers.<name>`を`config/batchWrite`で書く。
+   * `value: null`で消す。`expectedVersion`が食い違えば書かずに`stale`を返す
+   * （CLIが`configVersionConflict`(-32600)で拒否する。実測）。
+   */
+  async writeMcpServers(
+    edits: { name: string; value: Record<string, unknown> | null }[],
+    expectedVersion: string,
+  ): Promise<{ ok: true } | { ok: false; stale: boolean; error: string }> {
+    for (const edit of edits) {
+      if (!isValidMcpServerName(edit.name)) {
+        return { ok: false, stale: false, error: '不正なサーバー名です' };
+      }
+    }
+    const result = await this.call<void>(async (request) => {
+      const write = await request('config/batchWrite', {
+        edits: edits.map((edit) => ({
+          keyPath: `mcp_servers.${edit.name}`,
+          mergeStrategy: 'replace',
+          value: edit.value,
+        })),
+        expectedVersion,
+      });
+      if (write.error !== undefined) {
+        const conflict = /configVersionConflict/.test(JSON.stringify(write.error));
+        return { ok: false, error: `${conflict ? 'conflict:' : ''}${write.error.message}` };
+      }
+      return { ok: true, value: undefined };
+    });
+    if (result.ok) return { ok: true };
+    const stale = result.error.startsWith('conflict:');
+    return {
+      ok: false,
+      stale,
+      error: stale ? result.error.slice('conflict:'.length) : result.error,
+    };
+  }
+
+  /**
    * hookを信頼する（issue #28）。
    *
    * **実測で確認済み**（issue #146。隔離環境での検証結果は `hooksStatus.ts` の
