@@ -20,7 +20,7 @@ import {
   validPromptAnswer,
   type PendingItem,
 } from './pendingItem';
-import type { PendingPrompt } from '../appserver/prompts';
+import { buildAsyncAnswerText, isAsyncPrompt, type PendingPrompt } from '../appserver/prompts';
 import type { ConversationIdentity } from '../provider/identity';
 import type { McConversationView } from '../webview/missionControl/protocol';
 
@@ -50,6 +50,15 @@ interface Selection {
 
 function selection(entry: Entry): Selection {
   return { entry, requests: new Map(), output: '' };
+}
+
+/**
+ * 非同期の質問（Issue #2538）だけ（`async`が真）か、それ以外だけ（偽）を外す。
+ * 非同期の質問はターンの後も答えを待ち、新しい指示を送ったときに外す。
+ */
+function clearRequests(s: Selection, async: boolean): void {
+  for (const [id, { prompt }] of s.requests)
+    if ((!!prompt && isAsyncPrompt(prompt)) === async) s.requests.delete(id);
 }
 
 function approvalId(s: Selection): string | undefined {
@@ -87,6 +96,14 @@ function operation(s: Selection, m: Record<string, unknown>): ConversationReques
         (target.provider !== 'antigravity' || isDeepStrictEqual(m.submission, submission)) &&
         validPromptAnswer(prompt, submission)
       ) {
+        // 非同期の質問にターンの外で答えるときは、普通の指示として送る（Issue #2538）。
+        // 接続処理のsendでターンを始めると、その後の通知と中断をこの画面で追える。
+        if (!s.turn && submission.action === 'submit' && isAsyncPrompt(prompt))
+          return {
+            ...base,
+            feature: 'send',
+            payload: { text: buildAsyncAnswerText(prompt, submission) },
+          };
         return { ...base, feature: 'answerPrompt', payload: { pendingRequestId: id, submission } };
       }
       break;
@@ -444,6 +461,8 @@ export class MissionControlConversations {
         case 'send':
           sentTurn = result.data.turnId;
           s.turn = sentTurn;
+          // 送った指示（答えを含む）で、残っていた非同期の質問は済んだものとする
+          clearRequests(s, true);
           break;
         case 'answerPrompt':
           if (request.feature === 'answerPrompt')
@@ -455,7 +474,7 @@ export class MissionControlConversations {
         case 'interrupt':
           if (s.turn) (s.interrupted ??= new Set()).add(s.turn);
           delete s.turn;
-          s.requests.clear();
+          clearRequests(s, false);
           break;
         case 'unsubscribe':
           this.selected = selection(entry);
@@ -504,7 +523,7 @@ export class MissionControlConversations {
       case 'turnEnded':
         if (s.turn === event.turnId) {
           delete s.turn;
-          s.requests.clear();
+          clearRequests(s, false);
         }
         break;
       case 'approval':
