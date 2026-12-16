@@ -51,6 +51,7 @@ import { pickSkill, pickPersonalInstruction } from './skills';
 import { ChatQuestions } from './questions';
 import { ConversationContent, permission } from './content';
 import { BRANCH_DRAFT_LIMIT, type State, type Event } from './protocol';
+import { runSideAsk, type SideAskResult } from './sideAsk';
 
 const viewType = 'antigravity.chat';
 
@@ -339,6 +340,37 @@ export class AntigravityChats {
     const tab = [...this.tabs].find((t) => t.messagingId === id);
     if (!tab || !id) return { ok: false, error: '連携中の会話がありません。' };
     return tab.receiveMessage(body);
+  }
+  /**
+   * 議論（Issue #2418）用の一時質問。本流の会話に残さないよう、対象タブの会話を`session/fork`で
+   * 複製し、複製側へだけ問う。一時のAcpプロセスを立て、権限要求はすべて拒否し、終わったら破棄する。
+   * このウィンドウのタブだけが対象。`fork`に対応しないCLIは`unsupported`で返す。
+   * ACPには会話を消す要求が無く、複製した会話はAntigravityの履歴に残り得る。
+   */
+  async sideAsk(
+    threadId: string,
+    text: string,
+    signal: AbortSignal,
+    timeoutMs: number,
+  ): Promise<SideAskResult> {
+    const tab = [...this.tabs].find((t) => t.messagingId === threadId);
+    if (!tab || !threadId || !tab.sessionId || !trusted(tab.cwd))
+      return { ok: false, error: '連携中の会話がありません。', unsupported: true };
+    const cwd = tab.cwd;
+    try {
+      check(cwd);
+    } catch (e) {
+      return { ok: false, error: reason(e) };
+    }
+    return runSideAsk({
+      sourceId: tab.sessionId,
+      cwd,
+      text,
+      signal,
+      timeoutMs,
+      create: (events) => new Acp(executable(), cwd, events),
+      describeError: reason,
+    });
   }
   constructor(
     private readonly context: vscode.ExtensionContext,

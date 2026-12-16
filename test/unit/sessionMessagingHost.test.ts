@@ -161,4 +161,53 @@ describe('startSessionMessagingHost（Issue #1305）', () => {
     const rejected = (await res.json()) as { error?: { code: number } };
     expect(rejected.error?.code).toBe(-32602);
   });
+
+  it('discussの口が無ければdiscuss系は見えず、呼んでも拒否される（Issue #2418）', async () => {
+    const bridge = fakeBridge();
+    host = await startSessionMessagingHost({ windowId: WINDOW_ID, sessionBridge: () => bridge });
+    const registration = host.register('antigravity');
+    registration.bind('thread-1');
+    const listed = await toolsList(registration.url);
+    const body = (await listed.json()) as { result: { tools: { name: string }[] } };
+    const names = body.result.tools.map((t) => t.name);
+    expect(names).not.toContain('discuss');
+    expect(names).not.toContain('discuss_result');
+    const res = await toolCall(registration.url, 'discuss', {});
+    const rejected = (await res.json()) as { error?: { code: number } };
+    expect(rejected.error?.code).toBe(-32602);
+  });
+
+  it('discussの口があれば全プロバイダの会話に見え、呼び出し元は接続のrefになる', async () => {
+    const bridge = fakeBridge();
+    const calls: string[] = [];
+    host = await startSessionMessagingHost({
+      windowId: WINDOW_ID,
+      sessionBridge: () => bridge,
+      discussion: () => ({
+        start: async (callerRef) => {
+          calls.push(callerRef);
+          return { accepted: true, discussionId: 'd1', reason: 'ok' };
+        },
+        result: () => ({ status: 'running', reason: '進行中' }),
+      }),
+    });
+    const registration = host.register('antigravity');
+    registration.bind('thread-7');
+    const listed = await toolsList(registration.url);
+    const body = (await listed.json()) as { result: { tools: { name: string }[] } };
+    const names = body.result.tools.map((t) => t.name);
+    expect(names).toContain('discuss');
+    expect(names).toContain('discuss_result');
+    const res = await toolCall(registration.url, 'discuss', {
+      topic: 't',
+      participants: [{ to: 'session:codex:w:a' }, { to: 'session:claude:w:b' }],
+      chair: 'session:codex:w:a',
+    });
+    const ok = (await res.json()) as { result: { isError?: boolean } };
+    expect(ok.result.isError).toBeUndefined();
+    expect(calls).toEqual([`session:antigravity:${WINDOW_ID}:thread-7`]);
+    const empty = await toolCall(registration.url, 'discuss_result', { discussionId: '' });
+    const emptyBody = (await empty.json()) as { result: { isError?: boolean } };
+    expect(emptyBody.result.isError).toBe(true);
+  });
 });

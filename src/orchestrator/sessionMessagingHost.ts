@@ -11,6 +11,7 @@ import {
   MESSAGING_MCP_SERVER_NAME,
   MessagingMcpServer,
   TaskMessagingHub,
+  type DiscussionPort,
   type DispatchErrorLogPort,
   type McpConnection,
   type McpTransportPort,
@@ -102,6 +103,12 @@ export interface SessionMessagingHostDeps {
   recordSessionLink?: ((event: SessionLinkEvent) => void) | undefined;
   /** 引き継ぎ系列の年表を作る口（Issue #2372）。 */
   recallLineage?: RecallLineagePort | undefined;
+  /**
+   * 複数セッションの議論の口（Issue #2418）。ウィンドウ共通で、Claude・Codex・Antigravityの
+   * 通常の会話すべてに`discuss`を見せる。設定の切替が既存の会話へ効くよう、`tools/list`のたびに
+   * 呼ぶ関数で受け、`undefined`を返す間は見せない。
+   */
+  discussion?: (() => DiscussionPort | undefined) | undefined;
   logPort?: DispatchErrorLogPort;
   /**
    * ツールの実利用率の記録（Issue #1324 受入基準1）。会話ごとにカウンタを持ち、有効な間の
@@ -159,6 +166,9 @@ export async function startSessionMessagingHost(
         recordSessionLink: deps.recordSessionLink,
         recallLineage: deps.recallLineage,
         sessionOnly: true,
+        get discussion() {
+          return deps.discussion?.();
+        },
         webGptDiscussion: options?.webGptDiscussion,
         sessionProfile: options?.sessionProfile,
         startRoadmapOrchestrator: options?.startRoadmapOrchestrator,

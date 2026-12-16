@@ -372,6 +372,7 @@ import {
   recordMessageLink,
 } from './view/sessionLinks';
 import { recallLineage } from './view/lineageRecall';
+import { createDiscussionPortProvider } from './discussion/host';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
 import { unitCost, unitCostTasks, usageByIssue } from './view/unitCost';
@@ -2611,11 +2612,21 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // トークン付きのURLを発行する。立ち上がりは非同期で、完了前に開かれた会話には
   // サーバが渡らない（その会話は従来どおり他セッションと話せないまま動く）
   if (readSessionMessagingEnabled()) {
+    // 複数セッションの議論（Issue #2418）。拡張の終了時に実行中の議論を中断する
+    const discussionHost = createDiscussionPortProvider({
+      windowId,
+      bridge: () => sessionBridgeHolder.current,
+      antigravitySideAsk: (threadId, text, signal, timeoutMs) =>
+        antigravity.sideAsk(threadId, text, signal, timeoutMs),
+      log: { info: (message) => log.info(message), warn: (message) => log.warn(message) },
+    });
+    context.subscriptions.push({ dispose: () => discussionHost.dispose() });
     void startSessionMessagingHost({
       windowId,
       sessionBridge: () => sessionBridgeHolder.current,
       recordSessionLink,
       recallLineage: (args) => recallLineage(context.globalStorageUri.fsPath, args),
+      discussion: discussionHost.get,
       logPort: { error: (message) => log.error(message) },
       toolUsageMetrics: { enabled: readToolUsageMetricsEnabled, log: (line) => log.info(line) },
       configDir: path.join(context.globalStorageUri.fsPath, 'session-messaging-mcp'),
