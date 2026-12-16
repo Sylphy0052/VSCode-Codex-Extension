@@ -78,7 +78,11 @@ function parseDocument(from: string, text: string) {
     if (/^<\/code\s*>/iu.test(tag) && codeDepth) codeDepth--;
   }
   for (const [i, token] of tokens.entries()) {
-    if (token.type === 'html_block' && /^\s*<\/?code[\s>]/iu.test(token.content)) {
+    if (
+      token.type === 'html_block' &&
+      /<\/?code[\s>]/iu.test(token.content) &&
+      !/^\s*<(?:script|style|textarea|pre)[\s>]/iu.test(token.content)
+    ) {
       for (const child of markdown.parseInline(token.content, {})[0]?.children ?? []) {
         if (child.type === 'html_inline') trackCode(child.content);
       }

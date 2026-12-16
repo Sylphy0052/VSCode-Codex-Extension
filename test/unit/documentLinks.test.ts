@@ -27,8 +27,12 @@ describe('DocumentIndex', () => {
 
   it.each([
     '説明<code>\n\n[B](B.md)</code>',
+    '<code>\n\n[B](B.md)\n\n<span>\n</span></code>',
+    '<div>\n<code>\n\n[B](B.md)\n\n</code>\n</div>',
     '<code class="example">\n\n[B](B.md)\n\n</code>',
     '説明<code>\n\n[B](B.md)\n\n</code>',
+    '<script>const tag = "<code>";</script>',
+    '<!-- <code> -->',
     '`[B](B.md)`',
     '```md\n[B](B.md)\n```',
   ])('コード例の中を除き直後のリンクを拾う（%s）', (example) => {
