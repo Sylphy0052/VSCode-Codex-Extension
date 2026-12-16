@@ -442,6 +442,7 @@ aside {
 .caption {
   border-bottom: 1px solid var(--border);
 }
+#recovery,
 #detail,
 #tools,
 #response,
@@ -450,9 +451,11 @@ aside {
 dialog {
   overflow-wrap: anywhere;
 }
+#recovery,
 #detail {
   padding: 14px 18px;
 }
+#recovery p,
 #detail p {
   color: var(--muted);
   font-size: 13px;
@@ -462,7 +465,7 @@ dialog {
 #detail small {
   display: block;
 }
-#detail summary {
+#recovery summary {
   color: var(--accent);
   font-weight: 600;
 }
@@ -482,9 +485,6 @@ dialog {
   display: inline-flex;
   padding: 5px 12px;
   margin-right: 10px;
-}
-#detail .draft small {
-  display: inline;
 }
 .meta,
 #actions,
@@ -641,6 +641,9 @@ a:after {
 }
 .approval + .approval {
   margin-top: 12px;
+}
+.approval small {
+  display: block;
 }
 .approval code {
   display: block;
