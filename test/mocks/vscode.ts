@@ -451,6 +451,7 @@ export enum ConfigurationTarget {
 }
 
 export const workspace = {
+  createFileSystemWatcher: (pattern: unknown): FakeFileWatcher => createFileSystemWatcher(pattern),
   getConfiguration(section: string): ReturnType<typeof makeWorkspaceConfiguration> {
     return makeWorkspaceConfiguration(section);
   },
@@ -584,12 +585,94 @@ export class TabInputWebview {
   constructor(readonly viewType: string) {}
 }
 
+export interface FakeTab {
+  input: unknown;
+}
+const tabChanges = new Emitter<{
+  opened: readonly FakeTab[];
+  closed: readonly FakeTab[];
+  changed: readonly FakeTab[];
+}>();
+const tabGroup = {
+  viewColumn: ViewColumn.One,
+  activeTab: undefined,
+  tabs: [] as FakeTab[],
+};
+const tabGroupsMock = {
+  activeTabGroup: tabGroup,
+  all: [tabGroup],
+  onDidChangeTabs: tabChanges.event,
+};
+
+/** テスト用: タブの追加・削除と、`onDidChangeTabs` の発火。 */
+export const __tabs = {
+  open(input: unknown): FakeTab {
+    const tab = { input };
+    tabGroup.tabs.push(tab);
+    tabChanges.fire({ opened: [tab], closed: [], changed: [] });
+    return tab;
+  },
+  close(tab: FakeTab): void {
+    const i = tabGroup.tabs.indexOf(tab);
+    if (i !== -1) tabGroup.tabs.splice(i, 1);
+    tabChanges.fire({ opened: [], closed: [tab], changed: [] });
+  },
+  reset(): void {
+    tabGroup.tabs.length = 0;
+  },
+};
+
+export class RelativePattern {
+  readonly baseUri: { fsPath: string };
+  constructor(
+    base: string | { fsPath?: string; uri?: { fsPath: string } },
+    readonly pattern: string,
+  ) {
+    const fsPath = typeof base === 'string' ? base : (base.uri?.fsPath ?? base.fsPath ?? '');
+    this.baseUri = { fsPath };
+  }
+}
+
+export interface FakeFileWatcher {
+  readonly pattern: unknown;
+  disposed: boolean;
+  fireChange(): void;
+  fireDelete(): void;
+  fireCreate(): void;
+  onDidChange(listener: () => void): Disposable;
+  onDidDelete(listener: () => void): Disposable;
+  onDidCreate(listener: () => void): Disposable;
+  dispose(): void;
+}
+/** テスト用: 作られた監視の履歴。 */
+export const __watchers: FakeFileWatcher[] = [];
+function createFileSystemWatcher(pattern: unknown): FakeFileWatcher {
+  const change = new Emitter<void>();
+  const del = new Emitter<void>();
+  const create = new Emitter<void>();
+  const watcher: FakeFileWatcher = {
+    pattern,
+    disposed: false,
+    fireChange: () => change.fire(),
+    fireDelete: () => del.fire(),
+    fireCreate: () => create.fire(),
+    onDidChange: (l) => change.event(l),
+    onDidDelete: (l) => del.event(l),
+    onDidCreate: (l) => create.event(l),
+    dispose() {
+      watcher.disposed = true;
+      change.dispose();
+      del.dispose();
+      create.dispose();
+    },
+  };
+  __watchers.push(watcher);
+  return watcher;
+}
+
 export const window = {
   /** テスト用: エディタグループは空の1つだけ（背面で開くタブが隠すタブは無い。Issue #1699）。 */
-  tabGroups: {
-    activeTabGroup: { viewColumn: ViewColumn.One, activeTab: undefined, tabs: [] },
-    all: [{ viewColumn: ViewColumn.One, activeTab: undefined, tabs: [] }],
-  },
+  tabGroups: tabGroupsMock,
   get activeTextEditor(): { document: { uri: unknown } } | undefined {
     if (state.activeTextEditorFolderPath === undefined) {
       return undefined;
