@@ -1,0 +1,100 @@
+import {
+  parseRoundtableRequest,
+  runRoundtable,
+  type RoundtablePort,
+  type RoundtableRecord,
+  type RoundtableRequest,
+} from '../roundtable/roundtable';
+import type { RoundtableSettings } from '../roundtable/transport';
+
+/** vscodeに依存する部分。テストでは差し替える。 */
+export interface RoundtableDeps {
+  readSettings(): RoundtableSettings;
+  confirm(request: RoundtableRequest, settings: RoundtableSettings): Promise<boolean>;
+  createPort(settings: RoundtableSettings): RoundtablePort;
+}
+
+export type RoundtableNotice =
+  { discussionId: string; record: RoundtableRecord } | { discussionId: string; error: string };
+
+export type RoundtableStartResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * Mission Control1枚につき1件だけ議論を持つ（Issue #2418）。開始の応答は同意の取得後に返し、
+ * 議論そのものは裏で進めて記録の更新を`notify`で流す。
+ */
+export class RoundtableSession {
+  private controller: AbortController | undefined;
+  private discussionId: string | undefined;
+
+  constructor(
+    private readonly deps: RoundtableDeps,
+    private readonly notify: (notice: RoundtableNotice) => void,
+  ) {}
+
+  get running(): boolean {
+    return this.controller !== undefined;
+  }
+
+  async start(raw: unknown): Promise<RoundtableStartResult> {
+    if (this.controller !== undefined) {
+      return { ok: false, error: '進行中の議論があります。終わるか取り消してから始めてください。' };
+    }
+    const settings = this.deps.readSettings();
+    const request = parseRoundtableRequest(raw, settings.sendLimit);
+    if (typeof request === 'string') return { ok: false, error: request };
+    const controller = new AbortController();
+    this.controller = controller;
+    this.discussionId = request.discussionId;
+    try {
+      const agreed = await this.deps.confirm(request, settings);
+      if (!agreed || controller.signal.aborted) {
+        this.release(controller);
+        return { ok: false, error: '議論は始めませんでした。' };
+      }
+    } catch {
+      this.release(controller);
+      return { ok: false, error: '議論を始められませんでした。' };
+    }
+    void this.run(request, settings, controller);
+    return { ok: true };
+  }
+
+  /** 進行中の議論を止める。止める議論が無ければfalse。 */
+  cancel(discussionId?: string): boolean {
+    if (this.controller === undefined) return false;
+    if (discussionId !== undefined && discussionId !== this.discussionId) return false;
+    this.controller.abort();
+    return true;
+  }
+
+  dispose(): void {
+    this.controller?.abort();
+  }
+
+  private release(controller: AbortController): void {
+    if (this.controller === controller) {
+      this.controller = undefined;
+      this.discussionId = undefined;
+    }
+  }
+
+  private async run(
+    request: RoundtableRequest,
+    settings: RoundtableSettings,
+    controller: AbortController,
+  ): Promise<void> {
+    const { discussionId } = request;
+    try {
+      const record = await runRoundtable(request, this.deps.createPort(settings), {
+        signal: controller.signal,
+        onUpdate: (update) => this.notify({ discussionId, record: update }),
+      });
+      this.notify({ discussionId, record });
+    } catch {
+      this.notify({ discussionId, error: '議論が途中で失敗しました。' });
+    } finally {
+      this.release(controller);
+    }
+  }
+}

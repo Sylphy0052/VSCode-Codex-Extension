@@ -20,6 +20,7 @@ import type { ToolTiming } from '../../chat/toolIntervals';
 import type { CheckpointView } from '../../chat/checkpointView';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
 import type { ConversationIdentity } from '../../provider/conversationIdentity';
+import type { RoundtableRecord } from '../../roundtable/roundtable';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 
 export interface McProviderHealth {
@@ -1111,8 +1112,26 @@ export type McConversationAction =
       text?: string;
     };
 
+/** 議論の開始要求（Issue #2418）。形は`src/roundtable/roundtable.ts`のRoundtableRequestと同じ。 */
+export interface McRoundtableRequest {
+  discussionId: string;
+  topic: string;
+  participants: {
+    id: string;
+    provider: 'claude' | 'codex' | 'antigravity';
+    label: string;
+    share: 'summary' | 'statements';
+    model?: string | undefined;
+  }[];
+  chair: string;
+  roundLimit: number;
+  sendLimit: number;
+}
+
 /** 拡張ホスト → webview。 */
 export type McHostMessage =
+  /** 議論の記録の更新、または失敗（Issue #2418）。 */
+  | { type: 'roundtableUpdate'; discussionId: string; record?: RoundtableRecord; error?: string }
   | McConversationView
   | { type: 'snapshot'; snapshot: McSnapshot }
   /** 表示中の成果物のファイルが変わった（Issue #2421）。 */
@@ -1418,6 +1437,9 @@ export type McWebviewMessage =
   | { type: 'referenceDelete'; seq: number; id: string; revision: number }
   | ({ type: 'referenceCite'; seq: number; id: string; revision: number } & McTarget)
   | { type: 'referenceFromHandoff'; seq: number; name: string }
+  /** 議論の開始（Issue #2418）。`request`はホストが検証する。同意の後に応答し、記録は`roundtableUpdate`で流す。 */
+  | { type: 'roundtableStart'; seq: number; request: McRoundtableRequest }
+  | { type: 'roundtableCancel'; seq: number; discussionId: string }
   /** ライブtailの対象。`target`が無ければ止める。 */
   | { type: 'watch'; target?: McTarget | undefined; sessionDetail?: boolean | undefined }
   /** レビュー待ちの1ファイルをdiffエディタで開く（Issue #2138の1）。 */

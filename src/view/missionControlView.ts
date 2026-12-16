@@ -9,6 +9,12 @@ import type { GitChangeController, GitSession } from './missionControlGitChange'
 import { GitCountsTracker } from './missionControlGitCounts';
 import type { Logger } from '../log';
 import { ProviderHealth } from './providerHealth';
+import { RoundtableSession } from './missionControlRoundtable';
+import {
+  confirmRoundtable,
+  createRoundtablePort,
+  readRoundtableSettings,
+} from '../roundtable/transport';
 import { formatSessionTarget, isSessionProvider } from '../orchestrator/sessionBridge';
 import type {
   McHandoffListing,
@@ -284,6 +290,15 @@ export class MissionControlViewManager implements vscode.Disposable {
   private latestSnapshot: McSnapshot | undefined;
   /** 詳細ペインで表示した返事待ちの既読（Issue #2171）。 */
   private readonly readMarker = new ReadMarker();
+  /** 複数のAIの議論（Issue #2418）。1枚のMission Controlにつき1件だけ進める。 */
+  private readonly roundtable = new RoundtableSession(
+    {
+      readSettings: readRoundtableSettings,
+      confirm: confirmRoundtable,
+      createPort: (settings) => createRoundtablePort({ timeoutMs: settings.timeoutMs }),
+    },
+    (notice) => void this.panel?.webview.postMessage({ type: 'roundtableUpdate', ...notice }),
+  );
 
   constructor(
     private readonly read: () => McSnapshot,
@@ -359,6 +374,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.roundtable.dispose();
     this.clearTimer();
     this.stopLive();
     this.panel?.dispose();
@@ -375,6 +391,7 @@ export class MissionControlViewManager implements vscode.Disposable {
     this.panelDisposables.push(
       panel.onDidDispose(() => {
         this.conversations.reset();
+        this.roundtable.dispose();
         this.clearTimer();
         this.gitCounts.stop();
         this.stopLive();
@@ -519,6 +536,10 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'control':
         this.handleControl(m);
+        return;
+      case 'roundtableStart':
+      case 'roundtableCancel':
+        this.handleRoundtable(m);
         return;
       case 'artifacts':
         this.handleArtifacts(m);
@@ -1177,6 +1198,30 @@ export class MissionControlViewManager implements vscode.Disposable {
         ),
       )
       .catch(fail);
+  }
+
+  /** 議論の開始・取消（Issue #2418）。開始は同意の後に応答し、記録は`roundtableUpdate`で流す。 */
+  private handleRoundtable(message: Record<string, unknown>): void {
+    const seq = message.seq;
+    if (typeof seq !== 'number') {
+      return;
+    }
+    if (message.type === 'roundtableCancel') {
+      const cancelled =
+        typeof message.discussionId === 'string' && this.roundtable.cancel(message.discussionId);
+      this.postReply(
+        seq,
+        cancelled ? { ok: true } : { ok: false, error: '止める議論がありません' },
+      );
+      return;
+    }
+    void this.roundtable
+      .start(message.request)
+      .then((result) => this.postReply(seq, result))
+      .catch((e: unknown) => {
+        this.log.warn(`Mission Control: 議論を始められませんでした: ${String(e)}`);
+        this.postReply(seq, { ok: false, error: '議論を始められませんでした' });
+      });
   }
 
   /** 利用枠の推移の要求（Issue #2176）。応答は`reply`の`usageHistory`で返す。 */
