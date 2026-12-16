@@ -354,6 +354,7 @@ import {
 import { recallLineage } from './view/lineageRecall';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
+import { unitCost, unitCostTasks, usageByIssue } from './view/unitCost';
 import { buildWorkCalendar } from './view/workCalendar';
 import { TodoStore } from './view/missionControlTodos';
 import { openSessionWithDraft } from './view/missionControlLaunch';
@@ -2798,6 +2799,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           // （期間の境界をまたぐセッションの、期間前の分を数えないため）
           const records = await readWorkHistory(context.globalStorageUri.fsPath);
           return aggregateWorkUnits(records, { since });
+        },
+        unitCost: async (days) => {
+          // 使用量は全期間の作業単位から引き、完了は期間（完了時刻）で絞る（Issue #2411）
+          const records = await readWorkHistory(context.globalStorageUri.fsPath);
+          const usage = usageByIssue(aggregateWorkUnits(records, {}));
+          const tasks = taskRunStore.list().flatMap((run) => unitCostTasks(run));
+          const from = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : undefined;
+          return unitCost({ tasks, usageByIssue: usage, from });
         },
         todos: new TodoStore(context.globalState),
         workCalendar: async (year, month) => {

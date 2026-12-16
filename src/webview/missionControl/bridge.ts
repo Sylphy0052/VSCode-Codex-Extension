@@ -42,6 +42,7 @@ import type {
   McTodo,
   McTodoInput,
   McWorkCalendar,
+  McUnitCost,
   McWorkUnit,
 } from './protocol';
 
@@ -88,6 +89,7 @@ export interface ReplyResult {
   historyOmitted?: number | undefined;
   handoffs?: McHandoffListing | undefined;
   workUnits?: McWorkUnit[] | undefined;
+  unitCost?: McUnitCost | undefined;
   calendar?: McWorkCalendar | undefined;
   todos?: McTodo[] | undefined;
   issues?: McIssueListing | undefined;
@@ -306,6 +308,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           historyOmitted: message.historyOmitted,
           handoffs: message.handoffs,
           workUnits: message.workUnits,
+          unitCost: message.unitCost,
           calendar: message.calendar,
           todos: message.todos,
           issues: message.issues,

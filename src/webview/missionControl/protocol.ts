@@ -764,6 +764,33 @@ export interface McWorkUnit {
   usageScore: number;
 }
 
+/** 完了1件あたりの使用量の単位。`tokens`はCodex、`usd`はClaude Codeの推定費用。 */
+export type McUnitCostUnit = 'tokens' | 'usd';
+
+/** 完了1件あたりの使用量（Issue #2411）。単位ごとに別に出し、混ぜない。 */
+export interface McUnitCost {
+  /** 期間内に完了した論理タスクの数。 */
+  completed: number;
+  /** 完了したタスクの再試行の合計。 */
+  retries: number;
+  /** 未完了のタスクの数（使用量は別枠）。 */
+  unfinished: number;
+  /** 完了したタスクのうち、どの単位の使用量も取れなかった件数。 */
+  missing: number;
+  units: {
+    unit: McUnitCostUnit;
+    /** 完了1件あたり。算出できないときは無く、`unavailable`に理由が入る。 */
+    perTask?: number | undefined;
+    countedTasks?: number | undefined;
+    /** 算出できない理由: 完了0件 / 欠測あり / 完了タスクにこの単位の使用量が1件も無い。 */
+    unavailable?: 'noCompleted' | 'missing' | 'unitAbsent' | undefined;
+    /** 未完了のタスクが使った分（完了1件あたりには入れない）。 */
+    unfinishedTotal: number;
+    /** この単位ではなく別の単位でだけ使用量があった完了タスクの数（除外）。 */
+    otherUnitTasks: number;
+  }[];
+}
+
 /** 作業単位の並べ替えの基準。どれも多い順（`recent`は新しい順）。 */
 export type McWorkUnitSort = 'cost' | 'tokens' | 'usage' | 'sessions' | 'period' | 'recent';
 
@@ -987,6 +1014,8 @@ export type McHostMessage =
       handoffs?: McHandoffListing | undefined;
       /** `workUnits`の応答（Issue #2177）。並べ替えはwebviewが行う。 */
       workUnits?: McWorkUnit[] | undefined;
+      /** `workUnits`の応答: 完了1件あたりの使用量（Issue #2411）。 */
+      unitCost?: McUnitCost | undefined;
       /** `workCalendar`の応答（Issue #2179）。 */
       calendar?: McWorkCalendar | undefined;
       /** `todos`・`todoSave`・`todoDone`・`todoDelete`の応答: 変更後の一覧（Issue #2180）。 */
