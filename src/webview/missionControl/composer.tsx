@@ -91,6 +91,11 @@ const composerRevision = (text: string, list: readonly ComposerAttachment[]): st
   `${text}\u0000${list.map((a) => a.id).join(',')}`;
 
 /** 貼り付けられた画像をデータURLにする。 */
+/** ブラウザ標準の取り消し（Ctrl+Zやメニューの「元に戻す」）による入力か。 */
+function isHistoryUndo(e: Event): boolean {
+  return e instanceof InputEvent && e.inputType === 'historyUndo';
+}
+
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -157,10 +162,11 @@ export function Composer(props: {
   /** 取り消しで戻す選択範囲。描画の後で入力欄へ当てる。 */
   const pendingRange = useRef<{ start: number; end: number } | undefined>(undefined);
   /**
-   * 定型文の取り消しで戻した文と選択範囲。VS Codeのwebviewは、Ctrl+Zのkeydownを止めても後から
-   * 標準の取り消し（`historyUndo`の入力）を走らせ、選択範囲を崩すので、それが届いたら戻し直す。
+   * Ctrl+Zで定型文を取り消したときに戻した文と選択範囲。VS Codeのwebviewは、Ctrl+Zのkeydownを
+   * 止めても後から標準の取り消し（`historyUndo`の入力）を走らせ、選択範囲を崩すので、それが
+   * 届いたら入れ直す。次の入力・keydown（IMEの変換中を除く）・blur・クリックで捨てる。
    */
-  const undoneTemplate = useRef<{ text: string; start: number; end: number } | undefined>(
+  const pendingUndoRestore = useRef<{ text: string; start: number; end: number } | undefined>(
     undefined,
   );
   /** スラッシュコマンドの一覧。会話ごとに1回だけ取り寄せる。 */
@@ -319,11 +325,7 @@ export function Composer(props: {
     setText(lastInsert.before);
     setLastInsert(undefined);
     pendingRange.current = { start: lastInsert.start, end: lastInsert.end };
-    undoneTemplate.current = {
-      text: lastInsert.before,
-      start: lastInsert.start,
-      end: lastInsert.end,
-    };
+    setCompletion(undefined);
     return true;
   };
   const canUndoTemplate = lastInsert !== undefined && lastInsert.after === text;
@@ -612,12 +614,15 @@ export function Composer(props: {
       return;
     }
     // 次のキー操作が来たら、定型文の取り消しの後始末は済んだものとする
-    undoneTemplate.current = undefined;
+    pendingUndoRestore.current = undefined;
     // 定型文の挿入は状態経由で入るので、ブラウザの取り消し履歴に載らない。Ctrl+Zで1回の
     // 編集として戻す（挿入後に変えていれば標準の取り消しに任せる）
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && canUndoTemplate) {
       e.preventDefault();
-      undoTemplate();
+      const before = lastInsert;
+      if (undoTemplate() && before !== undefined) {
+        pendingUndoRestore.current = { text: before.before, start: before.start, end: before.end };
+      }
       return;
     }
     if (completion !== undefined) {
@@ -701,12 +706,9 @@ export function Composer(props: {
               completion === undefined ? undefined : `${listId}-${String(completion.index)}`
             }
             onInput={(e) => {
-              const undone = undoneTemplate.current;
-              undoneTemplate.current = undefined;
-              if (
-                undone !== undefined &&
-                (e as unknown as InputEvent).inputType === 'historyUndo'
-              ) {
+              const undone = pendingUndoRestore.current;
+              pendingUndoRestore.current = undefined;
+              if (undone !== undefined && isHistoryUndo(e)) {
                 e.currentTarget.value = undone.text;
                 e.currentTarget.setSelectionRange(undone.start, undone.end);
                 setText(undone.text);
@@ -724,7 +726,13 @@ export function Composer(props: {
             }}
             onClick={(e) => updateCompletion(e.currentTarget.value, e.currentTarget.selectionStart)}
             onPaste={onPaste}
-            onBlur={() => setCompletion(undefined)}
+            onPointerDown={() => {
+              pendingUndoRestore.current = undefined;
+            }}
+            onBlur={() => {
+              pendingUndoRestore.current = undefined;
+              setCompletion(undefined);
+            }}
           />
           {completion === undefined ? null : (
             <ul

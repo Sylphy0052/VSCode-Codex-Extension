@@ -2245,12 +2245,14 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(buttonByText(doc, '挿入を取り消す')).toBeUndefined();
     });
 
-    it('Ctrl+Zで取り消した後に標準の取り消しが走っても、文と選択範囲を戻し直す', async () => {
-      const { window, input, dialog, posted, deliver } = await open();
-      buttonByText(dialog, '挿入').click();
+    type Opened = Awaited<ReturnType<typeof open>>;
+    /** 開いて1件目を挿入し、照合の応答まで返す。 */
+    const openAndInsert = async () => {
+      const ctx = await open();
+      buttonByText(ctx.dialog, '挿入').click();
       await tick();
-      const check = posted.filter((m) => m.type === 'templates').at(-1);
-      deliver({
+      const check = ctx.posted.filter((m) => m.type === 'templates').at(-1);
+      ctx.deliver({
         type: 'reply',
         seq: check?.seq,
         ok: true,
@@ -2258,28 +2260,80 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         templateRepo: '/w/app',
       });
       await tick();
-      expect(input.value).toBe('ab/clear\n次の行ef');
-      input.dispatchEvent(
-        new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }),
+      expect(ctx.input.value).toBe('ab/clear\n次の行ef');
+      return ctx;
+    };
+    const ctrlZ = (ctx: Opened): void => {
+      ctx.input.dispatchEvent(
+        new ctx.window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }),
       );
+    };
+    /** VS Codeのwebviewが後から走らせる標準の取り消し。文を`value`にし、選択範囲を先頭へ崩す。 */
+    const nativeUndo = (ctx: Opened, value: string): void => {
+      ctx.input.value = value;
+      ctx.input.setSelectionRange(0, 0);
+      ctx.input.dispatchEvent(
+        new ctx.window.InputEvent('input', { inputType: 'historyUndo', bubbles: true }),
+      );
+    };
+    const selection = (input: HTMLTextAreaElement) => [input.selectionStart, input.selectionEnd];
+
+    it('Ctrl+Zで取り消した後に標準の取り消しが走っても、文と選択範囲を戻し直す', async () => {
+      const ctx = await openAndInsert();
+      const { window, input, posted } = ctx;
+      ctrlZ(ctx);
       await tick();
       expect(input.value).toBe('abcdef');
-      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 4]);
-      // VS Codeのwebviewが後から走らせる標準の取り消し（選択範囲を崩す）
-      input.setSelectionRange(0, 0);
-      input.dispatchEvent(
-        new window.InputEvent('input', { inputType: 'historyUndo', bubbles: true }),
-      );
+      expect(selection(input)).toEqual([2, 4]);
+      nativeUndo(ctx, 'abcdef');
       await tick();
       expect(input.value).toBe('abcdef');
-      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 4]);
-      // その後の通常の入力はそのまま受ける
+      expect(selection(input)).toEqual([2, 4]);
+      // その後の通常の入力・標準の取り消しはそのまま受ける
       input.value = 'abcdefg';
       input.dispatchEvent(
         new window.InputEvent('input', { inputType: 'insertText', bubbles: true }),
       );
       await tick();
       expect(input.value).toBe('abcdefg');
+      nativeUndo(ctx, 'abcdef');
+      await tick();
+      expect(input.value).toBe('abcdef');
+      expect(selection(input)).toEqual([0, 0]);
+      expect(posted.some((m) => m.action === 'send')).toBe(false);
+    });
+
+    it('ボタンで取り消した後や、別のキーを押した後の標準の取り消しは奪わない', async () => {
+      const button = await openAndInsert();
+      buttonByText(button.doc, '挿入を取り消す').click();
+      await tick();
+      expect(button.input.value).toBe('abcdef');
+      nativeUndo(button, 'abc');
+      await tick();
+      expect(button.input.value).toBe('abc');
+
+      const key = await openAndInsert();
+      ctrlZ(key);
+      await tick();
+      key.input.dispatchEvent(
+        new key.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      );
+      nativeUndo(key, 'abc');
+      await tick();
+      expect(key.input.value).toBe('abc');
+    });
+
+    it('挿入の後で指示欄を変えていたら、Ctrl+Zは標準の取り消しに任せる', async () => {
+      const ctx = await openAndInsert();
+      ctx.input.value = 'ab/clear\n次の行efX';
+      ctx.input.dispatchEvent(
+        new ctx.window.InputEvent('input', { inputType: 'insertText', bubbles: true }),
+      );
+      await tick();
+      ctrlZ(ctx);
+      nativeUndo(ctx, 'ab/clear\n次の行ef');
+      await tick();
+      expect(ctx.input.value).toBe('ab/clear\n次の行ef');
     });
 
     it('一覧を読んだ後に保存し直されていたら挿入しない', async () => {
