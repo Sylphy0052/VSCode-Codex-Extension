@@ -24,6 +24,8 @@ import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
 import { ConversationControls } from './conversationControls';
 import { McHeader, PrefsDialog, SaveFilterDialog, UsageDialog } from './globalPanels';
+import { buildHeaderSummary } from './headerSummary';
+import { HeaderSummaryBar } from './headerSummaryBar';
 import { UsageHistoryDialog } from './usageHistory';
 import { WorkUnitsDialog } from './workUnits';
 import { WorkCalendarDialog } from './workCalendar';
@@ -969,6 +971,16 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     />
   );
   const orderedRuns = useMemo(() => orderRuns(runsSnap?.runs ?? []), [runsSnap]);
+  const headerSummary = useMemo(
+    () =>
+      buildHeaderSummary({
+        sessions: snapshot?.sessions ?? [],
+        pending: snapshot?.pending ?? [],
+        runs: runsSnap?.runs,
+        repos,
+      }),
+    [snapshot, runsSnap, repos],
+  );
   const runIds = orderedRuns.map((r) => r.runId);
   const effectiveRun = orderedRuns.find((r) => r.runId === selectedRun) ?? orderedRuns[0];
   const runAction = (op: McRunOp): void => {
@@ -1100,6 +1112,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       loadApprovals(item);
     }
     setSelected(pendingRowId(item));
+    focusPane('detail');
+  };
+  /** ヘッダーの要約から会話へ移る（Issue #2518）。絞り込みで隠れているときは絞り込みを外す。 */
+  const selectSessionFromSummary = (session: McSession): void => {
+    if (!sessions.includes(session)) {
+      setFilter((prev) => ({
+        ...prev,
+        query: '',
+        activity: undefined,
+        repoKey: session.repoKey === prev.repoKey ? prev.repoKey : undefined,
+      }));
+    }
+    setTab('sessions');
+    setSelected(sessionRowId(session));
     focusPane('detail');
   };
   /** repo一覧の`j` / `k`。「すべて」→各repoの順に選ぶ。 */
@@ -1844,6 +1870,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         onUsage={() => setUsageOpen((open) => !open)}
         onPrefs={() => setPrefsOpen(true)}
         onSaveFilter={() => setSaveFilterOpen(true)}
+        summary={
+          <HeaderSummaryBar
+            summary={headerSummary}
+            onPending={(item) => {
+              setTab('sessions');
+              selectPending(item);
+            }}
+            onRun={(runId) => {
+              setSelectedRun(runId);
+              setTab('runs');
+            }}
+            onSession={selectSessionFromSummary}
+          />
+        }
       />
       <Rail
         pendingOnlyCount={filteredPendingOnly.length}
