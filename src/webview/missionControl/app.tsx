@@ -2220,6 +2220,15 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 now={now}
                 bridge={bridge}
                 onToast={setToast}
+                onOpened={(item) =>
+                  // 開き直した会話が一覧に現れたら選ぶ（Issue #2518）
+                  setHistoryFocus({
+                    provider: item.provider,
+                    threadId: item.threadId,
+                    query: '',
+                    at: Date.now(),
+                  })
+                }
               />
             ) : (
               <p class="empty">項目を選ぶと詳細が出ます（j / kで移動）。</p>
@@ -2295,10 +2304,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             setLaunchOpen(false);
             setLaunchTodo(undefined);
           }}
-          onLaunched={(message) => {
+          onLaunched={(message, launched) => {
             setLaunchOpen(false);
             setLaunchTodo(undefined);
             setToast(message);
+            // 起動した会話が一覧に現れたら選ぶ（Issue #2518。ブラウザーではタブが開かないため）
+            if (launched !== undefined) setHistoryFocus({ ...launched, query: '', at: Date.now() });
           }}
         />
       ) : null}
@@ -3075,7 +3086,7 @@ function LaunchDialog(props: {
    */
   todo?: McTodo | undefined;
   onClose: () => void;
-  onLaunched: (message: string) => void;
+  onLaunched: (message: string, launched?: { provider: McProvider; threadId: string }) => void;
 }): JSX.Element {
   const { bridge, todo } = props;
   const [repos, setRepos] = useState<Loadable<McLaunchRepo[]>>({ status: 'loading' });
@@ -3233,6 +3244,7 @@ function LaunchDialog(props: {
         worktree
           ? `${name}をworktreeで起動しました（${result.cwd ?? ''}）`
           : `${name}を起動しました`,
+        result.threadId ? { provider, threadId: result.threadId } : undefined,
       );
     });
   };
