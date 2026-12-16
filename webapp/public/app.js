@@ -25,9 +25,22 @@ function element(tag, text, className) {
 
 const linked = location.hostname.endsWith('.localhost');
 const encode = (value) => new TextEncoder().encode(value);
+
+class StaleTabError extends Error {}
+
+async function fetchWithStaleTabCheck(path, options) {
+  const response = await fetch(path, options);
+  if (linked && response.status === 403) {
+    const data = await response.json();
+    if (data.reopen) throw new StaleTabError(data.error);
+    throw new Error('Access denied');
+  }
+  return response;
+}
+
 let session;
 async function connect() {
-  const response = await fetch('/api/connect', {
+  const response = await fetchWithStaleTabCheck('/api/connect', {
     method: 'POST',
     headers: { 'X-Mission-Control': '1' },
     redirect: 'error',
@@ -60,7 +73,7 @@ async function sign(text) {
 }
 async function owner() {
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const response = await fetch('/health?nonce=' + nonce, {
+  const response = await fetchWithStaleTabCheck('/health?nonce=' + nonce, {
     redirect: 'error',
     headers: { 'X-Mission-Client': session.client },
     signal: AbortSignal.timeout(3000),
@@ -85,7 +98,7 @@ async function apiRequest(path, payload, retry = true) {
       headers.Authorization = 'MC ' + nonce + '.' + signature;
     }
     if (path === '/api/sessions' && tag) headers['If-None-Match'] = tag;
-    const response = await fetch(path, {
+    const response = await fetchWithStaleTabCheck(path, {
       headers,
       method,
       body,
@@ -102,8 +115,10 @@ async function apiRequest(path, payload, retry = true) {
     const value = await response.json();
     if (path === '/api/sessions') tag = response.headers.get('etag');
     return value;
-  } catch {
+  } catch (error) {
+    if (error instanceof StaleTabError) return { error: error.message, reopen: true };
     return {
+      unreachable: linked && !payload,
       error: payload
         ? '操作結果を確認できません。再送前に拡張で確認してください。'
         : '拡張との接続を確認しています。',
@@ -149,13 +164,37 @@ function outputTime(row) {
     : time.getMonth() + 1 + '/' + time.getDate() + ' ' + clock.format(time);
 }
 
+function showDisconnectedDrafts() {
+  const detail = $('detail');
+  // 再試行のたびに作り直すと、コピー中の選択範囲が消える。
+  if (detail.querySelector('details')) return;
+  const recovery = element('details');
+  recovery.append(
+    element('summary', '下書きを確認する'),
+    element(
+      'p',
+      'このタブを閉じる前に、必要な文章をコピーしてください。送信中だった場合は、再送前に拡張で結果を確認してください。',
+    ),
+  );
+  for (const [id, { recipient, text }] of drafts) {
+    const label = element('label', recipient);
+    label.dataset.id = id;
+    const field = element('textarea');
+    field.readOnly = true;
+    field.value = text;
+    label.append(field);
+    recovery.append(label);
+  }
+  detail.replaceChildren(recovery);
+}
+
 function select(row, focus = false) {
   const previous = selected;
   selected = row;
   const changed = previous?.id !== row?.id || previous?.handoffKept !== row?.handoffKept;
   if (changed) {
     $('more').open = false;
-    $('message').value = drafts.get(row?.id) ?? '';
+    $('message').value = drafts.get(row?.id)?.text ?? '';
     $('response').hidden = $('feedback').hidden = true;
     $('response').replaceChildren();
     if ($('confirm').open) $('confirm').close('cancel');
@@ -169,6 +208,7 @@ function select(row, focus = false) {
   if (!row) {
     $('access').textContent = '';
     $('tools').hidden = true;
+    if (current.error && drafts.size) return showDisconnectedDrafts();
     $('detail').replaceChildren(
       element('p', '一覧から会話を選ぶと、状態や直近の出力を確認できます。', 'empty'),
     );
@@ -383,8 +423,14 @@ async function run(kind, data = {}) {
   feedback.textContent = '処理中…';
   try {
     const result = await apiRequest('/api/control', { id: row.id, action: kind, ...data });
-    if (result.ok && kind === 'send' && drafts.get(row.id) === data.text) {
+    if (result.ok && kind === 'send' && drafts.get(row.id)?.text === data.text) {
       drafts.delete(row.id);
+      if (current.error) {
+        for (const label of $('detail').querySelectorAll('label[data-id]')) {
+          if (label.dataset.id === row.id) label.remove();
+        }
+        if (!drafts.size) select(undefined);
+      }
       if (selected?.id === row.id) $('message').value = '';
     }
     if (selected?.id !== row.id || selected.handoffKept !== row.handoffKept) return;
@@ -573,19 +619,31 @@ async function refreshNotes(force = false) {
   );
 }
 
+let timer;
+let failures = 0;
+const failuresBeforeSlowRetry = 4; // 配信担当が交代する約10秒間は通常の間隔で再試行する。
 async function refresh(force = false) {
-  if (syncing || document.hidden) return;
+  if (syncing || document.hidden || current.reopen) return;
+  globalThis.clearTimeout(timer);
   syncing = true;
   if (force) $('reload').disabled = true;
   try {
     const data = await apiRequest('/api/sessions');
+    failures = data?.unreachable ? failures + 1 : 0;
+    if (failures >= failuresBeforeSlowRetry) {
+      data.error +=
+        ' ポートを変更した場合は、VS CodeのMission Controlで地球儀ボタンを押してWebUIを開き直してください。';
+    }
     $('sync').textContent = data?.error
-      ? '更新停止'
+      ? data.reopen
+        ? '更新停止'
+        : '再接続中'
       : '最終確認 ' + new Date().toLocaleTimeString('ja-JP');
     if (data === null) {
       if (force) refreshNotes(true);
       return;
     }
+    if (data.reopen) $('reload').hidden = true;
     if (data.error) tag = null;
     current = { rows: [], projects: {}, integrations: {}, ...data };
     current.rows.sort((a, b) => priority(a) - priority(b) || (b.changed ?? 0) - (a.changed ?? 0));
@@ -629,6 +687,10 @@ async function refresh(force = false) {
   } finally {
     syncing = false;
     $('reload').disabled = false;
+    if (!document.hidden && !current.reopen) {
+      const delay = failures >= failuresBeforeSlowRetry ? 30000 : 5000;
+      timer = globalThis.setTimeout(() => refresh(), delay);
+    }
   }
 }
 for (const button of buttons)
@@ -644,7 +706,10 @@ project.onchange = () => {
 };
 $('reload').onclick = () => refresh(true);
 $('message').oninput = () => {
-  if (selected) drafts.set(selected.id, $('message').value);
+  if (!selected) return;
+  const text = $('message').value;
+  if (text.trim()) drafts.set(selected.id, { text, recipient: $('recipient').textContent });
+  else drafts.delete(selected.id);
 };
 $('compose').onsubmit = (event) => {
   event.preventDefault();
@@ -683,13 +748,8 @@ $('theme').onclick = () =>
     'theme',
     document.documentElement.classList.toggle('light') ? 'light' : 'dark',
   );
-let timer;
-function schedule() {
-  clearInterval(timer);
-  if (!document.hidden) {
-    refresh();
-    timer = setInterval(() => refresh(), 5000);
-  }
-}
-document.addEventListener('visibilitychange', schedule);
-schedule();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) globalThis.clearTimeout(timer);
+  else refresh();
+});
+refresh();

@@ -74,19 +74,31 @@ export function makeServer({ port, storage, control, key }, listener = createLis
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    const json = (data, status = 200) => {
+      const value = JSON.stringify(data);
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(value);
+    };
     if (
       (req.headers.host !== host && req.headers.host !== loopback) ||
       !req.url.startsWith('/') ||
       (req.headers.origin && req.headers.origin !== origin) ||
       ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])
     ) {
+      // 旧版のタブも一覧取得のエラー本文を表示できる。新しい接続先は返さない。
+      if (
+        key &&
+        req.headers.host !== host &&
+        /^mc-[a-f0-9]{32}\.localhost(:\d+)?$/.test(req.headers.host)
+      ) {
+        const error = 'VS CodeのMission Controlで地球儀ボタンを押してWebUIを開き直してください。';
+        if (req.url === '/') {
+          return res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end(error);
+        }
+        return json({ error, reopen: true }, 403);
+      }
       return res.writeHead(403).end();
     }
-    const json = (data, status = 200) => {
-      const value = JSON.stringify(data);
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(value);
-    };
     try {
       const url = new URL(origin + req.url);
       const internal = key && req.headers.host === loopback;
