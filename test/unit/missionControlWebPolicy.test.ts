@@ -39,6 +39,7 @@ describe('checkWebMessage', () => {
       request: { op: 'open', snapshot: 's', index: 0 },
     },
     { type: 'previews', seq: 2, conversationKey: 'k', expectedRevision: 0 },
+    { type: 'previews', seq: 2, conversationKey: 'k', expectedRevision: 0, request: [] },
     { type: 'unknownType', seq: 2 },
     { type: 'toString', seq: 2 },
   ])('拒否して共通の応答を返す: $type $op', (message) => {

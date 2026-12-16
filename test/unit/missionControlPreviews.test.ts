@@ -113,6 +113,59 @@ describe('MissionControlPreviews', () => {
     expect(opened).toEqual([]);
   });
 
+  it('確認ダイアログを待つ間にサーバーが止まったら開かない', async () => {
+    const live = new Set([3000]);
+    const opened: string[] = [];
+    const previews = new MissionControlPreviews({
+      hostEnvironmentId: 'wsl',
+      probe: (port) => Promise.resolve(live.has(port)),
+      confirm: () => {
+        live.delete(3000);
+        return Promise.resolve(true);
+      },
+      open: (uri) => {
+        opened.push(uri);
+        return Promise.resolve();
+      },
+    });
+    const output = 'http://localhost:3000/';
+    const view = await list(previews, output);
+    const result = await previews.run(
+      { target, output },
+      { op: 'open', snapshot: view.snapshot, index: 0 },
+    );
+    expect(result).toMatchObject({ kind: 'unavailable', stale: true });
+    expect(opened).toEqual([]);
+  });
+
+  it('確認ダイアログを待つ間に画面が切り替わったら開かない', async () => {
+    const { previews, opened } = setup(new Set([3000]));
+    const output = 'http://localhost:3000/';
+    const view = await list(previews, output);
+    const result = await previews.run(
+      { target, output },
+      { op: 'open', snapshot: view.snapshot, index: 0 },
+      undefined,
+      () => false,
+    );
+    expect(result).toMatchObject({ kind: 'unavailable', stale: true });
+    expect(opened).toEqual([]);
+  });
+
+  it('開く処理の失敗は呼び出し元へ伝える', async () => {
+    const previews = new MissionControlPreviews({
+      hostEnvironmentId: 'wsl',
+      probe: () => Promise.resolve(true),
+      confirm: () => Promise.resolve(true),
+      open: () => Promise.reject(new Error('開けません')),
+    });
+    const output = 'http://localhost:3000/';
+    const view = await list(previews, output);
+    await expect(
+      previews.run({ target, output }, { op: 'open', snapshot: view.snapshot, index: 0 }),
+    ).rejects.toThrow('開けません');
+  });
+
   it('確認が例外で終わっても応答なしとして扱う', async () => {
     const previews = new MissionControlPreviews({
       hostEnvironmentId: 'wsl',

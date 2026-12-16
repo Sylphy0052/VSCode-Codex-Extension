@@ -64,6 +64,8 @@ export class MissionControlPreviews {
     request: unknown,
     /** 会話を選べないときの理由。無ければ接続を促す文言を使う。 */
     unavailableReason?: () => string | undefined,
+    /** 確認ダイアログを待つ間に画面が閉じた・切り替わったら偽。偽なら開かない。 */
+    isCurrent: () => boolean = () => true,
   ): Promise<PreviewResult> {
     if (!selection || !request || typeof request !== 'object' || !('op' in request))
       throw new Error(
@@ -83,7 +85,7 @@ export class MissionControlPreviews {
       const uri = last?.uris[request.index];
       if (!last || uri === undefined || last.id !== request.snapshot)
         return { kind: 'unavailable', reason: STALE_LIST_REASON, stale: true };
-      return this.open(scope, selection, uri);
+      return this.open(scope, selection, uri, isCurrent);
     }
     throw new Error('プレビューの要求を解釈できません。');
   }
@@ -119,6 +121,11 @@ export class MissionControlPreviews {
     };
   }
 
+  private async verifiedEntry(scope: PreviewScope, uri: string) {
+    await this.probeAll(scope);
+    return this.listFor(scope).entries.find((e) => e.uri === uri);
+  }
+
   private async probeAll(scope: PreviewScope): Promise<void> {
     const targets = this.registry.probeTargets(scope);
     const results = await Promise.all(
@@ -131,6 +138,7 @@ export class MissionControlPreviews {
     scope: PreviewScope,
     selection: PreviewSelection,
     uri: string,
+    isCurrent: () => boolean,
   ): Promise<PreviewResult> {
     if (scope.environmentId !== this.deps.hostEnvironmentId)
       return {
@@ -140,12 +148,21 @@ export class MissionControlPreviews {
       };
     // 開く直前に確かめ直す。一覧を出した後に持ち主が替わった・止まった場合は開かない
     this.registry.register(scope, selection.output);
-    await this.probeAll(scope);
-    const entry = this.listFor(scope).entries.find((e) => e.uri === uri);
+    const entry = await this.verifiedEntry(scope, uri);
     if (!entry?.verified)
       return { kind: 'unavailable', reason: entry?.reason ?? STALE_LIST_REASON, stale: true };
     if (!(await this.deps.confirm(uri, entry.port, scope.environmentId)))
       return { kind: 'unavailable', reason: '開くのを取りやめました。', stale: false };
+    // 確認ダイアログに待ち時間の上限は無い。待つ間に画面が切り替わった・サーバーが止まった場合も開かない
+    if (!isCurrent())
+      return {
+        kind: 'unavailable',
+        reason: '確認の間に画面が切り替わったため開きませんでした。',
+        stale: true,
+      };
+    const again = await this.verifiedEntry(scope, uri);
+    if (!again?.verified)
+      return { kind: 'unavailable', reason: again?.reason ?? STALE_LIST_REASON, stale: true };
     await this.deps.open(uri);
     return { kind: 'opened', uri };
   }

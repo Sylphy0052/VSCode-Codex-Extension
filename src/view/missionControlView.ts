@@ -370,6 +370,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     // タブ名の件数は非表示の間も合わせる（タブ自体は見えている）
     panel.title = missionControlTitle(snapshot.pending.length);
     this.windowId = snapshot.windowId;
+    // 終了した会話のプレビュー台帳を、次の一覧要求を待たずに消す
+    this.previews.retain(this.conversations.liveTargets());
     this.host?.observe?.(snapshot, panel.active && vscode.window.state.focused);
     this.dirty = !panel.visible;
     if (this.dirty) {
@@ -1082,8 +1084,9 @@ export class MissionControlViewManager implements vscode.Disposable {
       selected.target.windowId === this.windowId
         ? { target: selected.target, output: selected.output }
         : undefined;
+    const isCurrent = () => this.panel === panel && epoch === this.historyEpoch;
     const reply = (result: Record<string, unknown>) => {
-      if (this.panel === panel && epoch === this.historyEpoch) this.postReply(seq, result);
+      if (isCurrent()) this.postReply(seq, result);
     };
     const unavailableReason = () =>
       panel?.visible !== true
@@ -1093,7 +1096,7 @@ export class MissionControlViewManager implements vscode.Disposable {
           : selected && selected.revision !== expectedRevision
             ? '会話が更新されました。一覧を更新してから選び直してください。'
             : undefined;
-    void this.previews.run(selection, message.request, unavailableReason).then(
+    void this.previews.run(selection, message.request, unavailableReason, isCurrent).then(
       (portPreview) => reply({ ok: true, portPreview }),
       (error: unknown) =>
         reply({

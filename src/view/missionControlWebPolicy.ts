@@ -116,10 +116,13 @@ function isAllowed(m: Record<string, unknown>): boolean {
       // 停止は拡張ホストがVS Codeに確認を出すので、ブラウザーからは受けない
       return m.op === 'retry';
     case 'previews':
-      // 開く操作はVS Codeに確認を出し、VS Code側でURLを開くので、ブラウザーからは一覧だけ受ける
+      // 開く操作はVS Codeに確認を出し、VS Code側でURLを開くので、ブラウザーからは一覧だけ受ける。
+      // 一覧はループバックへの接続確認を伴い、ポートの開閉がブラウザーに見える。対象は会話の出力に
+      // 出たポート（会話の中身はブラウザーから読める）に限り、接続して即切るだけなので受け入れる
       return (
         typeof m.request === 'object' &&
         m.request !== null &&
+        !Array.isArray(m.request) &&
         (m.request as Record<string, unknown>).op === 'list'
       );
     case 'control':
