@@ -378,6 +378,7 @@ import { unitCost, unitCostTasks, usageByIssue } from './view/unitCost';
 import { buildWorkCalendar } from './view/workCalendar';
 import { TodoStore } from './view/missionControlTodos';
 import { TemplateStore } from './view/missionControlTemplates';
+import { handoffReferenceDraft, ReferenceStore } from './view/missionControlReferences';
 import { openSessionWithDraft } from './view/missionControlLaunch';
 import {
   setWorkHistoryHandoffSink,
@@ -3226,6 +3227,28 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         },
         todos: new TodoStore(context.globalState),
         templates: new TemplateStore(context.globalState),
+        references: new ReferenceStore(context.globalState),
+        handoffReference: async (name) => {
+          // 台帳に載っているファイルだけを読む（webviewの名前でパスを組ませない。Issue #2416）
+          const file = handoffLedger.pathOf(name);
+          const entry = handoffLedger.list().find((e) => e.name === name);
+          if (file === undefined || entry === undefined) {
+            return 'handoffが見つかりません。台帳を開き直してください';
+          }
+          try {
+            const handle = await fsPromises.open(file, 'r');
+            try {
+              // 参照資料の本文の上限（2万字）に足りる分だけ読む
+              const buffer = Buffer.alloc(128 * 1024);
+              const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+              return handoffReferenceDraft(entry, buffer.subarray(0, bytesRead).toString('utf8'));
+            } finally {
+              await handle.close();
+            }
+          } catch (e: unknown) {
+            return `handoffを読めませんでした: ${String(e)}`;
+          }
+        },
         workCalendar: async (year, month) => {
           // 費用・トークンの差し引きのため、その月より前の記録も読む（workUnitsと同じ）
           const records = await readWorkHistory(context.globalStorageUri.fsPath, {

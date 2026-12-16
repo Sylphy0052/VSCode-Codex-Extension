@@ -9,6 +9,7 @@ import {
   type SessionControlTarget,
 } from './sessionControlMessage';
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
+import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedReferences';
 
 /** ブラウザーの1タブ分のMission Control（Issue #2517）。webappの受信ストリームが閉じたら`close`。 */
 export interface WebMissionControlView {
@@ -95,6 +96,10 @@ export function registerMissionControlWeb(
     const action = parseAction({ ...data, limit: 20, before: undefined });
     if (!target || !action || (action.kind === 'send' && !action.text.trim())) return denied;
     if (action.kind === 'changeSetting' && action.change.setting === 'approvalLevel') return denied;
+    // 参照資料の引用は共有先・期限をここで照合できないので送らない（Issue #2416）
+    if ('text' in action && typeof action.text === 'string' && hasCitationMarker(action.text)) {
+      return { ok: false, error: CITATION_ELSEWHERE_ERROR };
+    }
     if (target.handoffKept && action.kind !== 'open' && action.kind !== 'recentTurns') {
       return { ok: false, error: '引き継ぎ先の会話を選び直してください。' };
     }

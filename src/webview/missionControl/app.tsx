@@ -100,7 +100,7 @@ import {
   type McKeyCommand,
   type McSessionOp,
 } from './keys';
-import { Composer, type ComposerKeysRef } from './composer';
+import { Composer, type ComposerKeysRef, type ComposerSendFailure } from './composer';
 import { CommandPalette, type McPaletteEntry } from './palette';
 import { SessionSettingsPanel } from './sessionSettings';
 import { SessionOpDialog, type McSessionOpDialog } from './sessionOps';
@@ -108,6 +108,7 @@ import { MC_EXTENSION_COMMANDS } from './extensionCommands';
 import { Conversation, type ConversationKeysRef, type TurnLogState } from './conversation';
 import { BROWSER_UNAVAILABLE_REASON, isBrowserHiddenCommand } from './browserLimits';
 import { HandoffLedgerDialog } from './ledger';
+import { ReferencesDialog, type ReferenceDraft } from './references';
 import { hasOlderTurns, logFromPage, mergeTurnPage, TURN_PAGE_SIZE, type TurnLog } from './turnLog';
 import type {
   McActivity,
@@ -383,6 +384,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [historyQuery, setHistoryQuery] = useState<string | undefined>(undefined);
   // handoff台帳（Issue #2178）。`session`は開いたときのセッションの絞り込み
   const [ledger, setLedger] = useState<{ session?: string | undefined } | undefined>(undefined);
+  /** handoff台帳から取り込んだ参照資料の下書き（Issue #2416）。開いている間だけ持つ。 */
+  const [referenceDraft, setReferenceDraft] = useState<ReferenceDraft | undefined>(undefined);
   // 履歴から開き直したセッション。一覧に現れたら選び、会話内検索へ検索語を入れる
   const [historyFocus, setHistoryFocus] = useState<
     { provider: McProvider; threadId: string; query: string; at: number } | undefined
@@ -840,7 +843,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     session: McSession,
     text: string,
     attachments: readonly McAttachment[],
-  ): Promise<string | undefined> => {
+  ): Promise<ComposerSendFailure | undefined> => {
     // 画像があるときは別の種別で送る（古い版のウィンドウが画像を落として送らないように。Issue #2158）
     const result = await bridge.request(
       session,
@@ -849,7 +852,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         : { action: 'sendWithAttachments', text, attachments: [...attachments] },
     );
     if (!result.ok) {
-      return result.error ?? '指示を送れませんでした';
+      const error = result.error ?? '指示を送れませんでした';
+      // 送信前の照合で使えない引用を外したとき（Issue #2416）は、外した下書きも返す
+      return result.citationDraft === undefined ? error : { error, draft: result.citationDraft };
     }
     setToast(
       attachments.length === 0
@@ -1655,7 +1660,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     issuesOpen,
     opDialogOpen: opDialog !== undefined,
     globalDialogOpen:
-      prefsOpen || configSyncOpen || saveFilterOpen || workUnitsOpen || calendarOpen || todosOpen,
+      prefsOpen ||
+      configSyncOpen ||
+      saveFilterOpen ||
+      workUnitsOpen ||
+      calendarOpen ||
+      todosOpen ||
+      referenceDraft !== undefined,
     paletteOpen: palette !== undefined,
     tab,
     dispatch,
@@ -1671,7 +1682,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     issuesOpen,
     opDialogOpen: opDialog !== undefined,
     globalDialogOpen:
-      prefsOpen || configSyncOpen || saveFilterOpen || workUnitsOpen || calendarOpen || todosOpen,
+      prefsOpen ||
+      configSyncOpen ||
+      saveFilterOpen ||
+      workUnitsOpen ||
+      calendarOpen ||
+      todosOpen ||
+      referenceDraft !== undefined,
     paletteOpen: palette !== undefined,
     tab,
     dispatch,
@@ -1732,6 +1749,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           setWorkUnitsOpen(false);
           setCalendarOpen(false);
           setTodosOpen(false);
+          setReferenceDraft(undefined);
           setLaunchTodo(undefined);
           setPalette(undefined);
         } else if (resolved?.command.kind === 'escape' && event.target instanceof HTMLElement) {
@@ -2457,6 +2475,25 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             setLedger(undefined);
             openHistory(sessionId);
           }}
+          onSaveReference={(draft) => {
+            setLedger(undefined);
+            setReferenceDraft({
+              title: draft.title,
+              body: draft.body,
+              sourceLabel: draft.sourceLabel,
+              sourceKind: 'handoff',
+              allowed: [],
+              lifetimeDays: 7,
+            });
+          }}
+        />
+      ) : null}
+      {referenceDraft !== undefined ? (
+        <ReferencesDialog
+          bridge={bridge}
+          session={undefined}
+          initialDraft={referenceDraft}
+          onClose={() => setReferenceDraft(undefined)}
         />
       ) : null}
       {opDialog !== undefined ? (
@@ -3083,7 +3120,10 @@ function SessionDetail(props: {
   conversation: JSX.Element;
   onSelectPending: (item: McPendingItem) => void;
   onSessionAction: (session: McSession, action: McControlAction, done: string) => void;
-  onSend: (text: string, attachments: readonly McAttachment[]) => Promise<string | undefined>;
+  onSend: (
+    text: string,
+    attachments: readonly McAttachment[],
+  ) => Promise<ComposerSendFailure | undefined>;
   composerKeys: ComposerKeysRef;
   marked: boolean;
   onLifecycle: (op: McLifecycleOp) => void;

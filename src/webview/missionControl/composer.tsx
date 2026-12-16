@@ -27,6 +27,7 @@ import type {
   McSlashCommand,
 } from './protocol';
 import { TemplatesDialog } from './templates';
+import { ReferencesDialog } from './references';
 
 /**
  * 指示欄（Composer。Issue #2137の4・#2158）。
@@ -55,13 +56,21 @@ const FILE_QUERY_DEBOUNCE_MS = 150;
 /** 送信キューを開いている間に読み直す間隔。 */
 const QUEUE_POLL_MS = 2_000;
 
-/** 定型文の画面を開いた時点の指示欄。 */
+/** 定型文・参照資料の画面を開いた時点の指示欄。 */
 interface TemplateRange {
+  /** 開いた画面（定型文か参照資料か。Issue #2416）。 */
+  kind: 'template' | 'reference';
   sessionKey: string;
   text: string;
   start: number;
   end: number;
 }
+
+/**
+ * 送信の失敗。送信前の照合で使えない引用を外したとき（Issue #2416）は、外した下書きも返し、
+ * 指示欄をそれに置き換える（送ってはいない）。
+ */
+export type ComposerSendFailure = string | { error: string; draft: string };
 
 /** 直前の定型文の挿入。挿入後に指示欄を変えていなければ、挿入前へ戻せる（Issue #2415）。 */
 interface TemplateInsert {
@@ -116,7 +125,10 @@ export function Composer(props: {
   session: McSession;
   bridge: Bridge;
   keysRef: ComposerKeysRef;
-  onSend: (text: string, attachments: readonly McAttachment[]) => Promise<string | undefined>;
+  onSend: (
+    text: string,
+    attachments: readonly McAttachment[],
+  ) => Promise<ComposerSendFailure | undefined>;
   onToast: (message: string) => void;
 }): JSX.Element {
   const { session, bridge } = props;
@@ -277,10 +289,16 @@ export function Composer(props: {
     pendingCaret.current = next.caret;
   };
 
-  const openTemplates = (): void => {
+  const openTemplates = (kind: TemplateRange['kind'] = 'template'): void => {
     const input = inputRef.current;
     const start = input?.selectionStart ?? text.length;
-    setTemplateRange({ sessionKey: session.key, text, start, end: input?.selectionEnd ?? start });
+    setTemplateRange({
+      kind,
+      sessionKey: session.key,
+      text,
+      start,
+      end: input?.selectionEnd ?? start,
+    });
   };
 
   // 画面を開いたまま別の会話を選んだら閉じる（前の会話のリポジトリへ保存・挿入しない）
@@ -292,12 +310,13 @@ export function Composer(props: {
 
   /** 開いた時点の選択範囲を定型文の本文で置き換える。CLIへは何も送らない。 */
   const insertTemplate = (
-    template: McPromptTemplate,
+    template: Pick<McPromptTemplate, 'body' | 'revision'>,
     expectedRevision: number,
+    kind: TemplateRange['kind'] = 'template',
   ): string | undefined => {
     const range = templateRangeRef.current;
     const current = textRef.current;
-    if (range === undefined) {
+    if (range === undefined || range.kind !== kind) {
       return '定型文の画面は閉じられています';
     }
     if (range.text !== current) {
@@ -318,6 +337,37 @@ export function Composer(props: {
     setLastInsert({ before: current, after: result.text, start: range.start, end: range.end });
     pendingRange.current = { start: result.cursor, end: result.cursor };
     return undefined;
+  };
+
+  /**
+   * 参照資料の引用（境界行つき）を、開いた時点の選択範囲へ挿入する（Issue #2416）。
+   * 境界行は行頭に置く必要があるので、行の途中なら改行を前に足す。取り消しは定型文と同じ。
+   */
+  const insertCitation = (citation: string): string | undefined => {
+    const range = templateRangeRef.current;
+    const current = textRef.current;
+    if (range === undefined || range.kind !== 'reference') {
+      return '参照資料の画面は閉じられています';
+    }
+    if (range.text !== current) {
+      return '参照資料の画面を開いた後に指示欄が変わったため、挿入しませんでした';
+    }
+    const start = Math.min(range.start, range.end);
+    const atLineStart = start === 0 || current[start - 1] === '\n';
+    return insertTemplate(
+      { body: atLineStart ? citation : `\n${citation}`, revision: 1 },
+      1,
+      'reference',
+    );
+  };
+
+  /** 指示欄を送信前の照合で外した下書きに置き換える（Issue #2416）。カーソルは末尾。 */
+  const replaceDraft = (draft: string): void => {
+    querySeq.current += 1;
+    setCompletion(undefined);
+    setLastInsert(undefined);
+    setText(draft);
+    pendingRange.current = { start: draft.length, end: draft.length };
   };
 
   /** 直前の定型文の挿入を取り消す。挿入後に指示欄を変えていたら何もしない。 */
@@ -485,8 +535,12 @@ export function Composer(props: {
         if (queue !== undefined) {
           loadQueue();
         }
-      } else {
+      } else if (typeof failure === 'string') {
         setError(failure);
+      } else {
+        // 使えない引用を外した下書きに置き換える（ほかの本文と添付は残す。Issue #2416）
+        replaceDraft(failure.draft);
+        setError(failure.error);
       }
     });
   };
@@ -566,8 +620,13 @@ export function Composer(props: {
       return;
     }
     const failure = await props.onSend(pending.text, toSendable(keep));
-    if (failure !== undefined) {
+    if (typeof failure === 'string') {
       setRetryError(failure);
+      return;
+    }
+    if (failure !== undefined) {
+      replaceDraft(failure.draft);
+      setRetryError(failure.error);
       return;
     }
     // 受け付けられたら、控えた送信と、外したものを含めた元の添付を指示欄から解放する
@@ -867,9 +926,18 @@ export function Composer(props: {
             class="btn"
             disabled={sending}
             title="定型文を選んで、入力欄の選択範囲へ挿入する（送信はしない）"
-            onClick={openTemplates}
+            onClick={() => openTemplates('template')}
           >
             定型文…
+          </button>
+          <button
+            type="button"
+            class="btn"
+            disabled={sending}
+            title="この会話に共有された参照資料を、入力欄の選択範囲へ引用として挿入する（送信はしない）"
+            onClick={() => openTemplates('reference')}
+          >
+            参照資料…
           </button>
           {canUndoTemplate ? (
             <button
@@ -929,7 +997,18 @@ export function Composer(props: {
           </div>
         )}
       </form>
-      {templateRange === undefined ? null : (
+      {templateRange?.kind === 'reference' ? (
+        <ReferencesDialog
+          bridge={bridge}
+          session={session}
+          onClose={() => {
+            setTemplateRange(undefined);
+            pendingRange.current = { start: templateRange.start, end: templateRange.end };
+          }}
+          onInsert={insertCitation}
+        />
+      ) : null}
+      {templateRange?.kind !== 'template' ? null : (
         <TemplatesDialog
           bridge={bridge}
           repoKey={session.repoKey}

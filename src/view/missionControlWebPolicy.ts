@@ -25,6 +25,8 @@ const TYPE_POLICY = {
   workCalendar: 'allow',
   todos: 'allow',
   templates: 'allow',
+  references: 'allow',
+  referenceCite: 'allow',
   documentLinks: 'allow',
   artifacts: 'allow',
   providerHealth: 'allow',
@@ -44,6 +46,11 @@ const TYPE_POLICY = {
   todoSave: 'allow',
   todoDone: 'allow',
   templateSave: 'allow',
+  // 共有を狭める操作なので受ける（Issue #2416）
+  referenceRevoke: 'allow',
+  // 共有先・期限を広げられる保存と、台帳の本文の読み出しはVS Codeの画面だけ（Issue #2416）
+  referenceSave: 'deny',
+  referenceFromHandoff: 'deny',
   saveFilter: 'allow',
   deleteFilter: 'allow',
   setPref: 'allow',
@@ -72,6 +79,7 @@ const TYPE_POLICY = {
   // 削除
   todoDelete: 'deny',
   templateDelete: 'deny',
+  referenceDelete: 'deny',
   // Gitの変更（P2で決め直す）
   gitChange: 'deny',
 } as const satisfies Record<McWebviewMessage['type'], Verdict>;

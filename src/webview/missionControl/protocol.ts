@@ -663,6 +663,70 @@ export interface McPromptTemplateInput {
   scope: McTemplateScope;
 }
 
+/**
+ * 参照資料の共有先（Issue #2416）。プロジェクトは会話のrepoKeyで、そのリポジトリの会話なら
+ * CLIを問わず使える。会話はCLIと会話IDの組で、その1会話だけが使える。
+ */
+export type McAllowedRef =
+  | { kind: 'project'; repoKey: string }
+  | { kind: 'conversation'; provider: 'claude' | 'codex' | 'antigravity'; threadId: string };
+
+/** 参照資料の出所（Issue #2416）。`handoff`はhandoff台帳から取り込んだ要約。 */
+export interface McReferenceSource {
+  kind: 'manual' | 'handoff';
+  /** 引用の見出しに出す出典（1行）。 */
+  label: string;
+}
+
+/**
+ * 複数の会話で使い回す参照資料（Issue #2416）。ホストのglobalStateに保存し、表示・挿入・
+ * 送信直前に共有先・期限・取消を照合する。
+ */
+export interface McSharedReference {
+  id: string;
+  title: string;
+  body: string;
+  source: McReferenceSource;
+  /** 共有先。空ならどの会話からも使えない。 */
+  allowed: McAllowedRef[];
+  /** 失効時刻（epoch ms）。過ぎたら挿入も送信もできない。 */
+  expiresAt: number;
+  /** 共有を取り消した時刻。取り消した資料は戻せない（作り直す）。 */
+  revokedAt?: number | undefined;
+  /** 保存のたびに1つ増える版。引用には挿入した時の版を残す。 */
+  revision: number;
+  updatedAt: number;
+  /** 送信に使った記録（新しい順、上限あり）。 */
+  uses: McReferenceUse[];
+}
+
+/** 参照資料を送信に使った記録（Issue #2416）。 */
+export interface McReferenceUse {
+  provider: 'claude' | 'codex' | 'antigravity';
+  threadId: string;
+  /** 引用に入っていた版。 */
+  revision: number;
+  at: number;
+}
+
+/** 参照資料の追加・編集の入力（Issue #2416）。`id`があれば編集で、`revision`は始めた時の版。 */
+export interface McReferenceInput {
+  id?: string | undefined;
+  revision?: number | undefined;
+  title: string;
+  body: string;
+  source: McReferenceSource;
+  allowed: McAllowedRef[];
+  expiresAt: number;
+}
+
+/** 送信前に外した引用（Issue #2416）。 */
+export interface McRemovedCitation {
+  id: string;
+  title: string;
+  reason: 'revoked' | 'expired' | 'notAllowed' | 'missing';
+}
+
 /** 開始ダイアログのmodelの候補1件。 */
 export interface McLaunchModel {
   slug: string;
@@ -1076,6 +1140,9 @@ export type McHostMessage =
       settings?: McSessionSettings | undefined;
       /** `rewindPreview`の応答（Issue #2160）。戻すと変わるファイル。 */
       rewindFiles?: string[] | undefined;
+      /** 送信前の照合で使えない引用を外した下書き（Issue #2416）。このときは送っていない。 */
+      citationDraft?: string | undefined;
+      citationsRemoved?: McRemovedCitation[] | undefined;
     }
   | {
       /** `launchOptions`・`pickFolder`・`launch`への応答（Issue #2137）。 */
@@ -1120,6 +1187,14 @@ export type McHostMessage =
       templateConflict?: McPromptTemplate | null | undefined;
       /** 定型文の応答: プロジェクト用に使ったrepoKey。会話のリポジトリが分からなければ`null`。 */
       templateRepo?: string | null | undefined;
+      /** 参照資料の応答（Issue #2416）: 管理の一覧、または指定した会話で使える資料。 */
+      references?: McSharedReference[] | undefined;
+      /** `referenceSave`などで版が合わなかったとき: 保存されている方（消えていれば`null`）。 */
+      referenceConflict?: McSharedReference | null | undefined;
+      /** `referenceCite`の応答: 指示欄へ挿入する引用（境界行つき）。 */
+      citation?: string | undefined;
+      /** `referenceFromHandoff`の応答: 参照資料の下書き。 */
+      referenceDraft?: { title: string; body: string; sourceLabel: string } | undefined;
       /** `issueList`の応答（Issue #2150）。 */
       issues?: McIssueListing | undefined;
       /** run・roadmapの操作の結果の説明（Issue #2150）。 */
@@ -1325,6 +1400,16 @@ export type McWebviewMessage =
       scope: McTemplateScope;
       revision: number;
     }
+  /**
+   * 参照資料（Issue #2416）。`usableBy`を付けた一覧と`referenceCite`は、その会話で今使える
+   * 資料だけを扱う（ホストが共有先・期限・取消を照合する）。`revision`は始めた時の版。
+   */
+  | { type: 'references'; seq: number; usableBy?: McTarget | undefined }
+  | { type: 'referenceSave'; seq: number; reference: McReferenceInput }
+  | { type: 'referenceRevoke'; seq: number; id: string; revision: number }
+  | { type: 'referenceDelete'; seq: number; id: string; revision: number }
+  | ({ type: 'referenceCite'; seq: number; id: string; revision: number } & McTarget)
+  | { type: 'referenceFromHandoff'; seq: number; name: string }
   /** ライブtailの対象。`target`が無ければ止める。 */
   | { type: 'watch'; target?: McTarget | undefined; sessionDetail?: boolean | undefined }
   /** レビュー待ちの1ファイルをdiffエディタで開く（Issue #2138の1）。 */

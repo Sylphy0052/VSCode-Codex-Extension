@@ -36,6 +36,9 @@ export function HandoffLedgerDialog(props: {
   onClose: () => void;
   /** 選んだhandoffのセッションを履歴で探す。 */
   onShowSession: (sessionId: string) => void;
+  /** 選んだhandoffの本文から参照資料の下書きを作って開く（Issue #2416）。 */
+  onSaveReference?:
+    ((draft: { title: string; body: string; sourceLabel: string }) => void) | undefined;
 }): JSX.Element {
   const { bridge } = props;
   const [filter, setFilter] = useState<McLedgerFilter>({
@@ -103,6 +106,21 @@ export function HandoffLedgerDialog(props: {
       if (!result.ok) {
         setError(result.error ?? '開けませんでした');
       }
+    });
+  };
+
+  const saveReference = (item: McHandoffItem | undefined): void => {
+    const onSave = props.onSaveReference;
+    if (item === undefined || busy || onSave === undefined || bridge.browser === true) return;
+    setBusy(true);
+    setError(undefined);
+    void bridge.referenceFromHandoff(item.name).then((result) => {
+      setBusy(false);
+      if (!result.ok || result.referenceDraft === undefined) {
+        setError(result.error ?? '参照資料の下書きを作れませんでした');
+        return;
+      }
+      onSave(result.referenceDraft);
     });
   };
 
@@ -234,6 +252,17 @@ export function HandoffLedgerDialog(props: {
               onClick={() => open(selected)}
             >
               本文を開く
+            </button>
+          )}
+          {bridge.browser === true || props.onSaveReference === undefined ? null : (
+            <button
+              type="button"
+              class="btn"
+              disabled={busy || selected === undefined}
+              title="本文を参照資料の下書きにする。共有先と期限を決めてから保存する"
+              onClick={() => saveReference(selected)}
+            >
+              参照資料として保存…
             </button>
           )}
           <button
