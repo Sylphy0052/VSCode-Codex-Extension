@@ -9,8 +9,10 @@ export const LONGEST_TOOL_COUNT = 3;
 /** ミリ秒を「7.0秒」「2分05秒」の形にする */
 export function formatDuration(ms: number): string {
   const safe = Number.isFinite(ms) && ms > 0 ? ms : 0;
-  if (safe < 60_000) {
-    return `${(safe / 1000).toFixed(1)}秒`;
+  // 0.1秒単位へ丸めてから分ける (59.95秒を「60.0秒」と出さない)
+  const tenths = Math.round(safe / 100);
+  if (tenths < 600) {
+    return `${(tenths / 10).toFixed(1)}秒`;
   }
   const totalSeconds = Math.round(safe / 1000);
   const minutes = Math.floor(totalSeconds / 60);

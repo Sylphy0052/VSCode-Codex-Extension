@@ -258,10 +258,12 @@ export const MAX_TIMING_SEGMENTS = 32;
 /** 記録の結果を画面向けに変える。`isRunning`は項目が今も実行中か */
 export function toToolTiming(result: ToolIntervalResult, isRunning: boolean): ToolTiming {
   const onlyUnfinished = result.missing.every((m) => m === 'end' || m === 'waitEnd');
+  // 区間を上限で切ると、画面の集計 (区間の合併) が足りなくなるので未確定にする
+  const segmentsCut = result.segments.length > MAX_TIMING_SEGMENTS;
   const state =
     isRunning && result.startAt !== undefined && onlyUnfinished
       ? 'running'
-      : result.partial
+      : result.partial || segmentsCut
         ? 'partial'
         : 'done';
   return {
@@ -298,9 +300,13 @@ export function parseToolTiming(raw: unknown): ToolTiming | undefined {
       }
     }
   }
+  const activeMs = isNonNegativeFinite(v.activeMs) ? v.activeMs : undefined;
+  const segmentsCut = Array.isArray(v.segments) && v.segments.length > MAX_TIMING_SEGMENTS;
+  // 確定と言いながら実行時間が無い・区間を切った値は、欠測を隠さないよう未確定に落とす
+  const state = v.state === 'done' && (activeMs === undefined || segmentsCut) ? 'partial' : v.state;
   return {
-    state: v.state,
-    ...(isNonNegativeFinite(v.activeMs) ? { activeMs: v.activeMs } : {}),
+    state,
+    ...(activeMs !== undefined ? { activeMs } : {}),
     ...(isNonNegativeFinite(v.waitingMs) ? { waitingMs: v.waitingMs } : {}),
     ...(segments.length > 0 ? { segments } : {}),
   };

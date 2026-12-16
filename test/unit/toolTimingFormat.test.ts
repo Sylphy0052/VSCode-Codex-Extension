@@ -13,6 +13,11 @@ describe('formatDuration', () => {
     expect(formatDuration(125_000)).toBe('2分05秒');
   });
 
+  it('丸めて60秒になる値は分で出す', () => {
+    expect(formatDuration(59_940)).toBe('59.9秒');
+    expect(formatDuration(59_950)).toBe('1分00秒');
+  });
+
   it('負・NaNは0秒', () => {
     expect(formatDuration(-5)).toBe('0.0秒');
     expect(formatDuration(Number.NaN)).toBe('0.0秒');

@@ -213,16 +213,25 @@ export function Conversation(props: {
       return next;
     });
   };
-  // 長い処理（#2412）から押した行へ移り、閉じていれば開く
+  // 長い処理（#2412）から押した行へ移り、閉じていれば開く。開いた本文の高さが
+  // 反映されてから位置を合わせるため、スクロールは描画後に行う
+  const [jumpTarget, setJumpTarget] = useState<number | undefined>(undefined);
   const jumpToTurn = (index: number): void => {
     const position = base + index;
     if (openAll === flipped.has(position)) {
       toggleOne(position);
     }
-    logRef.current
-      ?.querySelector<HTMLElement>(`[data-turn-index="${index}"]`)
-      ?.scrollIntoView({ block: 'center' });
+    setJumpTarget(index);
   };
+  useEffect(() => {
+    if (jumpTarget === undefined) {
+      return;
+    }
+    logRef.current
+      ?.querySelector<HTMLElement>(`[data-turn-index="${jumpTarget}"]`)
+      ?.scrollIntoView({ block: 'center' });
+    setJumpTarget(undefined);
+  }, [jumpTarget]);
 
   const searchKey = keyLabelFor('turnSearch');
   const stepKeys = [keyLabelFor('turnMatch'), keyLabelFor('turnMatchPrev')]

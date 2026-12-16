@@ -185,3 +185,67 @@ describe('ToolTimeline の記録対象', () => {
     expect(t.timingFor('c1', 3000)?.waitingMs).toBe(2000);
   });
 });
+
+describe('ToolTimeline の帰属と記録の整理', () => {
+  const cmd = (id: string, status: string) => ({ id, kind: 'commandExecution', status });
+
+  it('手掛かりの呼び出しを記録していなければ、別の実行中へ付けず帰属不明にする', () => {
+    const t = new ToolTimeline();
+    t.observe(state([cmd('old', 'inProgress')]), 0);
+    t.observe(state([cmd('old', 'inProgress'), cmd('c1', 'inProgress')]), 0);
+    t.observe(
+      state(
+        [cmd('old', 'inProgress'), cmd('c1', 'inProgress')],
+        [{ requestId: 1, itemId: undefined, toolItemId: 'old' }],
+      ),
+      1000,
+    );
+    t.observe(state([cmd('old', 'inProgress'), cmd('c1', 'inProgress')]), 3000);
+    expect(t.timingFor('c1', 3000)?.waitingMs).toBe(0);
+    expect(t.summary(3000).unattributedWaitingMs).toBe(2000);
+  });
+
+  it('上限で捨てた呼び出しに終わりだけの記録を作り直さない', () => {
+    const t = new ToolTimeline();
+    t.observe(state([]), 0);
+    t.observe(state([cmd('c0', 'inProgress')]), 0);
+    t.observe(
+      state([cmd('c0', 'inProgress')], [{ requestId: 1, itemId: undefined, toolItemId: 'c0' }]),
+      1,
+    );
+    for (let i = 1; i <= MAX_TRACKED_TOOL_CALLS; i += 1) {
+      t.observe(
+        state(
+          [cmd(`c${i}`, 'inProgress')],
+          [{ requestId: 1, itemId: undefined, toolItemId: 'c0' }],
+        ),
+        i + 1,
+      );
+    }
+    expect(t.timingFor('c0', 0)).toBeUndefined();
+    t.observe(state([]), 1000);
+    expect(t.timingFor('c0', 1000)).toBeUndefined();
+    expect(t.timingFor('c1', 1000)).toBeDefined();
+  });
+
+  it('同じidが別の呼び出しに使い回されたら前の記録を捨てる', () => {
+    const t = new ToolTimeline();
+    t.observe(state([]), 0);
+    t.observe(state([cmd('c1', 'inProgress')]), 0);
+    t.observe(state([cmd('c1', 'completed')]), 5000);
+    t.observe(state([]), 6000);
+    t.observe(state([cmd('c1', 'inProgress')]), 7000);
+    t.observe(state([cmd('c1', 'completed')]), 8000);
+    expect(t.timingFor('c1', 8000)?.activeMs).toBe(1000);
+  });
+
+  it('項目の配列が前回と同じ参照なら走査を省いても待機は見る', () => {
+    const t = new ToolTimeline();
+    t.observe(state([]), 0);
+    const items = [cmd('c1', 'inProgress')];
+    t.observe(state(items), 0);
+    t.observe(state(items, [{ requestId: 1, itemId: undefined }]), 1000);
+    t.observe(state(items), 4000);
+    expect(t.timingFor('c1', 4000)?.waitingMs).toBe(3000);
+  });
+});

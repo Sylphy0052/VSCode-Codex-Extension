@@ -50,6 +50,8 @@ export class ToolTimeline {
   private primed = false;
   private readonly openWaits = new Map<string, OpenWait>();
   private unattributedClosedMs = 0;
+  /** 前回見た項目の配列。状態は作り直されるので、同じ参照なら項目に変化は無い */
+  private lastItems: ToolTimelineState['items'] | undefined;
 
   /**
    * @param isTool 記録する項目か。発言・思考など、ツール呼び出しでない項目が実行中の状態を持つと、
@@ -62,8 +64,17 @@ export class ToolTimeline {
    * 初回の観測は基準にするだけで、その時点で実行中の呼び出しは記録しない (開始時刻が分からないため)。
    */
   observe(state: ToolTimelineState, now: number): void {
+    if (state.items !== this.lastItems) {
+      this.observeItems(state.items, now);
+      this.lastItems = state.items;
+    }
+    this.observeWaits(state, now);
+    this.primed = true;
+  }
+
+  private observeItems(items: ToolTimelineState['items'], now: number): void {
     const present = new Set<string>();
-    for (const item of state.items) {
+    for (const item of items) {
       if (item.id === '' || !this.isTool(item)) continue;
       present.add(item.id);
       const isRunning = isRunningStatus(item.status);
@@ -71,6 +82,8 @@ export class ToolTimeline {
         // 前回の観測に無かった項目だけを開始とする。初めから終わっていた項目
         // (履歴の読み込み・間引きで見落とした短い呼び出し) は記録しない
         if (this.primed && !this.seen.has(item.id)) {
+          // 同じidが別の呼び出しに使い回されたときは、前の記録を捨てて混ぜない
+          this.events.delete(item.id);
           this.running.add(item.id);
           this.push(item.id, { kind: 'start', at: now, callId: item.id });
         }
@@ -84,8 +97,6 @@ export class ToolTimeline {
       if (!present.has(id)) this.running.delete(id);
     }
     this.seen = present;
-    this.observeWaits(state, now);
-    this.primed = true;
   }
 
   private observeWaits(state: ToolTimelineState, now: number): void {
@@ -113,6 +124,8 @@ export class ToolTimeline {
       this.openWaits.delete(key);
       if (wait.ignored) continue;
       if (wait.callId !== undefined) {
+        // 上限で記録を捨てた呼び出しには、終わりだけの記録を作り直さない
+        if (!this.events.has(wait.callId)) continue;
         this.push(wait.callId, { kind: 'waitEnd', at: now, callId: wait.callId, waitId: key });
       } else {
         this.unattributedClosedMs += Math.max(0, now - wait.startAt);
@@ -120,9 +133,12 @@ export class ToolTimeline {
     }
   }
 
-  /** 待機を呼び出しへ結び付ける。手掛かりが無ければ、実行中が1つだけのときだけそれへ */
+  /**
+   * 待機を呼び出しへ結び付ける。手掛かりが無いときだけ、実行中が1つならそれへ。
+   * 手掛かりの呼び出しを記録していない (開始を見落とした) ときは、別の呼び出しへ付けず帰属不明にする
+   */
   private attribute(hint: string | undefined): string | undefined {
-    if (hint !== undefined && this.events.has(hint)) return hint;
+    if (hint !== undefined) return this.events.has(hint) ? hint : undefined;
     if (this.running.size === 1) return [...this.running][0];
     return undefined;
   }
@@ -158,15 +174,5 @@ export class ToolTimeline {
         unattributedWaitingMs += Math.max(0, now - w.startAt);
     }
     return { ...aggregateIntervals(results), unattributedWaitingMs };
-  }
-
-  /** 会話を消したときなど、記録をすべて捨てる */
-  reset(): void {
-    this.events.clear();
-    this.running.clear();
-    this.seen = new Set<string>();
-    this.primed = false;
-    this.openWaits.clear();
-    this.unattributedClosedMs = 0;
   }
 }

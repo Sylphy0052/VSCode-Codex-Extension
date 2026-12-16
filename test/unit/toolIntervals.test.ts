@@ -208,7 +208,23 @@ describe('toToolTiming / parseToolTiming / summarizeTimings', () => {
           { kind: 'other', startAt: 0, endAt: 1 },
         ],
       }),
-    ).toEqual({ state: 'done', segments: [{ kind: 'active', startAt: 0, endAt: 10 }] });
+    ).toEqual({ state: 'partial', segments: [{ kind: 'active', startAt: 0, endAt: 10 }] });
+  });
+
+  it('確定なのに実行時間が無ければ未確定に落とす', () => {
+    expect(parseToolTiming({ state: 'done' })).toEqual({ state: 'partial' });
+    expect(parseToolTiming({ state: 'done', activeMs: 5 })).toEqual({ state: 'done', activeMs: 5 });
+  });
+
+  it('区間を切った呼び出しは未確定にする', () => {
+    const events = [ev('start', 0), ev('end', 100_000)];
+    for (let i = 0; i < MAX_TIMING_SEGMENTS; i += 1) {
+      events.push(ev('waitStart', i * 1000 + 100, 'c1', `w${i}`));
+      events.push(ev('waitEnd', i * 1000 + 200, 'c1', `w${i}`));
+    }
+    const timing = toToolTiming(toolIntervals('c1', events), false);
+    expect(timing.state).toBe('partial');
+    expect(timing.segments).toHaveLength(MAX_TIMING_SEGMENTS);
   });
 
   it('区間の上限で切る', () => {
