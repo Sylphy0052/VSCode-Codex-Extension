@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import type { GitCommandRunner } from '../../src/orchestrator/worktree';
 import { MissionControlArtifacts } from '../../src/view/missionControlArtifacts';
-import type { ArtifactList } from '../../src/webview/missionControl/artifactProtocol';
+import type {
+  ArtifactList,
+  ArtifactUpdate,
+} from '../../src/webview/missionControl/artifactProtocol';
 import {
   __mock,
   __tabs,
@@ -179,7 +182,7 @@ describe('MissionControlArtifacts', () => {
   describe('購読', () => {
     const MD = 'vscode.markdown.preview.editor';
     let artifacts: MissionControlArtifacts;
-    const updates: { editorRef: string; state: string }[] = [];
+    const updates: ArtifactUpdate[] = [];
 
     async function openBoth() {
       await mkdir(join(root, 'a'));
