@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClaudeSessionStore } from '../../src/claude/sessionStore';
 import { ClaudeStreamSession, type ClaudeStreamOptions } from '../../src/claude/streamSession';
+import { LoopController } from '../../src/loop/loopController';
 import type { SideQuestionHistoryEntry } from '../../src/claude/control';
 import { MAX_SIDE_QUESTION_HISTORY } from '../../src/claude/sideQuestion';
 import type { Logger } from '../../src/log';
@@ -1193,6 +1194,74 @@ describe('ClaudeChatViewManager', () => {
         manager.dispose();
       },
     );
+
+    it('応答中でも「ここから分岐」は分岐先を開き、元のタブへは何も送らない（Issue #2528）', async () => {
+      const { calls, sessions, send, manager, originPanel } = await openOrigin();
+      // `system init`でターンが始まり、応答中（busy）になる
+      sessions[0]?.receive(initLine(ORIGIN));
+      await flush();
+      expect(sessions[0]?.getState().busy).toBe(true);
+
+      await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U2 });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'forkFailed')).toEqual([{ type: 'forkFailed', turnId: U2 }]);
+      });
+
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.target).toEqual({ kind: 'fork', sessionId: ORIGIN, resumeSessionAt: S1 });
+      expect(send).not.toHaveBeenCalled();
+      expect(__mock.messages.errors).toEqual([]);
+      manager.dispose();
+    });
+
+    it('応答中のファイルを戻さない修正は分岐先へ本文を送り、元のタブの自動ループを止めない（Issue #2528）', async () => {
+      const noteUserAction = vi.spyOn(LoopController.prototype, 'noteUserAction');
+      const { sessions, send, manager, originPanel } = await openOrigin();
+      sessions[0]?.receive(initLine(ORIGIN));
+      await flush();
+
+      await manager.simulateWebviewMessage(ORIGIN, {
+        type: 'editResend',
+        turnId: U2,
+        text: 'revised',
+      });
+      await vi.waitFor(() => {
+        expect(sessions).toHaveLength(2);
+      });
+      sessions[1]?.onForkLaunch?.({ ok: true });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+          { type: 'editResendResult', ok: true },
+        ]);
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(noteUserAction).not.toHaveBeenCalled();
+      manager.dispose();
+    });
+
+    it('応答中にファイルも戻す修正は、タブを開かず・ファイルの確認も出さずに止める（Issue #2528）', async () => {
+      const preview = vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles');
+      const { sessions, send, manager, originPanel } = await openOrigin();
+      sessions[0]?.receive(initLine(ORIGIN));
+      await flush();
+
+      await manager.simulateWebviewMessage(ORIGIN, {
+        type: 'editResend',
+        turnId: U2,
+        text: 'revised',
+        restoreFiles: true,
+      });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+          { type: 'editResendResult', ok: false },
+        ]);
+      });
+      expect(sessions).toHaveLength(1);
+      expect(preview).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(__mock.messages.errors).toContain('応答が終わってから分岐してください');
+      manager.dispose();
+    });
 
     it('ファイルを戻した後に分岐の起動が失敗したら、ファイルは戻した旨を通知しokを返さない（Issue #2211）', async () => {
       vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles').mockResolvedValue({
