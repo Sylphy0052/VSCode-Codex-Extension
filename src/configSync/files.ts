@@ -1,0 +1,185 @@
+/**
+ * 設定同期（Issue #2414）のファイル入出力。MCP設定のJSONC読み込みと、スキルのディレクトリ走査・複写。
+ * シンボリックリンクはたどらない。サイズと件数に上限を置き、壊れた設定は読まずに理由を返す。
+ */
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, readdir, readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { parse, parseTree, type Node, type ParseError } from 'jsonc-parser/lib/esm/main.js';
+import { hashSkillFiles, isValidSkillName, type SkillEntry } from './model';
+
+const MAX_CONFIG_BYTES = 32 * 1024 * 1024;
+const MAX_SKILL_FILES = 500;
+const MAX_SKILL_BYTES = 16 * 1024 * 1024;
+
+export type JsonFile =
+  | { ok: true; exists: false; text: ''; version: string; value: Record<string, unknown> }
+  | { ok: true; exists: true; text: string; version: string; value: Record<string, unknown> }
+  | { ok: false; error: string };
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+/** 同じオブジェクト内の重複キーがあるか（読み手によって後勝ち・先勝ちが割れるため拒否する）。 */
+function hasDuplicateKey(node: Node | undefined): boolean {
+  if (node === undefined) return false;
+  if (node.type === 'object') {
+    const seen = new Set<string>();
+    for (const property of node.children ?? []) {
+      const key = property.children?.[0]?.value;
+      if (typeof key === 'string') {
+        if (seen.has(key)) return true;
+        seen.add(key);
+      }
+      if (hasDuplicateKey(property.children?.[1])) return true;
+    }
+    return false;
+  }
+  return (node.children ?? []).some((child) => hasDuplicateKey(child));
+}
+
+/**
+ * 設定のJSONCを読む。無ければ空の設定として返す（`exists: false`）。
+ * シンボリックリンク・ハードリンク・大きすぎるファイル・構文エラー・重複キーは読まない。
+ */
+export async function readJsoncFile(path: string): Promise<JsonFile> {
+  let info;
+  try {
+    info = await lstat(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { ok: true, exists: false, text: '', version: sha256(''), value: {} };
+    }
+    return { ok: false, error: `${path}を読めません` };
+  }
+  if (info.isSymbolicLink()) return { ok: false, error: `${path}はシンボリックリンクです` };
+  if (!info.isFile()) return { ok: false, error: `${path}は通常のファイルではありません` };
+  if (info.nlink > 1) return { ok: false, error: `${path}はハードリンクです` };
+  if (info.size > MAX_CONFIG_BYTES) return { ok: false, error: `${path}が大きすぎます` };
+  const text = await readFile(path, 'utf8');
+  const errors: ParseError[] = [];
+  const value: unknown = parse(text, errors, { allowTrailingComma: true });
+  if (text.trim() === '') {
+    return { ok: true, exists: true, text, version: sha256(text), value: {} };
+  }
+  if (errors.length > 0 || typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { ok: false, error: `${path}の形式を読めません` };
+  }
+  if (hasDuplicateKey(parseTree(text))) {
+    return { ok: false, error: `${path}に重複したキーがあります` };
+  }
+  return {
+    ok: true,
+    exists: true,
+    text,
+    version: sha256(text),
+    value: value as Record<string, unknown>,
+  };
+}
+
+export interface SkillFile {
+  path: string;
+  content: Uint8Array;
+}
+
+export type SkillDirRead = { ok: true; files: SkillFile[] } | { ok: false; error: string };
+
+/** スキルのディレクトリ以下の通常ファイルを読む。シンボリックリンクは無視する。 */
+export async function readSkillDir(dir: string): Promise<SkillDirRead> {
+  const files: SkillFile[] = [];
+  let total = 0;
+  async function walk(current: string, prefix: string): Promise<string | undefined> {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        const failed = await walk(join(current, entry.name), relative);
+        if (failed !== undefined) return failed;
+      } else if (entry.isFile()) {
+        const content = await readFile(join(current, entry.name));
+        total += content.byteLength;
+        if (files.length >= MAX_SKILL_FILES || total > MAX_SKILL_BYTES) {
+          return 'スキルが大きすぎます';
+        }
+        files.push({ path: relative, content });
+      }
+    }
+    return undefined;
+  }
+  try {
+    const failed = await walk(dir, '');
+    if (failed !== undefined) return { ok: false, error: `${dir}: ${failed}` };
+  } catch {
+    return { ok: false, error: `${dir}を読めません` };
+  }
+  return { ok: true, files };
+}
+
+export interface SkillListing {
+  skills: SkillEntry[];
+  /** スキル名 → 置き場のディレクトリ。 */
+  dirs: Map<string, string>;
+  /** 読めなかったスキルの名前と理由。 */
+  problems: { name: string; reason: string }[];
+}
+
+/**
+ * 置き場を優先順に走査してスキルを列挙する。同名は先の置き場を採る。
+ * `SKILL.md`を持つ直下のディレクトリだけをスキルとみなし、シンボリックリンクはたどらない。
+ */
+export async function listSkillDirs(roots: readonly string[]): Promise<SkillListing> {
+  const listing: SkillListing = { skills: [], dirs: new Map(), problems: [] };
+  for (const root of roots) {
+    let entries;
+    try {
+      entries = await readdir(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (!entry.isDirectory() || listing.dirs.has(entry.name)) continue;
+      const dir = join(root, entry.name);
+      const read = await readSkillDir(dir);
+      if (!read.ok) {
+        listing.problems.push({ name: entry.name, reason: read.error });
+        continue;
+      }
+      if (!read.files.some((file) => file.path === 'SKILL.md')) continue;
+      listing.dirs.set(entry.name, dir);
+      listing.skills.push({ name: entry.name, hash: hashSkillFiles(read.files) });
+    }
+  }
+  return listing;
+}
+
+/** 名前が妥当なスキルだけに絞った一覧の版（名前とハッシュのsha256）。 */
+export function skillsVersion(skills: readonly SkillEntry[]): string {
+  return sha256(
+    [...skills]
+      .sort((a, b) => (a.name < b.name ? -1 : 1))
+      .map((skill) => `${skill.name}\0${skill.hash}`)
+      .join('\n'),
+  );
+}
+
+export { sha256 as sha256Text };
+
+/**
+ * ファイルを新規に書く（`wx`・0600）。親ディレクトリは0700で作る。
+ * スキルの複写に使う小さな書き込み口で、既存ファイルは上書きしない。
+ */
+export async function writeNewFile(path: string, content: Uint8Array, mode = 0o600): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
+  try {
+    await handle.writeFile(content);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** スキル名が置き場の直下の1階層に収まることを確かめた上で、その置き場のパスを返す。 */
+export function skillTargetDir(root: string, name: string): string | undefined {
+  return isValidSkillName(name) ? join(root, name) : undefined;
+}
