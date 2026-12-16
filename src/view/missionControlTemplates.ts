@@ -175,7 +175,7 @@ function withList(
   list: McPromptTemplate[],
 ): TemplateState {
   if (key === undefined) return { ...state, personal: list };
-  const { [key]: _old, ...rest } = state.projects;
+  const rest = Object.fromEntries(Object.entries(state.projects).filter(([k]) => k !== key));
   return { ...state, projects: list.length === 0 ? rest : { ...rest, [key]: list } };
 }
 
