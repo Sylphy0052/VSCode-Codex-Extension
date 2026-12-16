@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { lutimesSync } from 'node:fs';
-import { lstat, mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
+import { lutimesSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstat, mkdir, readFile, readdir, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { makeServer, proof, webAddress } from './server.js';
 
@@ -16,6 +16,58 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
   let inFlight;
   let warned = false;
   let showRequested = false;
+  let membership;
+
+  function prefix(value) {
+    return 'mission-web-' + port + '.wait-' + proof(value, 'standby').slice(0, 32) + '.';
+  }
+
+  function leave() {
+    if (!membership) return;
+    try {
+      unlinkSync(membership);
+    } catch (error) {
+      if (error.code !== 'ENOENT') warn('WebUIの待機記録を解除できませんでした。');
+    }
+    membership = undefined;
+  }
+
+  // 配信担当の終了と次の照合の間に起動したウィンドウにも、待機中の参加者を知らせる。
+  function joinStandby(value) {
+    if (disposed) return;
+    if (key !== value) leave();
+    if (membership) {
+      const now = new Date();
+      lutimesSync(membership, now, now);
+    } else {
+      const path = join(storage, prefix(value) + process.pid + '.' + randomUUID());
+      writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+      membership = path;
+    }
+    key = value;
+    return key;
+  }
+
+  async function hasStandby(value) {
+    const start = prefix(value);
+    const entries = await readdir(storage, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.startsWith(start)) continue;
+      const pid = Number(entry.name.slice(start.length).split('.')[0]);
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      try {
+        // 強制終了で残った記録は、PIDの再利用に備えて更新時刻でも絞る。
+        const stat = await lstat(join(storage, entry.name));
+        if (!stat.isFile() || Date.now() - stat.mtimeMs > 45000) continue;
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        if (error.code === 'EPERM') return true;
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+      }
+    }
+    return false;
+  }
 
   async function existing() {
     const candidate = await readFile(ticket, 'utf8');
@@ -52,13 +104,15 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     server = undefined;
   }
 
-  async function handoverKey() {
-    // 所有者が署名の照合前に終了したときだけ使う。以前の起動で残った鍵は使わない。
+  async function handoverKey(contended) {
+    // 同時起動中の交代か、同じ鍵を照合済みの待機者がいる場合だけ引き継ぐ。
     try {
       const stat = await lstat(ticket);
-      if (!stat.isFile() || stat.size !== 64 || Math.round(stat.mtimeMs) < joinedAt) return;
+      if (!stat.isFile() || stat.size !== 64) return;
       const value = await readFile(ticket, 'utf8');
-      if (/^[a-f0-9]{64}$/.test(value)) return value;
+      if (!/^[a-f0-9]{64}$/.test(value)) return;
+      if (contended && Math.round(stat.mtimeMs) >= joinedAt) return value;
+      if (await hasStandby(value)) return value;
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
@@ -70,12 +124,14 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     if (key) {
       try {
         const verified = await existing();
-        if (verified) return (key = verified.candidate);
+        if (verified) return joinStandby(verified.candidate);
       } catch {
         // 終了した所有者に代わり、このウィンドウも排他listenを試す。
       }
     }
-    const candidate = key ?? randomBytes(32).toString('hex');
+    const inherited = key ?? (await handoverKey(!retry));
+    if (disposed) return;
+    const candidate = inherited ?? randomBytes(32).toString('hex');
     const next = makeServer({ port, storage, key: candidate, control });
     try {
       await new Promise((resolve, reject) => {
@@ -91,16 +147,12 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
         if (disposed) return;
         try {
           const verified = await existing();
-          if (verified) {
-            key = verified.candidate;
-            return key;
-          }
+          if (verified) return joinStandby(verified.candidate);
         } catch {
           // 所有者の終了や起動途中なら、次の照合まで待つ。
         }
       }
       // 鍵だけでは相手を信用しない。署名を確認できなければ、自分でポートを確保する。
-      key ??= await handoverKey();
       return acquire(false);
     }
     next.on('error', () => {
@@ -111,7 +163,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       return;
     }
     // 公開が終わるまでdisposeから切り離し、後続の所有者と鍵の書き込みを競合させない。
-    const first = !key;
+    const first = !inherited;
     const temp = ticket + '.' + randomBytes(8).toString('hex');
     try {
       await mkdir(storage, { recursive: true, mode: 0o700 });
@@ -124,6 +176,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       }
       await rename(temp, ticket);
       server = next;
+      leave();
       key = candidate;
     } catch (error) {
       await unlink(temp).catch(() => {});
@@ -198,6 +251,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     dispose() {
       disposed = true;
       clearTimeout(timer);
+      leave();
       stop();
     },
   };
