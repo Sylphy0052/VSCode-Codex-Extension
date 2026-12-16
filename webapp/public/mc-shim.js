@@ -4,7 +4,7 @@
 (() => {
   const encode = (value) => new TextEncoder().encode(value);
   const STATE_KEY = 'mission-control-state';
-  const RECONNECT_MS = 2000;
+  const RECONNECT_MS = 1000;
   let session;
   let instance;
   let streamOpen = false;
@@ -104,7 +104,17 @@
     streamOpen = false;
     document.body?.setAttribute('data-mc-disconnected', '');
     // ホスト側の画面の状態は接続ごとに作り直すので、ページごと読み直して最初からそろえる。
-    setTimeout(() => location.reload(), RECONNECT_MS);
+    // 配信担当の交代中に読み直すとエラーページになり、そこから戻れない。応答を確かめてから読む
+    const retry = () => {
+      fetch(location.href, {
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(3000),
+      })
+        .then((response) => (response.ok ? location.reload() : setTimeout(retry, RECONNECT_MS)))
+        .catch(() => setTimeout(retry, RECONNECT_MS));
+    };
+    setTimeout(retry, RECONNECT_MS);
   }
 
   async function stream() {

@@ -13,6 +13,10 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createListener, makeServer, proof, webAddress } from './server.js';
 
+// 配信担当と待機中のウィンドウが状態を確かめ直す間隔。配信担当のウィンドウが閉じたとき、
+// ブラウザーが10秒以内に同じアドレスで戻れるよう、待機側の引き継ぎをこの間隔で行う（Issue #2517）。
+const RECHECK_MS = 4000;
+
 // OSの排他listenで所有者を決める。ポートの使用だけでは別サービスと区別できない。
 export function attach({
   port,
@@ -242,7 +246,7 @@ export function attach({
       .finally(() => {
         showRequested = false;
         inFlight = undefined;
-        if (!disposed) timer = setTimeout(() => ensure(false), 10000);
+        if (!disposed) timer = setTimeout(() => ensure(false), RECHECK_MS);
       });
     return inFlight;
   }
