@@ -372,6 +372,7 @@ import {
   recordMessageLink,
 } from './view/sessionLinks';
 import { recallLineage } from './view/lineageRecall';
+import { createDiscussionPortProvider } from './discussion/host';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
 import { unitCost, unitCostTasks, usageByIssue } from './view/unitCost';
@@ -2616,6 +2617,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       sessionBridge: () => sessionBridgeHolder.current,
       recordSessionLink,
       recallLineage: (args) => recallLineage(context.globalStorageUri.fsPath, args),
+      discussion: createDiscussionPortProvider({
+        windowId,
+        bridge: () => sessionBridgeHolder.current,
+        antigravitySideAsk: (threadId, text, signal, timeoutMs) =>
+          antigravity.sideAsk(threadId, text, signal, timeoutMs),
+        log: { info: (message) => log.info(message), warn: (message) => log.warn(message) },
+      }),
       logPort: { error: (message) => log.error(message) },
       toolUsageMetrics: { enabled: readToolUsageMetricsEnabled, log: (line) => log.info(line) },
       configDir: path.join(context.globalStorageUri.fsPath, 'session-messaging-mcp'),
