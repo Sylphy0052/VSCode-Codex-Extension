@@ -361,6 +361,10 @@ Codexだけを使う場合も同様で、Claude Code側の導線（履歴ビュ�
 
 主要な操作はコマンドパレット（`Ctrl+Shift+P`）の `Agent:` からも実行できる。
 
+### Mission ControlのWebUI
+
+信頼済みのワークスペースで拡張が起動すると、ブラウザーで会話一覧を開く。同じ環境で複数のウィンドウを開いても最初の1つだけがWebUIを起動する。自動起動は設定の`agent.missionControl.webAutoStart`で停止できる。[操作方法と外部連携の設定](webapp/README.md)を参照。
+
 ### Forge Hub
 
 会話の「…」メニューから開く開発用の操作画面。起動元のCodex/Claude Codeと、現在のワークスペースの`origin`から推定したGitHub/GitLabを引き継ぐ。`gh`または`glab`の導入・認証が不足している場合は操作せず理由を表示する。

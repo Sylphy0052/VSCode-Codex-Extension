@@ -22,6 +22,16 @@ tsconfig.json
 tsconfig.integration.json
 tsconfig.webview.json
 vitest.config.ts
+webapp/**
+!webapp/package.json
+!webapp/host.js
+!webapp/server.js
+!webapp/forge.js
+!webapp/notedock.js
+!webapp/sessions.js
+!webapp/public/app.js
+!webapp/public/index.html
+!webapp/public/style.css
 src/**
 test/**
 coverage/**
