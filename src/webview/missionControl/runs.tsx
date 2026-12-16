@@ -39,6 +39,11 @@ export function RunsPane(props: {
   selectedTask: string | undefined;
   onSelectTask: (taskId: string) => void;
   onTaskOp: (op: McRunTaskOp, taskId: string) => void;
+  /**
+   * ブラウザー版か（Issue #2518）。新しいrun（設定をVS CodeのQuickPickで選ぶ）と工程の停止
+   * （確認がVS Code側に出る）を出さない。
+   */
+  browser?: boolean | undefined;
   tabButtons: JSX.Element;
   /** キーボードのフォーカスがこのペインにあるか（Issue #2152の2）。 */
   focused: boolean;
@@ -70,15 +75,17 @@ export function RunsPane(props: {
     >
       <div class="toolbar">
         {props.tabButtons}
-        <button
-          type="button"
-          class="btn primary"
-          onClick={props.onStart}
-          title="新しいrun（n）"
-          data-key-label="n"
-        >
-          ＋ 新しいrun
-        </button>
+        {props.browser === true ? null : (
+          <button
+            type="button"
+            class="btn primary"
+            onClick={props.onStart}
+            title="新しいrun（n）"
+            data-key-label="n"
+          >
+            ＋ 新しいrun
+          </button>
+        )}
         <button
           type="button"
           class="btn"
@@ -94,9 +101,11 @@ export function RunsPane(props: {
           <div class="empty empty-guide">
             <p>runはありません。次のキーで始められます。</p>
             <ul>
-              <li>
-                <kbd>{keyLabelFor('newSession')}</kbd>新しいrunを始める
-              </li>
+              {props.browser === true ? null : (
+                <li>
+                  <kbd>{keyLabelFor('newSession')}</kbd>新しいrunを始める
+                </li>
+              )}
               <li>
                 <kbd>{keyLabelFor('issues')}</kbd>roadmap・Issueから起動する
               </li>
@@ -296,7 +305,7 @@ export function RunsPane(props: {
                         やり直す
                       </button>
                     ) : null}
-                    {t.canStop === true ? (
+                    {t.canStop === true && props.browser !== true ? (
                       <button
                         type="button"
                         class="btn"

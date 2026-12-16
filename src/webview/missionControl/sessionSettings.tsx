@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Bridge, ControlResult } from './bridge';
+import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
 import type {
   McApprovalLevel,
   McSession,
@@ -180,7 +181,9 @@ export function SessionSettingsPanel(props: {
 
   const disabled = busy || !settings.editable;
   const efforts = settings.models.find((m) => m.slug === model)?.efforts ?? [];
-  const approvalLocked = disabled || settings.approvalScope === 'task';
+  // 承認レベルの変更はブラウザーからは許可していない（Issue #2517の許可表。#2518で無効表示）
+  const approvalBrowserLocked = bridge.browser === true;
+  const approvalLocked = disabled || settings.approvalScope === 'task' || approvalBrowserLocked;
   const summary = [
     `model: ${labelOfModel(settings, settings.model)}`,
     `effort: ${settings.effort === '' ? '既定' : settings.effort}`,
@@ -235,6 +238,7 @@ export function SessionSettingsPanel(props: {
           aria-label={`承認レベル（${SCOPE_LABELS[settings.approvalScope]}）`}
           value={approval}
           disabled={approvalLocked}
+          title={approvalBrowserLocked ? BROWSER_UNAVAILABLE_REASON : undefined}
           onChange={(e) => setApproval(e.currentTarget.value)}
         >
           {isApprovalLevel(settings.approvalLevel) ? null : <option value="">カスタム</option>}

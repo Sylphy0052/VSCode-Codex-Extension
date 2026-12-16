@@ -9,6 +9,7 @@ import type { Bridge } from './bridge';
 import { ProviderIcon } from './icons';
 import { EMPTY_LEDGER_FILTER, toHandoffQuery, type McLedgerFilter } from './ledgerLogic';
 import type { McHandoffItem, McHandoffListing } from './protocol';
+import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
 
 /** 入力が止まってから問い合わせるまでの時間。本文の照合はファイルを読むので打鍵ごとには送らない。 */
 const LEDGER_DEBOUNCE_MS = 300;
@@ -88,6 +89,11 @@ export function HandoffLedgerDialog(props: {
   };
   const open = (item: McHandoffItem | undefined): void => {
     if (item === undefined || busy) {
+      return;
+    }
+    // 本文はVS Codeのエディタで開くので、ブラウザーでは開けない（Issue #2518）
+    if (bridge.browser === true) {
+      setError(BROWSER_UNAVAILABLE_REASON);
       return;
     }
     setBusy(true);
@@ -220,14 +226,16 @@ export function HandoffLedgerDialog(props: {
           </p>
         )}
         <div class="actions">
-          <button
-            type="button"
-            class="btn primary"
-            disabled={busy || selected === undefined}
-            onClick={() => open(selected)}
-          >
-            本文を開く
-          </button>
+          {bridge.browser === true ? null : (
+            <button
+              type="button"
+              class="btn primary"
+              disabled={busy || selected === undefined}
+              onClick={() => open(selected)}
+            >
+              本文を開く
+            </button>
+          )}
           <button
             type="button"
             class="btn"

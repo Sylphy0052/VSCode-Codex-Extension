@@ -103,6 +103,7 @@ import { SessionSettingsPanel } from './sessionSettings';
 import { SessionOpDialog, type McSessionOpDialog } from './sessionOps';
 import { MC_EXTENSION_COMMANDS } from './extensionCommands';
 import { Conversation, type ConversationKeysRef, type TurnLogState } from './conversation';
+import { BROWSER_UNAVAILABLE_REASON, isBrowserHiddenCommand } from './browserLimits';
 import { HandoffLedgerDialog } from './ledger';
 import { hasOlderTurns, logFromPage, mergeTurnPage, TURN_PAGE_SIZE, type TurnLog } from './turnLog';
 import type {
@@ -1119,6 +1120,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       target: null,
     },
   ): void => {
+    // キーで呼ばれても、ブラウザーで使えない操作は送らずに理由を出す（Issue #2518）
+    if (bridge.browser === true && isBrowserHiddenCommand(command)) {
+      setToast(BROWSER_UNAVAILABLE_REASON);
+      return;
+    }
     const onRuns = tab === 'runs';
     // 費用・利用枠・設定・絞り込みの保存はどのタブでも効く（Issue #2162）
     switch (command.kind) {
@@ -1190,6 +1196,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       return;
     }
     if (onRuns && command.kind === 'newSession') {
+      // 新しいrunの設定はVS CodeのQuickPickで選ぶので、ブラウザーでは使えない（Issue #2518）
+      if (bridge.browser === true) {
+        setToast(BROWSER_UNAVAILABLE_REASON);
+        return;
+      }
       runStart();
       return;
     }
@@ -1393,6 +1404,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         return;
       }
       const command = binding.command;
+      // ブラウザーで使えない操作は出さない（Issue #2518）
+      if (bridge.browser === true && isBrowserHiddenCommand(command)) {
+        return;
+      }
       // 今のタブで効かない操作は出さない（タブの切り替えは出すので、そこから届く）
       if (binding.scope === 'runs' && !onRuns) {
         return;
@@ -1548,13 +1563,17 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         contextual: false,
         run: () => setMarks(new Set()),
       },
-      {
-        id: 'reload',
-        label: 'ウィンドウをReloadする',
-        contextual: false,
-        run: reloadWindow,
-      },
     );
+    // ReloadとVS Codeのコマンドは、ブラウザーでは使えないので出さない（Issue #2518）
+    if (bridge.browser === true) {
+      return entries;
+    }
+    entries.push({
+      id: 'reload',
+      label: 'ウィンドウをReloadする',
+      contextual: false,
+      run: reloadWindow,
+    });
     // 許可リストの拡張コマンド（Issue #2161）。送るのはidだけで、providerを渡すコマンドには
     // 選択中のセッションの宛先を添える（拡張ホストが知っているセッションかを確かめる）
     const commandTarget = onRuns ? undefined : focusedSession;
@@ -1843,6 +1862,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           onOp={runAction}
           onParallel={runParallel}
           onStart={runStart}
+          browser={bridge.browser}
           onIssues={() => setIssuesOpen(true)}
           selectedTask={effectiveTask?.taskId}
           onSelectTask={setSelectedTask}
@@ -1945,14 +1965,16 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               >
                 台帳
               </button>
-              <button
-                type="button"
-                class="btn"
-                title="ウィンドウをReloadする"
-                onClick={reloadWindow}
-              >
-                Reload
-              </button>
+              {bridge.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  title="ウィンドウをReloadする"
+                  onClick={reloadWindow}
+                >
+                  Reload
+                </button>
+              )}
               <button
                 type="button"
                 class="btn"

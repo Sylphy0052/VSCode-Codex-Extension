@@ -153,7 +153,8 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
               ? labels[view.completed] + 'しました'
               : ''}
       </div>
-      {selected && view.subscribed && !channel.busy && (
+      {/* 関連文書・成果物はVS Codeの選択欄やエディタで開くので、ブラウザーでは出さない（Issue #2518。中身の表示は#2519） */}
+      {selected && view.subscribed && !channel.busy && bridge.browser !== true && (
         <DocumentPanel
           key={'document-' + selected.key}
           conversationKey={selected.key}
@@ -161,7 +162,7 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
           bridge={bridge}
         />
       )}
-      {selected && view.subscribed && !channel.busy && (
+      {selected && view.subscribed && !channel.busy && bridge.browser !== true && (
         <ArtifactPanel
           key={'artifact-' + selected.key}
           conversationKey={selected.key}
