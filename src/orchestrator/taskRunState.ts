@@ -112,6 +112,22 @@ export interface StageAttempt {
    * 止める。追加前に保存したrunには無い（0回として扱う）。
    */
   reloadResumes?: number;
+  /**
+   * この実行回で工程が失敗・要対応で止まったときの記録（Issue #2413）。タスクの`failure`は
+   * やり直すと消えるため、実行回ごとに残して失敗した呼び出しへ戻れるようにする。追加前に
+   * 保存したrunと、失敗せずに終えた実行回には無い。
+   */
+  failure?: StageAttemptFailure;
+}
+
+/** 実行回の失敗の記録（Issue #2413）。会話の本文は持たず、理由と会話内の位置だけを残す。 */
+export interface StageAttemptFailure {
+  /** 止めた理由。タスクの`failure`と同じ文。外部由来の文を含みうる。 */
+  reason: string;
+  /** ISO8601。 */
+  at: string;
+  /** 止めた時点で会話の最後にあった項目のid。取れなければ`undefined`。 */
+  callId: string | undefined;
 }
 
 export interface TaskStageRecord {
@@ -1135,7 +1151,11 @@ export function checkStageReport(
 }
 
 /** 現在の実行回を閉じる。実行回が無ければそのまま返す。 */
-function endCurrentAttempt(task: OrchestratedTask, at: string): OrchestratedTask {
+function endCurrentAttempt(
+  task: OrchestratedTask,
+  at: string,
+  failure?: StageAttemptFailure,
+): OrchestratedTask {
   const id = task.currentAttemptId;
   if (id === undefined) {
     return task;
@@ -1148,7 +1168,9 @@ function endCurrentAttempt(task: OrchestratedTask, at: string): OrchestratedTask
   }
   return withStage(next, stage, {
     attempts: task.stages[stage].attempts.map((a) =>
-      a.attemptId === id && a.endedAt === undefined ? { ...a, endedAt: at } : a,
+      a.attemptId === id && a.endedAt === undefined
+        ? { ...a, endedAt: at, ...(failure === undefined ? {} : { failure }) }
+        : a,
     ),
   });
 }
@@ -1490,6 +1512,8 @@ export function haltStage(
   failure: string | undefined,
   now: Date,
   cause?: TaskHaltCause,
+  /** 止めた時点で会話の最後にあった項目のid（Issue #2413）。 */
+  callId?: string,
 ): TaskRun {
   const task = getTask(run, taskId);
   const stage = task === undefined ? undefined : currentStage(task);
@@ -1497,8 +1521,13 @@ export function haltStage(
     return run;
   }
   const at = now.toISOString();
+  // 人の停止・利用者待ちは失敗ではないので、実行回の失敗の記録に残さない（Issue #2413）
+  const attemptFailure =
+    failure !== undefined && (attention === 'failed' || attention === 'needsAction')
+      ? { reason: failure, at, callId }
+      : undefined;
   return withTask(run, {
-    ...withStage(endCurrentAttempt(task, at), stage, {
+    ...withStage(endCurrentAttempt(task, at, attemptFailure), stage, {
       status: 'halted',
       pendingDecision: undefined,
     }),

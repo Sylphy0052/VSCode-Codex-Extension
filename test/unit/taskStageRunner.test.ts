@@ -133,8 +133,9 @@ class FakeSession {
     return this.process;
   }
 
-  emitState(busy: boolean): void {
-    this.stateListeners.forEach((l) => l({ busy } as ChatState));
+  emitState(busy: boolean, itemIds: readonly string[] = []): void {
+    const items = itemIds.map((id) => ({ id }));
+    this.stateListeners.forEach((l) => l({ busy, items } as unknown as ChatState));
   }
 
   emitFinished(reason: LoopStopReason): void {
@@ -835,6 +836,7 @@ describe('TaskStageRunner 工程の報告', () => {
 
   it('失敗の報告は工程を止めて関門を開く', async () => {
     const t = await started();
+    t.session().emitState(true, ['item-1', 'item-2']);
     const outcome = await callTool(t, REPORT_STAGE_RESULT_TOOL, {
       ...refArgs(t),
       outcome: 'failed',
@@ -847,6 +849,11 @@ describe('TaskStageRunner 工程の報告', () => {
     expect(t.task().attention).toBe('needsAction');
     expect(t.task().failure).toContain('テストが通らない');
     expect(t.task().gates?.[0]).toMatchObject({ kind: 'stageFailed', status: 'awaitingUser' });
+    // 失敗を実行回に残し、止めた時点の会話の最後の項目を呼び出しとして指す（Issue #2413）
+    expect(t.task().stages.issuePlan.attempts[0]?.failure).toMatchObject({
+      reason: expect.stringContaining('テストが通らない') as unknown,
+      callId: 'item-2',
+    });
     t.session().emitState(false);
     await flush();
     expect(t.session().dispose).toHaveBeenCalledTimes(1);

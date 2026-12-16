@@ -402,6 +402,8 @@ interface LiveStageSession {
   pausing: boolean;
   /** ターンの途中か。`runLoop`で指示を送った直後から立て、状態の通知で更新する。 */
   busy: boolean;
+  /** 会話の最後の項目のid（Issue #2413）。工程が失敗したとき、どの呼び出しで止まったかを残す。 */
+  lastItemId: string | undefined;
   /**
    * 引き継ぎで残した前の世代のセッション（古い順）。工程の間はタブを残し、`release`で
    * まとめて破棄する（Issue #2183）。`taskManaged`のため人もMission Controlも閉じられず、
@@ -553,8 +555,9 @@ export class TaskStageRunner {
     const gateId = this.newId();
     // 状態を書き込む間に工程セッションが帳簿から外れうるので、タブのReflexを先に読む
     const reflexEnabled = this.stageReflexEnabled(runId, taskId);
+    const callId = this.live.get(liveKey(runId, taskId))?.lastItemId;
     const next = await this.mutate(runId, (r) => {
-      const halted = haltStage(r, taskId, attention, failure, this.now());
+      const halted = haltStage(r, taskId, attention, failure, this.now(), undefined, callId);
       return halted === r
         ? r
         : openStageGate(
@@ -1630,6 +1633,7 @@ export class TaskStageRunner {
       pendingPrefix: undefined,
       pausing: false,
       busy: false,
+      lastItemId: undefined,
       predecessors: [],
     };
     channel.binding.entry = entry;
@@ -1749,6 +1753,7 @@ export class TaskStageRunner {
 
   private onStateChanged(entry: LiveStageSession, state: ChatState): void {
     entry.busy = state.busy;
+    entry.lastItemId = state.items.at(-1)?.id ?? entry.lastItemId;
     // 報告を受け付けたターンが終わったら、セッションを閉じて後片付けする
     if (entry.reported && !entry.closed && !state.busy) {
       void this.settle(entry, entry.session);
@@ -2079,6 +2084,8 @@ export class TaskStageRunner {
     entry.ref = ref;
     entry.predecessors.push(previous);
     entry.session = session;
+    // 前のセッションの項目idを、引き継いだ実行回の失敗に付けない（Issue #2413）
+    entry.lastItemId = undefined;
     entry.input = input;
     entry.generation = generation;
     entry.token = channel.token;
