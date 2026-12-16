@@ -262,6 +262,17 @@ dialog {
   margin-left: auto;
   font-weight: 600;
 }
+.metrics b:has(small) {
+  line-height: 1.1;
+  text-align: right;
+}
+.metrics b small {
+  display: block;
+  margin-top: 3px;
+  font-weight: 400;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
 .metrics svg {
   width: 21px;
   height: 21px;
@@ -451,6 +462,30 @@ dialog {
 #detail small {
   display: block;
 }
+#detail summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+.draft {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.draft label {
+  display: block;
+  font-size: 13px;
+}
+.draft textarea {
+  margin: 6px 0;
+}
+.draft button {
+  display: inline-flex;
+  padding: 5px 12px;
+  margin-right: 10px;
+}
+#detail .draft small {
+  display: inline;
+}
 .meta,
 #actions,
 #secondary {
@@ -592,7 +627,31 @@ a:after {
   color: var(--muted);
   padding: 40px 24px;
 }
+#response:has(.approval) > button:first-child {
+  float: none;
+  display: block;
+  margin-left: auto;
+}
+.approval {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  white-space: pre-wrap;
+}
+.approval + .approval {
+  margin-top: 12px;
+}
+.approval code {
+  display: block;
+  margin: 4px 0 8px;
+}
+#approval {
+  max-height: 40vh;
+  overflow: auto;
+}
 dialog {
+  overflow: auto;
   width: min(450px, 90%);
   color: var(--ink);
   padding: 24px;
@@ -627,12 +686,24 @@ dialog[open],
     opacity: 0.35;
   }
 }
-@media (max-width: 1050px) {
+@media (max-width: 1180px) {
   .row,
   .labels {
-    grid-template-columns: 112px minmax(0, 1fr) 118px 98px;
+    grid-template-columns: 110px minmax(0, 1fr) 100px 90px;
     padding-inline: 12px;
     gap: 8px;
+  }
+  .metrics button {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+  .row .summary strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    text-wrap: balance;
   }
   .columns {
     gap: 12px;
@@ -644,9 +715,6 @@ dialog[open],
   }
   .list {
     max-height: 55vh;
-  }
-  .metrics button {
-    gap: 6px;
   }
   .heading,
   .bar {

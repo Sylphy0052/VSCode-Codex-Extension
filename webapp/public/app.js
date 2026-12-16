@@ -164,26 +164,47 @@ function outputTime(row) {
     : time.getMonth() + 1 + '/' + time.getDate() + ' ' + clock.format(time);
 }
 
+function draftSummary() {
+  return '未送信の下書き（' + drafts.size + '件）';
+}
+
 function showDisconnectedDrafts() {
   const detail = $('detail');
   // 再試行のたびに作り直すと、コピー中の選択範囲が消える。
   if (detail.querySelector('details')) return;
   const recovery = element('details');
+  recovery.open = true;
   recovery.append(
-    element('summary', '下書きを確認する'),
+    element('summary', draftSummary()),
     element(
       'p',
       'このタブを閉じる前に、必要な文章をコピーしてください。送信中だった場合は、再送前に拡張で結果を確認してください。',
     ),
   );
   for (const [id, { recipient, text }] of drafts) {
-    const label = element('label', recipient);
-    label.dataset.id = id;
+    const draft = element('div', '', 'draft');
+    draft.dataset.id = id;
     const field = element('textarea');
     field.readOnly = true;
     field.value = text;
+    const label = element('label', recipient);
     label.append(field);
-    recovery.append(label);
+    const copy = element('button', 'コピー');
+    copy.setAttribute('aria-label', recipient + 'の下書きをコピー');
+    const status = element('small');
+    status.setAttribute('role', 'status');
+    copy.onclick = async () => {
+      try {
+        await globalThis.navigator.clipboard.writeText(text);
+        status.textContent = 'コピーしました';
+      } catch {
+        field.focus();
+        field.select();
+        status.textContent = '選択した文章を手動でコピーしてください。';
+      }
+    };
+    draft.append(label, copy, status);
+    recovery.append(draft);
   }
   detail.replaceChildren(recovery);
 }
@@ -259,14 +280,29 @@ function lock() {
   for (const button of $('tools').querySelectorAll('button'))
     button.disabled = performing.has(selected?.id);
 }
-function action(label, kind, data = {}, confirm = false) {
+function approvalContent(item) {
+  const content = element('div', '', 'approval');
+  content.append(element('strong', item.title), element('p', item.detail));
+  if (item.paths?.length) {
+    content.append(element('small', '対象ファイル'));
+    for (const path of item.paths) content.append(element('code', path));
+  }
+  return content;
+}
+
+function action(label, kind, data = {}, confirm = false, approval) {
   const button = element('button', label);
   const id = selected.id;
   button.onclick = () => {
     if (id !== selected?.id || performing.has(id)) return;
     if (!confirm) return run(kind, data);
     const dialog = $('confirm');
-    $('question').textContent = label + 'を実行しますか？';
+    $('question').textContent = approval
+      ? 'この依頼を' + label + 'しますか？'
+      : label + 'を実行しますか？';
+    $('approval').hidden = !approval;
+    $('approval').replaceChildren();
+    if (approval) $('approval').append(approvalContent(approval));
     $('subject').textContent = destination(selected) + ' / ' + selected.title;
     $('name').hidden = kind !== 'rename';
     $('name').value = selected.title;
@@ -277,6 +313,8 @@ function action(label, kind, data = {}, confirm = false) {
         run(kind, kind === 'rename' ? { name: $('name').value } : data);
     };
     dialog.showModal();
+    dialog.scrollTop = 0;
+    $('approval').scrollTop = 0;
     if (kind === 'rename') $('name').select();
   };
   return button;
@@ -382,21 +420,26 @@ function showResult(kind, result) {
     }
   } else if (kind === 'approvalDetail') {
     for (const item of result.approvals ?? []) {
-      line(item.title, [item.detail, ...item.paths].join('\n'));
-      if (item.decidable)
+      const card = approvalContent(item);
+      if (item.decidable) {
         for (const [label, decision] of [
           ['今回だけ承認', 'accept'],
           ['拒否', 'decline'],
-        ])
-          box.append(
+        ]) {
+          card.append(
             action(
               label,
               'approvalDecision',
               { approvalRequestId: item.requestId, decision },
               true,
+              item,
             ),
           );
-      else line('回答方法', item.answerBlockedReason || 'VS Codeで開いて回答してください。');
+        }
+      } else {
+        card.append(element('p', item.answerBlockedReason || 'VS Codeで開いて回答してください。'));
+      }
+      box.append(card);
     }
     if (!result.approvals?.length) line('承認待ち', 'ありません');
   } else if (kind === 'handoffDetail' && result.handoff) {
@@ -426,10 +469,11 @@ async function run(kind, data = {}) {
     if (result.ok && kind === 'send' && drafts.get(row.id)?.text === data.text) {
       drafts.delete(row.id);
       if (current.error) {
-        for (const label of $('detail').querySelectorAll('label[data-id]')) {
-          if (label.dataset.id === row.id) label.remove();
+        for (const draft of $('detail').querySelectorAll('.draft')) {
+          if (draft.dataset.id === row.id) draft.remove();
         }
-        if (!drafts.size) select(undefined);
+        if (drafts.size) $('detail').querySelector('summary').textContent = draftSummary();
+        else select(undefined);
       }
       if (selected?.id === row.id) $('message').value = '';
     }
@@ -445,6 +489,15 @@ async function run(kind, data = {}) {
   } finally {
     performing.delete(row.id);
     lock();
+  }
+}
+
+function openConversation(row) {
+  select(row, true);
+  if (matchMedia('(max-width: 975px)').matches) {
+    const inspector = document.querySelector('.inspector');
+    inspector.focus({ preventScroll: true });
+    inspector.scrollIntoView({ block: 'start' });
   }
 }
 
@@ -467,12 +520,18 @@ function render() {
           ].some((value) => value?.toLowerCase().includes(query))),
   );
   const matches = (row, key) => key === 'all' || stateLabel(row)[1] === key;
+  const filtered = Boolean(query || project.value || $('agent').value);
   const counts = {};
   for (const button of buttons) {
     const key = button.dataset.mode;
     button.setAttribute('aria-pressed', String(key === mode));
     counts[key] = rows.filter((row) => matches(row, key)).length;
-    button.querySelector('b').textContent = current.error ? '–' : counts[key];
+    const count = button.querySelector('b');
+    count.textContent = current.error ? '–' : counts[key];
+    if (filtered && !current.error) {
+      const total = current.rows.filter((row) => matches(row, key)).length;
+      count.append(element('small', '全' + total + '件'));
+    }
   }
   const ratio = 100 / (counts.all || 1);
   let offset = 0;
@@ -525,7 +584,7 @@ function render() {
       button.dataset.signature = signature;
     }
     if (list.children[index] !== button) list.insertBefore(button, list.children[index] ?? null);
-    button.onclick = () => select(row);
+    button.onclick = () => openConversation(row);
   });
   for (const node of existing.values()) node.remove();
   $('empty').hidden = visible.length > 0;
@@ -717,13 +776,13 @@ $('compose').onsubmit = (event) => {
   if (text.trim()) run('send', { text });
 };
 document.onkeydown = (event) => {
-  if ($('confirm').open) return;
-  if (
-    event.target === $('message') &&
-    (event.ctrlKey || event.metaKey) &&
-    event.key === 'Enter' &&
-    !event.isComposing
-  )
+  if ($('confirm').open || event.isComposing) return;
+  if (event.target === $('query') && event.key === 'Enter' && visible.length && !event.repeat) {
+    event.preventDefault();
+    openConversation(visible[0]);
+    return;
+  }
+  if (event.target === $('message') && (event.ctrlKey || event.metaKey) && event.key === 'Enter')
     $('compose').requestSubmit();
   if (
     event.target.matches('textarea,input,select') ||
@@ -736,9 +795,15 @@ document.onkeydown = (event) => {
     event.preventDefault();
     $('query').focus();
   }
-  if (['ArrowUp', 'ArrowDown'].includes(event.key) && visible.length) {
+  if (
+    ['ArrowUp', 'ArrowDown'].includes(event.key) &&
+    event.target.matches('#sessions .row') &&
+    visible.length
+  ) {
     event.preventDefault();
-    const index = visible.indexOf(selected) + (event.key === 'ArrowUp' ? -1 : 1);
+    const index =
+      visible.findIndex((row) => row.id === event.target.dataset.id) +
+      (event.key === 'ArrowUp' ? -1 : 1);
     select(visible[Math.max(0, Math.min(index, visible.length - 1))], true);
   }
 };

@@ -118,7 +118,7 @@
           </footer>
         </section>
         <aside>
-          <section class="inspector">
+          <section class="inspector" tabindex="-1" aria-label="会話の詳細">
             <div class="caption">
               <h2>会話の詳細</h2>
               <span class="spacer"></span><small id="access"></small>
@@ -161,10 +161,11 @@
         </aside>
       </div>
     </main>
-    <dialog id="confirm">
+    <dialog id="confirm" aria-labelledby="question" aria-describedby="subject approval">
       <form method="dialog">
         <h2 id="question"></h2>
         <p id="subject"></p>
+        <div id="approval" hidden></div>
         <input id="name" aria-label="新しい会話名" maxlength="200" hidden />
         <div class="send">
           <button value="cancel" autofocus>キャンセル</button
