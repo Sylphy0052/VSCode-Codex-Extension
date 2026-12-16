@@ -33,7 +33,21 @@ describe('extractPreviewCandidates', () => {
     ]);
   });
 
-  it('認証情報付きや範囲外のポートは捨てる', () => {
+  it('URLが多くても新しい方を拾い、長い句読点の並びでも止まらない', () => {
+    const old = Array.from({ length: 250 }, () => 'http://localhost:3000/').join('\n');
+    expect(extractPreviewCandidates(`${old}\nhttp://localhost:5173/`).map((c) => c.port)).toEqual([
+      3000, 5173,
+    ]);
+    const started = Date.now();
+    expect(
+      extractPreviewCandidates(`http://localhost:3000/${'.'.repeat(200_000)}`).map((c) => c.port),
+    ).toEqual([3000]);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('認証情報付きや範囲外のポート、HTTPでない既知のポートは捨てる', () => {
+    expect(normalizePreviewUrl('http://localhost:6379/')).toBeUndefined();
+    expect(normalizePreviewUrl('http://127.0.0.1:2375/containers/json')).toBeUndefined();
     expect(normalizePreviewUrl('http://user:pw@localhost:3000/')).toBeUndefined();
     expect(normalizePreviewUrl('http://localhost:70000/')).toBeUndefined();
     expect(normalizePreviewUrl('file://localhost:3000/')).toBeUndefined();
@@ -54,7 +68,7 @@ describe('PreviewRegistry', () => {
     registry.markProbe(local, 'http://localhost:3000/', false);
     list = registry.listPreviews('local', '/repo/a', 1);
     expect(list.verifiedUris).toEqual(['http://localhost:5173/']);
-    expect(list.entries[1]?.reason).toBe('ポートが応答しません');
+    expect(list.entries[1]?.reason).toContain('出直すまで開きません');
   });
 
   it('実行環境・作業ルート・世代が違えば別の一覧になる', () => {
@@ -109,13 +123,44 @@ describe('PreviewRegistry', () => {
     expect(registry.listPreviews('local', '/repo/a', 1).verifiedUris).toEqual([uri]);
   });
 
-  it('同じ作業ルート・世代を別の会話が使い始めたら前の登録を持ち越さない', () => {
+  it('同じ作業ルート・世代の会話が2つあっても互いの登録を消さず、ownerで絞れる', () => {
     const registry = new PreviewRegistry();
     registry.register(local, 'http://localhost:3000/');
     registry.register({ ...local, sessionId: 's9' }, 'http://localhost:4000/');
-    const list = registry.listPreviews('local', '/repo/a', 1);
-    expect(list.ports).toEqual([4000]);
-    expect(list.owner?.sessionId).toBe('s9');
+    const all = registry.listPreviews('local', '/repo/a', 1);
+    expect(all.ports).toEqual([3000, 4000]);
+    expect(all.owner).toBeUndefined();
+    const mine = registry.listPreviews('local', '/repo/a', 1, local);
+    expect(mine.ports).toEqual([3000]);
+    expect(mine.owner).toEqual({ provider: 'codex', sessionId: 's1' });
+  });
+
+  it('最初の確認で応答しなければ、後から別のプロセスが待ち受けても出直すまで開かない', () => {
+    const registry = new PreviewRegistry();
+    const uri = 'http://localhost:3000/';
+    registry.register(local, uri);
+    registry.markProbe(local, uri, false);
+    registry.markProbe(local, uri, true);
+    expect(registry.listPreviews('local', '/repo/a', 1).verifiedUris).toEqual([]);
+    registry.register(local, `${uri}\n${uri}`);
+    registry.markProbe(local, uri, true);
+    expect(registry.listPreviews('local', '/repo/a', 1).verifiedUris).toEqual([uri]);
+  });
+
+  it('出力が切り詰められて出現回数が減っても、応答しなかった登録は改めて出直しを待つ', () => {
+    const registry = new PreviewRegistry();
+    const uri = 'http://localhost:3000/';
+    registry.register(local, `${uri}\n${uri}\n${uri}`);
+    registry.markProbe(local, uri, true);
+    registry.markProbe(local, uri, false);
+    // 先頭が切り詰められて1回に減った。出直しとはみなさない
+    registry.register(local, uri);
+    registry.markProbe(local, uri, true);
+    expect(registry.listPreviews('local', '/repo/a', 1).verifiedUris).toEqual([]);
+    // 切り詰め後にURLが出直した
+    registry.register(local, `${uri}\n${uri}`);
+    registry.markProbe(local, uri, true);
+    expect(registry.listPreviews('local', '/repo/a', 1).verifiedUris).toEqual([uri]);
   });
 
   it('retainに無い会話の登録を消す', () => {

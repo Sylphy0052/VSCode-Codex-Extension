@@ -13,11 +13,12 @@ const target: ConversationTarget = {
   generation: 3,
 };
 
-function setup(open = new Set<number>(), hostEnvironmentId = 'wsl') {
+function setup(open = new Set<number>(), hostEnvironmentId = 'wsl', accept = true) {
   const opened: string[] = [];
   const previews = new MissionControlPreviews({
     hostEnvironmentId,
     probe: (port) => Promise.resolve(open.has(port)),
+    confirm: () => Promise.resolve(accept),
     open: (uri) => {
       opened.push(uri);
       return Promise.resolve();
@@ -48,7 +49,7 @@ describe('MissionControlPreviews', () => {
       { target, output },
       { op: 'open', snapshot: view.snapshot, index: 1 },
     );
-    expect(unverified).toMatchObject({ kind: 'unavailable', reason: 'ポートが応答しません' });
+    expect(unverified).toMatchObject({ kind: 'unavailable', stale: true });
     const ok = await previews.run(
       { target, output },
       { op: 'open', snapshot: view.snapshot, index: 0 },
@@ -100,6 +101,42 @@ describe('MissionControlPreviews', () => {
     expect(opened).toEqual([]);
   });
 
+  it('確認ダイアログで取りやめたら開かない', async () => {
+    const { previews, opened } = setup(new Set([3000]), 'wsl', false);
+    const output = 'http://localhost:3000/';
+    const view = await list(previews, output);
+    const result = await previews.run(
+      { target, output },
+      { op: 'open', snapshot: view.snapshot, index: 0 },
+    );
+    expect(result).toMatchObject({ kind: 'unavailable', stale: false });
+    expect(opened).toEqual([]);
+  });
+
+  it('確認が例外で終わっても応答なしとして扱う', async () => {
+    const previews = new MissionControlPreviews({
+      hostEnvironmentId: 'wsl',
+      probe: () => Promise.reject(new Error('boom')),
+      confirm: () => Promise.resolve(true),
+      open: () => Promise.resolve(),
+    });
+    const view = await list(previews, 'http://localhost:3000/');
+    expect(view.entries[0]?.verified).toBe(false);
+  });
+
+  it('別の会話の一覧を出しても、先に出した会話の一覧の番号で開ける', async () => {
+    const { previews, opened } = setup(new Set([3000, 4000]));
+    const other = { ...target, sessionId: 's2', rootId: '/repo/b' };
+    const view = await list(previews, 'http://localhost:3000/');
+    await list(previews, 'http://localhost:4000/', other);
+    const result = await previews.run(
+      { target, output: 'http://localhost:3000/' },
+      { op: 'open', snapshot: view.snapshot, index: 0 },
+    );
+    expect(result.kind).toBe('opened');
+    expect(opened).toEqual(['http://localhost:3000/']);
+  });
+
   it('会話に接続していなければ理由を返す', async () => {
     const { previews } = setup();
     await expect(
@@ -114,7 +151,7 @@ describe('MissionControlPreviews', () => {
 describe('probeLoopbackPort', () => {
   it('待ち受けているポートだけ真になる', async () => {
     const server = net.createServer((socket) => socket.end());
-    await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('no port');
     try {
@@ -122,7 +159,6 @@ describe('probeLoopbackPort', () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
-    expect(await probeLoopbackPort(address.port, 300)).toBe(false);
   });
 
   it('待ち受けの無いポートは偽になる', async () => {

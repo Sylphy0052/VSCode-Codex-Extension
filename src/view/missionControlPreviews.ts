@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as net from 'node:net';
 import type { ConversationTarget } from '../provider/conversation';
 import type { PreviewListView, PreviewResult } from '../webview/missionControl/previewProtocol';
-import { PreviewRegistry, type PreviewScope } from './previewPorts';
+import { PreviewRegistry, type PreviewList, type PreviewScope } from './previewPorts';
 
 /** 会話の選択。出力は会話の最初からの全文。 */
 export interface PreviewSelection {
@@ -15,9 +15,13 @@ export interface PreviewDeps {
   hostEnvironmentId: string;
   /** ポートが応答するかを確かめる。拡張ホストの実行環境で接続する。 */
   probe(port: number): Promise<boolean>;
+  /** 開く前に利用者へ確かめる。開くなら真。 */
+  confirm(uri: string, port: number, environmentId: string): Promise<boolean>;
   /** 確認済みのURLを開く。転送先への変換もここで行う。 */
   open(uri: string): Promise<void>;
 }
+
+const STALE_LIST_REASON = '一覧が古くなりました。更新してから選び直してください。';
 
 function scopeOf(target: ConversationTarget): PreviewScope {
   return {
@@ -29,33 +33,42 @@ function scopeOf(target: ConversationTarget): PreviewScope {
   };
 }
 
+function scopeKey(s: PreviewScope): string {
+  return JSON.stringify([s.provider, s.environmentId, s.rootId, s.generation, s.sessionId]);
+}
+
 /**
  * Mission Controlの会話からプレビュー用ポートを一覧し、選んだURLを開く（Issue #2410）。
  *
- * 自動では開かない。開くのは利用者が一覧から選んだときだけで、その直前にもう一度確かめる。
- * 拡張ホストと別の実行環境の会話は、ポートを確かめられないので未確認のまま出す。
+ * 自動では開かない。開くのは利用者が一覧から選び、確認ダイアログで承諾したときだけで、
+ * その直前にもう一度確かめる。拡張ホストと別の実行環境の会話は、ポートを確かめられないので
+ * 未確認のまま出す。
  */
 export class MissionControlPreviews {
   private readonly registry = new PreviewRegistry();
-  /** 最後に返した一覧。会話の作業ルート・世代と、番号で引くURL。 */
-  private last: { id: string; scope: PreviewScope; uris: string[] } | undefined;
+  /** 会話ごとに最後に返した一覧。番号で引くURL。 */
+  private readonly snapshots = new Map<string, { id: string; uris: string[] }>();
 
   constructor(private readonly deps: PreviewDeps) {}
 
   /** 終了した会話・切り替わった接続の登録を消す。 */
   retain(live: readonly ConversationTarget[]): void {
-    this.registry.retain(live.map(scopeOf));
-    const last = this.last;
-    if (last && !live.some((t) => sameScope(scopeOf(t), last.scope))) this.last = undefined;
+    const scopes = live.map(scopeOf);
+    this.registry.retain(scopes);
+    const keep = new Set(scopes.map(scopeKey));
+    for (const key of this.snapshots.keys()) if (!keep.has(key)) this.snapshots.delete(key);
   }
 
   async run(
     selection: PreviewSelection | undefined,
     request: unknown,
-    why?: () => string | undefined,
+    /** 会話を選べないときの理由。無ければ接続を促す文言を使う。 */
+    unavailableReason?: () => string | undefined,
   ): Promise<PreviewResult> {
     if (!selection || !request || typeof request !== 'object' || !('op' in request))
-      throw new Error(why?.() ?? 'このウィンドウで作業フォルダーの会話に接続してください。');
+      throw new Error(
+        unavailableReason?.() ?? 'このウィンドウで作業フォルダーの会話に接続してください。',
+      );
     const scope = scopeOf(selection.target);
     if (request.op === 'list') return { kind: 'list', list: await this.list(scope, selection) };
     if (
@@ -66,22 +79,17 @@ export class MissionControlPreviews {
       typeof request.index === 'number' &&
       Number.isSafeInteger(request.index)
     ) {
-      const last = this.last;
+      const last = this.snapshots.get(scopeKey(scope));
       const uri = last?.uris[request.index];
-      if (
-        !last ||
-        uri === undefined ||
-        last.id !== request.snapshot ||
-        !sameScope(last.scope, scope)
-      )
-        return {
-          kind: 'unavailable',
-          reason: '一覧が古くなりました。更新してから選び直してください。',
-          stale: true,
-        };
+      if (!last || uri === undefined || last.id !== request.snapshot)
+        return { kind: 'unavailable', reason: STALE_LIST_REASON, stale: true };
       return this.open(scope, selection, uri);
     }
     throw new Error('プレビューの要求を解釈できません。');
+  }
+
+  private listFor(scope: PreviewScope): PreviewList {
+    return this.registry.listPreviews(scope.environmentId, scope.rootId, scope.generation, scope);
   }
 
   private async list(scope: PreviewScope, selection: PreviewSelection): Promise<PreviewListView> {
@@ -94,9 +102,9 @@ export class MissionControlPreviews {
         `この会話の実行環境（${scope.environmentId}）は、このウィンドウ（${this.deps.hostEnvironmentId}）と違うため、ポートを確かめられません。`,
       );
     }
-    const list = this.registry.listPreviews(scope.environmentId, scope.rootId, scope.generation);
+    const list = this.listFor(scope);
     const id = randomUUID();
-    this.last = { id, scope, uris: list.entries.map((e) => e.uri) };
+    this.snapshots.set(scopeKey(scope), { id, uris: list.entries.map((e) => e.uri) });
     return {
       snapshot: id,
       owner: list.owner && `${list.owner.provider} · ${list.owner.sessionId}`,
@@ -133,14 +141,11 @@ export class MissionControlPreviews {
     // 開く直前に確かめ直す。一覧を出した後に持ち主が替わった・止まった場合は開かない
     this.registry.register(scope, selection.output);
     await this.probeAll(scope);
-    const list = this.registry.listPreviews(scope.environmentId, scope.rootId, scope.generation);
-    const entry = list.entries.find((e) => e.uri === uri);
+    const entry = this.listFor(scope).entries.find((e) => e.uri === uri);
     if (!entry?.verified)
-      return {
-        kind: 'unavailable',
-        reason: entry?.reason ?? '一覧が古くなりました。更新してから選び直してください。',
-        stale: true,
-      };
+      return { kind: 'unavailable', reason: entry?.reason ?? STALE_LIST_REASON, stale: true };
+    if (!(await this.deps.confirm(uri, entry.port, scope.environmentId)))
+      return { kind: 'unavailable', reason: '開くのを取りやめました。', stale: false };
     await this.deps.open(uri);
     return { kind: 'opened', uri };
   }
@@ -149,10 +154,9 @@ export class MissionControlPreviews {
 /** 応答を待つ上限（ミリ秒）。開発サーバーはループバックなので短くてよい。 */
 const PROBE_TIMEOUT_MS = 800;
 
-/** 拡張ホストの実行環境で`localhost:<port>`へTCP接続できるかを見る。IPv4・IPv6の両方を試す。 */
-export function probeLoopbackPort(port: number, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+function connectOnce(host: string, port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const socket = net.connect({ host: 'localhost', port, autoSelectFamily: true });
+    const socket = net.connect({ host, port });
     const done = (ok: boolean) => {
       socket.destroy();
       resolve(ok);
@@ -163,12 +167,13 @@ export function probeLoopbackPort(port: number, timeoutMs = PROBE_TIMEOUT_MS): P
   });
 }
 
-function sameScope(a: PreviewScope, b: PreviewScope): boolean {
-  return (
-    a.provider === b.provider &&
-    a.environmentId === b.environmentId &&
-    a.rootId === b.rootId &&
-    a.generation === b.generation &&
-    a.sessionId === b.sessionId
-  );
+/**
+ * 拡張ホストの実行環境でループバックの`<port>`へTCP接続できるかを見る。名前解決に頼らず、
+ * `127.0.0.1`と`::1`を直接試す（`localhost`が別の宛先を指す環境で確認先がずれないように）。
+ */
+export async function probeLoopbackPort(
+  port: number,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  return (await connectOnce('127.0.0.1', port, timeoutMs)) || connectOnce('::1', port, timeoutMs);
 }

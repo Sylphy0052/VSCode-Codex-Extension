@@ -178,6 +178,7 @@ export class MissionControlViewManager implements vscode.Disposable {
   private readonly previews = new MissionControlPreviews({
     hostEnvironmentId: vscode.env.remoteName ?? 'local',
     probe: (port) => probeLoopbackPort(port),
+    confirm: confirmPreview,
     open: openPreview,
   });
   private readonly health = new ProviderHealth();
@@ -1084,11 +1085,15 @@ export class MissionControlViewManager implements vscode.Disposable {
     const reply = (result: Record<string, unknown>) => {
       if (this.panel === panel && epoch === this.historyEpoch) this.postReply(seq, result);
     };
-    const why = () =>
-      panel?.visible === false
+    const unavailableReason = () =>
+      panel?.visible !== true
         ? 'Mission Controlの画面が表示されていないため開けません。'
-        : undefined;
-    void this.previews.run(selection, message.request, why).then(
+        : selected && selected.target.windowId !== this.windowId
+          ? '別のウィンドウの会話です。その会話のウィンドウで確かめてください。'
+          : selected && selected.revision !== expectedRevision
+            ? '会話が更新されました。一覧を更新してから選び直してください。'
+            : undefined;
+    void this.previews.run(selection, message.request, unavailableReason).then(
       (portPreview) => reply({ ok: true, portPreview }),
       (error: unknown) =>
         reply({
@@ -1361,14 +1366,38 @@ function escapeAttribute(value: string): string {
  * ポートの転送先へ変換する。内蔵ブラウザが使えなければ既定のブラウザで開く。
  */
 async function openPreview(uri: string): Promise<void> {
-  const external = await vscode.env.asExternalUri(vscode.Uri.parse(uri));
+  let external: vscode.Uri;
+  try {
+    external = await vscode.env.asExternalUri(vscode.Uri.parse(uri));
+  } catch {
+    throw new Error(
+      'ポートの転送先を用意できませんでした。「ポート」ビューで転送の状態を確かめてください。',
+    );
+  }
   try {
     await vscode.commands.executeCommand('simpleBrowser.api.open', external, {
       viewColumn: vscode.ViewColumn.Beside,
       preserveFocus: true,
     });
+    return;
   } catch {
-    if (!(await vscode.env.openExternal(external)))
-      throw new Error('プレビューを開けませんでした。');
+    // 内蔵ブラウザ（Simple Browser）が無効・未導入なら既定のブラウザへ倒す
   }
+  if (!(await vscode.env.openExternal(external)))
+    throw new Error(
+      'プレビューを開けませんでした。内蔵ブラウザが有効か、既定のブラウザを開けるかを確かめてください。',
+    );
+}
+
+/** 開く前に、URL・ポート・実行環境を示して確かめる。会話の出力（外部由来）に出たURLのため。 */
+async function confirmPreview(uri: string, port: number, environmentId: string): Promise<boolean> {
+  const choice = await vscode.window.showWarningMessage(
+    `会話の出力に出たURLを開きます: ${uri}（${environmentId}・ポート${String(port)}）`,
+    {
+      modal: true,
+      detail: '開発サーバーのURLであることを確かめてから開いてください。',
+    },
+    '開く',
+  );
+  return choice === '開く';
 }
