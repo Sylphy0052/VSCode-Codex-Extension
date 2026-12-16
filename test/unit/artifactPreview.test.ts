@@ -20,10 +20,41 @@ describe('artifactPreview', () => {
   it('Markdownの外部参照と埋め込みを検出する', () => {
     expect(markdownNeedsSandbox('![a](https://e.com/a.png)')).toBe(true);
     expect(markdownNeedsSandbox('![a](//e.com/a.png)')).toBe(true);
-    expect(markdownNeedsSandbox('[x]: http://e.com/a')).toBe(true);
+    expect(markdownNeedsSandbox('![a][x]\n\n[x]: http://e.com/a')).toBe(true);
     expect(markdownNeedsSandbox('<img src=x>')).toBe(true);
     expect(markdownNeedsSandbox('<script>1</script>')).toBe(true);
-    expect(markdownNeedsSandbox('# 見出し\n![a](./a.png)\n[link](https://e.com)')).toBe(false);
+  });
+
+  it.each([
+    ['altに]を含む', '![a [b]](https://x.test/a.png)'],
+    ['数値エンティティ', '![a](&#104;ttps://x.test/a.png)'],
+    ['16進エンティティ', '![a](&#x68;ttps://x.test/a.png)'],
+    ['バックスラッシュ', '![a](http\\://x.test/a.png)'],
+    ['引用内の参照定義', '![a][r]\n\n> [r]: https://x.test/a.png'],
+    ['リスト内の参照定義', '![a][r]\n\n- [r]: https://x.test/a.png'],
+    ['picture', '<picture><source srcset="x"></picture>'],
+    ['エンティティで書いたタグ', '&#60;img src=x>'],
+    ['自動リンク', '<https://x.test/a>'],
+    ['HTMLコメント', '<!-- x -->'],
+    ['プロトコル相対', '![a][r]\n\n[r]: //x.test/a.png'],
+  ])('Markdownの迂回を検出する（%s）', (_name, text) => {
+    expect(markdownNeedsSandbox(text)).toBe(true);
+  });
+
+  it.each([
+    ['本文リンクだけ', '# 見出し\n[link](https://e.com)\nNote: これは注意です'],
+    ['相対パスの画像だけ', '![a](./a.png)\n![b](data:image/png;base64,AAAA)'],
+    ['不等号の比較', '1 < 2 と 3 > 2'],
+  ])('Markdownは標準のまま（%s）', (_name, text) => {
+    expect(markdownNeedsSandbox(text)).toBe(false);
+  });
+
+  it.each([
+    ['CSSエスケープ', '<rect style="fill:u\\72l(https://x.test/a)"/>'],
+    ['区切り無しのイベント属性', '<svg/onload=alert(1)>'],
+    ['引用符直後のイベント属性', '<rect id="a"onload="x()"/>'],
+  ])('SVGの迂回を検出する（%s）', (_name, text) => {
+    expect(svgNeedsSandbox(text)).toBe(true);
   });
 
   it('SVGの外部参照と埋め込みコードを検出する', () => {

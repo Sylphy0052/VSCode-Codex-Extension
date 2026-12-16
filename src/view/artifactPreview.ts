@@ -38,32 +38,89 @@ export function artifactLimit(kind: ArtifactKind): number {
   return kind === 'raster' ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES;
 }
 
-const EXTERNAL = String.raw`(?:https?:|//)`;
-const MD_INLINE_IMAGE = new RegExp(String.raw`!\[[^\]]*\]\(\s*<?\s*${EXTERNAL}`, 'iu');
-const MD_REF_DEFINITION = new RegExp(String.raw`^\s{0,3}\[[^\]]+\]:\s*<?\s*${EXTERNAL}`, 'imu');
-const MD_RAW_HTML = /<\s*(?:img|iframe|script|object|embed|link|style|video|audio|source)\b/iu;
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  colon: ':',
+  sol: '/',
+  num: '#',
+  lsqb: '[',
+  rsqb: ']',
+  lpar: '(',
+  rpar: ')',
+  bsol: '\\',
+  excl: '!',
+  Tab: '\t',
+  NewLine: '\n',
+};
 
-/** 外部参照または埋め込みコードを含むMarkdownか。 */
+function codePoint(value: number, fallback: string): string {
+  return Number.isInteger(value) && value >= 0 && value <= 0x10ffff
+    ? String.fromCodePoint(value)
+    : fallback;
+}
+
+/** 数値・名前付きのHTMLエンティティを解除する。二重に符号化した分も外す。 */
+export function decodeEntities(text: string): string {
+  let current = text;
+  for (let i = 0; i < 3; i++) {
+    const next = current
+      .replace(/&#x([0-9a-f]+);?/giu, (m, hex: string) => codePoint(parseInt(hex, 16), m))
+      .replace(/&#(\d+);?/gu, (m, dec: string) => codePoint(parseInt(dec, 10), m))
+      .replace(/&([a-z]+);/giu, (m, name: string) => NAMED_ENTITIES[name] ?? m);
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+const HTML_TAG_START = /<[A-Za-z!/?]/u;
+const MD_IMAGE_SYNTAX = /!\[/u;
+// data:以外のスキーム付きURL。「Note: x」のような文は拾わないよう、コロンの直後は空白でない。
+const SCHEME_URL = /(?<![A-Za-z0-9+.-])(?!data:)[A-Za-z][A-Za-z0-9+.-]*:(?=[^\s])/iu;
+const PROTOCOL_RELATIVE = /(?<![:\w])\/\/(?=[^\s])/u;
+
+/**
+ * 外部参照または埋め込みコードを含むMarkdownか。迂回されないよう、エンティティと
+ * ASCII記号前のバックスラッシュを外した文で次を見る。
+ * (a) HTMLタグ・自動リンク・コメント（`<`の直後が英字・`!`・`/`・`?`）が1つでもある。
+ * (b) 画像構文（`![`）があり、かつ文書のどこかにdata:以外のスキーム付きURLか`//`始まりの参照がある。
+ */
 export function markdownNeedsSandbox(text: string): boolean {
-  return MD_INLINE_IMAGE.test(text) || MD_REF_DEFINITION.test(text) || MD_RAW_HTML.test(text);
+  const plain = decodeEntities(text).replace(/\\([!-/:-@[-`{-~])/gu, '$1');
+  if (HTML_TAG_START.test(plain)) return true;
+  return MD_IMAGE_SYNTAX.test(plain) && (SCHEME_URL.test(plain) || PROTOCOL_RELATIVE.test(plain));
 }
 
 const SVG_HREF = /\b(?:xlink:)?href\s*=\s*(?:"\s*([^"]*)"|'\s*([^']*)'|([^\s>]+))/giu;
+const CSS_URL_FUNCTION = /url\(\s*(['"]?)\s*([^)'"]*)\1\s*\)/giu;
+const SVG_EVENT_ATTRIBUTE = /[\s/"']on[a-z]+\s*=/iu;
+
+/** CSSのエスケープ（`\72`）を解除する。`u\72l(`のような綴りの迂回を防ぐ。 */
+function decodeCssEscapes(text: string): string {
+  return text.replace(/\\([0-9a-f]{1,6})\s?/giu, (m, hex: string) =>
+    codePoint(parseInt(hex, 16), m),
+  );
+}
 
 /** 外部参照またはスクリプトを含むSVGか。 */
-export function svgNeedsSandbox(text: string): boolean {
+export function svgNeedsSandbox(source: string): boolean {
+  const text = decodeCssEscapes(decodeEntities(source));
   for (const match of text.matchAll(SVG_HREF)) {
     const value = (match[1] ?? match[2] ?? match[3] ?? '').trim();
     if (!value.startsWith('#')) return true;
   }
-  for (const match of text.matchAll(/url\(\s*(['"]?)\s*([^)'"]*)\1\s*\)/giu)) {
+  for (const match of text.matchAll(CSS_URL_FUNCTION)) {
     if (!(match[2] ?? '').trim().startsWith('#')) return true;
   }
   return (
     /@import\b/iu.test(text) ||
     /<\s*script\b/iu.test(text) ||
     /<\s*foreignObject\b/iu.test(text) ||
-    /<[^>]*\son[a-z]+\s*=/iu.test(text)
+    SVG_EVENT_ATTRIBUTE.test(text)
   );
 }
 
@@ -121,8 +178,8 @@ export function sandboxMarkdownHtml(nonce: string, title: string, text: string):
   return page(nonce, title, `<pre>${renderMarkdownSafe(text)}</pre>`);
 }
 
-export function sandboxSvgHtml(nonce: string, title: string, svg: Uint8Array | string): string {
-  const data = Buffer.from(svg as Uint8Array).toString('base64');
+export function sandboxSvgHtml(nonce: string, title: string, svg: Uint8Array): string {
+  const data = Buffer.from(svg).toString('base64');
   return page(
     nonce,
     title,
