@@ -130,11 +130,18 @@ export async function observeStageCompletion(
       if (state !== 'open') {
         return fail(`PR #${String(pr.number)}がopenでない（${state}）`);
       }
-      if (
-        reported.changeRef !== undefined &&
-        reported.changeRef !== (await ports.remoteBranchHead(repoRoot, task.branch))
-      ) {
-        return fail('検証対象のchangeRefとpush済みのブランチの先頭が一致しない');
+      if (reported.changeRef !== undefined) {
+        if (reported.pullRequest.number !== pr.number) {
+          return fail('検証対象のPR番号とブランチのPR番号が一致しない');
+        }
+        if (!task.worktreePath) return fail('タスクのworktreeが記録されていない');
+        const [remote, local] = await Promise.all([
+          ports.remoteBranchHead(repoRoot, task.branch),
+          ports.localHead(task.worktreePath),
+        ]);
+        if (reported.changeRef !== remote || reported.changeRef !== local) {
+          return fail('検証対象のchangeRefとローカル・push済みのブランチの先頭が一致しない');
+        }
       }
       return { ok: true, output: { ...reported, pullRequest: pr } };
     }
@@ -159,6 +166,16 @@ export async function observeStageCompletion(
       }
       if (reported.changeRef !== undefined && reported.changeRef !== remote) {
         return fail('検証対象のchangeRefとpush済みのブランチの先頭が一致しない');
+      }
+      // レビューで同じSHAの実装結果を引き継ぐ場合も、PRの対応を確かめる。
+      if (
+        reported.changeRef !== undefined ||
+        task.stages.implement.attempts.at(-1)?.requirementReport !== undefined
+      ) {
+        const pr = await ports.findPullRequest(repoRoot, task.branch);
+        if (pr?.number !== task.pullRequest.number) {
+          return fail('検証対象のPR番号とブランチのPR番号が一致しない');
+        }
       }
       return { ok: true, output: { ...reported, changeRef: remote } };
     }

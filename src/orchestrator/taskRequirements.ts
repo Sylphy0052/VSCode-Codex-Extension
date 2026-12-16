@@ -61,14 +61,26 @@ export function requirementsOf(task: OrchestratedTask): readonly Requirement[] {
   );
 }
 
+interface SharedRevision {
+  row: Requirement;
+  active: boolean;
+}
+
 /** 共有するIDの版は追加されたタスクでも既存タスクと揃える。 */
-export function sharedRevisions(run: TaskRun): Map<string, Requirement> {
-  const latest = new Map<string, Requirement>();
+export function sharedRevisions(run: TaskRun): ReadonlyMap<string, SharedRevision> {
+  const latest = new Map<string, SharedRevision>();
   for (const task of Object.values(run.tasks)) {
-    for (const row of [...(task.requirementHistory ?? []), ...requirementsOf(task)]) {
+    const current = requirementsOf(task);
+    for (const row of [...(task.requirementHistory ?? []), ...current]) {
       if (!row.requirementId.startsWith('REQ:')) continue;
-      if ((latest.get(row.requirementId)?.specRevision ?? 0) < row.specRevision) {
-        latest.set(row.requirementId, row);
+      const prior = latest.get(row.requirementId);
+      const active = current.includes(row);
+      if (
+        !prior ||
+        prior.row.specRevision < row.specRevision ||
+        (active && sameRequirement(prior.row, row))
+      ) {
+        latest.set(row.requirementId, { row, active });
       }
     }
   }
@@ -79,7 +91,7 @@ export function sharedRevisions(run: TaskRun): Map<string, Requirement> {
 export function versionRequirements(
   task: OrchestratedTask,
   previous: OrchestratedTask | undefined,
-  latest: ReadonlyMap<string, Requirement>,
+  latest: ReadonlyMap<string, SharedRevision>,
 ): OrchestratedTask {
   const old = previous ? requirementsOf(previous) : [];
   const history = previous?.requirementHistory ?? [];
@@ -99,8 +111,8 @@ export function versionRequirements(
     if (key !== undefined) {
       const requirementId = 'REQ:' + key;
       const prior = latest.get(requirementId);
-      if (prior?.text === text) return prior;
-      return { requirementId, specRevision: (prior?.specRevision ?? 0) + 1, text };
+      if (prior?.active && prior.row.text === text) return prior.row;
+      return { requirementId, specRevision: (prior?.row.specRevision ?? 0) + 1, text };
     }
     const prior = edits.shift();
     return {
@@ -109,5 +121,9 @@ export function versionRequirements(
       text,
     };
   });
-  return { ...task, requirements, requirementHistory: [...history, ...retired] };
+  // 他タスクで現役の版に復帰した場合、その版の結果は現行にだけ載せる。
+  const requirementHistory = [...history, ...retired].filter(
+    (row) => !requirements.some((current) => sameRequirement(current, row)),
+  );
+  return { ...task, requirements, requirementHistory };
 }
