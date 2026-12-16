@@ -163,13 +163,36 @@ function outputTime(row) {
     : time.getMonth() + 1 + '/' + time.getDate() + ' ' + clock.format(time);
 }
 
+function showDisconnectedDrafts() {
+  const detail = $('detail');
+  // 再試行のたびに作り直すと、コピー中の選択範囲が消える。
+  if (detail.querySelector('details')) return;
+  const recovery = element('details');
+  recovery.append(
+    element('summary', '下書きを確認する'),
+    element(
+      'p',
+      'このタブを閉じる前に、必要な文章をコピーしてください。送信中だった場合は、再送前に拡張で結果を確認してください。',
+    ),
+  );
+  for (const { recipient, text } of drafts.values()) {
+    const label = element('label', recipient);
+    const field = element('textarea');
+    field.readOnly = true;
+    field.value = text;
+    label.append(field);
+    recovery.append(label);
+  }
+  detail.replaceChildren(recovery);
+}
+
 function select(row, focus = false) {
   const previous = selected;
   selected = row;
   const changed = previous?.id !== row?.id || previous?.handoffKept !== row?.handoffKept;
   if (changed) {
     $('more').open = false;
-    $('message').value = drafts.get(row?.id) ?? '';
+    $('message').value = drafts.get(row?.id)?.text ?? '';
     $('response').hidden = $('feedback').hidden = true;
     $('response').replaceChildren();
     if ($('confirm').open) $('confirm').close('cancel');
@@ -183,6 +206,7 @@ function select(row, focus = false) {
   if (!row) {
     $('access').textContent = '';
     $('tools').hidden = true;
+    if (current.error && drafts.size) return showDisconnectedDrafts();
     $('detail').replaceChildren(
       element('p', '一覧から会話を選ぶと、状態や直近の出力を確認できます。', 'empty'),
     );
@@ -397,8 +421,12 @@ async function run(kind, data = {}) {
   feedback.textContent = '処理中…';
   try {
     const result = await apiRequest('/api/control', { id: row.id, action: kind, ...data });
-    if (result.ok && kind === 'send' && drafts.get(row.id) === data.text) {
+    if (result.ok && kind === 'send' && drafts.get(row.id)?.text === data.text) {
       drafts.delete(row.id);
+      if (current.error) {
+        $('detail').replaceChildren();
+        select(undefined);
+      }
       if (selected?.id === row.id) $('message').value = '';
     }
     if (selected?.id !== row.id || selected.handoffKept !== row.handoffKept) return;
@@ -662,7 +690,10 @@ project.onchange = () => {
 };
 $('reload').onclick = () => refresh(true);
 $('message').oninput = () => {
-  if (selected) drafts.set(selected.id, $('message').value);
+  if (!selected) return;
+  const text = $('message').value;
+  if (text.trim()) drafts.set(selected.id, { text, recipient: $('recipient').textContent });
+  else drafts.delete(selected.id);
 };
 $('compose').onsubmit = (event) => {
   event.preventDefault();
