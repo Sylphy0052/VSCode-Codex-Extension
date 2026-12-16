@@ -92,7 +92,7 @@ const EXTERNAL_URL = /(?:https?:)?\/\/[^\s)>\]"']+/giu;
 
 /** 全テキストをエスケープし、外部URLは表示しない旨に置き換える。 */
 export function renderMarkdownSafe(text: string): string {
-  const plain = text.replace(/^﻿/u, '').replace(/\r\n?/gu, '\n');
+  const plain = text.replace(new RegExp('^\\uFEFF', 'u'), '').replace(/\r\n?/gu, '\n');
   const lines = plain.split('\n').map((line) => {
     const replaced: string[] = [];
     let last = 0;
