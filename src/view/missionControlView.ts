@@ -25,6 +25,7 @@ import type {
   McTarget,
   McUsageHistory,
   McWorkCalendar,
+  McUnitCost,
   McWorkUnit,
 } from '../webview/missionControl/protocol';
 import { validCalendarMonth } from './workCalendar';
@@ -149,6 +150,8 @@ export interface McSessionPort {
    * 全部）。並べ替えはwebviewが行う。
    */
   workUnits?(days: number): Promise<McWorkUnit[]>;
+  /** 完了1件あたりの使用量（Issue #2411）。 */
+  unitCost?(days: number): Promise<McUnitCost>;
   /** 作業履歴カレンダーの1か月分（Issue #2179）。`month`は1〜12。 */
   workCalendar?(year: number, month: number): Promise<McWorkCalendar>;
   /** 期日付きのTodoの保存先（Issue #2180）。 */
@@ -718,7 +721,11 @@ export class MissionControlViewManager implements vscode.Disposable {
         if (port.workUnits === undefined) {
           return { ok: false, error: '作業単位の集計はこの画面では使えません' };
         }
-        return { ok: true, workUnits: await port.workUnits(days) };
+        return {
+          ok: true,
+          workUnits: await port.workUnits(days),
+          unitCost: await port.unitCost?.(days),
+        };
       }
       if (
         message.type === 'todos' ||

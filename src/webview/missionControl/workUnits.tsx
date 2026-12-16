@@ -1,10 +1,11 @@
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
-import type { McWorkUnit, McWorkUnitSort } from './protocol';
+import type { McUnitCost, McWorkUnit, McWorkUnitSort } from './protocol';
 import {
   WORK_UNIT_PERIODS,
   WORK_UNIT_SORTS,
+  formatUnitCostLines,
   formatWorkUnitConsumption,
   formatWorkUnitPeriod,
   nextWorkUnitPeriod,
@@ -17,7 +18,7 @@ import {
 
 type WorkUnitsState =
   | { status: 'loading' }
-  | { status: 'ok'; units: McWorkUnit[] }
+  | { status: 'ok'; units: McWorkUnit[]; unitCost: McUnitCost | undefined }
   | { status: 'error'; error: string };
 
 /**
@@ -41,7 +42,7 @@ export function WorkUnitsDialog(props: { bridge: Bridge; onClose: () => void }):
       if (!alive) return;
       setState(
         result.ok
-          ? { status: 'ok', units: result.workUnits ?? [] }
+          ? { status: 'ok', units: result.workUnits ?? [], unitCost: result.unitCost }
           : { status: 'error', error: result.error ?? '作業単位を集計できませんでした' },
       );
     });
@@ -109,6 +110,13 @@ export function WorkUnitsDialog(props: { bridge: Bridge; onClose: () => void }):
           並べ替え: {workUnitSortLabel(sort)}の多い順 ・ 期間: {workUnitPeriodLabel(days)}
           。利用枠の消費は、計測の間にターンを終えたセッションへ割り当てた概算です。
         </p>
+        {state.status === 'ok' && state.unitCost !== undefined ? (
+          <div class="notice" aria-label="完了1件あたりの使用量">
+            {formatUnitCostLines(state.unitCost).map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </div>
+        ) : null}
         {state.status === 'loading' ? <p class="notice">作業履歴を集計中…</p> : null}
         {state.status === 'error' ? <p class="error">{state.error}</p> : null}
         {state.status === 'ok' && units.length === 0 ? (

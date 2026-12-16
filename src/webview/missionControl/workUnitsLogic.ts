@@ -1,4 +1,4 @@
-import type { McWorkUnit, McWorkUnitSort } from './protocol';
+import type { McUnitCost, McWorkUnit, McWorkUnitSort } from './protocol';
 
 /**
  * 作業単位の一覧（Issue #2177）の並べ替えと表示の文字列。DOMの型もPreactも使わない
@@ -118,4 +118,33 @@ export function formatWorkUnitConsumption(unit: McWorkUnit): string {
     );
   if (usage.length > 0) parts.push(`利用枠 ${usage.join(' / ')}`);
   return parts.length > 0 ? parts.join(' · ') : '費用・利用枠の記録なし';
+}
+
+const UNAVAILABLE_REASON = {
+  noCompleted: '完了0件のため算出不能',
+  missing: '使用量の欠測があるため算出不能',
+  unitAbsent: 'この単位の使用量がないため算出不能',
+} as const;
+
+/**
+ * 完了1件あたりの使用量の表示行（Issue #2411）。単位ごとに1行。算出できない単位は理由を添える。
+ * 未完了の使用量は別枠で、完了1件あたりには入れない。
+ */
+export function formatUnitCostLines(cost: McUnitCost): string[] {
+  const head = `完了${String(cost.completed)}件（再試行${String(cost.retries)}回）・未完了${String(cost.unfinished)}件`;
+  const lines = cost.units.map((u) => {
+    const label = u.unit === 'usd' ? '費用' : 'トークン';
+    const value =
+      u.perTask === undefined
+        ? UNAVAILABLE_REASON[u.unavailable ?? 'unitAbsent'] +
+          (u.unavailable === 'missing' ? `（欠測${String(cost.missing)}件）` : '')
+        : `完了1件あたり ${u.unit === 'usd' ? `$${u.perTask.toFixed(2)}` : formatTokens(u.perTask)}（${String(u.countedTasks ?? 0)}件）`;
+    const unfinished =
+      u.unfinishedTotal > 0
+        ? ` ・ 未完了分 ${u.unit === 'usd' ? `$${u.unfinishedTotal.toFixed(2)}` : formatTokens(u.unfinishedTotal)}（別枠）`
+        : '';
+    const other = u.otherUnitTasks > 0 ? ` ・ 別単位のみ${String(u.otherUnitTasks)}件は除外` : '';
+    return `${label}: ${value}${unfinished}${other}`;
+  });
+  return [head, ...lines];
 }
