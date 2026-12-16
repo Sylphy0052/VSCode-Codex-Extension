@@ -172,6 +172,19 @@ describe('readTemplateState', () => {
   });
 });
 
+describe('原型のキー', () => {
+  it('`__proto__`のrepoKeyでも原型を書き換えず、自分の一覧として扱う', () => {
+    const state = mustOk(
+      saveTemplate(EMPTY, { title: 'a', body: 'b', scope: 'project' }, '__proto__', 1, () => 'x'),
+    );
+    const reread = readTemplateState(JSON.parse(JSON.stringify(state)));
+    expect(Object.getPrototypeOf(reread.projects)).toBe(Object.prototype);
+    expect(listTemplates(reread, '__proto__').map((t) => t.id)).toEqual(['x']);
+    expect(listTemplates(EMPTY, '__proto__')).toEqual([]);
+    expect(listTemplates(EMPTY, 'constructor')).toEqual([]);
+  });
+});
+
 describe('TemplateStore', () => {
   it('続けて届いた保存を直列にし、両方を残す', async () => {
     const data = new Map<string, unknown>();

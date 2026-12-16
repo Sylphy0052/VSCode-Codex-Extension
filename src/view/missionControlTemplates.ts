@@ -129,7 +129,14 @@ export function readTemplateState(raw: unknown): TemplateState {
       if (Object.keys(projects).length >= MAX_TEMPLATE_PROJECTS) break;
       if (templateRepoKey(key) === undefined) continue;
       const list = readList(value, 'project');
-      if (list.length > 0) projects[key] = list;
+      // `__proto__`などのキーでも原型を書き換えないよう、代入でなく定義する
+      if (list.length > 0)
+        Object.defineProperty(projects, key, {
+          value: list,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
     }
   }
   return { personal: readList(raw.personal, 'personal'), projects };
@@ -147,7 +154,7 @@ function sortTemplates(list: readonly McPromptTemplate[]): McPromptTemplate[] {
 /** 個人用と、`repoKey`のプロジェクト用（repoKeyが使えなければ個人用だけ）。 */
 export function listTemplates(state: TemplateState, repoKey: unknown): McPromptTemplate[] {
   const key = templateRepoKey(repoKey);
-  const project = key === undefined ? [] : (state.projects[key] ?? []);
+  const project = key === undefined ? [] : projectList(state, key);
   return sortTemplates([...state.personal, ...project]);
 }
 
@@ -156,6 +163,11 @@ export type TemplateChange =
   | { ok: false; error: string }
   /** 版が合わなかった。`current`は保存されている方（消えていれば`null`）。 */
   | { ok: false; conflict: McPromptTemplate | null };
+
+/** repoKeyのプロジェクト用。原型の値（`__proto__`など）は読まない。 */
+function projectList(state: TemplateState, key: string): McPromptTemplate[] {
+  return Object.hasOwn(state.projects, key) ? (state.projects[key] ?? []) : [];
+}
 
 /** 範囲の一覧を取り出す。プロジェクト用でrepoKeyが使えなければ理由の文。 */
 function scopeList(
@@ -166,7 +178,7 @@ function scopeList(
   if (scope === 'personal') return { list: state.personal };
   const key = templateRepoKey(repoKey);
   if (key === undefined) return 'この会話ではプロジェクト用の定型文を使えません';
-  return { list: state.projects[key] ?? [], key };
+  return { list: projectList(state, key), key };
 }
 
 function withList(
