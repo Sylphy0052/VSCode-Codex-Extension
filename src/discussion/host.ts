@@ -103,6 +103,8 @@ type Raced<T> =
 
 /** 返事を待つ処理を、残り時間と取消に競わせる。負けた側の処理は結果を捨てる。 */
 function raceStop<T>(promise: Promise<T>, ms: number, signal: AbortSignal): Promise<Raced<T>> {
+  // 早期に返す経路でも、後から来るrejectを未処理にしない
+  promise.catch(() => undefined);
   return new Promise((resolve) => {
     if (signal.aborted) return resolve({ kind: 'abort' });
     if (ms <= 0) return resolve({ kind: 'timeout' });
@@ -192,6 +194,8 @@ export function createDiscussionAsk(
         last ? Math.min(poll, FINAL_READ_MS) : remaining(),
         signal,
       );
+      // 締切前の読み取りが時間切れになったら、次の周で最後の1回を読む
+      if (status.kind === 'timeout' && !last) continue;
       if (status.kind !== 'value') return lost(status);
       const result = status.value;
       if (!result.ok) return { ok: false, error: result.error ?? '回答を読めませんでした' };

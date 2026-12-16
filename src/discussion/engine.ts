@@ -114,6 +114,9 @@ function failureReason(reply: AskReply): string {
   return reply.error ?? '回答がありません';
 }
 
+/** 他の参加者の発言と同じ本文を重複とみなす最小の長さ（正規化後の文字数）。 */
+const CROSS_DUPLICATE_MIN_LENGTH = 20;
+
 function normalizeText(text: string): string {
   return text.replace(/\s+/gu, ' ').trim();
 }
@@ -225,10 +228,14 @@ export async function runDiscussion(
           continue;
         }
         const parsed = parseParticipantReply(mask(sent.reply.text ?? ''));
-        // 同じ参加者の前の発言や、他の参加者の発言と同じ本文は新しい賛否として数えない
+        // 同じ参加者の前の発言や、他の参加者の発言と同じ本文は新しい賛否として数えない。
+        // 他の参加者との一致は、「同意します」のような短い定型文を誤って弾かないよう一定の長さ以上に限る
+        const own = normalizeText(parsed.statement);
         const repeated = statements.some(
           (s) =>
-            s.role === 'participant' && normalizeText(s.text) === normalizeText(parsed.statement),
+            s.role === 'participant' &&
+            normalizeText(s.text) === own &&
+            (s.from === participant.ref || own.length >= CROSS_DUPLICATE_MIN_LENGTH),
         );
         const stances = repeated ? [] : parsed.stances;
         seq += 1;

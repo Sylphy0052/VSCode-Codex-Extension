@@ -33,6 +33,7 @@ export function renderDiscussionRecord(result: DiscussionResult): string {
     lines.push(`- 参加者${index + 1}: ${p.ref}（共有範囲: ${p.share}）`);
   });
   lines.push(`- 結果: ${OUTCOME_LABEL[result.outcome]}`);
+  if (result.error) lines.push(`- 失敗の理由: ${inline(result.error)}`);
   lines.push(`- 周回上限: ${result.roundLimit}`);
   lines.push(`- 送信数: ${result.sends.used} / ${result.sends.max}`, '');
 

@@ -288,14 +288,36 @@ describe('runDiscussion', () => {
   });
 
   it('他の参加者と同じ本文の発言は賛成に数えない', async () => {
+    const copied = 'この論点は既存の経路を流用すれば十分に実現できるので賛成する';
     const { port } = scripted({
-      [A]: [participantJson('A1', []), participantJson('A2', [['P1', 'agree']])],
-      [B]: [participantJson('B1', []), participantJson('A2', [['P1', 'agree']])],
+      [A]: [participantJson('A1', []), participantJson(copied, [['P1', 'agree']])],
+      [B]: [participantJson('B1', []), participantJson(copied, [['P1', 'agree']])],
       [CHAIR]: [chairJson(['論点']), chairJson([], true)],
     });
     const result = await runDiscussion(input(), port, new AbortController().signal);
     expect(result.agreements).toEqual([]);
     expect(result.statements.filter((s) => s.duplicate === true)).toHaveLength(1);
+  });
+
+  it('他の参加者と同じでも短い定型文は重複にしない', async () => {
+    const { port } = scripted({
+      [A]: [participantJson('A1', []), participantJson('同意します', [['P1', 'agree']])],
+      [B]: [participantJson('B1', []), participantJson('同意します', [['P1', 'agree']])],
+      [CHAIR]: [chairJson(['論点']), chairJson([], true)],
+    });
+    const result = await runDiscussion(input(), port, new AbortController().signal);
+    expect(result.agreements.map((a) => a.text)).toEqual(['論点']);
+    expect(result.statements.some((s) => s.duplicate === true)).toBe(false);
+  });
+
+  it('失敗の理由を記録に出す', async () => {
+    const { port } = scripted({});
+    const result = await runDiscussion(
+      input({ roundLimit: 0 }),
+      port,
+      new AbortController().signal,
+    );
+    expect(renderDiscussionRecord(result)).toContain('- 失敗の理由: ');
   });
 
   it('3人の参加者でも直列に問う', async () => {
