@@ -22,11 +22,13 @@ import type {
   McPresetPreview,
   McLifecycleOp,
   McProvider,
+  McSharedReference,
   McSnapshot,
   McTarget,
   McUsageHistory,
   McWorkCalendar,
   McUnitCost,
+  McRemovedCitation,
   McWorkUnit,
 } from '../webview/missionControl/protocol';
 import { validCalendarMonth } from './workCalendar';
@@ -37,6 +39,20 @@ import {
   type TemplateChange,
   type TemplateStore,
 } from './missionControlTemplates';
+import {
+  parseReferenceInput,
+  type ReferenceChange,
+  type ReferenceStore,
+} from './missionControlReferences';
+import {
+  applyCitations,
+  CITATION_ELSEWHERE_ERROR,
+  containsCitationMarker,
+  describeRemoved,
+  hasCitationMarker,
+  shareReference,
+  type ReferenceTarget,
+} from '../provider/sharedReferences';
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
@@ -67,7 +83,12 @@ import {
   parseAttachmentFileStamps,
   pickAttachmentFiles,
 } from './missionControlAttachments';
-import { parseAction, parseTarget, type SessionControl } from './sessionControlMessage';
+import {
+  parseAction,
+  parseTarget,
+  type SessionControl,
+  type SessionControlTarget,
+} from './sessionControlMessage';
 
 /**
  * 照合のために覚える、選ばせたファイルの数（Issue #2402）。1回の送信の枚数より十分大きくする。
@@ -177,6 +198,31 @@ export interface McSessionPort {
   todos?: TodoStore;
   /** 会話の入力欄へ挿入する定型文の保存先（Issue #2415）。 */
   templates?: TemplateStore;
+  /** 複数の会話で使い回す参照資料の保存先（Issue #2416）。 */
+  references?: ReferenceStore;
+  /**
+   * handoff台帳の1件から参照資料の下書きを作る（Issue #2416）。`name`は台帳の索引にある
+   * ファイル名だけを受ける。失敗は理由の文。
+   */
+  handoffReference?(name: string): Promise<McReferenceDraft | string>;
+}
+
+/** 送信前の引用の照合で送らなかったときの応答の追加分（Issue #2416）。 */
+interface McCitationResult {
+  /** 使えない引用を外した下書き。指示欄をこれに置き換える。 */
+  citationDraft?: string;
+  citationsRemoved?: McRemovedCitation[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** handoff台帳から作った参照資料の下書き（Issue #2416）。保存は利用者が確かめてから。 */
+export interface McReferenceDraft {
+  title: string;
+  body: string;
+  sourceLabel: string;
 }
 
 /** 作業単位の集計で受け付ける日数の上限（保持期間の上限と同じ）。 */
@@ -529,6 +575,12 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'templates':
       case 'templateSave':
       case 'templateDelete':
+      case 'references':
+      case 'referenceSave':
+      case 'referenceRevoke':
+      case 'referenceDelete':
+      case 'referenceCite':
+      case 'referenceFromHandoff':
         this.handleSessions(m);
         return;
       case 'runOp':
@@ -691,6 +743,10 @@ export class MissionControlViewManager implements vscode.Disposable {
       if (typeof request === 'string') {
         return { ok: false, error: request };
       }
+      // 起動時の最初の指示は引用を照合しない（会話がまだ無い）ので、引用入りは断る（Issue #2416）
+      if (hasCitationMarker(request.prompt)) {
+        return { ok: false, error: CITATION_ELSEWHERE_ERROR };
+      }
       if (message.type === 'previewPreset') {
         const preview = await launcher.previewPreset?.(request);
         if (!preview) return { ok: false, error: 'プレビューを取得できません' };
@@ -788,6 +844,159 @@ export class MissionControlViewManager implements vscode.Disposable {
     return sessions.some((s) => s.repoKey === value) ? value : undefined;
   }
 
+  /**
+   * 会話の宛先（webviewの値）を、最新のsnapshotにある会話と照合して参照資料の照合先にする。
+   * repoKeyはホストが会話の作業ディレクトリから求めた値を使う（webviewの値は使わない）。
+   */
+  private referenceTarget(message: Record<string, unknown>): ReferenceTarget | undefined {
+    const target = parseTarget(message);
+    if (target === undefined) return undefined;
+    const session = this.latestSnapshot?.sessions.find(
+      (s) =>
+        s.windowId === target.windowId &&
+        s.provider === target.provider &&
+        s.threadId === target.threadId,
+    );
+    if (session === undefined) return undefined;
+    return {
+      provider: session.provider,
+      threadId: session.threadId,
+      repoKey: templateRepoKey(session.repoKey),
+    };
+  }
+
+  /** 参照資料の一覧・追加・編集・取消・削除・挿入・台帳からの下書き（Issue #2416）。 */
+  private async handleReferences(
+    port: McSessionPort,
+    message: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const store = port.references;
+    if (store === undefined) {
+      return { ok: false, error: '参照資料はこの画面では使えません' };
+    }
+    if (message.type === 'referenceFromHandoff') {
+      const { name } = message;
+      if (typeof name !== 'string' || name === '' || port.handoffReference === undefined) {
+        return { ok: false, error: '取り込むhandoffが正しくありません' };
+      }
+      const draft = await port.handoffReference(name);
+      return typeof draft === 'string'
+        ? { ok: false, error: draft }
+        : { ok: true, referenceDraft: draft };
+    }
+    // 会話を指定した要求（ブラウザー版はこれだけ）は、その会話で今使える資料だけを返す
+    const scoped = message.type === 'referenceCite' || isRecord(message.usableBy);
+    const target = scoped
+      ? this.referenceTarget(isRecord(message.usableBy) ? message.usableBy : message)
+      : undefined;
+    if (scoped && target === undefined) {
+      return { ok: false, error: '参照資料を使う会話が見つかりません' };
+    }
+    const listing = (): McSharedReference[] =>
+      target === undefined ? store.list() : store.usable(target);
+    if (message.type === 'referenceCite' && target !== undefined) {
+      const ref = typeof message.id === 'string' ? store.get(message.id) : undefined;
+      if (ref === undefined || typeof message.revision !== 'number') {
+        return { ok: false, error: '参照資料は削除されました', references: store.usable(target) };
+      }
+      const shared = shareReference(ref, message.revision, target, store.now());
+      if (!shared.ok) {
+        return {
+          ok: false,
+          error:
+            shared.reason === 'stale'
+              ? '参照資料は別の画面で保存し直されました。一覧を読み直しました'
+              : 'この会話では使えない参照資料です（共有の取消・期限切れ・共有先の外）',
+          references: store.usable(target),
+        };
+      }
+      return { ok: true, citation: shared.citation };
+    }
+    if (message.type === 'references') {
+      return { ok: true, references: listing() };
+    }
+    let change: ReferenceChange;
+    if (message.type === 'referenceSave') {
+      const input = parseReferenceInput(message.reference, store.now());
+      if (typeof input === 'string') return { ok: false, error: input };
+      change = await store.save(input);
+    } else if (message.type === 'referenceRevoke') {
+      change = await store.revoke(message.id, message.revision);
+    } else if (message.type === 'referenceDelete') {
+      change = await store.remove(message.id, message.revision);
+    } else {
+      return { ok: false, error: '参照資料の操作が正しくありません' };
+    }
+    if (change.ok) return { ok: true, references: listing() };
+    if ('conflict' in change) {
+      return {
+        ok: false,
+        error:
+          change.conflict === null
+            ? '参照資料は別の画面で削除されました'
+            : '参照資料は別の画面で保存し直されました',
+        // 会話を指定した要求には、その会話で使えない資料の中身を返さない
+        referenceConflict: target === undefined ? change.conflict : undefined,
+        references: listing(),
+      };
+    }
+    return { ok: false, error: change.error };
+  }
+
+  /**
+   * 送信直前の引用の照合（Issue #2416）。本文に引用の境界行が無ければそのまま。
+   * 使えない引用・崩れた境界があれば送らない理由と、外した下書きを返す。
+   */
+  private checkCitations(
+    target: SessionControlTarget,
+    text: string,
+  ):
+    | { ok: true; text: string; record?: () => void }
+    | { ok: false; result: SessionControlResult & McCitationResult } {
+    if (!hasCitationMarker(text)) return { ok: true, text };
+    const store = this.sessionPort?.references;
+    const refTarget = this.referenceTarget({ ...target });
+    if (store === undefined || refTarget === undefined) {
+      return {
+        ok: false,
+        result: { ok: false, error: '引用を確かめられないため送りませんでした' },
+      };
+    }
+    const checked = applyCitations(text, (id) => store.get(id), refTarget, store.now());
+    switch (checked.kind) {
+      case 'none':
+        return { ok: true, text };
+      case 'broken':
+        return {
+          ok: false,
+          result: {
+            ok: false,
+            error: `送信を止めました: ${checked.error}。引用を消すか挿入し直してください`,
+          },
+        };
+      case 'stripped':
+        return {
+          ok: false,
+          result: {
+            ok: false,
+            error: describeRemoved(checked.removed),
+            citationDraft: checked.draft,
+            citationsRemoved: checked.removed,
+          },
+        };
+      case 'ok':
+        return {
+          ok: true,
+          text: checked.text,
+          record: () => {
+            void store.recordUse(checked.used, refTarget).then((r) => {
+              if (!r.ok) this.log.warn('Mission Control: 参照資料の利用を記録できませんでした');
+            });
+          },
+        };
+    }
+  }
+
   /** 閉じる・archive・delete・履歴の要求（Issue #2149）。応答は`reply`で返す。 */
   private handleSessions(message: Record<string, unknown>): void {
     const epoch = this.historyEpoch;
@@ -841,6 +1050,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         message.type === 'templateDelete'
       ) {
         return this.handleTemplates(port.templates, message);
+      }
+      if (typeof message.type === 'string' && message.type.startsWith('reference')) {
+        return this.handleReferences(port, message);
       }
       if (message.type === 'workCalendar') {
         const { year, month } = message;
@@ -1495,13 +1707,36 @@ export class MissionControlViewManager implements vscode.Disposable {
    */
   private handleControl(message: Record<string, unknown>): void {
     const target = parseTarget(message);
-    const action = parseAction(message);
+    let action = parseAction(message);
     if (target === undefined || action === undefined || typeof message.seq !== 'number') {
       return;
     }
     const seq = message.seq;
+    // 本文を送る操作は、送る直前に引用の共有先・期限・取消を照合する（Issue #2416）
+    let record: (() => void) | undefined;
+    const freeText =
+      action.kind === 'answerQuestion'
+        ? action.answers
+        : action.kind === 'answerPrompt'
+          ? action.submission
+          : undefined;
+    if (freeText !== undefined && containsCitationMarker(freeText)) {
+      // 質問への回答は引用を照合できないので、引用入りは送らない
+      this.postResult(seq, { ok: false, error: CITATION_ELSEWHERE_ERROR });
+      return;
+    }
+    if ('text' in action && typeof action.text === 'string') {
+      const checked = this.checkCitations(target, action.text);
+      if (!checked.ok) {
+        this.postResult(seq, checked.result);
+        return;
+      }
+      record = checked.record;
+      action = { ...action, text: checked.text };
+    }
     void this.control(target, action)
       .then((result) => {
+        if (result.ok) record?.();
         this.postResult(seq, result);
         // 候補・キューの取り寄せは入力のたびに来る。一覧は変わらないので組み直さない
         if (!READ_ONLY_CONTROL_KINDS.has(action.kind)) {
@@ -1514,7 +1749,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       });
   }
 
-  private postResult(seq: number, result: SessionControlResult): void {
+  private postResult(seq: number, result: SessionControlResult & McCitationResult): void {
     // 承認の中身・直近のやり取りは応答にだけ載せ、スナップショットには混ぜない
     void this.panel?.webview.postMessage({
       type: 'controlResult',
@@ -1532,6 +1767,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       queued: result.queued,
       settings: result.settings,
       rewindFiles: result.rewindFiles,
+      citationDraft: result.citationDraft,
+      citationsRemoved: result.citationsRemoved,
     });
   }
 }

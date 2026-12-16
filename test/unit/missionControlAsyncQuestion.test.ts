@@ -172,3 +172,15 @@ it('新しい指示を送ると残っていた非同期の質問を外す', asyn
   await t.run({ feature: 'send', text: '別の話' });
   expect(t.last().pendingIds).toEqual([]);
 });
+
+it('参照資料の引用を含む本文は、共有先を照合できないので送らずに断る（Issue #2416）', async () => {
+  const t = setup();
+  t.receive({ action: 'select' });
+  await t.run({ feature: 'start' });
+  const sent = await t.run({ feature: 'send', text: '前置き\n[[ref:a@1]] 資料\n本文\n[[/ref:a]]' });
+  expect(sent).toEqual([]);
+  expect(t.last().failure).toMatchObject({ ok: false, reason: 'denied' });
+  // 境界行の無い本文はそのまま送る
+  const plain = await t.run({ feature: 'send', text: '行の途中の [[ref:a@1]] は境界ではない' });
+  expect(plain).toMatchObject([{ feature: 'send' }]);
+});

@@ -9,6 +9,7 @@ import {
   type SessionControlTarget,
 } from './sessionControlMessage';
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
+import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedReferences';
 
 /** ブラウザーの1タブ分のMission Control（Issue #2517）。webappの受信ストリームが閉じたら`close`。 */
 export interface WebMissionControlView {
@@ -63,10 +64,49 @@ const allowed = new Set([
   'handoff',
 ]);
 
+type WebSession = SessionControlTarget & { handoffKept: boolean | undefined };
+type ParsedAction = NonNullable<ReturnType<typeof parseAction>>;
+
+const WEB_CONTROL_DENIED = { ok: false, error: '会話が閉じたか、操作を利用できません。' } as const;
+
+/**
+ * 旧WebUIから届いた操作1件を確かめ、送り先と操作を返す。断るときは応答の値を返す。
+ * 信頼済みワークスペースかどうかと、破棄済みかどうかは呼び出し側で見る。
+ */
+export function checkWebControl(
+  raw: unknown,
+  sessions: readonly WebSession[],
+): { target: WebSession; action: ParsedAction } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') return WEB_CONTROL_DENIED;
+  const data = raw as Record<string, unknown>;
+  if (typeof data.action !== 'string' || !allowed.has(data.action)) return WEB_CONTROL_DENIED;
+  const target = sessions.find(
+    ({ windowId, provider, threadId }) =>
+      createHash('sha256')
+        .update(JSON.stringify([windowId, provider, threadId]))
+        .digest('hex') === data.id,
+  );
+  const action = parseAction({ ...data, limit: 20, before: undefined });
+  if (!target || !action || (action.kind === 'send' && !action.text.trim())) {
+    return WEB_CONTROL_DENIED;
+  }
+  if (action.kind === 'changeSetting' && action.change.setting === 'approvalLevel') {
+    return WEB_CONTROL_DENIED;
+  }
+  // 参照資料の引用は共有先・期限をここで照合できないので送らない（Issue #2416）
+  if ('text' in action && typeof action.text === 'string' && hasCitationMarker(action.text)) {
+    return { ok: false, error: CITATION_ELSEWHERE_ERROR };
+  }
+  if (target.handoffKept && action.kind !== 'open' && action.kind !== 'recentTurns') {
+    return { ok: false, error: '引き継ぎ先の会話を選び直してください。' };
+  }
+  return { target, action };
+}
+
 export function registerMissionControlWeb(
   context: vscode.ExtensionContext,
   log: Logger,
-  sessions: () => (SessionControlTarget & { handoffKept: boolean | undefined })[],
+  sessions: () => WebSession[],
   dispatch: SessionControl,
   /** MCの画面を開く口。Managerの組み立ては後で行うので、関数で受ける（Issue #2517）。 */
   openMissionControl?: () => WebMissionControlOpen | undefined,
@@ -82,23 +122,10 @@ export function registerMissionControlWeb(
     void vscode.window.showWarningMessage(message);
   };
   const control = async (raw: unknown) => {
-    const denied = { ok: false, error: '会話が閉じたか、操作を利用できません。' };
-    if (!vscode.workspace.isTrusted || !raw || typeof raw !== 'object' || disposed) return denied;
-    const data = raw as Record<string, unknown>;
-    if (typeof data.action !== 'string' || !allowed.has(data.action)) return denied;
-    const target = sessions().find(
-      ({ windowId, provider, threadId }) =>
-        createHash('sha256')
-          .update(JSON.stringify([windowId, provider, threadId]))
-          .digest('hex') === data.id,
-    );
-    const action = parseAction({ ...data, limit: 20, before: undefined });
-    if (!target || !action || (action.kind === 'send' && !action.text.trim())) return denied;
-    if (action.kind === 'changeSetting' && action.change.setting === 'approvalLevel') return denied;
-    if (target.handoffKept && action.kind !== 'open' && action.kind !== 'recentTurns') {
-      return { ok: false, error: '引き継ぎ先の会話を選び直してください。' };
-    }
-    return dispatch(target, action);
+    if (!vscode.workspace.isTrusted || disposed) return WEB_CONTROL_DENIED;
+    const checked = checkWebControl(raw, sessions());
+    if (!('target' in checked)) return checked;
+    return dispatch(checked.target, checked.action);
   };
 
   async function start(manual: boolean) {

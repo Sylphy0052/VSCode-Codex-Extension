@@ -24,6 +24,16 @@ describe('checkWebMessage', () => {
     { type: 'control', seq: 1, action: 'send', text: 'hi' },
     { type: 'control', seq: 1, action: 'answerQuestion', pendingRequestId: 'p', answers: {} },
     { type: 'control', seq: 1, action: 'changeSetting', setting: 'model', value: 'x' },
+    // 参照資料は一覧・挿入・共有の取消だけ（Issue #2416）
+    { type: 'references', seq: 1, usableBy: { provider: 'claude', threadId: 't' } },
+    { type: 'referenceCite', seq: 1, id: 'x', revision: 1 },
+    {
+      type: 'referenceRevoke',
+      seq: 1,
+      id: 'x',
+      revision: 1,
+      usableBy: { provider: 'claude', threadId: 't' },
+    },
   ])('許可する: $type $action $op', (message) => {
     expect(checkWebMessage(message)).toEqual({ allowed: true });
   });
@@ -56,6 +66,12 @@ describe('checkWebMessage', () => {
     { type: 'documentLinks', seq: 2, request: { op: 'open', snapshot: 's', edge: 0, side: 'to' } },
     { type: 'artifacts', seq: 2, request: { op: 'open', snapshot: 's', index: 0 } },
     { type: 'artifacts', seq: 2 },
+    // 会話を指定しない一覧・取消は全件を返すので受けない
+    { type: 'references', seq: 2 },
+    { type: 'referenceRevoke', seq: 2, id: 'x', revision: 1 },
+    { type: 'referenceSave', seq: 2, reference: {} },
+    { type: 'referenceFromHandoff', seq: 2, name: 'h.md' },
+    { type: 'referenceDelete', seq: 2, id: 'x', revision: 1 },
     { type: 'unknownType', seq: 2 },
     { type: 'toString', seq: 2 },
   ])('拒否して共通の応答を返す: $type $op', (message) => {

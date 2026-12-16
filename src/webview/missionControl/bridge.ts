@@ -48,6 +48,9 @@ import type {
   McTodoInput,
   McPromptTemplate,
   McPromptTemplateInput,
+  McReferenceInput,
+  McRemovedCitation,
+  McSharedReference,
   McWorkCalendar,
   McUnitCost,
   McWorkUnit,
@@ -76,6 +79,9 @@ export interface ControlResult {
   settings?: McSessionSettings | undefined;
   /** `rewindPreview`の応答（Issue #2160）。 */
   rewindFiles?: string[] | undefined;
+  /** 送信前の照合で使えない引用を外した下書き（Issue #2416）。このときは送っていない。 */
+  citationDraft?: string | undefined;
+  citationsRemoved?: McRemovedCitation[] | undefined;
 }
 
 /** `launchOptions`・`pickFolder`・`launch`の応答（Issue #2137）。 */
@@ -107,6 +113,11 @@ export interface ReplyResult {
   templates?: McPromptTemplate[] | undefined;
   templateConflict?: McPromptTemplate | null | undefined;
   templateRepo?: string | null | undefined;
+  /** 参照資料の応答（Issue #2416）。 */
+  references?: McSharedReference[] | undefined;
+  referenceConflict?: McSharedReference | null | undefined;
+  citation?: string | undefined;
+  referenceDraft?: { title: string; body: string; sourceLabel: string } | undefined;
   issues?: McIssueListing | undefined;
   message?: string | undefined;
   attachments?: McAttachment[] | undefined;
@@ -172,6 +183,24 @@ export interface Bridge {
     repoKey: string | undefined,
     template: Pick<McPromptTemplate, 'id' | 'scope' | 'revision'>,
   ): Promise<ReplyResult>;
+  /**
+   * 参照資料（Issue #2416）。`usableBy`を渡すと、その会話で今使える資料だけを返す。
+   * 無ければ管理の一覧（すべて）。
+   */
+  references(usableBy?: McTarget): Promise<ReplyResult>;
+  referenceSave(reference: McReferenceInput): Promise<ReplyResult>;
+  /** `usableBy`を付けると、応答の一覧はその会話で使える資料だけになる。 */
+  referenceRevoke(
+    reference: Pick<McSharedReference, 'id' | 'revision'>,
+    usableBy?: McTarget,
+  ): Promise<ReplyResult>;
+  referenceDelete(reference: Pick<McSharedReference, 'id' | 'revision'>): Promise<ReplyResult>;
+  /** 挿入する引用を受け取る。ホストが共有先・期限・取消・版を照合する。 */
+  referenceCite(
+    to: McTarget,
+    reference: Pick<McSharedReference, 'id' | 'revision'>,
+  ): Promise<ReplyResult>;
+  referenceFromHandoff(name: string): Promise<ReplyResult>;
   /** レビュー待ちの1ファイルをdiffエディタで開かせる（Issue #2138の1）。 */
   openDiff(target: McTarget, path: string): Promise<ReplyResult>;
   documentLinks(
@@ -370,6 +399,10 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           templates: message.templates,
           templateConflict: message.templateConflict,
           templateRepo: message.templateRepo,
+          references: message.references,
+          referenceConflict: message.referenceConflict,
+          citation: message.citation,
+          referenceDraft: message.referenceDraft,
           issues: message.issues,
           message: message.message,
           attachments: message.attachments,
@@ -415,6 +448,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           queued: message.queued,
           settings: message.settings,
           rewindFiles: message.rewindFiles,
+          citationDraft: message.citationDraft,
+          citationsRemoved: message.citationsRemoved,
         });
       }
     }
@@ -479,6 +514,15 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     templateSave: (repoKey, template) => call({ type: 'templateSave', repoKey, template }),
     templateDelete: (repoKey, { id, scope, revision }) =>
       call({ type: 'templateDelete', repoKey, id, scope, revision }),
+    references: (usableBy) =>
+      call({ type: 'references', usableBy: usableBy && targetOnly(usableBy) }),
+    referenceSave: (reference) => call({ type: 'referenceSave', reference }),
+    referenceRevoke: ({ id, revision }, usableBy) =>
+      call({ type: 'referenceRevoke', id, revision, usableBy: usableBy && targetOnly(usableBy) }),
+    referenceDelete: ({ id, revision }) => call({ type: 'referenceDelete', id, revision }),
+    referenceCite: (to, { id, revision }) =>
+      call({ type: 'referenceCite', ...targetOnly(to), id, revision }),
+    referenceFromHandoff: (name) => call({ type: 'referenceFromHandoff', name }),
     openDiff: (to, file) => call({ type: 'openDiff', ...targetOnly(to), path: file }),
     documentLinks: (conversationKey, expectedRevision, request) =>
       call({ type: 'documentLinks', conversationKey, expectedRevision, request }),

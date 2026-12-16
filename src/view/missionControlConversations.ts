@@ -23,6 +23,7 @@ import {
 import { buildAsyncAnswerText, isAsyncPrompt, type PendingPrompt } from '../appserver/prompts';
 import type { ConversationIdentity } from '../provider/identity';
 import type { McConversationView } from '../webview/missionControl/protocol';
+import { hasCitationMarker } from '../provider/sharedReferences';
 
 /** 通常タブを持たず、共通画面だけで開いている接続。 */
 export interface RegisteredConversation extends ConversationAdapter {
@@ -70,6 +71,7 @@ function approvalId(s: Selection): string | undefined {
 
 const failed = { ok: false, reason: 'failed', recovery: 'reload' } as const;
 const stale = { ok: false, reason: 'stale', recovery: 'reload' } as const;
+const citationDenied = { ok: false, reason: 'denied', recovery: 'checkPermissions' } as const;
 
 function operation(s: Selection, m: Record<string, unknown>): ConversationRequest | undefined {
   const { target, revision } = s.entry.state;
@@ -333,7 +335,10 @@ export class MissionControlConversations {
         this.failure = stale;
       } else {
         const request = operation(s, m);
-        if (request) this.run(s, request);
+        // 参照資料の引用は共有先・期限をここで照合できないので送らない（Issue #2416）
+        if (request?.feature === 'send' && hasCitationMarker(request.payload.text)) {
+          this.failure = citationDenied;
+        } else if (request) this.run(s, request);
         else this.failure = failed;
       }
     }
