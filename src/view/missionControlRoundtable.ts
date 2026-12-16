@@ -26,6 +26,8 @@ export type RoundtableStartResult = { ok: true } | { ok: false; error: string };
 export class RoundtableSession {
   private controller: AbortController | undefined;
   private discussionId: string | undefined;
+  /** 同意を待っている間のcontroller。走り出した議論は、CLIが止まるまでrunが持ち続ける。 */
+  private confirming: AbortController | undefined;
 
   constructor(
     private readonly deps: RoundtableDeps,
@@ -46,6 +48,7 @@ export class RoundtableSession {
     const controller = new AbortController();
     this.controller = controller;
     this.discussionId = request.discussionId;
+    this.confirming = controller;
     try {
       const agreed = await this.deps.confirm(request, settings);
       if (!agreed || controller.signal.aborted) {
@@ -55,6 +58,8 @@ export class RoundtableSession {
     } catch {
       this.release(controller);
       return { ok: false, error: '議論を始められませんでした。' };
+    } finally {
+      if (this.confirming === controller) this.confirming = undefined;
     }
     void this.run(request, settings, controller);
     return { ok: true };
@@ -68,11 +73,17 @@ export class RoundtableSession {
     return true;
   }
 
-  /** 画面を閉じたら止めて、同意のmodalを待つ間の議論も含めて手放す。 */
+  /**
+   * 画面を閉じたら止める。同意のmodalを待つ間の議論はここで手放し、次の議論を始められるようにする。
+   * 走り出した議論はCLIが止まってからrunが手放す（新旧の議論のCLIを重ねない）。
+   */
   dispose(): void {
-    const controller = this.controller;
-    controller?.abort();
-    if (controller) this.release(controller);
+    this.controller?.abort();
+    const confirming = this.confirming;
+    if (confirming) {
+      this.confirming = undefined;
+      this.release(confirming);
+    }
   }
 
   /** 画面への通知の失敗で、議論の後片付けを止めない。 */

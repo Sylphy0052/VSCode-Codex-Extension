@@ -134,6 +134,23 @@ describe('RoundtableSession（Issue #2418）', () => {
     await expect(session.start(request('rt-2'))).resolves.toEqual({ ok: true });
   });
 
+  it('走り出した議論は、閉じてもCLIが止まるまで次を始めない', async () => {
+    let finish!: () => void;
+    const ask: RoundtablePort['ask'] = (_p, _prompt, signal) =>
+      new Promise((resolve) => {
+        finish = () => resolve({ ok: false, reason: 'cancelled' });
+        void signal;
+      });
+    const { session } = setup({}, ask);
+    await expect(session.start(request('rt-1'))).resolves.toEqual({ ok: true });
+    await settled();
+    session.dispose();
+    await expect(session.start(request('rt-2'))).resolves.toMatchObject({ ok: false });
+    finish();
+    await settled();
+    expect(session.running).toBe(false);
+  });
+
   it('画面への通知が失敗しても、議論を閉じて手放す', async () => {
     const deps: RoundtableDeps = {
       readSettings: () => ({ sendLimit: 12, timeoutMs: 1000 }),
