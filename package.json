@@ -217,6 +217,11 @@
           "command": "agent.localReview.send",
           "when": "editorHasSelection && agent.localReviewActive",
           "group": "9_agent@2"
+        },
+        {
+          "command": "agent.localReview.addDraft",
+          "when": "editorHasSelection && agent.localReviewActive",
+          "group": "9_agent@2.1"
         }
       ],
       "view/item/context": [
@@ -370,6 +375,10 @@
         {
           "command": "agent.localReview.send",
           "when": "false"
+        },
+        {
+          "command": "agent.localReview.addDraft",
+          "when": "editorHasSelection && agent.localReviewActive"
         }
       ]
     },
@@ -707,6 +716,21 @@
       {
         "command": "agent.localReview.list",
         "title": "保存したレビュー指摘の一覧",
+        "category": "Agent"
+      },
+      {
+        "command": "agent.localReview.addDraft",
+        "title": "レビュー指摘を下書きに追加",
+        "category": "Agent"
+      },
+      {
+        "command": "agent.localReview.sendDrafts",
+        "title": "レビュー指摘の下書きをまとめて送る",
+        "category": "Agent"
+      },
+      {
+        "command": "agent.localReview.drafts",
+        "title": "レビュー指摘の下書きの一覧",
         "category": "Agent"
       },
       {
