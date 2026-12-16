@@ -33,6 +33,8 @@ webapp/**
 !webapp/public/app.js
 !webapp/public/index.html
 !webapp/public/style.css
+!webapp/public/mc-shim.js
+!webapp/public/mc-theme.css
 src/**
 test/**
 coverage/**

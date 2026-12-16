@@ -3274,9 +3274,11 @@ function LaunchDialog(props: {
                 </optgroup>
               ))}
             </select>
-            <button type="button" class="btn" disabled={busy} onClick={pick}>
-              フォルダを選ぶ…
-            </button>
+            {bridge.browser ? null : (
+              <button type="button" class="btn" disabled={busy} onClick={pick}>
+                フォルダを選ぶ…
+              </button>
+            )}
           </span>
         </label>
         {repos.status === 'loading' ? <p class="notice">候補を取り寄せ中…</p> : null}

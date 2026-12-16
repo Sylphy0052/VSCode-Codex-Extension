@@ -1,0 +1,87 @@
+import { MAX_ATTACHMENT_BYTES, SUPPORTED_MEDIA_TYPES } from '../../provider/attachments';
+import { SESSION_TARGET_PREFIX } from '../../orchestrator/sessionBridge';
+import type { McAttachment, McTarget } from './protocol';
+import type { Bridge, ReplyResult } from './bridge';
+
+/**
+ * ブラウザー版Mission Control（Issue #2517）では、VS Codeのダイアログやクリップボードを使う
+ * 操作をブラウザーの中で済ませる。ホスト側の許可表（`missionControlWebPolicy.ts`）はこれらを
+ * 拒否するので、ここで送らずに完結させる。
+ */
+export function isBrowserMissionControl(scope: object): boolean {
+  return (scope as { __missionControlBrowser?: unknown }).__missionControlBrowser === true;
+}
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error ?? new Error('読み込めませんでした'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** ファイル選択を出し、選ばれたものを返す。閉じただけなら空。 */
+function chooseFiles(doc: Document): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = doc.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = SUPPORTED_MEDIA_TYPES.join(',');
+    input.addEventListener('change', () => resolve([...(input.files ?? [])]), { once: true });
+    input.addEventListener('cancel', () => resolve([]), { once: true });
+    input.click();
+  });
+}
+
+async function pickImages(doc: Document): Promise<ReplyResult> {
+  const files = await chooseFiles(doc);
+  const attachments: McAttachment[] = [];
+  const skipped: string[] = [];
+  for (const file of files) {
+    if (!(SUPPORTED_MEDIA_TYPES as readonly string[]).includes(file.type)) {
+      skipped.push(
+        `${file.name}: ブラウザーから添えられるのは画像（png / jpeg / gif / webp）だけです`,
+      );
+      continue;
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      skipped.push(`${file.name}: 1枚あたり5MBまでです`);
+      continue;
+    }
+    try {
+      attachments.push({ name: file.name, dataUrl: await readAsDataUrl(file) });
+    } catch {
+      skipped.push(`${file.name}: 読み込めませんでした`);
+    }
+  }
+  return {
+    ok: true,
+    attachments,
+    paths: [],
+    message: skipped.length === 0 ? undefined : skipped.join('\n'),
+  };
+}
+
+async function copyRef(nav: Navigator, to: McTarget): Promise<ReplyResult> {
+  try {
+    await nav.clipboard.writeText(
+      `${SESSION_TARGET_PREFIX}${to.provider}:${to.windowId}:${to.threadId}`,
+    );
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'コピーできませんでした' };
+  }
+}
+
+/** ブラウザー用に、VS Codeに頼る操作を差し替えたBridgeを返す。 */
+export function withBrowserOperations(bridge: Bridge, doc: Document, nav: Navigator): Bridge {
+  return {
+    ...bridge,
+    browser: true,
+    pickAttachments: () => pickImages(doc),
+    copyRef: (to) => copyRef(nav, to),
+    pickFolder: () =>
+      Promise.resolve({ ok: false, error: 'ブラウザーでは一覧のフォルダから選んでください' }),
+  };
+}

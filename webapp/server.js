@@ -12,16 +12,51 @@ for (const [route, name, type] of [
   ['/', 'index.html', 'text/html'],
   ['/app.js', 'app.js', 'text/javascript'],
   ['/style.css', 'style.css', 'text/css'],
+  ['/mc/shim.js', 'mc-shim.js', 'text/javascript'],
+  ['/mc/theme.css', 'mc-theme.css', 'text/css'],
 ]) {
   files.set(route, { type, url: new URL('./public/' + name, import.meta.url) });
 }
 
-async function body(req) {
+// MCの画面からの送信のうち、画像付きの送信（control/sendWithAttachments）だけは添付画像
+// （1回の合計10MB、src/provider/attachments.ts）をbase64で含むので14MBまで受ける。ほかは64KB。
+const MC_POST_LIMIT = 14 * 1024 * 1024;
+const MC_POST_SMALL_LIMIT = 65536;
+// ブラウザーのタブ1つにつき拡張側でManagerを1つ作るので、同時に開ける数を絞る。
+const MC_MAX_STREAMS = 8;
+const withAttachments = (data) => data?.type === 'control' && data.action === 'sendWithAttachments';
+// 受信のストリームが黙って切れたことに気付くため、間隔を空けて空行を送る。
+const MC_KEEPALIVE_MS = 25000;
+const MC_CSP = [
+  "default-src 'self'",
+  // 画面のスタイルはページへ埋め込む（VS Code版のwebviewと同じ）
+  "style-src 'self' 'unsafe-inline'",
+  // 指示欄に添えた画像のサムネイル（データURL）
+  "img-src 'self' data:",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
+function missionControlPage(styles) {
+  return (
+    '<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
+    '<title>Mission Control</title><link rel="stylesheet" href="/mc/theme.css">' +
+    '<style>' +
+    styles.replaceAll('</', '<\\/') +
+    '</style></head><body><div id="root"></div>' +
+    '<script src="/mc/shim.js"></script><script src="/mc/missionControl.js"></script>' +
+    '</body></html>'
+  );
+}
+
+async function body(req, limit = 65536) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 65536) throw new Error('Request too large');
+    if (size > limit) throw new Error('Request too large');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -41,9 +76,15 @@ export function createListener() {
   return createServer({ requestTimeout: 10000 });
 }
 
-export function makeServer({ port, storage, control, key }, listener = createListener()) {
+export function makeServer(
+  { port, storage, control, key, missionControl },
+  listener = createListener(),
+) {
   const instance = randomBytes(16).toString('hex');
   const used = new Map();
+  /** 受信のストリーム。タブごとの接続（client）につき1本。 */
+  const streams = new Map();
+  let script;
   const pairing = key && createPairing((text) => proof(key, text));
 
   function authenticated(req, content, secret) {
@@ -62,6 +103,29 @@ export function makeServer({ port, storage, control, key }, listener = createLis
     if (!timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return false;
     used.set(nonce, timestamp + 30000);
     return true;
+  }
+  function openStream(req, res, client) {
+    if (!streams.has(client) && streams.size >= MC_MAX_STREAMS) return res.writeHead(429).end();
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    const write = (line) => !res.destroyed && res.write(line + '\n');
+    // 画面を開けなかった接続は登録しない。登録した後で失敗すると、viewの無い接続へ送信が届いて落ちる
+    let view;
+    try {
+      view = missionControl.open((message) => write(JSON.stringify(message)));
+    } catch {
+      return res.headersSent ? res.destroy() : res.writeHead(500).end();
+    }
+    res.flushHeaders();
+    // 同じタブの古い接続は、新しい画面を開けてから切る
+    streams.get(client)?.res.destroy();
+    const entry = { res, view };
+    streams.set(client, entry);
+    const keepAlive = setInterval(() => write(''), MC_KEEPALIVE_MS);
+    res.on('close', () => {
+      clearInterval(keepAlive);
+      if (streams.get(client) === entry) streams.delete(client);
+      entry.view.close();
+    });
   }
   const { host, origin } = webAddress(port, key);
   const loopback = webAddress(port).host;
@@ -113,6 +177,21 @@ export function makeServer({ port, storage, control, key }, listener = createLis
         return json(proof(internal ? key : secret, 'owner:' + instance + ':' + nonce));
       }
       if (req.headers.host !== host) return res.writeHead(403).end();
+      if (req.method === 'GET' && missionControl && key && url.pathname === '/mc') {
+        res.setHeader('Content-Security-Policy', MC_CSP);
+        return res
+          .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          .end(missionControlPage(missionControl.styles));
+      }
+      if (
+        req.method === 'GET' &&
+        missionControl &&
+        key &&
+        url.pathname === '/mc/missionControl.js'
+      ) {
+        script ??= await readFile(missionControl.script);
+        return res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(script);
+      }
       if (req.method === 'GET') {
         const file = files.get(url.pathname);
         if (file) {
@@ -149,8 +228,45 @@ export function makeServer({ port, storage, control, key }, listener = createLis
         }
         return json(await control(data));
       }
+      if (
+        req.method === 'POST' &&
+        url.pathname === '/api/mc/post' &&
+        missionControl &&
+        key &&
+        req.headers.origin === origin &&
+        req.headers['content-type'] === 'application/json'
+      ) {
+        // 大きい本文を読み込む前に、接続中の画面と署名の形を確かめる。署名は本文を含むので、
+        // 照合そのものは読み込んだ後に行う
+        const stream = streams.get(req.headers['x-mission-client']);
+        if (!stream) return json({ error: '画面を読み直してください' }, 409);
+        if (!/^MC \d{13}\.[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(req.headers.authorization ?? ''))
+          return res.writeHead(401).end();
+        let data;
+        let size;
+        try {
+          const content = await body(req, MC_POST_LIMIT);
+          if (!authenticated(req, content, secret)) return res.writeHead(401).end();
+          size = Buffer.byteLength(content);
+          data = JSON.parse(content);
+        } catch {
+          return json({ error: '操作の形式かサイズを確認してください' }, 400);
+        }
+        if (size > MC_POST_SMALL_LIMIT && !withAttachments(data)) {
+          return json({ error: '操作の形式かサイズを確認してください' }, 413);
+        }
+        // 読み込みの間に接続が閉じていれば送らない
+        if (streams.get(req.headers['x-mission-client']) !== stream)
+          return json({ error: '画面を読み直してください' }, 409);
+        stream.view.receive(data);
+        return json({ ok: true });
+      }
       if (req.method !== 'GET') return res.writeHead(405).end();
       if (!authenticated(req, '', secret)) return res.writeHead(401).end();
+      if (url.pathname === '/api/mc/stream') {
+        if (!missionControl || !key) return res.writeHead(404).end();
+        return openStream(req, res, req.headers['x-mission-client']);
+      }
       if (url.pathname === '/api/sessions') {
         const state = await sessions(storage);
         const result = { ...state, projects, integrations, connected: Boolean(control && key) };

@@ -244,7 +244,8 @@ import { ConversationViewManager } from './view/conversationView';
 import { ProgressViewManager } from './view/progressView';
 import { formatRelativeTime } from './view/relativeTime';
 import type { SessionControlAction, SessionControlResult } from './view/chatManagerBase';
-import { registerMissionControlWeb } from './view/missionControlWeb';
+import { registerMissionControlWeb, type WebMissionControlOpen } from './view/missionControlWeb';
+import { WebMissionControlPanel } from './view/missionControlWebPanel';
 import { ApprovalDisclosureLog } from './view/approvalDisclosure';
 import {
   toReplyPayload,
@@ -274,6 +275,7 @@ import {
   MISSION_CONTROL_CLOSE_COMMAND,
   MISSION_CONTROL_OPEN_COMMAND,
   MissionControlViewManager,
+  type McHostPort,
 } from './view/missionControlView';
 import { GitChangeController } from './view/missionControlGitChange';
 import { withSafeGitConfig } from './view/missionControlGit';
@@ -670,7 +672,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // なので、別の実行環境の会話には使わない。認証の更新で世代を進め、古い読み取りの応答は捨てる
   const identity = new IdentityResolver();
   const hostEnvironmentId = vscode.env.remoteName ?? 'local';
-  const republishConversations = (): void => missionControl.conversations.publish();
+  const republishConversations = (): void => {
+    for (const manager of [missionControl, ...webMissionControls]) manager.conversations.publish();
+  };
   const trackAccount =
     (provider: SessionProvider, read: () => Promise<AccountSnapshot>) =>
     (): Promise<AccountSnapshot> =>
@@ -2151,6 +2155,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     );
     return fromRemoteReply(reply);
   };
+  // ブラウザー版MCの画面を開く口（Issue #2517）。Managerは後で組み立てるので入れ物で渡す
+  const openWebMissionControl: { current?: WebMissionControlOpen } = {};
   registerMissionControlWeb(
     context,
     log,
@@ -2165,6 +2171,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           })),
       ),
     controlSessionAnywhere,
+    () => openWebMissionControl.current,
   );
   // エージェント向けの口（design.md §16.21「宛先解決の統合」、Issue #1274）。
   // `WorkflowRunner`はこれより前に作られるため、`messaging.sessionBridge`は毎回
@@ -2334,7 +2341,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const missionControlActivitySince = new ActivitySince();
   // レビュー待ち（Issue #2138の1）。gitは裏で1件ずつ走らせ、結果が変わったら画面を更新する
   const missionControlReview = new ReviewTracker(withSafeGitConfig(nodeGitCommandRunner), () =>
-    missionControl.refresh(),
+    refreshMissionControls(),
   );
   // Reloadで切れた会話（Issue #2138の3）。前回の起動で実行中だった分を読み出して「再開待ち」にする
   const runningTurnJournal = new RunningTurnJournal({
@@ -2349,15 +2356,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     ...chat.managedSessions().map((session) => ({ ...session, provider: 'codex' as const })),
     ...claudeChat.managedSessions().map((session) => ({ ...session, provider: 'claude' as const })),
   ];
+  // 画面ごとに作る。読み込み直しや選択の切り替えで、別の画面の待ち合わせを取り消さないため
+  // （ブラウザーのタブ、Issue #2517）
+  const createGitChangeController = () =>
+    new GitChangeController(nodeGitCommandRunner, (root) =>
+      vscode.workspace.textDocuments.some(
+        (doc) => doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
+      ),
+    );
   const missionControlHost = createMissionControlHost({
     review: missionControlReview,
     gitScreen: {
-      controller: new GitChangeController(nodeGitCommandRunner, (root) =>
-        vscode.workspace.textDocuments.some(
-          (doc) =>
-            doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
-        ),
-      ),
+      controller: createGitChangeController(),
       resolve: (target) => {
         if (!vscode.workspace.isTrusted || target.windowId !== windowId) return undefined;
         if ('sessionId' in target) {
@@ -2405,7 +2415,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   let missionControlOffList: McOffListSession[] = [];
   /** 直前の履歴で、件数の上限により載せなかった古いセッションの数（Issue #2178）。 */
   let missionControlHistoryOmitted = 0;
-  let historyRequest = 0;
   const resumeHistory = async (provider: 'codex' | 'claude', threadId: string) => {
     // webviewから届いたidは、直前に渡した履歴に載っていたものだけを開く
     const target = resolveHistoryOpen(
@@ -2435,14 +2444,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     new CodexProvider(new SessionStore(nodeFileSystem, paths, cache)),
     claude,
   ]);
+  // 通常タブの会話はどの画面からも照合する。共通画面の会話は、その画面のManagerの分だけを
+  // 照合する（別の画面のendpointをrevealすると、その画面の側で会話が選ばれるため）
+  const tabSessionEndpoints = () => [
+    ...chat.sessionEndpoints(),
+    ...claudeChat.sessionEndpoints(),
+    ...antigravity.sessionEndpoints(),
+  ];
   const openings = new SessionOpenings(
     windowId,
-    () => [
-      ...chat.sessionEndpoints(),
-      ...claudeChat.sessionEndpoints(),
-      ...antigravity.sessionEndpoints(),
-      ...missionControl.conversations.sessionEndpoints(),
-    ],
+    () => [...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()],
     async (item) => {
       if (item.provider === 'antigravity') return '';
       const session = missionControlHistory.find(
@@ -2615,234 +2626,297 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       },
     };
   };
-  const missionControl: MissionControlViewManager = new MissionControlViewManager(
-    () => {
-      const otherWindows = sessionHubReader.getOthers();
-      const sessions = [
-        ...currentWindowSessions().map((session) => ({ ...session, windowId })),
-        ...otherWindows.flatMap((window) =>
-          window.sessions.map((session) => ({ ...session, windowId: window.windowId })),
-        ),
-      ];
-      const snapshot = buildMissionControlSnapshot({
-        sessions,
-        reviews: missionControlReview.observe(
-          sessions.map((session) => ({
-            key: formatSessionTarget(session),
-            cwd: session.cwd,
-            activity: session.activity,
-          })),
-        ),
-        resumable: [...missionControlResumable.values()],
-        antigravitySessions: antigravity.missionControlSessions(),
-        conversationPending: missionControl.conversations.pendingItems(),
-        windowPending: [
-          ...currentWindowPending(),
-          ...otherWindows.flatMap((window) => window.pending ?? []),
-        ],
-        currentWindowId: windowId,
-        resolveRepo: missionControlRepoResolver,
-        activitySince: missionControlActivitySince,
-        now: Date.now(),
-        stallMs: readMissionControlStallMs(),
-        replyWaitMs: readMissionControlReplyWaitMs(),
-        // ピン留めの印は全ウィンドウ共通（Issue #2160）。他ウィンドウのセッションもここで引く
-        isPinned: (provider, threadId) =>
-          pinnedSessions.isPinned(pinKeyFor({ provider, id: threadId })),
-      });
-      const runsPort = missionControlRunsHolder.current;
-      const withUsage = {
-        ...snapshot,
-        usage: buildMcUsage(usageBar.current(), snapshot.now),
-        chatUsage: buildMcChatUsage([
-          chatUsage.rows(),
-          ...otherWindows.map((window) => window.chatUsage),
-        ]),
-      };
-      return runsPort === undefined
-        ? withUsage
-        : { ...withUsage, runs: runsPort.snapshot(workspaceFolderPaths()) };
-    },
-    controlSessionAnywhere,
-    context.extensionUri,
-    log,
-    createMissionControlLauncher({
-      resolveRepo: missionControlRepoResolver,
-      globalState: context.globalState,
-      sessionCwds: () => [
-        ...currentWindowSessions().map((session) => session.cwd),
-        ...sessionHubReader
-          .getOthers()
-          .flatMap((window) => window.sessions.map((session) => session.cwd)),
-      ],
-      historyCwds: async () =>
-        (await store.list({ scope: 'all', workspaceFolders: [], maxEntries: 200 })).sessions.map(
-          (session) => session.cwd,
-        ),
-      // Todoからの起動（Issue #2180）は送らずに入力欄へ入れる。先に会話を開いてから入れる
-      open: (provider, cwd, prompt, launchSettings, draft) =>
-        openSessionWithDraft(
-          {
-            open: openMissionControlChat,
-            insertDraft: (p, id, text) =>
-              (p === 'codex' ? chat : claudeChat).insertComposerDraft(id, text),
-            warn: (message) => log.warn(message),
-          },
-          provider,
-          cwd,
-          prompt,
-          launchSettings,
-          draft,
-        ),
-      loadModels: async () => {
-        await Promise.all([settings.modelCandidates('codex'), settings.modelCandidates('claude')]);
-      },
-      catalog: launchCatalog,
-      log,
-    }),
-    missionControlHost.port,
-    {
-      lifecycle: (op, targets) => {
-        const snapshot = missionControl.lastSnapshot();
-        return runLifecycle(op, targets, {
-          describe: (target) => {
-            const session = snapshot?.sessions.find(
-              (s) =>
-                s.windowId === target.windowId &&
-                s.provider === target.provider &&
-                s.threadId === target.threadId,
-            );
-            return session === undefined
-              ? undefined
-              : {
-                  title: session.title,
-                  provider: session.provider,
-                  running: session.activity !== 'idle',
-                };
-          },
-          confirm: async (confirmation) =>
-            (await vscode.window.showWarningMessage(
-              confirmation.message,
-              { modal: true },
-              confirmation.button,
-            )) === confirmation.button,
-          dispatch: (target, lifecycleOp) => lifecycleSessionAnywhere(target, lifecycleOp),
+  // ブラウザー版のタブ（Issue #2517）。接続ごとにManagerを1つ作り、更新を全部へ配る
+  const webMissionControls = new Set<MissionControlViewManager>();
+  // ブラウザーのタブ用（Issue #2517）は`webOpenings`（タブ用の履歴の照合表）を渡す。
+  // 履歴の読み込みの番号と照合表は画面ごとに持ち、別の画面の読み込みで巻き戻さない
+  const createMissionControlManager = (
+    hostPort: McHostPort,
+    webOpenings?: (manager: MissionControlViewManager) => SessionOpenings,
+  ): MissionControlViewManager => {
+    const web = webOpenings !== undefined;
+    let historyRequest = 0;
+    let viewOpenings = openings;
+    const manager: MissionControlViewManager = new MissionControlViewManager(
+      () => {
+        const otherWindows = sessionHubReader.getOthers();
+        const sessions = [
+          ...currentWindowSessions().map((session) => ({ ...session, windowId })),
+          ...otherWindows.flatMap((window) =>
+            window.sessions.map((session) => ({ ...session, windowId: window.windowId })),
+          ),
+        ];
+        const snapshot = buildMissionControlSnapshot({
+          sessions,
+          reviews: missionControlReview.observe(
+            sessions.map((session) => ({
+              key: formatSessionTarget(session),
+              cwd: session.cwd,
+              activity: session.activity,
+            })),
+          ),
+          resumable: [...missionControlResumable.values()],
+          antigravitySessions: antigravity.missionControlSessions(),
+          conversationPending: manager.conversations.pendingItems(),
+          windowPending: [
+            ...currentWindowPending(),
+            ...otherWindows.flatMap((window) => window.pending ?? []),
+          ],
+          currentWindowId: windowId,
+          resolveRepo: missionControlRepoResolver,
+          activitySince: missionControlActivitySince,
+          now: Date.now(),
+          stallMs: readMissionControlStallMs(),
+          replyWaitMs: readMissionControlReplyWaitMs(),
+          // ピン留めの印は全ウィンドウ共通（Issue #2160）。他ウィンドウのセッションもここで引く
+          isPinned: (provider, threadId) =>
+            pinnedSessions.isPinned(pinKeyFor({ provider, id: threadId })),
         });
-      },
-      history: async () => {
-        const request = ++historyRequest;
-        const options = {
-          scope: 'all' as const,
-          workspaceFolders: workspaceFolderPaths(),
-          maxEntries: readConfig().historyMaxEntries,
+        const runsPort = missionControlRunsHolder.current;
+        const withUsage = {
+          ...snapshot,
+          usage: buildMcUsage(usageBar.current(), snapshot.now),
+          chatUsage: buildMcChatUsage([
+            chatUsage.rows(),
+            ...otherWindows.map((window) => window.chatUsage),
+          ]),
         };
-        // 履歴一覧の件数制限で古いarchive済みの会話が落ちないよう、別枠で重ねる
-        // 全期間を探すため（Issue #2178）、Claude Codeは索引から多めに読む（読むだけで軽い）。
-        // ここで読んだ分は目録へ書き留めるので、transcriptが消えた後も引ける。Codexの
-        // ファイル一覧はrolloutが残るスレッドしか返さないので、状態DBのthreadsから読んで
-        // 目録へだけ入れる（一覧には混ぜない。rolloutの有無は目録の側でstatして確かめる）
-        const [listed, archived, claudeMore, codexStateDb] = await Promise.all([
-          historyProviders.listSessions(options, log),
-          store.listArchived(options).catch((e: unknown) => {
-            log.warn(`Mission Control: archive済みのセッションを読めませんでした: ${String(e)}`);
-            return [];
-          }),
-          claudeStore
-            .list({ ...options, maxEntries: MC_HISTORY_LIST_MIN })
-            .then((r) => r.sessions)
-            .catch(() => []),
-          readStateDbThreads(paths.home, log),
-        ]);
-        const sessions = mergeArchivedSessions(listed, [...archived, ...claudeMore]);
-        // 全期間（Issue #2178）: 一覧で見かけたセッションを目録へ書き留め、目録とhandoffに
-        // 残ったセッション（transcriptが消えたものを含む）を重ねる
-        const [catalog, handoffs] = await Promise.all([
-          // 一覧の値を後に置き、同じセッションでは一覧の値を残す
-          sessionCatalog.merge([...codexStateDb, ...sessions]).catch((e: unknown) => {
-            log.warn(`Mission Control: セッション目録を読めませんでした: ${String(e)}`);
-            return [];
-          }),
-          handoffLedger
-            .refresh()
-            .then(() => handoffLedger.list())
-            .catch((e: unknown) => {
-              log.warn(`Mission Control: handoffを読めませんでした: ${String(e)}`);
+        return runsPort === undefined
+          ? withUsage
+          : { ...withUsage, runs: runsPort.snapshot(workspaceFolderPaths()) };
+      },
+      controlSessionAnywhere,
+      context.extensionUri,
+      log,
+      createMissionControlLauncher({
+        resolveRepo: missionControlRepoResolver,
+        globalState: context.globalState,
+        sessionCwds: () => [
+          ...currentWindowSessions().map((session) => session.cwd),
+          ...sessionHubReader
+            .getOthers()
+            .flatMap((window) => window.sessions.map((session) => session.cwd)),
+        ],
+        historyCwds: async () =>
+          (await store.list({ scope: 'all', workspaceFolders: [], maxEntries: 200 })).sessions.map(
+            (session) => session.cwd,
+          ),
+        // Todoからの起動（Issue #2180）は送らずに入力欄へ入れる。先に会話を開いてから入れる
+        open: (provider, cwd, prompt, launchSettings, draft) =>
+          openSessionWithDraft(
+            {
+              open: openMissionControlChat,
+              insertDraft: (p, id, text) =>
+                (p === 'codex' ? chat : claudeChat).insertComposerDraft(id, text),
+              warn: (message) => log.warn(message),
+            },
+            provider,
+            cwd,
+            prompt,
+            launchSettings,
+            draft,
+          ),
+        loadModels: async () => {
+          await Promise.all([
+            settings.modelCandidates('codex'),
+            settings.modelCandidates('claude'),
+          ]);
+        },
+        catalog: launchCatalog,
+        log,
+      }),
+      hostPort,
+      {
+        lifecycle: (op, targets) => {
+          const snapshot = manager.lastSnapshot();
+          return runLifecycle(op, targets, {
+            describe: (target) => {
+              const session = snapshot?.sessions.find(
+                (s) =>
+                  s.windowId === target.windowId &&
+                  s.provider === target.provider &&
+                  s.threadId === target.threadId,
+              );
+              return session === undefined
+                ? undefined
+                : {
+                    title: session.title,
+                    provider: session.provider,
+                    running: session.activity !== 'idle',
+                  };
+            },
+            // ブラウザーのタブからの操作では、VS Codeに確認を出しても見ている人に届かない。
+            // 確認が要るもの（実行中の会話を閉じる・archiveする）は取りやめる
+            confirm: async (confirmation) =>
+              !web &&
+              (await vscode.window.showWarningMessage(
+                confirmation.message,
+                { modal: true },
+                confirmation.button,
+              )) === confirmation.button,
+            dispatch: (target, lifecycleOp) => lifecycleSessionAnywhere(target, lifecycleOp),
+          });
+        },
+        history: async () => {
+          const request = ++historyRequest;
+          const options = {
+            scope: 'all' as const,
+            workspaceFolders: workspaceFolderPaths(),
+            maxEntries: readConfig().historyMaxEntries,
+          };
+          // 履歴一覧の件数制限で古いarchive済みの会話が落ちないよう、別枠で重ねる
+          // 全期間を探すため（Issue #2178）、Claude Codeは索引から多めに読む（読むだけで軽い）。
+          // ここで読んだ分は目録へ書き留めるので、transcriptが消えた後も引ける。Codexの
+          // ファイル一覧はrolloutが残るスレッドしか返さないので、状態DBのthreadsから読んで
+          // 目録へだけ入れる（一覧には混ぜない。rolloutの有無は目録の側でstatして確かめる）
+          const [listed, archived, claudeMore, codexStateDb] = await Promise.all([
+            historyProviders.listSessions(options, log),
+            store.listArchived(options).catch((e: unknown) => {
+              log.warn(`Mission Control: archive済みのセッションを読めませんでした: ${String(e)}`);
               return [];
             }),
+            claudeStore
+              .list({ ...options, maxEntries: MC_HISTORY_LIST_MIN })
+              .then((r) => r.sessions)
+              .catch(() => []),
+            readStateDbThreads(paths.home, log),
+          ]);
+          const sessions = mergeArchivedSessions(listed, [...archived, ...claudeMore]);
+          // 全期間（Issue #2178）: 一覧で見かけたセッションを目録へ書き留め、目録とhandoffに
+          // 残ったセッション（transcriptが消えたものを含む）を重ねる
+          const [catalog, handoffs] = await Promise.all([
+            // 一覧の値を後に置き、同じセッションでは一覧の値を残す
+            sessionCatalog.merge([...codexStateDb, ...sessions]).catch((e: unknown) => {
+              log.warn(`Mission Control: セッション目録を読めませんでした: ${String(e)}`);
+              return [];
+            }),
+            handoffLedger
+              .refresh()
+              .then(() => handoffLedger.list())
+              .catch((e: unknown) => {
+                log.warn(`Mission Control: handoffを読めませんでした: ${String(e)}`);
+                return [];
+              }),
+          ]);
+          const missing = await missingFiles(transcriptPathsToCheck(sessions, catalog, handoffs));
+          const built = buildAllPeriodHistory({
+            listed: sessions,
+            catalog,
+            handoffs,
+            missing,
+            resolveRepo: missionControlHistoryRepoResolver,
+          });
+          if (request !== historyRequest) return [];
+          missionControlHistory = sessions;
+          missionControlOffList = built.offList;
+          missionControlHistoryOmitted = built.omitted;
+          if (built.omitted > 0) {
+            log.info(
+              `Mission Control: 履歴は新しい${String(built.items.length)}件だけ渡しました（古い${String(built.omitted)}件は載せていません）`,
+            );
+          }
+          return viewOpenings.list(built.items);
+        },
+        historyOmitted: () => missionControlHistoryOmitted,
+        workUnits: async (days) => {
+          // 作業履歴は全ウィンドウが同じ保存領域へ書くので、ここで読めば全ウィンドウ分になる
+          const since = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : undefined;
+          // 費用・トークンはセッションの累計値なので、期間より前の記録も読んで差し引きに使う
+          // （期間の境界をまたぐセッションの、期間前の分を数えないため）
+          const records = await readWorkHistory(context.globalStorageUri.fsPath);
+          return aggregateWorkUnits(records, { since });
+        },
+        unitCost: async (days) => {
+          // 使用量は全期間の作業単位から引き、完了は期間（完了時刻）で絞る（Issue #2411）
+          const records = await readWorkHistory(context.globalStorageUri.fsPath);
+          const usage = usageByIssue(aggregateWorkUnits(records, {}));
+          const tasks = taskRunStore.list().flatMap((run) => unitCostTasks(run));
+          const from = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : undefined;
+          return unitCost({ tasks, usageByIssue: usage, from });
+        },
+        todos: new TodoStore(context.globalState),
+        workCalendar: async (year, month) => {
+          // 費用・トークンの差し引きのため、その月より前の記録も読む（workUnitsと同じ）
+          const records = await readWorkHistory(context.globalStorageUri.fsPath, {
+            until: new Date(year, month, 1).getTime(),
+          });
+          return buildWorkCalendar(records, year, month);
+        },
+        historyOpen: resumeHistory,
+        resetOpenings: () => {
+          historyRequest++;
+          viewOpenings.reset();
+        },
+        openSession: (windowId, sessionId, generation, mode) =>
+          viewOpenings.openSession(windowId, sessionId, generation, mode),
+        handoffLedger: async (query) =>
+          toHandoffListing(await handoffLedger.search(query), missionControlHistoryRepoResolver),
+        handoffOpen: async (name) => {
+          // webviewから届いた名前は、台帳に載っているファイルだけを開く（パスを組ませない）
+          const file = handoffLedger.pathOf(name);
+          if (file === undefined) {
+            return 'handoffが見つかりません。台帳を開き直してください';
+          }
+          try {
+            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+            await vscode.window.showTextDocument(doc, { preview: true });
+            return undefined;
+          } catch (e: unknown) {
+            return `handoffを開けませんでした: ${String(e)}`;
+          }
+        },
+      },
+      () => missionControlRunsHolder.current,
+      createMcSettingsPort(context.globalState),
+      // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
+      () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
+    );
+    if (webOpenings) viewOpenings = webOpenings(manager);
+    return manager;
+  };
+  const missionControl = createMissionControlManager(missionControlHost.port);
+  function refreshMissionControls(): void {
+    missionControl.refresh();
+    for (const manager of webMissionControls) manager.refresh();
+  }
+  openWebMissionControl.current = (send) => {
+    // 通知はVS Code側のMCだけが出す。ブラウザーのタブごとに重ねない
+    const webHostPort: McHostPort = { ...missionControlHost.port };
+    delete webHostPort.observe;
+    const gitScreen = missionControlHost.port.gitScreen;
+    if (gitScreen)
+      webHostPort.gitScreen = { ...gitScreen, controller: createGitChangeController() };
+    // 作った順に積み、閉じるとき（途中で失敗したときも）は逆順に片付ける
+    const parts: { dispose(): void }[] = [];
+    const close = () => {
+      for (const part of parts.splice(0).reverse()) part.dispose();
+    };
+    try {
+      const manager = createMissionControlManager(webHostPort, (target) => {
+        const view = openings.forView(() => [
+          ...tabSessionEndpoints(),
+          ...target.conversations.sessionEndpoints(),
         ]);
-        const missing = await missingFiles(transcriptPathsToCheck(sessions, catalog, handoffs));
-        const built = buildAllPeriodHistory({
-          listed: sessions,
-          catalog,
-          handoffs,
-          missing,
-          resolveRepo: missionControlHistoryRepoResolver,
-        });
-        if (request !== historyRequest) return [];
-        missionControlHistory = sessions;
-        missionControlOffList = built.offList;
-        missionControlHistoryOmitted = built.omitted;
-        if (built.omitted > 0) {
-          log.info(
-            `Mission Control: 履歴は新しい${String(built.items.length)}件だけ渡しました（古い${String(built.omitted)}件は載せていません）`,
-          );
-        }
-        return openings.list(built.items);
-      },
-      historyOmitted: () => missionControlHistoryOmitted,
-      workUnits: async (days) => {
-        // 作業履歴は全ウィンドウが同じ保存領域へ書くので、ここで読めば全ウィンドウ分になる
-        const since = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : undefined;
-        // 費用・トークンはセッションの累計値なので、期間より前の記録も読んで差し引きに使う
-        // （期間の境界をまたぐセッションの、期間前の分を数えないため）
-        const records = await readWorkHistory(context.globalStorageUri.fsPath);
-        return aggregateWorkUnits(records, { since });
-      },
-      unitCost: async (days) => {
-        // 使用量は全期間の作業単位から引き、完了は期間（完了時刻）で絞る（Issue #2411）
-        const records = await readWorkHistory(context.globalStorageUri.fsPath);
-        const usage = usageByIssue(aggregateWorkUnits(records, {}));
-        const tasks = taskRunStore.list().flatMap((run) => unitCostTasks(run));
-        const from = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : undefined;
-        return unitCost({ tasks, usageByIssue: usage, from });
-      },
-      todos: new TodoStore(context.globalState),
-      workCalendar: async (year, month) => {
-        // 費用・トークンの差し引きのため、その月より前の記録も読む（workUnitsと同じ）
-        const records = await readWorkHistory(context.globalStorageUri.fsPath, {
-          until: new Date(year, month, 1).getTime(),
-        });
-        return buildWorkCalendar(records, year, month);
-      },
-      historyOpen: resumeHistory,
-      resetOpenings: () => {
-        historyRequest++;
-        openings.reset();
-      },
-      openSession: (windowId, sessionId, generation, mode) =>
-        openings.openSession(windowId, sessionId, generation, mode),
-      handoffLedger: async (query) =>
-        toHandoffListing(await handoffLedger.search(query), missionControlHistoryRepoResolver),
-      handoffOpen: async (name) => {
-        // webviewから届いた名前は、台帳に載っているファイルだけを開く（パスを組ませない）
-        const file = handoffLedger.pathOf(name);
-        if (file === undefined) {
-          return 'handoffが見つかりません。台帳を開き直してください';
-        }
-        try {
-          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
-          await vscode.window.showTextDocument(doc, { preview: true });
-          return undefined;
-        } catch (e: unknown) {
-          return `handoffを開けませんでした: ${String(e)}`;
-        }
-      },
-    },
-    () => missionControlRunsHolder.current,
-    createMcSettingsPort(context.globalState),
-    // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
-    () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
-  );
+        parts.push(view);
+        return view;
+      });
+      parts.push(manager);
+      // ブラウザーで終えた会話も、履歴で「終了」として控える
+      manager.conversations.onSessionEnded = openings.ended;
+      manager.conversations.identityFor = (target) => identity.resolveIdentity(target);
+      const panel = new WebMissionControlPanel(MissionControlViewManager.viewType, send);
+      parts.push(panel);
+      parts.push(claudeChat.registerConversations(manager.conversations, windowId));
+      parts.push(antigravity.registerConversations(manager, windowId));
+      webMissionControls.add(manager);
+      parts.push({ dispose: () => webMissionControls.delete(manager) });
+      manager.restore(panel);
+      return { receive: (message) => panel.receive(message), close };
+    } catch (error) {
+      close();
+      throw error;
+    }
+  };
   missionControl.conversations.onSessionEnded = openings.ended;
   missionControl.conversations.identityFor = (target) => identity.resolveIdentity(target);
   // 設定画面を開く前でも表示名を出せるよう、起動時に1回読む。失敗しても未確認のまま
@@ -2857,27 +2931,27 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     }),
   );
   reportTarget.missionControl = () => missionControl.activeReportTarget();
-  antigravity.onSessionsChanged = () => missionControl.refresh();
-  antigravity.registerConversations(missionControl, windowId);
+  antigravity.onSessionsChanged = () => refreshMissionControls();
+  context.subscriptions.push(antigravity.registerConversations(missionControl, windowId));
   context.subscriptions.push(
     claudeChat.registerConversations(missionControl.conversations, windowId),
   );
   // 利用枠と、MCから変えられる設定（Issue #2162）が変わったら画面へ反映する。設定はMCの外
   // （設定エディタ・別ウィンドウ）で変わることもある
   context.subscriptions.push(
-    usageBar.onDidChange(() => missionControl.refresh()),
+    usageBar.onDidChange(() => refreshMissionControls()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (
         event.affectsConfiguration('agent.missionControl') ||
         event.affectsConfiguration('agent.notifications')
       ) {
-        missionControl.refresh();
+        refreshMissionControls();
       }
     }),
   );
   // runの変化（Issue #2150）はセッションの状態変化とは別に届くため、ここでRunsタブへ反映する
   const missionControlRunsSubscription = missionControlRunsHolder.current?.onDidChange(() =>
-    missionControl.refresh(),
+    refreshMissionControls(),
   );
   if (missionControlRunsSubscription !== undefined) {
     context.subscriptions.push(missionControlRunsSubscription);
@@ -2905,7 +2979,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       provider === 'claude' ? claudeSkills.read(cwd) : appServer.listSkills([cwd]),
   );
   chatUsageListener.notify = () => {
-    missionControl.refresh();
+    refreshMissionControls();
     sessionHubWriter.requestWrite();
   };
   const onSessionHubRelevantChange = (): void => {
@@ -2918,7 +2992,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         missionControlResumable.delete(resumeKey(session));
       }
     }
-    missionControl.refresh();
+    refreshMissionControls();
     // heartbeat（15秒）を待たず、状態が変わった時点で他ウィンドウへも反映させる
     // （実際の書き込みはWriter側でまとめる）
     sessionHubWriter.requestWrite();
@@ -2951,7 +3025,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     chat.onDidChangePanels(onSessionHubRelevantChange),
     claudeChat.onDidChangePanels(onSessionHubRelevantChange),
     sessionHubReader.onDidChange(() => {
-      missionControl.refresh();
+      refreshMissionControls();
     }),
     missionControl,
     vscode.commands.registerCommand(MISSION_CONTROL_OPEN_COMMAND, showMissionControl),

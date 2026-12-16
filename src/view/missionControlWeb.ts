@@ -8,6 +8,16 @@ import {
   type SessionControl,
   type SessionControlTarget,
 } from './sessionControlMessage';
+import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
+
+/** ブラウザーの1タブ分のMission Control（Issue #2517）。webappの受信ストリームが閉じたら`close`。 */
+export interface WebMissionControlView {
+  receive(message: unknown): void;
+  close(): void;
+}
+
+/** ブラウザー版Mission Controlの画面を開く。`send`はストリームへ1件書き、書けなければfalse。 */
+export type WebMissionControlOpen = (send: (message: unknown) => boolean) => WebMissionControlView;
 
 interface Host {
   attach(options: {
@@ -15,6 +25,13 @@ interface Host {
     manual: boolean;
     storage: string;
     control: (raw: unknown) => Promise<unknown>;
+    missionControl?:
+      | {
+          styles: string;
+          script: string;
+          open: WebMissionControlOpen;
+        }
+      | undefined;
     openBrowser: (url: string) => Thenable<boolean>;
     warn: (message: string) => void;
   }): vscode.Disposable & {
@@ -51,6 +68,8 @@ export function registerMissionControlWeb(
   log: Logger,
   sessions: () => (SessionControlTarget & { handoffKept: boolean | undefined })[],
   dispatch: SessionControl,
+  /** MCの画面を開く口。Managerの組み立ては後で行うので、関数で受ける（Issue #2517）。 */
+  openMissionControl?: () => WebMissionControlOpen | undefined,
 ): void {
   const config = vscode.workspace.getConfiguration('agent.missionControl');
   const port = config.get<number>('webPort', 4317);
@@ -103,6 +122,18 @@ export function registerMissionControlWeb(
         manual: showOnLoad,
         storage: context.globalStorageUri.fsPath,
         control,
+        missionControl: openMissionControl && {
+          styles: MISSION_CONTROL_STYLES,
+          script: path.join(context.extensionPath, 'dist', 'missionControl.js'),
+          open: (send) => {
+            const open = openMissionControl();
+            if (!vscode.workspace.isTrusted || disposed || open === undefined) {
+              send({ type: 'webUnavailable' });
+              return { receive: () => undefined, close: () => undefined };
+            }
+            return open(send);
+          },
+        },
         warn,
         openBrowser: (address) => vscode.env.openExternal(vscode.Uri.parse(address)),
       });

@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest';
+import { checkWebMessage, WEB_DENIED_MESSAGE } from '../../src/view/missionControlWebPolicy';
+
+describe('checkWebMessage', () => {
+  it.each([
+    { type: 'ready' },
+    { type: 'launch', seq: 1 },
+    { type: 'lifecycle', seq: 1, op: 'archive', targets: [] },
+    { type: 'runTaskOp', seq: 1, op: 'retry', runId: 'r', taskId: 't' },
+    { type: 'control', seq: 1, action: 'send', text: 'hi' },
+    { type: 'control', seq: 1, action: 'answerQuestion', pendingRequestId: 'p', answers: {} },
+    { type: 'control', seq: 1, action: 'changeSetting', setting: 'model', value: 'x' },
+  ])('許可する: $type $action $op', (message) => {
+    expect(checkWebMessage(message)).toEqual({ allowed: true });
+  });
+
+  it.each([
+    { type: 'runCommand', seq: 2, command: 'x' },
+    { type: 'reloadWindow', seq: 2 },
+    { type: 'runStart', seq: 2 },
+    { type: 'pickFolder', seq: 2 },
+    { type: 'openDiff', seq: 2, path: 'a' },
+    { type: 'todoDelete', seq: 2, id: 'x' },
+    { type: 'gitChange', seq: 2 },
+    { type: 'lifecycle', seq: 2, op: 'delete', targets: [] },
+    { type: 'runTaskOp', seq: 2, op: 'stop', runId: 'r', taskId: 't' },
+    { type: 'unknownType', seq: 2 },
+    { type: 'toString', seq: 2 },
+  ])('拒否して共通の応答を返す: $type $op', (message) => {
+    expect(checkWebMessage(message)).toEqual({
+      allowed: false,
+      reply: { type: 'reply', seq: 2, ok: false, error: WEB_DENIED_MESSAGE },
+    });
+  });
+
+  it.each([
+    { action: 'clear' },
+    { action: 'rewind', messageId: 'm' },
+    { action: 'changeSetting', setting: 'approvalLevel', value: 'full' },
+    { action: 'unknownAction' },
+  ])('会話の操作の拒否はcontrolResultで返す: $action', (action) => {
+    expect(checkWebMessage({ type: 'control', seq: 3, ...action })).toEqual({
+      allowed: false,
+      reply: { type: 'controlResult', seq: 3, ok: false, error: WEB_DENIED_MESSAGE },
+    });
+  });
+
+  it('番号の無い拒否と、形の崩れたメッセージには応答しない', () => {
+    expect(checkWebMessage({ type: 'reloadWindow' })).toEqual({ allowed: false, reply: undefined });
+    expect(checkWebMessage(null)).toEqual({ allowed: false, reply: undefined });
+    expect(checkWebMessage('ready')).toEqual({ allowed: false, reply: undefined });
+  });
+});

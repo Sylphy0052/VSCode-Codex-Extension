@@ -113,6 +113,8 @@ export interface LiveTurns {
 
 export interface Bridge {
   conversations: ConversationBridge;
+  /** ブラウザー版（Issue #2517）。VS Codeのダイアログ・エディタに頼るボタンを隠す。 */
+  browser?: boolean | undefined;
   request(target: McTarget, action: McControlAction): Promise<ControlResult>;
   /** 起動先の候補を取り寄せる。 */
   launchOptions(): Promise<ReplyResult>;

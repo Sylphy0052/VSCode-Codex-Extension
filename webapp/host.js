@@ -13,8 +13,20 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createListener, makeServer, proof, webAddress } from './server.js';
 
+// 配信担当と待機中のウィンドウが状態を確かめ直す間隔。配信担当のウィンドウが閉じたとき、
+// ブラウザーが10秒以内に同じアドレスで戻れるよう、待機側の引き継ぎをこの間隔で行う（Issue #2517）。
+const RECHECK_MS = 4000;
+
 // OSの排他listenで所有者を決める。ポートの使用だけでは別サービスと区別できない。
-export function attach({ port, storage, control, openBrowser, warn, manual = false }) {
+export function attach({
+  port,
+  storage,
+  control,
+  missionControl,
+  openBrowser,
+  warn,
+  manual = false,
+}) {
   const origin = webAddress(port).origin;
   const ticket = join(storage, 'mission-web-' + port + '.key');
   const memberPrefix = 'mission-web-' + port + '.member-';
@@ -178,7 +190,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       if (!key) joinGeneration();
       const first = !key;
       const candidate = key ?? randomBytes(32).toString('hex');
-      makeServer({ port, storage, key: candidate, control }, next);
+      makeServer({ port, storage, key: candidate, control, missionControl }, next);
       if (first) publish(candidate);
       server = next;
       if (first) return reveal(key);
@@ -234,7 +246,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       .finally(() => {
         showRequested = false;
         inFlight = undefined;
-        if (!disposed) timer = setTimeout(() => ensure(false), 10000);
+        if (!disposed) timer = setTimeout(() => ensure(false), RECHECK_MS);
       });
     return inFlight;
   }
