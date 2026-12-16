@@ -2,11 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { lutimesSync } from 'node:fs';
 import { lstat, mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { makeServer, proof } from './server.js';
+import { makeServer, proof, webAddress } from './server.js';
 
 // OSの排他listenで所有者を決める。ポートの使用だけでは別サービスと区別できない。
 export function attach({ port, storage, control, openBrowser, warn, manual = false }) {
-  const origin = 'http://127.0.0.1:' + port;
+  const origin = webAddress(port).origin;
   const ticket = join(storage, 'mission-web-' + port + '.key');
   const joinedAt = Date.now();
   let server;
@@ -143,7 +143,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     if (
       !disposed &&
       !(await Promise.resolve()
-        .then(() => openBrowser(origin + '/#' + value))
+        .then(() => openBrowser(webAddress(port, value).origin + '/#' + value))
         .catch(() => false))
     )
       warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');

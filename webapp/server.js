@@ -30,6 +30,12 @@ export function proof(key, nonce) {
   return createHmac('sha256', key).update(nonce).digest('hex');
 }
 
+// 交代時は鍵を引き継ぐので、全ウィンドウを閉じて起動し直したときだけ名前が変わる。
+export function webAddress(port, key) {
+  const name = key ? 'mc-' + proof(key, 'browser-origin').slice(0, 32) + '.localhost' : '127.0.0.1';
+  return new URL('http://' + name + ':' + port);
+}
+
 export function makeServer({ port, storage, control, key }) {
   const instance = randomBytes(16).toString('hex');
   const used = new Map();
@@ -49,8 +55,8 @@ export function makeServer({ port, storage, control, key }) {
     used.set(nonce, timestamp + 30000);
     return true;
   }
-  const host = '127.0.0.1:' + port;
-  const origin = 'http://' + host;
+  const { host, origin } = webAddress(port, key);
+  const loopback = webAddress(port).host;
   return createServer({ requestTimeout: 10000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
@@ -61,7 +67,7 @@ export function makeServer({ port, storage, control, key }) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     if (
-      req.headers.host !== host ||
+      (req.headers.host !== host && req.headers.host !== loopback) ||
       !req.url.startsWith('/') ||
       (req.headers.origin && req.headers.origin !== origin) ||
       ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])
@@ -75,6 +81,15 @@ export function makeServer({ port, storage, control, key }) {
     };
     try {
       const url = new URL(origin + req.url);
+      // 拡張ホスト同士は固定IPで配信担当を照合する。画面とAPIはブラウザー用の名前に限る。
+      if (key && req.method === 'GET' && url.pathname === '/health') {
+        const nonce = url.searchParams.get('nonce');
+        if (!/^[a-f0-9]{32}$/.test(nonce)) return res.writeHead(400).end();
+        res.setHeader('Content-Length', '66');
+        res.setHeader('X-Mission-Instance', instance);
+        return json(proof(key, 'owner:' + instance + ':' + nonce));
+      }
+      if (req.headers.host !== host) return res.writeHead(403).end();
       if (req.method === 'GET') {
         const file = files.get(url.pathname);
         if (file) {
@@ -82,12 +97,6 @@ export function makeServer({ port, storage, control, key }) {
           return res
             .writeHead(200, { 'Content-Type': file.type + '; charset=utf-8' })
             .end(file.data);
-        }
-        const nonce = url.searchParams.get('nonce');
-        if (key && url.pathname === '/health' && /^[a-f0-9]{32}$/.test(nonce)) {
-          res.setHeader('Content-Length', '66');
-          res.setHeader('X-Mission-Instance', instance);
-          return json(proof(key, 'owner:' + instance + ':' + nonce));
         }
       }
       if (req.headers['x-mission-control'] !== '1') return res.writeHead(401).end();
