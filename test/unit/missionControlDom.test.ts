@@ -2245,6 +2245,43 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(buttonByText(doc, '挿入を取り消す')).toBeUndefined();
     });
 
+    it('Ctrl+Zで取り消した後に標準の取り消しが走っても、文と選択範囲を戻し直す', async () => {
+      const { window, input, dialog, posted, deliver } = await open();
+      buttonByText(dialog, '挿入').click();
+      await tick();
+      const check = posted.filter((m) => m.type === 'templates').at(-1);
+      deliver({
+        type: 'reply',
+        seq: check?.seq,
+        ok: true,
+        templates: listing,
+        templateRepo: '/w/app',
+      });
+      await tick();
+      expect(input.value).toBe('ab/clear\n次の行ef');
+      input.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }),
+      );
+      await tick();
+      expect(input.value).toBe('abcdef');
+      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 4]);
+      // VS Codeのwebviewが後から走らせる標準の取り消し（選択範囲を崩す）
+      input.setSelectionRange(0, 0);
+      input.dispatchEvent(
+        new window.InputEvent('input', { inputType: 'historyUndo', bubbles: true }),
+      );
+      await tick();
+      expect(input.value).toBe('abcdef');
+      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 4]);
+      // その後の通常の入力はそのまま受ける
+      input.value = 'abcdefg';
+      input.dispatchEvent(
+        new window.InputEvent('input', { inputType: 'insertText', bubbles: true }),
+      );
+      await tick();
+      expect(input.value).toBe('abcdefg');
+    });
+
     it('一覧を読んだ後に保存し直されていたら挿入しない', async () => {
       const { input, dialog, posted, deliver } = await open();
       buttonByText(dialog, '挿入').click();

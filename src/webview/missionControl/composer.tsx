@@ -156,6 +156,13 @@ export function Composer(props: {
   const [lastInsert, setLastInsert] = useState<TemplateInsert | undefined>(undefined);
   /** 取り消しで戻す選択範囲。描画の後で入力欄へ当てる。 */
   const pendingRange = useRef<{ start: number; end: number } | undefined>(undefined);
+  /**
+   * 定型文の取り消しで戻した文と選択範囲。VS Codeのwebviewは、Ctrl+Zのkeydownを止めても後から
+   * 標準の取り消し（`historyUndo`の入力）を走らせ、選択範囲を崩すので、それが届いたら戻し直す。
+   */
+  const undoneTemplate = useRef<{ text: string; start: number; end: number } | undefined>(
+    undefined,
+  );
   /** スラッシュコマンドの一覧。会話ごとに1回だけ取り寄せる。 */
   const commands = useRef<McSlashCommand[] | undefined>(undefined);
   /** 古い候補の応答で新しい候補を上書きしないための番号。 */
@@ -312,6 +319,11 @@ export function Composer(props: {
     setText(lastInsert.before);
     setLastInsert(undefined);
     pendingRange.current = { start: lastInsert.start, end: lastInsert.end };
+    undoneTemplate.current = {
+      text: lastInsert.before,
+      start: lastInsert.start,
+      end: lastInsert.end,
+    };
     return true;
   };
   const canUndoTemplate = lastInsert !== undefined && lastInsert.after === text;
@@ -599,6 +611,8 @@ export function Composer(props: {
     if (e.isComposing) {
       return;
     }
+    // 次のキー操作が来たら、定型文の取り消しの後始末は済んだものとする
+    undoneTemplate.current = undefined;
     // 定型文の挿入は状態経由で入るので、ブラウザの取り消し履歴に載らない。Ctrl+Zで1回の
     // 編集として戻す（挿入後に変えていれば標準の取り消しに任せる）
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && canUndoTemplate) {
@@ -687,6 +701,17 @@ export function Composer(props: {
               completion === undefined ? undefined : `${listId}-${String(completion.index)}`
             }
             onInput={(e) => {
+              const undone = undoneTemplate.current;
+              undoneTemplate.current = undefined;
+              if (
+                undone !== undefined &&
+                (e as unknown as InputEvent).inputType === 'historyUndo'
+              ) {
+                e.currentTarget.value = undone.text;
+                e.currentTarget.setSelectionRange(undone.start, undone.end);
+                setText(undone.text);
+                return;
+              }
               const value = e.currentTarget.value;
               setText(value);
               updateCompletion(value, e.currentTarget.selectionStart);
