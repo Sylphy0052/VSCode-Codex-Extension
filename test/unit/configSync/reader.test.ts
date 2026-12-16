@@ -98,6 +98,22 @@ describe('configSync/reader', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    '読めない置き場があれば、空とみなさず読み取り全体を失敗にする',
+    async () => {
+      const p = paths();
+      await mkdir(p.claudeSkillsDir, { recursive: true });
+      await chmod(p.claudeSkillsDir, 0o000);
+      try {
+        const result = await readSnapshot('claude', p, noCodex, home);
+        expect(result.ok).toBe(false);
+        expect(!result.ok && result.error).toContain(p.claudeSkillsDir);
+      } finally {
+        await chmod(p.claudeSkillsDir, 0o700);
+      }
+    },
+  );
+
   it('スキル内のシンボリックリンクのファイルは読まない', async () => {
     const root = join(home, '.claude', 'skills');
     await skill(root, 's1', 'v1');

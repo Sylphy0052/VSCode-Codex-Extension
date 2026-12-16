@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
@@ -308,6 +309,21 @@ describe('configSync/apply', () => {
       }
     },
   );
+
+  it.skipIf(process.platform === 'win32')('既存の退避の置き場は0700へ絞る', async () => {
+    const backupRoot = join(home, 'backup');
+    await mkdir(backupRoot, { mode: 0o755 });
+    await chmod(backupRoot, 0o755);
+    codexServers = { one: { command: 'node' } };
+    const preview = await previewSync('codex', 'claude', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    const result = await syncConfig(
+      { from: 'codex', to: 'claude', destVersion: preview.destVersion, selectedIds: ['mcp:one'] },
+      deps(),
+    );
+    expect(result.ok).toBe(true);
+    expect((await stat(backupRoot)).mode & 0o777).toBe(0o700);
+  });
 
   it(`成功のたびに退避を新しい方から${MAX_BACKUP_GENERATIONS}世代へ絞り、他の名前は残す`, async () => {
     const backupRoot = join(home, 'backup');

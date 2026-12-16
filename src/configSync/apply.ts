@@ -330,7 +330,15 @@ async function putSkill(
     return `${name}: ${e instanceof Error ? e.message : String(e)}`;
   }
   // 宛先がシンボリックリンクなら、リンクを実ディレクトリへ黙って置き換えない
-  const destInfo = await lstat(dest).catch(() => undefined);
+  let destInfo;
+  try {
+    destInfo = await lstat(dest);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+      await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      return `${name}: 宛先を調べられません（${e instanceof Error ? e.message : String(e)}）`;
+    }
+  }
   if (destInfo?.isSymbolicLink() === true) {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     return `${name}: 宛先のスキルがシンボリックリンクです`;
