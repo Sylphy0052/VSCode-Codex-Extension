@@ -176,8 +176,9 @@ function showDisconnectedDrafts() {
       'このタブを閉じる前に、必要な文章をコピーしてください。送信中だった場合は、再送前に拡張で結果を確認してください。',
     ),
   );
-  for (const { recipient, text } of drafts.values()) {
+  for (const [id, { recipient, text }] of drafts) {
     const label = element('label', recipient);
+    label.dataset.id = id;
     const field = element('textarea');
     field.readOnly = true;
     field.value = text;
@@ -425,8 +426,10 @@ async function run(kind, data = {}) {
     if (result.ok && kind === 'send' && drafts.get(row.id)?.text === data.text) {
       drafts.delete(row.id);
       if (current.error) {
-        $('detail').replaceChildren();
-        select(undefined);
+        for (const label of $('detail').querySelectorAll('label[data-id]')) {
+          if (label.dataset.id === row.id) label.remove();
+        }
+        if (!drafts.size) select(undefined);
       }
       if (selected?.id === row.id) $('message').value = '';
     }
