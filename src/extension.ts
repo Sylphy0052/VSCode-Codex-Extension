@@ -361,6 +361,7 @@ import { aggregateWorkUnits } from './view/workUnits';
 import { unitCost, unitCostTasks, usageByIssue } from './view/unitCost';
 import { buildWorkCalendar } from './view/workCalendar';
 import { TodoStore } from './view/missionControlTodos';
+import { TemplateStore } from './view/missionControlTemplates';
 import { openSessionWithDraft } from './view/missionControlLaunch';
 import {
   setWorkHistoryHandoffSink,
@@ -2865,6 +2866,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           return unitCost({ tasks, usageByIssue: usage, from });
         },
         todos: new TodoStore(context.globalState),
+        templates: new TemplateStore(context.globalState),
         workCalendar: async (year, month) => {
           // 費用・トークンの差し引きのため、その月より前の記録も読む（workUnitsと同じ）
           const records = await readWorkHistory(context.globalStorageUri.fsPath, {

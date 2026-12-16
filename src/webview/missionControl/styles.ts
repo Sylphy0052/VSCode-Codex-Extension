@@ -203,6 +203,10 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .ledger-filter { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) auto auto auto; gap: 6px; }
 .history-list .row-sub.prompt { font-style: italic; }
 .history-list { max-height: 50vh; overflow: auto; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
+.template-form { display: grid; gap: 8px; }
+.template-form label { display: grid; gap: 4px; }
+.template-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.template-compare pre { max-height: 40vh; overflow: auto; margin: 0; padding: 6px; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
 /* フォーカスのあるペインを枠で示す。枠はペインの状態で描き、ペイン自身の標準の枠は消す */
 .pane:focus { outline: none; }
 .pane.pane-focused { box-shadow: inset 0 0 0 2px var(--vscode-focusBorder); }

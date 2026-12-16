@@ -2175,4 +2175,168 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       });
     });
   });
+
+  describe('定型文（Issue #2415）', () => {
+    const tpl = (over: Record<string, unknown>) => ({
+      id: 'p1',
+      title: 'レビュー依頼',
+      body: '/clear\n次の行',
+      scope: 'personal',
+      revision: 1,
+      updatedAt: 0,
+      ...over,
+    });
+    const listing = [tpl({}), tpl({ id: 'q1', scope: 'project', body: 'プロジェクトの本文' })];
+    const buttonByText = (root: ParentNode, text: string): HTMLButtonElement =>
+      [...root.querySelectorAll('button')].find((b) => b.textContent === text) as HTMLButtonElement;
+
+    const open = async () => {
+      const ctx = boot();
+      await tick();
+      ctx.deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+      await tick();
+      const doc = ctx.window.document;
+      const input = doc.querySelector('textarea.composer-input') as HTMLTextAreaElement;
+      input.value = 'abcdef';
+      input.dispatchEvent(new ctx.window.Event('input', { bubbles: true }));
+      await tick();
+      input.setSelectionRange(2, 4);
+      buttonByText(doc, '定型文…').click();
+      await tick();
+      const request = ctx.posted.filter((m) => m.type === 'templates').at(-1);
+      expect(request).toMatchObject({ repoKey: '/w/app' });
+      ctx.deliver({
+        type: 'reply',
+        seq: request?.seq,
+        ok: true,
+        templates: listing,
+        templateRepo: '/w/app',
+      });
+      await tick();
+      const dialog = doc.querySelector('[role="dialog"][aria-label="定型文"]') as HTMLElement;
+      return { ...ctx, doc, input, dialog };
+    };
+
+    it('同名の個人用とプロジェクト用を範囲つきで並べ、選んだ本文を選択範囲へ挿入して取り消せる', async () => {
+      const { doc, input, dialog, posted, deliver } = await open();
+      const titles = [...dialog.querySelectorAll('.row-title')].map((e) => e.textContent);
+      expect(titles).toEqual(['レビュー依頼（個人用）', 'レビュー依頼（プロジェクト用）']);
+      (dialog.querySelectorAll('[role="option"]')[0] as HTMLElement).click();
+      await tick();
+      buttonByText(dialog, '挿入').click();
+      await tick();
+      // 挿入の直前に最新の版と照合する
+      const check = posted.filter((m) => m.type === 'templates').at(-1);
+      deliver({
+        type: 'reply',
+        seq: check?.seq,
+        ok: true,
+        templates: listing,
+        templateRepo: '/w/app',
+      });
+      await tick();
+      expect(input.value).toBe('ab/clear\n次の行ef');
+      expect(doc.querySelector('[aria-label="定型文"]')).toBeNull();
+      // 挿入だけで送信しない（スラッシュコマンドも実行しない）
+      expect(posted.some((m) => m.action === 'send')).toBe(false);
+      buttonByText(doc, '挿入を取り消す').click();
+      await tick();
+      expect(input.value).toBe('abcdef');
+      expect(buttonByText(doc, '挿入を取り消す')).toBeUndefined();
+    });
+
+    it('一覧を読んだ後に保存し直されていたら挿入しない', async () => {
+      const { input, dialog, posted, deliver } = await open();
+      buttonByText(dialog, '挿入').click();
+      await tick();
+      const check = posted.filter((m) => m.type === 'templates').at(-1);
+      deliver({
+        type: 'reply',
+        seq: check?.seq,
+        ok: true,
+        templates: [tpl({ revision: 2 }), listing[1]],
+        templateRepo: '/w/app',
+      });
+      await tick();
+      expect(input.value).toBe('abcdef');
+      expect(dialog.textContent).toContain('別の画面で保存し直されました');
+    });
+
+    it('照合の応答を待つ間に閉じたら、届いた応答では挿入しない', async () => {
+      const { window, doc, input, dialog, posted, deliver } = await open();
+      buttonByText(dialog, '挿入').click();
+      await tick();
+      dialog.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await tick();
+      expect(doc.querySelector('[aria-label="定型文"]')).toBeNull();
+      const check = posted.filter((m) => m.type === 'templates').at(-1);
+      deliver({
+        type: 'reply',
+        seq: check?.seq,
+        ok: true,
+        templates: listing,
+        templateRepo: '/w/app',
+      });
+      await tick();
+      expect(input.value).toBe('abcdef');
+    });
+
+    it('削除は2回押したときだけ送り、英字キーは背後の画面へ届けない', async () => {
+      const { window, dialog, posted } = await open();
+      const remove = buttonByText(dialog, '削除');
+      remove.click();
+      await tick();
+      expect(posted.some((m) => m.type === 'templateDelete')).toBe(false);
+      buttonByText(dialog, 'もう一度押すと削除').click();
+      await tick();
+      expect(posted.filter((m) => m.type === 'templateDelete').at(-1)).toMatchObject({
+        repoKey: '/w/app',
+        id: 'p1',
+        scope: 'personal',
+        revision: 1,
+      });
+      // ボタンの上の`n`（新規起動のキー）で新規起動の画面を開かない
+      buttonByText(dialog, '閉じる').dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'n', bubbles: true }),
+      );
+      await tick();
+      expect(posted.some((m) => m.type === 'launchOptions')).toBe(false);
+    });
+
+    it('保存が競合したら両方を並べ、上書きは保存されている版を指定して保存し直す', async () => {
+      const { window, dialog, posted, deliver } = await open();
+      buttonByText(dialog, '編集…').click();
+      await tick();
+      const body = dialog.querySelector('.template-form textarea') as HTMLTextAreaElement;
+      body.value = '自分の編集';
+      body.dispatchEvent(new window.Event('input', { bubbles: true }));
+      await tick();
+      buttonByText(dialog, '保存').click();
+      await tick();
+      const save = posted.filter((m) => m.type === 'templateSave').at(-1);
+      expect(save).toMatchObject({
+        repoKey: '/w/app',
+        template: { id: 'p1', revision: 1, body: '自分の編集', scope: 'personal' },
+      });
+      const stored = tpl({ revision: 2, body: '別の画面の本文' });
+      deliver({
+        type: 'reply',
+        seq: save?.seq,
+        ok: false,
+        error: '定型文は別の画面で保存し直されました',
+        templateConflict: stored,
+        templates: [stored, listing[1]],
+        templateRepo: '/w/app',
+      });
+      await tick();
+      const compare = dialog.querySelector('.template-compare') as HTMLElement;
+      expect(compare.textContent).toContain('別の画面の本文');
+      expect(compare.textContent).toContain('自分の編集');
+      buttonByText(dialog, '自分の編集で上書きする').click();
+      await tick();
+      expect(posted.filter((m) => m.type === 'templateSave').at(-1)).toMatchObject({
+        template: { id: 'p1', revision: 2, body: '自分の編集' },
+      });
+    });
+  });
 });

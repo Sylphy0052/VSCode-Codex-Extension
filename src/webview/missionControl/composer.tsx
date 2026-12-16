@@ -18,7 +18,15 @@ import {
   stepIndex,
   type McCompletionToken,
 } from './composerLogic';
-import type { McAttachment, McQueuedMessage, McSession, McSlashCommand } from './protocol';
+import { editTemplate } from '../../provider/promptTemplates';
+import type {
+  McAttachment,
+  McPromptTemplate,
+  McQueuedMessage,
+  McSession,
+  McSlashCommand,
+} from './protocol';
+import { TemplatesDialog } from './templates';
 
 /**
  * 指示欄（Composer。Issue #2137の4・#2158）。
@@ -26,6 +34,8 @@ import type { McAttachment, McQueuedMessage, McSession, McSlashCommand } from '.
  * - 画像は貼り付け（Ctrl+V）とファイル選択で添える。画像以外のファイルは`@パス`として本文へ入れる
  * - `@`でファイル、行頭の`/`でスラッシュコマンドの候補を出し、↑ / ↓・Enter / Tab・Escで選ぶ
  * - 送信キュー（応答中に送って待たせている指示）を開き、↑ / ↓で選んでDeleteで取り消す
+ * - 定型文（Issue #2415）を選んで、開いた時点の選択範囲へ挿入する。挿入は1回の編集として
+ *   取り消せる（ボタンかCtrl+Z）。挿入だけで送信はしない
  */
 
 /** 全体のキー（`Shift+A`・`Shift+Q`・パレット）から指示欄を動かす口。 */
@@ -44,6 +54,22 @@ export interface ComposerKeysRef {
 const FILE_QUERY_DEBOUNCE_MS = 150;
 /** 送信キューを開いている間に読み直す間隔。 */
 const QUEUE_POLL_MS = 2_000;
+
+/** 定型文の画面を開いた時点の指示欄。 */
+interface TemplateRange {
+  sessionKey: string;
+  text: string;
+  start: number;
+  end: number;
+}
+
+/** 直前の定型文の挿入。挿入後に指示欄を変えていなければ、挿入前へ戻せる（Issue #2415）。 */
+interface TemplateInsert {
+  before: string;
+  after: string;
+  start: number;
+  end: number;
+}
 
 interface Completion {
   token: McCompletionToken;
@@ -118,6 +144,18 @@ export function Composer(props: {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const queueRef = useRef<HTMLUListElement>(null);
   const pendingCaret = useRef<number | undefined>(undefined);
+  /**
+   * 定型文の画面を開いた時点の会話・指示欄の文字・選択範囲。閉じるまで持つ（Issue #2415）。
+   * 挿入は画面の応答を待った後に呼ばれるので、最新の値をrefでも持つ。
+   */
+  const [templateRange, setTemplateRange] = useState<TemplateRange | undefined>(undefined);
+  const templateRangeRef = useRef(templateRange);
+  templateRangeRef.current = templateRange;
+  const textRef = useRef(text);
+  textRef.current = text;
+  const [lastInsert, setLastInsert] = useState<TemplateInsert | undefined>(undefined);
+  /** 取り消しで戻す選択範囲。描画の後で入力欄へ当てる。 */
+  const pendingRange = useRef<{ start: number; end: number } | undefined>(undefined);
   /** スラッシュコマンドの一覧。会話ごとに1回だけ取り寄せる。 */
   const commands = useRef<McSlashCommand[] | undefined>(undefined);
   /** 古い候補の応答で新しい候補を上書きしないための番号。 */
@@ -139,6 +177,11 @@ export function Composer(props: {
     if (pendingCaret.current !== undefined && inputRef.current !== null) {
       inputRef.current.setSelectionRange(pendingCaret.current, pendingCaret.current);
       pendingCaret.current = undefined;
+    }
+    if (pendingRange.current !== undefined && inputRef.current !== null) {
+      inputRef.current.focus();
+      inputRef.current.setSelectionRange(pendingRange.current.start, pendingRange.current.end);
+      pendingRange.current = undefined;
     }
   });
 
@@ -217,6 +260,61 @@ export function Composer(props: {
     setCompletion(undefined);
     pendingCaret.current = next.caret;
   };
+
+  const openTemplates = (): void => {
+    const input = inputRef.current;
+    const start = input?.selectionStart ?? text.length;
+    setTemplateRange({ sessionKey: session.key, text, start, end: input?.selectionEnd ?? start });
+  };
+
+  // 画面を開いたまま別の会話を選んだら閉じる（前の会話のリポジトリへ保存・挿入しない）
+  useEffect(() => {
+    setTemplateRange((range) =>
+      range === undefined || range.sessionKey === session.key ? range : undefined,
+    );
+  }, [session.key]);
+
+  /** 開いた時点の選択範囲を定型文の本文で置き換える。CLIへは何も送らない。 */
+  const insertTemplate = (
+    template: McPromptTemplate,
+    expectedRevision: number,
+  ): string | undefined => {
+    const range = templateRangeRef.current;
+    const current = textRef.current;
+    if (range === undefined) {
+      return '定型文の画面は閉じられています';
+    }
+    if (range.text !== current) {
+      return '定型文の画面を開いた後に指示欄が変わったため、挿入しませんでした';
+    }
+    const result = editTemplate(template, expectedRevision, {
+      text: current,
+      start: range.start,
+      end: range.end,
+    });
+    if (!result.ok) {
+      return 'この定型文は別の画面で保存し直されました。内容を確かめてから挿入してください';
+    }
+    setTemplateRange(undefined);
+    querySeq.current += 1;
+    setCompletion(undefined);
+    setText(result.text);
+    setLastInsert({ before: current, after: result.text, start: range.start, end: range.end });
+    pendingRange.current = { start: result.cursor, end: result.cursor };
+    return undefined;
+  };
+
+  /** 直前の定型文の挿入を取り消す。挿入後に指示欄を変えていたら何もしない。 */
+  const undoTemplate = (): boolean => {
+    if (lastInsert === undefined || lastInsert.after !== text) {
+      return false;
+    }
+    setText(lastInsert.before);
+    setLastInsert(undefined);
+    pendingRange.current = { start: lastInsert.start, end: lastInsert.end };
+    return true;
+  };
+  const canUndoTemplate = lastInsert !== undefined && lastInsert.after === text;
 
   const insertAtCaret = (insert: string, openCompletion: boolean): void => {
     const input = inputRef.current;
@@ -501,6 +599,13 @@ export function Composer(props: {
     if (e.isComposing) {
       return;
     }
+    // 定型文の挿入は状態経由で入るので、ブラウザの取り消し履歴に載らない。Ctrl+Zで1回の
+    // 編集として戻す（挿入後に変えていれば標準の取り消しに任せる）
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && canUndoTemplate) {
+      e.preventDefault();
+      undoTemplate();
+      return;
+    }
     if (completion !== undefined) {
       const down = e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n');
       const up = e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p');
@@ -558,208 +663,242 @@ export function Composer(props: {
   const listId = `composer-candidates-${session.key}`;
   const active = completion?.items[completion.index];
   return (
-    <form
-      class="composer"
-      onSubmit={(e) => {
-        e.preventDefault();
-        submit();
-      }}
-    >
-      <h3>指示を送る</h3>
-      <div class="composer-field">
-        <textarea
-          ref={inputRef}
-          class="text-input composer-input"
-          rows={3}
-          aria-label="会話へ送る指示"
-          placeholder="会話へ送る指示（Ctrl+Enterで送信、@でファイル、行頭の/でコマンド、Ctrl+Vで画像）"
-          value={text}
-          disabled={sending}
-          aria-autocomplete="list"
-          aria-controls={listId}
-          aria-activedescendant={
-            completion === undefined ? undefined : `${listId}-${String(completion.index)}`
-          }
-          onInput={(e) => {
-            const value = e.currentTarget.value;
-            setText(value);
-            updateCompletion(value, e.currentTarget.selectionStart);
-          }}
-          onKeyDown={onKeyDown}
-          onKeyUp={(e) => {
-            if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
-              updateCompletion(e.currentTarget.value, e.currentTarget.selectionStart);
+    <>
+      <form
+        class="composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <h3>指示を送る</h3>
+        <div class="composer-field">
+          <textarea
+            ref={inputRef}
+            class="text-input composer-input"
+            rows={3}
+            aria-label="会話へ送る指示"
+            placeholder="会話へ送る指示（Ctrl+Enterで送信、@でファイル、行頭の/でコマンド、Ctrl+Vで画像）"
+            value={text}
+            disabled={sending}
+            aria-autocomplete="list"
+            aria-controls={listId}
+            aria-activedescendant={
+              completion === undefined ? undefined : `${listId}-${String(completion.index)}`
             }
-          }}
-          onClick={(e) => updateCompletion(e.currentTarget.value, e.currentTarget.selectionStart)}
-          onPaste={onPaste}
-          onBlur={() => setCompletion(undefined)}
-        />
-        {completion === undefined ? null : (
-          <ul
-            id={listId}
-            class="composer-candidates"
-            role="listbox"
-            aria-label={
-              completion.token.kind === 'file' ? 'ファイルの候補' : 'スラッシュコマンドの候補'
-            }
-          >
-            {completion.items.map((item, i) => (
-              <li
-                key={item.value}
-                id={`${listId}-${String(i)}`}
-                role="option"
-                aria-selected={item === active}
-                class={item === active ? 'composer-candidate selected' : 'composer-candidate'}
-                // クリックで入力欄のフォーカスを外さない（onBlurで候補が閉じる前に選ぶ）
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  accept({ ...completion, index: i });
-                }}
-              >
-                <span>
-                  {completion.token.kind === 'command' ? '/' : '@'}
-                  {item.value}
-                </span>
-                {item.description === '' ? null : <span class="desc">{item.description}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      {attachments.length === 0 ? null : (
-        <div class="composer-attachments" aria-label="添付する画像">
-          {attachments.map((a, i) => {
-            const size = measured.sizes[i];
-            const over = overIds.has(a.id);
-            return (
-              <span
-                key={a.id}
-                class={over ? 'composer-attachment over' : 'composer-attachment'}
-                data-attachment={a.id}
-              >
-                <img src={a.dataUrl} alt="" />
-                {a.name}
-                {size === undefined ? null : (
-                  <span class="muted">
-                    {size.estimated ? '約' : ''}
-                    {formatSize(size.bytes)}
-                  </span>
-                )}
-                {over ? <span class="error">上限超過</span> : null}
-                <button
-                  type="button"
-                  class="btn"
-                  disabled={sending}
-                  aria-label={`${a.name}を外す`}
-                  onClick={() => setAttachments((list) => list.filter((b) => b.id !== a.id))}
-                >
-                  外す
-                </button>
-              </span>
-            );
-          })}
-          <span
-            class={
-              measured.reasons.length > 0
-                ? 'composer-attachment-total error'
-                : 'composer-attachment-total muted'
-            }
-            data-testid="composer-attachment-total"
-          >
-            合計 {formatSize(measured.totalBytes)} / {formatSize(limits.totalBytes)}・
-            {String(attachments.length)} / {String(limits.count)}枚
-          </span>
-        </div>
-      )}
-      {pendingSend === undefined ? null : (
-        <AttachmentRetryPanel
-          pending={pendingSend}
-          plan={retryAttachments(pendingSend, keepIds, revision, limits)}
-          keepIds={keepIds}
-          needsReselect={needsReselect}
-          busy={sending}
-          error={retryError}
-          onToggle={(id, keep) => {
-            setKeepIds((current) => {
-              const next = new Set(current);
-              if (keep) {
-                next.add(id);
-              } else {
-                next.delete(id);
+            onInput={(e) => {
+              const value = e.currentTarget.value;
+              setText(value);
+              updateCompletion(value, e.currentTarget.selectionStart);
+            }}
+            onKeyDown={onKeyDown}
+            onKeyUp={(e) => {
+              if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+                updateCompletion(e.currentTarget.value, e.currentTarget.selectionStart);
               }
-              return next;
-            });
+            }}
+            onClick={(e) => updateCompletion(e.currentTarget.value, e.currentTarget.selectionStart)}
+            onPaste={onPaste}
+            onBlur={() => setCompletion(undefined)}
+          />
+          {completion === undefined ? null : (
+            <ul
+              id={listId}
+              class="composer-candidates"
+              role="listbox"
+              aria-label={
+                completion.token.kind === 'file' ? 'ファイルの候補' : 'スラッシュコマンドの候補'
+              }
+            >
+              {completion.items.map((item, i) => (
+                <li
+                  key={item.value}
+                  id={`${listId}-${String(i)}`}
+                  role="option"
+                  aria-selected={item === active}
+                  class={item === active ? 'composer-candidate selected' : 'composer-candidate'}
+                  // クリックで入力欄のフォーカスを外さない（onBlurで候補が閉じる前に選ぶ）
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    accept({ ...completion, index: i });
+                  }}
+                >
+                  <span>
+                    {completion.token.kind === 'command' ? '/' : '@'}
+                    {item.value}
+                  </span>
+                  {item.description === '' ? null : <span class="desc">{item.description}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        {attachments.length === 0 ? null : (
+          <div class="composer-attachments" aria-label="添付する画像">
+            {attachments.map((a, i) => {
+              const size = measured.sizes[i];
+              const over = overIds.has(a.id);
+              return (
+                <span
+                  key={a.id}
+                  class={over ? 'composer-attachment over' : 'composer-attachment'}
+                  data-attachment={a.id}
+                >
+                  <img src={a.dataUrl} alt="" />
+                  {a.name}
+                  {size === undefined ? null : (
+                    <span class="muted">
+                      {size.estimated ? '約' : ''}
+                      {formatSize(size.bytes)}
+                    </span>
+                  )}
+                  {over ? <span class="error">上限超過</span> : null}
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={sending}
+                    aria-label={`${a.name}を外す`}
+                    onClick={() => setAttachments((list) => list.filter((b) => b.id !== a.id))}
+                  >
+                    外す
+                  </button>
+                </span>
+              );
+            })}
+            <span
+              class={
+                measured.reasons.length > 0
+                  ? 'composer-attachment-total error'
+                  : 'composer-attachment-total muted'
+              }
+              data-testid="composer-attachment-total"
+            >
+              合計 {formatSize(measured.totalBytes)} / {formatSize(limits.totalBytes)}・
+              {String(attachments.length)} / {String(limits.count)}枚
+            </span>
+          </div>
+        )}
+        {pendingSend === undefined ? null : (
+          <AttachmentRetryPanel
+            pending={pendingSend}
+            plan={retryAttachments(pendingSend, keepIds, revision, limits)}
+            keepIds={keepIds}
+            needsReselect={needsReselect}
+            busy={sending}
+            error={retryError}
+            onToggle={(id, keep) => {
+              setKeepIds((current) => {
+                const next = new Set(current);
+                if (keep) {
+                  next.add(id);
+                } else {
+                  next.delete(id);
+                }
+                return next;
+              });
+            }}
+            onRetry={() => {
+              void retry();
+            }}
+            onCancel={closeRetry}
+          />
+        )}
+        <div class="actions">
+          <button
+            type="submit"
+            class="btn primary"
+            disabled={sending || (text.trim() === '' && attachments.length === 0)}
+          >
+            {sending
+              ? '送信中…'
+              : attachments.length > 0
+                ? `送信（画像${String(attachments.length)}枚）`
+                : '送信'}
+          </button>
+          <button type="button" class="btn" disabled={sending} onClick={attach}>
+            添付…
+          </button>
+          <button type="button" class="btn" aria-pressed={queueOpen} onClick={toggleQueue}>
+            送信キュー
+          </button>
+          <button
+            type="button"
+            class="btn"
+            disabled={sending}
+            title="定型文を選んで、入力欄の選択範囲へ挿入する（送信はしない）"
+            onClick={openTemplates}
+          >
+            定型文…
+          </button>
+          {canUndoTemplate ? (
+            <button
+              type="button"
+              class="btn"
+              title="直前の定型文の挿入を取り消す（Ctrl+Z）"
+              onClick={() => {
+                undoTemplate();
+              }}
+            >
+              挿入を取り消す
+            </button>
+          ) : null}
+        </div>
+        {error === undefined ? null : (
+          <p class="error" role="alert">
+            {error}
+          </p>
+        )}
+        {queue === undefined ? null : (
+          <div>
+            <h3>送信キュー</h3>
+            {queueError === undefined ? null : (
+              <p class="error" role="alert">
+                {queueError}
+              </p>
+            )}
+            {queue.length === 0 ? (
+              <p class="notice">送信キューは空です（応答中に送った指示がここに並びます）</p>
+            ) : null}
+            <ul
+              ref={queueRef}
+              class="composer-queue"
+              aria-label="送信キュー（Deleteで取り消す）"
+              tabIndex={-1}
+              onKeyDown={onQueueKeyDown}
+            >
+              {queue.map((item, i) => (
+                // 位置を含めない（先頭が送られて繰り上がっても同じ項目のDOMを残し、フォーカスを保つ）
+                <li key={item.id === '' ? `#${String(i)}` : item.id}>
+                  <button
+                    type="button"
+                    class="choice"
+                    title="押すかDeleteで取り消す"
+                    onClick={() => cancelQueued(i, item)}
+                  >
+                    <span>{String(i + 1)}.</span>
+                    <span>
+                      {item.text}
+                      {item.truncated ? '…' : ''}
+                      {item.attachments > 0 ? `（画像${String(item.attachments)}枚）` : ''}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </form>
+      {templateRange === undefined ? null : (
+        <TemplatesDialog
+          bridge={bridge}
+          repoKey={session.repoKey}
+          onClose={() => {
+            setTemplateRange(undefined);
+            pendingRange.current = { start: templateRange.start, end: templateRange.end };
           }}
-          onRetry={() => {
-            void retry();
-          }}
-          onCancel={closeRetry}
+          onInsert={insertTemplate}
         />
       )}
-      <div class="actions">
-        <button
-          type="submit"
-          class="btn primary"
-          disabled={sending || (text.trim() === '' && attachments.length === 0)}
-        >
-          {sending
-            ? '送信中…'
-            : attachments.length > 0
-              ? `送信（画像${String(attachments.length)}枚）`
-              : '送信'}
-        </button>
-        <button type="button" class="btn" disabled={sending} onClick={attach}>
-          添付…
-        </button>
-        <button type="button" class="btn" aria-pressed={queueOpen} onClick={toggleQueue}>
-          送信キュー
-        </button>
-      </div>
-      {error === undefined ? null : (
-        <p class="error" role="alert">
-          {error}
-        </p>
-      )}
-      {queue === undefined ? null : (
-        <div>
-          <h3>送信キュー</h3>
-          {queueError === undefined ? null : (
-            <p class="error" role="alert">
-              {queueError}
-            </p>
-          )}
-          {queue.length === 0 ? (
-            <p class="notice">送信キューは空です（応答中に送った指示がここに並びます）</p>
-          ) : null}
-          <ul
-            ref={queueRef}
-            class="composer-queue"
-            aria-label="送信キュー（Deleteで取り消す）"
-            tabIndex={-1}
-            onKeyDown={onQueueKeyDown}
-          >
-            {queue.map((item, i) => (
-              // 位置を含めない（先頭が送られて繰り上がっても同じ項目のDOMを残し、フォーカスを保つ）
-              <li key={item.id === '' ? `#${String(i)}` : item.id}>
-                <button
-                  type="button"
-                  class="choice"
-                  title="押すかDeleteで取り消す"
-                  onClick={() => cancelQueued(i, item)}
-                >
-                  <span>{String(i + 1)}.</span>
-                  <span>
-                    {item.text}
-                    {item.truncated ? '…' : ''}
-                    {item.attachments > 0 ? `（画像${String(item.attachments)}枚）` : ''}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </form>
+    </>
   );
 }

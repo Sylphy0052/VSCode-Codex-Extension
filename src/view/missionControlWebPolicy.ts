@@ -24,6 +24,7 @@ const TYPE_POLICY = {
   workUnits: 'allow',
   workCalendar: 'allow',
   todos: 'allow',
+  templates: 'allow',
   documentLinks: 'allow',
   artifacts: 'allow',
   providerHealth: 'allow',
@@ -42,6 +43,7 @@ const TYPE_POLICY = {
   issueStart: 'allow',
   todoSave: 'allow',
   todoDone: 'allow',
+  templateSave: 'allow',
   saveFilter: 'allow',
   deleteFilter: 'allow',
   setPref: 'allow',
@@ -69,6 +71,7 @@ const TYPE_POLICY = {
   copyRef: 'deny',
   // 削除
   todoDelete: 'deny',
+  templateDelete: 'deny',
   // Gitの変更（P2で決め直す）
   gitChange: 'deny',
 } as const satisfies Record<McWebviewMessage['type'], Verdict>;

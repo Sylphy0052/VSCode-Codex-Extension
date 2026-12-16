@@ -46,6 +46,8 @@ import type {
   McUsageHistory,
   McTodo,
   McTodoInput,
+  McPromptTemplate,
+  McPromptTemplateInput,
   McWorkCalendar,
   McUnitCost,
   McWorkUnit,
@@ -101,6 +103,10 @@ export interface ReplyResult {
   unitCost?: McUnitCost | undefined;
   calendar?: McWorkCalendar | undefined;
   todos?: McTodo[] | undefined;
+  /** 定型文の応答（Issue #2415）。 */
+  templates?: McPromptTemplate[] | undefined;
+  templateConflict?: McPromptTemplate | null | undefined;
+  templateRepo?: string | null | undefined;
   issues?: McIssueListing | undefined;
   message?: string | undefined;
   attachments?: McAttachment[] | undefined;
@@ -156,6 +162,16 @@ export interface Bridge {
   todoSave(todo: McTodoInput): Promise<ReplyResult>;
   todoDone(id: string, done: boolean): Promise<ReplyResult>;
   todoDelete(id: string): Promise<ReplyResult>;
+  /**
+   * 定型文（Issue #2415）。`repoKey`は選んだ会話のもので、プロジェクト用の範囲を決める。
+   * 応答の`templates`は個人用と、そのrepoKeyのプロジェクト用。
+   */
+  templates(repoKey: string | undefined): Promise<ReplyResult>;
+  templateSave(repoKey: string | undefined, template: McPromptTemplateInput): Promise<ReplyResult>;
+  templateDelete(
+    repoKey: string | undefined,
+    template: Pick<McPromptTemplate, 'id' | 'scope' | 'revision'>,
+  ): Promise<ReplyResult>;
   /** レビュー待ちの1ファイルをdiffエディタで開かせる（Issue #2138の1）。 */
   openDiff(target: McTarget, path: string): Promise<ReplyResult>;
   documentLinks(
@@ -351,6 +367,9 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           unitCost: message.unitCost,
           calendar: message.calendar,
           todos: message.todos,
+          templates: message.templates,
+          templateConflict: message.templateConflict,
+          templateRepo: message.templateRepo,
           issues: message.issues,
           message: message.message,
           attachments: message.attachments,
@@ -456,6 +475,10 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     todoSave: (todo) => call({ type: 'todoSave', todo }),
     todoDone: (id, done) => call({ type: 'todoDone', id, done }),
     todoDelete: (id) => call({ type: 'todoDelete', id }),
+    templates: (repoKey) => call({ type: 'templates', repoKey }),
+    templateSave: (repoKey, template) => call({ type: 'templateSave', repoKey, template }),
+    templateDelete: (repoKey, { id, scope, revision }) =>
+      call({ type: 'templateDelete', repoKey, id, scope, revision }),
     openDiff: (to, file) => call({ type: 'openDiff', ...targetOnly(to), path: file }),
     documentLinks: (conversationKey, expectedRevision, request) =>
       call({ type: 'documentLinks', conversationKey, expectedRevision, request }),
