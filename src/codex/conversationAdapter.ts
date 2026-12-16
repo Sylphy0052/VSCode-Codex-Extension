@@ -12,7 +12,12 @@ import { beginConversationReport } from '../htmlReport';
 import { normalizeItem } from '../appserver/chatState';
 import { ChatSession } from '../appserver/chatSession';
 import { validPromptAnswer, promptAnswerBlockedReason } from '../view/pendingItem';
-import { describePrompt } from '../appserver/prompts';
+import {
+  buildAsyncAnswerText,
+  describeAsyncQuestion,
+  describePrompt,
+  type PendingPrompt,
+} from '../appserver/prompts';
 import {
   DUPLICATE_REQUEST,
   type AppServerConnectionPort,
@@ -167,7 +172,9 @@ class CodexConversationAdapter implements ConversationAdapter {
   private wakeStart: ((id?: string) => void) | undefined;
   private readonly approvals = new Map<
     string,
-    { kind: 'codexPrompt' | 'toolApproval'; id: ServerRequest['id'] }
+    | { kind: 'codexPrompt' | 'toolApproval'; id: ServerRequest['id'] }
+    // 非同期の質問（Issue #2538）。サーバー要求が無いので、答えは利用者入力で送る。
+    | { kind: 'asyncPrompt'; prompt: PendingPrompt }
   >();
   private readonly seenItems = new Set<string>();
   private readonly seen = new Set<ServerRequest['id']>();
@@ -416,6 +423,8 @@ class CodexConversationAdapter implements ConversationAdapter {
           if (config.model) this.model = config.model;
           current.applyNotification('turn/started', started);
           this.transcript.start(request.payload.text);
+          // 新しい指示（非同期の質問への答えを含む）を送ったら、残っていた質問は外す
+          this.dropAsyncPrompts();
           if (!this.subscriptionId) return fail(cancelled);
           this.emit = emit;
           this.revision = success.revision;
@@ -435,6 +444,19 @@ class CodexConversationAdapter implements ConversationAdapter {
         case 'answerPrompt': {
           const { pendingRequestId, submission } = request.payload;
           const question = this.approvals.get(pendingRequestId);
+          if (question?.kind === 'asyncPrompt') {
+            if (!validPromptAnswer(question.prompt, submission)) return fail(stale);
+            if (submission.action === 'submit') {
+              // ターンの外の答えは、画面側が普通の送信（send）に変えて送る
+              if (!turnId) return fail(stale);
+              await current.steer(buildAsyncAnswerText(question.prompt, submission));
+              if (this.session !== current) return fail(cancelled);
+            }
+            this.approvals.delete(pendingRequestId);
+            this.emit = emit;
+            this.revision = success.revision;
+            return { ...success, feature: 'answerPrompt', data: null };
+          }
           if (question?.kind !== 'codexPrompt' || !turnId) return fail(stale);
           const { id } = question;
           const prompt = current.getState().prompts.find((p) => p.requestId === id);
@@ -510,8 +532,8 @@ class CodexConversationAdapter implements ConversationAdapter {
       }
       // 中断待ちの間も、別画面で解決した要求には取消応答を返さない。
       session.applyNotification(method, params);
-      for (const [key, { id }] of this.approvals) {
-        if (id !== params.requestId) continue;
+      for (const [key, approval] of this.approvals) {
+        if (approval.kind === 'asyncPrompt' || approval.id !== params.requestId) continue;
         this.approvals.delete(key);
         const resolved = () => this.publish({ kind: 'resolved', pendingRequestId: key });
         if (this.pending) this.deferred.push(resolved);
@@ -555,8 +577,9 @@ class CodexConversationAdapter implements ConversationAdapter {
       return;
     }
     if (method === 'item/started' || method === 'item/updated' || method === 'item/completed') {
-      if (!this.report) return;
       const item = normalizeItem(params.item, method === 'item/completed');
+      if (method === 'item/completed') this.publishAsyncQuestion(turnId, item, params.item);
+      if (!this.report) return;
       if (item?.kind === 'agentMessage') {
         this.report.setMessage(item);
       }
@@ -667,8 +690,37 @@ class CodexConversationAdapter implements ConversationAdapter {
     return response;
   }
 
+  /**
+   * 非同期の質問（Issue #2538）を問い合わせとして画面へ出す。
+   *
+   * サーバー要求ではなく`item/completed`の`agentMessage`（`delivery: "async"`）で届く。
+   * ターンが終わっても答えを待つので、`clearApprovals`では外さない。
+   */
+  private publishAsyncQuestion(
+    turnId: string,
+    item: ReturnType<typeof normalizeItem>,
+    raw: unknown,
+  ): void {
+    if (item?.kind !== 'agentMessage' || item.codexMessageKind !== 'asyncQuestion') return;
+    const prompt = describeAsyncQuestion(
+      item.id,
+      (raw as { questions?: unknown } | null)?.questions,
+    );
+    if (!prompt) return;
+    const key = randomUUID();
+    this.approvals.set(key, { kind: 'asyncPrompt', prompt });
+    this.publish({ kind: 'question', turnId, prompt: { ...prompt, requestId: key } });
+  }
+
+  private dropAsyncPrompts(): void {
+    for (const [key, approval] of this.approvals)
+      if (approval.kind === 'asyncPrompt') this.approvals.delete(key);
+  }
+
+  /** ターンに結び付いた要求だけを外す。非同期の質問は答えるまで残す。 */
   private clearApprovals(): void {
-    this.approvals.clear();
+    for (const [key, approval] of this.approvals)
+      if (approval.kind !== 'asyncPrompt') this.approvals.delete(key);
     this.session?.releasePendingApprovals();
   }
 
