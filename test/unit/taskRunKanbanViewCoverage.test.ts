@@ -53,6 +53,7 @@ function card(taskId: string, overrides: Partial<TaskRunKanbanCard> = {}): TaskR
     failure: undefined,
     pauseReason: undefined,
     attempts: 1,
+    failedAttempts: [],
     canStop: true,
     canRetry: false,
     canReveal: true,

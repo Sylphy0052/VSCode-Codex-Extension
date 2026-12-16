@@ -194,6 +194,13 @@ export interface Bridge {
   runCommand(command: string, target?: McTarget): Promise<ReplyResult>;
   /** runのタスク1件への操作（Issue #2162）。 */
   runTaskOp(op: McRunTaskOp, runId: string, taskId: string): Promise<ReplyResult>;
+  /** 失敗した実行回の会話を開く（Issue #2413）。 */
+  runTaskOpenFailure(
+    runId: string,
+    taskId: string,
+    stage: string,
+    attempt: number,
+  ): Promise<ReplyResult>;
   /** MCの設定を1つ変える（Issue #2162）。 */
   setPref(key: McPrefKey, value: boolean | number): Promise<ReplyResult>;
   /** 絞り込みに名前を付けて保存する（Issue #2162）。 */
@@ -461,6 +468,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           : { type: 'runCommand', command, ...targetOnly(to) },
       ),
     runTaskOp: (op, runId, taskId) => call({ type: 'runTaskOp', op, runId, taskId }),
+    runTaskOpenFailure: (runId, taskId, stage, attempt) =>
+      call({ type: 'runTaskOpenFailure', runId, taskId, stage, attempt }),
     setPref: (key, value) => call({ type: 'setPref', key, value }),
     saveFilter: (name, filter) => call({ type: 'saveFilter', name, filter }),
     deleteFilter: (name) => call({ type: 'deleteFilter', name }),

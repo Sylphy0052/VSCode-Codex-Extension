@@ -160,7 +160,7 @@ export function reconcileTaskRunOnReload(
       next = markStagePaused(next, task.taskId, now);
     } else if (status === 'running') {
       const cause = retriable && stage !== 'mergeCleanup' ? 'reloadRetry' : 'reload';
-      next = haltStage(next, task.taskId, 'stopped', RELOAD_HALT_REASON, now, cause);
+      next = haltStage(next, task.taskId, 'stopped', RELOAD_HALT_REASON, now, { cause });
     }
   }
   return finishTaskRunIfDone(escalateJudgingGatesOnReload(next, now), now);
@@ -225,7 +225,7 @@ export function restartStageAfterReload(run: TaskRun, taskId: string, now: Date)
     'stopped',
     RELOAD_HALT_REASON,
     now,
-    'reload',
+    { cause: 'reload' },
   );
   return setReloadAttempts(
     resetStageForRetry(halted, taskId, now),
@@ -244,7 +244,9 @@ function haltAtReloadLimit(run: TaskRun, taskId: string, now: Date): TaskRun {
   const stage = task === undefined ? undefined : currentStage(task);
   const attempts = task === undefined || stage === undefined ? 0 : reloadAttemptsOf(task, stage);
   const reopened = resetStageForRetry(clearStagePause(run, taskId, now), taskId, now);
-  const halted = haltStage(reopened, taskId, 'stopped', RELOAD_LIMIT_REASON, now, 'reload');
+  const halted = haltStage(reopened, taskId, 'stopped', RELOAD_LIMIT_REASON, now, {
+    cause: 'reload',
+  });
   return setReloadAttempts(halted, taskId, attempts, now);
 }
 

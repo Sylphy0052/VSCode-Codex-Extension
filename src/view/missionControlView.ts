@@ -41,6 +41,7 @@ import {
   parseRunOp,
   parseRunParallel,
   parseRunTaskOp,
+  parseRunTaskOpenFailure,
   pickFolder as pickRunFolder,
   type McRunsPort,
 } from './missionControlRuns';
@@ -507,6 +508,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'issueList':
       case 'issueStart':
       case 'runTaskOp':
+      case 'runTaskOpenFailure':
         this.handleRuns(m);
         return;
       case 'setPref':
@@ -882,6 +884,18 @@ export class MissionControlViewManager implements vscode.Disposable {
             return { ok: false, error: 'タスクの操作はこの画面では使えません' };
           }
           return done(await port.taskOp(request.op, request.runId, request.taskId));
+        }
+        case 'runTaskOpenFailure': {
+          const request = parseRunTaskOpenFailure(message);
+          if (typeof request === 'string') {
+            return { ok: false, error: request };
+          }
+          if (port.openFailure === undefined) {
+            return { ok: false, error: '失敗した会話を開く操作はこの画面では使えません' };
+          }
+          return done(
+            await port.openFailure(request.runId, request.taskId, request.stage, request.attempt),
+          );
         }
         case 'issueList': {
           const folder = pickRunFolder(message.folder, folders);

@@ -58,6 +58,9 @@ const TYPE_POLICY = {
   pickFolder: 'deny',
   pickAttachments: 'deny',
   openDiff: 'deny',
+  // 閉じた会話を開き直すと拡張ホストでCLIのプロセスを起動する（指示は送らず、再実行もしない）ため、
+  // 遠隔の画面からは受けない（Issue #2413）
+  runTaskOpenFailure: 'deny',
   handoffOpen: 'deny',
   copyRef: 'deny',
   // 削除

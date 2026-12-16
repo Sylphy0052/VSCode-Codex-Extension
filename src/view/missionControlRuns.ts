@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import { describeStalled, type TaskRunAssessment } from '../orchestrator/taskRunScheduler';
+import { TASK_STAGES, type TaskStage } from '../orchestrator/taskRunState';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type {
   McIssueListing,
@@ -40,6 +41,16 @@ export interface McRunsPort {
    * `TaskRunController.retryStage` / `stopStage`を呼ぶ。失敗・取りやめなら理由の文。
    */
   taskOp?(op: McRunTaskOp, runId: string, taskId: string): Promise<string | undefined>;
+  /**
+   * 失敗した実行回の会話を開く（Issue #2413）。開くだけで再実行しない。開けなければ理由の文で、
+   * 別の実行回へは読み替えない。
+   */
+  openFailure?(
+    runId: string,
+    taskId: string,
+    stage: TaskStage,
+    attempt: number,
+  ): Promise<string | undefined>;
   setMaxParallel(runId: string, maxParallel: number): Promise<string | undefined>;
   /** 新しいrunを始める（`agent.taskRun.start`と同じQuickPickを出す）。 */
   start(): Promise<string | undefined>;
@@ -125,6 +136,19 @@ function toTasks(run: TaskRunKanbanRun): McRunTask[] {
       pullRequestNumber: card.pullRequest?.number,
       canStop: card.canStop,
       canRetry: card.canRetry,
+      ...(card.failedAttempts.length === 0
+        ? {}
+        : {
+            failures: card.failedAttempts.map((f) => ({
+              stage: f.stage,
+              stageLabel: f.stageLabel,
+              attempt: f.attempt,
+              reason: f.reason,
+              at: f.at,
+              callId: f.callId,
+              canOpen: f.hasSession,
+            })),
+          }),
     })),
   );
 }
@@ -242,6 +266,43 @@ export function parseRunTaskOp(
     return 'タスクが正しくありません';
   }
   return { op: op as McRunTaskOp, runId, taskId };
+}
+
+/** 1つの工程で数えうる実行回の上限。webviewから届いた番号の検証にだけ使う。 */
+const MAX_ATTEMPT_NUMBER = 10_000;
+
+/** `runTaskOpenFailure`の検証（Issue #2413）。合わなければ理由の文。 */
+export function parseRunTaskOpenFailure(
+  message: Record<string, unknown>,
+): { runId: string; taskId: string; stage: TaskStage; attempt: number } | string {
+  const own = (key: string): unknown =>
+    Object.prototype.hasOwnProperty.call(message, key) ? message[key] : undefined;
+  const runId = own('runId');
+  const taskId = own('taskId');
+  const stage = own('stage');
+  const attempt = own('attempt');
+  if (!isRunIdShape(runId)) {
+    return 'runが正しくありません';
+  }
+  if (
+    typeof taskId !== 'string' ||
+    !TASK_ID_SHAPE.test(taskId) ||
+    RESERVED_OBJECT_KEYS.has(taskId)
+  ) {
+    return 'タスクが正しくありません';
+  }
+  if (typeof stage !== 'string' || !(TASK_STAGES as readonly string[]).includes(stage)) {
+    return '工程が正しくありません';
+  }
+  if (
+    typeof attempt !== 'number' ||
+    !Number.isSafeInteger(attempt) ||
+    attempt < 1 ||
+    attempt > MAX_ATTEMPT_NUMBER
+  ) {
+    return '実行回が正しくありません';
+  }
+  return { runId, taskId, stage: stage as TaskStage, attempt };
 }
 
 /** `runParallel`の検証。範囲（1〜上限）は`TaskRunController.setMaxParallel`も確かめる。 */
