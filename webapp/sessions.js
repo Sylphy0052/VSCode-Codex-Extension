@@ -115,7 +115,11 @@ async function readWindow(directory, name, now, storage) {
 
 export async function sessions(storage = defaultStorage) {
   const directory = join(storage, 'session-hub', 'sessions');
-  const files = await readdir(directory, { withFileTypes: true });
+  // 初回の共有ファイルがまだない場合も、外部連携を含む一覧を表示できるようにする。
+  const files = await readdir(directory, { withFileTypes: true }).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
   const now = Date.now();
   const rows = [];
   let windows = 0;
