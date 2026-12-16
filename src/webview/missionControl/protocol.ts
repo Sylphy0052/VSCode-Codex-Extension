@@ -17,7 +17,7 @@ import type {
   ConversationState,
 } from '../../provider/conversation';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
-import type { ConversationIdentity } from '../../provider/identity';
+import type { ConversationIdentity } from '../../provider/conversationIdentity';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 
 export interface McProviderHealth {
