@@ -363,7 +363,7 @@ Codexだけを使う場合も同様で、Claude Code側の導線（履歴ビュ�
 
 ### Mission ControlのWebUI
 
-信頼済みのワークスペースで拡張が起動すると、ブラウザーで会話一覧を開く。同じ環境で複数のウィンドウを開いても最初の1つだけがWebUIを起動する。自動起動は設定の`agent.missionControl.webAutoStart`で停止できる。[操作方法と外部連携の設定](webapp/README.md)を参照。
+信頼済みのワークスペースで拡張が起動すると、ブラウザーに8桁の確認番号を表示する。VS Codeに番号を入力すると会話一覧が開く。同じ環境で複数のウィンドウを開いても最初の1つだけがWebUIを起動する。自動起動は設定の`agent.missionControl.webAutoStart`で停止できる。[操作方法と外部連携の設定](webapp/README.md)を参照。
 
 ### Forge Hub
 

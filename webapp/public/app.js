@@ -23,16 +23,12 @@ function element(tag, text, className) {
   return el;
 }
 
-const fragment = location.hash.slice(1);
-if (/^[a-f0-9]{64}$/.test(fragment)) {
-  history.replaceState(null, '', location.pathname);
-  sessionStorage.setItem('mc-ticket', fragment);
-}
-const ticket = sessionStorage.getItem('mc-ticket');
+const linked = location.hostname.endsWith('.localhost');
+const session = linked && /^([a-f0-9]{32}):([a-f0-9]{64})$/.exec(sessionStorage.getItem('mc-tab'));
 const encode = (value) => new TextEncoder().encode(value);
 const signingKey =
-  ticket &&
-  crypto.subtle.importKey('raw', encode(ticket), { name: 'HMAC', hash: 'SHA-256' }, false, [
+  session &&
+  crypto.subtle.importKey('raw', encode(session[2]), { name: 'HMAC', hash: 'SHA-256' }, false, [
     'sign',
   ]);
 let tag;
@@ -50,6 +46,7 @@ async function owner() {
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const response = await fetch('/health?nonce=' + nonce, {
     redirect: 'error',
+    headers: { 'X-Mission-Client': session[1] },
     signal: AbortSignal.timeout(3000),
   });
   const id = response.headers.get('X-Mission-Instance');
@@ -63,6 +60,7 @@ async function apiRequest(path, payload, retry = true) {
     const body = payload ? JSON.stringify(payload) : undefined;
     if (body) headers['Content-Type'] = 'application/json';
     if (signingKey) {
+      headers['X-Mission-Client'] = session[1];
       if (!instance || payload) instance = await owner();
       if (!instance) return { error: '拡張の地球儀ボタンからWebUIを開き直してください。' };
       const nonce = Date.now() + '.' + crypto.randomUUID();
@@ -637,6 +635,7 @@ $('compose').onsubmit = (event) => {
   if (text.trim()) run('send', { text });
 };
 document.onkeydown = (event) => {
+  if (linked && !session) return;
   if ($('confirm').open) return;
   if (
     event.target === $('message') &&
@@ -676,5 +675,64 @@ function schedule() {
     timer = setInterval(() => refresh(), 5000);
   }
 }
-document.addEventListener('visibilitychange', schedule);
-schedule();
+function pair() {
+  $('pairing').hidden = false;
+  $('connection').textContent = '確認待ち';
+  $('reload').hidden = true;
+  $('reissue').onclick = () => location.reload();
+  let token;
+  let waiting = false;
+  const status = $('pairStatus');
+  function stop(message) {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', poll);
+    $('pairCode').hidden = true;
+    status.textContent = message;
+    $('reissue').hidden = false;
+  }
+  async function poll() {
+    if (waiting || document.hidden) return;
+    waiting = true;
+    try {
+      const headers = { 'X-Mission-Control': '1' };
+      if (token) headers['X-Mission-Pair'] = token;
+      const response = await fetch('/api/pair', {
+        method: 'POST',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.status === 410) return stop('確認番号の有効期限が切れました。');
+      if (response.status === 429)
+        return stop('確認待ちのタブが多すぎます。2分後にお試しください。');
+      if (response.status === 202) return;
+      if (!response.ok) throw new Error('Pairing failed');
+      const data = await response.json();
+      if (!token && /^\d{8}$/.test(data.code) && /^[a-f0-9]{64}$/.test(data.token)) {
+        token = data.token;
+        $('pairCode').textContent = data.code.slice(0, 4) + ' ' + data.code.slice(4);
+        status.textContent = '有効期限は発行から2分です。';
+        return;
+      }
+      if (!token || !/^[a-f0-9]{32}$/.test(data.client) || !/^[a-f0-9]{64}$/.test(data.secret))
+        throw new Error('Invalid pairing response');
+      clearInterval(timer);
+      sessionStorage.setItem('mc-tab', data.client + ':' + data.secret);
+      location.reload();
+    } catch {
+      stop('接続できません。VS CodeでWebUIの起動を確認してください。');
+    } finally {
+      waiting = false;
+    }
+  }
+  document.addEventListener('visibilitychange', poll);
+  timer = setInterval(poll, 2000);
+  poll();
+}
+
+if (linked && !session) pair();
+else {
+  document.querySelector('main').hidden = false;
+  document.addEventListener('visibilitychange', schedule);
+  schedule();
+}

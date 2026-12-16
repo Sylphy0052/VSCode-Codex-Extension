@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { lutimesSync } from 'node:fs';
 import { lstat, mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -35,7 +35,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       return;
     }
     if ((await response.json()) === proof(candidate, 'owner:' + instance + ':' + nonce))
-      return candidate;
+      return { candidate, instance };
   }
 
   function stop() {
@@ -70,7 +70,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     if (key) {
       try {
         const verified = await existing();
-        if (verified) return (key = verified);
+        if (verified) return (key = verified.candidate);
       } catch {
         // 終了した所有者に代わり、このウィンドウも排他listenを試す。
       }
@@ -92,7 +92,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
         try {
           const verified = await existing();
           if (verified) {
-            key = verified;
+            key = verified.candidate;
             return key;
           }
         } catch {
@@ -143,10 +143,29 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     if (
       !disposed &&
       !(await Promise.resolve()
-        .then(() => openBrowser(webAddress(port, value).origin + '/#' + value))
+        .then(() => openBrowser(webAddress(port, value).href))
         .catch(() => false))
     )
       warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');
+  }
+
+  // 番号を入力したウィンドウが配信担当とは限らない。担当を照合してから署名して渡す。
+  async function confirm(code) {
+    if (disposed || !/^\d{8}$/.test(code)) return false;
+    const owner = await existing();
+    if (disposed || !owner || owner.candidate !== key) return false;
+    const path = '/pair/confirm';
+    const nonce = Date.now() + '.' + randomUUID();
+    const content = [owner.instance, nonce, 'POST', path, code].join('\n');
+    const response = await fetch(origin + path, {
+      method: 'POST',
+      headers: { Authorization: 'MC ' + nonce + '.' + proof(key, content) },
+      body: code,
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+    await response.body?.cancel();
+    return response.status === 204;
   }
 
   function ensure(manual) {
@@ -174,6 +193,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
 
   return {
     ready: ensure(manual),
+    confirm,
     show: () => ensure(true),
     dispose() {
       disposed = true;

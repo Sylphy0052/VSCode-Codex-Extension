@@ -30,7 +30,24 @@
         </button>
       </div>
     </header>
-    <main>
+    <section id="pairing" hidden aria-labelledby="pairTitle">
+      <div class="pairHeading">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="4" y="10" width="16" height="12" rx="3" />
+          <path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2" />
+        </svg>
+        <h1 id="pairTitle">VS Codeに接続</h1>
+      </div>
+      <p>VS Codeに戻り、次の確認番号を入力してください。</p>
+      <output id="pairCode" aria-label="確認番号"></output>
+      <p id="pairStatus" role="status">確認番号を発行しています…</p>
+      <button id="reissue" class="primary" hidden>番号を再発行</button>
+      <div class="pairHelp">
+        <h2>入力欄を閉じたときは</h2>
+        <p>VS Codeのコマンドパレットで「WebUIの確認番号を入力」を選びます。</p>
+      </div>
+    </section>
+    <main hidden>
       <div class="heading">
         <h1>会話一覧</h1>
         <span id="windows"></span><span class="spacer"></span>
