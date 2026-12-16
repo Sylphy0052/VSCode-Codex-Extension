@@ -597,11 +597,6 @@
         "icon": "$(globe)"
       },
       {
-        "command": "agent.missionControl.pairWeb",
-        "title": "WebUIの確認番号を入力",
-        "category": "Agent"
-      },
-      {
         "command": "agent.missionControl.close",
         "title": "Mission Controlを閉じる",
         "category": "Agent"

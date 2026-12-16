@@ -24,13 +24,29 @@ function element(tag, text, className) {
 }
 
 const linked = location.hostname.endsWith('.localhost');
-const session = linked && /^([a-f0-9]{32}):([a-f0-9]{64})$/.exec(sessionStorage.getItem('mc-tab'));
 const encode = (value) => new TextEncoder().encode(value);
-const signingKey =
-  session &&
-  crypto.subtle.importKey('raw', encode(session[2]), { name: 'HMAC', hash: 'SHA-256' }, false, [
-    'sign',
-  ]);
+let session;
+async function connect() {
+  const response = await fetch('/api/connect', {
+    method: 'POST',
+    headers: { 'X-Mission-Control': '1' },
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error('Connection failed');
+  const { client, secret } = await response.json();
+  if (!/^[a-f0-9]{32}$/.test(client) || !/^[a-f0-9]{64}$/.test(secret))
+    throw new Error('Invalid connection response');
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  return { client, key };
+}
+
 let tag;
 let selected;
 const drafts = new Map();
@@ -39,14 +55,14 @@ let visible = [];
 
 let instance;
 async function sign(text) {
-  const bytes = await crypto.subtle.sign('HMAC', await signingKey, encode(text));
+  const bytes = await crypto.subtle.sign('HMAC', session.key, encode(text));
   return Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, '0')).join('');
 }
 async function owner() {
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const response = await fetch('/health?nonce=' + nonce, {
     redirect: 'error',
-    headers: { 'X-Mission-Client': session[1] },
+    headers: { 'X-Mission-Client': session.client },
     signal: AbortSignal.timeout(3000),
   });
   const id = response.headers.get('X-Mission-Instance');
@@ -59,8 +75,9 @@ async function apiRequest(path, payload, retry = true) {
     const method = payload ? 'POST' : 'GET';
     const body = payload ? JSON.stringify(payload) : undefined;
     if (body) headers['Content-Type'] = 'application/json';
-    if (signingKey) {
-      headers['X-Mission-Client'] = session[1];
+    if (linked) {
+      session ??= await connect();
+      headers['X-Mission-Client'] = session.client;
       if (!instance || payload) instance = await owner();
       if (!instance) return { error: '拡張の地球儀ボタンからWebUIを開き直してください。' };
       const nonce = Date.now() + '.' + crypto.randomUUID();
@@ -76,7 +93,7 @@ async function apiRequest(path, payload, retry = true) {
       signal: AbortSignal.timeout(payload ? 125000 : 12000),
     });
     if (response.status === 304) return null;
-    if (response.status === 401 && signingKey && retry && !payload) {
+    if (response.status === 401 && linked && retry && !payload) {
       instance = undefined;
       return apiRequest(path, undefined, false);
     }
@@ -635,7 +652,6 @@ $('compose').onsubmit = (event) => {
   if (text.trim()) run('send', { text });
 };
 document.onkeydown = (event) => {
-  if (linked && !session) return;
   if ($('confirm').open) return;
   if (
     event.target === $('message') &&
@@ -675,87 +691,5 @@ function schedule() {
     timer = setInterval(() => refresh(), 5000);
   }
 }
-function pair() {
-  $('pairing').hidden = false;
-  $('connection').textContent = '確認待ち';
-  $('reload').hidden = true;
-  $('reissue').onclick = () => {
-    sessionStorage.removeItem('mc-pair');
-    location.reload();
-  };
-  const saved = /^([a-f0-9]{64}):(\d{8})$/.exec(sessionStorage.getItem('mc-pair'));
-  let token = saved?.[1];
-  let disconnected;
-  function display(code) {
-    $('pairCode').textContent = code.slice(0, 4) + ' ' + code.slice(4);
-    status.textContent = '有効期限は発行から2分です。';
-  }
-  let waiting = false;
-  const status = $('pairStatus');
-  if (saved) display(saved[2]);
-  function stop(message) {
-    clearInterval(timer);
-    document.removeEventListener('visibilitychange', poll);
-    $('pairCode').hidden = true;
-    status.textContent = message;
-    $('reissue').hidden = false;
-  }
-  async function poll() {
-    if (waiting || document.hidden) return;
-    waiting = true;
-    try {
-      const headers = { 'X-Mission-Control': '1' };
-      if (token) headers['X-Mission-Pair'] = token;
-      const response = await fetch('/api/pair', {
-        method: 'POST',
-        headers,
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000),
-      });
-      if (response.status === 410) {
-        sessionStorage.removeItem('mc-pair');
-        return stop('確認番号の有効期限が切れました。');
-      }
-      if (response.status === 429)
-        return stop('確認待ちのタブが多すぎます。2分後にお試しください。');
-      if (response.status === 202) {
-        disconnected = undefined;
-        status.textContent = '有効期限は発行から2分です。';
-        return;
-      }
-      if (!response.ok) throw new Error('Pairing failed');
-      const data = await response.json();
-      if (!token && /^\d{8}$/.test(data.code) && /^[a-f0-9]{64}$/.test(data.token)) {
-        token = data.token;
-        sessionStorage.setItem('mc-pair', token + ':' + data.code);
-        display(data.code);
-        return;
-      }
-      if (!token || !/^[a-f0-9]{32}$/.test(data.client) || !/^[a-f0-9]{64}$/.test(data.secret))
-        throw new Error('Invalid pairing response');
-      clearInterval(timer);
-      sessionStorage.setItem('mc-tab', data.client + ':' + data.secret);
-      sessionStorage.removeItem('mc-pair');
-      location.reload();
-    } catch {
-      disconnected ??= Date.now();
-      if (Date.now() - disconnected < 20000) {
-        status.textContent = 'VS Codeに再接続しています…';
-        return;
-      }
-      stop('接続できません。VS CodeでWebUIの起動を確認してください。');
-    } finally {
-      waiting = false;
-    }
-  }
-  document.addEventListener('visibilitychange', poll);
-  timer = setInterval(poll, 2000);
-  poll();
-}
-
-if (linked && !session) pair();
-else {
-  document.querySelector('main').hidden = false;
-  document.addEventListener('visibilitychange', schedule);
-  schedule();
-}
+document.addEventListener('visibilitychange', schedule);
+schedule();

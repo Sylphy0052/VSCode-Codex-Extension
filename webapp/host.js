@@ -103,7 +103,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       return;
     }
     if ((await response.json()) === proof(candidate, 'owner:' + instance + ':' + nonce))
-      return { candidate, instance };
+      return candidate;
   }
 
   function stop() {
@@ -137,7 +137,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
     if (key) {
       try {
         const verified = await existing();
-        if (verified) return registerMember(verified.candidate);
+        if (verified) return registerMember(verified);
       } catch {
         // 終了した所有者に代わり、このウィンドウも排他listenを試す。
       }
@@ -158,7 +158,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
         if (disposed) return;
         try {
           const verified = await existing();
-          if (verified) return registerMember(verified.candidate);
+          if (verified) return registerMember(verified);
         } catch {
           // 所有者の終了や起動途中なら、次の照合まで待つ。
         }
@@ -216,25 +216,6 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');
   }
 
-  // 番号を入力したウィンドウが配信担当とは限らない。担当を照合してから署名して渡す。
-  async function confirm(code) {
-    if (disposed || !/^\d{8}$/.test(code)) return false;
-    const owner = await existing();
-    if (disposed || !owner || owner.candidate !== key) return false;
-    const path = '/pair/confirm';
-    const nonce = Date.now() + '.' + randomUUID();
-    const content = [owner.instance, nonce, 'POST', path, code].join('\n');
-    const response = await fetch(origin + path, {
-      method: 'POST',
-      headers: { Authorization: 'MC ' + nonce + '.' + proof(key, content) },
-      body: code,
-      redirect: 'error',
-      signal: AbortSignal.timeout(3000),
-    });
-    await response.body?.cancel();
-    return response.status === 204;
-  }
-
   function ensure(manual) {
     showRequested ||= manual;
     if (inFlight) return inFlight;
@@ -260,7 +241,6 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
 
   return {
     ready: ensure(manual),
-    confirm,
     show: () => ensure(true),
     dispose() {
       disposed = true;
