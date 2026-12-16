@@ -2716,7 +2716,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
                     running: session.activity !== 'idle',
                   };
             },
+            // ブラウザーのタブからの操作では、VS Codeに確認を出しても見ている人に届かない。
+            // 確認が要るもの（実行中の会話を閉じる・archiveする）は取りやめる
             confirm: async (confirmation) =>
+              !web &&
               (await vscode.window.showWarningMessage(
                 confirmation.message,
                 { modal: true },

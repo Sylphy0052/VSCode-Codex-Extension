@@ -17,6 +17,7 @@ describe('checkWebMessage', () => {
   it.each([
     { type: 'runCommand', seq: 2, command: 'x' },
     { type: 'reloadWindow', seq: 2 },
+    { type: 'runStart', seq: 2 },
     { type: 'pickFolder', seq: 2 },
     { type: 'openDiff', seq: 2, path: 'a' },
     { type: 'todoDelete', seq: 2, id: 'x' },

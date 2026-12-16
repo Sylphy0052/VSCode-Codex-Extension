@@ -34,7 +34,6 @@ const TYPE_POLICY = {
   launch: 'allow',
   openSession: 'allow',
   historyOpen: 'allow',
-  runStart: 'allow',
   runOp: 'allow',
   runParallel: 'allow',
   issueStart: 'allow',
@@ -52,6 +51,8 @@ const TYPE_POLICY = {
   runTaskOp: 'allow',
   // VS Codeの画面・ダイアログに頼る操作
   runCommand: 'deny',
+  // VS Codeのコマンド（agent.taskRun.start）で入力欄を出す
+  runStart: 'deny',
   reloadWindow: 'deny',
   pickFolder: 'deny',
   pickAttachments: 'deny',

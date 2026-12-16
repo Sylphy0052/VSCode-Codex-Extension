@@ -22,6 +22,8 @@ for (const [route, name, type] of [
 // （1回の合計10MB、src/provider/attachments.ts）をbase64で含むので14MBまで受ける。ほかは64KB。
 const MC_POST_LIMIT = 14 * 1024 * 1024;
 const MC_POST_SMALL_LIMIT = 65536;
+// ブラウザーのタブ1つにつき拡張側でManagerを1つ作るので、同時に開ける数を絞る。
+const MC_MAX_STREAMS = 8;
 const withAttachments = (data) => data?.type === 'control' && data.action === 'sendWithAttachments';
 // 受信のストリームが黙って切れたことに気付くため、間隔を空けて空行を送る。
 const MC_KEEPALIVE_MS = 25000;
@@ -104,6 +106,7 @@ export function makeServer(
   }
   function openStream(req, res, client) {
     streams.get(client)?.res.destroy();
+    if (!streams.has(client) && streams.size >= MC_MAX_STREAMS) return res.writeHead(429).end();
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
     res.flushHeaders();
     const write = (line) => !res.destroyed && res.write(line + '\n');
@@ -226,6 +229,12 @@ export function makeServer(
         req.headers.origin === origin &&
         req.headers['content-type'] === 'application/json'
       ) {
+        // 大きい本文を読み込む前に、接続中の画面と署名の形を確かめる。署名は本文を含むので、
+        // 照合そのものは読み込んだ後に行う
+        const stream = streams.get(req.headers['x-mission-client']);
+        if (!stream) return json({ error: '画面を読み直してください' }, 409);
+        if (!/^MC \d{13}\.[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(req.headers.authorization ?? ''))
+          return res.writeHead(401).end();
         let data;
         let size;
         try {
@@ -239,8 +248,9 @@ export function makeServer(
         if (size > MC_POST_SMALL_LIMIT && !withAttachments(data)) {
           return json({ error: '操作の形式かサイズを確認してください' }, 413);
         }
-        const stream = streams.get(req.headers['x-mission-client']);
-        if (!stream) return json({ error: '画面を読み直してください' }, 409);
+        // 読み込みの間に接続が閉じていれば送らない
+        if (streams.get(req.headers['x-mission-client']) !== stream)
+          return json({ error: '画面を読み直してください' }, 409);
         stream.view.receive(data);
         return json({ ok: true });
       }
