@@ -59,7 +59,7 @@ export interface PendingSend {
   text: string;
   items: readonly RetryItem[];
   /** 送った時点の指示欄の版。送り直す前に版が進んでいたら古い計画として扱う。 */
-  revision: number;
+  revision: string;
 }
 
 export interface AttachmentSize {
@@ -141,7 +141,7 @@ export function measureAttachments(
 export function retryAttachments(
   pending: PendingSend,
   keepIds: ReadonlySet<string> | readonly string[],
-  revision: number,
+  revision: string,
   limits: AttachmentLimits,
 ): RetryPlan {
   const keepSet = keepIds instanceof Set ? keepIds : new Set(keepIds as readonly string[]);

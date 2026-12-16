@@ -68,11 +68,11 @@ describe('retryAttachments', () => {
     sendId: 's1',
     text: '元の本文',
     items: [item('a', 4 * MB), item('b', 4 * MB), item('c', 4 * MB)],
-    revision: 3,
+    revision: 'r3',
   };
 
   it('3つのうち1つを外すと、残り2つを元の順で送れる', () => {
-    const plan = retryAttachments(pending, ['c', 'a'], 3, limits);
+    const plan = retryAttachments(pending, ['c', 'a'], 'r3', limits);
     expect(plan.accepted).toBe(true);
     expect(plan.sendId).toBe('s1');
     expect(plan.keep.map((k) => k.id)).toEqual(['a', 'c']);
@@ -80,23 +80,23 @@ describe('retryAttachments', () => {
   });
 
   it('外さなければ合計の超過で送れない', () => {
-    const plan = retryAttachments(pending, ['a', 'b', 'c'], 3, limits);
+    const plan = retryAttachments(pending, ['a', 'b', 'c'], 'r3', limits);
     expect(plan.accepted).toBe(false);
     expect(plan.reasons.some((m) => m.startsWith('合計'))).toBe(true);
   });
 
   it('指示欄の版が進んでいたら古い計画として送らない', () => {
-    const plan = retryAttachments(pending, ['a'], 4, limits);
+    const plan = retryAttachments(pending, ['a'], 'r4', limits);
     expect(plan.stale).toBe(true);
     expect(plan.accepted).toBe(false);
   });
 
   it('本文が空で添付を全部外したら送らない', () => {
-    const plan = retryAttachments({ ...pending, text: '  ' }, [], 3, limits);
+    const plan = retryAttachments({ ...pending, text: '  ' }, [], 'r3', limits);
     expect(plan.accepted).toBe(false);
   });
 
   it('本文があれば添付を全部外しても送れる', () => {
-    expect(retryAttachments(pending, new Set<string>(), 3, limits).accepted).toBe(true);
+    expect(retryAttachments(pending, new Set<string>(), 'r3', limits).accepted).toBe(true);
   });
 });
