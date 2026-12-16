@@ -4,7 +4,7 @@ import type {
   ConversationFeature,
   ConversationTarget,
 } from '../../provider/conversation';
-import type { ConversationIdentity } from '../../provider/identity';
+import type { ConversationIdentity } from '../../provider/conversationIdentity';
 import { loginHint } from '../../antigravity/protocol';
 import { ArtifactPanel } from './artifactPanel';
 import type { Bridge } from './bridge';
