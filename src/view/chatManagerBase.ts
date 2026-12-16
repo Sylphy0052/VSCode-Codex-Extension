@@ -9,6 +9,8 @@ import type { ChatItem, ChatState, PendingApproval } from '../appserver/chatStat
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatConversationTracker';
+import { toToolTiming, type ToolTiming } from '../chat/toolIntervals';
+import { isRunningStatus, ToolTimeline } from '../chat/toolTimeline';
 import {
   readAnswererJudgeConfig,
   readChatEndSummaryConfig,
@@ -290,6 +292,8 @@ export interface BaseChatPanel {
    * タブを表示したとき・Mission Controlの詳細ペインで表示したとき（`markRead`）に下げる。
    */
   replyUnread?: boolean | undefined;
+  /** ツール呼び出しの開始・終了と承認・回答待ちの記録（#2412）。状態の変化を初めて見たときに作る。 */
+  toolTimeline?: ToolTimeline | undefined;
   /**
    * 自動引き継ぎで初回プロンプトを送り終えた引き継ぎ元の印（Issue #1790）。印が無ければ`undefined`。
    *
@@ -708,6 +712,11 @@ const TOOL_TURN_PREFIX: Readonly<Record<string, string>> = {
   webSearch: '検索: ',
 };
 
+/** やり取りにツール（`tool` / `diff`）として載せる種類か（#2412。時間の記録の対象を揃える）。 */
+function isToolTurnKind(item: Pick<ChatItem, 'kind'>): boolean {
+  return item.kind === 'fileChange' || TOOL_TURN_PREFIX[item.kind] !== undefined;
+}
+
 function capText(text: string, max: number): { text: string; truncated: boolean } {
   // 切り詰めは末尾ではなく先頭を残す。発言の書き出しの方が何の話か判りやすい
   return text.length > max
@@ -729,8 +738,21 @@ function isTurnItem(item: ChatItem): boolean {
   return TOOL_TURN_PREFIX[item.kind] !== undefined;
 }
 
+/** 記録からやり取り1件の実行時間を作る（#2412）。記録の無い項目は`undefined`。 */
+export function toolTimingOf(
+  timeline: ToolTimeline,
+  item: ChatItem,
+  now: number,
+): ToolTiming | undefined {
+  const result = timeline.timingFor(item.id, now);
+  return result === undefined ? undefined : toToolTiming(result, isRunningStatus(item.status));
+}
+
 /** 会話の項目1件を、やり取り1件へ変える（Issue #2157）。載せない項目は`undefined`。 */
-function toRecentTurn(item: ChatItem): SessionRecentTurn | undefined {
+function toRecentTurn(
+  item: ChatItem,
+  timingOf?: (item: ChatItem) => ToolTiming | undefined,
+): SessionRecentTurn | undefined {
   if (!isTurnItem(item)) {
     return undefined;
   }
@@ -751,20 +773,24 @@ function toRecentTurn(item: ChatItem): SessionRecentTurn | undefined {
       )
       .join(', ');
     const body = item.diffs.map((diff) => diff.diff).join('\n');
+    const timing = timingOf?.(item);
     return {
       role: 'diff',
       ...capText(body, MAX_RECENT_TOOL_CHARS),
       title: capText(title, MAX_RECENT_TITLE_CHARS).text,
+      ...(timing !== undefined ? { timing } : {}),
     };
   }
   const prefix = TOOL_TURN_PREFIX[item.kind] ?? '';
   const output = capText(item.text, MAX_RECENT_TOOL_CHARS);
+  const timing = timingOf?.(item);
   return {
     role: 'tool',
     text: output.text,
     // 退避した出力（issue #1325）は`text`が末尾のプレビューだけなので、続きがあるものとして扱う
     truncated: output.truncated || item.truncated === true || item.outputOffloaded === true,
     title: capText(`${prefix}${item.detail}`, MAX_RECENT_TITLE_CHARS).text,
+    ...(timing !== undefined ? { timing } : {}),
   };
 }
 
@@ -779,6 +805,7 @@ export function readTurnPage(
   state: Pick<ChatState, 'items'>,
   limit: number,
   before?: number,
+  timingOf?: (item: ChatItem) => ToolTiming | undefined,
 ): TurnPage {
   // NaN・Infinityは丸めを素通りして件数の比較を常に偽にする（1件も返らない）。
   // 呼び出し側が形だけ確かめて渡すため、ここで使える値へ倒しておく
@@ -796,7 +823,7 @@ export function readTurnPage(
   let chars = 0;
   let start = end;
   while (start > 0 && turns.length < count) {
-    const turn = toRecentTurn(eligible[start - 1] as ChatItem);
+    const turn = toRecentTurn(eligible[start - 1] as ChatItem, timingOf);
     if (turn === undefined) {
       break;
     }
@@ -1136,6 +1163,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** サブクラスの`postState`から呼ぶ。webviewへ送るのと同じ内容を進捗画面へも配る。 */
   protected fireStateChanged(entry: TPanel, state: ChatState): void {
+    (entry.toolTimeline ??= new ToolTimeline(isToolTurnKind)).observe(state, Date.now());
     this.clearHandoffKeptIfReused(entry, state);
     this.trackReplyUnread(entry);
     // お気に入り（Issue #1366）はスレッドIDが未確定の間`null`（メニュー非表示）、
@@ -2266,7 +2294,14 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       case 'approvalDetail':
         return { ok: true, approvals: describePendingApprovals(entry.session.getState()) };
       case 'recentTurns': {
-        const page = readTurnPage(entry.session.getState(), action.limit, action.before);
+        const now = Date.now();
+        const timeline = entry.toolTimeline;
+        const page = readTurnPage(
+          entry.session.getState(),
+          action.limit,
+          action.before,
+          timeline === undefined ? undefined : (item) => toolTimingOf(timeline, item, now),
+        );
         return {
           ok: true,
           turns: page.turns,

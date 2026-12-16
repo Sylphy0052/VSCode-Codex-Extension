@@ -1506,6 +1506,52 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       await tick();
       expect(outputs()).toBe(0);
     });
+
+    it('ツールの行に実行・待機を出し、長い処理を押すとその行を開く（#2412）', async () => {
+      const { window, lastRequest, reply } = await setup();
+      window.HTMLElement.prototype.scrollIntoView = () => undefined;
+      reply(
+        lastRequest()?.seq,
+        [
+          {
+            role: 'tool',
+            text: 'out1',
+            title: '$ npm test',
+            truncated: false,
+            timing: {
+              state: 'done',
+              activeMs: 7000,
+              waitingMs: 3000,
+              segments: [
+                { kind: 'active', startAt: 0, endAt: 2000 },
+                { kind: 'waiting', startAt: 2000, endAt: 5000 },
+                { kind: 'active', startAt: 5000, endAt: 10_000 },
+              ],
+            },
+          },
+          {
+            role: 'tool',
+            text: 'out2',
+            title: '$ sleep',
+            truncated: false,
+            timing: { state: 'partial' },
+          },
+        ],
+        0,
+        2,
+      );
+      await tick();
+      const doc = window.document;
+      const labels = [...doc.querySelectorAll('.turn-timing')].map((e) => e.textContent);
+      expect(labels).toEqual(['実行 7.0秒・待機 3.0秒', '未確定']);
+      expect(doc.querySelector('.tool-timing-total')?.textContent).toContain('経過 7.0秒');
+      expect(doc.querySelector('.tool-timing-total')?.textContent).toContain('未確定 1件');
+      const jumps = doc.querySelectorAll('.tool-timing-jump');
+      expect(jumps).toHaveLength(1);
+      (jumps[0] as HTMLButtonElement).click();
+      await tick();
+      expect(doc.querySelector('.turn.tool .turn-output')?.textContent).toContain('out1');
+    });
   });
 
   describe('選んだセッションへの操作（Issue #2160）', () => {

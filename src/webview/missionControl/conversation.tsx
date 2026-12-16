@@ -2,6 +2,8 @@ import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { keyLabelFor } from './keys';
 import type { McTurn } from './protocol';
+import { timingLabel } from './toolTimingFormat';
+import { ToolTimingSummary } from './toolTimingView';
 import {
   findTurnMatches,
   groupMatchesByTurn,
@@ -211,6 +213,25 @@ export function Conversation(props: {
       return next;
     });
   };
+  // 長い処理（#2412）から押した行へ移り、閉じていれば開く。開いた本文の高さが
+  // 反映されてから位置を合わせるため、スクロールは描画後に行う
+  const [jumpTarget, setJumpTarget] = useState<number | undefined>(undefined);
+  const jumpToTurn = (index: number): void => {
+    const position = base + index;
+    if (openAll === flipped.has(position)) {
+      toggleOne(position);
+    }
+    setJumpTarget(index);
+  };
+  useEffect(() => {
+    if (jumpTarget === undefined) {
+      return;
+    }
+    logRef.current
+      ?.querySelector<HTMLElement>(`[data-turn-index="${jumpTarget}"]`)
+      ?.scrollIntoView({ block: 'center' });
+    setJumpTarget(undefined);
+  }, [jumpTarget]);
 
   const searchKey = keyLabelFor('turnSearch');
   const stepKeys = [keyLabelFor('turnMatch'), keyLabelFor('turnMatchPrev')]
@@ -261,88 +282,98 @@ export function Conversation(props: {
       ) : turns.length === 0 ? (
         <p class="notice">やり取りはまだありません。</p>
       ) : (
-        <div class="turn-log" ref={logRef} onScroll={onScroll} data-no-akey>
-          {older ? (
-            <p class="notice turn-older">
-              {olderLoading ? (
-                '古いやり取りを読み込み中…'
-              ) : (
-                <button type="button" class="btn" onClick={props.onLoadOlder}>
-                  古いやり取りを読む（あと{log.value.start}件
-                  {olderKey === undefined ? '' : `・${olderKey}`}）
-                </button>
-              )}
-            </p>
-          ) : log.value.start === 0 ? (
-            <p class="notice turn-older">会話の先頭</p>
-          ) : null}
-          {log.value.olderError !== undefined ? <p class="error">{log.value.olderError}</p> : null}
-          {turns.map((turn, index) => {
-            const position = base + index;
-            const turnMatches = byTurn.get(index);
-            const role = ROLE_LABELS[turn.role];
-            if (!isFoldable(turn)) {
-              return (
-                <div key={String(position)} class={`turn ${turn.role}`}>
-                  <p class="turn-role">{role}</p>
-                  <p class="turn-text">
-                    <Highlighted
-                      text={turn.text}
-                      matches={turnMatches}
-                      field="text"
-                      current={current}
-                    />
-                    {turn.truncated ? '…（続きはチャットタブで）' : ''}
-                  </p>
-                </div>
-              );
-            }
-            // 今の一致がある項目は、閉じていても開いて見せる
-            const open =
-              openAll !== flipped.has(position) ||
-              (currentMatch !== undefined && currentMatch.turn === index);
-            return (
-              <div key={String(position)} class={`turn ${turn.role}`}>
-                <button
-                  type="button"
-                  class="turn-fold"
-                  aria-expanded={open}
-                  onClick={() => toggleOne(position)}
-                >
-                  <span class="turn-fold-mark" aria-hidden="true">
-                    {open ? '▾' : '▸'}
-                  </span>
-                  <span class="turn-role">{role}</span>{' '}
-                  <span class="turn-title">
-                    <Highlighted
-                      text={turn.title ?? ''}
-                      matches={turnMatches}
-                      field="title"
-                      current={current}
-                    />
-                  </span>
-                </button>
-                {open ? (
-                  <pre class="turn-output">
-                    {turn.text === '' ? (
-                      <span class="notice">（出力なし）</span>
-                    ) : (
+        <>
+          <ToolTimingSummary turns={turns} onJump={jumpToTurn} />
+          <div class="turn-log" ref={logRef} onScroll={onScroll} data-no-akey>
+            {older ? (
+              <p class="notice turn-older">
+                {olderLoading ? (
+                  '古いやり取りを読み込み中…'
+                ) : (
+                  <button type="button" class="btn" onClick={props.onLoadOlder}>
+                    古いやり取りを読む（あと{log.value.start}件
+                    {olderKey === undefined ? '' : `・${olderKey}`}）
+                  </button>
+                )}
+              </p>
+            ) : log.value.start === 0 ? (
+              <p class="notice turn-older">会話の先頭</p>
+            ) : null}
+            {log.value.olderError !== undefined ? (
+              <p class="error">{log.value.olderError}</p>
+            ) : null}
+            {turns.map((turn, index) => {
+              const position = base + index;
+              const turnMatches = byTurn.get(index);
+              const role = ROLE_LABELS[turn.role];
+              if (!isFoldable(turn)) {
+                return (
+                  <div key={String(position)} class={`turn ${turn.role}`}>
+                    <p class="turn-role">{role}</p>
+                    <p class="turn-text">
                       <Highlighted
                         text={turn.text}
                         matches={turnMatches}
                         field="text"
                         current={current}
                       />
-                    )}
-                    {turn.truncated ? '\n…（続きはチャットタブで）' : ''}
-                  </pre>
-                ) : turnMatches?.some((m) => m.match.field === 'text') === true ? (
-                  <span class="notice turn-hidden-match">（本文に一致あり）</span>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+                      {turn.truncated ? '…（続きはチャットタブで）' : ''}
+                    </p>
+                  </div>
+                );
+              }
+              // 今の一致がある項目は、閉じていても開いて見せる
+              const open =
+                openAll !== flipped.has(position) ||
+                (currentMatch !== undefined && currentMatch.turn === index);
+              return (
+                <div key={String(position)} class={`turn ${turn.role}`} data-turn-index={index}>
+                  <button
+                    type="button"
+                    class="turn-fold"
+                    aria-expanded={open}
+                    onClick={() => toggleOne(position)}
+                  >
+                    <span class="turn-fold-mark" aria-hidden="true">
+                      {open ? '▾' : '▸'}
+                    </span>
+                    <span class="turn-role">{role}</span>{' '}
+                    <span class="turn-title">
+                      <Highlighted
+                        text={turn.title ?? ''}
+                        matches={turnMatches}
+                        field="title"
+                        current={current}
+                      />
+                    </span>
+                    {turn.timing !== undefined ? (
+                      <span class={`turn-timing ${turn.timing.state}`}>
+                        {timingLabel(turn.timing)}
+                      </span>
+                    ) : null}
+                  </button>
+                  {open ? (
+                    <pre class="turn-output">
+                      {turn.text === '' ? (
+                        <span class="notice">（出力なし）</span>
+                      ) : (
+                        <Highlighted
+                          text={turn.text}
+                          matches={turnMatches}
+                          field="text"
+                          current={current}
+                        />
+                      )}
+                      {turn.truncated ? '\n…（続きはチャットタブで）' : ''}
+                    </pre>
+                  ) : turnMatches?.some((m) => m.match.field === 'text') === true ? (
+                    <span class="notice turn-hidden-match">（本文に一致あり）</span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </>
       )}
     </div>
   );

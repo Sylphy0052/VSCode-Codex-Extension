@@ -94,6 +94,8 @@ export function describeApproval(
       title: 'コマンドの実行を許可しますか',
       detail: withCwd(str(params['command']), str(params['cwd'])),
       itemId: undefined,
+      // 承認待ちを実行時間から除くため、待っている呼び出しの項目idを持つ（#2412）
+      toolItemId: str(params['itemId']) || undefined,
     };
   }
 
