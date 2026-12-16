@@ -25,9 +25,22 @@ function element(tag, text, className) {
 
 const linked = location.hostname.endsWith('.localhost');
 const encode = (value) => new TextEncoder().encode(value);
+
+class StaleTabError extends Error {}
+
+async function fetchMission(path, options) {
+  const response = await fetch(path, options);
+  if (linked && response.status === 403) {
+    const data = await response.json();
+    if (data.reopen) throw new StaleTabError(data.error);
+    throw new Error('Access denied');
+  }
+  return response;
+}
+
 let session;
 async function connect() {
-  const response = await fetch('/api/connect', {
+  const response = await fetchMission('/api/connect', {
     method: 'POST',
     headers: { 'X-Mission-Control': '1' },
     redirect: 'error',
@@ -60,7 +73,7 @@ async function sign(text) {
 }
 async function owner() {
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const response = await fetch('/health?nonce=' + nonce, {
+  const response = await fetchMission('/health?nonce=' + nonce, {
     redirect: 'error',
     headers: { 'X-Mission-Client': session.client },
     signal: AbortSignal.timeout(3000),
@@ -85,7 +98,7 @@ async function apiRequest(path, payload, retry = true) {
       headers.Authorization = 'MC ' + nonce + '.' + signature;
     }
     if (path === '/api/sessions' && tag) headers['If-None-Match'] = tag;
-    const response = await fetch(path, {
+    const response = await fetchMission(path, {
       headers,
       method,
       body,
@@ -102,7 +115,8 @@ async function apiRequest(path, payload, retry = true) {
     const value = await response.json();
     if (path === '/api/sessions') tag = response.headers.get('etag');
     return value;
-  } catch {
+  } catch (error) {
+    if (error instanceof StaleTabError) return { error: error.message, reopen: true };
     return {
       error: payload
         ? '操作結果を確認できません。再送前に拡張で確認してください。'
@@ -586,6 +600,10 @@ async function refresh(force = false) {
       if (force) refreshNotes(true);
       return;
     }
+    if (data.reopen) {
+      clearInterval(timer);
+      $('reload').hidden = true;
+    }
     if (data.error) tag = null;
     current = { rows: [], projects: {}, integrations: {}, ...data };
     current.rows.sort((a, b) => priority(a) - priority(b) || (b.changed ?? 0) - (a.changed ?? 0));
@@ -686,7 +704,7 @@ $('theme').onclick = () =>
 let timer;
 function schedule() {
   clearInterval(timer);
-  if (!document.hidden) {
+  if (!document.hidden && !current.reopen) {
     refresh();
     timer = setInterval(() => refresh(), 5000);
   }
