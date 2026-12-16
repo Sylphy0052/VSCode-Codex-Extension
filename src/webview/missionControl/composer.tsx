@@ -90,6 +90,14 @@ const toSendable = (list: readonly McAttachment[]): McAttachment[] =>
 const composerRevision = (text: string, list: readonly ComposerAttachment[]): string =>
   `${text}\u0000${list.map((a) => a.id).join(',')}`;
 
+/** Ctrl+Zで定型文を取り消した後、標準の取り消しを入れ直しの対象として待つ時間。 */
+const UNDO_RESTORE_MS = 1000;
+
+/** ブラウザ標準の取り消し（Ctrl+Zやメニューの「元に戻す」）による入力か。 */
+function isHistoryUndo(e: Event): boolean {
+  return e instanceof InputEvent && e.inputType === 'historyUndo';
+}
+
 /** 貼り付けられた画像をデータURLにする。 */
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -156,6 +164,14 @@ export function Composer(props: {
   const [lastInsert, setLastInsert] = useState<TemplateInsert | undefined>(undefined);
   /** 取り消しで戻す選択範囲。描画の後で入力欄へ当てる。 */
   const pendingRange = useRef<{ start: number; end: number } | undefined>(undefined);
+  /**
+   * Ctrl+Zで定型文を取り消したときに戻した文と選択範囲。VS Codeのwebviewは、Ctrl+Zのkeydownを
+   * 止めても後から標準の取り消し（`historyUndo`の入力）を走らせ、選択範囲を崩すので、それが
+   * 届いたら入れ直す。次の入力・keydown（IMEの変換中を除く）・blur・クリック・1秒の経過で捨てる。
+   */
+  const pendingUndoRestore = useRef<{ text: string; start: number; end: number } | undefined>(
+    undefined,
+  );
   /** スラッシュコマンドの一覧。会話ごとに1回だけ取り寄せる。 */
   const commands = useRef<McSlashCommand[] | undefined>(undefined);
   /** 古い候補の応答で新しい候補を上書きしないための番号。 */
@@ -312,6 +328,7 @@ export function Composer(props: {
     setText(lastInsert.before);
     setLastInsert(undefined);
     pendingRange.current = { start: lastInsert.start, end: lastInsert.end };
+    setCompletion(undefined);
     return true;
   };
   const canUndoTemplate = lastInsert !== undefined && lastInsert.after === text;
@@ -599,11 +616,21 @@ export function Composer(props: {
     if (e.isComposing) {
       return;
     }
+    // 次のキー操作が来たら、定型文の取り消しの後始末は済んだものとする
+    pendingUndoRestore.current = undefined;
     // 定型文の挿入は状態経由で入るので、ブラウザの取り消し履歴に載らない。Ctrl+Zで1回の
     // 編集として戻す（挿入後に変えていれば標準の取り消しに任せる）
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && canUndoTemplate) {
       e.preventDefault();
-      undoTemplate();
+      const before = lastInsert;
+      if (undoTemplate() && before !== undefined) {
+        const restore = { text: before.before, start: before.start, end: before.end };
+        pendingUndoRestore.current = restore;
+        // Web版のように標準の取り消しが来ない環境でも、印を残し続けない
+        window.setTimeout(() => {
+          if (pendingUndoRestore.current === restore) pendingUndoRestore.current = undefined;
+        }, UNDO_RESTORE_MS);
+      }
       return;
     }
     if (completion !== undefined) {
@@ -687,6 +714,14 @@ export function Composer(props: {
               completion === undefined ? undefined : `${listId}-${String(completion.index)}`
             }
             onInput={(e) => {
+              const undone = pendingUndoRestore.current;
+              pendingUndoRestore.current = undefined;
+              if (undone !== undefined && isHistoryUndo(e)) {
+                e.currentTarget.value = undone.text;
+                e.currentTarget.setSelectionRange(undone.start, undone.end);
+                setText(undone.text);
+                return;
+              }
               const value = e.currentTarget.value;
               setText(value);
               updateCompletion(value, e.currentTarget.selectionStart);
@@ -699,7 +734,13 @@ export function Composer(props: {
             }}
             onClick={(e) => updateCompletion(e.currentTarget.value, e.currentTarget.selectionStart)}
             onPaste={onPaste}
-            onBlur={() => setCompletion(undefined)}
+            onPointerDown={() => {
+              pendingUndoRestore.current = undefined;
+            }}
+            onBlur={() => {
+              pendingUndoRestore.current = undefined;
+              setCompletion(undefined);
+            }}
           />
           {completion === undefined ? null : (
             <ul
