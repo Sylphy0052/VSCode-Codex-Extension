@@ -2453,4 +2453,107 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       });
     });
   });
+
+  describe('参照資料（Issue #2416）', () => {
+    const ref = {
+      id: 'r1',
+      title: '設計メモ',
+      body: '本文',
+      source: { kind: 'manual', label: 'メモ' },
+      allowed: [{ kind: 'conversation', provider: 'codex', threadId: 't1' }],
+      expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+      revision: 1,
+      updatedAt: 0,
+      uses: [],
+    };
+    const citation = '[[ref:r1@1]] 設計メモ\n本文\n[[/ref:r1]]\n';
+    const buttonByText = (root: ParentNode, text: string): HTMLButtonElement =>
+      [...root.querySelectorAll('button')].find((b) => b.textContent === text) as HTMLButtonElement;
+
+    const open = async (value: string, caret: number) => {
+      const ctx = boot();
+      await tick();
+      ctx.deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+      await tick();
+      const doc = ctx.window.document;
+      const input = doc.querySelector('textarea.composer-input') as HTMLTextAreaElement;
+      input.value = value;
+      input.dispatchEvent(new ctx.window.Event('input', { bubbles: true }));
+      await tick();
+      input.setSelectionRange(caret, caret);
+      buttonByText(doc, '参照資料…').click();
+      await tick();
+      // 一覧はこの会話で使えるものだけを頼む
+      const request = ctx.posted.filter((m) => m.type === 'references').at(-1);
+      expect(request).toMatchObject({ usableBy: { provider: 'codex', threadId: 't1' } });
+      ctx.deliver({ type: 'reply', seq: request?.seq, ok: true, references: [ref] });
+      await tick();
+      const dialog = doc.querySelector('[role="dialog"][aria-label="参照資料"]') as HTMLElement;
+      return { ...ctx, doc, input, dialog };
+    };
+
+    it('ホストが照合した引用を行頭へ挿入し、送信はしない', async () => {
+      const { doc, input, dialog, posted, deliver } = await open('前置き後書き', 3);
+      buttonByText(dialog, '挿入').click();
+      await tick();
+      const cite = posted.filter((m) => m.type === 'referenceCite').at(-1);
+      expect(cite).toMatchObject({ provider: 'codex', threadId: 't1', id: 'r1', revision: 1 });
+      deliver({ type: 'reply', seq: cite?.seq, ok: true, citation });
+      await tick();
+      // 行の途中なので、境界行が行頭に来るよう改行を前に足す
+      expect(input.value).toBe(`前置き\n${citation}後書き`);
+      expect(doc.querySelector('[aria-label="参照資料"]')).toBeNull();
+      expect(posted.some((m) => m.action === 'send')).toBe(false);
+    });
+
+    it('ホストが断った挿入は指示欄を変えずに理由を出す', async () => {
+      const { input, dialog, posted, deliver } = await open('abc', 3);
+      buttonByText(dialog, '挿入').click();
+      await tick();
+      const cite = posted.filter((m) => m.type === 'referenceCite').at(-1);
+      deliver({
+        type: 'reply',
+        seq: cite?.seq,
+        ok: false,
+        error: 'この会話では使えない参照資料です（共有の取消・期限切れ・共有先の外）',
+        references: [],
+      });
+      await tick();
+      expect(input.value).toBe('abc');
+      expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('この会話では使えない');
+    });
+
+    it('送信前の照合で引用が外されたら、指示欄を外した下書きに置き換える', async () => {
+      const { window, doc, posted, deliver } = await open('', 0);
+      buttonByText(doc.querySelector('[aria-label="参照資料"]') as HTMLElement, '閉じる').click();
+      await tick();
+      const input = doc.querySelector('textarea.composer-input') as HTMLTextAreaElement;
+      input.focus();
+      input.value = `前置き\n${citation}後書き`;
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      await tick();
+      input.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await tick();
+      const send = posted.find((m) => m.action === 'send');
+      expect(send).toMatchObject({ text: `前置き\n${citation}後書き` });
+      deliver({
+        type: 'controlResult',
+        seq: send?.seq,
+        ok: false,
+        error: '送信を止め、使えない引用を下書きから外しました: 「設計メモ」（共有の取消）',
+        citationDraft: '前置き\n後書き',
+        citationsRemoved: [{ id: 'r1', title: '設計メモ', reason: 'revoked' }],
+      });
+      await tick();
+      expect(input.value).toBe('前置き\n後書き');
+      expect(doc.body.textContent).toContain('使えない引用を下書きから外しました');
+    });
+  });
 });
