@@ -2323,6 +2323,29 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(key.input.value).toBe('abc');
     });
 
+    it('Ctrl+Zの後でもblur・クリック・1秒の経過の後の標準の取り消しは奪わない', async () => {
+      const events: Array<(ctx: Opened) => Promise<void>> = [
+        async (ctx) => {
+          ctx.input.dispatchEvent(new ctx.window.FocusEvent('blur'));
+        },
+        async (ctx) => {
+          ctx.input.dispatchEvent(new ctx.window.Event('pointerdown', { bubbles: true }));
+        },
+        async () => {
+          await vi.advanceTimersByTimeAsync(1100);
+        },
+      ];
+      for (const happen of events) {
+        const ctx = await openAndInsert();
+        ctrlZ(ctx);
+        await tick();
+        await happen(ctx);
+        nativeUndo(ctx, 'abc');
+        await tick();
+        expect(ctx.input.value).toBe('abc');
+      }
+    });
+
     it('挿入の後で指示欄を変えていたら、Ctrl+Zは標準の取り消しに任せる', async () => {
       const ctx = await openAndInsert();
       ctx.input.value = 'ab/clear\n次の行efX';

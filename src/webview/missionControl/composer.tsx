@@ -90,12 +90,15 @@ const toSendable = (list: readonly McAttachment[]): McAttachment[] =>
 const composerRevision = (text: string, list: readonly ComposerAttachment[]): string =>
   `${text}\u0000${list.map((a) => a.id).join(',')}`;
 
-/** 貼り付けられた画像をデータURLにする。 */
+/** Ctrl+Zで定型文を取り消した後、標準の取り消しを入れ直しの対象として待つ時間。 */
+const UNDO_RESTORE_MS = 1000;
+
 /** ブラウザ標準の取り消し（Ctrl+Zやメニューの「元に戻す」）による入力か。 */
 function isHistoryUndo(e: Event): boolean {
   return e instanceof InputEvent && e.inputType === 'historyUndo';
 }
 
+/** 貼り付けられた画像をデータURLにする。 */
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -164,7 +167,7 @@ export function Composer(props: {
   /**
    * Ctrl+Zで定型文を取り消したときに戻した文と選択範囲。VS Codeのwebviewは、Ctrl+Zのkeydownを
    * 止めても後から標準の取り消し（`historyUndo`の入力）を走らせ、選択範囲を崩すので、それが
-   * 届いたら入れ直す。次の入力・keydown（IMEの変換中を除く）・blur・クリックで捨てる。
+   * 届いたら入れ直す。次の入力・keydown（IMEの変換中を除く）・blur・クリック・1秒の経過で捨てる。
    */
   const pendingUndoRestore = useRef<{ text: string; start: number; end: number } | undefined>(
     undefined,
@@ -621,7 +624,12 @@ export function Composer(props: {
       e.preventDefault();
       const before = lastInsert;
       if (undoTemplate() && before !== undefined) {
-        pendingUndoRestore.current = { text: before.before, start: before.start, end: before.end };
+        const restore = { text: before.before, start: before.start, end: before.end };
+        pendingUndoRestore.current = restore;
+        // Web版のように標準の取り消しが来ない環境でも、印を残し続けない
+        window.setTimeout(() => {
+          if (pendingUndoRestore.current === restore) pendingUndoRestore.current = undefined;
+        }, UNDO_RESTORE_MS);
       }
       return;
     }
