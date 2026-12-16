@@ -16,6 +16,7 @@ import type {
   ConversationState,
 } from '../../provider/conversation';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
+import type { ConversationIdentity } from '../../provider/identity';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
 
 export interface McProviderHealth {
@@ -919,6 +920,8 @@ export interface McTurn {
 // 登録ごとにホストが発行するkeyで対象を引く。画面からパスや承認IDは受け取らない。
 export interface McConversation extends ConversationState {
   key: string;
+  /** 実行先と認証中のアカウントの表示（Issue #2403）。ホストが解決する。無ければ表示しない。 */
+  identity?: ConversationIdentity | undefined;
   capabilities: ConversationAdapter['capabilities'];
 }
 

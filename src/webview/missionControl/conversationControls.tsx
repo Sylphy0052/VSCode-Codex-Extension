@@ -4,6 +4,7 @@ import type {
   ConversationFeature,
   ConversationTarget,
 } from '../../provider/conversation';
+import type { ConversationIdentity } from '../../provider/identity';
 import { loginHint } from '../../antigravity/protocol';
 import { ArtifactPanel } from './artifactPanel';
 import type { Bridge } from './bridge';
@@ -28,6 +29,13 @@ const failures: Record<ConversationFailure['reason'], string> = {
   failed: '接続または操作に失敗しました。再読込して結果を確認してください。',
   timeout: '応答がありません。再送する前に再読込して結果を確認してください。',
 };
+
+/** 実行先とアカウントの表示。確認できないアカウントは「未確認」と出す（Issue #2403）。 */
+function identityLabel(identity: ConversationIdentity | undefined): string {
+  return identity === undefined
+    ? ''
+    : ` · ${identity.rootLabel} · ${identity.verified ? (identity.displayName ?? '未確認') : '未確認'}`;
+}
 
 function targetLabel(t: ConversationTarget): string {
   return [
@@ -103,9 +111,10 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
           <option value="">
             {view.entries.length ? '会話を選択' : '登録済みの接続先がありません'}
           </option>
-          {view.entries.map(({ key, target: t }) => (
+          {view.entries.map(({ key, target: t, identity }) => (
             <option key={key} value={key}>
               {targetLabel(t)}
+              {identityLabel(identity)}
             </option>
           ))}
         </select>
