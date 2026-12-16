@@ -17,6 +17,7 @@ import type {
   ConversationState,
 } from '../../provider/conversation';
 import type { ToolTiming } from '../../chat/toolIntervals';
+import type { CheckpointView } from '../../chat/checkpointView';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
 import type { ConversationIdentity } from '../../provider/conversationIdentity';
 import type { ChatUsageMetric, UsageMeasurement } from '../../provider/chatUsageMetrics';
@@ -999,6 +1000,8 @@ export interface McTurn {
   id?: string | undefined;
   /** `tool` / `diff`の実行時間と承認・回答待ち（#2412）。計測していない項目には無い。 */
   timing?: ToolTiming | undefined;
+  /** `diff`の操作前後の復元点（#2419）。記録していない項目には無い。 */
+  checkpoint?: CheckpointView | undefined;
 }
 
 // 登録ごとにホストが発行するkeyで対象を引く。画面からパスや承認IDは受け取らない。

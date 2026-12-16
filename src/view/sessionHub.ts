@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ApprovalDecision } from '../appserver/approvals';
 import { parseToolTiming, type ToolTiming } from '../chat/toolIntervals';
+import { parseCheckpointView, type CheckpointView } from '../chat/checkpointView';
 import type { Logger } from '../log';
 import { isSessionProvider } from '../orchestrator/sessionBridge';
 import { stripControlChars } from '../orchestrator/sanitize';
@@ -1109,6 +1110,8 @@ export interface SessionRecentTurn {
   id?: string | undefined;
   /** `tool` / `diff`の実行時間と承認・回答待ち（#2412）。計測していない項目には無い。 */
   timing?: ToolTiming | undefined;
+  /** `diff`の操作前後の復元点（#2419）。記録していない項目には無い。 */
+  checkpoint?: CheckpointView | undefined;
 }
 
 /** 発言のidの長さの上限。ClaudeのメッセージidはUUIDで、これより十分短い（Issue #2160）。 */
@@ -1830,6 +1833,8 @@ function parseRecentTurns(raw: readonly unknown[]): SessionRecentTurn[] {
       id: v.role === 'user' ? parseTurnId(v.id) : undefined,
       // 実行時間（#2412）。別の版が書いた値も信用せず、形の合うものだけ通す
       timing: v.role === 'tool' || v.role === 'diff' ? parseToolTiming(v.timing) : undefined,
+      // 復元点（#2419）。同じく形の合うものだけ通す
+      checkpoint: v.role === 'diff' ? parseCheckpointView(v.checkpoint) : undefined,
     });
   }
   return turns;

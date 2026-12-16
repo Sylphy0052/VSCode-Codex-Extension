@@ -128,6 +128,10 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .turn-hidden-match { font-size: 11px; }
 .turn-timing { flex: none; margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
 .turn-timing.partial { color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }
+.turn-checkpoint { flex: none; margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
+.turn-timing + .turn-checkpoint { margin-left: 0; }
+.turn-checkpoint.partial { color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }
+.turn-checkpoint-detail { margin: 2px 0 2px 20px; padding: 0; list-style: none; font-size: 11px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
 .tool-timing-summary { display: grid; gap: 2px; }
 .tool-timing-total { margin: 0; font-size: 11px; }
 .tool-timing-longest { margin: 0; padding-left: 20px; font-size: 11px; }

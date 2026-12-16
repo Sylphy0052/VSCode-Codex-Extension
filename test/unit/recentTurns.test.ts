@@ -184,4 +184,20 @@ describe('readTurnPage の実行時間（#2412）', () => {
     expect(turns[0]?.timing?.state).toBe('running');
     expect(turns[0]?.timing?.activeMs).toBeUndefined();
   });
+
+  it('ファイル変更の行にだけ復元点を載せる（#2419）', () => {
+    const change: ChatItem = {
+      ...item('fileChange', '', 'f1'),
+      diffs: [
+        { path: 'a.txt', kind: 'update', movePath: undefined, diff: '+a', editReplace: undefined },
+      ],
+    };
+    const command = item('commandExecution', 'ls', 'c1');
+    const view = { files: [{ path: 'a.txt' }], complete: true };
+    const { turns } = readTurnPage({ items: [change, command] }, 10, undefined, undefined, (i) =>
+      i.id === 'f1' || i.id === 'c1' ? view : undefined,
+    );
+    expect(turns[0]?.checkpoint).toEqual(view);
+    expect(turns[1]?.checkpoint).toBeUndefined();
+  });
 });

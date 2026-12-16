@@ -1200,6 +1200,34 @@ describe('SessionHubRequestPort', () => {
     ]);
   });
 
+  it('直近のやり取りはファイル変更の行の復元点だけを形を確かめて読む（#2419）', async () => {
+    const checkpoint = { files: [{ path: 'a.txt' }], complete: true };
+    respondWith(target, (requestId) =>
+      JSON.stringify({
+        requestId,
+        ok: true,
+        payload: {
+          capturedAt: 1,
+          turns: [
+            { role: 'diff', text: 'a', truncated: false, checkpoint },
+            { role: 'diff', text: 'b', truncated: false, checkpoint: { files: 'x' } },
+            { role: 'tool', text: 'c', truncated: false, checkpoint },
+          ],
+        },
+      }),
+    );
+    const turns = await makePort().request(target, {
+      kind: 'recentTurns',
+      provider: 'codex',
+      threadId: 't',
+    });
+    expect(turns.payload?.turns?.map((t) => t.checkpoint)).toEqual([
+      checkpoint,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('脇道の質問の応答は不正なstatusならpayloadごと捨てる', async () => {
     respondWith(target, (requestId) =>
       JSON.stringify({

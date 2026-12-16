@@ -1552,6 +1552,47 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       await tick();
       expect(doc.querySelector('.turn.tool .turn-output')?.textContent).toContain('out1');
     });
+
+    it('ファイル変更の行に復元点を出し、開くと保存範囲と除外の理由を出す（#2419）', async () => {
+      const { window, lastRequest, reply } = await setup();
+      reply(
+        lastRequest()?.seq,
+        [
+          {
+            role: 'diff',
+            text: '+a',
+            title: 'update a.txt',
+            truncated: false,
+            checkpoint: { beforeAt: 0, afterAt: 1000, files: [{ path: 'a.txt' }], complete: true },
+          },
+          {
+            role: 'diff',
+            text: '+b',
+            title: 'update .env',
+            truncated: false,
+            checkpoint: {
+              files: [{ path: 'b.txt' }, { path: '.env', reason: 'secret' }],
+              complete: false,
+              incomplete: 'excluded',
+            },
+          },
+        ],
+        0,
+        2,
+      );
+      await tick();
+      const doc = window.document;
+      const labels = [...doc.querySelectorAll('.turn-checkpoint')].map((e) => e.textContent);
+      expect(labels).toEqual(['復元点 1件', '復元点 不完全（除外1件）']);
+      expect(doc.querySelector('.turn-checkpoint.partial')).not.toBeNull();
+      const folds = doc.querySelectorAll('.turn.diff .turn-fold');
+      (folds[1] as HTMLButtonElement).click();
+      await tick();
+      const detail = doc.querySelector('.turn-checkpoint-detail')?.textContent ?? '';
+      expect(detail).toContain('保存 b.txt');
+      expect(detail).toContain('除外（秘密情報の可能性） .env');
+      expect(detail).toContain('完全には戻せません');
+    });
   });
 
   describe('選んだセッションへの操作（Issue #2160）', () => {
