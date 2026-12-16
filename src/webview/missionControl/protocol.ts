@@ -6,6 +6,7 @@
  * 元の型（`PendingItem`・`SessionApprovalDetail`など）と同じ形を、ここで独立に書く。
  */
 
+import type { ArtifactRequest, ArtifactResult, ArtifactUpdate } from './artifactProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
 import type {
@@ -932,6 +933,8 @@ export type McConversationAction =
 export type McHostMessage =
   | McConversationView
   | { type: 'snapshot'; snapshot: McSnapshot }
+  /** 表示中の成果物のファイルが変わった（Issue #2421）。 */
+  | { type: 'artifactUpdate'; update: ArtifactUpdate }
   | {
       type: 'controlResult';
       seq: number;
@@ -961,6 +964,7 @@ export type McHostMessage =
       /** `launchOptions`・`pickFolder`・`launch`への応答（Issue #2137）。 */
       type: 'reply';
       documents?: DocumentScreen | undefined;
+      artifact?: ArtifactResult | undefined;
       git?: GitScreen | undefined;
       seq: number;
       ok: boolean;
@@ -1163,6 +1167,13 @@ export type McWebviewMessage =
       conversationKey: string;
       expectedRevision: number;
       request: DocumentRequest;
+    }
+  | {
+      type: 'artifacts';
+      seq: number;
+      conversationKey: string;
+      expectedRevision: number;
+      request: ArtifactRequest;
     }
   | ({ type: 'gitChange'; seq: number; request: GitRequest } & (
       McTarget | { conversationKey: string }

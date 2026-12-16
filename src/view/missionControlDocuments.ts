@@ -8,12 +8,16 @@ import { DocumentIndex, excludedFolder, markdownFile } from './documentLinks';
 const stale = '会話または文書が変わりました。文書を選び直してください。';
 const maxBytes = 2 * 1024 * 1024;
 // VS Codeは開いたときにBOMを外し、改行を統一する。
-const hash = (text: string) =>
+export const hash = (text: string) =>
   createHash('sha256')
     .update(text.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n'))
     .digest('hex');
 
-function relative(root: string, uri: vscode.Uri): string | undefined {
+export function relativeIn(
+  root: string,
+  uri: vscode.Uri,
+  accept: (name: string) => boolean = (name) => markdownFile.test(name),
+): string | undefined {
   if (uri.scheme !== 'file') return;
   const name = path.relative(root, uri.fsPath);
   const parts = name.split(path.sep);
@@ -21,17 +25,25 @@ function relative(root: string, uri: vscode.Uri): string | undefined {
     path.isAbsolute(name) ||
     parts[0] === '..' ||
     parts.some((p) => excludedFolder.has(p)) ||
-    !markdownFile.test(name)
+    !accept(name)
   )
     return;
   return parts.join('/');
 }
 
+const relative = (root: string, uri: vscode.Uri) => relativeIn(root, uri);
+
 // 画面からファイル名を受け取らない。探索時も移動直前もリンクをたどらない。
-async function regularFile(root: string, file: string) {
+// 作業ルート自体がリンク配下でも使えるよう、ルートの実体を基準に比べる。
+export async function regularFile(root: string, file: string, limit = maxBytes) {
   const full = path.join(root, file);
   const stat = await lstat(full);
-  if (!stat.isFile() || stat.size > maxBytes || (await realpath(full)) !== full) return;
+  if (
+    !stat.isFile() ||
+    stat.size > limit ||
+    (await realpath(full)) !== path.join(await realpath(root), file)
+  )
+    return;
   return stat;
 }
 
@@ -39,6 +51,7 @@ async function scan(root: string, current: string, check: () => void) {
   const snapshot = randomUUID();
   const index = new DocumentIndex(snapshot);
   const versions = new Map<string, string>();
+  const realRoot = await realpath(root);
   const open = new Map(vscode.workspace.textDocuments.map((doc) => [relative(root, doc.uri), doc]));
   let text: string | undefined;
   let remaining = 64 * 1024 * 1024;
@@ -60,7 +73,7 @@ async function scan(root: string, current: string, check: () => void) {
       if (entry.isDirectory()) {
         if (!excludedFolder.has(entry.name)) {
           const child = path.join(root, name);
-          if ((await realpath(child)) === child) await visit(name);
+          if ((await realpath(child)) === path.join(realRoot, name)) await visit(name);
           else index.skipped.add(name);
         }
         continue;

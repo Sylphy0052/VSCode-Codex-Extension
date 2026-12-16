@@ -5,6 +5,7 @@ import type {
   ConversationTarget,
 } from '../../provider/conversation';
 import { loginHint } from '../../antigravity/protocol';
+import { ArtifactPanel } from './artifactPanel';
 import type { Bridge } from './bridge';
 import { DocumentPanel } from './documentPanel';
 import { GitPanel } from './gitPanel';
@@ -147,6 +148,14 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
       {selected && view.subscribed && !channel.busy && (
         <DocumentPanel
           key={'document-' + selected.key}
+          conversationKey={selected.key}
+          revision={selected.revision}
+          bridge={bridge}
+        />
+      )}
+      {selected && view.subscribed && !channel.busy && (
+        <ArtifactPanel
+          key={'artifact-' + selected.key}
           conversationKey={selected.key}
           revision={selected.revision}
           bridge={bridge}
