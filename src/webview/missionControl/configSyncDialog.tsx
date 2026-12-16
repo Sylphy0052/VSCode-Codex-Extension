@@ -180,9 +180,6 @@ export function ConfigSyncDialog(props: {
               );
             })}
             {items.length === 0 ? <p class="notice">同期元に項目がありません。</p> : null}
-            {preview.problems.length > 0 ? (
-              <p class="notice">読めずに対象外にした項目: {preview.problems.join(' / ')}</p>
-            ) : null}
           </div>
         )}
         {error === undefined ? null : (

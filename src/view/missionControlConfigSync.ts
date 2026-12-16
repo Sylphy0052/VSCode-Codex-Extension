@@ -44,7 +44,6 @@ export function createMcConfigSyncPort(deps: () => SyncDeps): McConfigSyncPort {
           from,
           to,
           destVersion: result.destVersion,
-          problems: result.problems,
           items: result.diff.items.map((item) => ({
             id: item.id,
             kind: item.kind,

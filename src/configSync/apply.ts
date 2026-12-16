@@ -5,7 +5,7 @@
  * 読み直して照合し、失敗したら変更した分を逆順に戻す。
  */
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { applyEdits, modify } from 'jsonc-parser/lib/esm/main.js';
 import { replaceFile, withCliConfigLock } from '../claude/accountStore';
@@ -47,8 +47,7 @@ export interface SyncDeps {
 }
 
 export type PreviewResult =
-  | { ok: true; diff: ConfigDiff; destVersion: string; problems: string[] }
-  | { ok: false; error: string };
+  { ok: true; diff: ConfigDiff; destVersion: string } | { ok: false; error: string };
 
 export type SyncResult =
   | { ok: true; applied: string[]; backupDir: string; diff: ConfigDiff }
@@ -92,6 +91,34 @@ function markForeignSkills(diff: ConfigDiff, dest: CliSnapshot, root: string): C
   };
 }
 
+/**
+ * 読めなかったスキルを差分の`unsupported`項目にする。
+ * 同期元で読めない分は項目を足し、宛先で読めない同名は書くと壊れた中身を置き換えるため止める。
+ */
+function markUnreadableSkills(
+  diff: ConfigDiff,
+  source: CliSnapshot,
+  dest: CliSnapshot,
+): ConfigDiff {
+  const destProblems = new Map(dest.skillProblems.map((p) => [p.name, p.reason]));
+  const items = diff.items.map((item): DiffItem => {
+    const reason = item.kind === 'skill' ? destProblems.get(item.name) : undefined;
+    if (reason === undefined || item.status === 'unsupported') return item;
+    return { ...item, status: 'unsupported', reason: `宛先の同名スキルを読めない（${reason}）` };
+  });
+  const known = new Set(items.map((item) => item.id));
+  const unreadable = source.skillProblems
+    .filter((p) => !known.has(`skill:${p.name}`))
+    .map((p): DiffItem => ({
+      id: `skill:${p.name}`,
+      kind: 'skill',
+      name: p.name,
+      status: 'unsupported',
+      reason: `読めない（${p.reason}）`,
+    }));
+  return { items: [...items, ...unreadable] };
+}
+
 interface Compared {
   source: CliSnapshot;
   dest: CliSnapshot;
@@ -108,16 +135,20 @@ async function compare(
   if (!source.ok) return { ok: false, error: source.error };
   const dest = await readSnapshot(to, deps.paths, deps.codex, deps.cwd);
   if (!dest.ok) return { ok: false, error: dest.error };
-  const diff = markForeignSkills(
-    buildDiff({
-      target: to,
-      fromMcp: source.snapshot.mcp,
-      toMcp: dest.snapshot.mcp,
-      fromSkills: source.snapshot.skills,
-      toSkills: dest.snapshot.skills,
-    }),
+  const diff = markUnreadableSkills(
+    markForeignSkills(
+      buildDiff({
+        target: to,
+        fromMcp: source.snapshot.mcp,
+        toMcp: dest.snapshot.mcp,
+        fromSkills: source.snapshot.skills,
+        toSkills: dest.snapshot.skills,
+      }),
+      dest.snapshot,
+      destSkillsRoot(to, deps.paths),
+    ),
+    source.snapshot,
     dest.snapshot,
-    destSkillsRoot(to, deps.paths),
   );
   return { ok: true, value: { source: source.snapshot, dest: dest.snapshot, diff } };
 }
@@ -130,13 +161,8 @@ export async function previewSync(
 ): Promise<PreviewResult> {
   const result = await compare(from, to, deps);
   if (!result.ok) return result;
-  const { source, dest, diff } = result.value;
-  return {
-    ok: true,
-    diff,
-    destVersion: dest.version,
-    problems: [...source.problems, ...dest.problems],
-  };
+  const { dest, diff } = result.value;
+  return { ok: true, diff, destVersion: dest.version };
 }
 
 type McpEdit = { name: string; value: Record<string, unknown> | null };
@@ -250,6 +276,34 @@ interface SkillUndo {
 
 function randomSuffix(): string {
   return randomBytes(4).toString('hex');
+}
+
+/** 残す退避の世代数。 */
+export const MAX_BACKUP_GENERATIONS = 20;
+/** `syncConfig`が作る退避ディレクトリの名前（時刻-元-to-先-乱数）。これ以外は消さない。 */
+const BACKUP_NAME =
+  /^\d{4}-\d{2}-\d{2}T[\d-]+Z-(?:claude|codex|antigravity)-to-(?:claude|codex|antigravity)-[0-9a-f]{8}$/;
+
+/**
+ * 古い退避を消し、新しい方から`MAX_BACKUP_GENERATIONS`世代だけ残す。
+ * 名前の先頭が時刻なので名前順が新旧順になる。シンボリックリンクと形の違う名前は触らない。
+ * 片付けの失敗は反映の結果を覆さない。
+ */
+export async function pruneBackups(backupRoot: string): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(backupRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const old = entries
+    .filter((entry) => entry.isDirectory() && BACKUP_NAME.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
+    .slice(0, -MAX_BACKUP_GENERATIONS);
+  for (const name of old) {
+    await rm(join(backupRoot, name), { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 async function putSkill(
@@ -418,6 +472,7 @@ export async function syncConfig(
       await rm(step.old, { recursive: true, force: true }).catch(() => undefined);
     }
   }
+  await pruneBackups(deps.backupRoot);
   return { ok: true, applied: items.map((i) => i.id), backupDir, diff: after.value.diff };
 }
 

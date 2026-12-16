@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -76,6 +76,35 @@ describe('configSync/reader', () => {
     expect(result.snapshot.skillDirs.get('dup')).toBe(
       join(home, '.gemini', 'config', 'skills', 'dup'),
     );
+  });
+
+  it('先の置き場で読めない同名は、後ろの置き場の同名を代わりに採らない', async () => {
+    const p = paths();
+    await skill(p.antigravitySkillsDir, 'dup', 'first');
+    const locked = join(p.antigravitySkillsDir, 'dup', 'locked');
+    await mkdir(locked);
+    await chmod(locked, 0o000);
+    await skill(join(home, '.agents', 'skills'), 'dup', 'second');
+    try {
+      const result = await readSnapshot('antigravity', p, noCodex, home);
+      if (!result.ok) throw new Error(result.error);
+      expect(result.snapshot.skills.map((s) => s.name)).toEqual([]);
+      expect(result.snapshot.skillProblems.map((s) => s.name)).toEqual(['dup']);
+    } finally {
+      await chmod(locked, 0o700);
+    }
+  });
+
+  it('スキル内のシンボリックリンクのファイルは読まない', async () => {
+    const root = join(home, '.claude', 'skills');
+    await skill(root, 's1', 'v1');
+    const before = await readSnapshot('claude', paths(), noCodex, home);
+    if (!before.ok) throw new Error(before.error);
+    await writeFile(join(home, 'outside.txt'), 'secret-ish');
+    await symlink(join(home, 'outside.txt'), join(root, 's1', 'link.txt'));
+    const after = await readSnapshot('claude', paths(), noCodex, home);
+    if (!after.ok) throw new Error(after.error);
+    expect(after.snapshot.skills[0]?.hash).toBe(before.snapshot.skills[0]?.hash);
   });
 
   it('Codexはapp-serverの応答を共通形式へ読む', async () => {

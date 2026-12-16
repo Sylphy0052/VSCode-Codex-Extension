@@ -56,9 +56,8 @@ export interface McConfigSyncPreview {
   to: McConfigCli;
   /** 反映時に宛先の変化を照合するための版。 */
   destVersion: string;
+  /** 読めなかったスキルも`unsupported`の項目として含む。 */
   items: McConfigSyncItem[];
-  /** 読めずに対象から外れたスキルなど。 */
-  problems: string[];
 }
 
 export interface McConfigSyncApplied {

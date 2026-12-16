@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  MAX_BACKUP_GENERATIONS,
   previewSync,
   syncConfig,
   type CodexSyncApi,
@@ -227,5 +228,68 @@ describe('configSync/apply', () => {
     );
     expect(result.ok).toBe(false);
     expect(JSON.parse(await readFile(config, 'utf8')).mcpServers).toEqual({});
+  });
+
+  it('読めないスキルは同期元・宛先ともunsupportedの項目になり、選べない', async () => {
+    const claudeRoot = join(home, '.claude', 'skills');
+    const agRoot = join(home, '.gemini', 'config', 'skills');
+    await skill(claudeRoot, 'broken', 'x');
+    await skill(claudeRoot, 'both', 'new');
+    await skill(agRoot, 'both', 'old');
+    const lockedSource = join(claudeRoot, 'broken', 'locked');
+    const lockedDest = join(agRoot, 'both', 'locked');
+    await mkdir(lockedSource);
+    await mkdir(lockedDest);
+    await chmod(lockedSource, 0o000);
+    await chmod(lockedDest, 0o000);
+    try {
+      const preview = await previewSync('claude', 'antigravity', deps());
+      if (!preview.ok) throw new Error(preview.error);
+      const byId = new Map(preview.diff.items.map((i) => [i.id, i]));
+      expect(byId.get('skill:broken')?.status).toBe('unsupported');
+      expect(byId.get('skill:broken')?.reason).toContain('読めない');
+      expect(byId.get('skill:both')?.status).toBe('unsupported');
+      expect(byId.get('skill:both')?.reason).toContain('宛先の同名スキルを読めない');
+      const result = await syncConfig(
+        {
+          from: 'claude',
+          to: 'antigravity',
+          destVersion: preview.destVersion,
+          selectedIds: ['skill:broken'],
+        },
+        deps(),
+      );
+      expect(result.ok).toBe(false);
+    } finally {
+      await chmod(lockedSource, 0o700);
+      await chmod(lockedDest, 0o700);
+    }
+  });
+
+  it(`成功のたびに退避を新しい方から${MAX_BACKUP_GENERATIONS}世代へ絞り、他の名前は残す`, async () => {
+    const backupRoot = join(home, 'backup');
+    await mkdir(backupRoot, { recursive: true });
+    const old = Array.from(
+      { length: MAX_BACKUP_GENERATIONS + 2 },
+      (_, i) =>
+        `2026-01-${String(i + 1).padStart(2, '0')}T00-00-00-000Z-codex-to-claude-0000000${i % 10}`,
+    );
+    for (const name of old) await mkdir(join(backupRoot, name));
+    await mkdir(join(backupRoot, 'keep-me'));
+    codexServers = { one: { command: 'node' } };
+    const preview = await previewSync('codex', 'claude', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    const result = await syncConfig(
+      { from: 'codex', to: 'claude', destVersion: preview.destVersion, selectedIds: ['mcp:one'] },
+      deps(),
+    );
+    if (!result.ok) throw new Error(result.error);
+    const left = await readdir(backupRoot);
+    expect(left).toContain('keep-me');
+    expect(left).toContain(result.backupDir.slice(backupRoot.length + 1));
+    expect(left.filter((n) => n !== 'keep-me')).toHaveLength(MAX_BACKUP_GENERATIONS);
+    expect(left).not.toContain(old[0]);
+    expect(left).not.toContain(old[2]);
+    expect(left).toContain(old[3]);
   });
 });

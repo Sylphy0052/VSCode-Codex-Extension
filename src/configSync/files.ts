@@ -93,6 +93,33 @@ export interface SkillFile {
 
 export type SkillDirRead = { ok: true; files: SkillFile[] } | { ok: false; error: string };
 
+/**
+ * 通常ファイルを1つ読む。走査と読み込みの間にシンボリックリンクへ差し替えられても、
+ * `O_NOFOLLOW`で開いて開いた実体を`fstat`で確かめるので、リンク先は読まない。
+ * FIFOへ差し替えられても`O_NONBLOCK`で開くので止まらない。
+ * シンボリックリンク・通常ファイル以外・ハードリンクは`skip`（読み飛ばす）。
+ */
+async function readRegularFile(
+  path: string,
+  budget: number,
+): Promise<{ content: Buffer; mode: number } | 'skip' | 'too-large'> {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ELOOP') return 'skip';
+    throw e;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.nlink > 1) return 'skip';
+    if (info.size > budget) return 'too-large';
+    return { content: await handle.readFile(), mode: info.mode & 0o777 };
+  } finally {
+    await handle.close();
+  }
+}
+
 /** スキルのディレクトリ以下の通常ファイルを読む。シンボリックリンクは無視する。 */
 export async function readSkillDir(dir: string): Promise<SkillDirRead> {
   const files: SkillFile[] = [];
@@ -104,15 +131,13 @@ export async function readSkillDir(dir: string): Promise<SkillDirRead> {
         const failed = await walk(join(current, entry.name), relative);
         if (failed !== undefined) return failed;
       } else if (entry.isFile()) {
-        const full = join(current, entry.name);
-        const info = await lstat(full);
-        if (!info.isFile() || info.nlink > 1) continue;
-        const content = await readFile(full);
-        total += content.byteLength;
-        if (files.length >= MAX_SKILL_FILES || total > MAX_SKILL_BYTES) {
-          return 'スキルが大きすぎます';
-        }
-        files.push({ path: relative, content, mode: info.mode & 0o777 });
+        if (files.length >= MAX_SKILL_FILES) return 'スキルが大きすぎます';
+        const read = await readRegularFile(join(current, entry.name), MAX_SKILL_BYTES - total);
+        if (read === 'skip') continue;
+        if (read === 'too-large') return 'スキルが大きすぎます';
+        total += read.content.byteLength;
+        if (total > MAX_SKILL_BYTES) return 'スキルが大きすぎます';
+        files.push({ path: relative, content: read.content, mode: read.mode });
       }
     }
     return undefined;
@@ -126,12 +151,17 @@ export async function readSkillDir(dir: string): Promise<SkillDirRead> {
   return { ok: true, files };
 }
 
+/** 読めなかったスキルの名前と理由。 */
+export interface SkillProblem {
+  name: string;
+  reason: string;
+}
+
 export interface SkillListing {
   skills: SkillEntry[];
   /** スキル名 → 置き場のディレクトリ。 */
   dirs: Map<string, string>;
-  /** 読めなかったスキルの名前と理由。 */
-  problems: { name: string; reason: string }[];
+  problems: SkillProblem[];
 }
 
 /**
@@ -140,6 +170,8 @@ export interface SkillListing {
  */
 export async function listSkillDirs(roots: readonly string[]): Promise<SkillListing> {
   const listing: SkillListing = { skills: [], dirs: new Map(), problems: [] };
+  // 読めなかった名前も「見た」に含める。CLIは先の置き場を使うため、後ろの同名を代わりに採らない
+  const seen = new Set<string>();
   for (const root of roots) {
     let entries;
     try {
@@ -148,16 +180,18 @@ export async function listSkillDirs(roots: readonly string[]): Promise<SkillList
       continue;
     }
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (!entry.isDirectory() || entry.name.startsWith('.') || listing.dirs.has(entry.name)) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || seen.has(entry.name)) {
         continue;
       }
       const dir = join(root, entry.name);
       const read = await readSkillDir(dir);
       if (!read.ok) {
+        seen.add(entry.name);
         listing.problems.push({ name: entry.name, reason: read.error });
         continue;
       }
       if (!read.files.some((file) => file.path === 'SKILL.md')) continue;
+      seen.add(entry.name);
       listing.dirs.set(entry.name, dir);
       listing.skills.push({ name: entry.name, hash: hashSkillFiles(read.files) });
     }

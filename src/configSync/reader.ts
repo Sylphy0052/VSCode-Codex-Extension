@@ -17,6 +17,7 @@ import {
   readSkillDir,
   sha256Text,
   skillsVersion,
+  type SkillProblem,
 } from './files';
 
 export interface SyncPaths {
@@ -76,8 +77,8 @@ export interface CliSnapshot {
   version: string;
   /** MCP設定だけの版。書き込み直前に読み直して比べる（Codexは`config/batchWrite`の`expectedVersion`）。 */
   mcpVersion: string;
-  /** 読めなかった項目（同期の対象から外れる）。 */
-  problems: string[];
+  /** 読めなかったスキル。差分では`unsupported`の項目になる。 */
+  skillProblems: SkillProblem[];
 }
 
 export type SnapshotResult = { ok: true; snapshot: CliSnapshot } | { ok: false; error: string };
@@ -107,7 +108,7 @@ async function readFileBased(
       skillDirs: listing.dirs,
       version: versionOf(servers, listing.skills),
       mcpVersion: sha256Text(JSON.stringify(servers ?? {})),
-      problems: listing.problems.map((p) => `${p.name}: ${p.reason}`),
+      skillProblems: listing.problems,
     },
   };
 }
@@ -119,13 +120,19 @@ async function readCodex(api: CodexReadApi, cwd: string): Promise<SnapshotResult
   if (!listed.ok) return { ok: false, error: `Codexのスキルを読めません: ${listed.error}` };
   const skills: SkillEntry[] = [];
   const skillDirs = new Map<string, string>();
-  const problems: string[] = [];
-  for (const item of [...listed.skills].sort((a, b) => (a.name < b.name ? -1 : 1))) {
-    if (skillDirs.has(item.name)) continue;
+  const skillProblems: SkillProblem[] = [];
+  const seen = new Set<string>();
+  // 同名は`skills/list`の順（Codexの優先順）の先を採る。安定ソートで同名の順を保つ
+  const ordered = [...listed.skills].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+  for (const item of ordered) {
+    if (seen.has(item.name)) continue;
+    seen.add(item.name);
     const dir = dirname(item.path);
     const read = await readSkillDir(dir);
     if (!read.ok) {
-      problems.push(`${item.name}: ${read.error}`);
+      skillProblems.push({ name: item.name, reason: read.error });
       continue;
     }
     skillDirs.set(item.name, dir);
@@ -140,7 +147,7 @@ async function readCodex(api: CodexReadApi, cwd: string): Promise<SnapshotResult
       skillDirs,
       version: versionOf(config.mcpServers, skills),
       mcpVersion: config.version,
-      problems,
+      skillProblems,
     },
   };
 }
