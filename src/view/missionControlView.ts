@@ -56,8 +56,18 @@ import {
   type McLifecycleRunResult,
 } from './missionControlSessions';
 import { MAX_TASK_RUN_PARALLEL } from '../orchestrator/taskRunState';
-import { pickAttachmentFiles } from './missionControlAttachments';
+import {
+  findChangedAttachmentFiles,
+  parseAttachmentFileStamps,
+  pickAttachmentFiles,
+} from './missionControlAttachments';
 import { parseAction, parseTarget, type SessionControl } from './sessionControlMessage';
+
+/**
+ * 照合のために覚える、選ばせたファイルの数（Issue #2402）。1回の送信の枚数より十分大きくする。
+ * 溢れて忘れたパスは照合で「変わった」扱いになり、送らずに再選択を求める（安全側）。
+ */
+const MAX_PICKED_ATTACHMENT_FILES = 200;
 
 export const MISSION_CONTROL_OPEN_COMMAND = 'agent.missionControl.open';
 /** Mission Controlのタブを閉じる（Issue #2152の5。開いていなければ何もしない）。 */
@@ -184,6 +194,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     open: openPreview,
   });
   private readonly health = new ProviderHealth();
+  /** このウィンドウで添付に選ばせたファイル（Issue #2402）。照合はここにあるパスだけ調べる。 */
+  private readonly pickedAttachmentFiles = new Set<string>();
   private healthGeneration = 0;
   readonly conversations = new MissionControlConversations(
     (view) => {
@@ -487,6 +499,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'pickAttachments':
         this.handlePickAttachments(m);
+        return;
+      case 'checkAttachmentFiles':
+        this.handleCheckAttachmentFiles(m);
         return;
       case 'runCommand':
         this.handleRunCommand(m);
@@ -1313,7 +1328,10 @@ export class MissionControlViewManager implements vscode.Disposable {
         ? message.cwd
         : undefined;
     void pickAttachmentFiles(cwd).then(
-      (picked) =>
+      (picked) => {
+        for (const image of picked?.attachments ?? []) {
+          this.rememberPickedFile(image.file.path);
+        }
         this.postReply(
           seq,
           picked === undefined
@@ -1324,10 +1342,44 @@ export class MissionControlViewManager implements vscode.Disposable {
                 paths: picked.paths,
                 message: picked.skipped.length === 0 ? undefined : picked.skipped.join('\n'),
               },
-        ),
+        );
+      },
       (e: unknown) => {
         this.log.warn(`Mission Control: 添付を選べませんでした: ${String(e)}`);
         this.postReply(seq, { ok: false, error: '添付を選べませんでした' });
+      },
+    );
+  }
+
+  /** 選ばせたパスを覚える。古いものから捨て、覚える数に上限を設ける。 */
+  private rememberPickedFile(filePath: string): void {
+    this.pickedAttachmentFiles.delete(filePath);
+    this.pickedAttachmentFiles.add(filePath);
+    while (this.pickedAttachmentFiles.size > MAX_PICKED_ATTACHMENT_FILES) {
+      const oldest = this.pickedAttachmentFiles.values().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      this.pickedAttachmentFiles.delete(oldest);
+    }
+  }
+
+  /** 送り直す前に、添付の元ファイルが変わっていないかを確かめる（Issue #2402）。 */
+  private handleCheckAttachmentFiles(message: Record<string, unknown>): void {
+    const seq = message.seq;
+    if (typeof seq !== 'number') {
+      return;
+    }
+    const stamps = parseAttachmentFileStamps(message.files);
+    if (stamps === undefined) {
+      this.postReply(seq, { ok: false, error: '添付の照合の依頼が不正です' });
+      return;
+    }
+    void findChangedAttachmentFiles(stamps, this.pickedAttachmentFiles).then(
+      (changedFiles) => this.postReply(seq, { ok: true, changedFiles }),
+      (e: unknown) => {
+        this.log.warn(`Mission Control: 添付の元ファイルを確かめられませんでした: ${String(e)}`);
+        this.postReply(seq, { ok: false, error: '添付の元ファイルを確かめられませんでした' });
       },
     );
   }

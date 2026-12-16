@@ -60,6 +60,7 @@ const TYPE_POLICY = {
   reloadWindow: 'deny',
   pickFolder: 'deny',
   pickAttachments: 'deny',
+  checkAttachmentFiles: 'deny',
   openDiff: 'deny',
   // 閉じた会話を開き直すと拡張ホストでCLIのプロセスを起動する（指示は送らず、再実行もしない）ため、
   // 遠隔の画面からは受けない（Issue #2413）

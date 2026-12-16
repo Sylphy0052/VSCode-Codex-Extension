@@ -1090,6 +1090,8 @@ export type McHostMessage =
       attachments?: McAttachment[] | undefined;
       /** `pickAttachments`の応答: 画像以外のファイルの絶対パス。本文へ`@パス`で差し込む。 */
       paths?: string[] | undefined;
+      /** `checkAttachmentFiles`の応答: 変わった・消えた・調べられなかった元ファイルのパス（Issue #2402）。 */
+      changedFiles?: string[] | undefined;
       /** `usageHistory`の応答（Issue #2176）。 */
       usageHistory?: McUsageHistory | undefined;
       providerHealth?: McProviderHealth | undefined;
@@ -1201,6 +1203,18 @@ export interface McSessionSettings {
 export interface McAttachment {
   name: string;
   dataUrl: string;
+  /**
+   * ファイルから選んだ画像の控え（Issue #2402）。送り直す直前に、元のファイルが変わって
+   * いないかを確かめるのに使う。貼り付けた画像とブラウザー版の選択には無い。
+   */
+  file?: McAttachmentFile | undefined;
+}
+
+/** 添付の元ファイルの控え（Issue #2402）。 */
+export interface McAttachmentFile {
+  path: string;
+  mtimeMs: number;
+  size: number;
 }
 
 /** スラッシュコマンドの候補1件（Issue #2158）。 */
@@ -1305,6 +1319,11 @@ export type McWebviewMessage =
   | ({ type: 'copyRef'; seq: number } & McTarget)
   /** 添付するファイルを選ぶ（Issue #2158）。`cwd`はダイアログの初期位置にだけ使う。 */
   | { type: 'pickAttachments'; seq: number; cwd?: string | undefined }
+  /**
+   * 送り直す前に、添付の元ファイルが選んだ時から変わっていないかを確かめる（Issue #2402）。
+   * 拡張ホストは、このウィンドウで選ばせたパスだけを調べる。
+   */
+  | { type: 'checkAttachmentFiles'; seq: number; files: McAttachmentFile[] }
   /**
    * 許可リスト（`extensionCommands.ts`）の拡張コマンドを実行する（Issue #2161）。送るのは
    * コマンドidだけで、引数は拡張ホストが決める。宛先は、選択中のセッションのproviderを渡す

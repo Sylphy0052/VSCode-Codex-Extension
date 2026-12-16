@@ -6,6 +6,7 @@ import type { GitRequest, GitScreen } from './gitProtocol';
 import type {
   McApprovalDetail,
   McAttachment,
+  McAttachmentFile,
   McControlAction,
   McConversation,
   McConversationAction,
@@ -104,6 +105,8 @@ export interface ReplyResult {
   message?: string | undefined;
   attachments?: McAttachment[] | undefined;
   paths?: string[] | undefined;
+  /** `checkAttachmentFiles`の応答（Issue #2402）。 */
+  changedFiles?: string[] | undefined;
   /** `usageHistory`の応答（Issue #2176）。 */
   usageHistory?: McUsageHistory | undefined;
   providerHealth?: McProviderHealth | undefined;
@@ -189,6 +192,8 @@ export interface Bridge {
   copyRef(target: McTarget): Promise<ReplyResult>;
   /** 添付するファイルを選ばせる（Issue #2158）。`cwd`はダイアログの初期位置。 */
   pickAttachments(cwd: string | undefined): Promise<ReplyResult>;
+  /** 添付の元ファイルが選んだ時から変わっていないかを確かめる（Issue #2402）。 */
+  checkAttachmentFiles(files: readonly McAttachmentFile[]): Promise<ReplyResult>;
   /** runへの操作（Issue #2150）。 */
   runOp(op: McRunOp, runId: string): Promise<ReplyResult>;
   runParallel(runId: string, maxParallel: number): Promise<ReplyResult>;
@@ -350,6 +355,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           message: message.message,
           attachments: message.attachments,
           paths: message.paths,
+          changedFiles: message.changedFiles,
           usageHistory: message.usageHistory,
           providerHealth: message.providerHealth,
           configSyncPreview: message.configSyncPreview,
@@ -470,6 +476,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     reloadWindow: () => call({ type: 'reloadWindow' }),
     copyRef: (to) => call({ type: 'copyRef', ...targetOnly(to) }),
     pickAttachments: (cwd) => call({ type: 'pickAttachments', cwd }),
+    checkAttachmentFiles: (files) => call({ type: 'checkAttachmentFiles', files: [...files] }),
     runOp: (op, runId) => call({ type: 'runOp', op, runId }),
     runParallel: (runId, maxParallel) => call({ type: 'runParallel', runId, maxParallel }),
     runStart: () => call({ type: 'runStart' }),
