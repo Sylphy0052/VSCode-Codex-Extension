@@ -138,7 +138,9 @@ export async function listSkillDirs(roots: readonly string[]): Promise<SkillList
       continue;
     }
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (!entry.isDirectory() || listing.dirs.has(entry.name)) continue;
+      if (!entry.isDirectory() || entry.name.startsWith('.') || listing.dirs.has(entry.name)) {
+        continue;
+      }
       const dir = join(root, entry.name);
       const read = await readSkillDir(dir);
       if (!read.ok) {

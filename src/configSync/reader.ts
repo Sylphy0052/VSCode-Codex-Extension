@@ -67,8 +67,8 @@ export interface CliSnapshot {
   skillDirs: Map<string, string>;
   /** MCP設定の版とスキル一覧の版を畳んだ値。宛先を読み直して比べる。 */
   version: string;
-  /** Codexだけ: `config/batchWrite`の`expectedVersion`に渡す設定ファイルの版。 */
-  codexConfigVersion?: string;
+  /** MCP設定だけの版。書き込み直前に読み直して比べる（Codexは`config/batchWrite`の`expectedVersion`）。 */
+  mcpVersion: string;
   /** 読めなかった項目（同期の対象から外れる）。 */
   problems: string[];
 }
@@ -96,6 +96,7 @@ async function readFileBased(
       skills: listing.skills,
       skillDirs: listing.dirs,
       version: versionOf(servers, listing.skills),
+      mcpVersion: sha256Text(JSON.stringify(servers ?? {})),
       problems: listing.problems.map((p) => `${p.name}: ${p.reason}`),
     },
   };
@@ -128,7 +129,7 @@ async function readCodex(api: CodexReadApi, cwd: string): Promise<SnapshotResult
       skills,
       skillDirs,
       version: versionOf(config.mcpServers, skills),
-      codexConfigVersion: config.version,
+      mcpVersion: config.version,
       problems,
     },
   };

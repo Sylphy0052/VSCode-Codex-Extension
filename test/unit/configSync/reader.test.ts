@@ -95,7 +95,7 @@ describe('configSync/reader', () => {
     };
     const result = await readSnapshot('codex', paths(), api, home);
     if (!result.ok) throw new Error(result.error);
-    expect(result.snapshot.codexConfigVersion).toBe('sha256:abc');
+    expect(result.snapshot.mcpVersion).toBe('sha256:abc');
     expect(result.snapshot.skills.map((s) => s.name)).toEqual(['cx']);
     expect(result.snapshot.mcp[0]?.ok).toBe(true);
   });

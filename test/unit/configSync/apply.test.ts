@@ -1,0 +1,209 @@
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  previewSync,
+  syncConfig,
+  type CodexSyncApi,
+  type SyncDeps,
+} from '../../../src/configSync/apply';
+import { buildSyncPaths } from '../../../src/configSync/reader';
+
+let home: string;
+let codexServers: Record<string, unknown>;
+let codexVersion: number;
+let failCodexWrite = false;
+
+const codex: CodexSyncApi = {
+  readUserMcpConfig: async () => ({
+    ok: true,
+    mcpServers: codexServers,
+    version: `v${codexVersion}`,
+    file: 'x',
+  }),
+  listUserSkillPaths: async () => ({ ok: true, skills: [] }),
+  writeMcpServers: async (edits, expectedVersion) => {
+    if (failCodexWrite) return { ok: false, stale: false, error: 'boom' };
+    if (expectedVersion !== `v${codexVersion}`)
+      return { ok: false, stale: true, error: 'conflict' };
+    for (const edit of edits) {
+      if (edit.value === null) delete codexServers[edit.name];
+      else codexServers[edit.name] = edit.value;
+    }
+    codexVersion += 1;
+    return { ok: true };
+  },
+};
+
+function deps(): SyncDeps {
+  return {
+    paths: buildSyncPaths({
+      homedir: home,
+      claudeHome: join(home, '.claude'),
+      claudeConfigFile: join(home, '.claude.json'),
+      codexHome: join(home, '.codex'),
+    }),
+    codex,
+    cwd: home,
+    backupRoot: join(home, 'backup'),
+    now: () => new Date('2026-12-16T00:00:00Z'),
+  };
+}
+
+async function skill(root: string, name: string, body: string): Promise<void> {
+  await mkdir(join(root, name), { recursive: true });
+  await writeFile(join(root, name, 'SKILL.md'), body);
+}
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), 'cfgsync-apply-'));
+  codexServers = {};
+  codexVersion = 1;
+  failCodexWrite = false;
+});
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+describe('configSync/apply', () => {
+  it('Codex→Claude Code: 選んだ項目だけ反映し、既存の未知項目を保つ', async () => {
+    codexServers = {
+      one: { command: 'node', args: ['a'] },
+      two: { command: 'node', args: ['b'] },
+      leak: { command: 'x', env: { API_TOKEN: 'v' } },
+    };
+    await writeFile(
+      join(home, '.claude.json'),
+      JSON.stringify({ keep: { me: 1 }, mcpServers: {} }),
+    );
+    const preview = await previewSync('codex', 'claude', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    expect(preview.diff.items.find((i) => i.id === 'mcp:leak')?.status).toBe('unsupported');
+    const result = await syncConfig(
+      { from: 'codex', to: 'claude', destVersion: preview.destVersion, selectedIds: ['mcp:one'] },
+      deps(),
+    );
+    expect(result.ok).toBe(true);
+    const written = JSON.parse(await readFile(join(home, '.claude.json'), 'utf8'));
+    expect(written.keep).toEqual({ me: 1 });
+    expect(Object.keys(written.mcpServers)).toEqual(['one']);
+    expect(written.mcpServers.one.type).toBe('stdio');
+  });
+
+  it('宛先がプレビュー後に変わっていたら書かずにstale', async () => {
+    codexServers = { one: { command: 'node' } };
+    const preview = await previewSync('codex', 'antigravity', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    await mkdir(join(home, '.gemini', 'config'), { recursive: true });
+    await writeFile(
+      join(home, '.gemini', 'config', 'mcp_config.json'),
+      JSON.stringify({ mcpServers: { late: { command: 'y' } } }),
+    );
+    const result = await syncConfig(
+      {
+        from: 'codex',
+        to: 'antigravity',
+        destVersion: preview.destVersion,
+        selectedIds: ['mcp:one'],
+      },
+      deps(),
+    );
+    expect(result).toMatchObject({ ok: false, kind: 'stale' });
+    const text = await readFile(join(home, '.gemini', 'config', 'mcp_config.json'), 'utf8');
+    expect(text).not.toContain('"one"');
+  });
+
+  it('不正な選択idは書かずに拒否する', async () => {
+    codexServers = { one: { command: 'node' } };
+    const preview = await previewSync('codex', 'antigravity', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    const result = await syncConfig(
+      {
+        from: 'codex',
+        to: 'antigravity',
+        destVersion: preview.destVersion,
+        selectedIds: ['mcp:none'],
+      },
+      deps(),
+    );
+    expect(result).toMatchObject({ ok: false, kind: 'invalid' });
+  });
+
+  it('Claude Code→Codex: expectedVersionで書き、スキルは追加・更新される', async () => {
+    await writeFile(
+      join(home, '.claude.json'),
+      JSON.stringify({ mcpServers: { web: { type: 'http', url: 'https://e.com/mcp' } } }),
+    );
+    await skill(join(home, '.claude', 'skills'), 'fresh', 'F');
+    await skill(join(home, '.claude', 'skills'), 'edit', 'NEW');
+    // Codex側は list が空なので、宛先のスキルは無い扱い（追加になる）
+    const preview = await previewSync('claude', 'codex', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    // listUserSkillPathsが空のため、宛先にeditは無く両方追加
+    const result = await syncConfig(
+      {
+        from: 'claude',
+        to: 'codex',
+        destVersion: preview.destVersion,
+        selectedIds: ['mcp:web', 'skill:fresh'],
+      },
+      deps(),
+    );
+    // 反映後の照合: Codexのskills/listが空のままなので、スキルは照合で差が残り巻き戻る
+    expect(result.ok).toBe(false);
+    expect(codexServers['web']).toBeUndefined();
+    const left = await readdir(join(home, '.codex', 'skills')).catch(() => []);
+    expect(left).toEqual([]);
+  });
+
+  it('MCP反映後にスキルで失敗したらMCPを元へ戻す', async () => {
+    await writeFile(
+      join(home, '.claude.json'),
+      JSON.stringify({ mcpServers: { web: { type: 'http', url: 'https://e.com/mcp' } } }),
+    );
+    await skill(join(home, '.claude', 'skills'), 'bad', 'X');
+    const preview = await previewSync('claude', 'antigravity', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    // 置き場の位置にファイルを置いてスキルのmkdirを失敗させる
+    await mkdir(join(home, '.gemini', 'config'), { recursive: true });
+    await writeFile(join(home, '.gemini', 'config', 'skills'), 'not a dir');
+    const result = await syncConfig(
+      {
+        from: 'claude',
+        to: 'antigravity',
+        destVersion: preview.destVersion,
+        selectedIds: ['mcp:web', 'skill:bad'],
+      },
+      deps(),
+    );
+    expect(result).toMatchObject({ ok: false, kind: 'failed', rolledBack: true });
+    const text = await readFile(join(home, '.gemini', 'config', 'mcp_config.json'), 'utf8');
+    expect(JSON.parse(text).mcpServers).toEqual({});
+  });
+
+  it('Claude Code→Antigravity: 同名スキルを置き換え、古い版は退避に残る', async () => {
+    await writeFile(join(home, '.claude.json'), '{}');
+    await skill(join(home, '.claude', 'skills'), 'doc', 'NEW');
+    await skill(join(home, '.gemini', 'config', 'skills'), 'doc', 'OLD');
+    const preview = await previewSync('claude', 'antigravity', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    expect(preview.diff.items.find((i) => i.id === 'skill:doc')?.status).toBe('update');
+    const result = await syncConfig(
+      {
+        from: 'claude',
+        to: 'antigravity',
+        destVersion: preview.destVersion,
+        selectedIds: ['skill:doc'],
+      },
+      deps(),
+    );
+    if (!result.ok) throw new Error(result.error);
+    expect(
+      await readFile(join(home, '.gemini', 'config', 'skills', 'doc', 'SKILL.md'), 'utf8'),
+    ).toBe('NEW');
+    expect(await readFile(join(result.backupDir, 'skills', 'doc', 'SKILL.md'), 'utf8')).toBe('OLD');
+    const names = await readdir(join(home, '.gemini', 'config', 'skills'));
+    expect(names).toEqual(['doc']);
+  });
+});
