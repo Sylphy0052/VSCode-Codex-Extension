@@ -218,6 +218,7 @@ import {
   REVIEW_QUEUED_MESSAGE,
   REVIEW_RETRY_ACTION,
   reviewCandidates,
+  reviewDeliveryFailureMessage,
   reviewFailureOf,
   reviewMessages,
   reviewRetryPrompt,
@@ -231,6 +232,21 @@ import {
   reconcileQueuedFeedback,
   ReviewFeedbackStore,
 } from './view/reviewFeedbackStore';
+import {
+  batchFileLabel,
+  commonReviewCandidates,
+  feedbackLocation,
+  REVIEW_BATCH_DROP_ACTION,
+  REVIEW_BATCH_RESTORE_ACTION,
+  resolveUncertainBatch,
+  diffRevisionOf,
+  MAX_BATCH_DRAFTS,
+  MAX_STORED_DRAFTS,
+  ReviewDraftStore,
+  settleDraftBatches,
+  submitReview,
+  type ReviewDraft,
+} from './view/reviewBatch';
 import { ClaudeChatViewManager } from './view/claudeChatView';
 import { type ClaudeAccountDeps, ControlPanelViewProvider } from './view/controlPanelView';
 import {
@@ -1347,6 +1363,30 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // Issue #1165）を横断表示する。ここでは状態を保存・更新しないため、元の画面で解決すれば
   // 次の更新で自然に消える。
   const reviewFeedbackStore = new ReviewFeedbackStore(context.workspaceState);
+  const reviewDraftStore = new ReviewDraftStore(context.workspaceState);
+  // 送信中のまま終了したまとまりは復元時に失敗になる。会話へ届いたかが分からないため
+  // 下書きを自動では戻さず、利用者が会話を確かめてから戻すか破棄するかを選ぶ（Issue #2407）
+  const resolveUncertainReviewBatch = (batchId: string, choice: string | undefined): void => {
+    if (resolveUncertainBatch(reviewFeedbackStore, reviewDraftStore, batchId, choice)) {
+      refreshAttention();
+    }
+  };
+  const uncertainBatchMessage = (batchId: string): string => {
+    const record = reviewFeedbackStore.list().find((r) => r.batchId === batchId);
+    const count = reviewDraftStore.list().filter((d) => d.batchId === batchId).length;
+    return `${record?.file ?? 'レビュー指摘'}への${count}件の指摘のまとまりは、送信中に終了しました。会話へ届いていないかを確かめてから選んでください`;
+  };
+  const restoredBatches = settleDraftBatches(reviewDraftStore.list(), reviewFeedbackStore.list());
+  reviewDraftStore.settle(restoredBatches);
+  for (const batchId of restoredBatches.uncertain) {
+    void vscode.window
+      .showWarningMessage(
+        uncertainBatchMessage(batchId),
+        REVIEW_BATCH_RESTORE_ACTION,
+        REVIEW_BATCH_DROP_ACTION,
+      )
+      .then((choice) => resolveUncertainReviewBatch(batchId, choice));
+  }
   // 待ち項目（Issue #2135）を最初に見た時刻。状態側に発生時刻が無いため、ここで覚える
   const pendingFirstSeen = new PendingFirstSeen();
   const attentionChats = (provider: 'codex' | 'claude') => {
@@ -1392,8 +1432,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       (provider, threadId) =>
         provider === 'codex' ? chat.getChatState(threadId) : claudeChat.getChatState(threadId),
     )) {
-      reviewFeedbackStore.transition(id, to);
+      const moved = reviewFeedbackStore.transition(id, to);
+      // まとめて送った指摘が会話の終了で届かなかった場合は、下書きが送り直しの経路になる
+      if (to === 'failed' && moved.batchId !== undefined) {
+        reviewFeedbackStore.transition(id, 'discarded');
+      }
     }
+    // まとめて送った下書きは送信済みで消し、届かなかったものは下書きへ戻す（Issue #2407）
+    reviewDraftStore.settle(
+      settleDraftBatches(reviewDraftStore.list(), reviewFeedbackStore.list()),
+    );
   };
   const refreshAttention = (): void => {
     attention.refresh();
@@ -1432,6 +1480,141 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       'agent.localReviewActive',
       isActiveReviewDiff(),
     );
+  };
+  // 拡張機能が開いたDiffの変更後側で、保存済みかつ開いた時点のままの変更行を選んでいるか。
+  // 1件送信と下書きへの追加で同じ条件を使う。
+  const checkedReviewSelection = ():
+    | {
+        review: NonNullable<typeof localReviewContext>;
+        editor: vscode.TextEditor;
+        selectionEnd: number;
+      }
+    | undefined => {
+    const review = localReviewContext;
+    const editor = vscode.window.activeTextEditor;
+    if (
+      review === undefined ||
+      editor === undefined ||
+      editor.selection.isEmpty ||
+      !isActiveReviewDiff()
+    ) {
+      void vscode.window.showWarningMessage('拡張機能が開いたDiffの変更後側で選択してください');
+      return undefined;
+    }
+    if (editor.document.uri.scheme !== 'file' || editor.document.isDirty) {
+      void vscode.window.showWarningMessage('保存済みのファイルだけをレビュー指摘として送れます');
+      return undefined;
+    }
+    if (editor.document.getText() !== review.after) {
+      void vscode.window.showWarningMessage(
+        'Diffを開いた後にファイル内容が変わりました。差分を開き直してください',
+      );
+      return undefined;
+    }
+    const selectionEnd =
+      editor.selection.end.character === 0 &&
+      editor.selection.end.line > editor.selection.start.line
+        ? editor.selection.end.line - 1
+        : editor.selection.end.line;
+    if (
+      !isChangedLineSelection(editor.selection.start.line, selectionEnd, review.changedLineRanges)
+    ) {
+      void vscode.window.showWarningMessage('変更後の行だけを選択してください');
+      return undefined;
+    }
+    return { review, editor, selectionEnd };
+  };
+  const allLocalReviewSessions = (): LocalReviewSession[] => [
+    ...chat.managedSessions().map((session) => ({ ...session, provider: 'codex' as const })),
+    ...claudeChat.managedSessions().map((session) => ({ ...session, provider: 'claude' as const })),
+  ];
+  // 指摘の本文を会話へ送る。応答中なら待ち行列に積まれ、取り消しの照合用に項目idを控える。
+  const deliverReviewPayload = async (
+    target: { provider: 'codex' | 'claude'; threadId: string },
+    payload: string,
+  ): Promise<{
+    failure: ReviewFailureReason | undefined;
+    queued: boolean;
+    queuedId: string | undefined;
+  }> => {
+    let sent: ReviewDeliveryResult;
+    try {
+      sent =
+        target.provider === 'codex'
+          ? await chat.sendReviewFeedback(target.threadId, payload)
+          : claudeChat.sendReviewFeedback(target.threadId, payload);
+    } catch {
+      // 送信中のまま残さない（Issue #1381）
+      sent = 'deliveryFailed';
+    }
+    if (sent !== 'queued') {
+      return { failure: reviewFailureOf(sent), queued: false, queuedId: undefined };
+    }
+    // 取り消しを照合できるよう、積まれた項目のidを控える（同じ本文なら最後のもの）
+    const queuedState =
+      target.provider === 'codex'
+        ? chat.getChatState(target.threadId)
+        : claudeChat.getChatState(target.threadId);
+    const queuedId = queuedState?.queued.filter((m) => m.text.includes(payload)).at(-1)?.id;
+    void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
+    return { failure: undefined, queued: true, queuedId };
+  };
+  // 下書きの各ファイルを読み直して今の版を求める。未保存の変更がある・読めないものは版なし。
+  const readDraftRevisions = async (
+    drafts: readonly ReviewDraft[],
+  ): Promise<Map<string, string | undefined>> => {
+    const result = new Map<string, string | undefined>();
+    for (const uri of new Set(drafts.map((d) => d.uri))) {
+      try {
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(uri));
+        result.set(uri, doc.isDirty ? undefined : diffRevisionOf(doc.getText()));
+      } catch {
+        result.set(uri, undefined);
+      }
+    }
+    return result;
+  };
+  const showDraftRange = async (draft: ReviewDraft): Promise<void> => {
+    const start = Math.max(0, draft.startLine - 1);
+    const end = Math.max(start, draft.endLine - 1);
+    await vscode.window.showTextDocument(vscode.Uri.parse(draft.uri), {
+      selection: new vscode.Range(start, 0, end, Number.MAX_SAFE_INTEGER),
+      preview: false,
+    });
+  };
+  // 版が変わった下書きがあれば、一部だけ送らずに止め、選び直すか削除するかを選ばせる
+  const handleStaleDrafts = async (
+    stale: readonly ReviewDraft[],
+    stalePaths: readonly string[],
+  ): Promise<void> => {
+    const reopen = '失効した指摘を開く';
+    const remove = '失効した指摘を削除';
+    const choice = await vscode.window.showWarningMessage(
+      `下書きの後に次のファイルが変わったため、どの指摘も送っていません: ${stalePaths.join(', ')}。` +
+        '失効した指摘は、会話から差分を開き直して行を選び直し、下書きに追加し直してください',
+      reopen,
+      remove,
+    );
+    if (choice === remove) {
+      reviewDraftStore.remove(stale.map((d) => d.id));
+      return;
+    }
+    if (choice !== reopen) return;
+    // 複数ある場合は、選び直す指摘を利用者が選ぶ
+    const target =
+      stale.length === 1
+        ? stale[0]
+        : (
+            await vscode.window.showQuickPick(
+              stale.map((draft) => ({
+                label: `$(warning) ${draft.file}:${draft.startLine}-${draft.endLine}`,
+                detail: draft.comment,
+                draft,
+              })),
+              { title: '選び直す失効した指摘' },
+            )
+          )?.draft;
+    if (target !== undefined) await showDraftRange(target);
   };
   context.subscriptions.push(
     vscode.commands.registerCommand('agent.localReview.start', async (target: unknown) => {
@@ -1500,47 +1683,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       refreshLocalReviewContext();
     }),
     vscode.commands.registerCommand('agent.localReview.send', async () => {
-      const review = localReviewContext;
-      const editor = vscode.window.activeTextEditor;
-      if (
-        review === undefined ||
-        editor === undefined ||
-        editor.selection.isEmpty ||
-        !isActiveReviewDiff()
-      ) {
-        void vscode.window.showWarningMessage('拡張機能が開いたDiffの変更後側で選択してください');
-        return;
-      }
-      if (editor.document.uri.scheme !== 'file' || editor.document.isDirty) {
-        void vscode.window.showWarningMessage('保存済みのファイルだけをレビュー指摘として送れます');
-        return;
-      }
-      if (editor.document.getText() !== review.after) {
-        void vscode.window.showWarningMessage(
-          'Diffを開いた後にファイル内容が変わりました。差分を開き直してください',
-        );
-        return;
-      }
-      const selectionEnd =
-        editor.selection.end.character === 0 &&
-        editor.selection.end.line > editor.selection.start.line
-          ? editor.selection.end.line - 1
-          : editor.selection.end.line;
-      const selectedLinesAreChanged = isChangedLineSelection(
-        editor.selection.start.line,
-        selectionEnd,
-        review.changedLineRanges,
-      );
-      if (!selectedLinesAreChanged) {
-        void vscode.window.showWarningMessage('変更後の行だけを選択してください');
-        return;
-      }
-      const allReviewCandidates = (): LocalReviewSession[] => [
-        ...chat.managedSessions().map((session) => ({ ...session, provider: 'codex' as const })),
-        ...claudeChat
-          .managedSessions()
-          .map((session) => ({ ...session, provider: 'claude' as const })),
-      ];
+      const checked = checkedReviewSelection();
+      if (checked === undefined) return;
+      const { review, editor } = checked;
+      const allReviewCandidates = allLocalReviewSessions;
       const candidates = () =>
         reviewCandidates(
           allReviewCandidates(),
@@ -1629,27 +1775,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         if (!stillEligible()) {
           failure = 'stale';
         } else {
-          let sent: ReviewDeliveryResult;
-          try {
-            sent =
-              target.session.provider === 'codex'
-                ? await chat.sendReviewFeedback(target.session.threadId, payload)
-                : claudeChat.sendReviewFeedback(target.session.threadId, payload);
-          } catch {
-            // 送信中のまま残さない（Issue #1381）
-            sent = 'deliveryFailed';
-          }
-          if (sent === 'queued') {
-            queued = true;
-            // 取り消しを照合できるよう、積まれた項目のidを控える（同じ本文なら最後のもの）
-            const queuedState =
-              target.session.provider === 'codex'
-                ? chat.getChatState(target.session.threadId)
-                : claudeChat.getChatState(target.session.threadId);
-            queuedId = queuedState?.queued.filter((m) => m.text.includes(payload)).at(-1)?.id;
-            void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
-          }
-          failure = reviewFailureOf(sent);
+          ({ failure, queued, queuedId } = await deliverReviewPayload(target.session, payload));
         }
         reviewFeedbackStore.transition(
           record.id,
@@ -1705,12 +1831,233 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       };
       await vscode.window.showQuickPick(
         [...records].reverse().map((r) => ({
-          label: `${labels[r.state] ?? r.state}  ${r.file}:${r.startLine}-${r.endLine}`,
+          label: `${labels[r.state] ?? r.state}  ${feedbackLocation(r)}`,
           description: new Date(r.updatedAt).toLocaleString(),
           detail: r.comment,
         })),
         { title: 'ローカルレビュー指摘の一覧' },
       );
+    }),
+    // 複数ファイルの指摘を下書きにためて、1件のレビューとして送る（Issue #2407）
+    vscode.commands.registerCommand('agent.localReview.addDraft', async () => {
+      const checked = checkedReviewSelection();
+      if (checked === undefined) return;
+      const { review, editor, selectionEnd } = checked;
+      const comment = await vscode.window.showInputBox({
+        title: 'レビュー指摘を下書きに追加',
+        prompt: 'この範囲への指摘を書いてください。下書きは後でまとめて1件の依頼として送ります',
+        placeHolder: '例: nullの場合の挙動を確認して修正してください',
+        validateInput: (value) => (value.trim() === '' ? '指摘を入力してください' : undefined),
+      });
+      if (comment === undefined) return;
+      const range = editor.selection;
+      const selected = editor.document.getText(range);
+      if (selected.length > 8_000) {
+        void vscode.window.showWarningMessage('選択範囲は8,000文字以下にしてください');
+        return;
+      }
+      // 入力中にファイルが変わっていれば、古い行に指摘を付けない
+      if (editor.document.isDirty || editor.document.getText() !== review.after) {
+        void vscode.window.showWarningMessage(
+          'Diffを開いた後にファイル内容が変わりました。差分を開き直してください',
+        );
+        return;
+      }
+      const draft = reviewDraftStore.add({
+        source: review.source,
+        uri: editor.document.uri.toString(),
+        file: workspaceRelativeDisplayPath(editor.document.uri),
+        side: 'modified',
+        diffRevision: diffRevisionOf(review.after),
+        startLine: range.start.line + 1,
+        // 次の行の先頭で終わる選択は、その行を含めない（変更行の判定と同じ範囲にする）
+        endLine: selectionEnd + 1,
+        selected,
+        comment: comment.trim(),
+      });
+      if (draft === undefined) {
+        void vscode.window.showWarningMessage(
+          `下書きは${MAX_STORED_DRAFTS}件までです。送るか削除してから追加してください`,
+        );
+        return;
+      }
+      const sendNow = 'まとめて送る';
+      const choice = await vscode.window.showInformationMessage(
+        `レビュー指摘を下書きに追加しました（${reviewDraftStore.available().length}件）`,
+        sendNow,
+      );
+      if (choice === sendNow) await vscode.commands.executeCommand('agent.localReview.sendDrafts');
+    }),
+    vscode.commands.registerCommand('agent.localReview.sendDrafts', async () => {
+      const available = reviewDraftStore.available();
+      if (available.length === 0) {
+        void vscode.window.showInformationMessage('送れるレビュー指摘の下書きはありません');
+        return;
+      }
+      const revisions = await readDraftRevisions(available);
+      const picked = await vscode.window.showQuickPick(
+        available.map((draft) => ({
+          label: `${revisions.get(draft.uri) === draft.diffRevision ? '' : '$(warning) 失効  '}${draft.file}:${draft.startLine}-${draft.endLine}`,
+          detail: draft.comment,
+          picked: true,
+          draft,
+        })),
+        {
+          title: '1件のレビューにまとめて送る下書きを選択',
+          canPickMany: true,
+        },
+      );
+      if (picked === undefined || picked.length === 0) return;
+      if (picked.length > MAX_BATCH_DRAFTS) {
+        void vscode.window.showWarningMessage(
+          `1回に送れる指摘は${MAX_BATCH_DRAFTS}件までです。選ぶ数を減らしてください`,
+        );
+        return;
+      }
+      const drafts = picked.map((item) => item.draft);
+      // 送信先を選ぶ前に版を照合し、失効があれば一部だけ送らずに止める
+      const precheck = submitReview(revisions, drafts, { provider: 'codex' }, '');
+      if (precheck.state === 'stale') {
+        const staleIds = new Set(precheck.staleDraftIds);
+        await handleStaleDrafts(
+          drafts.filter((d) => staleIds.has(d.id)),
+          precheck.stalePaths,
+        );
+        return;
+      }
+      // 送信先は、全下書きの差分元と同じworktreeで動いている別会話のうち、全件に共通するもの
+      const commonCandidates = (): LocalReviewSession[] =>
+        commonReviewCandidates(
+          allLocalReviewSessions(),
+          drafts,
+          workspaceFolderPaths(),
+          (uri) => vscode.Uri.parse(uri).fsPath,
+        );
+      const destinations = commonCandidates();
+      const firstSource = drafts[0]?.source;
+      if (destinations.length === 0 || firstSource === undefined) {
+        void vscode.window.showWarningMessage(
+          firstSource === undefined
+            ? '送れるレビュー指摘の下書きはありません'
+            : noReviewCandidateMessage(
+                allLocalReviewSessions(),
+                firstSource,
+                workspaceFolderPaths(),
+              ),
+        );
+        return;
+      }
+      const target = await vscode.window.showQuickPick(
+        destinations.map((session) => ({
+          label: session.title,
+          description: session.provider === 'codex' ? 'Codex' : 'Claude Code',
+          session,
+        })),
+        { title: 'レビューの送信先', placeHolder: '実行中の対象エージェント会話を選択' },
+      );
+      if (target === undefined) return;
+      const batchId = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      const plan = submitReview(revisions, drafts, target.session, batchId);
+      if (plan.state !== 'ready' || plan.confirmation === undefined) return;
+      const confirmed = await vscode.window.showWarningMessage(
+        plan.confirmation,
+        { modal: true },
+        '送信',
+      );
+      if (confirmed !== '送信') return;
+      // 確認中に差分や送信先が変わっていないかを、全ファイル読み直して確かめる
+      const fresh = submitReview(await readDraftRevisions(drafts), drafts, target.session, batchId);
+      if (fresh.state === 'stale') {
+        const staleIds = new Set(fresh.staleDraftIds);
+        await handleStaleDrafts(
+          drafts.filter((d) => staleIds.has(d.id)),
+          fresh.stalePaths,
+        );
+        return;
+      }
+      const stillTarget = commonCandidates().some(
+        (c) => c.provider === target.session.provider && c.threadId === target.session.threadId,
+      );
+      if (fresh.payload === undefined || !stillTarget) {
+        void vscode.window.showWarningMessage(
+          '送信先の会話が終了したか、送れる状態ではありません。下書きは残しています',
+        );
+        return;
+      }
+      // 同じ下書きを2つのまとまりで送らない（確認中に別の送信が始まった場合も含む）
+      if (
+        !reviewDraftStore.lock(
+          drafts.map((d) => d.id),
+          batchId,
+        )
+      ) {
+        void vscode.window.showWarningMessage(
+          '下書きが変わったか、別の送信に含まれています。もう一度選び直してください',
+        );
+        return;
+      }
+      const first = drafts[0];
+      const record = reviewFeedbackStore.add({
+        provider: target.session.provider,
+        threadId: target.session.threadId,
+        file: batchFileLabel(drafts),
+        startLine: first?.startLine ?? 0,
+        endLine: first?.endLine ?? 0,
+        comment: `${drafts.length}件: ${drafts.map((d) => d.comment).join(' / ')}`,
+        payload: fresh.payload,
+        batchId,
+      });
+      reviewFeedbackStore.transition(record.id, 'sending');
+      const { failure, queued, queuedId } = await deliverReviewPayload(
+        target.session,
+        fresh.payload,
+      );
+      reviewFeedbackStore.transition(
+        record.id,
+        failure === undefined ? (queued ? 'queued' : 'sent') : failureState(failure),
+        queuedId,
+      );
+      if (failure !== undefined) {
+        // 下書きが送り直しの経路なので、失敗の記録は要対応一覧に残さない
+        reviewFeedbackStore.transition(record.id, 'discarded');
+      }
+      reconcileQueuedReviewFeedback();
+      refreshAttention();
+      if (failure !== undefined) {
+        void vscode.window.showWarningMessage(
+          `${failure === 'stale' ? '対象のDiffまたは送信先の状態が変わりました' : reviewDeliveryFailureMessage(failure)}。下書きは残しています。もう一度「まとめて送る」を実行してください`,
+        );
+      } else if (!queued) {
+        void vscode.window.showInformationMessage(
+          `${drafts.length}件の指摘を1件のレビューとして送りました`,
+        );
+      }
+    }),
+    vscode.commands.registerCommand('agent.localReview.drafts', async () => {
+      const drafts = reviewDraftStore.list();
+      if (drafts.length === 0) {
+        void vscode.window.showInformationMessage('レビュー指摘の下書きはありません');
+        return;
+      }
+      const revisions = await readDraftRevisions(drafts);
+      const item = await vscode.window.showQuickPick(
+        drafts.map((draft) => ({
+          label: `${draft.batchId !== undefined ? '送信中  ' : revisions.get(draft.uri) === draft.diffRevision ? '' : '$(warning) 失効  '}${draft.file}:${draft.startLine}-${draft.endLine}`,
+          detail: draft.comment,
+          draft,
+        })),
+        { title: 'レビュー指摘の下書き' },
+      );
+      if (item === undefined) return;
+      const open = '開く';
+      const remove = '削除';
+      const choice = await vscode.window.showInformationMessage(
+        `${item.draft.file}:${item.draft.startLine}-${item.draft.endLine}\n${item.draft.comment}`,
+        open,
+        ...(item.draft.batchId === undefined ? [remove] : []),
+      );
+      if (choice === open) await showDraftRange(item.draft);
+      if (choice === remove) reviewDraftStore.remove([item.draft.id]);
     }),
     vscode.window.onDidChangeActiveTextEditor(refreshLocalReviewContext),
   );
@@ -1733,6 +2080,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         const item = reviewFeedbackStore.get(target.id);
         if (item === undefined) {
           refreshAttention();
+          return;
+        }
+        // まとめて送った指摘は下書きが送り直しの経路になる（Issue #2407）
+        const batchId = item.batchId;
+        if (batchId !== undefined) {
+          void vscode.window
+            .showWarningMessage(
+              uncertainBatchMessage(batchId),
+              REVIEW_BATCH_RESTORE_ACTION,
+              REVIEW_BATCH_DROP_ACTION,
+            )
+            .then((choice) => resolveUncertainReviewBatch(batchId, choice));
           return;
         }
         // 再読込後は送り直しの経路が無いため、破棄できないと要対応一覧に残り続ける

@@ -33,6 +33,8 @@ export interface ReviewFeedbackRecord {
   readonly payload: string;
   /** キュー待ちになったときの待ち行列の項目id。取り消しの照合に使う。旧データには無い。 */
   readonly queuedId?: string;
+  /** 複数の下書きを1件にまとめて送ったときのまとまりのid（Issue #2407）。1件送信には無い。 */
+  readonly batchId?: string;
   readonly state: ReviewFeedbackState;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -157,6 +159,7 @@ function isRecord(value: unknown): value is ReviewFeedbackRecord {
     typeof v.comment === 'string' &&
     typeof v.payload === 'string' &&
     (v.queuedId === undefined || typeof v.queuedId === 'string') &&
+    (v.batchId === undefined || typeof v.batchId === 'string') &&
     typeof v.state === 'string' &&
     STATES.includes(v.state) &&
     typeof v.createdAt === 'number' &&
