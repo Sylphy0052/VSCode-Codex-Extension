@@ -14,6 +14,7 @@ export const BROWSER_UNAVAILABLE_REASON =
  * - クリア・巻き戻し: 許可表で拒否される
  * - 分岐・引き継ぎ: 新しい会話がVS Code側に開き、失敗の通知もVS Code側にだけ出る
  * - 工程の停止: 確認のダイアログがVS Code側に出る（許可表で拒否される）
+ * - セッションの削除: 元に戻せないので許可表で拒否される
  */
 export function isBrowserHiddenCommand(command: McKeyCommand): boolean {
   switch (command.kind) {
@@ -26,6 +27,8 @@ export function isBrowserHiddenCommand(command: McKeyCommand): boolean {
       );
     case 'taskOp':
       return command.op === 'stop';
+    case 'lifecycle':
+      return command.op === 'delete';
     default:
       return false;
   }

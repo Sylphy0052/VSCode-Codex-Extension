@@ -196,6 +196,8 @@ export function LaunchSettingsFields(props: {
 /** 複数選択（`x`）したセッションへまとめて行う操作の帯。 */
 export function MarkBar(props: {
   count: number;
+  /** ブラウザー版では削除を出さない（許可表で拒否される。Issue #2518）。 */
+  hideDelete?: boolean;
   onOp: (op: McLifecycleOp) => void;
   onClear: () => void;
 }): JSX.Element | null {
@@ -223,15 +225,17 @@ export function MarkBar(props: {
       >
         archive
       </button>
-      <button
-        type="button"
-        class="btn"
-        onClick={() => props.onOp('delete')}
-        title="削除（Shift+D）"
-        data-key-label="Shift+D"
-      >
-        削除
-      </button>
+      {props.hideDelete === true ? null : (
+        <button
+          type="button"
+          class="btn"
+          onClick={() => props.onOp('delete')}
+          title="削除（Shift+D）"
+          data-key-label="Shift+D"
+        >
+          削除
+        </button>
+      )}
       <button
         type="button"
         class="btn"
@@ -249,6 +253,8 @@ export function MarkBar(props: {
 export function LifecycleButtons(props: {
   provider: McProvider;
   marked: boolean;
+  /** ブラウザー版では削除を出さない（許可表で拒否される。Issue #2518）。 */
+  hideDelete?: boolean;
   onOp: (op: McLifecycleOp) => void;
   onToggleMark: () => void;
 }): JSX.Element {
@@ -284,16 +290,18 @@ export function LifecycleButtons(props: {
       >
         {LIFECYCLE_LABELS.archive}
       </button>
-      <button
-        type="button"
-        class="btn"
-        disabled={!archivable}
-        onClick={() => props.onOp('delete')}
-        title={reason ?? '削除（Shift+D）。元に戻せません'}
-        data-key-label="Shift+D"
-      >
-        {LIFECYCLE_LABELS.delete}
-      </button>
+      {props.hideDelete === true ? null : (
+        <button
+          type="button"
+          class="btn"
+          disabled={!archivable}
+          onClick={() => props.onOp('delete')}
+          title={reason ?? '削除（Shift+D）。元に戻せません'}
+          data-key-label="Shift+D"
+        >
+          {LIFECYCLE_LABELS.delete}
+        </button>
+      )}
     </div>
   );
 }

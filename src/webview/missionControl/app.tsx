@@ -2082,7 +2082,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 セッション（{String(sessions.length + antigravity.length + pendingOnlyRows.length)}
                 ）
               </h2>
-              <MarkBar count={marks.size} onOp={runLifecycle} onClear={() => setMarks(new Set())} />
+              <MarkBar
+                count={marks.size}
+                hideDelete={bridge.browser === true}
+                onOp={runLifecycle}
+                onClear={() => setMarks(new Set())}
+              />
               {pendingOnlyRows.map((target) => (
                 <div
                   key={targetKey(target)}
@@ -3087,6 +3092,7 @@ function SessionDetail(props: {
       <LifecycleButtons
         provider={session.provider}
         marked={props.marked}
+        hideDelete={props.bridge.browser === true}
         onOp={props.onLifecycle}
         onToggleMark={props.onToggleMark}
       />
