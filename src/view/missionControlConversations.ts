@@ -53,12 +53,12 @@ function selection(entry: Entry): Selection {
 }
 
 /**
- * ターンに結び付いた要求だけを外す。非同期の質問（Issue #2538）はターンの後も答えを待つ。
- * `keepAsync`が偽なら非同期の質問も外す（新しい指示を送ったとき）。
+ * 非同期の質問（Issue #2538）だけ（`async`が真）か、それ以外だけ（偽）を外す。
+ * 非同期の質問はターンの後も答えを待ち、新しい指示を送ったときに外す。
  */
-function clearRequests(s: Selection, keepAsync: boolean): void {
+function clearRequests(s: Selection, async: boolean): void {
   for (const [id, { prompt }] of s.requests)
-    if (!keepAsync || !prompt || !isAsyncPrompt(prompt)) s.requests.delete(id);
+    if ((!!prompt && isAsyncPrompt(prompt)) === async) s.requests.delete(id);
 }
 
 function approvalId(s: Selection): string | undefined {
@@ -462,7 +462,7 @@ export class MissionControlConversations {
           sentTurn = result.data.turnId;
           s.turn = sentTurn;
           // 送った指示（答えを含む）で、残っていた非同期の質問は済んだものとする
-          clearRequests(s, false);
+          clearRequests(s, true);
           break;
         case 'answerPrompt':
           if (request.feature === 'answerPrompt')
@@ -474,7 +474,7 @@ export class MissionControlConversations {
         case 'interrupt':
           if (s.turn) (s.interrupted ??= new Set()).add(s.turn);
           delete s.turn;
-          clearRequests(s, true);
+          clearRequests(s, false);
           break;
         case 'unsubscribe':
           this.selected = selection(entry);
@@ -523,7 +523,7 @@ export class MissionControlConversations {
       case 'turnEnded':
         if (s.turn === event.turnId) {
           delete s.turn;
-          clearRequests(s, true);
+          clearRequests(s, false);
         }
         break;
       case 'approval':

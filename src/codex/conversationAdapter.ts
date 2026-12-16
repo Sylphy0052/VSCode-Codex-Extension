@@ -177,6 +177,8 @@ class CodexConversationAdapter implements ConversationAdapter {
     | { kind: 'asyncPrompt'; prompt: PendingPrompt }
   >();
   private readonly seenItems = new Set<string>();
+  /** 質問として出した非同期の質問の項目id（Issue #2538） */
+  private readonly seenAsyncItems = new Set<string>();
   private readonly seen = new Set<ServerRequest['id']>();
   private detached = false;
   private advisorPaused = false;
@@ -255,7 +257,7 @@ class CodexConversationAdapter implements ConversationAdapter {
       // 開始中に画面を切り替えたCOREは、開始要求を再照合してから購読を閉じる。
       // それまではstartの対応状況を保持し、二重開始は下のcurrentで防ぐ。
       this.capabilities.start = 'unsupported';
-      if (this.report && !this.approvals.size) {
+      if (this.report && !this.hasTurnApprovals()) {
         // 画面への配信だけ止め、送信中のターンが終わるまで完了通知を受け取る。
         // 再購読しても、このターンの旧要求や受信途中の相談は復活させない。
         this.advisorPaused = true;
@@ -599,7 +601,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     if (
       method === 'turn/completed' &&
       state.successfulTurnSeq === state.turnCompletionSeq &&
-      !this.approvals.size &&
+      !this.hasTurnApprovals() &&
       !this.unfinishedPlan
     )
       this.report?.complete(turnId);
@@ -702,6 +704,9 @@ class CodexConversationAdapter implements ConversationAdapter {
     raw: unknown,
   ): void {
     if (item?.kind !== 'agentMessage' || item.codexMessageKind !== 'asyncQuestion') return;
+    // 同じ項目の完了通知が再び届いても、質問を二重に出さない（答えた後も含む）
+    if (this.seenAsyncItems.has(item.id)) return;
+    this.seenAsyncItems.add(item.id);
     const prompt = describeAsyncQuestion(
       item.id,
       (raw as { questions?: unknown } | null)?.questions,
@@ -710,6 +715,13 @@ class CodexConversationAdapter implements ConversationAdapter {
     const key = randomUUID();
     this.approvals.set(key, { kind: 'asyncPrompt', prompt });
     this.publish({ kind: 'question', turnId, prompt: { ...prompt, requestId: key } });
+  }
+
+  /** ターンに結び付いた要求（承認・サーバー要求の質問）があるか。非同期の質問は数えない。 */
+  private hasTurnApprovals(): boolean {
+    for (const approval of this.approvals.values())
+      if (approval.kind !== 'asyncPrompt') return true;
+    return false;
   }
 
   private dropAsyncPrompts(): void {

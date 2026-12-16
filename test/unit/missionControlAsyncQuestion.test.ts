@@ -141,6 +141,29 @@ it('応答中の答えはanswerPromptのまま送る', async () => {
   expect(t.last().pendingIds).toEqual([]);
 });
 
+it('ターンの外で断るときはanswerPromptのまま送り、質問を外す', async () => {
+  const t = await started();
+  t.fire({ kind: 'question', turnId: 'turn-1', prompt: asyncPrompt });
+  t.fire({ kind: 'turnEnded', turnId: 'turn-1' });
+  const id = asyncPrompt.requestId;
+  t.receive({ action: 'inspect', pendingRequestId: id });
+  const sent = await t.run({
+    feature: 'answerPrompt',
+    pendingRequestId: id,
+    submission: { action: 'decline', values: {} },
+  });
+  expect(sent[0]).toMatchObject({ feature: 'answerPrompt', payload: { pendingRequestId: id } });
+  expect(t.last().pendingIds).toEqual([]);
+});
+
+it('普通の指示を送っても、ターンに結び付いた要求は外さない', async () => {
+  const t = await started();
+  t.fire({ kind: 'question', turnId: 'turn-1', prompt: asyncPrompt });
+  t.fire({ kind: 'question', turnId: 'turn-1', prompt: serverPrompt });
+  await t.run({ feature: 'send', text: '追加の指示' });
+  expect(t.last().pendingIds).toEqual(['req-1']);
+});
+
 it('新しい指示を送ると残っていた非同期の質問を外す', async () => {
   const t = await started();
   t.fire({ kind: 'question', turnId: 'turn-1', prompt: asyncPrompt });

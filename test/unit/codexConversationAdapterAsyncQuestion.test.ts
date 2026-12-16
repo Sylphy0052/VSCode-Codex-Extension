@@ -142,6 +142,15 @@ describe('会話画面に非同期の質問を出す（Issue #2538）', () => {
     expect(event && 'turnId' in event ? event.turnId : undefined).toBe('turn-1');
   });
 
+  it('同じ項目の完了通知が再び届いても質問を二重に出さない', async () => {
+    const t = await setup();
+    await t.sendText('質問して');
+    t.askQuestion();
+    t.askQuestion();
+
+    expect(t.questions()).toHaveLength(1);
+  });
+
   it('応答中に答えるとturn/steerで利用者入力として送る', async () => {
     const t = await setup();
     await t.sendText('質問して');
