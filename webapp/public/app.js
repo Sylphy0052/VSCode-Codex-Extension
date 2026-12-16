@@ -118,6 +118,7 @@ async function apiRequest(path, payload, retry = true) {
   } catch (error) {
     if (error instanceof StaleTabError) return { error: error.message, reopen: true };
     return {
+      unreachable: linked && !payload,
       error: payload
         ? '操作結果を確認できません。再送前に拡張で確認してください。'
         : '拡張との接続を確認しています。',
@@ -615,23 +616,31 @@ async function refreshNotes(force = false) {
   );
 }
 
+let timer;
+let failures = 0;
+const slowRetryAfter = 4; // 配信担当が交代する約10秒間は通常の間隔で再試行する。
 async function refresh(force = false) {
-  if (syncing || document.hidden) return;
+  if (syncing || document.hidden || current.reopen) return;
+  clearTimeout(timer);
   syncing = true;
   if (force) $('reload').disabled = true;
   try {
     const data = await apiRequest('/api/sessions');
+    failures = data?.unreachable ? failures + 1 : 0;
+    if (failures >= slowRetryAfter) {
+      data.error +=
+        ' ポートを変更した場合は、VS CodeのMission Controlで地球儀ボタンを押してWebUIを開き直してください。';
+    }
     $('sync').textContent = data?.error
-      ? '更新停止'
+      ? data.reopen
+        ? '更新停止'
+        : '再接続中'
       : '最終確認 ' + new Date().toLocaleTimeString('ja-JP');
     if (data === null) {
       if (force) refreshNotes(true);
       return;
     }
-    if (data.reopen) {
-      clearInterval(timer);
-      $('reload').hidden = true;
-    }
+    if (data.reopen) $('reload').hidden = true;
     if (data.error) tag = null;
     current = { rows: [], projects: {}, integrations: {}, ...data };
     current.rows.sort((a, b) => priority(a) - priority(b) || (b.changed ?? 0) - (a.changed ?? 0));
@@ -675,6 +684,9 @@ async function refresh(force = false) {
   } finally {
     syncing = false;
     $('reload').disabled = false;
+    if (!document.hidden && !current.reopen) {
+      timer = setTimeout(() => refresh(), failures >= slowRetryAfter ? 30000 : 5000);
+    }
   }
 }
 for (const button of buttons)
@@ -732,13 +744,8 @@ $('theme').onclick = () =>
     'theme',
     document.documentElement.classList.toggle('light') ? 'light' : 'dark',
   );
-let timer;
-function schedule() {
-  clearInterval(timer);
-  if (!document.hidden && !current.reopen) {
-    refresh();
-    timer = setInterval(() => refresh(), 5000);
-  }
-}
-document.addEventListener('visibilitychange', schedule);
-schedule();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearTimeout(timer);
+  else refresh();
+});
+refresh();
