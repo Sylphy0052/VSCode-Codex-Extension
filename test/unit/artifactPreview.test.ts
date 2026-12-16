@@ -20,6 +20,9 @@ describe('artifactPreview', () => {
   it('Markdownの外部参照と埋め込みを検出する', () => {
     expect(markdownNeedsSandbox('![a](https://e.com/a.png)')).toBe(true);
     expect(markdownNeedsSandbox('![a](//e.com/a.png)')).toBe(true);
+    // URLとして`//`に読み替えられるバックスラッシュ形式。
+    expect(markdownNeedsSandbox('![a](\\\\\\\\host\\\\share\\\\a.png)')).toBe(true);
+    expect(markdownNeedsSandbox('![a](/\\host/a.png)')).toBe(true);
     expect(markdownNeedsSandbox('![a][x]\n\n[x]: http://e.com/a')).toBe(true);
     expect(markdownNeedsSandbox('<img src=x>')).toBe(true);
     expect(markdownNeedsSandbox('<script>1</script>')).toBe(true);
@@ -84,6 +87,18 @@ describe('artifactPreview', () => {
     ).toBe(true);
     expect(svgNeedsSandbox('<rect style="background:image-set( //e.com/a 1x)"/>')).toBe(true);
     expect(svgNeedsSandbox('<rect style="fill:rgb(0,0,0);stroke:red"/>')).toBe(false);
+    expect(svgNeedsSandbox('<style>@media (min-width:100px){rect{fill:red}}</style><rect/>')).toBe(
+      false,
+    );
+    // 引用符の中の`'`・`)`で照合がずれても、style外の属性のurl()を見逃さない。
+    expect(svgNeedsSandbox('<rect fill="url(&quot;http://e/a)b.svg#p&quot;)"/>')).toBe(true);
+    expect(svgNeedsSandbox(`<rect mask='url("http://e/a\\'b")'/>`)).toBe(true);
+    expect(svgNeedsSandbox('<rect fill="url(#grad)"/>')).toBe(false);
+    // SMILの値で外部参照へ書き換える。
+    expect(
+      svgNeedsSandbox(`<set attributeName="style" to="background:image-set('http://e/x')"/>`),
+    ).toBe(true);
+    expect(svgNeedsSandbox('<animate attributeName="fill" values="red;blue"/>')).toBe(false);
   });
 
   it('表示方式を決める', () => {

@@ -307,7 +307,21 @@ describe('MissionControlArtifacts', () => {
       expect(updates[0]).toMatchObject({ state: 'stale' });
     });
 
-    it('読めなくなった理由を消失と区別して通知する', async () => {
+    it('独自パネルは読めなくなった理由を消失と区別して通知する', async () => {
+      await writeFile(join(root, 'a.md'), '![x](https://e.com/a.png)');
+      artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
+      artifacts.setNotifier((u) => updates.push(u));
+      const l = await list(artifacts);
+      const r = await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+      expect(r).toMatchObject({ kind: 'opened', mode: 'sandbox' });
+      await writeFile(join(root, 'a.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+      __watchers[0]?.fireChange(vscode.Uri.file(join(root, 'a.md')));
+      await vi.waitFor(() => expect(updates).toHaveLength(1));
+      expect(updates[0]).toMatchObject({ state: 'unreadable' });
+      expect(updates[0]?.reason).toContain('元の場所: a.md');
+    });
+
+    it('標準の表示は消失以外で読めなくなると閉じる（上限超えで検査を外す迂回を防ぐ）', async () => {
       await writeFile(join(root, 'a.md'), '# a');
       artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
       artifacts.setNotifier((u) => updates.push(u));
@@ -316,8 +330,9 @@ describe('MissionControlArtifacts', () => {
       await writeFile(join(root, 'a.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
       __watchers[0]?.fireChange(vscode.Uri.file(join(root, 'a.md')));
       await vi.waitFor(() => expect(updates).toHaveLength(1));
-      expect(updates[0]).toMatchObject({ state: 'unreadable' });
+      expect(updates[0]).toMatchObject({ state: 'closed' });
       expect(updates[0]?.reason).toContain('元の場所: a.md');
+      expect(__watchers[0]?.disposed).toBe(true);
     });
 
     it('開く途中でパネルが破棄されたら購読を作らず、開いた独自パネルを閉じる', async () => {
@@ -432,6 +447,24 @@ describe('MissionControlArtifacts', () => {
       expect(__watchers[0]?.disposed).toBe(true);
     });
 
+    it('標準で開いた画像が形式違いへ差し替わると、タブを閉じて理由を通知する', async () => {
+      const { r } = await openFirst({ 'a.png': PNG }, '?? a.png\0');
+      if (r.kind !== 'opened') throw new Error('opened expected');
+      __tabs.open(new TabInputCustom(uriOf('a.png'), 'imagePreview.previewEditor'));
+      await writeFile(join(root, 'a.png'), '<svg><script/></svg>');
+      __watchers[0]?.fireChange(uriOf('a.png'));
+      await vi.waitFor(() => expect(updates).toHaveLength(1));
+      expect(updates[0]).toMatchObject({ editorRef: r.editorRef, state: 'closed' });
+      expect(updates[0]?.reason).toContain('拡張子と合わない');
+      expect(vscode.window.tabGroups.all[0]?.tabs).toHaveLength(0);
+    });
+
+    it('「..」で始まる名前のディレクトリ配下は作業ルート内として開く', async () => {
+      await mkdir(join(root, '..docs'));
+      const { r } = await openFirst({ '..docs/a.md': '# a' }, '?? ..docs/a.md\0');
+      expect(r).toMatchObject({ kind: 'opened', path: '..docs/a.md' });
+    });
+
     it('再読込で外部参照入りと分かったら、タブを閉じて解放する', async () => {
       const { r } = await openFirst({ 'a.md': '# a' }, '?? a.md\0');
       if (r.kind !== 'opened') throw new Error('opened expected');
@@ -488,6 +521,41 @@ describe('MissionControlArtifacts', () => {
       });
       expect(r).toMatchObject({ kind: 'unavailable', stale: true });
       expect(vscode.window.tabGroups.all[0]?.tabs).toHaveLength(0);
+    });
+
+    it('標準のビューで開く途中に中身が変わったら、開いたタブを閉じる', async () => {
+      await writeFile(join(root, 'a.md'), '# a');
+      artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
+      const l = await list(artifacts);
+      vi.spyOn(vscode.commands, 'executeCommand').mockImplementation(async () => {
+        __tabs.open(new TabInputCustom(uriOf('a.md'), MD));
+        await writeFile(join(root, 'a.md'), '![x](https://e.com/a.png)');
+        return undefined;
+      });
+      const r = await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+      expect(r).toMatchObject({ kind: 'unavailable', stale: true });
+      expect(JSON.stringify(r)).toContain('開く途中で中身が変わった');
+      expect(vscode.window.tabGroups.all[0]?.tabs).toHaveLength(0);
+      expect(__watchers).toHaveLength(0);
+    });
+
+    it('別の会話の参照が使っているタブは、開く途中で無効になっても閉じない', async () => {
+      const { r: first } = await openFirst({ 'a.md': '# a' }, '?? a.md\0');
+      expect(first).toMatchObject({ kind: 'opened' });
+      __tabs.open(new TabInputCustom(uriOf('a.md'), MD));
+      const l = await list(artifacts);
+      let gone = false;
+      vi.spyOn(vscode.commands, 'executeCommand').mockImplementation(() => {
+        gone = true;
+        return Promise.resolve(undefined);
+      });
+      const r = await artifacts.run(() => (gone ? undefined : { watch, root, output: '' }), {
+        op: 'open',
+        snapshot: l.snapshot,
+        index: 0,
+      });
+      expect(r).toMatchObject({ kind: 'unavailable', stale: true });
+      expect(vscode.window.tabGroups.all[0]?.tabs).toHaveLength(1);
     });
 
     it('全解除で独自パネルも閉じる', async () => {

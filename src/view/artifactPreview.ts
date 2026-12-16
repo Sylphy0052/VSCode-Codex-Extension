@@ -81,7 +81,8 @@ const HTML_TAG_START = /<[A-Za-z!/?]/u;
 const MD_IMAGE_SYNTAX = /!\[/u;
 // data:以外のスキーム付きURL。「Note: x」のような文は拾わないよう、コロンの直後は空白でない。
 const SCHEME_URL = /(?<![A-Za-z0-9+.-])(?!data:)[A-Za-z][A-Za-z0-9+.-]*:(?=[^\s])/iu;
-const PROTOCOL_RELATIVE = /(?<![:\w])\/\/(?=[^\s])/u;
+// `//host`のほか、URLとして`//`に読み替えられる`\\host`・`/\host`・`\/host`も拾う。
+const PROTOCOL_RELATIVE = /(?<![:\w])[\\/][\\/](?=[^\s])/u;
 
 /**
  * 外部参照または埋め込みコードを含むMarkdownか。迂回されないよう、エンティティと
@@ -96,7 +97,10 @@ export function markdownNeedsSandbox(text: string): boolean {
 }
 
 const SVG_HREF = /\b(?:xlink:)?href\s*=\s*(?:"\s*([^"]*)"|'\s*([^']*)'|([^\s>]+))/giu;
-const CSS_URL_FUNCTION = /url\(\s*(['"]?)\s*([^)'"]*)\1\s*\)/giu;
+const CSS_URL_FUNCTION = /url\(\s*['"]?\s*([^\s'"])?/giu;
+const SMIL_VALUE = /[\s/"'](?:to|values|from|by)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/giu;
+// URLの`\`は`/`として解釈されるので、`//`と同じに扱う。
+const DOUBLE_SLASH = /[\\/][\\/]/u;
 const SVG_EVENT_ATTRIBUTE = /[\s/"']on[a-z]+\s*=/iu;
 
 /** CSSのエスケープ（`\72`）を解除する。`u\72l(`のような綴りの迂回を防ぐ。 */
@@ -113,8 +117,9 @@ const SVG_STYLE_ELEMENT =
   /<\s*(?:[\w.-]+:)?style\b[^>]*>([\s\S]*?)<\s*\/\s*(?:[\w.-]+:)?style\s*>/giu;
 const SVG_STYLE_ATTRIBUTE = /[\s/"']style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/giu;
 const CSS_STRING = /"([^"]*)"|'([^']*)'/gu;
-// 引用符なしの関数引数（`image-set(http://…)`）。`fill:red`のような宣言は`(`の直後でないので拾わない。
-const CSS_UNQUOTED_ARGUMENT = /\(\s*(?:(?!data:)[A-Za-z][A-Za-z0-9+.-]*:(?=\S)|\/\/)/iu;
+// 引用符なしの関数引数（`image-set(http://…)`）。取得されるURLは`//`を持つので、`(scheme://`か`(//`だけを拾う。
+// `@media (min-width:100px)`のような条件や`fill:red`の宣言は拾わない。
+const CSS_UNQUOTED_ARGUMENT = /\(\s*(?:[A-Za-z][A-Za-z0-9+.-]*:)?[\\/][\\/]/iu;
 
 /**
  * CSSに、data:以外のスキーム付きURLか`//`始まりの参照があるか。文字列リテラル（`image-set("...")`）と
@@ -143,8 +148,13 @@ export function svgNeedsSandbox(source: string): boolean {
   for (const match of text.matchAll(SVG_ATTRIBUTE_NAME)) {
     if (SVG_HREF_NAME.test((match[1] ?? match[2] ?? match[3] ?? '').trim())) return true;
   }
+  // SMILの値でstyle等を外部参照へ書き換える経路（`to="background:image-set('//…')"`）。
+  for (const match of text.matchAll(SMIL_VALUE)) {
+    if (DOUBLE_SLASH.test(match[1] ?? match[2] ?? match[3] ?? '')) return true;
+  }
+  // 中身の先頭が`#`の文書内参照だけを許す。引用符の中の`'`・`)`で照合がずれないよう、先頭だけを見る。
   for (const match of text.matchAll(CSS_URL_FUNCTION)) {
-    if (!(match[2] ?? '').trim().startsWith('#')) return true;
+    if (match[1] !== '#') return true;
   }
   // `url()`を使わない文字列参照。xmlns等で誤検知しないよう、styleの要素・属性の中だけを見る。
   for (const match of text.matchAll(SVG_STYLE_ELEMENT)) {

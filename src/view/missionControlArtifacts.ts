@@ -96,10 +96,15 @@ export async function readArtifact(
   const limit = artifactLimit(kind);
   const stat = await regularFile(root, file, limit);
   if (!stat) throw new Error('UNSUPPORTED');
-  const handle = await open(path.join(root, file), constants.O_RDONLY | constants.O_NOFOLLOW);
+  // lstatの後にFIFOへ差し替えられても待ち続けないよう、O_NONBLOCKで開く（通常のファイルには影響しない）。
+  const handle = await open(
+    path.join(root, file),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
   if (kind === 'raster') {
     // 拡張子だけで標準ビューへ渡さない。先頭の数バイトが形式と合うかを確かめる。
     try {
+      if (!(await handle.stat()).isFile()) throw new Error('UNSUPPORTED');
       const head = Buffer.alloc(12);
       const { bytesRead } = await handle.read(head, 0, 12, 0);
       if (!matchesRaster(file, head.subarray(0, bytesRead))) throw new Error('UNSUPPORTED');
@@ -296,7 +301,7 @@ export class MissionControlArtifacts {
     try {
       real = await realpath(full);
       const rel = path.relative(await realpath(root), real);
-      if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel))
+      if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))
         return unavailable(describeFailure(new Error('UNSUPPORTED'), entry.path));
     } catch (error) {
       return unavailable(describeFailure(error, entry.path));
@@ -333,11 +338,31 @@ export class MissionControlArtifacts {
         return unavailable(`安全な表示を開けませんでした（元の場所: ${entry.path}）。`);
       }
     }
-    // await後にパネルが閉じられた・会話が変わったときは、購読を作らない。
-    if (!valid()) {
+    // 検査から標準のビューが読むまでの間に差し替えられていないか、開いた後にもう一度確かめる。
+    let changed = false;
+    if (shown === 'standard') {
+      try {
+        changed = (await readArtifact(root, entry.path, entry.kind)).version !== current.version;
+      } catch {
+        changed = true;
+      }
+    }
+    // await後にパネルが閉じられた・会話が変わった・中身が変わったときは、購読を作らない。
+    const stillValid = valid();
+    if (!stillValid || changed) {
       panel?.dispose();
-      if (shown === 'standard') await this.closeTabs(viewType, [vscode.Uri.file(real).toString()]);
-      return unavailable(closedMessage, true);
+      const uri = vscode.Uri.file(real).toString();
+      // 別の会話の参照が同じタブを使っていれば残す（その参照の監視が中身の変化を扱う）。
+      const shared = [...this.refs.values()].some(
+        (r) => !r.panel && r.key === uri && r.viewType === viewType,
+      );
+      if (shown === 'standard' && !shared) await this.closeTabs(viewType, [uri]);
+      return stillValid
+        ? unavailable(
+            `開く途中で中身が変わったため閉じました（元の場所: ${entry.path}）。一覧を更新してから選び直してください。`,
+            true,
+          )
+        : unavailable(closedMessage, true);
     }
     const editorRef = randomUUID();
     this.subscribe(
@@ -486,9 +511,20 @@ export class MissionControlArtifacts {
     } catch (error) {
       failure = error;
     }
+    // 消失以外で読めなくなった（途中のディレクトリを含むsymlinkへの差し替え・形式違い・上限超え・権限）。
+    // こちらは中身を検査できないが、標準の表示は読み直して再描画しうるので閉じる。
+    const failureCode =
+      failure instanceof Error && 'code' in failure ? String(failure.code) : undefined;
+    const replaced = failure !== undefined && failureCode !== 'ENOENT';
     for (const { ref: r, shown } of targets) {
       if (this.refs.get(r.editorRef) !== r || r.shown !== shown) continue;
-      if (content === undefined) {
+      // 同じ実体を表示する標準のタブは、利用者が自分で開いたものも含めて閉じる（外部の取得を止めるため）。
+      if (!r.panel && content === undefined && replaced) {
+        const reason = describeFailure(failure, r.path);
+        this.release(r.editorRef);
+        await this.closeStandard(r);
+        this.notifier?.({ editorRef: r.editorRef, path: r.path, state: 'closed', reason });
+      } else if (content === undefined) {
         const code = failure instanceof Error && 'code' in failure ? String(failure.code) : '';
         r.flag = code === 'ENOENT' ? 'missing' : 'unreadable';
         this.notifier?.({
