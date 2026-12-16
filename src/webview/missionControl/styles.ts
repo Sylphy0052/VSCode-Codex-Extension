@@ -126,6 +126,14 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .turn-title { font-family: var(--vscode-editor-font-family, monospace); overflow-wrap: anywhere; color: var(--vscode-descriptionForeground); }
 .turn-output { margin: 4px 0 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); background: var(--vscode-textCodeBlock-background, transparent); padding: 4px 6px; }
 .turn-hidden-match { font-size: 11px; }
+.turn-timing { flex: none; margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
+.turn-timing.partial { color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }
+.tool-timing-summary { display: grid; gap: 2px; }
+.tool-timing-total { margin: 0; font-size: 11px; }
+.tool-timing-longest { margin: 0; padding-left: 20px; font-size: 11px; }
+.tool-timing-jump { padding: 0; color: var(--vscode-textLink-foreground); background: none; border: none; cursor: pointer; text-align: left; font-size: 11px; }
+.tool-timing-jump:hover { text-decoration: underline; }
+.tool-timing-jump:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 .turn-match { color: inherit; background: var(--vscode-editor-findMatchHighlightBackground, var(--vscode-editor-selectionHighlightBackground)); }
 .turn-match.current { background: var(--vscode-editor-findMatchBackground, var(--vscode-editor-selectionBackground)); outline: 1px solid var(--vscode-editor-findMatchBorder, var(--vscode-focusBorder)); }
 .help { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: color-mix(in srgb, var(--vscode-editor-background) 70%, transparent); }
