@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1217.8",
+  "version": "2026.1217.9",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -1887,6 +1887,28 @@
           "default": 60,
           "scope": "application",
           "description": "Advisorへの相談1回の待ち時間（秒）。送信確認を含む。"
+        },
+        "agent.discussion.enabled": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "会話のエージェントが複数のセッション（2〜4件の参加者と進行役）を同席させて議論させるツール（discuss）を使えるようにする。開始のたびに参加者・周回上限・最大送信数を確認する。参加者へは議題と発言を一時質問として送る（本流の会話には残らない）。"
+        },
+        "agent.discussion.maxRounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "default": 3,
+          "scope": "application",
+          "description": "議論の周回上限。1回の議論で送る最大数は、周回上限×（参加者数＋1）。"
+        },
+        "agent.discussion.timeoutSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 180,
+          "default": 120,
+          "scope": "application",
+          "description": "議論で1件の問いに回答を待つ時間（秒）。超えるとその参加者は離脱として扱う。一時質問の待ち時間の上限（180秒）に合わせている。"
         },
         "agent.sessions.messaging": {
           "type": "boolean",

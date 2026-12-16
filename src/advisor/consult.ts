@@ -18,7 +18,7 @@ export const consultTool: McpToolDefinition = {
 
 // 参照先を開かない。質問と抜粋を別々に伏せ、送信前に同じ本文を利用者に見せる。
 // 拡張が発行するMCP接続URLではパス自体が認証情報になる。
-function sanitize(value: string): string {
+export function sanitize(value: string): string {
   return redactCredentials(value)
     .text.replace(/(https?:\/\/)[^/\s@]+@/giu, '$1<MASKED>@')
     .replace(/\/mcp\/[0-9a-f]{32}/giu, '/mcp/<MASKED>')
