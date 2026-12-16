@@ -55,6 +55,14 @@ const FILE_QUERY_DEBOUNCE_MS = 150;
 /** 送信キューを開いている間に読み直す間隔。 */
 const QUEUE_POLL_MS = 2_000;
 
+/** 定型文の画面を開いた時点の指示欄。 */
+interface TemplateRange {
+  sessionKey: string;
+  text: string;
+  start: number;
+  end: number;
+}
+
 /** 直前の定型文の挿入。挿入後に指示欄を変えていなければ、挿入前へ戻せる（Issue #2415）。 */
 interface TemplateInsert {
   before: string;
@@ -136,10 +144,15 @@ export function Composer(props: {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const queueRef = useRef<HTMLUListElement>(null);
   const pendingCaret = useRef<number | undefined>(undefined);
-  /** 定型文の画面を開いた時点の選択範囲。閉じるまで持つ（Issue #2415）。 */
-  const [templateRange, setTemplateRange] = useState<{ start: number; end: number } | undefined>(
-    undefined,
-  );
+  /**
+   * 定型文の画面を開いた時点の会話・指示欄の文字・選択範囲。閉じるまで持つ（Issue #2415）。
+   * 挿入は画面の応答を待った後に呼ばれるので、最新の値をrefでも持つ。
+   */
+  const [templateRange, setTemplateRange] = useState<TemplateRange | undefined>(undefined);
+  const templateRangeRef = useRef(templateRange);
+  templateRangeRef.current = templateRange;
+  const textRef = useRef(text);
+  textRef.current = text;
   const [lastInsert, setLastInsert] = useState<TemplateInsert | undefined>(undefined);
   /** 取り消しで戻す選択範囲。描画の後で入力欄へ当てる。 */
   const pendingRange = useRef<{ start: number; end: number } | undefined>(undefined);
@@ -251,22 +264,44 @@ export function Composer(props: {
   const openTemplates = (): void => {
     const input = inputRef.current;
     const start = input?.selectionStart ?? text.length;
-    setTemplateRange({ start, end: input?.selectionEnd ?? start });
+    setTemplateRange({ sessionKey: session.key, text, start, end: input?.selectionEnd ?? start });
   };
 
+  // 画面を開いたまま別の会話を選んだら閉じる（前の会話のリポジトリへ保存・挿入しない）
+  useEffect(() => {
+    setTemplateRange((range) =>
+      range === undefined || range.sessionKey === session.key ? range : undefined,
+    );
+  }, [session.key]);
+
   /** 開いた時点の選択範囲を定型文の本文で置き換える。CLIへは何も送らない。 */
-  const insertTemplate = (template: McPromptTemplate): void => {
-    const range = templateRange ?? { start: text.length, end: text.length };
-    const result = editTemplate(template, template.revision, { text, ...range });
-    setTemplateRange(undefined);
-    if (!result.ok) {
-      return;
+  const insertTemplate = (
+    template: McPromptTemplate,
+    expectedRevision: number,
+  ): string | undefined => {
+    const range = templateRangeRef.current;
+    const current = textRef.current;
+    if (range === undefined) {
+      return '定型文の画面は閉じられています';
     }
+    if (range.text !== current) {
+      return '定型文の画面を開いた後に指示欄が変わったため、挿入しませんでした';
+    }
+    const result = editTemplate(template, expectedRevision, {
+      text: current,
+      start: range.start,
+      end: range.end,
+    });
+    if (!result.ok) {
+      return 'この定型文は別の画面で保存し直されました。内容を確かめてから挿入してください';
+    }
+    setTemplateRange(undefined);
     querySeq.current += 1;
     setCompletion(undefined);
     setText(result.text);
-    setLastInsert({ before: text, after: result.text, start: range.start, end: range.end });
+    setLastInsert({ before: current, after: result.text, start: range.start, end: range.end });
     pendingRange.current = { start: result.cursor, end: result.cursor };
+    return undefined;
   };
 
   /** 直前の定型文の挿入を取り消す。挿入後に指示欄を変えていたら何もしない。 */
@@ -859,7 +894,7 @@ export function Composer(props: {
           repoKey={session.repoKey}
           onClose={() => {
             setTemplateRange(undefined);
-            pendingRange.current = templateRange;
+            pendingRange.current = { start: templateRange.start, end: templateRange.end };
           }}
           onInsert={insertTemplate}
         />

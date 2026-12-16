@@ -2175,6 +2175,47 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(dialog.textContent).toContain('別の画面で保存し直されました');
     });
 
+    it('照合の応答を待つ間に閉じたら、届いた応答では挿入しない', async () => {
+      const { window, doc, input, dialog, posted, deliver } = await open();
+      buttonByText(dialog, '挿入').click();
+      await tick();
+      dialog.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await tick();
+      expect(doc.querySelector('[aria-label="定型文"]')).toBeNull();
+      const check = posted.filter((m) => m.type === 'templates').at(-1);
+      deliver({
+        type: 'reply',
+        seq: check?.seq,
+        ok: true,
+        templates: listing,
+        templateRepo: '/w/app',
+      });
+      await tick();
+      expect(input.value).toBe('abcdef');
+    });
+
+    it('削除は2回押したときだけ送り、英字キーは背後の画面へ届けない', async () => {
+      const { window, dialog, posted } = await open();
+      const remove = buttonByText(dialog, '削除');
+      remove.click();
+      await tick();
+      expect(posted.some((m) => m.type === 'templateDelete')).toBe(false);
+      buttonByText(dialog, 'もう一度押すと削除').click();
+      await tick();
+      expect(posted.filter((m) => m.type === 'templateDelete').at(-1)).toMatchObject({
+        repoKey: '/w/app',
+        id: 'p1',
+        scope: 'personal',
+        revision: 1,
+      });
+      // ボタンの上の`n`（新規起動のキー）で新規起動の画面を開かない
+      buttonByText(dialog, '閉じる').dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'n', bubbles: true }),
+      );
+      await tick();
+      expect(posted.some((m) => m.type === 'launchOptions')).toBe(false);
+    });
+
     it('保存が競合したら両方を並べ、上書きは保存されている版を指定して保存し直す', async () => {
       const { window, dialog, posted, deliver } = await open();
       buttonByText(dialog, '編集…').click();

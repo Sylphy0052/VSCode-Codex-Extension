@@ -39,8 +39,11 @@ export function TemplatesDialog(props: {
   /** 選んだ会話のrepoKey。プロジェクト用の範囲を決める。 */
   repoKey: string | undefined;
   onClose: () => void;
-  /** 選んだ定型文を指示欄へ挿入する。最新の版と照合した後に呼ぶ。 */
-  onInsert: (template: McPromptTemplate) => void;
+  /**
+   * 選んだ定型文を指示欄へ挿入する。`expectedRevision`は一覧で見ていた版。挿入しなかったら
+   * 理由の文を返す（版が変わった、開いた後に指示欄が変わった）。
+   */
+  onInsert: (template: McPromptTemplate, expectedRevision: number) => string | undefined;
 }): JSX.Element {
   const { bridge, repoKey } = props;
   const [templates, setTemplates] = useState<McPromptTemplate[] | undefined>(undefined);
@@ -81,71 +84,88 @@ export function TemplatesDialog(props: {
   const index = Math.min(cursor, Math.max(items.length - 1, 0));
   const selected = items[index];
 
-  /** 最新の一覧と版を照合してから挿入する。版が変わっていれば読み直した一覧を見せて止める。 */
-  const insert = (template: McPromptTemplate | undefined): void => {
-    if (template === undefined || busy) return;
+  /** 閉じた後に届いた応答で、状態を変えたり挿入したりしないための印。 */
+  const alive = useRef(true);
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
+  /** 処理中か。`busy`の再描画を待たずに二重押下・キーの連打を止める。 */
+  const busyRef = useRef(false);
+  /** 削除を確かめている定型文（1回目の押下で控え、2回目で消す）。 */
+  const [confirmDelete, setConfirmDelete] = useState<string | undefined>(undefined);
+
+  const run = (task: () => Promise<void>): void => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(undefined);
-    void reload()
-      .then((result) => {
-        if (!result.ok) return;
-        const latest = result.templates?.find(
-          (t) => t.id === template.id && t.scope === template.scope,
-        );
-        if (latest === undefined) {
-          setNotice('この定型文は別の画面で削除されました');
-        } else if (latest.revision !== template.revision) {
-          setNotice('この定型文は別の画面で保存し直されました。内容を確かめてから挿入してください');
-        } else {
-          props.onInsert(latest);
-        }
-      })
-      .finally(() => setBusy(false));
+    setNotice(undefined);
+    void task().finally(() => {
+      busyRef.current = false;
+      if (alive.current) setBusy(false);
+    });
+  };
+
+  /**
+   * 最新の一覧を読み直してから挿入する。版の照合は`onInsert`（`editTemplate`）が、
+   * 一覧で見ていた版を期待する版として行う。
+   */
+  const insert = (template: McPromptTemplate | undefined): void => {
+    if (template === undefined) return;
+    run(async () => {
+      const result = await reload();
+      if (!alive.current || !result.ok) return;
+      const latest = result.templates?.find(
+        (t) => t.id === template.id && t.scope === template.scope,
+      );
+      if (latest === undefined) {
+        setNotice('この定型文は別の画面で削除されました');
+        return;
+      }
+      const refused = props.onInsert(latest, template.revision);
+      if (refused !== undefined) setNotice(refused);
+    });
   };
 
   const save = (value: Draft): void => {
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    void bridge
-      .templateSave(repoKey, value)
-      .then((result) => {
-        apply(result);
-        if (result.ok) {
-          setDraft(undefined);
-          setConflict(undefined);
-          return;
-        }
-        if (result.templateConflict !== undefined) {
-          setConflict({ stored: result.templateConflict, mine: value });
-          return;
-        }
+    run(async () => {
+      const result = await bridge.templateSave(repoKey, value);
+      if (!alive.current) return;
+      apply(result);
+      if (result.ok) {
+        setDraft(undefined);
+        setConflict(undefined);
+      } else if (result.templateConflict !== undefined) {
+        setConflict({ stored: result.templateConflict, mine: value });
+      } else {
         setError(result.error ?? '定型文を保存できませんでした');
-      })
-      .finally(() => setBusy(false));
+      }
+    });
   };
 
   const remove = (template: McPromptTemplate): void => {
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    void bridge
-      .templateDelete(repoKey, template)
-      .then((result) => {
-        apply(result);
-        if (!result.ok) {
-          setError(result.error ?? '定型文を削除できませんでした');
-        }
-      })
-      .finally(() => setBusy(false));
+    if (confirmDelete !== `${template.scope}:${template.id}`) {
+      setConfirmDelete(`${template.scope}:${template.id}`);
+      return;
+    }
+    setConfirmDelete(undefined);
+    run(async () => {
+      const result = await bridge.templateDelete(repoKey, template);
+      if (!alive.current) return;
+      apply(result);
+      if (!result.ok) setError(result.error ?? '定型文を削除できませんでした');
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
+    // 背後の画面のキー（一覧の操作・英字のアクセスキー）へ届けない
+    e.stopPropagation();
+    if (e.isComposing) return;
     if (e.key === 'Escape') {
       e.preventDefault();
-      e.stopPropagation();
       if (conflict !== undefined) setConflict(undefined);
       else if (draft !== undefined) setDraft(undefined);
       else props.onClose();
@@ -155,12 +175,11 @@ export function TemplatesDialog(props: {
     if (draft !== undefined || conflict !== undefined || e.target !== queryRef.current) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      e.stopPropagation();
       const step = e.key === 'ArrowDown' ? 1 : -1;
       setCursor(Math.min(Math.max(index + step, 0), Math.max(items.length - 1, 0)));
-    } else if (e.key === 'Enter' && !e.isComposing) {
+      setConfirmDelete(undefined);
+    } else if (e.key === 'Enter') {
       e.preventDefault();
-      e.stopPropagation();
       insert(selected);
     }
   };
@@ -224,7 +243,10 @@ export function TemplatesDialog(props: {
                   class={i === index ? 'row selected' : 'row'}
                   role="option"
                   aria-selected={i === index}
-                  onClick={() => setCursor(i)}
+                  onClick={() => {
+                    setCursor(i);
+                    setConfirmDelete(undefined);
+                  }}
                   onDblClick={() => insert(t)}
                 >
                   <span />
@@ -289,7 +311,9 @@ export function TemplatesDialog(props: {
                   if (selected !== undefined) remove(selected);
                 }}
               >
-                削除
+                {selected !== undefined && confirmDelete === `${selected.scope}:${selected.id}`
+                  ? 'もう一度押すと削除'
+                  : '削除'}
               </button>
             )}
             <button type="button" class="btn" onClick={props.onClose}>

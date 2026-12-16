@@ -26,6 +26,11 @@ export const MAX_TEMPLATE_PROJECTS = 200;
 export const TEMPLATE_TITLE_MAX = 100;
 export const TEMPLATE_BODY_MAX = 20_000;
 export const TEMPLATE_REPO_KEY_MAX = 1024;
+/**
+ * 保存する文字数（全範囲のタイトルと本文の合計）の上限。件数・本文長の上限だけでは
+ * 合計が数億文字まで許され、毎回まるごと書き直すglobalStateが肥大するため。
+ */
+export const MAX_TEMPLATE_TOTAL_CHARS = 1_000_000;
 /** repoKeyが分からない会話に付く値（missionControlModel.tsの`UNKNOWN_REPO`）。 */
 const UNKNOWN_REPO_KEY = '(unknown)';
 const ID_MAX = 100;
@@ -35,7 +40,10 @@ export interface TemplateState {
   projects: Record<string, McPromptTemplate[]>;
 }
 
-const EMPTY_STATE: TemplateState = { personal: [], projects: {} };
+const emptyState = (): TemplateState => ({ personal: [], projects: {} });
+
+/** 改行・タブ以外の制御文字と、表示の向きを変える文字（見た目と中身をずらせる）。 */
+const BODY_STRIP_PATTERN = /[^\P{Cc}\n\t]|[\u202a-\u202e\u2066-\u2069]/gu;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -66,10 +74,10 @@ function cleanTitle(value: unknown): string | undefined {
   return cleaned === '' ? undefined : cleaned;
 }
 
-/** 本文の改行を`\n`へそろえ、NULを外す。空白だけ・長すぎれば`undefined`。 */
+/** 本文の改行を`\n`へそろえ、制御文字を外す。空白だけ・長すぎれば`undefined`。 */
 function cleanBody(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const body = value.replace(/\r\n?/gu, '\n').replace(/\0/gu, '');
+  const body = value.replace(/\r\n?/gu, '\n').replace(BODY_STRIP_PATTERN, '');
   if (body.trim() === '' || body.length > TEMPLATE_BODY_MAX) return undefined;
   return body;
 }
@@ -122,7 +130,7 @@ function readList(raw: unknown, scope: McTemplateScope): McPromptTemplate[] {
 
 /** globalStateの値を読む。壊れた要素・idの重複・使えないrepoKeyは捨てる。 */
 export function readTemplateState(raw: unknown): TemplateState {
-  if (!isRecord(raw)) return EMPTY_STATE;
+  if (!isRecord(raw)) return emptyState();
   const projects: Record<string, McPromptTemplate[]> = {};
   if (isRecord(raw.projects)) {
     for (const [key, value] of Object.entries(raw.projects)) {
@@ -201,6 +209,35 @@ export function saveTemplate(
   repoKey: unknown,
   now: number,
   newId: () => string = randomUUID,
+): TemplateChange {
+  const change = applySave(state, input, repoKey, now, newId);
+  // 減らす編集は上限を超えていても通す（上限を下げた後でも直せるように）
+  if (
+    change.ok &&
+    totalChars(change.state) > Math.max(MAX_TEMPLATE_TOTAL_CHARS, totalChars(state))
+  ) {
+    return {
+      ok: false,
+      error: `定型文は合計${String(MAX_TEMPLATE_TOTAL_CHARS)}文字までです。使わないものを消してください`,
+    };
+  }
+  return change;
+}
+
+function totalChars(state: TemplateState): number {
+  const lists = [state.personal, ...Object.values(state.projects)];
+  return lists.reduce(
+    (sum, list) => sum + list.reduce((n, t) => n + t.title.length + t.body.length, 0),
+    0,
+  );
+}
+
+function applySave(
+  state: TemplateState,
+  input: McPromptTemplateInput,
+  repoKey: unknown,
+  now: number,
+  newId: () => string,
 ): TemplateChange {
   const target = scopeList(state, input.scope, repoKey);
   if (typeof target === 'string') return { ok: false, error: target };

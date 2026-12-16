@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_TEMPLATE_TOTAL_CHARS,
   MAX_TEMPLATES_PER_SCOPE,
+  TEMPLATE_BODY_MAX,
   TEMPLATES_STATE_KEY,
   TemplateStore,
   deleteTemplate,
@@ -169,6 +171,36 @@ describe('readTemplateState', () => {
     expect(Object.keys(state.projects)).toEqual([REPO]);
     expect(state.projects[REPO]?.map((t) => t.id)).toEqual(['c']);
     expect(readTemplateState('x')).toEqual(EMPTY);
+  });
+});
+
+describe('本文の文字と合計の上限', () => {
+  it('改行・タブは残し、ほかの制御文字と向きを変える文字を外す', () => {
+    expect(
+      parseTemplateInput({ title: 'a', body: 'x\ty\u0007\u202ez\nw', scope: 'personal' }),
+    ).toMatchObject({ body: 'x\tyz\nw' });
+  });
+
+  it('合計の文字数が上限を超える保存は断り、減らす編集は通す', () => {
+    const count = Math.ceil(MAX_TEMPLATE_TOTAL_CHARS / TEMPLATE_BODY_MAX);
+    const personal = Array.from({ length: count }, (_, i) => ({
+      id: `t${String(i)}`,
+      title: 't',
+      body: 'b'.repeat(TEMPLATE_BODY_MAX),
+      scope: 'personal' as const,
+      revision: 1,
+      updatedAt: 0,
+    }));
+    const full = { personal, projects: {} };
+    const add = saveTemplate(full, { title: 'a', body: 'b', scope: 'personal' }, undefined, 1);
+    expect(add).toMatchObject({ ok: false });
+    const shrink = saveTemplate(
+      full,
+      { id: 't0', revision: 1, title: 't', body: 'short', scope: 'personal' },
+      undefined,
+      1,
+    );
+    expect(shrink.ok).toBe(true);
   });
 });
 
