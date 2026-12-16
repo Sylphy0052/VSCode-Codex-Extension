@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
+import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
 import { ProviderIcon } from './icons';
 import type { McLaunchRepo, McTodo, McTodoInput } from './protocol';
 import {
@@ -38,6 +39,8 @@ export interface TodoOps {
   apply(todos: McTodo[] | undefined): void;
   toggleDone(todo: McTodo): void;
   remove(todo: McTodo): void;
+  /** 削除できるか。ブラウザー版では削除を許可していない（Issue #2518）。 */
+  canDelete: boolean;
 }
 
 /** Todoの一覧の取り寄せと、完了・削除。 */
@@ -78,8 +81,13 @@ export function useTodos(bridge: Bridge): TodoOps {
       void bridge.todoDone(todo.id, !todo.done).then(settle);
     },
     remove: (todo) => {
+      if (bridge.browser === true) {
+        setError(BROWSER_UNAVAILABLE_REASON);
+        return;
+      }
       void bridge.todoDelete(todo.id).then(settle);
     },
+    canDelete: bridge.browser !== true,
   };
 }
 
@@ -118,6 +126,11 @@ export function useTodoKeys(options: {
     if (e.key === 'D' && e.shiftKey) {
       // 押し続けたときの自動の繰り返しは2回目に数えない（1回押しただけで消さない）
       if (e.repeat) return true;
+      // ブラウザーでは確かめずに理由を出す（2回目を促す表示を出さない。Issue #2518）
+      if (!ops.canDelete) {
+        ops.remove(selected);
+        return true;
+      }
       if (confirmDelete === selected.id) {
         setConfirmDelete(undefined);
         ops.remove(selected);

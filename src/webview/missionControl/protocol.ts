@@ -1025,6 +1025,8 @@ export type McHostMessage =
       repo?: McLaunchRepo | undefined;
       /** 起動した作業ディレクトリ。worktreeで起動したときはそのパス。 */
       cwd?: string | undefined;
+      /** `launch`で起動した会話のID（Issue #2518）。起動した会話を一覧で選ぶのに使う。 */
+      threadId?: string | undefined;
       /** `launchOptions`の応答: model・effort・承認方針・プリセットの候補（Issue #2149の2）。 */
       choices?: McLaunchChoices | undefined;
       preview?: McPresetPreview | undefined;

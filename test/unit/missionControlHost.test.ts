@@ -233,7 +233,7 @@ describe('resume / resumeDismiss', () => {
     const { host, resumable, openThread } = setup();
     resumable.set('codex:th1', entry());
     expect(await host.port.resume({ ...target, windowId: 'other' })).toBe(
-      'この会話は再開待ちではありません',
+      '別のVS Codeウィンドウの会話です。そのウィンドウのMission Controlで開き直してください',
     );
     expect(openThread).not.toHaveBeenCalled();
     expect(resumable.has('codex:th1')).toBe(true);

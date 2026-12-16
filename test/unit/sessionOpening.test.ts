@@ -279,4 +279,20 @@ describe('forView（ブラウザーのタブ。Issue #2517）', () => {
     const parent = openings.forView(() => []);
     expect(parent.list([])[0]!.opening!.status).toBe('ended');
   });
+
+  it('画面に渡した履歴の読み方を使い、VS Code版の読み方を使わない（Issue #2518）', async () => {
+    const live = endpoint('claude');
+    const read = vi.fn(async () => 'VS Code版の履歴');
+    const viewRead = vi.fn(async () => 'タブの履歴');
+    const openings = new SessionOpenings('w', () => [live], read, vi.fn());
+    const view = openings.forView(() => [], viewRead, vi.fn());
+    openings.ended({ ...live, process: undefined, history: () => '' });
+    const row = view.list([])[0]!.opening!;
+    expect(await view.openSession('w', 'same', row.generation, 'history')).toMatchObject({
+      kind: 'history',
+      text: 'タブの履歴',
+    });
+    expect(viewRead).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+  });
 });
