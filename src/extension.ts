@@ -241,6 +241,7 @@ import { ConversationViewManager } from './view/conversationView';
 import { ProgressViewManager } from './view/progressView';
 import { formatRelativeTime } from './view/relativeTime';
 import type { SessionControlAction, SessionControlResult } from './view/chatManagerBase';
+import { registerMissionControlWeb } from './view/missionControlWeb';
 import { ApprovalDisclosureLog } from './view/approvalDisclosure';
 import {
   toReplyPayload,
@@ -2125,6 +2126,21 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     );
     return fromRemoteReply(reply);
   };
+  registerMissionControlWeb(
+    context,
+    log,
+    () =>
+      [{ windowId, sessions: currentWindowSessions() }, ...sessionHubReader.getOthers()].flatMap(
+        (owner) =>
+          owner.sessions.map(({ provider, threadId, handoffKept }) => ({
+            windowId: owner.windowId,
+            provider,
+            threadId,
+            handoffKept,
+          })),
+      ),
+    controlSessionAnywhere,
+  );
   // エージェント向けの口（design.md §16.21「宛先解決の統合」、Issue #1274）。
   // `WorkflowRunner`はこれより前に作られるため、`messaging.sessionBridge`は毎回
   // この変数を読む関数として渡してある（値そのものではなく）
