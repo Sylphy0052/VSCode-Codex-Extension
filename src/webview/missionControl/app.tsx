@@ -1895,7 +1895,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         filter={filter}
         onUsage={() => setUsageOpen((open) => !open)}
         onPrefs={() => setPrefsOpen(true)}
-        onConfigSync={() => setConfigSyncOpen(true)}
+        onConfigSync={bridge.browser === true ? undefined : () => setConfigSyncOpen(true)}
         onSaveFilter={() => setSaveFilterOpen(true)}
         summary={
           <HeaderSummaryBar
