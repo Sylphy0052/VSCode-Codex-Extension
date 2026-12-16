@@ -24,6 +24,8 @@ import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
 import { ConversationControls } from './conversationControls';
 import { McHeader, PrefsDialog, SaveFilterDialog, UsageDialog } from './globalPanels';
+import { buildHeaderSummary } from './headerSummary';
+import { HeaderSummaryBar } from './headerSummaryBar';
 import { UsageHistoryDialog } from './usageHistory';
 import { WorkUnitsDialog } from './workUnits';
 import { WorkCalendarDialog } from './workCalendar';
@@ -103,6 +105,7 @@ import { SessionSettingsPanel } from './sessionSettings';
 import { SessionOpDialog, type McSessionOpDialog } from './sessionOps';
 import { MC_EXTENSION_COMMANDS } from './extensionCommands';
 import { Conversation, type ConversationKeysRef, type TurnLogState } from './conversation';
+import { BROWSER_UNAVAILABLE_REASON, isBrowserHiddenCommand } from './browserLimits';
 import { HandoffLedgerDialog } from './ledger';
 import { hasOlderTurns, logFromPage, mergeTurnPage, TURN_PAGE_SIZE, type TurnLog } from './turnLog';
 import type {
@@ -968,6 +971,16 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     />
   );
   const orderedRuns = useMemo(() => orderRuns(runsSnap?.runs ?? []), [runsSnap]);
+  const headerSummary = useMemo(
+    () =>
+      buildHeaderSummary({
+        sessions: snapshot?.sessions ?? [],
+        pending: snapshot?.pending ?? [],
+        runs: runsSnap?.runs,
+        repos,
+      }),
+    [snapshot, runsSnap, repos],
+  );
   const runIds = orderedRuns.map((r) => r.runId);
   const effectiveRun = orderedRuns.find((r) => r.runId === selectedRun) ?? orderedRuns[0];
   const runAction = (op: McRunOp): void => {
@@ -1108,6 +1121,21 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     setSelected(pendingRowId(item));
     focusPane('detail');
   };
+  /** ヘッダーの要約から会話へ移る（Issue #2518）。絞り込みで隠れているときは絞り込みを外す。 */
+  const selectSessionFromSummary = (session: McSession): void => {
+    const rowId = sessionRowId(session);
+    if (!sessions.some((s) => sessionRowId(s) === rowId)) {
+      setFilter((prev) => ({
+        ...prev,
+        query: '',
+        activity: undefined,
+        repoKey: session.repoKey === prev.repoKey ? prev.repoKey : undefined,
+      }));
+    }
+    setTab('sessions');
+    setSelected(rowId);
+    focusPane('detail');
+  };
   /** repo一覧の`j` / `k`。「すべて」→各repoの順に選ぶ。 */
   const moveRepo = (delta: 1 | -1): void => {
     const ids = ['', ...repos.map((repo) => repo.key)];
@@ -1126,6 +1154,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       target: null,
     },
   ): void => {
+    // キーで呼ばれても、ブラウザーで使えない操作は送らずに理由を出す（Issue #2518）
+    if (bridge.browser === true && isBrowserHiddenCommand(command)) {
+      setToast(BROWSER_UNAVAILABLE_REASON);
+      return;
+    }
     const onRuns = tab === 'runs';
     // 費用・利用枠・設定・絞り込みの保存はどのタブでも効く（Issue #2162）
     switch (command.kind) {
@@ -1193,10 +1226,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       return;
     }
     if (onRuns && command.kind === 'detail') {
+      // 切替はKanbanをVS Codeの前面へ出すだけなので、ブラウザーでは使えない（Issue #2518）
+      if (bridge.browser === true) {
+        setToast(BROWSER_UNAVAILABLE_REASON);
+        return;
+      }
       runAction('switch');
       return;
     }
     if (onRuns && command.kind === 'newSession') {
+      // 新しいrunの設定はVS CodeのQuickPickで選ぶので、ブラウザーでは使えない（Issue #2518）
+      if (bridge.browser === true) {
+        setToast(BROWSER_UNAVAILABLE_REASON);
+        return;
+      }
       runStart();
       return;
     }
@@ -1400,11 +1443,23 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         return;
       }
       const command = binding.command;
+      // ブラウザーで使えない操作は出さない（Issue #2518）
+      if (bridge.browser === true && isBrowserHiddenCommand(command)) {
+        return;
+      }
       // 今のタブで効かない操作は出さない（タブの切り替えは出すので、そこから届く）
       if (binding.scope === 'runs' && !onRuns) {
         return;
       }
       if (onRuns && SESSION_ONLY_COMMANDS.has(command.kind)) {
+        return;
+      }
+      // Runsタブの新規（runの開始はVS CodeのQuickPickを使う）とEnterの切替は、ブラウザーでは使えない（Issue #2518）
+      if (
+        bridge.browser === true &&
+        onRuns &&
+        (command.kind === 'newSession' || command.kind === 'detail')
+      ) {
         return;
       }
       // providerに無い操作は出さない（Issue #2159）。Fast modeはCodexと、CLIが状態を返さない
@@ -1555,13 +1610,17 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         contextual: false,
         run: () => setMarks(new Set()),
       },
-      {
-        id: 'reload',
-        label: 'ウィンドウをReloadする',
-        contextual: false,
-        run: reloadWindow,
-      },
     );
+    // ReloadとVS Codeのコマンドは、ブラウザーでは使えないので出さない（Issue #2518）
+    if (bridge.browser === true) {
+      return entries;
+    }
+    entries.push({
+      id: 'reload',
+      label: 'ウィンドウをReloadする',
+      contextual: false,
+      run: reloadWindow,
+    });
     // 許可リストの拡張コマンド（Issue #2161）。送るのはidだけで、providerを渡すコマンドには
     // 選択中のセッションの宛先を添える（拡張ホストが知っているセッションかを確かめる）
     const commandTarget = onRuns ? undefined : focusedSession;
@@ -1832,6 +1891,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         onUsage={() => setUsageOpen((open) => !open)}
         onPrefs={() => setPrefsOpen(true)}
         onSaveFilter={() => setSaveFilterOpen(true)}
+        summary={
+          <HeaderSummaryBar
+            summary={headerSummary}
+            onPending={(item) => {
+              setTab('sessions');
+              selectPending(item);
+            }}
+            onRun={(runId) => {
+              setSelectedRun(runId);
+              setTab('runs');
+            }}
+            onSession={selectSessionFromSummary}
+          />
+        }
       />
       <Rail
         pendingOnlyCount={filteredPendingOnly.length}
@@ -1850,11 +1923,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           onOp={runAction}
           onParallel={runParallel}
           onStart={runStart}
+          browser={bridge.browser}
           onIssues={() => setIssuesOpen(true)}
           selectedTask={effectiveTask?.taskId}
           onSelectTask={setSelectedTask}
           onTaskOp={runTaskOp}
-          onOpenFailure={openTaskFailure}
+          onOpenFailure={bridge.browser === true ? undefined : openTaskFailure}
           tabButtons={tabButtons}
           focused={effectivePane === 'list'}
         />
@@ -1953,14 +2027,16 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               >
                 台帳
               </button>
-              <button
-                type="button"
-                class="btn"
-                title="ウィンドウをReloadする"
-                onClick={reloadWindow}
-              >
-                Reload
-              </button>
+              {bridge.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  title="ウィンドウをReloadする"
+                  onClick={reloadWindow}
+                >
+                  Reload
+                </button>
+              )}
               <button
                 type="button"
                 class="btn"
@@ -2028,7 +2104,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 セッション（{String(sessions.length + antigravity.length + pendingOnlyRows.length)}
                 ）
               </h2>
-              <MarkBar count={marks.size} onOp={runLifecycle} onClear={() => setMarks(new Set())} />
+              <MarkBar
+                count={marks.size}
+                hideDelete={bridge.browser === true}
+                onOp={runLifecycle}
+                onClear={() => setMarks(new Set())}
+              />
               {pendingOnlyRows.map((target) => (
                 <div
                   key={targetKey(target)}
@@ -2228,6 +2309,15 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 now={now}
                 bridge={bridge}
                 onToast={setToast}
+                onOpened={(item) =>
+                  // 開き直した会話が一覧に現れたら選ぶ（Issue #2518）
+                  setHistoryFocus({
+                    provider: item.provider,
+                    threadId: item.threadId,
+                    query: '',
+                    at: Date.now(),
+                  })
+                }
               />
             ) : (
               <p class="empty">項目を選ぶと詳細が出ます（j / kで移動）。</p>
@@ -2303,10 +2393,12 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             setLaunchOpen(false);
             setLaunchTodo(undefined);
           }}
-          onLaunched={(message) => {
+          onLaunched={(message, launched) => {
             setLaunchOpen(false);
             setLaunchTodo(undefined);
             setToast(message);
+            // 起動した会話が一覧に現れたら選ぶ（Issue #2518。ブラウザーではタブが開かないため）
+            if (launched !== undefined) setHistoryFocus({ ...launched, query: '', at: Date.now() });
           }}
         />
       ) : null}
@@ -3022,6 +3114,7 @@ function SessionDetail(props: {
       <LifecycleButtons
         provider={session.provider}
         marked={props.marked}
+        hideDelete={props.bridge.browser === true}
         onOp={props.onLifecycle}
         onToggleMark={props.onToggleMark}
       />
@@ -3083,7 +3176,7 @@ function LaunchDialog(props: {
    */
   todo?: McTodo | undefined;
   onClose: () => void;
-  onLaunched: (message: string) => void;
+  onLaunched: (message: string, launched?: { provider: McProvider; threadId: string }) => void;
 }): JSX.Element {
   const { bridge, todo } = props;
   const [repos, setRepos] = useState<Loadable<McLaunchRepo[]>>({ status: 'loading' });
@@ -3241,6 +3334,7 @@ function LaunchDialog(props: {
         worktree
           ? `${name}をworktreeで起動しました（${result.cwd ?? ''}）`
           : `${name}を起動しました`,
+        result.threadId ? { provider, threadId: result.threadId } : undefined,
       );
     });
   };

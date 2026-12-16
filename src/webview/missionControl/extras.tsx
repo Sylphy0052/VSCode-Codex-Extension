@@ -409,11 +409,18 @@ export function ResumeDetail(props: {
   now: number;
   bridge: Bridge;
   onToast: (message: string) => void;
+  /** 開き直せたとき。開いた会話を一覧で選ぶのに使う（Issue #2518）。 */
+  onOpened?: (item: McResumeItem) => void;
 }): JSX.Element {
   const { item, bridge } = props;
-  const run = (call: Promise<{ ok: boolean; error?: string | undefined }>, done: string): void => {
+  const run = (
+    call: Promise<{ ok: boolean; error?: string | undefined }>,
+    done: string,
+    onDone?: () => void,
+  ): void => {
     void call.then((result) => {
       props.onToast(result.ok ? done : (result.error ?? '操作に失敗しました'));
+      if (result.ok) onDone?.();
     });
   };
   return (
@@ -427,7 +434,7 @@ export function ResumeDetail(props: {
         <button
           type="button"
           class="btn primary"
-          onClick={() => run(bridge.resume(item), '会話を開きました')}
+          onClick={() => run(bridge.resume(item), '会話を開きました', () => props.onOpened?.(item))}
         >
           会話を開いて再開
         </button>

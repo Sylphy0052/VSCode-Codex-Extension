@@ -78,10 +78,15 @@ export class SessionOpenings {
 
   /**
    * 別の画面（ブラウザーのタブ。Issue #2517）用。終了した会話の控え・再開中の印・行の番号は
-   * 共有し、渡した行と照合する接続（その画面のManagerの会話）だけを分ける。
+   * 共有し、渡した行と照合する接続（その画面のManagerの会話）だけを分ける。履歴の読み方と
+   * 再開の仕方は、その画面の履歴の一覧を見るものを渡せる（Issue #2518）。
    */
-  forView(current: () => SessionEndpoint[]): SessionOpenings {
-    return new SessionOpenings(this.windowId, current, this.read, this.resume, this);
+  forView(
+    current: () => SessionEndpoint[],
+    read: (item: McHistoryItem) => Promise<string> = this.read,
+    resume: (item: McHistoryItem) => Promise<string | undefined> = this.resume,
+  ): SessionOpenings {
+    return new SessionOpenings(this.windowId, current, read, resume, this);
   }
 
   /** forViewで作った画面を閉じたときに呼ぶ。 */

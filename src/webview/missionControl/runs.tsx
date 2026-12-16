@@ -40,8 +40,13 @@ export function RunsPane(props: {
   selectedTask: string | undefined;
   onSelectTask: (taskId: string) => void;
   onTaskOp: (op: McRunTaskOp, taskId: string) => void;
-  /** 失敗した実行回の会話を開く（Issue #2413）。 */
-  onOpenFailure?: (taskId: string, stage: string, attempt: number) => void;
+  /**
+   * ブラウザー版か（Issue #2518）。新しいrun（設定をVS CodeのQuickPickで選ぶ）と工程の停止
+   * （確認がVS Code側に出る）を出さない。
+   */
+  browser?: boolean | undefined;
+  /** 失敗した実行回の会話を開く（Issue #2413）。ブラウザー版では渡さない（Issue #2518）。 */
+  onOpenFailure?: ((taskId: string, stage: string, attempt: number) => void) | undefined;
   tabButtons: JSX.Element;
   /** キーボードのフォーカスがこのペインにあるか（Issue #2152の2）。 */
   focused: boolean;
@@ -73,15 +78,17 @@ export function RunsPane(props: {
     >
       <div class="toolbar">
         {props.tabButtons}
-        <button
-          type="button"
-          class="btn primary"
-          onClick={props.onStart}
-          title="新しいrun（n）"
-          data-key-label="n"
-        >
-          ＋ 新しいrun
-        </button>
+        {props.browser === true ? null : (
+          <button
+            type="button"
+            class="btn primary"
+            onClick={props.onStart}
+            title="新しいrun（n）"
+            data-key-label="n"
+          >
+            ＋ 新しいrun
+          </button>
+        )}
         <button
           type="button"
           class="btn"
@@ -97,9 +104,11 @@ export function RunsPane(props: {
           <div class="empty empty-guide">
             <p>runはありません。次のキーで始められます。</p>
             <ul>
-              <li>
-                <kbd>{keyLabelFor('newSession')}</kbd>新しいrunを始める
-              </li>
+              {props.browser === true ? null : (
+                <li>
+                  <kbd>{keyLabelFor('newSession')}</kbd>新しいrunを始める
+                </li>
+              )}
               <li>
                 <kbd>{keyLabelFor('issues')}</kbd>roadmap・Issueから起動する
               </li>
@@ -157,17 +166,20 @@ export function RunsPane(props: {
               {String(run.taskDone)}/{String(run.taskTotal)}
             </p>
             <RunProgress run={run} />
+            {/* 切替・中断・再開・終了はVS Code側に結果や確認が出るので、ブラウザーでは出さない（Issue #2518） */}
             <div class="actions">
-              <button
-                type="button"
-                class="btn"
-                disabled={disabled}
-                onClick={() => props.onOp('switch')}
-                title="切替（o / Enter）"
-                data-key-label="o"
-              >
-                切替
-              </button>
+              {props.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={disabled}
+                  onClick={() => props.onOp('switch')}
+                  title="切替（o / Enter）"
+                  data-key-label="o"
+                >
+                  切替
+                </button>
+              )}
               <button
                 type="button"
                 class="btn"
@@ -178,36 +190,42 @@ export function RunsPane(props: {
               >
                 {halted ? '一時停止を解く' : '一時停止'}
               </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={disabled}
-                onClick={() => props.onOp('suspend')}
-                title="中断（z）"
-                data-key-label="z"
-              >
-                中断
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={disabled}
-                onClick={() => props.onOp('resume')}
-                title="再開（u）"
-                data-key-label="u"
-              >
-                再開
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={disabled}
-                onClick={() => props.onOp('finish')}
-                title="終える（Shift+F）"
-                data-key-label="Shift+F"
-              >
-                終える
-              </button>
+              {props.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={disabled}
+                  onClick={() => props.onOp('suspend')}
+                  title="中断（z）"
+                  data-key-label="z"
+                >
+                  中断
+                </button>
+              )}
+              {props.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={disabled}
+                  onClick={() => props.onOp('resume')}
+                  title="再開（u）"
+                  data-key-label="u"
+                >
+                  再開
+                </button>
+              )}
+              {props.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={disabled}
+                  onClick={() => props.onOp('finish')}
+                  title="終える（Shift+F）"
+                  data-key-label="Shift+F"
+                >
+                  終える
+                </button>
+              )}
               <button
                 type="button"
                 class="btn"
@@ -299,7 +317,7 @@ export function RunsPane(props: {
                         やり直す
                       </button>
                     ) : null}
-                    {t.canStop === true ? (
+                    {t.canStop === true && props.browser !== true ? (
                       <button
                         type="button"
                         class="btn"
