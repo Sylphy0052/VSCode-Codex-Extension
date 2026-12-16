@@ -635,6 +635,32 @@ export interface McTodoInput {
   provider: McProvider;
 }
 
+/** 定型文の保存範囲（Issue #2415）。個人用は全会話、プロジェクト用は会話のrepoKeyごと。 */
+export type McTemplateScope = 'personal' | 'project';
+
+/** 会話の入力欄へ挿入する定型文（Issue #2415）。ホストのglobalStateに保存する。 */
+export interface McPromptTemplate {
+  /** ホストが振るid。 */
+  id: string;
+  /** 一覧に出す名前（1行）。 */
+  title: string;
+  /** 挿入する本文。改行や行頭の`/`も文字のまま挿入する（実行しない）。 */
+  body: string;
+  scope: McTemplateScope;
+  /** 保存のたびに1つ増える版。保存時に照合して、別の画面の編集との競合を見つける。 */
+  revision: number;
+  updatedAt: number;
+}
+
+/** 定型文の追加・編集の入力。`id`があれば編集で、`revision`は編集を始めた時の版。 */
+export interface McPromptTemplateInput {
+  id?: string | undefined;
+  revision?: number | undefined;
+  title: string;
+  body: string;
+  scope: McTemplateScope;
+}
+
 /** 開始ダイアログのmodelの候補1件。 */
 export interface McLaunchModel {
   slug: string;
@@ -1082,6 +1108,10 @@ export type McHostMessage =
       calendar?: McWorkCalendar | undefined;
       /** `todos`・`todoSave`・`todoDone`・`todoDelete`の応答: 変更後の一覧（Issue #2180）。 */
       todos?: McTodo[] | undefined;
+      /** `templates`・`templateSave`・`templateDelete`の応答: 個人用と指定repoKeyの定型文（Issue #2415）。 */
+      templates?: McPromptTemplate[] | undefined;
+      /** `templateSave`・`templateDelete`で版が合わなかったとき: 保存されている方（消えていれば無い）。 */
+      templateConflict?: McPromptTemplate | null | undefined;
       /** `issueList`の応答（Issue #2150）。 */
       issues?: McIssueListing | undefined;
       /** run・roadmapの操作の結果の説明（Issue #2150）。 */
@@ -1268,6 +1298,25 @@ export type McWebviewMessage =
   | { type: 'todoSave'; seq: number; todo: McTodoInput }
   | { type: 'todoDone'; seq: number; id: string; done: boolean }
   | { type: 'todoDelete'; seq: number; id: string }
+  /**
+   * 定型文（Issue #2415）。`repoKey`は選んだ会話のrepoKeyで、プロジェクト用の範囲を決める。
+   * 無ければ個人用だけを扱う。`revision`は編集・削除を始めた時の版（保存時に照合する）。
+   */
+  | { type: 'templates'; seq: number; repoKey?: string | undefined }
+  | {
+      type: 'templateSave';
+      seq: number;
+      repoKey?: string | undefined;
+      template: McPromptTemplateInput;
+    }
+  | {
+      type: 'templateDelete';
+      seq: number;
+      repoKey?: string | undefined;
+      id: string;
+      scope: McTemplateScope;
+      revision: number;
+    }
   /** ライブtailの対象。`target`が無ければ止める。 */
   | { type: 'watch'; target?: McTarget | undefined; sessionDetail?: boolean | undefined }
   /** レビュー待ちの1ファイルをdiffエディタで開く（Issue #2138の1）。 */
