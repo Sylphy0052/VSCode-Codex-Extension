@@ -14,7 +14,15 @@ import { join } from 'node:path';
 import { createListener, makeServer, proof, webAddress } from './server.js';
 
 // OSの排他listenで所有者を決める。ポートの使用だけでは別サービスと区別できない。
-export function attach({ port, storage, control, openBrowser, warn, manual = false }) {
+export function attach({
+  port,
+  storage,
+  control,
+  missionControl,
+  openBrowser,
+  warn,
+  manual = false,
+}) {
   const origin = webAddress(port).origin;
   const ticket = join(storage, 'mission-web-' + port + '.key');
   const memberPrefix = 'mission-web-' + port + '.member-';
@@ -178,7 +186,7 @@ export function attach({ port, storage, control, openBrowser, warn, manual = fal
       if (!key) joinGeneration();
       const first = !key;
       const candidate = key ?? randomBytes(32).toString('hex');
-      makeServer({ port, storage, key: candidate, control }, next);
+      makeServer({ port, storage, key: candidate, control, missionControl }, next);
       if (first) publish(candidate);
       server = next;
       if (first) return reveal(key);
