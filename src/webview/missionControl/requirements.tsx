@@ -120,12 +120,12 @@ export function Requirements({
             return (
               <div class="actions" key={link.taskId}>
                 <span class={link.status === '合格' ? 'pill' : 'pill error'}>{link.status}</span>
-                {onTask && (
+                {(onTask || target?.implementationHistory) && (
                   <button
                     type="button"
                     class="btn"
                     onClick={() => {
-                      onTask(link.taskId);
+                      onTask?.(link.taskId);
                       jump('implementation-' + link.taskId);
                     }}
                   >
@@ -173,6 +173,15 @@ export function Requirements({
             変更　{task.pullRequestUrl && <a href={task.pullRequestUrl}>PRを開く</a>}{' '}
             <code>{task.changeRef}</code> {task.change || '報告なし'}
           </p>
+          {task.implementationHistory && (
+            <article id={'implementation-' + task.taskId} tabIndex={-1}>
+              <strong>{task.taskId}の実装工程</strong> · 終了時　{task.implementationHistory.status}
+              <br />
+              <small>
+                実行回　{task.implementationHistory.attemptIds.join('、') || '記録なし'}
+              </small>
+            </article>
+          )}
           <div class="actions">
             対応する要件
             {coverage

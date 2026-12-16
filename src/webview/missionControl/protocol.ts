@@ -380,6 +380,7 @@ export interface McRequirementTask {
   taskId: string;
   title: string;
   design: string;
+  implementationHistory?: { status: string; attemptIds: string[] };
   issueNumber?: number | undefined;
   change: string;
   pullRequestUrl?: string | undefined;

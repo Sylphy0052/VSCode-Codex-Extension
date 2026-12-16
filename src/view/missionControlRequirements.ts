@@ -6,6 +6,7 @@ import {
 import {
   listTasksInScope,
   type OrchestratedTask,
+  type StageStatus,
   type TaskRun,
 } from '../orchestrator/taskRunState';
 import { sanitizeForLog } from '../orchestrator/sanitize';
@@ -22,6 +23,14 @@ const RESULTS = {
   unverified: '未確認',
   unsupported: '未対応',
 } as const;
+
+const STAGE_STATUS: Record<StageStatus, string> = {
+  notStarted: '未着手',
+  running: '実行中',
+  halted: '停止',
+  done: '完了',
+  skipped: 'スキップ',
+};
 
 function pullRequestUrl(task: OrchestratedTask): string | undefined {
   const pr = task.pullRequest;
@@ -122,6 +131,14 @@ export function buildRequirementCoverage(run: TaskRun): McRequirementCoverage {
   for (const task of listTasksInScope(run)) {
     if (task.completedInRoadmap) continue;
     const target = artifact(task);
+    // 終了済みrunには操作用のタスク行がないため、保存済みの工程だけを参照する。
+    if (run.finishedAt !== undefined) {
+      const { implement } = task.stages;
+      target.implementationHistory = {
+        status: STAGE_STATUS[implement.status],
+        attemptIds: implement.attempts.map((attempt) => attempt.attemptId),
+      };
+    }
     tasks.push(target);
     const add = (index: Map<string, McRequirement>, row: Requirement): void => {
       const key = row.requirementId + '@' + String(row.specRevision);
