@@ -1714,8 +1714,14 @@ export class MissionControlViewManager implements vscode.Disposable {
     const seq = message.seq;
     // 本文を送る操作は、送る直前に引用の共有先・期限・取消を照合する（Issue #2416）
     let record: (() => void) | undefined;
-    if (!('text' in action) && containsCitationMarker(action)) {
-      // 質問への回答などは引用を照合できないので、引用入りは送らない
+    const freeText =
+      action.kind === 'answerQuestion'
+        ? action.answers
+        : action.kind === 'answerPrompt'
+          ? action.submission
+          : undefined;
+    if (freeText !== undefined && containsCitationMarker(freeText)) {
+      // 質問への回答は引用を照合できないので、引用入りは送らない
       this.postResult(seq, { ok: false, error: CITATION_ELSEWHERE_ERROR });
       return;
     }

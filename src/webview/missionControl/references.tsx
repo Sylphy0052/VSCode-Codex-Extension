@@ -126,6 +126,12 @@ export function ReferencesDialog(props: {
     setReferences(undefined);
     setCursor(0);
     setConfirm(undefined);
+    // ブラウザー版は会話を指定した一覧しか受けない（会話の無い画面は台帳の保存からで、そこは出さない）
+    if (bridge.browser === true && view !== 'usable') {
+      setReferences([]);
+      setError('参照資料の管理はVS Codeの画面で行ってください');
+      return;
+    }
     void load(view);
     // 表示を切り替えたときに読み直す
   }, [view]);
