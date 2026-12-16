@@ -5,7 +5,12 @@ import {
   type LocalReviewSession,
   type LocalReviewSource,
 } from './localReview';
-import type { FeedbackMemento, ReviewFeedbackRecord } from './reviewFeedbackStore';
+import {
+  canTransition,
+  type FeedbackMemento,
+  type ReviewFeedbackRecord,
+  type ReviewFeedbackStore,
+} from './reviewFeedbackStore';
 
 /**
  * 複数ファイルの差分の行へ書きためるレビュー指摘の下書き（Issue #2407）。
@@ -214,6 +219,32 @@ export function commonReviewCandidates(
   return (lists[0] ?? []).filter((c) =>
     lists.every((l) => l.some((x) => x.provider === c.provider && x.threadId === c.threadId)),
   );
+}
+
+export const REVIEW_BATCH_RESTORE_ACTION = '下書きへ戻す';
+export const REVIEW_BATCH_DROP_ACTION = '下書きごと破棄';
+
+/**
+ * 送信中に終了して届いたかが分からないまとまりを、利用者の選択で片付ける。記録は破棄にし、
+ * 下書きは戻すか消す。選択が無い（通知を閉じた）場合は何もせず false。
+ */
+export function resolveUncertainBatch(
+  feedback: Pick<ReviewFeedbackStore, 'list' | 'transition'>,
+  drafts: Pick<ReviewDraftStore, 'settle'>,
+  batchId: string,
+  choice: string | undefined,
+): boolean {
+  if (choice !== REVIEW_BATCH_RESTORE_ACTION && choice !== REVIEW_BATCH_DROP_ACTION) return false;
+  const record = feedback.list().find((r) => r.batchId === batchId);
+  if (record !== undefined && canTransition(record.state, 'discarded')) {
+    feedback.transition(record.id, 'discarded');
+  }
+  drafts.settle(
+    choice === REVIEW_BATCH_DROP_ACTION
+      ? { completed: [batchId], released: [] }
+      : { completed: [], released: [batchId] },
+  );
+  return true;
 }
 
 export const REVIEW_DRAFTS_KEY = 'agent.localReview.drafts';

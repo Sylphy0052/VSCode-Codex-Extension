@@ -236,6 +236,9 @@ import {
   batchFileLabel,
   commonReviewCandidates,
   feedbackLocation,
+  REVIEW_BATCH_DROP_ACTION,
+  REVIEW_BATCH_RESTORE_ACTION,
+  resolveUncertainBatch,
   diffRevisionOf,
   MAX_BATCH_DRAFTS,
   MAX_STORED_DRAFTS,
@@ -1363,27 +1366,22 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const reviewDraftStore = new ReviewDraftStore(context.workspaceState);
   // 送信中のまま終了したまとまりは復元時に失敗になる。会話へ届いたかが分からないため
   // 下書きを自動では戻さず、利用者が会話を確かめてから戻すか破棄するかを選ぶ（Issue #2407）
-  const REVIEW_BATCH_RESTORE_ACTION = '下書きへ戻す';
-  const REVIEW_BATCH_DROP_ACTION = '下書きごと破棄';
   const resolveUncertainReviewBatch = (batchId: string, choice: string | undefined): void => {
-    if (choice !== REVIEW_BATCH_RESTORE_ACTION && choice !== REVIEW_BATCH_DROP_ACTION) return;
-    const record = reviewFeedbackStore.list().find((r) => r.batchId === batchId);
-    if (record !== undefined && canTransition(record.state, 'discarded')) {
-      reviewFeedbackStore.transition(record.id, 'discarded');
+    if (resolveUncertainBatch(reviewFeedbackStore, reviewDraftStore, batchId, choice)) {
+      refreshAttention();
     }
-    reviewDraftStore.settle(
-      choice === REVIEW_BATCH_DROP_ACTION
-        ? { completed: [batchId], released: [] }
-        : { completed: [], released: [batchId] },
-    );
-    refreshAttention();
+  };
+  const uncertainBatchMessage = (batchId: string): string => {
+    const record = reviewFeedbackStore.list().find((r) => r.batchId === batchId);
+    const count = reviewDraftStore.list().filter((d) => d.batchId === batchId).length;
+    return `${record?.file ?? 'レビュー指摘'}への${count}件の指摘のまとまりは、送信中に終了しました。会話へ届いていないかを確かめてから選んでください`;
   };
   const restoredBatches = settleDraftBatches(reviewDraftStore.list(), reviewFeedbackStore.list());
   reviewDraftStore.settle(restoredBatches);
   for (const batchId of restoredBatches.uncertain) {
     void vscode.window
       .showWarningMessage(
-        `送信中に終了したレビュー指摘のまとまりがあります（${batchId}）。会話へ届いていないかを確かめてから選んでください`,
+        uncertainBatchMessage(batchId),
         REVIEW_BATCH_RESTORE_ACTION,
         REVIEW_BATCH_DROP_ACTION,
       )
@@ -2089,7 +2087,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         if (batchId !== undefined) {
           void vscode.window
             .showWarningMessage(
-              `${feedbackLocation(item)}へのレビュー指摘のまとまりは、送信中に終了しました。会話へ届いていないかを確かめてから選んでください\n${item.comment}`,
+              uncertainBatchMessage(batchId),
               REVIEW_BATCH_RESTORE_ACTION,
               REVIEW_BATCH_DROP_ACTION,
             )

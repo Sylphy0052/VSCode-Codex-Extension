@@ -3,6 +3,9 @@ import {
   batchFileLabel,
   commonReviewCandidates,
   feedbackLocation,
+  REVIEW_BATCH_DROP_ACTION,
+  REVIEW_BATCH_RESTORE_ACTION,
+  resolveUncertainBatch,
   diffRevisionOf,
   MAX_STORED_DRAFTS,
   restoreDrafts,
@@ -317,5 +320,40 @@ describe('settleDraftBatches', () => {
     // 利用者が会話を確かめて「下書きへ戻す」を選んだ場合
     drafts.settle({ completed: [], released: ['b1'] });
     expect(drafts.get(a.id)?.batchId).toBeUndefined();
+  });
+
+  it('送信不明のまとまりは、選択に応じて下書きへ戻すか下書きごと消し、記録は破棄にする', () => {
+    const m = memento();
+    const feedback = new ReviewFeedbackStore(m);
+    const drafts = new ReviewDraftStore(memento());
+    const [a, b] = twoFileDrafts(drafts);
+    if (a === undefined || b === undefined) throw new Error('追加失敗');
+    drafts.lock([a.id], 'keep');
+    drafts.lock([b.id], 'drop');
+    for (const batchId of ['keep', 'drop']) {
+      const r = feedback.add({
+        provider: 'codex',
+        threadId: 'dst',
+        file: 'a.ts',
+        startLine: 1,
+        endLine: 1,
+        comment: 'c',
+        payload: 'p',
+        batchId,
+      });
+      feedback.transition(r.id, 'sending');
+    }
+    const restored = new ReviewFeedbackStore(m);
+    // 通知を閉じただけなら何もしない
+    expect(resolveUncertainBatch(restored, drafts, 'keep', undefined)).toBe(false);
+    expect(drafts.get(a.id)?.batchId).toBe('keep');
+
+    expect(resolveUncertainBatch(restored, drafts, 'keep', REVIEW_BATCH_RESTORE_ACTION)).toBe(true);
+    expect(drafts.get(a.id)?.batchId).toBeUndefined();
+    expect(resolveUncertainBatch(restored, drafts, 'drop', REVIEW_BATCH_DROP_ACTION)).toBe(true);
+    expect(drafts.get(b.id)).toBeUndefined();
+    expect(restored.list().map((r) => r.state)).toEqual(['discarded', 'discarded']);
+    // 2回目の選択（要対応一覧から重ねて選んだ場合）でも例外にならない
+    expect(resolveUncertainBatch(restored, drafts, 'drop', REVIEW_BATCH_DROP_ACTION)).toBe(true);
   });
 });
