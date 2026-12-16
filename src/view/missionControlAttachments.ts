@@ -1,7 +1,12 @@
 import { readFile, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { formatSize, MAX_ATTACHMENT_BYTES, type AttachmentInput } from '../provider/attachments';
+import {
+  formatSize,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS,
+  type AttachmentInput,
+} from '../provider/attachments';
 
 /** 選んだ画像の元ファイルの控え（Issue #2402）。送り直す直前の照合に使う。 */
 export interface AttachmentFileStamp {
@@ -96,8 +101,10 @@ export async function pickAttachmentFiles(
   return classifyPickedFiles(uris.map((uri) => uri.fsPath));
 }
 
-/** 照合を受け付ける件数の上限。1回の送信の枚数より十分大きい。 */
-const MAX_CHECK_FILES = 20;
+/** 照合を受け付ける件数の上限。送り直しで残せる枚数（1回の送信の上限）と同じ。 */
+const MAX_CHECK_FILES = MAX_ATTACHMENTS;
+/** 照合を受け付けるパスの長さの上限。 */
+const MAX_CHECK_PATH_CHARS = 4096;
 
 /**
  * 画面から届いた照合の依頼を確かめる（Issue #2402）。形が合わなければ`undefined`。
@@ -115,7 +122,7 @@ export function parseAttachmentFileStamps(value: unknown): AttachmentFileStamp[]
     if (
       typeof filePath !== 'string' ||
       filePath === '' ||
-      filePath.length > 4096 ||
+      filePath.length > MAX_CHECK_PATH_CHARS ||
       typeof mtimeMs !== 'number' ||
       !Number.isFinite(mtimeMs) ||
       typeof size !== 'number' ||

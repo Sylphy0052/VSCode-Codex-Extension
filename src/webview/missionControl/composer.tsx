@@ -5,6 +5,7 @@ import {
   measureAttachments,
   retryAttachments,
   type PendingSend,
+  type RetryItem,
 } from '../../provider/attachmentRetry';
 import { formatSize } from '../../provider/attachments';
 import { AttachmentRetryPanel } from './attachmentRetryPanel';
@@ -94,6 +95,8 @@ export function Composer(props: {
   const [needsReselect, setNeedsReselect] = useState<ReadonlySet<string>>(new Set());
   const [retryError, setRetryError] = useState<string | undefined>(undefined);
   const sendSeq = useRef(0);
+  /** 送り直しの最中か。`sending`の再描画を待たずに二重押下を止める（Issue #2402）。 */
+  const retrying = useRef(false);
   const limits = attachmentLimits(session.provider);
   const revision = composerRevision(text, attachments);
   /** 待ちの後で、その間に指示欄が変わったかを見るための最新の版。 */
@@ -350,7 +353,7 @@ export function Composer(props: {
       setError(undefined);
       return;
     }
-    setPendingSend(undefined);
+    closeRetry();
     setSending(true);
     setError(undefined);
     // 送った下書きへの候補の取り寄せが保留なら止める（送信後の空の指示欄に古い候補を出さない）
@@ -381,12 +384,40 @@ export function Composer(props: {
   };
 
   /**
+   * ファイルから選んだ残す添付の元ファイルを確かめる。送ってよければ`undefined`、だめなら
+   * 画面に出す理由を返す（変わったものは`needsReselect`へ印を付ける）。
+   */
+  const verifyAttachmentFiles = async (
+    keep: readonly { id: string }[],
+  ): Promise<string | undefined> => {
+    const byId = new Map(attachments.map((a) => [a.id, a]));
+    const files = keep.flatMap((item) => {
+      const file = byId.get(item.id)?.file;
+      return file === undefined ? [] : [{ id: item.id, file }];
+    });
+    if (files.length === 0) {
+      return undefined;
+    }
+    const checked = await bridge.checkAttachmentFiles(files.map((f) => f.file));
+    if (!checked.ok) {
+      return `${checked.error ?? '添付の元ファイルを確かめられませんでした'}（送っていません）`;
+    }
+    const changed = new Set(checked.changedFiles ?? []);
+    const bad = files.filter((f) => changed.has(f.file.path)).map((f) => f.id);
+    if (bad.length === 0) {
+      return undefined;
+    }
+    setNeedsReselect(new Set(bad));
+    return '元のファイルが変わった（または確かめられなかった）添付があります。外すか、添付し直してください（送っていません）';
+  };
+
+  /**
    * 残す添付を選んだ指示を送り直す（Issue #2402）。元の本文と、残す添付を元の並びのまま送る。
    * ファイルから選んだ画像は、送る直前に元ファイルが変わっていないかを確かめ、変わっていれば
-   * 再選択を求めて何も送らない。
+   * 再選択を求めて何も送らない。貼り付けた画像は元ファイルが無いので照合しない。
    */
   const retry = async (): Promise<void> => {
-    if (pendingSend === undefined || sending) {
+    if (pendingSend === undefined || sending || retrying.current) {
       return;
     }
     const pending = pendingSend;
@@ -394,41 +425,32 @@ export function Composer(props: {
     if (!plan.accepted) {
       return;
     }
+    retrying.current = true;
     setSending(true);
     setRetryError(undefined);
-    const byId = new Map(attachments.map((a) => [a.id, a]));
-    const files = plan.keep.flatMap((item) => {
-      const file = byId.get(item.id)?.file;
-      return file === undefined ? [] : [{ id: item.id, file }];
-    });
-    if (files.length > 0) {
-      const checked = await bridge.checkAttachmentFiles(files.map((f) => f.file));
-      if (!checked.ok) {
-        setSending(false);
-        setRetryError(
-          `${checked.error ?? '添付の元ファイルを確かめられませんでした'}（送っていません）`,
-        );
-        return;
-      }
-      const changed = new Set(checked.changedFiles ?? []);
-      const bad = files.filter((f) => changed.has(f.file.path)).map((f) => f.id);
-      if (bad.length > 0) {
-        setSending(false);
-        setNeedsReselect(new Set(bad));
-        setRetryError(
-          '元のファイルが変わった添付があります。外すか、添付し直してください（送っていません）',
-        );
-        return;
-      }
+    try {
+      await sendRetry(pending, plan.keep);
+    } catch (e: unknown) {
+      setRetryError(`送り直せませんでした: ${String(e)}`);
+    } finally {
+      retrying.current = false;
+      setSending(false);
+    }
+  };
+
+  /** 照合・版の確認を通ったときだけ、残す添付と元の本文を送る。 */
+  const sendRetry = async (pending: PendingSend, keep: readonly RetryItem[]): Promise<void> => {
+    const rejected = await verifyAttachmentFiles(keep);
+    if (rejected !== undefined) {
+      setRetryError(rejected);
+      return;
     }
     // 確かめている間に指示欄が変わっていたら、古い計画では送らない
     if (revisionRef.current !== pending.revision) {
-      setSending(false);
       setRetryError('送り直す前に指示欄が変わりました。もう一度送信してください（送っていません）');
       return;
     }
-    const failure = await props.onSend(pending.text, toSendable(plan.keep));
-    setSending(false);
+    const failure = await props.onSend(pending.text, toSendable(keep));
     if (failure !== undefined) {
       setRetryError(failure);
       return;
@@ -436,6 +458,8 @@ export function Composer(props: {
     // 受け付けられたら、控えた送信と、外したものを含めた元の添付を指示欄から解放する
     const sentIds = new Set(pending.items.map((item) => item.id));
     setAttachments((list) => list.filter((a) => !sentIds.has(a.id)));
+    // 添付は控えた送信の分を外す。本文は送っている間に書き足されていたら、書き足した分を
+    // 消さないよう残す（送った本文のままのときだけ空にする）
     setText((current) => (current === pending.text ? '' : current));
     closeRetry();
     if (queue !== undefined) {

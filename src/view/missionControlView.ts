@@ -63,7 +63,10 @@ import {
 } from './missionControlAttachments';
 import { parseAction, parseTarget, type SessionControl } from './sessionControlMessage';
 
-/** 照合のために覚える、選ばせたファイルの数（Issue #2402）。 */
+/**
+ * 照合のために覚える、選ばせたファイルの数（Issue #2402）。1回の送信の枚数より十分大きくする。
+ * 溢れて忘れたパスは照合で「変わった」扱いになり、送らずに再選択を求める（安全側）。
+ */
 const MAX_PICKED_ATTACHMENT_FILES = 200;
 
 export const MISSION_CONTROL_OPEN_COMMAND = 'agent.missionControl.open';

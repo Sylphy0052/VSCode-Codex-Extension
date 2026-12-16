@@ -32,7 +32,10 @@ export function AttachmentRetryPanel(props: {
   return (
     <section class="attachment-retry" aria-label="容量超過の添付を外して送り直す">
       <h4>添付が上限を超えたため、送っていません</h4>
-      <p class="muted">外す添付を選んでから送り直してください。元のファイルは消しません。</p>
+      <p class="muted">
+        外す添付を選んでから送り直してください。元のファイルは消しません。
+        ファイルから選んだ画像は送る直前に変わっていないかを確かめます（貼り付けた画像は確かめません）。
+      </p>
       <ul class="attachment-retry-items">
         {pending.items.map((item) => {
           const size = sizeOf.get(item.id);
