@@ -55,7 +55,7 @@ export function ArtifactPanel({
   const reload = (editorRef: string) =>
     run({ op: 'reload', editorRef }, (result) => {
       if (result.kind === 'reloaded') states.clear(editorRef);
-      else if (result.kind === 'unavailable' && result.reason.includes('閉じられ')) {
+      else if (result.kind === 'unavailable' && result.closed === true) {
         states.opened.remove(editorRef);
         states.clear(editorRef);
         tick((n) => n + 1);
@@ -106,7 +106,9 @@ export function ArtifactPanel({
               <span role="alert">
                 {state.state === 'missing'
                   ? `ファイルが見つかりません（元の場所: ${item.path}）`
-                  : '更新があります'}
+                  : state.state === 'unreadable'
+                    ? (state.reason ?? `読み取れません（元の場所: ${item.path}）`)
+                    : '更新があります'}
               </span>
             )}
             {state?.state !== 'missing' && state && (

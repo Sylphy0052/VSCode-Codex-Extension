@@ -10,7 +10,11 @@ export class ArtifactStates {
   private readonly listeners = new Set<() => void>();
 
   set(update: ArtifactUpdate): void {
-    this.states.set(update.editorRef, update);
+    if (update.state === 'closed') {
+      // タブやパネルが閉じられた。更新の対象ではなくなるので一覧から外す。
+      this.states.delete(update.editorRef);
+      this.opened.remove(update.editorRef);
+    } else this.states.set(update.editorRef, update);
     for (const listener of [...this.listeners]) listener();
   }
 

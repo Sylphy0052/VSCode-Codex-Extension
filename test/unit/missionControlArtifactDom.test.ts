@@ -1,6 +1,7 @@
 import { buildSync } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import * as path from 'node:path';
+import { ArtifactStates } from '../../src/webview/missionControl/artifactStates';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const bundle = buildSync({
@@ -135,5 +136,30 @@ describe('成果物パネル（Issue #2421）', () => {
     expect(posted.filter((m) => m.type === 'artifacts').at(-1)).toMatchObject({
       request: { op: 'reload', editorRef: 'ref1' },
     });
+    const reloadRequest = posted.filter((m) => m.type === 'artifacts').at(-1);
+    deliver({
+      type: 'reply',
+      seq: reloadRequest?.seq,
+      ok: true,
+      artifact: {
+        kind: 'unavailable',
+        path: 'docs/a.md',
+        reason: 'このプレビューはすでに閉じられています。',
+        stale: true,
+        closed: true,
+      },
+    });
+    await tick();
+    expect(doc.body.textContent).not.toContain('開いた成果物');
+  });
+
+  it('閉じた通知で一覧から外し、読めない理由はそのまま出す', async () => {
+    const states = new ArtifactStates();
+    states.opened.add({ editorRef: 'r', conversationKey: 'a', path: 'x.md', mode: 'standard' });
+    states.set({ editorRef: 'r', path: 'x.md', state: 'unreadable', reason: '理由' });
+    expect(states.get('r')?.reason).toBe('理由');
+    states.set({ editorRef: 'r', path: 'x.md', state: 'closed' });
+    expect(states.get('r')).toBeUndefined();
+    expect(states.opened.forConversation('a')).toEqual([]);
   });
 });
