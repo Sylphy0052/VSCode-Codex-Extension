@@ -72,4 +72,128 @@ describe('IdentityResolver', () => {
     expect(rootLabelFor('wsl')).toBe('WSL');
     expect(rootLabelFor('weird\nname')).not.toContain('\n');
   });
+
+  it('同じ読み取りが重なっても、遅れて届いた古い応答は新しい結果を上書きしない', () => {
+    const r = new IdentityResolver();
+    const older = r.begin('claude', 'local');
+    const newer = r.begin('claude', 'local');
+    expect(r.record('claude', 'local', newer, ok('new@example.com'), 2)).toBe(true);
+    expect(r.record('claude', 'local', older, ok('old@example.com'), 3)).toBe(false);
+    expect(r.resolveIdentity({ provider: 'claude', environmentId: 'local' }).displayName).toBe(
+      'new@example.com',
+    );
+  });
+
+  it('未確認の記録は、直前に確認済みでも未確認へ戻す。別のproviderや環境へは影響しない', () => {
+    const r = new IdentityResolver();
+    r.record('claude', 'local', r.begin('claude', 'local'), ok('a@example.com'), 1);
+    r.record('claude', 'wsl', r.begin('claude', 'wsl'), ok('w@example.com'), 1);
+    r.record('codex', 'local', r.begin('codex', 'local'), ok('x@example.com'), 1);
+    r.record('claude', 'local', r.begin('claude', 'local'), { ok: false, reason: 'x' }, 2);
+    expect(r.resolveIdentity({ provider: 'claude', environmentId: 'local' }).verified).toBe(false);
+    expect(r.resolveIdentity({ provider: 'claude', environmentId: 'wsl' }).verified).toBe(true);
+    expect(r.resolveIdentity({ provider: 'codex', environmentId: 'local' }).verified).toBe(true);
+  });
+});
+
+describe('IdentityResolver.track / around', () => {
+  const resolve = (r: IdentityResolver) =>
+    r.resolveIdentity({ provider: 'claude', environmentId: 'local' });
+
+  it('表示名が変わったときだけ通知する', async () => {
+    const r = new IdentityResolver();
+    let calls = 0;
+    const read = () => Promise.resolve(ok('a@example.com'));
+    await r.track(
+      'claude',
+      'local',
+      read,
+      () => 1,
+      () => calls++,
+    );
+    await r.track(
+      'claude',
+      'local',
+      read,
+      () => 2,
+      () => calls++,
+    );
+    expect(calls).toBe(1);
+  });
+
+  it('読み取りが失敗したら未確認へ戻して例外を投げ、通知の失敗は読み取りに影響しない', async () => {
+    const r = new IdentityResolver();
+    await r.track(
+      'claude',
+      'local',
+      () => Promise.resolve(ok('a@example.com')),
+      () => 1,
+      () => {
+        throw new Error('publish失敗');
+      },
+    );
+    expect(resolve(r).verified).toBe(true);
+    await expect(
+      r.track(
+        'claude',
+        'local',
+        () => Promise.reject(new Error('boom')),
+        () => 2,
+        () => undefined,
+      ),
+    ).rejects.toThrow('boom');
+    expect(resolve(r).verified).toBe(false);
+  });
+
+  it('認証を変える操作の最中に始めた読み取りの旧アカウントは残らず、終了時に通知する', async () => {
+    const r = new IdentityResolver();
+    let calls = 0;
+    await r.track(
+      'claude',
+      'local',
+      () => Promise.resolve(ok('old@example.com')),
+      () => 1,
+      () => undefined,
+    );
+    await r.around(
+      'claude',
+      'local',
+      async () => {
+        // 操作の最中に始まった読み取りは、旧アカウントを返しても捨てられる
+        await r.track(
+          'claude',
+          'local',
+          () => Promise.resolve(ok('old@example.com')),
+          () => 2,
+          () => undefined,
+        );
+        expect(resolve(r).verified).toBe(true);
+      },
+      () => calls++,
+    );
+    expect(resolve(r).verified).toBe(false);
+    expect(calls).toBe(1);
+  });
+
+  it('操作が失敗しても、終了時に旧アカウントを消して通知する', async () => {
+    const r = new IdentityResolver();
+    let calls = 0;
+    await r.track(
+      'claude',
+      'local',
+      () => Promise.resolve(ok('old@example.com')),
+      () => 1,
+      () => undefined,
+    );
+    await expect(
+      r.around(
+        'claude',
+        'local',
+        () => Promise.reject(new Error('失敗')),
+        () => calls++,
+      ),
+    ).rejects.toThrow('失敗');
+    expect(resolve(r).verified).toBe(false);
+    expect(calls).toBe(1);
+  });
 });

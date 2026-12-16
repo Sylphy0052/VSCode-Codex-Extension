@@ -32,9 +32,8 @@ const failures: Record<ConversationFailure['reason'], string> = {
 
 /** 実行先とアカウントの表示。確認できないアカウントは「未確認」と出す（Issue #2403）。 */
 function identityLabel(identity: ConversationIdentity | undefined): string {
-  return identity === undefined
-    ? ''
-    : ` · ${identity.rootLabel} · ${identity.verified ? (identity.displayName ?? '未確認') : '未確認'}`;
+  if (identity === undefined) return '';
+  return ` · ${identity.rootLabel} · ${identity.displayName ?? '未確認'}`;
 }
 
 function targetLabel(t: ConversationTarget): string {
