@@ -212,11 +212,11 @@ describe('MissionControlArtifacts', () => {
       const refs = await openBoth();
       expect(__watchers).toHaveLength(2);
       await writeFile(join(root, 'a', 'README.md'), '# a2');
-      __watchers[0]?.fireChange();
+      __watchers[0]?.fireChange(vscode.Uri.file(join(root, 'a', 'README.md')));
       await vi.waitFor(() => expect(updates).toHaveLength(1));
       expect(updates[0]).toMatchObject({ editorRef: refs.a, state: 'stale' });
       await rm(join(root, 'a', 'README.md'));
-      __watchers[0]?.fireDelete();
+      __watchers[0]?.fireDelete(vscode.Uri.file(join(root, 'a', 'README.md')));
       await vi.waitFor(() => expect(updates).toHaveLength(2));
       expect(updates[1]).toMatchObject({ editorRef: refs.a, state: 'missing' });
       expect(updates.some((u) => u.editorRef === refs.b)).toBe(false);
@@ -228,7 +228,7 @@ describe('MissionControlArtifacts', () => {
       expect(await artifacts.run(selection(), { op: 'reload', editorRef: refs.b })).toMatchObject({
         kind: 'reloaded',
       });
-      __watchers[1]?.fireChange();
+      __watchers[1]?.fireChange(vscode.Uri.file(join(root, 'b', 'README.md')));
       await new Promise((r) => setTimeout(r, 30));
       expect(updates).toHaveLength(0);
     });
@@ -255,6 +255,92 @@ describe('MissionControlArtifacts', () => {
       expect(__watchers.map((w) => w.disposed)).toEqual([true, false]);
       artifacts.disposeAll();
       expect(__watchers.every((w) => w.disposed)).toBe(true);
+    });
+
+    it('同じファイルを2つのタブで開いて1つ閉じても通知は続き、全部閉じると解除する', async () => {
+      await writeFile(join(root, 'a.md'), '# a');
+      artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
+      artifacts.setNotifier((u) => updates.push(u));
+      const l = await list(artifacts);
+      const refs: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const r = await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+        if (r.kind === 'opened') refs.push(r.editorRef);
+      }
+      const uri = vscode.Uri.file(join(root, 'a.md'));
+      const tabs = [
+        __tabs.open(new TabInputCustom(uri, MD)),
+        __tabs.open(new TabInputCustom(uri, MD)),
+      ];
+      __tabs.close(tabs[0]!);
+      expect(__watchers[0]?.disposed).toBe(false);
+      await writeFile(join(root, 'a.md'), '# a2');
+      __watchers[0]?.fireChange(uri);
+      await vi.waitFor(() => expect(updates.filter((u) => u.state === 'stale')).toHaveLength(2));
+      __tabs.close(tabs[1]!);
+      expect(__watchers[0]?.disposed).toBe(true);
+      expect(
+        updates
+          .filter((u) => u.state === 'closed')
+          .map((u) => u.editorRef)
+          .sort(),
+      ).toEqual([...refs].sort());
+    });
+
+    it('globの特殊文字を含む名前でも通知が届き、他のファイルの変更は無視する', async () => {
+      await writeFile(join(root, '[draft].md'), '# d');
+      artifacts = new MissionControlArtifacts(fakeGit('?? [draft].md\0'));
+      artifacts.setNotifier((u) => updates.push(u));
+      const l = await list(artifacts);
+      await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+      expect((__watchers[0]?.pattern as { pattern: string }).pattern).toBe('*');
+      await writeFile(join(root, '[draft].md'), '# d2');
+      __watchers[0]?.fireChange(vscode.Uri.file(join(root, 'other.md')));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(updates).toHaveLength(0);
+      __watchers[0]?.fireChange(vscode.Uri.file(join(root, '[draft].md')));
+      await vi.waitFor(() => expect(updates).toHaveLength(1));
+      expect(updates[0]).toMatchObject({ state: 'stale' });
+    });
+
+    it('読めなくなった理由を消失と区別して通知する', async () => {
+      await writeFile(join(root, 'a.md'), '# a');
+      artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
+      artifacts.setNotifier((u) => updates.push(u));
+      const l = await list(artifacts);
+      await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+      await writeFile(join(root, 'a.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+      __watchers[0]?.fireChange(vscode.Uri.file(join(root, 'a.md')));
+      await vi.waitFor(() => expect(updates).toHaveLength(1));
+      expect(updates[0]).toMatchObject({ state: 'unreadable' });
+      expect(updates[0]?.reason).toContain('元の場所: a.md');
+    });
+
+    it('開く途中でパネルが破棄されたら購読を作らず、開いた独自パネルを閉じる', async () => {
+      await writeFile(join(root, 'a.md'), '<script>1</script>');
+      artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
+      const l = await list(artifacts);
+      let calls = 0;
+      const dispose = () => {
+        if (++calls === 4) artifacts.disposeAll();
+        return selection()();
+      };
+      const r = await artifacts.run(dispose, { op: 'open', snapshot: l.snapshot, index: 0 });
+      expect(r).toMatchObject({ kind: 'unavailable', stale: true });
+      expect(__watchers).toHaveLength(0);
+      expect(__mock.createdPanels.every((p) => p.disposed)).toBe(true);
+    });
+
+    it('閉じたプレビューの再読込は closed を返す', async () => {
+      await writeFile(join(root, 'a.md'), '# a');
+      artifacts = new MissionControlArtifacts(fakeGit('?? a.md\0'));
+      const l = await list(artifacts);
+      const r = await artifacts.run(selection(), { op: 'open', snapshot: l.snapshot, index: 0 });
+      if (r.kind !== 'opened') throw new Error('opened expected');
+      artifacts.disposeAll();
+      expect(
+        await artifacts.run(selection(), { op: 'reload', editorRef: r.editorRef }),
+      ).toMatchObject({ kind: 'unavailable', closed: true });
     });
   });
 });

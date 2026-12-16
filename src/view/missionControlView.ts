@@ -424,6 +424,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'ready':
         this.healthGeneration++;
         this.host?.gitScreen?.controller.cancel();
+        // 画面が作り直されたので、開いた成果物の購読は意味を失う（タブやパネルは閉じない）。
+        this.artifacts.disposeAll();
         this.watched = undefined;
         this.conversations.reset();
         this.conversations.publish();

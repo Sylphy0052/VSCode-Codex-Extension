@@ -646,26 +646,26 @@ export class RelativePattern {
 export interface FakeFileWatcher {
   readonly pattern: unknown;
   disposed: boolean;
-  fireChange(): void;
-  fireDelete(): void;
-  fireCreate(): void;
-  onDidChange(listener: () => void): Disposable;
-  onDidDelete(listener: () => void): Disposable;
-  onDidCreate(listener: () => void): Disposable;
+  fireChange(uri: FakeUri): void;
+  fireDelete(uri: FakeUri): void;
+  fireCreate(uri: FakeUri): void;
+  onDidChange(listener: (uri: FakeUri) => void): Disposable;
+  onDidDelete(listener: (uri: FakeUri) => void): Disposable;
+  onDidCreate(listener: (uri: FakeUri) => void): Disposable;
   dispose(): void;
 }
 /** テスト用: 作られた監視の履歴。 */
 export const __watchers: FakeFileWatcher[] = [];
 function createFileSystemWatcher(pattern: unknown): FakeFileWatcher {
-  const change = new Emitter<void>();
-  const del = new Emitter<void>();
-  const create = new Emitter<void>();
+  const change = new Emitter<FakeUri>();
+  const del = new Emitter<FakeUri>();
+  const create = new Emitter<FakeUri>();
   const watcher: FakeFileWatcher = {
     pattern,
     disposed: false,
-    fireChange: () => change.fire(),
-    fireDelete: () => del.fire(),
-    fireCreate: () => create.fire(),
+    fireChange: (uri) => change.fire(uri),
+    fireDelete: (uri) => del.fire(uri),
+    fireCreate: (uri) => create.fire(uri),
     onDidChange: (l) => change.event(l),
     onDidDelete: (l) => del.event(l),
     onDidCreate: (l) => create.event(l),

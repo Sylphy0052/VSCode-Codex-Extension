@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/log';
+import { MissionControlArtifacts } from '../../src/view/missionControlArtifacts';
 import { MissionControlViewManager } from '../../src/view/missionControlView';
 import type { McSnapshot } from '../../src/webview/missionControl/protocol';
 import { __mock, commands, Uri, type FakeWebviewPanel } from '../mocks/vscode';
@@ -98,6 +99,14 @@ describe('artifacts要求（Issue #2421）', () => {
     await vi.waitFor(() => expect(replies(panel)).toHaveLength(1));
     expect(replies(panel)[0]).toMatchObject({ seq: 2, ok: false });
     expect(control).not.toHaveBeenCalled();
+  });
+
+  it('画面の再読込（ready）で開いた成果物の購読を解除する', () => {
+    const spy = vi.spyOn(MissionControlArtifacts.prototype, 'disposeAll');
+    const { panel } = setup({ revision: 3, windowId });
+    spy.mockClear();
+    panel.webview.simulateMessage({ type: 'ready' });
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('seqが数値でない要求は無視する', async () => {

@@ -26,10 +26,19 @@ export type ArtifactResult =
   | { kind: 'opened'; editorRef: string; path: string; mode: 'standard' | 'sandbox' }
   | { kind: 'reloaded'; editorRef: string; path: string }
   /** 開けない・版が違う・消えた。理由と元の場所を持つ。 */
-  | { kind: 'unavailable'; path: string; reason: string; stale: boolean };
+  | {
+      kind: 'unavailable';
+      path: string;
+      reason: string;
+      stale: boolean;
+      /** プレビューがすでに閉じられている。 */
+      closed?: boolean;
+    };
 
 export interface ArtifactUpdate {
   editorRef: string;
   path: string;
-  state: 'stale' | 'missing';
+  state: 'stale' | 'missing' | 'unreadable' | 'closed';
+  /** 読めない理由（unreadable・missingのとき）。 */
+  reason?: string;
 }

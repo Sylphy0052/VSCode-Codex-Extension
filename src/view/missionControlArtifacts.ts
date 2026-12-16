@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { GitCommandRunner } from '../orchestrator/worktree';
-import { nodeGitCommandRunner } from '../orchestrator/worktree';
+import { nodeGitCommandRunner, type GitCommandRunner } from '../orchestrator/worktree';
 import type {
   ArtifactEntry,
   ArtifactKind,
@@ -19,8 +19,8 @@ import {
   sandboxMarkdownHtml,
   sandboxSvgHtml,
 } from './artifactPreview';
-import { withSafeGitConfig } from './missionControlGit';
 import { hash, regularFile, relativeIn } from './missionControlDocuments';
+import { withSafeGitConfig } from './missionControlGit';
 import { readWorkingChanges } from './missionControlReview';
 
 const MAX_ENTRIES = 100;
@@ -57,7 +57,6 @@ interface Ref {
   viewType: string;
   /** 独自パネルのときだけ。 */
   panel?: vscode.WebviewPanel;
-  /** 正規化したURI文字列。 */
 }
 
 interface Subscription {
@@ -73,27 +72,49 @@ interface Snapshot {
 
 const supported = (name: string): boolean => artifactKind(name) !== undefined;
 
-/** ファイルを検査して読み、版を返す。md・svgは本文も返す。 */
+interface ArtifactContent {
+  version: string;
+  text?: string;
+  bytes?: Buffer;
+}
+
+/**
+ * ファイルを検査して版を返す。md・svgは本文も返す。版は一覧・開く・監視で同じ関数から取る。
+ * 画像は読み込まず `size:mtimeMs` を版にする。md・svgはfdで開いてfstatと読み取りを同じ実体に
+ * 対して行う（独自表示に渡す内容のTOCTOUを減らす）。標準のエディタはVS Codeが開き直して読むので、
+ * その読み取りまでは保証しない。
+ */
 export async function readArtifact(
   root: string,
   file: string,
   kind: ArtifactKind,
-): Promise<{ version: string; text?: string; bytes?: Buffer }> {
-  if (!(await regularFile(root, file, artifactLimit(kind)))) throw new Error('UNSUPPORTED');
-  const bytes = await readFile(path.join(root, file));
-  if (kind === 'markdown') {
-    const text = bytes.toString('utf8');
-    return { version: hash(text), text };
+): Promise<ArtifactContent> {
+  const limit = artifactLimit(kind);
+  const stat = await regularFile(root, file, limit);
+  if (!stat) throw new Error('UNSUPPORTED');
+  if (kind === 'raster') return { version: `${String(stat.size)}:${String(stat.mtimeMs)}` };
+  const handle = await open(path.join(root, file), constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.size > limit) throw new Error('UNSUPPORTED');
+    const bytes = await handle.readFile();
+    if (bytes.length > limit) throw new Error('UNSUPPORTED');
+    if (kind === 'markdown') {
+      const text = bytes.toString('utf8');
+      return { version: hash(text), text };
+    }
+    const version = createHash('sha256').update(bytes).digest('hex');
+    return { version, text: bytes.toString('utf8'), bytes };
+  } finally {
+    await handle.close();
   }
-  const version = createHash('sha256').update(bytes).digest('hex');
-  return kind === 'svg' ? { version, text: bytes.toString('utf8'), bytes } : { version, bytes };
 }
 
 export function describeFailure(error: unknown, file: string): string {
   const code = error instanceof Error && 'code' in error ? String(error.code) : '';
   if (code === 'ENOENT')
     return `見つかりません（元の場所: ${file}）。削除または移動された可能性があります。`;
-  if (error instanceof Error && error.message === 'UNSUPPORTED')
+  if (code === 'ELOOP' || (error instanceof Error && error.message === 'UNSUPPORTED'))
     return `開けません（元の場所: ${file}）。通常のファイルで、上限（Markdownとsvgは2MB、画像は20MB）以内のものだけ開けます。`;
   return `読み取れません（元の場所: ${file}）。読み取り権限を確認してください。`;
 }
@@ -105,6 +126,8 @@ export class MissionControlArtifacts {
   private readonly subs = new Map<string, Subscription>();
   private notifier: ((update: ArtifactUpdate) => void) | undefined;
   private tabListener: vscode.Disposable | undefined;
+  /** disposeAllで増やす。開く途中でパネルが閉じられたかを見分ける。 */
+  private generation = 0;
 
   constructor(git: GitCommandRunner = nodeGitCommandRunner) {
     this.git = withSafeGitConfig(git);
@@ -206,65 +229,89 @@ export class MissionControlArtifacts {
     resolve: () => ArtifactSelection | undefined,
   ): Promise<ArtifactResult> {
     const { root } = selection;
-    let current: Awaited<ReturnType<typeof readArtifact>>;
+    const generation = this.generation;
+    const unavailable = (reason: string, stale = false): ArtifactResult => ({
+      kind: 'unavailable',
+      path: entry.path,
+      reason,
+      stale,
+    });
+    let current: ArtifactContent;
     try {
       current = await readArtifact(root, entry.path, entry.kind);
     } catch (error) {
-      return {
-        kind: 'unavailable',
-        path: entry.path,
-        reason: describeFailure(error, entry.path),
-        stale: false,
-      };
+      return unavailable(describeFailure(error, entry.path));
     }
     if (current.version !== entry.version)
-      return {
-        kind: 'unavailable',
-        path: entry.path,
-        reason: `一覧を作ったあとに変わりました（元の場所: ${entry.path}）。一覧を更新してから選び直してください。`,
-        stale: true,
-      };
+      return unavailable(
+        `一覧を作ったあとに変わりました（元の場所: ${entry.path}）。一覧を更新してから選び直してください。`,
+        true,
+      );
     const now = resolve();
     if (now?.watch !== selection.watch || now.root !== root)
       throw new Error('会話または作業場所が変わりました。');
 
+    // 開く前に実体のパスを確かめる。開いたあとで失敗して孤児のタブができるのを防ぐ。
     const full = path.join(root, entry.path);
-    const mode = decideMode(entry.kind, current.text);
-    const uri = vscode.Uri.file(full);
-    let shown: 'standard' | 'sandbox' = mode;
-    if (mode === 'standard') {
+    let real: string;
+    try {
+      real = await realpath(full);
+    } catch (error) {
+      return unavailable(describeFailure(error, entry.path));
+    }
+    const valid = () => {
+      const latest = resolve();
+      return (
+        generation === this.generation && latest?.watch === selection.watch && latest.root === root
+      );
+    };
+    const closedMessage = '会話または作業場所が変わったため、プレビューを開き直してください。';
+    if (!valid()) return unavailable(closedMessage, true);
+
+    const viewType = entry.kind === 'markdown' ? MARKDOWN_VIEW_TYPE : IMAGE_VIEW_TYPE;
+    let shown: 'standard' | 'sandbox' = decideMode(entry.kind, current.text);
+    if (shown === 'standard') {
       try {
-        await vscode.commands.executeCommand(
-          'vscode.openWith',
-          uri,
-          entry.kind === 'markdown' ? MARKDOWN_VIEW_TYPE : IMAGE_VIEW_TYPE,
-          { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-        );
+        await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(real), viewType, {
+          viewColumn: vscode.ViewColumn.Beside,
+          preserveFocus: true,
+        });
       } catch {
         // 標準のビューで開けなかった形式は独自表示へ落とす（画像は対象外）。
         if (entry.kind === 'raster')
-          return {
-            kind: 'unavailable',
-            path: entry.path,
-            reason: `標準の画像ビューで開けませんでした（元の場所: ${entry.path}）。`,
-            stale: false,
-          };
+          return unavailable(`標準の画像ビューで開けませんでした（元の場所: ${entry.path}）。`);
         shown = 'sandbox';
       }
     }
-    const panel = shown === 'sandbox' ? this.openSandbox(entry, current) : undefined;
+    let panel: vscode.WebviewPanel | undefined;
+    if (shown === 'sandbox') {
+      try {
+        panel = this.openSandbox(entry, current);
+      } catch {
+        return unavailable(`安全な表示を開けませんでした（元の場所: ${entry.path}）。`);
+      }
+    }
+    // await後にパネルが閉じられた・会話が変わったときは、購読を作らない。
+    if (!valid()) {
+      panel?.dispose();
+      return unavailable(closedMessage, true);
+    }
     const editorRef = randomUUID();
-    await this.subscribe({
-      editorRef,
-      watch: selection.watch,
-      root,
-      path: entry.path,
-      kind: entry.kind,
-      full,
-      shown: current.version,
-      viewType: entry.kind === 'markdown' ? MARKDOWN_VIEW_TYPE : IMAGE_VIEW_TYPE,
-      ...(panel ? { panel } : {}),
-    });
+    this.subscribe(
+      {
+        editorRef,
+        watch: selection.watch,
+        root,
+        path: entry.path,
+        kind: entry.kind,
+        full,
+        shown: current.version,
+        viewType,
+        ...(panel ? { panel } : {}),
+      },
+      vscode.Uri.file(real).toString(),
+      real,
+    );
     return { kind: 'opened', editorRef, path: entry.path, mode: shown };
   }
 
@@ -273,42 +320,64 @@ export class MissionControlArtifacts {
     this.notifier = notify;
   }
 
-  private async subscribe(ref: Ref): Promise<void> {
-    const key = vscode.Uri.file(await realpath(ref.full)).toString();
+  private subscribe(ref: Ref, key: string, real: string): void {
     this.refs.set(ref.editorRef, { ...ref, key });
-    let sub = this.subs.get(key);
-    if (!sub) {
+    if (!this.subs.has(key)) {
+      // ファイル名にglobの特殊文字があっても一致するよう、ディレクトリ全体を見て通知側で絞る。
       const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(path.dirname(ref.full), path.basename(ref.full)),
+        new vscode.RelativePattern(path.dirname(real), '*'),
       );
-      const check = () => void this.recheck(key);
-      sub = {
+      const check = (uri: vscode.Uri) => {
+        if (vscode.Uri.file(uri.fsPath).toString() === key) void this.recheck(key);
+      };
+      this.subs.set(key, {
         watcher,
         listeners: [
           watcher.onDidChange(check),
           watcher.onDidDelete(check),
           watcher.onDidCreate(check),
         ],
-      };
-      this.subs.set(key, sub);
+      });
     }
-    this.tabListener ??= vscode.window.tabGroups.onDidChangeTabs((event) => {
-      for (const tab of event.closed) {
-        const input = tab.input;
-        if (!(input instanceof vscode.TabInputCustom)) continue;
-        const closed = input.uri.toString();
-        for (const [id, r] of [...this.refs])
-          if (!r.panel && r.key === closed && r.viewType === input.viewType) this.release(id);
-      }
-    });
-    ref.panel?.onDidDispose(() => this.release(ref.editorRef));
+    this.tabListener ??= vscode.window.tabGroups.onDidChangeTabs((event) =>
+      this.tabsClosed(event.closed),
+    );
+    ref.panel?.onDidDispose(() => this.release(ref.editorRef, true));
   }
 
-  /** 参照を外し、参照が無くなった監視を捨てる。 */
-  private release(editorRef: string): void {
+  /** 閉じたタブのうち、同じファイル・同じビューのタブがもう残っていないものの参照を外す。 */
+  private tabsClosed(tabs: readonly vscode.Tab[]): void {
+    for (const tab of tabs) {
+      const input = tab.input;
+      if (!(input instanceof vscode.TabInputCustom)) continue;
+      const uri = input.uri.toString();
+      const remains = vscode.window.tabGroups.all.some((group) =>
+        group.tabs.some(
+          (t) =>
+            t.input instanceof vscode.TabInputCustom &&
+            t.input.viewType === input.viewType &&
+            t.input.uri.toString() === uri,
+        ),
+      );
+      if (remains) continue;
+      for (const ref of [...this.refs.values()]) {
+        // 親ディレクトリがリンクだとkey（実体）と開いた順のURIが一致しないため、両方で照合する。
+        if (
+          !ref.panel &&
+          ref.viewType === input.viewType &&
+          (ref.key === uri || vscode.Uri.file(ref.full).toString() === uri)
+        )
+          this.release(ref.editorRef, true);
+      }
+    }
+  }
+
+  /** 参照を外し、参照が無くなった監視を捨てる。`notify`なら画面へ閉じたことを知らせる。 */
+  private release(editorRef: string, notify = false): void {
     const ref = this.refs.get(editorRef);
     if (!ref) return;
     this.refs.delete(editorRef);
+    if (notify) this.notifier?.({ editorRef, path: ref.path, state: 'closed' });
     if ([...this.refs.values()].some((r) => r.key === ref.key)) return;
     const sub = this.subs.get(ref.key);
     this.subs.delete(ref.key);
@@ -322,22 +391,30 @@ export class MissionControlArtifacts {
     const first = targets[0];
     if (!first) return;
     let version: string | undefined;
+    let failure: unknown;
     try {
       version = (await readArtifact(first.root, first.path, first.kind)).version;
-    } catch {
-      version = undefined;
+    } catch (error) {
+      failure = error;
     }
     for (const r of targets) {
       if (!this.refs.has(r.editorRef)) continue;
-      if (version === undefined)
-        this.notifier?.({ editorRef: r.editorRef, path: r.path, state: 'missing' });
-      else if (version !== r.shown)
+      if (version === undefined) {
+        const code = failure instanceof Error && 'code' in failure ? String(failure.code) : '';
+        this.notifier?.({
+          editorRef: r.editorRef,
+          path: r.path,
+          state: code === 'ENOENT' ? 'missing' : 'unreadable',
+          reason: describeFailure(failure, r.path),
+        });
+      } else if (version !== r.shown)
         this.notifier?.({ editorRef: r.editorRef, path: r.path, state: 'stale' });
     }
   }
 
-  /** Mission Controlのパネルを閉じたとき、全ての購読を解除する。 */
+  /** Mission Controlのパネルを閉じたとき・画面を再読込したとき、全ての購読を解除する。 */
   disposeAll(): void {
+    this.generation += 1;
     for (const id of [...this.refs.keys()]) this.release(id);
     this.tabListener?.dispose();
     this.tabListener = undefined;
@@ -345,15 +422,17 @@ export class MissionControlArtifacts {
   }
 
   private async reload(selection: ArtifactSelection, editorRef: string): Promise<ArtifactResult> {
+    const closed = (path: string): ArtifactResult => ({
+      kind: 'unavailable',
+      path,
+      reason: 'このプレビューはすでに閉じられています。',
+      stale: true,
+      closed: true,
+    });
     const ref = this.refs.get(editorRef);
     if (!ref || ref.watch !== selection.watch || ref.root !== selection.root)
-      return {
-        kind: 'unavailable',
-        path: ref?.path ?? '',
-        reason: 'このプレビューはすでに閉じられています。',
-        stale: true,
-      };
-    let current: Awaited<ReturnType<typeof readArtifact>>;
+      return closed(ref?.path ?? '');
+    let current: ArtifactContent;
     try {
       current = await readArtifact(ref.root, ref.path, ref.kind);
     } catch (error) {
@@ -364,6 +443,8 @@ export class MissionControlArtifacts {
         stale: false,
       };
     }
+    // 読んでいる間にタブやパネルが閉じられたら、閉じたパネルへは書かない。
+    if (!this.refs.has(editorRef)) return closed(ref.path);
     if (ref.panel) {
       ref.panel.webview.html = this.sandboxHtml({ path: ref.path, kind: ref.kind }, current);
     } else if (decideMode(ref.kind, current.text) === 'sandbox') {
