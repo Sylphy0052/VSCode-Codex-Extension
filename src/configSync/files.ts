@@ -10,6 +10,8 @@ import { parse, parseTree, type Node, type ParseError } from 'jsonc-parser/lib/e
 import { hashSkillFiles, isValidSkillName, type SkillEntry } from './model';
 
 const MAX_CONFIG_BYTES = 32 * 1024 * 1024;
+/** Antigravityの`mcp_config.json`の上限（`sidebarMcp.ts`と同じ1MB）。`.claude.json`は大きくなるため別。 */
+export const MAX_MCP_CONFIG_BYTES = 1024 * 1024;
 const MAX_SKILL_FILES = 500;
 const MAX_SKILL_BYTES = 16 * 1024 * 1024;
 
@@ -44,7 +46,10 @@ function hasDuplicateKey(node: Node | undefined): boolean {
  * 設定のJSONCを読む。無ければ空の設定として返す（`exists: false`）。
  * シンボリックリンク・ハードリンク・大きすぎるファイル・構文エラー・重複キーは読まない。
  */
-export async function readJsoncFile(path: string): Promise<JsonFile> {
+export async function readJsoncFile(
+  path: string,
+  maxBytes: number = MAX_CONFIG_BYTES,
+): Promise<JsonFile> {
   let info;
   try {
     info = await lstat(path);
@@ -57,7 +62,7 @@ export async function readJsoncFile(path: string): Promise<JsonFile> {
   if (info.isSymbolicLink()) return { ok: false, error: `${path}はシンボリックリンクです` };
   if (!info.isFile()) return { ok: false, error: `${path}は通常のファイルではありません` };
   if (info.nlink > 1) return { ok: false, error: `${path}はハードリンクです` };
-  if (info.size > MAX_CONFIG_BYTES) return { ok: false, error: `${path}が大きすぎます` };
+  if (info.size > maxBytes) return { ok: false, error: `${path}が大きすぎます` };
   const text = await readFile(path, 'utf8');
   const errors: ParseError[] = [];
   const value: unknown = parse(text, errors, { allowTrailingComma: true });
@@ -82,6 +87,8 @@ export async function readJsoncFile(path: string): Promise<JsonFile> {
 export interface SkillFile {
   path: string;
   content: Uint8Array;
+  /** 元のパーミッション（複写先へ引き継ぐ。0600の鍵ファイルを0644にしない）。 */
+  mode: number;
 }
 
 export type SkillDirRead = { ok: true; files: SkillFile[] } | { ok: false; error: string };
@@ -97,12 +104,15 @@ export async function readSkillDir(dir: string): Promise<SkillDirRead> {
         const failed = await walk(join(current, entry.name), relative);
         if (failed !== undefined) return failed;
       } else if (entry.isFile()) {
-        const content = await readFile(join(current, entry.name));
+        const full = join(current, entry.name);
+        const info = await lstat(full);
+        if (!info.isFile() || info.nlink > 1) continue;
+        const content = await readFile(full);
         total += content.byteLength;
         if (files.length >= MAX_SKILL_FILES || total > MAX_SKILL_BYTES) {
           return 'スキルが大きすぎます';
         }
-        files.push({ path: relative, content });
+        files.push({ path: relative, content, mode: info.mode & 0o777 });
       }
     }
     return undefined;

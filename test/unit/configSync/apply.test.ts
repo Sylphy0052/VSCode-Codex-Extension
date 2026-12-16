@@ -206,4 +206,26 @@ describe('configSync/apply', () => {
     const names = await readdir(join(home, '.gemini', 'config', 'skills'));
     expect(names).toEqual(['doc']);
   });
+
+  it('退避を書けなければ宛先のMCP設定は変えない', async () => {
+    codexServers = { one: { command: 'node' } };
+    await mkdir(join(home, '.gemini', 'config'), { recursive: true });
+    const config = join(home, '.gemini', 'config', 'mcp_config.json');
+    await writeFile(config, JSON.stringify({ mcpServers: {} }));
+    const preview = await previewSync('codex', 'antigravity', deps());
+    if (!preview.ok) throw new Error(preview.error);
+    // 退避先の位置にファイルを置いてmkdirを失敗させる
+    await writeFile(join(home, 'backup'), 'not a dir');
+    const result = await syncConfig(
+      {
+        from: 'codex',
+        to: 'antigravity',
+        destVersion: preview.destVersion,
+        selectedIds: ['mcp:one'],
+      },
+      deps(),
+    );
+    expect(result.ok).toBe(false);
+    expect(JSON.parse(await readFile(config, 'utf8')).mcpServers).toEqual({});
+  });
 });

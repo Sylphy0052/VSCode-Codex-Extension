@@ -10,7 +10,14 @@ import {
   type McpParsed,
   type SkillEntry,
 } from './model';
-import { listSkillDirs, readJsoncFile, readSkillDir, sha256Text, skillsVersion } from './files';
+import {
+  MAX_MCP_CONFIG_BYTES,
+  listSkillDirs,
+  readJsoncFile,
+  readSkillDir,
+  sha256Text,
+  skillsVersion,
+} from './files';
 
 export interface SyncPaths {
   /** Claude Codeの全体設定（`.claude.json`）。`resolveClaudeGlobalConfig`で決める。 */
@@ -84,7 +91,10 @@ async function readFileBased(
   configFile: string,
   roots: readonly string[],
 ): Promise<SnapshotResult> {
-  const file = await readJsoncFile(configFile);
+  const file = await readJsoncFile(
+    configFile,
+    cli === 'antigravity' ? MAX_MCP_CONFIG_BYTES : undefined,
+  );
   if (!file.ok) return { ok: false, error: file.error };
   const servers = file.value['mcpServers'];
   const listing = await listSkillDirs(roots);

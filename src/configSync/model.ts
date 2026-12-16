@@ -84,12 +84,20 @@ function definedKeys(raw: PlainObject): string[] {
 const CREDENTIAL_HEADER_NAME =
   /^(authorization|proxy-authorization|cookie|x-api-key|x-auth-token|x-access-token)$/i;
 
+/** 値そのものが秘密らしいか（キー名では分からない、引数や任意の名前のenv・headersの値）。 */
+const CREDENTIAL_VALUE_PATTERN =
+  /\bBearer\s+\S{8,}|\bBasic\s+[A-Za-z0-9+/=]{8,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-[A-Za-z0-9_-]{16,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/;
+
+/** `--token=xxx`のような、秘密を引数で渡す形。 */
+const CREDENTIAL_ARG_PATTERN =
+  /^--?[A-Za-z0-9_-]*(?:api[-_]?key|secret|token|password|passwd|credentials?|auth)[A-Za-z0-9_-]*=\S+/i;
+
 function credentialUrlReason(url: string): string | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return undefined;
+    return 'urlを解釈できず、認証情報の有無を確かめられない';
   }
   if (parsed.username !== '' || parsed.password !== '') {
     return 'urlに資格情報を含む';
@@ -113,6 +121,14 @@ export function credentialReason(entry: McpEntry): string | undefined {
     if (CREDENTIAL_HEADER_NAME.test(key) || CREDENTIAL_KEY_PATTERN.test(key)) {
       return `headersに認証情報らしいキー(${key})を含む`;
     }
+  }
+  for (const arg of entry.args) {
+    if (CREDENTIAL_ARG_PATTERN.test(arg) || CREDENTIAL_VALUE_PATTERN.test(arg)) {
+      return 'argsに秘密らしい値を含む';
+    }
+  }
+  for (const [key, value] of [...Object.entries(entry.env), ...Object.entries(entry.headers)]) {
+    if (CREDENTIAL_VALUE_PATTERN.test(value)) return `${key}の値が秘密らしい`;
   }
   return entry.url === undefined ? undefined : credentialUrlReason(entry.url);
 }
@@ -329,6 +345,15 @@ function sameEntry(a: McpEntry, b: McpEntry): boolean {
   return sortedJson(a) === sortedJson(b);
 }
 
+/** 画面へ出すURL。パスに秘密が入りうるため、接続先（origin）だけにする。 */
+function displayUrl(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '(urlを解釈できません)';
+  }
+}
+
 export function summarizeMcp(entry: McpEntry): McpSummary {
   const summary: McpSummary = {
     transport: entry.transport,
@@ -336,7 +361,7 @@ export function summarizeMcp(entry: McpEntry): McpSummary {
     headerKeys: Object.keys(entry.headers).sort(),
   };
   if (entry.command !== undefined) summary.command = entry.command;
-  if (entry.url !== undefined) summary.url = entry.url;
+  if (entry.url !== undefined) summary.url = displayUrl(entry.url);
   return summary;
 }
 
@@ -371,7 +396,14 @@ export function diffMcp(
     const summary = summarizeMcp(entry);
     const current = existing.get(entry.name);
     if (current === undefined) return { ...base, status: 'add', summary };
-    if (!current.ok) return { ...base, status: 'update', summary };
+    if (!current.ok) {
+      return {
+        ...base,
+        status: 'update',
+        reason: `宛先の同名項目は共通形式で読めない（${current.reason}）。上書きすると失われる`,
+        summary,
+      };
+    }
     // 宛先の形へ一度写し直して比べる（宛先が持てない項目の差は「同じ」とみなす）
     const reread = parseMcpServers(target, { [entry.name]: written.value })[0];
     const same = reread?.ok === true && sameEntry(reread.entry, current.entry);

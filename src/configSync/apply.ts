@@ -19,7 +19,14 @@ import {
   type DiffItem,
   type McpEntry,
 } from './model';
-import { readJsoncFile, readSkillDir, sha256Text, skillTargetDir, writeNewFile } from './files';
+import {
+  MAX_MCP_CONFIG_BYTES,
+  readJsoncFile,
+  readSkillDir,
+  sha256Text,
+  skillTargetDir,
+  writeNewFile,
+} from './files';
 import { readSnapshot, type CliSnapshot, type CodexReadApi, type SyncPaths } from './reader';
 
 export interface CodexSyncApi extends CodexReadApi {
@@ -137,14 +144,21 @@ type McpEdit = { name: string; value: Record<string, unknown> | null };
 /** 書く前の生の値（戻すときに使う。`null`は無かった）。 */
 type McpBefore = Record<string, unknown>;
 
+/** MCPを書く直前に、書き換える項目の元の値を退避する。 */
+type SaveBefore = (before: McpBefore) => Promise<void>;
+
 async function writeMcpFile(
   cli: 'claude' | 'antigravity',
   file: string,
   edits: McpEdit[],
   expectedMcpVersion: string | undefined,
+  saveBefore: SaveBefore | undefined,
 ): Promise<{ ok: true; before: McpBefore } | { ok: false; stale: boolean; error: string }> {
   const task = async () => {
-    const current = await readJsoncFile(file);
+    const current = await readJsoncFile(
+      file,
+      cli === 'antigravity' ? MAX_MCP_CONFIG_BYTES : undefined,
+    );
     if (!current.ok) return { ok: false as const, stale: false, error: current.error };
     const servers = current.value['mcpServers'];
     if (
@@ -171,6 +185,8 @@ async function writeMcpFile(
       });
       text = applyEdits(text, changes);
     }
+    // 書く前に退避する。退避できなければ宛先は触らない
+    await saveBefore?.(before);
     if (!current.exists) await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     await replaceFile(file, Buffer.from(text.endsWith('\n') ? text : `${text}\n`), 0o600);
     return { ok: true as const, before };
@@ -187,9 +203,10 @@ async function writeMcp(
   deps: SyncDeps,
   edits: McpEdit[],
   expectedMcpVersion: string | undefined,
+  saveBefore?: SaveBefore,
 ): Promise<{ ok: true; before: McpBefore } | { ok: false; stale: boolean; error: string }> {
   if (cli !== 'codex') {
-    return writeMcpFile(cli, mcpFileOf(cli, deps.paths), edits, expectedMcpVersion);
+    return writeMcpFile(cli, mcpFileOf(cli, deps.paths), edits, expectedMcpVersion, saveBefore);
   }
   const current = await deps.codex.readUserMcpConfig();
   if (!current.ok) return { ok: false, stale: false, error: current.error };
@@ -202,6 +219,11 @@ async function writeMcp(
   ) as Record<string, unknown>;
   const before: McpBefore = {};
   for (const edit of edits) before[edit.name] = edit.name in servers ? servers[edit.name] : null;
+  try {
+    await saveBefore?.(before);
+  } catch (e) {
+    return { ok: false, stale: false, error: e instanceof Error ? e.message : String(e) };
+  }
   const written = await deps.codex.writeMcpServers(edits, version);
   return written.ok ? { ok: true, before } : written;
 }
@@ -246,7 +268,8 @@ async function putSkill(
   const tmp = join(root, `.cfgsync-tmp-${randomSuffix()}`);
   try {
     await mkdir(root, { recursive: true, mode: 0o700 });
-    for (const file of read.files) await writeNewFile(join(tmp, file.path), file.content, 0o644);
+    for (const file of read.files)
+      await writeNewFile(join(tmp, file.path), file.content, file.mode);
   } catch (e) {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     return `${name}: ${e instanceof Error ? e.message : String(e)}`;
@@ -257,7 +280,7 @@ async function putSkill(
     if (existing?.ok === true) {
       // 退避へ複写してから、同じ置き場の中でrenameして置き換える
       for (const file of existing.files) {
-        await writeNewFile(join(backupDir, 'skills', name, file.path), file.content);
+        await writeNewFile(join(backupDir, 'skills', name, file.path), file.content, 0o600);
       }
       old = join(root, `.cfgsync-old-${randomSuffix()}`);
       await rename(dest, old);
@@ -279,7 +302,9 @@ async function rollbackSkills(undo: SkillUndo[]): Promise<string[]> {
       await rm(step.dest, { recursive: true, force: true });
       if (step.old !== undefined) await rename(step.old, step.dest);
     } catch (e) {
-      errors.push(`${step.dest}: ${e instanceof Error ? e.message : String(e)}`);
+      errors.push(
+        `${step.dest}: ${e instanceof Error ? e.message : String(e)}（元の内容は退避先にあります）`,
+      );
     }
   }
   return errors;
@@ -353,14 +378,15 @@ export async function syncConfig(
   };
 
   if (edits.length > 0) {
-    const written = await writeMcp(request.to, deps, edits, dest.mcpVersion);
+    const written = await writeMcp(request.to, deps, edits, dest.mcpVersion, (before) =>
+      writeFile(join(backupDir, 'mcp-before.json'), JSON.stringify(before, null, 2), {
+        mode: 0o600,
+      }),
+    );
     if (!written.ok) {
       return fail(written.stale ? 'stale' : 'failed', written.error, { backupDir });
     }
     mcpBefore = written.before;
-    await writeFile(join(backupDir, 'mcp-before.json'), JSON.stringify(written.before, null, 2), {
-      mode: 0o600,
-    });
   }
 
   const root = destSkillsRoot(request.to, deps.paths);
@@ -387,7 +413,10 @@ export async function syncConfig(
 
   // 成功: 置き換えた古いスキルは退避済みなので片付ける
   for (const step of undo) {
-    if (step.old !== undefined) await rm(step.old, { recursive: true, force: true });
+    if (step.old !== undefined) {
+      // 反映は済んでいる。片付けの失敗で結果を覆さない（退避は`backupDir`にある）
+      await rm(step.old, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
   return { ok: true, applied: items.map((i) => i.id), backupDir, diff: after.value.diff };
 }

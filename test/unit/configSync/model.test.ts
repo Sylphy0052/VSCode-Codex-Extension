@@ -121,6 +121,66 @@ describe('configSync/model 書き出し', () => {
   });
 });
 
+describe('configSync/model 値からの認証情報検出', () => {
+  const base: McpEntry = {
+    name: 'a',
+    transport: 'stdio',
+    command: 'node',
+    args: [],
+    env: {},
+    cwd: undefined,
+    url: undefined,
+    headers: {},
+    enabled: true,
+  };
+
+  it('args・env値・headers値の秘密らしい値と、解釈できないurlは未対応', () => {
+    expect(writeMcpEntry('codex', { ...base, args: ['--token=abcdef123'] }).ok).toBe(false);
+    expect(writeMcpEntry('codex', { ...base, env: { FOO: 'ghp_' + 'a'.repeat(24) } }).ok).toBe(
+      false,
+    );
+    const http = { ...base, transport: 'http' as const, command: undefined };
+    expect(
+      writeMcpEntry('codex', { ...http, headers: { 'X-Foo': 'Bearer abcdefghijkl' } }).ok,
+    ).toBe(false);
+    expect(writeMcpEntry('codex', { ...http, url: 'not a url' }).ok).toBe(false);
+    expect(writeMcpEntry('codex', { ...base, args: ['--port=80'] }).ok).toBe(true);
+  });
+
+  it('画面向けの概要はurlのパスを含めない', () => {
+    const diff = buildDiff({
+      target: 'codex',
+      fromMcp: [
+        {
+          ok: true,
+          entry: {
+            ...base,
+            transport: 'http',
+            command: undefined,
+            url: 'https://e.com/p/abc123/mcp',
+          },
+        },
+      ],
+      toMcp: [],
+      fromSkills: [],
+      toSkills: [],
+    });
+    expect(diff.items[0]?.summary?.url).toBe('https://e.com');
+  });
+
+  it('宛先の同名項目が読めないときは上書きになると理由に出す', () => {
+    const diff = buildDiff({
+      target: 'codex',
+      fromMcp: [{ ok: true, entry: base }],
+      toMcp: [{ ok: false, name: 'a', reason: '項目(oauth)' }],
+      fromSkills: [],
+      toSkills: [],
+    });
+    expect(diff.items[0]).toMatchObject({ status: 'update' });
+    expect(diff.items[0]?.reason).toContain('失われる');
+  });
+});
+
 describe('configSync/model 差分と選択', () => {
   const from = parseMcpServers('codex', {
     added: { command: 'a' },
