@@ -66,14 +66,15 @@ export function parseCheckpointView(raw: unknown): CheckpointView | undefined {
     if (typeof file.path !== 'string') continue;
     const reason = EXCLUDE_REASONS.find((r) => r === file.reason);
     files.push({
-      path: file.path.replace(/[\r\n]+/g, ' ').slice(0, MAX_VIEW_PATH_CHARS),
+      path: file.path.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, MAX_VIEW_PATH_CHARS),
       ...(reason ? { reason } : {}),
     });
   }
   const incomplete = INCOMPLETE_REASONS.find((r) => r === v.incomplete);
-  // 完全と言いながら理由が付いている・ファイルが切れている値は、欠落を隠さないよう不完全に落とす
+  // 完全と言いながら理由・除外が付いている・ファイルが切れている値は、欠落を隠さないよう不完全に落とす
   const cut = v.files.length > MAX_VIEW_FILES;
-  const complete = v.complete === true && incomplete === undefined && !cut;
+  const hasExcluded = files.some((f) => f.reason !== undefined);
+  const complete = v.complete === true && incomplete === undefined && !cut && !hasExcluded;
   return {
     ...(isTime(v.beforeAt) ? { beforeAt: v.beforeAt } : {}),
     ...(isTime(v.afterAt) ? { afterAt: v.afterAt } : {}),

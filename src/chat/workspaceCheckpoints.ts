@@ -38,33 +38,54 @@ export interface SnapshotResult {
 
 /** 1ファイルの上限。これより大きいものは生成物とみなして保存しない。 */
 export const MAX_CHECKPOINT_FILE_BYTES = 1024 * 1024;
+/** 1操作の1時点で保存する本文の合計の上限。超えた分は大きなものとして保存しない。 */
+export const MAX_CHECKPOINT_PHASE_BYTES = 8 * 1024 * 1024;
 /** 端末内の本文の合計の上限。 */
 export const MAX_CHECKPOINT_STORE_BYTES = 64 * 1024 * 1024;
 /** 復元点の保持期限。 */
 export const CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000;
 /** 会話あたりに持つ操作の上限。 */
 export const MAX_CHECKPOINT_OPERATIONS = 200;
-/** 1操作あたりに記録するファイルの上限。超えた分は除外（unreadable）として扱う。 */
-const MAX_FILES_PER_OPERATION = 100;
+/** 1操作あたりに記録するファイルの上限。超えた分は読めないものとして扱う。 */
+export const MAX_FILES_PER_OPERATION = 100;
+/** 記録しない操作ID（履歴・上限で外したもの）を覚えておく上限。 */
+const MAX_SKIPPED_IDS = 10_000;
 
 /** 名前で秘密情報とみなすファイル。本文を保存しない。 */
 const SECRET_NAME_PATTERNS: readonly RegExp[] = [
   /^\.env$/i,
   /^\.env\..+$/i,
-  /\.(pem|key|p12|pfx|keystore|jks|kdbx)$/i,
+  /\.(pem|key|p12|pfx|keystore|jks|kdbx|tfstate|tfvars|secret|secrets)$/i,
+  /\.tfstate\.backup$/i,
   /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
-  /^\.(npmrc|netrc|pypirc|pgpass)$/i,
+  /^\.(npmrc|netrc|pypirc|pgpass|htpasswd|git-credentials)$/i,
   /^credentials(\..+)?$/i,
   /^\.?secrets?(\..+)?$/i,
+  /^service[-_]?account.*\.json$/i,
 ];
-const SECRET_DIRS = new Set(['.ssh', '.gnupg', '.aws']);
+const SECRET_DIRS = new Set(['.ssh', '.gnupg', '.aws', '.docker', '.kube', '.azure', 'gcloud']);
 
-function isSecretPath(parts: readonly string[]): boolean {
-  const name = parts[parts.length - 1] ?? '';
-  return (
-    parts.some((p) => SECRET_DIRS.has(p.toLowerCase())) ||
+/**
+ * 名前の判定用に1要素を正規化する。Windowsは末尾のドット・空白を無視して同じ実体へ解決するため
+ * （`.env.`・`.git `）、落としてから比べる。
+ */
+function normalizePart(part: string): string {
+  return part.replace(/[. ]+$/u, '').toLowerCase();
+}
+
+function classifyParts(parts: readonly string[]): ExcludeReason | undefined {
+  // 代替データストリーム（`a::$DATA`）・ドライブ指定は名前の判定をすり抜けるため読まない
+  if (parts.some((p) => p.includes(':'))) return 'unreadable';
+  const normalized = parts.map(normalizePart);
+  if (normalized.some((p) => p === '.git')) return 'managed';
+  const name = normalized[normalized.length - 1] ?? '';
+  if (
+    normalized.some((p) => SECRET_DIRS.has(p)) ||
     SECRET_NAME_PATTERNS.some((re) => re.test(name))
-  );
+  ) {
+    return 'secret';
+  }
+  return undefined;
 }
 
 type ReadResult =
@@ -72,30 +93,46 @@ type ReadResult =
   | { kind: 'absent' }
   | { kind: 'excluded'; reason: ExcludeReason };
 
+/** `relative`が親の外を指すか。`..foo`のような名前は外ではない。 */
+function isOutside(relative: string): boolean {
+  return (
+    relative === '' ||
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  );
+}
+
 /** 作業ディレクトリからの相対表記。範囲外は渡された表記のまま返す。 */
 export function displayPath(cwd: string, value: string): string {
   const relative = path.relative(path.resolve(cwd), path.resolve(cwd, value));
-  return relative === '' || relative.startsWith('..') || path.isAbsolute(relative)
-    ? value
-    : relative;
+  return isOutside(relative) ? value : relative;
 }
 
-/** 除外規則を先に当ててから読む。本文を読むのは規則を通った通常ファイルだけ。 */
+const OPEN_FLAGS =
+  fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+/**
+ * 除外規則を先に当ててから読む。本文を読むのは規則を通った通常ファイルだけ。
+ *
+ * 検査と読み取りの間に末尾をリンクやFIFOへ差し替えられても範囲外を読まないよう、
+ * `O_NOFOLLOW`で開いたfdを`fstat`で確かめてから読み、最後に実パスが範囲内かを確かめ直す
+ * （Windowsでは`O_NOFOLLOW`が効かず、ジャンクションは`isSymbolicLink`で判らないため）。
+ */
 export function readForCheckpoint(cwd: string, value: string): ReadResult {
   const base = path.resolve(cwd);
   const relative = path.relative(base, path.resolve(base, value));
-  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
-    return { kind: 'excluded', reason: 'outside' };
-  }
+  if (isOutside(relative)) return { kind: 'excluded', reason: 'outside' };
   const parts = relative.split(path.sep);
-  if (parts.some((p) => p.toLowerCase() === '.git')) return { kind: 'excluded', reason: 'managed' };
-  if (isSecretPath(parts)) return { kind: 'excluded', reason: 'secret' };
-  let current: string;
+  const named = classifyParts(parts);
+  if (named) return { kind: 'excluded', reason: named };
+  let root: string;
   try {
-    current = fs.realpathSync(base);
+    root = fs.realpathSync.native(base);
   } catch {
     return { kind: 'excluded', reason: 'unreadable' };
   }
+  let current = root;
   try {
     for (const part of parts) {
       current = path.join(current, part);
@@ -103,19 +140,49 @@ export function readForCheckpoint(cwd: string, value: string): ReadResult {
       if (stat.isSymbolicLink()) return { kind: 'excluded', reason: 'link' };
       if (!stat.isFile() && !stat.isDirectory()) return { kind: 'excluded', reason: 'unreadable' };
     }
-    const stat = fs.statSync(current);
-    if (!stat.isFile()) return { kind: 'excluded', reason: 'unreadable' };
-    // ハードリンクは範囲外の実体と本文を共有しうるため、リンクと同じく除く
-    if (stat.nlink !== 1) return { kind: 'excluded', reason: 'link' };
-    if (stat.size > MAX_CHECKPOINT_FILE_BYTES) return { kind: 'excluded', reason: 'large' };
-    const bytes = fs.readFileSync(current);
-    if (bytes.length > MAX_CHECKPOINT_FILE_BYTES) return { kind: 'excluded', reason: 'large' };
-    if (bytes.includes(0)) return { kind: 'excluded', reason: 'binary' };
-    return { kind: 'file', bytes };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent' };
     return { kind: 'excluded', reason: 'unreadable' };
   }
+  let fd: number;
+  try {
+    fd = fs.openSync(current, OPEN_FLAGS);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { kind: 'absent' };
+    // O_NOFOLLOWで末尾がリンクに差し替わっていたときはELOOP
+    return { kind: 'excluded', reason: code === 'ELOOP' ? 'link' : 'unreadable' };
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { kind: 'excluded', reason: 'unreadable' };
+    // ハードリンクは範囲外の実体と本文を共有しうるため、リンクと同じく除く
+    if (stat.nlink !== 1) return { kind: 'excluded', reason: 'link' };
+    if (stat.size > MAX_CHECKPOINT_FILE_BYTES) return { kind: 'excluded', reason: 'large' };
+    const realRelative = path.relative(root, fs.realpathSync.native(current));
+    if (isOutside(realRelative)) return { kind: 'excluded', reason: 'link' };
+    const realNamed = classifyParts(realRelative.split(path.sep));
+    if (realNamed) return { kind: 'excluded', reason: realNamed };
+    const bytes = readUpTo(fd, MAX_CHECKPOINT_FILE_BYTES + 1);
+    if (bytes.length > MAX_CHECKPOINT_FILE_BYTES) return { kind: 'excluded', reason: 'large' };
+    if (bytes.includes(0)) return { kind: 'excluded', reason: 'binary' };
+    return { kind: 'file', bytes };
+  } catch {
+    return { kind: 'excluded', reason: 'unreadable' };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readUpTo(fd: number, limit: number): Buffer {
+  const buffer = Buffer.alloc(limit);
+  let offset = 0;
+  while (offset < limit) {
+    const read = fs.readSync(fd, buffer, offset, limit - offset, offset);
+    if (read === 0) break;
+    offset += read;
+  }
+  return buffer.subarray(0, offset);
 }
 
 interface StoredCheckpoint {
@@ -140,9 +207,13 @@ export class CheckpointStore {
     },
   ) {}
 
-  /** 本文を預けて復元点として登録する。返すのは各本文のハッシュ（入力と同じ順）。 */
-  save(checkpointId: string, files: readonly Buffer[], now: number): string[] {
-    this.release(checkpointId);
+  /**
+   * 本文を預けて復元点に足す。無ければ作る。返すのは各本文のハッシュ（入力と同じ順）。
+   * 上限を超えたら古い復元点から外すが、いま足した復元点は外さない。
+   */
+  add(checkpointId: string, files: readonly Buffer[], now: number): string[] {
+    const checkpoint = this.checkpoints.get(checkpointId) ?? { createdAt: now, hashes: [] };
+    this.checkpoints.set(checkpointId, checkpoint);
     const hashes = files.map((bytes) => {
       const hash = createHash('sha256').update(bytes).digest('hex');
       const blob = this.blobs.get(hash);
@@ -153,10 +224,10 @@ export class CheckpointStore {
         this.blobs.set(hash, { bytes: Buffer.from(bytes), refs: 1 });
         this.totalBytes += bytes.length;
       }
+      checkpoint.hashes.push(hash);
       return hash;
     });
-    this.checkpoints.set(checkpointId, { createdAt: now, hashes });
-    this.prune(now);
+    this.sweep(now, checkpointId);
     return hashes;
   }
 
@@ -176,7 +247,7 @@ export class CheckpointStore {
   }
 
   isRetained(checkpointId: string, now: number): boolean {
-    this.prune(now);
+    this.sweep(now);
     return this.checkpoints.has(checkpointId);
   }
 
@@ -189,10 +260,12 @@ export class CheckpointStore {
     return { bytes: this.totalBytes, blobs: this.blobs.size, checkpoints: this.checkpoints.size };
   }
 
-  private prune(now: number): void {
+  /** 期限切れと、合計の上限を超えた分を古い順に外す。`keep`は期限内なら外さない。 */
+  sweep(now: number, keep?: string): void {
     for (const [id, checkpoint] of this.checkpoints) {
       const expired = now - checkpoint.createdAt > this.limits.ttlMs;
       if (!expired && this.totalBytes <= this.limits.maxBytes) break;
+      if (id === keep && !expired) continue;
       this.release(id);
     }
   }
@@ -206,6 +279,8 @@ interface PhaseRecord {
   at: number;
   /** 表示用パス → 本文のハッシュ（存在しなければ`null`）。除外したパスは入れない。 */
   saved: Map<string, string | null>;
+  /** この時点で保存した本文の合計。 */
+  bytes: number;
 }
 
 interface OperationRecord {
@@ -218,8 +293,15 @@ interface OperationRecord {
   noBefore: boolean;
   /** 操作が成功で終わったか。失敗・拒否では前後が同じでも疑わない。 */
   applied: boolean;
-  /** 履歴の読み込みで既にあった項目。記録も表示もしない。 */
-  ignored: boolean;
+  /** 本文を足す前に復元点が手放されていた。前回分の本文はもう無い。 */
+  lost: boolean;
+}
+
+/** 記録器が見る会話の状態。 */
+export interface CheckpointSource {
+  readonly items: readonly ChatItem[];
+  /** ターンが進行中か。進行中でないときに初めて見た終了済みの項目は履歴として記録しない。 */
+  readonly busy: boolean;
 }
 
 let conversationSeq = 0;
@@ -240,8 +322,13 @@ export function fileChangePathsOf(
 /** 会話1つ分の復元点の記録。ファイル編集の項目を見て、操作前と操作後を保存する。 */
 export class WorkspaceCheckpoints {
   private readonly operations = new Map<string, OperationRecord>();
+  /** 記録しない操作ID。履歴にあった項目と、上限・失敗で外した項目。 */
+  private readonly skipped = new Set<string>();
   private readonly prefix = `c${++conversationSeq}`;
   private lastItems: readonly ChatItem[] | undefined;
+  private lastCwd: string | undefined;
+  /** 次の観測で走査を始める位置。未完了の操作のうち最も前の位置か、前回の末尾。 */
+  private scanFrom = 0;
   private primed = false;
 
   constructor(
@@ -250,31 +337,47 @@ export class WorkspaceCheckpoints {
   ) {}
 
   /**
-   * 状態の更新ごとに呼ぶ。初回の観測で既にある項目（履歴の読み込み）は記録しない。
-   * 実行中の項目を初めて見たら操作前、終わったら操作後を保存する。
+   * 状態の更新ごとに呼ぶ。実行中の項目を初めて見たら操作前、終わったら操作後を保存する。
+   * 初回の観測で既にある項目と、ターンの外で初めて見た終了済みの項目（履歴の読み込み）は記録しない。
+   * 走査は未完了の操作と新しい項目に絞る。項目ごとの失敗は残りを止めず、文言にして返す。
    */
-  observe(cwd: string, items: readonly ChatItem[], now: number): void {
-    if (items === this.lastItems) return;
+  observe(cwd: string, source: CheckpointSource, now: number): string[] {
+    const { items } = source;
+    if (cwd !== this.lastCwd) {
+      // 作業ディレクトリが変わったら、別の場所の記録として作り直す
+      if (this.lastCwd !== undefined) this.reset();
+      this.lastCwd = cwd;
+    }
+    if (items === this.lastItems) return [];
+    // 項目が減ったとき（消去・差し替え）は位置が当てにならないので頭から見直す
+    const shrunk = this.lastItems !== undefined && items.length < this.lastItems.length;
     this.lastItems = items;
-    for (const item of items) {
-      if (item.kind !== 'fileChange' || item.id === '') continue;
+    this.store.sweep(now);
+    const errors: string[] = [];
+    let nextScan = items.length;
+    const start = shrunk ? 0 : Math.min(this.scanFrom, items.length);
+    for (let index = start; index < items.length; index++) {
+      const item = items[index] as ChatItem;
+      if (item.kind !== 'fileChange' || item.id === '' || this.skipped.has(item.id)) continue;
       const record = this.operations.get(item.id);
-      if (!this.primed) {
-        if (!record) this.operations.set(item.id, { ...emptyRecord(), ignored: true });
+      if (record?.after !== undefined) continue;
+      const running = isRunningStatus(item.status);
+      if (!this.primed || (!record && !running && !source.busy)) {
+        this.skip(item.id);
         continue;
       }
-      if (record?.ignored === true || record?.after !== undefined) continue;
-      const paths = fileChangePathsOf(item);
-      if (isRunningStatus(item.status)) {
-        const missing = paths.filter((p) => !record?.paths.has(displayPath(cwd, p)));
-        if (!record || missing.length > 0) {
-          this.snapshotChange(cwd, item.id, missing, 'before', now);
-        }
-      } else {
-        this.snapshotChange(cwd, item.id, paths, 'after', now, item.status === 'completed');
+      try {
+        this.observeItem(cwd, item, record, running, now);
+      } catch (error) {
+        this.discard(item.id);
+        errors.push(`${item.id}: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
       }
+      if (this.operations.get(item.id)?.after === undefined) nextScan = Math.min(nextScan, index);
     }
+    this.scanFrom = nextScan;
     this.primed = true;
+    return errors;
   }
 
   /**
@@ -291,55 +394,70 @@ export class WorkspaceCheckpoints {
   ): SnapshotResult {
     let record = this.operations.get(operationId);
     if (!record) {
-      record = { ...emptyRecord(), noBefore: phase === 'after' };
+      record = {
+        paths: new Map(),
+        excluded: new Map(),
+        noBefore: phase === 'after',
+        applied: false,
+        lost: false,
+      };
       this.operations.set(operationId, record);
       this.trim();
     }
+    const added: [string, string][] = [];
     for (const p of paths) {
       const shown = displayPath(cwd, p);
-      if (!record.paths.has(shown)) {
-        // 操作前に知らなかったパスは前の状態を持っていない
-        if (phase === 'after') record.noBefore = true;
-        record.paths.set(shown, p);
-      }
+      if (record.paths.has(shown)) continue;
+      // 操作前に知らなかったパスは前の状態を持っていない
+      if (phase === 'after') record.noBefore = true;
+      record.paths.set(shown, p);
+      added.push([shown, p]);
     }
     if (phase === 'after') record.applied = applied;
-    const targets =
-      phase === 'after'
-        ? [...record.paths]
-        : paths.map((p): [string, string] => [displayPath(cwd, p), p]);
-
     const checkpointId = `${this.prefix}:${operationId}:${phase}`;
     const previous = phase === 'before' ? record.before : record.after;
-    const saved = new Map(previous?.saved ?? []);
-    const fresh = new Map<string, Buffer>();
+    if (previous && previous.bytes > 0 && !this.store.isRetained(previous.checkpointId, now)) {
+      record.lost = true;
+    }
+    const phaseRecord = previous ?? { checkpointId, at: now, saved: new Map(), bytes: 0 };
+    const known = record.paths.size - added.length;
+    const targets = phase === 'after' ? [...record.paths] : added;
     const excluded: ExcludedPath[] = [];
+    const exclude = (shown: string, reason: ExcludeReason): void => {
+      record.excluded.set(shown, reason);
+      excluded.push({ path: shown, reason });
+    };
+    const bodies: Buffer[] = [];
+    const bodyPaths: string[] = [];
     targets.forEach(([shown, raw], index) => {
-      const result: ReadResult =
-        index >= MAX_FILES_PER_OPERATION
-          ? { kind: 'excluded', reason: 'unreadable' }
-          : readForCheckpoint(cwd, raw);
+      // 操作前は足した分だけを読むので、既に知っているパスの数を足して上限と比べる
+      if ((phase === 'before' ? known + index : index) >= MAX_FILES_PER_OPERATION) {
+        exclude(shown, 'unreadable');
+        return;
+      }
+      const result = readForCheckpoint(cwd, raw);
       if (result.kind === 'excluded') {
-        record.excluded.set(shown, result.reason);
-        excluded.push({ path: shown, reason: result.reason });
-        saved.delete(shown);
+        exclude(shown, result.reason);
       } else if (result.kind === 'absent') {
-        saved.set(shown, null);
+        phaseRecord.saved.set(shown, null);
+      } else if (phaseRecord.bytes + result.bytes.length > MAX_CHECKPOINT_PHASE_BYTES) {
+        exclude(shown, 'large');
       } else {
-        fresh.set(shown, result.bytes);
+        phaseRecord.bytes += result.bytes.length;
+        bodies.push(result.bytes);
+        bodyPaths.push(shown);
       }
     });
-    this.storePhase(checkpointId, saved, fresh, now);
-    const phaseRecord: PhaseRecord = {
-      checkpointId,
-      at: previous?.at ?? now,
-      saved,
-    };
+    // 前回分が手放されていたら、足しても復元点として揃わないので保存しない
+    if (!record.lost && bodies.length > 0) {
+      const hashes = this.store.add(checkpointId, bodies, now);
+      bodyPaths.forEach((p, i) => phaseRecord.saved.set(p, hashes[i] ?? null));
+    }
     if (phase === 'before') record.before = phaseRecord;
     else record.after = phaseRecord;
     return {
       checkpointId,
-      hashes: [...saved].map(([p, hash]) => ({ path: p, hash })),
+      hashes: [...phaseRecord.saved].map(([p, hash]) => ({ path: p, hash })),
       excluded,
       complete: this.viewOf(record, now).complete,
     };
@@ -348,8 +466,7 @@ export class WorkspaceCheckpoints {
   /** 画面に出す1操作分の要約。記録の無い操作は`undefined`。 */
   viewFor(operationId: string, now: number): CheckpointView | undefined {
     const record = this.operations.get(operationId);
-    if (!record || record.ignored) return undefined;
-    return this.viewOf(record, now);
+    return record ? this.viewOf(record, now) : undefined;
   }
 
   dispose(): void {
@@ -357,29 +474,28 @@ export class WorkspaceCheckpoints {
     this.operations.clear();
   }
 
-  /**
-   * 同じ復元点へ足すときは、前回分の本文も載せ直す（`save`は同じIDの古い参照を外してから数える）。
-   * 前回分が既に手放されていれば載せ直せないので、その復元点は期限切れとして残す。
-   */
-  private storePhase(
-    checkpointId: string,
-    saved: Map<string, string | null>,
-    fresh: Map<string, Buffer>,
+  private observeItem(
+    cwd: string,
+    item: ChatItem,
+    record: OperationRecord | undefined,
+    running: boolean,
     now: number,
   ): void {
-    const bodies = new Map(fresh);
-    for (const [p, hash] of saved) {
-      if (hash === null || bodies.has(p)) continue;
-      const body = this.store.read(hash);
-      if (body === undefined) {
-        this.store.release(checkpointId);
-        return;
-      }
-      bodies.set(p, body);
+    const paths = fileChangePathsOf(item);
+    if (running) {
+      const missing = paths.filter((p) => !record?.paths.has(displayPath(cwd, p)));
+      if (!record || missing.length > 0) this.snapshotChange(cwd, item.id, missing, 'before', now);
+    } else {
+      this.snapshotChange(cwd, item.id, paths, 'after', now, item.status === 'completed');
     }
-    const order = [...bodies.keys()];
-    const hashes = this.store.save(checkpointId, [...bodies.values()], now);
-    order.forEach((p, i) => saved.set(p, hashes[i] ?? null));
+  }
+
+  private reset(): void {
+    this.dispose();
+    this.skipped.clear();
+    this.lastItems = undefined;
+    this.scanFrom = 0;
+    this.primed = false;
   }
 
   private viewOf(record: OperationRecord, now: number): CheckpointView {
@@ -387,12 +503,14 @@ export class WorkspaceCheckpoints {
       const reason = record.excluded.get(p);
       return reason ? { path: p, reason } : { path: p };
     });
-    const retained = [record.before, record.after].every(
-      (phase) =>
-        phase === undefined ||
-        [...phase.saved.values()].every((h) => h === null) ||
-        this.store.isRetained(phase.checkpointId, now),
-    );
+    const retained =
+      !record.lost &&
+      [record.before, record.after].every(
+        (phase) =>
+          phase === undefined ||
+          phase.bytes === 0 ||
+          this.store.isRetained(phase.checkpointId, now),
+      );
     let incomplete: IncompleteReason | undefined;
     if (record.noBefore || !record.before) incomplete = 'noBefore';
     else if (!record.after) incomplete = 'running';
@@ -408,6 +526,22 @@ export class WorkspaceCheckpoints {
     };
   }
 
+  private skip(id: string): void {
+    this.skipped.add(id);
+    if (this.skipped.size > MAX_SKIPPED_IDS) {
+      const oldest = this.skipped.values().next();
+      if (oldest.done !== true) this.skipped.delete(oldest.value);
+    }
+  }
+
+  /** 記録を外し、以後その操作IDは記録しない（上限で外した項目を偽の復元点で作り直さないため）。 */
+  private discard(id: string): void {
+    const record = this.operations.get(id);
+    if (record) this.releaseRecord(record);
+    this.operations.delete(id);
+    this.skip(id);
+  }
+
   private releaseRecord(record: OperationRecord): void {
     if (record.before) this.store.release(record.before.checkpointId);
     if (record.after) this.store.release(record.after.checkpointId);
@@ -417,21 +551,9 @@ export class WorkspaceCheckpoints {
     while (this.operations.size > this.maxOperations) {
       const oldest = this.operations.keys().next();
       if (oldest.done === true) return;
-      const record = this.operations.get(oldest.value);
-      if (record) this.releaseRecord(record);
-      this.operations.delete(oldest.value);
+      this.discard(oldest.value);
     }
   }
-}
-
-function emptyRecord(): OperationRecord {
-  return {
-    paths: new Map(),
-    excluded: new Map(),
-    noBefore: false,
-    applied: false,
-    ignored: false,
-  };
 }
 
 /** 全ファイルで操作前と操作後が同じなら、読む前に書き換わっていた疑いがある。 */

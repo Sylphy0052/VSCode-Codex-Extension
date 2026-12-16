@@ -1180,11 +1180,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   protected observeCheckpoints(entry: TPanel, log: Pick<Logger, 'warn'>): void {
     if (entry.disposed || entry.cwd === undefined) return;
     try {
-      (entry.checkpoints ??= new WorkspaceCheckpoints()).observe(
+      const state = entry.session.getState();
+      const errors = (entry.checkpoints ??= new WorkspaceCheckpoints()).observe(
         entry.cwd,
-        entry.session.getState().items,
+        { items: state.items, busy: state.busy },
         Date.now(),
       );
+      for (const message of errors) log.warn(`復元点を記録できませんでした: ${message}`);
     } catch (error) {
       log.warn(
         `復元点を記録できませんでした: ${error instanceof Error ? error.message : String(error)}`,
