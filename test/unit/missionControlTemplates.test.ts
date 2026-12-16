@@ -276,9 +276,30 @@ describe('TemplateStore', () => {
     const store = new TemplateStore(memento, () => 10);
     const change = await store.save({ title: 'n', body: '1', scope: 'personal' }, undefined);
     expect(change.ok).toBe(true);
-    expect(data.get(TEMPLATES_DROPPED_KEY)).toBe(raw);
-    // 捨てる要素が無くなった後の保存では、退避した値を上書きしない
+    expect(data.get(TEMPLATES_DROPPED_KEY)).toEqual([raw]);
+    // 捨てる要素が無くなった後の保存では、退避を足さない
     await store.save({ title: 'm', body: '2', scope: 'personal' }, undefined);
-    expect(data.get(TEMPLATES_DROPPED_KEY)).toBe(raw);
+    expect(data.get(TEMPLATES_DROPPED_KEY)).toEqual([raw]);
+  });
+
+  it.each([
+    ['個人用が配列でない', { personal: 'x', projects: {} }],
+    ['プロジェクト用が配列でない', { personal: [], projects: { [REPO]: {} } }],
+    ['projectsが配列', { personal: [], projects: [] }],
+    ['値がオブジェクトでない', 'broken'],
+  ])('形の崩れた値も退避し、退避は新しい3回分だけ残す: %s', async (_name, raw) => {
+    const data = new Map<string, unknown>([[TEMPLATES_DROPPED_KEY, ['a', 'b', 'c']]]);
+    data.set(TEMPLATES_STATE_KEY, raw);
+    const memento = {
+      get: (k: string): unknown => data.get(k),
+      update: (k: string, v: unknown): Promise<void> => {
+        data.set(k, v);
+        return Promise.resolve();
+      },
+    };
+    const store = new TemplateStore(memento, () => 10);
+    const change = await store.save({ title: 'n', body: '1', scope: 'personal' }, undefined);
+    expect(change.ok).toBe(true);
+    expect(data.get(TEMPLATES_DROPPED_KEY)).toEqual(['b', 'c', raw]);
   });
 });

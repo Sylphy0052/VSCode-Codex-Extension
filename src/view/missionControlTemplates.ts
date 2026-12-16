@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
-import { UNKNOWN_REPO_KEY } from './missionControlModel';
 import type {
   McPromptTemplate,
   McPromptTemplateInput,
@@ -22,6 +21,10 @@ import type {
 export const TEMPLATES_STATE_KEY = 'agent.missionControl.promptTemplates';
 /** 読むときに捨てた要素を含む、書き換える前の値の退避先。 */
 export const TEMPLATES_DROPPED_KEY = `${TEMPLATES_STATE_KEY}.dropped`;
+/** 退避を何回分残すか（新しい方から）。 */
+const MAX_DROPPED_BACKUPS = 3;
+/** repoKeyが分からない会話に付くキー。プロジェクト用には使わない。 */
+export const UNKNOWN_REPO_KEY = '(unknown)';
 /** 1つの範囲（個人用、または1つのプロジェクト）の件数の上限。 */
 export const MAX_TEMPLATES_PER_SCOPE = 200;
 /** プロジェクト用を持てるrepoKeyの数の上限。 */
@@ -311,19 +314,26 @@ export interface TemplateMemento {
   update(key: string, value: unknown): Thenable<void>;
 }
 
-/** globalStateの値にある要素の数（壊れた要素も数える）。 */
-function rawItemCount(raw: unknown): number {
-  if (!isRecord(raw)) return 0;
-  const count = (value: unknown): number => (Array.isArray(value) ? value.length : 0);
-  const projects = isRecord(raw.projects) ? Object.values(raw.projects) : [];
-  return projects.reduce<number>((sum, list) => sum + count(list), count(raw.personal));
-}
-
-function stateItemCount(state: TemplateState): number {
-  return Object.values(state.projects).reduce(
+/**
+ * `readTemplateState`が`raw`の一部を捨てたか（形の崩れ・壊れた要素・idの重複・上限超え）。
+ * 捨てたまま書き戻すと戻せなくなるため、書く前に退避する判定に使う。
+ */
+function dropsOnRead(raw: unknown, state: TemplateState): boolean {
+  if (raw === undefined) return false;
+  if (!isRecord(raw)) return true;
+  if (raw.personal !== undefined && !Array.isArray(raw.personal)) return true;
+  if (raw.projects !== undefined && !isRecord(raw.projects)) return true;
+  const lists = [
+    raw.personal ?? [],
+    ...(isRecord(raw.projects) ? Object.values(raw.projects) : []),
+  ];
+  if (!lists.every(Array.isArray)) return true;
+  const rawCount = lists.reduce<number>((sum, list) => sum + (list as unknown[]).length, 0);
+  const kept = Object.values(state.projects).reduce(
     (sum, list) => sum + list.length,
     state.personal.length,
   );
+  return rawCount > kept;
 }
 
 /**
@@ -368,8 +378,13 @@ export class TemplateStore {
       try {
         // 読むときに捨てた要素（壊れた値・上限超え）は、書き戻すと戻せなくなるので
         // 元の値を別のキーへ残してから書く
-        if (rawItemCount(raw) > stateItemCount(state)) {
-          await this.memento.update(TEMPLATES_DROPPED_KEY, raw);
+        if (dropsOnRead(raw, state)) {
+          const previous = this.memento.get(TEMPLATES_DROPPED_KEY);
+          const backups = Array.isArray(previous) ? previous : [];
+          await this.memento.update(
+            TEMPLATES_DROPPED_KEY,
+            [...backups, raw].slice(-MAX_DROPPED_BACKUPS),
+          );
         }
         await this.memento.update(TEMPLATES_STATE_KEY, result.state);
       } catch {
