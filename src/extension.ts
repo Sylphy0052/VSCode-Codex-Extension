@@ -2329,15 +2329,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     ...chat.managedSessions().map((session) => ({ ...session, provider: 'codex' as const })),
     ...claudeChat.managedSessions().map((session) => ({ ...session, provider: 'claude' as const })),
   ];
+  // 画面ごとに作る。読み込み直しや選択の切り替えで、別の画面の待ち合わせを取り消さないため
+  // （ブラウザーのタブ、Issue #2517）
+  const createGitChangeController = () =>
+    new GitChangeController(nodeGitCommandRunner, (root) =>
+      vscode.workspace.textDocuments.some(
+        (doc) => doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
+      ),
+    );
   const missionControlHost = createMissionControlHost({
     review: missionControlReview,
     gitScreen: {
-      controller: new GitChangeController(nodeGitCommandRunner, (root) =>
-        vscode.workspace.textDocuments.some(
-          (doc) =>
-            doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
-        ),
-      ),
+      controller: createGitChangeController(),
       resolve: (target) => {
         if (!vscode.workspace.isTrusted || target.windowId !== windowId) return undefined;
         if ('sessionId' in target) {
@@ -2421,7 +2424,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       ...chat.sessionEndpoints(),
       ...claudeChat.sessionEndpoints(),
       ...antigravity.sessionEndpoints(),
-      ...missionControl.conversations.sessionEndpoints(),
+      ...[missionControl, ...webMissionControls].flatMap((manager) =>
+        manager.conversations.sessionEndpoints(),
+      ),
     ],
     async (item) => {
       if (item.provider === 'antigravity') return '';
@@ -2597,8 +2602,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   };
   // ブラウザー版のタブ（Issue #2517）。接続ごとにManagerを1つ作り、更新を全部へ配る
   const webMissionControls = new Set<MissionControlViewManager>();
-  const createMissionControlManager = (hostPort: McHostPort): MissionControlViewManager =>
-    new MissionControlViewManager(
+  // ブラウザーのタブ用（Issue #2517）は`web`。VS Code版と共有している部品（履歴を開く処理の
+  // 待ち合わせ）をタブの読み込み直しで巻き戻さない
+  const createMissionControlManager = (
+    hostPort: McHostPort,
+    web = false,
+  ): MissionControlViewManager => {
+    const manager: MissionControlViewManager = new MissionControlViewManager(
       () => {
         const otherWindows = sessionHubReader.getOthers();
         const sessions = [
@@ -2618,7 +2628,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           ),
           resumable: [...missionControlResumable.values()],
           antigravitySessions: antigravity.missionControlSessions(),
-          conversationPending: missionControl.conversations.pendingItems(),
+          conversationPending: manager.conversations.pendingItems(),
           windowPending: [
             ...currentWindowPending(),
             ...otherWindows.flatMap((window) => window.pending ?? []),
@@ -2689,7 +2699,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       hostPort,
       {
         lifecycle: (op, targets) => {
-          const snapshot = missionControl.lastSnapshot();
+          const snapshot = manager.lastSnapshot();
           return runLifecycle(op, targets, {
             describe: (target) => {
               const session = snapshot?.sessions.find(
@@ -2794,6 +2804,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         },
         historyOpen: resumeHistory,
         resetOpenings: () => {
+          if (web) return;
           historyRequest++;
           openings.reset();
         },
@@ -2821,6 +2832,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
       () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
     );
+    return manager;
+  };
   const missionControl = createMissionControlManager(missionControlHost.port);
   function refreshMissionControls(): void {
     missionControl.refresh();
@@ -2830,7 +2843,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // 通知はVS Code側のMCだけが出す。ブラウザーのタブごとに重ねない
     const webHostPort: McHostPort = { ...missionControlHost.port };
     delete webHostPort.observe;
-    const manager = createMissionControlManager(webHostPort);
+    const gitScreen = missionControlHost.port.gitScreen;
+    if (gitScreen)
+      webHostPort.gitScreen = { ...gitScreen, controller: createGitChangeController() };
+    const manager = createMissionControlManager(webHostPort, true);
     const panel = new WebMissionControlPanel(MissionControlViewManager.viewType, send);
     const registration = claudeChat.registerConversations(manager.conversations, windowId);
     webMissionControls.add(manager);
