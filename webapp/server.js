@@ -105,7 +105,6 @@ export function makeServer(
     return true;
   }
   function openStream(req, res, client) {
-    streams.get(client)?.res.destroy();
     if (!streams.has(client) && streams.size >= MC_MAX_STREAMS) return res.writeHead(429).end();
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     const write = (line) => !res.destroyed && res.write(line + '\n');
@@ -117,6 +116,8 @@ export function makeServer(
       return res.headersSent ? res.destroy() : res.writeHead(500).end();
     }
     res.flushHeaders();
+    // 同じタブの古い接続は、新しい画面を開けてから切る
+    streams.get(client)?.res.destroy();
     const entry = { res, view };
     streams.set(client, entry);
     const keepAlive = setInterval(() => write(''), MC_KEEPALIVE_MS);

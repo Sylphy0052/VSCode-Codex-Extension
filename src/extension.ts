@@ -2860,33 +2860,35 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     const gitScreen = missionControlHost.port.gitScreen;
     if (gitScreen)
       webHostPort.gitScreen = { ...gitScreen, controller: createGitChangeController() };
-    let view: SessionOpenings | undefined;
-    const manager = createMissionControlManager(webHostPort, (target) => {
-      view = openings.forView(() => [
-        ...tabSessionEndpoints(),
-        ...target.conversations.sessionEndpoints(),
-      ]);
-      return view;
-    });
-    // ブラウザーで終えた会話も、履歴で「終了」として控える
-    manager.conversations.onSessionEnded = openings.ended;
-    const panel = new WebMissionControlPanel(MissionControlViewManager.viewType, send);
-    const registrations = [
-      claudeChat.registerConversations(manager.conversations, windowId),
-      antigravity.registerConversations(manager, windowId),
-    ];
-    webMissionControls.add(manager);
-    manager.restore(panel);
-    return {
-      receive: (message) => panel.receive(message),
-      close: () => {
-        webMissionControls.delete(manager);
-        for (const registration of registrations) registration.dispose();
-        view?.dispose();
-        panel.dispose();
-        manager.dispose();
-      },
+    // 作った順に積み、閉じるとき（途中で失敗したときも）は逆順に片付ける
+    const parts: { dispose(): void }[] = [];
+    const close = () => {
+      for (const part of parts.splice(0).reverse()) part.dispose();
     };
+    try {
+      const manager = createMissionControlManager(webHostPort, (target) => {
+        const view = openings.forView(() => [
+          ...tabSessionEndpoints(),
+          ...target.conversations.sessionEndpoints(),
+        ]);
+        parts.push(view);
+        return view;
+      });
+      parts.push(manager);
+      // ブラウザーで終えた会話も、履歴で「終了」として控える
+      manager.conversations.onSessionEnded = openings.ended;
+      const panel = new WebMissionControlPanel(MissionControlViewManager.viewType, send);
+      parts.push(panel);
+      parts.push(claudeChat.registerConversations(manager.conversations, windowId));
+      parts.push(antigravity.registerConversations(manager, windowId));
+      webMissionControls.add(manager);
+      parts.push({ dispose: () => webMissionControls.delete(manager) });
+      manager.restore(panel);
+      return { receive: (message) => panel.receive(message), close };
+    } catch (error) {
+      close();
+      throw error;
+    }
   };
   missionControl.conversations.onSessionEnded = openings.ended;
   reportTarget.missionControl = () => missionControl.activeReportTarget();

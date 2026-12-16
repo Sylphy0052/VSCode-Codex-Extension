@@ -77,20 +77,33 @@
       redirect: 'error',
     });
     if (response.ok) return;
-    // 409は接続が閉じた（画面の読み直しが要る）。ほかの拒否は、この1件だけの問題として扱う
-    if (response.status === 409) throw new Error('Stream gone');
+    // 409は接続が閉じた、401は署名の鍵が古い。どちらも読み直して接続し直す。
+    // ほかの拒否（形式・サイズ）は、この1件だけの問題として扱う
+    if (response.status === 409 || response.status === 401) throw new Error('Stream gone');
     let reason;
     try {
       reason = (await response.json())?.error;
     } catch {
-      // 本文の無い拒否（401など）
+      // 本文の無い拒否
     }
-    notify(
+    const error =
       (typeof reason === 'string' ? reason : '操作を送れませんでした') +
-        '（' +
-        response.status +
-        '）',
-    );
+      '（' +
+      response.status +
+      '）';
+    notify(error);
+    reject(message, error);
+  }
+
+  // 応答を待っている画面へ、届かなかったことを返す（bridge.tsの`request`と`call`の待ち合わせ）。
+  // `conversation`は別の番号で数えるので返さない
+  function reject(message, error) {
+    if (typeof message?.seq !== 'number') return;
+    if (message.type === 'control') {
+      deliver(JSON.stringify({ type: 'controlResult', seq: message.seq, ok: false, error }));
+    } else if (message.type !== 'conversation') {
+      deliver(JSON.stringify({ type: 'reply', seq: message.seq, ok: false, error }));
+    }
   }
 
   let noticeTimer;
