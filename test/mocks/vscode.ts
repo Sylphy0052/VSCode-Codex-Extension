@@ -451,6 +451,8 @@ export enum ConfigurationTarget {
 }
 
 export const workspace = {
+  /** テスト用: エディタで開いている文書。 */
+  textDocuments: [] as { uri: FakeUri; getText(): string }[],
   createFileSystemWatcher: (pattern: unknown): FakeFileWatcher => createFileSystemWatcher(pattern),
   getConfiguration(section: string): ReturnType<typeof makeWorkspaceConfiguration> {
     return makeWorkspaceConfiguration(section);
@@ -505,7 +507,15 @@ export const workspace = {
  * `from` が返す値は `scheme` / `path` を持ち、`fsPath` は本物と同じく path 相当を返す。
  */
 export const Uri = {
-  file: (fsPath: string): FakeUri => ({ fsPath }),
+  /** scheme と toString は列挙しない（既存の toEqual を壊さない）。 */
+  file: (fsPath: string): FakeUri =>
+    Object.defineProperties(
+      { fsPath },
+      {
+        scheme: { value: 'file' },
+        toString: { value: () => `file://${fsPath}` },
+      },
+    ) as FakeUri,
   /** 本物と同じく区切りを`/`で足すだけ（Issue #2136）。 */
   joinPath: (base: FakeUri, ...segments: string[]): FakeUri => {
     const fsPath = [base.fsPath, ...segments].join('/');
