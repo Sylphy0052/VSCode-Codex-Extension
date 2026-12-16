@@ -302,6 +302,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           repos: message.repos,
           repo: message.repo,
           cwd: message.cwd,
+          threadId: message.threadId,
           choices: message.choices,
           preview: message.preview,
           outcomes: message.outcomes,
