@@ -828,7 +828,7 @@ h1 { font-size: 22px; margin: 2px 0 6px; } .eyebrow { color: var(--vscode-descri
 .column-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--vscode-panel-border); font-weight: 700; font-size: 13px; } .count { margin-left: auto; color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
 .cards { display: grid; align-content: start; grid-auto-rows: max-content; gap: 9px; padding: 8px; min-width: 0; min-height: 0; overflow-y: auto; }
 .card { min-width: 0; overflow: hidden; background: var(--vscode-editor-background); border: 1px solid var(--vscode-panel-border); border-radius: 8px; padding: 10px; }
-.card.attention { border-left: 4px solid var(--vscode-charts-yellow); } .card.running { border-left: 4px solid var(--vscode-charts-blue); }
+.card.attention { border-left: 4px solid var(--vscode-charts-yellow); } .card.running { border-left: 4px solid var(--vscode-charts-red); }
 .card-title { display: block; font-weight: 650; overflow-wrap: anywhere; }
 .summary { color: var(--vscode-descriptionForeground); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
 .summary.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; } .summary.clamp.expanded { display: block; }
@@ -869,7 +869,7 @@ h1 { font-size: 22px; margin: 2px 0 6px; } .eyebrow { color: var(--vscode-descri
 .tr-arrow-head { fill: var(--vscode-descriptionForeground); }
 .tr-node { cursor: pointer; } .tr-node:focus { outline: none; }
 .tr-node-rect { fill: var(--vscode-editor-background); stroke: var(--col, var(--vscode-panel-border)); stroke-width: 1.5; }
-.tr-node.running .tr-node-rect { stroke: var(--vscode-charts-blue); stroke-width: 2.5; } .tr-node.attention .tr-node-rect { stroke: var(--vscode-charts-yellow); stroke-width: 2.5; }
+.tr-node.running .tr-node-rect { stroke: var(--vscode-charts-red); stroke-width: 2.5; } .tr-node.attention .tr-node-rect { stroke: var(--vscode-charts-yellow); stroke-width: 2.5; }
 .tr-node.col-done .tr-node-rect { fill: color-mix(in srgb, var(--vscode-charts-green) 12%, var(--vscode-editor-background)); }
 .tr-node.selected .tr-node-rect, .tr-node:focus-visible .tr-node-rect { stroke: var(--vscode-focusBorder); stroke-width: 3; }
 .tr-node-title { fill: var(--vscode-foreground); font-size: 12px; font-weight: 650; } .tr-node-meta { fill: var(--vscode-descriptionForeground); font-size: 11px; }

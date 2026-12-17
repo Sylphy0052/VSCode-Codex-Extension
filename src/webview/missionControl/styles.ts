@@ -81,7 +81,7 @@ button, input, textarea, select { font: inherit; }
 .pill.running { --pill: var(--vscode-charts-red); }
 .pill.backgroundRunning { --pill: var(--vscode-charts-yellow); }
 .pill.idle { --pill: var(--vscode-descriptionForeground); }
-.pill.error { --pill: var(--vscode-errorForeground); }
+.pill.error { --pill: var(--vscode-charts-purple); }
 body.vscode-high-contrast .pill, body.vscode-high-contrast-light .pill { background: transparent; border-color: var(--vscode-contrastBorder, var(--pill)); }
 body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.selected { outline: 1px dashed var(--vscode-contrastActiveBorder, var(--vscode-focusBorder)); }
 .empty { padding: 10px; color: var(--vscode-descriptionForeground); }

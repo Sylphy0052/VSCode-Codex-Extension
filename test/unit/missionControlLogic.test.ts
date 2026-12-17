@@ -496,6 +496,10 @@ describe('中央の列の行定義（Issue #2554）', () => {
         new RegExp(`\\.pill\\.${status} \\{ --pill: var\\(--vscode-charts-${color}\\);`, 'u'),
       );
     }
+    // エラーは実行中の赤と分け、停滞と同じ「異常=紫」にする（Issue #2573）
+    expect(MISSION_CONTROL_STYLES).toContain(
+      '.pill.error { --pill: var(--vscode-charts-purple); }',
+    );
   });
 
   it('ツールバーは上限を超えたら内部でスクロールする', () => {
