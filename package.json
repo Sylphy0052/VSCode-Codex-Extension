@@ -389,6 +389,10 @@
     },
     "commands": [
       {
+        "command": "claude.manageProfiles",
+        "title": "Claude Code: プロファイルを管理"
+      },
+      {
         "command": "agent.webGpt.discuss",
         "title": "WebGPTと議論…",
         "category": "Agent",

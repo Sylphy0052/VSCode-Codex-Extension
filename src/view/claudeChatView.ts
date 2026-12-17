@@ -788,6 +788,8 @@ export class ClaudeChatViewManager
   private readonly sandboxProbe: ClaudeSandboxProbe;
   /** プロファイルの保存先（Issue #2427）。`setProfileStore`で渡すまで、プロファイルは使えない。 */
   private profileStore: ClaudeProfileStore | undefined;
+  /** プロファイルIDから表示名（Issue #2427）。resumeの通知と設定欄の表示に使う。 */
+  private readonly profileNames = new Map<string, string>();
   private commands: SlashCommand[] | undefined;
   /** セカンドオピニオン（Issue #894）の実行中管理。親セッションごとに1本へ絞る。 */
   private readonly secondOpinionRegistry = new SecondOpinionRegistry();
@@ -1216,6 +1218,8 @@ export class ClaudeChatViewManager
    */
   protected override sessionSettingsOf(entry: ClaudePanel): SessionSettingsDetail {
     const state = entry.session.getState();
+    const launched = entry.session.getProfile();
+    const profileLabel = launched === undefined ? undefined : (launched.name ?? launched.id);
     return {
       model: entry.modelSettings.model,
       effort: entry.modelSettings.effort,
@@ -1231,6 +1235,7 @@ export class ClaudeChatViewManager
       editable: !entry.inputLock,
       roots:
         entry.taskConfig !== undefined || entry.taskManaged ? undefined : [...(entry.roots ?? [])],
+      profile: profileLabel,
     };
   }
 
@@ -1564,6 +1569,23 @@ export class ClaudeChatViewManager
   }
 
   /**
+   * プロファイルIDを指定して新しい会話を開く（Issue #2427）。IDが空・未指定なら既定のアカウント。
+   * プロファイルを選んだのに解決できないときは、既定のアカウントで開かず理由を出して止める。
+   */
+  async openNewWithProfile(
+    cwd: string,
+    config?: ClaudeConfig,
+    profileId?: string,
+  ): Promise<string | undefined> {
+    if (profileId === undefined || profileId === '') {
+      return this.openNew(cwd, config);
+    }
+    const profile = await this.resolveProfileLaunch(profileId);
+    if (profile === undefined) return undefined;
+    return this.openNew(cwd, config, undefined, false, undefined, undefined, profile);
+  }
+
+  /**
    * 指定cwdで会話を開き、開始指示を1件だけ送る。外部UIの明示操作から使う。
    * `config`はMission Controlの起動オプション（Issue #2149の2）。`openNew`へそのまま渡す。
    */
@@ -1572,8 +1594,9 @@ export class ClaudeChatViewManager
     prompt: string,
     config?: ClaudeConfig,
     confirmSend?: () => Promise<boolean>,
+    profileId?: string,
   ): Promise<string | undefined> {
-    const sessionId = await this.openNew(cwd, config);
+    const sessionId = await this.openNewWithProfile(cwd, config, profileId);
     if (sessionId === undefined) return undefined;
     if (confirmSend && !(await confirmSend())) return undefined;
     const entry = this.panels.get(sessionId);
@@ -4141,6 +4164,7 @@ export class ClaudeChatViewManager
       ? undefined
       : {
           id,
+          name: this.profileNames.get(id),
           configDir: join(this.claudeHome, 'profiles', id),
           settingsPath: join(this.claudeHome, 'settings.json'),
         };
@@ -4149,38 +4173,59 @@ export class ClaudeChatViewManager
   /** プロファイルの保存先を渡す（Issue #2427）。 */
   setProfileStore(store: ClaudeProfileStore): void {
     this.profileStore = store;
+    // resumeの解決は同期なので、表示名は先に読んでおく（読めなければIDを出す）
+    void store
+      .list()
+      .then((profiles) => {
+        for (const p of profiles) this.profileNames.set(p.id, p.name);
+      })
+      .catch(() => undefined);
   }
 
   /**
-   * 会話をプロファイルへ結び付ける、または外す（Issue #2427）。次のCLI起動から効くため、
-   * 応答中は拒否する。失敗したときは利用者向けの理由を返す。
+   * プロファイルIDから起動情報を解決する（Issue #2427）。webviewから来たIDは信用せず、
+   * 保存先に結び付け直してレイアウトを整える。失敗したら理由を出して`undefined`を返す。
    */
-  private async applyProfile(
-    entry: ClaudePanel,
-    profileId: string | undefined,
-  ): Promise<string | undefined> {
-    if (entry.session.pid !== undefined && !entry.session.idleForSuspend) {
-      return '応答中はプロファイルを変えられません。終わってからやり直してください';
-    }
-    if (profileId === undefined) {
-      entry.session.setProfile(undefined);
-      return undefined;
-    }
+  private async resolveProfileLaunch(profileId: string): Promise<ClaudeProfileLaunch | undefined> {
     if (this.profileStore === undefined) {
-      return 'プロファイルを使えません';
+      void vscode.window.showErrorMessage('プロファイルを使えません');
+      return undefined;
     }
     const bound = await this.profileStore.bindProfile(profileId);
     if (!bound.ok) {
-      return bound.reason;
+      void vscode.window.showErrorMessage(`プロファイルで開けません: ${bound.reason}`);
+      return undefined;
     }
-    const { profile } = bound.value;
+    const { profile, reauthRequired } = bound.value;
     await ensureProfileLayout(profile.configDir, this.claudeHome);
-    entry.session.setProfile({
+    this.profileNames.set(profile.id, profile.name);
+    // 未ログインのまま起動するとCLIが最初の送信で落ちるだけなので、先にログインを案内する
+    if (reauthRequired) {
+      const login = 'ターミナルでログイン';
+      void vscode.window
+        .showWarningMessage(
+          `プロファイル「${profile.name}」はログインしていません。ログインしてから開き直してください。`,
+          login,
+        )
+        .then((picked) => {
+          if (picked === login) typeLoginCommand(profileLoginCommand(profile.configDir));
+        });
+      return undefined;
+    }
+    // 同じアカウントを2つに入れると、片方の再認証でもう片方が巻き込まれうる（項目8）
+    const duplicate = await this.profileStore.findDuplicateAccount(profile.id);
+    if (duplicate !== undefined) {
+      void vscode.window.showErrorMessage(
+        `プロファイル「${profile.name}」は「${duplicate}」と同じアカウントです。別のアカウントでログインし直してください。`,
+      );
+      return undefined;
+    }
+    return {
       id: profile.id,
+      name: profile.name,
       configDir: profile.configDir,
       settingsPath: join(this.claudeHome, 'settings.json'),
-    });
-    return undefined;
+    };
   }
 
   /**
@@ -4866,7 +4911,19 @@ export class ClaudeChatViewManager
     );
 
     // resume・分岐は、元の会話の履歴があるプロファイルで起動する（Issue #2427）
-    session.setProfileResolver((sessionId) => this.profileOwning(sessionId));
+    // 再開したことは会話ごとに1回だけ残す（休止からの再開でも解決関数は呼ばれる）
+    const notedResume = new Set<string>();
+    session.setProfileResolver((sessionId) => {
+      const owner = this.profileOwning(sessionId);
+      if (owner !== undefined && !notedResume.has(sessionId)) {
+        notedResume.add(sessionId);
+        session.noteLocalEvent(
+          `profile-resume-${sessionId}`,
+          `プロファイル「${owner.name ?? owner.id}」の履歴から開きました`,
+        );
+      }
+      return owner;
+    });
 
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),

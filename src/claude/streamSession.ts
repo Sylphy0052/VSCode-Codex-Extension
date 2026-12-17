@@ -177,6 +177,8 @@ export type ClaudeConversationNotice =
 /** プロファイルの会話の起動に要るもの。秘密値は持たない。 */
 export interface ClaudeProfileLaunch {
   id: string;
+  /** 表示名。起動時に保存先から引けたときだけ（Issue #2427）。 */
+  name?: string | undefined;
   configDir: string;
   settingsPath: string;
 }

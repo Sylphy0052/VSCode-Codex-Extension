@@ -628,6 +628,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
         effort: request.effort,
         approval: request.approval,
         preset: request.preset,
+        profile: request.profile,
         previewRevision: request.previewRevision,
       }),
     lifecycle: (op, targets) => call({ type: 'lifecycle', op, targets: targets.map(targetOnly) }),
