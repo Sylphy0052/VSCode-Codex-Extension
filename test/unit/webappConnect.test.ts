@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
-import { createServer as createNetServer } from 'node:net';
+import { connect as connectSocket, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -267,6 +267,45 @@ describe('地球儀ボタンのURL（#2553）', () => {
       rmSync(storage, { recursive: true, force: true });
     }
   });
+});
+
+describe('配信担当の引き継ぎ（#2571）', () => {
+  const listening = (port: number) =>
+    new Promise<boolean>((resolve) => {
+      const socket = connectSocket({ host: '127.0.0.1', port });
+      socket.once('connect', () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once('error', () => resolve(false));
+    });
+
+  it('ブラウザーの起動が終わらなくても、待機側は配信担当の終了後に引き継ぐ', async () => {
+    const { attach } = await load<HostModule>('host');
+    const port = await freePort();
+    const storage = mkdtempSync(join(tmpdir(), 'mc-takeover-'));
+    const warn = vi.fn();
+    const owner = attach({ port, storage, openBrowser: async () => true, warn });
+    let standby: ReturnType<HostModule['attach']> | undefined;
+    try {
+      await owner.ready;
+      // 地球儀ボタン相当。デスクトップ環境の無いLinuxでは、VS Codeのブラウザー起動が返らない。
+      const opened = vi.fn(() => new Promise<boolean>(() => undefined));
+      standby = attach({ port, storage, openBrowser: opened, warn, manual: true });
+      await standby.ready;
+      expect(opened).toHaveBeenCalledTimes(1);
+      owner.dispose();
+      await vi.waitFor(async () => expect(await listening(port)).toBe(true), {
+        timeout: 10000,
+        interval: 200,
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      owner.dispose();
+      standby?.dispose();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  }, 15000);
 });
 
 describe('共通の接続部品mc-connect.js（#2553）', () => {

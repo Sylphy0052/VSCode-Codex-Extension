@@ -104,9 +104,9 @@ ${completionEvidenceStyles()}
      workflowScript.ts の renderProgressBar が決める */
   #progressBar .fill.divided { border-left: 1px solid var(--vscode-editor-background); }
   #progressBar .seg-done { background-color: var(--vscode-charts-green); }
-  #progressBar .seg-active { background-color: var(--vscode-charts-blue); }
+  #progressBar .seg-active { background-color: var(--vscode-charts-red); }
   #progressBar .seg-attention {
-    background-color: var(--vscode-errorForeground, var(--vscode-charts-red));
+    background-color: var(--vscode-charts-purple);
   }
   /* 承認待ち・失敗が1件でもあれば最上段で目立たせる（design.md §16.8） */
   #banner {
@@ -122,9 +122,9 @@ ${completionEvidenceStyles()}
     background-color: color-mix(in srgb, var(--vscode-charts-yellow) 12%, transparent);
   }
   #banner.failed {
-    border-color: var(--vscode-errorForeground);
-    color: var(--vscode-errorForeground);
-    background-color: color-mix(in srgb, var(--vscode-errorForeground) 12%, transparent);
+    border-color: var(--vscode-charts-purple);
+    color: var(--vscode-charts-purple);
+    background-color: color-mix(in srgb, var(--vscode-charts-purple) 12%, transparent);
   }
   #banner.draft {
     border-color: var(--vscode-charts-blue);
@@ -155,7 +155,7 @@ ${completionEvidenceStyles()}
     font-size: 0.85em;
     white-space: nowrap;
   }
-  .quality-phase.phase-verificationFailed { border-color: var(--vscode-errorForeground); }
+  .quality-phase.phase-verificationFailed { border-color: var(--vscode-charts-purple); }
   .quality-phase.phase-recovering { border-color: var(--vscode-charts-yellow); }
   #qualityDetails summary {
     cursor: pointer;
@@ -215,8 +215,8 @@ ${completionEvidenceStyles()}
     background-color: var(--vscode-editorWidget-background, var(--vscode-editor-background));
   }
   .kanban-badge.kanban-inProgress {
-    color: var(--vscode-charts-blue);
-    border-color: color-mix(in srgb, var(--vscode-charts-blue) 55%, transparent);
+    color: var(--vscode-charts-red);
+    border-color: color-mix(in srgb, var(--vscode-charts-red) 55%, transparent);
   }
   .kanban-badge.kanban-done {
     color: var(--vscode-charts-green);
@@ -226,9 +226,9 @@ ${completionEvidenceStyles()}
      と同じ配色にして「強い警告」であることを揃える */
   .kanban-badge.kanban-attention {
     font-weight: 600;
-    color: var(--vscode-errorForeground);
-    border-color: var(--vscode-errorForeground);
-    background-color: color-mix(in srgb, var(--vscode-errorForeground) 12%, transparent);
+    color: var(--vscode-charts-purple);
+    border-color: var(--vscode-charts-purple);
+    background-color: color-mix(in srgb, var(--vscode-charts-purple) 12%, transparent);
   }
 
   /* 絞り込み中のバッジ（issue 752）。押されていることを色だけでなく枠の太さでも示す */
@@ -300,13 +300,13 @@ ${completionEvidenceStyles()}
     cursor: pointer;
   }
   .wf-node.state-pending .wf-node-rect { stroke: var(--vscode-descriptionForeground); }
-  .wf-node.state-running .wf-node-rect { stroke: var(--vscode-charts-blue); stroke-width: 2.5; }
+  .wf-node.state-running .wf-node-rect { stroke: var(--vscode-charts-red); stroke-width: 2.5; }
   .wf-node.state-waitingApproval .wf-node-rect { stroke: var(--vscode-charts-yellow); stroke-width: 2.5; }
   .wf-node.state-done .wf-node-rect {
     stroke: var(--vscode-charts-green);
     fill: color-mix(in srgb, var(--vscode-charts-green) 16%, var(--vscode-editorWidget-background));
   }
-  .wf-node.state-failed .wf-node-rect { stroke: var(--vscode-errorForeground); stroke-width: 2; }
+  .wf-node.state-failed .wf-node-rect { stroke: var(--vscode-charts-purple); stroke-width: 2; }
   .wf-node.state-skipped .wf-node-rect {
     stroke: var(--vscode-descriptionForeground);
     stroke-dasharray: 4 3;
@@ -327,7 +327,7 @@ ${completionEvidenceStyles()}
   .wf-node.selected .wf-node-rect { stroke-width: 3; }
 
   .wf-mark-running {
-    stroke: var(--vscode-charts-blue);
+    stroke: var(--vscode-charts-red);
     fill: none;
     stroke-width: 2;
     stroke-linecap: round;
@@ -337,14 +337,14 @@ ${completionEvidenceStyles()}
   }
   @keyframes wf-spin { to { transform: rotate(360deg); } }
   .wf-mark-done { stroke: var(--vscode-charts-green); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .wf-mark-failed { stroke: var(--vscode-errorForeground); fill: none; stroke-width: 2; stroke-linecap: round; }
+  .wf-mark-failed { stroke: var(--vscode-charts-purple); fill: none; stroke-width: 2; stroke-linecap: round; }
   .wf-mark-waiting { fill: var(--vscode-charts-yellow); }
   .wf-mark-skipped { stroke: var(--vscode-descriptionForeground); stroke-width: 1.5; stroke-dasharray: 3 2; }
   /* waitingReply（吹き出し）・merging/blocked（合流の記号。design.md §16.8・Issue #104） */
   .wf-mark-reply { fill: none; stroke: var(--vscode-charts-yellow); stroke-width: 1.6; stroke-linejoin: round; }
   .wf-mark-merging { stroke: var(--vscode-charts-green); fill: none; stroke-width: 2; stroke-linecap: round; }
   .wf-mark-blocked { stroke: var(--vscode-charts-yellow); fill: none; stroke-width: 2; stroke-linecap: round; }
-  .wf-mark-blocked-x { stroke: var(--vscode-errorForeground); stroke-width: 1.6; stroke-linecap: round; }
+  .wf-mark-blocked-x { stroke: var(--vscode-charts-purple); stroke-width: 1.6; stroke-linecap: round; }
   .wf-merge-resolution-badge { fill: var(--vscode-charts-yellow); font-size: 9px; font-weight: 600; }
 
   .wf-edge { stroke: var(--vscode-descriptionForeground); stroke-width: 1.5; fill: none; }
@@ -387,14 +387,14 @@ ${completionEvidenceStyles()}
     color: var(--vscode-foreground);
     --wf-state-color: var(--vscode-descriptionForeground);
   }
-  .state-pill.state-running { --wf-state-color: var(--vscode-charts-blue); }
+  .state-pill.state-running { --wf-state-color: var(--vscode-charts-red); }
   .state-pill.state-waitingApproval,
   .state-pill.state-waitingReply,
   .state-pill.state-waitingOverlap,
   .state-pill.state-blocked { --wf-state-color: var(--vscode-charts-yellow); }
   .state-pill.state-done,
   .state-pill.state-merging { --wf-state-color: var(--vscode-charts-green); }
-  .state-pill.state-failed { --wf-state-color: var(--vscode-errorForeground); }
+  .state-pill.state-failed { --wf-state-color: var(--vscode-charts-purple); }
 
   /* ---- タスク一覧: 盤面表示（Issue #1546、taskRunKanbanView.tsと同じ発想） ---- */
   .task-view-tools { display: flex; gap: 4px; }
@@ -459,8 +459,8 @@ ${completionEvidenceStyles()}
   #taskTable .verification-cell { white-space: nowrap; }
   #taskTable .evidence-cell { white-space: nowrap; }
   #taskTable .verification-passed { color: var(--vscode-charts-green); }
-  #taskTable .verification-failed { color: var(--vscode-errorForeground); }
-  #taskTable .verification-checking { color: var(--vscode-charts-blue); }
+  #taskTable .verification-failed { color: var(--vscode-charts-purple); }
+  #taskTable .verification-checking { color: var(--vscode-charts-red); }
   #taskTable .issue-link {
     padding: 0; border: 0; color: var(--vscode-textLink-foreground); background: transparent;
     font: inherit; cursor: pointer; text-decoration: underline;
@@ -468,7 +468,7 @@ ${completionEvidenceStyles()}
   #taskTable .cleanup-cell { white-space: nowrap; }
   #taskTable .cleanup-pending { color: var(--vscode-charts-blue); }
   #taskTable .cleanup-completed { color: var(--vscode-charts-green); }
-  #taskTable .cleanup-failed { color: var(--vscode-errorForeground); }
+  #taskTable .cleanup-failed { color: var(--vscode-charts-purple); }
   /* 役割（design.md §16.44、Issue #693）。役割が無いタスクはこのセルが空になる */
   #taskTable .role-cell { color: var(--vscode-descriptionForeground); white-space: nowrap; }
   /* model / effort（Issue #1035）。モデル名は長くなりうるので折り返さず省略する */

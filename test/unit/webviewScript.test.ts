@@ -1116,6 +1116,34 @@ describe('workflowStyles', () => {
       expect(styles).toContain(color);
     }
   });
+
+  it('実行中は赤、失敗は紫で示す（チャットとMission Controlにそろえる。Issue #2573）', () => {
+    const styles = workflowStyles();
+    expect(styles).toMatch(/\.seg-active \{ background-color: var\(--vscode-charts-red\)/u);
+    expect(styles).toMatch(
+      /\.wf-node\.state-running \.wf-node-rect \{ stroke: var\(--vscode-charts-red\)/u,
+    );
+    expect(styles).toMatch(
+      /\.state-pill\.state-running \{ --wf-state-color: var\(--vscode-charts-red\)/u,
+    );
+    expect(styles).toMatch(
+      /\.wf-node\.state-failed \.wf-node-rect \{ stroke: var\(--vscode-charts-purple\)/u,
+    );
+    expect(styles).toMatch(
+      /\.state-pill\.state-failed \{ --wf-state-color: var\(--vscode-charts-purple\)/u,
+    );
+    expect(styles).toMatch(/\.wf-mark-failed \{ stroke: var\(--vscode-charts-purple\)/u);
+    const kanbanSource = readFileSync(
+      path.resolve(__dirname, '../../src/view/taskRunKanbanView.ts'),
+      'utf8',
+    );
+    expect(kanbanSource).toContain(
+      '.card.running { border-left: 4px solid var(--vscode-charts-red); }',
+    );
+    expect(kanbanSource).toContain(
+      '.tr-node.running .tr-node-rect { stroke: var(--vscode-charts-red);',
+    );
+  });
 });
 
 describe('workflowScript', () => {

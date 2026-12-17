@@ -254,13 +254,18 @@ export function attach({
         );
       return;
     }
-    try {
-      if (await openBrowser(address.href)) return;
-    } catch {
-      // 起動関数の例外も、VS Codeが開けなかった場合と同じ手順で案内する。
-    }
-    if (!disposed)
-      warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');
+    // ブラウザーの起動は待たない。VS Codeの`openExternal`は、デスクトップ環境の無いLinuxなどで
+    // 開いたブラウザーが終わるまで返らないことがある。待つと`ensure`の`inFlight`が解けず、
+    // 配信担当が閉じても待機側が引き継がなくなる（Issue #2571）。
+    void (async () => {
+      try {
+        if (await openBrowser(address.href)) return;
+      } catch {
+        // 起動関数の例外も、VS Codeが開けなかった場合と同じ手順で案内する。
+      }
+      if (!disposed)
+        warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');
+    })();
   }
 
   function ensure(manual) {
