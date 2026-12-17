@@ -756,7 +756,20 @@ export class ChatSession {
     if (route === 'sent') {
       return route;
     }
-    await this.sendQueued(this.state.queued.length - 1, config);
+    const index = this.state.queued.length - 1;
+    const id = this.state.queued[index]?.id;
+    try {
+      await this.sendQueued(index, config);
+    } catch (e) {
+      // 送れなかった1件は待機へ残さない。下書きは呼び出し側が入力欄へ戻すので、二重に残さない
+      this.update(
+        removeQueued(
+          this.state,
+          this.state.queued.findIndex((q) => q.id === id),
+        ),
+      );
+      throw e;
+    }
     return 'sent';
   }
 
