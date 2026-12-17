@@ -1964,14 +1964,14 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         quoteButton().click();
         await tick();
         const preview = doc.querySelector('.quote-preview')?.textContent ?? '';
-        expect(preview).toContain('$ npm test（会話のやり取り1件目）');
+        expect(preview).toContain('$ npm test（会話のやり取り1件目・表示中の出力の3行目）');
         expect(preview).toContain('error B: second (b.ts:2)');
         expect(preview).not.toContain('error A');
         // プレビュー中に打った文章を、古い下書きで上書きしない
         type('前置きと追記');
         await tick();
         const sends = posted.filter((m) => m.action === 'send').length;
-        button('送信欄に入れる').click();
+        button('指示欄に入れる').click();
         await tick();
         expect(input.value.startsWith('前置きと追記\nこのエラーの原因を調べてください。')).toBe(
           true,

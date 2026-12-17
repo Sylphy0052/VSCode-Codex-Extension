@@ -5,7 +5,7 @@ import type { McTurn } from './protocol';
 import { checkpointDetailLines, checkpointLabel } from './checkpointFormat';
 import { timingLabel } from './toolTimingFormat';
 import { ToolTimingSummary } from './toolTimingView';
-import type { ErrorQuote } from './errorQuote';
+import type { ErrorQuote, QuoteInserter } from './errorQuote';
 import { QuoteErrorButton, QuotePreview } from './errorQuoteView';
 import {
   findTurnMatches,
@@ -95,7 +95,7 @@ export function Conversation(props: {
    * 引用の下書きを同じ会話の指示欄へ入れる（Issue #2401）。指示欄の無い画面では渡さず、
    * 「原因を質問」を出さない。入れられなければ理由の文を返す。
    */
-  onQuote?: ((draft: string) => string | undefined) | undefined;
+  onQuote?: QuoteInserter | undefined;
 }): JSX.Element {
   const { log } = props;
   const value = log?.status === 'ok' ? log.value : undefined;

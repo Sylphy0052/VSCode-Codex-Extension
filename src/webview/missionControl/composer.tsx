@@ -498,18 +498,23 @@ export function Composer(props: {
       if (sessionKey !== session.key) {
         return '別の会話の指示欄には入れられません';
       }
+      // 送信が済むと指示欄を空にするので、その間に入れると下書きごと消える
+      if (sending) {
+        return '送信中です。送信が終わってから入れてください';
+      }
       // プレビューを開いた後に打った文章も残すよう、押した時点の本文とカーソル位置へ入れる
       const current = textRef.current;
       const input = inputRef.current;
       // 指示欄で範囲を選んでいても置き換えず、その後ろへ足す（入力済みの文章を消さない）
       const start = Math.min(input?.selectionEnd ?? current.length, current.length);
-      const end = start;
       const lead = start === 0 || current[start - 1] === '\n' ? '' : '\n';
-      const next = `${current.slice(0, start)}${lead}${draft}${current.slice(end)}`;
+      const next = `${current.slice(0, start)}${lead}${draft}${current.slice(start)}`;
+      // 次の描画より前にもう一度入れても、1回目を落とさない
+      textRef.current = next;
       querySeq.current += 1;
       setCompletion(undefined);
       setText(next);
-      setLastInsert({ before: current, after: next, start, end });
+      setLastInsert({ before: current, after: next, start, end: start });
       const caret = start + lead.length + draft.length;
       pendingRange.current = { start: caret, end: caret };
       input?.focus();

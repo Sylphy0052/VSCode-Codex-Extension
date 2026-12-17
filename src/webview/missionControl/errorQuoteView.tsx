@@ -1,7 +1,7 @@
 /**
  * 実行結果のエラーを選んで原因を尋ねる操作の画面（Issue #2401）。
  *
- * 「原因を質問」で選択範囲から引用を作ってプレビューを出し、「送信欄に入れる」を押したときだけ
+ * 「原因を質問」で選択範囲から引用を作ってプレビューを出し、「指示欄に入れる」を押したときだけ
  * 指示欄へ入れる。送信は指示欄の通常の操作に任せる。
  */
 import type { JSX } from 'preact';
@@ -11,27 +11,10 @@ import {
   quoteDraft,
   quoteError,
   type ErrorQuote,
-  type QuoteRange,
+  type QuoteInserter,
+  selectionRangeIn,
 } from './errorQuote';
 import type { McTurn } from './protocol';
-
-/**
- * 画面の選択を、出力の`pre`の中の文字位置へ直す。選択が無い・`pre`の外へはみ出しているときは
- * `undefined`。`pre`の中身は`turn.text`をそのまま並べたもの（検索の強調は`mark`で包むだけ）。
- */
-export function selectionRangeIn(
-  pre: Element,
-  selection: Selection | null,
-): QuoteRange | undefined {
-  if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return undefined;
-  const range = selection.getRangeAt(0);
-  if (!pre.contains(range.startContainer) || !pre.contains(range.endContainer)) return undefined;
-  const before = document.createRange();
-  before.selectNodeContents(pre);
-  before.setEnd(range.startContainer, range.startOffset);
-  const start = before.toString().length;
-  return { start, end: start + range.toString().length };
-}
 
 /** 開いたツール出力の下に出す「原因を質問」。選択が無ければ理由を出す。 */
 export function QuoteErrorButton(props: {
@@ -69,7 +52,7 @@ export function QuoteErrorButton(props: {
 export function QuotePreview(props: {
   quote: ErrorQuote;
   /** 下書きを指示欄へ入れる。入れられなければ理由の文。 */
-  onInsert: (draft: string) => string | undefined;
+  onInsert: QuoteInserter;
   onClose: () => void;
 }): JSX.Element {
   const { quote } = props;
@@ -95,13 +78,14 @@ export function QuotePreview(props: {
           ? `機密値らしい値を${String(quote.redacted)}件伏せました。`
           : '既知の形の機密値は見つかりませんでした。'}
         {quote.omitted > 0 ? ` 長いため中ほどの${String(quote.omitted)}文字を省きました。` : ''}
+        {quote.widened ? ' 語の切れ目まで選択を広げました。' : ''}
         {quote.cutAtEnd ? ' 出力は途中で切り詰められています。' : ''}
-        送信欄のカーソル位置へ入れます。送信はしません。
+        指示欄のカーソル位置へ入れます。送信はしないので、送る前に指示欄で内容を確かめてください。
       </p>
       {error === undefined ? null : <p class="error">{error}</p>}
       <div class="quote-actions">
         <button type="button" class="btn primary" onClick={insert}>
-          送信欄に入れる
+          指示欄に入れる
         </button>
         <button type="button" class="btn" onClick={props.onClose}>
           取消

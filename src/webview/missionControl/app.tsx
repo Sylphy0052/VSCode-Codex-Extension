@@ -110,6 +110,7 @@ import { SessionSettingsPanel } from './sessionSettings';
 import { SessionOpDialog, type McSessionOpDialog } from './sessionOps';
 import { MC_EXTENSION_COMMANDS } from './extensionCommands';
 import { Conversation, type ConversationKeysRef, type TurnLogState } from './conversation';
+import type { QuoteInserter } from './errorQuote';
 import { BROWSER_UNAVAILABLE_REASON, isBrowserHiddenCommand } from './browserLimits';
 import { HandoffLedgerDialog } from './ledger';
 import { ReferencesDialog, type ReferenceDraft } from './references';
@@ -730,10 +731,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     setHistoryOpen(true);
   };
 
-  const conversationFor = (
-    target: McTarget,
-    onQuote?: (draft: string) => string | undefined,
-  ): JSX.Element => (
+  const conversationFor = (target: McTarget, onQuote?: QuoteInserter): JSX.Element => (
     <Conversation
       key={targetKey(target)}
       initialQuery={
