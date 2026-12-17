@@ -604,16 +604,10 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     const asked = posted.filter((m) => m.type === 'reviewDiff').at(-1);
     expect(asked).toMatchObject({ path: 'src/a.ts', provider: 'codex', threadId: 't1' });
     expect(doc.querySelector('.review-diff')?.textContent).toContain('読み込み中');
-    // 待つ間に別のファイルを選んだら、古い応答は出さない
+    // 待つ間に別のファイルを選び、さらにAを選び直した後で、古い応答（最初のA・B）が遅れて届いても上書きしない
     file('src/b.ts')?.click();
     await tick();
-    deliver({
-      type: 'reply',
-      seq: asked?.seq,
-      ok: true,
-      diff: 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n--- old\n+<b>new</b>\n',
-    });
-    await tick();
+    const askedB = posted.filter((m) => m.type === 'reviewDiff').at(-1);
     expect(doc.querySelector('.review-diff h4')?.textContent).toBe('src/b.ts');
     file('src/a.ts')?.click();
     await tick();
@@ -624,6 +618,11 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       diff: 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n--- old\n+<b>new</b>\n',
     });
     await tick();
+    deliver({ type: 'reply', seq: asked?.seq, ok: false, error: '古い応答' });
+    deliver({ type: 'reply', seq: askedB?.seq, ok: true, diff: '+b\n' });
+    await tick();
+    expect(doc.querySelector('.review-diff h4')?.textContent).toBe('src/a.ts');
+    expect(doc.querySelector('.review-diff')?.textContent).not.toContain('古い応答');
     const kinds = [...doc.querySelectorAll('.review-diff .diff-line')].map((line) => [
       line.className.replace('diff-line ', ''),
       line.textContent,

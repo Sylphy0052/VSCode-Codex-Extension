@@ -330,6 +330,8 @@ export function ReviewList(props: {
   const [opened, setShown] = useState<{
     owner: string;
     path: string;
+    /** 要求ごとの識別子。同じファイルを選び直したときも、前の要求の応答と区別する */
+    request: object;
     diff?: string;
     error?: string;
   }>();
@@ -344,15 +346,16 @@ export function ReviewList(props: {
       setShown(undefined);
       return;
     }
-    setShown({ owner, path });
+    const request = {};
+    setShown({ owner, path, request });
     void bridge.reviewDiff(session, path).then((result) => {
-      // 待つ間に別のファイル・会話を選んでいたら、古い応答で上書きしない
+      // 待つ間に別のファイル・会話を選んでいたら（同じファイルの選び直しも含む）、古い応答で上書きしない
       setShown((current) =>
-        current?.owner !== owner || current.path !== path
+        current?.request !== request
           ? current
           : result.ok && result.diff !== undefined
-            ? { owner, path, diff: result.diff }
-            : { owner, path, error: result.error ?? '差分を読めませんでした' },
+            ? { owner, path, request, diff: result.diff }
+            : { owner, path, request, error: result.error ?? '差分を読めませんでした' },
       );
     });
   };
