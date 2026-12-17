@@ -270,6 +270,7 @@ export function RunsPane(props: {
               <Requirements
                 data={run.requirements}
                 onTask={run.tasks.length ? props.onSelectTask : undefined}
+                compare={{ current: run, runs: runs.runs, onSelect: props.onSelect }}
               />
             )}
             {run.tasks.length ? (

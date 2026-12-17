@@ -465,12 +465,22 @@ export interface McRequirementLink {
     result: string;
     evidence: string;
   }[];
+  /** タスクの題名・要約・受入基準のsha256先頭16桁。変更前後の比較で入力が同じか見る。 */
+  inputDigest: string;
+  /** 合否を決めた実行回のIDとモデルとeffort。合否が未確定なら無い。 */
+  decidedAttemptId?: string | undefined;
+  model?: string | undefined;
+  effort?: string | undefined;
+  /** runの実行先。比較には使わず表示だけする。 */
+  engine: McProvider;
 }
 
 export interface McRequirement {
   requirementId: string;
   specRevision: number;
   text: string;
+  /** 要件の文言のsha256先頭16桁。判定基準が同じか見る。 */
+  criterionDigest: string;
   links: McRequirementLink[];
 }
 

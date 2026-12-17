@@ -1,5 +1,12 @@
 import type { JSX } from 'preact';
+import { useState } from 'preact/hooks';
 import { isWithinRoot } from '../../util/paths';
+import {
+  compareRuns,
+  type EvidenceComparison,
+  type EvidenceSide,
+  type EvidenceVerdict,
+} from './evidenceComparison';
 import type {
   McAntigravitySession,
   McRequirement,
@@ -88,12 +95,165 @@ function Evidence({ row }: { row: McRequirement }): JSX.Element {
   );
 }
 
+const VERDICT_ORDER: readonly EvidenceVerdict[] = ['悪化', '改善', '不変'];
+
+function SideSummary({
+  label,
+  side,
+}: {
+  label: string;
+  side: EvidenceSide | undefined;
+}): JSX.Element {
+  if (!side) return <span>{label}&#x3000;記録なし</span>;
+  return (
+    <span>
+      {label}&#x3000;{side.status} · {side.model ?? 'モデル不明'}/{side.effort ?? 'effort不明'} ·{' '}
+      {side.engine}
+      {side.pullRequestNumber !== undefined && ' · PR #' + String(side.pullRequestNumber)}
+      {side.pullRequestUrl && (
+        <>
+          {' '}
+          <a href={side.pullRequestUrl}>PRを開く</a>
+        </>
+      )}
+    </span>
+  );
+}
+
+function ComparisonRow({
+  item,
+  beforeId,
+  onSelect,
+}: {
+  item: EvidenceComparison;
+  beforeId: string;
+  onSelect: (runId: string) => void;
+}): JSX.Element {
+  return (
+    <li>
+      <strong>{item.requirementId}</strong>{' '}
+      <span class={item.verdict === '悪化' ? 'pill error' : 'pill'}>{item.verdict}</span>{' '}
+      {item.reason}
+      <br />
+      <SideSummary label="前" side={item.evidence.before} />
+      <br />
+      <SideSummary label="後" side={item.evidence.after} />{' '}
+      <button type="button" class="btn" onClick={() => onSelect(beforeId)}>
+        比べる前のrunを開く
+      </button>
+    </li>
+  );
+}
+
+/** 同じ作業場所の別のrunと、要件ごとの合否を比べる（Issue #2425）。 */
+export function EvidenceCompare({
+  current,
+  runs,
+  onSelect,
+}: {
+  current: McRun;
+  runs: readonly McRun[];
+  onSelect: (runId: string) => void;
+}): JSX.Element | null {
+  const [picked, setPicked] = useState('');
+  const [onlyWorse, setOnlyWorse] = useState(false);
+  const candidates = runs
+    .filter(
+      (r) =>
+        r.runId !== current.runId &&
+        r.workspaceRoot === current.workspaceRoot &&
+        r.state === 'finished' &&
+        r.startedAt < current.startedAt &&
+        (r.requirements?.coverage.length ?? 0) > 0,
+    )
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  if (!candidates.length) return null;
+  const beforeId = candidates.some((r) => r.runId === picked) ? picked : '';
+  const result = beforeId ? compareRuns(runs, beforeId, current.runId) : undefined;
+  const shown = result
+    ? VERDICT_ORDER.flatMap((verdict) =>
+        result.items.filter((i) => i.verdict === verdict && (!onlyWorse || verdict === '悪化')),
+      )
+    : [];
+  const unable = result?.items.filter((i) => i.verdict === '比較不能') ?? [];
+  return (
+    <section aria-label="変更前後の比較" class="evidence-compare">
+      <h3>変更前後の比較</h3>
+      <label>
+        比べる前のrun{' '}
+        <select
+          value={beforeId}
+          onChange={(event) => setPicked((event.currentTarget as HTMLSelectElement).value)}
+        >
+          <option value="">選んでください</option>
+          {candidates.map((r) => (
+            <option key={r.runId} value={r.runId}>
+              {r.label} · {r.startedAt}
+            </option>
+          ))}
+        </select>
+      </label>
+      {result && (
+        <>
+          <p>
+            悪化 {result.counts.悪化} · 改善 {result.counts.改善} · 不変 {result.counts.不変}
+            （比較不能 {result.counts.比較不能} 件は含めない）
+          </p>
+          <label>
+            <input
+              type="checkbox"
+              checked={onlyWorse}
+              onChange={(event) => setOnlyWorse((event.currentTarget as HTMLInputElement).checked)}
+            />{' '}
+            悪化だけ
+          </label>
+          {shown.length ? (
+            <ul>
+              {shown.map((item) => (
+                <ComparisonRow
+                  key={item.requirementId}
+                  item={item}
+                  beforeId={beforeId}
+                  onSelect={onSelect}
+                />
+              ))}
+            </ul>
+          ) : (
+            <p class="empty">
+              {onlyWorse && result.counts.改善 + result.counts.不変 > 0
+                ? '悪化した要件はありません。'
+                : '比べられた要件はありません。'}
+            </p>
+          )}
+          {unable.length > 0 && (
+            <details>
+              <summary>比較不能（{unable.length}件）</summary>
+              <ul>
+                {unable.map((item) => (
+                  <ComparisonRow
+                    key={item.requirementId}
+                    item={item}
+                    beforeId={beforeId}
+                    onSelect={onSelect}
+                  />
+                ))}
+              </ul>
+            </details>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 export function Requirements({
   data,
   onTask,
+  compare,
 }: {
   data: McRequirementCoverage;
   onTask?: ((id: string) => void) | undefined;
+  compare?: { current: McRun; runs: readonly McRun[]; onSelect: (runId: string) => void };
 }): JSX.Element | null {
   const { coverage, missing, history, tasks } = data;
   if (!coverage.length) return null;
@@ -147,6 +307,7 @@ export function Requirements({
           )}
         </article>
       ))}
+      {compare && <EvidenceCompare {...compare} />}
       {history.length > 0 && (
         <details>
           <summary>旧版の履歴（参考）</summary>

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   requirementsOf,
   sameRequirement,
@@ -6,11 +7,13 @@ import {
 import {
   listTasksInScope,
   type OrchestratedTask,
+  type StageAttempt,
   type StageStatus,
   type TaskRun,
 } from '../orchestrator/taskRunState';
 import { sanitizeForLog } from '../orchestrator/sanitize';
 import type {
+  McProvider,
   McRequirement,
   McRequirementCoverage,
   McRequirementLink,
@@ -31,6 +34,10 @@ const STAGE_STATUS: Record<StageStatus, string> = {
   done: '完了',
   skipped: 'スキップ',
 };
+
+function digest(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
 
 function pullRequestUrl(task: OrchestratedTask): string | undefined {
   const pr = task.pullRequest;
@@ -78,9 +85,11 @@ export function linkRequirement(
   row: Requirement,
   task: OrchestratedTask,
   target: McRequirementTask,
+  engine: McProvider,
 ): { coverage: McRequirementLink; missing: boolean } {
   const records: McRequirementLink['records'] = [];
   let status: McRequirementLink['status'] = row.specRevision > 1 ? '再確認が必要' : '未確認';
+  let decided: StageAttempt | undefined;
   for (const stage of ['implement', 'review'] as const) {
     const state = task.stages[stage];
     for (const attempt of state.attempts) {
@@ -101,6 +110,7 @@ export function linkRequirement(
         if (status === '未確認') status = '再確認が必要';
         continue;
       }
+      decided = attempt;
       if (report.changeRef !== target.changeRef) {
         status = '再確認が必要';
       } else if (
@@ -120,7 +130,31 @@ export function linkRequirement(
       }
     }
   }
-  return { coverage: { taskId: task.taskId, status, records }, missing: status !== '合格' };
+  const settled = status === '合格' || status === '不合格';
+  const inputDigest = digest(
+    JSON.stringify({
+      title: task.title,
+      summary: task.summary,
+      acceptanceCriteria: task.acceptanceCriteria,
+    }),
+  );
+  return {
+    coverage: {
+      taskId: task.taskId,
+      status,
+      records,
+      inputDigest,
+      engine,
+      ...(settled && decided
+        ? {
+            decidedAttemptId: decided.attemptId,
+            model: decided.decision.model,
+            effort: decided.decision.effort,
+          }
+        : {}),
+    },
+    missing: status !== '合格',
+  };
 }
 
 export function buildRequirementCoverage(run: TaskRun): McRequirementCoverage {
@@ -145,9 +179,10 @@ export function buildRequirementCoverage(run: TaskRun): McRequirementCoverage {
       const item: McRequirement = index.get(key) ?? {
         ...row,
         text: sanitizeForLog(row.text, 500),
+        criterionDigest: digest(row.text),
         links: [],
       };
-      const link = linkRequirement(row, task, target);
+      const link = linkRequirement(row, task, target, run.engine);
       item.links.push(link.coverage);
       if (index === current && link.missing) missing.add(row.requirementId);
       index.set(key, item);
