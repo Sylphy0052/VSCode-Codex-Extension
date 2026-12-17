@@ -209,6 +209,19 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .run-task-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .run-task .pill { margin-right: 4px; }
 .issue-box { width: min(640px, 94vw); }
+.forge-box { width: min(880px, 96vw); max-height: 88vh; overflow-y: auto; }
+.forge-box h3 { margin: 8px 0 4px; font-size: 1em; }
+.forge-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.forge-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.forge-row { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.forge-row .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forge-state { flex: none; min-width: 4em; text-align: center; padding: 0 4px; border-radius: 3px; border: 1px solid var(--vscode-panel-border); font-size: 0.9em; }
+.forge-open { border-color: var(--vscode-charts-green, var(--vscode-panel-border)); }
+.forge-merged { border-color: var(--vscode-charts-purple, var(--vscode-panel-border)); }
+.forge-closed { opacity: 0.7; }
+.forge-order { margin: 2px 0 4px; padding-left: 2.4em; }
+.forge-order .sent { opacity: 0.6; }
+.forge-body { margin: 4px 0; padding: 6px 8px; max-height: 50vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--vscode-panel-border); border-radius: 3px; background: var(--vscode-editor-background); }
 .history-box { width: min(720px, 94vw); display: grid; gap: 8px; }
 .roundtable-box { max-height: 88vh; overflow-y: auto; }
 .roundtable-participants { display: grid; gap: 4px; border: 1px solid var(--vscode-panel-border); }

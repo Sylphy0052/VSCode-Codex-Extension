@@ -19,6 +19,7 @@ import {
   ReviewSection,
   SideQuestionForm,
 } from './extras';
+import { ForgeDialog } from './forgeView';
 import { GitPanel } from './gitPanel';
 import { OTHER_WINDOW_GIT } from './gitProtocol';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
@@ -405,6 +406,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [selectedRun, setSelectedRun] = useState<string | undefined>(undefined);
   const [selectedTask, setSelectedTask] = useState<string | undefined>(undefined);
   const [issuesOpen, setIssuesOpen] = useState(false);
+  // ブラウザー版のIssue・PR/MRとロードマップ（Issue #2519）
+  const [forgeOpen, setForgeOpen] = useState(false);
   // 費用・利用枠の詳細、MCの設定、絞り込みの保存（Issue #2162）
   const [usageOpen, setUsageOpen] = useState(false);
   /** 利用枠の推移グラフ（Issue #2176）。 */
@@ -1661,7 +1664,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     launchOpen,
     historyOpen,
     ledgerOpen: ledger !== undefined,
-    issuesOpen,
+    issuesOpen: issuesOpen || forgeOpen,
     opDialogOpen: opDialog !== undefined,
     globalDialogOpen:
       prefsOpen ||
@@ -1683,7 +1686,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     launchOpen,
     historyOpen,
     ledgerOpen: ledger !== undefined,
-    issuesOpen,
+    issuesOpen: issuesOpen || forgeOpen,
     opDialogOpen: opDialog !== undefined,
     globalDialogOpen:
       prefsOpen ||
@@ -1746,6 +1749,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           setHistoryOpen(false);
           setLedger(undefined);
           setIssuesOpen(false);
+          setForgeOpen(false);
           setOpDialog(undefined);
           setPrefsOpen(false);
           setConfigSyncOpen(false);
@@ -1953,6 +1957,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           onStart={runStart}
           browser={bridge.browser}
           onIssues={() => setIssuesOpen(true)}
+          onForge={bridge.browser === true ? () => setForgeOpen(true) : undefined}
           selectedTask={effectiveTask?.taskId}
           onSelectTask={setSelectedTask}
           onTaskOp={runTaskOp}
@@ -2459,6 +2464,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
             setIssuesOpen(false);
             setToast(message);
           }}
+        />
+      ) : null}
+      {forgeOpen ? (
+        <ForgeDialog
+          bridge={bridge}
+          folders={runsSnap?.folders ?? []}
+          onClose={() => setForgeOpen(false)}
         />
       ) : null}
       {historyOpen ? (

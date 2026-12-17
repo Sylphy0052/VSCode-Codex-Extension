@@ -19,6 +19,7 @@ import {
 } from '../orchestrator/taskRunState';
 import { STAGE_LABELS } from '../orchestrator/taskStagePrompts';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { listForge, readIssueBody } from './missionControlForge';
 import type { GitCommandRunner } from '../orchestrator/worktree';
 import type {
   McIssueItem,
@@ -330,6 +331,8 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
       return undefined;
     },
     listIssues,
+    listForge: (folder) => listForge(deps, folder),
+    issueBody: (folder, issue) => readIssueBody(deps, folder, issue),
     startFromIssues,
   };
 }

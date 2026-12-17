@@ -35,6 +35,8 @@ const TYPE_POLICY = {
   configSyncPreview: 'deny',
   configSyncApply: 'deny',
   issueList: 'allow',
+  forgeListing: 'allow',
+  forgeIssueBody: 'allow',
   // 起動・保存
   control: 'allow',
   launch: 'allow',

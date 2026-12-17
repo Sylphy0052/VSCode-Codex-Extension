@@ -36,6 +36,8 @@ export function RunsPane(props: {
   onParallel: (delta: 1 | -1) => void;
   onStart: () => void;
   onIssues: () => void;
+  /** Issue・PR/MRとロードマップを見る（ブラウザー版だけ。Issue #2519）。無ければボタンを出さない。 */
+  onForge?: (() => void) | undefined;
   /** 選んでいるタスク（Issue #2162）。 */
   selectedTask: string | undefined;
   onSelectTask: (taskId: string) => void;
@@ -98,6 +100,11 @@ export function RunsPane(props: {
         >
           roadmap / Issueから起動
         </button>
+        {props.onForge === undefined ? null : (
+          <button type="button" class="btn" onClick={props.onForge}>
+            Issue・PR/MR
+          </button>
+        )}
       </div>
       <section class="section" aria-label="run一覧">
         {runs.runs.length === 0 ? (
