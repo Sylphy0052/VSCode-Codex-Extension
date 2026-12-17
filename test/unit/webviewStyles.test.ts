@@ -125,10 +125,20 @@ describe('chatStyles', () => {
     expect(css).toMatch(/\.md-code pre[^{}]*\{[^}]*overflow/);
   });
 
-  it('失敗した実行の見出しをエラー色にする（issue #715）', () => {
+  it('失敗した実行の見出しを実行中の赤と分けた紫にする（issue #715、Issue #2576）', () => {
     const css = stripComments(chatStyles());
-    expect(css).toMatch(/\.item\.status-failed \.head\s*\{[^}]*var\(--vscode-errorForeground\)/);
+    expect(css).toMatch(/\.item\.status-failed \.head\s*\{[^}]*var\(--vscode-charts-purple\)/);
     expect(css).toMatch(/\.item\.status-running \.head\s*\{[^}]*var\(--vscode-/);
+  });
+
+  it('実行中の項目は外枠の応答中と同じ赤で示す（Issue #2576）', () => {
+    const css = stripComments(chatStyles());
+    expect(css).toMatch(/\.item\.status-running \.head\s*\{[^}]*var\(--vscode-charts-red\)/);
+    expect(css).toMatch(/\.item\.running \.body-fold\s*\{[^}]*var\(--vscode-charts-red\)/);
+    const progress = stripComments(progressStyles());
+    expect(progress).toMatch(/#busyBarFill\s*\{[^}]*background-color: var\(--vscode-charts-red\)/);
+    expect(progress).toMatch(/\.todo\.in_progress \.text\s*\{[^}]*var\(--vscode-charts-red\)/);
+    expect(progress).toMatch(/\.change\.started \.mark\s*\{[^}]*var\(--vscode-charts-red\)/);
   });
 
   it('見出しのアイコンとラベルの並びを決めている（issue #714）', () => {

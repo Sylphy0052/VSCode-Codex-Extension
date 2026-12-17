@@ -280,7 +280,7 @@ ${completionEvidenceStyles()}
   /* 実行中のコマンド。完了したものと見分けが付くようにする */
   .item.running .body,
   .item.running .body-fold {
-    border-left: 2px solid var(--vscode-progressBar-background);
+    border-left: 2px solid var(--vscode-charts-red);
   }
   .item.running .head { color: var(--vscode-foreground); }
   /*
@@ -293,8 +293,8 @@ ${completionEvidenceStyles()}
    * 上の .item.running .head より後に置いて上書きする。実行中の見出しは進行中の色
    * （本文の左borderと同じ progressBar）へ寄せたほうが、どの項目が動いているかが揃う。
    */
-  .item.status-running .head { color: var(--vscode-progressBar-background); }
-  .item.status-failed .head { color: var(--vscode-errorForeground); }
+  .item.status-running .head { color: var(--vscode-charts-red); }
+  .item.status-failed .head { color: var(--vscode-charts-purple); }
   .approval {
     margin: 10px 0;
     padding: 10px 12px;
