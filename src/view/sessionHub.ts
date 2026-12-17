@@ -10,6 +10,7 @@ import type { Logger } from '../log';
 import { isSessionProvider } from '../orchestrator/sessionBridge';
 import { stripControlChars } from '../orchestrator/sanitize';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { readCapabilitiesView, type CapabilitiesView } from '../provider/capabilities';
 import { isApprovalLevel, type ApprovalLevel } from '../provider/approvalLevel';
 import { parseAttachmentInputs, type AttachmentInput } from '../provider/attachments';
 import {
@@ -930,6 +931,7 @@ export type SessionHubRequestKind =
   | 'sendWithAttachments'
   | 'fileCandidates'
   | 'commandCandidates'
+  | 'capabilities'
   | 'queuedMessages'
   | 'cancelQueued'
   /** Mission Controlから実行中セッションの設定を見る・変える（Issue #2159）。 */
@@ -1280,6 +1282,8 @@ export interface SessionHubReplyPayload {
   files?: string[] | undefined;
   /** `kind === 'commandCandidates'`の応答（Issue #2158）。 */
   commands?: SessionSlashCommand[] | undefined;
+  /** `kind === 'capabilities'`の応答（Issue #2404）。 */
+  capabilities?: CapabilitiesView | undefined;
   /** `kind === 'queuedMessages'`の応答（Issue #2158）。 */
   queued?: SessionQueuedMessage[] | undefined;
   /** `kind === 'sessionSettings'` / `'changeSetting'`の応答（Issue #2159）。 */
@@ -1647,6 +1651,11 @@ function parsePayload(value: unknown): SessionHubReplyPayload | undefined {
   }
   if (Array.isArray(v.commands)) {
     return { commands: parseSlashCommands(v.commands) };
+  }
+  // Issue #2404: 会話で使えるスキル・ツール
+  if (v.capabilities !== undefined) {
+    const capabilities = readCapabilitiesView(v.capabilities);
+    return capabilities === undefined ? undefined : { capabilities };
   }
   if (Array.isArray(v.queued)) {
     return { queued: parseQueuedMessages(v.queued) };

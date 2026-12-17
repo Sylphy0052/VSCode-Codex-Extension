@@ -5329,7 +5329,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * （Issue #2404）。`config/read`・`mcpServerStatus/list`・`skills/list`の読み取りだけで、
    * ツールは実行しない。一部の照会が失敗したら`warnings`へ理由を入れ、全部失敗したら`ok:false`。
    */
-  protected async capabilitiesOf(entry: ChatPanel): Promise<CapabilitiesView> {
+  protected override async capabilitiesOf(entry: ChatPanel): Promise<CapabilitiesView> {
     const capturedAt = Date.now();
     const failure = (reason: string): CapabilitiesView => ({
       launch: { ok: false, phase: 'launch', reason },

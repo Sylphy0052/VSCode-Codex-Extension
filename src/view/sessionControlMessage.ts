@@ -171,6 +171,8 @@ export function parseAction(message: Record<string, unknown>): SessionControlAct
         : undefined;
     case 'commandCandidates':
       return { kind: 'commandCandidates' };
+    case 'capabilities':
+      return { kind: 'capabilities' };
     case 'queuedMessages':
       return { kind: 'queuedMessages' };
     case 'cancelQueued':
@@ -363,6 +365,8 @@ export function toSessionControlAction(
       return parseAction({ action: 'fileCandidates', query: request.query });
     case 'commandCandidates':
       return { kind: 'commandCandidates' };
+    case 'capabilities':
+      return { kind: 'capabilities' };
     case 'queuedMessages':
       return { kind: 'queuedMessages' };
     case 'cancelQueued':

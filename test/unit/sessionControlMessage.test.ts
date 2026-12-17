@@ -277,6 +277,11 @@ describe('parseAction: 添付・補完・送信キュー（Issue #2158）', () =
     expect(parseAction({ action: 'fileCandidates' })).toBeUndefined();
   });
 
+  it('capabilitiesは引数が無い（Issue #2404）', () => {
+    expect(parseAction({ action: 'capabilities' })).toEqual({ kind: 'capabilities' });
+    expect(toSessionControlAction({ kind: 'capabilities' })).toEqual({ kind: 'capabilities' });
+  });
+
   it('commandCandidates・queuedMessagesは引数が無い', () => {
     expect(parseAction({ action: 'commandCandidates' })).toEqual({ kind: 'commandCandidates' });
     expect(parseAction({ action: 'queuedMessages' })).toEqual({ kind: 'queuedMessages' });

@@ -120,6 +120,7 @@ const allowed = new Set([
   'queuedMessages',
   'cancelQueued',
   'sessionSettings',
+  'capabilities',
   'changeSetting',
   'markRead',
   'fork',

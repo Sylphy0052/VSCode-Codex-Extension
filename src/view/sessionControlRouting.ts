@@ -38,6 +38,7 @@ const LONG_REPLY_KINDS: ReadonlySet<SessionControlAction['kind']> = new Set([
   'sendWithAttachments',
   'fileCandidates',
   'commandCandidates',
+  'capabilities',
   // 全承認へ上げるときは宛先のウィンドウで同意のダイアログを待つ（Issue #2159）
   'changeSetting',
   // 名前の保存・分岐・タブの作り直し・CLIへの巻き戻しの問い合わせ（Issue #2160）

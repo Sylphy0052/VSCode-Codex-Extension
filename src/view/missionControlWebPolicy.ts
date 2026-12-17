@@ -120,6 +120,7 @@ const ACTION_POLICY = {
   sendWithAttachments: 'allow',
   fileCandidates: 'allow',
   commandCandidates: 'allow',
+  capabilities: 'allow',
   queuedMessages: 'allow',
   cancelQueued: 'allow',
   sessionSettings: 'allow',

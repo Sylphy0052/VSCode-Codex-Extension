@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Bridge, ControlResult } from './bridge';
 import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
+import { CapabilitiesSection } from './capabilitiesSection';
 import type {
   McApprovalLevel,
   McSession,
@@ -288,6 +289,7 @@ export function SessionSettingsPanel(props: {
           {error}
         </p>
       )}
+      <CapabilitiesSection session={session} bridge={bridge} />
     </div>
   );
 }

@@ -282,3 +282,70 @@ function item(
     ? { name, origin, kind, state }
     : { name, origin, kind, state, reason };
 }
+
+const KINDS: ReadonlySet<string> = new Set<CapabilityKind>([
+  'skill',
+  'mcpServer',
+  'tool',
+  'plugin',
+]);
+const STATES: ReadonlySet<string> = new Set<CapabilityState>([
+  'available',
+  'disabled',
+  'pending',
+  'failed',
+]);
+
+function readItem(raw: unknown): CapabilityItem | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const v = raw as Record<string, unknown>;
+  if (
+    typeof v['name'] !== 'string' ||
+    typeof v['origin'] !== 'string' ||
+    typeof v['kind'] !== 'string' ||
+    !KINDS.has(v['kind']) ||
+    typeof v['state'] !== 'string' ||
+    !STATES.has(v['state'])
+  ) {
+    return undefined;
+  }
+  const base = {
+    name: v['name'],
+    origin: v['origin'],
+    kind: v['kind'] as CapabilityKind,
+    state: v['state'] as CapabilityState,
+  };
+  return typeof v['reason'] === 'string' ? { ...base, reason: v['reason'] } : base;
+}
+
+function readList(raw: unknown, phase: CapabilityPhase): CapabilityList | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const v = raw as Record<string, unknown>;
+  if (v['ok'] === false) {
+    return typeof v['reason'] === 'string' ? { ok: false, phase, reason: v['reason'] } : undefined;
+  }
+  if (v['ok'] !== true || !Array.isArray(v['items'])) return undefined;
+  const items: CapabilityItem[] = [];
+  for (const entry of v['items']) {
+    const parsed = readItem(entry);
+    if (parsed !== undefined) items.push(parsed);
+  }
+  const warnings = Array.isArray(v['warnings'])
+    ? v['warnings'].filter((w): w is string => typeof w === 'string')
+    : [];
+  return { ok: true, phase, items, warnings };
+}
+
+/** 別ウィンドウ・webviewから届いた値を`CapabilitiesView`として読む。壊れた項目は落とす。 */
+export function readCapabilitiesView(raw: unknown): CapabilitiesView | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const v = raw as Record<string, unknown>;
+  const launch = readList(v['launch'], 'launch');
+  const runtime = readList(v['runtime'], 'runtime');
+  if (launch === undefined || runtime === undefined) return undefined;
+  return {
+    launch,
+    runtime,
+    capturedAt: typeof v['capturedAt'] === 'number' ? v['capturedAt'] : 0,
+  };
+}
