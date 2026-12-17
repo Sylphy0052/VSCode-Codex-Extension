@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1218.3",
+  "version": "2026.1218.4",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -203,6 +203,11 @@
         }
       ],
       "editor/context": [
+        {
+          "command": "agent.taskRun.importChecklist",
+          "when": "editorLangId == markdown",
+          "group": "9_agent@9"
+        },
         {
           "command": "agent.sendSelectionToChat",
           "when": "editorHasSelection",
@@ -634,6 +639,11 @@
       {
         "command": "agent.taskRun.kanban",
         "title": "オーケストレータモードのKanbanを開く",
+        "category": "Agent"
+      },
+      {
+        "command": "agent.taskRun.importChecklist",
+        "title": "Markdownのチェックリストを計画へ取り込む",
         "category": "Agent"
       },
       {

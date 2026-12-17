@@ -1243,6 +1243,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       windowId,
       pendingPort: taskRunPendingHolder,
       missionControlRuns: missionControlRunsHolder,
+      checklistState: context.workspaceState,
       // 失敗した実行回の会話へ戻る（Issue #2413）。工程はrunのエンジンのCLIで動く
       openFailedConversation: (target) =>
         openFailedConversation(

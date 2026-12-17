@@ -607,6 +607,21 @@ describe('proposePlan・approvePlan', () => {
     expect(h.runner.pump).toHaveBeenCalledWith(RUN_ID);
   });
 
+  it('manualApprovalならReflexに掛けず、承認待ちのまま採番の対応を返す（Issue #2423）', async () => {
+    reviewPlan.mockResolvedValue({ kind: 'approved', summary: '妥当' });
+    const h = await setup([drafting()], {
+      planAutoApprove: () => ({ reflex: REFLEX, threshold: 0.8 }),
+    });
+
+    const result = await h.controller.proposePlan(RUN_ID, planArgs('a'), { manualApproval: true });
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && [...(result.assigned ?? new Map()).keys()]).toEqual(['a']);
+    expect(reviewPlan).not.toHaveBeenCalled();
+    expect(runOf(h).planStatus).toBe('awaitingApproval');
+    expect(h.runner.pump).not.toHaveBeenCalled();
+  });
+
   it('Reflexが妥当としなければ承認待ちのまま、審査の結果だけ残す', async () => {
     reviewPlan.mockResolvedValue({ kind: 'needsUser', summary: '要確認' });
     const h = await setup([drafting()], {

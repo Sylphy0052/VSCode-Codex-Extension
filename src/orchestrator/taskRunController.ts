@@ -195,6 +195,17 @@ const PAUSE_REJECTIONS: Record<Exclude<PauseStageOutcome, { ok: true }>['reason'
 
 export type ControllerResult = { ok: true; message: string } | { ok: false; message: string };
 
+/** `proposePlan`の任意の指定（Issue #2423）。 */
+export interface ProposePlanOptions {
+  /** Reflexの自動承認を掛けず、必ず人の承認を待つ。人が取り込んだ計画で工程を勝手に始めないため。 */
+  manualApproval?: boolean;
+}
+
+/** `proposePlan`の結果。受け付けたときは仮キー→採番したtaskIdの対応を付ける（Issue #2423）。 */
+export type ProposePlanResult =
+  | { ok: true; message: string; assigned?: ReadonlyMap<string, string> }
+  | { ok: false; message: string };
+
 export type StartTaskRunOutcome =
   { ok: true; runId: string; reused: boolean } | { ok: false; message: string };
 
@@ -674,7 +685,11 @@ export class TaskRunController {
    * いれば、判定済みの内容と食い違うため承認待ちへ戻す。判定器と既定閾値は
    * `planReflexReview.ts`のもの）。
    */
-  async proposePlan(runId: string, rawArgs: unknown): Promise<ControllerResult> {
+  async proposePlan(
+    runId: string,
+    rawArgs: unknown,
+    options: ProposePlanOptions = {},
+  ): Promise<ProposePlanResult> {
     const parsed = parsePlanArgs(rawArgs);
     const run = this.deps.store.find(runId);
     if (run?.roadmap?.selection !== undefined && run.roadmap.scope === undefined) {
@@ -683,7 +698,7 @@ export class TaskRunController {
     if (!parsed.ok) {
       return parsed;
     }
-    return this.applyPlan(runId, parsed.value);
+    return this.applyPlan(runId, parsed.value, options);
   }
 
   private async proposeRoadmapScope(
@@ -850,7 +865,8 @@ export class TaskRunController {
   private async applyPlan(
     runId: string,
     tasks: readonly PlanTaskInput[],
-  ): Promise<ControllerResult> {
+    options: ProposePlanOptions = {},
+  ): Promise<ProposePlanResult> {
     const leased = await this.ensureLease(runId);
     if (!leased.ok) {
       return leased;
@@ -864,7 +880,8 @@ export class TaskRunController {
     if (issueProblem !== undefined) {
       return { ok: false, message: `計画を受け付けられない: ${issueProblem}` };
     }
-    const review = await this.reviewPlanIfEnabled(current, tasks);
+    const review =
+      options.manualApproval === true ? undefined : await this.reviewPlanIfEnabled(current, tasks);
     const scope = current?.roadmap?.scope;
     const startConditions = await this.readStartConditions(
       current,
@@ -960,6 +977,7 @@ export class TaskRunController {
       .map((t) => t.taskId);
     return {
       ok: true,
+      assigned,
       message: [
         ...(reopened ? ['終了レビューからの再計画として、終わったrunを再開した。'] : []),
         ...(gated.length === 0
