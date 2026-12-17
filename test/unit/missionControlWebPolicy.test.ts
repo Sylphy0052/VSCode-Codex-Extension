@@ -61,6 +61,13 @@ describe('checkWebMessage', () => {
     { type: 'gitChange', seq: 2, request: { action: 'commit' } },
     { type: 'gitChange', seq: 2, request: { action: 'push' } },
     { type: 'gitChange', seq: 2, request: ['read'] },
+    // 下見はステージ・解除・ブランチ作成と切替だけ
+    {
+      type: 'gitChange',
+      seq: 2,
+      request: { action: 'preview', token: 't', selection: { op: 'commit' } },
+    },
+    { type: 'gitChange', seq: 2, request: { action: 'preview', token: 't' } },
     { type: 'lifecycle', seq: 2, op: 'delete', targets: [] },
     { type: 'runTaskOp', seq: 2, op: 'stop', runId: 'r', taskId: 't' },
     { type: 'runOp', seq: 2, op: 'switch', runId: 'r' },

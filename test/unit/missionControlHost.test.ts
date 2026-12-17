@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LOCAL_GIT_ENV } from '../../src/view/missionControlGitChange';
 import type { RunningTurnEntry } from '../../src/view/missionControlResume';
 
 const h = vi.hoisted(() => ({
@@ -163,7 +164,8 @@ describe('reviewDiff（Issue #2519）', () => {
     base: 'abc123',
     file: { path: 'src/a.ts', untracked: false, added: 1, deleted: 0 },
   };
-  const env = { env: { GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0' } };
+  // 親プロセスのGIT_DIR・GIT_INDEX_FILEなどを引き継がない
+  const env = { env: LOCAL_GIT_ENV };
 
   it('一覧に無いファイルはgitを呼ばずエラーを返す', async () => {
     const { host, diffSource, gitRun } = setup();
@@ -237,6 +239,16 @@ describe('reviewDiff（Issue #2519）', () => {
     });
     gitRun.mockResolvedValueOnce({ code: 128, stdout: '', stderr: 'fatal' });
     expect(await host.port.reviewDiff(target, 'src/a.ts')).toEqual({
+      error: expect.stringContaining('読めません') as unknown,
+    });
+  });
+
+  it('未追跡のファイルで時間切れなどにより止まった場合は、途中までの差分を返さない', async () => {
+    const { host, diffSource, gitRun } = setup();
+    diffSource.mockReturnValue({ ...tracked, file: { path: 'new.ts', untracked: true } });
+    // execFileの時間切れはcodeがnullで、実行側が1へ読み替え、stderrに理由を入れる
+    gitRun.mockResolvedValue({ code: 1, stdout: '+x\n', stderr: 'Command failed: git diff' });
+    expect(await host.port.reviewDiff(target, 'new.ts')).toEqual({
       error: expect.stringContaining('読めません') as unknown,
     });
   });

@@ -600,6 +600,27 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
     view.dispose();
   });
 
+  it('差分の取得が例外で失敗したら、読めなかったと返す', async () => {
+    const { view, panel, reviewDiff } = openWithHost();
+    reviewDiff.mockRejectedValueOnce(new Error('boom'));
+    panel.webview.simulateMessage({
+      type: 'reviewDiff',
+      seq: 4,
+      path: 'a',
+      windowId: here,
+      provider: 'codex',
+      threadId: 't',
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(replies(panel)).toContainEqual({
+      type: 'reply',
+      seq: 4,
+      ok: false,
+      error: '差分を読めませんでした',
+    });
+    view.dispose();
+  });
+
   it('他ウィンドウの会話のGitは、選び直しでなく理由を返す', async () => {
     const { view, panel } = openWithHost();
     const target = { windowId: there, provider: 'codex', threadId: 't' };
