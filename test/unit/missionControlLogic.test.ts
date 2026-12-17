@@ -467,8 +467,12 @@ describe('テーマ（Issue #2136の7）', () => {
 });
 
 describe('中央の列の行定義（Issue #2554）', () => {
-  it('子の数（ツールバー・Inbox・レビュー待ち・一覧）に合わせた4行で、最後の行が残りを取る', () => {
+  it('子の数（ツールバー・Inbox・レビュー待ち・一覧）に合わせた4行で、上3行に上限、一覧に下限を付ける', () => {
     const match = /\.center \{[^}]*grid-template-rows: ([^;]+);/u.exec(MISSION_CONTROL_STYLES);
-    expect(match?.[1]).toBe('auto fit-content(30%) fit-content(30%) minmax(0, 1fr)');
+    expect(match?.[1]).toBe('fit-content(30%) fit-content(30%) fit-content(30%) minmax(96px, 1fr)');
+  });
+
+  it('ツールバーは上限を超えたら内部でスクロールする', () => {
+    expect(MISSION_CONTROL_STYLES).toMatch(/\.toolbar \{[^}]*min-height: 0; overflow: auto;/u);
   });
 });
