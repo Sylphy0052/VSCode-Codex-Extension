@@ -465,3 +465,10 @@ describe('テーマ（Issue #2136の7）', () => {
     expect(MISSION_CONTROL_STYLES).toMatch(/vscode-high-contrast .pill[^{]*\{[^}]*contrastBorder/u);
   });
 });
+
+describe('中央の列の行定義（Issue #2554）', () => {
+  it('子の数（ツールバー・Inbox・レビュー待ち・一覧）に合わせた4行で、最後の行が残りを取る', () => {
+    const match = /\.center \{[^}]*grid-template-rows: ([^;]+);/u.exec(MISSION_CONTROL_STYLES);
+    expect(match?.[1]).toBe('auto fit-content(30%) fit-content(30%) minmax(0, 1fr)');
+  });
+});
