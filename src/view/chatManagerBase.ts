@@ -99,6 +99,7 @@ import {
   parseTurnId,
 } from './sessionHub';
 import type { McChildStatus } from '../webview/missionControl/protocol';
+import { isClaudeAgentItem } from '../claude/transcript';
 import {
   absorbRequested,
   applyDecision,
@@ -854,9 +855,6 @@ function toRecentTurn(
   };
 }
 
-/** 子を起動するtool（`Agent`・`Task`）のdetailか。`Agent: 説明`または`Agent`だけの形を見分ける。 */
-const CLAUDE_AGENT_DETAIL = /^(?:Agent|Task)(?::|$)/u;
-
 /**
  * Claudeの親側itemのstatusを子の状態へ写す。
  * undefined→unknown（状態を持たない）、running→進行中、completed→完了、他→停止。
@@ -915,7 +913,7 @@ export function childRefsOf(item: ChatItem): SessionChildRef[] | undefined {
       ? undefined
       : [{ id: item.parentToolUseId, eventId: item.id }];
   }
-  if (item.kind === 'mcpToolCall' && CLAUDE_AGENT_DETAIL.test(item.detail)) {
+  if (isClaudeAgentItem(item)) {
     return [{ id: item.id, eventId: item.id, root: true, status: claudeChildStatus(item.status) }];
   }
   return undefined;

@@ -1903,4 +1903,34 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
     expect(again.items[0]?.detail).toContain('pwd');
     expect(again.items[0]?.parentToolUseId).toBe('agent1');
   });
+
+  it('ターン終了時に結果の無いAgentは interrupted にし、子の中の操作は残す', () => {
+    const state = apply([
+      {
+        type: 'assistant',
+        message: {
+          id: 'm_a',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'agent1',
+              name: 'Agent',
+              input: { description: 'review', prompt: 'x' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'agent1',
+        message: {
+          id: 'm_c',
+          content: [{ type: 'tool_use', id: 'c1', name: 'Read', input: { file_path: '/x' } }],
+        },
+      },
+      { type: 'result', subtype: 'error_during_execution', is_error: true },
+    ]);
+    expect(state.items.find((i) => i.id === 'agent1')?.status).toBe('interrupted');
+    expect(state.items.find((i) => i.id === 'c1')?.status).toBe('running');
+  });
 });

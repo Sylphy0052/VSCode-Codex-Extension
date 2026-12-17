@@ -25,6 +25,7 @@ import {
   claudeToolResultStatus,
   describeTool,
   isBackgroundCommand,
+  isClaudeAgentItem,
   isSkillContextEntry,
   normalizeTodos,
   skillContextName,
@@ -643,8 +644,13 @@ function settleUnansweredCommands(items: ChatItem[]): ChatItem[] {
   );
 }
 
+/**
+ * 結果が届かないまま残る項目か。コマンドに加え、子（subagent）を起動したAgent・Taskの項目も
+ * 閉じる。残すと子が進行中に見え続ける（Issue #2424）。子の中の操作（`parentToolUseId`付き）は
+ * 閉じない。バックグラウンドの子は親のターンが終わった後も動き続けるため。
+ */
 function isUnansweredCommand(item: ChatItem): boolean {
-  return item.kind === 'commandExecution' && item.status === 'running';
+  return item.status === 'running' && (item.kind === 'commandExecution' || isClaudeAgentItem(item));
 }
 
 /**
