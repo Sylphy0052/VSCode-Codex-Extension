@@ -1,3 +1,4 @@
+import { SendOnceRegistry } from './sendOnce';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import type { SessionEndpoint } from './sessionOpening';
 import { turnUsageRefFor } from '../provider/turnUsage';
@@ -410,7 +411,7 @@ export type SessionControlAction =
   | { kind: 'interrupt' }
   | { kind: 'pauseLoop' }
   | { kind: 'resumeLoop' }
-  | { kind: 'send'; text: string }
+  | { kind: 'send'; text: string; interrupt?: boolean | undefined; sendId?: string | undefined }
   /** 承認待ちの中身を取り寄せる（Issue #1259）。カードを展開したときだけ送る。 */
   | { kind: 'approvalDetail' }
   /** 取り寄せた中身に対する承認・拒否（Issue #1259）。 */
@@ -1009,6 +1010,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    * 持つのは、質問を投げたタブが閉じた後でも投げた側が結果を読めるようにするため。
    */
   private readonly sideQuestions = new Map<string, SideQuestionRun>();
+  /** 受け付けた送信ID。同じIDの再送を1通にする（Issue #2400）。 */
+  private readonly sendOnceRegistry = new SendOnceRegistry();
   /** 名前変更・クリア・エディタ選択範囲挿入の対象。最後にアクティブだった画面。 */
   protected active: TPanel | undefined;
   /**
@@ -2289,7 +2292,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         if (action.text.trim() === '') {
           return { ok: false, error: '送る内容がありません' };
         }
-        this.dispatchMessage(entry, { type: 'send', text: action.text });
+        // 同じ送信IDは1通しか送らない（停止応答や再送が重なっても二重にしない。Issue #2400）
+        if (!this.sendOnceRegistry.claim(action.sendId)) {
+          return { ok: true };
+        }
+        this.dispatchMessage(
+          entry,
+          action.interrupt === true
+            ? { type: 'send', text: action.text, interrupt: true }
+            : { type: 'send', text: action.text },
+        );
         return { ok: true };
       case 'pauseLoop':
         if (!entry.loop.running || entry.loop.isPaused) {

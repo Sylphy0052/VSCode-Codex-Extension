@@ -740,6 +740,26 @@ export class ChatSession {
     return 'queued';
   }
 
+  /**
+   * 次の1件だけ、応答中でも待たずに送る（Issue #2400）。
+   *
+   * 待ち行列へ積んだ直後に自分の1件だけを取り出して`turn/steer`で送る。取り出しは1回で、
+   * 他の待機中の指示や次の送信へは設定が残らない。失敗したら待ち行列へ戻して例外を投げる。
+   */
+  async sendInterrupting(
+    text: string,
+    config: CodexConfig,
+    attachments: Attachment[] = [],
+    skill?: CodexSkillSelection,
+  ): Promise<'sent' | 'queued'> {
+    const route = await this.sendOrQueue(text, config, attachments, skill);
+    if (route === 'sent') {
+      return route;
+    }
+    await this.sendQueued(this.state.queued.length - 1, config);
+    return 'sent';
+  }
+
   /** 待機中の指示を1件取り消す。 */
   cancelQueued(index: number): void {
     this.update(removeQueued(this.state, index));

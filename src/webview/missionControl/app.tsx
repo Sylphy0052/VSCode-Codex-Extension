@@ -345,6 +345,10 @@ function findApproval(
   );
 }
 
+/** 送信ごとの一意なID。同じIDの送信は拡張ホストが1通しか送らない（Issue #2400）。 */
+const newSendId = (): string =>
+  `send-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
 export function App(props: { bridge: Bridge }): JSX.Element {
   const { bridge } = props;
   const initial = useMemo(() => readPersisted(bridge.getState()), [bridge]);
@@ -852,12 +856,19 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     session: McSession,
     text: string,
     attachments: readonly McAttachment[],
+    mode: 'wait' | 'interrupt' = 'wait',
   ): Promise<ComposerSendFailure | undefined> => {
+    // 割り込みは本文だけの指示に限る。画像付きを黙って待機へ変えず、下書きを残して断る（Issue #2400）
+    if (mode === 'interrupt' && attachments.length > 0) {
+      return '画像を添えた指示は割り込みにできません。待機に切り替えて送ってください';
+    }
     // 画像があるときは別の種別で送る（古い版のウィンドウが画像を落として送らないように。Issue #2158）
     const result = await bridge.request(
       session,
       attachments.length === 0
-        ? { action: 'send', text }
+        ? mode === 'interrupt'
+          ? { action: 'send', text, mode, sendId: newSendId() }
+          : { action: 'send', text }
         : { action: 'sendWithAttachments', text, attachments: [...attachments] },
     );
     if (!result.ok) {
@@ -2325,7 +2336,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 now={now}
                 stallMs={snapshot.stallMs}
                 replyWaitMs={snapshot.replyWaitMs ?? DEFAULT_REPLY_WAIT_MS}
-                onSend={(text, attachments) => sendTo(selectedSession, text, attachments)}
+                onSend={(text, attachments, mode) =>
+                  sendTo(selectedSession, text, attachments, mode)
+                }
                 composerKeys={composerKeys}
                 pending={(snapshot.pending ?? []).filter(
                   (p) =>
@@ -3163,6 +3176,7 @@ function SessionDetail(props: {
   onSend: (
     text: string,
     attachments: readonly McAttachment[],
+    mode: 'wait' | 'interrupt',
   ) => Promise<ComposerSendFailure | undefined>;
   composerKeys: ComposerKeysRef;
   marked: boolean;

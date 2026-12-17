@@ -1382,7 +1382,7 @@ export type McControlAction =
   | { action: 'approvalDetail' }
   /** `before`を付けると、その件数目より前を取る（Issue #2157。古いやり取りを遡る）。 */
   | { action: 'recentTurns'; limit: number; before?: number | undefined }
-  | { action: 'send'; text: string }
+  | { action: 'send'; text: string; mode?: 'wait' | 'interrupt'; sendId?: string }
   | { action: 'approvalDecision'; approvalRequestId: string; decision: 'accept' | 'decline' }
   | { action: 'answerQuestion'; pendingRequestId: string; answers: Record<string, string[]> }
   | {

@@ -82,6 +82,8 @@ export function toRemoteControlInput(
       action.kind === 'sendWithAttachments'
         ? action.text
         : undefined,
+    ...(action.kind === 'send' && action.interrupt === true ? { interrupt: true } : {}),
+    ...(action.kind === 'send' && action.sendId !== undefined ? { sendId: action.sendId } : {}),
     attachments: action.kind === 'sendWithAttachments' ? action.attachments : undefined,
     query: action.kind === 'fileCandidates' ? action.query : undefined,
     index: action.kind === 'cancelQueued' ? action.index : undefined,
