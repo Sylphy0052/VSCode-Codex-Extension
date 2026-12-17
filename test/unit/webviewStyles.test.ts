@@ -156,6 +156,18 @@ describe('chatStyles', () => {
     expect(css).not.toMatch(/body\.skin-cyber \.item\.status-running \.head\s*\{[^}]*neon-1/);
   });
 
+  it('サイバー外装で失敗した項目の左のバーを紫にする（Issue #2583）', () => {
+    const css = stripComments(chatStyles());
+    expect(css).toMatch(
+      /body\.skin-cyber \.item\.status-failed\s*\{[^}]*--agent-item-accent: var\(--vscode-charts-purple\)/,
+    );
+    // 道具の水色のバーより後に置き、同じ詳細度で上書きできている
+    const toolAt = css.indexOf('body.skin-cyber .item.tool {');
+    const failedAt = css.indexOf('body.skin-cyber .item.status-failed {');
+    expect(toolAt).toBeGreaterThanOrEqual(0);
+    expect(failedAt).toBeGreaterThan(toolAt);
+  });
+
   it('見出しのアイコンとラベルの並びを決めている（issue #714）', () => {
     const css = stripComments(chatStyles());
     // アイコンで子が3つになるため、ラベルを伸ばさないと操作ボタンが右端へ寄らない

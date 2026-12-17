@@ -496,8 +496,27 @@ describe('chatScript', () => {
 
     it('見出しへ状態のクラスを付ける', () => {
       const update = source.slice(source.indexOf('function updateNode'));
-      expect(update).toContain('STATUS_CLASS[item.status]');
+      expect(update).toContain('statusClassOf(item.status)');
       expect(update).toContain('node.wrap.classList.toggle(name, name === statusClass)');
+    });
+
+    it('終了コードで失敗したコマンドとClaude Codeのエラーを失敗の色にする（Issue #2583）', () => {
+      // webviewへ出る文字列から表と関数を切り出して、そのまま実行する
+      const table = source.slice(source.indexOf('const STATUS_CLASS = {'));
+      const tableSrc = table.slice(0, table.indexOf('};') + 2);
+      const fn = source.slice(source.indexOf('function statusClassOf'));
+      const fnSrc = fn.slice(0, fn.indexOf('\n  }\n') + 4);
+      const statusClassOf = new Function(`${tableSrc}\n${fnSrc}\nreturn statusClassOf;`)() as (
+        status: string | undefined,
+      ) => string | undefined;
+      for (const failed of ['exit 1', 'exit 127', 'exit -1', 'エラー', 'failed']) {
+        expect(statusClassOf(failed), failed).toBe('status-failed');
+      }
+      // Codexの成功したコマンドは exit 0 になる。成功に色を付けない
+      for (const plain of ['exit 0', 'completed', undefined, '', 'exit', 'exit 1x']) {
+        expect(statusClassOf(plain), String(plain)).toBeUndefined();
+      }
+      expect(statusClassOf('running')).toBe('status-running');
     });
 
     it('状態のラベルと色の割り当てが食い違っていない', () => {

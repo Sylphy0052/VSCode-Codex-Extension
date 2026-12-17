@@ -1324,6 +1324,10 @@ ${completionEvidenceStyles()}
     --agent-item-accent: var(--vscode-charts-red);
   }
   body.skin-cyber .item.status-running .head { color: var(--vscode-charts-red); }
+  /* 失敗した項目は、異常=紫の役割に左のバーもそろえる。見出しだけ紫だと水色のバーで成功と並ぶ（Issue #2583） */
+  body.skin-cyber .item.status-failed {
+    --agent-item-accent: var(--vscode-charts-purple);
+  }
   /*
    * ホバーしたカードだけ枠を起こして薄く光らせる。常時ではなくホバー時にするのは、
    * 項目数に比例して増える描画を避けるため。左のバーは box-shadow ごと上書きされるので、
