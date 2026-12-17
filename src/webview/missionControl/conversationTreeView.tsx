@@ -23,15 +23,14 @@ interface TreeViewState {
 }
 
 /**
- * ツリーの開閉と、戻るときの状態。`open`でツリーを出し、`leave`で一覧へ移る（戻り先を覚える）。
- * 状態はダイアログを開いている間だけ持つ。
+ * ツリーの開閉と、戻るときの状態。`open`でツリーを出し、`leave`で一覧へ移る（戻り先と画面の
+ * 状態を覚える）。状態はダイアログを開いている間だけ持つ。
  */
 export function useLineageNav(): {
   root: string | undefined;
   back: string | undefined;
   saved: (root: string) => TreeViewState | undefined;
   open: (root: string) => void;
-  close: () => void;
   leave: (root: string, state: TreeViewState) => void;
   remember: (root: string, state: TreeViewState) => void;
 } {
@@ -46,7 +45,6 @@ export function useLineageNav(): {
       setRoot(r);
       setBack(undefined);
     },
-    close: () => setRoot(undefined),
     leave: (r, state) => {
       states.current.set(r, state);
       setRoot(undefined);
@@ -73,10 +71,13 @@ export function ConversationTreeView(props: {
   bridge: Bridge;
   root: string;
   items: readonly McHistoryItem[];
+  /** 履歴の一覧から省いた件数。Codexの分岐元は一覧の行から引くため、省いた行の関係は出ない。 */
+  omitted: number;
   saved: TreeViewState | undefined;
   onSelect: (ref: string, state: TreeViewState) => void;
   onRemember: (state: TreeViewState) => void;
-  onClose: () => void;
+  /** 一覧へ戻る。今の展開状態とスクロール位置を添える。 */
+  onClose: (state: TreeViewState) => void;
 }): JSX.Element {
   const { bridge, root, items } = props;
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
@@ -136,9 +137,19 @@ export function ConversationTreeView(props: {
   };
 
   return (
-    <div class="history-tree" aria-label="会話の系列">
+    <div
+      class="history-tree"
+      aria-label="会話の系列"
+      onKeyDown={(e) => {
+        // Escはダイアログを閉じずに一覧へ戻る
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        props.onClose(snapshot());
+      }}
+    >
       <div class="history-tree-bar">
-        <button type="button" class="btn" onClick={props.onClose}>
+        <button type="button" class="btn" onClick={() => props.onClose(snapshot())}>
           一覧へ戻る
         </button>
       </div>
@@ -151,13 +162,21 @@ export function ConversationTreeView(props: {
             : 'この会話の親子・分岐の記録はありません。記録に残った関係だけを表示します。'}
         </p>
       ) : null}
+      {tree !== undefined && tree.unresolved.length > 0 ? (
+        <p class="notice">
+          {`履歴の一覧に無い会話が${String(tree.unresolved.length)}件あります（削除済みか一覧の外）。題名の似た会話には結び付けません。`}
+        </p>
+      ) : null}
+      {tree !== undefined && props.omitted > 0 ? (
+        <p class="notice">
+          {`履歴の一覧から${String(props.omitted)}件を省いているため、Codexの分岐の一部が出ないことがあります。`}
+        </p>
+      ) : null}
       {tree === undefined ? null : (
-        <ol class="history-tree-nodes" ref={listRef} role="tree" aria-label="系列のツリー">
+        <ol class="history-tree-nodes" ref={listRef} aria-label="系列のツリー">
           {tree.nodes.map((node) => (
             <li
-              key={node.ref}
-              role="treeitem"
-              aria-expanded={node.hasChildren ? node.expanded : undefined}
+              key={`${node.parent ?? ''}>${node.ref}`}
               aria-current={node.current ? 'true' : undefined}
               class={node.item === undefined ? 'unresolved' : undefined}
               style={{ paddingLeft: `${String(node.depth * 16)}px` }}
@@ -167,6 +186,7 @@ export function ConversationTreeView(props: {
                   type="button"
                   class="btn tree-toggle"
                   aria-label={node.expanded ? '畳む' : '展開する'}
+                  aria-expanded={node.expanded}
                   onClick={() => toggle(node.ref)}
                 >
                   {node.expanded ? '▾' : '▸'}
@@ -188,6 +208,7 @@ export function ConversationTreeView(props: {
                   {label(node.ref, node.item)}
                 </button>
               )}
+              {node.elsewhere ? <span class="tree-kind">（別の場所に表示済み）</span> : null}
             </li>
           ))}
         </ol>

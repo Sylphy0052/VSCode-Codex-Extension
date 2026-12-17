@@ -494,9 +494,10 @@ export function HistoryDialog(props: {
     });
   };
 
+  const { root: treeRoot, back: backRoot } = lineage;
   const onKeyDown = (e: KeyboardEvent): void => {
     // ツリーを出している間、一覧は隠れている。ツリーのボタンは標準の操作に任せる
-    if (lineage.root !== undefined) return;
+    if (treeRoot !== undefined) return;
     const target = e.target;
     // 日付欄・選択欄の矢印は値を変える標準の操作に任せる
     const ownsArrows =
@@ -603,28 +604,32 @@ export function HistoryDialog(props: {
             onMore={searchMore}
           />
         ) : null}
-        {state.status === 'ok' && matched.length === 0 && !(bodyScope && bodySearch.running) ? (
+        {treeRoot === undefined &&
+        state.status === 'ok' &&
+        matched.length === 0 &&
+        !(bodyScope && bodySearch.running) ? (
           <p class="empty">一致する履歴はありません。</p>
         ) : null}
-        {lineage.root === undefined ? null : (
+        {treeRoot === undefined ? null : (
           <ConversationTreeView
-            key={lineage.root}
+            key={treeRoot}
             bridge={bridge}
-            root={lineage.root}
+            root={treeRoot}
             items={items}
-            saved={lineage.saved(lineage.root)}
+            omitted={state.status === 'ok' ? state.omitted : 0}
+            saved={lineage.saved(treeRoot)}
             onSelect={(ref, view) => {
-              lineage.leave(lineage.root as string, view);
+              lineage.leave(treeRoot, view);
               setError(undefined);
               setFocus({ ref, widened: false });
             }}
-            onRemember={(view) => lineage.remember(lineage.root as string, view)}
-            onClose={lineage.close}
+            onRemember={(view) => lineage.remember(treeRoot, view)}
+            onClose={(view) => lineage.leave(treeRoot, view)}
           />
         )}
-        {lineage.root === undefined && lineage.back !== undefined ? (
+        {treeRoot === undefined && backRoot !== undefined ? (
           <div class="history-tree-bar">
-            <button type="button" class="btn" onClick={() => lineage.open(lineage.back as string)}>
+            <button type="button" class="btn" onClick={() => lineage.open(backRoot)}>
               系列へ戻る
             </button>
           </div>
@@ -634,7 +639,7 @@ export function HistoryDialog(props: {
           ref={listRef}
           role="listbox"
           aria-label="履歴の一覧"
-          hidden={lineage.root !== undefined}
+          hidden={treeRoot !== undefined}
         >
           {shown.map((item, i) => (
             <div

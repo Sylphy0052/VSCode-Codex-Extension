@@ -1,7 +1,9 @@
 /**
  * 会話の系列のツリー（Issue #2399）。ホストが返した関係（記録に残ったものだけ）から、最上位の
- * 祖先を根にしたツリーの行を作る。訪問済みの会話へは戻らず、各会話は1回だけ出す。履歴の一覧に
- * 無い会話は「未解決」として出し、題名が同じ会話には結ばない（参照`<provider>:<会話ID>`だけで引く）。
+ * 祖先を根にしたツリーの行を作る。訪問済みの会話へは戻らず、各会話の子は1か所にだけ出す。親が
+ * 2つ以上ある会話は、2つ目以降の親の下に「別の場所に表示済み」の行として出し、関係を落とさない。
+ * 履歴の一覧に無い会話は「未解決」として出し、題名が同じ会話には結ばない（参照
+ * `<provider>:<会話ID>`だけで引く）。
  */
 import type { McHistoryItem, McLineageEdge } from './protocol';
 import { historyRef } from './sessionGroupRefs';
@@ -17,12 +19,16 @@ export interface ConversationTreeNode {
   expanded: boolean;
   /** たどり始めた会話か。 */
   current: boolean;
+  /** 親の参照。最上位の会話には無い。 */
+  parent?: string | undefined;
+  /** 別の親の下に表示済みの会話を、この親との関係として出した行。子は出さない。 */
+  elsewhere: boolean;
 }
 
 export interface ConversationTree {
   nodes: ConversationTreeNode[];
   edges: McLineageEdge[];
-  /** 履歴の一覧に無い会話の参照（関係に出てくる順）。 */
+  /** 履歴の一覧に無い会話の参照（関係に出てくる順。畳まれて行に出ていないものも含む）。 */
   unresolved: string[];
 }
 
@@ -35,7 +41,11 @@ function index(edges: readonly McLineageEdge[]): {
   for (const edge of edges) {
     if (edge.parent === edge.child) continue;
     parentsOf.set(edge.child, [...(parentsOf.get(edge.child) ?? []), edge]);
-    childrenOf.set(edge.parent, [...(childrenOf.get(edge.parent) ?? []), edge]);
+    // 同じ親子に引き継ぎと分岐の両方が残っていても、子の行は1つにする（先の関係を使う）
+    const siblings = childrenOf.get(edge.parent) ?? [];
+    if (!siblings.some((e) => e.child === edge.child)) {
+      childrenOf.set(edge.parent, [...siblings, edge]);
+    }
   }
   return { parentsOf, childrenOf };
 }
@@ -54,6 +64,39 @@ export function ancestorPath(rootRef: string, edges: readonly McLineageEdge[]): 
 }
 
 /**
+ * ツリーの根にする会話。`rootRef`の最上位の祖先を先頭に、親の無い会話を関係に出てくる順に並べる。
+ * それでも届かない会話（循環だけでつながる会話）は、関係に出てくる順に根へ足す。展開状態に
+ * かかわらず、全部の会話がどれかの根から届くようにする。
+ */
+function topsOf(
+  rootRef: string,
+  edges: readonly McLineageEdge[],
+  parentsOf: ReadonlyMap<string, McLineageEdge[]>,
+  childrenOf: ReadonlyMap<string, McLineageEdge[]>,
+): string[] {
+  const refs = [rootRef, ...edges.flatMap((e) => [e.parent, e.child])];
+  const tops: string[] = [];
+  const reached = new Set<string>();
+  const reach = (top: string): void => {
+    tops.push(top);
+    const stack = [top];
+    for (let ref = stack.pop(); ref !== undefined; ref = stack.pop()) {
+      if (reached.has(ref)) continue;
+      reached.add(ref);
+      for (const edge of childrenOf.get(ref) ?? []) stack.push(edge.child);
+    }
+  };
+  reach(ancestorPath(rootRef, edges)[0] as string);
+  for (const ref of refs) {
+    if (!reached.has(ref) && (parentsOf.get(ref) ?? []).length === 0) reach(ref);
+  }
+  for (const ref of refs) {
+    if (!reached.has(ref)) reach(ref);
+  }
+  return tops;
+}
+
+/**
  * ツリーの行を作る。`expanded`に入った会話だけ子を出す。最初に開くときは`ancestorPath`の会話を
  * 展開済みにして渡すと、たどり始めた会話まで見える。
  */
@@ -63,29 +106,47 @@ export function conversationTree(
   items: readonly McHistoryItem[],
   expanded: ReadonlySet<string>,
 ): ConversationTree {
-  const { childrenOf } = index(edges);
+  const { parentsOf, childrenOf } = index(edges);
   const byRef = new Map(items.map((item) => [historyRef(item), item]));
-  const top = ancestorPath(rootRef, edges)[0] as string;
+  const tops = topsOf(rootRef, edges, parentsOf, childrenOf);
   const nodes: ConversationTreeNode[] = [];
   const visited = new Set<string>();
-  const visit = (ref: string, depth: number, kind: McLineageEdge['kind'] | undefined): void => {
-    if (visited.has(ref)) return;
+  const visit = (ref: string, depth: number, via: McLineageEdge | undefined): void => {
+    if (visited.has(ref)) {
+      // 別の親の下に表示済み。この親との関係だけを1行で出す
+      nodes.push({
+        ref,
+        depth,
+        kind: via?.kind,
+        item: byRef.get(ref),
+        hasChildren: false,
+        expanded: false,
+        current: false,
+        parent: via?.parent,
+        elsewhere: true,
+      });
+      return;
+    }
     visited.add(ref);
-    const children = (childrenOf.get(ref) ?? []).filter((e) => !visited.has(e.child));
+    const children = childrenOf.get(ref) ?? [];
     const open = expanded.has(ref);
     nodes.push({
       ref,
       depth,
-      kind,
+      kind: via?.kind,
       item: byRef.get(ref),
       hasChildren: children.length > 0,
       expanded: open,
       current: ref === rootRef,
+      parent: via?.parent,
+      elsewhere: false,
     });
     if (!open) return;
-    for (const edge of children) visit(edge.child, depth + 1, edge.kind);
+    for (const edge of children) visit(edge.child, depth + 1, edge);
   };
-  visit(top, 0, undefined);
+  for (const top of tops) {
+    if (!visited.has(top)) visit(top, 0, undefined);
+  }
   const unresolved: string[] = [];
   for (const edge of edges) {
     for (const ref of [edge.parent, edge.child]) {

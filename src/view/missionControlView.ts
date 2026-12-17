@@ -308,6 +308,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private historyRefs = new Set<string>();
   /** 直前に渡した履歴の一覧。系列でCodexの分岐元を引くのに使う（Issue #2399）。 */
   private historyItems: readonly McHistoryItem[] = [];
+  /** たどっている最中の系列（Issue #2399）。同じ会話の要求が重なったら1回の読み取りを共有する。 */
+  private readonly lineageRuns = new Map<string, ReturnType<typeof collectLineage>>();
   /** 最後に送ったスナップショットのウィンドウid（自ウィンドウか他ウィンドウかの判定に使う）。 */
   private windowId: string | undefined;
   /** ライブtailの対象（詳細で選択中のセッション）。 */
@@ -1129,11 +1131,17 @@ export class MissionControlViewManager implements vscode.Disposable {
         return { ok: true, history, historyOmitted: port.historyOmitted?.() };
       }
       if (message.type === 'historyLineage') {
-        const ref: unknown = message.ref;
-        const lineage = await collectLineage(typeof ref === 'string' ? ref : '', {
-          relations: port.relations ?? (async () => ({ parents: [], children: [] })),
-          items: this.historyItems,
-        });
+        const raw: unknown = message.ref;
+        const ref = typeof raw === 'string' ? raw : '';
+        let run = this.lineageRuns.get(ref);
+        if (run === undefined) {
+          run = collectLineage(ref, {
+            relations: port.relations ?? (async () => ({ parents: [], children: [] })),
+            items: this.historyItems,
+          }).finally(() => this.lineageRuns.delete(ref));
+          this.lineageRuns.set(ref, run);
+        }
+        const lineage = await run;
         return lineage === undefined
           ? { ok: false, error: '会話を指定できませんでした' }
           : { ok: true, lineage };

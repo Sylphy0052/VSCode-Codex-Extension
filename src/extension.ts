@@ -2947,11 +2947,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       ...detail,
     });
   });
+  // 分岐の親子も残す（Issue #2399）。書けなければ記録へ残し、分岐そのものは止めない
   setForkLinkSink((provider, parentThreadId, childThreadId) => {
     void recordForkLinks(context.globalStorageUri.fsPath, {
       provider,
       parent: parentThreadId,
       child: childThreadId,
+    }).then((written) => {
+      if (!written) log.warn(`[sessionLinks] ${provider}の分岐の記録を書けませんでした`);
     });
   });
   const workHistoryTimer = setInterval(() => {

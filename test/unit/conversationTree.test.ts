@@ -57,15 +57,45 @@ const edge = (parent: string, child: string, kind: McLineageEdge['kind'] = 'fork
 });
 
 describe('conversationTree（Issue #2399）', () => {
-  it('循環していても各会話を1回だけ出し、祖先の道で止まる', () => {
+  it('循環していても各会話の子は1か所にだけ出し、祖先の道で止まる', () => {
     const edges = [edge('codex:a', 'codex:b'), edge('codex:b', 'codex:a')];
     expect(ancestorPath('codex:a', edges)).toEqual(['codex:b', 'codex:a']);
     const tree = conversationTree('codex:a', edges, [], new Set(['codex:a', 'codex:b']));
-    expect(tree.nodes.map((n) => [n.ref, n.depth, n.current])).toEqual([
-      ['codex:b', 0, false],
-      ['codex:a', 1, true],
+    // 循環を閉じる関係（a→b）は、表示済みのbを指す行として1回だけ出す
+    expect(tree.nodes.map((n) => [n.ref, n.depth, n.current, n.elsewhere])).toEqual([
+      ['codex:b', 0, false, false],
+      ['codex:a', 1, true, false],
+      ['codex:b', 2, false, true],
     ]);
-    expect(tree.nodes[1]?.hasChildren).toBe(false);
+    expect(tree.nodes[2]?.hasChildren).toBe(false);
+  });
+
+  it('親が2つある会話は、2つ目の親の下に表示済みの行として出し、その親の祖先も出す', () => {
+    // dは分岐でbから、引き継ぎでcから作られた。cの親はe（dの最初の親の系列には無い）
+    const edges = [
+      edge('codex:a', 'codex:b'),
+      edge('codex:b', 'codex:d'),
+      edge('codex:e', 'codex:c'),
+      edge('codex:c', 'codex:d', 'handoff'),
+    ];
+    const all = new Set(['codex:a', 'codex:b', 'codex:c', 'codex:d', 'codex:e']);
+    const tree = conversationTree('codex:d', edges, [], all);
+    expect(tree.nodes.map((n) => [n.ref, n.depth, n.kind, n.elsewhere])).toEqual([
+      ['codex:a', 0, undefined, false],
+      ['codex:b', 1, 'fork', false],
+      ['codex:d', 2, 'fork', false],
+      ['codex:e', 0, undefined, false],
+      ['codex:c', 1, 'fork', false],
+      ['codex:d', 2, 'handoff', true],
+    ]);
+    // 最初の根だけを展開していても、別の根は畳んだ行として出る
+    const first = conversationTree('codex:d', edges, [], new Set(ancestorPath('codex:d', edges)));
+    expect(first.nodes.map((n) => [n.ref, n.expanded])).toEqual([
+      ['codex:a', true],
+      ['codex:b', true],
+      ['codex:d', true],
+      ['codex:e', false],
+    ]);
   });
 
   it('一覧に無い親は未解決として出し、同じ題名の会話には結ばない', () => {
@@ -113,7 +143,14 @@ describe('HistoryDialogの系列のツリー（Issue #2399）', () => {
       ? { parents: [{ kind: 'handoff', peer: id(8), provider: 'claude' }], children: [] }
       : { parents: [], children: [] };
 
-  function boot() {
+  function boot(
+    options: {
+      history?: McHistoryItem[];
+      omitted?: number;
+      lineage?: (ref: string) => Promise<unknown>;
+    } = {},
+  ) {
+    const history = options.history ?? HISTORY;
     const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
       runScripts: 'outside-only',
       pretendToBeVisual: true,
@@ -122,15 +159,17 @@ describe('HistoryDialogの系列のツリー（Issue #2399）', () => {
     const window = dom.window as unknown as Win & Window & typeof globalThis;
     const doc = dom.window.document;
     window.__mount({
-      history: async () => ({ ok: true, history: HISTORY, historyOmitted: 0 }),
+      history: async () => ({ ok: true, history, historyOmitted: options.omitted ?? 0 }),
       historySearch: async () => ({ ok: true, hits: [] }),
       groups: async () => ({ ok: true, groups: [] }),
-      historyLineage: async (ref: string) => {
-        const lineage = await collectLineage(ref, { relations, items: HISTORY });
-        return lineage === undefined
-          ? { ok: false, error: '指定できません' }
-          : { ok: true, lineage };
-      },
+      historyLineage:
+        options.lineage ??
+        (async (ref: string) => {
+          const lineage = await collectLineage(ref, { relations, items: history });
+          return lineage === undefined
+            ? { ok: false, error: '指定できません' }
+            : { ok: true, lineage };
+        }),
     });
     const button = (label: string): HTMLButtonElement => {
       const found = [...doc.querySelectorAll('button')].find(
@@ -151,7 +190,14 @@ describe('HistoryDialogの系列のツリー（Issue #2399）', () => {
       );
     const selected = (): string | undefined =>
       doc.querySelector('.history-list .row.selected .row-title')?.textContent ?? undefined;
-    return { doc, button, type, nodes, selected };
+    const notices = (): string[] =>
+      [...doc.querySelectorAll('.history-tree .notice, .history-tree .error, .help .error')].map(
+        (p) => p.textContent ?? '',
+      );
+    const key = (target: Element, key: string): void => {
+      target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+    };
+    return { doc, button, type, nodes, selected, notices, key };
   }
 
   const settle = async (): Promise<void> => {
@@ -197,5 +243,73 @@ describe('HistoryDialogの系列のツリー（Issue #2399）', () => {
     expect(parent).toContain('未解決');
     expect(child).toBe('*引き継ぎClaude Code · 引き継がれた会話');
     expect(ui.doc.querySelector('.history-tree-nodes li.unresolved button.tree-title')).toBeNull();
+  });
+
+  it('取り寄せに失敗したら理由を出し、打ち切りと省いた行があることも知らせる', async () => {
+    const failed = boot({
+      lineage: async () => ({ ok: false, error: '会話を指定できませんでした' }),
+    });
+    await settle();
+    failed.button('「最初の会話」の系列をたどる').click();
+    await settle();
+    expect(failed.notices()).toEqual(['会話を指定できませんでした']);
+
+    const thrown = boot({ lineage: async () => Promise.reject(new Error('切断')) });
+    await settle();
+    thrown.button('「最初の会話」の系列をたどる').click();
+    await settle();
+    expect(thrown.notices()).toEqual(['系列を読み込めませんでした']);
+
+    const partial = boot({
+      omitted: 3,
+      lineage: async () => ({
+        ok: true,
+        lineage: {
+          edges: [{ parent: `codex:${id(1)}`, child: `codex:${id(2)}`, kind: 'fork' }],
+          truncated: true,
+        },
+      }),
+    });
+    await settle();
+    partial.button('「最初の会話」の系列をたどる').click();
+    await settle();
+    expect(partial.notices()).toEqual([
+      '履歴の一覧から3件を省いているため、Codexの分岐の一部が出ないことがあります。',
+      '関係が多いため、途中までたどって打ち切りました。',
+    ]);
+  });
+
+  it('Escはダイアログを閉じずに一覧へ戻り、スクロール位置を覚えている', async () => {
+    const ui = boot();
+    await settle();
+    ui.button('「分岐の分岐」の系列をたどる').click();
+    await settle();
+    const list = ui.doc.querySelector('.history-tree-nodes');
+    if (list === null) throw new Error('ツリーが無い');
+    list.scrollTop = 40;
+    ui.key(ui.button('Codex · 最初の会話'), 'Escape');
+    await settle();
+    expect(ui.doc.querySelector('.history-tree')).toBeNull();
+    expect(ui.doc.querySelector('[role="dialog"][aria-label="履歴"]')).not.toBeNull();
+    ui.button('系列へ戻る').click();
+    await settle();
+    expect(ui.doc.querySelector('.history-tree-nodes')?.scrollTop).toBe(40);
+  });
+
+  it('絞り込みを外しても一覧の表示範囲に出せない会話は、理由を出して諦める', async () => {
+    // 最初の会話のIDを含む新しい会話が表示の上限を超えて並び、外しても最初の会話は範囲の外
+    const crowd = Array.from({ length: 201 }, (_, i) => ({
+      ...item('codex', `${id(1)}-${String(i)}`, `同じIDを含む会話${String(i)}`),
+      updatedAt: 2,
+    }));
+    const ui = boot({ history: [...HISTORY, ...crowd] });
+    await settle();
+    ui.type('分岐した会話');
+    await settle();
+    ui.button('「分岐した会話」の系列をたどる').click();
+    await settle();
+    ui.button('Codex · 最初の会話').click();
+    await settle();
+    expect(ui.notices()).toContain('選んだ会話を一覧に出せませんでした');
   });
 });

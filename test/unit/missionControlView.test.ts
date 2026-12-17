@@ -295,6 +295,14 @@ describe('MissionControlViewManager（Issue #2136）', () => {
       lineage: { edges: [{ parent: 'codex:g', child: 'codex:f', kind: 'fork' }] },
     });
     expect(reply(4)).toMatchObject({ ok: false });
+    // 同じ会話の要求が重なったら、つながり記録の読み取りを共有する
+    relations.mockClear();
+    panel.webview.simulateMessage({ type: 'historyLineage', seq: 5, ref: 'claude:a' });
+    panel.webview.simulateMessage({ type: 'historyLineage', seq: 6, ref: 'claude:a' });
+    await vi.waitFor(() => expect(reply(6)).toBeDefined());
+    await vi.waitFor(() => expect(reply(5)).toBeDefined());
+    expect(reply(6)).toMatchObject({ ok: true, lineage: reply(5)?.['lineage'] });
+    expect(relations.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
     expect(control).not.toHaveBeenCalled();
     expect(lifecycle).not.toHaveBeenCalled();
     view.dispose();

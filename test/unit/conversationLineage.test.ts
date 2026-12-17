@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { collectLineage } from '../../src/view/conversationLineage';
+import { collectLineage, MAX_LINKS_PER_NODE } from '../../src/view/conversationLineage';
 import type { RelationLink } from '../../src/view/sessionLinks';
 import type { McHistoryItem } from '../../src/webview/missionControl/protocol';
 
@@ -78,6 +78,34 @@ describe('collectLineage（Issue #2399）', () => {
     const result = await collectLineage('claude:r', { relations: rel, items: [] }, 2);
     expect(result?.truncated).toBe(true);
     expect(rel).toHaveBeenCalledTimes(2);
+    // 訪問しなかった相手（b・c）への関係も、葉として返す
+    expect(result?.edges.map((e) => e.child)).toEqual(['claude:a', 'claude:b', 'claude:c']);
+  });
+
+  it('関係の数・1つの会話の親子の数・読めなかった古い記録でも打ち切りを返す', async () => {
+    const many = Array.from({ length: 3 }, (_, i) => h(`c${String(i)}`));
+    const byEdges = await collectLineage(
+      'claude:r',
+      { relations: relations({ r: { children: many } }), items: [] },
+      200,
+      2,
+    );
+    expect(byEdges?.edges).toHaveLength(2);
+    expect(byEdges?.truncated).toBe(true);
+
+    const wide = Array.from({ length: MAX_LINKS_PER_NODE + 1 }, (_, i) => h(`w${String(i)}`));
+    const byLinks = await collectLineage('claude:r', {
+      relations: relations({ r: { children: wide } }),
+      items: [],
+    });
+    expect(byLinks?.edges).toHaveLength(MAX_LINKS_PER_NODE);
+    expect(byLinks?.truncated).toBe(true);
+
+    const partial = await collectLineage('claude:r', {
+      relations: async () => ({ parents: [], children: [], partial: true }),
+      items: [],
+    });
+    expect(partial).toEqual({ edges: [], truncated: true });
   });
 
   it('参照の形でなければ断り、Antigravityはつながり記録を読まない', async () => {

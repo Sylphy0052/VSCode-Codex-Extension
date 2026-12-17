@@ -12,10 +12,16 @@ import { isValidSessionId, type RelationLink } from './sessionLinks';
 
 /** 1回にたどる会話の上限。超えたら打ち切って`truncated`を返す。 */
 export const MAX_LINEAGE_NODES = 200;
+/** 返す関係の上限。1つの記録に大量の分岐が並んでも返事を膨らませない。 */
+export const MAX_LINEAGE_EDGES = 1000;
+/** 1つの会話から読む親・子それぞれの上限。 */
+export const MAX_LINKS_PER_NODE = 100;
 
 export interface LineageSources {
-  /** つながり記録の親と子。claude・codexの会話だけ呼ばれる。 */
-  relations: (sessionId: string) => Promise<{ parents: RelationLink[]; children: RelationLink[] }>;
+  /** つながり記録の親と子。claude・codexの会話だけ呼ばれる。`partial`は古い記録を読めなかったとき。 */
+  relations: (
+    sessionId: string,
+  ) => Promise<{ parents: RelationLink[]; children: RelationLink[]; partial?: boolean }>;
   /** 直前に渡した履歴の一覧（Codexの分岐元を持つ）。 */
   items: readonly McHistoryItem[];
 }
@@ -46,11 +52,16 @@ function forkIndex(items: readonly McHistoryItem[]): {
 /**
  * `rootRef`から親・子の両方向へたどり、見つけた関係を返す。訪問済みの会話へは戻らない（循環で
  * 止まる）。同じ親子の同じ種類の関係は1件にする。`rootRef`が参照の形でなければ`undefined`。
+ *
+ * 会話が`max`件に達したら新しい会話へは進まないが、訪問済みの会話から出る関係は返す（相手は
+ * ツリーの葉として出る）。関係が`maxEdges`件に達したとき、1つの会話の親・子が
+ * `MAX_LINKS_PER_NODE`件を超えたとき、古い記録を読めなかったときも`truncated`を立てる。
  */
 export async function collectLineage(
   rootRef: string,
   sources: LineageSources,
   max = MAX_LINEAGE_NODES,
+  maxEdges = MAX_LINEAGE_EDGES,
 ): Promise<{ edges: McLineageEdge[]; truncated: boolean } | undefined> {
   if (!isGroupRef(rootRef)) return undefined;
   const forks = forkIndex(sources.items);
@@ -58,29 +69,54 @@ export async function collectLineage(
   const visited = new Set([rootRef]);
   const queue = [rootRef];
   let truncated = false;
-  const add = (parent: string, child: string, kind: McLineageEdge['kind']): string[] => {
-    if (parent === child) return [];
-    edges.set(`${kind}\n${parent}\n${child}`, { parent, child, kind });
-    return [parent, child];
+  /**
+   * 関係を登録し、`peer`をたどり先に積む。自分自身への関係は捨てる。関係が上限に達したら
+   * 新しい関係は足さず、打ち切ったことにする。
+   */
+  const link = (
+    parent: string,
+    child: string,
+    kind: McLineageEdge['kind'],
+    peer: string,
+    next: string[],
+  ): void => {
+    if (parent === child) return;
+    const key = `${kind}\n${parent}\n${child}`;
+    if (!edges.has(key)) {
+      if (edges.size >= maxEdges) {
+        truncated = true;
+        return;
+      }
+      edges.set(key, { parent, child, kind });
+    }
+    next.push(peer);
   };
-  while (queue.length > 0) {
-    const ref = queue.shift() as string;
+  /** 1つの会話から読む関係を上限で切る。 */
+  const capped = (links: RelationLink[]): RelationLink[] => {
+    if (links.length <= MAX_LINKS_PER_NODE) return links;
+    truncated = true;
+    return links.slice(0, MAX_LINKS_PER_NODE);
+  };
+  for (let ref = queue.shift(); ref !== undefined; ref = queue.shift()) {
     const { provider, id } = splitRef(ref);
     const next: string[] = [];
     if ((provider === 'claude' || provider === 'codex') && isValidSessionId(id)) {
       const links = await sources.relations(id);
-      for (const link of links.parents) {
-        if (link.provider !== provider || !isValidSessionId(link.peer)) continue;
-        next.push(...add(`${provider}:${link.peer}`, ref, link.kind));
+      if (links.partial === true) truncated = true;
+      for (const { provider: by, peer, kind } of capped(links.parents)) {
+        if (by !== provider || !isValidSessionId(peer)) continue;
+        const parent = `${provider}:${peer}`;
+        link(parent, ref, kind, parent, next);
       }
-      for (const link of links.children) {
-        if (link.provider !== provider || !isValidSessionId(link.peer)) continue;
-        next.push(...add(ref, `${provider}:${link.peer}`, link.kind));
+      for (const { provider: by, peer, kind } of capped(links.children)) {
+        if (by !== provider || !isValidSessionId(peer)) continue;
+        const child = `${provider}:${peer}`;
+        link(ref, child, kind, child, next);
       }
     }
     const forkParent = forks.parentOf.get(ref);
-    if (forkParent !== undefined) next.push(...add(forkParent, ref, 'fork'));
-    for (const child of forks.childrenOf.get(ref) ?? []) next.push(...add(ref, child, 'fork'));
+    if (forkParent !== undefined) link(forkParent, ref, 'fork', forkParent, next);
+    for (const child of forks.childrenOf.get(ref) ?? []) link(ref, child, 'fork', child, next);
     for (const peer of next) {
       if (visited.has(peer)) continue;
       if (visited.size >= max) {

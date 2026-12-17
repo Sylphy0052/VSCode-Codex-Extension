@@ -1,4 +1,4 @@
-import { appendFile, mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { dayFileName, readWorkHistory } from './workHistory';
@@ -513,27 +513,31 @@ export async function backfillHandoffLinksFromWorkHistory(
   return written;
 }
 
-/** 分岐の親子を、分岐元の`forkOut`と分岐先の`forkIn`として書く（Issue #2399）。 */
+/**
+ * 分岐の親子を、分岐元の`forkOut`と分岐先の`forkIn`として書く（Issue #2399）。両方書けたら
+ * `true`。片方だけ書けると、書けなかった側からは相手をたどれない（呼び出し側で記録に残す）。
+ */
 export async function recordForkLinks(
   baseDir: string,
   input: { provider: SessionLinkProvider; parent: string; child: string; at?: number },
-): Promise<void> {
+): Promise<boolean> {
   if (input.parent === input.child) {
-    return;
+    return false;
   }
   const at = input.at ?? Date.now();
-  await appendSessionLink(baseDir, input.parent, {
+  const out = await appendSessionLink(baseDir, input.parent, {
     kind: 'forkOut',
     at,
     peer: input.child,
     provider: input.provider,
   });
-  await appendSessionLink(baseDir, input.child, {
+  const into = await appendSessionLink(baseDir, input.child, {
     kind: 'forkIn',
     at,
     peer: input.parent,
     provider: input.provider,
   });
+  return out && into;
 }
 
 /** 1つの会話の親か子（Issue #2399）。`peer`は相手の会話ID、`provider`は記録に書かれたCLI。 */
@@ -543,31 +547,48 @@ export interface RelationLink {
   provider: SessionLinkProvider;
 }
 
+/** 記録1行を、親か子の関係にする。関係でない記録（メッセージ）は`undefined`。 */
+function relationOf(r: StoredLink): { side: 'parent' | 'child'; link: RelationLink } | undefined {
+  switch (r.kind) {
+    case 'handoffOut':
+      return { side: 'child', link: { kind: 'handoff', peer: r.child, provider: r.provider } };
+    case 'handoffIn':
+      return { side: 'parent', link: { kind: 'handoff', peer: r.parent, provider: r.provider } };
+    case 'forkOut':
+      return { side: 'child', link: { kind: 'fork', peer: r.peer, provider: r.provider } };
+    case 'forkIn':
+      return { side: 'parent', link: { kind: 'fork', peer: r.peer, provider: r.provider } };
+    default:
+      return undefined;
+  }
+}
+
 /**
  * 1つの会話の親と子を、記録どおりに全部返す（Issue #2399）。`readSessionLinks`と違い、
  * 作り直しで放棄した引き継ぎ先も残す（その会話から作られたことは変わらないため）。重複は1件にする。
+ * 記録が読む上限（`READ_TAIL_MAX`）を超えて古い行を読めなかったときは`partial`を立てる。
  */
 export async function readRelationLinks(
   baseDir: string,
   sessionId: string,
-): Promise<{ parents: RelationLink[]; children: RelationLink[] }> {
+): Promise<{ parents: RelationLink[]; children: RelationLink[]; partial: boolean }> {
   const parents = new Map<string, RelationLink>();
   const children = new Map<string, RelationLink>();
-  for (const r of await readRawSessionLinks(baseDir, sessionId)) {
-    let link: RelationLink | undefined;
-    let into = children;
-    if (r.kind === 'handoffOut') {
-      link = { kind: 'handoff', peer: r.child, provider: r.provider };
-    } else if (r.kind === 'handoffIn') {
-      link = { kind: 'handoff', peer: r.parent, provider: r.provider };
-      into = parents;
-    } else if (r.kind === 'forkOut' || r.kind === 'forkIn') {
-      link = { kind: 'fork', peer: r.peer, provider: r.provider };
-      into = r.kind === 'forkIn' ? parents : children;
-    }
-    if (link !== undefined && link.peer !== sessionId) {
-      into.set(`${link.kind}:${link.provider}:${link.peer}`, link);
-    }
+  for (const record of await readRawSessionLinks(baseDir, sessionId)) {
+    const relation = relationOf(record);
+    if (relation === undefined || relation.link.peer === sessionId) continue;
+    const { link } = relation;
+    (relation.side === 'parent' ? parents : children).set(
+      `${link.kind}:${link.provider}:${link.peer}`,
+      link,
+    );
   }
-  return { parents: [...parents.values()], children: [...children.values()] };
+  const path = sessionLinksPath(baseDir, sessionId);
+  const partial =
+    path !== undefined &&
+    (await stat(path).then(
+      (st) => st.size,
+      () => 0,
+    )) > READ_TAIL_MAX;
+  return { parents: [...parents.values()], children: [...children.values()], partial };
 }
