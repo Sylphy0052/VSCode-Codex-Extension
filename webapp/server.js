@@ -144,12 +144,14 @@ export function makeServer(
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     const write = (line) => {
       if (res.destroyed) return false;
-      // 画面が読めずに溜まり続けたら切る。切れた画面は読み直して最初からそろえる
+      const flushed = res.write(line + '\n');
+      // 画面が読めずに溜まり続けたら切る。切れた画面は読み直して最初からそろえる。
+      // 書いた後で測り、上限を跨ぐ大きな1件も溜めたままにしない
       if (res.writableLength > MC_STREAM_BUFFER_LIMIT) {
         res.destroy();
         return false;
       }
-      return res.write(line + '\n');
+      return flushed;
     };
     // 画面を開けなかった接続は登録しない。登録した後で失敗すると、viewの無い接続へ送信が届いて落ちる
     let view;

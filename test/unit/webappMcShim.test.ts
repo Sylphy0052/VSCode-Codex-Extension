@@ -349,6 +349,33 @@ describe('mc-shim 送り終わらなかった操作の送り直し（Issue #2565
     expect(env.storage.has(PENDING)).toBe(false);
   });
 
+  it('送り直しが通信の例外で失敗したら、回数を数えて控えに残す。画面の状態を前提にする操作は件数だけ控える', async () => {
+    const storage = new Map(saved);
+    const op = '33333333-3333-3333-3333-333333333333';
+    storage.set(PENDING, JSON.stringify([{ op, at: Date.now(), message: send }]));
+    const env = load(
+      route(() => {
+        throw new Error('network');
+      }),
+      storage,
+    );
+    await flushAll(0);
+    api(env)?.postMessage({ type: 'ready' });
+    api(env)?.postMessage({ type: 'control', action: 'clear', seq: 2 });
+    await flushAll(1500);
+    expect(env.reload).toHaveBeenCalled();
+    const kept = JSON.parse(env.storage.get(PENDING) ?? '[]') as Array<{
+      op: string;
+      tries?: number;
+      message?: unknown;
+    }>;
+    expect(kept.find((entry) => entry.op === op)?.tries).toBe(1);
+    // clearは送り直さないので本文を控えない（件数の通知にだけ使う）
+    const clear = kept.filter((entry) => entry.op !== op);
+    expect(clear).toHaveLength(1);
+    expect(clear[0]?.message).toBeUndefined();
+  });
+
   it('readyの前にまた読み直しても、送り直しは次の画面で1回だけ', async () => {
     const storage = new Map(saved);
     storage.set(PENDING, keptEntry(send));
