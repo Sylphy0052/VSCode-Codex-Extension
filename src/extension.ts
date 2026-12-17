@@ -3468,6 +3468,28 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // GitLab側の`gitlab-*` skillを呼べるかを、依頼先のCLIと作業場所で調べる（Issue #1814）
     (provider, cwd) =>
       provider === 'claude' ? claudeSkills.read(cwd) : appServer.listSkills([cwd]),
+    // PRの差分と指摘を、カードの作業場所で開いた新しい会話の入力欄へ入れる（Issue #2408）。
+    // Mission ControlのTodoからの起動（`openSessionWithDraft`）と同じく、空の指示で開いてから
+    // 入力欄へ入れるだけで、送信はしない
+    {
+      pickProvider: pickProviderForNewChat,
+      open: async (provider, cwd, draft) => {
+        if (provider === 'antigravity') {
+          try {
+            antigravity.open(cwd, undefined, draft);
+            return true;
+          } catch (error) {
+            log.warn(`[forge-hub] Antigravityの会話を開けませんでした: ${String(error)}`);
+            return false;
+          }
+        }
+        const opened = await openMissionControlChat(provider, cwd, '', undefined);
+        return (
+          opened !== undefined &&
+          (provider === 'codex' ? chat : claudeChat).insertComposerDraft(opened, draft)
+        );
+      },
+    },
   );
   chatUsageListener.notify = () => {
     refreshMissionControls();

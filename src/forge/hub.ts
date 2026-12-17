@@ -27,6 +27,12 @@ import {
 import { DEFAULT_COMMIT_TYPE, type CommitType } from '../orchestrator/workflow';
 import { randomUUID } from 'node:crypto';
 import type { MementoLike } from '../util/memento';
+import {
+  fetchReviewDraftSnapshot,
+  fetchReviewHead,
+  type ReviewHeadResult,
+  type ReviewSnapshotResult,
+} from './reviewDraftFetch';
 
 export const FORGE_WORK_ITEMS_KEY = 'agent.forge.workItems.v1';
 export const FORGE_PLANNED_ISSUES_KEY = 'agent.forge.plannedIssues.v1';
@@ -628,6 +634,30 @@ export class ForgeHubService {
       };
     });
     return applied === 'applied' ? { ok: true } : discardedResult(applied);
+  }
+
+  /**
+   * 下書き用に、カードに記録したPR番号で差分・行の指摘・先端の版を取得する（Issue #2408）。
+   * ブランチ名から引き直さない。同名ブランチの別PRを拾わないため。
+   */
+  async fetchReviewDraftSnapshot(key: string): Promise<ReviewSnapshotResult> {
+    const item = this.resolveWorkItem(key);
+    if (item?.pullRequestNumber === undefined) {
+      return { ok: false, message: 'PR/MR番号がないため、差分と指摘を取得できません。' };
+    }
+    return fetchReviewDraftSnapshot(this.deps.cli, item.host, item.cwd, item.pullRequestNumber);
+  }
+
+  /** 下書きを入れる直前に、同じPRの先端を取り直す（Issue #2408）。 */
+  async fetchReviewHead(key: string): Promise<ReviewHeadResult> {
+    const item = this.resolveWorkItem(key);
+    if (item?.pullRequestNumber === undefined) {
+      return { ok: false, message: 'PR/MR番号がないため、先端の版を確かめられません。' };
+    }
+    const head = await fetchReviewHead(this.deps.cli, item.host, item.cwd, item.pullRequestNumber);
+    return head.ok
+      ? { ok: true, repoId: head.repoId, prNumber: head.prNumber, headSha: head.headSha }
+      : head;
   }
 
   async refreshReview(key: string): Promise<ForgeRefreshResult> {
