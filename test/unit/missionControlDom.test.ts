@@ -1983,6 +1983,41 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         expect(posted.filter((m) => m.action === 'send').length).toBe(sends);
       });
 
+      it('2回続けて入れると、1回目の引用の後ろへ2回目を足す', async () => {
+        const { select, input, quoteButton, button } = await open();
+        select(0, 'error A: first (a.ts:1)'.length);
+        quoteButton().click();
+        await tick();
+        button('指示欄に入れる').click();
+        await tick();
+        const start = OUT.indexOf('error B');
+        select(start, OUT.length);
+        quoteButton().click();
+        await tick();
+        button('指示欄に入れる').click();
+        await tick();
+        const first = input.value.indexOf('error A: first');
+        const second = input.value.indexOf('error B: second');
+        expect(first).toBeGreaterThanOrEqual(0);
+        expect(second).toBeGreaterThan(first);
+      });
+
+      it('送信中は指示欄へ入れず、理由を出す', async () => {
+        const { doc, select, input, type, quoteButton, button, posted } = await open();
+        type('続けて');
+        await tick();
+        (doc.querySelector('form.composer') as HTMLFormElement).requestSubmit();
+        await tick();
+        expect(posted.filter((m) => m.action === 'send')).toHaveLength(1);
+        select(0, 7);
+        quoteButton().click();
+        await tick();
+        button('指示欄に入れる').click();
+        await tick();
+        expect(doc.querySelector('.quote-preview')?.textContent).toContain('送信中です');
+        expect(input.value).toBe('続けて');
+      });
+
       it('取消では指示欄を変えず、選択が無ければ理由を出す', async () => {
         const { doc, select, input, type, quoteButton, button } = await open();
         quoteButton().click();

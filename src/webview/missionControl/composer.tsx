@@ -505,8 +505,10 @@ export function Composer(props: {
       // プレビューを開いた後に打った文章も残すよう、押した時点の本文とカーソル位置へ入れる
       const current = textRef.current;
       const input = inputRef.current;
-      // 指示欄で範囲を選んでいても置き換えず、その後ろへ足す（入力済みの文章を消さない）
-      const start = Math.min(input?.selectionEnd ?? current.length, current.length);
+      // 指示欄で範囲を選んでいても置き換えず、その後ろへ足す（入力済みの文章を消さない）。
+      // 前の挿入がまだ描画されていなければ、DOMのカーソルは古いので、予約済みの位置を使う
+      const caretBefore = pendingRange.current?.end ?? input?.selectionEnd ?? current.length;
+      const start = Math.min(caretBefore, current.length);
       const lead = start === 0 || current[start - 1] === '\n' ? '' : '\n';
       const next = `${current.slice(0, start)}${lead}${draft}${current.slice(start)}`;
       // 次の描画より前にもう一度入れても、1回目を落とさない

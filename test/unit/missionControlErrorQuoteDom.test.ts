@@ -5,7 +5,7 @@ import { selectionRangeIn } from '../../src/webview/missionControl/errorQuote';
 /** 画面の選択を出力の文字位置へ直す（Issue #2401）。 */
 
 function setup() {
-  // 検索の強調で`mark`に分かれた出力と、切り詰めの印。pre の外にも文字を置く
+  // 検索の強調で`mark`に分かれた出力と、切り詰めの印。preの外にも文字を置く
   const dom = new JSDOM(
     '<p id="outside">outside</p><pre id="out">error <mark>A</mark>: first\nerror B<span>…（続き）</span></pre>',
   );

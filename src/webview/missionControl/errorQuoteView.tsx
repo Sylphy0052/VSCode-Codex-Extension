@@ -78,7 +78,7 @@ export function QuotePreview(props: {
           ? `機密値らしい値を${String(quote.redacted)}件伏せました。`
           : '既知の形の機密値は見つかりませんでした。'}
         {quote.omitted > 0 ? ` 長いため中ほどの${String(quote.omitted)}文字を省きました。` : ''}
-        {quote.widened ? ' 語の切れ目まで選択を広げました。' : ''}
+        {quote.widened ? ' 行頭・語の切れ目・秘密鍵の範囲まで選択を広げました。' : ''}
         {quote.cutAtEnd ? ' 出力は途中で切り詰められています。' : ''}
         指示欄のカーソル位置へ入れます。送信はしないので、送る前に指示欄で内容を確かめてください。
       </p>
