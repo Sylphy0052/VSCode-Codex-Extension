@@ -48,6 +48,7 @@ import {
   HistoryDialog,
   LaunchSettingsFields,
   PresetPreview,
+  winnerLabel,
   LifecycleButtons,
   MarkBar,
   normalizeLaunchSettings,
@@ -3371,6 +3372,28 @@ function LaunchDialog(props: {
   }, [bridge, previewRequest]);
   const response = answer && answer.request === previewRequest ? answer.result : undefined;
   const preview = response?.ok ? response.preview : undefined;
+  // 前回の確認から採用元だけが変わった行（Issue #2405）。確認中はPresetPreviewが外れるので
+  // ここで持つ。CLI・プリセット・起動先が違う確認どうしは比べない
+  const lastWinners = useRef<
+    { scope: string; winners: Map<string, string | undefined> } | undefined
+  >(undefined);
+  const [movedSources, setMovedSources] = useState<Map<string, string | undefined>>(new Map());
+  const previewScope = `${provider}\n${settings.preset ?? ''}\n${chosen?.path ?? ''}`;
+  useEffect(() => {
+    if (!preview) return;
+    const winners = new Map(preview.rows.map((row) => [row.key, winnerLabel(row)]));
+    const last = lastWinners.current;
+    const moved = new Map<string, string | undefined>();
+    if (last !== undefined && last.scope === previewScope) {
+      for (const [key, winner] of winners) {
+        if (last.winners.has(key) && last.winners.get(key) !== winner) {
+          moved.set(key, last.winners.get(key));
+        }
+      }
+    }
+    lastWinners.current = { scope: previewScope, winners };
+    setMovedSources(moved);
+  }, [preview?.revision]);
   const blocked = busy || !chosen || (!!settings.preset && !preview);
 
   // repoを選んだら、そのrepoで前回選んだ値を既定にする
@@ -3536,11 +3559,17 @@ function LaunchDialog(props: {
           (preview ? (
             <PresetPreview
               preview={preview}
-              onOpenSource={(key, origin) => {
-                void bridge.openSettingSource(provider, key, origin).then((result) => {
-                  if (!result.ok) setError(result.error ?? '採用元を開けませんでした');
-                });
-              }}
+              moved={movedSources}
+              onOpenSource={
+                // ブラウザー版は拡張ホストのエディタを開けない（webPolicyでもdeny）
+                bridge.browser === true
+                  ? undefined
+                  : (key, origin) => {
+                      void bridge.openSettingSource(provider, key, origin).then((result) => {
+                        if (!result.ok) setError(result.error ?? '採用元を開けませんでした');
+                      });
+                    }
+              }
             />
           ) : (
             <div role="status">

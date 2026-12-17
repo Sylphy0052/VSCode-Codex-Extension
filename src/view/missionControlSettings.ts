@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { McPrefs, McProvider, McSavedFilter } from '../webview/missionControl/protocol';
 import type { LaunchCatalog } from './missionControlLaunchOptions';
@@ -78,16 +78,27 @@ export function readLaunchSettingLayers(): NonNullable<LaunchCatalog['settingLay
     const name = settingKeyFor(entry.provider, entry.key);
     if (name === undefined) continue;
     const inspected = vscode.workspace.getConfiguration().inspect<unknown>(name);
+    const raw = {
+      default: inspected?.defaultValue,
+      user: inspected?.globalValue,
+      workspace: inspected?.workspaceValue,
+    };
+    const invalid = (['default', 'user', 'workspace'] as const).filter(
+      (layer) => raw[layer] !== undefined && typeof raw[layer] !== 'string',
+    );
     const layers: SettingLayers = {
-      default: asText(inspected?.defaultValue),
-      user: asText(inspected?.globalValue),
-      workspace: asText(inspected?.workspaceValue),
+      default: asText(raw.default),
+      user: asText(raw.user),
+      workspace: asText(raw.workspace),
       machine: entry.machine,
+      ...(invalid.length > 0 ? { invalid } : {}),
     };
     result[entry.provider] = { ...result[entry.provider], [entry.key]: layers };
   }
   return result;
 }
+
+const LAUNCH_CONFIG_SALT = randomBytes(16);
 
 /** 起動値に効く設定の層の照合用の文字列（Issue #2405）。変わったら画面が確認をやり直す。 */
 export function launchConfigKey(): string {
@@ -100,7 +111,13 @@ export function launchConfigKey(): string {
   const config = vscode.workspace.getConfiguration();
   const layers = names.map((name) => {
     const inspected = name === undefined ? undefined : config.inspect<unknown>(name);
-    return [inspected?.globalValue, inspected?.workspaceValue, inspected?.workspaceFolderValue];
+    // 拡張機能の設定はresourceなしで読む（フォルダーの層は効かない）ので、ここも見ない
+    return [inspected?.globalValue, inspected?.workspaceValue];
   });
-  return createHash('sha256').update(JSON.stringify(layers)).digest('hex').slice(0, 16);
+  // 設定値の総当たりで逆算されないよう、プロセスごとの乱数を混ぜる（ブラウザー版にも届くため）
+  return createHash('sha256')
+    .update(LAUNCH_CONFIG_SALT)
+    .update(JSON.stringify(layers))
+    .digest('hex')
+    .slice(0, 16);
 }

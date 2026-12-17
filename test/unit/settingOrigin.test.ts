@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { previewPreset, type LaunchCatalog } from '../../src/view/missionControlLaunchOptions';
-import { explainSetting, parseSettingSourceRequest } from '../../src/view/settingOrigin';
+import { openSettingSource } from '../../src/view/missionControlLauncher';
+import type { MissionControlLauncherDeps } from '../../src/view/missionControlLauncher';
+import {
+  explainSetting,
+  HIDDEN_SETTING_VALUE,
+  openTargetFor,
+  parseSettingSourceRequest,
+} from '../../src/view/settingOrigin';
+import { __mock } from '../mocks/vscode';
 import type { McPresetRow } from '../../src/webview/missionControl/protocol';
 
 function catalog(layers: { workspace?: string; user?: string; preset?: string }): LaunchCatalog {
@@ -123,5 +131,151 @@ describe('設定値がどこで決まったか（#2405）', () => {
     expect(
       parseSettingSourceRequest({ provider: 'gemini', key: 'model', origin: 'user' }),
     ).toBeUndefined();
+  });
+});
+
+describe('採用経路の境界（#2405）', () => {
+  it('未適用の行はどの層も採らず、値のある層を無視として示す', () => {
+    const explained = explainSetting('sandbox', {
+      provider: 'claude',
+      row: { requested: 'read-only', effective: '指定なし', reason: '', source: '未適用' },
+    });
+    expect(explained.winner).toBeUndefined();
+    expect(explained.orderedSources.find((s) => s.origin === 'preset')).toMatchObject({
+      state: 'ignored',
+      note: '未適用',
+    });
+  });
+
+  it('作業ディレクトリは起動先が採用され、プリセットは下位になる', () => {
+    const explained = explainSetting('workingDirectory', {
+      provider: 'codex',
+      row: {
+        requested: '/a',
+        effective: '/b',
+        reason: '起動先で上書き',
+        source: 'Mission Control',
+      },
+    });
+    expect(explained.orderedSources.map((s) => [s.origin, s.state])).toEqual([
+      ['launchTarget', 'winner'],
+      ['preset', 'shadowed'],
+    ]);
+  });
+
+  it('Codexのターン設定が採用されると下の層は下位になる', () => {
+    const explained = explainSetting('approvalMode', {
+      provider: 'codex',
+      row: {
+        requested: 'untrusted',
+        effective: 'never',
+        reason: '承認とサンドボックスの無効化で上書き',
+        source: 'Codexのターン設定',
+      },
+      turnOverride: 'never',
+      layers: { default: '', user: 'on-request', workspace: '', machine: true },
+    });
+    expect(explained.winner).toBe('turnOverride');
+    expect(explained.orderedSources.find((s) => s.origin === 'user')?.state).toBe('shadowed');
+    expect(explained.orderedSources.find((s) => s.origin === 'workspace')?.state).toBe('unset');
+  });
+
+  it('層の値と実効値が違う（権限制約で丸めた）ときは層を採用元にしない', () => {
+    const explained = explainSetting('approvalMode', {
+      provider: 'codex',
+      row: {
+        requested: 'never',
+        effective: 'untrusted',
+        reason: '拡張機能の権限制約',
+        source: '拡張機能',
+      },
+      layers: { default: '', user: 'on-request', machine: true },
+    });
+    expect(explained.winner).toBeUndefined();
+  });
+
+  it('文字列以外が書かれた層は無効として示す', () => {
+    const explained = explainSetting('model', {
+      provider: 'claude',
+      row: { requested: '', effective: 'opus', reason: '', source: '拡張機能' },
+      layers: { default: 'opus', machine: false, invalid: ['user'] },
+    });
+    expect(explained.winner).toBe('default');
+    expect(explained.orderedSources.find((s) => s.origin === 'user')).toMatchObject({
+      state: 'ignored',
+      note: expect.stringContaining('文字列以外'),
+    });
+  });
+
+  it('名前らしくない値は伏せる', () => {
+    const explained = explainSetting('model', {
+      provider: 'claude',
+      row: { requested: 'a b c', effective: 'sonnet', reason: '', source: 'claude.additionalArgs' },
+      additionalArgs: 'sonnet',
+    });
+    expect(explained.orderedSources.find((s) => s.origin === 'preset')?.value).toBe(
+      HIDDEN_SETTING_VALUE,
+    );
+    expect(explained.maskedValue).toBe('sonnet');
+  });
+
+  it('開ける層の許可表', () => {
+    expect(openTargetFor('claude', 'sandbox', 'user')).toBeUndefined();
+    expect(openTargetFor('codex', 'model', 'additionalArgs')).toBeUndefined();
+    expect(openTargetFor('claude', 'model', 'turnOverride')).toBeUndefined();
+    expect(openTargetFor('codex', 'workingDirectory', 'cliConfig')).toBeUndefined();
+    expect(openTargetFor('codex', 'model', 'conversation')).toBeUndefined();
+    expect(openTargetFor('codex', 'effort', 'workspace')).toBe('codex.reasoningEffort');
+  });
+
+  it('採用元を開く指定は不正なoriginと文字列以外を断る', () => {
+    expect(
+      parseSettingSourceRequest({ provider: 'codex', key: 'model', origin: 'shell' }),
+    ).toBeUndefined();
+    expect(
+      parseSettingSourceRequest({ provider: 'codex', key: 1, origin: 'user' }),
+    ).toBeUndefined();
+  });
+});
+
+describe('採用元を開く（#2405）', () => {
+  const warnings: string[] = [];
+  const deps = (files?: { claude: string; codex: string }): MissionControlLauncherDeps =>
+    ({
+      ...(files ? { settingFiles: () => files } : {}),
+      log: { warn: (m: string) => warnings.push(m), info: () => undefined },
+    }) as unknown as MissionControlLauncherDeps;
+  beforeEach(() => {
+    __mock.reset();
+    warnings.length = 0;
+  });
+
+  it('ユーザー設定は設定画面をキーで開く', async () => {
+    expect(await openSettingSource(deps(), 'codex', 'model', 'user')).toBeUndefined();
+    expect(__mock.executedCommands).toEqual(['workbench.action.openSettings']);
+  });
+
+  it('ワークスペースが無ければワークスペース設定を開かない', async () => {
+    __mock.clearWorkspaceFolder();
+    expect(await openSettingSource(deps(), 'codex', 'model', 'workspace')).toContain(
+      'ワークスペース',
+    );
+    expect(__mock.executedCommands).toEqual([]);
+    __mock.setWorkspaceFolder('/w');
+    expect(await openSettingSource(deps(), 'codex', 'model', 'workspace')).toBeUndefined();
+    expect(__mock.executedCommands).toEqual(['workbench.action.openWorkspaceSettings']);
+  });
+
+  it('設定ファイルはホストが持つパスだけを開き、場所が分からなければ断る', async () => {
+    expect(await openSettingSource(deps(), 'claude', 'model', 'cliConfig')).toContain('場所');
+    const files = { claude: '/h/.claude/settings.json', codex: '/h/.codex/config.toml' };
+    expect(await openSettingSource(deps(files), 'codex', 'model', 'cliConfig')).toBeUndefined();
+    expect(__mock.openedTextDocumentPaths).toEqual(['/h/.codex/config.toml']);
+  });
+
+  it('開けない層は断る', async () => {
+    expect(await openSettingSource(deps(), 'codex', 'model', 'conversation')).toContain(
+      '開けません',
+    );
   });
 });

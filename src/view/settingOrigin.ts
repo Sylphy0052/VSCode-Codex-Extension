@@ -22,6 +22,11 @@ export interface SettingLayers {
   workspace?: string | undefined;
   /** machineスコープのキー。ワークスペースの値は効かない。 */
   machine: boolean;
+  /**
+   * 文字列以外の値が書かれた層。拡張機能は文字列以外を空として読む（`config.ts`の`str`）ので
+   * 効かないが、書かれていることは示す。
+   */
+  invalid?: ReadonlyArray<'default' | 'user' | 'workspace'> | undefined;
 }
 
 export interface ExplainScope {
@@ -84,6 +89,7 @@ export function openTargetFor(
     case 'extension':
       return settingKeyFor(provider, key);
     case 'cliConfig':
+      if (key === 'workingDirectory') return undefined;
       return provider === 'claude' ? 'settings.json' : 'config.toml';
     default:
       return undefined;
@@ -118,6 +124,22 @@ function label(provider: McProvider, key: SettingKey, origin: McSettingOrigin): 
   }
 }
 
+/** model・effort・承認・サンドボックスの値として表示してよい形（名前・版番号の文字だけ）。 */
+const PLAIN_SETTING_VALUE = /^[A-Za-z0-9._:@/[\]-]{1,100}$/u;
+/** 文字列以外の値が書かれた層の表示。 */
+const INVALID_LAYER_VALUE = '文字列以外';
+/** 形に合わない値の代わりに出す文。 */
+export const HIDDEN_SETTING_VALUE = '[値は非表示]';
+
+/**
+ * 画面へ出す値。作業ディレクトリ以外は名前らしい形のものだけ出し、それ以外（空白・記号入りの
+ * 長い文字列など、秘密が紛れうる値）は伏せる。どちらも`maskForLog`を通す。
+ */
+function displayValue(key: SettingKey, value: string): string {
+  if (key !== 'workingDirectory' && !PLAIN_SETTING_VALUE.test(value)) return HIDDEN_SETTING_VALUE;
+  return maskForLog(value);
+}
+
 function present(value: string | undefined): value is string {
   return value !== undefined && value !== '';
 }
@@ -148,10 +170,14 @@ function winnerOf(scope: ExplainScope): McSettingOrigin | undefined {
       return 'turnOverride';
     case 'Mission Control':
       return 'launchTarget';
-    case '拡張機能':
+    case '拡張機能': {
       if (scope.layers === undefined) return 'extension';
+      const top = topLayer(scope.layers);
       // 拡張機能の設定が空ならCLIが決める（設定ファイルの値があれば`previewPreset`が付け替える）
-      return topLayer(scope.layers) ?? 'cliDefault';
+      if (top === undefined) return present(scope.row.effective) ? undefined : 'cliDefault';
+      // 権限制約で丸めた値など、層の値と実効値が違うときはその層を採用元と言わない
+      return scope.layers[top] === scope.row.effective ? top : undefined;
+    }
     default:
       // 「未適用」など。どの層も採っていない
       return undefined;
@@ -184,15 +210,17 @@ export function explainSetting(key: SettingKey, scope: ExplainScope): SettingExp
     if (layers === undefined) {
       candidates.push({ origin: 'extension', value: scope.extension });
     } else {
-      candidates.push(
-        {
-          origin: 'workspace',
-          value: layers.workspace,
-          ...(layers.machine ? { note: 'machineスコープのためワークスペースでは無効' } : {}),
-        },
-        { origin: 'user', value: layers.user },
-        { origin: 'default', value: layers.default },
-      );
+      const layer = (origin: 'workspace' | 'user' | 'default') =>
+        layers.invalid?.includes(origin)
+          ? { origin, value: INVALID_LAYER_VALUE, note: '文字列以外の値のため無効' }
+          : origin === 'workspace' && layers.machine
+            ? {
+                origin,
+                value: layers.workspace,
+                note: 'machineスコープのためワークスペースでは無効',
+              }
+            : { origin, value: layers[origin] };
+      candidates.push(layer('workspace'), layer('user'), layer('default'));
     }
     candidates.push(
       { origin: 'cliConfig', value: scope.cliConfig },
@@ -210,7 +238,7 @@ export function explainSetting(key: SettingKey, scope: ExplainScope): SettingExp
     const base = {
       origin: candidate.origin,
       label: label(provider, key, candidate.origin),
-      value: present(raw) ? maskForLog(raw) : '',
+      value: present(raw) ? displayValue(key, raw) : '',
       openable,
     };
     if (isWinner) return { ...base, state: 'winner', note: '' };
@@ -225,7 +253,7 @@ export function explainSetting(key: SettingKey, scope: ExplainScope): SettingExp
   return {
     orderedSources,
     winner,
-    maskedValue: present(row.effective) ? maskForLog(row.effective) : '',
+    maskedValue: present(row.effective) ? displayValue(key, row.effective) : '',
   };
 }
 

@@ -819,41 +819,32 @@ function SettingSources(props: {
   );
 }
 
-function winnerLabel(row: McPresetRow): string | undefined {
+/** 採用された層の表示名。どの層も採用されていなければ`undefined`。 */
+export function winnerLabel(row: McPresetRow): string | undefined {
   return row.sources?.find((source) => source.state === 'winner')?.label;
 }
 
+/**
+ * 起動値の確認（F076）と採用経路（Issue #2405）。`moved`は前回の確認から採用元だけが変わった
+ * 行（キー → 前の採用元）。確認中は画面ごと外れるので、前回の値は呼び出し側が持つ。
+ */
 export function PresetPreview({
   preview,
+  moved,
   onOpenSource,
 }: {
   preview: McPresetPreview;
+  moved?: ReadonlyMap<string, string | undefined> | undefined;
   onOpenSource?: ((key: McPresetRow['key'], origin: McSettingOrigin) => void) | undefined;
 }): JSX.Element {
   const changed = preview.rows.filter((row) => row.reason);
   const unchanged = preview.rows.filter((row) => !row.reason);
-  // 前回の確認から採用元だけが変わった行（値が同じでも示す。Issue #2405）
-  const previous = useRef<Map<string, string | undefined>>(new Map());
-  const [moved, setMoved] = useState<Map<string, string | undefined>>(new Map());
-  useEffect(() => {
-    const next = new Map<string, string | undefined>();
-    const diff = new Map<string, string | undefined>();
-    for (const row of preview.rows) {
-      const winner = winnerLabel(row);
-      next.set(row.key, winner);
-      if (previous.current.has(row.key) && previous.current.get(row.key) !== winner) {
-        diff.set(row.key, previous.current.get(row.key));
-      }
-    }
-    previous.current = next;
-    setMoved(diff);
-  }, [preview.revision]);
   const origin = (row: McPresetRow): JSX.Element | null => {
     const winner = winnerLabel(row);
     return (
       <>
         {winner !== undefined && <span> 採用元: {winner}</span>}
-        {moved.has(row.key) && (
+        {moved?.has(row.key) && (
           <span role="status">（採用元が変わりました。前: {moved.get(row.key) ?? 'なし'}）</span>
         )}
       </>
@@ -870,7 +861,7 @@ export function PresetPreview({
         </div>
       ))}
       {unchanged.length > 0 && (
-        <details key={preview.revision} open={moved.size > 0 || undefined}>
+        <details key={preview.revision} open={(moved?.size ?? 0) > 0 || undefined}>
           <summary>変更なし（{unchanged.length}件）</summary>
           {unchanged.map((row) => (
             <div key={row.key}>

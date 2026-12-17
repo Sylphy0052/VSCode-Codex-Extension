@@ -98,7 +98,7 @@ export interface MissionControlLauncherDeps {
  * 起動値の採用元を開く（Issue #2405）。開く先は`openTargetFor`の許可表で決め、画面から届いた
  * 文字列をパスや設定キーとして使わない。開けなければ理由の文を返す。
  */
-async function openSettingSource(
+export async function openSettingSource(
   deps: MissionControlLauncherDeps,
   provider: McProvider,
   key: SettingKey,
@@ -111,17 +111,26 @@ async function openSettingSource(
     if (file === undefined || file === '') return '設定ファイルの場所が分かりません';
     try {
       await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
-    } catch {
+    } catch (e: unknown) {
+      deps.log.warn(`Mission Control: CLIの設定ファイルを開けませんでした: ${String(e)}`);
       return '設定ファイルを開けませんでした（まだ無い可能性があります）';
     }
     return undefined;
   }
   // ワークスペースの層はワークスペースの設定画面、それ以外はユーザーの設定画面をキーで絞って開く
+  if (origin === 'workspace' && (vscode.workspace.workspaceFolders?.length ?? 0) === 0) {
+    return 'ワークスペースが開かれていません';
+  }
   const command =
     origin === 'workspace'
       ? 'workbench.action.openWorkspaceSettings'
       : 'workbench.action.openSettings';
-  await vscode.commands.executeCommand(command, target);
+  try {
+    await vscode.commands.executeCommand(command, target);
+  } catch (e: unknown) {
+    deps.log.warn(`Mission Control: 設定画面を開けませんでした: ${String(e)}`);
+    return '設定画面を開けませんでした';
+  }
   return undefined;
 }
 
