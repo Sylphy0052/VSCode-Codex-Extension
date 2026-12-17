@@ -174,6 +174,13 @@ export type ClaudeConversationNotice =
  * Codexのapp-serverと違い1プロセス1セッションなので、画面ごとにプロセスを持つ。
  * プロセスは使い回し、発言のたびに起動し直さない（文脈が切れるため）。
  */
+/** プロファイルの会話の起動に要るもの。秘密値は持たない。 */
+export interface ClaudeProfileLaunch {
+  id: string;
+  configDir: string;
+  settingsPath: string;
+}
+
 export class ClaudeStreamSession {
   private readonly turnUsageLog = new TurnUsageLog();
   private identity: object | undefined;
@@ -555,11 +562,33 @@ export class ClaudeStreamSession {
    * プロファイルの会話か（Issue #2427）。あれば`CLAUDE_CONFIG_DIR`をプロファイルの設定ディレクトリに
    * し、認証を上書きする環境変数を外し、`settingsPath`を`--settings`で渡す。
    */
-  private profile: { configDir: string; settingsPath: string } | undefined;
+  private profile: ClaudeProfileLaunch | undefined;
+  private profileResolver: ((sessionId: string) => ClaudeProfileLaunch | undefined) | undefined;
 
   /** プロファイルを次回起動から使う。起動前に呼ぶ。 */
-  setProfile(profile: { configDir: string; settingsPath: string } | undefined): void {
+  setProfile(profile: ClaudeProfileLaunch | undefined): void {
     this.profile = profile;
+  }
+
+  /**
+   * resume・分岐の起動で、元の会話の履歴があるプロファイルを引く関数（Issue #2427）。
+   * 履歴は持ち主のプロファイルの設定ディレクトリにしか無いため、そこで起動しないと
+   * CLIが会話を見つけられない。
+   */
+  setProfileResolver(
+    resolver: ((sessionId: string) => ClaudeProfileLaunch | undefined) | undefined,
+  ): void {
+    this.profileResolver = resolver;
+  }
+
+  /** 次回起動で使うプロファイル。分岐などで元の会話から引き継ぐのに使う。 */
+  getProfile(): ClaudeProfileLaunch | undefined {
+    return this.profile;
+  }
+
+  /** 次回起動で使うプロファイルのID。無ければ既定のアカウント。 */
+  get profileId(): string | undefined {
+    return this.profile?.id;
   }
 
   /** `SKILL_RETRO_DISABLE=1`と`DECISION_GATE_DISABLE=1`を次回起動から渡す。起動前に呼ぶ。 */
@@ -576,6 +605,12 @@ export class ClaudeStreamSession {
   ): void {
     this.lastInitMcpServers = undefined;
     this.lastInitCapabilities = undefined;
+    if (options.target.kind !== 'new') {
+      const owner = this.profileResolver?.(options.target.sessionId);
+      if (owner !== undefined) {
+        this.profile = owner;
+      }
+    }
     const { args, warnings } = buildClaudeStreamArgs({
       target: options.target,
       sessionId: options.sessionId,

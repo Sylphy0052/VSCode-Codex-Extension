@@ -97,6 +97,7 @@ function fakeStore(overrides?: Partial<ClaudeSessionStore>): ClaudeSessionStore 
   const names = new Map<string, string>();
   const store = {
     resolveTranscriptPath: async () => undefined,
+    knownTranscriptPath: () => undefined,
     resolveCwd: async () => undefined,
     getName: (sessionId: string) => names.get(sessionId),
     rename: async (sessionId: string, name: string) => {

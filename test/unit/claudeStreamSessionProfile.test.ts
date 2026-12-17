@@ -32,7 +32,11 @@ afterEach(() => {
   }
 });
 
-function launch(withProfile: boolean): { env: NodeJS.ProcessEnv; args: readonly string[] } {
+function launch(
+  withProfile: boolean,
+  target: Parameters<ClaudeStreamSession['start']>[0]['target'] = { kind: 'new' },
+  resolve?: Parameters<ClaudeStreamSession['setProfileResolver']>[0],
+): { env: NodeJS.ProcessEnv; args: readonly string[] } {
   let captured: { env: NodeJS.ProcessEnv; args: readonly string[] } | undefined;
   const spawnProcess: ClaudeSpawnPort = (_command, args, options) => {
     captured = { env: options.env, args };
@@ -49,13 +53,15 @@ function launch(withProfile: boolean): { env: NodeJS.ProcessEnv; args: readonly 
   );
   if (withProfile) {
     session.setProfile({
+      id: 'p1',
       configDir: '/home/.claude/profiles/p1',
       settingsPath: '/home/.claude/settings.json',
     });
   }
+  session.setProfileResolver(resolve);
   session.start({
     cwd: '/w',
-    target: { kind: 'new' },
+    target,
     sessionId: '11111111-1111-1111-1111-111111111111',
     config: emptyClaudeConfig,
   });
@@ -79,5 +85,19 @@ describe('ClaudeStreamSession: プロファイルの会話（Issue #2427）', ()
     expect(env['CLAUDE_CONFIG_DIR']).toBe(process.env['CLAUDE_CONFIG_DIR']);
     expect(env['ANTHROPIC_API_KEY']).toBe('from-env');
     expect(args).not.toContain('--settings');
+  });
+
+  it('resumeは履歴の持ち主のプロファイルで起動する', () => {
+    const { env, args } = launch(
+      false,
+      { kind: 'resume', sessionId: '22222222-2222-2222-2222-222222222222' },
+      (id) =>
+        id === '22222222-2222-2222-2222-222222222222'
+          ? { id: 'p9', configDir: '/h/profiles/p9', settingsPath: '/h/settings.json' }
+          : undefined,
+    );
+    expect(env['CLAUDE_CONFIG_DIR']).toBe('/h/profiles/p9');
+    expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(args).toContain('--settings');
   });
 });

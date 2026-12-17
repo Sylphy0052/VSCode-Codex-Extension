@@ -47,7 +47,7 @@ import { isAskUserQuestionSelections } from '../claude/askUserQuestion';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { join } from 'node:path';
 import { debugLogCandidates } from '../claude/cliLocator';
-import { ensureProfileLayout } from '../claude/profileLayout';
+import { ensureProfileLayout, profileIdFromTranscriptPath } from '../claude/profileLayout';
 import type { ClaudeProfileStore } from '../claude/profileStore';
 import {
   createForkPointFinder,
@@ -88,6 +88,7 @@ import {
   type ClaudeSpawnPort,
   type ForkLaunchOutcome,
   type ResumeOutcome,
+  type ClaudeProfileLaunch,
 } from '../claude/streamSession';
 import { createTranscriptBuilder } from '../claude/transcript';
 import { effortsFor } from '../codex/modelCatalog';
@@ -437,11 +438,6 @@ interface ClaudePanel extends BaseChatPanel {
   limitAutoResume: LimitAutoResume;
   /** 上限で止まったことに対し、アカウント切り替えを済ませた上限の識別子（Issue #1924）。同じ上限で繰り返さない。 */
   limitSwitchKey: string | undefined;
-  /**
-   * この会話が使うClaudeプロファイルのID（Issue #2427）。あれば専用の設定ディレクトリで動き、
-   * 全体のアカウント切り替え（上限時の自動切替・切替後の再起動）の対象にならない。
-   */
-  profileId?: string | undefined;
   /**
    * 自動引き継ぎ（Issue #1079）を既に始めたか。
    *
@@ -3652,6 +3648,8 @@ export class ClaudeChatViewManager
     });
     entry.session.onForkSettled = (id) => this.settleFork(sourceId, id);
     entry.session.onForkLaunch = onLaunch;
+    // 元のタブがプロファイルの会話なら、分岐先も同じプロファイルで起動する（Issue #2427）
+    entry.session.setProfile(source?.session.getProfile());
     entry.session.start({
       cwd: folder,
       target: forkTarget(sourceId, cut),
@@ -4110,7 +4108,7 @@ export class ClaudeChatViewManager
     await Promise.all(
       // プロファイルの会話は全体のログインに依らないので、再起動しない（Issue #2427）
       [...this.allPanels()]
-        .filter((entry) => entry.profileId === undefined)
+        .filter((entry) => entry.session.profileId === undefined)
         .map((entry) =>
           entry.session
             .suspend({ cwd: entry.cwd, config: () => this.configFor(entry) })
@@ -4122,6 +4120,20 @@ export class ClaudeChatViewManager
             }),
         ),
     );
+  }
+
+  /** 履歴が`<claudeHome>/profiles/<id>/projects/`にある会話の、プロファイル。 */
+  private profileOwning(sessionId: string): ClaudeProfileLaunch | undefined {
+    const filePath = this.store.knownTranscriptPath(sessionId);
+    const id =
+      filePath === undefined ? undefined : profileIdFromTranscriptPath(this.claudeHome, filePath);
+    return id === undefined
+      ? undefined
+      : {
+          id,
+          configDir: join(this.claudeHome, 'profiles', id),
+          settingsPath: join(this.claudeHome, 'settings.json'),
+        };
   }
 
   /** プロファイルの保存先を渡す（Issue #2427）。 */
@@ -4142,7 +4154,6 @@ export class ClaudeChatViewManager
     }
     if (profileId === undefined) {
       entry.session.setProfile(undefined);
-      entry.profileId = undefined;
       return undefined;
     }
     if (this.profileStore === undefined) {
@@ -4155,10 +4166,10 @@ export class ClaudeChatViewManager
     const { profile } = bound.value;
     await ensureProfileLayout(profile.configDir, this.claudeHome);
     entry.session.setProfile({
+      id: profile.id,
       configDir: profile.configDir,
       settingsPath: join(this.claudeHome, 'settings.json'),
     });
-    entry.profileId = profile.id;
     return undefined;
   }
 
@@ -4174,7 +4185,7 @@ export class ClaudeChatViewManager
       entry.disposed ||
       entry.panel === undefined ||
       // プロファイルの会話は別アカウントなので、全体のアカウントへ切り替えても直らない（Issue #2427）
-      entry.profileId !== undefined ||
+      entry.session.profileId !== undefined ||
       entry.limitAutoResume.suppressed ||
       !stoppedByUsageLimit(state)
     ) {
@@ -4793,6 +4804,9 @@ export class ClaudeChatViewManager
       this.createOutputOffload(),
       this.claudeHome,
     );
+
+    // resume・分岐は、元の会話の履歴があるプロファイルで起動する（Issue #2427）
+    session.setProfileResolver((sessionId) => this.profileOwning(sessionId));
 
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),

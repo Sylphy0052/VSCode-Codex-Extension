@@ -92,3 +92,18 @@ export async function shareProjectMemory(
   await mkdir(dir, { recursive: true, mode: 0o700 });
   return ensureSymlink(target, join(dir, 'memory'));
 }
+
+/**
+ * transcriptのパスが`<home>/profiles/<id>/projects/`の下なら、そのプロファイルのIDを返す。
+ * 履歴の持ち主はパスで決まるため、resume・分岐・引き継ぎは元の会話のプロファイルで起動できる。
+ */
+export function profileIdFromTranscriptPath(home: string, filePath: string): string | undefined {
+  const prefix = `${home}/profiles/`;
+  if (!filePath.startsWith(prefix)) {
+    return undefined;
+  }
+  const [id, projects] = filePath.slice(prefix.length).split('/');
+  return id !== undefined && projects === 'projects' && /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(id)
+    ? id
+    : undefined;
+}

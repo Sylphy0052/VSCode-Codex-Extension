@@ -386,6 +386,11 @@ export class ClaudeSessionStore {
     }));
   }
 
+  /** 索引に載っているtranscriptの場所。走査も読み込みもしない（同期で引ける）。 */
+  knownTranscriptPath(sessionId: string): string | undefined {
+    return this.index.findBySessionId(sessionId)?.filePath;
+  }
+
   /** 人が付けた名前を読む（issue #199）。付けていなければ `undefined`。 */
   getName(sessionId: string): string | undefined {
     return this.names.get(sessionId);

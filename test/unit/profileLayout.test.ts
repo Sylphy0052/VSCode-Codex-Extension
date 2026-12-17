@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ensureProfileLayout,
+  profileIdFromTranscriptPath,
   projectSlug,
   shareProjectMemory,
 } from '../../src/claude/profileLayout';
@@ -52,5 +53,12 @@ describe('profileLayout', () => {
     expect(await readlink(join(prof, 'projects', '-work-a-b', 'memory'))).toBe(
       join(def, 'projects', '-work-a-b', 'memory'),
     );
+  });
+
+  it('transcriptのパスからプロファイルIDを引く', () => {
+    expect(profileIdFromTranscriptPath('/h', '/h/profiles/p1/projects/-w/a.jsonl')).toBe('p1');
+    expect(profileIdFromTranscriptPath('/h', '/h/projects/-w/a.jsonl')).toBeUndefined();
+    expect(profileIdFromTranscriptPath('/h', '/h/profiles/p1/other/a.jsonl')).toBeUndefined();
+    expect(profileIdFromTranscriptPath('/h', '/h/profiles/../projects/a.jsonl')).toBeUndefined();
   });
 });
