@@ -302,7 +302,24 @@ export function chatScript(
     // concern は「続けてよいが見直してほしい」であり、進行中と同じ色に留める（issue #1009）
     blocker: 'status-failed',
     concern: 'status-running',
+    // Claude Codeの失敗したツールのうち、終了コードの読めないもの（Issue #2583）
+    'エラー': 'status-failed',
   };
+
+  /**
+   * 状態から見出しの色のクラスを決める。表に無い「exit N」は終了コードで判定する
+   * （Issue #2583）。Codexは成否によらず終了コードがあれば exit N になり、Claude Codeは
+   * 失敗したBashだけが exit N になる。状態の値はゴール駆動ループが終了コードの証拠として
+   * 読むため変えず、ここで色だけを割り当てる。exit 0 は成功なので色を付けない。
+   */
+  function statusClassOf(status) {
+    if (!status) return undefined;
+    const fixed = STATUS_CLASS[status];
+    if (fixed) return fixed;
+    const exit = /^exit (-?\\d+)$/.exec(status);
+    if (exit && Number(exit[1]) !== 0) return 'status-failed';
+    return undefined;
+  }
 
   /** 付け外しの対象。どれか1つだけが付く。 */
   const STATUS_CLASS_NAMES = ['status-running', 'status-failed'];
@@ -1467,7 +1484,7 @@ export function chatScript(
     node.wrap.classList.toggle('running', running);
 
     // 成否を見出しの色で示す（issue #715）。畳んだままでも失敗が見つかるようにする
-    const statusClass = item.status ? STATUS_CLASS[item.status] : undefined;
+    const statusClass = statusClassOf(item.status);
     for (const name of STATUS_CLASS_NAMES) {
       node.wrap.classList.toggle(name, name === statusClass);
     }
