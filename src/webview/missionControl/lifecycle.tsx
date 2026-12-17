@@ -12,6 +12,8 @@ import {
   useHistoryBodySearch,
 } from './historySearch';
 import { ProviderIcon } from './icons';
+import { historyRef, orderByGroup } from './sessionGroupRefs';
+import { HistoryGroups } from './sessionGroups';
 import {
   EMPTY_HISTORY_FILTER,
   filterHistory,
@@ -28,6 +30,7 @@ import type {
   McPresetPreview,
   McLifecycleOp,
   McProvider,
+  McSessionGroup,
 } from './protocol';
 
 const PROVIDER_LABELS: Record<McProvider, string> = { codex: 'Codex', claude: 'Claude' };
@@ -382,13 +385,20 @@ export function HistoryDialog(props: {
     filter.query,
     items,
   );
-  const matched = useMemo(
-    () =>
-      bodyScope
-        ? filterHistoryWithBody(items, filter, bodySearch.hits)
-        : filterHistory(items, filter),
-    [items, filter, bodyScope, bodySearch.hits],
-  );
+  // 会話のグループ（Issue #2398）。選んだ行の参照と、絞り込みに使うグループ
+  const [checked, setChecked] = useState<string[]>([]);
+  const [group, setGroup] = useState<McSessionGroup | undefined>(undefined);
+  const matched = useMemo(() => {
+    const filtered = bodyScope
+      ? filterHistoryWithBody(items, filter, bodySearch.hits)
+      : filterHistory(items, filter);
+    // グループで絞るときは、ほかの絞り込みに一致したものをグループの順に並べる
+    return group === undefined ? filtered : orderByGroup(group, filtered);
+  }, [items, filter, bodyScope, bodySearch.hits, group]);
+  const toggleChecked = (ref: string, on: boolean): void =>
+    setChecked((prev) =>
+      on ? [...prev.filter((r) => r !== ref), ref] : prev.filter((r) => r !== ref),
+    );
   const shown = matched.slice(0, HISTORY_SHOWN_MAX);
   const index = Math.min(cursor, Math.max(shown.length - 1, 0));
 
@@ -548,6 +558,19 @@ export function HistoryDialog(props: {
             onInput={(e) => update({ to: e.currentTarget.value })}
           />
         </div>
+        {state.status === 'ok' ? (
+          <HistoryGroups
+            bridge={bridge}
+            items={items}
+            checked={checked}
+            onClearChecked={() => setChecked([])}
+            groupId={group?.id ?? ''}
+            onGroupChange={(next) => {
+              setGroup(next);
+              setCursor(0);
+            }}
+          />
+        ) : null}
         {state.status === 'loading' ? <p class="notice">履歴を取り寄せ中…</p> : null}
         {state.status === 'error' ? <p class="error">{state.error}</p> : null}
         {bodyScope && state.status === 'ok' && filter.query.trim() !== '' ? (
@@ -571,6 +594,15 @@ export function HistoryDialog(props: {
               onClick={() => setCursor(i)}
               onDblClick={() => open(item)}
             >
+              <input
+                type="checkbox"
+                class="row-check"
+                aria-label={`「${item.title}」を選ぶ`}
+                checked={checked.includes(historyRef(item))}
+                onClick={(e) => e.stopPropagation()}
+                onDblClick={(e) => e.stopPropagation()}
+                onChange={(e) => toggleChecked(historyRef(item), e.currentTarget.checked)}
+              />
               {item.provider === 'antigravity' ? (
                 <span>Antigravity</span>
               ) : (

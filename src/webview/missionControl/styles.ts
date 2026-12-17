@@ -236,6 +236,14 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .ledger-filter { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) auto auto auto; gap: 6px; }
 .history-list .row-sub.prompt { font-style: italic; }
 .history-list { max-height: 50vh; overflow: auto; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
+.history-groups { display: grid; gap: 4px; }
+.history-groups-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.history-groups-bar .text-input { flex: 1 1 160px; min-width: 0; }
+.history-group-members { margin: 0; padding-left: 22px; max-height: 24vh; overflow: auto; }
+.history-group-members li { display: flex; align-items: center; gap: 4px; }
+.history-group-members .member-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-group-members li.missing .member-title { opacity: 0.7; font-style: italic; }
+.history-list .row-check { margin: 0 4px 0 0; }
 .template-form { display: grid; gap: 8px; }
 .template-form label { display: grid; gap: 4px; }
 .reference-detail { display: grid; gap: 2px; word-break: break-word; }
