@@ -69,6 +69,11 @@ export function normalizeLaunchSettings(
     approval: list.approvals.some((a) => a.value === settings.approval)
       ? settings.approval
       : undefined,
+    // プロファイルはClaudeの会話だけ。一覧に無くなったIDは外す（Issue #2427）
+    profile:
+      provider === 'claude' && (choices.claudeProfiles ?? []).some((p) => p.id === settings.profile)
+        ? settings.profile
+        : undefined,
   };
 }
 
@@ -203,6 +208,25 @@ export function LaunchSettingsFields(props: {
           ))}
         </select>
       </label>
+      {provider === 'claude' && (choices.claudeProfiles ?? []).length > 0 ? (
+        <label>
+          プロファイル
+          <select
+            class="text-input"
+            aria-label="プロファイル"
+            value={value.profile ?? ''}
+            disabled={props.disabled}
+            onChange={(e) => set({ profile: e.currentTarget.value || undefined })}
+          >
+            <option value="">既定のアカウント</option>
+            {(choices.claudeProfiles ?? []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
     </div>
   );
 }

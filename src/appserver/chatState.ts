@@ -799,6 +799,11 @@ export interface ChatState {
    */
   turnFailureKind: TurnFailureKind | undefined;
   /**
+   * 直前のターンが認証の失敗（未ログイン・トークン切れ・401）で落ちたか（Claude Codeのみ。
+   * Issue #2427）。プロファイルの会話で、その会話だけに再ログインを案内するのに使う。
+   */
+  turnAuthFailed?: boolean;
+  /**
    * ストリーミング中のメッセージid（Claude Codeのみ）。
    *
    * 断片の通知には message.id が入らないため、`message_start` で得た値を覚えておき、

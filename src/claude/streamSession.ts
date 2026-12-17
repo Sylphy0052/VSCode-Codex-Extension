@@ -30,6 +30,7 @@ import { consumeNdjson } from '../util/ndjson';
 import { buildAskUserQuestionDenyResponse, buildAskUserQuestionResponse } from './askUserQuestion';
 import type { AskUserQuestionSelections } from './askUserQuestion';
 import { buildClaudeStreamArgs } from './argvBuilder';
+import { withoutAuthEnv } from './authEnv';
 import { readClaudeAutoCompactWindow } from './autoCompactSettings';
 import {
   buildCanUseToolResponse,
@@ -146,6 +147,12 @@ export interface PendingForkLaunch {
 /** 切る位置を付けた分岐の起動の成否（Issue #2210）。 */
 export type ForkLaunchOutcome = { ok: true } | { ok: false; reason: string };
 
+/**
+ * resume・分岐の元の会話の、履歴の持ち主のプロファイル（Issue #2427）。既定の履歴なら`undefined`、
+ * 持ち主のプロファイルが削除済みなら`'deleted'`。
+ */
+export type ProfileResolver = (sessionId: string) => ClaudeProfileLaunch | 'deleted' | undefined;
+
 /** 休止のために入力を閉じてから、シグナルで止めるまで待つ時間。 */
 const SUSPEND_GRACE_MS = 5_000;
 /** 使えるスキル・ツールの照会（mcp_status・reload_skills）を待つ時間。 */
@@ -173,6 +180,19 @@ export type ClaudeConversationNotice =
  * Codexのapp-serverと違い1プロセス1セッションなので、画面ごとにプロセスを持つ。
  * プロセスは使い回し、発言のたびに起動し直さない（文脈が切れるため）。
  */
+/** プロファイルの会話の起動に要るもの。秘密値は持たない。 */
+export interface ClaudeProfileLaunch {
+  id: string;
+  /** 表示名。起動時に保存先から引けたときだけ（Issue #2427）。 */
+  name?: string | undefined;
+  configDir: string;
+  /**
+   * `--settings`で渡す既定の`settings.json`。資格情報の設定を含むときは渡さない（resumeの経路。
+   * hooks・pluginsは共有されなくなるが、別アカウントの資格情報は持ち込まない）。
+   */
+  settingsPath?: string | undefined;
+}
+
 export class ClaudeStreamSession {
   private readonly turnUsageLog = new TurnUsageLog();
   private identity: object | undefined;
@@ -550,6 +570,37 @@ export class ClaudeStreamSession {
    */
   private suppressSkillRetro = false;
 
+  /**
+   * プロファイルの会話か（Issue #2427）。あれば`CLAUDE_CONFIG_DIR`をプロファイルの設定ディレクトリに
+   * し、認証を上書きする環境変数を外し、`settingsPath`を`--settings`で渡す。
+   */
+  private profile: ClaudeProfileLaunch | undefined;
+  private profileResolver: ProfileResolver | undefined;
+
+  /** プロファイルを次回起動から使う。起動前に呼ぶ。 */
+  setProfile(profile: ClaudeProfileLaunch | undefined): void {
+    this.profile = profile;
+  }
+
+  /**
+   * resume・分岐の起動で、元の会話の履歴があるプロファイルを引く関数（Issue #2427）。
+   * 履歴は持ち主のプロファイルの設定ディレクトリにしか無いため、そこで起動しないと
+   * CLIが会話を見つけられない。持ち主のプロファイルが削除済みなら`'deleted'`を返す。
+   */
+  setProfileResolver(resolver: ProfileResolver | undefined): void {
+    this.profileResolver = resolver;
+  }
+
+  /** 次回起動で使うプロファイル。分岐などで元の会話から引き継ぐのに使う。 */
+  getProfile(): ClaudeProfileLaunch | undefined {
+    return this.profile;
+  }
+
+  /** 次回起動で使うプロファイルのID。無ければ既定のアカウント。 */
+  get profileId(): string | undefined {
+    return this.profile?.id;
+  }
+
   /** `SKILL_RETRO_DISABLE=1`と`DECISION_GATE_DISABLE=1`を次回起動から渡す。起動前に呼ぶ。 */
   setSuppressSkillRetro(on: boolean): void {
     this.suppressSkillRetro = on;
@@ -564,14 +615,28 @@ export class ClaudeStreamSession {
   ): void {
     this.lastInitMcpServers = undefined;
     this.lastInitCapabilities = undefined;
+    if (options.target.kind !== 'new') {
+      const owner = this.profileResolver?.(options.target.sessionId);
+      if (owner === 'deleted') {
+        // 前の起動のプロファイルを残すと、消えた設定ディレクトリをCLIが空のまま作り直す
+        this.profile = undefined;
+      } else if (owner !== undefined) {
+        this.profile = owner;
+      }
+    }
     const { args, warnings } = buildClaudeStreamArgs({
       target: options.target,
       sessionId: options.sessionId,
       cwd: options.cwd,
       config: options.config,
-      pluginDirs: omitDuplicatedBundledRoot(extensionPluginRoots(), this.configDir, (m) =>
-        this.log.warn(m),
+      pluginDirs: omitDuplicatedBundledRoot(
+        extensionPluginRoots(),
+        this.profile?.configDir ?? this.configDir,
+        (m) => this.log.warn(m),
       ),
+      ...(this.profile?.settingsPath === undefined
+        ? {}
+        : { profileSettings: this.profile.settingsPath }),
     });
     for (const w of warnings) {
       this.log.warn(w);
@@ -595,11 +660,14 @@ export class ClaudeStreamSession {
       // 拡張も引き継がなくなるので、起動時点で有効なときだけ立てる。環境変数は起動時に固定
       // されるため、会話中にトグルを切り替えても次の起動まで反映されない
       env: {
-        ...process.env,
+        // プロファイルの会話は、環境変数のアカウントで動かないよう認証の環境変数を外す（Issue #2427）
+        ...(this.profile === undefined ? process.env : withoutAuthEnv(process.env)),
         CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
-        ...(this.configDir === undefined || this.configDir === ''
-          ? {}
-          : { CLAUDE_CONFIG_DIR: this.configDir }),
+        ...(this.profile !== undefined
+          ? { CLAUDE_CONFIG_DIR: this.profile.configDir }
+          : this.configDir === undefined || this.configDir === ''
+            ? {}
+            : { CLAUDE_CONFIG_DIR: this.configDir }),
         ...(this.state.autoHandoff ? { AGENT_EXTENSION_AUTO_HANDOFF: '1' } : {}),
         // 工程セッションでpluginのStop hookが停止を止めないようにする（Issue #2087）。
         // 判断の審査hookも工程では外す（Issue #2238）。未知の環境変数は無視される

@@ -620,6 +620,8 @@ export interface McLaunchSettings {
   approval?: string | undefined;
   /** `agent.sessionPresets`の`name`。プリセットの値を土台にし、上の3つで上書きする。 */
   preset?: string | undefined;
+  /** Claudeのプロファイルのid（Issue #2427）。空は既定のアカウント。起動の既定値には記憶しない。 */
+  profile?: string | undefined;
 }
 
 export interface McPresetRow {
@@ -866,13 +868,15 @@ export interface McLaunchPreset {
 }
 
 /** repoごとに覚えた前回の選択。 */
-export interface McLaunchDefaults extends McLaunchSettings {
+export interface McLaunchDefaults extends Omit<McLaunchSettings, 'profile'> {
   provider: McProvider;
 }
 
 export interface McLaunchChoices {
   providers: Record<McProvider, McLaunchProviderChoices>;
   presets: McLaunchPreset[];
+  /** Claudeのプロファイル（Issue #2427）。無ければ選択欄を出さない。 */
+  claudeProfiles?: Array<{ id: string; name: string }> | undefined;
   /** `McLaunchRepo.key` → 前回の選択。 */
   defaults: Record<string, McLaunchDefaults>;
 }
@@ -1529,6 +1533,8 @@ export interface McSessionSettings {
   compaction?: McSessionCompaction | undefined;
   /** 追加したルート（Issue #2420）。無ければこの会話で追加できない。 */
   roots?: McSessionRoot[] | undefined;
+  /** この会話のプロファイルの表示名（Issue #2427）。無ければ既定のアカウント。読み取り専用。 */
+  profile?: string | undefined;
 }
 
 /**

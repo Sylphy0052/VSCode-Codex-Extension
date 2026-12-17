@@ -23,6 +23,12 @@ export interface ClaudeBuildInput {
    * そのセッションだけ読み込ませる。`provider/extensionSkills.ts`参照。
    */
   pluginDirs?: readonly string[];
+  /**
+   * プロファイルの会話で、既定の`settings.json`を`--settings`で読ませる（Issue #2427）。
+   * プロファイルの設定ディレクトリは`settings.json`を共有しないため、hooksと`enabledPlugins`を
+   * ここから得る。
+   */
+  profileSettings?: string;
 }
 
 export interface ClaudeBuildResult {
@@ -87,6 +93,7 @@ export function buildClaudeStreamArgs(input: ClaudeBuildInput): ClaudeBuildResul
     'stdio',
     ...targetArgs(input),
     ...pluginDirArgs(input.pluginDirs ?? [], warnings),
+    ...(input.profileSettings === undefined ? [] : ['--settings', input.profileSettings]),
     ...configArgs(input.config, warnings),
   ];
   return { args, warnings };

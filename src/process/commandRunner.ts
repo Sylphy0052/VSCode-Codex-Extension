@@ -16,16 +16,29 @@ export interface CommandResult {
 }
 
 export interface CommandRunner {
-  run(executable: string, args: string[], stdin?: string): Promise<CommandResult>;
+  run(
+    executable: string,
+    args: string[],
+    stdin?: string,
+    environment?: NodeJS.ProcessEnv,
+  ): Promise<CommandResult>;
 }
 
 /** 応答が返らないまま居座らせない。 */
 const TIMEOUT_MS = 30_000;
 
 export const nodeCommandRunner: CommandRunner = {
-  run(executable: string, args: string[], stdin?: string): Promise<CommandResult> {
+  run(
+    executable: string,
+    args: string[],
+    stdin?: string,
+    environment?: NodeJS.ProcessEnv,
+  ): Promise<CommandResult> {
     return new Promise((resolve) => {
-      const proc = spawn(executable, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+      const proc = spawn(executable, args, {
+        stdio: ['pipe', 'ignore', 'pipe'],
+        ...(environment === undefined ? {} : { env: environment }),
+      });
       let stderr = '';
       let settled = false;
 

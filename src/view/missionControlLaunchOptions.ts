@@ -54,6 +54,8 @@ export interface LaunchCatalog {
   models: Record<McProvider, readonly ModelInfo[]>;
   presets: readonly SessionPreset[];
   baseline: SafetyBaseline;
+  /** Claudeのプロファイル一覧（Issue #2427）。無ければ選べない。 */
+  claudeProfiles?: readonly { id: string; name: string }[];
   current: Record<McProvider, LaunchCurrentSettings>;
   /**
    * VS Codeの設定の層（Issue #2405）。無ければ採用経路では拡張機能の設定を1つの層として出す。
@@ -80,7 +82,7 @@ function readSetting(value: unknown): string | undefined | false {
 /** webviewから届いた設定を確かめる。不正なら理由の文を返す。 */
 export function parseLaunchSettings(message: Record<string, unknown>): McLaunchSettings | string {
   const result: McLaunchSettings = {};
-  for (const key of ['model', 'effort', 'approval', 'preset'] as const) {
+  for (const key of ['model', 'effort', 'approval', 'preset', 'profile'] as const) {
     const value = readSetting(message[key]);
     if (value === false) {
       return `${key}の指定が不正です`;
@@ -147,6 +149,9 @@ export function buildLaunchChoices(
       effort: preset.effort,
       approval: preset.approvalMode,
     })),
+    ...(catalog.claudeProfiles === undefined
+      ? {}
+      : { claudeProfiles: catalog.claudeProfiles.map((p) => ({ id: p.id, name: p.name })) }),
     defaults,
   };
 }
@@ -163,6 +168,8 @@ export interface EffectiveLaunchSettings {
   sandbox: string;
   /** プリセットの緩める指定を無視した等の警告。ログへ出す。 */
   warnings: string[];
+  /** Claudeのプロファイルのid（Issue #2427）。無ければ既定のアカウント。起動の既定値には記憶しない。 */
+  profile?: string;
 }
 
 /**
@@ -175,13 +182,36 @@ export function resolveLaunchSettings(
   catalog: LaunchCatalog,
   directory?: { cwd: string; worktree: boolean },
 ): EffectiveLaunchSettings | undefined | { error: string } {
+  const resolved = resolveModelSettings(provider, settings, catalog, directory);
+  if (resolved === undefined || 'error' in resolved || settings.profile === undefined) {
+    return resolved;
+  }
+  return { ...resolved, profile: settings.profile };
+}
+
+function resolveModelSettings(
+  provider: McProvider,
+  settings: McLaunchSettings,
+  catalog: LaunchCatalog,
+  directory?: { cwd: string; worktree: boolean },
+): EffectiveLaunchSettings | undefined | { error: string } {
   if (
     settings.model === undefined &&
     settings.effort === undefined &&
     settings.approval === undefined &&
-    settings.preset === undefined
+    settings.preset === undefined &&
+    settings.profile === undefined
   ) {
     return undefined;
+  }
+  // プロファイルはClaudeの会話だけ。一覧にあるものだけ通す（Issue #2427）
+  if (settings.profile !== undefined) {
+    if (provider !== 'claude') {
+      return { error: 'プロファイルはClaude Codeでだけ選べます' };
+    }
+    if (!(catalog.claudeProfiles ?? []).some((p) => p.id === settings.profile)) {
+      return { error: 'プロファイルが見つかりません' };
+    }
   }
   if (settings.preset !== undefined) {
     return previewPreset(settings.preset, settings, provider, catalog, directory);

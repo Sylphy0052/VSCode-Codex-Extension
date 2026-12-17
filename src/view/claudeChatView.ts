@@ -45,7 +45,21 @@ import {
 } from '../appserver/transcriptMarkdown';
 import { isAskUserQuestionSelections } from '../claude/askUserQuestion';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
+import { existsSync } from 'node:fs';
 import { debugLogCandidates } from '../claude/cliLocator';
+import { ensureProfileLayout, shareProjectMemory } from '../claude/profileLayout';
+import { profileLoginCommand } from '../claude/authEnv';
+import { typeLoginCommand } from './loginTerminal';
+import {
+  decideProfileLaunch,
+  profileLaunchFromTranscript,
+  readSettingsIfExists,
+  readSettingsIfExistsSync,
+  resumeProfileOutcome,
+  shouldNoteProfileAuthExpired,
+  type TranscriptProfile,
+} from './profileLaunch';
+import type { ClaudeProfileStore } from '../claude/profileStore';
 import {
   createForkPointFinder,
   describeForkLaunchFailure,
@@ -85,6 +99,7 @@ import {
   type ClaudeSpawnPort,
   type ForkLaunchOutcome,
   type ResumeOutcome,
+  type ClaudeProfileLaunch,
 } from '../claude/streamSession';
 import { createTranscriptBuilder } from '../claude/transcript';
 import { effortsFor } from '../codex/modelCatalog';
@@ -434,6 +449,8 @@ interface ClaudePanel extends BaseChatPanel {
   limitAutoResume: LimitAutoResume;
   /** 上限で止まったことに対し、アカウント切り替えを済ませた上限の識別子（Issue #1924）。同じ上限で繰り返さない。 */
   limitSwitchKey: string | undefined;
+  /** 認証切れを案内したターンの完了番号（Issue #2427）。同じターンで繰り返さない。 */
+  authNoticeSeq: number | undefined;
   /**
    * 自動引き継ぎ（Issue #1079）を既に始めたか。
    *
@@ -778,6 +795,10 @@ export class ClaudeChatViewManager
   private lastLimitSwitch: { key: string; at: number } | undefined;
   /** Claude CLIのsandboxを使えるかの確認（Issue #1541）。拡張ホストの間、結果を共有する。 */
   private readonly sandboxProbe: ClaudeSandboxProbe;
+  /** プロファイルの保存先（Issue #2427）。`setProfileStore`で渡すまで、プロファイルは使えない。 */
+  private profileStore: ClaudeProfileStore | undefined;
+  /** プロファイルIDから表示名（Issue #2427）。resumeの通知と設定欄の表示に使う。 */
+  private readonly profileNames = new Map<string, string>();
   private commands: SlashCommand[] | undefined;
   /** セカンドオピニオン（Issue #894）の実行中管理。親セッションごとに1本へ絞る。 */
   private readonly secondOpinionRegistry = new SecondOpinionRegistry();
@@ -1206,6 +1227,8 @@ export class ClaudeChatViewManager
    */
   protected override sessionSettingsOf(entry: ClaudePanel): SessionSettingsDetail {
     const state = entry.session.getState();
+    const launched = entry.session.getProfile();
+    const profileLabel = launched === undefined ? undefined : (launched.name ?? launched.id);
     return {
       model: entry.modelSettings.model,
       effort: entry.modelSettings.effort,
@@ -1221,6 +1244,7 @@ export class ClaudeChatViewManager
       editable: !entry.inputLock,
       roots:
         entry.taskConfig !== undefined || entry.taskManaged ? undefined : [...(entry.roots ?? [])],
+      profile: profileLabel,
     };
   }
 
@@ -1509,6 +1533,7 @@ export class ClaudeChatViewManager
     preserveFocus = false,
     targetViewColumn?: vscode.ViewColumn,
     permissionMode?: string,
+    profile?: ClaudeProfileLaunch,
   ): Promise<string | undefined> {
     const folder = currentWorkspaceFolder();
     const targetCwd = cwd ?? folder?.uri.fsPath;
@@ -1540,6 +1565,8 @@ export class ClaudeChatViewManager
     if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
+    // 引き継ぎ元がプロファイルの会話なら、引き継ぎ先も同じプロファイルで起動する（Issue #2427）
+    entry.session.setProfile(profile);
     entry.session.start({
       cwd: targetCwd,
       target: { kind: 'new' },
@@ -1551,6 +1578,23 @@ export class ClaudeChatViewManager
   }
 
   /**
+   * プロファイルIDを指定して新しい会話を開く（Issue #2427）。IDが空・未指定なら既定のアカウント。
+   * プロファイルを選んだのに解決できないときは、既定のアカウントで開かず理由を出して止める。
+   */
+  async openNewWithProfile(
+    cwd: string,
+    config?: ClaudeConfig,
+    profileId?: string,
+  ): Promise<string | undefined> {
+    if (profileId === undefined || profileId === '') {
+      return this.openNew(cwd, config);
+    }
+    const profile = await this.resolveProfileLaunch(profileId, cwd);
+    if (profile === undefined) return undefined;
+    return this.openNew(cwd, config, undefined, false, undefined, undefined, profile);
+  }
+
+  /**
    * 指定cwdで会話を開き、開始指示を1件だけ送る。外部UIの明示操作から使う。
    * `config`はMission Controlの起動オプション（Issue #2149の2）。`openNew`へそのまま渡す。
    */
@@ -1559,8 +1603,9 @@ export class ClaudeChatViewManager
     prompt: string,
     config?: ClaudeConfig,
     confirmSend?: () => Promise<boolean>,
+    profileId?: string,
   ): Promise<string | undefined> {
-    const sessionId = await this.openNew(cwd, config);
+    const sessionId = await this.openNewWithProfile(cwd, config, profileId);
     if (sessionId === undefined) return undefined;
     if (confirmSend && !(await confirmSend())) return undefined;
     const entry = this.panels.get(sessionId);
@@ -2067,6 +2112,7 @@ export class ClaudeChatViewManager
           targetViewColumn,
           // 承認方法は引き継ぎ元のタブの値を持ち越す（Issue #1888）
           entry.permissionMode,
+          entry.session.getProfile(),
         );
         if (newSessionId === undefined) {
           this.log.warn('引き継ぎ先セッションを開けませんでした');
@@ -3642,6 +3688,8 @@ export class ClaudeChatViewManager
     });
     entry.session.onForkSettled = (id) => this.settleFork(sourceId, id);
     entry.session.onForkLaunch = onLaunch;
+    // 元のタブがプロファイルの会話なら、分岐先も同じプロファイルで起動する（Issue #2427）
+    entry.session.setProfile(source?.session.getProfile());
     entry.session.start({
       cwd: folder,
       target: forkTarget(sourceId, cut),
@@ -3815,6 +3863,8 @@ export class ClaudeChatViewManager
       false,
       undefined,
       source.permissionMode,
+      // 分岐と同じく、元のタブのプロファイルで起動する（Issue #2427）
+      source.session.getProfile(),
     );
     const opened = sessionId === undefined ? undefined : this.panels.get(sessionId);
     if (sessionId === undefined || opened === undefined) {
@@ -4098,17 +4148,155 @@ export class ClaudeChatViewManager
    */
   async restartIdleSessions(): Promise<void> {
     await Promise.all(
-      [...this.allPanels()].map((entry) =>
-        entry.session
-          .suspend({ cwd: entry.cwd, config: () => this.configFor(entry) })
-          .catch((e: unknown) => {
-            this.log.warn(
-              `アカウント切り替え後にCLIを終了できませんでした: ${e instanceof Error ? e.message : String(e)}`,
-            );
-            return false;
-          }),
-      ),
+      // プロファイルの会話は全体のログインに依らないので、再起動しない（Issue #2427）
+      [...this.allPanels()]
+        .filter((entry) => entry.session.profileId === undefined)
+        .map((entry) =>
+          entry.session
+            .suspend({ cwd: entry.cwd, config: () => this.configFor(entry) })
+            .catch((e: unknown) => {
+              this.log.warn(
+                `アカウント切り替え後にCLIを終了できませんでした: ${e instanceof Error ? e.message : String(e)}`,
+              );
+              return false;
+            }),
+        ),
     );
+  }
+
+  /** 履歴が`<claudeHome>/profiles/<id>/projects/`にある会話の、プロファイル。 */
+  private profileOwning(sessionId: string): TranscriptProfile | undefined {
+    return profileLaunchFromTranscript(
+      this.claudeHome,
+      this.store.knownTranscriptPath(sessionId),
+      this.profileNames,
+      existsSync,
+      readSettingsIfExistsSync,
+    );
+  }
+
+  /** そのプロファイルで開いている会話の数（削除前の確認に使う。Issue #2427）。 */
+  countOpenWithProfile(profileId: string): number {
+    let count = 0;
+    for (const entry of this.panels.values()) {
+      if (!entry.disposed && entry.session.profileId === profileId) count += 1;
+    }
+    return count;
+  }
+
+  /** ログインのコマンド。設定のCLIのパスで組む。 */
+  private loginCommandFor(configDir: string): string {
+    return profileLoginCommand(configDir, this.claudePath());
+  }
+
+  /** プロファイルの保存先を渡す（Issue #2427）。 */
+  setProfileStore(store: ClaudeProfileStore): void {
+    this.profileStore = store;
+    // resumeの解決は同期なので、表示名は先に読んでおく（読めなければIDを出す）
+    void store
+      .list()
+      .then((profiles) => {
+        for (const p of profiles) this.profileNames.set(p.id, p.name);
+      })
+      .catch((e: unknown) => {
+        // 表示名が出ないだけで、resumeはIDで続けられる
+        this.log.warn(
+          `Claudeのプロファイルを読めません: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      });
+  }
+
+  /**
+   * プロファイルIDから起動情報を解決する（Issue #2427）。webviewから来たIDは信用せず、
+   * 保存先に結び付け直してレイアウトを整える。失敗したら理由を出して`undefined`を返す。
+   */
+  private async resolveProfileLaunch(
+    profileId: string,
+    cwd: string,
+  ): Promise<ClaudeProfileLaunch | undefined> {
+    const decision = await decideProfileLaunch(profileId, cwd, {
+      store: this.profileStore,
+      claudeHome: this.claudeHome,
+      ensureLayout: ensureProfileLayout,
+      shareMemory: shareProjectMemory,
+      readDefaultSettings: readSettingsIfExists,
+      warn: (message) => this.log.warn(message),
+    });
+    if (decision.kind === 'error') {
+      void vscode.window.showErrorMessage(decision.message);
+      return undefined;
+    }
+    if (decision.kind === 'loginRequired') {
+      const login = 'ターミナルでログイン';
+      const command = this.loginCommandFor(decision.configDir);
+      void vscode.window
+        .showWarningMessage(
+          `プロファイル「${decision.name}」はログインしていません。ログインしてから開き直してください。`,
+          login,
+        )
+        .then((picked) => {
+          if (picked === login) typeLoginCommand(command);
+        });
+      return undefined;
+    }
+    if (decision.launch.name !== undefined) {
+      this.profileNames.set(decision.launch.id, decision.launch.name);
+    }
+    return decision.launch;
+  }
+
+  /**
+   * プロファイルの会話が認証切れで落ちたら、その会話にだけ再ログインを案内する（Issue #2427）。
+   * 既定のアカウントへは切り替えない。ログインのコマンドはプロファイルの設定ディレクトリを
+   * 指すため、他のプロファイルや既定のアカウントの資格情報には触れない。
+   */
+  private maybeNoteProfileAuthExpired(
+    entry: ClaudePanel,
+    state: ChatState,
+    turnFinished: boolean,
+  ): void {
+    const profile = entry.session.getProfile();
+    if (
+      profile === undefined ||
+      !shouldNoteProfileAuthExpired({
+        turnFinished,
+        disposed: entry.disposed,
+        hasProfile: true,
+        turnFailed: state.turnFailed,
+        turnAuthFailed: state.turnAuthFailed,
+        turnCompletionSeq: state.turnCompletionSeq,
+        lastNoticeSeq: entry.authNoticeSeq,
+      })
+    ) {
+      return;
+    }
+    entry.authNoticeSeq = state.turnCompletionSeq;
+    void this.noteProfileAuthExpired(entry, profile, state.turnCompletionSeq);
+  }
+
+  private async noteProfileAuthExpired(
+    entry: ClaudePanel,
+    profile: ClaudeProfileLaunch,
+    seq: number,
+  ): Promise<void> {
+    const stored = await this.profileStore?.get(profile.id).catch(() => undefined);
+    const name = stored?.name ?? profile.id;
+    const command = this.loginCommandFor(profile.configDir);
+    entry.session.noteLocalEvent(
+      `profile-auth-expired-${String(seq)}`,
+      `この会話のプロファイル（${name}）の認証が切れています。ターミナルで \`${command}\` を実行して再ログインし、もう一度送ってください。既定のアカウントには切り替えていません。`,
+    );
+    const login = 'ターミナルでログイン';
+    void vscode.window
+      .showWarningMessage(
+        `「${entry.title}」のプロファイル（${name}）の認証が切れています。再ログインしてください。`,
+        login,
+      )
+      .then((picked) => {
+        if (picked === login) {
+          typeLoginCommand(command);
+        }
+      });
   }
 
   /**
@@ -4122,6 +4310,8 @@ export class ClaudeChatViewManager
       this.accounts === undefined ||
       entry.disposed ||
       entry.panel === undefined ||
+      // プロファイルの会話は別アカウントなので、全体のアカウントへ切り替えても直らない（Issue #2427）
+      entry.session.profileId !== undefined ||
       entry.limitAutoResume.suppressed ||
       !stoppedByUsageLimit(state)
     ) {
@@ -4741,6 +4931,25 @@ export class ClaudeChatViewManager
       this.claudeHome,
     );
 
+    // resume・分岐は、元の会話の履歴があるプロファイルで起動する（Issue #2427）
+    // 再開したことは会話ごとに1回だけ残す（休止からの再開でも解決関数は呼ばれる）
+    const notedResume = new Set<string>();
+    session.setProfileResolver((sessionId) => {
+      const owner = this.profileOwning(sessionId);
+      if (owner === undefined) return undefined;
+      // 削除済みのプロファイルでは、CLIは履歴を見つけられずに終わる。理由を残しておく
+      const { launch, notes } = resumeProfileOutcome(owner);
+      if (!notedResume.has(sessionId)) {
+        notedResume.add(sessionId);
+        notes.forEach((text, i) => {
+          session.noteLocalEvent(`profile-resume-${sessionId}-${String(i)}`, text);
+          // 開いたときの1つ目は事実の記録。それ以外（開けない理由、--settingsを渡さなかった理由）はログにも残す
+          if (launch === undefined || i > 0) this.log.warn(text);
+        });
+      }
+      return owner.kind === 'deleted' ? 'deleted' : launch;
+    });
+
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),
       (status) => this.onLoopStatus(entry, status),
@@ -4803,6 +5012,7 @@ export class ClaudeChatViewManager
         },
       }),
       limitSwitchKey: undefined,
+      authNoticeSeq: undefined,
       autoHandoffStarted: false,
       autoHandoffFailedTurnSeq: undefined,
       autoHandoffOfferedTurnSeq: undefined,
@@ -5080,14 +5290,18 @@ export class ClaudeChatViewManager
     // 承認カードが増えるたびに判定する（ターン完了を待たない。ツール実行中に問い合わせが
     // 来ることがあるため）
     this.maybeAutoAnswerAskUserQuestion(entry, state);
-    if (state.usage !== undefined) {
+    // プロファイルの会話は別アカウントなので、その利用枠を全体（既定のアカウント）の表示へ
+    // 流さない。会話自身の`state.usage`には残るため、上限での自動再開は従来どおり効く（Issue #2427）
+    const sharedAccount = entry.session.profileId === undefined;
+    if (state.usage !== undefined && sharedAccount) {
       this.onUsage(state.usage);
     }
-    if (turnFinished) {
+    if (turnFinished && sharedAccount) {
       void this.refreshUsage();
     }
     this.scheduleLimitAutoResume(entry, state, turnFinished);
     this.maybeSwitchOnLimit(entry, state, turnFinished);
+    this.maybeNoteProfileAuthExpired(entry, state, turnFinished);
     this.maybeAutoHandoff(entry, state);
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
@@ -5199,6 +5413,8 @@ export class ClaudeChatViewManager
           false,
           undefined,
           entry.permissionMode,
+          // 元の会話と同じアカウントで続ける（Issue #2427）
+          entry.session.getProfile(),
         );
         const next = sessionId === undefined ? undefined : this.panels.get(sessionId);
         if (next !== undefined && outcome.text !== '') {

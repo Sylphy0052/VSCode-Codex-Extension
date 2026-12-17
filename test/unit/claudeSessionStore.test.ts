@@ -106,6 +106,35 @@ const options = (overrides: Partial<Parameters<ClaudeSessionStore['list']>[0]> =
 });
 
 describe('ClaudeSessionStore', () => {
+  it('プロファイルのprojectsの履歴も一覧・解決に含める（Issue #2427）', async () => {
+    const profileTranscript = `${HOME}/profiles/p1/projects/-w-alpha/${ID_B}.jsonl`;
+    const files = {
+      [transcript('-w-alpha', ID_A)]: userLine(
+        ID_A,
+        '/w/alpha',
+        '既定',
+        '2026-08-06T20:13:18.000Z',
+      ),
+      [profileTranscript]: userLine(ID_B, '/w/alpha', 'プロファイル', '2026-08-06T20:14:18.000Z'),
+    };
+    const mtimes = {
+      [transcript('-w-alpha', ID_A)]: Date.parse('2026-08-06T21:00:00Z'),
+      [profileTranscript]: Date.parse('2026-08-06T21:01:00Z'),
+    };
+    class ProfileFs extends FakeFs {
+      async listSubdirectories(dir: string): Promise<string[]> {
+        if (dir === `${HOME}/profiles`) return ['p1'];
+        if (dir === paths.projects) return ['-w-alpha'];
+        if (dir === `${HOME}/profiles/p1/projects`) return ['-w-alpha'];
+        return [];
+      }
+    }
+    const store = new ClaudeSessionStore(new ProfileFs(files, mtimes), paths);
+    const result = await store.list(options());
+    expect(result.sessions.map((x) => x.id).sort()).toEqual([ID_A, ID_B].sort());
+    expect(await store.resolveTranscriptPath(ID_B)).toBe(profileTranscript);
+  });
+
   it('transcriptから一覧を組み立てる', async () => {
     const fs = new FakeFs(
       {

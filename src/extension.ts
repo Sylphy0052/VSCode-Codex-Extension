@@ -14,6 +14,8 @@ import { extractDefaults } from './codex/configToml';
 import { ClaudeAgentProbe } from './claude/agentProbe';
 import { ClaudeAuthActions } from './claude/authActions';
 import { ClaudeAuthProbe } from './claude/authProbe';
+import { ClaudeProfileStore } from './claude/profileStore';
+import { manageClaudeProfiles } from './view/claudeProfileCommands';
 import type { AccountSnapshot } from './provider/account';
 import { IdentityResolver } from './provider/identity';
 import type { SessionProvider } from './orchestrator/sessionBridge';
@@ -697,6 +699,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // ログイン/ログアウトの実行はCLIサブコマンドへ委譲する（issue #29、accountActions.ts参照）
   const codexAccountActions = new CodexAccountActions(nodeAccountCommandRunner, codexPath);
   const claudeAuthActions = new ClaudeAuthActions(nodeAccountCommandRunner, claudePath);
+  // 会話ごとに使うClaudeアカウント（プロファイル。Issue #2427）
+  // 既定のアカウントの`.claude.json`も渡し、既定と同じアカウントをプロファイルへ入れさせない
+  const claudeProfileStore = new ClaudeProfileStore(
+    claudeHome,
+    resolveClaudeGlobalConfig(claudeHome, nodeLocatorDeps),
+  );
   // plugins/appsの一覧・操作（issue #32、design.md §14.20）
   const claudePlugins = new ClaudePluginsProbe(claudePath, log);
   const claudePluginActions = new ClaudePluginActions(nodeAccountCommandRunner, claudePath);
@@ -970,6 +978,19 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     context.workspaceState,
   );
   context.subscriptions.push(claudeChat);
+  claudeChat.setProfileStore(claudeProfileStore);
+  context.subscriptions.push(
+    vscode.commands.registerCommand('claude.manageProfiles', () =>
+      manageClaudeProfiles({
+        store: claudeProfileStore,
+        claudeHome,
+        readAccount: (profile) => claudeAuth.read(profile),
+        logout: (profile) => claudeAuthActions.logout(profile),
+        claudePath,
+        countOpenSessions: (profileId) => claudeChat.countOpenWithProfile(profileId),
+      }),
+    ),
+  );
   const reportTarget = setupHtmlReport(context, home, chat, claudeChat, antigravity, taskRunStore);
 
   const workflowStore = new WorkflowRunStore(context.workspaceState);
@@ -3018,9 +3039,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             effort: launchSettings.effort,
             permissionMode: launchSettings.approvalMode,
           };
+    // プロファイルのIDは拡張側で保存先と照合して解決する（Issue #2427）
     return prompt.trim() === ''
-      ? claudeChat.openNew(cwd, config)
-      : claudeChat.openNewWithPrompt(cwd, prompt, config, launchSettings?.confirmSend);
+      ? claudeChat.openNewWithProfile(cwd, config, launchSettings?.profile)
+      : claudeChat.openNewWithPrompt(
+          cwd,
+          prompt,
+          config,
+          launchSettings?.confirmSend,
+          launchSettings?.profile,
+        );
   };
   // 起動値に効くCLIの設定ファイル（採用元を開く・確認のやり直し。Issue #2405）
   const launchSettingFiles = (): { claude: string; codex: string } => ({
@@ -3047,6 +3075,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       codexDefaults: extractDefaults(toml ?? ''),
       claudeDefaults: extractClaudeDefaults(json ?? ''),
       baseline: readSafetyBaseline(),
+      // 索引が壊れていても起動の設定は出す（プロファイルの選択だけを空にし、理由はログへ）
+      claudeProfiles: (
+        await claudeProfileStore.list().catch((e: unknown) => {
+          log.warn(
+            `Claudeのプロファイルを読めません: ${e instanceof Error ? e.message : String(e)}`,
+          );
+          return [];
+        })
+      ).map((p) => ({ id: p.id, name: p.name })),
       settingLayers: readLaunchSettingLayers(),
       current: {
         codex: {

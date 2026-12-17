@@ -1252,6 +1252,8 @@ export interface SessionSettingsDetail {
    * （タスクの会話・Antigravity）。
    */
   roots?: SessionRoot[] | undefined;
+  /** この会話のプロファイルの表示名（Issue #2427）。既定のアカウントの会話では無い。読み取り専用。 */
+  profile?: string | undefined;
 }
 
 /**
@@ -2092,6 +2094,8 @@ export function parseSessionSettingsDetail(value: unknown): SessionSettingsDetai
     fastMode: typeof v.fastMode === 'boolean' ? v.fastMode : undefined,
     editable: v.editable === true,
     roots: parseSessionRoots(v.roots),
+    profile:
+      typeof v.profile === 'string' ? v.profile.slice(0, MAX_SETTING_VALUE_CHARS) : undefined,
   };
 }
 

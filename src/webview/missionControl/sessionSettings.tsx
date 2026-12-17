@@ -328,6 +328,11 @@ export function SessionSettingsPanel(props: {
           onChange={(value) => void changeCompactThreshold(value)}
         />
       )}
+      {settings.profile === undefined ? null : (
+        <p class="muted" data-settings-profile>
+          プロファイル: {settings.profile}
+        </p>
+      )}
       {settings.roots === undefined ? null : (
         <RootsRow
           key={session.key}

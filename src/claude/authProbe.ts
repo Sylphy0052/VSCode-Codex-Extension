@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import type { Logger } from '../log';
 import type { AccountSnapshot } from '../provider/account';
+import { profileEnvironment } from './authEnv';
 import { parseAuthStatusJson } from './authStatus';
 
 /** 応答が返らないまま居座らせない。 */
@@ -22,12 +23,16 @@ export class ClaudeAuthProbe {
     private readonly timeoutMs = TIMEOUT_MS,
   ) {}
 
-  read(): Promise<AccountSnapshot> {
+  /** `profile`があれば、その設定ディレクトリのログイン状態を読む（Issue #2427）。 */
+  read(profile?: { configDir: string }): Promise<AccountSnapshot> {
     return new Promise((resolve) => {
       execFile(
         this.claudePath(),
         ['auth', 'status', '--json'],
-        { timeout: this.timeoutMs },
+        {
+          timeout: this.timeoutMs,
+          ...(profile === undefined ? {} : { env: profileEnvironment(profile.configDir) }),
+        },
         (error, stdout, stderr) => {
           if (error !== null) {
             const reason = stderr.trim() !== '' ? stderr.trim() : error.message;
