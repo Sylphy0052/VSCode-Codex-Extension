@@ -38,6 +38,8 @@ export function RunsPane(props: {
   onIssues: () => void;
   /** Issue・PR/MRとロードマップを見る（ブラウザー版だけ。Issue #2519）。無ければボタンを出さない。 */
   onForge?: (() => void) | undefined;
+  /** NoteDockのノートを見る（ブラウザー版だけ。Issue #2519）。無ければボタンを出さない。 */
+  onNoteDock?: (() => void) | undefined;
   /** 選んでいるタスク（Issue #2162）。 */
   selectedTask: string | undefined;
   onSelectTask: (taskId: string) => void;
@@ -103,6 +105,11 @@ export function RunsPane(props: {
         {props.onForge === undefined ? null : (
           <button type="button" class="btn" onClick={props.onForge}>
             Issue・PR/MR
+          </button>
+        )}
+        {props.onNoteDock === undefined ? null : (
+          <button type="button" class="btn" onClick={props.onNoteDock}>
+            NoteDock
           </button>
         )}
       </div>

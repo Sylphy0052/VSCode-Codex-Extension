@@ -489,6 +489,11 @@ export function makeServer(
         const dock = await noteDock();
         return json(await dock.note(url.searchParams.get('id')));
       }
+      // ブラウザー版MCのNoteDock欄が、使えるかと選べるプロジェクトだけを受け取る（Issue #2519）
+      if (url.pathname === '/api/notes/config') {
+        const dock = await noteDock();
+        return json({ enabled: dock.enabled, projects: dock.projects });
+      }
       res.writeHead(404).end();
     } catch {
       const dock = await noteDock();

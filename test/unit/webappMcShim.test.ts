@@ -54,6 +54,8 @@ interface Env {
     acquireVsCodeApi?: () => { postMessage(message: unknown): void };
     /** HTML報告を開くURLの取り寄せ（Issue #2519） */
     __missionControlReportUrl?: (target: unknown) => Promise<unknown>;
+    /** NoteDockの取り寄せ（Issue #2519） */
+    __missionControlNoteDock?: (request: unknown) => Promise<unknown>;
   };
 }
 
@@ -507,5 +509,66 @@ describe('mc-shim HTML報告のURL（Issue #2519）', () => {
       error: '接続し直してから開いてください',
     });
     expect(env.calls.some((url) => url.startsWith('/api/mc/report'))).toBe(false);
+  });
+});
+
+describe('mc-shim NoteDockの取り寄せ（Issue #2519）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const saved = () =>
+    new Map([['mission-control-connection', JSON.stringify({ client: hex32, secret: hex64 })]]);
+  const openStream = () => new Response(new ReadableStream({ start: () => undefined }));
+
+  it('種類ごとに経路を組み、サーバーの応答をそのまま返す。失敗は文言だけ返す', async () => {
+    const env = load((url) => {
+      if (url === '/api/notes/config') return json({ enabled: true, projects: { A: 7 } });
+      if (url.startsWith('/api/notes/item?')) return json({ error: '未登録のプロジェクト' });
+      if (url.startsWith('/api/notes'))
+        return json({ items: [] }, url.includes('fail') ? 500 : 200);
+      return healthy(openStream)(url);
+    }, saved());
+    await flushAll(0);
+    const ask = (request: unknown) => env.window.__missionControlNoteDock?.(request);
+    expect(await ask({ kind: 'config' })).toEqual({
+      ok: true,
+      data: { enabled: true, projects: { A: 7 } },
+    });
+    expect(await ask({ kind: 'list', project: 7, query: 'a b&c=d' })).toEqual({
+      ok: true,
+      data: { items: [] },
+    });
+    expect(env.calls).toContain('/api/notes?project=7&q=a%20b%26c%3Dd');
+    await ask({ kind: 'list', project: null, query: '' });
+    expect(env.calls).toContain('/api/notes');
+    // 200で返る`{ error }`は画面の側で文言として出す
+    expect(await ask({ kind: 'item', id: 12 })).toEqual({
+      ok: true,
+      data: { error: '未登録のプロジェクト' },
+    });
+    expect(env.calls).toContain('/api/notes/item?id=12');
+    expect(await ask({ kind: 'list', project: null, query: 'fail' })).toEqual({
+      ok: false,
+      error: 'NoteDockを読み込めませんでした',
+    });
+    const before = env.calls.length;
+    for (const request of [{ kind: 'other' }, { kind: 'item', id: '12' }, { kind: 'item', id: 0 }])
+      expect(await ask(request)).toEqual({
+        ok: false,
+        error: 'NoteDockの要求を確認してください',
+      });
+    expect(env.calls.length).toBe(before);
+  });
+
+  it('接続が済む前は取り寄せず、接続し直すよう伝える', async () => {
+    const env = load(healthy(openStream), saved());
+    expect(await env.window.__missionControlNoteDock?.({ kind: 'config' })).toEqual({
+      ok: false,
+      error: '接続し直してから開いてください',
+    });
+    expect(env.calls.some((url) => url.startsWith('/api/notes'))).toBe(false);
   });
 });
