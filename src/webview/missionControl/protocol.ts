@@ -290,6 +290,11 @@ export interface McSnapshot {
   chatUsage?: McChatUsage | undefined;
   /** MCから変えられる設定の今の値（Issue #2162）。古い版の拡張ホストでは無い。 */
   prefs?: McPrefs | undefined;
+  /**
+   * 起動値に効く設定（model・effort・承認・サンドボックス・プリセット・追加の起動引数）の
+   * 層ごとの値から作った照合用の文字列（Issue #2405）。変わったら起動値の確認をやり直す。
+   */
+  launchConfigKey?: string | undefined;
   /** 名前を付けて保存した絞り込み（Issue #2162）。古い版の拡張ホストでは無い。 */
   savedFilters?: McSavedFilter[] | undefined;
 }
@@ -613,6 +618,41 @@ export interface McPresetRow {
   effective: string;
   reason: string;
   source: string;
+  /** 候補の層を優先順位の高い順に並べたもの（Issue #2405）。古い版の拡張ホストでは無い。 */
+  sources?: McSettingSource[] | undefined;
+  /** 採用された層。どの層も採用されていない（未適用）ときは無い。 */
+  winner?: McSettingOrigin | undefined;
+}
+
+/**
+ * 設定値の出所（Issue #2405）。`workspace`・`user`・`default`はVS Codeの設定の層、
+ * `extension`は層の内訳を受け取れなかったときの拡張機能の設定、`cliConfig`はCLIの設定ファイル
+ * （settings.json・config.toml）、`cliDefault`はCLIが自分で決める値（拡張機能からは未確認）。
+ */
+export type McSettingOrigin =
+  | 'turnOverride'
+  | 'additionalArgs'
+  | 'conversation'
+  | 'launchTarget'
+  | 'preset'
+  | 'workspace'
+  | 'user'
+  | 'default'
+  | 'extension'
+  | 'cliConfig'
+  | 'cliDefault';
+
+/** 設定値の候補1つ。値は拡張ホストでマスク済み。 */
+export interface McSettingSource {
+  origin: McSettingOrigin;
+  label: string;
+  value: string;
+  /** 採用・上位より優先されるのに採らなかった・下位で隠れた・値なし。 */
+  state: 'winner' | 'ignored' | 'shadowed' | 'unset';
+  /** 無視・隠れた理由。 */
+  note: string;
+  /** 「開く」で開ける層か。 */
+  openable: boolean;
 }
 
 export interface McPresetPreview {
@@ -1496,6 +1536,14 @@ export type McWebviewMessage =
   | ({ type: 'control'; seq: number } & McTarget & McControlAction)
   | { type: 'launchOptions'; seq: number }
   | ({ type: 'previewPreset'; seq: number } & McLaunchRequest)
+  /** 起動値の採用元を開く（Issue #2405）。開く先は拡張ホストが許可表から決める。 */
+  | {
+      type: 'openSettingSource';
+      seq: number;
+      provider: McProvider;
+      key: McPresetRow['key'];
+      origin: McSettingOrigin;
+    }
   | { type: 'pickFolder'; seq: number }
   | ({ type: 'launch'; seq: number } & McLaunchRequest)
   /** 閉じる・archive・delete（Issue #2149の1）。複数選択はまとめて1件で送る。 */

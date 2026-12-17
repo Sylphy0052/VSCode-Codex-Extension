@@ -30,6 +30,8 @@ import type {
   McLaunchRepo,
   McLaunchRequest,
   McPresetPreview,
+  McPresetRow,
+  McSettingOrigin,
   McLifecycleOp,
   McLifecycleOutcome,
   McProvider,
@@ -182,6 +184,12 @@ export interface Bridge {
   /** フォルダ選択のダイアログを出させる。 */
   pickFolder(): Promise<ReplyResult>;
   previewPreset(request: McLaunchRequest): Promise<ReplyResult>;
+  /** 起動値の採用元を開く（Issue #2405）。 */
+  openSettingSource(
+    provider: McProvider,
+    key: McPresetRow['key'],
+    origin: McSettingOrigin,
+  ): Promise<ReplyResult>;
   launch(request: McLaunchRequest): Promise<ReplyResult>;
   /** 閉じる・archive・delete（Issue #2149の1）。確認は拡張ホストが出す。 */
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
@@ -606,6 +614,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     launchOptions: () => call({ type: 'launchOptions' }),
     pickFolder: () => call({ type: 'pickFolder' }),
     previewPreset: (request) => call({ ...request, type: 'previewPreset' }),
+    openSettingSource: (provider, key, origin) =>
+      call({ type: 'openSettingSource', provider, key, origin }),
     launch: (request) =>
       call({
         type: 'launch',

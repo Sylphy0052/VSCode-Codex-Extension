@@ -19,6 +19,8 @@ const TYPE_POLICY = {
   conversation: 'allow',
   launchOptions: 'allow',
   previewPreset: 'allow',
+  // 拡張ホスト側のエディタで設定画面・設定ファイルを開くため、ブラウザーからは出さない（Issue #2405）
+  openSettingSource: 'deny',
   history: 'allow',
   handoffLedger: 'allow',
   workUnits: 'allow',

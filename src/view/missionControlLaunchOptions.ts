@@ -4,6 +4,7 @@ import type { CodexDefaults } from '../codex/configToml';
 import { CLAUDE_EFFORTS, CLAUDE_PERMISSION_MODES } from '../claude/types';
 import { effortsFor, FALLBACK_EFFORTS, type ModelInfo } from '../codex/modelCatalog';
 import { buildEffectivePresetConfig, type SessionPreset } from '../sessionPresets';
+import { explainSetting, type SettingKey, type SettingLayers } from './settingOrigin';
 import {
   CLAUDE_PERMISSION_SAFETY_ORDER,
   clampClaudePermissionMode,
@@ -54,6 +55,10 @@ export interface LaunchCatalog {
   presets: readonly SessionPreset[];
   baseline: SafetyBaseline;
   current: Record<McProvider, LaunchCurrentSettings>;
+  /**
+   * VS Codeの設定の層（Issue #2405）。無ければ採用経路では拡張機能の設定を1つの層として出す。
+   */
+  settingLayers?: Partial<Record<McProvider, Partial<Record<SettingKey, SettingLayers>>>>;
 }
 
 function readSetting(value: unknown): string | undefined | false {
@@ -448,6 +453,37 @@ export function previewPreset(
     ) {
       row.reason = `会話の指定「${overrides.approval}」も未適用（${row.reason}）`;
     }
+  }
+  // 採用経路（Issue #2405）。実効値・理由は上で決めたものを使い、層の並びだけを足す
+  const conversationOf: Partial<Record<SettingKey, string | undefined>> = {
+    model: overrides.model,
+    effort: overrides.effort,
+    approvalMode: overrides.approval,
+  };
+  const extensionOf: Partial<Record<SettingKey, string>> = {
+    model: current.model,
+    effort: current.effort,
+    approvalMode: current.approval,
+    ...(claude ? {} : { sandbox: catalog.baseline.codexSandbox }),
+  };
+  for (const row of rows) {
+    const key = row.key;
+    const settingKey = key === 'workingDirectory' ? undefined : key;
+    const explained = explainSetting(row.key, {
+      provider,
+      row,
+      conversation: conversationOf[row.key],
+      additionalArgs: claude && settingKey ? extraValues[settingKey] : undefined,
+      turnOverride:
+        !claude && catalog.bypass && (row.key === 'approvalMode' || row.key === 'sandbox')
+          ? row.effective
+          : undefined,
+      layers: catalog.settingLayers?.[provider]?.[row.key],
+      extension: extensionOf[row.key],
+      cliConfig: settingKey ? file[settingKey] : undefined,
+    });
+    row.sources = explained.orderedSources;
+    row.winner = explained.winner;
   }
   const revision = createHash('sha256')
     .update(

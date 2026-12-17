@@ -2468,6 +2468,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         <LaunchDialog
           bridge={bridge}
           sessions={snapshot.sessions}
+          launchConfigKey={snapshot.launchConfigKey}
           todo={launchTodo}
           onClose={() => {
             setLaunchOpen(false);
@@ -3287,6 +3288,8 @@ const LAUNCH_SOURCE_LABELS: Record<McLaunchRepo['source'], string> = {
 function LaunchDialog(props: {
   bridge: Bridge;
   sessions: readonly McSession[];
+  /** 起動値に効く設定の照合用の文字列（Issue #2405）。変わったら起動値の確認をやり直す。 */
+  launchConfigKey?: string | undefined;
   /**
    * Todoから開いたとき（Issue #2180）。repo・CLIを初期値にし、作業名とskill名を最初の指示で
    * なく「入力欄へ入れる文」にする（開いた会話で人が確かめて送る）。
@@ -3352,7 +3355,8 @@ function LaunchDialog(props: {
       settings.preset && chosen
         ? { ...settings, provider, cwd: chosen.path, worktree, prompt: '' }
         : undefined,
-    [settings, provider, chosen, worktree, previewAttempt],
+    // 設定を外す・変えると照合キーが変わり、同じ確認をもう一度走らせる（Issue #2405）
+    [settings, provider, chosen, worktree, previewAttempt, props.launchConfigKey],
   );
   const [answer, setAnswer] = useState<{ request: McLaunchRequest; result: ReplyResult }>();
   useEffect(() => {
@@ -3530,7 +3534,14 @@ function LaunchDialog(props: {
         />
         {previewRequest &&
           (preview ? (
-            <PresetPreview preview={preview} />
+            <PresetPreview
+              preview={preview}
+              onOpenSource={(key, origin) => {
+                void bridge.openSettingSource(provider, key, origin).then((result) => {
+                  if (!result.ok) setError(result.error ?? '採用元を開けませんでした');
+                });
+              }}
+            />
           ) : (
             <div role="status">
               {response?.error ?? '起動値を確認中…'}

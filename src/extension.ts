@@ -391,7 +391,7 @@ import {
   WORK_HISTORY_OBSERVE_INTERVAL_MS,
   WorkHistoryRecorder,
 } from './view/workHistoryRecorder';
-import { createMcSettingsPort } from './view/missionControlSettings';
+import { createMcSettingsPort, readLaunchSettingLayers } from './view/missionControlSettings';
 import { createMcConfigSyncPort } from './view/missionControlConfigSync';
 import { buildSyncPaths } from './configSync/reader';
 import { buildWorkflowMenuEntries } from './view/workflowMenu';
@@ -3036,6 +3036,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       codexDefaults: extractDefaults(toml ?? ''),
       claudeDefaults: extractClaudeDefaults(json ?? ''),
       baseline: readSafetyBaseline(),
+      settingLayers: readLaunchSettingLayers(),
       current: {
         codex: {
           model: codexConfig.model,
@@ -3148,6 +3149,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           ]);
         },
         catalog: launchCatalog,
+        settingFiles: () => ({
+          claude: `${claudeDirs.home}/settings.json`,
+          codex: paths.configToml,
+        }),
         log,
       }),
       hostPort,
@@ -3415,7 +3420,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (
         event.affectsConfiguration('agent.missionControl') ||
-        event.affectsConfiguration('agent.notifications')
+        event.affectsConfiguration('agent.notifications') ||
+        // 起動値の採用経路（Issue #2405）。外した設定の次の層で確認をやり直す
+        event.affectsConfiguration('codex') ||
+        event.affectsConfiguration('claude') ||
+        event.affectsConfiguration('agent.sessionPresets')
       ) {
         refreshMissionControls();
       }

@@ -11,6 +11,7 @@ import type {
   McLaunchDefaults,
   McProvider,
   McLaunchRequest,
+  McSettingOrigin,
 } from '../webview/missionControl/protocol';
 import {
   buildLaunchRepos,
@@ -27,6 +28,7 @@ import {
   type LaunchCatalog,
 } from './missionControlLaunchOptions';
 import type { McRepoResolver } from './missionControlModel';
+import { openTargetFor, type SettingKey } from './settingOrigin';
 import type { McLaunchPort } from './missionControlView';
 
 /** Mission Controlから最近起動したrepo（globalState）。 */
@@ -87,7 +89,40 @@ export interface MissionControlLauncherDeps {
   /** model・プリセット・拡張機能の設定（起動オプションの候補と検証に使う）。 */
   loadModels(): Promise<void>;
   catalog(): Promise<LaunchCatalog>;
+  /** CLIの設定ファイルのパス（採用元を開くとき用。Issue #2405）。画面からは受け取らない。 */
+  settingFiles?(): { claude: string; codex: string };
   log: Logger;
+}
+
+/**
+ * 起動値の採用元を開く（Issue #2405）。開く先は`openTargetFor`の許可表で決め、画面から届いた
+ * 文字列をパスや設定キーとして使わない。開けなければ理由の文を返す。
+ */
+async function openSettingSource(
+  deps: MissionControlLauncherDeps,
+  provider: McProvider,
+  key: SettingKey,
+  origin: McSettingOrigin,
+): Promise<string | undefined> {
+  const target = openTargetFor(provider, key, origin);
+  if (target === undefined) return 'この採用元は開けません';
+  if (origin === 'cliConfig') {
+    const file = deps.settingFiles?.()[provider];
+    if (file === undefined || file === '') return '設定ファイルの場所が分かりません';
+    try {
+      await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+    } catch {
+      return '設定ファイルを開けませんでした（まだ無い可能性があります）';
+    }
+    return undefined;
+  }
+  // ワークスペースの層はワークスペースの設定画面、それ以外はユーザーの設定画面をキーで絞って開く
+  const command =
+    origin === 'workspace'
+      ? 'workbench.action.openWorkspaceSettings'
+      : 'workbench.action.openSettings';
+  await vscode.commands.executeCommand(command, target);
+  return undefined;
 }
 
 /** Mission Controlの新規起動（Issue #2137の1・2）のうち、vscodeに依る部分を組む。 */
@@ -114,6 +149,7 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
     return undefined;
   };
   return {
+    openSettingSource: (provider, key, origin) => openSettingSource(deps, provider, key, origin),
     async previewPreset(request) {
       const resolved = await resolve(request);
       if (resolved && 'error' in resolved) return resolved;

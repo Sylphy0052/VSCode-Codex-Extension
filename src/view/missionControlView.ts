@@ -28,6 +28,8 @@ import type {
   McLaunchRepo,
   McLaunchRequest,
   McPresetPreview,
+  McPresetRow,
+  McSettingOrigin,
   McLifecycleOp,
   McProvider,
   McSharedReference,
@@ -72,6 +74,7 @@ import {
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
+import { parseSettingSourceRequest } from './settingOrigin';
 import { MissionControlConversations } from './missionControlConversations';
 import { missionControlTitle } from './missionControlModel';
 import {
@@ -155,6 +158,12 @@ export interface McLaunchPort {
   /** フォルダ選択のダイアログを出す。選ばれなければ`undefined`。 */
   pickFolder(): Promise<McLaunchRepo | undefined>;
   previewPreset?(request: McLaunchRequest): Promise<McPresetPreview | { error: string }>;
+  /** 起動値の採用元を開く（Issue #2405）。失敗したら理由の文。 */
+  openSettingSource?(
+    provider: McProvider,
+    key: McPresetRow['key'],
+    origin: McSettingOrigin,
+  ): Promise<string | undefined>;
   launch(request: McLaunchRequest): Promise<McLaunchResult>;
 }
 
@@ -594,6 +603,7 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.setWatch(m.target, m.sessionDetail === true);
         return;
       case 'previewPreset':
+      case 'openSettingSource':
       case 'launchOptions':
       case 'pickFolder':
       case 'launch':
@@ -803,6 +813,15 @@ export class MissionControlViewManager implements vscode.Disposable {
       if (message.type === 'pickFolder') {
         const repo = await launcher.pickFolder();
         return { ok: true, repo };
+      }
+      if (message.type === 'openSettingSource') {
+        const parsed = parseSettingSourceRequest(message);
+        if (parsed === undefined) return { ok: false, error: '採用元の指定が正しくありません' };
+        if (launcher.openSettingSource === undefined) {
+          return { ok: false, error: '採用元はこの画面では開けません' };
+        }
+        const error = await launcher.openSettingSource(parsed.provider, parsed.key, parsed.origin);
+        return error === undefined ? { ok: true } : { ok: false, error };
       }
       const request = parseLaunchRequest(message);
       if (typeof request === 'string') {
@@ -1504,7 +1523,12 @@ export class MissionControlViewManager implements vscode.Disposable {
     if (port === undefined) {
       return snapshot;
     }
-    return { ...snapshot, prefs: port.prefs(), savedFilters: port.savedFilters() };
+    return {
+      ...snapshot,
+      prefs: port.prefs(),
+      savedFilters: port.savedFilters(),
+      launchConfigKey: port.launchConfigKey?.(),
+    };
   }
 
   /**
