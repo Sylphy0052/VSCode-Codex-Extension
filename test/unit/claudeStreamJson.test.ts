@@ -1844,3 +1844,32 @@ describe('resultの利用量の固定イベント再生 (#2287)', () => {
     expect(applyStreamEvent(afterManyResults, result)).toBe(afterManyResults);
   });
 });
+
+describe('子（subagent）の印と再送（Issue #2424）', () => {
+  const toolUse = (id: string, parent?: string) => ({
+    type: 'assistant',
+    ...(parent === undefined ? {} : { parent_tool_use_id: parent }),
+    message: {
+      id: `m_${id}`,
+      content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } }],
+    },
+  });
+  const result = (id: string, text: string) => ({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: id, content: text }] },
+  });
+
+  it('parent_tool_use_idをparentToolUseIdへ写す', () => {
+    const state = apply([toolUse('c1', 'agent1'), toolUse('p1')]);
+    expect(state.items[0]?.parentToolUseId).toBe('agent1');
+    expect(state.items[1]?.parentToolUseId).toBeUndefined();
+  });
+
+  it('終了済みのtool_useへ開始が再送されても、項目を丸ごと保つ', () => {
+    const done = apply([toolUse('c1', 'agent1'), result('c1', 'out')]);
+    const again = applyStreamEvent(done, toolUse('c1', 'agent1'));
+    expect(again.items).toEqual(done.items);
+    expect(again.items[0]?.status).toBe('completed');
+    expect(again.items[0]?.text).toBe('out');
+  });
+});

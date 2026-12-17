@@ -193,6 +193,24 @@ export interface ChatItem {
    * 付けない（同じ起動を二重に数えないため）。Mission Controlのskill履歴だけが使う。
    */
   skillLaunchedAt?: number | undefined;
+  /**
+   * 子（subagent）の印（Issue #2424）。Claude Codeで、assistantイベントの
+   * `parent_tool_use_id`（親が起動したAgent・Taskのtool_use id）を写したもの。
+   * この項目はその子の中で起きた操作である。
+   */
+  parentToolUseId?: string | undefined;
+  /**
+   * 子（subagent）の印（Issue #2424）。Codexの`collabAgentToolCall`が指すthreadと、
+   * 最新の状態（`agentsStates`のstatus）を構造のまま持つ。
+   */
+  agents?: CollabAgentRef[] | undefined;
+}
+
+/** `collabAgentToolCall`が指す子thread1つ分（Issue #2424）。 */
+export interface CollabAgentRef {
+  threadId: string;
+  /** app-serverのCollabAgentStatus。届いていなければundefined。 */
+  status: string | undefined;
 }
 
 /**
@@ -1193,6 +1211,34 @@ function describeCollabAgentToolCall(item: Record<string, unknown>): {
   return { detail, text: lines.join('\n') };
 }
 
+/**
+ * `collabAgentToolCall`が指す子threadを、`receiverThreadIds`と`agentsStates`から集める
+ * （Issue #2424）。receiverに無くagentsStatesだけにあるthreadも拾う。
+ */
+export function readCollabAgents(item: Record<string, unknown>): CollabAgentRef[] {
+  const states = rec(item['agentsStates']);
+  const ids: string[] = [];
+  const receivers = item['receiverThreadIds'];
+  if (Array.isArray(receivers)) {
+    for (const r of receivers) {
+      if (typeof r === 'string' && r !== '' && !ids.includes(r)) {
+        ids.push(r);
+      }
+    }
+  }
+  if (states !== undefined) {
+    for (const id of Object.keys(states)) {
+      if (id !== '' && !ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+  }
+  return ids.map((threadId) => {
+    const status = str(rec(states?.[threadId])?.['status']);
+    return { threadId, status: status === '' ? undefined : status };
+  });
+}
+
 /** userMessage の content 配列からテキストを取り出す。 */
 function readContentText(content: unknown): string {
   if (!Array.isArray(content)) {
@@ -1344,7 +1390,13 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
     // サブエージェントを操作するツール呼び出し（issue #34）。中身は describeCollabAgentToolCall参照
     case 'collabAgentToolCall': {
       const described = describeCollabAgentToolCall(item);
-      return { ...base, detail: described.detail, text: described.text };
+      const agents = readCollabAgents(item);
+      return {
+        ...base,
+        detail: described.detail,
+        text: described.text,
+        ...(agents.length > 0 ? { agents } : {}),
+      };
     }
     // モデルが見た画像。パスだけが届くので、読むのはホスト側の役目
     case 'imageView': {
@@ -1974,7 +2026,17 @@ export function applyEvent(
       }
       const turnId = str(params['turnId']);
       const withTurn = turnId === '' ? item : { ...item, turnId };
-      const items = upsertItem(state.items, withTurn);
+      // 再送された開始通知で、終了済みの項目を戻さない（Issue #2424）
+      const resent =
+        method === 'item/started' &&
+        state.items.some(
+          (i) =>
+            i.id === item.id &&
+            i.status !== undefined &&
+            i.status !== 'inProgress' &&
+            i.status !== 'running',
+        );
+      const items = resent ? state.items : upsertItem(state.items, withTurn);
       return {
         ...state,
         prompts: applyAsyncQuestionPrompts(state.prompts, item, rec(params['item'])?.['questions']),

@@ -223,7 +223,9 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
       }
       const input = rec(part['input']) ?? {};
       const tool = describeTool(name, input);
-      items = upsert(items, {
+      // 子（subagent）の中の操作には、起動元のtool_use idを印として付ける（Issue #2424）
+      const parentToolUseId = str(event['parent_tool_use_id']);
+      items = upsertToolStart(items, {
         id: str(part['id']),
         kind: tool.kind,
         text: '',
@@ -235,6 +237,7 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
         searchResults: [],
         // 起動直後に成功のtool_resultが返るため、終了と区別する印を持つ（issue #1385）
         ...(isBackgroundCommand(tool.kind, input) ? { background: true } : {}),
+        ...(parentToolUseId === '' ? {} : { parentToolUseId }),
       });
       // Edit/Write/NotebookEdit はファイル編集。作業記録の成果行に使うため集めておく
       if (tool.kind === 'fileChange') {
@@ -865,6 +868,19 @@ function blockId(
 function partialId(state: ChatState, inner: Record<string, unknown>, kind: string): string {
   const base = state.streamingMessageId ?? 'assistant';
   return `${base}:${kind}:${num(inner['index']) ?? 0}`;
+}
+
+/**
+ * ツール開始（tool_use）を積む。同じidの項目が既に終了していたら、再送された開始で
+ * 戻さず既存の項目を丸ごと保つ（Issue #2424）。statusだけ保つと、tool_resultが入れた
+ * 出力・画像・差分が消える。
+ */
+function upsertToolStart(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
+  const existing = items.find((i) => i.id === item.id);
+  if (existing !== undefined && existing.status !== undefined && existing.status !== 'running') {
+    return items as ChatItem[];
+  }
+  return upsert(items, item);
 }
 
 function upsert(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
