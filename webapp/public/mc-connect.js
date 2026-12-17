@@ -35,10 +35,13 @@
   }
 
   async function connect() {
-    const saved = stored();
-    if (saved) return saved;
+    // `#`は保存済みの接続があっても必ず消す。新しい合言葉があれば、それで接続し直す
     const passphrase = takePassphrase();
-    if (!passphrase) throw new UnauthorizedError('No passphrase');
+    if (!passphrase) {
+      const saved = stored();
+      if (saved) return saved;
+      throw new UnauthorizedError('No passphrase');
+    }
     const response = await fetch('/api/connect', {
       method: 'POST',
       headers: { 'X-Mission-Control': '1', 'Content-Type': 'application/json' },

@@ -1,10 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 // webapp/*.js は型なしのESMなので、await import で読んで型を付け直す（integrationFixtureGuards.test.tsと同じ）
@@ -107,6 +106,15 @@ describe('合言葉の登録簿（#2553）', () => {
     expect(book.consume(phrase)).toBe(false);
   });
 
+  it('使い終わったハッシュは再登録できない', async () => {
+    const { createPassphrases, hashPassphrase } = await load<PassphraseModule>('passphrase');
+    const book = createPassphrases();
+    const phrase = hex('d', 64);
+    book.register(hashPassphrase(phrase));
+    book.consume(phrase);
+    expect(book.register(hashPassphrase(phrase))).toBe(false);
+  });
+
   it('未使用の登録は16件まで', async () => {
     const { createPassphrases, hashPassphrase } = await load<PassphraseModule>('passphrase');
     const book = createPassphrases();
@@ -115,7 +123,7 @@ describe('合言葉の登録簿（#2553）', () => {
   });
 });
 
-describe('/api/connect の合言葉（#2553）', () => {
+describe('/api/connectの合言葉（#2553）', () => {
   let stop: (() => void) | undefined;
   afterEach(() => {
     stop?.();
@@ -160,7 +168,7 @@ describe('/api/connect の合言葉（#2553）', () => {
         { 'X-Mission-Control': '1', Origin: origin, 'Content-Type': 'application/json' },
         body === undefined ? undefined : JSON.stringify(body),
       );
-    return { register, connect };
+    return { register, connect, port };
   }
 
   it('合言葉なしは401で、鍵を出さない', async () => {
@@ -190,15 +198,7 @@ describe('/api/connect の合言葉（#2553）', () => {
 
   it('登録の経路はループバックのHostからだけ受ける', async () => {
     const { webAddress } = await load<ServerModule>('server');
-    const { makeServer, createListener } = await load<ServerModule>('server');
-    const port = await freePort();
-    const listener = createListener();
-    makeServer({ port, key }, listener);
-    await new Promise<void>((resolve) => listener.listen(port, '127.0.0.1', resolve));
-    stop = () => {
-      listener.close();
-      listener.closeAllConnections();
-    };
+    const { port } = await start();
     const response = await send(
       port,
       webAddress(port, key).host,
@@ -208,6 +208,15 @@ describe('/api/connect の合言葉（#2553）', () => {
       JSON.stringify({ hash: hex('3', 64) }),
     );
     expect(response.status).not.toBe(204);
+  });
+
+  it('使い終わった合言葉は、同じ署名の再送でも登録し直せない', async () => {
+    const { register, connect } = await start();
+    const phrase = hex('4', 64);
+    expect((await register(phrase)).status).toBe(204);
+    expect((await connect({ passphrase: phrase })).status).toBe(200);
+    expect((await register(phrase)).status).toBe(429);
+    expect((await connect({ passphrase: phrase })).status).toBe(401);
   });
 });
 
@@ -260,7 +269,7 @@ describe('地球儀ボタンのURL（#2553）', () => {
   });
 });
 
-describe('共通の接続部品 mc-connect.js（#2553）', () => {
+describe('共通の接続部品mc-connect.js（#2553）', () => {
   const source = readFileSync(join(__dirname, '../../webapp/public/mc-connect.js'), 'utf8');
 
   function setup(hash: string, saved?: string, status = 200) {
@@ -307,6 +316,14 @@ describe('共通の接続部品 mc-connect.js（#2553）', () => {
     const { api, fetchMock } = setup('', saved);
     await expect(api.connect()).resolves.toMatchObject({ client: hex('a', 32) });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('保存済みの接続があっても、#は消し、新しい合言葉で接続し直す', async () => {
+    const saved = JSON.stringify({ client: hex('1', 32), secret: hex('2', 64) });
+    const { api, fetchMock, replaceState } = setup('#' + hex('c', 64), saved);
+    await expect(api.connect()).resolves.toMatchObject({ client: hex('a', 32) });
+    expect(replaceState).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('合言葉が無ければ通信せず、案内用のエラーにする', async () => {

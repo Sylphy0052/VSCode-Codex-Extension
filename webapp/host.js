@@ -242,9 +242,19 @@ export function attach({
 
   async function reveal(value) {
     if (disposed) return;
+    let address;
     try {
-      const address = webAddress(port, value);
+      address = webAddress(port, value);
       address.hash = await issuePassphrase(value);
+    } catch {
+      // 登録の失敗（開いているタブの上限、配信担当の交代など）は、ブラウザーの問題と分けて案内する。
+      if (!disposed)
+        warn(
+          'WebUIの接続用の合言葉を登録できませんでした。しばらくしてから、Mission Controlの地球儀ボタンで再試行してください。',
+        );
+      return;
+    }
+    try {
       if (await openBrowser(address.href)) return;
     } catch {
       // 起動関数の例外も、VS Codeが開けなかった場合と同じ手順で案内する。
