@@ -133,3 +133,18 @@ body {
 #mc-guide button {
   margin-left: 12px;
 }
+
+/* 狭い画面（Issue #2520）。3列のままだと中央の一覧が潰れるので、ブラウザー版だけ縦に積み、
+   ページ全体を縦にスクロールさせる。VS Code内の表示（src/webview/missionControl/styles.ts）は変えない。
+   styles.tsはこのファイルより後に<style>で読み込まれるので、同じ詳細度だと負ける。bodyを前に付けて勝たせる */
+@media (max-width: 700px) {
+  body .mc {
+    display: block;
+    height: auto;
+  }
+  body .mc > .pane {
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--vscode-panel-border);
+  }
+}

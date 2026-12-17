@@ -31,9 +31,6 @@ webapp/**
 !webapp/forge.js
 !webapp/notedock.js
 !webapp/sessions.js
-!webapp/public/app.js
-!webapp/public/index.html
-!webapp/public/style.css
 !webapp/public/mc-connect.js
 !webapp/public/mc-shim.js
 !webapp/public/mc-theme.css
