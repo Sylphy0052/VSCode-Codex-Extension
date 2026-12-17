@@ -290,8 +290,9 @@ async function fetchGitlabPages(
     if (result.code !== 0) return { ok: false, stderr: result.stderr };
     pages.push(result.stdout);
     const data = parseJson(result.stdout);
-    // 配列でなければ解釈側で失敗にする。満杯でないページが最後
-    if (!Array.isArray(data) || data.length < PAGE_SIZE) return { ok: true, pages };
+    // 配列でなければ解釈側で失敗にする。サーバーが`per_page`を小さく丸めても欠けない
+    // よう、件数ではなく空のページで終わりを判断する
+    if (!Array.isArray(data) || data.length === 0) return { ok: true, pages };
   }
   return { ok: false, tooMany: true };
 }

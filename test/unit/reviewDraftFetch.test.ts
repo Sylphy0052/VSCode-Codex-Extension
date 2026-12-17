@@ -300,6 +300,7 @@ describe('取得の続きと失敗', () => {
       }
       if (path.includes('/diffs?') && path.endsWith('page=2'))
         return ok(JSON.stringify([entry(100)]));
+      if (path.includes('/diffs?') && path.endsWith('page=3')) return ok('[]');
       if (path.includes('/discussions?')) return ok('[]');
       return { code: 1, stdout: '', stderr: 'unexpected' };
     });
@@ -317,6 +318,43 @@ describe('取得の続きと失敗', () => {
     expect(await fetchReviewDraftSnapshot(overflow, 'gitlab', '/w', 3)).toMatchObject({
       ok: false,
     });
+  });
+
+  it('GitLabの指摘も続きのページをたどり、上限を超えて続けば失敗にする', async () => {
+    const note = (id: number) => ({
+      notes: [{ id, body: `指摘${String(id)}`, position: { new_path: 'a.ts', new_line: 1 } }],
+    });
+    const twoPages = fakeCli((_command, args) => {
+      const path = args[1] ?? '';
+      if (path === 'projects/:id/merge_requests/3') return ok(MR_HEAD);
+      if (path.includes('/discussions?') && path.endsWith('page=1')) {
+        return ok(JSON.stringify([note(1)]));
+      }
+      if (path.includes('/discussions?') && path.endsWith('page=2')) {
+        return ok(JSON.stringify([note(2)]));
+      }
+      return ok('[]');
+    });
+    const result = await fetchReviewDraftSnapshot(twoPages, 'gitlab', '/w', 3);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.snapshot.comments.map((c) => c.id)).toEqual(['comment:1', 'comment:2']);
+    }
+
+    let discussionCalls = 0;
+    const endless = fakeCli((_command, args) => {
+      const path = args[1] ?? '';
+      if (path === 'projects/:id/merge_requests/3') return ok(MR_HEAD);
+      if (path.includes('/discussions?')) {
+        discussionCalls += 1;
+        return ok(JSON.stringify([note(discussionCalls)]));
+      }
+      return ok('[]');
+    });
+    const failed = await fetchReviewDraftSnapshot(endless, 'gitlab', '/w', 3);
+    expect(failed).toMatchObject({ ok: false });
+    if (!failed.ok) expect(failed.message).toContain('多すぎて');
+    expect(discussionCalls).toBe(20);
   });
 
   it('GitLabで/diffsも/changesも失敗したら最初の理由を出す', async () => {
