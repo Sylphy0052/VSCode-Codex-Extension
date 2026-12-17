@@ -23,6 +23,7 @@ import {
 import type { McChatUsageRow } from '../webview/missionControl/protocol';
 import { readSharedChatUsage } from './missionControlChatUsage';
 import type { SessionActivityState } from './sessionActivity';
+import { isCompactThresholdPercent } from './compactThreshold';
 
 /**
  * このPCで開いている全VS Codeウィンドウのセッションを1画面で統括する
@@ -1191,6 +1192,25 @@ export interface SessionSettingsDetail {
   fastMode?: boolean | undefined;
   /** 変更を受け付けるか。入力欄を閉じたタブは見るだけ。 */
   editable: boolean;
+  /** 自動圧縮のしきい値（Issue #2417）。`undefined`はこのセッションで使えない。 */
+  compaction?: SessionCompactionDetail | undefined;
+}
+
+/**
+ * 会話ごとの自動圧縮のしきい値の今の状態（Issue #2417）。適用先はこの会話だけで、
+ * タブのメモリ上にだけ持つ（再読込で既定へ戻る）。
+ */
+export interface SessionCompactionDetail {
+  /** しきい値（使用率%、1〜99）。`undefined`はCLIの既定。 */
+  thresholdPercent: number | undefined;
+  /** 今の使用率（%）。出せなければ`undefined`。 */
+  usedPercent: number | undefined;
+  /** CLIの自動圧縮が発火する使用率（%）。判らなければ`undefined`。 */
+  nativePercent: number | undefined;
+  /** どこが圧縮を担うか（`compactThreshold.ts`の`CompactEffective`）。 */
+  effective: 'default' | 'extension' | 'native' | 'unavailable';
+  /** 直前の圧縮の要求が失敗した理由。無ければ`undefined`。 */
+  lastFailure?: string | undefined;
 }
 
 /** 変えられる設定の種別（Issue #2159）。 */
@@ -1200,6 +1220,7 @@ export const SESSION_SETTING_KINDS = [
   'approvalLevel',
   'planMode',
   'fastMode',
+  'compactThreshold',
 ] as const;
 export type SessionSettingKind = (typeof SESSION_SETTING_KINDS)[number];
 
@@ -1209,7 +1230,18 @@ export type SessionSettingChange =
   | { setting: 'effort'; value: string }
   | { setting: 'approvalLevel'; value: ApprovalLevel }
   | { setting: 'planMode'; value: boolean }
-  | { setting: 'fastMode'; value: boolean };
+  | { setting: 'fastMode'; value: boolean }
+  /** `null`はCLIの既定へ戻す（Issue #2417）。 */
+  | { setting: 'compactThreshold'; value: number | null };
+
+/**
+ * CLIごとの経路（各ビューの`applySessionSetting`）へ回す設定。自動圧縮のしきい値は
+ * 両CLIで同じ扱いなので基底クラスが受け持つ（Issue #2417）。
+ */
+export type CliSessionSettingChange = Exclude<
+  SessionSettingChange,
+  { setting: 'compactThreshold' }
+>;
 
 /** model・effortの値の長さの上限。CLIのmodel名はこれより十分短い。 */
 const MAX_SETTING_VALUE_CHARS = 200;
@@ -1233,6 +1265,8 @@ export function parseSessionSettingChange(
     case 'planMode':
     case 'fastMode':
       return typeof value === 'boolean' ? { setting, value } : undefined;
+    case 'compactThreshold':
+      return value === null || isCompactThresholdPercent(value) ? { setting, value } : undefined;
     default:
       return undefined;
   }
@@ -1377,7 +1411,8 @@ export interface SessionHubRequest {
   /** `kind === 'changeSetting'`のときの設定の種別（Issue #2159）。受信側が検証する。 */
   setting?: string | undefined;
   /** `kind === 'changeSetting'`のときの値。model・effort・承認レベルは文字列、plan/fastは真偽値。 */
-  settingValue?: string | boolean | undefined;
+  /** `null`は自動圧縮のしきい値を既定へ戻す（Issue #2417）。 */
+  settingValue?: string | boolean | number | null | undefined;
   /** `kind === 'cancelQueued'`のときの項目id。 */
   queuedId?: string | undefined;
   /** `kind === 'rename'`のときの新しい名前（Issue #2160）。受信側が検証する。 */
@@ -1491,7 +1526,10 @@ function parseRequest(raw: string): SessionHubRequest | undefined {
     messageId: typeof v.messageId === 'string' ? v.messageId : undefined,
     setting: typeof v.setting === 'string' ? v.setting : undefined,
     settingValue:
-      typeof v.settingValue === 'string' || typeof v.settingValue === 'boolean'
+      typeof v.settingValue === 'string' ||
+      typeof v.settingValue === 'boolean' ||
+      typeof v.settingValue === 'number' ||
+      v.settingValue === null
         ? v.settingValue
         : undefined,
   };
@@ -2071,7 +2109,7 @@ export class SessionHubRequestPort {
       index?: number | undefined;
       queuedId?: string | undefined;
       setting?: string | undefined;
-      settingValue?: string | boolean | undefined;
+      settingValue?: string | boolean | number | null | undefined;
       name?: string | undefined;
       messageId?: string | undefined;
     },

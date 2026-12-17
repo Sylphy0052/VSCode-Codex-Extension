@@ -4074,3 +4074,107 @@ describe('Mission Controlで選んだセッションへの操作（Issue #2160�
     manager.dispose();
   });
 });
+
+describe('自動圧縮のしきい値（Issue #2417）', () => {
+  beforeEach(() => {
+    __mock.reset();
+    __mock.setWorkspaceFolder('/workspace/root');
+    vi.restoreAllMocks();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function attachFakeProc(session: ClaudeStreamSession): string[] {
+    const written: string[] = [];
+    (
+      session as unknown as {
+        proc: {
+          killed: boolean;
+          stdin: { write: (line: string) => void; destroyed: boolean; writable: boolean };
+        };
+      }
+    ).proc = {
+      killed: false,
+      stdin: { write: (line) => written.push(line), destroyed: false, writable: true },
+    };
+    return written;
+  }
+
+  /** 1ターン完了させ、`get_context_usage`の応答で使用率を`usedPercent`にする。 */
+  function finishTurn(
+    session: ClaudeStreamSession,
+    written: string[],
+    uuid: string,
+    usedPercent: number,
+  ): void {
+    const before = written.length;
+    session.receive(assistantTextLine(uuid, '作業しました'));
+    session.receive(resultLine());
+    const line = written
+      .slice(before)
+      .find(
+        (l) =>
+          (JSON.parse(l) as { request?: { subtype?: string } }).request?.subtype ===
+          'get_context_usage',
+      );
+    if (line === undefined) {
+      throw new Error('get_context_usageが送られていません');
+    }
+    const { request_id: requestId } = JSON.parse(line) as { request_id: string };
+    session.receive(
+      buildControlResponse(requestId, { totalTokens: usedPercent * 1000, maxTokens: 100_000 }),
+    );
+  }
+
+  const compactCount = (written: string[]): number =>
+    written.filter((l) => {
+      const parsed = JSON.parse(l) as { message?: { content?: Array<{ text?: string }> } };
+      return parsed.message?.content?.[0]?.text === '/compact';
+    }).length;
+
+  it('越えたターンの後に/compactを1回だけ送り、既定に戻すと送らない', async () => {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const id = (await manager.openNew('/workspace/a'))!;
+    const session = sessions.at(-1)!;
+    session.receive(initLine(id));
+    const written = attachFakeProc(session);
+
+    const set = await manager.controlSessionAsync(id, {
+      kind: 'changeSetting',
+      change: { setting: 'compactThreshold', value: 60 },
+    });
+    expect(set.ok).toBe(true);
+    expect(set.settings?.compaction?.thresholdPercent).toBe(60);
+
+    session.receive(userTextLine('u-1', '進めて'));
+    finishTurn(session, written, 't1', 50);
+    await flush();
+    expect(compactCount(written)).toBe(0);
+
+    session.receive(userTextLine('u-2', '続けて'));
+    finishTurn(session, written, 't2', 70);
+    await flush();
+    expect(compactCount(written)).toBe(1);
+
+    // 圧縮が効かず使用率が下がらなくても、繰り返し要求しない
+    finishTurn(session, written, 't3', 70);
+    await flush();
+    expect(compactCount(written)).toBe(1);
+
+    const reset = await manager.controlSessionAsync(id, {
+      kind: 'changeSetting',
+      change: { setting: 'compactThreshold', value: null },
+    });
+    expect(reset.settings?.compaction).toMatchObject({
+      thresholdPercent: undefined,
+      effective: 'default',
+    });
+    finishTurn(session, written, 't4', 90);
+    await flush();
+    expect(compactCount(written)).toBe(1);
+  });
+});

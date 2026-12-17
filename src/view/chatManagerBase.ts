@@ -83,6 +83,7 @@ import type {
   SessionHandoffDetail,
   SessionQueuedMessage,
   SessionRecentTurn,
+  CliSessionSettingChange,
   SessionSettingChange,
   SessionSettingsDetail,
   SessionSideQuestion,
@@ -90,6 +91,16 @@ import type {
   SharedHandoffDecision,
 } from './sessionHub';
 import { inlineText, MAX_QUEUED_TEXT_CHARS, MAX_SHARED_BRANCH_CHARS } from './sessionHub';
+import {
+  absorbRequested,
+  applyDecision,
+  configureCompaction,
+  initialPanelCompaction,
+  markFailed,
+  observeTurn,
+  withThreshold,
+  type PanelCompaction,
+} from './compactThreshold';
 import {
   decoratePanelTitle,
   deriveSessionActivityState,
@@ -174,6 +185,8 @@ export interface BaseChatPanel {
    * とは別の概念（タスク管理下のセッションはタブが閉じても破棄されない）。
    */
   disposed: boolean;
+  /** 会話ごとの自動圧縮のしきい値と抑止状態（Issue #2417）。最初の判定で作る。 */
+  compaction?: PanelCompaction | undefined;
   /** パネルの見出し。タブが閉じている間もタイトルを見失わないよう、パネルとは別に保持する。 */
   title: string;
   /**
@@ -623,6 +636,11 @@ export function rejectSettingChange(
       return undefined;
     case 'fastMode':
       return current.fastMode === undefined ? 'このセッションではfast modeを使えません' : undefined;
+    case 'compactThreshold':
+      // 基底クラスの経路は常に`compaction`を埋める。この関数は外からも呼べるので念のため見る
+      return current.compaction === undefined
+        ? 'このセッションでは自動圧縮のしきい値を使えません'
+        : undefined;
   }
 }
 
@@ -2435,7 +2453,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         // 候補の取り寄せは非同期（ファイルの走査・CLIへの問い合わせ）。`controlSessionAsync`が扱う
         return { ok: false, error: 'この操作は候補の取り寄せ口から呼んでください' };
       case 'sessionSettings':
-        return { ok: true, settings: this.sessionSettingsOf(entry) };
+        return { ok: true, settings: this.settingsWithCompaction(entry) };
       case 'changeSetting':
         // 全承認の同意ダイアログを待つため非同期。`controlSessionAsync`が扱う
         return { ok: false, error: 'この操作は設定変更の口から呼んでください' };
@@ -2527,22 +2545,118 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry: TPanel,
     change: SessionSettingChange,
   ): Promise<SessionControlResult> {
-    const before = this.sessionSettingsOf(entry);
+    const before = this.settingsWithCompaction(entry);
     const rejected = rejectSettingChange(before, change);
     if (rejected !== undefined) {
       return { ok: false, error: rejected, settings: before };
     }
+    if (change.setting === 'compactThreshold') {
+      this.setCompactThreshold(entry, change.value ?? undefined);
+      return { ok: true, settings: this.settingsWithCompaction(entry) };
+    }
     try {
       const error = await this.applySessionSetting(entry, change);
-      const settings = this.sessionSettingsOf(entry);
+      const settings = this.settingsWithCompaction(entry);
       return error === undefined ? { ok: true, settings } : { ok: false, error, settings };
     } catch (e: unknown) {
       return {
         ok: false,
         error: e instanceof Error ? e.message : String(e),
-        settings: this.sessionSettingsOf(entry),
+        settings: this.settingsWithCompaction(entry),
       };
     }
+  }
+
+  /** CLIごとの設定に、両CLI共通の自動圧縮のしきい値を足す（Issue #2417）。 */
+  private settingsWithCompaction(entry: TPanel): SessionSettingsDetail {
+    const compaction = this.compactionOf(entry);
+    const decision = configureCompaction({
+      thresholdPercent: compaction.thresholdPercent,
+      usage: entry.session.getState().context,
+      turnId: compaction.completedTurns,
+      latch: compaction.latch,
+      // 表示のための判定なので要求はさせない
+      busy: true,
+      backgroundRunning: false,
+      handoffStarted: false,
+    });
+    return {
+      ...this.sessionSettingsOf(entry),
+      compaction: {
+        thresholdPercent: compaction.thresholdPercent,
+        usedPercent: decision.usedPercent,
+        nativePercent: decision.nativePercent,
+        effective: decision.effective,
+        lastFailure: compaction.lastFailure,
+      },
+    };
+  }
+
+  private compactionOf(entry: TPanel): PanelCompaction {
+    entry.compaction ??= initialPanelCompaction();
+    return entry.compaction;
+  }
+
+  /** しきい値を変える。外したとき・変えたときは抑止も消す（Issue #2417）。 */
+  private setCompactThreshold(entry: TPanel, thresholdPercent: number | undefined): void {
+    entry.compaction = withThreshold(this.compactionOf(entry), thresholdPercent);
+  }
+
+  /**
+   * ターン後にしきい値を見て、越えていれば圧縮を1回だけ要求する（Issue #2417）。
+   * 要求したら`true`を返す。呼び出し側はそのターンの自動引き継ぎの判定を飛ばす
+   * （圧縮と引き継ぎを同じターンで両方始めない）。
+   *
+   */
+  protected maybeCompactAtThreshold(
+    entry: TPanel,
+    state: ChatState,
+    options: {
+      handoffStarted: boolean;
+      compact: () => Promise<void> | void;
+      log: { info(message: string): void; warn(message: string): void };
+    },
+  ): boolean {
+    const observed = observeTurn(this.compactionOf(entry), state.turnCompletionSeq);
+    const decision = configureCompaction({
+      thresholdPercent: observed.thresholdPercent,
+      usage: state.context,
+      turnId: observed.completedTurns,
+      latch: observed.latch,
+      busy: state.busy,
+      backgroundRunning: state.backgroundTerminals.length > 0,
+      handoffStarted: options.handoffStarted,
+    });
+    const applied = applyDecision(observed, decision);
+    entry.compaction = applied;
+    if (!decision.triggered) {
+      return false;
+    }
+    const requestedUntil = applied.pendingUntilTurn ?? applied.completedTurns + 1;
+    options.log.info(`自動圧縮のしきい値で圧縮を要求する: ${decision.reason}`);
+    const failed = (e: unknown): void => {
+      const reason = e instanceof Error ? e.message : String(e);
+      entry.compaction = markFailed(this.compactionOf(entry), reason, requestedUntil);
+      options.log.warn(`自動圧縮のしきい値による圧縮に失敗した: ${reason}`);
+    };
+    try {
+      void Promise.resolve(options.compact()).catch(failed);
+    } catch (e: unknown) {
+      failed(e);
+    }
+    return true;
+  }
+
+  /**
+   * 自動引き継ぎの「自動圧縮が走った」契機から、拡張が要求した圧縮を除く（Issue #2417）。
+   */
+  protected absorbRequestedCompaction(entry: TPanel, compacted: boolean): boolean {
+    if (entry.compaction === undefined) {
+      return compacted;
+    }
+    const absorbed = absorbRequested(entry.compaction, compacted);
+    entry.compaction = absorbed.state;
+    return absorbed.compacted;
   }
 
   /**
@@ -2682,7 +2796,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    */
   protected abstract applySessionSetting(
     entry: TPanel,
-    change: SessionSettingChange,
+    change: CliSessionSettingChange,
   ): Promise<string | undefined>;
 
   /** `@`の候補（チャットタブの入力欄と同じ絞り込み。Issue #2158）。 */
