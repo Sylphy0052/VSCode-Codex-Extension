@@ -499,4 +499,13 @@ describe('mc-shim HTML報告のURL（Issue #2519）', () => {
     expect(await ask()).toEqual({ ok: false, error: 'HTML報告を開けませんでした' });
     expect(await ask()).toEqual({ ok: false, error: 'この会話のHTML報告はありません' });
   });
+
+  it('接続が済む前はURLを求めず、接続し直すよう伝える', async () => {
+    const env = load(healthy(openStream), saved());
+    expect(await env.window.__missionControlReportUrl?.(target)).toEqual({
+      ok: false,
+      error: '接続し直してから開いてください',
+    });
+    expect(env.calls.some((url) => url.startsWith('/api/mc/report'))).toBe(false);
+  });
 });

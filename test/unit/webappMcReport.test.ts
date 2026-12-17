@@ -4,7 +4,7 @@ import { request, type IncomingMessage } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // ブラウザー版MCのHTML報告の本文（Issue #2519）。webapp/server.js を実際に立てて確かめる
 interface ServerModule {
@@ -157,8 +157,58 @@ describe('HTML報告の本文（Issue #2519）', () => {
     expect(csp).toContain("frame-ancestors 'self'");
     expect(csp).not.toContain('allow-same-origin');
 
-    // 使ったURLは失効する
-    expect((await plain(url)).status).toBe(404);
+    // 使ったURLは失効し、iframeの中に理由を出す
+    const used = await plain(url);
+    expect(used.status).toBe(404);
+    expect(used.body).toContain('閉じて開き直してください');
+    expect(String(used.headers['content-type'])).toContain('text/plain');
+    const usedCsp = String(used.headers['content-security-policy']);
+    expect(usedCsp).toContain('sandbox');
+    expect(usedCsp).toContain("frame-ancestors 'self'");
+    expect(usedCsp).not.toContain('allow-scripts');
+  });
+
+  it('URLは60秒で失効する', async () => {
+    const { askUrl, plain } = await start();
+    const url = ((await askUrl('t1')).body as { url: string }).url;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      expect((await plain(url)).status).toBe(404);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('同時に持てるURLは32件までで、古いものから押し出す', async () => {
+    const { askUrl, plain } = await start();
+    const urls: string[] = [];
+    for (let i = 0; i < 33; i += 1) {
+      urls.push(((await askUrl('t1')).body as { url: string }).url);
+    }
+    expect((await plain(urls[0]!)).status).toBe(404);
+    expect((await plain(urls[1]!)).status).toBe(200);
+    expect((await plain(urls[32]!)).status).toBe(200);
+  });
+
+  it('引き継いだ会話は.linkが指す報告を開き、形の違う.linkは断る', async () => {
+    const { storage, askUrl, plain } = await start();
+    const target = reportDir(storage, 'codex', 't1');
+    const link = reportDir(storage, 'codex', 't2') + '.link';
+    writeFileSync(link, target.slice(-64));
+    const issued = await askUrl('t2');
+    expect(issued.status).toBe(200);
+    expect((await plain((issued.body as { url: string }).url)).body).toBe(reportHtml);
+
+    // 64桁のhexでない
+    writeFileSync(link, '../'.repeat(21) + 'x');
+    expect((await askUrl('t2')).status).toBe(404);
+    // 大きさが違う
+    writeFileSync(link, target.slice(-64) + '\n');
+    expect((await askUrl('t2')).status).toBe(404);
+    // 指す先が無い
+    writeFileSync(link, 'b'.repeat(64));
+    expect((await askUrl('t2')).status).toBe(404);
   });
 
   it('報告の無い会話・共有ファイルに無い会話・形の違う指定は404で、URLを出さない', async () => {
@@ -213,5 +263,18 @@ describe('reportCsp（Issue #2519）', () => {
     const hash = createHash('sha256').update('a()').digest('base64');
     // 同じ中身は1つにまとめる
     expect(csp).toContain(`script-src 'sha256-${hash}';`);
+  });
+
+  it('type無し・text/javascript・moduleは許し、text/plainは許さない', async () => {
+    const { reportCsp } = await loadServer();
+    const hash = (code: string) => createHash('sha256').update(code).digest('base64');
+    const csp = reportCsp(
+      '<script type="module">m()</script><script type=\'text/javascript\'>j()</script>' +
+        '<script>n()</script><script type="text/plain">p()</script>',
+    );
+    expect(csp).toContain(`'sha256-${hash('m()')}'`);
+    expect(csp).toContain(`'sha256-${hash('j()')}'`);
+    expect(csp).toContain(`'sha256-${hash('n()')}'`);
+    expect(csp).not.toContain(hash('p()'));
   });
 });

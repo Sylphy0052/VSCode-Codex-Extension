@@ -313,7 +313,41 @@ export interface Bridge {
 
 /** `window`のうち使う分だけ。DOMの型に依らず単体テストから渡せるようにする。 */
 export interface MessageTarget {
-  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+  addEventListener(
+    type: 'message',
+    listener: (event: { data: unknown; source?: unknown }) => void,
+  ): void;
+}
+
+/** HTML報告のURLを受け取れなかったときの文言（Issue #2519） */
+export const REPORT_URL_ERROR = 'HTML報告を開けませんでした';
+
+/** 親をたどる段数の上限。入れ子のフレームが深くても止まるようにする */
+const MAX_FRAME_DEPTH = 16;
+
+/**
+ * `source`が`self`の子孫のフレームか。ブラウザー版のHTML報告（Issue #2519）はAIが作る信頼できない
+ * 入力で、sandboxの中からでも`parent.postMessage`でホストのメッセージを装える。それを受けないために使う。
+ * VS Code版のホストのメッセージは親のフレームから、ブラウザー版のshimのものは`source`無しで届く。
+ * 別オリジンのフレームでも`parent`は読める。
+ */
+export function isFromDescendantFrame(source: unknown, self: unknown): boolean {
+  let frame = source;
+  for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
+    if (typeof frame !== 'object' || frame === null || frame === self) {
+      return false;
+    }
+    const parent: unknown = (frame as { parent?: unknown }).parent;
+    if (parent === self) {
+      return true;
+    }
+    if (parent === frame) {
+      return false;
+    }
+    frame = parent;
+  }
+  // たどり切れないほど深いものは、子孫かどうか確かめられないので受けない
+  return true;
 }
 
 /** 応答が来ない操作を打ち切るまでの時間。拡張ホスト側は別ウィンドウ宛てを5秒で打ち切る。 */
@@ -377,6 +411,9 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     });
   };
   target.addEventListener('message', (event) => {
+    if (isFromDescendantFrame(event.source, target)) {
+      return;
+    }
     const message = event.data as McHostMessage | undefined;
     if (typeof message !== 'object' || message === null) {
       return;

@@ -20,9 +20,9 @@ import {
   SideQuestionForm,
 } from './extras';
 import { GitPanel } from './gitPanel';
-import { ReportView } from './reportView';
 import { OTHER_WINDOW_GIT } from './gitProtocol';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
+import { ReportView } from './reportView';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
 import { ConversationControls } from './conversationControls';
 import { ConfigSyncDialog } from './configSyncDialog';

@@ -1,7 +1,7 @@
 import { MAX_ATTACHMENT_BYTES, SUPPORTED_MEDIA_TYPES } from '../../provider/attachments';
 import { SESSION_TARGET_PREFIX } from '../../orchestrator/sessionBridge';
 import type { McAttachment, McTarget } from './protocol';
-import type { Bridge, ReplyResult } from './bridge';
+import { REPORT_URL_ERROR, type Bridge, type ReplyResult } from './bridge';
 
 /**
  * ブラウザー版Mission Control（Issue #2517）では、VS Codeのダイアログやクリップボードを使う
@@ -80,7 +80,7 @@ type ReportUrlFetcher = (target: McTarget) => Promise<ReplyResult>;
 async function reportUrl(scope: object | null, to: McTarget): Promise<ReplyResult> {
   const fetcher = (scope as { __missionControlReportUrl?: unknown } | null)
     ?.__missionControlReportUrl;
-  if (typeof fetcher !== 'function') return { ok: false, error: 'HTML報告を開けませんでした' };
+  if (typeof fetcher !== 'function') return { ok: false, error: REPORT_URL_ERROR };
   try {
     return await (fetcher as ReportUrlFetcher)({
       windowId: to.windowId,
@@ -88,7 +88,7 @@ async function reportUrl(scope: object | null, to: McTarget): Promise<ReplyResul
       threadId: to.threadId,
     });
   } catch {
-    return { ok: false, error: 'HTML報告を開けませんでした' };
+    return { ok: false, error: REPORT_URL_ERROR };
   }
 }
 

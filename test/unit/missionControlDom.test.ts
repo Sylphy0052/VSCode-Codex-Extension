@@ -709,6 +709,63 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     );
   });
 
+  it('ブラウザー版のHTML報告は、別の会話へ移って戻ると閉じ、使用済みのURLで枠を作り直さない（Issue #2519のレビュー）', async () => {
+    const { window, deliver } = boot(undefined, { browser: true });
+    const other = { ...runningSession, key: 's2', threadId: 't2', title: '別の会話' };
+    const pending: Array<(answer: unknown) => void> = [];
+    (window as unknown as Record<string, unknown>)['__missionControlReportUrl'] = () =>
+      new Promise((resolve) => pending.push(resolve));
+    await tick();
+    deliver({
+      type: 'snapshot',
+      snapshot: { ...snapshot([]), sessions: [runningSession, other] },
+    });
+    await tick();
+    const doc = window.document;
+    const reportButton = () => doc.querySelector<HTMLButtonElement>('.report-view button');
+    doc.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+    await tick();
+    reportButton()?.click();
+    await tick();
+    // 閉じて開き直した後に前の要求の応答が届いても、後の要求の結果を上書きしない
+    reportButton()?.click();
+    await tick();
+    reportButton()?.click();
+    await tick();
+    expect(pending).toHaveLength(2);
+    pending[1]!({ ok: true, url: '/mc/report/' + 'b'.repeat(64) });
+    await tick();
+    pending[0]!({ ok: true, url: '/mc/report/' + 'a'.repeat(64) });
+    await tick();
+    expect(doc.querySelector('.report-view iframe')?.getAttribute('src')).toBe(
+      '/mc/report/' + 'b'.repeat(64),
+    );
+
+    doc.querySelector<HTMLElement>('[data-row="s:s2"]')?.click();
+    await tick();
+    expect(doc.querySelector('.report-view iframe')).toBeNull();
+    doc.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+    await tick();
+    expect(doc.querySelector('.report-view iframe')).toBeNull();
+    expect(reportButton()?.textContent).toBe('HTML報告を開く');
+  });
+
+  it('子のフレーム（HTML報告）から届いたメッセージはホストのものとして扱わない（Issue #2519のレビュー）', async () => {
+    const { window, deliver } = boot(undefined, { browser: true });
+    await tick();
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+    await tick();
+    const child = { parent: window };
+    window.dispatchEvent(
+      new window.MessageEvent('message', {
+        data: { type: 'snapshot', snapshot: { ...snapshot([]), sessions: [] } },
+        source: child as unknown as Window,
+      }),
+    );
+    await tick();
+    expect(window.document.querySelector('[data-row="s:s1"]')).not.toBeNull();
+  });
+
   it('送信キューは一覧の外から↓で先頭へ入り、先頭が送られて繰り上がってもフォーカスが残る（Issue #2158のレビュー）', async () => {
     const { window, posted, deliver } = boot();
     await tick();

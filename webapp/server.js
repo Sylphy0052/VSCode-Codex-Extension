@@ -54,6 +54,10 @@ const MC_REPORT_TTL_MS = 60 * 1000;
 const MC_REPORT_URL_LIMIT = 32;
 const MC_REPORT_MAX_BYTES = 32 * 1024 * 1024;
 const MC_REPORT_PATH = /^\/mc\/report\/([a-f0-9]{64})$/;
+/** URLの期限切れ・使用済み、報告の消失・大きすぎのとき、iframeの中に出す文言 */
+const MC_REPORT_MISSING =
+  'HTML報告を読み込めませんでした。URLの期限が切れたか、報告が消えた可能性があります。閉じて開き直してください。';
+const MC_REPORT_MISSING_CSP = "default-src 'none'; frame-ancestors 'self'; sandbox";
 const REPORT_SCRIPT_TYPES = new Set(['', 'text/javascript', 'application/javascript', 'module']);
 
 /**
@@ -320,9 +324,17 @@ export function makeServer(
       if (reportPath) {
         const entry = reportUrls.get(reportPath[1]);
         reportUrls.delete(reportPath[1]);
-        if (!entry || entry.expiry < Date.now()) return res.writeHead(404).end();
-        const html = await readReport(entry.file).catch(() => undefined);
-        if (html === undefined) return res.writeHead(404).end();
+        const html =
+          entry && entry.expiry >= Date.now()
+            ? await readReport(entry.file).catch(() => undefined)
+            : undefined;
+        if (html === undefined) {
+          // iframeの中に理由を出す。空の404だと枠が白いまま残り、何が起きたか分からない
+          res.setHeader('Content-Security-Policy', MC_REPORT_MISSING_CSP);
+          return res
+            .writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+            .end(MC_REPORT_MISSING);
+        }
         res.setHeader('Content-Security-Policy', reportCsp(html));
         return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
       }

@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
-import { useState } from 'preact/hooks';
-import type { Bridge } from './bridge';
+import { useEffect, useState } from 'preact/hooks';
+import { REPORT_URL_ERROR, type Bridge, type ReplyResult } from './bridge';
 import type { McSession } from './protocol';
 
 /**
@@ -13,33 +13,39 @@ export function ReportView(props: { session: McSession; bridge: Bridge }): JSX.E
   const [opened, setOpened] = useState<{
     owner: string;
     /** 要求ごとの識別子。開き直した後に前の要求の応答で上書きしない */
-    request: object;
+    request: symbol;
     url?: string;
     error?: string;
   }>();
+  const owner = JSON.stringify([session.windowId, session.provider, session.threadId]);
+  // 別の会話へ切り替えたら閉じる。戻ったときに使用済みのURLで枠を作り直さない
+  useEffect(() => {
+    setOpened((current) =>
+      current === undefined || current.owner === owner ? current : undefined,
+    );
+  }, [owner]);
   const fetchUrl = bridge.reportUrl;
   if (fetchUrl === undefined) {
     return null;
   }
-  // 別の会話へ切り替えたら、前の会話の報告は出さない
-  const owner = JSON.stringify([session.windowId, session.provider, session.threadId]);
   const shown = opened?.owner === owner ? opened : undefined;
   const toggle = (): void => {
     if (shown !== undefined) {
       setOpened(undefined);
       return;
     }
-    const request = {};
+    const request = Symbol('report');
     setOpened({ owner, request });
-    void fetchUrl(session).then((result) => {
+    const settle = (result: ReplyResult): void => {
       setOpened((current) =>
         current?.request !== request
           ? current
           : result.ok && result.url !== undefined
             ? { owner, request, url: result.url }
-            : { owner, request, error: result.error ?? 'HTML報告を開けませんでした' },
+            : { owner, request, error: result.error ?? REPORT_URL_ERROR },
       );
-    });
+    };
+    void fetchUrl(session).then(settle, () => settle({ ok: false }));
   };
   return (
     <div class="report-view">
