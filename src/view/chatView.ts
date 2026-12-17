@@ -65,6 +65,17 @@ import {
 import { SKILLS_DISABLED_CONFIG_OVERLAY } from '../codex/skillDisable';
 import { extensionPluginRoots } from '../provider/extensionSkills';
 import { parseSkillsList } from '../codex/skillsStatus';
+import { readMcpServerStatusCapabilities } from '../codex/capabilitiesSource';
+import { parseConfigMcpServersEnabled } from '../codex/mcpStatus';
+import {
+  launchCapabilities,
+  reconcileCapabilities,
+  type CapabilitiesView,
+  type CapabilityCandidate,
+  type CapabilityList,
+  type Observed,
+  type ObservedMcpServer,
+} from '../provider/capabilities';
 import { effortsFor } from '../codex/modelCatalog';
 import { readSkillsList } from '../codex/skillsList';
 import { readRateLimits, type UsageSnapshot } from '../codex/usage';
@@ -5308,6 +5319,120 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.log.warn(`使用量を取得できませんでした: ${e instanceof Error ? e.message : e}`);
       return undefined;
     }
+  }
+
+  /** `mcpServerStatus/list`の取得上限（ページ数）。 */
+  private static readonly CAPABILITIES_MAX_PAGES = 10;
+
+  /**
+   * この会話で使えるスキル・MCPサーバー・ツール・プラグインを、起動予定と実行時の2段階で返す
+   * （Issue #2404）。`config/read`・`mcpServerStatus/list`・`skills/list`の読み取りだけで、
+   * ツールは実行しない。一部の照会が失敗したら`warnings`へ理由を入れ、全部失敗したら`ok:false`。
+   */
+  protected async capabilitiesOf(entry: ChatPanel): Promise<CapabilitiesView> {
+    const capturedAt = Date.now();
+    const failure = (reason: string): CapabilitiesView => ({
+      launch: { ok: false, phase: 'launch', reason },
+      runtime: { ok: false, phase: 'runtime', reason },
+      capturedAt,
+    });
+    try {
+      await this.connection.ensureStarted();
+    } catch (error) {
+      return failure(`Codexに接続できません: ${errorMessage(error)}`);
+    }
+    const threadId = entry.session.threadId;
+    const call = async (method: string, params: unknown): Promise<unknown> => {
+      const response = await this.connection.request(method, params);
+      if (response.error !== undefined) throw new Error(response.error.message);
+      return response.result;
+    };
+    const readServers = async (): Promise<unknown> => {
+      const data: unknown[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < ChatViewManager.CAPABILITIES_MAX_PAGES; page += 1) {
+        const result = await call('mcpServerStatus/list', {
+          detail: 'full',
+          ...(threadId === undefined ? {} : { threadId }),
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        const record =
+          typeof result === 'object' && result !== null ? (result as Record<string, unknown>) : {};
+        if (Array.isArray(record['data'])) data.push(...record['data']);
+        const next = record['nextCursor'];
+        if (typeof next !== 'string' || next === '') break;
+        cursor = next;
+      }
+      return { data };
+    };
+    const [config, servers, skills] = await Promise.allSettled([
+      call('config/read', { cwd: entry.cwd }),
+      readServers(),
+      call('skills/list', { cwds: [entry.cwd] }),
+    ]);
+    const reason = (r: PromiseRejectedResult): string => errorMessage(r.reason);
+    const warnings: string[] = [];
+    const candidates: CapabilityCandidate[] = [];
+    let mcpObserved: Observed<readonly ObservedMcpServer[]>;
+    let plugins: Observed<readonly string[]> = undefined;
+    if (servers.status === 'fulfilled') {
+      if (config.status === 'rejected') warnings.push(`設定の読み取り: ${reason(config)}`);
+      const enabled =
+        config.status === 'fulfilled' ? parseConfigMcpServersEnabled(config.value) : undefined;
+      const parsed = readMcpServerStatusCapabilities(servers.value, enabled);
+      if (parsed === undefined) {
+        warnings.push('MCPサーバー: 応答にサーバーの一覧がありません');
+        mcpObserved = { ok: false, reason: '応答にサーバーの一覧がありません' };
+      } else {
+        candidates.push(...parsed.candidates);
+        mcpObserved = { ok: true, value: parsed.observed };
+        plugins = { ok: true, value: parsed.plugins };
+      }
+    } else {
+      warnings.push(`MCPサーバー: ${reason(servers)}`);
+      mcpObserved = { ok: false, reason: reason(servers) };
+    }
+    let skillsObserved: Observed<readonly string[]> = undefined;
+    if (skills.status === 'fulfilled') {
+      const parsed = parseSkillsList(skills.value, extensionPluginRoots());
+      for (const w of parsed.warnings) warnings.push(`skill: ${w}`);
+      for (const skill of parsed.skills) {
+        candidates.push({
+          kind: 'skill',
+          origin: skill.origin,
+          name: skill.name,
+          enabled: skill.enabled,
+        });
+      }
+      skillsObserved = {
+        ok: true,
+        value: parsed.skills.filter((k) => k.enabled).map((k) => k.name),
+      };
+    } else {
+      warnings.push(`skill: ${reason(skills)}`);
+      skillsObserved = { ok: false, reason: reason(skills) };
+    }
+    if (!mcpObserved.ok && skillsObserved?.ok === false) {
+      return failure(warnings.join(' / '));
+    }
+    const launch: CapabilityList = {
+      ok: true,
+      phase: 'launch',
+      items: launchCapabilities(candidates),
+      warnings,
+    };
+    const runtime: CapabilityList = {
+      ok: true,
+      phase: 'runtime',
+      items: reconcileCapabilities(candidates, {
+        mcpServers: mcpObserved,
+        skills: skillsObserved,
+        plugins,
+        builtinTools: undefined,
+      }),
+      warnings,
+    };
+    return { launch, runtime, capturedAt };
   }
 
   private async chooseCodexSkill(
