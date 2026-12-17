@@ -73,13 +73,13 @@ ${sharedStyles()}
     height: 2px;
     overflow: hidden;
     z-index: 2;
-    background-color: color-mix(in srgb, var(--vscode-progressBar-background) 25%, transparent);
+    background-color: color-mix(in srgb, var(--vscode-charts-red) 25%, transparent);
   }
   #busyBarFill {
     height: 100%;
     width: 100%;
     transform-origin: left center;
-    background-color: var(--vscode-progressBar-background);
+    background-color: var(--vscode-charts-red);
     animation: busySlide 1.6s ease-in-out infinite;
   }
   @keyframes busySlide {
@@ -216,7 +216,7 @@ ${sharedStyles()}
     text-decoration: line-through;
   }
   .todo.in_progress .mark,
-  .todo.in_progress .text { color: var(--vscode-progressBar-background); }
+  .todo.in_progress .text { color: var(--vscode-charts-red); }
 
   /* ---- ファイルパス ---- */
   .path {
@@ -369,7 +369,7 @@ ${sharedStyles()}
   .change { display: flex; gap: 5px; align-items: baseline; }
   .change .mark { flex: none; }
   .change.completed .mark { color: var(--vscode-charts-green, var(--vscode-progressBar-background)); }
-  .change.started .mark { color: var(--vscode-progressBar-background); }
+  .change.started .mark { color: var(--vscode-charts-red); }
   .change.added .mark { color: var(--vscode-descriptionForeground); }
   .change.removed { color: var(--vscode-descriptionForeground); }
   .change.removed .text { text-decoration: line-through; }

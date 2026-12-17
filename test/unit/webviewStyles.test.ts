@@ -131,6 +131,16 @@ describe('chatStyles', () => {
     expect(css).toMatch(/\.item\.status-running \.head\s*\{[^}]*var\(--vscode-/);
   });
 
+  it('実行中の項目は外枠の応答中と同じ赤で示す（Issue #2576）', () => {
+    const css = stripComments(chatStyles());
+    expect(css).toMatch(/\.item\.status-running \.head\s*\{[^}]*var\(--vscode-charts-red\)/);
+    expect(css).toMatch(/\.item\.running \.body-fold\s*\{[^}]*var\(--vscode-charts-red\)/);
+    const progress = stripComments(progressStyles());
+    expect(progress).toMatch(/#busyBarFill\s*\{[^}]*background-color: var\(--vscode-charts-red\)/);
+    expect(progress).toMatch(/\.todo\.in_progress \.text\s*\{[^}]*var\(--vscode-charts-red\)/);
+    expect(progress).toMatch(/\.change\.started \.mark\s*\{[^}]*var\(--vscode-charts-red\)/);
+  });
+
   it('見出しのアイコンとラベルの並びを決めている（issue #714）', () => {
     const css = stripComments(chatStyles());
     // アイコンで子が3つになるため、ラベルを伸ばさないと操作ボタンが右端へ寄らない
