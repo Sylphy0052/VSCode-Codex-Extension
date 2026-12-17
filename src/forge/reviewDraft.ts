@@ -31,10 +31,10 @@ export interface ReviewLineComment {
   id: string;
   author: string;
   body: string;
-  path?: string;
-  line?: number;
-  url?: string;
-  resolved?: boolean;
+  path?: string | undefined;
+  line?: number | undefined;
+  url?: string | undefined;
+  resolved?: boolean | undefined;
 }
 
 /** 選択の元になる、1つのPRの1つの版の差分と指摘。 */
@@ -66,7 +66,7 @@ export interface ReviewCitation {
   id: string;
   kind: 'hunk' | 'comment';
   label: string;
-  url?: string;
+  url?: string | undefined;
 }
 
 export type ReviewDraftFailure = 'mismatch' | 'stale' | 'empty' | 'unknownSelection' | 'tooLarge';
