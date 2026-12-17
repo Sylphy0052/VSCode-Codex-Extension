@@ -161,7 +161,7 @@ describe('MissionControlViewManager（Issue #2136）', () => {
       },
     });
     const control = vi.fn();
-    const lifecycle = vi.fn(async () => ({ cancelled: true }));
+    const lifecycle = vi.fn(async () => ({ cancelled: true }) as const);
     const item = (provider: 'claude' | 'codex' | 'antigravity', threadId: string) => ({
       provider,
       threadId,
