@@ -7,6 +7,7 @@
  */
 
 import type { CapabilityCandidate, ObservedMcpServer } from '../provider/capabilities';
+import { asRecord, asString, AUTH_REQUIRED_REASON } from '../provider/capabilityFields';
 
 export interface McpServerStatusCapabilities {
   candidates: CapabilityCandidate[];
@@ -18,16 +19,10 @@ export interface McpServerStatusCapabilities {
 /** 設定由来のサーバーの提供元。 */
 export const CONFIG_ORIGIN = 'config';
 
-const str = (value: unknown): string => (typeof value === 'string' ? value : '');
-const rec = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-
 function observe(entry: Record<string, unknown>, name: string): ObservedMcpServer {
   const status = typeof entry['runtimeStatus'] === 'string' ? entry['runtimeStatus'] : null;
-  const toolsError = str(entry['toolsError']);
-  const toolsRec = rec(entry['tools']);
+  const toolsError = asString(entry['toolsError']);
+  const toolsRec = asRecord(entry['tools']);
   const tools = toolsRec === undefined ? [] : Object.keys(toolsRec);
   const failed = (reason: string): ObservedMcpServer => ({
     name,
@@ -44,12 +39,12 @@ function observe(entry: Record<string, unknown>, name: string): ObservedMcpServe
     case 'starting':
       return { name, state: 'pending', tools: undefined };
     case 'authenticationRequired':
-      return failed('認証が必要');
+      return failed(AUTH_REQUIRED_REASON);
     case 'failed':
     case 'cancelled':
       return failed(toolsError !== '' ? toolsError : status);
     case null:
-      if (rec(entry['serverInfo']) !== undefined) {
+      if (asRecord(entry['serverInfo']) !== undefined) {
         return toolsError !== '' ? failed(toolsError) : { name, state: 'available', tools };
       }
       return { name, state: 'pending', reason: '実行時の状態なし', tools: undefined };
@@ -67,7 +62,7 @@ export function readMcpServerStatusCapabilities(
   result: unknown,
   enabledMap: ReadonlyMap<string, boolean> = new Map(),
 ): McpServerStatusCapabilities | undefined {
-  const data = rec(result)?.['data'];
+  const data = asRecord(result)?.['data'];
   if (!Array.isArray(data)) {
     return undefined;
   }
@@ -76,13 +71,13 @@ export function readMcpServerStatusCapabilities(
   const plugins: string[] = [];
   const seenNames = new Set<string>();
   for (const raw of data) {
-    const entry = rec(raw);
-    const name = str(entry?.['name']);
+    const entry = asRecord(raw);
+    const name = asString(entry?.['name']);
     if (entry === undefined || name === '' || seenNames.has(name)) {
       continue;
     }
     seenNames.add(name);
-    const pluginId = str(entry['pluginId']);
+    const pluginId = asString(entry['pluginId']);
     if (pluginId !== '' && !plugins.includes(pluginId)) {
       plugins.push(pluginId);
     }

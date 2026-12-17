@@ -42,7 +42,7 @@ describe('readMcpServerStatusCapabilities', () => {
       { name: 'b', state: 'disabled', tools: undefined },
       { name: 'c', state: 'pending', tools: undefined },
       { name: 'd', state: 'pending', tools: undefined },
-      { name: 'e', state: 'failed', reason: '認証が必要', tools: undefined },
+      { name: 'e', state: 'failed', reason: '認証が必要です', tools: undefined },
       { name: 'f', state: 'failed', reason: 'boom', tools: undefined },
       { name: 'g', state: 'failed', reason: 'cancelled', tools: undefined },
       { name: 'h', state: 'available', tools: ['x'] },

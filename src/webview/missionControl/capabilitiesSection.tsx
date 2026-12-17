@@ -13,8 +13,8 @@ import type {
 const KIND_LABELS: Record<CapabilityKind, string> = {
   mcpServer: 'MCPサーバー',
   tool: 'ツール',
-  skill: 'skill',
-  plugin: 'plugin',
+  skill: 'スキル',
+  plugin: 'プラグイン',
 };
 const KIND_ORDER: readonly CapabilityKind[] = ['mcpServer', 'tool', 'skill', 'plugin'];
 

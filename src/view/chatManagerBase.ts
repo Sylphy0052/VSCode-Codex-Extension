@@ -74,6 +74,10 @@ import {
 import type { Attachment, AttachmentBox, AttachmentInput } from '../provider/attachments';
 import type { SlashCommand } from '../provider/slashCommands';
 import type { CapabilitiesView } from '../provider/capabilities';
+import {
+  sanitizeCapabilitiesView,
+  sanitizeCapabilityReason,
+} from '../provider/capabilitiesSanitize';
 import type {
   SessionApprovalDetail,
   SessionHandoffDetail,
@@ -2493,11 +2497,14 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     }
     if (action.kind === 'capabilities') {
       try {
-        return { ok: true, capabilities: await this.capabilitiesOf(entry) };
+        return {
+          ok: true,
+          capabilities: sanitizeCapabilitiesView(await this.capabilitiesOf(entry)),
+        };
       } catch (e: unknown) {
         return {
           ok: false,
-          error: `使えるスキル・ツールを取り寄せられませんでした: ${e instanceof Error ? e.message : String(e)}`,
+          error: `使えるスキル・ツールを取り寄せられませんでした: ${sanitizeCapabilityReason(e instanceof Error ? e.message : String(e))}`,
         };
       }
     }

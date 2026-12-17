@@ -68,11 +68,10 @@ import { parseSkillsList } from '../codex/skillsStatus';
 import { readMcpServerStatusCapabilities } from '../codex/capabilitiesSource';
 import { parseConfigMcpServersEnabled } from '../codex/mcpStatus';
 import {
-  launchCapabilities,
-  reconcileCapabilities,
+  buildCapabilitiesView,
+  failedCapabilitiesView,
   type CapabilitiesView,
   type CapabilityCandidate,
-  type CapabilityList,
   type Observed,
   type ObservedMcpServer,
 } from '../provider/capabilities';
@@ -388,6 +387,8 @@ const SIDE_QUESTION_TAB_TITLE = '脇道';
  * 通知そのものが届かない場合に確認を無期限で止めないための保険。
  */
 const MCP_STARTUP_CHECK_TIMEOUT_MS = 8_000;
+/** `mcpServerStatus/list`の取得上限（ページ数）。 */
+const CAPABILITIES_MAX_PAGES = 10;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -5321,9 +5322,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
   }
 
-  /** `mcpServerStatus/list`の取得上限（ページ数）。 */
-  private static readonly CAPABILITIES_MAX_PAGES = 10;
-
   /**
    * この会話で使えるスキル・MCPサーバー・ツール・プラグインを、起動予定と実行時の2段階で返す
    * （Issue #2404）。`config/read`・`mcpServerStatus/list`・`skills/list`の読み取りだけで、
@@ -5331,17 +5329,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    */
   protected override async capabilitiesOf(entry: ChatPanel): Promise<CapabilitiesView> {
     const capturedAt = Date.now();
-    const failure = (reason: string): CapabilitiesView => ({
-      launch: { ok: false, phase: 'launch', reason },
-      runtime: { ok: false, phase: 'runtime', reason },
-      capturedAt,
-    });
     try {
       await this.connection.ensureStarted();
     } catch (error) {
-      return failure(`Codexに接続できません: ${errorMessage(error)}`);
+      return failedCapabilitiesView(`Codexに接続できません: ${errorMessage(error)}`, capturedAt);
     }
     const threadId = entry.session.threadId;
+    const warnings: string[] = [];
+    if (threadId === undefined) {
+      warnings.push(
+        'MCPサーバー: 会話がまだ始まっていないため、会話に結び付かない状態を表示しています',
+      );
+    }
     const call = async (method: string, params: unknown): Promise<unknown> => {
       const response = await this.connection.request(method, params);
       if (response.error !== undefined) throw new Error(response.error.message);
@@ -5350,7 +5349,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const readServers = async (): Promise<unknown> => {
       const data: unknown[] = [];
       let cursor: string | undefined;
-      for (let page = 0; page < ChatViewManager.CAPABILITIES_MAX_PAGES; page += 1) {
+      for (let page = 0; page < CAPABILITIES_MAX_PAGES; page += 1) {
         const result = await call('mcpServerStatus/list', {
           detail: 'full',
           ...(threadId === undefined ? {} : { threadId }),
@@ -5371,7 +5370,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       call('skills/list', { cwds: [entry.cwd] }),
     ]);
     const reason = (r: PromiseRejectedResult): string => errorMessage(r.reason);
-    const warnings: string[] = [];
     const candidates: CapabilityCandidate[] = [];
     let mcpObserved: Observed<readonly ObservedMcpServer[]>;
     let plugins: Observed<readonly string[]> = undefined;
@@ -5392,10 +5390,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       warnings.push(`MCPサーバー: ${reason(servers)}`);
       mcpObserved = { ok: false, reason: reason(servers) };
     }
-    let skillsObserved: Observed<readonly string[]> = undefined;
+    // skills/listは候補（設定上のスキル）の元で、会話ごとの登録状態は返さない。
+    // 実行時の欄を同じ一覧から作ると候補と同じ結果の写しになるため、確認中のままにする
+    warnings.push(
+      'スキル: Codexは会話ごとのスキル登録を返さないため、実行時の欄では確認中と表示します',
+    );
     if (skills.status === 'fulfilled') {
       const parsed = parseSkillsList(skills.value, extensionPluginRoots());
-      for (const w of parsed.warnings) warnings.push(`skill: ${w}`);
+      for (const w of parsed.warnings) warnings.push(`スキル: ${w}`);
       for (const skill of parsed.skills) {
         candidates.push({
           kind: 'skill',
@@ -5404,35 +5406,16 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           enabled: skill.enabled,
         });
       }
-      skillsObserved = {
-        ok: true,
-        value: parsed.skills.filter((k) => k.enabled).map((k) => k.name),
-      };
     } else {
-      warnings.push(`skill: ${reason(skills)}`);
-      skillsObserved = { ok: false, reason: reason(skills) };
+      warnings.push(`スキル: ${reason(skills)}`);
     }
-    if (!mcpObserved.ok && skillsObserved?.ok === false) {
-      return failure(warnings.join(' / '));
-    }
-    const launch: CapabilityList = {
-      ok: true,
-      phase: 'launch',
-      items: launchCapabilities(candidates),
+    return buildCapabilitiesView({
+      candidates,
       warnings,
-    };
-    const runtime: CapabilityList = {
-      ok: true,
-      phase: 'runtime',
-      items: reconcileCapabilities(candidates, {
-        mcpServers: mcpObserved,
-        skills: skillsObserved,
-        plugins,
-        builtinTools: undefined,
-      }),
-      warnings,
-    };
-    return { launch, runtime, capturedAt };
+      capturedAt,
+      allFailed: !mcpObserved.ok && skills.status === 'rejected',
+      observation: { mcpServers: mcpObserved, skills: undefined, plugins, builtinTools: undefined },
+    });
   }
 
   private async chooseCodexSkill(

@@ -10,7 +10,8 @@ import type { Logger } from '../log';
 import { isSessionProvider } from '../orchestrator/sessionBridge';
 import { stripControlChars } from '../orchestrator/sanitize';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
-import { readCapabilitiesView, type CapabilitiesView } from '../provider/capabilities';
+import type { CapabilitiesView } from '../provider/capabilities';
+import { readCapabilitiesView } from '../provider/capabilitiesSanitize';
 import { isApprovalLevel, type ApprovalLevel } from '../provider/approvalLevel';
 import { parseAttachmentInputs, type AttachmentInput } from '../provider/attachments';
 import {
@@ -1505,11 +1506,24 @@ function parseReply(raw: string): SessionHubReply | undefined {
   if (typeof v.requestId !== 'string' || typeof v.ok !== 'boolean') {
     return undefined;
   }
+  const payload = parsePayload(v.payload);
+  // Issue #2404: 使えるスキル・ツールの応答が読めなかったら、空の成功にせず失敗の理由を返す
+  const rawPayload = v.payload;
+  const brokenCapabilities =
+    v.ok &&
+    payload === undefined &&
+    typeof rawPayload === 'object' &&
+    rawPayload !== null &&
+    (rawPayload as Record<string, unknown>).capabilities !== undefined;
   return {
     requestId: v.requestId,
-    ok: v.ok,
-    error: typeof v.error === 'string' ? v.error : undefined,
-    payload: parsePayload(v.payload),
+    ok: v.ok && !brokenCapabilities,
+    error: brokenCapabilities
+      ? '応答の形式が不正です'
+      : typeof v.error === 'string'
+        ? v.error
+        : undefined,
+    payload,
   };
 }
 

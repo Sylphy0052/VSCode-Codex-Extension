@@ -6,8 +6,13 @@ import {
   reconcileCapabilities,
   type CapabilityCandidate,
   type CapabilityItem,
+  type CapabilityList,
   type RuntimeObservation,
 } from '../../src/provider/capabilities';
+import {
+  readCapabilitiesView,
+  sanitizeCapabilitiesView,
+} from '../../src/provider/capabilitiesSanitize';
 
 const none: RuntimeObservation = {
   mcpServers: undefined,
@@ -162,5 +167,79 @@ describe('indexCapabilities', () => {
     ]);
     expect(index.size).toBe(3);
     expect(index.get(capabilityKey(base))?.state).toBe('available');
+  });
+});
+
+describe('sanitizeCapabilitiesView / readCapabilitiesView', () => {
+  const list = (items: CapabilityItem[], warnings: string[] = []): CapabilityList => ({
+    ok: true,
+    phase: 'runtime',
+    items,
+    warnings,
+  });
+
+  it('改行と制御文字を除き、名前を200字・理由を500字で切る', () => {
+    const view = sanitizeCapabilitiesView({
+      launch: list([]),
+      runtime: list([
+        {
+          name: `a\nb\u0000c${'x'.repeat(300)}`,
+          origin: 'o\r\np',
+          kind: 'skill',
+          state: 'failed',
+          reason: `r\n${'y'.repeat(600)}`,
+        },
+      ]),
+      capturedAt: 1,
+    });
+    const item = view.runtime.ok ? view.runtime.items[0] : undefined;
+    expect(item?.name.includes('\n')).toBe(false);
+    expect(item?.name.includes('\u0000')).toBe(false);
+    expect(item?.name.length).toBeLessThanOrEqual(201);
+    expect(item?.origin).not.toMatch(/[\r\n]/);
+    expect(item?.reason?.length).toBeLessThanOrEqual(501);
+  });
+
+  it('トークン状の文字列を伏せる（理由・警告・失敗理由とも）', () => {
+    const token = `ghp_${'a'.repeat(36)}`;
+    const view = sanitizeCapabilitiesView({
+      launch: { ok: false, phase: 'launch', reason: `失敗 ${token}` },
+      runtime: list(
+        [{ name: 'n', origin: 'o', kind: 'mcpServer', state: 'failed', reason: token }],
+        [`警告 ${token}`],
+      ),
+      capturedAt: 1,
+    });
+    expect(JSON.stringify(view)).not.toContain(token);
+  });
+
+  it('項目が500件を超えたら切り、警告を足す', () => {
+    const items: CapabilityItem[] = Array.from({ length: 501 }, (_, i) => ({
+      name: `n${i}`,
+      origin: 'o',
+      kind: 'tool',
+      state: 'available',
+    }));
+    const view = sanitizeCapabilitiesView({
+      launch: list(items),
+      runtime: list([]),
+      capturedAt: 1,
+    });
+    expect(view.launch.ok && view.launch.items).toHaveLength(500);
+    expect(view.launch.ok && view.launch.warnings).toContain(
+      '表示件数の上限（500件）を超えたため、一部を省きました',
+    );
+  });
+
+  it('壊れた項目を捨てたら件数を警告に足し、capturedAtが不正なら全体を捨てる', () => {
+    const raw = {
+      launch: { ok: true, items: [{ name: 1 }], warnings: [] },
+      runtime: { ok: true, items: [], warnings: [] },
+      capturedAt: 5,
+    };
+    const view = readCapabilitiesView(raw);
+    expect(view?.launch.ok && view.launch.warnings).toContain('形式が不正な項目を1件省きました');
+    expect(readCapabilitiesView({ ...raw, capturedAt: 0 })).toBeUndefined();
+    expect(readCapabilitiesView({ ...raw, capturedAt: Number.NaN })).toBeUndefined();
   });
 });

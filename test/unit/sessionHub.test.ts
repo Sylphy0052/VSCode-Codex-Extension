@@ -1169,7 +1169,7 @@ describe('SessionHubRequestPort', () => {
       launch: {
         ok: true,
         phase: 'launch',
-        warnings: ['w'],
+        warnings: ['w', '形式が不正な項目を2件省きました'],
         items: [{ name: 'a', origin: 'user', kind: 'skill', state: 'pending', reason: 'r' }],
       },
       runtime: { ok: false, phase: 'runtime', reason: '止まっている' },

@@ -76,11 +76,10 @@ import {
   type InitCapabilities,
 } from './capabilitiesSource';
 import {
-  launchCapabilities,
-  reconcileCapabilities,
+  buildCapabilitiesView,
+  failedCapabilitiesView,
   type CapabilitiesView,
   type CapabilityCandidate,
-  type CapabilityList,
   type Observed,
   type ObservedMcpServer,
 } from '../provider/capabilities';
@@ -149,6 +148,8 @@ export type ForkLaunchOutcome = { ok: true } | { ok: false; reason: string };
 
 /** 休止のために入力を閉じてから、シグナルで止めるまで待つ時間。 */
 const SUSPEND_GRACE_MS = 5_000;
+/** 使えるスキル・ツールの照会（mcp_status・reload_skills）を待つ時間。 */
+const CAPABILITIES_QUERY_TIMEOUT_MS = 10_000;
 
 /**
  * `claude` プロセスの起動（統合テストの差し替え口。Issue #186）。
@@ -1646,6 +1647,7 @@ export class ClaudeStreamSession {
   private requestMcpConfiguration(
     request: Record<string, unknown>,
     timeoutMs: number,
+    timeoutMessage = 'MCP接続の応答が時間切れになりました。議論は送信していません',
   ): Promise<ControlResponse> {
     if (this.proc === undefined) return Promise.reject(new Error('Claude Codeが終了しました'));
     const requestId = this.claim('mcpConfigure');
@@ -1657,7 +1659,7 @@ export class ClaudeStreamSession {
       };
       const timer = setTimeout(() => {
         finish();
-        reject(new Error('MCP接続の応答が時間切れになりました。議論は送信していません'));
+        reject(new Error(timeoutMessage));
       }, timeoutMs);
       this.mcpConfigureWaiting.set(requestId, {
         resolve: (response) => {
@@ -1693,14 +1695,28 @@ export class ClaudeStreamSession {
    * プロセスが無ければ`undefined`を返す（`checkMcpStatus`と同じ「見えない」側への
    * 倒し方）。呼び出し側（`ClaudeChatViewManager`）はこれを「対象外」として扱い、
    * 通知を出さない。
+   *
+   * `timeoutMs`を渡すと、その時間で応答が無ければ待機（`skillsWaiting`と`outgoing`）を
+   * 片付けて`undefined`で解決する。待機が残るとアイドル判定が永久に偽になる。
    */
-  reloadSkills(): Promise<SkillsSnapshot | undefined> {
+  reloadSkills(timeoutMs?: number): Promise<SkillsSnapshot | undefined> {
     if (this.proc === undefined) {
       return Promise.resolve(undefined);
     }
     const requestId = this.claim('reloadSkills');
     return new Promise((resolve) => {
-      this.skillsWaiting.set(requestId, resolve);
+      let timer: NodeJS.Timeout | undefined;
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          this.skillsWaiting.delete(requestId);
+          this.outgoing.delete(requestId);
+          resolve(undefined);
+        }, timeoutMs);
+      }
+      this.skillsWaiting.set(requestId, (snapshot) => {
+        clearTimeout(timer);
+        resolve(snapshot);
+      });
       this.write(buildReloadSkillsRequest(requestId));
     });
   }
@@ -1713,17 +1729,18 @@ export class ClaudeStreamSession {
   async readCapabilities(): Promise<CapabilitiesView> {
     const capturedAt = Date.now();
     if (this.proc === undefined) {
-      const reason = 'CLIが止まっているため確認できません（次の送信で起動します）';
-      return {
-        launch: { ok: false, phase: 'launch', reason },
-        runtime: { ok: false, phase: 'runtime', reason },
+      return failedCapabilitiesView(
+        'CLIが止まっているため確認できません（次の送信で起動します）',
         capturedAt,
-      };
+      );
     }
     const proc = this.proc;
-    let skillsTimer: NodeJS.Timeout | undefined;
     const [mcp, skills] = await Promise.all([
-      this.requestMcpConfiguration({ subtype: 'mcp_status' }, 10000).then(
+      this.requestMcpConfiguration(
+        { subtype: 'mcp_status' },
+        CAPABILITIES_QUERY_TIMEOUT_MS,
+        'MCPサーバーの照会が時間切れになりました',
+      ).then(
         (response) => {
           const parsed = readMcpStatusCapabilities(response.payload);
           return parsed ?? { error: 'MCPサーバーの一覧が応答に含まれていません' };
@@ -1732,21 +1749,14 @@ export class ClaudeStreamSession {
           error: error instanceof Error ? error.message : 'MCPサーバーの照会に失敗しました',
         }),
       ),
-      Promise.race([
-        this.reloadSkills(),
-        new Promise<undefined>((resolve) => {
-          skillsTimer = setTimeout(() => resolve(undefined), 10000);
-        }),
-      ]).finally(() => clearTimeout(skillsTimer)),
+      this.reloadSkills(CAPABILITIES_QUERY_TIMEOUT_MS),
     ]);
     if (this.proc !== proc) {
       // 照会の間にCLIが起動し直した。古いプロセスの結果は今の会話の一覧として出さない
-      const reason = '照会の途中でCLIが起動し直しました。もう一度取得してください';
-      return {
-        launch: { ok: false, phase: 'launch', reason },
-        runtime: { ok: false, phase: 'runtime', reason },
+      return failedCapabilitiesView(
+        '照会の途中でCLIが起動し直しました。もう一度取得してください',
         capturedAt,
-      };
+      );
     }
 
     const candidates: CapabilityCandidate[] = [];
@@ -1766,11 +1776,9 @@ export class ClaudeStreamSession {
     }
     let skillsObserved: Observed<readonly string[]> = undefined;
     if (skills === undefined || !skills.ok) {
-      warnings.push(`skill: ${skills?.reason ?? '一覧の応答が時間切れになりました'}`);
-      skillsObserved = {
-        ok: false,
-        reason: skills?.reason ?? '一覧の応答が時間切れになりました',
-      };
+      const reason = skills?.reason ?? '一覧の応答が時間切れになりました';
+      warnings.push(`スキル: ${reason}`);
+      skillsObserved = { ok: false, reason };
     } else {
       for (const skill of skills.skills) {
         candidates.push({
@@ -1786,32 +1794,18 @@ export class ClaudeStreamSession {
       // 実行時の登録はinitが知らせた一覧だけで判断する。initがまだ無ければ候補は確認中のまま
       skillsObserved = { ok: true, value: init.skills };
     }
-    if (mcpObserved.ok === false && skillsObserved?.ok === false) {
-      const reason = warnings.join(' / ');
-      return {
-        launch: { ok: false, phase: 'launch', reason },
-        runtime: { ok: false, phase: 'runtime', reason },
-        capturedAt,
-      };
-    }
-    const launch: CapabilityList = {
-      ok: true,
-      phase: 'launch',
-      items: launchCapabilities(candidates),
+    return buildCapabilitiesView({
+      candidates,
       warnings,
-    };
-    const runtime: CapabilityList = {
-      ok: true,
-      phase: 'runtime',
-      items: reconcileCapabilities(candidates, {
+      capturedAt,
+      allFailed: !mcpObserved.ok && skillsObserved?.ok === false,
+      observation: {
         mcpServers: mcpObserved,
         skills: skillsObserved,
         plugins: init === undefined ? undefined : { ok: true, value: init.plugins },
         builtinTools: init === undefined ? undefined : { ok: true, value: init.builtinTools },
-      }),
-      warnings,
-    };
-    return { launch, runtime, capturedAt };
+      },
+    });
   }
 
   /**

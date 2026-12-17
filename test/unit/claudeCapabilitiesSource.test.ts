@@ -67,9 +67,9 @@ describe('readMcpStatusCapabilities', () => {
       { name: 'a', state: 'available', tools: ['t1', 't2'] },
       { name: 'b', state: 'disabled', tools: undefined },
       { name: 'c', state: 'pending', tools: undefined },
-      { name: 'd', state: 'failed', reason: '認証が必要', tools: undefined },
+      { name: 'd', state: 'failed', reason: '認証が必要です', tools: undefined },
       { name: 'e', state: 'failed', reason: 'boom', tools: undefined },
-      { name: 'f', state: 'failed', reason: '接続に失敗', tools: undefined },
+      { name: 'f', state: 'failed', reason: '接続に失敗しました', tools: undefined },
       { name: 'g', state: 'pending', tools: undefined },
     ]);
   });
