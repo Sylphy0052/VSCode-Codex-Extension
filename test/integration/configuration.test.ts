@@ -14,10 +14,16 @@ function readConfigurationSchema(): Record<string, ConfigurationProperty> {
   if (ext === undefined) {
     throw new Error(`拡張機能 ${EXTENSION_ID} が見つからない`);
   }
+  // 設定は区分ごとの配列で宣言している（Issue #2563）。区分をまたいで1つにまとめる
   const pkg = JSON.parse(fs.readFileSync(path.join(ext.extensionPath, 'package.json'), 'utf8')) as {
-    contributes: { configuration: { properties: Record<string, ConfigurationProperty> } };
+    contributes: {
+      configuration: Array<{ properties?: Record<string, ConfigurationProperty> }>;
+    };
   };
-  return pkg.contributes.configuration.properties;
+  return Object.assign(
+    {},
+    ...pkg.contributes.configuration.map((s) => s.properties ?? {}),
+  ) as Record<string, ConfigurationProperty>;
 }
 
 /** 統合テスト用の使い捨てVSCodeプロファイル（`test/integration/fixtures/setup.mjs`）が

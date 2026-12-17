@@ -1,6 +1,5 @@
-import { readFileSync } from 'node:fs';
-import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { readManifestConfigurationProperties } from '../helpers/manifestConfiguration';
 import { initialChatState, type ChatItem, type ChatState } from '../../src/appserver/chatState';
 import type { LoopPlan, LoopStopReason } from '../../src/loop/loopController';
 import { runSingleTurnTask, SingleTurnTimeoutError } from '../../src/orchestrator/planner';
@@ -11,13 +10,6 @@ import type {
 } from '../../src/orchestrator/taskSession';
 import { partialSecondOpinionDisplay } from '../../src/secondOpinion/display';
 import { DEFAULT_SECOND_OPINION_TIMEOUT_MS, runSecondOpinion } from '../../src/secondOpinion/run';
-
-/** `package.json` の既定値と定数がずれていないかを見るために読む（`.json` はimportできない）。 */
-const manifest = JSON.parse(
-  readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'),
-) as {
-  contributes: { configuration: { properties: Record<string, { default?: unknown }> } };
-};
 
 const agentMessage = (id: string, text: string): ChatItem => ({
   id,
@@ -262,8 +254,9 @@ describe('打ち切り時の表示（Issue #907）', () => {
 describe('既定のタイムアウト（Issue #907）', () => {
   it('15分で、package.json の既定と一致する', () => {
     expect(DEFAULT_SECOND_OPINION_TIMEOUT_MS).toBe(15 * 60_000);
-    expect(
-      manifest.contributes.configuration.properties['agent.secondOpinion.timeoutMs']?.default,
-    ).toBe(DEFAULT_SECOND_OPINION_TIMEOUT_MS);
+    // `package.json` の既定値と定数がずれていないかを見る（`.json` はimportできない）
+    expect(readManifestConfigurationProperties()['agent.secondOpinion.timeoutMs']?.default).toBe(
+      DEFAULT_SECOND_OPINION_TIMEOUT_MS,
+    );
   });
 });
