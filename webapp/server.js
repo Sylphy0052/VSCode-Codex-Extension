@@ -90,7 +90,10 @@ export function makeServer(
 ) {
   const instance = randomBytes(16).toString('hex');
   const used = new Map();
-  /** 処理済みの操作ID → 忘れる時刻。同じサーバの間だけ二重実行を防ぐ（交代すると消える）。 */
+  /**
+   * 処理済みの操作ID → 忘れる時刻。同じサーバの間だけ二重実行を防ぐ（交代すると消える）。
+   * 接続（client）では分けない。合言葉を入れ直すとclientが変わるが、同じ操作は同じIDで届く。
+   */
   const ops = new Map();
   /** 処理済みなら真を返す。まだなら処理済みとして覚える。 */
   function handled(op) {
@@ -116,7 +119,8 @@ export function makeServer(
     return timingSafeEqual(Buffer.from(expected), Buffer.from(match[2]));
   }
 
-  function authenticated(req, content, secret) {
+  /** `op`は操作ID（Issue #2565）。あれば署名の対象に含める。 */
+  function authenticated(req, content, secret, op) {
     if (!key) return true;
     if (!secret) return false;
     const match = /^MC (\d{13}\.[a-f0-9-]{36})\.([a-f0-9]{64})$/.exec(
@@ -128,7 +132,9 @@ export function makeServer(
     const timestamp = Number(nonce.slice(0, 13));
     for (const [id, expiry] of used) if (expiry < now) used.delete(id);
     if (Math.abs(now - timestamp) > 30000 || used.has(nonce)) return false;
-    const expected = proof(secret, [instance, nonce, req.method, req.url, content].join('\n'));
+    const parts = [instance, nonce, req.method, req.url, content];
+    if (op !== undefined) parts.push(op);
+    const expected = proof(secret, parts.join('\n'));
     if (!timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return false;
     used.set(nonce, timestamp + 30000);
     return true;
@@ -299,11 +305,15 @@ export function makeServer(
         if (!stream) return json({ error: '画面を読み直してください' }, 409);
         if (!/^MC \d{13}\.[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(req.headers.authorization ?? ''))
           return res.writeHead(401).end();
+        // 操作ID（Issue #2565）は署名に含めるので、形の違うものは受けない
+        const op = req.headers['x-mission-op'];
+        if (op !== undefined && (typeof op !== 'string' || !MC_OP_PATTERN.test(op)))
+          return json({ error: '操作の形式かサイズを確認してください' }, 400);
         let data;
         let size;
         try {
           const content = await body(req, MC_POST_LIMIT);
-          if (!authenticated(req, content, secret)) return res.writeHead(401).end();
+          if (!authenticated(req, content, secret, op)) return res.writeHead(401).end();
           size = Buffer.byteLength(content);
           data = JSON.parse(content);
         } catch {
@@ -317,9 +327,7 @@ export function makeServer(
           return json({ error: '画面を読み直してください' }, 409);
         // 読み直した画面が送り直した操作は、このサーバで処理済みなら実行しない。届かなかった
         // 操作を処理済みとしないよう、409の判定より後で覚える
-        const op = req.headers['x-mission-op'];
-        if (typeof op === 'string' && MC_OP_PATTERN.test(op) && handled(op))
-          return json({ ok: true, duplicate: true });
+        if (op !== undefined && handled(op)) return json({ ok: true, duplicate: true });
         stream.view.receive(data);
         return json({ ok: true });
       }

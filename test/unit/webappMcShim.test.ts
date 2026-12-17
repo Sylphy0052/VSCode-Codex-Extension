@@ -295,7 +295,9 @@ describe('mc-shim 送り終わらなかった操作の送り直し（Issue #2565
     ]);
     expect(second.posts[1]?.op).toBe(kept[0]?.op);
     expect(second.doc.getElementById('mc-notice')?.textContent).toContain('1件を送り直しました');
-    expect(second.doc.getElementById('mc-notice')?.textContent).toContain('1件（会話の送信など）');
+    expect(second.doc.getElementById('mc-notice')?.textContent).toContain(
+      '1件（会話の送信・古い操作など）',
+    );
     expect(second.storage.has(PENDING)).toBe(false);
   });
 
@@ -314,5 +316,124 @@ describe('mc-shim 送り終わらなかった操作の送り直し（Issue #2565
     expect(env.posts).toHaveLength(2);
     expect(env.storage.has(PENDING)).toBe(false);
     expect(env.reload).not.toHaveBeenCalled();
+  });
+
+  const send = { type: 'control', action: 'send', seq: 5, text: 'やあ' };
+  const keptEntry = (message: unknown, extra: Record<string, unknown> = {}) =>
+    JSON.stringify([
+      { op: '11111111-1111-1111-1111-111111111111', at: Date.now(), message, ...extra },
+    ]);
+
+  it('10分より古い控えと、送り直しが続けて失敗した控えは送り直さず、件数を知らせる', async () => {
+    const storage = new Map(saved);
+    storage.set(
+      PENDING,
+      JSON.stringify([
+        {
+          op: '11111111-1111-1111-1111-111111111111',
+          at: Date.now() - 11 * 60 * 1000,
+          message: send,
+        },
+        { op: '22222222-2222-2222-2222-222222222222', at: Date.now(), message: send, tries: 2 },
+      ]),
+    );
+    const env = load(
+      route(() => json({ ok: true })),
+      storage,
+    );
+    await flushAll(0);
+    api(env)?.postMessage({ type: 'ready' });
+    await flushAll(0);
+    expect(env.posts.map((p) => p.body)).toEqual([{ type: 'ready' }]);
+    expect(env.doc.getElementById('mc-notice')?.textContent).toContain('2件');
+    expect(env.storage.has(PENDING)).toBe(false);
+  });
+
+  it('readyの前にまた読み直しても、送り直しは次の画面で1回だけ', async () => {
+    const storage = new Map(saved);
+    storage.set(PENDING, keptEntry(send));
+    // readyを送らずに終わる画面
+    load(
+      route(() => json({ ok: true })),
+      storage,
+    );
+    await flushAll(0);
+    expect(storage.has(PENDING)).toBe(true);
+    const env = load(
+      route(() => json({ ok: true })),
+      storage,
+    );
+    await flushAll(0);
+    api(env)?.postMessage({ type: 'ready' });
+    api(env)?.postMessage({ type: 'ready' });
+    await flushAll(0);
+    expect(env.posts.filter((p) => (p.body as { type?: string }).type === 'control')).toHaveLength(
+      1,
+    );
+  });
+
+  it('大きすぎる操作は本文を控えず、会話の拒否は控えから外す', async () => {
+    const env = load(
+      route(() => json({ error: 'x' }, 400)),
+      new Map(saved),
+    );
+    // 送信の前に控えを見るため、ストリームを開く前に積む
+    api(env)?.postMessage({
+      type: 'control',
+      action: 'send',
+      seq: 1,
+      text: 'x'.repeat(300 * 1024),
+    });
+    const kept = JSON.parse(env.storage.get(PENDING) ?? '[]') as Array<{ message?: unknown }>;
+    expect(kept).toHaveLength(1);
+    expect(kept[0]?.message).toBeUndefined();
+    await flushAll(0);
+    api(env)?.postMessage({ type: 'conversation', action: 'execute', seq: 1 });
+    await flushAll(0);
+    expect(env.storage.has(PENDING)).toBe(false);
+  });
+
+  it('sessionStorageに入り切らなければ、新しい控えから本文を捨てる', async () => {
+    const storage = new Map(saved);
+    const env = load(
+      route(() => {
+        throw new Error('network');
+      }),
+      storage,
+    );
+    const original = storage.set.bind(storage);
+    storage.set = (k: string, v: string) => {
+      if (k === PENDING && v.length > 200) throw new Error('QuotaExceededError');
+      return original(k, v);
+    };
+    api(env)?.postMessage({ type: 'setPref', key: 'a', value: 1 });
+    api(env)?.postMessage({ type: 'setPref', key: 'b', value: 'y'.repeat(100) });
+    const kept = JSON.parse(storage.get(PENDING) ?? '[]') as Array<{ message?: unknown }>;
+    expect(kept).toHaveLength(2);
+    expect(kept[0]?.message).toEqual({ type: 'setPref', key: 'a', value: 1 });
+    expect(kept[1]?.message).toBeUndefined();
+  });
+
+  it('送り直した操作の応答は画面へ渡さず、失敗だけ知らせる', async () => {
+    const storage = new Map(saved);
+    storage.set(PENDING, keptEntry(send));
+    const line = JSON.stringify({ type: 'controlResult', seq: -1, ok: false, error: '期限切れ' });
+    const env = load((url) => {
+      if (url === '/api/mc/post') return json({ ok: true });
+      return healthy(
+        () =>
+          new Response(
+            new ReadableStream({
+              start: (c) => setTimeout(() => c.enqueue(new TextEncoder().encode(line + '\n')), 10),
+            }),
+          ),
+      )(url);
+    }, storage);
+    await flushAll(0);
+    api(env)?.postMessage({ type: 'ready' });
+    await flushAll(50);
+    expect(env.doc.getElementById('mc-notice')?.textContent).toContain('期限切れ');
+    const dispatched = (env.window as { dispatchEvent: ReturnType<typeof vi.fn> }).dispatchEvent;
+    expect(dispatched).not.toHaveBeenCalled();
   });
 });

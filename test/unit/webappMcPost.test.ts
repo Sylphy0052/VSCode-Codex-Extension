@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { request, type IncomingMessage } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // ブラウザー版MCの送信の操作IDとストリームの上限（Issue #2565）。webapp/server.js を実際に立てて確かめる
 interface ServerModule {
@@ -88,16 +88,22 @@ describe('/api/mc/post の操作IDと、ストリームの上限（Issue #2565�
     });
     const instance = String(health.headers['x-mission-instance']);
     await text(health);
-    const sign = (method: string, path: string, body = '') => {
+    const sign = (method: string, path: string, body = '', op?: string) => {
       const nonce = String(Date.now()) + '.' + randomUUID();
-      return 'MC ' + nonce + '.' + proof(secret, [instance, nonce, method, path, body].join('\n'));
+      const parts = [instance, nonce, method, path, body, ...(op === undefined ? [] : [op])];
+      return 'MC ' + nonce + '.' + proof(secret, parts.join('\n'));
     };
     const base = { Host: host, 'X-Mission-Control': '1', 'X-Mission-Client': client };
     const stream = await open(port, 'GET', '/api/mc/stream', {
       ...base,
       Authorization: sign('GET', '/api/mc/stream'),
     });
-    const post = async (message: unknown, op?: string) => {
+    /** `signedOp`は署名に含める操作ID（既定は送る操作IDと同じ。nullで含めない）。`from`は送り手のclient。 */
+    const post = async (
+      message: unknown,
+      op?: string,
+      { signedOp = op, from = client }: { signedOp?: string | null; from?: string } = {},
+    ) => {
       const body = JSON.stringify(message);
       const res = await open(
         port,
@@ -105,34 +111,87 @@ describe('/api/mc/post の操作IDと、ストリームの上限（Issue #2565�
         '/api/mc/post',
         {
           ...base,
+          'X-Mission-Client': from,
           Origin: origin,
           'Content-Type': 'application/json',
-          Authorization: sign('POST', '/api/mc/post', body),
+          Authorization: sign('POST', '/api/mc/post', body, signedOp ?? undefined),
           ...(op === undefined ? {} : { 'X-Mission-Op': op }),
         },
         body,
       );
-      return { status: res.statusCode, body: JSON.parse(await text(res)) as unknown };
+      const raw = await text(res);
+      return {
+        status: res.statusCode,
+        body: raw === '' ? undefined : (JSON.parse(raw) as unknown),
+      };
     };
     return { stream, post, received, closed, push: (message: unknown) => push?.(message) };
   }
 
+  const message = { type: 'setPref', seq: 1 };
+
   it('同じ操作IDの2回目は実行せず、処理済みとして返す', async () => {
     const { post, received } = await start();
     const op = randomUUID();
-    const message = { type: 'setPref', seq: 1 };
 
     expect(await post(message, op)).toEqual({ status: 200, body: { ok: true } });
     expect(await post(message, op)).toEqual({ status: 200, body: { ok: true, duplicate: true } });
     expect(received).toHaveLength(1);
 
-    // 別の操作ID・操作IDなし・形式違いのIDは、それぞれ実行する
+    // 別の操作ID・操作IDなしは、それぞれ実行する
     await post(message, randomUUID());
     await post(message);
-    await post(message, 'not-a-uuid');
-    await post(message, 'not-a-uuid');
-    expect(received).toHaveLength(5);
+    await post(message);
+    expect(received).toHaveLength(4);
   });
+
+  it('形の違う操作IDは400で、実行しない', async () => {
+    const { post, received } = await start();
+    expect((await post(message, 'not-a-uuid')).status).toBe(400);
+    expect(received).toHaveLength(0);
+  });
+
+  it('署名に含まない操作IDは401で、実行しない（別の処理済みIDへの差し替えを防ぐ）', async () => {
+    const { post, received } = await start();
+    const op = randomUUID();
+    expect((await post(message, op, { signedOp: randomUUID() })).status).toBe(401);
+    expect((await post(message, op, { signedOp: null })).status).toBe(401);
+    expect(received).toHaveLength(0);
+  });
+
+  it('409で届かなかった操作は処理済みにしない', async () => {
+    const { post, received } = await start();
+    const op = randomUUID();
+    expect((await post(message, op, { from: 'a'.repeat(32) })).status).toBe(409);
+    expect(await post(message, op)).toEqual({ status: 200, body: { ok: true } });
+    expect(received).toHaveLength(1);
+  });
+
+  it('操作IDは10分で忘れる', async () => {
+    const { post, received } = await start();
+    const op = randomUUID();
+    const now = Date.now();
+    const spy = vi.spyOn(Date, 'now');
+    try {
+      spy.mockReturnValue(now);
+      await post(message, op);
+      spy.mockReturnValue(now + 10 * 60 * 1000 + 1);
+      // 署名の時刻も進める（`sign`は`Date.now`を使う）
+      expect(await post(message, op)).toEqual({ status: 200, body: { ok: true } });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(received).toHaveLength(2);
+  });
+
+  it('覚える操作IDは1000件までで、古いものから忘れる', async () => {
+    const { post, received } = await start();
+    const first = randomUUID();
+    await post(message, first);
+    for (let i = 0; i < 1000; i++) await post(message, randomUUID());
+    expect(await post(message, first)).toEqual({ status: 200, body: { ok: true } });
+    expect(received).toHaveLength(1002);
+  }, 30000);
 
   it('画面が読まずに溜まり続けたら、ストリームを切る', async () => {
     const { stream, push, closed } = await start();

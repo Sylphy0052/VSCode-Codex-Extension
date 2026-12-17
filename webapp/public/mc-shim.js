@@ -22,6 +22,11 @@
   // 送り直す。サーバは操作ID（`X-Mission-Op`）で、同じサーバで処理済みの操作を実行しない
   const PENDING_KEY = 'mission-control-pending';
   const PENDING_ITEM_LIMIT = 256 * 1024;
+  const PENDING_TOTAL_LIMIT = 1024 * 1024;
+  // サーバが操作IDを覚えている時間（server.jsのMC_OP_TTL_MS）。これより古い控えは送り直さない
+  const PENDING_TTL_MS = 10 * 60 * 1000;
+  // 送り直しが続けて失敗（例外・409で読み直し）したら諦める回数
+  const RESEND_TRIES = 2;
   // 読み直した後に送り直しても意味が変わらない操作
   const RESEND_TYPES = new Set([
     'launch',
@@ -82,15 +87,15 @@
   const RESEND_TEXT = (sent, unsent) =>
     '前の画面で送り終わらなかった操作のうち、' +
     (sent > 0 ? sent + '件を送り直しました。' : '') +
-    (unsent > 0 ? unsent + '件（会話の送信など）は送り直していません。' : '') +
+    (unsent > 0 ? unsent + '件（会話の送信・古い操作など）は送り直していません。' : '') +
     '状態を確かめてください。';
   let session;
   let instance;
   let streamOpen = false;
   const queue = [];
   const pending = loadPending();
-  // 前の画面から引き継いだ控え。この画面の`ready`の直後に送り直す
-  let restored = pending.slice();
+  // 前の画面から引き継いだ控え（写し）。この画面の`ready`の直後に送り直す
+  let restored = pending.map((entry) => ({ ...entry }));
   let resendSeq = 0;
 
   function resendable(message) {
@@ -114,28 +119,42 @@
     }
   }
 
-  function savePending() {
-    try {
-      if (pending.length === 0) sessionStorage.removeItem(PENDING_KEY);
-      else sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
-    } catch {
-      // 入り切らない。本文を捨てて件数だけ残す（読み直した後に送り直せなかった件数として知らせる）
-      for (const entry of pending) delete entry.message;
-      try {
-        sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
-      } catch {
-        // 控えられない。読み直すと黙って消える
-      }
-    }
+  function storePending() {
+    if (pending.length === 0) sessionStorage.removeItem(PENDING_KEY);
+    else sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
   }
 
-  // 状態を変える操作を控える。送り直せる操作だけ本文を残す
+  function savePending() {
+    try {
+      storePending();
+      return;
+    } catch {
+      // 入り切らない。新しいものから本文を捨て、件数だけ残す（読み直した後に送り直さなかった
+      // 件数として知らせる）
+    }
+    for (let i = pending.length - 1; i >= 0; i--) {
+      if (!pending[i].message) continue;
+      pending[i] = { ...pending[i], message: undefined };
+      try {
+        storePending();
+        return;
+      } catch {
+        // まだ入らない
+      }
+    }
+    // 件数も控えられない。読み直すと黙って消える
+  }
+
+  // 状態を変える操作を控える。送り直せる操作だけ本文を残す。1件と合計の大きさに上限を設ける
   function keep(item) {
     if (!tracked(item.message)) return;
-    const entry = { op: item.op };
+    const entry = { op: item.op, at: Date.now() };
     if (resendable(item.message)) {
       try {
-        if (JSON.stringify(item.message).length <= PENDING_ITEM_LIMIT) entry.message = item.message;
+        const size = JSON.stringify(item.message).length;
+        const total = JSON.stringify(pending).length;
+        if (size <= PENDING_ITEM_LIMIT && total + size <= PENDING_TOTAL_LIMIT)
+          entry.message = item.message;
       } catch {
         // 文字列にできない操作は控えない
       }
@@ -151,6 +170,17 @@
     savePending();
   }
 
+  // 送り直してよい控えか。サーバが操作IDを覚えている間（`MC_OP_TTL_MS`）で、送り直しが続けて
+  // 失敗していないものに限る。古い操作を遅れて実行しない
+  function fresh(entry) {
+    return (
+      entry.message !== undefined &&
+      typeof entry.at === 'number' &&
+      Date.now() - entry.at <= PENDING_TTL_MS &&
+      (entry.tries ?? 0) < RESEND_TRIES
+    );
+  }
+
   // この画面の`ready`の後ろへ、前の画面の控えを並べる。応答待ちの番号（`seq`）は負に付け替える。
   // 新しい画面の番号は1から振り直すので、元の番号のままだと別の要求の応答と取り違える
   function resendRestored() {
@@ -158,11 +188,13 @@
     let sent = 0;
     let unsent = 0;
     for (const entry of restored) {
-      if (!entry.message) {
+      if (!fresh(entry)) {
         unsent += 1;
         settle(entry);
         continue;
       }
+      const index = pending.findIndex((kept) => kept.op === entry.op);
+      if (index >= 0) pending[index] = { ...pending[index], tries: (entry.tries ?? 0) + 1 };
       const message =
         typeof entry.message.seq === 'number'
           ? { ...entry.message, seq: --resendSeq }
@@ -170,6 +202,7 @@
       queue.push({ op: entry.op, message });
       sent += 1;
     }
+    savePending();
     restored = [];
     notify(RESEND_TEXT(sent, unsent));
   }
@@ -215,9 +248,12 @@
     return id;
   }
 
-  async function headers(method, path, body) {
+  // 操作ID（`op`）は署名に含める。経路の途中で別の処理済みIDへ差し替えられないようにする
+  async function headers(method, path, body, op) {
     const nonce = Date.now() + '.' + crypto.randomUUID();
-    const signature = await sign([instance, nonce, method, path, body ?? ''].join('\n'));
+    const parts = [instance, nonce, method, path, body ?? ''];
+    if (op !== undefined) parts.push(op);
+    const signature = await sign(parts.join('\n'));
     const result = {
       'X-Mission-Control': '1',
       'X-Mission-Client': session.client,
@@ -231,7 +267,7 @@
     const body = JSON.stringify(message);
     const response = await fetch('/api/mc/post', {
       method: 'POST',
-      headers: { ...(await headers('POST', '/api/mc/post', body)), 'X-Mission-Op': op },
+      headers: { ...(await headers('POST', '/api/mc/post', body, op)), 'X-Mission-Op': op },
       body,
       redirect: 'error',
     });
@@ -262,7 +298,8 @@
 
   // 応答を待っている画面へ、届かなかったことを返す（bridge.tsの`request`と`call`の待ち合わせ）
   function reject(message, error) {
-    if (typeof message?.seq !== 'number') return;
+    // 送り直した操作（負の番号）は待っている画面が無い。通知は出し済み
+    if (typeof message?.seq !== 'number' || message.seq < 0) return;
     if (message.type === 'control') {
       deliver(JSON.stringify({ type: 'controlResult', seq: message.seq, ok: false, error }));
     } else {
