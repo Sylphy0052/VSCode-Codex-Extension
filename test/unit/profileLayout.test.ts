@@ -1,0 +1,56 @@
+import { mkdtemp, mkdir, readlink, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  ensureProfileLayout,
+  projectSlug,
+  shareProjectMemory,
+} from '../../src/claude/profileLayout';
+
+describe('profileLayout', () => {
+  let root: string;
+  let def: string;
+  let prof: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'profile-layout-'));
+    def = join(root, 'default');
+    prof = join(root, 'profile');
+    await mkdir(join(def, 'skills'), { recursive: true });
+    await mkdir(join(def, 'hooks'), { recursive: true });
+    await writeFile(join(def, 'CLAUDE.md'), 'x');
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('既定側にあるものだけsymlinkにし、settings.jsonは共有しない', async () => {
+    await writeFile(join(def, 'settings.json'), '{}');
+    const r = await ensureProfileLayout(prof, def);
+    expect(r.linked.sort()).toEqual(['CLAUDE.md', 'hooks', 'skills']);
+    expect(r.skipped).toContain('agents');
+    expect(await readlink(join(prof, 'skills'))).toBe(join(def, 'skills'));
+    await expect(readlink(join(prof, 'settings.json'))).rejects.toThrow();
+  });
+
+  it('2回呼んでも同じで、別の実体は上書きしない', async () => {
+    await ensureProfileLayout(prof, def);
+    expect((await ensureProfileLayout(prof, def)).linked).toHaveLength(3);
+    await rm(join(prof, 'hooks'));
+    await mkdir(join(prof, 'hooks'));
+    expect((await ensureProfileLayout(prof, def)).skipped).toContain('hooks');
+  });
+
+  it('auto-memoryは既定側にあるときだけ共有する', async () => {
+    const cwd = '/work/a_b';
+    expect(projectSlug(cwd)).toBe('-work-a-b');
+    expect(await shareProjectMemory(prof, def, cwd)).toBe(false);
+    await mkdir(join(def, 'projects', '-work-a-b', 'memory'), { recursive: true });
+    expect(await shareProjectMemory(prof, def, cwd)).toBe(true);
+    expect(await readlink(join(prof, 'projects', '-work-a-b', 'memory'))).toBe(
+      join(def, 'projects', '-work-a-b', 'memory'),
+    );
+  });
+});
