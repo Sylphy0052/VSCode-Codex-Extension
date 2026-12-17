@@ -1,5 +1,12 @@
 import MarkdownIt from 'markdown-it';
-import type { PlanTaskInput } from './taskRunPlan';
+import { stripControlChars } from './sanitize';
+import {
+  MAX_PLAN_CRITERIA as MAX_CRITERIA,
+  MAX_PLAN_CRITERION_LENGTH as MAX_CRITERION,
+  MAX_PLAN_SUMMARY_LENGTH as MAX_SUMMARY,
+  MAX_PLAN_TITLE_LENGTH as MAX_TITLE,
+  type PlanTaskInput,
+} from './taskRunPlan';
 
 /**
  * Markdownのチェックリストを計画へ取り込む（Issue #2423）。
@@ -7,17 +14,14 @@ import type { PlanTaskInput } from './taskRunPlan';
  * 構文木（markdown-it）からチェック項目を取り出すので、コードブロック内の`- [ ]`は項目にならない。
  * 項目には`C<n>`のIDを振り、前回の取込の対応表から引き継ぐ。番号は再利用しない。
  * 最上位の未完了項目を1タスクにし、子孫はF097（#2406）の共有要件`[REQ:<ID>]`付きの受入基準にする。
- * 文書中のコマンドは文字列として扱うだけで、ここでは何も実行しない。
+ * 文書中のコマンドは文字列として扱うだけで、ここでは何も実行しない。題名は制御文字・不可視文字を除く
+ * （承認の画面で見える文と、工程のCLIが読む文を食い違わせないため）。
+ * 親の題名を変えると子は新しいIDになる（照合キーが親のIDを含むため）。同名の別項目を親で見分けるための割り切り。
  */
 
 const markdown = new MarkdownIt('commonmark');
 
 const CHECKBOX = /^\[([ xX])\][ \t]+(\S[\s\S]*)$/u;
-/** 計画の上限（`taskRunPlan.ts`の`MAX_*`と同じ値）。超えたら取り込まずに理由を返す。 */
-const MAX_TITLE = 200;
-const MAX_CRITERIA = 20;
-const MAX_CRITERION = 500;
-const MAX_SUMMARY = 2000;
 const ITEM_ID = /^C[0-9]+$/u;
 
 export interface ChecklistItem {
@@ -63,7 +67,9 @@ export type ChecklistChange =
   | { kind: 'added'; id: string; title: string }
   | { kind: 'removed'; id: string; title: string }
   | { kind: 'completed'; id: string; title: string }
-  | { kind: 'reopened'; id: string; title: string };
+  | { kind: 'reopened'; id: string; title: string }
+  /** 前回から残った項目の並び順が変わった。 */
+  | { kind: 'reordered'; id: string; title: string };
 
 /** 同名の候補が複数あり、どれに当たるか決められない項目。利用者に選んでもらう。 */
 export interface UnmappedChecklistItem {
@@ -90,23 +96,28 @@ export interface ChecklistImportResult {
   tasks: PlanTaskInput[];
   changes: ChecklistChange[];
   unmapped: UnmappedChecklistItem[];
-  /** 完了済みのため計画に入れなかった最上位の項目。 */
+  /** 最上位も子孫もすべて完了済みのため計画に入れなかった最上位の項目。 */
   skippedCompleted: { id: string; title: string }[];
   /** 計画の上限を超えたなど、取り込めない理由。空でなければ`tasks`は空。 */
   errors: string[];
   /** 今回の対応表。taskIdは前回の値を引き継ぐ（提案後に呼び出し側が更新する）。 */
   mapping: ChecklistMapping;
-  /** 各項目の`index`→ID。 */
+  /** 各項目の`index`→ID。曖昧で決まらない項目は`?<index>`。 */
   ids: string[];
 }
 
-function collapse(text: string): string {
-  return text.replace(/\s+/gu, ' ').trim();
+/** 制御文字・不可視文字を除き、空白をつめる。 */
+function cleanText(text: string): string {
+  return stripControlChars(text).replace(/\s+/gu, ' ').trim();
 }
 
+/** 前回の項目と同名かを比べるための正規化（全角半角をそろえ、空白をつめる）。 */
 function matchKey(title: string): string {
-  return collapse(title.normalize('NFKC'));
+  return cleanText(title.normalize('NFKC'));
 }
+
+/** 箇条書きの項目の最初の段落の前に来てもよいトークン。これ以外が先に来た項目はチェック項目にしない。 */
+const BEFORE_FIRST_INLINE = new Set(['paragraph_open', 'inline']);
 
 /** 文書を見出しごとの区画に分け、チェック項目を出現順に集める。項目の無い区画は返さない。 */
 export function parseChecklistSections(text: string): ChecklistSection[] {
@@ -121,7 +132,11 @@ export function parseChecklistSections(text: string): ChecklistSection[] {
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
     const sectionId = n === 1 ? base : `${base} #${String(n)}`;
-    current = { sectionId, label: sectionId === '' ? '（見出しの前）' : sectionId, items: [] };
+    current = {
+      sectionId,
+      label: sectionId === '' ? '（見出しの前）' : sectionId,
+      items: [],
+    };
     sections.push(current);
     return current;
   };
@@ -129,14 +144,6 @@ export function parseChecklistSections(text: string): ChecklistSection[] {
   const stack: { index: number | undefined; awaiting: boolean }[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
-    if (token.type === 'heading_open') {
-      const level = Number(token.tag.slice(1));
-      const title = collapse(tokens[i + 1]?.content ?? '');
-      while (headings.length > 0 && headings[headings.length - 1]!.level >= level) headings.pop();
-      headings.push({ level, title });
-      current = undefined;
-      continue;
-    }
     if (token.type === 'list_item_open') {
       stack.push({ index: undefined, awaiting: true });
       continue;
@@ -145,22 +152,31 @@ export function parseChecklistSections(text: string): ChecklistSection[] {
       stack.pop();
       continue;
     }
-    if (token.type !== 'inline') continue;
     const top = stack[stack.length - 1];
-    if (top === undefined || !top.awaiting) continue;
+    // コードブロックや入れ子の箇条書きが先に来た項目は、後の段落をチェック項目と見なさない
+    if (top !== undefined && !BEFORE_FIRST_INLINE.has(token.type)) top.awaiting = false;
+    if (token.type === 'heading_open') {
+      const level = Number(token.tag.slice(1));
+      const title = cleanText(tokens[i + 1]?.content ?? '');
+      while (headings.length > 0 && headings[headings.length - 1]!.level >= level) headings.pop();
+      headings.push({ level, title });
+      current = undefined;
+      continue;
+    }
+    if (token.type !== 'inline' || top === undefined || !top.awaiting) continue;
     top.awaiting = false;
     const match = CHECKBOX.exec(token.content);
-    if (match === null) continue;
+    const title = match === null ? '' : cleanText(match[2]!);
+    if (match === null || title === '') continue;
     const section = openSection();
     const ancestors = stack.slice(0, -1).filter((s) => s.index !== undefined);
-    const parent = ancestors[ancestors.length - 1]?.index;
     const index = section.items.length;
     section.items.push({
       index,
-      title: collapse(match[2]!),
+      title,
       checked: match[1] !== ' ',
       depth: ancestors.length + 1,
-      parent,
+      parent: ancestors[ancestors.length - 1]?.index,
       line: (token.map?.[0] ?? 0) + 1,
     });
     top.index = index;
@@ -170,27 +186,50 @@ export function parseChecklistSections(text: string): ChecklistSection[] {
 
 /** 項目へIDを振り、変更点・曖昧な項目・計画案を作る。曖昧な項目が残る間は計画を作らない。 */
 export function importChecklist(input: ChecklistImportInput): ChecklistImportResult {
-  const { section, previous } = input;
-  const prevItems = previous?.items ?? [];
-  let nextSeq = Math.max(previous?.nextSeq ?? 1, 1);
+  const assignment = assignIds(input);
+  const { ids, unmapped } = assignment;
+  const { items, changes } = diffItems(input, ids);
+  const mapping: ChecklistMapping = {
+    documentUri: input.documentUri,
+    sectionId: input.section.sectionId,
+    documentVersion: input.documentVersion,
+    ...(input.previous?.runId === undefined ? {} : { runId: input.previous.runId }),
+    nextSeq: assignment.nextSeq,
+    items,
+  };
+  const base = { changes, unmapped, mapping, ids };
+  if (unmapped.length > 0) return { ...base, tasks: [], skippedCompleted: [], errors: [] };
+  const built = buildTasks(input, ids, items);
+  return {
+    ...base,
+    ...built,
+    tasks: built.errors.length > 0 ? [] : built.tasks,
+  };
+}
+
+/** 前回の対応表から項目のIDを引き継ぎ、無ければ新しく振る。決められない項目は`unmapped`へ出す。 */
+function assignIds(input: ChecklistImportInput): {
+  ids: string[];
+  unmapped: UnmappedChecklistItem[];
+  nextSeq: number;
+} {
+  const { section } = input;
+  const prevItems = input.previous?.items ?? [];
+  let nextSeq = Math.max(input.previous?.nextSeq ?? 1, 1);
+  const newId = (): string => `C${String(nextSeq++)}`;
+  const keyOf = (parentId: string | undefined, title: string): string =>
+    `${parentId ?? ''}\u0000${matchKey(title)}`;
   const taken = new Set<string>();
   const ids: string[] = [];
   const unmapped: UnmappedChecklistItem[] = [];
-  const prevKey = (item: MappedChecklistItem): string =>
-    `${item.parentId ?? ''}\u0000${matchKey(item.title)}`;
-  const newId = (): string => `C${String(nextSeq++)}`;
-
   for (const item of section.items) {
-    const parentId = item.parent === undefined ? undefined : ids[item.parent];
-    const key = `${parentId ?? ''}\u0000${matchKey(item.title)}`;
-    const same = prevItems.filter((p) => prevKey(p) === key);
+    const key = keyOf(item.parent === undefined ? undefined : ids[item.parent], item.title);
+    const same = prevItems.filter((p) => keyOf(p.parentId, p.title) === key);
     const free = same.filter((p) => !taken.has(p.id));
     const choice = input.choices?.get(item.index);
     let id: string | undefined;
-    if (choice !== undefined) {
-      if (choice === 'new') id = newId();
-      else if (free.some((p) => p.id === choice)) id = choice;
-    }
+    if (choice === 'new') id = newId();
+    else if (choice !== undefined && free.some((p) => p.id === choice)) id = choice;
     if (id === undefined) {
       const siblings = section.items.filter(
         (s) => s.parent === item.parent && matchKey(s.title) === matchKey(item.title),
@@ -205,7 +244,11 @@ export function importChecklist(input: ChecklistImportInput): ChecklistImportRes
           index: item.index,
           title: item.title,
           line: item.line,
-          candidates: free.map((p) => ({ id: p.id, title: p.title, checked: p.checked })),
+          candidates: free.map((p) => ({
+            id: p.id,
+            title: p.title,
+            checked: p.checked,
+          })),
         });
         // 子を前回の項目へ誤って結び付けないよう、どれにも当たらない仮のIDにする
         ids.push(`?${String(item.index)}`);
@@ -215,11 +258,19 @@ export function importChecklist(input: ChecklistImportInput): ChecklistImportRes
     taken.add(id);
     ids.push(id);
   }
+  return { ids, unmapped, nextSeq };
+}
 
-  const changes: ChecklistChange[] = [];
+/** 今回の対応表の項目と、前回からの変更を求める。 */
+function diffItems(
+  input: ChecklistImportInput,
+  ids: readonly string[],
+): { items: MappedChecklistItem[]; changes: ChecklistChange[] } {
+  const prevItems = input.previous?.items ?? [];
   const prevById = new Map(prevItems.map((p) => [p.id, p]));
+  const changes: ChecklistChange[] = [];
   const items: MappedChecklistItem[] = [];
-  section.items.forEach((item, i) => {
+  input.section.items.forEach((item, i) => {
     const id = ids[i]!;
     if (!ITEM_ID.test(id)) return;
     const before = prevById.get(id);
@@ -237,62 +288,55 @@ export function importChecklist(input: ChecklistImportInput): ChecklistImportRes
       ...(before?.taskId === undefined ? {} : { taskId: before.taskId }),
     });
   });
+  const kept = new Set(items.map((m) => m.id));
   for (const p of prevItems) {
-    if (!taken.has(p.id)) changes.push({ kind: 'removed', id: p.id, title: p.title });
+    if (!kept.has(p.id)) changes.push({ kind: 'removed', id: p.id, title: p.title });
   }
+  // 前回から残った項目の並びが変わったら、最初にずれた項目を1件示す
+  const prevOrder = prevItems.filter((p) => kept.has(p.id)).map((p) => p.id);
+  const nowOrder = items.filter((m) => prevById.has(m.id));
+  const moved = nowOrder.find((m, k) => prevOrder[k] !== m.id);
+  if (moved !== undefined) changes.push({ kind: 'reordered', id: moved.id, title: moved.title });
+  return { items, changes };
+}
 
-  const mapping: ChecklistMapping = {
-    documentUri: input.documentUri,
-    sectionId: section.sectionId,
-    documentVersion: input.documentVersion,
-    ...(previous?.runId === undefined ? {} : { runId: previous.runId }),
-    nextSeq,
-    items,
-  };
-  const empty = { tasks: [], changes, unmapped, skippedCompleted: [], mapping, ids };
-  if (unmapped.length > 0) return { ...empty, errors: [] };
-
+/**
+ * 最上位の項目ごとに1タスクを作る。最上位も子孫もすべて完了済みなら計画に入れない（完了済みの親の下に
+ * 未完了の子があれば入れる）。子孫は`[REQ:<ID>]`付きの受入基準にする。
+ */
+function buildTasks(
+  input: ChecklistImportInput,
+  ids: readonly string[],
+  items: readonly MappedChecklistItem[],
+): Pick<ChecklistImportResult, 'tasks' | 'skippedCompleted' | 'errors'> {
+  const all = input.section.items;
+  const taskIdOf = new Map(items.map((m) => [m.id, m.taskId]));
   const errors: string[] = [];
   const tasks: PlanTaskInput[] = [];
   const skippedCompleted: { id: string; title: string }[] = [];
-  const byId = new Map(items.map((m) => [m.id, m]));
-  section.items.forEach((item, i) => {
-    if (item.parent !== undefined) return;
-    const id = ids[i]!;
-    if (item.checked) {
+  for (const item of all) {
+    if (item.parent !== undefined) continue;
+    const id = ids[item.index]!;
+    const descendants = all.filter((d) => isDescendant(all, d, item.index));
+    if (item.checked && descendants.every((d) => d.checked)) {
       skippedCompleted.push({ id, title: item.title });
-      return;
+      continue;
     }
-    const descendants = section.items.filter((d) => isDescendant(section.items, d, item.index));
     const criteria =
       descendants.length === 0
         ? [`[REQ:${id}] ${item.title}`]
         : descendants.map((d) => {
-            const did = ids[d.index]!;
             const parentNote =
               d.parent !== undefined && d.parent !== item.index ? `（${ids[d.parent]!}の下）` : '';
-            return `[REQ:${did}] ${d.checked ? '（完了）' : ''}${d.title}${parentNote}`;
+            return `[REQ:${ids[d.index]!}] ${d.checked ? '（完了）' : ''}${d.title}${parentNote}`;
           });
-    if ([...item.title].length > MAX_TITLE) {
-      errors.push(`${id}（${String(item.line)}行目）の題名が${String(MAX_TITLE)}字を超えている`);
-    }
-    if (criteria.length > MAX_CRITERIA) {
-      errors.push(
-        `${id}（${String(item.line)}行目）の子項目が${String(criteria.length)}件で、上限${String(MAX_CRITERIA)}件を超えている`,
-      );
-    }
-    const long = criteria.find((c) => [...c].length > MAX_CRITERION);
-    if (long !== undefined) {
-      errors.push(
-        `${id}の配下に${String(MAX_CRITERION)}字を超える項目がある: ${long.slice(0, 40)}…`,
-      );
-    }
-    const taskId = byId.get(id)?.taskId;
+    errors.push(...limitErrors(id, item, criteria));
+    const taskId = taskIdOf.get(id);
     const summary = [
       'Markdownのチェックリストから取り込んだ計画。',
       `元文書: ${input.sourceLabel}`,
-      `見出し: ${section.label}`,
-      `項目: ${id}（${String(item.line)}行目）`,
+      `見出し: ${input.section.label}`,
+      `項目: ${id}（${String(item.line)}行目${item.checked ? '、親の項目は完了済み' : ''}）`,
       `文書の版: ${input.documentVersion}`,
     ]
       .join('\n')
@@ -305,12 +349,30 @@ export function importChecklist(input: ChecklistImportInput): ChecklistImportRes
       dependsOn: [],
       existingIssueNumber: undefined,
     });
-  });
-  if (tasks.length === 0 && errors.length === 0) {
-    errors.push('未完了の最上位のチェック項目が無い');
   }
-  if (errors.length > 0) return { ...empty, skippedCompleted, errors };
-  return { tasks, changes, unmapped, skippedCompleted, errors, mapping, ids };
+  if (tasks.length === 0 && errors.length === 0) {
+    errors.push(
+      '未完了のチェック項目が無いため、取り込む計画がありません。取り込んだrunに残るタスクはKanbanで外してください',
+    );
+  }
+  return { tasks, skippedCompleted, errors };
+}
+
+function limitErrors(id: string, item: ChecklistItem, criteria: readonly string[]): string[] {
+  const at = `${id}（${String(item.line)}行目）`;
+  const errors: string[] = [];
+  if ([...item.title].length > MAX_TITLE) {
+    errors.push(`${at}の題名が${String(MAX_TITLE)}字を超えている`);
+  }
+  if (criteria.length > MAX_CRITERIA) {
+    errors.push(
+      `${at}の子項目が${String(criteria.length)}件で、上限${String(MAX_CRITERIA)}件を超えている`,
+    );
+  }
+  if (criteria.some((c) => [...c].length > MAX_CRITERION)) {
+    errors.push(`${at}の配下に${String(MAX_CRITERION)}字を超える項目がある`);
+  }
+  return errors;
 }
 
 function isDescendant(
@@ -336,8 +398,7 @@ export function recordAssignedTasks(
   const taskIdOf = new Map<string, string>();
   for (const task of tasks) {
     const assignedId = assigned.get(task.id);
-    const itemId = ITEM_ID.test(task.id) ? task.id : undefined;
-    if (itemId !== undefined && assignedId !== undefined) taskIdOf.set(itemId, assignedId);
+    if (ITEM_ID.test(task.id) && assignedId !== undefined) taskIdOf.set(task.id, assignedId);
   }
   // 同じrunへ再提案して既存のtaskIdをそのまま使ったものは、対応表の値を残す
   const sameRun = mapping.runId === runId;
@@ -352,8 +413,19 @@ export function recordAssignedTasks(
   };
 }
 
+/** 取込先のrunを忘れた対応表（runが無くなった・終わったとき）。項目のIDと番号は引き継ぐ。 */
+export function forgetRun(mapping: ChecklistMapping): ChecklistMapping {
+  return {
+    documentUri: mapping.documentUri,
+    sectionId: mapping.sectionId,
+    documentVersion: mapping.documentVersion,
+    nextSeq: mapping.nextSeq,
+    items: mapping.items.map(withoutTaskId),
+  };
+}
+
 /** 項目からtaskIdを外した写し。 */
-export function withoutTaskId(item: MappedChecklistItem): MappedChecklistItem {
+function withoutTaskId(item: MappedChecklistItem): MappedChecklistItem {
   return {
     id: item.id,
     parentId: item.parentId,

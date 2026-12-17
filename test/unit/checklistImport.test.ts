@@ -229,4 +229,57 @@ describe('importChecklist', () => {
       ['C6', 'T3'],
     ]);
   });
+  it('完了済みの親の下に未完了の子があれば計画に入れる', () => {
+    const result = run('# 計画\n## 実装\n- [x] 親\n  - [ ] 残り\n  - [x] 済み\n');
+    expect(result.skippedCompleted).toEqual([]);
+    expect(result.tasks.map((t) => t.acceptanceCriteria)).toEqual([
+      ['[REQ:C2] 残り', '[REQ:C3] （完了）済み'],
+    ]);
+    expect(result.tasks[0]!.summary).toContain('親の項目は完了済み');
+  });
+
+  it('前回から残った項目の並びが変わると変更として示す', () => {
+    const first = run('# 計画\n## 実装\n- [ ] A\n- [ ] B\n');
+    const second = run('# 計画\n## 実装\n- [ ] B\n- [ ] A\n', first.mapping);
+    expect(second.ids).toEqual(['C2', 'C1']);
+    expect(second.changes).toEqual([{ kind: 'reordered', id: 'C2', title: 'B' }]);
+  });
+
+  it('題名から制御文字・不可視文字を除く', () => {
+    const result = run('# 計画\n## 実装\n- [ ] 安全\u202eな\u200b項目\u0007\n');
+    expect(result.tasks[0]!.title).toBe('安全な項目');
+  });
+
+  it('コードブロックで始まる箇条書きの後の段落はチェック項目にしない', () => {
+    const text = '# 計画\n## 実装\n- ```\n  x\n  ```\n\n  [ ] 段落\n- [ ] 本物\n';
+    expect(parseChecklistSections(text)[0]!.items.map((i) => i.title)).toEqual(['本物']);
+  });
+
+  it('すべて完了済みなら、取り込む計画が無いと返す', () => {
+    const result = run('# 計画\n## 実装\n- [x] A\n  - [x] B\n');
+    expect(result.tasks).toEqual([]);
+    expect(result.errors[0]).toContain('未完了のチェック項目が無い');
+  });
+
+  it('題名と子項目の長さの上限を超えると取り込まない', () => {
+    const longTitle = run(`# 計画\n## 実装\n- [ ] ${'あ'.repeat(201)}\n`);
+    expect(longTitle.errors[0]).toContain('200字');
+    const longChild = run(`# 計画\n## 実装\n- [ ] 親\n  - [ ] ${'い'.repeat(500)}\n`);
+    expect(longChild.errors[0]).toContain('500字');
+  });
+
+  it('別のrunへ取り込み直したときは前のrunのtaskIdを引き継がない', () => {
+    const first = run(DOC);
+    const recorded = recordAssignedTasks(
+      first.mapping,
+      first.tasks,
+      new Map([['C1', 'T1']]),
+      'run-1',
+    );
+    const moved = recordAssignedTasks(recorded, first.tasks, new Map([['C6', 'T9']]), 'run-2');
+    expect(moved.runId).toBe('run-2');
+    expect(moved.items.filter((i) => i.taskId !== undefined).map((i) => [i.id, i.taskId])).toEqual([
+      ['C6', 'T9'],
+    ]);
+  });
 });
