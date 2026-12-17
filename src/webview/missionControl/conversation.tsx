@@ -5,6 +5,8 @@ import type { McTurn } from './protocol';
 import { checkpointDetailLines, checkpointLabel } from './checkpointFormat';
 import { timingLabel } from './toolTimingFormat';
 import { ToolTimingSummary } from './toolTimingView';
+import type { ErrorQuote } from './errorQuote';
+import { QuoteErrorButton, QuotePreview } from './errorQuoteView';
 import {
   findTurnMatches,
   groupMatchesByTurn,
@@ -89,6 +91,11 @@ export function Conversation(props: {
   onLoadAll: () => void;
   /** 最初に入れておく検索語（履歴の検索から開いたとき。Issue #2178）。 */
   initialQuery?: string | undefined;
+  /**
+   * 引用の下書きを同じ会話の指示欄へ入れる（Issue #2401）。指示欄の無い画面では渡さず、
+   * 「原因を質問」を出さない。入れられなければ理由の文を返す。
+   */
+  onQuote?: ((draft: string) => string | undefined) | undefined;
 }): JSX.Element {
   const { log } = props;
   const value = log?.status === 'ok' ? log.value : undefined;
@@ -97,6 +104,8 @@ export function Conversation(props: {
   const [query, setQuery] = useState(props.initialQuery ?? '');
   const [current, setCurrent] = useState<number | undefined>(undefined);
   const [openAll, setOpenAll] = useState(false);
+  const [quote, setQuote] = useState<ErrorQuote | undefined>(undefined);
+  const [quoteNotice, setQuoteNotice] = useState<string | undefined>(undefined);
   // 1件ずつ開閉を反転させた位置（会話全体での位置。読み足しで添字がずれても保つ）
   const [flipped, setFlipped] = useState<ReadonlySet<number>>(new Set());
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -276,6 +285,16 @@ export function Conversation(props: {
                 : `${current === undefined ? 0 : current + 1} / ${matches.length}件`}
         </span>
       </div>
+      {quoteNotice === undefined ? null : <p class="error">{quoteNotice}</p>}
+      {quote !== undefined && props.onQuote !== undefined ? (
+        <QuotePreview
+          // 引用し直したら質問文も既定に戻す
+          key={`${quote.source}:${String(quote.range.start)}:${String(quote.range.end)}`}
+          quote={quote}
+          onInsert={props.onQuote}
+          onClose={() => setQuote(undefined)}
+        />
+      ) : null}
       {log === undefined || log.status === 'loading' ? (
         <p class="notice">取り寄せ中…</p>
       ) : log.status === 'error' ? (
@@ -383,6 +402,23 @@ export function Conversation(props: {
                     </pre>
                   ) : turnMatches?.some((m) => m.match.field === 'text') === true ? (
                     <span class="notice turn-hidden-match">（本文に一致あり）</span>
+                  ) : null}
+                  {open &&
+                  turn.role === 'tool' &&
+                  turn.text !== '' &&
+                  props.onQuote !== undefined ? (
+                    <QuoteErrorButton
+                      turn={turn}
+                      position={position}
+                      onQuote={(next) => {
+                        setQuoteNotice(undefined);
+                        setQuote(next);
+                      }}
+                      onError={(message) => {
+                        setQuote(undefined);
+                        setQuoteNotice(message);
+                      }}
+                    />
                   ) : null}
                 </div>
               );

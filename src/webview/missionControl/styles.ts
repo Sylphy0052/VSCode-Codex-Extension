@@ -136,6 +136,13 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .turn-fold .turn-role { flex: none; }
 .turn-title { font-family: var(--vscode-editor-font-family, monospace); overflow-wrap: anywhere; color: var(--vscode-descriptionForeground); }
 .turn-output { margin: 4px 0 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); background: var(--vscode-textCodeBlock-background, transparent); padding: 4px 6px; }
+.turn-quote { margin: 4px 0 0; font-size: 11px; }
+.quote-preview { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--vscode-focusBorder, var(--vscode-panel-border)); border-radius: 4px; }
+.quote-preview .quote-source { margin: 0 0 4px; font-size: 12px; overflow-wrap: anywhere; }
+.quote-preview .quote-question { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.quote-preview .quote-question input { flex: 1; min-width: 0; }
+.quote-excerpt { margin: 6px 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); background: var(--vscode-textCodeBlock-background, transparent); padding: 4px 6px; }
+.quote-actions { display: flex; gap: 6px; }
 .turn-hidden-match { font-size: 11px; }
 .turn-timing { flex: none; margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
 .turn-timing.partial { color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }

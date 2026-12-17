@@ -730,7 +730,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     setHistoryOpen(true);
   };
 
-  const conversationFor = (target: McTarget): JSX.Element => (
+  const conversationFor = (
+    target: McTarget,
+    onQuote?: (draft: string) => string | undefined,
+  ): JSX.Element => (
     <Conversation
       key={targetKey(target)}
       initialQuery={
@@ -741,6 +744,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       onReload={() => loadTurns(target)}
       onLoadOlder={() => loadOlderTurns(target, false)}
       onLoadAll={() => loadOlderTurns(target, true)}
+      onQuote={onQuote}
     />
   );
 
@@ -2348,7 +2352,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                     p.threadId === selectedSession.threadId &&
                     p.provider === selectedSession.provider,
                 )}
-                conversation={conversationFor(selectedSession)}
+                conversation={conversationFor(selectedSession, (draft) =>
+                  composerKeys.current === null
+                    ? '指示欄が見つかりません'
+                    : composerKeys.current.insertQuote(selectedSession.key, draft),
+                )}
                 onSelectPending={selectPending}
                 onSessionAction={sessionAction}
                 marked={marks.has(selectedSession.key)}
