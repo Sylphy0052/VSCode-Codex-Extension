@@ -129,6 +129,11 @@ function lookup<T extends Record<string, Verdict>>(table: T, key: unknown): Verd
   return (typeof key === 'string' && Object.hasOwn(table, key) && table[key]) || 'deny';
 }
 
+/** 旧WebUIの操作（`action`）が、ブラウザーから受けてよい操作の表で`allow`かどうか（Issue #2553）。 */
+export function isWebControlActionAllowed(action: unknown): boolean {
+  return lookup(ACTION_POLICY, action) === 'allow';
+}
+
 /** `request.op`を取り出す。requestがオブジェクトでなければundefined。 */
 function requestOp(m: Record<string, unknown>): unknown {
   const request = m.request;

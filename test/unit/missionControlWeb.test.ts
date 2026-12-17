@@ -35,4 +35,20 @@ describe('checkWebControl（旧WebUIの操作の確認）', () => {
     });
     expect(checkWebControl(null, [session])).toMatchObject({ ok: false });
   });
+
+  it('許可表が断る操作（分岐・引き継ぎ）は、旧WebUIの集合に入っていても通さない（#2553）', () => {
+    for (const action of ['fork', 'handoff']) {
+      expect(checkWebControl({ id, action }, [session])).toMatchObject({ ok: false });
+    }
+  });
+
+  it('許可表が許す操作は通る', () => {
+    expect(checkWebControl({ id, action: 'pin' }, [session])).toHaveProperty('target');
+  });
+
+  it('許可表に入っていても、旧WebUIの集合に無い操作は通さない', () => {
+    expect(checkWebControl({ id, action: 'sideQuestion', text: 'a' }, [session])).toMatchObject({
+      ok: false,
+    });
+  });
 });

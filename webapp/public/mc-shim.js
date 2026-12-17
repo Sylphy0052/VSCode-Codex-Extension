@@ -14,6 +14,8 @@
   // 接続数の上限（429）は、ほかのタブが閉じるまで解けない。読み直さず、同じタブIDで少数回だけ試す
   const FULL_RETRIES = 3;
   const REOPEN_TEXT = 'VS CodeのMission Controlで地球儀ボタンを押してWebUIを開き直してください。';
+  const REJECTED_TEXT =
+    REOPEN_TEXT + '接続の合言葉が無い、期限切れ、使用済み、または接続が拒否されました。';
   const FULL_TEXT =
     '開いているタブが上限の8に達しました。ほかのタブを閉じてから再試行してください。';
   let session;
@@ -22,16 +24,7 @@
   const queue = [];
 
   async function connect() {
-    const response = await fetch('/api/connect', {
-      method: 'POST',
-      headers: { 'X-Mission-Control': '1' },
-      redirect: 'error',
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) throw new Error('Connection failed');
-    const { client, secret } = await response.json();
-    if (!/^[a-f0-9]{32}$/.test(client) || !/^[a-f0-9]{64}$/.test(secret))
-      throw new Error('Invalid connection response');
+    const { client, secret } = await window.missionConnect.connect();
     const key = await crypto.subtle.importKey(
       'raw',
       encode(secret),
@@ -40,6 +33,15 @@
       ['sign'],
     );
     return { client, key };
+  }
+
+  // 保存済みの接続や合言葉が拒否された。読み直しても直らないので、消して開き直しを案内する（Issue #2553）
+  const { UnauthorizedError } = window.missionConnect;
+  function rejected() {
+    window.missionConnect.forget();
+    streamOpen = false;
+    reconnecting = true;
+    showGuide(REJECTED_TEXT);
   }
 
   async function sign(text) {
@@ -54,6 +56,7 @@
       headers: { 'X-Mission-Client': session.client },
       signal: AbortSignal.timeout(3000),
     });
+    if (response.status === 401) throw new UnauthorizedError('Key rejected');
     const id = response.headers.get('X-Mission-Instance');
     if (!response.ok || !/^[a-f0-9]{32}$/.test(id)) throw new Error('No owner');
     if ((await response.json()) !== (await sign('owner:' + id + ':' + nonce)))
@@ -82,9 +85,10 @@
       redirect: 'error',
     });
     if (response.ok) return;
-    // 409は接続が閉じた、401は署名の鍵が古い。どちらも読み直して接続し直す。
+    // 409は接続が閉じた。読み直して接続し直す。401は保存済みの鍵が拒否された（読み直しても直らない）。
     // ほかの拒否（形式・サイズ）は、この1件だけの問題として扱う
-    if (response.status === 409 || response.status === 401) throw new Error('Stream gone');
+    if (response.status === 401) throw new UnauthorizedError('Key rejected');
+    if (response.status === 409) throw new Error('Stream gone');
     let reason;
     try {
       reason = (await response.json())?.error;
@@ -133,7 +137,7 @@
     flush.running = true;
     const message = queue.shift();
     send(message)
-      .catch(() => reconnect())
+      .catch(retryOrReject)
       .finally(() => {
         flush.running = false;
         flush();
@@ -213,6 +217,10 @@
   }
 
   // 429のときだけ、同じ`session`（タブID）のまま取り直す。読み直すとIDが変わり、自分の接続が上限に数えられる
+  function retryOrReject(error) {
+    return error instanceof UnauthorizedError ? rejected() : reconnect();
+  }
+
   async function open() {
     let response;
     for (let attempt = 0; ; attempt++) {
@@ -222,11 +230,12 @@
       });
       if (response.status !== 429) break;
       if (attempt >= FULL_RETRIES) {
-        showGuide(FULL_TEXT, () => open().catch(() => reconnect()));
+        showGuide(FULL_TEXT, () => open().catch(retryOrReject));
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS));
     }
+    if (response.status === 401) throw new UnauthorizedError('Key rejected');
     if (response.status === 404) {
       // 配信担当のウィンドウがMCの画面を持たない（拡張なしの単独起動など）。交代中にも一時的に
       // 返るので、数回は読み直してから諦める
@@ -288,5 +297,5 @@
     },
   });
 
-  stream().catch(() => reconnect());
+  stream().catch(retryOrReject);
 })();

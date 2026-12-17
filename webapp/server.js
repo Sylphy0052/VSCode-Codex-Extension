@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createPairing } from './pairing.js';
+import { createPassphrases } from './passphrase.js';
 import { forgeLinks } from './forge.js';
 import { sessions } from './sessions.js';
 import { notes, projects } from './notedock.js';
@@ -12,6 +13,7 @@ for (const [route, name, type] of [
   ['/', 'index.html', 'text/html'],
   ['/app.js', 'app.js', 'text/javascript'],
   ['/style.css', 'style.css', 'text/css'],
+  ['/mc/connect.js', 'mc-connect.js', 'text/javascript'],
   ['/mc/shim.js', 'mc-shim.js', 'text/javascript'],
   ['/mc/theme.css', 'mc-theme.css', 'text/css'],
 ]) {
@@ -46,7 +48,7 @@ function missionControlPage(styles) {
     '<style>' +
     styles.replaceAll('</', '<\\/') +
     '</style></head><body><div id="root"></div>' +
-    '<script src="/mc/shim.js"></script><script src="/mc/missionControl.js"></script>' +
+    '<script src="/mc/connect.js"></script><script src="/mc/shim.js"></script><script src="/mc/missionControl.js"></script>' +
     '</body></html>'
   );
 }
@@ -86,6 +88,15 @@ export function makeServer(
   const streams = new Map();
   let script;
   const pairing = key && createPairing((text) => proof(key, text));
+  const passphrases = createPassphrases();
+
+  // 発行側（拡張ホスト）から合言葉のハッシュを登録する経路。鍵を持つ側だけが署名できる。
+  function registrationAuthorized(req, hash) {
+    const match = /^MC-REGISTER (\d{13})\.([a-f0-9]{64})$/.exec(req.headers.authorization ?? '');
+    if (!match || Math.abs(Date.now() - Number(match[1])) > 30000) return false;
+    const expected = proof(key, 'passphrase:' + match[1] + ':' + hash);
+    return timingSafeEqual(Buffer.from(expected), Buffer.from(match[2]));
+  }
 
   function authenticated(req, content, secret) {
     if (!key) return true;
@@ -176,6 +187,18 @@ export function makeServer(
         res.setHeader('X-Mission-Instance', instance);
         return json(proof(internal ? key : secret, 'owner:' + instance + ':' + nonce));
       }
+      if (key && internal && req.method === 'POST' && url.pathname === '/api/passphrase') {
+        let hash;
+        try {
+          hash = JSON.parse(await body(req, 1024))?.hash;
+        } catch {
+          return res.writeHead(400).end();
+        }
+        if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))
+          return res.writeHead(400).end();
+        if (!registrationAuthorized(req, hash)) return res.writeHead(401).end();
+        return passphrases.register(hash) ? res.writeHead(204).end() : res.writeHead(429).end();
+      }
       if (req.headers.host !== host) return res.writeHead(403).end();
       if (req.method === 'GET' && missionControl && key && url.pathname === '/mc') {
         res.setHeader('Content-Security-Policy', MC_CSP);
@@ -208,6 +231,14 @@ export function makeServer(
         url.pathname === '/api/connect' &&
         req.headers.origin === origin
       ) {
+        // 1回限りの合言葉を持つタブにだけ鍵を渡す。合言葉は初回の接続でしか使えない（Issue #2553）
+        let phrase;
+        try {
+          phrase = JSON.parse(await body(req, 1024))?.passphrase;
+        } catch {
+          return res.writeHead(401).end();
+        }
+        if (!passphrases.consume(phrase)) return res.writeHead(401).end();
         return json(pairing.issue());
       }
       if (

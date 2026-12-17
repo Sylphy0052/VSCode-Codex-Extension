@@ -1,0 +1,347 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import vm from 'node:vm';
+
+// webapp/*.js は型なしのESMなので、await import で読んで型を付け直す（integrationFixtureGuards.test.tsと同じ）
+interface PassphraseModule {
+  createPassphrases(now?: () => number): {
+    register(hash: string): boolean;
+    consume(value: unknown): boolean;
+  };
+  hashPassphrase(value: string): string;
+  PASSPHRASE_TTL_MS: number;
+}
+interface ServerModule {
+  makeServer(options: Record<string, unknown>, listener: unknown): unknown;
+  createListener(): {
+    listen(port: number, host: string, cb: () => void): void;
+    close(): void;
+    closeAllConnections(): void;
+  };
+  webAddress(port: number, key?: string): URL;
+  proof(key: string, text: string): string;
+}
+interface HostModule {
+  attach(options: Record<string, unknown>): { ready: Promise<unknown>; dispose(): void };
+}
+const load = async <T>(name: string): Promise<T> =>
+  (await import(`../../webapp/${name}.js`)) as unknown as T;
+
+const key = 'd'.repeat(64);
+const hex = (char: string, length: number) => char.repeat(length);
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createNetServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as { port: number };
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+function send(
+  port: number,
+  host: string,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  body?: string,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      { host: '127.0.0.1', port, method, path, headers: { Host: host, ...headers } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }),
+        );
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+describe('合言葉の登録簿（#2553）', () => {
+  it('登録した合言葉は1回だけ使える', async () => {
+    const { createPassphrases, hashPassphrase } = await load<PassphraseModule>('passphrase');
+    const book = createPassphrases();
+    const phrase = hex('a', 64);
+    expect(book.register(hashPassphrase(phrase))).toBe(true);
+    expect(book.consume(phrase)).toBe(true);
+    expect(book.consume(phrase)).toBe(false);
+  });
+
+  it('未登録・形式違反・期限切れは使えない', async () => {
+    const { createPassphrases, hashPassphrase, PASSPHRASE_TTL_MS } =
+      await load<PassphraseModule>('passphrase');
+    let now = 1000;
+    const book = createPassphrases(() => now);
+    const phrase = hex('b', 64);
+    expect(book.consume(phrase)).toBe(false);
+    expect(book.consume('short')).toBe(false);
+    expect(book.consume(undefined)).toBe(false);
+    book.register(hashPassphrase(phrase));
+    now += PASSPHRASE_TTL_MS;
+    expect(book.consume(phrase)).toBe(false);
+  });
+
+  it('同じハッシュの再登録で期限は延びない', async () => {
+    const { createPassphrases, hashPassphrase, PASSPHRASE_TTL_MS } =
+      await load<PassphraseModule>('passphrase');
+    let now = 0;
+    const book = createPassphrases(() => now);
+    const phrase = hex('c', 64);
+    book.register(hashPassphrase(phrase));
+    now = PASSPHRASE_TTL_MS - 1;
+    book.register(hashPassphrase(phrase));
+    now = PASSPHRASE_TTL_MS;
+    expect(book.consume(phrase)).toBe(false);
+  });
+
+  it('使い終わったハッシュは再登録できない', async () => {
+    const { createPassphrases, hashPassphrase } = await load<PassphraseModule>('passphrase');
+    const book = createPassphrases();
+    const phrase = hex('d', 64);
+    book.register(hashPassphrase(phrase));
+    book.consume(phrase);
+    expect(book.register(hashPassphrase(phrase))).toBe(false);
+  });
+
+  it('未使用の登録は16件まで', async () => {
+    const { createPassphrases, hashPassphrase } = await load<PassphraseModule>('passphrase');
+    const book = createPassphrases();
+    for (let i = 0; i < 16; i++) expect(book.register(hashPassphrase(String(i)))).toBe(true);
+    expect(book.register(hashPassphrase('extra'))).toBe(false);
+  });
+});
+
+describe('/api/connectの合言葉（#2553）', () => {
+  let stop: (() => void) | undefined;
+  afterEach(() => {
+    stop?.();
+    stop = undefined;
+  });
+
+  async function start() {
+    const { makeServer, createListener, webAddress, proof } = await load<ServerModule>('server');
+    const port = await freePort();
+    const listener = createListener();
+    makeServer({ port, key }, listener);
+    await new Promise<void>((resolve) => listener.listen(port, '127.0.0.1', resolve));
+    stop = () => {
+      listener.close();
+      listener.closeAllConnections();
+    };
+    const { host, origin } = webAddress(port, key);
+    const loopback = '127.0.0.1:' + port;
+    const { hashPassphrase } = await load<PassphraseModule>('passphrase');
+    const register = (phrase: string, signKey = key) => {
+      const hash = hashPassphrase(phrase);
+      const stamp = String(Date.now());
+      return send(
+        port,
+        loopback,
+        'POST',
+        '/api/passphrase',
+        {
+          'Content-Type': 'application/json',
+          Authorization:
+            'MC-REGISTER ' + stamp + '.' + proof(signKey, 'passphrase:' + stamp + ':' + hash),
+        },
+        JSON.stringify({ hash }),
+      );
+    };
+    const connect = (body?: unknown) =>
+      send(
+        port,
+        host,
+        'POST',
+        '/api/connect',
+        { 'X-Mission-Control': '1', Origin: origin, 'Content-Type': 'application/json' },
+        body === undefined ? undefined : JSON.stringify(body),
+      );
+    return { register, connect, port };
+  }
+
+  it('合言葉なしは401で、鍵を出さない', async () => {
+    const { connect } = await start();
+    expect((await connect()).status).toBe(401);
+    expect((await connect({ passphrase: hex('e', 64) })).status).toBe(401);
+  });
+
+  it('登録した合言葉で1回だけ鍵を受け取れる', async () => {
+    const { register, connect } = await start();
+    const phrase = hex('1', 64);
+    expect((await register(phrase)).status).toBe(204);
+    const first = await connect({ passphrase: phrase });
+    expect(first.status).toBe(200);
+    expect(JSON.parse(first.body)).toMatchObject({
+      client: expect.stringMatching(/^[a-f0-9]{32}$/),
+    });
+    expect((await connect({ passphrase: phrase })).status).toBe(401);
+  });
+
+  it('鍵の証明が違う登録は401で、その合言葉は使えない', async () => {
+    const { register, connect } = await start();
+    const phrase = hex('2', 64);
+    expect((await register(phrase, hex('f', 64))).status).toBe(401);
+    expect((await connect({ passphrase: phrase })).status).toBe(401);
+  });
+
+  it('登録の経路はループバックのHostからだけ受ける', async () => {
+    const { webAddress } = await load<ServerModule>('server');
+    const { port } = await start();
+    const response = await send(
+      port,
+      webAddress(port, key).host,
+      'POST',
+      '/api/passphrase',
+      { 'Content-Type': 'application/json', 'X-Mission-Control': '1' },
+      JSON.stringify({ hash: hex('3', 64) }),
+    );
+    expect(response.status).not.toBe(204);
+  });
+
+  it('使い終わった合言葉は、同じ署名の再送でも登録し直せない', async () => {
+    const { register, connect } = await start();
+    const phrase = hex('4', 64);
+    expect((await register(phrase)).status).toBe(204);
+    expect((await connect({ passphrase: phrase })).status).toBe(200);
+    expect((await register(phrase)).status).toBe(429);
+    expect((await connect({ passphrase: phrase })).status).toBe(401);
+  });
+});
+
+describe('地球儀ボタンのURL（#2553）', () => {
+  it('開くURLの#の合言葉で、1回だけ接続できる', async () => {
+    const { attach } = await load<HostModule>('host');
+    const { webAddress } = await load<ServerModule>('server');
+    const port = await freePort();
+    const storage = mkdtempSync(join(tmpdir(), 'mc-passphrase-'));
+    const opened: string[] = [];
+    const warn = vi.fn();
+    const host = attach({
+      port,
+      storage,
+      openBrowser: async (address: string) => {
+        opened.push(address);
+        return true;
+      },
+      warn,
+      manual: true,
+    });
+    try {
+      await host.ready;
+      expect(warn).not.toHaveBeenCalled();
+      expect(opened).toHaveLength(1);
+      const url = new URL(opened[0] as string);
+      expect(url.pathname).toBe('/');
+      const phrase = url.hash.slice(1);
+      expect(phrase).toMatch(/^[a-f0-9]{64}$/);
+      const connect = () =>
+        send(
+          port,
+          url.host,
+          'POST',
+          '/api/connect',
+          {
+            'X-Mission-Control': '1',
+            Origin: url.origin,
+            'Content-Type': 'application/json',
+          },
+          JSON.stringify({ passphrase: phrase }),
+        );
+      expect((await connect()).status).toBe(200);
+      expect((await connect()).status).toBe(401);
+      expect(webAddress(port).host).toBe('127.0.0.1:' + port);
+    } finally {
+      host.dispose();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('共通の接続部品mc-connect.js（#2553）', () => {
+  const source = readFileSync(join(__dirname, '../../webapp/public/mc-connect.js'), 'utf8');
+
+  function setup(hash: string, saved?: string, status = 200) {
+    const store = new Map<string, string>(saved ? [['mission-control-connection', saved]] : []);
+    const fetchMock = vi.fn(async () =>
+      status === 200
+        ? new Response(JSON.stringify({ client: hex('a', 32), secret: hex('b', 64) }))
+        : new Response(null, { status }),
+    );
+    const replaceState = vi.fn();
+    const win: Record<string, unknown> = {};
+    vm.runInNewContext(source, {
+      window: win,
+      location: { hash, pathname: '/', search: '' },
+      history: { replaceState },
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+      },
+      fetch: fetchMock,
+      AbortSignal,
+      JSON,
+      Error,
+    });
+    const api = win.missionConnect as {
+      connect(): Promise<{ client: string; secret: string }>;
+      forget(): void;
+      UnauthorizedError: new () => Error;
+    };
+    return { api, store, fetchMock, replaceState };
+  }
+
+  it('#の合言葉でつなぎ、アドレス欄から消し、接続を保存する', async () => {
+    const { api, store, fetchMock, replaceState } = setup('#' + hex('c', 64));
+    await expect(api.connect()).resolves.toEqual({ client: hex('a', 32), secret: hex('b', 64) });
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(store.get('mission-control-connection')).toContain(hex('a', 32));
+  });
+
+  it('保存済みの接続があれば、合言葉も通信も要らない', async () => {
+    const saved = JSON.stringify({ client: hex('a', 32), secret: hex('b', 64) });
+    const { api, fetchMock } = setup('', saved);
+    await expect(api.connect()).resolves.toMatchObject({ client: hex('a', 32) });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('保存済みの接続があっても、#は消し、新しい合言葉で接続し直す', async () => {
+    const saved = JSON.stringify({ client: hex('1', 32), secret: hex('2', 64) });
+    const { api, fetchMock, replaceState } = setup('#' + hex('c', 64), saved);
+    await expect(api.connect()).resolves.toMatchObject({ client: hex('a', 32) });
+    expect(replaceState).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('合言葉が無ければ通信せず、案内用のエラーにする', async () => {
+    const { api, fetchMock } = setup('');
+    await expect(api.connect()).rejects.toBeInstanceOf(api.UnauthorizedError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('401は案内用のエラーにして、接続を保存しない', async () => {
+    const { api, store } = setup('#' + hex('c', 64), undefined, 401);
+    await expect(api.connect()).rejects.toBeInstanceOf(api.UnauthorizedError);
+    expect(store.size).toBe(0);
+  });
+
+  it('forget で保存を消す', () => {
+    const saved = JSON.stringify({ client: hex('a', 32), secret: hex('b', 64) });
+    const { api, store } = setup('', saved);
+    api.forget();
+    expect(store.size).toBe(0);
+  });
+});
