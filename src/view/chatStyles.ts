@@ -1318,12 +1318,12 @@ ${completionEvidenceStyles()}
   body.skin-cyber .item.tool {
     --agent-item-accent: color-mix(in srgb, var(--agent-neon-1) 40%, transparent);
   }
-  /* 動いている項目は、進行中の合図（本文左borderの progressBar 色）と役割をそろえる */
+  /* 動いている項目は、実行中=赤の役割（外枠・進捗パネルと同じ）にそろえる。ネオンの水色は待機に見える */
   body.skin-cyber .item.running,
   body.skin-cyber .item.status-running {
-    --agent-item-accent: var(--agent-neon-1);
+    --agent-item-accent: var(--vscode-charts-red);
   }
-  body.skin-cyber .item.status-running .head { color: var(--agent-neon-1); }
+  body.skin-cyber .item.status-running .head { color: var(--vscode-charts-red); }
   /*
    * ホバーしたカードだけ枠を起こして薄く光らせる。常時ではなくホバー時にするのは、
    * 項目数に比例して増える描画を避けるため。左のバーは box-shadow ごと上書きされるので、
@@ -1378,7 +1378,7 @@ ${completionEvidenceStyles()}
     pointer-events: none;
     /* 外枠（body::after）と同じ層。本文より前、浮き出すメニュー（10）には譲る */
     z-index: 1;
-    background-image: linear-gradient(to right, transparent, var(--agent-neon-1), transparent);
+    background-image: linear-gradient(to right, transparent, var(--vscode-charts-red), transparent);
     opacity: var(--agent-scan-opacity);
     animation: agent-scanline 3.2s linear infinite;
   }

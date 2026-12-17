@@ -1143,6 +1143,16 @@ describe('workflowStyles', () => {
     expect(kanbanSource).toContain(
       '.tr-node.running .tr-node-rect { stroke: var(--vscode-charts-red);',
     );
+    // 既定のサイバー外装が実行中を水色（--agent-neon-1）で上書きしない（Issue #2578）
+    expect(kanbanSource).toMatch(
+      /body\.skin-cyber \.card\.running \{ border-left-color: var\(--vscode-charts-red\);/u,
+    );
+    expect(kanbanSource).toMatch(
+      /body\.skin-cyber \.card\.running \.card-title::before[^{]*\{[^}]*background: var\(--vscode-charts-red\)/u,
+    );
+    expect(kanbanSource).toContain(
+      'body.skin-cyber .tr-node.running .tr-node-rect { stroke: var(--vscode-charts-red); }',
+    );
   });
 });
 
