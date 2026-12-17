@@ -597,7 +597,15 @@ export function HistoryDialog(props: {
           ))}
         </div>
         {preview && preview.item.opening?.generation === selected?.opening?.generation && (
-          <HistoryPreview text={preview.text} query={bodyScope ? filter.query : ''} />
+          <HistoryPreview
+            text={preview.text}
+            query={bodyScope ? filter.query : ''}
+            hit={
+              bodyScope && preview.item.opening
+                ? bodySearch.hits.get(preview.item.opening.generation)
+                : undefined
+            }
+          />
         )}
         {matched.length > shown.length ? (
           <p class="notice">

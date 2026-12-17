@@ -71,8 +71,13 @@ export function useHistoryBodySearch(
         return;
       }
       if (result.stale || result.generation !== gen) {
-        // 一覧を取り直した・別の検索が始まった。新しい検索の応答を待つ
-        acc.current = { ...acc.current, running: false };
+        // 今の世代なのに打ち切られた（拡張側で一覧を取り直した）。自動では検索し直さない
+        acc.current = {
+          ...acc.current,
+          running: false,
+          hasMore: false,
+          error: '履歴の一覧が更新されたため検索を止めました。履歴を開き直してください。',
+        };
         setSearch(acc.current);
         return;
       }
@@ -153,20 +158,29 @@ export function HistoryBodySearchStatus(props: {
 }
 
 /**
- * 履歴のプレビュー。`query`があれば一致を印で囲み、最初の一致へ移る。一致が表示範囲
- * （直近の発話）に無ければその旨を出す。
+ * 履歴のプレビュー。`query`があれば一致を印で囲み、開いたときに最初の一致へ移る。本文で
+ * 一致した行（`hit`）なのに表示範囲（直近の発話）に一致が無ければ、その旨を出す。
  */
-export function HistoryPreview(props: { text: string; query: string }): JSX.Element {
+export function HistoryPreview(props: {
+  text: string;
+  query: string;
+  hit?: McHistorySearchHit | undefined;
+}): JSX.Element {
   const ref = useRef<HTMLPreElement | null>(null);
   const query = props.query.trim();
   const parts = splitMatches(props.text, query);
   const matched = parts.some((part) => part.match);
+  // 枠の中だけを動かす（scrollIntoViewは外側のダイアログまで動かす）。検索語の入力では動かさない
   useLayoutEffect(() => {
-    ref.current?.querySelector('mark')?.scrollIntoView({ block: 'center' });
-  }, [props.text, query]);
+    const pre = ref.current;
+    const mark = pre?.querySelector('mark');
+    if (!pre || !mark) return;
+    const offset = mark.getBoundingClientRect().top - pre.getBoundingClientRect().top;
+    pre.scrollTop += offset - pre.clientHeight / 2;
+  }, [props.text]);
   return (
     <>
-      {query !== '' && !matched ? (
+      {props.hit !== undefined && !matched ? (
         <p class="notice">
           一致した箇所は表示している範囲（直近の発話）より前にあります。再開すると会話内検索で移れます。
         </p>

@@ -30,8 +30,10 @@ function key(provider: SessionProvider, id: string, cwd: string): string {
   return JSON.stringify([provider, id, cwd]);
 }
 
+const RECENT_MARK = '…（直近の発話を表示）\n';
+
 function recentHistory(text: string): string {
-  return text.length > 64000 ? '…（直近の発話を表示）\n' + text.slice(-64000) : text;
+  return text.length > 64000 ? RECENT_MARK + text.slice(-64000) : text;
 }
 
 /** 通常タブに発話が残らない共通画面の接続用。履歴から指示は送らない。 */
@@ -284,7 +286,13 @@ export class SessionOpenings {
       (e) => e.provider === item.provider && e.threadId === item.threadId && e.cwd === item.cwdFull,
     );
     const text = this.tabHistory(row, current) || row.saved?.text;
-    if (text) return { text, recorded: true, complete: true };
+    // 控えの先頭の案内は発話ではないので検索しない
+    if (text)
+      return {
+        text: text.startsWith(RECENT_MARK) ? text.slice(RECENT_MARK.length) : text,
+        recorded: true,
+        complete: true,
+      };
     if (item.provider === 'antigravity' || item.transcriptMissing)
       return { text: '', recorded: false, complete: true };
     return this.read(item);
