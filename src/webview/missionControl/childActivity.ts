@@ -58,7 +58,7 @@ const TITLE_MAX = 200;
 
 /** 外部由来の見出しを1行にする。改行・制御文字を空白へ寄せ、長さを切る。 */
 function oneLine(text: string | undefined): string {
-  const flat = (text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu, ' ').trim();
+  const flat = (text ?? '').replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim();
   return flat.length > TITLE_MAX ? `${flat.slice(0, TITLE_MAX)}…` : flat;
 }
 

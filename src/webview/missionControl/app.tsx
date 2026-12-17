@@ -739,6 +739,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         conversationSeed?.key === targetKey(target) ? conversationSeed.query : undefined
       }
       log={turns[targetKey(target)]}
+      provider={target.provider}
+      conversationKey={targetKey(target)}
       keysRef={conversationKeys}
       onReload={() => loadTurns(target)}
       onLoadOlder={() => loadOlderTurns(target, false)}
