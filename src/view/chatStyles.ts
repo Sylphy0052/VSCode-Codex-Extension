@@ -1213,6 +1213,11 @@ ${completionEvidenceStyles()}
     --agent-neon-edge: color-mix(in srgb, var(--agent-neon-1) 28%, var(--agent-border));
     /* 発光。box-shadow の色にだけ使う */
     --agent-neon-glow: color-mix(in srgb, var(--agent-neon-1) 45%, transparent);
+    /*
+     * 外枠の状態の光（応答中=赤、裏で実行中=黄）の濃さ。色は状態ごとに直接混ぜるので、
+     * テーマごとの調整はこの値で行う（Issue #2588）
+     */
+    --agent-status-glow-mix: 55%;
     /* 背景の方眼。1枚の背景画像で出すので要素は増えない */
     --agent-grid-line: color-mix(in srgb, var(--agent-neon-1) 7%, transparent);
     --agent-grid-step: 48px;
@@ -1242,6 +1247,7 @@ ${completionEvidenceStyles()}
     --agent-neon-3: #c2185b;
     --agent-grid-line: color-mix(in srgb, var(--agent-neon-1) 5%, transparent);
     --agent-neon-glow: color-mix(in srgb, var(--agent-neon-1) 25%, transparent);
+    --agent-status-glow-mix: 25%;
     --agent-card-bg: color-mix(
       in srgb,
       var(--agent-neon-1) 2%,
@@ -1263,6 +1269,7 @@ ${completionEvidenceStyles()}
     --agent-neon-3: var(--vscode-inputValidation-warningBorder, var(--vscode-focusBorder));
     --agent-neon-edge: var(--agent-border);
     --agent-neon-glow: transparent;
+    --agent-status-glow-mix: 0%;
     --agent-grid-line: transparent;
     --agent-card-bg: var(--vscode-editorWidget-background);
     --agent-notch: 0px;
@@ -1358,12 +1365,20 @@ ${completionEvidenceStyles()}
     box-shadow: inset 0 0 20px -12px var(--agent-neon-3);
   }
   /*
-   * 応答中かどうかを示す外枠（issue #701）に発光を足す。色の役割（待機=青 /
-   * バックグラウンド=黄 / 応答中=赤）は上の規則のままで、ここでは触らない。
+   * 応答中かどうかを示す外枠（issue #701）に発光を足す。線の色の役割（待機=青 /
+   * バックグラウンド=黄 / 応答中=赤）は上の規則のままで、光もその色にそろえる。
+   * 待機中はネオンの光のまま。裏で実行中も水色が残ると、黄の線が待機に寄って見える（Issue #2588）。
+   * 濃さは --agent-status-glow-mix で持ち、高コントラストでは 0% にして光を消す。
    */
   body.skin-cyber::after { box-shadow: inset 0 0 14px -4px var(--agent-neon-glow); }
+  /* 応答中の赤より前に置く。今は !busy の時しか付かないが、重なった時は赤を優先する */
+  body.skin-cyber.background-running::after {
+    box-shadow: inset 0 0 20px -4px
+      color-mix(in srgb, var(--vscode-charts-yellow) var(--agent-status-glow-mix), transparent);
+  }
   body.skin-cyber.busy::after {
-    box-shadow: inset 0 0 20px -4px color-mix(in srgb, var(--vscode-charts-red) 55%, transparent);
+    box-shadow: inset 0 0 20px -4px
+      color-mix(in srgb, var(--vscode-charts-red) var(--agent-status-glow-mix), transparent);
   }
   /*
    * 応答中だけ走査線を1本流す。この画面で無限に回るアニメーションはこれだけで、応答が
