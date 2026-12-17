@@ -85,7 +85,7 @@ export function linkRequirement(
   row: Requirement,
   task: OrchestratedTask,
   target: McRequirementTask,
-  engine: McProvider = 'claude',
+  engine: McProvider,
 ): { coverage: McRequirementLink; missing: boolean } {
   const records: McRequirementLink['records'] = [];
   let status: McRequirementLink['status'] = row.specRevision > 1 ? '再確認が必要' : '未確認';
