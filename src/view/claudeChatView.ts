@@ -246,6 +246,8 @@ import {
   type BaseChatPanel,
 } from './chatManagerBase';
 import type { CliSessionSettingChange, SessionSettingsDetail } from './sessionHub';
+import { authorizeRoots, type SessionRoot } from '../session/rootGrants';
+import { claudeRootArgs } from '../claude/rootArgs';
 import { buildSettingModelOptions } from './sessionSettingsDetail';
 import {
   advanceCompactionCount,
@@ -1043,6 +1045,22 @@ export class ClaudeChatViewManager
     }
   }
 
+  /**
+   * 追加ルートの起動引数（Issue #2420）。実パスを起動の直前に再評価する。評価に失敗したとき
+   * （フォルダの削除など）は、読取専用の保護を外したまま起動しないよう例外を投げる。
+   */
+  private rootArgsFor(entry: ClaudePanel): string[] {
+    const roots = entry.roots ?? [];
+    if (roots.length === 0) {
+      return [];
+    }
+    const authorized = authorizeRoots(roots, entry.cwd);
+    if (!authorized.ok) {
+      throw new Error(`追加したリポジトリを使えません: ${authorized.reason}`);
+    }
+    return claudeRootArgs(authorized.grants);
+  }
+
   /** Global設定のうちモデルとeffortと承認方法を、このセッションの値で上書きする。 */
   private configFor(entry: ClaudePanel): ClaudeConfig {
     const config = entry.taskConfig ?? readClaudeConfig().claude;
@@ -1073,15 +1091,17 @@ export class ClaudeChatViewManager
           ]),
       ...(imageConfigPath === undefined ? [] : [imageConfigPath]),
     ];
+    // 追加ルート（Issue #2420）。`--add-dir`は可変長なので`--mcp-config`より前に入れる。
+    // 起動の直前に実パスを引き直し、リンクの付け替えや削除があれば追加しない
+    const rootArgs = this.rootArgsFor(entry);
+    const baseArgs = [...config.additionalArgs, ...rootArgs];
     return {
       ...config,
       model: entry.modelSettings.model,
       effort: entry.modelSettings.effort,
       permissionMode: entry.permissionMode,
       additionalArgs:
-        mcpConfigs.length === 0
-          ? config.additionalArgs
-          : [...config.additionalArgs, '--mcp-config', ...mcpConfigs],
+        mcpConfigs.length === 0 ? baseArgs : [...baseArgs, '--mcp-config', ...mcpConfigs],
     };
   }
 
@@ -1199,6 +1219,8 @@ export class ClaudeChatViewManager
       planMode: state.planMode,
       fastMode: state.fastMode,
       editable: !entry.inputLock,
+      roots:
+        entry.taskConfig !== undefined || entry.taskManaged ? undefined : [...(entry.roots ?? [])],
     };
   }
 
@@ -1231,7 +1253,45 @@ export class ClaudeChatViewManager
         this.noteUserAction(entry);
         entry.session.setFastMode(change.value);
         return undefined;
+      case 'roots':
+        return this.applyRoots(entry, change.value);
     }
+  }
+
+  /**
+   * 追加ルートを変える（Issue #2420）。検証が通ったら値を替え、CLIを休止させる。次の送信の
+   * `--resume`で新しい引数のまま起動する（アカウント切り替え後の`restartIdleSessions`と同じ経路）。
+   * ターン中は休止できず、引数が古いままになるので拒否する。
+   */
+  private async applyRoots(
+    entry: ClaudePanel,
+    roots: readonly SessionRoot[],
+  ): Promise<string | undefined> {
+    if (entry.taskConfig !== undefined || entry.taskManaged) {
+      return 'タスクの会話ではリポジトリを追加できません';
+    }
+    const authorized = authorizeRoots(roots, entry.cwd);
+    if (!authorized.ok) {
+      return authorized.reason;
+    }
+    if (
+      authorized.grants.some((g) => g.access === 'read') &&
+      readClaudeConfig().claude.additionalArgs.some((arg) => arg.startsWith('--settings'))
+    ) {
+      return '追加の起動引数に--settingsがあるため、読み取り専用のリポジトリを追加できません';
+    }
+    if (entry.session.pid !== undefined && !entry.session.idleForSuspend) {
+      return '応答中はリポジトリを変えられません。終わってからやり直してください';
+    }
+    const previous = entry.roots;
+    entry.roots = authorized.grants.length === 0 ? undefined : roots;
+    try {
+      await entry.session.suspend({ cwd: entry.cwd, config: () => this.configFor(entry) });
+    } catch (e: unknown) {
+      entry.roots = previous;
+      return `CLIを休止できませんでした: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    return undefined;
   }
 
   /**
@@ -4980,7 +5040,13 @@ export class ClaudeChatViewManager
       entry.session.sendNextQueued();
     }
     if (turnFinished) {
-      reportTurnResult(this.onActivity, entry.session.threadId, entry.cwd, state);
+      reportTurnResult(
+        this.onActivity,
+        entry.session.threadId,
+        entry.cwd,
+        state,
+        entry.roots?.map((r) => r.path),
+      );
       // ループを止めうる`loop.observe`より前に記録する（最後のターンも残すため。issue #1379）
       this.recordLoopCommands(entry, state);
       this.notifyTurnComplete(entry, state);

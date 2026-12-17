@@ -1,4 +1,6 @@
-import { basename, isAbsolute, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { attributeToRoot } from '../session/rootGrants';
 import { redactCredentials } from '../secondOpinion/redact';
 
 /**
@@ -46,6 +48,11 @@ export interface BuildActivityRecordInput {
   text: string;
   /** `kind: 'result'` のときだけ使う。そのターンで編集したファイルパス。 */
   editedFiles?: readonly string[];
+  /**
+   * 会話に追加したリポジトリのルート（Issue #2420）。編集ファイルがここにあるときは、同名ファイルを
+   * 取り違えないよう`<リポジトリ名>:<相対パス>`で示す。
+   */
+  roots?: readonly string[];
 }
 
 /** collect.py の SUMMARY_MAX_LEN と揃える。 */
@@ -73,7 +80,7 @@ export function buildActivityRecord(input: BuildActivityRecordInput): ActivityRe
   const redacted = redactCredentials(input.text).text;
   const text =
     input.kind === 'result'
-      ? buildResultText(redacted, input.editedFiles ?? [], cwd)
+      ? buildResultText(redacted, input.editedFiles ?? [], cwd, input.roots ?? [])
       : summarize(redacted);
   if (text === '') {
     return undefined;
@@ -119,8 +126,9 @@ function buildResultText(
   responseText: string,
   editedFiles: readonly string[],
   cwd: string,
+  roots: readonly string[],
 ): string {
-  const suffix = formatEditedFilesSuffix(editedFiles, cwd);
+  const suffix = formatEditedFilesSuffix(editedFiles, cwd, roots);
   const collapsed = collapseWhitespace(responseText);
   if (collapsed === '' && suffix === '') {
     return '';
@@ -133,22 +141,43 @@ function buildResultText(
 }
 
 /** ` [edit: a.ts, b.ts +N]` の形にする。編集が無ければ空文字。 */
-function formatEditedFilesSuffix(editedFiles: readonly string[], cwd: string): string {
+function formatEditedFilesSuffix(
+  editedFiles: readonly string[],
+  cwd: string,
+  roots: readonly string[],
+): string {
   if (editedFiles.length === 0) {
     return '';
   }
-  const relativePaths = editedFiles.map((path) => toWorkspaceRelative(path, cwd));
+  const grants = roots.map((root) => ({ realPath: realOrSelf(root) }));
+  const relativePaths = editedFiles.map((path) => toWorkspaceRelative(path, cwd, grants));
   const shown = relativePaths.slice(0, MAX_EDITED_FILES);
   const overflow = relativePaths.length - shown.length;
   const overflowSuffix = overflow > 0 ? ` +${overflow}` : '';
   return ` [edit: ${shown.join(', ')}${overflowSuffix}]`;
 }
 
-/** cwdからの相対パスにする。cwd配下でなければbasenameにする。 */
-function toWorkspaceRelative(filePath: string, cwd: string): string {
+/**
+ * 追加ルートの中なら`<リポジトリ名>:<ルートからの相対パス>`、cwd配下ならcwdからの相対パスにする。
+ * どちらでもなければbasenameにする。`grants`は追加ルートの実パス（呼び出し側で1回だけ解決する）。
+ */
+function toWorkspaceRelative(
+  filePath: string,
+  cwd: string,
+  grants: readonly { realPath: string }[],
+): string {
   const trimmed = filePath.trim();
   if (trimmed === '' || !isAbsolute(trimmed)) {
     return trimmed;
+  }
+  // 追加したリポジトリの中なら、リポジトリ名を付けて帰属を示す。入れ子は最長一致
+  const owner = attributeToRoot(trimmed, grants);
+  if (owner !== undefined) {
+    // 帰属と同じく実パスで相対化する（リンク経由の報告でも`..`を含む表記にしない）
+    const real = join(realOrSelf(dirname(trimmed)), basename(trimmed));
+    const inside = relative(owner.realPath, real);
+    // ルート自身を指すときは`.`
+    return `${basename(owner.realPath)}:${inside === '' ? '.' : inside}`;
   }
   const rel = relative(cwd, trimmed);
   if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
@@ -196,4 +225,12 @@ function formatOffset(timeZoneOffsetMinutes: number): string {
 
 function pad(value: number): string {
   return String(value).padStart(2, '0');
+}
+
+function realOrSelf(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
 }

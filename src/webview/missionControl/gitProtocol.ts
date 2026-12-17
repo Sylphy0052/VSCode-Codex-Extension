@@ -17,15 +17,21 @@ export interface GitChanges {
 export type GitSelection =
   { op: 'stage' | 'unstage'; index: number } | { op: 'create' | 'switch'; branch: string };
 
-export type GitRequest =
+export type GitRequest = (
   | { action: 'read' }
   | { action: 'preview'; token: string; selection: GitSelection }
-  | { action: 'apply'; token: string };
+  | { action: 'apply'; token: string }
+) & {
+  /** 会話に追加したリポジトリのルート（Issue #2420）。省略は作業フォルダ。 */
+  root?: string;
+};
 
 export interface GitScreen extends GitChanges {
   token: string;
   repository: string;
   root: string;
+  /** この会話で選べるルート（作業フォルダと追加したリポジトリ。Issue #2420）。 */
+  choices?: string[];
   head: string;
   branch: string;
   branches: string[];

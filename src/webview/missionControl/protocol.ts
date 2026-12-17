@@ -1472,7 +1472,15 @@ export type McSettingChangeAction =
   | { action: 'changeSetting'; setting: 'approvalLevel'; value: McApprovalLevel }
   | { action: 'changeSetting'; setting: 'planMode' | 'fastMode'; value: boolean }
   /** 自動圧縮のしきい値（使用率%、1〜99）。`null`はCLIの既定へ戻す（Issue #2417）。 */
-  | { action: 'changeSetting'; setting: 'compactThreshold'; value: number | null };
+  | { action: 'changeSetting'; setting: 'compactThreshold'; value: number | null }
+  /** 追加するルートの全体（Issue #2420）。 */
+  | { action: 'changeSetting'; setting: 'roots'; value: McSessionRoot[] };
+
+/** 会話に追加したリポジトリのルート（Issue #2420）。`sessionHub.ts`の`SessionRoot`と同じ形。 */
+export interface McSessionRoot {
+  path: string;
+  access: 'read' | 'write';
+}
 
 export type McApprovalLevel = 'ask' | 'auto' | 'full';
 
@@ -1496,6 +1504,8 @@ export interface McSessionSettings {
   editable: boolean;
   /** 自動圧縮のしきい値（Issue #2417）。無ければこのセッションで使えない。 */
   compaction?: McSessionCompaction | undefined;
+  /** 追加したルート（Issue #2420）。無ければこの会話で追加できない。 */
+  roots?: McSessionRoot[] | undefined;
 }
 
 /**

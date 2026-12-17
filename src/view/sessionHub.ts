@@ -24,6 +24,7 @@ import type { McChatUsageRow } from '../webview/missionControl/protocol';
 import { readSharedChatUsage } from './missionControlChatUsage';
 import type { SessionActivityState } from './sessionActivity';
 import { isCompactThresholdPercent } from './compactThreshold';
+import type { SessionRoot } from '../session/rootGrants';
 
 /**
  * このPCで開いている全VS Codeウィンドウのセッションを1画面で統括する
@@ -1194,6 +1195,11 @@ export interface SessionSettingsDetail {
   editable: boolean;
   /** 自動圧縮のしきい値（Issue #2417）。`undefined`はこのセッションで使えない。 */
   compaction?: SessionCompactionDetail | undefined;
+  /**
+   * 会話に追加したリポジトリのルート（Issue #2420）。`undefined`はこの会話で追加できない
+   * （タスクの会話・Antigravity）。
+   */
+  roots?: SessionRoot[] | undefined;
 }
 
 /**
@@ -1221,6 +1227,7 @@ export const SESSION_SETTING_KINDS = [
   'planMode',
   'fastMode',
   'compactThreshold',
+  'roots',
 ] as const;
 export type SessionSettingKind = (typeof SESSION_SETTING_KINDS)[number];
 
@@ -1232,7 +1239,9 @@ export type SessionSettingChange =
   | { setting: 'planMode'; value: boolean }
   | { setting: 'fastMode'; value: boolean }
   /** `null`はCLIの既定へ戻す（Issue #2417）。 */
-  | { setting: 'compactThreshold'; value: number | null };
+  | { setting: 'compactThreshold'; value: number | null }
+  /** 追加するルートの全体（Issue #2420）。 */
+  | { setting: 'roots'; value: SessionRoot[] };
 
 /**
  * CLIごとの経路（各ビューの`applySessionSetting`）へ回す設定。自動圧縮のしきい値は
@@ -1242,6 +1251,35 @@ export type CliSessionSettingChange = Exclude<
   SessionSettingChange,
   { setting: 'compactThreshold' }
 >;
+
+/** 追加ルートの数と、1件のパスの長さの上限。 */
+const MAX_SESSION_ROOTS = 8;
+const MAX_ROOT_PATH_CHARS = 4096;
+
+/** 信用しない値を`SessionRoot[]`に読み解く（Issue #2420）。形が違えば`undefined`。 */
+export function parseSessionRoots(value: unknown): SessionRoot[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_SESSION_ROOTS) {
+    return undefined;
+  }
+  const roots: SessionRoot[] = [];
+  for (const item of value as unknown[]) {
+    if (typeof item !== 'object' || item === null) {
+      return undefined;
+    }
+    const { path, access } = item as { path?: unknown; access?: unknown };
+    if (
+      typeof path !== 'string' ||
+      path === '' ||
+      path.length > MAX_ROOT_PATH_CHARS ||
+      path.includes('\0') ||
+      (access !== 'read' && access !== 'write')
+    ) {
+      return undefined;
+    }
+    roots.push({ path, access });
+  }
+  return roots;
+}
 
 /** model・effortの値の長さの上限。CLIのmodel名はこれより十分短い。 */
 const MAX_SETTING_VALUE_CHARS = 200;
@@ -1267,6 +1305,10 @@ export function parseSessionSettingChange(
       return typeof value === 'boolean' ? { setting, value } : undefined;
     case 'compactThreshold':
       return value === null || isCompactThresholdPercent(value) ? { setting, value } : undefined;
+    case 'roots': {
+      const roots = parseSessionRoots(value);
+      return roots === undefined ? undefined : { setting, value: roots };
+    }
     default:
       return undefined;
   }
@@ -1411,8 +1453,8 @@ export interface SessionHubRequest {
   /** `kind === 'changeSetting'`のときの設定の種別（Issue #2159）。受信側が検証する。 */
   setting?: string | undefined;
   /** `kind === 'changeSetting'`のときの値。model・effort・承認レベルは文字列、plan/fastは真偽値。 */
-  /** `null`は自動圧縮のしきい値を既定へ戻す（Issue #2417）。 */
-  settingValue?: string | boolean | number | null | undefined;
+  /** `null`は自動圧縮のしきい値を既定へ戻す（Issue #2417）。配列は追加ルート（Issue #2420）。 */
+  settingValue?: string | boolean | number | null | SessionRoot[] | undefined;
   /** `kind === 'cancelQueued'`のときの項目id。 */
   queuedId?: string | undefined;
   /** `kind === 'rename'`のときの新しい名前（Issue #2160）。受信側が検証する。 */
@@ -1531,7 +1573,7 @@ function parseRequest(raw: string): SessionHubRequest | undefined {
       typeof v.settingValue === 'number' ||
       v.settingValue === null
         ? v.settingValue
-        : undefined,
+        : parseSessionRoots(v.settingValue),
   };
 }
 
@@ -1995,6 +2037,7 @@ export function parseSessionSettingsDetail(value: unknown): SessionSettingsDetai
     planMode: v.planMode === true,
     fastMode: typeof v.fastMode === 'boolean' ? v.fastMode : undefined,
     editable: v.editable === true,
+    roots: parseSessionRoots(v.roots),
   };
 }
 
@@ -2109,7 +2152,7 @@ export class SessionHubRequestPort {
       index?: number | undefined;
       queuedId?: string | undefined;
       setting?: string | undefined;
-      settingValue?: string | boolean | number | null | undefined;
+      settingValue?: string | boolean | number | null | SessionRoot[] | undefined;
       name?: string | undefined;
       messageId?: string | undefined;
     },

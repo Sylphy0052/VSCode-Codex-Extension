@@ -192,6 +192,12 @@ import {
   type BaseChatPanel,
 } from './chatManagerBase';
 import type { CliSessionSettingChange, SessionSettingsDetail } from './sessionHub';
+import { authorizeRoots, type SessionRoot } from '../session/rootGrants';
+import {
+  applyRootsToCodexConfig,
+  codexCanSeparateRoots,
+  readOnlyFileChangeDenier,
+} from '../codex/rootPolicy';
 import { buildSettingModelOptions } from './sessionSettingsDetail';
 import {
   advanceCompactionCount,
@@ -1096,11 +1102,16 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   private configFor(entry: ChatPanel): CodexConfig {
     const config = entry.taskConfig ?? readConfig().codex;
-    return {
-      ...config,
-      model: entry.modelSettings.model,
-      reasoningEffort: entry.modelSettings.effort,
-    };
+    // 追加ルート（Issue #2420）は`turn/start`の直前に実パスを引き直して反映する
+    return applyRootsToCodexConfig(
+      {
+        ...config,
+        model: entry.modelSettings.model,
+        reasoningEffort: entry.modelSettings.effort,
+      },
+      entry.roots,
+      entry.cwd,
+    );
   }
 
   /**
@@ -3185,6 +3196,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       readAutoReplyConfig().enabled,
       this.createOutputOffload(),
     );
+    // 読取専用の追加ルートへのファイル変更は、承認カードを出さずに拒否する（Issue #2420）
+    session.fileChangeDenier = readOnlyFileChangeDenier(
+      () => entry.roots,
+      () => entry.cwd,
+    );
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),
       (status) => this.onLoopStatus(entry, status),
@@ -3544,7 +3560,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       void entry.session.sendNextQueued(this.configFor(entry));
     }
     if (turnFinished) {
-      reportTurnResult(this.onActivity, entry.session.threadId, entry.cwd, state);
+      reportTurnResult(
+        this.onActivity,
+        entry.session.threadId,
+        entry.cwd,
+        state,
+        entry.roots?.map((r) => r.path),
+      );
       // ループを止めうる`loop.observe`より前に記録する（最後のターンも残すため。issue #1379）
       this.recordLoopCommands(entry, state);
       this.notifyTurnComplete(entry, state);
@@ -5277,6 +5299,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       planMode: entry.session.getState().planMode,
       fastMode: undefined,
       editable: !entry.inputLock,
+      roots: task !== undefined || entry.taskManaged ? undefined : [...(entry.roots ?? [])],
     };
   }
 
@@ -5314,7 +5337,31 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return undefined;
       case 'fastMode':
         return 'Codexにはfast modeがありません';
+      case 'roots':
+        return this.applyRoots(entry, change.value);
     }
+  }
+
+  /**
+   * 追加ルートを変える（Issue #2420）。次の`turn/start`の`configFor`が反映するので、CLIの再起動は要らない。
+   * 読取専用ルートを分けられるのは実効設定が`workspace-write`でbypassでないときだけ。
+   */
+  private applyRoots(entry: ChatPanel, roots: readonly SessionRoot[]): string | undefined {
+    if (entry.taskConfig !== undefined || entry.taskManaged) {
+      return 'タスクの会話ではリポジトリを追加できません';
+    }
+    if (entry.cwd === undefined) {
+      return '作業フォルダが決まっていないため、リポジトリを追加できません';
+    }
+    const authorized = authorizeRoots(roots, entry.cwd);
+    if (!authorized.ok) {
+      return authorized.reason;
+    }
+    if (roots.length > 0 && !codexCanSeparateRoots(readConfig().codex)) {
+      return 'リポジトリごとに権限を分けるには、サンドボックスをworkspace-write（全承認でない）にしてください';
+    }
+    entry.roots = roots.length === 0 ? undefined : roots;
+    return undefined;
   }
 
   /**
