@@ -144,4 +144,26 @@ describe('EvidenceCompare（Issue #2425）', () => {
     await Promise.resolve();
     expect(second.doc.querySelector('p.empty')?.textContent).toBe('悪化した要件はありません。');
   });
+
+  it('PR番号は合否を決めた実行回の記録から出す', async () => {
+    const after = run('now2', '2026-12-17T10:00', { R1: '不合格' });
+    const link = after.requirements?.coverage[0]?.links[0];
+    if (!link) throw new Error('fixture');
+    const record = (attemptId: string, pullRequestNumber: number) => ({
+      stage: 'review' as const,
+      attemptId,
+      changeRef: 'x',
+      pullRequestNumber,
+      result: '不合格',
+      evidence: '根拠',
+    });
+    link.decidedAttemptId = 'a1';
+    link.records = [record('a1', 7), record('a2', 8)];
+    const { doc, pick } = boot(after, [after, before]);
+    pick('old');
+    await Promise.resolve();
+    const text = doc.querySelector('section > ul > li')?.textContent ?? '';
+    expect(text).toContain('PR #7');
+    expect(text).not.toContain('PR #8');
+  });
 });

@@ -67,7 +67,9 @@ function resolve(run: McRun | undefined, requirementId: string): Resolved | unde
   const shown =
     links.find((l) => l.status === '不合格') ?? links.find((l) => l.status !== '合格') ?? links[0];
   if (!shown) return undefined;
+  // 実行設定の比較に使うタスク。表示する1件（shown）とは別に、合否が確定したもの全部。
   const decided = links.filter((l) => l.status === '合格' || l.status === '不合格');
+  // 根拠は合否を決めた実行回の記録。未確定なら決めた回が無いので最後の記録を見せる。
   const record =
     shown.records.find((r) => r.attemptId === shown.decidedAttemptId) ?? shown.records.at(-1);
   const task = run.requirements?.tasks.find((t) => t.taskId === shown.taskId);
@@ -75,7 +77,6 @@ function resolve(run: McRun | undefined, requirementId: string): Resolved | unde
     requirement,
     settled,
     inputKey: keyOf(links.map((l) => l.inputDigest)),
-    // 未確定のタスクはmodelを持たないので、合否が確定したタスクの設定だけで比べる。
     modelKey: keyOf(decided.map((l) => l.model)),
     effortKey: keyOf(decided.map((l) => l.effort)),
     side: {
