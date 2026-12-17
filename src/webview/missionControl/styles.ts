@@ -209,10 +209,12 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .run-task-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .run-task .pill { margin-right: 4px; }
 .issue-box { width: min(640px, 94vw); }
-.forge-box { width: min(880px, 96vw); max-height: 88vh; overflow-y: auto; }
+/* 箱には.history-boxも付くので、後にある.history-boxの幅に負けないよう.help-boxを重ねる。
+   gridの列はminmax(0, 1fr)にして、nowrapの題名で列が広がり本文ボタンが枠の外へ出るのを防ぐ（Issue 2590） */
+.help-box.forge-box { width: min(880px, 96vw); max-height: 88vh; overflow-y: auto; grid-template-columns: minmax(0, 1fr); }
 .forge-box h3 { margin: 8px 0 4px; font-size: 1em; }
 .forge-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.forge-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.forge-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .forge-row { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .forge-row .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .forge-state { flex: none; min-width: 4em; text-align: center; padding: 0 4px; border-radius: 3px; border: 1px solid var(--vscode-panel-border); font-size: 0.9em; }
