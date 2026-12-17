@@ -1967,7 +1967,16 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
   });
 
   it('isFinishedItemStatusは終端の値だけを真にする', () => {
-    for (const s of ['completed', 'failed', 'declined', 'interrupted', 'エラー', 'exit 1']) {
+    for (const s of [
+      'completed',
+      'failed',
+      'declined',
+      'interrupted',
+      'background',
+      'エラー',
+      'exit 1',
+      'exit -1',
+    ]) {
       expect(isFinishedItemStatus(s)).toBe(true);
     }
     for (const s of [undefined, 'inProgress', 'running', 'started', 'interacted']) {

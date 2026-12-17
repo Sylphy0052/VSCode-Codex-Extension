@@ -251,6 +251,20 @@ describe('子（subagent）の印（Issue #2424）', () => {
     expect(turns[0]?.children).toEqual([{ id: 'agent1', eventId: 'f1' }]);
   });
 
+  it('長すぎる・改行入りのClaudeの子idは印に載せない', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          tool({ id: 'c1', detail: 'Read', parentToolUseId: 'x'.repeat(257) }),
+          tool({ id: 'c2', detail: 'Read', parentToolUseId: 'a\nb' }),
+          tool({ id: 'x'.repeat(257), detail: 'Agent: review', status: 'running' }),
+        ],
+      },
+      10,
+    );
+    expect(turns.map((t) => t.children)).toEqual([undefined, undefined, undefined]);
+  });
+
   it('長すぎる・改行入りのCodex threadIdは印に載せない', () => {
     const turns = readRecentTurns(
       {

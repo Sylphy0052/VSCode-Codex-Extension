@@ -1872,4 +1872,35 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
     expect(again.items[0]?.status).toBe('completed');
     expect(again.items[0]?.text).toBe('out');
   });
+
+  it('エラーで終わったtool_useへ開始が再送されても、実行中へ戻さない', () => {
+    const failed = apply([
+      toolUse('c1', 'agent1'),
+      {
+        type: 'user',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'boom', is_error: true }],
+        },
+      },
+    ]);
+    expect(failed.items[0]?.status).not.toBe('running');
+    const again = applyStreamEvent(failed, toolUse('c1', 'agent1'));
+    expect(again.items).toEqual(failed.items);
+  });
+
+  it('実行中のtool_useへ開始が再送されたら、新しい内容で更新する', () => {
+    const running = apply([toolUse('c1')]);
+    const again = applyStreamEvent(running, {
+      type: 'assistant',
+      parent_tool_use_id: 'agent1',
+      message: {
+        id: 'm_c1',
+        content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'pwd' } }],
+      },
+    });
+    expect(again.items).toHaveLength(1);
+    expect(again.items[0]?.status).toBe('running');
+    expect(again.items[0]?.detail).toContain('pwd');
+    expect(again.items[0]?.parentToolUseId).toBe('agent1');
+  });
 });

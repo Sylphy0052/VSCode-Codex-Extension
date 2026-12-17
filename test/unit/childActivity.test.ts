@@ -5,6 +5,7 @@ import {
   type ChildSource,
 } from '../../src/webview/missionControl/childActivity';
 import type { McChildRef, McTurn } from '../../src/webview/missionControl/protocol';
+import { logFromPage, mergeTurnPage } from '../../src/webview/missionControl/turnLog';
 
 const tool = (title: string, ...children: McChildRef[]): McTurn => ({
   role: 'tool',
@@ -115,5 +116,31 @@ describe('childActivity（Issue #2424）', () => {
       turns: [tool('a\nb\u0000c', ev('A', 'e'))],
     };
     expect(listChildren([source])[0]?.latest).toBe('a b c');
+  });
+
+  it('古いやり取りを先頭まで読み足すと、未取得の印が消え、末尾の取り直し後も保たれる', () => {
+    const ref = { provider: 'claude', key: 'k1', id: 'A' };
+    const sourceOf = (log: { turns: McTurn[]; start: number | undefined }): ChildSource => ({
+      provider: 'claude',
+      key: 'k1',
+      start: log.start,
+      turns: log.turns,
+    });
+    const older = [tool('ツール: Agent: a', ev('A', 'A', { root: true, status: 'running' }))];
+    const recent = [tool('ツール: Read', ev('A', 'a1'))];
+    let log = logFromPage({ turns: recent, start: 1, total: 2 });
+    expect(childActivity([sourceOf(log)], ref).missing).toBe(true);
+    log = mergeTurnPage(log, { turns: older, start: 0, total: 2 });
+    expect(log.start).toBe(0);
+    expect(childActivity([sourceOf(log)], ref).missing).toBe(false);
+    log = mergeTurnPage(log, {
+      turns: [...recent, tool('ツール: Grep', ev('A', 'a2'))],
+      start: 1,
+      total: 3,
+    });
+    const after = childActivity([sourceOf(log)], ref);
+    expect(log.start).toBe(0);
+    expect(after.missing).toBe(false);
+    expect(after.events.map((e) => e.eventId)).toEqual(['A', 'a1', 'a2']);
   });
 });

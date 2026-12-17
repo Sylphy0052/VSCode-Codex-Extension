@@ -219,6 +219,10 @@ export interface CollabAgentRef {
  * 終端の値の許可リストで見る。subAgentActivityのstatusはkind（started・interacted・interrupted）を
  * 入れるため、「進行中以外は終了」とすると誤る。Codexは`completed`・`failed`・`declined`、
  * Claudeは`completed`・`エラー`・`interrupted`・`background`・`exit <code>`を使う。
+ *
+ * subAgentActivityの`interrupted`も終端に数えるため、同じidへ`item/started`が再送されると
+ * 項目は戻らない。手元のCodex履歴の実例7件では、活動ごとにidが別で、終了の通知だけが
+ * 1回届いていた（開始の通知も同じidの再利用も無い）ため、この経路で固まることは無いとみている。
  */
 export function isFinishedItemStatus(status: string | undefined): boolean {
   if (status === undefined) {

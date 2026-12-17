@@ -860,6 +860,8 @@ const CLAUDE_AGENT_DETAIL = /^(?:Agent|Task)(?::|$)/u;
 /**
  * Claudeの親側itemのstatusを子の状態へ写す。
  * undefined→unknown（状態を持たない）、running→進行中、completed→完了、他→停止。
+ * `background`はコマンド実行（Bash）にしか付かず、Agent・Taskの項目には現れない
+ * （`isBackgroundCommand`・`claudeToolResultStatus`、src/claude/transcript.ts）。
  */
 function claudeChildStatus(status: string | undefined): McChildStatus {
   if (status === undefined) {
@@ -891,6 +893,10 @@ function codexChildStatus(status: string | undefined): McChildStatus {
 
 /** 項目に付ける子（subagent）の印を作る（Issue #2424）。子に関わらなければ`undefined`。 */
 export function childRefsOf(item: ChatItem): SessionChildRef[] | undefined {
+  // 受信側（parseChildRefs）はid・eventIdをparseTurnIdで確かめて捨てる。送信側でも同じ基準で落とす
+  if (parseTurnId(item.id) === undefined) {
+    return undefined;
+  }
   if (item.agents !== undefined && item.agents.length > 0) {
     // 受信側（parseChildRefs）が捨てるidは、送信側でも載せない（表示の食い違いを防ぐ）
     const refs = item.agents
@@ -905,7 +911,9 @@ export function childRefsOf(item: ChatItem): SessionChildRef[] | undefined {
     return refs.length === 0 ? undefined : refs;
   }
   if (item.parentToolUseId !== undefined) {
-    return [{ id: item.parentToolUseId, eventId: item.id }];
+    return parseTurnId(item.parentToolUseId) === undefined
+      ? undefined
+      : [{ id: item.parentToolUseId, eventId: item.id }];
   }
   if (item.kind === 'mcpToolCall' && CLAUDE_AGENT_DETAIL.test(item.detail)) {
     return [{ id: item.id, eventId: item.id, root: true, status: claudeChildStatus(item.status) }];
