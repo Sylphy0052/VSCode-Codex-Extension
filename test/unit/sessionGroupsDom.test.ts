@@ -220,4 +220,63 @@ describe('HistoryDialogの会話グループ（Issue #2398）', () => {
     expect(ui.rows()).toEqual(['repo-claude', 'repo-codex']);
     expect(ui.doc.body.textContent).toContain('履歴は残っています');
   });
+
+  it('別の画面で変えられたら最新を出し、削除されていたら絞り込みを外す', async () => {
+    const values = new Map<string, unknown>();
+    const h = host(values, [CLAUDE, CODEX]);
+    await h.store.save({ name: 'A', refs: ['claude:same', 'codex:same'] }, () => true);
+    const ui = boot();
+    ui.window.__mount(h.bridge);
+    await settle();
+    ui.selectGroup('A');
+    await settle();
+    const [g] = h.store.list();
+    if (g === undefined) throw new Error('グループが無い');
+    // 別の画面で名前が変わった後に、古い版のまま並べ替える
+    await h.store.save({ id: g.id, revision: 1, name: 'A2', refs: g.refs }, () => true);
+    ui.doc.querySelector<HTMLButtonElement>('button[aria-label="下へ"]')?.click();
+    await settle();
+    expect(ui.doc.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+    expect(ui.doc.querySelector('.history-group-members')?.getAttribute('aria-label')).toBe(
+      '「A2」の会話',
+    );
+    expect(h.store.list()[0]).toMatchObject({ name: 'A2', refs: g.refs });
+    // 別の画面で削除された後に外すと、絞り込みが外れて一覧が全件に戻る
+    await h.store.remove(g.id, 2);
+    ui.button('外す').click();
+    await settle();
+    expect(ui.doc.querySelector('.history-group-members')).toBeNull();
+    expect(
+      ui.doc.querySelector<HTMLSelectElement>('select[aria-label="グループで絞る"]')?.value,
+    ).toBe('');
+    expect(ui.rows()).toEqual(['repo-claude', 'repo-codex']);
+  });
+
+  it('保存の返事を待つ間は操作を止める', async () => {
+    const values = new Map<string, unknown>();
+    const h = host(values, [CLAUDE, CODEX]);
+    await h.store.save({ name: 'A', refs: ['claude:same', 'codex:same'] }, () => true);
+    let release: () => void = () => undefined;
+    const save = h.bridge.groupSave;
+    h.bridge.groupSave = async (group) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return save(group);
+    };
+    const ui = boot();
+    ui.window.__mount(h.bridge);
+    await settle();
+    ui.selectGroup('A');
+    await settle();
+    ui.doc.querySelector<HTMLButtonElement>('button[aria-label="下へ"]')?.click();
+    await settle();
+    const select = ui.doc.querySelector<HTMLSelectElement>('select[aria-label="グループで絞る"]');
+    expect(select?.disabled).toBe(true);
+    expect(ui.button('外す').disabled).toBe(true);
+    release();
+    await settle();
+    expect(select?.disabled).toBe(false);
+    expect(h.store.list()[0]?.refs).toEqual(['codex:same', 'claude:same']);
+  });
 });

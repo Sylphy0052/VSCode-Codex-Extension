@@ -50,6 +50,8 @@ const TYPE_POLICY = {
   todoSave: 'allow',
   todoDone: 'allow',
   templateSave: 'allow',
+  // 既存のグループの参照を空にする保存も通るが、定型文・Todoの保存と同じく許す。消えるのは
+  // 束ね方だけで、履歴やCLIの会話には触れないため（Issue #2398）
   groupSave: 'allow',
   // 共有を狭める操作なので受ける（Issue #2416）
   referenceRevoke: 'allow',

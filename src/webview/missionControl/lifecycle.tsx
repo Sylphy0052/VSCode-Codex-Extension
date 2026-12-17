@@ -13,7 +13,7 @@ import {
 } from './historySearch';
 import { ProviderIcon } from './icons';
 import { historyRef, orderByGroup } from './sessionGroupRefs';
-import { HistoryGroups } from './sessionGroups';
+import { HistoryGroups, useGroupSelection } from './sessionGroups';
 import {
   EMPTY_HISTORY_FILTER,
   filterHistory,
@@ -30,7 +30,6 @@ import type {
   McPresetPreview,
   McLifecycleOp,
   McProvider,
-  McSessionGroup,
 } from './protocol';
 
 const PROVIDER_LABELS: Record<McProvider, string> = { codex: 'Codex', claude: 'Claude' };
@@ -386,8 +385,7 @@ export function HistoryDialog(props: {
     items,
   );
   // 会話のグループ（Issue #2398）。選んだ行の参照と、絞り込みに使うグループ
-  const [checked, setChecked] = useState<string[]>([]);
-  const [group, setGroup] = useState<McSessionGroup | undefined>(undefined);
+  const { checked, toggleChecked, clearChecked, group, setGroup } = useGroupSelection();
   const matched = useMemo(() => {
     const filtered = bodyScope
       ? filterHistoryWithBody(items, filter, bodySearch.hits)
@@ -395,10 +393,6 @@ export function HistoryDialog(props: {
     // グループで絞るときは、ほかの絞り込みに一致したものをグループの順に並べる
     return group === undefined ? filtered : orderByGroup(group, filtered);
   }, [items, filter, bodyScope, bodySearch.hits, group]);
-  const toggleChecked = (ref: string, on: boolean): void =>
-    setChecked((prev) =>
-      on ? [...prev.filter((r) => r !== ref), ref] : prev.filter((r) => r !== ref),
-    );
   const shown = matched.slice(0, HISTORY_SHOWN_MAX);
   const index = Math.min(cursor, Math.max(shown.length - 1, 0));
 
@@ -562,8 +556,9 @@ export function HistoryDialog(props: {
           <HistoryGroups
             bridge={bridge}
             items={items}
+            omitted={state.omitted}
             checked={checked}
-            onClearChecked={() => setChecked([])}
+            onClearChecked={clearChecked}
             groupId={group?.id ?? ''}
             onGroupChange={(next) => {
               setGroup(next);
@@ -586,7 +581,7 @@ export function HistoryDialog(props: {
         <div class="history-list" ref={listRef} role="listbox" aria-label="履歴の一覧">
           {shown.map((item, i) => (
             <div
-              key={item.opening?.generation ?? `${item.provider}:${item.threadId}`}
+              key={item.opening?.generation ?? historyRef(item)}
               data-history={String(i)}
               class={i === index ? 'row selected' : 'row'}
               role="option"

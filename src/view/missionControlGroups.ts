@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
-import type { McSessionGroup, McSessionGroupInput } from '../webview/missionControl/protocol';
+import type {
+  McHistoryItem,
+  McSessionGroup,
+  McSessionGroupInput,
+} from '../webview/missionControl/protocol';
 
 /**
  * 会話のグループ（Issue #2398）の保存。globalStateの1キーに、版付きで「グループのid・名前・
@@ -21,13 +25,26 @@ export const GROUPS_FORMAT_VERSION = 1;
 /** 読むときに捨てた要素を含む、書き換える前の値の退避先。 */
 export const GROUPS_DROPPED_KEY = `${GROUPS_STATE_KEY}.dropped`;
 const MAX_DROPPED_BACKUPS = 3;
+/** 退避する1件の大きさ（JSONの文字数）の上限。超えたら中身を残さず、大きさだけを記録する。 */
+const MAX_DROPPED_CHARS = 200_000;
 export const MAX_GROUPS = 200;
 export const MAX_GROUP_REFS = 500;
 export const GROUP_NAME_MAX = 100;
 export const GROUP_REF_MAX = 300;
 const ID_MAX = 100;
 
-const PROVIDERS = new Set(['claude', 'codex', 'antigravity']);
+// 履歴の一覧のproviderと同じ集合。型から外れると型チェックで気づける
+const PROVIDER_KEYS: Record<McHistoryItem['provider'], true> = {
+  claude: true,
+  codex: true,
+  antigravity: true,
+};
+const PROVIDERS: ReadonlySet<string> = new Set(Object.keys(PROVIDER_KEYS));
+
+/** 履歴の一覧の行を指す参照（`<provider>:<会話ID>`）。webviewの`historyRef`と同じ形。 */
+export function groupRefOf(item: Pick<McHistoryItem, 'provider' | 'threadId'>): string {
+  return `${item.provider}:${item.threadId}`;
+}
 
 export interface GroupState {
   groups: McSessionGroup[];
@@ -211,6 +228,11 @@ export class SessionGroupStore {
     return readGroupState(this.memento.get(GROUPS_STATE_KEY)).groups;
   }
 
+  /** 新しい版の拡張が保存した値で、この版では読めないか。一覧が空に見えるのを断るのに使う。 */
+  isNewer(): boolean {
+    return readGroupState(this.memento.get(GROUPS_STATE_KEY)).newer === true;
+  }
+
   save(input: McSessionGroupInput, canAdd: (ref: string) => boolean): Promise<GroupChange> {
     return this.change((state) => saveGroup(state, input, canAdd, this.now()));
   }
@@ -235,11 +257,18 @@ export class SessionGroupStore {
         // 読むときに捨てた要素は、書き戻すと戻せなくなるので元の値を別のキーへ残してから書く
         if (dropsOnRead(raw, state)) {
           const previous = this.memento.get(GROUPS_DROPPED_KEY);
-          const backups = Array.isArray(previous) ? previous : [];
-          await this.memento.update(
-            GROUPS_DROPPED_KEY,
-            [...backups, raw].slice(-MAX_DROPPED_BACKUPS),
-          );
+          const backups: unknown[] = Array.isArray(previous) ? previous : [];
+          const text = JSON.stringify(raw) ?? '';
+          const entry =
+            text.length > MAX_DROPPED_CHARS ? { tooLarge: true, chars: text.length } : raw;
+          // 本体の書き込みに失敗して再試行したとき、同じ値で古い退避を押し出さない
+          const last = backups.at(-1);
+          if (last === undefined || JSON.stringify(last) !== JSON.stringify(entry)) {
+            await this.memento.update(
+              GROUPS_DROPPED_KEY,
+              [...backups, entry].slice(-MAX_DROPPED_BACKUPS),
+            );
+          }
         }
         await this.memento.update(GROUPS_STATE_KEY, {
           version: GROUPS_FORMAT_VERSION,

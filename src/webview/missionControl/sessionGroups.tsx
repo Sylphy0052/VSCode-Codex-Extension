@@ -7,19 +7,10 @@
  * どのCLIにも送らない（会話を開くのは履歴ダイアログの既存の操作だけ）。
  */
 import type { JSX } from 'preact';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Bridge, ReplyResult } from './bridge';
 import type { McHistoryItem, McSessionGroup } from './protocol';
-import { joinGroup, moveRef } from './sessionGroupRefs';
-
-/** 利用不可の参照の表示。会話IDは長いので先頭だけ。 */
-function missingLabel(ref: string): string {
-  const colon = ref.indexOf(':');
-  const provider = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }[
-    ref.slice(0, colon)
-  ];
-  return `${provider ?? ref.slice(0, colon)}の会話 ${ref.slice(colon + 1, colon + 9)}`;
-}
+import { joinGroup, moveRef, type GroupMember } from './sessionGroupRefs';
 
 const PROVIDER_LABEL: Record<McHistoryItem['provider'], string> = {
   claude: 'Claude Code',
@@ -27,47 +18,52 @@ const PROVIDER_LABEL: Record<McHistoryItem['provider'], string> = {
   antigravity: 'Antigravity',
 };
 
+/** 利用不可の参照の表示。会話IDは長いので先頭だけ。 */
+function missingLabel(ref: string): string {
+  const colon = ref.indexOf(':');
+  const provider = ref.slice(0, colon);
+  const label = (PROVIDER_LABEL as Record<string, string | undefined>)[provider] ?? provider;
+  return `${label}の会話 ${ref.slice(colon + 1, colon + 9)}`;
+}
+
+type GroupDraft = Pick<McSessionGroup, 'name' | 'refs'> &
+  Partial<Pick<McSessionGroup, 'id' | 'revision'>>;
+
+interface GroupMessage {
+  error: boolean;
+  text: string;
+}
+
 /**
- * 履歴ダイアログのグループの欄。`checked`は一覧で選んだ行の参照、`groupId`は絞り込みに使う
- * グループ（空なら絞らない）。
+ * グループの一覧と保存・削除。返事を待つ間は`busy`で操作を止める。返事が着いたときの絞り込みは
+ * 送った時点ではなく今のグループIDで差し替える（待つ間に選び直された場合に備える）。
  */
-export function HistoryGroups(props: {
-  bridge: Bridge;
-  items: readonly McHistoryItem[];
-  checked: readonly string[];
-  onClearChecked: () => void;
-  groupId: string;
-  onGroupChange: (group: McSessionGroup | undefined) => void;
-}): JSX.Element {
-  const { bridge, items, checked } = props;
+function useSessionGroups(
+  bridge: Bridge,
+  groupId: string,
+  onGroupChange: (group: McSessionGroup | undefined) => void,
+): {
+  groups: McSessionGroup[];
+  busy: boolean;
+  message: GroupMessage | undefined;
+  save: (group: GroupDraft, done: string) => Promise<McSessionGroup | undefined>;
+  remove: (group: McSessionGroup, done: string) => Promise<boolean>;
+} {
   const [groups, setGroups] = useState<McSessionGroup[]>([]);
-  const [newName, setNewName] = useState('');
-  const [rename, setRename] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ error: boolean; text: string } | undefined>();
+  const [message, setMessage] = useState<GroupMessage | undefined>();
+  const groupIdRef = useRef(groupId);
+  groupIdRef.current = groupId;
+  const onGroupChangeRef = useRef(onGroupChange);
+  onGroupChangeRef.current = onGroupChange;
 
-  const active = groups.find((g) => g.id === props.groupId);
-  const { members, missing } = useMemo(
-    () => (active === undefined ? { members: [], missing: [] } : joinGroup(active, items)),
-    [active, items],
-  );
-
-  const apply = (result: ReplyResult, done: string): McSessionGroup[] | undefined => {
-    const next = result.groups;
-    if (next !== undefined) {
-      setGroups(next);
-      // 絞り込みに使うグループを最新の内容へ差し替える。消えていたら（別の画面で削除された
-      // ときを含む）絞り込みを外す
-      if (props.groupId !== '') {
-        props.onGroupChange(next.find((g) => g.id === props.groupId));
-      }
+  const replace = (next: McSessionGroup[]): void => {
+    setGroups(next);
+    // 絞り込みに使うグループを最新の内容へ差し替える。消えていたら（別の画面で削除された
+    // ときを含む）絞り込みを外す
+    if (groupIdRef.current !== '') {
+      onGroupChangeRef.current(next.find((g) => g.id === groupIdRef.current));
     }
-    if (!result.ok) {
-      setMessage({ error: true, text: result.error ?? 'グループを保存できませんでした' });
-      return undefined;
-    }
-    setMessage({ error: false, text: done });
-    return next;
   };
 
   useEffect(() => {
@@ -77,75 +73,261 @@ export function HistoryGroups(props: {
     });
   }, [bridge]);
 
-  const save = async (
-    group: Pick<McSessionGroup, 'name' | 'refs'> & Partial<Pick<McSessionGroup, 'id' | 'revision'>>,
-    done: string,
-  ): Promise<McSessionGroup | undefined> => {
+  /** 返事を反映する。失敗で一覧が付いていなければ（時間切れなど）読み直して画面を合わせる。 */
+  const run = async (send: () => Promise<ReplyResult>, done: string): Promise<ReplyResult> => {
     setBusy(true);
-    const result = await bridge.groupSave(group);
-    setBusy(false);
-    const next = apply(result, done);
-    if (next === undefined) return undefined;
-    return result.savedGroup;
+    try {
+      const result = await send().catch((): ReplyResult => ({
+        ok: false,
+        error: 'グループを保存できませんでした',
+      }));
+      if (result.groups !== undefined) replace(result.groups);
+      if (result.ok) {
+        setMessage({ error: false, text: done });
+        return result;
+      }
+      setMessage({ error: true, text: result.error ?? 'グループを保存できませんでした' });
+      if (result.groups === undefined) {
+        const latest = await bridge.groups().catch((): ReplyResult => ({ ok: false }));
+        if (latest.ok) replace(latest.groups ?? []);
+      }
+      return result;
+    } finally {
+      setBusy(false);
+    }
   };
+
+  return {
+    groups,
+    busy,
+    message,
+    save: async (group, done) => {
+      const result = await run(() => bridge.groupSave(group), done);
+      return result.ok ? result.savedGroup : undefined;
+    },
+    remove: async (group, done) => {
+      const result = await run(
+        () => bridge.groupDelete({ id: group.id, revision: group.revision }),
+        done,
+      );
+      return result.ok;
+    },
+  };
+}
+
+// 名前の入力欄のEnterで、ダイアログの「開く」が走らないようにする
+function stopEnter(e: KeyboardEvent, run: () => void): void {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    e.stopPropagation();
+    run();
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.stopPropagation();
+  }
+}
+
+/** グループの会話の並び。並べ替え・外すは参照の配列を作り直して`onEdit`へ渡す。 */
+function GroupMembers(props: {
+  group: McSessionGroup;
+  members: readonly GroupMember[];
+  busy: boolean;
+  onEdit: (refs: string[], done: string) => void;
+}): JSX.Element {
+  const { group, members, busy, onEdit } = props;
+  return (
+    <ol class="history-group-members" aria-label={`「${group.name}」の会話`}>
+      {members.map((member, i) => (
+        <li key={member.ref} class={member.item === undefined ? 'missing' : undefined}>
+          <span class="member-title">
+            {member.item === undefined
+              ? `${missingLabel(member.ref)}（利用不可: 今の履歴の一覧にありません）`
+              : `${PROVIDER_LABEL[member.item.provider]} · ${member.item.title} · ${member.item.repoLabel}`}
+          </span>
+          <button
+            type="button"
+            class="btn"
+            aria-label="上へ"
+            disabled={busy || i === 0}
+            onClick={() => onEdit(moveRef(group.refs, i, -1), '並べ替えました')}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            class="btn"
+            aria-label="下へ"
+            disabled={busy || i === members.length - 1}
+            onClick={() => onEdit(moveRef(group.refs, i, 1), '並べ替えました')}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            class="btn"
+            disabled={busy}
+            onClick={() =>
+              onEdit(
+                group.refs.filter((ref) => ref !== member.ref),
+                'グループから外しました（履歴は残っています）',
+              )
+            }
+          >
+            外す
+          </button>
+        </li>
+      ))}
+      {members.length === 0 ? <li class="empty">このグループに会話はありません。</li> : null}
+    </ol>
+  );
+}
+
+/** 一覧に無い参照の数の知らせ。一覧が上限で切られているときは、その可能性も書く。 */
+function MissingNotice(props: { count: number; omitted: number }): JSX.Element | null {
+  if (props.count === 0) return null;
+  const reason =
+    props.omitted > 0
+      ? '今の履歴の一覧に無いため開けません（一覧は件数の上限で切られているため、古い会話は載っていないことがあります）。'
+      : '今の履歴の一覧に無いため開けません。';
+  return (
+    <p class="notice">
+      {String(props.count)}件は{reason}
+      参照は残しています（CLIの記録が戻れば開けます）。
+    </p>
+  );
+}
+
+/** 選んだグループの操作（足す・名前を変える・削除）。 */
+function ActiveGroupActions(props: {
+  group: McSessionGroup;
+  checked: readonly string[];
+  busy: boolean;
+  onAdd: () => void;
+  onRename: (name: string) => Promise<boolean>;
+  onRemove: () => void;
+}): JSX.Element {
+  const { group, checked, busy } = props;
+  const [rename, setRename] = useState<string | undefined>(undefined);
+  const commit = async (): Promise<void> => {
+    const name = rename?.trim() ?? '';
+    if (name === '' || name === group.name || (await props.onRename(name))) setRename(undefined);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        class="btn"
+        disabled={busy || checked.every((ref) => group.refs.includes(ref))}
+        onClick={props.onAdd}
+      >
+        選んだ会話を足す
+      </button>
+      {rename === undefined ? (
+        <button type="button" class="btn" disabled={busy} onClick={() => setRename(group.name)}>
+          名前を変える
+        </button>
+      ) : (
+        <>
+          <input
+            class="text-input"
+            type="text"
+            aria-label="グループの名前"
+            value={rename}
+            onInput={(e) => setRename(e.currentTarget.value)}
+            onKeyDown={(e) => stopEnter(e, () => void commit())}
+          />
+          <button type="button" class="btn" disabled={busy} onClick={() => void commit()}>
+            名前を保存
+          </button>
+        </>
+      )}
+      <button type="button" class="btn" disabled={busy} onClick={props.onRemove}>
+        グループを削除
+      </button>
+    </>
+  );
+}
+
+/** 履歴ダイアログで選んだ行の参照と、絞り込みに使うグループ。 */
+export function useGroupSelection(): {
+  checked: string[];
+  toggleChecked: (ref: string, on: boolean) => void;
+  clearChecked: () => void;
+  group: McSessionGroup | undefined;
+  setGroup: (group: McSessionGroup | undefined) => void;
+} {
+  const [checked, setChecked] = useState<string[]>([]);
+  const [group, setGroup] = useState<McSessionGroup | undefined>(undefined);
+  return {
+    checked,
+    toggleChecked: (ref, on) =>
+      setChecked((prev) =>
+        on ? [...prev.filter((r) => r !== ref), ref] : prev.filter((r) => r !== ref),
+      ),
+    clearChecked: () => setChecked([]),
+    group,
+    setGroup,
+  };
+}
+
+/**
+ * 履歴ダイアログのグループの欄。`checked`は一覧で選んだ行の参照、`groupId`は絞り込みに使う
+ * グループ（空なら絞らない）。`omitted`は履歴の一覧が上限で切った件数。
+ */
+export function HistoryGroups(props: {
+  bridge: Bridge;
+  items: readonly McHistoryItem[];
+  omitted: number;
+  checked: readonly string[];
+  onClearChecked: () => void;
+  groupId: string;
+  onGroupChange: (group: McSessionGroup | undefined) => void;
+}): JSX.Element {
+  const { items, checked, onGroupChange } = props;
+  const { groups, busy, message, save, remove } = useSessionGroups(
+    props.bridge,
+    props.groupId,
+    onGroupChange,
+  );
+  const [newName, setNewName] = useState('');
+
+  const active = groups.find((g) => g.id === props.groupId);
+  const { members, missing } = useMemo(
+    () => (active === undefined ? { members: [], missing: [] } : joinGroup(active, items)),
+    [active, items],
+  );
 
   const create = async (): Promise<void> => {
     const name = newName.trim();
-    if (name === '' || checked.length === 0) return;
+    if (busy || name === '' || checked.length === 0) return;
     const saved = await save({ name, refs: [...checked] }, `グループ「${name}」を作りました`);
     if (saved !== undefined) {
       setNewName('');
       props.onClearChecked();
-      props.onGroupChange(saved);
+      onGroupChange(saved);
     }
   };
 
-  const addChecked = async (): Promise<void> => {
-    if (active === undefined || checked.length === 0) return;
-    const refs = [...active.refs, ...checked.filter((ref) => !active.refs.includes(ref))];
-    const saved = await save(
-      { id: active.id, revision: active.revision, name: active.name, refs },
-      `「${active.name}」へ${String(refs.length - active.refs.length)}件足しました`,
+  const update = (
+    group: McSessionGroup,
+    change: Partial<GroupDraft>,
+    done: string,
+  ): Promise<McSessionGroup | undefined> =>
+    save(
+      { id: group.id, revision: group.revision, name: group.name, refs: group.refs, ...change },
+      done,
     );
-    if (saved !== undefined) props.onClearChecked();
-  };
 
-  const editRefs = (refs: string[], done: string): void => {
-    if (active === undefined) return;
-    void save({ id: active.id, revision: active.revision, name: active.name, refs }, done);
-  };
-
-  const commitRename = async (): Promise<void> => {
-    const name = rename?.trim() ?? '';
-    if (active === undefined || name === '' || name === active.name) {
-      setRename(undefined);
-      return;
-    }
-    const saved = await save(
-      { id: active.id, revision: active.revision, name, refs: active.refs },
-      `名前を「${name}」にしました`,
-    );
-    if (saved !== undefined) setRename(undefined);
-  };
-
-  const remove = async (): Promise<void> => {
-    if (active === undefined) return;
-    setBusy(true);
-    const result = await bridge.groupDelete({ id: active.id, revision: active.revision });
-    setBusy(false);
-    if (apply(result, `グループ「${active.name}」を削除しました（履歴は残っています）`)) {
-      props.onGroupChange(undefined);
+  const addChecked = async (group: McSessionGroup): Promise<void> => {
+    const refs = [...group.refs, ...checked.filter((ref) => !group.refs.includes(ref))];
+    const added = String(refs.length - group.refs.length);
+    if ((await update(group, { refs }, `「${group.name}」へ${added}件足しました`)) !== undefined) {
+      props.onClearChecked();
     }
   };
 
-  // 名前の入力欄のEnterで、ダイアログの「開く」が走らないようにする
-  const stopEnter = (e: KeyboardEvent, run: () => void): void => {
-    if (e.key === 'Enter' && !e.isComposing) {
-      e.preventDefault();
-      e.stopPropagation();
-      run();
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.stopPropagation();
+  const removeGroup = async (group: McSessionGroup): Promise<void> => {
+    if (await remove(group, `グループ「${group.name}」を削除しました（履歴は残っています）`)) {
+      onGroupChange(undefined);
     }
   };
 
@@ -156,7 +338,8 @@ export function HistoryGroups(props: {
           class="text-input"
           aria-label="グループで絞る"
           value={props.groupId}
-          onChange={(e) => props.onGroupChange(groups.find((g) => g.id === e.currentTarget.value))}
+          disabled={busy}
+          onChange={(e) => onGroupChange(groups.find((g) => g.id === e.currentTarget.value))}
         >
           <option value="">グループで絞らない</option>
           {groups.map((g) => (
@@ -186,101 +369,30 @@ export function HistoryGroups(props: {
             </button>
           </>
         ) : (
-          <>
-            <button
-              type="button"
-              class="btn"
-              disabled={busy || checked.every((ref) => active.refs.includes(ref))}
-              onClick={() => void addChecked()}
-            >
-              選んだ会話を足す
-            </button>
-            {rename === undefined ? (
-              <button
-                type="button"
-                class="btn"
-                disabled={busy}
-                onClick={() => setRename(active.name)}
-              >
-                名前を変える
-              </button>
-            ) : (
-              <>
-                <input
-                  class="text-input"
-                  type="text"
-                  aria-label="グループの名前"
-                  value={rename}
-                  onInput={(e) => setRename(e.currentTarget.value)}
-                  onKeyDown={(e) => stopEnter(e, () => void commitRename())}
-                />
-                <button
-                  type="button"
-                  class="btn"
-                  disabled={busy}
-                  onClick={() => void commitRename()}
-                >
-                  名前を保存
-                </button>
-              </>
-            )}
-            <button type="button" class="btn" disabled={busy} onClick={() => void remove()}>
-              グループを削除
-            </button>
-          </>
+          <ActiveGroupActions
+            key={active.id}
+            group={active}
+            checked={checked}
+            busy={busy}
+            onAdd={() => void addChecked(active)}
+            onRename={async (name) =>
+              (await update(active, { name }, `名前を「${name}」にしました`)) !== undefined
+            }
+            onRemove={() => void removeGroup(active)}
+          />
         )}
       </div>
       {active === undefined ? null : (
-        <ol class="history-group-members" aria-label={`「${active.name}」の会話`}>
-          {members.map((member, i) => (
-            <li key={member.ref} class={member.item === undefined ? 'missing' : undefined}>
-              <span class="member-title">
-                {member.item === undefined
-                  ? `${missingLabel(member.ref)}（利用不可: 今の履歴の一覧にありません）`
-                  : `${PROVIDER_LABEL[member.item.provider]} · ${member.item.title} · ${member.item.repoLabel}`}
-              </span>
-              <button
-                type="button"
-                class="btn"
-                aria-label="上へ"
-                disabled={busy || i === 0}
-                onClick={() => editRefs(moveRef(active.refs, i, -1), '並べ替えました')}
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                class="btn"
-                aria-label="下へ"
-                disabled={busy || i === members.length - 1}
-                onClick={() => editRefs(moveRef(active.refs, i, 1), '並べ替えました')}
-              >
-                ↓
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={busy}
-                onClick={() =>
-                  editRefs(
-                    active.refs.filter((ref) => ref !== member.ref),
-                    'グループから外しました（履歴は残っています）',
-                  )
-                }
-              >
-                外す
-              </button>
-            </li>
-          ))}
-          {members.length === 0 ? <li class="empty">このグループに会話はありません。</li> : null}
-        </ol>
+        <GroupMembers
+          group={active}
+          members={members}
+          busy={busy}
+          onEdit={(refs, done) => void update(active, { refs }, done)}
+        />
       )}
-      {active !== undefined && missing.length > 0 ? (
-        <p class="notice">
-          {String(missing.length)}
-          件は今の履歴の一覧に無いため開けません。参照は残しています（CLIの記録が戻れば開けます）。
-        </p>
-      ) : null}
+      {active === undefined ? null : (
+        <MissingNotice count={missing.length} omitted={props.omitted} />
+      )}
       {message === undefined ? null : (
         <p class={message.error ? 'error' : 'notice'} role={message.error ? 'alert' : 'status'}>
           {message.text}

@@ -163,6 +163,50 @@ describe('SessionGroupStore', () => {
     expect(memento.get(GROUPS_DROPPED_KEY)).toEqual([broken]);
   });
 
+  it('同じ版から同時に保存すると、片方だけが通り、もう片方は競合になる', async () => {
+    const store = new SessionGroupStore(new FakeMemento());
+    await store.save({ name: 'A', refs: ['claude:a'] }, all);
+    const [g] = store.list();
+    if (g === undefined) throw new Error('グループが無い');
+    const results = await Promise.all([
+      store.save({ id: g.id, revision: 1, name: 'B', refs: g.refs }, all),
+      store.save({ id: g.id, revision: 1, name: 'C', refs: g.refs }, all),
+    ]);
+    expect(results.map((r) => r.ok)).toEqual([true, false]);
+    expect(store.list()).toMatchObject([{ name: 'B', revision: 2 }]);
+  });
+
+  it('本体の書き込みに失敗して保存し直しても、同じ値を二重に退避しない', async () => {
+    const memento = new FakeMemento();
+    const broken = { version: 1, groups: [{ id: 'g', name: 'A', refs: ['bad'], revision: 1 }] };
+    memento.values.set(GROUPS_STATE_KEY, broken);
+    let failNext = true;
+    const store = new SessionGroupStore({
+      get: (key) => memento.get(key),
+      update: (key, value) => {
+        if (key === GROUPS_STATE_KEY && failNext) {
+          failNext = false;
+          return Promise.reject(new Error('disk'));
+        }
+        return memento.update(key, value);
+      },
+    });
+    expect(await store.save({ name: 'B', refs: [] }, all)).toMatchObject({ ok: false });
+    expect(await store.save({ name: 'B', refs: [] }, all)).toMatchObject({ ok: true });
+    expect(memento.get(GROUPS_DROPPED_KEY)).toEqual([broken]);
+  });
+
+  it('大きすぎる退避は中身を残さず大きさだけを記録する', async () => {
+    const memento = new FakeMemento();
+    const huge = { version: 1, groups: 'x'.repeat(300_000) };
+    memento.values.set(GROUPS_STATE_KEY, huge);
+    const store = new SessionGroupStore(memento);
+    await store.save({ name: 'B', refs: [] }, all);
+    expect(memento.get(GROUPS_DROPPED_KEY)).toEqual([
+      { tooLarge: true, chars: JSON.stringify(huge).length },
+    ]);
+  });
+
   it('新しい版の形で保存されていたら書き換えない', async () => {
     const memento = new FakeMemento();
     const newer = { version: 2, groups: [{ something: true }] };
@@ -170,6 +214,7 @@ describe('SessionGroupStore', () => {
     const store = new SessionGroupStore(memento);
     expect(await store.save({ name: 'A', refs: [] }, all)).toMatchObject({ ok: false });
     expect(memento.get(GROUPS_STATE_KEY)).toEqual(newer);
+    expect(store.isNewer()).toBe(true);
   });
 
   it('保存の失敗は理由の文で返す', async () => {

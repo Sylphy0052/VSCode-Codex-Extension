@@ -219,6 +219,12 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     expect(replies().get(6)).toMatchObject({ ok: false, groupConflict: { id: saved.id } });
     panel.webview.simulateMessage({ type: 'groupDelete', seq: 7, id: saved.id, revision: 1 });
     await vi.waitFor(() => expect(replies().get(7)).toMatchObject({ ok: true, groups: [] }));
+    // 新しい版の拡張が保存した値は、空の一覧に見せずに理由を返す
+    values.set('agent.missionControl.sessionGroups', { version: 2, groups: [] });
+    panel.webview.simulateMessage({ type: 'groups', seq: 8 });
+    await vi.waitFor(() => expect(replies().get(8)).toBeDefined());
+    expect(replies().get(8)).toMatchObject({ ok: false });
+    expect(replies().get(8)?.groups).toBeUndefined();
     expect(control).not.toHaveBeenCalled();
     expect(lifecycle).not.toHaveBeenCalled();
     view.dispose();

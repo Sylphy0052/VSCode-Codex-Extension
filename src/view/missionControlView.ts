@@ -48,7 +48,12 @@ import {
   type TemplateChange,
   type TemplateStore,
 } from './missionControlTemplates';
-import { parseGroupInput, type GroupChange, type SessionGroupStore } from './missionControlGroups';
+import {
+  groupRefOf,
+  parseGroupInput,
+  type GroupChange,
+  type SessionGroupStore,
+} from './missionControlGroups';
 import {
   parseReferenceInput,
   type ReferenceChange,
@@ -896,6 +901,13 @@ export class MissionControlViewManager implements vscode.Disposable {
     if (store === undefined) {
       return { ok: false, error: '会話のグループはこの画面では使えません' };
     }
+    if (store.isNewer()) {
+      // 一覧が空に見えると、グループが消えたと誤解させる
+      return {
+        ok: false,
+        error: '新しい版の拡張で保存されたグループのため、この版では表示できません',
+      };
+    }
     if (message.type === 'groups') {
       return { ok: true, groups: store.list() };
     }
@@ -1106,7 +1118,7 @@ export class MissionControlViewManager implements vscode.Disposable {
     const run = async (): Promise<Record<string, unknown>> => {
       if (message.type === 'history') {
         const history = await port.history();
-        this.historyRefs = new Set(history.map((item) => `${item.provider}:${item.threadId}`));
+        this.historyRefs = new Set(history.map(groupRefOf));
         return { ok: true, history, historyOmitted: port.historyOmitted?.() };
       }
       if (message.type === 'workUnits') {
