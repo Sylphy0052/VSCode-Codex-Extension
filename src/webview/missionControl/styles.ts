@@ -156,6 +156,15 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .tool-timing-jump { padding: 0; color: var(--vscode-textLink-foreground); background: none; border: none; cursor: pointer; text-align: left; font-size: 11px; }
 .tool-timing-jump:hover { text-decoration: underline; }
 .tool-timing-jump:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.child-activity { display: grid; gap: 4px; margin: 4px 0; }
+.child-activity-title { margin: 0; font-size: 11px; }
+.child-activity-list { border-collapse: collapse; font-size: 11px; }
+.child-activity-list th, .child-activity-list td { text-align: left; padding: 1px 8px 1px 0; }
+.child-activity-id { word-break: break-all; opacity: 0.8; }
+.child-activity-events { margin: 0; padding-left: 20px; font-size: 11px; }
+.child-activity-open, .child-activity-jump { padding: 0; color: var(--vscode-textLink-foreground); background: none; border: none; cursor: pointer; text-align: left; font-size: 11px; }
+.child-activity-open:hover, .child-activity-jump:hover { text-decoration: underline; }
+.child-activity-open:focus-visible, .child-activity-jump:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 .turn-match { color: inherit; background: var(--vscode-editor-findMatchHighlightBackground, var(--vscode-editor-selectionHighlightBackground)); }
 .turn-match.current { background: var(--vscode-editor-findMatchBackground, var(--vscode-editor-selectionBackground)); outline: 1px solid var(--vscode-editor-findMatchBorder, var(--vscode-focusBorder)); }
 .help { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: color-mix(in srgb, var(--vscode-editor-background) 70%, transparent); }

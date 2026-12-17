@@ -20,7 +20,7 @@ import {
   type PendingAnswerMode,
   type PendingItem,
 } from './pendingItem';
-import type { McChatUsageRow } from '../webview/missionControl/protocol';
+import type { McChatUsageRow, McChildStatus } from '../webview/missionControl/protocol';
 import { readSharedChatUsage } from './missionControlChatUsage';
 import type { SessionActivityState } from './sessionActivity';
 import { isCompactThresholdPercent } from './compactThreshold';
@@ -1117,6 +1117,58 @@ export interface SessionRecentTurn {
   timing?: ToolTiming | undefined;
   /** `diff`の操作前後の復元点（#2419）。記録していない項目には無い。 */
   checkpoint?: CheckpointView | undefined;
+  /** この`tool`が属する子（subagent）の印（Issue #2424）。子に関わらない項目には無い。 */
+  children?: SessionChildRef[] | undefined;
+}
+
+/**
+ * やり取り1件が属する子（subagent）1つ分の印（Issue #2424）。
+ *
+ * - `id` — 子ID。Claudeは起動したAgent・Taskのtool_use id、Codexは子のthreadId
+ * - `eventId` — このやり取りの元の項目id。再送された同じイベントの重複除去に使う
+ * - `root` — 子を起動した親側の項目（Agent・Task、`collabAgentToolCall`）か
+ * - `status` — 子の状態。親側の項目だけが持つ
+ */
+export interface SessionChildRef {
+  id: string;
+  eventId: string;
+  root?: true | undefined;
+  status?: McChildStatus | undefined;
+}
+
+/** 1やり取りが持つ子の印の上限。メッセージの大きさを抑えるために置いた値で、これを超える子は印を載せない。 */
+export const MAX_TURN_CHILDREN = 16;
+
+const CHILD_STATUSES: readonly McChildStatus[] = ['running', 'stopped', 'completed', 'unknown'];
+
+/** 別の版・別ウィンドウから届いた子の印を、形の合うものだけ通す（Issue #2424）。 */
+export function parseChildRefs(value: unknown): SessionChildRef[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const refs: SessionChildRef[] = [];
+  for (const entry of value) {
+    if (refs.length >= MAX_TURN_CHILDREN) {
+      break;
+    }
+    if (typeof entry !== 'object' || entry === null) {
+      continue;
+    }
+    const v = entry as Record<string, unknown>;
+    const id = parseTurnId(v.id);
+    const eventId = parseTurnId(v.eventId);
+    if (id === undefined || eventId === undefined) {
+      continue;
+    }
+    const status = CHILD_STATUSES.find((s) => s === v.status);
+    refs.push({
+      id,
+      eventId,
+      ...(v.root === true ? { root: true as const } : {}),
+      ...(status !== undefined ? { status } : {}),
+    });
+  }
+  return refs.length === 0 ? undefined : refs;
 }
 
 /** 発言のidの長さの上限。ClaudeのメッセージidはUUIDで、これより十分短い（Issue #2160）。 */
@@ -1944,6 +1996,8 @@ function parseRecentTurns(raw: readonly unknown[]): SessionRecentTurn[] {
       timing: v.role === 'tool' || v.role === 'diff' ? parseToolTiming(v.timing) : undefined,
       // 復元点（#2419）。同じく形の合うものだけ通す
       checkpoint: v.role === 'diff' ? parseCheckpointView(v.checkpoint) : undefined,
+      // 子（subagent）の印（#2424）。形の合うものだけ通す
+      children: v.role === 'tool' || v.role === 'diff' ? parseChildRefs(v.children) : undefined,
     });
   }
   return turns;

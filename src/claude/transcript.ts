@@ -845,6 +845,17 @@ function item(
   };
 }
 
+/** 子を起動するtool（`Agent`・`Task`）のdetailか。`Agent: 説明`または`Agent`だけの形を見分ける。 */
+const CLAUDE_AGENT_DETAIL = /^(?:Agent|Task)(?::|$)/u;
+
+/**
+ * Claudeの子（subagent）を起動した親側の項目か（Issue #2424）。
+ * 送信側の子の印（`childRefsOf`）と、ターン終了時の閉じる処理（`streamJson.ts`）で同じ判定を使う。
+ */
+export function isClaudeAgentItem(item: { kind: string; detail: string }): boolean {
+  return item.kind === 'mcpToolCall' && CLAUDE_AGENT_DETAIL.test(item.detail);
+}
+
 /**
  * `run_in_background: true`で起動したコマンドか（issue #1385）。
  * ライブのstream-json（`streamJson.ts`）と履歴の読み直しで同じ判定を使う。

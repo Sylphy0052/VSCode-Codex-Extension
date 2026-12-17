@@ -80,6 +80,7 @@ import {
 } from '../provider/capabilitiesSanitize';
 import type {
   SessionApprovalDetail,
+  SessionChildRef,
   SessionHandoffDetail,
   SessionQueuedMessage,
   SessionRecentTurn,
@@ -90,7 +91,15 @@ import type {
   SharedApprovalDecision,
   SharedHandoffDecision,
 } from './sessionHub';
-import { inlineText, MAX_QUEUED_TEXT_CHARS, MAX_SHARED_BRANCH_CHARS } from './sessionHub';
+import {
+  inlineText,
+  MAX_QUEUED_TEXT_CHARS,
+  MAX_SHARED_BRANCH_CHARS,
+  MAX_TURN_CHILDREN,
+  parseTurnId,
+} from './sessionHub';
+import type { McChildStatus } from '../webview/missionControl/protocol';
+import { isClaudeAgentItem } from '../claude/transcript';
 import {
   absorbRequested,
   applyDecision,
@@ -752,6 +761,8 @@ const TOOL_TURN_PREFIX: Readonly<Record<string, string>> = {
   mcpToolCall: 'ツール: ',
   fileRead: '読み取り: ',
   webSearch: '検索: ',
+  // Codexのsubagent操作（Issue #2424）。子の作業一覧が起点にする
+  collabAgentToolCall: 'エージェント: ',
 };
 
 /** やり取りにツール（`tool` / `diff`）として載せる種類か（#2412。時間の記録の対象を揃える）。 */
@@ -818,17 +829,21 @@ function toRecentTurn(
     const body = item.diffs.map((diff) => diff.diff).join('\n');
     const timing = timingOf?.(item);
     const checkpoint = checkpointOf?.(item);
+    // 子（subagent）のEdit・Writeも子の履歴に載せるため、toolと同じく印を付ける（Issue #2424）
+    const diffChildren = childRefsOf(item);
     return {
       role: 'diff',
       ...capText(body, MAX_RECENT_TOOL_CHARS),
       title: capText(title, MAX_RECENT_TITLE_CHARS).text,
       ...(timing !== undefined ? { timing } : {}),
       ...(checkpoint !== undefined ? { checkpoint } : {}),
+      ...(diffChildren !== undefined ? { children: diffChildren } : {}),
     };
   }
   const prefix = TOOL_TURN_PREFIX[item.kind] ?? '';
   const output = capText(item.text, MAX_RECENT_TOOL_CHARS);
   const timing = timingOf?.(item);
+  const children = childRefsOf(item);
   return {
     role: 'tool',
     text: output.text,
@@ -836,7 +851,72 @@ function toRecentTurn(
     truncated: output.truncated || item.truncated === true || item.outputOffloaded === true,
     title: capText(`${prefix}${item.detail}`, MAX_RECENT_TITLE_CHARS).text,
     ...(timing !== undefined ? { timing } : {}),
+    ...(children !== undefined ? { children } : {}),
   };
+}
+
+/**
+ * Claudeの親側itemのstatusを子の状態へ写す。
+ * undefined→unknown（状態を持たない）、running→進行中、completed→完了、他→停止。
+ * `background`はコマンド実行（Bash）にしか付かず、Agent・Taskの項目には現れない
+ * （`isBackgroundCommand`・`claudeToolResultStatus`、src/claude/transcript.ts）。
+ */
+function claudeChildStatus(status: string | undefined): McChildStatus {
+  if (status === undefined) {
+    return 'unknown';
+  }
+  if (status === 'running') {
+    return 'running';
+  }
+  return status === 'completed' ? 'completed' : 'stopped';
+}
+
+/** Codexの子threadのstatus（CollabAgentStatus）を子の状態へ写す。 */
+function codexChildStatus(status: string | undefined): McChildStatus {
+  switch (status) {
+    case 'pendingInit':
+    case 'running':
+      return 'running';
+    case 'completed':
+    case 'shutdown':
+      return 'completed';
+    case 'interrupted':
+    case 'errored':
+    case 'notFound':
+      return 'stopped';
+    default:
+      return 'unknown';
+  }
+}
+
+/** 項目に付ける子（subagent）の印を作る（Issue #2424）。子に関わらなければ`undefined`。 */
+export function childRefsOf(item: ChatItem): SessionChildRef[] | undefined {
+  // 受信側（parseChildRefs）はid・eventIdをparseTurnIdで確かめて捨てる。送信側でも同じ基準で落とす
+  if (parseTurnId(item.id) === undefined) {
+    return undefined;
+  }
+  if (item.agents !== undefined && item.agents.length > 0) {
+    // 受信側（parseChildRefs）が捨てるidは、送信側でも載せない（表示の食い違いを防ぐ）
+    const refs = item.agents
+      .filter((agent) => parseTurnId(agent.threadId) !== undefined)
+      .slice(0, MAX_TURN_CHILDREN)
+      .map((agent) => ({
+        id: agent.threadId,
+        eventId: item.id,
+        root: true as const,
+        status: codexChildStatus(agent.status),
+      }));
+    return refs.length === 0 ? undefined : refs;
+  }
+  if (item.parentToolUseId !== undefined) {
+    return parseTurnId(item.parentToolUseId) === undefined
+      ? undefined
+      : [{ id: item.parentToolUseId, eventId: item.id }];
+  }
+  if (isClaudeAgentItem(item)) {
+    return [{ id: item.id, eventId: item.id, root: true, status: claudeChildStatus(item.status) }];
+  }
+  return undefined;
 }
 
 /**

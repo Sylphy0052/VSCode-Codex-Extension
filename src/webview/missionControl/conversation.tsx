@@ -5,6 +5,7 @@ import type { McTurn } from './protocol';
 import { checkpointDetailLines, checkpointLabel } from './checkpointFormat';
 import { timingLabel } from './toolTimingFormat';
 import { ToolTimingSummary } from './toolTimingView';
+import { ChildActivitySummary } from './childActivityView';
 import type { ErrorQuote, QuoteInserter } from './errorQuote';
 import { QuoteErrorButton, QuotePreview } from './errorQuoteView';
 import {
@@ -89,6 +90,9 @@ export function Conversation(props: {
   onReload: () => void;
   onLoadOlder: () => void;
   onLoadAll: () => void;
+  /** 子の作業一覧を、別のCLI・別の会話の同じ子IDと分けるための値（Issue #2424）。 */
+  provider?: string | undefined;
+  conversationKey?: string | undefined;
   /** 最初に入れておく検索語（履歴の検索から開いたとき。Issue #2178）。 */
   initialQuery?: string | undefined;
   /**
@@ -304,6 +308,13 @@ export function Conversation(props: {
       ) : (
         <>
           <ToolTimingSummary turns={turns} onJump={jumpToTurn} />
+          <ChildActivitySummary
+            provider={props.provider ?? ''}
+            conversationKey={props.conversationKey ?? ''}
+            turns={turns}
+            start={value?.start}
+            onJump={jumpToTurn}
+          />
           <div class="turn-log" ref={logRef} onScroll={onScroll} data-no-akey>
             {older ? (
               <p class="notice turn-older">

@@ -1844,3 +1844,107 @@ describe('resultの利用量の固定イベント再生 (#2287)', () => {
     expect(applyStreamEvent(afterManyResults, result)).toBe(afterManyResults);
   });
 });
+
+describe('子（subagent）の印と再送（Issue #2424）', () => {
+  const toolUse = (id: string, parent?: string) => ({
+    type: 'assistant',
+    ...(parent === undefined ? {} : { parent_tool_use_id: parent }),
+    message: {
+      id: `m_${id}`,
+      content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } }],
+    },
+  });
+  const result = (id: string, text: string) => ({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: id, content: text }] },
+  });
+
+  it('parent_tool_use_idをparentToolUseIdへ写す', () => {
+    const state = apply([toolUse('c1', 'agent1'), toolUse('p1')]);
+    expect(state.items[0]?.parentToolUseId).toBe('agent1');
+    expect(state.items[1]?.parentToolUseId).toBeUndefined();
+  });
+
+  it('終了済みのtool_useへ開始が再送されても、項目を丸ごと保つ', () => {
+    const done = apply([toolUse('c1', 'agent1'), result('c1', 'out')]);
+    const again = applyStreamEvent(done, toolUse('c1', 'agent1'));
+    expect(again.items).toEqual(done.items);
+    expect(again.items[0]?.status).toBe('completed');
+    expect(again.items[0]?.text).toBe('out');
+  });
+
+  it('エラーで終わったtool_useへ開始が再送されても、実行中へ戻さない', () => {
+    const failed = apply([
+      toolUse('c1', 'agent1'),
+      {
+        type: 'user',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'boom', is_error: true }],
+        },
+      },
+    ]);
+    expect(failed.items[0]?.status).not.toBe('running');
+    const again = applyStreamEvent(failed, toolUse('c1', 'agent1'));
+    expect(again.items).toEqual(failed.items);
+  });
+
+  it('実行中のtool_useへ開始が再送されたら、新しい内容で更新する', () => {
+    const running = apply([toolUse('c1')]);
+    const again = applyStreamEvent(running, {
+      type: 'assistant',
+      parent_tool_use_id: 'agent1',
+      message: {
+        id: 'm_c1',
+        content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'pwd' } }],
+      },
+    });
+    expect(again.items).toHaveLength(1);
+    expect(again.items[0]?.status).toBe('running');
+    expect(again.items[0]?.detail).toContain('pwd');
+    expect(again.items[0]?.parentToolUseId).toBe('agent1');
+  });
+
+  it('ターン終了時に結果の無い親のAgentは interrupted にし、子の中のAgentは残す', () => {
+    const state = apply([
+      {
+        type: 'assistant',
+        message: {
+          id: 'm_a',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'agent1',
+              name: 'Agent',
+              input: { description: 'review', prompt: 'x' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'agent1',
+        message: {
+          id: 'm_c',
+          content: [
+            { type: 'tool_use', id: 'c1', name: 'Read', input: { file_path: '/x' } },
+            {
+              type: 'tool_use',
+              id: 'nested',
+              name: 'Agent',
+              input: { description: 'inner', prompt: 'y' },
+            },
+            { type: 'tool_use', id: 'cmd', name: 'Bash', input: { command: 'ls' } },
+          ],
+        },
+      },
+      { type: 'result', subtype: 'error_during_execution', is_error: true },
+    ]);
+    const statusOf = (id: string) => state.items.find((i) => i.id === id)?.status;
+    expect(statusOf('agent1')).toBe('interrupted');
+    expect(statusOf('c1')).toBe('running');
+    // バックグラウンドの子は親のターン後も動くので、子の中のAgentは止まったと見せない
+    expect(statusOf('nested')).toBe('running');
+    // 子の中のコマンドは従来どおり閉じる（issue #1385）
+    expect(statusOf('cmd')).toBe('interrupted');
+  });
+});

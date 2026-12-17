@@ -14,6 +14,7 @@ import {
   deriveCodexBackgroundTerminals,
   deriveReviewing,
   initialChatState,
+  isFinishedItemStatus,
   isOpenableSearchUrl,
   markInterruptedCommands,
   normalizeItem,
@@ -1912,5 +1913,74 @@ describe('ターン利用量の固定イベント再生 (#2287)', () => {
       end(NEXT_TURN),
     ]);
     expect(after.turnTokens).toBeUndefined();
+  });
+});
+
+describe('子（subagent）の印と再送（Issue #2424）', () => {
+  const collab = (status: string, states: Record<string, unknown>) => ({
+    id: 'ca_x',
+    type: 'collabAgentToolCall',
+    tool: 'spawnAgent',
+    status,
+    senderThreadId: 'parent',
+    receiverThreadIds: ['child_1'],
+    agentsStates: states,
+  });
+
+  it('receiverThreadIdsとagentsStatesを構造のままagentsへ持つ', () => {
+    const item = normalizeItem(
+      collab('inProgress', { child_1: { status: 'running', message: null }, child_2: {} }),
+    );
+    expect(item?.agents).toEqual([
+      { threadId: 'child_1', status: 'running' },
+      { threadId: 'child_2', status: undefined },
+    ]);
+  });
+
+  it('終了済みの項目へitem/startedが再送されても戻さない', () => {
+    const done = feed(initialChatState, [
+      ['item/started', { turnId: TURN, item: collab('inProgress', {}) }],
+      [
+        'item/completed',
+        { turnId: TURN, item: collab('completed', { child_1: { status: 'completed' } }) },
+      ],
+    ]);
+    const again = feed(done, [['item/started', { turnId: TURN, item: collab('inProgress', {}) }]]);
+    expect(again.items).toEqual(done.items);
+    expect(again.items[0]?.status).toBe('completed');
+    expect(again.items[0]?.agents?.[0]?.status).toBe('completed');
+  });
+
+  it('終端でない独自statusの項目へのitem/startedは更新する', () => {
+    const activity = (kind: string) => ({
+      id: 'sa_1',
+      type: 'subAgentActivity',
+      kind,
+      agentPath: 'worker',
+    });
+    const first = feed(initialChatState, [
+      ['item/started', { turnId: TURN, item: activity('started') }],
+    ]);
+    expect(first.items[0]?.status).toBe('started');
+    const again = feed(first, [['item/started', { turnId: TURN, item: activity('interacted') }]]);
+    expect(again.items[0]?.status).toBe('interacted');
+  });
+
+  it('isFinishedItemStatusは終端の値だけを真にする', () => {
+    for (const s of [
+      'completed',
+      'failed',
+      'declined',
+      'interrupted',
+      'background',
+      'エラー',
+      'exit 1',
+      'exit -1',
+    ]) {
+      expect(isFinishedItemStatus(s)).toBe(true);
+    }
+    for (const s of [undefined, 'inProgress', 'running', 'started', 'interacted']) {
+      expect(isFinishedItemStatus(s)).toBe(false);
+    }
   });
 });

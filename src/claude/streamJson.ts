@@ -5,6 +5,7 @@ import {
   buildContextUsage,
   capOutput,
   currentTurnIndex,
+  isFinishedItemStatus,
   NO_BACKGROUND_TERMINALS,
   NO_TODO_HISTORY,
   NO_TODOS,
@@ -24,6 +25,7 @@ import {
   claudeToolResultStatus,
   describeTool,
   isBackgroundCommand,
+  isClaudeAgentItem,
   isSkillContextEntry,
   normalizeTodos,
   skillContextName,
@@ -223,7 +225,9 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
       }
       const input = rec(part['input']) ?? {};
       const tool = describeTool(name, input);
-      items = upsert(items, {
+      // 子（subagent）の中の操作には、起動元のtool_use idを印として付ける（Issue #2424）
+      const parentToolUseId = str(event['parent_tool_use_id']);
+      items = upsertToolStart(items, {
         id: str(part['id']),
         kind: tool.kind,
         text: '',
@@ -235,6 +239,7 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
         searchResults: [],
         // 起動直後に成功のtool_resultが返るため、終了と区別する印を持つ（issue #1385）
         ...(isBackgroundCommand(tool.kind, input) ? { background: true } : {}),
+        ...(parentToolUseId === '' ? {} : { parentToolUseId }),
       });
       // Edit/Write/NotebookEdit はファイル編集。作業記録の成果行に使うため集めておく
       if (tool.kind === 'fileChange') {
@@ -639,8 +644,23 @@ function settleUnansweredCommands(items: ChatItem[]): ChatItem[] {
   );
 }
 
+/**
+ * 結果が届かないまま残る項目か。コマンドに加え、子（subagent）を起動したAgent・Taskの項目も
+ * 閉じる。残すと子が進行中に見え続ける（Issue #2424）。
+ *
+ * Agent・Taskは親の会話で起動したものだけを閉じ、子の中で起動したもの（`parentToolUseId`付き）は
+ * 閉じない。バックグラウンドの子は親のターンが終わった後も動くため、その中のAgentを止まったと
+ * 見せてしまう。コマンドは子の中のものも従来どおり閉じる（issue #1385）。
+ * コマンドとAgent・Task以外のtool（Readなど）は閉じない。
+ */
 function isUnansweredCommand(item: ChatItem): boolean {
-  return item.kind === 'commandExecution' && item.status === 'running';
+  if (item.status !== 'running') {
+    return false;
+  }
+  return (
+    item.kind === 'commandExecution' ||
+    (isClaudeAgentItem(item) && item.parentToolUseId === undefined)
+  );
 }
 
 /**
@@ -865,6 +885,19 @@ function blockId(
 function partialId(state: ChatState, inner: Record<string, unknown>, kind: string): string {
   const base = state.streamingMessageId ?? 'assistant';
   return `${base}:${kind}:${num(inner['index']) ?? 0}`;
+}
+
+/**
+ * ツール開始（tool_use）を積む。同じidの項目が既に終了していたら、再送された開始で
+ * 戻さず既存の項目を丸ごと保つ（Issue #2424）。statusだけ保つと、tool_resultが入れた
+ * 出力・画像・差分が消える。
+ */
+function upsertToolStart(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
+  const existing = items.find((i) => i.id === item.id);
+  if (existing !== undefined && isFinishedItemStatus(existing.status)) {
+    return items as ChatItem[];
+  }
+  return upsert(items, item);
 }
 
 function upsert(items: readonly ChatItem[], item: ChatItem): ChatItem[] {

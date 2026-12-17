@@ -201,3 +201,114 @@ describe('readTurnPage の実行時間（#2412）', () => {
     expect(turns[1]?.checkpoint).toBeUndefined();
   });
 });
+
+describe('子（subagent）の印（Issue #2424）', () => {
+  const tool = (over: Partial<ChatItem>): ChatItem => ({
+    ...item('mcpToolCall', '', 'x'),
+    ...over,
+  });
+
+  it('Claudeの子の中の操作と、親側のAgent項目に印を付ける', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          tool({ id: 'agent1', detail: 'Agent: review', status: 'running' }),
+          tool({ id: 'c1', detail: 'Read', parentToolUseId: 'agent1' }),
+          tool({ id: 'p1', detail: 'Other' }),
+        ],
+      },
+      10,
+    );
+    expect(turns[0]?.children).toEqual([
+      { id: 'agent1', eventId: 'agent1', root: true, status: 'running' },
+    ]);
+    expect(turns[1]?.children).toEqual([{ id: 'agent1', eventId: 'c1' }]);
+    expect(turns[2]?.children).toBeUndefined();
+  });
+
+  it('Claudeの子のEdit（diffの行）にも印を付ける', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          {
+            ...item('fileChange', '', 'f1'),
+            parentToolUseId: 'agent1',
+            diffs: [
+              {
+                kind: 'update',
+                path: 'a.ts',
+                diff: '+x',
+                movePath: undefined,
+                editReplace: undefined,
+              },
+            ],
+          },
+        ],
+      },
+      10,
+    );
+    expect(turns[0]?.role).toBe('diff');
+    expect(turns[0]?.children).toEqual([{ id: 'agent1', eventId: 'f1' }]);
+  });
+
+  it('長すぎる・改行入りのClaudeの子idは印に載せない', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          tool({ id: 'c1', detail: 'Read', parentToolUseId: 'x'.repeat(257) }),
+          tool({ id: 'c2', detail: 'Read', parentToolUseId: 'a\nb' }),
+          tool({ id: 'x'.repeat(257), detail: 'Agent: review', status: 'running' }),
+        ],
+      },
+      10,
+    );
+    expect(turns.map((t) => t.children)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('長すぎる・改行入りのCodex threadIdは印に載せない', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          tool({
+            id: 'ca',
+            kind: 'collabAgentToolCall',
+            agents: [
+              { threadId: 'ok', status: 'running' },
+              { threadId: 'x'.repeat(257), status: 'running' },
+              { threadId: 'a\nb', status: 'running' },
+            ],
+          }),
+        ],
+      },
+      10,
+    );
+    expect(turns[0]?.children?.map((c) => c.id)).toEqual(['ok']);
+  });
+
+  it('Codexのagentsを子thread単位の印にし、状態を写す', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          tool({
+            id: 'ca',
+            kind: 'collabAgentToolCall',
+            detail: 'エージェントを起動',
+            agents: [
+              { threadId: 'a', status: 'pendingInit' },
+              { threadId: 'b', status: 'shutdown' },
+              { threadId: 'c', status: 'errored' },
+              { threadId: 'd', status: undefined },
+            ],
+          }),
+        ],
+      },
+      10,
+    );
+    expect(turns[0]?.children?.map((c) => [c.id, c.status])).toEqual([
+      ['a', 'running'],
+      ['b', 'completed'],
+      ['c', 'stopped'],
+      ['d', 'unknown'],
+    ]);
+  });
+});
