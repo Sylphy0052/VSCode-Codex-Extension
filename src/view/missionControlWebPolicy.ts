@@ -74,6 +74,8 @@ const TYPE_POLICY = {
   pickAttachments: 'deny',
   checkAttachmentFiles: 'deny',
   openDiff: 'deny',
+  // openDiffの代わりに、差分を文字で返してページ内に出す（Issue #2519）
+  reviewDiff: 'allow',
   // 閉じた会話を開き直すと拡張ホストでCLIのプロセスを起動する（指示は送らず、再実行もしない）ため、
   // 遠隔の画面からは受けない（Issue #2413）
   runTaskOpenFailure: 'deny',
@@ -83,8 +85,10 @@ const TYPE_POLICY = {
   todoDelete: 'deny',
   templateDelete: 'deny',
   referenceDelete: 'deny',
-  // Gitの変更（P2で決め直す）
-  gitChange: 'deny',
+  // Gitの読み取り・ステージ・ステージ解除・ブランチ作成と切替（Issue #2519）。適用はpreviewで
+  // 見せた内容のトークンが無いと通らず、確認待ちは接続ごとのcontrollerが持つ。commit・pushは
+  // 通信の型に無い
+  gitChange: 'allow',
 } as const satisfies Record<McWebviewMessage['type'], Verdict>;
 
 const ACTION_POLICY = {
@@ -134,11 +138,26 @@ export function isWebControlActionAllowed(action: unknown): boolean {
   return lookup(ACTION_POLICY, action) === 'allow';
 }
 
-/** `request.op`を取り出す。requestがオブジェクトでなければundefined。 */
-function requestOp(m: Record<string, unknown>): unknown {
+/** `request`の1項目を取り出す。requestがオブジェクトでなければundefined。 */
+function requestField(m: Record<string, unknown>, field: 'op' | 'action' | 'selection'): unknown {
   const request = m.request;
   if (typeof request !== 'object' || request === null || Array.isArray(request)) return undefined;
-  return (request as Record<string, unknown>).op;
+  return (request as Record<string, unknown>)[field];
+}
+
+/** ブラウザーから受けるGitの要求（Issue #2519）。commit・pushは通信の型に無い。 */
+const WEB_GIT_ACTIONS: ReadonlySet<unknown> = new Set(['read', 'preview', 'apply']);
+
+/** ブラウザーから下見できるGitの操作。適用は下見のトークンが要るので、下見の段で絞れば足りる。 */
+const WEB_GIT_OPS: ReadonlySet<unknown> = new Set(['stage', 'unstage', 'create', 'switch']);
+
+function isWebGitRequest(m: Record<string, unknown>): boolean {
+  const action = requestField(m, 'action');
+  if (!WEB_GIT_ACTIONS.has(action)) return false;
+  if (action !== 'preview') return true;
+  const selection = requestField(m, 'selection');
+  if (typeof selection !== 'object' || selection === null || Array.isArray(selection)) return false;
+  return WEB_GIT_OPS.has((selection as Record<string, unknown>).op);
 }
 
 function isAllowed(m: Record<string, unknown>): boolean {
@@ -154,20 +173,22 @@ function isAllowed(m: Record<string, unknown>): boolean {
       return m.op === 'pause' || m.op === 'unpause';
     case 'documentLinks':
       // 選ぶ・開く操作はVS Codeの選択欄やエディタに出るので、ブラウザーからは選び直しの再読込だけ受ける（Issue #2518）
-      return requestOp(m) === 'refresh';
+      return requestField(m, 'op') === 'refresh';
     case 'artifacts':
       // 開く操作はVS Codeのエディタで開くので、ブラウザーからは一覧と再読込だけ受ける（Issue #2518）
-      return requestOp(m) === 'list' || requestOp(m) === 'reload';
+      return requestField(m, 'op') === 'list' || requestField(m, 'op') === 'reload';
     case 'previews':
       // 開く操作はVS Codeに確認を出し、VS Code側でURLを開くので、ブラウザーからは一覧だけ受ける。
       // 一覧はループバックへの接続確認を伴い、ポートの開閉がブラウザーに見える。対象は会話の出力に
       // 出たポート（会話の中身はブラウザーから読める）に限り、接続して即切るだけなので受け入れる
-      return requestOp(m) === 'list';
+      return requestField(m, 'op') === 'list';
     case 'references':
     case 'referenceRevoke':
       // 全件の一覧（共有先の外の資料の本文も入る）はVS Codeの画面だけに返す。ブラウザーからは
       // 会話を指定した要求だけを受け、その会話で使える資料だけを返させる（Issue #2416）
       return typeof m.usableBy === 'object' && m.usableBy !== null && !Array.isArray(m.usableBy);
+    case 'gitChange':
+      return isWebGitRequest(m);
     case 'control':
       if (lookup(ACTION_POLICY, m.action) === 'deny') return false;
       return !(m.action === 'changeSetting' && m.setting === 'approvalLevel');

@@ -97,6 +97,14 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .git-panel span { color: var(--vscode-descriptionForeground); margin-right: 0.7em; }
 .git-panel .git-file { display: block; text-align: left; white-space: pre-wrap; }
 .git-panel pre { overflow: auto; max-height: 32vh; font-family: var(--vscode-editor-font-family); }
+.diff-view { margin: 4px 0; padding: 4px 0; overflow: auto; max-height: 50vh; white-space: pre; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
+.diff-line { display: block; padding: 0 6px; min-width: max-content; }
+.diff-add { background: var(--vscode-diffEditor-insertedLineBackground); }
+.diff-del { background: var(--vscode-diffEditor-removedLineBackground); }
+.diff-hunk { color: var(--vscode-textLink-foreground); }
+.diff-meta { color: var(--vscode-descriptionForeground); }
+body.vscode-high-contrast .diff-add, body.vscode-high-contrast-light .diff-add { background: transparent; outline: 1px solid var(--vscode-diffEditor-insertedTextBorder, var(--vscode-contrastBorder)); outline-offset: -1px; }
+body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del { background: transparent; outline: 1px dashed var(--vscode-diffEditor-removedTextBorder, var(--vscode-contrastBorder)); outline-offset: -1px; }
 .pre { margin: 0; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; background: var(--vscode-textCodeBlock-background, transparent); border: 1px solid var(--vscode-panel-border); border-radius: 3px; max-height: 260px; overflow: auto; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .choices { display: grid; gap: 4px; }

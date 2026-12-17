@@ -100,6 +100,8 @@ export interface ReplyResult {
   /** `previews`の応答（Issue #2410）。 */
   portPreview?: PreviewResult | undefined;
   git?: GitScreen | undefined;
+  /** `reviewDiff`の応答（Issue #2519）。 */
+  diff?: string | undefined;
   ok: boolean;
   error?: string | undefined;
   repos?: McLaunchRepo[] | undefined;
@@ -216,6 +218,8 @@ export interface Bridge {
   onRoundtable(listener: (update: RoundtableUpdate) => void): () => void;
   /** レビュー待ちの1ファイルをdiffエディタで開かせる（Issue #2138の1）。 */
   openDiff(target: McTarget, path: string): Promise<ReplyResult>;
+  /** レビュー待ちの1ファイルの差分を文字で受け取る（ブラウザー版のページ内表示。Issue #2519）。 */
+  reviewDiff(target: McTarget, path: string): Promise<ReplyResult>;
   documentLinks(
     conversationKey: string,
     expectedRevision: number,
@@ -405,6 +409,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           artifact: message.artifact,
           portPreview: message.portPreview,
           git: message.git,
+          diff: message.diff,
           repos: message.repos,
           repo: message.repo,
           cwd: message.cwd,
@@ -556,6 +561,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       };
     },
     openDiff: (to, file) => call({ type: 'openDiff', ...targetOnly(to), path: file }),
+    reviewDiff: (to, file) => call({ type: 'reviewDiff', ...targetOnly(to), path: file }),
     documentLinks: (conversationKey, expectedRevision, request) =>
       call({ type: 'documentLinks', conversationKey, expectedRevision, request }),
     artifacts: (conversationKey, expectedRevision, request) =>

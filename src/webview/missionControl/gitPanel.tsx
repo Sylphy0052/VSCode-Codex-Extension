@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
+import { DiffView } from './diffView';
 import type { GitRequest, GitScreen, GitSelection } from './gitProtocol';
 import type { McTarget } from './protocol';
 
@@ -100,7 +101,7 @@ export function GitPanel({
       {screen &&
         (screen.preview ? (
           <div>
-            <pre>{screen.preview.diff || 'テキストの差分はありません'}</pre>
+            <DiffView diff={screen.preview.diff} empty="テキストの差分はありません" />
             <button
               type="button"
               class="btn primary"

@@ -45,7 +45,7 @@ function freezeDate(window: DOMWindow, now: Date): void {
 }
 
 /** `fixedNow`を渡すと、画面のコードから見た現在日時をその値にする。 */
-function boot(fixedNow?: Date) {
+function boot(fixedNow?: Date, options: { browser?: boolean } = {}) {
   const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     url: 'https://mc.test/',
@@ -60,6 +60,9 @@ function boot(fixedNow?: Date) {
     setState: () => undefined,
   });
   if (fixedNow !== undefined) freezeDate(window, fixedNow);
+  // ブラウザー版の画面（`webapp/server.js`が埋め込む印）
+  if (options.browser === true)
+    (window as unknown as Record<string, unknown>)['__missionControlBrowser'] = true;
   window.eval(bundle ?? '');
   const deliver = (data: unknown): void => {
     window.dispatchEvent(new window.MessageEvent('message', { data }));
@@ -566,6 +569,93 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       threadId: 't1',
       request: { action: 'read' },
     });
+  });
+
+  it('ブラウザー版はレビュー待ちのファイルの差分をページ内に色分けして出し、他ウィンドウの会話はGitの理由を出す（Issue #2519）', async () => {
+    const { window, posted, deliver } = boot(undefined, { browser: true });
+    await tick();
+    const review = {
+      baseLabel: 'HEAD',
+      files: [
+        { path: 'src/a.ts', added: 1, deleted: 1, untracked: false },
+        { path: 'src/b.ts', added: 1, deleted: 0, untracked: false },
+      ],
+      added: 2,
+      deleted: 1,
+      truncated: false,
+    };
+    const other = { ...runningSession, key: 's2', windowId: 'w2', isCurrentWindow: false };
+    deliver({
+      type: 'snapshot',
+      snapshot: { ...snapshot([]), sessions: [{ ...runningSession, review }, other] },
+    });
+    await tick();
+    const doc = window.document;
+    doc.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+    await tick();
+    const file = (name: string) =>
+      [...doc.querySelectorAll<HTMLButtonElement>('.review-list .choice')].find((b) =>
+        b.textContent?.includes(name),
+      );
+    file('src/a.ts')?.click();
+    await tick();
+    // diffエディタは開かず、差分を文字で求める
+    expect(posted.some((m) => m.type === 'openDiff')).toBe(false);
+    const asked = posted.filter((m) => m.type === 'reviewDiff').at(-1);
+    expect(asked).toMatchObject({ path: 'src/a.ts', provider: 'codex', threadId: 't1' });
+    expect(doc.querySelector('.review-diff')?.textContent).toContain('読み込み中');
+    // 待つ間に別のファイルを選び、さらにAを選び直した後で、古い応答（最初のA・B）が遅れて届いても上書きしない
+    file('src/b.ts')?.click();
+    await tick();
+    const askedB = posted.filter((m) => m.type === 'reviewDiff').at(-1);
+    expect(doc.querySelector('.review-diff h4')?.textContent).toBe('src/b.ts');
+    file('src/a.ts')?.click();
+    await tick();
+    deliver({
+      type: 'reply',
+      seq: posted.filter((m) => m.type === 'reviewDiff').at(-1)?.seq,
+      ok: true,
+      diff: 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n--- old\n+<b>new</b>\n',
+    });
+    await tick();
+    deliver({ type: 'reply', seq: asked?.seq, ok: false, error: '古い応答' });
+    deliver({ type: 'reply', seq: askedB?.seq, ok: true, diff: '+b\n' });
+    await tick();
+    expect(doc.querySelector('.review-diff h4')?.textContent).toBe('src/a.ts');
+    expect(doc.querySelector('.review-diff')?.textContent).not.toContain('古い応答');
+    const kinds = [...doc.querySelectorAll('.review-diff .diff-line')].map((line) => [
+      line.className.replace('diff-line ', ''),
+      line.textContent,
+    ]);
+    // 本文が「-- 」で始まる削除行も見出しと取り違えない。外部由来の文字はタグにしない
+    expect(kinds).toEqual([
+      ['diff-meta', 'diff --git a/src/a.ts b/src/a.ts'],
+      ['diff-meta', '--- a/src/a.ts'],
+      ['diff-meta', '+++ b/src/a.ts'],
+      ['diff-hunk', '@@ -1 +1 @@'],
+      ['diff-del', '--- old'],
+      ['diff-add', '+<b>new</b>'],
+    ]);
+    expect(doc.querySelector('.review-diff b')).toBeNull();
+    // 拒否は理由を出す
+    file('src/b.ts')?.click();
+    await tick();
+    deliver({
+      type: 'reply',
+      seq: posted.filter((m) => m.type === 'reviewDiff').at(-1)?.seq,
+      ok: false,
+      error: 'バイナリのファイルは表示できません',
+    });
+    await tick();
+    expect(doc.querySelector('.review-diff [role="alert"]')?.textContent).toBe(
+      'バイナリのファイルは表示できません',
+    );
+    // 他ウィンドウの会話はGitを開かせず、理由を出す
+    doc.querySelector<HTMLElement>('[data-row="s:s2"]')?.click();
+    await tick();
+    const buttons = [...doc.querySelectorAll<HTMLButtonElement>('button')];
+    expect(buttons.some((b) => b.textContent === 'Gitを開く')).toBe(false);
+    expect(doc.body.textContent).toContain('別のVS Codeウィンドウの会話です');
   });
 
   it('送信キューは一覧の外から↓で先頭へ入り、先頭が送られて繰り上がってもフォーカスが残る（Issue #2158のレビュー）', async () => {

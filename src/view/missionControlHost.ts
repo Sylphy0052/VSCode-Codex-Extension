@@ -6,6 +6,7 @@ import type { Logger } from '../log';
 import type { GitCommandRunner } from '../orchestrator/worktree';
 import { formatSessionTarget } from '../orchestrator/sessionBridge';
 import type { McProvider } from '../webview/missionControl/protocol';
+import { LOCAL_GIT_ENV } from './missionControlGitChange';
 import { McNotifier, notificationMessage } from './missionControlNotifier';
 import type { ReviewTracker } from './missionControlReview';
 import type { RunningTurnEntry } from './missionControlResume';
@@ -15,6 +16,20 @@ import { playNotificationSound } from './notificationSound';
 /**
  * Mission Controlのレビュー待ち・再開待ち・Reload・通知（Issue #2138）のうち、vscodeに依る部分。
  */
+
+/**
+ * ページ内に出す差分（Issue #2519）の`git diff`の引数。外部のdiffツールと変換は使わない。
+ * `GIT_EXTERNAL_DIFF`の類は`--no-ext-diff`で止まる。
+ */
+const REVIEW_DIFF_ARGS = ['diff', '--no-ext-diff', '--no-textconv', '--no-color'];
+
+/**
+ * ページ内に出す差分の上限（文字数）。超えたらVS Codeで開くよう案内する。
+ * 読む量自体は`git`の実行の`maxBuffer`（10MB）で頭打ちになる。
+ */
+export const REVIEW_DIFF_MAX_CHARS = 512 * 1024;
+
+const BINARY_DIFF_ERROR = 'バイナリのファイルは表示できません。VS Codeで開いてください';
 
 /** diffエディタの左側（比較元のファイル）を読む仮想ドキュメントのscheme。 */
 export const MC_BASE_SCHEME = 'agent-mc-base';
@@ -134,6 +149,33 @@ export function createMissionControlHost(deps: McHostDeps): {
         `${source.file.path}（${path.basename(source.toplevel)}）`,
       );
       return undefined;
+    },
+    async reviewDiff(target, file) {
+      const source = deps.review.diffSource(formatSessionTarget(target), file);
+      if (source === undefined) {
+        return { error: 'このファイルはレビュー待ちの一覧にありません' };
+      }
+      // 追跡済みのファイルは`git diff --numstat`の追加行数が`-`（未定義）ならバイナリ
+      if (!source.file.untracked && source.file.added === undefined) {
+        return { error: BINARY_DIFF_ERROR };
+      }
+      const args = source.file.untracked
+        ? [...REVIEW_DIFF_ARGS, '--no-index', '--', '/dev/null', source.file.path]
+        : [...REVIEW_DIFF_ARGS, source.base, '--', source.file.path];
+      const result = await deps.git.run(args, source.toplevel, { env: LOCAL_GIT_ENV });
+      // `--no-index`は差分があると1で終わる。時間切れや出力の上限で止まった場合も1になるが、
+      // そのときはstderrに理由が入るので、途中までの差分を成功として返さない
+      const untrackedDiffered = source.file.untracked && result.code === 1 && result.stderr === '';
+      if (result.code !== 0 && !untrackedDiffered) {
+        return { error: '差分を読めませんでした。ファイルの状態を確認してください' };
+      }
+      if (result.stdout.length > REVIEW_DIFF_MAX_CHARS) {
+        return { error: '差分が大きすぎて表示できません。VS Codeで開いてください' };
+      }
+      if (/^Binary files .* differ$/mu.test(result.stdout)) {
+        return { error: BINARY_DIFF_ERROR };
+      }
+      return { diff: result.stdout };
     },
     reviewAck(target) {
       return deps.review.acknowledge(formatSessionTarget(target))

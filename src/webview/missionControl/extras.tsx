@@ -2,6 +2,7 @@ import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import type { Submit } from './answerForms';
 import type { Bridge } from './bridge';
+import { DiffView } from './diffView';
 import { formatElapsed } from './logic';
 import type {
   McHandoffDecision,
@@ -325,9 +326,39 @@ export function ReviewList(props: {
 }): JSX.Element | null {
   const { session, bridge } = props;
   const review = session.review;
+  // ブラウザー版はdiffエディタを開けないので、差分を文字で受け取ってページ内に出す（Issue #2519）
+  const [opened, setShown] = useState<{
+    owner: string;
+    path: string;
+    /** 要求ごとの識別子。同じファイルを選び直したときも、前の要求の応答と区別する */
+    request: object;
+    diff?: string;
+    error?: string;
+  }>();
   if (review === undefined) {
     return null;
   }
+  // 別の会話へ切り替えたら、前の会話の差分は出さない
+  const owner = JSON.stringify([session.windowId, session.provider, session.threadId]);
+  const shown = opened?.owner === owner ? opened : undefined;
+  const showInPage = (path: string): void => {
+    if (shown?.path === path) {
+      setShown(undefined);
+      return;
+    }
+    const request = {};
+    setShown({ owner, path, request });
+    void bridge.reviewDiff(session, path).then((result) => {
+      // 待つ間に別のファイル・会話を選んでいたら（同じファイルの選び直しも含む）、古い応答で上書きしない
+      setShown((current) =>
+        current?.request !== request
+          ? current
+          : result.ok && result.diff !== undefined
+            ? { owner, path, request, diff: result.diff }
+            : { owner, path, request, error: result.error ?? '差分を読めませんでした' },
+      );
+    });
+  };
   return (
     <div class="review-list">
       <h3>変更（比較元: {review.baseLabel}）</h3>
@@ -337,15 +368,15 @@ export function ReviewList(props: {
             key={file.path}
             type="button"
             class="choice"
-            // ブラウザー版では差分を開けない（P2でブラウザー内の表示を入れるまで）
-            disabled={bridge.browser}
-            title={bridge.browser ? '差分はVS Codeで開いてください' : undefined}
+            aria-pressed={bridge.browser ? shown?.path === file.path : undefined}
             onClick={() =>
-              void bridge.openDiff(session, file.path).then((result) => {
-                if (!result.ok) {
-                  props.onToast(result.error ?? '差分を開けませんでした');
-                }
-              })
+              bridge.browser
+                ? showInPage(file.path)
+                : void bridge.openDiff(session, file.path).then((result) => {
+                    if (!result.ok) {
+                      props.onToast(result.error ?? '差分を開けませんでした');
+                    }
+                  })
             }
           >
             <span>{file.path}</span>
@@ -359,6 +390,20 @@ export function ReviewList(props: {
           </button>
         ))}
       </div>
+      {shown ? (
+        <div class="review-diff">
+          <h4>{shown.path}</h4>
+          {shown.error !== undefined ? (
+            <p class="notice" role="alert">
+              {shown.error}
+            </p>
+          ) : shown.diff === undefined ? (
+            <p role="status">差分を読み込み中…</p>
+          ) : (
+            <DiffView diff={shown.diff} empty="テキストの差分はありません" />
+          )}
+        </div>
+      ) : null}
       {review.truncated ? <p class="notice">ほかにもあります。</p> : null}
       <button
         type="button"

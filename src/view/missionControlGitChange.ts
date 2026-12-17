@@ -25,22 +25,26 @@ interface Snapshot {
 const stale = '会話、作業場所または差分が変わりました。更新して選び直してください';
 const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--full-index', '--no-color'];
 
-// 親プロセスのindexやpathspec設定を引き継がない。読み取りでindexのstat情報も更新しない。
+/** 親プロセスのindexやpathspec設定を引き継がない。読み取りでindexのstat情報も更新しない。 */
+export const LOCAL_GIT_ENV: Readonly<Record<string, string | undefined>> = {
+  GIT_DIR: undefined,
+  GIT_COMMON_DIR: undefined,
+  GIT_WORK_TREE: undefined,
+  GIT_INDEX_FILE: undefined,
+  GIT_OBJECT_DIRECTORY: undefined,
+  GIT_GLOB_PATHSPECS: undefined,
+  GIT_NOGLOB_PATHSPECS: undefined,
+  GIT_ICASE_PATHSPECS: undefined,
+  GIT_LITERAL_PATHSPECS: '1',
+  GIT_OPTIONAL_LOCKS: '0',
+};
+
 function localGit(runner: GitCommandRunner): GitCommandRunner {
   const git = withSafeGitConfig(runner);
-  const env = {
-    GIT_DIR: undefined,
-    GIT_COMMON_DIR: undefined,
-    GIT_WORK_TREE: undefined,
-    GIT_INDEX_FILE: undefined,
-    GIT_OBJECT_DIRECTORY: undefined,
-    GIT_GLOB_PATHSPECS: undefined,
-    GIT_NOGLOB_PATHSPECS: undefined,
-    GIT_ICASE_PATHSPECS: undefined,
-    GIT_LITERAL_PATHSPECS: '1',
-    GIT_OPTIONAL_LOCKS: '0',
+  return {
+    run: (args, cwd) =>
+      git.run(['-c', 'submodule.recurse=false', ...args], cwd, { env: LOCAL_GIT_ENV }),
   };
-  return { run: (args, cwd) => git.run(['-c', 'submodule.recurse=false', ...args], cwd, { env }) };
 }
 
 function parseSelection(raw: unknown): GitSelection {

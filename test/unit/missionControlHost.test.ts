@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LOCAL_GIT_ENV } from '../../src/view/missionControlGitChange';
 import type { RunningTurnEntry } from '../../src/view/missionControlResume';
 
 const h = vi.hoisted(() => ({
@@ -46,6 +47,7 @@ import {
   createMissionControlHost,
   isRunningTurn,
   MC_BASE_SCHEME,
+  REVIEW_DIFF_MAX_CHARS,
   resumeKey,
   type McHostDeps,
 } from '../../src/view/missionControlHost';
@@ -153,6 +155,102 @@ describe('openDiff（Issue #2138）', () => {
     const right = h.exec.mock.calls[0]?.[2] as { scheme: string; query: string };
     expect(right.scheme).toBe(MC_BASE_SCHEME);
     expect(JSON.parse(right.query)).toEqual({});
+  });
+});
+
+describe('reviewDiff（Issue #2519）', () => {
+  const tracked = {
+    toplevel: '/w/app',
+    base: 'abc123',
+    file: { path: 'src/a.ts', untracked: false, added: 1, deleted: 0 },
+  };
+  // 親プロセスのGIT_DIR・GIT_INDEX_FILEなどを引き継がない
+  const env = { env: LOCAL_GIT_ENV };
+
+  it('一覧に無いファイルはgitを呼ばずエラーを返す', async () => {
+    const { host, diffSource, gitRun } = setup();
+    diffSource.mockReturnValue(undefined);
+    expect(await host.port.reviewDiff(target, '../etc/passwd')).toEqual({
+      error: 'このファイルはレビュー待ちの一覧にありません',
+    });
+    expect(diffSource).toHaveBeenCalledWith(sessionKey, '../etc/passwd');
+    expect(gitRun).not.toHaveBeenCalled();
+  });
+
+  it('追跡中のファイルは比較元からの差分を、外部diffと変換を使わずに返す', async () => {
+    const { host, diffSource, gitRun } = setup();
+    diffSource.mockReturnValue(tracked);
+    gitRun.mockResolvedValue({ code: 0, stdout: '@@ -1 +1 @@\n-a\n+b\n', stderr: '' });
+    expect(await host.port.reviewDiff(target, 'src/a.ts')).toEqual({
+      diff: '@@ -1 +1 @@\n-a\n+b\n',
+    });
+    expect(gitRun).toHaveBeenCalledWith(
+      ['diff', '--no-ext-diff', '--no-textconv', '--no-color', 'abc123', '--', 'src/a.ts'],
+      '/w/app',
+      env,
+    );
+  });
+
+  it('未追跡のファイルは空との差分を返す（差分ありの終了コード1も成功）', async () => {
+    const { host, diffSource, gitRun } = setup();
+    diffSource.mockReturnValue({ ...tracked, file: { path: 'new.ts', untracked: true } });
+    gitRun.mockResolvedValue({ code: 1, stdout: '+x\n', stderr: '' });
+    expect(await host.port.reviewDiff(target, 'new.ts')).toEqual({ diff: '+x\n' });
+    expect(gitRun).toHaveBeenCalledWith(
+      [
+        'diff',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        '--no-index',
+        '--',
+        '/dev/null',
+        'new.ts',
+      ],
+      '/w/app',
+      env,
+    );
+  });
+
+  it('バイナリ・大きすぎる差分・gitの失敗は表示できないと返す', async () => {
+    const { host, diffSource, gitRun } = setup();
+    diffSource.mockReturnValue({ ...tracked, file: { path: 'a.png', untracked: false } });
+    expect(await host.port.reviewDiff(target, 'a.png')).toEqual({
+      error: expect.stringContaining('バイナリ') as unknown,
+    });
+    expect(gitRun).not.toHaveBeenCalled();
+
+    diffSource.mockReturnValue(tracked);
+    gitRun.mockResolvedValueOnce({
+      code: 0,
+      stdout: 'Binary files a/src/a.ts and b/src/a.ts differ\n',
+      stderr: '',
+    });
+    expect(await host.port.reviewDiff(target, 'src/a.ts')).toEqual({
+      error: expect.stringContaining('バイナリ') as unknown,
+    });
+    gitRun.mockResolvedValueOnce({
+      code: 0,
+      stdout: 'x'.repeat(REVIEW_DIFF_MAX_CHARS + 1),
+      stderr: '',
+    });
+    expect(await host.port.reviewDiff(target, 'src/a.ts')).toEqual({
+      error: expect.stringContaining('大きすぎ') as unknown,
+    });
+    gitRun.mockResolvedValueOnce({ code: 128, stdout: '', stderr: 'fatal' });
+    expect(await host.port.reviewDiff(target, 'src/a.ts')).toEqual({
+      error: expect.stringContaining('読めません') as unknown,
+    });
+  });
+
+  it('未追跡のファイルで時間切れなどにより止まった場合は、途中までの差分を返さない', async () => {
+    const { host, diffSource, gitRun } = setup();
+    diffSource.mockReturnValue({ ...tracked, file: { path: 'new.ts', untracked: true } });
+    // execFileの時間切れはcodeがnullで、実行側が1へ読み替え、stderrに理由を入れる
+    gitRun.mockResolvedValue({ code: 1, stdout: '+x\n', stderr: 'Command failed: git diff' });
+    expect(await host.port.reviewDiff(target, 'new.ts')).toEqual({
+      error: expect.stringContaining('読めません') as unknown,
+    });
   });
 });
 

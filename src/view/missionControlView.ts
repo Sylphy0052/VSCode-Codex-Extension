@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ConversationTarget } from '../provider/conversation';
 import type { GitChangeController, GitSession } from './missionControlGitChange';
+import { OTHER_WINDOW_GIT } from '../webview/missionControl/gitProtocol';
 import { GitCountsTracker } from './missionControlGitCounts';
 import type { Logger } from '../log';
 import { ProviderHealth } from './providerHealth';
@@ -159,6 +160,8 @@ export interface McHostPort {
       }
     | undefined;
   openDiff(target: McTarget, file: string): Promise<string | undefined>;
+  /** レビュー待ちの1ファイルの差分を文字で返す（Issue #2519）。表示できなければ`error`。 */
+  reviewDiff(target: McTarget, file: string): Promise<{ diff: string } | { error: string }>;
   reviewAck(target: McTarget): string | undefined;
   resume(target: McTarget): Promise<string | undefined>;
   resumeDismiss(target: McTarget): string | undefined;
@@ -552,6 +555,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'gitChange':
         this.handleGitChange(m);
+        return;
+      case 'reviewDiff':
+        this.handleReviewDiff(m);
         return;
       case 'watch':
         this.setWatch(m.target, m.sessionDetail === true);
@@ -1544,7 +1550,13 @@ export class MissionControlViewManager implements vscode.Disposable {
       return undefined;
     };
     const { watch, target } = current() ?? {};
-    if (!git || !watch || !target || target.windowId !== this.windowId) {
+    // 配信担当以外のウィンドウの会話は、読み取りも操作も断る。ブラウザー版では全ウィンドウの
+    // 会話が並ぶので、選び直しでは済まないことを伝える（Issue #2519）
+    if (target && target.windowId !== this.windowId) {
+      this.postReply(seq, { ok: false, error: OTHER_WINDOW_GIT });
+      return;
+    }
+    if (!git || !watch || !target) {
       this.postReply(seq, { ok: false, error: 'このウィンドウで会話を選び直してください' });
       return;
     }
@@ -1563,6 +1575,33 @@ export class MissionControlViewManager implements vscode.Disposable {
                 ? error.message
                 : '作業場所を確認して更新してください',
           });
+      },
+    );
+  }
+
+  /** レビュー待ちの1ファイルの差分を文字で返す（Issue #2519）。応答は`reply`の`diff`。 */
+  private handleReviewDiff(message: Record<string, unknown>): void {
+    const seq = message.seq;
+    if (typeof seq !== 'number') return;
+    const host = this.host;
+    const target = parseTarget(message);
+    if (host === undefined || target === undefined || typeof message.path !== 'string') {
+      this.postReply(seq, { ok: false, error: '宛先かファイルが正しくありません' });
+      return;
+    }
+    if (target.windowId !== this.windowId) {
+      this.postReply(seq, { ok: false, error: OTHER_WINDOW_GIT });
+      return;
+    }
+    void host.reviewDiff(target, message.path).then(
+      (result) =>
+        this.postReply(
+          seq,
+          'diff' in result ? { ok: true, diff: result.diff } : { ok: false, error: result.error },
+        ),
+      (e: unknown) => {
+        this.log.warn(`Mission Control: 差分を読めませんでした: ${String(e)}`);
+        this.postReply(seq, { ok: false, error: '差分を読めませんでした' });
       },
     );
   }
