@@ -20,6 +20,20 @@ import {
  * メッセージは`undefined`にする。
  */
 
+/** `send`の操作。割り込み・送信IDは指定があるときだけ載せる（Issue #2400）。 */
+function sendAction(
+  text: string,
+  interrupt: boolean,
+  sendId: string | undefined,
+): SessionControlAction {
+  return {
+    kind: 'send',
+    text,
+    ...(interrupt ? { interrupt: true } : {}),
+    ...(sendId === undefined ? {} : { sendId }),
+  };
+}
+
 /** 操作の相手。どのウィンドウのどのセッションか。 */
 export interface SessionControlTarget {
   windowId: string;
@@ -77,7 +91,13 @@ export function parseAction(message: Record<string, unknown>): SessionControlAct
     case 'resumeLoop':
       return { kind: 'resumeLoop' };
     case 'send':
-      return typeof message.text === 'string' ? { kind: 'send', text: message.text } : undefined;
+      return typeof message.text === 'string'
+        ? sendAction(
+            message.text,
+            message.mode === 'interrupt',
+            typeof message.sendId === 'string' ? message.sendId : undefined,
+          )
+        : undefined;
     case 'approvalDetail':
       return { kind: 'approvalDetail' };
     case 'recentTurns':
@@ -244,6 +264,8 @@ export function toSessionControlAction(
     SessionHubRequest,
     | 'kind'
     | 'text'
+    | 'interrupt'
+    | 'sendId'
     | 'approvalRequestId'
     | 'decision'
     | 'limit'
@@ -277,7 +299,9 @@ export function toSessionControlAction(
     case 'resumeLoop':
       return { kind: 'resumeLoop' };
     case 'send':
-      return text === undefined ? undefined : { kind: 'send', text };
+      return text === undefined
+        ? undefined
+        : sendAction(text, request.interrupt === true, request.sendId);
     case 'approvalDetail':
       return { kind: 'approvalDetail' };
     case 'sessionPurpose':

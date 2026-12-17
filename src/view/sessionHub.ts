@@ -1306,6 +1306,10 @@ export interface SessionHubRequest {
   threadId: string;
   /** `kind === 'send'`のときの本文。 */
   text?: string | undefined;
+  /** `kind === 'send'`のとき、待たずに取り込ませるか（Issue #2400）。 */
+  interrupt?: boolean | undefined;
+  /** `kind === 'send'`のときの送信ID。同じIDは1通しか送らない（Issue #2400）。 */
+  sendId?: string | undefined;
   /**
    * `kind === 'approvalDecision'`のときの、対象の承認要求のid（Issue #1259）。
    *
@@ -1459,6 +1463,8 @@ function parseRequest(raw: string): SessionHubRequest | undefined {
     provider: v.provider,
     threadId: v.threadId,
     text: typeof v.text === 'string' ? v.text : undefined,
+    interrupt: v.interrupt === true ? true : undefined,
+    sendId: typeof v.sendId === 'string' && v.sendId.length <= 128 ? v.sendId : undefined,
     approvalRequestId: typeof v.approvalRequestId === 'string' ? v.approvalRequestId : undefined,
     decision: typeof v.decision === 'string' ? v.decision : undefined,
     limit: typeof v.limit === 'number' ? v.limit : undefined,
@@ -2022,6 +2028,8 @@ export class SessionHubRequestPort {
     targetWindowId: string,
     input: Pick<SessionHubRequest, 'kind' | 'provider' | 'threadId'> & {
       text?: string | undefined;
+      interrupt?: boolean | undefined;
+      sendId?: string | undefined;
       approvalRequestId?: string | undefined;
       decision?: string | undefined;
       limit?: number | undefined;

@@ -128,6 +128,7 @@ export function Composer(props: {
   onSend: (
     text: string,
     attachments: readonly McAttachment[],
+    mode: 'wait' | 'interrupt',
   ) => Promise<ComposerSendFailure | undefined>;
   onToast: (message: string) => void;
 }): JSX.Element {
@@ -141,6 +142,8 @@ export function Composer(props: {
   const [needsReselect, setNeedsReselect] = useState<ReadonlySet<string>>(new Set());
   const [retryError, setRetryError] = useState<string | undefined>(undefined);
   const sendSeq = useRef(0);
+  /** 次の1件だけの送り方（Issue #2400）。送信に成功したら待機へ戻す。 */
+  const [nextMode, setNextMode] = useState<'wait' | 'interrupt'>('wait');
   /** 送り直しの最中か。`sending`の再描画を待たずに二重押下を止める（Issue #2402）。 */
   const retrying = useRef(false);
   const limits = attachmentLimits(session.provider);
@@ -527,9 +530,10 @@ export function Composer(props: {
       clearTimeout(debounce.current);
       debounce.current = undefined;
     }
-    void props.onSend(text, toSendable(attachments)).then((failure) => {
+    void props.onSend(text, toSendable(attachments), nextMode).then((failure) => {
       setSending(false);
       if (failure === undefined) {
+        setNextMode('wait');
         setText('');
         setAttachments([]);
         if (queue !== undefined) {
@@ -619,7 +623,7 @@ export function Composer(props: {
       setRetryError('送り直す前に指示欄が変わりました。もう一度送信してください（送っていません）');
       return;
     }
-    const failure = await props.onSend(pending.text, toSendable(keep));
+    const failure = await props.onSend(pending.text, toSendable(keep), 'wait');
     if (typeof failure === 'string') {
       setRetryError(failure);
       return;
@@ -915,6 +919,19 @@ export function Composer(props: {
                 ? `送信（画像${String(attachments.length)}枚）`
                 : '送信'}
           </button>
+          {session.activity === 'running' || nextMode === 'interrupt' ? (
+            <button
+              type="button"
+              class="btn"
+              disabled={sending}
+              aria-pressed={nextMode === 'interrupt'}
+              data-testid="composer-send-mode"
+              title="次の1件だけ、現在の応答の完了を待たずに送る。送信後は待機へ戻る"
+              onClick={() => setNextMode((mode) => (mode === 'interrupt' ? 'wait' : 'interrupt'))}
+            >
+              {nextMode === 'interrupt' ? '次の1件: 割り込み' : '次の1件: 待機'}
+            </button>
+          ) : null}
           <button type="button" class="btn" disabled={sending} onClick={attach}>
             添付…
           </button>

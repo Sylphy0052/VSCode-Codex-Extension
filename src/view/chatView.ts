@@ -3704,7 +3704,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           skillSelect.enabled,
           select,
           (attachments, skill) =>
-            entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill),
+            // 次の1件だけ待たずに送る（Issue #2400）。選択は会話の既定へ残さない
+            m['interrupt'] === true
+              ? entry.session.sendInterrupting(sent, this.configFor(entry), attachments, skill)
+              : entry.session.sendOrQueue(sent, this.configFor(entry), attachments, skill),
           () => this.postState(entry),
         );
         if (delivered) this.reportActivity(entry, text);

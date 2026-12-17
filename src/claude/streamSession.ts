@@ -1828,6 +1828,35 @@ export class ClaudeStreamSession {
     return 'sent';
   }
 
+  /**
+   * 次の1件だけ、応答中でも待たずに送る（Issue #2400）。
+   *
+   * 待ち行列へ積んだ直後に自分の1件だけを取り出して送るので、取り出しは1回で、
+   * 他の待機中の指示や次の送信へは設定が残らない。CLIは応答中に届いた発言を中断せずに
+   * 取り込む（`sendQueued`参照）。送信に失敗したら待ち行列へ戻して例外を投げる。
+   */
+  sendInterrupting(text: string, attachments: Attachment[] = []): 'sent' | 'queued' {
+    const route = this.sendOrQueue(text, attachments);
+    if (route === 'sent' || this.lifecycle === 'stopping') {
+      return route;
+    }
+    const index = this.state.queued.length - 1;
+    const id = this.state.queued[index]?.id;
+    try {
+      this.sendQueued(index);
+    } catch (e) {
+      // 送れなかった1件は待機へ残さない。下書きは呼び出し側が入力欄へ戻すので、二重に残さない
+      this.update(
+        removeQueued(
+          this.state,
+          this.state.queued.findIndex((q) => q.id === id),
+        ),
+      );
+      throw e;
+    }
+    return 'sent';
+  }
+
   cancelQueued(index: number): void {
     this.update(removeQueued(this.state, index));
   }

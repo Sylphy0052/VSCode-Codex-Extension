@@ -5748,11 +5748,13 @@ export class ClaudeChatViewManager
           text,
           skillSelect.enabled,
           select,
-          async (attachments, skill) =>
-            entry.session.sendOrQueue(
-              skill === undefined ? sent : buildClaudeSkillPrompt(skill, sent),
-              attachments,
-            ),
+          async (attachments, skill) => {
+            const prompt = skill === undefined ? sent : buildClaudeSkillPrompt(skill, sent);
+            // 次の1件だけ待たずに送る（Issue #2400）。選択は会話の既定へ残さない
+            return m['interrupt'] === true
+              ? entry.session.sendInterrupting(prompt, attachments)
+              : entry.session.sendOrQueue(prompt, attachments);
+          },
           () => this.postState(entry),
         )
           .then((delivered) => {
