@@ -45,6 +45,11 @@ export interface ComposerKeys {
   toggleQueue: () => void;
   /** 指示欄へ移り、`@`か`/`を入れて候補を出す。 */
   complete: (trigger: '@' | '/') => void;
+  /**
+   * 引用の下書きを、押した時点の指示欄のカーソル位置へ入れる（Issue #2401）。送信はしない。
+   * 別の会話の指示欄なら入れずに理由を返す。
+   */
+  insertQuote: (sessionKey: string, draft: string) => string | undefined;
 }
 
 export interface ComposerKeysRef {
@@ -488,6 +493,34 @@ export function Composer(props: {
         return;
       }
       insertAtCaret(trigger, true);
+    },
+    insertQuote: (sessionKey, draft) => {
+      if (sessionKey !== session.key) {
+        return '別の会話の指示欄には入れられません';
+      }
+      // 送信が済むと指示欄を空にするので、その間に入れると下書きごと消える
+      if (sending) {
+        return '送信中です。送信が終わってから入れてください';
+      }
+      // プレビューを開いた後に打った文章も残すよう、押した時点の本文とカーソル位置へ入れる
+      const current = textRef.current;
+      const input = inputRef.current;
+      // 指示欄で範囲を選んでいても置き換えず、その後ろへ足す（入力済みの文章を消さない）。
+      // 前の挿入がまだ描画されていなければ、DOMのカーソルは古いので、予約済みの位置を使う
+      const caretBefore = pendingRange.current?.end ?? input?.selectionEnd ?? current.length;
+      const start = Math.min(caretBefore, current.length);
+      const lead = start === 0 || current[start - 1] === '\n' ? '' : '\n';
+      const next = `${current.slice(0, start)}${lead}${draft}${current.slice(start)}`;
+      // 次の描画より前にもう一度入れても、1回目を落とさない
+      textRef.current = next;
+      querySeq.current += 1;
+      setCompletion(undefined);
+      setText(next);
+      setLastInsert({ before: current, after: next, start, end: start });
+      const caret = start + lead.length + draft.length;
+      pendingRange.current = { start: caret, end: caret };
+      input?.focus();
+      return undefined;
     },
   };
   const ownKeys = useRef(props.keysRef.current);

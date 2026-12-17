@@ -1916,6 +1916,146 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(detail).toContain('除外（秘密情報の可能性） .env');
       expect(detail).toContain('完全には戻せません');
     });
+
+    describe('実行エラーを選んで原因を質問する（Issue #2401）', () => {
+      const OUT = 'error A: first (a.ts:1)\nok\nerror B: second (b.ts:2)';
+      const open = async () => {
+        const base = await setup();
+        base.reply(
+          base.lastRequest()?.seq,
+          [{ role: 'tool', text: OUT, title: '$ npm test', truncated: false }],
+          0,
+          1,
+        );
+        await tick();
+        const doc = base.window.document;
+        (doc.querySelector('.turn.tool .turn-fold') as HTMLButtonElement).click();
+        await tick();
+        const pre = doc.querySelector('.turn.tool .turn-output') as HTMLElement;
+        const select = (start: number, end: number): void => {
+          const text = pre.firstChild as Text;
+          const range = doc.createRange();
+          range.setStart(text, start);
+          range.setEnd(text, end);
+          const selection = base.window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        };
+        const input = doc.querySelector('textarea.composer-input') as HTMLTextAreaElement;
+        const type = (value: string): void => {
+          input.value = value;
+          input.setSelectionRange(value.length, value.length);
+          input.dispatchEvent(new base.window.Event('input', { bubbles: true }));
+        };
+        const quoteButton = () => doc.querySelector('.turn-quote') as HTMLButtonElement;
+        const button = (label: string) =>
+          [...doc.querySelectorAll<HTMLButtonElement>('.quote-preview button')].find(
+            (b) => b.textContent === label,
+          ) as HTMLButtonElement;
+        return { posted: base.posted, doc, select, input, type, quoteButton, button };
+      };
+
+      it('選んだエラーだけを、プレビュー後に入力した文章を残して挿入する', async () => {
+        const { doc, select, input, type, quoteButton, button, posted } = await open();
+        type('前置き');
+        await tick();
+        const start = OUT.indexOf('error B');
+        select(start, OUT.length);
+        quoteButton().click();
+        await tick();
+        const preview = doc.querySelector('.quote-preview')?.textContent ?? '';
+        expect(preview).toContain('$ npm test（会話のやり取り1件目・表示中の出力の3行目）');
+        expect(preview).toContain('error B: second (b.ts:2)');
+        expect(preview).not.toContain('error A');
+        // プレビュー中に打った文章を、古い下書きで上書きしない
+        type('前置きと追記');
+        await tick();
+        const sends = posted.filter((m) => m.action === 'send').length;
+        button('指示欄に入れる').click();
+        await tick();
+        expect(input.value.startsWith('前置きと追記\nこのエラーの原因を調べてください。')).toBe(
+          true,
+        );
+        expect(input.value).toContain('error B: second (b.ts:2)');
+        expect(input.value).not.toContain('error A');
+        expect(doc.querySelector('.quote-preview')).toBeNull();
+        // 挿入だけでは送らない
+        expect(posted.filter((m) => m.action === 'send').length).toBe(sends);
+      });
+
+      it('2回続けて入れると、1回目の引用の後ろへ2回目を足す', async () => {
+        const { select, input, quoteButton, button } = await open();
+        select(0, 'error A: first (a.ts:1)'.length);
+        quoteButton().click();
+        await tick();
+        button('指示欄に入れる').click();
+        await tick();
+        const start = OUT.indexOf('error B');
+        select(start, OUT.length);
+        quoteButton().click();
+        await tick();
+        button('指示欄に入れる').click();
+        await tick();
+        const first = input.value.indexOf('error A: first');
+        const second = input.value.indexOf('error B: second');
+        expect(first).toBeGreaterThanOrEqual(0);
+        expect(second).toBeGreaterThan(first);
+      });
+
+      it('指示欄の文章の途中にカーソルがあれば、そこへ入れて後ろの文章を残す', async () => {
+        const { select, input, type, quoteButton, button } = await open();
+        type('前半後半');
+        await tick();
+        input.setSelectionRange(2, 2);
+        for (const [from, to] of [
+          [0, 'error A: first (a.ts:1)'.length],
+          [OUT.indexOf('error B'), OUT.length],
+        ]) {
+          select(from ?? 0, to ?? 0);
+          quoteButton().click();
+          await tick();
+          button('指示欄に入れる').click();
+          await tick();
+        }
+        const value = input.value;
+        expect(value.startsWith('前半\n')).toBe(true);
+        expect(value.endsWith('後半')).toBe(true);
+        expect(value.indexOf('error A: first')).toBeLessThan(value.indexOf('error B: second'));
+      });
+
+      it('送信中は指示欄へ入れず、理由を出す', async () => {
+        const { doc, select, input, type, quoteButton, button, posted } = await open();
+        type('続けて');
+        await tick();
+        (doc.querySelector('form.composer') as HTMLFormElement).requestSubmit();
+        await tick();
+        expect(posted.filter((m) => m.action === 'send')).toHaveLength(1);
+        select(0, 7);
+        quoteButton().click();
+        await tick();
+        button('指示欄に入れる').click();
+        await tick();
+        expect(doc.querySelector('.quote-preview')?.textContent).toContain('送信中です');
+        expect(input.value).toBe('続けて');
+      });
+
+      it('取消では指示欄を変えず、選択が無ければ理由を出す', async () => {
+        const { doc, select, input, type, quoteButton, button } = await open();
+        quoteButton().click();
+        await tick();
+        expect(doc.body.textContent).toContain('引用するエラーの範囲を選んでから');
+        expect(doc.querySelector('.quote-preview')).toBeNull();
+        type('書きかけ');
+        await tick();
+        select(0, 7);
+        quoteButton().click();
+        await tick();
+        button('取消').click();
+        await tick();
+        expect(doc.querySelector('.quote-preview')).toBeNull();
+        expect(input.value).toBe('書きかけ');
+      });
+    });
   });
 
   describe('選んだセッションへの操作（Issue #2160）', () => {
