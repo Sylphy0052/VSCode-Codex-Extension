@@ -146,7 +146,7 @@ function ComparisonRow({
 }
 
 /** 同じ作業場所の別のrunと、要件ごとの合否を比べる（Issue #2425）。 */
-function EvidenceCompare({
+export function EvidenceCompare({
   current,
   runs,
   onSelect,
@@ -220,7 +220,7 @@ function EvidenceCompare({
             </ul>
           ) : (
             <p class="empty">
-              {onlyWorse && result.counts['改善'] + result.counts['不変'] > 0
+              {onlyWorse && result.counts.改善 + result.counts.不変 > 0
                 ? '悪化した要件はありません。'
                 : '比べられた要件はありません。'}
             </p>
