@@ -44,6 +44,18 @@ describe('profileLayout', () => {
     expect((await ensureProfileLayout(prof, def)).skipped).toContain('hooks');
   });
 
+  it('同時に呼んでも（symlinkの作成で先を越されても）失敗せず同じ結果になる', async () => {
+    await mkdir(join(def, 'projects', '-w', 'memory'), { recursive: true });
+    const layouts = await Promise.all(
+      Array.from({ length: 5 }, () => ensureProfileLayout(prof, def)),
+    );
+    for (const r of layouts) expect(r.linked.sort()).toEqual(['CLAUDE.md', 'hooks', 'skills']);
+    const shared = await Promise.all(
+      Array.from({ length: 5 }, () => shareProjectMemory(prof, def, '/w')),
+    );
+    expect(shared).toEqual([true, true, true, true, true]);
+  });
+
   it('auto-memoryは既定側にあるときだけ共有する', async () => {
     const cwd = '/work/a_b';
     expect(projectSlug(cwd)).toBe('-work-a-b');

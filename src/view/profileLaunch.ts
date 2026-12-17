@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { settingsAuthOverrides } from '../claude/authEnv';
 import { profileIdFromTranscriptPath } from '../claude/profileLayout';
@@ -14,8 +16,10 @@ export interface ProfileLaunchDeps {
   claudeHome: string;
   ensureLayout(configDir: string, claudeHome: string): Promise<unknown>;
   shareMemory(configDir: string, claudeHome: string, cwd: string): Promise<unknown>;
-  /** 既定の`settings.json`の本文。無ければ`undefined`。 */
+  /** 既定の`settings.json`の本文。無ければ`undefined`。読めないときは例外を投げる。 */
   readDefaultSettings(path: string): Promise<string | undefined>;
+  /** 起動は続けるが、知らせておく失敗（auto-memoryの共有など）。 */
+  warn(message: string): void;
 }
 
 export type ProfileLaunchDecision =
@@ -26,6 +30,30 @@ export type ProfileLaunchDecision =
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+function isNotFound(e: unknown): boolean {
+  return (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
+/** 既定の`settings.json`の本文。無ければ`undefined`。権限などで読めなければ例外を投げる。 */
+export async function readSettingsIfExists(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (e) {
+    if (isNotFound(e)) return undefined;
+    throw e;
+  }
+}
+
+/** `readSettingsIfExists`の同期版（resumeの解決は同期のため）。 */
+export function readSettingsIfExistsSync(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (e) {
+    if (isNotFound(e)) return undefined;
+    throw e;
+  }
 }
 
 /**
@@ -68,7 +96,12 @@ export async function decideProfileLaunch(
         message: `プロファイル「${profile.name}」は「${duplicate}」と同じアカウントです。別のアカウントでログインし直してください。`,
       };
     }
-    await deps.shareMemory(profile.configDir, deps.claudeHome, cwd);
+    // auto-memoryの共有は無くても会話はできるので、失敗（symlinkの権限が無いなど）では止めない
+    try {
+      await deps.shareMemory(profile.configDir, deps.claudeHome, cwd);
+    } catch (e) {
+      deps.warn(`プロファイル「${profile.name}」でauto-memoryを共有できません: ${errorMessage(e)}`);
+    }
     return {
       kind: 'ok',
       launch: { id: profile.id, name: profile.name, configDir: profile.configDir, settingsPath },
@@ -78,30 +111,53 @@ export async function decideProfileLaunch(
   }
 }
 
+export type TranscriptProfile =
+  /** `notice`は、起動は続けるが会話に残しておくこと（`--settings`を渡さなかった理由）。 */
+  | { kind: 'profile'; launch: ClaudeProfileLaunch; notice?: string }
+  /** 履歴はプロファイルのものだが、設定ディレクトリが消えている（プロファイルの削除後）。 */
+  | { kind: 'deleted'; id: string };
+
 /**
- * 履歴が`<claudeHome>/profiles/<id>/projects/`にある会話の、プロファイル。
- * 設定ディレクトリが消えていれば（プロファイルの削除後）`undefined`を返し、CLIに空の
- * ディレクトリを作らせない。
+ * 履歴が`<claudeHome>/profiles/<id>/projects/`にある会話の、プロファイル。プロファイルの履歴で
+ * なければ`undefined`。resumeの解決は同期なので、既定の`settings.json`も同期で読む。
+ * 設定ディレクトリが消えていれば`deleted`を返し、CLIに空のディレクトリを作らせない。
+ * 既定の`settings.json`に資格情報の設定があるか読めないときは、新規の起動と違って止められないため、
+ * `--settings`を渡さずに開く（別アカウントの資格情報を持ち込まない側に倒す）。
  */
 export function profileLaunchFromTranscript(
   claudeHome: string,
   transcriptPath: string | undefined,
   names: ReadonlyMap<string, string>,
   dirExists: (path: string) => boolean,
-): ClaudeProfileLaunch | undefined {
+  readSettings: (path: string) => string | undefined,
+): TranscriptProfile | undefined {
   const id =
     transcriptPath === undefined
       ? undefined
       : profileIdFromTranscriptPath(claudeHome, transcriptPath);
   if (id === undefined) return undefined;
   const configDir = join(claudeHome, 'profiles', id);
-  if (!dirExists(configDir)) return undefined;
-  return {
-    id,
-    name: names.get(id),
-    configDir,
-    settingsPath: join(claudeHome, 'settings.json'),
-  };
+  if (!dirExists(configDir)) return { kind: 'deleted', id };
+  const base = { id, name: names.get(id), configDir };
+  const settingsPath = join(claudeHome, 'settings.json');
+  let overrides: string[];
+  try {
+    overrides = settingsAuthOverrides(readSettings(settingsPath) ?? '');
+  } catch (e) {
+    return {
+      kind: 'profile',
+      launch: base,
+      notice: `${settingsPath}を読めないため、hooks・pluginsの設定を渡さずに開きました: ${errorMessage(e)}`,
+    };
+  }
+  if (overrides.length > 0) {
+    return {
+      kind: 'profile',
+      launch: base,
+      notice: `${settingsPath}に資格情報の設定（${overrides.join('、')}）があるため、hooks・pluginsの設定を渡さずに開きました`,
+    };
+  }
+  return { kind: 'profile', launch: { ...base, settingsPath } };
 }
 
 export interface AuthNoticeInput {

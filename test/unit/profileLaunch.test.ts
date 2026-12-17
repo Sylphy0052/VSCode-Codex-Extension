@@ -1,11 +1,26 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProfileBinding, ProfileResult } from '../../src/claude/profileStore';
 import {
   decideProfileLaunch,
   profileLaunchFromTranscript,
+  readSettingsIfExists,
+  readSettingsIfExistsSync,
   shouldNoteProfileAuthExpired,
   type ProfileLaunchDeps,
 } from '../../src/view/profileLaunch';
+
+describe('readSettingsIfExists', () => {
+  const missing = join(tmpdir(), `no-such-settings-${String(process.pid)}.json`);
+
+  it('無ければundefined、読めなければ（ディレクトリなど）例外にする', async () => {
+    expect(await readSettingsIfExists(missing)).toBeUndefined();
+    expect(readSettingsIfExistsSync(missing)).toBeUndefined();
+    await expect(readSettingsIfExists(tmpdir())).rejects.toThrow();
+    expect(() => readSettingsIfExistsSync(tmpdir())).toThrow();
+  });
+});
 
 function binding(reauthRequired = false): ProfileResult<ProfileBinding> {
   return {
@@ -29,6 +44,7 @@ function deps(overrides: Partial<ProfileLaunchDeps> = {}): ProfileLaunchDeps {
     ensureLayout: vi.fn(() => Promise.resolve()),
     shareMemory: vi.fn(() => Promise.resolve()),
     readDefaultSettings: vi.fn(() => Promise.resolve('{}')),
+    warn: vi.fn(),
     ...overrides,
   };
 }
@@ -115,30 +131,79 @@ describe('decideProfileLaunch', () => {
     });
     expect(await decideProfileLaunch('p1', '/w', broken)).toMatchObject({ kind: 'error' });
   });
+
+  it('既定のsettings.jsonを読めなければ（無いのでなく）止める', async () => {
+    const d = deps({ readDefaultSettings: () => Promise.reject(new Error('EACCES')) });
+    expect(await decideProfileLaunch('p1', '/w', d)).toEqual({
+      kind: 'error',
+      message: 'プロファイルの準備に失敗しました: EACCES',
+    });
+  });
+
+  it('auto-memoryの共有に失敗しても知らせるだけで起動する', async () => {
+    const d = deps({ shareMemory: () => Promise.reject(new Error('EPERM')) });
+    expect(await decideProfileLaunch('p1', '/w', d)).toMatchObject({ kind: 'ok' });
+    expect(d.warn).toHaveBeenCalledWith(expect.stringContaining('EPERM'));
+  });
 });
 
 describe('profileLaunchFromTranscript', () => {
   const names = new Map([['p1', '仕事']]);
 
+  const transcript = '/h/profiles/p1/projects/-w/s.jsonl';
+  const noSettings = (): undefined => undefined;
+
   it('プロファイルの履歴なら、その設定ディレクトリで起動する', () => {
-    expect(
-      profileLaunchFromTranscript('/h', '/h/profiles/p1/projects/-w/s.jsonl', names, () => true),
-    ).toEqual({
-      id: 'p1',
-      name: '仕事',
-      configDir: '/h/profiles/p1',
-      settingsPath: '/h/settings.json',
+    expect(profileLaunchFromTranscript('/h', transcript, names, () => true, noSettings)).toEqual({
+      kind: 'profile',
+      launch: {
+        id: 'p1',
+        name: '仕事',
+        configDir: '/h/profiles/p1',
+        settingsPath: '/h/settings.json',
+      },
     });
   });
 
-  it('既定の履歴・不明な履歴・削除済みのプロファイルでは使わない', () => {
+  it('既定の履歴・不明な履歴では使わない', () => {
     expect(
-      profileLaunchFromTranscript('/h', '/h/projects/-w/s.jsonl', names, () => true),
+      profileLaunchFromTranscript('/h', '/h/projects/-w/s.jsonl', names, () => true, noSettings),
     ).toBeUndefined();
-    expect(profileLaunchFromTranscript('/h', undefined, names, () => true)).toBeUndefined();
     expect(
-      profileLaunchFromTranscript('/h', '/h/profiles/p1/projects/-w/s.jsonl', names, () => false),
+      profileLaunchFromTranscript('/h', undefined, names, () => true, noSettings),
     ).toBeUndefined();
+  });
+
+  it('削除済みのプロファイルの履歴は、削除済みとして返す', () => {
+    expect(profileLaunchFromTranscript('/h', transcript, names, () => false, noSettings)).toEqual({
+      kind: 'deleted',
+      id: 'p1',
+    });
+  });
+
+  it('既定のsettings.jsonに資格情報があるか読めなければ、--settingsを渡さずに開く', () => {
+    const withKey = profileLaunchFromTranscript(
+      '/h',
+      transcript,
+      names,
+      () => true,
+      () => '{"env":{"ANTHROPIC_BASE_URL":"https://example.invalid"}}',
+    );
+    expect(withKey).toMatchObject({ kind: 'profile', launch: { id: 'p1' } });
+    expect(withKey?.kind === 'profile' && withKey.launch.settingsPath).toBeUndefined();
+    expect(withKey?.kind === 'profile' && withKey.notice).toContain('env.ANTHROPIC_BASE_URL');
+
+    const unreadable = profileLaunchFromTranscript(
+      '/h',
+      transcript,
+      names,
+      () => true,
+      () => {
+        throw new Error('EACCES');
+      },
+    );
+    expect(unreadable?.kind === 'profile' && unreadable.launch.settingsPath).toBeUndefined();
+    expect(unreadable?.kind === 'profile' && unreadable.notice).toContain('EACCES');
   });
 });
 

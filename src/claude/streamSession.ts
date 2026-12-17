@@ -180,7 +180,11 @@ export interface ClaudeProfileLaunch {
   /** 表示名。起動時に保存先から引けたときだけ（Issue #2427）。 */
   name?: string | undefined;
   configDir: string;
-  settingsPath: string;
+  /**
+   * `--settings`で渡す既定の`settings.json`。資格情報の設定を含むときは渡さない（resumeの経路。
+   * hooks・pluginsは共有されなくなるが、別アカウントの資格情報は持ち込まない）。
+   */
+  settingsPath?: string | undefined;
 }
 
 export class ClaudeStreamSession {
@@ -623,7 +627,9 @@ export class ClaudeStreamSession {
         this.profile?.configDir ?? this.configDir,
         (m) => this.log.warn(m),
       ),
-      ...(this.profile === undefined ? {} : { profileSettings: this.profile.settingsPath }),
+      ...(this.profile?.settingsPath === undefined
+        ? {}
+        : { profileSettings: this.profile.settingsPath }),
     });
     for (const w of warnings) {
       this.log.warn(w);

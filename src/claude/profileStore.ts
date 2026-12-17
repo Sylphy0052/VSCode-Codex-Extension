@@ -70,10 +70,10 @@ export class ClaudeProfileStore {
   private readonly root: string;
 
   /**
-   * @param defaultGlobalConfig 既定のアカウントの`.claude.json`。渡すと、プロファイルに既定と同じ
-   *   アカウントを登録していないかも確かめる。
+   * 索引の読み→書きを直列にする（同じウィンドウの中で続けて追加・削除しても片方を失わない）。
+   * ウィンドウをまたぐ排他はしない。別々のウィンドウで同時に追加・削除すると片方の変更が
+   * 索引から落ちうるが、書き込みは一時ファイルからのrenameなので索引が壊れることはない。
    */
-  /** 索引の読み→書きを直列にする（同じウィンドウの中で続けて追加・削除しても片方を失わない）。 */
   private queue: Promise<unknown> = Promise.resolve();
 
   /**
@@ -196,8 +196,8 @@ export class ClaudeProfileStore {
   }
 
   /**
-   * 会話をプロファイルへ結び付けてよいかを調べる。`environmentId`・`sessionRef`は呼び出し側の
-   * 会話の識別で、ここでは検査に使わない（実行環境の取り違えは接続側で弾く）。
+   * 会話をプロファイルへ結び付けてよいかを調べる。Issueの成果物にある`environmentId`・
+   * `sessionRef`は、Claudeでは結果を変えないため受け取らない（実行環境の取り違えは接続側で弾く）。
    */
   async bindProfile(profileRef: string): Promise<ProfileResult<ProfileBinding>> {
     const profile = await this.get(profileRef);

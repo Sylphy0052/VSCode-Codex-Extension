@@ -78,6 +78,18 @@ describe('withoutAuthEnv の接頭辞', () => {
     });
     expect(env).toEqual({ CLAUDE_CODE_ENTRYPOINT: 'cli' });
   });
+
+  it('大文字小文字の違う綴りも外す（Windowsの環境変数は区別しない）', () => {
+    expect(withoutAuthEnv({ Anthropic_Api_Key: 'k', Path: 'p' })).toEqual({ Path: 'p' });
+  });
+});
+
+describe('profileLoginCommand のPowerShell引用符', () => {
+  it('PowerShellが単引用符として扱う‘’も重ねる', () => {
+    expect(profileLoginCommand('C:\\h\\a\u2019b', 'claude', 'win32')).toContain(
+      "'C:\\h\\a\u2019\u2019b'",
+    );
+  });
 });
 
 describe('settingsAuthOverrides', () => {
@@ -90,6 +102,25 @@ describe('settingsAuthOverrides', () => {
       'apiKeyHelper',
       'env.ANTHROPIC_API_KEY',
       'env.CLAUDE_CODE_OAUTH_TOKEN',
+    ]);
+  });
+
+  it('接続先・認証ヘッダ・AWSの資格情報コマンドも挙げ、モデルの指定は挙げない', () => {
+    const json = JSON.stringify({
+      awsAuthRefresh: 'aws sso login',
+      awsCredentialExport: '/bin/export',
+      env: {
+        ANTHROPIC_BASE_URL: 'https://example.invalid',
+        anthropic_custom_headers: 'Authorization: x',
+        ANTHROPIC_DEFAULT_SONNET_MODEL: 'm',
+        ANTHROPIC_SMALL_FAST_MODEL: 'm',
+      },
+    });
+    expect(settingsAuthOverrides(json)).toEqual([
+      'awsAuthRefresh',
+      'awsCredentialExport',
+      'env.ANTHROPIC_BASE_URL',
+      'env.anthropic_custom_headers',
     ]);
   });
 

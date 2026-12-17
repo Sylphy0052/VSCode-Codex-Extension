@@ -21,11 +21,16 @@ const AUTH_ENV_PREFIXES = [
 ];
 
 /**
- * `settings.json`の`env`にあると、別アカウントの資格情報を持ち込むもの。`ANTHROPIC_MODEL`のような
- * 資格情報でない値で起動を止めないよう、プロセスの環境変数より狭く取る。
+ * `settings.json`の`env`にあると、別アカウントの資格情報や接続先を持ち込むもの。`ANTHROPIC_`は
+ * 接続先（`ANTHROPIC_BASE_URL`）や認証ヘッダ（`ANTHROPIC_CUSTOM_HEADERS`）も含むため全体を見るが、
+ * `ANTHROPIC_MODEL`のようなモデルの指定では起動を止めないよう、名前に`MODEL`を含むものは除く。
+ * Windowsの環境変数は大文字小文字を区別しないため、比較も区別しない。
  */
 const SETTINGS_CREDENTIAL_PATTERN =
-  /^(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_|CLAUDE_CODE_API_KEY|CLAUDE_CODE_USE_|AWS_BEARER_TOKEN_)/;
+  /^(?:ANTHROPIC_(?!.*MODEL)|CLAUDE_CODE_OAUTH_|CLAUDE_CODE_API_KEY|CLAUDE_CODE_USE_|AWS_BEARER_TOKEN_)/i;
+
+/** `settings.json`の最上位で、資格情報を取り出すコマンドを指定するキー。 */
+const SETTINGS_CREDENTIAL_KEYS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport'] as const;
 
 /** プロファイルの設定ディレクトリでCLIを動かす環境。認証の環境変数は外す。 */
 export function profileEnvironment(configDir: string): NodeJS.ProcessEnv {
@@ -42,7 +47,9 @@ export function profileLoginCommand(
   platform: NodeJS.Platform = process.platform,
 ): string {
   if (platform === 'win32') {
-    const ps = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+    // PowerShellは`'`のほか‘’‚‛も単引用符として扱うので、どれも重ねてエスケープする
+    const ps = (s: string): string =>
+      `'${s.replace(/['\u2018\u2019\u201A\u201B]/g, (c) => c + c)}'`;
     return `$env:CLAUDE_CONFIG_DIR=${ps(configDir)}; & ${ps(executable)} auth login; Remove-Item Env:CLAUDE_CONFIG_DIR`;
   }
   const sh = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -53,7 +60,9 @@ export function profileLoginCommand(
 export function withoutAuthEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
-    if (AUTH_ENV_PREFIXES.some((p) => key.startsWith(p))) {
+    // Windowsの環境変数は大文字小文字を区別しないため、綴りの違いでも外す
+    const upper = key.toUpperCase();
+    if (AUTH_ENV_PREFIXES.some((p) => upper.startsWith(p))) {
       continue;
     }
     out[key] = value;
@@ -77,13 +86,15 @@ export function settingsAuthOverrides(settingsJson: string): string[] {
   if (parsed === null || typeof parsed !== 'object') {
     return [];
   }
-  const settings = parsed as { apiKeyHelper?: unknown; env?: unknown };
+  const settings = parsed as Record<string, unknown>;
   const found: string[] = [];
-  if (typeof settings.apiKeyHelper === 'string' && settings.apiKeyHelper.trim() !== '') {
-    found.push('apiKeyHelper');
+  for (const key of SETTINGS_CREDENTIAL_KEYS) {
+    const value = settings[key];
+    if (typeof value === 'string' && value.trim() !== '') found.push(key);
   }
-  if (settings.env !== null && typeof settings.env === 'object') {
-    for (const key of Object.keys(settings.env)) {
+  const envSection = settings['env'];
+  if (envSection !== null && typeof envSection === 'object') {
+    for (const key of Object.keys(envSection)) {
       if (SETTINGS_CREDENTIAL_PATTERN.test(key)) found.push(`env.${key}`);
     }
   }

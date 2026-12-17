@@ -46,7 +46,6 @@ import {
 import { isAskUserQuestionSelections } from '../claude/askUserQuestion';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { debugLogCandidates } from '../claude/cliLocator';
 import { ensureProfileLayout, shareProjectMemory } from '../claude/profileLayout';
 import { profileLoginCommand } from '../claude/authEnv';
@@ -54,7 +53,10 @@ import { typeLoginCommand } from './loginTerminal';
 import {
   decideProfileLaunch,
   profileLaunchFromTranscript,
+  readSettingsIfExists,
+  readSettingsIfExistsSync,
   shouldNoteProfileAuthExpired,
+  type TranscriptProfile,
 } from './profileLaunch';
 import type { ClaudeProfileStore } from '../claude/profileStore';
 import {
@@ -4162,12 +4164,13 @@ export class ClaudeChatViewManager
   }
 
   /** 履歴が`<claudeHome>/profiles/<id>/projects/`にある会話の、プロファイル。 */
-  private profileOwning(sessionId: string): ClaudeProfileLaunch | undefined {
+  private profileOwning(sessionId: string): TranscriptProfile | undefined {
     return profileLaunchFromTranscript(
       this.claudeHome,
       this.store.knownTranscriptPath(sessionId),
       this.profileNames,
       existsSync,
+      readSettingsIfExistsSync,
     );
   }
 
@@ -4215,7 +4218,8 @@ export class ClaudeChatViewManager
       claudeHome: this.claudeHome,
       ensureLayout: ensureProfileLayout,
       shareMemory: shareProjectMemory,
-      readDefaultSettings: (path) => readFile(path, 'utf8').catch(() => undefined),
+      readDefaultSettings: readSettingsIfExists,
+      warn: (message) => this.log.warn(message),
     });
     if (decision.kind === 'error') {
       void vscode.window.showErrorMessage(decision.message);
@@ -4931,14 +4935,31 @@ export class ClaudeChatViewManager
     const notedResume = new Set<string>();
     session.setProfileResolver((sessionId) => {
       const owner = this.profileOwning(sessionId);
-      if (owner !== undefined && !notedResume.has(sessionId)) {
-        notedResume.add(sessionId);
+      if (owner === undefined) return undefined;
+      const first = !notedResume.has(sessionId);
+      notedResume.add(sessionId);
+      if (owner.kind === 'deleted') {
+        // 既定のアカウントには履歴が無いため、CLIは会話を見つけられずに終わる。理由を残しておく
+        if (first) {
+          session.noteLocalEvent(
+            `profile-resume-${sessionId}`,
+            `この会話のプロファイル（${owner.id}）は削除されているため、履歴から開けません`,
+          );
+        }
+        return undefined;
+      }
+      const { launch, notice } = owner;
+      if (first) {
         session.noteLocalEvent(
           `profile-resume-${sessionId}`,
-          `プロファイル「${owner.name ?? owner.id}」の履歴から開きました`,
+          `プロファイル「${launch.name ?? launch.id}」の履歴から開きました`,
         );
+        if (notice !== undefined) {
+          session.noteLocalEvent(`profile-resume-settings-${sessionId}`, notice);
+          this.log.warn(notice);
+        }
       }
-      return owner;
+      return launch;
     });
 
     const loop = new LoopController(

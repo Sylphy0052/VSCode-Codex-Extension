@@ -25,6 +25,19 @@ function errorMessage(e: unknown): string {
 
 const ADD_LABEL = '$(add) 新しいプロファイルを追加';
 
+/**
+ * そのプロファイルの会話が開いていれば、削除を断って理由を出す。開いている会話は次の送信で
+ * 資格情報を失って落ちるため、閉じてから削除してもらう。
+ */
+function refuseWhileOpen(deps: ProfileCommandDeps, profile: ClaudeProfile): boolean {
+  const open = deps.countOpenSessions(profile.id);
+  if (open === 0) return false;
+  void vscode.window.showErrorMessage(
+    `プロファイル「${profile.name}」の会話が${String(open)}件開いています。閉じてから削除してください。`,
+  );
+  return true;
+}
+
 function describeAccount(snapshot: AccountSnapshot): string {
   if (!snapshot.ok) return 'ログイン状態を取得できません';
   if (!snapshot.account.loggedIn) return '要ログイン';
@@ -87,24 +100,21 @@ async function operateProfile(deps: ProfileCommandDeps, profile: ClaudeProfile):
     }
     return;
   }
-  // 開いている会話は次の送信で資格情報を失って落ちるため、閉じてから削除してもらう
-  const open = deps.countOpenSessions(profile.id);
-  if (open > 0) {
-    void vscode.window.showErrorMessage(
-      `プロファイル「${profile.name}」の会話が${String(open)}件開いています。閉じてから削除してください。`,
-    );
-    return;
-  }
+  if (refuseWhileOpen(deps, profile)) return;
   const remove = '削除する';
   const answer = await vscode.window.showWarningMessage(
     `プロファイル「${profile.name}」を削除しますか？`,
     {
       modal: true,
-      detail: 'このプロファイルの設定ディレクトリの内容は元に戻せません。',
+      // 数えられるのはこのウィンドウの会話だけなので、他のウィンドウは利用者に確かめてもらう
+      detail:
+        'このプロファイルの設定ディレクトリの内容は元に戻せません。他のVS Codeウィンドウでこのプロファイルの会話を開いていないか確かめてください。',
     },
     remove,
   );
   if (answer !== remove) return;
+  // 確認の間に会話が開かれていれば止める
+  if (refuseWhileOpen(deps, profile)) return;
   const removed = await deps.store.remove(profile.id);
   if (!removed.ok) {
     void vscode.window.showErrorMessage(`プロファイルを削除できません: ${removed.reason}`);

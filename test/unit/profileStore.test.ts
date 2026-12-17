@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -75,6 +75,27 @@ describe('ClaudeProfileStore', () => {
     await expect(stat(join(home, 'profiles', 'p1'))).rejects.toThrow();
     expect((await store.remove('p1')).ok).toBe(false);
   });
+
+  // 権限で消せなくするため、権限を無視するrootとchmodの効かないWindowsでは回さない
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    '設定ディレクトリを消せなければ索引に残し、やり直せる',
+    async () => {
+      await store.add('a', 'p1');
+      const locked = join(home, 'profiles', 'p1', 'locked');
+      await mkdir(locked);
+      await writeFile(join(locked, 'f'), 'x');
+      await chmod(locked, 0o500);
+      try {
+        const removed = await store.remove('p1');
+        expect(removed.ok).toBe(false);
+        expect((await store.list()).map((p) => p.id)).toEqual(['p1']);
+      } finally {
+        await chmod(locked, 0o700);
+      }
+      expect((await store.remove('p1')).ok).toBe(true);
+      expect(await store.list()).toEqual([]);
+    },
+  );
 
   it('壊れた索引は空として扱わず、理由付きで失敗する', async () => {
     await mkdir(join(home, 'profiles'), { recursive: true });
