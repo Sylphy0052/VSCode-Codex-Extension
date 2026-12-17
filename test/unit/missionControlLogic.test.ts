@@ -472,6 +472,12 @@ describe('中央の列の行定義（Issue #2554）', () => {
     expect(match?.[1]).toBe('fit-content(30%) fit-content(30%) fit-content(30%) minmax(96px, 1fr)');
   });
 
+  it('強制カラー表示では、フォーカスのペインをシステム色のoutlineで示す（Issue #2561）', () => {
+    expect(MISSION_CONTROL_STYLES).toMatch(
+      /@media \(forced-colors: active\) \{[^@]*\.pane\.pane-focused \{[^}]*outline: 2px solid Highlight/u,
+    );
+  });
+
   it('ツールバーは上限を超えたら内部でスクロールする', () => {
     expect(MISSION_CONTROL_STYLES).toMatch(/\.toolbar \{[^}]*min-height: 0; overflow: auto;/u);
   });

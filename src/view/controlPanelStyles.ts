@@ -682,15 +682,18 @@ ${sharedStyles()}
     content: '▲';
   }
   .mcpBadge-disabled::before,
-  .hookBadge-managed::before,
   .hookBadge-disabled::before,
   .skillBadge-disabled::before,
-  .skillBadge-system::before,
-  .skillBadge-admin::before,
   .skillBadge-unknown::before,
   .pluginBadge-disabled::before,
   .appBadge-disabled::before {
     content: '○';
+  }
+  /* 管理側が決めたもの（managed・system・admin）は、無効・不明の「○」と分ける（Issue #2561） */
+  .hookBadge-managed::before,
+  .skillBadge-system::before,
+  .skillBadge-admin::before {
+    content: '◆';
   }
   .mcpBadge::before,
   .hookBadge::before,
