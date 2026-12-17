@@ -10,6 +10,8 @@ import type { Logger } from '../log';
 import { isSessionProvider } from '../orchestrator/sessionBridge';
 import { stripControlChars } from '../orchestrator/sanitize';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import type { CapabilitiesView } from '../provider/capabilities';
+import { readCapabilitiesView } from '../provider/capabilitiesSanitize';
 import { isApprovalLevel, type ApprovalLevel } from '../provider/approvalLevel';
 import { parseAttachmentInputs, type AttachmentInput } from '../provider/attachments';
 import {
@@ -930,6 +932,7 @@ export type SessionHubRequestKind =
   | 'sendWithAttachments'
   | 'fileCandidates'
   | 'commandCandidates'
+  | 'capabilities'
   | 'queuedMessages'
   | 'cancelQueued'
   /** Mission Controlから実行中セッションの設定を見る・変える（Issue #2159）。 */
@@ -1280,6 +1283,8 @@ export interface SessionHubReplyPayload {
   files?: string[] | undefined;
   /** `kind === 'commandCandidates'`の応答（Issue #2158）。 */
   commands?: SessionSlashCommand[] | undefined;
+  /** `kind === 'capabilities'`の応答（Issue #2404）。 */
+  capabilities?: CapabilitiesView | undefined;
   /** `kind === 'queuedMessages'`の応答（Issue #2158）。 */
   queued?: SessionQueuedMessage[] | undefined;
   /** `kind === 'sessionSettings'` / `'changeSetting'`の応答（Issue #2159）。 */
@@ -1501,11 +1506,24 @@ function parseReply(raw: string): SessionHubReply | undefined {
   if (typeof v.requestId !== 'string' || typeof v.ok !== 'boolean') {
     return undefined;
   }
+  const payload = parsePayload(v.payload);
+  // Issue #2404: 使えるスキル・ツールの応答が読めなかったら、空の成功にせず失敗の理由を返す
+  const rawPayload = v.payload;
+  const brokenCapabilities =
+    v.ok &&
+    payload === undefined &&
+    typeof rawPayload === 'object' &&
+    rawPayload !== null &&
+    (rawPayload as Record<string, unknown>).capabilities !== undefined;
   return {
     requestId: v.requestId,
-    ok: v.ok,
-    error: typeof v.error === 'string' ? v.error : undefined,
-    payload: parsePayload(v.payload),
+    ok: v.ok && !brokenCapabilities,
+    error: brokenCapabilities
+      ? '応答の形式が不正です'
+      : typeof v.error === 'string'
+        ? v.error
+        : undefined,
+    payload,
   };
 }
 
@@ -1647,6 +1665,11 @@ function parsePayload(value: unknown): SessionHubReplyPayload | undefined {
   }
   if (Array.isArray(v.commands)) {
     return { commands: parseSlashCommands(v.commands) };
+  }
+  // Issue #2404: 会話で使えるスキル・ツール
+  if (v.capabilities !== undefined) {
+    const capabilities = readCapabilitiesView(v.capabilities);
+    return capabilities === undefined ? undefined : { capabilities };
   }
   if (Array.isArray(v.queued)) {
     return { queued: parseQueuedMessages(v.queued) };

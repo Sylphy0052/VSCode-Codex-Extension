@@ -188,6 +188,7 @@ import {
   type PseudoCommandCall,
 } from '../provider/pseudoCommands';
 import type { SlashCommand } from '../provider/slashCommands';
+import type { CapabilitiesView } from '../provider/capabilities';
 import { AttachmentBox, type Attachment } from '../provider/attachments';
 import { MESSAGING_MCP_SERVER_NAME } from '../orchestrator/messaging';
 import type { ImageGenerationMcpHost } from '../webGpt/imageGenerationMcp';
@@ -1153,6 +1154,11 @@ export class ClaudeChatViewManager
     const commands = await this.listSlashCommands(entry);
     // 一覧を作る間にタブが閉じられうる（分岐先の起動に失敗したときなど、Issue #2210）
     void entry.panel?.webview.postMessage({ type: 'commands', commands });
+  }
+
+  /** 会話で使えるスキル・MCPサーバー・ツール・プラグイン（Issue #2404）。CLIが止まっていれば起動しない。 */
+  protected override capabilitiesOf(entry: ClaudePanel): Promise<CapabilitiesView> {
+    return entry.session.readCapabilities();
   }
 
   /** `/`の候補。タブの入力欄とMission Controlの補完（Issue #2158）が同じ一覧を使う。 */

@@ -427,6 +427,7 @@ const SESSION_OP_KINDS: ReadonlySet<SessionControlAction['kind']> = new Set([
 const ASYNC_CONTROL_KINDS: ReadonlySet<SessionControlAction['kind']> = new Set([
   'fileCandidates',
   'commandCandidates',
+  'capabilities',
   'changeSetting',
   'rename',
   'fork',

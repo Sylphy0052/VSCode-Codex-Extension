@@ -16,6 +16,7 @@ import type {
   ConversationFeature,
   ConversationState,
 } from '../../provider/conversation';
+import type { CapabilitiesView } from '../../provider/capabilities';
 import type { ToolTiming } from '../../chat/toolIntervals';
 import type { CheckpointView } from '../../chat/checkpointView';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
@@ -1255,6 +1256,8 @@ export type McHostMessage =
       files?: string[] | undefined;
       /** `commandCandidates`の応答（Issue #2158）。 */
       commands?: McSlashCommand[] | undefined;
+      /** `capabilities`の応答（Issue #2404）。 */
+      capabilities?: CapabilitiesView | undefined;
       /** `queuedMessages`の応答（Issue #2158）。 */
       queued?: McQueuedMessage[] | undefined;
       /** `sessionSettings`・`changeSetting`の応答（Issue #2159）。 */
@@ -1405,6 +1408,8 @@ export type McControlAction =
   | { action: 'sendWithAttachments'; text: string; attachments: McAttachment[] }
   | { action: 'fileCandidates'; query: string }
   | { action: 'commandCandidates' }
+  // Issue #2404: 会話で使えるスキル・MCPサーバー・ツール・プラグイン
+  | { action: 'capabilities' }
   | { action: 'queuedMessages' }
   | { action: 'cancelQueued'; index: number; queuedId: string }
   // Issue #2159: 実行中セッションの設定

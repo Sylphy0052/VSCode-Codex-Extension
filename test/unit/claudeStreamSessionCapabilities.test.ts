@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ClaudeStreamSession } from '../../src/claude/streamSession';
+import type { Logger } from '../../src/log';
+
+const fakeLogger: Logger = {
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+  show: () => undefined,
+};
+
+interface FakeProc {
+  killed: boolean;
+  stdin: { write: (line: string) => void; destroyed: boolean; writable: boolean };
+}
+
+function fakeProc(written: string[]): FakeProc {
+  return {
+    killed: false,
+    stdin: { write: (line) => written.push(line), destroyed: false, writable: true },
+  };
+}
+
+/** `claudeStreamSessionReloadSkills.test.ts`と同じく、書き込みを記録するだけのプロセスを差し込む。 */
+function createSession(): { session: ClaudeStreamSession; written: string[] } {
+  const written: string[] = [];
+  const session = new ClaudeStreamSession(
+    () => 'claude',
+    fakeLogger,
+    () => undefined,
+  );
+  (session as unknown as { proc: FakeProc }).proc = fakeProc(written);
+  return { session, written };
+}
+
+interface Internals {
+  skillsWaiting: Map<string, unknown>;
+  outgoing: Map<string, unknown>;
+  mcpConfigureWaiting: Map<string, unknown>;
+}
+
+function internals(session: ClaudeStreamSession): Internals {
+  return session as unknown as Internals;
+}
+
+describe('ClaudeStreamSession.readCapabilities（Issue #2404）', () => {
+  it('プロセスが無ければ起動せず、確認できない旨を返す', async () => {
+    const session = new ClaudeStreamSession(
+      () => 'claude',
+      fakeLogger,
+      () => undefined,
+    );
+    const view = await session.readCapabilities();
+    expect(view.launch.ok).toBe(false);
+    expect(view.runtime.ok).toBe(false);
+  });
+
+  it('応答が無く時間切れになっても、待機とoutgoingが残らない', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session } = createSession();
+      const pending = session.readCapabilities();
+      expect(internals(session).skillsWaiting.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const view = await pending;
+
+      expect(internals(session).skillsWaiting.size).toBe(0);
+      expect(internals(session).mcpConfigureWaiting.size).toBe(0);
+      expect(internals(session).outgoing.size).toBe(0);
+      expect(view.launch.ok).toBe(false);
+      if (!view.launch.ok) {
+        expect(view.launch.reason).toContain('MCPサーバーの照会が時間切れになりました');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reloadSkills(timeoutMs)は時間切れでundefinedを返し、待機を消す', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session } = createSession();
+      const pending = session.reloadSkills(1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(pending).resolves.toBeUndefined();
+      expect(internals(session).skillsWaiting.size).toBe(0);
+      expect(internals(session).outgoing.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('照会の間にプロセスが入れ替わったら結果を捨てる', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session } = createSession();
+      const pending = session.readCapabilities();
+      (session as unknown as { proc: FakeProc }).proc = fakeProc([]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const view = await pending;
+      expect(view.runtime.ok).toBe(false);
+      if (!view.runtime.ok) {
+        expect(view.runtime.reason).toContain('起動し直しました');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

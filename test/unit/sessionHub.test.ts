@@ -1137,6 +1137,82 @@ describe('SessionHubRequestPort', () => {
     expect(sq?.error).toHaveLength(2000);
   });
 
+  it('使えるスキル・ツールの応答を読み、壊れた項目は落とす（Issue #2404）', async () => {
+    respondWith(target, (requestId) =>
+      JSON.stringify({
+        requestId,
+        ok: true,
+        payload: {
+          capabilities: {
+            launch: {
+              ok: true,
+              phase: 'launch',
+              warnings: ['w', 1],
+              items: [
+                { name: 'a', origin: 'user', kind: 'skill', state: 'pending', reason: 'r' },
+                { name: 'bad', origin: 'user', kind: 'weird', state: 'pending' },
+                { name: 'c', origin: 'x', kind: 'tool', state: 'nope' },
+              ],
+            },
+            runtime: { ok: false, phase: 'runtime', reason: '止まっている' },
+            capturedAt: 5,
+          },
+        },
+      }),
+    );
+    const reply = await makePort().request(target, {
+      kind: 'capabilities',
+      provider: 'codex',
+      threadId: 't',
+    });
+    expect(reply.payload?.capabilities).toEqual({
+      launch: {
+        ok: true,
+        phase: 'launch',
+        warnings: ['w', '形式が不正な項目を2件省きました'],
+        items: [{ name: 'a', origin: 'user', kind: 'skill', state: 'pending', reason: 'r' }],
+      },
+      runtime: { ok: false, phase: 'runtime', reason: '止まっている' },
+      capturedAt: 5,
+    });
+  });
+
+  const goodList = { ok: true, phase: 'launch', items: [], warnings: [] };
+  const runtimeList = { ...goodList, phase: 'runtime' };
+  it.each([
+    ['capturedAtが0', { launch: goodList, runtime: runtimeList, capturedAt: 0 }],
+    ['capturedAtがNaN相当（null）', { launch: goodList, runtime: runtimeList, capturedAt: null }],
+    ['launchが無い', { runtime: runtimeList, capturedAt: 5 }],
+  ])(
+    'capabilitiesが読めない応答（%s）は、ok:falseと理由を返す（Issue #2404）',
+    async (_n, capabilities) => {
+      respondWith(target, (requestId) =>
+        JSON.stringify({ requestId, ok: true, payload: { capabilities } }),
+      );
+      const reply = await makePort().request(target, {
+        kind: 'capabilities',
+        provider: 'codex',
+        threadId: 't',
+      });
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toBe('応答の形式が不正です');
+    },
+  );
+
+  it('capabilitiesの無い通常の応答はok:trueのまま返す', async () => {
+    respondWith(target, (requestId) =>
+      JSON.stringify({ requestId, ok: true, payload: { rewindFiles: [] } }),
+    );
+    const reply = await makePort().request(target, {
+      kind: 'rewindPreview',
+      provider: 'claude',
+      threadId: 't',
+      messageId: 'u-1',
+    });
+    expect(reply.ok).toBe(true);
+    expect(reply.error).toBeUndefined();
+  });
+
   it('巻き戻しで戻るファイルを応答から読む（Issue #2160）', async () => {
     respondWith(target, (requestId) =>
       JSON.stringify({ requestId, ok: true, payload: { rewindFiles: [] } }),

@@ -3265,4 +3265,128 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
 
     expect(typeof scheduledAtOf(panel)).toBe('number');
   });
+
+  describe('capabilitiesOf（Issue #2404）', () => {
+    interface CapabilitiesEntry {
+      cwd: string;
+      session: { threadId: string | undefined };
+    }
+    type CapabilitiesResult = {
+      launch: { ok: boolean; items?: Array<Record<string, unknown>>; warnings?: string[] };
+      runtime: { ok: boolean; items?: Array<Record<string, unknown>>; warnings?: string[] };
+    };
+
+    async function readCapabilities(
+      threadId: string | undefined,
+      reply: (connection: FakeAppServerConnection) => void,
+    ): Promise<CapabilitiesResult> {
+      const { manager, connection } = createManager();
+      const entry: CapabilitiesEntry = { cwd: '/workspace/root', session: { threadId } };
+      const pending = (
+        manager as unknown as {
+          capabilitiesOf: (e: CapabilitiesEntry) => Promise<CapabilitiesResult>;
+        }
+      ).capabilitiesOf(entry);
+      await vi.waitFor(() => expect(connection.requests).toHaveLength(3));
+      reply(connection);
+      return pending;
+    }
+
+    const skillsResult = {
+      data: [
+        {
+          skills: [
+            { name: 'review', description: '', path: '/home/u/.codex/skills/review/SKILL.md' },
+          ],
+        },
+      ],
+    };
+
+    it('一部の照会が失敗しても警告を添えて残りを表示する', async () => {
+      const result = await readCapabilities('thread-1', (c) => {
+        c.resolveFirst('config/read', {});
+        c.rejectFirst('mcpServerStatus/list', 'サーバー一覧が取れません');
+        c.resolveFirst('skills/list', skillsResult);
+      });
+      expect(result.launch.ok).toBe(true);
+      expect(result.runtime.warnings).toContain('MCPサーバー: サーバー一覧が取れません');
+      expect(result.launch.items?.some((i) => i['name'] === 'review')).toBe(true);
+    });
+
+    it('MCPもskillも失敗したらok:falseを返す', async () => {
+      const result = await readCapabilities('thread-1', (c) => {
+        c.resolveFirst('config/read', {});
+        c.rejectFirst('mcpServerStatus/list', 'MCP失敗');
+        c.rejectFirst('skills/list', 'skill失敗');
+      });
+      expect(result.launch.ok).toBe(false);
+      expect(result.runtime.ok).toBe(false);
+    });
+
+    it('threadIdが未確定なら、会話に結び付かない状態である警告を足す', async () => {
+      const result = await readCapabilities(undefined, (c) => {
+        c.resolveFirst('config/read', {});
+        c.resolveFirst('mcpServerStatus/list', { data: [] });
+        c.resolveFirst('skills/list', skillsResult);
+      });
+      expect(result.runtime.warnings).toContain(
+        'MCPサーバー: 会話がまだ始まっていないため、会話に結び付かない状態を表示しています',
+      );
+    });
+
+    it('実行時のskillは候補と同じ一覧から作らず、確認中にして警告する', async () => {
+      const result = await readCapabilities('thread-1', (c) => {
+        c.resolveFirst('config/read', {});
+        c.resolveFirst('mcpServerStatus/list', { data: [] });
+        c.resolveFirst('skills/list', skillsResult);
+      });
+      const runtimeSkill = result.runtime.items?.find((i) => i['kind'] === 'skill');
+      expect(runtimeSkill?.['state']).toBe('pending');
+      expect(result.runtime.warnings).toContain(
+        'スキル: Codexは会話ごとのスキル登録を返さないため、実行時の欄では確認中と表示します',
+      );
+    });
+  });
+
+  describe('Mission Controlのcapabilities応答の無害化（Issue #2404）', () => {
+    const open = async () => {
+      const env = createManager();
+      const a = env.manager.openNew('/workspace/a');
+      await tick();
+      env.connection.resolveFirst('thread/start', threadStartResult('thread-a'));
+      await a;
+      return env;
+    };
+    const spyCapabilitiesOf = (manager: ChatViewManager) =>
+      vi.spyOn(manager as unknown as { capabilitiesOf: () => Promise<unknown> }, 'capabilitiesOf');
+
+    it('capabilitiesOfが例外を投げたら、メッセージ中のトークンを伏せて返す', async () => {
+      const { manager } = await open();
+      const token = `ghp_${'a'.repeat(36)}`;
+      spyCapabilitiesOf(manager).mockRejectedValue(new Error(`失敗 ${token}`));
+      const result = await manager.controlSessionAsync('thread-a', { kind: 'capabilities' });
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(token);
+    });
+
+    it('成功時も無害化を通し、改行入りの名前を1行にする', async () => {
+      const { manager } = await open();
+      const list = {
+        ok: true,
+        phase: 'launch',
+        warnings: [],
+        items: [{ name: 'a\nb', origin: 'o', kind: 'tool', state: 'available' }],
+      };
+      spyCapabilitiesOf(manager).mockResolvedValue({
+        launch: list,
+        runtime: { ...list, phase: 'runtime' },
+        capturedAt: 1,
+      });
+      const result = await manager.controlSessionAsync('thread-a', { kind: 'capabilities' });
+      expect(result.ok).toBe(true);
+      const names = JSON.stringify(result);
+      expect(names).not.toContain('\\n');
+      expect(names).toContain('"name":"a b"');
+    });
+  });
 });

@@ -73,6 +73,11 @@ import {
 } from './pendingItem';
 import type { Attachment, AttachmentBox, AttachmentInput } from '../provider/attachments';
 import type { SlashCommand } from '../provider/slashCommands';
+import type { CapabilitiesView } from '../provider/capabilities';
+import {
+  sanitizeCapabilitiesView,
+  sanitizeCapabilityReason,
+} from '../provider/capabilitiesSanitize';
 import type {
   SessionApprovalDetail,
   SessionHandoffDetail,
@@ -462,6 +467,8 @@ export type SessionControlAction =
   | { kind: 'fileCandidates'; query: string }
   /** `/`の補完に使う、その会話で使えるスラッシュコマンド（Issue #2158）。 */
   | { kind: 'commandCandidates' }
+  /** 会話で使えるスキル・MCPサーバー・ツール・プラグインの一覧（Issue #2404）。 */
+  | { kind: 'capabilities' }
   /** 送信キュー（応答中に送って待たせている指示）を取り寄せる（Issue #2158）。 */
   | { kind: 'queuedMessages' }
   /**
@@ -527,6 +534,8 @@ export interface SessionControlResult {
   files?: string[] | undefined;
   /** `kind === 'commandCandidates'`のときだけ入る（Issue #2158）。 */
   commands?: SlashCommand[] | undefined;
+  /** `kind === 'capabilities'`のときだけ入る（Issue #2404）。 */
+  capabilities?: CapabilitiesView | undefined;
   /** `kind === 'queuedMessages'`のときだけ入る（Issue #2158）。 */
   queued?: SessionQueuedMessage[] | undefined;
   /** `kind === 'sessionSettings'` / `'changeSetting'`のときだけ入る（Issue #2159）。 */
@@ -2422,6 +2431,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
       case 'fileCandidates':
       case 'commandCandidates':
+      case 'capabilities':
         // 候補の取り寄せは非同期（ファイルの走査・CLIへの問い合わせ）。`controlSessionAsync`が扱う
         return { ok: false, error: 'この操作は候補の取り寄せ口から呼んでください' };
       case 'sessionSettings':
@@ -2459,6 +2469,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (
       action.kind !== 'fileCandidates' &&
       action.kind !== 'commandCandidates' &&
+      action.kind !== 'capabilities' &&
       action.kind !== 'changeSetting' &&
       !ASYNC_SESSION_OPS.has(action.kind)
     ) {
@@ -2481,6 +2492,19 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         return {
           ok: false,
           error: `操作に失敗しました: ${e instanceof Error ? e.message : String(e)}`,
+        };
+      }
+    }
+    if (action.kind === 'capabilities') {
+      try {
+        return {
+          ok: true,
+          capabilities: sanitizeCapabilitiesView(await this.capabilitiesOf(entry)),
+        };
+      } catch (e: unknown) {
+        return {
+          ok: false,
+          error: `使えるスキル・ツールを取り寄せられませんでした: ${sanitizeCapabilityReason(e instanceof Error ? e.message : String(e))}`,
         };
       }
     }
@@ -2666,6 +2690,9 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** `/`の候補（チャットタブの入力欄と同じ一覧。Issue #2158）。 */
   protected abstract listSlashCommands(entry: TPanel): Promise<SlashCommand[]>;
+
+  /** 会話で使えるスキル・MCPサーバー・ツール・プラグインを集める（Issue #2404）。 */
+  protected abstract capabilitiesOf(entry: TPanel): Promise<CapabilitiesView>;
 
   /**
    * Mission Controlから画像を添えて送る（Issue #2158）。

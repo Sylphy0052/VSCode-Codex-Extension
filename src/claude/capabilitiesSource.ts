@@ -1,0 +1,113 @@
+/**
+ * Claude Codeの会話で使えるスキル・ツール・MCPサーバー・プラグインの材料を、CLIの応答から読む
+ * （Issue #2404）。vscodeにもプロセスにも依存しない純関数だけを置く。
+ *
+ * 材料は`system`/`init`イベントと`mcp_status`の応答だけで、ツールは実行しない。
+ */
+
+import type { CapabilityCandidate, ObservedMcpServer } from '../provider/capabilities';
+import { MCP_SERVER_ORIGIN } from '../provider/capabilities';
+import {
+  asRecord,
+  asString,
+  AUTH_REQUIRED_REASON,
+  CONNECT_FAILED_REASON,
+  readNamedList,
+  readStringList,
+} from '../provider/capabilityFields';
+
+/** `system`/`init`イベントが知らせる、実行時に登録済みの名前。 */
+export interface InitCapabilities {
+  /** MCP由来でない組み込みツールの名前（`mcp__`で始まるものは`mcp_status`側から取る）。 */
+  builtinTools: string[];
+  skills: string[];
+  plugins: string[];
+}
+
+export interface McpStatusCapabilities {
+  candidates: CapabilityCandidate[];
+  observed: ObservedMcpServer[];
+  /**
+   * claude.aiのコネクタをまだ読み込んでいる（応答の`connectorsPending: true`）。
+   * 実測（CLI 2.1.351）: 起動直後は`mcpServers: []`とこの印だけが返り、15秒後には9件そろった。
+   * このときの空の一覧は「MCPが無い」ではない。
+   */
+  connectorsPending: boolean;
+}
+
+/** `system`/`init`イベントから`tools`・`skills`・`plugins`を読む。initでなければ`undefined`。 */
+export function readInitCapabilities(event: Record<string, unknown>): InitCapabilities | undefined {
+  if (event['type'] !== 'system' || event['subtype'] !== 'init') {
+    return undefined;
+  }
+  return {
+    builtinTools: readStringList(event['tools']).filter((t) => !t.startsWith('mcp__')),
+    skills: readStringList(event['skills']),
+    plugins: readNamedList(event['plugins'], 'name'),
+  };
+}
+
+function observeServer(
+  name: string,
+  status: string,
+  error: string,
+  tools: string[] | undefined,
+): ObservedMcpServer {
+  switch (status) {
+    case 'connected':
+      return { name, state: 'available', tools };
+    case 'disabled':
+      return { name, state: 'disabled', tools: undefined };
+    case 'needs-auth':
+      return {
+        name,
+        state: 'failed',
+        reason: error !== '' ? error : AUTH_REQUIRED_REASON,
+        tools: undefined,
+      };
+    case 'failed':
+      return {
+        name,
+        state: 'failed',
+        reason: error !== '' ? error : CONNECT_FAILED_REASON,
+        tools: undefined,
+      };
+    default:
+      // 'pending'と未知の状態は確認中として扱う
+      return { name, state: 'pending', tools: undefined };
+  }
+}
+
+/** `mcp_status`の応答から、MCPサーバーの候補と観測を作る。一覧が無ければ`undefined`。 */
+export function readMcpStatusCapabilities(payload: unknown): McpStatusCapabilities | undefined {
+  const raw = asRecord(payload)?.['mcpServers'];
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const candidates: CapabilityCandidate[] = [];
+  const observed: ObservedMcpServer[] = [];
+  for (const entry of raw) {
+    const server = asRecord(entry);
+    const name = asString(server?.['name']);
+    if (server === undefined || name === '') {
+      continue;
+    }
+    const status = asString(server['status']);
+    const scope = asString(server['scope']);
+    candidates.push({
+      kind: 'mcpServer',
+      origin: scope !== '' ? scope : MCP_SERVER_ORIGIN,
+      name,
+      enabled: status !== 'disabled',
+    });
+    const toolList = Array.isArray(server['tools'])
+      ? server['tools'].map((t) => asString(asRecord(t)?.['name'])).filter((n) => n !== '')
+      : [];
+    observed.push(observeServer(name, status, asString(server['error']), toolList));
+  }
+  return {
+    candidates,
+    observed,
+    connectorsPending: asRecord(payload)?.['connectorsPending'] === true,
+  };
+}

@@ -1,4 +1,5 @@
 import { ArtifactStates } from './artifactStates';
+import type { CapabilitiesView } from '../../provider/capabilities';
 import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
@@ -83,6 +84,8 @@ export interface ControlResult {
   sideQuestion?: McSideQuestion | undefined;
   files?: string[] | undefined;
   commands?: McSlashCommand[] | undefined;
+  /** `capabilities`の応答（Issue #2404）。 */
+  capabilities?: CapabilitiesView | undefined;
   queued?: McQueuedMessage[] | undefined;
   settings?: McSessionSettings | undefined;
   /** `rewindPreview`の応答（Issue #2160）。 */
@@ -399,6 +402,7 @@ const LONG_ACTIONS: ReadonlySet<McControlAction['action']> = new Set([
   'sendWithAttachments',
   'fileCandidates',
   'commandCandidates',
+  'capabilities',
   // 全承認の同意ダイアログを人が閉じるまで返らない（Issue #2159）
   'changeSetting',
   // 名前の保存・分岐・タブの作り直し・CLIへの巻き戻しの問い合わせ（Issue #2160）
@@ -563,6 +567,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           sideQuestion: message.sideQuestion,
           files: message.files,
           commands: message.commands,
+          capabilities: message.capabilities,
           queued: message.queued,
           settings: message.settings,
           rewindFiles: message.rewindFiles,

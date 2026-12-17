@@ -70,6 +70,19 @@ import {
   type SideQuestionResult,
 } from './control';
 import { describeResumedMcp, readInitMcpServers, type InitMcpServer } from './idleShutdown';
+import {
+  readInitCapabilities,
+  readMcpStatusCapabilities,
+  type InitCapabilities,
+} from './capabilitiesSource';
+import {
+  buildCapabilitiesView,
+  failedCapabilitiesView,
+  type CapabilitiesView,
+  type CapabilityCandidate,
+  type Observed,
+  type ObservedMcpServer,
+} from '../provider/capabilities';
 import { mergeDynamicMcpServer } from './mcpDynamic';
 import { buildClaudeContent, type Attachment } from '../provider/attachments';
 import type { McpServerView } from '../provider/mcpServers';
@@ -135,6 +148,8 @@ export type ForkLaunchOutcome = { ok: true } | { ok: false; reason: string };
 
 /** 休止のために入力を閉じてから、シグナルで止めるまで待つ時間。 */
 const SUSPEND_GRACE_MS = 5_000;
+/** 使えるスキル・ツールの照会（mcp_status・reload_skills）を待つ時間。 */
+const CAPABILITIES_QUERY_TIMEOUT_MS = 10_000;
 
 /**
  * `claude` プロセスの起動（統合テストの差し替え口。Issue #186）。
@@ -287,6 +302,8 @@ export class ClaudeStreamSession {
   /** 最後に届いた`system`/`init`の`mcp_servers`。休止の時点で`mcpBeforeSuspend`へ写す。 */
   private lastInitMcpServers: InitMcpServer[] | undefined;
   private mcpBeforeSuspend: InitMcpServer[] | undefined;
+  /** 最後に届いた`system/init`の`tools`・`skills`・`plugins`（Issue #2404）。 */
+  private lastInitCapabilities: InitCapabilities | undefined;
   /** 再開を確定したが、再開後のMCPの接続状態（`system`/`init`）をまだ見ていない（Issue #1859）。 */
   private resumeMcpPending = false;
   /** 再開のきっかけになった発言。再開に失敗したら新しい会話で送り直す材料として渡す。 */
@@ -546,6 +563,7 @@ export class ClaudeStreamSession {
     options: Pick<ClaudeStreamOptions, 'cwd' | 'target' | 'sessionId' | 'config'>,
   ): void {
     this.lastInitMcpServers = undefined;
+    this.lastInitCapabilities = undefined;
     const { args, warnings } = buildClaudeStreamArgs({
       target: options.target,
       sessionId: options.sessionId,
@@ -1629,6 +1647,7 @@ export class ClaudeStreamSession {
   private requestMcpConfiguration(
     request: Record<string, unknown>,
     timeoutMs: number,
+    timeoutMessage = 'MCP接続の応答が時間切れになりました。議論は送信していません',
   ): Promise<ControlResponse> {
     if (this.proc === undefined) return Promise.reject(new Error('Claude Codeが終了しました'));
     const requestId = this.claim('mcpConfigure');
@@ -1640,7 +1659,7 @@ export class ClaudeStreamSession {
       };
       const timer = setTimeout(() => {
         finish();
-        reject(new Error('MCP接続の応答が時間切れになりました。議論は送信していません'));
+        reject(new Error(timeoutMessage));
       }, timeoutMs);
       this.mcpConfigureWaiting.set(requestId, {
         resolve: (response) => {
@@ -1676,15 +1695,116 @@ export class ClaudeStreamSession {
    * プロセスが無ければ`undefined`を返す（`checkMcpStatus`と同じ「見えない」側への
    * 倒し方）。呼び出し側（`ClaudeChatViewManager`）はこれを「対象外」として扱い、
    * 通知を出さない。
+   *
+   * `timeoutMs`を渡すと、その時間で応答が無ければ待機（`skillsWaiting`と`outgoing`）を
+   * 片付けて`undefined`で解決する。待機が残るとアイドル判定が永久に偽になる。
    */
-  reloadSkills(): Promise<SkillsSnapshot | undefined> {
+  reloadSkills(timeoutMs?: number): Promise<SkillsSnapshot | undefined> {
     if (this.proc === undefined) {
       return Promise.resolve(undefined);
     }
     const requestId = this.claim('reloadSkills');
     return new Promise((resolve) => {
-      this.skillsWaiting.set(requestId, resolve);
+      let timer: NodeJS.Timeout | undefined;
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          this.skillsWaiting.delete(requestId);
+          this.outgoing.delete(requestId);
+          resolve(undefined);
+        }, timeoutMs);
+      }
+      this.skillsWaiting.set(requestId, (snapshot) => {
+        clearTimeout(timer);
+        resolve(snapshot);
+      });
       this.write(buildReloadSkillsRequest(requestId));
+    });
+  }
+
+  /**
+   * この会話で使えるスキル・MCPサーバー・ツール・プラグインを、起動予定と実行時の2段階で返す
+   * （Issue #2404）。照会は`mcp_status`・`reload_skills`・直近の`init`の読み取りだけで、
+   * ツールは実行しない。プロセスが無いときは起動せず、確認できない旨を返す。
+   */
+  async readCapabilities(): Promise<CapabilitiesView> {
+    const capturedAt = Date.now();
+    if (this.proc === undefined) {
+      return failedCapabilitiesView(
+        'CLIが止まっているため確認できません（次の送信で起動します）',
+        capturedAt,
+      );
+    }
+    const proc = this.proc;
+    const [mcp, skills] = await Promise.all([
+      this.requestMcpConfiguration(
+        { subtype: 'mcp_status' },
+        CAPABILITIES_QUERY_TIMEOUT_MS,
+        'MCPサーバーの照会が時間切れになりました',
+      ).then(
+        (response) => {
+          const parsed = readMcpStatusCapabilities(response.payload);
+          return parsed ?? { error: 'MCPサーバーの一覧が応答に含まれていません' };
+        },
+        (error: unknown) => ({
+          error: error instanceof Error ? error.message : 'MCPサーバーの照会に失敗しました',
+        }),
+      ),
+      this.reloadSkills(CAPABILITIES_QUERY_TIMEOUT_MS),
+    ]);
+    if (this.proc !== proc) {
+      // 照会の間にCLIが起動し直した。古いプロセスの結果は今の会話の一覧として出さない
+      return failedCapabilitiesView(
+        '照会の途中でCLIが起動し直しました。もう一度取得してください',
+        capturedAt,
+      );
+    }
+
+    const candidates: CapabilityCandidate[] = [];
+    const warnings: string[] = [];
+    let mcpObserved: Observed<readonly ObservedMcpServer[]>;
+    if ('error' in mcp) {
+      warnings.push(`MCPサーバー: ${mcp.error}`);
+      mcpObserved = { ok: false, reason: mcp.error };
+    } else {
+      candidates.push(...mcp.candidates);
+      mcpObserved = { ok: true, value: mcp.observed };
+      if (mcp.connectorsPending) {
+        warnings.push(
+          'MCPサーバー: claude.aiのコネクタを読み込み中です。少し待って再取得してください',
+        );
+      }
+    }
+    let skillsObserved: Observed<readonly string[]> = undefined;
+    if (skills === undefined || !skills.ok) {
+      const reason = skills?.reason ?? '一覧の応答が時間切れになりました';
+      warnings.push(`スキル: ${reason}`);
+      skillsObserved = { ok: false, reason };
+    } else {
+      for (const skill of skills.skills) {
+        candidates.push({
+          kind: 'skill',
+          origin: skill.origin,
+          name: skill.name,
+          enabled: skill.enabled,
+        });
+      }
+    }
+    const init = this.lastInitCapabilities;
+    if (skillsObserved === undefined && init !== undefined) {
+      // 実行時の登録はinitが知らせた一覧だけで判断する。initがまだ無ければ候補は確認中のまま
+      skillsObserved = { ok: true, value: init.skills };
+    }
+    return buildCapabilitiesView({
+      candidates,
+      warnings,
+      capturedAt,
+      allFailed: !mcpObserved.ok && skillsObserved?.ok === false,
+      observation: {
+        mcpServers: mcpObserved,
+        skills: skillsObserved,
+        plugins: init === undefined ? undefined : { ok: true, value: init.plugins },
+        builtinTools: init === undefined ? undefined : { ok: true, value: init.builtinTools },
+      },
     });
   }
 
@@ -2066,6 +2186,10 @@ export class ClaudeStreamSession {
         }
 
         // 終了前と再開後のMCPの接続を比べるため、最後に見た一覧を覚える（Issue #1808）
+        const initCapabilities = readInitCapabilities(event);
+        if (initCapabilities !== undefined) {
+          this.lastInitCapabilities = initCapabilities;
+        }
         const initMcp = readInitMcpServers(event);
         if (initMcp !== undefined) {
           this.lastInitMcpServers = initMcp;
