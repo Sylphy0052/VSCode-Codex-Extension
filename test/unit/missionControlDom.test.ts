@@ -751,29 +751,35 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       ok: true,
       forge: { folder: '/w/b', host: 'github', issues: [item(7)], pulls: [] },
     });
-    deliver({
-      type: 'reply',
-      seq: asked('issueList', '/w/b')?.seq,
-      ok: true,
-      issues: {
-        folder: '/w/b',
-        roadmaps: [{ number: 7, title: 'ロードマップ', children: [] }],
-        issues: [],
-      },
-    });
+    const roadmapB = {
+      folder: '/w/b',
+      roadmaps: [
+        {
+          number: 7,
+          title: 'ロードマップ',
+          children: [{ number: 7, title: '子も同じ番号', checked: false }],
+        },
+      ],
+      issues: [],
+    };
+    deliver({ type: 'reply', seq: asked('issueList', '/w/b')?.seq, ok: true, issues: roadmapB });
     await tick();
     const dialog = doc.querySelector('[role="dialog"]');
     expect(dialog?.textContent).toContain('#7');
     expect(dialog?.textContent).not.toContain('#99');
-    // #7はロードマップとIssue一覧の両方に出る。ロードマップ側だけ開く
+    // #7はロードマップ・着手順の子・Issue一覧の3か所に出る。ロードマップ側だけ開く
     const bodyButtons = () =>
       [...doc.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].filter(
         (b) => b.getAttribute('aria-expanded') !== null,
       );
-    expect(bodyButtons()).toHaveLength(2);
+    expect(bodyButtons()).toHaveLength(3);
     bodyButtons()[0]?.click();
     await tick();
-    expect(bodyButtons().map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'false']);
+    expect(bodyButtons().map((b) => b.getAttribute('aria-expanded'))).toEqual([
+      'true',
+      'false',
+      'false',
+    ]);
     deliver({
       type: 'reply',
       seq: posted.filter((m) => m.type === 'forgeIssueBody').at(-1)?.seq,
@@ -786,6 +792,46 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     // 外部由来の本文はテキストとして出す
     expect(bodies[0]?.textContent).toBe('<b>本文</b>');
     expect(bodies[0]?.querySelector('b')).toBeNull();
+    // 再読み込みでは開いた本文を閉じない
+    [...doc.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((b) => b.textContent === '再読み込み')
+      ?.click();
+    await tick();
+    expect(posted.filter((m) => m.type === 'forgeListing' && m.folder === '/w/b')).toHaveLength(2);
+    deliver({
+      type: 'reply',
+      seq: asked('forgeListing', '/w/b')?.seq,
+      ok: true,
+      forge: { folder: '/w/b', host: 'github', issues: [item(7)], pulls: [] },
+    });
+    deliver({ type: 'reply', seq: asked('issueList', '/w/b')?.seq, ok: true, issues: roadmapB });
+    await tick();
+    expect(doc.querySelectorAll('.forge-body')).toHaveLength(1);
+    // 子の本文を取り寄せ中にフォルダーを替えると閉じ、後から届いた応答は出さない
+    bodyButtons()[1]?.click();
+    await tick();
+    const childAsk = posted.filter((m) => m.type === 'forgeIssueBody').at(-1);
+    select.value = '0';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await tick();
+    deliver({ type: 'reply', seq: childAsk?.seq, ok: true, issueBody: '遅れた本文' });
+    // 切替先にも同じ#7がある（前のフォルダーの本文がそこへ出ないこと）
+    deliver({
+      type: 'reply',
+      seq: asked('forgeListing', '/w/a')?.seq,
+      ok: true,
+      forge: { folder: '/w/a', host: 'github', issues: [item(7)], pulls: [] },
+    });
+    deliver({
+      type: 'reply',
+      seq: asked('issueList', '/w/a')?.seq,
+      ok: true,
+      issues: { ...roadmapB, folder: '/w/a' },
+    });
+    await tick();
+    expect(bodyButtons()).toHaveLength(3);
+    expect(doc.querySelectorAll('.forge-body')).toHaveLength(0);
+    expect(doc.querySelector('[role="dialog"]')?.textContent).not.toContain('遅れた本文');
   });
 
   it('ブラウザー版のHTML報告は、別の会話へ移って戻ると閉じ、使用済みのURLで枠を作り直さない（Issue #2519のレビュー）', async () => {

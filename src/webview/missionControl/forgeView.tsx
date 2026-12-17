@@ -39,9 +39,15 @@ export function ForgeDialog(props: {
   const [roadmaps, setRoadmaps] = useState<McIssueListing | string | undefined>(undefined);
   const [bodies, setBodies] = useState<ReadonlyMap<string, BodyState>>(new Map());
   const boxRef = useRef<HTMLDivElement | null>(null);
-  // フォルダーが減って選んでいた位置が無くなったら先頭へ戻す
+  // フォルダーが減って選んでいた位置が無くなったら先頭へ戻す。stateも戻し、後でフォルダーが
+  // 増えたときに選択が別のフォルダーへ飛ばないようにする
   const index = folderIndex < folders.length ? folderIndex : 0;
   const folder = folders[index]?.path;
+  useEffect(() => {
+    if (folderIndex !== index) {
+      setFolderIndex(index);
+    }
+  }, [folderIndex, index]);
 
   useEffect(() => {
     boxRef.current?.focus();

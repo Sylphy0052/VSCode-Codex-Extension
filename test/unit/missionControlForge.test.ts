@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { CliCommandResult } from '../../src/orchestrator/forge';
 import {
   createForgeReader,
   describeCliFailure,
+  FORGE_BUSY,
   FORGE_CACHE_TTL_MS,
   FORGE_LIST_LIMIT,
+  FORGE_MAX_IN_FLIGHT,
+  FORGE_MAX_STARTS_PER_MINUTE,
   ISSUE_BODY_MAX_LENGTH,
   listForge,
   parseForgeItems,
@@ -294,5 +297,62 @@ describe('createForgeReader（Issue #2519のレビュー）', () => {
     await reader.readIssueBody('/w/r', 1);
     await reader.readIssueBody('/w/r', 2);
     expect(calls).toHaveLength(8);
+  });
+
+  it('番号を変えながらの連打は、同時実行数の上限で止めて理由の文を返す', async () => {
+    const release: Array<() => void> = [];
+    const calls: string[] = [];
+    const d = {
+      git: { run: () => Promise.resolve(ok('git@github.com:o/r.git')) },
+      cli: {
+        run: (_command: string, args: readonly string[]) => {
+          calls.push(args[2] ?? '');
+          return new Promise<CliCommandResult>((resolve) =>
+            release.push(() => resolve(ok(JSON.stringify({ body: 'b' })))),
+          );
+        },
+      },
+    };
+    const reader = createForgeReader(d, () => 0);
+    const running = Array.from({ length: FORGE_MAX_IN_FLIGHT }, (_, i) =>
+      reader.readIssueBody('/w/r', i + 1),
+    );
+    expect(await reader.readIssueBody('/w/r', 99)).toBe(FORGE_BUSY);
+    await vi.waitFor(() => expect(release).toHaveLength(FORGE_MAX_IN_FLIGHT));
+    for (const done of release) done();
+    await Promise.all(running);
+    expect(calls).not.toContain('99');
+    // 終われば次を受ける
+    const next = reader.readIssueBody('/w/r', 99);
+    await vi.waitFor(() => expect(release).toHaveLength(FORGE_MAX_IN_FLIGHT + 1));
+    release.at(-1)?.();
+    expect(await next).toEqual({ body: 'b' });
+  });
+
+  it('1分あたりの開始数の上限を超えたら理由の文を返し、1分たてば受ける', async () => {
+    let time = 0;
+    const { deps: d, calls } = deps('git@github.com:o/r.git', () =>
+      ok(JSON.stringify({ body: 'b' })),
+    );
+    const reader = createForgeReader(d, () => time);
+    for (let i = 1; i <= FORGE_MAX_STARTS_PER_MINUTE; i += 1) {
+      expect(await reader.readIssueBody('/w/r', i)).toEqual({ body: 'b' });
+    }
+    expect(await reader.readIssueBody('/w/r', 1_000)).toBe(FORGE_BUSY);
+    expect(calls).toHaveLength(FORGE_MAX_STARTS_PER_MINUTE);
+    time += 60_000;
+    expect(await reader.readIssueBody('/w/r', 1_000)).toEqual({ body: 'b' });
+  });
+
+  it('失敗の理由の文は使い回さず、次の要求で取り直す', async () => {
+    let failing = true;
+    const { deps: d, calls } = deps('git@github.com:o/r.git', () =>
+      failing ? fail('HTTP 401') : ok(JSON.stringify({ body: 'b' })),
+    );
+    const reader = createForgeReader(d, () => 0);
+    expect(await reader.readIssueBody('/w/r', 1)).toContain('認証が必要');
+    failing = false;
+    expect(await reader.readIssueBody('/w/r', 1)).toEqual({ body: 'b' });
+    expect(calls).toHaveLength(2);
   });
 });

@@ -27,8 +27,13 @@ export const ISSUE_BODY_MAX_LENGTH = 100_000;
  * 回数制限やホストのプロセスを使い切らないようにする（実行中の同じ要求にも合流する）
  */
 export const FORGE_CACHE_TTL_MS = 10_000;
-/** 使い回す結果の件数の上限。超えたら古いものから捨てる */
-const FORGE_CACHE_MAX_ENTRIES = 50;
+/** 同時に走らせる取り寄せの上限。番号やフォルダーを変えながらの連打でもプロセスを増やさない */
+export const FORGE_MAX_IN_FLIGHT = 4;
+/** 1分あたりに新しく始める取り寄せの上限（使い回した結果は数えない） */
+export const FORGE_MAX_STARTS_PER_MINUTE = 30;
+const FORGE_RATE_WINDOW_MS = 60_000;
+/** 上限に当たったときの文 */
+export const FORGE_BUSY = 'Issue・PR/MRの取り寄せが続いています。少し待ってから開き直してください';
 const NO_REMOTE = 'このフォルダーのoriginが無いか、GitHub・GitLabのリポジトリと判定できません';
 
 export interface ForgeDeps {
@@ -247,6 +252,7 @@ export function readIssueBody(
 /**
  * `listForge`・`readIssueBody`の結果を、同じフォルダー・同じ番号の要求の間で`FORGE_CACHE_TTL_MS`だけ
  * 使い回す（実行中なら合流する）。ブラウザーは別の端末からも開けるので、連打を拡張ホストで抑える。
+ * 番号やフォルダーを変えながらの連打は、同時実行数と1分あたりの開始数の上限で止め、理由の文を返す。
  */
 export function createForgeReader(
   deps: ForgeDeps,
@@ -255,9 +261,12 @@ export function createForgeReader(
   listForge(folder: string): Promise<McForgeListing | string>;
   readIssueBody(folder: string, issue: number): Promise<{ body: string } | string>;
 } {
-  // 実行中の要求は`expires`が`Infinity`。終わった時刻から数える
+  // 実行中の要求は`expires`が`Infinity`。終わった時刻から数える。残る件数は、1分あたりの開始数の
+  // 上限と期限切れの掃除で`FORGE_MAX_STARTS_PER_MINUTE`件までに収まるので、件数の上限は持たない
   const cache = new Map<string, { expires: number; value: Promise<unknown> }>();
-  const remember = <T>(key: string, load: () => Promise<T>): Promise<T> => {
+  let inFlight = 0;
+  let starts: number[] = [];
+  const remember = <T>(key: string, load: () => Promise<T>): Promise<T | string> => {
     const time = now();
     for (const [k, entry] of cache) {
       if (entry.expires <= time) {
@@ -268,18 +277,19 @@ export function createForgeReader(
     if (hit !== undefined) {
       return hit.value as Promise<T>;
     }
+    starts = starts.filter((at) => at > time - FORGE_RATE_WINDOW_MS);
+    if (inFlight >= FORGE_MAX_IN_FLIGHT || starts.length >= FORGE_MAX_STARTS_PER_MINUTE) {
+      return Promise.resolve(FORGE_BUSY);
+    }
+    starts.push(time);
+    inFlight += 1;
     const value = load();
     const entry = { expires: Number.POSITIVE_INFINITY, value: value as Promise<unknown> };
     cache.set(key, entry);
-    // Mapは入れた順を保つので、先頭が最も古い
-    if (cache.size > FORGE_CACHE_MAX_ENTRIES) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) {
-        cache.delete(oldest);
-      }
-    }
-    void value.then(() => {
-      entry.expires = now() + FORGE_CACHE_TTL_MS;
+    // 失敗の理由の文は使い回さない（`gh auth login`の直後の再読み込みで同じ失敗を返さない）
+    void value.then((result) => {
+      inFlight -= 1;
+      entry.expires = typeof result === 'string' ? now() : now() + FORGE_CACHE_TTL_MS;
     });
     return value;
   };
