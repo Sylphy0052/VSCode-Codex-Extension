@@ -6,6 +6,7 @@ import { CapabilitiesSection } from './capabilitiesSection';
 import type {
   McApprovalLevel,
   McSession,
+  McSessionCompaction,
   McSessionSettings,
   McSettingChangeAction,
 } from './protocol';
@@ -180,6 +181,25 @@ export function SessionSettingsPanel(props: {
     setTimeout(() => setReload((n) => n + 1), REFETCH_AFTER_MS);
   };
 
+  const changeCompactThreshold = async (value: number | null): Promise<void> => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setError(undefined);
+    const result = await send({ action: 'changeSetting', setting: 'compactThreshold', value });
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error ?? '自動圧縮のしきい値を変えられませんでした');
+      return;
+    }
+    props.onToast(
+      value === null
+        ? '自動圧縮をCLIの既定に戻しました'
+        : `自動圧縮のしきい値を${value}%にしました。次のターンの後から効きます`,
+    );
+  };
+
   const disabled = busy || !settings.editable;
   const efforts = settings.models.find((m) => m.slug === model)?.efforts ?? [];
   // 承認レベルの変更はブラウザーからは許可していない（Issue #2517の許可表。#2518で無効表示）
@@ -284,12 +304,98 @@ export function SessionSettingsPanel(props: {
           </button>
         )}
       </div>
+      {settings.compaction === undefined ? null : (
+        <CompactionRow
+          key={session.key}
+          compaction={settings.compaction}
+          disabled={disabled}
+          onChange={(value) => void changeCompactThreshold(value)}
+        />
+      )}
       {error === undefined ? null : (
         <p class="error" role="alert">
           {error}
         </p>
       )}
       <CapabilitiesSection session={session} bridge={bridge} />
+    </div>
+  );
+}
+
+/** どこが圧縮を担うかの説明（Issue #2417）。 */
+function compactionNotice(compaction: McSessionCompaction): string | undefined {
+  switch (compaction.effective) {
+    case 'native':
+      return `CLIの自動圧縮（使用率${compaction.nativePercent ?? '?'}%）が先に走るため、拡張からは要求しません。`;
+    case 'unavailable':
+      return '使用量かモデルの上限がまだ判らないため、しきい値を適用できません。';
+    case 'extension':
+      return compaction.nativePercent === undefined
+        ? '拡張がターンの後に使用率を見て1回だけ圧縮を頼みます。CLIの既定の自動圧縮が先に走ることもあります。'
+        : '拡張がターンの後に使用率を見て1回だけ圧縮を頼みます。';
+    case 'default':
+      return undefined;
+  }
+}
+
+/**
+ * 会話ごとの自動圧縮のしきい値（Issue #2417）。適用先はこの会話だけで、タブを再読込すると
+ * CLIの既定へ戻る。
+ */
+function CompactionRow(props: {
+  compaction: McSessionCompaction;
+  disabled: boolean;
+  onChange: (value: number | null) => void;
+}): JSX.Element {
+  const { compaction } = props;
+  const [draft, setDraft] = useState(
+    compaction.thresholdPercent === undefined ? '' : String(compaction.thresholdPercent),
+  );
+  const parsed = Number(draft);
+  const valid = draft !== '' && Number.isInteger(parsed) && parsed >= 1 && parsed <= 99;
+  const notice = compactionNotice(compaction);
+  return (
+    <div class="session-compaction" data-settings-compaction>
+      <p class="notice">
+        {`自動圧縮: ${compaction.thresholdPercent === undefined ? 'CLIの既定' : `使用率${compaction.thresholdPercent}%で圧縮`}`}
+        {` · 今の使用率: ${compaction.usedPercent === undefined ? '不明' : `${compaction.usedPercent}%`}`}
+        {' · 適用先: この会話だけ（再読込で既定に戻る）'}
+      </p>
+      {notice === undefined ? null : <p class="notice">{notice}</p>}
+      <div class="launch-row">
+        <input
+          type="number"
+          min={1}
+          max={99}
+          step={1}
+          aria-label="自動圧縮のしきい値（使用率%）"
+          placeholder="1〜99"
+          value={draft}
+          disabled={props.disabled}
+          onInput={(e) => setDraft(e.currentTarget.value)}
+        />
+        <button
+          type="button"
+          class="btn"
+          data-settings-compact-apply
+          disabled={props.disabled || !valid}
+          onClick={() => props.onChange(parsed)}
+        >
+          しきい値を設定する
+        </button>
+        <button
+          type="button"
+          class="btn"
+          data-settings-compact-reset
+          disabled={props.disabled || compaction.thresholdPercent === undefined}
+          onClick={() => {
+            setDraft('');
+            props.onChange(null);
+          }}
+        >
+          CLIの既定に戻す
+        </button>
+      </div>
     </div>
   );
 }

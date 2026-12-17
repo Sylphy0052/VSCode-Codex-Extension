@@ -1470,7 +1470,9 @@ export type McControlAction =
 export type McSettingChangeAction =
   | { action: 'changeSetting'; setting: 'model' | 'effort'; value: string }
   | { action: 'changeSetting'; setting: 'approvalLevel'; value: McApprovalLevel }
-  | { action: 'changeSetting'; setting: 'planMode' | 'fastMode'; value: boolean };
+  | { action: 'changeSetting'; setting: 'planMode' | 'fastMode'; value: boolean }
+  /** 自動圧縮のしきい値（使用率%、1〜99）。`null`はCLIの既定へ戻す（Issue #2417）。 */
+  | { action: 'changeSetting'; setting: 'compactThreshold'; value: number | null };
 
 export type McApprovalLevel = 'ask' | 'auto' | 'full';
 
@@ -1492,6 +1494,21 @@ export interface McSessionSettings {
   /** 無ければこのセッションで使えない。 */
   fastMode?: boolean | undefined;
   editable: boolean;
+  /** 自動圧縮のしきい値（Issue #2417）。無ければこのセッションで使えない。 */
+  compaction?: McSessionCompaction | undefined;
+}
+
+/**
+ * 会話ごとの自動圧縮のしきい値（Issue #2417）。`sessionHub.ts`の`SessionCompactionDetail`と同じ形。
+ *
+ * `effective`はどこが圧縮を担うか: `default`はCLIの既定、`extension`は拡張がしきい値で要求、
+ * `native`はCLIの自動圧縮が先に走る、`unavailable`は使用率を出せず適用できない。
+ */
+export interface McSessionCompaction {
+  thresholdPercent: number | undefined;
+  usedPercent: number | undefined;
+  nativePercent: number | undefined;
+  effective: 'default' | 'extension' | 'native' | 'unavailable';
 }
 
 /** 送る画像1件（Issue #2158）。`dataUrl`はpng / jpeg / gif / webpのbase64。 */
