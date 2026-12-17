@@ -154,7 +154,11 @@ export function checkWebControl(
   if (!target || !action || (action.kind === 'send' && !action.text.trim())) {
     return WEB_CONTROL_DENIED;
   }
-  if (action.kind === 'changeSetting' && action.change.setting === 'approvalLevel') {
+  // 承認レベルと追加ルートは、ブラウザ経由では変えさせない（ルートは利用者のホストのパスを開く）
+  if (
+    action.kind === 'changeSetting' &&
+    (action.change.setting === 'approvalLevel' || action.change.setting === 'roots')
+  ) {
     return WEB_CONTROL_DENIED;
   }
   // 参照資料の引用は共有先・期限をここで照合できないので送らない（Issue #2416）

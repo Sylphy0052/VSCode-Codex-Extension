@@ -101,6 +101,7 @@ import {
   withThreshold,
   type PanelCompaction,
 } from './compactThreshold';
+import type { SessionRoot } from '../session/rootGrants';
 import {
   decoratePanelTitle,
   deriveSessionActivityState,
@@ -187,6 +188,8 @@ export interface BaseChatPanel {
   disposed: boolean;
   /** 会話ごとの自動圧縮のしきい値と抑止状態（Issue #2417）。最初の判定で作る。 */
   compaction?: PanelCompaction | undefined;
+  /** 会話に追加したリポジトリのルート（Issue #2420）。メモリだけに持ち、再起動で消える。 */
+  roots?: readonly SessionRoot[] | undefined;
   /** パネルの見出し。タブが閉じている間もタイトルを見失わないよう、パネルとは別に保持する。 */
   title: string;
   /**
@@ -640,6 +643,10 @@ export function rejectSettingChange(
       // 基底クラスの経路は常に`compaction`を埋める。この関数は外からも呼べるので念のため見る
       return current.compaction === undefined
         ? 'このセッションでは自動圧縮のしきい値を使えません'
+        : undefined;
+    case 'roots':
+      return current.roots === undefined
+        ? 'この会話ではリポジトリを追加できません（タスクの会話・Antigravityは未対応です）'
         : undefined;
   }
 }
@@ -1108,10 +1115,17 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /** 登録時のcwdとセッションの同一性はホスト内だけで照合する。 */
-  gitSession(threadId: string): { cwd: string; session: object } | undefined {
+  gitSession(
+    threadId: string,
+  ): { cwd: string; session: object; roots?: readonly string[] } | undefined {
     const entry = this.panels.get(threadId);
     if (!entry?.cwd || entry.disposed || entry.session.threadId !== threadId) return undefined;
-    return { cwd: entry.cwd, session: entry.session };
+    const roots = entry.roots?.map((r) => r.path);
+    return {
+      cwd: entry.cwd,
+      session: entry.session,
+      ...(roots === undefined || roots.length === 0 ? {} : { roots }),
+    };
   }
 
   /** この拡張機能が現在管理している会話だけを返す。履歴だけの会話は含めない。 */

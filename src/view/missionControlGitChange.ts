@@ -10,6 +10,8 @@ import { readWorkingChanges } from './missionControlReview';
 
 export interface GitSession {
   cwd: string;
+  /** 会話に追加したリポジトリのルート（Issue #2420）。Git操作の対象に選べる。 */
+  roots?: readonly string[];
   /** 同じ会話IDで開き直しても元の確認を引き継がない。 */
   session: object;
   verify?(): Promise<boolean>;
@@ -226,8 +228,10 @@ export class GitChangeController {
     const active = resolve();
     if (!active || !path.isAbsolute(active.cwd))
       throw new Error('この会話の作業場所を確認できません');
-    const root = realpathSync(active.cwd);
+    const baseRoot = realpathSync(active.cwd);
     const previous = this.pending;
+    const chosen = chosenRoot(active, baseRoot, raw);
+    const root = chosen ?? baseRoot;
     if (!raw || typeof raw !== 'object' || !('action' in raw)) throw new Error(stale);
     const { action } = raw;
     if (
@@ -256,7 +260,8 @@ export class GitChangeController {
         revision !== this.revision ||
         latest?.session !== active.session ||
         latest.cwd !== active.cwd ||
-        realpathSync(latest.cwd) !== root
+        realpathSync(latest.cwd) !== baseRoot ||
+        (chosen !== undefined && resolveChoice(latest, baseRoot, chosen) === undefined)
       )
         throw new Error(stale);
     };
@@ -285,7 +290,50 @@ export class GitChangeController {
         check();
       }
       this.pending = { watch, session: active.session, snapshot: state };
-      return state.screen;
+      return { ...state.screen, choices: rootChoices(active, baseRoot) };
     });
   }
+}
+
+/** 会話で選べるルートの実パス。作業フォルダが先頭。存在しないものは外す。 */
+function rootChoices(active: GitSession, baseRoot: string): string[] {
+  const choices = [baseRoot];
+  for (const extra of active.roots ?? []) {
+    try {
+      const real = realpathSync(extra);
+      if (!choices.includes(real)) choices.push(real);
+    } catch {
+      // 消えたルートは選択肢に出さない
+    }
+  }
+  return choices;
+}
+
+/** 要求の`root`が会話のルートに入っていればその実パスを返す。入っていなければ`undefined`。 */
+function resolveChoice(
+  active: GitSession,
+  baseRoot: string,
+  requested: string,
+): string | undefined {
+  if (!path.isAbsolute(requested)) return undefined;
+  let real: string;
+  try {
+    real = realpathSync(requested);
+  } catch {
+    return undefined;
+  }
+  return rootChoices(active, baseRoot).includes(real) ? real : undefined;
+}
+
+/** 要求が作業フォルダ以外のルートを指すとき、その実パス。会話のルートでなければ例外。 */
+function chosenRoot(active: GitSession, baseRoot: string, raw: unknown): string | undefined {
+  const requested =
+    typeof raw === 'object' && raw !== null && 'root' in raw
+      ? (raw as { root: unknown }).root
+      : undefined;
+  if (requested === undefined || requested === '') return undefined;
+  if (typeof requested !== 'string') throw new Error(stale);
+  const real = resolveChoice(active, baseRoot, requested);
+  if (real === undefined) throw new Error('選んだリポジトリはこの会話にありません');
+  return real === baseRoot ? undefined : real;
 }

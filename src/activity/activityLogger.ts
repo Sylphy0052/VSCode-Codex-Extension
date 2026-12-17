@@ -36,6 +36,8 @@ export interface RecordRequest {
   text: string;
   /** `kind: 'result'` のときだけ使う。そのターンで編集したファイルパス。 */
   editedFiles?: readonly string[];
+  /** 会話に追加したリポジトリのルート（Issue #2420）。 */
+  roots?: readonly string[];
 }
 
 export const nodeClock: ClockPort = {
@@ -75,6 +77,7 @@ export class ActivityLogger {
       kind: request.kind,
       text: request.text,
       ...(request.editedFiles === undefined ? {} : { editedFiles: request.editedFiles }),
+      ...(request.roots === undefined ? {} : { roots: request.roots }),
     });
     if (record === undefined) {
       return;

@@ -33,7 +33,10 @@ export function GitPanel({
   const [screen, setScreen] = useState<GitScreen>();
   const [message, setMessage] = useState('');
   const [branch, setBranch] = useState('');
-  const run = (request: GitRequest): void => {
+  const run = (base: GitRequest): void => {
+    // 追加したリポジトリを選んでいるときは、以降の要求も同じルートへ送る（Issue #2420）
+    const request: GitRequest =
+      base.root === undefined && screen ? { ...base, root: screen.root } : base;
     setBusy(true);
     setMessage('');
     void bridge.gitChange(session, request).then((result) => {
@@ -90,7 +93,22 @@ export function GitPanel({
             {screen.repository}
             <br />
             <span>作業場所</span>
-            {screen.root}
+            {screen.choices && screen.choices.length > 1 ? (
+              <select
+                aria-label="対象のリポジトリ"
+                value={screen.root}
+                disabled={busy}
+                onChange={(e) => run({ action: 'read', root: e.currentTarget.value })}
+              >
+                {screen.choices.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              screen.root
+            )}
             <br />
             <span>ブランチ</span>
             {screen.branch || 'HEAD切り離し'}（{screen.head.slice(0, 10) || '初回commit前'}）

@@ -204,7 +204,10 @@ function isAllowed(m: Record<string, unknown>): boolean {
       return isWebGitRequest(m);
     case 'control':
       if (lookup(ACTION_POLICY, m.action) === 'deny') return false;
-      return !(m.action === 'changeSetting' && m.setting === 'approvalLevel');
+      return !(
+        m.action === 'changeSetting' &&
+        (m.setting === 'approvalLevel' || m.setting === 'roots')
+      );
     default:
       return true;
   }

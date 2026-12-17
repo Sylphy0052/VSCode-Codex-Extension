@@ -140,6 +140,13 @@ export class ChatSession {
    */
   private readonly deniedReviews = new Map<string, Record<string, unknown>>();
 
+  /**
+   * ファイル変更の承認要求を、カードを出さずに拒否するかの判定（Issue #2420）。読取専用の追加ルートを持つ
+   * 会話で、変更先のパスがそのルートの中（またはパスを引けない）なら`true`を返す。`undefined`なら判定しない。
+   * 引数は変更先のパス。引けなかったときは`undefined`。
+   */
+  fileChangeDenier: ((paths: readonly string[] | undefined) => boolean) | undefined;
+
   constructor(
     private readonly connection: AppServerConnectionPort,
     private readonly log: Logger,
@@ -1096,6 +1103,20 @@ export class ChatSession {
       }
       this.log.info(`画面に出せない要求を拒否しました: ${request.method}`);
       return Promise.resolve(denial);
+    }
+
+    if (
+      this.fileChangeDenier !== undefined &&
+      (approval.kind === 'fileChange' || approval.kind === 'applyPatch')
+    ) {
+      const paths =
+        approval.kind === 'applyPatch'
+          ? approval.fileChangePaths
+          : this.state.items.find((i) => i.id === approval.itemId)?.fileChangePaths;
+      if (this.fileChangeDenier(paths === undefined || paths.length === 0 ? undefined : paths)) {
+        this.log.info('読み取り専用のリポジトリへの変更を拒否しました');
+        return Promise.resolve(buildApprovalResponse(approval.kind, 'decline', request.params));
+      }
     }
 
     return new Promise<unknown>((resolve) => {

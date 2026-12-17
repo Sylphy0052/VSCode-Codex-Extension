@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -171,4 +171,22 @@ it('スレッドの作業場所を確認できなければ、確認済みのス�
   await expect(c.apply(token)).rejects.toThrow('選び直');
   expect(f.git('show', ':same')).toBe('base');
   expect(readFileSync(join(f.root, 'same'), 'utf8')).toBe('changed');
+});
+
+it('会話に追加したリポジトリだけをGit操作の対象に選べる（Issue #2420）', async () => {
+  const a = fixture();
+  const b = fixture();
+  const other = fixture();
+  b.write('B edited');
+  const controller = new GitChangeController(nodeGitCommandRunner, () => false);
+  const active = { cwd: a.root, session: {}, roots: [b.root] };
+  const watch = {};
+  const run = (request: unknown) => controller.gitChange(watch, () => active, request);
+  const base = await run({ action: 'read' });
+  expect(base.root).toBe(realpathSync(a.root));
+  expect(base.choices).toEqual([realpathSync(a.root), realpathSync(b.root)]);
+  const chosen = await run({ action: 'read', root: b.root });
+  expect(chosen.root).toBe(realpathSync(b.root));
+  expect(chosen.unstaged.map((f) => f.path)).toEqual(['same']);
+  await expect(run({ action: 'read', root: other.root })).rejects.toThrow('この会話にありません');
 });

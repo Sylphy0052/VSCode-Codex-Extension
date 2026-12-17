@@ -7,6 +7,7 @@ import type {
   McApprovalLevel,
   McSession,
   McSessionCompaction,
+  McSessionRoot,
   McSessionSettings,
   McSettingChangeAction,
 } from './protocol';
@@ -200,6 +201,21 @@ export function SessionSettingsPanel(props: {
     );
   };
 
+  const changeRoots = async (roots: McSessionRoot[]): Promise<void> => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setError(undefined);
+    const result = await send({ action: 'changeSetting', setting: 'roots', value: roots });
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error ?? 'リポジトリを変えられませんでした');
+      return;
+    }
+    props.onToast('追加するリポジトリを変えました。次の送信から効きます');
+  };
+
   const disabled = busy || !settings.editable;
   const efforts = settings.models.find((m) => m.slug === model)?.efforts ?? [];
   // 承認レベルの変更はブラウザーからは許可していない（Issue #2517の許可表。#2518で無効表示）
@@ -312,12 +328,104 @@ export function SessionSettingsPanel(props: {
           onChange={(value) => void changeCompactThreshold(value)}
         />
       )}
+      {settings.roots === undefined ? null : (
+        <RootsRow
+          key={session.key}
+          roots={settings.roots}
+          disabled={disabled || bridge.browser === true}
+          lockedReason={bridge.browser === true ? BROWSER_UNAVAILABLE_REASON : undefined}
+          onChange={(roots) => void changeRoots(roots)}
+        />
+      )}
       {error === undefined ? null : (
         <p class="error" role="alert">
           {error}
         </p>
       )}
       <CapabilitiesSection session={session} bridge={bridge} />
+    </div>
+  );
+}
+
+/**
+ * 会話に追加するリポジトリの一覧と、読み書きの切り替え・削除・追加（Issue #2420）。
+ * 変更のたびに一覧の全体を送る。検証（実パス・重複・入れ子）は受信側が行う。
+ */
+function RootsRow(props: {
+  roots: McSessionRoot[];
+  disabled: boolean;
+  lockedReason: string | undefined;
+  onChange: (roots: McSessionRoot[]) => void;
+}) {
+  const [path, setPath] = useState('');
+  const [access, setAccess] = useState<McSessionRoot['access']>('read');
+  const { roots, disabled } = props;
+  const add = (): void => {
+    const trimmed = path.trim();
+    if (trimmed === '') {
+      return;
+    }
+    props.onChange([...roots, { path: trimmed, access }]);
+    setPath('');
+  };
+  return (
+    <div class="session-roots" data-settings-roots title={props.lockedReason}>
+      <h4>追加するリポジトリ</h4>
+      {roots.length === 0 ? <p class="notice">なし（作業フォルダだけを扱います）</p> : null}
+      <ul>
+        {roots.map((root, index) => (
+          <li key={root.path}>
+            <code>{root.path}</code>
+            <select
+              aria-label={`${root.path}の権限`}
+              value={root.access}
+              disabled={disabled}
+              onChange={(e) =>
+                props.onChange(
+                  roots.map((r, i) =>
+                    i === index
+                      ? { ...r, access: e.currentTarget.value as McSessionRoot['access'] }
+                      : r,
+                  ),
+                )
+              }
+            >
+              <option value="read">読み取りのみ</option>
+              <option value="write">編集もできる</option>
+            </select>
+            <button
+              type="button"
+              class="btn"
+              disabled={disabled}
+              onClick={() => props.onChange(roots.filter((_, i) => i !== index))}
+            >
+              削除
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div class="actions">
+        <input
+          type="text"
+          aria-label="追加するリポジトリの絶対パス"
+          placeholder="/path/to/repo"
+          value={path}
+          disabled={disabled}
+          onInput={(e) => setPath(e.currentTarget.value)}
+        />
+        <select
+          aria-label="追加するリポジトリの権限"
+          value={access}
+          disabled={disabled}
+          onChange={(e) => setAccess(e.currentTarget.value as McSessionRoot['access'])}
+        >
+          <option value="read">読み取りのみ</option>
+          <option value="write">編集もできる</option>
+        </select>
+        <button type="button" class="btn" disabled={disabled || path.trim() === ''} onClick={add}>
+          追加
+        </button>
+      </div>
     </div>
   );
 }

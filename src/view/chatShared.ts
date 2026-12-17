@@ -71,6 +71,8 @@ export interface ChatActivity {
   text: string;
   /** `kind: 'result'` のときだけ使う。そのターンで編集したファイルパス。 */
   editedFiles?: readonly string[];
+  /** 会話に追加したリポジトリのルート（Issue #2420）。編集ファイルの帰属表示に使う。 */
+  roots?: readonly string[];
 }
 
 /**
@@ -278,6 +280,7 @@ export function reportTurnResult(
   sessionId: string | undefined,
   cwd: string | undefined,
   state: ChatState,
+  roots?: readonly string[],
 ): void {
   if (sessionId === undefined || cwd === undefined) {
     return;
@@ -291,6 +294,7 @@ export function reportTurnResult(
     kind: 'result',
     text: state.turnResultText,
     editedFiles: state.turnEditedFiles,
+    ...(roots === undefined || roots.length === 0 ? {} : { roots }),
   });
 }
 
