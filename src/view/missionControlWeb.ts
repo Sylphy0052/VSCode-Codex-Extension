@@ -9,6 +9,7 @@ import {
   type SessionControlTarget,
 } from './sessionControlMessage';
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
+import { isWebControlActionAllowed } from './missionControlWebPolicy';
 import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedReferences';
 
 /** ブラウザーの1タブ分のMission Control（Issue #2517）。webappの受信ストリームが閉じたら`close`。 */
@@ -41,6 +42,8 @@ interface Host {
   };
 }
 
+// 旧WebUIが受ける操作の集合。実際に受けるのは、これと許可表（missionControlWebPolicy.ts）の積
+// （許可表だけに寄せると、旧WebUIに無かった操作まで通る）。
 const allowed = new Set([
   'open',
   'interrupt',
@@ -80,6 +83,7 @@ export function checkWebControl(
   if (!raw || typeof raw !== 'object') return WEB_CONTROL_DENIED;
   const data = raw as Record<string, unknown>;
   if (typeof data.action !== 'string' || !allowed.has(data.action)) return WEB_CONTROL_DENIED;
+  if (!isWebControlActionAllowed(data.action)) return WEB_CONTROL_DENIED;
   const target = sessions.find(
     ({ windowId, provider, threadId }) =>
       createHash('sha256')

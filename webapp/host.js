@@ -12,6 +12,7 @@ import {
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createListener, makeServer, proof, webAddress } from './server.js';
+import { hashPassphrase } from './passphrase.js';
 
 // 配信担当と待機中のウィンドウが状態を確かめ直す間隔。配信担当のウィンドウが閉じたとき、
 // ブラウザーが10秒以内に同じアドレスで戻れるよう、待機側の引き継ぎをこの間隔で行う（Issue #2517）。
@@ -217,10 +218,34 @@ export function attach({
     }
   }
 
+  // 地球儀ボタンのたびに、1回限り・60秒の合言葉を配信担当へ登録し、URLの`#`へ付ける（Issue #2553）。
+  // 配信担当が自分でも別ウィンドウでも、同じ内部経路（ループバック）で登録する。平文は渡さない。
+  async function issuePassphrase(value) {
+    const phrase = randomBytes(32).toString('hex');
+    const hash = hashPassphrase(phrase);
+    const stamp = String(Date.now());
+    const response = await fetch(origin + '/api/passphrase', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization:
+          'MC-REGISTER ' + stamp + '.' + proof(value, 'passphrase:' + stamp + ':' + hash),
+      },
+      body: JSON.stringify({ hash }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+    await response.body?.cancel();
+    if (response.status !== 204) throw new Error('合言葉を登録できませんでした。');
+    return phrase;
+  }
+
   async function reveal(value) {
     if (disposed) return;
     try {
-      if (await openBrowser(webAddress(port, value).href)) return;
+      const address = webAddress(port, value);
+      address.hash = await issuePassphrase(value);
+      if (await openBrowser(address.href)) return;
     } catch {
       // 起動関数の例外も、VS Codeが開けなかった場合と同じ手順で案内する。
     }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // webapp/public/mc-shim.js は即時実行でexportが無いので、偽のブラウザー環境でvmへ読み込む（#2552）
 const source = readFileSync(join(__dirname, '../../webapp/public/mc-shim.js'), 'utf8');
+const connectSource = readFileSync(join(__dirname, '../../webapp/public/mc-connect.js'), 'utf8');
 const hex32 = 'a'.repeat(32);
 const hex64 = 'b'.repeat(64);
 
@@ -56,6 +57,7 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 function load(
   route: (url: string, calls: string[]) => Response | Promise<Response>,
   storage = new Map<string, string>(),
+  hash = '#' + 'c'.repeat(64),
 ): Env {
   const doc = new FakeDocument();
   const reload = vi.fn();
@@ -63,7 +65,8 @@ function load(
   const context = {
     document: doc,
     window: { dispatchEvent: vi.fn() },
-    location: { href: 'http://mc-x.localhost/mc', reload },
+    location: { href: 'http://mc-x.localhost/mc', pathname: '/mc', search: '', hash, reload },
+    history: { replaceState: vi.fn() },
     sessionStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => void storage.set(key, value),
@@ -95,7 +98,9 @@ function load(
     setTimeout,
     clearTimeout,
   };
-  vm.runInNewContext(source, context);
+  vm.createContext(context);
+  vm.runInContext(connectSource, context);
+  vm.runInContext(source, context);
   return { doc, reload, storage, calls };
 }
 
@@ -187,6 +192,32 @@ describe('mc-shim 再接続の案内（#2552）', () => {
       );
       await flushAll(5000);
       expect(env.doc.body.textContent).toContain('使えません');
+      expect(env.reload).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('401（保存済みの鍵・合言葉の拒否）（#2553）', () => {
+    it('ストリームが401なら、読み直さず案内を出して保存を消す', async () => {
+      const saved = JSON.stringify({ client: hex32, secret: hex64 });
+      const env = load(
+        healthy(() => json({}, 401)),
+        new Map([['mission-control-connection', saved]]),
+      );
+      await flushAll(5000);
+      expect(env.doc.getElementById('mc-guide')?.textContent).toContain('開き直して');
+      expect(env.storage.has('mission-control-connection')).toBe(false);
+      expect(env.reload).not.toHaveBeenCalled();
+    });
+
+    it('合言葉も保存も無ければ、通信せず案内を出す', async () => {
+      const env = load(
+        healthy(() => json({}, 200)),
+        new Map(),
+        '',
+      );
+      await flushAll(5000);
+      expect(env.calls).not.toContain('/api/connect');
+      expect(env.doc.getElementById('mc-guide')).not.toBeNull();
       expect(env.reload).not.toHaveBeenCalled();
     });
   });

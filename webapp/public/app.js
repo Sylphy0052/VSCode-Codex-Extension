@@ -27,6 +27,8 @@ const linked = location.hostname.endsWith('.localhost');
 const encode = (value) => new TextEncoder().encode(value);
 
 class StaleTabError extends Error {}
+const REOPEN_MESSAGE =
+  'VS Codeの地球儀ボタンでWebUIを開き直してください。接続の合言葉が無いか、期限が切れています。';
 
 async function fetchWithStaleTabCheck(path, options) {
   const response = await fetch(path, options);
@@ -40,16 +42,7 @@ async function fetchWithStaleTabCheck(path, options) {
 
 let session;
 async function connect() {
-  const response = await fetchWithStaleTabCheck('/api/connect', {
-    method: 'POST',
-    headers: { 'X-Mission-Control': '1' },
-    redirect: 'error',
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!response.ok) throw new Error('Connection failed');
-  const { client, secret } = await response.json();
-  if (!/^[a-f0-9]{32}$/.test(client) || !/^[a-f0-9]{64}$/.test(secret))
-    throw new Error('Invalid connection response');
+  const { client, secret } = await window.missionConnect.connect();
   const key = await crypto.subtle.importKey(
     'raw',
     encode(secret),
@@ -78,6 +71,7 @@ async function owner() {
     headers: { 'X-Mission-Client': session.client },
     signal: AbortSignal.timeout(3000),
   });
+  if (response.status === 401) throw new window.missionConnect.UnauthorizedError('Key rejected');
   const id = response.headers.get('X-Mission-Instance');
   if (!response.ok || !/^[a-f0-9]{32}$/.test(id)) return;
   if ((await response.json()) === (await sign('owner:' + id + ':' + nonce))) return id;
@@ -110,13 +104,25 @@ async function apiRequest(path, payload, retry = true) {
       instance = undefined;
       return apiRequest(path, undefined, false);
     }
-    if (response.status === 401)
+    if (response.status === 401) {
+      // 保存済みの接続が拒否された。読み直しても直らないので、消して開き直しを案内する
+      if (linked) {
+        window.missionConnect.forget();
+        session = undefined;
+        return { error: REOPEN_MESSAGE, reopen: true };
+      }
       return { error: '拡張のMission Controlで地球儀ボタンを押して接続してください。' };
+    }
     const value = await response.json();
     if (path === '/api/sessions') tag = response.headers.get('etag');
     return value;
   } catch (error) {
     if (error instanceof StaleTabError) return { error: error.message, reopen: true };
+    if (error instanceof window.missionConnect.UnauthorizedError) {
+      window.missionConnect.forget();
+      session = undefined;
+      return { error: REOPEN_MESSAGE, reopen: true };
+    }
     return {
       unreachable: linked && !payload,
       error: payload
