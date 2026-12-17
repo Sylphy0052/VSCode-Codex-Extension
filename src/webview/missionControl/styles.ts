@@ -99,8 +99,8 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .git-panel pre { overflow: auto; max-height: 32vh; font-family: var(--vscode-editor-font-family); }
 .diff-view { margin: 4px 0; padding: 4px 0; overflow: auto; max-height: 50vh; white-space: pre; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
 .diff-line { display: block; padding: 0 6px; min-width: max-content; }
-.diff-add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.2)); }
-.diff-del { background: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.2)); }
+.diff-add { background: var(--vscode-diffEditor-insertedLineBackground); }
+.diff-del { background: var(--vscode-diffEditor-removedLineBackground); }
 .diff-hunk { color: var(--vscode-textLink-foreground); }
 .diff-meta { color: var(--vscode-descriptionForeground); }
 body.vscode-high-contrast .diff-add, body.vscode-high-contrast-light .diff-add { background: transparent; outline: 1px solid var(--vscode-diffEditor-insertedTextBorder, var(--vscode-contrastBorder)); outline-offset: -1px; }
