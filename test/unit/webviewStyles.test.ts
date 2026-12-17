@@ -141,6 +141,21 @@ describe('chatStyles', () => {
     expect(progress).toMatch(/\.change\.started \.mark\s*\{[^}]*var\(--vscode-charts-red\)/);
   });
 
+  it('サイバー外装でも実行中を水色にせず赤にする（Issue #2578）', () => {
+    const css = stripComments(chatStyles());
+    expect(css).toMatch(
+      /body\.skin-cyber \.item\.status-running \.head\s*\{[^}]*var\(--vscode-charts-red\)/,
+    );
+    expect(css).toMatch(
+      /body\.skin-cyber \.item\.status-running\s*\{[^}]*--agent-item-accent: var\(--vscode-charts-red\)/,
+    );
+    expect(css).toMatch(
+      /body\.skin-cyber\.busy::before\s*\{[^}]*linear-gradient\([^)]*var\(--vscode-charts-red\)/,
+    );
+    // 実行中の規則にネオンの水色が残っていない
+    expect(css).not.toMatch(/body\.skin-cyber \.item\.status-running \.head\s*\{[^}]*neon-1/);
+  });
+
   it('見出しのアイコンとラベルの並びを決めている（issue #714）', () => {
     const css = stripComments(chatStyles());
     // アイコンで子が3つになるため、ラベルを伸ばさないと操作ボタンが右端へ寄らない
