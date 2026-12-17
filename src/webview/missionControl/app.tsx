@@ -3377,7 +3377,10 @@ function LaunchDialog(props: {
   const lastWinners = useRef<
     { scope: string; winners: Map<string, string | undefined> } | undefined
   >(undefined);
-  const [movedSources, setMovedSources] = useState<Map<string, string | undefined>>(new Map());
+  const [movedSources, setMovedSources] = useState<{
+    scope: string;
+    moved: Map<string, string | undefined>;
+  }>();
   const previewScope = `${provider}\n${settings.preset ?? ''}\n${chosen?.path ?? ''}`;
   useEffect(() => {
     if (!preview) return;
@@ -3392,7 +3395,7 @@ function LaunchDialog(props: {
       }
     }
     lastWinners.current = { scope: previewScope, winners };
-    setMovedSources(moved);
+    setMovedSources({ scope: previewScope, moved });
   }, [preview?.revision]);
   const blocked = busy || !chosen || (!!settings.preset && !preview);
 
@@ -3559,7 +3562,8 @@ function LaunchDialog(props: {
           (preview ? (
             <PresetPreview
               preview={preview}
-              moved={movedSources}
+              // 条件を変えた直後は前の条件で比べた結果を出さない
+              moved={movedSources?.scope === previewScope ? movedSources.moved : undefined}
               onOpenSource={
                 // ブラウザー版は拡張ホストのエディタを開けない（webPolicyでもdeny）
                 bridge.browser === true

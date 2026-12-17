@@ -125,7 +125,7 @@ function label(provider: McProvider, key: SettingKey, origin: McSettingOrigin): 
 }
 
 /** model・effort・承認・サンドボックスの値として表示してよい形（名前・版番号の文字だけ）。 */
-const PLAIN_SETTING_VALUE = /^[A-Za-z0-9._:@/[\]-]{1,100}$/u;
+const PLAIN_SETTING_VALUE = /^[A-Za-z0-9._:@/+[\]-]{1,100}$/u;
 /** 文字列以外の値が書かれた層の表示。 */
 const INVALID_LAYER_VALUE = '文字列以外';
 /** 形に合わない値の代わりに出す文。 */
