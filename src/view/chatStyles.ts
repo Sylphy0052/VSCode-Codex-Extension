@@ -69,12 +69,13 @@ ${completionEvidenceStyles()}
     pointer-events: none;
     /* #logより前面に出れば足りる。浮き出すメニュー類（z-index: 10）には譲る */
     z-index: 1;
-    border: 2px solid var(--vscode-charts-blue);
+    /* 待機中は中立色。赤は異常用に空ける（Mission Controlの赤=停滞と意味をそろえる。Issue #2561） */
+    border: 2px solid var(--vscode-panel-border);
   }
-  /* バックグラウンド実行だけが残る間は黄。応答中の赤を後置して優先する */
+  /* バックグラウンド実行だけが残る間は黄。応答中の青を後置して優先する */
   body.background-running::after { border-color: var(--vscode-charts-yellow); }
-  /* 応答中は赤。busyクラスの付け外しは chatScript.ts の apply() が行う */
-  body.busy::after { border-color: var(--vscode-charts-red); }
+  /* 応答中は青。busyクラスの付け外しは chatScript.ts の apply() が行う */
+  body.busy::after { border-color: var(--vscode-charts-blue); }
   #logWrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #deferredRestore {
     margin: auto;
@@ -1353,12 +1354,12 @@ ${completionEvidenceStyles()}
     box-shadow: inset 0 0 20px -12px var(--agent-neon-3);
   }
   /*
-   * 応答中かどうかを示す外枠（issue #701）に発光を足す。色の役割（待機=青 /
-   * バックグラウンド=黄 / 応答中=赤）は上の規則のままで、ここでは触らない。
+   * 応答中かどうかを示す外枠（issue #701）に発光を足す。色の役割（待機=中立 /
+   * バックグラウンド=黄 / 応答中=青）は上の規則のままで、ここでは触らない。
    */
   body.skin-cyber::after { box-shadow: inset 0 0 14px -4px var(--agent-neon-glow); }
   body.skin-cyber.busy::after {
-    box-shadow: inset 0 0 20px -4px color-mix(in srgb, var(--vscode-charts-red) 55%, transparent);
+    box-shadow: inset 0 0 20px -4px color-mix(in srgb, var(--vscode-charts-blue) 55%, transparent);
   }
   /*
    * 応答中だけ走査線を1本流す。この画面で無限に回るアニメーションはこれだけで、応答が

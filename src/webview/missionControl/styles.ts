@@ -219,6 +219,11 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .pane:focus { outline: none; }
 .pane.pane-focused { box-shadow: inset 0 0 0 2px var(--vscode-focusBorder); }
 .pane:focus-visible.pane-focused { box-shadow: inset 0 0 0 3px var(--vscode-focusBorder); }
+/* 強制カラー表示ではbox-shadowが消えるので、システム色のoutlineでフォーカスのペインを示す（Issue 2561） */
+@media (forced-colors: active) {
+  .pane.pane-focused { box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
+  .pane:focus-visible.pane-focused { outline-width: 3px; }
+}
 button:focus-visible, .row:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
 /* アクセスキーの表示（\`.\`で切り替え）。入力欄は::afterを描けないので囲みのlabelに出す */
 .akeys [data-akey-badge]::after, .akeys [data-key-label]:not(:has(kbd)):not(input)::after { margin-left: 6px; padding: 0 4px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; opacity: .8; }
