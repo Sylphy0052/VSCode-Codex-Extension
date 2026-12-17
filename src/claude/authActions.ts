@@ -1,3 +1,4 @@
+import { profileEnvironment } from './authEnv';
 import type { CommandResult, CommandRunner } from '../process/commandRunner';
 
 /**
@@ -22,7 +23,13 @@ export class ClaudeAuthActions {
     private readonly claudePath: () => string,
   ) {}
 
-  logout(): Promise<CommandResult> {
-    return this.runner.run(this.claudePath(), ['auth', 'logout']);
+  /** `profile`があれば、その設定ディレクトリのログインだけを外す（Issue #2427）。 */
+  logout(profile?: { configDir: string }): Promise<CommandResult> {
+    return this.runner.run(
+      this.claudePath(),
+      ['auth', 'logout'],
+      undefined,
+      profile === undefined ? undefined : profileEnvironment(profile.configDir),
+    );
   }
 }

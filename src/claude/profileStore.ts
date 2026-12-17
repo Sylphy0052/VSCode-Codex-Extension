@@ -41,11 +41,42 @@ export function isValidProfileId(id: string): boolean {
   return ID_PATTERN.test(id);
 }
 
+interface OauthIdentity {
+  email: string | undefined;
+  uuid: string | undefined;
+}
+
+/** `.claude.json`の`oauthAccount`からアカウントの識別子を読む。読めなければ`undefined`。 */
+async function readOauthAccount(path: string): Promise<OauthIdentity | undefined> {
+  try {
+    const config: unknown = JSON.parse(await readFile(path, 'utf8'));
+    const account = (
+      config as { oauthAccount?: { emailAddress?: unknown; accountUuid?: unknown } } | null
+    )?.oauthAccount;
+    if (account === undefined || account === null) {
+      return undefined;
+    }
+    return {
+      email: typeof account.emailAddress === 'string' ? account.emailAddress : undefined,
+      uuid: typeof account.accountUuid === 'string' ? account.accountUuid : undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export class ClaudeProfileStore {
   /** `<claudeHome>/profiles` */
   private readonly root: string;
 
-  constructor(private readonly claudeHome: string) {
+  /**
+   * @param defaultGlobalConfig 既定のアカウントの`.claude.json`。渡すと、プロファイルに既定と同じ
+   *   アカウントを登録していないかも確かめる。
+   */
+  constructor(
+    private readonly claudeHome: string,
+    private readonly defaultGlobalConfig?: string,
+  ) {
     this.root = join(claudeHome, 'profiles');
   }
 
@@ -149,14 +180,39 @@ export class ClaudeProfileStore {
   }
 
   private async readIdentity(configDir: string): Promise<string | undefined> {
-    try {
-      const config: unknown = JSON.parse(await readFile(join(configDir, '.claude.json'), 'utf8'));
-      const account = (config as { oauthAccount?: { emailAddress?: unknown } } | null)
-        ?.oauthAccount;
-      return typeof account?.emailAddress === 'string' ? account.emailAddress : undefined;
-    } catch {
+    return (await readOauthAccount(join(configDir, '.claude.json')))?.email;
+  }
+
+  /**
+   * ログイン後に呼ぶ。同じアカウントが既定または別のプロファイルに既にあれば、その名前を返す
+   * （同じアカウントを2つに入れると、片方の再認証でもう片方が巻き込まれうる）。
+   */
+  async findDuplicateAccount(id: string): Promise<string | undefined> {
+    const profile = await this.get(id);
+    const mine =
+      profile === undefined
+        ? undefined
+        : await readOauthAccount(join(profile.configDir, '.claude.json'));
+    if (mine === undefined) {
       return undefined;
     }
+    const same = (other: OauthIdentity | undefined): boolean =>
+      other !== undefined &&
+      (mine.uuid !== undefined && other.uuid !== undefined
+        ? mine.uuid === other.uuid
+        : mine.email !== undefined && mine.email === other.email);
+    if (
+      this.defaultGlobalConfig !== undefined &&
+      same(await readOauthAccount(this.defaultGlobalConfig))
+    ) {
+      return '既定のアカウント';
+    }
+    for (const other of await this.list()) {
+      if (other.id !== id && same(await readOauthAccount(join(other.configDir, '.claude.json')))) {
+        return other.name;
+      }
+    }
+    return undefined;
   }
 
   private async write(profiles: readonly ClaudeProfile[]): Promise<void> {

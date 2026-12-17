@@ -11,6 +11,16 @@ const AUTH_ENV_KEYS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPI
  */
 const AUTH_ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_USE_', 'AWS_BEARER_TOKEN_'];
 
+/** プロファイルの設定ディレクトリでCLIを動かす環境。認証の環境変数は外す。 */
+export function profileEnvironment(configDir: string): NodeJS.ProcessEnv {
+  return { ...withoutAuthEnv(process.env), CLAUDE_CONFIG_DIR: configDir };
+}
+
+/** 利用者がターミナルで実行するログインのコマンド。設定ディレクトリは引用符で囲む。 */
+export function profileLoginCommand(configDir: string): string {
+  return `CLAUDE_CONFIG_DIR='${configDir.replace(/'/g, `'\\''`)}' claude auth login`;
+}
+
 /** 認証を上書きしうる環境変数を除いた写しを返す。元は変えない。 */
 export function withoutAuthEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};

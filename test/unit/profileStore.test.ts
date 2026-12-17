@@ -75,4 +75,24 @@ describe('ClaudeProfileStore', () => {
     await expect(stat(join(home, 'profiles', 'p1'))).rejects.toThrow();
     expect((await store.remove('p1')).ok).toBe(false);
   });
+
+  it('同じアカウントを既定や別のプロファイルに入れていれば名前を返す', async () => {
+    const defaultConfig = join(home, 'default.claude.json');
+    const dup = new ClaudeProfileStore(home, defaultConfig);
+    const a = await dup.add('A', 'pa');
+    const b = await dup.add('B', 'pb');
+    if (!a.ok || !b.ok) throw new Error('add failed');
+    const login = (dir: string, uuid: string): Promise<void> =>
+      writeFile(
+        join(dir, '.claude.json'),
+        JSON.stringify({ oauthAccount: { accountUuid: uuid, emailAddress: `${uuid}@e.com` } }),
+      );
+    await writeFile(defaultConfig, JSON.stringify({ oauthAccount: { accountUuid: 'u0' } }));
+    await login(a.value.configDir, 'u1');
+    expect(await dup.findDuplicateAccount('pa')).toBeUndefined();
+    await login(b.value.configDir, 'u1');
+    expect(await dup.findDuplicateAccount('pb')).toBe('A');
+    await login(b.value.configDir, 'u0');
+    expect(await dup.findDuplicateAccount('pb')).toBe('既定のアカウント');
+  });
 });
