@@ -24,6 +24,7 @@ export function attach({
   storage,
   control,
   missionControl,
+  notedock,
   openBrowser,
   warn,
   manual = false,
@@ -191,7 +192,7 @@ export function attach({
       if (!key) joinGeneration();
       const first = !key;
       const candidate = key ?? randomBytes(32).toString('hex');
-      makeServer({ port, storage, key: candidate, control, missionControl }, next);
+      makeServer({ port, storage, key: candidate, control, missionControl, notedock }, next);
       if (first) publish(candidate);
       server = next;
       if (first) return reveal(key);
