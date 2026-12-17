@@ -29,7 +29,7 @@ export type AuthorizeRootsResult =
 /** `child`が`parent`と同じか、その配下か。 */
 export function isSameOrInside(parent: string, child: string): boolean {
   const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 /**
@@ -54,6 +54,10 @@ export function authorizeRoots(
   for (const root of roots) {
     if (!path.isAbsolute(root.path)) {
       return { ok: false, reason: `絶対パスで指定してください: ${root.path}` };
+    }
+    // Claudeのdeny規則（glob）に特殊文字をそのまま入れると効かなくなるため、受け付けない
+    if (/[*?[\]{}]/u.test(root.path)) {
+      return { ok: false, reason: `パスに使えない文字（* ? [ ] { }）があります: ${root.path}` };
     }
     let real: string;
     try {

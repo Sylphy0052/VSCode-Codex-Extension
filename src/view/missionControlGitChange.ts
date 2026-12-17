@@ -11,7 +11,7 @@ import { readWorkingChanges } from './missionControlReview';
 export interface GitSession {
   cwd: string;
   /** 会話に追加したリポジトリのルート（Issue #2420）。Git操作の対象に選べる。 */
-  roots?: readonly string[];
+  roots?: readonly { path: string; access: 'read' | 'write' }[];
   /** 同じ会話IDで開き直しても元の確認を引き継がない。 */
   session: object;
   verify?(): Promise<boolean>;
@@ -234,6 +234,10 @@ export class GitChangeController {
     const root = chosen ?? baseRoot;
     if (!raw || typeof raw !== 'object' || !('action' in raw)) throw new Error(stale);
     const { action } = raw;
+    // 読み取り専用のリポジトリは、状態の表示だけ許す。stage・ブランチ操作は断る
+    if (action !== 'read' && isReadOnlyRoot(active, root)) {
+      throw new Error('読み取り専用のリポジトリではGit操作を実行できません');
+    }
     if (
       action !== 'read' &&
       ((action !== 'preview' && action !== 'apply') ||
@@ -295,10 +299,22 @@ export class GitChangeController {
   }
 }
 
+/** 選んだルートが、会話で読み取り専用に指定したリポジトリか。実パスが取れなければ読取専用とみなす。 */
+function isReadOnlyRoot(active: GitSession, root: string): boolean {
+  return (active.roots ?? []).some(({ path: p, access }) => {
+    if (access !== 'read') return false;
+    try {
+      return realpathSync(p) === root;
+    } catch {
+      return true;
+    }
+  });
+}
+
 /** 会話で選べるルートの実パス。作業フォルダが先頭。存在しないものは外す。 */
 function rootChoices(active: GitSession, baseRoot: string): string[] {
   const choices = [baseRoot];
-  for (const extra of active.roots ?? []) {
+  for (const { path: extra } of active.roots ?? []) {
     try {
       const real = realpathSync(extra);
       if (!choices.includes(real)) choices.push(real);

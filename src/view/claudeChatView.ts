@@ -1276,7 +1276,7 @@ export class ClaudeChatViewManager
     }
     if (
       authorized.grants.some((g) => g.access === 'read') &&
-      readClaudeConfig().claude.additionalArgs.includes('--settings')
+      readClaudeConfig().claude.additionalArgs.some((arg) => arg.startsWith('--settings'))
     ) {
       return '追加の起動引数に--settingsがあるため、読み取り専用のリポジトリを追加できません';
     }

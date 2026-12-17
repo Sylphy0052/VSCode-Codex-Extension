@@ -1115,12 +1115,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /** 登録時のcwdとセッションの同一性はホスト内だけで照合する。 */
-  gitSession(
-    threadId: string,
-  ): { cwd: string; session: object; roots?: readonly string[] } | undefined {
+  gitSession(threadId: string):
+    | {
+        cwd: string;
+        session: object;
+        roots?: readonly { path: string; access: 'read' | 'write' }[];
+      }
+    | undefined {
     const entry = this.panels.get(threadId);
     if (!entry?.cwd || entry.disposed || entry.session.threadId !== threadId) return undefined;
-    const roots = entry.roots?.map((r) => r.path);
+    const roots = entry.roots;
     return {
       cwd: entry.cwd,
       session: entry.session,

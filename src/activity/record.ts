@@ -1,4 +1,4 @@
-import { basename, isAbsolute, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { attributeToRoot } from '../session/rootGrants';
 import { redactCredentials } from '../secondOpinion/redact';
@@ -149,26 +149,34 @@ function formatEditedFilesSuffix(
   if (editedFiles.length === 0) {
     return '';
   }
-  const relativePaths = editedFiles.map((path) => toWorkspaceRelative(path, cwd, roots));
+  const grants = roots.map((root) => ({ realPath: realOrSelf(root) }));
+  const relativePaths = editedFiles.map((path) => toWorkspaceRelative(path, cwd, grants));
   const shown = relativePaths.slice(0, MAX_EDITED_FILES);
   const overflow = relativePaths.length - shown.length;
   const overflowSuffix = overflow > 0 ? ` +${overflow}` : '';
   return ` [edit: ${shown.join(', ')}${overflowSuffix}]`;
 }
 
-/** cwdからの相対パスにする。cwd配下でなければbasenameにする。 */
-function toWorkspaceRelative(filePath: string, cwd: string, roots: readonly string[]): string {
+/**
+ * 追加ルートの中なら`<リポジトリ名>:<ルートからの相対パス>`、cwd配下ならcwdからの相対パスにする。
+ * どちらでもなければbasenameにする。`grants`は追加ルートの実パス（呼び出し側で1回だけ解決する）。
+ */
+function toWorkspaceRelative(
+  filePath: string,
+  cwd: string,
+  grants: readonly { realPath: string }[],
+): string {
   const trimmed = filePath.trim();
   if (trimmed === '' || !isAbsolute(trimmed)) {
     return trimmed;
   }
   // 追加したリポジトリの中なら、リポジトリ名を付けて帰属を示す。入れ子は最長一致
-  const owner = attributeToRoot(
-    trimmed,
-    roots.map((root) => ({ realPath: realOrSelf(root) })),
-  );
+  const owner = attributeToRoot(trimmed, grants);
   if (owner !== undefined) {
-    const inside = relative(owner.realPath, trimmed);
+    // 帰属と同じく実パスで相対化する（リンク経由の報告でも`..`を含む表記にしない）
+    const real = join(realOrSelf(dirname(trimmed)), basename(trimmed));
+    const inside = relative(owner.realPath, real);
+    // ルート自身を指すときは`.`
     return `${basename(owner.realPath)}:${inside === '' ? '.' : inside}`;
   }
   const rel = relative(cwd, trimmed);

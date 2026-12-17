@@ -59,6 +59,15 @@ describe('rootGrants (Issue #2420)', () => {
     expect(authorizeRoots([{ path: 'repoB', access: 'read' }], a).ok).toBe(false);
   });
 
+  it('..で始まる名前のフォルダを親扱いせず、glob文字を含むパスは拒否する', () => {
+    const odd = path.join(dir, '..odd');
+    fs.mkdirSync(odd);
+    const star = path.join(dir, 'a*b');
+    fs.mkdirSync(star);
+    expect(authorizeRoots([{ path: odd, access: 'read' }], a).ok).toBe(true);
+    expect(authorizeRoots([{ path: star, access: 'read' }], a).ok).toBe(false);
+  });
+
   it('リンク経由のパスも実パスの最長一致でルートへ帰属させる', () => {
     const result = authorizeRoots([{ path: b, access: 'read' }], a);
     if (!result.ok) throw new Error(result.reason);

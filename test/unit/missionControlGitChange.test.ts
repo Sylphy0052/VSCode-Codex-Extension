@@ -179,7 +179,7 @@ it('会話に追加したリポジトリだけをGit操作の対象に選べる�
   const other = fixture();
   b.write('B edited');
   const controller = new GitChangeController(nodeGitCommandRunner, () => false);
-  const active = { cwd: a.root, session: {}, roots: [b.root] };
+  const active = { cwd: a.root, session: {}, roots: [{ path: b.root, access: 'write' as const }] };
   const watch = {};
   const run = (request: unknown) => controller.gitChange(watch, () => active, request);
   const base = await run({ action: 'read' });
@@ -189,4 +189,24 @@ it('会話に追加したリポジトリだけをGit操作の対象に選べる�
   expect(chosen.root).toBe(realpathSync(b.root));
   expect(chosen.unstaged.map((f) => f.path)).toEqual(['same']);
   await expect(run({ action: 'read', root: other.root })).rejects.toThrow('この会話にありません');
+});
+
+it('読み取り専用に指定したリポジトリは表示だけでき、Git操作は断る（Issue #2420）', async () => {
+  const a = fixture();
+  const b = fixture();
+  b.write('B edited');
+  const controller = new GitChangeController(nodeGitCommandRunner, () => false);
+  const active = { cwd: a.root, session: {}, roots: [{ path: b.root, access: 'read' as const }] };
+  const run = (request: unknown) => controller.gitChange({}, () => active, request);
+  const screen = await run({ action: 'read', root: b.root });
+  expect(screen.root).toBe(realpathSync(b.root));
+  await expect(
+    run({
+      action: 'preview',
+      token: screen.token,
+      root: b.root,
+      selection: { op: 'stage', index: 0 },
+    }),
+  ).rejects.toThrow('読み取り専用');
+  expect(b.git('diff', '--cached', '--name-only')).toBe('');
 });
