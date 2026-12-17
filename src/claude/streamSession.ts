@@ -1720,6 +1720,8 @@ export class ClaudeStreamSession {
         capturedAt,
       };
     }
+    const proc = this.proc;
+    let skillsTimer: NodeJS.Timeout | undefined;
     const [mcp, skills] = await Promise.all([
       this.requestMcpConfiguration({ subtype: 'mcp_status' }, 10000).then(
         (response) => {
@@ -1732,9 +1734,20 @@ export class ClaudeStreamSession {
       ),
       Promise.race([
         this.reloadSkills(),
-        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 10000)),
-      ]),
+        new Promise<undefined>((resolve) => {
+          skillsTimer = setTimeout(() => resolve(undefined), 10000);
+        }),
+      ]).finally(() => clearTimeout(skillsTimer)),
     ]);
+    if (this.proc !== proc) {
+      // 照会の間にCLIが起動し直した。古いプロセスの結果は今の会話の一覧として出さない
+      const reason = '照会の途中でCLIが起動し直しました。もう一度取得してください';
+      return {
+        launch: { ok: false, phase: 'launch', reason },
+        runtime: { ok: false, phase: 'runtime', reason },
+        capturedAt,
+      };
+    }
 
     const candidates: CapabilityCandidate[] = [];
     const warnings: string[] = [];
@@ -1764,14 +1777,9 @@ export class ClaudeStreamSession {
       }
     }
     const init = this.lastInitCapabilities;
-    if (skillsObserved === undefined) {
-      // initが知らせた一覧を優先し、無ければ読み直しの応答で有効なものを実行時の登録とみなす
-      skillsObserved =
-        init !== undefined
-          ? { ok: true, value: init.skills }
-          : skills?.ok === true
-            ? { ok: true, value: skills.skills.filter((k) => k.enabled).map((k) => k.name) }
-            : undefined;
+    if (skillsObserved === undefined && init !== undefined) {
+      // 実行時の登録はinitが知らせた一覧だけで判断する。initがまだ無ければ候補は確認中のまま
+      skillsObserved = { ok: true, value: init.skills };
     }
     if (mcpObserved.ok === false && skillsObserved?.ok === false) {
       const reason = warnings.join(' / ');

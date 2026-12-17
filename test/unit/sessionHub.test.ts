@@ -1160,7 +1160,11 @@ describe('SessionHubRequestPort', () => {
         },
       }),
     );
-    const reply = await makePort().request(target, { kind: 'capabilities' });
+    const reply = await makePort().request(target, {
+      kind: 'capabilities',
+      provider: 'codex',
+      threadId: 't',
+    });
     expect(reply.payload?.capabilities).toEqual({
       launch: {
         ok: true,
