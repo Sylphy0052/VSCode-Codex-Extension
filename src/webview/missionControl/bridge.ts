@@ -102,6 +102,8 @@ export interface ReplyResult {
   git?: GitScreen | undefined;
   /** `reviewDiff`の応答（Issue #2519）。 */
   diff?: string | undefined;
+  /** HTML報告を開く1回限りのURL（ブラウザー版だけ。Issue #2519）。 */
+  url?: string | undefined;
   ok: boolean;
   error?: string | undefined;
   repos?: McLaunchRepo[] | undefined;
@@ -220,6 +222,11 @@ export interface Bridge {
   openDiff(target: McTarget, path: string): Promise<ReplyResult>;
   /** レビュー待ちの1ファイルの差分を文字で受け取る（ブラウザー版のページ内表示。Issue #2519）。 */
   reviewDiff(target: McTarget, path: string): Promise<ReplyResult>;
+  /**
+   * 会話のHTML報告を開く1回限りのURLを受け取る（Issue #2519）。ブラウザー版だけが持ち、
+   * VS Code版は今までどおり報告をVS Codeで開く。
+   */
+  reportUrl?: ((target: McTarget) => Promise<ReplyResult>) | undefined;
   documentLinks(
     conversationKey: string,
     expectedRevision: number,

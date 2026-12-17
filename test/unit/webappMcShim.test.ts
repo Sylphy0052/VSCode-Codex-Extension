@@ -50,7 +50,11 @@ interface Env {
   calls: string[];
   /** `/api/mc/post` へ送った本文と操作ID（Issue #2565） */
   posts: Array<{ body: unknown; op: string | undefined }>;
-  window: { acquireVsCodeApi?: () => { postMessage(message: unknown): void } };
+  window: {
+    acquireVsCodeApi?: () => { postMessage(message: unknown): void };
+    /** HTML報告を開くURLの取り寄せ（Issue #2519） */
+    __missionControlReportUrl?: (target: unknown) => Promise<unknown>;
+  };
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -462,5 +466,37 @@ describe('mc-shim 送り終わらなかった操作の送り直し（Issue #2565
     expect(env.doc.getElementById('mc-notice')?.textContent).toContain('期限切れ');
     const dispatched = (env.window as { dispatchEvent: ReturnType<typeof vi.fn> }).dispatchEvent;
     expect(dispatched).not.toHaveBeenCalled();
+  });
+});
+
+describe('mc-shim HTML報告のURL（Issue #2519）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const saved = () =>
+    new Map([['mission-control-connection', JSON.stringify({ client: hex32, secret: hex64 })]]);
+  const openStream = () => new Response(new ReadableStream({ start: () => undefined }));
+  const target = { windowId: 'w', provider: 'codex', threadId: 't 1', extra: 'x' };
+
+  it('接続した後は署名した要求でURLを受け取り、報告のURLの形だけを返す', async () => {
+    const answers = [
+      json({ url: '/mc/report/' + 'a'.repeat(64) }),
+      json({ url: 'https://evil.example/' }),
+      json({ error: 'この会話のHTML報告はありません' }, 404),
+    ];
+    const env = load((url) => {
+      if (url.startsWith('/api/mc/report?')) return answers.shift() ?? json({}, 500);
+      return healthy(openStream)(url);
+    }, saved());
+    await flushAll(0);
+    const ask = () => env.window.__missionControlReportUrl?.(target);
+    expect(await ask()).toEqual({ ok: true, url: '/mc/report/' + 'a'.repeat(64) });
+    // 宛先の3項目だけを送る
+    expect(env.calls).toContain('/api/mc/report?windowId=w&provider=codex&threadId=t%201');
+    expect(await ask()).toEqual({ ok: false, error: 'HTML報告を開けませんでした' });
+    expect(await ask()).toEqual({ ok: false, error: 'この会話のHTML報告はありません' });
   });
 });

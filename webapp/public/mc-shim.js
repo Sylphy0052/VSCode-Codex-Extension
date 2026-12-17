@@ -477,8 +477,40 @@
     throw new Error('Stream closed');
   }
 
+  // HTML報告を開く1回限りのURLを、署名した要求で受け取る（Issue #2519、browserBridge.ts）。
+  // 報告の位置は受け取らず、URLだけを返す
+  async function reportUrl(target) {
+    if (!session || !instance) return { ok: false, error: '接続し直してから開いてください' };
+    const path =
+      '/api/mc/report?' +
+      ['windowId', 'provider', 'threadId']
+        .map((name) => name + '=' + encodeURIComponent(String(target?.[name] ?? '')))
+        .join('&');
+    try {
+      const response = await fetch(path, {
+        headers: await headers('GET', path),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await response.json().catch(() => undefined);
+      if (
+        response.ok &&
+        typeof data?.url === 'string' &&
+        /^\/mc\/report\/[a-f0-9]{64}$/.test(data.url)
+      )
+        return { ok: true, url: data.url };
+      return {
+        ok: false,
+        error: typeof data?.error === 'string' ? data.error : 'HTML報告を開けませんでした',
+      };
+    } catch {
+      return { ok: false, error: 'HTML報告を開けませんでした' };
+    }
+  }
+
   // 画面はこれを見て、VS Codeのダイアログに頼る操作をブラウザーの中で済ませる（browserBridge.ts）
   window.__missionControlBrowser = true;
+  window.__missionControlReportUrl = reportUrl;
   window.acquireVsCodeApi = () => ({
     postMessage(message) {
       const item = { op: crypto.randomUUID(), message };

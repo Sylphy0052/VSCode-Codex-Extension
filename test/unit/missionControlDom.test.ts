@@ -658,6 +658,57 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     expect(doc.body.textContent).toContain('別のVS Codeウィンドウの会話です');
   });
 
+  it('ブラウザー版は会話のHTML報告をsandbox付きのiframeで出し、VS Code版は出さない（Issue #2519）', async () => {
+    const reportButton = (doc: Document) =>
+      [...doc.querySelectorAll<HTMLButtonElement>('.report-view button')].at(0);
+    // VS Code版は報告をVS Codeで開くので、この部品を出さない
+    {
+      const { window, deliver } = boot();
+      await tick();
+      deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+      await tick();
+      window.document.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+      await tick();
+      expect(reportButton(window.document)).toBeUndefined();
+    }
+    const { window, deliver } = boot(undefined, { browser: true });
+    const asked: unknown[] = [];
+    const answers = [
+      { ok: true, url: '/mc/report/' + 'a'.repeat(64) },
+      { ok: false, error: 'この会話のHTML報告はありません' },
+    ];
+    (window as unknown as Record<string, unknown>)['__missionControlReportUrl'] = (
+      target: unknown,
+    ) => {
+      asked.push(target);
+      return Promise.resolve(answers.shift());
+    };
+    await tick();
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+    await tick();
+    const doc = window.document;
+    doc.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+    await tick();
+    reportButton(doc)?.click();
+    await tick();
+    expect(asked).toEqual([{ windowId: 'w1', provider: 'codex', threadId: 't1' }]);
+    const frame = doc.querySelector<HTMLIFrameElement>('.report-view iframe');
+    // allow-same-originは付けない（報告は画面の保存領域や認証に触れない）
+    expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame?.getAttribute('src')).toBe('/mc/report/' + 'a'.repeat(64));
+    expect(reportButton(doc)?.textContent).toBe('HTML報告を閉じる');
+    // 閉じて開き直すとURLを取り直す。無ければ理由を出す
+    reportButton(doc)?.click();
+    await tick();
+    expect(doc.querySelector('.report-view iframe')).toBeNull();
+    reportButton(doc)?.click();
+    await tick();
+    expect(asked).toHaveLength(2);
+    expect(doc.querySelector('.report-view .notice')?.textContent).toBe(
+      'この会話のHTML報告はありません',
+    );
+  });
+
   it('送信キューは一覧の外から↓で先頭へ入り、先頭が送られて繰り上がってもフォーカスが残る（Issue #2158のレビュー）', async () => {
     const { window, posted, deliver } = boot();
     await tick();
