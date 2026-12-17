@@ -761,6 +761,8 @@ describe('サイバー外装（issue #1249）', () => {
     expect(highContrast![1]).toMatch(/--agent-grid-line:\s*transparent/);
     expect(highContrast![1]).toMatch(/--agent-item-accent:\s*transparent/);
     expect(highContrast![1]).toMatch(/--agent-notch:\s*0px/);
+    // 外枠の状態の光（応答中=赤・裏で実行中=黄）も濃さを0%にして消す（Issue #2588）
+    expect(highContrast![1]).toMatch(/--agent-status-glow-mix:\s*0%/);
     // 走査線だけは変数で消せないため、要素そのものを出さない
     expect(css).toMatch(
       /body\.skin-cyber\.vscode-high-contrast\.busy::before[\s\S]{0,120}content:\s*none/,
@@ -770,5 +772,28 @@ describe('サイバー外装（issue #1249）', () => {
   it('lightテーマ用に彩度を落とした値を持つ', () => {
     const css = stripComments(chatStyles());
     expect(css).toMatch(/body\.skin-cyber\.vscode-light\s*\{[^}]*--agent-neon-1:/);
+    // 外枠の状態の光も、ネオンの光と同じく白地では落とす（Issue #2588）
+    expect(css).toMatch(/body\.skin-cyber\.vscode-light\s*\{[^}]*--agent-status-glow-mix:\s*25%/);
+  });
+
+  it('裏で実行中の外枠の光を黄にし、応答中の赤と同じ濃さの変数で持つ（Issue #2588）', () => {
+    const css = stripComments(chatStyles());
+    expect(css).toMatch(/--agent-status-glow-mix:\s*55%/);
+    const bg = css.match(/body\.skin-cyber\.background-running::after\s*\{([^}]*)\}/);
+    const busy = css.match(/body\.skin-cyber\.busy::after\s*\{([^}]*)\}/);
+    expect(bg, '裏で実行中の光の規則が無い').not.toBeNull();
+    expect(busy, '応答中の光の規則が無い').not.toBeNull();
+    expect(bg![1]).toMatch(
+      /box-shadow:[^;]*var\(--vscode-charts-yellow\) var\(--agent-status-glow-mix\)/,
+    );
+    // 濃さを直書きすると、高コントラストで光を消す変数が効かない
+    expect(busy![1]).toMatch(
+      /box-shadow:[^;]*var\(--vscode-charts-red\) var\(--agent-status-glow-mix\)/,
+    );
+    // background-running は !busy の時しか付かない（chatScript.ts の applyBackgroundRunning）ので
+    // 今は重ならない。重なった時に赤を優先するため、同じ詳細度の赤を後ろに置く
+    expect(css.indexOf('body.skin-cyber.background-running::after')).toBeLessThan(
+      css.indexOf('body.skin-cyber.busy::after'),
+    );
   });
 });
