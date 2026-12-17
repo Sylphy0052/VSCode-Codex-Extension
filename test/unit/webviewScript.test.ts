@@ -1153,6 +1153,19 @@ describe('workflowStyles', () => {
     expect(kanbanSource).toContain(
       'body.skin-cyber .tr-node.running .tr-node-rect { stroke: var(--vscode-charts-red); }',
     );
+    // 注意はサイバー外装でもピンク（--agent-neon-3）ではなく黄にして、実行中の赤と分ける（Issue #2581）
+    expect(kanbanSource).toMatch(
+      /body\.skin-cyber \.card\.attention \{ border-left-color: var\(--vscode-charts-yellow\);/u,
+    );
+    expect(kanbanSource).toMatch(
+      /body\.skin-cyber \.card\.attention \.card-title::before \{ background: var\(--vscode-charts-yellow\);/u,
+    );
+    expect(kanbanSource).toContain(
+      'body.skin-cyber .tr-node.attention .tr-node-rect { stroke: var(--vscode-charts-yellow); }',
+    );
+    expect(kanbanSource).toMatch(
+      /body\.skin-cyber\.has-attention::before \{[^}]*linear-gradient\(to right, transparent, var\(--vscode-charts-yellow\), transparent\)/u,
+    );
   });
 });
 

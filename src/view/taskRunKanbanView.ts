@@ -910,19 +910,19 @@ body.skin-cyber .card { border-color: var(--agent-neon-edge); clip-path: polygon
 body.skin-cyber .card:hover { border-color: color-mix(in srgb, var(--agent-neon-1) 55%, var(--vscode-panel-border)); box-shadow: inset 0 0 20px -10px var(--agent-neon-glow); }
 /* 左バーの滲みは box-shadow ではなく背景のグラデーションで出す（切り欠きの clip-path と inset の影が重なると角から斜めに崩れる） */
 body.skin-cyber .card.running { border-left-color: var(--vscode-charts-red); background-image: linear-gradient(to right, color-mix(in srgb, var(--vscode-charts-red) 10%, transparent), transparent 45%); }
-body.skin-cyber .card.attention { border-left-color: var(--agent-neon-3); background-image: linear-gradient(to right, color-mix(in srgb, var(--agent-neon-3) 12%, transparent), transparent 45%); }
+body.skin-cyber .card.attention { border-left-color: var(--vscode-charts-yellow); background-image: linear-gradient(to right, color-mix(in srgb, var(--vscode-charts-yellow) 12%, transparent), transparent 45%); }
 body.skin-cyber .col-done .card { opacity: .72; } body.skin-cyber .col-done .card:hover { opacity: 1; }
 body.skin-cyber .task-id { font-family: var(--agent-head-font); font-size: 12px; font-weight: 600; margin-right: 6px; color: var(--col, var(--agent-neon-1)); letter-spacing: var(--agent-head-tracking); }
 body.skin-cyber .card.running .card-title::before, body.skin-cyber .card.attention .card-title::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; background: var(--vscode-charts-red); box-shadow: 0 0 6px var(--vscode-charts-red); animation: agent-task-pulse 1.6s ease-in-out infinite; }
-body.skin-cyber .card.attention .card-title::before { background: var(--agent-neon-3); box-shadow: 0 0 6px var(--agent-neon-3); animation: none; }
+body.skin-cyber .card.attention .card-title::before { background: var(--vscode-charts-yellow); box-shadow: 0 0 6px var(--vscode-charts-yellow); animation: none; }
 body.skin-cyber .badge { font-family: var(--agent-head-font); letter-spacing: .02em; } body.skin-cyber .badge.ok { border-color: var(--agent-neon-1); color: var(--agent-neon-1); } body.skin-cyber .badge.warn { border-color: var(--agent-neon-3); color: var(--agent-neon-3); }
 body.skin-cyber .question, body.skin-cyber .gate { border-top-color: var(--agent-neon-edge); }
 body.skin-cyber .graph-scroll { border-color: var(--agent-neon-edge); background: var(--agent-panel-bg); }
-body.skin-cyber .tr-node.running .tr-node-rect { stroke: var(--vscode-charts-red); } body.skin-cyber .tr-node.attention .tr-node-rect { stroke: var(--agent-neon-3); }
+body.skin-cyber .tr-node.running .tr-node-rect { stroke: var(--vscode-charts-red); } body.skin-cyber .tr-node.attention .tr-node-rect { stroke: var(--vscode-charts-yellow); }
 body.skin-cyber .tr-node-title { font-family: var(--agent-head-font); }
 @keyframes agent-task-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 /* 要対応のカードか計画の承認待ちがあるときだけ、画面上端に走査線を1本流す */
-body.skin-cyber.has-attention::before { content: ''; position: fixed; left: 0; right: 0; top: 0; height: 2px; pointer-events: none; z-index: 1; background-image: linear-gradient(to right, transparent, var(--agent-neon-3), transparent); opacity: var(--agent-scan-opacity); animation: agent-kanban-scanline 3.2s linear infinite; }
+body.skin-cyber.has-attention::before { content: ''; position: fixed; left: 0; right: 0; top: 0; height: 2px; pointer-events: none; z-index: 1; background-image: linear-gradient(to right, transparent, var(--vscode-charts-yellow), transparent); opacity: var(--agent-scan-opacity); animation: agent-kanban-scanline 3.2s linear infinite; }
 body.skin-cyber.vscode-high-contrast.has-attention::before, body.skin-cyber.vscode-high-contrast-light.has-attention::before { content: none; }
 @media (prefers-reduced-motion: reduce) { body.skin-cyber *, body.skin-cyber *::before, body.skin-cyber::before { animation: none !important; } }
 `;
