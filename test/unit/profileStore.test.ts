@@ -76,6 +76,47 @@ describe('ClaudeProfileStore', () => {
     expect((await store.remove('p1')).ok).toBe(false);
   });
 
+  it('壊れた索引は空として扱わず、理由付きで失敗する', async () => {
+    await mkdir(join(home, 'profiles'), { recursive: true });
+    await writeFile(join(home, 'profiles', 'index.json'), '{');
+    await expect(store.list()).rejects.toThrow('壊れています');
+    await expect(store.add('a', 'p1')).rejects.toThrow('壊れています');
+  });
+
+  it('索引の表示名は読むときにも検査する', async () => {
+    await mkdir(join(home, 'profiles'), { recursive: true });
+    await writeFile(
+      join(home, 'profiles', 'index.json'),
+      JSON.stringify([
+        { id: 'p1', name: ' ok ' },
+        { id: 'p2', name: 'a\nb' },
+      ]),
+    );
+    expect((await store.list()).map((p) => [p.id, p.name])).toEqual([['p1', 'ok']]);
+  });
+
+  it('続けて追加しても片方を失わない', async () => {
+    await Promise.all([store.add('a', 'p1'), store.add('b', 'p2')]);
+    expect((await store.list()).map((p) => p.id).sort()).toEqual(['p1', 'p2']);
+  });
+
+  it('macOSでは資格情報のファイルが無くてもアカウント情報があればログイン済み', async () => {
+    const mac = new ClaudeProfileStore(home, undefined, 'darwin');
+    await mac.add('a', 'p1');
+    expect(await mac.bindProfile('p1')).toMatchObject({
+      ok: true,
+      value: { reauthRequired: true },
+    });
+    await writeFile(
+      join(home, 'profiles', 'p1', '.claude.json'),
+      JSON.stringify({ oauthAccount: { emailAddress: 'a@example.com' } }),
+    );
+    expect(await mac.bindProfile('p1')).toMatchObject({
+      ok: true,
+      value: { reauthRequired: false, identity: 'a@example.com' },
+    });
+  });
+
   it('同じアカウントを既定や別のプロファイルに入れていれば名前を返す', async () => {
     const defaultConfig = join(home, 'default.claude.json');
     const dup = new ClaudeProfileStore(home, defaultConfig);

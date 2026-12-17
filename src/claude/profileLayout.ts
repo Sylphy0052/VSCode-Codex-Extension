@@ -2,12 +2,13 @@ import { lstat, mkdir, readlink, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
- * プロファイルの設定ディレクトリの中身を整える（Issue #2427、計画の項目3）。
+ * プロファイルの設定ディレクトリの中身を整える（Issue #2427の実装計画の項目3）。
  *
  * CLIが中身を書き換えるだけのディレクトリと`CLAUDE.md`は、既定の設定ディレクトリへの
  * symlinkで共有する。資格情報・`.claude.json`・`projects`（履歴）は共有しない。
  * CLIが書き込む`settings.json`も共有せず、起動時に`--settings`で既定のものを読ませる。
- * （hooksと`enabledPlugins`が`--settings`で効くことは実測済み）
+ * hooksと`enabledPlugins`が`--settings`で効くことを前提にする（Issue #2427の項目1。判断記録
+ * `docs/decisions/2026-12-18-per-conversation-account-profiles.md`の「残る不確実性」のF40）。
  */
 
 /** 既定の設定ディレクトリへのsymlinkで共有するもの。 */
@@ -26,18 +27,35 @@ export function projectSlug(cwd: string): string {
   return cwd.replace(/[^A-Za-z0-9]/g, '-');
 }
 
-/** 既に正しいsymlinkなら何もしない。別の実体があれば触らず`false`を返す。 */
-async function ensureSymlink(target: string, linkPath: string): Promise<boolean> {
+/** 正しいsymlinkか。無ければ`undefined`。 */
+async function linkState(target: string, linkPath: string): Promise<boolean | undefined> {
   try {
     const info = await lstat(linkPath);
     return info.isSymbolicLink() && (await readlink(linkPath)) === target;
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw e;
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
     }
+    throw e;
   }
-  await symlink(target, linkPath);
-  return true;
+}
+
+/** 既に正しいsymlinkなら何もしない。別の実体があれば触らず`false`を返す。 */
+async function ensureSymlink(target: string, linkPath: string): Promise<boolean> {
+  const state = await linkState(target, linkPath);
+  if (state !== undefined) {
+    return state;
+  }
+  try {
+    await symlink(target, linkPath);
+    return true;
+  } catch (e) {
+    // 同じプロファイルの会話を続けて開くと、確かめてから作るまでの間に先を越されることがある
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') {
+      return (await linkState(target, linkPath)) === true;
+    }
+    throw e;
+  }
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -67,9 +85,11 @@ export async function ensureProfileLayout(
       result.skipped.push(name);
       continue;
     }
-    ((await ensureSymlink(target, join(profileDir, name))) ? result.linked : result.skipped).push(
-      name,
-    );
+    if (await ensureSymlink(target, join(profileDir, name))) {
+      result.linked.push(name);
+    } else {
+      result.skipped.push(name);
+    }
   }
   return result;
 }
@@ -98,11 +118,14 @@ export async function shareProjectMemory(
  * 履歴の持ち主はパスで決まるため、resume・分岐・引き継ぎは元の会話のプロファイルで起動できる。
  */
 export function profileIdFromTranscriptPath(home: string, filePath: string): string | undefined {
-  const prefix = `${home}/profiles/`;
-  if (!filePath.startsWith(prefix)) {
+  // Windowsでは`\`区切りと`/`で連結したパスが混ざりうるので、`/`へそろえて比べる
+  const toSlash = (p: string): string => p.replace(/\\/g, '/');
+  const prefix = `${toSlash(home).replace(/\/+$/, '')}/profiles/`;
+  const file = toSlash(filePath);
+  if (!file.startsWith(prefix)) {
     return undefined;
   }
-  const [id, projects] = filePath.slice(prefix.length).split('/');
+  const [id, projects] = file.slice(prefix.length).split('/');
   return id !== undefined && projects === 'projects' && /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(id)
     ? id
     : undefined;

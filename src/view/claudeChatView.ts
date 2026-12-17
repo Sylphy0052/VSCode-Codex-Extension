@@ -45,11 +45,17 @@ import {
 } from '../appserver/transcriptMarkdown';
 import { isAskUserQuestionSelections } from '../claude/askUserQuestion';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { debugLogCandidates } from '../claude/cliLocator';
-import { ensureProfileLayout, profileIdFromTranscriptPath } from '../claude/profileLayout';
+import { ensureProfileLayout, shareProjectMemory } from '../claude/profileLayout';
 import { profileLoginCommand } from '../claude/authEnv';
 import { typeLoginCommand } from './loginTerminal';
+import {
+  decideProfileLaunch,
+  profileLaunchFromTranscript,
+  shouldNoteProfileAuthExpired,
+} from './profileLaunch';
 import type { ClaudeProfileStore } from '../claude/profileStore';
 import {
   createForkPointFinder,
@@ -1580,7 +1586,7 @@ export class ClaudeChatViewManager
     if (profileId === undefined || profileId === '') {
       return this.openNew(cwd, config);
     }
-    const profile = await this.resolveProfileLaunch(profileId);
+    const profile = await this.resolveProfileLaunch(profileId, cwd);
     if (profile === undefined) return undefined;
     return this.openNew(cwd, config, undefined, false, undefined, undefined, profile);
   }
@@ -4157,17 +4163,26 @@ export class ClaudeChatViewManager
 
   /** 履歴が`<claudeHome>/profiles/<id>/projects/`にある会話の、プロファイル。 */
   private profileOwning(sessionId: string): ClaudeProfileLaunch | undefined {
-    const filePath = this.store.knownTranscriptPath(sessionId);
-    const id =
-      filePath === undefined ? undefined : profileIdFromTranscriptPath(this.claudeHome, filePath);
-    return id === undefined
-      ? undefined
-      : {
-          id,
-          name: this.profileNames.get(id),
-          configDir: join(this.claudeHome, 'profiles', id),
-          settingsPath: join(this.claudeHome, 'settings.json'),
-        };
+    return profileLaunchFromTranscript(
+      this.claudeHome,
+      this.store.knownTranscriptPath(sessionId),
+      this.profileNames,
+      existsSync,
+    );
+  }
+
+  /** そのプロファイルで開いている会話の数（削除前の確認に使う。Issue #2427）。 */
+  countOpenWithProfile(profileId: string): number {
+    let count = 0;
+    for (const entry of this.panels.values()) {
+      if (!entry.disposed && entry.session.profileId === profileId) count += 1;
+    }
+    return count;
+  }
+
+  /** ログインのコマンド。設定のCLIのパスで組む。 */
+  private loginCommandFor(configDir: string): string {
+    return profileLoginCommand(configDir, this.claudePath());
   }
 
   /** プロファイルの保存先を渡す（Issue #2427）。 */
@@ -4179,53 +4194,50 @@ export class ClaudeChatViewManager
       .then((profiles) => {
         for (const p of profiles) this.profileNames.set(p.id, p.name);
       })
-      .catch(() => undefined);
+      .catch((e: unknown) => {
+        // 表示名が出ないだけで、resumeはIDで続けられる
+        this.log.warn(
+          `Claudeのプロファイルを読めません: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      });
   }
 
   /**
    * プロファイルIDから起動情報を解決する（Issue #2427）。webviewから来たIDは信用せず、
    * 保存先に結び付け直してレイアウトを整える。失敗したら理由を出して`undefined`を返す。
    */
-  private async resolveProfileLaunch(profileId: string): Promise<ClaudeProfileLaunch | undefined> {
-    if (this.profileStore === undefined) {
-      void vscode.window.showErrorMessage('プロファイルを使えません');
+  private async resolveProfileLaunch(
+    profileId: string,
+    cwd: string,
+  ): Promise<ClaudeProfileLaunch | undefined> {
+    const decision = await decideProfileLaunch(profileId, cwd, {
+      store: this.profileStore,
+      claudeHome: this.claudeHome,
+      ensureLayout: ensureProfileLayout,
+      shareMemory: shareProjectMemory,
+      readDefaultSettings: (path) => readFile(path, 'utf8').catch(() => undefined),
+    });
+    if (decision.kind === 'error') {
+      void vscode.window.showErrorMessage(decision.message);
       return undefined;
     }
-    const bound = await this.profileStore.bindProfile(profileId);
-    if (!bound.ok) {
-      void vscode.window.showErrorMessage(`プロファイルで開けません: ${bound.reason}`);
-      return undefined;
-    }
-    const { profile, reauthRequired } = bound.value;
-    await ensureProfileLayout(profile.configDir, this.claudeHome);
-    this.profileNames.set(profile.id, profile.name);
-    // 未ログインのまま起動するとCLIが最初の送信で落ちるだけなので、先にログインを案内する
-    if (reauthRequired) {
+    if (decision.kind === 'loginRequired') {
       const login = 'ターミナルでログイン';
+      const command = this.loginCommandFor(decision.configDir);
       void vscode.window
         .showWarningMessage(
-          `プロファイル「${profile.name}」はログインしていません。ログインしてから開き直してください。`,
+          `プロファイル「${decision.name}」はログインしていません。ログインしてから開き直してください。`,
           login,
         )
         .then((picked) => {
-          if (picked === login) typeLoginCommand(profileLoginCommand(profile.configDir));
+          if (picked === login) typeLoginCommand(command);
         });
       return undefined;
     }
-    // 同じアカウントを2つに入れると、片方の再認証でもう片方が巻き込まれうる（項目8）
-    const duplicate = await this.profileStore.findDuplicateAccount(profile.id);
-    if (duplicate !== undefined) {
-      void vscode.window.showErrorMessage(
-        `プロファイル「${profile.name}」は「${duplicate}」と同じアカウントです。別のアカウントでログインし直してください。`,
-      );
-      return undefined;
+    if (decision.launch.name !== undefined) {
+      this.profileNames.set(decision.launch.id, decision.launch.name);
     }
-    return {
-      id: profile.id,
-      name: profile.name,
-      configDir: profile.configDir,
-      settingsPath: join(this.claudeHome, 'settings.json'),
-    };
+    return decision.launch;
   }
 
   /**
@@ -4240,12 +4252,16 @@ export class ClaudeChatViewManager
   ): void {
     const profile = entry.session.getProfile();
     if (
-      !turnFinished ||
-      entry.disposed ||
       profile === undefined ||
-      !state.turnFailed ||
-      state.turnAuthFailed !== true ||
-      entry.authNoticeSeq === state.turnCompletionSeq
+      !shouldNoteProfileAuthExpired({
+        turnFinished,
+        disposed: entry.disposed,
+        hasProfile: true,
+        turnFailed: state.turnFailed,
+        turnAuthFailed: state.turnAuthFailed,
+        turnCompletionSeq: state.turnCompletionSeq,
+        lastNoticeSeq: entry.authNoticeSeq,
+      })
     ) {
       return;
     }
@@ -4260,7 +4276,7 @@ export class ClaudeChatViewManager
   ): Promise<void> {
     const stored = await this.profileStore?.get(profile.id).catch(() => undefined);
     const name = stored?.name ?? profile.id;
-    const command = profileLoginCommand(profile.configDir);
+    const command = this.loginCommandFor(profile.configDir);
     entry.session.noteLocalEvent(
       `profile-auth-expired-${String(seq)}`,
       `この会話のプロファイル（${name}）の認証が切れています。ターミナルで \`${command}\` を実行して再ログインし、もう一度送ってください。既定のアカウントには切り替えていません。`,

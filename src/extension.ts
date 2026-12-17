@@ -700,7 +700,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const codexAccountActions = new CodexAccountActions(nodeAccountCommandRunner, codexPath);
   const claudeAuthActions = new ClaudeAuthActions(nodeAccountCommandRunner, claudePath);
   // 会話ごとに使うClaudeアカウント（プロファイル。Issue #2427）
-  const claudeProfileStore = new ClaudeProfileStore(claudeHome);
+  // 既定のアカウントの`.claude.json`も渡し、既定と同じアカウントをプロファイルへ入れさせない
+  const claudeProfileStore = new ClaudeProfileStore(
+    claudeHome,
+    resolveClaudeGlobalConfig(claudeHome, nodeLocatorDeps),
+  );
   // plugins/appsの一覧・操作（issue #32、design.md §14.20）
   const claudePlugins = new ClaudePluginsProbe(claudePath, log);
   const claudePluginActions = new ClaudePluginActions(nodeAccountCommandRunner, claudePath);
@@ -982,6 +986,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         claudeHome,
         readAccount: (profile) => claudeAuth.read(profile),
         logout: (profile) => claudeAuthActions.logout(profile),
+        claudePath,
+        countOpenSessions: (profileId) => claudeChat.countOpenWithProfile(profileId),
       }),
     ),
   );
@@ -3069,7 +3075,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       codexDefaults: extractDefaults(toml ?? ''),
       claudeDefaults: extractClaudeDefaults(json ?? ''),
       baseline: readSafetyBaseline(),
-      claudeProfiles: (await claudeProfileStore.list()).map((p) => ({ id: p.id, name: p.name })),
+      // 索引が壊れていても起動の設定は出す（プロファイルの選択だけを空にし、理由はログへ）
+      claudeProfiles: (
+        await claudeProfileStore.list().catch((e: unknown) => {
+          log.warn(
+            `Claudeのプロファイルを読めません: ${e instanceof Error ? e.message : String(e)}`,
+          );
+          return [];
+        })
+      ).map((p) => ({ id: p.id, name: p.name })),
       settingLayers: readLaunchSettingLayers(),
       current: {
         codex: {

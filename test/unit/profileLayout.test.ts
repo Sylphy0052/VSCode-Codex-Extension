@@ -61,4 +61,10 @@ describe('profileLayout', () => {
     expect(profileIdFromTranscriptPath('/h', '/h/profiles/p1/other/a.jsonl')).toBeUndefined();
     expect(profileIdFromTranscriptPath('/h', '/h/profiles/../projects/a.jsonl')).toBeUndefined();
   });
+
+  it('Windowsの区切りが混ざっても引ける', () => {
+    expect(profileIdFromTranscriptPath('C:\\h\\', 'C:\\h\\profiles\\p1/projects/-w/a.jsonl')).toBe(
+      'p1',
+    );
+  });
 });

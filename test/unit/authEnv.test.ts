@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { buildClaudeStreamArgs } from '../../src/claude/argvBuilder';
-import { profileEnvironment, profileLoginCommand, withoutAuthEnv } from '../../src/claude/authEnv';
+import {
+  profileEnvironment,
+  profileLoginCommand,
+  settingsAuthOverrides,
+  withoutAuthEnv,
+} from '../../src/claude/authEnv';
 
 describe('withoutAuthEnv', () => {
   it('認証を上書きしうる変数だけを外し、元は変えない', () => {
@@ -51,9 +56,46 @@ describe('profile helpers', () => {
     }
   });
 
-  it('ログインのコマンドは設定ディレクトリを引用符で囲む', () => {
-    expect(profileLoginCommand("/h/it's")).toBe(
-      "CLAUDE_CONFIG_DIR='/h/it'\\''s' claude auth login",
+  it('ログインのコマンドは設定ディレクトリと実行ファイルを引用符で囲む', () => {
+    expect(profileLoginCommand("/h/it's", '/opt/claude', 'linux')).toBe(
+      "CLAUDE_CONFIG_DIR='/h/it'\\''s' '/opt/claude' auth login",
     );
+  });
+
+  it('WindowsではPowerShellの書き方にする', () => {
+    expect(profileLoginCommand("C:\\h\\it's", 'claude', 'win32')).toBe(
+      "$env:CLAUDE_CONFIG_DIR='C:\\h\\it''s'; & 'claude' auth login; Remove-Item Env:CLAUDE_CONFIG_DIR",
+    );
+  });
+});
+
+describe('withoutAuthEnv の接頭辞', () => {
+  it('OAuthの更新トークンやファイル記述子の鍵も外す', () => {
+    const env = withoutAuthEnv({
+      CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'r',
+      CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: '3',
+      CLAUDE_CODE_ENTRYPOINT: 'cli',
+    });
+    expect(env).toEqual({ CLAUDE_CODE_ENTRYPOINT: 'cli' });
+  });
+});
+
+describe('settingsAuthOverrides', () => {
+  it('apiKeyHelperとenvの資格情報だけを挙げる', () => {
+    const json = JSON.stringify({
+      apiKeyHelper: '/bin/key',
+      env: { ANTHROPIC_API_KEY: 'k', ANTHROPIC_MODEL: 'm', CLAUDE_CODE_OAUTH_TOKEN: 't' },
+    });
+    expect(settingsAuthOverrides(json)).toEqual([
+      'apiKeyHelper',
+      'env.ANTHROPIC_API_KEY',
+      'env.CLAUDE_CODE_OAUTH_TOKEN',
+    ]);
+  });
+
+  it('無い・壊れているときは空', () => {
+    expect(settingsAuthOverrides('{"env":{"ANTHROPIC_MODEL":"m"}}')).toEqual([]);
+    expect(settingsAuthOverrides('{')).toEqual([]);
+    expect(settingsAuthOverrides('')).toEqual([]);
   });
 });

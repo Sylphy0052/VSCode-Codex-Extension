@@ -1,0 +1,169 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ProfileBinding, ProfileResult } from '../../src/claude/profileStore';
+import {
+  decideProfileLaunch,
+  profileLaunchFromTranscript,
+  shouldNoteProfileAuthExpired,
+  type ProfileLaunchDeps,
+} from '../../src/view/profileLaunch';
+
+function binding(reauthRequired = false): ProfileResult<ProfileBinding> {
+  return {
+    ok: true,
+    value: {
+      profile: { id: 'p1', cli: 'claude', name: '仕事', configDir: '/h/profiles/p1' },
+      isolated: true,
+      identity: 'a@example.com',
+      reauthRequired,
+    },
+  };
+}
+
+function deps(overrides: Partial<ProfileLaunchDeps> = {}): ProfileLaunchDeps {
+  return {
+    store: {
+      bindProfile: vi.fn(() => Promise.resolve(binding())),
+      findDuplicateAccount: vi.fn(() => Promise.resolve(undefined)),
+    },
+    claudeHome: '/h',
+    ensureLayout: vi.fn(() => Promise.resolve()),
+    shareMemory: vi.fn(() => Promise.resolve()),
+    readDefaultSettings: vi.fn(() => Promise.resolve('{}')),
+    ...overrides,
+  };
+}
+
+describe('decideProfileLaunch', () => {
+  it('解決できればレイアウトとauto-memoryの共有を整えて起動情報を返す', async () => {
+    const d = deps();
+    expect(await decideProfileLaunch('p1', '/w', d)).toEqual({
+      kind: 'ok',
+      launch: {
+        id: 'p1',
+        name: '仕事',
+        configDir: '/h/profiles/p1',
+        settingsPath: '/h/settings.json',
+      },
+    });
+    expect(d.ensureLayout).toHaveBeenCalledWith('/h/profiles/p1', '/h');
+    expect(d.shareMemory).toHaveBeenCalledWith('/h/profiles/p1', '/h', '/w');
+  });
+
+  it('保存先が無い・未登録なら理由を返し、既定のアカウントで開かない', async () => {
+    expect(await decideProfileLaunch('p1', '/w', deps({ store: undefined }))).toMatchObject({
+      kind: 'error',
+    });
+    const missing = deps({
+      store: {
+        bindProfile: () => Promise.resolve({ ok: false, reason: '未登録' }),
+        findDuplicateAccount: () => Promise.resolve(undefined),
+      },
+    });
+    expect(await decideProfileLaunch('p9', '/w', missing)).toEqual({
+      kind: 'error',
+      message: 'プロファイルで開けません: 未登録',
+    });
+  });
+
+  it('未ログインならログインを案内し、重複の確認もauto-memoryの共有もしない', async () => {
+    const d = deps({
+      store: {
+        bindProfile: () => Promise.resolve(binding(true)),
+        findDuplicateAccount: vi.fn(() => Promise.resolve(undefined)),
+      },
+    });
+    expect(await decideProfileLaunch('p1', '/w', d)).toEqual({
+      kind: 'loginRequired',
+      name: '仕事',
+      configDir: '/h/profiles/p1',
+    });
+    expect(d.shareMemory).not.toHaveBeenCalled();
+  });
+
+  it('同じアカウントのプロファイルがあれば止める', async () => {
+    const d = deps({
+      store: {
+        bindProfile: () => Promise.resolve(binding()),
+        findDuplicateAccount: () => Promise.resolve('既定のアカウント'),
+      },
+    });
+    const decision = await decideProfileLaunch('p1', '/w', d);
+    expect(decision.kind).toBe('error');
+    expect(decision.kind === 'error' && decision.message).toContain('既定のアカウント');
+  });
+
+  it('既定のsettings.jsonに資格情報があれば止める', async () => {
+    const d = deps({
+      readDefaultSettings: () => Promise.resolve('{"apiKeyHelper":"/bin/key"}'),
+    });
+    const decision = await decideProfileLaunch('p1', '/w', d);
+    expect(decision.kind === 'error' && decision.message).toContain('apiKeyHelper');
+    expect(d.ensureLayout).not.toHaveBeenCalled();
+  });
+
+  it('レイアウトの準備や索引の読み込みが失敗しても例外にせず理由を返す', async () => {
+    const layout = deps({ ensureLayout: () => Promise.reject(new Error('EACCES')) });
+    expect(await decideProfileLaunch('p1', '/w', layout)).toEqual({
+      kind: 'error',
+      message: 'プロファイルの準備に失敗しました: EACCES',
+    });
+    const broken = deps({
+      store: {
+        bindProfile: () => Promise.reject(new Error('索引が壊れています')),
+        findDuplicateAccount: () => Promise.resolve(undefined),
+      },
+    });
+    expect(await decideProfileLaunch('p1', '/w', broken)).toMatchObject({ kind: 'error' });
+  });
+});
+
+describe('profileLaunchFromTranscript', () => {
+  const names = new Map([['p1', '仕事']]);
+
+  it('プロファイルの履歴なら、その設定ディレクトリで起動する', () => {
+    expect(
+      profileLaunchFromTranscript('/h', '/h/profiles/p1/projects/-w/s.jsonl', names, () => true),
+    ).toEqual({
+      id: 'p1',
+      name: '仕事',
+      configDir: '/h/profiles/p1',
+      settingsPath: '/h/settings.json',
+    });
+  });
+
+  it('既定の履歴・不明な履歴・削除済みのプロファイルでは使わない', () => {
+    expect(
+      profileLaunchFromTranscript('/h', '/h/projects/-w/s.jsonl', names, () => true),
+    ).toBeUndefined();
+    expect(profileLaunchFromTranscript('/h', undefined, names, () => true)).toBeUndefined();
+    expect(
+      profileLaunchFromTranscript('/h', '/h/profiles/p1/projects/-w/s.jsonl', names, () => false),
+    ).toBeUndefined();
+  });
+});
+
+describe('shouldNoteProfileAuthExpired', () => {
+  const base = {
+    turnFinished: true,
+    disposed: false,
+    hasProfile: true,
+    turnFailed: true,
+    turnAuthFailed: true,
+    turnCompletionSeq: 3,
+    lastNoticeSeq: undefined,
+  };
+
+  it('プロファイルの会話が認証切れで落ちたターンだけ案内する', () => {
+    expect(shouldNoteProfileAuthExpired(base)).toBe(true);
+    expect(shouldNoteProfileAuthExpired({ ...base, turnFinished: false })).toBe(false);
+    expect(shouldNoteProfileAuthExpired({ ...base, disposed: true })).toBe(false);
+    expect(shouldNoteProfileAuthExpired({ ...base, hasProfile: false })).toBe(false);
+    expect(shouldNoteProfileAuthExpired({ ...base, turnFailed: false })).toBe(false);
+    expect(shouldNoteProfileAuthExpired({ ...base, turnAuthFailed: undefined })).toBe(false);
+  });
+
+  it('同じターンには2回案内しない', () => {
+    expect(shouldNoteProfileAuthExpired({ ...base, lastNoticeSeq: 3 })).toBe(false);
+    expect(shouldNoteProfileAuthExpired({ ...base, lastNoticeSeq: 2 })).toBe(true);
+  });
+});

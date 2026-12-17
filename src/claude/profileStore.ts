@@ -73,11 +73,26 @@ export class ClaudeProfileStore {
    * @param defaultGlobalConfig 既定のアカウントの`.claude.json`。渡すと、プロファイルに既定と同じ
    *   アカウントを登録していないかも確かめる。
    */
+  /** 索引の読み→書きを直列にする（同じウィンドウの中で続けて追加・削除しても片方を失わない）。 */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  /**
+   * @param defaultGlobalConfig 既定のアカウントの`.claude.json`。渡すと、プロファイルに既定と同じ
+   *   アカウントを登録していないかも確かめる。
+   * @param platform 資格情報の置き場所の判定に使う（macOSのCLIはKeychainへ置く）。
+   */
   constructor(
     private readonly claudeHome: string,
     private readonly defaultGlobalConfig?: string,
+    private readonly platform: NodeJS.Platform = process.platform,
   ) {
     this.root = join(claudeHome, 'profiles');
+  }
+
+  private serialized<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.catch(() => undefined);
+    return run;
   }
 
   dirFor(id: string): string {
@@ -94,22 +109,32 @@ export class ClaudeProfileStore {
       }
       throw e;
     }
-    const parsed: unknown = JSON.parse(raw);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // 空として扱うと、次の追加で残りのプロファイルを索引から消してしまう。壊れたことを伝えて止める
+      throw new Error(
+        `プロファイルの索引（${join(this.root, INDEX_FILE)}）が壊れています。直すか消してから使ってください`,
+      );
+    }
     if (!Array.isArray(parsed)) {
       return [];
     }
     const profiles: ClaudeProfile[] = [];
     for (const item of parsed) {
       const p = item as Partial<ClaudeProfile> | null;
+      // 表示名は画面と会話の記録に出るので、追加時と同じ検査を読むときにもかける
+      const name = typeof p?.name === 'string' ? normalizeAccountName(p.name) : undefined;
       if (
         p !== null &&
         typeof p === 'object' &&
         typeof p.id === 'string' &&
         isValidProfileId(p.id) &&
-        typeof p.name === 'string'
+        name !== undefined
       ) {
         // 設定ディレクトリは保存値を信用せず、IDから決め直す（索引の書換えで別の場所を指させない）
-        profiles.push({ id: p.id, cli: 'claude', name: p.name, configDir: this.dirFor(p.id) });
+        profiles.push({ id: p.id, cli: 'claude', name, configDir: this.dirFor(p.id) });
       }
     }
     return profiles;
@@ -120,7 +145,11 @@ export class ClaudeProfileStore {
   }
 
   /** プロファイルを追加し、設定ディレクトリを作る。資格情報の作成（ログイン）は含まない。 */
-  async add(name: string, id: string = randomUUID()): Promise<ProfileResult<ClaudeProfile>> {
+  add(name: string, id: string = randomUUID()): Promise<ProfileResult<ClaudeProfile>> {
+    return this.serialized(() => this.addNow(name, id));
+  }
+
+  private async addNow(name: string, id: string): Promise<ProfileResult<ClaudeProfile>> {
     const displayName = normalizeAccountName(name);
     if (displayName === undefined) {
       return { ok: false, reason: '表示名は1〜40文字で、改行を含めないでください' };
@@ -144,13 +173,25 @@ export class ClaudeProfileStore {
   }
 
   /** 索引から外し、設定ディレクトリを消す。資格情報と履歴もそこにあるため、呼び出し側で確認を取る。 */
-  async remove(id: string): Promise<ProfileResult<null>> {
+  remove(id: string): Promise<ProfileResult<null>> {
+    return this.serialized(() => this.removeNow(id));
+  }
+
+  private async removeNow(id: string): Promise<ProfileResult<null>> {
     const existing = await this.list();
     if (!existing.some((p) => p.id === id)) {
       return { ok: false, reason: `プロファイル${id}は登録されていません` };
     }
+    // 先に実体を消す。消せなければ索引に残し、やり直せるようにする（索引に無い実体を残さない）
+    try {
+      await rm(this.dirFor(id), { recursive: true, force: true });
+    } catch (e) {
+      return {
+        ok: false,
+        reason: `設定ディレクトリを消せませんでした: ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
     await this.write(existing.filter((p) => p.id !== id));
-    await rm(this.dirFor(id), { recursive: true, force: true });
     return { ok: true, value: null };
   }
 
@@ -164,17 +205,21 @@ export class ClaudeProfileStore {
       return { ok: false, reason: `プロファイル${profileRef}は登録されていません` };
     }
     const isolated = profile.configDir !== this.claudeHome;
-    const hasCredentials = await readFile(join(profile.configDir, '.credentials.json')).then(
+    const hasCredentialFile = await readFile(join(profile.configDir, '.credentials.json')).then(
       () => true,
       () => false,
     );
+    const identity = await this.readIdentity(profile.configDir);
+    // macOSのCLIは資格情報をKeychainへ置き、ファイルを作らない。そこでは`.claude.json`の
+    // アカウント情報の有無で見る（期限切れは起動後の認証切れの案内に任せる）
+    const loggedIn = hasCredentialFile || (this.platform === 'darwin' && identity !== undefined);
     return {
       ok: true,
       value: {
         profile,
         isolated,
-        identity: await this.readIdentity(profile.configDir),
-        reauthRequired: !hasCredentials,
+        identity,
+        reauthRequired: !loggedIn,
       },
     };
   }

@@ -13,6 +13,14 @@ export interface ProfileCommandDeps {
   /** そのプロファイルの設定ディレクトリのログイン状態を読む。 */
   readAccount(profile: { configDir: string }): Promise<AccountSnapshot>;
   logout(profile: { configDir: string }): Promise<CommandResult>;
+  /** 設定のCLIの実行ファイル。ログインのコマンドに使う。 */
+  claudePath(): string;
+  /** そのプロファイルで開いている会話の数。 */
+  countOpenSessions(profileId: string): number;
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 const ADD_LABEL = '$(add) 新しいプロファイルを追加';
@@ -25,8 +33,15 @@ function describeAccount(snapshot: AccountSnapshot): string {
 
 /** ログイン用のコマンドをターミナルへ入力する。自動実行はしない。 */
 async function startLogin(deps: ProfileCommandDeps, profile: ClaudeProfile): Promise<void> {
-  await ensureProfileLayout(profile.configDir, deps.claudeHome);
-  typeLoginCommand(profileLoginCommand(profile.configDir));
+  try {
+    await ensureProfileLayout(profile.configDir, deps.claudeHome);
+  } catch (e) {
+    void vscode.window.showErrorMessage(
+      `プロファイルの設定ディレクトリを整えられません: ${errorMessage(e)}`,
+    );
+    return;
+  }
+  typeLoginCommand(profileLoginCommand(profile.configDir, deps.claudePath()));
   void vscode.window.showInformationMessage(
     `ターミナルにログインのコマンドを入力しました。内容を確かめて Enter で実行してください（${profile.name}）`,
   );
@@ -72,6 +87,14 @@ async function operateProfile(deps: ProfileCommandDeps, profile: ClaudeProfile):
     }
     return;
   }
+  // 開いている会話は次の送信で資格情報を失って落ちるため、閉じてから削除してもらう
+  const open = deps.countOpenSessions(profile.id);
+  if (open > 0) {
+    void vscode.window.showErrorMessage(
+      `プロファイル「${profile.name}」の会話が${String(open)}件開いています。閉じてから削除してください。`,
+    );
+    return;
+  }
   const remove = '削除する';
   const answer = await vscode.window.showWarningMessage(
     `プロファイル「${profile.name}」を削除しますか？`,
@@ -90,6 +113,14 @@ async function operateProfile(deps: ProfileCommandDeps, profile: ClaudeProfile):
 
 /** プロファイルの一覧・追加・ログイン・ログアウト・削除（Issue #2427）。 */
 export async function manageClaudeProfiles(deps: ProfileCommandDeps): Promise<void> {
+  try {
+    await manageProfilesNow(deps);
+  } catch (e) {
+    void vscode.window.showErrorMessage(`プロファイルを管理できません: ${errorMessage(e)}`);
+  }
+}
+
+async function manageProfilesNow(deps: ProfileCommandDeps): Promise<void> {
   const profiles = await deps.store.list();
   const items: Array<vscode.QuickPickItem & { profile?: ClaudeProfile }> = [];
   for (const profile of profiles) {
