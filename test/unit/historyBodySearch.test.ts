@@ -1,0 +1,281 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  HISTORY_PREVIEW_MAX,
+  matchHistoryBody,
+  searchHistoryBodies,
+  type HistoryBody,
+  type HistorySearchRow,
+} from '../../src/view/historyBodySearch';
+import { SessionOpenings, type SessionEndpoint } from '../../src/view/sessionOpening';
+import {
+  EMPTY_HISTORY_FILTER,
+  filterHistoryWithBody,
+  splitMatches,
+} from '../../src/webview/missionControl/logic';
+import type { McHistoryItem } from '../../src/webview/missionControl/protocol';
+
+const recorded = (text: string, complete = true): HistoryBody => ({
+  text,
+  recorded: true,
+  complete,
+});
+
+function rows(count: number, provider: HistorySearchRow['provider'] = 'claude') {
+  return Array.from({ length: count }, (_, i) => ({ opening: i + 1, provider }));
+}
+
+describe('matchHistoryBody', () => {
+  it('大小文字を無視して最初の一致の位置・数・抜粋を返す', () => {
+    const hit = matchHistoryBody(1, '利用者\nfoo\n応答\nconst Foo = 1; foo()', 'foo');
+    expect(hit).toMatchObject({ opening: 1, offset: 4, count: 3, beyondPreview: false });
+    expect(hit?.excerpt).toContain('foo');
+    expect(matchHistoryBody(1, 'bar', 'foo')).toBeUndefined();
+  });
+
+  it('直近の発話より前の一致に印を付ける', () => {
+    const text = 'needle' + 'x'.repeat(HISTORY_PREVIEW_MAX);
+    expect(matchHistoryBody(1, text, 'needle')?.beyondPreview).toBe(true);
+    expect(matchHistoryBody(1, 'x'.repeat(10) + 'needle', 'needle')?.beyondPreview).toBe(false);
+  });
+});
+
+describe('searchHistoryBodies', () => {
+  it('ページ単位で読み、続きの行を返す', async () => {
+    const all = rows(30);
+    const body = vi.fn(async (opening: number) =>
+      recorded(opening % 2 === 0 ? `code ${String(opening)} needle()` : 'other'),
+    );
+    const base = { rows: all, query: 'NEEDLE', generation: 7, body, isCurrent: () => true };
+    const first = await searchHistoryBodies({ ...base, cursor: undefined });
+    expect(first).toMatchObject({ generation: 7, stale: false, scanned: 25, total: 30 });
+    expect(first.nextCursor).toBe(26);
+    expect(first.partial).toBe(true);
+    expect(first.hits.map((h) => h.opening)).toEqual([2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]);
+    const second = await searchHistoryBodies({ ...base, cursor: first.nextCursor });
+    expect(second.scanned).toBe(5);
+    expect(second.nextCursor).toBeUndefined();
+    expect(second.partial).toBe(false);
+    expect(second.hits.map((h) => h.opening)).toEqual([26, 28, 30]);
+  });
+
+  it('時間の目安を超えたらページを打ち切る（最低1行は読む）', async () => {
+    let t = 0;
+    const result = await searchHistoryBodies({
+      rows: rows(5),
+      query: 'a',
+      cursor: undefined,
+      generation: 1,
+      body: async () => {
+        t += 1000;
+        return recorded('a');
+      },
+      isCurrent: () => true,
+      now: () => t,
+    });
+    expect(result.scanned).toBe(1);
+    expect(result.nextCursor).toBe(2);
+  });
+
+  it('新しい検索が始まったら打ち切って古い抜粋を返さない', async () => {
+    let current = true;
+    const result = await searchHistoryBodies({
+      rows: rows(3),
+      query: 'secret-code',
+      cursor: undefined,
+      generation: 1,
+      body: async () => {
+        current = false;
+        return recorded('secret-code');
+      },
+      isCurrent: () => current,
+    });
+    expect(result).toMatchObject({ stale: true, hits: [] });
+  });
+
+  it('一覧から外れた行は結果に入れず、続きの行が無ければ古い検索として返す', async () => {
+    const result = await searchHistoryBodies({
+      rows: rows(2),
+      query: 'x',
+      cursor: undefined,
+      generation: 1,
+      body: async (opening) => (opening === 1 ? undefined : recorded('x')),
+      isCurrent: () => true,
+    });
+    expect(result.hits.map((h) => h.opening)).toEqual([2]);
+    const missing = await searchHistoryBodies({
+      rows: rows(2),
+      query: 'x',
+      cursor: 99,
+      generation: 1,
+      body: async () => recorded('x'),
+      isCurrent: () => true,
+    });
+    expect(missing.stale).toBe(true);
+  });
+
+  it('記録の無い行・途中までの行を理由付きで返す', async () => {
+    const result = await searchHistoryBodies({
+      rows: [
+        { opening: 1, provider: 'antigravity' },
+        { opening: 2, provider: 'claude' },
+        { opening: 3, provider: 'codex' },
+      ],
+      query: 'x',
+      cursor: undefined,
+      generation: 1,
+      body: async (opening) =>
+        opening === 3
+          ? recorded('x', false)
+          : { text: 'x（依頼文の代わり）', recorded: false, complete: true },
+      isCurrent: () => true,
+    });
+    expect(result.hits.map((h) => h.opening)).toEqual([3]);
+    expect(result.skipped).toEqual([
+      { opening: 1, reason: expect.stringContaining('Antigravity') },
+      { opening: 2, reason: '会話記録が残っていません' },
+      { opening: 3, reason: expect.stringContaining('最後まで読めません') },
+    ]);
+    expect(result.partial).toBe(true);
+  });
+});
+
+describe('SessionOpenings.searchBodies', () => {
+  const item = (provider: McHistoryItem['provider'], threadId: string): McHistoryItem => ({
+    provider,
+    threadId,
+    title: threadId,
+    repoKey: '/work',
+    repoLabel: 'work',
+    cwdFull: '/work',
+    updatedAt: 1,
+    archived: false,
+  });
+
+  it('会話記録と終了したタブの控えを検索し、記録の無いAntigravityは範囲外と示す', async () => {
+    const read = vi.fn(async (i: McHistoryItem) => recorded(`応答\n${i.threadId} needle`));
+    const openings = new SessionOpenings('w', () => [], read, vi.fn());
+    const ended: SessionEndpoint = {
+      provider: 'antigravity',
+      threadId: 'agy-saved',
+      cwd: '/work',
+      title: 'agy',
+      process: undefined,
+      session: {},
+      request: undefined,
+      history: () => '利用者\nneedle in agy',
+      reveal: vi.fn(),
+    };
+    openings.ended(ended);
+    const listed = openings.list([
+      item('claude', 'c1'),
+      item('codex', 'x1'),
+      item('antigravity', 'agy-none'),
+    ]);
+    const result = await openings.searchBodies('Needle', undefined, 3);
+    const byThread = new Map(listed.map((i) => [i.opening!.generation, i.threadId]));
+    expect(result.hits.map((h) => byThread.get(h.opening)).sort()).toEqual([
+      'agy-saved',
+      'c1',
+      'x1',
+    ]);
+    expect(result.skipped.map((s) => byThread.get(s.opening))).toEqual(['agy-none']);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('検索中に一覧を取り直したら古い検索の結果を返さない', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const openings = new SessionOpenings(
+      'w',
+      () => [],
+      async () => {
+        await gate;
+        return recorded('needle');
+      },
+      vi.fn(),
+    );
+    openings.list([item('claude', 'c1')]);
+    const pending = openings.searchBodies('needle', undefined, 1);
+    openings.list([item('claude', 'c2')]);
+    release();
+    expect(await pending).toMatchObject({ stale: true, hits: [] });
+  });
+
+  it('新しい検索を始めると前の検索を打ち切る', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const openings = new SessionOpenings(
+      'w',
+      () => [],
+      async () => {
+        await gate;
+        return recorded('needle');
+      },
+      vi.fn(),
+    );
+    openings.list([item('claude', 'c1')]);
+    const old = openings.searchBodies('needle', undefined, 1);
+    const fresh = openings.searchBodies('need', undefined, 2);
+    release();
+    expect(await old).toMatchObject({ stale: true });
+    expect(await fresh).toMatchObject({ stale: false, generation: 2 });
+  });
+
+  it('履歴表示は会話記録を読み切れなかったことを本文の後に書く', async () => {
+    const openings = new SessionOpenings(
+      'w',
+      () => [],
+      async () => recorded('途中', false),
+      vi.fn(),
+    );
+    const [row] = openings.list([item('claude', 'c1')]);
+    expect(
+      await openings.openSession('w', 'c1', row!.opening!.generation, 'history'),
+    ).toMatchObject({ kind: 'history', text: '途中\n記録を最後まで読めませんでした。' });
+  });
+});
+
+describe('webviewの本文検索の補助', () => {
+  it('見出しの一致と本文の一致を合わせ、repoの条件は両方に掛ける', () => {
+    const mk = (id: string, generation: number, repoKey: string): McHistoryItem => ({
+      provider: 'claude',
+      threadId: id,
+      title: id,
+      repoKey,
+      repoLabel: repoKey,
+      cwdFull: repoKey,
+      updatedAt: generation,
+      archived: false,
+      opening: { windowId: 'w', generation, status: 'unknown', resumable: true },
+    });
+    const items = [
+      mk('title-hit', 1, 'a'),
+      mk('body', 2, 'a'),
+      mk('body-other', 3, 'b'),
+      mk('none', 4, 'a'),
+    ];
+    const hits = new Set([2, 3]);
+    expect(
+      filterHistoryWithBody(items, { ...EMPTY_HISTORY_FILTER, query: 'title' }, hits).map(
+        (i) => i.threadId,
+      ),
+    ).toEqual(['body-other', 'body', 'title-hit']);
+    expect(
+      filterHistoryWithBody(
+        items,
+        { ...EMPTY_HISTORY_FILTER, query: 'title', repoKey: 'a' },
+        hits,
+      ).map((i) => i.threadId),
+    ).toEqual(['body', 'title-hit']);
+  });
+
+  it('一致を大小文字を無視して区切る', () => {
+    expect(splitMatches('a Foo b foo', 'FOO')).toEqual([
+      { text: 'a ', match: false },
+      { text: 'Foo', match: true },
+      { text: ' b ', match: false },
+      { text: 'foo', match: true },
+    ]);
+    expect(splitMatches('abc', '')).toEqual([{ text: 'abc', match: false }]);
+  });
+});

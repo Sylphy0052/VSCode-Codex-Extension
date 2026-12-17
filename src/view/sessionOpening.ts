@@ -1,5 +1,11 @@
 import type { SessionProvider } from '../orchestrator/sessionBridge';
-import type { McHistoryItem, McOpenMode, McOpenResult } from '../webview/missionControl/protocol';
+import type {
+  McHistoryItem,
+  McHistorySearchResult,
+  McOpenMode,
+  McOpenResult,
+} from '../webview/missionControl/protocol';
+import { searchHistoryBodies, type HistoryBody } from './historyBodySearch';
 
 export interface SessionEndpoint {
   provider: SessionProvider;
@@ -24,8 +30,10 @@ function key(provider: SessionProvider, id: string, cwd: string): string {
   return JSON.stringify([provider, id, cwd]);
 }
 
+const RECENT_MARK = '…（直近の発話を表示）\n';
+
 function recentHistory(text: string): string {
-  return text.length > 64000 ? '…（直近の発話を表示）\n' + text.slice(-64000) : text;
+  return text.length > 64000 ? RECENT_MARK + text.slice(-64000) : text;
 }
 
 /** 通常タブに発話が残らない共通画面の接続用。履歴から指示は送らない。 */
@@ -61,11 +69,13 @@ export class SessionOpenings {
   private readonly views: Set<Map<number, Row>>;
   private readonly counter: { value: number };
   private readonly resuming: Set<string>;
+  /** 本文検索の番号。新しい検索で上げ、古い検索を打ち切る（画面ごと）。 */
+  private searchToken = 0;
 
   constructor(
     private readonly windowId: string,
     private readonly current: () => SessionEndpoint[],
-    private readonly read: (item: McHistoryItem) => Promise<string>,
+    private readonly read: (item: McHistoryItem) => Promise<HistoryBody>,
     private readonly resume: (item: McHistoryItem) => Promise<string | undefined>,
     parent?: SessionOpenings,
   ) {
@@ -83,7 +93,7 @@ export class SessionOpenings {
    */
   forView(
     current: () => SessionEndpoint[],
-    read: (item: McHistoryItem) => Promise<string> = this.read,
+    read: (item: McHistoryItem) => Promise<HistoryBody> = this.read,
     resume: (item: McHistoryItem) => Promise<string | undefined> = this.resume,
   ): SessionOpenings {
     return new SessionOpenings(this.windowId, current, read, resume, this);
@@ -92,7 +102,7 @@ export class SessionOpenings {
   /** forViewで作った画面を閉じたときに呼ぶ。 */
   dispose(): void {
     this.views.delete(this.rows);
-    this.rows.clear();
+    this.reset();
   }
 
   ended = (endpoint: SessionEndpoint): void => {
@@ -124,6 +134,8 @@ export class SessionOpenings {
 
   reset(): void {
     this.rows.clear();
+    // 一覧を取り直す・画面を閉じると、行の番号が変わるので進行中の本文検索をやめる
+    this.searchToken++;
   }
 
   list(items: McHistoryItem[]): McHistoryItem[] {
@@ -230,13 +242,7 @@ export class SessionOpenings {
       }
     }
     const { saved } = row;
-    const tabHistory =
-      current &&
-      current.session === row.session?.deref() &&
-      (!current.process || current.process === row.process?.deref())
-        ? current.history()
-        : undefined;
-    const text = tabHistory || saved?.text || (await this.read(item));
+    const text = this.tabHistory(row, current) || saved?.text || readText(await this.read(item));
     if (this.rows.get(generation) !== row) return { kind: 'unknown' };
     return {
       kind: 'history',
@@ -244,4 +250,65 @@ export class SessionOpenings {
       status: current?.ended || (!current && saved) ? 'ended' : 'unknown',
     };
   }
+
+  /**
+   * 直前に渡した一覧の本文を検索する（Issue #2397）。本文の取り方は`openSession`の履歴表示と
+   * 同じ（生きているタブ→終了したタブの控え→会話記録）。新しい検索が始まった、または一覧を
+   * 取り直した（行が消えた）ら打ち切る。
+   */
+  searchBodies(
+    query: string,
+    cursor: number | undefined,
+    generation: number,
+  ): Promise<McHistorySearchResult> {
+    const token = ++this.searchToken;
+    const rows = this.rows;
+    const snapshot = [...rows.entries()];
+    return searchHistoryBodies({
+      rows: snapshot.map(([opening, row]) => ({ opening, provider: row.item.provider })),
+      query,
+      cursor,
+      generation,
+      isCurrent: () => token === this.searchToken,
+      body: async (opening) => {
+        const row = rows.get(opening);
+        if (!row) return undefined;
+        const body = await this.bodyOf(row);
+        // 読んでいる間に一覧を取り直した・画面を閉じたら、その行の本文を返さない
+        return rows.get(opening) === row ? body : undefined;
+      },
+    });
+  }
+
+  private async bodyOf(row: Row): Promise<HistoryBody> {
+    const { item } = row;
+    const current = this.current().find(
+      (e) => e.provider === item.provider && e.threadId === item.threadId && e.cwd === item.cwdFull,
+    );
+    const text = this.tabHistory(row, current) || row.saved?.text;
+    // 控えの先頭の案内は発話ではないので検索しない
+    if (text)
+      return {
+        text: text.startsWith(RECENT_MARK) ? text.slice(RECENT_MARK.length) : text,
+        recorded: true,
+        complete: true,
+      };
+    if (item.provider === 'antigravity' || item.transcriptMissing)
+      return { text: '', recorded: false, complete: true };
+    return this.read(item);
+  }
+
+  /** 行を渡したときのタブがまだ開いていれば、その発話。 */
+  private tabHistory(row: Row, current: SessionEndpoint | undefined): string | undefined {
+    return current &&
+      current.session === row.session?.deref() &&
+      (!current.process || current.process === row.process?.deref())
+      ? current.history()
+      : undefined;
+  }
+}
+
+/** 会話記録から読んだ本文を、履歴の表示用の文にする。 */
+function readText(body: HistoryBody): string {
+  return body.text + (body.complete ? '' : '\n記録を最後まで読めませんでした。');
 }

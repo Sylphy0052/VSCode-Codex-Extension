@@ -88,6 +88,69 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     view.dispose();
   });
 
+  it('historySearch: 検索の指定を確かめてから渡し、再読込前の応答は返さない（Issue #2397）', async () => {
+    const result = {
+      generation: 1,
+      stale: false,
+      hits: [],
+      skipped: [],
+      scanned: 0,
+      total: 0,
+      partial: false,
+    };
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const historySearch = vi.fn(async (_q: string, _c: number | undefined, generation: number) => {
+      if (generation === 9) await gate;
+      return { ...result, generation };
+    });
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      {
+        lifecycle: async () => ({ cancelled: true }),
+        history: async () => [],
+        historyOpen: async () => undefined,
+        historySearch,
+      },
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const send = (seq: number, extra: Record<string, unknown>) =>
+      panel.webview.simulateMessage({ type: 'historySearch', seq, ...extra });
+    // 再読込の前に始めた検索は、応答が後から来ても返さない
+    send(7, { query: 'needle', generation: 9 });
+    panel.webview.simulateMessage({ type: 'ready' });
+    send(1, { query: 'needle', generation: 1 });
+    send(2, { query: '   ', generation: 1 });
+    send(3, { query: 'x'.repeat(201), generation: 1 });
+    send(4, { query: 'needle', cursor: 1.5, generation: 1 });
+    send(5, { query: 'needle', generation: '1' });
+    send(6, { query: 'needle', cursor: 3, generation: 2 });
+    release();
+    await vi.waitFor(() => expect(historySearch).toHaveBeenCalledTimes(3));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(historySearch).toHaveBeenCalledWith('needle', undefined, 1);
+    expect(historySearch).toHaveBeenCalledWith('needle', 3, 2);
+    const replies = panel.webview.sent.filter((m) => (m as { type: string }).type === 'reply');
+    const bySeq = new Map(replies.map((m) => [(m as { seq: number }).seq, m]));
+    expect([...bySeq.keys()].sort()).toEqual([1, 2, 3, 4, 5, 6]);
+    for (const seq of [2, 3, 4, 5]) {
+      expect(bySeq.get(seq)).toEqual({
+        type: 'reply',
+        seq,
+        ok: false,
+        error: '検索の指定が正しくありません',
+      });
+    }
+    expect(bySeq.get(6)).toMatchObject({ ok: true, historySearch: { generation: 2 } });
+    view.dispose();
+  });
+
   it('copyRef: 確かめた宛先からセッションidを組み立ててコピーし、形の合わない宛先は断る（Issue #2138）', async () => {
     const { panel } = open(() => snapshot(0));
     env.clipboard.written.length = 0;

@@ -17,6 +17,7 @@ import type {
   McHandoffListing,
   McHandoffQuery,
   McHistoryItem,
+  McHistorySearchResult,
   McOpenMode,
   McOpening,
   McOpenResult,
@@ -119,6 +120,7 @@ export interface ReplyResult {
   opened?: McOpenResult | undefined;
   history?: McHistoryItem[] | undefined;
   historyOmitted?: number | undefined;
+  historySearch?: McHistorySearchResult | undefined;
   handoffs?: McHandoffListing | undefined;
   workUnits?: McWorkUnit[] | undefined;
   unitCost?: McUnitCost | undefined;
@@ -177,6 +179,12 @@ export interface Bridge {
   openSession(opening: McOpening, sessionId: string, mode: McOpenMode): Promise<ReplyResult>;
   /** 履歴の1件を開き直す。 */
   historyOpen(provider: McProvider, threadId: string): Promise<ReplyResult>;
+  /** 履歴の本文を検索する（Issue #2397）。応答は`historySearch`。 */
+  historySearch(
+    query: string,
+    cursor: number | undefined,
+    generation: number,
+  ): Promise<ReplyResult>;
   /** handoff台帳を絞り込んで取り寄せる（Issue #2178）。 */
   handoffLedger(query: McHandoffQuery): Promise<ReplyResult>;
   /** handoff本文をエディタで開かせる。 */
@@ -477,6 +485,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           opened: message.opened,
           history: message.history,
           historyOmitted: message.historyOmitted,
+          historySearch: message.historySearch,
           handoffs: message.handoffs,
           workUnits: message.workUnits,
           unitCost: message.unitCost,
@@ -590,6 +599,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     openSession: ({ windowId, generation }, sessionId, mode) =>
       call({ type: 'openSession', windowId, generation, sessionId, mode }),
     historyOpen: (provider, threadId) => call({ type: 'historyOpen', provider, threadId }),
+    historySearch: (query, cursor, generation) =>
+      call({ type: 'historySearch', query, cursor, generation }),
     handoffLedger: (query) => call({ type: 'handoffLedger', query }),
     handoffOpen: (name) => call({ type: 'handoffOpen', name }),
     workUnits: (days) => call({ type: 'workUnits', days }),

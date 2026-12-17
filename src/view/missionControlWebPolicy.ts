@@ -42,6 +42,7 @@ const TYPE_POLICY = {
   launch: 'allow',
   openSession: 'allow',
   historyOpen: 'allow',
+  historySearch: 'allow',
   runOp: 'allow',
   runParallel: 'allow',
   issueStart: 'allow',
