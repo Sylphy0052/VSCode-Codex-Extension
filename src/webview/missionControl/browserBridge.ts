@@ -2,6 +2,7 @@ import { MAX_ATTACHMENT_BYTES, SUPPORTED_MEDIA_TYPES } from '../../provider/atta
 import { SESSION_TARGET_PREFIX } from '../../orchestrator/sessionBridge';
 import type { McAttachment, McTarget } from './protocol';
 import { REPORT_URL_ERROR, type Bridge, type ReplyResult } from './bridge';
+import type { NoteDockRaw, NoteDockRequest } from './noteDock';
 
 /**
  * ブラウザー版Mission Control（Issue #2517）では、VS Codeのダイアログやクリップボードを使う
@@ -92,6 +93,29 @@ async function reportUrl(scope: object | null, to: McTarget): Promise<ReplyResul
   }
 }
 
+const NOTEDOCK_ERROR = 'NoteDockを読み込めませんでした';
+
+/** 配信の補助スクリプトが置く、NoteDockの取り寄せ（Issue #2519）。 */
+async function noteDock(scope: object | null, request: NoteDockRequest): Promise<NoteDockRaw> {
+  const fetcher = (scope as { __missionControlNoteDock?: unknown } | null)
+    ?.__missionControlNoteDock;
+  if (typeof fetcher !== 'function') return { ok: false, error: NOTEDOCK_ERROR };
+  try {
+    const result = (await (fetcher as (request: NoteDockRequest) => Promise<unknown>)(request)) as {
+      ok?: unknown;
+      data?: unknown;
+      error?: unknown;
+    } | null;
+    if (result?.ok === true) return { ok: true, data: result.data };
+    return {
+      ok: false,
+      error: typeof result?.error === 'string' ? result.error : NOTEDOCK_ERROR,
+    };
+  } catch {
+    return { ok: false, error: NOTEDOCK_ERROR };
+  }
+}
+
 /** ブラウザー用に、VS Codeに頼る操作を差し替えたBridgeを返す。 */
 export function withBrowserOperations(bridge: Bridge, doc: Document, nav: Navigator): Bridge {
   return {
@@ -100,6 +124,7 @@ export function withBrowserOperations(bridge: Bridge, doc: Document, nav: Naviga
     pickAttachments: () => pickImages(doc),
     copyRef: (to) => copyRef(nav, to),
     reportUrl: (to) => reportUrl(doc.defaultView, to),
+    noteDock: (request) => noteDock(doc.defaultView, request),
     pickFolder: () =>
       Promise.resolve({ ok: false, error: 'ブラウザーでは一覧のフォルダから選んでください' }),
   };

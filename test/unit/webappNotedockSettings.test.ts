@@ -149,6 +149,8 @@ describe('WebUIのNoteDockの接続設定を拡張から渡す（Issue #2519）'
     const first = await get('/api/sessions');
     expect(first.projects).toEqual({ A: 7 });
     expect(first.integrations).toMatchObject({ notedock: true });
+    // ブラウザー版MCの欄は、使えるかとプロジェクトだけを受け取る（トークンは返さない）
+    expect(await get('/api/notes/config')).toEqual({ enabled: true, projects: { A: 7 } });
     const listed = (await get('/api/notes')) as { items: { id: number }[]; guest: boolean };
     expect(listed.items.map((note) => note.id)).toEqual([7]);
     expect(listed.guest).toBe(false);
@@ -169,6 +171,7 @@ describe('WebUIのNoteDockの接続設定を拡張から渡す（Issue #2519）'
     expect(state.integrations).toMatchObject({ notedock: false });
     expect(state.projects).toEqual({});
     expect(await get('/api/notes')).toEqual({ error: '未設定' });
+    expect(await get('/api/notes/config')).toEqual({ enabled: false, projects: {} });
   });
 
   it('プロジェクトの対応表が不正なら、NoteDockへ接続せずに設定の確認を促す', async () => {

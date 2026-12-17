@@ -20,6 +20,7 @@ import {
   SideQuestionForm,
 } from './extras';
 import { ForgeDialog } from './forgeView';
+import { NoteDockDialog } from './noteDockView';
 import { GitPanel } from './gitPanel';
 import { OTHER_WINDOW_GIT } from './gitProtocol';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
@@ -408,6 +409,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [issuesOpen, setIssuesOpen] = useState(false);
   // ブラウザー版のIssue・PR/MRとロードマップ（Issue #2519）
   const [forgeOpen, setForgeOpen] = useState(false);
+  const [noteDockOpen, setNoteDockOpen] = useState(false);
   // 費用・利用枠の詳細、MCの設定、絞り込みの保存（Issue #2162）
   const [usageOpen, setUsageOpen] = useState(false);
   /** 利用枠の推移グラフ（Issue #2176）。 */
@@ -1664,7 +1666,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     launchOpen,
     historyOpen,
     ledgerOpen: ledger !== undefined,
-    issuesOpen: issuesOpen || forgeOpen,
+    issuesOpen: issuesOpen || forgeOpen || noteDockOpen,
     opDialogOpen: opDialog !== undefined,
     globalDialogOpen:
       prefsOpen ||
@@ -1686,7 +1688,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     launchOpen,
     historyOpen,
     ledgerOpen: ledger !== undefined,
-    issuesOpen: issuesOpen || forgeOpen,
+    issuesOpen: issuesOpen || forgeOpen || noteDockOpen,
     opDialogOpen: opDialog !== undefined,
     globalDialogOpen:
       prefsOpen ||
@@ -1750,6 +1752,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           setLedger(undefined);
           setIssuesOpen(false);
           setForgeOpen(false);
+          setNoteDockOpen(false);
           setOpDialog(undefined);
           setPrefsOpen(false);
           setConfigSyncOpen(false);
@@ -1958,6 +1961,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           browser={bridge.browser}
           onIssues={() => setIssuesOpen(true)}
           onForge={bridge.browser === true ? () => setForgeOpen(true) : undefined}
+          onNoteDock={
+            bridge.browser === true && bridge.noteDock !== undefined
+              ? () => setNoteDockOpen(true)
+              : undefined
+          }
           selectedTask={effectiveTask?.taskId}
           onSelectTask={setSelectedTask}
           onTaskOp={runTaskOp}
@@ -2472,6 +2480,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           folders={runsSnap?.folders ?? []}
           onClose={() => setForgeOpen(false)}
         />
+      ) : null}
+      {noteDockOpen && bridge.noteDock !== undefined ? (
+        <NoteDockDialog fetch={bridge.noteDock} onClose={() => setNoteDockOpen(false)} />
       ) : null}
       {historyOpen ? (
         <HistoryDialog

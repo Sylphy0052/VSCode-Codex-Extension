@@ -3,6 +3,7 @@ import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
+import type { NoteDockRaw, NoteDockRequest } from './noteDock';
 import type { RoundtableRecord } from '../../roundtable/types';
 import type {
   McApprovalDetail,
@@ -230,6 +231,11 @@ export interface Bridge {
    * VS Code版は今までどおり報告をVS Codeで開く。
    */
   reportUrl?: ((target: McTarget) => Promise<ReplyResult>) | undefined;
+  /**
+   * NoteDockの設定・一覧・本文をWebUIのサーバーから受け取る（Issue #2519）。ブラウザー版だけが
+   * 持つ。応答の形は`noteDock.ts`の`parseNoteDock*`で確かめる。
+   */
+  noteDock?: ((request: NoteDockRequest) => Promise<NoteDockRaw>) | undefined;
   documentLinks(
     conversationKey: string,
     expectedRevision: number,

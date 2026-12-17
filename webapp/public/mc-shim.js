@@ -508,9 +508,44 @@
     }
   }
 
+  // NoteDockの設定・一覧・本文を、署名した要求で受け取る（Issue #2519、browserBridge.ts）。
+  // 経路はここで組み、画面からは種類と値だけを受け取る。応答の形は画面の側で確かめる
+  async function noteDock(request) {
+    if (!session || !instance) return { ok: false, error: '接続し直してから開いてください' };
+    let path;
+    if (request?.kind === 'config') path = '/api/notes/config';
+    else if (request?.kind === 'item')
+      path = '/api/notes/item?id=' + encodeURIComponent(String(request.id));
+    else if (request?.kind === 'list') {
+      const params = [];
+      if (request.project !== null && request.project !== undefined)
+        params.push('project=' + encodeURIComponent(String(request.project)));
+      if (typeof request.query === 'string' && request.query !== '')
+        params.push('q=' + encodeURIComponent(request.query));
+      path = '/api/notes' + (params.length ? '?' + params.join('&') : '');
+    } else return { ok: false, error: 'NoteDockの要求を確認してください' };
+    try {
+      const response = await fetch(path, {
+        headers: await headers('GET', path),
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = await response.json().catch(() => undefined);
+      if (!response.ok || data === undefined)
+        return {
+          ok: false,
+          error: typeof data?.error === 'string' ? data.error : 'NoteDockを読み込めませんでした',
+        };
+      return { ok: true, data };
+    } catch {
+      return { ok: false, error: 'NoteDockを読み込めませんでした' };
+    }
+  }
+
   // 画面はこれを見て、VS Codeのダイアログに頼る操作をブラウザーの中で済ませる（browserBridge.ts）
   window.__missionControlBrowser = true;
   window.__missionControlReportUrl = reportUrl;
+  window.__missionControlNoteDock = noteDock;
   window.acquireVsCodeApi = () => ({
     postMessage(message) {
       const item = { op: crypto.randomUUID(), message };
