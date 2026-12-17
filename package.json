@@ -748,7 +748,6 @@
     ],
     "configuration": [
       {
-        "id": "agentSessions.chat",
         "title": "Agent Sessions: 会話",
         "order": 1,
         "properties": {
@@ -1264,7 +1263,6 @@
         }
       },
       {
-        "id": "agentSessions.codex",
         "title": "Agent Sessions: Codex",
         "order": 2,
         "properties": {
@@ -1416,7 +1414,6 @@
         }
       },
       {
-        "id": "agentSessions.claude",
         "title": "Agent Sessions: Claude Code",
         "order": 3,
         "properties": {
@@ -1528,7 +1525,6 @@
         }
       },
       {
-        "id": "agentSessions.workflows",
         "title": "Agent Sessions: ワークフロー・Run",
         "order": 4,
         "properties": {
@@ -2049,7 +2045,6 @@
         }
       },
       {
-        "id": "agentSessions.handoff",
         "title": "Agent Sessions: 引き継ぎ",
         "order": 5,
         "properties": {
@@ -2218,7 +2213,6 @@
         }
       },
       {
-        "id": "agentSessions.missionControl",
         "title": "Agent Sessions: Mission Control・通知",
         "order": 6,
         "properties": {
@@ -2359,7 +2353,6 @@
         }
       },
       {
-        "id": "agentSessions.review",
         "title": "Agent Sessions: レビュー・相談",
         "order": 7,
         "properties": {
@@ -2554,7 +2547,6 @@
         }
       },
       {
-        "id": "agentSessions.other",
         "title": "Agent Sessions: その他",
         "order": 8,
         "properties": {
