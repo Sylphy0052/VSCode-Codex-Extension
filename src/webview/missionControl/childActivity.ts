@@ -66,12 +66,12 @@ function isTerminal(status: ChildStatus | undefined): boolean {
   return status === 'completed' || status === 'stopped';
 }
 
-function sameRef(a: ChildRef, b: ChildRef): boolean {
-  return a.provider === b.provider && a.key === b.key && a.id === b.id;
-}
-
+/**
+ * 会話の先頭まで読めていないか。同じウィンドウの経路は範囲を必ず付けるので、先頭まで読めていれば`start`は0。
+ * 範囲が捨てられて`start`が無いときは位置が分からず、先頭まで読めた保証が無いので未取得とみなす。
+ */
 function isMissing(source: ChildSource): boolean {
-  return source.start !== undefined && source.start > 0;
+  return source.start === undefined || source.start > 0;
 }
 
 /** 1つの会話の中で、指定した子に属するイベントを時系列に集める。eventIdで重複を除く。 */
@@ -114,12 +114,18 @@ function statusOf(events: readonly ChildEvent[]): ChildStatus {
 /** 読み込み済みのやり取りに現れる子を、現れた順に一覧にする。 */
 export function listChildren(sources: readonly ChildSource[]): ChildSummary[] {
   const refs: ChildRef[] = [];
+  // 重複判定はprovider・key・idを連結せず、入れ子のMapで行う（区切り文字の衝突を避ける）
+  const seen = new Map<string, Map<string, Set<string>>>();
   for (const source of sources) {
     for (const turn of source.turns) {
       for (const child of turn.children ?? []) {
-        const ref = { provider: source.provider, key: source.key, id: child.id };
-        if (!refs.some((r) => sameRef(r, ref))) {
-          refs.push(ref);
+        const byKey = seen.get(source.provider) ?? new Map<string, Set<string>>();
+        seen.set(source.provider, byKey);
+        const ids = byKey.get(source.key) ?? new Set<string>();
+        byKey.set(source.key, ids);
+        if (!ids.has(child.id)) {
+          ids.add(child.id);
+          refs.push({ provider: source.provider, key: source.key, id: child.id });
         }
       }
     }

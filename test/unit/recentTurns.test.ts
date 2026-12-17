@@ -226,6 +226,51 @@ describe('子（subagent）の印（Issue #2424）', () => {
     expect(turns[2]?.children).toBeUndefined();
   });
 
+  it('Claudeの子のEdit（diffの行）にも印を付ける', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          {
+            ...item('fileChange', '', 'f1'),
+            parentToolUseId: 'agent1',
+            diffs: [
+              {
+                kind: 'update',
+                path: 'a.ts',
+                diff: '+x',
+                movePath: undefined,
+                editReplace: undefined,
+              },
+            ],
+          },
+        ],
+      },
+      10,
+    );
+    expect(turns[0]?.role).toBe('diff');
+    expect(turns[0]?.children).toEqual([{ id: 'agent1', eventId: 'f1' }]);
+  });
+
+  it('長すぎる・改行入りのCodex threadIdは印に載せない', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          tool({
+            id: 'ca',
+            kind: 'collabAgentToolCall',
+            agents: [
+              { threadId: 'ok', status: 'running' },
+              { threadId: 'x'.repeat(257), status: 'running' },
+              { threadId: 'a\nb', status: 'running' },
+            ],
+          }),
+        ],
+      },
+      10,
+    );
+    expect(turns[0]?.children?.map((c) => c.id)).toEqual(['ok']);
+  });
+
   it('Codexのagentsを子thread単位の印にし、状態を写す', () => {
     const turns = readRecentTurns(
       {

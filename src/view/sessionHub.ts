@@ -20,7 +20,7 @@ import {
   type PendingAnswerMode,
   type PendingItem,
 } from './pendingItem';
-import type { McChatUsageRow } from '../webview/missionControl/protocol';
+import type { McChatUsageRow, McChildStatus } from '../webview/missionControl/protocol';
 import { readSharedChatUsage } from './missionControlChatUsage';
 import type { SessionActivityState } from './sessionActivity';
 import { isCompactThresholdPercent } from './compactThreshold';
@@ -1121,9 +1121,6 @@ export interface SessionRecentTurn {
   children?: SessionChildRef[] | undefined;
 }
 
-/** 子の状態（Issue #2424）。判らないものは`unknown`で、推測で補わない。 */
-export type SessionChildStatus = 'running' | 'stopped' | 'completed' | 'unknown';
-
 /**
  * やり取り1件が属する子（subagent）1つ分の印（Issue #2424）。
  *
@@ -1136,18 +1133,13 @@ export interface SessionChildRef {
   id: string;
   eventId: string;
   root?: true | undefined;
-  status?: SessionChildStatus | undefined;
+  status?: McChildStatus | undefined;
 }
 
-/** 1やり取りが持つ子の印の上限。1回の呼び出しで起動する子はこれを超えない。 */
+/** 1やり取りが持つ子の印の上限。メッセージの大きさを抑えるために置いた値で、これを超える子は印を載せない。 */
 export const MAX_TURN_CHILDREN = 16;
 
-const CHILD_STATUSES: readonly SessionChildStatus[] = [
-  'running',
-  'stopped',
-  'completed',
-  'unknown',
-];
+const CHILD_STATUSES: readonly McChildStatus[] = ['running', 'stopped', 'completed', 'unknown'];
 
 /** 別の版・別ウィンドウから届いた子の印を、形の合うものだけ通す（Issue #2424）。 */
 export function parseChildRefs(value: unknown): SessionChildRef[] | undefined {
@@ -2005,7 +1997,7 @@ function parseRecentTurns(raw: readonly unknown[]): SessionRecentTurn[] {
       // 復元点（#2419）。同じく形の合うものだけ通す
       checkpoint: v.role === 'diff' ? parseCheckpointView(v.checkpoint) : undefined,
       // 子（subagent）の印（#2424）。形の合うものだけ通す
-      children: v.role === 'tool' ? parseChildRefs(v.children) : undefined,
+      children: v.role === 'tool' || v.role === 'diff' ? parseChildRefs(v.children) : undefined,
     });
   }
   return turns;

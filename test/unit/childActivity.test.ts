@@ -96,6 +96,18 @@ describe('childActivity（Issue #2424）', () => {
     expect(childActivity([full], ref, 'nope').missing).toBe(true);
   });
 
+  it('範囲が分からない（startが無い）ときも未取得にする', () => {
+    const source: ChildSource = {
+      provider: 'claude',
+      key: 'k1',
+      start: undefined,
+      turns: [tool('Read', ev('A', 'a9'))],
+    };
+    const ref = { provider: 'claude', key: 'k1', id: 'A' };
+    expect(listChildren([source])[0]?.missing).toBe(true);
+    expect(childActivity([source], ref).missing).toBe(true);
+  });
+
   it('見出しの改行や制御文字を1行にする', () => {
     const source: ChildSource = {
       provider: 'claude',

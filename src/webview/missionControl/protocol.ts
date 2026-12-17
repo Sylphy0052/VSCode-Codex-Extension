@@ -1214,12 +1214,15 @@ export interface McTurn {
   children?: McChildRef[] | undefined;
 }
 
+/** 子の状態（Issue #2424）。判らないものは`unknown`で、推測で補わない。ホストもこの型を使う。 */
+export type McChildStatus = 'running' | 'stopped' | 'completed' | 'unknown';
+
 /** 子（subagent）の印（Issue #2424）。`SessionChildRef`（view/sessionHub.ts）と同じ形。 */
 export interface McChildRef {
   id: string;
   eventId: string;
   root?: true | undefined;
-  status?: 'running' | 'stopped' | 'completed' | 'unknown' | undefined;
+  status?: McChildStatus | undefined;
 }
 
 // 登録ごとにホストが発行するkeyで対象を引く。画面からパスや承認IDは受け取らない。

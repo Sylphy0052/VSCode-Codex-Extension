@@ -5,6 +5,7 @@ import {
   buildContextUsage,
   capOutput,
   currentTurnIndex,
+  isFinishedItemStatus,
   NO_BACKGROUND_TERMINALS,
   NO_TODO_HISTORY,
   NO_TODOS,
@@ -877,7 +878,7 @@ function partialId(state: ChatState, inner: Record<string, unknown>, kind: strin
  */
 function upsertToolStart(items: readonly ChatItem[], item: ChatItem): ChatItem[] {
   const existing = items.find((i) => i.id === item.id);
-  if (existing !== undefined && existing.status !== undefined && existing.status !== 'running') {
+  if (existing !== undefined && isFinishedItemStatus(existing.status)) {
     return items as ChatItem[];
   }
   return upsert(items, item);

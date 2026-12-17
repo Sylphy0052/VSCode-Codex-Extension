@@ -14,6 +14,7 @@ import {
   deriveCodexBackgroundTerminals,
   deriveReviewing,
   initialChatState,
+  isFinishedItemStatus,
   isOpenableSearchUrl,
   markInterruptedCommands,
   normalizeItem,
@@ -1948,5 +1949,29 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
     expect(again.items).toEqual(done.items);
     expect(again.items[0]?.status).toBe('completed');
     expect(again.items[0]?.agents?.[0]?.status).toBe('completed');
+  });
+
+  it('終端でない独自statusの項目へのitem/startedは更新する', () => {
+    const activity = (kind: string) => ({
+      id: 'sa_1',
+      type: 'subAgentActivity',
+      kind,
+      agentPath: 'worker',
+    });
+    const first = feed(initialChatState, [
+      ['item/started', { turnId: TURN, item: activity('started') }],
+    ]);
+    expect(first.items[0]?.status).toBe('started');
+    const again = feed(first, [['item/started', { turnId: TURN, item: activity('interacted') }]]);
+    expect(again.items[0]?.status).toBe('interacted');
+  });
+
+  it('isFinishedItemStatusは終端の値だけを真にする', () => {
+    for (const s of ['completed', 'failed', 'declined', 'interrupted', 'エラー', 'exit 1']) {
+      expect(isFinishedItemStatus(s)).toBe(true);
+    }
+    for (const s of [undefined, 'inProgress', 'running', 'started', 'interacted']) {
+      expect(isFinishedItemStatus(s)).toBe(false);
+    }
   });
 });

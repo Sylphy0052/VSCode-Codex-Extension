@@ -1324,6 +1324,7 @@ describe('SessionHubRequestPort', () => {
               ],
             },
             { role: 'user', text: 'b', truncated: false, children: [good] },
+            { role: 'diff', text: 'c', truncated: false, children: [good] },
           ],
         },
       }),
@@ -1336,6 +1337,7 @@ describe('SessionHubRequestPort', () => {
     expect(turns.payload?.turns?.map((t) => t.children)).toEqual([
       [good, { id: 'c', eventId: 'e2' }],
       undefined,
+      [good],
     ]);
   });
 

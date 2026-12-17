@@ -15,7 +15,9 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   codex: 'Codex',
 };
 
-/** 会話詳細に出す「子の作業」一覧と、選んだ子の活動履歴 (#2424) */
+const NO_NAME_LABEL = '（名前なし）';
+
+/** 会話詳細に出す「子の作業」一覧と、選んだ子の活動履歴（Issue #2424） */
 export function ChildActivitySummary(props: {
   provider: string;
   conversationKey: string;
@@ -67,7 +69,7 @@ export function ChildActivitySummary(props: {
                   class="child-activity-open"
                   onClick={() => setSelected(child.ref.id === selected ? undefined : child.ref.id)}
                 >
-                  {child.latest === '' ? '（名前なし）' : child.latest}
+                  {child.latest === '' ? NO_NAME_LABEL : child.latest}
                 </button>
               </td>
               <td>{providerLabel}</td>
@@ -100,7 +102,7 @@ export function ChildActivitySummary(props: {
                   class="child-activity-jump"
                   onClick={() => props.onJump(event.index)}
                 >
-                  {event.title === '' ? '（名前なし）' : event.title}
+                  {event.title === '' ? NO_NAME_LABEL : event.title}
                 </button>
               </li>
             ))}

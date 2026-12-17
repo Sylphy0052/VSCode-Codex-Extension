@@ -209,9 +209,32 @@ export interface ChatItem {
 /** `collabAgentToolCall`が指す子thread1つ分（Issue #2424）。 */
 export interface CollabAgentRef {
   threadId: string;
-  /** app-serverのCollabAgentStatus。届いていなければundefined。 */
+  /** app-serverのCollabAgentStatus。空・未到達ならundefined。 */
   status: string | undefined;
 }
+
+/**
+ * 項目のstatusが終端か（Issue #2424）。「進行中」の定義をここ1か所に置く。
+ *
+ * 終端の値の許可リストで見る。subAgentActivityのstatusはkind（started・interacted・interrupted）を
+ * 入れるため、「進行中以外は終了」とすると誤る。Codexは`completed`・`failed`・`declined`、
+ * Claudeは`completed`・`エラー`・`interrupted`・`background`・`exit <code>`を使う。
+ */
+export function isFinishedItemStatus(status: string | undefined): boolean {
+  if (status === undefined) {
+    return false;
+  }
+  return FINISHED_ITEM_STATUSES.has(status) || /^exit -?\d+$/u.test(status);
+}
+
+const FINISHED_ITEM_STATUSES: ReadonlySet<string> = new Set([
+  'completed',
+  'failed',
+  'declined',
+  'interrupted',
+  'background',
+  'エラー',
+]);
 
 /**
  * 1項目の本文として保持する上限。
@@ -1214,6 +1237,7 @@ function describeCollabAgentToolCall(item: Record<string, unknown>): {
 /**
  * `collabAgentToolCall`が指す子threadを、`receiverThreadIds`と`agentsStates`から集める
  * （Issue #2424）。receiverに無くagentsStatesだけにあるthreadも拾う。
+ * `describeCollabAgentToolCall`と同じ読み方をする（あちらは表示用の文字列、こちらは構造）。
  */
 export function readCollabAgents(item: Record<string, unknown>): CollabAgentRef[] {
   const states = rec(item['agentsStates']);
@@ -2029,13 +2053,7 @@ export function applyEvent(
       // 再送された開始通知で、終了済みの項目を戻さない（Issue #2424）
       const resent =
         method === 'item/started' &&
-        state.items.some(
-          (i) =>
-            i.id === item.id &&
-            i.status !== undefined &&
-            i.status !== 'inProgress' &&
-            i.status !== 'running',
-        );
+        state.items.some((i) => i.id === item.id && isFinishedItemStatus(i.status));
       const items = resent ? state.items : upsertItem(state.items, withTurn);
       return {
         ...state,

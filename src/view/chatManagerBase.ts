@@ -81,7 +81,6 @@ import {
 import type {
   SessionApprovalDetail,
   SessionChildRef,
-  SessionChildStatus,
   SessionHandoffDetail,
   SessionQueuedMessage,
   SessionRecentTurn,
@@ -97,7 +96,9 @@ import {
   MAX_QUEUED_TEXT_CHARS,
   MAX_SHARED_BRANCH_CHARS,
   MAX_TURN_CHILDREN,
+  parseTurnId,
 } from './sessionHub';
+import type { McChildStatus } from '../webview/missionControl/protocol';
 import {
   absorbRequested,
   applyDecision,
@@ -827,12 +828,15 @@ function toRecentTurn(
     const body = item.diffs.map((diff) => diff.diff).join('\n');
     const timing = timingOf?.(item);
     const checkpoint = checkpointOf?.(item);
+    // 子（subagent）のEdit・Writeも子の履歴に載せるため、toolと同じく印を付ける（Issue #2424）
+    const diffChildren = childRefsOf(item);
     return {
       role: 'diff',
       ...capText(body, MAX_RECENT_TOOL_CHARS),
       title: capText(title, MAX_RECENT_TITLE_CHARS).text,
       ...(timing !== undefined ? { timing } : {}),
       ...(checkpoint !== undefined ? { checkpoint } : {}),
+      ...(diffChildren !== undefined ? { children: diffChildren } : {}),
     };
   }
   const prefix = TOOL_TURN_PREFIX[item.kind] ?? '';
@@ -850,10 +854,14 @@ function toRecentTurn(
   };
 }
 
+/** 子を起動するtool（`Agent`・`Task`）のdetailか。`Agent: 説明`または`Agent`だけの形を見分ける。 */
 const CLAUDE_AGENT_DETAIL = /^(?:Agent|Task)(?::|$)/u;
 
-/** Claudeの親側itemのstatusを子の状態へ写す。running→進行中、completed→完了、他→停止。 */
-function claudeChildStatus(status: string | undefined): SessionChildStatus {
+/**
+ * Claudeの親側itemのstatusを子の状態へ写す。
+ * undefined→unknown（状態を持たない）、running→進行中、completed→完了、他→停止。
+ */
+function claudeChildStatus(status: string | undefined): McChildStatus {
   if (status === undefined) {
     return 'unknown';
   }
@@ -864,7 +872,7 @@ function claudeChildStatus(status: string | undefined): SessionChildStatus {
 }
 
 /** Codexの子threadのstatus（CollabAgentStatus）を子の状態へ写す。 */
-function codexChildStatus(status: string | undefined): SessionChildStatus {
+function codexChildStatus(status: string | undefined): McChildStatus {
   switch (status) {
     case 'pendingInit':
     case 'running':
@@ -884,12 +892,17 @@ function codexChildStatus(status: string | undefined): SessionChildStatus {
 /** 項目に付ける子（subagent）の印を作る（Issue #2424）。子に関わらなければ`undefined`。 */
 export function childRefsOf(item: ChatItem): SessionChildRef[] | undefined {
   if (item.agents !== undefined && item.agents.length > 0) {
-    return item.agents.slice(0, MAX_TURN_CHILDREN).map((agent) => ({
-      id: agent.threadId,
-      eventId: item.id,
-      root: true as const,
-      status: codexChildStatus(agent.status),
-    }));
+    // 受信側（parseChildRefs）が捨てるidは、送信側でも載せない（表示の食い違いを防ぐ）
+    const refs = item.agents
+      .filter((agent) => parseTurnId(agent.threadId) !== undefined)
+      .slice(0, MAX_TURN_CHILDREN)
+      .map((agent) => ({
+        id: agent.threadId,
+        eventId: item.id,
+        root: true as const,
+        status: codexChildStatus(agent.status),
+      }));
+    return refs.length === 0 ? undefined : refs;
   }
   if (item.parentToolUseId !== undefined) {
     return [{ id: item.parentToolUseId, eventId: item.id }];
