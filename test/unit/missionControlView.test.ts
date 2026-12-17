@@ -640,4 +640,70 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
     });
     view.dispose();
   });
+
+  it('forgeListing・forgeIssueBody: 開いていないフォルダー・数でない番号・未対応のportは理由を返す（Issue #2519）', async () => {
+    __mock.setWorkspaceFolder('/w/r');
+    const listForge = vi.fn(async () => ({
+      folder: '/w/r',
+      host: 'github' as const,
+      issues: [],
+      pulls: [],
+    }));
+    const issueBody = vi.fn(async (_folder: string, issue: number) =>
+      Number.isSafeInteger(issue) ? { body: '本文' } : 'Issueの番号が正しくありません',
+    );
+    let port: Record<string, unknown> = { listForge, issueBody };
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      undefined,
+      () => port as never,
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const replies = () =>
+      panel.webview.sent.filter((m) => (m as { type?: string }).type === 'reply') as Array<
+        Record<string, unknown>
+      >;
+    const ask = async (message: Record<string, unknown>) => {
+      const before = replies().length;
+      panel.webview.simulateMessage(message);
+      await vi.waitFor(() => expect(replies().length).toBe(before + 1));
+      return replies().at(-1);
+    };
+    expect(await ask({ type: 'forgeListing', seq: 1, folder: '/etc' })).toMatchObject({
+      ok: false,
+      error: '開いているワークスペースフォルダを選んでください',
+    });
+    expect(await ask({ type: 'forgeIssueBody', seq: 2, folder: '/etc', number: 1 })).toMatchObject({
+      ok: false,
+    });
+    expect(listForge).not.toHaveBeenCalled();
+    expect(await ask({ type: 'forgeListing', seq: 3, folder: '/w/r' })).toMatchObject({
+      ok: true,
+      forge: { host: 'github' },
+    });
+    expect(
+      await ask({ type: 'forgeIssueBody', seq: 4, folder: '/w/r', number: '1' }),
+    ).toMatchObject({ ok: false, error: 'Issueの番号が正しくありません' });
+    expect(issueBody).toHaveBeenLastCalledWith('/w/r', Number.NaN);
+    expect(await ask({ type: 'forgeIssueBody', seq: 5, folder: '/w/r', number: 3 })).toMatchObject({
+      ok: true,
+      issueBody: '本文',
+    });
+    port = {};
+    expect(await ask({ type: 'forgeListing', seq: 6, folder: '/w/r' })).toMatchObject({
+      ok: false,
+      error: 'Issue・PR/MRの一覧はこの画面では使えません',
+    });
+    expect(await ask({ type: 'forgeIssueBody', seq: 7, folder: '/w/r', number: 3 })).toMatchObject({
+      ok: false,
+      error: 'Issueの本文はこの画面では使えません',
+    });
+    view.dispose();
+  });
 });
