@@ -201,3 +201,55 @@ describe('readTurnPage の実行時間（#2412）', () => {
     expect(turns[1]?.checkpoint).toBeUndefined();
   });
 });
+
+describe('子（subagent）の印（Issue #2424）', () => {
+  const tool = (over: Partial<ChatItem>): ChatItem => ({
+    ...item('mcpToolCall', '', 'x'),
+    ...over,
+  });
+
+  it('Claudeの子の中の操作と、親側のAgent項目に印を付ける', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          tool({ id: 'agent1', detail: 'Agent: review', status: 'running' }),
+          tool({ id: 'c1', detail: 'Read', parentToolUseId: 'agent1' }),
+          tool({ id: 'p1', detail: 'Other' }),
+        ],
+      },
+      10,
+    );
+    expect(turns[0]?.children).toEqual([
+      { id: 'agent1', eventId: 'agent1', root: true, status: 'running' },
+    ]);
+    expect(turns[1]?.children).toEqual([{ id: 'agent1', eventId: 'c1' }]);
+    expect(turns[2]?.children).toBeUndefined();
+  });
+
+  it('Codexのagentsを子thread単位の印にし、状態を写す', () => {
+    const turns = readRecentTurns(
+      {
+        items: [
+          tool({
+            id: 'ca',
+            kind: 'collabAgentToolCall',
+            detail: 'エージェントを起動',
+            agents: [
+              { threadId: 'a', status: 'pendingInit' },
+              { threadId: 'b', status: 'shutdown' },
+              { threadId: 'c', status: 'errored' },
+              { threadId: 'd', status: undefined },
+            ],
+          }),
+        ],
+      },
+      10,
+    );
+    expect(turns[0]?.children?.map((c) => [c.id, c.status])).toEqual([
+      ['a', 'running'],
+      ['b', 'completed'],
+      ['c', 'stopped'],
+      ['d', 'unknown'],
+    ]);
+  });
+});

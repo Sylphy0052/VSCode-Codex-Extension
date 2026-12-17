@@ -80,6 +80,8 @@ import {
 } from '../provider/capabilitiesSanitize';
 import type {
   SessionApprovalDetail,
+  SessionChildRef,
+  SessionChildStatus,
   SessionHandoffDetail,
   SessionQueuedMessage,
   SessionRecentTurn,
@@ -90,7 +92,12 @@ import type {
   SharedApprovalDecision,
   SharedHandoffDecision,
 } from './sessionHub';
-import { inlineText, MAX_QUEUED_TEXT_CHARS, MAX_SHARED_BRANCH_CHARS } from './sessionHub';
+import {
+  inlineText,
+  MAX_QUEUED_TEXT_CHARS,
+  MAX_SHARED_BRANCH_CHARS,
+  MAX_TURN_CHILDREN,
+} from './sessionHub';
 import {
   absorbRequested,
   applyDecision,
@@ -752,6 +759,8 @@ const TOOL_TURN_PREFIX: Readonly<Record<string, string>> = {
   mcpToolCall: 'ツール: ',
   fileRead: '読み取り: ',
   webSearch: '検索: ',
+  // Codexのsubagent操作（Issue #2424）。子の作業一覧が起点にする
+  collabAgentToolCall: 'エージェント: ',
 };
 
 /** やり取りにツール（`tool` / `diff`）として載せる種類か（#2412。時間の記録の対象を揃える）。 */
@@ -829,6 +838,7 @@ function toRecentTurn(
   const prefix = TOOL_TURN_PREFIX[item.kind] ?? '';
   const output = capText(item.text, MAX_RECENT_TOOL_CHARS);
   const timing = timingOf?.(item);
+  const children = childRefsOf(item);
   return {
     role: 'tool',
     text: output.text,
@@ -836,7 +846,58 @@ function toRecentTurn(
     truncated: output.truncated || item.truncated === true || item.outputOffloaded === true,
     title: capText(`${prefix}${item.detail}`, MAX_RECENT_TITLE_CHARS).text,
     ...(timing !== undefined ? { timing } : {}),
+    ...(children !== undefined ? { children } : {}),
   };
+}
+
+const CLAUDE_AGENT_DETAIL = /^(?:Agent|Task)(?::|$)/u;
+
+/** Claudeの親側itemのstatusを子の状態へ写す。running→進行中、completed→完了、他→停止。 */
+function claudeChildStatus(status: string | undefined): SessionChildStatus {
+  if (status === undefined) {
+    return 'unknown';
+  }
+  if (status === 'running') {
+    return 'running';
+  }
+  return status === 'completed' ? 'completed' : 'stopped';
+}
+
+/** Codexの子threadのstatus（CollabAgentStatus）を子の状態へ写す。 */
+function codexChildStatus(status: string | undefined): SessionChildStatus {
+  switch (status) {
+    case 'pendingInit':
+    case 'running':
+      return 'running';
+    case 'completed':
+    case 'shutdown':
+      return 'completed';
+    case 'interrupted':
+    case 'errored':
+    case 'notFound':
+      return 'stopped';
+    default:
+      return 'unknown';
+  }
+}
+
+/** 項目に付ける子（subagent）の印を作る（Issue #2424）。子に関わらなければ`undefined`。 */
+export function childRefsOf(item: ChatItem): SessionChildRef[] | undefined {
+  if (item.agents !== undefined && item.agents.length > 0) {
+    return item.agents.slice(0, MAX_TURN_CHILDREN).map((agent) => ({
+      id: agent.threadId,
+      eventId: item.id,
+      root: true as const,
+      status: codexChildStatus(agent.status),
+    }));
+  }
+  if (item.parentToolUseId !== undefined) {
+    return [{ id: item.parentToolUseId, eventId: item.id }];
+  }
+  if (item.kind === 'mcpToolCall' && CLAUDE_AGENT_DETAIL.test(item.detail)) {
+    return [{ id: item.id, eventId: item.id, root: true, status: claudeChildStatus(item.status) }];
+  }
+  return undefined;
 }
 
 /**

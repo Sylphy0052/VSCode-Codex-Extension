@@ -1304,6 +1304,41 @@ describe('SessionHubRequestPort', () => {
     ]);
   });
 
+  it('直近のやり取りはツールの行の子の印だけを形を確かめて読む（#2424）', async () => {
+    const good = { id: 'agent1', eventId: 'e1', root: true, status: 'running' };
+    respondWith(target, (requestId) =>
+      JSON.stringify({
+        requestId,
+        ok: true,
+        payload: {
+          capturedAt: 1,
+          turns: [
+            {
+              role: 'tool',
+              text: 'a',
+              truncated: false,
+              children: [
+                good,
+                { id: 'x\ny', eventId: 'e' },
+                { id: 'c', eventId: 'e2', status: 'weird' },
+              ],
+            },
+            { role: 'user', text: 'b', truncated: false, children: [good] },
+          ],
+        },
+      }),
+    );
+    const turns = await makePort().request(target, {
+      kind: 'recentTurns',
+      provider: 'claude',
+      threadId: 't',
+    });
+    expect(turns.payload?.turns?.map((t) => t.children)).toEqual([
+      [good, { id: 'c', eventId: 'e2' }],
+      undefined,
+    ]);
+  });
+
   it('脇道の質問の応答は不正なstatusならpayloadごと捨てる', async () => {
     respondWith(target, (requestId) =>
       JSON.stringify({
