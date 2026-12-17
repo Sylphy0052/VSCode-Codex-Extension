@@ -1,6 +1,6 @@
 import { request } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -34,11 +34,11 @@ function freePort(): Promise<number> {
   });
 }
 
-function get(port: number, path: string, host: string) {
+function get(port: number, path: string, host: string, method = 'GET') {
   return new Promise<{ status: number | undefined; location: string | undefined }>(
     (resolve, reject) => {
       const req = request(
-        { host: '127.0.0.1', port, method: 'GET', path, headers: { Host: host } },
+        { host: '127.0.0.1', port, method, path, headers: { Host: host } },
         (res) => {
           res.resume();
           res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location }));
@@ -56,7 +56,7 @@ describe('旧画面の配信（Issue #2520）', () => {
     for (const cleanup of cleanups.splice(0)) cleanup();
   });
 
-  async function start(extension: boolean) {
+  async function start(extension: boolean, withKey = true) {
     const { makeServer, createListener, webAddress } = await loadServer();
     const storage = mkdtempSync(join(tmpdir(), 'mc-legacy-'));
     cleanups.push(() => rmSync(storage, { recursive: true, force: true }));
@@ -65,7 +65,7 @@ describe('旧画面の配信（Issue #2520）', () => {
     const options = extension
       ? {
           port,
-          key,
+          ...(withKey ? { key } : {}),
           storage,
           missionControl: {
             styles: '',
@@ -79,7 +79,7 @@ describe('旧画面の配信（Issue #2520）', () => {
       listener.close();
       listener.closeAllConnections();
     });
-    return { port, host: webAddress(port, extension ? key : undefined).host };
+    return { port, host: webAddress(port, extension && withKey ? key : undefined).host };
   }
 
   it('拡張から起動したときは、入口を/mcへ転送し、旧画面のファイルを配信しない', async () => {
@@ -94,5 +94,38 @@ describe('旧画面の配信（Issue #2520）', () => {
     expect((await get(port, '/', host)).status).toBe(200);
     expect((await get(port, '/app.js', host)).status).toBe(200);
     expect((await get(port, '/style.css', host)).status).toBe(200);
+  });
+
+  it('拡張から起動しても、Mission Controlの経路は従来どおり応答する', async () => {
+    const { port, host } = await start(true);
+    expect((await get(port, '/mc', host)).status).toBe(200);
+    expect((await get(port, '/mc/theme.css', host)).status).toBe(200);
+    expect((await get(port, '/mc/connect.js', host)).status).toBe(200);
+  });
+
+  it('Hostが合わない要求は、転送の前に403で断る', async () => {
+    const { port } = await start(true);
+    expect((await get(port, '/', 'evil.example:' + port)).status).toBe(403);
+  });
+
+  it('鍵が無い構成（missionControlだけ）では、旧画面を配信する', async () => {
+    const { port, host } = await start(true, false);
+    expect((await get(port, '/', host)).status).toBe(200);
+  });
+
+  it('入口へのGET以外は転送せず、認証のヘッダが無いので401にする', async () => {
+    const { port, host } = await start(true);
+    expect((await get(port, '/', host, 'POST')).status).toBe(401);
+    expect((await get(port, '/', host, 'HEAD')).status).toBe(401);
+  });
+
+  it('旧画面の3ファイルは拡張へ同梱せず、Mission Controlの3ファイルは同梱する', () => {
+    const lines = readFileSync(join(__dirname, '../../.vscodeignore'), 'utf8').split('\n');
+    for (const legacy of ['app.js', 'index.html', 'style.css']) {
+      expect(lines).not.toContain('!webapp/public/' + legacy);
+    }
+    for (const kept of ['mc-connect.js', 'mc-shim.js', 'mc-theme.css']) {
+      expect(lines).toContain('!webapp/public/' + kept);
+    }
   });
 });

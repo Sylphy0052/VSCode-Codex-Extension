@@ -378,7 +378,15 @@ export function makeServer(
       if (req.method === 'GET') {
         const file = files.get(url.pathname);
         if (file) {
-          file.data ??= await readFile(file.url);
+          try {
+            file.data ??= await readFile(file.url);
+          } catch (error) {
+            // 拡張の同梱には旧画面が入らない（Issue #2520）。同梱物から単体起動したときの案内
+            if (error?.code !== 'ENOENT') throw error;
+            return res
+              .writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+              .end('この画面のファイルがありません。単体起動はリポジトリから行ってください。');
+          }
           return res
             .writeHead(200, { 'Content-Type': file.type + '; charset=utf-8' })
             .end(file.data);
