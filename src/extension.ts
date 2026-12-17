@@ -358,6 +358,7 @@ import {
   type SharedSession,
 } from './view/sessionHub';
 import { ForgeHubViewManager } from './view/forgeHubView';
+import type { ReviewDraftOpener } from './view/forgeReviewDraft';
 import { SessionDecorationProvider } from './view/sessionDecorations';
 import { defaultReviewBundleRoot, removeStaleReviewBundles } from './secondOpinion/reviewBundle';
 import { SessionTreeProvider } from './view/sessionTreeProvider';
@@ -3447,6 +3448,30 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   if (missionControlRunsSubscription !== undefined) {
     context.subscriptions.push(missionControlRunsSubscription);
   }
+  // PRの差分と指摘を、カードの作業場所で開いた新しい会話の入力欄へ入れる（Issue #2408）。
+  // Mission ControlのTodoからの起動（`openSessionWithDraft`）と同じく、空の指示で開いてから
+  // 入力欄へ入れるだけで、送信はしない
+  const reviewDraftOpener: ReviewDraftOpener = {
+    pickProvider: pickProviderForNewChat,
+    open: async (provider, cwd, draft) => {
+      if (provider === 'antigravity') {
+        // Antigravityは新しいタブを作り、そのタブの生成時に下書きを渡す。既存の会話へは
+        // 入れないので、会話IDの照合は要らない。入力欄へ入ったかは戻り値で確かめられない
+        try {
+          antigravity.open(cwd, undefined, draft);
+          return true;
+        } catch (error) {
+          log.warn(`[forge-hub] Antigravityの会話を開けませんでした: ${String(error)}`);
+          return false;
+        }
+      }
+      const opened = await openMissionControlChat(provider, cwd, '', undefined);
+      return (
+        opened !== undefined &&
+        (provider === 'codex' ? chat : claudeChat).insertComposerDraft(opened, draft)
+      );
+    },
+  };
   const forgeHub = new ForgeHubViewManager(
     new ForgeHubService({
       git: nodeGitCommandRunner,
@@ -3468,6 +3493,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // GitLab側の`gitlab-*` skillを呼べるかを、依頼先のCLIと作業場所で調べる（Issue #1814）
     (provider, cwd) =>
       provider === 'claude' ? claudeSkills.read(cwd) : appServer.listSkills([cwd]),
+    reviewDraftOpener,
   );
   chatUsageListener.notify = () => {
     refreshMissionControls();
