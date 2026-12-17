@@ -75,10 +75,11 @@ button, input, textarea, select { font: inherit; }
 .grid .row { grid-template-columns: 18px minmax(0, 1fr); border: 1px solid var(--vscode-panel-border); border-radius: 6px; }
 .grid .row-meta, .grid .row-sub { grid-column: 1 / 3; }
 .pill { --pill: var(--vscode-descriptionForeground); display: inline-block; padding: 0 7px; border: 1px solid var(--pill); border-radius: 9px; font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--vscode-foreground); background: color-mix(in srgb, var(--pill) 18%, transparent); }
-.pill.approvalPending { --pill: var(--vscode-charts-yellow); }
-.pill.handoffPending { --pill: var(--vscode-charts-purple); }
-.pill.running { --pill: var(--vscode-charts-blue); }
-.pill.backgroundRunning { --pill: var(--vscode-charts-orange); }
+/* 状態の色はチャットの外枠（待機=青・応答中=赤・裏で実行中=黄）にそろえる（Issue 2569） */
+.pill.approvalPending { --pill: var(--vscode-charts-orange); }
+.pill.handoffPending { --pill: var(--vscode-charts-green); }
+.pill.running { --pill: var(--vscode-charts-red); }
+.pill.backgroundRunning { --pill: var(--vscode-charts-yellow); }
 .pill.idle { --pill: var(--vscode-descriptionForeground); }
 .pill.error { --pill: var(--vscode-errorForeground); }
 body.vscode-high-contrast .pill, body.vscode-high-contrast-light .pill { background: transparent; border-color: var(--vscode-contrastBorder, var(--pill)); }
@@ -169,7 +170,7 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .help-box kbd { font-family: var(--vscode-editor-font-family, monospace); }
 .toast { position: fixed; right: 12px; bottom: 12px; padding: 6px 10px; border-radius: 4px; color: var(--vscode-notifications-foreground, var(--vscode-foreground)); background: var(--vscode-notifications-background, var(--vscode-editorWidget-background)); border: 1px solid var(--vscode-notifications-border, var(--vscode-panel-border)); }
 .toast:empty { display: none; }
-.pill.stalled { --pill: var(--vscode-charts-red); }
+.pill.stalled { --pill: var(--vscode-charts-purple); }
 .row-out { grid-column: 2 / 4; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; color: var(--vscode-descriptionForeground); }
 .grid .row-out { grid-column: 1 / 3; }
 .composer { display: grid; gap: 4px; margin-top: 8px; }
@@ -249,21 +250,21 @@ button:focus-visible, .row:focus-visible { outline: 2px solid var(--vscode-focus
  */
 .session-row { --status: transparent; position: relative; transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease; animation: mc-enter .18s ease-out; }
 .session-row::before { content: ""; position: absolute; top: 3px; bottom: 3px; left: 0; width: 3px; border-radius: 2px; background: var(--status); }
-.session-row.status-running { --status: var(--vscode-charts-blue); }
-.session-row.status-backgroundRunning { --status: var(--vscode-charts-orange); }
-.session-row.status-approvalPending { --status: var(--vscode-charts-yellow); }
-.session-row.status-handoffPending { --status: var(--vscode-charts-purple); }
-.session-row.status-stalled { --status: var(--vscode-charts-red); }
+.session-row.status-running { --status: var(--vscode-charts-red); }
+.session-row.status-backgroundRunning { --status: var(--vscode-charts-yellow); }
+.session-row.status-approvalPending { --status: var(--vscode-charts-orange); }
+.session-row.status-handoffPending { --status: var(--vscode-charts-green); }
+.session-row.status-stalled { --status: var(--vscode-charts-purple); }
 .session-row.status-stalled::before { background: repeating-linear-gradient(180deg, var(--status) 0 4px, transparent 4px 7px); }
 .session-row.attention::before { width: 5px; }
 /* 返事待ち（Issue 2171）。長い待ちは色に加えて帯と枠を破線にする。未読は丸付きのバッジと太い帯 */
-.session-row.status-replyWait { --status: var(--vscode-charts-green, var(--vscode-charts-blue)); }
-.session-row.status-replyWaitLong { --status: var(--vscode-charts-red); }
+.session-row.status-replyWait { --status: var(--vscode-charts-blue); }
+.session-row.status-replyWaitLong { --status: var(--vscode-charts-purple); }
 .session-row.status-replyWaitLong::before { background: repeating-linear-gradient(180deg, var(--status) 0 4px, transparent 4px 7px); }
 .session-row.unread::before { width: 5px; }
 .session-row.unread .row-title { font-weight: 700; }
-.pill.replyWait { --pill: var(--vscode-charts-green, var(--vscode-charts-blue)); }
-.pill.replyWaitLong { --pill: var(--vscode-charts-red); border-style: dashed; }
+.pill.replyWait { --pill: var(--vscode-charts-blue); }
+.pill.replyWaitLong { --pill: var(--vscode-charts-purple); border-style: dashed; }
 .badge.unread { display: inline-block; margin-right: 4px; padding: 0 5px; border-radius: 9px; font-size: 11px; line-height: 15px; color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-charts-blue) 28%, transparent); border: 1px solid var(--vscode-charts-blue); }
 .row-facts { grid-column: 2 / 4; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: 11px; font-variant-numeric: tabular-nums; }
 .grid .row-facts { grid-column: 1 / 3; }
@@ -302,7 +303,7 @@ button:focus-visible, .row:focus-visible { outline: 2px solid var(--vscode-focus
 .detail .run-progress { grid-column: 1 / -1; height: 8px; }
 .run-seg { flex: 1 1 0; min-width: 2px; }
 .run-seg.done { background: var(--vscode-charts-green, var(--vscode-charts-blue)); }
-.run-seg.active { box-shadow: inset 0 0 0 1px var(--vscode-charts-blue); }
+.run-seg.active { box-shadow: inset 0 0 0 1px var(--vscode-charts-red); }
 .run-seg.warn { background: repeating-linear-gradient(135deg, var(--vscode-charts-yellow) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--vscode-charts-yellow); }
 /* 空の状態の案内 */
 .empty-guide p { margin: 0 0 6px; }
