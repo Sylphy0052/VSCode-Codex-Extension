@@ -11,6 +11,7 @@ import {
   HistoryPreview,
   useHistoryBodySearch,
 } from './historySearch';
+import { ConversationTreeView, useLineageNav } from './conversationTreeView';
 import { ProviderIcon } from './icons';
 import { historyRef, orderByGroup } from './sessionGroupRefs';
 import { HistoryGroups, useGroupSelection } from './sessionGroups';
@@ -395,6 +396,31 @@ export function HistoryDialog(props: {
   }, [items, filter, bodyScope, bodySearch.hits, group]);
   const shown = matched.slice(0, HISTORY_SHOWN_MAX);
   const index = Math.min(cursor, Math.max(shown.length - 1, 0));
+  // 系列のツリー（Issue #2399）。ツリーで選んだ会話へ一覧の選択を移す
+  const lineage = useLineageNav();
+  // `widened`: 絞り込みを外した後か（外しても見つからなければ諦める）
+  const [focus, setFocus] = useState<{ ref: string; widened: boolean } | undefined>(undefined);
+  useEffect(() => {
+    if (focus === undefined) return;
+    const at = shown.findIndex((item) => historyRef(item) === focus.ref);
+    if (at >= 0) {
+      setCursor(at);
+      setFocus(undefined);
+      return;
+    }
+    const item = items.find((row) => historyRef(row) === focus.ref);
+    if (focus.widened || item === undefined) {
+      setFocus(undefined);
+      setError('選んだ会話を一覧に出せませんでした');
+      return;
+    }
+    // 今の絞り込みでは見えない。絞り込みを外し、会話IDで探す
+    setGroup(undefined);
+    setBodyScope(false);
+    setFilter({ ...EMPTY_HISTORY_FILTER, query: item.threadId });
+    setFocus({ ref: focus.ref, widened: true });
+    // `shown`は`matched`から毎回作り直すため、`matched`で見る
+  }, [focus, matched]);
 
   useEffect(() => {
     listRef.current
@@ -468,7 +494,10 @@ export function HistoryDialog(props: {
     });
   };
 
+  const { root: treeRoot, back: backRoot } = lineage;
   const onKeyDown = (e: KeyboardEvent): void => {
+    // ツリーを出している間、一覧は隠れている。ツリーのボタンは標準の操作に任せる
+    if (treeRoot !== undefined) return;
     const target = e.target;
     // 日付欄・選択欄の矢印は値を変える標準の操作に任せる
     const ownsArrows =
@@ -575,10 +604,43 @@ export function HistoryDialog(props: {
             onMore={searchMore}
           />
         ) : null}
-        {state.status === 'ok' && matched.length === 0 && !(bodyScope && bodySearch.running) ? (
+        {treeRoot === undefined &&
+        state.status === 'ok' &&
+        matched.length === 0 &&
+        !(bodyScope && bodySearch.running) ? (
           <p class="empty">一致する履歴はありません。</p>
         ) : null}
-        <div class="history-list" ref={listRef} role="listbox" aria-label="履歴の一覧">
+        {treeRoot === undefined ? null : (
+          <ConversationTreeView
+            key={treeRoot}
+            bridge={bridge}
+            root={treeRoot}
+            items={items}
+            omitted={state.status === 'ok' ? state.omitted : 0}
+            saved={lineage.saved(treeRoot)}
+            onSelect={(ref, view) => {
+              lineage.leave(treeRoot, view);
+              setError(undefined);
+              setFocus({ ref, widened: false });
+            }}
+            onRemember={(view) => lineage.remember(treeRoot, view)}
+            onClose={(view) => lineage.leave(treeRoot, view)}
+          />
+        )}
+        {treeRoot === undefined && backRoot !== undefined ? (
+          <div class="history-tree-bar">
+            <button type="button" class="btn" onClick={() => lineage.open(backRoot)}>
+              系列へ戻る
+            </button>
+          </div>
+        ) : null}
+        <div
+          class="history-list"
+          ref={listRef}
+          role="listbox"
+          aria-label="履歴の一覧"
+          hidden={treeRoot !== undefined}
+        >
           {shown.map((item, i) => (
             <div
               key={item.opening?.generation ?? historyRef(item)}
@@ -605,6 +667,20 @@ export function HistoryDialog(props: {
               )}
               <span class="row-title">{item.title}</span>
               <span class="row-meta">{formatDate(item.updatedAt)}</span>
+              <button
+                type="button"
+                class="btn row-lineage"
+                aria-label={`「${item.title}」の系列をたどる`}
+                title="親子・分岐の系列をたどる"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCursor(i);
+                  lineage.open(historyRef(item));
+                }}
+                onDblClick={(e) => e.stopPropagation()}
+              >
+                系列
+              </button>
               <span class="row-sub" title={item.cwdFull}>
                 {item.repoLabel}
                 {item.opening &&

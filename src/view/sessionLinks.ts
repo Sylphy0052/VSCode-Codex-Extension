@@ -54,6 +54,20 @@ export interface MessageLink {
 
 export type SessionLinkRecord = HandoffOutLink | HandoffInLink | MessageLink;
 
+/**
+ * 会話の分岐の記録（Issue #2399）。分岐元に`forkOut{child}`、分岐先に`forkIn{parent}`を書く。
+ * `readSessionLinks`は返さず（既存の年表に混ぜない）、`readRelationLinks`だけが読む。
+ */
+export interface ForkLink {
+  kind: 'forkOut' | 'forkIn';
+  at: number;
+  /** 相手の会話ID。`forkOut`なら分岐先、`forkIn`なら分岐元。 */
+  peer: string;
+  provider: SessionLinkProvider;
+}
+
+type StoredLink = SessionLinkRecord | ForkLink;
+
 /** パスの部品になるので`[A-Za-z0-9-]`だけを許す。 */
 export function isValidSessionId(sessionId: string): boolean {
   return SESSION_ID_PATTERN.test(sessionId);
@@ -78,24 +92,29 @@ export async function readTailText(
   path: string,
   maxBytes: number = READ_TAIL_MAX,
 ): Promise<string> {
+  return (await readTail(path, maxBytes)).text;
+}
+
+/** `readTailText`と同じ読み方で、先頭を切ったか（`cut`）も返す（Issue #2399）。 */
+async function readTail(path: string, maxBytes: number): Promise<{ text: string; cut: boolean }> {
   const handle = await open(path, 'r');
   try {
     const size = (await handle.stat()).size;
     if (size <= maxBytes) {
       const whole = Buffer.alloc(size);
       const { bytesRead } = await handle.read(whole, 0, size, 0);
-      return whole.subarray(0, bytesRead).toString('utf8');
+      return { text: whole.subarray(0, bytesRead).toString('utf8'), cut: false };
     }
     // 読み始めの直前1バイトも読む。それが改行なら読み始めが行頭なので先頭行を捨てない
     const buf = Buffer.alloc(maxBytes + 1);
     const { bytesRead } = await handle.read(buf, 0, maxBytes + 1, size - maxBytes - 1);
     const bytes = buf.subarray(0, bytesRead);
     if (bytes[0] === 0x0a) {
-      return bytes.subarray(1).toString('utf8');
+      return { text: bytes.subarray(1).toString('utf8'), cut: true };
     }
     const nl = bytes.indexOf(0x0a);
     // 改行バイトで切るので、多バイト文字の途中で切れた先頭は捨てる側に入る
-    return nl < 0 ? '' : bytes.subarray(nl + 1).toString('utf8');
+    return { text: nl < 0 ? '' : bytes.subarray(nl + 1).toString('utf8'), cut: true };
   } finally {
     await handle.close();
   }
@@ -110,8 +129,11 @@ function oneLine(text: string, max: number): string {
   return clip(text.replace(/\s+/gu, ' ').trim(), max);
 }
 
-function normalize(record: SessionLinkRecord): SessionLinkRecord {
+function normalize(record: StoredLink): StoredLink {
   switch (record.kind) {
+    case 'forkOut':
+    case 'forkIn':
+      return record;
     case 'handoffOut': {
       const issues = record.issues?.slice(0, ISSUES_MAX).map((u) => clip(u, URL_MAX));
       return {
@@ -134,7 +156,7 @@ function normalize(record: SessionLinkRecord): SessionLinkRecord {
 export async function appendSessionLink(
   baseDir: string,
   sessionId: string,
-  record: SessionLinkRecord,
+  record: StoredLink,
 ): Promise<boolean> {
   const path = sessionLinksPath(baseDir, sessionId);
   if (path === undefined) {
@@ -165,7 +187,7 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function parseLine(line: string): SessionLinkRecord | undefined {
+function parseLine(line: string): StoredLink | undefined {
   let raw: unknown;
   try {
     raw = JSON.parse(line);
@@ -200,6 +222,13 @@ function parseLine(line: string): SessionLinkRecord | undefined {
       snapshot: str(o['snapshot']),
       issues,
     };
+  }
+  if (o['kind'] === 'forkOut' || o['kind'] === 'forkIn') {
+    const peer = str(o['peer']);
+    if (peer === undefined || provider === undefined || !isValidSessionId(peer)) {
+      return undefined;
+    }
+    return { kind: o['kind'], at, peer, provider };
   }
   if (o['kind'] === 'handoffIn') {
     const parent = str(o['parent']);
@@ -238,21 +267,27 @@ function parseLine(line: string): SessionLinkRecord | undefined {
 }
 
 /** 記録を畳まずに全件読む。壊れた行は飛ばす。 */
-async function readRawSessionLinks(
+async function readRawSessionLinks(baseDir: string, sessionId: string): Promise<StoredLink[]> {
+  return (await readRawSessionLinksTail(baseDir, sessionId)).records;
+}
+
+/** 記録を読み、読む上限で古い行を切ったか（`cut`）も返す。 */
+async function readRawSessionLinksTail(
   baseDir: string,
   sessionId: string,
-): Promise<SessionLinkRecord[]> {
+): Promise<{ records: StoredLink[]; cut: boolean }> {
   const path = sessionLinksPath(baseDir, sessionId);
   if (path === undefined) {
-    return [];
+    return { records: [], cut: false };
   }
   let text: string;
+  let cut: boolean;
   try {
-    text = await readTailText(path);
+    ({ text, cut } = await readTail(path, READ_TAIL_MAX));
   } catch {
-    return [];
+    return { records: [], cut: false };
   }
-  const parsed: SessionLinkRecord[] = [];
+  const parsed: StoredLink[] = [];
   for (const line of text.split('\n')) {
     if (line.trim() === '') {
       continue;
@@ -262,7 +297,7 @@ async function readRawSessionLinks(
       parsed.push(record);
     }
   }
-  return parsed;
+  return { records: parsed, cut };
 }
 
 /**
@@ -274,7 +309,9 @@ export async function readSessionLinks(
   baseDir: string,
   sessionId: string,
 ): Promise<SessionLinkRecord[]> {
-  const parsed = await readRawSessionLinks(baseDir, sessionId);
+  const parsed = (await readRawSessionLinks(baseDir, sessionId)).filter(
+    (r): r is SessionLinkRecord => r.kind !== 'forkOut' && r.kind !== 'forkIn',
+  );
   let lastOut = -1;
   parsed.forEach((r, i) => {
     if (r.kind === 'handoffOut') {
@@ -488,4 +525,79 @@ export async function backfillHandoffLinksFromWorkHistory(
     // 残せなければ次回も全期間を読む（重複は書かないので結果は同じ）
   }
   return written;
+}
+
+/**
+ * 分岐の親子を、分岐元の`forkOut`と分岐先の`forkIn`として書く（Issue #2399）。両方書けたら
+ * `true`。片方だけ書けると、書けなかった側からは相手をたどれない（呼び出し側で記録に残す）。
+ */
+export async function recordForkLinks(
+  baseDir: string,
+  input: { provider: SessionLinkProvider; parent: string; child: string; at?: number },
+): Promise<boolean> {
+  if (input.parent === input.child) {
+    // 自分自身への分岐は関係として残さない（書くべきものが無いので失敗ではない）
+    return true;
+  }
+  const at = input.at ?? Date.now();
+  const out = await appendSessionLink(baseDir, input.parent, {
+    kind: 'forkOut',
+    at,
+    peer: input.child,
+    provider: input.provider,
+  });
+  const into = await appendSessionLink(baseDir, input.child, {
+    kind: 'forkIn',
+    at,
+    peer: input.parent,
+    provider: input.provider,
+  });
+  return out && into;
+}
+
+/** 1つの会話の親か子（Issue #2399）。`peer`は相手の会話ID、`provider`は記録に書かれたCLI。 */
+export interface RelationLink {
+  kind: 'handoff' | 'fork';
+  peer: string;
+  provider: SessionLinkProvider;
+}
+
+/** 記録1行を、親か子の関係にする。関係でない記録（メッセージ）は`undefined`。 */
+function relationOf(r: StoredLink): { side: 'parent' | 'child'; link: RelationLink } | undefined {
+  switch (r.kind) {
+    case 'handoffOut':
+      return { side: 'child', link: { kind: 'handoff', peer: r.child, provider: r.provider } };
+    case 'handoffIn':
+      return { side: 'parent', link: { kind: 'handoff', peer: r.parent, provider: r.provider } };
+    case 'forkOut':
+      return { side: 'child', link: { kind: 'fork', peer: r.peer, provider: r.provider } };
+    case 'forkIn':
+      return { side: 'parent', link: { kind: 'fork', peer: r.peer, provider: r.provider } };
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * 1つの会話の親と子を、記録どおりに全部返す（Issue #2399）。`readSessionLinks`と違い、
+ * 作り直しで放棄した引き継ぎ先も残す（その会話から作られたことは変わらないため）。重複は1件にする。
+ * 記録が読む上限（`READ_TAIL_MAX`）を超えて古い行を読めなかったときは`partial`を立てる。
+ */
+export async function readRelationLinks(
+  baseDir: string,
+  sessionId: string,
+): Promise<{ parents: RelationLink[]; children: RelationLink[]; partial: boolean }> {
+  const parents = new Map<string, RelationLink>();
+  const children = new Map<string, RelationLink>();
+  const { records, cut } = await readRawSessionLinksTail(baseDir, sessionId);
+  for (const record of records) {
+    const relation = relationOf(record);
+    if (relation === undefined || relation.link.peer === sessionId) continue;
+    const { link } = relation;
+    (relation.side === 'parent' ? parents : children).set(
+      `${link.kind}:${link.provider}:${link.peer}`,
+      link,
+    );
+  }
+  return { parents: [...parents.values()], children: [...children.values()], partial: cut };
 }

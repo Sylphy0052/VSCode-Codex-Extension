@@ -244,6 +244,18 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .history-group-members .member-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-group-members li.missing .member-title { opacity: 0.7; font-style: italic; }
 .history-list .row-check { margin: 0 4px 0 0; }
+.history-list .row { grid-template-columns: auto auto minmax(0, 1fr) auto auto; }
+.history-list .row-sub { grid-column: 3 / 6; }
+.history-list .row-lineage { padding: 0 6px; font-size: 12px; }
+.history-tree { display: grid; gap: 4px; }
+.history-tree-bar { display: flex; gap: 6px; }
+.history-tree-nodes { margin: 0; padding: 0; list-style: none; max-height: 50vh; overflow: auto; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
+.history-tree-nodes li { display: flex; align-items: center; gap: 4px; padding: 2px 6px; }
+.history-tree-nodes li[aria-current='true'] { background: var(--vscode-list-inactiveSelectionBackground); }
+.history-tree-nodes li.unresolved .tree-title { opacity: 0.7; font-style: italic; }
+.history-tree-nodes .tree-toggle { display: inline-block; width: 18px; padding: 0; text-align: center; }
+.history-tree-nodes .tree-kind { color: var(--vscode-descriptionForeground); font-size: 11px; white-space: nowrap; }
+.history-tree-nodes .tree-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .template-form { display: grid; gap: 8px; }
 .template-form label { display: grid; gap: 4px; }
 .reference-detail { display: grid; gap: 2px; word-break: break-word; }

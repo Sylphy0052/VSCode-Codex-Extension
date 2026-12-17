@@ -411,6 +411,7 @@ export function buildAllPeriodHistory(input: {
             HISTORY_PROMPT_MAX,
           ),
           transcriptMissing: false,
+          ...(session.forkedFromId === undefined ? {} : { forkedFrom: session.forkedFromId }),
         },
         groups.get(key),
       ),

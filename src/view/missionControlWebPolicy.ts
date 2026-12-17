@@ -44,6 +44,8 @@ const TYPE_POLICY = {
   openSession: 'allow',
   historyOpen: 'allow',
   historySearch: 'allow',
+  // 系列の関係を読むだけ。書き込みもCLIへの送信もしない（Issue #2399）
+  historyLineage: 'allow',
   runOp: 'allow',
   runParallel: 'allow',
   issueStart: 'allow',

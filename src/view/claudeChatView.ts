@@ -315,7 +315,7 @@ import {
 } from './handoffTrace';
 import { appendHandoffLog } from './handoffLog';
 import { linkReportSession } from '../htmlReport';
-import { reportWorkHistoryHandoff } from './workHistoryRecorder';
+import { reportForkLink, reportWorkHistoryHandoff } from './workHistoryRecorder';
 import {
   applyHandoffReflexThresholds,
   describeHandoffBoundaryMaterial,
@@ -3562,7 +3562,7 @@ export class ClaudeChatViewManager
       permissionMode: entry.permissionMode,
       ...(cut === undefined ? {} : { cut }),
     });
-    entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
+    entry.session.onForkSettled = (id) => this.settleFork(sourceId, id);
     entry.session.onForkLaunch = onLaunch;
     entry.session.start({
       cwd: folder,
@@ -3582,6 +3582,15 @@ export class ClaudeChatViewManager
     }
     await this.persistModelSettings(entry, forkId);
     return { entry, forkId };
+  }
+
+  /**
+   * 分岐先の会話ができた。未確定の分岐の記録を消し、分岐元との関係を残す（Issue #2399）。
+   * 新しく開いた分岐と、再起動後に再開した分岐の両方から呼ぶ。
+   */
+  private settleFork(sourceId: string, forkId: string): void {
+    void this.savePendingFork(forkId, undefined);
+    reportForkLink('claude', sourceId, forkId);
   }
 
   /** 未確定の分岐の保存を直列化する鎖。読んで書き戻す更新が重ならないようにする。 */
@@ -4423,7 +4432,7 @@ export class ClaudeChatViewManager
     // 途中の発言からの分岐は、最初の起動と同じ位置で切って起動し直す（Issue #2210）
     const cut = readForkCut(pending.cut);
     const transcript = cutTranscript(await this.readTranscript(pending.sourceId), cut);
-    entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
+    entry.session.onForkSettled = (id) => this.settleFork(pending.sourceId, id);
     entry.session.start({
       cwd: pending.cwd,
       target: forkTarget(pending.sourceId, cut),

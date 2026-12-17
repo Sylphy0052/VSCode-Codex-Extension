@@ -369,6 +369,8 @@ import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
 import {
   backfillHandoffLinksFromWorkHistory,
+  readRelationLinks,
+  recordForkLinks,
   recordHandoffLinks,
   recordMessageLink,
 } from './view/sessionLinks';
@@ -384,6 +386,7 @@ import { SessionGroupStore } from './view/missionControlGroups';
 import { handoffReferenceDraft, ReferenceStore } from './view/missionControlReferences';
 import { openSessionWithDraft } from './view/missionControlLaunch';
 import {
+  setForkLinkSink,
   setWorkHistoryHandoffSink,
   WORK_HISTORY_OBSERVE_INTERVAL_MS,
   WorkHistoryRecorder,
@@ -2944,6 +2947,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       ...detail,
     });
   });
+  // 分岐の親子も残す（Issue #2399）。書けなければ記録へ残し、分岐そのものは止めない
+  setForkLinkSink((provider, parentThreadId, childThreadId) => {
+    void recordForkLinks(context.globalStorageUri.fsPath, {
+      provider,
+      parent: parentThreadId,
+      child: childThreadId,
+    }).then((written) => {
+      if (!written) log.warn(`[sessionLinks] ${provider}の分岐の記録を書けませんでした`);
+    });
+  });
   const workHistoryTimer = setInterval(() => {
     workHistory.observeSessions(currentWindowSessions());
   }, WORK_HISTORY_OBSERVE_INTERVAL_MS);
@@ -2961,6 +2974,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       dispose: () => {
         clearInterval(workHistoryTimer);
         setWorkHistoryHandoffSink(undefined);
+        setForkLinkSink(undefined);
         workHistory.stop();
       },
     },
@@ -3247,6 +3261,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         todos: new TodoStore(context.globalState),
         templates: new TemplateStore(context.globalState),
         groups: new SessionGroupStore(context.globalState),
+        relations: (sessionId) => readRelationLinks(context.globalStorageUri.fsPath, sessionId),
         references: new ReferenceStore(context.globalState),
         handoffReference: async (name) => {
           // 台帳に載っているファイルだけを読む（webviewの名前でパスを組ませない。Issue #2416）

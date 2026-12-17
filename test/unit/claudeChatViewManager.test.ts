@@ -1,4 +1,5 @@
 import { UnreadNotifications } from '../../src/view/unreadNotifications';
+import { setForkLinkSink } from '../../src/view/workHistoryRecorder';
 import { createFakeClaudeSpawn } from '../integration/helpers/chat';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1144,6 +1145,55 @@ describe('ClaudeChatViewManager', () => {
       expect((calls.at(-1)?.initialItems ?? []).map((i) => i.id)).not.toContain(U2);
       manager.dispose();
       reloaded.dispose();
+    });
+
+    it('分岐が確定したら、新しく開いた分岐も再読込で復元した分岐も分岐元との関係を記録へ渡す（Issue #2399）', async () => {
+      const links: string[][] = [];
+      setForkLinkSink((provider, parent, child) => links.push([provider, parent, child]));
+      try {
+        const pendingForks = memento();
+        const { calls, sessions, manager } = await openOrigin(TRANSCRIPT, pendingForks);
+        await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U2 });
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(2);
+        });
+        const forkId = calls[1]?.sessionId;
+        if (forkId === undefined) {
+          throw new Error('分岐先のidが渡されていません');
+        }
+        sessions[1]?.onForkSettled?.(forkId);
+        expect(links).toEqual([['claude', ORIGIN, forkId]]);
+
+        // 確定前に再読込した分岐は、復元した記録の分岐元と結ぶ
+        await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U2 });
+        await vi.waitFor(() => {
+          expect(calls).toHaveLength(3);
+        });
+        const secondId = calls[2]?.sessionId;
+        if (secondId === undefined) {
+          throw new Error('2本目の分岐先のidが渡されていません');
+        }
+        await vi.waitFor(() => {
+          expect(
+            Object.keys(pendingForks.get<Record<string, unknown>>('claude.pendingForks', {})),
+          ).toContain(secondId);
+        });
+        const { manager: reloaded } = transcriptManager(TRANSCRIPT, pendingForks);
+        const panel = fakeWindow.createWebviewPanel('claude.chat', 'x', ViewColumn.Active, {});
+        const before = sessions.length;
+        await reloaded.restorePanel(panel, { threadId: secondId });
+        // 復元した側のセッションで確定させる
+        expect(sessions.length).toBe(before + 1);
+        sessions.at(-1)?.onForkSettled?.(secondId);
+        expect(links).toEqual([
+          ['claude', ORIGIN, forkId],
+          ['claude', ORIGIN, secondId],
+        ]);
+        manager.dispose();
+        reloaded.dispose();
+      } finally {
+        setForkLinkSink(undefined);
+      }
     });
 
     it.each(['success', 'cancel', 'failure'] as const)(

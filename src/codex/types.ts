@@ -136,6 +136,11 @@ export interface SessionSummary {
    */
   parentThreadId?: string | undefined;
   /**
+   * 分岐元のスレッドのid（Issue #2399）。`thread/list`の`forkedFromId`。分岐で作ったスレッド
+   * だけが持つ。履歴の系列のツリーで、分岐元との関係に使う。
+   */
+  forkedFromId?: string | undefined;
+  /**
    * 最初の依頼文（Issue #2178）。名前を付けたセッションでも依頼文で探せるように、
    * Mission Controlの全期間の履歴へ残す。取れたときだけ持ち、`FIRST_PROMPT_MAX`字で切る。
    */

@@ -54,6 +54,7 @@ import {
   type GroupChange,
   type SessionGroupStore,
 } from './missionControlGroups';
+import { collectLineage, type LineageSources } from './conversationLineage';
 import {
   parseReferenceInput,
   type ReferenceChange,
@@ -225,6 +226,8 @@ export interface McSessionPort {
   references?: ReferenceStore;
   /** プロジェクトやCLIをまたいで会話を束ねるグループの保存先（Issue #2398）。 */
   groups?: SessionGroupStore;
+  /** 会話のつながり記録の親と子（Issue #2399）。無ければ系列はCodexの分岐元だけになる。 */
+  relations?: LineageSources['relations'];
   /**
    * handoff台帳の1件から参照資料の下書きを作る（Issue #2416）。`name`は台帳の索引にある
    * ファイル名だけを受ける。失敗は理由の文。
@@ -303,6 +306,12 @@ export class MissionControlViewManager implements vscode.Disposable {
    * 新しく足せる参照をこの中に限る（webviewの値で任意の参照を保存させない）。
    */
   private historyRefs = new Set<string>();
+  /** 直前に渡した履歴の一覧。系列でCodexの分岐元を引くのに使う（Issue #2399）。 */
+  private historyItems: readonly McHistoryItem[] = [];
+  /** たどっている最中の系列（Issue #2399）。同じ会話の要求が重なったら1回の読み取りを共有する。 */
+  private readonly lineageRuns = new Map<string, ReturnType<typeof collectLineage>>();
+  // 履歴一覧を取り直すたびに進める。系列の共有は同じ一覧を見ている要求の間に限る
+  private historyGeneration = 0;
   /** 最後に送ったスナップショットのウィンドウid（自ウィンドウか他ウィンドウかの判定に使う）。 */
   private windowId: string | undefined;
   /** ライブtailの対象（詳細で選択中のセッション）。 */
@@ -627,6 +636,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'groups':
       case 'groupSave':
       case 'groupDelete':
+      case 'historyLineage':
       case 'references':
       case 'referenceSave':
       case 'referenceRevoke':
@@ -1119,7 +1129,26 @@ export class MissionControlViewManager implements vscode.Disposable {
       if (message.type === 'history') {
         const history = await port.history();
         this.historyRefs = new Set(history.map(groupRefOf));
+        this.historyItems = history;
+        this.historyGeneration += 1;
         return { ok: true, history, historyOmitted: port.historyOmitted?.() };
+      }
+      if (message.type === 'historyLineage') {
+        const raw: unknown = message.ref;
+        const ref = typeof raw === 'string' ? raw : '';
+        const key = `${this.historyGeneration}\n${ref}`;
+        let run = this.lineageRuns.get(key);
+        if (run === undefined) {
+          run = collectLineage(ref, {
+            relations: port.relations ?? (async () => ({ parents: [], children: [] })),
+            items: this.historyItems,
+          }).finally(() => this.lineageRuns.delete(key));
+          this.lineageRuns.set(key, run);
+        }
+        const lineage = await run;
+        return lineage === undefined
+          ? { ok: false, error: '会話を指定できませんでした' }
+          : { ok: true, lineage };
       }
       if (message.type === 'workUnits') {
         const { days } = message;
