@@ -614,6 +614,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'runParallel':
       case 'runStart':
       case 'issueList':
+      case 'forgeListing':
+      case 'forgeIssueBody':
       case 'issueStart':
       case 'runTaskOp':
       case 'runTaskOpenFailure':
@@ -1313,6 +1315,35 @@ export class MissionControlViewManager implements vscode.Disposable {
           return typeof listing === 'string'
             ? { ok: false, error: listing }
             : { ok: true, issues: listing };
+        }
+        case 'forgeListing': {
+          const folder = pickRunFolder(message.folder, folders);
+          if (folder === undefined) {
+            return { ok: false, error: '開いているワークスペースフォルダを選んでください' };
+          }
+          if (port.listForge === undefined) {
+            return { ok: false, error: 'Issue・PR/MRの一覧はこの画面では使えません' };
+          }
+          const listing = await port.listForge(folder);
+          return typeof listing === 'string'
+            ? { ok: false, error: listing }
+            : { ok: true, forge: listing };
+        }
+        case 'forgeIssueBody': {
+          const folder = pickRunFolder(message.folder, folders);
+          if (folder === undefined) {
+            return { ok: false, error: '開いているワークスペースフォルダを選んでください' };
+          }
+          if (port.issueBody === undefined) {
+            return { ok: false, error: 'Issueの本文はこの画面では使えません' };
+          }
+          const read = await port.issueBody(
+            folder,
+            typeof message.number === 'number' ? message.number : Number.NaN,
+          );
+          return typeof read === 'string'
+            ? { ok: false, error: read }
+            : { ok: true, issueBody: read.body };
         }
         default: {
           const request = parseIssueStart(message, folders);

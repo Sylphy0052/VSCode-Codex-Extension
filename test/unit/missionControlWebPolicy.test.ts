@@ -44,6 +44,9 @@ describe('checkWebMessage', () => {
     },
     { type: 'gitChange', seq: 1, conversationKey: 'k', request: { action: 'apply', token: 't' } },
     { type: 'reviewDiff', seq: 1, path: 'a', windowId: 'w', provider: 'claude', threadId: 't' },
+    // Issue・PR/MRの一覧と本文の読み取り（Issue #2519）
+    { type: 'forgeListing', seq: 1, folder: '/w/r' },
+    { type: 'forgeIssueBody', seq: 1, folder: '/w/r', number: 1 },
   ])('許可する: $type $action $op', (message) => {
     expect(checkWebMessage(message)).toEqual({ allowed: true });
   });

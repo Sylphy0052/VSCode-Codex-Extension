@@ -3,6 +3,7 @@ import { describeStalled, type TaskRunAssessment } from '../orchestrator/taskRun
 import { TASK_STAGES, type TaskStage } from '../orchestrator/taskRunState';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type {
+  McForgeListing,
   McIssueListing,
   McIssueStartRequest,
   McRun,
@@ -56,6 +57,10 @@ export interface McRunsPort {
   start(): Promise<string | undefined>;
   /** roadmapの着手順とOPENのIssue。取れなければ理由の文。 */
   listIssues(folder: string): Promise<McIssueListing | string>;
+  /** IssueとPR/MRの一覧（状態・更新日時付き。Issue #2519）。取れなければ理由の文。 */
+  listForge?(folder: string): Promise<McForgeListing | string>;
+  /** Issue本文（Issue #2519）。取れなければ理由の文。 */
+  issueBody?(folder: string, issue: number): Promise<{ body: string } | string>;
   /** roadmap・Issueから起動する。結果の説明を返す。 */
   startFromIssues(request: McIssueStartRequest): Promise<{ ok: boolean; message: string }>;
 }

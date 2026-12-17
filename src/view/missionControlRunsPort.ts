@@ -19,6 +19,7 @@ import {
 } from '../orchestrator/taskRunState';
 import { STAGE_LABELS } from '../orchestrator/taskStagePrompts';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { createForgeReader } from './missionControlForge';
 import type { GitCommandRunner } from '../orchestrator/worktree';
 import type {
   McIssueItem,
@@ -92,6 +93,8 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
   const { controller, view, log } = deps;
   // 会話だけの更新で全runの履歴を走査し直さない。Controllerの状態は遷移ごとに置き換わる。
   const requirements = new WeakMap<TaskRun, McRequirementCoverage>();
+  // ブラウザーからの連打で`gh` / `glab`を起動し続けないよう、同じ要求の結果を少しの間使い回す
+  const forge = createForgeReader(deps);
   const failure = (result: { ok: boolean; message: string }): string | undefined =>
     result.ok ? undefined : result.message;
 
@@ -330,6 +333,8 @@ export function createMcRunsPort(deps: McRunsPortDeps): McRunsPort {
       return undefined;
     },
     listIssues,
+    listForge: (folder) => forge.listForge(folder),
+    issueBody: (folder, issue) => forge.readIssueBody(folder, issue),
     startFromIssues,
   };
 }

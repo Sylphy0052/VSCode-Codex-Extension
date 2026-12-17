@@ -20,6 +20,7 @@ import type {
   McOpening,
   McOpenResult,
   McHostMessage,
+  McForgeListing,
   McIssueListing,
   McIssueStartRequest,
   McLaunchChoices,
@@ -132,6 +133,8 @@ export interface ReplyResult {
   citation?: string | undefined;
   referenceDraft?: { title: string; body: string; sourceLabel: string } | undefined;
   issues?: McIssueListing | undefined;
+  forge?: McForgeListing | undefined;
+  issueBody?: string | undefined;
   message?: string | undefined;
   attachments?: McAttachment[] | undefined;
   paths?: string[] | undefined;
@@ -268,6 +271,10 @@ export interface Bridge {
   runParallel(runId: string, maxParallel: number): Promise<ReplyResult>;
   runStart(): Promise<ReplyResult>;
   issueList(folder: string): Promise<ReplyResult>;
+  /** IssueとPR/MRの一覧（Issue #2519）。ブラウザー版の画面だけが使う。 */
+  forgeListing(folder: string): Promise<ReplyResult>;
+  /** Issue本文（Issue #2519）。ブラウザー版の画面だけが使う。 */
+  forgeIssueBody(folder: string, issue: number): Promise<ReplyResult>;
   issueStart(request: McIssueStartRequest): Promise<ReplyResult>;
   /**
    * 許可リストの拡張コマンドを実行させる（Issue #2161）。送るのはidだけ。`target`は
@@ -477,6 +484,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           citation: message.citation,
           referenceDraft: message.referenceDraft,
           issues: message.issues,
+          forge: message.forge,
+          issueBody: message.issueBody,
           message: message.message,
           attachments: message.attachments,
           paths: message.paths,
@@ -630,6 +639,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     runParallel: (runId, maxParallel) => call({ type: 'runParallel', runId, maxParallel }),
     runStart: () => call({ type: 'runStart' }),
     issueList: (folder) => call({ type: 'issueList', folder }),
+    forgeListing: (folder) => call({ type: 'forgeListing', folder }),
+    forgeIssueBody: (folder, issue) => call({ type: 'forgeIssueBody', folder, number: issue }),
     issueStart: (request) =>
       call({
         type: 'issueStart',

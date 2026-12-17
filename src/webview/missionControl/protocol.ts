@@ -546,6 +546,32 @@ export interface McIssueListing {
   issues: McIssueItem[];
 }
 
+/** Issue・PR/MRの状態。GitHubとGitLabの語をこの3つに畳む（Issue #2519）。 */
+export type McForgeState = 'open' | 'closed' | 'merged';
+
+/** ブラウザー版のIssue・PR/MRの一覧の1件（Issue #2519）。 */
+export interface McForgeItem {
+  number: number;
+  title: string;
+  state: McForgeState;
+  /** 更新日時（ミリ秒）。取れなければ無い。 */
+  updatedAt?: number | undefined;
+  /** 下書きのPR/MR。 */
+  draft?: boolean | undefined;
+}
+
+/** 開いているフォルダーのIssueとPR/MR（各20件まで。Issue #2519）。 */
+export interface McForgeListing {
+  folder: string;
+  host: 'github' | 'gitlab';
+  issues: McForgeItem[];
+  pulls: McForgeItem[];
+  /** Issueだけ取れなかったときの理由。 */
+  issuesError?: string | undefined;
+  /** PR/MRだけ取れなかったときの理由。 */
+  pullsError?: string | undefined;
+}
+
 /**
  * roadmap・Issueからの起動。`roadmapIssueNumbers`は1本ずつそのroadmapで起動し（`start_roadmap_orchestrator`
  * と同じ経路）、`issueNumbers`は自由な指示から始めるrunを1本始めて、選んだIssue番号を最初の指示文で渡す。
@@ -1219,6 +1245,10 @@ export type McHostMessage =
       referenceDraft?: { title: string; body: string; sourceLabel: string } | undefined;
       /** `issueList`の応答（Issue #2150）。 */
       issues?: McIssueListing | undefined;
+      /** `forgeListing`の応答（Issue #2519）。 */
+      forge?: McForgeListing | undefined;
+      /** `forgeIssueBody`の応答: Issue本文。HTMLとして解釈せず、テキストとして出す。 */
+      issueBody?: string | undefined;
       /** run・roadmapの操作の結果の説明（Issue #2150）。 */
       message?: string | undefined;
       /** `pickAttachments`の応答: 画像（Issue #2158）。 */
@@ -1483,6 +1513,10 @@ export type McWebviewMessage =
   | { type: 'runStart'; seq: number }
   /** roadmapの着手順とOPENのIssueを取り寄せる。 */
   | { type: 'issueList'; seq: number; folder: string }
+  /** IssueとPR/MRの一覧（状態・更新日時付き）を取り寄せる。ブラウザー版だけが使う（Issue #2519）。 */
+  | { type: 'forgeListing'; seq: number; folder: string }
+  /** Issue本文（テキスト）を取り寄せる。ブラウザー版だけが使う（Issue #2519）。 */
+  | { type: 'forgeIssueBody'; seq: number; folder: string; number: number }
   /** roadmap・Issueからオーケストレータを起動する。 */
   | ({ type: 'issueStart'; seq: number } & McIssueStartRequest)
   /** 再開待ちの会話を開き直す（Issue #2138の3）。 */

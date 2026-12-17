@@ -937,29 +937,43 @@ export async function fetchIssueBody(
   cwd: string,
   issue: number,
 ): Promise<string | undefined> {
+  const fetched = await fetchIssueBodyResult(cli, host, cwd, issue);
+  return 'body' in fetched ? fetched.body : undefined;
+}
+
+/**
+ * `fetchIssueBody`の失敗理由付き版（Issue #2519）。CLIが失敗したときはその結果を、
+ * 出力を読めなかったときは`unreadable`を返す。番号が不正なときもCLIを起動せず`unreadable`。
+ */
+export async function fetchIssueBodyResult(
+  cli: CliCommandRunner,
+  host: ForgeHost,
+  cwd: string,
+  issue: number,
+): Promise<{ body: string } | { failure: CliCommandResult } | { unreadable: true }> {
   if (!Number.isSafeInteger(issue) || issue <= 0) {
-    return undefined;
+    return { unreadable: true };
   }
   const result =
     host === 'github'
       ? await cli.run('gh', ['issue', 'view', String(issue), '--json', 'body'], cwd)
       : await cli.run('glab', ['api', `projects/:id/issues/${String(issue)}`], cwd);
   if (result.code !== 0) {
-    return undefined;
+    return { failure: result };
   }
   try {
     const parsed: unknown = JSON.parse(result.stdout);
     if (typeof parsed !== 'object' || parsed === null) {
-      return undefined;
+      return { unreadable: true };
     }
     const body = (parsed as Record<string, unknown>)[host === 'github' ? 'body' : 'description'];
     // GitLabは説明が空のIssueで`description: null`を返す。取得の失敗と分けて空の本文として扱う
     if (body === null) {
-      return '';
+      return { body: '' };
     }
-    return typeof body === 'string' ? body : undefined;
+    return typeof body === 'string' ? { body } : { unreadable: true };
   } catch {
-    return undefined;
+    return { unreadable: true };
   }
 }
 
