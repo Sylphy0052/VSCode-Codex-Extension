@@ -29,6 +29,12 @@ const MC_MAX_STREAMS = 8;
 const withAttachments = (data) => data?.type === 'control' && data.action === 'sendWithAttachments';
 // 受信のストリームが黙って切れたことに気付くため、間隔を空けて空行を送る。
 const MC_KEEPALIVE_MS = 25000;
+// 画面が読まずに溜まった送信の上限。超えたら接続を切り、画面に読み直させて状態をそろえる（Issue #2565）
+const MC_STREAM_BUFFER_LIMIT = 8 * 1024 * 1024;
+// 処理済みの操作ID（画面が読み直した後に送り直す。Issue #2565）を覚えておく時間と件数
+const MC_OP_TTL_MS = 10 * 60 * 1000;
+const MC_OP_LIMIT = 1000;
+const MC_OP_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const MC_CSP = [
   "default-src 'self'",
   // 画面のスタイルはページへ埋め込む（VS Code版のwebviewと同じ）
@@ -84,6 +90,18 @@ export function makeServer(
 ) {
   const instance = randomBytes(16).toString('hex');
   const used = new Map();
+  /** 処理済みの操作ID → 忘れる時刻。同じサーバの間だけ二重実行を防ぐ（交代すると消える）。 */
+  const ops = new Map();
+  /** 処理済みなら真を返す。まだなら処理済みとして覚える。 */
+  function handled(op) {
+    const now = Date.now();
+    for (const [id, expiry] of ops) if (expiry < now) ops.delete(id);
+    if (ops.has(op)) return true;
+    // Mapは入れた順に並ぶので、上限を超えたら古いものから忘れる
+    if (ops.size >= MC_OP_LIMIT) ops.delete(ops.keys().next().value);
+    ops.set(op, now + MC_OP_TTL_MS);
+    return false;
+  }
   /** 受信のストリーム。タブごとの接続（client）につき1本。 */
   const streams = new Map();
   let script;
@@ -118,7 +136,15 @@ export function makeServer(
   function openStream(req, res, client) {
     if (!streams.has(client) && streams.size >= MC_MAX_STREAMS) return res.writeHead(429).end();
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-    const write = (line) => !res.destroyed && res.write(line + '\n');
+    const write = (line) => {
+      if (res.destroyed) return false;
+      // 画面が読めずに溜まり続けたら切る。切れた画面は読み直して最初からそろえる
+      if (res.writableLength > MC_STREAM_BUFFER_LIMIT) {
+        res.destroy();
+        return false;
+      }
+      return res.write(line + '\n');
+    };
     // 画面を開けなかった接続は登録しない。登録した後で失敗すると、viewの無い接続へ送信が届いて落ちる
     let view;
     try {
@@ -289,6 +315,11 @@ export function makeServer(
         // 読み込みの間に接続が閉じていれば送らない
         if (streams.get(req.headers['x-mission-client']) !== stream)
           return json({ error: '画面を読み直してください' }, 409);
+        // 読み直した画面が送り直した操作は、このサーバで処理済みなら実行しない。届かなかった
+        // 操作を処理済みとしないよう、409の判定より後で覚える
+        const op = req.headers['x-mission-op'];
+        if (typeof op === 'string' && MC_OP_PATTERN.test(op) && handled(op))
+          return json({ ok: true, duplicate: true });
         stream.view.receive(data);
         return json({ ok: true });
       }

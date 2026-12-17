@@ -18,10 +18,161 @@
     REOPEN_TEXT + '接続の合言葉が無い、期限切れ、使用済み、または接続が拒否されました。';
   const FULL_TEXT =
     '開いているタブが上限の8に達しました。ほかのタブを閉じてから再試行してください。';
+  // 送り終わっていない操作の控え（Issue #2565）。送信の失敗で読み直したとき、読み直した画面が
+  // 送り直す。サーバは操作ID（`X-Mission-Op`）で、同じサーバで処理済みの操作を実行しない
+  const PENDING_KEY = 'mission-control-pending';
+  const PENDING_ITEM_LIMIT = 256 * 1024;
+  // 読み直した後に送り直しても意味が変わらない操作
+  const RESEND_TYPES = new Set([
+    'launch',
+    'lifecycle',
+    'runOp',
+    'runParallel',
+    'runStart',
+    'runTaskOp',
+    'issueStart',
+    'roundtableStart',
+    'roundtableCancel',
+    'todoSave',
+    'todoDone',
+    'todoDelete',
+    'templateSave',
+    'templateDelete',
+    'referenceSave',
+    'referenceRevoke',
+    'referenceDelete',
+    'referenceCite',
+    'referenceFromHandoff',
+    'setPref',
+    'saveFilter',
+    'deleteFilter',
+    'reviewAck',
+    'resume',
+    'resumeDismiss',
+    'configSyncApply',
+  ]);
+  // `control`のうち送り直す操作。応答待ちのIDで照合されるもの（回答・承認）も含む
+  const RESEND_CONTROL_ACTIONS = new Set([
+    'send',
+    'answerQuestion',
+    'answerPrompt',
+    'answerTaskRunQuestion',
+    'approvalDecision',
+    'rename',
+    'pin',
+    'unpin',
+    'markRead',
+    'changeSetting',
+    'cancelQueued',
+    'pauseLoop',
+    'resumeLoop',
+  ]);
+  // 状態を変えるが送り直さない操作。画面で確かめた状態を前提にする・大きすぎて控えられない・
+  // ダイアログを開く。会話の`seq`は新しい画面の番号と衝突する。消えたことを件数で知らせる
+  const UNSENT_CONTROL_ACTIONS = new Set([
+    'clear',
+    'rewind',
+    'fork',
+    'handoff',
+    'interrupt',
+    'sideQuestion',
+    'handoffDecision',
+    'sendWithAttachments',
+  ]);
+  const RESEND_TEXT = (sent, unsent) =>
+    '前の画面で送り終わらなかった操作のうち、' +
+    (sent > 0 ? sent + '件を送り直しました。' : '') +
+    (unsent > 0 ? unsent + '件（会話の送信など）は送り直していません。' : '') +
+    '状態を確かめてください。';
   let session;
   let instance;
   let streamOpen = false;
   const queue = [];
+  const pending = loadPending();
+  // 前の画面から引き継いだ控え。この画面の`ready`の直後に送り直す
+  let restored = pending.slice();
+  let resendSeq = 0;
+
+  function resendable(message) {
+    if (message?.type === 'control') return RESEND_CONTROL_ACTIONS.has(message.action);
+    return RESEND_TYPES.has(message?.type);
+  }
+
+  function tracked(message) {
+    if (resendable(message)) return true;
+    if (message?.type === 'conversation') return message.action === 'execute';
+    if (message?.type === 'control') return UNSENT_CONTROL_ACTIONS.has(message.action);
+    return message?.type === 'runCommand' || message?.type === 'reloadWindow';
+  }
+
+  function loadPending() {
+    try {
+      const value = JSON.parse(sessionStorage.getItem(PENDING_KEY) ?? '[]');
+      return Array.isArray(value) ? value.filter((entry) => typeof entry?.op === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function savePending() {
+    try {
+      if (pending.length === 0) sessionStorage.removeItem(PENDING_KEY);
+      else sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    } catch {
+      // 入り切らない。本文を捨てて件数だけ残す（読み直した後に送り直せなかった件数として知らせる）
+      for (const entry of pending) delete entry.message;
+      try {
+        sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+      } catch {
+        // 控えられない。読み直すと黙って消える
+      }
+    }
+  }
+
+  // 状態を変える操作を控える。送り直せる操作だけ本文を残す
+  function keep(item) {
+    if (!tracked(item.message)) return;
+    const entry = { op: item.op };
+    if (resendable(item.message)) {
+      try {
+        if (JSON.stringify(item.message).length <= PENDING_ITEM_LIMIT) entry.message = item.message;
+      } catch {
+        // 文字列にできない操作は控えない
+      }
+    }
+    pending.push(entry);
+    savePending();
+  }
+
+  function settle(item) {
+    const index = pending.findIndex((entry) => entry.op === item.op);
+    if (index < 0) return;
+    pending.splice(index, 1);
+    savePending();
+  }
+
+  // この画面の`ready`の後ろへ、前の画面の控えを並べる。応答待ちの番号（`seq`）は負に付け替える。
+  // 新しい画面の番号は1から振り直すので、元の番号のままだと別の要求の応答と取り違える
+  function resendRestored() {
+    if (restored.length === 0) return;
+    let sent = 0;
+    let unsent = 0;
+    for (const entry of restored) {
+      if (!entry.message) {
+        unsent += 1;
+        settle(entry);
+        continue;
+      }
+      const message =
+        typeof entry.message.seq === 'number'
+          ? { ...entry.message, seq: --resendSeq }
+          : entry.message;
+      queue.push({ op: entry.op, message });
+      sent += 1;
+    }
+    restored = [];
+    notify(RESEND_TEXT(sent, unsent));
+  }
 
   async function connect() {
     const { client, secret } = await window.missionConnect.connect();
@@ -76,11 +227,11 @@
     return result;
   }
 
-  async function send(message) {
+  async function send({ op, message }) {
     const body = JSON.stringify(message);
     const response = await fetch('/api/mc/post', {
       method: 'POST',
-      headers: await headers('POST', '/api/mc/post', body),
+      headers: { ...(await headers('POST', '/api/mc/post', body)), 'X-Mission-Op': op },
       body,
       redirect: 'error',
     });
@@ -102,7 +253,9 @@
       '）';
     // `conversation`は送った番号の更新が届くまで操作を止める（bridge.tsの`busy`）。失敗を
     // 返す形が無いので、読み直して状態をそろえる
-    if (message?.type === 'conversation') throw new Error('Conversation rejected');
+    // 拒否は届いた結果なので、控えから外す（送り直さない）
+    if (message?.type === 'conversation')
+      throw Object.assign(new Error('Conversation rejected'), { settled: true });
     notify(error);
     reject(message, error);
   }
@@ -135,9 +288,17 @@
     // 順序を保つため、1件ずつ送る
     if (!streamOpen || queue.length === 0 || flush.running) return;
     flush.running = true;
-    const message = queue.shift();
-    send(message)
-      .catch(retryOrReject)
+    const item = queue.shift();
+    // 送れた・この1件だけ拒否された操作は控えから外す。通信の例外・409・401では控えを残して
+    // 読み直し、読み直した画面が送り直す
+    send(item)
+      .then(
+        () => settle(item),
+        (error) => {
+          if (error?.settled) settle(item);
+          return retryOrReject(error);
+        },
+      )
       .finally(() => {
         flush.running = false;
         flush();
@@ -150,6 +311,12 @@
     try {
       data = JSON.parse(line);
     } catch {
+      return;
+    }
+    // 送り直した操作の応答（負の番号）は、待っている画面が無い。失敗だけ知らせる
+    if ((data?.type === 'reply' || data?.type === 'controlResult') && data.seq < 0) {
+      if (data.ok === false)
+        notify('送り直した操作が失敗しました' + (data.error ? '（' + data.error + '）' : ''));
       return;
     }
     window.dispatchEvent(new MessageEvent('message', { data }));
@@ -277,7 +444,10 @@
   window.__missionControlBrowser = true;
   window.acquireVsCodeApi = () => ({
     postMessage(message) {
-      queue.push(message);
+      const item = { op: crypto.randomUUID(), message };
+      keep(item);
+      queue.push(item);
+      if (message?.type === 'ready') resendRestored();
       flush();
     },
     getState() {

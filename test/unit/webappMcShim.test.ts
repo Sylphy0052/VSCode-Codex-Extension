@@ -48,6 +48,9 @@ interface Env {
   reload: ReturnType<typeof vi.fn>;
   storage: Map<string, string>;
   calls: string[];
+  /** `/api/mc/post` へ送った本文と操作ID（Issue #2565） */
+  posts: Array<{ body: unknown; op: string | undefined }>;
+  window: { acquireVsCodeApi?: () => { postMessage(message: unknown): void } };
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -62,9 +65,14 @@ function load(
   const doc = new FakeDocument();
   const reload = vi.fn();
   const calls: string[] = [];
+  const posts: Env['posts'] = [];
+  const window: Env['window'] & { dispatchEvent: ReturnType<typeof vi.fn> } = {
+    dispatchEvent: vi.fn(),
+  };
+  let uuid = 0;
   const context = {
     document: doc,
-    window: { dispatchEvent: vi.fn() },
+    window,
     location: { href: 'http://mc-x.localhost/mc', pathname: '/mc', search: '', hash, reload },
     history: { replaceState: vi.fn() },
     sessionStorage: {
@@ -77,10 +85,13 @@ function load(
         importKey: async () => ({}),
         sign: async () => new Uint8Array([1, 2, 3]).buffer,
       },
-      randomUUID: () => '00000000-0000-0000-0000-000000000000',
+      randomUUID: () => '00000000-0000-0000-0000-' + String(++uuid).padStart(12, '0'),
     },
-    fetch: async (url: string) => {
+    fetch: async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
       calls.push(url);
+      if (url === '/api/mc/post') {
+        posts.push({ body: JSON.parse(init?.body ?? 'null'), op: init?.headers?.['X-Mission-Op'] });
+      }
       return route(url, calls);
     },
     TextEncoder,
@@ -95,13 +106,16 @@ function load(
     Error,
     Promise,
     Map,
+    Set,
+    Object,
+    String,
     setTimeout,
     clearTimeout,
   };
   vm.createContext(context);
   vm.runInContext(connectSource, context);
   vm.runInContext(source, context);
-  return { doc, reload, storage, calls };
+  return { doc, reload, storage, calls, posts, window };
 }
 
 // 接続とownerの確認は通し、`stream`の応答だけを差し替える
@@ -220,5 +234,85 @@ describe('mc-shim 再接続の案内（#2552）', () => {
       expect(env.doc.getElementById('mc-guide')).not.toBeNull();
       expect(env.reload).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('mc-shim 送り終わらなかった操作の送り直し（Issue #2565）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const PENDING = 'mission-control-pending';
+  // 開いたままのストリーム
+  const openStream = () => new Response(new ReadableStream({ start: () => undefined }));
+  const route =
+    (post: () => Response | Promise<Response>) =>
+    (url: string): Response | Promise<Response> => {
+      if (url === '/api/mc/post') return post();
+      return healthy(openStream)(url);
+    };
+  const saved = new Map([
+    ['mission-control-connection', JSON.stringify({ client: hex32, secret: hex64 })],
+  ]);
+  const api = (env: Env) => env.window.acquireVsCodeApi?.();
+
+  it('通信の例外で読み直すとき、状態を変える操作を控え、読み直した画面がreadyの後に送り直す', async () => {
+    const first = load(
+      route(() => {
+        throw new Error('network');
+      }),
+      new Map(saved),
+    );
+    await flushAll(0);
+    api(first)?.postMessage({ type: 'control', action: 'send', seq: 5, text: 'やあ' });
+    api(first)?.postMessage({ type: 'conversation', action: 'execute', seq: 3 });
+    api(first)?.postMessage({ type: 'watch', key: 'k' });
+    await flushAll(1500);
+    expect(first.reload).toHaveBeenCalled();
+    const kept = JSON.parse(first.storage.get(PENDING) ?? '[]') as Array<{
+      op: string;
+      message?: unknown;
+    }>;
+    // 読み取り（watch）は控えない。会話の送信は件数だけ控える
+    expect(kept).toHaveLength(2);
+    expect(kept[0]?.message).toEqual({ type: 'control', action: 'send', seq: 5, text: 'やあ' });
+    expect(kept[1]?.message).toBeUndefined();
+
+    const second = load(
+      route(() => json({ ok: true })),
+      first.storage,
+    );
+    await flushAll(0);
+    api(second)?.postMessage({ type: 'ready' });
+    await flushAll(0);
+    // readyの後ろに、元の操作IDで、負の番号に付け替えて送り直す
+    expect(second.posts.map((p) => p.body)).toEqual([
+      { type: 'ready' },
+      { type: 'control', action: 'send', seq: -1, text: 'やあ' },
+    ]);
+    expect(second.posts[1]?.op).toBe(kept[0]?.op);
+    expect(second.doc.getElementById('mc-notice')?.textContent).toContain('1件を送り直しました');
+    expect(second.doc.getElementById('mc-notice')?.textContent).toContain('1件（会話の送信など）');
+    expect(second.storage.has(PENDING)).toBe(false);
+  });
+
+  it('送れた操作・この1件だけ拒否された操作は控えから外す', async () => {
+    let status = 200;
+    const env = load(
+      route(() => json(status === 200 ? { ok: true } : { error: 'x' }, status)),
+      new Map(saved),
+    );
+    await flushAll(0);
+    api(env)?.postMessage({ type: 'setPref', key: 'a', value: 1 });
+    await flushAll(0);
+    status = 400;
+    api(env)?.postMessage({ type: 'todoSave', seq: 2 });
+    await flushAll(0);
+    expect(env.posts).toHaveLength(2);
+    expect(env.storage.has(PENDING)).toBe(false);
+    expect(env.reload).not.toHaveBeenCalled();
   });
 });
