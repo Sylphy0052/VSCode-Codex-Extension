@@ -52,41 +52,93 @@ async function get(path) {
   return response.json();
 }
 
-export async function notes(projectId) {
+// NoteDockの`page_size`の上限（`MAX_PAGE_SIZE`）。ページ送りはしない（Issue #2519）。
+export const NOTE_LIMIT = 100;
+// NoteDockの検索語の上限（`MAX_SEARCH_QUERY_LENGTH`）。
+export const QUERY_LIMIT = 200;
+// 画面へ返す本文の上限（文字数）。超えた分は切り、`truncated`で知らせる。
+export const BODY_LIMIT = 200000;
+
+const registered = (id) => Number.isSafeInteger(id) && Object.values(projects).includes(id);
+
+function summary(note) {
+  if (
+    !Number.isSafeInteger(note?.id) ||
+    note.id < 1 ||
+    typeof note.title !== 'string' ||
+    !Number.isFinite(Date.parse(note.updated_at))
+  )
+    throw new Error('Invalid note');
+  return {
+    id: note.id,
+    title: note.title.slice(0, 200),
+    project: typeof note.project_name === 'string' ? note.project_name.slice(0, 100) : '',
+    updated: new Date(note.updated_at).toISOString(),
+    url: config.web + '/notes/' + note.id,
+  };
+}
+
+function failure(error) {
+  if ([401, 403].includes(error.cause)) return { error: '認証情報と閲覧権限を確認してください' };
+  if (error.cause === 404) return { error: 'ノートが見つかりません' };
+  return { error: 'ノートを取得できません。接続先とAPIの応答を確認してください' };
+}
+
+// /notesは期限切れトークンでもゲスト扱いになるため、先に本人確認する。
+async function confirmUser() {
+  if (NOTEDOCK_TOKEN) await get('/api/auth/me');
+}
+
+// 検索語はNoteDockがタイトルと本文から部分一致で探す。空白だけなら検索しない。
+export async function notes(projectId, query = null) {
   if (config.error) return { error: config.error };
   const params = new URLSearchParams({
-    page_size: '20',
+    page_size: String(NOTE_LIMIT),
     sort_by_pinned: 'false',
     sort_by: 'updated_at',
   });
   if (projectId !== null) {
-    if (!Object.values(projects).includes(Number(projectId)))
-      return { error: '未登録のプロジェクト' };
+    if (!registered(Number(projectId))) return { error: '未登録のプロジェクト' };
     params.set('project_id', String(Number(projectId)));
   }
+  const term = typeof query === 'string' ? query.trim() : '';
+  if (term.length > QUERY_LIMIT)
+    return { error: '検索語は' + QUERY_LIMIT + '文字以内にしてください' };
+  if (term) params.set('q', term);
   try {
-    // /notesは期限切れトークンでもゲスト扱いになるため、先に本人確認する。
-    if (NOTEDOCK_TOKEN) await get('/api/auth/me');
+    await confirmUser();
     const result = await get('/api/notes?' + params);
     if (!Array.isArray(result?.items)) return { error: 'ノート一覧の形式を確認してください' };
-    const items = result.items.slice(0, 20).map((note) => {
-      if (
-        !Number.isSafeInteger(note.id) ||
-        note.id < 1 ||
-        typeof note.title !== 'string' ||
-        !Number.isFinite(Date.parse(note.updated_at))
-      )
-        throw new Error('Invalid note');
-      return {
-        title: note.title.slice(0, 200),
-        project: typeof note.project_name === 'string' ? note.project_name.slice(0, 100) : '',
-        updated: new Date(note.updated_at).toISOString(),
-        url: config.web + '/notes/' + note.id,
-      };
-    });
-    return { items, guest: !NOTEDOCK_TOKEN };
+    // NoteDockは複数のプロジェクトIDで絞れないため、「全プロジェクト」は取得後に登録外を除く。
+    const items = result.items
+      .slice(0, NOTE_LIMIT)
+      .filter((note) => projectId !== null || registered(note?.project_id))
+      .map(summary);
+    return { items, guest: !NOTEDOCK_TOKEN, limit: NOTE_LIMIT };
   } catch (error) {
-    if ([401, 403].includes(error.cause)) return { error: '認証情報と閲覧権限を確認してください' };
-    return { error: 'ノートを取得できません。接続先とAPIの応答を確認してください' };
+    return failure(error);
+  }
+}
+
+// 本文はMarkdownの原文のまま返す。画面はテキストとして出し、HTMLとして解釈しない。
+export async function note(noteId) {
+  if (config.error) return { error: config.error };
+  const id = Number(noteId);
+  if (!/^[1-9][0-9]{0,15}$/.test(String(noteId ?? '')) || !Number.isSafeInteger(id))
+    return { error: 'ノートIDを確認してください' };
+  try {
+    await confirmUser();
+    const result = await get('/api/notes/' + id);
+    if (result?.id !== id || typeof result.content_md !== 'string')
+      return { error: 'ノートの形式を確認してください' };
+    if (!registered(result.project_id)) return { error: '未登録のプロジェクト' };
+    return {
+      ...summary(result),
+      body: result.content_md.slice(0, BODY_LIMIT),
+      truncated: result.content_md.length > BODY_LIMIT,
+      guest: !NOTEDOCK_TOKEN,
+    };
+  } catch (error) {
+    return failure(error);
   }
 }

@@ -6,7 +6,7 @@ import { createPairing } from './pairing.js';
 import { createPassphrases } from './passphrase.js';
 import { forgeLinks } from './forge.js';
 import { sessionReport, sessions } from './sessions.js';
-import { notes, projects } from './notedock.js';
+import { note, notes, projects } from './notedock.js';
 
 const integrations = { notedock: Boolean(process.env.NOTEDOCK_API_URL), forge: forgeLinks() };
 const files = new Map();
@@ -449,7 +449,9 @@ export function makeServer(
         if (!file) return json({ error: 'この会話のHTML報告はありません' }, 404);
         return json({ url: issueReportUrl(file) });
       }
-      if (url.pathname === '/api/notes') return json(await notes(url.searchParams.get('project')));
+      if (url.pathname === '/api/notes')
+        return json(await notes(url.searchParams.get('project'), url.searchParams.get('q')));
+      if (url.pathname === '/api/notes/item') return json(await note(url.searchParams.get('id')));
       res.writeHead(404).end();
     } catch {
       json(
