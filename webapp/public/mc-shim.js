@@ -11,6 +11,11 @@
   const UNAVAILABLE_KEY = 'mission-control-unavailable';
   const UNAVAILABLE_RETRIES = 5;
   const NOTICE_MS = 8000;
+  // 接続数の上限（429）は、ほかのタブが閉じるまで解けない。読み直さず、同じタブIDで少数回だけ試す
+  const FULL_RETRIES = 3;
+  const REOPEN_TEXT = 'VS CodeのMission Controlで地球儀ボタンを押してWebUIを開き直してください。';
+  const FULL_TEXT =
+    '開いているタブが上限の8に達しました。ほかのタブを閉じてから再試行してください。';
   let session;
   let instance;
   let streamOpen = false;
@@ -146,6 +151,36 @@
     window.dispatchEvent(new MessageEvent('message', { data }));
   }
 
+  async function isReopen(response) {
+    try {
+      return (await response.json())?.reopen === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 自動で消えない案内。再試行を止めた理由を画面に残す
+  function showGuide(text, onRetry) {
+    let guide = document.getElementById('mc-guide');
+    if (!guide) {
+      guide = document.createElement('div');
+      guide.id = 'mc-guide';
+      guide.setAttribute('role', 'alert');
+      document.body.append(guide);
+    }
+    guide.textContent = text;
+    if (onRetry) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '再試行';
+      button.addEventListener('click', () => {
+        guide.remove();
+        onRetry();
+      });
+      guide.append(button);
+    }
+  }
+
   let reconnecting = false;
   function reconnect() {
     if (reconnecting) return;
@@ -160,7 +195,12 @@
         redirect: 'error',
         signal: AbortSignal.timeout(3000),
       })
-        .then((response) => (response.ok ? location.reload() : setTimeout(retry, RECONNECT_MS)))
+        .then(async (response) => {
+          if (response.ok) return location.reload();
+          // 古いアドレスのタブは、再試行しても直らない。案内を出して止める
+          if (response.status === 403 && (await isReopen(response))) return showGuide(REOPEN_TEXT);
+          setTimeout(retry, RECONNECT_MS);
+        })
         .catch(() => setTimeout(retry, RECONNECT_MS));
     };
     setTimeout(retry, RECONNECT_MS);
@@ -169,10 +209,24 @@
   async function stream() {
     session = await connect();
     instance = await owner();
-    const response = await fetch('/api/mc/stream', {
-      headers: await headers('GET', '/api/mc/stream'),
-      redirect: 'error',
-    });
+    await open();
+  }
+
+  // 429のときだけ、同じ`session`（タブID）のまま取り直す。読み直すとIDが変わり、自分の接続が上限に数えられる
+  async function open() {
+    let response;
+    for (let attempt = 0; ; attempt++) {
+      response = await fetch('/api/mc/stream', {
+        headers: await headers('GET', '/api/mc/stream'),
+        redirect: 'error',
+      });
+      if (response.status !== 429) break;
+      if (attempt >= FULL_RETRIES) {
+        showGuide(FULL_TEXT, () => open().catch(() => reconnect()));
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS));
+    }
     if (response.status === 404) {
       // 配信担当のウィンドウがMCの画面を持たない（拡張なしの単独起動など）。交代中にも一時的に
       // 返るので、数回は読み直してから諦める

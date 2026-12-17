@@ -110,7 +110,8 @@ body {
 }
 
 /* 送信を断られたときの知らせ（mc-shim.js）。画面は読み直さず、書きかけの指示を残す */
-#mc-notice {
+#mc-notice,
+#mc-guide {
   position: fixed;
   right: 16px;
   bottom: 16px;
@@ -123,4 +124,9 @@ body {
   color: var(--vscode-notifications-foreground);
   font-family: var(--vscode-font-family);
   font-size: var(--vscode-font-size);
+}
+
+/* 再試行を止めた案内（mc-shim.js）。自動では消えず、再試行ボタンを持つことがある */
+#mc-guide button {
+  margin-left: 12px;
 }
