@@ -25,6 +25,7 @@ const TYPE_POLICY = {
   workCalendar: 'allow',
   todos: 'allow',
   templates: 'allow',
+  groups: 'allow',
   references: 'allow',
   referenceCite: 'allow',
   documentLinks: 'allow',
@@ -49,6 +50,7 @@ const TYPE_POLICY = {
   todoSave: 'allow',
   todoDone: 'allow',
   templateSave: 'allow',
+  groupSave: 'allow',
   // 共有を狭める操作なので受ける（Issue #2416）
   referenceRevoke: 'allow',
   // 共有先・期限を広げられる保存と、台帳の本文の読み出しはVS Codeの画面だけ（Issue #2416）
@@ -87,6 +89,7 @@ const TYPE_POLICY = {
   // 削除
   todoDelete: 'deny',
   templateDelete: 'deny',
+  groupDelete: 'deny',
   referenceDelete: 'deny',
   // Gitの読み取り・ステージ・ステージ解除・ブランチ作成と切替（Issue #2519）。適用はpreviewで
   // 見せた内容のトークンが無いと通らず、確認待ちは接続ごとのcontrollerが持つ。commit・pushは
