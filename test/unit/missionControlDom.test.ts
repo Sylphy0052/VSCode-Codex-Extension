@@ -709,6 +709,85 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     );
   });
 
+  it('ブラウザー版のIssue・PR/MRは、フォルダーを替えた後に届いた前の応答を捨て、同じ番号の本文を出た所ごとに開閉する（Issue #2519のレビュー）', async () => {
+    const { window, posted, deliver, key } = boot(undefined, { browser: true });
+    await tick();
+    const folders = [
+      { path: '/w/a', label: 'a' },
+      { path: '/w/b', label: 'b' },
+    ];
+    deliver({
+      type: 'snapshot',
+      snapshot: { ...snapshot([]), runs: { runs: [], maxParallelLimit: 1, folders } },
+    });
+    await tick();
+    key('t');
+    await tick();
+    const doc = window.document;
+    [...doc.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent === 'Issue・PR/MR')
+      ?.click();
+    await tick();
+    const asked = (type: string, folder: string) =>
+      posted.filter((m) => m.type === type && m.folder === folder).at(-1);
+    const forgeA = asked('forgeListing', '/w/a');
+    expect(forgeA).toBeDefined();
+    // 応答の前にフォルダーをbへ替える
+    const select = doc.querySelector<HTMLSelectElement>('[role="dialog"] select');
+    if (select === null) throw new Error('フォルダーの選択が無い');
+    select.value = '1';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await tick();
+    const item = (n: number) => ({ number: n, title: `題${String(n)}`, state: 'open' });
+    deliver({
+      type: 'reply',
+      seq: forgeA?.seq,
+      ok: true,
+      forge: { folder: '/w/a', host: 'github', issues: [item(99)], pulls: [] },
+    });
+    deliver({
+      type: 'reply',
+      seq: asked('forgeListing', '/w/b')?.seq,
+      ok: true,
+      forge: { folder: '/w/b', host: 'github', issues: [item(7)], pulls: [] },
+    });
+    deliver({
+      type: 'reply',
+      seq: asked('issueList', '/w/b')?.seq,
+      ok: true,
+      issues: {
+        folder: '/w/b',
+        roadmaps: [{ number: 7, title: 'ロードマップ', children: [] }],
+        issues: [],
+      },
+    });
+    await tick();
+    const dialog = doc.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('#7');
+    expect(dialog?.textContent).not.toContain('#99');
+    // #7はロードマップとIssue一覧の両方に出る。ロードマップ側だけ開く
+    const bodyButtons = () =>
+      [...doc.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].filter(
+        (b) => b.getAttribute('aria-expanded') !== null,
+      );
+    expect(bodyButtons()).toHaveLength(2);
+    bodyButtons()[0]?.click();
+    await tick();
+    expect(bodyButtons().map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'false']);
+    deliver({
+      type: 'reply',
+      seq: posted.filter((m) => m.type === 'forgeIssueBody').at(-1)?.seq,
+      ok: true,
+      issueBody: '<b>本文</b>',
+    });
+    await tick();
+    const bodies = [...doc.querySelectorAll('.forge-body')];
+    expect(bodies).toHaveLength(1);
+    // 外部由来の本文はテキストとして出す
+    expect(bodies[0]?.textContent).toBe('<b>本文</b>');
+    expect(bodies[0]?.querySelector('b')).toBeNull();
+  });
+
   it('ブラウザー版のHTML報告は、別の会話へ移って戻ると閉じ、使用済みのURLで枠を作り直さない（Issue #2519のレビュー）', async () => {
     const { window, deliver } = boot(undefined, { browser: true });
     const other = { ...runningSession, key: 's2', threadId: 't2', title: '別の会話' };

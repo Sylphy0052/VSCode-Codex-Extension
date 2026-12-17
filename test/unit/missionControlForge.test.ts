@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { CliCommandResult } from '../../src/orchestrator/forge';
 import {
+  createForgeReader,
   describeCliFailure,
+  FORGE_CACHE_TTL_MS,
   FORGE_LIST_LIMIT,
   ISSUE_BODY_MAX_LENGTH,
   listForge,
@@ -97,6 +99,11 @@ describe('parseForgeItems（Issue #2519）', () => {
     expect(parseForgeItems('not json', 'github')).toBeUndefined();
     expect(parseForgeItems('{}', 'github')).toBeUndefined();
   });
+
+  it('項目があるのに1件も読めなければundefined（出力の形の変化を空の一覧と取り違えない）', () => {
+    expect(parseForgeItems(JSON.stringify([{ id: 1, name: 'x' }]), 'github')).toBeUndefined();
+    expect(parseForgeItems('[]', 'github')).toEqual([]);
+  });
 });
 
 describe('describeCliFailure（Issue #2519）', () => {
@@ -116,24 +123,50 @@ describe('describeCliFailure（Issue #2519）', () => {
 });
 
 describe('listForge（Issue #2519）', () => {
-  it('GitHubはgh issue list・gh pr listを全状態・20件で呼ぶ', async () => {
+  it('GitHubはgh issue list・gh pr listを全状態・更新の新しい順・20件で呼ぶ', async () => {
     const { deps: d, calls } = deps('git@github.com:o/r.git', () => ok('[]'));
     const listing = await listForge(d, '/w/r');
     expect(listing).toEqual({ folder: '/w/r', host: 'github', issues: [], pulls: [] });
-    expect(calls.map((call) => [call.command, ...call.args.slice(0, 6)])).toEqual([
-      ['gh', 'issue', 'list', '--state', 'all', '--limit', '20'],
-      ['gh', 'pr', 'list', '--state', 'all', '--limit', '20'],
+    expect(calls.map((call) => [call.command, ...call.args.slice(0, 8)])).toEqual([
+      ['gh', 'issue', 'list', '--state', 'all', '--search', 'sort:updated-desc', '--limit', '20'],
+      ['gh', 'pr', 'list', '--state', 'all', '--search', 'sort:updated-desc', '--limit', '20'],
     ]);
     expect(calls.every((call) => call.cwd === '/w/r')).toBe(true);
   });
 
-  it('GitLabはglab issue list・glab mr listを--allとJSON出力で呼ぶ', async () => {
+  it('GitLabはglab issue list・glab mr listを--all・更新の新しい順・JSON出力で呼ぶ', async () => {
     const { deps: d, calls } = deps('https://gitlab.com/o/r.git', () => ok('[]'));
     const listing = await listForge(d, '/w/r');
     expect(typeof listing === 'object' && listing.host).toBe('gitlab');
     expect(calls.map((call) => [call.command, ...call.args])).toEqual([
-      ['glab', 'issue', 'list', '--all', '--per-page', '20', '--output', 'json'],
-      ['glab', 'mr', 'list', '--all', '--per-page', '20', '--output', 'json'],
+      [
+        'glab',
+        'issue',
+        'list',
+        '--all',
+        '--order',
+        'updated_at',
+        '--sort',
+        'desc',
+        '--per-page',
+        '20',
+        '--output',
+        'json',
+      ],
+      [
+        'glab',
+        'mr',
+        'list',
+        '--all',
+        '--order',
+        'updated_at',
+        '--sort',
+        'desc',
+        '--per-page',
+        '20',
+        '--output',
+        'json',
+      ],
     ]);
   });
 
@@ -162,6 +195,31 @@ describe('listForge（Issue #2519）', () => {
       'ghが見つかりません。インストールしてから開き直してください',
     );
   });
+
+  it('CLIがJSONでない出力で成功したら、その一覧だけ理由を出す', async () => {
+    const { deps: d } = deps('git@github.com:o/r.git', (_command, args) =>
+      args[0] === 'pr' ? ok('<html>') : ok('[]'),
+    );
+    expect(await listForge(d, '/w/r')).toMatchObject({
+      issues: [],
+      pullsError: 'ghの出力を読めませんでした',
+    });
+  });
+
+  it('gitやCLIの起動が例外で失敗しても、rejectせず理由の文を返す', async () => {
+    const throwingGit = {
+      git: { run: () => Promise.reject(new Error('spawn git EACCES')) },
+      cli: { run: () => Promise.resolve(ok('[]')) },
+    };
+    expect(await listForge(throwingGit, '/w/r')).toBe(
+      'Issue・PR/MRの取り寄せ中にエラーが起きました',
+    );
+    const { deps: d } = deps('git@github.com:o/r.git', () => {
+      throw new Error('boom');
+    });
+    expect(await listForge(d, '/w/r')).toBe('Issue・PR/MRの取り寄せ中にエラーが起きました');
+    expect(await readIssueBody(d, '/w/r', 1)).toBe('Issue・PR/MRの取り寄せ中にエラーが起きました');
+  });
 });
 
 describe('readIssueBody（Issue #2519）', () => {
@@ -178,8 +236,63 @@ describe('readIssueBody（Issue #2519）', () => {
     expect(calls[0]?.args).toEqual(['issue', 'view', '1457', '--json', 'body']);
   });
 
-  it('取れなければ理由の文', async () => {
-    const { deps: d } = deps('git@github.com:o/r.git', () => fail('HTTP 404'));
-    expect(await readIssueBody(d, '/w/r', 3)).toContain('#3の本文を取得できませんでした');
+  it('取れなければ、CLIが無い・認証・その他を分けた理由の文にする', async () => {
+    const missing = deps('git@github.com:o/r.git', () => fail('spawn gh ENOENT'));
+    expect(await readIssueBody(missing.deps, '/w/r', 3)).toBe(
+      '#3の本文: ghが見つかりません。インストールしてから開き直してください',
+    );
+    const auth = deps('https://gitlab.com/o/r.git', () => fail('401 Unauthorized'));
+    expect(await readIssueBody(auth.deps, '/w/r', 3)).toContain('#3の本文: glabの認証が必要です');
+    const notFound = deps('git@github.com:o/r.git', () => fail('HTTP 404'));
+    expect(await readIssueBody(notFound.deps, '/w/r', 3)).toBe(
+      '#3の本文: ghでの取得に失敗しました',
+    );
+    const broken = deps('git@github.com:o/r.git', () => ok('not json'));
+    expect(await readIssueBody(broken.deps, '/w/r', 3)).toBe(
+      '#3の本文: ghの出力を読めませんでした',
+    );
+  });
+
+  it('GitLabは説明が空(null)のIssueを空の本文として返す', async () => {
+    const { deps: d, calls } = deps('https://gitlab.com/o/r.git', () =>
+      ok(JSON.stringify({ description: null })),
+    );
+    expect(await readIssueBody(d, '/w/r', 5)).toEqual({ body: '' });
+    expect(calls[0]?.args).toEqual(['api', 'projects/:id/issues/5']);
+  });
+
+  it('本文の制御文字と双方向制御文字を落とし、改行とタブは残す', async () => {
+    const { deps: d } = deps('git@github.com:o/r.git', () =>
+      ok(JSON.stringify({ body: 'a\tb\nc\u202Ed\u0007e' })),
+    );
+    const read = await readIssueBody(d, '/w/r', 1);
+    expect(typeof read === 'object' && read.body).toBe('a\tb\ncd e');
+  });
+});
+
+describe('createForgeReader（Issue #2519のレビュー）', () => {
+  it('同じ要求は実行中に合流し、終わってから一定時間は結果を使い回す', async () => {
+    let time = 1_000;
+    const { deps: d, calls } = deps('git@github.com:o/r.git', (_command, args) =>
+      args[0] === 'issue' && args[1] === 'view' ? ok(JSON.stringify({ body: 'b' })) : ok('[]'),
+    );
+    const reader = createForgeReader(d, () => time);
+    const [a, b] = await Promise.all([reader.listForge('/w/r'), reader.listForge('/w/r')]);
+    expect(a).toBe(b);
+    // 一覧1回でIssueとPRの2回だけ
+    expect(calls).toHaveLength(2);
+    time += FORGE_CACHE_TTL_MS - 1;
+    await reader.listForge('/w/r');
+    expect(calls).toHaveLength(2);
+    time += 1;
+    await reader.listForge('/w/r');
+    expect(calls).toHaveLength(4);
+    // 別のフォルダー・別の番号は別の要求
+    await reader.listForge('/w/other');
+    expect(calls).toHaveLength(6);
+    await reader.readIssueBody('/w/r', 1);
+    await reader.readIssueBody('/w/r', 1);
+    await reader.readIssueBody('/w/r', 2);
+    expect(calls).toHaveLength(8);
   });
 });

@@ -16,7 +16,10 @@ const STATE_LABELS: Record<McForgeState, string> = {
   merged: 'merge済',
 };
 
-/** 本文の開閉と取り寄せの状態。キーはIssue番号 */
+/**
+ * 本文の開閉と取り寄せの状態。キーは`<区分>:<Issue番号>`。ロードマップ・着手順・Issue一覧に同じ
+ * 番号が並んでも、押した所だけを開閉する
+ */
 type BodyState = { body: string } | { error: string } | { loading: symbol };
 
 /**
@@ -34,9 +37,11 @@ export function ForgeDialog(props: {
   const [reload, setReload] = useState(0);
   const [forge, setForge] = useState<McForgeListing | string | undefined>(undefined);
   const [roadmaps, setRoadmaps] = useState<McIssueListing | string | undefined>(undefined);
-  const [bodies, setBodies] = useState<ReadonlyMap<number, BodyState>>(new Map());
+  const [bodies, setBodies] = useState<ReadonlyMap<string, BodyState>>(new Map());
   const boxRef = useRef<HTMLDivElement | null>(null);
-  const folder = folders[folderIndex]?.path;
+  // フォルダーが減って選んでいた位置が無くなったら先頭へ戻す
+  const index = folderIndex < folders.length ? folderIndex : 0;
+  const folder = folders[index]?.path;
 
   useEffect(() => {
     boxRef.current?.focus();
@@ -48,7 +53,6 @@ export function ForgeDialog(props: {
     let live = true;
     setForge(undefined);
     setRoadmaps(undefined);
-    setBodies(new Map());
     void bridge.forgeListing(folder).then((result) => {
       if (live) {
         setForge(
@@ -71,30 +75,35 @@ export function ForgeDialog(props: {
       live = false;
     };
   }, [bridge, folder, reload]);
+  // 開いた本文はフォルダーを替えたときだけ閉じる（再読み込みでは閉じない）。閉じると、
+  // 前のフォルダーへの要求の応答は下の`toggleBody`で捨てられる
+  useEffect(() => {
+    setBodies(new Map());
+  }, [folder]);
 
-  const toggleBody = (issue: number): void => {
+  const toggleBody = (key: string, issue: number): void => {
     if (folder === undefined) {
       return;
     }
-    if (bodies.has(issue)) {
+    if (bodies.has(key)) {
       setBodies((current) => {
         const next = new Map(current);
-        next.delete(issue);
+        next.delete(key);
         return next;
       });
       return;
     }
     const request = Symbol('body');
-    setBodies((current) => new Map(current).set(issue, { loading: request }));
+    setBodies((current) => new Map(current).set(key, { loading: request }));
     void bridge.forgeIssueBody(folder, issue).then((result) => {
       setBodies((current) => {
         // 閉じた後・開き直した後・フォルダーを替えた後に届いた応答は捨てる
-        const pending = current.get(issue);
+        const pending = current.get(key);
         if (pending === undefined || !('loading' in pending) || pending.loading !== request) {
           return current;
         }
         return new Map(current).set(
-          issue,
+          key,
           result.ok && result.issueBody !== undefined
             ? { body: result.issueBody }
             : { error: result.error ?? '本文を取り寄せられませんでした' },
@@ -104,8 +113,8 @@ export function ForgeDialog(props: {
   };
 
   const now = Date.now();
-  const bodyOf = (issue: number): JSX.Element | null => {
-    const state = bodies.get(issue);
+  const bodyOf = (key: string): JSX.Element | null => {
+    const state = bodies.get(key);
     if (state === undefined) {
       return null;
     }
@@ -117,14 +126,14 @@ export function ForgeDialog(props: {
     }
     return <pre class="forge-body">{state.body === '' ? '（本文なし）' : state.body}</pre>;
   };
-  const bodyButton = (issue: number): JSX.Element => (
+  const bodyButton = (key: string, issue: number): JSX.Element => (
     <button
       type="button"
       class="btn"
-      aria-expanded={bodies.has(issue)}
-      onClick={() => toggleBody(issue)}
+      aria-expanded={bodies.has(key)}
+      onClick={() => toggleBody(key, issue)}
     >
-      {bodies.has(issue) ? '本文を閉じる' : '本文'}
+      {bodies.has(key) ? '本文を閉じる' : '本文'}
     </button>
   );
   const itemRow = (item: McForgeItem, withBody: boolean): JSX.Element => (
@@ -139,9 +148,9 @@ export function ForgeDialog(props: {
         <span class="row-meta">
           {item.updatedAt === undefined ? '' : formatSkillTime(item.updatedAt, now)}
         </span>
-        {withBody ? bodyButton(item.number) : null}
+        {withBody ? bodyButton(`issue:${String(item.number)}`, item.number) : null}
       </div>
-      {withBody ? bodyOf(item.number) : null}
+      {withBody ? bodyOf(`issue:${String(item.number)}`) : null}
     </li>
   );
   const pullLabel = typeof forge === 'object' && forge.host === 'gitlab' ? 'MR' : 'PR';
@@ -155,7 +164,7 @@ export function ForgeDialog(props: {
             <label>
               フォルダー{' '}
               <select
-                value={String(folderIndex)}
+                value={String(index)}
                 onChange={(e) => setFolderIndex(Number(e.currentTarget.value))}
               >
                 {folders.map((f, i) => (
@@ -197,18 +206,27 @@ export function ForgeDialog(props: {
                     <span class="row-title">
                       #{String(roadmap.number)} {roadmap.title}
                     </span>
-                    {bodyButton(roadmap.number)}
+                    {bodyButton(`roadmap:${String(roadmap.number)}`, roadmap.number)}
                   </div>
                   {roadmap.children.length === 0 ? null : (
                     <ol class="forge-order" aria-label="着手順">
-                      {roadmap.children.map((child) => (
-                        <li key={String(child.number)} class={child.checked ? 'sent' : ''}>
-                          {child.checked ? '✓ ' : ''}#{String(child.number)} {child.title}
-                        </li>
-                      ))}
+                      {roadmap.children.map((child) => {
+                        const key = `child:${String(roadmap.number)}:${String(child.number)}`;
+                        return (
+                          <li key={String(child.number)} class={child.checked ? 'sent' : ''}>
+                            <div class="forge-row">
+                              <span class="row-title">
+                                {child.checked ? '✓ ' : ''}#{String(child.number)} {child.title}
+                              </span>
+                              {bodyButton(key, child.number)}
+                            </div>
+                            {bodyOf(key)}
+                          </li>
+                        );
+                      })}
                     </ol>
                   )}
-                  {bodyOf(roadmap.number)}
+                  {bodyOf(`roadmap:${String(roadmap.number)}`)}
                 </li>
               ))}
             </ul>
