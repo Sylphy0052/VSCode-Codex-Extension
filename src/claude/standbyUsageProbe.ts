@@ -5,6 +5,7 @@ import { killWithEscalation } from '../process/childProcess';
 import type { Logger } from '../log';
 import { isStandbyStale, STANDBY_PROBE_INTERVAL_MS } from './accountPolicy';
 import type { ClaudeAccountStore } from './accountStore';
+import { withoutAuthEnv } from './authEnv';
 import { logExcerpt } from './usageProbe';
 import { parseUsageSlots, type UsageSlots } from './usageText';
 
@@ -21,18 +22,6 @@ const TIMEOUT_MS = 20_000;
 
 /** CLI本体が終わってから `close` を待つ上限。 */
 const CLOSE_GRACE_MS = 2_000;
-
-/**
- * 一時的な `CLAUDE_CONFIG_DIR` の認証より優先されうる環境変数。残すと別のアカウント
- * （環境変数のもの）の使用率を、待機中のアカウントの記録として書いてしまう。
- */
-const AUTH_ENV_KEYS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
-
-/**
- * 接続先や認証方式を差し替える環境変数の接頭辞（`ANTHROPIC_BASE_URL`・`ANTHROPIC_CUSTOM_HEADERS`・
- * `CLAUDE_CODE_USE_BEDROCK`/`CLAUDE_CODE_USE_VERTEX` など）。個別に列挙すると漏れるので接頭辞で外す。
- */
-const AUTH_ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_USE_', 'AWS_BEARER_TOKEN_'];
 
 /** stdoutとして溜める上限（文字数）。`/usage` の出力より十分大きく、暴走した出力でメモリを使わない。 */
 const STDOUT_MAX_CHARS = 64 * 1024;
@@ -95,12 +84,8 @@ export function measureUsageIn(
   log: Logger,
 ): Promise<UsageSlots | undefined> {
   return new Promise((resolve) => {
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: configDir };
-    for (const key of Object.keys(env)) {
-      if (AUTH_ENV_KEYS.includes(key) || AUTH_ENV_PREFIXES.some((p) => key.startsWith(p))) {
-        delete env[key];
-      }
-    }
+    // 残すと別のアカウント（環境変数のもの）の使用率を、待機中のアカウントの記録として書いてしまう
+    const env: NodeJS.ProcessEnv = { ...withoutAuthEnv(process.env), CLAUDE_CONFIG_DIR: configDir };
     const debugLog = join(configDir, DEBUG_LOG);
     // transcriptを残さない（Issue #1911）
     const proc = spawn(

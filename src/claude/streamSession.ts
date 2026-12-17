@@ -30,6 +30,7 @@ import { consumeNdjson } from '../util/ndjson';
 import { buildAskUserQuestionDenyResponse, buildAskUserQuestionResponse } from './askUserQuestion';
 import type { AskUserQuestionSelections } from './askUserQuestion';
 import { buildClaudeStreamArgs } from './argvBuilder';
+import { withoutAuthEnv } from './authEnv';
 import { readClaudeAutoCompactWindow } from './autoCompactSettings';
 import {
   buildCanUseToolResponse,
@@ -550,6 +551,17 @@ export class ClaudeStreamSession {
    */
   private suppressSkillRetro = false;
 
+  /**
+   * プロファイルの会話か（Issue #2427）。あれば`CLAUDE_CONFIG_DIR`をプロファイルの設定ディレクトリに
+   * し、認証を上書きする環境変数を外し、`settingsPath`を`--settings`で渡す。
+   */
+  private profile: { configDir: string; settingsPath: string } | undefined;
+
+  /** プロファイルを次回起動から使う。起動前に呼ぶ。 */
+  setProfile(profile: { configDir: string; settingsPath: string } | undefined): void {
+    this.profile = profile;
+  }
+
   /** `SKILL_RETRO_DISABLE=1`と`DECISION_GATE_DISABLE=1`を次回起動から渡す。起動前に呼ぶ。 */
   setSuppressSkillRetro(on: boolean): void {
     this.suppressSkillRetro = on;
@@ -569,9 +581,12 @@ export class ClaudeStreamSession {
       sessionId: options.sessionId,
       cwd: options.cwd,
       config: options.config,
-      pluginDirs: omitDuplicatedBundledRoot(extensionPluginRoots(), this.configDir, (m) =>
-        this.log.warn(m),
+      pluginDirs: omitDuplicatedBundledRoot(
+        extensionPluginRoots(),
+        this.profile?.configDir ?? this.configDir,
+        (m) => this.log.warn(m),
       ),
+      ...(this.profile === undefined ? {} : { profileSettings: this.profile.settingsPath }),
     });
     for (const w of warnings) {
       this.log.warn(w);
@@ -595,11 +610,14 @@ export class ClaudeStreamSession {
       // 拡張も引き継がなくなるので、起動時点で有効なときだけ立てる。環境変数は起動時に固定
       // されるため、会話中にトグルを切り替えても次の起動まで反映されない
       env: {
-        ...process.env,
+        // プロファイルの会話は、環境変数のアカウントで動かないよう認証の環境変数を外す（Issue #2427）
+        ...(this.profile === undefined ? process.env : withoutAuthEnv(process.env)),
         CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
-        ...(this.configDir === undefined || this.configDir === ''
-          ? {}
-          : { CLAUDE_CONFIG_DIR: this.configDir }),
+        ...(this.profile !== undefined
+          ? { CLAUDE_CONFIG_DIR: this.profile.configDir }
+          : this.configDir === undefined || this.configDir === ''
+            ? {}
+            : { CLAUDE_CONFIG_DIR: this.configDir }),
         ...(this.state.autoHandoff ? { AGENT_EXTENSION_AUTO_HANDOFF: '1' } : {}),
         // 工程セッションでpluginのStop hookが停止を止めないようにする（Issue #2087）。
         // 判断の審査hookも工程では外す（Issue #2238）。未知の環境変数は無視される
