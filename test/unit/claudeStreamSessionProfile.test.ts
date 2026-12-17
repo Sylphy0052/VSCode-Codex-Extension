@@ -100,4 +100,15 @@ describe('ClaudeStreamSession: プロファイルの会話（Issue #2427）', ()
     expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(args).toContain('--settings');
   });
+
+  it('resumeで既定のsettings.jsonを渡さないと決めたら、--settingsを付けずにプロファイルで起動する', () => {
+    const { env, args } = launch(
+      false,
+      { kind: 'resume', sessionId: '22222222-2222-2222-2222-222222222222' },
+      () => ({ id: 'p9', configDir: '/h/profiles/p9' }),
+    );
+    expect(env['CLAUDE_CONFIG_DIR']).toBe('/h/profiles/p9');
+    expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(args).not.toContain('--settings');
+  });
 });

@@ -211,7 +211,9 @@ export class ClaudeProfileStore {
     );
     const identity = await this.readIdentity(profile.configDir);
     // macOSのCLIは資格情報をKeychainへ置き、ファイルを作らない。そこでは`.claude.json`の
-    // アカウント情報の有無で見る（期限切れは起動後の認証切れの案内に任せる）
+    // アカウント情報の有無で見る（期限切れは起動後の認証切れの案内に任せる）。`.claude.json`が
+    // 読めない・壊れているときもアカウント情報なしとして扱う。ログインし直せばCLIが書き直すため、
+    // 案内はログインで足りる。重複の確認も、読めたアカウント同士だけで行う
     const loggedIn = hasCredentialFile || (this.platform === 'darwin' && identity !== undefined);
     return {
       ok: true,

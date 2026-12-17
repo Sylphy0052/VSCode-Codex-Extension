@@ -4,6 +4,7 @@ import {
   profileEnvironment,
   profileLoginCommand,
   settingsAuthOverrides,
+  UNPARSABLE_SETTINGS,
   withoutAuthEnv,
 } from '../../src/claude/authEnv';
 
@@ -124,9 +125,24 @@ describe('settingsAuthOverrides', () => {
     ]);
   });
 
-  it('無い・壊れているときは空', () => {
+  it('BOM付きも読み、解釈できなければ止める側に倒す', () => {
+    expect(settingsAuthOverrides('\uFEFF{"apiKeyHelper":"/bin/key"}')).toEqual(['apiKeyHelper']);
+    expect(settingsAuthOverrides('{')).toEqual([UNPARSABLE_SETTINGS]);
+  });
+
+  it('キー名は制御文字を除いて切り詰め、6件目からは件数だけにする', () => {
+    const env: Record<string, string> = { ['ANTHROPIC_X\u001b[31m' + 'A'.repeat(100)]: 'v' };
+    for (let i = 0; i < 6; i++) env[`ANTHROPIC_K${String(i)}`] = 'v';
+    const found = settingsAuthOverrides(JSON.stringify({ env }));
+    expect(found).toHaveLength(6);
+    expect(found[0]).not.toContain('\u001b');
+    expect(found[0]?.endsWith('…')).toBe(true);
+    expect(found[5]).toBe('ほか2件');
+  });
+
+  it('無い・空のときは空', () => {
     expect(settingsAuthOverrides('{"env":{"ANTHROPIC_MODEL":"m"}}')).toEqual([]);
-    expect(settingsAuthOverrides('{')).toEqual([]);
+    expect(settingsAuthOverrides('  ')).toEqual([]);
     expect(settingsAuthOverrides('')).toEqual([]);
   });
 });

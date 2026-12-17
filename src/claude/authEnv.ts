@@ -74,14 +74,20 @@ export function withoutAuthEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * 既定の`settings.json`のうち、`--settings`でプロファイルの会話へ渡すと別アカウントの資格情報を
  * 持ち込みうるものの名前（`apiKeyHelper`、`env`の資格情報）。CLIが`--settings`のこれらを
  * 使うかは確かめていないため、含まれていればプロファイルの起動を止める側に倒す。
- * 壊れているときは空を返す（CLI自身も読めないため、持ち込まれない）。
+ * 空なら空を返す。JSONとして解釈できないときは、CLIが別の解釈で読む可能性を残さないよう、
+ * 中身を確かめられなかったことを1件として返す（止める側に倒す）。名前はファイル由来なので、
+ * 画面に出す前に制御文字を除いて長さと件数を絞る。
  */
 export function settingsAuthOverrides(settingsJson: string): string[] {
+  const text = settingsJson.replace(/^\uFEFF/, '');
+  if (text.trim() === '') {
+    return [];
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(settingsJson);
+    parsed = JSON.parse(text);
   } catch {
-    return [];
+    return [UNPARSABLE_SETTINGS];
   }
   if (parsed === null || typeof parsed !== 'object') {
     return [];
@@ -95,8 +101,27 @@ export function settingsAuthOverrides(settingsJson: string): string[] {
   const envSection = settings['env'];
   if (envSection !== null && typeof envSection === 'object') {
     for (const key of Object.keys(envSection)) {
-      if (SETTINGS_CREDENTIAL_PATTERN.test(key)) found.push(`env.${key}`);
+      if (SETTINGS_CREDENTIAL_PATTERN.test(key)) found.push(`env.${displayKey(key)}`);
     }
   }
-  return found;
+  if (found.length <= MAX_LISTED_OVERRIDES) {
+    return found;
+  }
+  return [
+    ...found.slice(0, MAX_LISTED_OVERRIDES),
+    `ほか${String(found.length - MAX_LISTED_OVERRIDES)}件`,
+  ];
+}
+
+/** 解釈できない`settings.json`を表す、`settingsAuthOverrides`の要素。 */
+export const UNPARSABLE_SETTINGS = 'JSONとして解釈できない内容';
+
+const MAX_LISTED_OVERRIDES = 5;
+const MAX_KEY_LENGTH = 64;
+
+/** ファイル由来のキー名を、画面とログに出せる形にする。 */
+function displayKey(key: string): string {
+  // eslint-disable-next-line no-control-regex
+  const plain = key.replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+  return plain.length > MAX_KEY_LENGTH ? `${plain.slice(0, MAX_KEY_LENGTH)}…` : plain;
 }

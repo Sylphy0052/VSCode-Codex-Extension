@@ -7,6 +7,7 @@ import {
   profileLaunchFromTranscript,
   readSettingsIfExists,
   readSettingsIfExistsSync,
+  resumeProfileOutcome,
   shouldNoteProfileAuthExpired,
   type ProfileLaunchDeps,
 } from '../../src/view/profileLaunch';
@@ -204,6 +205,23 @@ describe('profileLaunchFromTranscript', () => {
     );
     expect(unreadable?.kind === 'profile' && unreadable.launch.settingsPath).toBeUndefined();
     expect(unreadable?.kind === 'profile' && unreadable.notice).toContain('EACCES');
+  });
+});
+
+describe('resumeProfileOutcome', () => {
+  it('削除済みならプロファイルを使わず、開けない理由を残す', () => {
+    const r = resumeProfileOutcome({ kind: 'deleted', id: 'p1' });
+    expect(r.launch).toBeUndefined();
+    expect(r.notes[0]).toContain('削除されている');
+  });
+
+  it('開いた事実と、--settingsを渡さなかった理由を順に残す', () => {
+    const launch = { id: 'p1', name: '仕事', configDir: '/h/profiles/p1' };
+    expect(resumeProfileOutcome({ kind: 'profile', launch, notice: '理由' })).toEqual({
+      launch,
+      notes: ['プロファイル「仕事」の履歴から開きました', '理由'],
+    });
+    expect(resumeProfileOutcome({ kind: 'profile', launch }).notes).toHaveLength(1);
   });
 });
 

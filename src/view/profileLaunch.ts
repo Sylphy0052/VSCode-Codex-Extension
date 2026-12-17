@@ -80,7 +80,7 @@ export async function decideProfileLaunch(
     if (overrides.length > 0) {
       return {
         kind: 'error',
-        message: `${settingsPath}に資格情報の設定（${overrides.join('、')}）があるため、プロファイルの会話を分けられません`,
+        message: `${settingsPath}に資格情報を持ち込みうる設定（${overrides.join('、')}）があるため、プロファイルの会話を分けられません`,
       };
     }
     await deps.ensureLayout(profile.configDir, deps.claudeHome);
@@ -147,17 +147,38 @@ export function profileLaunchFromTranscript(
     return {
       kind: 'profile',
       launch: base,
-      notice: `${settingsPath}を読めないため、hooks・pluginsの設定を渡さずに開きました: ${errorMessage(e)}`,
+      // 例外の本文は長くなりうるので、エラーコードがあればそれだけを出す
+      notice: `${settingsPath}を読めないため、hooks・pluginsの設定を渡さずに開きました（${(e as NodeJS.ErrnoException).code ?? errorMessage(e)}）`,
     };
   }
   if (overrides.length > 0) {
     return {
       kind: 'profile',
       launch: base,
-      notice: `${settingsPath}に資格情報の設定（${overrides.join('、')}）があるため、hooks・pluginsの設定を渡さずに開きました`,
+      notice: `${settingsPath}に資格情報を持ち込みうる設定（${overrides.join('、')}）があるため、hooks・pluginsの設定を渡さずに開きました`,
     };
   }
   return { kind: 'profile', launch: { ...base, settingsPath } };
+}
+
+/**
+ * resumeの解決結果から、起動に使うプロファイルと会話に残す文を決める（Issue #2427）。
+ * 削除済みのプロファイルは起動に使わず、開けない理由だけを残す。
+ */
+export function resumeProfileOutcome(owner: TranscriptProfile): {
+  launch: ClaudeProfileLaunch | undefined;
+  notes: string[];
+} {
+  if (owner.kind === 'deleted') {
+    return {
+      launch: undefined,
+      notes: [`この会話のプロファイル（${owner.id}）は削除されているため、履歴から開けません`],
+    };
+  }
+  const { launch, notice } = owner;
+  const notes = [`プロファイル「${launch.name ?? launch.id}」の履歴から開きました`];
+  if (notice !== undefined) notes.push(notice);
+  return { launch, notes };
 }
 
 export interface AuthNoticeInput {

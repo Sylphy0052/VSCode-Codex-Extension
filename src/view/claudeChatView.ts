@@ -55,6 +55,7 @@ import {
   profileLaunchFromTranscript,
   readSettingsIfExists,
   readSettingsIfExistsSync,
+  resumeProfileOutcome,
   shouldNoteProfileAuthExpired,
   type TranscriptProfile,
 } from './profileLaunch';
@@ -4936,28 +4937,15 @@ export class ClaudeChatViewManager
     session.setProfileResolver((sessionId) => {
       const owner = this.profileOwning(sessionId);
       if (owner === undefined) return undefined;
-      const first = !notedResume.has(sessionId);
-      notedResume.add(sessionId);
-      if (owner.kind === 'deleted') {
-        // 既定のアカウントには履歴が無いため、CLIは会話を見つけられずに終わる。理由を残しておく
-        if (first) {
-          session.noteLocalEvent(
-            `profile-resume-${sessionId}`,
-            `この会話のプロファイル（${owner.id}）は削除されているため、履歴から開けません`,
-          );
-        }
-        return undefined;
-      }
-      const { launch, notice } = owner;
-      if (first) {
-        session.noteLocalEvent(
-          `profile-resume-${sessionId}`,
-          `プロファイル「${launch.name ?? launch.id}」の履歴から開きました`,
-        );
-        if (notice !== undefined) {
-          session.noteLocalEvent(`profile-resume-settings-${sessionId}`, notice);
-          this.log.warn(notice);
-        }
+      // 削除済みのプロファイルでは、CLIは履歴を見つけられずに終わる。理由を残しておく
+      const { launch, notes } = resumeProfileOutcome(owner);
+      if (!notedResume.has(sessionId)) {
+        notedResume.add(sessionId);
+        notes.forEach((text, i) => {
+          session.noteLocalEvent(`profile-resume-${sessionId}-${String(i)}`, text);
+          // 開いたときの1つ目は事実の記録。それ以外（開けない理由、--settingsを渡さなかった理由）はログにも残す
+          if (launch === undefined || i > 0) this.log.warn(text);
+        });
       }
       return launch;
     });
