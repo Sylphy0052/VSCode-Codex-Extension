@@ -852,6 +852,44 @@ export interface McHistoryItem {
   transcriptMissing?: boolean | undefined;
 }
 
+/**
+ * 履歴の本文検索の一致（Issue #2397）。`opening`は一致した行の`McOpening.generation`。抜粋は
+ * 外部由来のテキストを1行に均したもの。
+ */
+export interface McHistorySearchHit {
+  opening: number;
+  excerpt: string;
+  /** 本文中の一致の数（上限で打ち切る）。 */
+  count: number;
+  /** 最初の一致の文字位置（本文の先頭から）。 */
+  offset: number;
+  /** 最初の一致が、開いたときに表示する範囲（直近の発話）より前にある。 */
+  beyondPreview: boolean;
+}
+
+/** 本文検索で読めなかった、または途中までしか読めなかった行。 */
+export interface McHistorySearchSkip {
+  opening: number;
+  reason: string;
+}
+
+/** 本文検索の1ページ分の結果。本文や索引は保存しない。 */
+export interface McHistorySearchResult {
+  /** 要求の`generation`をそのまま返す。webviewは今の世代と違う応答を捨てる。 */
+  generation: number;
+  /** 新しい検索や一覧の取り直しで打ち切った。`hits`は空。 */
+  stale: boolean;
+  hits: McHistorySearchHit[];
+  skipped: McHistorySearchSkip[];
+  /** このページで読んだ行の数と、一覧の行の総数。 */
+  scanned: number;
+  total: number;
+  /** 続きの行（`McOpening.generation`）。無ければ一覧の最後まで読んだ。 */
+  nextCursor?: number | undefined;
+  /** 続きがある、または読めなかった行がある。 */
+  partial: boolean;
+}
+
 /** handoff台帳の絞り込み（Issue #2178）。日付はwebviewがローカル時刻で範囲（ms）にする。 */
 export interface McHandoffQuery {
   /** 本文の部分一致。 */
@@ -1219,6 +1257,8 @@ export type McHostMessage =
       history?: McHistoryItem[] | undefined;
       /** `history`の応答: 件数の上限で載せなかった古いセッションの数（Issue #2178）。 */
       historyOmitted?: number | undefined;
+      /** `historySearch`の応答（Issue #2397）。 */
+      historySearch?: McHistorySearchResult | undefined;
       /** `handoffLedger`の応答（Issue #2178）。 */
       handoffs?: McHandoffListing | undefined;
       /** `workUnits`の応答（Issue #2177）。並べ替えはwebviewが行う。 */
@@ -1422,6 +1462,17 @@ export type McWebviewMessage =
       mode: McOpenMode;
     }
   | { type: 'historyOpen'; seq: number; provider: McProvider; threadId: string }
+  /**
+   * 直前に渡した履歴の一覧の本文を検索する（Issue #2397）。`cursor`は続きの行、`generation`は
+   * webviewが検索語を変えるたびに上げる番号。
+   */
+  | {
+      type: 'historySearch';
+      seq: number;
+      query: string;
+      cursor?: number | undefined;
+      generation: number;
+    }
   | { type: 'handoffLedger'; seq: number; query: McHandoffQuery }
   | { type: 'handoffOpen'; seq: number; name: string }
   /** 作業単位の集計（Issue #2177）。`days`は直近何日分か（0なら保持期間の全部）。 */

@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MissionControlConversations } from '../../src/view/missionControlConversations';
+import type { HistoryBody } from '../../src/view/historyBodySearch';
 import { SessionOpenings, type SessionEndpoint } from '../../src/view/sessionOpening';
+
+function recorded(text: string, complete = true): HistoryBody {
+  return { text, recorded: true, complete };
+}
 
 function endpoint(provider: SessionEndpoint['provider']): SessionEndpoint {
   return {
@@ -79,7 +84,7 @@ describe.each(['claude', 'codex', 'antigravity'] as const)('%sの履歴と復帰
     const sessions = new SessionOpenings(
       'window',
       () => terminals,
-      async () => '記録',
+      async () => recorded('記録'),
       resume,
     );
     const row = () => sessions.list([]).find((i) => i.provider === provider)!.opening!;
@@ -282,8 +287,8 @@ describe('forView（ブラウザーのタブ。Issue #2517）', () => {
 
   it('画面に渡した履歴の読み方を使い、VS Code版の読み方を使わない（Issue #2518）', async () => {
     const live = endpoint('claude');
-    const read = vi.fn(async () => 'VS Code版の履歴');
-    const viewRead = vi.fn(async () => 'タブの履歴');
+    const read = vi.fn(async () => recorded('VS Code版の履歴'));
+    const viewRead = vi.fn(async () => recorded('タブの履歴'));
     const openings = new SessionOpenings('w', () => [live], read, vi.fn());
     const view = openings.forView(() => [], viewRead, vi.fn());
     openings.ended({ ...live, process: undefined, history: () => '' });

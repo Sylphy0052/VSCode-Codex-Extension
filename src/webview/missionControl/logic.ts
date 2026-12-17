@@ -585,6 +585,22 @@ export function filterHistory(
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+/**
+ * 本文の検索（Issue #2397）を含めて絞る。見出し等で一致した行と本文で一致した行（`bodyHits`は
+ * 行の`opening.generation`）を合わせ、repo・日付の条件は両方に掛ける。
+ */
+export function filterHistoryWithBody(
+  items: readonly McHistoryItem[],
+  filter: McHistoryFilter,
+  bodyHits: ReadonlySet<number> | ReadonlyMap<number, unknown>,
+): McHistoryItem[] {
+  const byText = new Set(filterHistory(items, filter));
+  return filterHistory(items, { ...filter, query: '' }).filter(
+    (item) =>
+      byText.has(item) || (item.opening !== undefined && bodyHits.has(item.opening.generation)),
+  );
+}
+
 function historySearchFields(item: McHistoryItem): string[] {
   return [
     item.title,
@@ -644,4 +660,20 @@ export function pruneMarks(
   const alive = new Set(sessionKeys);
   const next = [...marks].filter((key) => alive.has(key));
   return next.length === marks.size ? marks : new Set(next);
+}
+
+/** 大小文字を無視して`query`の一致で区切る。 */
+export function splitMatches(text: string, query: string): { text: string; match: boolean }[] {
+  if (query === '') return [{ text, match: false }];
+  const lowered = text.toLowerCase();
+  const needle = query.toLowerCase();
+  const parts: { text: string; match: boolean }[] = [];
+  let from = 0;
+  for (let at = lowered.indexOf(needle); at >= 0; at = lowered.indexOf(needle, from)) {
+    if (at > from) parts.push({ text: text.slice(from, at), match: false });
+    parts.push({ text: text.slice(at, at + needle.length), match: true });
+    from = at + needle.length;
+  }
+  if (from < text.length) parts.push({ text: text.slice(from), match: false });
+  return parts;
 }

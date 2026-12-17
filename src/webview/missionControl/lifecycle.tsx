@@ -5,16 +5,24 @@
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
+import {
+  HISTORY_BODY_QUERY_MIN,
+  HistoryBodySearchStatus,
+  HistoryPreview,
+  useHistoryBodySearch,
+} from './historySearch';
 import { ProviderIcon } from './icons';
 import {
   EMPTY_HISTORY_FILTER,
   filterHistory,
+  filterHistoryWithBody,
   historyRepos,
   LIFECYCLE_LABELS,
   type McHistoryFilter,
 } from './logic';
 import type {
   McHistoryItem,
+  McHistorySearchHit,
   McLaunchChoices,
   McLaunchSettings,
   McPresetPreview,
@@ -366,7 +374,21 @@ export function HistoryDialog(props: {
 
   const items = state.status === 'ok' ? state.items : [];
   const repos = useMemo(() => historyRepos(items), [items]);
-  const matched = useMemo(() => filterHistory(items, filter), [items, filter]);
+  // 本文も検索する（Issue #2397）。一致の抜粋だけを受け取り、本文は持たない
+  const [bodyScope, setBodyScope] = useState(false);
+  const { search: bodySearch, more: searchMore } = useHistoryBodySearch(
+    bridge,
+    bodyScope,
+    filter.query,
+    items,
+  );
+  const matched = useMemo(
+    () =>
+      bodyScope
+        ? filterHistoryWithBody(items, filter, bodySearch.hits)
+        : filterHistory(items, filter),
+    [items, filter, bodyScope, bodySearch.hits],
+  );
   const shown = matched.slice(0, HISTORY_SHOWN_MAX);
   const index = Math.min(cursor, Math.max(shown.length - 1, 0));
 
@@ -478,11 +500,26 @@ export function HistoryDialog(props: {
             ref={queryRef}
             class="text-input"
             type="search"
-            placeholder="見出し・依頼文・repo名・セッションIDで検索（全期間）"
+            placeholder={
+              bodyScope
+                ? '見出しと会話の本文（応答・コード）で検索（全期間）'
+                : '見出し・依頼文・repo名・セッションIDで検索（全期間）'
+            }
             aria-label="見出し・依頼文・repo名・セッションIDで検索"
             value={filter.query}
             onInput={(e) => update({ query: e.currentTarget.value })}
           />
+          <label class="history-scope">
+            <input
+              type="checkbox"
+              checked={bodyScope}
+              onChange={(e) => {
+                setBodyScope(e.currentTarget.checked);
+                setCursor(0);
+              }}
+            />
+            本文も検索
+          </label>
           <select
             class="text-input"
             aria-label="repoで絞る"
@@ -513,7 +550,14 @@ export function HistoryDialog(props: {
         </div>
         {state.status === 'loading' ? <p class="notice">履歴を取り寄せ中…</p> : null}
         {state.status === 'error' ? <p class="error">{state.error}</p> : null}
-        {state.status === 'ok' && matched.length === 0 ? (
+        {bodyScope && state.status === 'ok' && filter.query.trim() !== '' ? (
+          <HistoryBodySearchStatus
+            search={bodySearch}
+            shortQuery={filter.query.trim().length < HISTORY_BODY_QUERY_MIN}
+            onMore={searchMore}
+          />
+        ) : null}
+        {state.status === 'ok' && matched.length === 0 && !(bodyScope && bodySearch.running) ? (
           <p class="empty">一致する履歴はありません。</p>
         ) : null}
         <div class="history-list" ref={listRef} role="listbox" aria-label="履歴の一覧">
@@ -548,21 +592,12 @@ export function HistoryDialog(props: {
               {historyPromptLine(item) === undefined ? null : (
                 <span class="row-sub prompt">{historyPromptLine(item)}</span>
               )}
+              {bodyHitLine(bodyScope, bodySearch.hits, item)}
             </div>
           ))}
         </div>
         {preview && preview.item.opening?.generation === selected?.opening?.generation && (
-          <pre
-            aria-label="会話の履歴"
-            style={{
-              whiteSpace: 'pre-wrap',
-              overflowWrap: 'anywhere',
-              overflow: 'auto',
-              maxHeight: '30vh',
-            }}
-          >
-            {preview.text}
-          </pre>
+          <HistoryPreview text={preview.text} query={bodyScope ? filter.query : ''} />
         )}
         {matched.length > shown.length ? (
           <p class="notice">
@@ -647,5 +682,20 @@ export function PresetPreview({ preview }: { preview: McPresetPreview }): JSX.El
         </details>
       )}
     </section>
+  );
+}
+
+/** 本文で一致した行の抜粋（Issue #2397）。外部由来の文なので文字列として描くだけにする。 */
+function bodyHitLine(
+  bodyScope: boolean,
+  hits: ReadonlyMap<number, McHistorySearchHit>,
+  item: McHistoryItem,
+): JSX.Element | null {
+  const hit = bodyScope && item.opening ? hits.get(item.opening.generation) : undefined;
+  if (hit === undefined) return null;
+  return (
+    <span class="row-sub prompt" title={hit.beyondPreview ? '直近の発話より前で一致' : undefined}>
+      本文{hit.count >= 99 ? '99+' : String(hit.count)}件: {hit.excerpt}
+    </span>
   );
 }

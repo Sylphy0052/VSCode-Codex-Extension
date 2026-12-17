@@ -120,7 +120,7 @@ it('ACPに連続復帰し、画面を開き直しても送信を繰り返さず�
   const sessions = new SessionOpenings(
     'w',
     () => manager.sessionEndpoints(),
-    async () => '',
+    async () => ({ text: '', recorded: false, complete: true }),
     vi.fn(),
   );
   manager.onSessionEnded = sessions.ended;

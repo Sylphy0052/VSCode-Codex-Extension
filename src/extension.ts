@@ -316,6 +316,7 @@ import {
   type McOffListSession,
 } from './view/missionControlSessions';
 import { SessionOpenings } from './view/sessionOpening';
+import type { HistoryBody } from './view/historyBodySearch';
 import { readTranscriptUtterances } from './view/handoffLineage';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
 import { readStateDbThreads } from './codex/stateDbThreads';
@@ -2848,29 +2849,35 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     ...claudeChat.sessionEndpoints(),
     ...antigravity.sessionEndpoints(),
   ];
-  const readHistoryIn = (cache: McHistoryCache) => async (item: McHistoryItem) => {
-    if (item.provider === 'antigravity') return '';
-    const session = cache.sessions.find(
-      (s) =>
-        s.provider === item.provider && s.id === item.threadId && (s.cwd ?? '') === item.cwdFull,
-    );
-    const file = session
-      ? item.provider === 'claude'
-        ? (session.transcriptPath ?? (await claudeStore.resolveTranscriptPath(item.threadId)))
-        : (session.rolloutPath ?? (await store.resolveRolloutPath(item.threadId)))
-      : cache.offList.find(
-          (s) =>
-            s.provider === item.provider &&
-            s.threadId === item.threadId &&
-            (s.cwd ?? '') === item.cwdFull,
-        )?.transcriptPath;
-    if (!file) return item.firstPrompt ?? item.handoffRequest ?? '';
-    const { items, readError } = await readTranscriptUtterances(item.provider, file, 'history');
-    return (
-      items.map((i) => (i.role === 'user' ? '利用者' : '応答') + '\n' + i.text).join('\n\n') +
-      (readError ? '\n記録を最後まで読めませんでした。' : '')
-    );
-  };
+  const readHistoryIn =
+    (cache: McHistoryCache) =>
+    async (item: McHistoryItem): Promise<HistoryBody> => {
+      const unrecorded = (text: string): HistoryBody => ({ text, recorded: false, complete: true });
+      if (item.provider === 'antigravity') return unrecorded('');
+      const session = cache.sessions.find(
+        (s) =>
+          s.provider === item.provider && s.id === item.threadId && (s.cwd ?? '') === item.cwdFull,
+      );
+      const file = session
+        ? item.provider === 'claude'
+          ? (session.transcriptPath ?? (await claudeStore.resolveTranscriptPath(item.threadId)))
+          : (session.rolloutPath ?? (await store.resolveRolloutPath(item.threadId)))
+        : cache.offList.find(
+            (s) =>
+              s.provider === item.provider &&
+              s.threadId === item.threadId &&
+              (s.cwd ?? '') === item.cwdFull,
+          )?.transcriptPath;
+      if (!file) return unrecorded(item.firstPrompt ?? item.handoffRequest ?? '');
+      const { items, readError } = await readTranscriptUtterances(item.provider, file, 'history');
+      return {
+        text: items
+          .map((i) => (i.role === 'user' ? '利用者' : '応答') + '\n' + i.text)
+          .join('\n\n'),
+        recorded: true,
+        complete: !readError,
+      };
+    };
   const resumeOpeningIn =
     (cache: McHistoryCache) =>
     async (item: McHistoryItem): Promise<string | undefined> => {
@@ -3280,6 +3287,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         },
         openSession: (windowId, sessionId, generation, mode) =>
           viewOpenings.openSession(windowId, sessionId, generation, mode),
+        historySearch: (query, cursor, generation) =>
+          viewOpenings.searchBodies(query, cursor, generation),
         handoffLedger: async (query) =>
           toHandoffListing(await handoffLedger.search(query), missionControlHistoryRepoResolver),
         handoffOpen: async (name) => {

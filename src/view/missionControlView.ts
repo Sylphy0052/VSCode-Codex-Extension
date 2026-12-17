@@ -23,6 +23,7 @@ import type {
   McHistoryItem,
   McOpenMode,
   McOpenResult,
+  McHistorySearchResult,
   McLaunchChoices,
   McLaunchRepo,
   McLaunchRequest,
@@ -39,6 +40,7 @@ import type {
   McWorkUnit,
 } from '../webview/missionControl/protocol';
 import { validCalendarMonth } from './workCalendar';
+import { HISTORY_SEARCH_QUERY_MAX } from './historyBodySearch';
 import { parseTodoInput, type TodoChange, type TodoStore } from './missionControlTodos';
 import {
   parseTemplateInput,
@@ -186,6 +188,12 @@ export interface McSessionPort {
     generation: number,
     mode: McOpenMode,
   ): Promise<McOpenResult>;
+  /** 直前の`history`で渡した一覧の本文を検索する（Issue #2397）。 */
+  historySearch?(
+    query: string,
+    cursor: number | undefined,
+    generation: number,
+  ): Promise<McHistorySearchResult>;
   /** 直前の`history`で、件数の上限により載せなかった古いセッションの数（Issue #2178）。 */
   historyOmitted?(): number;
   /** 履歴の1件をこのウィンドウで開き直す。失敗したら理由の文を返す。 */
@@ -591,6 +599,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'history':
       case 'openSession':
       case 'historyOpen':
+      case 'historySearch':
       case 'handoffLedger':
       case 'handoffOpen':
       case 'workUnits':
@@ -1030,7 +1039,10 @@ export class MissionControlViewManager implements vscode.Disposable {
   private handleSessions(message: Record<string, unknown>): void {
     const epoch = this.historyEpoch;
     const expired = () =>
-      (message.type === 'history' || message.type === 'openSession') && this.historyEpoch !== epoch;
+      (message.type === 'history' ||
+        message.type === 'openSession' ||
+        message.type === 'historySearch') &&
+      this.historyEpoch !== epoch;
     const seq = message.seq;
     if (typeof seq !== 'number') {
       return;
@@ -1106,6 +1118,21 @@ export class MissionControlViewManager implements vscode.Disposable {
           return { ok: false, error: '会話の指定が正しくありません' };
         }
         return { ok: true, opened: await port.openSession(windowId, sessionId, generation, mode) };
+      }
+      if (message.type === 'historySearch') {
+        const { query, cursor, generation } = message;
+        if (
+          !port.historySearch ||
+          typeof query !== 'string' ||
+          query.trim() === '' ||
+          query.length > HISTORY_SEARCH_QUERY_MAX ||
+          (cursor !== undefined && (typeof cursor !== 'number' || !Number.isSafeInteger(cursor))) ||
+          typeof generation !== 'number' ||
+          !Number.isSafeInteger(generation)
+        ) {
+          return { ok: false, error: '検索の指定が正しくありません' };
+        }
+        return { ok: true, historySearch: await port.historySearch(query, cursor, generation) };
       }
       if (message.type === 'historyOpen') {
         const { provider, threadId } = message;
