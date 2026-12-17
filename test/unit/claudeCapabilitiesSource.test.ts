@@ -35,6 +35,12 @@ describe('readMcpStatusCapabilities', () => {
     expect(readMcpStatusCapabilities(undefined)).toBeUndefined();
   });
 
+  it('コネクタの読み込み中は空の一覧と印を返す（CLI 2.1.351の実測）', () => {
+    const result = readMcpStatusCapabilities({ mcpServers: [], connectorsPending: true });
+    expect(result).toMatchObject({ candidates: [], observed: [], connectorsPending: true });
+    expect(readMcpStatusCapabilities({ mcpServers: [] })?.connectorsPending).toBe(false);
+  });
+
   it('状態ごとに観測と候補を作る', () => {
     const result = readMcpStatusCapabilities({
       mcpServers: [

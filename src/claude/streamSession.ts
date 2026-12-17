@@ -1758,6 +1758,11 @@ export class ClaudeStreamSession {
     } else {
       candidates.push(...mcp.candidates);
       mcpObserved = { ok: true, value: mcp.observed };
+      if (mcp.connectorsPending) {
+        warnings.push(
+          'MCPサーバー: claude.aiのコネクタを読み込み中です。少し待って再取得してください',
+        );
+      }
     }
     let skillsObserved: Observed<readonly string[]> = undefined;
     if (skills === undefined || !skills.ok) {

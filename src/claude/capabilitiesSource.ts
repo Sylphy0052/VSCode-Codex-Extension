@@ -19,6 +19,12 @@ export interface InitCapabilities {
 export interface McpStatusCapabilities {
   candidates: CapabilityCandidate[];
   observed: ObservedMcpServer[];
+  /**
+   * claude.aiのコネクタをまだ読み込んでいる（応答の`connectorsPending: true`）。
+   * 実測（CLI 2.1.351）: 起動直後は`mcpServers: []`とこの印だけが返り、15秒後には9件そろった。
+   * このときの空の一覧は「MCPが無い」ではない。
+   */
+  connectorsPending: boolean;
 }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
@@ -114,5 +120,5 @@ export function readMcpStatusCapabilities(payload: unknown): McpStatusCapabiliti
       : [];
     observed.push(observeServer(name, status, str(server['error']), toolList));
   }
-  return { candidates, observed };
+  return { candidates, observed, connectorsPending: rec(payload)?.['connectorsPending'] === true };
 }
