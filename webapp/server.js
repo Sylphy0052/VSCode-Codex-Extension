@@ -14,6 +14,8 @@ const unreadableNoteDock = createNoteDock({ NOTEDOCK_API_URL: 'unreadable' });
 // 拡張から接続設定（SecretStorageを含む）を受け取るまでの上限
 const NOTEDOCK_SETTINGS_MS = 2000;
 const files = new Map();
+// 旧画面（単体起動専用）の配信経路。拡張から起動したときは配信しない（Issue #2520）
+const LEGACY_ROUTES = new Set(['/', '/app.js', '/style.css']);
 for (const [route, name, type] of [
   ['/', 'index.html', 'text/html'],
   ['/app.js', 'app.js', 'text/javascript'],
@@ -363,6 +365,15 @@ export function makeServer(
         }
         res.setHeader('Content-Security-Policy', reportCsp(html));
         return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      }
+      // 拡張から起動したときの配信はMission Control（React版）だけにする（Issue #2520）。
+      // 旧画面は単体起動（standalone.js）専用で、入口の`/`は`/mc`へ回す。`#`の合言葉は転送先へ引き継がれる。
+      const extensionServed = Boolean(missionControl && key);
+      if (extensionServed && req.method === 'GET' && url.pathname === '/') {
+        return res.writeHead(302, { Location: '/mc', 'Cache-Control': 'no-store' }).end();
+      }
+      if (extensionServed && req.method === 'GET' && LEGACY_ROUTES.has(url.pathname)) {
+        return res.writeHead(404).end();
       }
       if (req.method === 'GET') {
         const file = files.get(url.pathname);
