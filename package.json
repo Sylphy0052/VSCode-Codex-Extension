@@ -611,6 +611,11 @@
         "category": "Agent"
       },
       {
+        "command": "agent.missionControl.setNoteDockToken",
+        "title": "WebUIのNoteDockのトークンを保存する",
+        "category": "Agent"
+      },
+      {
         "command": "agent.htmlReport",
         "title": "HTML報告を開く・設定する",
         "icon": "$(report)",
@@ -2241,6 +2246,28 @@
             "maximum": 65535,
             "scope": "machine",
             "markdownDescription": "Mission Control WebUIのローカルポート。全ウィンドウの再起動後に反映する。"
+          },
+          "agent.missionControl.noteDockApiUrl": {
+            "type": "string",
+            "default": "",
+            "scope": "machine",
+            "markdownDescription": "WebUIからノートを読むNoteDockのAPIの接続先（例: `https://notedock.example.com`）。パスは付けない。`https`か、手元（localhost）の`http`だけを受け付ける。空なら環境変数 `NOTEDOCK_API_URL` を使う。トークンはコマンド「WebUIのNoteDockのトークンを保存する」で保存する（Issue #2519）。"
+          },
+          "agent.missionControl.noteDockWebUrl": {
+            "type": "string",
+            "default": "",
+            "scope": "machine",
+            "markdownDescription": "ノートの画面のURLの起点。空ならAPIの接続先と同じにする。`agent.missionControl.noteDockApiUrl` が空のときは使わない。"
+          },
+          "agent.missionControl.noteDockProjects": {
+            "type": "object",
+            "default": {},
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "scope": "machine",
+            "markdownDescription": "WebUIに出すNoteDockのプロジェクト。表示名からプロジェクトIDへの対応表（例: `{\"MyApp\": 12}`）。ここに無いプロジェクトのノートは出さない。`agent.missionControl.noteDockApiUrl` が空のときは使わない。"
           },
           "agent.missionControl.stallMinutes": {
             "type": "number",

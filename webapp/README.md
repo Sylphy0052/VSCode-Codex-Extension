@@ -60,6 +60,17 @@ npm --prefix webapp start
 | NOTEDOCK_PROJECTS  | フォルダー名とNoteDockのプロジェクトIDの対応。例`'{"MyApp":12}'`                                                                 |
 | FORGE_REPOSITORIES | フォルダー名とGitHub.comまたはGitLabのリポジトリURLの対応。例`'{"MyApp":"https://github.com/example/MyApp"}'`                    |
 
+拡張で使う場合、NoteDockは拡張の設定でも指定できます。設定の`agent.missionControl.noteDockApiUrl`に値があれば、NoteDockの4項目はすべて拡張の設定から読み、環境変数の`NOTEDOCK_*`は使いません。空のときだけ環境変数を使います。設定はWebUIへのリクエストごとに読み直すので、変更にReloadは要りません。
+
+| 拡張の設定                                      | 対応する環境変数    | 設定                                                                                       |
+| ----------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------ |
+| `agent.missionControl.noteDockApiUrl`           | `NOTEDOCK_API_URL`  | NoteDockのAPIサーバーのURL                                                                 |
+| `agent.missionControl.noteDockWebUrl`           | `NOTEDOCK_WEB_URL`  | NoteDockの画面のURL。空ならAPIと同じ接続先                                                 |
+| `agent.missionControl.noteDockProjects`         | `NOTEDOCK_PROJECTS` | フォルダー名とプロジェクトIDの対応。例`{"MyApp": 12}`                                      |
+| コマンド「WebUIのNoteDockのトークンを保存する」 | `NOTEDOCK_TOKEN`    | VS CodeのSecretStorageへ保存します。設定ファイルには書きません。空のまま確定すると消します |
+
+拡張の設定を使う場合、トークンは環境変数に置かずに済みます。環境変数へ置いたトークンは、拡張が起動するCLIの子プロセスにも渡ります。
+
 プロジェクト名には作業フォルダーの末尾を使います。`.worktree`や`.agents`の配下では、その直前のフォルダー名を使います。別の場所にある同名フォルダーは同じプロジェクトとして表示されます。
 
 ## 接続先ごとの動作
