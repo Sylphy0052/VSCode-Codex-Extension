@@ -136,6 +136,19 @@ describe('runChecklistImport', () => {
     expect(h.deps.proposePlan.mock.calls[1]![0]).toBe('run-1');
   });
 
+  it('同じrunへの再提案を断られても、登録済みのtaskIdを失わない', async () => {
+    const h = harness();
+    await runChecklistImport(h.deps, doc(), h.ui);
+    h.deps.proposePlan.mockImplementationOnce(() =>
+      Promise.resolve({ ok: false as const, message: '受け付けない' }),
+    );
+    await runChecklistImport(h.deps, doc(`${TEXT}- [ ] C\n`), h.ui);
+    await runChecklistImport(h.deps, doc(`${TEXT}- [ ] C\n`), h.ui);
+
+    const [, raw] = h.deps.proposePlan.mock.calls[2]!;
+    expect((raw as { tasks: { id: string }[] }).tasks.map((t) => t.id)).toEqual(['T1', 'T2', 'C4']);
+  });
+
   it('前回のrunが終わっていれば新しいrunへ取り込む', async () => {
     const h = harness();
     await runChecklistImport(h.deps, doc(), h.ui);

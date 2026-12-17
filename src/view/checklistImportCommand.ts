@@ -16,6 +16,7 @@ import type {
   StartTaskRunOutcome,
 } from '../orchestrator/taskRunController';
 import { parsePlanArgs } from '../orchestrator/taskRunPlan';
+import { stripControlChars } from '../orchestrator/sanitize';
 import {
   hasStarted,
   listTasks,
@@ -83,7 +84,10 @@ export async function importChecklistCommand(
     {
       uri: document.uri.toString(),
       text: document.getText(),
-      sourceLabel: vscode.workspace.asRelativePath(document.uri, false),
+      // ファイル名は改行を含められるため、計画の説明やrun名へ出す前に1行へつめる
+      sourceLabel: stripControlChars(vscode.workspace.asRelativePath(document.uri, false))
+        .replace(/\s+/gu, ' ')
+        .trim(),
       folder: vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath,
     },
     vscodeUi,
@@ -155,9 +159,10 @@ export async function runChecklistImport(
   const proposed = await deps.proposePlan(runId, { tasks: result.tasks }, { manualApproval: true });
   const mapping = proposed.ok
     ? recordAssignedTasks(result.mapping, result.tasks, proposed.assigned ?? new Map(), runId)
-    : // 断られても取込先のrunは覚えておき、次の取込で同じrunを使う（空のrunを増やさない）
-      { ...forgetRun(result.mapping), runId };
-  const saved = await saveMapping(deps, store, key, mapping);
+    : // 断られても取込先のrunは覚えておき、次の取込で同じrunを使う（空のrunを増やさない）。
+      // 登録済みのタスクのtaskIdは残す（消すと次の取込で同じ項目を別タスクとして二重に登録する）
+      { ...result.mapping, runId };
+  const saved = await saveMapping(deps, key, mapping);
   deps.showKanban(runId);
   if (!proposed.ok) {
     ui.error(
@@ -223,10 +228,11 @@ async function resolveImport(
 
 async function saveMapping(
   deps: ChecklistImportDeps,
-  store: Record<string, ChecklistMapping>,
   key: string,
   mapping: ChecklistMapping,
 ): Promise<boolean> {
+  // 確認ダイアログの間に別の取込が保存した分を消さないよう、保存の直前に読み直す
+  const store = deps.state.get<Record<string, ChecklistMapping>>(STATE_KEY) ?? {};
   try {
     await deps.state.update(STATE_KEY, { ...store, [key]: mapping });
     return true;
@@ -319,6 +325,12 @@ const CHANGE_LABEL = {
 
 function formatPreview(section: ChecklistSection, result: ChecklistImportResult): string {
   const lines = [`見出し: ${section.label}`, ''];
+  // 削除・並び替えは承認の判断に効くので、行数で切られないよう先に出す
+  if (result.changes.length > 0) {
+    lines.push('前回からの変更:');
+    for (const c of result.changes) lines.push(`- ${CHANGE_LABEL[c.kind]} ${c.id} ${c.title}`);
+    lines.push('');
+  }
   lines.push(`計画（${String(result.tasks.length)}タスク）:`);
   for (const task of result.tasks) {
     lines.push(`- ${task.title}`);
@@ -327,10 +339,6 @@ function formatPreview(section: ChecklistSection, result: ChecklistImportResult)
   if (result.skippedCompleted.length > 0) {
     lines.push('', '完了済みのため入れない項目:');
     for (const s of result.skippedCompleted) lines.push(`- ${s.id} ${s.title}`);
-  }
-  if (result.changes.length > 0) {
-    lines.push('', '前回からの変更:');
-    for (const c of result.changes) lines.push(`- ${CHANGE_LABEL[c.kind]} ${c.id} ${c.title}`);
   }
   if (lines.length <= PREVIEW_LINES) return lines.join('\n');
   return [...lines.slice(0, PREVIEW_LINES), `…ほか${String(lines.length - PREVIEW_LINES)}行`].join(

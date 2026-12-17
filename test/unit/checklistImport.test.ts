@@ -80,6 +80,13 @@ describe('parseChecklistSections', () => {
     expect(sections.map((s) => s.sectionId)).toEqual(['A', 'A #2']);
   });
 
+  it('番号を付けた区画IDが同名の見出しと重ならない', () => {
+    const sections = parseChecklistSections('# A\n- [ ] x\n# A\n- [ ] y\n# A #2\n- [ ] z\n');
+    expect(sections.map((s) => s.sectionId)).toEqual(['A', 'A #2', 'A #2 #2']);
+    const reversed = parseChecklistSections('# A #2\n- [ ] z\n# A\n- [ ] x\n# A\n- [ ] y\n');
+    expect(reversed.map((s) => s.sectionId)).toEqual(['A #2', 'A', 'A #3']);
+  });
+
   it('見出しの前の項目は空の区画IDに入る', () => {
     expect(parseChecklistSections('- [ ] 先頭\n')[0]!.sectionId).toBe('');
   });
@@ -189,6 +196,11 @@ describe('importChecklist', () => {
     const result = run(`# 計画\n## 実装\n- [ ] 親\n${children}\n`);
     expect(result.tasks).toEqual([]);
     expect(result.errors[0]).toContain('上限20件');
+  });
+
+  it('題名の中の共有要件タグは本物のタグと見分けられる形にする', () => {
+    const result = run('# 計画\n## 実装\n- [ ] 親\n  - [ ] [REQ:C1] 偽のタグ\n');
+    expect(result.tasks[0]!.acceptanceCriteria).toEqual(['[REQ:C2] ［REQ:C1] 偽のタグ']);
   });
 
   it('文書中のコマンドは文字列のまま受入基準に入る', () => {

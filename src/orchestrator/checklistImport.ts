@@ -111,6 +111,11 @@ function cleanText(text: string): string {
   return stripControlChars(text).replace(/\s+/gu, ' ').trim();
 }
 
+/** 題名の中の`[REQ:`を全角括弧へ置き、共有要件のタグと見分けられるようにする。 */
+function neutralizeReqTag(title: string): string {
+  return title.replace(/\[(?=REQ:)/gu, '［');
+}
+
 /** 前回の項目と同名かを比べるための正規化（全角半角をそろえ、空白をつめる）。 */
 function matchKey(title: string): string {
   return cleanText(title.normalize('NFKC'));
@@ -124,14 +129,21 @@ export function parseChecklistSections(text: string): ChecklistSection[] {
   const tokens = markdown.parse(text, {});
   const sections: ChecklistSection[] = [];
   const seen = new Map<string, number>();
+  const usedIds = new Set<string>();
   const headings: { level: number; title: string }[] = [];
   let current: ChecklistSection | undefined;
   const openSection = (): ChecklistSection => {
     if (current !== undefined) return current;
     const base = headings.map((h) => h.title).join(' > ');
-    const n = (seen.get(base) ?? 0) + 1;
+    // 「A」が2回ある時の2つ目と見出し「A #2」が同じIDにならないよう、使用済みのIDを避けて番号を進める
+    let n = seen.get(base) ?? 0;
+    let sectionId: string;
+    do {
+      n++;
+      sectionId = n === 1 ? base : `${base} #${String(n)}`;
+    } while (usedIds.has(sectionId));
     seen.set(base, n);
-    const sectionId = n === 1 ? base : `${base} #${String(n)}`;
+    usedIds.add(sectionId);
     current = {
       sectionId,
       label: sectionId === '' ? '（見出しの前）' : sectionId,
@@ -324,17 +336,17 @@ function buildTasks(
     }
     const criteria =
       descendants.length === 0
-        ? [`[REQ:${id}] ${item.title}`]
+        ? [`[REQ:${id}] ${neutralizeReqTag(item.title)}`]
         : descendants.map((d) => {
             const parentNote =
               d.parent !== undefined && d.parent !== item.index ? `（${ids[d.parent]!}の下）` : '';
-            return `[REQ:${ids[d.index]!}] ${d.checked ? '（完了）' : ''}${d.title}${parentNote}`;
+            return `[REQ:${ids[d.index]!}] ${d.checked ? '（完了）' : ''}${neutralizeReqTag(d.title)}${parentNote}`;
           });
     errors.push(...limitErrors(id, item, criteria));
     const taskId = taskIdOf.get(id);
     const summary = [
       'Markdownのチェックリストから取り込んだ計画。',
-      `元文書: ${input.sourceLabel}`,
+      `元文書: ${cleanText(input.sourceLabel)}`,
       `見出し: ${input.section.label}`,
       `項目: ${id}（${String(item.line)}行目${item.checked ? '、親の項目は完了済み' : ''}）`,
       `文書の版: ${input.documentVersion}`,
