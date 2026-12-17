@@ -162,7 +162,7 @@ describe('fetchReviewDraftSnapshot', () => {
           }),
         );
       }
-      if (path.endsWith('/diffs?per_page=100')) return { code: 1, stdout: '', stderr: '404' };
+      if (path.includes('/diffs?')) return { code: 1, stdout: '', stderr: '404' };
       if (path.endsWith('/changes')) {
         return ok(
           JSON.stringify({
@@ -170,7 +170,7 @@ describe('fetchReviewDraftSnapshot', () => {
           }),
         );
       }
-      if (path.endsWith('/discussions?per_page=100')) return ok('[]');
+      if (path.includes('/discussions?')) return ok('[]');
       return { code: 1, stdout: '', stderr: 'unexpected' };
     });
     const result = await fetchReviewDraftSnapshot(cli, 'gitlab', '/w', 3);
@@ -179,6 +179,168 @@ describe('fetchReviewDraftSnapshot', () => {
       expect(result.snapshot.repoId).toBe('https://gl.example/g/p');
       expect(result.snapshot.hunks.map((h) => h.id)).toEqual(['hunk:x.ts:0']);
     }
+  });
+});
+
+const MR_HEAD = JSON.stringify({
+  iid: 3,
+  sha: HEAD,
+  web_url: 'https://gl.example/g/p/-/merge_requests/3',
+});
+
+function threadsPage(
+  ids: number[],
+  next: string | undefined,
+  hasMoreComments = false,
+): CliCommandResult {
+  return ok(
+    JSON.stringify({
+      data: {
+        node: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: next !== undefined, endCursor: next ?? null },
+            nodes: ids.map((id) => ({
+              isResolved: false,
+              path: 'src/a.ts',
+              line: 1,
+              comments: {
+                pageInfo: { hasNextPage: hasMoreComments },
+                nodes: [
+                  {
+                    databaseId: id,
+                    url: `https://github.com/o/r/pull/12#r${String(id)}`,
+                    body: `指摘${String(id)}`,
+                    author: { login: 'a' },
+                  },
+                ],
+              },
+            })),
+          },
+        },
+      },
+    }),
+  );
+}
+
+function githubWith(
+  override: (args: readonly string[]) => CliCommandResult | undefined,
+): Responder {
+  const base = githubResponder([HEAD]);
+  return (command, args) => override(args) ?? base(command, args);
+}
+
+describe('取得の続きと失敗', () => {
+  it('GitHubの指摘は続きのページもたどって全部取る', async () => {
+    const cli = fakeCli(
+      githubWith((args) => {
+        if (args[1] !== 'graphql') return undefined;
+        return args.includes('after=CUR1') ? threadsPage([2], undefined) : threadsPage([1], 'CUR1');
+      }),
+    );
+    const result = await fetchReviewDraftSnapshot(cli, 'github', '/w', 12);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.snapshot.comments.map((c) => c.id)).toEqual(['comment:1', 'comment:2']);
+    }
+  });
+
+  it('1スレッドのコメントが取りきれなければ、欠けた下書きを作らず失敗にする', async () => {
+    const cli = fakeCli(
+      githubWith((args) => (args[1] === 'graphql' ? threadsPage([1], undefined, true) : undefined)),
+    );
+    const result = await fetchReviewDraftSnapshot(cli, 'github', '/w', 12);
+    expect(result).toMatchObject({ ok: false });
+    if (!result.ok) expect(result.message).toContain('多すぎて');
+  });
+
+  it('ページが上限を超えて続けば失敗にする', async () => {
+    let n = 0;
+    const cli = fakeCli(
+      githubWith((args) => {
+        if (args[1] !== 'graphql') return undefined;
+        n += 1;
+        return threadsPage([n], `CUR${String(n)}`);
+      }),
+    );
+    expect(await fetchReviewDraftSnapshot(cli, 'github', '/w', 12)).toMatchObject({ ok: false });
+    expect(n).toBe(20);
+  });
+
+  it('差分の取得失敗・指摘の応答の不正は理由付きの失敗にする', async () => {
+    const diffFails = fakeCli(
+      githubWith((args) =>
+        args[1] === 'diff'
+          ? { code: 1, stdout: '', stderr: 'HTTP 406: diff too large' }
+          : undefined,
+      ),
+    );
+    const failed = await fetchReviewDraftSnapshot(diffFails, 'github', '/w', 12);
+    expect(failed).toMatchObject({ ok: false });
+    if (!failed.ok) expect(failed.message).toContain('diff too large');
+
+    const badJson = fakeCli(
+      githubWith((args) => (args[1] === 'graphql' ? ok('not json') : undefined)),
+    );
+    const broken = await fetchReviewDraftSnapshot(badJson, 'github', '/w', 12);
+    expect(broken).toMatchObject({ ok: false });
+    if (!broken.ok) expect(broken.message).toContain('応答を読めませんでした');
+  });
+
+  it('GitLabは満杯のページの次も取り、/changesの切り詰めは失敗にする', async () => {
+    const entry = (i: number) => ({
+      new_path: `f${String(i)}.ts`,
+      old_path: `f${String(i)}.ts`,
+      diff: '@@ -1 +1 @@\n-a\n+b',
+    });
+    const paged = fakeCli((_command, args) => {
+      const path = args[1] ?? '';
+      if (path === 'projects/:id/merge_requests/3') return ok(MR_HEAD);
+      if (path.includes('/diffs?') && path.endsWith('page=1')) {
+        return ok(JSON.stringify(Array.from({ length: 100 }, (_, i) => entry(i))));
+      }
+      if (path.includes('/diffs?') && path.endsWith('page=2'))
+        return ok(JSON.stringify([entry(100)]));
+      if (path.includes('/discussions?')) return ok('[]');
+      return { code: 1, stdout: '', stderr: 'unexpected' };
+    });
+    const result = await fetchReviewDraftSnapshot(paged, 'gitlab', '/w', 3);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.snapshot.hunks).toHaveLength(101);
+
+    const overflow = fakeCli((_command, args) => {
+      const path = args[1] ?? '';
+      if (path === 'projects/:id/merge_requests/3') return ok(MR_HEAD);
+      if (path.includes('/diffs?')) return { code: 1, stdout: '', stderr: '404' };
+      if (path.endsWith('/changes')) return ok(JSON.stringify({ overflow: true, changes: [] }));
+      return ok('[]');
+    });
+    expect(await fetchReviewDraftSnapshot(overflow, 'gitlab', '/w', 3)).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it('GitLabで/diffsも/changesも失敗したら最初の理由を出す', async () => {
+    const cli = fakeCli((_command, args) => {
+      const path = args[1] ?? '';
+      if (path === 'projects/:id/merge_requests/3') return ok(MR_HEAD);
+      if (path.includes('/diffs?')) return { code: 1, stdout: '', stderr: '401 Unauthorized' };
+      return { code: 1, stdout: '', stderr: '404 Not Found' };
+    });
+    const result = await fetchReviewDraftSnapshot(cli, 'gitlab', '/w', 3);
+    expect(result).toMatchObject({ ok: false });
+    if (!result.ok) expect(result.message).toContain('401 Unauthorized');
+  });
+
+  it('GitLabの指摘の取得に失敗したら理由付きの失敗にする', async () => {
+    const cli = fakeCli((_command, args) => {
+      const path = args[1] ?? '';
+      if (path === 'projects/:id/merge_requests/3') return ok(MR_HEAD);
+      if (path.includes('/diffs?')) return ok('[]');
+      return { code: 1, stdout: '', stderr: '500 Internal' };
+    });
+    const result = await fetchReviewDraftSnapshot(cli, 'gitlab', '/w', 3);
+    expect(result).toMatchObject({ ok: false });
+    if (!result.ok) expect(result.message).toContain('500 Internal');
   });
 });
 

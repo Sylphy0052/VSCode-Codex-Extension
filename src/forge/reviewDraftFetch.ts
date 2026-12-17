@@ -10,19 +10,34 @@ import { sanitizeForLog } from '../orchestrator/sanitize';
 import {
   parseFileHunks,
   parseUnifiedDiff,
+  REVIEW_SHA_PATTERN,
   type ReviewDraftSnapshot,
   type ReviewHead,
   type ReviewHunk,
   type ReviewLineComment,
 } from './reviewDraft';
 
-export type ReviewHeadResult = ({ ok: true } & ReviewHead) | { ok: false; message: string };
+/** 先端の版。GitHubは指摘の取得に使うPRのノードID（`nodeId`）も持つ。 */
+export type ReviewHeadResult =
+  ({ ok: true; nodeId?: string | undefined } & ReviewHead) | { ok: false; message: string };
 export type ReviewSnapshotResult =
   { ok: true; snapshot: ReviewDraftSnapshot } | { ok: false; message: string };
 
-const SHA_PATTERN = /^[0-9a-f]{7,64}$/iu;
-const GITHUB_THREADS_QUERY =
-  'query($id:ID!){node(id:$id){... on PullRequest{reviewThreads(first:100){nodes{isResolved path line originalLine comments(first:50){nodes{databaseId url body author{login}}}}}}}}';
+/** 1回の要求で取る件数（GitHub GraphQLの`first`、GitLab RESTの`per_page`の上限）。 */
+const PAGE_SIZE = 100;
+/**
+ * たどるページ数の上限。指摘のスレッド・差分のファイル・discussionが
+ * `PAGE_SIZE * MAX_PAGES`件を超えるPRは、黙って欠けた下書きを作らず失敗にする。
+ */
+const MAX_PAGES = 20;
+/** reviewThreadsをカーソルでたどる。1スレッドのコメントが`PAGE_SIZE`を超えたら失敗にする。 */
+const GITHUB_THREADS_QUERY = [
+  'query($id:ID!,$after:String){node(id:$id){... on PullRequest{',
+  `reviewThreads(first:${String(PAGE_SIZE)},after:$after){pageInfo{hasNextPage endCursor}`,
+  'nodes{isResolved path line originalLine',
+  `comments(first:${String(PAGE_SIZE)}){pageInfo{hasNextPage}nodes{databaseId url body author{login}}}`,
+  '}}}}}',
+].join('');
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -74,7 +89,7 @@ export async function fetchReviewHead(
   host: ForgeHost,
   cwd: string,
   prNumber: number,
-): Promise<ReviewHeadResult & { nodeId?: string | undefined }> {
+): Promise<ReviewHeadResult> {
   const result =
     host === 'github'
       ? await cli.run(
@@ -93,7 +108,7 @@ export async function fetchReviewHead(
   const sha = str(host === 'github' ? data?.['headRefOid'] : data?.['sha']);
   const url = str(host === 'github' ? data?.['url'] : data?.['web_url']);
   const split = url === undefined ? undefined : splitPullRequestUrl(host, url);
-  if (sha === undefined || !SHA_PATTERN.test(sha) || split === undefined) {
+  if (sha === undefined || !REVIEW_SHA_PATTERN.test(sha) || split === undefined) {
     return { ok: false, message: `PR #${String(prNumber)}の先端の応答を読めませんでした。` };
   }
   if (split.number !== prNumber) {
@@ -103,20 +118,36 @@ export async function fetchReviewHead(
   return { ok: true, repoId: split.repoId, prNumber, headSha: sha, nodeId };
 }
 
-/** GitHubのreviewThreadsの応答から、行に結び付いた指摘を取り出す。 */
-export function parseGithubThreadComments(stdout: string): ReviewLineComment[] | undefined {
+/** GitHubのreviewThreadsの応答1ページ分。 */
+export interface GithubThreadPage {
+  comments: ReviewLineComment[];
+  /** 続きのページのカーソル。最後のページなら`undefined`。 */
+  nextCursor: string | undefined;
+  /** 1スレッドのコメントが1ページに収まらなかった。 */
+  hasTruncatedThread: boolean;
+}
+
+/** GitHubのreviewThreadsの応答1ページから、行に結び付いた指摘と続きの有無を取り出す。 */
+export function parseGithubThreadPage(stdout: string): GithubThreadPage | undefined {
   const root = record(parseJson(stdout));
   const node = record(record(root?.['data'])?.['node']);
-  const threads = record(node?.['reviewThreads'])?.['nodes'];
+  const reviewThreads = record(node?.['reviewThreads']);
+  const threads = reviewThreads?.['nodes'];
   if (!Array.isArray(threads)) return undefined;
+  const pageInfo = record(reviewThreads?.['pageInfo']);
+  const nextCursor = pageInfo?.['hasNextPage'] === true ? str(pageInfo['endCursor']) : undefined;
+  if (pageInfo?.['hasNextPage'] === true && nextCursor === undefined) return undefined;
   const comments: ReviewLineComment[] = [];
+  let hasTruncatedThread = false;
   for (const rawThread of threads) {
     const thread = record(rawThread);
     if (thread === undefined) continue;
     const path = str(thread['path']);
     const line = positiveInt(thread['line']) ?? positiveInt(thread['originalLine']);
     const resolved = thread['isResolved'] === true;
-    const nodes = record(thread['comments'])?.['nodes'];
+    const threadComments = record(thread['comments']);
+    if (record(threadComments?.['pageInfo'])?.['hasNextPage'] === true) hasTruncatedThread = true;
+    const nodes = threadComments?.['nodes'];
     if (!Array.isArray(nodes)) continue;
     for (const rawComment of nodes) {
       const comment = record(rawComment);
@@ -134,7 +165,12 @@ export function parseGithubThreadComments(stdout: string): ReviewLineComment[] |
       });
     }
   }
-  return comments;
+  return { comments, nextCursor, hasTruncatedThread };
+}
+
+/** GitHubのreviewThreadsの応答1ページから、行に結び付いた指摘を取り出す。 */
+export function parseGithubThreadComments(stdout: string): ReviewLineComment[] | undefined {
+  return parseGithubThreadPage(stdout)?.comments;
 }
 
 /** GitLabのdiscussionsの応答から、行に結び付いた指摘（positionを持つnote）を取り出す。 */
@@ -202,22 +238,62 @@ async function fetchGithubParts(
   if (nodeId === undefined) {
     return { ok: false, message: `PR #${String(prNumber)}のIDを読めませんでした。` };
   }
-  const threads = await cli.run(
-    'gh',
-    ['api', 'graphql', '-f', `query=${GITHUB_THREADS_QUERY}`, '-f', `id=${nodeId}`],
-    cwd,
-  );
-  if (threads.code !== 0) {
-    return failure(threads.stderr, `PR #${String(prNumber)}のレビュー指摘を取得できませんでした`);
+  const comments: ReviewLineComment[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const args = ['api', 'graphql', '-f', `query=${GITHUB_THREADS_QUERY}`, '-f', `id=${nodeId}`];
+    if (cursor !== undefined) args.push('-f', `after=${cursor}`);
+    const threads = await cli.run('gh', args, cwd);
+    if (threads.code !== 0) {
+      return failure(threads.stderr, `PR #${String(prNumber)}のレビュー指摘を取得できませんでした`);
+    }
+    const parsed = parseGithubThreadPage(threads.stdout);
+    if (parsed === undefined) {
+      return {
+        ok: false,
+        message: `PR #${String(prNumber)}のレビュー指摘の応答を読めませんでした。`,
+      };
+    }
+    if (parsed.hasTruncatedThread) return tooManyComments('PR', prNumber);
+    comments.push(...parsed.comments);
+    cursor = parsed.nextCursor;
+    if (cursor === undefined) {
+      return { ok: true, hunks: parseUnifiedDiff(diff.stdout), comments };
+    }
   }
-  const comments = parseGithubThreadComments(threads.stdout);
-  if (comments === undefined) {
-    return {
-      ok: false,
-      message: `PR #${String(prNumber)}のレビュー指摘の応答を読めませんでした。`,
-    };
+  return tooManyComments('PR', prNumber);
+}
+
+function tooManyComments(kind: 'PR' | 'MR', prNumber: number): { ok: false; message: string } {
+  const ref = kind === 'PR' ? `PR #${String(prNumber)}` : `MR !${String(prNumber)}`;
+  return {
+    ok: false,
+    message: `${ref}は差分か指摘が多すぎて、全部を取得できませんでした。一部が欠けた下書きは作りません。`,
+  };
+}
+
+/** GitLabの配列を返すAPIを、`per_page`と`page`でたどって全件の応答を返す。 */
+async function fetchGitlabPages(
+  cli: CliCommandRunner,
+  cwd: string,
+  path: string,
+): Promise<
+  { ok: true; pages: string[] } | { ok: false; stderr: string } | { ok: false; tooMany: true }
+> {
+  const pages: string[] = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const result = await cli.run(
+      'glab',
+      ['api', `${path}?per_page=${String(PAGE_SIZE)}&page=${String(page)}`],
+      cwd,
+    );
+    if (result.code !== 0) return { ok: false, stderr: result.stderr };
+    pages.push(result.stdout);
+    const data = parseJson(result.stdout);
+    // 配列でなければ解釈側で失敗にする。満杯でないページが最後
+    if (!Array.isArray(data) || data.length < PAGE_SIZE) return { ok: true, pages };
   }
-  return { ok: true, hunks: parseUnifiedDiff(diff.stdout), comments };
+  return { ok: false, tooMany: true };
 }
 
 async function fetchGitlabParts(
@@ -229,28 +305,51 @@ async function fetchGitlabParts(
   { ok: true; hunks: ReviewHunk[]; comments: ReviewLineComment[] } | { ok: false; message: string }
 > {
   const base = `projects/:id/merge_requests/${String(prNumber)}`;
-  // `/diffs`はGitLab 15.7から。無い版では`/changes`へ戻る
-  let diffs = await cli.run('glab', ['api', `${base}/diffs?per_page=100`], cwd);
-  if (diffs.code !== 0) diffs = await cli.run('glab', ['api', `${base}/changes`], cwd);
-  if (diffs.code !== 0)
-    return failure(diffs.stderr, `MR !${String(prNumber)}の差分を取得できませんでした`);
-  const hunks = parseGitlabDiffs(diffs.stdout);
-  if (hunks === undefined) {
-    return { ok: false, message: `MR !${String(prNumber)}の差分の応答を読めませんでした。` };
+  const hunks: ReviewHunk[] = [];
+  const diffPages = await fetchGitlabPages(cli, cwd, `${base}/diffs`);
+  if ('tooMany' in diffPages) return tooManyComments('MR', prNumber);
+  if (diffPages.ok) {
+    for (const page of diffPages.pages) {
+      const parsed = parseGitlabDiffs(page);
+      if (parsed === undefined) {
+        return { ok: false, message: `MR !${String(prNumber)}の差分の応答を読めませんでした。` };
+      }
+      hunks.push(...parsed);
+    }
+  } else {
+    // `/diffs`はGitLab 15.7から。無い版では`/changes`へ戻る。両方失敗したら最初の理由を出す
+    const changes = await cli.run('glab', ['api', `${base}/changes`], cwd);
+    if (changes.code !== 0) {
+      return failure(diffPages.stderr, `MR !${String(prNumber)}の差分を取得できませんでした`);
+    }
+    // 大きなMRでは`/changes`が差分を切り詰め、`overflow`を立てる
+    if (record(parseJson(changes.stdout))?.['overflow'] === true) {
+      return tooManyComments('MR', prNumber);
+    }
+    const parsed = parseGitlabDiffs(changes.stdout);
+    if (parsed === undefined) {
+      return { ok: false, message: `MR !${String(prNumber)}の差分の応答を読めませんでした。` };
+    }
+    hunks.push(...parsed);
   }
-  const discussions = await cli.run('glab', ['api', `${base}/discussions?per_page=100`], cwd);
-  if (discussions.code !== 0) {
+  const discussionPages = await fetchGitlabPages(cli, cwd, `${base}/discussions`);
+  if ('tooMany' in discussionPages) return tooManyComments('MR', prNumber);
+  if (!discussionPages.ok) {
     return failure(
-      discussions.stderr,
+      discussionPages.stderr,
       `MR !${String(prNumber)}のレビュー指摘を取得できませんでした`,
     );
   }
-  const comments = parseGitlabDiscussionComments(discussions.stdout, mergeRequestUrl);
-  if (comments === undefined) {
-    return {
-      ok: false,
-      message: `MR !${String(prNumber)}のレビュー指摘の応答を読めませんでした。`,
-    };
+  const comments: ReviewLineComment[] = [];
+  for (const page of discussionPages.pages) {
+    const parsed = parseGitlabDiscussionComments(page, mergeRequestUrl);
+    if (parsed === undefined) {
+      return {
+        ok: false,
+        message: `MR !${String(prNumber)}のレビュー指摘の応答を読めませんでした。`,
+      };
+    }
+    comments.push(...parsed);
   }
   return { ok: true, hunks, comments };
 }
@@ -276,6 +375,8 @@ export async function fetchReviewDraftSnapshot(
   if (!parts.ok) return parts;
   const after = await fetchReviewHead(cli, host, cwd, prNumber);
   if (!after.ok) return after;
+  // 先端の版とリポジトリだけを比べる。取得中のbaseの更新や、force-pushで同じ版へ戻った
+  // 場合（A→B→A）は見分けられない。どちらも取得中の短い間に限られるので許容する
   if (after.headSha !== before.headSha || after.repoId !== before.repoId) {
     return {
       ok: false,
