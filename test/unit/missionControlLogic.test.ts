@@ -478,6 +478,26 @@ describe('中央の列の行定義（Issue #2554）', () => {
     );
   });
 
+  it('状態の色はチャットの外枠（待機=青・応答中=赤・裏で実行中=黄）とそろえる（Issue #2569）', () => {
+    const expected: Record<string, string> = {
+      running: 'red',
+      backgroundRunning: 'yellow',
+      replyWait: 'blue',
+      approvalPending: 'orange',
+      handoffPending: 'green',
+      stalled: 'purple',
+      replyWaitLong: 'purple',
+    };
+    for (const [status, color] of Object.entries(expected)) {
+      expect(MISSION_CONTROL_STYLES).toContain(
+        `.session-row.status-${status} { --status: var(--vscode-charts-${color}); }`,
+      );
+      expect(MISSION_CONTROL_STYLES).toMatch(
+        new RegExp(`\\.pill\\.${status} \\{ --pill: var\\(--vscode-charts-${color}\\);`, 'u'),
+      );
+    }
+  });
+
   it('ツールバーは上限を超えたら内部でスクロールする', () => {
     expect(MISSION_CONTROL_STYLES).toMatch(/\.toolbar \{[^}]*min-height: 0; overflow: auto;/u);
   });
