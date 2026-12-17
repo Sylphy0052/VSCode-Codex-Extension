@@ -22,6 +22,7 @@ import {
 import { GitPanel } from './gitPanel';
 import { OTHER_WINDOW_GIT } from './gitProtocol';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
+import { ReportView } from './reportView';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
 import { ConversationControls } from './conversationControls';
 import { ConfigSyncDialog } from './configSyncDialog';
@@ -3213,6 +3214,7 @@ function SessionDetail(props: {
         <p class="notice">{OTHER_WINDOW_GIT}</p>
       ) : null}
       <ReviewList session={session} bridge={props.bridge} onToast={props.onToast} />
+      <ReportView session={session} bridge={props.bridge} />
       <SessionSettingsPanel session={session} bridge={props.bridge} onToast={props.onToast} />
       {props.conversation}
       <Composer

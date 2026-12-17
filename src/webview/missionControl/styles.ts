@@ -97,6 +97,8 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .git-panel span { color: var(--vscode-descriptionForeground); margin-right: 0.7em; }
 .git-panel .git-file { display: block; text-align: left; white-space: pre-wrap; }
 .git-panel pre { overflow: auto; max-height: 32vh; font-family: var(--vscode-editor-font-family); }
+.report-view { margin: 4px 0; }
+.report-frame { display: block; width: 100%; height: 70vh; margin-top: 4px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; background: var(--vscode-editor-background); }
 .diff-view { margin: 4px 0; padding: 4px 0; overflow: auto; max-height: 50vh; white-space: pre; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
 .diff-line { display: block; padding: 0 6px; min-width: max-content; }
 .diff-add { background: var(--vscode-diffEditor-insertedLineBackground); }

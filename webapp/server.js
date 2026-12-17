@@ -1,10 +1,11 @@
 import { createServer } from 'node:http';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open as openFile, readFile } from 'node:fs/promises';
 import { createPairing } from './pairing.js';
 import { createPassphrases } from './passphrase.js';
 import { forgeLinks } from './forge.js';
-import { sessions } from './sessions.js';
+import { sessionReport, sessions } from './sessions.js';
 import { notes, projects } from './notedock.js';
 
 const integrations = { notedock: Boolean(process.env.NOTEDOCK_API_URL), forge: forgeLinks() };
@@ -41,10 +42,65 @@ const MC_CSP = [
   "style-src 'self' 'unsafe-inline'",
   // 指示欄に添えた画像のサムネイル（データURL）
   "img-src 'self' data:",
+  // HTML報告の本文（Issue #2519）。同じオリジンの報告専用の経路だけを埋め込む
+  "frame-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'none'",
   "form-action 'none'",
 ].join('; ');
+
+// HTML報告（Issue #2519）を開く1回限りのURLの有効期間と、同時に持てる数・報告の大きさの上限
+const MC_REPORT_TTL_MS = 60 * 1000;
+const MC_REPORT_URL_LIMIT = 32;
+const MC_REPORT_MAX_BYTES = 32 * 1024 * 1024;
+const MC_REPORT_PATH = /^\/mc\/report\/([a-f0-9]{64})$/;
+/** URLの期限切れ・使用済み、報告の消失・大きすぎのとき、iframeの中に出す文言 */
+const MC_REPORT_MISSING =
+  'HTML報告を読み込めませんでした。URLの期限が切れたか、報告が消えた可能性があります。閉じて開き直してください。';
+const MC_REPORT_MISSING_CSP = "default-src 'none'; frame-ancestors 'self'; sandbox";
+const REPORT_SCRIPT_TYPES = new Set(['', 'text/javascript', 'application/javascript', 'module']);
+
+/**
+ * 報告に埋め込まれたscript（src無し）の中身のsha256を、CSPの`script-src`の値にする。報告は
+ * 信頼できない入力として扱い、sandbox（不透明なオリジン）と外部通信の禁止の中でだけ動かす。
+ */
+export function reportCsp(html) {
+  const hashes = [];
+  for (const [, attributes, content] of html.matchAll(
+    /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/giu,
+  )) {
+    if (/\bsrc\s*=/iu.test(attributes)) continue;
+    // データ用（`application/json`など）は実行されないので許さない
+    const type = /\btype\s*=\s*["']?([^"'\s>]*)/iu.exec(attributes)?.[1].toLowerCase();
+    if (type !== undefined && !REPORT_SCRIPT_TYPES.has(type)) continue;
+    hashes.push("'sha256-" + createHash('sha256').update(content, 'utf8').digest('base64') + "'");
+  }
+  return [
+    "default-src 'none'",
+    'script-src ' + (hashes.length === 0 ? "'none'" : [...new Set(hashes)].join(' ')),
+    "style-src 'unsafe-inline'",
+    'img-src data:',
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'self'",
+    'sandbox allow-scripts',
+  ].join('; ');
+}
+
+/** 報告のファイルを、リンクをたどらず、大きさの上限付きで読む。 */
+async function readReport(path) {
+  const file = await openFile(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > MC_REPORT_MAX_BYTES) return undefined;
+    return await file.readFile('utf8');
+  } finally {
+    await file.close();
+  }
+}
 
 function missionControlPage(styles) {
   return (
@@ -90,6 +146,18 @@ export function makeServer(
 ) {
   const instance = randomBytes(16).toString('hex');
   const used = new Map();
+  /** HTML報告を開く1回限りのURL（Issue #2519）。トークン → { file, expiry }。使うと消す */
+  const reportUrls = new Map();
+  function issueReportUrl(file) {
+    const now = Date.now();
+    for (const [token, entry] of reportUrls) if (entry.expiry < now) reportUrls.delete(token);
+    // 古いものから押し出す。押し出されたURLは開けなくなるが、開き直せば足りる
+    while (reportUrls.size >= MC_REPORT_URL_LIMIT)
+      reportUrls.delete(reportUrls.keys().next().value);
+    const token = randomBytes(32).toString('hex');
+    reportUrls.set(token, { file, expiry: now + MC_REPORT_TTL_MS });
+    return '/mc/report/' + token;
+  }
   /**
    * 処理済みの操作ID → 忘れる時刻。同じサーバの間だけ二重実行を防ぐ（交代すると消える）。
    * 接続（client）では分けない。合言葉を入れ直すとclientが変わるが、同じ操作は同じIDで届く。
@@ -249,6 +317,27 @@ export function makeServer(
         script ??= await readFile(missionControl.script);
         return res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(script);
       }
+      // HTML報告の本文（Issue #2519）。iframeの読み込みには署名のヘッダを付けられないので、
+      // 署名した要求で発行した1回限り・60秒のURLで読む
+      const reportPath =
+        req.method === 'GET' && missionControl && key && MC_REPORT_PATH.exec(url.pathname);
+      if (reportPath) {
+        const entry = reportUrls.get(reportPath[1]);
+        reportUrls.delete(reportPath[1]);
+        const html =
+          entry && entry.expiry >= Date.now()
+            ? await readReport(entry.file).catch(() => undefined)
+            : undefined;
+        if (html === undefined) {
+          // iframeの中に理由を出す。空の404だと枠が白いまま残り、何が起きたか分からない
+          res.setHeader('Content-Security-Policy', MC_REPORT_MISSING_CSP);
+          return res
+            .writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+            .end(MC_REPORT_MISSING);
+        }
+        res.setHeader('Content-Security-Policy', reportCsp(html));
+        return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      }
       if (req.method === 'GET') {
         const file = files.get(url.pathname);
         if (file) {
@@ -346,6 +435,19 @@ export function makeServer(
         res.setHeader('ETag', '"' + tag + '"');
         if (req.headers['if-none-match'] === res.getHeader('ETag')) return res.writeHead(304).end();
         return json(result);
+      }
+      if (url.pathname === '/api/mc/report') {
+        if (!missionControl || !key) return res.writeHead(404).end();
+        const file = await sessionReport(
+          {
+            windowId: url.searchParams.get('windowId'),
+            provider: url.searchParams.get('provider'),
+            threadId: url.searchParams.get('threadId'),
+          },
+          storage,
+        );
+        if (!file) return json({ error: 'この会話のHTML報告はありません' }, 404);
+        return json({ url: issueReportUrl(file) });
       }
       if (url.pathname === '/api/notes') return json(await notes(url.searchParams.get('project')));
       res.writeHead(404).end();

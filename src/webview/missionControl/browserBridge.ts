@@ -1,7 +1,7 @@
 import { MAX_ATTACHMENT_BYTES, SUPPORTED_MEDIA_TYPES } from '../../provider/attachments';
 import { SESSION_TARGET_PREFIX } from '../../orchestrator/sessionBridge';
 import type { McAttachment, McTarget } from './protocol';
-import type { Bridge, ReplyResult } from './bridge';
+import { REPORT_URL_ERROR, type Bridge, type ReplyResult } from './bridge';
 
 /**
  * ブラウザー版Mission Control（Issue #2517）では、VS Codeのダイアログやクリップボードを使う
@@ -74,6 +74,24 @@ async function copyRef(nav: Navigator, to: McTarget): Promise<ReplyResult> {
   }
 }
 
+/** 配信の補助スクリプト（`webapp/public/mc-shim.js`）が置く、HTML報告のURLの取り寄せ。 */
+type ReportUrlFetcher = (target: McTarget) => Promise<ReplyResult>;
+
+async function reportUrl(scope: object | null, to: McTarget): Promise<ReplyResult> {
+  const fetcher = (scope as { __missionControlReportUrl?: unknown } | null)
+    ?.__missionControlReportUrl;
+  if (typeof fetcher !== 'function') return { ok: false, error: REPORT_URL_ERROR };
+  try {
+    return await (fetcher as ReportUrlFetcher)({
+      windowId: to.windowId,
+      provider: to.provider,
+      threadId: to.threadId,
+    });
+  } catch {
+    return { ok: false, error: REPORT_URL_ERROR };
+  }
+}
+
 /** ブラウザー用に、VS Codeに頼る操作を差し替えたBridgeを返す。 */
 export function withBrowserOperations(bridge: Bridge, doc: Document, nav: Navigator): Bridge {
   return {
@@ -81,6 +99,7 @@ export function withBrowserOperations(bridge: Bridge, doc: Document, nav: Naviga
     browser: true,
     pickAttachments: () => pickImages(doc),
     copyRef: (to) => copyRef(nav, to),
+    reportUrl: (to) => reportUrl(doc.defaultView, to),
     pickFolder: () =>
       Promise.resolve({ ok: false, error: 'ブラウザーでは一覧のフォルダから選んでください' }),
   };

@@ -658,6 +658,114 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     expect(doc.body.textContent).toContain('別のVS Codeウィンドウの会話です');
   });
 
+  it('ブラウザー版は会話のHTML報告をsandbox付きのiframeで出し、VS Code版は出さない（Issue #2519）', async () => {
+    const reportButton = (doc: Document) =>
+      [...doc.querySelectorAll<HTMLButtonElement>('.report-view button')].at(0);
+    // VS Code版は報告をVS Codeで開くので、この部品を出さない
+    {
+      const { window, deliver } = boot();
+      await tick();
+      deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+      await tick();
+      window.document.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+      await tick();
+      expect(reportButton(window.document)).toBeUndefined();
+    }
+    const { window, deliver } = boot(undefined, { browser: true });
+    const asked: unknown[] = [];
+    const answers = [
+      { ok: true, url: '/mc/report/' + 'a'.repeat(64) },
+      { ok: false, error: 'この会話のHTML報告はありません' },
+    ];
+    (window as unknown as Record<string, unknown>)['__missionControlReportUrl'] = (
+      target: unknown,
+    ) => {
+      asked.push(target);
+      return Promise.resolve(answers.shift());
+    };
+    await tick();
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+    await tick();
+    const doc = window.document;
+    doc.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+    await tick();
+    reportButton(doc)?.click();
+    await tick();
+    expect(asked).toEqual([{ windowId: 'w1', provider: 'codex', threadId: 't1' }]);
+    const frame = doc.querySelector<HTMLIFrameElement>('.report-view iframe');
+    // allow-same-originは付けない（報告は画面の保存領域や認証に触れない）
+    expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame?.getAttribute('src')).toBe('/mc/report/' + 'a'.repeat(64));
+    expect(reportButton(doc)?.textContent).toBe('HTML報告を閉じる');
+    // 閉じて開き直すとURLを取り直す。無ければ理由を出す
+    reportButton(doc)?.click();
+    await tick();
+    expect(doc.querySelector('.report-view iframe')).toBeNull();
+    reportButton(doc)?.click();
+    await tick();
+    expect(asked).toHaveLength(2);
+    expect(doc.querySelector('.report-view .notice')?.textContent).toBe(
+      'この会話のHTML報告はありません',
+    );
+  });
+
+  it('ブラウザー版のHTML報告は、別の会話へ移って戻ると閉じ、使用済みのURLで枠を作り直さない（Issue #2519のレビュー）', async () => {
+    const { window, deliver } = boot(undefined, { browser: true });
+    const other = { ...runningSession, key: 's2', threadId: 't2', title: '別の会話' };
+    const pending: Array<(answer: unknown) => void> = [];
+    (window as unknown as Record<string, unknown>)['__missionControlReportUrl'] = () =>
+      new Promise((resolve) => pending.push(resolve));
+    await tick();
+    deliver({
+      type: 'snapshot',
+      snapshot: { ...snapshot([]), sessions: [runningSession, other] },
+    });
+    await tick();
+    const doc = window.document;
+    const reportButton = () => doc.querySelector<HTMLButtonElement>('.report-view button');
+    doc.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+    await tick();
+    reportButton()?.click();
+    await tick();
+    // 閉じて開き直した後に前の要求の応答が届いても、後の要求の結果を上書きしない
+    reportButton()?.click();
+    await tick();
+    reportButton()?.click();
+    await tick();
+    expect(pending).toHaveLength(2);
+    pending[1]!({ ok: true, url: '/mc/report/' + 'b'.repeat(64) });
+    await tick();
+    pending[0]!({ ok: true, url: '/mc/report/' + 'a'.repeat(64) });
+    await tick();
+    expect(doc.querySelector('.report-view iframe')?.getAttribute('src')).toBe(
+      '/mc/report/' + 'b'.repeat(64),
+    );
+
+    doc.querySelector<HTMLElement>('[data-row="s:s2"]')?.click();
+    await tick();
+    expect(doc.querySelector('.report-view iframe')).toBeNull();
+    doc.querySelector<HTMLElement>('[data-row="s:s1"]')?.click();
+    await tick();
+    expect(doc.querySelector('.report-view iframe')).toBeNull();
+    expect(reportButton()?.textContent).toBe('HTML報告を開く');
+  });
+
+  it('子のフレーム（HTML報告）から届いたメッセージはホストのものとして扱わない（Issue #2519のレビュー）', async () => {
+    const { window, deliver } = boot(undefined, { browser: true });
+    await tick();
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+    await tick();
+    const child = { parent: window };
+    window.dispatchEvent(
+      new window.MessageEvent('message', {
+        data: { type: 'snapshot', snapshot: { ...snapshot([]), sessions: [] } },
+        source: child as unknown as Window,
+      }),
+    );
+    await tick();
+    expect(window.document.querySelector('[data-row="s:s1"]')).not.toBeNull();
+  });
+
   it('送信キューは一覧の外から↓で先頭へ入り、先頭が送られて繰り上がってもフォーカスが残る（Issue #2158のレビュー）', async () => {
     const { window, posted, deliver } = boot();
     await tick();

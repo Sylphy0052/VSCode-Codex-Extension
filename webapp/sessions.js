@@ -23,7 +23,8 @@ function locationLabels(cwd) {
 }
 
 // src/htmlReport.tsと同じ会話キーを使い、引き継ぎ時は.linkが指す報告を参照する。
-async function reportTime(storage, provider, threadId) {
+// 報告のファイルの位置を返す。無い・形が違う・リンクなら null。
+async function reportFile(storage, provider, threadId) {
   const dir = join(storage, 'html-reports');
   let id = createHash('sha256')
     .update(JSON.stringify([provider, threadId]))
@@ -39,11 +40,16 @@ async function reportTime(storage, provider, threadId) {
   }
   try {
     if (!(await lstat(join(dir, id))).isDirectory()) return null;
-    const report = await lstat(join(dir, id, 'report.html'));
-    return report.isFile() ? report.mtimeMs : null;
+    const file = join(dir, id, 'report.html');
+    const report = await lstat(file);
+    return report.isFile() ? { file, mtimeMs: report.mtimeMs } : null;
   } catch {
     return null;
   }
+}
+
+async function reportTime(storage, provider, threadId) {
+  return (await reportFile(storage, provider, threadId))?.mtimeMs ?? null;
 }
 
 async function summary(session, windowId, storage) {
@@ -139,4 +145,41 @@ export async function sessions(storage = defaultStorage) {
     }
   }
   return { rows, windows, skipped, pending };
+}
+
+/**
+ * ブラウザー版MCの会話（ウィンドウ・提供元・会話）から、その会話のHTML報告のファイルを求める
+ * （Issue #2519）。共有ファイルに今ある会話だけを対象にし、報告の位置は呼び出し側から画面へ返さない。
+ */
+export async function sessionReport(target, storage = defaultStorage) {
+  const { windowId, provider, threadId } = target ?? {};
+  if (
+    typeof windowId !== 'string' ||
+    !filename.test(windowId + '.json') ||
+    !providers.includes(provider) ||
+    typeof threadId !== 'string' ||
+    threadId === '' ||
+    threadId.length > 512
+  )
+    return null;
+  const file = await open(
+    join(storage, 'session-hub', 'sessions', windowId + '.json'),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch(() => undefined);
+  if (!file) return null;
+  try {
+    const stat = await file.stat();
+    const now = Date.now();
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024 || now - stat.mtimeMs > staleMs) return null;
+    const data = JSON.parse(await file.readFile('utf8'));
+    if (data?.windowId !== windowId || !Array.isArray(data.sessions)) return null;
+    if (!Number.isFinite(data.updatedAt) || Math.abs(now - data.updatedAt) > staleMs) return null;
+    if (!data.sessions.some((s) => s?.provider === provider && s?.threadId === threadId))
+      return null;
+  } catch {
+    return null;
+  } finally {
+    await file.close();
+  }
+  return (await reportFile(storage, provider, threadId))?.file ?? null;
 }
