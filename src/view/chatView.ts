@@ -191,7 +191,7 @@ import {
   INPUT_LOCKED_MESSAGE,
   type BaseChatPanel,
 } from './chatManagerBase';
-import type { SessionSettingChange, SessionSettingsDetail } from './sessionHub';
+import type { CliSessionSettingChange, SessionSettingsDetail } from './sessionHub';
 import { buildSettingModelOptions } from './sessionSettingsDetail';
 import {
   advanceCompactionCount,
@@ -2054,13 +2054,25 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * `decideAutoHandoff`）。
    */
   private maybeAutoHandoff(entry: ChatPanel, state: ChatState): void {
-    const { compacted, lastCompactionCount } = advanceCompactionCount(
-      entry.lastCompactionCount,
-      countCompactions(state),
-    );
-    entry.lastCompactionCount = lastCompactionCount;
+    const advance = advanceCompactionCount(entry.lastCompactionCount, countCompactions(state));
+    entry.lastCompactionCount = advance.lastCompactionCount;
+    // 拡張がしきい値で要求した圧縮は「自動圧縮が走った」契機に数えない（Issue #2417）
+    const compacted = this.absorbRequestedCompaction(entry, advance.compacted);
 
-    if (entry.disposed || entry.panel === undefined) {
+    if (entry.disposed) {
+      return;
+    }
+    // 会話ごとの自動圧縮のしきい値（Issue #2417）。要求したターンは引き継ぎを始めない
+    if (
+      this.maybeCompactAtThreshold(entry, state, {
+        handoffStarted: this.autoHandoffHeld(entry, state),
+        compact: () => entry.session.compact(),
+        log: entry.trace,
+      })
+    ) {
+      return;
+    }
+    if (entry.panel === undefined) {
       return;
     }
     if (entry.autoHandoffDisabled) {
@@ -5271,7 +5283,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   /** タブの設定行（`config` / `approvalLevel` / `planMode`の分岐）と同じ経路で変える（Issue #2159）。 */
   protected override async applySessionSetting(
     entry: ChatPanel,
-    change: SessionSettingChange,
+    change: CliSessionSettingChange,
   ): Promise<string | undefined> {
     switch (change.setting) {
       case 'model':

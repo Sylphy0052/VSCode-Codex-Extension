@@ -169,3 +169,32 @@ function clampPercent(value: number): number | undefined {
   }
   return Math.max(0, Math.min(100, Math.round(value)));
 }
+
+/**
+ * タブ（entry）ごとに持つ圧縮の状態（Issue #2417）。タブのメモリ上だけに置き、
+ * 再読込で既定へ戻す（自動引き継ぎのON/OFFと同じ扱い）。
+ */
+export interface PanelCompaction {
+  /** しきい値（使用率%）。`undefined`はCLIの既定。 */
+  thresholdPercent: number | undefined;
+  latch: CompactLatch | undefined;
+  /** 完了したターンの数。`busy`の立ち下がりで1つ進める。 */
+  completedTurns: number;
+  /** 前回見た`busy`。 */
+  wasBusy: boolean;
+  /**
+   * 拡張が要求した圧縮のうち、まだ会話に圧縮の項目が届いていない数。自動引き継ぎの
+   * 「自動圧縮が走った」契機に、拡張が要求した圧縮を数えないために使う。
+   */
+  requestedPending: number;
+}
+
+export function initialPanelCompaction(): PanelCompaction {
+  return {
+    thresholdPercent: undefined,
+    latch: undefined,
+    completedTurns: 0,
+    wasBusy: false,
+    requestedPending: 0,
+  };
+}

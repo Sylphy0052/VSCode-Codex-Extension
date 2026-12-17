@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ContextUsage } from '../../src/appserver/chatState';
+import { rejectSettingChange } from '../../src/view/chatManagerBase';
+import { parseSessionSettingChange, type SessionSettingsDetail } from '../../src/view/sessionHub';
 import {
   configureCompaction,
   isCompactThresholdPercent,
@@ -126,5 +128,45 @@ describe('configureCompaction', () => {
     );
     expect(d).toMatchObject({ effective: 'unavailable', triggered: false });
     expect(configureCompaction(input({ usage: undefined })).effective).toBe('unavailable');
+  });
+});
+
+describe('自動圧縮のしきい値の設定変更', () => {
+  it('1〜99の整数とnull（既定へ戻す）だけを受け付ける', () => {
+    expect(parseSessionSettingChange('compactThreshold', 70)).toEqual({
+      setting: 'compactThreshold',
+      value: 70,
+    });
+    expect(parseSessionSettingChange('compactThreshold', null)).toEqual({
+      setting: 'compactThreshold',
+      value: null,
+    });
+    for (const v of [0, 100, 12.5, '70', undefined, true]) {
+      expect(parseSessionSettingChange('compactThreshold', v)).toBeUndefined();
+    }
+  });
+
+  it('しきい値を持たないセッションでは断る', () => {
+    const base: SessionSettingsDetail = {
+      model: '',
+      effort: '',
+      models: [],
+      approvalLevel: 'ask',
+      approvalScope: 'session',
+      planMode: false,
+      editable: true,
+    };
+    const change = { setting: 'compactThreshold', value: 70 } as const;
+    expect(rejectSettingChange(base, change)).toMatch(/使えません/);
+    const withCompaction: SessionSettingsDetail = {
+      ...base,
+      compaction: {
+        thresholdPercent: undefined,
+        usedPercent: 10,
+        nativePercent: undefined,
+        effective: 'default',
+      },
+    };
+    expect(rejectSettingChange(withCompaction, change)).toBeUndefined();
   });
 });
