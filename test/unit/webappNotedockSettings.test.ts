@@ -151,6 +151,11 @@ describe('WebUIのNoteDockの接続設定を拡張から渡す（Issue #2519）'
     expect(first.integrations).toMatchObject({ notedock: true });
     // ブラウザー版MCの欄は、使えるかとプロジェクトだけを受け取る（トークンは返さない）
     expect(await get('/api/notes/config')).toEqual({ enabled: true, projects: { A: 7 } });
+    // mc-shim.jsと同じ組み方（encodeURIComponent）の経路でも署名が通る
+    const searched = (await get('/api/notes?project=7&q=' + encodeURIComponent('設計 a&b'))) as {
+      items?: unknown[];
+    };
+    expect(Array.isArray(searched.items)).toBe(true);
     const listed = (await get('/api/notes')) as { items: { id: number }[]; guest: boolean };
     expect(listed.items.map((note) => note.id)).toEqual([7]);
     expect(listed.guest).toBe(false);

@@ -34,6 +34,8 @@ export function NoteDockDialog(props: {
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
   const [reload, setReload] = useState(0);
+  /** 設定を受け取った回数。一覧は設定が届くたびに取り直す（再読み込みで古い設定のまま取りに行かない） */
+  const [loaded, setLoaded] = useState(0);
   const [listing, setListing] = useState<NoteDockListing | string | undefined>(undefined);
   const [body, setBody] = useState<BodyState | undefined>(undefined);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -51,28 +53,32 @@ export function NoteDockDialog(props: {
       }
       const result = parseNoteDockConfig(raw);
       setConfig(result.ok ? result.value : result.error);
+      setLoaded((n) => n + 1);
     });
     return () => {
       live = false;
     };
   }, [fetch, reload]);
-  // 選んでいたプロジェクトが設定から消えたら「全プロジェクト」へ戻す
+  // 選んでいたプロジェクトが設定から消えたら「全プロジェクト」として扱い、stateも戻す。
+  // 一覧はこの派生値で取るので、消えたIDで1回取りに行くことは無い
+  const selected =
+    project !== null &&
+    typeof config === 'object' &&
+    config.projects.some((entry) => entry.id === project)
+      ? project
+      : null;
   useEffect(() => {
-    if (
-      project !== null &&
-      typeof config === 'object' &&
-      !config.projects.some((entry) => entry.id === project)
-    ) {
-      setProject(null);
+    if (typeof config === 'object' && selected !== project) {
+      setProject(selected);
     }
-  }, [config, project]);
+  }, [config, project, selected]);
   useEffect(() => {
     if (!enabled) {
       return;
     }
     let live = true;
     setListing(undefined);
-    void fetch({ kind: 'list', project, query }).then((raw) => {
+    void fetch({ kind: 'list', project: selected, query }).then((raw) => {
       if (!live) {
         return;
       }
@@ -82,11 +88,19 @@ export function NoteDockDialog(props: {
     return () => {
       live = false;
     };
-  }, [fetch, enabled, project, query, reload]);
-  // 一覧の条件を変えたら開いていた本文を閉じる。前の要求の応答は下の`toggleBody`で捨てる
+  }, [fetch, enabled, selected, query, loaded]);
+  // 一覧を取り直したら開いていた本文を閉じる。前の要求の応答は下の`toggleBody`で捨てる
   useEffect(() => {
     setBody(undefined);
-  }, [project, query]);
+  }, [selected, query, reload]);
+  // 閉じた後に届いた本文は捨てる
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
 
   const toggleBody = (id: number): void => {
     if (body?.id === id) {
@@ -96,6 +110,9 @@ export function NoteDockDialog(props: {
     const request = Symbol('note');
     setBody({ id, loading: request });
     void fetch({ kind: 'item', id }).then((raw) => {
+      if (!mounted.current) {
+        return;
+      }
       const result = parseNoteDockNote(raw);
       setBody((current) => {
         // 閉じた後・別のノートを開いた後に届いた応答は捨てる
@@ -150,7 +167,7 @@ export function NoteDockDialog(props: {
             <label>
               プロジェクト{' '}
               <select
-                value={project === null ? '' : String(project)}
+                value={selected === null ? '' : String(selected)}
                 onChange={(e) => {
                   const value = e.currentTarget.value;
                   setProject(value === '' ? null : Number(value));

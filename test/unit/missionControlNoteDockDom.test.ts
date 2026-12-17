@@ -41,7 +41,7 @@ const note = (id: number, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-function boot(answer: (request: NoteDockRequest) => NoteDockRaw) {
+function boot(answer: (request: NoteDockRequest) => NoteDockRaw | Promise<NoteDockRaw>) {
   const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     url: 'https://mc.test/',
@@ -137,6 +137,44 @@ describe('NoteDockDialog（Issue #2519）', () => {
     await tick();
     expect(doc.querySelector('pre')).toBeNull();
     expect(doc.body.textContent).toContain('未登録のプロジェクト');
+  });
+
+  it('遅れて届いた前のノートの本文は捨て、再読み込みで本文を閉じて設定と一覧を取り直す', async () => {
+    let releaseFirst: (raw: NoteDockRaw) => void = () => undefined;
+    let projects: Record<string, number> = { A: 7 };
+    const { window, doc, requests, buttons } = boot((request) => {
+      if (request.kind === 'config') return { ok: true, data: { enabled: true, projects } };
+      if (request.kind === 'list') return { ok: true, data: { items: [note(1), note(2)] } };
+      if (request.id === 1) return new Promise<NoteDockRaw>((r) => (releaseFirst = r));
+      return { ok: true, data: { ...note(2), body: '二つ目' } };
+    });
+    await tick();
+    buttons('本文')[0]?.click();
+    await tick();
+    buttons('本文')[0]?.click(); // 1つ目は取り寄せ中のまま、2つ目を開く
+    await tick();
+    releaseFirst({ ok: true, data: { ...note(1), body: '一つ目' } });
+    await tick();
+    expect(doc.querySelector('pre')?.textContent).toBe('二つ目');
+
+    // 選んでいたプロジェクトが設定から消えたら、全プロジェクトで取り直す
+    const select = doc.querySelector('select')!;
+    select.value = '7';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await tick();
+    projects = { B: 8 };
+    requests.length = 0;
+    buttons('再読み込み')[0]?.click();
+    await tick();
+    expect(doc.querySelector('pre')).toBeNull();
+    expect(requests.map((r) => r.kind)).toContain('config');
+    expect(requests.filter((r) => r.kind === 'list').at(-1)).toEqual({
+      kind: 'list',
+      project: null,
+      query: '',
+    });
+    expect(requests.some((r) => r.kind === 'list' && r.project === 7)).toBe(false);
+    expect(doc.querySelector('select')?.value).toBe('');
   });
 
   it('一覧の失敗はサーバーの文言を出す', async () => {

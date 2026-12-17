@@ -555,10 +555,11 @@ describe('mc-shim NoteDockの取り寄せ（Issue #2519）', () => {
       error: 'NoteDockを読み込めませんでした',
     });
     const before = env.calls.length;
-    expect(await ask({ kind: 'other' })).toEqual({
-      ok: false,
-      error: 'NoteDockの要求を確認してください',
-    });
+    for (const request of [{ kind: 'other' }, { kind: 'item', id: '12' }, { kind: 'item', id: 0 }])
+      expect(await ask(request)).toEqual({
+        ok: false,
+        error: 'NoteDockの要求を確認してください',
+      });
     expect(env.calls.length).toBe(before);
   });
 

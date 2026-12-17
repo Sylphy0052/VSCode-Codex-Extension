@@ -514,8 +514,8 @@
     if (!session || !instance) return { ok: false, error: '接続し直してから開いてください' };
     let path;
     if (request?.kind === 'config') path = '/api/notes/config';
-    else if (request?.kind === 'item')
-      path = '/api/notes/item?id=' + encodeURIComponent(String(request.id));
+    else if (request?.kind === 'item' && Number.isSafeInteger(request.id) && request.id > 0)
+      path = '/api/notes/item?id=' + String(request.id);
     else if (request?.kind === 'list') {
       const params = [];
       if (request.project !== null && request.project !== undefined)
