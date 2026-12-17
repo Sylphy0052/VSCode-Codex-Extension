@@ -46,7 +46,13 @@ export interface CapabilityItem {
 
 /** 1つの段階の一覧。取得そのものに失敗したときは、空の一覧と区別して理由を返す。 */
 export type CapabilityList =
-  | { ok: true; phase: CapabilityPhase; items: CapabilityItem[] }
+  | {
+      ok: true;
+      phase: CapabilityPhase;
+      items: CapabilityItem[];
+      /** 一部の照会だけ失敗したときの説明（例: skillの一覧は取れたがMCPの照会が失敗した）。 */
+      warnings: string[];
+    }
   | { ok: false; phase: CapabilityPhase; reason: string };
 
 /** 画面へ渡す、1つの会話の2段階ぶんの一覧。 */
