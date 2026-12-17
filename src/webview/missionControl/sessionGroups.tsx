@@ -67,26 +67,30 @@ function useSessionGroups(
   };
 
   useEffect(() => {
-    void bridge.groups().then((result) => {
-      if (result.ok) setGroups(result.groups ?? []);
-      else setMessage({ error: true, text: result.error ?? 'グループを読み込めませんでした' });
-    });
+    void bridge
+      .groups()
+      .catch((): ReplyResult => ({ ok: false }))
+      .then((result) => {
+        if (result.ok) setGroups(result.groups ?? []);
+        else setMessage({ error: true, text: result.error ?? 'グループを読み込めませんでした' });
+      });
   }, [bridge]);
 
   /** 返事を反映する。失敗で一覧が付いていなければ（時間切れなど）読み直して画面を合わせる。 */
-  const run = async (send: () => Promise<ReplyResult>, done: string): Promise<ReplyResult> => {
+  const run = async (
+    send: () => Promise<ReplyResult>,
+    done: string,
+    failed: string,
+  ): Promise<ReplyResult> => {
     setBusy(true);
     try {
-      const result = await send().catch((): ReplyResult => ({
-        ok: false,
-        error: 'グループを保存できませんでした',
-      }));
+      const result = await send().catch((): ReplyResult => ({ ok: false, error: failed }));
       if (result.groups !== undefined) replace(result.groups);
       if (result.ok) {
         setMessage({ error: false, text: done });
         return result;
       }
-      setMessage({ error: true, text: result.error ?? 'グループを保存できませんでした' });
+      setMessage({ error: true, text: result.error ?? failed });
       if (result.groups === undefined) {
         const latest = await bridge.groups().catch((): ReplyResult => ({ ok: false }));
         if (latest.ok) replace(latest.groups ?? []);
@@ -102,13 +106,18 @@ function useSessionGroups(
     busy,
     message,
     save: async (group, done) => {
-      const result = await run(() => bridge.groupSave(group), done);
+      const result = await run(
+        () => bridge.groupSave(group),
+        done,
+        'グループを保存できませんでした',
+      );
       return result.ok ? result.savedGroup : undefined;
     },
     remove: async (group, done) => {
       const result = await run(
         () => bridge.groupDelete({ id: group.id, revision: group.revision }),
         done,
+        'グループを削除できませんでした',
       );
       return result.ok;
     },
@@ -208,6 +217,7 @@ function ActiveGroupActions(props: {
   const { group, checked, busy } = props;
   const [rename, setRename] = useState<string | undefined>(undefined);
   const commit = async (): Promise<void> => {
+    if (busy) return;
     const name = rename?.trim() ?? '';
     if (name === '' || name === group.name || (await props.onRename(name))) setRename(undefined);
   };
@@ -232,6 +242,7 @@ function ActiveGroupActions(props: {
             type="text"
             aria-label="グループの名前"
             value={rename}
+            disabled={busy}
             onInput={(e) => setRename(e.currentTarget.value)}
             onKeyDown={(e) => stopEnter(e, () => void commit())}
           />

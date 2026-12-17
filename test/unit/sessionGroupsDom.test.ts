@@ -252,6 +252,48 @@ describe('HistoryDialogの会話グループ（Issue #2398）', () => {
     expect(ui.rows()).toEqual(['repo-claude', 'repo-codex']);
   });
 
+  it('保存が失敗しても入力は残り、グループを切り替えると入力が閉じる', async () => {
+    const values = new Map<string, unknown>();
+    const h = host(values, [CLAUDE, CODEX]);
+    await h.store.save({ name: 'A', refs: ['claude:same', 'codex:same'] }, () => true);
+    await h.store.save({ name: 'Z', refs: ['claude:same'] }, () => true);
+    h.bridge.groupSave = () => Promise.reject(new Error('timeout'));
+    const ui = boot();
+    ui.window.__mount(h.bridge);
+    await settle();
+    ui.selectGroup('A');
+    await settle();
+    ui.button('名前を変える').click();
+    await settle();
+    ui.type('グループの名前', 'B');
+    await settle();
+    ui.button('名前を保存').click();
+    await settle();
+    expect(ui.doc.querySelector('[role="alert"]')?.textContent).toBe(
+      'グループを保存できませんでした',
+    );
+    const input = ui.doc.querySelector<HTMLInputElement>('input[aria-label="グループの名前"]');
+    expect(input?.value).toBe('B');
+    expect(input?.disabled).toBe(false);
+    expect(h.store.list()[0]).toMatchObject({ name: 'A', revision: 1 });
+    ui.selectGroup('Z');
+    await settle();
+    expect(ui.doc.querySelector('input[aria-label="グループの名前"]')).toBeNull();
+  });
+
+  it('一覧が上限で切られているときは、利用不可の理由にそれを書く', async () => {
+    const values = new Map<string, unknown>();
+    const h = host(values, [CLAUDE]);
+    await h.store.save({ name: 'A', refs: ['claude:same', 'codex:gone'] }, () => true);
+    h.bridge.history = async () => ({ ok: true, history: [CLAUDE], historyOmitted: 5 });
+    const ui = boot();
+    ui.window.__mount(h.bridge);
+    await settle();
+    ui.selectGroup('A');
+    await settle();
+    expect(ui.doc.body.textContent).toContain('一覧は件数の上限で切られているため');
+  });
+
   it('保存の返事を待つ間は操作を止める', async () => {
     const values = new Map<string, unknown>();
     const h = host(values, [CLAUDE, CODEX]);

@@ -225,6 +225,10 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     await vi.waitFor(() => expect(replies().get(8)).toBeDefined());
     expect(replies().get(8)).toMatchObject({ ok: false });
     expect(replies().get(8)?.groups).toBeUndefined();
+    panel.webview.simulateMessage({ type: 'groupSave', seq: 9, group: { name: 'N', refs } });
+    await vi.waitFor(() => expect(replies().get(9)).toBeDefined());
+    expect(replies().get(9)).toMatchObject({ ok: false });
+    expect(values.get('agent.missionControl.sessionGroups')).toEqual({ version: 2, groups: [] });
     expect(control).not.toHaveBeenCalled();
     expect(lifecycle).not.toHaveBeenCalled();
     view.dispose();

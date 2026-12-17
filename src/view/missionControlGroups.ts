@@ -261,7 +261,8 @@ export class SessionGroupStore {
           const text = JSON.stringify(raw) ?? '';
           const entry =
             text.length > MAX_DROPPED_CHARS ? { tooLarge: true, chars: text.length } : raw;
-          // 本体の書き込みに失敗して再試行したとき、同じ値で古い退避を押し出さない
+          // 本体の書き込みに失敗して再試行したとき、同じ値で古い退避を押し出さない。大きすぎる
+          // 値は文字数だけで比べるので、同じ長さの別の値は1件にまとまる（中身は残せないため許す）
           const last = backups.at(-1);
           if (last === undefined || JSON.stringify(last) !== JSON.stringify(entry)) {
             await this.memento.update(
