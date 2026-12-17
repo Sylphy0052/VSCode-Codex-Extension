@@ -204,6 +204,11 @@
       ],
       "editor/context": [
         {
+          "command": "agent.taskRun.importChecklist",
+          "when": "editorLangId == markdown",
+          "group": "9_agent@9"
+        },
+        {
           "command": "agent.sendSelectionToChat",
           "when": "editorHasSelection",
           "group": "9_agent@1"
@@ -634,6 +639,11 @@
       {
         "command": "agent.taskRun.kanban",
         "title": "オーケストレータモードのKanbanを開く",
+        "category": "Agent"
+      },
+      {
+        "command": "agent.taskRun.importChecklist",
+        "title": "Markdownのチェックリストを計画へ取り込む",
         "category": "Agent"
       },
       {

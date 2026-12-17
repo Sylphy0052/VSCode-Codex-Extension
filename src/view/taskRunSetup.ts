@@ -122,6 +122,7 @@ import { sessionHubRoot } from './sessionHub';
 import { listTaskRunPendingItems, type TaskRunPendingPort } from './taskRunPending';
 import type { McRunsPort } from './missionControlRuns';
 import { createMcRunsPort, type FailedConversationTarget } from './missionControlRunsPort';
+import { importChecklistCommand } from './checklistImportCommand';
 import {
   startRoadmapRunCommand,
   startRoadmapRunFromChat,
@@ -187,6 +188,8 @@ export interface TaskRunSetupDeps {
   missionControlRuns?: { current?: McRunsPort | undefined };
   /** 失敗した実行回の会話を開く口（Issue #2413）。省略時はMission Controlから開けない。 */
   openFailedConversation?: (target: FailedConversationTarget) => Promise<string | undefined>;
+  /** Markdownのチェックリストの取込（Issue #2423）の対応表の置き場。省略時はコマンドを登録しない。 */
+  checklistState?: vscode.Memento;
   /** 通常チャットの会話を区切って振り返る画面（Issue #2123）。省略時は追わない。 */
   chatConversationHosts?: readonly ChatConversationHost[];
   /**
@@ -926,6 +929,24 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
       });
     }),
     vscode.commands.registerCommand('agent.taskRun.kanban', () => view.show()),
+    ...(deps.checklistState === undefined
+      ? []
+      : [
+          vscode.commands.registerCommand('agent.taskRun.importChecklist', (target?: unknown) =>
+            importChecklistCommand(
+              {
+                state: deps.checklistState!,
+                find: (runId) => controller.find(runId),
+                startRun: (input) => controller.startRun(input),
+                proposePlan: (runId, raw, options) => controller.proposePlan(runId, raw, options),
+                askSettings: (title) => askRunSettings(undefined, title),
+                showKanban: (runId) => view.show(runId),
+                pickFolder,
+              },
+              target instanceof vscode.Uri ? target : undefined,
+            ),
+          ),
+        ]),
     vscode.commands.registerCommand('agent.taskRun.switch', () =>
       switchRunCommand(controller, view, switchToRun),
     ),
