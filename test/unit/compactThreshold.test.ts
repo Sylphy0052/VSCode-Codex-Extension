@@ -208,10 +208,23 @@ describe('タブごとの圧縮の状態', () => {
     );
     expect(requested).toMatchObject({ pendingUntilTurn: 5, lastFailure: undefined });
     expect(requested.latch).toEqual(decision.latch);
-    const failed = markFailed(requested, '起動していません');
+    const failed = markFailed(requested, '起動していません', 5);
     expect(failed).toMatchObject({ pendingUntilTurn: undefined, lastFailure: '起動していません' });
     // 抑止は残る
     expect(failed.latch).toEqual(decision.latch);
+  });
+
+  it('後から出た要求の待ちを、古い要求の失敗で消さない', () => {
+    const newer = { ...initialPanelCompaction(), pendingUntilTurn: 8 };
+    expect(markFailed(newer, '古い失敗', 5)).toBe(newer);
+    // 待ちが既に無ければ、失敗の理由は出す
+    expect(markFailed(initialPanelCompaction(), '失敗', 5).lastFailure).toBe('失敗');
+  });
+
+  it('期限のターンまでは打ち消し、期限を過ぎたら打ち消さない', () => {
+    const pending: PanelCompaction = { ...initialPanelCompaction(), pendingUntilTurn: 3 };
+    expect(absorbRequested(observeTurn(pending, 3), true).compacted).toBe(false);
+    expect(absorbRequested(observeTurn(pending, 4), true).compacted).toBe(true);
   });
 
   it('しきい値を変えると抑止と失敗の表示を消す', () => {

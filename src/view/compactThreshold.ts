@@ -245,7 +245,17 @@ export function applyDecision(state: PanelCompaction, decision: CompactDecision)
     : { ...state, latch: decision.latch };
 }
 
-/** 要求の失敗を取り込む。抑止は残し（繰り返し要求しない）、届かない項目は待たない。 */
-export function markFailed(state: PanelCompaction, reason: string): PanelCompaction {
+/**
+ * 要求の失敗を取り込む。抑止は残し（繰り返し要求しない）、届かない項目は待たない。
+ * `requestedUntil`は失敗した要求の待ちの期限。そのあと別の要求が出ていれば、古い失敗として捨てる。
+ */
+export function markFailed(
+  state: PanelCompaction,
+  reason: string,
+  requestedUntil: number,
+): PanelCompaction {
+  if (state.pendingUntilTurn !== undefined && state.pendingUntilTurn !== requestedUntil) {
+    return state;
+  }
   return { ...state, pendingUntilTurn: undefined, lastFailure: reason };
 }

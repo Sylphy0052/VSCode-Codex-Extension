@@ -2627,14 +2627,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       backgroundRunning: state.backgroundTerminals.length > 0,
       handoffStarted: options.handoffStarted,
     });
-    entry.compaction = applyDecision(observed, decision);
+    const applied = applyDecision(observed, decision);
+    entry.compaction = applied;
     if (!decision.triggered) {
       return false;
     }
+    const requestedUntil = applied.pendingUntilTurn ?? applied.completedTurns + 1;
     options.log.info(`自動圧縮のしきい値で圧縮を要求する: ${decision.reason}`);
     const failed = (e: unknown): void => {
       const reason = e instanceof Error ? e.message : String(e);
-      entry.compaction = markFailed(this.compactionOf(entry), reason);
+      entry.compaction = markFailed(this.compactionOf(entry), reason, requestedUntil);
       options.log.warn(`自動圧縮のしきい値による圧縮に失敗した: ${reason}`);
     };
     try {
