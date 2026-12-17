@@ -173,5 +173,36 @@ describe('compareEvidence（Issue #2425）', () => {
     expect(verdict([run('b', [{ status: '合格' }]), multi('a', ['合格', '未確認'])])).toBe(
       '比較不能',
     );
+    // 未確定のタスクはmodelを持たないが、確定したタスクの設定だけで比べる。
+    expect(verdict([run('b', [{ status: '合格' }]), multi('a', ['不合格', '未確認'])])).toBe(
+      '悪化',
+    );
+  });
+
+  it('linksが空の要件は欠測、同じIDが複数版あれば最新の版で比べる', () => {
+    const empty = run('a', [{}]);
+    empty.requirements!.coverage[0]!.links = [];
+    expect(verdict([run('b', [{}]), empty])).toBe('比較不能');
+    const versions = run('a', [{ status: '合格', criterion: 'old' }, { status: '不合格' }]);
+    versions.requirements!.coverage[1]!.specRevision = 2;
+    expect(verdict([run('b', [{ status: '合格' }]), versions])).toBe('悪化');
+  });
+
+  it('同じrunどうしは不変、存在しないrunIdは欠測で比較不能', () => {
+    const runs = [run('a', [{}])];
+    expect(compareRuns(runs, 'a', 'a').counts['不変']).toBe(1);
+    const missing = compareRuns(runs, 'x', 'a');
+    expect(missing.counts['比較不能']).toBe(1);
+    expect(missing.items[0]?.reason).toContain('欠測');
+  });
+
+  it('根拠は合否を決めた実行回の記録を使う', () => {
+    const r = run('a', [{}]);
+    const link = r.requirements!.coverage[0]!.links[0]!;
+    link.decidedAttemptId = 'a1';
+    link.records.push({ ...link.records[0]!, attemptId: 'a2', evidence: '後の記録' });
+    const c = compareEvidence([run('b', [{}]), r], 'b', 'a', 'T1-R1');
+    expect(c.evidence.after?.attemptId).toBe('a1');
+    expect(c.evidence.after?.evidence).toBe('根拠');
   });
 });

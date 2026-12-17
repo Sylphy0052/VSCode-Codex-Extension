@@ -97,7 +97,13 @@ function Evidence({ row }: { row: McRequirement }): JSX.Element {
 
 const VERDICT_ORDER: readonly EvidenceVerdict[] = ['悪化', '改善', '不変'];
 
-function SideSummary({ label, side }: { label: string; side: EvidenceSide | undefined }) {
+function SideSummary({
+  label,
+  side,
+}: {
+  label: string;
+  side: EvidenceSide | undefined;
+}): JSX.Element {
   if (!side) return <span>{label}&#x3000;記録なし</span>;
   return (
     <span>
@@ -124,7 +130,7 @@ function ComparisonRow({
   onSelect: (runId: string) => void;
 }): JSX.Element {
   return (
-    <li key={item.requirementId}>
+    <li>
       <strong>{item.requirementId}</strong>{' '}
       <span class={item.verdict === '悪化' ? 'pill error' : 'pill'}>{item.verdict}</span>{' '}
       {item.reason}
@@ -156,6 +162,8 @@ function EvidenceCompare({
       (r) =>
         r.runId !== current.runId &&
         r.workspaceRoot === current.workspaceRoot &&
+        r.state === 'finished' &&
+        r.startedAt < current.startedAt &&
         (r.requirements?.coverage.length ?? 0) > 0,
     )
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
@@ -211,7 +219,11 @@ function EvidenceCompare({
               ))}
             </ul>
           ) : (
-            <p class="empty">比べられた要件はありません。</p>
+            <p class="empty">
+              {onlyWorse && result.counts['改善'] + result.counts['不変'] > 0
+                ? '悪化した要件はありません。'
+                : '比べられた要件はありません。'}
+            </p>
           )}
           {unable.length > 0 && (
             <details>

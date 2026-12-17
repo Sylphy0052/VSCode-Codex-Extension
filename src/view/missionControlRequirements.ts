@@ -146,7 +146,11 @@ export function linkRequirement(
       inputDigest,
       engine,
       ...(settled && decided
-        ? { model: decided.decision.model, effort: decided.decision.effort }
+        ? {
+            decidedAttemptId: decided.attemptId,
+            model: decided.decision.model,
+            effort: decided.decision.effort,
+          }
         : {}),
     },
     missing: status !== '合格',

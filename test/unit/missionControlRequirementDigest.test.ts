@@ -68,6 +68,7 @@ describe('要件の比較材料（Issue #2425）', () => {
     expect(row?.criterionDigest).toMatch(/^[0-9a-f]{16}$/u);
     const link = row?.links[0];
     expect(link?.status).toBe('不合格');
+    expect(link?.decidedAttemptId).toBe('r1');
     expect(link?.model).toBe('opus');
     expect(link?.effort).toBe('high');
     expect(link?.engine).toBe('codex');
@@ -94,6 +95,7 @@ describe('要件の比較材料（Issue #2425）', () => {
     const link = buildRequirementCoverage(makeRun([open])).coverage[0]?.links[0];
     expect(link?.status).not.toBe('合格');
     expect(link?.status).not.toBe('不合格');
+    expect(link?.decidedAttemptId).toBeUndefined();
     expect(link?.model).toBeUndefined();
     expect(link?.effort).toBeUndefined();
   });

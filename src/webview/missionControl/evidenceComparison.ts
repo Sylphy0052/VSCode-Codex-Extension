@@ -10,7 +10,7 @@ export interface EvidenceSide {
   status: McRequirementLink['status'];
   model: string | undefined;
   effort: string | undefined;
-  /** 最後の記録の実行回。記録が無ければ無い。 */
+  /** 合否を決めた実行回。未確定なら最後の記録の実行回。記録が無ければ無い。 */
   attemptId: string | undefined;
   pullRequestNumber: number | undefined;
   pullRequestUrl: string | undefined;
@@ -48,6 +48,7 @@ function findRequirement(run: McRun, requirementId: string): McRequirement | und
   return found;
 }
 
+/** 複数タスクの値を順序によらない1つの文字列にする。全タスクで同じ値の組なら一致する。 */
 function keyOf(values: readonly (string | undefined)[]): string {
   return [...new Set(values.map((v) => v ?? ''))].sort().join('/');
 }
@@ -62,18 +63,21 @@ function resolve(run: McRun | undefined, requirementId: string): Resolved | unde
     : links.some((l) => l.status === '不合格')
       ? '不合格'
       : undefined;
-  // 表示する1件は、不合格があればそれ、なければ合格でないもの、全部合格なら先頭。
+  // 要件の合否を決めたタスクを根拠として見せるため、合格以外のタスクを優先する。
   const shown =
     links.find((l) => l.status === '不合格') ?? links.find((l) => l.status !== '合格') ?? links[0];
   if (!shown) return undefined;
-  const record = shown.records.at(-1);
+  const decided = links.filter((l) => l.status === '合格' || l.status === '不合格');
+  const record =
+    shown.records.find((r) => r.attemptId === shown.decidedAttemptId) ?? shown.records.at(-1);
   const task = run.requirements?.tasks.find((t) => t.taskId === shown.taskId);
   return {
     requirement,
     settled,
     inputKey: keyOf(links.map((l) => l.inputDigest)),
-    modelKey: keyOf(links.map((l) => l.model)),
-    effortKey: keyOf(links.map((l) => l.effort)),
+    // 未確定のタスクはmodelを持たないので、合否が確定したタスクの設定だけで比べる。
+    modelKey: keyOf(decided.map((l) => l.model)),
+    effortKey: keyOf(decided.map((l) => l.effort)),
     side: {
       runId: run.runId,
       engine: shown.engine,

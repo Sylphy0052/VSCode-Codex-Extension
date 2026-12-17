@@ -467,7 +467,8 @@ export interface McRequirementLink {
   }[];
   /** タスクの題名・要約・受入基準のsha256先頭16桁。変更前後の比較で入力が同じか見る。 */
   inputDigest: string;
-  /** 合否を決めた実行回のモデルとeffort。合否が未確定なら無い。 */
+  /** 合否を決めた実行回のIDとモデルとeffort。合否が未確定なら無い。 */
+  decidedAttemptId?: string | undefined;
   model?: string | undefined;
   effort?: string | undefined;
   /** runの実行先。比較には使わず表示だけする。 */
