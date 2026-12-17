@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { McPrefs, McProvider, McSavedFilter } from '../webview/missionControl/protocol';
 import type { LaunchCatalog } from './missionControlLaunchOptions';
@@ -22,7 +24,14 @@ export interface McSettingsPort {
   launchConfigKey?(): string;
 }
 
-export function createMcSettingsPort(globalState: vscode.Memento): McSettingsPort {
+/**
+ * @param settingFiles 起動値に効くCLIの設定ファイル（settings.json・config.toml。Issue #2405）。
+ *   更新時刻を照合用の文字列に混ぜる。
+ */
+export function createMcSettingsPort(
+  globalState: vscode.Memento,
+  settingFiles: () => readonly string[] = () => [],
+): McSettingsPort {
   const config = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('agent');
   return {
     prefs: () => readMcPrefs((key) => config().get<unknown>(key)),
@@ -46,7 +55,7 @@ export function createMcSettingsPort(globalState: vscode.Memento): McSettingsPor
     async writeSavedFilters(filters) {
       await globalState.update(SAVED_FILTERS_KEY, filters);
     },
-    launchConfigKey,
+    launchConfigKey: () => launchConfigKey(settingFiles()),
   };
 }
 
@@ -65,6 +74,14 @@ const LAUNCH_SETTING_KEYS: ReadonlyArray<{
   { provider: 'codex', key: 'sandbox', machine: true },
 ];
 
+/** `codex.model`のような名前を節とキーに分けて`inspect`する（`readConfig`と同じ読み方）。 */
+function inspectSetting(name: string) {
+  const dot = name.indexOf('.');
+  return vscode.workspace
+    .getConfiguration(name.slice(0, dot))
+    .inspect<unknown>(name.slice(dot + 1));
+}
+
 const asText = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined;
 
@@ -77,7 +94,7 @@ export function readLaunchSettingLayers(): NonNullable<LaunchCatalog['settingLay
   for (const entry of LAUNCH_SETTING_KEYS) {
     const name = settingKeyFor(entry.provider, entry.key);
     if (name === undefined) continue;
-    const inspected = vscode.workspace.getConfiguration().inspect<unknown>(name);
+    const inspected = inspectSetting(name);
     const raw = {
       default: inspected?.defaultValue,
       user: inspected?.globalValue,
@@ -101,23 +118,58 @@ export function readLaunchSettingLayers(): NonNullable<LaunchCatalog['settingLay
 const LAUNCH_CONFIG_SALT = randomBytes(16);
 
 /** 起動値に効く設定の層の照合用の文字列（Issue #2405）。変わったら画面が確認をやり直す。 */
-export function launchConfigKey(): string {
+export function launchConfigKey(files: readonly string[] = []): string {
   const names = [
     ...LAUNCH_SETTING_KEYS.map((entry) => settingKeyFor(entry.provider, entry.key)),
     'agent.sessionPresets',
     'claude.additionalArgs',
     'codex.bypassApprovalsAndSandbox',
   ];
-  const config = vscode.workspace.getConfiguration();
   const layers = names.map((name) => {
-    const inspected = name === undefined ? undefined : config.inspect<unknown>(name);
+    const inspected = name === undefined ? undefined : inspectSetting(name);
     // 拡張機能の設定はresourceなしで読む（フォルダーの層は効かない）ので、ここも見ない
     return [inspected?.globalValue, inspected?.workspaceValue];
+  });
+  // CLIの設定ファイルは中身でなく更新時刻だけを見る（無ければnull）
+  const mtimes = files.map((file) => {
+    try {
+      return fs.statSync(file).mtimeMs;
+    } catch {
+      return null;
+    }
   });
   // 設定値の総当たりで逆算されないよう、プロセスごとの乱数を混ぜる（ブラウザー版にも届くため）
   return createHash('sha256')
     .update(LAUNCH_CONFIG_SALT)
-    .update(JSON.stringify(layers))
+    .update(JSON.stringify([layers, mtimes]))
     .digest('hex')
     .slice(0, 16);
+}
+
+/**
+ * CLIの設定ファイルの作成・変更・削除を見張る（Issue #2405）。変わったら`onChange`を呼び、
+ * 起動値の確認をやり直させる。ファイルはワークスペースの外にあるので、置き場所のディレクトリを
+ * 基点にファイル名だけを見る。
+ */
+export function watchLaunchSettingFiles(
+  files: readonly string[],
+  onChange: () => void,
+): vscode.Disposable {
+  const disposables: vscode.Disposable[] = [];
+  for (const file of files) {
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file)),
+    );
+    disposables.push(
+      watcher,
+      watcher.onDidChange(onChange),
+      watcher.onDidCreate(onChange),
+      watcher.onDidDelete(onChange),
+    );
+  }
+  return {
+    dispose: () => {
+      for (const disposable of disposables) disposable.dispose();
+    },
+  };
 }

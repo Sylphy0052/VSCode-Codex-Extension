@@ -1,6 +1,10 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { previewPreset, type LaunchCatalog } from '../../src/view/missionControlLaunchOptions';
 import { openSettingSource } from '../../src/view/missionControlLauncher';
+import { launchConfigKey } from '../../src/view/missionControlSettings';
 import type { MissionControlLauncherDeps } from '../../src/view/missionControlLauncher';
 import {
   explainSetting,
@@ -277,5 +281,26 @@ describe('採用元を開く（#2405）', () => {
     expect(await openSettingSource(deps(), 'codex', 'model', 'conversation')).toContain(
       '開けません',
     );
+  });
+});
+
+describe('起動値の照合キー（#2405）', () => {
+  it('設定値とCLIの設定ファイルの更新で変わる', () => {
+    __mock.reset();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'setting-origin-'));
+    try {
+      const file = path.join(dir, 'config.toml');
+      fs.writeFileSync(file, 'model = "a"\n');
+      fs.utimesSync(file, 1, 1);
+      const first = launchConfigKey([file]);
+      expect(launchConfigKey([file])).toBe(first);
+      fs.utimesSync(file, 2, 2);
+      const touched = launchConfigKey([file]);
+      expect(touched).not.toBe(first);
+      __mock.setConfig('codex', { model: 'gpt-5.4' });
+      expect(launchConfigKey([file])).not.toBe(touched);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
