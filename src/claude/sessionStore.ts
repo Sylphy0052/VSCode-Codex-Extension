@@ -361,7 +361,7 @@ export class ClaudeSessionStore {
 
     if (missing.length > 0) {
       const files = new Map<string, string>();
-      for (const filePath of await this.fs.listJsonl(this.paths.projects)) {
+      for (const filePath of await this.listAllJsonl()) {
         const id = sessionIdFromTranscriptName(basenameOf(filePath));
         if (id !== undefined) {
           files.set(id, filePath);
@@ -412,7 +412,7 @@ export class ClaudeSessionStore {
     if (indexed !== undefined && (await this.fs.mtimeMs(indexed.filePath)) !== undefined) {
       return indexed.filePath;
     }
-    const found = await this.fs.listJsonl(this.paths.projects);
+    const found = await this.listAllJsonl();
     return found.find(
       (filePath) => sessionIdFromTranscriptName(basenameOf(filePath)) === sessionId,
     );
@@ -487,7 +487,37 @@ export class ClaudeSessionStore {
         return result;
       }
     }
-    return this.buildEntries(await this.fs.listJsonl(this.paths.projects), scope);
+    return this.buildEntries(await this.listAllJsonl(), scope);
+  }
+
+  /**
+   * 履歴を読む`projects`の一覧。既定の`<home>/projects`に、プロファイルごとの
+   * `<home>/profiles/<id>/projects`を足す（Issue #2427）。プロファイルの会話の履歴は
+   * 既定と別の場所へ書かれるため、足さないと一覧にもresumeにも出ない。
+   */
+  private async projectRoots(): Promise<string[]> {
+    const roots = [this.paths.projects];
+    const listSubdirectories = this.fs.listSubdirectories?.bind(this.fs);
+    if (listSubdirectories === undefined) {
+      return roots;
+    }
+    const profilesDir = `${this.paths.home}/profiles`;
+    for (const name of await listSubdirectories(profilesDir).catch(() => [])) {
+      roots.push(`${profilesDir}/${name}/projects`);
+    }
+    return roots;
+  }
+
+  private async listAllJsonl(): Promise<string[]> {
+    // プロファイルの`projects`が無い・読めないときは、既定の履歴だけを返す
+    const lists = await Promise.all(
+      (await this.projectRoots()).map((root) =>
+        root === this.paths.projects
+          ? this.fs.listJsonl(root)
+          : this.fs.listJsonl(root).catch(() => []),
+      ),
+    );
+    return lists.flat();
   }
 
   /**
@@ -505,14 +535,20 @@ export class ClaudeSessionStore {
     if (prefixes.length === 0) {
       return undefined;
     }
-    const dirs = (await listSubdirectories(this.paths.projects)).filter((name) =>
-      prefixes.some((prefix) => name === prefix || name.startsWith(`${prefix}-`)),
-    );
+    const dirs: string[] = [];
+    for (const root of await this.projectRoots()) {
+      const names = await listSubdirectories(root).catch(() => []);
+      for (const name of names) {
+        if (prefixes.some((prefix) => name === prefix || name.startsWith(`${prefix}-`))) {
+          dirs.push(`${root}/${name}`);
+        }
+      }
+    }
     if (dirs.length === 0) {
       return undefined;
     }
-    const nested = await mapWithLimit(dirs, MTIME_CONCURRENCY_LIMIT, (name) =>
-      this.fs.listJsonl(`${this.paths.projects}/${name}`),
+    const nested = await mapWithLimit(dirs, MTIME_CONCURRENCY_LIMIT, (dir) =>
+      this.fs.listJsonl(dir),
     );
     return nested.flat();
   }

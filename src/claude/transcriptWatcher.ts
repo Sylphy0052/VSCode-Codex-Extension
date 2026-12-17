@@ -29,6 +29,14 @@ export class ClaudeTranscriptWatcher implements vscode.Disposable {
     const transcripts = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(vscode.Uri.file(paths.projects), '**/*.jsonl'),
     );
+    // プロファイルの会話の履歴（Issue #2427）。後から足されるプロファイルも拾えるよう、
+    // `profiles`の下を一括で見る
+    const profileTranscripts = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(
+        vscode.Uri.file(`${paths.home}/profiles`),
+        '*/projects/**/*.jsonl',
+      ),
+    );
     const notify = (filePath: string): void => {
       const existing = this.pending.get(filePath);
       if (existing !== undefined) {
@@ -46,6 +54,10 @@ export class ClaudeTranscriptWatcher implements vscode.Disposable {
       transcripts.onDidCreate((uri) => notify(uri.fsPath)),
       transcripts.onDidChange((uri) => notify(uri.fsPath)),
       transcripts.onDidDelete((uri) => notify(uri.fsPath)),
+      profileTranscripts,
+      profileTranscripts.onDidCreate((uri) => notify(uri.fsPath)),
+      profileTranscripts.onDidChange((uri) => notify(uri.fsPath)),
+      profileTranscripts.onDidDelete((uri) => notify(uri.fsPath)),
     );
   }
 
