@@ -294,7 +294,7 @@ ${completionEvidenceStyles()}
    * （本文の左borderと同じ progressBar）へ寄せたほうが、どの項目が動いているかが揃う。
    */
   .item.status-running .head { color: var(--vscode-charts-red); }
-  .item.status-failed .head { color: var(--vscode-errorForeground); }
+  .item.status-failed .head { color: var(--vscode-charts-purple); }
   .approval {
     margin: 10px 0;
     padding: 10px 12px;

@@ -125,9 +125,9 @@ describe('chatStyles', () => {
     expect(css).toMatch(/\.md-code pre[^{}]*\{[^}]*overflow/);
   });
 
-  it('失敗した実行の見出しをエラー色にする（issue #715）', () => {
+  it('失敗した実行の見出しを実行中の赤と分けた紫にする（issue #715、Issue #2576）', () => {
     const css = stripComments(chatStyles());
-    expect(css).toMatch(/\.item\.status-failed \.head\s*\{[^}]*var\(--vscode-errorForeground\)/);
+    expect(css).toMatch(/\.item\.status-failed \.head\s*\{[^}]*var\(--vscode-charts-purple\)/);
     expect(css).toMatch(/\.item\.status-running \.head\s*\{[^}]*var\(--vscode-/);
   });
 
