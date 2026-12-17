@@ -2941,6 +2941,90 @@ describe('handoffPrecheckとrearmAutoHandoff（Issue #1580）', () => {
     // 委譲先が代わりに開くので、このタブからthread/startは1本のまま
     expect(connection.requests.filter((r) => r.method === 'thread/start')).toHaveLength(1);
   });
+
+  it('自動圧縮のしきい値: 越えたターンの後に1回だけ圧縮を頼み、その圧縮では引き継がない（Issue #2417）', async () => {
+    const handoffDelegate = vi.fn<(request: TaskHandoffRequest) => Promise<boolean>>(
+      async () => true,
+    );
+    const store = fakeSessionStore({
+      resolveHandoffRolloutPath: async () => '/home/user/.codex/sessions/rollout-x.jsonl',
+    });
+    const { manager, connection } = createManager({ store });
+    const task = await openActiveTaskSession(manager, connection, handoffDelegate);
+    let autoHandoffStarted = false;
+    task.onStateChanged((state) => {
+      if (JSON.stringify(state.items).includes('自動引き継ぎを開始しました')) {
+        autoHandoffStarted = true;
+      }
+    });
+    const compactRequests = (): number =>
+      connection.requests.filter((r) => r.method === 'thread/compact/start').length;
+
+    /** 1ターン完了させ、使用率を`usedPercent`にする。 */
+    function finishTurn(turnId: string, usedPercent: number): void {
+      connection.notify('turn/started', { threadId: 'thread-A', turn: { id: turnId } });
+      connection.notify('turn/completed', { threadId: 'thread-A', turnId });
+      connection.notify('thread/status/changed', {
+        threadId: 'thread-A',
+        status: { type: 'idle' },
+      });
+      connection.notify('thread/tokenUsage/updated', {
+        threadId: 'thread-A',
+        turnId,
+        tokenUsage: {
+          last: {
+            totalTokens: usedPercent * 1000,
+            inputTokens: 0,
+            cachedInputTokens: 0,
+            outputTokens: 0,
+          },
+          modelContextWindow: 100_000,
+        },
+      });
+    }
+
+    const set = await manager.controlSessionAsync('thread-A', {
+      kind: 'changeSetting',
+      change: { setting: 'compactThreshold', value: 60 },
+    });
+    expect(set.settings?.compaction?.thresholdPercent).toBe(60);
+
+    finishTurn('turn-1', 50);
+    await tick(20);
+    expect(compactRequests()).toBe(0);
+
+    finishTurn('turn-2', 70);
+    await vi.waitFor(() => {
+      expect(compactRequests()).toBe(1);
+    });
+
+    // 圧縮のターンが終わった後の待機中に拡張が頼んだ圧縮の項目が届いても、
+    // 「自動圧縮が走った」契機で引き継がない
+    connection.notify('thread/status/changed', {
+      threadId: 'thread-A',
+      status: { type: 'idle' },
+    });
+    connection.notify('item/completed', {
+      threadId: 'thread-A',
+      turnId: 'turn-c',
+      item: { id: 'compact-1', type: 'contextCompaction' },
+    });
+    await tick(20);
+    expect(autoHandoffStarted).toBe(false);
+    finishTurn('turn-3', 70);
+    await tick(20);
+    expect(compactRequests()).toBe(1);
+
+    // 既定に戻すと、越えていても頼まない
+    await manager.controlSessionAsync('thread-A', {
+      kind: 'changeSetting',
+      change: { setting: 'compactThreshold', value: null },
+    });
+    finishTurn('turn-4', 75);
+    await tick(20);
+    expect(compactRequests()).toBe(1);
+    expect(autoHandoffStarted).toBe(false);
+  });
 });
 
 describe('人が止めた自動続行を状態更新で復活させない（Issue #1202）', () => {

@@ -1509,6 +1509,8 @@ export interface McSessionCompaction {
   usedPercent: number | undefined;
   nativePercent: number | undefined;
   effective: 'default' | 'extension' | 'native' | 'unavailable';
+  /** 直前の圧縮の要求が失敗した理由。無ければ`undefined`。 */
+  lastFailure?: string | undefined;
 }
 
 /** 送る画像1件（Issue #2158）。`dataUrl`はpng / jpeg / gif / webpのbase64。 */

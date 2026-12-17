@@ -362,6 +362,9 @@ function CompactionRow(props: {
         {' · 適用先: この会話だけ（再読込で既定に戻る）'}
       </p>
       {notice === undefined ? null : <p class="notice">{notice}</p>}
+      {compaction.lastFailure === undefined ? null : (
+        <p class="error">{`圧縮を頼めませんでした（使用率が下がるまで頼み直しません）: ${compaction.lastFailure}`}</p>
+      )}
       <div class="launch-row">
         <input
           type="number"

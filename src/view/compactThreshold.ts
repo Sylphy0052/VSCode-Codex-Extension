@@ -49,7 +49,7 @@ export interface CompactDecisionInput {
   thresholdPercent: number | undefined;
   /** いまの使用量。 */
   usage: ContextUsage | undefined;
-  /** 完了したターンの連番。ターンが終わるたびに1つ進む。 */
+  /** 完了したターンの連番（`ChatState.turnCompletionSeq`）。 */
   turnId: number;
   /** 前回までの抑止状態。 */
   latch: CompactLatch | undefined;
@@ -178,15 +178,17 @@ export interface PanelCompaction {
   /** しきい値（使用率%）。`undefined`はCLIの既定。 */
   thresholdPercent: number | undefined;
   latch: CompactLatch | undefined;
-  /** 完了したターンの数。`busy`の立ち下がりで1つ進める。 */
+  /** 最後に見た完了ターンの連番（`ChatState.turnCompletionSeq`）。 */
   completedTurns: number;
-  /** 前回見た`busy`。 */
-  wasBusy: boolean;
   /**
-   * 拡張が要求した圧縮のうち、まだ会話に圧縮の項目が届いていない数。自動引き継ぎの
-   * 「自動圧縮が走った」契機に、拡張が要求した圧縮を数えないために使う。
+   * 拡張が要求した圧縮の項目を待つ期限（完了ターンの数）。自動引き継ぎの「自動圧縮が
+   * 走った」契機に、拡張が要求した圧縮を数えないために使う。圧縮のターンが終わった後の
+   * 待機中に項目が届くこともあるため、次のターンが終わるまで待つ。それを過ぎたら
+   * 届かなかったとみなして捨てる（残すと後のCLI自身の自動圧縮を打ち消してしまう）。
    */
-  requestedPending: number;
+  pendingUntilTurn: number | undefined;
+  /** 直前の要求が失敗した理由。設定パネルに出す。次の要求・しきい値の変更で消す。 */
+  lastFailure: string | undefined;
 }
 
 export function initialPanelCompaction(): PanelCompaction {
@@ -194,7 +196,56 @@ export function initialPanelCompaction(): PanelCompaction {
     thresholdPercent: undefined,
     latch: undefined,
     completedTurns: 0,
-    wasBusy: false,
-    requestedPending: 0,
+    pendingUntilTurn: undefined,
+    lastFailure: undefined,
   };
+}
+
+/** しきい値を変える。外したとき・変えたときは抑止と失敗の表示も消す。 */
+export function withThreshold(
+  state: PanelCompaction,
+  thresholdPercent: number | undefined,
+): PanelCompaction {
+  return { ...state, thresholdPercent, latch: undefined, lastFailure: undefined };
+}
+
+/**
+ * 完了ターンの連番（`ChatState.turnCompletionSeq`、単調増加）を取り込み、期限切れの待ちを捨てる。
+ */
+export function observeTurn(state: PanelCompaction, turnCompletionSeq: number): PanelCompaction {
+  const expired =
+    state.pendingUntilTurn !== undefined && turnCompletionSeq > state.pendingUntilTurn;
+  return {
+    ...state,
+    completedTurns: turnCompletionSeq,
+    pendingUntilTurn: expired ? undefined : state.pendingUntilTurn,
+  };
+}
+
+/** 「自動圧縮が走った」を、拡張が要求した圧縮の1回分だけ打ち消す。 */
+export function absorbRequested(
+  state: PanelCompaction,
+  compacted: boolean,
+): { compacted: boolean; state: PanelCompaction } {
+  if (!compacted || state.pendingUntilTurn === undefined) {
+    return { compacted, state };
+  }
+  return { compacted: false, state: { ...state, pendingUntilTurn: undefined } };
+}
+
+/** 判定の結果を取り込む。要求したら項目を待ち始め、前の失敗の表示を消す。 */
+export function applyDecision(state: PanelCompaction, decision: CompactDecision): PanelCompaction {
+  return decision.triggered
+    ? {
+        ...state,
+        latch: decision.latch,
+        pendingUntilTurn: state.completedTurns + 1,
+        lastFailure: undefined,
+      }
+    : { ...state, latch: decision.latch };
+}
+
+/** 要求の失敗を取り込む。抑止は残し（繰り返し要求しない）、届かない項目は待たない。 */
+export function markFailed(state: PanelCompaction, reason: string): PanelCompaction {
+  return { ...state, pendingUntilTurn: undefined, lastFailure: reason };
 }

@@ -92,9 +92,13 @@ import type {
 } from './sessionHub';
 import { inlineText, MAX_QUEUED_TEXT_CHARS, MAX_SHARED_BRANCH_CHARS } from './sessionHub';
 import {
+  absorbRequested,
+  applyDecision,
   configureCompaction,
   initialPanelCompaction,
-  type CompactDecision,
+  markFailed,
+  observeTurn,
+  withThreshold,
   type PanelCompaction,
 } from './compactThreshold';
 import {
@@ -633,6 +637,7 @@ export function rejectSettingChange(
     case 'fastMode':
       return current.fastMode === undefined ? 'このセッションではfast modeを使えません' : undefined;
     case 'compactThreshold':
+      // 基底クラスの経路は常に`compaction`を埋める。この関数は外からも呼べるので念のため見る
       return current.compaction === undefined
         ? 'このセッションでは自動圧縮のしきい値を使えません'
         : undefined;
@@ -2582,6 +2587,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         usedPercent: decision.usedPercent,
         nativePercent: decision.nativePercent,
         effective: decision.effective,
+        lastFailure: compaction.lastFailure,
       },
     };
   }
@@ -2593,9 +2599,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** しきい値を変える。外したとき・変えたときは抑止も消す（Issue #2417）。 */
   private setCompactThreshold(entry: TPanel, thresholdPercent: number | undefined): void {
-    const compaction = this.compactionOf(entry);
-    compaction.thresholdPercent = thresholdPercent;
-    compaction.latch = undefined;
+    entry.compaction = withThreshold(this.compactionOf(entry), thresholdPercent);
   }
 
   /**
@@ -2603,7 +2607,6 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    * 要求したら`true`を返す。呼び出し側はそのターンの自動引き継ぎの判定を飛ばす
    * （圧縮と引き継ぎを同じターンで両方始めない）。
    *
-   * 状態が変わるたびに呼ばれる前提で、`busy`の立ち下がりで完了ターンを数える。
    */
   protected maybeCompactAtThreshold(
     entry: TPanel,
@@ -2614,32 +2617,25 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       log: { info(message: string): void; warn(message: string): void };
     },
   ): boolean {
-    const compaction = this.compactionOf(entry);
-    if (compaction.wasBusy && !state.busy) {
-      compaction.completedTurns += 1;
-    }
-    compaction.wasBusy = state.busy;
-    const decision: CompactDecision = configureCompaction({
-      thresholdPercent: compaction.thresholdPercent,
+    const observed = observeTurn(this.compactionOf(entry), state.turnCompletionSeq);
+    const decision = configureCompaction({
+      thresholdPercent: observed.thresholdPercent,
       usage: state.context,
-      turnId: compaction.completedTurns,
-      latch: compaction.latch,
+      turnId: observed.completedTurns,
+      latch: observed.latch,
       busy: state.busy,
       backgroundRunning: state.backgroundTerminals.length > 0,
       handoffStarted: options.handoffStarted,
     });
-    compaction.latch = decision.latch;
+    entry.compaction = applyDecision(observed, decision);
     if (!decision.triggered) {
       return false;
     }
     options.log.info(`自動圧縮のしきい値で圧縮を要求する: ${decision.reason}`);
-    compaction.requestedPending += 1;
     const failed = (e: unknown): void => {
-      // 抑止は残す（失敗しても繰り返し要求しない）。届かない圧縮の項目を待たない
-      compaction.requestedPending = Math.max(0, compaction.requestedPending - 1);
-      options.log.warn(
-        `自動圧縮のしきい値による圧縮に失敗した: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      const reason = e instanceof Error ? e.message : String(e);
+      entry.compaction = markFailed(this.compactionOf(entry), reason);
+      options.log.warn(`自動圧縮のしきい値による圧縮に失敗した: ${reason}`);
     };
     try {
       void Promise.resolve(options.compact()).catch(failed);
@@ -2651,15 +2647,14 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /**
    * 自動引き継ぎの「自動圧縮が走った」契機から、拡張が要求した圧縮を除く（Issue #2417）。
-   * 圧縮の項目が届いたら、要求済みの数だけ打ち消す。
    */
   protected absorbRequestedCompaction(entry: TPanel, compacted: boolean): boolean {
-    const compaction = entry.compaction;
-    if (!compacted || compaction === undefined || compaction.requestedPending === 0) {
+    if (entry.compaction === undefined) {
       return compacted;
     }
-    compaction.requestedPending -= 1;
-    return false;
+    const absorbed = absorbRequested(entry.compaction, compacted);
+    entry.compaction = absorbed.state;
+    return absorbed.compacted;
   }
 
   /**

@@ -1209,6 +1209,8 @@ export interface SessionCompactionDetail {
   nativePercent: number | undefined;
   /** どこが圧縮を担うか（`compactThreshold.ts`の`CompactEffective`）。 */
   effective: 'default' | 'extension' | 'native' | 'unavailable';
+  /** 直前の圧縮の要求が失敗した理由。無ければ`undefined`。 */
+  lastFailure?: string | undefined;
 }
 
 /** 変えられる設定の種別（Issue #2159）。 */

@@ -3,11 +3,18 @@ import type { ContextUsage } from '../../src/appserver/chatState';
 import { rejectSettingChange } from '../../src/view/chatManagerBase';
 import { parseSessionSettingChange, type SessionSettingsDetail } from '../../src/view/sessionHub';
 import {
+  absorbRequested,
+  applyDecision,
+  initialPanelCompaction,
+  markFailed,
+  observeTurn,
+  withThreshold,
   configureCompaction,
   isCompactThresholdPercent,
   nativeCompactPercentOf,
   usedPercentOf,
   type CompactDecisionInput,
+  type PanelCompaction,
 } from '../../src/view/compactThreshold';
 
 function usage(usedTokens: number, modelWindow = 200_000, compactLimit?: number): ContextUsage {
@@ -168,5 +175,56 @@ describe('自動圧縮のしきい値の設定変更', () => {
       },
     };
     expect(rejectSettingChange(withCompaction, change)).toBeUndefined();
+  });
+});
+
+describe('タブごとの圧縮の状態', () => {
+  it('完了ターンの連番を取り込み、要求の次のターンが終わったら待ちを捨てる', () => {
+    let state: PanelCompaction = { ...initialPanelCompaction(), pendingUntilTurn: 1 };
+    // 圧縮のターンが終わった後の待機中は、まだ待つ
+    state = observeTurn(state, 1);
+    expect(state).toMatchObject({ completedTurns: 1, pendingUntilTurn: 1 });
+    // 次のターンが終わったら捨てる
+    state = observeTurn(state, 2);
+    expect(state).toMatchObject({ completedTurns: 2, pendingUntilTurn: undefined });
+  });
+
+  it('拡張が要求した圧縮の1回分だけ「自動圧縮が走った」を打ち消す', () => {
+    const state = { ...initialPanelCompaction(), pendingUntilTurn: 1 };
+    const first = absorbRequested(state, true);
+    expect(first.compacted).toBe(false);
+    expect(first.state.pendingUntilTurn).toBeUndefined();
+    // 2回目（CLI自身の自動圧縮）は打ち消さない
+    expect(absorbRequested(first.state, true).compacted).toBe(true);
+    // 圧縮が無ければ何もしない
+    expect(absorbRequested(state, false)).toEqual({ compacted: false, state });
+  });
+
+  it('要求したら待ち始めて前の失敗を消し、失敗したら待ちをやめて理由を残す', () => {
+    const decision = configureCompaction(input({}));
+    const requested = applyDecision(
+      { ...initialPanelCompaction(), completedTurns: 4, thresholdPercent: 50, lastFailure: '前回' },
+      decision,
+    );
+    expect(requested).toMatchObject({ pendingUntilTurn: 5, lastFailure: undefined });
+    expect(requested.latch).toEqual(decision.latch);
+    const failed = markFailed(requested, '起動していません');
+    expect(failed).toMatchObject({ pendingUntilTurn: undefined, lastFailure: '起動していません' });
+    // 抑止は残る
+    expect(failed.latch).toEqual(decision.latch);
+  });
+
+  it('しきい値を変えると抑止と失敗の表示を消す', () => {
+    const state = {
+      ...initialPanelCompaction(),
+      thresholdPercent: 50,
+      latch: { firedTurn: 1, thresholdPercent: 50 },
+      lastFailure: 'x',
+    };
+    expect(withThreshold(state, undefined)).toMatchObject({
+      thresholdPercent: undefined,
+      latch: undefined,
+      lastFailure: undefined,
+    });
   });
 });
