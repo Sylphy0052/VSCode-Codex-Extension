@@ -119,6 +119,14 @@ describe('旧画面の配信（Issue #2520）', () => {
     expect((await get(port, '/', host, 'HEAD')).status).toBe(401);
   });
 
+  it('狭い画面の縦積みは、後から読み込むMission Controlのstyleより詳細度を上げる', () => {
+    // styles.tsの`.mc`・`.pane`は/mc/theme.cssの後の<style>で読まれる。同じ詳細度だと縦積みが効かない
+    const css = readFileSync(join(__dirname, '../../webapp/public/mc-theme.css'), 'utf8');
+    const narrow = css.slice(css.indexOf('@media (max-width: 700px)'));
+    expect(narrow).toContain('body .mc {');
+    expect(narrow).toContain('body .mc > .pane {');
+  });
+
   it('旧画面の3ファイルは拡張へ同梱せず、Mission Controlの3ファイルは同梱する', () => {
     const lines = readFileSync(join(__dirname, '../../.vscodeignore'), 'utf8').split('\n');
     for (const legacy of ['app.js', 'index.html', 'style.css']) {
