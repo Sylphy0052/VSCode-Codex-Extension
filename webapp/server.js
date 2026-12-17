@@ -6,9 +6,13 @@ import { createPairing } from './pairing.js';
 import { createPassphrases } from './passphrase.js';
 import { forgeLinks } from './forge.js';
 import { sessionReport, sessions } from './sessions.js';
-import { note, notes, projects } from './notedock.js';
+import { createNoteDock, defaultNoteDock } from './notedock.js';
 
-const integrations = { notedock: Boolean(process.env.NOTEDOCK_API_URL), forge: forgeLinks() };
+const forge = forgeLinks();
+// 拡張の設定を読めなかったときの窓口。URLとして不正なので、一覧は「接続設定を確認してください」を返す。
+const unreadableNoteDock = createNoteDock({ NOTEDOCK_API_URL: 'unreadable' });
+// 拡張から接続設定（SecretStorageを含む）を受け取るまでの上限
+const NOTEDOCK_SETTINGS_MS = 2000;
 const files = new Map();
 for (const [route, name, type] of [
   ['/', 'index.html', 'text/html'],
@@ -141,10 +145,32 @@ export function createListener() {
 }
 
 export function makeServer(
-  { port, storage, control, key, missionControl },
+  { port, storage, control, key, missionControl, notedock },
   listener = createListener(),
 ) {
   const instance = randomBytes(16).toString('hex');
+  /**
+   * NoteDockの窓口（Issue #2519）。`notedock`は拡張が渡す、接続設定を返す非同期関数。
+   * 設定を変えてもReloadせずに効くよう、リクエストごとに求める。無ければ環境変数の既定を使う。
+   */
+  async function noteDock() {
+    if (!notedock) return defaultNoteDock;
+    let timer;
+    // 設定の読み出しが詰まっても、会話一覧の取得まで止めない
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('NoteDock settings timeout')),
+        NOTEDOCK_SETTINGS_MS,
+      );
+    });
+    try {
+      return createNoteDock(await Promise.race([notedock(), timeout]));
+    } catch {
+      return unreadableNoteDock;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   const used = new Map();
   /** HTML報告を開く1回限りのURL（Issue #2519）。トークン → { file, expiry }。使うと消す */
   const reportUrls = new Map();
@@ -430,7 +456,13 @@ export function makeServer(
       }
       if (url.pathname === '/api/sessions') {
         const state = await sessions(storage);
-        const result = { ...state, projects, integrations, connected: Boolean(control && key) };
+        const dock = await noteDock();
+        const result = {
+          ...state,
+          projects: dock.projects,
+          integrations: { notedock: dock.enabled, forge },
+          connected: Boolean(control && key),
+        };
         const tag = createHash('sha256').update(JSON.stringify(result)).digest('hex');
         res.setHeader('ETag', '"' + tag + '"');
         if (req.headers['if-none-match'] === res.getHeader('ETag')) return res.writeHead(304).end();
@@ -449,19 +481,25 @@ export function makeServer(
         if (!file) return json({ error: 'この会話のHTML報告はありません' }, 404);
         return json({ url: issueReportUrl(file) });
       }
-      if (url.pathname === '/api/notes')
-        return json(await notes(url.searchParams.get('project'), url.searchParams.get('q')));
-      if (url.pathname === '/api/notes/item') return json(await note(url.searchParams.get('id')));
+      if (url.pathname === '/api/notes') {
+        const dock = await noteDock();
+        return json(await dock.notes(url.searchParams.get('project'), url.searchParams.get('q')));
+      }
+      if (url.pathname === '/api/notes/item') {
+        const dock = await noteDock();
+        return json(await dock.note(url.searchParams.get('id')));
+      }
       res.writeHead(404).end();
     } catch {
+      const dock = await noteDock();
       json(
         {
           error:
             req.method === 'POST'
               ? '操作結果を確認できません。拡張で状態を確認してください'
               : '拡張の保存先とアクセス権を確認してください',
-          projects,
-          integrations,
+          projects: dock.projects,
+          integrations: { notedock: dock.enabled, forge },
         },
         503,
       );

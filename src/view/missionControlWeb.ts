@@ -21,6 +21,64 @@ export interface WebMissionControlView {
 /** ブラウザー版Mission Controlの画面を開く。`send`はストリームへ1件書き、書けなければfalse。 */
 export type WebMissionControlOpen = (send: (message: unknown) => boolean) => WebMissionControlView;
 
+/** WebUIへ渡すNoteDockの接続設定。項目名は単独起動の環境変数とそろえる（Issue #2519）。 */
+export interface NoteDockEnv {
+  NOTEDOCK_API_URL?: string | undefined;
+  NOTEDOCK_WEB_URL?: string | undefined;
+  NOTEDOCK_TOKEN?: string | undefined;
+  NOTEDOCK_PROJECTS?: string | undefined;
+}
+
+/** NoteDockのトークンを置くSecretStorageのキー。設定ファイルに書くと平文で残り、設定の同期で他の端末へも渡る */
+export const NOTEDOCK_TOKEN_SECRET = 'agent.missionControl.noteDockToken';
+
+/**
+ * 拡張の設定とSecretStorageからNoteDockの接続設定を組み立てる（Issue #2519）。
+ * 設定のAPIの接続先が空なら、これまでどおり環境変数をそのまま使う（トークンも環境変数の分）。
+ */
+export async function noteDockEnv(
+  config: Pick<vscode.WorkspaceConfiguration, 'get'>,
+  secrets: Pick<vscode.SecretStorage, 'get'>,
+  env: NodeJS.ProcessEnv,
+): Promise<NoteDockEnv> {
+  const api = config.get<string>('noteDockApiUrl', '').trim();
+  if (!api) {
+    return {
+      NOTEDOCK_API_URL: env.NOTEDOCK_API_URL,
+      NOTEDOCK_WEB_URL: env.NOTEDOCK_WEB_URL,
+      NOTEDOCK_TOKEN: env.NOTEDOCK_TOKEN,
+      NOTEDOCK_PROJECTS: env.NOTEDOCK_PROJECTS,
+    };
+  }
+  return {
+    NOTEDOCK_API_URL: api,
+    NOTEDOCK_WEB_URL: config.get<string>('noteDockWebUrl', '').trim() || undefined,
+    NOTEDOCK_TOKEN: (await secrets.get(NOTEDOCK_TOKEN_SECRET)) || undefined,
+    NOTEDOCK_PROJECTS: JSON.stringify(config.get<unknown>('noteDockProjects', {}) ?? {}),
+  };
+}
+
+/** トークンを入力欄で受け取り、SecretStorageへ保存する。空で確定すると消す。取り消したら何もしない */
+export async function promptNoteDockToken(
+  secrets: Pick<vscode.SecretStorage, 'store' | 'delete'>,
+): Promise<void> {
+  const token = await vscode.window.showInputBox({
+    title: 'NoteDockのトークン',
+    prompt: 'WebUIがNoteDockを読むときに使うトークン。空のまま確定すると保存済みのトークンを消す。',
+    password: true,
+    ignoreFocusOut: true,
+  });
+  if (token === undefined) return;
+  const trimmed = token.trim();
+  if (trimmed) {
+    await secrets.store(NOTEDOCK_TOKEN_SECRET, trimmed);
+    void vscode.window.showInformationMessage('NoteDockのトークンを保存しました。');
+  } else {
+    await secrets.delete(NOTEDOCK_TOKEN_SECRET);
+    void vscode.window.showInformationMessage('NoteDockのトークンを消しました。');
+  }
+}
+
 interface Host {
   attach(options: {
     port: number;
@@ -34,6 +92,7 @@ interface Host {
           open: WebMissionControlOpen;
         }
       | undefined;
+    notedock: () => Promise<NoteDockEnv>;
     openBrowser: (url: string) => Thenable<boolean>;
     warn: (message: string) => void;
   }): vscode.Disposable & {
@@ -165,6 +224,13 @@ export function registerMissionControlWeb(
             return open(send);
           },
         },
+        // 設定を変えてもReloadせずに効くよう、毎回読み直す
+        notedock: () =>
+          noteDockEnv(
+            vscode.workspace.getConfiguration('agent.missionControl'),
+            context.secrets,
+            process.env,
+          ),
         warn,
         openBrowser: (address) => vscode.env.openExternal(vscode.Uri.parse(address)),
       });
@@ -185,6 +251,9 @@ export function registerMissionControlWeb(
       },
     },
     vscode.commands.registerCommand('agent.missionControl.openWeb', () => start(true)),
+    vscode.commands.registerCommand('agent.missionControl.setNoteDockToken', () =>
+      promptNoteDockToken(context.secrets),
+    ),
   );
   if (
     context.extensionMode !== vscode.ExtensionMode.Test &&
