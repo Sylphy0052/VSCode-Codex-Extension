@@ -380,6 +380,7 @@ import { unitCost, unitCostTasks, usageByIssue } from './view/unitCost';
 import { buildWorkCalendar } from './view/workCalendar';
 import { TodoStore } from './view/missionControlTodos';
 import { TemplateStore } from './view/missionControlTemplates';
+import { SessionGroupStore } from './view/missionControlGroups';
 import { handoffReferenceDraft, ReferenceStore } from './view/missionControlReferences';
 import { openSessionWithDraft } from './view/missionControlLaunch';
 import {
@@ -3245,6 +3246,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         },
         todos: new TodoStore(context.globalState),
         templates: new TemplateStore(context.globalState),
+        groups: new SessionGroupStore(context.globalState),
         references: new ReferenceStore(context.globalState),
         handoffReference: async (name) => {
           // 台帳に載っているファイルだけを読む（webviewの名前でパスを組ませない。Issue #2416）

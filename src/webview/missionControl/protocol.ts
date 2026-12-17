@@ -691,6 +691,31 @@ export interface McPromptTemplateInput {
 }
 
 /**
+ * 会話のグループ（Issue #2398）。プロジェクトやCLIをまたいで会話を束ねる。保存するのは名前と
+ * 会話の参照（`<provider>:<会話ID>`、ピン留めと同じ形）の順序だけで、題名などは表示のたびに
+ * 履歴の一覧と突き合わせて出す。一覧に無い参照は消さずに残し、利用不可として出す。
+ */
+export interface McSessionGroup {
+  /** ホストが振るid。 */
+  id: string;
+  /** 一覧に出す名前（1行）。 */
+  name: string;
+  /** 会話の参照。並びが表示の順。 */
+  refs: string[];
+  /** 保存のたびに1つ増える版。保存時に照合して、別の画面の編集との競合を見つける。 */
+  revision: number;
+  updatedAt: number;
+}
+
+/** グループの作成・編集の入力。`id`があれば編集で、`revision`は編集を始めた時の版。 */
+export interface McSessionGroupInput {
+  id?: string | undefined;
+  revision?: number | undefined;
+  name: string;
+  refs: string[];
+}
+
+/**
  * 参照資料の共有先（Issue #2416）。プロジェクトは会話のrepoKeyで、そのリポジトリの会話なら
  * CLIを問わず使える。会話はCLIと会話IDの組で、その1会話だけが使える。
  */
@@ -1275,6 +1300,12 @@ export type McHostMessage =
       templateConflict?: McPromptTemplate | null | undefined;
       /** 定型文の応答: プロジェクト用に使ったrepoKey。会話のリポジトリが分からなければ`null`。 */
       templateRepo?: string | null | undefined;
+      /** `groups`・`groupSave`・`groupDelete`の応答: 変更後のグループの一覧（Issue #2398）。 */
+      groups?: McSessionGroup[] | undefined;
+      /** `groupSave`の応答: 保存したグループ（新規作成のidを知るため）。 */
+      savedGroup?: McSessionGroup | undefined;
+      /** `groupSave`・`groupDelete`で版が合わなかったとき: 保存されている方（消えていれば`null`）。 */
+      groupConflict?: McSessionGroup | null | undefined;
       /** 参照資料の応答（Issue #2416）: 管理の一覧、または指定した会話で使える資料。 */
       references?: McSharedReference[] | undefined;
       /** `referenceSave`などで版が合わなかったとき: 保存されている方（消えていれば`null`）。 */
@@ -1473,6 +1504,13 @@ export type McWebviewMessage =
       cursor?: number | undefined;
       generation: number;
     }
+  /**
+   * 会話のグループ（Issue #2398）。一覧・作成と編集・削除。`groupSave`で新しく足す参照は、直前に
+   * 渡した履歴の一覧にあるものだけを受ける。`revision`は編集・削除を始めた時の版。
+   */
+  | { type: 'groups'; seq: number }
+  | { type: 'groupSave'; seq: number; group: McSessionGroupInput }
+  | { type: 'groupDelete'; seq: number; id: string; revision: number }
   | { type: 'handoffLedger'; seq: number; query: McHandoffQuery }
   | { type: 'handoffOpen'; seq: number; name: string }
   /** 作業単位の集計（Issue #2177）。`days`は直近何日分か（0なら保持期間の全部）。 */
