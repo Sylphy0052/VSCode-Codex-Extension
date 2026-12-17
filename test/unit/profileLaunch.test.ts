@@ -42,7 +42,7 @@ function deps(overrides: Partial<ProfileLaunchDeps> = {}): ProfileLaunchDeps {
       findDuplicateAccount: vi.fn(() => Promise.resolve(undefined)),
     },
     claudeHome: '/h',
-    ensureLayout: vi.fn(() => Promise.resolve()),
+    ensureLayout: vi.fn(() => Promise.resolve({ conflicted: [] as string[] })),
     shareMemory: vi.fn(() => Promise.resolve()),
     readDefaultSettings: vi.fn(() => Promise.resolve('{}')),
     warn: vi.fn(),
@@ -64,6 +64,13 @@ describe('decideProfileLaunch', () => {
     });
     expect(d.ensureLayout).toHaveBeenCalledWith('/h/profiles/p1', '/h');
     expect(d.shareMemory).toHaveBeenCalledWith('/h/profiles/p1', '/h', '/w');
+    expect(d.warn).not.toHaveBeenCalled();
+  });
+
+  it('プロファイル側に別の実体があって共有できなかったものは、起動を続けてログに残す', async () => {
+    const d = deps({ ensureLayout: vi.fn(() => Promise.resolve({ conflicted: ['hooks'] })) });
+    expect(await decideProfileLaunch('p1', '/w', d)).toMatchObject({ kind: 'ok' });
+    expect(d.warn).toHaveBeenCalledWith(expect.stringContaining('hooks'));
   });
 
   it('保存先が無い・未登録なら理由を返し、既定のアカウントで開かない', async () => {

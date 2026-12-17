@@ -70,6 +70,8 @@ export interface LayoutResult {
   linked: string[];
   /** 既定側に無い、またはプロファイル側に別の実体があるため共有しなかったもの。 */
   skipped: string[];
+  /** `skipped`のうち、プロファイル側に別の実体があるため共有しなかったもの（共有が黙って効かなくなる）。 */
+  conflicted: string[];
 }
 
 /** 共有symlinkを作る。既定側に無いものは作らず、プロファイル側の別の実体は上書きしない。 */
@@ -78,7 +80,7 @@ export async function ensureProfileLayout(
   defaultHome: string,
 ): Promise<LayoutResult> {
   await mkdir(profileDir, { recursive: true, mode: 0o700 });
-  const result: LayoutResult = { linked: [], skipped: [] };
+  const result: LayoutResult = { linked: [], skipped: [], conflicted: [] };
   for (const name of SHARED_ENTRIES) {
     const target = join(defaultHome, name);
     if (!(await exists(target))) {
@@ -89,6 +91,7 @@ export async function ensureProfileLayout(
       result.linked.push(name);
     } else {
       result.skipped.push(name);
+      result.conflicted.push(name);
     }
   }
   return result;

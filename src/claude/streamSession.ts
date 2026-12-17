@@ -147,6 +147,12 @@ export interface PendingForkLaunch {
 /** 切る位置を付けた分岐の起動の成否（Issue #2210）。 */
 export type ForkLaunchOutcome = { ok: true } | { ok: false; reason: string };
 
+/**
+ * resume・分岐の元の会話の、履歴の持ち主のプロファイル（Issue #2427）。既定の履歴なら`undefined`、
+ * 持ち主のプロファイルが削除済みなら`'deleted'`。
+ */
+export type ProfileResolver = (sessionId: string) => ClaudeProfileLaunch | 'deleted' | undefined;
+
 /** 休止のために入力を閉じてから、シグナルで止めるまで待つ時間。 */
 const SUSPEND_GRACE_MS = 5_000;
 /** 使えるスキル・ツールの照会（mcp_status・reload_skills）を待つ時間。 */
@@ -569,7 +575,7 @@ export class ClaudeStreamSession {
    * し、認証を上書きする環境変数を外し、`settingsPath`を`--settings`で渡す。
    */
   private profile: ClaudeProfileLaunch | undefined;
-  private profileResolver: ((sessionId: string) => ClaudeProfileLaunch | undefined) | undefined;
+  private profileResolver: ProfileResolver | undefined;
 
   /** プロファイルを次回起動から使う。起動前に呼ぶ。 */
   setProfile(profile: ClaudeProfileLaunch | undefined): void {
@@ -579,11 +585,9 @@ export class ClaudeStreamSession {
   /**
    * resume・分岐の起動で、元の会話の履歴があるプロファイルを引く関数（Issue #2427）。
    * 履歴は持ち主のプロファイルの設定ディレクトリにしか無いため、そこで起動しないと
-   * CLIが会話を見つけられない。
+   * CLIが会話を見つけられない。持ち主のプロファイルが削除済みなら`'deleted'`を返す。
    */
-  setProfileResolver(
-    resolver: ((sessionId: string) => ClaudeProfileLaunch | undefined) | undefined,
-  ): void {
+  setProfileResolver(resolver: ProfileResolver | undefined): void {
     this.profileResolver = resolver;
   }
 
@@ -613,7 +617,10 @@ export class ClaudeStreamSession {
     this.lastInitCapabilities = undefined;
     if (options.target.kind !== 'new') {
       const owner = this.profileResolver?.(options.target.sessionId);
-      if (owner !== undefined) {
+      if (owner === 'deleted') {
+        // 前の起動のプロファイルを残すと、消えた設定ディレクトリをCLIが空のまま作り直す
+        this.profile = undefined;
+      } else if (owner !== undefined) {
         this.profile = owner;
       }
     }

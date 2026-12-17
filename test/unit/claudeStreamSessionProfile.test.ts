@@ -111,4 +111,14 @@ describe('ClaudeStreamSession: プロファイルの会話（Issue #2427）', ()
     expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(args).not.toContain('--settings');
   });
+
+  it('resumeの持ち主のプロファイルが削除済みなら、前の起動のプロファイルを使わない', () => {
+    const { env, args } = launch(
+      true,
+      { kind: 'resume', sessionId: '22222222-2222-2222-2222-222222222222' },
+      () => 'deleted',
+    );
+    expect(env['CLAUDE_CONFIG_DIR']).toBe(process.env['CLAUDE_CONFIG_DIR']);
+    expect(args).not.toContain('--settings');
+  });
 });

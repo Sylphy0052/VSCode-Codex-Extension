@@ -4947,7 +4947,7 @@ export class ClaudeChatViewManager
           if (launch === undefined || i > 0) this.log.warn(text);
         });
       }
-      return launch;
+      return owner.kind === 'deleted' ? 'deleted' : launch;
     });
 
     const loop = new LoopController(

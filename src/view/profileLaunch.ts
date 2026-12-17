@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { settingsAuthOverrides } from '../claude/authEnv';
-import { profileIdFromTranscriptPath } from '../claude/profileLayout';
+import { profileIdFromTranscriptPath, type LayoutResult } from '../claude/profileLayout';
 import type { ClaudeProfileStore } from '../claude/profileStore';
 import type { ClaudeProfileLaunch } from '../claude/streamSession';
 
@@ -14,7 +14,7 @@ import type { ClaudeProfileLaunch } from '../claude/streamSession';
 export interface ProfileLaunchDeps {
   store: Pick<ClaudeProfileStore, 'bindProfile' | 'findDuplicateAccount'> | undefined;
   claudeHome: string;
-  ensureLayout(configDir: string, claudeHome: string): Promise<unknown>;
+  ensureLayout(configDir: string, claudeHome: string): Promise<Pick<LayoutResult, 'conflicted'>>;
   shareMemory(configDir: string, claudeHome: string, cwd: string): Promise<unknown>;
   /** 既定の`settings.json`の本文。無ければ`undefined`。読めないときは例外を投げる。 */
   readDefaultSettings(path: string): Promise<string | undefined>;
@@ -83,7 +83,13 @@ export async function decideProfileLaunch(
         message: `${settingsPath}に資格情報を持ち込みうる設定（${overrides.join('、')}）があるため、プロファイルの会話を分けられません`,
       };
     }
-    await deps.ensureLayout(profile.configDir, deps.claudeHome);
+    const { conflicted } = await deps.ensureLayout(profile.configDir, deps.claudeHome);
+    if (conflicted.length > 0) {
+      // プロファイル側に別の実体があると、その分の hooks・plugins などは既定と共有されない
+      deps.warn(
+        `プロファイル「${profile.name}」の${conflicted.join('、')}は、設定ディレクトリに別のファイルがあるため既定と共有していません`,
+      );
+    }
     // 未ログインのまま起動するとCLIが最初の送信で落ちるだけなので、先にログインを案内する
     if (reauthRequired) {
       return { kind: 'loginRequired', name: profile.name, configDir: profile.configDir };

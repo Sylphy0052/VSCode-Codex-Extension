@@ -32,6 +32,7 @@ describe('profileLayout', () => {
     const r = await ensureProfileLayout(prof, def);
     expect(r.linked.sort()).toEqual(['CLAUDE.md', 'hooks', 'skills']);
     expect(r.skipped).toContain('agents');
+    expect(r.conflicted).toEqual([]);
     expect(await readlink(join(prof, 'skills'))).toBe(join(def, 'skills'));
     await expect(readlink(join(prof, 'settings.json'))).rejects.toThrow();
   });
@@ -41,7 +42,9 @@ describe('profileLayout', () => {
     expect((await ensureProfileLayout(prof, def)).linked).toHaveLength(3);
     await rm(join(prof, 'hooks'));
     await mkdir(join(prof, 'hooks'));
-    expect((await ensureProfileLayout(prof, def)).skipped).toContain('hooks');
+    const conflictedLayout = await ensureProfileLayout(prof, def);
+    expect(conflictedLayout.skipped).toContain('hooks');
+    expect(conflictedLayout.conflicted).toEqual(['hooks']);
   });
 
   it('同時に呼んでも（symlinkの作成で先を越されても）失敗せず同じ結果になる', async () => {
