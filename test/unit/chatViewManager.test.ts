@@ -3347,4 +3347,46 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
       );
     });
   });
+
+  describe('Mission Controlのcapabilities応答の無害化（Issue #2404）', () => {
+    const open = async () => {
+      const env = createManager();
+      const a = env.manager.openNew('/workspace/a');
+      await tick();
+      env.connection.resolveFirst('thread/start', threadStartResult('thread-a'));
+      await a;
+      return env;
+    };
+    const spyCapabilitiesOf = (manager: ChatViewManager) =>
+      vi.spyOn(manager as unknown as { capabilitiesOf: () => Promise<unknown> }, 'capabilitiesOf');
+
+    it('capabilitiesOfが例外を投げたら、メッセージ中のトークンを伏せて返す', async () => {
+      const { manager } = await open();
+      const token = `ghp_${'a'.repeat(36)}`;
+      spyCapabilitiesOf(manager).mockRejectedValue(new Error(`失敗 ${token}`));
+      const result = await manager.controlSessionAsync('thread-a', { kind: 'capabilities' });
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(token);
+    });
+
+    it('成功時も無害化を通し、改行入りの名前を1行にする', async () => {
+      const { manager } = await open();
+      const list = {
+        ok: true,
+        phase: 'launch',
+        warnings: [],
+        items: [{ name: 'a\nb', origin: 'o', kind: 'tool', state: 'available' }],
+      };
+      spyCapabilitiesOf(manager).mockResolvedValue({
+        launch: list,
+        runtime: { ...list, phase: 'runtime' },
+        capturedAt: 1,
+      });
+      const result = await manager.controlSessionAsync('thread-a', { kind: 'capabilities' });
+      expect(result.ok).toBe(true);
+      const names = JSON.stringify(result);
+      expect(names).not.toContain('\\n');
+      expect(names).toContain('"name":"a b"');
+    });
+  });
 });

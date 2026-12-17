@@ -283,6 +283,8 @@ function item(
     : { name, origin, kind, state, reason };
 }
 
+const NO_CAPABILITIES_REASON = 'スキル・ツールの一覧を取得できませんでした';
+
 /** 取得できなかったときの一覧。2段階とも同じ理由で`ok:false`にする。 */
 export function failedCapabilitiesView(reason: string, capturedAt: number): CapabilitiesView {
   return {
@@ -304,7 +306,10 @@ export interface BuildCapabilitiesInput {
 /** 候補と観測から、起動予定と実行時の2段階の一覧を組み立てる。 */
 export function buildCapabilitiesView(input: BuildCapabilitiesInput): CapabilitiesView {
   if (input.allFailed) {
-    return failedCapabilitiesView(input.warnings.join(' / '), input.capturedAt);
+    return failedCapabilitiesView(
+      input.warnings.length > 0 ? input.warnings.join(' / ') : NO_CAPABILITIES_REASON,
+      input.capturedAt,
+    );
   }
   return {
     launch: {

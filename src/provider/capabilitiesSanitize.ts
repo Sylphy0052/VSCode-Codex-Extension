@@ -5,7 +5,7 @@
  * `provider/capabilities.ts`とは分けて置く。拡張ホスト側だけが使う。
  */
 
-import { maskForLog } from '../orchestrator/sanitize';
+import { maskForLog, stripControlChars } from '../orchestrator/sanitize';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type {
   CapabilitiesView,
@@ -99,8 +99,20 @@ const REASON_MAX_LENGTH = 500;
 export const CAPABILITIES_MAX_ITEMS = 500;
 const TRUNCATED_WARNING = `表示件数の上限（${CAPABILITIES_MAX_ITEMS}件）を超えたため、一部を省きました`;
 
+/** 名前が空になった項目の表示名。 */
+export const EMPTY_NAME_LABEL = '（名前なし）';
+
+/**
+ * 不可視文字・制御文字を先に落としてからマスクする。逆順だと、トークンの途中に挟んだ
+ * 不可視文字でマスクをすり抜け、除去後に平文がつながってしまう。
+ */
 function cleanText(text: string, maxLength: number): string {
-  return sanitizeInlineText(maskForLog(text), maxLength);
+  return sanitizeInlineText(maskForLog(stripControlChars(text)), maxLength);
+}
+
+function cleanName(text: string): string {
+  const cleaned = cleanText(text, NAME_MAX_LENGTH);
+  return cleaned.trim() === '' ? EMPTY_NAME_LABEL : cleaned;
 }
 
 /** 失敗の理由など、1つの文字列を表示用に無害化する（トークン状の文字列を伏せ、1行にして切り詰める）。 */
@@ -116,7 +128,7 @@ function sanitizeList(list: CapabilityList): CapabilityList {
     list.items.length > CAPABILITIES_MAX_ITEMS || list.warnings.length > CAPABILITIES_MAX_ITEMS;
   const items = list.items.slice(0, CAPABILITIES_MAX_ITEMS).map((i): CapabilityItem => {
     const base = {
-      name: cleanText(i.name, NAME_MAX_LENGTH),
+      name: cleanName(i.name),
       origin: cleanText(i.origin, NAME_MAX_LENGTH),
       kind: i.kind,
       state: i.state,

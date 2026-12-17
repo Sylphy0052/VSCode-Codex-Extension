@@ -1177,6 +1177,42 @@ describe('SessionHubRequestPort', () => {
     });
   });
 
+  const goodList = { ok: true, phase: 'launch', items: [], warnings: [] };
+  const runtimeList = { ...goodList, phase: 'runtime' };
+  it.each([
+    ['capturedAtが0', { launch: goodList, runtime: runtimeList, capturedAt: 0 }],
+    ['capturedAtがNaN相当（null）', { launch: goodList, runtime: runtimeList, capturedAt: null }],
+    ['launchが無い', { runtime: runtimeList, capturedAt: 5 }],
+  ])(
+    'capabilitiesが読めない応答（%s）は、ok:falseと理由を返す（Issue #2404）',
+    async (_n, capabilities) => {
+      respondWith(target, (requestId) =>
+        JSON.stringify({ requestId, ok: true, payload: { capabilities } }),
+      );
+      const reply = await makePort().request(target, {
+        kind: 'capabilities',
+        provider: 'codex',
+        threadId: 't',
+      });
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toBe('応答の形式が不正です');
+    },
+  );
+
+  it('capabilitiesの無い通常の応答はok:trueのまま返す', async () => {
+    respondWith(target, (requestId) =>
+      JSON.stringify({ requestId, ok: true, payload: { rewindFiles: [] } }),
+    );
+    const reply = await makePort().request(target, {
+      kind: 'rewindPreview',
+      provider: 'claude',
+      threadId: 't',
+      messageId: 'u-1',
+    });
+    expect(reply.ok).toBe(true);
+    expect(reply.error).toBeUndefined();
+  });
+
   it('巻き戻しで戻るファイルを応答から読む（Issue #2160）', async () => {
     respondWith(target, (requestId) =>
       JSON.stringify({ requestId, ok: true, payload: { rewindFiles: [] } }),

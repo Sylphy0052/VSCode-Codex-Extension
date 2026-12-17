@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCapabilitiesView,
   capabilityKey,
   indexCapabilities,
   launchCapabilities,
@@ -241,5 +242,37 @@ describe('sanitizeCapabilitiesView / readCapabilitiesView', () => {
     expect(view?.launch.ok && view.launch.warnings).toContain('形式が不正な項目を1件省きました');
     expect(readCapabilitiesView({ ...raw, capturedAt: 0 })).toBeUndefined();
     expect(readCapabilitiesView({ ...raw, capturedAt: Number.NaN })).toBeUndefined();
+  });
+
+  it('トークンの途中に不可視文字を挟んでも伏せる', () => {
+    const token = `ghp_${'a'.repeat(18)}\u200b${'a'.repeat(18)}`;
+    const view = sanitizeCapabilitiesView({
+      launch: list([{ name: token, origin: 'o', kind: 'tool', state: 'available', reason: token }]),
+      runtime: list([], [token]),
+      capturedAt: 1,
+    });
+    expect(JSON.stringify(view)).not.toContain('a'.repeat(30));
+  });
+
+  it('名前が空になった項目は「（名前なし）」にする', () => {
+    const view = sanitizeCapabilitiesView({
+      launch: list([{ name: '\u200b\n', origin: 'o', kind: 'tool', state: 'available' }]),
+      runtime: list([]),
+      capturedAt: 1,
+    });
+    expect(view.launch.ok && view.launch.items[0]?.name).toBe('（名前なし）');
+  });
+
+  it('buildCapabilitiesViewは全部失敗で警告が空でも既定の理由を返す', () => {
+    const view = buildCapabilitiesView({
+      candidates: [],
+      warnings: [],
+      observation: none,
+      capturedAt: 1,
+      allFailed: true,
+    });
+    expect(!view.launch.ok && view.launch.reason).toBe(
+      'スキル・ツールの一覧を取得できませんでした',
+    );
   });
 });
