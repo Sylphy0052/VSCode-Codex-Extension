@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/log';
 import { readMissionControlStallMs } from '../../src/view/missionControlLauncher';
+import { SessionGroupStore } from '../../src/view/missionControlGroups';
 import { TemplateStore } from '../../src/view/missionControlTemplates';
 import { MissionControlViewManager } from '../../src/view/missionControlView';
 import { OTHER_WINDOW_GIT } from '../../src/webview/missionControl/gitProtocol';
@@ -148,6 +149,78 @@ describe('MissionControlViewManager（Issue #2136）', () => {
       });
     }
     expect(bySeq.get(6)).toMatchObject({ ok: true, historySearch: { generation: 2 } });
+    view.dispose();
+  });
+
+  it('groups: 履歴の一覧にある会話だけを新しく足し、どのCLIにも送らない（Issue #2398）', async () => {
+    const values = new Map<string, unknown>();
+    const groups = new SessionGroupStore({
+      get: (key) => values.get(key),
+      update: async (key, value) => {
+        values.set(key, value);
+      },
+    });
+    const control = vi.fn();
+    const lifecycle = vi.fn(async () => ({ cancelled: true }));
+    const item = (provider: 'claude' | 'codex' | 'antigravity', threadId: string) => ({
+      provider,
+      threadId,
+      title: 'same',
+      repoKey: 'r',
+      repoLabel: 'r',
+      cwdFull: '/r',
+      updatedAt: 0,
+      archived: false,
+    });
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      control,
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      {
+        lifecycle,
+        history: async () => [item('claude', 'a'), item('codex', 'a'), item('antigravity', 'x')],
+        historyOpen: async () => undefined,
+        groups,
+      },
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const replies = () =>
+      new Map(
+        panel.webview.sent
+          .filter((m) => (m as { type: string }).type === 'reply')
+          .map((m) => [(m as { seq: number }).seq, m as Record<string, unknown>]),
+      );
+    const refs = ['antigravity:x', 'claude:a', 'codex:a'];
+    // 履歴を取り寄せる前は、どの参照も足せない
+    panel.webview.simulateMessage({ type: 'groupSave', seq: 1, group: { name: 'G', refs } });
+    await vi.waitFor(() => expect(replies().get(1)).toMatchObject({ ok: false }));
+    panel.webview.simulateMessage({ type: 'history', seq: 2 });
+    await vi.waitFor(() => expect(replies().get(2)).toMatchObject({ ok: true }));
+    panel.webview.simulateMessage({ type: 'groupSave', seq: 3, group: { name: 'G', refs } });
+    await vi.waitFor(() => expect(replies().get(3)).toMatchObject({ ok: true }));
+    const saved = replies().get(3)?.savedGroup as { id: string; revision: number };
+    expect(replies().get(3)?.groups).toEqual([expect.objectContaining({ name: 'G', refs })]);
+    panel.webview.simulateMessage({
+      type: 'groupSave',
+      seq: 4,
+      group: { id: saved.id, revision: saved.revision, name: 'G', refs: [...refs, 'codex:zzz'] },
+    });
+    panel.webview.simulateMessage({ type: 'groupSave', seq: 5, group: { name: '', refs } });
+    await vi.waitFor(() => expect(replies().get(5)).toBeDefined());
+    expect(replies().get(4)).toMatchObject({ ok: false });
+    expect(replies().get(5)).toMatchObject({ ok: false, error: 'グループの名前を入れてください' });
+    // 古い版での削除は競合として断り、保存されている方を返す
+    panel.webview.simulateMessage({ type: 'groupDelete', seq: 6, id: saved.id, revision: 9 });
+    await vi.waitFor(() => expect(replies().get(6)).toBeDefined());
+    expect(replies().get(6)).toMatchObject({ ok: false, groupConflict: { id: saved.id } });
+    panel.webview.simulateMessage({ type: 'groupDelete', seq: 7, id: saved.id, revision: 1 });
+    await vi.waitFor(() => expect(replies().get(7)).toMatchObject({ ok: true, groups: [] }));
+    expect(control).not.toHaveBeenCalled();
+    expect(lifecycle).not.toHaveBeenCalled();
     view.dispose();
   });
 

@@ -48,6 +48,7 @@ import {
   type TemplateChange,
   type TemplateStore,
 } from './missionControlTemplates';
+import { parseGroupInput, type GroupChange, type SessionGroupStore } from './missionControlGroups';
 import {
   parseReferenceInput,
   type ReferenceChange,
@@ -217,6 +218,8 @@ export interface McSessionPort {
   templates?: TemplateStore;
   /** 複数の会話で使い回す参照資料の保存先（Issue #2416）。 */
   references?: ReferenceStore;
+  /** プロジェクトやCLIをまたいで会話を束ねるグループの保存先（Issue #2398）。 */
+  groups?: SessionGroupStore;
   /**
    * handoff台帳の1件から参照資料の下書きを作る（Issue #2416）。`name`は台帳の索引にある
    * ファイル名だけを受ける。失敗は理由の文。
@@ -290,6 +293,11 @@ export class MissionControlViewManager implements vscode.Disposable {
   private lastPostAt = 0;
   // webviewを読み直すとseqは1から始まる。以前の履歴を新しい要求に返さない。
   private historyEpoch = 0;
+  /**
+   * 最後に`history`で渡した一覧の会話の参照（`<provider>:<会話ID>`。Issue #2398）。グループへ
+   * 新しく足せる参照をこの中に限る（webviewの値で任意の参照を保存させない）。
+   */
+  private historyRefs = new Set<string>();
   /** 最後に送ったスナップショットのウィンドウid（自ウィンドウか他ウィンドウかの判定に使う）。 */
   private windowId: string | undefined;
   /** ライブtailの対象（詳細で選択中のセッション）。 */
@@ -611,6 +619,9 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'templates':
       case 'templateSave':
       case 'templateDelete':
+      case 'groups':
+      case 'groupSave':
+      case 'groupDelete':
       case 'references':
       case 'referenceSave':
       case 'referenceRevoke':
@@ -874,6 +885,46 @@ export class MissionControlViewManager implements vscode.Disposable {
     return { ok: false, error: change.error };
   }
 
+  /**
+   * 会話グループの一覧・作成と編集・削除（Issue #2398）。どのCLIにも送らず、履歴や会話には
+   * 触れない。所属と閲覧可否の照合はwebviewが履歴の一覧と突き合わせて行う。
+   */
+  private async handleGroups(
+    store: SessionGroupStore | undefined,
+    message: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (store === undefined) {
+      return { ok: false, error: '会話のグループはこの画面では使えません' };
+    }
+    if (message.type === 'groups') {
+      return { ok: true, groups: store.list() };
+    }
+    let change: GroupChange;
+    if (message.type === 'groupSave') {
+      const input = parseGroupInput(message.group);
+      if (typeof input === 'string') {
+        return { ok: false, error: input };
+      }
+      const known = this.historyRefs;
+      change = await store.save(input, (ref) => known.has(ref));
+    } else {
+      change = await store.remove(message.id, message.revision);
+    }
+    if (change.ok) return { ok: true, groups: store.list(), savedGroup: change.saved };
+    if ('conflict' in change) {
+      return {
+        ok: false,
+        error:
+          change.conflict === null
+            ? 'グループは別の画面で削除されました'
+            : 'グループは別の画面で変更されました。最新の内容を読み直しました',
+        groupConflict: change.conflict,
+        groups: store.list(),
+      };
+    }
+    return { ok: false, error: change.error };
+  }
+
   /** 最新のsnapshotにある会話のrepoKeyなら、その値。無ければ`undefined`（個人用だけになる）。 */
   private knownRepoKey(value: unknown): string | undefined {
     if (typeof value !== 'string') return undefined;
@@ -1055,6 +1106,7 @@ export class MissionControlViewManager implements vscode.Disposable {
     const run = async (): Promise<Record<string, unknown>> => {
       if (message.type === 'history') {
         const history = await port.history();
+        this.historyRefs = new Set(history.map((item) => `${item.provider}:${item.threadId}`));
         return { ok: true, history, historyOmitted: port.historyOmitted?.() };
       }
       if (message.type === 'workUnits') {
@@ -1091,6 +1143,13 @@ export class MissionControlViewManager implements vscode.Disposable {
         message.type === 'templateDelete'
       ) {
         return this.handleTemplates(port.templates, message);
+      }
+      if (
+        message.type === 'groups' ||
+        message.type === 'groupSave' ||
+        message.type === 'groupDelete'
+      ) {
+        return this.handleGroups(port.groups, message);
       }
       if (typeof message.type === 'string' && message.type.startsWith('reference')) {
         return this.handleReferences(port, message);

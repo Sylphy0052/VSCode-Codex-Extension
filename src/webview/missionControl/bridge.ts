@@ -52,6 +52,8 @@ import type {
   McTodoInput,
   McPromptTemplate,
   McPromptTemplateInput,
+  McSessionGroup,
+  McSessionGroupInput,
   McReferenceInput,
   McRoundtableRequest,
   McRemovedCitation,
@@ -130,6 +132,10 @@ export interface ReplyResult {
   templates?: McPromptTemplate[] | undefined;
   templateConflict?: McPromptTemplate | null | undefined;
   templateRepo?: string | null | undefined;
+  /** 会話グループの応答（Issue #2398）。 */
+  groups?: McSessionGroup[] | undefined;
+  savedGroup?: McSessionGroup | undefined;
+  groupConflict?: McSessionGroup | null | undefined;
   /** 参照資料の応答（Issue #2416）。 */
   references?: McSharedReference[] | undefined;
   referenceConflict?: McSharedReference | null | undefined;
@@ -208,6 +214,13 @@ export interface Bridge {
     repoKey: string | undefined,
     template: Pick<McPromptTemplate, 'id' | 'scope' | 'revision'>,
   ): Promise<ReplyResult>;
+  /**
+   * 会話のグループ（Issue #2398）。応答の`groups`は変更後の一覧。`groupSave`で新しく足す
+   * 参照は、直前に取り寄せた履歴の一覧にあるものだけが通る。
+   */
+  groups(): Promise<ReplyResult>;
+  groupSave(group: McSessionGroupInput): Promise<ReplyResult>;
+  groupDelete(group: Pick<McSessionGroup, 'id' | 'revision'>): Promise<ReplyResult>;
   /**
    * 参照資料（Issue #2416）。`usableBy`を渡すと、その会話で今使える資料だけを返す。
    * 無ければ管理の一覧（すべて）。
@@ -494,6 +507,9 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           templates: message.templates,
           templateConflict: message.templateConflict,
           templateRepo: message.templateRepo,
+          groups: message.groups,
+          savedGroup: message.savedGroup,
+          groupConflict: message.groupConflict,
           references: message.references,
           referenceConflict: message.referenceConflict,
           citation: message.citation,
@@ -613,6 +629,9 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     templateSave: (repoKey, template) => call({ type: 'templateSave', repoKey, template }),
     templateDelete: (repoKey, { id, scope, revision }) =>
       call({ type: 'templateDelete', repoKey, id, scope, revision }),
+    groups: () => call({ type: 'groups' }),
+    groupSave: (group) => call({ type: 'groupSave', group }),
+    groupDelete: ({ id, revision }) => call({ type: 'groupDelete', id, revision }),
     references: (usableBy) =>
       call({ type: 'references', usableBy: usableBy && targetOnly(usableBy) }),
     referenceSave: (reference) => call({ type: 'referenceSave', reference }),
