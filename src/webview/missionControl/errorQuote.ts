@@ -13,6 +13,10 @@ import type { McTurn } from './protocol';
 export const MAX_QUOTE_CHARS = 1_500;
 /** 上限を超えたときに頭から残す文字数。残りの枠は末尾に使う（エラーは末尾に出やすい）。 */
 const QUOTE_HEAD_CHARS = 600;
+/** 選択の始まりを行頭へ戻す上限（文字）。秘密値の前置きの語（`Bearer`など）が入る幅。 */
+const MAX_LEAD_CHARS = 200;
+/** 語の切れ目に数える字。秘密値（トークンやbase64）に入らない区切りの記号も含める。 */
+const WORD_BREAK = /[\s"'`,;(){}[\]<>]/u;
 /** 発生場所の見出しの上限（文字）。 */
 const MAX_SOURCE_CHARS = 200;
 
@@ -21,10 +25,10 @@ export const QUOTE_BEGIN = '--- 引用ここから ---';
 export const QUOTE_END = '--- 引用ここまで ---';
 
 /**
- * 引用の境界行に見える行。空白・制御文字・ゼロ幅文字を除き、NFKCで直した形に当てる
+ * 引用の境界行に見える行。空白・制御文字・ゼロ幅文字・結合文字を除き、NFKCで直した形に当てる
  * （全角・似た線の字・字間を空けた形も拾うため）。
  */
-const QUOTE_BOUNDARY_LIKE = /^[\p{Pd}\u2212ー─━]{2,}引用ここ/u;
+const QUOTE_BOUNDARY_LIKE = /^[\p{Pd}\u2212ー\u2500-\u257F]{2,}引用ここ/u;
 /** 境界に見える行の頭に付ける印。行頭が線でなくなるので、引用の境界と取り違えない。 */
 const NEUTRALIZED_PREFIX = '> ';
 /** 行の区切りとして扱う文字。`\n`以外で区切られた行も、指示欄では別の行に見える。 */
@@ -62,13 +66,24 @@ export interface ErrorQuote {
 }
 
 /**
- * 範囲の始まりを行頭まで、終わりを空白の切れ目まで広げる。語の途中で切れた秘密値は形が崩れ、
+ * 範囲の始まりを行頭まで、終わりを語の切れ目まで広げる。語の途中で切れた秘密値は形が崩れ、
  * 値だけを選ぶと前置きの語（`Bearer`・`password:`など）が外れて、どちらも伏せられないため。
  */
 function snapRange(text: string, range: QuoteRange): QuoteRange {
+  const from = range.start;
   let { start, end } = range;
-  while (start > 0 && text[start - 1] !== '\n') start -= 1;
-  while (end < text.length && !/\s/u.test(text[end] ?? ' ')) end += 1;
+  const isBreak = (c: string | undefined): boolean => c === undefined || WORD_BREAK.test(c);
+  // 改行の無い長い行（minify済みのコードなど）では行頭まで戻さない。戻しすぎると中略で
+  // 選んだ箇所そのものが落ちるため、手前の上限で止める
+  const limit = Math.max(0, from - MAX_LEAD_CHARS);
+  while (start > limit && text[start - 1] !== '\n') start -= 1;
+  if (start > 0 && text[start - 1] !== '\n') {
+    // 上限で止まったら、語の途中から始めないよう次の切れ目の後ろまで進める。
+    // 切れ目が無ければ、選択の始まりから前の切れ目まで戻す
+    while (start < from && !isBreak(text[start - 1])) start += 1;
+    if (start === from) while (start > 0 && !isBreak(text[start - 1])) start -= 1;
+  }
+  while (end < text.length && !isBreak(text[end])) end += 1;
   return { start, end };
 }
 
@@ -132,7 +147,7 @@ function maskKeyBlocks(text: string): { text: string; total: number } {
 
 /** 引用・参照資料の境界行に見える行を崩す。出力から引用の終わりを偽装させないため。 */
 function neutralizeLine(line: string): string {
-  const shape = line.normalize('NFKC').replace(/[\s\p{Cc}\p{Cf}]+/gu, '');
+  const shape = line.normalize('NFKC').replace(/[\s\p{Cc}\p{Cf}\p{M}]+/gu, '');
   if (QUOTE_BOUNDARY_LIKE.test(shape)) return `${NEUTRALIZED_PREFIX}${line}`;
   return neutralizeReservedLine(line);
 }

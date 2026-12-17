@@ -2002,6 +2002,27 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         expect(second).toBeGreaterThan(first);
       });
 
+      it('指示欄の文章の途中にカーソルがあれば、そこへ入れて後ろの文章を残す', async () => {
+        const { select, input, type, quoteButton, button } = await open();
+        type('前半後半');
+        await tick();
+        input.setSelectionRange(2, 2);
+        for (const [from, to] of [
+          [0, 'error A: first (a.ts:1)'.length],
+          [OUT.indexOf('error B'), OUT.length],
+        ]) {
+          select(from ?? 0, to ?? 0);
+          quoteButton().click();
+          await tick();
+          button('指示欄に入れる').click();
+          await tick();
+        }
+        const value = input.value;
+        expect(value.startsWith('前半\n')).toBe(true);
+        expect(value.endsWith('後半')).toBe(true);
+        expect(value.indexOf('error A: first')).toBeLessThan(value.indexOf('error B: second'));
+      });
+
       it('送信中は指示欄へ入れず、理由を出す', async () => {
         const { doc, select, input, type, quoteButton, button, posted } = await open();
         type('続けて');
