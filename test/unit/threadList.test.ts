@@ -72,6 +72,16 @@ describe('normalizeThread', () => {
     });
   });
 
+  it('分岐元のidを持ち、空や自分自身は持たない（Issue #2399）', () => {
+    expect(normalizeThread(rawThread({ forkedFromId: 'src-1' }), '')?.forkedFromId).toBe('src-1');
+    expect(normalizeThread(rawThread({ forkedFromId: '' }), '')).not.toHaveProperty('forkedFromId');
+    const self = normalizeThread(
+      rawThread({ forkedFromId: '019ff049-df7c-7272-ba69-9b333f9d9102' }),
+      '',
+    );
+    expect(self).not.toHaveProperty('forkedFromId');
+  });
+
   it('archivedSessionsDir配下のpathはarchived:trueにする', () => {
     const session = normalizeThread(
       rawThread({ path: `${ARCHIVED_DIR}/rollout-2026-08-11T19-06-41-019ff049.jsonl` }),

@@ -256,6 +256,23 @@ describe('buildAllPeriodHistory', () => {
       handoff('ho', '最初の発話', '2026-10-02T00:00:00Z'),
     ];
     const missing = new Set(['/gone/old.jsonl', '/gone/ho.jsonl']);
+    expect(
+      buildAllPeriodHistory({
+        listed: [
+          {
+            id: 'forked',
+            provider: 'codex',
+            updatedAt: new Date(5).toISOString(),
+            archived: false,
+            forkedFromId: 'src',
+          },
+        ],
+        catalog: [],
+        handoffs: [],
+        missing: new Set<string>(),
+        resolveRepo,
+      }).items[0]?.forkedFrom,
+    ).toBe('src');
     const { items, offList } = buildAllPeriodHistory({
       listed,
       catalog,

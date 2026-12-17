@@ -875,6 +875,8 @@ export interface McHistoryItem {
    * 本文を読む）。確かめられなかったら無い。
    */
   transcriptMissing?: boolean | undefined;
+  /** 分岐元の会話ID（Issue #2399）。同じproviderの会話を指す。CLIが報告したときだけ持つ。 */
+  forkedFrom?: string | undefined;
 }
 
 /**

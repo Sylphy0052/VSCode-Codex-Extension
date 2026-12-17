@@ -373,3 +373,25 @@ export function reportWorkHistoryHandoff(
     // 記録の失敗で引き継ぎを止めない（書き込みの失敗は記録係がwarnへ出している）
   }
 }
+
+/** 会話の分岐の記録係（Issue #2399）。拡張の起動時に、つながり記録へ書く関数を渡す。 */
+let forkSink:
+  | ((provider: WorkHistoryProvider, parentThreadId: string, childThreadId: string) => void)
+  | undefined;
+
+export function setForkLinkSink(sink: typeof forkSink): void {
+  forkSink = sink;
+}
+
+/** 分岐先の会話ができた（最初の応答が届いた）ことを知らせる。記録の失敗で分岐を止めない。 */
+export function reportForkLink(
+  provider: WorkHistoryProvider,
+  parentThreadId: string,
+  childThreadId: string,
+): void {
+  try {
+    forkSink?.(provider, parentThreadId, childThreadId);
+  } catch {
+    // 記録の失敗は無視する（ツリーにこの分岐が出ないだけ）
+  }
+}

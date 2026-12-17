@@ -369,6 +369,7 @@ import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
 import {
   backfillHandoffLinksFromWorkHistory,
+  recordForkLinks,
   recordHandoffLinks,
   recordMessageLink,
 } from './view/sessionLinks';
@@ -384,6 +385,7 @@ import { SessionGroupStore } from './view/missionControlGroups';
 import { handoffReferenceDraft, ReferenceStore } from './view/missionControlReferences';
 import { openSessionWithDraft } from './view/missionControlLaunch';
 import {
+  setForkLinkSink,
   setWorkHistoryHandoffSink,
   WORK_HISTORY_OBSERVE_INTERVAL_MS,
   WorkHistoryRecorder,
@@ -2944,6 +2946,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       ...detail,
     });
   });
+  setForkLinkSink((provider, parentThreadId, childThreadId) => {
+    void recordForkLinks(context.globalStorageUri.fsPath, {
+      provider,
+      parent: parentThreadId,
+      child: childThreadId,
+    });
+  });
   const workHistoryTimer = setInterval(() => {
     workHistory.observeSessions(currentWindowSessions());
   }, WORK_HISTORY_OBSERVE_INTERVAL_MS);
@@ -2961,6 +2970,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       dispose: () => {
         clearInterval(workHistoryTimer);
         setWorkHistoryHandoffSink(undefined);
+        setForkLinkSink(undefined);
         workHistory.stop();
       },
     },

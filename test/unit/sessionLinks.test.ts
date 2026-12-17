@@ -12,8 +12,10 @@ import {
   appendSessionLink,
   isValidSessionId,
   readHandoffIn,
+  readRelationLinks,
   readSessionLinks,
   readTailText,
+  recordForkLinks,
   recordHandoffLinks,
   recordMessageLink,
   sessionLinksPath,
@@ -212,6 +214,49 @@ describe('sessionLinks', () => {
       });
     }
     expect(await readSessionLinks(dir, 's-2')).toHaveLength(1);
+  });
+});
+
+describe('readRelationLinks（Issue #2399）', () => {
+  it('作り直した引き継ぎ先と分岐を全部返し、重複と自分自身は1件にまとめる', async () => {
+    await recordHandoffLinks(dir, { provider: 'claude', parent: 'p', child: 'c1', at: 1 });
+    await recordHandoffLinks(dir, { provider: 'claude', parent: 'p', child: 'c2', at: 2 });
+    await recordForkLinks(dir, { provider: 'claude', parent: 'p', child: 'f1', at: 3 });
+    await recordForkLinks(dir, { provider: 'claude', parent: 'p', child: 'f1', at: 4 });
+    await recordForkLinks(dir, { provider: 'claude', parent: 'p', child: 'p', at: 5 });
+    await recordHandoffLinks(dir, { provider: 'claude', parent: 'root', child: 'p', at: 0 });
+    const links = await readRelationLinks(dir, 'p');
+    expect(links.parents).toEqual([{ kind: 'handoff', peer: 'root', provider: 'claude' }]);
+    expect(links.children).toEqual([
+      { kind: 'handoff', peer: 'c1', provider: 'claude' },
+      { kind: 'handoff', peer: 'c2', provider: 'claude' },
+      { kind: 'fork', peer: 'f1', provider: 'claude' },
+    ]);
+    expect(await readRelationLinks(dir, 'f1')).toEqual({
+      parents: [{ kind: 'fork', peer: 'p', provider: 'claude' }],
+      children: [],
+    });
+    // 既存の年表には分岐の記録を混ぜない
+    expect((await readSessionLinks(dir, 'p')).map((r) => r.kind)).toEqual([
+      'handoffOut',
+      'handoffIn',
+    ]);
+  });
+
+  it('壊れた分岐の記録と、相手のidがパスにならない記録は読まない', async () => {
+    const path = sessionLinksPath(dir, 'x');
+    if (path === undefined) throw new Error('パスが無い');
+    await mkdir(join(dir, 'handoff', 'sessions'), { recursive: true });
+    await writeFile(
+      path,
+      [
+        JSON.stringify({ kind: 'forkIn', at: 1, peer: '../evil', provider: 'claude' }),
+        JSON.stringify({ kind: 'forkIn', at: 1, peer: 'ok', provider: 'antigravity' }),
+        JSON.stringify({ kind: 'forkOut', at: 1, provider: 'codex' }),
+        '{',
+      ].join('\n'),
+    );
+    expect(await readRelationLinks(dir, 'x')).toEqual({ parents: [], children: [] });
   });
 });
 

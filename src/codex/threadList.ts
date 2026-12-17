@@ -83,6 +83,7 @@ export function normalizeThread(
   const name = obj['name'];
   const path = str(obj['path']);
   const parentThreadId = str(obj['parentThreadId']);
+  const forkedFromId = str(obj['forkedFromId']);
   const preview = previewRequest(str(obj['preview']));
 
   return {
@@ -94,6 +95,7 @@ export function normalizeThread(
     archived: path !== '' && isUnderDir(path, archivedSessionsDir),
     rolloutPath: path === '' ? undefined : path,
     parentThreadId: parentThreadId === '' ? undefined : parentThreadId,
+    ...(forkedFromId === '' || forkedFromId === id ? {} : { forkedFromId }),
     // 名前を付けたスレッドでも最初の依頼文で探せるように持つ（Issue #2178）
     ...(preview === undefined ? {} : { firstPrompt: preview.slice(0, FIRST_PROMPT_MAX) }),
   };

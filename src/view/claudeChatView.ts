@@ -315,7 +315,7 @@ import {
 } from './handoffTrace';
 import { appendHandoffLog } from './handoffLog';
 import { linkReportSession } from '../htmlReport';
-import { reportWorkHistoryHandoff } from './workHistoryRecorder';
+import { reportForkLink, reportWorkHistoryHandoff } from './workHistoryRecorder';
 import {
   applyHandoffReflexThresholds,
   describeHandoffBoundaryMaterial,
@@ -3562,7 +3562,11 @@ export class ClaudeChatViewManager
       permissionMode: entry.permissionMode,
       ...(cut === undefined ? {} : { cut }),
     });
-    entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
+    entry.session.onForkSettled = (id) => {
+      void this.savePendingFork(id, undefined);
+      // 分岐先の会話ができた時点で、分岐元との関係を残す（Issue #2399）
+      reportForkLink('claude', sourceId, id);
+    };
     entry.session.onForkLaunch = onLaunch;
     entry.session.start({
       cwd: folder,
@@ -4423,7 +4427,10 @@ export class ClaudeChatViewManager
     // 途中の発言からの分岐は、最初の起動と同じ位置で切って起動し直す（Issue #2210）
     const cut = readForkCut(pending.cut);
     const transcript = cutTranscript(await this.readTranscript(pending.sourceId), cut);
-    entry.session.onForkSettled = (id) => void this.savePendingFork(id, undefined);
+    entry.session.onForkSettled = (id) => {
+      void this.savePendingFork(id, undefined);
+      reportForkLink('claude', pending.sourceId, id);
+    };
     entry.session.start({
       cwd: pending.cwd,
       target: forkTarget(pending.sourceId, cut),

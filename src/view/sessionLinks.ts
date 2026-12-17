@@ -54,6 +54,20 @@ export interface MessageLink {
 
 export type SessionLinkRecord = HandoffOutLink | HandoffInLink | MessageLink;
 
+/**
+ * 会話の分岐の記録（Issue #2399）。分岐元に`forkOut{child}`、分岐先に`forkIn{parent}`を書く。
+ * `readSessionLinks`は返さず（既存の年表に混ぜない）、`readRelationLinks`だけが読む。
+ */
+export interface ForkLink {
+  kind: 'forkOut' | 'forkIn';
+  at: number;
+  /** 相手の会話ID。`forkOut`なら分岐先、`forkIn`なら分岐元。 */
+  peer: string;
+  provider: SessionLinkProvider;
+}
+
+type StoredLink = SessionLinkRecord | ForkLink;
+
 /** パスの部品になるので`[A-Za-z0-9-]`だけを許す。 */
 export function isValidSessionId(sessionId: string): boolean {
   return SESSION_ID_PATTERN.test(sessionId);
@@ -110,8 +124,11 @@ function oneLine(text: string, max: number): string {
   return clip(text.replace(/\s+/gu, ' ').trim(), max);
 }
 
-function normalize(record: SessionLinkRecord): SessionLinkRecord {
+function normalize(record: StoredLink): StoredLink {
   switch (record.kind) {
+    case 'forkOut':
+    case 'forkIn':
+      return record;
     case 'handoffOut': {
       const issues = record.issues?.slice(0, ISSUES_MAX).map((u) => clip(u, URL_MAX));
       return {
@@ -134,7 +151,7 @@ function normalize(record: SessionLinkRecord): SessionLinkRecord {
 export async function appendSessionLink(
   baseDir: string,
   sessionId: string,
-  record: SessionLinkRecord,
+  record: StoredLink,
 ): Promise<boolean> {
   const path = sessionLinksPath(baseDir, sessionId);
   if (path === undefined) {
@@ -165,7 +182,7 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function parseLine(line: string): SessionLinkRecord | undefined {
+function parseLine(line: string): StoredLink | undefined {
   let raw: unknown;
   try {
     raw = JSON.parse(line);
@@ -200,6 +217,13 @@ function parseLine(line: string): SessionLinkRecord | undefined {
       snapshot: str(o['snapshot']),
       issues,
     };
+  }
+  if (o['kind'] === 'forkOut' || o['kind'] === 'forkIn') {
+    const peer = str(o['peer']);
+    if (peer === undefined || provider === undefined || !isValidSessionId(peer)) {
+      return undefined;
+    }
+    return { kind: o['kind'], at, peer, provider };
   }
   if (o['kind'] === 'handoffIn') {
     const parent = str(o['parent']);
@@ -238,10 +262,7 @@ function parseLine(line: string): SessionLinkRecord | undefined {
 }
 
 /** 記録を畳まずに全件読む。壊れた行は飛ばす。 */
-async function readRawSessionLinks(
-  baseDir: string,
-  sessionId: string,
-): Promise<SessionLinkRecord[]> {
+async function readRawSessionLinks(baseDir: string, sessionId: string): Promise<StoredLink[]> {
   const path = sessionLinksPath(baseDir, sessionId);
   if (path === undefined) {
     return [];
@@ -252,7 +273,7 @@ async function readRawSessionLinks(
   } catch {
     return [];
   }
-  const parsed: SessionLinkRecord[] = [];
+  const parsed: StoredLink[] = [];
   for (const line of text.split('\n')) {
     if (line.trim() === '') {
       continue;
@@ -274,7 +295,9 @@ export async function readSessionLinks(
   baseDir: string,
   sessionId: string,
 ): Promise<SessionLinkRecord[]> {
-  const parsed = await readRawSessionLinks(baseDir, sessionId);
+  const parsed = (await readRawSessionLinks(baseDir, sessionId)).filter(
+    (r): r is SessionLinkRecord => r.kind !== 'forkOut' && r.kind !== 'forkIn',
+  );
   let lastOut = -1;
   parsed.forEach((r, i) => {
     if (r.kind === 'handoffOut') {
@@ -488,4 +511,63 @@ export async function backfillHandoffLinksFromWorkHistory(
     // 残せなければ次回も全期間を読む（重複は書かないので結果は同じ）
   }
   return written;
+}
+
+/** 分岐の親子を、分岐元の`forkOut`と分岐先の`forkIn`として書く（Issue #2399）。 */
+export async function recordForkLinks(
+  baseDir: string,
+  input: { provider: SessionLinkProvider; parent: string; child: string; at?: number },
+): Promise<void> {
+  if (input.parent === input.child) {
+    return;
+  }
+  const at = input.at ?? Date.now();
+  await appendSessionLink(baseDir, input.parent, {
+    kind: 'forkOut',
+    at,
+    peer: input.child,
+    provider: input.provider,
+  });
+  await appendSessionLink(baseDir, input.child, {
+    kind: 'forkIn',
+    at,
+    peer: input.parent,
+    provider: input.provider,
+  });
+}
+
+/** 1つの会話の親か子（Issue #2399）。`peer`は相手の会話ID、`provider`は記録に書かれたCLI。 */
+export interface RelationLink {
+  kind: 'handoff' | 'fork';
+  peer: string;
+  provider: SessionLinkProvider;
+}
+
+/**
+ * 1つの会話の親と子を、記録どおりに全部返す（Issue #2399）。`readSessionLinks`と違い、
+ * 作り直しで放棄した引き継ぎ先も残す（その会話から作られたことは変わらないため）。重複は1件にする。
+ */
+export async function readRelationLinks(
+  baseDir: string,
+  sessionId: string,
+): Promise<{ parents: RelationLink[]; children: RelationLink[] }> {
+  const parents = new Map<string, RelationLink>();
+  const children = new Map<string, RelationLink>();
+  for (const r of await readRawSessionLinks(baseDir, sessionId)) {
+    let link: RelationLink | undefined;
+    let into = children;
+    if (r.kind === 'handoffOut') {
+      link = { kind: 'handoff', peer: r.child, provider: r.provider };
+    } else if (r.kind === 'handoffIn') {
+      link = { kind: 'handoff', peer: r.parent, provider: r.provider };
+      into = parents;
+    } else if (r.kind === 'forkOut' || r.kind === 'forkIn') {
+      link = { kind: 'fork', peer: r.peer, provider: r.provider };
+      into = r.kind === 'forkIn' ? parents : children;
+    }
+    if (link !== undefined && link.peer !== sessionId) {
+      into.set(`${link.kind}:${link.provider}:${link.peer}`, link);
+    }
+  }
+  return { parents: [...parents.values()], children: [...children.values()] };
 }
