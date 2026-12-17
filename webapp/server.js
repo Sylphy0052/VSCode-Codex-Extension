@@ -11,6 +11,8 @@ import { createNoteDock, defaultNoteDock } from './notedock.js';
 const forge = forgeLinks();
 // 拡張の設定を読めなかったときの窓口。URLとして不正なので、一覧は「接続設定を確認してください」を返す。
 const unreadableNoteDock = createNoteDock({ NOTEDOCK_API_URL: 'unreadable' });
+// 拡張から接続設定（SecretStorageを含む）を受け取るまでの上限
+const NOTEDOCK_SETTINGS_MS = 2000;
 const files = new Map();
 for (const [route, name, type] of [
   ['/', 'index.html', 'text/html'],
@@ -153,10 +155,20 @@ export function makeServer(
    */
   async function noteDock() {
     if (!notedock) return defaultNoteDock;
+    let timer;
+    // 設定の読み出しが詰まっても、会話一覧の取得まで止めない
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('NoteDock settings timeout')),
+        NOTEDOCK_SETTINGS_MS,
+      );
+    });
     try {
-      return createNoteDock(await notedock());
+      return createNoteDock(await Promise.race([notedock(), timeout]));
     } catch {
       return unreadableNoteDock;
+    } finally {
+      clearTimeout(timer);
     }
   }
   const used = new Map();

@@ -58,7 +58,7 @@ describe('WebUIのNoteDockの接続設定を拡張から渡す（Issue #2519）'
   const authorizations: (string | undefined)[] = [];
   let notedockServer: Server;
   let notedockUrl = '';
-  let settings: NoteDockEnv | Error = {};
+  let settings: NoteDockEnv | Error | 'pending' = {};
   const cleanups: (() => void)[] = [];
 
   beforeAll(async () => {
@@ -106,7 +106,11 @@ describe('WebUIのNoteDockの接続設定を拡張から渡す（Issue #2519）'
     const port = await freePort();
     const listener = createListener();
     const notedock = () =>
-      settings instanceof Error ? Promise.reject(settings) : Promise.resolve(settings);
+      settings === 'pending'
+        ? new Promise<never>(() => undefined)
+        : settings instanceof Error
+          ? Promise.reject(settings)
+          : Promise.resolve(settings);
     makeServer({ port, key, storage, notedock }, listener);
     await new Promise<void>((resolve) => listener.listen(port, '127.0.0.1', resolve));
     cleanups.push(() => {
@@ -167,6 +171,15 @@ describe('WebUIのNoteDockの接続設定を拡張から渡す（Issue #2519）'
     expect(await get('/api/notes')).toEqual({ error: '未設定' });
   });
 
+  it('プロジェクトの対応表が不正なら、NoteDockへ接続せずに設定の確認を促す', async () => {
+    const get = await start();
+    for (const projects of ['[7]', '{"A":0}', '{"A":1.5}', '{"A":"7"}']) {
+      settings = { NOTEDOCK_API_URL: notedockUrl, NOTEDOCK_PROJECTS: projects };
+      expect(await get('/api/notes')).toEqual({ error: '接続設定を確認してください' });
+    }
+    expect(authorizations).toEqual([]);
+  });
+
   it('設定を読めなければ、欄は出したまま設定の確認を促し、NoteDockへは接続しない', async () => {
     settings = new Error('secret storage unavailable');
     const get = await start();
@@ -175,6 +188,16 @@ describe('WebUIのNoteDockの接続設定を拡張から渡す（Issue #2519）'
     expect(await get('/api/notes')).toEqual({ error: '接続設定を確認してください' });
     expect(authorizations).toEqual([]);
   });
+
+  it('設定の読み出しが返らなくても、会話一覧は2秒で返す', async () => {
+    settings = 'pending';
+    const get = await start();
+    const started = Date.now();
+    const state = await get('/api/sessions');
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(state.integrations).toMatchObject({ notedock: true });
+    expect(state.projects).toEqual({});
+  }, 8000);
 });
 
 describe('noteDockEnv（拡張の設定とSecretStorage）', () => {
