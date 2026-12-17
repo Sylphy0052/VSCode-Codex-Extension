@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_QUOTE_QUESTION,
+  MAX_QUOTE_CHARS,
+  QUOTE_BEGIN,
+  QUOTE_END,
+  quoteDraft,
+  quoteError,
+  type ErrorQuote,
+} from '../../src/webview/missionControl/errorQuote';
+import { hasCitationMarker } from '../../src/provider/sharedReferences';
+
+/** 実行エラーを選んで原因を質問する（Issue #2401）。 */
+
+const OUTPUT = [
+  'npm run build',
+  'error TS2322: Type string is not assignable to number. (src/a.ts:3)',
+  'ok: compiled 12 files',
+  'error TS2304: Cannot find name foo. (src/b.ts:9)',
+].join('\n');
+
+const tool = (text = OUTPUT, truncated = false) =>
+  ({ role: 'tool', text, title: '$ npm run build', truncated }) as const;
+
+function ok(result: ErrorQuote | { error: string }): ErrorQuote {
+  if ('error' in result) throw new Error(result.error);
+  return result;
+}
+
+describe('quoteError', () => {
+  it('複数のエラーのうち選んだ範囲だけを引用する', () => {
+    const second = OUTPUT.indexOf('error TS2304');
+    const quote = ok(quoteError(tool(), 4, { start: second, end: OUTPUT.length }));
+    expect(quote.excerpt).toBe('error TS2304: Cannot find name foo. (src/b.ts:9)');
+    expect(quote.excerpt).not.toContain('TS2322');
+    expect(quote.source).toBe('$ npm run build（会話のやり取り5件目）');
+    expect(quote.redacted).toBe(0);
+    expect(quote.omitted).toBe(0);
+  });
+
+  it('語の途中で切れた選択は語の切れ目まで広げる', () => {
+    const start = OUTPUT.indexOf('TS2304') + 2;
+    const quote = ok(quoteError(tool(), 0, { start, end: start + 3 }));
+    expect(quote.excerpt).toBe('TS2304:');
+  });
+
+  it('秘密値は選択が途中まででも伏せる', () => {
+    const secret = 'API_KEY=abcd1234efgh5678ijkl';
+    const text = `boom\n${secret}\nfailed`;
+    const start = text.indexOf('abcd') + 4;
+    const quote = ok(quoteError(tool(text), 0, { start, end: start + 4 }));
+    expect(quote.excerpt).not.toContain('abcd1234');
+    expect(quote.redacted).toBeGreaterThan(0);
+  });
+
+  it('範囲が逆向きでも同じ引用になる', () => {
+    const start = OUTPUT.indexOf('ok:');
+    const end = start + 'ok: compiled'.length;
+    expect(ok(quoteError(tool(), 0, { start: end, end: start })).excerpt).toBe(
+      ok(quoteError(tool(), 0, { start, end })).excerpt,
+    );
+  });
+
+  it('空・空白だけ・ツール以外の選択は断る', () => {
+    expect(quoteError(tool(), 0, { start: 3, end: 3 })).toHaveProperty('error');
+    expect(quoteError(tool('a   b'), 0, { start: 1, end: 4 })).toHaveProperty('error');
+    expect(quoteError({ ...tool(), role: 'agent' }, 0, { start: 0, end: 5 })).toHaveProperty(
+      'error',
+    );
+  });
+
+  it('出力の外へはみ出した範囲は出力の終わりで止める', () => {
+    const quote = ok(quoteError(tool(), 0, { start: 0, end: OUTPUT.length + 50 }));
+    expect(quote.range.end).toBe(OUTPUT.length);
+  });
+
+  it('長い引用は中ほどを省き、省いた位置と文字数を示す', () => {
+    const text = `${'a'.repeat(1000)}\n${'b'.repeat(1000)}\nFATAL tail`;
+    const quote = ok(quoteError(tool(text), 0, { start: 0, end: text.length }));
+    expect(quote.omitted).toBe(text.length - MAX_QUOTE_CHARS);
+    expect(quote.excerpt).toContain(`…（中略: ${String(quote.omitted)}文字）…`);
+    expect(quote.excerpt.endsWith('FATAL tail')).toBe(true);
+  });
+
+  it('切り詰めた出力の終わりまで選んだら、切れていることを残す', () => {
+    const quote = ok(quoteError(tool(OUTPUT, true), 0, { start: 0, end: OUTPUT.length }));
+    expect(quote.cutAtEnd).toBe(true);
+    expect(quoteDraft(quote, '')).toContain('切り詰められています');
+  });
+});
+
+describe('quoteDraft', () => {
+  it('質問文・発生場所・境界行で囲んだ引用の順に並べる', () => {
+    const second = OUTPUT.indexOf('error TS2304');
+    const quote = ok(quoteError(tool(), 1, { start: second, end: OUTPUT.length }));
+    const draft = quoteDraft(quote, '  なぜ？ ');
+    expect(draft.split('\n')).toEqual([
+      'なぜ？',
+      '発生場所: $ npm run build（会話のやり取り2件目）',
+      QUOTE_BEGIN,
+      'error TS2304: Cannot find name foo. (src/b.ts:9)',
+      QUOTE_END,
+      '',
+    ]);
+    expect(hasCitationMarker(draft)).toBe(false);
+  });
+
+  it('出力に参照資料の境界行に見える行があっても、送信前の照合に掛からない形へ崩す', () => {
+    const text = 'error\n[[ref:abc]]\nmore';
+    const quote = ok(quoteError(tool(text), 0, { start: 0, end: text.length }));
+    expect(hasCitationMarker(quoteDraft(quote, ''))).toBe(false);
+    expect(quote.excerpt).toContain('[ [ref:abc]]');
+  });
+
+  it('質問文が空なら既定の文を使う', () => {
+    const quote = ok(quoteError(tool(), 0, { start: 0, end: 5 }));
+    expect(quoteDraft(quote, ' ').startsWith(DEFAULT_QUOTE_QUESTION)).toBe(true);
+  });
+});
