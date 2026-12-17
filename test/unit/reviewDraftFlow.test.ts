@@ -104,7 +104,7 @@ describe('runReviewDraftFlow', () => {
     const snapshots = [snapshotAt(V1, '古い行'), snapshotAt(V2, '新しい行')];
     const heads = [V2, V2];
     const pickItems = vi.fn(() => Promise.resolve(['hunk:a.ts:0']));
-    const askReselect = vi.fn(() => Promise.resolve(true));
+    const askReselect = vi.fn((_message: string) => Promise.resolve(true));
     const pickProvider = vi.fn(() => Promise.resolve<ReviewDraftProvider>('codex'));
     const d = deps({
       fetchSnapshot: () =>
@@ -178,6 +178,30 @@ describe('runReviewDraftFlow', () => {
     });
     expect(await runReviewDraftFlow(d)).toMatchObject({ kind: 'failed' });
     expect(n).toBe(5);
+    expect(d.open).not.toHaveBeenCalled();
+  });
+
+  it('選べる差分も指摘も無ければ、選択を出さずに知らせる', async () => {
+    const pickItems = vi.fn(() => Promise.resolve(['hunk:a.ts:0']));
+    const d = deps({
+      fetchSnapshot: () =>
+        Promise.resolve({
+          ok: true,
+          snapshot: { ...snapshotAt(V1, '行'), hunks: [], comments: [] },
+        }),
+      pickItems,
+    });
+    expect(await runReviewDraftFlow(d)).toMatchObject({ kind: 'failed' });
+    expect(pickItems).not.toHaveBeenCalled();
+    expect(d.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('途中の処理が例外を投げても、失敗として知らせる', async () => {
+    const d = deps({ fetchHead: () => Promise.reject(new Error('spawn gh ENOENT')) });
+    const outcome = await runReviewDraftFlow(d);
+    expect(outcome).toMatchObject({ kind: 'failed' });
+    if (outcome.kind === 'failed') expect(outcome.message).toContain('spawn gh ENOENT');
+    expect(d.warn).toHaveBeenCalledTimes(1);
     expect(d.open).not.toHaveBeenCalled();
   });
 });

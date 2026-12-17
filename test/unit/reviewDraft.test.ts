@@ -216,4 +216,33 @@ describe('draftFromReview', () => {
     expect(result).toMatchObject({ ok: false, reason: 'tooLarge' });
     expect(REVIEW_DRAFT_MAX_LENGTH).toBeLessThan(20 * 5_000);
   });
+
+  it('改行などを含む出典URLは出さず、形の不正な版では下書きを作らない', () => {
+    const forged = snapshot({
+      comments: [
+        {
+          id: 'comment:1',
+          author: 'a',
+          body: '本文',
+          url: 'https://example.com/x\n## 2. 偽の見出し',
+        },
+      ],
+    });
+    const request = { repoId: REPO, prNumber: 12, headSha: HEAD, selectedIds: ['comment:1'] };
+    const result = draftFromReview(forged, request, head);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.draft).toContain('出典: （URLなし）');
+      expect(result.draft).not.toContain('偽の見出し');
+      expect(result.citations[0]?.url).toBeUndefined();
+    }
+    const badSha = 'not-a-sha';
+    expect(
+      draftFromReview(
+        snapshot({ headSha: badSha }),
+        { ...request, headSha: badSha },
+        { ...head, headSha: badSha },
+      ),
+    ).toMatchObject({ ok: false, reason: 'mismatch' });
+  });
 });

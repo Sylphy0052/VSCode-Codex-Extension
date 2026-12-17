@@ -12,6 +12,7 @@ import {
   type ReviewPickItem,
 } from './reviewDraft';
 import type { ReviewHeadResult, ReviewSnapshotResult } from './reviewDraftFetch';
+import { sanitizeForLog } from '../orchestrator/sanitize';
 
 export type ReviewDraftProvider = 'codex' | 'claude' | 'antigravity';
 
@@ -50,7 +51,7 @@ export type ReviewDraftFlowOutcome =
   | { kind: 'failed'; message: string };
 
 /** 選び直しの上限。PRが更新され続けるときに案内を繰り返さないため。 */
-const MAX_ROUNDS = 5;
+const MAX_RESELECT_ROUNDS = 5;
 
 function buildConfirmation(
   provider: ReviewDraftProvider,
@@ -69,8 +70,19 @@ function buildConfirmation(
 export async function runReviewDraftFlow(
   deps: ReviewDraftFlowDeps,
 ): Promise<ReviewDraftFlowOutcome> {
+  try {
+    return await runReviewDraftRounds(deps);
+  } catch (error) {
+    // 取得・画面・会話を開く処理の例外は、黙って捨てず利用者へ知らせる
+    const message = `PRの差分と指摘を下書きにできませんでした（${sanitizeForLog(error instanceof Error ? error.message : String(error))}）`;
+    deps.warn(message);
+    return { kind: 'failed', message };
+  }
+}
+
+async function runReviewDraftRounds(deps: ReviewDraftFlowDeps): Promise<ReviewDraftFlowOutcome> {
   let provider: ReviewDraftProvider | undefined;
-  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+  for (let round = 0; round < MAX_RESELECT_ROUNDS; round += 1) {
     const fetched = await deps.fetchSnapshot();
     if (!fetched.ok) {
       deps.warn(fetched.message);

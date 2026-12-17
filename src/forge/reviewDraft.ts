@@ -85,10 +85,17 @@ export interface ReviewPickItem {
 
 /** 1つの差分の塊・指摘の本文の上限（コードポイント）。 */
 const ITEM_MAX_LENGTH = 8_000;
-/** 下書き全体の上限（文字）。入力欄へ入れるには長すぎる量を止める。 */
+/** 下書き全体の上限（UTF-16の文字数）。入力欄へ入れるには長すぎる量を止める。 */
 export const REVIEW_DRAFT_MAX_LENGTH = 60_000;
+/** 1行に畳む値（パス・作者・見出し）の上限（コードポイント）。 */
 const INLINE_MAX_LENGTH = 200;
-const SHA_PATTERN = /^[0-9a-f]{7,64}$/iu;
+/** コミットの版として受け付ける形。取得側（reviewDraftFetch.ts）と同じものを使う。 */
+export const REVIEW_SHA_PATTERN = /^[0-9a-f]{7,64}$/iu;
+
+/** 出典のURLとして下書きへ出してよい形（https、空白・制御文字なし）か。 */
+function safeCitationUrl(url: string | undefined): string | undefined {
+  return url !== undefined && /^https:\/\/[^\s\p{Cc}]+$/u.test(url) ? url : undefined;
+}
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
 
@@ -183,7 +190,7 @@ export function blobLineUrl(
   start: number,
   end: number,
 ): string | undefined {
-  if (!repoId.startsWith('https://') || !SHA_PATTERN.test(headSha)) return undefined;
+  if (!repoId.startsWith('https://') || !REVIEW_SHA_PATTERN.test(headSha)) return undefined;
   const base = repoId.replace(/\/+$/u, '');
   const range =
     host === 'github'
@@ -262,6 +269,13 @@ export function draftFromReview(
       message: `PR #${String(snapshot.prNumber)}が選んだ後に更新されました。以前の行は送らないので、差分を選び直してください。`,
     };
   }
+  if (!REVIEW_SHA_PATTERN.test(snapshot.headSha)) {
+    return {
+      ok: false,
+      reason: 'mismatch',
+      message: 'PRの版を読めませんでした。PRを開き直して選び直してください。',
+    };
+  }
   const selected = new Set(request.selectedIds);
   if (selected.size === 0) {
     return { ok: false, reason: 'empty', message: '差分か指摘を1件以上選んでください。' };
@@ -281,11 +295,12 @@ export function draftFromReview(
   const sections: string[] = [];
   for (const comment of comments) {
     const label = `指摘 ${commentLabel(comment)}`;
-    citations.push({ id: comment.id, kind: 'comment', label, url: comment.url });
+    const url = safeCitationUrl(comment.url);
+    citations.push({ id: comment.id, kind: 'comment', label, url });
     sections.push(
       [
         `## ${String(citations.length)}. ${label}`,
-        `出典: ${comment.url ?? '（URLなし）'}`,
+        `出典: ${url ?? '（URLなし）'}`,
         formatUntrusted(comment.body, {
           id: `review${String(citations.length)}`,
           field: 'comment',
