@@ -1904,7 +1904,7 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
     expect(again.items[0]?.parentToolUseId).toBe('agent1');
   });
 
-  it('ターン終了時に結果の無いAgentは interrupted にし、子の中の操作は残す', () => {
+  it('ターン終了時に結果の無い親のAgentは interrupted にし、子の中のAgentは残す', () => {
     const state = apply([
       {
         type: 'assistant',
@@ -1925,12 +1925,26 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
         parent_tool_use_id: 'agent1',
         message: {
           id: 'm_c',
-          content: [{ type: 'tool_use', id: 'c1', name: 'Read', input: { file_path: '/x' } }],
+          content: [
+            { type: 'tool_use', id: 'c1', name: 'Read', input: { file_path: '/x' } },
+            {
+              type: 'tool_use',
+              id: 'nested',
+              name: 'Agent',
+              input: { description: 'inner', prompt: 'y' },
+            },
+            { type: 'tool_use', id: 'cmd', name: 'Bash', input: { command: 'ls' } },
+          ],
         },
       },
       { type: 'result', subtype: 'error_during_execution', is_error: true },
     ]);
-    expect(state.items.find((i) => i.id === 'agent1')?.status).toBe('interrupted');
-    expect(state.items.find((i) => i.id === 'c1')?.status).toBe('running');
+    const statusOf = (id: string) => state.items.find((i) => i.id === id)?.status;
+    expect(statusOf('agent1')).toBe('interrupted');
+    expect(statusOf('c1')).toBe('running');
+    // バックグラウンドの子は親のターン後も動くので、子の中のAgentは止まったと見せない
+    expect(statusOf('nested')).toBe('running');
+    // 子の中のコマンドは従来どおり閉じる（issue #1385）
+    expect(statusOf('cmd')).toBe('interrupted');
   });
 });
