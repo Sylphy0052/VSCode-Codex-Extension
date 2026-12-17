@@ -48,6 +48,7 @@ import {
   HistoryDialog,
   LaunchSettingsFields,
   PresetPreview,
+  winnerLabel,
   LifecycleButtons,
   MarkBar,
   normalizeLaunchSettings,
@@ -2468,6 +2469,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         <LaunchDialog
           bridge={bridge}
           sessions={snapshot.sessions}
+          launchConfigKey={snapshot.launchConfigKey}
           todo={launchTodo}
           onClose={() => {
             setLaunchOpen(false);
@@ -3287,6 +3289,8 @@ const LAUNCH_SOURCE_LABELS: Record<McLaunchRepo['source'], string> = {
 function LaunchDialog(props: {
   bridge: Bridge;
   sessions: readonly McSession[];
+  /** 起動値に効く設定の照合用の文字列（Issue #2405）。変わったら起動値の確認をやり直す。 */
+  launchConfigKey?: string | undefined;
   /**
    * Todoから開いたとき（Issue #2180）。repo・CLIを初期値にし、作業名とskill名を最初の指示で
    * なく「入力欄へ入れる文」にする（開いた会話で人が確かめて送る）。
@@ -3352,7 +3356,8 @@ function LaunchDialog(props: {
       settings.preset && chosen
         ? { ...settings, provider, cwd: chosen.path, worktree, prompt: '' }
         : undefined,
-    [settings, provider, chosen, worktree, previewAttempt],
+    // 設定を外す・変えると照合キーが変わり、同じ確認をもう一度走らせる（Issue #2405）
+    [settings, provider, chosen, worktree, previewAttempt, props.launchConfigKey],
   );
   const [answer, setAnswer] = useState<{ request: McLaunchRequest; result: ReplyResult }>();
   useEffect(() => {
@@ -3367,6 +3372,31 @@ function LaunchDialog(props: {
   }, [bridge, previewRequest]);
   const response = answer && answer.request === previewRequest ? answer.result : undefined;
   const preview = response?.ok ? response.preview : undefined;
+  // 前回の確認から採用元だけが変わった行（Issue #2405）。確認中はPresetPreviewが外れるので
+  // ここで持つ。CLI・プリセット・起動先が違う確認どうしは比べない
+  const lastWinners = useRef<
+    { scope: string; winners: Map<string, string | undefined> } | undefined
+  >(undefined);
+  const [movedSources, setMovedSources] = useState<{
+    scope: string;
+    moved: Map<string, string | undefined>;
+  }>();
+  const previewScope = `${provider}\n${settings.preset ?? ''}\n${chosen?.path ?? ''}`;
+  useEffect(() => {
+    if (!preview) return;
+    const winners = new Map(preview.rows.map((row) => [row.key, winnerLabel(row)]));
+    const last = lastWinners.current;
+    const moved = new Map<string, string | undefined>();
+    if (last !== undefined && last.scope === previewScope) {
+      for (const [key, winner] of winners) {
+        if (last.winners.has(key) && last.winners.get(key) !== winner) {
+          moved.set(key, last.winners.get(key));
+        }
+      }
+    }
+    lastWinners.current = { scope: previewScope, winners };
+    setMovedSources({ scope: previewScope, moved });
+  }, [preview?.revision]);
   const blocked = busy || !chosen || (!!settings.preset && !preview);
 
   // repoを選んだら、そのrepoで前回選んだ値を既定にする
@@ -3530,7 +3560,21 @@ function LaunchDialog(props: {
         />
         {previewRequest &&
           (preview ? (
-            <PresetPreview preview={preview} />
+            <PresetPreview
+              preview={preview}
+              // 条件を変えた直後は前の条件で比べた結果を出さない
+              moved={movedSources?.scope === previewScope ? movedSources.moved : undefined}
+              onOpenSource={
+                // ブラウザー版は拡張ホストのエディタを開けない（webPolicyでもdeny）
+                bridge.browser === true
+                  ? undefined
+                  : (key, origin) => {
+                      void bridge.openSettingSource(provider, key, origin).then((result) => {
+                        if (!result.ok) setError(result.error ?? '採用元を開けませんでした');
+                      });
+                    }
+              }
+            />
           ) : (
             <div role="status">
               {response?.error ?? '起動値を確認中…'}

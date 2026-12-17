@@ -391,7 +391,11 @@ import {
   WORK_HISTORY_OBSERVE_INTERVAL_MS,
   WorkHistoryRecorder,
 } from './view/workHistoryRecorder';
-import { createMcSettingsPort } from './view/missionControlSettings';
+import {
+  createMcSettingsPort,
+  readLaunchSettingLayers,
+  watchLaunchSettingFiles,
+} from './view/missionControlSettings';
 import { createMcConfigSyncPort } from './view/missionControlConfigSync';
 import { buildSyncPaths } from './configSync/reader';
 import { buildWorkflowMenuEntries } from './view/workflowMenu';
@@ -3016,6 +3020,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       ? claudeChat.openNew(cwd, config)
       : claudeChat.openNewWithPrompt(cwd, prompt, config, launchSettings?.confirmSend);
   };
+  // 起動値に効くCLIの設定ファイル（採用元を開く・確認のやり直し。Issue #2405）
+  const launchSettingFiles = (): { claude: string; codex: string } => ({
+    claude: `${claudeDirs.home}/settings.json`,
+    codex: paths.configToml,
+  });
   const launchCatalog = async (): Promise<LaunchCatalog> => {
     const [toml, json] = await Promise.all([
       nodeFileSystem.readTextFile(paths.configToml),
@@ -3036,6 +3045,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       codexDefaults: extractDefaults(toml ?? ''),
       claudeDefaults: extractClaudeDefaults(json ?? ''),
       baseline: readSafetyBaseline(),
+      settingLayers: readLaunchSettingLayers(),
       current: {
         codex: {
           model: codexConfig.model,
@@ -3148,6 +3158,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           ]);
         },
         catalog: launchCatalog,
+        settingFiles: launchSettingFiles,
         log,
       }),
       hostPort,
@@ -3325,7 +3336,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         },
       },
       () => missionControlRunsHolder.current,
-      createMcSettingsPort(context.globalState),
+      createMcSettingsPort(context.globalState, () => Object.values(launchSettingFiles())),
       // 利用枠の推移（Issue #2176）。作業履歴（Issue #2175）から読む
       () => loadUsageHistory(context.globalStorageUri.fsPath, Date.now()),
       // 3つのCLIの間の設定の同期（Issue #2414）
@@ -3408,6 +3419,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   context.subscriptions.push(
     claudeChat.registerConversations(missionControl.conversations, windowId),
   );
+  // CLIの設定ファイルが変わったら起動値の確認をやり直させる（Issue #2405）
+  context.subscriptions.push(
+    watchLaunchSettingFiles(Object.values(launchSettingFiles()), () => refreshMissionControls()),
+  );
   // 利用枠と、MCから変えられる設定（Issue #2162）が変わったら画面へ反映する。設定はMCの外
   // （設定エディタ・別ウィンドウ）で変わることもある
   context.subscriptions.push(
@@ -3415,7 +3430,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (
         event.affectsConfiguration('agent.missionControl') ||
-        event.affectsConfiguration('agent.notifications')
+        event.affectsConfiguration('agent.notifications') ||
+        // 起動値の採用経路（Issue #2405）。外した設定の次の層で確認をやり直す
+        event.affectsConfiguration('codex') ||
+        event.affectsConfiguration('claude') ||
+        event.affectsConfiguration('agent.sessionPresets')
       ) {
         refreshMissionControls();
       }

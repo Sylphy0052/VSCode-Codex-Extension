@@ -29,8 +29,11 @@ import type {
   McLaunchChoices,
   McLaunchSettings,
   McPresetPreview,
+  McPresetRow,
   McLifecycleOp,
   McProvider,
+  McSettingOrigin,
+  McSettingSource,
 } from './protocol';
 
 const PROVIDER_LABELS: Record<McProvider, string> = { codex: 'Codex', claude: 'Claude' };
@@ -770,24 +773,100 @@ export function HistoryDialog(props: {
   );
 }
 
-export function PresetPreview({ preview }: { preview: McPresetPreview }): JSX.Element {
+const SOURCE_STATE_LABEL: Record<McSettingSource['state'], string> = {
+  winner: '採用',
+  ignored: '無視',
+  shadowed: '下位',
+  unset: '未設定',
+};
+
+/**
+ * 1行分の採用経路（Issue #2405）。優先順位の高い順に、値のある層と採用された層を並べる。
+ * 値は拡張ホストでマスク済み。外部由来の文を含むので文字列として描くだけにする。
+ */
+function SettingSources(props: {
+  row: McPresetRow;
+  onOpen?: ((key: McPresetRow['key'], origin: McSettingOrigin) => void) | undefined;
+}): JSX.Element | null {
+  const sources = props.row.sources;
+  if (sources === undefined || sources.length === 0) return null;
+  const shown = sources.filter((source) => source.state !== 'unset');
+  const unset = sources.length - shown.length;
+  return (
+    <details>
+      <summary>採用経路</summary>
+      <ol aria-label={`${props.row.key}の採用経路（優先順位の高い順）`}>
+        {shown.map((source) => (
+          <li key={source.origin}>
+            {source.state === 'winner' ? <strong>{source.label}</strong> : source.label}：
+            {source.value || (source.origin === 'cliDefault' ? '未確認' : '値なし')}（
+            {SOURCE_STATE_LABEL[source.state]}
+            {source.note ? `、${source.note}` : ''}）
+            {source.openable && props.onOpen && (
+              <button
+                type="button"
+                class="btn"
+                onClick={() => props.onOpen?.(props.row.key, source.origin)}
+              >
+                開く
+              </button>
+            )}
+          </li>
+        ))}
+      </ol>
+      {unset > 0 && <div class="row-sub">未設定の層: {unset}件</div>}
+    </details>
+  );
+}
+
+/** 採用された層の表示名。どの層も採用されていなければ`undefined`。 */
+export function winnerLabel(row: McPresetRow): string | undefined {
+  return row.sources?.find((source) => source.state === 'winner')?.label;
+}
+
+/**
+ * 起動値の確認（F076）と採用経路（Issue #2405）。`moved`は前回の確認から採用元だけが変わった
+ * 行（キー → 前の採用元）。確認中は画面ごと外れるので、前回の値は呼び出し側が持つ。
+ */
+export function PresetPreview({
+  preview,
+  moved,
+  onOpenSource,
+}: {
+  preview: McPresetPreview;
+  moved?: ReadonlyMap<string, string | undefined> | undefined;
+  onOpenSource?: ((key: McPresetRow['key'], origin: McSettingOrigin) => void) | undefined;
+}): JSX.Element {
   const changed = preview.rows.filter((row) => row.reason);
   const unchanged = preview.rows.filter((row) => !row.reason);
+  const origin = (row: McPresetRow): JSX.Element | null => {
+    const winner = winnerLabel(row);
+    return (
+      <>
+        {winner !== undefined && <span> 採用元: {winner}</span>}
+        {moved?.has(row.key) && (
+          <span role="status">（採用元が変わりました。前: {moved.get(row.key) ?? 'なし'}）</span>
+        )}
+      </>
+    );
+  };
   return (
     <section aria-label="起動値の確認" aria-live="polite" style={{ overflowWrap: 'anywhere' }}>
       <strong>起動値の確認</strong>
       {changed.map((row) => (
         <div key={row.key}>
           {row.key}：{row.requested || '未指定'} → {row.effective || 'CLIの設定'}（{row.reason}、
-          {row.source}）
+          {row.source}）{origin(row)}
+          <SettingSources row={row} onOpen={onOpenSource} />
         </div>
       ))}
       {unchanged.length > 0 && (
-        <details key={preview.revision}>
+        <details key={preview.revision} open={(moved?.size ?? 0) > 0 || undefined}>
           <summary>変更なし（{unchanged.length}件）</summary>
           {unchanged.map((row) => (
             <div key={row.key}>
-              {row.key}：{row.effective || '指定なし'}（{row.source}）
+              {row.key}：{row.effective || '指定なし'}（{row.source}）{origin(row)}
+              <SettingSources row={row} onOpen={onOpenSource} />
             </div>
           ))}
         </details>
