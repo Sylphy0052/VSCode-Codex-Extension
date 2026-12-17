@@ -1,0 +1,96 @@
+import { describe, expect, it, vi } from 'vitest';
+import { collectLineage } from '../../src/view/conversationLineage';
+import type { RelationLink } from '../../src/view/sessionLinks';
+import type { McHistoryItem } from '../../src/webview/missionControl/protocol';
+
+type Links = { parents: RelationLink[]; children: RelationLink[] };
+
+function relations(table: Record<string, Partial<Links>>) {
+  return vi.fn(async (id: string): Promise<Links> => ({
+    parents: table[id]?.parents ?? [],
+    children: table[id]?.children ?? [],
+  }));
+}
+
+const h = (peer: string, provider: 'claude' | 'codex' = 'claude'): RelationLink => ({
+  kind: 'handoff',
+  peer,
+  provider,
+});
+
+function item(provider: McHistoryItem['provider'], threadId: string, forkedFrom?: string) {
+  return {
+    provider,
+    threadId,
+    title: 'same',
+    repoKey: 'r',
+    repoLabel: 'r',
+    cwdFull: '/r',
+    updatedAt: 0,
+    archived: false,
+    ...(forkedFrom === undefined ? {} : { forkedFrom }),
+  } satisfies McHistoryItem;
+}
+
+describe('collectLineage（Issue #2399）', () => {
+  it('親・子の両方向へたどり、循環する記録でも関係を一度ずつ返す', async () => {
+    const rel = relations({
+      b: { parents: [h('a')], children: [h('c')] },
+      a: { children: [h('b')], parents: [h('c')] },
+      c: { parents: [h('b')], children: [h('a')] },
+    });
+    const result = await collectLineage('claude:b', { relations: rel, items: [] });
+    expect(result?.truncated).toBe(false);
+    expect(result?.edges).toEqual(
+      expect.arrayContaining([
+        { parent: 'claude:a', child: 'claude:b', kind: 'handoff' },
+        { parent: 'claude:b', child: 'claude:c', kind: 'handoff' },
+        { parent: 'claude:c', child: 'claude:a', kind: 'handoff' },
+      ]),
+    );
+    expect(result?.edges).toHaveLength(3);
+    // 訪問済みの会話は読み直さない
+    expect(rel).toHaveBeenCalledTimes(3);
+  });
+
+  it('記録のproviderが違う関係と、別CLIの同じIDの分岐元は結ばない', async () => {
+    const rel = relations({
+      x: { parents: [h('p', 'codex')], children: [h('q', 'claude')] },
+    });
+    const items = [item('codex', 'x', 'p'), item('claude', 'p'), item('codex', 'p')];
+    const result = await collectLineage('claude:x', { relations: rel, items });
+    expect(result?.edges).toEqual([{ parent: 'claude:x', child: 'claude:q', kind: 'handoff' }]);
+    const codex = await collectLineage('codex:x', { relations: relations({}), items });
+    expect(codex?.edges).toEqual([{ parent: 'codex:p', child: 'codex:x', kind: 'fork' }]);
+  });
+
+  it('Codexの分岐元から子もたどる', async () => {
+    const items = [item('codex', 'c1', 'root'), item('codex', 'c2', 'root'), item('codex', 'root')];
+    const result = await collectLineage('codex:root', { relations: relations({}), items });
+    expect(result?.edges).toEqual([
+      { parent: 'codex:root', child: 'codex:c1', kind: 'fork' },
+      { parent: 'codex:root', child: 'codex:c2', kind: 'fork' },
+    ]);
+  });
+
+  it('上限で打ち切ったことを返す', async () => {
+    const rel = relations({ r: { children: [h('a'), h('b'), h('c')] } });
+    const result = await collectLineage('claude:r', { relations: rel, items: [] }, 2);
+    expect(result?.truncated).toBe(true);
+    expect(rel).toHaveBeenCalledTimes(2);
+  });
+
+  it('参照の形でなければ断り、Antigravityはつながり記録を読まない', async () => {
+    const rel = relations({});
+    expect(await collectLineage('nope', { relations: rel, items: [] })).toBeUndefined();
+    expect(await collectLineage('claude:../x', { relations: rel, items: [] })).toEqual({
+      edges: [],
+      truncated: false,
+    });
+    expect(await collectLineage('antigravity:s1', { relations: rel, items: [] })).toEqual({
+      edges: [],
+      truncated: false,
+    });
+    expect(rel).not.toHaveBeenCalled();
+  });
+});

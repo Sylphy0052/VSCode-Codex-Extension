@@ -234,6 +234,72 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     view.dispose();
   });
 
+  it('historyLineage: 直前の履歴の一覧とつながり記録から系列を返し、どのCLIにも送らない（Issue #2399）', async () => {
+    const control = vi.fn();
+    const lifecycle = vi.fn(async () => ({ cancelled: true }) as const);
+    const relations = vi.fn(async (id: string) =>
+      id === 'a'
+        ? {
+            parents: [],
+            children: [{ kind: 'handoff' as const, peer: 'b', provider: 'claude' as const }],
+          }
+        : { parents: [], children: [] },
+    );
+    const row = (provider: 'claude' | 'codex', threadId: string, forkedFrom?: string) => ({
+      provider,
+      threadId,
+      title: 't',
+      repoKey: 'r',
+      repoLabel: 'r',
+      cwdFull: '/r',
+      updatedAt: 0,
+      archived: false,
+      ...(forkedFrom === undefined ? {} : { forkedFrom }),
+    });
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      control,
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      {
+        lifecycle,
+        history: async () => [row('claude', 'a'), row('codex', 'f', 'g'), row('codex', 'g')],
+        historyOpen: async () => undefined,
+        relations,
+      },
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const reply = (seq: number) =>
+      panel.webview.sent.find(
+        (m) => (m as { type: string }).type === 'reply' && (m as { seq: number }).seq === seq,
+      ) as Record<string, unknown> | undefined;
+    panel.webview.simulateMessage({ type: 'history', seq: 1 });
+    await vi.waitFor(() => expect(reply(1)).toMatchObject({ ok: true }));
+    panel.webview.simulateMessage({ type: 'historyLineage', seq: 2, ref: 'claude:a' });
+    panel.webview.simulateMessage({ type: 'historyLineage', seq: 3, ref: 'codex:f' });
+    panel.webview.simulateMessage({ type: 'historyLineage', seq: 4, ref: 42 });
+    await vi.waitFor(() => expect(reply(4)).toBeDefined());
+    await vi.waitFor(() => expect(reply(3)).toBeDefined());
+    expect(reply(2)).toMatchObject({
+      ok: true,
+      lineage: {
+        edges: [{ parent: 'claude:a', child: 'claude:b', kind: 'handoff' }],
+        truncated: false,
+      },
+    });
+    expect(reply(3)).toMatchObject({
+      ok: true,
+      lineage: { edges: [{ parent: 'codex:g', child: 'codex:f', kind: 'fork' }] },
+    });
+    expect(reply(4)).toMatchObject({ ok: false });
+    expect(control).not.toHaveBeenCalled();
+    expect(lifecycle).not.toHaveBeenCalled();
+    view.dispose();
+  });
+
   it('copyRef: 確かめた宛先からセッションidを組み立ててコピーし、形の合わない宛先は断る（Issue #2138）', async () => {
     const { panel } = open(() => snapshot(0));
     env.clipboard.written.length = 0;

@@ -52,6 +52,7 @@ import type {
   McTodoInput,
   McPromptTemplate,
   McPromptTemplateInput,
+  McLineageEdge,
   McSessionGroup,
   McSessionGroupInput,
   McReferenceInput,
@@ -136,6 +137,7 @@ export interface ReplyResult {
   groups?: McSessionGroup[] | undefined;
   savedGroup?: McSessionGroup | undefined;
   groupConflict?: McSessionGroup | null | undefined;
+  lineage?: { edges: McLineageEdge[]; truncated: boolean } | undefined;
   /** 参照資料の応答（Issue #2416）。 */
   references?: McSharedReference[] | undefined;
   referenceConflict?: McSharedReference | null | undefined;
@@ -221,6 +223,8 @@ export interface Bridge {
   groups(): Promise<ReplyResult>;
   groupSave(group: McSessionGroupInput): Promise<ReplyResult>;
   groupDelete(group: Pick<McSessionGroup, 'id' | 'revision'>): Promise<ReplyResult>;
+  /** 会話の系列の関係（Issue #2399）。`ref`は`<provider>:<会話ID>`。 */
+  historyLineage(ref: string): Promise<ReplyResult>;
   /**
    * 参照資料（Issue #2416）。`usableBy`を渡すと、その会話で今使える資料だけを返す。
    * 無ければ管理の一覧（すべて）。
@@ -510,6 +514,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           groups: message.groups,
           savedGroup: message.savedGroup,
           groupConflict: message.groupConflict,
+          lineage: message.lineage,
           references: message.references,
           referenceConflict: message.referenceConflict,
           citation: message.citation,
@@ -632,6 +637,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     groups: () => call({ type: 'groups' }),
     groupSave: (group) => call({ type: 'groupSave', group }),
     groupDelete: ({ id, revision }) => call({ type: 'groupDelete', id, revision }),
+    historyLineage: (ref) => call({ type: 'historyLineage', ref }),
     references: (usableBy) =>
       call({ type: 'references', usableBy: usableBy && targetOnly(usableBy) }),
     referenceSave: (reference) => call({ type: 'referenceSave', reference }),

@@ -262,6 +262,8 @@ describe('buildAllPeriodHistory', () => {
           {
             id: 'forked',
             provider: 'codex',
+            threadName: undefined,
+            cwd: undefined,
             updatedAt: new Date(5).toISOString(),
             archived: false,
             forkedFromId: 'src',

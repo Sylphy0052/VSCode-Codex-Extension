@@ -880,6 +880,16 @@ export interface McHistoryItem {
 }
 
 /**
+ * 会話の系列の関係（Issue #2399）。`parent`・`child`は`<provider>:<会話ID>`。`handoff`は引き継ぎ、
+ * `fork`は分岐。記録に残った関係だけで、推定したものは含まない。
+ */
+export interface McLineageEdge {
+  parent: string;
+  child: string;
+  kind: 'handoff' | 'fork';
+}
+
+/**
  * 履歴の本文検索の一致（Issue #2397）。`opening`は一致した行の`McOpening.generation`。抜粋は
  * 外部由来のテキストを1行に均したもの。
  */
@@ -1308,6 +1318,8 @@ export type McHostMessage =
       savedGroup?: McSessionGroup | undefined;
       /** `groupSave`・`groupDelete`で版が合わなかったとき: 保存されている方（消えていれば`null`）。 */
       groupConflict?: McSessionGroup | null | undefined;
+      /** `historyLineage`の応答: 関係と、上限で打ち切ったか（Issue #2399）。 */
+      lineage?: { edges: McLineageEdge[]; truncated: boolean } | undefined;
       /** 参照資料の応答（Issue #2416）: 管理の一覧、または指定した会話で使える資料。 */
       references?: McSharedReference[] | undefined;
       /** `referenceSave`などで版が合わなかったとき: 保存されている方（消えていれば`null`）。 */
@@ -1513,6 +1525,8 @@ export type McWebviewMessage =
   | { type: 'groups'; seq: number }
   | { type: 'groupSave'; seq: number; group: McSessionGroupInput }
   | { type: 'groupDelete'; seq: number; id: string; revision: number }
+  /** 会話の系列の関係を取る（Issue #2399）。`ref`は`<provider>:<会話ID>`。 */
+  | { type: 'historyLineage'; seq: number; ref: string }
   | { type: 'handoffLedger'; seq: number; query: McHandoffQuery }
   | { type: 'handoffOpen'; seq: number; name: string }
   /** 作業単位の集計（Issue #2177）。`days`は直近何日分か（0なら保持期間の全部）。 */

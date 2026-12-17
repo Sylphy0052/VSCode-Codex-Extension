@@ -369,6 +369,7 @@ import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
 import {
   backfillHandoffLinksFromWorkHistory,
+  readRelationLinks,
   recordForkLinks,
   recordHandoffLinks,
   recordMessageLink,
@@ -3257,6 +3258,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         todos: new TodoStore(context.globalState),
         templates: new TemplateStore(context.globalState),
         groups: new SessionGroupStore(context.globalState),
+        relations: (sessionId) => readRelationLinks(context.globalStorageUri.fsPath, sessionId),
         references: new ReferenceStore(context.globalState),
         handoffReference: async (name) => {
           // 台帳に載っているファイルだけを読む（webviewの名前でパスを組ませない。Issue #2416）
