@@ -1319,7 +1319,7 @@ export type McHostMessage =
       /** `groupSave`・`groupDelete`で版が合わなかったとき: 保存されている方（消えていれば`null`）。 */
       groupConflict?: McSessionGroup | null | undefined;
       /** `historyLineage`の応答: 関係と、上限で打ち切ったか（Issue #2399）。 */
-      lineage?: { edges: McLineageEdge[]; truncated: boolean } | undefined;
+      lineage?: { edges: McLineageEdge[]; truncated: boolean; partial?: boolean } | undefined;
       /** 参照資料の応答（Issue #2416）: 管理の一覧、または指定した会話で使える資料。 */
       references?: McSharedReference[] | undefined;
       /** `referenceSave`などで版が合わなかったとき: 保存されている方（消えていれば`null`）。 */

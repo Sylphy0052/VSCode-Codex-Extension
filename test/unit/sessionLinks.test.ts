@@ -227,7 +227,7 @@ describe('readRelationLinks（Issue #2399）', () => {
     ).toBe(true);
     await recordForkLinks(dir, { provider: 'claude', parent: 'p', child: 'f1', at: 4 });
     expect(await recordForkLinks(dir, { provider: 'claude', parent: 'p', child: 'p', at: 5 })).toBe(
-      false,
+      true,
     );
     await recordHandoffLinks(dir, { provider: 'claude', parent: 'root', child: 'p', at: 0 });
     const links = await readRelationLinks(dir, 'p');

@@ -55,20 +55,22 @@ function forkIndex(items: readonly McHistoryItem[]): {
  *
  * 会話が`max`件に達したら新しい会話へは進まないが、訪問済みの会話から出る関係は返す（相手は
  * ツリーの葉として出る）。関係が`maxEdges`件に達したとき、1つの会話の親・子が
- * `MAX_LINKS_PER_NODE`件を超えたとき、古い記録を読めなかったときも`truncated`を立てる。
+ * `MAX_LINKS_PER_NODE`件を超えたときも`truncated`を立てる。古い記録を読めなかったときは`partial`。
  */
 export async function collectLineage(
   rootRef: string,
   sources: LineageSources,
   max = MAX_LINEAGE_NODES,
   maxEdges = MAX_LINEAGE_EDGES,
-): Promise<{ edges: McLineageEdge[]; truncated: boolean } | undefined> {
+): Promise<{ edges: McLineageEdge[]; truncated: boolean; partial: boolean } | undefined> {
   if (!isGroupRef(rootRef)) return undefined;
   const forks = forkIndex(sources.items);
   const edges = new Map<string, McLineageEdge>();
   const visited = new Set([rootRef]);
   const queue = [rootRef];
   let truncated = false;
+  /** 古い記録を読めなかった会話があったか。 */
+  let partial = false;
   /**
    * 関係を登録し、`peer`をたどり先に積む。自分自身への関係は捨てる。関係が上限に達したら
    * 新しい関係は足さず、打ち切ったことにする。
@@ -102,7 +104,7 @@ export async function collectLineage(
     const next: string[] = [];
     if ((provider === 'claude' || provider === 'codex') && isValidSessionId(id)) {
       const links = await sources.relations(id);
-      if (links.partial === true) truncated = true;
+      if (links.partial === true) partial = true;
       for (const { provider: by, peer, kind } of capped(links.parents)) {
         if (by !== provider || !isValidSessionId(peer)) continue;
         const parent = `${provider}:${peer}`;
@@ -127,5 +129,5 @@ export async function collectLineage(
       queue.push(peer);
     }
   }
-  return { edges: [...edges.values()], truncated };
+  return { edges: [...edges.values()], truncated, partial };
 }

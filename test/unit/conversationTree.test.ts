@@ -80,13 +80,13 @@ describe('conversationTree（Issue #2399）', () => {
     ];
     const all = new Set(['codex:a', 'codex:b', 'codex:c', 'codex:d', 'codex:e']);
     const tree = conversationTree('codex:d', edges, [], all);
-    expect(tree.nodes.map((n) => [n.ref, n.depth, n.kind, n.elsewhere])).toEqual([
-      ['codex:a', 0, undefined, false],
-      ['codex:b', 1, 'fork', false],
-      ['codex:d', 2, 'fork', false],
-      ['codex:e', 0, undefined, false],
-      ['codex:c', 1, 'fork', false],
-      ['codex:d', 2, 'handoff', true],
+    expect(tree.nodes.map((n) => [n.ref, n.depth, n.kinds, n.elsewhere])).toEqual([
+      ['codex:a', 0, [], false],
+      ['codex:b', 1, ['fork'], false],
+      ['codex:d', 2, ['fork'], false],
+      ['codex:e', 0, [], false],
+      ['codex:c', 1, ['fork'], false],
+      ['codex:d', 2, ['handoff'], true],
     ]);
     // 最初の根だけを展開していても、別の根は畳んだ行として出る
     const first = conversationTree('codex:d', edges, [], new Set(ancestorPath('codex:d', edges)));
@@ -118,10 +118,21 @@ describe('conversationTree（Issue #2399）', () => {
       edge('codex:b', 'codex:d'),
     ];
     const tree = conversationTree('codex:a', edges, [], new Set(['codex:a']));
-    expect(tree.nodes.map((n) => [n.ref, n.depth, n.kind, n.hasChildren])).toEqual([
-      ['codex:a', 0, undefined, true],
-      ['codex:b', 1, 'fork', true],
-      ['codex:c', 1, 'handoff', false],
+    expect(tree.nodes.map((n) => [n.ref, n.depth, n.kinds, n.hasChildren])).toEqual([
+      ['codex:a', 0, [], true],
+      ['codex:b', 1, ['fork'], true],
+      ['codex:c', 1, ['handoff'], false],
+    ]);
+    // 同じ親子に引き継ぎと分岐の両方が残っていれば、1行に両方の種類を出す
+    const both = conversationTree(
+      'codex:a',
+      [edge('codex:a', 'codex:b', 'handoff'), edge('codex:a', 'codex:b')],
+      [],
+      new Set(['codex:a']),
+    );
+    expect(both.nodes.map((n) => [n.ref, n.kinds])).toEqual([
+      ['codex:a', []],
+      ['codex:b', ['handoff', 'fork']],
     ]);
   });
 });
@@ -267,6 +278,7 @@ describe('HistoryDialogの系列のツリー（Issue #2399）', () => {
         lineage: {
           edges: [{ parent: `codex:${id(1)}`, child: `codex:${id(2)}`, kind: 'fork' }],
           truncated: true,
+          partial: true,
         },
       }),
     });
@@ -276,6 +288,7 @@ describe('HistoryDialogの系列のツリー（Issue #2399）', () => {
     expect(partial.notices()).toEqual([
       '履歴の一覧から3件を省いているため、Codexの分岐の一部が出ないことがあります。',
       '関係が多いため、途中までたどって打ち切りました。',
+      '記録が大きい会話があり、古い関係を読めていません。',
     ]);
   });
 
@@ -294,6 +307,19 @@ describe('HistoryDialogの系列のツリー（Issue #2399）', () => {
     ui.button('系列へ戻る').click();
     await settle();
     expect(ui.doc.querySelector('.history-tree-nodes')?.scrollTop).toBe(40);
+  });
+
+  it('フォーカスがツリーの外にあってもEscで一覧へ戻る', async () => {
+    const ui = boot();
+    await settle();
+    ui.button('「分岐の分岐」の系列をたどる').click();
+    await settle();
+    const search = ui.doc.querySelector<HTMLInputElement>('input[type="search"]');
+    if (search === null) throw new Error('検索欄が無い');
+    ui.key(search, 'Escape');
+    await settle();
+    expect(ui.doc.querySelector('.history-tree')).toBeNull();
+    expect(ui.doc.querySelector('[role="dialog"][aria-label="履歴"]')).not.toBeNull();
   });
 
   it('絞り込みを外しても一覧の表示範囲に出せない会話は、理由を出して諦める', async () => {

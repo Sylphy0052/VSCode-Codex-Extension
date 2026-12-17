@@ -1,4 +1,4 @@
-import { appendFile, mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { dayFileName, readWorkHistory } from './workHistory';
@@ -92,24 +92,29 @@ export async function readTailText(
   path: string,
   maxBytes: number = READ_TAIL_MAX,
 ): Promise<string> {
+  return (await readTail(path, maxBytes)).text;
+}
+
+/** `readTailText`と同じ読み方で、先頭を切ったか（`cut`）も返す（Issue #2399）。 */
+async function readTail(path: string, maxBytes: number): Promise<{ text: string; cut: boolean }> {
   const handle = await open(path, 'r');
   try {
     const size = (await handle.stat()).size;
     if (size <= maxBytes) {
       const whole = Buffer.alloc(size);
       const { bytesRead } = await handle.read(whole, 0, size, 0);
-      return whole.subarray(0, bytesRead).toString('utf8');
+      return { text: whole.subarray(0, bytesRead).toString('utf8'), cut: false };
     }
     // 読み始めの直前1バイトも読む。それが改行なら読み始めが行頭なので先頭行を捨てない
     const buf = Buffer.alloc(maxBytes + 1);
     const { bytesRead } = await handle.read(buf, 0, maxBytes + 1, size - maxBytes - 1);
     const bytes = buf.subarray(0, bytesRead);
     if (bytes[0] === 0x0a) {
-      return bytes.subarray(1).toString('utf8');
+      return { text: bytes.subarray(1).toString('utf8'), cut: true };
     }
     const nl = bytes.indexOf(0x0a);
     // 改行バイトで切るので、多バイト文字の途中で切れた先頭は捨てる側に入る
-    return nl < 0 ? '' : bytes.subarray(nl + 1).toString('utf8');
+    return { text: nl < 0 ? '' : bytes.subarray(nl + 1).toString('utf8'), cut: true };
   } finally {
     await handle.close();
   }
@@ -263,15 +268,24 @@ function parseLine(line: string): StoredLink | undefined {
 
 /** 記録を畳まずに全件読む。壊れた行は飛ばす。 */
 async function readRawSessionLinks(baseDir: string, sessionId: string): Promise<StoredLink[]> {
+  return (await readRawSessionLinksTail(baseDir, sessionId)).records;
+}
+
+/** 記録を読み、読む上限で古い行を切ったか（`cut`）も返す。 */
+async function readRawSessionLinksTail(
+  baseDir: string,
+  sessionId: string,
+): Promise<{ records: StoredLink[]; cut: boolean }> {
   const path = sessionLinksPath(baseDir, sessionId);
   if (path === undefined) {
-    return [];
+    return { records: [], cut: false };
   }
   let text: string;
+  let cut: boolean;
   try {
-    text = await readTailText(path);
+    ({ text, cut } = await readTail(path, READ_TAIL_MAX));
   } catch {
-    return [];
+    return { records: [], cut: false };
   }
   const parsed: StoredLink[] = [];
   for (const line of text.split('\n')) {
@@ -283,7 +297,7 @@ async function readRawSessionLinks(baseDir: string, sessionId: string): Promise<
       parsed.push(record);
     }
   }
-  return parsed;
+  return { records: parsed, cut };
 }
 
 /**
@@ -522,7 +536,8 @@ export async function recordForkLinks(
   input: { provider: SessionLinkProvider; parent: string; child: string; at?: number },
 ): Promise<boolean> {
   if (input.parent === input.child) {
-    return false;
+    // 自分自身への分岐は関係として残さない（書くべきものが無いので失敗ではない）
+    return true;
   }
   const at = input.at ?? Date.now();
   const out = await appendSessionLink(baseDir, input.parent, {
@@ -574,7 +589,8 @@ export async function readRelationLinks(
 ): Promise<{ parents: RelationLink[]; children: RelationLink[]; partial: boolean }> {
   const parents = new Map<string, RelationLink>();
   const children = new Map<string, RelationLink>();
-  for (const record of await readRawSessionLinks(baseDir, sessionId)) {
+  const { records, cut } = await readRawSessionLinksTail(baseDir, sessionId);
+  for (const record of records) {
     const relation = relationOf(record);
     if (relation === undefined || relation.link.peer === sessionId) continue;
     const { link } = relation;
@@ -583,12 +599,5 @@ export async function readRelationLinks(
       link,
     );
   }
-  const path = sessionLinksPath(baseDir, sessionId);
-  const partial =
-    path !== undefined &&
-    (await stat(path).then(
-      (st) => st.size,
-      () => 0,
-    )) > READ_TAIL_MAX;
-  return { parents: [...parents.values()], children: [...children.values()], partial };
+  return { parents: [...parents.values()], children: [...children.values()], partial: cut };
 }

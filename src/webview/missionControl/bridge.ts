@@ -137,7 +137,7 @@ export interface ReplyResult {
   groups?: McSessionGroup[] | undefined;
   savedGroup?: McSessionGroup | undefined;
   groupConflict?: McSessionGroup | null | undefined;
-  lineage?: { edges: McLineageEdge[]; truncated: boolean } | undefined;
+  lineage?: { edges: McLineageEdge[]; truncated: boolean; partial?: boolean } | undefined;
   /** 参照資料の応答（Issue #2416）。 */
   references?: McSharedReference[] | undefined;
   referenceConflict?: McSharedReference | null | undefined;

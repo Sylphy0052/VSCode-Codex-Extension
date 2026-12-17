@@ -105,7 +105,7 @@ describe('collectLineage（Issue #2399）', () => {
       relations: async () => ({ parents: [], children: [], partial: true }),
       items: [],
     });
-    expect(partial).toEqual({ edges: [], truncated: true });
+    expect(partial).toEqual({ edges: [], truncated: false, partial: true });
   });
 
   it('参照の形でなければ断り、Antigravityはつながり記録を読まない', async () => {
@@ -114,10 +114,12 @@ describe('collectLineage（Issue #2399）', () => {
     expect(await collectLineage('claude:../x', { relations: rel, items: [] })).toEqual({
       edges: [],
       truncated: false,
+      partial: false,
     });
     expect(await collectLineage('antigravity:s1', { relations: rel, items: [] })).toEqual({
       edges: [],
       truncated: false,
+      partial: false,
     });
     expect(rel).not.toHaveBeenCalled();
   });

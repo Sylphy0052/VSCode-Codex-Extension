@@ -11,8 +11,8 @@ import { historyRef } from './sessionGroupRefs';
 export interface ConversationTreeNode {
   ref: string;
   depth: number;
-  /** 親との関係。最上位の会話には無い。 */
-  kind?: McLineageEdge['kind'] | undefined;
+  /** 親との関係の種類（引き継ぎと分岐の両方が残っていれば両方）。最上位の会話では空。 */
+  kinds: McLineageEdge['kind'][];
   /** 履歴の一覧の行。無ければ未解決（削除済みか一覧の外）。 */
   item?: McHistoryItem | undefined;
   hasChildren: boolean;
@@ -41,7 +41,7 @@ function index(edges: readonly McLineageEdge[]): {
   for (const edge of edges) {
     if (edge.parent === edge.child) continue;
     parentsOf.set(edge.child, [...(parentsOf.get(edge.child) ?? []), edge]);
-    // 同じ親子に引き継ぎと分岐の両方が残っていても、子の行は1つにする（先の関係を使う）
+    // 同じ親子に引き継ぎと分岐の両方が残っていても、子の行は1つにする（種類は行で併記する）
     const siblings = childrenOf.get(edge.parent) ?? [];
     if (!siblings.some((e) => e.child === edge.child)) {
       childrenOf.set(edge.parent, [...siblings, edge]);
@@ -111,13 +111,24 @@ export function conversationTree(
   const tops = topsOf(rootRef, edges, parentsOf, childrenOf);
   const nodes: ConversationTreeNode[] = [];
   const visited = new Set<string>();
+  /** 親子の関係の種類。同じ親子の別の種類の関係も拾う。 */
+  const kindsOf = (via: McLineageEdge | undefined): McLineageEdge['kind'][] =>
+    via === undefined
+      ? []
+      : [
+          ...new Set(
+            (parentsOf.get(via.child) ?? [])
+              .filter((e) => e.parent === via.parent)
+              .map((e) => e.kind),
+          ),
+        ];
   const visit = (ref: string, depth: number, via: McLineageEdge | undefined): void => {
     if (visited.has(ref)) {
       // 別の親の下に表示済み。この親との関係だけを1行で出す
       nodes.push({
         ref,
         depth,
-        kind: via?.kind,
+        kinds: kindsOf(via),
         item: byRef.get(ref),
         hasChildren: false,
         expanded: false,
@@ -133,7 +144,7 @@ export function conversationTree(
     nodes.push({
       ref,
       depth,
-      kind: via?.kind,
+      kinds: kindsOf(via),
       item: byRef.get(ref),
       hasChildren: children.length > 0,
       expanded: open,

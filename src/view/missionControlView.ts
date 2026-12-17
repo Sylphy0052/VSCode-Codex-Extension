@@ -310,6 +310,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private historyItems: readonly McHistoryItem[] = [];
   /** たどっている最中の系列（Issue #2399）。同じ会話の要求が重なったら1回の読み取りを共有する。 */
   private readonly lineageRuns = new Map<string, ReturnType<typeof collectLineage>>();
+  // 履歴一覧を取り直すたびに進める。系列の共有は同じ一覧を見ている要求の間に限る
+  private historyGeneration = 0;
   /** 最後に送ったスナップショットのウィンドウid（自ウィンドウか他ウィンドウかの判定に使う）。 */
   private windowId: string | undefined;
   /** ライブtailの対象（詳細で選択中のセッション）。 */
@@ -1128,18 +1130,20 @@ export class MissionControlViewManager implements vscode.Disposable {
         const history = await port.history();
         this.historyRefs = new Set(history.map(groupRefOf));
         this.historyItems = history;
+        this.historyGeneration += 1;
         return { ok: true, history, historyOmitted: port.historyOmitted?.() };
       }
       if (message.type === 'historyLineage') {
         const raw: unknown = message.ref;
         const ref = typeof raw === 'string' ? raw : '';
-        let run = this.lineageRuns.get(ref);
+        const key = `${this.historyGeneration}\n${ref}`;
+        let run = this.lineageRuns.get(key);
         if (run === undefined) {
           run = collectLineage(ref, {
             relations: port.relations ?? (async () => ({ parents: [], children: [] })),
             items: this.historyItems,
-          }).finally(() => this.lineageRuns.delete(ref));
-          this.lineageRuns.set(ref, run);
+          }).finally(() => this.lineageRuns.delete(key));
+          this.lineageRuns.set(key, run);
         }
         const lineage = await run;
         return lineage === undefined

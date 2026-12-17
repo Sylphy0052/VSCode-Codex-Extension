@@ -64,7 +64,7 @@ function label(ref: string, item: McHistoryItem | undefined): string {
 type Loaded =
   | { status: 'loading' }
   | { status: 'error'; error: string }
-  | { status: 'ok'; edges: McLineageEdge[]; truncated: boolean };
+  | { status: 'ok'; edges: McLineageEdge[]; truncated: boolean; partial: boolean };
 
 /** 系列のツリー。`onSelect`は一覧にある会話を選んだとき（今の展開状態とスクロール位置を添える）。 */
 export function ConversationTreeView(props: {
@@ -97,8 +97,8 @@ export function ConversationTreeView(props: {
           setLoaded({ status: 'error', error: result.error ?? '系列を読み込めませんでした' });
           return;
         }
-        const { edges, truncated } = result.lineage;
-        setLoaded({ status: 'ok', edges, truncated });
+        const { edges, truncated, partial = false } = result.lineage;
+        setLoaded({ status: 'ok', edges, truncated, partial });
         // 初めて開く会話は、たどり始めた会話まで展開する
         setExpanded((prev) => prev ?? new Set(ancestorPath(root, edges)));
       });
@@ -128,6 +128,21 @@ export function ConversationTreeView(props: {
     scrollTop: listRef.current?.scrollTop ?? 0,
   });
 
+  // Escはダイアログを閉じずに一覧へ戻る。フォーカスがツリーの外（ダイアログの枠など）にあっても効くよう、
+  // 文書の捕捉段階で受けてAppの全体のキー操作より先に止める
+  const closeRef = useRef(() => props.onClose(snapshot()));
+  closeRef.current = () => props.onClose(snapshot());
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeRef.current();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, []);
+
   const toggle = (ref: string): void => {
     const next = new Set(expanded);
     if (next.has(ref)) next.delete(ref);
@@ -137,17 +152,7 @@ export function ConversationTreeView(props: {
   };
 
   return (
-    <div
-      class="history-tree"
-      aria-label="会話の系列"
-      onKeyDown={(e) => {
-        // Escはダイアログを閉じずに一覧へ戻る
-        if (e.key !== 'Escape') return;
-        e.preventDefault();
-        e.stopPropagation();
-        props.onClose(snapshot());
-      }}
-    >
+    <div class="history-tree" aria-label="会話の系列">
       <div class="history-tree-bar">
         <button type="button" class="btn" onClick={() => props.onClose(snapshot())}>
           一覧へ戻る
@@ -194,8 +199,8 @@ export function ConversationTreeView(props: {
               ) : (
                 <span class="tree-toggle" />
               )}
-              {node.kind === undefined ? null : (
-                <span class="tree-kind">{KIND_LABEL[node.kind]}</span>
+              {node.kinds.length === 0 ? null : (
+                <span class="tree-kind">{node.kinds.map((k) => KIND_LABEL[k]).join('・')}</span>
               )}
               {node.item === undefined ? (
                 <span class="tree-title">{label(node.ref, undefined)}</span>
@@ -215,6 +220,9 @@ export function ConversationTreeView(props: {
       )}
       {loaded.status === 'ok' && loaded.truncated ? (
         <p class="notice">関係が多いため、途中までたどって打ち切りました。</p>
+      ) : null}
+      {loaded.status === 'ok' && loaded.partial ? (
+        <p class="notice">記録が大きい会話があり、古い関係を読めていません。</p>
       ) : null}
     </div>
   );
