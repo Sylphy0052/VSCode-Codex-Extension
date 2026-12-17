@@ -1,0 +1,169 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { normalizeAccountName } from './accountStore';
+
+/**
+ * 会話ごとのClaude Codeプロファイル（Issue #2427）。
+ *
+ * プロファイルは「ID・CLI・表示名・設定ディレクトリ」だけを持つ。トークンなどの秘密値は
+ * 持たず、CLIが設定ディレクトリの中へ自分で書く資格情報に任せる。会話の`accountRef`は
+ * プロファイルIDにする。既存の全体切替の退避先（`<claudeHome>/accounts/<id>/`）とは別物で、
+ * 設定ディレクトリは`<claudeHome>/profiles/<id>/`に置く。
+ */
+
+export interface ClaudeProfile {
+  /** 不透明なID。ディレクトリ名にも使うため、英数字とハイフンだけ。 */
+  id: string;
+  cli: 'claude';
+  name: string;
+  /** `CLAUDE_CONFIG_DIR`として渡すディレクトリ。 */
+  configDir: string;
+}
+
+/** `bindProfile`の結果。会話へ結び付けてよいか、どのアカウントか、再ログインが要るか。 */
+export interface ProfileBinding {
+  profile: ClaudeProfile;
+  /** 設定ディレクトリが専用に分かれている（既定の設定ディレクトリと同じではない）。 */
+  isolated: boolean;
+  /** `oauthAccount`のメールアドレス。ログイン前や読めないときは`undefined`。 */
+  identity: string | undefined;
+  /** 資格情報が無い（未ログイン）。会話の起動前に再ログインを案内する。 */
+  reauthRequired: boolean;
+}
+
+export type ProfileResult<T> = { ok: true; value: T } | { ok: false; reason: string };
+
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+const INDEX_FILE = 'index.json';
+
+export function isValidProfileId(id: string): boolean {
+  return ID_PATTERN.test(id);
+}
+
+export class ClaudeProfileStore {
+  /** `<claudeHome>/profiles` */
+  private readonly root: string;
+
+  constructor(private readonly claudeHome: string) {
+    this.root = join(claudeHome, 'profiles');
+  }
+
+  dirFor(id: string): string {
+    return join(this.root, id);
+  }
+
+  async list(): Promise<ClaudeProfile[]> {
+    let raw: string;
+    try {
+      raw = await readFile(join(this.root, INDEX_FILE), 'utf8');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        return [];
+      }
+      throw e;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const profiles: ClaudeProfile[] = [];
+    for (const item of parsed) {
+      const p = item as Partial<ClaudeProfile> | null;
+      if (
+        p !== null &&
+        typeof p === 'object' &&
+        typeof p.id === 'string' &&
+        isValidProfileId(p.id) &&
+        typeof p.name === 'string'
+      ) {
+        // 設定ディレクトリは保存値を信用せず、IDから決め直す（索引の書換えで別の場所を指させない）
+        profiles.push({ id: p.id, cli: 'claude', name: p.name, configDir: this.dirFor(p.id) });
+      }
+    }
+    return profiles;
+  }
+
+  async get(id: string): Promise<ClaudeProfile | undefined> {
+    return (await this.list()).find((p) => p.id === id);
+  }
+
+  /** プロファイルを追加し、設定ディレクトリを作る。資格情報の作成（ログイン）は含まない。 */
+  async add(name: string, id: string = randomUUID()): Promise<ProfileResult<ClaudeProfile>> {
+    const displayName = normalizeAccountName(name);
+    if (displayName === undefined) {
+      return { ok: false, reason: '表示名は1〜40文字で、改行を含めないでください' };
+    }
+    if (!isValidProfileId(id)) {
+      return { ok: false, reason: 'プロファイルIDは英数字とハイフンの64文字以内にしてください' };
+    }
+    const existing = await this.list();
+    if (existing.some((p) => p.id === id)) {
+      return { ok: false, reason: `プロファイル${id}は登録済みです` };
+    }
+    const profile: ClaudeProfile = {
+      id,
+      cli: 'claude',
+      name: displayName,
+      configDir: this.dirFor(id),
+    };
+    await mkdir(profile.configDir, { recursive: true, mode: 0o700 });
+    await this.write([...existing, profile]);
+    return { ok: true, value: profile };
+  }
+
+  /** 索引から外し、設定ディレクトリを消す。資格情報と履歴もそこにあるため、呼び出し側で確認を取る。 */
+  async remove(id: string): Promise<ProfileResult<null>> {
+    const existing = await this.list();
+    if (!existing.some((p) => p.id === id)) {
+      return { ok: false, reason: `プロファイル${id}は登録されていません` };
+    }
+    await this.write(existing.filter((p) => p.id !== id));
+    await rm(this.dirFor(id), { recursive: true, force: true });
+    return { ok: true, value: null };
+  }
+
+  /**
+   * 会話をプロファイルへ結び付けてよいかを調べる。`environmentId`・`sessionRef`は呼び出し側の
+   * 会話の識別で、ここでは検査に使わない（実行環境の取り違えは接続側で弾く）。
+   */
+  async bindProfile(profileRef: string): Promise<ProfileResult<ProfileBinding>> {
+    const profile = await this.get(profileRef);
+    if (profile === undefined) {
+      return { ok: false, reason: `プロファイル${profileRef}は登録されていません` };
+    }
+    const isolated = profile.configDir !== this.claudeHome;
+    const hasCredentials = await readFile(join(profile.configDir, '.credentials.json')).then(
+      () => true,
+      () => false,
+    );
+    return {
+      ok: true,
+      value: {
+        profile,
+        isolated,
+        identity: await this.readIdentity(profile.configDir),
+        reauthRequired: !hasCredentials,
+      },
+    };
+  }
+
+  private async readIdentity(configDir: string): Promise<string | undefined> {
+    try {
+      const config: unknown = JSON.parse(await readFile(join(configDir, '.claude.json'), 'utf8'));
+      const account = (config as { oauthAccount?: { emailAddress?: unknown } } | null)
+        ?.oauthAccount;
+      return typeof account?.emailAddress === 'string' ? account.emailAddress : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async write(profiles: readonly ClaudeProfile[]): Promise<void> {
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    const body = profiles.map(({ id, cli, name }) => ({ id, cli, name }));
+    const tmp = join(this.root, `${INDEX_FILE}.${randomUUID()}.tmp`);
+    await writeFile(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
+    await rename(tmp, join(this.root, INDEX_FILE));
+  }
+}

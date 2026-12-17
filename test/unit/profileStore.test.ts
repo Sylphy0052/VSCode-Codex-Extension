@@ -1,0 +1,78 @@
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ClaudeProfileStore, isValidProfileId } from '../../src/claude/profileStore';
+
+describe('ClaudeProfileStore', () => {
+  let home: string;
+  let store: ClaudeProfileStore;
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'profile-store-'));
+    store = new ClaudeProfileStore(home);
+  });
+
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it('索引が無ければ空', async () => {
+    expect(await store.list()).toEqual([]);
+  });
+
+  it('追加すると設定ディレクトリを作り、索引に秘密値と設定ディレクトリを書かない', async () => {
+    const result = await store.add('sub', 'p1');
+    expect(result).toMatchObject({ ok: true, value: { id: 'p1', name: 'sub' } });
+    expect((await stat(join(home, 'profiles', 'p1'))).isDirectory()).toBe(true);
+    const index = JSON.parse(await readFile(join(home, 'profiles', 'index.json'), 'utf8'));
+    expect(index).toEqual([{ id: 'p1', cli: 'claude', name: 'sub' }]);
+    expect((await store.list())[0]?.configDir).toBe(join(home, 'profiles', 'p1'));
+  });
+
+  it('不正なID・名前・重複を拒否する', async () => {
+    expect(isValidProfileId('../x')).toBe(false);
+    expect((await store.add('a', '../x')).ok).toBe(false);
+    expect((await store.add('', 'p1')).ok).toBe(false);
+    expect((await store.add('a', 'p1')).ok).toBe(true);
+    expect((await store.add('b', 'p1')).ok).toBe(false);
+  });
+
+  it('索引へ書かれた設定ディレクトリは信用せずIDから決める', async () => {
+    await mkdir(join(home, 'profiles'), { recursive: true });
+    await writeFile(
+      join(home, 'profiles', 'index.json'),
+      JSON.stringify([{ id: 'p1', cli: 'claude', name: 'x', configDir: '/etc' }]),
+    );
+    expect((await store.get('p1'))?.configDir).toBe(join(home, 'profiles', 'p1'));
+  });
+
+  it('bindProfile: 未ログインは再認証要、ログイン済みはメールを返す', async () => {
+    const added = await store.add('sub', 'p1');
+    if (!added.ok) throw new Error('add failed');
+    const before = await store.bindProfile('p1');
+    expect(before).toMatchObject({
+      ok: true,
+      value: { isolated: true, identity: undefined, reauthRequired: true },
+    });
+    const dir = added.value.configDir;
+    await writeFile(join(dir, '.credentials.json'), '{}');
+    await writeFile(
+      join(dir, '.claude.json'),
+      JSON.stringify({ oauthAccount: { emailAddress: 'a@example.com' } }),
+    );
+    expect(await store.bindProfile('p1')).toMatchObject({
+      ok: true,
+      value: { identity: 'a@example.com', reauthRequired: false },
+    });
+    expect((await store.bindProfile('none')).ok).toBe(false);
+  });
+
+  it('削除すると索引と設定ディレクトリが消える', async () => {
+    await store.add('a', 'p1');
+    expect((await store.remove('p1')).ok).toBe(true);
+    expect(await store.list()).toEqual([]);
+    await expect(stat(join(home, 'profiles', 'p1'))).rejects.toThrow();
+    expect((await store.remove('p1')).ok).toBe(false);
+  });
+});
