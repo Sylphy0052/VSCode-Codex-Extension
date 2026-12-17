@@ -53,9 +53,9 @@ describe('chatStyles', () => {
 
   it('応答中かどうかを外枠の色で示す規則がある（issue #701）', () => {
     const css = chatStyles();
-    // 待機中は中立色、応答中は青（赤は異常用に空ける。Issue #2561）。色はテーマ変数から取る
-    expect(css).toMatch(/body::after\s*\{[^}]*border:[^}]*var\(--vscode-panel-border\)/);
-    expect(css).toMatch(/body\.busy::after\s*\{[^}]*var\(--vscode-charts-blue\)/);
+    // 待機中は青、応答中は赤（#2561の中立色・青から戻した。Issue #2567）。色はテーマ変数から取る
+    expect(css).toMatch(/body::after\s*\{[^}]*border:[^}]*var\(--vscode-charts-blue\)/);
+    expect(css).toMatch(/body\.busy::after\s*\{[^}]*var\(--vscode-charts-red\)/);
     // レイアウトを動かさず、下の要素の操作も妨げない
     expect(css).toMatch(/body::after\s*\{[^}]*position:\s*fixed/);
     expect(css).toMatch(/body::after\s*\{[^}]*pointer-events:\s*none/);
