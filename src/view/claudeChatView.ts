@@ -1519,6 +1519,7 @@ export class ClaudeChatViewManager
     preserveFocus = false,
     targetViewColumn?: vscode.ViewColumn,
     permissionMode?: string,
+    profile?: ClaudeProfileLaunch,
   ): Promise<string | undefined> {
     const folder = currentWorkspaceFolder();
     const targetCwd = cwd ?? folder?.uri.fsPath;
@@ -1550,6 +1551,8 @@ export class ClaudeChatViewManager
     if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
+    // 引き継ぎ元がプロファイルの会話なら、引き継ぎ先も同じプロファイルで起動する（Issue #2427）
+    entry.session.setProfile(profile);
     entry.session.start({
       cwd: targetCwd,
       target: { kind: 'new' },
@@ -2077,6 +2080,7 @@ export class ClaudeChatViewManager
           targetViewColumn,
           // 承認方法は引き継ぎ元のタブの値を持ち越す（Issue #1888）
           entry.permissionMode,
+          entry.session.getProfile(),
         );
         if (newSessionId === undefined) {
           this.log.warn('引き継ぎ先セッションを開けませんでした');
@@ -3827,6 +3831,8 @@ export class ClaudeChatViewManager
       false,
       undefined,
       source.permissionMode,
+      // 分岐と同じく、元のタブのプロファイルで起動する（Issue #2427）
+      source.session.getProfile(),
     );
     const opened = sessionId === undefined ? undefined : this.panels.get(sessionId);
     if (sessionId === undefined || opened === undefined) {
@@ -5202,10 +5208,13 @@ export class ClaudeChatViewManager
     // 承認カードが増えるたびに判定する（ターン完了を待たない。ツール実行中に問い合わせが
     // 来ることがあるため）
     this.maybeAutoAnswerAskUserQuestion(entry, state);
-    if (state.usage !== undefined) {
+    // プロファイルの会話は別アカウントなので、その利用枠を全体（既定のアカウント）の表示へ
+    // 流さない。会話自身の`state.usage`には残るため、上限での自動再開は従来どおり効く（Issue #2427）
+    const sharedAccount = entry.session.profileId === undefined;
+    if (state.usage !== undefined && sharedAccount) {
       this.onUsage(state.usage);
     }
-    if (turnFinished) {
+    if (turnFinished && sharedAccount) {
       void this.refreshUsage();
     }
     this.scheduleLimitAutoResume(entry, state, turnFinished);
@@ -5322,6 +5331,8 @@ export class ClaudeChatViewManager
           false,
           undefined,
           entry.permissionMode,
+          // 元の会話と同じアカウントで続ける（Issue #2427）
+          entry.session.getProfile(),
         );
         const next = sessionId === undefined ? undefined : this.panels.get(sessionId);
         if (next !== undefined && outcome.text !== '') {
