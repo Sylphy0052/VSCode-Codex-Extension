@@ -45,7 +45,10 @@ import {
 } from '../appserver/transcriptMarkdown';
 import { isAskUserQuestionSelections } from '../claude/askUserQuestion';
 import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/askUserQuestion';
+import { join } from 'node:path';
 import { debugLogCandidates } from '../claude/cliLocator';
+import { ensureProfileLayout } from '../claude/profileLayout';
+import type { ClaudeProfileStore } from '../claude/profileStore';
 import {
   createForkPointFinder,
   describeForkLaunchFailure,
@@ -435,6 +438,11 @@ interface ClaudePanel extends BaseChatPanel {
   /** 上限で止まったことに対し、アカウント切り替えを済ませた上限の識別子（Issue #1924）。同じ上限で繰り返さない。 */
   limitSwitchKey: string | undefined;
   /**
+   * この会話が使うClaudeプロファイルのID（Issue #2427）。あれば専用の設定ディレクトリで動き、
+   * 全体のアカウント切り替え（上限時の自動切替・切替後の再起動）の対象にならない。
+   */
+  profileId?: string | undefined;
+  /**
    * 自動引き継ぎ（Issue #1079）を既に始めたか。
    *
    * 閾値契機と`compact_boundary`契機のどちらが先に成立しても、1セッションにつき1回しか
@@ -778,6 +786,8 @@ export class ClaudeChatViewManager
   private lastLimitSwitch: { key: string; at: number } | undefined;
   /** Claude CLIのsandboxを使えるかの確認（Issue #1541）。拡張ホストの間、結果を共有する。 */
   private readonly sandboxProbe: ClaudeSandboxProbe;
+  /** プロファイルの保存先（Issue #2427）。`setProfileStore`で渡すまで、プロファイルは使えない。 */
+  private profileStore: ClaudeProfileStore | undefined;
   private commands: SlashCommand[] | undefined;
   /** セカンドオピニオン（Issue #894）の実行中管理。親セッションごとに1本へ絞る。 */
   private readonly secondOpinionRegistry = new SecondOpinionRegistry();
@@ -4098,17 +4108,58 @@ export class ClaudeChatViewManager
    */
   async restartIdleSessions(): Promise<void> {
     await Promise.all(
-      [...this.allPanels()].map((entry) =>
-        entry.session
-          .suspend({ cwd: entry.cwd, config: () => this.configFor(entry) })
-          .catch((e: unknown) => {
-            this.log.warn(
-              `アカウント切り替え後にCLIを終了できませんでした: ${e instanceof Error ? e.message : String(e)}`,
-            );
-            return false;
-          }),
-      ),
+      // プロファイルの会話は全体のログインに依らないので、再起動しない（Issue #2427）
+      [...this.allPanels()]
+        .filter((entry) => entry.profileId === undefined)
+        .map((entry) =>
+          entry.session
+            .suspend({ cwd: entry.cwd, config: () => this.configFor(entry) })
+            .catch((e: unknown) => {
+              this.log.warn(
+                `アカウント切り替え後にCLIを終了できませんでした: ${e instanceof Error ? e.message : String(e)}`,
+              );
+              return false;
+            }),
+        ),
     );
+  }
+
+  /** プロファイルの保存先を渡す（Issue #2427）。 */
+  setProfileStore(store: ClaudeProfileStore): void {
+    this.profileStore = store;
+  }
+
+  /**
+   * 会話をプロファイルへ結び付ける、または外す（Issue #2427）。次のCLI起動から効くため、
+   * 応答中は拒否する。失敗したときは利用者向けの理由を返す。
+   */
+  private async applyProfile(
+    entry: ClaudePanel,
+    profileId: string | undefined,
+  ): Promise<string | undefined> {
+    if (entry.session.pid !== undefined && !entry.session.idleForSuspend) {
+      return '応答中はプロファイルを変えられません。終わってからやり直してください';
+    }
+    if (profileId === undefined) {
+      entry.session.setProfile(undefined);
+      entry.profileId = undefined;
+      return undefined;
+    }
+    if (this.profileStore === undefined) {
+      return 'プロファイルを使えません';
+    }
+    const bound = await this.profileStore.bindProfile(profileId);
+    if (!bound.ok) {
+      return bound.reason;
+    }
+    const { profile } = bound.value;
+    await ensureProfileLayout(profile.configDir, this.claudeHome);
+    entry.session.setProfile({
+      configDir: profile.configDir,
+      settingsPath: join(this.claudeHome, 'settings.json'),
+    });
+    entry.profileId = profile.id;
+    return undefined;
   }
 
   /**
@@ -4122,6 +4173,8 @@ export class ClaudeChatViewManager
       this.accounts === undefined ||
       entry.disposed ||
       entry.panel === undefined ||
+      // プロファイルの会話は別アカウントなので、全体のアカウントへ切り替えても直らない（Issue #2427）
+      entry.profileId !== undefined ||
       entry.limitAutoResume.suppressed ||
       !stoppedByUsageLimit(state)
     ) {
