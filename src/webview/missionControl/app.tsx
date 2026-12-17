@@ -20,6 +20,7 @@ import {
   SideQuestionForm,
 } from './extras';
 import { GitPanel } from './gitPanel';
+import { OTHER_WINDOW_GIT } from './gitProtocol';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { IssueStartDialog, orderRuns, RunsPane } from './runs';
 import { ConversationControls } from './conversationControls';
@@ -3205,9 +3206,12 @@ function SessionDetail(props: {
           </div>
         </div>
       )}
-      {session.isCurrentWindow && (
+      {session.isCurrentWindow ? (
         <GitPanel key={session.key} session={session} bridge={props.bridge} />
-      )}
+      ) : props.bridge.browser ? (
+        // ブラウザー版は全ウィンドウの会話が並ぶ。Gitは配信担当のウィンドウの会話だけ（Issue #2519）
+        <p class="notice">{OTHER_WINDOW_GIT}</p>
+      ) : null}
       <ReviewList session={session} bridge={props.bridge} onToast={props.onToast} />
       <SessionSettingsPanel session={session} bridge={props.bridge} onToast={props.onToast} />
       {props.conversation}

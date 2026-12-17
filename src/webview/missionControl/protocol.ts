@@ -1172,6 +1172,8 @@ export type McHostMessage =
       /** `previews`の応答（Issue #2410）。 */
       portPreview?: PreviewResult | undefined;
       git?: GitScreen | undefined;
+      /** `reviewDiff`の応答（Issue #2519）。 */
+      diff?: string | undefined;
       seq: number;
       ok: boolean;
       error?: string | undefined;
@@ -1444,6 +1446,8 @@ export type McWebviewMessage =
   | { type: 'watch'; target?: McTarget | undefined; sessionDetail?: boolean | undefined }
   /** レビュー待ちの1ファイルをdiffエディタで開く（Issue #2138の1）。 */
   | ({ type: 'openDiff'; seq: number; path: string } & McTarget)
+  /** レビュー待ちの1ファイルの差分を文字で返す（ブラウザー版のページ内表示。Issue #2519）。 */
+  | ({ type: 'reviewDiff'; seq: number; path: string } & McTarget)
   | {
       type: 'documentLinks';
       seq: number;

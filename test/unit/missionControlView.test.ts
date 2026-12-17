@@ -3,6 +3,7 @@ import type { Logger } from '../../src/log';
 import { readMissionControlStallMs } from '../../src/view/missionControlLauncher';
 import { TemplateStore } from '../../src/view/missionControlTemplates';
 import { MissionControlViewManager } from '../../src/view/missionControlView';
+import { OTHER_WINDOW_GIT } from '../../src/webview/missionControl/gitProtocol';
 import type { McSnapshot } from '../../src/webview/missionControl/protocol';
 import { __mock, commands, env, Uri, type FakeWebviewPanel } from '../mocks/vscode';
 
@@ -543,6 +544,79 @@ describe('MissionControlViewManager（Issue #2136）', () => {
         error: 'このウィンドウで作業フォルダーの会話に接続してください。',
       },
     ]);
+    view.dispose();
+  });
+});
+
+describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
+  const here = '11111111-1111-4111-8111-111111111111';
+  const there = '22222222-2222-4222-8222-222222222222';
+  const replies = (panel: FakeWebviewPanel) =>
+    panel.webview.sent.filter((m) => (m as { type: string }).type === 'reply');
+
+  function openWithHost() {
+    const reviewDiff = vi.fn(async () => ({ diff: '+x\n' }));
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      // 会話の様子の取り寄せ（watchの後に走る）
+      vi.fn(async () => ({ ok: false })),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      { reviewDiff } as never,
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    panel.webview.simulateMessage({ type: 'ready' });
+    return { view, panel, reviewDiff };
+  }
+
+  it('このウィンドウの会話の差分はホストへ求めて返し、他ウィンドウは理由を返す', async () => {
+    const { view, panel, reviewDiff } = openWithHost();
+    const target = { provider: 'codex', threadId: 't' };
+    panel.webview.simulateMessage({
+      type: 'reviewDiff',
+      seq: 1,
+      path: 'a',
+      windowId: here,
+      ...target,
+    });
+    panel.webview.simulateMessage({
+      type: 'reviewDiff',
+      seq: 2,
+      path: 'a',
+      windowId: there,
+      ...target,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(reviewDiff).toHaveBeenCalledTimes(1);
+    expect(reviewDiff).toHaveBeenCalledWith({ windowId: here, ...target }, 'a');
+    expect(replies(panel)).toEqual(
+      expect.arrayContaining([
+        { type: 'reply', seq: 1, ok: true, diff: '+x\n' },
+        { type: 'reply', seq: 2, ok: false, error: OTHER_WINDOW_GIT },
+      ]),
+    );
+    view.dispose();
+  });
+
+  it('他ウィンドウの会話のGitは、選び直しでなく理由を返す', async () => {
+    const { view, panel } = openWithHost();
+    const target = { windowId: there, provider: 'codex', threadId: 't' };
+    panel.webview.simulateMessage({ type: 'watch', target, sessionDetail: true });
+    panel.webview.simulateMessage({
+      type: 'gitChange',
+      seq: 3,
+      ...target,
+      request: { action: 'read' },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(replies(panel)).toContainEqual({
+      type: 'reply',
+      seq: 3,
+      ok: false,
+      error: OTHER_WINDOW_GIT,
+    });
     view.dispose();
   });
 });

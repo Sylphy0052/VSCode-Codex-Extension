@@ -34,6 +34,16 @@ describe('checkWebMessage', () => {
       revision: 1,
       usableBy: { provider: 'claude', threadId: 't' },
     },
+    // Gitの読み取り・確認・適用と、ページ内に出す差分（Issue #2519）
+    { type: 'gitChange', seq: 1, target: {}, request: { action: 'read' } },
+    {
+      type: 'gitChange',
+      seq: 1,
+      conversationKey: 'k',
+      request: { action: 'preview', token: 't', selection: { op: 'stage', index: 0 } },
+    },
+    { type: 'gitChange', seq: 1, conversationKey: 'k', request: { action: 'apply', token: 't' } },
+    { type: 'reviewDiff', seq: 1, path: 'a', windowId: 'w', provider: 'claude', threadId: 't' },
   ])('許可する: $type $action $op', (message) => {
     expect(checkWebMessage(message)).toEqual({ allowed: true });
   });
@@ -46,7 +56,11 @@ describe('checkWebMessage', () => {
     { type: 'openDiff', seq: 2, path: 'a' },
     { type: 'todoDelete', seq: 2, id: 'x' },
     { type: 'templateDelete', seq: 2, id: 'x', scope: 'personal', revision: 1 },
+    // requestの無いもの・型に無い操作（commit・pushなど）は受けない（Issue #2519）
     { type: 'gitChange', seq: 2 },
+    { type: 'gitChange', seq: 2, request: { action: 'commit' } },
+    { type: 'gitChange', seq: 2, request: { action: 'push' } },
+    { type: 'gitChange', seq: 2, request: ['read'] },
     { type: 'lifecycle', seq: 2, op: 'delete', targets: [] },
     { type: 'runTaskOp', seq: 2, op: 'stop', runId: 'r', taskId: 't' },
     { type: 'runOp', seq: 2, op: 'switch', runId: 'r' },

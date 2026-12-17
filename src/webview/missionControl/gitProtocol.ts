@@ -1,3 +1,7 @@
+/** 配信担当以外のウィンドウの会話へGitの読み取り・操作・差分を求められたときの文言（Issue #2519）。 */
+export const OTHER_WINDOW_GIT =
+  '別のVS Codeウィンドウの会話です。Gitの表示と操作は、そのウィンドウのMission Controlで行ってください';
+
 export interface GitFile {
   path: string;
   from?: string;
