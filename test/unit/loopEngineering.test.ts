@@ -1,6 +1,5 @@
-import { readFileSync } from 'node:fs';
-import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { readManifestConfigurationProperties } from '../helpers/manifestConfiguration';
 import type { ChatItem } from '../../src/appserver/chatState';
 import {
   agentMessageFinalLine,
@@ -162,13 +161,8 @@ describe('既定の指示文', () => {
    * 設定を読めなかったときのフォールバックとテストの期待値になる。片方だけ直すと
    * 「テストは通るのに実際に送られる文面が違う」が起きるため、機械的に突き合わせる。
    */
-  const configuredDefault = (key: string): unknown => {
-    const raw = readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8');
-    const parsed = JSON.parse(raw) as {
-      contributes: { configuration: { properties: Record<string, { default?: unknown }> } };
-    };
-    return parsed.contributes.configuration.properties[key]?.default;
-  };
+  const configuredDefault = (key: string): unknown =>
+    readManifestConfigurationProperties()[key]?.default;
 
   it('package.jsonの既定値とモジュールの定数が一致する', () => {
     expect(configuredDefault('agent.chat.loopEngineering.initialInstruction')).toBe(

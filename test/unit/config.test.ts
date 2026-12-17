@@ -1,7 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { beforeEach, describe, expect, it } from 'vitest';
+import { readManifestConfigurationProperties } from '../helpers/manifestConfiguration';
 import {
   __resetPermissionFlagWarningForTestOnly,
   __resetPseudoWorktreeExcludeWarningForTestOnly,
@@ -886,11 +884,7 @@ describe('readAutoHandoffClassifierTimeoutMs（Issue #1097）', () => {
   });
 
   it('未設定なら120秒（package.jsonのdefaultとも一致する）', () => {
-    const manifest = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8')) as {
-      contributes: { configuration: { properties: Record<string, { default?: unknown }> } };
-    };
-    const declared =
-      manifest.contributes.configuration.properties['agent.autoHandoff.classifierTimeoutMs'];
+    const declared = readManifestConfigurationProperties()['agent.autoHandoff.classifierTimeoutMs'];
 
     expect(declared?.default).toBe(120_000);
     expect(readAutoHandoffClassifierTimeoutMs()).toBe(120_000);
@@ -915,10 +909,7 @@ describe('readTaskRunEndReviewConfig（Issue #2194）', () => {
   });
 
   it('未設定ならpackage.jsonのdefaultと同じ（有効・600秒・2回）', () => {
-    const manifest = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8')) as {
-      contributes: { configuration: { properties: Record<string, { default?: unknown }> } };
-    };
-    const props = manifest.contributes.configuration.properties;
+    const props = readManifestConfigurationProperties();
     const expected = {
       enabled: props['agent.taskRun.endReview.enabled']?.default,
       replanWindowSeconds: props['agent.taskRun.endReview.replanWindowSeconds']?.default,
@@ -969,11 +960,7 @@ describe('readAutoHandoffThresholdPercent（Issue #1079）', () => {
 
   it('既定はpackage.jsonのdefaultと一致する', () => {
     // package.jsonは`resolveJsonModule`を有効にしていないため実ファイルを読む
-    const manifest = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8')) as {
-      contributes: { configuration: { properties: Record<string, { default?: unknown }> } };
-    };
-    const declared =
-      manifest.contributes.configuration.properties['agent.autoHandoff.thresholdPercent'];
+    const declared = readManifestConfigurationProperties()['agent.autoHandoff.thresholdPercent'];
 
     expect(declared?.default).toBe(DEFAULT_AUTO_HANDOFF_THRESHOLD_PERCENT);
     expect(readAutoHandoffThresholdPercent()).toBe(DEFAULT_AUTO_HANDOFF_THRESHOLD_PERCENT);
@@ -1003,12 +990,7 @@ describe('readAutoHandoffEnabled（Issue #1091）', () => {
   });
 
   it('未指定ならONで、package.jsonのdefaultも同じ', () => {
-    const manifest = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8')) as {
-      contributes: {
-        configuration: { properties: Record<string, { default?: unknown; type?: unknown }> };
-      };
-    };
-    const declared = manifest.contributes.configuration.properties['agent.autoHandoff.enabled'];
+    const declared = readManifestConfigurationProperties()['agent.autoHandoff.enabled'];
 
     expect(declared?.type).toBe('boolean');
     expect(declared?.default).toBe(true);

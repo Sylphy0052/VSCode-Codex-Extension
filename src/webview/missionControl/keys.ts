@@ -658,8 +658,53 @@ export interface McPaletteEntry {
 }
 
 /**
- * 絞り込みと並べ替え。語を空白で区切り、すべてを名前かキーの表記に含む項目を残す。
- * 選んでいる項目に効く操作を上へ、同じ組の中では元の順を保つ。
+ * パレットの言い換え（Issue #2563）。左は操作名の前方一致、右は空白区切りの別名。
+ * 「消す」で削除・閉じる・クリアを、「止める」で中断・一時停止を引けるようにする。
+ * 左がどの操作名にも当たらなくなるとテストが落ちる（操作名を変えたら直す）。
+ */
+export const PALETTE_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ['新規セッション', '新しい 作る 開始 new create start'],
+  ['新しいrunを始める', '新規 作る 開始 new create start'],
+  ['セッションを閉じる', '消す 隠す close'],
+  ['セッションをarchive', 'アーカイブ 片付ける しまう 保管'],
+  ['セッションを削除', '消す 捨てる delete remove'],
+  ['履歴を開く', '過去 再開 探す history resume'],
+  ['handoff台帳を開く', '引き継ぎ 申し送り ハンドオフ ledger'],
+  ['runを一時停止', '止める 休止 待つ pause'],
+  ['runを中断', '止める 停止 キャンセル stop cancel abort'],
+  ['runを終える', '終了 止める 完了 finish end'],
+  ['中断したrunを再開', '続き 再実行 resume'],
+  ['表示の密度', 'コンパクト 詰める 狭く density compact'],
+  ['会話内を検索', '探す find search'],
+  ['指示に添付する', 'アップロード 画像 attach upload'],
+  ['送信キューを開く', '予約 待ち 取り消す queue'],
+  ['Plan modeに入る', 'プラン 計画'],
+  ['Fast modeを切り替える', '高速 速く'],
+  ['選んだセッションの名前を変える', 'リネーム 改名 rename title'],
+  ['選んだセッションを分岐する', 'フォーク 複製 コピー fork branch duplicate'],
+  ['選んだセッションをピン留め', '固定 ピン pin'],
+  ['選んだセッションの会話をクリア', '消す 消去 リセット clear reset'],
+  ['選んだセッションを新しいセッションへ引き継ぐ', 'handoff ハンドオフ 申し送り 移す'],
+  ['選んだセッションを発言の時点まで巻き戻す', '戻す 取り消す undo rewind'],
+  ['費用と利用枠の詳細', 'コスト 料金 使用量 cost usage quota'],
+  ['Mission Controlの設定', 'mc オプション 閾値 settings config'],
+  ['今の絞り込みに名前を付けて保存', 'フィルター ビュー filter view save'],
+  ['保存した絞り込み', 'フィルター ビュー filter view'],
+  ['選んだタスクの工程をやり直す', '再実行 リトライ retry rerun'],
+  ['選んだタスクの工程を停止', '止める 中断 stop cancel'],
+  ['コマンドパレット', '操作 探す command palette'],
+];
+
+/** 操作名に当たる言い換えをまとめて返す（無ければ空文字）。 */
+export function paletteAliases(label: string): string {
+  return PALETTE_ALIASES.filter(([prefix]) => label.startsWith(prefix))
+    .map(([, aliases]) => aliases)
+    .join(' ');
+}
+
+/**
+ * 絞り込みと並べ替え。語を空白で区切り、すべてを名前・キーの表記・言い換えのどれかに含む
+ * 項目を残す。選んでいる項目に効く操作を上へ、同じ組の中では元の順を保つ。
  */
 export function filterPalette(entries: readonly McPaletteEntry[], query: string): McPaletteEntry[] {
   const words = query
@@ -667,7 +712,8 @@ export function filterPalette(entries: readonly McPaletteEntry[], query: string)
     .split(/\s+/u)
     .filter((w) => w !== '');
   const matched = entries.filter((entry) => {
-    const haystack = `${entry.label} ${entry.keyLabel ?? ''}`.toLowerCase();
+    const haystack =
+      `${entry.label} ${entry.keyLabel ?? ''} ${paletteAliases(entry.label)}`.toLowerCase();
     return words.every((word) => haystack.includes(word));
   });
   return [

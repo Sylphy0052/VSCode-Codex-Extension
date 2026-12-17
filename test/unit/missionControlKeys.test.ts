@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   KEY_BINDINGS,
   KEY_HELP,
+  PALETTE_ALIASES,
   assignAccessKeys,
   bindingDisplay,
   boundLetters,
   filterPalette,
   mapKey,
+  paletteAliases,
   parseKeySpec,
   resolveKey,
   type McKeyInput,
@@ -270,5 +272,38 @@ describe('filterPalette', () => {
     ];
     expect(filterPalette(entries, 'REPO app').map((e) => e.id)).toEqual(['1']);
     expect(filterPalette(entries, 'shift+d').map((e) => e.id)).toEqual(['3']);
+  });
+
+  // 言い換え（Issue #2563）
+  const bindingLabels = KEY_BINDINGS.flatMap((b) =>
+    b.runsLabel === undefined ? [b.label] : [b.label, b.runsLabel],
+  );
+  const bindingEntries = bindingLabels.map((label, i) => entry(String(i), label, false));
+  const found = (query: string): string[] =>
+    filterPalette(bindingEntries, query).map((e) => e.label);
+
+  it('言い換えの語でも対応する操作が出る', () => {
+    const erase = found('消す');
+    expect(erase.some((l) => l.startsWith('セッションを削除'))).toBe(true);
+    expect(erase.some((l) => l.startsWith('セッションを閉じる'))).toBe(true);
+    expect(erase.some((l) => l.startsWith('選んだセッションの会話をクリア'))).toBe(true);
+
+    const stop = found('止める');
+    expect(stop.some((l) => l.startsWith('runを中断'))).toBe(true);
+    expect(stop.some((l) => l.startsWith('runを一時停止'))).toBe(true);
+
+    expect(found('アーカイブ').some((l) => l.startsWith('セッションをarchive'))).toBe(true);
+    expect(found('Rename').some((l) => l.startsWith('選んだセッションの名前を変える'))).toBe(true);
+  });
+
+  it('言い換えの表の左はどれも、いずれかの操作名の前方に一致する', () => {
+    const orphans = PALETTE_ALIASES.map(([prefix]) => prefix).filter(
+      (prefix) => !bindingLabels.some((label) => label.startsWith(prefix)),
+    );
+    expect(orphans).toEqual([]);
+  });
+
+  it('当たらない操作名の言い換えは空', () => {
+    expect(paletteAliases('この一覧')).toBe('');
   });
 });
