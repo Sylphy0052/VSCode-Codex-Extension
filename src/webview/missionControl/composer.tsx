@@ -45,6 +45,11 @@ export interface ComposerKeys {
   toggleQueue: () => void;
   /** 指示欄へ移り、`@`か`/`を入れて候補を出す。 */
   complete: (trigger: '@' | '/') => void;
+  /**
+   * 引用の下書きを、押した時点の指示欄のカーソル位置へ入れる（Issue #2401）。送信はしない。
+   * 別の会話の指示欄なら入れずに理由を返す。
+   */
+  insertQuote: (sessionKey: string, draft: string) => string | undefined;
 }
 
 export interface ComposerKeysRef {
@@ -488,6 +493,27 @@ export function Composer(props: {
         return;
       }
       insertAtCaret(trigger, true);
+    },
+    insertQuote: (sessionKey, draft) => {
+      if (sessionKey !== session.key) {
+        return '別の会話の指示欄には入れられません';
+      }
+      // プレビューを開いた後に打った文章も残すよう、押した時点の本文とカーソル位置へ入れる
+      const current = textRef.current;
+      const input = inputRef.current;
+      // 指示欄で範囲を選んでいても置き換えず、その後ろへ足す（入力済みの文章を消さない）
+      const start = Math.min(input?.selectionEnd ?? current.length, current.length);
+      const end = start;
+      const lead = start === 0 || current[start - 1] === '\n' ? '' : '\n';
+      const next = `${current.slice(0, start)}${lead}${draft}${current.slice(end)}`;
+      querySeq.current += 1;
+      setCompletion(undefined);
+      setText(next);
+      setLastInsert({ before: current, after: next, start, end });
+      const caret = start + lead.length + draft.length;
+      pendingRange.current = { start: caret, end: caret };
+      input?.focus();
+      return undefined;
     },
   };
   const ownKeys = useRef(props.keysRef.current);
