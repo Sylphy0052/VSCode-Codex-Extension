@@ -610,6 +610,8 @@ function applyResult(state: ChatState, event: Record<string, unknown>): ChatStat
   }
   const subtype = str(event['subtype']);
   const failed = event['is_error'] === true || (subtype !== '' && subtype !== 'success');
+  const resultText = str(event['result']);
+  const authFailed = failed && isAuthFailureText(resultText);
   // 取り込み待ちの指示が残っていれば、CLIはそれを次のターンとして続けて処理する
   // （Issue #2022）。応答中のままにし、待ち行列の次の指示を先に送らせない
   const continuing = state.held.length > 0;
@@ -618,14 +620,30 @@ function applyResult(state: ChatState, event: Record<string, unknown>): ChatStat
     items: settleUnansweredCommands(state.items),
     busy: continuing,
     turnFailed: failed,
+    // 認証の失敗は待っても解けない。上限と取り違えて自動再開・切替をしないよう理由を確定する。
+    // それ以外の失敗は従来どおり理由を決め打ちしない（上限の判定はレート制限の通知に委ねる）
+    turnFailureKind: authFailed ? 'other' : undefined,
+    turnAuthFailed: authFailed,
     successfulTurnSeq:
       subtype === 'success' && !failed && !continuing ? state.turnCompletionSeq + 1 : undefined,
-    turnResultText: str(event['result']),
+    turnResultText: resultText,
     turnTokens: readClaudeTurnTokens(event['usage']),
     claudeResultIds: resultId === '' ? resultIds : new Set(resultIds).add(resultId),
     // ターンの結果が確定した（issue #939）。Codexの `turn/completed` に対応する
     turnCompletionSeq: continuing ? state.turnCompletionSeq : state.turnCompletionSeq + 1,
   };
+}
+
+/**
+ * 認証の失敗でターンが落ちたときにCLIが`result`へ入れる文言（Issue #2427）。
+ * 2.1.351の本体の文字列から拾った。未ログイン・トークン切れ・取り消し・401を含む。
+ */
+const AUTH_FAILURE_PATTERN =
+  /Please run \/login|Not logged in|Invalid API key|OAuth token (?:has expired|revoked)|Login expired|authentication_error|authentication_failed|API Error: 401\b/i;
+
+/** 失敗したターンの結果の文言が認証の失敗を示すか。 */
+export function isAuthFailureText(text: string): boolean {
+  return AUTH_FAILURE_PATTERN.test(text);
 }
 
 /**

@@ -1948,3 +1948,48 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
     expect(statusOf('cmd')).toBe('interrupted');
   });
 });
+
+// 認証切れの判別（Issue #2427）。文言は2.1.351の本体の文字列から拾ったもの
+describe('認証の失敗で落ちたターン', () => {
+  it.each([
+    'Not logged in · Please run /login',
+    'OAuth token revoked · Please run /login',
+    'Login expired · Please run /login',
+    'Invalid API key · Fix external API key',
+    'API Error: 401 {"type":"error","error":{"type":"authentication_error"}}',
+  ])('「%s」を認証の失敗とし、上限ではない失敗に確定する', (result) => {
+    const state = apply([{ type: 'result', subtype: 'success', is_error: true, result }]);
+    expect(state.turnFailed).toBe(true);
+    expect(state.turnAuthFailed).toBe(true);
+    expect(state.turnFailureKind).toBe('other');
+  });
+
+  it('認証と関係ない失敗は理由を決め打ちしない', () => {
+    const state = apply([
+      { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'boom' },
+    ]);
+    expect(state.turnAuthFailed).toBe(false);
+    expect(state.turnFailureKind).toBeUndefined();
+  });
+
+  it('成功したターンは文言に/loginを含んでも認証の失敗としない', () => {
+    const state = apply([
+      { type: 'result', subtype: 'success', result: 'Please run /login で直ります' },
+    ]);
+    expect(state.turnAuthFailed).toBe(false);
+  });
+
+  it('次のターンが成功すれば認証の失敗を解く', () => {
+    const state = apply([
+      {
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: 'Not logged in · Please run /login',
+      },
+      { type: 'result', subtype: 'success', result: 'ok' },
+    ]);
+    expect(state.turnAuthFailed).toBe(false);
+    expect(state.turnFailureKind).toBeUndefined();
+  });
+});

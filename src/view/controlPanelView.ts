@@ -41,6 +41,7 @@ import { controlPanelScript } from './controlPanelScript';
 import { controlPanelStyles } from './controlPanelStyles';
 import { buildSectionSummaries, type SectionSummaries } from './controlPanelSummaries';
 import { formatAbsoluteTime } from './relativeTime';
+import { typeLoginCommand } from './loginTerminal';
 import {
   isClaudeEditableKey,
   isEditableKey,
@@ -1335,22 +1336,13 @@ function buildImportHistoryView(snapshot: ImportHistorySnapshot): ImportHistoryD
   };
 }
 
-const LOGIN_TERMINAL_NAME = 'Agent Sessions: ログイン';
 /** ブラウザでのOAuthを要するログインコマンド。両方ともCLIの`--help`で確認済み。 */
 const LOGIN_COMMANDS: Record<'codex' | 'claude', string> = {
   codex: 'codex login',
   claude: 'claude auth login',
 };
 
-/**
- * ブラウザでの操作が必要なログインをターミナルへ委ねる（issue #29）。
- *
- * コマンドは入力するだけで**自動実行はしない**（`sendText` の第2引数を `false` にする）。
- * ユーザーがコマンドを目で確認し、自分でEnterを押して初めて実行される。
- */
+/** ブラウザでの操作が必要なログインをターミナルへ委ねる（issue #29）。自動実行はしない。 */
 function openLoginTerminal(cli: 'codex' | 'claude'): void {
-  const existing = vscode.window.terminals.find((t) => t.name === LOGIN_TERMINAL_NAME);
-  const terminal = existing ?? vscode.window.createTerminal(LOGIN_TERMINAL_NAME);
-  terminal.show();
-  terminal.sendText(LOGIN_COMMANDS[cli], false);
+  typeLoginCommand(LOGIN_COMMANDS[cli]);
 }

@@ -48,6 +48,8 @@ import type { AskUserQuestionItem, AskUserQuestionSelections } from '../claude/a
 import { join } from 'node:path';
 import { debugLogCandidates } from '../claude/cliLocator';
 import { ensureProfileLayout, profileIdFromTranscriptPath } from '../claude/profileLayout';
+import { profileLoginCommand } from '../claude/authEnv';
+import { typeLoginCommand } from './loginTerminal';
 import type { ClaudeProfileStore } from '../claude/profileStore';
 import {
   createForkPointFinder,
@@ -438,6 +440,8 @@ interface ClaudePanel extends BaseChatPanel {
   limitAutoResume: LimitAutoResume;
   /** 上限で止まったことに対し、アカウント切り替えを済ませた上限の識別子（Issue #1924）。同じ上限で繰り返さない。 */
   limitSwitchKey: string | undefined;
+  /** 認証切れを案内したターンの完了番号（Issue #2427）。同じターンで繰り返さない。 */
+  authNoticeSeq: number | undefined;
   /**
    * 自動引き継ぎ（Issue #1079）を既に始めたか。
    *
@@ -4174,6 +4178,56 @@ export class ClaudeChatViewManager
   }
 
   /**
+   * プロファイルの会話が認証切れで落ちたら、その会話にだけ再ログインを案内する（Issue #2427）。
+   * 既定のアカウントへは切り替えない。ログインのコマンドはプロファイルの設定ディレクトリを
+   * 指すため、他のプロファイルや既定のアカウントの資格情報には触れない。
+   */
+  private maybeNoteProfileAuthExpired(
+    entry: ClaudePanel,
+    state: ChatState,
+    turnFinished: boolean,
+  ): void {
+    const profile = entry.session.getProfile();
+    if (
+      !turnFinished ||
+      entry.disposed ||
+      profile === undefined ||
+      !state.turnFailed ||
+      state.turnAuthFailed !== true ||
+      entry.authNoticeSeq === state.turnCompletionSeq
+    ) {
+      return;
+    }
+    entry.authNoticeSeq = state.turnCompletionSeq;
+    void this.noteProfileAuthExpired(entry, profile, state.turnCompletionSeq);
+  }
+
+  private async noteProfileAuthExpired(
+    entry: ClaudePanel,
+    profile: ClaudeProfileLaunch,
+    seq: number,
+  ): Promise<void> {
+    const stored = await this.profileStore?.get(profile.id).catch(() => undefined);
+    const name = stored?.name ?? profile.id;
+    const command = profileLoginCommand(profile.configDir);
+    entry.session.noteLocalEvent(
+      `profile-auth-expired-${String(seq)}`,
+      `この会話のプロファイル（${name}）の認証が切れています。ターミナルで \`${command}\` を実行して再ログインし、もう一度送ってください。既定のアカウントには切り替えていません。`,
+    );
+    const login = 'ターミナルでログイン';
+    void vscode.window
+      .showWarningMessage(
+        `「${entry.title}」のプロファイル（${name}）の認証が切れています。再ログインしてください。`,
+        login,
+      )
+      .then((picked) => {
+        if (picked === login) {
+          typeLoginCommand(command);
+        }
+      });
+  }
+
+  /**
    * 上限で止まった会話の最終手段（Issue #1924）。アカウントを切り替え、切り替えられたときだけ
    * 止まった会話へ「続けて」を送る。同じ上限の通知で複数の会話が止まっても、切り替えは1回に
    * 揃え、残りの会話は切り替え済みのアカウントで続けるだけにする。
@@ -4870,6 +4924,7 @@ export class ClaudeChatViewManager
         },
       }),
       limitSwitchKey: undefined,
+      authNoticeSeq: undefined,
       autoHandoffStarted: false,
       autoHandoffFailedTurnSeq: undefined,
       autoHandoffOfferedTurnSeq: undefined,
@@ -5155,6 +5210,7 @@ export class ClaudeChatViewManager
     }
     this.scheduleLimitAutoResume(entry, state, turnFinished);
     this.maybeSwitchOnLimit(entry, state, turnFinished);
+    this.maybeNoteProfileAuthExpired(entry, state, turnFinished);
     this.maybeAutoHandoff(entry, state);
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する
     // （`loop/start`とautoReplyは排他のため、どちらが先でも実害は無い）
