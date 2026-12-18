@@ -15,6 +15,7 @@ import type { ChatState } from '../appserver/chatState';
 import type { LoopStopReason } from '../loop/loopController';
 import type { Logger } from '../log';
 import type { Provider } from '../orchestrator/workflow';
+import { isIdleState } from '../view/whenIdle';
 
 export interface ReadOnlySessionInput {
   provider: Provider;
@@ -59,6 +60,12 @@ const ALLOWED_TOOL = 'WebSearch';
 /** 利用者が直接送った発言への応答が終わったかを見る間隔。 */
 const IDLE_POLL_MS = 500;
 
+/**
+ * 応答中でないのに送信待ちの発言が残り続けたら、会話が止まったとみなすまでの時間。CLIが落ちると、
+ * 待っていた発言は送られないまま残る。
+ */
+const STUCK_QUEUE_MS = 10_000;
+
 /** 読み取り専用の会話を開く。開けなければ例外を投げる。 */
 export async function openReadOnlySession(
   host: TaskSessionHost,
@@ -98,11 +105,6 @@ export async function openReadOnlySession(
   return createReadOnlySession(session, () => denied, log);
 }
 
-/** 応答中か、送信待ちの発言があるか。 */
-function isOccupied(state: ChatState): boolean {
-  return state.busy || state.queued.length > 0;
-}
-
 function createReadOnlySession(
   session: TaskSession,
   deniedCount: () => number,
@@ -119,24 +121,33 @@ function createReadOnlySession(
   session.onFinished((reason, state) => {
     stopReason = reason;
     turnText = state.turnResultText;
-    occupied = isOccupied(state);
+    current = state;
   });
   // 参加者のタブへは利用者も直接送れる。その応答の途中で問いを送ると、利用者への答えを問いの答えと
   // 取り違えるため、終わるまで待つ
-  let occupied = false;
+  let current: ChatState | undefined;
   session.onStateChanged((state) => {
-    occupied = isOccupied(state);
+    current = state;
   });
   const waitUntilFree = async (
     timeoutMs: number,
     signal: AbortSignal | undefined,
-  ): Promise<boolean> => {
+  ): Promise<'free' | 'timeout' | 'stuck'> => {
     const deadline = Date.now() + timeoutMs;
-    while (occupied && signal?.aborted !== true && session.isDisposed?.() !== true) {
-      if (Date.now() >= deadline) return false;
+    let busyAt = Date.now();
+    while (
+      current !== undefined &&
+      !isIdleState(current) &&
+      signal?.aborted !== true &&
+      session.isDisposed?.() !== true
+    ) {
+      const now = Date.now();
+      if (now >= deadline) return 'timeout';
+      if (current.busy) busyAt = now;
+      else if (now - busyAt >= STUCK_QUEUE_MS) return 'stuck';
       await new Promise((resolve) => setTimeout(resolve, IDLE_POLL_MS));
     }
-    return true;
+    return 'free';
   };
 
   return {
@@ -152,7 +163,12 @@ function createReadOnlySession(
       };
       const before = unusable();
       if (before !== undefined) return before;
-      if (!(await waitUntilFree(timeoutMs, signal))) {
+      const wait = await waitUntilFree(timeoutMs, signal);
+      if (wait === 'stuck') {
+        broken = '送信待ちの発言が送られないまま、会話が止まっている';
+        return { ok: false, kind: 'failed', reason: broken };
+      }
+      if (wait === 'timeout') {
         return {
           ok: false,
           kind: 'timeout',

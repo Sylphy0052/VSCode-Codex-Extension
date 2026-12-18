@@ -466,6 +466,7 @@ describe('ClaudeChatViewManager', () => {
       ['設定行の承認方法', { type: 'config', key: 'approvalMode', value: 'acceptEdits' }],
       ['設定行の「既定」', { type: 'config', key: 'approvalMode', value: '' }],
       ['承認レベル', { type: 'approvalLevel', level: 'auto' }],
+      ['承認レベル（全承認）', { type: 'approvalLevel', level: 'full' }],
     ])(
       'researchOnlyの会話では、%sを変えても受け付けない（Issue #2622）',
       async (_name, message) => {
@@ -488,6 +489,8 @@ describe('ClaudeChatViewManager', () => {
         };
         expect(panels.get(session.sessionId)?.permissionMode).toBe('manual');
         expect(applied).not.toHaveBeenCalled();
+        // 全承認の同意を求める前に断る
+        expect(__mock.messages.warnings).toHaveLength(1);
         expect(__mock.messages.warnings.join()).toContain('承認方法は変えられません');
       },
     );

@@ -645,6 +645,17 @@ describe('読み取り専用の会話', () => {
     expect(fake.prompts).toEqual(['問い']);
   });
 
+  it('CLIが落ちて送信待ちの発言が残った会話は、期限を待たずに失敗とする', async () => {
+    const { session, fake } = await open(() => '答え', 'claude');
+    fake.notify(true, ['送信待ち']);
+    const asked = session.ask('問い', { timeoutMs: 600_000 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    fake.notify(false, ['送信待ち']);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await asked).toMatchObject({ ok: false, kind: 'failed' });
+    expect(fake.prompts).toEqual([]);
+  });
+
   it('応答が終わらなければ期限切れ、待つ間に取り消されたか閉じられたら問いを送らない', async () => {
     const { session, fake } = await open(() => '答え', 'claude');
     fake.notify(true);

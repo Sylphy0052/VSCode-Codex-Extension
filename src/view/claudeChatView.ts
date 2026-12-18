@@ -5967,6 +5967,10 @@ export class ClaudeChatViewManager
       this.log.warn(`承認レベルの変更要求が不正です: ${String(level)}`);
       return;
     }
+    if (this.rejectResearchOnlyModeChange(entry)) {
+      this.refreshSettings(entry);
+      return;
+    }
     // 取り消された場合も表示を現在値へ戻すため、結果によらず再送する
     if (!isUnsafeLevel(level) || (await this.settings.confirmClaudeFullApproval())) {
       await this.setTabPermissionMode(entry, claudePermissionModeForLevel(level));
@@ -6002,9 +6006,6 @@ export class ClaudeChatViewManager
    * （`orchestrator/taskConfig.ts`）、全承認では承認要求が来ず危険判定も働かなくなるため。
    */
   private async setTabPermissionMode(entry: ClaudePanel, mode: string): Promise<void> {
-    if (this.rejectResearchOnlyModeChange(entry)) {
-      return;
-    }
     if (mode === 'bypassPermissions' && entry.taskConfig !== undefined) {
       void vscode.window.showWarningMessage(
         'タスクの設定で起動したタブは全承認にできません。承認方法は変えていません。',

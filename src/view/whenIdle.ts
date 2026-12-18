@@ -51,10 +51,21 @@ export function whenIdle(
   return { cancel: () => settle(), notifyClosed: () => settle(handlers.onClosed) };
 }
 
-/** 待機の判定に使う、Codex・Claude Codeの会話に共通の項目。 */
+/** 待機の判定に使う、Codex・Claude Codeの会話の状態に共通の項目。 */
+export interface IdleState {
+  busy: boolean;
+  queued: readonly unknown[];
+  restore?: unknown;
+}
+
+/** 応答中でも、送信待ちでも、復元中でもないか。 */
+export function isIdleState(state: IdleState): boolean {
+  return !state.busy && state.queued.length === 0 && !state.restore;
+}
+
 export interface IdlePanel {
   disposed: boolean;
-  session: { getState(): { busy: boolean; queued: readonly unknown[]; restore?: unknown } };
+  session: { getState(): IdleState };
   stateListeners: Array<(state: never) => void>;
 }
 
@@ -65,10 +76,7 @@ export function panelIdlePort<TPanel extends IdlePanel>(
 ): IdlePort {
   return {
     isOpen: () => !entry.disposed && isListed(entry),
-    isIdle: () => {
-      const state = entry.session.getState();
-      return !state.busy && state.queued.length === 0 && !state.restore;
-    },
+    isIdle: () => isIdleState(entry.session.getState()),
     onStateChanged: (listener) => {
       const wrapped = (): void => listener();
       entry.stateListeners.push(wrapped);
