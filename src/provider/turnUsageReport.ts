@@ -1,4 +1,14 @@
-import type { TurnTokens } from './turnUsage';
+/**
+ * `TurnTokens`（`turnUsage.ts`）と構造が合う最小の形。`turnUsage.ts`はNodeのモジュールを読むので、
+ * webviewの型検査へ引き込まないよう、ここでは直接importしない。
+ */
+interface TokenFields {
+  inputTokens?: number | undefined;
+  cachedInputTokens?: number | undefined;
+  cacheWriteInputTokens?: number | undefined;
+  outputTokens?: number | undefined;
+  totalTokens?: number | undefined;
+}
 
 /** 期間別の集計（Issue #2432）へ渡すターンの利用量。会話の本文やアカウント名は持たない。 */
 export type UsageCli = 'claude' | 'codex' | 'antigravity';
@@ -36,12 +46,17 @@ export interface TurnUsageReport {
   models: readonly ModelTurnUsage[];
 }
 
+/** jsonlの1行。 */
+export interface TurnUsageRecord extends TurnUsageReport {
+  v: 1;
+}
+
 export type TurnUsageSink = (report: TurnUsageReport) => void;
 
 /** `TurnTokens`をモデルの行へ直す。何も取れていなければ`undefined`。 */
 export function modelUsageFromTokens(
   model: string,
-  tokens: TurnTokens | undefined,
+  tokens: TokenFields | undefined,
   costUsd?: number,
 ): ModelTurnUsage | undefined {
   if (tokens === undefined && costUsd === undefined) {

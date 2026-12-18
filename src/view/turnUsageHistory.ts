@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tokenCount } from '../provider/turnUsage';
 import type {
   ModelTurnUsage,
+  TurnUsageRecord,
   TurnUsageReport,
   TurnUsageStatus,
   UsageCli,
@@ -32,11 +33,6 @@ const MAX_MODELS = 20;
 const MAX_LINE_LENGTH = 64 * 1024;
 const CLIS: readonly UsageCli[] = ['claude', 'codex', 'antigravity'];
 const STATUSES: readonly TurnUsageStatus[] = ['final', 'provisional', 'missing'];
-
-/** jsonlの1行。 */
-export interface TurnUsageRecord extends TurnUsageReport {
-  v: 1;
-}
 
 export function turnUsageDir(globalStorageDir: string): string {
   return join(globalStorageDir, TURN_USAGE_DIR_NAME);
@@ -301,4 +297,50 @@ export async function readTurnUsage(
   }
   records.sort((a, b) => a.at - b.at);
   return records;
+}
+
+/**
+ * 記録の始まり（最も古い行の時刻、ms）。記録が無ければ`undefined`。最も古い日のファイルだけを読む。
+ * 期間別の集計は導入後の記録だけなので、これより前は「対象外の期間」として示す。
+ */
+export async function firstTurnUsageAt(globalStorageDir: string): Promise<number | undefined> {
+  const dir = turnUsageDir(globalStorageDir);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw e;
+  }
+  const days = names
+    .map((name) => ({ name, start: dayStartOf(name) }))
+    .filter((d): d is { name: string; start: number } => d.start !== undefined)
+    .sort((a, b) => a.start - b.start);
+  for (const { name } of days) {
+    let text: string;
+    try {
+      text = await readFile(join(dir, name), 'utf8');
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        continue;
+      }
+      throw e;
+    }
+    let first: number | undefined;
+    for (const line of text.split('\n')) {
+      if (line === '' || line.length > MAX_LINE_LENGTH) continue;
+      try {
+        const record = normalizeTurnUsageRecord(JSON.parse(line));
+        if (record !== undefined && (first === undefined || record.at < first)) first = record.at;
+      } catch {
+        continue;
+      }
+    }
+    if (first !== undefined) {
+      return first;
+    }
+  }
+  return undefined;
 }

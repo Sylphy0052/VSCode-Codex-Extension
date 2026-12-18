@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ModelTurnUsage } from '../../src/provider/turnUsageReport';
+import type { ModelTurnUsage, TurnUsageRecord } from '../../src/provider/turnUsageReport';
 import {
   dayInZone,
   dayStartInZone,
@@ -8,7 +8,6 @@ import {
   sumHistory,
   type TokenPrice,
 } from '../../src/view/tokenHistory';
-import type { TurnUsageRecord } from '../../src/view/turnUsageHistory';
 
 const TOKYO = 'Asia/Tokyo';
 const UTC = 'UTC';

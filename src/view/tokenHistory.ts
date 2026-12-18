@@ -1,5 +1,4 @@
-import type { ModelTurnUsage } from '../provider/turnUsageReport';
-import type { TurnUsageRecord } from './turnUsageHistory';
+import type { ModelTurnUsage, TurnUsageRecord } from '../provider/turnUsageReport';
 
 /**
  * 閉じた会話も含む期間別のトークン・費用の集計（Issue #2432）。vscodeに依らない。
@@ -64,6 +63,13 @@ export interface TokenHistoryResult {
   provisionalTurns: number;
   /** 記録の始まりより前にかかる日。一部または全部が記録前で、実際より少なく出る。 */
   uncoveredDays: string[];
+}
+
+/** 画面へ返す集計。期間内のモデル（絞り込みの選択肢）と記録の始まりを足したもの。 */
+export interface LoadedTokenHistory extends TokenHistoryResult {
+  models: string[];
+  /** 記録の始まり（ms）。記録が無ければ`undefined`。 */
+  coverageStart: number | undefined;
 }
 
 export interface SumHistoryOptions {

@@ -50,6 +50,7 @@ import type {
   McSnapshot,
   McTarget,
   McTurn,
+  McTokenHistory,
   McUsageHistory,
   McTodo,
   McTodoInput,
@@ -158,6 +159,8 @@ export interface ReplyResult {
   changedFiles?: string[] | undefined;
   /** `usageHistory`の応答（Issue #2176）。 */
   usageHistory?: McUsageHistory | undefined;
+  /** `tokenHistory`の応答（Issue #2432）。 */
+  tokenHistory?: McTokenHistory | undefined;
   providerHealth?: McProviderHealth | undefined;
   configSyncPreview?: McConfigSyncPreview | undefined;
   configSyncApplied?: McConfigSyncApplied | undefined;
@@ -339,6 +342,13 @@ export interface Bridge {
   deleteFilter(name: string): Promise<ReplyResult>;
   /** 作業履歴から利用枠の推移を組ませる（Issue #2176）。 */
   usageHistory(): Promise<ReplyResult>;
+  /** 期間別のトークン・費用の集計（Issue #2432）。 */
+  tokenHistory(query: {
+    from: string;
+    to: string;
+    timeZone: string;
+    modelId?: string | undefined;
+  }): Promise<ReplyResult>;
   providerHealth(sourceId: McProviderHealth['sourceId'], refresh: boolean): Promise<ReplyResult>;
   /** 設定の同期の比較（Issue #2414）。 */
   configSyncPreview(from: McConfigCli, to: McConfigCli): Promise<ReplyResult>;
@@ -539,6 +549,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           paths: message.paths,
           changedFiles: message.changedFiles,
           usageHistory: message.usageHistory,
+          tokenHistory: message.tokenHistory,
           providerHealth: message.providerHealth,
           configSyncPreview: message.configSyncPreview,
           configSyncApplied: message.configSyncApplied,
@@ -721,6 +732,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     deleteFilter: (name) => call({ type: 'deleteFilter', name }),
     providerHealth: (sourceId, refresh) => call({ type: 'providerHealth', sourceId, refresh }),
     usageHistory: () => call({ type: 'usageHistory' }),
+    tokenHistory: (query) => call({ type: 'tokenHistory', ...query }),
     configSyncPreview: (from, to) => call({ type: 'configSyncPreview', from, to }),
     configSyncApply: (from, to, destVersion, selectedIds) =>
       call({ type: 'configSyncApply', from, to, destVersion, selectedIds }),

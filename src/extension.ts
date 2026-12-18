@@ -380,6 +380,8 @@ import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
 import { setTurnUsageSink } from './provider/turnUsageSink';
 import { TurnUsageStore } from './view/turnUsageHistory';
+import { parseTokenPrices } from './view/tokenHistory';
+import { loadTokenHistory } from './view/tokenHistoryLoader';
 import {
   backfillHandoffLinksFromWorkHistory,
   readRelationLinks,
@@ -3559,6 +3561,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         backupRoot: path.join(context.globalStorageUri.fsPath, 'config-sync-backups'),
         now: () => new Date(),
       })),
+      // 期間別のトークン・費用（Issue #2432）。ターンごとの利用量の履歴から読む
+      (query) => {
+        const config = vscode.workspace.getConfiguration('agent');
+        return loadTokenHistory(
+          context.globalStorageUri.fsPath,
+          query,
+          parseTokenPrices(config.get<unknown>('missionControl.tokenPrices')),
+          Date.now(),
+          normalizeRetentionDays(config.get<unknown>('missionControl.historyRetentionDays')),
+        );
+      },
     );
     if (webOpenings) viewOpenings = webOpenings(manager, history);
     return manager;
