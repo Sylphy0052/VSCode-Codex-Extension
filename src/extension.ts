@@ -6631,7 +6631,7 @@ async function forkFromTurn(
     result.threadId,
     `${codex.tabTitle(session)} (分岐)`,
     session.cwd,
-    owner?.id,
+    owner?.id ?? null,
   );
   tree.refresh();
   return true;

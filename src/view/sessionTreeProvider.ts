@@ -395,10 +395,10 @@ export function buildSessionTreeItem(
       `- id: \`${session.id}\``,
       ...(session.archived ? ['- アーカイブ済み'] : []),
       // 別アカウントのプロファイルの会話（Issue #2427）。名前は利用者が付けた外部由来の文字なので
-      // 1行化・切り詰めを通す。名前が引けなければID
+      // 1行化・切り詰めを通し、囲みを閉じるバッククォートを置き換える。名前が引けなければID
       ...(session.profileId !== undefined
         ? [
-            `- プロファイル: \`${sanitizeInlineText(options.profileName ?? session.profileId, 40)}\``,
+            `- プロファイル: \`${sanitizeInlineText(options.profileName ?? session.profileId, 40).replaceAll('`', "'")}\``,
           ]
         : []),
       // 旧「ピン留め済み」から文言変更（Issue #1366）

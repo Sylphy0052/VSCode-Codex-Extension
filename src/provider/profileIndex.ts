@@ -55,17 +55,19 @@ export class ProfileIndex<T extends { id: string; name: string }> {
       }
       throw e;
     }
+    const broken = (): Error =>
+      new Error(
+        `プロファイルの索引（${join(this.root, INDEX_FILE)}）が壊れています。直すか消してから使ってください`,
+      );
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch {
       // 空として扱うと、次の追加で残りのプロファイルを索引から消してしまう。壊れたことを伝えて止める
-      throw new Error(
-        `プロファイルの索引（${join(this.root, INDEX_FILE)}）が壊れています。直すか消してから使ってください`,
-      );
+      throw broken();
     }
     if (!Array.isArray(parsed)) {
-      return [];
+      throw broken();
     }
     const profiles: T[] = [];
     for (const item of parsed) {

@@ -102,6 +102,9 @@ describe('ClaudeProfileStore', () => {
     await writeFile(join(home, 'profiles', 'index.json'), '{');
     await expect(store.list()).rejects.toThrow('壊れています');
     await expect(store.add('a', 'p1')).rejects.toThrow('壊れています');
+    // 配列でないJSONも同じ（空として扱うと、次の追加で索引が上書きされる）
+    await writeFile(join(home, 'profiles', 'index.json'), '{}');
+    await expect(store.list()).rejects.toThrow('壊れています');
   });
 
   it('索引の表示名は読むときにも検査する', async () => {

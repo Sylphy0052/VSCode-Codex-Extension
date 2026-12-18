@@ -47,10 +47,12 @@ describe('codexLoginCommand', () => {
     expect(cmd.endsWith(" CODEX_HOME='/h/it'\\''s' '/bin/codex' login")).toBe(true);
   });
 
-  it('PowerShellは$env:で設定して後で外す', () => {
+  it('PowerShellは$env:で設定し、外した変数を後で元の値へ戻す', () => {
     const cmd = codexLoginCommand('C:\\h', 'codex', 'win32');
     expect(cmd).toContain("$env:CODEX_HOME='C:\\h'");
-    expect(cmd).toContain('Remove-Item Env:OPENAI_API_KEY');
-    expect(cmd.endsWith('Remove-Item Env:CODEX_HOME')).toBe(true);
+    expect(cmd).toContain("foreach ($k in 'OPENAI_API_KEY',");
+    expect(cmd.indexOf("& 'codex' login")).toBeLessThan(
+      cmd.indexOf('Set-Item "Env:$k" $saved[$k]'),
+    );
   });
 });

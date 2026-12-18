@@ -7,6 +7,7 @@
  * プロファイルの子プロセスへ渡さない環境変数。`CODEX_HOME`の資格情報より優先されうるもの
  * （残すと別アカウントの会話がこの鍵で動く）と、状態DBの置き場所（残すと履歴が混ざる）。
  * 接続先を変える`OPENAI_BASE_URL`などは、社内の中継のために設定されうるので残す。
+ * 名前で挙げているので、Codexが認証や状態DBの変数を足したらここへ加える。
  */
 export const PROFILE_EXCLUDED_ENV_KEYS: readonly string[] = [
   'OPENAI_API_KEY',
@@ -69,7 +70,7 @@ export function codexSpawnEnv(options: {
 
 /**
  * 利用者が端末で実行するログインのコマンド。ホームと実行ファイルは引用符で囲む。
- * Windowsの端末の既定はPowerShellなので、そこでは`$env:`で設定し、終わったら戻す。
+ * Windowsの端末の既定はPowerShellなので、そこでは`$env:`で設定し、終わったら元の値へ戻す。
  * APIキーの環境変数は、残るとログインが別のアカウントを見るので外す。
  */
 export function codexLoginCommand(
@@ -81,14 +82,14 @@ export function codexLoginCommand(
     // PowerShellは`'`のほか‘’‚‛も単引用符として扱うので、どれも重ねてエスケープする
     const ps = (s: string): string =>
       `'${s.replace(/['\u2018\u2019\u201A\u201B]/g, (c) => c + c)}'`;
-    const clear = PROFILE_EXCLUDED_ENV_KEYS.map(
-      (k) => `Remove-Item Env:${k} -ErrorAction SilentlyContinue`,
-    );
+    const keys = [...PROFILE_EXCLUDED_ENV_KEYS, 'CODEX_HOME'].map((k) => `'${k}'`).join(',');
+    const remove = 'Remove-Item "Env:$k" -ErrorAction SilentlyContinue';
     return [
-      ...clear,
+      '$saved=@{}',
+      `foreach ($k in ${keys}) { $saved[$k]=[Environment]::GetEnvironmentVariable($k); ${remove} }`,
       `$env:CODEX_HOME=${ps(home)}`,
       `& ${ps(executable)} login`,
-      'Remove-Item Env:CODEX_HOME',
+      `foreach ($k in $saved.Keys) { if ($saved[$k]) { Set-Item "Env:$k" $saved[$k] } else { ${remove} } }`,
     ].join('; ');
   }
   const sh = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;

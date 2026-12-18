@@ -300,7 +300,7 @@ export class SessionStore {
     }
   }
 
-  /** プロファイルを順に読む。1つの失敗で他を止めず、失敗の有無を添えて返す。 */
+  /** プロファイル（既定のホームは渡さない）を順に読む。1つの失敗で他を止めず、失敗の有無を添えて返す。 */
   private async readEachProfile<T>(
     sources: readonly RolloutSource[],
     read: (source: RolloutSource) => Promise<T>,

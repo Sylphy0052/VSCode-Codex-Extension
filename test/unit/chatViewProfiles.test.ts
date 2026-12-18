@@ -500,6 +500,18 @@ describe('ChatViewManager: 会話ごとのプロファイル (Issue #2427)', () 
     expect(internals(manager).panels.size).toBe(0);
   });
 
+  it('既定のアカウントと分かっている会話（分岐した直後など）は、持ち主を調べずに開く', async () => {
+    const ownerOf = vi.fn(async () => {
+      throw new Error('アカウントを確かめられません');
+    });
+    const { manager, defaultConn } = createManager({ ownerOf });
+    void manager.openThread('thread-N', '分岐', '/workspace/root', null);
+    await vi.waitFor(() =>
+      expect(defaultConn.requests.some((r) => r.method === 'thread/resume')).toBe(true),
+    );
+    expect(ownerOf).not.toHaveBeenCalled();
+  });
+
   it('持ち主が既定なら（ownerOfが何も返さなければ）従来どおり既定の接続で開く', async () => {
     const { manager, defaultConn, created } = createManager({ ownerOf: async () => undefined });
     void manager.openThread('thread-D2', '既定', '/workspace/root');

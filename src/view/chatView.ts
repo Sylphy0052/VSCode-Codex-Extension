@@ -3774,8 +3774,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     threadId: string,
     title: string,
     cwd: string | undefined,
-    /** 会話のアカウントのプロファイル（Issue #2427）。省略時は履歴の持ち主から決める。 */
-    profileId?: string,
+    /**
+     * 会話のアカウントのプロファイル（Issue #2427）。`null`は既定のアカウントと分かっている会話
+     * （分岐した直後など、履歴がまだ書かれていないもの）。省略時は履歴の持ち主から決める。
+     */
+    profileId?: string | null,
   ): Promise<void> {
     if (this.conversations.owner(threadId)) {
       throw new Error('共通画面で購読中の会話です。購読を解除してから開いてください');
@@ -3788,7 +3791,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
     // 別アカウントのスレッドはresume・forkできないので、持ち主のアカウントの接続で開く
     let launch: ProfileLaunchResult | undefined;
-    if (profileId !== undefined) {
+    if (profileId === null) {
+      launch = undefined;
+    } else if (profileId !== undefined) {
       launch = await this.prepareProfile(profileId);
     } else if (this.profileHost?.ownerOf !== undefined) {
       launch = await this.prepareOwnerProfile(threadId);
@@ -3938,6 +3943,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     persistModelSettings = true,
     profile?: ProfileConnection,
   ): ChatPanel {
+    // ここから呼び出し元がエントリを登録するまで`await`が無いので、予約は先に外してよい。
+    // 組み立てが例外で終わっても予約が残らない
+    profile?.release();
     const connection = profile?.connection ?? this.connection;
     // sessionのコールバックはentryを参照するが、実際に呼ばれるのはentry代入後
     // （closureが束縛するのは変数、呼び出し時点の値を読む。既存コードと同じ流儀）。
@@ -4044,8 +4052,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       autoReplyHistory: [],
       autoReplyReflexAbort: new AbortController(),
     };
-    // 呼び出し側はこの直後に同期で開始待ち・一覧へ載せるので、以後は開いている会話として数えられる
-    profile?.release();
     // 会話を開いた直後に、そのアカウントの使用率を1回読む
     if (profile !== undefined) this.refreshProfileUsage(profile.id);
     return entry;
@@ -5837,7 +5843,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     this.log.info(`分岐しました: ${threadId} → ${newThreadId}`);
     await this.persistModelSettings(entry, newThreadId);
-    await this.openThread(newThreadId, title, undefined, entry.profileId);
+    await this.openThread(newThreadId, title, undefined, entry.profileId ?? null);
     return newThreadId;
   }
 
@@ -5878,7 +5884,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.log.info(`レビューを開始しました: ${reviewThreadId} (${deliveryChoice.delivery})`);
       if (deliveryChoice.delivery === 'detached') {
         await this.persistModelSettings(entry, reviewThreadId);
-        await this.openThread(reviewThreadId, 'レビュー', entry.cwd, entry.profileId);
+        await this.openThread(reviewThreadId, 'レビュー', entry.cwd, entry.profileId ?? null);
       }
     } catch (e) {
       this.reportError(e);
