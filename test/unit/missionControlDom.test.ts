@@ -549,7 +549,12 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     doc.querySelector<HTMLButtonElement>('.git-file')?.click();
     await tick();
     const selection = { op: 'stage', index: 0 };
-    expect(last()?.request).toEqual({ action: 'preview', token: 'read', selection });
+    expect(last()?.request).toEqual({
+      action: 'preview',
+      token: 'read',
+      root: '/w/app',
+      selection,
+    });
     deliver({
       type: 'reply',
       seq: last()?.seq,
