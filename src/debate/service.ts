@@ -318,6 +318,13 @@ export class DebateService {
         const reason = this.describeFailure(error instanceof Error ? error.message : String(error));
         this.deps.log.error(`議論 ${plan.id} が失敗しました: ${reason}`);
         this.deps.ui.notify('warn', `議論を続けられませんでした: ${reason}`);
+        if (this.disposed) return;
+        // 結論を待っている元の会話へも、終わったことを伝える
+        this.deliver(
+          origin,
+          `# 議論の記録 ${plan.id}\n\n議題: ${plan.topic}\n\n想定外の失敗で終わり、結論は出ていない: ${reason}`,
+          plan.id,
+        );
       })
       .finally(() => {
         this.running = undefined;

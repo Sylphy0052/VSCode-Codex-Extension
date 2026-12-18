@@ -303,6 +303,20 @@ describe('議論の進行と結論の返却（Issue #2622）', () => {
     expect(documents).toHaveLength(1);
   });
 
+  it('想定外の例外で終わっても、失敗の理由を伏せ字にして元の会話へ返す', async () => {
+    const { service, notices } = setup({
+      ui: { withProgress: () => Promise.reject(new Error('壊れた hunter2')) },
+    });
+    const { origin, sent } = makeOrigin();
+    await service.startFromTool(origin, { topic: '議題' });
+    await settle();
+    expect(notices.join()).toContain('壊れた ［伏せ字］');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('結論は出ていない: 壊れた ［伏せ字］');
+    expect(sent[0]).not.toContain('hunter2');
+    expect((await service.startFromTool(origin, { topic: '議題' })).accepted).toBe(true);
+  });
+
   it('キャンセルすると実行中のターンを止め、以後は送らず、取消の記録を返す', async () => {
     const { service, sessions, cancel } = setup({ replies: { codex: () => 'hang' } });
     const { origin, sent } = makeOrigin();
