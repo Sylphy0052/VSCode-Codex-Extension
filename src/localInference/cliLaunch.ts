@@ -21,6 +21,8 @@ const PROVIDER_SWITCHES = [
 export interface LocalModelTarget {
   endpoint: LocalInferenceEndpoint;
   modelId: string;
+  /** 推論先が実際に読み込む文脈の上限（トークン）。分からなければ`undefined`。 */
+  contextTokens?: number | undefined;
 }
 
 /** 利用者の除外指定を残したまま、ループバックを足す。`*`（すべて除外）は単独でだけ効くため触らない。 */
@@ -54,6 +56,8 @@ export function claudeLocalEnv(
     ANTHROPIC_BASE_URL: target.endpoint.baseUrl,
     ANTHROPIC_AUTH_TOKEN: PLACEHOLDER_TOKEN,
     ANTHROPIC_API_KEY: '',
+    // 利用者が別の接続先向けに設定したヘッダー（鍵を含みうる）を推論先へ送らない
+    ANTHROPIC_CUSTOM_HEADERS: '',
     ANTHROPIC_MODEL: target.modelId,
     // 会話の裏で使う小さいモデルやsubagentも、同じモデルへそろえる
     ANTHROPIC_SMALL_FAST_MODEL: target.modelId,
@@ -64,15 +68,22 @@ export function claudeLocalEnv(
     CLAUDE_CODE_SUBAGENT_MODEL: target.modelId,
     // 接続先を変えても残る`api.anthropic.com`への通信を止める
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    // 渡さないと、知らないモデルの上限を100万トークンと仮定して圧縮が働かない
+    ...(target.contextTokens === undefined
+      ? {}
+      : { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(target.contextTokens) }),
   };
 }
 
-/** `--settings`へ渡す値。利用者・プロジェクトの`settings.json`の`env`より優先される。 */
+/**
+ * `--settings`へ渡す値。利用者・プロジェクトの`settings.json`より優先される。`apiKeyHelper`は
+ * 残すと、利用者の鍵が`x-api-key`として推論先へ送られる（実測）ため、空で打ち消す。
+ */
 export function claudeLocalSettings(
   target: LocalModelTarget,
   inherited: Readonly<NodeJS.ProcessEnv>,
-): { env: Record<string, string> } {
-  return { env: claudeLocalEnv(target, inherited) };
+): { env: Record<string, string>; apiKeyHelper: string } {
+  return { env: claudeLocalEnv(target, inherited), apiKeyHelper: '' };
 }
 
 /** Codexの`model_providers`に足すキー。利用者が`config.toml`に書いた提供元と混ざらない名前にする。 */

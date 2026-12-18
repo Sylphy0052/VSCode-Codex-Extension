@@ -10,6 +10,8 @@ import type {
 
 /** 一覧・状態の問い合わせは推論を伴わず、すぐ返る。返らなければ使えない接続先とみなす。 */
 const REQUEST_TIMEOUT_MS = 5_000;
+/** 大きいモデルをディスクから読み込む時間を見込む。 */
+const LOAD_TIMEOUT_MS = 300_000;
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -123,6 +125,16 @@ export class OllamaRuntime implements LocalInferenceRuntime {
     return this.request('/api/show', readDetail, { signal, body: { model: modelId } });
   }
 
+  async loadModel(modelId: string, signal?: AbortSignal): Promise<RuntimeResult<void>> {
+    // 指示文を付けない`/api/generate`は、推論をせずに読み込みだけを行う
+    const loaded = await this.request(
+      '/api/generate',
+      (body) => (asRecord(body)?.['done'] === true ? true : undefined),
+      { signal, body: { model: modelId, stream: false }, timeoutMs: LOAD_TIMEOUT_MS },
+    );
+    return loaded.status === 'ok' ? { status: 'ok', data: undefined } : loaded;
+  }
+
   pullModel(): Promise<RuntimeResult<void>> {
     return unsupported('モデルの取得');
   }
@@ -142,9 +154,9 @@ export class OllamaRuntime implements LocalInferenceRuntime {
   private async request<T>(
     path: string,
     read: (body: unknown) => T | undefined,
-    options: { signal?: AbortSignal | undefined; body?: unknown },
+    options: { signal?: AbortSignal | undefined; body?: unknown; timeoutMs?: number },
   ): Promise<RuntimeResult<T>> {
-    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? this.timeoutMs);
     const signal =
       options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
     try {
