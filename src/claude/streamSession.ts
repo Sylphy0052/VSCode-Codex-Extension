@@ -1,4 +1,6 @@
 import { TurnUsageLog } from '../provider/turnUsage';
+import type { TurnUsageSink } from '../provider/turnUsageReport';
+import { ModelUsageMeter } from './modelUsageMeter';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { ApprovalDecision } from '../appserver/approvals';
@@ -197,6 +199,7 @@ export interface ClaudeProfileLaunch {
 
 export class ClaudeStreamSession {
   private readonly turnUsageLog = new TurnUsageLog();
+  private readonly modelUsageMeter = new ModelUsageMeter();
   private identity: object | undefined;
   get processEnded(): boolean {
     return this.identity !== undefined && this.proc === undefined;
@@ -443,6 +446,9 @@ export class ClaudeStreamSession {
   // 取り込み待ちの指示があると、画面の完了番号は変わらなくても相談のターンは終わる。
   onAdvisorTurnEnd: (() => void) | undefined;
 
+  /** ターンごとの利用量を受け取る（期間別の集計、Issue #2432）。 */
+  onTurnUsage: TurnUsageSink | undefined;
+
   canConsult(name: string): boolean {
     return (
       !this.interruptedUsagePending &&
@@ -632,6 +638,8 @@ export class ClaudeStreamSession {
   ): void {
     this.lastInitMcpServers = undefined;
     this.lastInitCapabilities = undefined;
+    // 累計はプロセスごとに数え直す。起点は起動直後の`get_usage`で取り直す
+    this.modelUsageMeter.reset();
     if (options.target.kind !== 'new') {
       const owner = this.profileResolver?.(options.target.sessionId);
       if (owner === 'deleted') {
@@ -2320,6 +2328,7 @@ export class ClaudeStreamSession {
             this.log.info(
               this.turnUsageLog.line('claude', outcome, next.turnTokens, completedState),
             );
+            this.reportTurnUsage(event, next);
             // 次の送信後に届いた中断結果は使用量と重複判定にだけ使う。
             if (outcome === 'interrupted' && this.interruptedUsageBoundary !== undefined) {
               if (next.claudeResultIds) {
@@ -2561,6 +2570,7 @@ export class ClaudeStreamSession {
 
     if (outgoing?.kind === 'sessionCost') {
       const sessionCost = readSessionCost(response.payload, Date.now());
+      this.noteModelUsageBaseline(response.payload);
       // 追加クレジット（issue #204）も同じ応答（`rate_limits.extra_usage`）から読む。
       // 別の制御要求を足す必要が無いため、`sessionCost`の応答待ちにそのまま相乗りする
       const extraUsage = readExtraUsage(response.payload);
@@ -2764,6 +2774,7 @@ export class ClaudeStreamSession {
     this.interruptedUsagePending = false;
     this.earlyInterruptEchoes.clear();
     this.log.info(this.turnUsageLog.line('claude', 'interrupted', undefined));
+    this.reportMissingTurnUsage();
   }
 
   private recordUnfinishedTurnUsage(includeBusy = false): void {
@@ -2774,7 +2785,54 @@ export class ClaudeStreamSession {
     this.interruptedUsageBoundary = undefined;
     if (outstanding) {
       this.log.info(this.turnUsageLog.line('claude', 'failed', undefined));
+      this.reportMissingTurnUsage();
     }
+  }
+
+  /** 起動直後の`get_usage`が返した累計を、次のターンの差分の起点にする。 */
+  private noteModelUsageBaseline(payload: unknown): void {
+    const session = (payload as { session?: { model_usage?: unknown } } | null | undefined)
+      ?.session;
+    if (session?.model_usage !== undefined) {
+      this.modelUsageMeter.setBaseline(session.model_usage);
+    }
+  }
+
+  /** `result`のモデル別の累計から1ターン分を出して渡す。重複したresultはここへ来ない。 */
+  private reportTurnUsage(event: Record<string, unknown>, next: ChatState): void {
+    const metered = this.modelUsageMeter.take(event['modelUsage'], next.turnTokens);
+    const sink = this.onTurnUsage;
+    const conversation = next.threadId;
+    if (sink === undefined || conversation === undefined) {
+      return;
+    }
+    const uuid = event['uuid'];
+    sink({
+      cli: 'claude',
+      account: this.profile?.id ?? 'default',
+      conversation,
+      turnId: typeof uuid === 'string' && uuid !== '' ? uuid : randomUUID(),
+      at: Date.now(),
+      status: 'final',
+      models: metered.models,
+    });
+  }
+
+  /** 利用量を取れなかったターン（強制終了・中断後に届かないresult）を欠測として渡す。 */
+  private reportMissingTurnUsage(): void {
+    const conversation = this.state.threadId;
+    if (this.onTurnUsage === undefined || conversation === undefined) {
+      return;
+    }
+    this.onTurnUsage({
+      cli: 'claude',
+      account: this.profile?.id ?? 'default',
+      conversation,
+      turnId: randomUUID(),
+      at: Date.now(),
+      status: 'missing',
+      models: [],
+    });
   }
 
   /**

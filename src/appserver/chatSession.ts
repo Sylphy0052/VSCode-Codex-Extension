@@ -1,4 +1,5 @@
-import { TurnUsageLog } from '../provider/turnUsage';
+import { TurnUsageLog, type TurnTokens } from '../provider/turnUsage';
+import { modelUsageFromTokens, type TurnUsageSink } from '../provider/turnUsageReport';
 import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
 import type { Logger } from '../log';
@@ -104,6 +105,10 @@ interface WaitingPrompt {
 export class ChatSession {
   private state: ChatState = initialChatState;
   private readonly turnUsageLog = new TurnUsageLog();
+  /** ターンごとの利用量の受け取り先（期間別の集計、Issue #2432）。 */
+  onTurnUsage: TurnUsageSink | undefined;
+  /** 集計に残すアカウントの参照（プロファイルID）。既定のアカウントは未設定。 */
+  usageAccount: string | undefined;
   private readonly waiting = new Map<number | string, WaitingApproval>();
   /** 回答待ちの問い合わせ。応答を返すまでapp-serverは待ち続ける。 */
   private readonly waitingPrompts = new Map<number | string, WaitingPrompt>();
@@ -1029,6 +1034,11 @@ export class ChatSession {
             this.endSummaryUsageState(next),
           ),
         );
+        this.reportTurnUsage(
+          this.state.codexTurnUsage?.turnId ?? this.state.turnId,
+          next.turnTokens,
+          next.turnFailed || interrupted ? 'provisional' : 'final',
+        );
       }
       this.update(next);
     }
@@ -1303,7 +1313,37 @@ export class ChatSession {
     this.log.info(
       this.turnUsageLog.line('codex', 'failed', undefined, this.endSummaryUsageState(next)),
     );
+    this.reportTurnUsage(
+      this.state.codexTurnUsage?.turnId ?? this.state.turnId,
+      this.state.turnTokens,
+      'provisional',
+    );
     this.update(next);
+  }
+
+  /**
+   * 完了したターンの利用量を渡す。完了は確定値、中断・失敗は最後に見えた値を暫定値にする。
+   * 値が1つも見えていなければ欠測。ターンIDが分からなければ数えられない（重複を判別できない）。
+   */
+  private reportTurnUsage(
+    turnId: string | undefined,
+    tokens: TurnTokens | undefined,
+    status: 'final' | 'provisional',
+  ): void {
+    const conversation = this.state.threadId;
+    if (this.onTurnUsage === undefined || conversation === undefined || turnId === undefined) {
+      return;
+    }
+    const row = modelUsageFromTokens(this.state.observedModel?.model ?? 'unknown', tokens);
+    this.onTurnUsage({
+      cli: 'codex',
+      account: this.usageAccount ?? 'default',
+      conversation,
+      turnId,
+      at: Date.now(),
+      status: row === undefined ? 'missing' : status,
+      models: row === undefined ? [] : [row],
+    });
   }
 
   /** 画面を閉じるときなど。保留中の要求を全て拒否して解放し、覚えていた状態も破棄する。 */
