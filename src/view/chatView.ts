@@ -376,6 +376,8 @@ const VIEW_TYPE = 'codex.chat';
 const LIMIT_AUTO_RESUME_INSTRUCTION = '前回の作業を続けて。現在の状態を確認してから再開して。';
 /** Mission Controlから閉じる前の`turn/interrupt`の応答を待つ上限（Issue #2149の1）。 */
 const CLOSE_INTERRUPT_TIMEOUT_MS = 5_000;
+/** 重複の確認のために他のプロファイルのアカウントを読む期限。通常の応答は数秒で返る。 */
+const PROFILE_ACCOUNT_READ_TIMEOUT_MS = 20_000;
 
 /**
  * Codexチャットパネルの生成オプション（design.md §14.48、issue #287）。
@@ -436,8 +438,8 @@ export interface CodexProfileHost {
   /** ログイン案内のコマンド。既定は`codexLoginCommand`。 */
   loginCommand?: (home: string) => string;
   /**
-   * rolloutの置き場所から会話の持ち主のプロファイルIDを決める口。履歴の持ち主の検索は
-   * 別のcommitで入れるため、無い間は既定のアカウントとして動く。
+   * rolloutの置き場所から会話の持ち主のプロファイルIDを決める口。既定のアカウントの会話は
+   * `undefined`を返し、確かめられないときは例外にする。省略すると既定のアカウントとして動く。
    */
   ownerOf?: (threadId: string) => string | undefined | Promise<string | undefined>;
 }
@@ -935,7 +937,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return parseAccountRead(response.result);
   }
 
-  /** 開いているエントリのうち、そのプロファイルの会話（脇道の質問を含む）。 */
+  /** 開いているエントリのうち、そのプロファイル（`undefined`は既定）の会話。脇道の質問を含む。 */
   private profileEntries(profileId: string | undefined): ChatPanel[] {
     return [...this.allPanels(), ...this.sideQuestionEntries.values()].filter(
       (e) => e.profileId === profileId && !e.disposed,
@@ -1057,16 +1059,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     excludeId?: string,
   ): Promise<Array<{ id: string; name: string; account: AccountView | undefined }>> {
     const profiles = (await this.profileHost?.store.list?.()) ?? [];
-    const result: Array<{ id: string; name: string; account: AccountView | undefined }> = [];
-    for (const profile of profiles) {
-      if (profile.id === excludeId) continue;
-      result.push({
-        id: profile.id,
-        name: profile.name,
-        account: await this.readProfileAccountOnce(profile),
-      });
-    }
-    return result;
+    return Promise.all(
+      profiles
+        .filter((profile) => profile.id !== excludeId)
+        .map(async (profile) => ({
+          id: profile.id,
+          name: profile.name,
+          account: await this.readProfileAccountOnce(profile),
+        })),
+    );
   }
 
   /** 既定のアカウント。読めなければ`undefined`。 */
@@ -1091,12 +1092,20 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         () => undefined,
         profile.homeDir,
       );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('時間内に応答がありませんでした')),
+        PROFILE_ACCOUNT_READ_TIMEOUT_MS,
+      );
+    });
     try {
-      return await this.readAccountOn(connection);
+      return await Promise.race([this.readAccountOn(connection), timeout]);
     } catch (e) {
       this.log.warn(`プロファイルのアカウントを確認できませんでした: ${errorMessage(e)}`);
       return undefined;
     } finally {
+      clearTimeout(timer);
       // 起動済みの接続は会話が使っているので閉じない。一時的なものだけ閉じる
       if (started === undefined) connection.dispose();
     }
@@ -1393,6 +1402,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       await Promise.allSettled(targets.map((entry) => this.reconnectAfterRelogin(entry)));
       this.refreshProfileUsage(profileId);
       return result;
+    } catch (e) {
+      // 起動し直しや確認そのものの失敗。会話を「読み込み中」のまま残さず、やり直せる状態にする
+      const message = `ログインを確認できませんでした: ${errorMessage(e)}`;
+      this.log.error(message);
+      for (const entry of targets) {
+        this.reloginBlocked.add(entry);
+        entry.session.resumeFailed(message);
+      }
+      return { ok: false, message };
     } finally {
       this.relogining.delete(profileId);
       release();
@@ -1825,8 +1843,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (source === undefined) {
       this.conversations.disconnect();
     }
-    // 切れた接続の会話だけを解放する。別のアカウントの承認待ちは生きている
-    for (const entry of this.allPanels().filter((e) => e.profileId === source)) {
+    // 切れた接続の会話だけを解放する。別のアカウントの承認待ちは生きている。脇道の質問も
+    // 対象にする（回答の待ち合わせは`busy`が下りるまで終わらない）
+    for (const entry of this.profileEntries(source)) {
       try {
         entry.session.releasePendingApprovals();
         // `turn/start`等を待っている最中に切れた場合、`busy: true`のままでは
@@ -3737,11 +3756,17 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   /**
-   * 履歴の会話の持ち主のプロファイル。rolloutの置き場所から決める検索は別のcommitで入れる
-   * ため、差し込み口が無い間は既定のアカウントとして動く。
+   * 履歴の会話の持ち主のプロファイルで、起動の準備をする。持ち主を確かめられないときは、
+   * 既定のアカウントとして開かずに失敗を返す。
    */
-  private ownerProfileOf(threadId: string): string | undefined | Promise<string | undefined> {
-    return this.profileHost?.ownerOf?.(threadId);
+  private async prepareOwnerProfile(threadId: string): Promise<ProfileLaunchResult> {
+    let owner: string | undefined;
+    try {
+      owner = await this.profileHost?.ownerOf?.(threadId);
+    } catch (e) {
+      return { ok: false, message: errorMessage(e) };
+    }
+    return this.prepareProfile(owner);
   }
 
   /** 既存のスレッドを開く。 */
@@ -3762,11 +3787,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
 
     // 別アカウントのスレッドはresume・forkできないので、持ち主のアカウントの接続で開く
-    let ownerProfile = profileId;
-    if (ownerProfile === undefined && this.profileHost?.ownerOf !== undefined) {
-      ownerProfile = await this.ownerProfileOf(threadId);
+    let launch: ProfileLaunchResult | undefined;
+    if (profileId !== undefined) {
+      launch = await this.prepareProfile(profileId);
+    } else if (this.profileHost?.ownerOf !== undefined) {
+      launch = await this.prepareOwnerProfile(threadId);
     }
-    const launch = ownerProfile === undefined ? undefined : await this.prepareProfile(ownerProfile);
     if (launch !== undefined && !launch.ok) {
       this.reportProfileFailure(launch.message);
       return;
@@ -3857,9 +3883,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
     // 持ち主のプロファイルがあれば、その接続で復元する。解決できなければ既定のアカウントへは
     // 切り替えず、パネルを閉じる
-    const ownerProfile =
-      this.profileHost?.ownerOf === undefined ? undefined : await this.ownerProfileOf(threadId);
-    const launch = ownerProfile === undefined ? undefined : await this.prepareProfile(ownerProfile);
+    const launch =
+      this.profileHost?.ownerOf === undefined
+        ? undefined
+        : await this.prepareOwnerProfile(threadId);
     if (launch !== undefined && !launch.ok) {
       this.reportProfileFailure(launch.message);
       panel.dispose();

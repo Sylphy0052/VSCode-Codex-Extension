@@ -70,7 +70,13 @@ export class SessionActions {
 
   async run(action: SessionAction, sessionId: string): Promise<CommandResult> {
     const args = buildActionArgs(action, sessionId);
-    const profileHome = await this.profileHomeOf(sessionId);
+    let profileHome: string | undefined;
+    try {
+      profileHome = await this.profileHomeOf(sessionId);
+    } catch (e) {
+      // 持ち主が分からない会話を既定のホームで操作しない。呼び出し側はCLIの失敗と同じに扱う
+      return { code: 1, stderr: e instanceof Error ? e.message : String(e) };
+    }
     return this.runner.run(
       this.codexPath(),
       args,

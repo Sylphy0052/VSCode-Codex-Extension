@@ -3,18 +3,28 @@
  * 分だけを作る。書き換えると同じ拡張ホストの他の拡張へ及ぶ。
  */
 
-/** `CODEX_HOME`の資格情報より優先されうる環境変数。残すと別アカウントの会話がこの鍵で動く。 */
-export const CODEX_AUTH_ENV_KEYS: readonly string[] = [
+/**
+ * プロファイルの子プロセスへ渡さない環境変数。`CODEX_HOME`の資格情報より優先されうるもの
+ * （残すと別アカウントの会話がこの鍵で動く）と、状態DBの置き場所（残すと履歴が混ざる）。
+ * 接続先を変える`OPENAI_BASE_URL`などは、社内の中継のために設定されうるので残す。
+ */
+export const PROFILE_EXCLUDED_ENV_KEYS: readonly string[] = [
   'OPENAI_API_KEY',
   'CODEX_API_KEY',
   'CODEX_ACCESS_TOKEN',
+  'OPENAI_ORGANIZATION',
+  'OPENAI_PROJECT',
+  'OPENAI_FEDERATION_RULE_ID',
+  'OPENAI_IDENTITY_TOKEN_FILE',
+  'OPENAI_IDENTITY_TOKEN_SOURCE',
+  'CODEX_SQLITE_HOME',
 ];
 
-/** 認証の環境変数を除いた写しを返す。Windowsは大文字小文字を区別しないため、綴りの違いも外す。元は変えない。 */
-export function withoutCodexAuthEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/** `PROFILE_EXCLUDED_ENV_KEYS`を除いた写しを返す。Windowsは大文字小文字を区別しないため、綴りの違いも外す。元は変えない。 */
+export function withoutProfileExcludedEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
-    if (CODEX_AUTH_ENV_KEYS.includes(key.toUpperCase())) {
+    if (PROFILE_EXCLUDED_ENV_KEYS.includes(key.toUpperCase())) {
       continue;
     }
     out[key] = value;
@@ -48,7 +58,7 @@ export function codexSpawnEnv(options: {
 }): NodeJS.ProcessEnv | undefined {
   const base = options.base ?? process.env;
   if (options.profileHome !== undefined) {
-    return withCodexHome(withoutCodexAuthEnv(base), options.profileHome);
+    return withCodexHome(withoutProfileExcludedEnv(base), options.profileHome);
   }
   const configured = options.configuredHome?.trim() ?? '';
   if (configured === '') {
@@ -71,7 +81,7 @@ export function codexLoginCommand(
     // PowerShellは`'`のほか‘’‚‛も単引用符として扱うので、どれも重ねてエスケープする
     const ps = (s: string): string =>
       `'${s.replace(/['\u2018\u2019\u201A\u201B]/g, (c) => c + c)}'`;
-    const clear = CODEX_AUTH_ENV_KEYS.map(
+    const clear = PROFILE_EXCLUDED_ENV_KEYS.map(
       (k) => `Remove-Item Env:${k} -ErrorAction SilentlyContinue`,
     );
     return [
@@ -82,5 +92,5 @@ export function codexLoginCommand(
     ].join('; ');
   }
   const sh = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
-  return `env ${CODEX_AUTH_ENV_KEYS.map((k) => `-u ${k}`).join(' ')} CODEX_HOME=${sh(home)} ${sh(executable)} login`;
+  return `env ${PROFILE_EXCLUDED_ENV_KEYS.map((k) => `-u ${k}`).join(' ')} CODEX_HOME=${sh(home)} ${sh(executable)} login`;
 }

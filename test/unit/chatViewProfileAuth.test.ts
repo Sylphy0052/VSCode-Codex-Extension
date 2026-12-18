@@ -77,6 +77,8 @@ class ProfileConnection extends FakeAppServerConnection {
   override request(method: string, params: unknown): Promise<JsonRpcMessage> {
     if (method === 'account/read') {
       this.requests.push({ id: 0, method, params });
+      // 応答しないapp-serverを模す
+      if (this.account === 'never') return new Promise(() => undefined);
       return Promise.resolve({ id: 0, result: this.account });
     }
     if (method === 'account/rateLimits/read') {
@@ -94,6 +96,13 @@ class ProfileConnection extends FakeAppServerConnection {
       return Promise.resolve({ id: 0, result: {} });
     }
     return super.request(method, params);
+  }
+
+  disposed = false;
+
+  override dispose(): void {
+    this.disposed = true;
+    super.dispose();
   }
 
   restart(): void {
@@ -474,6 +483,42 @@ describe('ChatViewManager: プロファイルの利用枠・認証切れ・再�
       expect(ok.ok).toBe(true);
       expect(resumes()).toBe(1);
       expect(p1.session.getState().restore).toBeUndefined();
+    });
+
+    it('確認の途中で例外が出ても、会話を読み込み中のまま残さず、次の確認で戻る', async () => {
+      const { manager, profileConns, p1 } = await threeConversations();
+      const c1 = profileConns.get('p1') as ProfileConnection;
+      const restart = vi.spyOn(c1, 'restart').mockImplementationOnce(() => {
+        throw new Error('起動できません');
+      });
+      const failed = await manager.reloginProfile('p1');
+      expect(failed).toEqual({
+        ok: false,
+        message: 'ログインを確認できませんでした: 起動できません',
+      });
+      expect(p1.session.getState().restore?.state).toBe('failed');
+
+      const ok = await manager.reloginProfile('p1');
+      expect(ok.ok).toBe(true);
+      expect(restart).toHaveBeenCalledTimes(2);
+      expect(p1.session.getState().restore).toBeUndefined();
+    });
+
+    it('他のプロファイルが応答しなければ期限で打ち切り、一時的な接続を閉じて続ける', async () => {
+      const ctx = await threeConversations();
+      const internal = ctx.manager as unknown as { closeConnection(id: string): void };
+      internal.closeConnection('p2');
+      ctx.profileConns.delete('p2');
+      ctx.accounts['p2'] = 'never';
+      vi.useFakeTimers();
+      try {
+        const pending = ctx.manager.reloginProfile('p1');
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect((await pending).ok).toBe(true);
+        expect(ctx.profileConns.get('p2')?.disposed).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('未起動のプロファイルとの重複も再ログインで断る', async () => {

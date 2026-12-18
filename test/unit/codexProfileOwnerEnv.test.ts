@@ -77,7 +77,7 @@ describe('SessionActionsは持ち主のホームで動かす', () => {
         throw new Error('探索に失敗');
       },
     );
-    await expect(actions.run('delete', ID)).rejects.toThrow('探索に失敗');
+    expect(await actions.run('delete', ID)).toEqual({ code: 1, stderr: '探索に失敗' });
     expect(r.calls).toEqual([]);
   });
 

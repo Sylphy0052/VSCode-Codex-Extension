@@ -79,6 +79,17 @@ describe('ensureCodexProfileLayout', () => {
     expect(await readFile(path, 'utf8')).toBe('model = "mine"\n');
   });
 
+  it('既定のsqlite_homeは写さない（状態DBを共有すると履歴が混ざる）', async () => {
+    await writeFile(
+      join(defaultHome, 'config.toml'),
+      'sqlite_home = "/shared"\nmodel = "x"\n[tui]\nsqlite_home = "keep"\n',
+    );
+    await ensureCodexProfileLayout(profileDir, defaultHome);
+    expect(await readFile(join(profileDir, 'config.toml'), 'utf8')).toBe(
+      'cli_auth_credentials_store = "file"\nmodel = "x"\n[tui]\nsqlite_home = "keep"\n',
+    );
+  });
+
   it('既定のconfig.tomlが無ければ1行だけのファイルを作る', async () => {
     await ensureCodexProfileLayout(profileDir, defaultHome);
     expect(await readFile(join(profileDir, 'config.toml'), 'utf8')).toBe(

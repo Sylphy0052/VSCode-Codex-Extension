@@ -267,6 +267,36 @@ describe('SessionStore: プロファイルの履歴の合流', () => {
   });
 });
 
+describe('SessionStore: 読めないプロファイル', () => {
+  it('一覧から抜けたことを1回だけ警告し、読めるようになったら次の更新で出す', async () => {
+    const fs = new FakeFs(buildFiles());
+    fs.failPrefix = P1;
+    const { store } = build({ fs });
+    const warnings: string[] = [];
+    store.attachProfileHomes(
+      async () => registered,
+      (message) => warnings.push(message),
+    );
+    expect((await store.list(options())).sessions.map((s) => s.id)).not.toContain(ID_P1);
+    await store.list(options());
+    expect(warnings).toEqual(['プロファイルworkの履歴を読めません: 読めません']);
+    fs.failPrefix = undefined;
+    expect((await store.list(options())).sessions.map((s) => s.id)).toContain(ID_P1);
+  });
+
+  it('どこにも無いIDを引くたびにプロファイルを読み直さない', async () => {
+    const { fs, store } = build({ profiles: registered });
+    await store.getSessions([ID_NOWHERE]);
+    const first = fs.listRolloutCalls;
+    await store.getSessions([ID_NOWHERE]);
+    const cached = fs.listRolloutCalls - first;
+    expect(cached).toBeLessThan(first);
+    store.invalidateFileFallback();
+    await store.getSessions([ID_NOWHERE]);
+    expect(fs.listRolloutCalls - first - cached).toBe(first);
+  });
+});
+
 describe('SessionStore.ownerOf', () => {
   it('既定のホームの会話は既定、プロファイルの会話はそのID', async () => {
     const { store } = build({ profiles: registered });
@@ -299,5 +329,29 @@ describe('SessionStore.ownerOf', () => {
     fs.failPrefix = P1;
     const { store } = build({ fs, profiles: registered });
     expect(await store.ownerOf(ID_P2)).toBe('private');
+  });
+
+  it('読めないプロファイルがあって見つからなければ、既定とせず例外にする', async () => {
+    const fs = new FakeFs(buildFiles());
+    fs.failPrefix = P1;
+    const { store } = build({ fs, profiles: registered });
+    await expect(store.ownerOf(ID_P1)).rejects.toThrow('アカウントを確かめられません');
+    // 既定のホームにある会話は、プロファイルが読めなくても既定
+    expect(await store.ownerOf(ID_DEFAULT_NEW)).toBeUndefined();
+  });
+
+  it('プロファイルの一覧が読めないときも、ディレクトリから持ち主を見つける。無ければ例外', async () => {
+    const { store } = build();
+    const warnings: string[] = [];
+    store.attachProfileHomes(
+      async () => {
+        throw new Error('索引が壊れています');
+      },
+      (message) => warnings.push(message),
+    );
+    expect(await store.ownerOf(ID_P1)).toBe('work');
+    await expect(store.ownerOf(ID_NOWHERE)).rejects.toThrow('アカウントを確かめられません');
+    // 同じ失敗の警告は重ねない
+    expect(warnings).toEqual(['プロファイルの一覧を読めません: 索引が壊れています']);
   });
 });

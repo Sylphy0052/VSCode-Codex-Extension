@@ -643,12 +643,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const codexProfiles = new CodexProfileStore(home);
   // 一覧のツールチップに出す名前。履歴を読むたびに索引から引き直す
   const codexProfileNames = new Map<string, string>();
-  store.attachProfileHomes(async () => {
-    const profiles = await codexProfiles.list();
-    codexProfileNames.clear();
-    for (const p of profiles) codexProfileNames.set(p.id, p.name);
-    return profiles.map((p) => ({ id: p.id, homeDir: p.homeDir }));
-  });
+  store.attachProfileHomes(
+    async () => {
+      const profiles = await codexProfiles.list();
+      codexProfileNames.clear();
+      for (const p of profiles) codexProfileNames.set(p.id, p.name);
+      return profiles.map((p) => ({ id: p.id, homeDir: p.homeDir }));
+    },
+    (message) => log.warn(message),
+  );
   // 会話の持ち主のプロファイルのホーム。プロファイルの会話を既定のホームで操作しない
   const profileHomeOfThread = async (threadId: string): Promise<string | undefined> => {
     const owner = await store.ownerOf(threadId);
@@ -6602,7 +6605,15 @@ async function forkFromTurn(
   ownerOf: (target: SessionSummary) => Promise<{ id: string; home: string } | undefined>,
 ): Promise<boolean> {
   // プロファイルの会話は、持ち主のホームで分岐する。既定のホームでは見つからず失敗する（Issue #2427）
-  const owner = await ownerOf(session);
+  let owner: { id: string; home: string } | undefined;
+  try {
+    owner = await ownerOf(session);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    log.error(`分岐に失敗しました: ${reason}`);
+    void vscode.window.showErrorMessage(`分岐に失敗しました: ${reason}`);
+    return false;
+  }
   const result = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: 'この指示から分岐しています…' },
     () => appServer.forkThread(session.id, turnId, owner?.home),

@@ -400,6 +400,26 @@ describe('ChatViewManager: 会話ごとのプロファイル (Issue #2427)', () 
     );
   });
 
+  it('接続が切れたら、回答待ちの脇道の質問も時間切れを待たずに失敗を返す', async () => {
+    const { manager, profileConn, pEntry } = await twoConversations();
+    const run = manager as unknown as {
+      runSideQuestion(entry: unknown, question: string, signal: AbortSignal): Promise<string>;
+    };
+    const answer = run.runSideQuestion(pEntry, 'なぜ?', new AbortController().signal);
+    const failed = expect(answer).rejects.toThrow('回答が返りませんでした');
+    await vi.waitFor(() =>
+      expect(profileConn.requests.some((r) => r.method === 'thread/fork')).toBe(true),
+    );
+    profileConn.resolveFirst('thread/fork', { thread: { id: 'thread-S' } });
+    await vi.waitFor(() =>
+      expect(profileConn.requests.some((r) => r.method === 'turn/start')).toBe(true),
+    );
+    profileConn.resolveFirst('turn/start', { turn: { id: 'turn-S' } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    profileConn.simulateDisconnect();
+    await failed;
+  });
+
   it('開いている会話があるプロファイルの接続は閉じず、閉じた後は閉じられる', async () => {
     const { manager, profileConn, pEntry } = await twoConversations();
     expect(manager.profileConversationCounts().get('p1')).toBe(1);
@@ -463,6 +483,19 @@ describe('ChatViewManager: 会話ごとのプロファイル (Issue #2427)', () 
     await manager.openThread('thread-G', '削除済み', '/workspace/root');
     expect(__mock.messages.errors).toHaveLength(1);
     expect(__mock.messages.errors[0]).toContain('登録されていないプロファイル');
+    expect(defaultConn.requests.some((r) => r.method === 'thread/resume')).toBe(false);
+    expect(internals(manager).panels.size).toBe(0);
+  });
+
+  it('履歴の持ち主を確かめられなければ、既定のアカウントで開かず理由を出す', async () => {
+    const { manager, defaultConn } = createManager({
+      ownerOf: async () => {
+        throw new Error('アカウントを確かめられません');
+      },
+    });
+    await manager.openThread('thread-U', '不明', '/workspace/root');
+    expect(__mock.messages.errors).toHaveLength(1);
+    expect(__mock.messages.errors[0]).toContain('アカウントを確かめられません');
     expect(defaultConn.requests.some((r) => r.method === 'thread/resume')).toBe(false);
     expect(internals(manager).panels.size).toBe(0);
   });

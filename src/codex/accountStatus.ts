@@ -1,20 +1,6 @@
 import type { AccountView } from '../provider/account';
 
-/**
- * Codexの `account/read` からログイン状態を組み立てる（issue #29、design.mdのTP-53）。
- *
- * 実測（codex-cli 0.147.0。`codex app-server generate-json-schema --out` のスキーマも参照）:
- * `account/read`（`GetAccountParams { refreshToken? }` → `GetAccountResponse { account,
- * requiresOpenaiAuth }`）は**スレッドを開始していなくても呼べる**。
- *
- * `account` は `Account`（スキーマ定義）の判別共用体で、`type` が
- * `'chatgpt' | 'apiKey' | 'amazonBedrock'` のいずれか。ChatGPTアカウントでのログインは
- * 実測で確認済み。APIキー／Amazon Bedrockはスキーマ根拠のみ（この環境ではChatGPT
- * アカウントでログイン済みのため、他のtypeは実際には観測していない）。
- *
- * 秘密情報（トークン等）はこの応答にそもそも含まれない。`email` はアカウントの識別に
- * 必要な範囲として表示する（design.mdの受入基準どおり、それ以上は扱わない）。
- */
+/** ChatGPTアカウントでのログインを表す`AccountView.method`の値。 */
 export const CHATGPT_METHOD = 'ChatGPTアカウント';
 
 /**
@@ -37,6 +23,21 @@ export function isSameChatgptAccount(a: AccountView, b: AccountView): boolean {
   );
 }
 
+/**
+ * Codexの `account/read` からログイン状態を組み立てる（issue #29、design.mdのTP-53）。
+ *
+ * 実測（codex-cli 0.147.0。`codex app-server generate-json-schema --out` のスキーマも参照）:
+ * `account/read`（`GetAccountParams { refreshToken? }` → `GetAccountResponse { account,
+ * requiresOpenaiAuth }`）は**スレッドを開始していなくても呼べる**。
+ *
+ * `account` は `Account`（スキーマ定義）の判別共用体で、`type` が
+ * `'chatgpt' | 'apiKey' | 'amazonBedrock'` のいずれか。ChatGPTアカウントでのログインは
+ * 実測で確認済み。APIキー／Amazon Bedrockはスキーマ根拠のみ（この環境ではChatGPT
+ * アカウントでログイン済みのため、他のtypeは実際には観測していない）。
+ *
+ * 秘密情報（トークン等）はこの応答にそもそも含まれない。`email` はアカウントの識別に
+ * 必要な範囲として表示する（design.mdの受入基準どおり、それ以上は扱わない）。
+ */
 export function parseAccountRead(raw: unknown): AccountView {
   const account = rec(rec(raw)?.['account']);
   if (account === undefined) {

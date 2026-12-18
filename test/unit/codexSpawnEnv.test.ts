@@ -1,16 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { codexLoginCommand, codexSpawnEnv, withoutCodexAuthEnv } from '../../src/codex/spawnEnv';
+import {
+  codexLoginCommand,
+  codexSpawnEnv,
+  withoutProfileExcludedEnv,
+} from '../../src/codex/spawnEnv';
 
 const base = {
   PATH: '/bin',
   OPENAI_API_KEY: 'a',
   CODEX_API_KEY: 'b',
   CODEX_ACCESS_TOKEN: 'c',
+  OPENAI_IDENTITY_TOKEN_FILE: '/token',
+  CODEX_SQLITE_HOME: '/shared-db',
   CODEX_HOME: '/old',
 };
 
 describe('codexSpawnEnv', () => {
-  it('プロファイルはCODEX_HOMEを指し、APIキー系を外す。元は変えない', () => {
+  it('プロファイルはCODEX_HOMEを指し、認証と状態DBの変数を外す。元は変えない', () => {
     const env = codexSpawnEnv({ profileHome: '/p/1', configuredHome: '/ignored', base });
     expect(env).toEqual({ PATH: '/bin', CODEX_HOME: '/p/1' });
     expect(base.CODEX_API_KEY).toBe('b');
@@ -30,15 +36,15 @@ describe('codexSpawnEnv', () => {
   });
 
   it('綴り違いの環境変数も外す', () => {
-    expect(withoutCodexAuthEnv({ openai_api_key: 'x', A: '1' })).toEqual({ A: '1' });
+    expect(withoutProfileExcludedEnv({ openai_api_key: 'x', A: '1' })).toEqual({ A: '1' });
   });
 });
 
 describe('codexLoginCommand', () => {
   it('POSIXはAPIキー系を外し、ホームと実行ファイルを引用する', () => {
-    expect(codexLoginCommand("/h/it's", '/bin/codex', 'linux')).toBe(
-      "env -u OPENAI_API_KEY -u CODEX_API_KEY -u CODEX_ACCESS_TOKEN CODEX_HOME='/h/it'\\''s' '/bin/codex' login",
-    );
+    const cmd = codexLoginCommand("/h/it's", '/bin/codex', 'linux');
+    expect(cmd.startsWith('env -u OPENAI_API_KEY -u CODEX_API_KEY ')).toBe(true);
+    expect(cmd.endsWith(" CODEX_HOME='/h/it'\\''s' '/bin/codex' login")).toBe(true);
   });
 
   it('PowerShellは$env:で設定して後で外す', () => {

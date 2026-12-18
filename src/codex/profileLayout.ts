@@ -45,12 +45,14 @@ export interface CodexLayoutResult extends LayoutResult {
   configWritten: boolean;
 }
 
+/** 状態DBの置き場所。残すと、プロファイルの会話が既定のアカウントのDBへ混ざる。 */
+const SQLITE_HOME_KEY = /^[ \t]*(["']?)sqlite_home\1[ \t]*=/;
+
 /**
- * `config.toml`のトップレベル（最初のテーブル見出しより前）の`cli_auth_credentials_store`を
- * `"file"`にする。無ければ先頭へ足す。複数行文字列・コメント・配列の中の似た行は書き換えない。
- * keyringの保存先が`CODEX_HOME`ごとに分かれるかを確かめられないため、ファイル保存へ固定する。
+ * `config.toml`のトップレベル（最初のテーブル見出しより前）で、`key`に一致する文の範囲を探す。
+ * 複数行文字列・コメント・配列の中の似た行は数えない。
  */
-export function pinCredentialsStoreToFile(toml: string): string {
+function topLevelStatements(toml: string, key: RegExp): { start: number; end: number }[] {
   const spans: { start: number; end: number }[] = [];
   type State = 'normal' | 'basic' | 'literal' | 'multiBasic' | 'multiLiteral';
   let state: State = 'normal';
@@ -65,7 +67,7 @@ export function pinCredentialsStoreToFile(toml: string): string {
       if (/^[ \t]*\[/.test(line)) {
         break;
       }
-      if (CREDENTIALS_STORE_KEY.test(line)) {
+      if (key.test(line)) {
         stmtStart = i;
       }
     }
@@ -140,6 +142,16 @@ export function pinCredentialsStoreToFile(toml: string): string {
   if (stmtStart >= 0 && i >= toml.length) {
     spans.push({ start: stmtStart, end: toml.length });
   }
+  return spans;
+}
+
+/**
+ * `config.toml`のトップレベル（最初のテーブル見出しより前）の`cli_auth_credentials_store`を
+ * `"file"`にする。無ければ先頭へ足す。複数行文字列・コメント・配列の中の似た行は書き換えない。
+ * keyringの保存先が`CODEX_HOME`ごとに分かれるかを確かめられないため、ファイル保存へ固定する。
+ */
+export function pinCredentialsStoreToFile(toml: string): string {
+  const spans = topLevelStatements(toml, CREDENTIALS_STORE_KEY);
   if (spans.length === 0) {
     return `${CREDENTIALS_STORE_LINE}\n${toml}`;
   }
@@ -149,6 +161,15 @@ export function pinCredentialsStoreToFile(toml: string): string {
     const span = spans[k];
     if (span === undefined) continue;
     out = `${out.slice(0, span.start)}${k === 0 ? `${CREDENTIALS_STORE_LINE}\n` : ''}${out.slice(span.end)}`;
+  }
+  return out;
+}
+
+/** `config.toml`のトップレベルの`sqlite_home`を除く。状態DBを既定のアカウントと分けるため。 */
+export function withoutSqliteHome(toml: string): string {
+  let out = toml;
+  for (const span of topLevelStatements(toml, SQLITE_HOME_KEY).reverse()) {
+    out = out.slice(0, span.start) + out.slice(span.end);
   }
   return out;
 }
@@ -169,7 +190,7 @@ async function ensureConfig(profileDir: string, defaultHome: string): Promise<bo
   }
   const tmp = join(profileDir, `config.toml.${randomUUID()}.tmp`);
   try {
-    await writeFile(tmp, pinCredentialsStoreToFile(source), { mode: 0o600 });
+    await writeFile(tmp, pinCredentialsStoreToFile(withoutSqliteHome(source)), { mode: 0o600 });
     await rename(tmp, dest);
   } catch (e) {
     await rm(tmp, { force: true }).catch(() => undefined);
