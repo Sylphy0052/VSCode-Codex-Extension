@@ -244,7 +244,7 @@ export class ClaudeStreamSession {
   /** CLIが持っている使えるコマンド。取れるまでは空。 */
   private commandList: SlashCommand[] = [];
   private modelList: ModelInfo[] | undefined;
-  private onModels: ((models: readonly ModelInfo[]) => void) | undefined;
+  private onModels: ((models: ModelInfo[]) => void) | undefined;
   /** `rewind_files` の応答待ち。requestIdごとに解決関数を覚える（design.md「Claude Codeの巻き戻し」）。 */
   private readonly rewindWaiting = new Map<string, (result: RewindFilesResult) => void>();
   /**
@@ -426,12 +426,12 @@ export class ClaudeStreamSession {
    * CLIが`initialize`の応答で返したモデル一覧（Issue #2427）。まだ届いていなければ`undefined`。
    * プロファイルごとに使えるモデルが違いうるため、その会話のCLIが返した値を持っておく。
    */
-  getAvailableModels(): readonly ModelInfo[] | undefined {
+  getAvailableModels(): ModelInfo[] | undefined {
     return this.modelList;
   }
 
   /** モデル一覧が届いた時に呼ぶ。コンストラクタの引数を増やさないよう後から差し込む。 */
-  setOnModels(listener: ((models: readonly ModelInfo[]) => void) | undefined): void {
+  setOnModels(listener: ((models: ModelInfo[]) => void) | undefined): void {
     this.onModels = listener;
   }
 

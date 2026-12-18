@@ -483,6 +483,56 @@ describe('ClaudeChatViewManager', () => {
     });
   });
 
+  describe('プロファイルの会話のモデル一覧（Issue #2427）', () => {
+    const modelsResponse = (): string =>
+      `${JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'init-models',
+          response: { models: [{ value: 'profile-only', displayName: 'Profile Only' }] },
+        },
+      })}\n`;
+
+    it('プロファイルの会話は自分のCLIが返した一覧を出し、既定の会話は全体の一覧のまま', async () => {
+      const { sessions } = stubStartCapturing();
+      const { manager } = createManager();
+
+      const defaultId = await manager.openNew('/workspace/root');
+      sessions[0]?.receive(initLine(defaultId as string));
+      const defaultPanel = __mock.lastCreatedPanel();
+
+      const profileSessionId = await manager.openNew('/workspace/root');
+      const profileSession = sessions[1] as ClaudeStreamSession;
+      profileSession.setProfile({
+        id: 'p1',
+        configDir: '/home/.claude/profiles/p1',
+        settingsPath: '/home/.claude/settings.json',
+      });
+      profileSession.receive(initLine(profileSessionId as string));
+      const profilePanel = __mock.lastCreatedPanel();
+
+      defaultPanel?.webview.simulateMessage({ type: 'ready' });
+      profilePanel?.webview.simulateMessage({ type: 'ready' });
+      profileSession.receive(modelsResponse());
+      await flush();
+
+      const slugsOf = (panel: typeof profilePanel): string[] =>
+        (
+          stateMessagesOf(panel)
+            .map((m) => (m.state as { settings?: { models?: { slug: string }[] } }).settings)
+            .filter((x) => x !== undefined)
+            .at(-1)?.models ?? []
+        ).map((m) => m.slug);
+      expect(slugsOf(profilePanel)).toEqual(['profile-only']);
+      expect(slugsOf(defaultPanel)).toEqual([]);
+      // 既定の会話のCLIが一覧を返しても、プロファイルの一覧には混ざらない
+      sessions[0]?.receive(modelsResponse());
+      expect(sessions[0]?.getAvailableModels()?.map((m) => m.slug)).toEqual(['profile-only']);
+      expect(slugsOf(defaultPanel)).toEqual([]);
+    });
+  });
+
   describe('タスク管理下スレッドの汎用復元除外（design.md §16.10の7）', () => {
     it('isTaskManagedThreadがtrueを返すスレッドはrestorePanelの対象から外れる', async () => {
       const { manager } = createManager({ isTaskManagedThread: (id) => id === 'session-task' });

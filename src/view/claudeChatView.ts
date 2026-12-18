@@ -102,7 +102,7 @@ import {
   type ClaudeProfileLaunch,
 } from '../claude/streamSession';
 import { createTranscriptBuilder } from '../claude/transcript';
-import { effortsFor } from '../codex/modelCatalog';
+import { effortsFor, type ModelInfo } from '../codex/modelCatalog';
 import { extractProfileRecommendation } from '../claude/profileRecommendation';
 import {
   currentWorkspaceFolder,
@@ -799,6 +799,8 @@ export class ClaudeChatViewManager
   private profileStore: ClaudeProfileStore | undefined;
   /** プロファイルIDから表示名（Issue #2427）。resumeの通知と設定欄の表示に使う。 */
   private readonly profileNames = new Map<string, string>();
+  /** プロファイルIDから、そのプロファイルの会話のCLIが返したモデル一覧（Issue #2427）。 */
+  private readonly profileModels = new Map<string, ModelInfo[]>();
   private commands: SlashCommand[] | undefined;
   /** セカンドオピニオン（Issue #894）の実行中管理。親セッションごとに1本へ絞る。 */
   private readonly secondOpinionRegistry = new SecondOpinionRegistry();
@@ -1233,7 +1235,7 @@ export class ClaudeChatViewManager
       model: entry.modelSettings.model,
       effort: entry.modelSettings.effort,
       models: buildSettingModelOptions(
-        this.settings.claudeSnapshot().models,
+        this.modelsFor(entry),
         entry.modelSettings.model,
         CLAUDE_EFFORTS,
       ),
@@ -1334,8 +1336,8 @@ export class ClaudeChatViewManager
     const actual = entry.session.getState().permissionMode;
     const approvalMode = actual === undefined || actual === 'plan' ? entry.permissionMode : actual;
     return {
-      models: snapshot.models,
-      efforts: effortsFor(snapshot.models, entry.modelSettings.model, CLAUDE_EFFORTS),
+      models: this.modelsFor(entry),
+      efforts: effortsFor(this.modelsFor(entry), entry.modelSettings.model, CLAUDE_EFFORTS),
       agents: snapshot.agents,
       model: entry.modelSettings.model,
       reasoningEffort: entry.modelSettings.effort,
@@ -1932,7 +1934,7 @@ export class ClaudeChatViewManager
       {
         provider: 'claude',
         executable: this.claudePath(),
-        models: this.settings.claudeSnapshot().models,
+        models: this.modelsFor(entry),
         fallbackEfforts: CLAUDE_EFFORTS,
         logWarn: (message) => this.log.warn(message),
       },
@@ -3236,7 +3238,7 @@ export class ClaudeChatViewManager
         {
           provider: 'claude',
           executable: this.claudePath(),
-          models: this.settings.claudeSnapshot().models,
+          models: this.modelsFor(entry),
           fallbackEfforts: CLAUDE_EFFORTS,
           timeoutMs: readAutoHandoffClassifierTimeoutMs(),
           logWarn: (message) => entry.trace.warn(message),
@@ -3374,7 +3376,7 @@ export class ClaudeChatViewManager
               {
                 provider: 'claude',
                 executable: this.claudePath(),
-                models: this.settings.claudeSnapshot().models,
+                models: this.modelsFor(entry),
                 fallbackEfforts: CLAUDE_EFFORTS,
                 timeoutMs: readAutoHandoffClassifierTimeoutMs(),
                 logWarn: (message) => entry.trace.warn(message),
@@ -4175,6 +4177,19 @@ export class ClaudeChatViewManager
     );
   }
 
+  /**
+   * その会話で選べるモデル一覧（Issue #2427）。プロファイルの会話は、自分のCLIが返した一覧
+   * （無ければ同じプロファイルの別の会話の一覧）を優先し、届くまでは全体の一覧を使う。
+   */
+  private modelsFor(entry: ClaudePanel): ModelInfo[] {
+    const id = entry.session.profileId;
+    if (id !== undefined) {
+      const own = entry.session.getAvailableModels() ?? this.profileModels.get(id);
+      if (own !== undefined) return own;
+    }
+    return this.settings.claudeSnapshot().models;
+  }
+
   /** そのプロファイルで開いている会話の数（削除前の確認に使う。Issue #2427）。 */
   countOpenWithProfile(profileId: string): number {
     let count = 0;
@@ -4931,6 +4946,17 @@ export class ClaudeChatViewManager
       this.claudeHome,
     );
 
+    // プロファイルの会話のCLIが返したモデル一覧を、同じプロファイルの会話へも配る（Issue #2427）。
+    // CLIの起動は増やさない。届くまでは全体の一覧のまま
+    session.setOnModels((models) => {
+      const id = session.profileId;
+      if (id === undefined) return;
+      this.profileModels.set(id, models);
+      for (const other of this.panels.values()) {
+        if (!other.disposed && other.session.profileId === id) this.refreshSettings(other);
+      }
+    });
+
     // resume・分岐は、元の会話の履歴があるプロファイルで起動する（Issue #2427）
     // 再開したことは会話ごとに1回だけ残す（休止からの再開でも解決関数は呼ばれる）
     const notedResume = new Set<string>();
@@ -5673,7 +5699,7 @@ export class ClaudeChatViewManager
     return applySessionProfileTool(
       {
         current: () => ({ model: entry.modelSettings.model, effort: entry.modelSettings.effort }),
-        models: () => this.settings.claudeSnapshot().models,
+        models: () => this.modelsFor(entry),
         fallbackEfforts: CLAUDE_EFFORTS,
         apply: ({ next, modelChanged, effortChanged }) =>
           this.updateModelSettings(entry, next, [
@@ -5721,7 +5747,7 @@ export class ClaudeChatViewManager
       );
       return;
     }
-    const allowed = effortsFor(this.settings.claudeSnapshot().models, rec.model, CLAUDE_EFFORTS);
+    const allowed = effortsFor(this.modelsFor(entry), rec.model, CLAUDE_EFFORTS);
     if (!allowed.includes(rec.effort)) {
       void vscode.window.showWarningMessage(
         `${rec.model} では effort=${rec.effort} を選べないため切り替えませんでした。`,
@@ -5756,8 +5782,7 @@ export class ClaudeChatViewManager
       let { model, effort } = entry.modelSettings;
       if (mapped === 'model') {
         model = value;
-        const snapshot = this.settings.claudeSnapshot();
-        const allowed = effortsFor(snapshot.models, value, CLAUDE_EFFORTS);
+        const allowed = effortsFor(this.modelsFor(entry), value, CLAUDE_EFFORTS);
         if (effort !== '' && !allowed.includes(effort)) {
           effort = '';
         }
