@@ -190,9 +190,9 @@ export interface TaskSessionInput {
    * 調べるだけの会話にする（Issue #2622）。ファイルの変更を通さず、Web検索は使える。
    *
    * - Codex: sandboxを`read-only`、承認を`never`に固定し、組み込みのWeb検索を有効にする
-   * - Claude Code: 起動引数で設定ファイルとMCPサーバーを読ませず、使えるツールを読み取りとWebに
+   * - Claude Code: 起動引数で設定ファイルとMCPサーバーを読ませず、使えるツールを読み取りとWeb検索に
    *   絞る（`RESEARCH_ONLY_CLAUDE_ARGS`）。設定に許可の規則があると、承認の要求がこの拡張へ
-   *   届かないまま変更が通るため、承認の処理だけでは止められない
+   *   届かないまま変更が通るため、承認の処理だけでは止められない。承認方法の切り替えも受け付けない
    *
    * 承認の要求への答えは呼び出し側が{@link TaskSession.setApprovalHandler}で決める。
    */

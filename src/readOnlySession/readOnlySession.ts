@@ -11,6 +11,7 @@ import {
   SingleTurnTimeoutError,
 } from '../orchestrator/planner';
 import type { ApprovalHandler, TaskSession, TaskSessionHost } from '../orchestrator/taskSession';
+import type { ChatState } from '../appserver/chatState';
 import type { LoopStopReason } from '../loop/loopController';
 import type { Logger } from '../log';
 import type { Provider } from '../orchestrator/workflow';
@@ -32,7 +33,10 @@ export type ReadOnlyTurnResult =
 
 export interface ReadOnlySession {
   readonly sessionId: string;
-  /** 1ターン送り、本文か失敗の理由を返す。前のターンが終わってから呼ぶこと。 */
+  /**
+   * 1ターン送り、本文か失敗の理由を返す。利用者がタブへ直接送った発言への応答中なら、終わるのを
+   * `timeoutMs`まで待ってから送る。
+   */
   ask(
     text: string,
     options: { timeoutMs: number; signal?: AbortSignal | undefined },
@@ -44,8 +48,16 @@ export interface ReadOnlySession {
   deniedCount(): number;
 }
 
-/** 参加者に使わせるWebの読み取り。Claude Codeの承認の要求の`tool_name`と比べる。 */
-const ALLOWED_TOOLS: ReadonlySet<string> = new Set(['WebSearch', 'WebFetch']);
+/**
+ * 承認の要求のうち通すツール。Claude Codeの承認の要求の`tool_name`と比べる。
+ *
+ * `WebFetch`は通さない。検索で見つけたページに誘導されると、読んだファイルの中身をURLに載せて
+ * 外へ送れるため。
+ */
+const ALLOWED_TOOL = 'WebSearch';
+
+/** 利用者が直接送った発言への応答が終わったかを見る間隔。 */
+const IDLE_POLL_MS = 500;
 
 /** 読み取り専用の会話を開く。開けなければ例外を投げる。 */
 export async function openReadOnlySession(
@@ -71,8 +83,7 @@ export async function openReadOnlySession(
   });
   let denied = 0;
   const approve: ApprovalHandler = (_approval, rawParams) => {
-    const tool = rawParams['tool_name'];
-    if (typeof tool === 'string' && ALLOWED_TOOLS.has(tool)) {
+    if (rawParams['tool_name'] === ALLOWED_TOOL) {
       return Promise.resolve({ kind: 'auto', decision: 'accept' });
     }
     denied += 1;
@@ -85,6 +96,11 @@ export async function openReadOnlySession(
   session.setApprovalHandler(approve);
   if (input.openTab) session.open({ preserveFocus: true });
   return createReadOnlySession(session, () => denied, log);
+}
+
+/** 応答中か、送信待ちの発言があるか。 */
+function isOccupied(state: ChatState): boolean {
+  return state.busy || state.queued.length > 0;
 }
 
 function createReadOnlySession(
@@ -103,17 +119,48 @@ function createReadOnlySession(
   session.onFinished((reason, state) => {
     stopReason = reason;
     turnText = state.turnResultText;
+    occupied = isOccupied(state);
   });
+  // 参加者のタブへは利用者も直接送れる。その応答の途中で問いを送ると、利用者への答えを問いの答えと
+  // 取り違えるため、終わるまで待つ
+  let occupied = false;
+  session.onStateChanged((state) => {
+    occupied = isOccupied(state);
+  });
+  const waitUntilFree = async (
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    while (occupied && signal?.aborted !== true && session.isDisposed?.() !== true) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, IDLE_POLL_MS));
+    }
+    return true;
+  };
 
   return {
     sessionId: session.sessionId,
     deniedCount,
     async ask(text, { timeoutMs, signal }) {
-      if (signal?.aborted === true) {
-        return { ok: false, kind: 'cancelled', reason: '取り消された' };
+      const unusable = (): ReadOnlyTurnResult | undefined => {
+        if (signal?.aborted === true) {
+          return { ok: false, kind: 'cancelled', reason: '取り消された' };
+        }
+        if (session.isDisposed?.() === true) broken ??= '会話が閉じられた';
+        return broken === undefined ? undefined : { ok: false, kind: 'failed', reason: broken };
+      };
+      const before = unusable();
+      if (before !== undefined) return before;
+      if (!(await waitUntilFree(timeoutMs, signal))) {
+        return {
+          ok: false,
+          kind: 'timeout',
+          reason: `${Math.round(timeoutMs / 1000)}秒待っても、別の発言への応答が終わらなかった`,
+        };
       }
-      if (session.isDisposed?.() === true) broken ??= '会話が閉じられた';
-      if (broken !== undefined) return { ok: false, kind: 'failed', reason: broken };
+      const after = unusable();
+      if (after !== undefined) return after;
       stopReason = undefined;
       turnText = '';
       try {

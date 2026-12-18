@@ -456,11 +456,41 @@ describe('ClaudeChatViewManager', () => {
       expect(args).toContain('--setting-sources=');
       expect(args).toContain('--strict-mcp-config');
       const tools = (args[args.indexOf('--tools') + 1] ?? '').split(',');
-      expect(tools).toEqual(expect.arrayContaining(['Read', 'WebSearch', 'WebFetch']));
-      for (const tool of ['Write', 'Edit', 'NotebookEdit', 'Agent', 'Task']) {
+      expect(tools).toEqual(expect.arrayContaining(['Read', 'WebSearch']));
+      for (const tool of ['Write', 'Edit', 'NotebookEdit', 'Agent', 'Task', 'WebFetch']) {
         expect(tools).not.toContain(tool);
       }
     });
+
+    it.each([
+      ['設定行の承認方法', { type: 'config', key: 'approvalMode', value: 'acceptEdits' }],
+      ['設定行の「既定」', { type: 'config', key: 'approvalMode', value: '' }],
+      ['承認レベル', { type: 'approvalLevel', level: 'auto' }],
+    ])(
+      'researchOnlyの会話では、%sを変えても受け付けない（Issue #2622）',
+      async (_name, message) => {
+        stubStart();
+        const applied = vi.spyOn(ClaudeStreamSession.prototype, 'setPermissionMode');
+        const { manager } = createManager();
+        const session = await manager.openTaskSession({
+          cwd: '/workspace/root/task-a',
+          config: { model: 'm', effort: 'high', approvalMode: 'manual' },
+          sandbox: 'read-only',
+          researchOnly: true,
+        });
+        session.open({ preserveFocus: true });
+
+        await manager.simulateWebviewMessage(session.sessionId, message);
+        await flush();
+
+        const { panels } = manager as unknown as {
+          panels: Map<string, { permissionMode: string }>;
+        };
+        expect(panels.get(session.sessionId)?.permissionMode).toBe('manual');
+        expect(applied).not.toHaveBeenCalled();
+        expect(__mock.messages.warnings.join()).toContain('承認方法は変えられません');
+      },
+    );
 
     it('タスクは安全でない組み合わせの確認ダイアログを経由しない（無人実行のため）', async () => {
       const calls = stubStart();

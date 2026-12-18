@@ -3853,10 +3853,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         : {
             ...(mcpServersConfig === undefined ? {} : { mcp_servers: mcpServersConfig }),
             ...(input.disableSkills === true ? SKILLS_DISABLED_CONFIG_OVERLAY : {}),
-            // 調べるだけの会話（Issue #2622）では、組み込みのWeb検索を使わせる。プラグインの
-            // MCPサーバはsandboxの外で動き、承認も求めないので、まとめて止める
+            // 調べるだけの会話（Issue #2622）では、組み込みのWeb検索を使わせる。`live`はページを
+            // 直接取りに行き、読んだファイルの中身をURLに載せて送れるため、`cached`にする。
+            // プラグインのMCPサーバはsandboxの外で動き、承認も求めないので、まとめて止める
             ...(input.researchOnly === true
-              ? { web_search: 'live', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
+              ? { web_search: 'cached', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
               : {}),
           };
     try {

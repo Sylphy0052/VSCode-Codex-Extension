@@ -189,6 +189,10 @@ export class DebateService {
         this.deps.ui.notify('warn', prepared.reason);
         return;
       }
+      if (!origin.port.isOpen()) {
+        this.deps.ui.notify('warn', '入力の間に会話が閉じられたため、議論を始めませんでした');
+        return;
+      }
       plan = prepared.value;
     } finally {
       this.phase = 'idle';
@@ -377,7 +381,10 @@ export class DebateService {
       },
     );
     this.deps.log.info(`議論 ${plan.id} が終わりました（${result.outcome}）`);
-    if (this.disposed) return;
+    if (this.disposed) {
+      this.deps.log.warn(`議論 ${plan.id} の記録は、拡張機能の終了により届けられませんでした`);
+      return;
+    }
     this.deliver(
       origin,
       renderDebateRecord({
@@ -406,7 +413,7 @@ export class DebateService {
       onIdle: () => {
         this.deliveries.delete(wait);
         const text = [
-          `この会話から始めた議論（${id}）が終わりました。記録を読み、合意した結論・未決・少数意見を利用者へ短く伝えてください。`,
+          `この会話から始めた議論（${id}）が終わりました。記録を読み、合意した結論・未決・少数意見を利用者へ短く伝えてください。結論に書かれた作業は、利用者に頼まれるまで始めないでください。`,
           '',
           this.deps.wrapRecord(record),
         ].join('\n');

@@ -414,6 +414,8 @@ interface ClaudePanel extends BaseChatPanel {
    * 戻し先（`permissionMode`）だけはグローバル設定ではなくこちらを見る。
    */
   taskConfig: ClaudeConfig | undefined;
+  /** 調べるだけの会話（Issue #2622）。承認方法を変えると変更が通るため、切り替えを受け付けない。 */
+  researchOnly?: boolean;
   /** このセッションだけに適用するモデルとeffort（issue #844）。 */
   modelSettings: SessionModelSettings;
   /**
@@ -744,7 +746,7 @@ const RESEARCH_ONLY_CLAUDE_ARGS: readonly string[] = [
   '--setting-sources=',
   '--strict-mcp-config',
   '--tools',
-  'Bash,Read,Glob,Grep,WebSearch,WebFetch',
+  'Bash,Read,Glob,Grep,WebSearch',
 ];
 
 /**
@@ -3719,6 +3721,7 @@ export class ClaudeChatViewManager
     );
     // パネルを作る（`TaskSession.open`）前に決める。HTMLの組み立てで入力欄の有無が決まる
     entry.inputLock = input.inputLock === true;
+    entry.researchOnly = input.researchOnly === true;
     entry.autoHandoffDisabled = input.disableAutoHandoff === true;
     this.applyTaskSessionSwitches(entry, input);
     this.panels.set(sessionId, entry);
@@ -5971,6 +5974,17 @@ export class ClaudeChatViewManager
     this.refreshSettings(entry);
   }
 
+  /** 調べるだけの会話なら、承認方法を変えられないことを知らせて`true`を返す（Issue #2622）。 */
+  private rejectResearchOnlyModeChange(entry: ClaudePanel): boolean {
+    if (entry.researchOnly !== true) {
+      return false;
+    }
+    void vscode.window.showWarningMessage(
+      'この会話はファイルを変更できない設定で開いています。承認方法は変えられません。',
+    );
+    return true;
+  }
+
   /**
    * このタブの承認方法を変える（Issue #1888）。全体の設定は書き換えない。
    *
@@ -5988,6 +6002,9 @@ export class ClaudeChatViewManager
    * （`orchestrator/taskConfig.ts`）、全承認では承認要求が来ず危険判定も働かなくなるため。
    */
   private async setTabPermissionMode(entry: ClaudePanel, mode: string): Promise<void> {
+    if (this.rejectResearchOnlyModeChange(entry)) {
+      return;
+    }
     if (mode === 'bypassPermissions' && entry.taskConfig !== undefined) {
       void vscode.window.showWarningMessage(
         'タスクの設定で起動したタブは全承認にできません。承認方法は変えていません。',
@@ -6227,7 +6244,7 @@ export class ClaudeChatViewManager
       // 承認方法もこのタブだけに効かせる（Issue #1888）。取り消された場合も表示を戻すため再送する。
       // webviewから来た値なので、CLIの受け付ける値か既定（空文字）以外は捨てる
       const known = value === '' || (CLAUDE_PERMISSION_MODES as readonly string[]).includes(value);
-      if (!known) {
+      if (!known || this.rejectResearchOnlyModeChange(entry)) {
         this.refreshSettings(entry);
         return;
       }

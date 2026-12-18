@@ -1834,7 +1834,7 @@ describe('ChatViewManager', () => {
         approvalPolicy: 'never',
         sandbox: 'read-only',
         config: {
-          web_search: 'live',
+          web_search: 'cached',
           mcp_servers: { remote: { enabled: false } },
           skills: { include_instructions: false },
           features: { plugins: false },

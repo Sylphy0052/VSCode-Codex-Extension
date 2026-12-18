@@ -28,6 +28,7 @@ class FakeSession {
   disposed = false;
   approval: ApprovalHandler | undefined;
   opened: { preserveFocus: boolean } | undefined;
+  private readonly states: Array<(state: ChatState) => void> = [];
   private readonly finished: Array<(reason: LoopStopReason, state: ChatState) => void> = [];
 
   constructor(
@@ -35,8 +36,18 @@ class FakeSession {
     private readonly reply: (prompt: string, turn: number) => Reply,
   ) {}
 
+  /** 会話の応答中・送信待ちを知らせる。 */
+  notify(busy: boolean, queued: unknown[] = []): void {
+    for (const listener of this.states) listener({ busy, queued } as unknown as ChatState);
+  }
+
   finish(reason: LoopStopReason, text: string): void {
-    const state = { turnResultText: text, items: [] } as unknown as ChatState;
+    const state = {
+      turnResultText: text,
+      items: [],
+      busy: false,
+      queued: [],
+    } as unknown as ChatState;
     for (const listener of this.finished) listener(reason, state);
   }
 
@@ -55,7 +66,7 @@ class FakeSession {
       },
       onFinished: (listener: (reason: LoopStopReason, state: ChatState) => void) =>
         this.finished.push(listener),
-      onStateChanged: () => undefined,
+      onStateChanged: (listener: (state: ChatState) => void) => this.states.push(listener),
       setApprovalHandler: (handler: ApprovalHandler) => {
         this.approval = handler;
       },
@@ -207,6 +218,8 @@ describe('議論の進行と結論の返却（Issue #2622）', () => {
     expect(sessions.every((s) => !s.session.disposed)).toBe(true);
     expect(sent).toHaveLength(1);
     const record = sent[0] ?? '';
+    // 結論はWebの文を含みうる。書き込める元の会話が、頼まれないまま作業を始めないようにする
+    expect(record).toContain('利用者に頼まれるまで始めないでください');
     expect(record).toContain('<<記録>>');
     expect(part(record, '合意した結論')).toContain('論点甲');
     expect(part(record, '合意した結論')).not.toContain('論点乙');
@@ -501,6 +514,50 @@ describe('開始の確認と制限', () => {
     expect(sessions[0]?.session.input.config.model).toBe('opus');
     expect(sent).toHaveLength(1);
   });
+
+  it('議題を入力する間に会話が閉じたら始めず、次の議論は始められる', async () => {
+    const closing = makeOrigin();
+    const askTopic = vi.fn<DebateUi['askTopic']>(() => {
+      closing.state.open = false;
+      return Promise.resolve({ topic: '議題', tier: 'top' });
+    });
+    const { service, sessions, notices } = setup({ ui: { askTopic } });
+    await service.startFromButton(closing.origin, '');
+    await settle();
+    expect(sessions).toHaveLength(0);
+    expect(notices.join()).toContain('閉じられた');
+    expect(await service.startFromTool(makeOrigin().origin, { topic: '議題' })).toMatchObject({
+      accepted: true,
+    });
+  });
+
+  it('確認中に拡張機能が終了したら始めない', async () => {
+    const { service, sessions } = setup({
+      ui: {
+        confirm: (_detail, _who, signal) =>
+          new Promise((resolve) => {
+            signal.addEventListener('abort', () => resolve(true));
+          }),
+      },
+    });
+    const pending = service.startFromTool(makeOrigin().origin, { topic: '議題' });
+    service.dispose();
+    expect(await pending).toMatchObject({ accepted: false });
+    await settle();
+    expect(sessions).toHaveLength(0);
+  });
+
+  it('進行中に拡張機能が終了したら、実行中のターンを止めて何も送らない', async () => {
+    const { service, sessions, documents } = setup({ replies: { claude: () => 'hang' } });
+    const { origin, sent } = makeOrigin();
+    await service.startFromTool(origin, { topic: '議題' });
+    await settle();
+    service.dispose();
+    await settle();
+    expect(sessions[0]?.session.interrupted).toBe(1);
+    expect(sent).toEqual([]);
+    expect(documents).toEqual([]);
+  });
 });
 
 describe('設定の読み取り', () => {
@@ -551,18 +608,16 @@ describe('読み取り専用の会話', () => {
     return { session, fake };
   }
 
-  it('Webの読み取りだけを通し、拒否した操作を数える', async () => {
+  it('Web検索だけを通し、拒否した操作を数える', async () => {
     const { session, fake } = await open(() => '答え', 'claude');
     const decide = async (tool: string): Promise<unknown> =>
       fake.approval?.({} as never, { tool_name: tool });
-    for (const tool of ['WebSearch', 'WebFetch']) {
-      expect(await decide(tool)).toMatchObject({ kind: 'auto', decision: 'accept' });
-    }
+    expect(await decide('WebSearch')).toMatchObject({ kind: 'auto', decision: 'accept' });
     expect(session.deniedCount()).toBe(0);
-    for (const tool of ['Bash', 'Write', 'websearch', 'mcp__x__WebSearch']) {
+    for (const tool of ['Bash', 'Write', 'WebFetch', 'websearch', 'mcp__x__WebSearch']) {
       expect(await decide(tool)).toMatchObject({ kind: 'auto', decision: 'decline' });
     }
-    expect(session.deniedCount()).toBe(4);
+    expect(session.deniedCount()).toBe(5);
   });
 
   it('読み取り専用の設定で開き、MCPサーバー・skill・自動引き継ぎを使わない', async () => {
@@ -573,6 +628,41 @@ describe('読み取り専用の会話', () => {
       disableSkills: true,
       disableAutoHandoff: true,
     });
+  });
+
+  it('利用者が直接送った発言への応答が終わるまで、次の問いを送らない', async () => {
+    const { session, fake } = await open(() => '問いの答え', 'claude');
+    fake.notify(true);
+    const asked = session.ask('問い', { timeoutMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(5000);
+    fake.notify(false, ['送信待ち']);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fake.prompts).toEqual([]);
+    // 利用者への応答の完了は、問いの答えにならない
+    fake.finish('done', '利用者への答え');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await asked).toEqual({ ok: true, text: '問いの答え' });
+    expect(fake.prompts).toEqual(['問い']);
+  });
+
+  it('応答が終わらなければ期限切れ、待つ間に取り消されたか閉じられたら問いを送らない', async () => {
+    const { session, fake } = await open(() => '答え', 'claude');
+    fake.notify(true);
+    const late = session.ask('問い', { timeoutMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(await late).toMatchObject({ ok: false, kind: 'timeout' });
+
+    const abort = new AbortController();
+    const cancelled = session.ask('問い', { timeoutMs: 60_000, signal: abort.signal });
+    abort.abort();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await cancelled).toMatchObject({ ok: false, kind: 'cancelled' });
+
+    const closed = session.ask('問い', { timeoutMs: 60_000 });
+    fake.disposed = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await closed).toMatchObject({ ok: false, kind: 'failed' });
+    expect(fake.prompts).toEqual([]);
   });
 
   it('期限切れの後に遅れて届いた完了を、次の問いの答えにしない', async () => {
