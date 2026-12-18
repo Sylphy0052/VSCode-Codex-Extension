@@ -32,6 +32,20 @@ describe('parseStartRoadmapOrchestratorToolArgs', () => {
     ).toBe(false);
   });
 
+  it('profileは任意で、空文字・非文字列は断る（Issue #2427）', () => {
+    expect(parseStartRoadmapOrchestratorToolArgs({ reason: 'r', profile: ' 試用 ' })).toMatchObject(
+      { ok: true, value: { profile: '試用' } },
+    );
+    expect(parseStartRoadmapOrchestratorToolArgs({ reason: 'r' })).toMatchObject({
+      ok: true,
+      value: {},
+    });
+    for (const bad of ['', '  ', 3, null]) {
+      expect(parseStartRoadmapOrchestratorToolArgs({ reason: 'r', profile: bad }).ok).toBe(false);
+    }
+    expect(JSON.stringify(START_ROADMAP_ORCHESTRATOR_TOOL.inputSchema)).toContain('profile');
+  });
+
   it('ツールの説明に完了条件の書き方を載せる', () => {
     expect(START_ROADMAP_ORCHESTRATOR_TOOL.description).toContain('タスクの消化を完了条件にしない');
   });
