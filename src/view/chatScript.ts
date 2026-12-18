@@ -3641,6 +3641,7 @@ export function chatScript(
     const label = 'プロファイル「' + view.name + '」';
     if (view.status === 'loginRequired') return label + ' 要ログイン';
     if (view.status === 'deleted') return label + ' 削除済み';
+    if (view.status === 'failed') return label + ' 使用率を取得できません';
     if (view.status !== 'ok') return label + ' 使用率を取得中';
     const parts = [];
     if (typeof view.fiveHourPct === 'number') parts.push('5時間' + Math.round(view.fiveHourPct) + '%');

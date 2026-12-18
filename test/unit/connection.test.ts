@@ -688,3 +688,47 @@ describe('AppServerConnection: skills/extraRoots/setの再送（issue #1825）',
     expect(extraRootsWrites(proc.writes)).toHaveLength(2);
   });
 });
+
+describe('AppServerConnection.restart（Issue #2427）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    spawnMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('子プロセスを止めて接続断を通知し、次のensureStartedで新しい子プロセスを起動する', async () => {
+    const proc1 = fakeChildProcess();
+    const proc2 = fakeChildProcess();
+    spawnMock.mockReturnValueOnce(proc1.proc).mockReturnValueOnce(proc2.proc);
+    const onDisconnect = vi.fn();
+    const connection = new AppServerConnection(
+      () => 'codex',
+      fakeLogger(),
+      () => undefined,
+      async () => undefined,
+      onDisconnect,
+    );
+    const first = connection.ensureStarted();
+    proc1.emitStdout(
+      JSON.stringify({ jsonrpc: '2.0', id: initializeRequestId(proc1.writes), result: {} }),
+    );
+    await first;
+
+    connection.restart();
+    expect(proc1.kill).toHaveBeenCalled();
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    // 古い子プロセスの遅れたexitは、新しい接続を巻き込まない
+    proc1.emitExit(null, 'SIGTERM');
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+
+    const second = connection.ensureStarted();
+    proc2.emitStdout(
+      JSON.stringify({ jsonrpc: '2.0', id: initializeRequestId(proc2.writes), result: {} }),
+    );
+    await second;
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+});

@@ -533,6 +533,10 @@ describe('chatScript', () => {
       expect(format({ name: '試用', status: 'unavailable' })).toBe(
         'プロファイル「試用」 使用率を取得中',
       );
+      // 取得に失敗したら、古い値の代わりに取得できないことを出す（Codex。Issue #2427）
+      expect(format({ name: '試用', status: 'failed' })).toBe(
+        'プロファイル「試用」 使用率を取得できません',
+      );
       const readAt = Date.now() - 5 * 60_000;
       expect(format({ name: '試用', status: 'ok', fiveHourPct: 16.4, weeklyPct: 23, readAt })).toBe(
         'プロファイル「試用」 5時間16%・週23%（5分前）',

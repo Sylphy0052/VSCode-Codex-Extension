@@ -799,8 +799,9 @@ export interface ChatState {
    */
   turnFailureKind: TurnFailureKind | undefined;
   /**
-   * 直前のターンが認証の失敗（未ログイン・トークン切れ・401）で落ちたか（Claude Codeのみ。
-   * Issue #2427）。プロファイルの会話で、その会話だけに再ログインを案内するのに使う。
+   * 直前のターンが認証の失敗（未ログイン・トークン切れ・401）で落ちたか（Issue #2427）。
+   * Codexは`turn/completed`の`codexErrorInfo: unauthorized`で立てる。会話ごとに再ログインを
+   * 案内するのに使う。区分は`turnFailureKind`を増やさず別に持つ（`'other'`を数える側を乱さないため）。
    */
   turnAuthFailed?: boolean;
   /**
@@ -1925,6 +1926,11 @@ function classifyTurnFailure(
   return info === 'usageLimitExceeded' || info === 'rateLimitExceeded' ? 'usageLimit' : 'other';
 }
 
+/** 失敗したターンの`error`が認証の失敗（`unauthorized`）か（Issue #2427）。 */
+export function isUnauthorizedError(error: Record<string, unknown> | undefined): boolean {
+  return error?.['codexErrorInfo'] === 'unauthorized';
+}
+
 /**
  * app-serverの通知を状態に畳み込む。
  *
@@ -1998,6 +2004,7 @@ export function applyEvent(
       const turn = rec(params['turn']);
       const status = str(turn?.['status']);
       const failed = status === 'failed';
+      const authFailed = failed && isUnauthorizedError(rec(turn?.['error']));
       return {
         ...state,
         busy: false,
@@ -2008,6 +2015,8 @@ export function applyEvent(
         completedReportTurnId: completedId ?? state.turnId,
         successfulTurnSeq: status === 'completed' ? state.turnCompletionSeq + 1 : undefined,
         turnFailureKind: failed ? classifyTurnFailure(rec(turn?.['error'])) : undefined,
+        // 認証切れの印。前のターンで立てた分は、このターンの結果で必ず上書きする
+        ...(authFailed || state.turnAuthFailed === true ? { turnAuthFailed: authFailed } : {}),
         // ターンが終われば走っているコマンドも無い。`item/completed` を取り逃した項目が
         // `inProgress` のまま残ると、画面の外周が黄色のままになる（issue #897）
         backgroundTerminals: NO_BACKGROUND_TERMINALS,
@@ -2029,6 +2038,7 @@ export function applyEvent(
         // 古いCLI向けの分岐なので理由の区別は持たない（issue #1199）。上限かどうかは
         // `usage.limited`側の判定に委ねる
         turnFailureKind: undefined,
+        ...(state.turnAuthFailed === true ? { turnAuthFailed: false } : {}),
         // `turn/completed` と同じ理由で落とす（issue #897）
         backgroundTerminals: NO_BACKGROUND_TERMINALS,
         turnResultText: summary.text,

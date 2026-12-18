@@ -54,12 +54,16 @@ import {
   type ServerRequestHandler,
 } from '../appserver/connection';
 import { openCodexAdvisor } from '../codex/advisor';
-import { parseAccountRead } from '../codex/accountStatus';
+import { isSameChatgptAccount, parseAccountRead } from '../codex/accountStatus';
+import { CodexProfileUsage, type CodexProfileUsageView } from '../codex/profileUsage';
+import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { readAuthSignal, type AuthSignal } from './codexAuthSignal';
+import { typeLoginCommand } from './loginTerminal';
 import { ensureCodexProfileLayout } from '../codex/profileLayout';
 import type { CodexProfile, CodexProfileStore } from '../codex/profileStore';
 import { codexLoginCommand } from '../codex/spawnEnv';
 import type { AccountView } from '../provider/account';
-import { decideCodexProfileLaunch } from './codexProfileLaunch';
+import { decideCodexProfileLaunch, type CodexProfileLaunchDeps } from './codexProfileLaunch';
 import { CodexConversations } from '../codex/conversationAdapter';
 import { codexPaths } from '../codex/cliLocator';
 import { readProfileHomeSettings, type ProfileHomeSettings } from '../codex/profileSettings';
@@ -463,6 +467,11 @@ interface ChatPanel extends BaseChatPanel {
    * Codexは別アカウントのスレッドをresume・forkできないので、途中では変えない。
    */
   profileId: string | undefined;
+  /**
+   * 認証切れの案内を出し済みか（Issue #2427）。同じ認証切れを重ねて出さない。ログイン状態に戻る
+   * （`account/updated`・再ログイン・成功したターン）まで立てておく。
+   */
+  authNoticed: boolean;
   /** この会話の要求を送る接続。既定のアカウントなら`ChatViewManager.connection`と同じ。 */
   connection: AppServerConnectionPort;
   /** 作業記録に載せるディレクトリ。resume時はセッション自身のcwd。 */
@@ -777,6 +786,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private readonly profileAccounts = new Map<string, { name: string; account: AccountView }>();
   /** プロファイルのホームの`config.toml`・`models_cache.json`。会話の設定の表示に使う。 */
   private readonly profileHomeSettings = new Map<string, ProfileHomeSettings>();
+  /** プロファイルの使用率。その接続の通知・読み取りだけで作り、既定のアカウントへは流さない。 */
+  private readonly profileUsage = new CodexProfileUsage();
+  /** 状態欄に出すプロファイル名。接続を準備した時点のもの。 */
+  private readonly profileNames = new Map<string, string>();
+  /** 再ログイン後の読み直しの最中のプロファイル。新しい会話・二重の読み直しを止める。 */
+  private readonly relogining = new Set<string>();
   readonly conversations: CodexConversations;
   /**
    * `thread/start` の応答待ち。複数件を同時に持てる（design.md §16.10の3）。
@@ -957,8 +972,34 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (this.shuttingDown) {
       return fail('拡張機能を終了しています');
     }
+    if (this.relogining.has(profileId)) {
+      return fail('このプロファイルはログインの確認中です。少し待ってからやり直してください');
+    }
+    const decision = await decideCodexProfileLaunch(profileId, this.launchDeps());
+    if (decision.kind !== 'ok') {
+      return fail(decision.message);
+    }
+    const connection = this.profileConnections.get(profileId);
+    if (this.shuttingDown || connection === undefined) {
+      return fail('プロファイルの接続が閉じられました');
+    }
+    this.profileNames.set(profileId, decision.profile.name);
+    try {
+      this.profileHomeSettings.set(
+        profileId,
+        await readProfileHomeSettings(this.fs, decision.profile.homeDir),
+      );
+    } catch (e) {
+      // 表示用の値なので、読めなくても会話は始める（既定のホームの値で表示する）
+      this.log.warn(`プロファイルの設定ファイルを読めませんでした: ${errorMessage(e)}`);
+    }
+    return { ok: true, profile: { id: profileId, connection, release } };
+  }
+
+  /** プロファイルの起動の判定に渡す部品。起動し直した後の確認も同じものを通す。 */
+  private launchDeps(): CodexProfileLaunchDeps {
     const host = this.profileHost;
-    const decision = await decideCodexProfileLaunch(profileId, {
+    return {
       store: host?.store,
       defaultHome: this.codexHome,
       ensureLayout: host?.ensureLayout ?? ensureCodexProfileLayout,
@@ -981,24 +1022,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           .map(([id, v]) => ({ id, name: v.name, account: v.account })),
       loginCommand: this.loginCommandFor,
       warn: (message) => this.log.warn(message),
-    });
-    if (decision.kind !== 'ok') {
-      return fail(decision.message);
-    }
-    const connection = this.profileConnections.get(profileId);
-    if (this.shuttingDown || connection === undefined) {
-      return fail('プロファイルの接続が閉じられました');
-    }
-    try {
-      this.profileHomeSettings.set(
-        profileId,
-        await readProfileHomeSettings(this.fs, decision.profile.homeDir),
-      );
-    } catch (e) {
-      // 表示用の値なので、読めなくても会話は始める（既定のホームの値で表示する）
-      this.log.warn(`プロファイルの設定ファイルを読めませんでした: ${errorMessage(e)}`);
-    }
-    return { ok: true, profile: { id: profileId, connection, release } };
+    };
   }
 
   /** 会話を持たない接続を閉じる。ログイン前のプロファイルでapp-serverを残さないため。 */
@@ -1013,6 +1037,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.profileConnections.delete(profileId);
     this.profileAccounts.delete(profileId);
     this.profileHomeSettings.delete(profileId);
+    this.profileNames.delete(profileId);
+    // 作り直した接続は別のアカウントになりうるので、前の値は持ち越さない
+    this.profileUsage.clear(profileId);
     connection?.dispose();
   }
 
@@ -1044,6 +1071,270 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     this.closeConnection(profileId);
     return { ok: true };
+  }
+
+  /** そのプロファイルの会話（開始待ちを含む）の画面を、使用率などの変更に合わせて描き直す。 */
+  private postProfileEntries(profileId: string): void {
+    for (const entry of this.profileEntries(profileId)) {
+      this.postState(entry);
+    }
+  }
+
+  /** 状態欄に出すプロファイルの使用率。既定のアカウントの会話には付けない。 */
+  private profileUsageViewOf(
+    entry: ChatPanel,
+  ): (CodexProfileUsageView & { name: string }) | undefined {
+    const id = entry.profileId;
+    if (id === undefined) return undefined;
+    return {
+      ...this.profileUsage.view(id),
+      name: sanitizeInlineText(this.profileNames.get(id) ?? id, 40),
+    };
+  }
+
+  private readonly usageReads = new Set<string>();
+
+  /**
+   * プロファイルの接続で`account/rateLimits/read`を読み、状態欄を更新する（Issue #2427）。
+   * 失敗したら古い値を捨てて「取得できない」と出す。接続を作り直された後の遅れた応答は捨てる。
+   */
+  private refreshProfileUsage(profileId: string): void {
+    const connection = this.profileConnections.get(profileId);
+    if (connection === undefined || this.usageReads.has(profileId)) return;
+    this.usageReads.add(profileId);
+    const stillCurrent = (): boolean => this.profileConnections.get(profileId) === connection;
+    void (async () => {
+      try {
+        await connection.ensureStarted();
+        const response = await connection.request('account/rateLimits/read', null);
+        if (!stillCurrent()) return;
+        if (response.error !== undefined) throw new Error(response.error.message);
+        this.profileUsage.applyRead(profileId, response.result, Date.now());
+      } catch (e) {
+        if (!stillCurrent()) return;
+        this.profileUsage.markFailed(profileId);
+        this.log.warn(`プロファイルの使用率を取得できませんでした: ${errorMessage(e)}`);
+      } finally {
+        this.usageReads.delete(profileId);
+        if (stillCurrent()) this.postProfileEntries(profileId);
+      }
+    })();
+  }
+
+  /** 既定のアカウントへのログインの案内。設定パネルの`codex login`と同じコマンド。 */
+  private defaultLoginCommand(): string {
+    const configured = readConfig().codexHome.trim();
+    return configured === '' ? 'codex login' : codexLoginCommand(configured);
+  }
+
+  /** 通知から読んだ認証の変化を、来た接続の会話へだけ当てる。別の接続の会話には触れない。 */
+  private applyAuthSignal(signal: AuthSignal, source: string | undefined): void {
+    if (signal === undefined) return;
+    if (signal.kind === 'expired' && signal.threadId !== undefined) {
+      const target = this.findNotificationTarget(signal.threadId, source);
+      if (target !== undefined) this.noteAuthExpired(target);
+      return;
+    }
+    for (const entry of this.allPanels().filter((e) => e.profileId === source)) {
+      if (signal.kind === 'expired') this.noteAuthExpired(entry);
+      else entry.authNoticed = false;
+    }
+  }
+
+  /**
+   * 認証切れをその会話だけに案内する（Issue #2427）。同じ認証切れは重ねて出さない。
+   * 既定のアカウントへは切り替えず、失敗したターンも自動で送り直さない。
+   */
+  private noteAuthExpired(entry: ChatPanel): void {
+    if (entry.disposed || entry.authNoticed) return;
+    entry.authNoticed = true;
+    void this.announceAuthExpired(entry).catch((e: unknown) => {
+      this.log.warn(`認証切れの案内を出せませんでした: ${errorMessage(e)}`);
+    });
+  }
+
+  private async announceAuthExpired(entry: ChatPanel): Promise<void> {
+    const id = entry.profileId;
+    const stamp = Date.now();
+    if (id === undefined) {
+      const command = this.defaultLoginCommand();
+      entry.session.noteLocalEvent(
+        `auth-expired:${String(stamp)}`,
+        `認証が切れています。ターミナルで \`${command}\` を実行して再ログインし、もう一度送ってください。`,
+      );
+      this.offerLogin(`「${entry.title}」の認証が切れています。再ログインしてください。`, command);
+      return;
+    }
+    const profile = await this.profileHost?.store.get(id).catch(() => undefined);
+    const name = sanitizeInlineText(profile?.name ?? this.profileNames.get(id) ?? id, 40);
+    if (entry.disposed) return;
+    if (profile === undefined) {
+      entry.session.noteLocalEvent(
+        `auth-expired:${String(stamp)}`,
+        `この会話のプロファイル（${name}）の認証が切れています。プロファイルが見つからないため、再ログインを案内できません。既定のアカウントには切り替えていません。`,
+      );
+      return;
+    }
+    const command = this.loginCommandFor(profile.homeDir);
+    entry.session.noteLocalEvent(
+      `auth-expired:${String(stamp)}`,
+      `この会話のプロファイル（${name}）の認証が切れています。ターミナルで \`${command}\` を実行して再ログインし、通知の「ログインし直した」を選んでください。既定のアカウントには切り替えていません。`,
+    );
+    this.offerLogin(
+      `「${entry.title}」のプロファイル（${name}）の認証が切れています。再ログインしてください。`,
+      command,
+      id,
+    );
+  }
+
+  /** ログインの案内の通知。端末へはコマンドを入力するだけで、実行は利用者が行う。 */
+  private offerLogin(message: string, command: string, profileId?: string): void {
+    const login = 'ターミナルでログイン';
+    const done = 'ログインし直した';
+    const buttons = profileId === undefined ? [login] : [login, done];
+    const finish = (picked: string | undefined): void => {
+      if (picked === done && profileId !== undefined) {
+        void this.reloginProfile(profileId).then((r) => this.reportRelogin(r));
+      }
+    };
+    void vscode.window.showWarningMessage(message, ...buttons).then((picked) => {
+      if (picked !== login) {
+        finish(picked);
+        return;
+      }
+      try {
+        typeLoginCommand(command);
+      } catch (e) {
+        this.log.warn(`ログイン用の端末を開けませんでした: ${errorMessage(e)}`);
+        return;
+      }
+      if (profileId !== undefined) {
+        void vscode.window
+          .showInformationMessage('端末でログインを終えたら選んでください。', done)
+          .then(finish);
+      }
+    });
+  }
+
+  private reportRelogin(result: { ok: boolean; message: string }): void {
+    if (result.ok) {
+      void vscode.window.showInformationMessage(`Codex: ${result.message}`);
+    } else {
+      void vscode.window.showWarningMessage(`Codex: ${result.message}`);
+    }
+  }
+
+  /** 起動し直してよい状態か。実行中のターン・承認待ち・開始途中があれば理由を返す。 */
+  private reloginBlocker(profileId: string): string | undefined {
+    if (this.profileLeases.has(profileId)) {
+      return 'このプロファイルの会話を開始している途中です。少し待ってからやり直してください';
+    }
+    const pending = new Set<ChatPanel>(this.pendingStarts.values());
+    for (const entry of this.profileEntries(profileId)) {
+      const state = entry.session.getState();
+      if (pending.has(entry)) {
+        return 'このプロファイルの会話を開始している途中です。少し待ってからやり直してください';
+      }
+      if (state.busy || state.turnId !== undefined) {
+        return 'このプロファイルの会話が実行中です。終わってからやり直してください';
+      }
+      if (state.approvals.length > 0 || state.prompts.length > 0) {
+        return 'このプロファイルの会話が承認・回答を待っています。先に応答してください';
+      }
+      if (state.restore?.state === 'loading') {
+        return 'このプロファイルの会話を読み込んでいる途中です。少し待ってからやり直してください';
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 端末で再ログインした後に、そのプロファイルの接続だけを起動し直して確かめ、開いている会話を
+   * 新しい接続でresumeし直す（Issue #2427）。端末の`codex login`は資格情報のファイルを書くだけで、
+   * 起動済みのapp-serverが読み直すかは分からないため。既定の接続と他のプロファイルには触れない。
+   * 起動し直しの間は予約（lease）とresume待ちの状態で、送信・開始・閉じる操作を止める。
+   */
+  async reloginProfile(profileId: string): Promise<{ ok: boolean; message: string }> {
+    const connection = this.profileConnections.get(profileId);
+    if (this.shuttingDown) return { ok: false, message: '拡張機能を終了しています' };
+    if (this.profileHost?.store === undefined) {
+      return { ok: false, message: 'プロファイルを使えません' };
+    }
+    if (this.relogining.has(profileId)) {
+      return { ok: false, message: 'すでにログインを確認しています' };
+    }
+    if (connection === undefined) {
+      return {
+        ok: true,
+        message: 'このプロファイルの接続は起動していません。会話を開くときにログインを確かめます',
+      };
+    }
+    if (connection.restart === undefined) {
+      return { ok: false, message: 'この接続は起動し直せません' };
+    }
+    const blocker = this.reloginBlocker(profileId);
+    if (blocker !== undefined) return { ok: false, message: blocker };
+
+    // ここから起動し直しの完了まで、確認と状態の切り替えの間に`await`を挟まない
+    const release = this.leaseProfile(profileId);
+    this.relogining.add(profileId);
+    const before = this.profileAccounts.get(profileId)?.account;
+    const targets = [...this.panels.values()].filter(
+      (e) =>
+        e.profileId === profileId &&
+        !e.disposed &&
+        e.session.threadId !== undefined &&
+        e.session.getState().restore === undefined,
+    );
+    for (const entry of targets) {
+      // 送信は`restore`が立っている間は捨てられる。新しい接続へresumeするまで止める
+      const threadId = entry.session.threadId;
+      if (threadId !== undefined) entry.session.deferResume(threadId);
+    }
+    try {
+      this.profileUsage.clear(profileId);
+      connection.restart();
+      const decision = await decideCodexProfileLaunch(profileId, this.launchDeps());
+      const entries = this.profileEntries(profileId);
+      let result: { ok: boolean; message: string };
+      if (decision.kind === 'ok') {
+        const changed = before !== undefined && !isSameChatgptAccount(before, decision.account);
+        for (const entry of entries) entry.authNoticed = false;
+        if (changed) {
+          const note = `ログインしたアカウントが変わりました（${sanitizeInlineText(before.identity ?? '不明', 60)} から ${sanitizeInlineText(decision.account.identity ?? '不明', 60)}）。この会話は新しいアカウントで続けます。`;
+          for (const entry of entries) {
+            entry.session.noteLocalEvent(`auth-account-changed:${String(Date.now())}`, note);
+          }
+        }
+        result = { ok: true, message: 'ログインを確認しました。会話を読み込み直します' };
+      } else {
+        result = {
+          ok: false,
+          message: decision.message,
+        };
+        for (const entry of entries) {
+          entry.session.noteLocalEvent(`auth-relogin-failed:${String(Date.now())}`, result.message);
+        }
+      }
+      // 確かめた結果によらず、止めていた会話は新しい接続で読み込み直す（履歴は読める）
+      await Promise.allSettled(targets.map((entry) => this.reconnectAfterRelogin(entry)));
+      if (decision.kind === 'ok') this.refreshProfileUsage(profileId);
+      return result;
+    } finally {
+      this.relogining.delete(profileId);
+      release();
+    }
+  }
+
+  private async reconnectAfterRelogin(entry: ChatPanel): Promise<void> {
+    const threadId = entry.session.threadId;
+    if (entry.disposed || threadId === undefined) return;
+    try {
+      await this.resumeHistoryThread(entry, threadId, entry.cwd);
+    } catch (error) {
+      this.releaseSessionMessaging(entry);
+      entry.session.resumeFailed(resumeFailureMessage(error));
+    }
   }
 
   private initialModelSettings(taskConfig?: CodexConfig, threadId?: string): SessionModelSettings {
@@ -1139,7 +1430,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return applySessionProfileTool(
       {
         current: () => ({ model: entry.modelSettings.model, effort: entry.modelSettings.effort }),
-        models: () => this.settings.snapshot().models,
+        models: () => this.snapshotForEntry(entry).models,
         apply: ({ next }) => this.updateModelSettings(entry, next),
         note: (text) => entry.session.noteLocalEvent(`sessionProfile:${Date.now()}`, text),
         log: (text) => entry.trace.info(text),
@@ -1389,12 +1680,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return doneCheck === undefined ? plan : { ...plan, doneCheck };
   }
 
-  private settingsSnapshotFor(
-    entry: ChatPanel,
-  ): ReturnType<SettingsProvider['snapshot']> & { observed: ObservedModelView | undefined } {
+  private settingsSnapshotFor(entry: ChatPanel): ReturnType<SettingsProvider['snapshot']> & {
+    observed: ObservedModelView | undefined;
+    profileUsage?: CodexProfileUsageView & { name: string };
+  } {
     const snapshot = this.snapshotForEntry(entry);
+    const profileUsage = this.profileUsageViewOf(entry);
     return {
       ...snapshot,
+      ...(profileUsage === undefined ? {} : { profileUsage }),
       model: entry.modelSettings.model,
       reasoningEffort: entry.modelSettings.effort,
       efforts: effortsFor(snapshot.models, entry.modelSettings.model),
@@ -1816,7 +2110,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       {
         provider: 'codex',
         executable: readConfig().executablePath,
-        models: this.settings.snapshot().models,
+        models: this.snapshotForEntry(entry).models,
         logWarn: (message) => this.log.warn(message),
       },
       preassessed,
@@ -2981,7 +3275,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         {
           provider: 'codex',
           executable: readConfig().executablePath,
-          models: this.settings.snapshot().models,
+          models: this.snapshotForEntry(entry).models,
           timeoutMs: readAutoHandoffClassifierTimeoutMs(),
           logWarn: (message) => entry.trace.warn(message),
         },
@@ -3055,7 +3349,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     entry.trace.info(`contextが軽いため引き継がず、modelをその場で ${model} へ切り替える`);
     entry.modelSettings.model = model;
-    const allowed = effortsFor(this.settings.snapshot().models, model);
+    const allowed = effortsFor(this.snapshotForEntry(entry).models, model);
     if (entry.modelSettings.effort !== '' && !allowed.includes(entry.modelSettings.effort)) {
       entry.modelSettings.effort = '';
     }
@@ -3136,7 +3430,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
               {
                 provider: 'codex',
                 executable: readConfig().executablePath,
-                models: this.settings.snapshot().models,
+                models: this.snapshotForEntry(entry).models,
                 timeoutMs: readAutoHandoffClassifierTimeoutMs(),
                 logWarn: (message) => entry.trace.warn(message),
               },
@@ -3577,6 +3871,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       lastKnownViewColumn: undefined,
       session,
       profileId: profile?.id,
+      authNoticed: false,
       connection,
       loop,
       cwd,
@@ -3651,6 +3946,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     };
     // 呼び出し側はこの直後に同期で開始待ち・一覧へ載せるので、以後は開いている会話として数えられる
     profile?.release();
+    // 会話を開いた直後に、そのアカウントの使用率を1回読む
+    if (profile !== undefined) this.refreshProfileUsage(profile.id);
     return entry;
   }
 
@@ -3928,6 +4225,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       void entry.session.sendNextQueued(this.configFor(entry));
     }
     if (turnFinished) {
+      // 認証切れはその会話だけに案内する。成功したターンは認証が戻った印として案内を解く
+      if (state.turnAuthFailed === true) this.noteAuthExpired(entry);
+      else if (!state.turnFailed) entry.authNoticed = false;
       reportTurnResult(
         this.onActivity,
         entry.session.threadId,
@@ -4079,6 +4379,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const type = m['type'];
 
     try {
+      if (type === 'reloginProfile') {
+        // 画面から来たIDは信用せず、この会話のプロファイルだけを対象にする
+        if (entry.profileId !== undefined) {
+          this.reportRelogin(await this.reloginProfile(entry.profileId));
+        }
+        return;
+      }
       if (type === 'send' && typeof m['text'] === 'string') {
         const text = m['text'];
         // 画像だけ送るのも許す。本文が無くても添付があれば送る意味がある
@@ -4604,7 +4911,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             let { model, effort } = entry.modelSettings;
             if (key === 'model') {
               model = value;
-              const allowed = effortsFor(this.settings.snapshot().models, value);
+              const allowed = effortsFor(this.snapshotForEntry(entry).models, value);
               if (effort !== '' && !allowed.includes(effort)) {
                 effort = '';
               }
@@ -4789,7 +5096,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.secondOpinionRegistry,
       this.log,
       undefined,
-      (model) => effortsFor(this.settings.snapshot().models, model),
+      (model) => effortsFor(this.snapshotForEntry(entry).models, model),
       this.advisorStore,
       { ledgers: this.ledgerStore },
     );
@@ -4811,7 +5118,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       undefined,
       // effortの選択肢（Issue #944）。Codexのモデルカタログを持っているのはここだけなので、
       // 受け付ける値の一覧はこちらから渡す
-      (model) => effortsFor(this.settings.snapshot().models, model),
+      (model) => effortsFor(this.snapshotForEntry(entry).models, model),
       this.advisorStore,
     );
   }
@@ -5686,7 +5993,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         let { model, effort } = entry.modelSettings;
         if (change.setting === 'model') {
           model = change.value;
-          const allowed = effortsFor(this.settings.snapshot().models, model);
+          const allowed = effortsFor(this.snapshotForEntry(entry).models, model);
           if (effort !== '' && !allowed.includes(effort)) {
             effort = '';
           }
@@ -5950,6 +6257,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     params: Record<string, unknown>,
     source: string | undefined,
   ): void {
+    // プロファイルの使用率は、その接続の通知だけで更新する（既定のアカウントへは流さない）
+    if (method === 'account/rateLimits/updated' && source !== undefined) {
+      this.profileUsage.applyUpdate(source, params, Date.now());
+      this.postProfileEntries(source);
+    }
+    this.applyAuthSignal(readAuthSignal(method, params), source);
+
     // account/rateLimits/updated のようなアカウント単位の通知は threadId を持たない。
     // スレッドで絞れないので、その接続の（開始待ちも含む）画面すべてへ配る。
     // 他のアカウントの利用枠を自分の会話の枠として見せない

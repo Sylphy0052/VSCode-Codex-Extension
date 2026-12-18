@@ -41,6 +41,12 @@ export interface AppServerConnectionPort {
   ensureStarted(): Promise<void>;
   request(method: string, params: unknown): Promise<JsonRpcMessage>;
   dispose(): void;
+  /**
+   * 子プロセスだけを終わらせ、接続オブジェクトは残す（Issue #2427）。端末で再ログインした後に、
+   * 次の`ensureStarted()`が資格情報を読み直した新しい子プロセスを立てるために使う。
+   * 持たない実装（テスト用など）では再ログイン後の読み直しを断る。
+   */
+  restart?(): void;
   /** 動いているapp-serverのpid（資源の計測用。Issue #1629）。起動前・終了後は`undefined`。 */
   readonly pid?: number | undefined;
   /** 接続の起動ごとに変わるホスト内の識別子。 */
@@ -417,6 +423,17 @@ export class AppServerConnection {
     } catch (e) {
       this.log.error(`接続断の通知処理に失敗しました: ${errorMessage(e)}`);
     }
+  }
+
+  /**
+   * 子プロセスを止めて、次の`ensureStarted()`で起動し直させる。`dispose()`と違い、skillの
+   * 購読は残す。呼ぶ側が、実行中のターン・承認待ちが無いことを先に確かめる。
+   */
+  restart(): void {
+    if (this.proc !== undefined) {
+      killWithEscalation(this.proc);
+    }
+    this.reset();
   }
 
   dispose(): void {
