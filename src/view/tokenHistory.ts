@@ -72,7 +72,7 @@ export interface LoadedTokenHistory extends TokenHistoryResult {
   coverageStart: number | undefined;
   /** 読めなかった日のファイルの数（権限・サイズ上限など）。その日の分は実際より少なく出る。 */
   unreadableFiles: number;
-  /** この起動以降に、保存できなかったターンの数。期間に関わらず数える。 */
+  /** この起動以降に、保存できなかった記録（追記の失敗）の数。期間に関わらず数える。 */
   unrecordedTurns: number;
 }
 
@@ -289,7 +289,8 @@ export function sumHistory(
 ): TokenHistoryResult {
   const { from, to, timeZone, modelId } = options;
   const prices = options.prices ?? [];
-  const days = daysBetween(from, to);
+  // 呼び出し側の検証をすり抜けても、上限を超えて数えない
+  const days = daysBetween(from, to).slice(0, MAX_RANGE_DAYS);
   const dayStart = days[0];
   const dayEnd = days[days.length - 1];
   const buckets = new Map<string, TokenHistoryBucket>();

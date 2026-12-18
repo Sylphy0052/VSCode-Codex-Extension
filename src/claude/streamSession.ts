@@ -2801,11 +2801,16 @@ export class ClaudeStreamSession {
   /** `result`のモデル別の累計から1ターン分を出して渡す。重複したresultはここへ来ない。 */
   private reportTurnUsage(event: Record<string, unknown>, next: ChatState): void {
     const conversation = next.threadId ?? 'unknown';
-    // 同じプロセスで会話IDが替わったら`/clear`。新しい会話の累計は0から始まる
-    if (this.meteredConversation !== undefined && this.meteredConversation !== conversation) {
+    // 同じプロセスで会話IDが替わったら`/clear`。新しい会話の累計は0から始まる。
+    // IDがまだ分からない（未確定→確定）場合は替わったと見なさない
+    if (
+      next.threadId !== undefined &&
+      this.meteredConversation !== undefined &&
+      this.meteredConversation !== next.threadId
+    ) {
       this.modelUsageMeter.restartFromZero();
     }
-    this.meteredConversation = conversation;
+    this.meteredConversation = next.threadId;
     const metered = this.modelUsageMeter.take(event['modelUsage'], next.turnTokens);
     const uuid = event['uuid'];
     emitTurnUsage({

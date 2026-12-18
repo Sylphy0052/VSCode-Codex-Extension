@@ -34,7 +34,7 @@ const MAX_LINE_LENGTH = 64 * 1024;
 /** 1日のファイルの読み込み上限。1行は数百バイトで、これを超える日は壊れているか異常に多い。 */
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
 
-/** この起動以降に、保存できなかったターンの数。画面で「欠けている」と分かるように数える。 */
+/** この起動以降に、保存できなかった記録の数。画面で「欠けている」と分かるように数える。 */
 let unrecordedTurns = 0;
 export function unrecordedTurnCount(): number {
   return unrecordedTurns;

@@ -99,4 +99,31 @@ describe('ClaudeStreamSession: ターンごとの利用量の受け渡し（Issu
     expect(missing).toHaveLength(1);
     expect(missing[0]!.models).toEqual([]);
   });
+
+  it('同じプロセスで会話IDが替わったら（/clear）、起点を0へ戻して全量を1ターン分にする', () => {
+    const { session, proc, reports } = setup();
+    const init = (id: string): string =>
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: id });
+    session.send('1回目');
+    proc.emitStdout(init(SESSION_ID));
+    proc.emitStdout(result('turn-1', 100, 10, 0.5));
+    session.send('/clear');
+    proc.emitStdout(init('33333333-3333-4333-8333-333333333333'));
+    // 新しい会話の累計は150。減っていないので、起点が残っていると50にしかならない
+    proc.emitStdout(result('turn-2', 150, 12, 0.7));
+    const second = reports.filter((r) => r.status === 'final')[1]!;
+    expect(second.conversation).toBe('33333333-3333-4333-8333-333333333333');
+    expect(second.models[0]).toMatchObject({ inputTokens: 150 });
+  });
+
+  it('会話IDが同じなら、累計との差のまま', () => {
+    const { session, proc, reports } = setup();
+    session.send('1回目');
+    proc.emitStdout(result('turn-1', 100, 10, 0.5));
+    session.send('2回目');
+    proc.emitStdout(result('turn-2', 150, 12, 0.7));
+    expect(reports.filter((r) => r.status === 'final')[1]!.models[0]).toMatchObject({
+      inputTokens: 50,
+    });
+  });
 });

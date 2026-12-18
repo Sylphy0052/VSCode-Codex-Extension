@@ -202,7 +202,7 @@ function TokenHistoryBody(props: { history: McTokenHistory }): JSX.Element {
       ) : null}
       {history.unrecordedTurns > 0 ? (
         <p class="notice" data-token-history="unrecorded">
-          この起動以降、保存に失敗したターンが{formatTokenCount(history.unrecordedTurns)}
+          この起動以降、保存に失敗した記録が{formatTokenCount(history.unrecordedTurns)}
           件あります（ディスクの空きや権限を確認してください）。期間に関わらず数えていて、集計には入っていません。
         </p>
       ) : null}
