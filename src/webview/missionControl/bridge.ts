@@ -2,6 +2,7 @@ import { ArtifactStates } from './artifactStates';
 import type { CapabilitiesView } from '../../provider/capabilities';
 import type { ChildHistoryResult } from '../../provider/childHistoryTypes';
 import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
+import type { DevServerRequest, DevServerResult } from './devServerProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
@@ -115,6 +116,8 @@ export interface ReplyResult {
   artifact?: ArtifactResult | undefined;
   /** `previews`の応答（Issue #2410）。 */
   portPreview?: PreviewResult | undefined;
+  /** `devServers`の応答（Issue #2430）。 */
+  devServers?: DevServerResult | undefined;
   git?: GitScreen | undefined;
   /** `reviewDiff`の応答（Issue #2519）。 */
   diff?: string | undefined;
@@ -297,6 +300,8 @@ export interface Bridge {
     expectedRevision: number,
     request: PreviewRequest,
   ): Promise<ReplyResult>;
+  /** 会話の作業フォルダーの開発サーバーの一覧・起動・停止（Issue #2430）。 */
+  devServers(conversationKey: string, request: DevServerRequest): Promise<ReplyResult>;
   /** 成果物ごとの更新状態（editorRefで引く）。会話画面を閉じても残す。 */
   artifactStates: ArtifactStates;
   gitChange(
@@ -522,6 +527,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           documents: message.documents,
           artifact: message.artifact,
           portPreview: message.portPreview,
+          devServers: message.devServers,
           git: message.git,
           diff: message.diff,
           repos: message.repos,
@@ -702,6 +708,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       call({ type: 'artifacts', conversationKey, expectedRevision, request }),
     previews: (conversationKey, expectedRevision, request) =>
       call({ type: 'previews', conversationKey, expectedRevision, request }),
+    devServers: (conversationKey, request) =>
+      call({ type: 'devServers', conversationKey, request }),
     artifactStates,
     gitChange: (to, request) =>
       call({

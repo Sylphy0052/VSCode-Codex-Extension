@@ -885,6 +885,17 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     ]);
     view.dispose();
   });
+
+  it('devServers: 会話を選べなければ理由を返し、形の崩れた要求には応答しない（Issue #2430）', async () => {
+    const { view, panel } = open(() => snapshot(0));
+    const request = { op: 'start', script: 'dev', port: 4000 };
+    for (const seq of ['x', 7])
+      panel.webview.simulateMessage({ type: 'devServers', seq, conversationKey: 'k', request });
+    await new Promise((resolve) => setImmediate(resolve));
+    const replies = panel.webview.sent.filter((m) => (m as { type: string }).type === 'reply');
+    expect(replies).toMatchObject([{ seq: 7, ok: true, devServers: { kind: 'unavailable' } }]);
+    view.dispose();
+  });
 });
 
 describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {

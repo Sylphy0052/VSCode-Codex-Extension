@@ -78,6 +78,8 @@ const TYPE_POLICY = {
   lifecycle: 'allow',
   runTaskOp: 'allow',
   previews: 'allow',
+  // 起動の確認をVS Codeのmodalで取るので、ブラウザー版からは受けない（Issue #2430）
+  devServers: 'deny',
   // VS Codeの画面・ダイアログに頼る操作
   runCommand: 'deny',
   // VS Codeのコマンド（agent.taskRun.start）で入力欄を出す

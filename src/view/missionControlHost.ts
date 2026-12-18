@@ -37,6 +37,7 @@ export const MC_BASE_SCHEME = 'agent-mc-base';
 export interface McHostDeps {
   review: ReviewTracker;
   gitScreen?: McHostPort['gitScreen'];
+  devServers?: McHostPort['devServers'];
   git: GitCommandRunner;
   windowId: string;
   /** Reloadで切れた会話（`provider:threadId` → 中身）。再開・外すとここから消す。 */
@@ -130,6 +131,7 @@ export function createMissionControlHost(deps: McHostDeps): {
 
   const port: McHostPort & Required<Pick<McHostPort, 'observe'>> = {
     gitScreen: deps.gitScreen,
+    devServers: deps.devServers,
     async openDiff(target, file) {
       const key = formatSessionTarget(target);
       const source = deps.review.diffSource(key, file);

@@ -69,14 +69,12 @@ describe.runIf(process.platform === 'linux')('開発サーバーの管理（Issu
       owns: groupListensOn,
     });
   const until = (check: () => unknown) => vi.waitFor(check, { timeout: 10_000, interval: 50 });
+  // OSが送信元に割り当てる範囲（32768〜）を避ける。隣の番号も、確認の接続の送信元に使われうる
   const freePort = async (): Promise<number> => {
-    const s = net.createServer();
-    await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
-    const { port } = s.address() as net.AddressInfo;
-    await new Promise((r) => s.close(r));
-    // WSLのmirroredネットワークでは、開いてすぐ閉じたポートへ少しの間つながる
-    await until(async () => expect(await probeLoopbackPort(port)).toBe(false));
-    return port;
+    for (;;) {
+      const port = 20_000 + Math.floor(Math.random() * 10_000);
+      if (!(await probeLoopbackPort(port))) return port;
+    }
   };
   const request = (cwd: string, port: number) => ({
     cwd,

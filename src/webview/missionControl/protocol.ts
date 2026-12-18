@@ -7,6 +7,7 @@
  */
 
 import type { ArtifactRequest, ArtifactResult, ArtifactUpdate } from './artifactProtocol';
+import type { DevServerRequest, DevServerResult } from './devServerProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
@@ -1355,6 +1356,8 @@ export type McHostMessage =
       artifact?: ArtifactResult | undefined;
       /** `previews`の応答（Issue #2410）。 */
       portPreview?: PreviewResult | undefined;
+      /** `devServers`の応答（Issue #2430）。 */
+      devServers?: DevServerResult | undefined;
       git?: GitScreen | undefined;
       /** `reviewDiff`の応答（Issue #2519）。 */
       diff?: string | undefined;
@@ -1734,6 +1737,13 @@ export type McWebviewMessage =
       conversationKey: string;
       expectedRevision: number;
       request: PreviewRequest;
+    }
+  /** 開発サーバーの一覧・起動・停止（Issue #2430）。 */
+  | {
+      type: 'devServers';
+      seq: number;
+      conversationKey: string;
+      request: DevServerRequest;
     }
   | ({ type: 'gitChange'; seq: number; request: GitRequest } & (
       McTarget | { conversationKey: string }

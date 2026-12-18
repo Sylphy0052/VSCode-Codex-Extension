@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as net from 'node:net';
 import type { ConversationTarget } from '../provider/conversation';
+import { oneLine } from '../util/oneLine';
 import type { PreviewListView, PreviewResult } from '../webview/missionControl/previewProtocol';
 import type { PreviewPage } from './previewPages';
 import { PreviewRegistry, scopeKey, type PreviewList, type PreviewScope } from './previewPorts';
@@ -59,11 +60,6 @@ function unavailable(reason: string, stale: boolean): PreviewResult {
 
 function originOf(uri: string): string {
   return new URL(uri).origin;
-}
-
-/** 改行・制御文字・向きを変える文字を空白にする。フォルダー名で確認の文面に偽の行を足させない。 */
-function oneLine(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ');
 }
 
 function scopeOf(target: ConversationTarget): PreviewScope {
