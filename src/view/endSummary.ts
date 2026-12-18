@@ -201,14 +201,19 @@ export function finishedEndSummaryDisplay(summary: string, runner: string): EndS
   };
 }
 
+const FAILURE_LABEL: Readonly<Record<HeadlessFailureReason, string>> = {
+  timeout: '時間内に応答がありませんでした',
+  'process-error': 'CLIが応答しませんでした',
+  'local-conversation': 'ローカルの会話のため外部モデルへ送りませんでした',
+};
+
 export function failedEndSummaryDisplay(
   reason: HeadlessFailureReason,
   runner: string,
 ): EndSummaryDisplay {
-  const why = reason === 'timeout' ? '時間内に応答がありませんでした' : 'CLIが応答しませんでした';
   return {
     status: 'failed',
-    text: `要約できませんでした（${why}）`,
+    text: `要約できませんでした（${FAILURE_LABEL[reason]}）`,
     detail: `会話そのものには影響しません ・ ${runner}`,
   };
 }

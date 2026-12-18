@@ -3,9 +3,34 @@ import type { LocalInferenceEndpoint } from './endpoint';
 /** Ollamaは値を見ないが、空だとCLIが認証を求めるため固定の文字列を渡す。 */
 const PLACEHOLDER_TOKEN = 'ollama';
 
+/** 推論先へはプロキシを通さない。プロキシへ流すと、会話の本文がその管理者に見える。 */
+const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1'];
+
+/**
+ * 別の提供元（Bedrockなど）へ切り替える指定。有効だと`ANTHROPIC_BASE_URL`は無視される。
+ * 利用者の`settings.json`にあっても打ち消せるよう、空の値で上書きする。
+ */
+const PROVIDER_SWITCHES = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_GATEWAY',
+];
+
 export interface LocalModelTarget {
   endpoint: LocalInferenceEndpoint;
   modelId: string;
+}
+
+/** 利用者の除外指定を残したまま、ループバックを足す。`*`（すべて除外）は単独でだけ効くため触らない。 */
+function noProxyWithLoopback(inherited: Readonly<NodeJS.ProcessEnv>): string {
+  const current = (inherited['NO_PROXY'] ?? inherited['no_proxy'] ?? '').trim();
+  if (current === '*') {
+    return current;
+  }
+  const hosts = current.split(',').map((host) => host.trim());
+  return [...new Set([...hosts, ...LOOPBACK_NO_PROXY])].filter((host) => host !== '').join(',');
 }
 
 /**
@@ -14,9 +39,18 @@ export interface LocalModelTarget {
  * 呼び出し側は、認証の環境変数を除いた環境へこれを足したうえで、`claudeLocalSettings`も
  * 併せて渡す。利用者の`settings.json`の`env`は起動時の環境変数より優先されるため、
  * 環境変数だけでは別の接続先へ送られうる。
+ *
+ * `inherited`にはCLIへ渡す元の環境を渡す。プロキシの除外指定（`NO_PROXY`）を引き継ぐために使う。
  */
-export function claudeLocalEnv(target: LocalModelTarget): Record<string, string> {
+export function claudeLocalEnv(
+  target: LocalModelTarget,
+  inherited: Readonly<NodeJS.ProcessEnv>,
+): Record<string, string> {
+  const noProxy = noProxyWithLoopback(inherited);
   return {
+    ...Object.fromEntries(PROVIDER_SWITCHES.map((name) => [name, ''])),
+    NO_PROXY: noProxy,
+    no_proxy: noProxy,
     ANTHROPIC_BASE_URL: target.endpoint.baseUrl,
     ANTHROPIC_AUTH_TOKEN: PLACEHOLDER_TOKEN,
     ANTHROPIC_API_KEY: '',
@@ -34,8 +68,11 @@ export function claudeLocalEnv(target: LocalModelTarget): Record<string, string>
 }
 
 /** `--settings`へ渡す値。利用者・プロジェクトの`settings.json`の`env`より優先される。 */
-export function claudeLocalSettings(target: LocalModelTarget): { env: Record<string, string> } {
-  return { env: claudeLocalEnv(target) };
+export function claudeLocalSettings(
+  target: LocalModelTarget,
+  inherited: Readonly<NodeJS.ProcessEnv>,
+): { env: Record<string, string> } {
+  return { env: claudeLocalEnv(target, inherited) };
 }
 
 /** Codexの`model_providers`に足すキー。利用者が`config.toml`に書いた提供元と混ざらない名前にする。 */

@@ -200,7 +200,7 @@ describe('Ollamaへの問い合わせと開始前の照合', () => {
 
 describe('CLIへ渡す指定', () => {
   it('Claude Codeのすべてのモデル指定を、選んだモデルへ向ける', () => {
-    const env = claudeLocalEnv(TARGET);
+    const env = claudeLocalEnv(TARGET, {});
     const models = Object.entries(env).filter(([name]) => name.includes('MODEL'));
     expect(models.length).toBeGreaterThanOrEqual(6);
     expect(new Set(models.map(([, value]) => value))).toEqual(new Set([MODEL]));
@@ -208,7 +208,26 @@ describe('CLIへ渡す指定', () => {
       ANTHROPIC_BASE_URL: ENDPOINT.baseUrl,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     });
-    expect(claudeLocalSettings(TARGET).env).toEqual(env);
+    expect(claudeLocalSettings(TARGET, {}).env).toEqual(env);
+  });
+
+  it('別の提供元への切り替えを、利用者の設定より優先して打ち消す', () => {
+    // 有効なままだと接続先の指定が無視され、会話がその提供元へ送られる（実測: claude 2.1.351）
+    expect(claudeLocalSettings(TARGET, { CLAUDE_CODE_USE_BEDROCK: '1' }).env).toMatchObject({
+      CLAUDE_CODE_USE_BEDROCK: '',
+      CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_FOUNDRY: '',
+    });
+  });
+
+  it.each([
+    [{}, '127.0.0.1,localhost,::1'],
+    [{ NO_PROXY: '.corp.example, localhost' }, '.corp.example,localhost,127.0.0.1,::1'],
+    [{ no_proxy: 'a.example' }, 'a.example,127.0.0.1,localhost,::1'],
+    [{ NO_PROXY: '*' }, '*'],
+  ])('除外指定%jを残して、推論先へはプロキシを通さない', (inherited, expected) => {
+    const env = claudeLocalEnv(TARGET, inherited);
+    expect([env['NO_PROXY'], env['no_proxy']]).toEqual([expected, expected]);
   });
 
   it('Codexのスレッド限定の設定を残したまま、提供元とモデルを渡す', () => {

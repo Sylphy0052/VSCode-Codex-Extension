@@ -2,6 +2,7 @@ import {
   runHeadlessPromptDetailed,
   type ConversationInference,
   type HeadlessCliDeps,
+  type HeadlessFailureReason,
   type HeadlessOutcome,
   type HeadlessPriority,
   type HeadlessProvider,
@@ -72,6 +73,21 @@ export function runReflexPrompt(deps: ReflexCliDeps, prompt: string): Promise<He
   );
 }
 
+function describeFailure(
+  reason: HeadlessFailureReason,
+  subject: string,
+  timeoutMs: number,
+): string {
+  switch (reason) {
+    case 'timeout':
+      return `${subject}が時間切れになりました（${timeoutMs}ms）`;
+    case 'process-error':
+      return `${subject}を実行できませんでした（CLIの起動失敗・異常終了）`;
+    case 'local-conversation':
+      return `${subject}を省きました（ローカルの会話のため外部モデルへ送りません）`;
+  }
+}
+
 /**
  * JSONを返すReflex呼出の共通ランナー（Issue #1728）。
  *
@@ -105,11 +121,7 @@ export async function runReflexJson<T>(
       if (deps.signal?.aborted !== true && outcome.superseded !== true) {
         // 時間切れと起動・異常終了を言い分ける（Issue #1097）。同じ文言だと、タイムアウトを
         // 延ばすべきなのか、CLIのパスが違うのかがログから判らない
-        deps.logWarn?.(
-          outcome.reason === 'timeout'
-            ? `${subject}が時間切れになりました（${deps.timeoutMs}ms）`
-            : `${subject}を実行できませんでした（CLIの起動失敗・異常終了）`,
-        );
+        deps.logWarn?.(describeFailure(outcome.reason, subject, deps.timeoutMs));
       }
       return undefined;
     }
