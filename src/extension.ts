@@ -989,6 +989,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         claudePath,
         countOpenSessions: (profileId) => claudeChat.countOpenWithProfile(profileId),
         countUnfinishedRuns: (profileId) => taskRunStore.countUnfinishedWithProfile(profileId),
+        onRemoved: (profileId) => claudeChat.forgetProfile(profileId),
       }),
     ),
   );

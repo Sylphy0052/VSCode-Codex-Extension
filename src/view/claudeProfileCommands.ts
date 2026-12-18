@@ -19,6 +19,8 @@ export interface ProfileCommandDeps {
   countOpenSessions(profileId: string): number;
   /** そのプロファイルで会話を開く、終わっていないrunの数（Issue #2427）。 */
   countUnfinishedRuns?(profileId: string): number;
+  /** 削除できた後に呼ぶ。画面側が持つそのプロファイルの値を捨てるのに使う（Issue #2427）。 */
+  onRemoved?(profileId: string): void;
 }
 
 function errorMessage(e: unknown): string {
@@ -130,7 +132,9 @@ async function operateProfile(deps: ProfileCommandDeps, profile: ClaudeProfile):
   const removed = await deps.store.remove(profile.id);
   if (!removed.ok) {
     void vscode.window.showErrorMessage(`プロファイルを削除できません: ${removed.reason}`);
+    return;
   }
+  deps.onRemoved?.(profile.id);
 }
 
 /** プロファイルの一覧・追加・ログイン・ログアウト・削除（Issue #2427）。 */

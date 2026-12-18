@@ -4244,6 +4244,13 @@ export class ClaudeChatViewManager
     return this.settings.claudeSnapshot().models;
   }
 
+  /** 削除したプロファイルの表示名・モデル一覧・使用率を捨てる（Issue #2427）。 */
+  forgetProfile(profileId: string): void {
+    this.profileNames.delete(profileId);
+    this.profileModels.delete(profileId);
+    this.profileUsage?.dispose(profileId);
+  }
+
   /** そのプロファイルで開いている会話の数（削除前の確認に使う。Issue #2427）。 */
   countOpenWithProfile(profileId: string): number {
     let count = 0;

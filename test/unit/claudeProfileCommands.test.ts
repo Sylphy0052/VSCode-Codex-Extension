@@ -79,8 +79,13 @@ describe('manageClaudeProfiles', () => {
   it('開いている会話が無ければ確認のうえ削除する', async () => {
     pickRemove();
     const remove = vi.fn(() => Promise.resolve({ ok: true as const, value: null }));
-    await manageClaudeProfiles(deps({ list: () => Promise.resolve([profile]), remove }, () => 0));
+    const onRemoved = vi.fn();
+    await manageClaudeProfiles({
+      ...deps({ list: () => Promise.resolve([profile]), remove }, () => 0),
+      onRemoved,
+    });
     expect(remove).toHaveBeenCalledWith('p1');
+    expect(onRemoved).toHaveBeenCalledWith('p1');
     expect(__mock.messages.errors).toEqual([]);
   });
 
