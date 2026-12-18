@@ -987,7 +987,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (this.relogining.has(profileId)) {
       return fail('このプロファイルはログインの確認中です。少し待ってからやり直してください');
     }
-    const decision = await decideCodexProfileLaunch(profileId, this.launchDeps());
+    // 再ログインの確認が通っていない間は、そのときと同じく起動していないプロファイルとも比べる
+    const decision = await decideCodexProfileLaunch(profileId, {
+      ...this.launchDeps(),
+      ...(this.unverifiedProfiles.has(profileId)
+        ? { knownOtherAccounts: (excludeId: string) => this.readOtherProfileAccounts(excludeId) }
+        : {}),
+    });
     if (decision.kind !== 'ok') {
       return fail(decision.message);
     }
@@ -995,6 +1001,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (this.shuttingDown || connection === undefined) {
       return fail('プロファイルの接続が閉じられました');
     }
+    this.unverifiedProfiles.delete(profileId);
     this.profileNames.set(profileId, decision.profile.name);
     try {
       this.profileHomeSettings.set(
@@ -1680,8 +1687,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const settings = await this.resumeThreadConfig(entry, threadId);
     // 設定を待つ間に再ログインの確認が始まることもあるので、読み込む直前に見る（Issue #2427）
     if (this.isAwaitingRelogin(entry)) {
+      // 開いたばかりの会話はまだスレッドidを持たない。持たせておかないと、後から読み込めない
+      entry.session.deferResume(threadId);
       throw new Error(
-        'このプロファイルのログインを確認できていません。「ログインし直した」か「再試行」で確認してください',
+        'このプロファイルのログインを確認できていません。「会話を読み込む」で確認し直してください',
       );
     }
     try {

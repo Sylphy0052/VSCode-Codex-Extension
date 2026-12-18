@@ -523,6 +523,29 @@ describe('ChatViewManager: プロファイルの利用枠・認証切れ・再�
       expect(restored.session.getState().restore).toBeUndefined();
     });
 
+    it('起動していないプロファイルとの重複で止まった後は、新しい会話も同じ比べ方で断る', async () => {
+      const ctx = createManager();
+      await openProfile(ctx, 'p1', 'thread-P1');
+      const c1 = ctx.profileConns.get('p1') as ProfileConnection;
+      const starts = (): number => c1.requests.filter((r) => r.method === 'thread/start').length;
+      // p2は一度も開いていない。p2と同じアカウントへ入り直してしまった場合
+      c1.account = chatgpt('home@example.com');
+      expect((await ctx.manager.reloginProfile('p1')).ok).toBe(false);
+      const before = starts();
+      const opened = await ctx.manager
+        .openNew('/workspace/root', undefined, undefined, false, undefined, 'p1')
+        .catch(() => undefined);
+      expect(opened).toBeUndefined();
+      expect(starts()).toBe(before);
+      await ctx.manager.openThread('thread-R', '履歴', '/workspace/root').catch(() => undefined);
+      expect(c1.requests.some((r) => r.method === 'thread/resume')).toBe(false);
+
+      // 別のアカウントなら、履歴から開いても読み込める
+      c1.account = chatgpt('other@example.com');
+      await ctx.manager.openThread('thread-R', '履歴', '/workspace/root');
+      expect(c1.requests.some((r) => r.method === 'thread/resume')).toBe(true);
+    });
+
     it('確認の途中で例外が出ても、会話を読み込み中のまま残さず、次の確認で戻る', async () => {
       const { manager, profileConns, p1 } = await threeConversations();
       const c1 = profileConns.get('p1') as ProfileConnection;
