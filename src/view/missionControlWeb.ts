@@ -121,6 +121,7 @@ const allowed = new Set([
   'cancelQueued',
   'sessionSettings',
   'capabilities',
+  'childHistory',
   'changeSetting',
   'markRead',
   'fork',

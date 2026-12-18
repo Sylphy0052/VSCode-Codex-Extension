@@ -11,6 +11,7 @@ import { isSessionProvider } from '../orchestrator/sessionBridge';
 import { stripControlChars } from '../orchestrator/sanitize';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type { CapabilitiesView } from '../provider/capabilities';
+import { readChildHistoryResult, type ChildHistoryResult } from '../provider/childHistory';
 import { readCapabilitiesView } from '../provider/capabilitiesSanitize';
 import { isApprovalLevel, type ApprovalLevel } from '../provider/approvalLevel';
 import { parseAttachmentInputs, type AttachmentInput } from '../provider/attachments';
@@ -935,6 +936,8 @@ export type SessionHubRequestKind =
   | 'fileCandidates'
   | 'commandCandidates'
   | 'capabilities'
+  /** 子（subagent）の会話の全文をページ単位で読む（Issue #2438）。 */
+  | 'childHistory'
   | 'queuedMessages'
   | 'cancelQueued'
   /** Mission Controlから実行中セッションの設定を見る・変える（Issue #2159）。 */
@@ -1415,6 +1418,8 @@ export interface SessionHubReplyPayload {
   commands?: SessionSlashCommand[] | undefined;
   /** `kind === 'capabilities'`の応答（Issue #2404）。 */
   capabilities?: CapabilitiesView | undefined;
+  /** `kind === 'childHistory'`の応答（Issue #2438）。 */
+  childHistory?: ChildHistoryResult | undefined;
   /** `kind === 'queuedMessages'`の応答（Issue #2158）。 */
   queued?: SessionQueuedMessage[] | undefined;
   /** `kind === 'sessionSettings'` / `'changeSetting'`の応答（Issue #2159）。 */
@@ -1461,6 +1466,10 @@ export interface SessionHubRequest {
    * `turnStart`が無いので、要求側はそれ以上遡らない。
    */
   before?: number | undefined;
+  /** `kind === 'childHistory'`のときの、読みたい子のid（Issue #2438）。受信側が親の会話の子と突き合わせる。 */
+  childId?: string | undefined;
+  /** `kind === 'childHistory'`のときの、前のページが返した続きの位置。省くと末尾から読む。 */
+  cursor?: string | undefined;
   /**
    * `kind === 'sideQuestionResult'`のときの、進み具合を知りたい質問のid（Issue #1261）。
    *
@@ -1605,6 +1614,8 @@ function parseRequest(raw: string): SessionHubRequest | undefined {
     decision: typeof v.decision === 'string' ? v.decision : undefined,
     limit: typeof v.limit === 'number' ? v.limit : undefined,
     before: typeof v.before === 'number' ? v.before : undefined,
+    childId: typeof v.childId === 'string' ? v.childId : undefined,
+    cursor: typeof v.cursor === 'string' ? v.cursor : undefined,
     sideQuestionId: typeof v.sideQuestionId === 'string' ? v.sideQuestionId : undefined,
     handoffRequestId: typeof v.handoffRequestId === 'string' ? v.handoffRequestId : undefined,
     handoffDecision: typeof v.handoffDecision === 'string' ? v.handoffDecision : undefined,
@@ -1643,12 +1654,14 @@ function parseReply(raw: string): SessionHubReply | undefined {
   const payload = parsePayload(v.payload);
   // Issue #2404: 使えるスキル・ツールの応答が読めなかったら、空の成功にせず失敗の理由を返す
   const rawPayload = v.payload;
+  // Issue #2438: 子の全文の応答が壊れていたときも同じく失敗にする
   const brokenCapabilities =
     v.ok &&
     payload === undefined &&
     typeof rawPayload === 'object' &&
     rawPayload !== null &&
-    (rawPayload as Record<string, unknown>).capabilities !== undefined;
+    ((rawPayload as Record<string, unknown>).capabilities !== undefined ||
+      (rawPayload as Record<string, unknown>).childHistory !== undefined);
   return {
     requestId: v.requestId,
     ok: v.ok && !brokenCapabilities,
@@ -1804,6 +1817,11 @@ function parsePayload(value: unknown): SessionHubReplyPayload | undefined {
   if (v.capabilities !== undefined) {
     const capabilities = readCapabilitiesView(v.capabilities);
     return capabilities === undefined ? undefined : { capabilities };
+  }
+  // Issue #2438: 子の会話の全文。読めない形は`undefined`にして、空の成功にしない
+  if (v.childHistory !== undefined) {
+    const childHistory = readChildHistoryResult(v.childHistory);
+    return childHistory === undefined ? undefined : { childHistory };
   }
   if (Array.isArray(v.queued)) {
     return { queued: parseQueuedMessages(v.queued) };
@@ -2196,6 +2214,8 @@ export class SessionHubRequestPort {
       decision?: string | undefined;
       limit?: number | undefined;
       before?: number | undefined;
+      childId?: string | undefined;
+      cursor?: string | undefined;
       sideQuestionId?: string | undefined;
       handoffRequestId?: string | undefined;
       handoffDecision?: string | undefined;

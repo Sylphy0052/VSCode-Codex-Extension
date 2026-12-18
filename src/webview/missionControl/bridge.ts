@@ -1,5 +1,6 @@
 import { ArtifactStates } from './artifactStates';
 import type { CapabilitiesView } from '../../provider/capabilities';
+import type { ChildHistoryResult } from '../../provider/childHistoryTypes';
 import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
@@ -90,6 +91,8 @@ export interface ControlResult {
   commands?: McSlashCommand[] | undefined;
   /** `capabilities`の応答（Issue #2404）。 */
   capabilities?: CapabilitiesView | undefined;
+  /** `childHistory`の応答（Issue #2438）。 */
+  childHistory?: ChildHistoryResult | undefined;
   queued?: McQueuedMessage[] | undefined;
   settings?: McSessionSettings | undefined;
   /** `rewindPreview`の応答（Issue #2160）。 */
@@ -426,6 +429,8 @@ const LONG_ACTIONS: ReadonlySet<McControlAction['action']> = new Set([
   'fileCandidates',
   'commandCandidates',
   'capabilities',
+  // 子の記録のファイルを読む（Issue #2438）
+  'childHistory',
   // 全承認の同意ダイアログを人が閉じるまで返らない（Issue #2159）
   'changeSetting',
   // 名前の保存・分岐・タブの作り直し・CLIへの巻き戻しの問い合わせ（Issue #2160）
@@ -593,6 +598,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           files: message.files,
           commands: message.commands,
           capabilities: message.capabilities,
+          childHistory: message.childHistory,
           queued: message.queued,
           settings: message.settings,
           rewindFiles: message.rewindFiles,

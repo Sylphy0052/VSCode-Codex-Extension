@@ -216,9 +216,10 @@ export interface CollabAgentRef {
 /**
  * 項目のstatusが終端か（Issue #2424）。「進行中」の定義をここ1か所に置く。
  *
- * 終端の値の許可リストで見る。subAgentActivityのstatusはkind（started・interacted・interrupted）を
- * 入れるため、「進行中以外は終了」とすると誤る。Codexは`completed`・`failed`・`declined`、
- * Claudeは`completed`・`エラー`・`interrupted`・`background`・`exit <code>`を使う。
+ * 終端の値の許可リストで見る。subAgentActivityのstatusはkind
+ * （started・completed・interrupted・interacted）を入れるため、「進行中以外は終了」とすると
+ * 誤る。Codexは`completed`・`failed`・`declined`、Claudeは`completed`・`エラー`・
+ * `interrupted`・`background`・`exit <code>`を使う。
  *
  * subAgentActivityの`interrupted`も終端に数えるため、同じidへ`item/started`が再送されると
  * 項目は戻らない。手元のCodex履歴の実例7件では、活動ごとにidが別で、終了の通知だけが
@@ -1419,6 +1420,10 @@ export function normalizeItem(raw: unknown, messageFinalized = false): ChatItem 
         detail: str(item['agentPath']),
         status: kind === '' ? base.status : kind,
         text: agentThreadId === '' ? '' : `エージェントスレッド: ${agentThreadId}`,
+        // 子の印（Issue #2438）。statusにはkindをそのまま持たせ、子の状態への写しは`childRefsOf`が行う
+        ...(agentThreadId === ''
+          ? {}
+          : { agents: [{ threadId: agentThreadId, status: kind === '' ? undefined : kind }] }),
       };
     }
     // サブエージェントを操作するツール呼び出し（issue #34）。中身は describeCollabAgentToolCall参照

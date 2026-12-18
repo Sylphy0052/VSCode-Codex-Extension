@@ -173,6 +173,8 @@ export function parseAction(message: Record<string, unknown>): SessionControlAct
       return { kind: 'commandCandidates' };
     case 'capabilities':
       return { kind: 'capabilities' };
+    case 'childHistory':
+      return childHistoryAction(message.childId, message.cursor, message.limit);
     case 'queuedMessages':
       return { kind: 'queuedMessages' };
     case 'cancelQueued':
@@ -216,6 +218,31 @@ export function parseAction(message: Record<string, unknown>): SessionControlAct
   }
 }
 
+/**
+ * 子の全文の読み取り（Issue #2438）。子IDと続きの位置は形だけ確かめる（子IDが親の会話に
+ * あるかは受信側の`controlSessionAsync`が確かめる）。件数は受信側が範囲へ丸める。
+ */
+function childHistoryAction(
+  childId: unknown,
+  cursor: unknown,
+  limit: unknown,
+): SessionControlAction | undefined {
+  const id = parseTurnId(childId);
+  if (id === undefined) {
+    return undefined;
+  }
+  const at = cursor === undefined ? undefined : parseTurnId(cursor);
+  if (cursor !== undefined && at === undefined) {
+    return undefined;
+  }
+  return {
+    kind: 'childHistory',
+    childId: id,
+    ...(at !== undefined ? { cursor: at } : {}),
+    limit: typeof limit === 'number' ? limit : 50,
+  };
+}
+
 /** 操作の結果から、別ウィンドウへ返す応答の`payload`を作る。 */
 export function toReplyPayload(result: SessionControlResult): SessionHubReplyPayload | undefined {
   if (result.approvals !== undefined) {
@@ -240,6 +267,9 @@ export function toReplyPayload(result: SessionControlResult): SessionHubReplyPay
   }
   if (result.commands !== undefined) {
     return { commands: result.commands };
+  }
+  if (result.childHistory !== undefined) {
+    return { childHistory: result.childHistory };
   }
   if (result.queued !== undefined) {
     return { queued: result.queued };
@@ -272,6 +302,8 @@ export function toSessionControlAction(
     | 'decision'
     | 'limit'
     | 'before'
+    | 'childId'
+    | 'cursor'
     | 'sideQuestionId'
     | 'handoffRequestId'
     | 'handoffDecision'
@@ -367,6 +399,8 @@ export function toSessionControlAction(
       return { kind: 'commandCandidates' };
     case 'capabilities':
       return { kind: 'capabilities' };
+    case 'childHistory':
+      return childHistoryAction(request.childId, request.cursor, limit);
     case 'queuedMessages':
       return { kind: 'queuedMessages' };
     case 'cancelQueued':

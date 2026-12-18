@@ -39,6 +39,8 @@ const LONG_REPLY_KINDS: ReadonlySet<SessionControlAction['kind']> = new Set([
   'fileCandidates',
   'commandCandidates',
   'capabilities',
+  // 子の記録のファイルを読む（Issue #2438）
+  'childHistory',
   // 全承認へ上げるときは宛先のウィンドウで同意のダイアログを待つ（Issue #2159）
   'changeSetting',
   // 名前の保存・分岐・タブの作り直し・CLIへの巻き戻しの問い合わせ（Issue #2160）
@@ -98,7 +100,10 @@ export function toRemoteControlInput(
     sideQuestionId: action.kind === 'sideQuestionResult' ? action.sideQuestionId : undefined,
     approvalRequestId: action.kind === 'approvalDecision' ? action.approvalRequestId : undefined,
     decision: action.kind === 'approvalDecision' ? action.decision : undefined,
-    limit: action.kind === 'recentTurns' ? action.limit : undefined,
+    limit:
+      action.kind === 'recentTurns' || action.kind === 'childHistory' ? action.limit : undefined,
+    childId: action.kind === 'childHistory' ? action.childId : undefined,
+    cursor: action.kind === 'childHistory' ? action.cursor : undefined,
     before: action.kind === 'recentTurns' ? action.before : undefined,
     handoffRequestId: action.kind === 'handoffDecision' ? action.handoffRequestId : undefined,
     handoffDecision: action.kind === 'handoffDecision' ? action.decision : undefined,
@@ -132,6 +137,7 @@ export function fromRemoteReply(reply: SessionHubReply): SessionControlResult {
     sideQuestion: reply.payload?.sideQuestion,
     files: reply.payload?.files,
     commands: reply.payload?.commands,
+    childHistory: reply.payload?.childHistory,
     queued: reply.payload?.queued,
     settings: reply.payload?.settings,
     rewindFiles: reply.payload?.rewindFiles,

@@ -1392,7 +1392,7 @@ function readThreadName(result: unknown): string | undefined {
 }
 
 /** resume応答に含まれる既存のやり取り。 */
-function readInitialItems(result: unknown): ChatState['items'] {
+export function readInitialItems(result: unknown): ChatState['items'] {
   const root =
     typeof result === 'object' && result !== null ? (result as Record<string, unknown>) : {};
   const thread =

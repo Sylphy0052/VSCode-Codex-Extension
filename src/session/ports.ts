@@ -105,6 +105,19 @@ export interface FileSystemPort {
    * `readTextFile` へ退避する。実行した上で `false` が返った場合の退避は含まない。
    */
   forEachLine?(filePath: string, onLine: (line: string) => void): Promise<boolean>;
+  /**
+   * ディレクトリ直下のエントリ名を返す（再帰しない。Issue #2438）。読めなければ`undefined`。
+   *
+   * 任意実装。持たないポートでは子の記録を読まず、失敗として扱う。
+   */
+  listDirectory?(dir: string): Promise<string[] | undefined>;
+  /** シンボリックリンクを解決した実体のパス（Issue #2438）。解決できなければ`undefined`。 */
+  realPath?(target: string): Promise<string | undefined>;
+  /**
+   * 通常のファイルか・大きさ（バイト）を返す（Issue #2438。リンクはたどる）。
+   * 読めなければ`undefined`。
+   */
+  fileInfo?(target: string): Promise<{ isFile: boolean; size: number } | undefined>;
 }
 
 /**
