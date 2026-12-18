@@ -127,6 +127,11 @@ export interface SessionSummary {
    */
   rolloutPath?: string | undefined;
   /**
+   * 会話の持ち主のプロファイルID（Issue #2427）。既定のアカウントの会話は持たない。
+   * 履歴をプロファイルのホームから合流したときだけ付く。
+   */
+  profileId?: string | undefined;
+  /**
    * 親スレッドのid（issue #34、design.md §14.26）。
    *
    * `thread/list`（Codexのみ）の応答にあるキーで、`normalizeThread`で読む。実測・スキーマの

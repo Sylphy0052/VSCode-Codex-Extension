@@ -14,6 +14,7 @@ const catalog: LaunchCatalog = {
     claude: { model: '', effort: '', approval: 'default' },
   },
   claudeProfiles: [{ id: 'p1', name: '仕事用' }],
+  codexProfiles: [{ id: 'c1', name: '個人' }],
 };
 
 describe('起動時のプロファイル（Issue #2427）', () => {
@@ -29,12 +30,26 @@ describe('起動時のプロファイル（Issue #2427）', () => {
     expect(resolved).toMatchObject({ profile: 'p1' });
   });
 
-  it('一覧に無いidとClaude以外は断る', () => {
+  it('一覧に無いidと、別のプロバイダーの一覧にだけあるidは断る', () => {
     expect(resolveLaunchSettings('claude', { profile: 'zzz' }, catalog)).toEqual({
       error: 'プロファイルが見つかりません',
     });
     expect(resolveLaunchSettings('codex', { profile: 'p1' }, catalog)).toEqual({
-      error: 'プロファイルはClaude Codeでだけ選べます',
+      error: 'プロファイルが見つかりません',
+    });
+    expect(resolveLaunchSettings('claude', { profile: 'c1' }, catalog)).toEqual({
+      error: 'プロファイルが見つかりません',
+    });
+  });
+
+  it('Codexは自分の一覧のidを通す。一覧が無ければ選べない', () => {
+    expect(resolveLaunchSettings('codex', { profile: 'c1' }, catalog)).toMatchObject({
+      profile: 'c1',
+    });
+    const without: LaunchCatalog = { ...catalog };
+    delete without.codexProfiles;
+    expect(resolveLaunchSettings('codex', { profile: 'c1' }, without)).toEqual({
+      error: 'プロファイルが見つかりません',
     });
   });
 

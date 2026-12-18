@@ -56,6 +56,8 @@ export interface LaunchCatalog {
   baseline: SafetyBaseline;
   /** Claudeのプロファイル一覧（Issue #2427）。無ければ選べない。 */
   claudeProfiles?: readonly { id: string; name: string }[];
+  /** Codexのプロファイル一覧（Issue #2427）。無ければ選べない。 */
+  codexProfiles?: readonly { id: string; name: string }[];
   current: Record<McProvider, LaunchCurrentSettings>;
   /**
    * VS Codeの設定の層（Issue #2405）。無ければ採用経路では拡張機能の設定を1つの層として出す。
@@ -152,6 +154,9 @@ export function buildLaunchChoices(
     ...(catalog.claudeProfiles === undefined
       ? {}
       : { claudeProfiles: catalog.claudeProfiles.map((p) => ({ id: p.id, name: p.name })) }),
+    ...(catalog.codexProfiles === undefined
+      ? {}
+      : { codexProfiles: catalog.codexProfiles.map((p) => ({ id: p.id, name: p.name })) }),
     defaults,
   };
 }
@@ -168,7 +173,7 @@ export interface EffectiveLaunchSettings {
   sandbox: string;
   /** プリセットの緩める指定を無視した等の警告。ログへ出す。 */
   warnings: string[];
-  /** Claudeのプロファイルのid（Issue #2427）。無ければ既定のアカウント。起動の既定値には記憶しない。 */
+  /** プロファイルのid（Claude・Codex。Issue #2427）。無ければ既定のアカウント。起動の既定値には記憶しない。 */
   profile?: string;
 }
 
@@ -204,12 +209,10 @@ function resolveModelSettings(
   ) {
     return undefined;
   }
-  // プロファイルはClaudeの会話だけ。一覧にあるものだけ通す（Issue #2427）
+  // プロファイルはそのプロバイダーの一覧にあるものだけ通す（Issue #2427）
   if (settings.profile !== undefined) {
-    if (provider !== 'claude') {
-      return { error: 'プロファイルはClaude Codeでだけ選べます' };
-    }
-    if (!(catalog.claudeProfiles ?? []).some((p) => p.id === settings.profile)) {
+    const profiles = provider === 'claude' ? catalog.claudeProfiles : catalog.codexProfiles;
+    if (!(profiles ?? []).some((p) => p.id === settings.profile)) {
       return { error: 'プロファイルが見つかりません' };
     }
   }

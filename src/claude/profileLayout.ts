@@ -41,7 +41,7 @@ async function linkState(target: string, linkPath: string): Promise<boolean | un
 }
 
 /** 既に正しいsymlinkなら何もしない。別の実体があれば触らず`false`を返す。 */
-async function ensureSymlink(target: string, linkPath: string): Promise<boolean> {
+export async function ensureSymlink(target: string, linkPath: string): Promise<boolean> {
   const state = await linkState(target, linkPath);
   if (state !== undefined) {
     return state;
@@ -58,7 +58,7 @@ async function ensureSymlink(target: string, linkPath: string): Promise<boolean>
   }
 }
 
-async function exists(path: string): Promise<boolean> {
+export async function exists(path: string): Promise<boolean> {
   return lstat(path).then(
     () => true,
     () => false,

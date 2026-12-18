@@ -17,6 +17,8 @@ export interface AccountView {
   identity: string | undefined;
   /** プランなど補足情報。 */
   plan: string | undefined;
+  /** ワークスペース名（Codexのチームなど）。同じメールアドレスでも別の枠かを見分けるのに使う。 */
+  workspaceName?: string | undefined;
 }
 
 /**

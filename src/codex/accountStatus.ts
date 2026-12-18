@@ -1,5 +1,28 @@
 import type { AccountView } from '../provider/account';
 
+/** ChatGPTアカウントでのログインを表す`AccountView.method`の値。 */
+export const CHATGPT_METHOD = 'ChatGPTアカウント';
+
+/**
+ * 2つのアカウントが同じ枠か（Issue #2427）。同じアカウントを2つのプロファイルへ入れると、片方の
+ * 再認証でもう片方が巻き込まれうるため、登録時に断る。`email`（大文字小文字を無視）・`planType`・
+ * `workspaceName`がすべて一致したときだけ同じとみなす。`email`が無いとき、ChatGPT以外の型のときは
+ * 決められないので`false`にする。
+ */
+export function isSameChatgptAccount(a: AccountView, b: AccountView): boolean {
+  if (!a.loggedIn || !b.loggedIn || a.method !== CHATGPT_METHOD || b.method !== CHATGPT_METHOD) {
+    return false;
+  }
+  if (a.identity === undefined || b.identity === undefined) {
+    return false;
+  }
+  return (
+    a.identity.toLowerCase() === b.identity.toLowerCase() &&
+    a.plan === b.plan &&
+    a.workspaceName === b.workspaceName
+  );
+}
+
 /**
  * Codexの `account/read` からログイン状態を組み立てる（issue #29、design.mdのTP-53）。
  *
@@ -25,9 +48,10 @@ export function parseAccountRead(raw: unknown): AccountView {
   if (type === 'chatgpt') {
     return {
       loggedIn: true,
-      method: 'ChatGPTアカウント',
+      method: CHATGPT_METHOD,
       identity: strOrUndefined(account['email']),
       plan: strOrUndefined(account['planType']),
+      workspaceName: strOrUndefined(account['workspaceName']),
     };
   }
   if (type === 'apiKey') {

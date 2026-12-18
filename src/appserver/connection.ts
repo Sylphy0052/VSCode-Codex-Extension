@@ -41,6 +41,12 @@ export interface AppServerConnectionPort {
   ensureStarted(): Promise<void>;
   request(method: string, params: unknown): Promise<JsonRpcMessage>;
   dispose(): void;
+  /**
+   * 子プロセスだけを終わらせ、接続オブジェクトは残す（Issue #2427）。端末で再ログインした後に、
+   * 次の`ensureStarted()`が資格情報を読み直した新しい子プロセスを立てるために使う。
+   * 持たない実装（テスト用など）では再ログイン後の読み直しを断る。
+   */
+  restart?(): void;
   /** 動いているapp-serverのpid（資源の計測用。Issue #1629）。起動前・終了後は`undefined`。 */
   readonly pid?: number | undefined;
   /** 接続の起動ごとに変わるホスト内の識別子。 */
@@ -112,6 +118,11 @@ export class AppServerConnection {
      * テストからだけ差し替える。
      */
     private readonly maxLineBytes: number = MAX_APP_SERVER_LINE_BYTES,
+    /**
+     * 子プロセスの環境。起動のたびに評価する。`undefined`を返すと従来どおり継承する
+     * （設定`codexHome`・プロファイルの`CODEX_HOME`を効かせるため。Issue #2427）。
+     */
+    private readonly spawnEnv: () => NodeJS.ProcessEnv | undefined = () => undefined,
   ) {
     this.frames = new FrameBuffer(maxLineBytes);
     // 常駐プロセスなので、設定の切替や利用者skillの追加・削除を次の会話へ効かせるには
@@ -147,7 +158,11 @@ export class AppServerConnection {
   }
 
   private async start(): Promise<void> {
-    const proc = spawn(this.codexPath(), ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const env = this.spawnEnv();
+    const proc = spawn(this.codexPath(), ['app-server'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(env === undefined ? {} : { env }),
+    });
     this.identity = {};
     this.proc = proc;
     this.connected = true;
@@ -408,6 +423,17 @@ export class AppServerConnection {
     } catch (e) {
       this.log.error(`接続断の通知処理に失敗しました: ${errorMessage(e)}`);
     }
+  }
+
+  /**
+   * 子プロセスを止めて、次の`ensureStarted()`で起動し直させる。`dispose()`と違い、skillの
+   * 購読は残す。呼ぶ側が、実行中のターン・承認待ちが無いことを先に確かめる。
+   */
+  restart(): void {
+    if (this.proc !== undefined) {
+      killWithEscalation(this.proc);
+    }
+    this.reset();
   }
 
   dispose(): void {

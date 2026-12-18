@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { normalizeAccountName } from './accountStore';
+import { isValidProfileId, ProfileIndex, type ProfileResult } from '../provider/profileIndex';
+
+export { isValidProfileId, type ProfileResult };
 
 /**
  * 会話ごとのClaude Codeプロファイル（Issue #2427）。
@@ -32,15 +33,6 @@ export interface ProfileBinding {
   reauthRequired: boolean;
 }
 
-export type ProfileResult<T> = { ok: true; value: T } | { ok: false; reason: string };
-
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
-const INDEX_FILE = 'index.json';
-
-export function isValidProfileId(id: string): boolean {
-  return ID_PATTERN.test(id);
-}
-
 interface OauthIdentity {
   email: string | undefined;
   uuid: string | undefined;
@@ -69,12 +61,7 @@ export class ClaudeProfileStore {
   /** `<claudeHome>/profiles` */
   private readonly root: string;
 
-  /**
-   * 索引の読み→書きを直列にする（同じウィンドウの中で続けて追加・削除しても片方を失わない）。
-   * ウィンドウをまたぐ排他はしない。別々のウィンドウで同時に追加・削除すると片方の変更が
-   * 索引から落ちうるが、書き込みは一時ファイルからのrenameなので索引が壊れることはない。
-   */
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly index: ProfileIndex<ClaudeProfile>;
 
   /**
    * @param defaultGlobalConfig 既定のアカウントの`.claude.json`。渡すと、プロファイルに既定と同じ
@@ -87,57 +74,21 @@ export class ClaudeProfileStore {
     private readonly platform: NodeJS.Platform = process.platform,
   ) {
     this.root = join(claudeHome, 'profiles');
-  }
-
-  private serialized<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(task, task);
-    this.queue = run.catch(() => undefined);
-    return run;
+    // 設定ディレクトリは保存値を信用せず、IDから決め直す（索引の書換えで別の場所を指させない）
+    this.index = new ProfileIndex(
+      this.root,
+      'claude',
+      (id, name) => ({ id, cli: 'claude', name, configDir: this.dirFor(id) }),
+      (id) => this.dirFor(id),
+    );
   }
 
   dirFor(id: string): string {
     return join(this.root, id);
   }
 
-  async list(): Promise<ClaudeProfile[]> {
-    let raw: string;
-    try {
-      raw = await readFile(join(this.root, INDEX_FILE), 'utf8');
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-        return [];
-      }
-      throw e;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      // 空として扱うと、次の追加で残りのプロファイルを索引から消してしまう。壊れたことを伝えて止める
-      throw new Error(
-        `プロファイルの索引（${join(this.root, INDEX_FILE)}）が壊れています。直すか消してから使ってください`,
-      );
-    }
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    const profiles: ClaudeProfile[] = [];
-    for (const item of parsed) {
-      const p = item as Partial<ClaudeProfile> | null;
-      // 表示名は画面と会話の記録に出るので、追加時と同じ検査を読むときにもかける
-      const name = typeof p?.name === 'string' ? normalizeAccountName(p.name) : undefined;
-      if (
-        p !== null &&
-        typeof p === 'object' &&
-        typeof p.id === 'string' &&
-        isValidProfileId(p.id) &&
-        name !== undefined
-      ) {
-        // 設定ディレクトリは保存値を信用せず、IDから決め直す（索引の書換えで別の場所を指させない）
-        profiles.push({ id: p.id, cli: 'claude', name, configDir: this.dirFor(p.id) });
-      }
-    }
-    return profiles;
+  list(): Promise<ClaudeProfile[]> {
+    return this.index.list();
   }
 
   async get(id: string): Promise<ClaudeProfile | undefined> {
@@ -145,54 +96,13 @@ export class ClaudeProfileStore {
   }
 
   /** プロファイルを追加し、設定ディレクトリを作る。資格情報の作成（ログイン）は含まない。 */
-  add(name: string, id: string = randomUUID()): Promise<ProfileResult<ClaudeProfile>> {
-    return this.serialized(() => this.addNow(name, id));
-  }
-
-  private async addNow(name: string, id: string): Promise<ProfileResult<ClaudeProfile>> {
-    const displayName = normalizeAccountName(name);
-    if (displayName === undefined) {
-      return { ok: false, reason: '表示名は1〜40文字で、改行を含めないでください' };
-    }
-    if (!isValidProfileId(id)) {
-      return { ok: false, reason: 'プロファイルIDは英数字とハイフンの64文字以内にしてください' };
-    }
-    const existing = await this.list();
-    if (existing.some((p) => p.id === id)) {
-      return { ok: false, reason: `プロファイル${id}は登録済みです` };
-    }
-    const profile: ClaudeProfile = {
-      id,
-      cli: 'claude',
-      name: displayName,
-      configDir: this.dirFor(id),
-    };
-    await mkdir(profile.configDir, { recursive: true, mode: 0o700 });
-    await this.write([...existing, profile]);
-    return { ok: true, value: profile };
+  add(name: string, id?: string): Promise<ProfileResult<ClaudeProfile>> {
+    return this.index.add(name, id);
   }
 
   /** 索引から外し、設定ディレクトリを消す。資格情報と履歴もそこにあるため、呼び出し側で確認を取る。 */
   remove(id: string): Promise<ProfileResult<null>> {
-    return this.serialized(() => this.removeNow(id));
-  }
-
-  private async removeNow(id: string): Promise<ProfileResult<null>> {
-    const existing = await this.list();
-    if (!existing.some((p) => p.id === id)) {
-      return { ok: false, reason: `プロファイル${id}は登録されていません` };
-    }
-    // 先に実体を消す。消せなければ索引に残し、やり直せるようにする（索引に無い実体を残さない）
-    try {
-      await rm(this.dirFor(id), { recursive: true, force: true });
-    } catch (e) {
-      return {
-        ok: false,
-        reason: `設定ディレクトリを消せませんでした: ${e instanceof Error ? e.message : String(e)}`,
-      };
-    }
-    await this.write(existing.filter((p) => p.id !== id));
-    return { ok: true, value: null };
+    return this.index.remove(id);
   }
 
   /**
@@ -260,13 +170,5 @@ export class ClaudeProfileStore {
       }
     }
     return undefined;
-  }
-
-  private async write(profiles: readonly ClaudeProfile[]): Promise<void> {
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    const body = profiles.map(({ id, cli, name }) => ({ id, cli, name }));
-    const tmp = join(this.root, `${INDEX_FILE}.${randomUUID()}.tmp`);
-    await writeFile(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
-    await rename(tmp, join(this.root, INDEX_FILE));
   }
 }

@@ -59,6 +59,7 @@ import { createGithubRetrospectiveForge } from '../orchestrator/runRetrospective
 import { normalizeConfig } from '../orchestrator/selfImproveBudget';
 import { OptimizeLoopHost } from '../orchestrator/optimizeLoopHost';
 import { createRefuter, REFUTER_TIMEOUT_MS } from '../orchestrator/optimizeRefute';
+import { codexSpawnEnv } from '../codex/spawnEnv';
 import { runHeadlessPromptDetailed } from '../loop/headlessCli';
 import type { ExtensionSafetyBaseline } from '../orchestrator/taskConfig';
 import {
@@ -470,7 +471,11 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
         ...(settings.effort === undefined ? {} : { effort: settings.effort }),
       };
       if (engine !== 'claude') {
-        return base;
+        // 設定`codexHome`を試行の`codex exec`にも効かせる（app-serverと同じホストを見る。Issue #2427）
+        return {
+          ...base,
+          codexEnv: () => codexSpawnEnv({ configuredHome: readConfig().codexHome }),
+        };
       }
       const probed = await trialSandboxProbe.check();
       if (!probed.ok) {
