@@ -378,6 +378,8 @@ import { UsageStatusBar } from './view/usageStatusBar';
 import { buildMcChatUsage, WindowChatUsage } from './view/missionControlChatUsage';
 import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
+import { setTurnUsageSink } from './provider/turnUsageSink';
+import { TurnUsageStore } from './view/turnUsageHistory';
 import {
   backfillHandoffLinksFromWorkHistory,
   readRelationLinks,
@@ -426,6 +428,9 @@ import { AgentReportedRecorder } from './verification/agentReported';
 import { VerificationStore } from './verification/store';
 
 const META_CACHE_KEY = 'codex.metaCache.v1';
+
+/** 利用量の履歴の保持日数の整理を試みる間隔（6時間。作業履歴と同じ）。 */
+const TURN_USAGE_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /** Mission Controlから選んだセッションを変える操作（Issue #2160）。受け付けたら1行残す。 */
 const SESSION_OP_KINDS: ReadonlySet<SessionControlAction['kind']> = new Set([
@@ -3075,6 +3080,25 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   });
   void workHistory.pruneIfDue(true);
   stopWorkHistoryOnDeactivate = () => workHistory.stop();
+  // ターンごとの利用量（Issue #2432）。作業履歴とは別のファイルへ、1ターン1行で残す。
+  // 保持日数は作業履歴と同じ設定。ターンの終了時に1行書くだけなので同期で書き、閉じる直前の分を落とさない
+  const turnUsage = new TurnUsageStore(context.globalStorageUri.fsPath, (message) =>
+    log.warn(message),
+  );
+  const turnUsageRetentionDays = (): number =>
+    normalizeRetentionDays(
+      vscode.workspace
+        .getConfiguration('agent')
+        .get<unknown>('missionControl.historyRetentionDays'),
+    );
+  const pruneTurnUsage = (): void => {
+    void turnUsage.prune(Date.now(), turnUsageRetentionDays()).catch((e: unknown) => {
+      log.warn(`利用量の履歴を整理できませんでした: ${e instanceof Error ? e.message : String(e)}`);
+    });
+  };
+  setTurnUsageSink((report) => turnUsage.appendSync(report));
+  pruneTurnUsage();
+  const turnUsagePruneTimer = setInterval(pruneTurnUsage, TURN_USAGE_PRUNE_INTERVAL_MS);
   setWorkHistoryHandoffSink((provider, parentThreadId, childThreadId, detail) => {
     workHistory.recordHandoff(provider, parentThreadId, childThreadId);
     // セッションごとのつながり記録へも親子を残す（Issue #2372）。失敗は握りつぶして引き継ぎを止めない
@@ -3106,11 +3130,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('agent.missionControl.historyRetentionDays')) {
         void workHistory.pruneIfDue(true);
+        pruneTurnUsage();
       }
     }),
     {
       dispose: () => {
         clearInterval(workHistoryTimer);
+        clearInterval(turnUsagePruneTimer);
+        setTurnUsageSink(undefined);
         setWorkHistoryHandoffSink(undefined);
         setForkLinkSink(undefined);
         workHistory.stop();

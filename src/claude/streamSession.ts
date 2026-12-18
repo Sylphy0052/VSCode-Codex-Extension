@@ -1,5 +1,5 @@
 import { TurnUsageLog } from '../provider/turnUsage';
-import type { TurnUsageSink } from '../provider/turnUsageReport';
+import { emitTurnUsage } from '../provider/turnUsageSink';
 import { ModelUsageMeter } from './modelUsageMeter';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -445,9 +445,6 @@ export class ClaudeStreamSession {
 
   // 取り込み待ちの指示があると、画面の完了番号は変わらなくても相談のターンは終わる。
   onAdvisorTurnEnd: (() => void) | undefined;
-
-  /** ターンごとの利用量を受け取る（期間別の集計、Issue #2432）。 */
-  onTurnUsage: TurnUsageSink | undefined;
 
   canConsult(name: string): boolean {
     return (
@@ -2801,13 +2798,12 @@ export class ClaudeStreamSession {
   /** `result`のモデル別の累計から1ターン分を出して渡す。重複したresultはここへ来ない。 */
   private reportTurnUsage(event: Record<string, unknown>, next: ChatState): void {
     const metered = this.modelUsageMeter.take(event['modelUsage'], next.turnTokens);
-    const sink = this.onTurnUsage;
     const conversation = next.threadId;
-    if (sink === undefined || conversation === undefined) {
+    if (conversation === undefined) {
       return;
     }
     const uuid = event['uuid'];
-    sink({
+    emitTurnUsage({
       cli: 'claude',
       account: this.profile?.id ?? 'default',
       conversation,
@@ -2821,10 +2817,10 @@ export class ClaudeStreamSession {
   /** 利用量を取れなかったターン（強制終了・中断後に届かないresult）を欠測として渡す。 */
   private reportMissingTurnUsage(): void {
     const conversation = this.state.threadId;
-    if (this.onTurnUsage === undefined || conversation === undefined) {
+    if (conversation === undefined) {
       return;
     }
-    this.onTurnUsage({
+    emitTurnUsage({
       cli: 'claude',
       account: this.profile?.id ?? 'default',
       conversation,

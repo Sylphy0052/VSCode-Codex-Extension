@@ -3996,6 +3996,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       readAutoReplyConfig().enabled,
       this.createOutputOffload(),
     );
+    // 期間別の集計（Issue #2432）に残すアカウントの参照。既定のアカウントは未設定
+    session.usageAccount = profile?.id;
     // 読取専用の追加ルートへのファイル変更は、承認カードを出さずに拒否する（Issue #2420）
     session.fileChangeDenier = readOnlyFileChangeDenier(
       () => entry.roots,

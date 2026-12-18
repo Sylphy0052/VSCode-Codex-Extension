@@ -1,5 +1,6 @@
 import { TurnUsageLog, type TurnTokens } from '../provider/turnUsage';
-import { modelUsageFromTokens, type TurnUsageSink } from '../provider/turnUsageReport';
+import { modelUsageFromTokens } from '../provider/turnUsageReport';
+import { emitTurnUsage } from '../provider/turnUsageSink';
 import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
 import type { Logger } from '../log';
@@ -105,8 +106,6 @@ interface WaitingPrompt {
 export class ChatSession {
   private state: ChatState = initialChatState;
   private readonly turnUsageLog = new TurnUsageLog();
-  /** ターンごとの利用量の受け取り先（期間別の集計、Issue #2432）。 */
-  onTurnUsage: TurnUsageSink | undefined;
   /** 集計に残すアカウントの参照（プロファイルID）。既定のアカウントは未設定。 */
   usageAccount: string | undefined;
   private readonly waiting = new Map<number | string, WaitingApproval>();
@@ -1331,11 +1330,11 @@ export class ChatSession {
     status: 'final' | 'provisional',
   ): void {
     const conversation = this.state.threadId;
-    if (this.onTurnUsage === undefined || conversation === undefined || turnId === undefined) {
+    if (conversation === undefined || turnId === undefined) {
       return;
     }
     const row = modelUsageFromTokens(this.state.observedModel?.model ?? 'unknown', tokens);
-    this.onTurnUsage({
+    emitTurnUsage({
       cli: 'codex',
       account: this.usageAccount ?? 'default',
       conversation,

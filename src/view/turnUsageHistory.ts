@@ -1,0 +1,304 @@
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFile, mkdir, readdir, readFile, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tokenCount } from '../provider/turnUsage';
+import type {
+  ModelTurnUsage,
+  TurnUsageReport,
+  TurnUsageStatus,
+  UsageCli,
+} from '../provider/turnUsageReport';
+import { cleanText, dayFileName, dayStartOf, retentionCutoff } from './workHistory';
+
+/**
+ * ターンごとの利用量の履歴（Issue #2432）。保存領域（`globalStorageUri`）の
+ * `turn-usage/YYYY-MM-DD.jsonl`へ、1ターン1行で追記する。
+ *
+ * - 作業履歴（`work-history/`）とは別のファイルにする。作業履歴の大半は利用枠の値の行で、
+ *   読み出しは種類で絞っても全行を読むため、期間別の集計が重くなる
+ * - 保持日数は作業履歴と同じ設定（`agent.missionControl.historyRetentionDays`）に合わせる
+ * - 会話の本文やアカウント名は残さない。残すのはIDとモデル名と数値だけ
+ * - 同じターンの行が複数あってよい（暫定値と確定値、再送）。1件にまとめるのは集計側
+ *
+ * vscodeに依らない部分。
+ */
+
+export const TURN_USAGE_DIR_NAME = 'turn-usage';
+export const TURN_USAGE_VERSION = 1;
+
+const ID_MAX = 200;
+const MODEL_MAX = 80;
+const MAX_MODELS = 20;
+const MAX_LINE_LENGTH = 64 * 1024;
+const CLIS: readonly UsageCli[] = ['claude', 'codex', 'antigravity'];
+const STATUSES: readonly TurnUsageStatus[] = ['final', 'provisional', 'missing'];
+
+/** jsonlの1行。 */
+export interface TurnUsageRecord extends TurnUsageReport {
+  v: 1;
+}
+
+export function turnUsageDir(globalStorageDir: string): string {
+  return join(globalStorageDir, TURN_USAGE_DIR_NAME);
+}
+
+function finiteCost(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function normalizeModel(raw: unknown): ModelTurnUsage | undefined {
+  if (typeof raw !== 'object' || raw === null) {
+    return undefined;
+  }
+  const fields = raw as Record<string, unknown>;
+  const model =
+    typeof fields['model'] === 'string' ? cleanText(fields['model'], MODEL_MAX) : undefined;
+  const row: ModelTurnUsage = { model: model ?? 'unknown' };
+  const counters = [
+    'inputTokens',
+    'cachedInputTokens',
+    'cacheWriteInputTokens',
+    'outputTokens',
+    'totalTokens',
+  ] as const;
+  for (const key of counters) {
+    const count = tokenCount(fields[key]);
+    if (count !== undefined) row[key] = count;
+  }
+  const cost = finiteCost(fields['costUsd']);
+  if (cost !== undefined) row.costUsd = cost;
+  return row;
+}
+
+/** 形の合わない行は`undefined`。外部由来の文字列は1行化して長さを切る。 */
+export function normalizeTurnUsageRecord(input: unknown): TurnUsageRecord | undefined {
+  if (typeof input !== 'object' || input === null) {
+    return undefined;
+  }
+  const raw = input as Record<string, unknown>;
+  const cli = CLIS.find((c) => c === raw['cli']);
+  const status = STATUSES.find((s) => s === raw['status']);
+  const at = raw['at'];
+  if (cli === undefined || status === undefined || typeof at !== 'number' || !Number.isFinite(at)) {
+    return undefined;
+  }
+  const account =
+    typeof raw['account'] === 'string' ? cleanText(raw['account'], ID_MAX) : undefined;
+  const conversation =
+    typeof raw['conversation'] === 'string' ? cleanText(raw['conversation'], ID_MAX) : undefined;
+  const turnId = typeof raw['turnId'] === 'string' ? cleanText(raw['turnId'], ID_MAX) : undefined;
+  if (account === undefined || conversation === undefined || turnId === undefined) {
+    return undefined;
+  }
+  const models = Array.isArray(raw['models'])
+    ? (raw['models'] as unknown[])
+        .slice(0, MAX_MODELS)
+        .map(normalizeModel)
+        .filter((m): m is ModelTurnUsage => m !== undefined)
+    : [];
+  return { v: TURN_USAGE_VERSION, cli, account, conversation, turnId, at, status, models };
+}
+
+function toLinesByDay(reports: readonly TurnUsageReport[]): Map<string, string> {
+  const lines = new Map<string, string>();
+  for (const report of reports) {
+    const normalized = normalizeTurnUsageRecord(report);
+    if (normalized === undefined) {
+      continue;
+    }
+    const fileName = dayFileName(normalized.at);
+    lines.set(fileName, `${lines.get(fileName) ?? ''}${JSON.stringify(normalized)}\n`);
+  }
+  return lines;
+}
+
+/** ターンごとの利用量の書き手。追記は1本の列に並べて順序を保ち、失敗は`onError`へ渡す。 */
+export class TurnUsageStore {
+  private queue: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly globalStorageDir: string,
+    private readonly onError: (message: string) => void,
+  ) {}
+
+  get dir(): string {
+    return turnUsageDir(this.globalStorageDir);
+  }
+
+  append(report: TurnUsageReport): Promise<void> {
+    const lines = this.toLines(report);
+    if (lines.size === 0) {
+      return this.queue;
+    }
+    this.queue = this.queue.then(async () => {
+      try {
+        await mkdir(this.dir, { recursive: true });
+        for (const [fileName, text] of lines) {
+          await appendFile(join(this.dir, fileName), text, 'utf8');
+        }
+      } catch (e: unknown) {
+        this.onError(`利用量の履歴を追記できませんでした: ${errorText(e)}`);
+      }
+    });
+    return this.queue;
+  }
+
+  /** 拡張の停止中など、非同期の書き込みが終わる保証が無いときの追記。 */
+  appendSync(report: TurnUsageReport): void {
+    const lines = this.toLines(report);
+    if (lines.size === 0) {
+      return;
+    }
+    try {
+      mkdirSync(this.dir, { recursive: true });
+      for (const [fileName, text] of lines) {
+        appendFileSync(join(this.dir, fileName), text, 'utf8');
+      }
+    } catch (e: unknown) {
+      this.onError(`利用量の履歴を追記できませんでした: ${errorText(e)}`);
+    }
+  }
+
+  /** 保持期間を過ぎた日のファイルを消す。追記の列に並べて、消す前の追記を待つ。 */
+  prune(now: number, retentionDays: number): Promise<number> {
+    const result = this.queue.then(() => pruneTurnUsage(this.globalStorageDir, now, retentionDays));
+    this.queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private toLines(report: TurnUsageReport): Map<string, string> {
+    try {
+      return toLinesByDay([report]);
+    } catch (e: unknown) {
+      this.onError(`利用量の履歴を追記できませんでした: ${errorText(e)}`);
+      return new Map();
+    }
+  }
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * 保持期間を過ぎた日のファイルを消す。日の終わり（翌日0時）が境目より前のファイルだけを
+ * 消すので、境目をまたぐ日の記録は残る（集計側で`at`により落とす）。
+ */
+export async function pruneTurnUsage(
+  globalStorageDir: string,
+  now: number,
+  retentionDays: number,
+): Promise<number> {
+  const dir = turnUsageDir(globalStorageDir);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      return 0;
+    }
+    throw e;
+  }
+  const cutoff = retentionCutoff(now, retentionDays);
+  let removed = 0;
+  let firstError: unknown;
+  for (const name of names) {
+    const start = dayStartOf(name);
+    if (start === undefined) {
+      continue;
+    }
+    const d = new Date(start);
+    const nextDayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+    if (nextDayStart > cutoff) {
+      continue;
+    }
+    try {
+      await unlink(join(dir, name));
+      removed++;
+    } catch (e: unknown) {
+      // 別のウィンドウが同時に消した分は消えたものとして扱う。他の失敗も残りは続けて消す
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+        firstError ??= e;
+      }
+    }
+  }
+  if (firstError !== undefined) {
+    throw firstError;
+  }
+  return removed;
+}
+
+export interface ReadTurnUsageOptions {
+  /** これ以降（ms、含む）の行だけ返す。 */
+  since?: number | undefined;
+  /** これより前（ms、含まない）の行だけ返す。 */
+  until?: number | undefined;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * ターンごとの利用量を読む。時刻の古い順に並べて返す。壊れた行・形の合わない行は捨てる。
+ * ファイルの日付は記録時の地方時なので、前後1日のファイルまで読んでから`at`で絞る。
+ * 保持期間より古い行（境目をまたぐ日のファイルに残る分）は、呼び出し側が`retentionCutoff`で扱う。
+ */
+export async function readTurnUsage(
+  globalStorageDir: string,
+  options: ReadTurnUsageOptions = {},
+): Promise<TurnUsageRecord[]> {
+  const dir = turnUsageDir(globalStorageDir);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      return [];
+    }
+    throw e;
+  }
+  const records: TurnUsageRecord[] = [];
+  for (const name of names.sort()) {
+    const start = dayStartOf(name);
+    if (start === undefined) {
+      continue;
+    }
+    if (options.until !== undefined && start > options.until + DAY_MS) {
+      continue;
+    }
+    if (options.since !== undefined && start + 2 * DAY_MS < options.since) {
+      continue;
+    }
+    let text: string;
+    try {
+      text = await readFile(join(dir, name), 'utf8');
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        continue;
+      }
+      throw e;
+    }
+    for (const line of text.split('\n')) {
+      if (line === '' || line.length > MAX_LINE_LENGTH) {
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const record = normalizeTurnUsageRecord(parsed);
+      if (record === undefined) {
+        continue;
+      }
+      if (options.since !== undefined && record.at < options.since) continue;
+      if (options.until !== undefined && record.at >= options.until) continue;
+      records.push(record);
+    }
+  }
+  records.sort((a, b) => a.at - b.at);
+  return records;
+}

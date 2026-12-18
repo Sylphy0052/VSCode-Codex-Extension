@@ -281,7 +281,7 @@ export function dayFileName(at: number): string {
  * `dayFileName`が作る名前に戻らないもの（`2026-00-00`・`0050-01-01`など。`Date`は月日を
  * 繰り上げ、0〜99年を1900年代として読む）も日付のファイルとみなさず、消さない・読まない。
  */
-function dayStartOf(fileName: string): number | undefined {
+export function dayStartOf(fileName: string): number | undefined {
   const m = DAY_FILE_PATTERN.exec(fileName);
   if (m === null) {
     return undefined;

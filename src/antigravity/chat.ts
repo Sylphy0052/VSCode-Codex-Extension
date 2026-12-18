@@ -3,7 +3,7 @@ import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import type { RegisteredConversation } from '../view/missionControlConversations';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import * as vscode from 'vscode';
-import type { TurnUsageSink } from '../provider/turnUsageReport';
+import { emitTurnUsage } from '../provider/turnUsageSink';
 import type { UnreadNotifications } from '../view/unreadNotifications';
 import type {
   SessionMessagingHost,
@@ -181,8 +181,6 @@ export class AntigravityChats {
   onMcpChanged?: () => void;
   showAccount?: () => Promise<void>;
   unreadNotifications?: UnreadNotifications;
-  /** ターンごとの利用量の受け取り先（Issue #2432）。 */
-  turnUsageSink?: TurnUsageSink;
   private readonly tabs = new Set<Chat>();
   private readonly conversations = new Set<AntigravityConversation>();
 
@@ -788,7 +786,7 @@ class Chat implements ActiveComposerTarget {
    * 会話の累計かは実機で未確認なので、利用量は渡さず、ターンがあったことだけを欠測として数える。
    */
   private reportTurnUsage(sessionId: string): void {
-    this.manager.turnUsageSink?.({
+    emitTurnUsage({
       cli: 'antigravity',
       account: 'agy-default',
       conversation: sessionId,
