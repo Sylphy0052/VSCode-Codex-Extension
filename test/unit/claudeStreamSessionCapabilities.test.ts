@@ -107,3 +107,41 @@ describe('ClaudeStreamSession.readCapabilities（Issue #2404）', () => {
     }
   });
 });
+
+describe('ClaudeStreamSession のモデル一覧（Issue #2427）', () => {
+  function line(response: unknown): string {
+    return `${JSON.stringify({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: 'init-1', response },
+    })}\n`;
+  }
+
+  it('初期化応答のmodelsを読み、getAvailableModelsとリスナーへ渡す', () => {
+    const { session } = createSession();
+    const seen: string[][] = [];
+    session.setOnModels((models) => seen.push(models.map((m) => m.slug)));
+    expect(session.getAvailableModels()).toBeUndefined();
+
+    session.receive(
+      line({
+        commands: [],
+        models: [
+          { value: 'opus', displayName: 'Opus', supportsEffort: true },
+          { value: 'haiku', displayName: 'Haiku' },
+        ],
+      }),
+    );
+
+    expect(session.getAvailableModels()?.map((m) => m.slug)).toEqual(['opus', 'haiku']);
+    expect(seen).toEqual([['opus', 'haiku']]);
+  });
+
+  it('modelsが無い応答では一覧を変えず、リスナーも呼ばない', () => {
+    const { session } = createSession();
+    const listener = vi.fn();
+    session.setOnModels(listener);
+    session.receive(line({ commands: [] }));
+    expect(session.getAvailableModels()).toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
+  });
+});
