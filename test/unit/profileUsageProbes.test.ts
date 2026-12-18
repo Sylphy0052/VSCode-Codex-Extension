@@ -90,7 +90,7 @@ describe('ProfileUsageProbes（Issue #2427）', () => {
     await probes.read('p1', 10_000_000);
     registered = false;
     expect(await probes.read('p1', 20_000_000)).toEqual({ status: 'deleted' });
-    expect(probes.peek('p1')).toEqual({ status: 'unavailable' });
+    expect(probes.peek('p1')).toEqual({ status: 'deleted' });
 
     registered = true;
     const noDir = make(false);

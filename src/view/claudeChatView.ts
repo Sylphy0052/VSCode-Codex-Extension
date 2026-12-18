@@ -6,6 +6,7 @@ import {
 } from '../claude/conversationRegistry';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
+import { join } from 'node:path';
 import {
   buildWebGptDiscussionLoopPlan,
   buildWebGptDiscussionPrompt,
@@ -60,6 +61,8 @@ import {
   type TranscriptProfile,
 } from './profileLaunch';
 import type { ClaudeProfileStore } from '../claude/profileStore';
+import { ProfileUsageProbes, type ProfileUsageView } from '../claude/profileUsageProbes';
+import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import {
   createForkPointFinder,
   describeForkLaunchFailure,
@@ -560,7 +563,12 @@ interface ChatSettingsPayload {
   profile: string;
   /** CLIが通知した実測のmodel/effort（Issue #2016）。通知が無ければ`undefined`。 */
   observed: ObservedModelView | undefined;
+  /** プロファイルの会話だけ。そのプロファイルの使用率（Issue #2427）。既定の会話では出さない。 */
+  profileUsage?: ProfileUsageViewPayload | undefined;
 }
+
+/** 状態欄へ出すプロファイルの使用率。名前は外部由来なので1行化・切り詰め済み。 */
+type ProfileUsageViewPayload = ProfileUsageView & { name: string };
 
 const VIEW_TYPE = 'claude.chat';
 const LABEL = 'Claude Code';
@@ -801,6 +809,8 @@ export class ClaudeChatViewManager
   private readonly profileNames = new Map<string, string>();
   /** プロファイルIDから、そのプロファイルの会話のCLIが返したモデル一覧（Issue #2427）。 */
   private readonly profileModels = new Map<string, ModelInfo[]>();
+  /** プロファイルごとの使用率の計測（Issue #2427）。`setProfileStore`で作る。 */
+  private profileUsage: ProfileUsageProbes | undefined;
   private commands: SlashCommand[] | undefined;
   /** セカンドオピニオン（Issue #894）の実行中管理。親セッションごとに1本へ絞る。 */
   private readonly secondOpinionRegistry = new SecondOpinionRegistry();
@@ -1356,7 +1366,36 @@ export class ClaudeChatViewManager
       profile: '',
       // CLIが通知した実測値（Issue #2016）。選択欄は設定値のまま、入力欄の下に並べて出す
       observed: observedModelView(entry.modelSettings, entry.session.getState().observedModel),
+      profileUsage: this.profileUsageViewOf(entry),
     };
+  }
+
+  /** プロファイルの会話の使用率（持っている値だけ。測るのは`refreshProfileUsage`）。 */
+  private profileUsageViewOf(entry: ClaudePanel): ProfileUsageViewPayload | undefined {
+    const id = entry.session.profileId;
+    if (id === undefined || this.profileUsage === undefined) return undefined;
+    const name = sanitizeInlineText(this.profileNames.get(id) ?? id, 40);
+    return { ...this.profileUsage.peek(id), name };
+  }
+
+  /**
+   * プロファイルの使用率を測り直し、終わったら状態欄を更新する（Issue #2427）。
+   * 全体の使用量バーと自動切り替えには流さない。間隔の管理は計測器が持つ。
+   */
+  private refreshProfileUsage(entry: ClaudePanel): void {
+    const id = entry.session.profileId;
+    const probes = this.profileUsage;
+    if (id === undefined || probes === undefined) return;
+    void probes
+      .read(id)
+      .then(() => {
+        if (!entry.disposed) this.refreshSettings(entry);
+      })
+      .catch((e: unknown) => {
+        this.log.warn(
+          `プロファイルの使用率を取得できません: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      });
   }
 
   refreshModelCatalog(): void {
@@ -1569,6 +1608,8 @@ export class ClaudeChatViewManager
     this.registerSessionMessaging(entry, sessionId);
     // 引き継ぎ元がプロファイルの会話なら、引き継ぎ先も同じプロファイルで起動する（Issue #2427）
     entry.session.setProfile(profile);
+    // プロファイルの会話を開いた直後に1回測る（Issue #2427）
+    this.refreshProfileUsage(entry);
     entry.session.start({
       cwd: targetCwd,
       target: { kind: 'new' },
@@ -3692,6 +3733,7 @@ export class ClaudeChatViewManager
     entry.session.onForkLaunch = onLaunch;
     // 元のタブがプロファイルの会話なら、分岐先も同じプロファイルで起動する（Issue #2427）
     entry.session.setProfile(source?.session.getProfile());
+    this.refreshProfileUsage(entry);
     entry.session.start({
       cwd: folder,
       target: forkTarget(sourceId, cut),
@@ -4207,6 +4249,14 @@ export class ClaudeChatViewManager
   /** プロファイルの保存先を渡す（Issue #2427）。 */
   setProfileStore(store: ClaudeProfileStore): void {
     this.profileStore = store;
+    if (this.globalStorageDir !== undefined) {
+      this.profileUsage = new ProfileUsageProbes(
+        this.claudePath,
+        this.log,
+        store,
+        join(this.globalStorageDir, 'claude-profile-usage'),
+      );
+    }
     // resumeの解決は同期なので、表示名は先に読んでおく（読めなければIDを出す）
     void store
       .list()
@@ -5324,6 +5374,10 @@ export class ClaudeChatViewManager
     }
     if (turnFinished && sharedAccount) {
       void this.refreshUsage();
+    }
+    // プロファイルの会話は、そのプロファイルの使用率を状態欄だけに出す（全体へは流さない）
+    if (turnFinished && !sharedAccount) {
+      this.refreshProfileUsage(entry);
     }
     this.scheduleLimitAutoResume(entry, state, turnFinished);
     this.maybeSwitchOnLimit(entry, state, turnFinished);

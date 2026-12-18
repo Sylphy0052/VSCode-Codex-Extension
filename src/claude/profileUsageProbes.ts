@@ -44,6 +44,8 @@ interface Entry {
 
 export class ProfileUsageProbes {
   private readonly entries = new Map<string, Entry>();
+  /** 直近の確認で未ログイン・削除済みと分かったプロファイル。`peek`で状態欄へ出す。 */
+  private readonly blocked = new Map<string, 'loginRequired' | 'deleted'>();
 
   constructor(
     private readonly claudePath: () => string,
@@ -64,17 +66,21 @@ export class ProfileUsageProbes {
     const bound = await this.store.bindProfile(id);
     if (!bound.ok) {
       this.dispose(id);
+      this.blocked.set(id, 'deleted');
       return { status: 'deleted' };
     }
     const { profile, reauthRequired } = bound.value;
     if (!(await this.dirExists(profile.configDir))) {
       this.dispose(id);
+      this.blocked.set(id, 'deleted');
       return { status: 'deleted' };
     }
     if (reauthRequired) {
+      this.blocked.set(id, 'loginRequired');
       return { status: 'loginRequired' };
     }
 
+    this.blocked.delete(id);
     const entry = this.entryFor(id, profile);
     await entry.probe.read(now);
     return viewOf(entry.last);
@@ -82,6 +88,8 @@ export class ProfileUsageProbes {
 
   /** 計測せずに、持っている値だけを返す。 */
   peek(id: string): ProfileUsageView {
+    const blocked = this.blocked.get(id);
+    if (blocked !== undefined) return { status: blocked };
     return viewOf(this.entries.get(id)?.last);
   }
 
@@ -92,6 +100,7 @@ export class ProfileUsageProbes {
 
   disposeAll(): void {
     this.entries.clear();
+    this.blocked.clear();
   }
 
   private entryFor(id: string, profile: ClaudeProfile): Entry {
