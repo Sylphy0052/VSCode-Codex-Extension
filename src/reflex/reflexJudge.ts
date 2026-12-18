@@ -1,5 +1,9 @@
 import { formatUntrusted } from '../orchestrator/untrustedText';
-import type { HeadlessPriority, HeadlessProvider } from '../loop/headlessCli';
+import type {
+  ConversationInference,
+  HeadlessPriority,
+  HeadlessProvider,
+} from '../loop/headlessCli';
 import { runReflexJson, type ReflexCliDeps } from './reflexCli';
 
 /**
@@ -86,11 +90,18 @@ export type ReflexJudgeDeps = Omit<ReflexCliDeps, 'timeoutMs'> & {
  */
 export function reflexJudgeDeps(
   provider: HeadlessProvider,
+  conversationInference: ConversationInference,
   executable: string,
   logWarn: (message: string) => void,
   signal: AbortSignal | undefined,
 ): ReflexJudgeDeps {
-  return { provider, executable, logWarn, ...(signal === undefined ? {} : { signal }) };
+  return {
+    provider,
+    conversationInference,
+    executable,
+    logWarn,
+    ...(signal === undefined ? {} : { signal }),
+  };
 }
 
 /**

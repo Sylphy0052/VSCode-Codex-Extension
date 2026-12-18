@@ -59,7 +59,8 @@ export interface LoopAdvice {
  * 「起動できなかった・異常終了した・何も返らなかった」である。人が次に取る手が違う
  * （前者はモデルやプロンプトの問題、後者は実行ファイルや環境の問題）ため潰さない。
  */
-export type LoopAdvisorFailureReason = 'timeout' | 'invalid-response' | 'process-error';
+export type LoopAdvisorFailureReason =
+  'timeout' | 'invalid-response' | 'process-error' | 'local-conversation';
 
 /**
  * Advisorの呼び出し結果（issue #964）。

@@ -163,7 +163,12 @@ describe('引き継ぎの固定再生（#2320）', () => {
         text: '{"task_type":"implementation","difficulty":1,"scope":1,"ambiguity":0,"risk":0,"autonomy":1,"confidence":0.9,"reasons":["局所変更"]}',
       });
     expect(
-      (await classifyHandoff({ provider: 'codex', executable: 'codex', run }, input))?.reasons,
+      (
+        await classifyHandoff(
+          { provider: 'codex', conversationInference: 'cloud', executable: 'codex', run },
+          input,
+        )
+      )?.reasons,
     ).toEqual(['局所変更']);
     const calls = run.mock.calls;
     const classification = calls[0]?.[1] ?? '';

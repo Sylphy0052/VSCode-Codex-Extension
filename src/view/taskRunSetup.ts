@@ -235,7 +235,8 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
   const warn = (message: string): void => log.warn(`[task run] ${message}`);
   // 工程・計画のReflex判定には中断の口が無い
   const reflexDeps = (engine: TaskRunEngine) =>
-    reflexJudgeDeps(engine, executableFor(engine), warn, undefined);
+    // オーケストレータの工程は特定の会話の内容を送らない
+    reflexJudgeDeps(engine, 'cloud', executableFor(engine), warn, undefined);
   const modelCatalog = (engine: TaskRunEngine) =>
     engine === 'claude'
       ? { models: deps.settings.claudeSnapshot().models, fallbackEfforts: CLAUDE_EFFORTS }
@@ -493,6 +494,8 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
           runHeadlessPromptDetailed(
             {
               provider: engine,
+              // 最適化の反証役は会話を持たない（会話の内容は送らない）
+              conversationInference: 'cloud',
               executable: executableFor(engine),
               model: settings.model !== '' ? settings.model : engine === 'claude' ? 'sonnet' : '',
               timeoutMs: REFUTER_TIMEOUT_MS,
@@ -592,6 +595,8 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
       const { models, fallbackEfforts } = modelCatalog(engine);
       const choice = await proposeHandoffModelSettings(current, input, {
         provider: engine,
+        // オーケストレータの工程の推奨で、特定の会話の内容は送らない
+        conversationInference: 'cloud',
         executable: executableFor(engine),
         models,
         fallbackEfforts,

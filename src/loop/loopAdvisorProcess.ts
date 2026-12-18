@@ -3,6 +3,7 @@ import { describeRedaction, redactCredentials } from '../secondOpinion/redact';
 import { buildAdvisorPrompt, parseAdvice } from './advisorPrompt';
 import {
   runHeadlessPromptDetailed,
+  type ConversationInference,
   type HeadlessProvider,
   type HeadlessProviderSetting,
 } from './headlessCli';
@@ -40,6 +41,8 @@ export interface LoopAdvisorSettings {
 
 export interface LoopAdvisorDeps {
   provider: LoopAdvisorProvider;
+  /** 会話の推論先。`local`なら外部モデルへ送らず断る（Issue #2422）。必須なのは渡し忘れを型検査で見つけるため。 */
+  conversationInference: ConversationInference;
   executable: string;
   model: string;
   timeoutMs: number;

@@ -34,7 +34,12 @@ const input = {
 };
 
 function deps() {
-  return { provider: 'codex' as const, executable: 'codex', models };
+  return {
+    provider: 'codex' as const,
+    conversationInference: 'cloud' as const,
+    executable: 'codex',
+    models,
+  };
 }
 
 function assess(over: Partial<TaskAssessment> = {}): TaskAssessment {
@@ -140,10 +145,16 @@ describe('proposeHandoffModelSettings', () => {
     const { settings } = await proposeHandoffModelSettings(
       current,
       { ...input, turnFailed: true },
-      { provider: 'claude', executable: '/usr/bin/claude', models },
+      {
+        provider: 'claude',
+        conversationInference: 'cloud' as const,
+        executable: '/usr/bin/claude',
+        models,
+      },
     );
     expect(spy.mock.calls[0]?.[0]).toMatchObject({
       provider: 'claude',
+      conversationInference: 'cloud' as const,
       executable: '/usr/bin/claude',
     });
     expect(spy.mock.calls[0]?.[1]).toMatchObject({ profileOnly: true });

@@ -6,7 +6,11 @@ import {
   type LoopAdvisorFailureReason,
   type LoopAdvisorNote,
 } from '../loop/loopAdvisor';
-import { resolveHeadlessProvider, type HeadlessProvider } from '../loop/headlessCli';
+import {
+  resolveHeadlessProvider,
+  type ConversationInference,
+  type HeadlessProvider,
+} from '../loop/headlessCli';
 import { createLoopAdvisor } from '../loop/loopAdvisorProcess';
 import type { Logger } from '../log';
 import { REFLEX_MODELS } from '../reflex/reflexCli';
@@ -36,6 +40,7 @@ export function resolveLoopAdvisorModel(model: string, provider: HeadlessProvide
  */
 export function createLoopAdvisorConfig(
   host: HeadlessProvider,
+  conversationInference: ConversationInference,
   log: Logger,
   note: (note: LoopAdvisorNote, iteration: number, runId: number) => void,
 ): LoopAdvisorConfig | undefined {
@@ -50,6 +55,7 @@ export function createLoopAdvisorConfig(
   return {
     advise: createLoopAdvisor({
       provider,
+      conversationInference,
       executable,
       // 設定が`auto`のときのモデル名は、呼ぶ先が決まってからでないと選べない（issue #994）
       model: resolveLoopAdvisorModel(settings.model, provider),
@@ -74,6 +80,7 @@ const FAILURE_LABEL: Record<LoopAdvisorFailureReason, string> = {
   timeout: '時間内に応答しませんでした',
   'invalid-response': '応答を読み取れませんでした',
   'process-error': '起動できないか、途中で終了しました',
+  'local-conversation': 'ローカルの会話のため外部モデルへ送りませんでした',
 };
 
 /**

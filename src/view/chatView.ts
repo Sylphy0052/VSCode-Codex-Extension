@@ -1792,6 +1792,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       readLoopDoneCheckConfig(this.reflexEnabledFor(entry)),
       reflexJudgeDeps(
         'codex',
+        this.conversationInferenceFor(entry.session.threadId),
         readConfig().executablePath,
         (message) => this.log.warn(message),
         undefined,
@@ -2331,6 +2332,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       },
       {
         provider: 'codex',
+        conversationInference: this.conversationInferenceFor(entry.session.threadId),
         executable: readConfig().executablePath,
         models: this.snapshotForEntry(entry).models,
         logWarn: (message) => this.log.warn(message),
@@ -2656,6 +2658,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
               threshold: readHandoffAcceptanceThreshold,
               deps: reflexJudgeDeps(
                 'codex',
+                // 送った本文は元の会話に由来するため、どちらかがローカルなら外部へ送らない
+                this.conversationInferenceOfEntries(entry, destination),
                 readConfig().executablePath,
                 (message) => entry.trace.warn(message),
                 giveUp.signal,
@@ -3001,6 +3005,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const suggestion = await target.suggest(
       {
         provider: 'codex',
+        conversationInference: this.conversationInferenceFor(threadId),
         executable: readConfig().executablePath,
         logWarn: (message) => this.log.warn(message),
         run: this.autoName?.run,
@@ -3217,6 +3222,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private autoReplyReflexDeps(entry: ChatPanel): ReflexJudgeDeps {
     return reflexJudgeDeps(
       'codex',
+      this.conversationInferenceFor(entry.session.threadId),
       readConfig().executablePath,
       (message) => this.log.warn(message),
       entry.autoReplyReflexAbort.signal,
@@ -3496,6 +3502,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         },
         {
           provider: 'codex',
+          conversationInference: this.conversationInferenceFor(entry.session.threadId),
           executable: readConfig().executablePath,
           models: this.snapshotForEntry(entry).models,
           timeoutMs: readAutoHandoffClassifierTimeoutMs(),
@@ -3631,6 +3638,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         judgeHandoffBoundary(
           reflexJudgeDeps(
             'codex',
+            this.conversationInferenceFor(entry.session.threadId),
             readConfig().executablePath,
             (message) => entry.trace.warn(message),
             undefined,
@@ -3651,6 +3659,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
               },
               {
                 provider: 'codex',
+                conversationInference: this.conversationInferenceFor(entry.session.threadId),
                 executable: readConfig().executablePath,
                 models: this.snapshotForEntry(entry).models,
                 timeoutMs: readAutoHandoffClassifierTimeoutMs(),
@@ -5041,20 +5050,28 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         // 届いた`plan`には含めない——送信文の組み立てに使う指示文をwebview側の値で
         // 差し替えられるようにしないため
         // Advisor（issue #957）。設定で無効なら`undefined`が返り、計画にも載らない
-        const advisor = createLoopAdvisorConfig('codex', this.log, (advice, iteration, runId) =>
-          entry.session.noteSecondOpinion(
-            // 実行ごとに別のidにする（issue #1009）。ターン番号だけだと、同じ会話で
-            // 2回目のループを回したときに1回目の記録を上書きしてしまう
-            `loopAdvisor:${runId}:${iteration}`,
-            advisorDisplay(advice, iteration),
-          ),
+        const advisor = createLoopAdvisorConfig(
+          'codex',
+          this.conversationInferenceFor(entry.session.threadId),
+          this.log,
+          (advice, iteration, runId) =>
+            entry.session.noteSecondOpinion(
+              // 実行ごとに別のidにする（issue #1009）。ターン番号だけだと、同じ会話で
+              // 2回目のループを回したときに1回目の記録を上書きしてしまう
+              `loopAdvisor:${runId}:${iteration}`,
+              advisorDisplay(advice, iteration),
+            ),
         );
         // 完了宣言の検証（issue #1447）。設定で無効なら`undefined`が返り、計画にも載らない
         const doneCheck = this.buildLoopDoneCheck(entry);
         const plan = normalizeLoopPlan(
           m['plan'],
           readChatLoopEngineeringConfig(),
-          createGoalLoopOptions('codex', this.log),
+          createGoalLoopOptions(
+            'codex',
+            this.conversationInferenceFor(entry.session.threadId),
+            this.log,
+          ),
           advisor,
           doneCheck,
         );
@@ -5286,7 +5303,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   ): Promise<void> {
     const reply = await buildGoalDraftReply(rawId, rawText, {
       readSettings: readGoalDraftConfig,
-      plan: (text) => planGoalDraft(entry.cwd, text, 'codex', this.log),
+      plan: (text) =>
+        planGoalDraft(
+          entry.cwd,
+          text,
+          'codex',
+          this.conversationInferenceFor(entry.session.threadId),
+          this.log,
+        ),
       logWarn: (message) => this.log.warn(message),
     });
     this.postLoopDraftReply(entry, reply);
@@ -6549,6 +6573,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         settings,
         reflexJudgeDeps(
           'codex',
+          this.conversationInferenceFor(entry.session.threadId),
           readConfig().executablePath,
           (message) => this.log.warn(message),
           signal,

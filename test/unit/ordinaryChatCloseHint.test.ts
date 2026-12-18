@@ -98,6 +98,7 @@ describe('judgeOrdinaryChatCloseHint', () => {
   ])('完了確率%sを表示基準0.7と照合する', async (probability, expected) => {
     const deps: ReflexJudgeDeps = {
       provider: 'codex',
+      conversationInference: 'cloud',
       executable: 'codex',
       logWarn: vi.fn(),
       run: async () => ({

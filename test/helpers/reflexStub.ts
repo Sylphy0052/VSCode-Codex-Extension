@@ -17,6 +17,7 @@ export function reflexStub(outcome: HeadlessOutcome | Error): ReflexStub {
     prompts,
     deps: {
       provider: 'claude',
+      conversationInference: 'cloud',
       executable: 'claude',
       logWarn: () => undefined,
       run: async (_deps, prompt) => {

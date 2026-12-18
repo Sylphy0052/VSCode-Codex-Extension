@@ -201,7 +201,7 @@ describe('summarizeSessionName', () => {
       text: '{"issue": 1426, "mr": null, "pr": null, "slug": "タブ名の自動付け直し"}',
     } as HeadlessOutcome);
     const name = await summarizeSessionName(
-      { provider: 'claude', executable: 'claude', run },
+      { provider: 'claude', conversationInference: 'cloud' as const, executable: 'claude', run },
       { items, currentName: '旧名 (続き2)', gitBranch: 'feat/1426/session-auto-name' },
     );
     expect(name).toBe('#1426 タブ名の自動付け直し (続き2)');
@@ -217,7 +217,7 @@ describe('summarizeSessionName', () => {
       text: '{"issue": 21, "slug": "名前"}',
     } as HeadlessOutcome);
     const name = await summarizeSessionName(
-      { provider: 'codex', executable: 'codex', run },
+      { provider: 'codex', conversationInference: 'cloud' as const, executable: 'codex', run },
       {
         items: [user('作業して'), agent('はい')],
         currentName: '旧名 (続き21)',
@@ -231,7 +231,13 @@ describe('summarizeSessionName', () => {
     const warns: string[] = [];
     const { run } = fakeRun({ ok: false, reason: 'timeout' } as HeadlessOutcome);
     const name = await summarizeSessionName(
-      { provider: 'claude', executable: 'claude', run, logWarn: (m) => warns.push(m) },
+      {
+        provider: 'claude',
+        conversationInference: 'cloud' as const,
+        executable: 'claude',
+        run,
+        logWarn: (m) => warns.push(m),
+      },
       { items, currentName: undefined, gitBranch: undefined },
     );
     expect(name).toBeUndefined();
@@ -242,7 +248,13 @@ describe('summarizeSessionName', () => {
     const warns: string[] = [];
     const { run } = fakeRun({ ok: true, text: '分かりません' } as HeadlessOutcome);
     const name = await summarizeSessionName(
-      { provider: 'claude', executable: 'claude', run, logWarn: (m) => warns.push(m) },
+      {
+        provider: 'claude',
+        conversationInference: 'cloud' as const,
+        executable: 'claude',
+        run,
+        logWarn: (m) => warns.push(m),
+      },
       { items, currentName: undefined, gitBranch: undefined },
     );
     expect(name).toBeUndefined();
@@ -254,6 +266,7 @@ describe('summarizeSessionName', () => {
     const name = await summarizeSessionName(
       {
         provider: 'claude',
+        conversationInference: 'cloud' as const,
         executable: 'claude',
         run: () => Promise.reject(new Error('boom')),
         logWarn: (m) => warns.push(m),
@@ -267,7 +280,7 @@ describe('summarizeSessionName', () => {
   it('会話が無ければCLIを呼ばない', async () => {
     const { calls, run } = fakeRun({ ok: true, text: '{}' } as HeadlessOutcome);
     const name = await summarizeSessionName(
-      { provider: 'claude', executable: 'claude', run },
+      { provider: 'claude', conversationInference: 'cloud' as const, executable: 'claude', run },
       { items: [], currentName: undefined, gitBranch: undefined },
     );
     expect(name).toBeUndefined();
@@ -373,7 +386,12 @@ describe('同じ対象への追記', () => {
       ok: true,
       text: '{"issue": 41, "slug": "名前"}',
     }));
-    const deps = { provider: 'codex' as const, executable: 'codex', run };
+    const deps = {
+      provider: 'codex' as const,
+      conversationInference: 'cloud' as const,
+      executable: 'codex',
+      run,
+    };
     const input = { sessionId: 'thread', cwd: undefined, currentName: undefined, items: [first] };
     const name = await target.suggest(deps, input);
     expect(name?.name).toBe('#41 名前');
@@ -396,7 +414,7 @@ describe('同じ対象への追記', () => {
       text: '{"issue": 41, "slug": "名前"}',
     }));
     await target.suggest(
-      { provider: 'codex', executable: 'codex', run },
+      { provider: 'codex', conversationInference: 'cloud' as const, executable: 'codex', run },
       {
         sessionId: 'thread',
         cwd: undefined,
@@ -417,7 +435,12 @@ describe('同じ対象への追記', () => {
       ok: true,
       text: '{"issue": 41, "slug": "名前"}',
     }));
-    const deps = { provider: 'codex' as const, executable: 'codex', run };
+    const deps = {
+      provider: 'codex' as const,
+      conversationInference: 'cloud' as const,
+      executable: 'codex',
+      run,
+    };
     const input = { sessionId: 'thread', cwd: undefined, currentName: undefined, items: [first] };
     const previous = await target.suggest(deps, input);
     if (previous === undefined) throw new Error('初回の名前を取得できない');
@@ -443,7 +466,12 @@ describe('同じ対象への追記', () => {
       ok: true,
       text: '{"issue": 41, "slug": "名前"}',
     }));
-    const deps = { provider: 'codex' as const, executable: 'codex', run };
+    const deps = {
+      provider: 'codex' as const,
+      conversationInference: 'cloud' as const,
+      executable: 'codex',
+      run,
+    };
     const input = { sessionId: 'thread', cwd: undefined, currentName: undefined, items: [first] };
     const previous = await target.suggest(deps, input);
     if (previous === undefined) throw new Error('初回の名前を取得できない');

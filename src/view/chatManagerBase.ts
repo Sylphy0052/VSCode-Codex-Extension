@@ -31,10 +31,11 @@ import {
   htmlReportEnabled,
   reportChat,
 } from '../htmlReport';
-import type { HeadlessProvider } from '../loop/headlessCli';
+import type { ConversationInference, HeadlessProvider } from '../loop/headlessCli';
 import { reflexJudgeDeps } from '../reflex/reflexJudge';
 import type { Logger } from '../log';
 import type { SessionModelSettings } from '../sessionModelSettings';
+import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
 import type { LoopController } from '../loop/loopController';
 import type {
   ApprovalOutcome,
@@ -1224,6 +1225,31 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   private takeoverOwners: TakeoverOwners | undefined;
+  private localInferenceSessions: LocalInferenceSessionStore | undefined;
+
+  /** 会話ごとのローカル推論の保存先（Issue #2422）。渡さなければ全ての会話をクラウドとみなす。 */
+  setLocalInferenceSessions(store: LocalInferenceSessionStore): void {
+    this.localInferenceSessions = store;
+  }
+
+  /**
+   * 会話の内容を使う副次呼出し（要約・判定など）へ渡す推論先。保存値があれば`local`。
+   * セッションIDが未確定（`undefined`）の会話は保存値を引けず、`cloud`になる。
+   */
+  protected conversationInferenceOfEntries(...entries: readonly TPanel[]): ConversationInference {
+    return entries.some((e) => this.conversationInferenceFor(e.session.threadId) === 'local')
+      ? 'local'
+      : 'cloud';
+  }
+
+  protected conversationInferenceFor(sessionId: string | undefined): ConversationInference {
+    if (sessionId === undefined) {
+      return 'cloud';
+    }
+    return this.localInferenceSessions?.get(this.favoriteProvider, sessionId) === undefined
+      ? 'cloud'
+      : 'local';
+  }
 
   setTakeoverOwners(owners: TakeoverOwners): void {
     this.takeoverOwners = owners;
@@ -2391,7 +2417,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         abort.signal.aborted
           ? false
           : judgeOrdinaryChatCloseHint(
-              reflexJudgeDeps(this.favoriteProvider, executable(), warn, abort.signal),
+              reflexJudgeDeps(
+                this.favoriteProvider,
+                this.conversationInferenceFor(entry.session.threadId),
+                executable(),
+                warn,
+                abort.signal,
+              ),
               material,
               settings.threshold,
             ),
@@ -3890,6 +3922,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry.endSummary.start({
       settings,
       host,
+      conversationInference: this.conversationInferenceFor(entry.session.threadId),
       executableFor,
       material,
       turnUsageRef: turnUsageRefFor(state),
@@ -3940,6 +3973,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     runner.maybeStart({
       settings,
       host,
+      conversationInference: this.conversationInferenceFor(entry.session.threadId),
       executableFor,
       onPurpose: (purpose) => {
         if (entry.purpose === purpose) {

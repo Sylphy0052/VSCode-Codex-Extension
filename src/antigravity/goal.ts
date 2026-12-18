@@ -25,9 +25,10 @@ export async function confirmGoal(raw: unknown, log: Logger, note: (text: string
   if (!selectedProvider) return;
   // 確認中に設定が変わっても、表示した送信先と実際の送信先を一致させる。
   const evaluator = resolveHeadlessProvider(readGoalEvaluatorConfig().provider, selectedProvider);
-  const options = createGoalLoopOptions(evaluator, log);
+  // Antigravityの会話はローカル推論の対象外（保存先に載らない）ため、クラウドとして扱う
+  const options = createGoalLoopOptions(evaluator, 'cloud', log);
   const settings = readLoopAdvisorConfig();
-  const advisor = createLoopAdvisorConfig(evaluator, log, (value, iteration) => {
+  const advisor = createLoopAdvisorConfig(evaluator, 'cloud', log, (value, iteration) => {
     const display = advisorDisplay(value, iteration);
     note(display.text + '\n' + display.detail);
   });

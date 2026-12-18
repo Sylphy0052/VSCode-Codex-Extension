@@ -1,5 +1,6 @@
 import {
   runHeadlessPromptDetailed,
+  type ConversationInference,
   type HeadlessCliDeps,
   type HeadlessOutcome,
   type HeadlessPriority,
@@ -31,6 +32,8 @@ export const REFLEX_MODELS: Record<HeadlessProvider, string> = {
 export interface ReflexCliDeps {
   /** 会話しているCLI。判定もこれと同じCLIで走らせる。 */
   provider: HeadlessProvider;
+  /** 判定の元になった会話の推論先。`local`なら外部モデルへ送らず断る（Issue #2422）。必須なのは渡し忘れを型検査で見つけるため。 */
+  conversationInference: ConversationInference;
   executable: string;
   timeoutMs: number;
   logWarn?: (message: string) => void;
@@ -55,6 +58,7 @@ export function runReflexPrompt(deps: ReflexCliDeps, prompt: string): Promise<He
   return run(
     {
       provider: deps.provider,
+      conversationInference: deps.conversationInference,
       executable: deps.executable,
       model: REFLEX_MODELS[deps.provider],
       timeoutMs: deps.timeoutMs,

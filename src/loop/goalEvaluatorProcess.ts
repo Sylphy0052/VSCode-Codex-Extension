@@ -3,6 +3,7 @@ import {
   buildCodexHeadlessArgs,
   resolveHeadlessProvider,
   runHeadlessPrompt,
+  type ConversationInference,
   type HeadlessProvider,
   type HeadlessProviderSetting,
 } from './headlessCli';
@@ -60,6 +61,8 @@ export function buildCodexEvaluatorArgs(model: string, outputFile: string): stri
 
 export interface GoalEvaluatorDeps {
   provider: GoalEvaluatorProvider;
+  /** 会話の推論先。`local`なら外部モデルへ送らず断る（Issue #2422）。必須なのは渡し忘れを型検査で見つけるため。 */
+  conversationInference: ConversationInference;
   executable: string;
   model: string;
   timeoutMs: number;

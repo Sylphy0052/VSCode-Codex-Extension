@@ -1,4 +1,9 @@
-import type { HeadlessCliDeps, HeadlessOutcome, HeadlessProvider } from '../loop/headlessCli';
+import type {
+  ConversationInference,
+  HeadlessCliDeps,
+  HeadlessOutcome,
+  HeadlessProvider,
+} from '../loop/headlessCli';
 import { runReflexJson } from '../reflex/reflexCli';
 import {
   TASK_TYPES,
@@ -343,6 +348,8 @@ export function parseAssessment(raw: string): TaskAssessment | undefined {
 export interface HandoffClassifierDeps {
   /** 会話しているCLI。引き継ぎ元と同じものを使う。 */
   provider: HeadlessProvider;
+  /** 会話の推論先。`local`なら外部モデルへ送らず断る（Issue #2422）。 */
+  conversationInference: ConversationInference;
   executable: string;
   logWarn?: (message: string) => void;
   /** 待ち時間。省略時は `CLASSIFIER_TIMEOUT_MS`（設定で変えられる。Issue #1097）。 */
@@ -364,6 +371,7 @@ export async function classifyHandoff(
   return runReflexJson(
     {
       provider: deps.provider,
+      conversationInference: deps.conversationInference,
       executable: deps.executable,
       timeoutMs: deps.timeoutMs ?? CLASSIFIER_TIMEOUT_MS,
       priority: 'background',

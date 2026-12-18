@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChatItem } from '../appserver/chatState';
 import {
   runHeadlessPromptDetailed,
+  type ConversationInference,
   type HeadlessCliDeps,
   type HeadlessFailureReason,
   type HeadlessOutcome,
@@ -223,6 +224,8 @@ export function cancelledEndSummaryDisplay(why: string, runner: string): EndSumm
 /** 要約の実行に必要な口。画面側が渡す。 */
 export interface EndSummaryRunOptions {
   settings: EndSummarySettings;
+  /** 要約の元になった会話の推論先。`local`なら外部モデルへ送らず断る（Issue #2422）。 */
+  conversationInference: ConversationInference;
   /** 会話しているCLI。`provider: inherit`の解決に使う。 */
   host: HeadlessProvider;
   /** 起動するCLIの実行ファイル。プロバイダごとに画面側が解決する。 */
@@ -281,6 +284,7 @@ export class EndSummaryRunner {
     void this.run(
       {
         provider,
+        conversationInference: options.conversationInference,
         executable: options.executableFor(provider),
         model,
         effort,

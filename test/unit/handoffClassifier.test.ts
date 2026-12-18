@@ -201,12 +201,13 @@ describe('classifyHandoff', () => {
   it('会話しているCLIと、そのプロバイダの最下位ティアのモデルで起動する', async () => {
     const run = vi.fn().mockResolvedValue({ ok: true, text: VALID });
     const assessment = await classifyHandoff(
-      { provider: 'codex', executable: '/usr/bin/codex', run },
+      { provider: 'codex', conversationInference: 'cloud', executable: '/usr/bin/codex', run },
       input(),
     );
     expect(assessment?.taskType).toBe('implementation');
     expect(run.mock.calls[0]?.[0]).toMatchObject({
       provider: 'codex',
+      conversationInference: 'cloud',
       executable: '/usr/bin/codex',
       model: REFLEX_MODELS.codex,
     });
@@ -218,12 +219,21 @@ describe('classifyHandoff', () => {
     expect(CLASSIFIER_TIMEOUT_MS).toBe(120_000);
 
     const run = vi.fn().mockResolvedValue({ ok: true, text: VALID });
-    await classifyHandoff({ provider: 'codex', executable: 'codex', run }, input());
+    await classifyHandoff(
+      { provider: 'codex', conversationInference: 'cloud', executable: 'codex', run },
+      input(),
+    );
     expect(run.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: 120_000 });
 
     const explicit = vi.fn().mockResolvedValue({ ok: true, text: VALID });
     await classifyHandoff(
-      { provider: 'codex', executable: 'codex', timeoutMs: 45_000, run: explicit },
+      {
+        provider: 'codex',
+        conversationInference: 'cloud',
+        executable: 'codex',
+        timeoutMs: 45_000,
+        run: explicit,
+      },
       input(),
     );
     expect(explicit.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: 45_000 });
@@ -237,6 +247,7 @@ describe('classifyHandoff', () => {
       const assessment = await classifyHandoff(
         {
           provider: 'claude',
+          conversationInference: 'cloud',
           executable: 'claude',
           run: vi.fn().mockResolvedValue(value),
           logWarn: (m) => warnings.push(m),
@@ -269,6 +280,7 @@ describe('classifyHandoff', () => {
     const assessment = await classifyHandoff(
       {
         provider: 'claude',
+        conversationInference: 'cloud',
         executable: 'claude',
         run: vi.fn().mockRejectedValue(new Error('spawn ENOENT')),
         logWarn: (m) => warnings.push(m),
