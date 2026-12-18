@@ -203,6 +203,10 @@ export interface ChairPromptInput {
   style?: Readonly<DiscussionPromptStyle> | undefined;
 }
 
+/** 全員が賛成した論点はそのまま「合意した結論」として載るため、問いの形にさせない。 */
+const POINT_FORM_RULE =
+  '論点は、そのまま結論として読める言い切りの文で書き、疑問形にしないでください。';
+
 export function buildChairPrompt(input: ChairPromptInput): string {
   const style = input.style ?? DEFAULT_PROMPT_STYLE;
   const topic = topicForPrompt(input.topic, style.topicMaxChars);
@@ -215,8 +219,8 @@ export function buildChairPrompt(input: ChairPromptInput): string {
         points ? `今周に示した論点表:\n<<論点>>\n${points}\n<<終>>` : '',
         `今周の発言:\n<<発言>>\n${statements}\n<<終>>`,
         input.mustContinue === true
-          ? `発言を要約し、次周に賛否を問う論点と、決まっていない事項を挙げてください。論点は1〜${style.pointLimit}件を必ず挙げ、意見が一致していそうな結論も賛否を確かめる論点に含めてください。この周では終われないので"done":falseにしてください。次のJSONだけを返してください。`
-          : `発言を要約し、次周に問う論点（最大${style.pointLimit}件、合意済みで要らなければ空）と、決まっていない事項を挙げてください。これ以上周回が要らないなら"done":trueにしてください。次のJSONだけを返してください。`,
+          ? `発言を要約し、次周に賛否を問う論点と、決まっていない事項を挙げてください。論点は1〜${style.pointLimit}件を必ず挙げ、意見が一致していそうな結論も賛否を確かめる論点に含めてください。この周では終われないので"done":falseにしてください。${POINT_FORM_RULE}次のJSONだけを返してください。`
+          : `発言を要約し、次周に問う論点（最大${style.pointLimit}件、合意済みで要らなければ空）と、決まっていない事項を挙げてください。これ以上周回が要らないなら"done":trueにしてください。${POINT_FORM_RULE}次のJSONだけを返してください。`,
         '{"summary":"...","points":[{"text":"論点"}],"openQuestions":["..."],"done":false}',
       ]
         .filter((line) => line !== '')
