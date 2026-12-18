@@ -908,7 +908,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       log,
       () => readConfig().codex,
       (id) => this.findExactByThreadId(id, undefined) !== undefined,
+      (id) => this.takeoverRefusalFor(id),
     );
+  }
+
+  /** Mission Controlの会話画面だけで開いているか（タブの有無は`hasOpenSession`）。 */
+  hasMissionControlSession(threadId: string): boolean {
+    return this.conversations.owner(threadId) !== undefined;
   }
 
   /** プロファイルの接続。無ければ作る（子プロセスは最初のリクエストまで起動しない）。 */

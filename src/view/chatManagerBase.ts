@@ -1233,7 +1233,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const sessionId = entry.session.threadId;
     return sessionId === undefined || entry.takeoverDelivering === true
       ? undefined
-      : this.takeoverOwners?.refusal({ provider: this.favoriteProvider, sessionId });
+      : this.takeoverRefusalFor(sessionId);
+  }
+
+  protected takeoverRefusalFor(sessionId: string): string | undefined {
+    return this.takeoverOwners?.refusal({ provider: this.favoriteProvider, sessionId });
   }
 
   /** 交代の前任として使う会話。タブで開いていなければ`undefined`。 */

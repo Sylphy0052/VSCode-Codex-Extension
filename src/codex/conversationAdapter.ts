@@ -62,6 +62,8 @@ export class CodexConversations {
     private readonly log: Logger,
     private readonly config: () => CodexConfig,
     private readonly panelOpen: (id: string) => boolean,
+    /** 今は送らせない理由（担当CLIの交代。Issue #2428）。 */
+    private readonly refusal: (id: string) => string | undefined = () => undefined,
   ) {}
 
   /** COREがあるときだけ、信頼済みワークスペースの各ルートに開始用の会話を用意する。 */
@@ -113,6 +115,7 @@ export class CodexConversations {
             history.set(id, budget);
             add();
           },
+          this.refusal,
         );
         adapter.capabilities[sessionId ? 'start' : 'resume'] = 'unsupported';
         adapter.registration = host.register(state, adapter, adapter.reload);
@@ -196,6 +199,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     private readonly occupied: (id: string) => boolean,
     private readonly budget: { used: number },
     private readonly onStarted: (id: string) => void,
+    private readonly refusal: (id: string) => string | undefined,
   ) {
     this.target = { ...state.target };
     this.revision = state.revision;
@@ -303,6 +307,8 @@ class CodexConversationAdapter implements ConversationAdapter {
         if (current || (feature === 'resume' && this.occupied(target.sessionId)))
           return fail(stale);
         const session = new ChatSession(this.connection, this.log, () => {});
+        session.sendGuard = () =>
+          session.threadId === undefined ? undefined : this.refusal(session.threadId);
         this.session = session;
         const wasCancelled = () => this.registration?.isPending?.(requestId) === false;
         const cancelOpening = () => {

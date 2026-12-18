@@ -188,6 +188,10 @@ import {
 } from './sessionPresets';
 import { nodeCommandRunner as nodeAccountCommandRunner } from './process/commandRunner';
 import { DevServers } from './process/devServers';
+import { TakeoverOwners } from './takeover/owners';
+import { Takeovers } from './takeover/transfer';
+import { readUncommittedChanges } from './view/missionControlTakeover';
+import { captureSourceIdentity } from './verification/sourceIdentity';
 import { spawnDevServer } from './process/devServerSpawn';
 import { groupListensOn } from './process/portOwner';
 import { nodeFileSystem } from './session/nodeFileSystem';
@@ -436,6 +440,8 @@ import { AgentReportedRecorder } from './verification/agentReported';
 import { VerificationStore } from './verification/store';
 
 const META_CACHE_KEY = 'codex.metaCache.v1';
+/** 担当CLIの交代の記録（Issue #2428）。 */
+const TAKEOVER_OWNERS_KEY = 'agent.takeoverOwners.v1';
 
 /** 利用量の履歴の保持日数の整理を試みる間隔（6時間。作業履歴と同じ）。 */
 const TURN_USAGE_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -1063,6 +1069,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     context.workspaceState,
   );
   context.subscriptions.push(claudeChat);
+  // 担当CLIの交代（Issue #2428）。会話のタブを復元する前に渡し、担当を渡した会話へ送れないようにする
+  const takeoverOwners = new TakeoverOwners(
+    {
+      get: () => context.workspaceState.get(TAKEOVER_OWNERS_KEY),
+      update: (value) => context.workspaceState.update(TAKEOVER_OWNERS_KEY, value),
+    },
+    (error) => log.warn(`担当CLIの交代の記録を保存できませんでした: ${String(error)}`),
+  );
+  chat.setTakeoverOwners(takeoverOwners);
+  claudeChat.setTakeoverOwners(takeoverOwners);
   claudeChat.setProfileStore(claudeProfileStore);
   context.subscriptions.push(
     vscode.commands.registerCommand('claude.manageProfiles', () =>
@@ -2921,9 +2937,29 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     owns: (group, port) => groupListensOn(group, port),
   });
   context.subscriptions.push(devServers);
+  // 画面を閉じても交代を続けるので、画面とは別に持つ（Issue #2428）
+  const takeoverGit = withSafeGitConfig(nodeGitCommandRunner);
+  const takeovers = new Takeovers({
+    owners: takeoverOwners,
+    source: ({ provider, sessionId }) =>
+      (provider === 'codex' ? chat : claudeChat).takeoverSource(sessionId),
+    open: (provider, cwd, onRef) =>
+      (provider === 'codex' ? chat : claudeChat).openTakeoverSuccessor(cwd, onRef),
+    isOpen: ({ provider, sessionId }) =>
+      (provider === 'codex' ? chat : claudeChat).hasOpenSession(sessionId) ||
+      (provider === 'codex' && chat.hasMissionControlSession(sessionId)),
+    capture: captureSourceIdentity,
+    changes: (cwd) => readUncommittedChanges(takeoverGit, cwd),
+    log,
+  });
   const missionControlHost = createMissionControlHost({
     review: missionControlReview,
     devServers,
+    takeover: {
+      takeovers,
+      identify: (provider) =>
+        identity.resolveIdentity({ provider, environmentId: hostEnvironmentId }),
+    },
     gitScreen: {
       controller: createGitChangeController(),
       resolve: (target) => {
