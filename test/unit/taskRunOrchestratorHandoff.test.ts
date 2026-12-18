@@ -366,6 +366,22 @@ it(
 );
 
 describe('TaskRunOrchestratorの引き継ぎ（Issue #1580）', () => {
+  it('Claudeのrunがプロファイルを持つときだけ、Orchestratorの会話の入力へ載せる（Issue #2427）', async () => {
+    for (const [run, expected] of [
+      [{ engine: 'claude' as const, profileId: 'p1' }, 'p1'],
+      [{ engine: 'claude' as const }, undefined],
+      [{ engine: 'codex' as const, profileId: 'p1' }, undefined],
+    ] as const) {
+      const runBox = { current: makeRun(run) };
+      const openTaskSession = vi.fn(
+        async (_input: TaskSessionInput) => makeFakeSession('s').session,
+      );
+      const orch = new TaskRunOrchestrator(makeDeps({ openTaskSession }, runBox));
+      await orch.open('run-1');
+      expect(openTaskSession.mock.calls[0]?.[0].claudeProfileId).toBe(expected);
+    }
+  });
+
   it('世代をまたいでもイベント総数の上限はrun全体で効き、上限到達は1回だけ知らせる', async () => {
     const runBox = { current: makeRun() };
     const s1 = makeFakeSession('s1');

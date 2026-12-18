@@ -533,6 +533,40 @@ describe('ClaudeChatViewManager', () => {
     });
   });
 
+  describe('runのプロファイルで工程の会話を開く（Issue #2427）', () => {
+    it('プロファイルを決められなければ、既定のアカウントへ落とさず開くのを失敗させる', async () => {
+      const { calls } = stubStartCapturing();
+      const { manager } = createManager();
+      manager.setProfileStore({
+        list: () => Promise.resolve([]),
+        bindProfile: () => Promise.resolve({ ok: false, reason: '未登録' }),
+        findDuplicateAccount: () => Promise.resolve(undefined),
+      } as unknown as Parameters<typeof manager.setProfileStore>[0]);
+
+      await expect(
+        manager.openTaskSession({
+          cwd: '/workspace/root/task-a',
+          config: EMPTY_TASK_CONFIG,
+          sandbox: '',
+          claudeProfileId: 'gone',
+        }),
+      ).rejects.toThrow('プロファイルで会話を開けません');
+      expect(calls).toHaveLength(0);
+    });
+
+    it('プロファイルが無ければ今までどおり開く', async () => {
+      const { calls, sessions } = stubStartCapturing();
+      const { manager } = createManager();
+      await manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: EMPTY_TASK_CONFIG,
+        sandbox: '',
+      });
+      expect(calls).toHaveLength(1);
+      expect(sessions[0]?.profileId).toBeUndefined();
+    });
+  });
+
   describe('プロファイルの会話の使用率表示（Issue #2427）', () => {
     it('プロファイルの会話だけに、無害化した名前つきの使用率を載せる', async () => {
       const { sessions } = stubStartCapturing();

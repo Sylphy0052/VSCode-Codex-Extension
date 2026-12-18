@@ -3543,6 +3543,12 @@ export class ClaudeChatViewManager
         '再開する会話が別のタブで開かれています。そのタブを閉じてから再開してください',
       );
     }
+    // runがプロファイルを持つときは、そのプロファイルで開く（Issue #2427）。決められなければ
+    // 既定のアカウントへ落とさず、開くのを失敗させる（工程は失敗の確認待ちで止まる）
+    const profileLaunch =
+      input.claudeProfileId === undefined
+        ? undefined
+        : await this.resolveProfileLaunchForTask(input.claudeProfileId, input.cwd);
     const sessionId = resumeId ?? randomSessionId();
     // オーケストレーターセッション（design.md §16.23）・衝突解決セッション
     // （Issue #413 PR4）はタスクと同じ経路で開くが、タブ名だけ分けて人が見分けられるように
@@ -3563,6 +3569,10 @@ export class ClaudeChatViewManager
     this.applyTaskSessionSwitches(entry, input);
     this.panels.set(sessionId, entry);
     this.adoptHeldTaskPanel(held, entry);
+    if (profileLaunch !== undefined) {
+      entry.session.setProfile(profileLaunch);
+      this.refreshProfileUsage(entry);
+    }
     if (resumeId === undefined) {
       entry.session.start({
         cwd: input.cwd,
@@ -4245,6 +4255,37 @@ export class ClaudeChatViewManager
   /** ログインのコマンド。設定のCLIのパスで組む。 */
   private loginCommandFor(configDir: string): string {
     return profileLoginCommand(configDir, this.claudePath());
+  }
+
+  /**
+   * 工程の会話を開くプロファイルの起動情報を決める（Issue #2427）。通知は出さず、決められなければ
+   * 例外を投げる。ここで既定のアカウントへ落とすと、別のアカウントの枠を黙って使ってしまう。
+   */
+  private async resolveProfileLaunchForTask(
+    profileId: string,
+    cwd: string,
+  ): Promise<ClaudeProfileLaunch> {
+    const decision = await decideProfileLaunch(profileId, cwd, {
+      store: this.profileStore,
+      claudeHome: this.claudeHome,
+      ensureLayout: ensureProfileLayout,
+      shareMemory: shareProjectMemory,
+      readDefaultSettings: readSettingsIfExists,
+      warn: (message) => this.log.warn(message),
+    });
+    if (decision.kind === 'error') {
+      throw new Error(`runのプロファイルで会話を開けません: ${decision.message}`);
+    }
+    if (decision.kind === 'loginRequired') {
+      throw new Error(
+        `runのプロファイル「${sanitizeInlineText(decision.name, 60)}」はログインしていません。` +
+          `ターミナルで次を実行してログインしてください: ${this.loginCommandFor(decision.configDir)}`,
+      );
+    }
+    if (decision.launch.name !== undefined) {
+      this.profileNames.set(decision.launch.id, decision.launch.name);
+    }
+    return decision.launch;
   }
 
   /**
