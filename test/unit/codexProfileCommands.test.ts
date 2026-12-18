@@ -168,6 +168,23 @@ describe('manageCodexProfiles', () => {
       await manageCodexProfiles(deps);
       expect(__mock.messages.warnings.some((m) => m.includes('未ログインです'))).toBe(true);
     });
+
+    it('接続が未起動で再ログインが確かめずに通っても、未ログインなら成功と出さない', async () => {
+      pick('relogin');
+      const { deps } = make({
+        readAllAccounts: () =>
+          Promise.resolve([
+            {
+              id: 'p1',
+              name: '仕事',
+              account: { ...chatgpt('work@example.com'), loggedIn: false },
+            },
+          ]),
+      });
+      await manageCodexProfiles(deps);
+      expect(__mock.messages.warnings.some((m) => m.includes('要ログイン'))).toBe(true);
+      expect(__mock.messages.infos).toHaveLength(0);
+    });
   });
 
   describe('ログアウト・削除', () => {

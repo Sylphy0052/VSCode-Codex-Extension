@@ -139,7 +139,13 @@ async function relogin(deps: CodexProfileCommandDeps, profile: CodexProfile): Pr
     deps.readDefaultAccount(),
   ]);
   const self = all.find((p) => p.id === profile.id);
-  const dups = self === undefined ? [] : duplicatesOf(self, all, defaultAccount);
+  if (self?.account?.loggedIn !== true) {
+    void vscode.window.showWarningMessage(
+      `Codex: プロファイル「${label(profile)}」のログインを確認できません（${describeAccount(self?.account)}）。「ログイン」からやり直してください。`,
+    );
+    return;
+  }
+  const dups = duplicatesOf(self, all, defaultAccount);
   if (dups.length > 0) {
     void vscode.window.showWarningMessage(
       `Codex: プロファイル「${label(profile)}」は${dups.join('・')}と同じアカウントです。別のアカウントでログインし直してください。`,
