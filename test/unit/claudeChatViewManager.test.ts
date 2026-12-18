@@ -554,6 +554,28 @@ describe('ClaudeChatViewManager', () => {
       expect(calls).toHaveLength(0);
     });
 
+    it('プロファイルを決められれば、そのプロファイルで工程の会話を開く', async () => {
+      const { calls, sessions } = stubStartCapturing();
+      const { manager } = createManager();
+      // 既定のホーム（/fake/claude-home）は無いので、共有symlinkもauto-memoryの共有も作られない
+      const configDir = mkdtempSync(join(tmpdir(), 'claude-profile-'));
+      const profile = { id: 'p1', cli: 'claude', name: '試用', configDir };
+      manager.setProfileStore({
+        list: () => Promise.resolve([profile]),
+        bindProfile: () => Promise.resolve({ ok: true, value: { profile, reauthRequired: false } }),
+        findDuplicateAccount: () => Promise.resolve(undefined),
+      } as unknown as Parameters<typeof manager.setProfileStore>[0]);
+
+      await manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: EMPTY_TASK_CONFIG,
+        sandbox: '',
+        claudeProfileId: 'p1',
+      });
+      expect(calls).toHaveLength(1);
+      expect(sessions[0]?.profileId).toBe('p1');
+    });
+
     it('プロファイルが無ければ今までどおり開く', async () => {
       const { calls, sessions } = stubStartCapturing();
       const { manager } = createManager();
