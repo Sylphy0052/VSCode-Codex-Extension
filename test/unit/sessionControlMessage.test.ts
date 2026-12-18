@@ -282,6 +282,20 @@ describe('parseAction: 添付・補完・送信キュー（Issue #2158）', () =
     expect(toSessionControlAction({ kind: 'capabilities' })).toEqual({ kind: 'capabilities' });
   });
 
+  it('childHistoryは子IDと任意のcursor・件数を受け、不正なIDは捨てる（Issue #2438）', () => {
+    expect(parseAction({ action: 'childHistory', childId: 'c1', limit: 20 })).toEqual({
+      kind: 'childHistory',
+      childId: 'c1',
+      limit: 20,
+    });
+    expect(
+      parseAction({ action: 'childHistory', childId: 'c1', cursor: 'm3', limit: 5 }),
+    ).toMatchObject({ cursor: 'm3', limit: 5 });
+    expect(parseAction({ action: 'childHistory', childId: '' })).toBeUndefined();
+    expect(parseAction({ action: 'childHistory', childId: 'a\nb' })).toBeUndefined();
+    expect(parseAction({ action: 'childHistory' })).toBeUndefined();
+  });
+
   it('commandCandidates・queuedMessagesは引数が無い', () => {
     expect(parseAction({ action: 'commandCandidates' })).toEqual({ kind: 'commandCandidates' });
     expect(parseAction({ action: 'queuedMessages' })).toEqual({ kind: 'queuedMessages' });

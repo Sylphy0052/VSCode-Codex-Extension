@@ -1,4 +1,6 @@
 import { advisorEnabled, type Advisor } from '../advisor/advisor';
+import { childItemsFromThreadRead } from '../appserver/childThread';
+import type { ChildItemsRead } from '../provider/childHistory';
 import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
 import type { MementoLike } from '../util/memento';
 import { randomUUID } from 'node:crypto';
@@ -6215,6 +6217,33 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     } catch (e) {
       this.log.warn(`使用量を取得できませんでした: ${e instanceof Error ? e.message : e}`);
       return undefined;
+    }
+  }
+
+  /**
+   * 子（subagent）の会話を`thread/read`で読む（Issue #2438）。モデルへは何も送らない。
+   * 応答の`id`・`parentThreadId`が子と親に一致しなければ使わない。本文はログへ出さない。
+   */
+  protected override async readChildItems(
+    entry: ChatPanel,
+    childId: string,
+  ): Promise<ChildItemsRead> {
+    try {
+      await entry.connection.ensureStarted();
+      const response = await entry.connection.request('thread/read', {
+        threadId: childId,
+        includeTurns: true,
+      });
+      if (response.error !== undefined) {
+        this.log.warn('子（subagent）のスレッドを読めませんでした');
+        return { ok: false, code: 'failed' };
+      }
+      return childItemsFromThreadRead(response.result, childId, entry.session.threadId);
+    } catch (e: unknown) {
+      this.log.warn(
+        `子（subagent）のスレッドの読み取りで例外が出ました（${e instanceof Error ? e.name : 'unknown'}）`,
+      );
+      return { ok: false, code: 'failed' };
     }
   }
 

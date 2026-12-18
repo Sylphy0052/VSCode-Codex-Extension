@@ -212,6 +212,31 @@ async function walkFiles(dir: string, accept: (name: string) => boolean): Promis
   return found;
 }
 
+async function listDirectory(dir: string): Promise<string[] | undefined> {
+  try {
+    return await fs.readdir(dir);
+  } catch {
+    return undefined;
+  }
+}
+
+async function realPath(target: string): Promise<string | undefined> {
+  try {
+    return await fs.realpath(target);
+  } catch {
+    return undefined;
+  }
+}
+
+async function fileInfo(target: string): Promise<{ isFile: boolean; size: number } | undefined> {
+  try {
+    const stat = await fs.stat(target);
+    return { isFile: stat.isFile(), size: stat.size };
+  } catch {
+    return undefined;
+  }
+}
+
 export const nodeFileSystem: FileSystemPort = {
   async readTextFile(filePath: string): Promise<string | undefined> {
     try {
@@ -297,4 +322,7 @@ export const nodeFileSystem: FileSystemPort = {
   readHeadDigestUntil,
   digestHead,
   forEachLine,
+  listDirectory,
+  realPath,
+  fileInfo,
 };

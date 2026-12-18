@@ -452,6 +452,7 @@ const ASYNC_CONTROL_KINDS: ReadonlySet<SessionControlAction['kind']> = new Set([
   'fileCandidates',
   'commandCandidates',
   'capabilities',
+  'childHistory',
   'changeSetting',
   'rename',
   'fork',

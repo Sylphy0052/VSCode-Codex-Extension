@@ -104,7 +104,7 @@ export function createTranscriptHeadReader(): TranscriptHeadReader {
       startedAt ??= str(entry['timestamp']) || undefined;
       gitBranch ??= str(entry['gitBranch']) || undefined;
 
-      if (firstUserText === undefined && isHumanMessage(entry)) {
+      if (firstUserText === undefined && isHumanMessage(entry, false)) {
         // 制御タグを落とすと空になるエントリ（`/usage` などのスラッシュコマンド）も
         // 「発言の形をしたものはあった」として数える（Issue #1145）
         sawUserEntry = true;
@@ -115,7 +115,7 @@ export function createTranscriptHeadReader(): TranscriptHeadReader {
       }
 
       if (peerMessageText === undefined) {
-        const body = crossSessionMessageBody(entry);
+        const body = crossSessionMessageBody(entry, false);
         if (body !== undefined) {
           const text = cleanText(body);
           if (text !== '') {
@@ -162,6 +162,15 @@ export function transcriptItems(lines: readonly string[]): TranscriptItems {
   return builder.result();
 }
 
+/** `createTranscriptBuilder`の指定（Issue #2438）。 */
+export interface TranscriptBuilderOptions {
+  /**
+   * 子（subagent）の記録（`isSidechain: true`の行）を読むときに立てる。既定では親の
+   * 会話を読むので、`isSidechain`の行は捨てる。
+   */
+  sidechain?: boolean | undefined;
+}
+
 /** 1行ずつ取り込める `transcriptItems` の逐次版（issue #1325）。 */
 export interface TranscriptBuilder {
   /** 1行を取り込む。 */
@@ -177,7 +186,8 @@ export interface TranscriptBuilder {
  * この関数が作る項目列の3重にメモリへ載せていた。逐次 `push` できる形にして、
  * 呼び出し元がファイルをストリームで読みながら直接組み立てられるようにする。
  */
-export function createTranscriptBuilder(): TranscriptBuilder {
+export function createTranscriptBuilder(options: TranscriptBuilderOptions = {}): TranscriptBuilder {
+  const sidechain = options.sidechain === true;
   const items: ChatItem[] = [];
   /** tool_use id → items上の位置。tool_result で結果を書き戻すため。 */
   const toolIndex = new Map<string, number>();
@@ -189,13 +199,13 @@ export function createTranscriptBuilder(): TranscriptBuilder {
   return {
     push(line: string): void {
       const entry = parseLine(line);
-      if (entry === undefined || entry['isSidechain'] === true) {
+      if (entry === undefined || (!sidechain && entry['isSidechain'] === true)) {
         return;
       }
 
       const type = str(entry['type']);
       if (type === 'user') {
-        slashCommand = appendUserEntry(entry, items, toolIndex, slashCommand);
+        slashCommand = appendUserEntry(entry, items, toolIndex, slashCommand, sidechain);
         return;
       }
       if (type === 'attachment') {
@@ -261,6 +271,7 @@ function appendUserEntry(
   items: ChatItem[],
   toolIndex: Map<string, number>,
   slashCommand: string,
+  sidechain: boolean,
 ): string {
   const content = messageContent(entry);
   const toolResultCount = content.filter((part) => str(part['type']) === 'tool_result').length;
@@ -318,7 +329,7 @@ function appendUserEntry(
         ...item(entry, 'skillContext', { text: skillText, detail }),
         ...(launchedAt === undefined ? {} : { skillLaunchedAt: launchedAt }),
       });
-    } else if (isSlashSkillBody(entry, skillText, slashCommand)) {
+    } else if (isSlashSkillBody(entry, skillText, slashCommand, sidechain)) {
       items.push({
         ...item(entry, 'skillContext', { text: skillText, detail: slashCommand }),
         ...(launchedAt === undefined ? {} : { skillLaunchedAt: launchedAt }),
@@ -327,7 +338,7 @@ function appendUserEntry(
     return '';
   }
 
-  if (!isHumanMessage(entry)) {
+  if (!isHumanMessage(entry, sidechain)) {
     return '';
   }
   const raw = messageText(entry);
@@ -388,12 +399,13 @@ function isSlashSkillBody(
   entry: Record<string, unknown>,
   text: string,
   slashCommand: string,
+  sidechain: boolean,
 ): boolean {
   return (
     slashCommand !== '' &&
     text !== '' &&
     !text.startsWith('<') &&
-    crossSessionMessageBody(entry) === undefined
+    crossSessionMessageBody(entry, sidechain) === undefined
   );
 }
 
@@ -909,8 +921,12 @@ export function claudeSearchResults(
  * 人の発言かどうか。
  * subagentの指示・ツール結果・システム挿入は表示名にも会話の起点にも使わない。
  */
-function isHumanMessage(entry: Record<string, unknown>): boolean {
-  if (str(entry['type']) !== 'user' || entry['isSidechain'] === true || entry['isMeta'] === true) {
+function isHumanMessage(entry: Record<string, unknown>, sidechain: boolean): boolean {
+  if (
+    str(entry['type']) !== 'user' ||
+    (!sidechain && entry['isSidechain'] === true) ||
+    entry['isMeta'] === true
+  ) {
     return false;
   }
   const userType = entry['userType'];
@@ -931,8 +947,15 @@ function isHumanMessage(entry: Record<string, unknown>): boolean {
  * `origin.body` にタグ無しの本文が入っている。`content` 側の文字列には
  * `<cross-session-message>` タグが残るため、タグ抽出をせずに済むこちらを使う。
  */
-function crossSessionMessageBody(entry: Record<string, unknown>): string | undefined {
-  if (str(entry['type']) !== 'user' || entry['isMeta'] !== true || entry['isSidechain'] === true) {
+function crossSessionMessageBody(
+  entry: Record<string, unknown>,
+  sidechain: boolean,
+): string | undefined {
+  if (
+    str(entry['type']) !== 'user' ||
+    entry['isMeta'] !== true ||
+    (!sidechain && entry['isSidechain'] === true)
+  ) {
     return undefined;
   }
   const origin = rec(entry['origin']);

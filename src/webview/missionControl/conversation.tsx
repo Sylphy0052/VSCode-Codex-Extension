@@ -1,7 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { keyLabelFor } from './keys';
-import type { McTurn } from './protocol';
+import type { Bridge } from './bridge';
+import type { McTarget, McTurn } from './protocol';
 import { checkpointDetailLines, checkpointLabel } from './checkpointFormat';
 import { timingLabel } from './toolTimingFormat';
 import { ToolTimingSummary } from './toolTimingView';
@@ -93,6 +94,9 @@ export function Conversation(props: {
   /** 子の作業一覧を、別のCLI・別の会話の同じ子IDと分けるための値（Issue #2424）。 */
   provider?: string | undefined;
   conversationKey?: string | undefined;
+  /** 子の全文を開くための宛先（Issue #2438）。渡さなければ「全文を開く」を出さない。 */
+  bridge?: Bridge | undefined;
+  target?: McTarget | undefined;
   /** 最初に入れておく検索語（履歴の検索から開いたとき。Issue #2178）。 */
   initialQuery?: string | undefined;
   /**
@@ -314,6 +318,8 @@ export function Conversation(props: {
             turns={turns}
             start={value?.start}
             onJump={jumpToTurn}
+            bridge={props.bridge}
+            target={props.target}
           />
           <div class="turn-log" ref={logRef} onScroll={onScroll} data-no-akey>
             {older ? (

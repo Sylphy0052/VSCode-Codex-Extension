@@ -1199,6 +1199,42 @@ describe('SessionHubRequestPort', () => {
     },
   );
 
+  it('子の全文の応答を読み、壊れた形は空の成功にせずok:falseにする（Issue #2438）', async () => {
+    const page = {
+      messages: [{ id: 'a', role: 'agent', text: '本文', truncated: false, inParent: false }],
+      coverage: { start: 0, end: 1, total: 1, omittedReasoning: 0, requestMissing: false },
+    };
+    respondWith(target, (requestId) =>
+      JSON.stringify({ requestId, ok: true, payload: { childHistory: { ok: true, page } } }),
+    );
+    const good = await makePort().request(target, {
+      kind: 'childHistory',
+      provider: 'claude',
+      threadId: 't',
+      childId: 'c1',
+    });
+    expect(good.ok).toBe(true);
+    expect(good.payload?.childHistory).toEqual({ ok: true, page });
+  });
+
+  it('子の全文の応答が壊れた形なら、空の成功にせずok:falseにする（Issue #2438）', async () => {
+    respondWith(target, (requestId) =>
+      JSON.stringify({
+        requestId,
+        ok: true,
+        payload: { childHistory: { ok: true, page: { messages: 'x' } } },
+      }),
+    );
+    const broken = await makePort().request(target, {
+      kind: 'childHistory',
+      provider: 'claude',
+      threadId: 't',
+      childId: 'c1',
+    });
+    expect(broken.ok).toBe(false);
+    expect(broken.payload?.childHistory).toBeUndefined();
+  });
+
   it('capabilitiesの無い通常の応答はok:trueのまま返す', async () => {
     respondWith(target, (requestId) =>
       JSON.stringify({ requestId, ok: true, payload: { rewindFiles: [] } }),

@@ -80,7 +80,7 @@ export function buildItemsDelta(
  * {@link buildItemsDelta} の判定はここでの作り替えに影響されない。
  */
 function stripHostOnlyFields(item: ChatItem): ChatItem {
-  if (!item.diffs.some((diff) => diff.editReplace !== undefined)) {
+  if (!hasHostOnlyFields(item)) {
     return item;
   }
   return {
@@ -88,14 +88,23 @@ function stripHostOnlyFields(item: ChatItem): ChatItem {
     diffs: item.diffs.map((diff) =>
       diff.editReplace === undefined ? diff : { ...diff, editReplace: undefined },
     ),
+    ...(item.agents === undefined
+      ? {}
+      : { agents: item.agents.map(({ threadId, status }) => ({ threadId, status })) }),
   };
+}
+
+/** 落とす対象（`editReplace`と、子の報告の元の文（Issue #2438））を持つか。 */
+function hasHostOnlyFields(item: ChatItem): boolean {
+  return (
+    item.diffs.some((diff) => diff.editReplace !== undefined) ||
+    item.agents?.some((agent) => agent.message !== undefined) === true
+  );
 }
 
 /** {@link stripHostOnlyFields} を並び全体へ掛ける。落とす対象が無ければ元の配列を返す。 */
 export function stripHostOnlyItems(items: readonly ChatItem[]): readonly ChatItem[] {
-  return items.some((item) => item.diffs.some((diff) => diff.editReplace !== undefined))
-    ? items.map(stripHostOnlyFields)
-    : items;
+  return items.some(hasHostOnlyFields) ? items.map(stripHostOnlyFields) : items;
 }
 
 /**

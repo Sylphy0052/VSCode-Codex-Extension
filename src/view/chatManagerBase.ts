@@ -75,6 +75,21 @@ import type { Attachment, AttachmentBox, AttachmentInput } from '../provider/att
 import type { SlashCommand } from '../provider/slashCommands';
 import type { CapabilitiesView } from '../provider/capabilities';
 import {
+  childHistoryFailure,
+  childHistoryPage,
+  type ChildHistoryResult,
+  type ChildItemsRead,
+  type ChildParentView,
+  capText,
+  diffBodyOf,
+  diffTitleOf,
+  isToolTurnKind,
+  isTurnItem,
+  MAX_TITLE_CHARS,
+  MAX_TOOL_CHARS,
+  turnPrefixOf,
+} from '../provider/childHistory';
+import {
   sanitizeCapabilitiesView,
   sanitizeCapabilityReason,
 } from '../provider/capabilitiesSanitize';
@@ -389,12 +404,6 @@ const MAX_RECENT_TURNS = 50;
  */
 const MAX_RECENT_TURN_CHARS = 8_000;
 
-/** ツール呼び出しの出力・diffの上限（Issue #2157）。折りたたんで出す補足なので短めにとる。 */
-const MAX_RECENT_TOOL_CHARS = 2_000;
-
-/** `tool` / `diff`の見出しの上限（Issue #2157）。 */
-const MAX_RECENT_TITLE_CHARS = 500;
-
 /**
  * 1回の応答に載せる本文の合計の上限（Issue #2157）。長い発言が続く範囲では件数を減らして
  * 返す（要求側は返ってきた`turnStart`から続きを取る）。1件目は上限を超えても必ず載せる。
@@ -494,6 +503,11 @@ export type SessionControlAction =
   | { kind: 'commandCandidates' }
   /** 会話で使えるスキル・MCPサーバー・ツール・プラグインの一覧（Issue #2404）。 */
   | { kind: 'capabilities' }
+  /**
+   * 親の会話が起動した子（subagent）の会話の全文を、末尾からページ単位で読む（Issue #2438）。
+   * 読み取りだけなので、入力欄を閉じた会話でも使える。`cursor`は前のページの`nextCursor`。
+   */
+  | { kind: 'childHistory'; childId: string; cursor?: string | undefined; limit: number }
   /** 送信キュー（応答中に送って待たせている指示）を取り寄せる（Issue #2158）。 */
   | { kind: 'queuedMessages' }
   /**
@@ -561,6 +575,8 @@ export interface SessionControlResult {
   commands?: SlashCommand[] | undefined;
   /** `kind === 'capabilities'`のときだけ入る（Issue #2404）。 */
   capabilities?: CapabilitiesView | undefined;
+  /** `kind === 'childHistory'`のときだけ入る（Issue #2438）。拒否・失敗も`code`付きでここへ入る。 */
+  childHistory?: ChildHistoryResult | undefined;
   /** `kind === 'queuedMessages'`のときだけ入る（Issue #2158）。 */
   queued?: SessionQueuedMessage[] | undefined;
   /** `kind === 'sessionSettings'` / `'changeSetting'`のときだけ入る（Issue #2159）。 */
@@ -755,42 +771,6 @@ export interface TurnPage {
   total: number;
 }
 
-/** ツール呼び出しとして載せる項目の種類と、見出しの前置き（Issue #2157）。 */
-const TOOL_TURN_PREFIX: Readonly<Record<string, string>> = {
-  commandExecution: '$ ',
-  mcpToolCall: 'ツール: ',
-  fileRead: '読み取り: ',
-  webSearch: '検索: ',
-  // Codexのsubagent操作（Issue #2424）。子の作業一覧が起点にする
-  collabAgentToolCall: 'エージェント: ',
-};
-
-/** やり取りにツール（`tool` / `diff`）として載せる種類か（#2412。時間の記録の対象を揃える）。 */
-function isToolTurnKind(item: Pick<ChatItem, 'kind'>): boolean {
-  return item.kind === 'fileChange' || TOOL_TURN_PREFIX[item.kind] !== undefined;
-}
-
-function capText(text: string, max: number): { text: string; truncated: boolean } {
-  // 切り詰めは末尾ではなく先頭を残す。発言の書き出しの方が何の話か判りやすい
-  return text.length > max
-    ? { text: text.slice(0, max), truncated: true }
-    : { text, truncated: false };
-}
-
-/**
- * やり取りとして載せる項目か（Issue #2157）。位置（`turnStart`）はこれが真の項目だけで数える。
- * 長い会話で毎回全件をたどるため、本文の複製を作らずに判定する。
- */
-function isTurnItem(item: ChatItem): boolean {
-  if (item.kind === 'userMessage' || item.kind === 'agentMessage') {
-    return /\S/u.test(item.text);
-  }
-  if (item.kind === 'fileChange') {
-    return item.diffs.length > 0;
-  }
-  return TOOL_TURN_PREFIX[item.kind] !== undefined;
-}
-
 /** 記録からやり取り1件の実行時間を作る（#2412）。記録の無い項目は`undefined`。 */
 export function toolTimingOf(
   timeline: ToolTimeline,
@@ -820,28 +800,23 @@ function toRecentTurn(
     };
   }
   if (item.kind === 'fileChange') {
-    const title = item.diffs
-      .map(
-        (diff) =>
-          `${diff.kind} ${diff.movePath === undefined ? diff.path : `${diff.path} → ${diff.movePath}`}`,
-      )
-      .join(', ');
-    const body = item.diffs.map((diff) => diff.diff).join('\n');
+    const title = diffTitleOf(item);
+    const body = diffBodyOf(item);
     const timing = timingOf?.(item);
     const checkpoint = checkpointOf?.(item);
     // 子（subagent）のEdit・Writeも子の履歴に載せるため、toolと同じく印を付ける（Issue #2424）
     const diffChildren = childRefsOf(item);
     return {
       role: 'diff',
-      ...capText(body, MAX_RECENT_TOOL_CHARS),
-      title: capText(title, MAX_RECENT_TITLE_CHARS).text,
+      ...capText(body, MAX_TOOL_CHARS),
+      title: capText(title, MAX_TITLE_CHARS).text,
       ...(timing !== undefined ? { timing } : {}),
       ...(checkpoint !== undefined ? { checkpoint } : {}),
       ...(diffChildren !== undefined ? { children: diffChildren } : {}),
     };
   }
-  const prefix = TOOL_TURN_PREFIX[item.kind] ?? '';
-  const output = capText(item.text, MAX_RECENT_TOOL_CHARS);
+  const prefix = turnPrefixOf(item.kind) ?? '';
+  const output = capText(item.text, MAX_TOOL_CHARS);
   const timing = timingOf?.(item);
   const children = childRefsOf(item);
   return {
@@ -849,7 +824,7 @@ function toRecentTurn(
     text: output.text,
     // 退避した出力（issue #1325）は`text`が末尾のプレビューだけなので、続きがあるものとして扱う
     truncated: output.truncated || item.truncated === true || item.outputOffloaded === true,
-    title: capText(`${prefix}${item.detail}`, MAX_RECENT_TITLE_CHARS).text,
+    title: capText(`${prefix}${item.detail}`, MAX_TITLE_CHARS).text,
     ...(timing !== undefined ? { timing } : {}),
     ...(children !== undefined ? { children } : {}),
   };
@@ -889,6 +864,26 @@ function codexChildStatus(status: string | undefined): McChildStatus {
   }
 }
 
+/**
+ * Codexの`subAgentActivity`のkindを子の状態へ写す（Issue #2438）。started→進行中、
+ * completed→完了、interrupted→停止。`interacted`（親からの追加の連絡）は状態を変えないので
+ * `undefined`を返し、直前の状態を保たせる。
+ */
+function subAgentActivityChildStatus(kind: string | undefined): McChildStatus | undefined {
+  switch (kind) {
+    case 'started':
+      return 'running';
+    case 'completed':
+      return 'completed';
+    case 'interrupted':
+      return 'stopped';
+    case 'interacted':
+      return undefined;
+    default:
+      return 'unknown';
+  }
+}
+
 /** 項目に付ける子（subagent）の印を作る（Issue #2424）。子に関わらなければ`undefined`。 */
 export function childRefsOf(item: ChatItem): SessionChildRef[] | undefined {
   // 受信側（parseChildRefs）はid・eventIdをparseTurnIdで確かめて捨てる。送信側でも同じ基準で落とす
@@ -900,12 +895,18 @@ export function childRefsOf(item: ChatItem): SessionChildRef[] | undefined {
     const refs = item.agents
       .filter((agent) => parseTurnId(agent.threadId) !== undefined)
       .slice(0, MAX_TURN_CHILDREN)
-      .map((agent) => ({
-        id: agent.threadId,
-        eventId: item.id,
-        root: true as const,
-        status: codexChildStatus(agent.status),
-      }));
+      .map((agent) => {
+        const status =
+          item.kind === 'subAgentActivity'
+            ? subAgentActivityChildStatus(agent.status)
+            : codexChildStatus(agent.status);
+        return {
+          id: agent.threadId,
+          eventId: item.id,
+          root: true as const,
+          ...(status !== undefined ? { status } : {}),
+        };
+      });
     return refs.length === 0 ? undefined : refs;
   }
   if (item.parentToolUseId !== undefined) {
@@ -2548,6 +2549,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       case 'fileCandidates':
       case 'commandCandidates':
       case 'capabilities':
+      case 'childHistory':
         // 候補の取り寄せは非同期（ファイルの走査・CLIへの問い合わせ）。`controlSessionAsync`が扱う
         return { ok: false, error: 'この操作は候補の取り寄せ口から呼んでください' };
       case 'sessionSettings':
@@ -2586,10 +2588,15 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       action.kind !== 'fileCandidates' &&
       action.kind !== 'commandCandidates' &&
       action.kind !== 'capabilities' &&
+      action.kind !== 'childHistory' &&
       action.kind !== 'changeSetting' &&
       !ASYNC_SESSION_OPS.has(action.kind)
     ) {
       return this.controlSession(threadId, action);
+    }
+    // 読み取りだけなので、入力欄を閉じた会話（`inputLock`）でも通す。照合は中で行う（Issue #2438）
+    if (action.kind === 'childHistory') {
+      return this.childHistoryFromHub(threadId, action);
     }
     const entry = this.panels.get(threadId);
     if (entry === undefined || entry.disposed) {
@@ -2632,6 +2639,77 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     } catch (e: unknown) {
       return { ok: false, error: `候補を取り寄せられませんでした: ${String(e)}` };
     }
+  }
+
+  /**
+   * 子（subagent）の会話の全文を1ページ読む（Issue #2438）。
+   *
+   * 画面から届いた子IDだけでは読まない。会話が開いていて、親の会話の項目が指す子だけを通し、
+   * 読み取りの後にも同じ照合をやり直す（読んでいる間に会話が閉じたときに本文を返さない）。
+   * 失敗の理由は定型文で、本文・パス・例外の生の文は載せない。
+   */
+  private async childHistoryFromHub(
+    threadId: string,
+    action: Extract<SessionControlAction, { kind: 'childHistory' }>,
+  ): Promise<SessionControlResult> {
+    const childId = parseTurnId(action.childId);
+    const cursor = action.cursor === undefined ? undefined : parseTurnId(action.cursor);
+    if (childId === undefined || (action.cursor !== undefined && cursor === undefined)) {
+      return { ok: true, childHistory: childHistoryFailure('denied') };
+    }
+    const entry = this.panels.get(threadId);
+    if (entry === undefined || entry.disposed || this.parentViewOf(entry, childId) === undefined) {
+      return { ok: true, childHistory: childHistoryFailure('denied') };
+    }
+    let read: ChildItemsRead;
+    try {
+      read = await this.readChildItems(entry, childId);
+    } catch {
+      read = { ok: false, code: 'failed' };
+    }
+    // 読んでいる間に会話が閉じられたり、子が親の項目から外れたりしていないか確かめ直す
+    const parent =
+      this.panels.get(threadId) === entry && !entry.disposed
+        ? this.parentViewOf(entry, childId)
+        : undefined;
+    if (parent === undefined) {
+      return { ok: true, childHistory: childHistoryFailure('denied') };
+    }
+    const childHistory: ChildHistoryResult = read.ok
+      ? childHistoryPage(read.items, cursor, action.limit, parent)
+      : childHistoryFailure(read.code);
+    return { ok: true, childHistory };
+  }
+
+  /**
+   * 親の会話の項目から、この子についての材料を集める。親の項目が子を指していなければ`undefined`
+   * （=読ませない）。`rootTexts`は子を起動した項目の本文、`itemIds`は親の項目のid。
+   */
+  private parentViewOf(entry: TPanel, childId: string): ChildParentView | undefined {
+    const items = entry.session.getState().items;
+    const rootTexts: string[] = [];
+    let found = false;
+    for (const item of items) {
+      const refs = childRefsOf(item);
+      if (refs === undefined) {
+        continue;
+      }
+      for (const ref of refs) {
+        if (ref.id !== childId) {
+          continue;
+        }
+        found = true;
+        // Codexの項目の本文には、ほかの子の報告や状態の文字も入る。この子の報告だけを材料にする
+        const reported =
+          item.agents === undefined
+            ? item.text
+            : item.agents.find((agent) => agent.threadId === childId)?.message;
+        if (ref.root === true && reported !== undefined && reported !== '') {
+          rootTexts.push(reported);
+        }
+      }
+    }
+    return found ? { itemIds: new Set(items.map((item) => item.id)), rootTexts } : undefined;
   }
 
   /**
@@ -2905,6 +2983,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** 会話で使えるスキル・MCPサーバー・ツール・プラグインを集める（Issue #2404）。 */
   protected abstract capabilitiesOf(entry: TPanel): Promise<CapabilitiesView>;
+
+  /**
+   * 子（subagent）の会話の項目をCLIの記録から読む（Issue #2438）。子IDが親の会話の項目に
+   * あることは呼び出し側が確かめ済み。読めなければ失敗の種類を返す。本文はログへ出さない。
+   */
+  protected abstract readChildItems(entry: TPanel, childId: string): Promise<ChildItemsRead>;
 
   /**
    * Mission Controlから画像を添えて送る（Issue #2158）。

@@ -4416,3 +4416,181 @@ describe('自動圧縮のしきい値（Issue #2417）', () => {
     expect(compactCount(written)).toBe(1);
   });
 });
+
+/** 子（subagent）の全文を読む照合（Issue #2438）。記録は作り物で、本文はテスト用の短い文だけにする。 */
+describe('ClaudeChatViewManager: 子の全文の照合', () => {
+  const PROJECT = '/proj/slug';
+  const CHILD = 'toolu_child_1';
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 記録の置き場のフェイク。`gate`を渡すと、子の記録を読み始めた所で止められる。 */
+  const makeFs = (sessionId: string, gate?: { wait: Promise<void>; started: () => void }) => {
+    const dir = `${PROJECT}/${sessionId}/subagents`;
+    const side = (o: Record<string, unknown>): string =>
+      JSON.stringify({ isSidechain: true, userType: 'external', ...o });
+    const files = new Map<string, string>([
+      [`${dir}/agent-a1.meta.json`, JSON.stringify({ toolUseId: CHILD })],
+      [
+        `${dir}/agent-a1.jsonl`,
+        [
+          side({
+            type: 'user',
+            uuid: 'c1',
+            message: { role: 'user', content: [{ type: 'text', text: '調べてください' }] },
+          }),
+          JSON.stringify({ type: 'api-request', isSidechain: true, payload: 'x' }),
+          side({
+            type: 'assistant',
+            uuid: 'c2',
+            message: { id: 'c2', content: [{ type: 'text', text: '子の最終報告' }] },
+          }),
+        ].join('\n'),
+      ],
+    ]);
+    const fs: FileSystemPort = {
+      ...fakeFileSystem,
+      readTextFile: async (target) => files.get(target),
+      listDirectory: async (target) =>
+        target === dir ? [...files.keys()].map((f) => f.slice(dir.length + 1)) : undefined,
+      realPath: async (target) =>
+        files.has(target) || target === dir || target === PROJECT ? target : undefined,
+      fileInfo: async (target) => {
+        const text = files.get(target);
+        return text === undefined ? undefined : { isFile: true, size: text.length };
+      },
+      forEachLine: async (target, onLine) => {
+        const text = files.get(target);
+        if (text === undefined) return false;
+        gate?.started();
+        await gate?.wait;
+        for (const line of text.split('\n')) onLine(line);
+        return true;
+      },
+    };
+    return fs;
+  };
+
+  const open = async (gate?: { wait: Promise<void>; started: () => void }) => {
+    const { sessions } = stubStartCapturing();
+    // 会話のidはopenNewが決めるので、フェイクの置き場は後から差し替える
+    let fsFor: FileSystemPort = fakeFileSystem;
+    const store = fakeStore({
+      resolveTranscriptPath: async (id: string) => `${PROJECT}/${id}.jsonl`,
+    });
+    const { manager } = createManager({
+      store,
+      fs: new Proxy(fakeFileSystem, { get: (_t, key) => Reflect.get(fsFor, key) }),
+    });
+    const id = (await manager.openNew('/workspace/a'))!;
+    fsFor = makeFs(id, gate);
+    const session = sessions.at(-1)!;
+    session.receive(initLine(id));
+    session.receive(userTextLine('u-1', '子に調べさせて'));
+    session.receive(
+      `${JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-1',
+        message: {
+          id: 'a-1',
+          content: [
+            {
+              type: 'tool_use',
+              id: CHILD,
+              name: 'Agent',
+              input: { subagent_type: 'x', prompt: 'p' },
+            },
+            {
+              type: 'tool_use',
+              id: 'toolu_child_2',
+              name: 'Agent',
+              input: { subagent_type: 'x', prompt: 'q' },
+            },
+          ],
+        },
+      })}\n`,
+    );
+    session.receive(
+      `${JSON.stringify({
+        type: 'user',
+        uuid: 'r-1',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: CHILD, content: '子の最終報告' }],
+        },
+      })}\n`,
+    );
+    await flush();
+    return { manager, id };
+  };
+
+  const read = (manager: ClaudeChatViewManager, id: string, childId: string) =>
+    manager.controlSessionAsync(id, { kind: 'childHistory', childId, limit: 50 });
+
+  it('親の項目が指す子だけ読め、親に出ている発言と子の記録だけの発言を区別する', async () => {
+    const { manager, id } = await open();
+    const result = await read(manager, id, CHILD);
+    expect(result.ok).toBe(true);
+    const history = result.childHistory;
+    expect(history?.ok).toBe(true);
+    if (history?.ok !== true) return;
+    expect(history.page.messages.map((m) => [m.role, m.text, m.inParent])).toEqual([
+      ['user', '調べてください', false],
+      ['agent', '子の最終報告', true],
+    ]);
+    expect(history.page.coverage).toMatchObject({ total: 2, requestMissing: false });
+  });
+
+  it('親の会話に無い子IDは読まずにdeniedにする', async () => {
+    const { manager, id } = await open();
+    const result = await read(manager, id, 'toolu_other');
+    expect(result.childHistory).toMatchObject({ ok: false, code: 'denied' });
+  });
+
+  it('閉じた会話はdeniedにする', async () => {
+    const { manager, id } = await open();
+    await manager.closeSession(id);
+    expect((await read(manager, id, CHILD)).childHistory).toMatchObject({
+      ok: false,
+      code: 'denied',
+    });
+  });
+
+  it('入力欄を閉じた会話でも読める（読み取りだけのため）', async () => {
+    const { manager, id } = await open();
+    const panels = (manager as unknown as { panels: Map<string, { inputLock: boolean }> }).panels;
+    panels.get(id)!.inputLock = true;
+    expect((await read(manager, id, CHILD)).childHistory?.ok).toBe(true);
+  });
+
+  it('読み取りの途中で会話が閉じたら、読んだ本文を返さずdeniedにする', async () => {
+    let release: () => void = () => undefined;
+    let started: () => void = () => undefined;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { manager, id } = await open({ wait, started });
+    const pending = read(manager, id, CHILD);
+    await startedPromise;
+    await manager.closeSession(id);
+    release();
+    const result = await pending;
+    expect(result.childHistory).toMatchObject({ ok: false, code: 'denied' });
+    expect(JSON.stringify(result)).not.toContain('子の最終報告');
+  });
+
+  it('親に残る子でも記録が見つからなければfailedで、理由に絶対パスを含めない', async () => {
+    const { manager, id } = await open();
+    const result = await read(manager, id, 'toolu_child_2');
+    expect(result.childHistory).toMatchObject({ ok: false, code: 'failed' });
+    expect(JSON.stringify(result.childHistory)).not.toContain('/');
+  });
+});

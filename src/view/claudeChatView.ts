@@ -1,3 +1,5 @@
+import { readClaudeChildItems } from '../claude/childTranscript';
+import type { ChildItemsRead } from '../provider/childHistory';
 import { ADVISOR_SERVER, advisorEnabled, openAdvisor, type Advisor } from '../advisor/advisor';
 import { autoMcpEnabled, OnDemandMcp } from './onDemandMcp';
 import {
@@ -1213,6 +1215,35 @@ export class ClaudeChatViewManager
   /** 会話で使えるスキル・MCPサーバー・ツール・プラグイン（Issue #2404）。CLIが止まっていれば起動しない。 */
   protected override capabilitiesOf(entry: ClaudePanel): Promise<CapabilitiesView> {
     return entry.session.readCapabilities();
+  }
+
+  /**
+   * 子（subagent）の会話を親のtranscriptの隣の記録から読む（Issue #2438）。本文はログへ出さない。
+   */
+  protected override async readChildItems(
+    entry: ClaudePanel,
+    childId: string,
+  ): Promise<ChildItemsRead> {
+    const sessionId = entry.session.threadId;
+    if (sessionId === undefined) {
+      return { ok: false, code: 'failed' };
+    }
+    try {
+      const read = await readClaudeChildItems(
+        { fs: this.fs, resolveTranscriptPath: (id) => this.store.resolveTranscriptPath(id) },
+        sessionId,
+        childId,
+      );
+      if (!read.ok) {
+        this.log.warn('子（subagent）の記録を読めませんでした');
+      }
+      return read;
+    } catch (e: unknown) {
+      this.log.warn(
+        `子（subagent）の記録の読み取りで例外が出ました（${e instanceof Error ? e.name : 'unknown'}）`,
+      );
+      return { ok: false, code: 'failed' };
+    }
   }
 
   /** `/`の候補。タブの入力欄とMission Controlの補完（Issue #2158）が同じ一覧を使う。 */

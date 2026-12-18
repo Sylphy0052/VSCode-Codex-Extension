@@ -125,6 +125,8 @@ const ACTION_POLICY = {
   fileCandidates: 'allow',
   commandCandidates: 'allow',
   capabilities: 'allow',
+  // 子の記録を読むだけ。親のやり取り（recentTurns）と同じく許可する（Issue #2438）
+  childHistory: 'allow',
   queuedMessages: 'allow',
   cancelQueued: 'allow',
   sessionSettings: 'allow',

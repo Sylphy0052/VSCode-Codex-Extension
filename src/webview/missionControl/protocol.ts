@@ -17,6 +17,7 @@ import type {
   ConversationState,
 } from '../../provider/conversation';
 import type { CapabilitiesView } from '../../provider/capabilities';
+import type { ChildHistoryResult } from '../../provider/childHistoryTypes';
 import type { LoadedTokenHistory } from '../../view/tokenHistory';
 import type { LoadedUsageForecast } from '../../view/usageForecast';
 import type { ToolTiming } from '../../chat/toolIntervals';
@@ -1335,6 +1336,8 @@ export type McHostMessage =
       commands?: McSlashCommand[] | undefined;
       /** `capabilities`の応答（Issue #2404）。 */
       capabilities?: CapabilitiesView | undefined;
+      /** `childHistory`の応答（Issue #2438）。 */
+      childHistory?: ChildHistoryResult | undefined;
       /** `queuedMessages`の応答（Issue #2158）。 */
       queued?: McQueuedMessage[] | undefined;
       /** `sessionSettings`・`changeSetting`の応答（Issue #2159）。 */
@@ -1491,6 +1494,8 @@ export type McControlAction =
   | { action: 'commandCandidates' }
   // Issue #2404: 会話で使えるスキル・MCPサーバー・ツール・プラグイン
   | { action: 'capabilities' }
+  // Issue #2438: 子（subagent）の会話の全文を、末尾からページ単位で読む（読み取りだけ）
+  | { action: 'childHistory'; childId: string; cursor?: string | undefined; limit: number }
   | { action: 'queuedMessages' }
   | { action: 'cancelQueued'; index: number; queuedId: string }
   // Issue #2159: 実行中セッションの設定

@@ -1,7 +1,9 @@
 import type { JSX } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { childActivity, listChildren, type ChildSource, type ChildStatus } from './childActivity';
-import type { McTurn } from './protocol';
+import { ChildHistoryDialog } from './childHistoryView';
+import type { Bridge } from './bridge';
+import type { McTarget, McTurn } from './protocol';
 
 const STATUS_LABELS: Readonly<Record<ChildStatus, string>> = {
   running: '進行中',
@@ -24,8 +26,12 @@ export function ChildActivitySummary(props: {
   turns: readonly McTurn[];
   start: number | undefined;
   onJump: (index: number) => void;
+  /** 子の全文を読み取り専用で開く口（Issue #2438）。渡さなければ「全文を開く」を出さない。 */
+  bridge?: Bridge | undefined;
+  target?: McTarget | undefined;
 }): JSX.Element | null {
   const [selected, setSelected] = useState<string | undefined>(undefined);
+  const [historyFor, setHistoryFor] = useState<string | undefined>(undefined);
   const sources = useMemo<ChildSource[]>(
     () => [
       {
@@ -94,6 +100,17 @@ export function ChildActivitySummary(props: {
               親の発言へ戻る
             </button>
           )}
+          {props.bridge === undefined ||
+          props.target === undefined ||
+          chosen === undefined ? null : (
+            <button
+              type="button"
+              class="btn child-history-open"
+              onClick={() => setHistoryFor(chosen.ref.id)}
+            >
+              全文を開く
+            </button>
+          )}
           <ol class="child-activity-events">
             {activity.events.map((event) => (
               <li key={event.eventId}>
@@ -108,6 +125,17 @@ export function ChildActivitySummary(props: {
             ))}
           </ol>
         </div>
+      )}
+      {historyFor === undefined ||
+      props.bridge === undefined ||
+      props.target === undefined ? null : (
+        <ChildHistoryDialog
+          key={`${props.target.windowId}:${props.target.threadId}:${historyFor}`}
+          bridge={props.bridge}
+          target={props.target}
+          childId={historyFor}
+          onClose={() => setHistoryFor(undefined)}
+        />
       )}
     </div>
   );

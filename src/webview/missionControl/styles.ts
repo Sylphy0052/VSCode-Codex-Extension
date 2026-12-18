@@ -55,7 +55,7 @@ button, input, textarea, select { font: inherit; }
 .btn:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground)); }
 .btn.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); border-color: var(--vscode-button-border, var(--vscode-button-background)); }
 .btn.primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
-.btn:disabled { opacity: .5; cursor: default; }
+.btn:disabled, .btn[aria-disabled='true'] { opacity: .5; cursor: default; }
 .btn kbd, .choice kbd { margin-right: 4px; opacity: .75; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; }
 .section { min-height: 0; overflow: auto; }
 .section + .section { border-top: 1px solid var(--vscode-panel-border); }
@@ -163,6 +163,13 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .child-activity-id { word-break: break-all; opacity: 0.8; }
 .child-activity-events { margin: 0; padding-left: 20px; font-size: 11px; }
 .child-activity-open, .child-activity-jump { padding: 0; color: var(--vscode-textLink-foreground); background: none; border: none; cursor: pointer; text-align: left; font-size: 11px; }
+.child-history-box { box-sizing: border-box; min-width: 0; width: min(900px, 96vw); max-height: 86vh; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; outline: none; }
+.child-history-box > h2, .child-history-box > p { margin: 0; flex: none; }
+.child-history-box > .actions { flex: none; position: sticky; bottom: 0; background: inherit; }
+.child-history-list { flex: 0 1 auto; min-height: 80px; max-height: none; margin: 0; padding: 0 4px 0 0; list-style: none; }
+.child-history-origin { font-size: 11px; padding: 0 4px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
+.child-history-truncated { font-size: 11px; margin-left: 6px; color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }
+.child-history-open { margin: 2px 0; }
 .child-activity-open:hover, .child-activity-jump:hover { text-decoration: underline; }
 .child-activity-open:focus-visible, .child-activity-jump:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 .turn-match { color: inherit; background: var(--vscode-editor-findMatchHighlightBackground, var(--vscode-editor-selectionHighlightBackground)); }

@@ -148,6 +148,8 @@ const READ_ONLY_CONTROL_KINDS: ReadonlySet<string> = new Set([
   'fileCandidates',
   'commandCandidates',
   'capabilities',
+  // 子の記録を読むだけ（Issue #2438）
+  'childHistory',
   'queuedMessages',
   'sessionSettings',
   // 巻き戻しで戻るファイルを確かめるだけ（Issue #2160）
@@ -2104,6 +2106,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       files: result.files,
       commands: result.commands,
       capabilities: result.capabilities,
+      childHistory: result.childHistory,
       queued: result.queued,
       settings: result.settings,
       rewindFiles: result.rewindFiles,
