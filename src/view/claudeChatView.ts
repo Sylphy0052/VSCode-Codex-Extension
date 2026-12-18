@@ -30,6 +30,10 @@ import {
   WebGptToolRequests,
   type PreparedWebGptDiscussion,
 } from './webGptDiscussionFromTool';
+import { DEBATE_UNAVAILABLE_MESSAGE } from './debateUi';
+import { panelIdlePort } from './whenIdle';
+import type { DebateOrigin, DebateService } from '../debate/service';
+import type { DebateRequest, DebateStartResult } from '../debate/types';
 import { applySessionProfileTool, type SessionProfile } from './sessionProfileTool';
 import type {
   SessionProfileToolArgs,
@@ -410,6 +414,8 @@ interface ClaudePanel extends BaseChatPanel {
    * 戻し先（`permissionMode`）だけはグローバル設定ではなくこちらを見る。
    */
   taskConfig: ClaudeConfig | undefined;
+  /** 調べるだけの会話（Issue #2622）。承認方法を変えると変更が通るため、切り替えを受け付けない。 */
+  researchOnly?: boolean;
   /** このセッションだけに適用するモデルとeffort（issue #844）。 */
   modelSettings: SessionModelSettings;
   /**
@@ -730,6 +736,20 @@ function openShellCommandTerminal(cwd: string, command: string): void {
 }
 
 /**
+ * 調べるだけの会話（`TaskSessionInput.researchOnly`。Issue #2622）の起動引数。
+ *
+ * 設定ファイルの`permissions.allow`に当たる操作は、権限モードが`manual`でも承認の要求が届かずに
+ * 通る。設定とMCPサーバーを読ませず、使えるツールも絞る。空の引数は`argvBuilder`が捨てるため、
+ * 値なしの`--setting-sources`は`=`で渡す。
+ */
+const RESEARCH_ONLY_CLAUDE_ARGS: readonly string[] = [
+  '--setting-sources=',
+  '--strict-mcp-config',
+  '--tools',
+  'Bash,Read,Glob,Grep,WebSearch',
+];
+
+/**
  * `TaskSessionInput` をClaude Codeの起動設定へ写す。`sandbox` はClaudeに概念が無いため使わない。
  * `agent` はタスクオーケストレーション（design.md §16）が扱う語彙に無いため常に空文字にする
  * （タスクは既定のエージェントで走る）。
@@ -750,9 +770,10 @@ function toClaudeConfig(
   return {
     model: input.config.model,
     effort: input.config.effort,
-    permissionMode: input.config.approvalMode,
+    permissionMode: input.researchOnly === true ? 'manual' : input.config.approvalMode,
     agent: '',
     additionalArgs: [
+      ...(input.researchOnly === true ? RESEARCH_ONLY_CLAUDE_ARGS : []),
       ...(input.mcp !== undefined
         ? [
             '--mcp-config',
@@ -1014,6 +1035,8 @@ export class ClaudeChatViewManager
     const registration = this.sessionMessaging?.register('claude', {
       // チャットの発話からWebGPTとの議論を始めるツール（Issue #2051）
       webGptDiscussion: (args) => this.webGptToolRequests.request(entry, args),
+      // 新しい会話2つに議論させるツール（Issue #2622）
+      debate: (request) => this.startDebateFromTool(entry, request),
       // エージェントが自分のmodel/effortを変えるツール（Issue #2053）
       sessionProfile: (args) => this.setSessionProfileFromTool(entry, args),
       // ロードマップのオーケストレータモードを起動するツール（Issue #2070）
@@ -1935,6 +1958,50 @@ export class ClaudeChatViewManager
       start: (entry, request) => this.discussWithWebGptIn(entry, request),
     }),
   );
+
+  /** 新しい会話2つの議論（Issue #2622）。`extension.ts`が注入する。 */
+  private debate: DebateService | undefined;
+
+  setDebateService(service: DebateService): void {
+    this.debate = service;
+  }
+
+  /** この会話を、議論を始めた会話として見せる。作業フォルダーが決まらなければ`undefined`。 */
+  private debateOrigin(entry: ClaudePanel): DebateOrigin | undefined {
+    const cwd = entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath;
+    if (cwd === undefined) return undefined;
+    return {
+      key: entry,
+      title: entry.title,
+      cwd,
+      port: panelIdlePort(entry, (target) => [...this.panels.values()].includes(target)),
+      unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
+      send: (text) => {
+        this.dispatch(entry, text);
+      },
+    };
+  }
+
+  private async startDebateFromTool(
+    entry: ClaudePanel,
+    request: DebateRequest,
+  ): Promise<DebateStartResult> {
+    const origin = this.debateOrigin(entry);
+    if (this.debate === undefined || origin === undefined) {
+      return { accepted: false, reason: DEBATE_UNAVAILABLE_MESSAGE };
+    }
+    return this.debate.startFromTool(origin, request);
+  }
+
+  private async startDebateFromButton(entry: ClaudePanel, initialTopic: string): Promise<void> {
+    if (this.rejectIfInputLocked(entry)) return;
+    const origin = this.debateOrigin(entry);
+    if (this.debate === undefined || origin === undefined) {
+      void vscode.window.showWarningMessage(DEBATE_UNAVAILABLE_MESSAGE);
+      return;
+    }
+    await this.debate.startFromButton(origin, initialTopic);
+  }
 
   /** 三点メニューからはentryを固定し、入力中に別タブへ移っても送り先を変えない。 */
   async discussWithWebGpt(): Promise<void> {
@@ -3675,6 +3742,7 @@ export class ClaudeChatViewManager
     );
     // パネルを作る（`TaskSession.open`）前に決める。HTMLの組み立てで入力欄の有無が決まる
     entry.inputLock = input.inputLock === true;
+    entry.researchOnly = input.researchOnly === true;
     entry.autoHandoffDisabled = input.disableAutoHandoff === true;
     this.applyTaskSessionSwitches(entry, input);
     this.panels.set(sessionId, entry);
@@ -4319,6 +4387,8 @@ export class ClaudeChatViewManager
     this.sessionMessagingRegistrations.delete(entry);
     // 確認中・開始待ちのWebGPTとの議論（Issue #2051）を破棄する
     this.webGptToolRequests.cancel(entry);
+    // この会話から始めた議論（Issue #2622）の確認を閉じ、結論は文書で開かせる
+    this.debate?.originClosed(entry);
     entry.limitAutoResume.cancel(this.disposing);
     if (entry.idleShutdownTimer !== undefined) {
       clearTimeout(entry.idleShutdownTimer);
@@ -5587,6 +5657,7 @@ export class ClaudeChatViewManager
         return entry.session.halt({ cwd: entry.cwd, config: () => this.configFor(entry) }, graceMs);
       },
       dispose: () => this.teardown(entry),
+      isDisposed: () => entry.disposed,
     };
   }
 
@@ -5917,11 +5988,26 @@ export class ClaudeChatViewManager
       this.log.warn(`承認レベルの変更要求が不正です: ${String(level)}`);
       return;
     }
+    if (this.rejectResearchOnlyModeChange(entry)) {
+      this.refreshSettings(entry);
+      return;
+    }
     // 取り消された場合も表示を現在値へ戻すため、結果によらず再送する
     if (!isUnsafeLevel(level) || (await this.settings.confirmClaudeFullApproval())) {
       await this.setTabPermissionMode(entry, claudePermissionModeForLevel(level));
     }
     this.refreshSettings(entry);
+  }
+
+  /** 調べるだけの会話なら、承認方法を変えられないことを知らせて`true`を返す（Issue #2622）。 */
+  private rejectResearchOnlyModeChange(entry: ClaudePanel): boolean {
+    if (entry.researchOnly !== true) {
+      return false;
+    }
+    void vscode.window.showWarningMessage(
+      'この会話はファイルを変更できない設定で開いています。承認方法は変えられません。',
+    );
+    return true;
   }
 
   /**
@@ -6180,7 +6266,7 @@ export class ClaudeChatViewManager
       // 承認方法もこのタブだけに効かせる（Issue #1888）。取り消された場合も表示を戻すため再送する。
       // webviewから来た値なので、CLIの受け付ける値か既定（空文字）以外は捨てる
       const known = value === '' || (CLAUDE_PERMISSION_MODES as readonly string[]).includes(value);
-      if (!known) {
+      if (!known || this.rejectResearchOnlyModeChange(entry)) {
         this.refreshSettings(entry);
         return;
       }
@@ -6682,6 +6768,10 @@ export class ClaudeChatViewManager
       }
       if (type === 'reconsider') {
         void this.startReconsiderationFor(entry);
+        return;
+      }
+      if (type === 'debate') {
+        void this.startDebateFromButton(entry, typeof m['text'] === 'string' ? m['text'] : '');
         return;
       }
       if (type === 'webGptDiscussion') {

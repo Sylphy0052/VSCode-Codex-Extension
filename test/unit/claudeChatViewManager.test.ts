@@ -439,6 +439,62 @@ describe('ClaudeChatViewManager', () => {
       });
     });
 
+    it('researchOnlyの会話は、利用者の設定で許可済みの操作も素通しさせない（Issue #2622）', async () => {
+      const calls = stubStart();
+      const { manager } = createManager();
+
+      await manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: { model: 'm', effort: 'high', approvalMode: 'bypassPermissions' },
+        sandbox: 'danger-full-access',
+        researchOnly: true,
+      });
+
+      const config = calls[calls.length - 1]?.config;
+      expect(config?.permissionMode).toBe('manual');
+      const args = config?.additionalArgs ?? [];
+      expect(args).toContain('--setting-sources=');
+      expect(args).toContain('--strict-mcp-config');
+      const tools = (args[args.indexOf('--tools') + 1] ?? '').split(',');
+      expect(tools).toEqual(expect.arrayContaining(['Read', 'WebSearch']));
+      for (const tool of ['Write', 'Edit', 'NotebookEdit', 'Agent', 'Task', 'WebFetch']) {
+        expect(tools).not.toContain(tool);
+      }
+    });
+
+    it.each([
+      ['設定行の承認方法', { type: 'config', key: 'approvalMode', value: 'acceptEdits' }],
+      ['設定行の「既定」', { type: 'config', key: 'approvalMode', value: '' }],
+      ['承認レベル', { type: 'approvalLevel', level: 'auto' }],
+      ['承認レベル（全承認）', { type: 'approvalLevel', level: 'full' }],
+    ])(
+      'researchOnlyの会話では、%sを変えても受け付けない（Issue #2622）',
+      async (_name, message) => {
+        stubStart();
+        const applied = vi.spyOn(ClaudeStreamSession.prototype, 'setPermissionMode');
+        const { manager } = createManager();
+        const session = await manager.openTaskSession({
+          cwd: '/workspace/root/task-a',
+          config: { model: 'm', effort: 'high', approvalMode: 'manual' },
+          sandbox: 'read-only',
+          researchOnly: true,
+        });
+        session.open({ preserveFocus: true });
+
+        await manager.simulateWebviewMessage(session.sessionId, message);
+        await flush();
+
+        const { panels } = manager as unknown as {
+          panels: Map<string, { permissionMode: string }>;
+        };
+        expect(panels.get(session.sessionId)?.permissionMode).toBe('manual');
+        expect(applied).not.toHaveBeenCalled();
+        // 全承認の同意を求める前に断る
+        expect(__mock.messages.warnings).toHaveLength(1);
+        expect(__mock.messages.warnings.join()).toContain('承認方法は変えられません');
+      },
+    );
+
     it('タスクは安全でない組み合わせの確認ダイアログを経由しない（無人実行のため）', async () => {
       const calls = stubStart();
       const { manager } = createManager();

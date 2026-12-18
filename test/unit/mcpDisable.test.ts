@@ -7,11 +7,12 @@ import {
 /**
  * `thread/start` へ渡すMCP無効化オーバーレイ（Issue #944）。
  *
- * 実測（codex-cli 0.148.0）で分かっているのは次の3点で、この検査はそれを形として固定する。
+ * 実測（codex-cli 0.148.0）で分かっているのは次の4点で、この検査はそれを形として固定する。
  * - `mcp_servers: {}` では何も無効化されない（マージであって置換ではない）
  * - `config.toml` 由来のサーバは名前ごとに `enabled: false` を渡せば接続されなくなる
  * - `codex_apps` は `config/read` に現れず、`command` を添えないと `invalid transport` で
  *   `thread/start` 自体が失敗する
+ * - `url` のサーバへ `command` を添えると、`thread/start` 自体が失敗する（codex-cli 0.177.3）
  */
 describe('buildDisabledMcpServersOverlay', () => {
   const configRead = {
@@ -19,6 +20,7 @@ describe('buildDisabledMcpServersOverlay', () => {
       mcp_servers: {
         playwright: { command: 'npx', enabled: true },
         codegraph: { command: 'codegraph', enabled: true },
+        remote: { url: 'https://example.com/mcp' },
       },
     },
   };
@@ -34,11 +36,14 @@ describe('buildDisabledMcpServersOverlay', () => {
 
   it('設定のサーバと組み込みのサーバを、すべて無効化した形で返す', () => {
     const overlay = overlayOf(configRead);
-    expect(Object.keys(overlay).sort()).toEqual(['codegraph', 'codex_apps', 'playwright']);
-    for (const value of Object.values(overlay)) {
-      // `enabled: false` だけでは、定義の無いサーバで `thread/start` が失敗する
-      expect(value).toEqual({ enabled: false, command: 'true' });
-    }
+    expect(overlay).toEqual({
+      // 定義の無いサーバは、`enabled: false` だけだと `thread/start` が失敗する
+      codex_apps: { enabled: false, command: 'true' },
+      // `url` のサーバへ `command` を添えても失敗するので、定義のあるサーバには添えない
+      playwright: { enabled: false },
+      codegraph: { enabled: false },
+      remote: { enabled: false },
+    });
   });
 
   it('空のオーバーレイは返さない（それでは1本も無効化できない）', () => {

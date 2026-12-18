@@ -1809,6 +1809,42 @@ describe('ChatViewManager', () => {
       await p;
     });
 
+    it('researchOnlyの会話は読み取り専用・承認なしで始め、Web検索を使わせる（Issue #2622）', async () => {
+      const { manager, connection } = createManager();
+      const p = manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: { ...EMPTY_TASK_CONFIG, approvalMode: 'on-request' },
+        sandbox: 'danger-full-access',
+        disableSkills: true,
+        disableMcpServers: true,
+        researchOnly: true,
+      });
+      await tick();
+
+      // 作業フォルダーの設定で足されたMCPサーバも、名前を挙げて止める
+      const configRead = connection.requests.find((r) => r.method === 'config/read');
+      expect(configRead?.params).toEqual({ cwd: '/workspace/root/task-a' });
+      connection.resolveFirst('config/read', {
+        config: { mcp_servers: { remote: { url: 'https://example.com/mcp' } } },
+      });
+      await tick();
+
+      const params = connection.requests.find((r) => r.method === 'thread/start')?.params;
+      expect(params).toMatchObject({
+        approvalPolicy: 'never',
+        sandbox: 'read-only',
+        config: {
+          web_search: 'cached',
+          mcp_servers: { remote: { enabled: false } },
+          skills: { include_instructions: false },
+          features: { plugins: false },
+        },
+      });
+
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await p;
+    });
+
     it('MCPの指定と同居する（どちらかが消えない）', async () => {
       const { manager, connection } = createManager();
       const p = manager.openTaskSession({

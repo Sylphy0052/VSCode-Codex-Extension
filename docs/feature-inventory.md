@@ -49,7 +49,7 @@
 | [F19](#f19) | ゴール下書き・ゴール駆動ループ        | 4        |
 | [F20](#f20) | ループAdvisor・補助CLIの制限          | 4        |
 | [F21](#f21) | セカンドオピニオンの資料準備          | 5        |
-| [F22](#f22) | セカンドオピニオンの実行・継続相談    | 5        |
+| [F22](#f22) | セカンドオピニオンの実行・継続相談    | 6        |
 | [F23](#f23) | 進捗画面                              | 4        |
 | [F24](#f24) | セッションカンバン                    | 3        |
 | [F25](#f25) | ワークフロー定義・テンプレート        | 4        |
@@ -447,12 +447,13 @@
 - [x] F22.03:結果を親会話へ表示し設定に応じて自動送信。
 - [x] F22.04:継続相談・資料更新・指示案の作成/編集/承認/親への送信。
 - [x] F22.05:相談終了・アイドル期限・親終了時の後始末。
+- [ ] F22.06:新しい会話2つによる議論の開始・確認・置き換え・取消・結論の返却（[debate.md](debate.md)）。
 
 レビュー結果:[静的レビュー](reviews/f22-second-opinion-consultation.md)。実装修正・実機検証は未実施。
 
-主な実装:[src/secondOpinion/run.ts](../src/secondOpinion/run.ts)、[src/secondOpinion/advisorSession.ts](../src/secondOpinion/advisorSession.ts)、[src/secondOpinion/candidates.ts](../src/secondOpinion/candidates.ts)、[src/secondOpinion/display.ts](../src/secondOpinion/display.ts)、[src/secondOpinion/handoff.ts](../src/secondOpinion/handoff.ts)、[src/secondOpinion/wait.ts](../src/secondOpinion/wait.ts)、[src/view/secondOpinionCommand.ts](../src/view/secondOpinionCommand.ts)、[src/view/secondOpinionParent.ts](../src/view/secondOpinionParent.ts)。
+主な実装:[src/secondOpinion/run.ts](../src/secondOpinion/run.ts)、[src/secondOpinion/advisorSession.ts](../src/secondOpinion/advisorSession.ts)、[src/secondOpinion/candidates.ts](../src/secondOpinion/candidates.ts)、[src/secondOpinion/display.ts](../src/secondOpinion/display.ts)、[src/secondOpinion/handoff.ts](../src/secondOpinion/handoff.ts)、[src/secondOpinion/wait.ts](../src/secondOpinion/wait.ts)、[src/view/secondOpinionCommand.ts](../src/view/secondOpinionCommand.ts)、[src/view/secondOpinionParent.ts](../src/view/secondOpinionParent.ts)、[src/debate/service.ts](../src/debate/service.ts)、[src/readOnlySession/readOnlySession.ts](../src/readOnlySession/readOnlySession.ts)。
 
-既存テスト:[secondOpinion](../test/unit/secondOpinion.test.ts)、[secondOpinionContinue](../test/unit/secondOpinionContinue.test.ts)、[secondOpinionQueue](../test/unit/secondOpinionQueue.test.ts)、[secondOpinionTimeout](../test/unit/secondOpinionTimeout.test.ts)、[secondOpinionAutoSend](../test/unit/secondOpinionAutoSend.test.ts)、[secondOpinionHandoff](../test/unit/secondOpinionHandoff.test.ts)、[secondOpinionAdvisorSession](../test/unit/secondOpinionAdvisorSession.test.ts)。
+既存テスト:[secondOpinion](../test/unit/secondOpinion.test.ts)、[secondOpinionContinue](../test/unit/secondOpinionContinue.test.ts)、[secondOpinionQueue](../test/unit/secondOpinionQueue.test.ts)、[secondOpinionTimeout](../test/unit/secondOpinionTimeout.test.ts)、[secondOpinionAutoSend](../test/unit/secondOpinionAutoSend.test.ts)、[secondOpinionHandoff](../test/unit/secondOpinionHandoff.test.ts)、[secondOpinionAdvisorSession](../test/unit/secondOpinionAdvisorSession.test.ts)、[debate](../test/unit/debate.test.ts)。
 
 レビュー観点:相談先はCodex固定。二重起動、資料revisionと承認、自動送信と手動承認の経路差、取消後の遅延結果。
 

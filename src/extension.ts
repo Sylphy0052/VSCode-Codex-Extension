@@ -405,7 +405,12 @@ import {
   recordMessageLink,
 } from './view/sessionLinks';
 import { recallLineage } from './view/lineageRecall';
-import { createDiscussionPortProvider } from './discussion/host';
+import { sanitize as sanitizeForSharing } from './advisor/consult';
+import { parseDebateSettings } from './debate/members';
+import { DebateService } from './debate/service';
+import { createDiscussionPortProvider, wrapRecordAsData } from './discussion/host';
+import { roleDefaults } from './orchestrator/rolePresets';
+import { debateUi, readRawDebateSettings } from './view/debateUi';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
 import { unitCost, unitCostTasks, usageByIssue } from './view/unitCost';
@@ -1161,6 +1166,33 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // Claude側の管理クラスはCodexのホストを持たないため、ここで注入する（統合テストからの
   // 差し替えも効くよう`overridableHost`を通す）
   claudeChat.setSecondOpinionHost(overridableHost('codex', chat));
+  // 新しい会話2つの議論（Issue #2622）。どちらの画面から始めても両方のCLIの会話を開くため、
+  // ウィンドウに1つだけ作って両方へ渡す
+  const debate = new DebateService({
+    ui: debateUi,
+    log,
+    hosts: {
+      codex: overridableHost('codex', chat),
+      claude: overridableHost('claude', claudeChat),
+    },
+    readSettings: () => parseDebateSettings(readRawDebateSettings()),
+    usableProviders: () =>
+      new Set(
+        [codex, claude]
+          .filter((provider) => provider.locate().ok)
+          .map((provider) => (provider === codex ? ('codex' as const) : ('claude' as const))),
+      ),
+    deepModels: {
+      codex: roleDefaults('architect', 'codex').model,
+      claude: roleDefaults('architect', 'claude').model,
+    },
+    isTrusted: () => vscode.workspace.isTrusted,
+    mask: sanitizeForSharing,
+    wrapRecord: wrapRecordAsData,
+  });
+  chat.setDebateService(debate);
+  claudeChat.setDebateService(debate);
+  context.subscriptions.push(debate);
   // 要約セッションのrolloutもCodex側に書かれるため、後始末の口も同じくここで渡す（Issue #942）
   claudeChat.setSummaryRollout(chat.summaryRolloutDeps());
   // オーケストレータモードのタブは、ウィンドウを開き直したら閉じずに表示専用で預かる。

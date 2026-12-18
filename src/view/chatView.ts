@@ -23,6 +23,10 @@ import {
   WebGptToolRequests,
   type PreparedWebGptDiscussion,
 } from './webGptDiscussionFromTool';
+import { DEBATE_UNAVAILABLE_MESSAGE } from './debateUi';
+import { panelIdlePort } from './whenIdle';
+import type { DebateOrigin, DebateService } from '../debate/service';
+import type { DebateRequest, DebateStartResult } from '../debate/types';
 import { applySessionProfileTool, type SessionProfile } from './sessionProfileTool';
 import type {
   SessionProfileToolArgs,
@@ -612,8 +616,9 @@ function toCodexConfig(input: TaskSessionInput): CodexConfig {
   return {
     model: input.config.model,
     reasoningEffort: input.config.effort,
-    approvalMode: input.config.approvalMode,
-    sandbox: input.sandbox,
+    // 調べるだけの会話（Issue #2622）は、呼び出し側の指定によらず読み取り専用に固定する
+    approvalMode: input.researchOnly === true ? 'never' : input.config.approvalMode,
+    sandbox: input.researchOnly === true ? 'read-only' : input.sandbox,
     // `sandboxWritableRoots` / `sandboxNetworkAccess` はworkspace-writeの範囲を
     // ワークスペースの外・ネットワークへ広げる追加の許可（#83）。ワークフローのYAML
     // スキーマ（design.md §16.2）にはこれを指定する項目が無く、`TaskSessionInput` /
@@ -694,6 +699,51 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       start: (entry, request) => this.discussWithWebGptIn(entry, request),
     }),
   );
+
+  /** 新しい会話2つの議論（Issue #2622）。`extension.ts`が注入する。 */
+  private debate: DebateService | undefined;
+
+  setDebateService(service: DebateService): void {
+    this.debate = service;
+  }
+
+  /** この会話を、議論を始めた会話として見せる。作業フォルダーが決まらなければ`undefined`。 */
+  private debateOrigin(entry: ChatPanel): DebateOrigin | undefined {
+    const cwd = entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath;
+    if (cwd === undefined) return undefined;
+    return {
+      key: entry,
+      title: entry.title,
+      cwd,
+      port: panelIdlePort(entry, (target) => [...this.panels.values()].includes(target)),
+      unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
+      send: async (text) => {
+        await entry.session.send(text, this.configFor(entry));
+        this.reportActivity(entry, text);
+      },
+    };
+  }
+
+  private async startDebateFromTool(
+    entry: ChatPanel,
+    request: DebateRequest,
+  ): Promise<DebateStartResult> {
+    const origin = this.debateOrigin(entry);
+    if (this.debate === undefined || origin === undefined) {
+      return { accepted: false, reason: DEBATE_UNAVAILABLE_MESSAGE };
+    }
+    return this.debate.startFromTool(origin, request);
+  }
+
+  private async startDebateFromButton(entry: ChatPanel, initialTopic: string): Promise<void> {
+    if (this.rejectIfInputLocked(entry)) return;
+    const origin = this.debateOrigin(entry);
+    if (this.debate === undefined || origin === undefined) {
+      void vscode.window.showWarningMessage(DEBATE_UNAVAILABLE_MESSAGE);
+      return;
+    }
+    await this.debate.startFromButton(origin, initialTopic);
+  }
 
   async discussWithWebGpt(): Promise<void> {
     const entry = this.active;
@@ -1507,6 +1557,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         ? undefined
         : {
             webGptDiscussion: (args) => this.webGptToolRequests.request(entry, args),
+            // 新しい会話2つに議論させるツール（Issue #2622）
+            debate: (request) => this.startDebateFromTool(entry, request),
             // エージェントが自分のmodel/effortを変えるツール（Issue #2053）
             sessionProfile: (args) => this.setSessionProfileFromTool(entry, args),
             // ロードマップのオーケストレータモードを起動するツール（Issue #2070）
@@ -3778,7 +3830,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         input.mcp !== undefined
           ? { [MESSAGING_MCP_SERVER_NAME]: { url: input.mcp.url, type: 'streamable_http' } }
           : input.disableMcpServers === true
-            ? await this.disabledMcpServersConfig(launch?.profile?.connection ?? this.connection)
+            ? await this.disabledMcpServersConfig(
+                launch?.profile?.connection ?? this.connection,
+                input.researchOnly === true ? input.cwd : undefined,
+              )
             : undefined;
     } catch (e) {
       launch?.profile?.release();
@@ -3802,11 +3857,17 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // skillを提示させないセッション（セカンドオピニオン。Issue #1061）は、`thread/start` の
     // configへ重ねる。MCPの指定とは独立なので、両方指定されたら両方載る
     const threadConfig =
-      mcpServersConfig === undefined && input.disableSkills !== true
+      mcpServersConfig === undefined && input.disableSkills !== true && input.researchOnly !== true
         ? undefined
         : {
             ...(mcpServersConfig === undefined ? {} : { mcp_servers: mcpServersConfig }),
             ...(input.disableSkills === true ? SKILLS_DISABLED_CONFIG_OVERLAY : {}),
+            // 調べるだけの会話（Issue #2622）では、組み込みのWeb検索を使わせる。`live`はページを
+            // 直接取りに行き、読んだファイルの中身をURLに載せて送れるため、`cached`にする。
+            // プラグインのMCPサーバはsandboxの外で動き、承認も求めないので、まとめて止める
+            ...(input.researchOnly === true
+              ? { web_search: 'cached', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
+              : {}),
           };
     try {
       const threadId = await this.startOrResumeTaskThread(entry, input, taskConfig, threadConfig);
@@ -4343,6 +4404,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return { memoryFreed: false };
       },
       dispose: () => this.teardown(entry),
+      isDisposed: () => entry.disposed,
     };
   }
 
@@ -4428,6 +4490,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.sessionMessagingRegistrations.delete(entry);
     // 確認中・開始待ちのWebGPTとの議論（Issue #2051）を破棄する
     this.webGptToolRequests.cancel(entry);
+    // この会話から始めた議論（Issue #2622）の確認を閉じ、結論は文書で開かせる
+    this.debate?.originClosed(entry);
     entry.limitAutoResume.cancel(this.disposing);
     this.pendingStarts.remove(entry);
     // 相談相手を残さない（Issue #929）。会話が消えた後もセッションが生き残ると、
@@ -4950,6 +5014,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       }
       if (type === 'reconsider') {
         await this.startReconsiderationFor(entry);
+        return;
+      }
+      if (type === 'debate') {
+        void this.startDebateFromButton(entry, typeof m['text'] === 'string' ? m['text'] : '');
         return;
       }
       if (type === 'webGptDiscussion') {
