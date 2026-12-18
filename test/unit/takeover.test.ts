@@ -63,14 +63,31 @@ describe('交代の担当の記録（Issue #2428）', () => {
         throw new Error('保存できない');
       },
     ],
-  ])('保存の失敗（%s）は知らせ、このウィンドウでは断り続ける', async (_name, update) => {
+  ])(
+    '保存の失敗（%s）は続いても1回だけ知らせ、このウィンドウでは断り続ける',
+    async (_name, update) => {
+      const onError = vi.fn();
+      const owners = new TakeoverOwners({ get: () => undefined, update }, onError);
+      owners.hold(claude);
+      owners.receiving(codex);
+      expect(owners.move(claude, codex)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(owners.refusal(claude)).toBeDefined();
+    },
+  );
+
+  it('保存できた後にまた失敗したら、もう一度知らせる', async () => {
     const onError = vi.fn();
+    let fails = true;
+    const update = () => (fails ? Promise.reject(new Error('保存できない')) : Promise.resolve());
     const owners = new TakeoverOwners({ get: () => undefined, update }, onError);
-    owners.hold(claude);
-    owners.receiving(codex);
-    expect(owners.move(claude, codex)).toBe(true);
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
-    expect(owners.refusal(claude)).toBeDefined();
+    for (const next of [true, false, true]) {
+      fails = next;
+      owners.void(codex);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(onError).toHaveBeenCalledTimes(2);
   });
 
   it('交代を重ねても、担当を渡した古い会話の記録を捨てない', () => {
@@ -401,6 +418,7 @@ describe('交代の進行（Issue #2428）', () => {
     t.world.stopped = true;
     expect(await t.takeovers.recheck(claude)).toBe(true);
     expectReturned(t, '停止を確かめました');
+    expect(t.notices.at(-1)).toContain('停止を確かめました');
   });
 
   it('伏せ字で文面が変わるときは始めず、直した文面の承認を求める', async () => {
@@ -458,6 +476,7 @@ describe('交代の進行（Issue #2428）', () => {
     expect(() => t.takeovers.release(claude)).toThrow('さらに別の会話');
     t.takeovers.release(codex);
     t.takeovers.release(claude);
+    expect(t.notices.at(-1)).toContain('戻しました');
     expect(t.owners.refusal(claude)).toBeUndefined();
     expect(t.owners.state(codex)).toBe('void');
     expect(() => t.takeovers.release(claude)).toThrow('戻す担当がありません');

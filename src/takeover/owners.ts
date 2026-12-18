@@ -75,6 +75,7 @@ function readRecords(value: unknown): Map<string, OwnerRecord> {
 
 export class TakeoverOwners {
   private readonly records: Map<string, OwnerRecord>;
+  private saveFailed = false;
 
   constructor(
     private readonly storage: TakeoverStorage,
@@ -148,12 +149,20 @@ export class TakeoverOwners {
   /**
    * 記録は捨てない。消すと、担当を渡した会話へまた送れてしまう（増えるのは利用者が交代した時だけ）。
    * 保存に失敗しても、このウィンドウでは記録が効くので、交代は続ける。
+   * 1回の交代で何度も保存するため、失敗が続く間は最初の1回だけ知らせる。
    */
   private save(): void {
-    try {
-      void Promise.resolve(this.storage.update([...this.records])).catch(this.onSaveError);
-    } catch (error) {
+    const failed = (error: unknown): void => {
+      if (this.saveFailed) return;
+      this.saveFailed = true;
       this.onSaveError(error);
+    };
+    try {
+      void Promise.resolve(this.storage.update([...this.records])).then(() => {
+        this.saveFailed = false;
+      }, failed);
+    } catch (error) {
+      failed(error);
     }
   }
 }

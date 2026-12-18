@@ -819,6 +819,22 @@ describe('ChatViewManager', () => {
       expect(config.features).toEqual({ plugins: false });
     });
 
+    it('交代でない新規会話は、これまでどおりMCPを渡し、プラグインを切らない', async () => {
+      const { manager, connection } = createManager();
+      const registration = { url: 'http://127.0.0.1:1/mcp', bind: vi.fn(), dispose: vi.fn() };
+      manager.setSessionMessaging({ register: () => registration } as never);
+      const opening = manager.openNew('/workspace/root');
+      await tick();
+      const { config } = connection.requests.find((r) => r.method === 'thread/start')?.params as {
+        config: { mcp_servers: Record<string, { url?: string }>; features?: unknown };
+      };
+      expect(Object.values(config.mcp_servers).map((s) => s.url)).toContain(registration.url);
+      expect(config.features).toBeUndefined();
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await opening;
+      expect(registration.bind).toHaveBeenCalledWith('thread-A');
+    });
+
     it('MCPの一覧を読めなければ、後任を開かない', async () => {
       const { manager, connection } = createManager();
       ownersOf(manager);

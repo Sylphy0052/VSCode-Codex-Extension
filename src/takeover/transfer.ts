@@ -193,7 +193,7 @@ export class Takeovers {
     this.deps.owners.void(successor.ref);
     this.deps.owners.release(ref);
     this.runs.delete(key);
-    this.outcomes.set(key, '後任の停止を確かめました。担当はこの会話のままです。');
+    this.finish(key, '後任の停止を確かめました。担当はこの会話のままです。');
     return true;
   }
 
@@ -211,7 +211,7 @@ export class Takeovers {
         '交代先の会話が開いています。処理を止めて会話を閉じてから、もう一度戻してください。',
       );
     owners.takeBack(ref);
-    this.outcomes.set(takeoverKey(ref), '担当をこの会話へ戻しました。');
+    this.finish(takeoverKey(ref), '担当をこの会話へ戻しました。');
   }
 
   private usableSource(ref: TakeoverRef): TakeoverSource {
