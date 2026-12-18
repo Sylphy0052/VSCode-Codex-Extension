@@ -1,4 +1,7 @@
-import { TurnUsageLog } from '../provider/turnUsage';
+import { randomUUID } from 'node:crypto';
+import { TurnUsageLog, type TurnTokens } from '../provider/turnUsage';
+import { modelUsageFromTokens } from '../provider/turnUsageReport';
+import { emitTurnUsage } from '../provider/turnUsageSink';
 import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
 import type { Logger } from '../log';
@@ -104,6 +107,8 @@ interface WaitingPrompt {
 export class ChatSession {
   private state: ChatState = initialChatState;
   private readonly turnUsageLog = new TurnUsageLog();
+  /** 集計に残すアカウントの参照（プロファイルID）。既定のアカウントは未設定。 */
+  usageAccount: string | undefined;
   private readonly waiting = new Map<number | string, WaitingApproval>();
   /** 回答待ちの問い合わせ。応答を返すまでapp-serverは待ち続ける。 */
   private readonly waitingPrompts = new Map<number | string, WaitingPrompt>();
@@ -1029,6 +1034,11 @@ export class ChatSession {
             this.endSummaryUsageState(next),
           ),
         );
+        this.reportTurnUsage(
+          this.state.codexTurnUsage?.turnId ?? this.state.turnId,
+          next.turnTokens,
+          next.turnFailed || interrupted ? 'provisional' : 'final',
+        );
       }
       this.update(next);
     }
@@ -1303,7 +1313,35 @@ export class ChatSession {
     this.log.info(
       this.turnUsageLog.line('codex', 'failed', undefined, this.endSummaryUsageState(next)),
     );
+    this.reportTurnUsage(
+      this.state.codexTurnUsage?.turnId ?? this.state.turnId,
+      this.state.turnTokens,
+      'provisional',
+    );
     this.update(next);
+  }
+
+  /**
+   * 完了したターンの利用量を渡す。完了は確定値、中断・失敗は最後に見えた値を暫定値にする。
+   * 値が1つも見えていなければ欠測。ターンIDが分からなければ欠測として数える（重複を判別できない）。
+   */
+  private reportTurnUsage(
+    turnId: string | undefined,
+    tokens: TurnTokens | undefined,
+    status: 'final' | 'provisional',
+  ): void {
+    const conversation = this.state.threadId ?? 'unknown';
+    const row = modelUsageFromTokens(this.state.observedModel?.model ?? 'unknown', tokens);
+    emitTurnUsage({
+      cli: 'codex',
+      account: this.usageAccount ?? 'default',
+      conversation,
+      // ターンIDが分からないターンは重複を判別できないので、利用量は渡さず欠測として数える
+      turnId: turnId ?? randomUUID(),
+      at: Date.now(),
+      status: row === undefined || turnId === undefined ? 'missing' : status,
+      models: row === undefined || turnId === undefined ? [] : [row],
+    });
   }
 
   /** 画面を閉じるときなど。保留中の要求を全て拒否して解放し、覚えていた状態も破棄する。 */

@@ -17,6 +17,7 @@ import type {
   ConversationState,
 } from '../../provider/conversation';
 import type { CapabilitiesView } from '../../provider/capabilities';
+import type { LoadedTokenHistory } from '../../view/tokenHistory';
 import type { ToolTiming } from '../../chat/toolIntervals';
 import type { CheckpointView } from '../../chat/checkpointView';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
@@ -369,6 +370,9 @@ export interface McUsageHistory {
   days: string[];
   series: McUsageHistorySeries[];
 }
+
+/** 期間別のトークン・費用の集計（Issue #2432）。 */
+export type McTokenHistory = LoadedTokenHistory;
 
 /** MCから変えられる設定（Issue #2162）。キーは`agent.`を除いた設定名。 */
 export type McBooleanPrefKey =
@@ -1416,6 +1420,8 @@ export type McHostMessage =
       changedFiles?: string[] | undefined;
       /** `usageHistory`の応答（Issue #2176）。 */
       usageHistory?: McUsageHistory | undefined;
+      /** `tokenHistory`の応答（Issue #2432）。 */
+      tokenHistory?: McTokenHistory | undefined;
       providerHealth?: McProviderHealth | undefined;
       /** `configSyncPreview`の応答（Issue #2414）。 */
       configSyncPreview?: McConfigSyncPreview | undefined;
@@ -1785,6 +1791,17 @@ export type McWebviewMessage =
     }
   /** 作業履歴から利用枠の推移を組ませる（Issue #2176）。応答は`reply`の`usageHistory`。 */
   | { type: 'usageHistory'; seq: number }
+  /** 期間別のトークン・費用の集計（Issue #2432）。応答は`reply`の`tokenHistory`。 */
+  | {
+      type: 'tokenHistory';
+      seq: number;
+      /** `YYYY-MM-DD`。 */
+      from: string;
+      to: string;
+      /** IANAのタイムゾーン名。 */
+      timeZone: string;
+      modelId?: string | undefined;
+    }
   /** 設定の同期の比較（Issue #2414）。何も書かない。応答は`reply`の`configSyncPreview`。 */
   | { type: 'configSyncPreview'; seq: number; from: McConfigCli; to: McConfigCli }
   /**

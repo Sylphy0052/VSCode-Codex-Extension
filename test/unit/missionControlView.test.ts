@@ -610,6 +610,76 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     plain.dispose();
   });
 
+  it('tokenHistory: 不正な期間・タイムゾーンは読まずに断り、正しければ集計を返す（Issue #2432）', async () => {
+    const loaded = { buckets: [], models: [], missing: 0 };
+    const load = vi.fn().mockResolvedValueOnce(loaded).mockRejectedValueOnce(new Error('EIO'));
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      load,
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const base = { type: 'tokenHistory', from: '2026-12-01', to: '2026-12-18', timeZone: 'UTC' };
+    const invalid: Array<Record<string, unknown>> = [
+      { ...base, from: '2026-13-01' },
+      { ...base, to: 'yesterday' },
+      { ...base, timeZone: 'Mars/Olympus' },
+      { ...base, from: undefined },
+      { ...base, from: '2026-12-19' },
+      { ...base, from: '1000-01-01' },
+      { ...base, from: '2016-12-10' },
+      { ...base, modelId: 'x'.repeat(201) },
+      { ...base, modelId: 5 },
+    ];
+    for (const [i, m] of invalid.entries()) {
+      panel.webview.simulateMessage({ ...m, seq: 10 + i });
+      expect(panel.webview.sent.at(-1)).toMatchObject({ type: 'reply', seq: 10 + i, ok: false });
+    }
+    expect(load).not.toHaveBeenCalled();
+
+    panel.webview.simulateMessage({ ...base, modelId: 'm1', seq: 1 });
+    await vi.waitFor(() =>
+      expect(panel.webview.sent.at(-1)).toMatchObject({
+        type: 'reply',
+        seq: 1,
+        ok: true,
+        tokenHistory: loaded,
+      }),
+    );
+    expect(load).toHaveBeenCalledWith({
+      from: '2026-12-01',
+      to: '2026-12-18',
+      timeZone: 'UTC',
+      modelId: 'm1',
+    });
+    // ちょうど3660日は通る（この呼び出しは読み出しの失敗を返す2回目）
+    panel.webview.simulateMessage({ ...base, from: '2016-12-11', seq: 2 });
+    await vi.waitFor(() =>
+      expect(panel.webview.sent.at(-1)).toMatchObject({
+        type: 'reply',
+        seq: 2,
+        ok: false,
+        error: '利用量の履歴を読めませんでした',
+      }),
+    );
+    view.dispose();
+    // 集計を渡していない画面では断る
+    const { view: plain, panel: plainPanel } = open(() => snapshot(0));
+    plainPanel.webview.simulateMessage({ ...base, seq: 3 });
+    expect(plainPanel.webview.sent.at(-1)).toMatchObject({ type: 'reply', seq: 3, ok: false });
+    plain.dispose();
+  });
+
   it('定型文: 画面の会話のrepoKeyだけをプロジェクト用に使い、版の競合は保存済みの方を返す（Issue #2415）', async () => {
     const data = new Map<string, unknown>();
     const memento = {

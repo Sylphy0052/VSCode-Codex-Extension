@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1218.10",
+  "version": "2026.1218.11",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -2312,6 +2312,58 @@
             "maximum": 3650,
             "scope": "application",
             "markdownDescription": "作業履歴（セッションの開始・終了・skill起動・引き継ぎ・費用などのイベントと、利用枠の値。Issue #2175）を残す日数。拡張機能の保存領域の `work-history/` に日ごとのファイルで残し、この日数を過ぎた日のファイルを消す。範囲外の値と数値でない値は既定の90へ丸める。"
+          },
+          "agent.missionControl.tokenPrices": {
+            "type": "array",
+            "default": [],
+            "scope": "application",
+            "items": {
+              "type": "object",
+              "required": [
+                "model",
+                "effectiveFrom",
+                "currency",
+                "input",
+                "output"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "モデル名（CLIが返す名前と完全に一致させる）"
+                },
+                "effectiveFrom": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                  "description": "適用開始日（YYYY-MM-DD、この日を含む）"
+                },
+                "currency": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z]{3}$",
+                  "description": "通貨コード（USDなど）"
+                },
+                "input": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "入力100万トークンあたりの単価"
+                },
+                "output": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "出力100万トークンあたりの単価"
+                },
+                "cachedInput": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "キャッシュ読み取り100万トークンあたりの単価（省略時はinputと同じ）"
+                },
+                "cacheWrite": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "キャッシュ書き込み100万トークンあたりの単価（省略時はinputと同じ）"
+                }
+              }
+            },
+            "markdownDescription": "期間別のトークン・費用（Mission Controlの利用枠の推移。Issue #2432）で、CLIが費用を返さないモデル（Codexなど）を換算する単価。モデルごとに適用開始日・通貨・100万トークンあたりの単価を並べ、ターンの日に有効なうち最も新しい単価を使う。ここに無いモデルは費用不明として数え、合計に足さない（Claude Codeが返した費用はこの設定より優先する）。形の合わない項目は無視する。"
           },
           "agent.missionControl.sessionPurpose.enabled": {
             "type": "boolean",

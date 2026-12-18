@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Bridge } from './bridge';
+import { TokenHistorySection } from './tokenHistory';
 import { oneLine, formatUsageProjection } from './globalLogic';
 import { keyLabelFor } from './keys';
 import type { McProvider, McUsageHistory, McUsageHistorySeries } from './protocol';
@@ -76,6 +77,7 @@ export function UsageHistoryDialog(props: { bridge: Bridge; onClose: () => void 
           </p>
         ) : null}
         {state.status === 'ready' ? <UsageHistoryBody history={state.history} /> : null}
+        <TokenHistorySection bridge={props.bridge} />
         <div class="actions">
           <button type="button" class="btn" onClick={props.onClose}>
             閉じる（Esc / {keyLabelFor('usageHistory') ?? ''}）

@@ -35,6 +35,7 @@ import type {
   McSharedReference,
   McSnapshot,
   McTarget,
+  McTokenHistory,
   McUsageHistory,
   McWorkCalendar,
   McUnitCost,
@@ -90,6 +91,8 @@ import { parseRunCommand } from './missionControlCommands';
 import { applyDeleteFilter, applySaveFilter, parseSetPref } from './missionControlPrefs';
 import type { McSettingsPort } from './missionControlSettings';
 import { isConfigCli, type McConfigSyncPort } from './missionControlConfigSync';
+import { daysBetween, isValidDay, isValidTimeZone, MAX_RANGE_DAYS } from './tokenHistory';
+import type { TokenHistoryQuery } from './tokenHistoryLoader';
 import {
   parseHandoffQuery,
   parseLifecycleRequest,
@@ -359,6 +362,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     private readonly usageHistory?: () => Promise<McUsageHistory>,
     /** 3つのCLIの間の設定の同期（Issue #2414）。 */
     private readonly configSync?: McConfigSyncPort,
+    /** 期間別のトークン・費用の集計（Issue #2432）。 */
+    private readonly tokenHistory?: (query: TokenHistoryQuery) => Promise<McTokenHistory>,
   ) {}
 
   /** webviewの設定。`createWebviewPanel`と、Reload後の復元の両方で使う。 */
@@ -692,6 +697,9 @@ export class MissionControlViewManager implements vscode.Disposable {
       }
       case 'usageHistory':
         this.handleUsageHistory(m);
+        return;
+      case 'tokenHistory':
+        this.handleTokenHistory(m);
         return;
       case 'configSyncPreview':
       case 'configSyncApply':
@@ -1376,6 +1384,45 @@ export class MissionControlViewManager implements vscode.Disposable {
       .catch((e: unknown) => {
         this.log.warn(`Mission Control: 議論を始められませんでした: ${String(e)}`);
         this.postReply(seq, { ok: false, error: '議論を始められませんでした' });
+      });
+  }
+
+  /** 期間別のトークン・費用の要求（Issue #2432）。応答は`reply`の`tokenHistory`で返す。 */
+  private handleTokenHistory(message: Record<string, unknown>): void {
+    const seq = message.seq;
+    if (typeof seq !== 'number') {
+      return;
+    }
+    const load = this.tokenHistory;
+    if (load === undefined) {
+      this.postReply(seq, { ok: false, error: 'この操作はこの画面では使えません' });
+      return;
+    }
+    const { from, to, timeZone, modelId } = message;
+    if (
+      typeof from !== 'string' ||
+      typeof to !== 'string' ||
+      typeof timeZone !== 'string' ||
+      (modelId !== undefined && (typeof modelId !== 'string' || modelId.length > 200)) ||
+      !isValidDay(from) ||
+      !isValidDay(to) ||
+      !isValidTimeZone(timeZone)
+    ) {
+      this.postReply(seq, { ok: false, error: '開始日・終了日・タイムゾーンを確認してください' });
+      return;
+    }
+    if (from > to || daysBetween(from, to).length > MAX_RANGE_DAYS) {
+      this.postReply(seq, {
+        ok: false,
+        error: `期間は開始日から終了日まで、${String(MAX_RANGE_DAYS)}日以内で指定してください`,
+      });
+      return;
+    }
+    void load({ from, to, timeZone, modelId: typeof modelId === 'string' ? modelId : undefined })
+      .then((tokenHistory) => this.postReply(seq, { ok: true, tokenHistory }))
+      .catch((e: unknown) => {
+        this.log.warn(`Mission Control: 期間別の利用量を読めませんでした: ${String(e)}`);
+        this.postReply(seq, { ok: false, error: '利用量の履歴を読めませんでした' });
       });
   }
 

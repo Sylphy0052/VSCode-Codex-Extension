@@ -3,6 +3,7 @@ import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import type { RegisteredConversation } from '../view/missionControlConversations';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import * as vscode from 'vscode';
+import { emitTurnUsage } from '../provider/turnUsageSink';
 import type { UnreadNotifications } from '../view/unreadNotifications';
 import type {
   SessionMessagingHost,
@@ -780,6 +781,22 @@ class Chat implements ActiveComposerTarget {
     this.live = false;
     this.acp?.dispose();
   }
+  /**
+   * ターンの利用量を渡す（期間別の集計、Issue #2432）。`usage.totalTokens`が1ターン分か
+   * 会話の累計かは実機で未確認なので、利用量は渡さず、ターンがあったことだけを欠測として数える。
+   */
+  private reportTurnUsage(sessionId: string): void {
+    emitTurnUsage({
+      cli: 'antigravity',
+      account: 'agy-default',
+      conversation: sessionId,
+      turnId: randomUUID(),
+      at: Date.now(),
+      status: 'missing',
+      models: [],
+    });
+  }
+
   private post(event: Event) {
     if (this.abort.signal.aborted) return;
     // 読み込み直後の履歴の終端には操作IDを付けない。
@@ -1423,12 +1440,19 @@ class Chat implements ActiveComposerTarget {
           ? request
           : '';
     let completed = false;
+    let usageReported = false;
+    const reportUsage = (): void => {
+      if (usageReported) return;
+      usageReported = true;
+      this.reportTurnUsage(sessionId);
+    };
     this.turns++;
     this.activity();
     this.post({ type: 'sent', text });
     if (source === 'manual') this.post({ type: 'attachments', items: [] });
     try {
       const result = await acp.request('session/prompt', { sessionId, prompt });
+      reportUsage();
       completed = result.stopReason === 'end_turn';
       if (!completed) this.automation.interrupt();
       const usage = record(result.usage);
@@ -1448,6 +1472,7 @@ class Chat implements ActiveComposerTarget {
         this.post({ type: 'status', text: '終了理由 ' + str(result.stopReason) });
     } catch (e) {
       if (this.abort.signal.aborted) return;
+      reportUsage();
       if (this.turns > 1) this.automation.interrupt();
       for (const item of images)
         this.add(item.name, 'data:' + item.mediaType + ';base64,' + item.data);
