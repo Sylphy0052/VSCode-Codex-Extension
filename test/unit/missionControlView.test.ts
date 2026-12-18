@@ -680,6 +680,55 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     plain.dispose();
   });
 
+  it('usageForecast: 読み出した予測を返し、読めなければ理由を返す。渡していない画面では断る（Issue #2440）', async () => {
+    const loaded = { items: [], omitted: { active: 0, ended: 0 } };
+    const load = vi.fn().mockResolvedValueOnce(loaded).mockRejectedValueOnce(new Error('EIO'));
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      load,
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    panel.webview.simulateMessage({ type: 'usageForecast', seq: 1 });
+    await vi.waitFor(() =>
+      expect(panel.webview.sent.at(-1)).toMatchObject({
+        type: 'reply',
+        seq: 1,
+        ok: true,
+        usageForecast: loaded,
+      }),
+    );
+    panel.webview.simulateMessage({ type: 'usageForecast', seq: 2 });
+    await vi.waitFor(() =>
+      expect(panel.webview.sent.at(-1)).toMatchObject({
+        type: 'reply',
+        seq: 2,
+        ok: false,
+        error: '終了時の予測を読めませんでした',
+      }),
+    );
+    // seqが無い要求には返さない
+    const before = panel.webview.sent.length;
+    panel.webview.simulateMessage({ type: 'usageForecast' });
+    expect(panel.webview.sent.length).toBe(before);
+    view.dispose();
+    const { view: plain, panel: plainPanel } = open(() => snapshot(0));
+    plainPanel.webview.simulateMessage({ type: 'usageForecast', seq: 3 });
+    expect(plainPanel.webview.sent.at(-1)).toMatchObject({ type: 'reply', seq: 3, ok: false });
+    plain.dispose();
+  });
+
   it('定型文: 画面の会話のrepoKeyだけをプロジェクト用に使い、版の競合は保存済みの方を返す（Issue #2415）', async () => {
     const data = new Map<string, unknown>();
     const memento = {

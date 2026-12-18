@@ -36,6 +36,7 @@ import type {
   McSnapshot,
   McTarget,
   McTokenHistory,
+  McUsageForecast,
   McUsageHistory,
   McWorkCalendar,
   McUnitCost,
@@ -364,6 +365,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     private readonly configSync?: McConfigSyncPort,
     /** 期間別のトークン・費用の集計（Issue #2432）。 */
     private readonly tokenHistory?: (query: TokenHistoryQuery) => Promise<McTokenHistory>,
+    /** 会話の終了時のトークン数・費用の予測（Issue #2440）。 */
+    private readonly usageForecast?: () => Promise<McUsageForecast>,
   ) {}
 
   /** webviewの設定。`createWebviewPanel`と、Reload後の復元の両方で使う。 */
@@ -700,6 +703,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'tokenHistory':
         this.handleTokenHistory(m);
+        return;
+      case 'usageForecast':
+        this.handleUsageForecast(m);
         return;
       case 'configSyncPreview':
       case 'configSyncApply':
@@ -1423,6 +1429,25 @@ export class MissionControlViewManager implements vscode.Disposable {
       .catch((e: unknown) => {
         this.log.warn(`Mission Control: 期間別の利用量を読めませんでした: ${String(e)}`);
         this.postReply(seq, { ok: false, error: '利用量の履歴を読めませんでした' });
+      });
+  }
+
+  /** 会話の終了時の予測の要求（Issue #2440）。応答は`reply`の`usageForecast`で返す。 */
+  private handleUsageForecast(message: Record<string, unknown>): void {
+    const seq = message.seq;
+    if (typeof seq !== 'number') {
+      return;
+    }
+    const load = this.usageForecast;
+    if (load === undefined) {
+      this.postReply(seq, { ok: false, error: 'この操作はこの画面では使えません' });
+      return;
+    }
+    void load()
+      .then((usageForecast) => this.postReply(seq, { ok: true, usageForecast }))
+      .catch((e: unknown) => {
+        this.log.warn(`Mission Control: 終了時の予測を読めませんでした: ${String(e)}`);
+        this.postReply(seq, { ok: false, error: '終了時の予測を読めませんでした' });
       });
   }
 

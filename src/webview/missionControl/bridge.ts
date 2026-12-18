@@ -51,6 +51,7 @@ import type {
   McTarget,
   McTurn,
   McTokenHistory,
+  McUsageForecast,
   McUsageHistory,
   McTodo,
   McTodoInput,
@@ -161,6 +162,8 @@ export interface ReplyResult {
   usageHistory?: McUsageHistory | undefined;
   /** `tokenHistory`の応答（Issue #2432）。 */
   tokenHistory?: McTokenHistory | undefined;
+  /** `usageForecast`の応答（Issue #2440）。 */
+  usageForecast?: McUsageForecast | undefined;
   providerHealth?: McProviderHealth | undefined;
   configSyncPreview?: McConfigSyncPreview | undefined;
   configSyncApplied?: McConfigSyncApplied | undefined;
@@ -349,6 +352,8 @@ export interface Bridge {
     timeZone: string;
     modelId?: string | undefined;
   }): Promise<ReplyResult>;
+  /** 会話の終了時の予測（Issue #2440）。 */
+  usageForecast(): Promise<ReplyResult>;
   providerHealth(sourceId: McProviderHealth['sourceId'], refresh: boolean): Promise<ReplyResult>;
   /** 設定の同期の比較（Issue #2414）。 */
   configSyncPreview(from: McConfigCli, to: McConfigCli): Promise<ReplyResult>;
@@ -550,6 +555,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           changedFiles: message.changedFiles,
           usageHistory: message.usageHistory,
           tokenHistory: message.tokenHistory,
+          usageForecast: message.usageForecast,
           providerHealth: message.providerHealth,
           configSyncPreview: message.configSyncPreview,
           configSyncApplied: message.configSyncApplied,
@@ -733,6 +739,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     providerHealth: (sourceId, refresh) => call({ type: 'providerHealth', sourceId, refresh }),
     usageHistory: () => call({ type: 'usageHistory' }),
     tokenHistory: (query) => call({ type: 'tokenHistory', ...query }),
+    usageForecast: () => call({ type: 'usageForecast' }),
     configSyncPreview: (from, to) => call({ type: 'configSyncPreview', from, to }),
     configSyncApply: (from, to, destVersion, selectedIds) =>
       call({ type: 'configSyncApply', from, to, destVersion, selectedIds }),

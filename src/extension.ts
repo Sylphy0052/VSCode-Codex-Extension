@@ -382,6 +382,8 @@ import { setTurnUsageSink } from './provider/turnUsageSink';
 import { TurnUsageStore } from './view/turnUsageHistory';
 import { parseTokenPrices } from './view/tokenHistory';
 import { loadTokenHistory } from './view/tokenHistoryLoader';
+import { UsageForecastStore } from './view/usageForecastStore';
+import { loadUsageForecasts, UsageForecastRunner } from './view/usageForecastService';
 import {
   backfillHandoffLinksFromWorkHistory,
   readRelationLinks,
@@ -3093,12 +3095,35 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         .getConfiguration('agent')
         .get<unknown>('missionControl.historyRetentionDays'),
     );
+  // 会話の終了時の予測（Issue #2440）。利用量の追記の後に、非同期で計算して別のファイルへ残す。
+  // 失敗はログに残すだけで、ターンの処理も利用量の記録も止めない。保持日数は利用量の履歴と同じ
+  const usageForecastStore = new UsageForecastStore(context.globalStorageUri.fsPath, (message) =>
+    log.warn(message),
+  );
+  const usageForecastSettings = () => ({
+    prices: parseTokenPrices(
+      vscode.workspace.getConfiguration('agent').get<unknown>('missionControl.tokenPrices'),
+    ),
+    retentionDays: turnUsageRetentionDays(),
+  });
+  const usageForecastRunner = new UsageForecastRunner({
+    globalStorageDir: context.globalStorageUri.fsPath,
+    store: usageForecastStore,
+    settings: usageForecastSettings,
+    onError: (message) => log.warn(message),
+  });
   const pruneTurnUsage = (): void => {
     void turnUsage.prune(Date.now(), turnUsageRetentionDays()).catch((e: unknown) => {
       log.warn(`利用量の履歴を整理できませんでした: ${e instanceof Error ? e.message : String(e)}`);
     });
+    void usageForecastStore.prune(Date.now(), turnUsageRetentionDays()).catch((e: unknown) => {
+      log.warn(`終了時の予測を整理できませんでした: ${e instanceof Error ? e.message : String(e)}`);
+    });
   };
-  setTurnUsageSink((report) => turnUsage.appendSync(report));
+  setTurnUsageSink((report) => {
+    turnUsage.appendSync(report);
+    usageForecastRunner.enqueue(report);
+  });
   pruneTurnUsage();
   const turnUsagePruneTimer = setInterval(pruneTurnUsage, TURN_USAGE_PRUNE_INTERVAL_MS);
   setWorkHistoryHandoffSink((provider, parentThreadId, childThreadId, detail) => {
@@ -3140,6 +3165,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         clearInterval(workHistoryTimer);
         clearInterval(turnUsagePruneTimer);
         setTurnUsageSink(undefined);
+        usageForecastRunner.stop();
         setWorkHistoryHandoffSink(undefined);
         setForkLinkSink(undefined);
         workHistory.stop();
@@ -3572,6 +3598,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           normalizeRetentionDays(config.get<unknown>('missionControl.historyRetentionDays')),
         );
       },
+      // 会話の終了時の予測（Issue #2440）。進行中は計算し直し、終わった会話は保存した予測を返す
+      () =>
+        loadUsageForecasts(context.globalStorageUri.fsPath, usageForecastSettings(), Date.now()),
     );
     if (webOpenings) viewOpenings = webOpenings(manager, history);
     return manager;
