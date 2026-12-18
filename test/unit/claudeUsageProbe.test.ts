@@ -13,6 +13,8 @@ const log = {
 
 const REPORT = 'Current session: 16% used · resets Aug 10, 8:09pm (Asia/Tokyo)\n';
 
+const ENV = process.env;
+
 describe('ClaudeUsageProbe', () => {
   let dir: string;
   let counterFile: string;
@@ -38,6 +40,52 @@ describe('ClaudeUsageProbe', () => {
   });
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe('configDirを渡したとき（Issue #2427）', () => {
+    /** 起動時の$CLAUDE_CONFIG_DIRと$ANTHROPIC_API_KEYを記録してから報告を返す偽のclaude。 */
+    const envClaude = (): { script: string; seen: string } => {
+      const script = path.join(dir, 'claude-env.sh');
+      const seen = path.join(dir, 'seen');
+      writeFileSync(
+        script,
+        `#!/bin/sh\nprintf '%s|%s' "$CLAUDE_CONFIG_DIR" "$ANTHROPIC_API_KEY" > "${seen}"\nprintf '%s' '${REPORT}'\n`,
+      );
+      chmodSync(script, 0o755);
+      return { script, seen };
+    };
+    const withKey = async (fn: () => Promise<void>): Promise<void> => {
+      const prev = ENV['ANTHROPIC_API_KEY'];
+      ENV['ANTHROPIC_API_KEY'] = 'sk-test';
+      try {
+        await fn();
+      } finally {
+        if (prev === undefined) delete ENV['ANTHROPIC_API_KEY'];
+        else ENV['ANTHROPIC_API_KEY'] = prev;
+      }
+    };
+
+    it('CLAUDE_CONFIG_DIRを向け、認証の環境変数を外して起動する', async () => {
+      const { script, seen } = envClaude();
+      await withKey(async () => {
+        const probe = new ClaudeUsageProbe(() => script, log, undefined, undefined, undefined, {
+          configDir: '/cfg/p1',
+          label: 'profile',
+        });
+        const result = await probe.read(10_000_000);
+        expect(result?.usedPercent).toBe(16);
+        expect(readFileSync(seen, 'utf8')).toBe('/cfg/p1|');
+      });
+    });
+
+    it('渡さなければ環境変数を変えない', async () => {
+      const { script, seen } = envClaude();
+      await withKey(async () => {
+        const probe = new ClaudeUsageProbe(() => script, log);
+        await probe.read(10_000_000);
+        expect(readFileSync(seen, 'utf8').endsWith('|sk-test')).toBe(true);
+      });
+    });
   });
 
   it('2ウィンドウが同時に読んでも起動は1回だけ', async () => {
