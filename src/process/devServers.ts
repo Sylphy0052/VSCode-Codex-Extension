@@ -50,9 +50,13 @@ interface Entry {
   readonly child: ChildProcess;
   server: DevServer;
   rawLog: string;
+  /** 準備完了を確かめた回数。 */
+  checks: number;
 }
 
 const READY_INTERVAL_MS = 500;
+/** 応答が無いことを知らせるまでの確認の回数（約1分）。初回の準備が長いツールがあるので止めはしない。 */
+const SLOW_CHECKS = 120;
 const MAX_LOG_CHARS = 64 * 1024;
 /** 作業フォルダーごとに残す、終わったサーバーの数。 */
 const MAX_ENDED = 3;
@@ -136,7 +140,7 @@ export class DevServers {
   private launch(request: DevServerStart): string {
     const child = this.ports.spawn(request.command, request.cwd);
     const server: DevServer = { ...request, id: randomUUID(), state: 'starting', log: '' };
-    const entry: Entry = { child, server, rawLog: '' };
+    const entry: Entry = { child, server, rawLog: '', checks: 0 };
     this.entries = [...this.entries, entry];
     for (const stream of [child.stdout, child.stderr]) {
       stream?.setEncoding('utf8');
@@ -205,6 +209,7 @@ export class DevServers {
   private async checkReady(entry: Entry): Promise<void> {
     const { pid } = entry.child;
     if (pid === undefined || entry.server.state !== 'starting') return;
+    entry.checks += 1;
     let unowned: number | undefined;
     for (const { port, uri } of this.readyCandidates(entry)) {
       if (!(await this.ports.probe(port))) continue;
@@ -220,7 +225,9 @@ export class DevServers {
       this.update(entry, {
         note:
           unowned === undefined
-            ? undefined
+            ? entry.checks < SLOW_CHECKS
+              ? undefined
+              : 'まだどのポートも応答しません。ログを確かめるか、停止してください'
             : `ポート${String(unowned)}は応答しますが、このサーバーのものか確かめられません`,
       });
   }

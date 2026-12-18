@@ -133,4 +133,36 @@ describe.runIf(process.platform === 'linux')('開発サーバーの管理（Issu
     expect(servers.announced('/a', () => true)).toEqual([]);
     other.close();
   }, 30_000);
+
+  it('SIGTERMを無視するサーバーも、猶予の後に止める', async () => {
+    servers = setup(`process.on('SIGTERM',()=>console.log('無視'));${SERVER}`);
+    const port = await freePort();
+    const id = await servers.start(request('/a', port));
+    await until(() => expect(stateOf('/a', id)).toBe('running'));
+    servers.stop(id ?? '');
+    await until(() => expect(servers.list('/a')[0]?.log).toContain('無視'));
+    expect(stateOf('/a', id)).toBe('stopping');
+    await until(() => expect(stateOf('/a', id)).toBe('ended'));
+    expect(await probeLoopbackPort(port)).toBe(false);
+  }, 30_000);
+
+  it('拡張の終了時に孫まで止める', async () => {
+    servers = setup();
+    const port = await freePort();
+    const id = await servers.start(request('/a', port));
+    await until(() => expect(stateOf('/a', id)).toBe('running'));
+    servers.dispose();
+    await until(async () => expect(await probeLoopbackPort(port)).toBe(false));
+  }, 30_000);
+
+  it('起動できなければ理由を残して終わる', async () => {
+    servers = new DevServers({
+      spawn: () => spawn('/nonexistent/npm', [], { stdio: 'pipe', detached: true }),
+      probe: probeLoopbackPort,
+      owns: groupListensOn,
+    });
+    const id = await servers.start(request('/a', await freePort()));
+    await until(() => expect(stateOf('/a', id)).toBe('ended'));
+    expect(servers.list('/a')[0]?.note).toContain('起動できませんでした');
+  }, 30_000);
 });

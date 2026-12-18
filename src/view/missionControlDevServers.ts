@@ -40,6 +40,7 @@ export interface DevServerDeps {
   /** 起動してよければ真。 */
   confirm(confirmation: DevServerConfirmation): Promise<boolean>;
   readScripts?: (cwd: string) => Promise<DevScripts>;
+  platform?: NodeJS.Platform;
 }
 
 export interface DevServerContext {
@@ -165,6 +166,12 @@ export class MissionControlDevServers {
     context: DevServerContext,
   ): Promise<DevServerResult> {
     const { target, cwd } = selection;
+    // npmなどが`.cmd`なのでシェルなしでは起動できず、先頭が終わった後の子孫も止められない
+    if ((this.deps.platform ?? process.platform) === 'win32')
+      return {
+        kind: 'unavailable',
+        reason: 'Windows上では起動できません。WSLやリモートのフォルダーで使ってください。',
+      };
     const verified = async () => (await selection.verify?.()) ?? true;
     const read = async () => {
       const { manager, scripts } = await this.readScripts(cwd);
@@ -238,7 +245,8 @@ function confirmationOf(
       `スクリプトの中身: ${script.command}`,
       ...script.hooks.map((hook) => `前後に実行: ${hook}`),
       `作業場所: ${cwd}（${target.environmentId}）`,
-      'package.jsonは会話のCLIも書き換えられます。中身を確かめてから起動してください。',
+      // スクリプトが呼ぶファイルや設定も実行内容を変えうる。全部は見せられないので、範囲を伝える
+      'ここに出るのはpackage.jsonの中身だけです。スクリプトが呼ぶファイルや別のスクリプト、パッケージマネージャーの設定は含みません。会話のCLIはこれらも書き換えられるので、信頼できる作業場所でだけ起動してください。',
     ]
       .map(oneLine)
       .join('\n'),

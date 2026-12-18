@@ -98,7 +98,7 @@ describe('会話からの開発サーバーの起動と停止（Issue #2430）',
       'スクリプトの中身: vite',
       '前後に実行: predev: gen 偽の行',
       '作業場所: /w/a（local）',
-      expect.stringContaining('package.json'),
+      expect.stringContaining('パッケージマネージャーの設定は含みません'),
     ]);
   });
 
@@ -140,6 +140,37 @@ describe('会話からの開発サーバーの起動と停止（Issue #2430）',
     await start(codex);
     expect(confirm).not.toHaveBeenCalled();
     expect(children).toHaveLength(0);
+  });
+
+  it('Windowsでは確認も起動もしない', async () => {
+    const onWindows = new MissionControlDevServers({
+      servers,
+      confirm,
+      readScripts: async () => scripts,
+      platform: 'win32',
+    });
+    const result = await onWindows.run(
+      { target: codex, cwd: '/w/a' },
+      { op: 'start', script: 'dev', port: 4000 },
+      { live: () => live, isCurrent: () => true },
+    );
+    expect(result.kind).toBe('unavailable');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(children).toHaveLength(0);
+  });
+
+  it('応答が無いまま1分たつと、止めずに知らせる', async () => {
+    await start(codex);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect((await only(codex)).note).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await only(codex)).toMatchObject({
+      state: 'starting',
+      note: expect.stringContaining('まだどのポートも応答しません'),
+    });
+    listening.add(4000);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await only(codex)).toMatchObject({ state: 'running', note: undefined });
   });
 
   it('ポートが使用中なら、確認も起動もせず別の番号を提案する', async () => {
