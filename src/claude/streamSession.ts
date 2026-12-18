@@ -528,7 +528,10 @@ export class ClaudeStreamSession {
    */
   showReadOnly(
     sessionId: string,
-    initial: Pick<ClaudeStreamOptions, 'initialItems' | 'initialTodos' | 'initialTodoHistory'>,
+    initial: Pick<
+      ClaudeStreamOptions,
+      'initialItems' | 'initialTodos' | 'initialTodoHistory' | 'initialName'
+    >,
   ): void {
     this.update({
       ...initialClaudeState,
@@ -536,6 +539,7 @@ export class ClaudeStreamSession {
       items: initial.initialItems ?? [],
       todos: initial.initialTodos ?? initialClaudeState.todos,
       todoHistory: initial.initialTodoHistory ?? initialClaudeState.todoHistory,
+      name: initial.initialName,
     });
   }
 

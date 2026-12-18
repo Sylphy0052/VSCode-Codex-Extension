@@ -1844,7 +1844,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       readLoopDoneCheckConfig(this.reflexEnabledFor(entry)),
       reflexJudgeDeps(
         'codex',
-        this.conversationInferenceFor(entry.session.threadId),
+        this.conversationInferenceOf(entry),
         readConfig().executablePath,
         (message) => this.log.warn(message),
         undefined,
@@ -2384,7 +2384,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       },
       {
         provider: 'codex',
-        conversationInference: this.conversationInferenceFor(entry.session.threadId),
+        conversationInference: this.conversationInferenceOf(entry),
         executable: readConfig().executablePath,
         models: this.snapshotForEntry(entry).models,
         logWarn: (message) => this.log.warn(message),
@@ -3274,7 +3274,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private autoReplyReflexDeps(entry: ChatPanel): ReflexJudgeDeps {
     return reflexJudgeDeps(
       'codex',
-      this.conversationInferenceFor(entry.session.threadId),
+      this.conversationInferenceOf(entry),
       readConfig().executablePath,
       (message) => this.log.warn(message),
       entry.autoReplyReflexAbort.signal,
@@ -3554,7 +3554,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         },
         {
           provider: 'codex',
-          conversationInference: this.conversationInferenceFor(entry.session.threadId),
+          conversationInference: this.conversationInferenceOf(entry),
           executable: readConfig().executablePath,
           models: this.snapshotForEntry(entry).models,
           timeoutMs: readAutoHandoffClassifierTimeoutMs(),
@@ -3690,7 +3690,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         judgeHandoffBoundary(
           reflexJudgeDeps(
             'codex',
-            this.conversationInferenceFor(entry.session.threadId),
+            this.conversationInferenceOf(entry),
             readConfig().executablePath,
             (message) => entry.trace.warn(message),
             undefined,
@@ -3711,7 +3711,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
               },
               {
                 provider: 'codex',
-                conversationInference: this.conversationInferenceFor(entry.session.threadId),
+                conversationInference: this.conversationInferenceOf(entry),
                 executable: readConfig().executablePath,
                 models: this.snapshotForEntry(entry).models,
                 timeoutMs: readAutoHandoffClassifierTimeoutMs(),
@@ -5120,7 +5120,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         // Advisor（issue #957）。設定で無効なら`undefined`が返り、計画にも載らない
         const advisor = createLoopAdvisorConfig(
           'codex',
-          this.conversationInferenceFor(entry.session.threadId),
+          this.conversationInferenceOf(entry),
           this.log,
           (advice, iteration, runId) =>
             entry.session.noteSecondOpinion(
@@ -5135,11 +5135,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         const plan = normalizeLoopPlan(
           m['plan'],
           readChatLoopEngineeringConfig(),
-          createGoalLoopOptions(
-            'codex',
-            this.conversationInferenceFor(entry.session.threadId),
-            this.log,
-          ),
+          createGoalLoopOptions('codex', this.conversationInferenceOf(entry), this.log),
           advisor,
           doneCheck,
         );
@@ -5372,13 +5368,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const reply = await buildGoalDraftReply(rawId, rawText, {
       readSettings: readGoalDraftConfig,
       plan: (text) =>
-        planGoalDraft(
-          entry.cwd,
-          text,
-          'codex',
-          this.conversationInferenceFor(entry.session.threadId),
-          this.log,
-        ),
+        planGoalDraft(entry.cwd, text, 'codex', this.conversationInferenceOf(entry), this.log),
       logWarn: (message) => this.log.warn(message),
     });
     this.postLoopDraftReply(entry, reply);
@@ -6641,7 +6631,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         settings,
         reflexJudgeDeps(
           'codex',
-          this.conversationInferenceFor(entry.session.threadId),
+          this.conversationInferenceOf(entry),
           readConfig().executablePath,
           (message) => this.log.warn(message),
           signal,

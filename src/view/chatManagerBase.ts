@@ -253,6 +253,8 @@ export interface BaseChatPanel {
    * （Issue #1775）。`openTaskSession`が同じ会話か後継の会話を開くと、このタブのパネルを引き取る。
    */
   displayOnly?: boolean;
+  /** ローカルの推論先を照合できず、履歴だけを出している理由（Issue #2422）。送信を断る。 */
+  localHold?: string | undefined;
   /** `attachPanel`がパネルへ張ったイベントの購読。パネルを別のentryへ付け替えるときに解く。 */
   panelSubscriptions?: vscode.Disposable[];
   /**
@@ -1234,15 +1236,25 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** 複数の会話の内容を使う副次呼出しへ渡す推論先。1つでもローカルなら`local`。 */
   protected conversationInferenceOfEntries(...entries: readonly TPanel[]): ConversationInference {
-    return entries.some((e) => this.conversationInferenceFor(e.session.threadId) === 'local')
-      ? 'local'
-      : 'cloud';
+    return entries.some((e) => this.conversationInferenceOf(e) === 'local') ? 'local' : 'cloud';
+  }
+
+  /**
+   * 開いている会話の推論先。起動した直後はセッションのIDがまだ無いため、`panels`のキーで引く
+   * （Claude CodeはIDを起動前に決めて登録する）。
+   */
+  protected conversationInferenceOf(entry: TPanel): ConversationInference {
+    const id =
+      entry.session.threadId ??
+      [...this.panels.entries()].find(([, candidate]) => candidate === entry)?.[0];
+    return this.conversationInferenceFor(id);
   }
 
   /**
    * 会話の内容を使う副次呼出し（要約・判定など）へ渡す推論先。保存値があるか、保存ファイルを
    * 読めなければ`local`。
-   * セッションIDが未確定（`undefined`）の会話は保存値を引けず、`cloud`になる。
+   * IDが未確定（`undefined`）の会話は保存値を引けず、`cloud`になる。開いている会話には
+   * `conversationInferenceOf`を使う。
    */
   protected conversationInferenceFor(sessionId: string | undefined): ConversationInference {
     if (sessionId === undefined) {
@@ -2421,7 +2433,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           : judgeOrdinaryChatCloseHint(
               reflexJudgeDeps(
                 this.favoriteProvider,
-                this.conversationInferenceFor(entry.session.threadId),
+                this.conversationInferenceOf(entry),
                 executable(),
                 warn,
                 abort.signal,
@@ -3924,7 +3936,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry.endSummary.start({
       settings,
       host,
-      conversationInference: this.conversationInferenceFor(entry.session.threadId),
+      conversationInference: this.conversationInferenceOf(entry),
       executableFor,
       material,
       turnUsageRef: turnUsageRefFor(state),
@@ -3975,7 +3987,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     runner.maybeStart({
       settings,
       host,
-      conversationInference: this.conversationInferenceFor(entry.session.threadId),
+      conversationInference: this.conversationInferenceOf(entry),
       executableFor,
       onPurpose: (purpose) => {
         if (entry.purpose === purpose) {

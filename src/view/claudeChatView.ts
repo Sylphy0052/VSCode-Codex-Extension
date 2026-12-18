@@ -114,7 +114,17 @@ import {
   type ForkLaunchOutcome,
   type ResumeOutcome,
   type ClaudeProfileLaunch,
+  type ClaudeStreamOptions,
 } from '../claude/streamSession';
+import { ClaudeLocalSessions } from '../localInference/claudeSessions';
+import {
+  describeLocalLaunch,
+  type LocalInferenceChoice,
+  type LocalLaunch,
+} from '../localInference/launch';
+import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
+import { TranscriptModelScanner, type TranscriptModels } from '../localInference/transcriptModel';
+import type { ConversationInference } from '../loop/headlessCli';
 import { createTranscriptBuilder } from '../claude/transcript';
 import { effortsFor, type ModelInfo } from '../codex/modelCatalog';
 import { extractProfileRecommendation } from '../claude/profileRecommendation';
@@ -165,6 +175,7 @@ import {
   readClaudeSandboxExtraExcludedCommands,
   readConfig,
   readIdleShutdownMinutes,
+  readLocalInferenceEndpoints,
   readWorkflowsConfig,
   workspaceFolderPaths,
 } from '../config';
@@ -814,7 +825,14 @@ export class ClaudeChatViewManager
     );
     const track = (id: string) => {
       const entry = this.panels.get(id);
-      if (entry && !entry.disposed && !entry.taskManaged && entry.session.threadId === id) {
+      if (
+        entry &&
+        !entry.disposed &&
+        !entry.taskManaged &&
+        entry.session.threadId === id &&
+        // 外へ公開する会話に、ローカルの会話を含めない（Issue #2422）
+        this.conversationInferenceFor(id) === 'cloud'
+      ) {
         registry.track(entry.cwd, entry.session);
       }
     };
@@ -833,6 +851,8 @@ export class ClaudeChatViewManager
   }
 
   private approvalWarned = false;
+  /** 会話ごとの推論先の決定（Issue #2422）。 */
+  private readonly local: ClaudeLocalSessions;
 
   private readonly catalog: CommandCatalog;
   private readonly usageProbe: ClaudeUsageProbe;
@@ -928,6 +948,10 @@ export class ClaudeChatViewManager
     private readonly limitResumeStore?: MementoLike,
   ) {
     super(pinnedSessions, 'claude');
+    this.local = new ClaudeLocalSessions({
+      endpoints: () => readLocalInferenceEndpoints().endpoints,
+      configDir: claudeHome,
+    });
     this.catalog = new CommandCatalog(fs);
     // 取得結果をウィンドウ間で共有し、`claude`の起動を全ウィンドウで間引く（Issue #1809）
     this.usageProbe = new ClaudeUsageProbe(
@@ -941,6 +965,155 @@ export class ClaudeChatViewManager
       this.startAccountPolling();
     }
     this.sandboxProbe = new ClaudeSandboxProbe(nodeSandboxProbePorts(claudePath), log);
+  }
+
+  override setLocalInferenceSessions(store: LocalInferenceSessionStore): void {
+    super.setLocalInferenceSessions(store);
+    this.local.setStore(store);
+  }
+
+  protected override conversationInferenceFor(
+    sessionId: string | undefined,
+  ): ConversationInference {
+    return sessionId !== undefined && this.local.mustStayLocal(sessionId) ? 'local' : 'cloud';
+  }
+
+  /** 照合を終えたローカルの会話を、画面のモデルの表示へ反映し、届く先を会話へ残す（Issue #2422）。 */
+  private noteLocalLaunch(entry: ClaudePanel, launch: LocalLaunch): void {
+    entry.session.noteLocalEvent(`local-inference:${randomUUID()}`, describeLocalLaunch(launch));
+  }
+
+  /**
+   * 既にある会話を、推論先を照合してから起動する（Issue #2422）。照合できなければCLIを起動せず、
+   * 履歴だけを出して送信を断る。
+   */
+  private async startExisting(
+    entry: ClaudePanel,
+    sessionId: string,
+    options: Omit<ClaudeStreamOptions, 'config'>,
+    history: TranscriptModels,
+  ): Promise<void> {
+    if (this.local.selectionOf(sessionId) !== undefined) {
+      // モデルの読み込みを待つことがあるため、先に履歴を出しておく
+      entry.localHold = 'ローカルの推論先を確かめています。終わってから送ってください';
+      entry.session.showReadOnly(sessionId, options);
+      entry.session.noteLocalEvent('local-inference-check', 'ローカルの推論先を確かめています');
+    }
+    const prepared = await this.local.prepareExisting(sessionId, history);
+    if (entry.disposed) {
+      return;
+    }
+    if (!prepared.ok) {
+      this.holdUnverified(entry, sessionId, options, history, prepared);
+      return;
+    }
+    entry.localHold = undefined;
+    if (prepared.launch !== undefined) {
+      entry.modelSettings = localModelSettings(prepared.launch);
+    }
+    entry.session.start({ ...options, config: this.configFor(entry) });
+    if (prepared.launch !== undefined) {
+      this.noteLocalLaunch(entry, prepared.launch);
+    }
+  }
+
+  /** 推論先を照合できなかった会話を表示だけにし、やり直す手段を出す（Issue #2422）。 */
+  private holdUnverified(
+    entry: ClaudePanel,
+    sessionId: string,
+    options: Omit<ClaudeStreamOptions, 'config'>,
+    history: TranscriptModels,
+    refused: { message: string; suspected: boolean },
+  ): void {
+    entry.localHold = refused.message;
+    entry.session.showReadOnly(sessionId, options);
+    entry.session.noteLocalEvent(
+      `local-inference-hold:${randomUUID()}`,
+      `${refused.message}。送信はできません。このタブを開き直すと、もう一度確かめます`,
+    );
+    this.log.warn(`ローカルの推論先を確かめられません: ${refused.message}`);
+    const action = refused.suspected ? '外部のモデルで開く' : 'もう一度確かめる';
+    void vscode.window
+      .showWarningMessage(`Claude Code: ${refused.message}`, action)
+      .then((choice) => {
+        if (choice !== action || entry.disposed) {
+          return undefined;
+        }
+        if (refused.suspected) {
+          this.local.allowCloud(sessionId);
+        }
+        return this.startExisting(entry, sessionId, options, history);
+      })
+      .then(undefined, (e: unknown) => this.reportError(e));
+  }
+
+  /** 推論先を照合する間、待っていることを通知で示す（モデルの読み込みに時間がかかりうる）。 */
+  private withLocalProgress<T>(run: () => Promise<T>): Promise<T> {
+    return Promise.resolve(
+      vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: 'ローカルの推論先を確かめています…',
+        },
+        run,
+      ),
+    );
+  }
+
+  /**
+   * 今の会話を引き継ぐ新しい会話の推論先（Issue #2422）。ローカルの会話は、同じ接続先・同じ中身の
+   * モデルを照合し直して引き継ぐ。`ok`が`false`なら新しい会話を開いてはならない。
+   */
+  private async successorInference(
+    entry: ClaudePanel,
+    notifyFailure = true,
+  ): Promise<{ ok: true; launch?: LocalLaunch } | { ok: false }> {
+    const id = [...this.panels.entries()].find(([, v]) => v === entry)?.[0];
+    const selection = id === undefined ? undefined : this.local.selectionOf(id);
+    let message: string;
+    if (selection !== undefined) {
+      const result = await this.withLocalProgress(() =>
+        this.local.prepare(selection, selection.modelDigest),
+      );
+      if (result.ok) {
+        return result;
+      }
+      message = result.message;
+    } else if (id !== undefined && this.local.isSuspected(id)) {
+      message = 'ローカルの会話だったかを確認できないため、新しい会話へ引き継げません';
+    } else {
+      return { ok: true };
+    }
+    this.log.warn(message);
+    if (notifyFailure) {
+      void vscode.window.showErrorMessage(`Claude Code: ${message}`);
+    }
+    return { ok: false };
+  }
+
+  /** ローカルの推論先を選んで新しい会話を開く（Issue #2422）。照合に通らなければ開かない。 */
+  async openNewLocal(
+    cwd: string,
+    choice: LocalInferenceChoice,
+    config?: ClaudeConfig,
+  ): Promise<string | undefined> {
+    const result = await this.withLocalProgress(() => this.local.prepare(choice));
+    if (!result.ok) {
+      this.log.warn(`ローカルの会話を開始できません: ${result.message}`);
+      void vscode.window.showErrorMessage(`Claude Code: ${result.message}`);
+      return undefined;
+    }
+    return this.openNew(
+      cwd,
+      config,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      result.launch,
+    );
   }
 
   private initialModelSettings(
@@ -987,6 +1160,8 @@ export class ClaudeChatViewManager
 
   private async registerAdvisor(entry: ClaudePanel, sessionId: string) {
     if (entry.taskManaged || !this.globalStorageDir) return;
+    // 相談の先は外部のモデルなので、ローカルの会話には渡さない（Issue #2422）
+    if (this.conversationInferenceFor(sessionId) === 'local') return;
     let revision = 0;
     entry.advisor = await openAdvisor(
       'claude',
@@ -1029,7 +1204,8 @@ export class ClaudeChatViewManager
    * 拡張機能側がそれを知る手段が無いため、呼び出し元がここを通らない。
    */
   private registerSessionMessaging(entry: ClaudePanel, sessionId: string): void {
-    if (entry.taskManaged) {
+    // ローカルの会話は、他の会話（外部のモデル）と内容をやり取りさせない（Issue #2422）
+    if (entry.taskManaged || this.conversationInferenceFor(sessionId) === 'local') {
       return;
     }
     const registration = this.sessionMessaging?.register('claude', {
@@ -1061,7 +1237,7 @@ export class ClaudeChatViewManager
       readLoopDoneCheckConfig(this.reflexEnabledFor(entry)),
       reflexJudgeDeps(
         'claude',
-        this.conversationInferenceFor(entry.session.threadId),
+        this.conversationInferenceOf(entry),
         this.claudePath(),
         (message) => this.log.warn(message),
         undefined,
@@ -1151,9 +1327,11 @@ export class ClaudeChatViewManager
     const messaging = this.sessionMessagingRegistrations.get(entry);
     // 画像生成のMCPサーバ（Issue #1901）はタスクのセッションへは渡さない。URLのトークンが
     // プロセスの引数に載らないよう、設定ファイルのパスで渡す（Issue #1903）
-    const imageConfigPath = entry.taskManaged
-      ? undefined
-      : this.imageGenerationMcp()?.claudeConfigPath;
+    // 画像の指示はChatGPTへ届くため、ローカルの会話へも渡さない（Issue #2422）
+    const imageConfigPath =
+      entry.taskManaged || this.conversationInferenceOf(entry) === 'local'
+        ? undefined
+        : this.imageGenerationMcp()?.claudeConfigPath;
     // `--mcp-config`は複数の値（JSON文字列とファイルパス）を1つのフラグで受け取れる。
     // 可変長のため、後ろに別の引数が続くとそれも設定として読まれる。`additionalArgs`の
     // 末尾に足すこの形に頼っており、後ろへ他の引数を足さないこと（`argvBuilder.ts`も参照）。
@@ -1237,13 +1415,7 @@ export class ClaudeChatViewManager
     const reply = await buildGoalDraftReply(rawId, rawText, {
       readSettings: readGoalDraftConfig,
       plan: (text) =>
-        planGoalDraft(
-          entry.cwd,
-          text,
-          'claude',
-          this.conversationInferenceFor(entry.session.threadId),
-          this.log,
-        ),
+        planGoalDraft(entry.cwd, text, 'claude', this.conversationInferenceOf(entry), this.log),
       logWarn: (message) => this.log.warn(message),
     });
     this.postLoopDraftReply(entry, reply);
@@ -1662,6 +1834,8 @@ export class ClaudeChatViewManager
     profile?: ClaudeProfileLaunch,
     /** 担当CLIの交代の後任として、ツールを持たせずに開く（Issue #2428）。起動の前に呼ぶ。 */
     onReceiving?: (sessionId: string) => void,
+    /** ローカルの会話として開くときの、照合を終えた推論先（Issue #2422）。 */
+    local?: LocalLaunch,
   ): Promise<string | undefined> {
     const folder = currentWorkspaceFolder();
     const targetCwd = cwd ?? folder?.uri.fsPath;
@@ -1673,6 +1847,15 @@ export class ClaudeChatViewManager
     }
 
     const sessionId = randomSessionId();
+    if (local !== undefined) {
+      try {
+        // 画面や副次呼出しが会話を見る前に、ローカルの会話として記録する
+        await this.local.adopt(sessionId, local);
+      } catch (e) {
+        this.reportError(e);
+        return undefined;
+      }
+    }
     // `modelSettings` を渡す経路は引き継ぎ（Issue #1082）。CLIはmodel / effortを起動時の
     // argvで受け取るため、起動後に `entry.modelSettings` を書き換えても初回プロンプトには
     // 効かない。`buildEntry` へ渡して `configFor` が起動前に読む形にする。
@@ -1683,7 +1866,7 @@ export class ClaudeChatViewManager
       false,
       taskConfig,
       undefined,
-      modelSettings,
+      local === undefined ? modelSettings : localModelSettings(local),
       false,
       permissionMode,
     );
@@ -1705,6 +1888,9 @@ export class ClaudeChatViewManager
       sessionId,
       config: this.configFor(entry),
     });
+    if (local !== undefined) {
+      this.noteLocalLaunch(entry, local);
+    }
     await this.persistModelSettings(entry, sessionId);
     return sessionId;
   }
@@ -2132,7 +2318,13 @@ export class ClaudeChatViewManager
     const gitBranch = await resolveGitBranch(entry.cwd);
     // 自動承認はトグルONのとき（Issue #1350）。手動の引き継ぎボタンも対象に含める（Issue #1510）
     const autoApprove = state.autoHandoffAutoApprove;
-    const choice = await chooseHandoffModelSettings(
+    // ローカルの会話は、引き継ぎ先も同じ推論先とモデルで開く（Issue #2422）
+    const inference = await this.successorInference(entry, notifyFailure);
+    if (!inference.ok) {
+      return 'failed';
+    }
+    const local = inference.launch;
+    const proposed = await chooseHandoffModelSettings(
       entry.modelSettings,
       {
         turnFailed: state.turnFailed,
@@ -2144,10 +2336,10 @@ export class ClaudeChatViewManager
       },
       {
         provider: 'claude',
-        conversationInference: this.conversationInferenceFor(entry.session.threadId),
+        conversationInference: this.conversationInferenceOf(entry),
         executable: this.claudePath(),
-        models: this.modelsFor(entry),
-        fallbackEfforts: CLAUDE_EFFORTS,
+        models: local === undefined ? this.modelsFor(entry) : [],
+        fallbackEfforts: local === undefined ? CLAUDE_EFFORTS : [],
         logWarn: (message) => this.log.warn(message),
       },
       preassessed,
@@ -2156,6 +2348,10 @@ export class ClaudeChatViewManager
       autoApprove ? undefined : this.beginPendingHandoff(entry, trigger),
       autoApprove,
     );
+    const choice =
+      proposed === undefined || local === undefined
+        ? proposed
+        : { settings: localModelSettings(local), reasons: ['ローカルの推論先をそのまま使う'] };
     if (choice === undefined) {
       // 確認で閉じられた。人が「今は引き継がない」と決めたのだから、エラーにも警告にもしない
       this.log.info('引き継ぎは確認ダイアログで中止されました');
@@ -2327,6 +2523,8 @@ export class ClaudeChatViewManager
           // 承認方法は引き継ぎ元のタブの値を持ち越す（Issue #1888）
           entry.permissionMode,
           entry.session.getProfile(),
+          undefined,
+          local,
         );
         if (newSessionId === undefined) {
           this.log.warn('引き継ぎ先セッションを開けませんでした');
@@ -2999,7 +3197,7 @@ export class ClaudeChatViewManager
   private autoReplyReflexDeps(entry: ClaudePanel): ReflexJudgeDeps {
     return reflexJudgeDeps(
       'claude',
-      this.conversationInferenceFor(entry.session.threadId),
+      this.conversationInferenceOf(entry),
       this.claudePath(),
       (message) => this.log.warn(message),
       entry.autoReplyReflexAbort.signal,
@@ -3453,7 +3651,7 @@ export class ClaudeChatViewManager
         },
         {
           provider: 'claude',
-          conversationInference: this.conversationInferenceFor(entry.session.threadId),
+          conversationInference: this.conversationInferenceOf(entry),
           executable: this.claudePath(),
           models: this.modelsFor(entry),
           fallbackEfforts: CLAUDE_EFFORTS,
@@ -3572,7 +3770,7 @@ export class ClaudeChatViewManager
         judgeHandoffBoundary(
           reflexJudgeDeps(
             'claude',
-            this.conversationInferenceFor(entry.session.threadId),
+            this.conversationInferenceOf(entry),
             this.claudePath(),
             (message) => entry.trace.warn(message),
             undefined,
@@ -3593,7 +3791,7 @@ export class ClaudeChatViewManager
               },
               {
                 provider: 'claude',
-                conversationInference: this.conversationInferenceFor(entry.session.threadId),
+                conversationInference: this.conversationInferenceOf(entry),
                 executable: this.claudePath(),
                 models: this.modelsFor(entry),
                 fallbackEfforts: CLAUDE_EFFORTS,
@@ -3761,6 +3959,8 @@ export class ClaudeChatViewManager
     } else {
       // 過去のやり取りはtranscriptから復元する（`openThread`と同じ）
       const transcript = await this.readTranscript(resumeId);
+      // 工程のセッションはローカルでは動かさない。ローカルの記録があれば起動の関門が断る（Issue #2422）
+      this.local.allowCloud(resumeId);
       entry.session.start({
         cwd: input.cwd,
         target: { kind: 'resume', sessionId: resumeId },
@@ -3841,17 +4041,17 @@ export class ClaudeChatViewManager
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
     const transcript = await this.readTranscript(sessionId);
-    entry.session.start({
+    const options = {
       cwd: folder,
-      target: { kind: 'resume', sessionId },
+      target: { kind: 'resume' as const, sessionId },
       sessionId: undefined,
-      config: this.configFor(entry),
       initialItems: transcript.items,
       initialTodos: transcript.todos,
       initialTodoHistory: transcript.todoHistory,
       // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
       initialName: this.store.getName(sessionId),
-    });
+    };
+    await this.startExisting(entry, sessionId, options, transcript.models);
   }
 
   /**
@@ -3892,6 +4092,17 @@ export class ClaudeChatViewManager
     // 元のタブが開いていればその設定、無ければ元idの保存値を引き継ぐ
     const source = this.panels.get(sourceId);
     const forkId = randomSessionId();
+    // ローカルの会話の分岐は、分岐先の推論先を照合できてからタブを作る（Issue #2422）
+    const isLocalSource = this.local.selectionOf(sourceId) !== undefined;
+    let prepared = isLocalSource
+      ? await this.withLocalProgress(() =>
+          this.local.prepareFork(sourceId, forkId, { hasCloud: false }),
+        )
+      : undefined;
+    if (prepared?.ok === false) {
+      void vscode.window.showErrorMessage(`Claude Code: 分岐できません。${prepared.message}`);
+      return undefined;
+    }
     const entry = this.buildEntry(
       folder,
       `${LABEL}: ${title}`,
@@ -3910,7 +4121,19 @@ export class ClaudeChatViewManager
     if (advisorEnabled()) await this.registerAdvisor(entry, forkId);
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, forkId);
-    const transcript = cutTranscript(await this.readTranscript(sourceId), cut);
+    const sourceTranscript = await this.readTranscript(sourceId);
+    prepared ??= await this.local.prepareFork(sourceId, forkId, sourceTranscript.models);
+    if (!prepared.ok) {
+      this.teardown(entry);
+      void vscode.window.showErrorMessage(
+        `Claude Code: 分岐できません。${prepared.message}。元の会話を開いて確かめてください`,
+      );
+      return undefined;
+    }
+    if (prepared.launch !== undefined) {
+      entry.modelSettings = localModelSettings(prepared.launch);
+    }
+    const transcript = cutTranscript(sourceTranscript, cut);
     // 最初のresultまで分岐先のtranscriptは無い。再読込で復元するときは元idから分岐し直す
     await this.savePendingFork(forkId, {
       sourceId,
@@ -3934,6 +4157,9 @@ export class ClaudeChatViewManager
       // 途中からの分岐の`title`は「分岐」「修正」の見出しで、会話の名前ではない
       ...(cut === undefined ? { initialName: title } : {}),
     });
+    if (prepared.launch !== undefined) {
+      this.noteLocalLaunch(entry, prepared.launch);
+    }
     // 元のタブが開いていてplan中なら、分岐先もplan modeで始める（Issue #2217）。
     // 戻し先（`permissionMode`）は元のタブの値。元のタブが閉じていれば引き継がない
     if (source?.session.getState().planMode === true) {
@@ -4175,6 +4401,10 @@ export class ClaudeChatViewManager
     resendText: string | undefined,
     prefill: ComposerPrefill,
   ): Promise<boolean> {
+    const inference = await this.successorInference(source);
+    if (!inference.ok) {
+      return false;
+    }
     const sessionId = await this.openNew(
       source.cwd,
       undefined,
@@ -4184,6 +4414,8 @@ export class ClaudeChatViewManager
       source.permissionMode,
       // 分岐と同じく、元のタブのプロファイルで起動する（Issue #2427）
       source.session.getProfile(),
+      undefined,
+      inference.launch,
     );
     const opened = sessionId === undefined ? undefined : this.panels.get(sessionId);
     if (sessionId === undefined || opened === undefined) {
@@ -4985,27 +5217,34 @@ export class ClaudeChatViewManager
     items: ChatState['items'];
     todos: ChatState['todos'];
     todoHistory: ChatState['todoHistory'];
+    /** 応答に残っていたモデル（Issue #2422）。履歴を読めなければ、どのモデルの応答も無い扱い。 */
+    models: TranscriptModels;
   }> {
-    const empty = { items: [], todos: [], todoHistory: [] };
+    const empty = { items: [], todos: [], todoHistory: [], models: { hasCloud: false } };
     const filePath = await this.store.resolveTranscriptPath(sessionId);
     if (filePath === undefined) {
       return empty;
     }
     const builder = createTranscriptBuilder();
+    const scanner = new TranscriptModelScanner();
+    const push = (line: string): void => {
+      builder.push(line);
+      scanner.push(line);
+    };
     // 全文・行配列を経由せず1行ずつ流し込む。`forEachLine` を持たないポート（テストの
     // フェイク等）では `readTextFile` へ退避する（issue #1325）
     if (this.fs.forEachLine !== undefined) {
-      const ok = await this.fs.forEachLine(filePath, (line) => builder.push(line));
-      return ok ? builder.result() : empty;
+      const ok = await this.fs.forEachLine(filePath, push);
+      return ok ? { ...builder.result(), models: scanner.result() } : empty;
     }
     const content = await this.fs.readTextFile(filePath);
     if (content === undefined) {
       return empty;
     }
     for (const line of content.split('\n')) {
-      builder.push(line);
+      push(line);
     }
-    return builder.result();
+    return { ...builder.result(), models: scanner.result() };
   }
 
   /**
@@ -5084,17 +5323,18 @@ export class ClaudeChatViewManager
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
     const transcript = await this.readTranscript(sessionId);
-    entry.session.start({
+    const options = {
       cwd,
-      target: { kind: 'resume', sessionId },
+      target: { kind: 'resume' as const, sessionId },
       sessionId: undefined,
-      config: this.configFor(entry),
       initialItems: transcript.items,
       initialTodos: transcript.todos,
       initialTodoHistory: transcript.todoHistory,
       // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
       initialName: this.store.getName(sessionId),
-    });
+    };
+    await this.startExisting(entry, sessionId, options, transcript.models);
+    if (entry.disposed) return;
     entry.limitAutoResume.restore(state);
   }
 
@@ -5121,18 +5361,19 @@ export class ClaudeChatViewManager
     this.registerSessionMessaging(entry, forkId);
     // 途中の発言からの分岐は、最初の起動と同じ位置で切って起動し直す（Issue #2210）
     const cut = readForkCut(pending.cut);
-    const transcript = cutTranscript(await this.readTranscript(pending.sourceId), cut);
+    const source = await this.readTranscript(pending.sourceId);
+    const transcript = cutTranscript(source, cut);
     entry.session.onForkSettled = (id) => this.settleFork(pending.sourceId, id);
-    entry.session.start({
+    const options = {
       cwd: pending.cwd,
       target: forkTarget(pending.sourceId, cut),
       sessionId: forkId,
-      config: this.configFor(entry),
       initialItems: transcript.items,
       initialTodos: transcript.todos,
       initialTodoHistory: transcript.todoHistory,
       initialName: this.store.getName(forkId),
-    });
+    };
+    await this.startExisting(entry, forkId, options, source.models);
   }
 
   /**
@@ -5227,8 +5468,23 @@ export class ClaudeChatViewManager
     const cwd = entry.cwd;
     // 会話を消しても、このタブで選んだ承認方法は持ち越す（Issue #1888）
     const permissionMode = entry.permissionMode;
+    // ローカルの会話は、消した後も同じ推論先で始める。照合できなければ消さない（Issue #2422）
+    const inference = await this.successorInference(entry);
+    if (!inference.ok) {
+      return;
+    }
     this.teardown(entry);
-    await this.openNew(cwd, undefined, undefined, false, undefined, permissionMode);
+    await this.openNew(
+      cwd,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      permissionMode,
+      undefined,
+      undefined,
+      inference.launch,
+    );
   }
 
   /**
@@ -5389,7 +5645,8 @@ export class ClaudeChatViewManager
       return owner.kind === 'deleted' ? 'deleted' : launch;
     });
 
-    session.sendGuard = () => this.takeoverRefusal(entry);
+    session.sendGuard = () => entry.localHold ?? this.takeoverRefusal(entry);
+    session.setLocalInferenceResolver(this.local.resolve);
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),
       (status) => this.onLoopStatus(entry, status),
@@ -5853,6 +6110,10 @@ export class ClaudeChatViewManager
         if (choice !== NEW_CONVERSATION) {
           return;
         }
+        const inference = await this.successorInference(entry);
+        if (!inference.ok) {
+          return;
+        }
         // 承認方法は元のタブの値を持ち越す（Issue #1888）
         const sessionId = await this.openNew(
           entry.cwd,
@@ -5863,6 +6124,8 @@ export class ClaudeChatViewManager
           entry.permissionMode,
           // 元の会話と同じアカウントで続ける（Issue #2427）
           entry.session.getProfile(),
+          undefined,
+          inference.launch,
         );
         const next = sessionId === undefined ? undefined : this.panels.get(sessionId);
         if (next !== undefined && outcome.text !== '') {
@@ -6405,7 +6668,7 @@ export class ClaudeChatViewManager
         settings,
         reflexJudgeDeps(
           'claude',
-          this.conversationInferenceFor(entry.session.threadId),
+          this.conversationInferenceOf(entry),
           this.claudePath(),
           (message) => this.log.warn(message),
           signal,
@@ -6945,7 +7208,7 @@ export class ClaudeChatViewManager
         // Advisor（issue #957）。設定で無効なら`undefined`が返り、計画にも載らない
         const advisor = createLoopAdvisorConfig(
           'claude',
-          this.conversationInferenceFor(entry.session.threadId),
+          this.conversationInferenceOf(entry),
           this.log,
           (advice, iteration, runId) =>
             entry.session.noteSecondOpinion(
@@ -6959,11 +7222,7 @@ export class ClaudeChatViewManager
         const plan = normalizeLoopPlan(
           m['plan'],
           readChatLoopEngineeringConfig(),
-          createGoalLoopOptions(
-            'claude',
-            this.conversationInferenceFor(entry.session.threadId),
-            this.log,
-          ),
+          createGoalLoopOptions('claude', this.conversationInferenceOf(entry), this.log),
           advisor,
           doneCheck,
         );
@@ -7446,6 +7705,11 @@ export function deriveTitle(state: ChatState, pinnedName?: string): string | und
   }
   const text = first.text.replace(/\s+/gu, ' ').trim();
   return `${LABEL}: ${text.length > 32 ? `${text.slice(0, 32)}…` : text}`;
+}
+
+/** ローカルの会話のモデル設定。effortは推論先が受け付けないため送らない（Issue #2422）。 */
+function localModelSettings(launch: LocalLaunch): SessionModelSettings {
+  return { model: launch.modelId, effort: '' };
 }
 
 function randomSessionId(): string {

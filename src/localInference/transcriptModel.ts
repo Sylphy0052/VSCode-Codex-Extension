@@ -11,18 +11,52 @@ export function looksLikeLocalModel(model: string): boolean {
   return /[^:]:[^:]/.test(model) && !CLOUD_MODEL_WITH_COLON.test(model);
 }
 
-/** Claude Codeの履歴の1行が、ローカルのモデルの応答ならそのモデル名を返す。 */
-export function localModelInTranscriptLine(line: string): string | undefined {
-  // 大半の行はここで終わる。JSONとして読むのは候補の行だけにする
-  if (!line.includes('"assistant"') || !/"model"\s*:\s*"[^"]*:/.test(line)) {
-    return undefined;
-  }
+/** 履歴の応答に残っていたモデル。 */
+export interface TranscriptModels {
+  /** ローカルらしいモデル名。無ければ`undefined`。 */
+  local?: string | undefined;
+  /** クラウドのモデルの応答があったか。 */
+  hasCloud: boolean;
+}
+
+/** 応答の行のモデル名。CLIが作った行（`<synthetic>`）と、応答でない行は`undefined`。 */
+function modelOfLine(line: string): string | undefined {
   try {
     const entry = JSON.parse(line) as { type?: unknown; message?: { model?: unknown } } | null;
     const model = entry?.type === 'assistant' ? entry.message?.model : undefined;
-    return typeof model === 'string' && looksLikeLocalModel(model) ? model : undefined;
+    return typeof model === 'string' && model !== '' && !model.startsWith('<') ? model : undefined;
   } catch {
     // 書き込み途中の行
     return undefined;
+  }
+}
+
+/** Claude Codeの履歴を1行ずつ渡し、応答のモデルを集める。 */
+export class TranscriptModelScanner {
+  private local: string | undefined;
+  private hasCloud = false;
+
+  push(line: string): void {
+    // 大半の行はここで終わる。JSONとして読むのは、結果が変わりうる行だけにする
+    if (this.local !== undefined || !line.includes('"assistant"')) {
+      return;
+    }
+    const pattern = this.hasCloud ? /"model"\s*:\s*"[^"]*:/ : /"model"\s*:/;
+    if (!pattern.test(line)) {
+      return;
+    }
+    const model = modelOfLine(line);
+    if (model === undefined) {
+      return;
+    }
+    if (looksLikeLocalModel(model)) {
+      this.local = model;
+    } else {
+      this.hasCloud = true;
+    }
+  }
+
+  result(): TranscriptModels {
+    return { local: this.local, hasCloud: this.hasCloud };
   }
 }
