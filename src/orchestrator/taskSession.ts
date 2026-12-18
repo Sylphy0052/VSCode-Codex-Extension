@@ -71,6 +71,11 @@ export interface TaskSessionConfig {
 
 export interface TaskSessionInput {
   /**
+   * Codexで会話を動かすアカウントのプロファイルID（Issue #2427）。省略は既定のアカウント。
+   * 解決できないときは既定のアカウントへ切り替えず、開始を失敗させる。
+   */
+  profileId?: string;
+  /**
    * このセッションの役割（design.md §16.23）。既定は `task`（従来どおりのタスク用）。
    *
    * `orchestrator` はrunごとに1つだけ開く「人と話すセッション」で、依存グラフのノードでは

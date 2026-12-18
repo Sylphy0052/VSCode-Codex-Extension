@@ -44,6 +44,7 @@ import type { ClaudeSpawnPort } from './claude/streamSession';
 import type { ClaudeConfig } from './claude/types';
 import { AppServerClient } from './codex/appServerClient';
 import { codexPaths, nodeLocatorDeps, resolveCodexHome } from './codex/cliLocator';
+import { CodexProfileStore } from './codex/profileStore';
 import { codexSpawnEnv } from './codex/spawnEnv';
 import { CodexProvider } from './codex/provider';
 import type { CodexConfig, SessionMeta, SessionSummary } from './codex/types';
@@ -897,7 +898,20 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       await vscode.commands.executeCommand('codex.controlPanel.focus');
       panel.revealSection('codexImport');
     },
-    (onNotification, onServerRequest, onDisconnect) => {
+    (onNotification, onServerRequest, onDisconnect, profileHome) => {
+      if (profileHome !== undefined) {
+        // プロファイルの接続は`CODEX_HOME`を向け、認証の環境変数を外す（Issue #2427）。
+        // テスト用の差し替えは既定の接続だけに効く
+        return new AppServerConnection(
+          codexPath,
+          log,
+          onNotification,
+          onServerRequest,
+          onDisconnect,
+          undefined,
+          () => codexSpawnEnv({ profileHome }),
+        );
+      }
       chatConnectionHandlers = { onNotification, onServerRequest };
       const real = new AppServerConnection(
         codexPath,
@@ -930,6 +944,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     pinnedSessions,
     { marks: manuallyNamedSessions },
     context.workspaceState,
+    // 会話ごとのアカウントのプロファイル（Issue #2427）。保存先は既定のホームの下
+    { store: new CodexProfileStore(home) },
   );
   context.subscriptions.push(chat);
 

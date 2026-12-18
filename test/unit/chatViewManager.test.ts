@@ -3414,6 +3414,8 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
     interface CapabilitiesEntry {
       cwd: string;
       session: { threadId: string | undefined };
+      /** 会話の要求を送る接続（Issue #2427）。 */
+      connection: FakeAppServerConnection;
     }
     type CapabilitiesResult = {
       launch: { ok: boolean; items?: Array<Record<string, unknown>>; warnings?: string[] };
@@ -3425,7 +3427,11 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
       reply: (connection: FakeAppServerConnection) => void,
     ): Promise<CapabilitiesResult> {
       const { manager, connection } = createManager();
-      const entry: CapabilitiesEntry = { cwd: '/workspace/root', session: { threadId } };
+      const entry: CapabilitiesEntry = {
+        cwd: '/workspace/root',
+        session: { threadId },
+        connection,
+      };
       const pending = (
         manager as unknown as {
           capabilitiesOf: (e: CapabilitiesEntry) => Promise<CapabilitiesResult>;
