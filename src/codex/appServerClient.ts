@@ -43,6 +43,7 @@ import {
 import { parseModelList, readNextCursor, type ModelInfo } from './modelCatalog';
 import { parsePluginInstalled, parsePluginProvides, type PluginReadRef } from './pluginsStatus';
 import { parseSkillsList } from './skillsStatus';
+import { codexSpawnEnv } from './spawnEnv';
 import {
   normalizeThreadList,
   parseThreadListPage,
@@ -124,21 +125,29 @@ export class AppServerClient {
    * 指示から分岐したときに実行中のターン自身を指してCLIに拒否され、完了後は消したかった
    * 指示が分岐先に残る。
    */
-  async forkThread(threadId: string, beforeTurnId: string): Promise<ForkResult> {
+  async forkThread(
+    threadId: string,
+    beforeTurnId: string,
+    profileHome?: string,
+  ): Promise<ForkResult> {
     if (!isSessionId(threadId) || !isSessionId(beforeTurnId)) {
       return { ok: false, error: '不正なidです' };
     }
 
-    const result = await this.call<string>(async (request) => {
-      const forked = await request('thread/fork', { threadId, beforeTurnId });
-      if (forked.error !== undefined) {
-        return { ok: false, error: forked.error.message };
-      }
-      const newId = readThreadResponseId(forked.result);
-      return newId === undefined
-        ? { ok: false, error: '分岐後のスレッドidを読み取れませんでした' }
-        : { ok: true, value: newId };
-    });
+    const result = await this.call<string>(
+      async (request) => {
+        const forked = await request('thread/fork', { threadId, beforeTurnId });
+        if (forked.error !== undefined) {
+          return { ok: false, error: forked.error.message };
+        }
+        const newId = readThreadResponseId(forked.result);
+        return newId === undefined
+          ? { ok: false, error: '分岐後のスレッドidを読み取れませんでした' }
+          : { ok: true, value: newId };
+      },
+      undefined,
+      profileHome,
+    );
 
     return result.ok ? { ok: true, threadId: result.value } : { ok: false, error: result.error };
   }
@@ -255,20 +264,24 @@ export class AppServerClient {
   }
 
   /** 別プロセスから、保存済みのスレッドを履歴本文なしで取得できるか確認する。 */
-  async hasPersistedThread(threadId: string): Promise<boolean> {
+  async hasPersistedThread(threadId: string, profileHome?: string): Promise<boolean> {
     if (!isSessionId(threadId)) {
       return false;
     }
-    const result = await this.call<boolean>(async (request) => {
-      const response = await request('thread/read', { threadId, includeTurns: false });
-      if (response.error !== undefined) {
-        return {
-          ok: false,
-          error: `thread/readがエラーを返しました (code ${response.error.code})`,
-        };
-      }
-      return { ok: true, value: readThreadResponseId(response.result) === threadId };
-    });
+    const result = await this.call<boolean>(
+      async (request) => {
+        const response = await request('thread/read', { threadId, includeTurns: false });
+        if (response.error !== undefined) {
+          return {
+            ok: false,
+            error: `thread/readがエラーを返しました (code ${response.error.code})`,
+          };
+        }
+        return { ok: true, value: readThreadResponseId(response.result) === threadId };
+      },
+      undefined,
+      profileHome,
+    );
     if (!result.ok) {
       this.log.warn(`引き継ぎ元の保存状況を照会できませんでした: ${result.error}`);
       return false;
@@ -279,13 +292,17 @@ export class AppServerClient {
   /**
    * 名称未設定のスレッドへ表示名を保存する。既存名の上書き判断は呼び出し側が行う。
    */
-  async setThreadName(threadId: string, name: string): Promise<boolean> {
-    const result = await this.call<void>(async (request) => {
-      const response = await request('thread/name/set', { threadId, name });
-      return response.error === undefined
-        ? { ok: true, value: undefined }
-        : { ok: false, error: response.error.message };
-    });
+  async setThreadName(threadId: string, name: string, profileHome?: string): Promise<boolean> {
+    const result = await this.call<void>(
+      async (request) => {
+        const response = await request('thread/name/set', { threadId, name });
+        return response.error === undefined
+          ? { ok: true, value: undefined }
+          : { ok: false, error: response.error.message };
+      },
+      undefined,
+      profileHome,
+    );
     if (!result.ok) {
       this.log.warn(`スレッド名を更新できませんでした: ${result.error}`);
       return false;
@@ -931,9 +948,11 @@ export class AppServerClient {
   private call<T>(
     body: (request: Request, notify: NotificationBus) => Promise<CallResult<T>>,
     timeoutOverrideMs?: number,
+    /** プロファイルの会話の問い合わせは、そのホームで動かす（Issue #2427）。 */
+    profileHome?: string,
   ): Promise<CallResult<T>> {
     return new Promise<CallResult<T>>((resolve) => {
-      const env = this.spawnEnv();
+      const env = profileHome === undefined ? this.spawnEnv() : codexSpawnEnv({ profileHome });
       const proc = spawn(this.codexPath(), ['app-server'], {
         stdio: ['pipe', 'pipe', 'pipe'],
         ...(env === undefined ? {} : { env }),

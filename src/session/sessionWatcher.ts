@@ -53,6 +53,39 @@ export class SessionWatcher implements vscode.Disposable {
       archived.onDidCreate(() => handlers.onIndexChanged()),
       archived.onDidDelete(() => handlers.onIndexChanged()),
     );
+    this.watchProfiles(paths, handlers);
+  }
+
+  /**
+   * プロファイルのホーム（`<home>/profiles/<id>/`）の履歴を監視する（Issue #2427）。
+   * 後から追加されたプロファイルも拾えるよう、IDはワイルドカードにする。使用量は既定の
+   * アカウントのものだけを出すため、追記（`onRolloutChanged`）には使わない。
+   */
+  private watchProfiles(paths: CodexPaths, handlers: SessionWatcherHandlers): void {
+    const root = vscode.Uri.file(`${paths.home}/profiles`);
+    const rollouts = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(root, '*/sessions/**/rollout-*.jsonl'),
+      false,
+      true,
+      true,
+    );
+    const index = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(root, '*/session_index.jsonl'),
+    );
+    const archived = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(root, '*/archived_sessions/rollout-*.jsonl'),
+    );
+    this.disposables.push(
+      rollouts,
+      index,
+      archived,
+      rollouts.onDidCreate((uri) => handlers.onRolloutCreated(uri.fsPath)),
+      index.onDidCreate(() => handlers.onIndexChanged()),
+      index.onDidChange(() => handlers.onIndexChanged()),
+      index.onDidDelete(() => handlers.onIndexChanged()),
+      archived.onDidCreate(() => handlers.onIndexChanged()),
+      archived.onDidDelete(() => handlers.onIndexChanged()),
+    );
   }
 
   dispose(): void {

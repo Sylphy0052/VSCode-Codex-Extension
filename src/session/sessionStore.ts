@@ -1,4 +1,4 @@
-import type { CodexPaths } from '../codex/cliLocator';
+import { codexPaths, type CodexPaths } from '../codex/cliLocator';
 import { summarize } from '../codex/conversation';
 import { parseSessionIndex } from '../codex/sessionIndex';
 import {
@@ -8,12 +8,14 @@ import {
   sessionIdFromRolloutName,
 } from '../codex/sessionMeta';
 import type { SessionMeta, SessionSummary } from '../codex/types';
+import { isValidProfileId } from '../provider/profileIndex';
 import { mapWithLimit } from '../util/concurrency';
 import { basenameOf, isWithinAnyRoot } from '../util/paths';
 import type {
   FileSystemPort,
   MetaCachePort,
   PersistedThreadLookupPort,
+  ProfileHomesPort,
   ThreadListPort,
   ThreadNameSetterPort,
 } from './ports';
@@ -73,6 +75,21 @@ interface RolloutLocation {
   archived: boolean;
 }
 
+/** rolloutを探すホーム。既定のホームは`profileId`を持たない（Issue #2427）。 */
+interface RolloutSource {
+  paths: CodexPaths;
+  profileId: string | undefined;
+}
+
+/** 件数の上限。安全な整数でないときは既存の挙動（無制限扱い）に合わせる。 */
+function limitOf(maxEntries: number): number {
+  return Number.isSafeInteger(maxEntries) ? Math.max(0, maxEntries) : Number.POSITIVE_INFINITY;
+}
+
+function byUpdatedDesc(a: SessionSummary, b: SessionSummary): number {
+  return a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0;
+}
+
 /**
  * 与えられたパスがいずれかのワークスペースフォルダの配下か。
  * `/a/b` が `/a/bc` を誤って含まないよう境界を厳密に見る。
@@ -98,12 +115,30 @@ export class SessionStore {
   /** app-serverの反映待ちに同じスレッドへ更新要求を重ねない。 */
   private readonly requestedThreadNameUpdates = new Set<string>();
   private fileFallback: { key: string; expiresAt: number; result: ListResult } | undefined;
+  /** プロファイルのホームの一覧（Issue #2427）。無ければ既定のホームだけを読む。 */
+  private profileHomes: ProfileHomesPort | undefined;
+  /** プロファイル分のファイル読みの結果。`invalidateFileFallback`で捨てる。 */
+  private profileList: { key: string; expiresAt: number; result: ListResult } | undefined;
+  /**
+   * 会話ID→持ち主（プロファイルID。既定は`null`）。rolloutは置き場所が変わらないため、
+   * 一覧で分かった結果を覚えて、持ち主の探索を省く（Issue #2427）。
+   */
+  private readonly ownerCache = new Map<string, string | null>();
+
+  private readonly defaultSource: RolloutSource;
 
   constructor(
     private readonly fs: FileSystemPort,
     private readonly paths: CodexPaths,
     private readonly cache: MetaCachePort,
-  ) {}
+  ) {
+    this.defaultSource = { paths, profileId: undefined };
+  }
+
+  /** プロファイルのホームを一覧へ合流させる。呼ばなければ既定のホームだけを読む。 */
+  attachProfileHomes(port: ProfileHomesPort): void {
+    this.profileHomes = port;
+  }
 
   /** `thread/list` を使えるようにする。呼ばなければ従来どおりファイル読みのみで動く。 */
   attachThreadList(port: ThreadListPort): void {
@@ -126,6 +161,16 @@ export class SessionStore {
    * その理由を `threadListFallbackReason` に残す（黙って表示が変わらないようにするため）。
    */
   async list(options: ListOptions): Promise<ListResult> {
+    const base = await this.listDefault(options);
+    const profiles = await this.profileSources();
+    if (profiles.length === 0) {
+      return base;
+    }
+    const extra = await this.listProfiles(options, profiles);
+    return this.mergeResults(base, [extra], options.maxEntries);
+  }
+
+  private async listDefault(options: ListOptions): Promise<ListResult> {
     const fallbackKey = JSON.stringify(options);
     if (
       this.fileFallback !== undefined &&
@@ -205,6 +250,83 @@ export class SessionStore {
   /** ロールアウトまたは索引が変化したため、退避時キャッシュを捨てる。 */
   invalidateFileFallback(): void {
     this.fileFallback = undefined;
+    this.profileList = undefined;
+  }
+
+  /** 登録されたプロファイルのホーム。取れなければ既定だけで続ける。 */
+  private async profileSources(): Promise<RolloutSource[]> {
+    if (this.profileHomes === undefined) {
+      return [];
+    }
+    try {
+      return (await this.profileHomes()).map((p) => ({
+        paths: codexPaths(p.homeDir),
+        profileId: p.id,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * プロファイル分をファイル読みで一覧にする。1つの読み込みに失敗しても、他のプロファイルと
+   * 既定の一覧は出す。
+   */
+  private async listProfiles(
+    options: ListOptions,
+    sources: RolloutSource[],
+    archivedOnly = false,
+  ): Promise<ListResult> {
+    const key = JSON.stringify([options, archivedOnly, sources.map((s) => s.profileId)]);
+    if (
+      this.profileList !== undefined &&
+      this.profileList.key === key &&
+      this.profileList.expiresAt > Date.now()
+    ) {
+      return this.profileList.result;
+    }
+    const parts: ListResult[] = [];
+    for (const source of sources) {
+      try {
+        parts.push(await this.listFromFiles(options, archivedOnly, source));
+      } catch {
+        // 壊れたプロファイル1つのために、他の履歴を隠さない
+      }
+    }
+    const result = this.mergeResults(
+      { sessions: [], skippedIndexLines: 0, unresolved: 0 },
+      parts,
+      options.maxEntries,
+    );
+    this.profileList = { key, expiresAt: Date.now() + FILE_FALLBACK_CACHE_MS, result };
+    return result;
+  }
+
+  /** 並べ替えと最大件数は合流後に適用する。同じIDは先に出た方（既定）を残す。 */
+  private mergeResults(base: ListResult, parts: ListResult[], maxEntries: number): ListResult {
+    const seen = new Set<string>();
+    const merged: SessionSummary[] = [];
+    for (const session of [...base.sessions, ...parts.flatMap((p) => p.sessions)]) {
+      if (!seen.has(session.id)) {
+        seen.add(session.id);
+        merged.push(session);
+      }
+    }
+    const sessions = merged.sort(byUpdatedDesc).slice(0, limitOf(maxEntries));
+    for (const session of sessions) {
+      this.ownerCache.set(session.id, session.profileId ?? null);
+    }
+    const sum = (pick: (r: ListResult) => number | undefined): number =>
+      [base, ...parts].reduce((n, r) => n + (pick(r) ?? 0), 0);
+    return {
+      ...base,
+      sessions,
+      skippedIndexLines: sum((r) => r.skippedIndexLines),
+      unresolved: sum((r) => r.unresolved),
+      ...(base.filteredOut === undefined && parts.every((p) => p.filteredOut === undefined)
+        ? {}
+        : { filteredOut: sum((r) => r.filteredOut) }),
+    };
   }
 
   /** `thread/list`の1ページにスコープ絞り込みとrolloutの実在確認を適用する。 */
@@ -271,7 +393,13 @@ export class SessionStore {
    * `ThreadListParams.archived`）。`list`は指定しないため、archive済みはここでファイルから拾う。
    */
   async listArchived(options: ListOptions): Promise<SessionSummary[]> {
-    return (await this.listFromFiles(options, true)).sessions;
+    const base = await this.listFromFiles(options, true);
+    const profiles = await this.profileSources();
+    if (profiles.length === 0) {
+      return base.sessions;
+    }
+    const extra = await this.listProfiles(options, profiles, true);
+    return this.mergeResults(base, [extra], options.maxEntries).sessions;
   }
 
   /**
@@ -283,13 +411,17 @@ export class SessionStore {
    *
    * `archivedOnly`ならarchive済みのロールアウトだけを並べる（`listArchived`）。
    */
-  private async listFromFiles(options: ListOptions, archivedOnly = false): Promise<ListResult> {
-    const content = await this.fs.readTextFile(this.paths.sessionIndex);
+  private async listFromFiles(
+    options: ListOptions,
+    archivedOnly = false,
+    source: RolloutSource = this.defaultSource,
+  ): Promise<ListResult> {
+    const content = await this.fs.readTextFile(source.paths.sessionIndex);
     const { entries, skipped } =
       content === undefined ? { entries: [], skipped: 0 } : parseSessionIndex(content);
     const indexed = new Map(entries.map((e) => [e.id, e]));
 
-    const locations = await this.locateRollouts();
+    const locations = await this.locateRollouts(source);
     const located = [...locations.entries()].filter(
       ([, location]) => !archivedOnly || location.archived,
     );
@@ -325,6 +457,7 @@ export class SessionStore {
         updatedAt,
         cwd: meta.cwd,
         archived: location.archived,
+        ...(source.profileId === undefined ? {} : { profileId: source.profileId }),
       });
     }
 
@@ -405,21 +538,29 @@ export class SessionStore {
     if (ids.length === 0) {
       return [];
     }
-    const content = await this.fs.readTextFile(this.paths.sessionIndex);
-    const entries = content === undefined ? [] : parseSessionIndex(content).entries;
-    const indexed = new Map(entries.map((e) => [e.id, e]));
-    const locations = await this.locateRollouts();
+    const loaded = [await this.loadSource(this.defaultSource)];
+    // プロファイルは、既定に無いIDがあるときだけ読む
+    if (ids.some((id) => !loaded[0]?.locations.has(id))) {
+      for (const source of await this.profileSources()) {
+        try {
+          loaded.push(await this.loadSource(source));
+        } catch {
+          // 読めないプロファイルは飛ばす
+        }
+      }
+    }
 
     const resolved = await mapWithLimit(ids, MTIME_CONCURRENCY_LIMIT, async (id) => {
-      const location = locations.get(id);
-      if (location === undefined) {
+      const hit = loaded.find((l) => l.locations.has(id));
+      const location = hit?.locations.get(id);
+      if (hit === undefined || location === undefined) {
         return undefined;
       }
       const meta = await this.resolveMeta(id, location.filePath);
       if (meta === undefined) {
         return undefined;
       }
-      const entry = indexed.get(id);
+      const entry = hit.indexed.get(id);
       const updatedAt =
         entry?.updatedAt ?? new Date((await this.fs.mtimeMs(location.filePath)) ?? 0).toISOString();
       const session: SessionSummary = {
@@ -429,15 +570,102 @@ export class SessionStore {
         updatedAt,
         cwd: meta.cwd,
         archived: location.archived,
+        ...(hit.source.profileId === undefined ? {} : { profileId: hit.source.profileId }),
       };
       return session;
     });
     return resolved.filter((s): s is SessionSummary => s !== undefined);
   }
 
+  private async loadSource(source: RolloutSource): Promise<{
+    source: RolloutSource;
+    locations: Map<string, RolloutLocation>;
+    indexed: Map<string, { updatedAt: string; threadName?: string | undefined }>;
+  }> {
+    const content = await this.fs.readTextFile(source.paths.sessionIndex);
+    const entries = content === undefined ? [] : parseSessionIndex(content).entries;
+    return {
+      source,
+      locations: await this.locateRollouts(source),
+      indexed: new Map(entries.map((e) => [e.id, e])),
+    };
+  }
+
   /** 会話ビューアなど、全文を読む用途のためにロールアウトの場所を解決する。 */
   async resolveRolloutPath(sessionId: string): Promise<string | undefined> {
-    return (await this.locateRollouts()).get(sessionId)?.filePath;
+    return (await this.locateOne(sessionId))?.location.filePath;
+  }
+
+  /**
+   * 会話の持ち主のプロファイルID（Issue #2427）。既定のホームにあれば、またはどこにも無ければ
+   * `undefined`。登録が消えたプロファイルのディレクトリにあるときも、そのIDを返す（呼び出し側が
+   * 登録を確かめ、既定で開かずに断る）。一覧で分かった結果を先に見て、探索を省く。
+   */
+  async ownerOf(sessionId: string): Promise<string | undefined> {
+    const known = this.ownerCache.get(sessionId);
+    if (known !== undefined) {
+      return known ?? undefined;
+    }
+    const found = await this.locateOne(sessionId);
+    if (found !== undefined) {
+      this.ownerCache.set(sessionId, found.source.profileId ?? null);
+      return found.source.profileId;
+    }
+    const orphan = await this.locateInUnregisteredProfile(sessionId);
+    if (orphan !== undefined) {
+      this.ownerCache.set(sessionId, orphan);
+    }
+    return orphan;
+  }
+
+  /** 既定のホーム、登録済みのプロファイルの順に探す。 */
+  private async locateOne(
+    sessionId: string,
+  ): Promise<{ location: RolloutLocation; source: RolloutSource } | undefined> {
+    const own = (await this.locateRollouts(this.defaultSource)).get(sessionId);
+    if (own !== undefined) {
+      return { location: own, source: this.defaultSource };
+    }
+    for (const source of await this.profileSources()) {
+      try {
+        const location = (await this.locateRollouts(source)).get(sessionId);
+        if (location !== undefined) {
+          return { location, source };
+        }
+      } catch {
+        // 読めないプロファイルは飛ばす
+      }
+    }
+    return undefined;
+  }
+
+  /** 登録が消えたのにホームのディレクトリが残るプロファイルから探す。 */
+  private async locateInUnregisteredProfile(sessionId: string): Promise<string | undefined> {
+    const listSubdirectories = this.fs.listSubdirectories?.bind(this.fs);
+    if (listSubdirectories === undefined) {
+      return undefined;
+    }
+    try {
+      const registered = new Set((await this.profileSources()).map((s) => s.profileId));
+      const names = await listSubdirectories(`${this.paths.home}/profiles`);
+      for (const name of names) {
+        if (!isValidProfileId(name) || registered.has(name)) {
+          continue;
+        }
+        const location = (
+          await this.locateRollouts({
+            paths: codexPaths(`${this.paths.home}/profiles/${name}`),
+            profileId: name,
+          })
+        ).get(sessionId);
+        if (location !== undefined) {
+          return name;
+        }
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
   }
 
   /**
@@ -447,22 +675,27 @@ export class SessionStore {
    * 作成日時が古いセッションも確認できるよう、履歴一覧の掲載順には依存しない。
    */
   async resolveHandoffRolloutPath(sessionId: string): Promise<string | undefined> {
-    const filePath = await this.resolveRolloutPath(sessionId);
-    if (filePath === undefined) {
+    const found = await this.locateOne(sessionId);
+    if (found === undefined) {
       return undefined;
     }
+    const filePath = found.location.filePath;
     const meta = parseSessionMeta((await this.fs.readFirstLine(filePath)) ?? '');
     if (meta?.sessionId !== sessionId || this.persistedThreadLookup === undefined) {
       return undefined;
     }
-    return (await this.persistedThreadLookup(sessionId)) ? filePath : undefined;
+    return (await this.persistedThreadLookup(sessionId, found.source.profileId))
+      ? filePath
+      : undefined;
   }
 
   /** id → ロールアウトの所在。archived_sessions 配下かどうかがアーカイブ状態そのもの。 */
-  private async locateRollouts(): Promise<Map<string, RolloutLocation>> {
+  private async locateRollouts(
+    source: RolloutSource = this.defaultSource,
+  ): Promise<Map<string, RolloutLocation>> {
     const map = new Map<string, RolloutLocation>();
 
-    const active = await this.fs.listRollouts(this.paths.sessions);
+    const active = await this.fs.listRollouts(source.paths.sessions);
     for (const filePath of active) {
       const id = sessionIdFromRolloutName(basenameOf(filePath));
       if (id !== undefined) {
@@ -470,7 +703,7 @@ export class SessionStore {
       }
     }
 
-    const archived = await this.fs.listRollouts(this.paths.archivedSessions);
+    const archived = await this.fs.listRollouts(source.paths.archivedSessions);
     for (const filePath of archived) {
       const id = sessionIdFromRolloutName(basenameOf(filePath));
       if (id !== undefined) {
@@ -504,6 +737,17 @@ export class SessionStore {
   /** 実体が消えたセッションのキャッシュを落とす。 */
   async pruneCache(): Promise<number> {
     const locations = await this.locateRollouts();
+    // プロファイルの会話のメタも同じキャッシュに入る。読めないプロファイルがあるときは、
+    // その分を誤って捨てないよう何も消さない（Issue #2427）
+    for (const source of await this.profileSources()) {
+      try {
+        for (const id of (await this.locateRollouts(source)).keys()) {
+          locations.set(id, { filePath: '', archived: false });
+        }
+      } catch {
+        return 0;
+      }
+    }
     let removed = 0;
     for (const id of this.cache.keys()) {
       if (!locations.has(id)) {

@@ -62,6 +62,7 @@ import type { AccountView } from '../provider/account';
 import { decideCodexProfileLaunch } from './codexProfileLaunch';
 import { CodexConversations } from '../codex/conversationAdapter';
 import { codexPaths } from '../codex/cliLocator';
+import { readProfileHomeSettings, type ProfileHomeSettings } from '../codex/profileSettings';
 import { summarize } from '../codex/conversation';
 import { readThreadResponseId } from '../codex/jsonRpc';
 import {
@@ -774,6 +775,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private readonly profileConnections = new Map<string, AppServerConnectionPort>();
   /** 起動済みの接続で`account/read`を読めたアカウント。他のプロファイルとの重複判定に使う。 */
   private readonly profileAccounts = new Map<string, { name: string; account: AccountView }>();
+  /** プロファイルのホームの`config.toml`・`models_cache.json`。会話の設定の表示に使う。 */
+  private readonly profileHomeSettings = new Map<string, ProfileHomeSettings>();
   readonly conversations: CodexConversations;
   /**
    * `thread/start` の応答待ち。複数件を同時に持てる（design.md §16.10の3）。
@@ -986,6 +989,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (this.shuttingDown || connection === undefined) {
       return fail('プロファイルの接続が閉じられました');
     }
+    try {
+      this.profileHomeSettings.set(
+        profileId,
+        await readProfileHomeSettings(this.fs, decision.profile.homeDir),
+      );
+    } catch (e) {
+      // 表示用の値なので、読めなくても会話は始める（既定のホームの値で表示する）
+      this.log.warn(`プロファイルの設定ファイルを読めませんでした: ${errorMessage(e)}`);
+    }
     return { ok: true, profile: { id: profileId, connection, release } };
   }
 
@@ -1000,6 +1012,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const connection = this.profileConnections.get(profileId);
     this.profileConnections.delete(profileId);
     this.profileAccounts.delete(profileId);
+    this.profileHomeSettings.delete(profileId);
     connection?.dispose();
   }
 
@@ -1379,7 +1392,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private settingsSnapshotFor(
     entry: ChatPanel,
   ): ReturnType<SettingsProvider['snapshot']> & { observed: ObservedModelView | undefined } {
-    const snapshot = this.settings.snapshot();
+    const snapshot = this.snapshotForEntry(entry);
     return {
       ...snapshot,
       model: entry.modelSettings.model,
@@ -1388,6 +1401,20 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       // CLIが通知した実測値（Issue #2016）。選択欄は設定値のまま、入力欄の下に並べて出す
       observed: observedModelView(entry.modelSettings, entry.session.getState().observedModel),
     };
+  }
+
+  /**
+   * 会話の設定の表示用の値。プロファイルの会話は、そのホームの`config.toml`の既定と
+   * `models_cache.json`のモデル一覧で表示する（Issue #2427）。設定パネル全体は既定のまま。
+   */
+  private snapshotForEntry(entry: ChatPanel): ReturnType<SettingsProvider['snapshot']> {
+    const snapshot = this.settings.snapshot();
+    const own =
+      entry.profileId === undefined ? undefined : this.profileHomeSettings.get(entry.profileId);
+    if (own === undefined) {
+      return snapshot;
+    }
+    return { ...snapshot, defaults: own.defaults, models: own.models ?? snapshot.models };
   }
 
   /** 保存に失敗したときだけ`false`を返す（保存しない会話・保存先が無い場合は`true`）。 */
@@ -5632,7 +5659,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * Codexにfast modeは無い。
    */
   protected override sessionSettingsOf(entry: ChatPanel): SessionSettingsDetail {
-    const snapshot = this.settings.snapshot();
+    const snapshot = this.snapshotForEntry(entry);
     const task = entry.taskConfig;
     return {
       model: entry.modelSettings.model,

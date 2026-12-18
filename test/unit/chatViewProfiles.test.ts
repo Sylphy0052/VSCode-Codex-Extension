@@ -458,4 +458,21 @@ describe('ChatViewManager: 会話ごとのプロファイル (Issue #2427)', () 
     expect(result).toBeUndefined();
     expect(defaultConn.requests.some((r) => r.method === 'thread/start')).toBe(false);
   });
+  it('履歴の持ち主が削除済みのプロファイルなら、既定のアカウントで開かず理由を出す', async () => {
+    const { manager, defaultConn } = createManager({ ownerOf: async () => 'gone' });
+    await manager.openThread('thread-G', '削除済み', '/workspace/root');
+    expect(__mock.messages.errors).toHaveLength(1);
+    expect(__mock.messages.errors[0]).toContain('登録されていないプロファイル');
+    expect(defaultConn.requests.some((r) => r.method === 'thread/resume')).toBe(false);
+    expect(internals(manager).panels.size).toBe(0);
+  });
+
+  it('持ち主が既定なら（ownerOfが何も返さなければ）従来どおり既定の接続で開く', async () => {
+    const { manager, defaultConn, created } = createManager({ ownerOf: async () => undefined });
+    void manager.openThread('thread-D2', '既定', '/workspace/root');
+    await vi.waitFor(() =>
+      expect(defaultConn.requests.some((r) => r.method === 'thread/resume')).toBe(true),
+    );
+    expect(created).toEqual([]);
+  });
 });

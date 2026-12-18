@@ -9,6 +9,7 @@ import { PinnedSessionStore, pinKeyFor } from '../util/pinnedSessions';
 import { matchesSessionQuery, sessionNameHighlights } from '../util/sessionFilter';
 import { buildDateGroups, buildFolderGroups, type SessionGroup } from '../util/sessionGrouping';
 import { BackgroundList } from './backgroundList';
+import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import { formatAbsoluteTime, formatRelativeTime } from './relativeTime';
 import type { SessionActivityState } from './sessionActivity';
 import {
@@ -388,6 +389,11 @@ export function buildSessionTreeItem(
       `- cwd: \`${session.cwd ?? '不明'}\``,
       `- id: \`${session.id}\``,
       ...(session.archived ? ['- アーカイブ済み'] : []),
+      // 別アカウントのプロファイルの会話（Issue #2427）。名前は索引にあり一覧からは引けないため、
+      // 外部由来の文字を通さないIDだけをツールチップに出す
+      ...(session.profileId !== undefined
+        ? [`- プロファイル: \`${sanitizeInlineText(session.profileId, 40)}\``]
+        : []),
       // 旧「ピン留め済み」から文言変更（Issue #1366）
       ...(options.favorite ? ['- 後で実施'] : []),
       // 親スレッドが分かる場合のみ（issue #34、design.md §14.26）。切替はできないため、

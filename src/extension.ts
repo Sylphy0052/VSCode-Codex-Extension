@@ -637,6 +637,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     context.globalState.get<Record<string, SessionMeta>>(META_CACHE_KEY) ?? {},
   );
   const store = new SessionStore(nodeFileSystem, paths, cache);
+  // 会話ごとのアカウントのプロファイル（Issue #2427）。保存先は既定のホームの下
+  const codexProfiles = new CodexProfileStore(home);
+  store.attachProfileHomes(async () =>
+    (await codexProfiles.list()).map((p) => ({ id: p.id, homeDir: p.homeDir })),
+  );
+  // 会話の持ち主のプロファイルのホーム。プロファイルの会話を既定のホームで操作しない
+  const profileHomeOfThread = async (threadId: string): Promise<string | undefined> => {
+    const owner = await store.ownerOf(threadId);
+    return owner === undefined ? undefined : codexProfiles.dirFor(owner);
+  };
 
   const claudeHome = resolveClaudeHome(readClaudeConfig().configDir, nodeLocatorDeps);
   const claudeDirs = claudePaths(claudeHome);
@@ -698,7 +708,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   store.attachThreadList((limit, archivedSessionsDir, consumePage) =>
     appServer.listThreads(limit, archivedSessionsDir, consumePage),
   );
-  store.attachPersistedThreadLookup((threadId) => appServer.hasPersistedThread(threadId));
+  store.attachPersistedThreadLookup((threadId, profileId) =>
+    appServer.hasPersistedThread(
+      threadId,
+      profileId === undefined ? undefined : codexProfiles.dirFor(profileId),
+    ),
+  );
   store.attachThreadNameSetter((threadId, name) => appServer.setThreadName(threadId, name));
   const claudeModels = new ClaudeModelProbe(claudePath, log);
   const claudeAgents = new ClaudeAgentProbe(claudePath, log);
@@ -944,8 +959,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     pinnedSessions,
     { marks: manuallyNamedSessions },
     context.workspaceState,
-    // 会話ごとのアカウントのプロファイル（Issue #2427）。保存先は既定のホームの下
-    { store: new CodexProfileStore(home) },
+    // 会話ごとのアカウントのプロファイル（Issue #2427）。持ち主はrolloutの置き場所で決める
+    { store: codexProfiles, ownerOf: (threadId) => store.ownerOf(threadId) },
   );
   context.subscriptions.push(chat);
 
@@ -2232,7 +2247,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const roadmapIssuePort = createCliIssueListPort(nodeGitCommandRunner, nodeCliCommandRunner);
 
   const conversations = new ConversationViewManager(nodeFileSystem, store, log, (session, turnId) =>
-    forkFromTurn(codex, appServer, chat, tree, log, session, turnId),
+    forkFromTurn(codex, appServer, chat, tree, log, session, turnId, async (target) => {
+      const id = target.profileId ?? (await store.ownerOf(target.id));
+      return id === undefined ? undefined : { id, home: codexProfiles.dirFor(id) };
+    }),
   );
   context.subscriptions.push(conversations);
 
@@ -2342,7 +2360,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const approvalDisclosure = new ApprovalDisclosureLog();
   // archive・delete（Codex CLIのサブコマンド）。セッション一覧の右クリックとMission Control
   // （Issue #2149）が同じものを使う。別ウィンドウからの要求を受ける前に作っておく
-  const actions = new SessionActions(nodeCommandRunner, codexPath, codexEnv);
+  const actions = new SessionActions(nodeCommandRunner, codexPath, codexEnv, profileHomeOfThread);
   /**
    * 会話を閉じる・archive・deleteする（Issue #2149の1）。自ウィンドウのMission Controlからも、
    * 別ウィンドウから要求ファイルで届いた分からも、ここを通す。確認は要求元が済ませている。
@@ -3296,7 +3314,20 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
               .list({ ...options, maxEntries: MC_HISTORY_LIST_MIN })
               .then((r) => r.sessions)
               .catch(() => []),
-            readStateDbThreads(paths.home, log),
+            // プロファイルの会話も同じ目録へ書き留める（Issue #2427）。目録の項目は
+            // プロファイルIDを持たないが、開くときはrolloutの置き場所から持ち主を決める
+            readStateDbThreads(paths.home, log).then(async (base) => [
+              ...base,
+              ...(
+                await Promise.all(
+                  (await codexProfiles.list().catch(() => [])).map((p) =>
+                    readStateDbThreads(p.homeDir, log)
+                      .then((rows) => rows.map((r) => ({ ...r, profileId: p.id })))
+                      .catch(() => []),
+                  ),
+                )
+              ).flat(),
+            ]),
           ]);
           const sessions = mergeArchivedSessions(listed, [...archived, ...claudeMore]);
           // 全期間（Issue #2178）: 一覧で見かけたセッションを目録へ書き留め、目録とhandoffに
@@ -6494,10 +6525,13 @@ async function forkFromTurn(
   log: Logger,
   session: SessionSummary,
   turnId: string,
+  ownerOf: (target: SessionSummary) => Promise<{ id: string; home: string } | undefined>,
 ): Promise<boolean> {
+  // プロファイルの会話は、持ち主のホームで分岐する。既定のホームでは見つからず失敗する（Issue #2427）
+  const owner = await ownerOf(session);
   const result = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: 'この指示から分岐しています…' },
-    () => appServer.forkThread(session.id, turnId),
+    () => appServer.forkThread(session.id, turnId, owner?.home),
   );
 
   if (!result.ok) {
@@ -6508,7 +6542,12 @@ async function forkFromTurn(
   }
 
   log.info(`分岐しました: ${session.id} → ${result.threadId}`);
-  await chat.openThread(result.threadId, `${codex.tabTitle(session)} (分岐)`, session.cwd);
+  await chat.openThread(
+    result.threadId,
+    `${codex.tabTitle(session)} (分岐)`,
+    session.cwd,
+    owner?.id,
+  );
   tree.refresh();
   return true;
 }

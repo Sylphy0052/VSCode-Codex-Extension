@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { isSessionId } from '../codex/argvBuilder';
+import { codexSpawnEnv } from '../codex/spawnEnv';
 
 export type SessionAction = 'archive' | 'unarchive' | 'delete';
 
@@ -31,9 +32,17 @@ export function buildActionArgs(action: SessionAction, sessionId: string): strin
 }
 
 export const nodeCommandRunner: CommandRunner = {
-  run(executable: string, args: string[]): Promise<CommandResult> {
+  run(
+    executable: string,
+    args: string[],
+    _stdin?: string,
+    environment?: NodeJS.ProcessEnv,
+  ): Promise<CommandResult> {
     return new Promise((resolve) => {
-      execFile(executable, args, { timeout: 30_000 }, (error, _stdout, stderr) => {
+      // envを渡さないと、プロファイルの会話を既定のホームで操作してしまう（Issue #2427）
+      const options =
+        environment === undefined ? { timeout: 30_000 } : { timeout: 30_000, env: environment };
+      execFile(executable, args, options, (error, _stdout, stderr) => {
         if (error === null) {
           resolve({ code: 0, stderr });
           return;
@@ -51,14 +60,22 @@ export class SessionActions {
     private readonly codexPath: () => string,
     /** 子プロセスの環境。実行のたびに評価し、`undefined`なら継承する（Issue #2427）。 */
     private readonly spawnEnv: () => NodeJS.ProcessEnv | undefined = () => undefined,
+    /**
+     * 会話の持ち主のプロファイルのホーム。プロファイルの会話を既定のホームで操作しないための
+     * 口で、`undefined`なら既定（Issue #2427）。
+     */
+    private readonly profileHomeOf: (sessionId: string) => Promise<string | undefined> = () =>
+      Promise.resolve(undefined),
   ) {}
 
   async run(action: SessionAction, sessionId: string): Promise<CommandResult> {
+    const args = buildActionArgs(action, sessionId);
+    const profileHome = await this.profileHomeOf(sessionId);
     return this.runner.run(
       this.codexPath(),
-      buildActionArgs(action, sessionId),
+      args,
       undefined,
-      this.spawnEnv(),
+      profileHome === undefined ? this.spawnEnv() : codexSpawnEnv({ profileHome }),
     );
   }
 }

@@ -120,11 +120,17 @@ export type ThreadListPort = (
   consumePage?: ThreadListPageConsumer,
 ) => Promise<ThreadListOutcome>;
 
-/** 指定IDのスレッドを会話用とは別のapp-serverから取得できるか確認する口。 */
-export type PersistedThreadLookupPort = (threadId: string) => Promise<boolean>;
+/**
+ * 指定IDのスレッドを会話用とは別のapp-serverから取得できるか確認する口。
+ * プロファイルの会話は、持ち主のプロファイルのホームで確かめる（Issue #2427）。
+ */
+export type PersistedThreadLookupPort = (threadId: string, profileId?: string) => Promise<boolean>;
 
 /** `thread/list`で名前が空だったスレッドだけへ、導出した名前を保存する口。 */
 export type ThreadNameSetterPort = (threadId: string, name: string) => Promise<boolean>;
+
+/** 履歴を合流するプロファイルのホーム（Issue #2427）。プロファイルが無ければ空。 */
+export type ProfileHomesPort = () => Promise<Array<{ id: string; homeDir: string }>>;
 
 /** session_meta の永続キャッシュ。1行目は不変なので無効化はエントリ削除のみ。 */
 export interface MetaCachePort {
