@@ -1,3 +1,4 @@
+import { codexLoginCommand } from '../codex/spawnEnv';
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { AntigravityChats } from '../antigravity/chat';
@@ -152,6 +153,8 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
     /** Claude Codeのアカウントの保存先（Issue #1921）。未指定なら切り替えの操作を受け付けない。 */
     private readonly claudeAccounts?: ClaudeAccountDeps,
     private readonly antigravity?: Pick<AntigravityChats, 'sidebarData' | 'sidebarAction' | 'open'>,
+    /** 設定`codexHome`の解決後のホーム。空なら`codex login`をそのまま入力する（Issue #2427）。 */
+    private readonly codexLoginHome?: () => string | undefined,
   ) {}
 
   refreshAgyMcp(): void {
@@ -724,7 +727,7 @@ export class ControlPanelViewProvider implements vscode.WebviewViewProvider {
         this.log.warn(`ログイン用ターミナルの要求が不正です: ${JSON.stringify(m)}`);
         return;
       }
-      openLoginTerminal(cli);
+      openLoginTerminal(cli, this.codexLoginHome?.());
       return;
     }
 
@@ -1343,6 +1346,9 @@ const LOGIN_COMMANDS: Record<'codex' | 'claude', string> = {
 };
 
 /** ブラウザでの操作が必要なログインをターミナルへ委ねる（issue #29）。自動実行はしない。 */
-function openLoginTerminal(cli: 'codex' | 'claude'): void {
-  typeLoginCommand(LOGIN_COMMANDS[cli]);
+function openLoginTerminal(cli: 'codex' | 'claude', codexHome?: string): void {
+  // 設定`codexHome`があるときは、app-serverと同じホームへログインさせる
+  typeLoginCommand(
+    cli === 'codex' && codexHome !== undefined ? codexLoginCommand(codexHome) : LOGIN_COMMANDS[cli],
+  );
 }

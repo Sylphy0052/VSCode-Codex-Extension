@@ -112,6 +112,8 @@ export class AppServerClient {
      * テストからだけ差し替える。
      */
     private readonly maxLineBytes: number = MAX_APP_SERVER_LINE_BYTES,
+    /** 子プロセスの環境。起動のたびに評価し、`undefined`なら継承する（Issue #2427）。 */
+    private readonly spawnEnv: () => NodeJS.ProcessEnv | undefined = () => undefined,
   ) {}
 
   /**
@@ -931,7 +933,11 @@ export class AppServerClient {
     timeoutOverrideMs?: number,
   ): Promise<CallResult<T>> {
     return new Promise<CallResult<T>>((resolve) => {
-      const proc = spawn(this.codexPath(), ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const env = this.spawnEnv();
+      const proc = spawn(this.codexPath(), ['app-server'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        ...(env === undefined ? {} : { env }),
+      });
       const pending = new Map<number, (m: JsonRpcMessage) => void>();
       const notificationListeners = new Set<(message: JsonRpcMessage) => void>();
       const notify: NotificationBus = {

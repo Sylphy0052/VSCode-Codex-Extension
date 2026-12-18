@@ -112,6 +112,11 @@ export class AppServerConnection {
      * テストからだけ差し替える。
      */
     private readonly maxLineBytes: number = MAX_APP_SERVER_LINE_BYTES,
+    /**
+     * 子プロセスの環境。起動のたびに評価する。`undefined`を返すと従来どおり継承する
+     * （設定`codexHome`・プロファイルの`CODEX_HOME`を効かせるため。Issue #2427）。
+     */
+    private readonly spawnEnv: () => NodeJS.ProcessEnv | undefined = () => undefined,
   ) {
     this.frames = new FrameBuffer(maxLineBytes);
     // 常駐プロセスなので、設定の切替や利用者skillの追加・削除を次の会話へ効かせるには
@@ -147,7 +152,11 @@ export class AppServerConnection {
   }
 
   private async start(): Promise<void> {
-    const proc = spawn(this.codexPath(), ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const env = this.spawnEnv();
+    const proc = spawn(this.codexPath(), ['app-server'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(env === undefined ? {} : { env }),
+    });
     this.identity = {};
     this.proc = proc;
     this.connected = true;

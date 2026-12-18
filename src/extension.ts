@@ -44,6 +44,7 @@ import type { ClaudeSpawnPort } from './claude/streamSession';
 import type { ClaudeConfig } from './claude/types';
 import { AppServerClient } from './codex/appServerClient';
 import { codexPaths, nodeLocatorDeps, resolveCodexHome } from './codex/cliLocator';
+import { codexSpawnEnv } from './codex/spawnEnv';
 import { CodexProvider } from './codex/provider';
 import type { CodexConfig, SessionMeta, SessionSummary } from './codex/types';
 import {
@@ -172,7 +173,11 @@ import {
 import { ProviderRegistry } from './provider/registry';
 import type { AgentProvider } from './provider/types';
 import { createLogger, type Logger } from './log';
-import { configureHeadlessCliLog, configureHeadlessCliSharedDir } from './loop/headlessCli';
+import {
+  configureHeadlessCliCodexEnv,
+  configureHeadlessCliLog,
+  configureHeadlessCliSharedDir,
+} from './loop/headlessCli';
 import {
   buildSessionPresetQuickPickLabel,
   resolveWorkingDirectory,
@@ -681,7 +686,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
 
   // 単発の問い合わせ（fork・モデル一覧・エージェント一覧・MCP一覧・hooks一覧・ログイン状態）に
   // 使う。会話用の接続とは別プロセス
-  const appServer = new AppServerClient(codexPath, log);
+  // 起動のたびに設定`codexHome`を読む。空なら従来どおり拡張ホストの環境を継承する（Issue #2427）
+  const codexEnv = (): NodeJS.ProcessEnv | undefined =>
+    codexSpawnEnv({ configuredHome: readConfig().codexHome });
+  configureHeadlessCliCodexEnv(codexEnv);
+  const appServer = new AppServerClient(codexPath, log, undefined, undefined, codexEnv);
   // 履歴の取得はまずthread/listを試し、空か失敗ならファイル読みへ退避する（issue #45）。
   // storeの構築時点ではcodexPath（codexの解決結果）がまだ無いため、appServerを作った
   // ここで事後に配線する
@@ -697,7 +706,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const claudeSkills = new ClaudeSkillsProbe(claudePath, log, claudeHome);
   const claudeAuth = new ClaudeAuthProbe(claudePath, log);
   // ログイン/ログアウトの実行はCLIサブコマンドへ委譲する（issue #29、accountActions.ts参照）
-  const codexAccountActions = new CodexAccountActions(nodeAccountCommandRunner, codexPath);
+  const codexAccountActions = new CodexAccountActions(
+    nodeAccountCommandRunner,
+    codexPath,
+    codexEnv,
+  );
   const claudeAuthActions = new ClaudeAuthActions(nodeAccountCommandRunner, claudePath);
   // 会話ごとに使うClaudeアカウント（プロファイル。Issue #2427）
   // 既定のアカウントの`.claude.json`も渡し、既定と同じアカウントをプロファイルへ入れさせない
@@ -830,6 +843,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     userSkills,
     claudeAccounts,
     antigravity,
+    () => {
+      const configured = readConfig().codexHome.trim();
+      return configured === '' ? undefined : configured;
+    },
   );
   antigravity.onMcpChanged = () => panel.refreshAgyMcp();
   antigravity.showAccount = async () => {
@@ -888,8 +905,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         onNotification,
         onServerRequest,
         onDisconnect,
+        undefined,
+        codexEnv,
       );
       return {
+        get pid() {
+          return (chatConnectionOverride.port ?? real).pid;
+        },
         get processIdentity() {
           return (chatConnectionOverride.port ?? real).processIdentity;
         },
@@ -2304,7 +2326,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const approvalDisclosure = new ApprovalDisclosureLog();
   // archive・delete（Codex CLIのサブコマンド）。セッション一覧の右クリックとMission Control
   // （Issue #2149）が同じものを使う。別ウィンドウからの要求を受ける前に作っておく
-  const actions = new SessionActions(nodeCommandRunner, codexPath);
+  const actions = new SessionActions(nodeCommandRunner, codexPath, codexEnv);
   /**
    * 会話を閉じる・archive・deleteする（Issue #2149の1）。自ウィンドウのMission Controlからも、
    * 別ウィンドウから要求ファイルで届いた分からも、ここを通す。確認は要求元が済ませている。

@@ -192,6 +192,11 @@ export interface HeadlessCliDeps {
   timeoutMs: number;
   /** 推論の強さ（`low`など）。省略・空文字ならCLIの既定に任せる（issue #1473）。 */
   effort?: string;
+  /**
+   * `codex exec`の子プロセスの環境。起動のたびに評価する。`undefined`を返すと従来どおり継承する
+   * （設定`codexHome`を効かせるため。Issue #2427）。
+   */
+  codexEnv?: () => NodeJS.ProcessEnv | undefined;
   /** 失敗の記録先。判断そのものは呼び出し側で安全側へ倒すため、ここでは記録だけ行う。 */
   logWarn?: (message: string) => void;
   /**
@@ -714,6 +719,18 @@ function recordUsage(
 }
 
 /** テスト用: 順番待ち・キャッシュ・回数を初期状態へ戻す。 */
+let defaultCodexEnv: (() => NodeJS.ProcessEnv | undefined) | undefined;
+
+/**
+ * `codex exec`の既定の環境を設定する（拡張の起動時に1回）。呼び出し元が多いため、設定`codexHome`は
+ * ここで一括して効かせる。`deps.codexEnv`があればそちらを優先する（Issue #2427）。
+ */
+export function configureHeadlessCliCodexEnv(
+  env: (() => NodeJS.ProcessEnv | undefined) | undefined,
+): void {
+  defaultCodexEnv = env;
+}
+
 export function resetHeadlessCliStateForTest(): void {
   waiting.length = 0;
   runningCount = 0;
@@ -839,6 +856,7 @@ async function runCodex(
       usage,
       dir,
       deps.signal,
+      (deps.codexEnv ?? defaultCodexEnv)?.(),
     );
     const parsed = readCodexOutput(result.stdout);
     usage.tokens = parsed.tokens;
@@ -876,6 +894,7 @@ function runProcess(
   usage: ProcessUsage,
   cwd?: string,
   signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv,
 ): Promise<ProcessResult> {
   return new Promise((resolve) => {
     // 起動前に既に打ち切られていれば、プロセスを作らずに返す
@@ -888,6 +907,7 @@ function runProcess(
     const proc = spawn(executable, args, {
       stdio: ['pipe', 'pipe', 'ignore'],
       ...(cwd === undefined ? {} : { cwd }),
+      ...(env === undefined ? {} : { env }),
     });
     usage.launched = proc.pid !== undefined;
     let stdout = '';

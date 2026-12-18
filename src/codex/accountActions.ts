@@ -20,11 +20,13 @@ export class CodexAccountActions {
   constructor(
     private readonly runner: CommandRunner,
     private readonly codexPath: () => string,
+    /** 子プロセスの環境。実行のたびに評価し、`undefined`なら継承する（Issue #2427）。 */
+    private readonly spawnEnv: () => NodeJS.ProcessEnv | undefined = () => undefined,
   ) {}
 
   /** 資格情報を削除する。`codex logout` は引数無しで完結する（`--help` で確認）。 */
   logout(): Promise<CommandResult> {
-    return this.runner.run(this.codexPath(), ['logout']);
+    return this.runner.run(this.codexPath(), ['logout'], undefined, this.spawnEnv());
   }
 
   /**
@@ -35,6 +37,6 @@ export class CodexAccountActions {
    * 渡すため、プロセス一覧（`ps` 等）に平文で残らない。
    */
   loginWithApiKey(apiKey: string): Promise<CommandResult> {
-    return this.runner.run(this.codexPath(), ['login', '--with-api-key'], apiKey);
+    return this.runner.run(this.codexPath(), ['login', '--with-api-key'], apiKey, this.spawnEnv());
   }
 }

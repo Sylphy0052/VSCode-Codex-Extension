@@ -41,6 +41,11 @@ export interface TrialEngineConfig {
    * 候補のgit共通ディレクトリは`runTrialStage`が作業ディレクトリから求めて必ず足すので、ここには要らない。
    */
   claudeDenyWrite?: readonly string[];
+  /**
+   * Codexの試行の子プロセスの環境の元。設定`codexHome`を`CODEX_HOME`へ反映したもの。`undefined`を
+   * 返すか省略すると拡張ホストの環境を使う（Issue #2427）。
+   */
+  codexEnv?: () => NodeJS.ProcessEnv | undefined;
 }
 
 /** 仮説の段で使うClaudeのツール。書き込み系（Edit・Write・Bash）を含めない。 */
@@ -513,7 +518,10 @@ export async function runTrialStage(input: RunTrialStageInput): Promise<TrialSta
     // この段だけの空ディレクトリを渡す（`-o`の出力ファイルとは別の場所にする）
     const privateTmp = path.join(outputDir, 'tmp');
     await mkdir(privateTmp);
-    env = { ...(input['env'] ?? trialEnvironment(process['env'])), TMPDIR: privateTmp };
+    env = {
+      ...(input['env'] ?? trialEnvironment(cfg.codexEnv?.() ?? process['env'])),
+      TMPDIR: privateTmp,
+    };
     args = buildCodexTrialArgs({
       stage: input.stage,
       model: cfg.model,

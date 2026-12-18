@@ -9,7 +9,12 @@ export interface CommandResult {
 }
 
 export interface CommandRunner {
-  run(executable: string, args: string[]): Promise<CommandResult>;
+  run(
+    executable: string,
+    args: string[],
+    stdin?: string,
+    environment?: NodeJS.ProcessEnv,
+  ): Promise<CommandResult>;
 }
 
 /**
@@ -44,9 +49,16 @@ export class SessionActions {
   constructor(
     private readonly runner: CommandRunner,
     private readonly codexPath: () => string,
+    /** 子プロセスの環境。実行のたびに評価し、`undefined`なら継承する（Issue #2427）。 */
+    private readonly spawnEnv: () => NodeJS.ProcessEnv | undefined = () => undefined,
   ) {}
 
   async run(action: SessionAction, sessionId: string): Promise<CommandResult> {
-    return this.runner.run(this.codexPath(), buildActionArgs(action, sessionId));
+    return this.runner.run(
+      this.codexPath(),
+      buildActionArgs(action, sessionId),
+      undefined,
+      this.spawnEnv(),
+    );
   }
 }
