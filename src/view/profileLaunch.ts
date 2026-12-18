@@ -76,7 +76,8 @@ export async function decideProfileLaunch(
     const { profile, reauthRequired } = bound.value;
     const settingsPath = join(deps.claudeHome, 'settings.json');
     // `--settings`で渡す既定の設定に資格情報があると、別アカウントの会話へ持ち込まれうる
-    const overrides = settingsAuthOverrides((await deps.readDefaultSettings(settingsPath)) ?? '');
+    const settingsText = await deps.readDefaultSettings(settingsPath);
+    const overrides = settingsAuthOverrides(settingsText ?? '');
     if (overrides.length > 0) {
       return {
         kind: 'error',
@@ -108,9 +109,11 @@ export async function decideProfileLaunch(
     } catch (e) {
       deps.warn(`プロファイル「${profile.name}」でauto-memoryを共有できません: ${errorMessage(e)}`);
     }
+    const base = { id: profile.id, name: profile.name, configDir: profile.configDir };
+    // 既定の`settings.json`が無いときに`--settings`へ渡すと、CLIが起動直後に落ちる（#2610）
     return {
       kind: 'ok',
-      launch: { id: profile.id, name: profile.name, configDir: profile.configDir, settingsPath },
+      launch: settingsText === undefined ? base : { ...base, settingsPath },
     };
   } catch (e) {
     return { kind: 'error', message: `プロファイルの準備に失敗しました: ${errorMessage(e)}` };
@@ -146,9 +149,9 @@ export function profileLaunchFromTranscript(
   if (!dirExists(configDir)) return { kind: 'deleted', id };
   const base = { id, name: names.get(id), configDir };
   const settingsPath = join(claudeHome, 'settings.json');
-  let overrides: string[];
+  let settingsText: string | undefined;
   try {
-    overrides = settingsAuthOverrides(readSettings(settingsPath) ?? '');
+    settingsText = readSettings(settingsPath);
   } catch (e) {
     return {
       kind: 'profile',
@@ -157,6 +160,11 @@ export function profileLaunchFromTranscript(
       notice: `${settingsPath}を読めないため、hooks・pluginsの設定を渡さずに開きました（${(e as NodeJS.ErrnoException).code ?? errorMessage(e)}）`,
     };
   }
+  // 無いファイルを`--settings`へ渡すとCLIが起動直後に落ちる。共有する設定が無いだけなので案内はしない（#2610）
+  if (settingsText === undefined) {
+    return { kind: 'profile', launch: base };
+  }
+  const overrides = settingsAuthOverrides(settingsText);
   if (overrides.length > 0) {
     return {
       kind: 'profile',

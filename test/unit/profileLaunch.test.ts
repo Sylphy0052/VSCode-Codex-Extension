@@ -67,6 +67,15 @@ describe('decideProfileLaunch', () => {
     expect(d.warn).not.toHaveBeenCalled();
   });
 
+  it('既定のsettings.jsonが無ければ、--settingsを渡さずに起動する（#2610）', async () => {
+    const d = deps({ readDefaultSettings: vi.fn(() => Promise.resolve(undefined)) });
+    expect(await decideProfileLaunch('p1', '/w', d)).toEqual({
+      kind: 'ok',
+      launch: { id: 'p1', name: '仕事', configDir: '/h/profiles/p1' },
+    });
+    expect(d.warn).not.toHaveBeenCalled();
+  });
+
   it('プロファイル側に別の実体があって共有できなかったものは、起動を続けてログに残す', async () => {
     const d = deps({ ensureLayout: vi.fn(() => Promise.resolve({ conflicted: ['hooks'] })) });
     expect(await decideProfileLaunch('p1', '/w', d)).toMatchObject({ kind: 'ok' });
@@ -162,7 +171,15 @@ describe('profileLaunchFromTranscript', () => {
   const noSettings = (): undefined => undefined;
 
   it('プロファイルの履歴なら、その設定ディレクトリで起動する', () => {
-    expect(profileLaunchFromTranscript('/h', transcript, names, () => true, noSettings)).toEqual({
+    expect(
+      profileLaunchFromTranscript(
+        '/h',
+        transcript,
+        names,
+        () => true,
+        () => '{}',
+      ),
+    ).toEqual({
       kind: 'profile',
       launch: {
         id: 'p1',
@@ -170,6 +187,13 @@ describe('profileLaunchFromTranscript', () => {
         configDir: '/h/profiles/p1',
         settingsPath: '/h/settings.json',
       },
+    });
+  });
+
+  it('既定のsettings.jsonが無ければ、--settingsを渡さず案内も出さない（#2610）', () => {
+    expect(profileLaunchFromTranscript('/h', transcript, names, () => true, noSettings)).toEqual({
+      kind: 'profile',
+      launch: { id: 'p1', name: '仕事', configDir: '/h/profiles/p1' },
     });
   });
 
