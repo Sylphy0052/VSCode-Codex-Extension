@@ -61,6 +61,11 @@ function originOf(uri: string): string {
   return new URL(uri).origin;
 }
 
+/** 改行・制御文字・向きを変える文字を空白にする。フォルダー名で確認の文面に偽の行を足させない。 */
+function oneLine(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ');
+}
+
 function scopeOf(target: ConversationTarget): PreviewScope {
   return {
     provider: target.provider,
@@ -221,7 +226,7 @@ export class MissionControlPreviews {
     const entry = await this.verifiedEntry(scope, uri);
     if (!entry?.verified) return unavailable(entry?.reason ?? STALE_LIST_REASON, true);
     const { port } = entry;
-    const place = selection.place ?? scope.rootId;
+    const place = oneLine(selection.place ?? scope.rootId);
     const external = await this.deps.resolve(uri);
     const current = pages.find(scope, port);
     if (current?.uri === uri && current.external === external) {
@@ -243,15 +248,16 @@ export class MissionControlPreviews {
     });
     if (!accepted) return unavailable('開くのを取りやめました。', false);
     // 確認ダイアログに待ち時間の上限は無い。待つ間に画面が切り替わった・サーバーが止まった・
-    // 転送先が変わった場合も開かない
+    // 転送先が変わった場合も開かない。持ち主と画面の確認は最後に行い、表示までに待ちを挟まない
     if (!isCurrent()) return unavailable(SWITCHED_REASON, true);
-    const again = await this.verifiedEntry(scope, uri);
-    if (!again?.verified) return unavailable(again?.reason ?? STALE_LIST_REASON, true);
     if ((await this.deps.resolve(uri)) !== external)
       return unavailable(
         '確認の間に転送先が変わったため開きませんでした。もう一度選んでください。',
         true,
       );
+    const again = await this.verifiedEntry(scope, uri);
+    if (!again?.verified) return unavailable(again?.reason ?? STALE_LIST_REASON, true);
+    if (!isCurrent()) return unavailable(SWITCHED_REASON, true);
     pages.show({ scope, port, uri, external, place });
     return { kind: 'opened', uri, reused: false };
   }

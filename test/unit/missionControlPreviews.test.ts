@@ -363,6 +363,48 @@ describe('会話と対応した画面（Issue #2431）', () => {
     expect(opened).toEqual([]);
   });
 
+  it('確認の後に別の会話が同じポートを使い始めたら、待ちの途中でも開かない', async () => {
+    const { pages, opened } = recordingPages();
+    const other = { ...target, sessionId: 's2', rootId: '/repo/b' };
+    let resolved = 0;
+    const previews: MissionControlPreviews = new MissionControlPreviews({
+      hostEnvironmentId: 'wsl',
+      probe: () => Promise.resolve(true),
+      confirm: () => Promise.resolve(true),
+      resolve: async (uri) => {
+        resolved += 1;
+        if (resolved === 2) await list(previews, vite, other);
+        return uri;
+      },
+      pages,
+    });
+    expect(await preview(previews, vite)).toMatchObject({
+      kind: 'unavailable',
+      reason: expect.stringContaining('別の会話'),
+    });
+    expect(opened).toEqual([]);
+  });
+
+  it('開いている画面へ戻る前にMission Controlが切り替わったら戻らない', async () => {
+    const { previews } = setup(new Set([5173]));
+    await preview(previews, vite);
+    const result = await previews.run(
+      { target, output: vite, place: '/repo/a' },
+      { op: 'preview' },
+      undefined,
+      () => false,
+    );
+    expect(result).toMatchObject({ kind: 'unavailable', stale: true });
+    expect(__mock.createdPanels[0]?.revealCount).toBe(0);
+    expect(html(0)).toContain('<iframe');
+  });
+
+  it('作業場所の名前で確認の文面に行を足させない', async () => {
+    const { previews, confirmed } = setup(new Set([5173]));
+    await preview(previews, vite, target, '/repo/a\n転送先: http://safe\u2028x\u202ey');
+    expect(confirmed[0]?.place).toBe('/repo/a 転送先: http://safe x y');
+  });
+
   it('サーバーが止まったら画面を消し、同じポートが応答し直しても自動では戻らない', async () => {
     const { previews, open, opened, confirmed } = setup(new Set([5173]));
     await preview(previews, vite);
