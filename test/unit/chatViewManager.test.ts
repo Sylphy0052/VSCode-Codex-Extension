@@ -1816,7 +1816,16 @@ describe('ChatViewManager', () => {
         config: { ...EMPTY_TASK_CONFIG, approvalMode: 'on-request' },
         sandbox: 'danger-full-access',
         disableSkills: true,
+        disableMcpServers: true,
         researchOnly: true,
+      });
+      await tick();
+
+      // 作業フォルダーの設定で足されたMCPサーバも、名前を挙げて止める
+      const configRead = connection.requests.find((r) => r.method === 'config/read');
+      expect(configRead?.params).toEqual({ cwd: '/workspace/root/task-a' });
+      connection.resolveFirst('config/read', {
+        config: { mcp_servers: { remote: { url: 'https://example.com/mcp' } } },
       });
       await tick();
 
@@ -1824,7 +1833,12 @@ describe('ChatViewManager', () => {
       expect(params).toMatchObject({
         approvalPolicy: 'never',
         sandbox: 'read-only',
-        config: { web_search: 'live', skills: { include_instructions: false } },
+        config: {
+          web_search: 'live',
+          mcp_servers: { remote: { enabled: false } },
+          skills: { include_instructions: false },
+          features: { plugins: false },
+        },
       });
 
       connection.resolveFirst('thread/start', threadStartResult('thread-A'));

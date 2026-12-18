@@ -3821,7 +3821,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         input.mcp !== undefined
           ? { [MESSAGING_MCP_SERVER_NAME]: { url: input.mcp.url, type: 'streamable_http' } }
           : input.disableMcpServers === true
-            ? await this.disabledMcpServersConfig(launch?.profile?.connection ?? this.connection)
+            ? await this.disabledMcpServersConfig(
+                launch?.profile?.connection ?? this.connection,
+                input.researchOnly === true ? input.cwd : undefined,
+              )
             : undefined;
     } catch (e) {
       launch?.profile?.release();
@@ -3850,8 +3853,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         : {
             ...(mcpServersConfig === undefined ? {} : { mcp_servers: mcpServersConfig }),
             ...(input.disableSkills === true ? SKILLS_DISABLED_CONFIG_OVERLAY : {}),
-            // 調べるだけの会話（Issue #2622）では、組み込みのWeb検索を使わせる
-            ...(input.researchOnly === true ? { web_search: 'live' } : {}),
+            // 調べるだけの会話（Issue #2622）では、組み込みのWeb検索を使わせる。プラグインの
+            // MCPサーバはsandboxの外で動き、承認も求めないので、まとめて止める
+            ...(input.researchOnly === true
+              ? { web_search: 'live', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
+              : {}),
           };
     try {
       const threadId = await this.startOrResumeTaskThread(entry, input, taskConfig, threadConfig);
