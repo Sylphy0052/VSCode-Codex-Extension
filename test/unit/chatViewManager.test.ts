@@ -3602,7 +3602,7 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
           receiverThreadIds: [CHILD],
           agentsStates: {
             [CHILD]: { status: 'completed', message: '子の報告' },
-            'thread-other': { status: 'completed', message: '途中経過' },
+            'thread-other': { status: 'completed', message: '別の子の報告\n途中経過\n以上' },
           },
         },
       });

@@ -213,10 +213,14 @@ export interface CollabAgentRef {
   status: string | undefined;
   /**
    * 子から親へ届いた報告（`agentsStates`のmessage）。`text`では前後に別の文字が付くので、
-   * 子の発言と突き合わせるために元の文のまま持つ（Issue #2438）。
+   * 子の発言と突き合わせるために元の文のまま持つ（Issue #2438）。ホスト側だけが使い、
+   * チャットのwebviewへは送らない。{@link MAX_COLLAB_MESSAGE_CHARS}を超える報告は持たない。
    */
   message?: string | undefined;
 }
+
+/** 突き合わせ用に持つ報告の長さの上限。出力の退避（issue #1325）が数えない分を抑える。 */
+const MAX_COLLAB_MESSAGE_CHARS = 100_000;
 
 /**
  * 項目のstatusが終端か（Issue #2424）。「進行中」の定義をここ1か所に置く。
@@ -1280,7 +1284,7 @@ export function readCollabAgents(item: Record<string, unknown>): CollabAgentRef[
     return {
       threadId,
       status: status === '' ? undefined : status,
-      ...(message !== undefined ? { message } : {}),
+      ...(message !== undefined && message.length <= MAX_COLLAB_MESSAGE_CHARS ? { message } : {}),
     };
   });
 }

@@ -112,7 +112,8 @@ export function ChildHistoryDialog(props: {
     const returnTo = opener.current;
     return () => {
       generation.current += 1;
-      if (returnTo instanceof HTMLElement) {
+      // 会話が消えて自動で閉じたときに、エディタなど別の場所の入力を奪わない
+      if (returnTo instanceof HTMLElement && document.hasFocus()) {
         returnTo.focus();
       }
     };

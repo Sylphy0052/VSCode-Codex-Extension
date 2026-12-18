@@ -2699,13 +2699,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           continue;
         }
         found = true;
-        if (ref.root === true && item.text !== '') {
-          rootTexts.push(item.text);
-        }
-        // Codexの項目の本文は報告の前後に状態の文字が付くので、元の文も材料にする
-        const message = item.agents?.find((agent) => agent.threadId === childId)?.message;
-        if (message !== undefined) {
-          rootTexts.push(message);
+        // Codexの項目の本文には、ほかの子の報告や状態の文字も入る。この子の報告だけを材料にする
+        const reported =
+          item.agents === undefined
+            ? item.text
+            : item.agents.find((agent) => agent.threadId === childId)?.message;
+        if (ref.root === true && reported !== undefined && reported !== '') {
+          rootTexts.push(reported);
         }
       }
     }

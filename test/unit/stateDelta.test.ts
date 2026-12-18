@@ -5,7 +5,12 @@ import {
   type ChatState,
   type TodoItem,
 } from '../../src/appserver/chatState';
-import { MERGE_ITEMS_SOURCE, buildItemsDelta, stripHostOnlyState } from '../../src/view/stateDelta';
+import {
+  MERGE_ITEMS_SOURCE,
+  buildItemsDelta,
+  stripHostOnlyItems,
+  stripHostOnlyState,
+} from '../../src/view/stateDelta';
 
 const item = (id: string, text = ''): ChatItem => ({
   id,
@@ -167,6 +172,41 @@ describe('mergeItems（webview側。issue #262）', () => {
     mergeItems([], { mode: 'full', items: source, total: 1 })?.push(item('b'));
 
     expect(source).toHaveLength(1);
+  });
+});
+
+describe('stripHostOnlyItems', () => {
+  it('子の報告の元の文を落とし、子のidと状態は残す（Issue #2438）', () => {
+    const agents = [{ threadId: 'c1', status: 'completed', message: '報告' }];
+    const source = { ...item('a', '本文'), agents };
+
+    const [stripped] = stripHostOnlyItems([source]);
+
+    expect(stripped).toEqual({
+      ...item('a', '本文'),
+      agents: [{ threadId: 'c1', status: 'completed' }],
+    });
+    expect(source.agents).toBe(agents);
+  });
+
+  it('差分の実体（editReplace）と子の報告が別々の項目にあっても、両方落とす', () => {
+    const diff = { path: 'a.ts', kind: 'update', diff: '', truncated: false };
+    const edited = {
+      ...item('a'),
+      diffs: [{ ...diff, editReplace: { oldString: 'x', newString: 'y' } }],
+    } as unknown as ChatItem;
+    const reported = { ...item('b'), agents: [{ threadId: 'c1', status: 'x', message: '報告' }] };
+
+    const sent = JSON.stringify(stripHostOnlyItems([edited, reported]));
+
+    expect(sent).not.toContain('oldString');
+    expect(sent).not.toContain('報告');
+  });
+
+  it('落とす対象が無ければ、元の配列をそのまま返す', () => {
+    const items = [{ ...item('a'), agents: [{ threadId: 'c1', status: 'completed' }] }];
+
+    expect(stripHostOnlyItems(items)).toBe(items);
   });
 });
 
