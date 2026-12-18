@@ -56,6 +56,7 @@ import {
   profileLaunchFromTranscript,
   readSettingsIfExists,
   readSettingsIfExistsSync,
+  resolveProfileRef,
   resumeProfileOutcome,
   shouldNoteProfileAuthExpired,
   type TranscriptProfile,
@@ -4246,6 +4247,44 @@ export class ClaudeChatViewManager
     return profileLoginCommand(configDir, this.claudePath());
   }
 
+  /**
+   * runを開くプロファイルを、名前かIDから決めて起動してよいか確かめる（Issue #2427）。
+   * 画面の通知は出さず、断る理由を返す（呼び出し元はエージェント）。既定のアカウントへは落とさない。
+   */
+  private async resolveProfileForRun(
+    ref: string,
+    folder: string | undefined,
+  ): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {
+    if (this.profileStore === undefined) {
+      return { ok: false, reason: 'プロファイルを使えません' };
+    }
+    if (folder === undefined) {
+      return { ok: false, reason: 'このチャットのフォルダが決まっていないため起動できません' };
+    }
+    const resolved = resolveProfileRef(ref, await this.profileStore.list());
+    if (!resolved.ok) return resolved;
+    const decision = await decideProfileLaunch(resolved.id, folder, {
+      store: this.profileStore,
+      claudeHome: this.claudeHome,
+      ensureLayout: ensureProfileLayout,
+      shareMemory: shareProjectMemory,
+      readDefaultSettings: readSettingsIfExists,
+      warn: (message) => this.log.warn(message),
+    });
+    if (decision.kind === 'error') {
+      return { ok: false, reason: sanitizeInlineText(decision.message, 300) };
+    }
+    if (decision.kind === 'loginRequired') {
+      return {
+        ok: false,
+        reason:
+          `プロファイル「${sanitizeInlineText(decision.name, 60)}」はログインしていません。` +
+          `ターミナルで次を実行してログインしてから、もう一度起動してください: ${this.loginCommandFor(decision.configDir)}`,
+      };
+    }
+    return { ok: true, id: resolved.id };
+  }
+
   /** プロファイルの保存先を渡す（Issue #2427）。 */
   setProfileStore(store: ClaudeProfileStore): void {
     this.profileStore = store;
@@ -5730,13 +5769,21 @@ export class ClaudeChatViewManager
   }
 
   /** エージェントが`start_roadmap_orchestrator`でロードマップのrunを起動する（Issue #2070）。 */
-  private startRoadmapOrchestratorFromTool(
+  private async startRoadmapOrchestratorFromTool(
     entry: ClaudePanel,
     args: StartRoadmapOrchestratorToolArgs,
   ): Promise<StartRoadmapOrchestratorToolResult> {
+    const folder = entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath;
+    let profileId: string | undefined;
+    if (args.profile !== undefined) {
+      const resolved = await this.resolveProfileForRun(args.profile, folder);
+      if (!resolved.ok) return { accepted: false, reason: resolved.reason };
+      profileId = resolved.id;
+    }
     return startRoadmapOrchestratorFromTool(
       {
         engine: 'claude',
+        ...(profileId === undefined ? {} : { profileId }),
         folder: () => entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath,
         note: (text) => entry.session.noteLocalEvent(`startRoadmap:${Date.now()}`, text),
         log: (text) => entry.trace.info(text),

@@ -7,6 +7,7 @@ import {
   profileLaunchFromTranscript,
   readSettingsIfExists,
   readSettingsIfExistsSync,
+  resolveProfileRef,
   resumeProfileOutcome,
   shouldNoteProfileAuthExpired,
   type ProfileLaunchDeps,
@@ -279,5 +280,36 @@ describe('shouldNoteProfileAuthExpired', () => {
   it('同じターンには2回案内しない', () => {
     expect(shouldNoteProfileAuthExpired({ ...base, lastNoticeSeq: 3 })).toBe(false);
     expect(shouldNoteProfileAuthExpired({ ...base, lastNoticeSeq: 2 })).toBe(true);
+  });
+});
+
+describe('resolveProfileRef（Issue #2427）', () => {
+  const profiles = [
+    { id: 'id-a', name: '試用' },
+    { id: 'id-b', name: '会社' },
+    { id: 'id-c', name: '会社' },
+  ];
+
+  it('IDの一致を名前より先に見る', () => {
+    expect(resolveProfileRef('id-b', profiles)).toEqual({ ok: true, id: 'id-b' });
+    expect(resolveProfileRef('id-x', [{ id: 'id-x', name: 'id-a' }, ...profiles])).toEqual({
+      ok: true,
+      id: 'id-x',
+    });
+  });
+
+  it('名前が1件だけなら解決し、2件以上ならIDでの指定を求める', () => {
+    expect(resolveProfileRef('試用', profiles)).toEqual({ ok: true, id: 'id-a' });
+    const dup = resolveProfileRef('会社', profiles);
+    expect(dup.ok).toBe(false);
+    if (!dup.ok) expect(dup.reason).toContain('IDで指定');
+  });
+
+  it('0件なら登録済みの名前を添えて断る', () => {
+    const none = resolveProfileRef('無い', profiles);
+    expect(none.ok).toBe(false);
+    if (!none.ok) expect(none.reason).toContain('「試用」');
+    const empty = resolveProfileRef('無い', []);
+    if (!empty.ok) expect(empty.reason).toContain('登録済みのプロファイルはありません');
   });
 });

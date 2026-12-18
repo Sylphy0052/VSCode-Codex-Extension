@@ -881,6 +881,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry: ChatPanel,
     args: StartRoadmapOrchestratorToolArgs,
   ): Promise<StartRoadmapOrchestratorToolResult> {
+    // プロファイルはClaude Codeの会話だけ。黙って既定のアカウントで開かない（Issue #2427）
+    if (args.profile !== undefined) {
+      return Promise.resolve({
+        accepted: false,
+        reason: 'profileはClaude Codeの会話でだけ指定できます',
+      });
+    }
     return startRoadmapOrchestratorFromTool(
       {
         engine: 'codex',
