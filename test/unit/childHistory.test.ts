@@ -101,7 +101,7 @@ describe('childHistoryPage', () => {
     expect(page(childHistoryPage(numbered(2), undefined, 5)).coverage.requestMissing).toBe(false);
   });
 
-  it('ツール・差分は同じidが親にあるときだけinParentにし、発言は本文が親の起動項目の本文に含まれるときだけinParentにする', () => {
+  it('ツール・差分は同じidが親にあるときだけinParentにし、発言は親の起動項目の本文に行単位で出ているときだけinParentにする', () => {
     const items = [
       item('userMessage', '依頼', 'u'),
       item('commandExecution', 'ok', 't1', { detail: 'ls' }),
@@ -111,7 +111,7 @@ describe('childHistoryPage', () => {
     const result = page(
       childHistoryPage(items, undefined, 10, {
         itemIds: new Set(['t1']),
-        rootTexts: ['先頭 最終報告 末尾'],
+        rootTexts: ['先頭\n最終報告\n末尾'],
       }),
     );
     expect(result.messages.map((m) => [m.id, m.inParent])).toEqual([
@@ -120,6 +120,20 @@ describe('childHistoryPage', () => {
       ['t2', false],
       ['a', true],
     ]);
+  });
+
+  it('短い発言が親の本文の一部に当たるだけでは、inParentにしない', () => {
+    const items = [item('agentMessage', 'OK', 'a'), item('agentMessage', '1行目\n2行目', 'b')];
+    const of = (root: string) =>
+      page(
+        childHistoryPage(items, undefined, 10, { itemIds: new Set(), rootTexts: [root] }),
+      ).messages.map((m) => m.inParent);
+    expect(of('BOOKを読んだ。OKです')).toEqual([false, false]);
+    expect(of('1行目\n2行目の続き')).toEqual([false, false]);
+    expect(of('OK')).toEqual([true, false]);
+    expect(of('1行目\n2行目\n\n付記')).toEqual([false, true]);
+    // Claude Codeは子の最終報告に前置きを付け、各行を字下げして親へ渡す
+    expect(of('前置き\n\n  1行目\n\n  2行目\n\n付記')).toEqual([false, true]);
   });
 
   it('上限: 発言10万字・ツール出力2,000字・見出し500字で切り、切ったものに印を付ける', () => {
@@ -184,6 +198,21 @@ describe('readChildHistoryResult', () => {
     [
       'coverageのstartがendより大きい',
       { ok: true, page: { ...good.page, coverage: { ...good.page.coverage, start: 2 } } },
+    ],
+    [
+      '件数と範囲が食い違う',
+      {
+        ok: true,
+        page: { ...good.page, coverage: { ...good.page.coverage, end: 2, total: 2 } },
+      },
+    ],
+    ['先頭まで届いているのに続きがある', { ok: true, page: { ...good.page, nextCursor: 'a' } }],
+    [
+      '続きがあるはずなのにnextCursorが無い',
+      {
+        ok: true,
+        page: { ...good.page, coverage: { ...good.page.coverage, start: 1, end: 2, total: 2 } },
+      },
     ],
     [
       '本文が上限超え',

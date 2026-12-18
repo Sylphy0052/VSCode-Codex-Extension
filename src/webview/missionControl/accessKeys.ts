@@ -221,7 +221,8 @@ export function trapTab(dialog: HTMLElement, backward: boolean): boolean {
   }
   const active = document.activeElement;
   const inside = active instanceof HTMLElement && dialog.contains(active);
-  if (!inside || (backward && active === first)) {
+  // ダイアログの枠そのものに居るときの逆向きは、標準のTabだと外へ抜ける
+  if (!inside || (backward && (active === first || active === dialog))) {
     (backward ? last : first).focus();
     return true;
   }

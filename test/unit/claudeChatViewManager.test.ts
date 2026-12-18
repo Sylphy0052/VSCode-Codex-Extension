@@ -4458,7 +4458,8 @@ describe('ClaudeChatViewManager: 子の全文の照合', () => {
       readTextFile: async (target) => files.get(target),
       listDirectory: async (target) =>
         target === dir ? [...files.keys()].map((f) => f.slice(dir.length + 1)) : undefined,
-      realPath: async (target) => (files.has(target) || target === dir ? target : undefined),
+      realPath: async (target) =>
+        files.has(target) || target === dir || target === PROJECT ? target : undefined,
       fileInfo: async (target) => {
         const text = files.get(target);
         return text === undefined ? undefined : { isFile: true, size: text.length };

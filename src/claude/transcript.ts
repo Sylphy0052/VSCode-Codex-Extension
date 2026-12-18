@@ -104,7 +104,7 @@ export function createTranscriptHeadReader(): TranscriptHeadReader {
       startedAt ??= str(entry['timestamp']) || undefined;
       gitBranch ??= str(entry['gitBranch']) || undefined;
 
-      if (firstUserText === undefined && isHumanMessage(entry)) {
+      if (firstUserText === undefined && isHumanMessage(entry, false)) {
         // 制御タグを落とすと空になるエントリ（`/usage` などのスラッシュコマンド）も
         // 「発言の形をしたものはあった」として数える（Issue #1145）
         sawUserEntry = true;
@@ -115,7 +115,7 @@ export function createTranscriptHeadReader(): TranscriptHeadReader {
       }
 
       if (peerMessageText === undefined) {
-        const body = crossSessionMessageBody(entry);
+        const body = crossSessionMessageBody(entry, false);
         if (body !== undefined) {
           const text = cleanText(body);
           if (text !== '') {
@@ -921,7 +921,7 @@ export function claudeSearchResults(
  * 人の発言かどうか。
  * subagentの指示・ツール結果・システム挿入は表示名にも会話の起点にも使わない。
  */
-function isHumanMessage(entry: Record<string, unknown>, sidechain = false): boolean {
+function isHumanMessage(entry: Record<string, unknown>, sidechain: boolean): boolean {
   if (
     str(entry['type']) !== 'user' ||
     (!sidechain && entry['isSidechain'] === true) ||
@@ -949,7 +949,7 @@ function isHumanMessage(entry: Record<string, unknown>, sidechain = false): bool
  */
 function crossSessionMessageBody(
   entry: Record<string, unknown>,
-  sidechain = false,
+  sidechain: boolean,
 ): string | undefined {
   if (
     str(entry['type']) !== 'user' ||

@@ -87,6 +87,20 @@ function boot(replies: ChildHistoryResult[]) {
   return { window, requests };
 }
 
+/** 以後の要求を、`release`を呼ぶまで返さない。 */
+function holdReplies(window: DOMWindow) {
+  const bridge = (window as unknown as { __bridge: { request: unknown; calls: number } }).__bridge;
+  let release: (value: unknown) => void = () => undefined;
+  bridge.calls = 0;
+  bridge.request = () => {
+    bridge.calls += 1;
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  return { bridge, release: (value: unknown) => release(value) };
+}
+
 function click(window: DOMWindow, selector: string, text?: string): void {
   const nodes = [...window.document.querySelectorAll<HTMLElement>(selector)];
   const target = text === undefined ? nodes[0] : nodes.find((n) => n.textContent?.includes(text));
@@ -145,5 +159,75 @@ describe('子の全文の画面（Issue #2438）', () => {
     box?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await wait();
     expect(window.document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('Tabは両端でダイアログの中へ戻り、背後の画面へ抜けない', async () => {
+    const { window } = boot([latest]);
+    click(window, '.child-activity-open');
+    await wait();
+    click(window, '.child-history-open');
+    await wait();
+    const { document } = window;
+    const box = document.querySelector<HTMLElement>('.child-history-box');
+    const buttons = [...(box?.querySelectorAll<HTMLElement>('button') ?? [])];
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    const tab = (shiftKey: boolean): boolean | undefined =>
+      document.activeElement?.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+          key: 'Tab',
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    expect(document.activeElement).toBe(box);
+    expect(tab(true)).toBe(false);
+    expect(document.activeElement).toBe(last);
+    expect(tab(false)).toBe(false);
+    expect(document.activeElement).toBe(first);
+    expect(tab(true)).toBe(false);
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('押したボタンが消えてもフォーカスがダイアログに残り、Escで閉じられる', async () => {
+    const { window } = boot([latest, older]);
+    click(window, '.child-activity-open');
+    await wait();
+    click(window, '.child-history-open');
+    await wait();
+    const { document } = window;
+    const button = [...document.querySelectorAll<HTMLElement>('button')].find((n) =>
+      n.textContent?.includes('古い発言を読む'),
+    );
+    button?.focus();
+    button?.click();
+    await wait();
+    expect(document.body.textContent).toContain('記録の先頭');
+    expect(document.activeElement).toBe(document.querySelector('.child-history-box'));
+    document.activeElement?.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    await wait();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('読み込み中に続けて押しても、要求を重ねない', async () => {
+    const { window, requests } = boot([latest, older]);
+    click(window, '.child-activity-open');
+    await wait();
+    click(window, '.child-history-open');
+    await wait();
+    const { bridge, release } = holdReplies(window);
+    click(window, 'button', '古い発言を読む');
+    await wait();
+    click(window, 'button', '読み込み中');
+    click(window, 'button', '最新を読み直す');
+    await wait();
+    expect(requests).toHaveLength(1);
+    expect(bridge.calls).toBe(1);
+    release({ ok: true, childHistory: older });
+    await wait();
+    expect(texts(window)).toEqual(['本文m0', '本文m1', '本文m2', '本文m3']);
   });
 });

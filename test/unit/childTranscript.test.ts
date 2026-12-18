@@ -83,7 +83,10 @@ const ports = (fs: FileSystemPort) => ({
 });
 
 describe('readClaudeChildItems', () => {
-  const dirs = { [SUB]: ['agent-aaa.meta.json', 'agent-aaa.jsonl', 'agent-bbb.meta.json'] };
+  const dirs = {
+    [ROOT]: [],
+    [SUB]: ['agent-aaa.meta.json', 'agent-aaa.jsonl', 'agent-bbb.meta.json'],
+  };
 
   it('toolUseIdが一致する記録を選び、依頼を利用者の発言として読む', async () => {
     const result = await readClaudeChildItems(ports(makeFs(baseFiles(), dirs)), PARENT, 'toolu_A');
@@ -114,6 +117,51 @@ describe('readClaudeChildItems', () => {
       realTo: '/elsewhere/x.jsonl',
     };
     expect(await readClaudeChildItems(ports(makeFs(files, dirs)), PARENT, 'toolu_A')).toEqual({
+      ok: false,
+      code: 'failed',
+    });
+  });
+
+  it('subagents自体が外を指すリンクなら、中の記録を読まない', async () => {
+    const outside = '/elsewhere/subagents';
+    const files: Record<string, FakeFile> = {
+      [SUB]: { text: '', realTo: outside },
+      [`${outside}/agent-aaa.meta.json`]: meta('toolu_A'),
+      [`${outside}/agent-aaa.jsonl`]: { text: side('user', '外の本文') },
+    };
+    const linked = { [ROOT]: [], [outside]: ['agent-aaa.meta.json', 'agent-aaa.jsonl'] };
+    expect(await readClaudeChildItems(ports(makeFs(files, linked)), PARENT, 'toolu_A')).toEqual({
+      ok: false,
+      code: 'failed',
+    });
+  });
+
+  it('記録の本体が64MBを超えるときは読まない', async () => {
+    const files = baseFiles();
+    const body = files[`${SUB}/agent-aaa.jsonl`] as FakeFile;
+    const readWith = async (size: number) => {
+      files[`${SUB}/agent-aaa.jsonl`] = { ...body, size };
+      return (await readClaudeChildItems(ports(makeFs(files, dirs)), PARENT, 'toolu_A')).ok;
+    };
+    expect(await readWith(64 * 1024 * 1024)).toBe(true);
+    expect(await readWith(64 * 1024 * 1024 + 1)).toBe(false);
+  });
+
+  it('書き込み途中で末尾の行が切れていても、読めた行までを返す', async () => {
+    const files = baseFiles();
+    const body = files[`${SUB}/agent-aaa.jsonl`] as FakeFile;
+    files[`${SUB}/agent-aaa.jsonl`] = { text: `${body.text}\n{"type":"assistant","mess` };
+    const result = await readClaudeChildItems(ports(makeFs(files, dirs)), PARENT, 'toolu_A');
+    expect(result.ok && result.items.map((i) => i.text)).toEqual(['Aへの依頼', 'Aの返答']);
+  });
+
+  it('本体を読み切れなければ、途中までの本文を返さずfailedにする', async () => {
+    const fs = makeFs(baseFiles(), dirs);
+    fs.forEachLine = async (_path, onLine) => {
+      onLine(side('user', '途中まで'));
+      return false;
+    };
+    expect(await readClaudeChildItems(ports(fs), PARENT, 'toolu_A')).toEqual({
       ok: false,
       code: 'failed',
     });

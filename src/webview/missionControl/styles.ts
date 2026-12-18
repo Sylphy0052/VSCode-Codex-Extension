@@ -55,7 +55,7 @@ button, input, textarea, select { font: inherit; }
 .btn:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground)); }
 .btn.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); border-color: var(--vscode-button-border, var(--vscode-button-background)); }
 .btn.primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
-.btn:disabled { opacity: .5; cursor: default; }
+.btn:disabled, .btn[aria-disabled='true'] { opacity: .5; cursor: default; }
 .btn kbd, .choice kbd { margin-right: 4px; opacity: .75; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; }
 .section { min-height: 0; overflow: auto; }
 .section + .section { border-top: 1px solid var(--vscode-panel-border); }

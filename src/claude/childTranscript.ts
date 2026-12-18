@@ -16,6 +16,12 @@ import { createTranscriptBuilder } from './transcript';
 /** `.meta.json`の大きさの上限。本物は数百バイトで、これを超えるものは別物として読まない。 */
 const MAX_META_BYTES = 64 * 1024;
 
+/**
+ * 子の記録本体の大きさの上限。項目をすべてメモリへ載せるので、際限なく読まない。
+ * 手元の実物は最大14MBほどで、その数倍までを許す。
+ */
+const MAX_JSONL_BYTES = 64 * 1024 * 1024;
+
 /** 1つの親で調べる`.meta.json`の件数の上限。 */
 const MAX_META_FILES = 500;
 
@@ -29,22 +35,55 @@ export interface ChildTranscriptPorts {
 
 const FAILED: ChildItemsRead = { ok: false, code: 'failed' };
 
-/** `target`の実体が`dir`の直下にある通常のファイルか。 */
+/** 子の記録を読むのに要る口。 */
+type ReadPorts = FileSystemPort &
+  Required<Pick<FileSystemPort, 'listDirectory' | 'realPath' | 'fileInfo'>>;
+
+function canRead(fs: FileSystemPort): fs is ReadPorts {
+  return fs.listDirectory !== undefined && fs.realPath !== undefined && fs.fileInfo !== undefined;
+}
+
+/** `target`の実体が`dir`の直下にある、`maxBytes`以下の通常のファイルなら、実体のパスを返す。 */
 async function realFileIn(
-  fs: Required<Pick<FileSystemPort, 'realPath' | 'fileInfo'>>,
+  fs: ReadPorts,
   dir: string,
   target: string,
-  maxBytes?: number,
+  maxBytes: number,
 ): Promise<string | undefined> {
   const real = await fs.realPath(target);
   if (real === undefined || path.dirname(real) !== dir) {
     return undefined;
   }
   const info = await fs.fileInfo(real);
-  if (info === undefined || !info.isFile || (maxBytes !== undefined && info.size > maxBytes)) {
+  return info !== undefined && info.isFile && info.size <= maxBytes ? real : undefined;
+}
+
+/** 親の記録の隣の`subagents`の実体。`subagents`自体が外を指すリンクなら`undefined`。 */
+async function subagentsDir(
+  fs: ReadPorts,
+  transcript: string,
+  parentSessionId: string,
+): Promise<string | undefined> {
+  const base = await fs.realPath(path.dirname(transcript));
+  if (base === undefined) {
     return undefined;
   }
-  return real;
+  const expected = path.join(base, parentSessionId, 'subagents');
+  return (await fs.realPath(expected)) === expected ? expected : undefined;
+}
+
+/** 1行ずつ渡す。読めなければ`false`。 */
+async function eachLine(
+  fs: FileSystemPort,
+  filePath: string,
+  onLine: (line: string) => void,
+): Promise<boolean> {
+  if (fs.forEachLine !== undefined) {
+    return fs.forEachLine(filePath, onLine);
+  }
+  const content = await fs.readTextFile(filePath);
+  content?.split('\n').forEach(onLine);
+  return content !== undefined;
 }
 
 function toolUseIdOf(text: string): string | undefined {
@@ -66,20 +105,12 @@ export async function readClaudeChildItems(
   childId: string,
 ): Promise<ChildItemsRead> {
   const { fs } = ports;
-  if (
-    !isSessionId(parentSessionId) ||
-    fs.listDirectory === undefined ||
-    fs.realPath === undefined ||
-    fs.fileInfo === undefined
-  ) {
+  if (!isSessionId(parentSessionId) || !canRead(fs)) {
     return FAILED;
   }
-  const checked = { realPath: fs.realPath.bind(fs), fileInfo: fs.fileInfo.bind(fs) };
   const transcript = await ports.resolveTranscriptPath(parentSessionId);
-  if (transcript === undefined) {
-    return FAILED;
-  }
-  const dir = await fs.realPath(path.join(path.dirname(transcript), parentSessionId, 'subagents'));
+  const dir =
+    transcript === undefined ? undefined : await subagentsDir(fs, transcript, parentSessionId);
   const names = dir === undefined ? undefined : await fs.listDirectory(dir);
   if (dir === undefined || names === undefined) {
     return FAILED;
@@ -89,32 +120,16 @@ export async function readClaudeChildItems(
     .sort()
     .slice(0, MAX_META_FILES);
   for (const metaName of metaNames) {
-    const meta = await realFileIn(checked, dir, path.join(dir, metaName), MAX_META_BYTES);
+    const meta = await realFileIn(fs, dir, path.join(dir, metaName), MAX_META_BYTES);
     const text = meta === undefined ? undefined : await fs.readTextFile(meta);
     if (text === undefined || toolUseIdOf(text) !== childId) {
       continue;
     }
-    const jsonl = await realFileIn(
-      checked,
-      dir,
-      path.join(dir, metaName.replace(/\.meta\.json$/u, '.jsonl')),
-    );
-    if (jsonl === undefined) {
-      return FAILED;
-    }
+    const jsonl = path.join(dir, metaName.replace(/\.meta\.json$/u, '.jsonl'));
+    const real = await realFileIn(fs, dir, jsonl, MAX_JSONL_BYTES);
     const builder = createTranscriptBuilder({ sidechain: true });
-    if (fs.forEachLine !== undefined) {
-      if (!(await fs.forEachLine(jsonl, (line) => builder.push(line)))) {
-        return FAILED;
-      }
-    } else {
-      const content = await fs.readTextFile(jsonl);
-      if (content === undefined) {
-        return FAILED;
-      }
-      for (const line of content.split('\n')) {
-        builder.push(line);
-      }
+    if (real === undefined || !(await eachLine(fs, real, (line) => builder.push(line)))) {
+      return FAILED;
     }
     return { ok: true, items: builder.result().items };
   }

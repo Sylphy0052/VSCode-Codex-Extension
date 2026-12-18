@@ -3539,4 +3539,82 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
       expect(names).toContain('"name":"a b"');
     });
   });
+
+  describe('子（subagent）の会話の全文（Issue #2438）', () => {
+    const CHILD = 'thread-child';
+    const open = async () => {
+      const env = createManager();
+      const a = env.manager.openNew('/workspace/a');
+      await tick();
+      env.connection.resolveFirst('thread/start', threadStartResult('thread-a'));
+      await a;
+      env.connection.notify('item/completed', {
+        threadId: 'thread-a',
+        item: {
+          type: 'subAgentActivity',
+          id: 'activity-1',
+          kind: 'started',
+          agentThreadId: CHILD,
+          agentPath: 'root/child',
+        },
+      });
+      await tick();
+      return env;
+    };
+    const read = (manager: ChatViewManager, childId: string) =>
+      manager.controlSessionAsync('thread-a', { kind: 'childHistory', childId, limit: 50 });
+    const thread = (parentThreadId: string) => ({
+      thread: {
+        id: CHILD,
+        parentThreadId,
+        turns: [{ id: 't1', items: [{ type: 'agentMessage', id: 'm1', text: '子の報告' }] }],
+      },
+    });
+
+    it('親の項目が指す子を`thread/read`で読み、依頼文が無いことも伝える', async () => {
+      const { manager, connection } = await open();
+      const pending = read(manager, CHILD);
+      await tick();
+      expect(connection.requests.find((r) => r.method === 'thread/read')?.params).toEqual({
+        threadId: CHILD,
+        includeTurns: true,
+      });
+      connection.resolveFirst('thread/read', thread('thread-a'));
+      const history = (await pending).childHistory;
+      expect(history).toMatchObject({
+        ok: true,
+        page: {
+          messages: [{ role: 'agent', text: '子の報告' }],
+          coverage: { requestMissing: true },
+        },
+      });
+    });
+
+    it('親の会話に無い子は、CLIへ問い合わせずにdeniedにする', async () => {
+      const { manager, connection } = await open();
+      expect((await read(manager, 'thread-other')).childHistory).toMatchObject({ code: 'denied' });
+      expect(connection.requests.some((r) => r.method === 'thread/read')).toBe(false);
+    });
+
+    it('応答の親が違えば、本文を返さずdeniedにする', async () => {
+      const { manager, connection } = await open();
+      const pending = read(manager, CHILD);
+      await tick();
+      connection.resolveFirst('thread/read', thread('thread-b'));
+      const result = await pending;
+      expect(result.childHistory).toMatchObject({ ok: false, code: 'denied' });
+      expect(JSON.stringify(result)).not.toContain('子の報告');
+    });
+
+    it('CLIが失敗を返したらfailedにし、生のエラー文を出さない', async () => {
+      const { manager, connection } = await open();
+      const pending = read(manager, CHILD);
+      await tick();
+      const request = connection.requests.find((r) => r.method === 'thread/read');
+      connection.reject(request?.id ?? -1, 'thread not loaded: /private/path');
+      const result = await pending;
+      expect(result.childHistory).toMatchObject({ ok: false, code: 'failed' });
+      expect(JSON.stringify(result)).not.toContain('/private/path');
+    });
+  });
 });

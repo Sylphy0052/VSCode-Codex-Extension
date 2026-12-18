@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { ChildHistoryMessage, ChildHistoryRole } from '../../provider/childHistoryTypes';
+import { trapTab } from './accessKeys';
 import type { Bridge } from './bridge';
 import {
   applyChildHistoryReply,
@@ -133,8 +134,22 @@ export function ChildHistoryDialog(props: {
     }
   }, [state.messages]);
 
+  useLayoutEffect(() => {
+    // 押したボタンが消えるとフォーカスが外れ、Escもキー操作も届かなくなるので枠へ戻す
+    if (document.activeElement === document.body) {
+      boxRef.current?.focus();
+    }
+  });
+
+  // 読み込み中も`disabled`にせず、押しても動かさない（`disabled`はフォーカスを外す）
+  const loadOnClick = (mode: ChildHistoryLoadMode): void => {
+    if (loading === undefined) {
+      load(mode);
+    }
+  };
+
   const onKeyDown = (e: KeyboardEvent): void => {
-    // 背後の画面のキー（一覧の操作・英字のアクセスキー）へ届けない
+    // 背後の画面のキー（一覧の操作・英字のアクセスキー）へ届けない。Tabの循環もここで行う
     e.stopPropagation();
     if (e.isComposing) {
       return;
@@ -142,6 +157,8 @@ export function ChildHistoryDialog(props: {
     if (e.key === 'Escape') {
       e.preventDefault();
       props.onClose();
+    } else if (e.key === 'Tab' && boxRef.current !== null && trapTab(boxRef.current, e.shiftKey)) {
+      e.preventDefault();
     }
   };
 
@@ -165,7 +182,7 @@ export function ChildHistoryDialog(props: {
           <p class="error" role="alert">
             {notice.reason}
             {notice.code === 'failed' ? (
-              <button type="button" class="btn" onClick={() => load(lastMode.current)}>
+              <button type="button" class="btn" onClick={() => loadOnClick(lastMode.current)}>
                 再試行
               </button>
             ) : null}
@@ -183,8 +200,8 @@ export function ChildHistoryDialog(props: {
                 <button
                   type="button"
                   class="btn"
-                  disabled={loading !== undefined}
-                  onClick={() => load('older')}
+                  aria-disabled={loading !== undefined}
+                  onClick={() => loadOnClick('older')}
                 >
                   {loading === 'older' ? '読み込み中…' : '古い発言を読む'}
                 </button>
@@ -201,8 +218,8 @@ export function ChildHistoryDialog(props: {
           <button
             type="button"
             class="btn"
-            disabled={loading !== undefined}
-            onClick={() => load('latest')}
+            aria-disabled={loading !== undefined}
+            onClick={() => loadOnClick('latest')}
           >
             最新を読み直す
           </button>

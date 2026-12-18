@@ -1,3 +1,10 @@
+/**
+ * 子（subagent）の会話の全文を、ページ単位で返すための型と純関数（Issue #2438）。
+ *
+ * `vscode`にも各CLIの読み取りにも依存しない。項目の列（Claudeはtranscript、Codexは
+ * `thread/read`から作ったもの）を受け取り、載せる項目を選んで末尾からページに切る。
+ * 別ウィンドウ・別の版から届いた応答は`readChildHistoryResult`で読み直してから使う。
+ */
 import type { ChatItem } from '../appserver/chatState';
 import {
   childHistoryFailure,
@@ -14,14 +21,6 @@ import {
 } from './childHistoryTypes';
 
 export * from './childHistoryTypes';
-
-/**
- * 子（subagent）の会話の全文を、ページ単位で返すための型と純関数（Issue #2438）。
- *
- * `vscode`にも各CLIの読み取りにも依存しない。項目の列（Claudeはtranscript、Codexは
- * `thread/read`から作ったもの）を受け取り、載せる項目を選んで末尾からページに切る。
- * 別ウィンドウ・別の版から届いた応答は`readChildHistoryResult`で読み直してから使う。
- */
 
 /** CLIごとの子の読み取りの結果。項目の配列か、失敗の種類。 */
 export type ChildItemsRead =
@@ -124,6 +123,26 @@ function assignIds(items: readonly ChatItem[]): Eligible[] {
   });
 }
 
+/** 行ごとに前後の空白を落とし、空行を除く。 */
+function comparableLines(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
+/**
+ * 発言が親側の起動項目の本文に出ているか。行の区切りで丸ごと一致するときだけ真にする。
+ *
+ * 部分一致にすると、「OK」のような短い発言が別の文の一部に当たって真になる。Claude Codeは子の
+ * 最終報告に前置きを付け、各行を字下げして親へ渡すので、字下げと空行の違いは無視する。
+ */
+function appearsIn(comparableRoots: readonly string[], text: string): boolean {
+  const own = comparableLines(text);
+  return own !== '' && comparableRoots.some((root) => `\n${root}\n`.includes(`\n${own}\n`));
+}
+
 function toMessage(entry: Eligible, parent: ChildParentView): ChildHistoryMessage {
   const { item } = entry;
   if (item.kind === 'userMessage' || item.kind === 'agentMessage') {
@@ -133,7 +152,7 @@ function toMessage(entry: Eligible, parent: ChildParentView): ChildHistoryMessag
       id: entry.id,
       role: item.kind === 'userMessage' ? 'user' : 'agent',
       ...capped,
-      inParent: full !== '' && parent.rootTexts.some((root) => root.includes(full)),
+      inParent: appearsIn(parent.rootTexts, full),
     };
   }
   if (item.kind === 'fileChange') {
@@ -187,6 +206,10 @@ export function childHistoryPage(
     }
     end = at;
   }
+  const comparable: ChildParentView = {
+    itemIds: parent.itemIds,
+    rootTexts: parent.rootTexts.map(comparableLines),
+  };
   const messages: ChildHistoryMessage[] = [];
   let chars = 0;
   let start = end;
@@ -195,7 +218,7 @@ export function childHistoryPage(
     if (entry === undefined) {
       break;
     }
-    const message = toMessage(entry, parent);
+    const message = toMessage(entry, comparable);
     const size = sizeOf(message);
     if (messages.length > 0 && chars + size > MAX_CHILD_PAGE_CHARS) {
       break;
@@ -315,6 +338,9 @@ export function readChildHistoryResult(value: unknown): ChildHistoryResult | und
     typeof coverage['requestMissing'] !== 'boolean' ||
     start > end ||
     end > total ||
+    // 件数と範囲・続きの有無が食い違う応答は、画面の範囲表示と合わないので使わない
+    messages.length !== end - start ||
+    (nextCursor === undefined) !== (start === 0) ||
     (nextCursor !== undefined &&
       (typeof nextCursor !== 'string' || nextCursor === '' || nextCursor.length > 300))
   ) {
