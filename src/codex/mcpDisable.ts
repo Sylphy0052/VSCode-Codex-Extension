@@ -15,6 +15,9 @@
  * - `codex_apps` は `config.toml` に定義が無いため、`enabled` だけを渡すと
  *   `invalid transport` で `thread/start` 自体が失敗する。ダミーの `command` を添えると
  *   他と同じく無効化できる。`config/read` の `mcp_servers` にも現れないため、名前を明示的に足す。
+ * - 逆に、`url` で定義されたサーバへ `command` を添えると、両方を持つ不正な設定になって
+ *   `thread/start` が失敗する（`url is not supported for stdio`。codex-cli 0.177.3、Issue #2622）。
+ *   定義のあるサーバには `enabled` だけを渡す。
  *
  * `vscode` には依存しない。`config/read` の生の応答を受け取り、オーバーレイを返すだけ。
  *
@@ -80,13 +83,12 @@ export function buildDisabledMcpServersOverlay(
   if (rawServers !== undefined && configured === undefined) {
     return { ok: false, reason: 'config/read の mcp_servers がオブジェクトではない' };
   }
-  const names = new Set<string>([...BUILTIN_MCP_SERVER_NAMES]);
-  for (const name of Object.keys(configured ?? {})) {
-    names.add(name);
-  }
   const overlay: Record<string, unknown> = {};
-  for (const name of names) {
+  for (const name of BUILTIN_MCP_SERVER_NAMES) {
     overlay[name] = { enabled: false, command: DISABLED_TRANSPORT_COMMAND };
+  }
+  for (const name of Object.keys(configured ?? {})) {
+    overlay[name] = { enabled: false };
   }
   return { ok: true, overlay };
 }
