@@ -109,6 +109,14 @@ export class ChatSession {
   private readonly turnUsageLog = new TurnUsageLog();
   /** 集計に残すアカウントの参照（プロファイルID）。既定のアカウントは未設定。 */
   usageAccount: string | undefined;
+  /** 今は送らせない理由を返す（担当CLIの交代。Issue #2428）。画面を通らない送信もここで断る。 */
+  sendGuard: (() => string | undefined) | undefined;
+
+  private assertSendable(): void {
+    const reason = this.sendGuard?.();
+    if (reason !== undefined) throw new Error(reason);
+  }
+
   private readonly waiting = new Map<number | string, WaitingApproval>();
   /** 回答待ちの問い合わせ。応答を返すまでapp-serverは待ち続ける。 */
   private readonly waitingPrompts = new Map<number | string, WaitingPrompt>();
@@ -649,6 +657,7 @@ export class ChatSession {
 
   /** 共通画面は中断先を確定するため、本文の受領通知だけでは成功にしない。 */
   async startConversationTurn(text: string, config: CodexConfig): Promise<string> {
+    this.assertSendable();
     const threadId = this.threadId;
     if (!threadId) throw new Error('スレッドが開始されていません');
     const params = this.turnParams(threadId, text, config, []);
@@ -672,6 +681,7 @@ export class ChatSession {
     attachments: readonly Attachment[] = [],
     skill?: CodexSkillSelection,
   ): Promise<void> {
+    this.assertSendable();
     const threadId = this.state.threadId;
     if (threadId === undefined) {
       throw new Error('スレッドが開始されていません');
@@ -720,6 +730,7 @@ export class ChatSession {
     attachments: readonly Attachment[] = [],
     skill?: CodexSkillSelection,
   ): Promise<void> {
+    this.assertSendable();
     const threadId = this.state.threadId;
     const turnId = this.state.turnId;
     if (threadId === undefined || turnId === undefined) {
@@ -743,6 +754,7 @@ export class ChatSession {
     attachments: Attachment[] = [],
     skill?: CodexSkillSelection,
   ): Promise<'sent' | 'queued'> {
+    this.assertSendable();
     if (!this.state.busy) {
       await this.send(text, config, attachments, skill);
       return 'sent';
@@ -864,6 +876,7 @@ export class ChatSession {
    * （`thread/compacted` 通知はプロトコル側で非推奨のため見ない）。
    */
   async compact(): Promise<void> {
+    this.assertSendable();
     const threadId = this.state.threadId;
     if (threadId === undefined) {
       throw new Error('スレッドが開始されていません');
@@ -888,6 +901,7 @@ export class ChatSession {
    * 同じ`appendNotice`でその旨だけを会話に一言残す。
    */
   async recap(config: CodexConfig): Promise<void> {
+    this.assertSendable();
     const threadId = this.state.threadId;
     if (threadId === undefined) {
       throw new Error('スレッドが開始されていません');
@@ -916,6 +930,7 @@ export class ChatSession {
    * （`chatState.deriveReviewing`）を正とする。ここでは開始の合図だけ扱う。
    */
   async startReview(target: ReviewTarget, delivery: ReviewDelivery): Promise<string> {
+    this.assertSendable();
     const threadId = this.state.threadId;
     if (threadId === undefined) {
       throw new Error('スレッドが開始されていません');

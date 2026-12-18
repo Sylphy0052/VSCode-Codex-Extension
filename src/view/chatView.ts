@@ -1,3 +1,5 @@
+import type { TakeoverRef } from '../takeover/owners';
+import type { TakeoverSuccessor } from '../takeover/transfer';
 import { advisorEnabled, type Advisor } from '../advisor/advisor';
 import { childItemsFromThreadRead } from '../appserver/childThread';
 import type { ChildItemsRead } from '../provider/childHistory';
@@ -1934,6 +1936,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     targetViewColumn?: vscode.ViewColumn,
     /** 会話のアカウントのプロファイル（Issue #2427）。省略は既定のアカウント。 */
     profileId?: string,
+    /** 担当CLIの交代の後任として、計画モードで開く（Issue #2428）。 */
+    onReceiving?: (threadId: string) => void,
   ): Promise<string | undefined> {
     const folder = currentWorkspaceFolder();
     const targetCwd = cwd ?? folder?.uri.fsPath;
@@ -1994,6 +1998,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
             };
       if (entry.disposed) throw new Error('会話は閉じられました');
       const threadId = await entry.session.start(targetCwd, this.configFor(entry), threadConfig);
+      if (onReceiving !== undefined) {
+        entry.takeoverReceiving = true;
+        onReceiving(threadId);
+        entry.session.setPlanMode(true);
+      }
       messaging?.bind(threadId);
       if (messaging !== undefined) {
         this.sessionMessagingRegistrations.set(entry, messaging);
@@ -2009,6 +2018,73 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.reportError(e);
       return undefined;
     }
+  }
+
+  /** 担当CLIの交代の後任を、読み取り専用の計画モードで開く（Issue #2428）。 */
+  async openTakeoverSuccessor(
+    cwd: string,
+    onRef: (ref: TakeoverRef) => void,
+  ): Promise<TakeoverSuccessor | undefined> {
+    const threadId = await this.openNew(
+      cwd,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      (sessionId) => onRef({ provider: 'codex', sessionId }),
+    );
+    const entry = threadId === undefined ? undefined : this.panels.get(threadId);
+    if (threadId === undefined || entry === undefined) return undefined;
+    const { session } = entry;
+    session.setAutoReply(false);
+    let deliveredFrom: number | undefined;
+    return this.takeoverSuccessor(entry, threadId, {
+      send: async (text) => {
+        deliveredFrom = session.getState().turnCompletionSeq;
+        try {
+          await session.send(text, this.configFor(entry));
+        } catch (error) {
+          // app-serverがエラーを返したときは、ターンが始まっていない。応答が無いときは分からない
+          if (typeof (error as { code?: unknown }).code === 'number') deliveredFrom = undefined;
+          throw error;
+        }
+        this.reportActivity(entry, text);
+      },
+      prepare: () => Promise.resolve(),
+      activate: () => session.setPlanMode(false),
+      stop: () => this.stopTakeoverTurn(entry, deliveredFrom),
+    });
+  }
+
+  /**
+   * 後任のターンが終わったことを確かめる。中断に失敗しても`busy`は偽へ戻るので、`busy`では
+   * 判断しない。ターンの完了通知か、app-serverが中断を受け付けた応答だけを根拠にする。
+   */
+  private async stopTakeoverTurn(
+    entry: ChatPanel,
+    deliveredFrom: number | undefined,
+  ): Promise<boolean> {
+    const { session } = entry;
+    const ended = () =>
+      deliveredFrom === undefined ||
+      session.processEnded ||
+      session.getState().turnCompletionSeq > deliveredFrom;
+    if (ended()) return true;
+    if (session.getState().turnId !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), CLOSE_INTERRUPT_TIMEOUT_MS);
+      });
+      try {
+        // 前の中断の応答を待っている間は、何も送らずにすぐ返る。受け付けられたときだけ`turnId`が消える
+        const accepted = session.interrupt().then(() => session.getState().turnId === undefined);
+        if (await Promise.race([accepted, timeout])) return true;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return ended();
   }
 
   /**
@@ -2057,9 +2133,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     await this.requestHandoff(entry, { kind: 'manual' });
   }
 
-  /** 引き継ぎを準備している最中のentry。手動と自動で共用し、二重起動を止める。 */
-  private readonly handoffPreparing = new Set<ChatPanel>();
-
   /**
    * 引き継ぎの入口（Issue #1746）。7種の契機はすべてここを通り、二重起動の判定と
    * 自動引き継ぎの起動済みフラグの管理はここだけで行う。扱いは`claudeChatView.ts`の
@@ -2087,6 +2160,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (manual) {
       // 自動の契機は呼出し元がログへ出す。手動は自動承認のログだけでは自動と見分けられない
       entry.trace.info(describeDecision(trigger));
+    }
+    if (!manual && this.takeoverRefusal(entry) !== undefined) {
+      return;
     }
     if (!manual && this.autoHandoffHeld(entry, entry.session.getState())) {
       return;
@@ -4005,6 +4081,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       () => entry.roots,
       () => entry.cwd,
     );
+    session.sendGuard = () => this.takeoverRefusal(entry);
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),
       (status) => this.onLoopStatus(entry, status),
@@ -4048,7 +4125,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       notifiedApprovalRequestIds: new Set(),
       limitAutoResume: new LimitAutoResume({
         enabled: () =>
-          !entry.disposed && entry.panel !== undefined && readChatLimitAutoResumeEnabled(),
+          !entry.disposed &&
+          entry.panel !== undefined &&
+          this.takeoverRefusal(entry) === undefined &&
+          readChatLimitAutoResumeEnabled(),
         state: () => entry.session.getState(),
         post: () => this.postState(entry),
         prepare: async () => {

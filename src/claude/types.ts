@@ -62,6 +62,11 @@ export interface ClaudeConfig {
    * sandboxの`excludedCommands`と同じ値をPreToolUse hookの判定へも渡す。
    */
   sandboxExtraExcludedCommands?: readonly string[];
+  /**
+   * ツールを1つも持たせずに起動する（担当CLIの交代で、受領を確かめるまでの後任。Issue #2428）。
+   * `additionalArgs`は渡さない（`--mcp-config`などでツールが増えるため）。
+   */
+  withoutTools?: boolean;
 }
 
 export const emptyClaudeConfig: ClaudeConfig = {
