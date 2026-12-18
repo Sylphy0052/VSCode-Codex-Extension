@@ -1,3 +1,4 @@
+import type { DebateRequest, DebateStartResult } from '../debate/types';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { startHttpMcpServer } from './mcpHttpServer';
@@ -1746,6 +1747,69 @@ export function parseWebGptDiscussionToolArgs(
 }
 
 /**
+ * Claude CodeとCodexの新しい会話を開いて議論させるツール（Issue #2622）。1セッション用のhubで、
+ * `debate`が渡されているときだけ見せる。タスク実行の会話には渡さないので、議論の参加者から
+ * さらに議論は始まらない。
+ */
+export const START_DEBATE_TOOL: McpToolDefinition = {
+  name: 'start_debate',
+  description:
+    'Claude CodeとCodexの新しい会話を1つずつ開いて議論させ、結論をこの会話へ返す。利用者が' +
+    '「議論して」と頼んだとき、または判断が割れて別の2者に検討させたいときに呼ぶ。WebGPTとの' +
+    '議論は`start_webgpt_discussion`、開いている会話どうしの議論は`discuss`を使う。利用者に' +
+    '確認を求め、答えが出るまで戻らない。`accepted: true`なら議論は裏で進むので、待たずに' +
+    'ターンを終えること（終わると記録がこの会話へ発言として届く）。`accepted: false`なら' +
+    '議論は始まっていないので、`reason`を利用者へ伝える。参加者はこの会話の内容を知らないため、' +
+    '判断に要る前提は`context`へ書く。',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      topic: { type: 'string', description: '議題（4000文字以内）。何を決めたいかを書く。' },
+      context: {
+        type: 'string',
+        description: '議論に渡す補足（4000文字以内）。前提・制約・検討済みの案・関係するファイル。',
+      },
+      tier: {
+        type: 'string',
+        enum: ['top', 'deep'],
+        description: 'モデルの段。`top`（省略時）は設定の組、`deep`は1つ下の段。',
+      },
+      roundLimit: {
+        type: 'integer',
+        minimum: 2,
+        maximum: 5,
+        description: '周回の上限。省略すると設定の上限（`agent.debate.maxRounds`）まで。',
+      },
+    },
+    required: ['topic'],
+    additionalProperties: false,
+  },
+};
+
+/** 呼び出し元の会話から議論を始める口。会話ごとに束縛した関数を渡す。 */
+export type DebatePort = (request: DebateRequest) => Promise<DebateStartResult>;
+
+/** `start_debate`の引数を型だけ確かめて取り出す。文字数と範囲は受け取る側が確かめる。 */
+export function parseStartDebateArgs(
+  args: Record<string, unknown>,
+): { ok: true; value: DebateRequest } | { ok: false; reason: string } {
+  const { topic, context, tier, roundLimit } = args;
+  if (typeof topic !== 'string') {
+    return { ok: false, reason: 'topicは文字列で指定してください' };
+  }
+  if (context !== undefined && typeof context !== 'string') {
+    return { ok: false, reason: 'contextは文字列で指定してください' };
+  }
+  if (tier !== undefined && tier !== 'top' && tier !== 'deep') {
+    return { ok: false, reason: 'tierはtopかdeepで指定してください' };
+  }
+  if (roundLimit !== undefined && typeof roundLimit !== 'number') {
+    return { ok: false, reason: 'roundLimitは整数で指定してください' };
+  }
+  return { ok: true, value: { topic, context, tier, roundLimit } };
+}
+
+/**
  * 通常チャットのモデルがロードマップのオーケストレータモードを起動するツール（Issue #2070）。
  * 1セッション用のhubで、`startRoadmapOrchestrator`が渡されているときだけ見せる。Orchestratorと
  * 工程セッション（タスク実行の会話）には渡さない（run内から別のrunを立てる再帰を防ぐため）。
@@ -2163,6 +2227,11 @@ export interface TaskMessagingHubDeps {
    */
   webGptDiscussion?: WebGptDiscussionPort | undefined;
   /**
+   * 新しい会話2つに議論させる口（Issue #2622）。`sessionOnly`のhubでだけ読み、渡されているとき
+   * だけ`start_debate`を見せる。タスク実行の会話には渡さない。
+   */
+  debate?: DebatePort | undefined;
+  /**
    * 複数のセッションを同席させる議論の口（Issue #2418）。`sessionOnly`のhubでだけ読み、
    * 渡されているときだけ`discuss` / `discuss_result`を見せる。
    */
@@ -2295,6 +2364,11 @@ export class TaskMessagingHub {
    */
   get sessionBridge(): SessionBridgePort | undefined {
     return this.deps.sessionBridge?.();
+  }
+
+  /** 新しい会話2つに議論させる口（Issue #2622）。1セッション用のhubでだけ返す。 */
+  get debate(): DebatePort | undefined {
+    return this.deps.sessionOnly === true ? this.deps.debate : undefined;
   }
 
   /** WebGPTとの議論を始める口（Issue #2051）。1セッション用のhubでだけ返す。 */
@@ -2982,6 +3056,7 @@ export class MessagingMcpServer {
       // model/effortの変更（Issue #2053）も同じ理由で独立に足す
       const ownTools = [
         ...(this.hub.webGptDiscussion === undefined ? [] : [START_WEBGPT_DISCUSSION_TOOL]),
+        ...(this.hub.debate === undefined ? [] : [START_DEBATE_TOOL]),
         ...(this.hub.discussion === undefined ? [] : DISCUSS_TOOLS),
         ...(this.hub.sessionProfile === undefined ? [] : [SET_SESSION_PROFILE_TOOL]),
         ...(this.hub.recallLineage === undefined ? [] : [RECALL_LINEAGE_TOOL]),
@@ -3094,6 +3169,9 @@ export class MessagingMcpServer {
     // （`visibleTools`で見せていないものを、呼び出し時にも同じ条件で弾く多層防御の流儀）
     if (name === START_WEBGPT_DISCUSSION_TOOL.name) {
       return this.handleWebGptDiscussionCall(request, args);
+    }
+    if (name === START_DEBATE_TOOL.name) {
+      return this.handleStartDebateCall(request, args);
     }
     if (name === DISCUSS_TOOL.name || name === DISCUSS_RESULT_TOOL.name) {
       return this.handleDiscussCall(taskId, request, name, args);
@@ -3284,6 +3362,35 @@ export class MessagingMcpServer {
     }
     const parsed = parseWebGptDiscussionToolArgs(args);
     let result: WebGptDiscussionToolResult;
+    if (!parsed.ok) {
+      result = { accepted: false, reason: parsed.reason };
+    } else {
+      try {
+        result = await port(parsed.value);
+      } catch (error) {
+        result = {
+          accepted: false,
+          reason: `議論を開始できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+    }
+    return success(request.id, toolTextResult(JSON.stringify(result), !result.accepted));
+  }
+
+  /**
+   * `start_debate`（Issue #2622）の呼び出し。口が無いhubでは「未知のツール」で拒否する
+   * （`visibleTools`と同じ条件の多層防御）。利用者の確認を待つため、結果が返るまで時間がかかる。
+   */
+  private async handleStartDebateCall(
+    request: JsonRpcRequest,
+    args: Record<string, unknown>,
+  ): Promise<JsonRpcResponse> {
+    const port = this.hub.debate;
+    if (port === undefined) {
+      return failure(request.id, -32602, `未知のツールです: ${START_DEBATE_TOOL.name}`);
+    }
+    const parsed = parseStartDebateArgs(args);
+    let result: DebateStartResult;
     if (!parsed.ok) {
       result = { accepted: false, reason: parsed.reason };
     } else {

@@ -4037,6 +4037,9 @@ export function chatScript(
   el('secondOpinion').addEventListener('click', () =>
     vscode.postMessage({ type: 'secondOpinion' }),
   );
+  el('debate').addEventListener('click', () =>
+    vscode.postMessage({ type: 'debate', text: el('input').value }),
+  );
   el('reconsider').addEventListener('click', () => vscode.postMessage({ type: 'reconsider' }));
   el('webGptDiscussion').addEventListener('click', () =>
     vscode.postMessage({ type: 'webGptDiscussion' }),

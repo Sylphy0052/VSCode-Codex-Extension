@@ -8,7 +8,7 @@ import {
 } from '../../src/view/composerButtons';
 
 describe('COMPOSER_BUTTON_IDS（issue #296、入力欄アイコン列の正準の並び）', () => {
-  it('24個の操作を正準の並びで持つ', () => {
+  it('25個の操作を正準の並びで持つ', () => {
     expect(COMPOSER_BUTTON_IDS).toEqual([
       'attach',
       'loopToggle',
@@ -33,13 +33,14 @@ describe('COMPOSER_BUTTON_IDS（issue #296、入力欄アイコン列の正準�
       'autoReplyToggle',
       'handoffPresetPicker',
       'secondOpinion',
+      'debate',
       'reconsider',
     ]);
   });
 });
 
-describe('DEFAULT_COMPOSER_BUTTONS（Issue #900で見直した既定の7つ）', () => {
-  it('attach/loopToggle/compact/claudeImportの4つ', () => {
+describe('DEFAULT_COMPOSER_BUTTONS（Issue #900で見直した既定の8つ）', () => {
+  it('利用頻度の高い8つを並べる', () => {
     expect(DEFAULT_COMPOSER_BUTTONS).toEqual([
       'attach',
       'loopToggle',
@@ -48,6 +49,7 @@ describe('DEFAULT_COMPOSER_BUTTONS（Issue #900で見直した既定の7つ）',
       'planToggle',
       'handoffToNewSession',
       'secondOpinion',
+      'debate',
     ]);
   });
 });
@@ -119,7 +121,7 @@ describe('normalizeComposerButtons（設定 agent.chat.composerButtons の検証
 });
 
 describe('overflowComposerButtons（「…」メニューへ畳むボタンの算出）', () => {
-  it('既定の7つを渡すと、残り16個が正準の並びの順で返る（インポートも到達できる）', () => {
+  it('既定の8つを渡すと、残り17個が正準の並びの順で返る（インポートも到達できる）', () => {
     expect(overflowComposerButtons(DEFAULT_COMPOSER_BUTTONS)).toEqual([
       'claudeImport',
       'fastToggle',
@@ -141,11 +143,11 @@ describe('overflowComposerButtons（「…」メニューへ畳むボタンの�
     ]);
   });
 
-  it('空配列（表に何も出さない設定）を渡すと24個すべてが返る', () => {
+  it('空配列（表に何も出さない設定）を渡すと25個すべてが返る', () => {
     expect(overflowComposerButtons([])).toEqual(COMPOSER_BUTTON_IDS);
   });
 
-  it('24個すべてを渡すと空配列が返る（どこにも重複しない）', () => {
+  it('25個すべてを渡すと空配列が返る（どこにも重複しない）', () => {
     expect(overflowComposerButtons(COMPOSER_BUTTON_IDS)).toEqual([]);
   });
 

@@ -8,6 +8,7 @@ import {
   SESSION_TOOLS,
   TaskMessagingHub,
   type SessionLinkEvent,
+  type DebatePort,
   type HandoffPort,
   type JsonRpcRequest,
   type JsonRpcResponse,
@@ -755,5 +756,75 @@ describe('セッション間メッセージの記録（Issue #2372）', () => {
     expect(isCrossWindowText(`  ${wrapped}`)).toBe(true);
     // 行の途中に見出しの文言があるだけなら判定しない
     expect(isCrossWindowText(`引用: ${wrapped}`)).toBe(false);
+  });
+});
+
+describe('start_debate（Issue #2622）', () => {
+  function wireDebate(debate: DebatePort | undefined, sessionOnly = true): FakeConnection {
+    const transport = new FakeTransport();
+    const hub = new TaskMessagingHub({ listRunTasks: () => [], sessionOnly, debate });
+    new MessagingMcpServer(hub, transport);
+    const conn = new FakeConnection(SESSION_REF);
+    transport.connect(conn);
+    return conn;
+  }
+  const accepted = { accepted: true, debateId: 'd-1' } as const;
+
+  it('チャットの会話で口があるときだけ見え、無ければ名前を知っていても拒否する', async () => {
+    const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' } as const;
+    const open = wireDebate(async () => accepted);
+    open.fireRequest(list);
+    await flush();
+    expect(toolNames(open)).toContain('start_debate');
+
+    for (const conn of [wireDebate(undefined), wireDebate(async () => accepted, false)]) {
+      conn.fireRequest(list);
+      await flush();
+      expect(toolNames(conn)).not.toContain('start_debate');
+      call(conn, 'start_debate', { topic: '議題' });
+      await flush();
+      expect(conn.sent[conn.sent.length - 1]).toHaveProperty('error');
+    }
+  });
+
+  it('引数をそのまま渡し、結果を返す', async () => {
+    const requests: unknown[] = [];
+    const conn = wireDebate(async (request) => {
+      requests.push(request);
+      return accepted;
+    });
+    const args = { topic: '議題', context: '補足', tier: 'deep', roundLimit: 2 };
+    call(conn, 'start_debate', args);
+    await flush();
+    expect(requests).toEqual([args]);
+    expect(lastBody(conn)).toEqual(accepted);
+  });
+
+  it.each([
+    [{}],
+    [{ topic: 1 }],
+    [{ topic: '議題', context: 1 }],
+    [{ topic: '議題', tier: 'max' }],
+    [{ topic: '議題', roundLimit: '2' }],
+  ])('型の合わない引数 %j では始めない', async (args) => {
+    let started = 0;
+    const conn = wireDebate(async () => {
+      started += 1;
+      return accepted;
+    });
+    call(conn, 'start_debate', args);
+    await flush();
+    expect(started).toBe(0);
+    expect(lastBody(conn)['accepted']).toBe(false);
+  });
+
+  it('開始の処理が投げても、断った結果として返す', async () => {
+    const conn = wireDebate(() => Promise.reject(new Error('想定外')));
+    call(conn, 'start_debate', { topic: '議題' });
+    await flush();
+    expect(lastBody(conn)).toEqual({
+      accepted: false,
+      reason: expect.stringContaining('想定外'),
+    });
   });
 });

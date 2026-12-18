@@ -12,6 +12,7 @@ import {
   parseChairReply,
   parseParticipantReply,
   type DiscussionPoint,
+  type DiscussionPromptStyle,
   type PointStance,
   type Stance,
 } from './prompts';
@@ -34,6 +35,12 @@ export interface DiscussionInput {
   mask?: ((text: string) => string) | undefined;
   /** 進み具合の通知（進捗表示用）。 */
   onProgress?: ((progress: DiscussionProgress) => void) | undefined;
+  /** 指示文の上限と固定の文。省略時は`discuss`の既定。 */
+  style?: Readonly<DiscussionPromptStyle> | undefined;
+  /** 1周目の参加者の指示文にだけ載せる補足。 */
+  context?: string | undefined;
+  /** この周までは続ける。これより前の周の進行役の「終了」は採らない。省略時は1。 */
+  minRounds?: number | undefined;
 }
 
 export interface DiscussionProgress {
@@ -146,6 +153,7 @@ export async function runDiscussion(
     };
   }
   const max = input.roundLimit * (count + 1);
+  const minRounds = input.minRounds ?? 1;
   const mask = input.mask ?? ((text: string) => text);
   const labelOf = (index: number): string => `参加者${index + 1}`;
 
@@ -213,6 +221,8 @@ export async function runDiscussion(
           summary,
           points: presented,
           others,
+          context: round === 1 ? input.context : undefined,
+          style: input.style,
         });
         progress(round, participant.ref);
         const sent = await send(`${input.discussionId}:${round}:${index}`, participant.ref, prompt);
@@ -227,7 +237,7 @@ export async function runDiscussion(
           departures.push({ from: participant.ref, round, reason: failureReason(sent.reply) });
           continue;
         }
-        const parsed = parseParticipantReply(mask(sent.reply.text ?? ''));
+        const parsed = parseParticipantReply(mask(sent.reply.text ?? ''), input.style);
         // 同じ参加者の前の発言や、他の参加者の発言と同じ本文は新しい賛否として数えない。
         // 他の参加者との一致は、「同意します」のような短い定型文を誤って弾かないよう一定の長さ以上に限る
         const own = normalizeText(parsed.statement);
@@ -280,6 +290,8 @@ export async function runDiscussion(
         roundLimit: input.roundLimit,
         points: presented,
         statements: roundStatements.map(({ label, text }) => ({ label, text })),
+        mustContinue: round < minRounds,
+        style: input.style,
       });
       progress(round, input.chair);
       const chairSent = await send(
@@ -297,7 +309,7 @@ export async function runDiscussion(
         outcome = 'failed';
         break;
       }
-      const chair = parseChairReply(mask(chairSent.reply.text ?? ''));
+      const chair = parseChairReply(mask(chairSent.reply.text ?? ''), input.style);
       summary = chair.summary;
       seq += 1;
       statements.push({
@@ -311,7 +323,7 @@ export async function runDiscussion(
       presented = chair.points.map((text, i) => ({ id: `P${i + 1}`, text }));
       finalChairPoints = chair.points;
       finalChairOpen = chair.openQuestions;
-      if (chair.done) {
+      if (chair.done && round >= minRounds) {
         outcome = 'completed';
         break;
       }

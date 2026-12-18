@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1219.3",
+  "version": "2026.1219.4",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -850,6 +850,7 @@
                 "autoHandoffToggle",
                 "handoffPresetPicker",
                 "secondOpinion",
+                "debate",
                 "reconsider"
               ],
               "enumDescriptions": [
@@ -874,6 +875,7 @@
                 "自動引き継ぎ（コンテキスト逼迫時に自動で新セッションへ引き継ぐ）を切り替える",
                 "自動引き継ぎ先のmodel/effortのコスト方針（低・中・高）を選ぶ",
                 "独立したCodexセッションへ意見を求める（セカンドオピニオン）",
+                "Claude CodeとCodexの新しい会話を開いて議論させ、結論を受け取る",
                 "場面の台帳で再考する（別文脈のadvisorが場面を列挙し、未確認の場面を実測させる）"
               ]
             },
@@ -884,10 +886,11 @@
               "recap",
               "planToggle",
               "handoffToNewSession",
-              "secondOpinion"
+              "secondOpinion",
+              "debate"
             ],
             "scope": "window",
-            "markdownDescription": "チャット入力欄のアイコン列（`#composerIconRow`）の表に直接並べるボタン。ここに無いボタンは「…」メニューへ畳まれる（無くなるわけではない、issue #296）。既定は添付・ループ・圧縮・要約・計画・新セッションへ引き継ぐ・セカンドオピニオンの7つ（Issue #900）。未知のIDや重複を含む場合は既定へ丸める。Codex/Claude Code両画面共通（実行時の条件で元から出ないボタン、例えば`fastToggle`はFast mode非対応環境では終始非表示、を指定しても、その状態のままなら出ない）。"
+            "markdownDescription": "チャット入力欄のアイコン列（`#composerIconRow`）の表に直接並べるボタン。ここに無いボタンは「…」メニューへ畳まれる（無くなるわけではない、issue #296）。既定は添付・ループ・圧縮・要約・計画・新セッションへ引き継ぐ・セカンドオピニオン・議論の8つ（Issue #900・#2622）。未知のIDや重複を含む場合は既定へ丸める。Codex/Claude Code両画面共通（実行時の条件で元から出ないボタン、例えば`fastToggle`はFast mode非対応環境では終始非表示、を指定しても、その状態のままなら出ない）。"
           },
           "agent.sessionAutoName.enabled": {
             "type": "boolean",
@@ -2642,6 +2645,68 @@
             "default": 120,
             "scope": "application",
             "description": "議論で1件の問いに回答を待つ時間（秒）。超えるとその参加者は離脱として扱う。一時質問の待ち時間の上限（180秒）に合わせている。"
+          },
+          "agent.debate.participants": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "claude",
+                    "codex"
+                  ],
+                  "description": "参加者のCLI。"
+                },
+                "model": {
+                  "type": "string",
+                  "description": "モデル名。CLIが受け付ける名前をそのまま書く。"
+                },
+                "effort": {
+                  "type": "string",
+                  "description": "effort。Claude Codeはlow・medium・high・xhigh・max、Codexはモデルが対応する値。"
+                }
+              },
+              "required": [
+                "provider",
+                "model",
+                "effort"
+              ],
+              "additionalProperties": false
+            },
+            "default": [
+              {
+                "provider": "claude",
+                "model": "fable",
+                "effort": "high"
+              },
+              {
+                "provider": "codex",
+                "model": "gpt-6.3-astra",
+                "effort": "high"
+              }
+            ],
+            "scope": "application",
+            "description": "新しい会話2つによる議論（会話の下の議論ボタンとstart_debate）の参加者。1件目が進行役を兼ねる。CLIが見つからない参加者は、もう片方のCLIの会話へ置き換える。"
+          },
+          "agent.debate.maxRounds": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 5,
+            "default": 3,
+            "scope": "application",
+            "description": "新しい会話2つによる議論の周回上限。1周につき3回送る。"
+          },
+          "agent.debate.turnTimeoutSeconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 1800,
+            "default": 600,
+            "scope": "application",
+            "description": "新しい会話2つによる議論で、1回の発言を待つ時間（秒）。超えるとその参加者は離脱として扱う。"
           }
         }
       },
