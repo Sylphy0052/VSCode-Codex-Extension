@@ -1,0 +1,138 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import * as net from 'node:net';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildDevCommand, readDevScripts } from '../../src/process/devServerCommand';
+import { devServerEnv } from '../../src/process/devServerSpawn';
+import { DevServers } from '../../src/process/devServers';
+import { groupListensOn } from '../../src/process/portOwner';
+import { probeLoopbackPort } from '../../src/view/missionControlPreviews';
+
+const script = (command: string) => ({ name: 'dev', command, hooks: [] });
+
+describe('起動コマンドの決定（Issue #2430）', () => {
+  let cwd: string;
+  beforeEach(async () => {
+    cwd = await mkdtemp(path.join(tmpdir(), 'dev-scripts-'));
+  });
+  afterEach(() => rm(cwd, { recursive: true, force: true }));
+
+  it('scriptsを読み、前後のスクリプトを添え、オプションに読める名前を外す', async () => {
+    const scripts = { build: 'tsc', dev: 'vite', predev: 'gen', '--x': 'evil', bad: 1 };
+    await writeFile(path.join(cwd, 'package.json'), JSON.stringify({ scripts }));
+    await writeFile(path.join(cwd, 'pnpm-lock.yaml'), '');
+    const found = await readDevScripts(cwd);
+    expect(found.manager).toBe('pnpm');
+    expect(found.scripts.map((s) => s.name)).toEqual(['dev', 'build', 'predev']);
+    expect(found.scripts[0]).toMatchObject({ command: 'vite', hooks: ['predev: gen'] });
+  });
+
+  it('package.jsonが無い・壊れていれば理由を出す', async () => {
+    await expect(readDevScripts(cwd)).rejects.toThrow('読めません');
+    await writeFile(path.join(cwd, 'package.json'), '{');
+    await expect(readDevScripts(cwd)).rejects.toThrow('JSON');
+  });
+
+  it('PORTを見ないツールだけに--portを付け、npmだけ--を挟む', () => {
+    const args = (manager: 'npm' | 'pnpm', command: string) =>
+      buildDevCommand(manager, script(command), 4000).args;
+    expect(args('npm', 'vite')).toEqual(['run', 'dev', '--', '--port', '4000']);
+    expect(args('pnpm', 'gen && vite --host')).toEqual(['run', 'dev', '--port', '4000']);
+    for (const other of ['next dev', 'vite build', 'vite --port 3000', 'vite | tee log', 'node a'])
+      expect(args('npm', other)).toEqual(['run', 'dev']);
+  });
+
+  it('拡張ホストの変数を外してPORTを渡す', () => {
+    const base = { PATH: '/bin', VSCODE_PID: '1', ELECTRON_RUN_AS_NODE: '1', PORT: '1' };
+    expect(devServerEnv(base, 4000)).toEqual({ PATH: '/bin', PORT: '4000' });
+  });
+});
+
+// 実際のプロセスで確かめる。持ち主の確認が`/proc`に依るのでLinuxだけ
+describe.runIf(process.platform === 'linux')('開発サーバーの管理（Issue #2430）', () => {
+  // 先頭のプロセスが孫でサーバーを動かす形（npm → サーバー）をまねる
+  const SERVER =
+    "const s=require('net').createServer().listen(+process.env.PORT,'127.0.0.1',()=>console.log('Local: http://localhost:\\x1b[1m'+process.env.PORT+'\\x1b[22m/'))";
+  const PARENT = `require('child_process').spawn(process.execPath,['-e',${JSON.stringify(SERVER)}],{stdio:'inherit'});setInterval(()=>{},1000)`;
+  let servers: DevServers;
+  const setup = (source = PARENT) =>
+    new DevServers({
+      spawn: (command) =>
+        spawn(process.execPath, ['-e', source], {
+          env: { PATH: process.env['PATH'], PORT: String(command.port) },
+          stdio: 'pipe',
+          detached: true,
+        }),
+      probe: probeLoopbackPort,
+      owns: groupListensOn,
+    });
+  const until = (check: () => unknown) => vi.waitFor(check, { timeout: 10_000, interval: 50 });
+  const freePort = async (): Promise<number> => {
+    const s = net.createServer();
+    await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+    const { port } = s.address() as net.AddressInfo;
+    await new Promise((r) => s.close(r));
+    // WSLのmirroredネットワークでは、開いてすぐ閉じたポートへ少しの間つながる
+    await until(async () => expect(await probeLoopbackPort(port)).toBe(false));
+    return port;
+  };
+  const request = (cwd: string, port: number) => ({
+    cwd,
+    owner: { key: cwd, label: cwd },
+    script: 'dev',
+    command: buildDevCommand('npm', script('node a'), port),
+  });
+  const stateOf = (cwd: string, id: string | undefined) =>
+    servers.list(cwd).find((s) => s.id === id)?.state;
+
+  afterEach(() => servers.dispose());
+
+  it('同じポートの2つ目は起動せず、別のポートで起動した方だけを止める', async () => {
+    servers = setup();
+    const port = await freePort();
+    const first = await servers.start(request('/a', port));
+    expect(stateOf('/a', first)).toBe('starting');
+    expect(await servers.start(request('/b', port))).toBeUndefined();
+    await until(() => expect(stateOf('/a', first)).toBe('running'));
+    expect(servers.list('/a')[0]?.url).toBe(`http://localhost:${String(port)}/`);
+
+    const { suggested } = (await servers.portConflict(port)) ?? {};
+    if (suggested === undefined) throw new Error('提案が無い');
+    const second = await servers.start(request('/b', suggested));
+    await until(() => expect(stateOf('/b', second)).toBe('running'));
+    expect(servers.stop(second ?? '')).toBe(true);
+    await until(() => expect(stateOf('/b', second)).toBe('ended'));
+    // 孫まで止まり、先に起動した方は動き続ける
+    await until(async () => expect(await probeLoopbackPort(suggested)).toBe(false));
+    expect(stateOf('/a', first)).toBe('running');
+    expect(await probeLoopbackPort(port)).toBe(true);
+  }, 30_000);
+
+  it('起動し直した後の古い停止要求では、新しい起動を止めない', async () => {
+    servers = setup();
+    const port = await freePort();
+    const old = await servers.start(request('/a', port));
+    servers.stop(old ?? '');
+    await until(() => expect(stateOf('/a', old)).toBe('ended'));
+    const next = await servers.start(request('/a', port));
+    expect(next).not.toBe(old);
+    expect(servers.stop(old ?? '')).toBe(false);
+    await until(() => expect(stateOf('/a', next)).toBe('running'));
+  }, 30_000);
+
+  it('出力に出た別のサーバーのURLでは稼働中にしない', async () => {
+    const other = net.createServer();
+    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+    const { port } = other.address() as net.AddressInfo;
+    servers = setup(
+      `console.log('API: http://localhost:${String(port)}/');setInterval(()=>{},1000)`,
+    );
+    const id = await servers.start(request('/a', await freePort()));
+    await until(() => expect(servers.list('/a')[0]?.note).toContain(String(port)));
+    expect(stateOf('/a', id)).toBe('starting');
+    expect(servers.announced('/a', () => true)).toEqual([]);
+    other.close();
+  }, 30_000);
+});
