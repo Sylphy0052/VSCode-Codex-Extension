@@ -406,6 +406,55 @@ describe('startRoadmapRunFromChat', () => {
     expect(raw.log.warn).toHaveBeenCalled();
   });
 
+  describe('profileId（Issue #2427）', () => {
+    const claudeInput = { ...input, engine: 'claude' as const, profileId: 'p1' };
+
+    it('登録済みなら、新しいrunへprofileIdを渡す', async () => {
+      const { deps, controller, raw } = makeDeps();
+      (raw as { claudeProfileExists?: unknown }).claudeProfileExists = vi.fn(async () => true);
+      const r = await startRoadmapRunFromChat(deps, claudeInput);
+      expect(r.accepted).toBe(true);
+      expect(controller.startRoadmapRun).toHaveBeenCalledWith(
+        expect.objectContaining({ profileId: 'p1' }),
+      );
+    });
+
+    it('指定が無ければprofileIdを渡さない', async () => {
+      const { deps, controller } = makeDeps();
+      await startRoadmapRunFromChat(deps, input);
+      expect(controller.startRoadmapRun).toHaveBeenCalledWith(
+        expect.not.objectContaining({ profileId: expect.anything() }),
+      );
+    });
+
+    it('未登録・確認手段なしなら、runを作らず断る', async () => {
+      const { deps, controller, raw } = makeDeps();
+      expect(await startRoadmapRunFromChat(deps, claudeInput)).toMatchObject({ accepted: false });
+      (raw as { claudeProfileExists?: unknown }).claudeProfileExists = vi.fn(async () => false);
+      expect(await startRoadmapRunFromChat(deps, claudeInput)).toMatchObject({ accepted: false });
+      expect(controller.startRoadmapRun).not.toHaveBeenCalled();
+    });
+
+    it('既存runのプロファイルと食い違えば断り、同じなら読み直す', async () => {
+      const { deps, controller, raw } = makeDeps({
+        findRoadmapRun: vi.fn(() => ({ runId: 'old', profileId: 'other' })),
+      });
+      (raw as { claudeProfileExists?: unknown }).claudeProfileExists = vi.fn(async () => true);
+      expect(await startRoadmapRunFromChat(deps, claudeInput)).toMatchObject({
+        accepted: false,
+        runId: 'old',
+      });
+      expect(controller.syncRoadmap).not.toHaveBeenCalled();
+
+      const same = makeDeps({ findRoadmapRun: vi.fn(() => ({ runId: 'old', profileId: 'p1' })) });
+      (same.raw as { claudeProfileExists?: unknown }).claudeProfileExists = vi.fn(async () => true);
+      expect(await startRoadmapRunFromChat(same.deps, claudeInput)).toMatchObject({
+        accepted: true,
+        reused: true,
+      });
+    });
+  });
+
   it('既存runがあれば読み直させる', async () => {
     const { deps, controller, raw } = makeDeps({
       findRoadmapRun: vi.fn(() => ({ runId: 'old' })),

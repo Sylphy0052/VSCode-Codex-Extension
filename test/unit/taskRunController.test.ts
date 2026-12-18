@@ -2595,6 +2595,18 @@ describe('ロードマップ', () => {
     expect(again).toEqual({ ok: true, runId: started.runId, reused: true });
   });
 
+  it('profileIdを渡したときだけrunへ保存する（Issue #2427）', async () => {
+    const h = await setup();
+    const withProfile = await h.controller.startRoadmapRun({ ...input, profileId: 'p1' });
+    if (!withProfile.ok) throw new Error('開始できなかった');
+    expect(runOf(h, withProfile.runId).profileId).toBe('p1');
+
+    const h2 = await setup();
+    const plain = await h2.controller.startRoadmapRun(input);
+    if (!plain.ok) throw new Error('開始できなかった');
+    expect(runOf(h2, plain.runId)).not.toHaveProperty('profileId');
+  });
+
   const checklist = '- [x] #101: A\n- [ ] #102: B\n- [ ] #103: C\n';
   const completedChildrenInput = {
     ...input,

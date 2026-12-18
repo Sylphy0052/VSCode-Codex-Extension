@@ -489,6 +489,11 @@ export interface TaskRun {
   /** ワークスペースフォルダの絶対パス。mergeの鍵のキーにもする。 */
   workspaceRoot: string;
   engine: TaskRunEngine;
+  /**
+   * runの会話を開くClaudeのプロファイルID（Issue #2427）。省略なら既定のアカウント。任意項目なので
+   * スキーマ版は上げない（古い版は読み飛ばし、既定のアカウントで開く）。
+   */
+  profileId?: string;
   maxParallel: number;
   /** ISO8601。 */
   startedAt: string;
@@ -736,6 +741,8 @@ export interface CreateTaskRunInput {
   runId: string;
   workspaceRoot: string;
   engine: TaskRunEngine;
+  /** runの会話を開くClaudeのプロファイルID（Issue #2427）。 */
+  profileId?: string;
   maxParallel: number;
   /** 表示名。空なら付けない。 */
   title?: string;
@@ -759,6 +766,7 @@ export function createTaskRun(input: CreateTaskRunInput): TaskRun {
     runId: input.runId,
     workspaceRoot: input.workspaceRoot,
     engine: input.engine,
+    ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
     maxParallel: input.maxParallel,
     startedAt: input.now.toISOString(),
     finishedAt: undefined,

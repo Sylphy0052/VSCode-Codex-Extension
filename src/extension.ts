@@ -1261,6 +1261,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     ...setupTaskRun({
       reportTarget,
       store: taskRunStore,
+      // start_roadmap_orchestratorのprofile指定を、起動の直前に確かめ直す（Issue #2427）
+      claudeProfileExists: async (id) => (await claudeProfileStore.get(id)) !== undefined,
       windowId,
       pendingPort: taskRunPendingHolder,
       missionControlRuns: missionControlRunsHolder,
