@@ -1075,7 +1075,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       get: () => context.workspaceState.get(TAKEOVER_OWNERS_KEY),
       update: (value) => context.workspaceState.update(TAKEOVER_OWNERS_KEY, value),
     },
-    (error) => log.warn(`担当CLIの交代の記録を保存できませんでした: ${String(error)}`),
+    (error) => {
+      log.warn(`担当CLIの交代の記録を保存できませんでした: ${String(error)}`);
+      void vscode.window.showWarningMessage(
+        '担当CLIの交代の記録を保存できませんでした。ウィンドウを再読み込みすると、担当を渡した会話にも送れるようになります。再読み込みの後は、元の会話へ指示を送らないでください。',
+      );
+    },
   );
   chat.setTakeoverOwners(takeoverOwners);
   claudeChat.setTakeoverOwners(takeoverOwners);
@@ -2950,6 +2955,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       (provider === 'codex' && chat.hasMissionControlSession(sessionId)),
     capture: captureSourceIdentity,
     changes: (cwd) => readUncommittedChanges(takeoverGit, cwd),
+    notify: (outcome) => void vscode.window.showInformationMessage(`担当CLIの交代: ${outcome}`),
     log,
   });
   const missionControlHost = createMissionControlHost({

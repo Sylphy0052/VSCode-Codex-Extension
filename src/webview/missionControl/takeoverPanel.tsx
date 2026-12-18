@@ -12,16 +12,17 @@ import type {
 const POLL_MS = 2000;
 
 const FIELDS: readonly { key: keyof TakeoverSummary; label: string; rows: number }[] = [
-  { key: 'goal', label: '目的', rows: 3 },
+  { key: 'goal', label: '目的（必須）', rows: 3 },
   { key: 'progress', label: '進捗', rows: 5 },
   { key: 'remaining', label: '未完了の作業', rows: 3 },
   { key: 'changes', label: '差分の要約', rows: 5 },
 ];
 
 const STATE_TEXT: Record<Exclude<TakeoverView['state'], 'idle' | 'running'>, string> = {
-  unconfirmed: '交代先が止まったことを確かめられないため、両方の会話を止めています。',
+  unconfirmed:
+    '交代先が止まったことを確かめられないため、両方の会話を止めています。確かめ直しても変わらないときは、ウィンドウを再読み込みすると元の会話へ戻ります。',
   moved:
-    '担当は別のCLIへ移っています。この会話へ戻すには、先に交代先の処理を止めて会話を閉じてください。',
+    '担当は別のCLIへ移っています。この会話へ戻すには、先に交代先の処理を止めて、ほかのウィンドウも含めて会話を閉じてください。',
   void: 'この会話は担当ではありません。元の会話か新しい会話を使ってください。',
 };
 
@@ -90,7 +91,7 @@ export function TakeoverPanel({ bridge, session }: { bridge: Bridge; session: Mc
     </button>
   );
   return (
-    <section aria-label="担当CLIの交代">
+    <section class="takeover" aria-label="担当CLIの交代">
       <div class="toolbar">
         {action(view ? '交代の状態を更新' : '担当CLIの交代を確認', { op: 'status' })}
         {view && (
@@ -133,12 +134,15 @@ export function TakeoverPanel({ bridge, session }: { bridge: Bridge; session: Mc
               </label>
               <div>
                 交代先へ渡すのは、次の4項目と作業場所・HEADだけです。内容を確かめて直してください。
+                モデルと承認の設定は引き継がず、交代先の既定で始まります。
+                {chosen.provider === 'codex' &&
+                  'CodexのMCPとプラグインは、交代の後にウィンドウを再読み込みするまで使えません。'}
               </div>
               {FIELDS.map(({ key, label, rows }) => (
                 <label key={key}>
                   {label}
                   <textarea
-                    class="search"
+                    class="text-input"
                     rows={rows}
                     value={draft.summary[key]}
                     disabled={busy}

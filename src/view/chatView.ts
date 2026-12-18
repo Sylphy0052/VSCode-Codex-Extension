@@ -75,6 +75,7 @@ import { summarize } from '../codex/conversation';
 import { readThreadResponseId } from '../codex/jsonRpc';
 import {
   buildDisabledMcpServersOverlay,
+  PLUGINS_DISABLED_CONFIG_OVERLAY,
   type DisabledMcpServersOverlayResult,
 } from '../codex/mcpDisable';
 import { SKILLS_DISABLED_CONFIG_OVERLAY } from '../codex/skillDisable';
@@ -1942,7 +1943,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     targetViewColumn?: vscode.ViewColumn,
     /** 会話のアカウントのプロファイル（Issue #2427）。省略は既定のアカウント。 */
     profileId?: string,
-    /** 担当CLIの交代の後任として、計画モードで開く（Issue #2428）。 */
+    /** 担当CLIの交代の後任として、計画モードで、MCPを1つも渡さずに開く（Issue #2428）。 */
     onReceiving?: (threadId: string) => void,
   ): Promise<string | undefined> {
     const folder = currentWorkspaceFolder();
@@ -1974,33 +1975,37 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // 他のセッションと話すためのMCPサーバ（Issue #1305）。スレッドidは`thread/start`の
     // 応答でしか判らないため、先にURLだけ発行し、idが確定してから宛先を束縛する。
     // 束縛するまでこのURLは404のままで、誰も名乗れない
-    const messaging = this.registerSessionMessaging(entry);
+    const messaging = onReceiving === undefined ? this.registerSessionMessaging(entry) : undefined;
     // skill選択（issue #1451）を有効にしているなら、skillの一覧をモデルへ渡さない。
     // 選んだskillは発言のたびに`turn/start`の`input`で渡す
     const hideSkills = readSkillSelectConfig(this.reflexEnabledFor(entry)).enabled;
     // 画像生成のMCPサーバ（Issue #1901）はタスクのセッションへは渡さない
     const imageUrl = entry.taskManaged ? undefined : this.imageGenerationMcp()?.url;
     try {
-      const mcpServers = {
-        ...(await this.automaticServers(entry)),
-        ...(await this.advisorServers(entry)),
-        ...(messaging === undefined ? {} : messagingMcpServers(messaging.url)),
-        ...(imageUrl === undefined
-          ? {}
-          : {
-              [IMAGE_GENERATION_MCP_SERVER_NAME]: {
-                url: imageUrl,
-                type: 'streamable_http',
-                tool_timeout_sec: IMAGE_GENERATION_TOOL_TIMEOUT_SEC,
-              },
-            }),
-      };
+      const mcpServers =
+        onReceiving === undefined
+          ? {
+              ...(await this.automaticServers(entry)),
+              ...(await this.advisorServers(entry)),
+              ...(messaging === undefined ? {} : messagingMcpServers(messaging.url)),
+              ...(imageUrl === undefined
+                ? {}
+                : {
+                    [IMAGE_GENERATION_MCP_SERVER_NAME]: {
+                      url: imageUrl,
+                      type: 'streamable_http',
+                      tool_timeout_sec: IMAGE_GENERATION_TOOL_TIMEOUT_SEC,
+                    },
+                  }),
+            }
+          : await this.disabledMcpServersConfig(entry.connection, targetCwd);
       const threadConfig =
         Object.keys(mcpServers).length === 0 && !hideSkills
           ? undefined
           : {
               ...(Object.keys(mcpServers).length === 0 ? {} : { mcp_servers: mcpServers }),
               ...(hideSkills ? SKILLS_DISABLED_CONFIG_OVERLAY : {}),
+              ...(onReceiving === undefined ? {} : PLUGINS_DISABLED_CONFIG_OVERLAY),
             };
       if (entry.disposed) throw new Error('会話は閉じられました');
       const threadId = await entry.session.start(targetCwd, this.configFor(entry), threadConfig);
@@ -2026,7 +2031,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
   }
 
-  /** 担当CLIの交代の後任を、読み取り専用の計画モードで開く（Issue #2428）。 */
+  /**
+   * 担当CLIの交代の後任を、読み取り専用の計画モードで開く（Issue #2428）。
+   *
+   * 計画モードのサンドボックスはMCPのツールを止めないので、MCPはスレッドの開始時に切る。
+   * 読み込み済みのスレッドへ戻す手段は無く（`thread/resume`と`config/mcpServer/reload`では
+   * 戻らない。実測 CLI 0.177.3）、ウィンドウの再読み込みで会話を開き直すと戻る。
+   */
   async openTakeoverSuccessor(
     cwd: string,
     onRef: (ref: TakeoverRef) => void,
@@ -3854,11 +3865,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    */
   private async disabledMcpServersConfig(
     connection: AppServerConnectionPort,
+    /** 渡すと、その作業フォルダーの`.codex/config.toml`のサーバも挙げる。 */
+    cwd?: string,
   ): Promise<Record<string, unknown>> {
     let result: DisabledMcpServersOverlayResult;
     try {
       await connection.ensureStarted();
-      const response = await connection.request('config/read', {});
+      const response = await connection.request('config/read', cwd === undefined ? {} : { cwd });
       result = buildDisabledMcpServersOverlay(response.result);
     } catch (e) {
       result = { ok: false, reason: e instanceof Error ? e.message : String(e) };

@@ -260,6 +260,9 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .roundtable-box { max-height: 88vh; overflow-y: auto; }
 .roundtable-participants { display: grid; gap: 4px; border: 1px solid var(--vscode-panel-border); }
 .roundtable-box textarea { width: 100%; box-sizing: border-box; }
+.takeover label { display: block; margin-top: 8px; }
+.takeover textarea { display: block; width: 100%; box-sizing: border-box; }
+.takeover .artifact-list > .btn { margin-top: 8px; }
 .roundtable-result h4 { margin: 6px 0 2px; }
 .roundtable-result ul { margin: 0; padding-left: 18px; }
 .roundtable-round { border-top: 1px solid var(--vscode-panel-border); padding-top: 4px; white-space: pre-wrap; }

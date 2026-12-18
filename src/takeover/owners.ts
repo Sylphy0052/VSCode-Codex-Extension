@@ -31,9 +31,6 @@ export interface TakeoverStorage {
   update(value: unknown): PromiseLike<void>;
 }
 
-/** 古いものから捨てる件数の上限。 */
-const MAX_RECORDS = 500;
-
 const REFUSALS: Record<TakeoverState, string> = {
   held: '担当CLIの交代中のため、この会話には送れません。終わるか取り消すまでお待ちください',
   receiving: '引き継ぎの受領を待っているため、この会話にはまだ送れません',
@@ -145,14 +142,18 @@ export class TakeoverOwners {
     const key = takeoverKey(ref);
     this.records.delete(key);
     this.records.set(key, record);
-    for (const old of this.records.keys()) {
-      if (this.records.size <= MAX_RECORDS) break;
-      this.records.delete(old);
-    }
     this.save();
   }
 
+  /**
+   * 記録は捨てない。消すと、担当を渡した会話へまた送れてしまう（増えるのは利用者が交代した時だけ）。
+   * 保存に失敗しても、このウィンドウでは記録が効くので、交代は続ける。
+   */
   private save(): void {
-    void Promise.resolve(this.storage.update([...this.records])).catch(this.onSaveError);
+    try {
+      void Promise.resolve(this.storage.update([...this.records])).catch(this.onSaveError);
+    } catch (error) {
+      this.onSaveError(error);
+    }
   }
 }

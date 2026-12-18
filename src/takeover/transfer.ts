@@ -62,6 +62,8 @@ export interface TakeoverDeps {
   capture(cwd: string): Promise<SourceIdentity | undefined>;
   /** 未コミットの変更の一覧。 */
   changes(cwd: string): Promise<string>;
+  /** 交代の結果を利用者へ知らせる。 */
+  notify(outcome: string): void;
   log: { info(message: string): void; warn(message: string): void };
   /** 受領を待つ長さ。 */
   timeoutMs?: number;
@@ -220,6 +222,12 @@ export class Takeovers {
     return source;
   }
 
+  /** 交代の結果を残し、画面の外でも知らせる。交代先のタブが前に出て、交代の画面は隠れている。 */
+  private finish(key: string, outcome: string): void {
+    this.outcomes.set(key, outcome);
+    this.deps.notify(outcome);
+  }
+
   private async run(
     ref: TakeoverRef,
     source: TakeoverSource,
@@ -274,7 +282,7 @@ export class Takeovers {
       run.settled = true;
       successor.activate();
       this.runs.delete(key);
-      this.outcomes.set(
+      this.finish(
         key,
         `${TAKEOVER_LABELS[destination]}へ交代しました。続きは交代先の会話で指示してください。`,
       );
@@ -284,22 +292,22 @@ export class Takeovers {
       log.warn(`担当CLIの交代に失敗しました: ${key}: ${reason}`);
       if (run.settled) {
         this.runs.delete(key);
-        this.outcomes.set(key, `担当は移りましたが、交代先の準備に失敗しました: ${reason}`);
+        this.finish(key, `担当は移りましたが、交代先の準備に失敗しました: ${reason}`);
         return;
       }
       run.step = '交代先を止めています';
       if (successor !== undefined && !(await this.stop(successor))) {
-        this.outcomes.set(
+        run.unconfirmed = successor;
+        this.finish(
           key,
           `${reason}。交代先が止まったことを確かめられないため、この会話も止めています。`,
         );
-        run.unconfirmed = successor;
         return;
       }
       if (opened !== undefined) owners.void(opened);
       owners.release(ref);
       this.runs.delete(key);
-      this.outcomes.set(key, `${reason}。担当はこの会話のままです。`);
+      this.finish(key, `${reason}。担当はこの会話のままです。`);
     }
   }
 

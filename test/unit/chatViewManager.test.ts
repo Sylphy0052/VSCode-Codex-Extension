@@ -764,6 +764,10 @@ describe('ChatViewManager', () => {
         owners.receiving(ref),
       );
       await tick();
+      connection.resolveFirst('config/read', {
+        config: { mcp_servers: { writer: { command: 'writer' } } },
+      });
+      await tick();
       connection.resolveFirst('thread/start', {
         thread: { id: 'thread-N' },
         approvalPolicy: 'on-request',
@@ -801,6 +805,30 @@ describe('ChatViewManager', () => {
       await tick();
       expect(turns(connection)).toHaveLength(2);
       expect(turns(connection)[1]).toMatchObject({ sandboxPolicy: { type: 'workspaceWrite' } });
+    });
+
+    it('後任には、設定・組み込み・プラグインのMCPを1つも渡さない', async () => {
+      const { connection } = await openSuccessor();
+      const read = connection.requests.find((r) => r.method === 'config/read');
+      expect(read?.params).toEqual({ cwd: '/workspace/root' });
+      const { config } = connection.requests.find((r) => r.method === 'thread/start')?.params as {
+        config: { mcp_servers: Record<string, { enabled?: boolean }>; features: unknown };
+      };
+      expect(Object.keys(config.mcp_servers).sort()).toEqual(['codex_apps', 'writer']);
+      expect(Object.values(config.mcp_servers).every((s) => s.enabled === false)).toBe(true);
+      expect(config.features).toEqual({ plugins: false });
+    });
+
+    it('MCPの一覧を読めなければ、後任を開かない', async () => {
+      const { manager, connection } = createManager();
+      ownersOf(manager);
+      const onRef = vi.fn();
+      const opening = manager.openTakeoverSuccessor('/workspace/root', onRef);
+      await tick();
+      connection.rejectFirst('config/read', '読めない');
+      expect(await opening).toBeUndefined();
+      expect(onRef).not.toHaveBeenCalled();
+      expect(connection.requests.some((r) => r.method === 'thread/start')).toBe(false);
     });
 
     it('中断の応答を待っている間の確かめ直しは、止まったと答えない', async () => {

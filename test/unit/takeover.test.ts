@@ -55,6 +55,38 @@ describe('交代の担当の記録（Issue #2428）', () => {
     expect(restarted.state(codex)).toBe('void');
   });
 
+  it.each([
+    ['拒否', () => Promise.reject(new Error('保存できない'))],
+    [
+      '同期の例外',
+      () => {
+        throw new Error('保存できない');
+      },
+    ],
+  ])('保存の失敗（%s）は知らせ、このウィンドウでは断り続ける', async (_name, update) => {
+    const onError = vi.fn();
+    const owners = new TakeoverOwners({ get: () => undefined, update }, onError);
+    owners.hold(claude);
+    owners.receiving(codex);
+    expect(owners.move(claude, codex)).toBe(true);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
+    expect(owners.refusal(claude)).toBeDefined();
+  });
+
+  it('交代を重ねても、担当を渡した古い会話の記録を捨てない', () => {
+    const saved = storage();
+    const owners = new TakeoverOwners(saved);
+    for (let i = 0; i < 600; i += 1) {
+      const from: TakeoverRef = { provider: 'claude', sessionId: `from-${String(i)}` };
+      const to: TakeoverRef = { provider: 'codex', sessionId: `to-${String(i)}` };
+      owners.hold(from);
+      owners.receiving(to);
+      owners.move(from, to);
+    }
+    const first: TakeoverRef = { provider: 'claude', sessionId: 'from-0' };
+    expect(new TakeoverOwners(saved).refusal(first)).toBeDefined();
+  });
+
   it('壊れた保存内容は読み飛ばし、読める記録は残す', () => {
     const rows = [
       null,
@@ -133,6 +165,7 @@ describe('交代の進行（Issue #2428）', () => {
     };
     const sent: string[] = [];
     const events: string[] = [];
+    const notices: string[] = [];
     const successor: TakeoverSuccessor = {
       ref: codex,
       deliver: async (text) => {
@@ -159,6 +192,7 @@ describe('交代の進行（Issue #2428）', () => {
       isOpen: () => true,
       capture: async () => world.identity,
       changes: async () => '',
+      notify: (outcome) => void notices.push(outcome),
       log: { info: () => undefined, warn: () => undefined },
       pollMs: 1,
       timeoutMs: 2000,
@@ -187,7 +221,19 @@ describe('交代の進行（Issue #2428）', () => {
       await vi.waitFor(() => expect(sent).toHaveLength(1));
       return started;
     };
-    return { answer, begin, events, owners, sent, set, start, successor, takeovers, world };
+    return {
+      answer,
+      begin,
+      events,
+      notices,
+      owners,
+      sent,
+      set,
+      start,
+      successor,
+      takeovers,
+      world,
+    };
   }
 
   /** 失敗の後、前任が担当のまま続けられること。 */
@@ -213,6 +259,7 @@ describe('交代の進行（Issue #2428）', () => {
     await done;
     expect(t.events).toEqual(['prepare', 'activate:moved:undefined']);
     expect(t.takeovers.status(claude).state).toBe('moved');
+    expect(t.notices).toEqual([expect.stringContaining('Codexへ交代しました')]);
     expect(t.successor.stop).not.toHaveBeenCalled();
   });
 
@@ -256,6 +303,7 @@ describe('交代の進行（Issue #2428）', () => {
     act(t);
     await done;
     expectReturned(t, reason);
+    expect(t.notices).toEqual([expect.stringContaining(reason)]);
     expect(t.successor.stop).toHaveBeenCalledTimes(1);
   });
 
@@ -263,6 +311,72 @@ describe('交代の進行（Issue #2428）', () => {
     const t = setup({ timeoutMs: 5 });
     await t.start();
     expectReturned(t, '時間が過ぎました');
+  });
+
+  it('後任が止まるまで、前任を解放しない', async () => {
+    const t = setup();
+    const { done } = await t.begin();
+    const during: unknown[] = [];
+    vi.mocked(t.successor.stop).mockImplementation(async () => {
+      during.push(t.owners.refusal(claude), t.owners.refusal(codex));
+      await Promise.resolve();
+      during.push(t.owners.refusal(claude), t.owners.refusal(codex));
+      return true;
+    });
+    t.answer(false);
+    await done;
+    expect(during).toHaveLength(4);
+    expect(during.every((reason) => reason !== undefined)).toBe(true);
+    expectReturned(t, '受領を返しませんでした');
+  });
+
+  it('開く途中の例外でも、IDの決まった後任を無効にして前任へ戻す', async () => {
+    const t = setup({
+      open: async (_provider, _cwd, onRef) => {
+        onRef(codex);
+        throw new Error('開く途中で失敗');
+      },
+    });
+    await t.start();
+    expectReturned(t, '開く途中で失敗');
+  });
+
+  it('本文を送れなければ、後任を止めて前任へ戻す', async () => {
+    const t = setup();
+    t.successor.deliver = () => Promise.reject(new Error('送れない'));
+    await t.start();
+    expectReturned(t, '送れない');
+    expect(t.successor.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('停止の処理が例外を投げたら、止まったとみなさず両方を止めておく', async () => {
+    const t = setup();
+    const { done } = await t.begin();
+    vi.mocked(t.successor.stop).mockRejectedValueOnce(new Error('止められない'));
+    t.answer(false);
+    await done;
+    expect(t.takeovers.status(claude).state).toBe('unconfirmed');
+    expect(t.owners.refusal(claude)).toBeDefined();
+    expect(await t.takeovers.recheck(claude)).toBe(true);
+    expectReturned(t, '');
+  });
+
+  it.each([
+    [
+      '版が変わった',
+      (t: ReturnType<typeof setup>) => {
+        t.world.identity = { ...t.world.identity, head: 'h2' } as SourceIdentity;
+      },
+      '変わっているため',
+    ],
+    ['取り消された', (t: ReturnType<typeof setup>) => t.takeovers.cancel(claude), '取り消しました'],
+  ])('受領の後、編集を許す準備の間に%sら担当を移さない', async (_name, act, reason) => {
+    const t = setup();
+    t.successor.prepare = async () => void act(t);
+    const { done } = await t.begin();
+    t.answer(true);
+    await done;
+    expectReturned(t, reason);
   });
 
   it('後任を開けなければ前任へ戻す', async () => {
