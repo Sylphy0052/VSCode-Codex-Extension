@@ -7,6 +7,7 @@ import type {
 import type { ConversationIdentity } from '../../provider/conversationIdentity';
 import { loginHint } from '../../antigravity/protocol';
 import { ArtifactPanel } from './artifactPanel';
+import { DevServerPanel } from './devServerPanel';
 import { PreviewPanel } from './previewPanel';
 import type { Bridge } from './bridge';
 import { DocumentPanel } from './documentPanel';
@@ -168,6 +169,14 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
           key={'artifact-' + selected.key}
           conversationKey={selected.key}
           revision={selected.revision}
+          bridge={bridge}
+        />
+      )}
+      {/* 起動の確認はVS Codeに出すので、ブラウザーでは出さない。会話の処理中も止められるよう残す（Issue #2430） */}
+      {selected && view.subscribed && bridge.browser !== true && (
+        <DevServerPanel
+          key={'dev-server-' + selected.key}
+          conversationKey={selected.key}
           bridge={bridge}
         />
       )}

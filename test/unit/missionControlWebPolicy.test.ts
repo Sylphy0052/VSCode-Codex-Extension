@@ -85,6 +85,7 @@ describe('checkWebMessage', () => {
       request: { op: 'open', snapshot: 's', index: 0 },
     },
     { type: 'previews', seq: 2, conversationKey: 'k', expectedRevision: 0 },
+    { type: 'devServers', seq: 2, conversationKey: 'k', request: { op: 'list' } },
     { type: 'previews', seq: 2, conversationKey: 'k', expectedRevision: 0, request: [] },
     { type: 'documentLinks', seq: 2, request: { op: 'pick' } },
     { type: 'documentLinks', seq: 2, request: { op: 'open', snapshot: 's', edge: 0, side: 'to' } },

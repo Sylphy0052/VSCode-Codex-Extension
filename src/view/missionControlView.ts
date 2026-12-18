@@ -5,6 +5,12 @@ import {
   probeLoopbackPort,
   type PreviewConfirmation,
 } from './missionControlPreviews';
+import {
+  announcedUrls,
+  MissionControlDevServers,
+  type DevServerConfirmation,
+} from './missionControlDevServers';
+import type { DevServers } from '../process/devServers';
 import { PreviewPages } from './previewPages';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import { randomBytes } from 'node:crypto';
@@ -183,6 +189,8 @@ export interface McLaunchPort {
  * 失敗したときは理由の文を返し、成功なら`undefined`を返す。
  */
 export interface McHostPort {
+  /** 会話から起動した開発サーバー（Issue #2430）。 */
+  devServers?: DevServers | undefined;
   gitScreen?:
     | {
         controller: GitChangeController;
@@ -605,6 +613,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'previews':
         this.handlePreviews(m);
+        return;
+      case 'devServers':
+        this.handleDevServers(m);
         return;
       case 'documentLinks':
         this.handleDocumentLinks(m);
@@ -1761,6 +1772,7 @@ export class MissionControlViewManager implements vscode.Disposable {
     // 終了した会話・切り替わった接続の登録を、一覧や開く前に消す
     this.previews.retain(this.conversations.liveTargets());
     const selected = this.conversations.gitSelection(conversationKey);
+    const place = selected && this.host?.gitScreen?.resolve(selected.target)?.cwd;
     const selection =
       selected &&
       selected.revision === expectedRevision &&
@@ -1768,8 +1780,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       selected.target.windowId === this.windowId
         ? {
             target: selected.target,
-            output: selected.output,
-            place: this.host?.gitScreen?.resolve(selected.target)?.cwd,
+            output: [selected.output, ...this.announcedUrls(selected.target, place)].join('\n'),
+            place,
           }
         : undefined;
     const isCurrent = () => this.panel === panel && epoch === this.historyEpoch;
@@ -1792,6 +1804,60 @@ export class MissionControlViewManager implements vscode.Disposable {
           error: error instanceof Error ? error.message : 'プレビューを開けませんでした。',
         }),
     );
+  }
+
+  /** 会話から起動した開発サーバーのURL。会話の出力には出ないので、プレビューの候補に足す。 */
+  private announcedUrls(target: ConversationTarget, cwd: string | undefined): string[] {
+    const servers = this.host?.devServers;
+    return servers && cwd !== undefined
+      ? announcedUrls(servers, { target, cwd }, this.conversations.liveTargets())
+      : [];
+  }
+
+  private handleDevServers(message: Record<string, unknown>): void {
+    const { seq, conversationKey } = message;
+    if (
+      typeof seq !== 'number' ||
+      !Number.isSafeInteger(seq) ||
+      typeof conversationKey !== 'string'
+    )
+      return;
+    const panel = this.panel;
+    const epoch = this.historyEpoch;
+    const isCurrent = () => this.panel === panel && epoch === this.historyEpoch;
+    const reply = (result: Record<string, unknown>) => {
+      if (isCurrent()) this.postReply(seq, result);
+    };
+    const target = this.conversations.gitSelection(conversationKey)?.target;
+    const session =
+      target !== undefined &&
+      target.windowId === this.windowId &&
+      // 起動は拡張ホストで行うので、別の実行環境の会話では使わせない
+      target.environmentId === (vscode.env.remoteName ?? 'local')
+        ? this.host?.gitScreen?.resolve(target)
+        : undefined;
+    const servers = this.host?.devServers;
+    if (!target || !session || !servers) {
+      const reason = target
+        ? 'この会話の作業フォルダーは、このウィンドウで開いた信頼済みのフォルダーではないため使えません。'
+        : '会話の切り替え中か処理中です。少し待ってから更新してください。';
+      reply({ ok: true, devServers: { kind: 'unavailable', reason } });
+      return;
+    }
+    const { cwd } = session;
+    void new MissionControlDevServers({ servers, confirm: confirmDevServer })
+      .run({ target, cwd, verify: session.verify?.bind(session) }, message.request, {
+        live: () => this.conversations.liveTargets(),
+        isCurrent,
+      })
+      .then(
+        (devServers) => reply({ ok: true, devServers }),
+        (error: unknown) =>
+          reply({
+            ok: false,
+            error: error instanceof Error ? error.message : '開発サーバーを操作できませんでした。',
+          }),
+      );
   }
 
   private handleGitChange(message: Record<string, unknown>): void {
@@ -2166,6 +2232,12 @@ async function resolvePreviewUri(uri: string): Promise<string> {
   if (external.scheme !== 'http' && external.scheme !== 'https')
     throw new Error('ポートの転送先がhttpでもhttpsでもないため開けません。');
   return external.toString(true);
+}
+
+/** 起動前に、実行する中身を示して確かめる（Issue #2430）。 */
+async function confirmDevServer({ message, detail }: DevServerConfirmation): Promise<boolean> {
+  const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, '起動');
+  return choice === '起動';
 }
 
 /** 開く前に、URL・作業場所・転送先を示して確かめる。会話の出力（外部由来）に出たURLのため。 */

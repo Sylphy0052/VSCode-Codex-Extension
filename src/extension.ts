@@ -187,6 +187,9 @@ import {
   type SessionPreset,
 } from './sessionPresets';
 import { nodeCommandRunner as nodeAccountCommandRunner } from './process/commandRunner';
+import { DevServers } from './process/devServers';
+import { spawnDevServer } from './process/devServerSpawn';
+import { groupListensOn } from './process/portOwner';
 import { nodeFileSystem } from './session/nodeFileSystem';
 import { nodeFileScan } from './session/nodeFileScan';
 import { purgeStaleOutputOffload } from './session/nodeOutputOffload';
@@ -312,6 +315,7 @@ import {
   type RunningTurnSession,
 } from './view/missionControlResume';
 import { createMissionControlHost, isRunningTurn, resumeKey } from './view/missionControlHost';
+import { probeLoopbackPort } from './view/missionControlPreviews';
 import {
   buildAllPeriodHistory,
   isLifecycleOp,
@@ -2910,8 +2914,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         (doc) => doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
       ),
     );
+  // 会話より長く残るので、画面や会話とは別に持つ（Issue #2430）
+  const devServers = new DevServers({
+    spawn: spawnDevServer,
+    probe: (port) => probeLoopbackPort(port),
+    owns: (group, port) => groupListensOn(group, port),
+  });
+  context.subscriptions.push(devServers);
   const missionControlHost = createMissionControlHost({
     review: missionControlReview,
+    devServers,
     gitScreen: {
       controller: createGitChangeController(),
       resolve: (target) => {
