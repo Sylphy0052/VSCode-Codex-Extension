@@ -4141,6 +4141,7 @@ export class ClaudeChatViewManager
     this.handoffDrafts.clear();
     // 進行中のsandboxの確認が起動した子プロセスを残さない（Issue #1545）
     this.sandboxProbe.dispose();
+    this.profileUsage?.disposeAll();
     if (this.accountPollTimer !== undefined) {
       clearInterval(this.accountPollTimer);
       this.accountPollTimer = undefined;
@@ -4330,6 +4331,7 @@ export class ClaudeChatViewManager
   setProfileStore(store: ClaudeProfileStore): void {
     this.profileStore = store;
     if (this.globalStorageDir !== undefined) {
+      this.profileUsage?.disposeAll();
       this.profileUsage = new ProfileUsageProbes(
         this.claudePath,
         this.log,
@@ -5090,6 +5092,7 @@ export class ClaudeChatViewManager
     // resume・分岐は、元の会話の履歴があるプロファイルで起動する（Issue #2427）
     // 再開したことは会話ごとに1回だけ残す（休止からの再開でも解決関数は呼ばれる）
     const notedResume = new Set<string>();
+    let usageScheduled = false;
     session.setProfileResolver((sessionId) => {
       const owner = this.profileOwning(sessionId);
       if (owner === undefined) return undefined;
@@ -5102,6 +5105,11 @@ export class ClaudeChatViewManager
           // 開いたときの1つ目は事実の記録。それ以外（開けない理由、--settingsを渡さなかった理由）はログにも残す
           if (launch === undefined || i > 0) this.log.warn(text);
         });
+      }
+      // 再開した会話の使用率は、launch()が戻り値を`profile`へ入れた後に1回だけ測る
+      if (launch !== undefined && owner.kind !== 'deleted' && !usageScheduled) {
+        usageScheduled = true;
+        queueMicrotask(() => this.refreshProfileUsage(entry));
       }
       return owner.kind === 'deleted' ? 'deleted' : launch;
     });
@@ -5809,6 +5817,11 @@ export class ClaudeChatViewManager
     return saved;
   }
 
+  /** プロファイルの表示名（無害化済み）。名前が分からなければID。 */
+  private profileLabelOf(id: string): string {
+    return sanitizeInlineText(this.profileNames.get(id) ?? id, 40);
+  }
+
   /** エージェントが`start_roadmap_orchestrator`でロードマップのrunを起動する（Issue #2070）。 */
   private async startRoadmapOrchestratorFromTool(
     entry: ClaudePanel,
@@ -5821,10 +5834,30 @@ export class ClaudeChatViewManager
       if (!resolved.ok) return { accepted: false, reason: resolved.reason };
       profileId = resolved.id;
     }
+    // 呼び出し元の会話と別のアカウントでrunを起こすときは、利用者に確かめる（Issue #2427）。
+    // プロファイルの会話からprofileを省いて呼ぶと既定のアカウントで起動するので、それも含める
+    const callerId = entry.session.profileId;
+    if (profileId !== callerId) {
+      const labelOf = (id: string | undefined): string =>
+        id === undefined ? '既定のアカウント' : this.profileLabelOf(id);
+      const callerLabel = labelOf(callerId);
+      const runLabel = labelOf(profileId);
+      const answer = await vscode.window.showWarningMessage(
+        `この会話（${callerLabel}）とは別のアカウント「${runLabel}」で、オーケストレータのrunを起動します。` +
+          'そのアカウントの使用量が使われます。',
+        { modal: true },
+        '起動する',
+      );
+      if (answer !== '起動する') {
+        return { accepted: false, reason: '利用者が別のアカウントでの起動を取り消しました' };
+      }
+    }
     return startRoadmapOrchestratorFromTool(
       {
         engine: 'claude',
-        ...(profileId === undefined ? {} : { profileId }),
+        ...(profileId === undefined
+          ? {}
+          : { profileId, profileLabel: this.profileLabelOf(profileId) }),
         folder: () => entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath,
         note: (text) => entry.session.noteLocalEvent(`startRoadmap:${Date.now()}`, text),
         log: (text) => entry.trace.info(text),

@@ -453,6 +453,20 @@ describe('startRoadmapRunFromChat', () => {
         reused: true,
       });
     });
+
+    it('既存runがプロファイル付きで入力が未指定なら断り、IDを示す。未指定どうしは読み直す', async () => {
+      const bound = makeDeps({ findRoadmapRun: vi.fn(() => ({ runId: 'old', profileId: 'p9' })) });
+      const result = await startRoadmapRunFromChat(bound.deps, input);
+      expect(result).toMatchObject({ accepted: false, runId: 'old' });
+      expect(result.reason).toContain('ID: p9');
+      expect(bound.controller.syncRoadmap).not.toHaveBeenCalled();
+
+      const plain = makeDeps({ findRoadmapRun: vi.fn(() => ({ runId: 'old' })) });
+      expect(await startRoadmapRunFromChat(plain.deps, input)).toMatchObject({
+        accepted: true,
+        reused: true,
+      });
+    });
   });
 
   it('既存runがあれば読み直させる', async () => {

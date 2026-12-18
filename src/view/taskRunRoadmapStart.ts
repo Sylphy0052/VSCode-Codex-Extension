@@ -210,13 +210,17 @@ export async function startRoadmapRunFromChat(
   }
   const existing = deps.controller.findRoadmapRun(folder, picked.issueNumber);
   if (existing !== undefined) {
-    if (input.profileId !== undefined && existing.profileId !== input.profileId) {
+    if (existing.profileId !== input.profileId) {
+      const runLabel =
+        existing.profileId === undefined
+          ? '既定のアカウント'
+          : `プロファイル（ID: ${existing.profileId}）`;
       return {
         accepted: false,
         runId: existing.runId,
         reason:
-          '既存のrunは別のプロファイル（または既定のアカウント）で動いています。profileは変えられません。' +
-          '続きは新しいrunで計画してください',
+          `既存のrunは${runLabel}で動いています。runのアカウントは変えられません。` +
+          '同じprofileで呼び直してください（続きを別のアカウントでやるなら新しいrunで計画してください）',
       };
     }
     const selection = existing.roadmap?.selection;

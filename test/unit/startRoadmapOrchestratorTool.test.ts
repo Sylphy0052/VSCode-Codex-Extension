@@ -93,6 +93,24 @@ describe('startRoadmapOrchestratorFromTool', () => {
     expect(exec.mock.calls[1]?.[1]).not.toHaveProperty('profileId');
   });
 
+  it('profileLabelがあれば会話のnoteへプロファイルを残す（Issue #2427）', async () => {
+    vi.spyOn(vscode.commands, 'executeCommand').mockResolvedValue({
+      accepted: true,
+      reason: 'ok',
+      runId: 'r1',
+    } as never);
+    const args = { roadmapIssueNumber: undefined, reason: 'r', goal: undefined };
+    const withLabel = host();
+    await startRoadmapOrchestratorFromTool(
+      { ...withLabel, profileId: 'p1', profileLabel: '仕事用' },
+      args,
+    );
+    expect(withLabel.note).toHaveBeenCalledWith(expect.stringContaining('。プロファイル: 仕事用'));
+    const without = host();
+    await startRoadmapOrchestratorFromTool(without, args);
+    expect(without.note).toHaveBeenCalledWith(expect.not.stringContaining('プロファイル'));
+  });
+
   it('goalを渡さなければコマンドへも渡さず、会話にも目的を出さない', async () => {
     const exec = vi
       .spyOn(vscode.commands, 'executeCommand')

@@ -578,7 +578,11 @@ export class ClaudeUsageProbe {
         stdio: ['ignore', 'pipe', 'pipe'],
         ...(configDir === undefined || configDir === ''
           ? {}
-          : { env: { ...withoutAuthEnv(process.env), CLAUDE_CONFIG_DIR: configDir } }),
+          : {
+              env: { ...withoutAuthEnv(process.env), CLAUDE_CONFIG_DIR: configDir },
+              // cwdが$HOMEだと$HOME/.claude/settings.jsonがプロジェクト設定として読まれ、既定の資格情報の設定が混ざりうる
+              cwd: configDir,
+            }),
       });
 
       let out = '';

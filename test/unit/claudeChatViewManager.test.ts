@@ -589,6 +589,97 @@ describe('ClaudeChatViewManager', () => {
     });
   });
 
+  describe('start_roadmap_orchestratorのプロファイル確認（Issue #2427）', () => {
+    type Start = (args: {
+      reason: string;
+      profile?: string;
+      roadmapIssueNumber?: number;
+      goal?: undefined;
+    }) => Promise<{ accepted: boolean; reason: string }>;
+
+    const setup = async (): Promise<{
+      manager: ReturnType<typeof createManager>['manager'];
+      sessions: ClaudeStreamSession[];
+      start: () => Start;
+    }> => {
+      const { sessions } = stubStartCapturing();
+      const { manager } = createManager();
+      const configDir = mkdtempSync(join(tmpdir(), 'claude-profile-'));
+      const profile = { id: 'p1', cli: 'claude', name: '試用', configDir };
+      manager.setProfileStore({
+        list: () => Promise.resolve([profile]),
+        bindProfile: () => Promise.resolve({ ok: true, value: { profile, reauthRequired: false } }),
+        findDuplicateAccount: () => Promise.resolve(undefined),
+      } as unknown as Parameters<typeof manager.setProfileStore>[0]);
+      let captured: { startRoadmapOrchestrator?: Start } | undefined;
+      manager.setSessionMessaging({
+        register: (_provider: string, options: typeof captured) => {
+          captured = options;
+          return { bind: () => undefined, dispose: () => undefined };
+        },
+      } as unknown as Parameters<typeof manager.setSessionMessaging>[0]);
+      await flush();
+      return {
+        manager,
+        sessions: sessions as ClaudeStreamSession[],
+        start: () => captured?.startRoadmapOrchestrator as Start,
+      };
+    };
+
+    it('既定の会話から別のプロファイルで起動するなら確かめ、取り消せばコマンドを実行しない', async () => {
+      const { manager, start } = await setup();
+      await manager.openNew('/workspace/root');
+      const before = __mock.executedCommands.length;
+      __mock.showWarningMessageAnswer = undefined;
+      const result = await start()({ reason: 'r', profile: 'p1' });
+      expect(result).toMatchObject({ accepted: false });
+      expect(result.reason).toContain('取り消しました');
+      expect(__mock.executedCommands).toHaveLength(before);
+    });
+
+    it('確認で「起動する」を選べばコマンドへ進む', async () => {
+      const { manager, start } = await setup();
+      await manager.openNew('/workspace/root');
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      await start()({ reason: 'r', profile: 'p1' });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('既定のアカウント'),
+        { modal: true },
+        '起動する',
+      );
+      expect(warn.mock.calls[0]?.[0]).toContain('試用');
+      expect(__mock.executedCommands).toContain('agent.taskRun.startRoadmapFromChat');
+    });
+
+    it('呼び出し元と同じプロファイルなら確認しない', async () => {
+      const { manager, sessions, start } = await setup();
+      await manager.openNew('/workspace/root');
+      sessions[0]?.setProfile({ id: 'p1', configDir: '/x', settingsPath: '/s.json' });
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      await start()({ reason: 'r', profile: 'p1' });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('既定の会話から指定なしで起動するなら確認しない', async () => {
+      const { manager, start } = await setup();
+      await manager.openNew('/workspace/root');
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      await start()({ reason: 'r' });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('プロファイルの会話から指定なしで起動するなら、既定のアカウントへ移ることを確かめる', async () => {
+      const { manager, sessions, start } = await setup();
+      await manager.openNew('/workspace/root');
+      sessions[0]?.setProfile({ id: 'p1', configDir: '/x', settingsPath: '/s.json' });
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      await start()({ reason: 'r' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toContain('「既定のアカウント」');
+      expect(warn.mock.calls[0]?.[0]).toContain('（試用）');
+    });
+  });
+
   describe('プロファイルの会話の使用率表示（Issue #2427）', () => {
     it('プロファイルの会話だけに、無害化した名前つきの使用率を載せる', async () => {
       const { sessions } = stubStartCapturing();

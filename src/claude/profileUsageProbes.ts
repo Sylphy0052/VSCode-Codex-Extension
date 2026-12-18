@@ -1,7 +1,12 @@
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Logger } from '../log';
-import type { ClaudeProfile, ProfileBinding, ProfileResult } from './profileStore';
+import {
+  isValidProfileId,
+  type ClaudeProfile,
+  type ProfileBinding,
+  type ProfileResult,
+} from './profileStore';
 import { ClaudeUsageProbe, type ProbedSlots } from './usageProbe';
 
 /**
@@ -63,6 +68,8 @@ export class ProfileUsageProbes {
    * CLIが空の設定ディレクトリを作り直してしまう）。間隔内の呼び出しは前回の値を返す。
    */
   async read(id: string, now: number = Date.now()): Promise<ProfileUsageView> {
+    // 共有先は`join(sharedRoot, id)`で組むため、IDの形が不正なら計測しない
+    if (!isValidProfileId(id)) return { status: 'deleted' };
     const bound = await this.store.bindProfile(id);
     if (!bound.ok) {
       this.dispose(id);
@@ -96,6 +103,7 @@ export class ProfileUsageProbes {
   /** そのプロファイルの計測器を捨てる（削除・未登録の確認時）。 */
   dispose(id: string): void {
     this.entries.delete(id);
+    this.blocked.delete(id);
   }
 
   disposeAll(): void {

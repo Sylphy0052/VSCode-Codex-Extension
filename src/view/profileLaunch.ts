@@ -5,6 +5,7 @@ import { settingsAuthOverrides } from '../claude/authEnv';
 import { profileIdFromTranscriptPath, type LayoutResult } from '../claude/profileLayout';
 import type { ClaudeProfileStore } from '../claude/profileStore';
 import type { ClaudeProfileLaunch } from '../claude/streamSession';
+import { sanitizeInlineText } from '../orchestrator/untrustedText';
 
 /**
  * プロファイルの会話を起動してよいかの判定（Issue #2427）。画面の通知は呼び出し側が出し、
@@ -48,20 +49,16 @@ export function resolveProfileRef(
   if (byName.length > 1) {
     return {
       ok: false,
-      reason: `プロファイル名「${oneLine(ref)}」が${String(byName.length)}件あります。IDで指定してください`,
+      reason: `プロファイル名「${sanitizeInlineText(ref, 60)}」が${String(byName.length)}件あります。IDで指定してください`,
     };
   }
-  const names = profiles.map((p) => `「${oneLine(p.name)}」`).join('');
+  const names = profiles.map((p) => `「${sanitizeInlineText(p.name, 40)}」`).join('');
   return {
     ok: false,
     reason:
-      `プロファイル「${oneLine(ref)}」は登録されていません。` +
+      `プロファイル「${sanitizeInlineText(ref, 60)}」は登録されていません。` +
       (names === '' ? '登録済みのプロファイルはありません' : `登録済み: ${names}`),
   };
-}
-
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').slice(0, 60);
 }
 
 function errorMessage(e: unknown): string {

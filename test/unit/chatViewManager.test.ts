@@ -663,6 +663,23 @@ describe('ChatViewManager', () => {
       expect(last?.state.items.some((i) => i.text === 'これまでの会話')).toBe(true);
     });
 
+    it('start_roadmap_orchestratorのprofile指定は、Codexの会話では断る（Issue #2427）', async () => {
+      const { manager } = createManager();
+      // 断る判定は会話の中身を見る前に行うので、entryは空でよい
+      const start = (
+        manager as unknown as {
+          startRoadmapOrchestratorFromTool(
+            entry: unknown,
+            args: { reason: string; profile: string },
+          ): Promise<{ accepted: boolean; reason?: string }>;
+        }
+      ).startRoadmapOrchestratorFromTool({}, { reason: 'r', profile: 'p1' });
+      await expect(start).resolves.toMatchObject({
+        accepted: false,
+        reason: 'profileはClaude Codeの会話でだけ指定できます',
+      });
+    });
+
     it('人が手で開いた画面は、タブを閉じるとセッションが終わる', async () => {
       const { manager, connection } = createManager();
       const p = manager.openNew('/workspace/root');

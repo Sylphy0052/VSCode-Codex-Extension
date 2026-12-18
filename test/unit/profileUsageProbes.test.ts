@@ -98,6 +98,22 @@ describe('ProfileUsageProbes（Issue #2427）', () => {
     expect(launches()).toBe(1);
   });
 
+  it('IDの形が不正なら計測しない', async () => {
+    const probes = make();
+    expect(await probes.read('../evil')).toEqual({ status: 'deleted' });
+    expect(await probes.read('')).toEqual({ status: 'deleted' });
+    expect(launches()).toBe(0);
+  });
+
+  it('disposeすると、未ログイン・削除済みの記録も消えてunavailableへ戻る', async () => {
+    reauthRequired = true;
+    const probes = make();
+    await probes.read('p1');
+    expect(probes.peek('p1')).toEqual({ status: 'loginRequired' });
+    probes.dispose('p1');
+    expect(probes.peek('p1')).toEqual({ status: 'unavailable' });
+  });
+
   it('値を読めていないうちはunavailable', async () => {
     writeFileSync(claude, `#!/bin/sh\necho x >> "${counterFile}"\nprintf '%s' ''\n`);
     const probes = make();

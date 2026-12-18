@@ -519,6 +519,26 @@ describe('chatScript', () => {
       expect(statusClassOf('running')).toBe('status-running');
     });
 
+    it('プロファイルの会話の使用率を、状態と取得時刻つきで出す（Issue #2427）', () => {
+      const fn = source.slice(source.indexOf('function formatProfileUsage'));
+      const fnSrc = fn.slice(0, fn.indexOf('\n  }\n') + 4);
+      const format = new Function(`${fnSrc}\nreturn formatProfileUsage;`)() as (
+        view: unknown,
+      ) => string;
+      expect(format(undefined)).toBe('');
+      expect(format({ name: '試用', status: 'loginRequired' })).toBe(
+        'プロファイル「試用」 要ログイン',
+      );
+      expect(format({ name: '試用', status: 'deleted' })).toBe('プロファイル「試用」 削除済み');
+      expect(format({ name: '試用', status: 'unavailable' })).toBe(
+        'プロファイル「試用」 使用率を取得中',
+      );
+      const readAt = Date.now() - 5 * 60_000;
+      expect(format({ name: '試用', status: 'ok', fiveHourPct: 16.4, weeklyPct: 23, readAt })).toBe(
+        'プロファイル「試用」 5時間16%・週23%（5分前）',
+      );
+    });
+
     it('状態のラベルと色の割り当てが食い違っていない', () => {
       // ラベルを足したのに色を割り当て忘れる、を防ぐ。成否でない5つだけが対象外
       // （cancelled は利用者が止めた結果であり失敗ではない。Issue #940。
