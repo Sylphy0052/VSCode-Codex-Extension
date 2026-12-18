@@ -11,6 +11,7 @@ import {
   validateWebGptDiscussionInitial,
   type PrepareWebGptDiscussionOptions,
 } from './webGptDiscussionCommand';
+import { panelIdlePort, whenIdle, type IdlePanel } from './whenIdle';
 
 /**
  * エージェントのツール呼び出し（`start_webgpt_discussion`）からWebGPTとの議論を始める
@@ -170,36 +171,34 @@ export class WebGptToolRequests<TPanel> {
   /** 起動元のターンが終わり、送信待ちが無くなったら開始する。 */
   private schedule(entry: TPanel, request: PreparedWebGptDiscussion): void {
     let done = false;
-    let unsubscribe: () => void = () => undefined;
     const finish = (): void => {
-      if (done) return;
       done = true;
-      unsubscribe();
       this.inFlight.delete(entry);
     };
-    const tryStart = (): void => {
-      if (done) return;
-      if (!this.host.isOpen(entry)) {
-        finish();
-        return;
-      }
-      if (!this.host.isIdle(entry)) return;
+    const wait = whenIdle(
+      {
+        isOpen: () => this.host.isOpen(entry),
+        isIdle: () => this.host.isIdle(entry),
+        onStateChanged: (listener) => this.host.onStateChanged(entry, listener),
+      },
+      {
+        onClosed: finish,
+        onIdle: () => {
+          finish();
+          // 受付から開始まで間が空くため、外部へ送る前提（信頼済みワークスペース）を確かめ直す
+          if (!vscode.workspace.isTrusted) {
+            reportDiscussionError(new Error('WebGPTとの議論には信頼済みワークスペースが必要です'));
+            return;
+          }
+          this.host.start(entry, request).catch(reportDiscussionError);
+        },
+      },
+    );
+    const abandon = (): void => {
+      wait.cancel();
       finish();
-      // 受付から開始まで間が空くため、外部へ送る前提（信頼済みワークスペース）を確かめ直す
-      if (!vscode.workspace.isTrusted) {
-        reportDiscussionError(new Error('WebGPTとの議論には信頼済みワークスペースが必要です'));
-        return;
-      }
-      this.host.start(entry, request).catch(reportDiscussionError);
     };
-    this.inFlight.set(entry, finish);
-    // 状態の通知の中で自動返信やループが次の送信を始めることがあるため、1ティック待って
-    // その結果を見てから判定する
-    unsubscribe = this.host.onStateChanged(entry, () => {
-      setTimeout(tryStart, 0);
-    });
-    // ツールの結果を返す前にターンが既に終わっていた（接続が切れた等）場合に備えて1回見る
-    setTimeout(tryStart, 0);
+    this.inFlight.set(entry, abandon);
     void vscode.window
       .showInformationMessage(
         `WebGPTとの議論を受け付けました（${this.host.title(entry)}）。応答の終了後に開始します。`,
@@ -207,7 +206,7 @@ export class WebGptToolRequests<TPanel> {
       )
       .then((choice) => {
         if (choice === '取り消す' && !done) {
-          finish();
+          abandon();
           void vscode.window.showInformationMessage('WebGPTとの議論の開始を取り消しました');
         }
       });
@@ -215,12 +214,9 @@ export class WebGptToolRequests<TPanel> {
 }
 
 /** `chatPanelToolRequestHost`が読む、両ビューの会話に共通の項目。 */
-interface ToolRequestPanel {
+interface ToolRequestPanel extends IdlePanel {
   title: string;
-  disposed: boolean;
   inputLock: boolean;
-  session: { getState(): { busy: boolean; queued: readonly unknown[]; restore?: unknown } };
-  stateListeners: Array<(state: never) => void>;
 }
 
 /**
@@ -235,11 +231,8 @@ export function chatPanelToolRequestHost<TPanel extends ToolRequestPanel>(deps: 
 }): WebGptToolRequestHost<TPanel> {
   return {
     title: (entry) => entry.title,
-    isOpen: (entry) => !entry.disposed && deps.isListed(entry),
-    isIdle: (entry) => {
-      const state = entry.session.getState();
-      return !state.busy && state.queued.length === 0 && !state.restore;
-    },
+    isOpen: (entry) => panelIdlePort(entry, deps.isListed).isOpen(),
+    isIdle: (entry) => panelIdlePort(entry, deps.isListed).isIdle(),
     unavailableReason: (entry) => {
       if (entry.inputLock) return deps.inputLockedMessage;
       if (deps.preparing.has(entry)) {
@@ -247,14 +240,8 @@ export function chatPanelToolRequestHost<TPanel extends ToolRequestPanel>(deps: 
       }
       return undefined;
     },
-    onStateChanged: (entry, listener) => {
-      const wrapped = (): void => listener();
-      entry.stateListeners.push(wrapped);
-      return () => {
-        const index = entry.stateListeners.indexOf(wrapped);
-        if (index >= 0) entry.stateListeners.splice(index, 1);
-      };
-    },
+    onStateChanged: (entry, listener) =>
+      panelIdlePort(entry, deps.isListed).onStateChanged(listener),
     start: deps.start,
   };
 }
