@@ -25,6 +25,21 @@ export const CODEX_SHARED_ENTRIES: readonly string[] = [
 const CREDENTIALS_STORE_LINE = 'cli_auth_credentials_store = "file"';
 const CREDENTIALS_STORE_KEY = /^[ \t]*(["']?)cli_auth_credentials_store\1[ \t]*=/;
 
+/**
+ * `config.toml`のトップレベルの`cli_auth_credentials_store`の値。無ければ`undefined`（CLIの既定は
+ * `file`）。最初のテーブル見出しより前の行だけを見る。追加時に、プロファイルの資格情報が
+ * 既定と違う保存先（keyringなど）から`file`へ変わることを確認する判定に使う。
+ */
+export function readCredentialsStore(toml: string): string | undefined {
+  let found: string | undefined;
+  for (const line of toml.split('\n')) {
+    if (/^[ \t]*\[/.test(line)) break;
+    const m = /^[ \t]*["']?cli_auth_credentials_store["']?[ \t]*=[ \t]*["']([^"']*)["']/.exec(line);
+    if (m !== null) found = m[1];
+  }
+  return found;
+}
+
 export interface CodexLayoutResult extends LayoutResult {
   /** `config.toml`を新しく作った（既にあれば触らない）。 */
   configWritten: boolean;

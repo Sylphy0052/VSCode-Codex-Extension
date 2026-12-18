@@ -394,6 +394,11 @@
         "category": "Agent"
       },
       {
+        "command": "codex.manageProfiles",
+        "title": "プロファイルを管理（Codex）",
+        "category": "Agent"
+      },
+      {
         "command": "agent.webGpt.discuss",
         "title": "WebGPTと議論…",
         "category": "Agent",

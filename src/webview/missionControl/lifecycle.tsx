@@ -69,12 +69,19 @@ export function normalizeLaunchSettings(
     approval: list.approvals.some((a) => a.value === settings.approval)
       ? settings.approval
       : undefined,
-    // プロファイルはClaudeの会話だけ。一覧に無くなったIDは外す（Issue #2427）
-    profile:
-      provider === 'claude' && (choices.claudeProfiles ?? []).some((p) => p.id === settings.profile)
-        ? settings.profile
-        : undefined,
+    // プロファイルは一覧に無くなったIDを外す（Issue #2427）
+    profile: profilesFor(choices, provider).some((p) => p.id === settings.profile)
+      ? settings.profile
+      : undefined,
   };
+}
+
+/** そのプロバイダーで選べるプロファイル（Issue #2427）。 */
+function profilesFor(
+  choices: McLaunchChoices,
+  provider: McProvider,
+): ReadonlyArray<{ id: string; name: string }> {
+  return (provider === 'claude' ? choices.claudeProfiles : choices.codexProfiles) ?? [];
 }
 
 /** 開始ダイアログのmodel・effort・承認方針・プリセットの選択欄。 */
@@ -208,7 +215,7 @@ export function LaunchSettingsFields(props: {
           ))}
         </select>
       </label>
-      {provider === 'claude' && (choices.claudeProfiles ?? []).length > 0 ? (
+      {profilesFor(choices, provider).length > 0 ? (
         <label>
           プロファイル
           <select
@@ -219,7 +226,7 @@ export function LaunchSettingsFields(props: {
             onChange={(e) => set({ profile: e.currentTarget.value || undefined })}
           >
             <option value="">既定のアカウント</option>
-            {(choices.claudeProfiles ?? []).map((p) => (
+            {profilesFor(choices, provider).map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>

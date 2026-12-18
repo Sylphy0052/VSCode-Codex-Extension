@@ -141,7 +141,7 @@ function createManager(): {
     return conn;
   };
   const profileHost: CodexProfileHost = {
-    store: { get: async (id) => PROFILES[id] },
+    store: { get: async (id) => PROFILES[id], list: async () => Object.values(PROFILES) },
     ensureLayout: async () => ({ linked: [], skipped: [], conflicted: [], configWritten: false }),
     loginCommand: (home) => `login ${home}`,
   };
@@ -173,13 +173,20 @@ interface Entry {
   authNoticed: boolean;
   session: {
     noteLocalEvent: (id: string, text: string) => void;
-    getState: () => { restore?: { state: string }; busy: boolean; usage?: { limited?: boolean } };
+    getState: () => {
+      restore?: { state: string; message?: string | undefined };
+      busy: boolean;
+      queued: unknown[];
+      items: unknown[];
+      usage?: { limited?: boolean };
+    };
     applyNotification: (m: string, p: unknown) => void;
   };
 }
 type Internals = {
   panels: Map<string, Entry>;
   settingsSnapshotFor(entry: Entry): { profileUsage?: Record<string, unknown> };
+  handleMessage(entry: Entry, message: unknown): Promise<void>;
 };
 const internals = (m: ChatViewManager): Internals => m as unknown as Internals;
 
@@ -405,6 +412,81 @@ describe('ChatViewManager: プロファイルの利用枠・認証切れ・再�
       await Promise.resolve();
       expect(conn.requests.filter((r) => r.method === 'turn/start')).toHaveLength(before);
       expect(p1.session.getState().busy).toBe(false);
+    });
+  });
+
+  describe('認証切れの直後の待ち行列', () => {
+    const turnEnd = (threadId: string, authFailed: boolean): Record<string, unknown> => ({
+      threadId,
+      turn: authFailed
+        ? { id: 't1', status: 'failed', error: { message: 'x', codexErrorInfo: 'unauthorized' } }
+        : { id: 't1', status: 'completed' },
+    });
+
+    it.each([
+      ['プロファイルの会話', 'p1'],
+      ['既定の会話', undefined],
+    ])('%sは認証切れで失敗したターンの後に待たせた指示を送らず待ち行列に残す', async (_n, id) => {
+      const ctx = await threeConversations();
+      const conn =
+        id === undefined ? ctx.defaultConn : (ctx.profileConns.get(id) as ProfileConnection);
+      const entry = id === undefined ? ctx.d : ctx.p1;
+      const threadId = id === undefined ? 'thread-D' : 'thread-P1';
+      const starts = (): number => conn.requests.filter((r) => r.method === 'turn/start').length;
+
+      conn.notify('turn/started', { threadId, turn: { id: 't1' } });
+      await internals(ctx.manager).handleMessage(entry, { type: 'send', text: 'next' });
+      expect(entry.session.getState().queued).toHaveLength(1);
+      const before = starts();
+      conn.notify('turn/completed', turnEnd(threadId, true));
+      await Promise.resolve();
+      expect(starts()).toBe(before);
+      expect(entry.session.getState().queued).toHaveLength(1);
+    });
+  });
+
+  describe('再ログインが通らなかった会話', () => {
+    it('重複アカウントでは読み込み直さず送信を止め、再試行も判定を通し、後で成功すれば読み込み直す', async () => {
+      const { manager, profileConns, p1 } = await threeConversations();
+      const c1 = profileConns.get('p1') as ProfileConnection;
+      const resumes = (): number => c1.requests.filter((r) => r.method === 'thread/resume').length;
+      const items = p1.session.getState().items.length;
+      c1.account = chatgpt('default@example.com');
+
+      const failed = await manager.reloginProfile('p1');
+      expect(failed.ok).toBe(false);
+      expect(resumes()).toBe(0);
+      const state = p1.session.getState();
+      expect(state.restore?.state).toBe('failed');
+      expect(state.restore?.message).toContain('既定のアカウントと同じ');
+      expect(state.items.length).toBeGreaterThanOrEqual(items);
+
+      // 送信は止まったまま。「再試行」も確認をやり直すだけで、重複のままresumeしない
+      await internals(manager).handleMessage(p1, { type: 'send', text: 'hi' });
+      expect(c1.requests.some((r) => r.method === 'turn/start')).toBe(false);
+      await internals(manager).handleMessage(p1, { type: 'resume' });
+      expect(resumes()).toBe(0);
+      expect(p1.session.getState().restore?.state).toBe('failed');
+
+      // 別のアカウントで入り直せば、止めていた会話も読み込み直される
+      c1.account = chatgpt('other@example.com');
+      const ok = await manager.reloginProfile('p1');
+      expect(ok.ok).toBe(true);
+      expect(resumes()).toBe(1);
+      expect(p1.session.getState().restore).toBeUndefined();
+    });
+
+    it('未起動のプロファイルとの重複も再ログインで断る', async () => {
+      const ctx = await threeConversations();
+      // p2の接続を閉じて未起動に戻す（会話を閉じていないので、接続だけ捨てる）
+      const internal = ctx.manager as unknown as { closeConnection(id: string): void };
+      internal.closeConnection('p2');
+      ctx.profileConns.delete('p2');
+      const c1 = ctx.profileConns.get('p1') as ProfileConnection;
+      c1.account = chatgpt('home@example.com');
+      const result = await ctx.manager.reloginProfile('p1');
+      expect(result.ok).toBe(false);
+      expect(result.message).toContain('同じアカウント');
     });
   });
 

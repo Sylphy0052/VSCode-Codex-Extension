@@ -877,6 +877,8 @@ export interface McLaunchChoices {
   presets: McLaunchPreset[];
   /** Claudeのプロファイル（Issue #2427）。無ければ選択欄を出さない。 */
   claudeProfiles?: Array<{ id: string; name: string }> | undefined;
+  /** Codexのプロファイル（Issue #2427）。無ければCodexでは選択欄を出さない。 */
+  codexProfiles?: Array<{ id: string; name: string }> | undefined;
   /** `McLaunchRepo.key` → 前回の選択。 */
   defaults: Record<string, McLaunchDefaults>;
 }

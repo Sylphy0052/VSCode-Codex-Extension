@@ -107,6 +107,8 @@ export class SessionTreeProvider
     private readonly getActivity: (session: SessionSummary) => SessionActivityState | undefined,
     private readonly log: Logger,
     private readonly pinnedStore: PinnedSessionStore = new PinnedSessionStore(),
+    /** プロファイルIDから表示名を引く（Issue #2427）。引けなければツールチップはIDを出す。 */
+    private readonly profileNameOf?: (session: SessionSummary) => string | undefined,
   ) {
     this.sessions = new BackgroundList(
       () => {
@@ -302,6 +304,7 @@ export class SessionTreeProvider
       providerLabel: this.providers.get(session.provider)?.label ?? session.provider,
       scope: this.scope,
       favorite: this.isPinned(session),
+      ...(this.profileNameOf === undefined ? {} : { profileName: this.profileNameOf(session) }),
       // 行末のデコレーション（issue #735）は履歴ビューだけの機能。お気に入りビュー
       // （`FavoritesTreeProvider`、Issue #1366）へは付けない
       withResourceUri: true,
@@ -323,6 +326,8 @@ export interface SessionTreeItemOptions {
   /** CLI名（`Codex` / `Claude Code`）。ツールチップの`- CLI:`にだけ使う。 */
   providerLabel: string;
   scope: HistoryScope;
+  /** プロファイルの会話の表示名（Issue #2427）。無ければIDを出す。 */
+  profileName?: string | undefined;
   /** お気に入り（旧ピン留め、Issue #1366）に入っているか。 */
   favorite: boolean;
   /**
@@ -389,10 +394,12 @@ export function buildSessionTreeItem(
       `- cwd: \`${session.cwd ?? '不明'}\``,
       `- id: \`${session.id}\``,
       ...(session.archived ? ['- アーカイブ済み'] : []),
-      // 別アカウントのプロファイルの会話（Issue #2427）。名前は索引にあり一覧からは引けないため、
-      // 外部由来の文字を通さないIDだけをツールチップに出す
+      // 別アカウントのプロファイルの会話（Issue #2427）。名前は利用者が付けた外部由来の文字なので
+      // 1行化・切り詰めを通す。名前が引けなければID
       ...(session.profileId !== undefined
-        ? [`- プロファイル: \`${sanitizeInlineText(session.profileId, 40)}\``]
+        ? [
+            `- プロファイル: \`${sanitizeInlineText(options.profileName ?? session.profileId, 40)}\``,
+          ]
         : []),
       // 旧「ピン留め済み」から文言変更（Issue #1366）
       ...(options.favorite ? ['- 後で実施'] : []),

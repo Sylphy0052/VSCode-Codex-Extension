@@ -27,7 +27,11 @@ export interface CodexProfileLaunchDeps {
    * 他のプロファイルのうち、すでに起動している接続で確かめ済みのアカウント。
    * 確認のために新しいapp-serverを起動し続けないため、起動済みの分だけを返す。
    */
-  knownOtherAccounts(excludeId: string): Array<{ id: string; name: string; account: AccountView }>;
+  knownOtherAccounts(
+    excludeId: string,
+  ):
+    | Array<{ id: string; name: string; account: AccountView }>
+    | Promise<Array<{ id: string; name: string; account: AccountView }>>;
   loginCommand(home: string): string;
   /** 起動は続けるが、知らせておくこと。 */
   warn(message: string): void;
@@ -87,7 +91,7 @@ export async function decideCodexProfileLaunch(
         message: `プロファイル「${label}」は既定のアカウントと同じアカウントです。別のアカウントでログインし直してください。`,
       };
     }
-    for (const other of deps.knownOtherAccounts(profile.id)) {
+    for (const other of await deps.knownOtherAccounts(profile.id)) {
       if (isSameChatgptAccount(account, other.account)) {
         return {
           kind: 'error',

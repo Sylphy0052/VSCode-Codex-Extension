@@ -430,7 +430,7 @@ function resumeFailureMessage(error: unknown): string {
  * 渡さなければプロファイルは使えない（指定された会話は理由を返して開かない）。
  */
 export interface CodexProfileHost {
-  store: Pick<CodexProfileStore, 'get'>;
+  store: Pick<CodexProfileStore, 'get'> & Partial<Pick<CodexProfileStore, 'list'>>;
   /** テスト用。既定は共有symlinkと`config.toml`の写しを整える実処理。 */
   ensureLayout?: typeof ensureCodexProfileLayout;
   /** ログイン案内のコマンド。既定は`codexLoginCommand`。 */
@@ -792,6 +792,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private readonly profileNames = new Map<string, string>();
   /** 再ログイン後の読み直しの最中のプロファイル。新しい会話・二重の読み直しを止める。 */
   private readonly relogining = new Set<string>();
+  /**
+   * 再ログインの確認が通らず（重複アカウント・未ログインなど）、読み込みを止めている会話。
+   * 「再試行」でも判定を通らずにresumeさせないため、次の再ログインの確認が通るまで残す。
+   */
+  private readonly reloginBlocked = new WeakSet<ChatPanel>();
   readonly conversations: CodexConversations;
   /**
    * `thread/start` の応答待ち。複数件を同時に持てる（design.md §16.10の3）。
@@ -1043,6 +1048,60 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     connection?.dispose();
   }
 
+  /**
+   * 全プロファイルのアカウントを読む。起動済みの接続はそれで、未起動のものは一時的なapp-serverを
+   * 起動して読み、読み終えたら必ず閉じる（`auth.json`は読まない）。読めないものは`account`が
+   * `undefined`。重複の確認に使う（Issue #2427）。
+   */
+  async readAllProfileAccounts(
+    excludeId?: string,
+  ): Promise<Array<{ id: string; name: string; account: AccountView | undefined }>> {
+    const profiles = (await this.profileHost?.store.list?.()) ?? [];
+    const result: Array<{ id: string; name: string; account: AccountView | undefined }> = [];
+    for (const profile of profiles) {
+      if (profile.id === excludeId) continue;
+      result.push({
+        id: profile.id,
+        name: profile.name,
+        account: await this.readProfileAccountOnce(profile),
+      });
+    }
+    return result;
+  }
+
+  /** 既定のアカウント。読めなければ`undefined`。 */
+  readDefaultAccount(): Promise<AccountView | undefined> {
+    return this.launchDeps().readDefaultAccount();
+  }
+
+  private async readOtherProfileAccounts(
+    excludeId: string,
+  ): Promise<Array<{ id: string; name: string; account: AccountView }>> {
+    const all = await this.readAllProfileAccounts(excludeId);
+    return all.flatMap((p) => (p.account === undefined ? [] : [{ ...p, account: p.account }]));
+  }
+
+  private async readProfileAccountOnce(profile: CodexProfile): Promise<AccountView | undefined> {
+    const started = this.profileConnections.get(profile.id);
+    const connection =
+      started ??
+      this.connectionFactory(
+        () => undefined,
+        () => Promise.reject(new Error('アカウントの確認用の一時的な接続です')),
+        () => undefined,
+        profile.homeDir,
+      );
+    try {
+      return await this.readAccountOn(connection);
+    } catch (e) {
+      this.log.warn(`プロファイルのアカウントを確認できませんでした: ${errorMessage(e)}`);
+      return undefined;
+    } finally {
+      // 起動済みの接続は会話が使っているので閉じない。一時的なものだけ閉じる
+      if (started === undefined) connection.dispose();
+    }
+  }
+
   /** プロファイルごとに開いている会話の数（脇道の質問を含む）。削除の確認などに使う。 */
   profileConversationCounts(): ReadonlyMap<string, number> {
     const counts = new Map<string, number>();
@@ -1284,7 +1343,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         e.profileId === profileId &&
         !e.disposed &&
         e.session.threadId !== undefined &&
-        e.session.getState().restore === undefined,
+        // 前回の確認が通らず止めた会話も、今回通れば読み込み直す
+        (e.session.getState().restore === undefined || this.reloginBlocked.has(e)),
     );
     for (const entry of targets) {
       // 送信は`restore`が立っている間は捨てられる。新しい接続へresumeするまで止める
@@ -1294,7 +1354,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     try {
       this.profileUsage.clear(profileId);
       connection.restart();
-      const decision = await decideCodexProfileLaunch(profileId, this.launchDeps());
+      // 再ログインの確認は、まだ起動していないプロファイルも含めて重複を調べる
+      const decision = await decideCodexProfileLaunch(profileId, {
+        ...this.launchDeps(),
+        knownOtherAccounts: (excludeId) => this.readOtherProfileAccounts(excludeId),
+      });
       const entries = this.profileEntries(profileId);
       let result: { ok: boolean; message: string };
       if (decision.kind === 'ok') {
@@ -1316,9 +1380,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           entry.session.noteLocalEvent(`auth-relogin-failed:${String(Date.now())}`, result.message);
         }
       }
-      // 確かめた結果によらず、止めていた会話は新しい接続で読み込み直す（履歴は読める）
+      if (decision.kind !== 'ok') {
+        // 重複・未ログインのアカウントでresumeすると、そのまま送信できてしまう。読み込み直さず、
+        // 失敗状態にして送信を止める（表示済みの履歴と待ち行列はそのまま残る）
+        for (const entry of targets) {
+          this.reloginBlocked.add(entry);
+          entry.session.resumeFailed(result.message);
+        }
+        return result;
+      }
+      for (const entry of targets) this.reloginBlocked.delete(entry);
       await Promise.allSettled(targets.map((entry) => this.reconnectAfterRelogin(entry)));
-      if (decision.kind === 'ok') this.refreshProfileUsage(profileId);
+      this.refreshProfileUsage(profileId);
       return result;
     } finally {
       this.relogining.delete(profileId);
@@ -4221,7 +4294,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const reportTurn = this.trackHtmlReportTurn(entry, state, turnFinished);
     // 会話の区切りの追跡（Issue #2123）。次の指示を送る前に、終わったターンを確定させる
     this.trackConversation(entry, state);
-    if (turnFinished && state.queued.length > 0) {
+    // 認証切れで失敗した直後は送らず待ち行列に残す。送っても同じ認証切れで失敗するだけで、
+    // 再ログインの後に利用者の指示が失われたように見える（Issue #2427）
+    if (turnFinished && state.queued.length > 0 && state.turnAuthFailed !== true) {
       void entry.session.sendNextQueued(this.configFor(entry));
     }
     if (turnFinished) {
@@ -4437,6 +4512,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       if (type === 'resume') {
         const threadId = entry.session.threadId;
         if (threadId === undefined || entry.session.getState().restore?.state === 'loading') {
+          return;
+        }
+        // 再ログインの確認が通らずに止めた会話は、確認をやり直す。直接resumeすると重複アカウントの
+        // 接続で読み込み直してしまう（Issue #2427）
+        if (entry.profileId !== undefined && this.reloginBlocked.has(entry)) {
+          this.reportRelogin(await this.reloginProfile(entry.profileId));
           return;
         }
         try {
@@ -5979,6 +6060,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       fastMode: undefined,
       editable: !entry.inputLock,
       roots: task !== undefined || entry.taskManaged ? undefined : [...(entry.roots ?? [])],
+      // プロファイルの会話は名前を出す（読み取り専用）。名前が引けなければID（Issue #2427）
+      profile:
+        entry.profileId === undefined
+          ? undefined
+          : sanitizeInlineText(this.profileNames.get(entry.profileId) ?? entry.profileId, 40),
     };
   }
 

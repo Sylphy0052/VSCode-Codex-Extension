@@ -70,3 +70,23 @@ describe('CodexProfileStore（Issue #2427）', () => {
     expect((await store.list()).map((p) => p.id).sort()).toEqual(['p1', 'p2']);
   });
 });
+
+describe('CodexProfileStore.remove とsymlink（Issue #2427）', () => {
+  it('共有symlinkは外すだけで、リンク先（既定のホーム側）の中身は消さない', async () => {
+    const { symlink } = await import('node:fs/promises');
+    const home = await mkdtemp(join(tmpdir(), 'codex-profile-rm-'));
+    try {
+      const store = new CodexProfileStore(home);
+      await mkdir(join(home, 'skills'), { recursive: true });
+      await writeFile(join(home, 'skills', 'keep.md'), 'x');
+      const added = await store.add('sub', 'p1');
+      expect(added.ok).toBe(true);
+      await symlink(join(home, 'skills'), join(store.dirFor('p1'), 'skills'));
+      expect((await store.remove('p1')).ok).toBe(true);
+      expect(await readFile(join(home, 'skills', 'keep.md'), 'utf8')).toBe('x');
+      await expect(stat(store.dirFor('p1'))).rejects.toThrow();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});

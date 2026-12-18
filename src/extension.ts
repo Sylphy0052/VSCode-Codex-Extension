@@ -16,6 +16,8 @@ import { ClaudeAuthActions } from './claude/authActions';
 import { ClaudeAuthProbe } from './claude/authProbe';
 import { ClaudeProfileStore } from './claude/profileStore';
 import { manageClaudeProfiles } from './view/claudeProfileCommands';
+import { manageCodexProfiles } from './view/codexProfileCommands';
+import { ensureCodexProfileLayout, readCredentialsStore } from './codex/profileLayout';
 import type { AccountSnapshot } from './provider/account';
 import { IdentityResolver } from './provider/identity';
 import type { SessionProvider } from './orchestrator/sessionBridge';
@@ -45,7 +47,7 @@ import type { ClaudeConfig } from './claude/types';
 import { AppServerClient } from './codex/appServerClient';
 import { codexPaths, nodeLocatorDeps, resolveCodexHome } from './codex/cliLocator';
 import { CodexProfileStore } from './codex/profileStore';
-import { codexSpawnEnv } from './codex/spawnEnv';
+import { codexLoginCommand, codexSpawnEnv } from './codex/spawnEnv';
 import { CodexProvider } from './codex/provider';
 import type { CodexConfig, SessionMeta, SessionSummary } from './codex/types';
 import {
@@ -639,9 +641,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const store = new SessionStore(nodeFileSystem, paths, cache);
   // 会話ごとのアカウントのプロファイル（Issue #2427）。保存先は既定のホームの下
   const codexProfiles = new CodexProfileStore(home);
-  store.attachProfileHomes(async () =>
-    (await codexProfiles.list()).map((p) => ({ id: p.id, homeDir: p.homeDir })),
-  );
+  // 一覧のツールチップに出す名前。履歴を読むたびに索引から引き直す
+  const codexProfileNames = new Map<string, string>();
+  store.attachProfileHomes(async () => {
+    const profiles = await codexProfiles.list();
+    codexProfileNames.clear();
+    for (const p of profiles) codexProfileNames.set(p.id, p.name);
+    return profiles.map((p) => ({ id: p.id, homeDir: p.homeDir }));
+  });
   // 会話の持ち主のプロファイルのホーム。プロファイルの会話を既定のホームで操作しない
   const profileHomeOfThread = async (threadId: string): Promise<string | undefined> => {
     const owner = await store.ownerOf(threadId);
@@ -714,7 +721,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       profileId === undefined ? undefined : codexProfiles.dirFor(profileId),
     ),
   );
-  store.attachThreadNameSetter((threadId, name) => appServer.setThreadName(threadId, name));
+  // プロファイルの会話は、持ち主のホームのapp-serverへ名前を書く（既定のホームには無いスレッド）
+  store.attachThreadNameSetter(async (threadId, name) => {
+    const owner = await store.ownerOf(threadId);
+    return appServer.setThreadName(
+      threadId,
+      name,
+      owner === undefined ? undefined : codexProfiles.dirFor(owner),
+    );
+  });
   const claudeModels = new ClaudeModelProbe(claudePath, log);
   const claudeAgents = new ClaudeAgentProbe(claudePath, log);
   const claudeMcp = new ClaudeMcpProbe(claudePath, log);
@@ -1043,6 +1058,38 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         countOpenSessions: (profileId) => claudeChat.countOpenWithProfile(profileId),
         countUnfinishedRuns: (profileId) => taskRunStore.countUnfinishedWithProfile(profileId),
         onRemoved: (profileId) => claudeChat.forgetProfile(profileId),
+      }),
+    ),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand('codex.manageProfiles', () =>
+      manageCodexProfiles({
+        store: codexProfiles,
+        defaultHome: home,
+        defaultCredentialsStore: async () => {
+          try {
+            return readCredentialsStore(
+              await fsPromises.readFile(path.join(home, 'config.toml'), 'utf8'),
+            );
+          } catch (e) {
+            // 無ければ既定（file）として扱う。読めない他の理由は追加を止めず、プロファイル側で固定される
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+            throw e;
+          }
+        },
+        ensureLayout: (profileDir, defaultHome) =>
+          ensureCodexProfileLayout(profileDir, defaultHome),
+        // そのプロファイルのホームで実行する。既定のアカウントの環境には触れない
+        logout: (profile) =>
+          new CodexAccountActions(nodeAccountCommandRunner, codexPath, () =>
+            codexSpawnEnv({ profileHome: profile.homeDir }),
+          ).logout(),
+        loginCommand: (profileHome) => codexLoginCommand(profileHome, codexPath()),
+        readAllAccounts: () => chat.readAllProfileAccounts(),
+        readDefaultAccount: () => chat.readDefaultAccount(),
+        conversationCounts: () => chat.profileConversationCounts(),
+        closeConnection: (profileId) => chat.closeProfileConnection(profileId),
+        relogin: (profileId) => chat.reloginProfile(profileId),
       }),
     ),
   );
@@ -3086,9 +3133,19 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
               approvalMode: launchSettings.approvalMode,
               sandbox: launchSettings.sandbox || readConfig().codex.sandbox,
             };
+      // プロファイルのIDは起動の検証で一覧と照合済み。会話側でも保存先から引き直し、解決できなければ
+      // 既定のアカウントでは開かない（Issue #2427）
+      const profileId = launchSettings?.profile;
       return prompt.trim() === ''
-        ? chat.openNew(cwd, config)
-        : chat.openNewWithPrompt(cwd, prompt, undefined, config, launchSettings?.confirmSend);
+        ? chat.openNew(cwd, config, undefined, false, undefined, profileId)
+        : chat.openNewWithPrompt(
+            cwd,
+            prompt,
+            undefined,
+            config,
+            launchSettings?.confirmSend,
+            profileId,
+          );
     }
     const config: ClaudeConfig | undefined =
       launchSettings === undefined
@@ -3140,6 +3197,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         await claudeProfileStore.list().catch((e: unknown) => {
           log.warn(
             `Claudeのプロファイルを読めません: ${e instanceof Error ? e.message : String(e)}`,
+          );
+          return [];
+        })
+      ).map((p) => ({ id: p.id, name: p.name })),
+      codexProfiles: (
+        await codexProfiles.list().catch((e: unknown) => {
+          log.warn(
+            `Codexのプロファイルを読めません: ${e instanceof Error ? e.message : String(e)}`,
           );
           return [];
         })
@@ -3694,7 +3759,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     session.provider === 'claude'
       ? claudeChat.getActivityState(session.id)
       : chat.getActivityState(session.id);
-  const tree = new SessionTreeProvider(providers, getSessionActivity, log, pinnedSessions);
+  const tree = new SessionTreeProvider(
+    providers,
+    getSessionActivity,
+    log,
+    pinnedSessions,
+    (session) =>
+      session.provider === 'codex' && session.profileId !== undefined
+        ? codexProfileNames.get(session.profileId)
+        : undefined,
+  );
   // 索引の照合が終わったとき。ファイル監視に付いた取り直しと同じく後で実施ビューは動かさない
   claudeStore.setOnRefreshed(() => tree.refreshSoon());
   const sessionsView = vscode.window.createTreeView('codex.sessions', {
