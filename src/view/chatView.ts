@@ -1,3 +1,4 @@
+import type { RestoreBranching } from '../restore/restorer';
 import type { TakeoverRef } from '../takeover/owners';
 import type { TakeoverSuccessor } from '../takeover/transfer';
 import { advisorEnabled, type Advisor } from '../advisor/advisor';
@@ -5962,6 +5963,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     title = '分岐',
     progressTitle = turnId === undefined ? '会話を分岐しています…' : 'この指示から分岐しています…',
   ): Promise<string | undefined> {
+    const newThreadId = await this.forkThread(entry, turnId, progressTitle);
+    if (newThreadId === undefined) return undefined;
+    await this.openThread(newThreadId, title, undefined, entry.profileId ?? null);
+    return newThreadId;
+  }
+
+  /** 分岐したスレッドを作る。画面には出さない。 */
+  private async forkThread(
+    entry: ChatPanel,
+    turnId: string | undefined,
+    progressTitle: string,
+  ): Promise<string | undefined> {
     const threadId = entry.session.threadId;
     if (threadId === undefined) {
       return undefined;
@@ -5983,8 +5996,79 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     this.log.info(`分岐しました: ${threadId} → ${newThreadId}`);
     await this.persistModelSettings(entry, newThreadId);
-    await this.openThread(newThreadId, title, undefined, entry.profileId ?? null);
     return newThreadId;
+  }
+
+  /**
+   * 会話を切る位置（Issue #2429）。`beforeTurnId`が`undefined`なら会話の先頭。
+   * ターンの途中では切れないので、応答中に割り込んだ発言は`undefined`を返す。
+   */
+  private restorePoint(
+    entry: ChatPanel,
+    messageId: string,
+  ): { beforeTurnId: string | undefined; text: string } | undefined {
+    const { items } = entry.session.getState();
+    const index = items.findIndex((i) => i.kind === 'userMessage' && i.id === messageId);
+    const target = items[index];
+    if (target === undefined) return undefined;
+    const { turnId, text } = target;
+    const earlier = items.slice(0, index);
+    const isFirst = !earlier.some(
+      (i) => i.kind === 'userMessage' || (i.turnId !== undefined && i.turnId !== turnId),
+    );
+    if (isFirst) return { beforeTurnId: undefined, text };
+    if (turnId === undefined) return undefined;
+    return earlier.some((i) => i.kind === 'userMessage' && i.turnId === turnId)
+      ? undefined
+      : { beforeTurnId: turnId, text };
+  }
+
+  protected restoreBranching(entry: ChatPanel): RestoreBranching {
+    const unselectable = 'この発言の直前では会話を分岐できません';
+    return {
+      selectable: (id) => this.restorePoint(entry, id) !== undefined,
+      check: (id) =>
+        Promise.resolve(this.restorePoint(entry, id) === undefined ? unselectable : undefined),
+      branch: async (id) => {
+        const point = this.restorePoint(entry, id);
+        if (point === undefined) throw new Error(`${unselectable}。`);
+        if (point.beforeTurnId === undefined) {
+          return {
+            open: async () => {
+              const opened = await this.openNew(
+                entry.cwd,
+                undefined,
+                { ...entry.modelSettings },
+                false,
+                undefined,
+                entry.profileId,
+              );
+              if (opened === undefined) throw new Error('新しい会話を開けませんでした。');
+              this.insertComposerDraft(opened, point.text);
+            },
+          };
+        }
+        const forkedId = await this.forkThread(
+          entry,
+          point.beforeTurnId,
+          '戻す先の会話を用意しています…',
+        );
+        if (forkedId === undefined) throw new Error('会話を分岐できませんでした。');
+        return {
+          unused: '用意した分岐は、使わないまま履歴に残っています。',
+          open: async () => {
+            await this.openThread(forkedId, '復元', undefined, entry.profileId ?? null);
+            const forked = this.panels.get(forkedId);
+            if (forked === undefined) throw new Error('分岐した会話を開けませんでした。');
+            if (forked.session.getState().restore?.state === 'failed') {
+              this.teardown(forked);
+              throw new Error('分岐した会話を読み込めませんでした。');
+            }
+            this.insertComposerDraft(forkedId, point.text);
+          },
+        };
+      },
+    };
   }
 
   /**

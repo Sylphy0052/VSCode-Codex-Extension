@@ -14,6 +14,7 @@ import { toToolTiming, type ToolTiming } from '../chat/toolIntervals';
 import { isRunningStatus, ToolTimeline } from '../chat/toolTimeline';
 import type { CheckpointView } from '../chat/checkpointView';
 import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
+import type { RestoreBranching, RestoreSource } from '../restore/restorer';
 import {
   readAnswererJudgeConfig,
   readChatEndSummaryConfig,
@@ -1252,26 +1253,43 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /** 前任が区切りまで進んでいない理由。直前のターンの失敗（使用量の上限など）は妨げない。 */
-  private takeoverBlocked(entry: TPanel): string | undefined {
+  private takeoverBlocked(entry: TPanel, action = '交代'): string | undefined {
     const state = entry.session.getState();
     if (entry.disposed) return 'この会話は既に閉じられています';
     if (entry.taskManaged || entry.inputLock || entry.displayOnly)
-      return 'タスクが管理している会話は交代できません';
+      return `タスクが管理している会話は${action}できません`;
     if (entry.handoffKept !== undefined) return 'この会話は新しいセッションへ引き継ぎ済みです';
     if (entry.pendingHandoff !== undefined || this.handoffPreparing.has(entry))
-      return '別セッションへの引き継ぎを準備しています。終わってから交代してください';
-    if (entry.loop.running) return 'ループの実行中です。止めてから交代してください';
+      return `別セッションへの引き継ぎを準備しています。終わってから${action}してください`;
+    if (entry.loop.running) return `ループの実行中です。止めてから${action}してください`;
     if (state.approvals.length > 0 || state.prompts.length > 0)
-      return '承認か質問への回答を待っています。答えてから交代してください';
-    if (state.busy) return '応答中です。終わるか中断してから交代してください';
+      return `承認か質問への回答を待っています。答えてから${action}してください`;
+    if (state.busy) return `応答中です。終わるか中断してから${action}してください`;
     if (state.queued.length > 0 || state.held.length > 0)
-      return '送信待ちの指示があります。送るか取り消してから交代してください';
+      return `送信待ちの指示があります。送るか取り消してから${action}してください`;
     if (entry.composerSend?.phase === 'checkingSkill' || entry.composerSend?.phase === 'sending')
-      return '指示を送っている途中です。終わってから交代してください';
+      return `指示を送っている途中です。終わってから${action}してください`;
     if (state.backgroundTerminals.length > 0)
-      return 'バックグラウンドの処理が動いています。終わるか止めてから交代してください';
+      return `バックグラウンドの処理が動いています。終わるか止めてから${action}してください`;
     return undefined;
   }
+
+  /** 会話とファイルをまとめて戻す対象（Issue #2429）。タブで開いていなければ`undefined`。 */
+  restoreSource(threadId: string): RestoreSource | undefined {
+    const entry = this.panels.get(threadId);
+    if (entry?.cwd === undefined || entry.disposed) return undefined;
+    return {
+      ...this.restoreBranching(entry),
+      cwd: entry.cwd,
+      items: () => entry.session.getState().items,
+      blocked: () => this.takeoverRefusal(entry) ?? this.takeoverBlocked(entry, '復元'),
+      stateOf: (id) => entry.checkpoints?.stateOf(id, Date.now()),
+      bodyOf: (hash) => entry.checkpoints?.bodyOf(hash),
+    };
+  }
+
+  /** 会話を途中の発言で切る方法。 */
+  protected abstract restoreBranching(entry: TPanel): RestoreBranching;
 
   /** 編集できない状態で開いた後任を、交代の進行役へ渡す形にする。 */
   protected takeoverSuccessor(

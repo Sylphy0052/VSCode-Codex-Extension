@@ -46,9 +46,25 @@ const POINT_TEXT_CHARS = 120;
 /** 一覧に出す発言の上限（新しい順）。 */
 export const MAX_RESTORE_POINTS = 50;
 
-/** 失敗・拒否で終わった操作。 */
+/** 失敗・拒否で終わった操作の状態。Codexは`declined`・`failed`、Claude Codeは`エラー`。 */
+const REJECTED_STATUSES: ReadonlySet<string | undefined> = new Set([
+  'declined',
+  'failed',
+  'エラー',
+]);
+
 function isRejected(item: Pick<ChatItem, 'status'>): boolean {
-  return item.status === 'declined' || item.status === 'failed';
+  return REJECTED_STATUSES.has(item.status);
+}
+
+/** 記録から、ファイルが変わったと分かる。 */
+function hasChanged(state: OperationState | undefined): boolean {
+  return (
+    state !== undefined &&
+    [...state.before].some(
+      ([path, hash]) => state.after.has(path) && state.after.get(path) !== hash,
+    )
+  );
 }
 
 export function pointText(text: string): string {
@@ -114,8 +130,8 @@ export function buildRestorePlan(
     const state = deps.stateOf(item.id);
     const problems = operationProblems(item, state);
     if (problems.length > 0 || !state) {
-      // 失敗・拒否された操作はファイルを変えていないとみなし、記録が無くても妨げない
-      if (!isRejected(item)) blocked.push(...problems);
+      // 失敗・拒否された操作は、変えたと分かるとき以外はファイルを変えていないとみなす
+      if (!isRejected(item) || hasChanged(state)) blocked.push(...problems);
       continue;
     }
     for (const [path, hash] of state.before) if (!first.has(path)) first.set(path, hash);

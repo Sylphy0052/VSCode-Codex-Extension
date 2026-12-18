@@ -171,6 +171,13 @@ export class FileUndo {
   }
 }
 
+/** 元へ返した結果の文。`directory`は控えの置き場。 */
+export function undoNote(left: readonly string[], directory?: string): string {
+  if (left.length === 0) return 'ファイルは戻す前の内容のままです。';
+  const kept = directory === undefined ? '' : `戻す前の内容の控え: ${directory}`;
+  return `次のファイルは、別の変更が入ったか書き込めなかったため、元へ返していません: ${left.join('、')}。${kept}`;
+}
+
 /** 期限を過ぎた控えを消す。`root`の直下に、この機能が作った名前のフォルダーだけを対象にする。 */
 export async function pruneBackups(root: string, now: number): Promise<void> {
   let names: string[];

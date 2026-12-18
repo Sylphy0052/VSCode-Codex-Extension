@@ -22,6 +22,7 @@ import {
 import { ForgeDialog } from './forgeView';
 import { NoteDockDialog } from './noteDockView';
 import { GitPanel } from './gitPanel';
+import { RestorePanel } from './restorePanel';
 import { TakeoverPanel } from './takeoverPanel';
 import { OTHER_WINDOW_GIT } from './gitProtocol';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
@@ -3270,6 +3271,10 @@ function SessionDetail(props: {
       {/* 交代先はVS Codeのタブで開くので、ブラウザーでは出さない（Issue #2428） */}
       {session.isCurrentWindow && props.bridge.browser !== true && (
         <TakeoverPanel key={'takeover-' + session.key} session={session} bridge={props.bridge} />
+      )}
+      {/* 分岐した会話はVS Codeのタブで開くので、ブラウザーでは出さない（Issue #2429） */}
+      {session.isCurrentWindow && props.bridge.browser !== true && (
+        <RestorePanel key={'restore-' + session.key} session={session} bridge={props.bridge} />
       )}
       <ReviewList session={session} bridge={props.bridge} onToast={props.onToast} />
       <ReportView session={session} bridge={props.bridge} />

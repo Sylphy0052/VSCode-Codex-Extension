@@ -191,6 +191,7 @@ import { DevServers } from './process/devServers';
 import { TakeoverOwners } from './takeover/owners';
 import { Takeovers } from './takeover/transfer';
 import { readUncommittedChanges } from './view/missionControlTakeover';
+import { Restorer } from './restore/restorer';
 import { captureSourceIdentity } from './verification/sourceIdentity';
 import { spawnDevServer } from './process/devServerSpawn';
 import { groupListensOn } from './process/portOwner';
@@ -2958,7 +2959,41 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     notify: (outcome) => void vscode.window.showInformationMessage(`担当CLIの交代: ${outcome}`),
     log,
   });
+  // 画面を閉じた後に分岐先の起動が失敗しても元へ返すので、画面とは別に持つ（Issue #2429）
+  const restorer = new Restorer({
+    source: ({ provider, sessionId }) =>
+      (provider === 'codex' ? chat : claudeChat).restoreSource(sessionId),
+    running: () => [
+      ...currentWindowManagedSessions()
+        .filter((session) => session.activity !== 'idle')
+        .map(({ provider, threadId, cwd, title }) => ({
+          provider,
+          sessionId: threadId,
+          cwd: cwd ?? '',
+          title,
+        })),
+      // 共通画面だけで開いている会話とAntigravityは、上の一覧に出ない
+      ...[...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()]
+        .filter((endpoint) => endpoint.request !== undefined)
+        .map(({ provider, threadId, cwd, title }) => ({
+          provider,
+          sessionId: threadId,
+          cwd,
+          title,
+        })),
+    ],
+    unsaved: (files) => {
+      const targets = new Set(files);
+      return vscode.workspace.textDocuments
+        .filter((doc) => doc.isDirty && targets.has(doc.uri.fsPath))
+        .map((doc) => vscode.workspace.asRelativePath(doc.uri));
+    },
+    backupRoot: path.join(context.globalStorageUri.fsPath, 'restore-backups'),
+    notify: (message) => void vscode.window.showErrorMessage(message),
+    log,
+  });
   const missionControlHost = createMissionControlHost({
+    restorer,
     review: missionControlReview,
     devServers,
     takeover: {

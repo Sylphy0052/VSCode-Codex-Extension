@@ -11,6 +11,7 @@ import {
   type DevServerConfirmation,
 } from './missionControlDevServers';
 import type { DevServers } from '../process/devServers';
+import { runRestoreRequest, type RestorePort } from './missionControlRestore';
 import { runTakeoverRequest, type TakeoverPort } from './missionControlTakeover';
 import { PreviewPages } from './previewPages';
 import { trackWebviewInputFocus } from './chatInputFocus';
@@ -185,6 +186,9 @@ export interface McLaunchPort {
   launch(request: McLaunchRequest): Promise<McLaunchResult>;
 }
 
+const TAB_REQUIRED =
+  'この会話は、このウィンドウの信頼済みの作業フォルダーのタブで開いていないため使えません。タブで開いてから確認してください。';
+
 /**
  * レビュー待ち・再開待ち・Reload（Issue #2138）。vscodeに依る部分は`extension.ts`が組む。
  * 失敗したときは理由の文を返し、成功なら`undefined`を返す。
@@ -194,6 +198,8 @@ export interface McHostPort {
   devServers?: DevServers | undefined;
   /** 担当CLIの交代（Issue #2428）。 */
   takeover?: TakeoverPort | undefined;
+  /** 会話とファイルの復元（Issue #2429）。 */
+  restorer?: RestorePort | undefined;
   gitScreen?:
     | {
         controller: GitChangeController;
@@ -622,6 +628,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'takeover':
         this.handleTakeover(m);
+        return;
+      case 'restore':
+        this.handleRestore(m);
         return;
       case 'documentLinks':
         this.handleDocumentLinks(m);
@@ -1880,6 +1889,41 @@ export class MissionControlViewManager implements vscode.Disposable {
       : undefined;
   }
 
+  private handleRestore(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return;
+    const panel = this.panel;
+    const reply = (result: Record<string, unknown>) => {
+      if (this.panel === panel) this.postReply(seq, result);
+    };
+    const restorer = this.host?.restorer;
+    const opened = this.openTabTarget(message);
+    if (!restorer || !opened) {
+      reply({ ok: true, restore: { kind: 'unavailable', reason: TAB_REQUIRED } });
+      return;
+    }
+    void runRestoreRequest(restorer, opened.ref, message.request).then(
+      (restore) => reply({ ok: true, restore }),
+      (error: unknown) =>
+        reply({
+          ok: false,
+          error: error instanceof Error ? error.message : '会話とファイルを戻せませんでした。',
+        }),
+    );
+  }
+
+  /** 詳細で開いている会話が、このウィンドウの信頼済みの作業フォルダーのタブなら、その場所を返す。 */
+  private openTabTarget(message: Record<string, unknown>) {
+    const target = this.detailTarget(message);
+    const cwd =
+      target && target.windowId === this.windowId
+        ? this.host?.gitScreen?.resolve(target)?.cwd
+        : undefined;
+    return target && cwd !== undefined
+      ? { ref: { provider: target.provider, sessionId: target.threadId }, cwd }
+      : undefined;
+  }
+
   private handleTakeover(message: Record<string, unknown>): void {
     const { seq } = message;
     if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return;
@@ -1888,19 +1932,12 @@ export class MissionControlViewManager implements vscode.Disposable {
       if (this.panel === panel) this.postReply(seq, result);
     };
     const port = this.host?.takeover;
-    const target = this.detailTarget(message);
-    const cwd =
-      target && target.windowId === this.windowId
-        ? this.host?.gitScreen?.resolve(target)?.cwd
-        : undefined;
-    if (!port || !target || cwd === undefined) {
-      const reason =
-        'この会話は、このウィンドウの信頼済みの作業フォルダーのタブで開いていないため使えません。タブで開いてから確認してください。';
-      reply({ ok: true, takeover: { kind: 'unavailable', reason } });
+    const opened = this.openTabTarget(message);
+    if (!port || !opened) {
+      reply({ ok: true, takeover: { kind: 'unavailable', reason: TAB_REQUIRED } });
       return;
     }
-    const ref = { provider: target.provider, sessionId: target.threadId };
-    void runTakeoverRequest(port, ref, cwd, message.request).then(
+    void runTakeoverRequest(port, opened.ref, opened.cwd, message.request).then(
       (takeover) => reply({ ok: true, takeover }),
       (error: unknown) =>
         reply({

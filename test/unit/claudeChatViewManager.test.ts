@@ -1,7 +1,7 @@
 import { UnreadNotifications } from '../../src/view/unreadNotifications';
 import { setForkLinkSink } from '../../src/view/workHistoryRecorder';
 import { createFakeClaudeSpawn } from '../integration/helpers/chat';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1182,11 +1182,15 @@ describe('ClaudeChatViewManager', () => {
     }
 
     /** 元のタブを開き、セッションidを確定させ、対象の発言を画面に載せて応答待ちでない状態にする。 */
-    async function openOrigin(lines: string[] = TRANSCRIPT, pendingForks?: PendingForks) {
+    async function openOrigin(
+      lines: string[] = TRANSCRIPT,
+      pendingForks?: PendingForks,
+      cwd = '/workspace/root',
+    ) {
       const captured = stubStartCapturing();
       const send = vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
       const { manager } = transcriptManager(lines, pendingForks);
-      await manager.openThread(ORIGIN, '元', '/workspace/root');
+      await manager.openThread(ORIGIN, '元', cwd);
       const originPanel = __mock.lastCreatedPanel();
       const origin = captured.sessions[0];
       if (origin === undefined) {
@@ -1552,42 +1556,44 @@ describe('ClaudeChatViewManager', () => {
       manager.dispose();
     });
 
-    it('ファイルを戻した後に分岐の起動が失敗したら、ファイルは戻した旨を通知しokを返さない（Issue #2211）', async () => {
+    it('ファイルを戻した後に分岐の起動が失敗したら、ファイルを元へ返しokを返さない（Issue #2429）', async () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'claude-fork-'));
+      const file = join(cwd, 'a.txt');
+      writeFileSync(file, 'AIの編集後');
+      const result = { ok: true, insertions: 1, deletions: 0, error: undefined };
       vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles').mockResolvedValue({
-        ok: true,
-        filesChanged: ['a.txt'],
-        insertions: 1,
-        deletions: 0,
-        error: undefined,
+        ...result,
+        filesChanged: [file],
       });
-      const apply = vi.spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles').mockResolvedValue({
-        ok: true,
-        filesChanged: [],
-        insertions: 0,
-        deletions: 0,
-        error: undefined,
+      vi.spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles').mockImplementation(async () => {
+        writeFileSync(file, '元の内容');
+        return { ...result, filesChanged: [] };
       });
-      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
-      const { sessions, manager, originPanel } = await openOrigin();
-
-      await manager.simulateWebviewMessage(ORIGIN, {
-        type: 'editResend',
-        turnId: U2,
-        text: 'revised',
-        restoreFiles: true,
-      });
-      await vi.waitFor(() => {
-        expect(sessions).toHaveLength(2);
-      });
-      sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
-      await vi.waitFor(() => {
-        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
-          { type: 'editResendResult', ok: false },
-        ]);
-      });
-      expect(apply).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledWith('ファイルは戻しました。分岐は開けませんでした。');
-      manager.dispose();
+      const { sessions, manager, originPanel } = await openOrigin(TRANSCRIPT, undefined, cwd);
+      try {
+        await manager.simulateWebviewMessage(ORIGIN, {
+          type: 'editResend',
+          turnId: U2,
+          text: 'revised',
+          restoreFiles: true,
+        });
+        await vi.waitFor(() => {
+          expect(sessions).toHaveLength(2);
+        });
+        expect(readFileSync(file, 'utf8')).toBe('元の内容');
+        sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
+        await vi.waitFor(() => {
+          expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+            { type: 'editResendResult', ok: false },
+          ]);
+        });
+        expect(readFileSync(file, 'utf8')).toBe('AIの編集後');
+        const errors = __mock.messages.errors.filter((m) => m.includes('boom'));
+        expect(errors).toEqual([expect.stringContaining('ファイルは戻す前の内容のままです')]);
+      } finally {
+        manager.dispose();
+        rmSync(cwd, { recursive: true, force: true });
+      }
     });
   });
 
