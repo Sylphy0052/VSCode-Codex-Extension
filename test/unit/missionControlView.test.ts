@@ -991,6 +991,57 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
     view.dispose();
   });
 
+  it('takeover: 詳細で開いた会話の、解決できた作業フォルダーでだけ動く（Issue #2428）', async () => {
+    const takeovers = {
+      status: vi.fn(() => ({ state: 'idle' as const, outcome: undefined })),
+      draft: vi.fn(),
+      transfer: vi.fn(),
+      cancel: vi.fn(),
+      recheck: vi.fn(),
+      release: vi.fn(),
+    };
+    let cwd: string | undefined = '/w/r';
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(async () => ({ ok: false })),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      {
+        gitScreen: {
+          controller: { cancel: () => undefined },
+          resolve: () => cwd && { cwd, session: {} },
+        },
+        takeover: {
+          takeovers,
+          identify: () => ({ displayName: undefined, rootLabel: 'WSL' }),
+        },
+      } as never,
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    panel.webview.simulateMessage({ type: 'ready' });
+    const target = { windowId: here, provider: 'codex', threadId: 't' };
+    const ask = async (seq: unknown, to: Record<string, unknown>) => {
+      panel.webview.simulateMessage({ type: 'takeover', seq, ...to, request: { op: 'status' } });
+      await new Promise((resolve) => setImmediate(resolve));
+      return (replies(panel) as Array<Record<string, unknown>>).find((m) => m.seq === seq);
+    };
+    const unavailable = { ok: true, takeover: { kind: 'unavailable' } };
+    expect(await ask(1, target)).toMatchObject(unavailable);
+    panel.webview.simulateMessage({ type: 'watch', target, sessionDetail: true });
+    expect(await ask(2, target)).toMatchObject({
+      takeover: { kind: 'view', view: { place: '/w/r', destinations: [{ provider: 'claude' }] } },
+    });
+    expect(takeovers.status).toHaveBeenCalledWith({ provider: 'codex', sessionId: 't' });
+    expect(await ask(3, { ...target, threadId: 'x' })).toMatchObject(unavailable);
+    expect(await ask('4', target)).toBeUndefined();
+    cwd = undefined;
+    expect(await ask(5, target)).toMatchObject(unavailable);
+    expect(takeovers.status).toHaveBeenCalledTimes(1);
+    view.dispose();
+  });
+
   it('forgeListing・forgeIssueBody: 開いていないフォルダー・数でない番号・未対応のportは理由を返す（Issue #2519）', async () => {
     __mock.setWorkspaceFolder('/w/r');
     const listForge = vi.fn(async () => ({

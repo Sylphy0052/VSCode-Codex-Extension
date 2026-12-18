@@ -11,6 +11,22 @@ const config = (overrides: Partial<ClaudeConfig> = {}): ClaudeConfig => ({
 });
 
 describe('buildClaudeStreamArgs', () => {
+  it('withoutToolsではツールもMCPも渡さず、利用者の追加引数で戻せない（Issue #2428）', () => {
+    const build = (withoutTools: boolean) =>
+      buildClaudeStreamArgs({
+        target: { kind: 'new' },
+        sessionId: NEW_ID,
+        cwd: '/w/repo',
+        config: config({ withoutTools, additionalArgs: ['--mcp-config', '/x.json'] }),
+      }).args;
+    const args = build(true);
+    expect(args[args.indexOf('--tools') + 1]).toBe('');
+    expect(args).toContain('--strict-mcp-config');
+    expect(args).not.toContain('--mcp-config');
+    expect(build(false)).not.toContain('--tools');
+    expect(build(false)).toContain('--mcp-config');
+  });
+
   it('常駐チャット用のstream-json引数を組み立てる', () => {
     const { args } = buildClaudeStreamArgs({
       target: { kind: 'new' },
