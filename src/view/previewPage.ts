@@ -75,7 +75,7 @@ export function previewReleasedHtml(nonce: string, info: PreviewPageInfo, reason
       '<main role="status"><p>このプレビューは閉じられました。</p>',
       `<p>理由: ${escapeHtml(reason)}</p>`,
       `<p>表示していた画面: ${escapeHtml(placeLabel(info))}</p>`,
-      '<p>Mission Controlの会話で「プレビューを開く」を選ぶと開き直せます。</p></main>',
+      '<p>Mission Controlの会話で「プレビューを開く」を選ぶと、開けるかを確かめ直します。</p></main>',
     ].join(''),
   );
 }
