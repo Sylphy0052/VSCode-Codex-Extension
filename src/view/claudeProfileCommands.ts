@@ -17,6 +17,10 @@ export interface ProfileCommandDeps {
   claudePath(): string;
   /** そのプロファイルで開いている会話の数。 */
   countOpenSessions(profileId: string): number;
+  /** そのプロファイルで会話を開く、終わっていないrunの数（Issue #2427）。 */
+  countUnfinishedRuns?(profileId: string): number;
+  /** 削除できた後に呼ぶ。画面側が持つそのプロファイルの値を捨てるのに使う（Issue #2427）。 */
+  onRemoved?(profileId: string): void;
 }
 
 function errorMessage(e: unknown): string {
@@ -31,11 +35,21 @@ const ADD_LABEL = '$(add) 新しいプロファイルを追加';
  */
 function refuseWhileOpen(deps: ProfileCommandDeps, profile: ClaudeProfile): boolean {
   const open = deps.countOpenSessions(profile.id);
-  if (open === 0) return false;
-  void vscode.window.showErrorMessage(
-    `プロファイル「${profile.name}」の会話が${String(open)}件開いています。閉じてから削除してください。`,
-  );
-  return true;
+  if (open > 0) {
+    void vscode.window.showErrorMessage(
+      `プロファイル「${profile.name}」の会話が${String(open)}件開いています。閉じてから削除してください。`,
+    );
+    return true;
+  }
+  // 終わっていないrunは、再開や次の工程でそのプロファイルの会話を開く。消すと工程が失敗する
+  const runs = deps.countUnfinishedRuns?.(profile.id) ?? 0;
+  if (runs > 0) {
+    void vscode.window.showErrorMessage(
+      `プロファイル「${profile.name}」を使うrunが${String(runs)}件、終わっていません。runを終えてから削除してください。`,
+    );
+    return true;
+  }
+  return false;
 }
 
 function describeAccount(snapshot: AccountSnapshot): string {
@@ -118,7 +132,9 @@ async function operateProfile(deps: ProfileCommandDeps, profile: ClaudeProfile):
   const removed = await deps.store.remove(profile.id);
   if (!removed.ok) {
     void vscode.window.showErrorMessage(`プロファイルを削除できません: ${removed.reason}`);
+    return;
   }
+  deps.onRemoved?.(profile.id);
 }
 
 /** プロファイルの一覧・追加・ログイン・ログアウト・削除（Issue #2427）。 */

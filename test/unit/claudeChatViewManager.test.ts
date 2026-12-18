@@ -483,6 +483,243 @@ describe('ClaudeChatViewManager', () => {
     });
   });
 
+  describe('プロファイルの会話のモデル一覧（Issue #2427）', () => {
+    const modelsResponse = (): string =>
+      `${JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'init-models',
+          response: { models: [{ value: 'profile-only', displayName: 'Profile Only' }] },
+        },
+      })}\n`;
+
+    it('プロファイルの会話は自分のCLIが返した一覧を出し、既定の会話は全体の一覧のまま', async () => {
+      const { sessions } = stubStartCapturing();
+      const { manager } = createManager();
+
+      const defaultId = await manager.openNew('/workspace/root');
+      sessions[0]?.receive(initLine(defaultId as string));
+      const defaultPanel = __mock.lastCreatedPanel();
+
+      const profileSessionId = await manager.openNew('/workspace/root');
+      const profileSession = sessions[1] as ClaudeStreamSession;
+      profileSession.setProfile({
+        id: 'p1',
+        configDir: '/home/.claude/profiles/p1',
+        settingsPath: '/home/.claude/settings.json',
+      });
+      profileSession.receive(initLine(profileSessionId as string));
+      const profilePanel = __mock.lastCreatedPanel();
+
+      defaultPanel?.webview.simulateMessage({ type: 'ready' });
+      profilePanel?.webview.simulateMessage({ type: 'ready' });
+      profileSession.receive(modelsResponse());
+      await flush();
+
+      const slugsOf = (panel: typeof profilePanel): string[] =>
+        (
+          stateMessagesOf(panel)
+            .map((m) => (m.state as { settings?: { models?: { slug: string }[] } }).settings)
+            .filter((x) => x !== undefined)
+            .at(-1)?.models ?? []
+        ).map((m) => m.slug);
+      expect(slugsOf(profilePanel)).toEqual(['profile-only']);
+      expect(slugsOf(defaultPanel)).toEqual([]);
+      // 既定の会話のCLIが一覧を返しても、プロファイルの一覧には混ざらない
+      sessions[0]?.receive(modelsResponse());
+      expect(sessions[0]?.getAvailableModels()?.map((m) => m.slug)).toEqual(['profile-only']);
+      expect(slugsOf(defaultPanel)).toEqual([]);
+    });
+  });
+
+  describe('runのプロファイルで工程の会話を開く（Issue #2427）', () => {
+    it('プロファイルを決められなければ、既定のアカウントへ落とさず開くのを失敗させる', async () => {
+      const { calls } = stubStartCapturing();
+      const { manager } = createManager();
+      manager.setProfileStore({
+        list: () => Promise.resolve([]),
+        bindProfile: () => Promise.resolve({ ok: false, reason: '未登録' }),
+        findDuplicateAccount: () => Promise.resolve(undefined),
+      } as unknown as Parameters<typeof manager.setProfileStore>[0]);
+
+      await expect(
+        manager.openTaskSession({
+          cwd: '/workspace/root/task-a',
+          config: EMPTY_TASK_CONFIG,
+          sandbox: '',
+          claudeProfileId: 'gone',
+        }),
+      ).rejects.toThrow('プロファイルで会話を開けません');
+      expect(calls).toHaveLength(0);
+    });
+
+    it('プロファイルを決められれば、そのプロファイルで工程の会話を開く', async () => {
+      const { calls, sessions } = stubStartCapturing();
+      const { manager } = createManager();
+      // 既定のホーム（/fake/claude-home）は無いので、共有symlinkもauto-memoryの共有も作られない
+      const configDir = mkdtempSync(join(tmpdir(), 'claude-profile-'));
+      const profile = { id: 'p1', cli: 'claude', name: '試用', configDir };
+      manager.setProfileStore({
+        list: () => Promise.resolve([profile]),
+        bindProfile: () => Promise.resolve({ ok: true, value: { profile, reauthRequired: false } }),
+        findDuplicateAccount: () => Promise.resolve(undefined),
+      } as unknown as Parameters<typeof manager.setProfileStore>[0]);
+
+      await manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: EMPTY_TASK_CONFIG,
+        sandbox: '',
+        claudeProfileId: 'p1',
+      });
+      expect(calls).toHaveLength(1);
+      expect(sessions[0]?.profileId).toBe('p1');
+    });
+
+    it('プロファイルが無ければ今までどおり開く', async () => {
+      const { calls, sessions } = stubStartCapturing();
+      const { manager } = createManager();
+      await manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: EMPTY_TASK_CONFIG,
+        sandbox: '',
+      });
+      expect(calls).toHaveLength(1);
+      expect(sessions[0]?.profileId).toBeUndefined();
+    });
+  });
+
+  describe('start_roadmap_orchestratorのプロファイル確認（Issue #2427）', () => {
+    type Start = (args: {
+      reason: string;
+      profile?: string;
+      roadmapIssueNumber?: number;
+      goal?: undefined;
+    }) => Promise<{ accepted: boolean; reason: string }>;
+
+    const setup = async (): Promise<{
+      manager: ReturnType<typeof createManager>['manager'];
+      sessions: ClaudeStreamSession[];
+      start: () => Start;
+    }> => {
+      const { sessions } = stubStartCapturing();
+      const { manager } = createManager();
+      const configDir = mkdtempSync(join(tmpdir(), 'claude-profile-'));
+      const profile = { id: 'p1', cli: 'claude', name: '試用', configDir };
+      manager.setProfileStore({
+        list: () => Promise.resolve([profile]),
+        bindProfile: () => Promise.resolve({ ok: true, value: { profile, reauthRequired: false } }),
+        findDuplicateAccount: () => Promise.resolve(undefined),
+      } as unknown as Parameters<typeof manager.setProfileStore>[0]);
+      let captured: { startRoadmapOrchestrator?: Start } | undefined;
+      manager.setSessionMessaging({
+        register: (_provider: string, options: typeof captured) => {
+          captured = options;
+          return { bind: () => undefined, dispose: () => undefined };
+        },
+      } as unknown as Parameters<typeof manager.setSessionMessaging>[0]);
+      await flush();
+      return {
+        manager,
+        sessions: sessions as ClaudeStreamSession[],
+        start: () => captured?.startRoadmapOrchestrator as Start,
+      };
+    };
+
+    it('既定の会話から別のプロファイルで起動するなら確かめ、取り消せばコマンドを実行しない', async () => {
+      const { manager, start } = await setup();
+      await manager.openNew('/workspace/root');
+      const before = __mock.executedCommands.length;
+      __mock.showWarningMessageAnswer = undefined;
+      const result = await start()({ reason: 'r', profile: 'p1' });
+      expect(result).toMatchObject({ accepted: false });
+      expect(result.reason).toContain('取り消しました');
+      expect(__mock.executedCommands).toHaveLength(before);
+    });
+
+    it('確認で「起動する」を選べばコマンドへ進む', async () => {
+      const { manager, start } = await setup();
+      await manager.openNew('/workspace/root');
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      await start()({ reason: 'r', profile: 'p1' });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('既定のアカウント'),
+        { modal: true },
+        '起動する',
+      );
+      expect(warn.mock.calls[0]?.[0]).toContain('試用');
+      expect(__mock.executedCommands).toContain('agent.taskRun.startRoadmapFromChat');
+    });
+
+    it('呼び出し元と同じプロファイルなら確認しない', async () => {
+      const { manager, sessions, start } = await setup();
+      await manager.openNew('/workspace/root');
+      sessions[0]?.setProfile({ id: 'p1', configDir: '/x', settingsPath: '/s.json' });
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      await start()({ reason: 'r', profile: 'p1' });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('既定の会話から指定なしで起動するなら確認しない', async () => {
+      const { manager, start } = await setup();
+      await manager.openNew('/workspace/root');
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      await start()({ reason: 'r' });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('プロファイルの会話から指定なしで起動するなら、既定のアカウントへ移ることを確かめる', async () => {
+      const { manager, sessions, start } = await setup();
+      await manager.openNew('/workspace/root');
+      sessions[0]?.setProfile({ id: 'p1', configDir: '/x', settingsPath: '/s.json' });
+      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
+      await start()({ reason: 'r' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toContain('「既定のアカウント」');
+      expect(warn.mock.calls[0]?.[0]).toContain('（試用）');
+    });
+  });
+
+  describe('プロファイルの会話の使用率表示（Issue #2427）', () => {
+    it('プロファイルの会話だけに、無害化した名前つきの使用率を載せる', async () => {
+      const { sessions } = stubStartCapturing();
+      const { manager } = createManager();
+      // 未登録として返すので、CLIは起動しない（状態は「削除済み」になる）
+      manager.setProfileStore({
+        list: () =>
+          Promise.resolve([{ id: 'p1', cli: 'claude', name: '試用\n偽の行', configDir: '/x' }]),
+        bindProfile: () => Promise.resolve({ ok: false, reason: '未登録' }),
+      } as unknown as Parameters<typeof manager.setProfileStore>[0]);
+      await flush();
+
+      const defaultId = await manager.openNew('/workspace/root');
+      sessions[0]?.receive(initLine(defaultId as string));
+      const defaultPanel = __mock.lastCreatedPanel();
+      const profileId = await manager.openNew('/workspace/root');
+      const profileSession = sessions[1] as ClaudeStreamSession;
+      profileSession.setProfile({ id: 'p1', configDir: '/x', settingsPath: '/s.json' });
+      profileSession.receive(initLine(profileId as string));
+      const profilePanel = __mock.lastCreatedPanel();
+      defaultPanel?.webview.simulateMessage({ type: 'ready' });
+      profilePanel?.webview.simulateMessage({ type: 'ready' });
+      profileSession.receive(userTextLine('u1', 'こんにちは'));
+      profileSession.receive(
+        `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: profileId })}\n`,
+      );
+      await flush();
+
+      const usageOf = (panel: typeof profilePanel): unknown =>
+        stateMessagesOf(panel)
+          .map((m) => (m.state as { settings?: { profileUsage?: unknown } }).settings)
+          .filter((x) => x !== undefined)
+          .at(-1)?.profileUsage;
+      expect(usageOf(defaultPanel)).toBeUndefined();
+      const view = usageOf(profilePanel) as { name: string; status: string };
+      expect(view.status).toBe('deleted');
+      expect(view.name).not.toContain('\n');
+    });
+  });
+
   describe('タスク管理下スレッドの汎用復元除外（design.md §16.10の7）', () => {
     it('isTaskManagedThreadがtrueを返すスレッドはrestorePanelの対象から外れる', async () => {
       const { manager } = createManager({ isTaskManagedThread: (id) => id === 'session-task' });

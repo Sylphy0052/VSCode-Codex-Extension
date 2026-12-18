@@ -16,6 +16,10 @@ const REASON_MAX_LENGTH = 200;
 
 export interface StartRoadmapOrchestratorHost {
   engine: TaskRunEngine;
+  /** runを開くプロファイルのID（Issue #2427）。呼び出し側が解決・確認済みの値。省略なら既定のアカウント。 */
+  profileId?: string | undefined;
+  /** `profileId`の表示名（無害化済み）。指定があれば会話へ残すnoteに足す。 */
+  profileLabel?: string | undefined;
   /** 呼び出し元チャットのフォルダ。決まらなければ`undefined`。 */
   folder(): string | undefined;
   /** 会話と作業ログへ残す。 */
@@ -39,6 +43,7 @@ export async function startRoadmapOrchestratorFromTool(
       {
         folder,
         engine: host.engine,
+        ...(host.profileId === undefined ? {} : { profileId: host.profileId }),
         ...(args.roadmapIssueNumber === undefined ? {} : { issueNumber: args.roadmapIssueNumber }),
         ...(args.issueNumbers === undefined ? {} : { issueNumbers: args.issueNumbers }),
         // 既存runの目的を直すときの理由として、goalと一緒に起動の理由も渡す（Issue #2193）
@@ -74,8 +79,9 @@ export async function startRoadmapOrchestratorFromTool(
     result.accepted && args.issueNumbers !== undefined
       ? `。範囲: ${args.issueNumbers.map((n) => `#${String(n)}`).join(', ')}`
       : '';
+  const profileNote = host.profileLabel === undefined ? '' : `。プロファイル: ${host.profileLabel}`;
   host.note(
-    `オーケストレータモード: ${outcome}。理由: ${reason}${scope}${formatGoalNote(args, result)}`,
+    `オーケストレータモード: ${outcome}。理由: ${reason}${scope}${profileNote}${formatGoalNote(args, result)}`,
   );
   host.log(`start_roadmap_orchestrator: ${outcome}`);
   return result;

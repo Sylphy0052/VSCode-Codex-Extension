@@ -1788,6 +1788,12 @@ export const START_ROADMAP_ORCHESTRATOR_TOOL: McpToolDefinition = {
           '初回計画で選べる子Issueの上限（任意）。チェックリストにある番号だけを渡せる。' +
           '省略時は全未完了Issueが候補になる。着手する範囲はKanbanで承認する。',
       },
+      profile: {
+        type: 'string',
+        description:
+          'runを開くClaude Codeのプロファイル名かID（任意）。Claude Codeの会話だけ。' +
+          '省略すると既定のアカウントで開く。',
+      },
       goal: {
         type: 'object',
         description: `runの目的（任意）。${GOAL_CRITERIA_GUIDANCE}`,
@@ -1815,6 +1821,8 @@ export interface StartRoadmapOrchestratorToolArgs {
   goal: TaskRunGoal | undefined;
   /** このrunで着手する子Issue（Issue #2221）。重複を除いた値。省略なら`undefined`。 */
   issueNumbers?: readonly number[] | undefined;
+  /** runを開くプロファイルの名前かID（Issue #2427）。省略なら既定のアカウント。 */
+  profile?: string | undefined;
 }
 
 /** `start_roadmap_orchestrator`の結果。 */
@@ -1876,12 +1884,18 @@ export function parseStartRoadmapOrchestratorToolArgs(
   if (!issueNumbers.ok) {
     return issueNumbers;
   }
+  // 空文字を黙って既定のアカウントへ落とさない
+  const profile = args.profile;
+  if (profile !== undefined && (typeof profile !== 'string' || profile.trim() === '')) {
+    return { ok: false, reason: 'profileはプロファイル名かIDの文字列で指定してください' };
+  }
   return {
     ok: true,
     value: {
       roadmapIssueNumber,
       reason,
       goal: goal.value,
+      ...(profile === undefined ? {} : { profile: profile.trim() }),
       ...(issueNumbers.value === undefined ? {} : { issueNumbers: issueNumbers.value }),
     },
   };

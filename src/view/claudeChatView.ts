@@ -6,6 +6,7 @@ import {
 } from '../claude/conversationRegistry';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
+import { join } from 'node:path';
 import {
   buildWebGptDiscussionLoopPlan,
   buildWebGptDiscussionPrompt,
@@ -55,11 +56,14 @@ import {
   profileLaunchFromTranscript,
   readSettingsIfExists,
   readSettingsIfExistsSync,
+  resolveProfileRef,
   resumeProfileOutcome,
   shouldNoteProfileAuthExpired,
   type TranscriptProfile,
 } from './profileLaunch';
 import type { ClaudeProfileStore } from '../claude/profileStore';
+import { ProfileUsageProbes, type ProfileUsageView } from '../claude/profileUsageProbes';
+import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import {
   createForkPointFinder,
   describeForkLaunchFailure,
@@ -102,7 +106,7 @@ import {
   type ClaudeProfileLaunch,
 } from '../claude/streamSession';
 import { createTranscriptBuilder } from '../claude/transcript';
-import { effortsFor } from '../codex/modelCatalog';
+import { effortsFor, type ModelInfo } from '../codex/modelCatalog';
 import { extractProfileRecommendation } from '../claude/profileRecommendation';
 import {
   currentWorkspaceFolder,
@@ -560,7 +564,12 @@ interface ChatSettingsPayload {
   profile: string;
   /** CLIが通知した実測のmodel/effort（Issue #2016）。通知が無ければ`undefined`。 */
   observed: ObservedModelView | undefined;
+  /** プロファイルの会話だけ。そのプロファイルの使用率（Issue #2427）。既定の会話では出さない。 */
+  profileUsage?: ProfileUsageViewPayload | undefined;
 }
+
+/** 状態欄へ出すプロファイルの使用率。名前は外部由来なので1行化・切り詰め済み。 */
+type ProfileUsageViewPayload = ProfileUsageView & { name: string };
 
 const VIEW_TYPE = 'claude.chat';
 const LABEL = 'Claude Code';
@@ -799,6 +808,10 @@ export class ClaudeChatViewManager
   private profileStore: ClaudeProfileStore | undefined;
   /** プロファイルIDから表示名（Issue #2427）。resumeの通知と設定欄の表示に使う。 */
   private readonly profileNames = new Map<string, string>();
+  /** プロファイルIDから、そのプロファイルの会話のCLIが返したモデル一覧（Issue #2427）。 */
+  private readonly profileModels = new Map<string, ModelInfo[]>();
+  /** プロファイルごとの使用率の計測（Issue #2427）。`setProfileStore`で作る。 */
+  private profileUsage: ProfileUsageProbes | undefined;
   private commands: SlashCommand[] | undefined;
   /** セカンドオピニオン（Issue #894）の実行中管理。親セッションごとに1本へ絞る。 */
   private readonly secondOpinionRegistry = new SecondOpinionRegistry();
@@ -1233,7 +1246,7 @@ export class ClaudeChatViewManager
       model: entry.modelSettings.model,
       effort: entry.modelSettings.effort,
       models: buildSettingModelOptions(
-        this.settings.claudeSnapshot().models,
+        this.modelsFor(entry),
         entry.modelSettings.model,
         CLAUDE_EFFORTS,
       ),
@@ -1334,8 +1347,8 @@ export class ClaudeChatViewManager
     const actual = entry.session.getState().permissionMode;
     const approvalMode = actual === undefined || actual === 'plan' ? entry.permissionMode : actual;
     return {
-      models: snapshot.models,
-      efforts: effortsFor(snapshot.models, entry.modelSettings.model, CLAUDE_EFFORTS),
+      models: this.modelsFor(entry),
+      efforts: effortsFor(this.modelsFor(entry), entry.modelSettings.model, CLAUDE_EFFORTS),
       agents: snapshot.agents,
       model: entry.modelSettings.model,
       reasoningEffort: entry.modelSettings.effort,
@@ -1354,7 +1367,36 @@ export class ClaudeChatViewManager
       profile: '',
       // CLIが通知した実測値（Issue #2016）。選択欄は設定値のまま、入力欄の下に並べて出す
       observed: observedModelView(entry.modelSettings, entry.session.getState().observedModel),
+      profileUsage: this.profileUsageViewOf(entry),
     };
+  }
+
+  /** プロファイルの会話の使用率（持っている値だけ。測るのは`refreshProfileUsage`）。 */
+  private profileUsageViewOf(entry: ClaudePanel): ProfileUsageViewPayload | undefined {
+    const id = entry.session.profileId;
+    if (id === undefined || this.profileUsage === undefined) return undefined;
+    const name = sanitizeInlineText(this.profileNames.get(id) ?? id, 40);
+    return { ...this.profileUsage.peek(id), name };
+  }
+
+  /**
+   * プロファイルの使用率を測り直し、終わったら状態欄を更新する（Issue #2427）。
+   * 全体の使用量バーと自動切り替えには流さない。間隔の管理は計測器が持つ。
+   */
+  private refreshProfileUsage(entry: ClaudePanel): void {
+    const id = entry.session.profileId;
+    const probes = this.profileUsage;
+    if (id === undefined || probes === undefined) return;
+    void probes
+      .read(id)
+      .then(() => {
+        if (!entry.disposed) this.refreshSettings(entry);
+      })
+      .catch((e: unknown) => {
+        this.log.warn(
+          `プロファイルの使用率を取得できません: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      });
   }
 
   refreshModelCatalog(): void {
@@ -1567,6 +1609,8 @@ export class ClaudeChatViewManager
     this.registerSessionMessaging(entry, sessionId);
     // 引き継ぎ元がプロファイルの会話なら、引き継ぎ先も同じプロファイルで起動する（Issue #2427）
     entry.session.setProfile(profile);
+    // プロファイルの会話を開いた直後に1回測る（Issue #2427）
+    this.refreshProfileUsage(entry);
     entry.session.start({
       cwd: targetCwd,
       target: { kind: 'new' },
@@ -1932,7 +1976,7 @@ export class ClaudeChatViewManager
       {
         provider: 'claude',
         executable: this.claudePath(),
-        models: this.settings.claudeSnapshot().models,
+        models: this.modelsFor(entry),
         fallbackEfforts: CLAUDE_EFFORTS,
         logWarn: (message) => this.log.warn(message),
       },
@@ -3236,7 +3280,7 @@ export class ClaudeChatViewManager
         {
           provider: 'claude',
           executable: this.claudePath(),
-          models: this.settings.claudeSnapshot().models,
+          models: this.modelsFor(entry),
           fallbackEfforts: CLAUDE_EFFORTS,
           timeoutMs: readAutoHandoffClassifierTimeoutMs(),
           logWarn: (message) => entry.trace.warn(message),
@@ -3374,7 +3418,7 @@ export class ClaudeChatViewManager
               {
                 provider: 'claude',
                 executable: this.claudePath(),
-                models: this.settings.claudeSnapshot().models,
+                models: this.modelsFor(entry),
                 fallbackEfforts: CLAUDE_EFFORTS,
                 timeoutMs: readAutoHandoffClassifierTimeoutMs(),
                 logWarn: (message) => entry.trace.warn(message),
@@ -3499,6 +3543,12 @@ export class ClaudeChatViewManager
         '再開する会話が別のタブで開かれています。そのタブを閉じてから再開してください',
       );
     }
+    // runがプロファイルを持つときは、そのプロファイルで開く（Issue #2427）。決められなければ
+    // 既定のアカウントへ落とさず、開くのを失敗させる（工程は失敗の確認待ちで止まる）
+    const profileLaunch =
+      input.claudeProfileId === undefined
+        ? undefined
+        : await this.resolveProfileLaunchForTask(input.claudeProfileId, input.cwd);
     const sessionId = resumeId ?? randomSessionId();
     // オーケストレーターセッション（design.md §16.23）・衝突解決セッション
     // （Issue #413 PR4）はタスクと同じ経路で開くが、タブ名だけ分けて人が見分けられるように
@@ -3519,6 +3569,10 @@ export class ClaudeChatViewManager
     this.applyTaskSessionSwitches(entry, input);
     this.panels.set(sessionId, entry);
     this.adoptHeldTaskPanel(held, entry);
+    if (profileLaunch !== undefined) {
+      entry.session.setProfile(profileLaunch);
+      this.refreshProfileUsage(entry);
+    }
     if (resumeId === undefined) {
       entry.session.start({
         cwd: input.cwd,
@@ -3690,6 +3744,7 @@ export class ClaudeChatViewManager
     entry.session.onForkLaunch = onLaunch;
     // 元のタブがプロファイルの会話なら、分岐先も同じプロファイルで起動する（Issue #2427）
     entry.session.setProfile(source?.session.getProfile());
+    this.refreshProfileUsage(entry);
     entry.session.start({
       cwd: folder,
       target: forkTarget(sourceId, cut),
@@ -4086,6 +4141,7 @@ export class ClaudeChatViewManager
     this.handoffDrafts.clear();
     // 進行中のsandboxの確認が起動した子プロセスを残さない（Issue #1545）
     this.sandboxProbe.dispose();
+    this.profileUsage?.disposeAll();
     if (this.accountPollTimer !== undefined) {
       clearInterval(this.accountPollTimer);
       this.accountPollTimer = undefined;
@@ -4175,6 +4231,26 @@ export class ClaudeChatViewManager
     );
   }
 
+  /**
+   * その会話で選べるモデル一覧（Issue #2427）。プロファイルの会話は、自分のCLIが返した一覧
+   * （無ければ同じプロファイルの別の会話の一覧）を優先し、届くまでは全体の一覧を使う。
+   */
+  private modelsFor(entry: ClaudePanel): ModelInfo[] {
+    const id = entry.session.profileId;
+    if (id !== undefined) {
+      const own = entry.session.getAvailableModels() ?? this.profileModels.get(id);
+      if (own !== undefined) return own;
+    }
+    return this.settings.claudeSnapshot().models;
+  }
+
+  /** 削除したプロファイルの表示名・モデル一覧・使用率を捨てる（Issue #2427）。 */
+  forgetProfile(profileId: string): void {
+    this.profileNames.delete(profileId);
+    this.profileModels.delete(profileId);
+    this.profileUsage?.dispose(profileId);
+  }
+
   /** そのプロファイルで開いている会話の数（削除前の確認に使う。Issue #2427）。 */
   countOpenWithProfile(profileId: string): number {
     let count = 0;
@@ -4189,9 +4265,87 @@ export class ClaudeChatViewManager
     return profileLoginCommand(configDir, this.claudePath());
   }
 
+  /**
+   * 工程の会話を開くプロファイルの起動情報を決める（Issue #2427）。通知は出さず、決められなければ
+   * 例外を投げる。ここで既定のアカウントへ落とすと、別のアカウントの枠を黙って使ってしまう。
+   */
+  private async resolveProfileLaunchForTask(
+    profileId: string,
+    cwd: string,
+  ): Promise<ClaudeProfileLaunch> {
+    const decision = await decideProfileLaunch(profileId, cwd, {
+      store: this.profileStore,
+      claudeHome: this.claudeHome,
+      ensureLayout: ensureProfileLayout,
+      shareMemory: shareProjectMemory,
+      readDefaultSettings: readSettingsIfExists,
+      warn: (message) => this.log.warn(message),
+    });
+    if (decision.kind === 'error') {
+      throw new Error(`runのプロファイルで会話を開けません: ${decision.message}`);
+    }
+    if (decision.kind === 'loginRequired') {
+      throw new Error(
+        `runのプロファイル「${sanitizeInlineText(decision.name, 60)}」はログインしていません。` +
+          `ターミナルで次を実行してログインしてください: ${this.loginCommandFor(decision.configDir)}`,
+      );
+    }
+    if (decision.launch.name !== undefined) {
+      this.profileNames.set(decision.launch.id, decision.launch.name);
+    }
+    return decision.launch;
+  }
+
+  /**
+   * runを開くプロファイルを、名前かIDから決めて起動してよいか確かめる（Issue #2427）。
+   * 画面の通知は出さず、断る理由を返す（呼び出し元はエージェント）。既定のアカウントへは落とさない。
+   */
+  private async resolveProfileForRun(
+    ref: string,
+    folder: string | undefined,
+  ): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {
+    if (this.profileStore === undefined) {
+      return { ok: false, reason: 'プロファイルを使えません' };
+    }
+    if (folder === undefined) {
+      return { ok: false, reason: 'このチャットのフォルダが決まっていないため起動できません' };
+    }
+    const resolved = resolveProfileRef(ref, await this.profileStore.list());
+    if (!resolved.ok) return resolved;
+    const decision = await decideProfileLaunch(resolved.id, folder, {
+      store: this.profileStore,
+      claudeHome: this.claudeHome,
+      ensureLayout: ensureProfileLayout,
+      shareMemory: shareProjectMemory,
+      readDefaultSettings: readSettingsIfExists,
+      warn: (message) => this.log.warn(message),
+    });
+    if (decision.kind === 'error') {
+      return { ok: false, reason: sanitizeInlineText(decision.message, 300) };
+    }
+    if (decision.kind === 'loginRequired') {
+      return {
+        ok: false,
+        reason:
+          `プロファイル「${sanitizeInlineText(decision.name, 60)}」はログインしていません。` +
+          `ターミナルで次を実行してログインしてから、もう一度起動してください: ${this.loginCommandFor(decision.configDir)}`,
+      };
+    }
+    return { ok: true, id: resolved.id };
+  }
+
   /** プロファイルの保存先を渡す（Issue #2427）。 */
   setProfileStore(store: ClaudeProfileStore): void {
     this.profileStore = store;
+    if (this.globalStorageDir !== undefined) {
+      this.profileUsage?.disposeAll();
+      this.profileUsage = new ProfileUsageProbes(
+        this.claudePath,
+        this.log,
+        store,
+        join(this.globalStorageDir, 'claude-profile-usage'),
+      );
+    }
     // resumeの解決は同期なので、表示名は先に読んでおく（読めなければIDを出す）
     void store
       .list()
@@ -4931,9 +5085,21 @@ export class ClaudeChatViewManager
       this.claudeHome,
     );
 
+    // プロファイルの会話のCLIが返したモデル一覧を、同じプロファイルの会話へも配る（Issue #2427）。
+    // CLIの起動は増やさない。届くまでは全体の一覧のまま
+    session.setOnModels((models) => {
+      const id = session.profileId;
+      if (id === undefined) return;
+      this.profileModels.set(id, models);
+      for (const other of this.panels.values()) {
+        if (!other.disposed && other.session.profileId === id) this.refreshSettings(other);
+      }
+    });
+
     // resume・分岐は、元の会話の履歴があるプロファイルで起動する（Issue #2427）
     // 再開したことは会話ごとに1回だけ残す（休止からの再開でも解決関数は呼ばれる）
     const notedResume = new Set<string>();
+    let usageScheduled = false;
     session.setProfileResolver((sessionId) => {
       const owner = this.profileOwning(sessionId);
       if (owner === undefined) return undefined;
@@ -4946,6 +5112,11 @@ export class ClaudeChatViewManager
           // 開いたときの1つ目は事実の記録。それ以外（開けない理由、--settingsを渡さなかった理由）はログにも残す
           if (launch === undefined || i > 0) this.log.warn(text);
         });
+      }
+      // 再開した会話の使用率は、launch()が戻り値を`profile`へ入れた後に1回だけ測る
+      if (launch !== undefined && owner.kind !== 'deleted' && !usageScheduled) {
+        usageScheduled = true;
+        queueMicrotask(() => this.refreshProfileUsage(entry));
       }
       return owner.kind === 'deleted' ? 'deleted' : launch;
     });
@@ -5299,6 +5470,10 @@ export class ClaudeChatViewManager
     if (turnFinished && sharedAccount) {
       void this.refreshUsage();
     }
+    // プロファイルの会話は、そのプロファイルの使用率を状態欄だけに出す（全体へは流さない）
+    if (turnFinished && !sharedAccount) {
+      this.refreshProfileUsage(entry);
+    }
     this.scheduleLimitAutoResume(entry, state, turnFinished);
     this.maybeSwitchOnLimit(entry, state, turnFinished);
     this.maybeNoteProfileAuthExpired(entry, state, turnFinished);
@@ -5649,14 +5824,47 @@ export class ClaudeChatViewManager
     return saved;
   }
 
+  /** プロファイルの表示名（無害化済み）。名前が分からなければID。 */
+  private profileLabelOf(id: string): string {
+    return sanitizeInlineText(this.profileNames.get(id) ?? id, 40);
+  }
+
   /** エージェントが`start_roadmap_orchestrator`でロードマップのrunを起動する（Issue #2070）。 */
-  private startRoadmapOrchestratorFromTool(
+  private async startRoadmapOrchestratorFromTool(
     entry: ClaudePanel,
     args: StartRoadmapOrchestratorToolArgs,
   ): Promise<StartRoadmapOrchestratorToolResult> {
+    const folder = entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath;
+    let profileId: string | undefined;
+    if (args.profile !== undefined) {
+      const resolved = await this.resolveProfileForRun(args.profile, folder);
+      if (!resolved.ok) return { accepted: false, reason: resolved.reason };
+      profileId = resolved.id;
+    }
+    // 呼び出し元の会話と別のアカウントでrunを起こすときは、利用者に確かめる（Issue #2427）。
+    // プロファイルの会話からprofileを省いて呼ぶと既定のアカウントで起動するので、それも含める
+    const callerId = entry.session.profileId;
+    if (profileId !== callerId) {
+      const labelOf = (id: string | undefined): string =>
+        id === undefined ? '既定のアカウント' : this.profileLabelOf(id);
+      const callerLabel = labelOf(callerId);
+      const runLabel = labelOf(profileId);
+      const answer = await vscode.window.showWarningMessage(
+        `この会話（${callerLabel}）とは別のアカウント「${runLabel}」で、オーケストレータのrunを起動します。` +
+          'そのアカウントの使用量が使われます。',
+        { modal: true },
+        '起動する',
+      );
+      if (answer !== '起動する') {
+        return { accepted: false, reason: '利用者が別のアカウントでの起動を取り消しました' };
+      }
+    }
     return startRoadmapOrchestratorFromTool(
       {
         engine: 'claude',
+        ...(profileId === undefined
+          ? {}
+          : { profileId, profileLabel: this.profileLabelOf(profileId) }),
         folder: () => entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath,
         note: (text) => entry.session.noteLocalEvent(`startRoadmap:${Date.now()}`, text),
         log: (text) => entry.trace.info(text),
@@ -5673,7 +5881,7 @@ export class ClaudeChatViewManager
     return applySessionProfileTool(
       {
         current: () => ({ model: entry.modelSettings.model, effort: entry.modelSettings.effort }),
-        models: () => this.settings.claudeSnapshot().models,
+        models: () => this.modelsFor(entry),
         fallbackEfforts: CLAUDE_EFFORTS,
         apply: ({ next, modelChanged, effortChanged }) =>
           this.updateModelSettings(entry, next, [
@@ -5721,7 +5929,7 @@ export class ClaudeChatViewManager
       );
       return;
     }
-    const allowed = effortsFor(this.settings.claudeSnapshot().models, rec.model, CLAUDE_EFFORTS);
+    const allowed = effortsFor(this.modelsFor(entry), rec.model, CLAUDE_EFFORTS);
     if (!allowed.includes(rec.effort)) {
       void vscode.window.showWarningMessage(
         `${rec.model} では effort=${rec.effort} を選べないため切り替えませんでした。`,
@@ -5756,8 +5964,7 @@ export class ClaudeChatViewManager
       let { model, effort } = entry.modelSettings;
       if (mapped === 'model') {
         model = value;
-        const snapshot = this.settings.claudeSnapshot();
-        const allowed = effortsFor(snapshot.models, value, CLAUDE_EFFORTS);
+        const allowed = effortsFor(this.modelsFor(entry), value, CLAUDE_EFFORTS);
         if (effort !== '' && !allowed.includes(effort)) {
           effort = '';
         }

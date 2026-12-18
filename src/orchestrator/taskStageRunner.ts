@@ -1602,7 +1602,15 @@ export class TaskStageRunner {
     const channel = await this.openChannel(run.runId, ref);
     const generation = 1;
     const input = {
-      ...this.sessionInput(ref, cwd, config, sandbox, generation, channel),
+      ...this.sessionInput(
+        ref,
+        cwd,
+        config,
+        sandbox,
+        generation,
+        channel,
+        run.engine === 'claude' ? run.profileId : undefined,
+      ),
       ...(resumeSessionId === undefined ? {} : { resume: { sessionId: resumeSessionId } }),
       // ウィンドウの開き直しで表示専用に戻した同じ工程のタブを引き取る（Issue #1775）
       adoptPanelOf: pastStageSessionRefs(run, ref),
@@ -1655,10 +1663,12 @@ export class TaskStageRunner {
     sandbox: string,
     generation: number,
     channel: { url: string; binding: SessionBinding },
+    claudeProfileId?: string,
   ): Omit<TaskSessionInput, 'resume'> {
     const task = this.findTask(channel.binding, ref);
     return {
       role: 'task',
+      ...(claudeProfileId === undefined ? {} : { claudeProfileId }),
       taskId: ref.taskId,
       ...(task?.issueNumber === undefined ? {} : { issue: task.issueNumber }),
       cwd,
@@ -2045,7 +2055,15 @@ export class TaskStageRunner {
       effort: request.effort === '' ? entry.input.config.effort : request.effort,
     });
     const input = {
-      ...this.sessionInput(ref, entry.input.cwd, config, entry.input.sandbox, generation, channel),
+      ...this.sessionInput(
+        ref,
+        entry.input.cwd,
+        config,
+        entry.input.sandbox,
+        generation,
+        channel,
+        entry.input.claudeProfileId,
+      ),
       // 引き継ぎ先も同じ優先度で起動する（例外の1本として始めた工程を通常の優先度へ戻さない）
       ...(entry.input.lowPriority === undefined ? {} : { lowPriority: entry.input.lowPriority }),
     };

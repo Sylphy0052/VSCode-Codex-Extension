@@ -86,6 +86,15 @@ export class TaskRunStore extends MementoRunStore<TaskRun> {
     return this.list().filter((r) => r.workspaceRoot === workspaceRoot);
   }
 
+  /**
+   * そのClaudeプロファイルで会話を開くrunのうち、終わっていないもの（中断中を含む）の数
+   * （Issue #2427）。プロファイルの削除の確認に使う。再開すると同じプロファイルで会話を開き直すため。
+   */
+  countUnfinishedWithProfile(profileId: string): number {
+    return this.list().filter((r) => r.finishedAt === undefined && r.profileId === profileId)
+      .length;
+  }
+
   protected override afterUpdate(prev: TaskRun | undefined, next: TaskRun): void {
     if (next.finishedAt !== undefined && prev?.finishedAt !== next.finishedAt) {
       this.onRunFinished?.(next);

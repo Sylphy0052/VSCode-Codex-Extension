@@ -931,6 +931,9 @@ export class TaskRunOrchestrator {
       );
       session = await this.deps.hosts[run.engine].openTaskSession({
         role: 'orchestrator',
+        ...(run.engine === 'claude' && run.profileId !== undefined
+          ? { claudeProfileId: run.profileId }
+          : {}),
         runLabel: taskRunLabel(run),
         // ウィンドウの開き直しで表示専用に戻した前の世代のタブを引き取る（Issue #1775）
         adoptPanelOf: run.orchestratorSessionRefs,

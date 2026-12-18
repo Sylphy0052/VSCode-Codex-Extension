@@ -1,4 +1,12 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,6 +20,8 @@ const log = {
 } as unknown as Logger;
 
 const REPORT = 'Current session: 16% used · resets Aug 10, 8:09pm (Asia/Tokyo)\n';
+
+const ENV = process.env;
 
 describe('ClaudeUsageProbe', () => {
   let dir: string;
@@ -38,6 +48,57 @@ describe('ClaudeUsageProbe', () => {
   });
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe('configDirを渡したとき（Issue #2427）', () => {
+    /** 起動時の$CLAUDE_CONFIG_DIRと$ANTHROPIC_API_KEYを記録してから報告を返す偽のclaude。 */
+    const envClaude = (): { script: string; seen: string } => {
+      const script = path.join(dir, 'claude-env.sh');
+      const seen = path.join(dir, 'seen');
+      writeFileSync(
+        script,
+        `#!/bin/sh\nprintf '%s|%s|%s' "$CLAUDE_CONFIG_DIR" "$ANTHROPIC_API_KEY" "$(pwd -P)" > "${seen}"\nprintf '%s' '${REPORT}'\n`,
+      );
+      chmodSync(script, 0o755);
+      return { script, seen };
+    };
+    const withKey = async (fn: () => Promise<void>): Promise<void> => {
+      const prev = ENV['ANTHROPIC_API_KEY'];
+      ENV['ANTHROPIC_API_KEY'] = 'sk-test';
+      try {
+        await fn();
+      } finally {
+        if (prev === undefined) delete ENV['ANTHROPIC_API_KEY'];
+        else ENV['ANTHROPIC_API_KEY'] = prev;
+      }
+    };
+
+    it('CLAUDE_CONFIG_DIRを向け、認証の環境変数を外し、cwdも設定ディレクトリにして起動する', async () => {
+      const { script, seen } = envClaude();
+      const cfg = path.join(dir, 'cfg');
+      mkdirSync(cfg);
+      await withKey(async () => {
+        const probe = new ClaudeUsageProbe(() => script, log, undefined, undefined, undefined, {
+          configDir: cfg,
+          label: 'profile',
+        });
+        const result = await probe.read(10_000_000);
+        expect(result?.usedPercent).toBe(16);
+        expect(readFileSync(seen, 'utf8')).toBe(`${cfg}||${realpathSync(cfg)}`);
+      });
+    });
+
+    it('渡さなければ環境変数を変えない', async () => {
+      const { script, seen } = envClaude();
+      await withKey(async () => {
+        const probe = new ClaudeUsageProbe(() => script, log);
+        await probe.read(10_000_000);
+        const [, key, cwd] = readFileSync(seen, 'utf8').split('|');
+        expect(key).toBe('sk-test');
+        // configDirが無ければcwdは変えない
+        expect(cwd).toBe(realpathSync(process.cwd()));
+      });
+    });
   });
 
   it('2ウィンドウが同時に読んでも起動は1回だけ', async () => {

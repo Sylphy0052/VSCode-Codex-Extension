@@ -5,6 +5,7 @@ import { settingsAuthOverrides } from '../claude/authEnv';
 import { profileIdFromTranscriptPath, type LayoutResult } from '../claude/profileLayout';
 import type { ClaudeProfileStore } from '../claude/profileStore';
 import type { ClaudeProfileLaunch } from '../claude/streamSession';
+import { sanitizeInlineText } from '../orchestrator/untrustedText';
 
 /**
  * プロファイルの会話を起動してよいかの判定（Issue #2427）。画面の通知は呼び出し側が出し、
@@ -27,6 +28,38 @@ export type ProfileLaunchDecision =
   | { kind: 'error'; message: string }
   /** 未ログイン。ログインのコマンドを案内する。 */
   | { kind: 'loginRequired'; name: string; configDir: string };
+
+/** 名前やIDの指定から、プロファイルを1つに決める結果。 */
+export type ProfileRefResult = { ok: true; id: string } | { ok: false; reason: string };
+
+/**
+ * ツールの引数など、名前かIDで渡された指定をプロファイルIDへ解決する（Issue #2427）。
+ * ID一致を先に見て、次に名前（完全一致）。名前は一意と限らないので、2件以上なら
+ * IDでの指定を求める。見つからなければ登録済みの名前を添えて断る。
+ * 名前は外部由来なので、返す文言へ入れる分は呼び出し側で無害化して渡す前提（ここでは1行化のみ）。
+ */
+export function resolveProfileRef(
+  ref: string,
+  profiles: readonly { id: string; name: string }[],
+): ProfileRefResult {
+  const byId = profiles.find((p) => p.id === ref);
+  if (byId !== undefined) return { ok: true, id: byId.id };
+  const byName = profiles.filter((p) => p.name === ref);
+  if (byName.length === 1 && byName[0] !== undefined) return { ok: true, id: byName[0].id };
+  if (byName.length > 1) {
+    return {
+      ok: false,
+      reason: `プロファイル名「${sanitizeInlineText(ref, 60)}」が${String(byName.length)}件あります。IDで指定してください`,
+    };
+  }
+  const names = profiles.map((p) => `「${sanitizeInlineText(p.name, 40)}」`).join('');
+  return {
+    ok: false,
+    reason:
+      `プロファイル「${sanitizeInlineText(ref, 60)}」は登録されていません。` +
+      (names === '' ? '登録済みのプロファイルはありません' : `登録済み: ${names}`),
+  };
+}
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);

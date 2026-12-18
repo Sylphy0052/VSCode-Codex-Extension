@@ -4,6 +4,7 @@ import * as path from 'node:path';
 
 import * as vscode from 'vscode';
 import type { AskUserQuestionItem } from '../claude/askUserQuestion';
+import { isValidProfileId } from '../claude/profileStore';
 import type { SupersededSessionHolder } from '../orchestrator/restoredTaskPanelHold';
 import { ClaudeSandboxProbe, nodeSandboxProbePorts } from '../claude/sandbox';
 import { CLAUDE_EFFORTS } from '../claude/types';
@@ -147,6 +148,11 @@ export interface TaskRunSetupDeps {
    * タブを見分けるために、チャット画面の組み立てより前から要る。
    */
   store: TaskRunStore;
+  /**
+   * Claudeのプロファイルが登録済みか（Issue #2427）。`start_roadmap_orchestrator`のprofile指定を
+   * 起動の直前に確かめ直すために使う。渡さなければprofile指定は受けない。
+   */
+  claudeProfileExists?: (id: string) => Promise<boolean>;
   /** このウィンドウの識別子（`extension.ts`が起動時に1回作る）。runの専有権（Issue #1628）の持ち主に使う。 */
   windowId: string;
   /** 専有権ファイルの置き場を決める（`sessionHubRoot`の下）。`context.globalStorageUri.fsPath`。 */
@@ -795,6 +801,9 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     askSettings: (defaultTitle) => askRunSettings(engineHint, defaultTitle),
     resumeRun: (runId) => resumeRun(runId, { parallel: true }),
     showRun: (runId) => showRun(view, orchestrator, runId),
+    ...(deps.claudeProfileExists === undefined
+      ? {}
+      : { claudeProfileExists: deps.claudeProfileExists }),
   });
 
   if (deps.missionControlRuns !== undefined) {
@@ -891,6 +900,7 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
             issueNumbers?: unknown;
             goal?: unknown;
             reason?: unknown;
+            profileId?: unknown;
           }
         | undefined;
       const engine = parseEngine(input?.engine);
@@ -915,9 +925,25 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
       if (!issueNumbers.ok) {
         return { accepted: false, reason: issueNumbers.reason };
       }
+      // プロファイルはClaude Codeのrunだけ。値は信用せず、登録済みかを確かめ直す（Issue #2427）
+      let profileId: string | undefined;
+      if (input.profileId !== undefined) {
+        if (
+          engine !== 'claude' ||
+          typeof input.profileId !== 'string' ||
+          !isValidProfileId(input.profileId)
+        ) {
+          return {
+            accepted: false,
+            reason: 'profileはClaude CodeのプロファイルのIDで指定してください',
+          };
+        }
+        profileId = input.profileId;
+      }
       return startRoadmapRunFromChat(roadmapStartDeps(engine), {
         folder,
         engine,
+        ...(profileId === undefined ? {} : { profileId }),
         issueNumber: parseIssueNumber(input.issueNumber),
         issueNumbers: issueNumbers.value,
         maxParallel: Math.min(readTaskRunMaxParallelPerFolder(), MAX_TASK_RUN_PARALLEL),

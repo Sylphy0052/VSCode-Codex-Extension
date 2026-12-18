@@ -1483,6 +1483,8 @@ export class TaskRunController {
     goal?: TaskRunGoal | undefined;
     /** 起動時に指定した範囲の上限。呼び出し側が子Issueと照らす。 */
     scope?: readonly number[] | undefined;
+    /** runの会話を開くClaudeのプロファイルID（Issue #2427）。省略なら既定のアカウント。 */
+    profileId?: string | undefined;
   }): Promise<StartTaskRunOutcome> {
     const closedIssueNumbers = await findClosedRoadmapChildren(
       (n) => this.deps.observation.fetchIssueState(input.workspaceRoot, n),
@@ -1530,6 +1532,7 @@ export class TaskRunController {
           selection: input.scope === undefined ? {} : { limit: [...input.scope] },
         },
         ...(input.goal === undefined ? {} : { goal: input.goal }),
+        ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
         runId: this.newId(),
         now: this.now(),
       });

@@ -430,6 +430,34 @@ describe('TaskStageRunner.pump 工程の開始', () => {
     });
   });
 
+  it('runにprofileIdがあれば工程セッションの入力へ載せ、引き継ぎ先にも引き継ぐ（Issue #2427）', async () => {
+    const run = { ...makeRun([queuedTask('T1', 'issuePlan')]), profileId: 'p1' };
+    const t = build([run]);
+    await t.runner.pump('run-1');
+    expect(t.openClaude.mock.calls[0]?.[0]).toMatchObject({ claudeProfileId: 'p1' });
+    expect(await delegateOf(t)(HANDOFF)).toBe(true);
+    expect(t.openClaude.mock.calls[1]?.[0]).toMatchObject({ claudeProfileId: 'p1' });
+    t.runner.dispose();
+  });
+
+  it('profileIdが無いrunや、Codexのrunでは入力へ載せない（Issue #2427）', async () => {
+    const plain = build([makeRun([queuedTask('T1', 'issuePlan')])]);
+    await plain.runner.pump('run-1');
+    expect(plain.openClaude.mock.calls[0]?.[0]).not.toHaveProperty('claudeProfileId');
+    plain.runner.dispose();
+
+    const codex = build([
+      {
+        ...makeRun([queuedTask('T1', 'issuePlan')]),
+        engine: 'codex' as TaskRunEngine,
+        profileId: 'p1',
+      },
+    ]);
+    await codex.runner.pump('run-1');
+    expect(codex.openCodex.mock.calls[0]?.[0]).not.toHaveProperty('claudeProfileId');
+    codex.runner.dispose();
+  });
+
   it('同じ工程の過去の失敗があれば、開始時のプロンプトへ前回までの失敗として載せる', async () => {
     const prior = {
       ...resolvedRetryGate('old1', 'issuePlan', 'reflex'),

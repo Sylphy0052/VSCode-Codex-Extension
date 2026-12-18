@@ -218,6 +218,11 @@ export interface TaskSessionInput {
    */
   forceAutoHandoff?: boolean;
   /**
+   * 会話を開くClaudeのプロファイルID（Issue #2427）。runが持つ値をそのまま渡す。Claude Codeのホストだけが
+   * 読む。解決できない・ログインしていないときは、既定のアカウントへ落とさず開くのを失敗させる。
+   */
+  claudeProfileId?: string;
+  /**
    * 自動引き継ぎの自動承認（`agent.autoHandoff.autoApprove`）を、グローバル設定によらず
    * このセッションではONにする（Issue #1505 仕様6）。手動の引き継ぎボタンにも効く（Issue #1510）。
    */

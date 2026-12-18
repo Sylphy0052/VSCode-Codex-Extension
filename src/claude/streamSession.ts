@@ -51,6 +51,7 @@ import {
   buildUserMessage,
   describeCanUseTool,
   readCommandList,
+  readModelList,
   readFastModeState,
   readCommandsChanged,
   readContextUsage,
@@ -89,6 +90,7 @@ import { buildClaudeContent, type Attachment } from '../provider/attachments';
 import type { McpServerView } from '../provider/mcpServers';
 import type { SkillView, SkillsSnapshot } from '../provider/skills';
 import type { SlashCommand } from '../provider/slashCommands';
+import type { ModelInfo } from '../codex/modelCatalog';
 import { answerSandboxBashGuard, sandboxBashGuardHooks } from './sandboxBashGuard';
 import { buildSkillsSnapshot } from './skillsList';
 import { applyStreamEvent, initialClaudeState } from './streamJson';
@@ -241,6 +243,8 @@ export class ClaudeStreamSession {
 
   /** CLIが持っている使えるコマンド。取れるまでは空。 */
   private commandList: SlashCommand[] = [];
+  private modelList: ModelInfo[] | undefined;
+  private onModels: ((models: ModelInfo[]) => void) | undefined;
   /** `rewind_files` の応答待ち。requestIdごとに解決関数を覚える（design.md「Claude Codeの巻き戻し」）。 */
   private readonly rewindWaiting = new Map<string, (result: RewindFilesResult) => void>();
   /**
@@ -416,6 +420,19 @@ export class ClaudeStreamSession {
    */
   get commands(): readonly SlashCommand[] {
     return this.commandList;
+  }
+
+  /**
+   * CLIが`initialize`の応答で返したモデル一覧（Issue #2427）。まだ届いていなければ`undefined`。
+   * プロファイルごとに使えるモデルが違いうるため、その会話のCLIが返した値を持っておく。
+   */
+  getAvailableModels(): ModelInfo[] | undefined {
+    return this.modelList;
+  }
+
+  /** モデル一覧が届いた時に呼ぶ。コンストラクタの引数を増やさないよう後から差し込む。 */
+  setOnModels(listener: ((models: ModelInfo[]) => void) | undefined): void {
+    this.onModels = listener;
   }
 
   /** 動いているCLIのpid（資源の計測と一時停止の子孫プロセスの終了に使う。Issue #1629）。 */
@@ -2596,6 +2613,13 @@ export class ClaudeStreamSession {
     const commands = readCommandList(response.payload);
     if (commands !== undefined) {
       this.setCommands(commands);
+    }
+
+    // 同じ応答のモデル一覧。会話のCLIごとに持ち、プロファイルの会話の選択肢に使う
+    const models = readModelList(response.payload);
+    if (models !== undefined && models.length > 0) {
+      this.modelList = models;
+      this.onModels?.(models);
     }
 
     // 起動引数でPlan modeにした場合、status通知は何かが変わるまで来ない

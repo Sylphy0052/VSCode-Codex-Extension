@@ -17,6 +17,7 @@ const profile: ClaudeProfile = {
 function deps(
   store: Partial<ClaudeProfileStore>,
   countOpenSessions: (id: string) => number,
+  countUnfinishedRuns?: (id: string) => number,
 ): ProfileCommandDeps {
   return {
     store: store as ClaudeProfileStore,
@@ -25,6 +26,7 @@ function deps(
     logout: () => Promise.resolve({ code: 0, stdout: '', stderr: '' }),
     claudePath: () => 'claude',
     countOpenSessions,
+    ...(countUnfinishedRuns === undefined ? {} : { countUnfinishedRuns }),
   };
 }
 
@@ -49,6 +51,20 @@ describe('manageClaudeProfiles', () => {
     expect(__mock.messages.errors[0]).toContain('2件開いています');
   });
 
+  it('終わっていないrunがそのプロファイルを使うなら削除しない（Issue #2427）', async () => {
+    pickRemove();
+    const remove = vi.fn(() => Promise.resolve({ ok: true as const, value: null }));
+    await manageClaudeProfiles(
+      deps(
+        { list: () => Promise.resolve([profile]), remove },
+        () => 0,
+        () => 1,
+      ),
+    );
+    expect(remove).not.toHaveBeenCalled();
+    expect(__mock.messages.errors[0]).toContain('runが1件');
+  });
+
   it('確認の間に会話が開かれたら削除しない', async () => {
     pickRemove();
     const remove = vi.fn(() => Promise.resolve({ ok: true as const, value: null }));
@@ -63,8 +79,13 @@ describe('manageClaudeProfiles', () => {
   it('開いている会話が無ければ確認のうえ削除する', async () => {
     pickRemove();
     const remove = vi.fn(() => Promise.resolve({ ok: true as const, value: null }));
-    await manageClaudeProfiles(deps({ list: () => Promise.resolve([profile]), remove }, () => 0));
+    const onRemoved = vi.fn();
+    await manageClaudeProfiles({
+      ...deps({ list: () => Promise.resolve([profile]), remove }, () => 0),
+      onRemoved,
+    });
     expect(remove).toHaveBeenCalledWith('p1');
+    expect(onRemoved).toHaveBeenCalledWith('p1');
     expect(__mock.messages.errors).toEqual([]);
   });
 

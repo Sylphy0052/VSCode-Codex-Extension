@@ -49,6 +49,8 @@ export interface RoadmapRunStartDeps {
   /** 中断中のrunを再開してKanbanとOrchestratorへ出す。 */
   resumeRun(runId: string): Promise<ControllerResult>;
   showRun(runId: string): void;
+  /** Claudeのプロファイルが登録済みか（Issue #2427）。無ければprofile指定は受けない。 */
+  claudeProfileExists?(id: string): Promise<boolean>;
 }
 
 interface PickedRoadmap {
@@ -144,6 +146,11 @@ export interface RoadmapRunFromChatInput {
    * 新しいrunは全子Issue、既存のrunは前回の範囲のまま。
    */
   issueNumbers?: readonly number[] | undefined;
+  /**
+   * runの会話を開くClaudeのプロファイルID（Issue #2427）。呼び出し側がID形式を確かめた値。
+   * 省略すると既定のアカウント。既存runを読み直すときに食い違えば断る。
+   */
+  profileId?: string | undefined;
   /** 並列上限。`agent.taskRun.maxParallelPerFolder`を呼び出し側が丸めて渡す。 */
   maxParallel: number;
   /**
@@ -181,6 +188,15 @@ export async function startRoadmapRunFromChat(
   input: RoadmapRunFromChatInput,
 ): Promise<RoadmapRunFromChatResult> {
   const { folder } = input;
+  // 削除済みのプロファイルでCLIを起動すると、CLIが空の設定ディレクトリを作り直す。先に確かめる
+  if (input.profileId !== undefined) {
+    if (
+      deps.claudeProfileExists === undefined ||
+      !(await deps.claudeProfileExists(input.profileId))
+    ) {
+      return { accepted: false, reason: '指定のプロファイルは登録されていません' };
+    }
+  }
   const host = await detectRoadmapForgeHost({ git: deps.git, cli: deps.cli }, folder);
   if (host === undefined) {
     return {
@@ -194,6 +210,20 @@ export async function startRoadmapRunFromChat(
   }
   const existing = deps.controller.findRoadmapRun(folder, picked.issueNumber);
   if (existing !== undefined) {
+    if (existing.profileId !== input.profileId) {
+      // 保存済みのrunの値はIDの形式を確かめていないので、文言へ入れる前に無害化する
+      const [runLabel, retry] =
+        existing.profileId === undefined
+          ? ['既定のアカウント', 'profileを省いて']
+          : [`プロファイル（ID: ${sanitizeInlineText(existing.profileId, 64)}）`, '同じprofileで'];
+      return {
+        accepted: false,
+        runId: existing.runId,
+        reason:
+          `既存のrunは${runLabel}で動いています。runのアカウントは変えられません。` +
+          `${retry}呼び直してください（続きを別のアカウントでやるなら新しいrunで計画してください）`,
+      };
+    }
     const selection = existing.roadmap?.selection;
     if (
       selection !== undefined &&
@@ -299,12 +329,25 @@ export async function startRoadmapRunFromChat(
     // 引数のgoalを優先し、無ければロードマップ本文の節から取る。どちらも無ければ置かない（Issue #2193）
     goal: input.goal ?? extractRoadmapGoal(imported.body, roadmapTitle),
     scope: input.issueNumbers,
+    ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
   });
   if (!outcome.ok) {
     deps.log.warn(`[task run] ${outcome.message}`);
     return { accepted: false, reason: sanitizeInlineText(outcome.message, PLAN_ERROR_MAX_LENGTH) };
   }
   deps.showRun(outcome.runId);
+  // 待ち行列で先にできていたrunが別のプロファイルなら、会話を別のアカウントで開かせない
+  if (
+    outcome.reused &&
+    input.profileId !== undefined &&
+    deps.controller.find(outcome.runId)?.profileId !== input.profileId
+  ) {
+    return {
+      accepted: false,
+      runId: outcome.runId,
+      reason: '同じIssueのrunが別のプロファイルで先に始まっています。profileは変えられません',
+    };
+  }
   // 起動の待ち行列で同じIssueのrunが先にできていたら、渡された範囲と目的はそのrunへ適用する
   if (
     outcome.reused &&

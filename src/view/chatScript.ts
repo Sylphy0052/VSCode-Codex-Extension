@@ -3104,6 +3104,8 @@ export function chatScript(
     if (state.busy) bits.push('応答中…');
     const usageText = formatUsage(state.usage);
     if (usageText !== '') bits.push(usageText);
+    const profileUsageText = formatProfileUsage(settings.profileUsage);
+    if (profileUsageText !== '') bits.push(profileUsageText);
     if (bits.length > 0) status.appendChild(document.createTextNode(bits.join(' ・ ')));
 
     // CLIが通知した、実際に使っているmodel/effort（Issue #2016）。選択欄は設定値なので、
@@ -3631,6 +3633,25 @@ export function chatScript(
     const resets = formatResetsIn(usage.resetsAt);
     if (resets !== '') bits.push('リセット ' + resets);
     return bits.join(' ');
+  }
+
+  // プロファイルの会話だけ。そのプロファイルの使用率（Issue #2427）。名前はホスト側で無害化済み
+  function formatProfileUsage(view) {
+    if (!view) return '';
+    const label = 'プロファイル「' + view.name + '」';
+    if (view.status === 'loginRequired') return label + ' 要ログイン';
+    if (view.status === 'deleted') return label + ' 削除済み';
+    if (view.status !== 'ok') return label + ' 使用率を取得中';
+    const parts = [];
+    if (typeof view.fiveHourPct === 'number') parts.push('5時間' + Math.round(view.fiveHourPct) + '%');
+    if (typeof view.weeklyPct === 'number') parts.push('週' + Math.round(view.weeklyPct) + '%');
+    if (parts.length === 0) return label + ' 使用率を取得中';
+    let age = '';
+    if (typeof view.readAt === 'number') {
+      const minutes = Math.max(0, Math.round((Date.now() - view.readAt) / 60000));
+      age = '（' + (minutes < 1 ? 'いま' : minutes + '分前') + '）';
+    }
+    return label + ' ' + parts.join('・') + age;
   }
 
   function formatResetsIn(resetsAtEpochSeconds) {

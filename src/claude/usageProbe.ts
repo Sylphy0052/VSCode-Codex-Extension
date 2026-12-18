@@ -14,6 +14,7 @@ import { killWithEscalation } from '../process/childProcess';
 import type { ChatUsage } from '../appserver/chatState';
 import type { Logger } from '../log';
 import { probeIntervalMs } from './accountPolicy';
+import { withoutAuthEnv } from './authEnv';
 import { parseUsageReport, parseUsageSlots, type UsageSlot, type UsageSlots } from './usageText';
 
 /** 応答が返らないまま居座らせない。使用量は無くても困らない情報なので短く切る。 */
@@ -166,6 +167,12 @@ export class ClaudeUsageProbe {
      * 読めず共有にも残っていなかったときに渡す。
      */
     private readonly onSlots?: (probed: ProbedSlots | undefined) => void,
+    /**
+     * プロファイルの使用率を測るときだけ渡す（Issue #2427）。`configDir`があると、認証の環境変数を
+     * 外して`CLAUDE_CONFIG_DIR`をそこへ向けて起動する。渡さなければ従来どおり環境変数を変えない。
+     * `label`はログの見分け用（外部由来の文字列を含めない）。
+     */
+    private readonly options?: { configDir?: string; label?: string },
   ) {}
 
   /** 取得した枠を稼働中だったアカウントへ記録し、自動切り替えの判断を呼ぶ。失敗しても取得は成功扱い。 */
@@ -558,11 +565,24 @@ export class ClaudeUsageProbe {
     }
   }
 
+  private logPrefix(): string {
+    const label = this.options?.label;
+    return label === undefined || label === '' ? '' : `[${label}] `;
+  }
+
   private run(): Promise<ProbeRun | undefined> {
+    const configDir = this.options?.configDir;
     return new Promise((resolve) => {
       // transcriptを~/.claude/projects/へ残さない（Issue #1911）
       const proc = spawn(this.claudePath(), ['--print', '--no-session-persistence', '/usage'], {
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...(configDir === undefined || configDir === ''
+          ? {}
+          : {
+              env: { ...withoutAuthEnv(process.env), CLAUDE_CONFIG_DIR: configDir },
+              // cwdが$HOMEだと$HOME/.claude/settings.jsonがプロジェクト設定として読まれ、既定の資格情報の設定が混ざりうる
+              cwd: configDir,
+            }),
       });
 
       let out = '';
@@ -576,7 +596,7 @@ export class ClaudeUsageProbe {
       };
       const timer = setTimeout(() => {
         this.log.warn(
-          `使用量の取得が${TIMEOUT_MS / 1000}秒で終わらないため打ち切りました。` +
+          `${this.logPrefix()}使用量の取得が${TIMEOUT_MS / 1000}秒で終わらないため打ち切りました。` +
             `stderr: ${logExcerpt(err)}`,
         );
         finish(undefined);
@@ -592,7 +612,7 @@ export class ClaudeUsageProbe {
         }
       });
       proc.on('error', (e: Error) => {
-        this.log.warn(`使用量を取得できませんでした: ${e.message}`);
+        this.log.warn(`${this.logPrefix()}使用量を取得できませんでした: ${e.message}`);
         finish(undefined);
       });
       proc.on('close', (code, signal) => finish({ stdout: out, stderr: err, code, signal }));
