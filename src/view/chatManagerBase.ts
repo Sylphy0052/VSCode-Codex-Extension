@@ -2702,6 +2702,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         if (ref.root === true && item.text !== '') {
           rootTexts.push(item.text);
         }
+        // Codexの項目の本文は報告の前後に状態の文字が付くので、元の文も材料にする
+        const message = item.agents?.find((agent) => agent.threadId === childId)?.message;
+        if (message !== undefined) {
+          rootTexts.push(message);
+        }
       }
     }
     return found ? { itemIds: new Set(items.map((item) => item.id)), rootTexts } : undefined;

@@ -211,6 +211,11 @@ export interface CollabAgentRef {
   threadId: string;
   /** app-serverのCollabAgentStatus。空・未到達ならundefined。 */
   status: string | undefined;
+  /**
+   * 子から親へ届いた報告（`agentsStates`のmessage）。`text`では前後に別の文字が付くので、
+   * 子の発言と突き合わせるために元の文のまま持つ（Issue #2438）。
+   */
+  message?: string | undefined;
 }
 
 /**
@@ -1269,8 +1274,14 @@ export function readCollabAgents(item: Record<string, unknown>): CollabAgentRef[
     }
   }
   return ids.map((threadId) => {
-    const status = str(rec(states?.[threadId])?.['status']);
-    return { threadId, status: status === '' ? undefined : status };
+    const state = rec(states?.[threadId]);
+    const status = str(state?.['status']);
+    const message = strOrUndefined(state?.['message']);
+    return {
+      threadId,
+      status: status === '' ? undefined : status,
+      ...(message !== undefined ? { message } : {}),
+    };
   });
 }
 

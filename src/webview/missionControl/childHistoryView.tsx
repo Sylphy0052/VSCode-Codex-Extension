@@ -87,9 +87,8 @@ export function ChildHistoryDialog(props: {
     const mine = generation.current;
     lastMode.current = mode;
     toEnd.current = mode === 'latest';
-    if (mode === 'older' && listRef.current !== null) {
-      heightBefore.current = listRef.current.scrollHeight;
-    }
+    // 前の「古い発言を読む」が失敗していると高さが残るので、毎回入れ直す
+    heightBefore.current = mode === 'older' ? listRef.current?.scrollHeight : undefined;
     setLoading(mode);
     void bridge
       .request(target, {
@@ -134,12 +133,18 @@ export function ChildHistoryDialog(props: {
     }
   }, [state.messages]);
 
-  useLayoutEffect(() => {
-    // 押したボタンが消えるとフォーカスが外れ、Escもキー操作も届かなくなるので枠へ戻す
-    if (document.activeElement === document.body) {
+  // 押したボタンが消えるとフォーカスが外れ、Escもキー操作も届かなくなるので枠へ戻す。
+  // エディタなど別の場所で入力している間は奪わず、この画面へ戻ってきたときに直す
+  const restoreFocus = (): void => {
+    if (document.hasFocus() && document.activeElement === document.body) {
       boxRef.current?.focus();
     }
-  });
+  };
+  useLayoutEffect(restoreFocus);
+  useEffect(() => {
+    window.addEventListener('focus', restoreFocus);
+    return () => window.removeEventListener('focus', restoreFocus);
+  }, []);
 
   // 読み込み中も`disabled`にせず、押しても動かさない（`disabled`はフォーカスを外す）
   const loadOnClick = (mode: ChildHistoryLoadMode): void => {
@@ -207,7 +212,8 @@ export function ChildHistoryDialog(props: {
                 </button>
               </p>
             )}
-            <ul class="turn-log child-history-list" ref={listRef} data-no-akey>
+            {/* スクロールできる一覧はTabで止まる。Tabの循環から漏れないよう、明示して対象に入れる */}
+            <ul class="turn-log child-history-list" ref={listRef} tabIndex={0} data-no-akey>
               {state.messages.map((message) => (
                 <MessageRow key={message.id} message={message} />
               ))}

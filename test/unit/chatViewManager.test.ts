@@ -3590,6 +3590,39 @@ describe('secondaryや別の制限枠も自動再開の判定に使う（Issue #
       });
     });
 
+    it('親に届いた報告（collabAgentToolCallのmessage）と同じ発言は、親にも表示とする', async () => {
+      const { manager, connection } = await open();
+      connection.notify('item/completed', {
+        threadId: 'thread-a',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'wait-1',
+          tool: 'wait',
+          status: 'completed',
+          receiverThreadIds: [CHILD],
+          agentsStates: {
+            [CHILD]: { status: 'completed', message: '子の報告' },
+            'thread-other': { status: 'completed', message: '途中経過' },
+          },
+        },
+      });
+      await tick();
+      const pending = read(manager, CHILD);
+      await tick();
+      const items = [
+        { type: 'agentMessage', id: 'm0', text: '途中経過' },
+        { type: 'agentMessage', id: 'm1', text: '子の報告' },
+      ];
+      connection.resolveFirst('thread/read', {
+        thread: { id: CHILD, parentThreadId: 'thread-a', turns: [{ id: 't1', items }] },
+      });
+      const history = (await pending).childHistory;
+      expect(history?.ok && history.page.messages.map((m) => [m.text, m.inParent])).toEqual([
+        ['途中経過', false],
+        ['子の報告', true],
+      ]);
+    });
+
     it('親の会話に無い子は、CLIへ問い合わせずにdeniedにする', async () => {
       const { manager, connection } = await open();
       expect((await read(manager, 'thread-other')).childHistory).toMatchObject({ code: 'denied' });

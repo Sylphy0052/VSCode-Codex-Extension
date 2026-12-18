@@ -169,9 +169,9 @@ describe('子の全文の画面（Issue #2438）', () => {
     await wait();
     const { document } = window;
     const box = document.querySelector<HTMLElement>('.child-history-box');
-    const buttons = [...(box?.querySelectorAll<HTMLElement>('button') ?? [])];
-    const first = buttons[0];
-    const last = buttons[buttons.length - 1];
+    const stops = [...(box?.querySelectorAll<HTMLElement>('button, ul') ?? [])];
+    const first = stops[0];
+    const last = stops[stops.length - 1];
     const tab = (shiftKey: boolean): boolean | undefined =>
       document.activeElement?.dispatchEvent(
         new window.KeyboardEvent('keydown', {
@@ -188,6 +188,68 @@ describe('子の全文の画面（Issue #2438）', () => {
     expect(document.activeElement).toBe(first);
     expect(tab(true)).toBe(false);
     expect(document.activeElement).toBe(last);
+  });
+
+  it('先頭まで読み込んだ後は一覧が最初のTabの止まり先になり、逆向きでも抜けない', async () => {
+    const { window } = boot([older]);
+    click(window, '.child-activity-open');
+    await wait();
+    click(window, '.child-history-open');
+    await wait();
+    const { document } = window;
+    const list = document.querySelector<HTMLElement>('.child-history-list');
+    list?.focus();
+    expect(document.activeElement).toBe(list);
+    list?.dispatchEvent(
+      new window.KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(document.activeElement?.textContent).toContain('閉じる');
+  });
+
+  it('古い発言の読み込みに失敗した後の読み直しで、最新の発言の位置へ送る', async () => {
+    const { window } = boot([
+      latest,
+      { ok: false, code: 'failed', reason: '失敗' },
+      structuredClone(latest),
+    ]);
+    click(window, '.child-activity-open');
+    await wait();
+    click(window, '.child-history-open');
+    await wait();
+    const list = window.document.querySelector<HTMLElement>('.child-history-list')!;
+    Object.defineProperty(list, 'scrollHeight', { value: 500, configurable: true });
+    click(window, 'button', '古い発言を読む');
+    await wait();
+    list.scrollTop = 0;
+    click(window, 'button', '最新を読み直す');
+    await wait();
+    expect(list.scrollTop).toBe(500);
+  });
+
+  it('別の場所で入力している間はフォーカスを奪わず、戻ってきたら枠へ戻す', async () => {
+    const { window } = boot([latest, older]);
+    click(window, '.child-activity-open');
+    await wait();
+    click(window, '.child-history-open');
+    await wait();
+    const { document } = window;
+    const button = [...document.querySelectorAll<HTMLElement>('button')].find((n) =>
+      n.textContent?.includes('古い発言を読む'),
+    );
+    button?.focus();
+    button?.click();
+    let focused = false;
+    document.hasFocus = () => focused;
+    await wait();
+    expect(document.activeElement).toBe(document.body);
+    focused = true;
+    window.dispatchEvent(new window.Event('focus'));
+    expect(document.activeElement).toBe(document.querySelector('.child-history-box'));
   });
 
   it('押したボタンが消えてもフォーカスがダイアログに残り、Escで閉じられる', async () => {
