@@ -2417,7 +2417,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         />
       ) : null}
       {usageHistoryOpen ? (
-        <UsageHistoryDialog bridge={bridge} onClose={() => setUsageHistoryOpen(false)} />
+        <UsageHistoryDialog
+          bridge={bridge}
+          titles={[...(snapshot?.sessions ?? []), ...(snapshot?.antigravitySessions ?? [])]}
+          onClose={() => setUsageHistoryOpen(false)}
+        />
       ) : null}
       {workUnitsOpen ? (
         <WorkUnitsDialog bridge={bridge} onClose={() => setWorkUnitsOpen(false)} />

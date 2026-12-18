@@ -185,7 +185,7 @@ export function daysBetween(from: string, to: string): string[] {
 
 const STATUS_RANK = { final: 2, provisional: 1, missing: 0 } as const;
 
-interface Turn {
+export interface Turn {
   best: TurnUsageRecord;
   /** 日付を決める時刻。確定値があれば最初に確定した時刻、無ければ最初の行の時刻。 */
   at: number;
@@ -194,7 +194,7 @@ interface Turn {
 }
 
 /** 同じターンの行を1件にする。入力は時刻の古い順でなくてよい。 */
-function dedupe(records: readonly TurnUsageRecord[]): Turn[] {
+export function dedupe(records: readonly TurnUsageRecord[]): Turn[] {
   const turns = new Map<string, Turn>();
   const ordered = [...records].sort((a, b) => a.at - b.at);
   for (const record of ordered) {
@@ -220,7 +220,7 @@ function emptyCounts(): TokenCounts {
   return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 };
 }
 
-function rowCounts(row: ModelTurnUsage): TokenCounts {
+export function rowCounts(row: ModelTurnUsage): TokenCounts {
   const input = row.inputTokens ?? 0;
   const cacheRead = row.cachedInputTokens ?? 0;
   const cacheWrite = row.cacheWriteInputTokens ?? 0;
@@ -261,7 +261,7 @@ function priceFor(
 }
 
 /** 費用を出す。CLIが返した費用（USD）を優先し、無ければ単価で換算する。出せなければ`undefined`。 */
-function costOf(
+export function costOf(
   row: ModelTurnUsage,
   day: string,
   prices: readonly TokenPrice[],

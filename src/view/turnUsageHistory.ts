@@ -27,8 +27,8 @@ import { cleanText, dayFileName, dayStartOf, retentionCutoff } from './workHisto
 export const TURN_USAGE_DIR_NAME = 'turn-usage';
 export const TURN_USAGE_VERSION = 1;
 
-const ID_MAX = 200;
-const MODEL_MAX = 80;
+export const ID_MAX = 200;
+export const MODEL_MAX = 80;
 const MAX_MODELS = 20;
 const MAX_LINE_LENGTH = 64 * 1024;
 /** 1日のファイルの読み込み上限。1行は数百バイトで、これを超える日は壊れているか異常に多い。 */
@@ -46,7 +46,7 @@ export function turnUsageDir(globalStorageDir: string): string {
   return join(globalStorageDir, TURN_USAGE_DIR_NAME);
 }
 
-function finiteCost(value: unknown): number | undefined {
+export function finiteCost(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
@@ -193,7 +193,7 @@ export class TurnUsageStore {
   }
 }
 
-function errorText(e: unknown): string {
+export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
@@ -206,7 +206,15 @@ export async function pruneTurnUsage(
   now: number,
   retentionDays: number,
 ): Promise<number> {
-  const dir = turnUsageDir(globalStorageDir);
+  return pruneDayFiles(turnUsageDir(globalStorageDir), now, retentionDays);
+}
+
+/** 日別のjsonlを置いたディレクトリから、保持期間を過ぎた日のファイルを消す（予測の保存も使う）。 */
+export async function pruneDayFiles(
+  dir: string,
+  now: number,
+  retentionDays: number,
+): Promise<number> {
   let names: string[];
   try {
     names = await readdir(dir);
@@ -270,15 +278,16 @@ async function readDayFile(path: string): Promise<string | undefined | 'skipped'
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * ターンごとの利用量を読む。時刻の古い順に並べて返す。壊れた行・形の合わない行は捨てる。
+ * 日別のjsonlを読み、`normalize`が受け入れた行を時刻の古い順に返す。壊れた行・形の合わない行は捨てる。
  * ファイルの日付は記録時の地方時なので、前後1日のファイルまで読んでから`at`で絞る。
  * 保持期間より古い行（境目をまたぐ日のファイルに残る分）は、呼び出し側が`retentionCutoff`で扱う。
  */
-export async function readTurnUsage(
-  globalStorageDir: string,
-  options: ReadTurnUsageOptions = {},
-): Promise<TurnUsageRecord[]> {
-  const dir = turnUsageDir(globalStorageDir);
+export async function readDayJsonl<T>(
+  dir: string,
+  options: ReadTurnUsageOptions,
+  normalize: (raw: unknown) => T | undefined,
+  timeOf: (row: T) => number,
+): Promise<T[]> {
   let names: string[];
   try {
     names = await readdir(dir);
@@ -288,7 +297,7 @@ export async function readTurnUsage(
     }
     throw e;
   }
-  const records: TurnUsageRecord[] = [];
+  const records: T[] = [];
   for (const name of names.sort()) {
     const start = dayStartOf(name);
     if (start === undefined) {
@@ -318,17 +327,31 @@ export async function readTurnUsage(
       } catch {
         continue;
       }
-      const record = normalizeTurnUsageRecord(parsed);
+      const record = normalize(parsed);
       if (record === undefined) {
         continue;
       }
-      if (options.since !== undefined && record.at < options.since) continue;
-      if (options.until !== undefined && record.at >= options.until) continue;
+      const at = timeOf(record);
+      if (options.since !== undefined && at < options.since) continue;
+      if (options.until !== undefined && at >= options.until) continue;
       records.push(record);
     }
   }
-  records.sort((a, b) => a.at - b.at);
+  records.sort((a, b) => timeOf(a) - timeOf(b));
   return records;
+}
+
+/** ターンごとの利用量を読む。時刻の古い順に並べて返す。 */
+export function readTurnUsage(
+  globalStorageDir: string,
+  options: ReadTurnUsageOptions = {},
+): Promise<TurnUsageRecord[]> {
+  return readDayJsonl(
+    turnUsageDir(globalStorageDir),
+    options,
+    normalizeTurnUsageRecord,
+    (record) => record.at,
+  );
 }
 
 /**

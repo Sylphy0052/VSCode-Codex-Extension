@@ -2,6 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Bridge } from './bridge';
 import { TokenHistorySection } from './tokenHistory';
+import { UsageForecastSection } from './usageForecast';
+import type { ConversationTitle } from './usageForecastLogic';
 import { oneLine, formatUsageProjection } from './globalLogic';
 import { keyLabelFor } from './keys';
 import type { McProvider, McUsageHistory, McUsageHistorySeries } from './protocol';
@@ -48,7 +50,12 @@ type LoadState =
   | { status: 'error'; error: string }
   | { status: 'ready'; history: McUsageHistory };
 
-export function UsageHistoryDialog(props: { bridge: Bridge; onClose: () => void }): JSX.Element {
+export function UsageHistoryDialog(props: {
+  bridge: Bridge;
+  onClose: () => void;
+  /** 会話の名前を引く、Mission Controlの状態にある会話の一覧。 */
+  titles: readonly ConversationTitle[];
+}): JSX.Element {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   useEffect(() => {
     let alive = true;
@@ -77,6 +84,7 @@ export function UsageHistoryDialog(props: { bridge: Bridge; onClose: () => void 
           </p>
         ) : null}
         {state.status === 'ready' ? <UsageHistoryBody history={state.history} /> : null}
+        <UsageForecastSection bridge={props.bridge} titles={props.titles} />
         <TokenHistorySection bridge={props.bridge} />
         <div class="actions">
           <button type="button" class="btn" onClick={props.onClose}>

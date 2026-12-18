@@ -176,6 +176,7 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .chat-usage-table table { width: 100%; font-variant-numeric: tabular-nums; }
 .chat-usage-table th, .chat-usage-table td { padding: 4px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--vscode-panel-border); }
 .chat-usage-table th[scope="row"], .chat-usage-table th:first-child { text-align: left; }
+.usage-forecast-table th, .usage-forecast-table td { text-align: left; vertical-align: top; white-space: normal; }
 .help-box.usage-history { width: min(960px, 96vw); max-height: 86vh; overflow-y: auto; }
 .token-history-form { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 4px 0 8px; }
 .token-history-form label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }

@@ -35,6 +35,7 @@ const TYPE_POLICY = {
   providerHealth: 'allow',
   usageHistory: 'allow',
   tokenHistory: 'allow',
+  usageForecast: 'allow',
   // ユーザー単位の設定ファイルを読み書きするため、VS Codeの画面からだけ受ける（Issue #2414）
   configSyncPreview: 'deny',
   configSyncApply: 'deny',

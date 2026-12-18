@@ -18,6 +18,7 @@ import type {
 } from '../../provider/conversation';
 import type { CapabilitiesView } from '../../provider/capabilities';
 import type { LoadedTokenHistory } from '../../view/tokenHistory';
+import type { LoadedUsageForecast } from '../../view/usageForecast';
 import type { ToolTiming } from '../../chat/toolIntervals';
 import type { CheckpointView } from '../../chat/checkpointView';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
@@ -373,6 +374,9 @@ export interface McUsageHistory {
 
 /** 期間別のトークン・費用の集計（Issue #2432）。 */
 export type McTokenHistory = LoadedTokenHistory;
+
+/** 会話の終了時のトークン数・費用の予測（Issue #2440）。 */
+export type McUsageForecast = LoadedUsageForecast;
 
 /** MCから変えられる設定（Issue #2162）。キーは`agent.`を除いた設定名。 */
 export type McBooleanPrefKey =
@@ -1422,6 +1426,8 @@ export type McHostMessage =
       usageHistory?: McUsageHistory | undefined;
       /** `tokenHistory`の応答（Issue #2432）。 */
       tokenHistory?: McTokenHistory | undefined;
+      /** `usageForecast`の応答（Issue #2440）。 */
+      usageForecast?: McUsageForecast | undefined;
       providerHealth?: McProviderHealth | undefined;
       /** `configSyncPreview`の応答（Issue #2414）。 */
       configSyncPreview?: McConfigSyncPreview | undefined;
@@ -1802,6 +1808,8 @@ export type McWebviewMessage =
       timeZone: string;
       modelId?: string | undefined;
     }
+  /** 会話の終了時の予測（Issue #2440）。応答は`reply`の`usageForecast`。 */
+  | { type: 'usageForecast'; seq: number }
   /** 設定の同期の比較（Issue #2414）。何も書かない。応答は`reply`の`configSyncPreview`。 */
   | { type: 'configSyncPreview'; seq: number; from: McConfigCli; to: McConfigCli }
   /**
