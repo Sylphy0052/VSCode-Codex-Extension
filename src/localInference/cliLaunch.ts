@@ -86,6 +86,25 @@ export function claudeLocalSettings(
   return { env: claudeLocalEnv(target, inherited), apiKeyHelper: '' };
 }
 
+/** 推論先・モデルの指定を上書きしうる起動引数。`--settings`は2つ渡したときの勝ち負けを確かめていない。 */
+const CONFLICTING_FLAGS: ReadonlySet<string> = new Set([
+  '--settings',
+  '--managed-settings',
+  '--model',
+  '--fallback-model',
+  '--cloud',
+  '--remote',
+  '--teleport',
+]);
+
+/** 利用者が足した起動引数のうち、ローカルの会話と両立しないもの。 */
+export function conflictingLocalArgs(additionalArgs: readonly unknown[]): string[] {
+  const flags = additionalArgs.flatMap((arg) =>
+    typeof arg === 'string' ? [arg.split('=')[0] ?? ''] : [],
+  );
+  return [...new Set(flags)].filter((flag) => CONFLICTING_FLAGS.has(flag));
+}
+
 /** Codexの`model_providers`に足すキー。利用者が`config.toml`に書いた提供元と混ざらない名前にする。 */
 export function codexProviderKey(endpoint: Pick<LocalInferenceEndpoint, 'id'>): string {
   return `agent_local_${endpoint.id}`;

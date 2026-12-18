@@ -128,6 +128,10 @@ import type {
 } from './loop/goalEvaluatorProcess';
 import { normalizeSendOn, type SendOnMode } from './view/sendKey';
 import type { HistoryGroupBy } from './util/sessionGrouping';
+import {
+  parseLocalInferenceEndpoints,
+  type ParsedLocalInferenceEndpoints,
+} from './localInference/endpoint';
 import { parseSessionPresets, type SessionPreset } from './sessionPresets';
 
 export function readHtmlReportIncludeRequest(): boolean {
@@ -1537,6 +1541,12 @@ export interface SessionPresetsConfig {
 export function readSessionPresetsConfig(): SessionPresetsConfig {
   const c = vscode.workspace.getConfiguration('agent');
   return parseSessionPresets(c.get<unknown>('sessionPresets'));
+}
+
+/** ローカルの推論先の登録（`agent.localInference.endpoints`。Issue #2422）。検証は`src/localInference/endpoint.ts`。 */
+export function readLocalInferenceEndpoints(): ParsedLocalInferenceEndpoints {
+  const c = vscode.workspace.getConfiguration('agent');
+  return parseLocalInferenceEndpoints(c.get<unknown>('localInference.endpoints'));
 }
 
 /** ワークフロー実行（design.md §16）の設定。 */

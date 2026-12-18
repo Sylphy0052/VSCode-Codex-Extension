@@ -24,11 +24,11 @@ export interface ClaudeBuildInput {
    */
   pluginDirs?: readonly string[];
   /**
-   * プロファイルの会話で、既定の`settings.json`を`--settings`で読ませる（Issue #2427）。
-   * プロファイルの設定ディレクトリは`settings.json`を共有しないため、hooksと`enabledPlugins`を
-   * ここから得る。
+   * `--settings`の値（ファイルのパスかJSON）。プロファイルの会話は、設定ディレクトリが
+   * `settings.json`を共有しないため、hooksと`enabledPlugins`を得るのに既定のものを渡す
+   * （Issue #2427）。ローカルの会話は、推論先の指定を渡す（Issue #2422）。
    */
-  profileSettings?: string;
+  settings?: string;
 }
 
 export interface ClaudeBuildResult {
@@ -93,7 +93,7 @@ export function buildClaudeStreamArgs(input: ClaudeBuildInput): ClaudeBuildResul
     'stdio',
     ...targetArgs(input),
     ...pluginDirArgs(input.pluginDirs ?? [], warnings),
-    ...(input.profileSettings === undefined ? [] : ['--settings', input.profileSettings]),
+    ...(input.settings === undefined ? [] : ['--settings', input.settings]),
     ...configArgs(input.config, warnings),
   ];
   return { args, warnings };
