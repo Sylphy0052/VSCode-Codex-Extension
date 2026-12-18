@@ -5,7 +5,8 @@ import type { PreviewListView, PreviewRequest, PreviewResult } from './previewPr
 /**
  * 会話のプレビュー用ポート（Issue #2410）。会話の出力に出た開発サーバーのURLを、実行環境と
  * ポートごとに並べる。確認済みのURLだけに「隣で開く」を付け、未確認のものは理由だけ出す。
- * 一覧を出しても自動では開かない。
+ * 一覧を出しても自動では開かない。「プレビューを開く」は、この会話の画面が開いていればそこへ戻り、
+ * 無ければ候補が1件のときだけ確認を出して開く（Issue #2431）。
  */
 export function PreviewPanel({
   bridge,
@@ -38,23 +39,48 @@ export function PreviewPanel({
     run({ op: 'list' }, (result) => {
       if (result.kind === 'list') setList(result.list);
     });
+  const settle = (result: PreviewResult) => {
+    if (result.kind === 'list') return;
+    if (result.kind === 'choose') {
+      setList(result.list);
+      setMessage(result.reason);
+      return;
+    }
+    const text =
+      result.kind === 'unavailable'
+        ? result.reason
+        : result.reused
+          ? `${result.uri} の画面へ戻りました。`
+          : `${result.uri} を開きました。`;
+    setMessage(text);
+    // 開いた画面や、開けなかった理由（止まった・持ち主が替わった）を、出している一覧にも反映する
+    if (list)
+      run({ op: 'list' }, (next) => {
+        if (next.kind === 'list') setList(next.list);
+        setMessage(text);
+      });
+  };
   const open = (index: number) => {
     const snapshot = list?.snapshot;
     if (snapshot === undefined) return;
-    run({ op: 'open', snapshot, index }, (result) => {
-      if (result.kind === 'opened') setMessage(`${result.uri} を開きました。`);
-      // 開けなかった理由（止まった・持ち主が替わった）を一覧にも反映する
-      else if (result.kind === 'unavailable')
-        run({ op: 'list' }, (next) => {
-          if (next.kind === 'list') setList(next.list);
-          setMessage(result.reason);
-        });
-    });
+    run({ op: 'open', snapshot, index }, settle);
   };
+  // 開く操作はVS Codeに確認と画面を出すので、ブラウザーでは一覧だけを出す
+  const canOpen = bridge.browser !== true;
 
   return (
     <section aria-label="プレビュー用ポート">
       <div class="toolbar">
+        {canOpen && (
+          <button
+            type="button"
+            class="btn"
+            disabled={busy}
+            onClick={() => run({ op: 'preview' }, settle)}
+          >
+            プレビューを開く
+          </button>
+        )}
         <button type="button" class="btn" disabled={busy} onClick={refresh}>
           {list ? 'ポートの一覧を更新' : 'プレビュー用ポートを確認'}
         </button>
@@ -79,9 +105,9 @@ export function PreviewPanel({
                 {list.environmentId} · ポート{entry.port} · {entry.uri}
                 {entry.reason ? `（${entry.reason}）` : ''}
               </span>
-              {entry.verified && (
+              {canOpen && entry.verified && (
                 <button type="button" class="btn" disabled={busy} onClick={() => open(index)}>
-                  隣で開く
+                  {entry.opened ? '開いている画面へ戻る' : '隣で開く'}
                 </button>
               )}
             </div>

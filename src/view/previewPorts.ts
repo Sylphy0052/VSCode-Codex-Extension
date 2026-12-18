@@ -138,7 +138,8 @@ interface Slot {
   entries: Map<string, Registered>;
 }
 
-function slotKey(s: PreviewScope): string {
+/** 会話（起動世代まで）を1つに決めるキー。 */
+export function scopeKey(s: PreviewScope): string {
   return JSON.stringify([s.provider, s.environmentId, s.rootId, s.generation, s.sessionId]);
 }
 
@@ -158,7 +159,7 @@ export class PreviewRegistry {
 
   /** 会話の出力から候補を登録する。出力は会話の最初からの全文を想定する。 */
   register(scope: PreviewScope, output: string): void {
-    const key = slotKey(scope);
+    const key = scopeKey(scope);
     let slot = this.slots.get(key);
     if (!slot) {
       slot = { scope: { ...scope }, entries: new Map() };
@@ -211,7 +212,7 @@ export class PreviewRegistry {
 
   /** ポートの応答を確かめた結果を戻す。応答しなければ、出力にURLが出直すまで開かない。 */
   markProbe(scope: PreviewScope, uri: string, ok: boolean): void {
-    const entry = this.slots.get(slotKey(scope))?.entries.get(uri);
+    const entry = this.slots.get(scopeKey(scope))?.entries.get(uri);
     if (!entry) return;
     if (ok) {
       if (!isLost(entry)) {
@@ -226,7 +227,7 @@ export class PreviewRegistry {
 
   /** 確かめる対象（失効していない候補）。 */
   probeTargets(scope: PreviewScope): PreviewCandidate[] {
-    const slot = this.slots.get(slotKey(scope));
+    const slot = this.slots.get(scopeKey(scope));
     if (!slot) return [];
     return [...slot.entries.values()]
       .filter((e) => !e.superseded && !isLost(e))
@@ -267,7 +268,7 @@ export class PreviewRegistry {
 
   /** 終了した会話・切り替わった接続の登録を消す。`live`に無い会話の登録を残さない。 */
   retain(live: readonly PreviewScope[]): void {
-    const keep = new Set(live.map(slotKey));
+    const keep = new Set(live.map(scopeKey));
     for (const key of this.slots.keys()) if (!keep.has(key)) this.slots.delete(key);
   }
 }

@@ -2,12 +2,37 @@ import { randomUUID } from 'node:crypto';
 import * as net from 'node:net';
 import type { ConversationTarget } from '../provider/conversation';
 import type { PreviewListView, PreviewResult } from '../webview/missionControl/previewProtocol';
-import { PreviewRegistry, type PreviewList, type PreviewScope } from './previewPorts';
+import type { PreviewPage } from './previewPages';
+import { PreviewRegistry, scopeKey, type PreviewList, type PreviewScope } from './previewPorts';
 
 /** 会話の選択。出力は会話の最初からの全文。 */
 export interface PreviewSelection {
   target: ConversationTarget;
   output: string;
+  /** 会話の作業フォルダー。表示に使う（`rootId`はCLIによってパスとは限らない）。 */
+  place?: string | undefined;
+}
+
+/** 開く前に利用者へ見せる内容（Issue #2431）。 */
+export interface PreviewConfirmation {
+  uri: string;
+  /** 実際に表示するURL。転送が無ければ`uri`と同じ。 */
+  external: string;
+  port: number;
+  environmentId: string;
+  place: string;
+  /** 以前の転送先。転送先が変わったときだけある。 */
+  previousExternal?: string | undefined;
+}
+
+/** 会話と対応づけた画面の管理（`PreviewPages`）。 */
+export interface PreviewPageStore {
+  live(): PreviewPage[];
+  find(scope: PreviewScope, port: number): PreviewPage | undefined;
+  reveal(scope: PreviewScope, port: number): boolean;
+  show(page: PreviewPage): void;
+  release(page: PreviewPage, reason: string): void;
+  detach(page: PreviewPage): void;
 }
 
 export interface PreviewDeps {
@@ -16,12 +41,25 @@ export interface PreviewDeps {
   /** ポートが応答するかを確かめる。拡張ホストの実行環境で接続する。 */
   probe(port: number): Promise<boolean>;
   /** 開く前に利用者へ確かめる。開くなら真。 */
-  confirm(uri: string, port: number, environmentId: string): Promise<boolean>;
-  /** 確認済みのURLを開く。転送先への変換もここで行う。 */
-  open(uri: string): Promise<void>;
+  confirm(confirmation: PreviewConfirmation): Promise<boolean>;
+  /**
+   * 実際に表示するURLへ変換する（`asExternalUri`）。転送は利用者や環境の都合で変わりうるので、
+   * 結果を使い回さず、開く・戻るたびに呼ぶ。
+   */
+  resolve(uri: string): Promise<string>;
+  pages: PreviewPageStore;
 }
 
 const STALE_LIST_REASON = '一覧が古くなりました。更新してから選び直してください。';
+const SWITCHED_REASON = '確認の間に画面が切り替わったため開きませんでした。';
+
+function unavailable(reason: string, stale: boolean): PreviewResult {
+  return { kind: 'unavailable', reason, stale };
+}
+
+function originOf(uri: string): string {
+  return new URL(uri).origin;
+}
 
 function scopeOf(target: ConversationTarget): PreviewScope {
   return {
@@ -33,16 +71,15 @@ function scopeOf(target: ConversationTarget): PreviewScope {
   };
 }
 
-function scopeKey(s: PreviewScope): string {
-  return JSON.stringify([s.provider, s.environmentId, s.rootId, s.generation, s.sessionId]);
-}
-
 /**
  * Mission Controlの会話からプレビュー用ポートを一覧し、選んだURLを開く（Issue #2410）。
  *
  * 自動では開かない。開くのは利用者が一覧から選び、確認ダイアログで承諾したときだけで、
  * その直前にもう一度確かめる。拡張ホストと別の実行環境の会話は、ポートを確かめられないので
  * 未確認のまま出す。
+ *
+ * 開いた画面は会話とポートに対応づけ、次からは同じ画面へ戻る（Issue #2431）。戻る前にも
+ * ポートと転送先を確かめ、どちらかが変わっていれば以前のページを使わずに確認からやり直す。
  */
 export class MissionControlPreviews {
   private readonly registry = new PreviewRegistry();
@@ -57,6 +94,20 @@ export class MissionControlPreviews {
     this.registry.retain(scopes);
     const keep = new Set(scopes.map(scopeKey));
     for (const key of this.snapshots.keys()) if (!keep.has(key)) this.snapshots.delete(key);
+    this.syncPages();
+  }
+
+  /**
+   * 台帳と食い違った画面の対応を外す。止まった・別の会話にポートを取られた画面は中身も消す。
+   * 会話が終わった・接続し直されただけなら、サーバーは動いているかもしれないのでページは残し、
+   * 対応だけを外す（次に開くときは確認からやり直す）。
+   */
+  private syncPages(): void {
+    for (const page of this.deps.pages.live()) {
+      const entry = this.listFor(page.scope).entries.find((e) => e.uri === page.uri);
+      if (!entry) this.deps.pages.detach(page);
+      else if (!entry.verified) this.deps.pages.release(page, entry.reason ?? '未確認です');
+    }
   }
 
   async run(
@@ -73,6 +124,7 @@ export class MissionControlPreviews {
       );
     const scope = scopeOf(selection.target);
     if (request.op === 'list') return { kind: 'list', list: await this.list(scope, selection) };
+    if (request.op === 'preview') return this.preview(scope, selection, isCurrent);
     if (
       request.op === 'open' &&
       'snapshot' in request &&
@@ -84,7 +136,7 @@ export class MissionControlPreviews {
       const last = this.snapshots.get(scopeKey(scope));
       const uri = last?.uris[request.index];
       if (!last || uri === undefined || last.id !== request.snapshot)
-        return { kind: 'unavailable', reason: STALE_LIST_REASON, stale: true };
+        return unavailable(STALE_LIST_REASON, true);
       return this.open(scope, selection, uri, isCurrent);
     }
     throw new Error('プレビューの要求を解釈できません。');
@@ -104,6 +156,7 @@ export class MissionControlPreviews {
         `この会話の実行環境（${scope.environmentId}）は、このウィンドウ（${this.deps.hostEnvironmentId}）と違うため、ポートを確かめられません。`,
       );
     }
+    this.syncPages();
     const list = this.listFor(scope);
     const id = randomUUID();
     this.snapshots.set(scopeKey(scope), { id, uris: list.entries.map((e) => e.uri) });
@@ -115,14 +168,34 @@ export class MissionControlPreviews {
         port: e.port,
         uri: e.uri,
         verified: e.verified,
+        opened: this.deps.pages.find(scope, e.port)?.uri === e.uri,
         ...(e.reason ? { reason: e.reason } : {}),
       })),
       notes,
     };
   }
 
+  /** 開いている画面が1つならそこへ戻り、無ければ確認済みの候補が1件のときだけ開く。 */
+  private async preview(
+    scope: PreviewScope,
+    selection: PreviewSelection,
+    isCurrent: () => boolean,
+  ): Promise<PreviewResult> {
+    const list = await this.list(scope, selection);
+    const verified = list.entries.filter((e) => e.verified);
+    const opened = verified.filter((e) => e.opened);
+    const candidates = opened.length > 0 ? opened : verified;
+    const [only] = candidates;
+    if (only && candidates.length === 1) return this.open(scope, selection, only.uri, isCurrent);
+    const reason = only
+      ? '候補が複数あります。開く画面を一覧から選んでください。'
+      : '開ける候補がありません。';
+    return { kind: 'choose', list, reason };
+  }
+
   private async verifiedEntry(scope: PreviewScope, uri: string) {
     await this.probeAll(scope);
+    this.syncPages();
     return this.listFor(scope).entries.find((e) => e.uri === uri);
   }
 
@@ -140,31 +213,47 @@ export class MissionControlPreviews {
     uri: string,
     isCurrent: () => boolean,
   ): Promise<PreviewResult> {
+    const { pages } = this.deps;
     if (scope.environmentId !== this.deps.hostEnvironmentId)
-      return {
-        kind: 'unavailable',
-        reason: '別の実行環境の会話のため、このウィンドウからは開けません。',
-        stale: false,
-      };
+      return unavailable('別の実行環境の会話のため、このウィンドウからは開けません。', false);
     // 開く直前に確かめ直す。一覧を出した後に持ち主が替わった・止まった場合は開かない
     this.registry.register(scope, selection.output);
     const entry = await this.verifiedEntry(scope, uri);
-    if (!entry?.verified)
-      return { kind: 'unavailable', reason: entry?.reason ?? STALE_LIST_REASON, stale: true };
-    if (!(await this.deps.confirm(uri, entry.port, scope.environmentId)))
-      return { kind: 'unavailable', reason: '開くのを取りやめました。', stale: false };
-    // 確認ダイアログに待ち時間の上限は無い。待つ間に画面が切り替わった・サーバーが止まった場合も開かない
-    if (!isCurrent())
-      return {
-        kind: 'unavailable',
-        reason: '確認の間に画面が切り替わったため開きませんでした。',
-        stale: true,
-      };
+    if (!entry?.verified) return unavailable(entry?.reason ?? STALE_LIST_REASON, true);
+    const { port } = entry;
+    const place = selection.place ?? scope.rootId;
+    const external = await this.deps.resolve(uri);
+    const current = pages.find(scope, port);
+    if (current?.uri === uri && current.external === external) {
+      if (!isCurrent()) return unavailable(SWITCHED_REASON, true);
+      pages.reveal(scope, port);
+      return { kind: 'opened', uri, reused: true };
+    }
+    // 転送先が変わったら、以前のページは別の接続先のものになりうるので先に消す
+    const previousExternal =
+      current && originOf(current.external) !== originOf(external) ? current.external : undefined;
+    if (current && previousExternal) pages.release(current, `転送先が ${external} に変わりました`);
+    const accepted = await this.deps.confirm({
+      uri,
+      external,
+      port,
+      environmentId: scope.environmentId,
+      place,
+      previousExternal,
+    });
+    if (!accepted) return unavailable('開くのを取りやめました。', false);
+    // 確認ダイアログに待ち時間の上限は無い。待つ間に画面が切り替わった・サーバーが止まった・
+    // 転送先が変わった場合も開かない
+    if (!isCurrent()) return unavailable(SWITCHED_REASON, true);
     const again = await this.verifiedEntry(scope, uri);
-    if (!again?.verified)
-      return { kind: 'unavailable', reason: again?.reason ?? STALE_LIST_REASON, stale: true };
-    await this.deps.open(uri);
-    return { kind: 'opened', uri };
+    if (!again?.verified) return unavailable(again?.reason ?? STALE_LIST_REASON, true);
+    if ((await this.deps.resolve(uri)) !== external)
+      return unavailable(
+        '確認の間に転送先が変わったため開きませんでした。もう一度選んでください。',
+        true,
+      );
+    pages.show({ scope, port, uri, external, place });
+    return { kind: 'opened', uri, reused: false };
   }
 }
 
