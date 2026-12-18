@@ -1,6 +1,11 @@
 import { MissionControlArtifacts } from './missionControlArtifacts';
 import { MissionControlDocuments } from './missionControlDocuments';
-import { MissionControlPreviews, probeLoopbackPort } from './missionControlPreviews';
+import {
+  MissionControlPreviews,
+  probeLoopbackPort,
+  type PreviewConfirmation,
+} from './missionControlPreviews';
+import { PreviewPages } from './previewPages';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -289,7 +294,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     hostEnvironmentId: vscode.env.remoteName ?? 'local',
     probe: (port) => probeLoopbackPort(port),
     confirm: confirmPreview,
-    open: openPreview,
+    resolve: resolvePreviewUri,
+    pages: new PreviewPages(),
   });
   private readonly health = new ProviderHealth();
   /** このウィンドウで添付に選ばせたファイル（Issue #2402）。照合はここにあるパスだけ調べる。 */
@@ -1760,7 +1766,11 @@ export class MissionControlViewManager implements vscode.Disposable {
       selected.revision === expectedRevision &&
       panel?.visible === true &&
       selected.target.windowId === this.windowId
-        ? { target: selected.target, output: selected.output }
+        ? {
+            target: selected.target,
+            output: selected.output,
+            place: this.host?.gitScreen?.resolve(selected.target)?.cwd,
+          }
         : undefined;
     const isCurrent = () => this.panel === panel && epoch === this.historyEpoch;
     const reply = (result: Record<string, unknown>) => {
@@ -2143,7 +2153,8 @@ function escapeAttribute(value: string): string {
  * 確認済みのプレビューURLをエディタの隣で開く（Issue #2410）。リモートでは`asExternalUri`で
  * ポートの転送先へ変換する。内蔵ブラウザが使えなければ既定のブラウザで開く。
  */
-async function openPreview(uri: string): Promise<void> {
+/** 会話の出力に出たURLを、この端末で開けるURLへ変換する（リモートではポートの転送先になる）。 */
+async function resolvePreviewUri(uri: string): Promise<string> {
   let external: vscode.Uri;
   try {
     external = await vscode.env.asExternalUri(vscode.Uri.parse(uri));
@@ -2152,29 +2163,24 @@ async function openPreview(uri: string): Promise<void> {
       'ポートの転送先を用意できませんでした。「ポート」ビューで転送の状態を確かめてください。',
     );
   }
-  try {
-    await vscode.commands.executeCommand('simpleBrowser.api.open', external, {
-      viewColumn: vscode.ViewColumn.Beside,
-      preserveFocus: true,
-    });
-    return;
-  } catch {
-    // 内蔵ブラウザ（Simple Browser）が無効・未導入なら既定のブラウザへ倒す
-  }
-  if (!(await vscode.env.openExternal(external)))
-    throw new Error(
-      'プレビューを開けませんでした。内蔵ブラウザが有効か、既定のブラウザを開けるかを確かめてください。',
-    );
+  if (external.scheme !== 'http' && external.scheme !== 'https')
+    throw new Error('ポートの転送先がhttpでもhttpsでもないため開けません。');
+  return external.toString(true);
 }
 
-/** 開く前に、URL・ポート・実行環境を示して確かめる。会話の出力（外部由来）に出たURLのため。 */
-async function confirmPreview(uri: string, port: number, environmentId: string): Promise<boolean> {
+/** 開く前に、URL・作業場所・転送先を示して確かめる。会話の出力（外部由来）に出たURLのため。 */
+async function confirmPreview(c: PreviewConfirmation): Promise<boolean> {
+  const detail = [
+    `作業場所: ${c.place}（${c.environmentId}・ポート${String(c.port)}）`,
+    ...(c.external === c.uri ? [] : [`転送先: ${c.external}`]),
+    ...(c.previousExternal
+      ? [`前に開いたときの転送先（${c.previousExternal}）から変わっています。`]
+      : []),
+    '開発サーバーのURLであることを確かめてから開いてください。',
+  ].join('\n');
   const choice = await vscode.window.showWarningMessage(
-    `会話の出力に出たURLを開きます: ${uri}（${environmentId}・ポート${String(port)}）`,
-    {
-      modal: true,
-      detail: '開発サーバーのURLであることを確かめてから開いてください。',
-    },
+    `会話の出力に出たURLを開きます: ${c.uri}`,
+    { modal: true, detail },
     '開く',
   );
   return choice === '開く';

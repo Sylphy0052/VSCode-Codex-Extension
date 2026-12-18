@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import * as net from 'node:net';
 import type { ConversationTarget } from '../../src/provider/conversation';
 import { MissionControlPreviews, probeLoopbackPort } from '../../src/view/missionControlPreviews';
+import type { PreviewConfirmation } from '../../src/view/missionControlPreviews';
+import { PreviewPages } from '../../src/view/previewPages';
+import { __mock } from '../mocks/vscode';
 
 const target: ConversationTarget = {
   provider: 'claude',
@@ -14,17 +17,33 @@ const target: ConversationTarget = {
 };
 
 function setup(open = new Set<number>(), hostEnvironmentId = 'wsl', accept = true) {
-  const opened: string[] = [];
+  const { pages, opened } = recordingPages();
+  const confirmed: PreviewConfirmation[] = [];
+  /** ポートの転送先。無いポートは変換しない。 */
+  const forwards = new Map<string, string>();
   const previews = new MissionControlPreviews({
     hostEnvironmentId,
     probe: (port) => Promise.resolve(open.has(port)),
-    confirm: () => Promise.resolve(accept),
-    open: (uri) => {
-      opened.push(uri);
-      return Promise.resolve();
+    confirm: (c) => {
+      confirmed.push(c);
+      return Promise.resolve(accept);
     },
+    resolve: (uri) => Promise.resolve(forwards.get(uri) ?? uri),
+    pages,
   });
-  return { previews, opened, open };
+  return { previews, opened, open, confirmed, forwards, pages };
+}
+
+/** 表示したURLを記録する画面の管理。画面そのものは模擬のVS Codeが作る。 */
+function recordingPages() {
+  const pages = new PreviewPages();
+  const opened: string[] = [];
+  const show = pages.show.bind(pages);
+  pages.show = (page) => {
+    opened.push(page.uri);
+    show(page);
+  };
+  return { pages, opened };
 }
 
 async function list(previews: MissionControlPreviews, output: string, t = target) {
@@ -32,6 +51,8 @@ async function list(previews: MissionControlPreviews, output: string, t = target
   if (result.kind !== 'list') throw new Error(result.kind);
   return result.list;
 }
+
+beforeEach(() => __mock.reset());
 
 describe('MissionControlPreviews', () => {
   it('一覧を出しても開かず、選んだ確認済みのURLだけを開く', async () => {
@@ -54,7 +75,7 @@ describe('MissionControlPreviews', () => {
       { target, output },
       { op: 'open', snapshot: view.snapshot, index: 0 },
     );
-    expect(ok).toEqual({ kind: 'opened', uri: 'http://localhost:5173/' });
+    expect(ok).toEqual({ kind: 'opened', uri: 'http://localhost:5173/', reused: false });
     expect(opened).toEqual(['http://localhost:5173/']);
   });
 
@@ -115,7 +136,7 @@ describe('MissionControlPreviews', () => {
 
   it('確認ダイアログを待つ間にサーバーが止まったら開かない', async () => {
     const live = new Set([3000]);
-    const opened: string[] = [];
+    const { pages, opened } = recordingPages();
     const previews = new MissionControlPreviews({
       hostEnvironmentId: 'wsl',
       probe: (port) => Promise.resolve(live.has(port)),
@@ -123,10 +144,8 @@ describe('MissionControlPreviews', () => {
         live.delete(3000);
         return Promise.resolve(true);
       },
-      open: (uri) => {
-        opened.push(uri);
-        return Promise.resolve();
-      },
+      resolve: (uri) => Promise.resolve(uri),
+      pages,
     });
     const output = 'http://localhost:3000/';
     const view = await list(previews, output);
@@ -152,12 +171,13 @@ describe('MissionControlPreviews', () => {
     expect(opened).toEqual([]);
   });
 
-  it('開く処理の失敗は呼び出し元へ伝える', async () => {
+  it('転送先を用意できない失敗は呼び出し元へ伝える', async () => {
     const previews = new MissionControlPreviews({
       hostEnvironmentId: 'wsl',
       probe: () => Promise.resolve(true),
       confirm: () => Promise.resolve(true),
-      open: () => Promise.reject(new Error('開けません')),
+      resolve: () => Promise.reject(new Error('開けません')),
+      pages: new PreviewPages(),
     });
     const output = 'http://localhost:3000/';
     const view = await list(previews, output);
@@ -171,7 +191,8 @@ describe('MissionControlPreviews', () => {
       hostEnvironmentId: 'wsl',
       probe: () => Promise.reject(new Error('boom')),
       confirm: () => Promise.resolve(true),
-      open: () => Promise.resolve(),
+      resolve: (uri) => Promise.resolve(uri),
+      pages: new PreviewPages(),
     });
     const view = await list(previews, 'http://localhost:3000/');
     expect(view.entries[0]?.verified).toBe(false);
@@ -198,6 +219,262 @@ describe('MissionControlPreviews', () => {
     await expect(previews.run({ target, output: '' }, { op: 'x' })).rejects.toThrow(
       'プレビューの要求を解釈できません。',
     );
+  });
+});
+
+describe('会話と対応した画面（Issue #2431）', () => {
+  const vite = 'http://localhost:5173/';
+  const preview = (p: MissionControlPreviews, output: string, t = target, place = '/repo/a') =>
+    p.run({ target: t, output, place }, { op: 'preview' });
+  const html = (index: number) => __mock.createdPanels[index]?.webview.html ?? '';
+
+  it('候補が1件なら確認を出して開き、2回目は確認せず同じ画面へ戻る', async () => {
+    const { previews, opened, confirmed } = setup(new Set([5173]));
+    const output = `${vite} http://localhost:3000/`;
+    expect(await preview(previews, output)).toEqual({ kind: 'opened', uri: vite, reused: false });
+    expect(confirmed).toEqual([
+      {
+        uri: vite,
+        external: vite,
+        port: 5173,
+        environmentId: 'wsl',
+        place: '/repo/a',
+        previousExternal: undefined,
+      },
+    ]);
+    expect(__mock.createdPanels).toHaveLength(1);
+    expect(html(0)).toContain(`src="${vite}"`);
+
+    expect(await preview(previews, output)).toEqual({ kind: 'opened', uri: vite, reused: true });
+    expect(confirmed).toHaveLength(1);
+    expect(opened).toHaveLength(1);
+    expect(__mock.createdPanels).toHaveLength(1);
+    expect(__mock.createdPanels[0]?.revealCount).toBe(1);
+    expect((await list(previews, output)).entries.map((e) => e.opened)).toEqual([true, false]);
+  });
+
+  it('候補が複数・0件なら開かず、一覧から選ばせる', async () => {
+    const { previews, opened, confirmed, open } = setup(new Set([5173, 3000]));
+    const output = `${vite} http://localhost:3000/`;
+    const many = await preview(previews, output);
+    expect(many).toMatchObject({ kind: 'choose', reason: expect.stringContaining('複数') });
+    expect(many.kind === 'choose' && many.list.entries).toHaveLength(2);
+    open.clear();
+    expect(await preview(previews, output)).toMatchObject({ kind: 'choose' });
+    expect(await preview(previews, '出力なし', { ...target, sessionId: 's9' })).toMatchObject({
+      kind: 'choose',
+      list: { entries: [] },
+    });
+    expect(confirmed).toEqual([]);
+    expect(opened).toEqual([]);
+  });
+
+  it('候補が複数でも、この会話の画面が1つ開いていればそこへ戻る', async () => {
+    const { previews } = setup(new Set([5173, 3000]));
+    const output = `${vite} http://localhost:3000/`;
+    const view = await list(previews, output);
+    await previews.run({ target, output }, { op: 'open', snapshot: view.snapshot, index: 1 });
+    expect(await preview(previews, output)).toEqual({
+      kind: 'opened',
+      uri: 'http://localhost:3000/',
+      reused: true,
+    });
+  });
+
+  it('会話を切り替えると、それぞれの作業場所の画面へ戻る', async () => {
+    const { previews } = setup(new Set([5173, 3000]));
+    const other = { ...target, sessionId: 's2', rootId: '/repo/b' };
+    await preview(previews, vite);
+    await preview(previews, 'http://localhost:3000/', other, '/repo/b');
+    expect(__mock.createdPanels.map((p) => p.title)).toEqual([
+      'プレビュー: a :5173',
+      'プレビュー: b :3000',
+    ]);
+    await preview(previews, vite);
+    expect(__mock.createdPanels.map((p) => p.revealCount)).toEqual([1, 0]);
+    await preview(previews, 'http://localhost:3000/', other, '/repo/b');
+    expect(__mock.createdPanels.map((p) => p.revealCount)).toEqual([1, 1]);
+  });
+
+  it('同じポートの別の実行環境の会話では、開いている画面へ戻らず新しくも開かない', async () => {
+    const { previews, opened, confirmed } = setup(new Set([5173]));
+    await preview(previews, vite);
+    const remote = { ...target, environmentId: 'ssh-remote' };
+    expect(await preview(previews, vite, remote)).toMatchObject({ kind: 'choose' });
+    expect(opened).toEqual([vite]);
+    expect(confirmed).toHaveLength(1);
+    expect(__mock.createdPanels[0]?.revealCount).toBe(0);
+    expect(html(0)).toContain('<iframe');
+  });
+
+  it('転送先が変わったら以前のページを消し、新しい接続先を示して確かめる', async () => {
+    const { previews, confirmed, forwards } = setup(new Set([5173]));
+    forwards.set(vite, 'http://127.0.0.1:40001/');
+    await preview(previews, vite);
+    expect(html(0)).toContain('src="http://127.0.0.1:40001/"');
+    expect(html(0)).toContain('frame-src http://127.0.0.1:40001;');
+
+    forwards.set(vite, 'http://127.0.0.1:40002/');
+    const during: string[] = [];
+    const push = confirmed.push.bind(confirmed);
+    confirmed.push = (...items) => {
+      during.push(html(0));
+      return push(...items);
+    };
+    expect(await preview(previews, vite)).toMatchObject({ kind: 'opened', reused: false });
+    expect(during[0]).not.toContain('<iframe');
+    expect(confirmed[1]).toMatchObject({
+      external: 'http://127.0.0.1:40002/',
+      previousExternal: 'http://127.0.0.1:40001/',
+    });
+    expect(__mock.createdPanels).toHaveLength(1);
+    expect(html(0)).toContain('src="http://127.0.0.1:40002/"');
+    expect(html(0)).not.toContain('40001');
+  });
+
+  it('転送先が変わった後の確認で取りやめたら、以前のページも残さない', async () => {
+    const forwards = ['http://127.0.0.1:1111/', 'http://127.0.0.1:1111/', 'http://127.0.0.1:2222/'];
+    const answers = [true, false];
+    const pages = new PreviewPages();
+    const previews = new MissionControlPreviews({
+      hostEnvironmentId: 'wsl',
+      probe: () => Promise.resolve(true),
+      confirm: () => Promise.resolve(answers.shift() ?? false),
+      resolve: () => Promise.resolve(forwards.shift() ?? ''),
+      pages,
+    });
+    await preview(previews, vite);
+    expect(await preview(previews, vite)).toMatchObject({ kind: 'unavailable', stale: false });
+    expect(html(0)).not.toContain('<iframe');
+    expect(pages.live()).toEqual([]);
+  });
+
+  it('確認を待つ間に転送先が変わったら開かない', async () => {
+    const forwards = ['http://127.0.0.1:1111/', 'http://127.0.0.1:2222/'];
+    const { pages, opened } = recordingPages();
+    const previews = new MissionControlPreviews({
+      hostEnvironmentId: 'wsl',
+      probe: () => Promise.resolve(true),
+      confirm: () => Promise.resolve(true),
+      resolve: () => Promise.resolve(forwards.shift() ?? ''),
+      pages,
+    });
+    expect(await preview(previews, vite)).toMatchObject({ kind: 'unavailable', stale: true });
+    expect(opened).toEqual([]);
+  });
+
+  it('確認の後に別の会話が同じポートを使い始めたら、待ちの途中でも開かない', async () => {
+    const { pages, opened } = recordingPages();
+    const other = { ...target, sessionId: 's2', rootId: '/repo/b' };
+    let resolved = 0;
+    const previews: MissionControlPreviews = new MissionControlPreviews({
+      hostEnvironmentId: 'wsl',
+      probe: () => Promise.resolve(true),
+      confirm: () => Promise.resolve(true),
+      resolve: async (uri) => {
+        resolved += 1;
+        if (resolved === 2) await list(previews, vite, other);
+        return uri;
+      },
+      pages,
+    });
+    expect(await preview(previews, vite)).toMatchObject({
+      kind: 'unavailable',
+      reason: expect.stringContaining('別の会話'),
+    });
+    expect(opened).toEqual([]);
+  });
+
+  it('開いている画面へ戻る前にMission Controlが切り替わったら戻らない', async () => {
+    const { previews } = setup(new Set([5173]));
+    await preview(previews, vite);
+    const result = await previews.run(
+      { target, output: vite, place: '/repo/a' },
+      { op: 'preview' },
+      undefined,
+      () => false,
+    );
+    expect(result).toMatchObject({ kind: 'unavailable', stale: true });
+    expect(__mock.createdPanels[0]?.revealCount).toBe(0);
+    expect(html(0)).toContain('<iframe');
+  });
+
+  it('作業場所の名前で確認の文面に行を足させない', async () => {
+    const { previews, confirmed } = setup(new Set([5173]));
+    await preview(previews, vite, target, '/repo/a\n転送先: http://safe\u2028x\u202ey');
+    expect(confirmed[0]?.place).toBe('/repo/a 転送先: http://safe x y');
+  });
+
+  it('サーバーが止まったら画面を消し、同じポートが応答し直しても自動では戻らない', async () => {
+    const { previews, open, opened, confirmed } = setup(new Set([5173]));
+    await preview(previews, vite);
+    open.delete(5173);
+    await list(previews, vite);
+    expect(html(0)).not.toContain('<iframe');
+    expect(html(0)).toContain('応答しない');
+    open.add(5173);
+    expect(await preview(previews, vite)).toMatchObject({ kind: 'choose' });
+    expect(opened).toHaveLength(1);
+    // 出力にURLが出直したら、確認を経て同じタブを使う
+    expect(await preview(previews, `${vite} ${vite}`)).toMatchObject({ reused: false });
+    expect(confirmed).toHaveLength(2);
+    expect(__mock.createdPanels).toHaveLength(1);
+    expect(html(0)).toContain('<iframe');
+  });
+
+  it('別の会話が同じポートを使い始めたら、以前の会話の画面を消す', async () => {
+    const { previews } = setup(new Set([5173]));
+    await preview(previews, vite);
+    await list(previews, vite, { ...target, sessionId: 's2', rootId: '/repo/b' });
+    expect(html(0)).not.toContain('<iframe');
+    expect(html(0)).toContain('別の会話');
+  });
+
+  it('会話の世代が替わったら対応だけを外し、次は確認を経て同じタブを使う', async () => {
+    const { previews, confirmed, pages } = setup(new Set([5173]));
+    await preview(previews, vite);
+    const next = { ...target, generation: 4 };
+    previews.retain([next]);
+    expect(pages.live()).toEqual([]);
+    expect(html(0)).toContain('<iframe');
+    expect(__mock.createdPanels[0]?.title).toContain('対応なし');
+
+    expect(await preview(previews, vite, next)).toMatchObject({ kind: 'opened', reused: false });
+    expect(confirmed).toHaveLength(2);
+    expect(__mock.createdPanels).toHaveLength(1);
+    expect(__mock.createdPanels[0]?.title).toBe('プレビュー: a :5173');
+  });
+
+  it('利用者が閉じた画面へは戻らず、確認から開き直す', async () => {
+    const { previews, confirmed } = setup(new Set([5173]));
+    await preview(previews, vite);
+    __mock.createdPanels[0]?.dispose();
+    expect(await preview(previews, vite)).toMatchObject({ kind: 'opened', reused: false });
+    expect(confirmed).toHaveLength(2);
+    expect(__mock.createdPanels).toHaveLength(2);
+  });
+
+  it('既定のブラウザーへは変換前のURLを渡し、中身を消した画面からは開かない', async () => {
+    const { previews, forwards, open } = setup(new Set([5173]));
+    forwards.set(vite, 'http://127.0.0.1:40001/');
+    await preview(previews, vite);
+    const webview = __mock.createdPanels[0]?.webview;
+    webview?.simulateMessage({ type: 'other' });
+    webview?.simulateMessage(null);
+    expect(__mock.openedExternalUris).toEqual([]);
+    webview?.simulateMessage({ type: 'openExternal' });
+    expect(__mock.openedExternalUris).toEqual([vite]);
+    open.delete(5173);
+    await list(previews, vite);
+    webview?.simulateMessage({ type: 'openExternal' });
+    expect(__mock.openedExternalUris).toEqual([vite]);
+  });
+
+  it('作業場所の名前やURLをHTMLとして解釈させない', async () => {
+    const { previews } = setup(new Set([5173]));
+    await preview(previews, vite, target, '/repo/<img src=x onerror=alert(1)>');
+    expect(html(0)).not.toContain('<img');
+    expect(html(0)).toContain('&lt;img');
   });
 });
 
