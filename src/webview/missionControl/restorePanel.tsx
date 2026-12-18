@@ -1,4 +1,4 @@
-import { useRef, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
 import type { McTarget } from './protocol';
 import type {
@@ -23,18 +23,13 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: McT
   const [preview, setPreview] = useState<RestorePreview>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  /** 最後に送った要求。閉じた後に届いた応答で、画面を開き直さない。 */
-  const latest = useRef(0);
 
   const send = async (request: RestoreRequest) => {
-    latest.current += 1;
-    const turn = latest.current;
     setBusy(true);
     setMessage('');
     // 戻した後や失敗した後は、確かめた内容が古くなる
     setPreview(undefined);
     const reply = await bridge.restore(session, request);
-    if (turn !== latest.current) return;
     setBusy(false);
     const result = reply.ok ? reply.restore : undefined;
     switch (result?.kind) {
@@ -53,7 +48,6 @@ export function RestorePanel({ bridge, session }: { bridge: Bridge; session: McT
     }
   };
   const close = () => {
-    latest.current += 1;
     setPoints(undefined);
     setPreview(undefined);
     setMessage('');

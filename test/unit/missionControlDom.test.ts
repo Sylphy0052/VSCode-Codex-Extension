@@ -571,6 +571,71 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     expect(sent().at(-1)?.request).toEqual({ op: 'release' });
   });
 
+  it('会話とファイルの復元は、影響を確かめた内容だけを、1回ずつ実行できる（Issue #2429）', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+    await tick();
+    const section = () => window.document.querySelector('[aria-label="会話とファイルの復元"]');
+    const button = (label: string) =>
+      [...(section()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === label);
+    const click = async (label: string) => {
+      const found = button(label);
+      if (!found) throw new Error(`ボタンが無い: ${label}`);
+      found.click();
+      await tick();
+    };
+    const sent = () => posted.filter((m) => m.type === 'restore');
+    const reply = async (body: Record<string, unknown>, seq = sent().at(-1)?.seq) => {
+      deliver({ type: 'reply', seq, ok: true, ...body });
+      await tick();
+    };
+    const APPLY = 'この内容で会話とファイルを戻す';
+    const points = [{ messageId: 'm1', text: '直して', edits: 2 }];
+    const preview = (over: Record<string, unknown> = {}) => ({
+      previewId: 'p1',
+      messageId: 'm1',
+      text: '直して',
+      files: [{ path: 'a.txt', action: 'delete', changedLater: true }],
+      untracked: 3,
+      blocked: [],
+      ...over,
+    });
+
+    await click('会話とファイルを戻す');
+    expect(sent().at(-1)).toMatchObject({ threadId: 't1', request: { op: 'list' } });
+    await reply({ restore: { kind: 'list', points } });
+    expect(section()?.textContent).toContain('直して（以後のファイル変更 2件）');
+    expect(button(APPLY)).toBeUndefined();
+
+    // 戻せない理由があるときは、実行のボタンを出さない
+    await click('影響を確かめる');
+    expect(sent().at(-1)?.request).toEqual({ op: 'preview', messageId: 'm1' });
+    await reply({ restore: { kind: 'preview', preview: preview({ blocked: ['控えが無い'] }) } });
+    expect(section()?.textContent).toContain('控えが無い');
+    expect(button(APPLY)).toBeUndefined();
+
+    await click('影響を確かめる');
+    await reply({ restore: { kind: 'preview', preview: preview() } });
+    expect(section()?.textContent).toContain('削除する: a.txt');
+    expect(section()?.textContent).toContain('その変更も失われます');
+    expect(section()?.textContent).toContain('実行が3件あります');
+    await click(APPLY);
+    expect(sent().at(-1)?.request).toEqual({ op: 'apply', previewId: 'p1' });
+    // 実行中と失敗の後は、同じ内容をもう一度実行できない
+    expect(button(APPLY)).toBeUndefined();
+    await reply({ ok: false, error: '内容が変わりました' });
+    expect(section()?.textContent).toContain('内容が変わりました');
+    expect(button(APPLY)).toBeUndefined();
+
+    await click('影響を確かめる');
+    await reply({ restore: { kind: 'preview', preview: preview({ previewId: 'p2' }) } });
+    await click(APPLY);
+    await reply({ restore: { kind: 'done', message: '戻しました' } });
+    expect(section()?.querySelector('[role="status"]')?.textContent).toBe('戻しました');
+    expect(button('影響を確かめる')).toBeUndefined();
+  });
+
   it('Git画面は差分を確認してから実行でき、同じIDの別接続へ移ると確認を引き継がない', async () => {
     const { window, posted, deliver } = boot();
     await tick();

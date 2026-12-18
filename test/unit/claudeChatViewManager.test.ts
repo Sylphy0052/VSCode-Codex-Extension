@@ -1595,6 +1595,86 @@ describe('ClaudeChatViewManager', () => {
         rmSync(cwd, { recursive: true, force: true });
       }
     });
+
+    describe('会話とファイルをまとめて戻すときの分岐（Issue #2429）', () => {
+      const U4 = '66666666-6666-4666-8666-666666666666';
+
+      async function openSource(lines: string[] = TRANSCRIPT) {
+        const opened = await openOrigin(lines);
+        const source = opened.manager.restoreSource(ORIGIN);
+        if (source === undefined) throw new Error('戻す会話が無い');
+        return { ...opened, source };
+      }
+
+      it('起動の失敗がすぐ届けば、タブを閉じて例外で返し、後からの知らせは出さない', async () => {
+        const { sessions, manager, source } = await openSource();
+        const branch = await source.branch(U2);
+        expect(sessions).toHaveLength(1);
+        const onFailed = vi.fn();
+        const failed = expect(branch.open(onFailed)).rejects.toThrow('boom');
+        await vi.waitFor(() => {
+          expect(sessions).toHaveLength(2);
+        });
+        sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
+        await failed;
+        expect(onFailed).not.toHaveBeenCalled();
+        expect(__mock.lastCreatedPanel()?.disposed).toBe(true);
+        manager.dispose();
+      });
+
+      it('開いたと返した後に届いた起動の失敗は、onFailedで1回だけ知らせる', async () => {
+        const { calls, sessions, send, manager, source } = await openSource();
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+          const onFailed = vi.fn();
+          const opening = (await source.branch(U2)).open(onFailed);
+          await vi.advanceTimersByTimeAsync(5_000);
+          await opening;
+          expect(calls[1]?.target).toEqual({
+            kind: 'fork',
+            sessionId: ORIGIN,
+            resumeSessionAt: S1,
+          });
+          const forkPanel = __mock.lastCreatedPanel();
+          forkPanel?.webview.simulateMessage({ type: 'ready' });
+          expect(sentOfType(forkPanel, 'insertComposerText')).toEqual([
+            { type: 'insertComposerText', text: '二番目の発言' },
+          ]);
+          expect(send).not.toHaveBeenCalled();
+          expect(onFailed).not.toHaveBeenCalled();
+          sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(onFailed.mock.calls).toEqual([[expect.stringContaining('boom')]]);
+          expect(forkPanel?.disposed).toBe(true);
+        } finally {
+          vi.useRealTimers();
+          manager.dispose();
+        }
+      });
+
+      it('compactより前の発言と記録に無い発言は、理由を付けて断り、何も開かない', async () => {
+        const { sessions, manager, source } = await openSource([
+          ...COMPACTED,
+          userEntry(U4, U3, 'compactの後の2件目'),
+        ]);
+        expect(await source.check(U4)).toBeUndefined();
+        expect(await source.check(U2)).toContain('compactより前');
+        expect(await source.check(ORIGIN)).toContain('見つけられない');
+        await expect(source.branch(U2)).rejects.toThrow('compactより前');
+        await expect(source.branch(ORIGIN)).rejects.toThrow('見つけられない');
+        expect(sessions).toHaveLength(1);
+        manager.dispose();
+      });
+
+      it('最初の発言なら、分岐ではなく新しい会話を開く', async () => {
+        const { calls, send, manager, source } = await openSource();
+        await (await source.branch(U1)).open(vi.fn());
+        expect(calls).toHaveLength(2);
+        expect(calls[1]?.target).not.toMatchObject({ kind: 'fork' });
+        expect(send).not.toHaveBeenCalled();
+        manager.dispose();
+      });
+    });
   });
 
   describe('reloadSkillsForOpenSessions（issue #202、design.md TP-90）', () => {

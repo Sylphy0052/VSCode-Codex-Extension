@@ -1042,6 +1042,67 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
     view.dispose();
   });
 
+  it('restore: 詳細で開いた会話でだけ動き、読み取れない要求と失敗は理由を返す（Issue #2429）', async () => {
+    const restorer = {
+      list: vi.fn(() => [{ messageId: 'm1', text: '発言', edits: 2 }]),
+      preview: vi.fn(),
+      apply: vi.fn(async () => {
+        throw new Error('確かめ直してください');
+      }),
+    };
+    let cwd: string | undefined = '/w/r';
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(async () => ({ ok: false })),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      {
+        gitScreen: {
+          controller: { cancel: () => undefined },
+          resolve: () => cwd && { cwd, session: {} },
+        },
+        restorer,
+      } as never,
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    panel.webview.simulateMessage({ type: 'ready' });
+    const target = { windowId: here, provider: 'codex', threadId: 't' };
+    const ref = { provider: 'codex', sessionId: 't' };
+    const ask = async (seq: unknown, to: Record<string, unknown>, request: unknown) => {
+      panel.webview.simulateMessage({ type: 'restore', seq, ...to, request });
+      await new Promise((resolve) => setImmediate(resolve));
+      return (replies(panel) as Array<Record<string, unknown>>).find((m) => m.seq === seq);
+    };
+    const unavailable = { ok: true, restore: { kind: 'unavailable' } };
+    const list = { op: 'list' };
+    expect(await ask(1, target, list)).toMatchObject(unavailable);
+    panel.webview.simulateMessage({ type: 'watch', target, sessionDetail: true });
+    expect(await ask(2, target, list)).toMatchObject({
+      ok: true,
+      restore: { kind: 'list', points: [{ messageId: 'm1', text: '発言', edits: 2 }] },
+    });
+    expect(restorer.list).toHaveBeenCalledWith(ref);
+    expect(await ask(3, { ...target, threadId: 'x' }, list)).toMatchObject(unavailable);
+    expect(await ask('4', target, list)).toBeUndefined();
+    // 画面から戻すファイルやハッシュは受けない。番号の無い実行は読み取れない要求として断る
+    expect(await ask(5, target, { op: 'apply', files: ['/etc/passwd'] })).toMatchObject({
+      ok: false,
+      error: '復元の操作を読み取れませんでした。',
+    });
+    expect(restorer.apply).not.toHaveBeenCalled();
+    expect(await ask(6, target, { op: 'apply', previewId: 'p1' })).toMatchObject({
+      ok: false,
+      error: '確かめ直してください',
+    });
+    expect(restorer.apply).toHaveBeenCalledWith(ref, 'p1');
+    cwd = undefined;
+    expect(await ask(7, target, list)).toMatchObject(unavailable);
+    expect(restorer.list).toHaveBeenCalledTimes(1);
+    view.dispose();
+  });
+
   it('forgeListing・forgeIssueBody: 開いていないフォルダー・数でない番号・未対応のportは理由を返す（Issue #2519）', async () => {
     __mock.setWorkspaceFolder('/w/r');
     const listForge = vi.fn(async () => ({
