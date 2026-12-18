@@ -235,6 +235,66 @@ describe('sumHistory', () => {
     expect(result.totals.unknownCostTurns).toBe(0);
   });
 
+  it('単価換算は入力・キャッシュ読み取り・書き込み・出力をそれぞれの単価で足し、100万トークン単位にする', () => {
+    const prices: TokenPrice[] = [
+      {
+        model: 'g',
+        effectiveFrom: '2026-01-01',
+        currency: 'JPY',
+        input: 10,
+        cachedInput: 4,
+        cacheWrite: 20,
+        output: 40,
+      },
+    ];
+    const g = row({
+      model: 'g',
+      inputTokens: 1000,
+      cachedInputTokens: 2000,
+      cacheWriteInputTokens: 3000,
+      outputTokens: 500,
+    });
+    const result = sumHistory([rec({ cli: 'codex', models: [g] })], { ...RANGE, prices });
+    // (1000*10 + 2000*4 + 3000*20 + 500*40) / 1e6
+    expect(result.totals.costs['JPY']).toBeCloseTo(0.098, 10);
+  });
+
+  it('キャッシュの単価が無ければ入力の単価で換算する', () => {
+    const prices: TokenPrice[] = [
+      { model: 'g', effectiveFrom: '2026-01-01', currency: 'JPY', input: 10, output: 40 },
+    ];
+    const g = row({
+      model: 'g',
+      inputTokens: 1000,
+      cachedInputTokens: 2000,
+      cacheWriteInputTokens: 3000,
+      outputTokens: 500,
+    });
+    const result = sumHistory([rec({ cli: 'codex', models: [g] })], { ...RANGE, prices });
+    // (1000*10 + 2000*10 + 3000*10 + 500*40) / 1e6
+    expect(result.totals.costs['JPY']).toBeCloseTo(0.08, 10);
+  });
+
+  it('単価で桁あふれして有限でなくなった費用は、費用不明に数える', () => {
+    const prices: TokenPrice[] = [
+      { model: 'g', effectiveFrom: '2026-01-01', currency: 'JPY', input: 1e308, output: 1e308 },
+    ];
+    const g = row({ model: 'g', inputTokens: 1e10, outputTokens: 1e10 });
+    const result = sumHistory([rec({ cli: 'codex', models: [g] })], { ...RANGE, prices });
+    expect(result.totals.unknownCostTurns).toBe(1);
+    expect(result.currencies).toEqual([]);
+  });
+
+  it('夏時間で0時が存在しない日も、その日の始まりは前の日より後になる', () => {
+    // Asia/Beirutは2026-03-29に0時が飛ぶ（夏時間の開始）
+    const before = dayStartInZone('2026-03-28', 'Asia/Beirut');
+    const day = dayStartInZone('2026-03-29', 'Asia/Beirut');
+    const after = dayStartInZone('2026-03-30', 'Asia/Beirut');
+    expect(before).toBeLessThan(day);
+    expect(day).toBeLessThan(after);
+    expect(dayInZone(day, 'Asia/Beirut')).toBe('2026-03-29');
+  });
+
   it('単価は適用開始日の新しいものを、ターンの日に有効な範囲で使う', () => {
     const prices: TokenPrice[] = [
       { model: 'g', effectiveFrom: '2026-01-01', currency: 'USD', input: 1, output: 1 },

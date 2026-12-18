@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -70,6 +70,36 @@ describe('loadTokenHistory（Issue #2432）', () => {
     );
     expect(result.buckets.map((b) => b.model)).toEqual(['m2']);
     expect(result.models).toEqual(['m1', 'm2']);
+  });
+
+  it('同じターンの確定値が数日後に再送されても、一度だけ数える', async () => {
+    const store = new TurnUsageStore(dir, () => undefined);
+    await store.append(report({ turnId: 'late', at: NOW - 5 * DAY }));
+    await store.append(report({ turnId: 'late', at: NOW }));
+    // 最初に確定した12/13の分として1件。再送の12/18には数えない
+    const result = await loadTokenHistory(
+      dir,
+      { from: '2026-12-18', to: '2026-12-18', timeZone: 'UTC' },
+      [],
+      NOW,
+      30,
+    );
+    expect(result.totals.turns).toBe(0);
+  });
+
+  it('読めない日のファイルがあれば、その数を返す', async () => {
+    const store = new TurnUsageStore(dir, () => undefined);
+    await store.append(report());
+    await mkdir(join(dir, 'turn-usage', '2026-12-17.jsonl'));
+    const result = await loadTokenHistory(
+      dir,
+      { from: '2026-12-17', to: '2026-12-18', timeZone: 'UTC' },
+      [],
+      NOW,
+      30,
+    );
+    expect(result.unreadableFiles).toBe(1);
+    expect(result.totals.turns).toBe(1);
   });
 
   it('記録が無ければ空で、記録の開始日も無い', async () => {

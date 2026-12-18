@@ -1,5 +1,5 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { appendFile, mkdir, readdir, readFile, unlink } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tokenCount } from '../provider/turnUsage';
 import type {
@@ -31,6 +31,14 @@ const ID_MAX = 200;
 const MODEL_MAX = 80;
 const MAX_MODELS = 20;
 const MAX_LINE_LENGTH = 64 * 1024;
+/** 1日のファイルの読み込み上限。1行は数百バイトで、これを超える日は壊れているか異常に多い。 */
+const MAX_FILE_BYTES = 32 * 1024 * 1024;
+
+/** この起動以降に、保存できなかったターンの数。画面で「欠けている」と分かるように数える。 */
+let unrecordedTurns = 0;
+export function unrecordedTurnCount(): number {
+  return unrecordedTurns;
+}
 const CLIS: readonly UsageCli[] = ['claude', 'codex', 'antigravity'];
 const STATUSES: readonly TurnUsageStatus[] = ['final', 'provisional', 'missing'];
 
@@ -75,7 +83,14 @@ export function normalizeTurnUsageRecord(input: unknown): TurnUsageRecord | unde
   const cli = CLIS.find((c) => c === raw['cli']);
   const status = STATUSES.find((s) => s === raw['status']);
   const at = raw['at'];
-  if (cli === undefined || status === undefined || typeof at !== 'number' || !Number.isFinite(at)) {
+  if (
+    cli === undefined ||
+    status === undefined ||
+    typeof at !== 'number' ||
+    !Number.isFinite(at) ||
+    // 日付として表せない時刻は、日別のファイル名が作れない
+    !Number.isFinite(new Date(at).getTime())
+  ) {
     return undefined;
   }
   const account =
@@ -103,7 +118,8 @@ function toLinesByDay(reports: readonly TurnUsageReport[]): Map<string, string> 
       continue;
     }
     const fileName = dayFileName(normalized.at);
-    lines.set(fileName, `${lines.get(fileName) ?? ''}${JSON.stringify(normalized)}\n`);
+    // 先頭にも改行を置く。前回の書き込みが途中で切れて改行が無くても、この行を巻き込まない
+    lines.set(fileName, `${lines.get(fileName) ?? ''}\n${JSON.stringify(normalized)}\n`);
   }
   return lines;
 }
@@ -133,6 +149,7 @@ export class TurnUsageStore {
           await appendFile(join(this.dir, fileName), text, 'utf8');
         }
       } catch (e: unknown) {
+        unrecordedTurns++;
         this.onError(`利用量の履歴を追記できませんでした: ${errorText(e)}`);
       }
     });
@@ -151,6 +168,7 @@ export class TurnUsageStore {
         appendFileSync(join(this.dir, fileName), text, 'utf8');
       }
     } catch (e: unknown) {
+      unrecordedTurns++;
       this.onError(`利用量の履歴を追記できませんでした: ${errorText(e)}`);
     }
   }
@@ -232,6 +250,21 @@ export interface ReadTurnUsageOptions {
   since?: number | undefined;
   /** これより前（ms、含まない）の行だけ返す。 */
   until?: number | undefined;
+  /** 読めなかった日のファイルごとに呼ぶ（権限・種類・サイズ上限）。残りの日は読み続ける。 */
+  onSkip?: ((fileName: string) => void) | undefined;
+}
+
+/** 日のファイルを読む。無ければ`undefined`。読めない・大きすぎるときは`'skipped'`。 */
+async function readDayFile(path: string): Promise<string | undefined | 'skipped'> {
+  try {
+    const info = await stat(path);
+    if (!info.isFile() || info.size > MAX_FILE_BYTES) {
+      return 'skipped';
+    }
+    return await readFile(path, 'utf8');
+  } catch (e: unknown) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : 'skipped';
+  }
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -267,14 +300,13 @@ export async function readTurnUsage(
     if (options.since !== undefined && start + 2 * DAY_MS < options.since) {
       continue;
     }
-    let text: string;
-    try {
-      text = await readFile(join(dir, name), 'utf8');
-    } catch (e: unknown) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-        continue;
-      }
-      throw e;
+    const text = await readDayFile(join(dir, name));
+    if (text === undefined) {
+      continue;
+    }
+    if (text === 'skipped') {
+      options.onSkip?.(name);
+      continue;
     }
     for (const line of text.split('\n')) {
       if (line === '' || line.length > MAX_LINE_LENGTH) {
@@ -319,14 +351,9 @@ export async function firstTurnUsageAt(globalStorageDir: string): Promise<number
     .filter((d): d is { name: string; start: number } => d.start !== undefined)
     .sort((a, b) => a.start - b.start);
   for (const { name } of days) {
-    let text: string;
-    try {
-      text = await readFile(join(dir, name), 'utf8');
-    } catch (e: unknown) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-        continue;
-      }
-      throw e;
+    const text = await readDayFile(join(dir, name));
+    if (text === undefined || text === 'skipped') {
+      continue;
     }
     let first: number | undefined;
     for (const line of text.split('\n')) {

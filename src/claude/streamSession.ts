@@ -200,6 +200,8 @@ export interface ClaudeProfileLaunch {
 export class ClaudeStreamSession {
   private readonly turnUsageLog = new TurnUsageLog();
   private readonly modelUsageMeter = new ModelUsageMeter();
+  /** 直前に利用量を数えた会話。同じプロセスで替わったら`/clear`として起点を0へ戻す。 */
+  private meteredConversation: string | undefined;
   private identity: object | undefined;
   get processEnded(): boolean {
     return this.identity !== undefined && this.proc === undefined;
@@ -637,6 +639,7 @@ export class ClaudeStreamSession {
     this.lastInitCapabilities = undefined;
     // 累計はプロセスごとに数え直す。起点は起動直後の`get_usage`で取り直す
     this.modelUsageMeter.reset();
+    this.meteredConversation = undefined;
     if (options.target.kind !== 'new') {
       const owner = this.profileResolver?.(options.target.sessionId);
       if (owner === 'deleted') {
@@ -2797,11 +2800,13 @@ export class ClaudeStreamSession {
 
   /** `result`のモデル別の累計から1ターン分を出して渡す。重複したresultはここへ来ない。 */
   private reportTurnUsage(event: Record<string, unknown>, next: ChatState): void {
-    const metered = this.modelUsageMeter.take(event['modelUsage'], next.turnTokens);
-    const conversation = next.threadId;
-    if (conversation === undefined) {
-      return;
+    const conversation = next.threadId ?? 'unknown';
+    // 同じプロセスで会話IDが替わったら`/clear`。新しい会話の累計は0から始まる
+    if (this.meteredConversation !== undefined && this.meteredConversation !== conversation) {
+      this.modelUsageMeter.restartFromZero();
     }
+    this.meteredConversation = conversation;
+    const metered = this.modelUsageMeter.take(event['modelUsage'], next.turnTokens);
     const uuid = event['uuid'];
     emitTurnUsage({
       cli: 'claude',
@@ -2816,10 +2821,7 @@ export class ClaudeStreamSession {
 
   /** 利用量を取れなかったターン（強制終了・中断後に届かないresult）を欠測として渡す。 */
   private reportMissingTurnUsage(): void {
-    const conversation = this.state.threadId;
-    if (conversation === undefined) {
-      return;
-    }
+    const conversation = this.state.threadId ?? 'unknown';
     emitTurnUsage({
       cli: 'claude',
       account: this.profile?.id ?? 'default',

@@ -70,6 +70,10 @@ export interface LoadedTokenHistory extends TokenHistoryResult {
   models: string[];
   /** 記録の始まり（ms）。記録が無ければ`undefined`。 */
   coverageStart: number | undefined;
+  /** 読めなかった日のファイルの数（権限・サイズ上限など）。その日の分は実際より少なく出る。 */
+  unreadableFiles: number;
+  /** この起動以降に、保存できなかったターンの数。期間に関わらず数える。 */
+  unrecordedTurns: number;
 }
 
 export interface SumHistoryOptions {
@@ -172,7 +176,8 @@ function addDays(day: string, n: number): string {
 
 export function daysBetween(from: string, to: string): string[] {
   const days: string[] = [];
-  for (let day = from; day <= to && days.length < MAX_RANGE_DAYS; day = addDays(day, 1)) {
+  // 上限を超えたか判れるよう、上限より1日多く数えて止める
+  for (let day = from; day <= to && days.length <= MAX_RANGE_DAYS; day = addDays(day, 1)) {
     days.push(day);
   }
   return days;
@@ -274,7 +279,8 @@ function costOf(
       (row.cacheWriteInputTokens ?? 0) * (price.cacheWrite ?? price.input) +
       row.outputTokens * price.output) /
     1_000_000;
-  return { currency: price.currency, amount };
+  // 巨大な単価で桁あふれした値は、誤った金額を出さず費用不明に回す
+  return Number.isFinite(amount) ? { currency: price.currency, amount } : undefined;
 }
 
 export function sumHistory(

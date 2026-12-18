@@ -1403,6 +1403,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       typeof from !== 'string' ||
       typeof to !== 'string' ||
       typeof timeZone !== 'string' ||
+      (modelId !== undefined && (typeof modelId !== 'string' || modelId.length > 200)) ||
       !isValidDay(from) ||
       !isValidDay(to) ||
       !isValidTimeZone(timeZone)
@@ -1410,7 +1411,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       this.postReply(seq, { ok: false, error: '開始日・終了日・タイムゾーンを確認してください' });
       return;
     }
-    if (from > to || daysBetween(from, to).length >= MAX_RANGE_DAYS) {
+    if (from > to || daysBetween(from, to).length > MAX_RANGE_DAYS) {
       this.postReply(seq, {
         ok: false,
         error: `期間は開始日から終了日まで、${String(MAX_RANGE_DAYS)}日以内で指定してください`,

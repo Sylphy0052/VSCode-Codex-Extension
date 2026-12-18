@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { TurnUsageLog, type TurnTokens } from '../provider/turnUsage';
 import { modelUsageFromTokens } from '../provider/turnUsageReport';
 import { emitTurnUsage } from '../provider/turnUsageSink';
@@ -1322,26 +1323,24 @@ export class ChatSession {
 
   /**
    * 完了したターンの利用量を渡す。完了は確定値、中断・失敗は最後に見えた値を暫定値にする。
-   * 値が1つも見えていなければ欠測。ターンIDが分からなければ数えられない（重複を判別できない）。
+   * 値が1つも見えていなければ欠測。ターンIDが分からなければ欠測として数える（重複を判別できない）。
    */
   private reportTurnUsage(
     turnId: string | undefined,
     tokens: TurnTokens | undefined,
     status: 'final' | 'provisional',
   ): void {
-    const conversation = this.state.threadId;
-    if (conversation === undefined || turnId === undefined) {
-      return;
-    }
+    const conversation = this.state.threadId ?? 'unknown';
     const row = modelUsageFromTokens(this.state.observedModel?.model ?? 'unknown', tokens);
     emitTurnUsage({
       cli: 'codex',
       account: this.usageAccount ?? 'default',
       conversation,
-      turnId,
+      // ターンIDが分からないターンは重複を判別できないので、利用量は渡さず欠測として数える
+      turnId: turnId ?? randomUUID(),
       at: Date.now(),
-      status: row === undefined ? 'missing' : status,
-      models: row === undefined ? [] : [row],
+      status: row === undefined || turnId === undefined ? 'missing' : status,
+      models: row === undefined || turnId === undefined ? [] : [row],
     });
   }
 

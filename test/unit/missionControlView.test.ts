@@ -637,6 +637,9 @@ describe('MissionControlViewManager（Issue #2136）', () => {
       { ...base, from: undefined },
       { ...base, from: '2026-12-19' },
       { ...base, from: '1000-01-01' },
+      { ...base, from: '2016-12-10' },
+      { ...base, modelId: 'x'.repeat(201) },
+      { ...base, modelId: 5 },
     ];
     for (const [i, m] of invalid.entries()) {
       panel.webview.simulateMessage({ ...m, seq: 10 + i });
@@ -659,7 +662,8 @@ describe('MissionControlViewManager（Issue #2136）', () => {
       timeZone: 'UTC',
       modelId: 'm1',
     });
-    panel.webview.simulateMessage({ ...base, seq: 2 });
+    // ちょうど3660日は通る（この呼び出しは読み出しの失敗を返す2回目）
+    panel.webview.simulateMessage({ ...base, from: '2016-12-11', seq: 2 });
     await vi.waitFor(() =>
       expect(panel.webview.sent.at(-1)).toMatchObject({
         type: 'reply',

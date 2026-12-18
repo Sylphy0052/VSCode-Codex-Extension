@@ -200,6 +200,18 @@ function TokenHistoryBody(props: { history: McTokenHistory }): JSX.Element {
           件あります（応答の途中での終了、Antigravityなど）。トークンにも費用にも入っていません。モデルの指定に関わらず数えています。
         </p>
       ) : null}
+      {history.unrecordedTurns > 0 ? (
+        <p class="notice" data-token-history="unrecorded">
+          この起動以降、保存に失敗したターンが{formatTokenCount(history.unrecordedTurns)}
+          件あります（ディスクの空きや権限を確認してください）。期間に関わらず数えていて、集計には入っていません。
+        </p>
+      ) : null}
+      {history.unreadableFiles > 0 ? (
+        <p class="notice" data-token-history="unreadable">
+          読めなかった日のファイルが{formatTokenCount(history.unreadableFiles)}
+          件あります。その日の分は実際より少なく出ています。
+        </p>
+      ) : null}
       {history.provisionalTurns > 0 ? (
         <p class="notice" data-token-history="provisional">
           途中で切れたため、最後に見えた値で数えたターンが

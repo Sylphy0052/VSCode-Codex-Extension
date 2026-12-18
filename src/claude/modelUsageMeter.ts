@@ -124,6 +124,14 @@ export class ModelUsageMeter {
     this.baseline = undefined;
   }
 
+  /**
+   * 同じプロセスの中で会話が替わったとき（`/clear`）。新しい会話の累計は0から始まるので、
+   * 古い起点（別の会話の累計）を残すと、同じモデルの最初の分を引き過ぎる。
+   */
+  restartFromZero(): void {
+    this.baseline = new Map();
+  }
+
   /** 起動直後の`get_usage`の応答から起点を置く。最初のターンの後に届いたものは使わない。 */
   setBaseline(raw: unknown): void {
     if (this.baseline !== undefined) {
@@ -137,7 +145,15 @@ export class ModelUsageMeter {
     const current = readModelUsage(rawModelUsage);
     const before = this.baseline;
     if (current !== undefined) {
-      this.baseline = new Map([...(before ?? []), ...current]);
+      // 累計が減ったモデルがあれば0へ戻っている。そのとき`current`に無いモデルの古い値は
+      // 別の会話の累計なので引き継がない
+      const wasReset =
+        before !== undefined &&
+        [...current].some(([model, counters]) => {
+          const previous = before.get(model);
+          return previous !== undefined && decreased(previous, counters);
+        });
+      this.baseline = new Map([...(wasReset ? [] : (before ?? [])), ...current]);
     }
     if (current !== undefined && before !== undefined) {
       return { models: diff(before, current), approximate: false };

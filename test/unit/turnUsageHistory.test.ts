@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -49,6 +49,31 @@ describe('turnUsageHistory', () => {
     const records = await readTurnUsage(dir);
     expect(records.map((r) => r.turnId)).toEqual(['t1', 't3', 't2']);
     expect(errors).toEqual([]);
+  });
+
+  it('読めない日のファイル（ディレクトリなど）は飛ばして、残りの日を読む', async () => {
+    const store = new TurnUsageStore(dir, (m) => errors.push(m));
+    await store.append(report());
+    await mkdir(join(dir, TURN_USAGE_DIR_NAME, dayFileName(NOW - DAY)));
+    const skipped: string[] = [];
+    const records = await readTurnUsage(dir, { onSkip: (name) => skipped.push(name) });
+    expect(records.map((r) => r.turnId)).toEqual(['t1']);
+    expect(skipped).toEqual([dayFileName(NOW - DAY)]);
+  });
+
+  it('日付として表せない時刻の行は残さない', () => {
+    expect(normalizeTurnUsageRecord({ ...report(), at: 1e300 })).toBeUndefined();
+    expect(normalizeTurnUsageRecord({ ...report(), at: 8.64e15 + 1 })).toBeUndefined();
+  });
+
+  it('前回の書き込みが途中で切れて改行が無くても、次の行は読める', async () => {
+    const store = new TurnUsageStore(dir, (m) => errors.push(m));
+    await store.append(report());
+    const file = join(dir, TURN_USAGE_DIR_NAME, dayFileName(NOW));
+    await appendFile(file, '{"v":1,"cli":"claude"', 'utf8');
+    await store.append(report({ turnId: 't2' }));
+    const records = await readTurnUsage(dir);
+    expect(records.map((r) => r.turnId)).toEqual(['t1', 't2']);
   });
 
   it('会話の本文やアカウント名のような余分な項目は残さない', () => {
