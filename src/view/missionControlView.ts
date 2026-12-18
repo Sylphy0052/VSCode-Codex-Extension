@@ -11,6 +11,7 @@ import {
   type DevServerConfirmation,
 } from './missionControlDevServers';
 import type { DevServers } from '../process/devServers';
+import { runTakeoverRequest, type TakeoverPort } from './missionControlTakeover';
 import { PreviewPages } from './previewPages';
 import { trackWebviewInputFocus } from './chatInputFocus';
 import { randomBytes } from 'node:crypto';
@@ -191,6 +192,8 @@ export interface McLaunchPort {
 export interface McHostPort {
   /** 会話から起動した開発サーバー（Issue #2430）。 */
   devServers?: DevServers | undefined;
+  /** 担当CLIの交代（Issue #2428）。 */
+  takeover?: TakeoverPort | undefined;
   gitScreen?:
     | {
         controller: GitChangeController;
@@ -616,6 +619,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'devServers':
         this.handleDevServers(m);
+        return;
+      case 'takeover':
+        this.handleTakeover(m);
         return;
       case 'documentLinks':
         this.handleDocumentLinks(m);
@@ -1860,6 +1866,50 @@ export class MissionControlViewManager implements vscode.Disposable {
       );
   }
 
+  /** 詳細で開いている会話。要求の宛先が違えば`undefined`。 */
+  private detailTarget(message: Record<string, unknown>) {
+    const watch = this.watched;
+    const target = parseTarget(message);
+    return watch &&
+      target &&
+      this.watchingSessionDetail &&
+      target.windowId === watch.windowId &&
+      target.provider === watch.provider &&
+      target.threadId === watch.threadId
+      ? watch
+      : undefined;
+  }
+
+  private handleTakeover(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return;
+    const panel = this.panel;
+    const reply = (result: Record<string, unknown>) => {
+      if (this.panel === panel) this.postReply(seq, result);
+    };
+    const port = this.host?.takeover;
+    const target = this.detailTarget(message);
+    const cwd =
+      target && target.windowId === this.windowId
+        ? this.host?.gitScreen?.resolve(target)?.cwd
+        : undefined;
+    if (!port || !target || cwd === undefined) {
+      const reason =
+        'この会話は、このウィンドウの信頼済みの作業フォルダーのタブで開いていないため使えません。タブで開いてから確認してください。';
+      reply({ ok: true, takeover: { kind: 'unavailable', reason } });
+      return;
+    }
+    const ref = { provider: target.provider, sessionId: target.threadId };
+    void runTakeoverRequest(port, ref, cwd, message.request).then(
+      (takeover) => reply({ ok: true, takeover }),
+      (error: unknown) =>
+        reply({
+          ok: false,
+          error: error instanceof Error ? error.message : '担当CLIを交代できませんでした。',
+        }),
+    );
+  }
+
   private handleGitChange(message: Record<string, unknown>): void {
     const { seq } = message;
     if (typeof seq !== 'number') return;
@@ -1869,18 +1919,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       if ('conversationKey' in message) {
         return typeof key === 'string' ? this.conversations.gitSelection(key) : undefined;
       }
-      const watch = this.watched;
-      const target = parseTarget(message);
-      if (
-        watch &&
-        target &&
-        this.watchingSessionDetail &&
-        target.windowId === watch.windowId &&
-        target.provider === watch.provider &&
-        target.threadId === watch.threadId
-      )
-        return { watch, target: watch };
-      return undefined;
+      const watch = this.detailTarget(message);
+      return watch && { watch, target: watch };
     };
     const { watch, target } = current() ?? {};
     // 配信担当以外のウィンドウの会話は、読み取りも操作も断る。ブラウザー版では全ウィンドウの

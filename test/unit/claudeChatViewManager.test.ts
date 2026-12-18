@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TakeoverOwners } from '../../src/takeover/owners';
 import type { ClaudeSessionStore } from '../../src/claude/sessionStore';
 import { ClaudeStreamSession, type ClaudeStreamOptions } from '../../src/claude/streamSession';
 import { LoopController } from '../../src/loop/loopController';
@@ -2845,6 +2846,48 @@ describe('タブ名の状態表示・通知（issue #286、design.md §14.55）'
     session.receive(resultLine());
 
     expect(__mock.messages.infos).toHaveLength(0);
+  });
+
+  it('担当CLIの交代の後任はツール無しで開き、受領までは交代の本文だけを送れる（Issue #2428）', async () => {
+    const fake = createFakeClaudeSpawn();
+    const { manager } = createManager({
+      spawn: fake.spawn as unknown as ConstructorParameters<typeof ClaudeStreamSession>[6],
+    });
+    const owners = new TakeoverOwners({ get: () => undefined, update: () => Promise.resolve() });
+    manager.setTakeoverOwners(owners);
+    const source = { provider: 'codex', sessionId: 'before' } as const;
+    owners.hold(source);
+    const successor = await manager.openTakeoverSuccessor('/workspace/root', (ref) =>
+      owners.receiving(ref),
+    );
+    if (successor === undefined) throw new Error('後任が開かない');
+    const { sessionId } = successor.ref;
+    const args = fake.calls[0]?.args ?? [];
+    expect(args[args.indexOf('--tools') + 1]).toBe('');
+    const process = fake.processes[0]!;
+    const written = () => JSON.stringify(process.writtenLines());
+    await manager.simulateWebviewMessage(sessionId, { type: 'send', text: '割り込みの指示' });
+    await flush();
+    expect(written()).not.toContain('割り込みの指示');
+    await successor.deliver('交代の本文');
+    await flush();
+    expect(written()).toContain('交代の本文');
+    process.emitLine(JSON.parse(initLine(sessionId)));
+    await manager.simulateWebviewMessage(sessionId, { type: 'send', text: '割り込みの指示' });
+    await flush();
+    expect(written()).not.toContain('割り込みの指示');
+
+    process.emitLine(JSON.parse(resultLine()));
+    const prepared = successor.prepare();
+    await flush();
+    process.kill();
+    await prepared;
+    expect(owners.move(source, successor.ref)).toBe(true);
+    successor.activate();
+    await manager.simulateWebviewMessage(sessionId, { type: 'send', text: '続きの指示' });
+    await flush();
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls[1]?.args).not.toContain('--tools');
   });
 
   it('F046 中断後にClaudeの成功応答が遅れても移動しない', async () => {

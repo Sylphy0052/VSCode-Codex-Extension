@@ -187,6 +187,12 @@ function configArgs(config: ClaudeConfig, warnings: string[]): string[] {
     }
   }
 
+  if (config.withoutTools === true) {
+    // 計画モードにはしない。止めて再開した後も計画モードのまま残る
+    args.push('--tools', '', '--strict-mcp-config');
+    return args;
+  }
+
   // `--mcp-config`は可変長で、後ろに並ぶ引数も設定として読む。拡張機能が足す
   // `--mcp-config ...`は`additionalArgs`の末尾にあり、この後ろに他の引数を足さない前提
   for (const extra of config.additionalArgs) {

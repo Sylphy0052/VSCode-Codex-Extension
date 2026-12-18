@@ -22,6 +22,7 @@ import {
 import { ForgeDialog } from './forgeView';
 import { NoteDockDialog } from './noteDockView';
 import { GitPanel } from './gitPanel';
+import { TakeoverPanel } from './takeoverPanel';
 import { OTHER_WINDOW_GIT } from './gitProtocol';
 import { KindIcon, ProviderIcon, StatusIcon } from './icons';
 import { ReportView } from './reportView';
@@ -3266,6 +3267,10 @@ function SessionDetail(props: {
         // ブラウザー版は全ウィンドウの会話が並ぶ。Gitは配信担当のウィンドウの会話だけ（Issue #2519）
         <p class="notice">{OTHER_WINDOW_GIT}</p>
       ) : null}
+      {/* 交代先はVS Codeのタブで開くので、ブラウザーでは出さない（Issue #2428） */}
+      {session.isCurrentWindow && props.bridge.browser !== true && (
+        <TakeoverPanel key={'takeover-' + session.key} session={session} bridge={props.bridge} />
+      )}
       <ReviewList session={session} bridge={props.bridge} onToast={props.onToast} />
       <ReportView session={session} bridge={props.bridge} />
       <SessionSettingsPanel session={session} bridge={props.bridge} onToast={props.onToast} />

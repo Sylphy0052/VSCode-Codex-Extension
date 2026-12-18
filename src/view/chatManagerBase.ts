@@ -59,6 +59,8 @@ import {
   type OldTabKeptReason,
 } from './handoff';
 import { screenRequestCandidates } from './handoffLineage';
+import type { TakeoverOwners } from '../takeover/owners';
+import type { TakeoverSource, TakeoverSuccessor } from '../takeover/transfer';
 import { PendingHandoffChoice } from './handoffPending';
 import { SkillSelectGate } from './skillSelectGate';
 import { buildEndSummaryMaterial, EndSummaryRunner, type EndSummaryDisplay } from './endSummary';
@@ -142,6 +144,8 @@ import {
  */
 export interface ChatSessionLike {
   readonly processIdentity?: object | undefined;
+  /** 今は送らせない理由を返す（担当CLIの交代。Issue #2428）。 */
+  sendGuard: (() => string | undefined) | undefined;
   readonly processEnded?: boolean;
   readonly threadId: string | undefined;
   getState(): ChatState;
@@ -210,6 +214,10 @@ export interface BaseChatPanel {
    * とは別の概念（タスク管理下のセッションはタブが閉じても破棄されない）。
    */
   disposed: boolean;
+  /** 担当CLIの交代の後任で、受領を確かめるまで編集できない状態にしている（Issue #2428）。 */
+  takeoverReceiving?: boolean | undefined;
+  /** 交代の本文を送っている間だけ真。受領待ちの会話への送信の拒否を外す。 */
+  takeoverDelivering?: boolean | undefined;
   /** 会話ごとの自動圧縮のしきい値と抑止状態（Issue #2417）。最初の判定で作る。 */
   compaction?: PanelCompaction | undefined;
   /** 会話に追加したリポジトリのルート（Issue #2420）。メモリだけに持ち、再起動で消える。 */
@@ -1076,6 +1084,25 @@ const LOCKED_TAB_HUB_ACTIONS: ReadonlySet<SessionControlAction['kind']> = new Se
   'sessionSettings',
 ] as const);
 
+/**
+ * 担当CLIの交代（Issue #2428）で止めている会話へ、統括ページから通さない操作。会話を進めるか、
+ * 作業フォルダーを変えるもの。見るだけの操作と中断は通す。
+ */
+const TAKEOVER_REFUSED_HUB_ACTIONS: ReadonlySet<SessionControlAction['kind']> = new Set([
+  'send',
+  'sendWithAttachments',
+  'sideQuestion',
+  'resumeLoop',
+  'handoffDecision',
+  'changeSetting',
+  'capabilities',
+  'fork',
+  'clear',
+  'handoff',
+  'rewindPreview',
+  'rewind',
+] as const);
+
 /** 入力欄を閉じたタブへの操作を断るときの案内。 */
 export const INPUT_LOCKED_MESSAGE =
   'ロードマップ実行のIssueセッションには直接入力できません。タブの「Orchestrator経由で指示」かKanbanから指示してください';
@@ -1194,6 +1221,91 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const entry = this.panels.get(threadId);
     return entry === undefined || entry.disposed ? undefined : entry.session.getState();
   }
+
+  private takeoverOwners: TakeoverOwners | undefined;
+
+  setTakeoverOwners(owners: TakeoverOwners): void {
+    this.takeoverOwners = owners;
+  }
+
+  /** 担当CLIの交代（Issue #2428）で、この会話へ送らせない理由。送ってよければ`undefined`。 */
+  protected takeoverRefusal(entry: TPanel): string | undefined {
+    const sessionId = entry.session.threadId;
+    return sessionId === undefined || entry.takeoverDelivering === true
+      ? undefined
+      : this.takeoverRefusalFor(sessionId);
+  }
+
+  protected takeoverRefusalFor(sessionId: string): string | undefined {
+    return this.takeoverOwners?.refusal({ provider: this.favoriteProvider, sessionId });
+  }
+
+  /** 交代の前任として使う会話。タブで開いていなければ`undefined`。 */
+  takeoverSource(threadId: string): TakeoverSource | undefined {
+    const entry = this.panels.get(threadId);
+    if (entry?.cwd === undefined || entry.disposed) return undefined;
+    return {
+      cwd: entry.cwd,
+      items: () => entry.session.getState().items,
+      blocked: () => this.takeoverBlocked(entry),
+    };
+  }
+
+  /** 前任が区切りまで進んでいない理由。直前のターンの失敗（使用量の上限など）は妨げない。 */
+  private takeoverBlocked(entry: TPanel): string | undefined {
+    const state = entry.session.getState();
+    if (entry.disposed) return 'この会話は既に閉じられています';
+    if (entry.taskManaged || entry.inputLock || entry.displayOnly)
+      return 'タスクが管理している会話は交代できません';
+    if (entry.handoffKept !== undefined) return 'この会話は新しいセッションへ引き継ぎ済みです';
+    if (entry.pendingHandoff !== undefined || this.handoffPreparing.has(entry))
+      return '別セッションへの引き継ぎを準備しています。終わってから交代してください';
+    if (entry.loop.running) return 'ループの実行中です。止めてから交代してください';
+    if (state.approvals.length > 0 || state.prompts.length > 0)
+      return '承認か質問への回答を待っています。答えてから交代してください';
+    if (state.busy) return '応答中です。終わるか中断してから交代してください';
+    if (state.queued.length > 0 || state.held.length > 0)
+      return '送信待ちの指示があります。送るか取り消してから交代してください';
+    if (entry.composerSend?.phase === 'checkingSkill' || entry.composerSend?.phase === 'sending')
+      return '指示を送っている途中です。終わってから交代してください';
+    if (state.backgroundTerminals.length > 0)
+      return 'バックグラウンドの処理が動いています。終わるか止めてから交代してください';
+    return undefined;
+  }
+
+  /** 編集できない状態で開いた後任を、交代の進行役へ渡す形にする。 */
+  protected takeoverSuccessor(
+    entry: TPanel,
+    sessionId: string,
+    ports: Pick<TakeoverSuccessor, 'prepare' | 'activate' | 'stop'> & {
+      send(text: string): Promise<void>;
+    },
+  ): TakeoverSuccessor {
+    return {
+      ref: { provider: this.favoriteProvider, sessionId },
+      state: () => (entry.disposed ? undefined : entry.session.getState()),
+      deliver: async (text) => {
+        // 拒否を外すのは、送信の呼び出しが同期で進む間だけ。待っている間の他の送信は通さない
+        entry.takeoverDelivering = true;
+        let sent: Promise<void>;
+        try {
+          sent = ports.send(text);
+        } finally {
+          entry.takeoverDelivering = false;
+        }
+        await sent;
+      },
+      prepare: ports.prepare,
+      activate: () => {
+        entry.takeoverReceiving = false;
+        ports.activate();
+      },
+      stop: ports.stop,
+    };
+  }
+
+  /** 引き継ぎを準備している最中のentry。手動と自動で共用し、二重起動を止める。 */
+  protected readonly handoffPreparing = new Set<TPanel>();
 
   /** 登録時のcwdとセッションの同一性はホスト内だけで照合する。 */
   gitSession(threadId: string):
@@ -1556,6 +1668,20 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           return;
         }
       }
+      const refusal = this.takeoverRefusal(entry);
+      if (
+        refusal !== undefined &&
+        type !== 'interrupt' &&
+        !(typeof type === 'string' && LOCKED_TAB_MESSAGE_TYPES.has(type))
+      ) {
+        // 入力欄は送った時点で空になるので、書いた文を戻す
+        if (type === 'send' && typeof data['text'] === 'string')
+          this.restoreQueuedText(entry, data['text']);
+        // ファイル候補や画像の取り寄せは画面が自動で送るので、案内は出さない
+        if (type !== 'requestFiles' && type !== 'requestImage')
+          void vscode.window.showInformationMessage(refusal);
+        return;
+      }
       this.dispatchMessage(entry, message);
       return;
     }
@@ -1681,10 +1807,11 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** 入力欄を閉じたタブへの操作なら案内を出して`true`を返す。コマンド経由の入口で使う。 */
   protected rejectIfInputLocked(entry: TPanel): boolean {
-    if (!entry.inputLock) {
+    const reason = entry.inputLock ? INPUT_LOCKED_MESSAGE : this.takeoverRefusal(entry);
+    if (reason === undefined) {
       return false;
     }
-    void vscode.window.showInformationMessage(INPUT_LOCKED_MESSAGE);
+    void vscode.window.showInformationMessage(reason);
     return true;
   }
 
@@ -2117,6 +2244,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       state.turnFailed ||
       state.restore !== undefined ||
       !htmlReportEnabled() ||
+      this.takeoverRefusal(entry) !== undefined ||
       turn?.enabled() === false ||
       pending?.turn.enabled() === false ||
       isTaskManagedThread(sessionId)
@@ -2406,6 +2534,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (entry.inputLock && !LOCKED_TAB_HUB_ACTIONS.has(action.kind)) {
       return { ok: false, error: INPUT_LOCKED_MESSAGE };
     }
+    const refusal = this.takeoverRefusal(entry);
+    if (refusal !== undefined && TAKEOVER_REFUSED_HUB_ACTIONS.has(action.kind)) {
+      return { ok: false, error: refusal };
+    }
     switch (action.kind) {
       case 'open':
         this.showPanel(entry, false);
@@ -2604,6 +2736,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     }
     if (entry.inputLock) {
       return { ok: false, error: INPUT_LOCKED_MESSAGE };
+    }
+    const refusal = this.takeoverRefusal(entry);
+    if (refusal !== undefined && TAKEOVER_REFUSED_HUB_ACTIONS.has(action.kind)) {
+      return { ok: false, error: refusal };
     }
     if (action.kind === 'changeSetting') {
       return this.changeSettingFromHub(entry, action.change);
@@ -3222,7 +3358,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
    */
   insertComposerDraft(id: string, text: string): boolean {
     const entry = this.panels.get(id);
-    if (entry === undefined || entry.panel === undefined || entry.inputLock) {
+    if (
+      entry === undefined ||
+      entry.panel === undefined ||
+      entry.inputLock ||
+      this.takeoverRefusal(entry) !== undefined
+    ) {
       return false;
     }
     this.queueComposerText(entry, text);

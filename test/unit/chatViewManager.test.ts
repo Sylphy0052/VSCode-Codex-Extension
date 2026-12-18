@@ -4,6 +4,7 @@ import * as nodePath from 'node:path';
 import * as nodeOs from 'node:os';
 import { workspace as fakeWorkspace } from '../mocks/vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TakeoverOwners } from '../../src/takeover/owners';
 import { noDefaults } from '../../src/codex/configToml';
 import type { Logger } from '../../src/log';
 import type { FileSystemPort } from '../../src/session/ports';
@@ -744,6 +745,135 @@ describe('ChatViewManager', () => {
       const turnStart = connection.requests.find((r) => r.method === 'turn/start');
       expect(turnStart).toBeDefined();
       expect((turnStart?.params as { model?: string } | undefined)?.model).toBe('task-model');
+    });
+  });
+
+  describe('担当CLIの交代（Issue #2428）', () => {
+    const ownersOf = (manager: ChatViewManager) => {
+      const owners = new TakeoverOwners({ get: () => undefined, update: () => Promise.resolve() });
+      manager.setTakeoverOwners(owners);
+      return owners;
+    };
+    const turns = (connection: FakeAppServerConnection) =>
+      connection.requests.filter((r) => r.method === 'turn/start').map((r) => r.params);
+
+    async function openSuccessor() {
+      const { manager, connection } = createManager();
+      const owners = ownersOf(manager);
+      const opening = manager.openTakeoverSuccessor('/workspace/root', (ref) =>
+        owners.receiving(ref),
+      );
+      await tick();
+      connection.resolveFirst('config/read', {
+        config: { mcp_servers: { writer: { command: 'writer' } } },
+      });
+      await tick();
+      connection.resolveFirst('thread/start', {
+        thread: { id: 'thread-N' },
+        approvalPolicy: 'on-request',
+        sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false },
+      });
+      const successor = await opening;
+      if (successor === undefined) throw new Error('後任が開かない');
+      const delivered = successor.deliver('交代の本文');
+      await tick();
+      connection.resolveFirst('turn/start', { turn: { id: 'turn-1' } });
+      await delivered;
+      connection.notify('turn/started', { threadId: 'thread-N', turn: { id: 'turn-1' } });
+      return { connection, manager, owners, successor };
+    }
+
+    it('後任は読み取り専用の計画モードで本文を受け、移った後は通常のモードで送れる', async () => {
+      const { connection, manager, owners, successor } = await openSuccessor();
+      expect(JSON.stringify(turns(connection)[0])).toContain('交代の本文');
+      expect(turns(connection)[0]).toMatchObject({ sandboxPolicy: { type: 'readOnly' } });
+      connection.notify('turn/completed', {
+        threadId: 'thread-N',
+        turn: { id: 'turn-1', status: 'completed' },
+      });
+      await tick();
+      const send = (text: string) =>
+        manager.simulateWebviewMessage('thread-N', { type: 'send', text });
+      await send('早すぎる指示');
+      await tick();
+      expect(turns(connection)).toHaveLength(1);
+      const source = { provider: 'claude', sessionId: 'before' } as const;
+      owners.hold(source);
+      expect(owners.move(source, successor.ref)).toBe(true);
+      successor.activate();
+      void send('続きの指示');
+      await tick();
+      expect(turns(connection)).toHaveLength(2);
+      expect(turns(connection)[1]).toMatchObject({ sandboxPolicy: { type: 'workspaceWrite' } });
+    });
+
+    it('後任には、設定・組み込み・プラグインのMCPを1つも渡さない', async () => {
+      const { connection } = await openSuccessor();
+      const read = connection.requests.find((r) => r.method === 'config/read');
+      expect(read?.params).toEqual({ cwd: '/workspace/root' });
+      const { config } = connection.requests.find((r) => r.method === 'thread/start')?.params as {
+        config: { mcp_servers: Record<string, { enabled?: boolean }>; features: unknown };
+      };
+      expect(Object.keys(config.mcp_servers).sort()).toEqual(['codex_apps', 'writer']);
+      expect(Object.values(config.mcp_servers).every((s) => s.enabled === false)).toBe(true);
+      expect(config.features).toEqual({ plugins: false });
+    });
+
+    it('交代でない新規会話は、これまでどおりMCPを渡し、プラグインを切らない', async () => {
+      const { manager, connection } = createManager();
+      const registration = { url: 'http://127.0.0.1:1/mcp', bind: vi.fn(), dispose: vi.fn() };
+      manager.setSessionMessaging({ register: () => registration } as never);
+      const opening = manager.openNew('/workspace/root');
+      await tick();
+      const { config } = connection.requests.find((r) => r.method === 'thread/start')?.params as {
+        config: { mcp_servers: Record<string, { url?: string }>; features?: unknown };
+      };
+      expect(Object.values(config.mcp_servers).map((s) => s.url)).toContain(registration.url);
+      expect(config.features).toBeUndefined();
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await opening;
+      expect(registration.bind).toHaveBeenCalledWith('thread-A');
+    });
+
+    it('MCPの一覧を読めなければ、後任を開かない', async () => {
+      const { manager, connection } = createManager();
+      ownersOf(manager);
+      const onRef = vi.fn();
+      const opening = manager.openTakeoverSuccessor('/workspace/root', onRef);
+      await tick();
+      connection.rejectFirst('config/read', '読めない');
+      expect(await opening).toBeUndefined();
+      expect(onRef).not.toHaveBeenCalled();
+      expect(connection.requests.some((r) => r.method === 'thread/start')).toBe(false);
+    });
+
+    it('中断の応答を待っている間の確かめ直しは、止まったと答えない', async () => {
+      const { connection, successor } = await openSuccessor();
+      const first = successor.stop();
+      await tick();
+      expect(await successor.stop()).toBe(false);
+      connection.resolveFirst('turn/interrupt', {});
+      expect(await first).toBe(true);
+    });
+
+    it('担当を渡した会話からは送らず、書いた文を入力欄へ戻す', async () => {
+      const { manager, connection } = createManager();
+      const owners = ownersOf(manager);
+      const opening = manager.openNew('/workspace/root');
+      await tick();
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await opening;
+      const source = { provider: 'codex', sessionId: 'thread-A' } as const;
+      const next = { provider: 'claude', sessionId: 'n' } as const;
+      expect(manager.takeoverSource('thread-A')?.blocked()).toBeUndefined();
+      owners.hold(source);
+      owners.receiving(next);
+      owners.move(source, next);
+      const panel = __mock.lastCreatedPanel();
+      await manager.simulateWebviewMessage('thread-A', { type: 'send', text: '古い会話への指示' });
+      await tick();
+      expect(turns(connection)).toHaveLength(0);
+      expect(JSON.stringify(panel?.webview.sent)).toContain('古い会話への指示');
     });
   });
 

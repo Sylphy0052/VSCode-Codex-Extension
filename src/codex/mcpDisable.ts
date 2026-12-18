@@ -43,6 +43,14 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/**
+ * プラグインが持ち込むMCPサーバも止める `thread/start` のconfig（Issue #2428）。
+ *
+ * プラグインのサーバは `config/read` の `mcp_servers` に現れず、名前を挙げて無効にできない
+ * （実測: codex-cli 0.177.3。名前だけの無効化ではプラグインのサーバが接続されたまま残る）。
+ */
+export const PLUGINS_DISABLED_CONFIG_OVERLAY = { features: { plugins: false } } as const;
+
 /** {@link buildDisabledMcpServersOverlay} の結果。 */
 export type DisabledMcpServersOverlayResult =
   { ok: true; overlay: Record<string, unknown> } | { ok: false; reason: string };

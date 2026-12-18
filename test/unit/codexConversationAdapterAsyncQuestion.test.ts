@@ -25,7 +25,7 @@ const QUESTION_ITEM = {
   questions: [{ title: '挨拶の言語は？', options: ['日本語', '英語'] }],
 };
 
-async function setup() {
+async function setup(refusal?: (id: string) => string | undefined) {
   const requests: Array<[string, Record<string, unknown>]> = [];
   const connection = {
     processIdentity: undefined,
@@ -53,6 +53,7 @@ async function setup() {
     log,
     () => emptyConfig,
     () => false,
+    refusal,
   );
   let adapter: ConversationAdapter | undefined;
   let state: ConversationState | undefined;
@@ -126,6 +127,15 @@ async function setup() {
 const answer = (pendingRequestId: string) => ({
   pendingRequestId,
   submission: { action: 'submit', values: { q0: ['英語'] } },
+});
+
+it('担当CLIの交代で止めた会話へは、会話画面からも送らない（Issue #2428）', async () => {
+  let reason: string | undefined = '交代しました';
+  const t = await setup((id) => (id === 'th-1' ? reason : undefined));
+  expect(await t.run('send', { text: '指示' })).toMatchObject({ ok: false });
+  expect(t.requests.some(([method]) => method === 'turn/start')).toBe(false);
+  reason = undefined;
+  expect(await t.sendText('指示')).toMatchObject({ ok: true });
 });
 
 describe('会話画面に非同期の質問を出す（Issue #2538）', () => {

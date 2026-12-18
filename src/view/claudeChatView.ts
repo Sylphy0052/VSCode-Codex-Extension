@@ -1,3 +1,5 @@
+import type { TakeoverRef } from '../takeover/owners';
+import type { TakeoverSuccessor } from '../takeover/transfer';
 import { readClaudeChildItems } from '../claude/childTranscript';
 import type { ChildItemsRead } from '../provider/childHistory';
 import { ADVISOR_SERVER, advisorEnabled, openAdvisor, type Advisor } from '../advisor/advisor';
@@ -1133,6 +1135,7 @@ export class ClaudeChatViewManager
     const baseArgs = [...config.additionalArgs, ...rootArgs];
     return {
       ...config,
+      ...(entry.takeoverReceiving === true ? { withoutTools: true } : {}),
       model: entry.modelSettings.model,
       effort: entry.modelSettings.effort,
       permissionMode: entry.permissionMode,
@@ -1607,6 +1610,8 @@ export class ClaudeChatViewManager
     targetViewColumn?: vscode.ViewColumn,
     permissionMode?: string,
     profile?: ClaudeProfileLaunch,
+    /** 担当CLIの交代の後任として、ツールを持たせずに開く（Issue #2428）。起動の前に呼ぶ。 */
+    onReceiving?: (sessionId: string) => void,
   ): Promise<string | undefined> {
     const folder = currentWorkspaceFolder();
     const targetCwd = cwd ?? folder?.uri.fsPath;
@@ -1632,6 +1637,8 @@ export class ClaudeChatViewManager
       false,
       permissionMode,
     );
+    entry.takeoverReceiving = onReceiving !== undefined;
+    onReceiving?.(sessionId);
     this.showPanel(entry, preserveFocus, targetViewColumn);
     this.panels.set(sessionId, entry);
     // 起動引数を組む`configFor`より前に割り当てる（Issue #1305）
@@ -1650,6 +1657,43 @@ export class ClaudeChatViewManager
     });
     await this.persistModelSettings(entry, sessionId);
     return sessionId;
+  }
+
+  /** 担当CLIの交代の後任を、ツールを1つも持たせずに開く（Issue #2428）。 */
+  async openTakeoverSuccessor(
+    cwd: string,
+    onRef: (ref: TakeoverRef) => void,
+  ): Promise<TakeoverSuccessor | undefined> {
+    const sessionId = await this.openNew(
+      cwd,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      (id) => onRef({ provider: 'claude', sessionId: id }),
+    );
+    const entry = sessionId === undefined ? undefined : this.panels.get(sessionId);
+    if (sessionId === undefined || entry === undefined) return undefined;
+    // 担当が移った直後に、自動返信で作業を始めさせない
+    entry.session.setAutoReply(false);
+    // 止めた後の再開は、その時点の設定で引数を組み直す。ツールは担当が移ってから戻る
+    const halt = () => entry.session.halt({ cwd, config: () => this.configFor(entry) });
+    return this.takeoverSuccessor(entry, sessionId, {
+      send: async (text) => {
+        this.dispatch(entry, text);
+      },
+      prepare: async () => {
+        if (!entry.session.suspended && (await halt()) === undefined)
+          throw new Error('交代先のClaude Codeが終了していました');
+      },
+      activate: () => this.postState(entry),
+      stop: async () => {
+        await halt();
+        return !entry.session.hasProcess;
+      },
+    });
   }
 
   /**
@@ -1715,9 +1759,6 @@ export class ClaudeChatViewManager
     await this.requestHandoff(entry, { kind: 'manual' });
   }
 
-  /** 引き継ぎを準備している最中のentry。手動と自動で共用し、二重起動を止める。 */
-  private readonly handoffPreparing = new Set<ClaudePanel>();
-
   /**
    * 引き継ぎの入口（Issue #1746）。手動・自動の7種の契機はすべてここを通り、二重起動の判定と
    * 自動引き継ぎの起動済みフラグ（`autoHandoffStarted`）の管理はここだけで行う。
@@ -1752,6 +1793,9 @@ export class ClaudeChatViewManager
     if (manual) {
       // 自動の契機は呼出し元がログへ出す。手動は自動承認のログだけでは自動と見分けられない
       entry.trace.info(describeDecision(trigger));
+    }
+    if (!manual && this.takeoverRefusal(entry) !== undefined) {
+      return;
     }
     if (!manual && this.autoHandoffHeld(entry, entry.session.getState())) {
       return;
@@ -5152,6 +5196,7 @@ export class ClaudeChatViewManager
       return owner.kind === 'deleted' ? 'deleted' : launch;
     });
 
+    session.sendGuard = () => this.takeoverRefusal(entry);
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),
       (status) => this.onLoopStatus(entry, status),
@@ -5196,7 +5241,10 @@ export class ClaudeChatViewManager
       sideQuestionHistory: [],
       limitAutoResume: new LimitAutoResume({
         enabled: () =>
-          !entry.disposed && entry.panel !== undefined && readChatLimitAutoResumeEnabled(),
+          !entry.disposed &&
+          entry.panel !== undefined &&
+          this.takeoverRefusal(entry) === undefined &&
+          readChatLimitAutoResumeEnabled(),
         state: () => entry.session.getState(),
         post: () => this.postState(entry),
         send: () => {

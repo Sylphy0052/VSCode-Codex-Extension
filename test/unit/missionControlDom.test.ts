@@ -515,6 +515,62 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     expect(doc.body.textContent).not.toContain('古い確認');
   });
 
+  it('担当CLIの交代は、直した要約を送り、途中は状態を取り直す（Issue #2428）', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    const other = { ...runningSession, key: 's2', windowId: 'w2', isCurrentWindow: false };
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession, other] } });
+    await tick();
+    const section = () => window.document.querySelector('[aria-label="担当CLIの交代"]');
+    const click = async (label: string) => {
+      const found = [...(section()?.querySelectorAll('button') ?? [])].find(
+        (b) => b.textContent === label,
+      );
+      if (!found) throw new Error(`ボタンが無い: ${label}`);
+      found.click();
+      await tick();
+    };
+    const sent = () => posted.filter((m) => m.type === 'takeover');
+    const view = (over: Record<string, unknown> = {}) => ({
+      place: '/w/app',
+      destinations: [{ provider: 'claude', label: 'Claude Code', where: 'WSL · 未確認' }],
+      state: 'idle',
+      ...over,
+    });
+    const reply = async (takeover: Record<string, unknown>) => {
+      deliver({ type: 'reply', seq: sent().at(-1)?.seq, ok: true, takeover });
+      await tick();
+    };
+    await click('担当CLIの交代を確認');
+    expect(sent().at(-1)).toMatchObject({ threadId: 't1', request: { op: 'status' } });
+    await reply({ kind: 'view', view: view() });
+    await click('要約の下書きを作る');
+    const summary = { goal: '目的', progress: '進捗', remaining: '残り', changes: '差分' };
+    await reply({ kind: 'view', view: view(), draft: { id: 'd1', summary } });
+    const goal = section()!.querySelector('textarea')!;
+    goal.value = '直した目的';
+    goal.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await tick();
+    await click('この要約でClaude Codeへ交代する');
+    expect(sent().at(-1)?.request).toEqual({
+      op: 'transfer',
+      draftId: 'd1',
+      destination: 'claude',
+      summary: { ...summary, goal: '直した目的' },
+    });
+    await reply({ kind: 'view', view: view({ state: 'running', step: '受領待ち' }) });
+    expect(section()?.textContent).toContain('受領待ち');
+    expect(section()?.querySelector('textarea')).toBeNull();
+    const before = sent().length;
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(sent()).toHaveLength(before + 1);
+    await reply({ kind: 'view', view: view({ state: 'moved', outcome: '交代しました' }) });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent()).toHaveLength(before + 1);
+    await click('担当をこの会話へ戻す');
+    expect(sent().at(-1)?.request).toEqual({ op: 'release' });
+  });
+
   it('Git画面は差分を確認してから実行でき、同じIDの別接続へ移ると確認を引き継がない', async () => {
     const { window, posted, deliver } = boot();
     await tick();

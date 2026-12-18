@@ -212,6 +212,14 @@ export class ClaudeStreamSession {
       : undefined;
   }
 
+  /** 今は送らせない理由を返す（担当CLIの交代。Issue #2428）。画面を通らない送信もここで断る。 */
+  sendGuard: (() => string | undefined) | undefined;
+
+  private assertSendable(): void {
+    const reason = this.sendGuard?.();
+    if (reason !== undefined) throw new Error(reason);
+  }
+
   private proc: ChildProcessWithoutNullStreams | undefined;
   /** `halt`で止めた直後は、待ち行列の指示を送ってCLIを起こさない（Issue #2146）。 */
   private holdQueueAfterStop = false;
@@ -1279,6 +1287,7 @@ export class ClaudeStreamSession {
    * 切り替えの通知が来ないため、ここで持たないと画面が追従できない。
    */
   setFastMode(on: boolean): void {
+    this.assertSendable();
     if (
       this.proc === undefined ||
       this.state.fastMode === undefined ||
@@ -1378,6 +1387,7 @@ export class ClaudeStreamSession {
    * 呼び出し側は、ターン中でないこと・値が既知の集合にあることを確かめてから呼ぶ。
    */
   setEffortBySlashCommand(effort: string): void {
+    this.assertSendable();
     if (this.proc === undefined || effort === '') {
       return;
     }
@@ -1453,6 +1463,7 @@ export class ClaudeStreamSession {
    * 会話の内容を不可逆に変えるため、確認は呼び出し側で済ませてから呼ぶこと。
    */
   compact(): void {
+    this.assertSendable();
     if (this.proc === undefined) {
       throw new Error('セッションが起動していません');
     }
@@ -1498,6 +1509,7 @@ export class ClaudeStreamSession {
    * このCLI自身をソースにすることはできない）。
    */
   importConfig(): void {
+    this.assertSendable();
     if (this.proc === undefined) {
       throw new Error('セッションが起動していません');
     }
@@ -1541,6 +1553,7 @@ export class ClaudeStreamSession {
    * パースしても得るものが無い）。
    */
   requestUsageCredits(): void {
+    this.assertSendable();
     if (this.proc === undefined) {
       throw new Error('セッションが起動していません');
     }
@@ -1580,6 +1593,7 @@ export class ClaudeStreamSession {
    * そのまま残す。
    */
   sendDebugCommand(): void {
+    this.assertSendable();
     if (this.proc === undefined) {
       throw new Error('セッションが起動していません');
     }
@@ -1619,6 +1633,7 @@ export class ClaudeStreamSession {
    * issue #199の改名操作（`setName`）を使う。
    */
   recap(): void {
+    this.assertSendable();
     if (this.proc === undefined) {
       throw new Error('セッションが起動していません');
     }
@@ -1649,6 +1664,7 @@ export class ClaudeStreamSession {
    * 事前バリデーションはしない（CLIの受理を正とする。`compact` / `recap` と同じ流儀）。
    */
   setAutocompactWindow(window: string): void {
+    this.assertSendable();
     if (this.proc === undefined) {
       throw new Error('セッションが起動していません');
     }
@@ -1952,6 +1968,7 @@ export class ClaudeStreamSession {
     history: readonly SideQuestionHistoryEntry[],
     onProgress: (progress: ControlRequestProgress) => void = () => undefined,
   ): Promise<SideQuestionResult> {
+    this.assertSendable();
     if (question.trim() === '') {
       return Promise.resolve({
         ok: false,
@@ -1983,6 +2000,7 @@ export class ClaudeStreamSession {
     userMessageId: string,
     dryRun: boolean,
   ): Promise<RewindFilesResult> {
+    this.assertSendable();
     if (!(await this.ensureProcess())) {
       return {
         ok: false,
@@ -2000,6 +2018,7 @@ export class ClaudeStreamSession {
   }
 
   send(text: string, attachments: readonly Attachment[] = [], uuid?: string): void {
+    this.assertSendable();
     // 休止のための終了を待っている間（Issue #1808）は積んでおき、終了を見届けてから再開して送る
     if (this.lifecycle === 'stopping') {
       this.update(enqueue(this.state, text, [...attachments]));
@@ -2033,6 +2052,7 @@ export class ClaudeStreamSession {
 
   /** 発言を送る。応答中なら待ち行列へ積む。 */
   sendOrQueue(text: string, attachments: Attachment[] = []): 'sent' | 'queued' {
+    this.assertSendable();
     if (this.state.busy || this.lifecycle === 'stopping') {
       this.update(enqueue(this.state, text, attachments));
       return 'queued';
