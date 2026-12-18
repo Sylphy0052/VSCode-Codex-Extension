@@ -59,6 +59,9 @@ const MAX_CONFIRM_CHARS = 2000;
 
 const CHANGED_PLACE = '会話の作業フォルダーを確かめられないため、操作しませんでした。';
 
+/** 起動の確認を出している管理。確認ダイアログを重ねない。 */
+const confirming = new WeakSet<DevServers>();
+
 type Start = { op: 'start'; script: string; port: number };
 
 function parseRequest(value: unknown): { op: 'list' } | { op: 'stop'; id: string } | Start {
@@ -190,8 +193,15 @@ export class MissionControlDevServers {
 
     const command = buildDevCommand(manager, script, port);
     const confirmation = confirmationOf(target, cwd, script, describeDevCommand(command));
-    if (!(await this.deps.confirm(confirmation)))
-      return this.view(selection, context, { message: '起動しませんでした。' });
+    if (confirming.has(this.deps.servers))
+      return this.view(selection, context, {
+        message: '別の起動を確認中です。先に答えてください。',
+      });
+    confirming.add(this.deps.servers);
+    const accepted = await this.deps
+      .confirm(confirmation)
+      .finally(() => confirming.delete(this.deps.servers));
+    if (!accepted) return this.view(selection, context, { message: '起動しませんでした。' });
 
     // 確認の間に、会話・作業フォルダー・スクリプトが変わっていないかを確かめ直す
     const again = await read();

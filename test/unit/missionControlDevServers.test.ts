@@ -142,6 +142,19 @@ describe('会話からの開発サーバーの起動と停止（Issue #2430）',
     expect(children).toHaveLength(0);
   });
 
+  it('確認に答えるまでは、次の起動の確認を重ねない', async () => {
+    let answer: (ok: boolean) => void = () => undefined;
+    confirm.mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)));
+    const first = start(codex, 4000);
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(viewOf(await start(claude, 4001)).message).toContain('確認中');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    answer(false);
+    await first;
+    await start(claude, 4001);
+    expect(children).toHaveLength(1);
+  });
+
   it('Windowsでは確認も起動もしない', async () => {
     const onWindows = new MissionControlDevServers({
       servers,
