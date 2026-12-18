@@ -1,6 +1,6 @@
 # 複数のAIを同席させる議論（F109、Issue #2418）
 
-会話の中のエージェントが、MCPツール `discuss` で別のセッション（Claude Code・Codex・Antigravity）を2〜4件同席させ、進行役を立てて周回で議論させる。参加者への問いは本流の会話に残らない一時質問として送る。
+会話の中のエージェントが、MCPツール `discuss` で別のセッション（Claude Code・Codex・Antigravity）を2〜4件同席させ、進行役を立てて周回で議論させる。参加者への問いは本流の会話に残らない一時質問として送る。開いている会話を使わず、Claude CodeとCodexの新しい会話2つに議論させる機能は[debate.md](debate.md)にある。
 
 ## 使い方
 
