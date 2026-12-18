@@ -40,6 +40,8 @@ const DEBATE_PROMPT_STYLE: Readonly<DiscussionPromptStyle> = {
   statementMaxChars: 6000,
   statementTargetChars: 1500,
   pointMaxChars: 400,
+  // 全員が賛成した論点はそのまま「合意した結論」として載るため、問いの形にさせない
+  pointRule: '論点は、そのまま結論として読める言い切りの文で書き、疑問形にしないでください。',
   toolRule: 'ファイルの変更はしないでください。作業フォルダーの読み取りとWeb検索は使えます。',
 };
 

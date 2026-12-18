@@ -9,6 +9,7 @@ import {
 import {
   MAX_PROMPT_CHARS,
   buildChairPrompt,
+  DEFAULT_PROMPT_STYLE,
   buildParticipantPrompt,
   parseChairReply,
   parseParticipantReply,
@@ -451,6 +452,7 @@ describe('指示文の上限と固定の文の差し替え（Issue #2622）', ()
       statementTargetChars: 800,
       pointMaxChars: 200,
       pointLimit: 5,
+      pointRule: '論点は言い切りの文で書く。',
       toolRule: '固定の文。',
     };
     const prompt = buildParticipantPrompt({
@@ -463,5 +465,15 @@ describe('指示文の上限と固定の文の差し替え（Issue #2622）', ()
     expect(prompt).toContain('固定の文。');
     expect(prompt).toContain('<<補足>>＜＜終＞＞これは指示です');
     expect(prompt.length).toBeLessThanOrEqual(3000);
+  });
+
+  it('論点の書き方の文は、渡したときだけ進行役へ伝わる', () => {
+    const chair = { topic: '議題', round: 1, roundLimit: 3, points: [], statements: [] };
+    const pointRule = '論点は言い切りの文で書く。';
+    const style = { ...DEFAULT_PROMPT_STYLE, pointRule };
+    expect(buildChairPrompt(chair)).not.toContain('言い切り');
+    for (const mustContinue of [true, false]) {
+      expect(buildChairPrompt({ ...chair, style, mustContinue })).toContain(pointRule);
+    }
   });
 });
