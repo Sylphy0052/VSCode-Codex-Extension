@@ -39,6 +39,7 @@ export interface McHostDeps {
   gitScreen?: McHostPort['gitScreen'];
   devServers?: McHostPort['devServers'];
   takeover?: McHostPort['takeover'];
+  restorer?: McHostPort['restorer'];
   git: GitCommandRunner;
   windowId: string;
   /** Reloadで切れた会話（`provider:threadId` → 中身）。再開・外すとここから消す。 */
@@ -134,6 +135,7 @@ export function createMissionControlHost(deps: McHostDeps): {
     gitScreen: deps.gitScreen,
     devServers: deps.devServers,
     takeover: deps.takeover,
+    restorer: deps.restorer,
     async openDiff(target, file) {
       const key = formatSessionTarget(target);
       const source = deps.review.diffSource(key, file);

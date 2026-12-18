@@ -1,3 +1,5 @@
+import { FileUndo, asSentence, undoNote } from '../restore/files';
+import type { RestoreBranching } from '../restore/restorer';
 import type { TakeoverRef } from '../takeover/owners';
 import type { TakeoverSuccessor } from '../takeover/transfer';
 import { readClaudeChildItems } from '../claude/childTranscript';
@@ -648,6 +650,18 @@ function composerPrefillOf(items: ChatState['items'], targetUuid: string): Compo
  * 届かなければ送れたものとして扱う（分岐先のタブは開いたままで、そこで続きを見られる）。
  */
 const FORK_LAUNCH_WAIT_MS = 30_000;
+
+/**
+ * 会話とファイルをまとめて戻すとき、分岐先の起動の失敗を待つ時間（Issue #2429）。成功は最初の発言を
+ * 送るまで分からない。これより後に届いた失敗でも、ファイルは元へ返す。
+ */
+const RESTORE_LAUNCH_WAIT_MS = 5_000;
+
+/** 途中の発言で切れない理由。 */
+const FORK_POINT_REFUSALS: Record<'beforeCompact' | 'notFound', string> = {
+  beforeCompact: 'compactより前の発言からは分岐・修正できません',
+  notFound: 'この発言を会話の記録（transcript）から見つけられないため分岐できません',
+};
 
 function waitForkLaunch(succeeded: Promise<boolean>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -3909,7 +3923,7 @@ export class ClaudeChatViewManager
    * 開かずに理由を出して止める。対象が会話の最初の発言なら、分岐ではなく新しい会話として開く。
    *
    * ファイルも戻す書き直しでは、ファイルを戻してから分岐先を開く（送った本文が戻した後の
-   * ファイルで動くように）。そのため分岐先の起動に失敗しても、戻したファイルはそのまま残る。
+   * ファイルで動くように）。分岐先を開けなければ、戻したファイルを元へ返す（Issue #2429）。
    */
   private async tryForkFromTurn(
     entry: ClaudePanel,
@@ -3934,16 +3948,25 @@ export class ClaudeChatViewManager
       );
     }
     const point = await this.findForkPoint(threadId, targetUuid);
-    if (point.kind === 'beforeCompact') {
-      return fail('compactより前の発言からは分岐・修正できません');
+    if (point.kind === 'beforeCompact' || point.kind === 'notFound') {
+      return fail(FORK_POINT_REFUSALS[point.kind]);
     }
-    if (point.kind === 'notFound') {
-      return fail('この発言を会話の記録（transcript）から見つけられないため分岐できません');
-    }
-    if (restoreFiles && !(await this.rewindFiles(entry, targetUuid, true))) {
+    let undo: FileUndo | undefined;
+    if (restoreFiles) {
+      const rewound = await this.rewindFiles(entry, targetUuid, true);
       // 取り消し・失敗: 分岐は開かず、呼び出し側が編集欄を本文入りのまま残す
-      return false;
+      if (rewound === undefined) return false;
+      undo = rewound.undo;
     }
+    // 起動の失敗は後から届くこともある。元へ返すのは1回だけにする
+    let failed = false;
+    const onFailed = (reason: string): void => {
+      if (failed) return;
+      failed = true;
+      void vscode.window.showErrorMessage(
+        undo === undefined ? reason : `${asSentence(reason)} ${undoNote(undo.undo())}`,
+      );
+    };
     const prefill = composerPrefillOf(entry.session.getState().items, targetUuid);
     const opened =
       point.kind === 'first'
@@ -3955,11 +3978,88 @@ export class ClaudeChatViewManager
             { targetUuid, resumeAt: point.resumeAt },
             resendText,
             prefill,
+            onFailed,
           );
-    if (!opened && restoreFiles) {
-      void vscode.window.showWarningMessage('ファイルは戻しました。分岐は開けませんでした。');
-    }
+    if (!opened && undo !== undefined) onFailed('分岐を開けませんでした。');
     return opened;
+  }
+
+  protected restoreBranching(entry: ClaudePanel): RestoreBranching {
+    const find = async (messageId: string) => {
+      const threadId = entry.session.threadId;
+      const point: ForkPoint =
+        threadId === undefined
+          ? { kind: 'notFound' }
+          : await this.findForkPoint(threadId, messageId);
+      return { threadId, point };
+    };
+    return {
+      selectable: isSessionId,
+      check: async (messageId) => {
+        const { point } = await find(messageId);
+        return point.kind === 'beforeCompact' || point.kind === 'notFound'
+          ? FORK_POINT_REFUSALS[point.kind]
+          : undefined;
+      },
+      branch: async (messageId) => {
+        const { threadId, point } = await find(messageId);
+        if (threadId === undefined || point.kind === 'beforeCompact' || point.kind === 'notFound')
+          throw new Error(
+            `${FORK_POINT_REFUSALS[point.kind === 'beforeCompact' ? point.kind : 'notFound']}。`,
+          );
+        const prefill = composerPrefillOf(entry.session.getState().items, messageId);
+        if (point.kind === 'first') {
+          return {
+            open: async () => {
+              if (!(await this.openFromFirstTurn(entry, undefined, prefill)))
+                throw new Error('新しい会話を開けませんでした。');
+            },
+          };
+        }
+        const cut = { targetUuid: messageId, resumeAt: point.resumeAt };
+        return {
+          open: (onFailed) => this.openRestoredFork(threadId, entry.cwd, cut, prefill, onFailed),
+        };
+      },
+    };
+  }
+
+  /**
+   * ファイルを戻した後の分岐先を開く（Issue #2429）。起動の失敗がすぐ届けば例外、後から届けば
+   * `onFailed`で知らせる。
+   */
+  private async openRestoredFork(
+    threadId: string,
+    cwd: string,
+    cut: ForkCut,
+    prefill: ComposerPrefill,
+    onFailed: (reason: string) => void,
+  ): Promise<void> {
+    let report: ((reason: string) => void) | undefined;
+    const early = new Promise<string>((resolve) => {
+      report = resolve;
+    });
+    const opened = await this.openForkFromTurn(
+      threadId,
+      '復元',
+      cwd,
+      cut,
+      undefined,
+      prefill,
+      (reason) => report?.(reason),
+    );
+    if (!opened) throw new Error('分岐した会話を開けませんでした。');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        // 待ち終えた後の失敗は、呼び出し側へ直接知らせる
+        report = onFailed;
+        resolve(undefined);
+      }, RESTORE_LAUNCH_WAIT_MS);
+    });
+    const reason = await Promise.race([early, waited]);
+    clearTimeout(timer);
+    if (reason !== undefined) throw new Error(reason);
   }
 
   /** 元のtranscriptで、対象の発言の切る位置を引く（Issue #2210）。 */
@@ -4021,7 +4121,8 @@ export class ClaudeChatViewManager
    * 待つ。起動に失敗したら分岐先のタブを閉じて理由を出す。古いCLIが引数を知らないときは
    * 更新が要ると伝える（`describeForkLaunchFailure`）。
    *
-   * 開けて（書き直しは送れて）いれば`true`。
+   * 開けて（書き直しは送れて）いれば`true`。起動の失敗は`onFailed`があればそこへ渡し、無ければ
+   * 画面へ出す。
    */
   async openForkFromTurn(
     sessionId: string,
@@ -4030,6 +4131,7 @@ export class ClaudeChatViewManager
     cut: ForkCut,
     resendText: string | undefined,
     prefill: ComposerPrefill,
+    onFailed: (reason: string) => void = (reason) => void vscode.window.showErrorMessage(reason),
   ): Promise<boolean> {
     let settle: (outcome: ForkLaunchOutcome) => void = () => undefined;
     const launched = new Promise<ForkLaunchOutcome>((resolve) => {
@@ -4048,13 +4150,13 @@ export class ClaudeChatViewManager
       }
       this.teardown(entry);
       void this.savePendingFork(forkId, undefined);
-      void vscode.window.showErrorMessage(
+      onFailed(
         `この指示から${title}できませんでした: ${describeForkLaunchFailure(outcome.reason)}`,
       );
       return false;
     });
     if (resendText === undefined) {
-      // 起動の成否は最初の発言を送るまで分からない。失敗はすぐ届くので、届いたらタブを閉じる
+      // 起動できたことは最初の発言を送るまで分からない。失敗は送る前に届くこともあり、届いたらタブを閉じる
       void succeeded;
       this.prefillComposer(forkId, entry, prefill);
       return true;
@@ -7116,33 +7218,34 @@ export class ClaudeChatViewManager
    * 3) 対象ファイルを列挙し「会話は変わらない」ことを明記した確認ダイアログ
    * 4) 承認されたら適用し、結果を必ず画面に返す（成功も失敗も黙って終わらせない）
    *
-   * 書き直し送信（`resending`）では分岐より先に呼ばれ、`true`のときだけ分岐を開く（Issue #2211）。
+   * 書き直し送信（`resending`）では分岐より先に呼ばれ、戻せたときだけ分岐を開く（Issue #2211）。
+   * 戻せたら、元へ返すための控えを返す（変更が無ければ控えも無い）。戻せなければ`undefined`。
    */
   private async rewindFiles(
     entry: ClaudePanel,
     userMessageId: string,
     resending = false,
-  ): Promise<boolean> {
+  ): Promise<{ undo?: FileUndo } | undefined> {
     let preview: Awaited<ReturnType<ClaudeStreamSession['previewRewindFiles']>>;
     try {
       preview = await entry.session.previewRewindFiles(userMessageId);
     } catch (e) {
       this.reportError(e);
-      return false;
+      return undefined;
     }
     if (!preview.ok) {
       void vscode.window.showErrorMessage(
         `この発言まで戻せません: ${preview.error}（CLIのバージョンや実行環境によって使えないことがあります）`,
       );
-      return false;
+      return undefined;
     }
     if (preview.filesChanged.length === 0) {
       void vscode.window.showInformationMessage('戻すファイルの変更はありませんでした。');
-      return true;
+      return {};
     }
     if (entry.session.getState().busy) {
       void vscode.window.showErrorMessage('実行中の会話を停止してからファイルを戻してください');
-      return false;
+      return undefined;
     }
     const confirmed = resending
       ? (await vscode.window.showWarningMessage(
@@ -7152,24 +7255,34 @@ export class ClaudeChatViewManager
         )) === '戻して送信する'
       : await confirmRewindFiles(preview.filesChanged);
     if (!confirmed || entry.session.getState().busy) {
-      return false;
+      return undefined;
     }
 
-    let result: Awaited<ReturnType<ClaudeStreamSession['applyRewindFiles']>>;
+    const undo = FileUndo.capture(entry.cwd, preview.filesChanged);
+    // CLIが書いている間に人が保存したファイルは、元へ返すときに上書きしない
+    const saved = new Set<string>();
+    const watching = vscode.workspace.onDidSaveTextDocument((doc) => saved.add(doc.uri.fsPath));
+    let failure: string | undefined;
     try {
-      result = await entry.session.applyRewindFiles(userMessageId);
+      const result = await entry.session.applyRewindFiles(userMessageId);
+      if (!result.ok) failure = result.error ?? '理由は分かりません';
     } catch (e) {
-      this.reportError(e);
-      return false;
+      failure = e instanceof Error ? e.message : String(e);
+    } finally {
+      watching.dispose();
     }
-    if (!result.ok) {
-      void vscode.window.showErrorMessage(`ファイルを戻せませんでした: ${result.error}`);
-      return false;
+    undo.seal(saved);
+    if (failure !== undefined) {
+      // CLIが途中まで書いていることがある
+      void vscode.window.showErrorMessage(
+        `ファイルを戻せませんでした: ${asSentence(failure)} ${undoNote(undo.undo())}`,
+      );
+      return undefined;
     }
     void vscode.window.showInformationMessage(
       `${preview.filesChanged.length}件のファイルを戻しました: ${preview.filesChanged.join(', ')}`,
     );
-    return true;
+    return { undo };
   }
 
   /**

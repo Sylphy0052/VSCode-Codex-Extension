@@ -454,6 +454,9 @@ export const workspace = {
   /** テスト用: エディタで開いている文書。 */
   textDocuments: [] as { uri: FakeUri; getText(): string }[],
   createFileSystemWatcher: (pattern: unknown): FakeFileWatcher => createFileSystemWatcher(pattern),
+  onDidSaveTextDocument: (_listener: (doc: { uri: FakeUri }) => unknown): { dispose(): void } => ({
+    dispose: () => undefined,
+  }),
   getConfiguration(section: string): ReturnType<typeof makeWorkspaceConfiguration> {
     return makeWorkspaceConfiguration(section);
   },

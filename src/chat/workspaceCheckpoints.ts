@@ -88,7 +88,7 @@ function classifyParts(parts: readonly string[]): ExcludeReason | undefined {
   return undefined;
 }
 
-type ReadResult =
+export type ReadResult =
   | { kind: 'file'; bytes: Buffer }
   | { kind: 'absent' }
   | { kind: 'excluded'; reason: ExcludeReason };
@@ -304,6 +304,13 @@ export interface CheckpointSource {
   readonly busy: boolean;
 }
 
+/** 1操作の前後の状態。表示用パス → 本文のハッシュ（存在しなければ`null`）。 */
+export interface OperationState {
+  view: CheckpointView;
+  before: ReadonlyMap<string, string | null>;
+  after: ReadonlyMap<string, string | null>;
+}
+
 let conversationSeq = 0;
 
 /** 項目が対象にしたパス。Codexは`fileChangePaths`、Claudeは`diffs`か`detail`（file_path）。 */
@@ -481,6 +488,22 @@ export class WorkspaceCheckpoints {
   viewFor(operationId: string, now: number): CheckpointView | undefined {
     const record = this.operations.get(operationId);
     return record ? this.viewOf(record, now) : undefined;
+  }
+
+  /** 復元に使う、操作前後のハッシュ（Issue #2429）。記録の無い操作は`undefined`。 */
+  stateOf(operationId: string, now: number): OperationState | undefined {
+    const record = this.operations.get(operationId);
+    if (!record) return undefined;
+    return {
+      view: this.viewOf(record, now),
+      before: record.before?.saved ?? new Map(),
+      after: record.after?.saved ?? new Map(),
+    };
+  }
+
+  /** 預けた本文。手放した後は`undefined`。 */
+  bodyOf(hash: string): Buffer | undefined {
+    return this.store.read(hash);
   }
 
   dispose(): void {

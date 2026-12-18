@@ -1,7 +1,7 @@
 import { UnreadNotifications } from '../../src/view/unreadNotifications';
 import { setForkLinkSink } from '../../src/view/workHistoryRecorder';
 import { createFakeClaudeSpawn } from '../integration/helpers/chat';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -32,7 +32,14 @@ import {
   ClaudeChatViewManager,
   deriveTitle,
 } from '../../src/view/claudeChatView';
-import { __mock, ViewColumn, window as fakeWindow, type FakeWebviewPanel } from '../mocks/vscode';
+import {
+  __mock,
+  Uri,
+  ViewColumn,
+  window as fakeWindow,
+  workspace as fakeWorkspace,
+  type FakeWebviewPanel,
+} from '../mocks/vscode';
 
 // ターン完了のたびに`refreshUsage()`が実CLI (`claude --print /usage`) を起動しないようにする。
 // managerごとに使い捨ての`globalStorageDir`を渡すため、実物では間隔制御もロックも効かない。
@@ -1182,11 +1189,15 @@ describe('ClaudeChatViewManager', () => {
     }
 
     /** 元のタブを開き、セッションidを確定させ、対象の発言を画面に載せて応答待ちでない状態にする。 */
-    async function openOrigin(lines: string[] = TRANSCRIPT, pendingForks?: PendingForks) {
+    async function openOrigin(
+      lines: string[] = TRANSCRIPT,
+      pendingForks?: PendingForks,
+      cwd = '/workspace/root',
+    ) {
       const captured = stubStartCapturing();
       const send = vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
       const { manager } = transcriptManager(lines, pendingForks);
-      await manager.openThread(ORIGIN, '元', '/workspace/root');
+      await manager.openThread(ORIGIN, '元', cwd);
       const originPanel = __mock.lastCreatedPanel();
       const origin = captured.sessions[0];
       if (origin === undefined) {
@@ -1552,42 +1563,172 @@ describe('ClaudeChatViewManager', () => {
       manager.dispose();
     });
 
-    it('ファイルを戻した後に分岐の起動が失敗したら、ファイルは戻した旨を通知しokを返さない（Issue #2211）', async () => {
-      vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles').mockResolvedValue({
-        ok: true,
-        filesChanged: ['a.txt'],
-        insertions: 1,
-        deletions: 0,
-        error: undefined,
-      });
-      const apply = vi.spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles').mockResolvedValue({
-        ok: true,
-        filesChanged: [],
-        insertions: 0,
-        deletions: 0,
-        error: undefined,
-      });
-      const warn = vi.spyOn(fakeWindow, 'showWarningMessage');
-      const { sessions, manager, originPanel } = await openOrigin();
+    it.each(['ok: false', '例外'])(
+      'CLIが途中まで書いて失敗したら（%s）、人が保存したファイル以外を元へ返す（Issue #2429）',
+      async (how) => {
+        const cwd = mkdtempSync(join(tmpdir(), 'claude-rewind-'));
+        const [byCli, byUser] = [join(cwd, 'a.txt'), join(cwd, 'b.txt')];
+        writeFileSync(byCli, 'AIの編集後');
+        writeFileSync(byUser, 'AIの編集後');
+        const dispose = vi.fn();
+        const watch = vi.spyOn(fakeWorkspace, 'onDidSaveTextDocument').mockReturnValue({ dispose });
+        const result = { insertions: 0, deletions: 0, error: undefined };
+        vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles').mockResolvedValue({
+          ...result,
+          ok: true,
+          filesChanged: [byCli, byUser],
+        });
+        vi.spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles').mockImplementation(async () => {
+          writeFileSync(byCli, '元の内容');
+          writeFileSync(byUser, '人の編集');
+          watch.mock.calls[0]?.[0]({ uri: Uri.file(byUser) });
+          if (how === '例外') throw new Error('crashed');
+          return { ...result, ok: false, filesChanged: [], error: 'crashed' };
+        });
+        const { sessions, manager, originPanel } = await openOrigin(TRANSCRIPT, undefined, cwd);
+        try {
+          await manager.simulateWebviewMessage(ORIGIN, {
+            type: 'editResend',
+            turnId: U2,
+            text: 'revised',
+            restoreFiles: true,
+          });
+          await vi.waitFor(() => {
+            expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+              { type: 'editResendResult', ok: false },
+            ]);
+          });
+          expect(readFileSync(byCli, 'utf8')).toBe('AIの編集後');
+          expect(readFileSync(byUser, 'utf8')).toBe('人の編集');
+          const errors = __mock.messages.errors.filter((m) => m.includes('crashed。'));
+          expect(errors).toEqual([expect.stringContaining('元へ返していません: b.txt')]);
+          expect(sessions).toHaveLength(1);
+          expect(dispose).toHaveBeenCalledTimes(1);
+        } finally {
+          manager.dispose();
+          rmSync(cwd, { recursive: true, force: true });
+        }
+      },
+    );
 
-      await manager.simulateWebviewMessage(ORIGIN, {
-        type: 'editResend',
-        turnId: U2,
-        text: 'revised',
-        restoreFiles: true,
+    it('ファイルを戻した後に分岐の起動が失敗したら、ファイルを元へ返しokを返さない（Issue #2429）', async () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'claude-fork-'));
+      const file = join(cwd, 'a.txt');
+      writeFileSync(file, 'AIの編集後');
+      const result = { ok: true, insertions: 1, deletions: 0, error: undefined };
+      vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles').mockResolvedValue({
+        ...result,
+        filesChanged: [file],
       });
-      await vi.waitFor(() => {
-        expect(sessions).toHaveLength(2);
+      vi.spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles').mockImplementation(async () => {
+        writeFileSync(file, '元の内容');
+        return { ...result, filesChanged: [] };
       });
-      sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
-      await vi.waitFor(() => {
-        expect(sentOfType(originPanel, 'editResendResult')).toEqual([
-          { type: 'editResendResult', ok: false },
+      const { sessions, manager, originPanel } = await openOrigin(TRANSCRIPT, undefined, cwd);
+      try {
+        await manager.simulateWebviewMessage(ORIGIN, {
+          type: 'editResend',
+          turnId: U2,
+          text: 'revised',
+          restoreFiles: true,
+        });
+        await vi.waitFor(() => {
+          expect(sessions).toHaveLength(2);
+        });
+        expect(readFileSync(file, 'utf8')).toBe('元の内容');
+        sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
+        await vi.waitFor(() => {
+          expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+            { type: 'editResendResult', ok: false },
+          ]);
+        });
+        expect(readFileSync(file, 'utf8')).toBe('AIの編集後');
+        const errors = __mock.messages.errors.filter((m) => m.includes('boom'));
+        expect(errors).toEqual([expect.stringContaining('ファイルは戻す前の内容のままです')]);
+      } finally {
+        manager.dispose();
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+
+    describe('会話とファイルをまとめて戻すときの分岐（Issue #2429）', () => {
+      const U4 = '66666666-6666-4666-8666-666666666666';
+
+      async function openSource(lines: string[] = TRANSCRIPT) {
+        const opened = await openOrigin(lines);
+        const source = opened.manager.restoreSource(ORIGIN);
+        if (source === undefined) throw new Error('戻す会話が無い');
+        return { ...opened, source };
+      }
+
+      it('起動の失敗がすぐ届けば、タブを閉じて例外で返し、後からの知らせは出さない', async () => {
+        const { sessions, manager, source } = await openSource();
+        const branch = await source.branch(U2);
+        expect(sessions).toHaveLength(1);
+        const onFailed = vi.fn();
+        const failed = expect(branch.open(onFailed)).rejects.toThrow('boom');
+        await vi.waitFor(() => {
+          expect(sessions).toHaveLength(2);
+        });
+        sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
+        await failed;
+        expect(onFailed).not.toHaveBeenCalled();
+        expect(__mock.lastCreatedPanel()?.disposed).toBe(true);
+        manager.dispose();
+      });
+
+      it('開いたと返した後に届いた起動の失敗は、onFailedで1回だけ知らせる', async () => {
+        const { calls, sessions, send, manager, source } = await openSource();
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+          const onFailed = vi.fn();
+          const opening = (await source.branch(U2)).open(onFailed);
+          await vi.advanceTimersByTimeAsync(5_000);
+          await opening;
+          expect(calls[1]?.target).toEqual({
+            kind: 'fork',
+            sessionId: ORIGIN,
+            resumeSessionAt: S1,
+          });
+          const forkPanel = __mock.lastCreatedPanel();
+          forkPanel?.webview.simulateMessage({ type: 'ready' });
+          expect(sentOfType(forkPanel, 'insertComposerText')).toEqual([
+            { type: 'insertComposerText', text: '二番目の発言' },
+          ]);
+          expect(send).not.toHaveBeenCalled();
+          expect(onFailed).not.toHaveBeenCalled();
+          sessions[1]?.onForkLaunch?.({ ok: false, reason: 'boom' });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(onFailed.mock.calls).toEqual([[expect.stringContaining('boom')]]);
+          expect(forkPanel?.disposed).toBe(true);
+        } finally {
+          vi.useRealTimers();
+          manager.dispose();
+        }
+      });
+
+      it('compactより前の発言と記録に無い発言は、理由を付けて断り、何も開かない', async () => {
+        const { sessions, manager, source } = await openSource([
+          ...COMPACTED,
+          userEntry(U4, U3, 'compactの後の2件目'),
         ]);
+        expect(await source.check(U4)).toBeUndefined();
+        expect(await source.check(U2)).toContain('compactより前');
+        expect(await source.check(ORIGIN)).toContain('見つけられない');
+        await expect(source.branch(U2)).rejects.toThrow('compactより前');
+        await expect(source.branch(ORIGIN)).rejects.toThrow('見つけられない');
+        expect(sessions).toHaveLength(1);
+        manager.dispose();
       });
-      expect(apply).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledWith('ファイルは戻しました。分岐は開けませんでした。');
-      manager.dispose();
+
+      it('最初の発言なら、分岐ではなく新しい会話を開く', async () => {
+        const { calls, send, manager, source } = await openSource();
+        await (await source.branch(U1)).open(vi.fn());
+        expect(calls).toHaveLength(2);
+        expect(calls[1]?.target).not.toMatchObject({ kind: 'fork' });
+        expect(send).not.toHaveBeenCalled();
+        manager.dispose();
+      });
     });
   });
 

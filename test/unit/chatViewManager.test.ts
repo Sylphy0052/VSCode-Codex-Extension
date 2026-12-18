@@ -2831,6 +2831,120 @@ describe('Codexのファイル復元と送り直し', () => {
   });
 });
 
+describe('会話とファイルをまとめて戻すときの分岐（Codex、Issue #2429）', () => {
+  beforeEach(() => {
+    __mock.reset();
+    __mock.setConfig('codex', {});
+  });
+
+  /** 発言はuser0（turn0）・user1（turn1）・user1b（turn1の応答中に割り込み）の3件。 */
+  async function openSource() {
+    const { manager, connection } = createManager();
+    const opening = manager.openNew('/workspace/root');
+    await tick();
+    connection.resolveFirst('thread/start', threadStartResult('original'));
+    await opening;
+    for (const [turnId, id] of [
+      ['turn0', 'user0'],
+      ['turn1', 'user1'],
+      ['turn1', 'user1b'],
+    ])
+      connection.notify('item/completed', {
+        threadId: 'original',
+        turnId,
+        item: { type: 'userMessage', id, content: [{ type: 'text', text: `${id}の本文` }] },
+      });
+    const source = manager.restoreSource('original');
+    if (source === undefined) throw new Error('戻す会話が無い');
+    const requests = (method: string) =>
+      connection.requests.filter((r) => r.method === method).map((r) => r.params);
+    return { manager, connection, source, requests };
+  }
+
+  const draftsOf = (panel: ReturnType<typeof __mock.lastCreatedPanel>) => {
+    panel?.webview.simulateMessage({ type: 'ready' });
+    return (panel?.webview.sent ?? []).filter(
+      (m) => (m as { type?: unknown }).type === 'insertComposerText',
+    );
+  };
+
+  it('応答中に割り込んだ発言は選べず、分岐も作らない', async () => {
+    const { manager, source, requests } = await openSource();
+    expect(['user0', 'user1', 'user1b', 'なし'].filter((id) => source.selectable(id))).toEqual([
+      'user0',
+      'user1',
+    ]);
+    expect(await source.check('user1')).toBeUndefined();
+    expect(await source.check('user1b')).toContain('分岐できません');
+    await expect(source.branch('user1b')).rejects.toThrow('分岐できません');
+    expect(requests('thread/fork')).toEqual([]);
+    manager.dispose();
+  });
+
+  it('最初の発言なら分岐せず、新しい会話を開いて本文を入力欄へ入れる（送らない）', async () => {
+    const { manager, connection, source, requests } = await openSource();
+    const branch = await source.branch('user0');
+    expect(requests('thread/start')).toHaveLength(1);
+    const opening = branch.open(vi.fn());
+    await tick();
+    connection.resolveFirst('thread/start', threadStartResult('fresh'));
+    await opening;
+    expect(requests('thread/fork')).toEqual([]);
+    expect(requests('turn/start')).toEqual([]);
+    expect(draftsOf(__mock.lastCreatedPanel())).toEqual([
+      { type: 'insertComposerText', text: 'user0の本文' },
+    ]);
+    manager.dispose();
+  });
+
+  it('途中の発言は、そのターンの手前で分岐を作り、openまでタブを出さない', async () => {
+    const { manager, connection, source, requests } = await openSource();
+    const branching = source.branch('user1');
+    await tick();
+    expect(requests('thread/fork')).toEqual([{ threadId: 'original', beforeTurnId: 'turn1' }]);
+    connection.resolveFirst('thread/fork', threadStartResult('forked'));
+    const branch = await branching;
+    expect(branch.unused).toContain('履歴に残っています');
+    expect(__mock.createdPanels).toHaveLength(1);
+    const opening = branch.open(vi.fn());
+    await tick();
+    connection.resolveFirst('thread/resume', { thread: { id: 'forked', turns: [] } });
+    await opening;
+    expect(__mock.createdPanels).toHaveLength(2);
+    expect(requests('turn/start')).toEqual([]);
+    expect(draftsOf(__mock.lastCreatedPanel())).toEqual([
+      { type: 'insertComposerText', text: 'user1の本文' },
+    ]);
+    manager.dispose();
+  });
+
+  it('分岐した会話を読み込めなければ、そのタブだけ閉じて失敗を返す', async () => {
+    const { manager, connection, source } = await openSource();
+    const branching = source.branch('user1');
+    await tick();
+    connection.resolveFirst('thread/fork', threadStartResult('forked'));
+    const opening = (await branching).open(vi.fn());
+    const failed = expect(opening).rejects.toThrow('読み込めませんでした');
+    await tick();
+    connection.rejectFirst('thread/resume', 'resume failed');
+    await failed;
+    expect(__mock.createdPanels.map((p) => p.disposed)).toEqual([false, true]);
+    expect(manager.restoreSource('original')).toBeDefined();
+    expect(manager.restoreSource('forked')).toBeUndefined();
+    manager.dispose();
+  });
+
+  it('分岐を作れなければCLIの理由を返し、タブを開かない', async () => {
+    const { manager, connection, source } = await openSource();
+    const failed = expect(source.branch('user1')).rejects.toThrow('fork failed');
+    await tick();
+    connection.rejectFirst('thread/fork', 'fork failed');
+    await failed;
+    expect(__mock.createdPanels).toHaveLength(1);
+    manager.dispose();
+  });
+});
+
 describe('handoffプロンプトの決定論検知で自動引き継ぎする（Issue #1150）', () => {
   /** `handoff` skillの出力そのもの。ソース中にバックティックの連続を書かずに組む。 */
   const HANDOFF_PROMPT = [

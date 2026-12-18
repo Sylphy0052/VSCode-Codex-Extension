@@ -8,6 +8,7 @@
 
 import type { ArtifactRequest, ArtifactResult, ArtifactUpdate } from './artifactProtocol';
 import type { DevServerRequest, DevServerResult } from './devServerProtocol';
+import type { RestoreRequest, RestoreResult } from './restoreProtocol';
 import type { TakeoverRequest, TakeoverResult } from './takeoverProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
@@ -1361,6 +1362,8 @@ export type McHostMessage =
       devServers?: DevServerResult | undefined;
       /** `takeover`の応答（Issue #2428）。 */
       takeover?: TakeoverResult | undefined;
+      /** `restore`の応答（Issue #2429）。 */
+      restore?: RestoreResult | undefined;
       git?: GitScreen | undefined;
       /** `reviewDiff`の応答（Issue #2519）。 */
       diff?: string | undefined;
@@ -1750,6 +1753,8 @@ export type McWebviewMessage =
     }
   /** 担当CLIの交代（Issue #2428）。 */
   | ({ type: 'takeover'; seq: number; request: TakeoverRequest } & McTarget)
+  /** 会話とファイルの復元（Issue #2429）。 */
+  | ({ type: 'restore'; seq: number; request: RestoreRequest } & McTarget)
   | ({ type: 'gitChange'; seq: number; request: GitRequest } & (
       McTarget | { conversationKey: string }
     ))
