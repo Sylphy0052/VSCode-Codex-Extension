@@ -13,7 +13,7 @@ import type { FileSystemPort } from '../../src/session/ports';
 import { ChatViewManager, type CodexProfileHost } from '../../src/view/chatView';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
 import { FakeAppServerConnection } from '../helpers/fakeAppServerConnection';
-import { __mock } from '../mocks/vscode';
+import { __mock, ViewColumn, window as fakeWindow } from '../mocks/vscode';
 
 /**
  * プロファイルごとの利用枠・認証切れ・再ログイン後の読み直し（Issue #2427）。
@@ -153,6 +153,7 @@ function createManager(): {
     store: { get: async (id) => PROFILES[id], list: async () => Object.values(PROFILES) },
     ensureLayout: async () => ({ linked: [], skipped: [], conflicted: [], configWritten: false }),
     loginCommand: (home) => `login ${home}`,
+    ownerOf: async (threadId) => (threadId === 'thread-R' ? 'p1' : undefined),
   };
   const manager = new ChatViewManager(
     () => 'codex',
@@ -483,6 +484,43 @@ describe('ChatViewManager: プロファイルの利用枠・認証切れ・再�
       expect(ok.ok).toBe(true);
       expect(resumes()).toBe(1);
       expect(p1.session.getState().restore).toBeUndefined();
+    });
+
+    it('復元しただけで読み込んでいない会話も、確認が通るまで読み込ませない', async () => {
+      const { manager, profileConns } = await threeConversations();
+      const panel = fakeWindow.createWebviewPanel('codex.chat', 'x', ViewColumn.Active, {});
+      await manager.restorePanel(panel, { threadId: 'thread-R' });
+      const restored = internals(manager).panels.get('thread-R') as Entry;
+      const c1 = profileConns.get('p1') as ProfileConnection;
+      const resumed = (): unknown[] =>
+        c1.requests
+          .filter((r) => r.method === 'thread/resume')
+          .map((r) => (r.params as { threadId?: unknown }).threadId);
+
+      // 確認の最中に読み込もうとしても、判定が出る前には再開しない
+      c1.account = chatgpt('default@example.com');
+      const pending = manager.reloginProfile('p1');
+      await internals(manager).handleMessage(restored, { type: 'resume' });
+      expect((await pending).ok).toBe(false);
+      expect(resumed()).toEqual([]);
+
+      // 確認が通らなかった後も同じ。「会話を読み込む」は確認のやり直しになる
+      await internals(manager).handleMessage(restored, { type: 'resume' });
+      expect(resumed()).toEqual([]);
+      expect(restored.session.getState().restore).toBeDefined();
+
+      // 自動再開も同じところで止まる
+      const prepare = (
+        restored as unknown as { limitAutoResume: { port: { prepare: () => Promise<void> } } }
+      ).limitAutoResume.port.prepare;
+      await expect(prepare()).rejects.toThrow('ログインを確認できていません');
+      expect(resumed()).toEqual([]);
+
+      // 別のアカウントで入り直せば、止めていた会話と一緒に読み込める
+      c1.account = chatgpt('other@example.com');
+      await internals(manager).handleMessage(restored, { type: 'resume' });
+      expect(resumed()).toEqual(['thread-P1', 'thread-R']);
+      expect(restored.session.getState().restore).toBeUndefined();
     });
 
     it('確認の途中で例外が出ても、会話を読み込み中のまま残さず、次の確認で戻る', async () => {

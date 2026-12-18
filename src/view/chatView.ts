@@ -799,6 +799,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 「再試行」でも判定を通らずにresumeさせないため、次の再ログインの確認が通るまで残す。
    */
   private readonly reloginBlocked = new WeakSet<ChatPanel>();
+  /**
+   * 再ログインの確認が通らなかったプロファイル。復元しただけの会話（まだ読み込んでいない）は
+   * `reloginBlocked`に入らないので、読み込みはこちらで止める。確認が通るか接続を閉じたら外す。
+   */
+  private readonly unverifiedProfiles = new Set<string>();
   readonly conversations: CodexConversations;
   /**
    * `thread/start` の応答待ち。複数件を同時に持てる（design.md §16.10の3）。
@@ -1045,6 +1050,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     this.profileAccounts.delete(profileId);
     this.profileHomeSettings.delete(profileId);
     this.profileNames.delete(profileId);
+    this.unverifiedProfiles.delete(profileId);
     // 作り直した接続は別のアカウントになりうるので、前の値は持ち越さない
     this.profileUsage.clear(profileId);
     connection?.dispose();
@@ -1390,6 +1396,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         }
       }
       if (decision.kind !== 'ok') {
+        this.unverifiedProfiles.add(profileId);
         // 重複・未ログインのアカウントでresumeすると、そのまま送信できてしまう。読み込み直さず、
         // 失敗状態にして送信を止める（表示済みの履歴と待ち行列はそのまま残る）
         for (const entry of targets) {
@@ -1399,6 +1406,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         return result;
       }
       for (const entry of targets) this.reloginBlocked.delete(entry);
+      // 確認は済んだので読み込みを許す。二重の確認と接続を閉じる操作は、予約が引き続き止める
+      this.unverifiedProfiles.delete(profileId);
+      this.relogining.delete(profileId);
       await Promise.allSettled(targets.map((entry) => this.reconnectAfterRelogin(entry)));
       this.refreshProfileUsage(profileId);
       return result;
@@ -1406,6 +1416,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       // 起動し直しや確認そのものの失敗。会話を「読み込み中」のまま残さず、やり直せる状態にする
       const message = `ログインを確認できませんでした: ${errorMessage(e)}`;
       this.log.error(message);
+      this.unverifiedProfiles.add(profileId);
       for (const entry of targets) {
         this.reloginBlocked.add(entry);
         entry.session.resumeFailed(message);
@@ -1415,6 +1426,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.relogining.delete(profileId);
       release();
     }
+  }
+
+  /** 再ログインの確認中か、確認が通っていないプロファイルの会話か。通るまで読み込ませない。 */
+  private isAwaitingRelogin(entry: ChatPanel): boolean {
+    return (
+      entry.profileId !== undefined &&
+      (this.relogining.has(entry.profileId) || this.unverifiedProfiles.has(entry.profileId))
+    );
   }
 
   private async reconnectAfterRelogin(entry: ChatPanel): Promise<void> {
@@ -1659,6 +1678,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     cwd: string | undefined,
   ): Promise<void> {
     const settings = await this.resumeThreadConfig(entry, threadId);
+    // 設定を待つ間に再ログインの確認が始まることもあるので、読み込む直前に見る（Issue #2427）
+    if (this.isAwaitingRelogin(entry)) {
+      throw new Error(
+        'このプロファイルのログインを確認できていません。「ログインし直した」か「再試行」で確認してください',
+      );
+    }
     try {
       await entry.session.resume(threadId, cwd, settings);
     } catch (error) {
@@ -4547,11 +4572,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         if (threadId === undefined || entry.session.getState().restore?.state === 'loading') {
           return;
         }
-        // 再ログインの確認が通らずに止めた会話は、確認をやり直す。直接resumeすると重複アカウントの
-        // 接続で読み込み直してしまう（Issue #2427）
-        if (entry.profileId !== undefined && this.reloginBlocked.has(entry)) {
-          this.reportRelogin(await this.reloginProfile(entry.profileId));
-          return;
+        // 再ログインの確認が通っていないプロファイルの会話は、確認をやり直す。直接resumeすると
+        // 重複アカウントの接続で読み込み直してしまう（Issue #2427）
+        if (entry.profileId !== undefined && this.isAwaitingRelogin(entry)) {
+          // 止めていた会話は確認の中で読み込み直される。復元しただけの会話は、通ってから下で読み込む
+          const reloadedByRelogin = this.reloginBlocked.has(entry);
+          const result = await this.reloginProfile(entry.profileId);
+          this.reportRelogin(result);
+          if (!result.ok || reloadedByRelogin || entry.disposed) return;
         }
         try {
           if (entry.taskManaged) {
