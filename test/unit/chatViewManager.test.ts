@@ -1809,6 +1809,28 @@ describe('ChatViewManager', () => {
       await p;
     });
 
+    it('researchOnlyの会話は読み取り専用・承認なしで始め、Web検索を使わせる（Issue #2622）', async () => {
+      const { manager, connection } = createManager();
+      const p = manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: { ...EMPTY_TASK_CONFIG, approvalMode: 'on-request' },
+        sandbox: 'danger-full-access',
+        disableSkills: true,
+        researchOnly: true,
+      });
+      await tick();
+
+      const params = connection.requests.find((r) => r.method === 'thread/start')?.params;
+      expect(params).toMatchObject({
+        approvalPolicy: 'never',
+        sandbox: 'read-only',
+        config: { web_search: 'live', skills: { include_instructions: false } },
+      });
+
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await p;
+    });
+
     it('MCPの指定と同居する（どちらかが消えない）', async () => {
       const { manager, connection } = createManager();
       const p = manager.openTaskSession({

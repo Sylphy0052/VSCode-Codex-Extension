@@ -30,6 +30,7 @@ export const COMPOSER_BUTTON_IDS = [
   'autoReplyToggle',
   'handoffPresetPicker',
   'secondOpinion',
+  'debate',
   'reconsider',
 ] as const;
 
@@ -63,6 +64,7 @@ export const DEFAULT_COMPOSER_BUTTONS: readonly ComposerButtonId[] = [
   'planToggle',
   'handoffToNewSession',
   'secondOpinion',
+  'debate',
 ];
 
 export interface ComposerButtonsResult {

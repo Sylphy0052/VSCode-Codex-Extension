@@ -62,6 +62,14 @@ describe('buildSessionPanelTitle（Issue #533の3分岐）', () => {
         expect(buildSessionPanelTitle(input, label)).toBe(label);
       });
 
+      it('tabTitleがあれば他より優先し、40文字を超えた分は省略記号にする（Issue #2622）', () => {
+        expect(buildSessionPanelTitle({ role: 'task', issue: 1, tabTitle: '議論 1' }, label)).toBe(
+          '議論 1',
+        );
+        const long = buildSessionPanelTitle({ tabTitle: 'あ'.repeat(41) }, label);
+        expect(long).toBe(`${'あ'.repeat(40)}…`);
+      });
+
       // ここからIssue #1201（Issue番号と役割でタブ名を組む）
       it('Issue番号と役割があれば両方を並べる', () => {
         const input: SessionPanelTitleInput = {

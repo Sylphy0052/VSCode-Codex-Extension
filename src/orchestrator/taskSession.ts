@@ -187,6 +187,19 @@ export interface TaskSessionInput {
    */
   disableSkills?: boolean;
   /**
+   * 調べるだけの会話にする（Issue #2622）。ファイルの変更を通さず、Web検索は使える。
+   *
+   * - Codex: sandboxを`read-only`、承認を`never`に固定し、組み込みのWeb検索を有効にする
+   * - Claude Code: 起動引数で設定ファイルとMCPサーバーを読ませず、使えるツールを読み取りとWebに
+   *   絞る（`RESEARCH_ONLY_CLAUDE_ARGS`）。設定に許可の規則があると、承認の要求がこの拡張へ
+   *   届かないまま変更が通るため、承認の処理だけでは止められない
+   *
+   * 承認の要求への答えは呼び出し側が{@link TaskSession.setApprovalHandler}で決める。
+   */
+  researchOnly?: boolean;
+  /** タブの名前（Issue #2622）。渡すと、役割や識別子から組み立てる名前の代わりに使う。 */
+  tabTitle?: string;
+  /**
    * このセッションが同じタスクの何代目か（Issue #1273）。分割（`onContextLow: split`）で
    * 開き直したときだけ2以上が入る。通常の起動は省略（＝1代目）。
    *
@@ -488,4 +501,6 @@ export interface TaskSession {
    */
   open(options: { preserveFocus: boolean; viewColumn?: number }): void;
   dispose(): void;
+  /** 会話が閉じられたか（Issue #2622）。 */
+  isDisposed?(): boolean;
 }

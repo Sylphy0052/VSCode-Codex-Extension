@@ -439,6 +439,29 @@ describe('ClaudeChatViewManager', () => {
       });
     });
 
+    it('researchOnlyの会話は、利用者の設定で許可済みの操作も素通しさせない（Issue #2622）', async () => {
+      const calls = stubStart();
+      const { manager } = createManager();
+
+      await manager.openTaskSession({
+        cwd: '/workspace/root/task-a',
+        config: { model: 'm', effort: 'high', approvalMode: 'bypassPermissions' },
+        sandbox: 'danger-full-access',
+        researchOnly: true,
+      });
+
+      const config = calls[calls.length - 1]?.config;
+      expect(config?.permissionMode).toBe('manual');
+      const args = config?.additionalArgs ?? [];
+      expect(args).toContain('--setting-sources=');
+      expect(args).toContain('--strict-mcp-config');
+      const tools = (args[args.indexOf('--tools') + 1] ?? '').split(',');
+      expect(tools).toEqual(expect.arrayContaining(['Read', 'WebSearch', 'WebFetch']));
+      for (const tool of ['Write', 'Edit', 'NotebookEdit', 'Agent', 'Task']) {
+        expect(tools).not.toContain(tool);
+      }
+    });
+
     it('タスクは安全でない組み合わせの確認ダイアログを経由しない（無人実行のため）', async () => {
       const calls = stubStart();
       const { manager } = createManager();

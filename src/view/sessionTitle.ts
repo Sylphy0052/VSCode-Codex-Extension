@@ -28,11 +28,21 @@ import { sanitizeInlineText } from '../orchestrator/untrustedText';
  */
 export type SessionPanelTitleInput = Pick<
   TaskSessionInput,
-  'role' | 'mergeResolutionTaskId' | 'taskId' | 'issue' | 'teamRole' | 'generation' | 'runLabel'
+  | 'role'
+  | 'mergeResolutionTaskId'
+  | 'taskId'
+  | 'issue'
+  | 'teamRole'
+  | 'generation'
+  | 'runLabel'
+  | 'tabTitle'
 >;
 
 /** Orchestratorのタブ名に添えるrunの表示名の上限。タブの幅に収めるため短く切る。 */
 const RUN_LABEL_TITLE_MAX_LENGTH = 24;
+
+/** 呼び出し側が決めたタブ名の上限。 */
+const TAB_TITLE_MAX_LENGTH = 40;
 
 /**
  * 同じタスクを分割（`onContextLow: split`。Issue #1273）で開き直したときの世代の印。
@@ -62,6 +72,8 @@ function generationSuffix(generation: number | undefined): string {
  * ためのフォールバックとしてラベルを使う。
  */
 export function buildSessionPanelTitle(input: SessionPanelTitleInput, label: string): string {
+  const tabTitle = sanitizeInlineText(input.tabTitle ?? '', TAB_TITLE_MAX_LENGTH).trim();
+  if (tabTitle !== '') return tabTitle;
   const suffix = generationSuffix(input.generation);
   if (input.mergeResolutionTaskId !== undefined) {
     return `衝突解決 ${input.mergeResolutionTaskId}${suffix}`;

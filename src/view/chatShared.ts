@@ -1401,6 +1401,9 @@ const COMPOSER_ICONS = {
     '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12.5h11"/><path d="M4.5 12.5V9.5M8 12.5V6.5M11.5 12.5V3.5"/></svg>',
   secondOpinion:
     '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.2a1 1 0 0 1 1-1h6.4a1 1 0 0 1 1 1v3.6a1 1 0 0 1-1 1H5.4L3 11V8.8h-.2a1 1 0 0 1-1-1z"/><path d="M12.2 6.2h1a1 1 0 0 1 1 1v3.6a1 1 0 0 1-1 1H13V14l-2.4-2.2H8.2"/></svg>',
+  // 新しい会話2つの議論（Issue #2622）。向かい合う2つの吹き出しで表す
+  debate:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 2.5h7.4v4.6H5L3 9V7.1H1.8z"/><path d="M11.4 6.2h2.8v4.6H13v1.9l-2-1.9H6.8V9.4"/></svg>',
   // 場面の台帳で再考する（Issue #2065）。チェックリストの印で「空欄を埋める」を表す
   reconsider:
     '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5l1.2 1.2 2-2.2"/><path d="M8 4.5h5.5"/><path d="M2.5 10.5l1.2 1.2 2-2.2"/><path d="M8 10.5h5.5"/></svg>',
@@ -1644,6 +1647,15 @@ function composerButtonSpec(id: ComposerButtonId, ctx: ComposerButtonContext): C
         hidden: false,
         pressed: false,
         icon: COMPOSER_ICONS.secondOpinion,
+      };
+    case 'debate':
+      return {
+        ariaLabel: '2つの会話で議論する',
+        title:
+          'Claude CodeとCodexの新しい会話を1つずつ開いて議論させ、結論をこの会話へ返します。入力欄の文字は議題の初期値になります',
+        hidden: false,
+        pressed: false,
+        icon: COMPOSER_ICONS.debate,
       };
     case 'reconsider':
       return {

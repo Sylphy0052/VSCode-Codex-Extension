@@ -19,6 +19,7 @@ import {
   type SessionProfilePort,
   type SessionLinkEvent,
   type StartRoadmapOrchestratorPort,
+  type DebatePort,
   type WebGptDiscussionPort,
 } from './messaging';
 import { formatToolUsageMetricsLine, ToolUsageCounter } from './toolUsageMetrics';
@@ -85,6 +86,8 @@ export interface SessionMessagingHost {
 export interface SessionMessagingRegisterOptions {
   /** この会話でWebGPTとの議論を始める口（Issue #2051）。会話に束縛した関数を渡す。 */
   webGptDiscussion?: WebGptDiscussionPort | undefined;
+  /** この会話から新しい会話2つの議論を始める口（Issue #2622）。会話に束縛した関数を渡す。 */
+  debate?: DebatePort | undefined;
   /** この会話のmodel/effortを変える口（Issue #2053）。会話に束縛した関数を渡す。 */
   sessionProfile?: SessionProfilePort | undefined;
   /**
@@ -170,6 +173,7 @@ export async function startSessionMessagingHost(
           return deps.discussion?.();
         },
         webGptDiscussion: options?.webGptDiscussion,
+        debate: options?.debate,
         sessionProfile: options?.sessionProfile,
         startRoadmapOrchestrator: options?.startRoadmapOrchestrator,
       });

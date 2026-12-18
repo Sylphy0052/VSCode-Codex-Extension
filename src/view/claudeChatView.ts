@@ -30,6 +30,10 @@ import {
   WebGptToolRequests,
   type PreparedWebGptDiscussion,
 } from './webGptDiscussionFromTool';
+import { DEBATE_UNAVAILABLE_MESSAGE } from './debateUi';
+import { panelIdlePort } from './whenIdle';
+import type { DebateOrigin, DebateService } from '../debate/service';
+import type { DebateRequest, DebateStartResult } from '../debate/types';
 import { applySessionProfileTool, type SessionProfile } from './sessionProfileTool';
 import type {
   SessionProfileToolArgs,
@@ -730,6 +734,20 @@ function openShellCommandTerminal(cwd: string, command: string): void {
 }
 
 /**
+ * 調べるだけの会話（`TaskSessionInput.researchOnly`。Issue #2622）の起動引数。
+ *
+ * 設定ファイルの`permissions.allow`に当たる操作は、権限モードが`manual`でも承認の要求が届かずに
+ * 通る。設定とMCPサーバーを読ませず、使えるツールも絞る。空の引数は`argvBuilder`が捨てるため、
+ * 値なしの`--setting-sources`は`=`で渡す。
+ */
+const RESEARCH_ONLY_CLAUDE_ARGS: readonly string[] = [
+  '--setting-sources=',
+  '--strict-mcp-config',
+  '--tools',
+  'Bash,Read,Glob,Grep,WebSearch,WebFetch',
+];
+
+/**
  * `TaskSessionInput` をClaude Codeの起動設定へ写す。`sandbox` はClaudeに概念が無いため使わない。
  * `agent` はタスクオーケストレーション（design.md §16）が扱う語彙に無いため常に空文字にする
  * （タスクは既定のエージェントで走る）。
@@ -750,9 +768,10 @@ function toClaudeConfig(
   return {
     model: input.config.model,
     effort: input.config.effort,
-    permissionMode: input.config.approvalMode,
+    permissionMode: input.researchOnly === true ? 'manual' : input.config.approvalMode,
     agent: '',
     additionalArgs: [
+      ...(input.researchOnly === true ? RESEARCH_ONLY_CLAUDE_ARGS : []),
       ...(input.mcp !== undefined
         ? [
             '--mcp-config',
@@ -1014,6 +1033,8 @@ export class ClaudeChatViewManager
     const registration = this.sessionMessaging?.register('claude', {
       // チャットの発話からWebGPTとの議論を始めるツール（Issue #2051）
       webGptDiscussion: (args) => this.webGptToolRequests.request(entry, args),
+      // 新しい会話2つに議論させるツール（Issue #2622）
+      debate: (request) => this.startDebateFromTool(entry, request),
       // エージェントが自分のmodel/effortを変えるツール（Issue #2053）
       sessionProfile: (args) => this.setSessionProfileFromTool(entry, args),
       // ロードマップのオーケストレータモードを起動するツール（Issue #2070）
@@ -1922,6 +1943,50 @@ export class ClaudeChatViewManager
       start: (entry, request) => this.discussWithWebGptIn(entry, request),
     }),
   );
+
+  /** 新しい会話2つの議論（Issue #2622）。`extension.ts`が注入する。 */
+  private debate: DebateService | undefined;
+
+  setDebateService(service: DebateService): void {
+    this.debate = service;
+  }
+
+  /** この会話を、議論を始めた会話として見せる。作業フォルダーが決まらなければ`undefined`。 */
+  private debateOrigin(entry: ClaudePanel): DebateOrigin | undefined {
+    const cwd = entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath;
+    if (cwd === undefined) return undefined;
+    return {
+      key: entry,
+      title: entry.title,
+      cwd,
+      port: panelIdlePort(entry, (target) => [...this.panels.values()].includes(target)),
+      unavailableReason: () => (entry.inputLock ? INPUT_LOCKED_MESSAGE : undefined),
+      send: (text) => {
+        this.dispatch(entry, text);
+      },
+    };
+  }
+
+  private async startDebateFromTool(
+    entry: ClaudePanel,
+    request: DebateRequest,
+  ): Promise<DebateStartResult> {
+    const origin = this.debateOrigin(entry);
+    if (this.debate === undefined || origin === undefined) {
+      return { accepted: false, reason: DEBATE_UNAVAILABLE_MESSAGE };
+    }
+    return this.debate.startFromTool(origin, request);
+  }
+
+  private async startDebateFromButton(entry: ClaudePanel, initialTopic: string): Promise<void> {
+    if (this.rejectIfInputLocked(entry)) return;
+    const origin = this.debateOrigin(entry);
+    if (this.debate === undefined || origin === undefined) {
+      void vscode.window.showWarningMessage(DEBATE_UNAVAILABLE_MESSAGE);
+      return;
+    }
+    await this.debate.startFromButton(origin, initialTopic);
+  }
 
   /** 三点メニューからはentryを固定し、入力中に別タブへ移っても送り先を変えない。 */
   async discussWithWebGpt(): Promise<void> {
@@ -4298,6 +4363,8 @@ export class ClaudeChatViewManager
     this.sessionMessagingRegistrations.delete(entry);
     // 確認中・開始待ちのWebGPTとの議論（Issue #2051）を破棄する
     this.webGptToolRequests.cancel(entry);
+    // この会話から始めた議論（Issue #2622）の確認を閉じ、結論は文書で開かせる
+    this.debate?.originClosed(entry);
     entry.limitAutoResume.cancel(this.disposing);
     if (entry.idleShutdownTimer !== undefined) {
       clearTimeout(entry.idleShutdownTimer);
@@ -5566,6 +5633,7 @@ export class ClaudeChatViewManager
         return entry.session.halt({ cwd: entry.cwd, config: () => this.configFor(entry) }, graceMs);
       },
       dispose: () => this.teardown(entry),
+      isDisposed: () => entry.disposed,
     };
   }
 
@@ -6655,6 +6723,10 @@ export class ClaudeChatViewManager
       }
       if (type === 'reconsider') {
         void this.startReconsiderationFor(entry);
+        return;
+      }
+      if (type === 'debate') {
+        void this.startDebateFromButton(entry, typeof m['text'] === 'string' ? m['text'] : '');
         return;
       }
       if (type === 'webGptDiscussion') {
