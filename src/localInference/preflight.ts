@@ -5,11 +5,12 @@ export type PreflightFailure =
   | 'cloud-not-disabled'
   | 'model-missing'
   | 'model-changed'
+  | 'model-unidentified'
   | 'model-remote'
   | 'tools-unsupported';
 
 export type PreflightResult =
-  | { ok: true; modelDigest: string | undefined; version: string }
+  | { ok: true; modelDigest: string; version: string }
   | { ok: false; reason: PreflightFailure; message: string };
 
 const fail = (reason: PreflightFailure, message: string): PreflightResult => ({
@@ -50,6 +51,12 @@ export async function checkLocalModel(
   const model = installed.data.find((candidate) => candidate.id === modelId);
   if (model === undefined) {
     return fail('model-missing', `モデル「${modelId}」が推論先にありません`);
+  }
+  if (model.digest === undefined) {
+    return fail(
+      'model-unidentified',
+      `モデル「${modelId}」の中身を表す値（digest）を取得できません。再開時に差し替えを見分けられないため使えません`,
+    );
   }
   if (expectedDigest !== undefined && model.digest !== expectedDigest) {
     return fail(

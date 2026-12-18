@@ -1240,16 +1240,17 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   }
 
   /**
-   * 会話の内容を使う副次呼出し（要約・判定など）へ渡す推論先。保存値があれば`local`。
+   * 会話の内容を使う副次呼出し（要約・判定など）へ渡す推論先。保存値があるか、保存ファイルを
+   * 読めなければ`local`。
    * セッションIDが未確定（`undefined`）の会話は保存値を引けず、`cloud`になる。
    */
   protected conversationInferenceFor(sessionId: string | undefined): ConversationInference {
     if (sessionId === undefined) {
       return 'cloud';
     }
-    return this.localInferenceSessions?.get(this.favoriteProvider, sessionId) === undefined
-      ? 'cloud'
-      : 'local';
+    return this.localInferenceSessions?.mustStayLocal(this.favoriteProvider, sessionId) === true
+      ? 'local'
+      : 'cloud';
   }
 
   setTakeoverOwners(owners: TakeoverOwners): void {

@@ -66,7 +66,8 @@ function readDetail(body: unknown): ModelDetail | undefined {
     capabilities: Array.isArray(capabilities)
       ? capabilities.filter((value): value is string => typeof value === 'string')
       : undefined,
-    remoteHost: asText(record['remote_host']),
+    // 送り先が空でも、外部のモデル名があれば外部で動くモデルとみなす
+    remoteHost: asText(record['remote_host']) ?? asText(record['remote_model']),
   };
 }
 

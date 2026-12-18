@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClaudeSessionStore } from '../../src/claude/sessionStore';
 import { ClaudeStreamSession, type ClaudeStreamOptions } from '../../src/claude/streamSession';
 import type { HeadlessCliDeps, HeadlessOutcome } from '../../src/loop/headlessCli';
+import { LocalInferenceSessionStore } from '../../src/localInference/sessionStore';
 import type { Logger } from '../../src/log';
 import type { FileSystemPort } from '../../src/session/ports';
 import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMentions';
@@ -475,6 +476,30 @@ describe('セッションの目的の閲覧時生成（Issue #2288）', () => {
     expect(manager.managedSessions()[0]?.purpose).toBeUndefined();
     expect(manager.managedSessions()[0]?.branch).toBeUndefined();
     expect(purposeCalls()).toBe(1);
+    manager.dispose();
+  });
+
+  it('ローカルの会話だけ、外部へ送らない会話として要約を依頼する（Issue #2422）', async () => {
+    const { manager, session, sessionId } = await openPanel(true);
+    const store = new LocalInferenceSessionStore();
+    manager.setLocalInferenceSessions(store);
+    const requestedInference = async (): Promise<string | undefined> => {
+      session.receive(userLine(`u${String(headlessCalls.length)}`, '新しい依頼'));
+      session.receive(resultLine());
+      await flush();
+      manager.controlSession(sessionId, { kind: 'sessionPurpose' });
+      await flush();
+      return headlessCalls.filter((call) => call.deps.kind === 'sessionPurpose').at(-1)?.deps
+        .conversationInference;
+    };
+    const selection = { endpointId: 'gpu', modelId: 'gpt-oss:20b', modelDigest: 'abc' };
+
+    // 同じIDでも、別のCLIの会話なら関係しない
+    await store.set('codex', sessionId, selection);
+    expect(await requestedInference()).toBe('cloud');
+    await store.set('claude', sessionId, selection);
+    expect(await requestedInference()).toBe('local');
+    expect(purposeCalls()).toBe(2);
     manager.dispose();
   });
 

@@ -14,8 +14,8 @@ const FILE_NAME = 'local-inference-sessions.json';
 export interface LocalInferenceSelection {
   endpointId: string;
   modelId: string;
-  /** 会話を始めたときのモデルの中身。取得できなかった会話では`undefined`。 */
-  modelDigest?: string;
+  /** 会話を始めたときのモデルの中身。再開時に、同じ名前で差し替わっていないかを照合する。 */
+  modelDigest: string;
 }
 
 export function localInferenceSessionsFilePath(globalStorageDir: string): string {
@@ -27,14 +27,11 @@ function readSelection(value: unknown): LocalInferenceSelection | undefined {
     return undefined;
   }
   const { endpointId, modelId, modelDigest } = value as Record<string, unknown>;
-  if (typeof endpointId !== 'string' || typeof modelId !== 'string') {
-    return undefined;
-  }
-  return {
-    endpointId,
-    modelId,
-    ...(typeof modelDigest === 'string' ? { modelDigest } : {}),
-  };
+  return typeof endpointId === 'string' &&
+    typeof modelId === 'string' &&
+    typeof modelDigest === 'string'
+    ? { endpointId, modelId, modelDigest }
+    : undefined;
 }
 
 /** 会話ごとの推論先。`filePath`が`undefined`ならメモリ上にだけ持つ。 */
@@ -50,16 +47,35 @@ export class LocalInferenceSessionStore {
     return stored === undefined ? undefined : { ...stored };
   }
 
+  /** 保存ファイルがあるのに読めないか。どの会話がローカルだったか分からない状態を表す。 */
+  isUnreadable(): boolean {
+    return this.file.isUnreadable();
+  }
+
+  /**
+   * 会話の内容を外部へ送ってはならないか。保存ファイルを読めない間は、ローカルの会話を
+   * クラウドと取り違えないよう、すべての会話を対象とみなす。
+   */
+  mustStayLocal(provider: ProviderId, sessionId: string): boolean {
+    return this.isUnreadable() || this.get(provider, sessionId) !== undefined;
+  }
+
+  /**
+   * 保存ファイルを読めない間は断る。書くと`KeyedStateFile`が壊れたファイルを退避して作り直し、
+   * 以前のローカルの会話がすべてクラウド扱いになるため。
+   */
   async set(
     provider: ProviderId,
     sessionId: string,
     selection: LocalInferenceSelection,
   ): Promise<void> {
+    this.assertReadable();
     await this.file.set(`${provider}.${sessionId}`, { ...selection });
   }
 
   /** 分岐・複製した会話へ推論先を引き継ぐ。元がローカルの会話でなければ何もしない。 */
   async copy(provider: ProviderId, fromId: string, toId: string): Promise<void> {
+    this.assertReadable();
     const selection = this.get(provider, fromId);
     if (selection !== undefined) {
       await this.set(provider, toId, selection);
@@ -67,7 +83,14 @@ export class LocalInferenceSessionStore {
   }
 
   async delete(provider: ProviderId, sessionId: string): Promise<void> {
+    this.assertReadable();
     await this.file.delete(`${provider}.${sessionId}`);
+  }
+
+  private assertReadable(): void {
+    if (this.isUnreadable()) {
+      throw new Error(`ローカル推論の会話の記録（${FILE_NAME}）を読めないため、変更できません`);
+    }
   }
 }
 

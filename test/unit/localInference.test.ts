@@ -1,5 +1,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   claudeLocalEnv,
@@ -15,6 +18,7 @@ import { OllamaRuntime } from '../../src/localInference/ollama';
 import { checkLocalModel } from '../../src/localInference/preflight';
 import {
   LocalInferenceSessionStore,
+  localInferenceSessionsFilePath,
   resolveLocalInference,
 } from '../../src/localInference/sessionStore';
 
@@ -122,6 +126,16 @@ describe('Ollamaへの問い合わせと開始前の照合', () => {
       'クラウドのモデル',
       { '/api/show': { body: { capabilities: ['tools'], remote_host: 'https://ollama.com' } } },
       'model-remote',
+    ],
+    [
+      '送り先を示さないクラウドのモデル',
+      { '/api/show': { body: { capabilities: ['tools'], remote_model: 'gpt-oss:120b' } } },
+      'model-remote',
+    ],
+    [
+      '中身を表す値が無い',
+      { '/api/tags': { body: { models: [{ name: MODEL }] } } },
+      'model-unidentified',
     ],
     [
       'ツール非対応',
@@ -274,6 +288,29 @@ describe('会話ごとの推論先', () => {
     expect(store.get('claude', 's2')).toEqual(selection);
     expect(store.get('claude', 's3')).toBeUndefined();
     expect(store.get('codex', 's1')).toBeUndefined();
+  });
+
+  it('記録を読めない間はどの会話も外部へ送らせず、記録を作り直さない', async () => {
+    const path = localInferenceSessionsFilePath(mkdtempSync(join(tmpdir(), 'local-inference-')));
+    const saved = new LocalInferenceSessionStore(path);
+    await saved.set('claude', 's1', selection);
+    expect(saved.mustStayLocal('claude', 's1')).toBe(true);
+    expect(saved.mustStayLocal('claude', 's2')).toBe(false);
+
+    const broken = readFileSync(path, 'utf8').slice(0, -5);
+    writeFileSync(path, broken, 'utf8');
+    const reopened = new LocalInferenceSessionStore(path);
+    expect(reopened.mustStayLocal('claude', 's1')).toBe(true);
+    expect(reopened.mustStayLocal('claude', 's2')).toBe(true);
+    await expect(reopened.set('claude', 's3', selection)).rejects.toThrow('読めない');
+    await expect(reopened.copy('claude', 's1', 's3')).rejects.toThrow('読めない');
+    await expect(reopened.delete('claude', 's1')).rejects.toThrow('読めない');
+    expect(readFileSync(path, 'utf8')).toBe(broken);
+  });
+
+  it('記録がまだ無ければ、すべてクラウドの会話とみなす', () => {
+    const path = localInferenceSessionsFilePath(mkdtempSync(join(tmpdir(), 'local-inference-')));
+    expect(new LocalInferenceSessionStore(path).mustStayLocal('claude', 's1')).toBe(false);
   });
 
   it('登録が消えたローカルの会話を、クラウドの会話として扱わない', () => {

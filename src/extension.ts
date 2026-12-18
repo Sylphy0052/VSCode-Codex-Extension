@@ -1096,6 +1096,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const localInferenceSessions = new LocalInferenceSessionStore(
     localInferenceSessionsFilePath(context.globalStorageUri.fsPath),
   );
+  if (localInferenceSessions.isUnreadable()) {
+    log.warn(
+      'ローカル推論の会話の記録を読めません。ローカルの会話を外部へ送らないよう、要約や判定などの補助機能を止めます',
+    );
+  }
   chat.setLocalInferenceSessions(localInferenceSessions);
   claudeChat.setLocalInferenceSessions(localInferenceSessions);
   chat.setTakeoverOwners(takeoverOwners);
