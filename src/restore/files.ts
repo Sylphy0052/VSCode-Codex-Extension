@@ -96,11 +96,13 @@ export class FileUndo {
     return new FileUndo(cwd, entries, missed);
   }
 
-  /** 拡張の外（CLI）が書いた後の内容を、書いた内容として覚える。 */
-  seal(): void {
-    // 読めなくなったファイルは一致しない値にし、元へ返さずに知らせる
+  /** 拡張の外（CLI）が書いた後の内容を、書いた内容として覚える。`saved`は人が保存した絶対パス。 */
+  seal(saved: ReadonlySet<string>): void {
+    // 人が保存したファイルと読めなくなったファイルは一致しない値にし、元へ返さずに知らせる
     for (const entry of this.entries)
-      entry.written = currentHash(this.cwd, entry.path) ?? (this.isAbsent(entry.path) ? null : '');
+      entry.written = saved.has(path.resolve(this.cwd, entry.path))
+        ? ''
+        : (currentHash(this.cwd, entry.path) ?? (this.isAbsent(entry.path) ? null : ''));
   }
 
   private isAbsent(file: string): boolean {
@@ -169,6 +171,12 @@ export class FileUndo {
     }
     return [...left.reverse(), ...this.missed];
   }
+}
+
+/** 理由の文に句点を補う。CLIの出力をそのまま含むので、終わり方が決まっていない。 */
+export function asSentence(reason: string): string {
+  const text = reason.trim();
+  return /[。.!?！？]$/u.test(text) ? text : `${text}。`;
 }
 
 /** 元へ返した結果の文。`directory`は控えの置き場。 */

@@ -13,7 +13,15 @@ import type { ChatItem } from '../appserver/chatState';
 import type { OperationState } from '../chat/workspaceCheckpoints';
 import { isPathWithinRoot } from '../orchestrator/escalation';
 import type { RestorePoint, RestorePreview } from '../webview/missionControl/restoreProtocol';
-import { FileUndo, backupDirectory, hashOf, pruneBackups, readCurrent, undoNote } from './files';
+import {
+  FileUndo,
+  asSentence,
+  backupDirectory,
+  hashOf,
+  pruneBackups,
+  readCurrent,
+  undoNote,
+} from './files';
 import { buildRestorePlan, pointText, restorePoints, type RestorePlan } from './plan';
 
 export interface RestoreRef {
@@ -149,7 +157,14 @@ export class Restorer {
     } catch (error) {
       this.deps.log.warn(`古い控えを消せませんでした: ${reasonOf(error)}`);
     }
-    const branch = await source.branch(pending.messageId);
+    let branch: RestoreBranch;
+    try {
+      branch = await source.branch(pending.messageId);
+    } catch (error) {
+      throw new Error(`会話を分岐できなかったため、ファイルは戻していません: ${reasonOf(error)}`, {
+        cause: error,
+      });
+    }
     const unused = branch.unused ?? '';
 
     // ここからファイルを書き終えるまで`await`を挟まない。他の会話の操作を割り込ませないため
@@ -165,9 +180,10 @@ export class Restorer {
       targets.map((t) => t.path),
     );
     const directory = backupDirectory(this.deps.backupRoot, now);
+    // 待っている間にMission Controlを閉じると返事が届かないので、通知にも出す
     const giveBack = (reason: string): string => {
       const kept = fs.existsSync(directory) ? directory : undefined;
-      const message = `会話とファイルを戻せませんでした: ${reason} ${undoNote(undo.undo(), kept)}`;
+      const message = `会話とファイルを戻せませんでした: ${asSentence(reason)} ${undoNote(undo.undo(), kept)}`;
       this.deps.notify(message);
       return message;
     };
@@ -214,9 +230,9 @@ export class Restorer {
       .running()
       .filter(
         (other) =>
-          other.cwd !== '' &&
           !sameRef(other, ref) &&
-          files.some((file) => isPathWithinRoot(file, other.cwd)),
+          // 場所の分からない会話は、同じ場所で動いているとみなす
+          files.some((file) => other.cwd === '' || isPathWithinRoot(file, other.cwd)),
       )
       .map((other) => `同じ作業フォルダーの会話が動いています: ${other.title}`);
     const unsaved = this.deps.unsaved(files).map((file) => `未保存の編集があります: ${file}`);

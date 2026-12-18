@@ -139,20 +139,34 @@ describe('会話とファイルをまとめて戻す（Issue #2429）', () => {
     expect(s.notify).not.toHaveBeenCalled();
   });
 
-  it('2件目を書けなければ1件目を元へ返し、分岐した会話を開かない', async () => {
+  it.skipIf(process.getuid?.() === 0)(
+    '2件目を書けなければ1件目を元へ返し、分岐した会話を開かない',
+    async () => {
+      write('a.txt', '0');
+      write('sub/b.txt', '0');
+      const s = setup();
+      s.say('u1');
+      s.edit('a.txt', '1');
+      s.edit('sub/b.txt', '1');
+      const { previewId } = await s.restorer.preview(ref, 'u1');
+      fs.chmodSync(file('sub'), 0o555);
+      await expect(s.restorer.apply(ref, previewId)).rejects.toThrow(
+        /ファイルは戻す前の内容のままです。分岐は残る。/u,
+      );
+      expect([read('a.txt'), read('sub/b.txt')]).toEqual(['1', '1']);
+      expect(s.open).not.toHaveBeenCalled();
+    },
+  );
+
+  it('会話を分岐できなければ、ファイルに触れずに理由を返す', async () => {
     write('a.txt', '0');
-    write('sub/b.txt', '0');
     const s = setup();
     s.say('u1');
     s.edit('a.txt', '1');
-    s.edit('sub/b.txt', '1');
-    const { previewId } = await s.restorer.preview(ref, 'u1');
-    fs.chmodSync(file('sub'), 0o555);
-    await expect(s.restorer.apply(ref, previewId)).rejects.toThrow(
-      /ファイルは戻す前の内容のままです。分岐は残る。/u,
-    );
-    expect([read('a.txt'), read('sub/b.txt')]).toEqual(['1', '1']);
-    expect(s.open).not.toHaveBeenCalled();
+    s.makeBranch.mockRejectedValue(new Error('fork failed'));
+    await expect(s.restore('u1')).rejects.toThrow(/ファイルは戻していません: fork failed/u);
+    expect(read('a.txt')).toBe('1');
+    expect(fs.existsSync(backups)).toBe(false);
   });
 
   it('会話を開けなければ元へ返す。その間に別の変更が入ったファイルは上書きせず、控えの場所を示す', async () => {
@@ -184,7 +198,9 @@ describe('会話とファイルをまとめて戻す（Issue #2429）', () => {
     expect(read('a.txt')).toBe('0');
     s.open.mock.calls[0]?.[0]('起動できない');
     expect(read('a.txt')).toBe('1');
-    expect(s.notify).toHaveBeenCalledWith(expect.stringContaining('起動できない'));
+    expect(s.notify).toHaveBeenCalledWith(
+      '会話とファイルを戻せませんでした: 起動できない。 ファイルは戻す前の内容のままです。',
+    );
   });
 
   it('確かめた後に内容が変わったら、何も書かない', async () => {
@@ -293,7 +309,8 @@ describe('会話とファイルをまとめて戻す（Issue #2429）', () => {
       { ...other, cwd: file('.claude/worktrees/x') },
     ];
     expect((await s.restorer.preview(ref, 'u1')).blocked).toEqual([]);
-    for (const place of [cwd, root]) {
+    // 場所の分からない会話（空文字）も、安全側に倒して断る
+    for (const place of [cwd, root, '']) {
       s.state.running = [{ ...other, cwd: place }];
       expect((await s.restorer.preview(ref, 'u1')).blocked).toEqual([
         expect.stringContaining('ほか'),

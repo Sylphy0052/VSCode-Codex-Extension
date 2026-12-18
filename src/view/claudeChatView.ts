@@ -1,4 +1,4 @@
-import { FileUndo, undoNote } from '../restore/files';
+import { FileUndo, asSentence, undoNote } from '../restore/files';
 import type { RestoreBranching } from '../restore/restorer';
 import type { TakeoverRef } from '../takeover/owners';
 import type { TakeoverSuccessor } from '../takeover/transfer';
@@ -3963,8 +3963,9 @@ export class ClaudeChatViewManager
     const onFailed = (reason: string): void => {
       if (failed) return;
       failed = true;
-      const note = undo === undefined ? '' : ` ${undoNote(undo.undo())}`;
-      void vscode.window.showErrorMessage(`${reason}${note}`);
+      void vscode.window.showErrorMessage(
+        undo === undefined ? reason : `${asSentence(reason)} ${undoNote(undo.undo())}`,
+      );
     };
     const prefill = composerPrefillOf(entry.session.getState().items, targetUuid);
     const opened =
@@ -4155,7 +4156,7 @@ export class ClaudeChatViewManager
       return false;
     });
     if (resendText === undefined) {
-      // 起動の成否は最初の発言を送るまで分からない。失敗はすぐ届くので、届いたらタブを閉じる
+      // 起動できたことは最初の発言を送るまで分からない。失敗は送る前に届くこともあり、届いたらタブを閉じる
       void succeeded;
       this.prefillComposer(forkId, entry, prefill);
       return true;
@@ -7258,18 +7259,23 @@ export class ClaudeChatViewManager
     }
 
     const undo = FileUndo.capture(entry.cwd, preview.filesChanged);
-    let result: Awaited<ReturnType<ClaudeStreamSession['applyRewindFiles']>>;
+    // CLIが書いている間に人が保存したファイルは、元へ返すときに上書きしない
+    const saved = new Set<string>();
+    const watching = vscode.workspace.onDidSaveTextDocument((doc) => saved.add(doc.uri.fsPath));
+    let failure: string | undefined;
     try {
-      result = await entry.session.applyRewindFiles(userMessageId);
+      const result = await entry.session.applyRewindFiles(userMessageId);
+      if (!result.ok) failure = result.error ?? '理由は分かりません';
     } catch (e) {
-      this.reportError(e);
-      return undefined;
+      failure = e instanceof Error ? e.message : String(e);
+    } finally {
+      watching.dispose();
     }
-    undo.seal();
-    if (!result.ok) {
+    undo.seal(saved);
+    if (failure !== undefined) {
       // CLIが途中まで書いていることがある
       void vscode.window.showErrorMessage(
-        `ファイルを戻せませんでした: ${result.error} ${undoNote(undo.undo())}`,
+        `ファイルを戻せませんでした: ${asSentence(failure)} ${undoNote(undo.undo())}`,
       );
       return undefined;
     }

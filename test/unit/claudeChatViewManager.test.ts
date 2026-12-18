@@ -32,7 +32,14 @@ import {
   ClaudeChatViewManager,
   deriveTitle,
 } from '../../src/view/claudeChatView';
-import { __mock, ViewColumn, window as fakeWindow, type FakeWebviewPanel } from '../mocks/vscode';
+import {
+  __mock,
+  Uri,
+  ViewColumn,
+  window as fakeWindow,
+  workspace as fakeWorkspace,
+  type FakeWebviewPanel,
+} from '../mocks/vscode';
 
 // ターン完了のたびに`refreshUsage()`が実CLI (`claude --print /usage`) を起動しないようにする。
 // managerごとに使い捨ての`globalStorageDir`を渡すため、実物では間隔制御もロックも効かない。
@@ -1555,6 +1562,54 @@ describe('ClaudeChatViewManager', () => {
       expect(__mock.messages.errors).toContain('応答が終わってから分岐してください');
       manager.dispose();
     });
+
+    it.each(['ok: false', '例外'])(
+      'CLIが途中まで書いて失敗したら（%s）、人が保存したファイル以外を元へ返す（Issue #2429）',
+      async (how) => {
+        const cwd = mkdtempSync(join(tmpdir(), 'claude-rewind-'));
+        const [byCli, byUser] = [join(cwd, 'a.txt'), join(cwd, 'b.txt')];
+        writeFileSync(byCli, 'AIの編集後');
+        writeFileSync(byUser, 'AIの編集後');
+        const dispose = vi.fn();
+        const watch = vi.spyOn(fakeWorkspace, 'onDidSaveTextDocument').mockReturnValue({ dispose });
+        const result = { insertions: 0, deletions: 0, error: undefined };
+        vi.spyOn(ClaudeStreamSession.prototype, 'previewRewindFiles').mockResolvedValue({
+          ...result,
+          ok: true,
+          filesChanged: [byCli, byUser],
+        });
+        vi.spyOn(ClaudeStreamSession.prototype, 'applyRewindFiles').mockImplementation(async () => {
+          writeFileSync(byCli, '元の内容');
+          writeFileSync(byUser, '人の編集');
+          watch.mock.calls[0]?.[0]({ uri: Uri.file(byUser) });
+          if (how === '例外') throw new Error('crashed');
+          return { ...result, ok: false, filesChanged: [], error: 'crashed' };
+        });
+        const { sessions, manager, originPanel } = await openOrigin(TRANSCRIPT, undefined, cwd);
+        try {
+          await manager.simulateWebviewMessage(ORIGIN, {
+            type: 'editResend',
+            turnId: U2,
+            text: 'revised',
+            restoreFiles: true,
+          });
+          await vi.waitFor(() => {
+            expect(sentOfType(originPanel, 'editResendResult')).toEqual([
+              { type: 'editResendResult', ok: false },
+            ]);
+          });
+          expect(readFileSync(byCli, 'utf8')).toBe('AIの編集後');
+          expect(readFileSync(byUser, 'utf8')).toBe('人の編集');
+          const errors = __mock.messages.errors.filter((m) => m.includes('crashed。'));
+          expect(errors).toEqual([expect.stringContaining('元へ返していません: b.txt')]);
+          expect(sessions).toHaveLength(1);
+          expect(dispose).toHaveBeenCalledTimes(1);
+        } finally {
+          manager.dispose();
+          rmSync(cwd, { recursive: true, force: true });
+        }
+      },
+    );
 
     it('ファイルを戻した後に分岐の起動が失敗したら、ファイルを元へ返しokを返さない（Issue #2429）', async () => {
       const cwd = mkdtempSync(join(tmpdir(), 'claude-fork-'));
