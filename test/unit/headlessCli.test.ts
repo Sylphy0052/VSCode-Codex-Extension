@@ -1,11 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AUTO_CLAUDE_MODEL,
+  runHeadlessPromptDetailed,
   CODEX_CONFIG_OVERRIDES,
   CODEX_DENIED_FEATURES,
   buildClaudeHeadlessArgs,
   buildCodexHeadlessArgs,
 } from '../../src/loop/headlessCli';
+
+const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
+vi.mock(import('node:child_process'), async (original) => ({
+  ...(await original()),
+  spawn: spawnMock,
+}));
 
 /**
  * 脇役（Evaluator / Advisor / ゴール下書き）を起動する引数（issue #962）。
@@ -112,4 +119,28 @@ describe('buildClaudeHeadlessArgs', () => {
     const explicit = buildClaudeHeadlessArgs('sonnet');
     expect(explicit[explicit.indexOf('--model') + 1]).toBe('sonnet');
   });
+});
+
+describe('runHeadlessPromptDetailed（ローカルの会話）', () => {
+  it.each(['claude', 'codex'] as const)(
+    'localなら子プロセスを起動せず、失敗理由がlocal-conversationになる (%s)',
+    async (provider) => {
+      spawnMock.mockClear();
+      const cacheable = vi.fn(() => true);
+      const outcome = await runHeadlessPromptDetailed(
+        {
+          provider,
+          conversationInference: 'local',
+          executable: 'fixture',
+          model: 'auto',
+          timeoutMs: 1_000,
+          cacheable,
+        },
+        'fixture-prompt',
+      );
+      expect(outcome).toEqual({ ok: false, reason: 'local-conversation' });
+      expect(spawnMock).not.toHaveBeenCalled();
+      expect(cacheable).not.toHaveBeenCalled();
+    },
+  );
 });

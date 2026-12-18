@@ -17,7 +17,16 @@ function depsReturning(text: string | undefined): {
       ? { ok: false as const, reason: 'timeout' as const }
       : { ok: true as const, text },
   );
-  return { deps: { provider: 'claude', executable: 'claude', logWarn: () => undefined, run }, run };
+  return {
+    deps: {
+      provider: 'claude',
+      conversationInference: 'cloud',
+      executable: 'claude',
+      logWarn: () => undefined,
+      run,
+    },
+    run,
+  };
 }
 
 const TURN_END_ORCHESTRATOR = JSON.stringify({

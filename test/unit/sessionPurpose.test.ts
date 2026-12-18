@@ -56,6 +56,7 @@ function options(
   return {
     settings,
     host: 'claude',
+    conversationInference: 'cloud',
     executableFor: (provider) => `/bin/${provider}`,
     onPurpose: (purpose) => purposes.push(purpose),
   };

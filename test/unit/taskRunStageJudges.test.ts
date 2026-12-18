@@ -22,6 +22,7 @@ import { createStageReflexJudges } from '../../src/view/taskRunStageJudges';
 
 const REFLEX_DEPS: ReflexJudgeDeps = {
   provider: 'claude',
+  conversationInference: 'cloud',
   executable: 'claude',
   logWarn: () => undefined,
 };

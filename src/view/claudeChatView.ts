@@ -1059,7 +1059,13 @@ export class ClaudeChatViewManager
   private buildLoopDoneCheck(entry: ClaudePanel): LoopDoneCheckConfig | undefined {
     return createLoopDoneCheckConfig(
       readLoopDoneCheckConfig(this.reflexEnabledFor(entry)),
-      reflexJudgeDeps('claude', this.claudePath(), (message) => this.log.warn(message), undefined),
+      reflexJudgeDeps(
+        'claude',
+        this.conversationInferenceFor(entry.session.threadId),
+        this.claudePath(),
+        (message) => this.log.warn(message),
+        undefined,
+      ),
       (result, iteration) =>
         entry.session.noteLocalEvent(
           `loopDoneCheck:${Date.now()}:${iteration}`,
@@ -1230,7 +1236,14 @@ export class ClaudeChatViewManager
   ): Promise<void> {
     const reply = await buildGoalDraftReply(rawId, rawText, {
       readSettings: readGoalDraftConfig,
-      plan: (text) => planGoalDraft(entry.cwd, text, 'claude', this.log),
+      plan: (text) =>
+        planGoalDraft(
+          entry.cwd,
+          text,
+          'claude',
+          this.conversationInferenceFor(entry.session.threadId),
+          this.log,
+        ),
       logWarn: (message) => this.log.warn(message),
     });
     this.postLoopDraftReply(entry, reply);
@@ -2131,6 +2144,7 @@ export class ClaudeChatViewManager
       },
       {
         provider: 'claude',
+        conversationInference: this.conversationInferenceFor(entry.session.threadId),
         executable: this.claudePath(),
         models: this.modelsFor(entry),
         fallbackEfforts: CLAUDE_EFFORTS,
@@ -2399,6 +2413,8 @@ export class ClaudeChatViewManager
                 threshold: readHandoffAcceptanceThreshold,
                 deps: reflexJudgeDeps(
                   'claude',
+                  // 送った本文は元の会話に由来するため、どちらかがローカルなら外部へ送らない
+                  this.conversationInferenceOfEntries(entry, newEntry),
                   this.claudePath(),
                   (message) => entry.trace.warn(message),
                   giveUp.signal,
@@ -2753,6 +2769,7 @@ export class ClaudeChatViewManager
     const suggestion = await target.suggest(
       {
         provider: 'claude',
+        conversationInference: this.conversationInferenceFor(sessionId),
         executable: this.claudePath(),
         logWarn: (message) => this.log.warn(message),
         run: this.autoName?.run,
@@ -2982,6 +2999,7 @@ export class ClaudeChatViewManager
   private autoReplyReflexDeps(entry: ClaudePanel): ReflexJudgeDeps {
     return reflexJudgeDeps(
       'claude',
+      this.conversationInferenceFor(entry.session.threadId),
       this.claudePath(),
       (message) => this.log.warn(message),
       entry.autoReplyReflexAbort.signal,
@@ -3435,6 +3453,7 @@ export class ClaudeChatViewManager
         },
         {
           provider: 'claude',
+          conversationInference: this.conversationInferenceFor(entry.session.threadId),
           executable: this.claudePath(),
           models: this.modelsFor(entry),
           fallbackEfforts: CLAUDE_EFFORTS,
@@ -3553,6 +3572,7 @@ export class ClaudeChatViewManager
         judgeHandoffBoundary(
           reflexJudgeDeps(
             'claude',
+            this.conversationInferenceFor(entry.session.threadId),
             this.claudePath(),
             (message) => entry.trace.warn(message),
             undefined,
@@ -3573,6 +3593,7 @@ export class ClaudeChatViewManager
               },
               {
                 provider: 'claude',
+                conversationInference: this.conversationInferenceFor(entry.session.threadId),
                 executable: this.claudePath(),
                 models: this.modelsFor(entry),
                 fallbackEfforts: CLAUDE_EFFORTS,
@@ -6382,7 +6403,13 @@ export class ClaudeChatViewManager
         text,
         toSkillCandidates(skills, false),
         settings,
-        reflexJudgeDeps('claude', this.claudePath(), (message) => this.log.warn(message), signal),
+        reflexJudgeDeps(
+          'claude',
+          this.conversationInferenceFor(entry.session.threadId),
+          this.claudePath(),
+          (message) => this.log.warn(message),
+          signal,
+        ),
         signal,
         (message) => entry.session.noteLocalEvent(`skillSelect:${Date.now()}`, message),
       );
@@ -6916,19 +6943,27 @@ export class ClaudeChatViewManager
         // ループエンジニアリングの方針（issue #891）は設定から読んで渡す。webviewから
         // 届いた`plan`には含めない（`chatView.ts`側と同じ理由）
         // Advisor（issue #957）。設定で無効なら`undefined`が返り、計画にも載らない
-        const advisor = createLoopAdvisorConfig('claude', this.log, (advice, iteration, runId) =>
-          entry.session.noteSecondOpinion(
-            // 実行ごとに別のidにする（issue #1009。`chatView.ts`側と同じ理由）
-            `loopAdvisor:${runId}:${iteration}`,
-            advisorDisplay(advice, iteration),
-          ),
+        const advisor = createLoopAdvisorConfig(
+          'claude',
+          this.conversationInferenceFor(entry.session.threadId),
+          this.log,
+          (advice, iteration, runId) =>
+            entry.session.noteSecondOpinion(
+              // 実行ごとに別のidにする（issue #1009。`chatView.ts`側と同じ理由）
+              `loopAdvisor:${runId}:${iteration}`,
+              advisorDisplay(advice, iteration),
+            ),
         );
         // 完了宣言の検証（issue #1447）。設定で無効なら`undefined`が返り、計画にも載らない
         const doneCheck = this.buildLoopDoneCheck(entry);
         const plan = normalizeLoopPlan(
           m['plan'],
           readChatLoopEngineeringConfig(),
-          createGoalLoopOptions('claude', this.log),
+          createGoalLoopOptions(
+            'claude',
+            this.conversationInferenceFor(entry.session.threadId),
+            this.log,
+          ),
           advisor,
           doneCheck,
         );

@@ -8,7 +8,7 @@ import {
   type HandoffCostPresetAgent,
 } from '../config';
 import { effortsFor, type ModelInfo } from '../codex/modelCatalog';
-import type { HeadlessProvider } from '../loop/headlessCli';
+import type { ConversationInference, HeadlessProvider } from '../loop/headlessCli';
 import type { SessionModelSettings } from '../sessionModelSettings';
 import { classifyHandoff, type HandoffClassifierInput } from './handoffClassifier';
 import type { SessionHandoffModelOption } from './sessionHub';
@@ -37,6 +37,8 @@ import {
 export interface HandoffModelChoiceDeps {
   /** 引き継ぎ元が会話しているCLI。分類も同じCLIで走らせる。 */
   provider: HeadlessProvider;
+  /** 引き継ぎ元の会話の推論先。`local`なら分類を外部モデルへ送らず断る（Issue #2422）。 */
+  conversationInference: ConversationInference;
   /** 分類に使うCLIの実行ファイル。 */
   executable: string;
   models: readonly ModelInfo[];
@@ -127,6 +129,7 @@ export async function proposeHandoffModelSettings(
       (await classifyHandoff(
         {
           provider: deps.provider,
+          conversationInference: deps.conversationInference,
           executable: deps.executable,
           ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
           ...(deps.logWarn === undefined ? {} : { logWarn: deps.logWarn }),
@@ -515,6 +518,7 @@ export async function probeSafeBoundary(
   const assessment = await classifyHandoff(
     {
       provider: deps.provider,
+      conversationInference: deps.conversationInference,
       executable: deps.executable,
       ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
       ...(deps.logWarn === undefined ? {} : { logWarn: deps.logWarn }),

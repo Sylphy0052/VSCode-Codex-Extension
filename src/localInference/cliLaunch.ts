@@ -1,0 +1,126 @@
+import type { LocalInferenceEndpoint } from './endpoint';
+
+/** Ollamaは値を見ないが、空だとCLIが認証を求めるため固定の文字列を渡す。 */
+const PLACEHOLDER_TOKEN = 'ollama';
+
+/** 推論先へはプロキシを通さない。プロキシへ流すと、会話の本文がその管理者に見える。 */
+const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1'];
+
+/**
+ * 別の提供元（Bedrockなど）へ切り替える指定。有効だと`ANTHROPIC_BASE_URL`は無視される。
+ * 利用者の`settings.json`にあっても打ち消せるよう、空の値で上書きする。
+ */
+const PROVIDER_SWITCHES = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_GATEWAY',
+];
+
+export interface LocalModelTarget {
+  endpoint: LocalInferenceEndpoint;
+  modelId: string;
+}
+
+/** 利用者の除外指定を残したまま、ループバックを足す。`*`（すべて除外）は単独でだけ効くため触らない。 */
+function noProxyWithLoopback(inherited: Readonly<NodeJS.ProcessEnv>): string {
+  const current = (inherited['NO_PROXY'] ?? inherited['no_proxy'] ?? '').trim();
+  if (current === '*') {
+    return current;
+  }
+  const hosts = current.split(',').map((host) => host.trim());
+  return [...new Set([...hosts, ...LOOPBACK_NO_PROXY])].filter((host) => host !== '').join(',');
+}
+
+/**
+ * Claude Codeを推論先へ向ける環境変数（実測: claude 2.1.351）。
+ *
+ * 呼び出し側は、認証の環境変数を除いた環境へこれを足したうえで、`claudeLocalSettings`も
+ * 併せて渡す。利用者の`settings.json`の`env`は起動時の環境変数より優先されるため、
+ * 環境変数だけでは別の接続先へ送られうる。
+ *
+ * `inherited`にはCLIへ渡す元の環境を渡す。プロキシの除外指定（`NO_PROXY`）を引き継ぐために使う。
+ */
+export function claudeLocalEnv(
+  target: LocalModelTarget,
+  inherited: Readonly<NodeJS.ProcessEnv>,
+): Record<string, string> {
+  const noProxy = noProxyWithLoopback(inherited);
+  return {
+    ...Object.fromEntries(PROVIDER_SWITCHES.map((name) => [name, ''])),
+    NO_PROXY: noProxy,
+    no_proxy: noProxy,
+    ANTHROPIC_BASE_URL: target.endpoint.baseUrl,
+    ANTHROPIC_AUTH_TOKEN: PLACEHOLDER_TOKEN,
+    ANTHROPIC_API_KEY: '',
+    ANTHROPIC_MODEL: target.modelId,
+    // 会話の裏で使う小さいモデルやsubagentも、同じモデルへそろえる
+    ANTHROPIC_SMALL_FAST_MODEL: target.modelId,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: target.modelId,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: target.modelId,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: target.modelId,
+    ANTHROPIC_DEFAULT_FABLE_MODEL: target.modelId,
+    CLAUDE_CODE_SUBAGENT_MODEL: target.modelId,
+    // 接続先を変えても残る`api.anthropic.com`への通信を止める
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  };
+}
+
+/** `--settings`へ渡す値。利用者・プロジェクトの`settings.json`の`env`より優先される。 */
+export function claudeLocalSettings(
+  target: LocalModelTarget,
+  inherited: Readonly<NodeJS.ProcessEnv>,
+): { env: Record<string, string> } {
+  return { env: claudeLocalEnv(target, inherited) };
+}
+
+/** Codexの`model_providers`に足すキー。利用者が`config.toml`に書いた提供元と混ざらない名前にする。 */
+export function codexProviderKey(endpoint: Pick<LocalInferenceEndpoint, 'id'>): string {
+  return `agent_local_${endpoint.id}`;
+}
+
+export interface CodexLocalThreadParams {
+  model: string;
+  modelProvider: string;
+  config: Record<string, unknown>;
+}
+
+/**
+ * `thread/start`・`thread/resume`・`thread/fork`のすべてへ渡す指定（実測: codex-cli 0.177.3）。
+ *
+ * `thread/fork`は提供元を渡さないと、元のスレッドの提供元を引き継がずに`openai`の既定モデルへ
+ * 切り替わる。`thread/resume`は提供元だけを渡すとモデル名が既定へ戻る。3つとも省かない。
+ */
+export function codexLocalThreadParams(
+  target: LocalModelTarget,
+  threadConfig: Readonly<Record<string, unknown>> = {},
+): CodexLocalThreadParams {
+  const key = codexProviderKey(target.endpoint);
+  const existing = threadConfig['model_providers'];
+  return {
+    model: target.modelId,
+    modelProvider: key,
+    config: {
+      ...threadConfig,
+      model_providers: {
+        ...(typeof existing === 'object' && existing !== null ? existing : {}),
+        [key]: {
+          name: target.endpoint.label,
+          base_url: `${target.endpoint.baseUrl}/v1`,
+          wire_api: 'responses',
+          requires_openai_auth: false,
+        },
+      },
+    },
+  };
+}
+
+/** 応答が指定どおりの提供元とモデルか。違えば、1件も送らずにスレッドを捨てる。 */
+export function isCodexLocalThread(response: unknown, target: LocalModelTarget): boolean {
+  if (typeof response !== 'object' || response === null) {
+    return false;
+  }
+  const { model, modelProvider } = response as Record<string, unknown>;
+  return model === target.modelId && modelProvider === codexProviderKey(target.endpoint);
+}

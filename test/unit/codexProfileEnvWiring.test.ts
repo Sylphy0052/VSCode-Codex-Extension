@@ -86,6 +86,7 @@ describe('単発のヘッドレス実行（headlessCli）', () => {
   const run = async (deps: { codexEnv?: () => NodeJS.ProcessEnv | undefined }) =>
     runHeadlessPromptDetailed(
       {
+        conversationInference: 'cloud',
         provider: 'codex',
         executable: await fakeCli(),
         model: 'auto',

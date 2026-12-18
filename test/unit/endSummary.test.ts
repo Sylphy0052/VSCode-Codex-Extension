@@ -273,6 +273,7 @@ function makeOptions(over: Partial<EndSummaryRunOptions> = {}): {
   const options: EndSummaryRunOptions = {
     settings: settings(),
     host: 'claude',
+    conversationInference: 'cloud',
     executableFor,
     material,
     note: (id, display) => notes.push({ id, display }),

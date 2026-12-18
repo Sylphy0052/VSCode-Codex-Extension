@@ -1,5 +1,9 @@
 import { readClaudeConfig, readConfig, readGoalDraftConfig } from '../config';
-import { resolveHeadlessProvider, type HeadlessProvider } from '../loop/headlessCli';
+import {
+  resolveHeadlessProvider,
+  type ConversationInference,
+  type HeadlessProvider,
+} from '../loop/headlessCli';
 import { extractIssueNumber } from '../loop/goalDraft';
 import {
   createGoalDraftPlanner,
@@ -43,6 +47,7 @@ export async function planGoalDraft(
   cwd: string | undefined,
   request: string,
   host: HeadlessProvider,
+  conversationInference: ConversationInference,
   log: Logger,
   ports: GoalDraftPorts = defaultPorts,
 ): Promise<GoalDraftResult> {
@@ -53,6 +58,7 @@ export async function planGoalDraft(
   const issueBody = await fetchIssueBody(cwd, request, log, ports);
   const plan = createGoalDraftPlanner({
     provider,
+    conversationInference,
     executable,
     model: settings.model,
     timeoutMs: settings.timeoutSeconds * 1000,

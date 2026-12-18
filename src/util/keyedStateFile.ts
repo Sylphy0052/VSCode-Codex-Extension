@@ -286,6 +286,7 @@ export class KeyedStateFile<T> {
   private writeChain: Promise<void> = Promise.resolve();
   private mtimeMs = -1;
   private checkedAt = 0;
+  private hasUnreadableFile = false;
 
   constructor(
     private readonly filePath: string | undefined,
@@ -302,6 +303,15 @@ export class KeyedStateFile<T> {
       this.touch(key, entry);
     }
     return entry?.v;
+  }
+
+  /**
+   * ファイルはあるのに内容を取り込めていないか（壊れている・新しい版・読取り失敗）。
+   * このとき`get`の`undefined`は「保存していない」を意味しない。ファイルが無い場合は`false`。
+   */
+  isUnreadable(): boolean {
+    this.refreshIfChanged();
+    return this.hasUnreadableFile;
   }
 
   /** 旧globalStateからの移行が（どのウィンドウでも）済んでいるか。 */
@@ -432,6 +442,7 @@ export class KeyedStateFile<T> {
         // 読めた・読めないに関わらずmtimeを覚え、壊れたファイルを毎秒読み直さない
         this.mtimeMs = statSync(this.filePath).mtimeMs;
         const parsed = parseFile(readFileSync(this.filePath, 'utf8'), this.parseValue);
+        this.hasUnreadableFile = parsed.kind !== 'ok';
         if (parsed.kind === 'ok') {
           this.entries = parsed.entries;
           this.migrated = parsed.migrated;
@@ -441,8 +452,12 @@ export class KeyedStateFile<T> {
           this.entries = new Map();
           this.migrated = false;
           this.mtimeMs = -1;
+          this.hasUnreadableFile = false;
+        } else {
+          // 一時的な読取り失敗では、手元のスナップショットを捨てない。mtimeが同じでも次の確認で読み直す
+          this.mtimeMs = Number.NaN;
+          this.hasUnreadableFile = true;
         }
-        // 一時的な読取り失敗では、手元のスナップショットを捨てない
       }
     }
     this.applyPending(this.entries);

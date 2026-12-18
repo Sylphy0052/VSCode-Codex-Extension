@@ -40,6 +40,7 @@ vi.mock('node:fs/promises', async (original) => {
 
 const deps: HeadlessCliDeps = {
   provider: 'claude',
+  conversationInference: 'cloud',
   executable: 'fixture',
   model: 'auto',
   timeoutMs: 2_000,

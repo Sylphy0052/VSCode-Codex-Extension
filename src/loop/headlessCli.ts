@@ -185,8 +185,16 @@ export function buildCodexHeadlessArgs(model: string, outputFile: string, effort
   ];
 }
 
+/** 会話の推論先。`local`はローカルのLLM（Issue #2422）。 */
+export type ConversationInference = 'cloud' | 'local';
+
 export interface HeadlessCliDeps {
   provider: HeadlessProvider;
+  /**
+   * プロンプトの元になった会話の推論先。`local`なら会話の内容を外部モデルへ送らないため、
+   * 起動せずに断る。必須なのは、渡し忘れを型検査で見つけるため（Issue #2422）。
+   */
+  conversationInference: ConversationInference;
   executable: string;
   model: string;
   timeoutMs: number;
@@ -237,7 +245,7 @@ export interface HeadlessCliDeps {
 }
 
 /** 呼び出しが失敗した理由。応答が得られなかったときだけ使う。 */
-export type HeadlessFailureReason = 'timeout' | 'process-error';
+export type HeadlessFailureReason = 'timeout' | 'process-error' | 'local-conversation';
 
 /**
  * ヘッドレス実行の結果。
@@ -286,6 +294,10 @@ export async function runHeadlessPromptDetailed(
   deps: HeadlessCliDeps,
   prompt: string,
 ): Promise<HeadlessOutcome> {
+  if (deps.conversationInference === 'local') {
+    // ローカルの会話の内容は外部モデルへ送らない。キャッシュ参照・キュー投入より前で断る
+    return { ok: false, reason: 'local-conversation' };
+  }
   const kind = deps.kind ?? 'unknown';
   const usageRequest: UsageRequest = {
     id: randomUUID(),

@@ -6,6 +6,7 @@ import {
 } from '../loop/goalEvaluatorProcess';
 import type { GoalLoopOptions } from '../loop/loopController';
 import type { Logger } from '../log';
+import type { ConversationInference } from '../loop/headlessCli';
 
 /**
  * ゴール駆動ループ（issue #892）のEvaluatorを、設定から組み立てる。
@@ -16,7 +17,11 @@ import type { Logger } from '../log';
  *
  * `host`は会話しているCLI。設定が`inherit`（既定）のときはこれをそのまま使う。
  */
-export function createGoalLoopOptions(host: GoalEvaluatorProvider, log: Logger): GoalLoopOptions {
+export function createGoalLoopOptions(
+  host: GoalEvaluatorProvider,
+  conversationInference: ConversationInference,
+  log: Logger,
+): GoalLoopOptions {
   const settings = readGoalEvaluatorConfig();
   const provider = resolveEvaluatorProvider(settings.provider, host);
   // 会話しているのと別のCLIを指定されることがあるため、実行ファイルは判定先に合わせて読む
@@ -25,6 +30,7 @@ export function createGoalLoopOptions(host: GoalEvaluatorProvider, log: Logger):
   return {
     evaluate: createGoalEvaluator({
       provider,
+      conversationInference,
       executable,
       model: settings.model,
       timeoutMs: settings.timeoutSeconds * 1000,

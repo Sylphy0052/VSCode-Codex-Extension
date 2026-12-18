@@ -184,6 +184,8 @@ export function createRoundtablePort(deps: PortDeps): RoundtablePort {
       if (p.provider === 'antigravity') return antigravity(prompt, cwd, deps.timeoutMs, signal);
       const options: HeadlessCliDeps = {
         provider: p.provider,
+        // 円卓はMission Controlで利用者が立てた議題で、特定の会話の内容は送らない
+        conversationInference: 'cloud',
         executable:
           p.provider === 'claude' ? readClaudeConfig().executablePath : readConfig().executablePath,
         model: p.model ?? '',

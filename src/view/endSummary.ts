@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChatItem } from '../appserver/chatState';
 import {
   runHeadlessPromptDetailed,
+  type ConversationInference,
   type HeadlessCliDeps,
   type HeadlessFailureReason,
   type HeadlessOutcome,
@@ -200,14 +201,19 @@ export function finishedEndSummaryDisplay(summary: string, runner: string): EndS
   };
 }
 
+const FAILURE_LABEL: Readonly<Record<HeadlessFailureReason, string>> = {
+  timeout: '時間内に応答がありませんでした',
+  'process-error': 'CLIが応答しませんでした',
+  'local-conversation': 'ローカルの会話のため外部モデルへ送りませんでした',
+};
+
 export function failedEndSummaryDisplay(
   reason: HeadlessFailureReason,
   runner: string,
 ): EndSummaryDisplay {
-  const why = reason === 'timeout' ? '時間内に応答がありませんでした' : 'CLIが応答しませんでした';
   return {
     status: 'failed',
-    text: `要約できませんでした（${why}）`,
+    text: `要約できませんでした（${FAILURE_LABEL[reason]}）`,
     detail: `会話そのものには影響しません ・ ${runner}`,
   };
 }
@@ -223,6 +229,8 @@ export function cancelledEndSummaryDisplay(why: string, runner: string): EndSumm
 /** 要約の実行に必要な口。画面側が渡す。 */
 export interface EndSummaryRunOptions {
   settings: EndSummarySettings;
+  /** 要約の元になった会話の推論先。`local`なら外部モデルへ送らず断る（Issue #2422）。 */
+  conversationInference: ConversationInference;
   /** 会話しているCLI。`provider: inherit`の解決に使う。 */
   host: HeadlessProvider;
   /** 起動するCLIの実行ファイル。プロバイダごとに画面側が解決する。 */
@@ -281,6 +289,7 @@ export class EndSummaryRunner {
     void this.run(
       {
         provider,
+        conversationInference: options.conversationInference,
         executable: options.executableFor(provider),
         model,
         effort,

@@ -1,5 +1,10 @@
 import type { ChatItem } from '../appserver/chatState';
-import type { HeadlessCliDeps, HeadlessOutcome, HeadlessProvider } from '../loop/headlessCli';
+import type {
+  ConversationInference,
+  HeadlessCliDeps,
+  HeadlessOutcome,
+  HeadlessProvider,
+} from '../loop/headlessCli';
 import { runReflexJson } from '../reflex/reflexCli';
 import type { MementoLike } from '../util/memento';
 import { generationMarkOf, resolveGitBranch, stripGeneration } from './handoff';
@@ -304,6 +309,8 @@ export function buildAutoSessionName(
 export interface SessionAutoNameDeps {
   /** 会話しているCLI。 */
   provider: HeadlessProvider;
+  /** 会話の推論先。`local`なら外部モデルへ送らず断る（Issue #2422）。 */
+  conversationInference: ConversationInference;
   executable: string;
   logWarn?: (message: string) => void;
   timeoutMs?: number;
@@ -326,6 +333,7 @@ export async function summarizeSessionName(
   const result = await runReflexJson(
     {
       provider: deps.provider,
+      conversationInference: deps.conversationInference,
       executable: deps.executable,
       timeoutMs: deps.timeoutMs ?? CLASSIFIER_TIMEOUT_MS,
       priority: 'background',

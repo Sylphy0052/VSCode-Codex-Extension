@@ -199,6 +199,10 @@ import { nodeFileSystem } from './session/nodeFileSystem';
 import { nodeFileScan } from './session/nodeFileScan';
 import { purgeStaleOutputOffload } from './session/nodeOutputOffload';
 import { SessionModelSettingsStore, sessionModelSettingsFilePath } from './sessionModelSettings';
+import {
+  LocalInferenceSessionStore,
+  localInferenceSessionsFilePath,
+} from './localInference/sessionStore';
 import { FileMentionCatalog } from './provider/fileMentions';
 import { InMemoryMetaCache } from './session/ports';
 import { pruneMetaCacheOnStartup } from './session/pruneOnStartup';
@@ -1088,6 +1092,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       );
     },
   );
+  // 会話ごとのローカル推論（Issue #2422）。ローカルの会話の内容は、要約・判定の副次呼出しでも外部へ送らない
+  const localInferenceSessions = new LocalInferenceSessionStore(
+    localInferenceSessionsFilePath(context.globalStorageUri.fsPath),
+  );
+  if (localInferenceSessions.isUnreadable()) {
+    log.warn(
+      'ローカル推論の会話の記録を読めません。ローカルの会話を外部へ送らないよう、要約や判定などの補助機能を止めます',
+    );
+  }
+  chat.setLocalInferenceSessions(localInferenceSessions);
+  claudeChat.setLocalInferenceSessions(localInferenceSessions);
   chat.setTakeoverOwners(takeoverOwners);
   claudeChat.setTakeoverOwners(takeoverOwners);
   claudeChat.setProfileStore(claudeProfileStore);
@@ -1245,6 +1260,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const answererJudgeDeps = (provider: 'codex' | 'claude'): ReflexJudgeDeps =>
     reflexJudgeDeps(
       provider,
+      // オーケストレータの工程の判定で、特定の会話の内容は送らない
+      'cloud',
       provider === 'claude' ? readClaudeConfig().executablePath : readConfig().executablePath,
       (message) => log.warn(`[workflow] ${message}`),
       undefined,
