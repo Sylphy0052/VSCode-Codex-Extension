@@ -198,7 +198,6 @@ export interface EffectiveLaunchSettings {
 
 /** ローカルの推論先の指定を確かめる。選んでいなければ`undefined`。 */
 function resolveLocalChoice(
-  provider: McProvider,
   settings: McLaunchSettings,
   catalog: LaunchCatalog,
 ): LocalInferenceChoice | undefined | { error: string } {
@@ -207,9 +206,6 @@ function resolveLocalChoice(
     return undefined;
   }
   // どれか1つでも欠けたまま進めると、外部のモデルで始まってしまう
-  if (provider !== 'claude') {
-    return { error: 'Codexの会話では、ローカルの推論先をまだ使えません' };
-  }
   if (localEndpoint === undefined || localModel === undefined) {
     return { error: 'ローカルの推論先とモデルを両方選んでください' };
   }
@@ -234,7 +230,7 @@ export function resolveLaunchSettings(
   catalog: LaunchCatalog,
   directory?: { cwd: string; worktree: boolean },
 ): EffectiveLaunchSettings | undefined | { error: string } {
-  const local = resolveLocalChoice(provider, settings, catalog);
+  const local = resolveLocalChoice(settings, catalog);
   if (local !== undefined && 'error' in local) {
     return local;
   }

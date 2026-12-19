@@ -125,11 +125,8 @@ import {
   type LocalLaunch,
 } from '../localInference/launch';
 import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
-import {
-  LOCAL_BLOCKED_MESSAGES,
-  LOCAL_MODEL_FIXED_MESSAGE,
-  type LocalBlockedTransfer,
-} from '../localInference/transferGuard';
+import { localModelSettings, withLocalInferenceProgress } from './localInferenceUi';
+import { LOCAL_BLOCKED_MESSAGES, LOCAL_MODEL_FIXED_MESSAGE } from '../localInference/transferGuard';
 import {
   looksLikeLocalModel,
   TranscriptModelScanner,
@@ -994,16 +991,6 @@ export class ClaudeChatViewManager
     return sessionId !== undefined && this.local.mustStayLocal(sessionId) ? 'local' : 'cloud';
   }
 
-  /** 内容を外部へ渡す操作をローカルの会話で断り、理由を知らせる（Issue #2422）。 */
-  private rejectLocalTransfer(entry: ClaudePanel, transfer: LocalBlockedTransfer): boolean {
-    const refusal = this.localTransferRefusal(entry, transfer);
-    if (refusal === undefined) {
-      return false;
-    }
-    void vscode.window.showInformationMessage(refusal);
-    return true;
-  }
-
   /** 会話の設定欄に出す、ローカルの推論先の名前。外部のモデルの会話なら`undefined`。 */
   private localInferenceLabel(entry: ClaudePanel): string | undefined {
     if (!this.isModelFixed(entry)) {
@@ -1119,28 +1106,6 @@ export class ClaudeChatViewManager
       .then(undefined, (e: unknown) => this.reportError(e));
   }
 
-  /** 推論先を照合する間、待っていることを通知で示す（モデルの読み込みに時間がかかりうる）。 */
-  private withLocalProgress<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    return Promise.resolve(
-      vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: 'ローカルの推論先を確かめています…',
-          cancellable: true,
-        },
-        async (_progress, token) => {
-          const controller = new AbortController();
-          const subscription = token.onCancellationRequested(() => controller.abort());
-          try {
-            return await run(controller.signal);
-          } finally {
-            subscription.dispose();
-          }
-        },
-      ),
-    );
-  }
-
   /**
    * 開きかけたローカルの会話を起動の関門が断ったとき、空のタブを残さず理由を知らせる
    * （Issue #2422）。クラウドの会話の例外は、これまでどおり呼び出し元へ渡す。
@@ -1165,7 +1130,7 @@ export class ClaudeChatViewManager
     const selection = id === undefined ? undefined : this.local.selectionOf(id);
     let message: string;
     if (selection !== undefined) {
-      const result = await this.withLocalProgress((signal) =>
+      const result = await withLocalInferenceProgress((signal) =>
         this.local.prepare(selection, selection.modelDigest, signal),
       );
       if (result.ok) {
@@ -1190,7 +1155,7 @@ export class ClaudeChatViewManager
     choice: LocalInferenceChoice,
     config?: ClaudeConfig,
   ): Promise<string | undefined> {
-    const result = await this.withLocalProgress((signal) =>
+    const result = await withLocalInferenceProgress((signal) =>
       this.local.prepare(choice, undefined, signal),
     );
     if (!result.ok) {
@@ -4234,7 +4199,7 @@ export class ClaudeChatViewManager
     // ローカルの会話の分岐は、分岐先の推論先を照合できてからタブを作る（Issue #2422）
     const isLocalSource = this.local.selectionOf(sourceId) !== undefined;
     let prepared = isLocalSource
-      ? await this.withLocalProgress((signal) =>
+      ? await withLocalInferenceProgress((signal) =>
           this.local.prepareFork(sourceId, forkId, { hasCloud: false }, signal),
         )
       : undefined;
@@ -7882,11 +7847,6 @@ export function deriveTitle(state: ChatState, pinnedName?: string): string | und
   }
   const text = first.text.replace(/\s+/gu, ' ').trim();
   return `${LABEL}: ${text.length > 32 ? `${text.slice(0, 32)}…` : text}`;
-}
-
-/** ローカルの会話のモデル設定。effortは推論先が受け付けないため送らない（Issue #2422）。 */
-function localModelSettings(launch: LocalLaunch): SessionModelSettings {
-  return { model: launch.modelId, effort: '' };
 }
 
 function randomSessionId(): string {

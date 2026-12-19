@@ -44,7 +44,10 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
     let connection: FakeAppServerConnection | undefined;
     chat.setCodexConnection((onNotification, onServerRequest) => {
       connection = new FakeAppServerConnection(onNotification, onServerRequest);
-      connection.respond('thread/start', () => ({ thread: { id: threadId } }));
+      connection.respond('thread/start', () => ({
+        thread: { id: threadId },
+        modelProvider: 'openai',
+      }));
       return connection;
     });
     await vscode.commands.executeCommand('codex.newChat');

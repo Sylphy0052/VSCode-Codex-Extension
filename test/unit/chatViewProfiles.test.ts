@@ -388,6 +388,8 @@ describe('ChatViewManager: 会話ごとのプロファイル (Issue #2427)', () 
       false,
       undefined,
       'p1',
+      undefined,
+      undefined,
     );
 
     // 脇道の質問のforkは、その会話の接続へ送る（既定の接続には送らない）

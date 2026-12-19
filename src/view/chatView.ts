@@ -134,6 +134,7 @@ import {
   readAutoHandoffCloseOldTab,
   readChatLimitAutoResumeEnabled,
   setChatLimitAutoResumeEnabled,
+  readLocalInferenceEndpoints,
   readReflexEnabled,
   setReflexEnabled,
   readChatLoopEngineeringConfig,
@@ -319,6 +320,16 @@ import {
   type SummaryRolloutDeps,
 } from '../secondOpinion/summaryRollout';
 import { SessionModelSettingsStore, type SessionModelSettings } from '../sessionModelSettings';
+import { CodexLocalSessions } from '../localInference/codexSessions';
+import {
+  describeLocalLaunch,
+  type LocalInferenceChoice,
+  type LocalLaunch,
+} from '../localInference/launch';
+import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
+import { LOCAL_BLOCKED_MESSAGES, LOCAL_MODEL_FIXED_MESSAGE } from '../localInference/transferGuard';
+import type { ConversationInference } from '../loop/headlessCli';
+import { localModelSettings, withLocalInferenceProgress } from './localInferenceUi';
 import {
   APPROVAL_LEVEL_CYCLE,
   isApprovalLevel,
@@ -501,6 +512,8 @@ interface ChatPanel extends BaseChatPanel {
   modelSettings: SessionModelSettings;
   /** ephemeralな脇道は再開不能なので、永続化対象外にする。 */
   persistModelSettings: boolean;
+  /** ローカルの推論先で始めた会話の、照合を終えた推論先。スレッドidが決まる前から持つ（Issue #2422）。 */
+  localLaunch?: LocalLaunch;
   /**
    * セカンドオピニオン（Issue #894）の重複起動判定に使うキー。
    *
@@ -730,6 +743,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry: ChatPanel,
     request: DebateRequest,
   ): Promise<DebateStartResult> {
+    const refusal = this.localTransferRefusal(entry, 'debate');
+    if (refusal !== undefined) return { accepted: false, reason: refusal };
     const origin = this.debateOrigin(entry);
     if (this.debate === undefined || origin === undefined) {
       return { accepted: false, reason: DEBATE_UNAVAILABLE_MESSAGE };
@@ -794,6 +809,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     prepareOptions?: PrepareWebGptDiscussionOptions,
   ): Promise<void> {
     if (this.webGptPreparing.has(entry) || this.rejectIfInputLocked(entry)) return;
+    if (this.rejectLocalTransfer(entry, 'webGpt')) return;
     if (prepared === undefined && this.webGptToolRequests.has(entry)) {
       void vscode.window.showInformationMessage(
         'この会話ではエージェントの依頼によるWebGPTとの議論が確認中か開始待ちです',
@@ -866,6 +882,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     onDisconnect: () => void,
     profileHome?: string,
   ) => AppServerConnectionPort;
+  /** 会話ごとの推論先の決定と、接続の関門（Issue #2422）。すべての接続をこの関門で包む。 */
+  private readonly local: CodexLocalSessions;
   private readonly loginCommandFor: (home: string) => string;
   /** プロファイルIDごとの接続。最初にその会話を開くときに作る。 */
   private readonly profileConnections = new Map<string, AppServerConnectionPort>();
@@ -976,10 +994,16 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   ) {
     super(pinnedSessions, 'codex');
     this.catalog = new CommandCatalog(this.fs);
-    this.connectionFactory = connectionFactory;
+    this.local = new CodexLocalSessions({
+      endpoints: () => readLocalInferenceEndpoints().endpoints,
+    });
+    this.connectionFactory = (onNotification, onServerRequest, onDisconnect, profileHome) =>
+      this.local.guard(
+        connectionFactory(onNotification, onServerRequest, onDisconnect, profileHome),
+      );
     this.loginCommandFor =
       profileHost?.loginCommand ?? ((home) => codexLoginCommand(home, codexPath()));
-    this.connection = connectionFactory(
+    this.connection = this.connectionFactory(
       (method, params) => this.routeNotification(method, params, undefined),
       (request) => this.routeServerRequest(request, undefined),
       () => this.handleConnectionLost(undefined),
@@ -990,7 +1014,128 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       () => readConfig().codex,
       (id) => this.findExactByThreadId(id, undefined) !== undefined,
       (id) => this.takeoverRefusalFor(id),
+      (id) => this.mustStayLocal(id),
     );
+  }
+
+  override setLocalInferenceSessions(store: LocalInferenceSessionStore): void {
+    super.setLocalInferenceSessions(store);
+    this.local.setStore(store);
+  }
+
+  /** 会話の内容を、別のモデルへ見せてはならないか。記録を失った会話も含めて判定する。 */
+  mustStayLocal(threadId: string): boolean {
+    return this.local.mustStayLocal(threadId);
+  }
+
+  protected override conversationInferenceFor(threadId: string | undefined): ConversationInference {
+    return threadId !== undefined && this.local.mustStayLocal(threadId) ? 'local' : 'cloud';
+  }
+
+  protected override conversationInferenceOf(entry: ChatPanel): ConversationInference {
+    return entry.localLaunch === undefined ? super.conversationInferenceOf(entry) : 'local';
+  }
+
+  private threadIdOf(entry: ChatPanel): string | undefined {
+    return (
+      entry.session.threadId ??
+      [...this.panels.entries()].find(([, candidate]) => candidate === entry)?.[0]
+    );
+  }
+
+  /** 途中でモデルとeffortを変えさせない会話か。始めたときの推論先とモデルで動く（Issue #2422）。 */
+  private isModelFixed(entry: ChatPanel): boolean {
+    const id = this.threadIdOf(entry);
+    return (
+      entry.localLaunch !== undefined ||
+      (id !== undefined && this.local.selectionOf(id) !== undefined)
+    );
+  }
+
+  /** 会話の設定欄に出す、ローカルの推論先の名前。外部のモデルの会話なら`undefined`。 */
+  private localInferenceLabel(entry: ChatPanel): string | undefined {
+    if (!this.isModelFixed(entry)) {
+      return undefined;
+    }
+    const id = this.threadIdOf(entry);
+    const launch = id === undefined ? entry.localLaunch : this.local.launchOf(id);
+    return launch === undefined
+      ? '未確認'
+      : `${launch.endpoint.label}（${launch.endpoint.baseUrl}）`;
+  }
+
+  /** ローカルの会話の届く先を、会話へ残す（Issue #2422）。 */
+  private noteLocalLaunch(entry: ChatPanel, launch: LocalLaunch): void {
+    entry.session.noteLocalEvent(`local-inference:${randomUUID()}`, describeLocalLaunch(launch));
+  }
+
+  /** ローカルの会話を始めてよいか照合する。断られたら理由を知らせて`undefined`を返す。 */
+  private async prepareLocal(
+    choice: LocalInferenceChoice,
+    expectedDigest?: string,
+    notifyFailure = true,
+  ): Promise<LocalLaunch | undefined> {
+    const result = await withLocalInferenceProgress((signal) =>
+      this.local.prepare(choice, expectedDigest, signal),
+    );
+    if (result.ok) {
+      return result.launch;
+    }
+    this.log.warn(`ローカルの会話を開始できません: ${result.message}`);
+    if (notifyFailure) {
+      void vscode.window.showErrorMessage(`Codex: ${result.message}`);
+    }
+    return undefined;
+  }
+
+  /**
+   * 今の会話に続く新しい会話の推論先（Issue #2422）。ローカルの会話は、同じ接続先・同じ中身の
+   * モデルを照合し直して引き継ぐ。`ok`が`false`なら新しい会話を開いてはならない。
+   */
+  private async successorInference(
+    entry: ChatPanel,
+    notifyFailure = true,
+  ): Promise<{ ok: true; launch?: LocalLaunch } | { ok: false }> {
+    const id = this.threadIdOf(entry);
+    // スレッドidが決まる前の会話は、始めるときに照合した推論先で判断する
+    const starting = entry.localLaunch && {
+      endpointId: entry.localLaunch.endpoint.id,
+      modelId: entry.localLaunch.modelId,
+      modelDigest: entry.localLaunch.modelDigest,
+    };
+    const selection = (id === undefined ? undefined : this.local.selectionOf(id)) ?? starting;
+    if (selection !== undefined) {
+      const launch = await this.prepareLocal(selection, selection.modelDigest, notifyFailure);
+      return launch === undefined ? { ok: false } : { ok: true, launch };
+    }
+    if (id === undefined || !this.local.isUnrecorded(id)) {
+      return { ok: true };
+    }
+    const message =
+      'ローカルのモデルと交わした会話ですが、推論先の記録が無いため、新しい会話へ引き継げません';
+    this.log.warn(message);
+    if (notifyFailure) {
+      void vscode.window.showErrorMessage(`Codex: ${message}`);
+    }
+    return { ok: false };
+  }
+
+  /** ローカルの推論先を選んで新しい会話を開く（Issue #2422）。照合に通らなければ開かない。 */
+  async openNewLocal(
+    cwd: string,
+    choice: LocalInferenceChoice,
+    config?: CodexConfig,
+  ): Promise<string | undefined> {
+    const launch = await this.prepareLocal(choice);
+    return launch === undefined ? undefined : this.openLocal(cwd, launch, config);
+  }
+
+  private openLocal(
+    cwd: string | undefined,
+    launch: LocalLaunch,
+    config?: CodexConfig,
+  ): Promise<string | undefined> {
+    return this.openNew(cwd, config, undefined, false, undefined, undefined, undefined, launch);
   }
 
   /** Mission Controlの会話画面だけで開いているか（タブの有無は`hasOpenSession`）。 */
@@ -1318,7 +1463,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 既定のアカウントへは切り替えず、失敗したターンも自動で送り直さない。
    */
   private noteAuthExpired(entry: ChatPanel): void {
-    if (entry.disposed || entry.authNoticed) return;
+    // ローカルの会話はアカウントを使わない（Issue #2422）
+    if (entry.disposed || entry.authNoticed || this.isModelFixed(entry)) return;
     entry.authNoticed = true;
     void this.announceAuthExpired(entry).catch((e: unknown) => {
       this.log.warn(`認証切れの案内を出せませんでした: ${errorMessage(e)}`);
@@ -1580,6 +1726,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * ツール（Issue #2051）を見せない。
    */
   private registerSessionMessaging(entry: ChatPanel): SessionMessagingRegistration | undefined {
+    // 話す相手の会話は外部のモデルで動くため、ローカルの会話には渡さない（Issue #2422）
+    if (this.conversationInferenceOf(entry) === 'local') return undefined;
     return this.sessionMessaging?.register(
       'codex',
       entry.taskManaged
@@ -1621,6 +1769,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         reason: 'profileはClaude Codeの会話でだけ指定できます',
       });
     }
+    const refusal = this.localTransferRefusal(entry, 'orchestrator');
+    if (refusal !== undefined) return Promise.resolve({ accepted: false, reason: refusal });
     return startRoadmapOrchestratorFromTool(
       {
         engine: 'codex',
@@ -1655,6 +1805,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private async advisorServers(entry: ChatPanel, resumeId?: string) {
     entry.advisor?.dispose();
     if (entry.taskManaged || !advisorEnabled()) return {};
+    // 相談の先は外部のモデルなので、ローカルの会話には渡さない（Issue #2422）
+    if (this.conversationInferenceOf(entry) === 'local') return {};
     entry.advisor = await openCodexAdvisor({
       connection: entry.connection,
       log: this.log,
@@ -1762,7 +1914,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // 相談先を選んでいる間はまだthread/resumeがloadingにならない。再開を重ねても
     // 同じタブに二つのMCP接続を発行しない。
     if (entry.advisorResume) return entry.advisorResume;
-    const resume = this.connectHistoryThread(entry, threadId, cwd);
+    const resume =
+      this.local.selectionOf(threadId) === undefined
+        ? this.connectHistoryThread(entry, threadId, cwd)
+        : this.connectLocalThread(entry, threadId, cwd);
     if (!advisorEnabled()) return resume;
     entry.advisorResume = resume;
     try {
@@ -1770,6 +1925,27 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     } finally {
       entry.advisorResume = undefined;
     }
+  }
+
+  /** ローカルの会話を再開する（Issue #2422）。推論先の照合は、接続の関門が`thread/resume`の前に行う。 */
+  private async connectLocalThread(
+    entry: ChatPanel,
+    threadId: string,
+    cwd: string | undefined,
+  ): Promise<void> {
+    // モデルの読み込みを待つ間と、照合できなかったときも、これまでのやり取りを読めるようにする
+    await entry.session
+      .showReadOnly(threadId)
+      .catch((error: unknown) =>
+        this.log.warn(`ローカルの会話の履歴を先に表示できません: ${errorMessage(error)}`),
+      );
+    await this.connectHistoryThread(entry, threadId, cwd);
+    const launch = this.local.launchOf(threadId);
+    if (launch === undefined || entry.disposed) {
+      return;
+    }
+    entry.modelSettings = localModelSettings(launch);
+    this.noteLocalLaunch(entry, launch);
   }
 
   private async connectHistoryThread(
@@ -2028,7 +2204,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     profileId?: string,
     /** 担当CLIの交代の後任として、計画モードで、MCPを1つも渡さずに開く（Issue #2428）。 */
     onReceiving?: (threadId: string) => void,
+    /** ローカルの会話として開くときの、照合を終えた推論先（Issue #2422）。 */
+    local?: LocalLaunch,
   ): Promise<string | undefined> {
+    if (local !== undefined && profileId !== undefined) {
+      this.reportProfileFailure('プロファイルとローカルの推論先は、同時に使えません');
+      return undefined;
+    }
     const folder = currentWorkspaceFolder();
     const targetCwd = cwd ?? folder?.uri.fsPath;
     if (targetCwd === undefined) {
@@ -2049,10 +2231,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       false,
       taskConfig,
       undefined,
-      modelSettings,
+      local === undefined ? modelSettings : localModelSettings(local),
       undefined,
       launch?.profile,
     );
+    if (local !== undefined) {
+      entry.localLaunch = local;
+    }
     this.showPanel(entry, preserveFocus, targetViewColumn);
     const pendingKey = this.pendingStarts.begin(entry);
     // 他のセッションと話すためのMCPサーバ（Issue #1305）。スレッドidは`thread/start`の
@@ -2061,9 +2246,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const messaging = onReceiving === undefined ? this.registerSessionMessaging(entry) : undefined;
     // skill選択（issue #1451）を有効にしているなら、skillの一覧をモデルへ渡さない。
     // 選んだskillは発言のたびに`turn/start`の`input`で渡す
-    const hideSkills = readSkillSelectConfig(this.reflexEnabledFor(entry)).enabled;
-    // 画像生成のMCPサーバ（Issue #1901）はタスクのセッションへは渡さない
-    const imageUrl = entry.taskManaged ? undefined : this.imageGenerationMcp()?.url;
+    const hideSkills = this.skillSelectFor(entry).enabled;
+    // 画像生成のMCPサーバ（Issue #1901）はタスクのセッションへは渡さない。画像の指示は
+    // ChatGPTへ届くため、ローカルの会話へも渡さない（Issue #2422）
+    const imageUrl =
+      entry.taskManaged || local !== undefined ? undefined : this.imageGenerationMcp()?.url;
     try {
       const mcpServers =
         onReceiving === undefined
@@ -2091,7 +2278,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
               ...(onReceiving === undefined ? {} : PLUGINS_DISABLED_CONFIG_OVERLAY),
             };
       if (entry.disposed) throw new Error('会話は閉じられました');
-      const threadId = await entry.session.start(targetCwd, this.configFor(entry), threadConfig);
+      const threadId = await entry.session.start(
+        targetCwd,
+        this.configFor(entry),
+        threadConfig,
+        local && { launch: local, onStarted: (id) => this.local.adopt(id, local) },
+      );
       if (onReceiving !== undefined) {
         entry.takeoverReceiving = true;
         onReceiving(threadId);
@@ -2103,6 +2295,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       }
       this.pendingStarts.end(pendingKey);
       this.panels.set(threadId, entry);
+      if (local !== undefined) {
+        this.noteLocalLaunch(entry, local);
+      }
       await this.persistModelSettings(entry, threadId);
       return threadId;
     } catch (e) {
@@ -2198,8 +2393,26 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     config?: CodexConfig,
     confirmSend?: () => Promise<boolean>,
     profileId?: string,
+    /** ローカルの推論先で始めるときの選択（Issue #2422）。 */
+    local?: LocalInferenceChoice,
   ): Promise<string | undefined> {
-    const threadId = await this.openNew(cwd, config, undefined, false, undefined, profileId);
+    if (local !== undefined && profileId !== undefined) {
+      this.reportProfileFailure('プロファイルとローカルの推論先は、同時に使えません');
+      return undefined;
+    }
+    const threadId =
+      local === undefined
+        ? await this.openNew(cwd, config, undefined, false, undefined, profileId)
+        : await this.openNewLocal(cwd, local, config);
+    return this.sendFirstPrompt(threadId, prompt, beforeSend, confirmSend);
+  }
+
+  private async sendFirstPrompt(
+    threadId: string | undefined,
+    prompt: string,
+    beforeSend?: () => void,
+    confirmSend?: () => Promise<boolean>,
+  ): Promise<string | undefined> {
     if (threadId === undefined) return undefined;
     if (confirmSend && !(await confirmSend())) return undefined;
     const entry = this.panels.get(threadId);
@@ -2358,6 +2571,33 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   /**
+   * 引き継ぎ先の推論先（Issue #2422）。引き継ぎは会話の記録のパスを次のモデルへ渡すので、
+   * まだ読み込んでいない会話は、外部のモデルの会話だったことをapp-serverに確かめてから渡す。
+   */
+  private async handoffInference(
+    entry: ChatPanel,
+    threadId: string,
+    notifyFailure: boolean,
+  ): Promise<{ ok: true; launch?: LocalLaunch } | { ok: false }> {
+    if (
+      entry.session.getState().restore !== undefined &&
+      this.local.selectionOf(threadId) === undefined
+    ) {
+      try {
+        await this.local.confirmCloud(entry.connection, threadId);
+      } catch (error) {
+        const message = `引き継ぎ元の会話の推論先を確かめられないため、引き継げません（${errorMessage(error)}）`;
+        this.log.warn(message);
+        if (notifyFailure) {
+          void vscode.window.showErrorMessage(`Codex: ${message}`);
+        }
+        return { ok: false };
+      }
+    }
+    return this.successorInference(entry, notifyFailure);
+  }
+
+  /**
    * 引き継ぎの本体。手動操作と自動発火で共通に使う。
    *
    * 旧セッションは**ここでは止めない**。新セッションの初回応答が成功してから確認
@@ -2401,7 +2641,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const gitBranch = await resolveGitBranch(entry.cwd);
     // 自動承認はトグルONのとき（Issue #1350）。手動の引き継ぎボタンも対象に含める（Issue #1510）
     const autoApprove = state.autoHandoffAutoApprove;
-    const choice = await chooseHandoffModelSettings(
+    const inference = await this.handoffInference(entry, threadId, notifyFailure);
+    if (!inference.ok) {
+      return 'failed';
+    }
+    const local = inference.launch;
+    const proposed = await chooseHandoffModelSettings(
       entry.modelSettings,
       {
         turnFailed: state.turnFailed,
@@ -2415,7 +2660,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         provider: 'codex',
         conversationInference: this.conversationInferenceOf(entry),
         executable: readConfig().executablePath,
-        models: this.snapshotForEntry(entry).models,
+        models: local === undefined ? this.snapshotForEntry(entry).models : [],
         logWarn: (message) => this.log.warn(message),
       },
       preassessed,
@@ -2424,6 +2669,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       autoApprove ? undefined : this.beginPendingHandoff(entry, trigger),
       autoApprove,
     );
+    const choice =
+      proposed === undefined || local === undefined
+        ? proposed
+        : { settings: localModelSettings(local), reasons: ['ローカルの推論先をそのまま使う'] };
     if (choice === undefined) {
       // 確認で閉じられた。人が「今は引き継がない」と決めたのだから、エラーにも警告にもしない
       this.log.info('引き継ぎは確認ダイアログで中止されました');
@@ -2578,6 +2827,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           preserveFocus,
           targetViewColumn,
           entry.profileId,
+          undefined,
+          local,
         );
         const opened = newThreadId === undefined ? undefined : this.panels.get(newThreadId);
         if (opened !== undefined && newThreadId !== undefined) {
@@ -3654,7 +3905,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * しない。空のmodelは「既定へ戻す」なので何もしない。
    */
   private async switchModelInPlace(entry: ChatPanel, model: string): Promise<void> {
-    if (model === '' || model === entry.modelSettings.model) {
+    if (model === '' || model === entry.modelSettings.model || this.isModelFixed(entry)) {
       return;
     }
     entry.trace.info(`contextが軽いため引き継がず、modelをその場で ${model} へ切り替える`);
@@ -4764,7 +5015,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           readChatProsConsConfig(),
           readChatTurnSummaryConfig(),
         );
-        const skillSelect = readSkillSelectConfig(this.reflexEnabledFor(entry));
+        const skillSelect = this.skillSelectFor(entry);
         const select =
           skillSelect.enabled && shouldSelectSkill(text, entry.attachments.list.length > 0)
             ? (signal: AbortSignal) => this.chooseCodexSkill(entry, text, skillSelect, signal)
@@ -5039,6 +5290,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         await this.requestHandoff(entry, { kind: 'manual' });
         return;
       }
+      const transfer = typeof type === 'string' ? LOCAL_BLOCKED_MESSAGES.get(type) : undefined;
+      if (transfer !== undefined && this.rejectLocalTransfer(entry, transfer)) {
+        return;
+      }
       if (type === 'secondOpinion') {
         await this.startSecondOpinionFor(entry);
         return;
@@ -5279,6 +5534,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         const value = m['value'];
         if (isEditableKey(key) && typeof value === 'string') {
           if (key === 'model' || key === 'reasoningEffort') {
+            if (this.isModelFixed(entry)) {
+              void vscode.window.showInformationMessage(LOCAL_MODEL_FIXED_MESSAGE);
+              this.postState(entry);
+              return;
+            }
             let { model, effort } = entry.modelSettings;
             if (key === 'model') {
               model = value;
@@ -6029,6 +6289,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         void vscode.window.showErrorMessage('作業ディレクトリを特定できませんでした');
         return false;
       }
+      const inference = await this.successorInference(entry);
+      if (!inference.ok) {
+        return false;
+      }
+      if (inference.launch !== undefined) {
+        const opened = await this.openLocal(cwd, inference.launch);
+        return (await this.sendFirstPrompt(opened, text, beforeSend)) !== undefined;
+      }
       await this.openNewWithPrompt(cwd, text, beforeSend, undefined, undefined, entry.profileId);
       return true;
     }
@@ -6152,6 +6420,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         if (point.beforeTurnId === undefined) {
           return {
             open: async () => {
+              const inference = await this.successorInference(entry);
+              if (!inference.ok) throw new Error('新しい会話を開けませんでした。');
               const opened = await this.openNew(
                 entry.cwd,
                 undefined,
@@ -6159,6 +6429,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
                 false,
                 undefined,
                 entry.profileId,
+                undefined,
+                inference.launch,
               );
               if (opened === undefined) throw new Error('新しい会話を開けませんでした。');
               this.insertComposerDraft(opened, point.text);
@@ -6209,7 +6481,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
 
-    const deliveryChoice = await vscode.window.showQuickPick(REVIEW_DELIVERY_ITEMS, {
+    // 別のタブのレビューは新しいスレッドで動き、推論先を確かめられない（Issue #2422）
+    const deliveries = this.isModelFixed(entry)
+      ? REVIEW_DELIVERY_ITEMS.filter((item) => item.delivery === 'inline')
+      : REVIEW_DELIVERY_ITEMS;
+    const deliveryChoice = await vscode.window.showQuickPick(deliveries, {
       title: 'レビューの出し先',
       placeHolder: 'どこに結果を出しますか',
     });
@@ -6338,10 +6614,29 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       }
     }
 
-    const cwd = entry.cwd;
-    const profileId = entry.profileId;
+    await this.resetEntry(entry);
+  }
+
+  /** タブを閉じて同じフォルダで開き直す（`clearEntry`とMission Controlのクリアの実処理）。 */
+  private async resetEntry(entry: ChatPanel): Promise<void> {
+    const { cwd, profileId } = entry;
+    // ローカルの会話は、消した後も同じ推論先で始める。照合できなければ消さない（Issue #2422）
+    const inference = await this.successorInference(entry);
+    // 照合を待つ間に閉じたか、もう一度クリアした場合は、新しい会話を重ねて開かない
+    if (!inference.ok || entry.disposed) {
+      return;
+    }
     this.teardown(entry);
-    await this.openNew(cwd, undefined, undefined, false, undefined, profileId);
+    await this.openNew(
+      cwd,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      profileId,
+      undefined,
+      inference.launch,
+    );
   }
 
   /**
@@ -6352,10 +6647,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (entry.taskManaged) {
       return 'タスクが動かしている画面はクリアできません';
     }
-    const cwd = entry.cwd;
-    const profileId = entry.profileId;
-    this.teardown(entry);
-    await this.openNew(cwd, undefined, undefined, false, undefined, profileId);
+    await this.resetEntry(entry);
     return undefined;
   }
 
@@ -6439,6 +6731,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         entry.profileId === undefined
           ? undefined
           : sanitizeInlineText(this.profileNames.get(entry.profileId) ?? entry.profileId, 40),
+      localInference: this.localInferenceLabel(entry),
     };
   }
 
@@ -6447,6 +6740,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry: ChatPanel,
     change: CliSessionSettingChange,
   ): Promise<string | undefined> {
+    if ((change.setting === 'model' || change.setting === 'effort') && this.isModelFixed(entry)) {
+      return LOCAL_MODEL_FIXED_MESSAGE;
+    }
     switch (change.setting) {
       case 'model':
       case 'effort': {
@@ -6641,6 +6937,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       allFailed: !mcpObserved.ok && skills.status === 'rejected',
       observation: { mcpServers: mcpObserved, skills: undefined, plugins, builtinTools: undefined },
     });
+  }
+
+  /** skill選択の設定。判定は外部のモデルを使うため、ローカルの会話では使わない（Issue #2422）。 */
+  private skillSelectFor(entry: ChatPanel): SkillSelectSettings {
+    return readSkillSelectConfig(
+      this.conversationInferenceOf(entry) === 'cloud' && this.reflexEnabledFor(entry),
+    );
   }
 
   private async chooseCodexSkill(

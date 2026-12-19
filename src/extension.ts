@@ -406,6 +406,7 @@ import {
   recordMessageLink,
 } from './view/sessionLinks';
 import { recallLineage } from './view/lineageRecall';
+import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
 import { sanitize as sanitizeForSharing } from './advisor/consult';
 import { parseDebateSettings } from './debate/members';
@@ -977,7 +978,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           onServerRequest,
           onDisconnect,
           undefined,
-          () => codexSpawnEnv({ profileHome }),
+          () => withLoopbackNoProxy(codexSpawnEnv({ profileHome })),
         );
       }
       chatConnectionHandlers = { onNotification, onServerRequest };
@@ -988,7 +989,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         onServerRequest,
         onDisconnect,
         undefined,
-        codexEnv,
+        () => withLoopbackNoProxy(codexEnv()),
       );
       return {
         get pid() {
@@ -2822,7 +2823,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const isLocalConversation = (session: SharedSession): boolean =>
     session.provider === 'claude'
       ? claudeChat.mustStayLocal(session.threadId)
-      : localInferenceSessions.mustStayLocal(session.provider, session.threadId);
+      : chat.mustStayLocal(session.threadId);
   sessionBridgeHolder.current = {
     listSessions: () => [
       ...antigravity.messagingSessions(windowId),
@@ -2897,7 +2898,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         recallLineage(
           context.globalStorageUri.fsPath,
           args,
-          (id) => claudeChat.mustStayLocal(id) || localInferenceSessions.mustStayLocal('codex', id),
+          (id) => claudeChat.mustStayLocal(id) || chat.mustStayLocal(id),
         ),
       discussion: discussionHost.get,
       logPort: { error: (message) => log.error(message) },
@@ -3379,7 +3380,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       // 既定のアカウントでは開かない（Issue #2427）
       const profileId = launchSettings?.profile;
       return prompt.trim() === ''
-        ? chat.openNew(cwd, config, undefined, false, undefined, profileId)
+        ? launchSettings?.local === undefined
+          ? chat.openNew(cwd, config, undefined, false, undefined, profileId)
+          : chat.openNewLocal(cwd, launchSettings.local, config)
         : chat.openNewWithPrompt(
             cwd,
             prompt,
@@ -3387,6 +3390,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             config,
             launchSettings?.confirmSend,
             profileId,
+            launchSettings?.local,
           );
     }
     const config: ClaudeConfig | undefined =

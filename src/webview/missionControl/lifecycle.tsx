@@ -60,7 +60,7 @@ export function normalizeLaunchSettings(
     ? settings.approval
     : undefined;
   // 登録が一覧から消えていても選択を残す。黙って外すと、外部のモデルで起動してしまう（Issue #2422）
-  if (provider === 'claude' && settings.localEndpoint !== undefined) {
+  if (settings.localEndpoint !== undefined) {
     return {
       approval,
       localEndpoint: settings.localEndpoint,
@@ -94,9 +94,10 @@ function profilesFor(
   return (provider === 'claude' ? choices.claudeProfiles : choices.codexProfiles) ?? [];
 }
 
-/** ローカルの推論先とモデルの選択欄（Issue #2422）。接続先の登録があるClaudeのときだけ出す。 */
+/** ローカルの推論先とモデルの選択欄（Issue #2422）。接続先の登録があるときだけ出す。 */
 function LocalInferenceFields(props: {
   endpoints: readonly McLocalEndpoint[];
+  provider: McProvider;
   value: McLaunchSettings;
   disabled: boolean;
   onChange: (next: McLaunchSettings) => void;
@@ -120,7 +121,7 @@ function LocalInferenceFields(props: {
             })
           }
         >
-          <option value="">外部のモデル（Claude）</option>
+          <option value="">外部のモデル（{PROVIDER_LABELS[props.provider]}）</option>
           {endpoints.map((e) => (
             <option key={e.id} value={e.id}>
               ローカル: {e.label}
@@ -154,7 +155,10 @@ function LocalInferenceFields(props: {
 }
 
 /** ローカルの推論先を選んだときの注意書き。推論が動く場所は確かめられないため、断定しない。 */
-function LocalInferenceNotice(props: { endpoint: McLocalEndpoint }): JSX.Element {
+function LocalInferenceNotice(props: {
+  endpoint: McLocalEndpoint;
+  provider: McProvider;
+}): JSX.Element {
   const { endpoint } = props;
   return (
     <div class="notice" data-local-inference-notice>
@@ -171,6 +175,11 @@ function LocalInferenceNotice(props: { endpoint: McLocalEndpoint }): JSX.Element
       <p>
         WebFetchなどのツール、MCP、hook、pluginは外部へ通信することがあります。会話の内容を外部のモデルへ渡す機能（セカンドオピニオンなど）と、途中でのモデルの変更は使えません。
       </p>
+      {props.provider === 'codex' ? (
+        <p>
+          Codex本体は、ローカルの会話でもchatgpt.comとgithub.comへ接続することがあります。何を送っているかは確かめていません。
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -205,15 +214,16 @@ export function LaunchSettingsFields(props: {
     list.approvals.find((a) => a.value === v)?.label ?? v;
   const set = (patch: McLaunchSettings): void => props.onChange({ ...value, ...patch });
   const localEndpoints = choices.localEndpoints ?? [];
-  const isLocal = provider === 'claude' && value.localEndpoint !== undefined;
+  const isLocal = value.localEndpoint !== undefined;
   const localEndpoint = localEndpoints.find((e) => e.id === value.localEndpoint);
 
   return (
     <>
       <div class="launch-grid">
-        {provider === 'claude' && localEndpoints.length > 0 ? (
+        {localEndpoints.length > 0 ? (
           <LocalInferenceFields
             endpoints={localEndpoints}
+            provider={provider}
             value={value}
             disabled={props.disabled}
             onChange={props.onChange}
@@ -343,10 +353,7 @@ export function LaunchSettingsFields(props: {
         ) : null}
       </div>
       {isLocal && localEndpoint !== undefined ? (
-        <LocalInferenceNotice endpoint={localEndpoint} />
-      ) : null}
-      {provider === 'codex' && localEndpoints.length > 0 ? (
-        <p class="notice">ローカルの推論先は、Codexではまだ使えません。</p>
+        <LocalInferenceNotice endpoint={localEndpoint} provider={provider} />
       ) : null}
     </>
   );

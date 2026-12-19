@@ -64,27 +64,37 @@ describe('起動時のローカルの推論先（Issue #2422）', () => {
   const endpoint = { id: 'gpu', label: 'GPUサーバー', baseUrl: 'http://127.0.0.1:11434' };
   const withLocal: LaunchCatalog = {
     ...catalog,
-    current: { ...catalog.current, claude: { model: 'opus', effort: 'high', approval: 'default' } },
+    current: {
+      claude: { model: 'opus', effort: 'high', approval: 'default' },
+      codex: { model: 'gpt-6.3-astra', effort: 'high', approval: 'on-request' },
+    },
     localEndpoints: [endpoint],
   };
   const choice = { localEndpoint: 'gpu', localModel: 'gpt-oss:20b' };
 
-  it('推論先とモデルを実効値へ載せ、拡張機能の設定のmodelとeffortは使わない', () => {
-    const settings = parseLaunchSettings({ ...choice });
-    expect(settings).toEqual(choice);
-    expect(resolveLaunchSettings('claude', choice, withLocal)).toMatchObject({
-      local: { endpointId: 'gpu', modelId: 'gpt-oss:20b' },
-      model: 'gpt-oss:20b',
-      effort: '',
-      approvalMode: 'default',
-    });
-  });
+  it.each([
+    ['claude', 'default'],
+    ['codex', 'on-request'],
+  ] as const)(
+    '%s: 推論先とモデルを実効値へ載せ、拡張機能の設定のmodelとeffortは使わない',
+    (provider, approvalMode) => {
+      const settings = parseLaunchSettings({ ...choice });
+      expect(settings).toEqual(choice);
+      expect(resolveLaunchSettings(provider, choice, withLocal)).toMatchObject({
+        local: { endpointId: 'gpu', modelId: 'gpt-oss:20b' },
+        model: 'gpt-oss:20b',
+        effort: '',
+        approvalMode,
+      });
+    },
+  );
 
   it.each([
     ['モデルが未選択', 'claude', { localEndpoint: 'gpu' }],
     ['接続先が未選択', 'claude', { localModel: 'gpt-oss:20b' }],
     ['登録に無い接続先', 'claude', { ...choice, localEndpoint: 'gone' }],
-    ['Codex', 'codex', choice],
+    ['Codexでモデルが未選択', 'codex', { localEndpoint: 'gpu' }],
+    ['Codexでプロファイルの同時指定', 'codex', { ...choice, profile: 'c1' }],
     ['modelの同時指定', 'claude', { ...choice, model: 'opus' }],
     ['プロファイルの同時指定', 'claude', { ...choice, profile: 'p1' }],
   ] as const)('%s なら断り、外部のモデルで起動しない', (_label, provider, settings) => {

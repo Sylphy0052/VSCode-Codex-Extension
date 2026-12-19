@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { noDefaults } from '../../src/codex/configToml';
 import type { SessionSummary } from '../../src/codex/types';
 import type { Logger } from '../../src/log';
@@ -240,11 +240,12 @@ describe('チャット画面の分岐（Issue #1156）', () => {
     panel.webview.simulateMessage({ type: 'fork', turnId: 'turn-1' });
     await tick();
     connection.rejectFirst('thread/fork', 'app-serverとの接続が切れました');
-    await tick();
 
-    expect(forkFailedMessages(panel.webview.sent)).toEqual([
-      { type: 'forkFailed', turnId: 'turn-1' },
-    ]);
+    await vi.waitFor(() =>
+      expect(forkFailedMessages(panel.webview.sent)).toEqual([
+        { type: 'forkFailed', turnId: 'turn-1' },
+      ]),
+    );
     expect(__mock.messages.errors.join('\n')).toContain('app-serverとの接続が切れました');
   });
 
@@ -254,10 +255,11 @@ describe('チャット画面の分岐（Issue #1156）', () => {
     panel.webview.simulateMessage({ type: 'fork', turnId: 'turn-1' });
     await tick();
     connection.resolveFirst('thread/fork', {});
-    await tick();
 
-    expect(forkFailedMessages(panel.webview.sent)).toEqual([
-      { type: 'forkFailed', turnId: 'turn-1' },
-    ]);
+    await vi.waitFor(() =>
+      expect(forkFailedMessages(panel.webview.sent)).toEqual([
+        { type: 'forkFailed', turnId: 'turn-1' },
+      ]),
+    );
   });
 });

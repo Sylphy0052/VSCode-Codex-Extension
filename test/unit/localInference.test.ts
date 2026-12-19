@@ -9,6 +9,7 @@ import {
   claudeLocalSettings,
   codexLocalThreadParams,
   isCodexLocalThread,
+  withLoopbackNoProxy,
 } from '../../src/localInference/cliLaunch';
 import {
   normalizeLoopbackUrl,
@@ -243,6 +244,16 @@ describe('CLIへ渡す指定', () => {
   ])('除外指定%jを残して、推論先へはプロキシを通さない', (inherited, expected) => {
     const env = claudeLocalEnv(TARGET, inherited);
     expect([env['NO_PROXY'], env['no_proxy']]).toEqual([expected, expected]);
+  });
+
+  it('共有するapp-serverの環境は、他の変数を残してループバックだけプロキシから外す', () => {
+    expect(
+      withLoopbackNoProxy({ HTTPS_PROXY: 'http://proxy.example:8080', NO_PROXY: '.corp.example' }),
+    ).toEqual({
+      HTTPS_PROXY: 'http://proxy.example:8080',
+      NO_PROXY: '.corp.example,127.0.0.1,localhost,::1',
+      no_proxy: '.corp.example,127.0.0.1,localhost,::1',
+    });
   });
 
   it('Codexのスレッド限定の設定を残したまま、提供元とモデルを渡す', () => {

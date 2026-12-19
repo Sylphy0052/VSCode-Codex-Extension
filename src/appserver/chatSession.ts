@@ -4,6 +4,8 @@ import { modelUsageFromTokens } from '../provider/turnUsageReport';
 import { emitTurnUsage } from '../provider/turnUsageSink';
 import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
+import { codexLocalThreadParams, isCodexLocalThread } from '../localInference/cliLaunch';
+import type { LocalLaunch } from '../localInference/launch';
 import type { Logger } from '../log';
 import { isBlockedByReview, readAutoApprovalReview } from './autoApprovalReview';
 import {
@@ -86,6 +88,14 @@ export const RECAP_INSTRUCTION =
   'The user stepped away and is coming back. Recap this conversation concisely; aim for under 40 words, but exceed that when needed to preserve important context. ' +
   '1-2 plain sentences, no markdown. Lead with the overall goal and current task. ' +
   'Reply in the same language the conversation has been using so far.';
+
+/** 新しいスレッドをローカルの推論先で始める指定（Issue #2422）。 */
+export interface LocalThreadStart {
+  /** 照合を終えた推論先。 */
+  launch: LocalLaunch;
+  /** ローカルの会話として記録する。終わるまで、スレッドを画面や副次呼出しへ見せない。 */
+  onStarted: (threadId: string) => Promise<void>;
+}
 
 interface WaitingApproval {
   resolve: (response: unknown) => void;
@@ -252,13 +262,16 @@ export class ChatSession {
    * オーバーレイ）。中身（`mcp_servers`によるタスク間メッセージング design.md §16.21、
    * `skills`によるskillの非提示 Issue #1061）を決めるのは呼び出し側で、このクラス自身は
    * その意味を知らない（`ChatViewManager`側の責務。呼び出し側のJSDoc参照）。
+   *
+   * `local`を渡すと、その推論先で始める。app-serverが別の提供元やモデルで始めたら例外にする。
    */
   async start(
     cwd: string,
     config: CodexConfig,
     threadConfig?: Record<string, unknown>,
+    local?: LocalThreadStart,
   ): Promise<string> {
-    return (await this.startWithHistoryMode(cwd, config, threadConfig)).threadId;
+    return (await this.startWithHistoryMode(cwd, config, threadConfig, local)).threadId;
   }
 
   /** 共通画面では、初回送信前に購読を閉じる場合に備えて履歴形式も確認する。 */
@@ -266,14 +279,22 @@ export class ChatSession {
     cwd: string,
     config: CodexConfig,
     threadConfig?: Record<string, unknown>,
+    local?: LocalThreadStart,
   ): Promise<{ threadId: string; paginated: boolean }> {
     await this.connection.ensureStarted();
-    const params: Record<string, unknown> = { cwd, ...threadSettingsParams(config, threadConfig) };
+    const params: Record<string, unknown> = {
+      cwd,
+      ...threadSettingsParams(config, threadConfig),
+      ...(local === undefined ? {} : codexLocalThreadParams(local.launch, threadConfig)),
+    };
     const process = this.connection.processIdentity;
     const response = await this.connection.request('thread/start', params);
     const threadId = readThreadId(response.result);
     if (threadId === undefined) {
       throw new Error('スレッドを開始できませんでした');
+    }
+    if (local !== undefined) {
+      await this.confirmLocalStart(threadId, response.result, local);
     }
     // 応答に「いま効いている権限」が入っている。Plan modeを抜けるときの戻し先にする
     this.baseline = readTurnPolicy(response.result);
@@ -294,6 +315,27 @@ export class ChatSession {
     void this.loadAutoCompactLimit(threadId, cwd);
     const { thread } = response.result as { thread: { historyMode?: unknown } };
     return { threadId, paginated: thread.historyMode === 'paginated' };
+  }
+
+  /** ローカルの推論先で始まったことを確かめて記録する。できなければ、1件も送らずに捨てる。 */
+  private async confirmLocalStart(
+    threadId: string,
+    response: unknown,
+    local: LocalThreadStart,
+  ): Promise<void> {
+    try {
+      if (!isCodexLocalThread(response, local.launch)) {
+        throw new Error('指定したローカルの推論先で会話を始められなかったため、中止しました');
+      }
+      await local.onStarted(threadId);
+    } catch (error) {
+      await this.connection
+        .request('thread/unsubscribe', { threadId })
+        .catch((reason: unknown) =>
+          this.log.warn(`中止したスレッドの購読を外せません: ${String(reason)}`),
+        );
+      throw error;
+    }
   }
 
   /**
