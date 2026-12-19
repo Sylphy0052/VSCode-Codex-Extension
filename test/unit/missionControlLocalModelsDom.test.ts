@@ -237,4 +237,42 @@ describe('会話で使っているモデルのVRAM使用量と解放予定（Iss
     const view = await show([[changed]]);
     expect(view.text()).not.toContain('VRAMの使用量');
   });
+
+  it('接続できなくなったら、状態は残しても、使用量と常駐の表示は残さない', async () => {
+    const down = endpoint({ models: [], error: '接続できません' });
+    const view = await show([[withMemory({ residency: 'indefinite' })], [down]]);
+    expect(view.text()).toContain('常駐');
+
+    await view.next();
+    expect(view.text()).toContain('接続できません');
+    expect(view.text()).toContain('読み込み済み');
+    expect(view.text()).not.toContain('VRAMの使用量');
+    expect(view.text()).not.toContain('常駐');
+  });
+
+  it('接続先のURLが変わったら、以前の接続先の使用量を出さない', async () => {
+    const moved = { baseUrl: 'http://127.0.0.1:9' };
+    const view = await show([
+      [withMemory({ residency: 'indefinite' })],
+      [withMemory({ residency: 'indefinite' }, moved)],
+      [endpoint({ ...moved, models: [], error: '接続できません' })],
+    ]);
+    for (let count = 0; count < 2; count += 1) {
+      await view.next();
+      expect(view.text()).not.toContain('VRAMの使用量');
+    }
+  });
+
+  it('別の日の予定には日付も出す', async () => {
+    const later = inMinutes(3 * 24 * 60);
+    const view = await show([[withMemory({ residency: 'scheduled', expiresAt: later })]]);
+    expect(view.text()).toContain(`${new Date(later).toLocaleString()}頃`);
+  });
+
+  it('0の報告は0と出し、1MiBに満たない量は0と出さない', async () => {
+    const view = await show([[withMemory({ bytes: 0 })], [withMemory({ bytes: 1024 })]]);
+    expect(view.text()).toContain('VRAMの使用量: 0 MiB');
+    await view.next();
+    expect(view.text()).toContain('VRAMの使用量: 1 MiB未満');
+  });
 });

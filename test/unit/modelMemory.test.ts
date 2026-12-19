@@ -28,7 +28,7 @@ describe('モデルのVRAM使用量と解放予定（Issue #2437）', () => {
     expect(modelMemory([running()], KEY, NOW)).toEqual({
       ...KEY,
       bytes: 14 * GIB,
-      expiresAt: '2026-12-19T10:05:00Z',
+      expiresAt: '2026-12-19T10:05:00.000Z',
       residency: 'scheduled',
     });
   });
@@ -39,7 +39,10 @@ describe('モデルのVRAM使用量と解放予定（Issue #2437）', () => {
       KEY,
       NOW,
     );
-    expect(memory?.residency).toBe('scheduled');
+    expect(memory).toMatchObject({
+      residency: 'scheduled',
+      expiresAt: '2026-12-19T10:05:00.123Z',
+    });
   });
 
   it('保持期間が無期限のとき（約292年先）は、予定の時刻を出さず常駐とする', () => {
@@ -105,7 +108,7 @@ describe('モデルのVRAM使用量と解放予定（Issue #2437）', () => {
     );
     expect(memory).toMatchObject({
       bytes: 14 * GIB,
-      expiresAt: '2026-12-19T10:30:00Z',
+      expiresAt: '2026-12-19T10:30:00.000Z',
       residency: 'scheduled',
     });
   });
@@ -113,6 +116,11 @@ describe('モデルのVRAM使用量と解放予定（Issue #2437）', () => {
   it('2つの実行単位の一方でも使用量が不明なら、合計を断定しない', () => {
     const memory = modelMemory([running(), running({ vramBytes: undefined })], KEY, NOW);
     expect(memory?.bytes).toBeUndefined();
+  });
+
+  it('合計が桁あふれするときは、使用量を不明とする', () => {
+    const huge = running({ vramBytes: Number.MAX_VALUE });
+    expect(modelMemory([huge, huge], KEY, NOW)?.bytes).toBeUndefined();
   });
 
   it('2つの実行単位の一方でも予定が読めないなら、解放の時刻を断定しない', () => {

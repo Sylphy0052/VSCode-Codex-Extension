@@ -31,7 +31,7 @@ export interface ModelMemory extends ModelMemoryKey {
 
 /**
  * これより先の予定は、期限が無いものとみなす。Ollamaは保持期間が負（無期限）だと
- * `math.MaxInt64`ナノ秒（約292年）を足した時刻を返す（実測: Ollamaのソース`api/types.go`・`server/sched.go`）。
+ * `math.MaxInt64`ナノ秒（約292年）を足した時刻を返す（Ollamaのソース`api/types.go`・`server/sched.go`で確認。実機では未確認）。
  */
 const INDEFINITE_AFTER_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 
@@ -55,7 +55,8 @@ function readExpiry(expiresAt: string | undefined, now: number): Expiry {
   }
   return time - now > INDEFINITE_AFTER_MS
     ? { residency: 'indefinite', expiresAt: undefined, time }
-    : { residency: 'scheduled', expiresAt, time };
+    : // 応答の文字列をそのまま画面へ渡さず、読めた時刻だけを渡す
+      { residency: 'scheduled', expiresAt: new Date(time).toISOString(), time };
 }
 
 /** 同じモデルが複数の実行単位で読み込まれているとき、1つでも読めなければ量を断定しない。 */
@@ -67,7 +68,16 @@ function sumBytes(entries: readonly RunningModel[]): number | undefined {
     }
     total += entry.vramBytes;
   }
-  return total;
+  // 桁あふれした合計は、画面へ渡すと`null`になり0と区別できない
+  return Number.isFinite(total) ? total : undefined;
+}
+
+/** 1つでも無期限なら解放されない。それ以外は、全部の予定を読めたときだけ予定ありとする。 */
+function combineResidency(expiries: readonly Expiry[]): ModelResidency {
+  if (expiries.some((expiry) => expiry.residency === 'indefinite')) {
+    return 'indefinite';
+  }
+  return expiries.every((expiry) => expiry.residency === 'scheduled') ? 'scheduled' : 'unknown';
 }
 
 /**
@@ -96,16 +106,15 @@ export function modelMemory(
     return undefined;
   }
   const expiries = entries.map((entry) => readExpiry(entry.expiresAt, now));
-  const hasIndefinite = expiries.some((expiry) => expiry.residency === 'indefinite');
-  const allScheduled = expiries.every((expiry) => expiry.residency === 'scheduled');
-  // 全部が解放されるのは、いちばん遅い予定の時刻
-  const latest = allScheduled
-    ? expiries.reduce((a, b) => (b.time > a.time ? b : a), expiries[0] as Expiry)
-    : undefined;
+  const residency = combineResidency(expiries);
   return {
     ...key,
     bytes: sumBytes(entries),
-    expiresAt: latest?.expiresAt,
-    residency: hasIndefinite ? 'indefinite' : allScheduled ? 'scheduled' : 'unknown',
+    // 全部が解放されるのは、いちばん遅い予定の時刻
+    expiresAt:
+      residency === 'scheduled'
+        ? expiries.reduce((a, b) => (b.time > a.time ? b : a)).expiresAt
+        : undefined,
+    residency,
   };
 }

@@ -19,7 +19,26 @@ const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 
 function formatBytes(bytes: number): string {
-  return bytes >= GIB ? `${(bytes / GIB).toFixed(1)} GiB` : `${Math.round(bytes / MIB)} MiB`;
+  if (bytes >= GIB) {
+    return `${(bytes / GIB).toFixed(1)} GiB`;
+  }
+  // 0の報告と、丸めると0になる量を区別する
+  return bytes > 0 && bytes < MIB ? '1 MiB未満' : `${Math.round(bytes / MIB)} MiB`;
+}
+
+function describeRelease(memory: McModelMemory, now: number): string {
+  if (memory.residency === 'indefinite') {
+    return 'なし（常駐）';
+  }
+  if (memory.residency === 'unknown' || memory.expiresAt === undefined) {
+    return '不明（推論中か、解放の処理中か、期限が報告されていません）';
+  }
+  const time = new Date(memory.expiresAt);
+  if (time.getTime() <= now) {
+    return '予定の時刻を過ぎました（次の更新で確かめます）';
+  }
+  const isToday = time.toDateString() === new Date(now).toDateString();
+  return `${isToday ? time.toLocaleTimeString() : time.toLocaleString()}頃`;
 }
 
 /**
@@ -30,18 +49,7 @@ function formatBytes(bytes: number): string {
 export function describeModelMemory(memory: McModelMemory, now: number): string {
   const usage = memory.bytes === undefined ? '不明' : formatBytes(memory.bytes);
   const device = memory.deviceId ?? 'デバイス別の値は報告されていません';
-  let release = '不明（推論中か、解放の処理中か、期限が報告されていません）';
-  if (memory.residency === 'indefinite') {
-    release = 'なし（常駐）';
-  } else if (memory.residency === 'scheduled' && memory.expiresAt !== undefined) {
-    const time = Date.parse(memory.expiresAt);
-    release = !Number.isFinite(time)
-      ? '不明'
-      : time <= now
-        ? '予定の時刻を過ぎました（次の更新で確かめます）'
-        : `${new Date(time).toLocaleTimeString()}頃`;
-  }
-  return `VRAMの使用量: ${usage}（${device}）。解放の予定: ${release}`;
+  return `VRAMの使用量: ${usage}（${device}）。解放の予定: ${describeRelease(memory, now)}`;
 }
 
 /** 読み込み済みのモデルに使用量が付いていれば、その説明を出す。 */
@@ -52,7 +60,10 @@ export function ModelMemoryLine(props: { model: McLocalModel | undefined }): JSX
   );
 }
 
-/** 一覧を取れなかった接続先は、最後に分かった状態をその時刻のまま残す。 */
+/**
+ * 一覧を取れなかった接続先は、最後に分かった状態をその時刻のまま残す。
+ * 使用量と解放予定は、その後に解放されたか確かめられないため残さない（Issue #2437）。
+ */
 export function mergeLocalEndpoints(
   previous: readonly McLocalEndpoint[],
   next: readonly McLocalEndpoint[],
@@ -61,7 +72,11 @@ export function mergeLocalEndpoints(
     const last = previous.find((e) => e.id === endpoint.id && e.baseUrl === endpoint.baseUrl);
     return endpoint.error === undefined || last === undefined || last.models.length === 0
       ? endpoint
-      : { ...endpoint, models: last.models, observedAt: last.observedAt };
+      : {
+          ...endpoint,
+          models: last.models.map((model) => ({ ...model, memory: undefined })),
+          observedAt: last.observedAt,
+        };
   });
 }
 
