@@ -393,6 +393,13 @@ import { buildMcChatUsage, WindowChatUsage } from './view/missionControlChatUsag
 import { buildMcUsage } from './view/missionControlUsage';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
 import { setTurnUsageSink } from './provider/turnUsageSink';
+import { setRunSpanSink } from './telemetry/runSpanSink';
+import { SpanExporter } from './telemetry/spanExporter';
+import {
+  createSpanExportPort,
+  readSpanExportConfig,
+  SPAN_EXPORT_SECTION,
+} from './view/missionControlSpanExport';
 import { TurnUsageStore } from './view/turnUsageHistory';
 import { parseTokenPrices } from './view/tokenHistory';
 import { loadTokenHistory } from './view/tokenHistoryLoader';
@@ -3335,6 +3342,27 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       if (!written) log.warn(`[sessionLinks] ${provider}の分岐の記録を書けませんでした`);
     });
   });
+  // 処理記録の出力（Issue #2433）。既定は無効で、設定の変更は開いている全ウィンドウへ届く
+  const spanExporter = new SpanExporter({
+    fetch: (url, init) => fetch(url, init),
+    now: Date.now,
+    warn: (message) => log.warn(message),
+  });
+  spanExporter.configure(readSpanExportConfig());
+  setRunSpanSink(spanExporter);
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration(SPAN_EXPORT_SECTION)) {
+        spanExporter.configure(readSpanExportConfig());
+      }
+    }),
+    {
+      dispose: () => {
+        setRunSpanSink(undefined);
+        spanExporter.dispose();
+      },
+    },
+  );
   const workHistoryTimer = setInterval(() => {
     workHistory.observeSessions(currentWindowSessions());
   }, WORK_HISTORY_OBSERVE_INTERVAL_MS);
@@ -3810,6 +3838,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       // 会話の終了時の予測（Issue #2440）。進行中は計算し直し、終わった会話は保存した予測を返す
       () =>
         loadUsageForecasts(context.globalStorageUri.fsPath, usageForecastSettings(), Date.now()),
+      createSpanExportPort(() => spanExporter.status()),
     );
     if (webOpenings) viewOpenings = webOpenings(manager, history);
     return manager;

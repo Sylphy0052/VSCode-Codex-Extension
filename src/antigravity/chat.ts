@@ -4,6 +4,7 @@ import type { RegisteredConversation } from '../view/missionControlConversations
 import type { SessionEndpoint } from '../view/sessionOpening';
 import * as vscode from 'vscode';
 import { emitTurnUsage } from '../provider/turnUsageSink';
+import { AcpRunSpans } from '../telemetry/acpRunSpans';
 import type { UnreadNotifications } from '../view/unreadNotifications';
 import type {
   SessionMessagingHost,
@@ -785,6 +786,7 @@ class Chat implements ActiveComposerTarget {
   readonly mcp = new McpActivity();
   private readonly questions = new ChatQuestions((event) => this.post(event));
   private pendingPermissions = 0;
+  private readonly runSpans = new AcpRunSpans((p) => p.sessionId === this.sessionId);
   private stopping = false;
   private live = false;
   private draft: string;
@@ -1038,7 +1040,7 @@ class Chat implements ActiveComposerTarget {
         this.post({ type: 'fatal', text });
       },
     };
-    const acp = (this.acp = new Acp(file, this.cwd, events, this.jail?.wrap));
+    const acp = (this.acp = new Acp(file, this.cwd, this.runSpans.wrap(events), this.jail?.wrap));
     const caps = await acp.initialize();
     const { source, cwd } = this;
     if (source.kind === 'load' && !caps.loadSession)
@@ -1603,6 +1605,7 @@ class Chat implements ActiveComposerTarget {
           ? request
           : '';
     let completed = false;
+    let hasFailed = false;
     let usageReported = false;
     const reportUsage = (): void => {
       if (usageReported) return;
@@ -1610,6 +1613,7 @@ class Chat implements ActiveComposerTarget {
       this.reportTurnUsage(sessionId);
     };
     this.turns++;
+    this.runSpans.begin();
     this.activity();
     this.post({ type: 'sent', text });
     if (source === 'manual') this.post({ type: 'attachments', items: [] });
@@ -1636,6 +1640,7 @@ class Chat implements ActiveComposerTarget {
       return result;
     } catch (e) {
       if (this.abort.signal.aborted) return undefined;
+      hasFailed = true;
       reportUsage();
       if (this.turns > 1) this.automation.interrupt();
       for (const item of images)
@@ -1648,6 +1653,7 @@ class Chat implements ActiveComposerTarget {
     } finally {
       this.turns--;
       if (!this.turns) {
+        this.runSpans.end(hasFailed ? 'error' : completed ? 'ok' : 'incomplete');
         this.mcp.endTurn();
         this.advisor?.endTurn();
         const success =
