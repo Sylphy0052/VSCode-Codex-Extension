@@ -4,7 +4,11 @@ import { modelUsageFromTokens } from '../provider/turnUsageReport';
 import { emitTurnUsage } from '../provider/turnUsageSink';
 import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
-import { codexLocalThreadParams, isCodexLocalThread } from '../localInference/cliLaunch';
+import {
+  codexLocalThreadParams,
+  isCodexLocalProvider,
+  isCodexLocalThread,
+} from '../localInference/cliLaunch';
 import type { LocalLaunch } from '../localInference/launch';
 import type { Logger } from '../log';
 import { isBlockedByReview, readAutoApprovalReview } from './autoApprovalReview';
@@ -35,6 +39,7 @@ import {
   removeApproval,
   removePrompt,
   removeQueued,
+  removeReconnectNotice,
   restoreQueued,
   routeSend,
   setPromptErrors,
@@ -61,6 +66,7 @@ import {
   type PendingPrompt,
   type PromptSubmission,
 } from './prompts';
+import { SilenceWatch } from './silenceWatch';
 import {
   buildReviewStartParams,
   readReviewThreadId,
@@ -232,8 +238,25 @@ export class ChatSession {
     return this.state;
   }
 
-  private update(next: ChatState): void {
+  /** ローカルの推論先の会話だけに持つ、無音の見張り（Issue #2630）。 */
+  private silenceWatch: SilenceWatch | undefined;
+
+  /** `thread/start`・`thread/resume`・`thread/fork`の応答から、見張るかどうかを決める。 */
+  private watchSilenceIfLocal(result: unknown): void {
+    this.silenceWatch?.stop();
+    this.silenceWatch = isCodexLocalProvider(readModelProvider(result))
+      ? new SilenceWatch(
+          () => this.state,
+          (next) => this.update(next),
+        )
+      : undefined;
+  }
+
+  private update(updated: ChatState): void {
+    // 応答が終わったら、再接続中・無応答の注記は役目を終える（Issue #2630）
+    const next = updated.busy ? updated : removeReconnectNotice(updated);
     this.state = next;
+    this.silenceWatch?.observe();
     this.onChange(next);
     // 総量が上限を超えていれば古いツール出力をディスクへ移す（issue #1325）。書き出しは
     // 非同期で、終わったら差し替えた状態がここへ戻ってくる（再入は係の側で止める）
@@ -303,6 +326,7 @@ export class ChatSession {
     // config.tomlの既定値で、実際に使う値とは限らない
     const startedModel = readStartedModel(response.result);
     this.boundProcess = process;
+    this.watchSilenceIfLocal(response.result);
     this.update({
       ...this.state,
       threadId,
@@ -542,6 +566,7 @@ export class ChatSession {
     items = readInitialItems(result),
   ): void {
     this.baseline = readTurnPolicy(result);
+    this.watchSilenceIfLocal(result);
     this.update({
       ...this.state,
       threadId,
@@ -1099,6 +1124,10 @@ export class ChatSession {
       }
       this.update(next);
     }
+    // 表示の変わらない通知でも、推論先が動いている証拠になる
+    if (method.startsWith('turn/') || method.startsWith('item/')) {
+      this.silenceWatch?.restart();
+    }
   }
 
   /** 要約が選ぶ直近の利用者発言を、完了したターンのものと確認できたときだけ結び付ける。 */
@@ -1412,6 +1441,8 @@ export class ChatSession {
   /** 画面を閉じるときなど。保留中の要求を全て拒否して解放し、覚えていた状態も破棄する。 */
   dispose(): void {
     this.releasePendingApprovals();
+    this.silenceWatch?.stop();
+    this.silenceWatch = undefined;
     // 自動レビューが拒否した操作の覚え書き（issue #354）。画面を閉じた後に
     // `approveDeniedReview`を呼べても意味が無いため、他の保留と同様にここで解放する
     this.deniedReviews.clear();
@@ -1434,6 +1465,13 @@ function readThreadId(result: unknown): string | undefined {
   }
   const id = (thread as Record<string, unknown>)['id'];
   return typeof id === 'string' && id !== '' ? id : undefined;
+}
+
+/** スレッドを開く応答の`modelProvider`（推論先の提供元）。 */
+function readModelProvider(result: unknown): unknown {
+  return typeof result === 'object' && result !== null && 'modelProvider' in result
+    ? result.modelProvider
+    : undefined;
 }
 
 /** `thread/start`の応答（`ThreadStartResponse`）の`model`。無ければ`undefined`。 */

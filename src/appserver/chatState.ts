@@ -1969,11 +1969,15 @@ export function applyEvent(
     : next;
 }
 
-/** 再接続中の注記の項目id。会話（ChatState）ごとに1つだけ持つ。 */
-const RECONNECT_NOTICE_ID = 'reconnecting';
+/** 再接続中・無応答の注記の項目id。会話（ChatState）ごとに1つだけ持つ。 */
+export const RECONNECT_NOTICE_ID = 'reconnecting';
 
-function removeReconnectNotice(state: ChatState): ChatState {
-  return state.items.some((item) => item.id === RECONNECT_NOTICE_ID)
+export function hasReconnectNotice(state: ChatState): boolean {
+  return state.items.some((item) => item.id === RECONNECT_NOTICE_ID);
+}
+
+export function removeReconnectNotice(state: ChatState): ChatState {
+  return hasReconnectNotice(state)
     ? { ...state, items: state.items.filter((item) => item.id !== RECONNECT_NOTICE_ID) }
     : state;
 }
