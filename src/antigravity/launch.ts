@@ -2,7 +2,7 @@ import type { State } from './protocol';
 
 /**
  * 起動画面から始める会話（Issue #2653）の、使える状態になるまでの期限。
- * `session/new`の応答までの実測に余裕を見た値。
+ * CLIの起動から`session/new`の応答までは実測で2.4〜3.0秒（2026-12-20、5回）。混雑や初回の更新に備えて長めに待つ。
  */
 export const LAUNCH_TIMEOUT_MS = 60_000;
 
