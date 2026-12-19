@@ -5,13 +5,19 @@ import {
   type LocalModelState,
   type ModelLoadTracker,
 } from './modelState';
+import { modelMemory, type ModelMemory } from './modelMemory';
 import { OllamaRuntime } from './ollama';
 import type { LocalInferenceRuntime } from './runtime';
+
+/** 導入済みのモデル1件。読み込み済みで、使用量と解放予定を取れたときだけ`memory`がある（Issue #2437）。 */
+export interface LocalEndpointModel extends LocalModelState {
+  memory?: ModelMemory;
+}
 
 /** 画面に出す、接続先1件の情報。 */
 export interface LocalEndpointModels extends LocalInferenceEndpoint {
   /** 導入済みのモデルと、読み込みの状態（Issue #2436）。 */
-  models: LocalModelState[];
+  models: LocalEndpointModel[];
   /** 導入済みの一覧を取れなかった理由。 */
   error?: string;
   /** 稼働中の一覧だけを取れなかった理由。 */
@@ -53,9 +59,26 @@ export function listEndpointModels(
         };
       }
       // 読み込みの記録は応答の後に見る。問い合わせの間に終わった読み込みを、読み込み中としない
-      const models = resolveModelStates(installed.data, running, (model) =>
+      const states = resolveModelStates(installed.data, running, (model) =>
         loads.isLoading(endpoint.baseUrl, model),
       );
+      // 使用量と解放予定は、今回の稼働中の一覧にある、同じ中身の読み込みからだけ求める
+      const models = states.map((state): LocalEndpointModel => {
+        if (state.status !== 'resident' || running.status !== 'ok') {
+          return state;
+        }
+        const memory = modelMemory(
+          running.data,
+          {
+            endpointRef: endpoint.baseUrl,
+            modelId: state.id,
+            deviceId: undefined,
+            generation: state.digest,
+          },
+          observedAt,
+        );
+        return memory === undefined ? state : { ...state, memory };
+      });
       return {
         ...endpoint,
         models,

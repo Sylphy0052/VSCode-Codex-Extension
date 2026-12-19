@@ -53,7 +53,7 @@ export class ModelLoadTracker {
 export const modelLoads = new ModelLoadTracker();
 
 /** 一覧によって`sha256:`の有無が違っても、同じ中身なら同じとみなす。 */
-function isSameDigest(a: string, b: string): boolean {
+export function isSameDigest(a: string, b: string): boolean {
   const bare = (digest: string): string => digest.replace(/^sha256:/, '');
   return bare(a) === bare(b);
 }
