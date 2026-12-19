@@ -24,7 +24,12 @@ export type ParsedReview =
   | { kind: 'raw'; text: string };
 
 const HEADING_RE = /^#{2,4}[ \t]*指摘[ \t]*\d*[ \t]*$/u;
-const FIELD_RE = /^[ \t]*(?:[-*][ \t]+)?\**(箇所|重大度|理由|直し方)\**[ \t]*[:：][ \t]*(.*)$/u;
+const FIELD_RE =
+  /^[ \t]*(?:[-*][ \t]+)?\**(箇所|重大度|理由|直し方)(?:[:：]\*\*(?=[ \t]|$)|\**[ \t]*[:：])[ \t]*(.*)$/u;
+/** 応答の全体を1つのコードブロックで囲んだもの。 */
+const WHOLE_FENCE_RE = /^```[a-z]*\r?\n((?:(?!```)[^])*)\r?\n```$/u;
+/** 指摘の後ろに付く区切り線。 */
+const RULE_RE = /^[ \t]*-{3,}[ \t]*$/u;
 const NONE_RE = /^[\s*#>_`「」。.]*指摘なし[\s*#_`「」。.]*$/u;
 
 const SEVERITY_ORDER: Readonly<Record<Severity, number>> = { high: 0, medium: 1, low: 2 };
@@ -36,12 +41,15 @@ function isSeverity(value: string): value is Severity {
 /** 応答を、指摘の一覧か「指摘なし」か原文に分ける。書式が1つでも崩れていれば原文にする。 */
 export function parseReview(text: string): ParsedReview {
   const raw: ParsedReview = { kind: 'raw', text };
+  const unfenced = WHOLE_FENCE_RE.exec(text.trim())?.[1] ?? text;
   const blocks: string[][] = [];
-  for (const line of text.split(/\r?\n/u)) {
+  for (const line of unfenced.split(/\r?\n/u)) {
     if (HEADING_RE.test(line.trim())) blocks.push([]);
-    else blocks.at(-1)?.push(line);
+    else if (blocks.length > 0) blocks.at(-1)?.push(line);
+    // 見出しの無い指摘を黙って捨てない
+    else if (FIELD_RE.test(line)) return raw;
   }
-  if (blocks.length === 0) return NONE_RE.test(text.trim()) ? { kind: 'none' } : raw;
+  if (blocks.length === 0) return NONE_RE.test(unfenced.trim()) ? { kind: 'none' } : raw;
   const findings: Finding[] = [];
   for (const block of blocks) {
     const fields = new Map<string, string>();
@@ -50,8 +58,11 @@ export function parseReview(text: string): ParsedReview {
       const match = FIELD_RE.exec(line);
       if (match !== null) {
         current = match[1];
-        if (current !== undefined) fields.set(current, (match[2] ?? '').trim());
-      } else if (current !== undefined && line.trim() !== '') {
+        if (current === undefined) continue;
+        // 同じ項目が2度出たら、見出しの無い別の指摘か引用が混ざっている。上書きで失わない
+        if (fields.has(current)) return raw;
+        fields.set(current, (match[2] ?? '').trim());
+      } else if (current !== undefined && line.trim() !== '' && !RULE_RE.test(line)) {
         fields.set(current, `${fields.get(current) ?? ''}\n${line.trim()}`.trim());
       }
     }

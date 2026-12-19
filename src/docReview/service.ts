@@ -9,7 +9,7 @@ import { PROVIDER_LABEL, describeMember } from '../debate/members';
 import type { Logger } from '../log';
 import type { TaskSessionHost } from '../orchestrator/taskSession';
 import type { Provider } from '../orchestrator/workflow';
-import { openReadOnlySession } from '../readOnlySession/readOnlySession';
+import { openReadOnlySession, type ReadOnlySession } from '../readOnlySession/readOnlySession';
 import { whenIdle, type IdlePort, type IdleWait } from '../view/whenIdle';
 
 import {
@@ -103,6 +103,37 @@ interface ReviewPlan {
   timeoutMs: number;
 }
 
+type OpenResult =
+  { kind: 'opened'; session: ReadOnlySession } | { kind: 'timeout' } | { kind: 'cancelled' };
+
+/**
+ * 会話が開くのを、期限と取消つきで待つ。CLIの起動が固まっても、レビュー全体を止めないため。
+ * 待つのをやめた後に開いた会話には、何も送らない。
+ */
+async function openWithin(
+  opening: Promise<ReadOnlySession>,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<OpenResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const given = new Promise<OpenResult>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+    onAbort = () => resolve({ kind: 'cancelled' });
+    if (signal.aborted) onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([
+      opening.then((session): OpenResult => ({ kind: 'opened', session })),
+      given,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export class DocReviewService {
   private phase: 'idle' | 'choosing' | 'running' = 'idle';
   private running: AbortController | undefined;
@@ -123,10 +154,16 @@ export class DocReviewService {
     let plan: ReviewPlan | undefined;
     try {
       plan = await this.choose(origin);
+    } catch (error) {
+      const reason = this.describeFailure(error instanceof Error ? error.message : String(error));
+      this.deps.log.error(`文書レビューの準備に失敗しました: ${reason}`);
+      ui.notify('warn', `文書レビューを始められませんでした: ${reason}`);
+      return;
     } finally {
       this.phase = 'idle';
     }
-    if (plan === undefined) return;
+    // 選んでいる間に拡張機能が終了していたら、新しい会話を開かない
+    if (plan === undefined || this.disposed) return;
     this.begin(origin, plan);
   }
 
@@ -265,6 +302,8 @@ export class DocReviewService {
     this.phase = 'running';
     void this.run(origin, plan)
       .catch((error: unknown) => {
+        // 進行中の会話を動かしたまま残さない
+        this.running?.abort();
         const reason = this.describeFailure(error instanceof Error ? error.message : String(error));
         this.deps.log.error(`文書レビュー ${plan.id} が失敗しました: ${reason}`);
         this.deps.ui.notify('warn', `文書レビューを続けられませんでした: ${reason}`);
@@ -353,23 +392,39 @@ export class DocReviewService {
     });
     if (assignment === undefined) return outcome('failed', { reason: '担当が決まっていない' });
     try {
-      const session = await openReadOnlySession(
-        this.deps.hosts[assignment.provider],
-        {
-          ...assignment,
-          cwd: origin.cwd,
-          title: `文書レビュー ${aspect.label} ${PROVIDER_LABEL[assignment.provider]}`,
-          openTab: true,
-        },
-        this.deps.log,
+      const startedAt = Date.now();
+      const opened = await openWithin(
+        openReadOnlySession(
+          this.deps.hosts[assignment.provider],
+          {
+            ...assignment,
+            cwd: origin.cwd,
+            title: `文書レビュー ${aspect.label} ${PROVIDER_LABEL[assignment.provider]}`,
+            openTab: true,
+          },
+          this.deps.log,
+        ),
+        plan.timeoutMs,
+        signal,
       );
+      if (opened.kind === 'cancelled') return outcome('cancelled', { reason: '取り消された' });
+      if (opened.kind === 'timeout') {
+        return outcome('failed', {
+          reason: `期限切れ: ${Math.round(plan.timeoutMs / 1000)}秒以内に会話が開かなかった`,
+        });
+      }
+      const { session } = opened;
       const result = await session.ask(
         buildReviewPrompt({
           aspect,
           target: plan.target,
           audience: plan.audience,
         }),
-        { timeoutMs: plan.timeoutMs, signal },
+        {
+          // 会話を開くのに使った分を引き、1観点の合計を設定の秒数に収める
+          timeoutMs: Math.max(1, plan.timeoutMs - (Date.now() - startedAt)),
+          signal,
+        },
       );
       denied = session.deniedCount();
       if (result.ok) {
