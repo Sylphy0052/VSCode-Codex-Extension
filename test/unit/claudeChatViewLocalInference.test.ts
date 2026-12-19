@@ -328,8 +328,9 @@ describe('再開と引き継ぎ', () => {
     const warn = vi.spyOn(vscode.window, 'showWarningMessage') as unknown as ReturnType<
       typeof vi.fn
     >;
-    const { entry, session, sessions, resume } = await setupResume(CLOUD);
+    const { entry, internals, session, sessions, resume } = await setupResume(CLOUD);
     entry.modelSettings = { model: 'gpt-oss:20b', effort: '' };
+    internals['initialModelSettings'] = vi.fn(() => ({ model: 'cloud-default', effort: '' }));
     let allowed = false;
     sessions['prepareExisting'] = vi.fn(() =>
       Promise.resolve(allowed ? { ok: true } : { ok: false, message: '記録なし', suspected: true }),
@@ -349,7 +350,7 @@ describe('再開と引き継ぎ', () => {
     warn.mockResolvedValueOnce(open).mockResolvedValueOnce(open);
     await resume();
     await vi.waitFor(() => expect(session.start).toHaveBeenCalledOnce());
-    expect(entry.modelSettings.model).not.toBe('gpt-oss:20b');
+    expect(entry.modelSettings).toEqual({ model: 'cloud-default', effort: '' });
     expect(entry.localHold).toBeUndefined();
   });
 

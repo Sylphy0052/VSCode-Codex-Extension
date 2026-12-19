@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { userInfo } from 'node:os';
+import { release, userInfo } from 'node:os';
 
 /**
  * 組織の管理設定が、ローカルの推論先を上書きしないかを調べる（Issue #2422）。
@@ -31,7 +31,8 @@ const REG_QUERY_TIMEOUT_MS = 5_000;
 
 /**
  * WSLから見たWindows側。Windowsの管理設定は`wslInheritsWindowsSettings`でWSLのCLIにも効く。
- * その指定の有無は見ず、Windows側に送り先を変えうる設定があれば断る。
+ * その指定の有無は見ず、Windows側に送り先を変えうる設定があれば断る。場所はCLI（2.1.351）が持つ固定の
+ * パスと同じ。`reg.exe`を実行できないとき（interopが無効など）は、確かめられないものとして断る。
  */
 interface WslHost {
   managedDir: string;
@@ -43,9 +44,7 @@ const WSL_HOST: WslHost = {
 };
 
 function detectWslHost(platform: NodeJS.Platform): WslHost | undefined {
-  return platform === 'linux' && existsSync('/proc/sys/fs/binfmt_misc/WSLInterop')
-    ? WSL_HOST
-    : undefined;
+  return platform === 'linux' && /microsoft/i.test(release()) ? WSL_HOST : undefined;
 }
 
 export function managedSettingsDir(platform: NodeJS.Platform): string {
