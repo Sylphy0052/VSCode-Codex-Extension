@@ -20,7 +20,7 @@ import {
   sandboxSvgHtml,
 } from './artifactPreview';
 import { hash, regularFile, relativeIn } from './missionControlDocuments';
-import { withSafeGitConfig } from './missionControlGit';
+import { withSafeGitConfig } from '../util/safeGit';
 import { readWorkingChanges } from './missionControlReview';
 
 const MAX_ENTRIES = 100;

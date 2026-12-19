@@ -58,6 +58,8 @@ export interface GitCommandOptions {
    * 30秒を超える（実測74秒、`checkout.workers=16` でも31.7秒）ため、呼出側で延ばす。
    */
   timeoutMs?: number;
+  /** このコマンドだけの出力の上限（バイト）。省略時は {@link GIT_MAX_BUFFER_BYTES}。 */
+  maxBufferBytes?: number;
 }
 
 /**
@@ -117,7 +119,7 @@ export const nodeGitCommandRunner: GitCommandRunner = {
         {
           cwd,
           timeout: options?.timeoutMs ?? GIT_TIMEOUT_MS,
-          maxBuffer: GIT_MAX_BUFFER_BYTES,
+          maxBuffer: options?.maxBufferBytes ?? GIT_MAX_BUFFER_BYTES,
           ...(options?.env === undefined ? {} : { env: mergeGitEnv(options.env) }),
         },
         (error, stdout, stderr) => {
