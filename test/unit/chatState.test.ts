@@ -1984,3 +1984,55 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
     }
   });
 });
+
+describe('applyEvent / error（再接続中、Issue #2630）', () => {
+  const error = { message: 'stream disconnected, retrying 2/5', codexErrorInfo: 'other' };
+  const busy = { ...initialChatState, busy: true, threadId: 'th-1' };
+
+  it('willRetryがtrueなら、切れていることと中断の方法を会話に出す', () => {
+    const state = applyEvent(busy, 'error', { threadId: 'th-1', willRetry: true, error });
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0]?.detail).toContain('接続が切れている');
+    expect(state.items[0]?.detail).toContain('中断');
+    expect(state.items[0]?.detail).toContain('retrying 2/5');
+  });
+
+  it('再試行のたびに同じ項目を上書きし、積み増さない', () => {
+    const first = applyEvent(busy, 'error', { threadId: 'th-1', willRetry: true, error });
+    const second = applyEvent(first, 'error', {
+      threadId: 'th-1',
+      willRetry: true,
+      error: { message: 'retrying 3/5' },
+    });
+    expect(second.items).toHaveLength(1);
+    expect(second.items[0]?.detail).toContain('retrying 3/5');
+  });
+
+  it('willRetryがfalseなら何も足さない（失敗はturn/completedが運ぶ）', () => {
+    const state = applyEvent(busy, 'error', { threadId: 'th-1', willRetry: false, error });
+    expect(state).toBe(busy);
+  });
+
+  it('別の会話の通知と、応答中でないときの通知では出さない', () => {
+    expect(applyEvent(busy, 'error', { threadId: 'th-2', willRetry: true, error })).toBe(busy);
+    expect(
+      applyEvent(initialChatState, 'error', { threadId: 'th-1', willRetry: true, error }),
+    ).toBe(initialChatState);
+  });
+
+  it('再接続できて処理が進んだら、注記を消す', () => {
+    const shown = applyEvent(busy, 'error', { threadId: 'th-1', willRetry: true, error });
+    expect(shown.items).toHaveLength(1);
+    const resumed = applyEvent(shown, 'item/agentMessage/delta', {
+      threadId: 'th-1',
+      itemId: 'i-1',
+      delta: 'こんにちは',
+    });
+    expect(resumed.items.some((item) => item.id === 'reconnecting')).toBe(false);
+    const completed = applyEvent(shown, 'turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 't-1', status: 'completed' },
+    });
+    expect(completed.items.some((item) => item.id === 'reconnecting')).toBe(false);
+  });
+});

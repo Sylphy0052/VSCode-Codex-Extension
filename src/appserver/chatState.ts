@@ -1962,6 +1962,27 @@ export function applyEvent(
   method: string,
   params: Record<string, unknown>,
 ): ChatState {
+  // 再接続できて処理が進んだら、再接続中の注記を消す（Issue #2630）
+  const next = applyEventInner(state, method, params);
+  return method.startsWith('turn/') || method.startsWith('item/')
+    ? removeReconnectNotice(next)
+    : next;
+}
+
+/** 再接続中の注記の項目id。会話（ChatState）ごとに1つだけ持つ。 */
+const RECONNECT_NOTICE_ID = 'reconnecting';
+
+function removeReconnectNotice(state: ChatState): ChatState {
+  return state.items.some((item) => item.id === RECONNECT_NOTICE_ID)
+    ? { ...state, items: state.items.filter((item) => item.id !== RECONNECT_NOTICE_ID) }
+    : state;
+}
+
+function applyEventInner(
+  state: ChatState,
+  method: string,
+  params: Record<string, unknown>,
+): ChatState {
   switch (method) {
     case 'turn/started': {
       // turnIdはトップレベルではなく turn オブジェクトの中にある（実機で確認）
@@ -2381,10 +2402,32 @@ export function applyEvent(
       return appendNotice(state, `hookBlocked:${str(run?.['id'])}`, detail);
     }
 
+    // 推論先との接続が切れ、CLIが再接続を試している間（Issue #2630）。この間は`turn/completed`が
+    // 届かず「応答中」のまま見えるので、切れていることと止め方を会話へ出す。同じidで上書きする
+    case 'error': {
+      // busyでない間と、別の会話の通知では出さない
+      const threadId = str(params['threadId']);
+      if (
+        params['willRetry'] !== true ||
+        !state.busy ||
+        (threadId !== '' && state.threadId !== undefined && threadId !== state.threadId)
+      ) {
+        return state;
+      }
+      const message = str(rec(params['error'])?.['message']);
+      const detail =
+        '推論先との接続が切れている。再接続を試しているため応答が止まって見える。待てない場合は中断ボタンで止める' +
+        (message === '' ? '' : `（${sanitizeInlineText(message, RECONNECT_TEXT_MAX_LENGTH)}）`);
+      return appendNotice(state, RECONNECT_NOTICE_ID, detail);
+    }
+
     default:
       return state;
   }
 }
+
+/** 再接続中の通知へ付けるCLIのメッセージの長さの上限。 */
+const RECONNECT_TEXT_MAX_LENGTH = 200;
 
 /** 指示の送り先。 */
 export type SendRoute =
