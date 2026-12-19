@@ -5,6 +5,7 @@ import {
   buildContextUsage,
   capOutput,
   currentTurnIndex,
+  failureNoticeText,
   isFinishedItemStatus,
   NO_BACKGROUND_TERMINALS,
   NO_TODO_HISTORY,
@@ -632,6 +633,38 @@ function applyResult(state: ChatState, event: Record<string, unknown>): ChatStat
     // ターンの結果が確定した（issue #939）。Codexの `turn/completed` に対応する
     turnCompletionSeq: continuing ? state.turnCompletionSeq : state.turnCompletionSeq + 1,
   };
+}
+
+/**
+ * 失敗で終わった`result`の注記を会話へ足す（Issue #2639）。`state`は`result`を反映した後の状態。
+ *
+ * APIエラーや上限では、CLIが失敗の文言を応答の発言としても流すので、すでに画面に出ている。
+ * 同じ文言が直近の発言にあれば足さない。`error_during_execution`のように発言を伴わない失敗は、
+ * ここで足さないと「応答中…」が消えるだけになる。認証切れは専用の表示があるため足さない。
+ */
+export function appendResultFailureNotice(
+  state: ChatState,
+  event: Record<string, unknown>,
+): ChatState {
+  if (!state.turnFailed || state.turnAuthFailed === true) {
+    return state;
+  }
+  const errors: unknown = event['errors'];
+  const reason = (
+    str(event['result']) || (Array.isArray(errors) ? str(errors[0] as unknown) : '')
+  ).trim();
+  const lastReply = [...state.items]
+    .reverse()
+    .find((item) => item.kind === 'agentMessage' || item.kind === 'userMessage');
+  if (
+    reason !== '' &&
+    lastReply?.kind === 'agentMessage' &&
+    lastReply.text.trim().includes(reason)
+  ) {
+    return state;
+  }
+  const id = str(event['uuid']) || `seq${state.turnCompletionSeq}`;
+  return appendNotice(state, `turnFailed:${id}`, failureNoticeText({ message: reason }));
 }
 
 /**

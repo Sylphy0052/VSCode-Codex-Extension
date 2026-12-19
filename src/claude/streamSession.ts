@@ -101,7 +101,7 @@ import type { SlashCommand } from '../provider/slashCommands';
 import type { ModelInfo } from '../codex/modelCatalog';
 import { answerSandboxBashGuard, sandboxBashGuardHooks } from './sandboxBashGuard';
 import { buildSkillsSnapshot } from './skillsList';
-import { applyStreamEvent, initialClaudeState } from './streamJson';
+import { appendResultFailureNotice, applyStreamEvent, initialClaudeState } from './streamJson';
 import type { ClaudeConfig } from './types';
 
 interface WaitingApproval {
@@ -2429,6 +2429,8 @@ export class ClaudeStreamSession {
                 : 'completed';
             // 中断後に遅れて届いたsuccessを完了通知の対象にしない。
             if (outcome === 'interrupted') next = { ...next, successfulTurnSeq: undefined };
+            // 利用者の中断と、ターンの無い`result`（分岐の起動失敗など）は失敗として知らせない
+            if (outcome === 'failed' && wasBusy) next = appendResultFailureNotice(next, event);
             if (!this.interruptedUsagePending) {
               this.onAdvisorTurnEnd?.();
               this.interruptedUsageBoundary = undefined;
@@ -2868,7 +2870,7 @@ export class ClaudeStreamSession {
    */
   private stateAfterProcessGone(): ChatState {
     this.recordUnfinishedTurnUsage(true);
-    return {
+    const next: ChatState = {
       ...this.state,
       busy: false,
       turnFailed: true,
@@ -2887,6 +2889,15 @@ export class ClaudeStreamSession {
       // 次に起動するまで効いている承認方法は無い。画面はタブの値を出す（Issue #1888）
       permissionMode: undefined,
     };
+    // `result`が届かないので、応答中に落ちたことをここで会話へ残す（Issue #2639）。
+    // 休止からの再開の失敗は`failResume`が別に知らせる
+    return this.state.busy && this.lifecycle !== 'resumeFailed'
+      ? appendNotice(
+          next,
+          `turnFailed:seq${next.turnCompletionSeq}`,
+          '応答が失敗した（Claude Codeのプロセスが終了した）',
+        )
+      : next;
   }
 
   private recordMissingInterruptedUsage(): void {

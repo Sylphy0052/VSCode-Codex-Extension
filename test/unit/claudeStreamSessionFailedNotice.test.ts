@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest';
+import type { ChatItem } from '../../src/appserver/chatState';
+import { ClaudeStreamSession, type ClaudeSpawnPort } from '../../src/claude/streamSession';
+import { emptyClaudeConfig } from '../../src/claude/types';
+import type { Logger } from '../../src/log';
+import { createFakeChildProcess } from '../helpers/fakeChildProcess';
+
+const fakeLogger: Logger = {
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+  show: () => undefined,
+};
+
+const SESSION_ID = '11111111-1111-1111-1111-111111111111';
+
+/** 発言を1件送り、応答中にしたセッション。 */
+function createBusySession() {
+  const { proc } = createFakeChildProcess();
+  const spawnProcess: ClaudeSpawnPort = () => proc;
+  const session = new ClaudeStreamSession(
+    () => 'claude',
+    fakeLogger,
+    () => undefined,
+    () => undefined,
+    () => undefined,
+    undefined,
+    spawnProcess,
+  );
+  session.start({
+    cwd: '/w',
+    target: { kind: 'new' },
+    sessionId: SESSION_ID,
+    config: emptyClaudeConfig,
+  });
+  const receive = (event: Record<string, unknown>): void => {
+    proc.stdout.emit('data', Buffer.from(`${JSON.stringify(event)}\n`));
+  };
+  receive({ type: 'system', subtype: 'init', session_id: SESSION_ID });
+  session.send('直して');
+  expect(session.getState().busy).toBe(true);
+  return { session, proc, receive };
+}
+
+function assistantText(text: string): Record<string, unknown> {
+  return {
+    type: 'assistant',
+    uuid: 'a1',
+    message: { id: 'm1', model: '<synthetic>', content: [{ type: 'text', text }] },
+  };
+}
+
+function notices(session: ClaudeStreamSession): ChatItem[] {
+  return session.getState().items.filter((item) => item.id.startsWith('turnFailed:'));
+}
+
+describe('ClaudeStreamSession: 失敗したことを会話に残す（Issue #2639）', () => {
+  it('発言を伴わない失敗は、注記を1件だけ足す', () => {
+    const { session, receive } = createBusySession();
+    const result = {
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      uuid: 'r1',
+    };
+    receive(result);
+    receive(result);
+
+    expect(session.getState().busy).toBe(false);
+    expect(notices(session).map((item) => item.detail)).toEqual(['応答が失敗した']);
+  });
+
+  it('errorsに理由があれば注記へ書く', () => {
+    const { session, receive } = createBusySession();
+    receive({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['connection reset'],
+    });
+
+    expect(notices(session).map((item) => item.detail)).toEqual([
+      '応答が失敗した（connection reset）',
+    ]);
+  });
+
+  it('CLIが失敗の文言を発言として流していれば、重ねて足さない', () => {
+    const { session, receive } = createBusySession();
+    const text = 'API Error: 500 fake upstream failure';
+    receive(assistantText(text));
+    receive({ type: 'result', subtype: 'success', is_error: true, result: text });
+
+    expect(session.getState().turnFailed).toBe(true);
+    expect(session.getState().items.some((item) => item.text === text)).toBe(true);
+    expect(notices(session)).toHaveLength(0);
+  });
+
+  it('途中まで応答してから別の理由で失敗したら、注記を足す', () => {
+    const { session, receive } = createBusySession();
+    receive(assistantText('調べます'));
+    receive({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 500' });
+
+    expect(notices(session).map((item) => item.detail)).toEqual([
+      '応答が失敗した（API Error: 500）',
+    ]);
+  });
+
+  it('認証切れと成功では足さない', () => {
+    const auth = createBusySession();
+    auth.receive({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      result: 'Not logged in · Please run /login',
+    });
+    expect(auth.session.getState().turnAuthFailed).toBe(true);
+    expect(notices(auth.session)).toHaveLength(0);
+
+    const ok = createBusySession();
+    ok.receive({ type: 'result', subtype: 'success', result: '直しました' });
+    expect(notices(ok.session)).toHaveLength(0);
+  });
+
+  it('利用者が中断したあとに届く失敗のresultでは足さない', () => {
+    const { session, receive } = createBusySession();
+    session.interrupt();
+    receive({ type: 'result', subtype: 'error_during_execution', is_error: true });
+
+    expect(notices(session)).toHaveLength(0);
+  });
+
+  it('応答中にプロセスが落ちたら足し、応答中でなければ足さない', () => {
+    const busy = createBusySession();
+    busy.proc.emit('exit', null);
+    expect(busy.session.getState().busy).toBe(false);
+    expect(notices(busy.session).map((item) => item.detail)).toEqual([
+      '応答が失敗した（Claude Codeのプロセスが終了した）',
+    ]);
+
+    const idle = createBusySession();
+    idle.receive({ type: 'result', subtype: 'success', result: '直しました' });
+    idle.proc.emit('exit', 0);
+    expect(notices(idle.session)).toHaveLength(0);
+  });
+});
