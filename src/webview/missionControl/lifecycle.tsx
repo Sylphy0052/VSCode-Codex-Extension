@@ -13,6 +13,7 @@ import {
 } from './historySearch';
 import { ConversationTreeView, useLineageNav } from './conversationTreeView';
 import { ProviderIcon } from './icons';
+import { LOCAL_MODEL_STATUS_LABELS, LocalModelFreshness } from './localModels';
 import { historyRef, orderByGroup } from './sessionGroupRefs';
 import { HistoryGroups, useGroupSelection } from './sessionGroups';
 import {
@@ -143,8 +144,8 @@ function LocalInferenceFields(props: {
           >
             <option value="">選んでください</option>
             {endpoint.models.map((model) => (
-              <option key={model} value={model}>
-                {model}
+              <option key={model.id} value={model.id}>
+                {model.id} — {LOCAL_MODEL_STATUS_LABELS[model.status]}
               </option>
             ))}
           </select>
@@ -162,9 +163,7 @@ function LocalInferenceNotice(props: {
   const { endpoint } = props;
   return (
     <div class="notice" data-local-inference-notice>
-      {endpoint.error === undefined ? null : (
-        <p class="error">モデルの一覧を取れません。{endpoint.error}</p>
-      )}
+      <LocalModelFreshness endpoint={endpoint} />
       {endpoint.error === undefined && endpoint.models.length === 0 ? (
         <p class="error">導入済みのモデルがありません。</p>
       ) : null}
@@ -220,7 +219,7 @@ export function LaunchSettingsFields(props: {
   return (
     <>
       <div class="launch-grid">
-        {localEndpoints.length > 0 ? (
+        {localEndpoints.length > 0 || isLocal ? (
           <LocalInferenceFields
             endpoints={localEndpoints}
             provider={provider}

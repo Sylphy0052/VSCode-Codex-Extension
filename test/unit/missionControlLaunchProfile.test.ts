@@ -121,10 +121,16 @@ describe('起動時のローカルの推論先（Issue #2422）', () => {
                 data: [{ id: 'gpt-oss:20b', digest: 'd', sizeBytes: undefined }],
               },
         ),
+      listRunning: () => Promise.resolve({ status: 'ok', data: [] }),
     }));
+    const observedAt = expect.any(Number) as number;
     expect(listed).toEqual([
-      { ...endpoint, models: ['gpt-oss:20b'] },
-      { ...down, models: [], error: '接続できません' },
+      {
+        ...endpoint,
+        models: [{ id: 'gpt-oss:20b', digest: 'd', status: 'installed' }],
+        observedAt,
+      },
+      { ...down, models: [], error: '接続できません', observedAt },
     ]);
     expect(buildLaunchChoices(withLocal, {}, listed).localEndpoints).toEqual(listed);
     // 登録が無ければ選択欄を出さない

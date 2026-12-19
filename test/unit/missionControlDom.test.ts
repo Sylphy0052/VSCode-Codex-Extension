@@ -1453,7 +1453,8 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
                 id: 'gpu',
                 label: 'GPUサーバー',
                 baseUrl: 'http://127.0.0.1:11434',
-                models: ['gpt-oss:20b'],
+                models: [{ id: 'gpt-oss:20b', digest: 'd', status: 'installed' }],
+                observedAt: 0,
               },
             ],
             defaults: {
@@ -1490,6 +1491,25 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         expect(posted.some((m) => m.type === 'launch')).toBe(false);
 
         await choose('ローカルのモデル', 'gpt-oss:20b');
+        // 選んでいる間は状態を聞き直し、選択を保ったまま表示を変える（Issue #2436）
+        const optionText = () => field('ローカルのモデル')?.selectedOptions[0]?.textContent;
+        expect(optionText()).toBe('gpt-oss:20b — 導入済み');
+        deliver({
+          type: 'reply',
+          seq: posted.find((m) => m.type === 'localEndpoints')?.seq,
+          ok: true,
+          localEndpoints: [
+            {
+              id: 'gpu',
+              label: 'GPUサーバー',
+              baseUrl: 'http://127.0.0.1:11434',
+              models: [{ id: 'gpt-oss:20b', digest: 'd', status: 'resident' }],
+              observedAt: 0,
+            },
+          ],
+        });
+        await tick();
+        expect(optionText()).toBe('gpt-oss:20b — 読み込み済み');
         await choose('起動するrepo', '/w/other');
         await submit();
         const launched = posted.find((m) => m.type === 'launch');

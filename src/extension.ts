@@ -3421,6 +3421,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     claude: `${claudeDirs.home}/settings.json`,
     codex: paths.configToml,
   });
+  let lastEndpointWarnings = '';
   const launchCatalog = async (): Promise<LaunchCatalog> => {
     const [toml, json] = await Promise.all([
       nodeFileSystem.readTextFile(paths.configToml),
@@ -3574,9 +3575,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         catalog: launchCatalog,
         localEndpoints: () => {
           const { endpoints, warnings } = readLocalInferenceEndpoints();
-          for (const warning of warnings) {
-            log.warn(warning);
+          // 画面の表示中は繰り返し呼ばれるため、同じ警告を何度も残さない（Issue #2436）
+          const joined = warnings.join('\n');
+          if (joined !== '' && joined !== lastEndpointWarnings) {
+            log.warn(joined);
           }
+          lastEndpointWarnings = joined;
           return listEndpointModels(endpoints);
         },
         settingFiles: launchSettingFiles,

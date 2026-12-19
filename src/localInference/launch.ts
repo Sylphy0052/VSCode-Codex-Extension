@@ -1,5 +1,6 @@
 import type { LocalModelTarget } from './cliLaunch';
 import type { LocalInferenceEndpoint } from './endpoint';
+import { modelLoads, type LoadingModel } from './modelState';
 import { OllamaRuntime } from './ollama';
 import { checkLocalModel } from './preflight';
 import type { LocalInferenceRuntime } from './runtime';
@@ -29,9 +30,10 @@ const refuse = (message: string): LocalLaunchResult => ({ ok: false, message });
 /** 読み込み済みのモデルの文脈の上限。読み込まれていなければ読み込んでから聞く。 */
 async function readContextTokens(
   runtime: LocalInferenceRuntime,
-  modelId: string,
+  target: LoadingModel,
   signal: AbortSignal | undefined,
 ): Promise<number | string> {
+  const { modelId } = target;
   const find = async (): Promise<number | undefined> => {
     const running = await runtime.listRunning(signal);
     return running.status === 'ok'
@@ -42,7 +44,7 @@ async function readContextTokens(
   if (current !== undefined && current > 0) {
     return current;
   }
-  const loaded = await runtime.loadModel(modelId, signal);
+  const loaded = await modelLoads.track(target, () => runtime.loadModel(modelId, signal));
   if (loaded.status !== 'ok') {
     return `モデル「${modelId}」を読み込めません。${loaded.message}`;
   }
@@ -79,7 +81,11 @@ export async function prepareLocalLaunch(
   if (!checked.ok) {
     return refuse(checked.message);
   }
-  const contextTokens = await readContextTokens(runtime, choice.modelId, options.signal);
+  const contextTokens = await readContextTokens(
+    runtime,
+    { baseUrl: endpoint.baseUrl, modelId: choice.modelId, digest: checked.modelDigest },
+    options.signal,
+  );
   if (typeof contextTokens === 'string') {
     return refuse(contextTokens);
   }

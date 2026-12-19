@@ -109,6 +109,7 @@ import {
 } from './keys';
 import { Composer, type ComposerKeysRef, type ComposerSendFailure } from './composer';
 import { CommandPalette, type McPaletteEntry } from './palette';
+import { mergeLocalEndpoints, useLocalEndpointPolling } from './localModels';
 import { SessionSettingsPanel } from './sessionSettings';
 import { SessionOpDialog, type McSessionOpDialog } from './sessionOps';
 import { MC_EXTENSION_COMMANDS } from './extensionCommands';
@@ -3362,6 +3363,14 @@ function LaunchDialog(props: {
   useEffect(() => {
     firstRef.current?.focus();
   }, [repos.status]);
+
+  // ローカルの推論先を選んでいる間は、モデルの読み込みの状態を聞き直す（Issue #2436）
+  useLocalEndpointPolling(bridge, settings.localEndpoint !== undefined, (next) => {
+    setChoices(
+      (prev) =>
+        prev && { ...prev, localEndpoints: mergeLocalEndpoints(prev.localEndpoints ?? [], next) },
+    );
+  });
 
   const list = repos.status === 'ok' ? repos.value : [];
   const chosen = list.find((repo) => repo.path === path);

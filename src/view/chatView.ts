@@ -326,6 +326,7 @@ import {
   type LocalInferenceChoice,
   type LocalLaunch,
 } from '../localInference/launch';
+import { localModelRefOf, type LocalModelRef } from '../localInference/localSessions';
 import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
 import { LOCAL_BLOCKED_MESSAGES, LOCAL_MODEL_FIXED_MESSAGE } from '../localInference/transferGuard';
 import type { ConversationInference } from '../loop/headlessCli';
@@ -1062,6 +1063,14 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return launch === undefined
       ? '未確認'
       : `${launch.endpoint.label}（${launch.endpoint.baseUrl}）`;
+  }
+
+  /** 会話の設定欄で、読み込みの状態を調べるモデル（Issue #2436）。 */
+  private localModelRef(entry: ChatPanel): LocalModelRef | undefined {
+    const id = this.threadIdOf(entry);
+    return id === undefined
+      ? localModelRefOf(entry.localLaunch, undefined)
+      : localModelRefOf(this.local.launchOf(id), this.local.selectionOf(id));
   }
 
   /** ローカルの会話の届く先を、会話へ残す（Issue #2422）。 */
@@ -6732,6 +6741,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           ? undefined
           : sanitizeInlineText(this.profileNames.get(entry.profileId) ?? entry.profileId, 40),
       localInference: this.localInferenceLabel(entry),
+      localModel: this.localModelRef(entry),
     };
   }
 

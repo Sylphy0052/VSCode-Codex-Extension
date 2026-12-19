@@ -90,7 +90,7 @@ export interface MissionControlLauncherDeps {
   /** model・プリセット・拡張機能の設定（起動オプションの候補と検証に使う）。 */
   loadModels(): Promise<void>;
   catalog(): Promise<LaunchCatalog>;
-  /** ローカル推論の接続先と、導入済みのモデル（Issue #2422）。画面を開くたびに聞く。 */
+  /** ローカル推論の接続先と、導入済みのモデルの状態（Issue #2422・#2436）。画面を開くたびに聞く。 */
   localEndpoints?(): Promise<LocalEndpointModels[]>;
   /** CLIの設定ファイルのパス（採用元を開くとき用。Issue #2405）。画面からは受け取らない。 */
   settingFiles?(): { claude: string; codex: string };
@@ -171,6 +171,7 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
       const [localEndpoints] = await Promise.all([deps.localEndpoints?.(), deps.loadModels()]);
       return buildLaunchChoices(await deps.catalog(), defaults(), localEndpoints);
     },
+    localEndpoints: () => deps.localEndpoints?.() ?? Promise.resolve([]),
     async options() {
       let history: string[] = [];
       try {
