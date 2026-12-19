@@ -185,6 +185,9 @@ describe('接続断でbusyが戻らない問題を直す（issue #420）', () =>
     const state = session.getState();
     expect(state.busy).toBe(false);
     expect(state.turnFailed).toBe(true);
+    // 失敗したことが会話に残る（Issue #2639）
+    expect(state.items.filter((item) => item.id.startsWith('turnFailed:'))).toHaveLength(1);
+    expect(state.items.at(-1)?.detail).toContain('応答が失敗した');
 
     // ぶら下がったままのPromiseを片付ける（テスト終了後に解決してもアサーションには
     // 影響しないが、後始末として応答を返しておく）
@@ -200,6 +203,8 @@ describe('接続断でbusyが戻らない問題を直す（issue #420）', () =>
 
     session.markTurnFailed();
 
+    // 注記も足さない（Issue #2639）
+    expect(session.getState().items).toHaveLength(0);
     // ガード無しだと`turnFailed: true`が立ってしまうところ、busyでなければ
     // 何もしない（issue #420レビュー指摘: 応答待ちでない全セッションに
     // turnFailedを立てて不要なpostStateを撒いていた問題の回帰防止）
@@ -311,5 +316,9 @@ describe('idleとturn/completedの間で接続が切れても確定する（issu
     session.markTurnFailed();
 
     expect(session.getState().turnCompletionSeq).toBe(before + 1);
+    // 注記も同じターンについて1件だけ（Issue #2639）
+    expect(
+      session.getState().items.filter((item) => item.id.startsWith('turnFailed:')),
+    ).toHaveLength(1);
   });
 });

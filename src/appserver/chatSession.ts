@@ -1375,7 +1375,15 @@ export class ChatSession {
       this.state.turnTokens,
       'provisional',
     );
-    this.update(next);
+    // `turn/completed`が届かないので、失敗したことをここで会話へ残す（Issue #2639）。
+    // idは`chatState`の`turnFailed:<turnId>`と同じ形で、どちらか一方だけが足す
+    this.update(
+      appendNotice(
+        next,
+        `turnFailed:${this.state.turnId ?? `seq${next.turnCompletionSeq}`}`,
+        '応答が失敗した（Codexとの接続が切れた）',
+      ),
+    );
   }
 
   /**
