@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge, ReplyResult } from './bridge';
 import { ACTIVITY_LABELS } from './logic';
 import type {
@@ -41,6 +41,12 @@ type SendAction = Extract<McAntigravityAction, { action: 'send' }>;
 export interface AntigravityDrafts {
   texts: Map<string, string>;
   unanswered: Map<string, SendAction>;
+  /** 下書きを部品の外から書き換えたときに知らせる先。応答の前に行を移ると、送った側の部品は消えている */
+  listeners: Set<(key: string) => void>;
+}
+
+export function newAntigravityDrafts(): AntigravityDrafts {
+  return { texts: new Map(), unanswered: new Map(), listeners: new Set() };
 }
 
 /** 選んだAntigravityのタブの会話詳細（Issue #2654）。一覧から行える操作だけを出す。 */
@@ -57,6 +63,15 @@ export function AntigravityDetail(props: {
   const [error, setError] = useState('');
   // 再描画を待たずに読める実行中の印。キーの連打で同じ指示を別のIDで2回送らないようにする
   const isRunning = useRef(false);
+  useEffect(() => {
+    const sync = (key: string): void => {
+      if (key === session.key) setDraftState(drafts.texts.get(key) ?? '');
+    };
+    drafts.listeners.add(sync);
+    return () => {
+      drafts.listeners.delete(sync);
+    };
+  }, [drafts, session.key]);
 
   const setDraft = (text: string): void => {
     drafts.texts.set(session.key, text);
@@ -98,7 +113,11 @@ export function AntigravityDetail(props: {
     if (result.timedOut !== true && drafts.unanswered.get(session.key) === action) {
       drafts.unanswered.delete(session.key);
     }
-    if (result.ok) setDraft('');
+    // 送った本文がまだ下書きなら消す。応答の前に行を移って戻った部品にも知らせる
+    if (result.ok && drafts.texts.get(session.key) === action.text) {
+      drafts.texts.set(session.key, '');
+      for (const listener of drafts.listeners) listener(session.key);
+    }
   };
   const renderSetting = (
     name: 'model' | 'mode',

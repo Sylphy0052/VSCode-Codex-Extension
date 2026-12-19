@@ -336,6 +336,22 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.sent()[2]?.operationId).not.toBe(d.sent()[0]?.operationId);
   });
 
+  it('応答の前に別の行へ移って戻り、後から成功が届いたら、戻った画面の下書きも消す', async () => {
+    const other = tabRow({ key: 'session:antigravity:w1:a2', threadId: 'a2', title: '別の会話' });
+    const d = await openList();
+    await d.show(tabRow(), other);
+    await d.select('タブの会話');
+    await d.type('続けて');
+    await d.click('送信');
+    await d.select('別の会話');
+    await d.select('タブの会話');
+    expect(d.input().value).toBe('続けて');
+    await d.reply({ ok: true, message: '送信しました' });
+    expect(d.input().value).toBe('');
+    await d.click('送信');
+    expect(d.sent()).toHaveLength(1);
+  });
+
   it('別の行へ移っても、書きかけの指示を残す', async () => {
     const other = tabRow({ key: 'session:antigravity:w1:a2', threadId: 'a2', title: '別の会話' });
     const d = await openList();

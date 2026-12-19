@@ -7,6 +7,7 @@ import {
   AntigravityDetail,
   antigravityFacts,
   isAntigravityTab,
+  newAntigravityDrafts,
   type AntigravityDrafts,
 } from './antigravityDetail';
 import { RequirementShortcuts, type RequirementSource } from './requirements';
@@ -536,7 +537,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   );
   // 一覧から操作できるのは、タブで開いている会話だけ（Issue #2654）
   const antigravityTabs = useMemo(() => antigravity.filter(isAntigravityTab), [antigravity]);
-  const antigravityDrafts = useRef<AntigravityDrafts>({ texts: new Map(), unanswered: new Map() });
+  const antigravityDrafts = useRef<AntigravityDrafts>(newAntigravityDrafts());
   const rowIds = useMemo(
     () => [
       ...pending.map(pendingRowId),
