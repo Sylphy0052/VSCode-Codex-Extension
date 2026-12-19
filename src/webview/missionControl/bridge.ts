@@ -35,7 +35,9 @@ import type {
   McLocalEndpoint,
   McLocalServer,
   McLaunchRepo,
+  McAntigravityAction,
   McAntigravityModel,
+  McAntigravitySession,
   McAnyLaunchRequest,
   McLaunchRequest,
   McPresetPreview,
@@ -146,6 +148,8 @@ export interface ReplyResult {
   threadId?: string | undefined;
   choices?: McLaunchChoices | undefined;
   localEndpoints?: McLocalEndpoint[] | undefined;
+  /** 応答が来ないまま打ち切ったか。届いて実行された可能性が残る。 */
+  timedOut?: boolean;
   /** `antigravityModels`の応答（Issue #2653）。 */
   antigravityModels?: McAntigravityModel[] | undefined;
   server?: McLocalServer | undefined;
@@ -235,6 +239,11 @@ export interface Bridge {
   launch(request: McAnyLaunchRequest): Promise<ReplyResult>;
   /** Antigravityのモデルの候補を聞く（Issue #2653）。 */
   antigravityModels(cwd: string): Promise<ReplyResult>;
+  /** 一覧からAntigravityのタブを操作する（Issue #2654）。 */
+  antigravityControl(
+    target: Pick<McAntigravitySession, 'threadId' | 'cwdFull'>,
+    action: McAntigravityAction,
+  ): Promise<ReplyResult>;
   /** 閉じる・archive・delete（Issue #2149の1）。確認は拡張ホストが出す。 */
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
   /** 履歴（archive済みを含む）を取り寄せる。 */
@@ -497,6 +506,9 @@ function timeoutFor(action: McControlAction): number {
  */
 const REPLY_TIMEOUT_MS = 10 * 60_000;
 
+/** Antigravityのタブの操作の打ち切り。設定の変更はCLIの応答を待つので、少し長く取る。 */
+const ANTIGRAVITY_CONTROL_TIMEOUT_MS = 60_000;
+
 /**
  * 拡張ホストとのやり取り。操作には通し番号（`seq`）を振り、`controlResult`の応答と結び付ける。
  * 拡張ホストから届くメッセージは`type`で振り分け、知らない形は捨てる。
@@ -510,15 +522,18 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
   const listeners = new Set<(snapshot: McSnapshot) => void>();
   const liveListeners = new Set<(live: LiveTurns) => void>();
   const roundtableListeners = new Set<(update: RoundtableUpdate) => void>();
-  const call = (message: Record<string, unknown>): Promise<ReplyResult> => {
+  const call = (
+    message: Record<string, unknown>,
+    timeoutMs = REPLY_TIMEOUT_MS,
+  ): Promise<ReplyResult> => {
     seq += 1;
     const id = seq;
     return new Promise<ReplyResult>((resolve) => {
       const timer = setTimeout(() => {
         if (replies.delete(id)) {
-          resolve({ ok: false, error: '拡張機能から応答がありませんでした' });
+          resolve({ ok: false, error: '拡張機能から応答がありませんでした', timedOut: true });
         }
-      }, REPLY_TIMEOUT_MS);
+      }, timeoutMs);
       replies.set(id, (result) => {
         clearTimeout(timer);
         resolve(result);
@@ -698,6 +713,11 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     openSettingSource: (provider, key, origin) =>
       call({ type: 'openSettingSource', provider, key, origin }),
     antigravityModels: (cwd) => call({ type: 'antigravityModels', cwd }),
+    antigravityControl: ({ threadId, cwdFull }, action) =>
+      call(
+        { ...action, type: 'antigravityControl', threadId, cwd: cwdFull },
+        ANTIGRAVITY_CONTROL_TIMEOUT_MS,
+      ),
     launch: (request) => {
       if (request.provider === 'antigravity') {
         const { cwd, provider, prompt, worktree, draft, model, mode } = request;
@@ -899,6 +919,15 @@ export class ConversationBridge {
         : undefined;
     this.api.postMessage({ type: 'conversation', seq: ++this.seq, ...action });
     this.notify();
+  }
+
+  /** 一覧から会話を選んだ回数（Issue #2654）。増えたら「会話の接続」欄を開く。 */
+  openCount = 0;
+  /** 会話を選び、「会話の接続」欄を開く。選び直すと購読が切れるので、選択済みなら開くだけにする。 */
+  open(key: string): void {
+    this.openCount += 1;
+    if (this.view?.selected === key) this.notify();
+    else this.dispatch({ action: 'select', key });
   }
 
   receive(view: McConversationView): void {

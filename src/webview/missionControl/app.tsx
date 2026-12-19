@@ -3,6 +3,12 @@ import {
   useAntigravityModels,
   type AntigravitySettings,
 } from './antigravityLaunch';
+import {
+  AntigravityDetail,
+  antigravityFacts,
+  isAntigravityTab,
+  type AntigravityDrafts,
+} from './antigravityDetail';
 import { RequirementShortcuts, type RequirementSource } from './requirements';
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -259,7 +265,7 @@ function withoutResolved(snapshot: McSnapshot, ids: AnsweredPendingIds): McSnaps
   };
 }
 
-function sessionRowId(session: McSession): string {
+function sessionRowId(session: McSession | McAntigravitySession): string {
   return `s:${session.key}`;
 }
 
@@ -411,7 +417,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [referenceDraft, setReferenceDraft] = useState<ReferenceDraft | undefined>(undefined);
   // 履歴から開き直したセッション。一覧に現れたら選び、会話内検索へ検索語を入れる
   const [historyFocus, setHistoryFocus] = useState<
-    { provider: McProvider; threadId: string; query: string; at: number } | undefined
+    | { provider: McProvider | 'antigravity'; threadId: string; query: string; at: number }
+    | undefined
   >(undefined);
   const [conversationSeed, setConversationSeed] = useState<
     { key: string; query: string } | undefined
@@ -523,13 +530,21 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     [snapshot, repos, filter],
   );
   const reviewSessions = useMemo(() => sessions.filter((s) => s.review !== undefined), [sessions]);
+  const antigravity = useMemo(
+    () => filterSessions(snapshot?.antigravitySessions ?? [], repos, filter),
+    [snapshot, repos, filter],
+  );
+  // 一覧から操作できるのは、タブで開いている会話だけ（Issue #2654）
+  const antigravityTabs = useMemo(() => antigravity.filter(isAntigravityTab), [antigravity]);
+  const antigravityDrafts = useRef<AntigravityDrafts>(new Map());
   const rowIds = useMemo(
     () => [
       ...pending.map(pendingRowId),
       ...resumable.map(resumeRowId),
+      ...antigravityTabs.map(sessionRowId),
       ...groups.flatMap((g) => g.sessions.map(sessionRowId)),
     ],
-    [pending, resumable, groups],
+    [pending, resumable, antigravityTabs, groups],
   );
   const selectedItem = pending.find((item) => pendingRowId(item) === selected);
   const channel = bridge.conversations;
@@ -553,7 +568,6 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     });
   }, [channel, questionId, selectedItem?.conversationKey]);
   const selectedPending = selectedItem && canControl(selectedItem) ? selectedItem : undefined;
-  const antigravity = filterSessions(snapshot?.antigravitySessions ?? [], repos, filter);
   const filteredPendingOnly = useMemo(
     () => pendingOnlySessions(pending, snapshot?.antigravitySessions),
     [pending, snapshot?.antigravitySessions],
@@ -565,6 +579,21 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     selectedPending === undefined
       ? sessions.find((session) => sessionRowId(session) === selected)
       : undefined;
+  const selectedAntigravity = antigravityTabs.find((session) => sessionRowId(session) === selected);
+  /** 「会話の接続」の会話は、その欄で選んだ状態にする（Issue #2654）。 */
+  const openConnection = (session: McAntigravitySession): void => {
+    const entry = channel.view?.entries.find(
+      ({ target }) =>
+        target.provider === 'antigravity' &&
+        target.sessionId === session.threadId &&
+        target.rootId === session.cwdFull,
+    );
+    if (entry === undefined) {
+      setToast('この会話は、別の画面の「会話の接続」で開いています');
+      return;
+    }
+    channel.open(entry.key);
+  };
   const lastSelectedSession = useRef<McSession>(undefined);
   const previousSession = lastSelectedSession.current;
   const unavailableSession =
@@ -599,8 +628,14 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     if (historyFocus === undefined) {
       return;
     }
-    const same = (s: McSession): boolean =>
+    const same = (s: McSession | McAntigravitySession): boolean =>
       s.provider === historyFocus.provider && s.threadId === historyFocus.threadId;
+    const tab = antigravityTabs.find(same);
+    if (tab !== undefined) {
+      setHistoryFocus(undefined);
+      setSelected(sessionRowId(tab));
+      return undefined;
+    }
     const found =
       sessions.find((s) => same(s) && s.isCurrentWindow) ?? sessions.find((s) => same(s));
     if (found === undefined) {
@@ -614,7 +649,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
     );
     setSelected(sessionRowId(found));
     return undefined;
-  }, [sessions, historyFocus]);
+  }, [sessions, antigravityTabs, historyFocus]);
 
   // 複数選択は、一覧に見えているセッションだけに保つ（絞り込みで隠れたものへ操作が届かない）
   useEffect(() => {
@@ -2224,7 +2259,18 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 </div>
               ))}
               {antigravity.map((session) => (
-                <div key={session.key} class="row session-row">
+                <div
+                  key={session.key}
+                  class={`row session-row${selected === sessionRowId(session) ? ' selected' : ''}`}
+                  data-row={sessionRowId(session)}
+                  role="option"
+                  aria-selected={selected === sessionRowId(session)}
+                  onClick={() =>
+                    isAntigravityTab(session)
+                      ? setSelected(sessionRowId(session))
+                      : openConnection(session)
+                  }
+                >
                   <StatusIcon status={session.activity} label={ACTIVITY_LABELS[session.activity]} />
                   <span class="row-title" title={session.threadId}>
                     {session.title}{' '}
@@ -2232,6 +2278,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                       ? ''
                       : '· ' + session.threadId.slice(0, 8)}
                   </span>
+                  <span class="row-facts">{antigravityFacts(session)}</span>
                   <span class="row-sub" title={session.cwdFull}>
                     {session.cwdLabel}
                   </span>
@@ -2390,6 +2437,14 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                 // 詳細のボタンは、複数選択があってもこのセッションだけに効かせる
                 onLifecycle={(op) => runLifecycle(op, [selectedSession])}
                 onToggleMark={() => toggleMark(selectedSession)}
+              />
+            ) : selectedAntigravity !== undefined ? (
+              <AntigravityDetail
+                key={selectedAntigravity.key}
+                session={selectedAntigravity}
+                bridge={bridge}
+                drafts={antigravityDrafts.current}
+                onToast={setToast}
               />
             ) : unavailableSession !== undefined ? (
               <div class="detail">
@@ -3351,7 +3406,10 @@ function LaunchDialog(props: {
    */
   todo?: McTodo | undefined;
   onClose: () => void;
-  onLaunched: (message: string, launched?: { provider: McProvider; threadId: string }) => void;
+  onLaunched: (
+    message: string,
+    launched?: { provider: McProvider | 'antigravity'; threadId: string },
+  ) => void;
 }): JSX.Element {
   const { bridge, todo } = props;
   const [repos, setRepos] = useState<Loadable<McLaunchRepo[]>>({ status: 'loading' });
@@ -3573,8 +3631,9 @@ function LaunchDialog(props: {
         worktree
           ? `${name}をworktreeで起動しました（${result.cwd ?? ''}）`
           : `${name}を起動しました`,
-        // Antigravityの会話は一覧に出ないので、選ばせない（Issue #2653）
-        result.threadId && !isAntigravity ? { provider, threadId: result.threadId } : undefined,
+        result.threadId
+          ? { provider: isAntigravity ? 'antigravity' : provider, threadId: result.threadId }
+          : undefined,
       );
     });
   };
