@@ -3681,7 +3681,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         this.restoreQueuedText(entry, draft === '' ? text : `${draft}\n\n${text}`);
       }
     };
-    const deliver = async (selection: T | undefined): Promise<boolean> => {
+    const deliver = async (selection: T | undefined): Promise<'sent' | 'queued'> => {
       setStatus('sending');
       let result: 'sent' | 'queued';
       try {
@@ -3693,11 +3693,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
       // 待ち行列は既存の一覧に表示する。入力欄に追加結果を残すと、取り消しや送信後も表示が残る。
       setStatus(result === 'sent' ? 'sent' : undefined);
-      return true;
+      return result;
     };
     const autoModel = this.autoModelOf(entry);
     if (!useSkillGate && autoModel?.isActive !== true && !entry.skillSelectGate?.busy) {
-      return deliver(undefined);
+      await deliver(undefined);
+      return true;
     }
 
     const gate = (entry.skillSelectGate ??= new SkillSelectGate());
@@ -3720,7 +3721,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         return false;
       }
       // 前の送信が済んでから選ぶ。動いているターンのモデルは変えない（Issue #2426）
-      if (autoModel?.isActive !== true) return deliver(selection);
+      if (autoModel?.isActive !== true) {
+        await deliver(selection);
+        return true;
+      }
       setStatus('choosingModel');
       let prepared: AutoModelPreparation;
       try {
@@ -3736,15 +3740,15 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         setStatus('cancelled');
         return false;
       }
-      let delivered: boolean;
+      let route: 'sent' | 'queued';
       try {
-        delivered = await deliver(selection);
+        route = await deliver(selection);
       } catch (error) {
         await prepared.onFailed();
         throw error;
       }
-      prepared.onSent();
-      return delivered;
+      await prepared.onSent(route);
+      return true;
     });
   }
 

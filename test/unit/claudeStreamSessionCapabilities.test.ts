@@ -172,6 +172,13 @@ describe('ClaudeStreamSession.switchModel（Issue #2426）', () => {
     await failed;
   });
 
+  it.each(['suspended', 'stopping'])('CLIが%sなら要求を出さず、次の起動に任せる', async (stage) => {
+    const { session, written } = createSession();
+    (session as unknown as { lifecycle: string }).lifecycle = stage;
+    await expect(session.switchModel('opus', 1_000)).resolves.toBe('nextLaunch');
+    expect(written).toEqual([]);
+  });
+
   it('応答が無ければ、断られたのとは別の例外にする', async () => {
     const { session } = createSession();
     await expect(session.switchModel('opus', 10)).rejects.toBeInstanceOf(ControlTimeoutError);

@@ -1,5 +1,6 @@
 import type { ChatState, ObservedModel } from '../appserver/chatState';
 import type { AutoModelSession, AutoModelStore } from '../autoModelStore';
+import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import type { ProviderId } from '../provider/id';
 import type { ReflexCliDeps } from '../reflex/reflexCli';
 import {
@@ -48,8 +49,8 @@ export interface AutoModelHost {
 export type AutoModelPreparation =
   | {
       kind: 'send';
-      /** 送れたときに呼ぶ。 */
-      onSent(): void;
+      /** 送れたときに呼ぶ。`queued`は、待ち行列へ入って後から送られること。 */
+      onSent(route: 'sent' | 'queued'): Promise<void>;
       /** 送れなかったときに呼ぶ。 */
       onFailed(): Promise<void>;
     }
@@ -57,7 +58,7 @@ export type AutoModelPreparation =
 
 const SEND_AS_IS: AutoModelPreparation = {
   kind: 'send',
-  onSent: () => undefined,
+  onSent: () => Promise.resolve(),
   onFailed: () => Promise.resolve(),
 };
 
@@ -69,8 +70,11 @@ interface ModelWatch {
   turnCompletionSeq: number;
 }
 
+/** 履歴と案内に載せる失敗の理由の長さの上限。 */
+const ERROR_TEXT_MAX = 300;
+
 const errorText = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+  sanitizeInlineText(error instanceof Error ? error.message : String(error), ERROR_TEXT_MAX);
 
 /** 会話1つ分の自動選択（Issue #2426）。手動送信の直前に、選ぶ・切り替える・止めるを行う。 */
 export class AutoModelRunner {
@@ -255,6 +259,11 @@ export class AutoModelRunner {
       if (this.settings() === undefined) {
         return SEND_AS_IS;
       }
+      // 応答を待つ間に別の経路の送信が始まった。そのターンは選んでいないので、元のモデルへ戻す
+      if (this.host.state().busy) {
+        await undo();
+        return SEND_AS_IS;
+      }
     }
     const state = this.host.state();
     const watch: ModelWatch = {
@@ -266,15 +275,24 @@ export class AutoModelRunner {
     this.host.note(
       `モデルの自動選択: ${model}（${reason}。見込み${formatAmount(estimatedCost.amount, estimatedCost.currency)}）`,
     );
+    const cancel = async (): Promise<void> => {
+      if (this.watch === watch) {
+        this.watch = undefined;
+      }
+      await undo();
+    };
     return {
       kind: 'send',
-      onSent: () => this.record({ kind: 'use', model, reason, estimatedCost }),
-      onFailed: async () => {
-        if (this.watch === watch) {
-          this.watch = undefined;
+      onSent: async (route) => {
+        // 別の経路のターンが先に始まっていた。動いているのは選んだ依頼ではない。
+        // CLIの休止を待つ間も待ち行列へ入るが、そのときは応答中でなく、選んだモデルで起動する
+        if (route === 'queued' && this.host.state().busy) {
+          await cancel();
+          return;
         }
-        await undo();
+        this.record({ kind: 'use', model, reason, estimatedCost });
       },
+      onFailed: cancel,
     };
   }
 

@@ -32,6 +32,8 @@ async function setup(store = new AutoModelStore()) {
     refusal: undefined as string | undefined,
     isFixed: false,
     onClassify: (): void => undefined,
+    /** 切り替えの応答を待つ間に起きること。 */
+    onSwitching: (): void | Promise<unknown> => undefined,
     classified: 0,
     stops: [] as string[],
   };
@@ -41,15 +43,16 @@ async function setup(store = new AutoModelStore()) {
     currentModel: () => fake.model,
     state: () => fake.state,
     isModelFixed: () => fake.isFixed,
-    switchModel: (model) => {
-      if (fake.refusal !== undefined) return Promise.reject(new Error(fake.refusal));
+    switchModel: async (model) => {
+      if (fake.refusal !== undefined) throw new Error(fake.refusal);
       const before = fake.model;
       fake.model = model;
       fake.switched.push(model);
-      return Promise.resolve(() => {
+      await fake.onSwitching();
+      return () => {
         fake.model = before;
         return Promise.resolve();
-      });
+      };
     },
     note: () => undefined,
     stopped: (text) => void fake.stops.push(text),
@@ -105,7 +108,7 @@ describe('AutoModelRunner（Issue #2426）', () => {
     const prepared = await prepare();
     expect(fake.model).toBe('heavy-1');
     expect(runner.session()?.history).toEqual([]);
-    if (prepared.kind === 'send') prepared.onSent();
+    if (prepared.kind === 'send') await prepared.onSent('sent');
     expect(runner.session()?.history[0]).toMatchObject({ kind: 'use', model: 'heavy-1' });
   });
 
@@ -115,6 +118,57 @@ describe('AutoModelRunner（Issue #2426）', () => {
     if (prepared.kind === 'send') await prepared.onFailed();
     expect(fake.model).toBe('light-1');
     expect(runner.session()?.history).toEqual([]);
+  });
+
+  it('切り替えを待つ間に別の送信が始まったら、元のモデルへ戻し、解除も記録もしない', async () => {
+    const { fake, runner, prepare } = await setup();
+    fake.onSwitching = () => void (fake.state = { ...fake.state, busy: true });
+    const prepared = await prepare();
+    expect(fake.switched).toEqual(['heavy-1']);
+    expect(fake.model).toBe('light-1');
+    if (prepared.kind === 'send') await prepared.onSent('queued');
+    runner.observe({ ...fake.state, observedModel: { model: 'light-1', source: 'messageStart' } });
+    expect(runner.session()).toMatchObject({ settings: { light: 'light-1' }, history: [] });
+  });
+
+  it('選んだ後に別の送信が始まって待ち行列へ入ったら、元のモデルへ戻し、解除も記録もしない', async () => {
+    const { fake, runner, prepare } = await setup();
+    const prepared = await prepare();
+    expect(fake.model).toBe('heavy-1');
+    fake.state = { ...fake.state, busy: true };
+    if (prepared.kind === 'send') await prepared.onSent('queued');
+    expect(fake.model).toBe('light-1');
+    runner.observe({ ...fake.state, observedModel: { model: 'light-1', source: 'messageStart' } });
+    expect(runner.session()).toMatchObject({ settings: { light: 'light-1' }, history: [] });
+  });
+
+  it('CLIの休止を待つために待ち行列へ入ったときは、選んだモデルのまま記録する', async () => {
+    const { fake, runner, prepare } = await setup();
+    const prepared = await prepare();
+    if (prepared.kind === 'send') await prepared.onSent('queued');
+    expect(fake.model).toBe('heavy-1');
+    expect(runner.session()?.history[0]).toMatchObject({ kind: 'use', model: 'heavy-1' });
+  });
+
+  it('切り替えを待つ間に利用者がモデルを変えたら、そのモデルのまま送り、選んだ記録を残さない', async () => {
+    const { fake, runner, prepare } = await setup();
+    fake.onSwitching = async () => {
+      await runner.changedByHand('free-1');
+      fake.model = 'free-1';
+    };
+    const prepared = await prepare();
+    expect(prepared.kind).toBe('send');
+    if (prepared.kind === 'send') await prepared.onSent('sent');
+    expect(fake.model).toBe('free-1');
+    expect(runner.session()?.history.map((h) => h.kind)).toEqual(['off']);
+  });
+
+  it('切り替えを待つ間に取り消したら、元のモデルへ戻して送らない', async () => {
+    const { fake, prepare } = await setup();
+    const cancel = new AbortController();
+    fake.onSwitching = () => cancel.abort();
+    expect((await prepare('設計を見直す（取り消し）', cancel.signal)).kind).toBe('stop');
+    expect(fake.model).toBe('light-1');
   });
 
   it('切り替えを拒否されたら、元のモデルのまま送信を止める', async () => {

@@ -6595,6 +6595,13 @@ export class ClaudeChatViewManager
     // 休止できなければ、元のモデルへの変更を後ろに積む。CLIは要求を順に処理する
     if (!isSuspended) {
       entry.session.setModel(entry.modelSettings.model);
+      if (entry.modelSettings.model === '') {
+        // 既定へは、動いているCLIを戻す手段が無い
+        entry.session.noteLocalEvent(
+          `autoModel:${randomUUID()}`,
+          'モデルの切り替えを取り消せたか確かめられません。次の応答は、画面の表示と違うモデルになることがあります',
+        );
+      }
     }
   }
 
