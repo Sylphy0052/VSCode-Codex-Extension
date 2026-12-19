@@ -35,6 +35,8 @@ import type {
   McLocalEndpoint,
   McLocalServer,
   McLaunchRepo,
+  McAntigravityModel,
+  McAnyLaunchRequest,
   McLaunchRequest,
   McPresetPreview,
   McPresetRow,
@@ -144,6 +146,8 @@ export interface ReplyResult {
   threadId?: string | undefined;
   choices?: McLaunchChoices | undefined;
   localEndpoints?: McLocalEndpoint[] | undefined;
+  /** `antigravityModels`の応答（Issue #2653）。 */
+  antigravityModels?: McAntigravityModel[] | undefined;
   server?: McLocalServer | undefined;
   preview?: McPresetPreview | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
@@ -228,7 +232,9 @@ export interface Bridge {
     key: McPresetRow['key'],
     origin: McSettingOrigin,
   ): Promise<ReplyResult>;
-  launch(request: McLaunchRequest): Promise<ReplyResult>;
+  launch(request: McAnyLaunchRequest): Promise<ReplyResult>;
+  /** Antigravityのモデルの候補を聞く（Issue #2653）。 */
+  antigravityModels(cwd: string): Promise<ReplyResult>;
   /** 閉じる・archive・delete（Issue #2149の1）。確認は拡張ホストが出す。 */
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
   /** 履歴（archive済みを含む）を取り寄せる。 */
@@ -574,6 +580,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           threadId: message.threadId,
           choices: message.choices,
           localEndpoints: message.localEndpoints,
+          antigravityModels: message.antigravityModels,
           server: message.server,
           preview: message.preview,
           outcomes: message.outcomes,
@@ -690,8 +697,13 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     previewPreset: (request) => call({ ...request, type: 'previewPreset' }),
     openSettingSource: (provider, key, origin) =>
       call({ type: 'openSettingSource', provider, key, origin }),
-    launch: (request) =>
-      call({
+    antigravityModels: (cwd) => call({ type: 'antigravityModels', cwd }),
+    launch: (request) => {
+      if (request.provider === 'antigravity') {
+        const { cwd, provider, prompt, worktree, draft, model, mode } = request;
+        return call({ type: 'launch', cwd, provider, prompt, worktree, draft, model, mode });
+      }
+      return call({
         type: 'launch',
         cwd: request.cwd,
         provider: request.provider,
@@ -706,7 +718,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
         localEndpoint: request.localEndpoint,
         localModel: request.localModel,
         previewRevision: request.previewRevision,
-      }),
+      });
+    },
     lifecycle: (op, targets) => call({ type: 'lifecycle', op, targets: targets.map(targetOnly) }),
     history: () => call({ type: 'history' }),
     openSession: ({ windowId, generation }, sessionId, mode) =>

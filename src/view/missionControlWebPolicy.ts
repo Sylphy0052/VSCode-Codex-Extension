@@ -1,4 +1,5 @@
 import type { McControlAction, McWebviewMessage } from '../webview/missionControl/protocol';
+import { isBrowserLaunchAllowed } from './antigravityLaunch';
 
 /**
  * ブラウザー版Mission Control（Issue #2517）から届くメッセージの許可表。
@@ -18,6 +19,7 @@ const TYPE_POLICY = {
   watch: 'allow',
   conversation: 'allow',
   launchOptions: 'allow',
+  antigravityModels: 'allow',
   // `launchOptions`で返す一覧の取り直し（Issue #2436）
   localEndpoints: 'allow',
   // 停止だけ下のcheckで拒否する
@@ -53,6 +55,7 @@ const TYPE_POLICY = {
   forgeIssueBody: 'allow',
   // 起動・保存
   control: 'allow',
+  // Antigravityの、操作を自動で承認する実行モードだけ下のcheckで拒否する（Issue #2653）
   launch: 'allow',
   openSession: 'allow',
   historyOpen: 'allow',
@@ -197,6 +200,8 @@ function isWebGitRequest(m: Record<string, unknown>): boolean {
 function isAllowed(m: Record<string, unknown>): boolean {
   if (lookup(TYPE_POLICY, m.type) === 'deny') return false;
   switch (m.type) {
+    case 'launch':
+      return isBrowserLaunchAllowed(m);
     case 'localServer':
       // 停止はVS Codeにmodalの確認を出すので、ブラウザーからは受けない（Issue #2435）
       return m.action === 'start';

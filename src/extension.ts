@@ -3642,6 +3642,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       runLocalServerRequest(inferenceServers, readLocalInferenceEndpoints().endpoints, request),
     manageModels: openModelManager,
     settingFiles: launchSettingFiles,
+    antigravity,
     log,
   });
   /** 案の状態を決めるのに使う、開いている会話。共通画面だけで開いている会話も含める。 */
@@ -3777,7 +3778,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       controlSessionAnywhere,
       context.extensionUri,
       log,
-      { ...missionControlLauncher, candidates },
+      {
+        ...missionControlLauncher,
+        candidates,
+        // 選び直しの欄はVS Codeに出るので、ブラウザーからの起動では求めない（Issue #2653）
+        ...(web && {
+          launchAntigravity: (request) =>
+            missionControlLauncher.launchAntigravity?.(request, { canChoose: false }) ??
+            Promise.resolve({ ok: false, error: 'Antigravityは使えません' }),
+        }),
+      },
       hostPort,
       {
         lifecycle: (op, targets) => {

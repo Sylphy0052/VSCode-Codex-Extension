@@ -54,6 +54,7 @@ function parseStart(raw: Record<string, unknown>): CandidateStart | string {
       worktree: false,
     });
     if (typeof launch === 'string') return launch;
+    if (launch.provider === 'antigravity') return '案には、CodexかClaude Codeを選んでください。';
     const { provider, cwd, prompt, model, effort, approval, profile } = launch;
     if (launch.preset !== undefined || launch.localEndpoint !== undefined) {
       return '案では、プリセットとローカルの推論先を使えません。';

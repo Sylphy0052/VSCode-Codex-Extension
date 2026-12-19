@@ -2,12 +2,18 @@ import * as fsPromises from 'node:fs/promises';
 import * as vscode from 'vscode';
 import type { Logger } from '../log';
 import {
+  launchAntigravitySession,
+  readAntigravityModels,
+  type AntigravityLauncher,
+} from './antigravityLaunch';
+import {
   nodeGitCommandRunner,
   nodeWorktreeFileSystem,
   WorktreeCreationQueue,
 } from '../orchestrator/worktree';
 import { withSafeGitConfig } from '../util/safeGit';
 import type {
+  McAntigravityLaunchRequest,
   McLaunchDefaults,
   McLaunchRequest,
   McLocalEndpoint,
@@ -102,6 +108,8 @@ export interface MissionControlLauncherDeps {
   manageModels?: McLaunchPort['manageModels'];
   /** CLIの設定ファイルのパス（採用元を開くとき用。Issue #2405）。画面からは受け取らない。 */
   settingFiles?(): { claude: string; codex: string };
+  /** Antigravityの会話を開く側（Issue #2653）。無ければ起動画面から始められない。 */
+  antigravity?: AntigravityLauncher;
   log: Logger;
 }
 
@@ -181,7 +189,30 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
       await fsPromises.appendFile(file, `${prefix}${line}\n`, 'utf8');
     },
   };
+  const { antigravity } = deps;
+  const warn = (message: string) => deps.log.warn(message);
   return {
+    ...(antigravity === undefined
+      ? {}
+      : {
+          antigravityModels: (cwd: string) => readAntigravityModels(cwd, { antigravity, warn }),
+          async launchAntigravity(
+            request: McAntigravityLaunchRequest,
+            { canChoose } = { canChoose: true },
+          ) {
+            const result = await launchAntigravitySession(request, canChoose, {
+              antigravity,
+              createWorktree: (cwd) => createSessionWorktree(cwd, worktreeDeps),
+              warn,
+            });
+            if (result.ok)
+              await deps.globalState.update(
+                RECENT_REPOS_KEY,
+                pushRecentRepo(recent(), request.cwd),
+              );
+            return result;
+          },
+        }),
     openSettingSource: (provider, key, origin) => openSettingSource(deps, provider, key, origin),
     async previewPreset(request) {
       const resolved = await resolve(request);

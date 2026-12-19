@@ -24,7 +24,9 @@ describe('parseLaunchRequest（Issue #2137）', () => {
       '作業ディレクトリは絶対パスで指定してください',
     );
     expect(parseLaunchRequest({ ...ok, cwd: '/w/a\nb' })).toBe('作業ディレクトリが不正です');
-    expect(parseLaunchRequest({ ...ok, provider: 'gemini' })).toBe('CodexかClaudeを選んでください');
+    expect(parseLaunchRequest({ ...ok, provider: 'gemini' })).toBe(
+      'Codex・Claude・Antigravityのどれかを選んでください',
+    );
     expect(parseLaunchRequest({ ...ok, worktree: 'yes' })).toBe('worktreeの指定が不正です');
     expect(parseLaunchRequest({ ...ok, prompt: 'x'.repeat(100_001) })).toBe(
       '最初の指示が長すぎます',

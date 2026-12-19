@@ -1,3 +1,8 @@
+import {
+  AntigravityFields,
+  useAntigravityModels,
+  type AntigravitySettings,
+} from './antigravityLaunch';
 import { RequirementShortcuts, type RequirementSource } from './requirements';
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -3351,6 +3356,9 @@ function LaunchDialog(props: {
   const [repos, setRepos] = useState<Loadable<McLaunchRepo[]>>({ status: 'loading' });
   const [path, setPath] = useState<string | undefined>(undefined);
   const [provider, setProvider] = useState<McProvider>(todo?.provider ?? 'codex');
+  /** Antigravityを選んでいる（Issue #2653）。`provider`は戻したときのために残す。 */
+  const [isAntigravity, setIsAntigravity] = useState(false);
+  const [agySettings, setAgySettings] = useState<AntigravitySettings>({});
   const [prompt, setPrompt] = useState(todo === undefined ? '' : todoDraftText(todo));
   /** 利用者が手で切り替えたworktreeの指定。`undefined`の間はrepoに応じた既定を使う。 */
   const [worktreeChoice, setWorktreeChoice] = useState<boolean | undefined>(undefined);
@@ -3409,11 +3417,11 @@ function LaunchDialog(props: {
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const previewRequest = useMemo<McLaunchRequest | undefined>(
     () =>
-      settings.preset && chosen
+      !isAntigravity && settings.preset && chosen
         ? { ...settings, provider, cwd: chosen.path, worktree, prompt: '' }
         : undefined,
     // 設定を外す・変えると照合キーが変わり、同じ確認をもう一度走らせる（Issue #2405）
-    [settings, provider, chosen, worktree, previewAttempt, props.launchConfigKey],
+    [isAntigravity, settings, provider, chosen, worktree, previewAttempt, props.launchConfigKey],
   );
   const [answer, setAnswer] = useState<{ request: McLaunchRequest; result: ReplyResult }>();
   useEffect(() => {
@@ -3453,11 +3461,14 @@ function LaunchDialog(props: {
     lastWinners.current = { scope: previewScope, winners };
     setMovedSources({ scope: previewScope, moved });
   }, [preview?.revision]);
+  const agyModels = useAntigravityModels(bridge, isAntigravity ? chosen?.path : undefined);
   const blocked =
     busy ||
     !chosen ||
-    (!!settings.preset && !preview) ||
-    (settings.localEndpoint !== undefined && settings.localModel === undefined);
+    (isAntigravity
+      ? agyModels?.ok === false
+      : (!!settings.preset && !preview) ||
+        (settings.localEndpoint !== undefined && settings.localModel === undefined));
 
   // repoを選んだら、そのrepoで前回選んだ値を既定にする
   const chosenKey = chosen?.key;
@@ -3498,6 +3509,7 @@ function LaunchDialog(props: {
     setProvider(next);
   };
   const changeProvider = (next: McProvider): void => {
+    setIsAntigravity(false);
     switchProvider(next);
     setSettings((prev) => normalizeLaunchSettings(next, prev, choices));
   };
@@ -3529,23 +3541,33 @@ function LaunchDialog(props: {
     setBusy(true);
     setError(undefined);
     // Todoからのときは送らずに入力欄へ入れる（Issue #2180）
-    const request =
-      todo === undefined
-        ? { cwd: chosen.path, provider, prompt, worktree, ...settings }
-        : { cwd: chosen.path, provider, prompt: '', draft: prompt, worktree, ...settings };
-    void bridge.launch({ ...request, previewRevision: preview?.revision }).then((result) => {
+    const request = {
+      cwd: chosen.path,
+      worktree,
+      ...(todo === undefined ? { prompt } : { prompt: '', draft: prompt }),
+    };
+    const answer = isAntigravity
+      ? bridge.launch({ ...request, provider: 'antigravity', ...agySettings })
+      : bridge.launch({
+          ...request,
+          provider,
+          ...settings,
+          previewRevision: preview?.revision,
+        });
+    void answer.then((result) => {
       setBusy(false);
       if (!result.ok) {
         if (settings.preset) setPreviewAttempt((n) => n + 1);
         setError(result.error ?? '起動できませんでした');
         return;
       }
-      const name = provider === 'codex' ? 'Codex' : 'Claude';
+      const name = isAntigravity ? 'Antigravity' : provider === 'codex' ? 'Codex' : 'Claude';
       props.onLaunched(
         worktree
           ? `${name}をworktreeで起動しました（${result.cwd ?? ''}）`
           : `${name}を起動しました`,
-        result.threadId ? { provider, threadId: result.threadId } : undefined,
+        // Antigravityの会話は一覧に出ないので、選ばせない（Issue #2653）
+        result.threadId && !isAntigravity ? { provider, threadId: result.threadId } : undefined,
       );
     });
   };
@@ -3599,7 +3621,7 @@ function LaunchDialog(props: {
         <div class="seg" role="group" aria-label="起動するCLI">
           <button
             type="button"
-            aria-pressed={provider === 'codex'}
+            aria-pressed={!isAntigravity && provider === 'codex'}
             disabled={busy}
             onClick={() => changeProvider('codex')}
           >
@@ -3607,22 +3629,40 @@ function LaunchDialog(props: {
           </button>
           <button
             type="button"
-            aria-pressed={provider === 'claude'}
+            aria-pressed={!isAntigravity && provider === 'claude'}
             disabled={busy}
             onClick={() => changeProvider('claude')}
           >
             Claude
           </button>
+          <button
+            type="button"
+            aria-pressed={isAntigravity}
+            disabled={busy}
+            onClick={() => setIsAntigravity(true)}
+          >
+            Antigravity
+          </button>
         </div>
-        <LaunchSettingsFields
-          bridge={bridge}
-          choices={choices}
-          provider={provider}
-          value={settings}
-          disabled={busy}
-          onChange={setSettings}
-          onProvider={switchProvider}
-        />
+        {isAntigravity ? (
+          <AntigravityFields
+            browser={bridge.browser === true}
+            models={agyModels}
+            value={agySettings}
+            disabled={busy}
+            onChange={setAgySettings}
+          />
+        ) : (
+          <LaunchSettingsFields
+            bridge={bridge}
+            choices={choices}
+            provider={provider}
+            value={settings}
+            disabled={busy}
+            onChange={setSettings}
+            onProvider={switchProvider}
+          />
+        )}
         {previewRequest &&
           (preview ? (
             <PresetPreview
@@ -3685,9 +3725,11 @@ function LaunchDialog(props: {
           </p>
         ) : null}
         <p class="notice">
-          {choices === undefined
-            ? 'model・effort・承認方針は拡張機能の設定のまま起動します（会話のタブで変えられます）。'
-            : '承認方針は拡張機能の設定より緩くできません。選んだ値はrepoごとに覚え、次回の既定にします。'}
+          {isAntigravity
+            ? '会話はVS CodeのAntigravityのタブで開きます。選んだ値は次回へ引き継ぎません。'
+            : choices === undefined
+              ? 'model・effort・承認方針は拡張機能の設定のまま起動します（会話のタブで変えられます）。'
+              : '承認方針は拡張機能の設定より緩くできません。選んだ値はrepoごとに覚え、次回の既定にします。'}
         </p>
         {error === undefined ? null : (
           <p class="error" role="alert">
