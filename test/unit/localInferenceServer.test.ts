@@ -42,6 +42,8 @@ class FakeHost {
   readonly processes = new Map<number, { startTime: string; state: string }>();
   /** 応答するサーバーのプロセスグループ。拡張機能の外のものは0。 */
   listener: number | undefined;
+  /** 先頭のプロセスが終わった後も、子が残っているグループ。 */
+  orphanGroup: number | undefined;
   readonly signals: [number, string][] = [];
   readonly spawned: SpawnServerOptions[] = [];
   /** 起動したプロセスのふるまい。 */
@@ -55,6 +57,9 @@ class FakeHost {
 
   exit(pid: number): void {
     this.processes.delete(pid);
+    if (this.orphanGroup === pid) {
+      this.orphanGroup = undefined;
+    }
     if (this.listener === pid) {
       this.listener = undefined;
     }
@@ -78,6 +83,8 @@ class FakeHost {
         },
         readBootId: () => Promise.resolve(this.bootId),
         listensOn: (pgid) => Promise.resolve(this.listener === pgid),
+        hasLiveGroup: (pgid) =>
+          Promise.resolve(this.orphanGroup === pgid || this.processes.get(pgid)?.state === 'S'),
         signalGroup: (pgid, signal) => {
           this.signals.push([pgid, signal]);
           this.onSignal(pgid);
@@ -289,6 +296,14 @@ describe('起動', () => {
     expect((await readdir(dir)).filter((name) => name.endsWith('.json'))).toEqual([]);
   });
 
+  it('起動したプロセスを特定できなければ、記録できないまま残さずに終了を求める', async () => {
+    const host = new FakeHost();
+    host.bootId = '';
+    expect(await host.servers().start(URL_A)).toMatchObject({ ok: false });
+    expect(host.signals).toEqual([[100, 'SIGTERM']]);
+    expect(await readdir(dir)).not.toContain(`${KEY_A}.json`);
+  });
+
   it('応答が無いまま時間が過ぎても止めず、次の要求で2つ目を起動しない', async () => {
     const host = new FakeHost();
     host.onSpawn = () => undefined;
@@ -387,6 +402,45 @@ describe('停止', () => {
     expect(await servers.describe(URL_A)).toMatchObject({ owner: 'extension', generation });
   });
 
+  it.each(['終了した', 'ゾンビになった'])(
+    '起動用のスクリプトだけが先に%s後も、残ったサーバーを止められる',
+    async (label) => {
+      const host = new FakeHost();
+      const { servers, generation } = await startedServer(host);
+      if (label === '終了した') {
+        host.processes.delete(100);
+      } else {
+        host.processes.set(100, { startTime: '5100', state: 'Z' });
+      }
+      host.orphanGroup = 100;
+      expect(await servers.describe(URL_A)).toMatchObject({ owner: 'extension', generation });
+      expect(await servers.stop(URL_A, generation, yes)).toMatchObject({ ok: true });
+      expect(host.signals).toEqual([[100, 'SIGTERM']]);
+      expect(await servers.describe(URL_A)).toMatchObject({ state: 'stopped' });
+    },
+  );
+
+  it('同じPIDが別のプロセスに使われていたら、自分のサーバーとみなさない', async () => {
+    const host = new FakeHost();
+    const { servers, generation } = await startedServer(host);
+    host.processes.set(100, { startTime: '9999', state: 'S' });
+    expect(await servers.describe(URL_A)).toMatchObject({ owner: 'external' });
+    expect(await servers.stop(URL_A, generation, yes)).toMatchObject({ ok: false });
+    expect(host.signals).toEqual([]);
+  });
+
+  it('接続先を特定できない会話は、動いている間だけ停止を断る理由にする', async () => {
+    const host = new FakeHost();
+    const { servers, generation } = await startedServer(host);
+    const unknown = { baseUrl: undefined, isEndpointUnknown: true, title: '接続先不明' };
+    host.sessions = [session({ ...unknown, activity: 'running' })];
+    const refused = await servers.stop(URL_A, generation, yes);
+    expect(refused).toMatchObject({ ok: false });
+    expect(refused.message).toContain('接続先不明');
+    host.sessions = [session(unknown)];
+    expect(await servers.stop(URL_A, generation, yes)).toMatchObject({ ok: true });
+  });
+
   it('確認を出している間の2つ目の停止を断る', async () => {
     const host = new FakeHost();
     const { servers, generation } = await startedServer(host);
@@ -414,36 +468,45 @@ async function freePort(): Promise<number> {
 }
 
 describe.runIf(process.platform === 'linux')('本物のプロセス', () => {
-  it('ラッパースクリプト越しに起動した偽サーバーを、起動元と見分けて止める', async () => {
-    const server = join(dir, 'fake.cjs');
-    const executable = join(dir, 'ollama');
-    await writeFile(
-      server,
-      `const [host, port] = process.env.OLLAMA_HOST.split(':');
+  it.each([
+    // execしないので、サーバー本体はラッパーの子になる
+    ['子として動かす', (command: string) => `${command}\n`],
+    ['後ろで動かして先に終わる', (command: string) => `${command} &\nsleep 1\n`],
+  ])(
+    'サーバーを%sスクリプトで起動しても、起動元と見分けて止める',
+    async (_, script) => {
+      const server = join(dir, 'fake.cjs');
+      const executable = join(dir, 'ollama');
+      await writeFile(
+        server,
+        `const [host, port] = process.env.OLLAMA_HOST.split(':');
 require('node:http').createServer((_, res) => {
   res.setHeader('content-type', 'application/json');
   res.end(JSON.stringify({ version: '0.0.0' }));
 }).listen(Number(port), host);`,
-    );
-    // execしないので、サーバー本体はラッパーの子になる
-    await writeFile(executable, `#!/bin/sh\n"${process.execPath}" "${server}" "$@"\n`);
-    await chmod(executable, 0o755);
-    const baseUrl = `http://127.0.0.1:${await freePort()}`;
-    const recordDir = join(dir, 'records');
-    const servers = new InferenceServers({
-      dir: recordDir,
-      locate: () => ({ ok: true, path: executable, source: 'setting' }),
-      contextLength: () => undefined,
-      sessions: () => [],
-    });
-    expect(await servers.start(baseUrl)).toMatchObject({ ok: true });
-    const view = await servers.describe(baseUrl);
-    expect(view).toMatchObject({ state: 'running', owner: 'extension' });
-    expect((await stat(recordDir)).mode & 0o777).toBe(0o700);
-    const log = join(recordDir, `${serverAddress(baseUrl).key}.log`);
-    expect((await stat(log)).mode & 0o777).toBe(0o600);
+      );
+      await writeFile(executable, `#!/bin/sh\n${script(`"${process.execPath}" "${server}" "$@"`)}`);
+      await chmod(executable, 0o755);
+      const baseUrl = `http://127.0.0.1:${await freePort()}`;
+      const recordDir = join(dir, 'records');
+      const servers = new InferenceServers({
+        dir: recordDir,
+        locate: () => ({ ok: true, path: executable, source: 'setting' }),
+        contextLength: () => undefined,
+        sessions: () => [],
+      });
+      expect(await servers.start(baseUrl)).toMatchObject({ ok: true });
+      // 先に終わるスクリプトが終わるまで待つ
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      const view = await servers.describe(baseUrl);
+      expect(view).toMatchObject({ state: 'running', owner: 'extension' });
+      expect((await stat(recordDir)).mode & 0o777).toBe(0o700);
+      const log = join(recordDir, `${serverAddress(baseUrl).key}.log`);
+      expect((await stat(log)).mode & 0o777).toBe(0o600);
 
-    expect(await servers.stop(baseUrl, view.generation ?? '', yes)).toMatchObject({ ok: true });
-    expect(await servers.describe(baseUrl)).toMatchObject({ state: 'stopped' });
-  }, 30_000);
+      expect(await servers.stop(baseUrl, view.generation ?? '', yes)).toMatchObject({ ok: true });
+      expect(await servers.describe(baseUrl)).toMatchObject({ state: 'stopped' });
+    },
+    30_000,
+  );
 });

@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseStartTime } from '../orchestrator/optimizeProcessRecord';
-import { groupListensOn } from '../process/portOwner';
+import { groupListensOn, hasLiveGroup, isZombieStat } from '../process/portOwner';
 import { normalizeLoopbackUrl } from './endpoint';
 
 /**
@@ -50,6 +50,9 @@ export interface ServerProcessPorts {
   readBootId(): Promise<string | undefined>;
   /** プロセスグループが、そのポートで待ち受けているか。確かめられなければ`undefined`。 */
   listensOn(pgid: number, port: number): Promise<boolean | undefined>;
+  /** プロセスグループに、動いているプロセスが残っているか。 */
+  hasLiveGroup(pgid: number): Promise<boolean>;
+  /** 既に終了していれば何もしない。 */
   signalGroup(pgid: number, signal: NodeJS.Signals): void;
 }
 
@@ -60,18 +63,17 @@ export const nodeServerProcessPorts: ServerProcessPorts = {
   readStat: (pid) => readOptional(`/proc/${pid}/stat`),
   readBootId: async () => (await readOptional('/proc/sys/kernel/random/boot_id'))?.trim(),
   listensOn: (pgid, port) => groupListensOn(pgid, port),
+  hasLiveGroup,
   signalGroup: (pgid, signal) => {
-    process.kill(-pgid, signal);
+    try {
+      process.kill(-pgid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+        throw error;
+      }
+    }
   },
 };
-
-/** 終了して回収を待つだけのプロセス（ゾンビ）か。 */
-function isZombie(stat: string): boolean {
-  return stat
-    .slice(stat.lastIndexOf(')') + 1)
-    .trim()
-    .startsWith('Z');
-}
 
 /** プロセスを特定する値。終了しているか、確かめられなければ`undefined`。 */
 export async function identifyProcess(
@@ -79,20 +81,28 @@ export async function identifyProcess(
   ports: ServerProcessPorts,
 ): Promise<Pick<ServerRecord, 'pid' | 'startTime' | 'bootId'> | undefined> {
   const [stat, bootId] = await Promise.all([ports.readStat(pid), ports.readBootId()]);
-  if (stat === undefined || isZombie(stat) || bootId === undefined || bootId === '') {
+  if (stat === undefined || isZombieStat(stat) || bootId === undefined || bootId === '') {
     return undefined;
   }
   const startTime = parseStartTime(stat);
   return startTime === undefined ? undefined : { pid, startTime, bootId };
 }
 
-/** 記録したプロセスが、今も同じプロセスとして動いているか。 */
+/**
+ * 記録したサーバーが、今も動いているか。起動用のスクリプトが先に終わり、サーバー本体が残っている
+ * 場合も含む。グループが残っている間、OSは同じ番号を別のプロセスへ割り当てない。
+ */
 export async function isRecordedProcessAlive(
   record: ServerRecord,
   ports: ServerProcessPorts,
 ): Promise<boolean> {
-  const current = await identifyProcess(record.pid, ports);
-  return current?.startTime === record.startTime && current.bootId === record.bootId;
+  const [stat, bootId] = await Promise.all([ports.readStat(record.pid), ports.readBootId()]);
+  if (bootId !== record.bootId) {
+    return false;
+  }
+  return stat === undefined || isZombieStat(stat)
+    ? ports.hasLiveGroup(record.pid)
+    : parseStartTime(stat) === record.startTime;
 }
 
 function parseRecord(text: string): ServerRecord | undefined {
@@ -151,8 +161,13 @@ export class ServerRecordStore {
   async write(key: string, record: ServerRecord): Promise<void> {
     const path = this.recordPath(key);
     const tmp = `${path}.tmp-${record.generation}`;
-    await writeFile(tmp, JSON.stringify(record), { encoding: 'utf8', mode: 0o600 });
-    await rename(tmp, path);
+    try {
+      await writeFile(tmp, JSON.stringify(record), { encoding: 'utf8', mode: 0o600 });
+      await rename(tmp, path);
+    } catch (error) {
+      await rm(tmp, { force: true });
+      throw error;
+    }
   }
 
   /** `generation`の記録だけを消す。その間に起動し直されたサーバーの記録は残す。 */

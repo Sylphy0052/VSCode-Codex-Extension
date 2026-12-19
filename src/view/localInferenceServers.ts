@@ -36,19 +36,22 @@ export function serverSessions(
   store: Pick<LocalInferenceSessionStore, 'get'>,
   endpoints: readonly LocalInferenceEndpoint[],
 ): ServerSession[] {
-  const registeredUrl = (provider: 'codex' | 'claude', threadId: string): string | undefined => {
-    const endpointId = store.get(provider, threadId)?.endpointId;
-    return endpoints.find((endpoint) => endpoint.id === endpointId)?.baseUrl;
-  };
   return windows.flatMap(({ windowId, sessions }) =>
-    sessions.map(({ provider, threadId, title, activity, localBaseUrl }) => ({
-      windowId,
-      provider,
-      threadId,
-      title,
-      activity,
-      baseUrl: localBaseUrl ?? registeredUrl(provider, threadId),
-    })),
+    sessions.map(({ provider, threadId, title, activity, localBaseUrl }) => {
+      const endpointId = store.get(provider, threadId)?.endpointId;
+      const baseUrl =
+        localBaseUrl ?? endpoints.find((endpoint) => endpoint.id === endpointId)?.baseUrl;
+      return {
+        windowId,
+        provider,
+        threadId,
+        title,
+        activity,
+        baseUrl,
+        // 古い版のウィンドウの会話で、その接続先の登録が消えている場合など
+        ...(endpointId !== undefined && baseUrl === undefined ? { isEndpointUnknown: true } : {}),
+      };
+    }),
   );
 }
 

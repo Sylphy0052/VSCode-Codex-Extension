@@ -37,6 +37,8 @@ export interface ServerUser {
 /** 開いている会話と、その接続先。ローカルの会話でなければ`baseUrl`は無い。 */
 export interface ServerSession extends ServerUser {
   baseUrl: string | undefined;
+  /** ローカルの会話だが、接続先を特定できない。 */
+  isEndpointUnknown?: boolean;
 }
 
 /**
@@ -261,6 +263,8 @@ export class InferenceServers {
     });
     const identity = await identifyProcess(pid, this.ports);
     if (identity === undefined) {
+      // 記録できないまま残すと、後から止められない
+      this.ports.signalGroup(pid, 'SIGTERM');
       throw new Error(await this.exitReason(address));
     }
     const record: ServerRecord = {
@@ -326,7 +330,7 @@ export class InferenceServers {
     this.ports.signalGroup(record.pid, 'SIGTERM');
     const deadline = this.now() + STOP_TIMEOUT_MS;
     while (this.now() < deadline) {
-      if (!(await this.isRunning(record, address))) {
+      if (!(await isRecordedProcessAlive(record, this.ports))) {
         await this.forget(record, address);
         return { ok: true, message: '推論サーバーを止めました' };
       }
@@ -366,8 +370,13 @@ export class InferenceServers {
   }
 
   private usersOf(address: ServerAddress): ServerUser[] {
-    return this.deps.sessions().flatMap(({ baseUrl, ...user }) => {
-      return baseUrl !== undefined && serverAddress(baseUrl).key === address.key ? [user] : [];
+    return this.deps.sessions().flatMap(({ baseUrl, isEndpointUnknown, ...user }) => {
+      const isUser =
+        baseUrl === undefined
+          ? // このサーバーの応答を受けている途中かもしれないので、待機中になるまで止めさせない
+            isEndpointUnknown === true && user.activity !== 'idle'
+          : serverAddress(baseUrl).key === address.key;
+      return isUser ? [user] : [];
     });
   }
 
@@ -380,14 +389,6 @@ export class InferenceServers {
 
   private async isListening(record: ServerRecord, address: ServerAddress): Promise<boolean> {
     return (await this.ports.listensOn(record.pid, address.port)) === true;
-  }
-
-  /** 起動用のスクリプトだけが先に終わり、サーバー本体が残っている場合も「動いている」とみなす。 */
-  private async isRunning(record: ServerRecord, address: ServerAddress): Promise<boolean> {
-    return (
-      (await isRecordedProcessAlive(record, this.ports)) ||
-      (await this.isListening(record, address))
-    );
   }
 
   private async forget(record: ServerRecord, address: ServerAddress): Promise<void> {

@@ -89,6 +89,8 @@ describe('serverSessions', () => {
       ['w2', 'cloud', undefined],
       ['w3', 'old', undefined],
     ]);
+    const unknown = serverSessions(windows, store, [ENDPOINT]).filter((s) => s.isEndpointUnknown);
+    expect(unknown.map((s) => s.threadId)).toEqual(['gone']);
   });
 });
 

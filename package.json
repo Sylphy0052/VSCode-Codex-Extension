@@ -1330,7 +1330,7 @@
             "type": "string",
             "default": "",
             "scope": "machine",
-            "markdownDescription": "拡張機能から推論サーバーを起動するときに使う`ollama`の場所。空なら`PATH`から探す。\n\n`ollama serve`を実行する起動用のスクリプトも指定できる。起動に使う環境変数（`OLLAMA_HOST`・`OLLAMA_NO_CLOUD`など）は拡張機能が渡す。\n\n起動と停止に対応しているのはLinux（WSLを含む）だけ。リポジトリ側の設定から実行ファイルを差し替えられないよう`machine`スコープに固定している。"
+            "markdownDescription": "拡張機能から推論サーバーを起動するときに使う`ollama`の場所。空なら`PATH`から探す。\n\n`ollama serve`を前面で実行する起動用のスクリプトも指定できる。起動に使う環境変数（`OLLAMA_HOST`・`OLLAMA_NO_CLOUD`など）は拡張機能が渡す。\n\n起動と停止に対応しているのはLinux（WSLを含む）だけ。リポジトリ側の設定から実行ファイルを差し替えられないよう`machine`スコープに固定している。"
           },
           "agent.localInference.contextLength": {
             "type": "integer",

@@ -30,12 +30,20 @@ export function processGroupOf(stat: string): number | undefined {
   return field !== undefined && Number.isSafeInteger(group) ? group : undefined;
 }
 
+/** 終了して回収を待つだけのプロセス（ゾンビ）か。 */
+export function isZombieStat(stat: string): boolean {
+  return stat
+    .slice(stat.lastIndexOf(')') + 1)
+    .trim()
+    .startsWith('Z');
+}
+
 async function groupMembers(group: number): Promise<string[]> {
   const pids = (await readdir('/proc')).filter((name) => /^\d+$/u.test(name));
   const members = await Promise.all(
     pids.map(async (pid) => {
       const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '');
-      return processGroupOf(stat) === group ? [pid] : [];
+      return processGroupOf(stat) === group && !isZombieStat(stat) ? [pid] : [];
     }),
   );
   return members.flat();
@@ -46,6 +54,11 @@ async function holdsSocket(pid: string, sockets: ReadonlySet<string>): Promise<b
   const fds = await readdir(dir).catch(() => []);
   const links = await Promise.all(fds.map((fd) => readlink(`${dir}/${fd}`).catch(() => '')));
   return links.some((link) => sockets.has(link));
+}
+
+/** プロセスグループに、動いているプロセスが残っているか。`/proc`の無い環境では`false`。 */
+export async function hasLiveGroup(group: number): Promise<boolean> {
+  return (await groupMembers(group).catch((): string[] => [])).length > 0;
 }
 
 /**
