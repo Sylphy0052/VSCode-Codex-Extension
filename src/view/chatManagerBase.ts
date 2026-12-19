@@ -12,6 +12,8 @@ import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatConversationTracker';
 import { toToolTiming, type ToolTiming } from '../chat/toolIntervals';
 import { isRunningStatus, ToolTimeline } from '../chat/toolTimeline';
+import { RunSpanRecorder } from '../telemetry/runSpans';
+import { emitRunSpan, runSpanGeneration } from '../telemetry/runSpanSink';
 import type { CheckpointView } from '../chat/checkpointView';
 import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
 import type { RestoreBranching, RestoreSource } from '../restore/restorer';
@@ -355,6 +357,8 @@ export interface BaseChatPanel {
   replyUnread?: boolean | undefined;
   /** ツール呼び出しの開始・終了と承認・回答待ちの記録（#2412）。状態の変化を初めて見たときに作る。 */
   toolTimeline?: ToolTimeline | undefined;
+  /** 処理記録の出力へ渡すターンの区間（Issue #2433）。表示専用の会話では作らない */
+  runSpans?: RunSpanRecorder | undefined;
   /**
    * ファイル編集の前後に作る復元点（#2419）。表示の間引き（50ms）より前に観測しないと
    * 短い編集の操作前を取り逃がすため、`postState`の入口で更新する。
@@ -1517,6 +1521,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   /** サブクラスの`postState`から呼ぶ。webviewへ送るのと同じ内容を進捗画面へも配る。 */
   protected fireStateChanged(entry: TPanel, state: ChatState): void {
     (entry.toolTimeline ??= new ToolTimeline(isToolTurnKind)).observe(state, Date.now());
+    if (entry.displayOnly !== true) {
+      (entry.runSpans ??= new RunSpanRecorder(
+        this.favoriteProvider,
+        isToolTurnKind,
+        emitRunSpan,
+      )).observe(state, Date.now(), runSpanGeneration());
+    }
     this.clearHandoffKeptIfReused(entry, state);
     this.trackReplyUnread(entry);
     // お気に入り（Issue #1366）はスレッドIDが未確定の間`null`（メニュー非表示）、

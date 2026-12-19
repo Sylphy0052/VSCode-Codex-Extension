@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1220.3",
+  "version": "2026.1220.4",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -2282,6 +2282,18 @@
         "title": "Agent Sessions: Mission Control・通知",
         "order": 6,
         "properties": {
+          "agent.openTelemetry.enabled": {
+            "type": "boolean",
+            "default": false,
+            "scope": "machine",
+            "markdownDescription": "会話の処理記録を、`#agent.openTelemetry.endpoint#`へOpenTelemetry形式（OTLP/HTTPのJSON）で送る。Mission Controlの設定では、送信先と送る項目を確かめてから有効にできる。\n\n送るのは、CLIの種類、ターン・工程・ツール呼び出しの開始と終了の時刻、呼び出しの種別・実行時間・待機時間・結果コード・数、毎回作る乱数のID、固定のサービス名だけ。会話の本文、コマンド、パス、ツール名、モデル名、会話のID、環境変数、認証情報は送らない。"
+          },
+          "agent.openTelemetry.endpoint": {
+            "type": "string",
+            "default": "",
+            "scope": "machine",
+            "markdownDescription": "処理記録の送信先（例: `http://localhost:4318`）。末尾が`/v1/traces`でなければ補う。`http`か`https`のURLだけを使え、利用者名・パスワード・クエリーの付いたURLには送らない。認証の要る送信先へは、手元のOpenTelemetry Collectorを経由させる。変えると、送信待ちの記録は捨てる。"
+          },
           "agent.activityLog.enabled": {
             "type": "boolean",
             "default": false,

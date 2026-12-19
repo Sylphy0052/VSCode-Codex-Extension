@@ -23,6 +23,7 @@ import type { CapabilitiesView } from '../../provider/capabilities';
 import type { ChildHistoryResult } from '../../provider/childHistoryTypes';
 import type { LoadedTokenHistory } from '../../view/tokenHistory';
 import type { LoadedUsageForecast } from '../../view/usageForecast';
+import type { SpanExporterStatus } from '../../telemetry/spanExportStatus';
 import type { ToolTiming } from '../../chat/toolIntervals';
 import type { CheckpointView } from '../../chat/checkpointView';
 import type { SessionProvider } from '../../orchestrator/sessionBridge';
@@ -381,6 +382,12 @@ export type McTokenHistory = LoadedTokenHistory;
 
 /** 会話の終了時のトークン数・費用の予測（Issue #2440）。 */
 export type McUsageForecast = LoadedUsageForecast;
+
+/** 処理記録の出力の状態と、送る項目の説明（Issue #2433）。 */
+export interface McSpanExport extends SpanExporterStatus {
+  items: readonly string[];
+  excluded: string;
+}
 
 /** MCから変えられる設定（Issue #2162）。キーは`agent.`を除いた設定名。 */
 export type McBooleanPrefKey =
@@ -1502,6 +1509,8 @@ export type McHostMessage =
       tokenHistory?: McTokenHistory | undefined;
       /** `usageForecast`の応答（Issue #2440）。 */
       usageForecast?: McUsageForecast | undefined;
+      /** `spanExport`・`setSpanExport`の応答（Issue #2433）。 */
+      spanExport?: McSpanExport | undefined;
       providerHealth?: McProviderHealth | undefined;
       /** `configSyncPreview`の応答（Issue #2414）。 */
       configSyncPreview?: McConfigSyncPreview | undefined;
@@ -1903,6 +1912,10 @@ export type McWebviewMessage =
     }
   /** 会話の終了時の予測（Issue #2440）。応答は`reply`の`usageForecast`。 */
   | { type: 'usageForecast'; seq: number }
+  /** 処理記録の出力の状態（Issue #2433）。応答は`reply`の`spanExport`。 */
+  | { type: 'spanExport'; seq: number }
+  /** 処理記録の出力を変える。有効にするときは、拡張ホストが送信先と項目を見せて確かめる。 */
+  | { type: 'setSpanExport'; seq: number; enabled: boolean; endpoint: string }
   /** 設定の同期の比較（Issue #2414）。何も書かない。応答は`reply`の`configSyncPreview`。 */
   | { type: 'configSyncPreview'; seq: number; from: McConfigCli; to: McConfigCli }
   /**
