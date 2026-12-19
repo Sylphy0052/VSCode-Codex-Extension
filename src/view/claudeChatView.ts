@@ -993,6 +993,15 @@ export class ClaudeChatViewManager
     return true;
   }
 
+  /** 会話の設定欄に出す、ローカルの推論先の名前。外部のモデルの会話なら`undefined`。 */
+  private localInferenceLabel(entry: ClaudePanel): string | undefined {
+    if (!this.isModelFixed(entry)) {
+      return undefined;
+    }
+    const endpoint = entry.session.localLaunch?.endpoint;
+    return endpoint === undefined ? '未確認' : `${endpoint.label}（${endpoint.baseUrl}）`;
+  }
+
   /** 途中でモデルとeffortを変えさせない会話か。起動時に決めた推論先とモデルで動く（Issue #2422）。 */
   private isModelFixed(entry: ClaudePanel): boolean {
     const id = [...this.panels.entries()].find(([, candidate]) => candidate === entry)?.[0];
@@ -1539,6 +1548,7 @@ export class ClaudeChatViewManager
       roots:
         entry.taskConfig !== undefined || entry.taskManaged ? undefined : [...(entry.roots ?? [])],
       profile: profileLabel,
+      localInference: this.localInferenceLabel(entry),
     };
   }
 
@@ -1987,8 +1997,12 @@ export class ClaudeChatViewManager
     config?: ClaudeConfig,
     confirmSend?: () => Promise<boolean>,
     profileId?: string,
+    local?: LocalInferenceChoice,
   ): Promise<string | undefined> {
-    const sessionId = await this.openNewWithProfile(cwd, config, profileId);
+    const sessionId =
+      local === undefined
+        ? await this.openNewWithProfile(cwd, config, profileId)
+        : await this.openNewLocal(cwd, local, config);
     if (sessionId === undefined) return undefined;
     if (confirmSend && !(await confirmSend())) return undefined;
     const entry = this.panels.get(sessionId);

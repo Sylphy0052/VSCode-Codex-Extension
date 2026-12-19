@@ -1,5 +1,6 @@
 import * as fsPromises from 'node:fs/promises';
 import * as vscode from 'vscode';
+import type { LocalEndpointModels } from '../localInference/endpointModels';
 import type { Logger } from '../log';
 import {
   nodeGitCommandRunner,
@@ -89,6 +90,8 @@ export interface MissionControlLauncherDeps {
   /** model・プリセット・拡張機能の設定（起動オプションの候補と検証に使う）。 */
   loadModels(): Promise<void>;
   catalog(): Promise<LaunchCatalog>;
+  /** ローカル推論の接続先と、導入済みのモデル（Issue #2422）。画面を開くたびに聞く。 */
+  localEndpoints?(): Promise<LocalEndpointModels[]>;
   /** CLIの設定ファイルのパス（採用元を開くとき用。Issue #2405）。画面からは受け取らない。 */
   settingFiles?(): { claude: string; codex: string };
   log: Logger;
@@ -165,8 +168,8 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
       return resolved?.preview ?? { error: 'プリセットを選んでください' };
     },
     async choices() {
-      await deps.loadModels();
-      return buildLaunchChoices(await deps.catalog(), defaults());
+      const [localEndpoints] = await Promise.all([deps.localEndpoints?.(), deps.loadModels()]);
+      return buildLaunchChoices(await deps.catalog(), defaults(), localEndpoints);
     },
     async options() {
       let history: string[] = [];
@@ -243,16 +246,19 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
         };
       if (result.ok) {
         await deps.globalState.update(RECENT_REPOS_KEY, pushRecentRepo(recent(), request.cwd));
-        await deps.globalState.update(
-          LAUNCH_DEFAULTS_KEY,
-          rememberLaunchDefaults(defaults(), deps.resolveRepo(request.cwd).key, {
-            provider: request.provider,
-            model: request.model,
-            effort: request.effort,
-            approval: request.approval,
-            preset: request.preset,
-          }),
-        );
+        // ローカルの起動は覚えない。前回の外部の選択も、空の値で上書きしない（Issue #2422）
+        if (resolved?.local === undefined) {
+          await deps.globalState.update(
+            LAUNCH_DEFAULTS_KEY,
+            rememberLaunchDefaults(defaults(), deps.resolveRepo(request.cwd).key, {
+              provider: request.provider,
+              model: request.model,
+              effort: request.effort,
+              approval: request.approval,
+              preset: request.preset,
+            }),
+          );
+        }
       }
       return result;
     },

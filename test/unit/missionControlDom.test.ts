@@ -1419,6 +1419,85 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(posted.find((m) => m.type === 'launch')).toMatchObject({ cwd: '/w/app' });
     });
 
+    it('ローカルの推論先を選ぶと、モデルを選ぶまで起動できず、repoを変えても外部へ戻らない（Issue #2422）', async () => {
+      const { window, posted, deliver } = boot();
+      await tick();
+      deliver({ type: 'snapshot', snapshot: snapshot([]) });
+      await tick();
+      press(window, 'n');
+      await tick();
+      const list = {
+        models: [{ slug: 'opus', label: 'opus', efforts: ['high'] }],
+        efforts: ['high'],
+        approvals: [],
+        current: { model: '', effort: '', approval: '' },
+      };
+      const repo = (name: string) => ({
+        path: `/w/${name}`,
+        key: `/w/${name}`,
+        label: name,
+        source: 'session',
+      });
+      deliver({
+        type: 'reply',
+        seq: posted.find((m) => m.type === 'launchOptions')?.seq,
+        ok: true,
+        repos: [repo('app'), repo('other')],
+        choices: {
+          providers: { codex: list, claude: list },
+          presets: [],
+          localEndpoints: [
+            {
+              id: 'gpu',
+              label: 'GPUサーバー',
+              baseUrl: 'http://127.0.0.1:11434',
+              models: ['gpt-oss:20b'],
+            },
+          ],
+          defaults: {
+            '/w/app': { provider: 'claude', model: 'opus' },
+            '/w/other': { provider: 'claude', model: 'opus' },
+          },
+        },
+      });
+      await tick();
+      const dialog = window.document.querySelector('[role="dialog"]') as HTMLElement;
+      const field = (label: string) =>
+        dialog.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement | null;
+      const choose = async (label: string, value: string) => {
+        const target = field(label) as HTMLSelectElement;
+        target.value = value;
+        target.dispatchEvent(new window.Event('change', { bubbles: true }));
+        await tick();
+      };
+      const submit = async () => {
+        (dialog.querySelector('form') as HTMLFormElement).requestSubmit();
+        await tick();
+      };
+      expect(field('model')?.value).toBe('opus');
+
+      await choose('推論先', 'gpu');
+      expect(field('model')).toBeNull();
+      expect(field('effort')).toBeNull();
+      const notice = dialog.querySelector('[data-local-inference-notice]')?.textContent;
+      expect(notice).toContain('http://127.0.0.1:11434');
+      expect(notice).toContain('未登録');
+      await submit();
+      expect(posted.some((m) => m.type === 'launch')).toBe(false);
+
+      await choose('ローカルのモデル', 'gpt-oss:20b');
+      await choose('起動するrepo', '/w/other');
+      await submit();
+      const launched = posted.find((m) => m.type === 'launch');
+      expect(launched).toMatchObject({
+        cwd: '/w/other',
+        provider: 'claude',
+        localEndpoint: 'gpu',
+        localModel: 'gpt-oss:20b',
+      });
+      expect(launched?.model).toBeUndefined();
+    });
+
     it('effort非対応のプリセットに切り替えたら、選択済みのeffortを送らない', async () => {
       const { window, posted, deliver } = boot();
       await tick();

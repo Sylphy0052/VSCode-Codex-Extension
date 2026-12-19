@@ -17,6 +17,7 @@ import {
   readAutoHandoffClassifierTimeoutMs,
   DEFAULT_AUTO_HANDOFF_THRESHOLD_PERCENT,
   readClaudeConfig,
+  readLocalInferenceEndpoints,
   readNotificationsConfig,
   readSecondOpinionConfig,
   readWorkflowsConfig,
@@ -1173,6 +1174,29 @@ describe('readWorkflowsConfig().splitSuggestThresholds（Issue #1508）', () => 
       fileCount: DEFAULT_SPLIT_SUGGEST_FILE_COUNT,
       lineCount: 200,
       turnCount: DEFAULT_SPLIT_SUGGEST_TURN_COUNT,
+    });
+  });
+});
+
+describe('readLocalInferenceEndpoints（Issue #2422）', () => {
+  it('この端末のURLだけを受け、捨てた要素は理由を返す', () => {
+    __mock.setConfig('agent', {
+      'localInference.endpoints': [
+        { id: 'gpu', label: 'GPUサーバー', baseUrl: 'http://127.0.0.1:11434/' },
+        { id: 'remote', baseUrl: 'http://192.0.2.1:11434' },
+      ],
+    });
+    const { endpoints, warnings } = readLocalInferenceEndpoints();
+    expect(endpoints).toEqual([
+      { id: 'gpu', label: 'GPUサーバー', baseUrl: 'http://127.0.0.1:11434' },
+    ]);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('リポジトリの設定から接続先を差し替えられないよう、端末の設定に限る', () => {
+    expect(readManifestConfigurationProperties()['agent.localInference.endpoints']).toMatchObject({
+      scope: 'machine',
+      default: [],
     });
   });
 });

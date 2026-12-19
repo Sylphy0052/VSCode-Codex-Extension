@@ -1257,6 +1257,8 @@ export interface SessionSettingsDetail {
   roots?: SessionRoot[] | undefined;
   /** この会話のプロファイルの表示名（Issue #2427）。既定のアカウントの会話では無い。読み取り専用。 */
   profile?: string | undefined;
+  /** ローカルの推論先の表示名（Issue #2422）。あればmodelとeffortは変えられない。 */
+  localInference?: string | undefined;
 }
 
 /**
@@ -2114,6 +2116,10 @@ export function parseSessionSettingsDetail(value: unknown): SessionSettingsDetai
     roots: parseSessionRoots(v.roots),
     profile:
       typeof v.profile === 'string' ? v.profile.slice(0, MAX_SETTING_VALUE_CHARS) : undefined,
+    localInference:
+      typeof v.localInference === 'string'
+        ? v.localInference.slice(0, MAX_SETTING_VALUE_CHARS)
+        : undefined,
   };
 }
 
