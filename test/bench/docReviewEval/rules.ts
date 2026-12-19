@@ -1,11 +1,24 @@
-/** 観点ごとの担当を、計測の前に決めた規則で選ぶ（Issue #2631）。 */
+/** 観点ごとの担当を、計測の前に決めた規則で選ぶ（Issue #2631、#2642）。 */
 
 import type { DocReviewAspectId } from '../../../src/docReview/aspects';
 
 import type { CandidateId } from './candidates';
 
-/** 計測した時点の既定の担当を、候補の名前で表したもの。 */
-const DEFAULT_CANDIDATES: Readonly<Record<DocReviewAspectId, CandidateId>> = {
+export type Assignments = Readonly<Record<DocReviewAspectId, CandidateId>>;
+
+/** #2631で決めた、今の既定の担当。 */
+export const CURRENT_ASSIGNMENTS: Assignments = {
+  author: 'X2',
+  reader: 'X2',
+  editor: 'X2',
+  manager: 'X2',
+  engineer: 'X3',
+  novice: 'X2',
+  aiSmell: 'X1',
+};
+
+/** #2631で計測した時点の既定の担当。#2631の集計をやり直すときに使う。 */
+export const ASSIGNMENTS_BEFORE_2631: Assignments = {
   author: 'C2',
   reader: 'X2',
   editor: 'C1',
@@ -52,8 +65,8 @@ function costOf(score: CandidateScore): number {
   return score.costUsd;
 }
 
-export function decide(aspect: DocReviewAspectId, scores: readonly CandidateScore[]): Decision {
-  const current = DEFAULT_CANDIDATES[aspect];
+/** `current`は比べる基準にする、変更前の担当。 */
+export function decide(current: CandidateId, scores: readonly CandidateScore[]): Decision {
   const steps: string[] = [];
   let rest = scores;
   const keep = (label: string, isKept: (score: CandidateScore) => boolean): void => {

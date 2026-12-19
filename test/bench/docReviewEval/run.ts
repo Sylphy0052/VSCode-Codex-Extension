@@ -1,10 +1,12 @@
 /* eslint-disable no-console -- 進捗を出すのがこのファイルの役目 */
 /**
- * 文書レビューの担当の候補を計測する（Issue #2631）。
+ * 文書レビューの担当の候補を計測する（Issue #2631、#2642）。
  *
  * ```
  * npx tsx test/bench/docReviewEval/run.ts pilot1   # 試し。pilot2・pilot3は、直した後の試し
  * npx tsx test/bench/docReviewEval/run.ts main     # 本番の230ターン
+ * npx tsx test/bench/docReviewEval/run.ts agy-pilot1   # Antigravityの試し7ターン
+ * npx tsx test/bench/docReviewEval/run.ts agy-main     # Antigravityの本番60ターン
  * ```
  *
  * 結果は`eval-results/doc-review-turns-<phase>.jsonl`へ1ターン1行で足す。途中で止めても、同じ
@@ -14,22 +16,27 @@
 import * as path from 'node:path';
 import process from 'node:process';
 
-import { DOC_REVIEW_ASPECTS, type DocReviewAspectId } from '../../../src/docReview/aspects';
+import {
+  DOC_REVIEW_ASPECT_IDS,
+  DOC_REVIEW_ASPECTS,
+  type DocReviewAspectId,
+} from '../../../src/docReview/aspects';
 import { buildReviewPrompt } from '../../../src/docReview/prompts';
 
-import { CANDIDATES, type Candidate } from './candidates';
+import { EnvironmentProblemError } from './antigravityTurn';
+import { ANTIGRAVITY_CANDIDATE, CANDIDATES, type Candidate } from './candidates';
 import { removeInheritedClaudeEnv } from './claudeTurn';
 import {
   appendJsonl,
   completedKeys,
   FROZEN_DIR,
+  isAntigravityPhase,
   isUsageLimit,
+  meterFor,
   readDocuments,
   readJsonl,
   runPool,
   shuffled,
-  spentTokens,
-  TOKEN_BUDGET,
   turnsFile,
 } from './store';
 import { runTurn } from './turn';
@@ -53,6 +60,10 @@ interface Job {
   document: EvalDocument;
 }
 
+function candidatesOf(phase: string): readonly Candidate[] {
+  return isAntigravityPhase(phase) ? [ANTIGRAVITY_CANDIDATE] : CANDIDATES;
+}
+
 function jobsFor(
   phase: string,
   round: number,
@@ -60,7 +71,7 @@ function jobsFor(
   aspectsOf: (candidate: Candidate) => readonly DocReviewAspectId[],
 ): Job[] {
   return documents.flatMap((document) =>
-    CANDIDATES.flatMap((candidate) =>
+    candidatesOf(phase).flatMap((candidate) =>
       aspectsOf(candidate).map((aspect) => ({
         key: [phase, round, aspect, candidate.id, document.id].join('/'),
         round,
@@ -74,7 +85,7 @@ function jobsFor(
 
 function planJobs(phase: string): Job[] {
   const documents = readDocuments();
-  if (phase === 'main') {
+  if (phase === 'main' || phase === 'agy-main') {
     // 1回目を全部終えてから2回目へ進む。途中で止めても、全候補を同じ条件で比べられる
     return Array.from({ length: MAIN_ROUNDS }, (_, index) => index + 1).flatMap((round) =>
       shuffled(
@@ -83,13 +94,18 @@ function planJobs(phase: string): Job[] {
       ),
     );
   }
-  if (!/^pilot[123]$/u.test(phase)) throw new Error('pilot1〜pilot3かmainを指定してください');
+  if (!/^(?:agy-)?pilot[123]$/u.test(phase)) {
+    throw new Error('pilot1〜pilot3かmain、または頭にagy-を付けた段階を指定してください');
+  }
   return jobsFor(
     phase,
     1,
     documents.filter((document) => document.id === PILOT_DOCUMENT_ID),
-    // X2は起動と内訳の確認だけなので1観点にする
-    (candidate) => (candidate.id === 'X2' ? ['reader'] : candidate.aspects),
+    (candidate) => {
+      // X2は起動と内訳の確認だけなので1観点にする
+      if (candidate.id === 'X2') return ['reader'];
+      return isAntigravityPhase(phase) ? DOC_REVIEW_ASPECT_IDS : candidate.aspects;
+    },
   );
 }
 
@@ -121,32 +137,48 @@ async function main(): Promise<void> {
   removeInheritedClaudeEnv(process.env);
   const file = turnsFile(phase);
   const jobs = planJobs(phase);
-  const done = completedKeys(readJsonl<TurnRecord>(file));
+  const before = readJsonl<TurnRecord>(file);
+  if (before.some((record) => record.filesChanged)) {
+    throw new Error('ファイルを変更したターンが記録にあります。続ける前に利用者へ相談してください');
+  }
+  const done = completedKeys(before);
   const pending = jobs.filter((job) => !done.has(job.key));
-  let spent = spentTokens();
-  let stopReason: string | undefined;
+  const meter = meterFor(phase, 'turns');
+  let stopReason = meter.exhausted();
   let finished = jobs.length - pending.length;
-  console.log(`${phase}: 全${jobs.length}件、残り${pending.length}件、使用済み${spent}トークン`);
+  console.log(
+    `${phase}: 全${jobs.length}件、残り${pending.length}件、使用済み${meter.spent}トークン`,
+  );
 
   const work = async (job: Job): Promise<void> => {
     for (let attempt = 0; attempt <= MAX_INVALID_RETRIES; attempt += 1) {
-      const record = await measure(phase, job);
+      let record: TurnRecord;
+      try {
+        record = await measure(phase, job);
+      } catch (error) {
+        if (!(error instanceof EnvironmentProblemError)) throw error;
+        stopReason ??= `計測できない環境: ${error.message}`;
+        return;
+      }
       // 上限の案内は、失敗ではなく短い応答として届くこともある
       const notice =
         record.error ?? (record.response.length < LIMIT_NOTICE_MAX_CHARS ? record.response : '');
       if (isUsageLimit(`${notice}${record.error === null ? '' : record.response}`)) {
         stopReason ??= `利用枠の上限: ${notice}`;
+        // 測り直すが、使った分は上限の計算に残す
+        if (isAntigravityPhase(phase)) appendJsonl(file, { ...record, valid: false });
         return;
       }
       appendJsonl(file, record);
-      spent += record.tokens?.totalTokens ?? 0;
-      if (spent >= TOKEN_BUDGET) stopReason ??= `合計が${TOKEN_BUDGET}トークンに達した`;
+      meter.add(record);
+      stopReason ??= meter.exhausted();
+      if (record.filesChanged) stopReason ??= `${job.key}でファイルが変更された`;
       const state = record.valid
         ? (record.error ?? 'OK')
         : `無効: ${record.outsidePaths.join(' ')}`;
       if (record.valid) finished += 1;
       console.log(
-        `${finished}/${jobs.length} ${job.key} ${Math.round(record.latencyMs / 1000)}秒 ${record.tokens?.totalTokens ?? '-'}トークン 累計${spent} ${state}`,
+        `${finished}/${jobs.length} ${job.key} ${Math.round(record.latencyMs / 1000)}秒 ${record.tokens?.totalTokens ?? '-'}トークン 累計${meter.spent} ${state}`,
       );
       if (record.valid || stopReason !== undefined) return;
     }

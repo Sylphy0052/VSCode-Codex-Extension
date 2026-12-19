@@ -1,4 +1,4 @@
-/** 文書レビューの担当の評価（Issue #2631）で、スクリプトの間を受け渡す形。 */
+/** 文書レビューの担当の評価（Issue #2631、#2642）で、スクリプトの間を受け渡す形。 */
 
 import type { DocReviewAspectId } from '../../../src/docReview/aspects';
 import type { TurnTokens } from '../../../src/provider/turnUsage';
@@ -32,6 +32,17 @@ export interface Defect {
   accept: string;
 }
 
+/** Antigravityの会話の条件（Issue #2642）。利用者の設定で変わるので、記録に残す。 */
+export interface AntigravityEnvironment {
+  /** `agy --version`の値。 */
+  version: string;
+  modelId: string;
+  /** 会話に入った、利用者のskillの数。 */
+  skills: number;
+  /** 利用者の設定で有効なMCPサーバーの数。 */
+  mcpServers: number;
+}
+
 export interface TurnRecord {
   key: string;
   phase: string;
@@ -55,6 +66,11 @@ export interface TurnRecord {
   outsidePaths: readonly string[];
   /** 探すか読んだ、利用者のskillのパス。本番でも読むので、無効にはしない。 */
   skillPaths: readonly string[];
+  /** 読んだ、MCPツールの定義のパス。Antigravityだけ。 */
+  mcpPaths?: readonly string[];
+  /** 読んだ、隔離の専用の一時フォルダーのパス。Antigravityだけ。 */
+  jailTempPaths?: readonly string[];
+  environment?: AntigravityEnvironment;
   filesChanged: boolean;
   valid: boolean;
   error: string | null;
@@ -92,4 +108,36 @@ export interface Adjudication {
   group: string;
   findingsHash: string;
   grade: Grade;
+}
+
+/** 追跡する採点の結果（`eval-results/doc-review-scores.jsonl`など）の1行。1ターンに1行。 */
+export interface ScoreRow {
+  key: string;
+  round: number;
+  aspect: DocReviewAspectId;
+  candidate: CandidateId;
+  documentId: string;
+  model: string;
+  effort: string;
+  startedAt: string;
+  latencyMs: number;
+  tokens: TurnTokens | null;
+  costUsd: number | null;
+  webSearches: number;
+  deniedCount: number;
+  environment?: AntigravityEnvironment;
+  failed: boolean;
+  raw: boolean;
+  /** `false`なら、上限で採点しなかったターン。`findings`は空になる。#2631の行には無い。 */
+  graded?: boolean;
+  findings: readonly ScoreRowFinding[];
+}
+
+export interface ScoreRowFinding {
+  id: string;
+  text: string;
+  opus: Grade;
+  sol: Grade;
+  final: Grade;
+  adjudicated: boolean;
 }

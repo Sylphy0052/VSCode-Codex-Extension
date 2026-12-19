@@ -1,9 +1,10 @@
 /* eslint-disable no-console -- 進捗を出すのがこのファイルの役目 */
 /**
- * 計測した指摘を、候補の名前を伏せて2つのモデルに採点させる（Issue #2631）。
+ * 計測した指摘を、候補の名前を伏せて2つのモデルに採点させる（Issue #2631、#2642）。
  *
  * ```
  * npx tsx test/bench/docReviewEval/grade.ts main
+ * npx tsx test/bench/docReviewEval/grade.ts agy-main  # 観点ごとに、上限に収まるところまで進める
  * ```
  *
  * 結果は`eval-results/doc-review-grades-<phase>.jsonl`へ足す。途中で止めても、同じコマンドで
@@ -19,22 +20,24 @@ import process from 'node:process';
 import { buildClaudeHeadlessArgs, buildCodexHeadlessArgs } from '../../../src/loop/headlessCli';
 
 import { removeInheritedClaudeEnv } from './claudeTurn';
+import { aspectsBySaving } from './costs';
 import {
   buildGradingPrompt,
   buildGroups,
   findingsHash,
   parseGrades,
+  readReviewedTurns,
   type GradingGroup,
 } from './grading';
 import {
   appendJsonl,
   gradesFile,
+  isAntigravityPhase,
   isUsageLimit,
+  meterFor,
   readJsonl,
-  readValidTurns,
   runPool,
-  spentTokens,
-  TOKEN_BUDGET,
+  type TokenMeter,
 } from './store';
 import { GRADER_IDS, type GradeRecord, type GraderId } from './types';
 
@@ -129,25 +132,30 @@ async function gradeOnce(group: GradingGroup, grader: GraderId): Promise<GradeRe
   }
 }
 
-async function main(): Promise<void> {
-  const phase = process.argv[2] ?? '';
-  removeInheritedClaudeEnv(process.env);
-  const file = gradesFile(phase);
-  const groups = buildGroups(readValidTurns(phase)).filter((group) => group.findings.length > 0);
+interface Job {
+  group: GradingGroup;
+  grader: GraderId;
+}
+
+/** 残りの組を採点する。途中で止めたら、その理由を返す。 */
+async function gradeGroups(
+  groups: readonly GradingGroup[],
+  file: string,
+  meter: TokenMeter,
+): Promise<string | undefined> {
   const done = new Set(
     readJsonl<GradeRecord>(file)
       .filter((record) => record.grades !== null)
       .map((record) => `${record.key}/${record.findingsHash}`),
   );
-  const jobs = groups
+  const jobs: Job[] = groups
     .flatMap((group) => GRADER_IDS.map((grader) => ({ group, grader })))
     .filter(({ group, grader }) => !done.has(`${group.id}/${grader}/${findingsHash(group)}`));
-  let spent = spentTokens();
-  let stopReason: string | undefined;
+  let stopReason = jobs.length === 0 ? undefined : meter.exhausted();
   let failed = 0;
-  console.log(`${phase}: 残り${jobs.length}件、使用済み${spent}トークン`);
+  console.log(`残り${jobs.length}件、使用済み${meter.spent}トークン`);
 
-  const work = async ({ group, grader }: (typeof jobs)[number]): Promise<void> => {
+  const work = async ({ group, grader }: Job): Promise<void> => {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS && stopReason === undefined; attempt += 1) {
       const record = await gradeOnce(group, grader);
       if (record.error !== null && isUsageLimit(record.error)) {
@@ -155,10 +163,10 @@ async function main(): Promise<void> {
         return;
       }
       appendJsonl(file, record);
-      spent += record.tokens?.totalTokens ?? 0;
-      if (spent >= TOKEN_BUDGET) stopReason = `合計が${TOKEN_BUDGET}トークンに達した`;
+      meter.add(record);
+      stopReason ??= meter.exhausted();
       console.log(
-        `${record.key} ${group.findings.length}件 ${Math.round(record.latencyMs / 1000)}秒 累計${spent} ${record.error ?? 'OK'}`,
+        `${record.key} ${group.findings.length}件 ${Math.round(record.latencyMs / 1000)}秒 累計${meter.spent} ${record.error ?? 'OK'}`,
       );
       if (record.error === null) return;
     }
@@ -166,8 +174,58 @@ async function main(): Promise<void> {
   };
 
   await runPool(jobs, PARALLEL, () => stopReason !== undefined, work);
-  if (stopReason !== undefined || failed > 0) process.exitCode = 1;
-  console.log(stopReason === undefined ? `完了（失敗${failed}件）` : `停止: ${stopReason}`);
+  return stopReason ?? (failed > 0 ? `${failed}件の採点に失敗した` : undefined);
+}
+
+/** 1観点の採点の見込み。#2631の実績から出した6観点で約130万を、観点の数で割った値。 */
+const FIRST_ASPECT_FORECAST = 220_000;
+
+/**
+ * 安くなる幅の大きい観点から順に採点し、次の観点が上限に収まらなくなったら終える。
+ * 2つ目からの見込みには、それまでの観点での最大を使う。
+ */
+async function gradeByAspect(
+  phase: string,
+  groups: readonly GradingGroup[],
+  file: string,
+  meter: TokenMeter,
+): Promise<string | undefined> {
+  const order = aspectsBySaving(phase);
+  let largest = 0;
+  for (const [index, aspect] of order.entries()) {
+    const own = groups.filter((group) => group.aspect === aspect);
+    const recordsOfAspect = (): GradeRecord[] =>
+      readJsonl<GradeRecord>(file).filter((record) =>
+        own.some((group) => group.id === record.group),
+      );
+    const forecast = largest === 0 ? FIRST_ASPECT_FORECAST : largest;
+    if (recordsOfAspect().length === 0 && forecast > meter.remaining) {
+      console.log(`上限に収まらないので終える。未採点: ${order.slice(index).join('、')}`);
+      return undefined;
+    }
+    console.log(`## ${aspect}`);
+    const stopReason = await gradeGroups(own, file, meter);
+    if (stopReason !== undefined) return stopReason;
+    const used = recordsOfAspect().reduce(
+      (sum, record) => sum + (record.tokens?.totalTokens ?? 0),
+      0,
+    );
+    largest = Math.max(largest, used);
+  }
+  return undefined;
+}
+
+async function main(): Promise<void> {
+  const phase = process.argv[2] ?? '';
+  removeInheritedClaudeEnv(process.env);
+  const file = gradesFile(phase);
+  const groups = buildGroups(readReviewedTurns(phase)).filter((group) => group.findings.length > 0);
+  const meter = meterFor(phase, 'grades');
+  const stopReason = isAntigravityPhase(phase)
+    ? await gradeByAspect(phase, groups, file, meter)
+    : await gradeGroups(groups, file, meter);
+  if (stopReason !== undefined) process.exitCode = 1;
+  console.log(stopReason === undefined ? '完了' : `停止: ${stopReason}`);
 }
 
 main().catch((e: unknown) => {

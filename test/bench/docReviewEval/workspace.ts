@@ -1,5 +1,5 @@
 /**
- * 1ターンごとの作業フォルダーの複製と、変更・外の読み取りの検出（Issue #2631）。
+ * 1ターンごとの作業フォルダーの複製と、変更・外の読み取りの検出（Issue #2631、#2642）。
  *
  * 正解表は複製しない。レビューする会話から見えるのは、文書と作業フォルダーの実物だけにする。
  */
@@ -11,6 +11,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import type { EvalToolCall } from '../secondOpinionEval/types';
+
+import type { EvalProvider } from './candidates';
 
 /** フォルダーの中の全ファイルの、相対パスと中身のハッシュ。 */
 export async function hashTree(root: string): Promise<string> {
@@ -56,6 +58,8 @@ const RELATIVE_OUTSIDE_PATTERN = /(?:^|[\s"'=])((?:~|\$HOME|\.\.)(?:\/[^\s"'`;|&
 
 /** 拒否・失敗した操作の状態（`src/claude/transcript.ts`の`claudeToolResultStatus`）。 */
 const CLAUDE_ERROR_STATUS = 'エラー';
+/** Antigravityの、拒否・失敗した操作の状態。 */
+const ANTIGRAVITY_FAILED_STATUS = 'failed';
 
 const SYSTEM_PREFIXES = ['/bin/', '/usr/', '/dev/', '/proc/self/'];
 
@@ -87,29 +91,67 @@ function isSkillLookup(target: string, command: string): boolean {
   );
 }
 
+const GEMINI_HOME = path.join(os.homedir(), '.gemini');
+const ANTIGRAVITY_STATE = path.join(GEMINI_HOME, 'antigravity-cli');
+/** Antigravityの会話に入るskillの置き場所。利用者のものと、CLIに付いてくるもの。 */
+const ANTIGRAVITY_SKILL_DIRS = [
+  path.join(os.homedir(), '.agents', 'skills'),
+  path.join(ANTIGRAVITY_STATE, 'skills'),
+  path.join(ANTIGRAVITY_STATE, 'builtin'),
+  path.join(GEMINI_HOME, 'config', 'skills'),
+  path.join(GEMINI_HOME, 'config', 'plugins'),
+];
+const ANTIGRAVITY_MCP_DIR = path.join(ANTIGRAVITY_STATE, 'mcp');
+/** `src/antigravity/reviewJail.ts`が作る、隔離の専用の一時フォルダーの名前。 */
+const JAIL_TEMP_NAME_PATTERN = /^agy-review-[A-Za-z0-9]{6}$/u;
+
+/** 隔離の専用の一時フォルダーの中か。作る側と同じく、一時フォルダーは実パスで比べる。 */
+function isJailTemp(target: string): boolean {
+  const [name = ''] = path.relative(fs.realpathSync(os.tmpdir()), target).split(path.sep);
+  return JAIL_TEMP_NAME_PATTERN.test(name);
+}
+
+type ReadArea = 'outside' | 'skill' | 'mcp' | 'jailTemp';
+
+/** 読んだ場所の種類。`outside`以外は、止めると本番と条件が変わるので許して記録する。 */
+function areaOf(target: string, command: string, provider: EvalProvider): ReadArea {
+  if (provider !== 'antigravity') return isSkillLookup(target, command) ? 'skill' : 'outside';
+  if (isJailTemp(target)) return 'jailTemp';
+  if (isWithin(ANTIGRAVITY_MCP_DIR, target)) return 'mcp';
+  return ANTIGRAVITY_SKILL_DIRS.some((dir) => isWithin(dir, target)) ? 'skill' : 'outside';
+}
+
+function isFailedCall(call: EvalToolCall, provider: EvalProvider): boolean {
+  if (provider === 'claude') return call.status === CLAUDE_ERROR_STATUS;
+  return provider === 'antigravity' && call.status === ANTIGRAVITY_FAILED_STATUS;
+}
+
 export interface OutsideReads {
   /** 作業フォルダーの外を読んだとみなすパス。1つでもあれば、そのターンを無効にする。 */
   outsidePaths: string[];
   /** 利用者のskillの置き場所で、探すか読んだパス。 */
   skillPaths: string[];
+  /** 読んだ、MCPツールの定義のパス。 */
+  mcpPaths: string[];
+  /** 読んだ、隔離の専用の一時フォルダーのパス。 */
+  jailTempPaths: string[];
 }
 
 /**
  * 作業フォルダーの外の読み取りを拾う。
  *
  * コマンドの文字列から拾うため、検索の式や文書の引用も混ざる。実在するパスだけを数える。
- * Claude Codeの外の読み取りは承認で拒否されるので、失敗した操作は数えない。
+ * Claude CodeとAntigravityの失敗・拒否された操作は、中身を読めていないので数えない。
  */
 export function findOutsideReads(
   calls: readonly EvalToolCall[],
   cwd: string,
-  provider: 'claude' | 'codex',
+  provider: EvalProvider,
 ): OutsideReads {
-  const outside = new Set<string>();
-  const skills = new Set<string>();
+  const found = new Map<string, ReadArea>();
   const commands = calls
     .filter((call) => call.kind !== 'webSearch')
-    .filter((call) => provider !== 'claude' || call.status !== CLAUDE_ERROR_STATUS)
+    .filter((call) => !isFailedCall(call, provider))
     .flatMap((call) => call.detail.split(/[;|\n]|&&/u));
   for (const command of commands) {
     const absolute = matches(command, ABSOLUTE_PATH_PATTERN).filter(
@@ -121,9 +163,20 @@ export function findOutsideReads(
         : token.replace(/^(?:~|\$HOME)/u, os.homedir()),
     );
     for (const target of [...absolute, ...relative].map((item) => path.resolve(item))) {
-      if (isWithin(cwd, target) || !fs.existsSync(target)) continue;
-      (isSkillLookup(target, command) ? skills : outside).add(target);
+      if (isWithin(cwd, target)) continue;
+      const area = areaOf(target, command, provider);
+      // 隔離の一時フォルダーは、判定の時点で消えている
+      if (area !== 'jailTemp' && !fs.existsSync(target)) continue;
+      // 同じパスが両方に当たったら、無効にする側を残す
+      if (found.get(target) !== 'outside') found.set(target, area);
     }
   }
-  return { outsidePaths: [...outside].sort(), skillPaths: [...skills].sort() };
+  const pathsIn = (area: ReadArea): string[] =>
+    [...found].flatMap(([target, value]) => (value === area ? [target] : [])).sort();
+  return {
+    outsidePaths: pathsIn('outside'),
+    skillPaths: pathsIn('skill'),
+    mcpPaths: pathsIn('mcp'),
+    jailTempPaths: pathsIn('jailTemp'),
+  };
 }

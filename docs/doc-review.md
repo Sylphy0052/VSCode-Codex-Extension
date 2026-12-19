@@ -56,7 +56,7 @@
 | `agent.docReview.maxParallel`    | `3`    | 同時に動かす会話の数。1〜7                                                                                    |
 | `agent.docReview.timeoutSeconds` | `600`  | 1つの観点を待つ秒数。60〜1800。超えるとその観点は失敗として報告に書く                                         |
 
-既定の担当は、欠陥を仕込んだ文書を候補のAIにレビューさせ、見逃し・的外れな指摘・費用を比べて決めた。方法と結果は[doc-review-eval.md](doc-review-eval.md)にある。すべてCodexの担当なので、レビュー1回分の利用量はCodexの枠から引かれる。分けたいときは、この設定で一部の観点をClaude CodeかAntigravityへ変える。Antigravityの指摘の質と費用はまだ比べていないので、既定には入れていない。
+既定の担当は、欠陥を仕込んだ文書を候補のAIにレビューさせ、見逃し・的外れな指摘・費用を比べて決めた。方法と結果は[doc-review-eval.md](doc-review-eval.md)にある。すべてCodexの担当なので、レビュー1回分の利用量はCodexの枠から引かれる。分けたいときは、この設定で一部の観点をClaude CodeかAntigravityへ変える。Antigravityは既定に入れていない。1文書だけの試しでは費用が今の担当と同じくらいで、指摘の質はまだ比べていない（[試しの結果](doc-review-eval.md#antigravityの試し)）。
 
 | 観点             | プロバイダー | モデル        | effort   |
 | ---------------- | ------------ | ------------- | -------- |

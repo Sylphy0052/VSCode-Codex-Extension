@@ -1,24 +1,27 @@
 /**
- * 文書レビューの担当の評価（Issue #2631）で比べる候補と、換算額の計算。
+ * 文書レビューの担当の評価（Issue #2631、#2642）で比べる候補と、換算額の計算。
  *
- * 単価は100万トークンあたりUSD（2026-12-19に公式の料金表で確認）。定額の契約の請求とは
+ * 単価は100万トークンあたりUSD（2026-12-19と2026-12-20に公式の料金表で確認）。定額の契約の請求とは
  * 一致しないので、候補どうしを比べる目安としてだけ使う。
  */
 
 import { DOC_REVIEW_ASPECT_IDS, type DocReviewAspectId } from '../../../src/docReview/aspects';
 import type { TurnTokens } from '../../../src/provider/turnUsage';
 
-export const CANDIDATE_IDS = ['C1', 'X1', 'X2', 'C2', 'X3'] as const;
+export const CANDIDATE_IDS = ['C1', 'X1', 'X2', 'C2', 'X3', 'G1'] as const;
 export type CandidateId = (typeof CANDIDATE_IDS)[number];
+
+export type EvalProvider = 'claude' | 'codex' | 'antigravity';
 
 export interface Candidate {
   id: CandidateId;
-  provider: 'claude' | 'codex';
+  provider: EvalProvider;
   model: string;
   effort: string;
   aspects: readonly DocReviewAspectId[];
 }
 
+/** #2631で測った候補。 */
 export const CANDIDATES: readonly Candidate[] = [
   {
     id: 'C1',
@@ -45,6 +48,18 @@ export const CANDIDATES: readonly Candidate[] = [
   { id: 'X3', provider: 'codex', model: 'gpt-6.1-sol', effort: 'high', aspects: ['engineer'] },
 ];
 
+/**
+ * #2642で測る候補。「AIらしい言い回し」は今の担当が十分に安く、結果によらず既定が変わらないので、
+ * 本番では測らない。
+ */
+export const ANTIGRAVITY_CANDIDATE: Candidate = {
+  id: 'G1',
+  provider: 'antigravity',
+  model: 'gemini-helium',
+  effort: 'medium',
+  aspects: DOC_REVIEW_ASPECT_IDS.filter((aspect) => aspect !== 'aiSmell'),
+};
+
 interface Price {
   input: number;
   cacheRead: number;
@@ -60,13 +75,18 @@ const PRICES: Readonly<Record<string, Price>> = {
   opus: { input: 4, cacheRead: 0.2, cacheWrite: 8, cacheWrite5m: 5, output: 20 },
   'gpt-6-luna': { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
   'gpt-6.1-sol': { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
+  'gemini-helium': { input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5 },
 };
 
-const USD_PER_WEB_SEARCH = 10 / 1000;
+const USD_PER_WEB_SEARCH: Readonly<Record<EvalProvider, number>> = {
+  claude: 10 / 1000,
+  codex: 10 / 1000,
+  antigravity: 14 / 1000,
+};
 const TOKENS_PER_UNIT = 1_000_000;
 
 export interface CostInput {
-  provider: 'claude' | 'codex';
+  provider: EvalProvider;
   model: string;
   tokens: TurnTokens;
   /** キャッシュ書き込みのうち5分保持の分。分からなければ渡さない。 */
@@ -97,5 +117,5 @@ export function estimateCostUsd(input: CostInput): number | undefined {
       (cacheWrite - shortWrite) * price.cacheWrite +
       outputTokens * price.output) /
     TOKENS_PER_UNIT;
-  return tokensUsd + input.webSearches * USD_PER_WEB_SEARCH;
+  return tokensUsd + input.webSearches * USD_PER_WEB_SEARCH[input.provider];
 }

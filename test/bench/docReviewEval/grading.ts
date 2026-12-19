@@ -1,14 +1,25 @@
-/** 指摘を匿名にして採点役へ渡すまでと、採点の答えの読み取り（Issue #2631）。 */
+/** 指摘を匿名にして採点役へ渡すまでと、採点の答えの読み取り（Issue #2631、#2642）。 */
 
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { DOC_REVIEW_ASPECTS, type DocReviewAspectId } from '../../../src/docReview/aspects';
 import { parseReview } from '../../../src/docReview/report';
 
-import { FROZEN_DIR, readAnswers, readDocuments, shuffled } from './store';
-import type { Defect, EvalDocument, Grade, TurnRecord, Verdict } from './types';
+import type { CandidateId } from './candidates';
+import { CURRENT_ASSIGNMENTS } from './rules';
+import {
+  FROZEN_DIR,
+  isAntigravityPhase,
+  readAnswers,
+  readDocuments,
+  readPublishedRows,
+  readValidTurns,
+  shuffled,
+} from './store';
+import type { Defect, EvalDocument, Grade, ScoreRow, TurnRecord, Verdict } from './types';
 
 const VERDICTS: readonly Verdict[] = ['hit', 'other', 'valid', 'invalid'];
 
@@ -26,10 +37,72 @@ export interface AnonymousFinding {
   text: string;
   /** 採点役へは渡さない。集計で元のターンへ戻すために持つ。 */
   turnKey: string;
+  /** 今の担当の指摘の、#2631での判定。採点役へは渡さない。 */
+  priorGrade?: Grade | undefined;
+}
+
+/** 採点と集計に使う1ターン。計測の記録と、#2631の採点の結果の両方から作る。 */
+export interface ReviewedTurn {
+  key: string;
+  round: number;
+  aspect: DocReviewAspectId;
+  candidate: CandidateId;
+  documentId: string;
+  latencyMs: number;
+  totalTokens: number;
+  costUsd: number | null;
+  deniedCount: number;
+  failed: boolean;
+  raw: boolean;
+  findings: readonly { text: string; priorGrade?: Grade | undefined }[];
+}
+
+/** 手元の作業フォルダーの絶対パスを消す。採点役に候補を悟らせず、公開する記録にも残さない。 */
+export function withoutLocalPath(text: string): string {
+  return text
+    .replace(/file:\/\/(?=\/)/gu, '')
+    .replace(/\/[^\s"'`()]*\/ws-[A-Za-z0-9]{6}/gu, '<作業フォルダー>')
+    .replace(/\/[^\s"'`()]*\/agy-review-[A-Za-z0-9]{6}/gu, '<一時フォルダー>')
+    .replaceAll(os.homedir(), '~');
+}
+
+function fromRecord(record: TurnRecord): ReviewedTurn {
+  const { raw, texts } = findingsOf(record);
+  // #2631の指摘は、採点の記録のハッシュと合うように元のままにする
+  const shown = isAntigravityPhase(record.phase) ? texts.map(withoutLocalPath) : texts;
+  return {
+    ...record,
+    totalTokens: record.tokens?.totalTokens ?? 0,
+    failed: isFailed(record),
+    raw,
+    findings: shown.map((text) => ({ text })),
+  };
+}
+
+export function fromScoreRow(row: ScoreRow): ReviewedTurn {
+  return {
+    ...row,
+    totalTokens: row.tokens?.totalTokens ?? 0,
+    findings: row.findings.map(({ text, final }) => ({ text, priorGrade: final })),
+  };
+}
+
+/**
+ * 採点の対象にするターン。#2642では、今の担当の#2631の指摘を混ぜる。Antigravityの指摘だけを
+ * 見せると、誰の指摘かを伏せる意味が無くなるため。
+ */
+export function readReviewedTurns(phase: string): ReviewedTurn[] {
+  const measured = readValidTurns(phase).map(fromRecord);
+  if (!isAntigravityPhase(phase)) return measured;
+  const aspects = new Set(measured.map((turn) => turn.aspect));
+  const current = readPublishedRows()
+    .filter((row) => aspects.has(row.aspect) && row.candidate === CURRENT_ASSIGNMENTS[row.aspect])
+    .map(fromScoreRow);
+  return [...measured, ...current];
 }
 
 /** 1ターンの応答を、採点する指摘へ分ける。書式が崩れていたら段落を1件とみなす。 */
-export function findingsOf(record: TurnRecord): { raw: boolean; texts: string[] } {
+function findingsOf(record: TurnRecord): { raw: boolean; texts: string[] } {
   if (isFailed(record)) return { raw: false, texts: [] };
   const parsed = parseReview(record.response);
   if (parsed.kind === 'none') return { raw: false, texts: [] };
@@ -46,7 +119,7 @@ export function findingsOf(record: TurnRecord): { raw: boolean; texts: string[] 
 }
 
 /** 期限切れ・応答なし・起動の失敗。検出0件として数え、失敗の数も出す。 */
-export function isFailed(record: TurnRecord): boolean {
+function isFailed(record: TurnRecord): boolean {
   return record.error !== null || record.response.trim() === '';
 }
 
@@ -54,14 +127,14 @@ function seedOf(text: string): number {
   return createHash('sha256').update(text).digest().readUInt32BE(0);
 }
 
-export function buildGroups(turns: readonly TurnRecord[]): GradingGroup[] {
+export function buildGroups(turns: readonly ReviewedTurn[]): GradingGroup[] {
   const sorted = [...turns].sort((a, b) => a.key.localeCompare(b.key, 'en'));
   return readDocuments().flatMap((document) =>
     DOC_REVIEW_ASPECTS.map((aspect) => {
       const id = `${aspect.id}/${document.id}`;
       const findings = sorted
         .filter((turn) => turn.aspect === aspect.id && turn.documentId === document.id)
-        .flatMap((turn) => findingsOf(turn).texts.map((text) => ({ text, turnKey: turn.key })));
+        .flatMap((turn) => turn.findings.map((finding) => ({ ...finding, turnKey: turn.key })));
       return {
         id,
         aspect: aspect.id,
