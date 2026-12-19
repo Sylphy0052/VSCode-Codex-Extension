@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1219.11",
+  "version": "2026.1219.12",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -2942,9 +2942,9 @@
             "additionalProperties": false,
             "default": {
               "author": {
-                "provider": "claude",
-                "model": "opus",
-                "effort": "high"
+                "provider": "codex",
+                "model": "gpt-6.1-sol",
+                "effort": "medium"
               },
               "reader": {
                 "provider": "codex",
@@ -2952,8 +2952,8 @@
                 "effort": "medium"
               },
               "editor": {
-                "provider": "claude",
-                "model": "sonnet",
+                "provider": "codex",
+                "model": "gpt-6.1-sol",
                 "effort": "medium"
               },
               "manager": {
@@ -2967,18 +2967,18 @@
                 "effort": "high"
               },
               "novice": {
-                "provider": "claude",
-                "model": "sonnet",
+                "provider": "codex",
+                "model": "gpt-6.1-sol",
                 "effort": "medium"
               },
               "aiSmell": {
-                "provider": "claude",
-                "model": "sonnet",
+                "provider": "codex",
+                "model": "gpt-6-luna",
                 "effort": "medium"
               }
             },
             "scope": "application",
-            "description": "文書レビュー（会話の下の文書レビューボタン）で、観点ごとにレビューを任せる担当。キーは観点のID（author・reader・editor・manager・engineer・novice・aiSmell）。書かなかった観点は既定の担当になる。CLIが見つからない担当は、もう片方のCLIの会話へ置き換える。既定は仮の値。"
+            "description": "文書レビュー（会話の下の文書レビューボタン）で、観点ごとにレビューを任せる担当。キーは観点のID（author・reader・editor・manager・engineer・novice・aiSmell）。書かなかった観点は既定の担当になる。CLIが見つからない担当は、もう片方のCLIの会話へ置き換える。既定は計測で決めた（docs/doc-review-eval.md）。"
           },
           "agent.docReview.maxParallel": {
             "type": "integer",

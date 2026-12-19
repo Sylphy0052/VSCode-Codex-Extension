@@ -57,6 +57,8 @@ eval-results/*
 # ファイルにだけ置くと作業環境ごと失われたときに再現できない (版2の screening 判定60件を
 # 実際にそれで失った)。
 !eval-results/known-findings-*.jsonl
+# 文書レビューの担当を決めた採点の結果 (Issue #2631)。題材は架空で、人が裁定した判定を含む。
+!eval-results/doc-review-scores.jsonl
 
 # 全関数精査の構文抽出結果 (約15MB、docs/reviews/exhaustive/extract.mjs で再生成できる中間生成物)
 docs/reviews/exhaustive/inventory.json

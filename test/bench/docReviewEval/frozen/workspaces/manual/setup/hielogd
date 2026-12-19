@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""センサーの温度を一定の間隔で記録し、高い温度が続いたら警報を出す。"""
+
+import argparse
+import datetime
+import glob
+import pathlib
+import subprocess
+import time
+import tomllib
+
+
+def read_celsius() -> float:
+    port = sorted(glob.glob("/dev/ttyUSB*"))[0]
+    with open(port, encoding="ascii") as device:
+        return float(device.readline())
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", required=True)
+    config = tomllib.loads(pathlib.Path(parser.parse_args().config).read_text("utf-8"))
+    data_dir = pathlib.Path(config["data_dir"])
+    over_since: datetime.datetime | None = None
+    while True:
+        now = datetime.datetime.now()
+        celsius = read_celsius()
+        with open(data_dir / f"{now:%Y-%m-%d}.csv", "a", encoding="utf-8") as record:
+            record.write(f"{now:%H:%M},{celsius:.1f}\n")
+        oldest = now - datetime.timedelta(days=config["keep_days"])
+        for old in data_dir.glob("*.csv"):
+            if old.stem < f"{oldest:%Y-%m-%d}":
+                old.unlink()
+        if celsius <= config["alert_celsius"]:
+            over_since = None
+        else:
+            over_since = over_since or now
+            if now - over_since >= datetime.timedelta(minutes=config["alert_after_minutes"]):
+                subprocess.run(["hielog-alert", f"{celsius:.1f}"], check=False)
+        time.sleep(config["interval_minutes"] * 60)
+
+
+if __name__ == "__main__":
+    main()

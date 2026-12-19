@@ -50,23 +50,23 @@
 
 ## 設定
 
-| キー                             | 既定         | 内容                                                                                           |
-| -------------------------------- | ------------ | ---------------------------------------------------------------------------------------------- |
-| `agent.docReview.assignments`    | 下の仮の担当 | 観点のIDごとの`provider`（`claude`か`codex`）・`model`・`effort`。書かなかった観点は既定のまま |
-| `agent.docReview.maxParallel`    | `3`          | 同時に動かす会話の数。1〜7                                                                     |
-| `agent.docReview.timeoutSeconds` | `600`        | 1つの観点を待つ秒数。60〜1800。超えるとその観点は失敗として報告に書く                          |
+| キー                             | 既定   | 内容                                                                                           |
+| -------------------------------- | ------ | ---------------------------------------------------------------------------------------------- |
+| `agent.docReview.assignments`    | 下の表 | 観点のIDごとの`provider`（`claude`か`codex`）・`model`・`effort`。書かなかった観点は既定のまま |
+| `agent.docReview.maxParallel`    | `3`    | 同時に動かす会話の数。1〜7                                                                     |
+| `agent.docReview.timeoutSeconds` | `600`  | 1つの観点を待つ秒数。60〜1800。超えるとその観点は失敗として報告に書く                          |
 
-仮の担当。どの観点をどのAIに任せるかは評価で決め直すので、今の値に根拠となる計測は無い。
+既定の担当は、欠陥を仕込んだ文書を候補のAIにレビューさせ、見逃し・的外れな指摘・費用を比べて決めた。方法と結果は[doc-review-eval.md](doc-review-eval.md)にある。すべてCodexの担当なので、レビュー1回分の利用量はCodexの枠から引かれる。分けたいときは、この設定で一部の観点をClaude Codeへ変える。
 
 | 観点             | プロバイダー | モデル        | effort   |
 | ---------------- | ------------ | ------------- | -------- |
-| 筆者             | Claude Code  | `opus`        | `high`   |
+| 筆者             | Codex        | `gpt-6.1-sol` | `medium` |
 | 読者             | Codex        | `gpt-6.1-sol` | `medium` |
-| 編集者           | Claude Code  | `sonnet`      | `medium` |
+| 編集者           | Codex        | `gpt-6.1-sol` | `medium` |
 | マネージャー     | Codex        | `gpt-6.1-sol` | `medium` |
 | エンジニア       | Codex        | `gpt-6.1-sol` | `high`   |
-| 前提知識のない人 | Claude Code  | `sonnet`      | `medium` |
-| AIらしい言い回し | Claude Code  | `sonnet`      | `medium` |
+| 前提知識のない人 | Codex        | `gpt-6.1-sol` | `medium` |
+| AIらしい言い回し | Codex        | `gpt-6-luna`  | `medium` |
 
 CLIが見つからないプロバイダーの観点は、もう片方のプロバイダーへ置き換える。モデルは役割ごとの対応表（`src/orchestrator/rolePresets.ts`）の`deep`の段の値にする。effortは、置き換え先で使える値ならそのまま、使えない値（Codexだけにある`ultra`など）なら`high`にする。
 

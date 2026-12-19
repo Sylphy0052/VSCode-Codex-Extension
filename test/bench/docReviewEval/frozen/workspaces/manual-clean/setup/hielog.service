@@ -1,0 +1,9 @@
+[Unit]
+Description=Hielog temperature recorder
+
+[Service]
+ExecStart=/usr/local/bin/hielogd --config /etc/hielog/hielog.toml
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

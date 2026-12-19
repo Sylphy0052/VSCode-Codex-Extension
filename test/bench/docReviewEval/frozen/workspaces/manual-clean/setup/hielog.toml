@@ -1,0 +1,15 @@
+# ひえログの設定。install.sh が /etc/hielog/hielog.toml へ写し、プログラムは写した先だけを読む
+
+# 店舗コード（3桁）
+store_code = "000"
+
+# 温度を記録する間隔（分）
+interval_minutes = 10
+
+# この温度（℃）を超えた状態が alert_after_minutes 続いたら警報を出す
+alert_celsius = 10
+alert_after_minutes = 20
+
+# 記録の保存先と、残す日数
+data_dir = "/var/lib/hielog"
+keep_days = 365

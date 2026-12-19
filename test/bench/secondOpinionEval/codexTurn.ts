@@ -17,11 +17,16 @@ import {
   lastNonEmptyAgentMessageText,
   type ChatState,
 } from '../../../src/appserver/chatState';
+import { NEW_CODEX_TURN_USAGE } from '../../../src/appserver/codexTurnUsage';
 import { AppServerConnection, type ServerRequest } from '../../../src/appserver/connection';
-import { buildDisabledMcpServersOverlay } from '../../../src/codex/mcpDisable';
+import {
+  buildDisabledMcpServersOverlay,
+  PLUGINS_DISABLED_CONFIG_OVERLAY,
+} from '../../../src/codex/mcpDisable';
 import { SKILLS_DISABLED_CONFIG_OVERLAY } from '../../../src/codex/skillDisable';
 import { sandboxPolicyFor } from '../../../src/codex/sandboxPolicy';
 import type { Logger } from '../../../src/log';
+import type { TurnTokens } from '../../../src/provider/turnUsage';
 
 import type { EvalToolCall } from './types';
 
@@ -67,6 +72,14 @@ export interface CodexTurnRequest {
    * 突き合わせる（`probe.ts`）。
    */
   traceFile?: string;
+  /**
+   * 調べるだけの会話（`TaskSessionInput.researchOnly`）と同じ条件で開く（Issue #2631）。
+   * 作業フォルダーのMCP設定も無効化の対象に含め、プラグインを止め、Web検索は`cached`で通す
+   * （`chatView.ts`の`openTaskSession`）。
+   */
+  researchOnly?: boolean;
+  /** 1ターンを待つ上限。既定は{@link TURN_TIMEOUT_MS}。 */
+  timeoutMs?: number;
 }
 
 export interface CodexTurnResult {
@@ -74,6 +87,8 @@ export interface CodexTurnResult {
   latencyMs: number;
   /** スレッド累計のトークン数。通知が届かなければ `undefined`。 */
   sessionTokens: number | undefined;
+  /** このターンのトークンの内訳。読めなければ`undefined`。 */
+  turnTokens?: TurnTokens | undefined;
   /** いまコンテキストに載っていた量。 */
   contextUsage: ChatState['context'];
   /**
@@ -124,7 +139,8 @@ function isApprovalRequest(method: string): boolean {
  * 起動コストより独立性を優先する。
  */
 export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurnResult> {
-  let state: ChatState = initialChatState;
+  // 新しいスレッドの累計は0から始まる（`ChatSession.start`と同じ基準）。無いと内訳を計算できない
+  let state: ChatState = { ...initialChatState, codexTurnUsage: NEW_CODEX_TURN_USAGE };
   let onEvent: (() => void) | undefined;
   /**
    * 想定していないサーバー要求。
@@ -169,7 +185,10 @@ export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurn
     // MCPサーバを1本も接続させない（Issue #944）。本番のAdvisorは `disableMcpServers: true` で
     // 開くため、ここで載せるとツール定義の分だけ条件が変わる。一覧を読めなければ本体と同じく
     // 中止する（Issue #1112。無効化しきれないまま測ると条件が変わる）
-    const config = await connection.request('config/read', {});
+    const config = await connection.request(
+      'config/read',
+      request.researchOnly === true ? { cwd: request.cwd } : {},
+    );
     record('response', { method: 'config/read', error: config.error });
     const overlay = buildDisabledMcpServersOverlay(config.result);
     if (!overlay.ok) {
@@ -185,7 +204,15 @@ export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurn
       // 本番と同じくskillを提示させない（`buildSecondOpinionSessionInput` の
       // `disableSkills: true`）。提示があるとAdvisorはbundleの外の `SKILL.md` を読みに行き、
       // 費用の指標である `toolCalls` に材料と無関係な読み取りが混ざる（Issue #1061）
-      config: { mcp_servers: mcpServers, ...SKILLS_DISABLED_CONFIG_OVERLAY },
+      config: {
+        mcp_servers: mcpServers,
+        ...SKILLS_DISABLED_CONFIG_OVERLAY,
+        ...(request.researchOnly === true
+          ? { web_search: 'cached', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
+          : {}),
+      },
+      // 百回を超える計測の会話を、利用者のセッション一覧へ残さない
+      ...(request.researchOnly === true ? { ephemeral: true } : {}),
     };
     record('request', { method: 'thread/start', params: startParams });
     const started = await connection.request('thread/start', startParams);
@@ -215,7 +242,7 @@ export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurn
     const startedAt = Date.now();
     const completion = waitForTurnEnd((listener) => {
       onEvent = listener;
-    });
+    }, request.timeoutMs ?? TURN_TIMEOUT_MS);
     const turnParams = {
       threadId,
       input: [{ type: 'text', text: request.prompt }],
@@ -251,6 +278,7 @@ export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurn
       response: lastNonEmptyAgentMessageText(state.items),
       latencyMs,
       sessionTokens: state.sessionTokens,
+      turnTokens: state.turnTokens,
       contextUsage: state.context,
       toolCalls: collectToolCalls(state.items),
       ...(failure === undefined ? {} : { error: failure }),
@@ -285,12 +313,13 @@ function readThreadId(result: unknown): string | undefined {
  */
 function waitForTurnEnd(
   subscribe: (listener: () => void) => void,
+  timeoutMs: number,
 ): (readState: () => ChatState) => Promise<string | undefined> {
   return (readState) =>
     new Promise<string | undefined>((resolve) => {
       const timer = setTimeout(() => {
-        resolve(`ターンが${TURN_TIMEOUT_MS}ms以内に終わりませんでした`);
-      }, TURN_TIMEOUT_MS);
+        resolve(`ターンが${timeoutMs}ms以内に終わりませんでした`);
+      }, timeoutMs);
       timer.unref();
 
       // ターンが始まったことを見てからでないと終了を判定しない。`turn/started` より先に

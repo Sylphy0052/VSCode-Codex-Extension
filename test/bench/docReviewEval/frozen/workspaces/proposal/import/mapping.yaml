@@ -1,0 +1,8 @@
+# 台帳の列の名前と、かりだなの項目の対応
+columns:
+  備品番号: item_id
+  貸出日: loaned_on
+  返却予定日: due_on
+  社員番号: borrower_id
+# 1回に登録する件数の上限
+max_rows: 500
