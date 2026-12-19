@@ -2046,7 +2046,8 @@ function applyEventInner(
       const status = str(turn?.['status']);
       const failed = status === 'failed';
       const authFailed = failed && isUnauthorizedError(rec(turn?.['error']));
-      return {
+      const failureKind = failed ? classifyTurnFailure(rec(turn?.['error'])) : undefined;
+      const completed: ChatState = {
         ...state,
         busy: false,
         turnId: undefined,
@@ -2055,7 +2056,7 @@ function applyEventInner(
         turnFailed: failed,
         completedReportTurnId: completedId ?? state.turnId,
         successfulTurnSeq: status === 'completed' ? state.turnCompletionSeq + 1 : undefined,
-        turnFailureKind: failed ? classifyTurnFailure(rec(turn?.['error'])) : undefined,
+        turnFailureKind: failureKind,
         // 認証切れの印。前のターンで立てた分は、このターンの結果で必ず上書きする
         ...(authFailed || state.turnAuthFailed === true ? { turnAuthFailed: authFailed } : {}),
         // ターンが終われば走っているコマンドも無い。`item/completed` を取り逃した項目が
@@ -2065,6 +2066,14 @@ function applyEventInner(
         turnEditedFiles: summary.editedFiles,
         turnCompletionSeq: state.turnCompletionSeq + 1,
       };
+      // 接続切れなどで失敗したことを会話へ残す（Issue #2637）。上限・認証切れは別の表示がある
+      return failed && failureKind === 'other' && !authFailed
+        ? appendNotice(
+            completed,
+            `turnFailed:${completedId ?? state.turnId ?? ''}`,
+            failureNoticeText(rec(turn?.['error'])),
+          )
+        : completed;
     }
 
     case 'turn/failed': {
@@ -2424,6 +2433,12 @@ function applyEventInner(
     default:
       return state;
   }
+}
+
+/** 失敗したターンの注記の文言。CLIのメッセージが読めなければ理由は書かない。 */
+function failureNoticeText(error: Record<string, unknown> | undefined): string {
+  const message = sanitizeInlineText(str(error?.['message']), RECONNECT_TEXT_MAX_LENGTH);
+  return message === '' ? '応答が失敗した' : `応答が失敗した（${message}）`;
 }
 
 /** 再接続中の通知へ付けるCLIのメッセージの長さの上限。 */

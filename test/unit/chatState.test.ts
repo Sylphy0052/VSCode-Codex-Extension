@@ -2036,3 +2036,47 @@ describe('applyEvent / error（再接続中、Issue #2630）', () => {
     expect(completed.items.some((item) => item.id === 'reconnecting')).toBe(false);
   });
 });
+
+describe('applyEvent / turn/completed（失敗の注記、Issue #2637）', () => {
+  const busy = { ...initialChatState, busy: true, threadId: 'th-1' };
+  const completed = (status: string, error?: Record<string, unknown>) =>
+    applyEvent(busy, 'turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 't-1', status, error: error ?? null },
+    });
+
+  it('接続切れで失敗したら、原因のメッセージ付きの注記を1件足す', () => {
+    const state = completed('failed', {
+      message: 'stream disconnected before completion',
+      codexErrorInfo: 'other',
+    });
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0]?.detail).toContain('応答が失敗した');
+    expect(state.items[0]?.detail).toContain('stream disconnected before completion');
+    expect(state.turnFailed).toBe(true);
+  });
+
+  it('メッセージが無くても注記は足す', () => {
+    const state = completed('failed', { codexErrorInfo: 'other' });
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0]?.detail).toBe('応答が失敗した');
+  });
+
+  it('成功したターンと、中断したターンには足さない', () => {
+    expect(completed('completed').items).toHaveLength(0);
+    expect(completed('interrupted').items).toHaveLength(0);
+  });
+
+  it('上限・認証切れの失敗には足さない（別の表示がある）', () => {
+    expect(
+      completed('failed', { message: 'x', codexErrorInfo: 'usageLimitExceeded' }).items,
+    ).toHaveLength(0);
+    expect(
+      completed('failed', { message: 'x', codexErrorInfo: 'unauthorized' }).items,
+    ).toHaveLength(0);
+  });
+
+  it('errorが届かない失敗には足さない（理由を決め打ちしない）', () => {
+    expect(completed('failed').items).toHaveLength(0);
+  });
+});
