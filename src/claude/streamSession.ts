@@ -2687,7 +2687,11 @@ export class ClaudeStreamSession {
     }
 
     if (outgoing?.kind === 'sessionCost') {
-      const sessionCost = readSessionCost(response.payload, Date.now());
+      // CLIは知らないモデルにもAPI料金を当てはめる。ローカルの会話には請求が無いため読まない
+      const sessionCost =
+        this.launchedLocal === undefined
+          ? readSessionCost(response.payload, Date.now())
+          : undefined;
       this.noteModelUsageBaseline(response.payload);
       // 追加クレジット（issue #204）も同じ応答（`rate_limits.extra_usage`）から読む。
       // 別の制御要求を足す必要が無いため、`sessionCost`の応答待ちにそのまま相乗りする
@@ -2938,7 +2942,10 @@ export class ClaudeStreamSession {
       turnId: typeof uuid === 'string' && uuid !== '' ? uuid : randomUUID(),
       at: Date.now(),
       status: 'final',
-      models: metered.models,
+      models:
+        this.launchedLocal === undefined
+          ? metered.models
+          : metered.models.map((row) => ({ ...row, costUsd: undefined })),
     });
   }
 
