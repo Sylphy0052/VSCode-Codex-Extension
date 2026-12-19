@@ -634,6 +634,24 @@ export interface McLaunchSettings {
   preset?: string | undefined;
   /** Claudeのプロファイルのid（Issue #2427）。空は既定のアカウント。起動の既定値には記憶しない。 */
   profile?: string | undefined;
+  /**
+   * ローカル推論の接続先のidとモデル（Issue #2422）。空は外部のモデル。選ぶとmodel・effort・
+   * プリセット・プロファイルは使わない。起動の既定値には記憶しない。
+   */
+  localEndpoint?: string | undefined;
+  localModel?: string | undefined;
+}
+
+/** ローカル推論の接続先1件（`agent.localInference.endpoints`。Issue #2422）。 */
+export interface McLocalEndpoint {
+  id: string;
+  label: string;
+  baseUrl: string;
+  /** 推論が動く場所の、利用者による申告。 */
+  runsOn?: string | undefined;
+  models: string[];
+  /** モデルの一覧を取れなかった理由。 */
+  error?: string | undefined;
 }
 
 export interface McPresetRow {
@@ -880,7 +898,10 @@ export interface McLaunchPreset {
 }
 
 /** repoごとに覚えた前回の選択。 */
-export interface McLaunchDefaults extends Omit<McLaunchSettings, 'profile'> {
+export interface McLaunchDefaults extends Omit<
+  McLaunchSettings,
+  'profile' | 'localEndpoint' | 'localModel'
+> {
   provider: McProvider;
 }
 
@@ -891,6 +912,8 @@ export interface McLaunchChoices {
   claudeProfiles?: Array<{ id: string; name: string }> | undefined;
   /** Codexのプロファイル（Issue #2427）。無ければCodexでは選択欄を出さない。 */
   codexProfiles?: Array<{ id: string; name: string }> | undefined;
+  /** ローカル推論の接続先（Issue #2422）。登録が無ければ選択欄を出さない。 */
+  localEndpoints?: McLocalEndpoint[] | undefined;
   /** `McLaunchRepo.key` → 前回の選択。 */
   defaults: Record<string, McLaunchDefaults>;
 }
@@ -1563,6 +1586,8 @@ export interface McSessionSettings {
   roots?: McSessionRoot[] | undefined;
   /** この会話のプロファイルの表示名（Issue #2427）。無ければ既定のアカウント。読み取り専用。 */
   profile?: string | undefined;
+  /** ローカルの推論先の表示名（Issue #2422）。あればmodelとeffortは変えられない。 */
+  localInference?: string | undefined;
 }
 
 /**

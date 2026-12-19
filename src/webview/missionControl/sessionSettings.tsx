@@ -217,6 +217,8 @@ export function SessionSettingsPanel(props: {
   };
 
   const disabled = busy || !settings.editable;
+  // ローカルの会話のモデルは起動時に決まる（Issue #2422）
+  const modelLocked = disabled || settings.localInference !== undefined;
   const efforts = settings.models.find((m) => m.slug === model)?.efforts ?? [];
   // 承認レベルの変更はブラウザーからは許可していない（Issue #2517の許可表。#2518で無効表示）
   const approvalBrowserLocked = bridge.browser === true;
@@ -242,7 +244,7 @@ export function SessionSettingsPanel(props: {
           aria-label="model"
           data-settings-first
           value={model}
-          disabled={disabled}
+          disabled={modelLocked}
           onChange={(e) => {
             const slug = e.currentTarget.value;
             setModel(slug);
@@ -261,7 +263,7 @@ export function SessionSettingsPanel(props: {
         <select
           aria-label="effort"
           value={effort}
-          disabled={disabled || efforts.length === 0}
+          disabled={modelLocked || efforts.length === 0}
           onChange={(e) => setEffort(e.currentTarget.value)}
         >
           <option value="">既定</option>
@@ -327,6 +329,11 @@ export function SessionSettingsPanel(props: {
           disabled={disabled}
           onChange={(value) => void changeCompactThreshold(value)}
         />
+      )}
+      {settings.localInference === undefined ? null : (
+        <p class="muted" data-settings-local-inference>
+          ローカルの推論先: {settings.localInference}。途中でmodelとeffortは変えられません
+        </p>
       )}
       {settings.profile === undefined ? null : (
         <p class="muted" data-settings-profile>

@@ -32,6 +32,7 @@ import {
   reportChat,
 } from '../htmlReport';
 import type { ConversationInference, HeadlessProvider } from '../loop/headlessCli';
+import { localTransferMessage, type LocalBlockedTransfer } from '../localInference/transferGuard';
 import { reflexJudgeDeps } from '../reflex/reflexJudge';
 import type { Logger } from '../log';
 import type { SessionModelSettings } from '../sessionModelSettings';
@@ -253,6 +254,8 @@ export interface BaseChatPanel {
    * （Issue #1775）。`openTaskSession`が同じ会話か後継の会話を開くと、このタブのパネルを引き取る。
    */
   displayOnly?: boolean;
+  /** ローカルの推論先を照合できず、履歴だけを出している理由（Issue #2422）。送信を断る。 */
+  localHold?: string | undefined;
   /** `attachPanel`がパネルへ張ったイベントの購読。パネルを別のentryへ付け替えるときに解く。 */
   panelSubscriptions?: vscode.Disposable[];
   /**
@@ -1234,15 +1237,25 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
 
   /** 複数の会話の内容を使う副次呼出しへ渡す推論先。1つでもローカルなら`local`。 */
   protected conversationInferenceOfEntries(...entries: readonly TPanel[]): ConversationInference {
-    return entries.some((e) => this.conversationInferenceFor(e.session.threadId) === 'local')
-      ? 'local'
-      : 'cloud';
+    return entries.some((e) => this.conversationInferenceOf(e) === 'local') ? 'local' : 'cloud';
+  }
+
+  /**
+   * 開いている会話の推論先。起動した直後はセッションのIDがまだ無いため、`panels`のキーで引く
+   * （Claude CodeはIDを起動前に決めて登録する）。
+   */
+  protected conversationInferenceOf(entry: TPanel): ConversationInference {
+    const id =
+      entry.session.threadId ??
+      [...this.panels.entries()].find(([, candidate]) => candidate === entry)?.[0];
+    return this.conversationInferenceFor(id);
   }
 
   /**
    * 会話の内容を使う副次呼出し（要約・判定など）へ渡す推論先。保存値があるか、保存ファイルを
    * 読めなければ`local`。
-   * セッションIDが未確定（`undefined`）の会話は保存値を引けず、`cloud`になる。
+   * IDが未確定（`undefined`）の会話は保存値を引けず、`cloud`になる。開いている会話には
+   * `conversationInferenceOf`を使う。
    */
   protected conversationInferenceFor(sessionId: string | undefined): ConversationInference {
     if (sessionId === undefined) {
@@ -1251,6 +1264,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     return this.localInferenceSessions?.mustStayLocal(this.favoriteProvider, sessionId) === true
       ? 'local'
       : 'cloud';
+  }
+
+  /** 会話の内容を別のモデルへ渡す操作を、ローカルの会話で断る理由。渡してよければ`undefined`。 */
+  protected localTransferRefusal(
+    entry: TPanel,
+    transfer: LocalBlockedTransfer,
+  ): string | undefined {
+    return this.conversationInferenceOf(entry) === 'local'
+      ? localTransferMessage(transfer)
+      : undefined;
   }
 
   setTakeoverOwners(owners: TakeoverOwners): void {
@@ -1276,7 +1299,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     return {
       cwd: entry.cwd,
       items: () => entry.session.getState().items,
-      blocked: () => this.takeoverBlocked(entry),
+      blocked: () => this.localTransferRefusal(entry, 'takeover') ?? this.takeoverBlocked(entry),
     };
   }
 
@@ -2290,6 +2313,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       state.turnFailed ||
       state.restore !== undefined ||
       !htmlReportEnabled() ||
+      // 報告の仕上げは記録を外部のモデルへ渡す。ローカルの会話は記録の時点で外す（Issue #2422）
+      this.conversationInferenceFor(sessionId) === 'local' ||
       this.takeoverRefusal(entry) !== undefined ||
       turn?.enabled() === false ||
       pending?.turn.enabled() === false ||
@@ -2421,7 +2446,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           : judgeOrdinaryChatCloseHint(
               reflexJudgeDeps(
                 this.favoriteProvider,
-                this.conversationInferenceFor(entry.session.threadId),
+                this.conversationInferenceOf(entry),
                 executable(),
                 warn,
                 abort.signal,
@@ -2626,6 +2651,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         entry.loop.resume();
         return { ok: true };
       case 'sideQuestion': {
+        // 他の会話の`ask_session`も同じ操作で届き、回答はその会話のモデルへ渡る。見分けられないため
+        // 統括ページからの質問も断る（会話のタブからは質問できる。Issue #2422）
+        const localRefusal = this.localTransferRefusal(entry, 'sideQuestion');
+        if (localRefusal !== undefined) {
+          return { ok: false, error: localRefusal };
+        }
         const question = action.text.trim();
         if (question === '') {
           return { ok: false, error: '質問の内容がありません' };
@@ -3924,7 +3955,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry.endSummary.start({
       settings,
       host,
-      conversationInference: this.conversationInferenceFor(entry.session.threadId),
+      conversationInference: this.conversationInferenceOf(entry),
       executableFor,
       material,
       turnUsageRef: turnUsageRefFor(state),
@@ -3975,7 +4006,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     runner.maybeStart({
       settings,
       host,
-      conversationInference: this.conversationInferenceFor(entry.session.threadId),
+      conversationInference: this.conversationInferenceOf(entry),
       executableFor,
       onPurpose: (purpose) => {
         if (entry.purpose === purpose) {

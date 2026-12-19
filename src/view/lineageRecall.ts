@@ -383,7 +383,12 @@ function buildDetail(g: Generation, index: number, total: number): string {
   return sections.join('\n');
 }
 
-export async function recallLineage(baseDir: string, args: RecallArgs): Promise<RecallResult> {
+export async function recallLineage(
+  baseDir: string,
+  args: RecallArgs,
+  /** ローカルの会話か。年表は呼び出し元のモデルへ渡るため、1世代でも含むなら返さない（Issue #2422）。 */
+  mustStayLocal: (sessionId: string) => boolean = () => false,
+): Promise<RecallResult> {
   const caller = args.callerSessionId;
   const target = args.sessionId ?? caller;
   if (!isValidSessionId(caller)) {
@@ -403,9 +408,12 @@ export async function recallLineage(baseDir: string, args: RecallArgs): Promise<
       };
     }
   }
+  const chain = (await ancestorsOf(baseDir, target)).reverse();
+  if ([...chain, args.detailSessionId].some((id) => id !== undefined && mustStayLocal(id))) {
+    return { ok: false, text: 'ローカルの会話の記録を含むため、経緯を返せません' };
+  }
   const handoffNames = await listNames(join(baseDir, 'handoff'));
   if (args.detailSessionId !== undefined) {
-    const chain = (await ancestorsOf(baseDir, target)).reverse();
     const g = await loadGeneration(baseDir, args.detailSessionId, handoffNames);
     const index = chain.indexOf(args.detailSessionId);
     return {
@@ -413,7 +421,6 @@ export async function recallLineage(baseDir: string, args: RecallArgs): Promise<
       text: buildDetail(g, index < 0 ? 0 : index, index < 0 ? 1 : chain.length),
     };
   }
-  const chain = (await ancestorsOf(baseDir, target)).reverse();
   const gens: Generation[] = [];
   for (const id of chain) {
     gens.push(await loadGeneration(baseDir, id, handoffNames));

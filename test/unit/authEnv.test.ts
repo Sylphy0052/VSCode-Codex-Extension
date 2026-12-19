@@ -23,7 +23,7 @@ describe('withoutAuthEnv', () => {
   });
 });
 
-describe('buildClaudeStreamArgs profileSettings', () => {
+describe('buildClaudeStreamArgs settings', () => {
   it('指定があると--settingsを1回渡す', () => {
     const { args } = buildClaudeStreamArgs({
       target: { kind: 'new' },
@@ -36,7 +36,7 @@ describe('buildClaudeStreamArgs profileSettings', () => {
         agent: '',
         additionalArgs: [],
       } as never,
-      profileSettings: '/h/settings.json',
+      settings: '/h/settings.json',
     });
     expect(args.filter((a) => a === '--settings')).toHaveLength(1);
     expect(args[args.indexOf('--settings') + 1]).toBe('/h/settings.json');

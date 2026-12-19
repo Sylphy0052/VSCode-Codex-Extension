@@ -1,3 +1,6 @@
+import type { LocalInferenceEndpoint } from '../localInference/endpoint';
+import type { LocalEndpointModels } from '../localInference/endpointModels';
+import type { LocalInferenceChoice } from '../localInference/launch';
 import { createHash } from 'node:crypto';
 import type { ClaudeDefaults } from '../claude/settingsJson';
 import type { CodexDefaults } from '../codex/configToml';
@@ -58,6 +61,8 @@ export interface LaunchCatalog {
   claudeProfiles?: readonly { id: string; name: string }[];
   /** Codexのプロファイル一覧（Issue #2427）。無ければ選べない。 */
   codexProfiles?: readonly { id: string; name: string }[];
+  /** ローカル推論の接続先（Issue #2422）。無ければ選べない。 */
+  localEndpoints?: readonly LocalInferenceEndpoint[];
   current: Record<McProvider, LaunchCurrentSettings>;
   /**
    * VS Codeの設定の層（Issue #2405）。無ければ採用経路では拡張機能の設定を1つの層として出す。
@@ -84,7 +89,15 @@ function readSetting(value: unknown): string | undefined | false {
 /** webviewから届いた設定を確かめる。不正なら理由の文を返す。 */
 export function parseLaunchSettings(message: Record<string, unknown>): McLaunchSettings | string {
   const result: McLaunchSettings = {};
-  for (const key of ['model', 'effort', 'approval', 'preset', 'profile'] as const) {
+  for (const key of [
+    'model',
+    'effort',
+    'approval',
+    'preset',
+    'profile',
+    'localEndpoint',
+    'localModel',
+  ] as const) {
     const value = readSetting(message[key]);
     if (value === false) {
       return `${key}の指定が不正です`;
@@ -138,6 +151,7 @@ function providerChoices(provider: McProvider, catalog: LaunchCatalog): McLaunch
 export function buildLaunchChoices(
   catalog: LaunchCatalog,
   defaults: Record<string, McLaunchDefaults>,
+  localEndpoints: readonly LocalEndpointModels[] = [],
 ): McLaunchChoices {
   return {
     providers: {
@@ -157,6 +171,9 @@ export function buildLaunchChoices(
     ...(catalog.codexProfiles === undefined
       ? {}
       : { codexProfiles: catalog.codexProfiles.map((p) => ({ id: p.id, name: p.name })) }),
+    ...(localEndpoints.length === 0
+      ? {}
+      : { localEndpoints: localEndpoints.map((endpoint) => ({ ...endpoint })) }),
     defaults,
   };
 }
@@ -175,6 +192,36 @@ export interface EffectiveLaunchSettings {
   warnings: string[];
   /** プロファイルのid（Claude・Codex。Issue #2427）。無ければ既定のアカウント。起動の既定値には記憶しない。 */
   profile?: string;
+  /** ローカルの推論先（Issue #2422）。モデルの有無と中身は、会話を開くときに照合する。 */
+  local?: LocalInferenceChoice;
+}
+
+/** ローカルの推論先の指定を確かめる。選んでいなければ`undefined`。 */
+function resolveLocalChoice(
+  provider: McProvider,
+  settings: McLaunchSettings,
+  catalog: LaunchCatalog,
+): LocalInferenceChoice | undefined | { error: string } {
+  const { localEndpoint, localModel } = settings;
+  if (localEndpoint === undefined && localModel === undefined) {
+    return undefined;
+  }
+  // どれか1つでも欠けたまま進めると、外部のモデルで始まってしまう
+  if (provider !== 'claude') {
+    return { error: 'Codexの会話では、ローカルの推論先をまだ使えません' };
+  }
+  if (localEndpoint === undefined || localModel === undefined) {
+    return { error: 'ローカルの推論先とモデルを両方選んでください' };
+  }
+  if (!(catalog.localEndpoints ?? []).some((endpoint) => endpoint.id === localEndpoint)) {
+    return { error: 'ローカルの推論先の登録が見つかりません' };
+  }
+  const conflicting = (['model', 'effort', 'preset', 'profile'] as const).filter(
+    (key) => settings[key] !== undefined,
+  );
+  return conflicting.length === 0
+    ? { endpointId: localEndpoint, modelId: localModel }
+    : { error: `ローカルの推論先と${conflicting.join('・')}は同時に指定できません` };
 }
 
 /**
@@ -187,7 +234,14 @@ export function resolveLaunchSettings(
   catalog: LaunchCatalog,
   directory?: { cwd: string; worktree: boolean },
 ): EffectiveLaunchSettings | undefined | { error: string } {
+  const local = resolveLocalChoice(provider, settings, catalog);
+  if (local !== undefined && 'error' in local) {
+    return local;
+  }
   const resolved = resolveModelSettings(provider, settings, catalog, directory);
+  if (local !== undefined && resolved !== undefined && !('error' in resolved)) {
+    return { ...resolved, model: local.modelId, effort: '', local };
+  }
   if (resolved === undefined || 'error' in resolved || settings.profile === undefined) {
     return resolved;
   }
@@ -205,7 +259,8 @@ function resolveModelSettings(
     settings.effort === undefined &&
     settings.approval === undefined &&
     settings.preset === undefined &&
-    settings.profile === undefined
+    settings.profile === undefined &&
+    settings.localEndpoint === undefined
   ) {
     return undefined;
   }
