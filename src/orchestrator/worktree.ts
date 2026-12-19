@@ -643,7 +643,7 @@ export type CreateWorktreeWithOriginResult =
     };
 
 /**
- * `headCommit` はコミットのSHA（省略形を含む7〜40桁の16進数）に限る。
+ * `headCommit` はコミットのSHA（省略形を含む7〜40桁か、SHA-256の64桁の16進数）に限る。
  *
  * `git worktree add -b <branch> <path> <headCommit>` の末尾は位置引数で、`--` の区切りが
  * 無い。検証を怠ると `headCommit` に `--force` のようなフラグ文字列を渡され、エラーにならず
@@ -651,7 +651,7 @@ export type CreateWorktreeWithOriginResult =
  * セキュリティ監査指摘・low1）。§16.6「全タスクが実行開始時の同じHEADから分岐する」が
  * 静かに破れるため、位置引数として解釈される保証がある形式だけを通す。
  */
-const HEAD_COMMIT_PATTERN = /^[0-9a-f]{7,40}$/;
+const HEAD_COMMIT_PATTERN = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
 
 /**
  * worktreeを1件作る。**exportしない。** 呼び出し側は必ず `WorktreeCreationQueue.create`

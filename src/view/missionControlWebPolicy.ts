@@ -87,6 +87,8 @@ const TYPE_POLICY = {
   previews: 'allow',
   // 起動の確認をVS Codeのmodalで取るので、ブラウザー版からは受けない（Issue #2430）
   devServers: 'deny',
+  // 会話をVS Codeのタブで開き、適用の確認もVS Codeのmodalで取る（Issue #2439）
+  candidates: 'deny',
   // 交代先の会話をVS Codeのタブで開くので、ブラウザー版からは受けない（Issue #2428）
   takeover: 'deny',
   // 分岐した会話をVS Codeのタブで開くので、ブラウザー版からは受けない（Issue #2429）

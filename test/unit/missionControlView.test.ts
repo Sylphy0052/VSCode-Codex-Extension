@@ -1042,6 +1042,42 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
     view.dispose();
   });
 
+  it('candidates: 管理部が無い画面と読み取れない要求は理由を返す（Issue #2439）', async () => {
+    const list = vi.fn(() => []);
+    const open = (launcher: unknown) => {
+      const view = new MissionControlViewManager(
+        () => snapshot(0),
+        vi.fn(async () => ({ ok: false })),
+        Uri.file('/ext') as never,
+        log,
+        launcher as never,
+      );
+      view.show();
+      const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+      panel.webview.simulateMessage({ type: 'ready' });
+      return { view, panel };
+    };
+    const ask = async (panel: FakeWebviewPanel, seq: unknown, request: unknown) => {
+      panel.webview.simulateMessage({ type: 'candidates', seq, request });
+      await new Promise((resolve) => setImmediate(resolve));
+      return (replies(panel) as Array<Record<string, unknown>>).find((m) => m.seq === seq);
+    };
+    const without = open({});
+    expect(await ask(without.panel, 1, { kind: 'list' })).toMatchObject({ ok: false });
+    without.view.dispose();
+    const { view, panel } = open({ candidates: { list } });
+    expect(await ask(panel, 2, { kind: 'list' })).toMatchObject({
+      ok: true,
+      candidates: { comparisons: [] },
+    });
+    expect(await ask(panel, 3, { kind: 'apply', id: 'x' })).toMatchObject({
+      ok: false,
+      error: '複数案の操作を読み取れませんでした。',
+    });
+    expect(await ask(panel, '4', { kind: 'list' })).toBeUndefined();
+    view.dispose();
+  });
+
   it('restore: 詳細で開いた会話でだけ動き、読み取れない要求と失敗は理由を返す（Issue #2429）', async () => {
     const restorer = {
       list: vi.fn(() => [{ messageId: 'm1', text: '発言', edits: 2 }]),

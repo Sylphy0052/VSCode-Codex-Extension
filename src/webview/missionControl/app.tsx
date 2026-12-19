@@ -118,6 +118,7 @@ import type { QuoteInserter } from './errorQuote';
 import { BROWSER_UNAVAILABLE_REASON, isBrowserHiddenCommand } from './browserLimits';
 import { HandoffLedgerDialog } from './ledger';
 import { ReferencesDialog, type ReferenceDraft } from './references';
+import { CandidateDialog } from './candidateDialog';
 import { RoundtableDialog } from './roundtable';
 import { hasOlderTurns, logFromPage, mergeTurnPage, TURN_PAGE_SIZE, type TurnLog } from './turnLog';
 import type {
@@ -394,6 +395,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const autoSelect = useRef(true);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [roundtableOpen, setRoundtableOpen] = useState(false);
+  const [candidatesOpen, setCandidatesOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // 履歴を開いたときの検索語（handoff台帳から来たとき。Issue #2178）
   const [historyQuery, setHistoryQuery] = useState<string | undefined>(undefined);
@@ -1696,6 +1698,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       workUnitsOpen ||
       calendarOpen ||
       todosOpen ||
+      candidatesOpen ||
       referenceDraft !== undefined,
     paletteOpen: palette !== undefined,
     tab,
@@ -1718,6 +1721,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       workUnitsOpen ||
       calendarOpen ||
       todosOpen ||
+      candidatesOpen ||
       referenceDraft !== undefined,
     paletteOpen: palette !== undefined,
     tab,
@@ -1781,6 +1785,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
           setWorkUnitsOpen(false);
           setCalendarOpen(false);
           setTodosOpen(false);
+          setCandidatesOpen(false);
           setReferenceDraft(undefined);
           setLaunchTodo(undefined);
           setPalette(undefined);
@@ -2089,6 +2094,16 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               >
                 台帳
               </button>
+              {bridge.browser === true ? null : (
+                <button
+                  type="button"
+                  class="btn"
+                  onClick={() => setCandidatesOpen(true)}
+                  title="同じ課題の複数案を作り、比べて1つを適用する"
+                >
+                  複数案
+                </button>
+              )}
               {bridge.browser === true ? null : (
                 <button
                   type="button"
@@ -2404,6 +2419,20 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         </>
       ) : null}
       {helpOpen ? <HelpOverlay onClose={() => setHelpOpen(false)} /> : null}
+      {candidatesOpen ? (
+        <CandidateDialog
+          bridge={bridge}
+          onClose={() => setCandidatesOpen(false)}
+          onOpen={(provider, threadId) => {
+            if (!sessions.some((s) => s.provider === provider && s.threadId === threadId)) {
+              setToast('この会話は開いていません。「履歴」から開いてください');
+              return;
+            }
+            setCandidatesOpen(false);
+            setHistoryFocus({ provider, threadId, query: '', at: Date.now() });
+          }}
+        />
+      ) : null}
       {roundtableOpen ? (
         <RoundtableDialog bridge={bridge} onClose={() => setRoundtableOpen(false)} />
       ) : null}

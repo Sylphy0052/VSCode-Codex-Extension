@@ -81,16 +81,20 @@ export function parseLaunchRequest(message: Record<string, unknown>): McLaunchRe
   return request;
 }
 
-export interface McLaunchDeps {
-  /** フォルダー準備中に設定が変わった場合、会話を開く前に止める。 */
-  beforeOpen?(): Promise<string | undefined>;
+/** worktreeを作るのに要るもの。 */
+export interface McWorktreeDeps {
   git: GitCommandRunner;
   worktreeFs: WorktreeFileSystemPort;
   worktrees: WorktreeCreationQueue;
-  /** ディレクトリとして実在するか。 */
-  isDirectory(target: string): Promise<boolean>;
   /** `<git-common-dir>/info/exclude`へ1行足す（`.claude/worktrees/`がignoreされていないとき）。 */
   appendExclude(excludeFile: string, line: string): Promise<void>;
+}
+
+export interface McLaunchDeps extends McWorktreeDeps {
+  /** フォルダー準備中に設定が変わった場合、会話を開く前に止める。 */
+  beforeOpen?(): Promise<string | undefined>;
+  /** ディレクトリとして実在するか。 */
+  isDirectory(target: string): Promise<boolean>;
   /**
    * 会話を開き、`prompt`が空でなければ最初の指示として送る。開いた会話のidを返す。
    * `settings`があればmodel・effort・承認方針をその値で起動する（Issue #2149の2）。
@@ -181,16 +185,18 @@ export async function launchMissionControlSession(
 /**
  * `cwd`のrepoの本体（worktreeの中で選ばれても本体）の`.claude/worktrees/`配下にworktreeを
  * 作る。作成は`WorktreeCreationQueue`（オーケストレータと同じ入口）を通す。
+ * `baseCommit`を渡すと、本体のHEADの代わりにそのcommitから作る（複数案の比較。Issue #2439）。
  */
-async function createSessionWorktree(
+export async function createSessionWorktree(
   cwd: string,
-  deps: McLaunchDeps,
+  deps: McWorktreeDeps,
+  baseCommit?: string,
 ): Promise<{ ok: true; cwd: string } | { ok: false; error: string }> {
   const repoRoot = await mainRepoRoot(cwd, deps);
   if (repoRoot === undefined) {
     return { ok: false, error: 'gitのrepoでないため、worktreeを作れません' };
   }
-  const headCommit = await resolveHeadCommit(repoRoot, deps.git);
+  const headCommit = baseCommit ?? (await resolveHeadCommit(repoRoot, deps.git));
   if (headCommit === undefined) {
     return { ok: false, error: 'HEADのコミットを解決できないため、worktreeを作れません' };
   }
@@ -214,7 +220,7 @@ async function createSessionWorktree(
 }
 
 /** 本体のrepoのtoplevel。worktreeの中で呼ばれても、`--git-common-dir`の親（本体）を返す。 */
-async function mainRepoRoot(cwd: string, deps: McLaunchDeps): Promise<string | undefined> {
+async function mainRepoRoot(cwd: string, deps: McWorktreeDeps): Promise<string | undefined> {
   const common = await resolveGitCommonDir(cwd, deps.git, deps.worktreeFs);
   if (common.ok && path.basename(common.value) === '.git') {
     return path.dirname(common.value);
@@ -232,7 +238,7 @@ async function mainRepoRoot(cwd: string, deps: McLaunchDeps): Promise<string | u
 async function ensureWorktreesIgnored(
   repoRoot: string,
   worktreeCwd: string,
-  deps: McLaunchDeps,
+  deps: McWorktreeDeps,
 ): Promise<void> {
   const check = await deps.git.run(['check-ignore', '-q', worktreeCwd], repoRoot);
   if (check.code === 0) {

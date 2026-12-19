@@ -1,3 +1,4 @@
+import { trackChatPanel } from './backgroundPanelTabs';
 import { MissionControlArtifacts } from './missionControlArtifacts';
 import { MissionControlDocuments } from './missionControlDocuments';
 import {
@@ -10,6 +11,7 @@ import {
   MissionControlDevServers,
   type DevServerConfirmation,
 } from './missionControlDevServers';
+import { runCandidateRequest, type CandidatePort } from './missionControlCandidates';
 import type { ServerActionResult } from '../localInference/server';
 import { parseLocalServerRequest, type LocalServerRequest } from './localInferenceServers';
 import type { DevServers } from '../process/devServers';
@@ -194,7 +196,21 @@ export interface McLaunchPort {
     key: McPresetRow['key'],
     origin: McSettingOrigin,
   ): Promise<string | undefined>;
-  launch(request: McLaunchRequest): Promise<McLaunchResult>;
+  /**
+   * `remember: false`なら、最近使ったrepoと前回の起動オプションに残さない。
+   * `background: true`なら、見ているタブを隠さずに会話を開く。
+   */
+  launch(
+    request: McLaunchRequest,
+    options?: { remember?: boolean; background?: boolean },
+  ): Promise<McLaunchResult>;
+  /** `baseCommit`からworktreeを作る（複数案の比較。Issue #2439）。会話は開かない。 */
+  createWorktree?(
+    cwd: string,
+    baseCommit: string,
+  ): Promise<{ ok: true; cwd: string } | { ok: false; error: string }>;
+  /** 複数案の比較（Issue #2439）。 */
+  candidates?: CandidatePort | undefined;
 }
 
 const TAB_REQUIRED =
@@ -472,6 +488,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
     trackWebviewInputFocus(panel);
+    // 背面で開いた会話のタブに隠されたとき、表示し直せるようにする（Issue #2439）
+    trackChatPanel(panel);
     let wasVisible = panel.visible;
     panel.webview.html = renderMissionControlHtml(
       panel.webview,
@@ -638,6 +656,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'devServers':
         this.handleDevServers(m);
+        return;
+      case 'candidates':
+        this.handleCandidates(m);
         return;
       case 'takeover':
         this.handleTakeover(m);
@@ -1943,6 +1964,29 @@ export class MissionControlViewManager implements vscode.Disposable {
             error: error instanceof Error ? error.message : '開発サーバーを操作できませんでした。',
           }),
       );
+  }
+
+  private handleCandidates(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return;
+    const panel = this.panel;
+    const epoch = this.historyEpoch;
+    const reply = (result: Record<string, unknown>) => {
+      if (this.panel === panel && epoch === this.historyEpoch) this.postReply(seq, result);
+    };
+    const port = this.launcher?.candidates;
+    if (port === undefined) {
+      reply({ ok: false, error: '複数案の比較はこの画面では使えません。' });
+      return;
+    }
+    void runCandidateRequest(port, message.request, vscode.workspace.isTrusted).then(
+      (candidates) => reply({ ok: true, candidates }),
+      (error: unknown) =>
+        reply({
+          ok: false,
+          error: error instanceof Error ? error.message : '複数案を操作できませんでした。',
+        }),
+    );
   }
 
   /** 詳細で開いている会話。要求の宛先が違えば`undefined`。 */

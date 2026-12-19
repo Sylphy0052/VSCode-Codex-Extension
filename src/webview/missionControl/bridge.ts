@@ -2,6 +2,7 @@ import { ArtifactStates } from './artifactStates';
 import type { CapabilitiesView } from '../../provider/capabilities';
 import type { ChildHistoryResult } from '../../provider/childHistoryTypes';
 import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
+import type { CandidateRequest, CandidateResult } from './candidateProtocol';
 import type { DevServerRequest, DevServerResult } from './devServerProtocol';
 import type { RestoreRequest, RestoreResult } from './restoreProtocol';
 import type { TakeoverRequest, TakeoverResult } from './takeoverProtocol';
@@ -123,6 +124,8 @@ export interface ReplyResult {
   portPreview?: PreviewResult | undefined;
   /** `devServers`の応答（Issue #2430）。 */
   devServers?: DevServerResult | undefined;
+  /** `candidates`の応答（Issue #2439）。 */
+  candidates?: CandidateResult | undefined;
   /** `takeover`の応答（Issue #2428）。 */
   takeover?: TakeoverResult | undefined;
   /** `restore`の応答（Issue #2429）。 */
@@ -323,6 +326,8 @@ export interface Bridge {
   ): Promise<ReplyResult>;
   /** 会話の作業フォルダーの開発サーバーの一覧・起動・停止（Issue #2430）。 */
   devServers(conversationKey: string, request: DevServerRequest): Promise<ReplyResult>;
+  /** 複数案の開始・比較・適用（Issue #2439）。 */
+  candidates(request: CandidateRequest): Promise<ReplyResult>;
   /** 会話の担当CLIの交代（Issue #2428）。 */
   takeover(target: McTarget, request: TakeoverRequest): Promise<ReplyResult>;
   /** 会話とファイルの復元（Issue #2429）。 */
@@ -556,6 +561,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           artifact: message.artifact,
           portPreview: message.portPreview,
           devServers: message.devServers,
+          candidates: message.candidates,
           takeover: message.takeover,
           restore: message.restore,
           git: message.git,
@@ -748,6 +754,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       call({ type: 'previews', conversationKey, expectedRevision, request }),
     devServers: (conversationKey, request) =>
       call({ type: 'devServers', conversationKey, request }),
+    candidates: (request) => call({ type: 'candidates', request }),
     takeover: (to, request) => call({ type: 'takeover', ...targetOnly(to), request }),
     restore: (to, request) => call({ type: 'restore', ...targetOnly(to), request }),
     artifactStates,

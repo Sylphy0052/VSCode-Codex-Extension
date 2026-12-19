@@ -7,6 +7,7 @@
  */
 
 import type { ArtifactRequest, ArtifactResult, ArtifactUpdate } from './artifactProtocol';
+import type { CandidateRequest, CandidateResult } from './candidateProtocol';
 import type { DevServerRequest, DevServerResult } from './devServerProtocol';
 import type { RestoreRequest, RestoreResult } from './restoreProtocol';
 import type { TakeoverRequest, TakeoverResult } from './takeoverProtocol';
@@ -1441,6 +1442,8 @@ export type McHostMessage =
       portPreview?: PreviewResult | undefined;
       /** `devServers`の応答（Issue #2430）。 */
       devServers?: DevServerResult | undefined;
+      /** `candidates`の応答（Issue #2439）。 */
+      candidates?: CandidateResult | undefined;
       /** `takeover`の応答（Issue #2428）。 */
       takeover?: TakeoverResult | undefined;
       /** `restore`の応答（Issue #2429）。 */
@@ -1852,6 +1855,8 @@ export type McWebviewMessage =
       conversationKey: string;
       request: DevServerRequest;
     }
+  /** 複数案の開始・比較・適用（Issue #2439）。 */
+  | { type: 'candidates'; seq: number; request: CandidateRequest }
   /** 担当CLIの交代（Issue #2428）。 */
   | ({ type: 'takeover'; seq: number; request: TakeoverRequest } & McTarget)
   /** 会話とファイルの復元（Issue #2429）。 */
