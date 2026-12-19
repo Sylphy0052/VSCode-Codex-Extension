@@ -193,6 +193,8 @@ import { TakeoverOwners } from './takeover/owners';
 import { Takeovers } from './takeover/transfer';
 import { readUncommittedChanges } from './view/missionControlTakeover';
 import { Restorer } from './restore/restorer';
+import { CandidateComparisons, type CandidateSession } from './candidates/service';
+import { runVerifyCommand } from './verification/commandRunner';
 import { captureSourceIdentity } from './verification/sourceIdentity';
 import { spawnDevServer } from './process/devServerSpawn';
 import { groupListensOn } from './process/portOwner';
@@ -468,6 +470,8 @@ const TAKEOVER_OWNERS_KEY = 'agent.takeoverOwners.v1';
 
 /** 利用量の履歴の保持日数の整理を試みる間隔（6時間。作業履歴と同じ）。 */
 const TURN_USAGE_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** 複数案の会話が止まったかを見に行く間隔（Issue #2439）。 */
+const CANDIDATE_OBSERVE_INTERVAL_MS = 5_000;
 
 /** Mission Controlから選んだセッションを変える操作（Issue #2160）。受け付けたら1行残す。 */
 const SESSION_OP_KINDS: ReadonlySet<SessionControlAction['kind']> = new Set([
@@ -3319,6 +3323,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   setTurnUsageSink((report) => {
     turnUsage.appendSync(report);
     usageForecastRunner.enqueue(report);
+    candidates.recordUsage(report);
   });
   pruneTurnUsage();
   const turnUsagePruneTimer = setInterval(pruneTurnUsage, TURN_USAGE_PRUNE_INTERVAL_MS);
@@ -3507,6 +3512,112 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       },
     };
   };
+  const missionControlLauncher = createMissionControlLauncher({
+    resolveRepo: missionControlRepoResolver,
+    globalState: context.globalState,
+    sessionCwds: () => [
+      ...currentWindowSessions().map((session) => session.cwd),
+      ...sessionHubReader
+        .getOthers()
+        .flatMap((window) => window.sessions.map((session) => session.cwd)),
+    ],
+    historyCwds: async () =>
+      (await store.list({ scope: 'all', workspaceFolders: [], maxEntries: 200 })).sessions.map(
+        (session) => session.cwd,
+      ),
+    // Todoからの起動（Issue #2180）は送らずに入力欄へ入れる。先に会話を開いてから入れる
+    open: (provider, cwd, prompt, launchSettings, draft) =>
+      openSessionWithDraft(
+        {
+          open: openMissionControlChat,
+          insertDraft: (p, id, text) =>
+            (p === 'codex' ? chat : claudeChat).insertComposerDraft(id, text),
+          warn: (message) => log.warn(message),
+        },
+        provider,
+        cwd,
+        prompt,
+        launchSettings,
+        draft,
+      ),
+    loadModels: async () => {
+      await Promise.all([settings.modelCandidates('codex'), settings.modelCandidates('claude')]);
+    },
+    catalog: launchCatalog,
+    localEndpoints: () => {
+      const { endpoints, warnings } = readLocalInferenceEndpoints();
+      // 画面の表示中は繰り返し呼ばれるため、同じ警告を何度も残さない（Issue #2436）
+      const joined = warnings.join('\n');
+      if (joined !== lastEndpointWarnings) {
+        for (const warning of warnings) {
+          log.warn(warning);
+        }
+      }
+      lastEndpointWarnings = joined;
+      return listEndpointModels(endpoints);
+    },
+    settingFiles: launchSettingFiles,
+    log,
+  });
+  /** 案の状態を決めるのに使う、開いている会話。共通画面だけで開いている会話も含める。 */
+  const candidateSessions = (): CandidateSession[] => [
+    ...currentWindowManagedSessions().map(({ provider, threadId, cwd, activity }) => ({
+      provider,
+      threadId,
+      cwd: cwd ?? '',
+      busy: activity !== 'idle',
+      needsReply: activity === 'approvalPending',
+    })),
+    ...[...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()].flatMap(
+      ({ provider, threadId, cwd, request }) =>
+        provider === 'antigravity'
+          ? []
+          : [{ provider, threadId, cwd, busy: request !== undefined, needsReply: false }],
+    ),
+  ];
+  // 画面を閉じても案の順番を進めるので、画面とは別に持つ（Issue #2439）
+  const candidates = new CandidateComparisons({
+    git: withSafeGitConfig(nodeGitCommandRunner),
+    memento: context.workspaceState,
+    sessions: candidateSessions,
+    createWorktree: async (cwd, baseCommit) =>
+      (await missionControlLauncher.createWorktree?.(cwd, baseCommit)) ?? {
+        ok: false,
+        error: '作業フォルダーを作れません。',
+      },
+    // 案の作業フォルダーと設定は、次の新規起動の候補や既定値にしない
+    launch: async (request) => {
+      const result = await missionControlLauncher.launch(request, { remember: false });
+      if (!result.ok) return result;
+      return result.threadId === undefined
+        ? { ok: false, error: '会話を開けませんでした。' }
+        : { ok: true, threadId: result.threadId };
+    },
+    confirm: async ({ message, detail, button }) =>
+      (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button,
+    unsaved: (root) =>
+      vscode.workspace.textDocuments
+        .filter(
+          (doc) =>
+            doc.isDirty && doc.uri.scheme === 'file' && isPathWithinRoot(doc.uri.fsPath, root),
+        )
+        .map((doc) => vscode.workspace.asRelativePath(doc.uri)),
+    capture: captureSourceIdentity,
+    runCommand: runVerifyCommand,
+    realpath: (target) => fsPromises.realpath(target),
+    now: Date.now,
+    homeDir: nodeLocatorDeps.homedir(),
+    log,
+  });
+  const observeCandidates = (): void => candidates.observe();
+  // 一度も動かないまま止まった会話と、共通画面だけの会話は、状態の変化が届かないので見に行く
+  const candidateTimer = setInterval(observeCandidates, CANDIDATE_OBSERVE_INTERVAL_MS);
+  context.subscriptions.push(
+    candidates,
+    { dispose: () => clearInterval(candidateTimer) },
+    chat.onDidChangeState(observeCandidates),
+    claudeChat.onDidChangeState(observeCandidates),
+  );
   // ブラウザー版のタブ（Issue #2517）。接続ごとにManagerを1つ作り、更新を全部へ配る
   const webMissionControls = new Set<MissionControlViewManager>();
   // ブラウザーのタブ用（Issue #2517）は`webOpenings`（タブ用の履歴の照合表）を渡す。履歴の一覧・
@@ -3570,56 +3681,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       controlSessionAnywhere,
       context.extensionUri,
       log,
-      createMissionControlLauncher({
-        resolveRepo: missionControlRepoResolver,
-        globalState: context.globalState,
-        sessionCwds: () => [
-          ...currentWindowSessions().map((session) => session.cwd),
-          ...sessionHubReader
-            .getOthers()
-            .flatMap((window) => window.sessions.map((session) => session.cwd)),
-        ],
-        historyCwds: async () =>
-          (await store.list({ scope: 'all', workspaceFolders: [], maxEntries: 200 })).sessions.map(
-            (session) => session.cwd,
-          ),
-        // Todoからの起動（Issue #2180）は送らずに入力欄へ入れる。先に会話を開いてから入れる
-        open: (provider, cwd, prompt, launchSettings, draft) =>
-          openSessionWithDraft(
-            {
-              open: openMissionControlChat,
-              insertDraft: (p, id, text) =>
-                (p === 'codex' ? chat : claudeChat).insertComposerDraft(id, text),
-              warn: (message) => log.warn(message),
-            },
-            provider,
-            cwd,
-            prompt,
-            launchSettings,
-            draft,
-          ),
-        loadModels: async () => {
-          await Promise.all([
-            settings.modelCandidates('codex'),
-            settings.modelCandidates('claude'),
-          ]);
-        },
-        catalog: launchCatalog,
-        localEndpoints: () => {
-          const { endpoints, warnings } = readLocalInferenceEndpoints();
-          // 画面の表示中は繰り返し呼ばれるため、同じ警告を何度も残さない（Issue #2436）
-          const joined = warnings.join('\n');
-          if (joined !== lastEndpointWarnings) {
-            for (const warning of warnings) {
-              log.warn(warning);
-            }
-          }
-          lastEndpointWarnings = joined;
-          return listEndpointModels(endpoints);
-        },
-        settingFiles: launchSettingFiles,
-        log,
-      }),
+      { ...missionControlLauncher, candidates },
       hostPort,
       {
         lifecycle: (op, targets) => {

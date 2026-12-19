@@ -86,6 +86,7 @@ describe('checkWebMessage', () => {
     },
     { type: 'previews', seq: 2, conversationKey: 'k', expectedRevision: 0 },
     { type: 'devServers', seq: 2, conversationKey: 'k', request: { op: 'list' } },
+    { type: 'candidates', seq: 2, request: { kind: 'list' } },
     {
       type: 'takeover',
       seq: 2,

@@ -10,6 +10,7 @@ import {
   MissionControlDevServers,
   type DevServerConfirmation,
 } from './missionControlDevServers';
+import { runCandidateRequest, type CandidatePort } from './missionControlCandidates';
 import type { DevServers } from '../process/devServers';
 import { runRestoreRequest, type RestorePort } from './missionControlRestore';
 import { runTakeoverRequest, type TakeoverPort } from './missionControlTakeover';
@@ -194,6 +195,8 @@ export interface McLaunchPort {
     cwd: string,
     baseCommit: string,
   ): Promise<{ ok: true; cwd: string } | { ok: false; error: string }>;
+  /** 複数案の比較（Issue #2439）。 */
+  candidates?: CandidatePort | undefined;
 }
 
 const TAB_REQUIRED =
@@ -637,6 +640,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'devServers':
         this.handleDevServers(m);
+        return;
+      case 'candidates':
+        this.handleCandidates(m);
         return;
       case 'takeover':
         this.handleTakeover(m);
@@ -1928,6 +1934,29 @@ export class MissionControlViewManager implements vscode.Disposable {
             error: error instanceof Error ? error.message : '開発サーバーを操作できませんでした。',
           }),
       );
+  }
+
+  private handleCandidates(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return;
+    const panel = this.panel;
+    const epoch = this.historyEpoch;
+    const reply = (result: Record<string, unknown>) => {
+      if (this.panel === panel && epoch === this.historyEpoch) this.postReply(seq, result);
+    };
+    const port = this.launcher?.candidates;
+    if (port === undefined) {
+      reply({ ok: false, error: '複数案の比較はこの画面では使えません。' });
+      return;
+    }
+    void runCandidateRequest(port, message.request, vscode.workspace.isTrusted).then(
+      (candidates) => reply({ ok: true, candidates }),
+      (error: unknown) =>
+        reply({
+          ok: false,
+          error: error instanceof Error ? error.message : '複数案を操作できませんでした。',
+        }),
+    );
   }
 
   /** 詳細で開いている会話。要求の宛先が違えば`undefined`。 */

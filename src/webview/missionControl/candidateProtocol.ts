@@ -124,6 +124,7 @@ export type CandidateRequest =
   /** 止まっている案の差分を読み直す。 */
   | { kind: 'inspect'; id: string }
   | { kind: 'verify'; id: string }
+  | { kind: 'stopVerify'; id: string }
   | { kind: 'prepare'; id: string; candidateId: string }
   | { kind: 'apply'; id: string; candidateId: string; token: string }
   /** 一覧から外す。作業フォルダーと会話は残る。 */
@@ -131,6 +132,8 @@ export type CandidateRequest =
 
 export interface CandidateResult {
   comparisons: ComparisonView[];
+  /** `start`で作った比較。確認で取りやめたら無い。 */
+  startedId?: string | undefined;
   preparation?: CandidatePreparation | undefined;
   /** 操作の結果の1文。 */
   message?: string | undefined;

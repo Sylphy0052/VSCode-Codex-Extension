@@ -56,7 +56,6 @@ function create(overrides: Partial<CandidateDeps> = {}): CandidateComparisons {
     runCommand: runVerifyCommand,
     realpath: (target) => fs.promises.realpath(target),
     now: () => now,
-    changed: () => undefined,
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
     ...overrides,
   });
@@ -240,7 +239,9 @@ describe('受入の確認（Issue #2439）', () => {
   it('全案を同じコマンドで確かめ、合格と不合格を分ける', async () => {
     const { service, id, first } = await settled({ command: 'test -f ok.txt' });
     write(first, 'ok.txt', 'ok\n');
-    await service.verify(id);
+    await (
+      await service.verify(id)
+    ).done;
     const verdicts = service.list()[0]!.candidates.map((candidate) => candidate.verdict);
     expect(verdicts.map((verdict) => [verdict?.outcome, verdict?.stale])).toEqual([
       ['pass', false],
@@ -250,7 +251,9 @@ describe('受入の確認（Issue #2439）', () => {
 
   it('確かめた後に案が変わったら、結果を今の内容のものとして扱わない', async () => {
     const { service, id, first } = await settled({ command: 'true' });
-    await service.verify(id);
+    await (
+      await service.verify(id)
+    ).done;
     write(first, 'later.txt', 'x\n');
     await service.inspect(id);
     const [one, two] = service.list()[0]!.candidates;
@@ -259,14 +262,35 @@ describe('受入の確認（Issue #2439）', () => {
 
   it('終了コードが無い結果は、不合格ではなく未確認にする', async () => {
     const { service, id } = await settled({ command: 'kill -9 $$' });
-    await service.verify(id);
+    await (
+      await service.verify(id)
+    ).done;
     expect(service.list()[0]!.candidates[0]!.verdict).toMatchObject({ outcome: 'unknown' });
+  });
+
+  it('途中で止めたら、合格にも不合格にもせず、残りの案を確かめない', async () => {
+    const { service, id } = await settled({ command: 'sleep 30' });
+    const { started, done } = await service.verify(id);
+    expect(started).toBe(true);
+    expect(service.list()[0]!.candidates[0]!.verifying).toBe(true);
+    await expect(service.prepare(id, '1')).rejects.toThrow('受入を確認しています');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    service.stopVerify(id);
+    await done;
+    const [one, two] = service.list()[0]!.candidates;
+    expect(one).toMatchObject({
+      verifying: false,
+      verdict: { outcome: 'unknown', reason: '中断' },
+    });
+    expect(two!.verdict).toBeUndefined();
   });
 
   it('確認で取りやめたら実行しない', async () => {
     const { service, id, first } = await settled({ command: 'touch ran.txt' });
     confirm.mockResolvedValueOnce(false);
-    await service.verify(id);
+    await (
+      await service.verify(id)
+    ).done;
     expect(fs.existsSync(path.join(first, 'ran.txt'))).toBe(false);
   });
 });

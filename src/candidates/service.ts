@@ -80,8 +80,6 @@ export interface CandidateDeps {
   runCommand(options: RunVerifyCommandOptions): Promise<VerifyCommandResult>;
   realpath(target: string): Promise<string>;
   now(): number;
-  /** 状態が変わった。画面が開いていれば読み直す。 */
-  changed(): void;
   homeDir?: string | undefined;
   log: Logger;
 }
@@ -266,8 +264,11 @@ export class CandidateComparisons {
     this.save();
   }
 
-  /** 止まっている案を1つずつ、共通のコマンドで確かめる。 */
-  async verify(id: string): Promise<string> {
+  /**
+   * 止まっている案を1つずつ、共通のコマンドで確かめる。確認が取れたところで返り、実行は`done`で
+   * 待つ。案の数だけ時間がかかり、画面の応答待ちに収まらないことがあるため。
+   */
+  async verify(id: string): Promise<{ started: boolean; done: Promise<void> }> {
     const comparison = this.find(id);
     const { command } = comparison;
     if (command === undefined) throw new Error('受入の確認コマンドが決まっていません。');
@@ -282,32 +283,29 @@ export class CandidateComparisons {
       detail: `${command}\n\n各案の作業フォルダーで、1つずつ実行します。コマンドから呼ばれるスクリプトは、案が書き換えていることがあります。`,
       button: '実行する',
     });
-    if (!confirmed) return '受入の確認を取りやめました。';
+    if (!confirmed) return { started: false, done: Promise.resolve() };
     if (this.verifying.has(id)) throw new Error('受入を確認しています。終わるまでお待ちください。');
     const controller = new AbortController();
     this.verifying.set(id, controller);
-    this.deps.changed();
-    let skipped = 0;
-    try {
-      for (const candidate of targets) {
-        // 先の案を確かめている間に、会話が再び動いた案は確かめない
-        if (
-          controller.signal.aborted ||
-          this.stateOf(candidate, this.deps.sessions()) !== 'stopped'
-        ) {
-          skipped += 1;
-          continue;
+    const work = async (): Promise<void> => {
+      try {
+        for (const candidate of targets) {
+          if (controller.signal.aborted) return;
+          // 先の案を確かめている間に、会話が再び動いた案は確かめない
+          if (this.stateOf(candidate, this.deps.sessions()) !== 'stopped') continue;
+          candidate.verdict = await this.judge(comparison, candidate, command, controller.signal);
+          this.save();
         }
-        candidate.verdict = await this.judge(comparison, candidate, command, controller.signal);
-        this.save();
+      } finally {
+        this.verifying.delete(id);
       }
-    } finally {
-      this.verifying.delete(id);
-      this.deps.changed();
-    }
-    return skipped === 0
-      ? '受入を確認しました。'
-      : `受入を確認しました。会話が動いている${skipped}個の案は確かめていません。`;
+    };
+    return { started: true, done: work() };
+  }
+
+  /** 受入の確認を途中で止める。実行中のコマンドも終わらせる。 */
+  stopVerify(id: string): void {
+    this.verifying.get(id)?.abort();
   }
 
   /** 適用する内容と、適用先の今の状態を見せる。ここでは何も書かない。 */
@@ -505,10 +503,21 @@ export class CandidateComparisons {
     command: string,
     signal: AbortSignal,
   ): Promise<StoredVerdict> {
-    const before = await this.snapshot(comparison, candidate);
+    let before: CandidateSnapshot;
+    try {
+      before = await this.snapshot(comparison, candidate);
+    } catch (error: unknown) {
+      const reason = `差分を読めませんでした: ${errorText(error)}`;
+      return { tree: '', outcome: 'unknown', reason, durationMs: 0, output: '' };
+    }
     const result = await this.deps.runCommand({ command, cwd: candidate.cwd ?? '', signal });
     // コマンドが追跡対象を書き換えることもあるので、終わった後の内容で比べ直す
-    this.remember(candidate, await this.snapshot(comparison, candidate));
+    try {
+      this.remember(candidate, await this.snapshot(comparison, candidate));
+    } catch (error: unknown) {
+      candidate.snapshot = undefined;
+      this.deps.log.warn(`複数案の比較: 差分を読めませんでした: ${errorText(error)}`);
+    }
     const reason = result.timedOut
       ? '時間切れ'
       : result.aborted
@@ -699,6 +708,5 @@ export class CandidateComparisons {
     ).catch((error: unknown) => {
       this.deps.log.warn(`複数案の比較を保存できませんでした: ${errorText(error)}`);
     });
-    this.deps.changed();
   }
 }

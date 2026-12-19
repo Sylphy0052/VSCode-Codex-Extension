@@ -263,6 +263,18 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .takeover label { display: block; margin-top: 8px; }
 .takeover textarea { display: block; width: 100%; box-sizing: border-box; }
 .takeover .artifact-list > .btn { margin-top: 8px; }
+.help-box.candidate-box { box-sizing: border-box; width: min(1060px, 96vw); max-height: 92vh; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.candidate-form, .candidate-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.candidate-form label { display: grid; gap: 2px; }
+.candidate-box select { max-width: 100%; }
+.candidate-form fieldset { min-width: 0; display: grid; gap: 6px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
+.candidate-scroll { overflow-x: auto; }
+.candidate-scroll table { width: 100%; }
+.candidate-scroll th { text-align: left; padding: 2px 10px 2px 0; }
+.candidate-scroll td { vertical-align: top; padding: 6px 10px 6px 0; border-top: 1px solid var(--vscode-panel-border); overflow-wrap: anywhere; }
+.candidate-scroll ul { margin: 4px 0; padding-left: 18px; max-height: 30vh; overflow-y: auto; }
+.candidate-text { margin: 4px 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.candidate-path { color: var(--vscode-descriptionForeground); font-size: 11px; }
 .restore ul { margin: 4px 0; padding-left: 18px; overflow-wrap: anywhere; }
 .restore-points { max-height: 40vh; overflow-y: auto; }
 .restore-points li { margin-bottom: 4px; }

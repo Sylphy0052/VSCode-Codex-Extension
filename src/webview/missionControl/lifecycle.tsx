@@ -192,6 +192,8 @@ export function LaunchSettingsFields(props: {
   provider: McProvider;
   value: McLaunchSettings;
   disabled: boolean;
+  /** プリセットを使わない画面（複数案の比較）で、選択欄を出さない。 */
+  hidePresets?: boolean;
   onChange: (next: McLaunchSettings) => void;
   /** プリセットを選んだら、そのproviderへ切り替える。 */
   onProvider: (provider: McProvider) => void;
@@ -233,34 +235,40 @@ export function LaunchSettingsFields(props: {
         ) : null}
         {isLocal ? null : (
           <>
-            <label>
-              プリセット
-              <select
-                class="text-input"
-                aria-label="プリセット"
-                value={value.preset ?? ''}
-                disabled={props.disabled}
-                onChange={(e) => {
-                  const name = e.currentTarget.value;
-                  const next = choices.presets.find((p) => p.name === name);
-                  if (next !== undefined && next.provider !== provider) {
-                    props.onProvider(next.provider);
-                    props.onChange({ preset: next.name });
-                  } else {
-                    props.onChange(
-                      normalizeLaunchSettings(provider, { ...value, preset: next?.name }, choices),
-                    );
-                  }
-                }}
-              >
-                <option value="">使わない</option>
-                {choices.presets.map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.name}（{PROVIDER_LABELS[p.provider]}）
-                  </option>
-                ))}
-              </select>
-            </label>
+            {props.hidePresets ? null : (
+              <label>
+                プリセット
+                <select
+                  class="text-input"
+                  aria-label="プリセット"
+                  value={value.preset ?? ''}
+                  disabled={props.disabled}
+                  onChange={(e) => {
+                    const name = e.currentTarget.value;
+                    const next = choices.presets.find((p) => p.name === name);
+                    if (next !== undefined && next.provider !== provider) {
+                      props.onProvider(next.provider);
+                      props.onChange({ preset: next.name });
+                    } else {
+                      props.onChange(
+                        normalizeLaunchSettings(
+                          provider,
+                          { ...value, preset: next?.name },
+                          choices,
+                        ),
+                      );
+                    }
+                  }}
+                >
+                  <option value="">使わない</option>
+                  {choices.presets.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name}（{PROVIDER_LABELS[p.provider]}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label>
               model
               <select
