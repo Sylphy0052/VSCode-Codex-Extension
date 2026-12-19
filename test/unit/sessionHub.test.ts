@@ -522,6 +522,28 @@ describe('SessionHubReader', () => {
     expect(sessions[1]?.skills).toBeUndefined();
   });
 
+  it('ローカル推論の接続先は、この端末のURLだけを取り込む（Issue #2435）', async () => {
+    const { reader, internals } = makeReader();
+    const other = randomUUID();
+    await putSessionFile(
+      other,
+      fileBody(other, [
+        session('ok', { localBaseUrl: 'http://127.0.0.1:11434' }),
+        session('remote', { localBaseUrl: 'http://192.0.2.1:11434' }),
+        session('junk', { localBaseUrl: 1 as never }),
+        session('cloud'),
+      ]),
+    );
+    await internals.reconcileAll();
+    const sessions = reader.getOthers()[0]?.sessions ?? [];
+    expect(sessions.map((s) => s.localBaseUrl)).toEqual([
+      'http://127.0.0.1:11434',
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('stale（mtimeまたはupdatedAtが45秒超）のウィンドウは除外する', async () => {
     const { reader, internals } = makeReader();
     const oldMtime = randomUUID();

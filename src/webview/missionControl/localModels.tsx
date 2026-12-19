@@ -2,7 +2,14 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
-import type { McLocalEndpoint, McLocalModel, McLocalModelRef, McModelMemory } from './protocol';
+import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
+import type {
+  McLocalEndpoint,
+  McLocalModel,
+  McLocalModelRef,
+  McLocalServer,
+  McModelMemory,
+} from './protocol';
 
 /** 前の応答を受け取ってから、次に聞くまでの間隔。 */
 const POLL_MS = 5_000;
@@ -136,6 +143,109 @@ export function LocalModelFreshness(props: { endpoint: McLocalEndpoint }): JSX.E
   );
 }
 
+const SERVER_STATE_LABELS: Record<McLocalServer['state'], string> = {
+  running: '動作中',
+  starting: '応答待ち',
+  unresponsive: '応答なし',
+  stopped: '停止中',
+};
+
+/** 推論サーバーの状態・起動元・利用中の会話（Issue #2435）。 */
+export function describeServer(server: McLocalServer): string {
+  const owner =
+    server.owner === 'external'
+      ? '（外部で起動。ここからは止められません）'
+      : server.owner === 'extension'
+        ? '（拡張機能が起動）'
+        : '';
+  const users =
+    server.users.length === 0 ? 'なし' : server.users.map((title) => `「${title}」`).join('、');
+  return `推論サーバー: ${SERVER_STATE_LABELS[server.state]}${owner}。利用中の会話: ${users}`;
+}
+
+interface ServerOutcome {
+  ok: boolean;
+  text: string;
+  /** 操作の後の状態。次に聞き直した状態（`seen`と別の値）が届くまで、これを出す。 */
+  server: McLocalServer | undefined;
+  seen: McLocalServer | undefined;
+}
+
+/** 推論サーバーの状態と、起動・停止のボタン（Issue #2435）。 */
+export function LocalServerStatus(props: {
+  bridge: Bridge;
+  endpoint: McLocalEndpoint;
+}): JSX.Element | null {
+  const { bridge, endpoint } = props;
+  const latest = useRef(endpoint.server);
+  latest.current = endpoint.server;
+  const [isBusy, setIsBusy] = useState(false);
+  const [outcome, setOutcome] = useState<ServerOutcome | undefined>(undefined);
+  const server =
+    outcome?.server !== undefined && outcome.seen === endpoint.server
+      ? outcome.server
+      : endpoint.server;
+  if (server === undefined) {
+    return null;
+  }
+  const run = async (action: 'start' | 'stop'): Promise<void> => {
+    setIsBusy(true);
+    setOutcome(undefined);
+    const result = await bridge.localServer(endpoint.id, action, server.generation);
+    setIsBusy(false);
+    setOutcome({
+      ok: result.ok,
+      text: (result.ok ? result.message : result.error) ?? '',
+      server: result.server,
+      seen: latest.current,
+    });
+  };
+  const canStart = server.state === 'stopped' && server.unsupported === undefined;
+  const canStop = server.owner === 'extension' && server.unsupported === undefined;
+  const isStopLocked = bridge.browser === true;
+  return (
+    <div data-local-server>
+      <p>{describeServer(server)}</p>
+      {canStart && endpoint.runsOn !== undefined ? (
+        <p>
+          推論が動く場所は「{endpoint.runsOn}」と登録されています。起動すると、この端末で動きます。
+        </p>
+      ) : null}
+      {server.state === 'stopped' && server.unsupported !== undefined ? (
+        <p>{server.unsupported}</p>
+      ) : null}
+      {canStart ? (
+        <button
+          type="button"
+          class="btn"
+          data-local-server-start
+          disabled={isBusy}
+          onClick={() => void run('start')}
+        >
+          {isBusy ? '起動しています…' : '推論サーバーを起動'}
+        </button>
+      ) : null}
+      {canStop ? (
+        <button
+          type="button"
+          class="btn"
+          data-local-server-stop
+          disabled={isBusy || isStopLocked}
+          title={isStopLocked ? BROWSER_UNAVAILABLE_REASON : undefined}
+          onClick={() => void run('stop')}
+        >
+          推論サーバーを停止…
+        </button>
+      ) : null}
+      {outcome === undefined || outcome.text === '' ? null : (
+        <p class={outcome.ok ? undefined : 'error'} role={outcome.ok ? 'status' : 'alert'}>
+          {outcome.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** 会話で使っているモデルが、今の推論先でどうなっているか。 */
 export function describeConversationModel(
   ref: McLocalModelRef,
@@ -169,10 +279,9 @@ export function ConversationModelStatus(props: {
   const endpoint = endpoints?.find((e) => e.id === model.endpointId);
   const current = endpoint?.models.find((m) => m.id === model.modelId);
   // 会話を始めたときと中身が違うモデルの使用量は、この会話のものとして出さない
-  const sameModel =
-    endpoint !== undefined &&
-    (model.baseUrl === undefined || model.baseUrl === endpoint.baseUrl) &&
-    current?.digest === model.modelDigest;
+  const sameEndpoint =
+    endpoint !== undefined && (model.baseUrl === undefined || model.baseUrl === endpoint.baseUrl);
+  const sameModel = sameEndpoint && current?.digest === model.modelDigest;
   return (
     <div class="muted" data-settings-local-model>
       <p>
@@ -181,6 +290,9 @@ export function ConversationModelStatus(props: {
       </p>
       {sameModel ? <ModelMemoryLine model={current} /> : null}
       {endpoint === undefined ? null : <LocalModelFreshness endpoint={endpoint} />}
+      {sameEndpoint ? (
+        <LocalServerStatus key={endpoint.baseUrl} bridge={bridge} endpoint={endpoint} />
+      ) : null}
     </div>
   );
 }

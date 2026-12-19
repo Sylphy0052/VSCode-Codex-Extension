@@ -2,7 +2,11 @@ import { buildSync } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { McLocalEndpoint, McLocalModelRef } from '../../src/webview/missionControl/protocol';
+import type {
+  McLocalEndpoint,
+  McLocalModelRef,
+  McLocalServer,
+} from '../../src/webview/missionControl/protocol';
 
 /** 会話の設定欄に出すモデルの状態（Issue #2436）だけを、配布物と同じ変換で動かす。 */
 const bundle = buildSync({
@@ -44,7 +48,11 @@ const endpoint = (over: Partial<McLocalEndpoint> = {}): McLocalEndpoint => ({
 const timeOf = (ms: number) => new Date(ms).toLocaleTimeString();
 
 /** 聞かれるたびに`replies`の先頭から返す。尽きたら最後の応答を繰り返す。 */
-async function show(replies: (McLocalEndpoint[] | undefined)[], model = MODEL) {
+async function show(
+  replies: (McLocalEndpoint[] | undefined)[],
+  model = MODEL,
+  bridge: Record<string, unknown> = {},
+) {
   const { window } = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     pretendToBeVisual: true,
@@ -63,11 +71,12 @@ async function show(replies: (McLocalEndpoint[] | undefined)[], model = MODEL) {
   const { mount } = window as unknown as {
     mount: (bridge: unknown, model: McLocalModelRef | null) => void;
   };
-  mount({ localEndpoints }, model);
+  mount({ localEndpoints, ...bridge }, model);
   await vi.advanceTimersByTimeAsync(100);
   return {
     localEndpoints,
     text: () => window.document.getElementById('root')?.textContent ?? '',
+    button: () => window.document.querySelector<HTMLButtonElement>('[data-local-server] button'),
     next: () => vi.advanceTimersByTimeAsync(5_100),
     unmount: () => mount({ localEndpoints }, null),
     setHidden: (hidden: boolean) =>
@@ -283,5 +292,86 @@ describe('会話で使っているモデルのVRAM使用量と解放予定（Iss
     expect(view.text()).toContain('VRAMの使用量: 0 MiB');
     await view.next();
     expect(view.text()).toContain('VRAMの使用量: 1 MiB未満');
+  });
+});
+
+describe('推論サーバーの状態と、起動・停止のボタン（Issue #2435）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const withServer = (server: McLocalServer, over: Partial<McLocalEndpoint> = {}) =>
+    endpoint({ server, ...over });
+  const STOPPED: McLocalServer = { state: 'stopped', users: [] };
+  const OWNED: McLocalServer = {
+    state: 'running',
+    owner: 'extension',
+    generation: 'g1',
+    users: ['会話A', '会話B'],
+  };
+
+  it('停止中なら起動でき、結果と起動後の状態をすぐに出す', async () => {
+    const localServer = vi.fn(() =>
+      Promise.resolve({ ok: true, message: '推論サーバーを起動しました', server: OWNED }),
+    );
+    const view = await show([[withServer(STOPPED)]], MODEL, { localServer });
+    expect(view.text()).toContain('推論サーバー: 停止中');
+    view.button()?.click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(localServer).toHaveBeenCalledWith('gpu', 'start', undefined);
+    expect(view.text()).toContain('推論サーバーを起動しました');
+    expect(view.text()).toContain('動作中（拡張機能が起動）');
+    expect(view.text()).toContain('利用中の会話: 「会話A」、「会話B」');
+  });
+
+  it('別の場所で動くと登録した接続先は、起動するとこの端末で動くことを知らせる', async () => {
+    const remote = withServer(STOPPED, { runsOn: 'GPUサーバー室' });
+    const view = await show([[remote], [withServer(OWNED, { runsOn: 'GPUサーバー室' })]]);
+    expect(view.text()).toContain('起動すると、この端末で動きます');
+    await view.next();
+    expect(view.text()).not.toContain('起動すると、この端末で動きます');
+  });
+
+  it('停止は、見ていたサーバーの世代を付けて求め、断られた理由を出す', async () => {
+    const localServer = vi.fn(() =>
+      Promise.resolve({ ok: false, error: '使用中の会話があるため止めません', server: OWNED }),
+    );
+    const view = await show([[withServer(OWNED)]], MODEL, { localServer });
+    view.button()?.click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(localServer).toHaveBeenCalledWith('gpu', 'stop', 'g1');
+    expect(view.text()).toContain('使用中の会話があるため止めません');
+  });
+
+  it('操作の後に聞き直した状態が届いたら、そちらを出す', async () => {
+    const localServer = () => Promise.resolve({ ok: true, message: '起動', server: OWNED });
+    const external: McLocalServer = { state: 'running', owner: 'external', users: [] };
+    const view = await show([[withServer(STOPPED)], [withServer(external)]], MODEL, {
+      localServer,
+    });
+    view.button()?.click();
+    await vi.advanceTimersByTimeAsync(100);
+    await view.next();
+    expect(view.text()).toContain('外部で起動');
+    expect(view.button()).toBeNull();
+  });
+
+  it('ブラウザー版では停止を押せない', async () => {
+    const view = await show([[withServer(OWNED)]], MODEL, { browser: true });
+    expect(view.button()?.disabled).toBe(true);
+  });
+
+  it('対応していない環境では、ボタンの代わりに理由を出す', async () => {
+    const view = await show([[withServer({ ...STOPPED, unsupported: 'Linuxだけ対応' })]]);
+    expect(view.text()).toContain('Linuxだけ対応');
+    expect(view.button()).toBeNull();
+  });
+
+  it('以前の接続先で始めた会話には、今の接続先のサーバーを操作させない', async () => {
+    const view = await show([[withServer(OWNED, { baseUrl: 'http://127.0.0.1:9' })]]);
+    expect(view.text()).not.toContain('推論サーバー:');
   });
 });

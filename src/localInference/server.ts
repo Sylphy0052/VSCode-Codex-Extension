@@ -311,7 +311,7 @@ export class InferenceServers {
       return fail(shown.refusal);
     }
     if (!(await confirm(shown.users))) {
-      return fail('推論サーバーの停止を取りやめました');
+      return { ok: true, message: '停止を取りやめました。推論サーバーは動いたままです' };
     }
     // 確認を出している間に、起動し直されたり、会話が増えたり動き出したりしていれば止めない
     const current = await this.checkStop(baseUrl, address, generation);

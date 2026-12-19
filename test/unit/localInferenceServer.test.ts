@@ -336,7 +336,7 @@ describe('停止', () => {
     const host = new FakeHost();
     const { servers, generation } = await startedServer(host);
     const result = await servers.stop(URL_A, generation, () => Promise.resolve(false));
-    expect(result.ok).toBe(false);
+    expect(result.message).toContain('取りやめました');
     expect(host.signals).toEqual([]);
   });
 

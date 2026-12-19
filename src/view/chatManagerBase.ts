@@ -36,6 +36,7 @@ import { localTransferMessage, type LocalBlockedTransfer } from '../localInferen
 import { reflexJudgeDeps } from '../reflex/reflexJudge';
 import type { Logger } from '../log';
 import type { SessionModelSettings } from '../sessionModelSettings';
+import type { LocalModelRef } from '../localInference/localSessions';
 import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
 import type { LoopController } from '../loop/loopController';
 import type {
@@ -1048,6 +1049,8 @@ export interface ManagedChatSession {
   purpose?: string | undefined;
   /** 目的を要約したときのブランチ名（Issue #2172）。取れなければ`undefined`。 */
   branch?: string | undefined;
+  /** ローカルの会話の接続先とモデル（Issue #2435）。クラウドの会話なら`undefined`。 */
+  localModel?: LocalModelRef | undefined;
 }
 
 /**
@@ -1423,10 +1426,14 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         replyUnread: entry.replyUnread === true,
         purpose: entry.purpose,
         branch: entry.purposeBranch,
+        localModel: this.localModelRef(entry),
       });
     }
     return sessions;
   }
+
+  /** 会話が使うローカルのモデル。クラウドの会話なら`undefined`。 */
+  protected abstract localModelRef(entry: TPanel): LocalModelRef | undefined;
 
   onSessionEnded?: (endpoint: SessionEndpoint) => void;
 

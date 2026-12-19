@@ -1,5 +1,4 @@
 import type { LocalInferenceEndpoint } from '../localInference/endpoint';
-import type { LocalEndpointModels } from '../localInference/endpointModels';
 import type { LocalInferenceChoice } from '../localInference/launch';
 import { createHash } from 'node:crypto';
 import type { ClaudeDefaults } from '../claude/settingsJson';
@@ -21,6 +20,7 @@ import type {
   McLaunchDefaults,
   McLaunchProviderChoices,
   McLaunchSettings,
+  McLocalEndpoint,
   McPresetPreview,
   McPresetRow,
   McProvider,
@@ -151,7 +151,7 @@ function providerChoices(provider: McProvider, catalog: LaunchCatalog): McLaunch
 export function buildLaunchChoices(
   catalog: LaunchCatalog,
   defaults: Record<string, McLaunchDefaults>,
-  localEndpoints: readonly LocalEndpointModels[] = [],
+  localEndpoints: readonly McLocalEndpoint[] = [],
 ): McLaunchChoices {
   return {
     providers: {

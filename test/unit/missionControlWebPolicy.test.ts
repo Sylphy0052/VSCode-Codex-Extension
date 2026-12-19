@@ -5,6 +5,7 @@ describe('checkWebMessage', () => {
   it.each([
     { type: 'ready' },
     { type: 'launch', seq: 1 },
+    { type: 'localServer', seq: 1, endpointId: 'gpu', action: 'start' },
     { type: 'templates', seq: 1, repoKey: 'r' },
     { type: 'templateSave', seq: 1, repoKey: 'r', template: {} },
     { type: 'lifecycle', seq: 1, op: 'archive', targets: [] },
@@ -72,6 +73,9 @@ describe('checkWebMessage', () => {
     },
     { type: 'gitChange', seq: 2, request: { action: 'preview', token: 't' } },
     { type: 'lifecycle', seq: 2, op: 'delete', targets: [] },
+    // 停止の確認はVS Codeに出る（Issue #2435）
+    { type: 'localServer', seq: 2, endpointId: 'gpu', action: 'stop', generation: 'g' },
+    { type: 'localServer', seq: 2, endpointId: 'gpu' },
     { type: 'runTaskOp', seq: 2, op: 'stop', runId: 'r', taskId: 't' },
     { type: 'runOp', seq: 2, op: 'switch', runId: 'r' },
     { type: 'runOp', seq: 2, op: 'suspend', runId: 'r' },

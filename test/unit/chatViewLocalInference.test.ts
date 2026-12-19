@@ -150,6 +150,8 @@ describe('Codexの会話をローカルの推論先で始める', () => {
     // 会話の設定欄で、読み込みの状態を調べるモデル（Issue #2436）
     const settings = await manager.controlSessionAsync('thread-1', { kind: 'sessionSettings' });
     expect(settings.settings?.localModel).toEqual({ ...SELECTION, baseUrl: ENDPOINT.baseUrl });
+    // 推論サーバーを使う会話として、ほかのウィンドウへ知らせる接続先（Issue #2435）
+    expect(manager.managedSessions()[0]?.localModel?.baseUrl).toBe(ENDPOINT.baseUrl);
   });
 
   it('照合に通らなければ、外部のモデルでも始めない', async () => {
