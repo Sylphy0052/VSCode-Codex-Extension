@@ -70,6 +70,7 @@ export function ModelMemoryLine(props: { model: McLocalModel | undefined }): JSX
 /**
  * 一覧を取れなかった接続先は、最後に分かった状態をその時刻のまま残す。
  * 使用量と解放予定は、その後に解放されたか確かめられないため残さない（Issue #2437）。
+ * 推論サーバーが止まっていれば、読み込んだモデルも残っていないので「導入済み」に戻す（Issue #2435）。
  */
 export function mergeLocalEndpoints(
   previous: readonly McLocalEndpoint[],
@@ -81,7 +82,11 @@ export function mergeLocalEndpoints(
       ? endpoint
       : {
           ...endpoint,
-          models: last.models.map((model) => ({ ...model, memory: undefined })),
+          models: last.models.map((model) => ({
+            ...model,
+            memory: undefined,
+            ...(endpoint.server?.state === 'stopped' ? { status: 'installed' as const } : {}),
+          })),
           observedAt: last.observedAt,
         };
   });
@@ -171,6 +176,9 @@ interface ServerOutcome {
   seen: McLocalServer | undefined;
 }
 
+const isSameServer = (a: McLocalServer, b: McLocalServer): boolean =>
+  a.state === b.state && a.owner === b.owner && a.generation === b.generation;
+
 /** 推論サーバーの状態と、起動・停止のボタン（Issue #2435）。 */
 export function LocalServerStatus(props: {
   bridge: Bridge;
@@ -200,6 +208,8 @@ export function LocalServerStatus(props: {
       seen: latest.current,
     });
   };
+  // 操作の後にサーバーの状態が変わったら、前の操作の結果は今の状態と食い違うので出さない
+  const isOutcomeCurrent = outcome?.server === undefined || isSameServer(outcome.server, server);
   const canStart = server.state === 'stopped' && server.unsupported === undefined;
   const canStop = server.owner === 'extension' && server.unsupported === undefined;
   const isStopLocked = bridge.browser === true;
@@ -237,7 +247,7 @@ export function LocalServerStatus(props: {
           推論サーバーを停止…
         </button>
       ) : null}
-      {outcome === undefined || outcome.text === '' ? null : (
+      {outcome === undefined || outcome.text === '' || !isOutcomeCurrent ? null : (
         <p class={outcome.ok ? undefined : 'error'} role={outcome.ok ? 'status' : 'alert'}>
           {outcome.text}
         </p>

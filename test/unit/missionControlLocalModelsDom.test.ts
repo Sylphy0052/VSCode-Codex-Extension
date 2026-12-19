@@ -347,16 +347,39 @@ describe('推論サーバーの状態と、起動・停止のボタン（Issue #
   });
 
   it('操作の後に聞き直した状態が届いたら、そちらを出す', async () => {
-    const localServer = () => Promise.resolve({ ok: true, message: '起動', server: OWNED });
+    const localServer = () => Promise.resolve({ ok: true, message: '起動しました', server: OWNED });
     const external: McLocalServer = { state: 'running', owner: 'external', users: [] };
     const view = await show([[withServer(STOPPED)], [withServer(external)]], MODEL, {
       localServer,
     });
     view.button()?.click();
     await vi.advanceTimersByTimeAsync(100);
+    expect(view.text()).toContain('起動しました');
     await view.next();
     expect(view.text()).toContain('外部で起動');
+    expect(view.text()).not.toContain('起動しました');
     expect(view.button()).toBeNull();
+  });
+
+  it('サーバーの状態が同じ間は、利用中の会話が変わっても操作の結果を出し続ける', async () => {
+    const localServer = () =>
+      Promise.resolve({ ok: false, error: '使用中の会話があるため止めません', server: OWNED });
+    const view = await show([[withServer(OWNED)], [withServer({ ...OWNED, users: [] })]], MODEL, {
+      localServer,
+    });
+    view.button()?.click();
+    await vi.advanceTimersByTimeAsync(100);
+    await view.next();
+    expect(view.text()).toContain('利用中の会話: なし');
+    expect(view.text()).toContain('使用中の会話があるため止めません');
+  });
+
+  it('サーバーが止まったら、前に読み込んだモデルを読み込み済みと表示しない', async () => {
+    const down = withServer(STOPPED, { models: [], error: '接続できません' });
+    const view = await show([[withServer(OWNED)], [down]]);
+    expect(view.text()).toContain('状態: 読み込み済み');
+    await view.next();
+    expect(view.text()).toContain('状態: 導入済み');
   });
 
   it('ブラウザー版では停止を押せない', async () => {

@@ -109,7 +109,7 @@ export function describeLocalLaunch(launch: LocalLaunch): string {
       : `推論が動く場所（利用者の申告）: ${endpoint.runsOn}`;
   const small =
     contextTokens < RECOMMENDED_CONTEXT_TOKENS
-      ? `\n文脈の上限が${contextTokens.toLocaleString('en-US')}トークンと小さいため、長い会話では前半が失われます。Ollamaの環境変数 OLLAMA_CONTEXT_LENGTH で増やせます`
+      ? `\n文脈の上限が${contextTokens.toLocaleString('en-US')}トークンと小さいため、長い会話では前半が失われます。拡張機能から推論サーバーを起動するなら設定 agent.localInference.contextLength、それ以外はOllamaの環境変数 OLLAMA_CONTEXT_LENGTH で増やせます`
       : '';
   return [
     `ローカルの推論先「${endpoint.label}」（${endpoint.baseUrl}）のモデル ${modelId} で動いています。${runsOn}`,
