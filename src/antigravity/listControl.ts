@@ -12,6 +12,8 @@ export const MAX_REMEMBERED_SENDS = 200;
 /** 同じ操作IDの送信を1回だけ行い、2回目からは1回目の結果（断った理由も含む）を返す。 */
 export class SendLog {
   private readonly results = new Map<string, Promise<ListControlOutcome>>();
+  /** 結果が決まった操作ID。まだ決まっていないものは捨てない（捨てると届き直しで2回送る）。 */
+  private readonly settled = new Set<string>();
 
   once(
     operationId: string,
@@ -21,10 +23,19 @@ export class SendLog {
     if (known !== undefined) return { isRepeat: true, outcome: known };
     const outcome = run();
     this.results.set(operationId, outcome);
-    if (this.results.size > MAX_REMEMBERED_SENDS) {
-      const [oldest] = this.results.keys();
-      if (oldest !== undefined) this.results.delete(oldest);
-    }
+    const settle = (): void => {
+      this.settled.add(operationId);
+      this.forgetOld();
+    };
+    outcome.then(settle, settle);
     return { isRepeat: false, outcome };
+  }
+
+  private forgetOld(): void {
+    for (const id of this.results.keys()) {
+      if (this.results.size <= MAX_REMEMBERED_SENDS) return;
+      if (!this.settled.delete(id)) continue;
+      this.results.delete(id);
+    }
   }
 }

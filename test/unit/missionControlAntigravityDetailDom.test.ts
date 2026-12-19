@@ -292,6 +292,31 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.detail()?.textContent).toContain('実行モード: 既定');
   });
 
+  it('再描画の前に2回押しても、1回だけ送る', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.type('続けて');
+    const form = d.detail()?.querySelector('form') as HTMLFormElement;
+    form.requestSubmit();
+    form.requestSubmit();
+    await tick();
+    expect(d.sent()).toHaveLength(1);
+  });
+
+  it('打ち切った送信は、別の行へ移って戻っても同じ操作IDで送り直す', async () => {
+    const other = tabRow({ key: 'session:antigravity:w1:a2', threadId: 'a2', title: '別の会話' });
+    const d = await openList();
+    await d.show(tabRow(), other);
+    await d.select('タブの会話');
+    await d.type('続けて');
+    await d.click('送信');
+    await tick(61_000);
+    await d.select('別の会話');
+    await d.select('タブの会話');
+    await d.click('送信');
+    expect(d.sent()[1]?.operationId).toBe(d.sent()[0]?.operationId);
+  });
+
   it('別の行へ移っても、書きかけの指示を残す', async () => {
     const other = tabRow({ key: 'session:antigravity:w1:a2', threadId: 'a2', title: '別の会話' });
     const d = await openList();

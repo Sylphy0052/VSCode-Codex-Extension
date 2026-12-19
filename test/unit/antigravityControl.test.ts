@@ -86,12 +86,17 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
     expect(isAllowed({})).toBe(false);
   });
 
-  it('送信の控えは上限を超えたら古いものから捨てる', async () => {
+  it('送信の控えは上限を超えたら、結果の決まった古いものから捨てる', async () => {
     const log = new SendLog();
     const run = vi.fn(async () => 'sent' as const);
+    log.once('pending', () => new Promise(() => undefined));
     for (let i = 0; i <= MAX_REMEMBERED_SENDS; i += 1) log.once(String(i), run);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(log.once('pending', run).isRepeat).toBe(true);
     expect(log.once(String(MAX_REMEMBERED_SENDS), run).isRepeat).toBe(true);
-    expect(log.once('1', run).isRepeat).toBe(true);
-    expect(log.once('0', run).isRepeat).toBe(false);
+    // 未確定の1件を残すので、結果の決まった古いものを2件捨てる
+    expect(log.once('2', run).isRepeat).toBe(true);
+    expect(log.once('1', run).isRepeat).toBe(false);
   });
 });

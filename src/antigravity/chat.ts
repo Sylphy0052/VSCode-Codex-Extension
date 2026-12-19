@@ -476,7 +476,10 @@ export class AntigravityChats {
       return tab.controlFromList(action);
     };
     if (action.action !== 'send') return { outcome: await run(), isRepeat: false };
-    const { isRepeat, outcome } = this.listSends.once(action.operationId, run);
+    const { isRepeat, outcome } = this.listSends.once(
+      JSON.stringify([threadId, cwd, action.operationId]),
+      run,
+    );
     return { outcome: await outcome, isRepeat };
   }
   getActiveComposerTarget() {
@@ -751,7 +754,11 @@ class Chat implements ActiveComposerTarget {
     };
   }
 
-  /** 一覧からの操作（Issue #2654）。断るときは理由を例外で返し、タブの入力欄には触れない。 */
+  /**
+   * 一覧からの操作（Issue #2654）。断るときは理由を例外で返し、タブの入力欄には触れない。
+   * 受け付けた後に送信が失敗したときは、一覧へはもう結果を返しているので、タブから送ったときと
+   * 同じく本文をタブの入力欄へ戻す（`send`のcatch）。
+   */
   async controlFromList(m: McAntigravityAction): Promise<ListControlOutcome> {
     check(this.cwd);
     // つながっていないときに確かめる先がタブなので、表示だけは接続の確認より先に通す
@@ -785,6 +792,7 @@ class Chat implements ActiveComposerTarget {
       throw new Error(
         'モデルか実行モードがタブ側で変わりました。今の設定を確かめてから送り直してください。',
       );
+    if (this.review?.busy) throw new Error('文書レビューの応答が終わってから送ってください。');
     if (this.turns) {
       if (this.box.snapshot().length)
         throw new Error(
@@ -793,7 +801,6 @@ class Chat implements ActiveComposerTarget {
       await this.handle({ type: 'queue', text, model, mode });
       return 'queued';
     }
-    if (this.review?.busy) throw new Error('文書レビューの応答が終わってから送ってください。');
     const message = { type: 'send' as const, text, model, mode };
     this.checkSend(state, message);
     this.automation.interrupt();

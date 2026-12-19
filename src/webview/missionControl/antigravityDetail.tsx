@@ -35,8 +35,13 @@ export function antigravityFacts(session: McAntigravitySession): string {
 const newOperationId = (): string =>
   `agy-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-/** 会話ごとの下書き。別の行へ移っても残す。 */
-export type AntigravityDrafts = Map<string, string>;
+type SendAction = Extract<McAntigravityAction, { action: 'send' }>;
+
+/** 会話ごとの下書きと、応答が無いまま打ち切った送信。別の行へ移っても残す。 */
+export interface AntigravityDrafts {
+  texts: Map<string, string>;
+  unanswered: Map<string, SendAction>;
+}
 
 /** 選んだAntigravityのタブの会話詳細（Issue #2654）。一覧から行える操作だけを出す。 */
 export function AntigravityDetail(props: {
@@ -47,20 +52,23 @@ export function AntigravityDetail(props: {
 }): JSX.Element {
   const { session, bridge, drafts } = props;
   const { tab } = session;
-  const [draft, setDraftState] = useState(drafts.get(session.key) ?? '');
+  const [draft, setDraftState] = useState(drafts.texts.get(session.key) ?? '');
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState('');
-  // 応答が無いまま打ち切った送信。届いていたときに2回送らないよう、同じ内容なら同じIDで送り直す
-  const unanswered = useRef<Extract<McAntigravityAction, { action: 'send' }>>(undefined);
+  // 再描画を待たずに読める実行中の印。キーの連打で同じ指示を別のIDで2回送らないようにする
+  const isRunning = useRef(false);
 
   const setDraft = (text: string): void => {
-    drafts.set(session.key, text);
+    drafts.texts.set(session.key, text);
     setDraftState(text);
   };
-  const run = async (action: McAntigravityAction): Promise<ReplyResult> => {
+  const run = async (action: McAntigravityAction): Promise<ReplyResult | undefined> => {
+    if (isRunning.current) return undefined;
+    isRunning.current = true;
     setIsBusy(true);
     setError('');
     const result = await bridge.antigravityControl(session, action);
+    isRunning.current = false;
     setIsBusy(false);
     if (!result.ok) setError(result.error ?? '操作に失敗しました');
     else if (result.message) props.onToast(result.message);
@@ -69,16 +77,19 @@ export function AntigravityDetail(props: {
   const send = async (): Promise<void> => {
     if (isBusy || draft.trim() === '') return;
     const { model, mode = '' } = session;
-    const last = unanswered.current;
-    const action =
+    // 応答が無いまま打ち切った送信は届いていたかもしれないので、同じ内容なら同じIDで送り直す
+    const last = drafts.unanswered.get(session.key);
+    const action: SendAction =
       last?.text === draft && last.model === model && last.mode === mode
         ? last
-        : { action: 'send' as const, text: draft, model, mode, operationId: newOperationId() };
+        : { action: 'send', text: draft, model, mode, operationId: newOperationId() };
     const result = await run(action);
-    unanswered.current = result.timedOut === true ? action : undefined;
+    if (result === undefined) return;
+    if (result.timedOut === true) drafts.unanswered.set(session.key, action);
+    else drafts.unanswered.delete(session.key);
     if (result.ok) setDraft('');
   };
-  const setting = (
+  const renderSetting = (
     name: 'model' | 'mode',
     label: string,
     choices: readonly McAntigravityModel[],
@@ -136,7 +147,7 @@ export function AntigravityDetail(props: {
         )}
       </div>
       <div class="launch-grid">
-        {tab.models.length === 0 ? null : setting('model', 'モデル', tab.models)}
+        {tab.models.length === 0 ? null : renderSetting('model', 'モデル', tab.models)}
         {/* 自動で承認する範囲を決めるので、ブラウザーからは変えられない。値は見せる */}
         {tab.modes.length === 0 ? null : bridge.browser === true ? (
           <p class="notice">
@@ -144,7 +155,7 @@ export function AntigravityDetail(props: {
             （変更はVS Codeで行います）
           </p>
         ) : (
-          setting('mode', '実行モード', tab.modes)
+          renderSetting('mode', '実行モード', tab.modes)
         )}
       </div>
       <form

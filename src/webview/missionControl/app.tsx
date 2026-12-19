@@ -536,7 +536,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   );
   // 一覧から操作できるのは、タブで開いている会話だけ（Issue #2654）
   const antigravityTabs = useMemo(() => antigravity.filter(isAntigravityTab), [antigravity]);
-  const antigravityDrafts = useRef<AntigravityDrafts>(new Map());
+  const antigravityDrafts = useRef<AntigravityDrafts>({ texts: new Map(), unanswered: new Map() });
   const rowIds = useMemo(
     () => [
       ...pending.map(pendingRowId),

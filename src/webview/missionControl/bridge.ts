@@ -149,7 +149,7 @@ export interface ReplyResult {
   choices?: McLaunchChoices | undefined;
   localEndpoints?: McLocalEndpoint[] | undefined;
   /** 応答が来ないまま打ち切ったか。届いて実行された可能性が残る。 */
-  timedOut?: boolean;
+  timedOut?: boolean | undefined;
   /** `antigravityModels`の応答（Issue #2653）。 */
   antigravityModels?: McAntigravityModel[] | undefined;
   server?: McLocalServer | undefined;
