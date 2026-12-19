@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { ClaudeStreamSession, type ClaudeSpawnPort } from '../../src/claude/streamSession';
+import {
+  ClaudeStreamSession,
+  type ClaudeSpawnPort,
+  type LaunchInference,
+} from '../../src/claude/streamSession';
 import { emptyClaudeConfig } from '../../src/claude/types';
 import type { Logger } from '../../src/log';
 import { setTurnUsageSink } from '../../src/provider/turnUsageSink';
@@ -15,7 +19,7 @@ const fakeLogger: Logger = {
 
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';
 
-function setup(): {
+function setup(inference: LaunchInference = 'cloud'): {
   session: ClaudeStreamSession;
   proc: FakeChildProcess;
   reports: TurnUsageReport[];
@@ -37,6 +41,7 @@ function setup(): {
     undefined,
     spawnProcess,
   );
+  session.setLocalInferenceResolver(() => inference);
   session.start({
     cwd: '/w',
     target: { kind: 'new' },
@@ -81,6 +86,44 @@ describe('ClaudeStreamSession: ターンごとの利用量の受け渡し（Issu
     // 2ターン目は累計の差（60/15）で、累計そのものではない
     expect(JSON.stringify(finals[1]!.models)).toContain('60');
     expect(JSON.stringify(finals[1]!.models)).not.toContain('160');
+  });
+
+  it.each<{ name: string; inference: LaunchInference; costUsd: number | undefined }>([
+    { name: '外部のモデル', inference: 'cloud', costUsd: 0.5 },
+    {
+      name: 'ローカルのモデル',
+      inference: {
+        endpoint: { id: 'gpu', label: 'GPU', baseUrl: 'http://127.0.0.1:11434' },
+        modelId: 'gpt-oss:20b',
+        contextTokens: 65_536,
+        modelDigest: 'sha-1',
+      },
+      costUsd: undefined,
+    },
+  ])('$nameの会話の費用は$costUsdとし、トークン数は渡す（Issue #2422）', (c) => {
+    const { session, proc, reports } = setup(c.inference);
+    session.refreshSessionCost();
+    const request = proc.writes
+      .map((w) => JSON.parse(w) as { request_id?: string; request?: { subtype?: string } })
+      .find((w) => w.request?.subtype === 'get_usage');
+    proc.emitStdout(
+      JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: request?.request_id,
+          response: { session: { total_cost_usd: c.costUsd ?? 0.5, model_usage: {} } },
+        },
+      }),
+    );
+    expect(session.getState().sessionCost?.totalCostUsd).toBe(c.costUsd);
+
+    session.send('1回目');
+    proc.emitStdout(result('turn-1', 100, 10, 0.5));
+    const models = reports.find((r) => r.turnId === 'turn-1')?.models;
+    expect(models).toHaveLength(1);
+    expect(models?.[0]).toMatchObject({ inputTokens: 100, outputTokens: 10 });
+    expect(models?.[0]?.costUsd).toBe(c.costUsd);
   });
 
   it('同じresultが再送されても二重に渡さない', () => {

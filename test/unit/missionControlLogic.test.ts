@@ -507,6 +507,14 @@ describe('中央の列の行定義（Issue #2554）', () => {
   });
 });
 
+describe('新規セッションの箱の高さ（Issue #2422）', () => {
+  it('窓より長い内容は箱の中でスクロールし、起動ボタンへ届く', () => {
+    expect(MISSION_CONTROL_STYLES).toMatch(
+      /\.help-box\.launch-box \{[^}]*max-height: 96vh; overflow-y: auto;/u,
+    );
+  });
+});
+
 describe('Issue・PR/MRの箱の幅（Issue #2590）', () => {
   it('箱の幅は.history-boxより強い指定で決め、gridの列を中身の長さで広げない', () => {
     // 箱には.history-boxも付く。同じ詳細度の.forge-boxだと、後にある.history-boxの幅に負ける

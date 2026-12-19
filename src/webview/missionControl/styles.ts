@@ -214,7 +214,7 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .composer-queue { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .composer-queue button { width: 100%; text-align: left; white-space: pre-wrap; word-break: break-word; }
 .warn { color: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow)); }
-.launch-box { width: min(560px, 92vw); display: grid; gap: 8px; }
+.help-box.launch-box { box-sizing: border-box; width: min(560px, 92vw); max-height: 96vh; overflow-y: auto; display: grid; gap: 8px; }
 .launch-box label { display: grid; gap: 2px; }
 .capabilities-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .capabilities-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 0.92em; }
