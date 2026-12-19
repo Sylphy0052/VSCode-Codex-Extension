@@ -17,6 +17,7 @@ import {
   lastNonEmptyAgentMessageText,
   type ChatState,
 } from '../../../src/appserver/chatState';
+import { NEW_CODEX_TURN_USAGE } from '../../../src/appserver/codexTurnUsage';
 import { AppServerConnection, type ServerRequest } from '../../../src/appserver/connection';
 import {
   buildDisabledMcpServersOverlay,
@@ -138,7 +139,8 @@ function isApprovalRequest(method: string): boolean {
  * 起動コストより独立性を優先する。
  */
 export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurnResult> {
-  let state: ChatState = initialChatState;
+  // 新しいスレッドの累計は0から始まる（`ChatSession.start`と同じ基準）。無いと内訳を計算できない
+  let state: ChatState = { ...initialChatState, codexTurnUsage: NEW_CODEX_TURN_USAGE };
   let onEvent: (() => void) | undefined;
   /**
    * 想定していないサーバー要求。
@@ -209,6 +211,8 @@ export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurn
           ? { web_search: 'cached', ...PLUGINS_DISABLED_CONFIG_OVERLAY }
           : {}),
       },
+      // 百回を超える計測の会話を、利用者のセッション一覧へ残さない
+      ...(request.researchOnly === true ? { ephemeral: true } : {}),
     };
     record('request', { method: 'thread/start', params: startParams });
     const started = await connection.request('thread/start', startParams);
