@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import * as vscode from 'vscode';
 
 /**
@@ -48,6 +49,9 @@ export function check(cwd: string): void {
 /** 作ったばかりのworktreeを記録し、以後の作業フォルダーに使う実パスを返す。 */
 export async function recordWorktree(cwd: string): Promise<string> {
   const real = realpathSync(cwd);
+  // 親までのリンクは認め、worktree自体が別の場所へのリンクに差し替わっていれば記録しない
+  if (real !== join(realpathSync(dirname(cwd)), basename(cwd)))
+    throw new Error('作ったworktreeが別の場所へのリンクに変わっています。');
   // 消えたworktreeの記録はここで落とす
   const kept = recorded().filter((v) => v !== real && isUnchanged(v));
   await state?.update(WORKTREES_KEY, [...kept, real]);

@@ -315,6 +315,7 @@ import {
   LastOutputTracker,
   outputFingerprint,
 } from './view/missionControlModel';
+import { toBrowserLauncher } from './view/antigravityLaunch';
 import {
   createMissionControlLauncher,
   readMissionControlReplyWaitMs,
@@ -3779,14 +3780,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       context.extensionUri,
       log,
       {
-        ...missionControlLauncher,
+        ...(web ? toBrowserLauncher(missionControlLauncher) : missionControlLauncher),
         candidates,
-        // 選び直しの欄はVS Codeに出るので、ブラウザーからの起動では求めない（Issue #2653）
-        ...(web && {
-          launchAntigravity: (request) =>
-            missionControlLauncher.launchAntigravity?.(request, { canChoose: false }) ??
-            Promise.resolve({ ok: false, error: 'Antigravityは使えません' }),
-        }),
       },
       hostPort,
       {

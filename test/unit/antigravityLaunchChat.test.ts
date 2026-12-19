@@ -15,6 +15,7 @@ const bridge = vi.hoisted(() => ({
   postMessage: vi.fn(),
   showQuickPick: vi.fn(),
   request: vi.fn(),
+  cliModels: vi.fn(async () => new Map()),
 }));
 
 vi.mock('../../src/htmlReport', () => ({
@@ -86,7 +87,7 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
     if (!bridge.hasCli) throw new Error('CLIが無い');
     return 'agy';
   },
-  cliModels: async () => new Map(),
+  cliModels: bridge.cliModels,
   Acp: class {
     running = true;
     initialize() {
@@ -181,15 +182,56 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
     expect(bridge.disposePanel).toHaveBeenCalled();
   });
 
-  it.each([{ model: 'cli-only' }, { mode: 'auto' }])(
-    'ブラウザーからは選び直しを求めず失敗にする: %j',
-    async (patch) => {
-      await expect(launch({ ...patch, canChoose: false })).rejects.toThrow('利用できません');
-      expect(bridge.showQuickPick).not.toHaveBeenCalled();
+  it.each([
+    [{ model: 'cli-only' }, '利用できません'],
+    [{ mode: 'auto' }, '自動で承認'],
+  ])('ブラウザーからは選び直しを求めず失敗にする: %j', async (patch, message) => {
+    await expect(launch({ ...patch, canChoose: false })).rejects.toThrow(message);
+    expect(bridge.showQuickPick).not.toHaveBeenCalled();
+    expect(calls('session/prompt')).toEqual([]);
+    expect(bridge.disposePanel).toHaveBeenCalled();
+  });
+
+  const startsIn = (mode: string) =>
+    agy({
+      'session/new': () => ({
+        sessionId: 's',
+        models: { currentModelId: 'm', availableModels: [{ modelId: 'm' }] },
+        modes: {
+          currentModeId: mode,
+          availableModes: [{ id: 'default' }, { id: 'plan' }, { id: mode }],
+        },
+      }),
+    });
+
+  it.each(['auto', 'accept-edits'])(
+    'CLIの既定が操作を自動で承認するなら、ブラウザーからは既定のまま始めない: %s',
+    async (mode) => {
+      startsIn(mode);
+      await expect(launch({ mode: '', canChoose: false })).rejects.toThrow('自動で承認');
       expect(calls('session/prompt')).toEqual([]);
       expect(bridge.disposePanel).toHaveBeenCalled();
     },
   );
+
+  it('CLIの既定が自動承認でも、ブラウザーからPlanを選べば始め、VS Codeからは既定のまま始める', async () => {
+    startsIn('auto');
+    await expect(launch({ mode: 'plan', canChoose: false })).resolves.toBe('s');
+    expect(calls('session/set_mode')).toEqual([{ sessionId: 's', modeId: 'plan' }]);
+    await expect(launch({ mode: '', canChoose: true })).resolves.toBe('s');
+    expect(calls('session/set_mode')).toHaveLength(1);
+  });
+
+  it('モデルの候補を取得している間は、同じフォルダーの要求でCLIを増やさない', async () => {
+    const [first, second] = await Promise.all([
+      chats.launchModels('test'),
+      chats.launchModels('test'),
+    ]);
+    expect(second).toEqual(first);
+    expect(bridge.cliModels).toHaveBeenCalledTimes(1);
+    await chats.launchModels('test');
+    expect(bridge.cliModels).toHaveBeenCalledTimes(2);
+  });
 
   it.each(['session/new', 'session/set_model', 'session/set_mode'])(
     '使える状態になる前に失敗したら、理由を返して送らない: %s',

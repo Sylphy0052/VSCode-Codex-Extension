@@ -5,6 +5,7 @@ import type {
 } from '../webview/missionControl/protocol';
 import { parseLaunchSettings } from './missionControlLaunchOptions';
 import type { McLaunchResult } from './missionControlLaunch';
+import type { McLaunchPort } from './missionControlView';
 
 /**
  * Mission Controlの起動画面からAntigravityの会話を始める処理（Issue #2653）のうち、vscodeに
@@ -12,7 +13,7 @@ import type { McLaunchResult } from './missionControlLaunch';
  */
 
 /** Antigravityの起動では指定できない項目。 */
-const UNSUPPORTED = [
+const UNSUPPORTED_LAUNCH_KEYS = [
   'effort',
   'approval',
   'preset',
@@ -25,7 +26,7 @@ const UNSUPPORTED = [
 export function parseAntigravitySettings(
   message: Record<string, unknown>,
 ): Pick<McAntigravityLaunchRequest, 'model' | 'mode'> | string {
-  const extra = UNSUPPORTED.filter((key) => {
+  const extra = UNSUPPORTED_LAUNCH_KEYS.filter((key) => {
     const value = message[key];
     return value !== undefined && value !== null && value !== '';
   });
@@ -33,10 +34,11 @@ export function parseAntigravitySettings(
   const settings = parseLaunchSettings({ model: message.model });
   if (typeof settings === 'string') return settings;
   const mode = message.mode ?? '';
-  if (!AGY_MODES.some(([id]) => id === mode)) return '実行モードの指定が不正です';
+  if (typeof mode !== 'string' || !AGY_MODES.some(([id]) => id === mode))
+    return '実行モードの指定が不正です';
   return {
     ...(settings.model === undefined ? {} : { model: settings.model }),
-    ...(mode === '' ? {} : { mode: mode as string }),
+    ...(mode === '' ? {} : { mode }),
   };
 }
 
@@ -120,7 +122,21 @@ export async function launchAntigravitySession(
     deps.warn(`Mission Control: Antigravityの会話を始められませんでした: ${error}`);
     return {
       ok: false,
-      error: request.worktree ? `${error} 作成済みのworktreeは残っています。${cwd}` : error,
+      error: request.worktree ? `${error}（作成済みのworktreeは残っています: ${cwd}）` : error,
     };
   }
+}
+
+/**
+ * ブラウザー版へ渡す起動の口。選び直しの欄はVS Codeに出てブラウザーからは見えないので、
+ * Antigravityの起動では求めない。
+ */
+export function toBrowserLauncher(launcher: McLaunchPort): McLaunchPort {
+  if (launcher.launchAntigravity === undefined) return launcher;
+  return {
+    ...launcher,
+    launchAntigravity: (request) =>
+      launcher.launchAntigravity?.(request, { canChoose: false }) ??
+      Promise.resolve({ ok: false, error: 'Antigravityは使えません' }),
+  };
 }

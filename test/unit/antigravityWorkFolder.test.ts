@@ -57,6 +57,14 @@ describe('Antigravityの作業フォルダーの判定（Issue #2653）', () => 
     expect(trusted(join(root, 'wt'))).toBe(false);
   });
 
+  it('記録する前に別の場所へのリンクへ差し替わっていれば、リンク先も記録しない', async () => {
+    await rename(join(root, 'wt'), join(root, 'other'));
+    await symlink(join(root, 'other'), join(root, 'wt'));
+    await expect(recordWorktree(join(root, 'wt'))).rejects.toThrow('リンク');
+    expect(trusted(join(root, 'other'))).toBe(false);
+    expect(store.size).toBe(0);
+  });
+
   it('信頼していないワークスペースでは、記録があっても許さない', async () => {
     await recordWorktree(join(root, 'wt'));
     workspace.isTrusted = false;

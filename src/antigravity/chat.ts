@@ -55,7 +55,7 @@ import { check, recordWorktree, trusted, useWorktreeState } from './workFolder';
 import { pickSkill, pickPersonalInstruction } from './skills';
 import { ChatQuestions } from './questions';
 import { ConversationContent, permission } from './content';
-import { BRANCH_DRAFT_LIMIT, type State, type Event } from './protocol';
+import { BRANCH_DRAFT_LIMIT, isBrowserAgyMode, type State, type Event } from './protocol';
 import { runSideAsk, type SideAskResult } from './sideAsk';
 import {
   AntigravityReadOnlySession,
@@ -496,6 +496,7 @@ export class AntigravityChats {
     );
     this.attach(panel, cwd, source, draft);
   }
+  private readonly launchModelRequests = new Map<string, ReturnType<typeof sidebarModels>>();
   /** 起動画面から始められない理由（Issue #2653）。始められるなら`undefined`。 */
   findLaunchProblem(cwd: string): string | undefined {
     if (!trusted(cwd))
@@ -507,9 +508,16 @@ export class AntigravityChats {
     }
     return undefined;
   }
+  /** モデルの候補。取得中に同じフォルダーで呼ばれたら、CLIを増やさず同じ結果を返す。 */
   launchModels(cwd: string): ReturnType<typeof sidebarModels> {
     check(cwd);
-    return sidebarModels(cwd, new AbortController().signal);
+    const running = this.launchModelRequests.get(cwd);
+    if (running) return running;
+    const request = sidebarModels(cwd, new AbortController().signal).finally(() =>
+      this.launchModelRequests.delete(cwd),
+    );
+    this.launchModelRequests.set(cwd, request);
+    return request;
   }
   recordWorktree(cwd: string): Promise<string> {
     return recordWorktree(cwd);
@@ -929,7 +937,11 @@ class Chat implements ActiveComposerTarget {
         this.launched = resolve;
         this.connect().then(
           () => reject(new Error('会話を始められませんでした。')),
-          (e: unknown) => reject(new Error(reason(e).includes(loginHint) ? loginHint : reason(e))),
+          (e: unknown) => {
+            // ログインが要るときは、CLIの出力を除いて手順の案内だけを起動画面へ返す
+            const text = reason(e);
+            reject(new Error(text.includes(loginHint) ? loginHint : text));
+          },
         );
       });
     } finally {
@@ -938,7 +950,10 @@ class Chat implements ActiveComposerTarget {
       this.launched = undefined;
     }
   }
-  /** 起動画面の指定を会話へ適用する。選び直しが取り消されたら例外を投げる。 */
+  /**
+   * 起動画面の指定を会話へ適用する。選び直しが取り消されたら例外を投げる。選び直しを求めない
+   * ときは指定のまま適用し、使えない指定なら`restoreHandoffSettings`が例外を投げる。
+   */
   private async applyLaunch(state: State, acp: Acp, launch: AntigravityLaunch): Promise<void> {
     if (!state.models.length) throw new Error('会話で利用できるモデルがありません。' + loginHint);
     const choose = () => resolveSidebarSettings(state, launch, this.abort.signal);
@@ -947,6 +962,11 @@ class Chat implements ActiveComposerTarget {
       : { model: launch.model || state.model, mode: launch.mode || state.mode };
     if (this.abort.signal.aborted) return;
     if (!target) throw new Error('モデルか実行モードの選び直しが取り消されました。');
+    // 「既定」の中身はCLIの設定しだいなので、会話から届いた値で確かめる
+    if (!launch.canChoose && !isBrowserAgyMode(target.mode))
+      throw new Error(
+        '操作を自動で承認する実行モードでは、ブラウザーから始められません。「既定」がこのモードになっているときは、ほかの実行モードを選んでください。',
+      );
     check(this.cwd);
     await restoreHandoffSettings(acp, state, target);
     check(this.cwd);

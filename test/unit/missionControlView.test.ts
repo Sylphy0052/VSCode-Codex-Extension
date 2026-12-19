@@ -567,6 +567,70 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     view.dispose();
   });
 
+  describe('Antigravityの起動（Issue #2653）', () => {
+    const request = { provider: 'antigravity', cwd: '/repo', prompt: '依頼', worktree: false };
+    const send = async (launcher: object, message: object): Promise<unknown> => {
+      const view = new MissionControlViewManager(
+        () => snapshot(0),
+        vi.fn(),
+        Uri.file('/ext') as never,
+        log,
+        { options: vi.fn(), pickFolder: vi.fn(), launch: vi.fn(), ...launcher } as never,
+      );
+      view.show();
+      const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+      const reply = () => panel.webview.sent.find((m) => (m as { type?: string }).type === 'reply');
+      panel.webview.simulateMessage({ seq: 1, ...message });
+      await vi.waitFor(() => expect(reply()).toBeDefined());
+      view.dispose();
+      return reply();
+    };
+
+    it('ほかのCLIの起動へは渡さず、開いた会話のIDか、始められない理由を返す', async () => {
+      const launch = vi.fn();
+      const launchAntigravity = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true, cwd: '/wt', threadId: 's' })
+        .mockResolvedValueOnce({ ok: false, error: '接続できない' });
+      const launcher = { launch, launchAntigravity };
+      const message = { type: 'launch', ...request };
+      expect(await send(launcher, message)).toMatchObject({ ok: true, cwd: '/wt', threadId: 's' });
+      expect(await send(launcher, message)).toMatchObject({ ok: false, error: '接続できない' });
+      expect(launchAntigravity).toHaveBeenCalledWith(request);
+      expect(launch).not.toHaveBeenCalled();
+    });
+
+    it('プリセットのプレビューと、起動の口が無い画面では始めない', async () => {
+      const launchAntigravity = vi.fn();
+      expect(
+        await send({ launchAntigravity }, { type: 'previewPreset', ...request }),
+      ).toMatchObject({ ok: false, error: expect.stringContaining('プリセット') });
+      expect(launchAntigravity).not.toHaveBeenCalled();
+      expect(await send({}, { type: 'launch', ...request })).toMatchObject({ ok: false });
+    });
+
+    it('モデルの候補か、取得できない理由を返し、フォルダーの無い要求は断る', async () => {
+      const antigravityModels = vi
+        .fn()
+        .mockResolvedValueOnce({ models: [{ id: 'm', label: 'M' }], notice: '注意' })
+        .mockResolvedValueOnce({ error: 'CLIが無い' });
+      const message = { type: 'antigravityModels', cwd: '/repo' };
+      expect(await send({ antigravityModels }, message)).toMatchObject({
+        ok: true,
+        antigravityModels: [{ id: 'm', label: 'M' }],
+        message: '注意',
+      });
+      expect(await send({ antigravityModels }, message)).toMatchObject({
+        ok: false,
+        error: 'CLIが無い',
+      });
+      expect(await send({ antigravityModels }, { ...message, cwd: 1 })).toMatchObject({
+        ok: false,
+      });
+      expect(antigravityModels).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('usageHistory: 作業履歴から組んだ推移を返し、読めなければ理由を返す（Issue #2176）', async () => {
     const history = { since: 0, until: 1, days: ['2026-11-26'], series: [] };
     const load = vi.fn().mockResolvedValueOnce(history).mockRejectedValueOnce(new Error('EIO'));

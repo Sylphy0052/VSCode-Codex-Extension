@@ -2,7 +2,7 @@ import type { State } from './protocol';
 
 /**
  * 起動画面から始める会話（Issue #2653）の、使える状態になるまでの期限。
- * CLIの起動から`session/new`の応答までは実測で2.4〜3.0秒（2026-12-20、5回）。混雑や初回の更新に備えて長めに待つ。
+ * 通常は数秒で済む（実測は設計書14.119）。混雑や初回の更新に備えて、その約20倍待つ。
  */
 export const LAUNCH_TIMEOUT_MS = 60_000;
 
@@ -10,7 +10,10 @@ export const LAUNCH_TIMEOUT_MS = 60_000;
 export interface AntigravityLaunch extends Pick<State, 'model' | 'mode'> {
   /** 使える状態になったら1回だけ送る。空なら送らない。 */
   prompt: string;
-  /** 使えないモデル・実行モードを、VS Codeの選択欄で選び直してもらうか。 */
+  /**
+   * 使えないモデル・実行モードを、VS Codeの選択欄で選び直してもらうか。`false`はブラウザーからの
+   * 起動で、選び直しを求めず、操作を自動で承認する実行モードも使わない。
+   */
   canChoose: boolean;
 }
 

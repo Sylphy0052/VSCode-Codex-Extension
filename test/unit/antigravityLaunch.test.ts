@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   launchAntigravitySession,
   readAntigravityModels,
+  toBrowserLauncher,
   type AntigravityLauncher,
 } from '../../src/view/antigravityLaunch';
 import { parseLaunchRequest } from '../../src/view/missionControlLaunch';
@@ -119,6 +120,14 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     expect(result).toMatchObject({ ok: false });
     expect(JSON.stringify(result)).toContain('接続できない');
     expect(JSON.stringify(result)).toContain('/real/wt');
+  });
+
+  it('ブラウザー版へ渡す口では、選び直しを求めない', async () => {
+    const launchAntigravity = vi.fn().mockResolvedValue({ ok: true, cwd: '/repo' });
+    const launcher = { options: vi.fn(), pickFolder: vi.fn(), launch: vi.fn() };
+    await toBrowserLauncher({ ...launcher, launchAntigravity }).launchAntigravity?.(request);
+    expect(launchAntigravity).toHaveBeenCalledWith(request, { canChoose: false });
+    expect(toBrowserLauncher(launcher).launchAntigravity).toBeUndefined();
   });
 
   it('モデルの一覧だけ取れないときは、CLIの既定で始められる', async () => {
