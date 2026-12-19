@@ -12,6 +12,7 @@ import type {
 import { formatSessionTarget, type SessionSummary } from '../orchestrator/sessionBridge';
 import { MESSAGING_MCP_SERVER_NAME } from '../orchestrator/messaging';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 import {
   currentWorkspaceFolder,
   readSessionMessagingEnabled,
@@ -53,6 +54,17 @@ import { ChatQuestions } from './questions';
 import { ConversationContent, permission } from './content';
 import { BRANCH_DRAFT_LIMIT, type State, type Event } from './protocol';
 import { runSideAsk, type SideAskResult } from './sideAsk';
+import {
+  AntigravityReadOnlySession,
+  AntigravityUnavailableError,
+  REVIEW_MODE,
+} from './readOnlySession';
+import {
+  createReviewJail,
+  findJailProblem,
+  findPermissionGrant,
+  type ReviewJail,
+} from './reviewJail';
 
 const viewType = 'antigravity.chat';
 
@@ -157,6 +169,8 @@ type Source = (
       continuation?: Continuation;
       settings?: Pick<State, 'model' | 'mode'>;
       sidebar?: Pick<State, 'model' | 'mode'>;
+      /** 文書レビューの会話（Issue #2636）。隔離の中で動かし、承認の要求をすべて断る。 */
+      review?: { modelId: string; title: string };
     }
   | { kind: 'load' | 'fork'; sessionId: string }
 ) &
@@ -476,7 +490,50 @@ export class AntigravityChats {
     );
     this.attach(panel, cwd, source, draft);
   }
-  private attach(panel: vscode.WebviewPanel, cwd: string, source: Source, draft: string) {
+  /** 文書レビューの会話に使えない理由（Issue #2636）。使えるなら`undefined`。 */
+  async findReviewProblem(cwd: string): Promise<string | undefined> {
+    if (!trusted(cwd)) return '作業フォルダーが、信頼済みで開いている場所ではない';
+    try {
+      executable();
+    } catch {
+      return 'AntigravityのCLIが見つからない';
+    }
+    return findPermissionGrant(homedir()) ?? (await findJailProblem(homedir(), cwd));
+  }
+  /**
+   * 変更を拒否する会話をタブで開く（Issue #2636）。元の会話のフォーカスは奪わない。依頼を送る前に
+   * 使えないと分かったときは{@link AntigravityUnavailableError}を投げる。
+   */
+  async openReview(input: {
+    cwd: string;
+    modelId: string;
+    title: string;
+  }): Promise<AntigravityReadOnlySession> {
+    if (!trusted(input.cwd)) {
+      throw new AntigravityUnavailableError('作業フォルダーが、信頼済みで開いている場所ではない');
+    }
+    const panel = vscode.window.createWebviewPanel(
+      viewType,
+      input.title,
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: true },
+      { retainContextWhenHidden: true },
+    );
+    const { modelId, title } = input;
+    const source: Source = {
+      kind: 'new',
+      autoHandoff: false,
+      autoApprove: false,
+      review: { modelId, title },
+    };
+    const chat = this.attach(panel, input.cwd, source, '');
+    try {
+      return await chat.startReview();
+    } catch (error) {
+      panel.dispose();
+      throw error;
+    }
+  }
+  private attach(panel: vscode.WebviewPanel, cwd: string, source: Source, draft: string): Chat {
     const chat = new Chat(panel, cwd, source, draft, this, this.context.extensionUri);
     this.tabs.add(chat);
     panel.onDidDispose(() => {
@@ -487,6 +544,7 @@ export class AntigravityChats {
       chat.dispose();
       this.onSessionsChanged?.();
     });
+    return chat;
   }
   sidebarData(section: 'agyModels' | 'agyAccount' | 'agyMcp', signal: AbortSignal) {
     const cwd = currentWorkspaceFolder()?.uri.fsPath ?? '';
@@ -576,6 +634,14 @@ class Chat implements ActiveComposerTarget {
   private registration: SessionMessagingRegistration | undefined;
   private advisor: Advisor | undefined;
   readonly messagingId = randomUUID();
+
+  private review: AntigravityReadOnlySession | undefined;
+  private jail: ReviewJail | undefined;
+  /** 画面の準備ができるまでの通知。レビューの会話は画面を待たずに始めるため、溜めて後で渡す。 */
+  private beforeReady: Event[] | undefined;
+  private get reviewSource() {
+    return this.source.kind === 'new' ? this.source.review : undefined;
+  }
 
   private historyTitle = 'Antigravity';
   endpoint(): SessionEndpoint | undefined {
@@ -780,6 +846,60 @@ class Chat implements ActiveComposerTarget {
     this.automation.loop.stop('manual');
     this.live = false;
     this.acp?.dispose();
+    this.jail?.dispose();
+  }
+  /** 文書レビューの会話を始める。開けなければ例外を投げる。 */
+  async startReview(): Promise<AntigravityReadOnlySession> {
+    this.started = true;
+    this.beforeReady = [];
+    this.historyTitle = this.panel.title;
+    try {
+      await this.connect();
+    } catch (e) {
+      const text = reason(e);
+      throw text.includes(loginHint) ? new AntigravityUnavailableError(loginHint) : e;
+    }
+    if (!this.review || !this.live) throw new Error('会話を開く途中でタブが閉じられた');
+    return this.review;
+  }
+  /** レビューの依頼を受ける口を作る。モデルとモードを固定できなければ例外を投げる。 */
+  private async prepareReview(state: State, acp: Acp, modelId: string): Promise<void> {
+    if (!state.models.some((m) => m.id === modelId))
+      throw new Error('会話で使えるモデルの一覧に' + modelId + 'が無い');
+    const { sessionId } = this;
+    await acp.request('session/set_model', { sessionId, modelId });
+    state.model = modelId;
+    await acp.request('session/set_mode', { sessionId, modeId: REVIEW_MODE });
+    state.mode = REVIEW_MODE;
+    this.review = new AntigravityReadOnlySession({
+      sessionId,
+      mode: () => state.mode,
+      blocked: () => {
+        if (!this.live) return '会話が閉じられた';
+        if (!trusted(this.cwd)) return '作業フォルダーが信頼済みでなくなった';
+        if (this.turns || this.stopping) return '利用者の発言に応答中';
+        return findPermissionGrant(homedir());
+      },
+      prompt: async (text) => {
+        const result = await this.send(
+          state,
+          acp,
+          { type: 'send', text, model: state.model, mode: state.mode },
+          'automatic',
+        );
+        const usage = record(result?.usage);
+        return {
+          stopReason: str(result?.stopReason),
+          totalTokens: typeof usage.totalTokens === 'number' ? usage.totalTokens : undefined,
+        };
+      },
+      cancel: () => {
+        if (!this.turns || !this.live || this.stopping) return;
+        this.stopping = true;
+        this.activity();
+        acp.cancel(sessionId);
+      },
+    });
   }
   /**
    * ターンの利用量を渡す（期間別の集計、Issue #2432）。`usage.totalTokens`が1ターン分か
@@ -802,6 +922,10 @@ class Chat implements ActiveComposerTarget {
     // 読み込み直後の履歴の終端には操作IDを付けない。
     if (event.type === 'end' && this.generation)
       event = { ...event, operationId: String(this.generation) };
+    if (this.beforeReady) {
+      this.beforeReady.push(event);
+      return;
+    }
     void this.panel.webview.postMessage(event);
   }
   insert(text: string) {
@@ -814,14 +938,17 @@ class Chat implements ActiveComposerTarget {
   }
   private async connect() {
     const file = executable();
+    const review = this.reviewSource;
     await this.mcp.captureSettings(this.cwd);
     if (this.abort.signal.aborted) return;
     check(this.cwd);
-    const acp = (this.acp = new Acp(file, this.cwd, {
+    if (review) this.jail = createReviewJail(homedir(), this.cwd);
+    const events: ConstructorParameters<typeof Acp>[2] = {
       update: (p) => {
         if (this.sessionId && p.sessionId !== this.sessionId) return;
         const u = record(p.update);
-        if (str(u.title) && u.sessionUpdate === 'session_info_update')
+        this.review?.observe(u);
+        if (str(u.title) && u.sessionUpdate === 'session_info_update' && !review)
           this.panel.title = this.historyTitle = 'Antigravity · ' + str(u.title).slice(0, 60);
         if (this.state && u.sessionUpdate === 'current_mode_update') {
           if (this.state.mode !== str(u.currentModeId)) {
@@ -848,6 +975,7 @@ class Chat implements ActiveComposerTarget {
       },
       question: async (p) => {
         if (
+          review ||
           !this.live ||
           !this.turns ||
           this.stopping ||
@@ -862,6 +990,7 @@ class Chat implements ActiveComposerTarget {
         return result;
       },
       permission: async (p) => {
+        if (review) return this.review?.deny(p);
         const gen = this.generation;
         if (!this.turns || this.stopping || p.sessionId !== this.sessionId) return undefined;
         this.pendingPermissions++;
@@ -884,6 +1013,7 @@ class Chat implements ActiveComposerTarget {
       },
       closed: (text) => {
         this.questions.cancel();
+        this.review?.closed(text);
         // 切断後のタブが再開を妨げないよう、履歴の控えを残してIDを解放する。
         // パネルを閉じた場合はonDidDisposeで既に保存している。
         const ended = this.live ? this.endpoint() : undefined;
@@ -896,14 +1026,15 @@ class Chat implements ActiveComposerTarget {
         this.automation.loop.stop('failed');
         this.post({ type: 'fatal', text });
       },
-    }));
+    };
+    const acp = (this.acp = new Acp(file, this.cwd, events, this.jail?.wrap));
     const caps = await acp.initialize();
     const { source, cwd } = this;
     if (source.kind === 'load' && !caps.loadSession)
       throw new Error('このCLIでは履歴を再開できません。');
     if (this.abort.signal.aborted) return;
     this.advisor = await openAntigravityAdvisor(
-      record(caps.mcpCapabilities).http === true,
+      !review && record(caps.mcpCapabilities).http === true,
       cwd,
       () => {
         if (
@@ -985,6 +1116,8 @@ class Chat implements ActiveComposerTarget {
         throw e;
       }
     }
+    if (review) await this.prepareReview(state, acp, review.modelId);
+    if (this.abort.signal.aborted) return;
     this.live = true;
     this.manager.onSessionsChanged?.();
     this.post({ type: 'state', state });
@@ -1018,6 +1151,8 @@ class Chat implements ActiveComposerTarget {
         type: 'error',
         text: '会話で利用できるモデルがありません。' + loginHint,
       });
+    // 一覧との照合は隔離の外でagyを動かす。モデルを固定したレビューの会話には要らない
+    if (review) return;
     try {
       const all = await cliModels(file, cwd, this.abort.signal);
       state.cliOnly = [...all]
@@ -1034,6 +1169,12 @@ class Chat implements ActiveComposerTarget {
   private async handle(m: Action) {
     check(this.cwd);
     const { type } = m;
+    if (type === 'ready' && this.beforeReady) {
+      const events = this.beforeReady;
+      this.beforeReady = undefined;
+      for (const event of events) this.post(event);
+      return;
+    }
     if (type === 'ready' && !this.started) {
       this.started = true;
       if (this.draft) this.post({ type: 'insert', text: this.draft });
@@ -1096,6 +1237,14 @@ class Chat implements ActiveComposerTarget {
     )
       throw new Error('送信できませんでした。接続と設定を確認してください。');
     if (!state || !acp || !this.live) return;
+    if (this.review) {
+      if (type === 'send' || type === 'queue') {
+        if (this.review.busy) throw new Error('文書レビューの応答が終わってから送ってください。');
+      } else if (type === 'mode' || type === 'startLoop' || type === 'autoHandoff') {
+        this.post({ type: 'state', state });
+        throw new Error('文書レビューの会話では、この操作を使えません。');
+      }
+    }
     const sessionId = this.sessionId;
     if (type === 'answer') {
       if (this.turns && !this.stopping) this.questions.submit(m.id, m.submission);
@@ -1404,7 +1553,7 @@ class Chat implements ActiveComposerTarget {
     m: Extract<Action, { type: 'send' }>,
     source: 'manual' | 'queued' | 'automatic' = 'manual',
     handoffRequest?: string,
-  ) {
+  ): Promise<Fields | undefined> {
     check(this.cwd);
     const sessionId = this.sessionId;
     if (
@@ -1470,8 +1619,9 @@ class Chat implements ActiveComposerTarget {
       }
       if (result.stopReason !== 'end_turn')
         this.post({ type: 'status', text: '終了理由 ' + str(result.stopReason) });
+      return result;
     } catch (e) {
-      if (this.abort.signal.aborted) return;
+      if (this.abort.signal.aborted) return undefined;
       reportUsage();
       if (this.turns > 1) this.automation.interrupt();
       for (const item of images)
@@ -1493,7 +1643,8 @@ class Chat implements ActiveComposerTarget {
           !this.pendingPermissions &&
           !this.questions.size;
         this.questions.endTurn();
-        if (success && this.hasTurnOutput)
+        // レビューの終わりは、文書レビューの側が7観点まとめて知らせる
+        if (success && this.hasTurnOutput && !this.review?.busy)
           this.notifyUnread?.({ kind: 'end', id: String(this.generation) });
         this.stopping = false;
         this.post({ type: 'end' });

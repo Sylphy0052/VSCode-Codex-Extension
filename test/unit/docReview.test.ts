@@ -12,6 +12,7 @@ import {
   DocReviewService,
   type AspectChoice,
   type DocReviewOrigin,
+  type DocReviewServiceDeps,
   type DocReviewUi,
 } from '../../src/docReview/service';
 import {
@@ -24,6 +25,10 @@ import {
   decideTarget,
   type DocReviewTargetInput,
 } from '../../src/docReview/target';
+import {
+  AntigravityUnavailableError,
+  NO_COMMAND_NOTE,
+} from '../../src/antigravity/readOnlySession';
 import type { Logger } from '../../src/log';
 import type { LoopStopReason } from '../../src/loop/loopController';
 import type {
@@ -540,6 +545,7 @@ const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() } as u
 const aspectOfPrompt = (prompt: string): string => /「(.+?)」の立場/u.exec(prompt)?.[1] ?? '不明';
 
 interface Setup {
+  antigravity?: DocReviewServiceDeps['antigravity'];
   reply?: (prompt: string, provider: Provider) => Reply;
   usable?: Provider[];
   settings?: Parameters<typeof parseDocReviewSettings>[0];
@@ -609,6 +615,7 @@ function setup(options: Setup = {}) {
     readSettings: () => parseDocReviewSettings(options.settings ?? {}),
     usableProviders: () => new Set(options.usable ?? ['claude', 'codex']),
     deepModels: { claude: 'opus', codex: 'gpt-6.1-sol' },
+    antigravity: options.antigravity,
     isTrusted: () => true,
     mask,
     wrapRecord: (record) => `<<報告>>${record}<<終>>`,
@@ -827,14 +834,96 @@ describe('文書レビューの進行と報告（Issue #2623）', () => {
     });
     await service.startFromButton(makeOrigin().origin);
     await settle();
-    expect(choices().find((c) => c.id === 'engineer')).toMatchObject({ replaced: true });
-    expect(choices().find((c) => c.id === 'author')).toMatchObject({ replaced: false });
+    expect(choices().find((c) => c.id === 'engineer')).toMatchObject({
+      replacedReason: 'CodexのCLIが見つからない',
+    });
+    expect(choices().find((c) => c.id === 'author')).toMatchObject({
+      replacedReason: undefined,
+    });
     expect(sessions.map((s) => [s.provider, s.session.input.config.model])).toEqual([
       ['claude', 'opus'],
     ]);
     expect(documents[0]).toContain(
       '担当の置き換え: エンジニアをCodex gpt-6.1-sol（effort high）からClaude Code opus（effort high）へ',
     );
+  });
+
+  describe('Antigravityの担当（Issue #2636）', () => {
+    const assignment = { provider: 'antigravity', model: 'gemini-helium', effort: 'medium' };
+    const run = async (
+      antigravity: DocReviewServiceDeps['antigravity'],
+      reply?: (prompt: string) => string,
+    ) => {
+      const all = setup({
+        aspects: ['engineer', 'author'],
+        settings: { assignments: { engineer: assignment } },
+        antigravity,
+        ...(reply === undefined ? {} : { reply }),
+      });
+      await all.service.startFromButton(makeOrigin().origin);
+      await settle();
+      return all;
+    };
+
+    it('段階を付けたモデルの会話を開き、Antigravityにだけコマンドの禁止を伝える', async () => {
+      const ask = vi.fn((_text: string) =>
+        Promise.resolve({ ok: true as const, text: FINDING, totalTokens: 44 }),
+      );
+      const openSession = vi.fn(() =>
+        Promise.resolve({ sessionId: 'a', ask, deniedCount: () => 2 }),
+      );
+      const others: string[] = [];
+      const { sessions, documents, choices } = await run(
+        { findProblem: () => Promise.resolve(undefined), openSession },
+        (prompt) => {
+          others.push(prompt);
+          return FINDING;
+        },
+      );
+      expect(openSession).toHaveBeenCalledWith(
+        expect.objectContaining({ modelId: 'gemini-helium-medium' }),
+      );
+      expect(ask.mock.calls[0]?.[0].endsWith(NO_COMMAND_NOTE)).toBe(true);
+      expect(sessions.map((s) => s.provider)).toEqual(['codex']);
+      expect(others.join()).not.toContain(NO_COMMAND_NOTE);
+      expect(choices().find((c) => c.id === 'engineer')?.assignment).toContain('Antigravity');
+      expect(documents[0]).toMatch(
+        /\| エンジニア \| Antigravity gemini-helium（effort medium） \| 完了 \|.*\| 44 \| 2 \|/u,
+      );
+      expect(documents[0]).not.toContain('担当の置き換え');
+    });
+
+    it('使えない理由があれば会話を開かず、Codexへ置き換えて理由を書く', async () => {
+      const openSession = vi.fn();
+      const { sessions, documents, choices } = await run({
+        findProblem: () => Promise.resolve('bwrapが見つからない'),
+        openSession,
+      });
+      expect(openSession).not.toHaveBeenCalled();
+      expect(sessions.map((s) => s.provider)).toEqual(['codex', 'codex']);
+      expect(choices().find((c) => c.id === 'engineer')?.replacedReason).toContain('bwrap');
+      expect(documents[0]).toContain('（bwrapが見つからない）');
+    });
+
+    it('未ログインなら、依頼を送る前に置き換えて理由を書く', async () => {
+      const { sessions, documents } = await run({
+        findProblem: () => Promise.resolve(undefined),
+        openSession: () => Promise.reject(new AntigravityUnavailableError('ログインが必要')),
+      });
+      expect(sessions.map((s) => s.provider)).toEqual(['codex', 'codex']);
+      expect(documents[0]).toContain('（ログインが必要）');
+      expect(documents[0]).toContain('失敗した観点: なし');
+    });
+
+    it('一覧に無いモデルは置き換えず、その観点だけを失敗にする', async () => {
+      const { sessions, documents } = await run({
+        findProblem: () => Promise.resolve(undefined),
+        openSession: () => Promise.reject(new Error('一覧にgemini-helium-mediumが無い')),
+      });
+      expect(sessions.map((s) => s.provider)).toEqual(['codex']);
+      expect(documents[0]).toContain('失敗した観点: エンジニア');
+      expect(documents[0]).toContain('一覧にgemini-helium-mediumが無い');
+    });
   });
 
   it('どちらのCLIも無ければ、何も聞かずに始めない', async () => {

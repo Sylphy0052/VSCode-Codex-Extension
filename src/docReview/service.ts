@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { PROVIDER_LABEL, describeMember } from '../debate/members';
+import { AntigravityUnavailableError, NO_COMMAND_NOTE } from '../antigravity/readOnlySession';
 import type { Logger } from '../log';
 import type { TaskSessionHost } from '../orchestrator/taskSession';
 import type { Provider } from '../orchestrator/workflow';
@@ -19,8 +19,11 @@ import {
   type DocReviewAspectId,
 } from './aspects';
 import { buildReviewPrompt } from './prompts';
-import { renderReport, type AspectOutcome } from './report';
+import { describeAssignment, renderReport, type AspectOutcome } from './report';
 import {
+  antigravityModelId,
+  DOC_REVIEW_PROVIDER_LABEL,
+  replaceAssignment,
   resolveAssignments,
   type DocReviewAssignment,
   type DocReviewReplacement,
@@ -54,8 +57,8 @@ export interface AspectChoice {
   focus: string;
   /** 担当の説明。置き換えたときは置き換え後。 */
   assignment: string;
-  /** CLIが無く、置き換えた担当か。 */
-  replaced: boolean;
+  /** 設定の担当を使えず、置き換えた理由。置き換えていなければ無い。 */
+  replacedReason?: string | undefined;
 }
 
 export interface DocReviewUi {
@@ -82,7 +85,19 @@ export interface DocReviewServiceDeps {
   readSettings(): { ok: true; value: DocReviewSettings } | { ok: false; reason: string };
   /** CLIが見つかるプロバイダー。 */
   usableProviders(): ReadonlySet<Provider>;
-  /** CLIが無いプロバイダーの置き換え先のモデル。 */
+  /** Antigravityを担当にするための口（Issue #2636）。無ければ、ほかのCLIへ置き換える。 */
+  antigravity?:
+    | {
+        /** 使えない理由。使えるなら`undefined`。 */
+        findProblem(cwd: string): Promise<string | undefined>;
+        openSession(input: {
+          cwd: string;
+          modelId: string;
+          title: string;
+        }): Promise<ReadOnlySession>;
+      }
+    | undefined;
+  /** 使えないプロバイダーの置き換え先のモデル。 */
   deepModels: Readonly<Record<Provider, string>>;
   isTrusted(): boolean;
   /** CLIへ送る本文と記録の伏せ字。 */
@@ -229,20 +244,22 @@ export class DocReviewService {
       ui.notify('warn', before.reason);
       return undefined;
     }
+    const problemBefore = await this.findAntigravityProblem(before.settings, origin.cwd);
     const choices = DOC_REVIEW_ASPECTS.map((aspect): AspectChoice => {
       const one = resolveAssignments(
         [aspect.id],
         before.settings,
         this.deps.usableProviders(),
         this.deps.deepModels,
+        problemBefore,
       );
       const assignment = one?.assigned.get(aspect.id) ?? before.settings.assignments[aspect.id];
       return {
         id: aspect.id,
         label: aspect.label,
         focus: aspect.focus,
-        assignment: describeMember(assignment),
-        replaced: (one?.replacements.length ?? 0) > 0,
+        assignment: describeAssignment(assignment),
+        replacedReason: one?.replacements[0]?.reason,
       };
     });
     const picked = await ui.pickAspects(choices);
@@ -259,13 +276,14 @@ export class DocReviewService {
       return undefined;
     }
 
-    if (!origin.port.isOpen()) {
-      ui.notify('warn', '入力の間に会話が閉じられたため、文書レビューを始めませんでした');
-      return undefined;
-    }
     const settings = this.preflightSettings();
     if (!settings.ok) {
       ui.notify('warn', settings.reason);
+      return undefined;
+    }
+    const problem = await this.findAntigravityProblem(settings.settings, origin.cwd);
+    if (!origin.port.isOpen()) {
+      ui.notify('warn', '入力の間に会話が閉じられたため、文書レビューを始めませんでした');
       return undefined;
     }
     const aspects = DOC_REVIEW_ASPECTS.filter((aspect) => picked.includes(aspect.id));
@@ -274,6 +292,7 @@ export class DocReviewService {
       settings.settings,
       this.deps.usableProviders(),
       this.deps.deepModels,
+      problem,
     );
     if (resolved === undefined) {
       ui.notify('warn', 'Claude CodeとCodexのどちらのCLIも見つからないため、始められません');
@@ -289,6 +308,17 @@ export class DocReviewService {
       maxParallel: settings.settings.maxParallel,
       timeoutMs: settings.settings.timeoutSeconds * 1000,
     };
+  }
+
+  /** Antigravityを使えない理由。使えるか、担当が1つも無ければ`null`。 */
+  private async findAntigravityProblem(
+    settings: DocReviewSettings,
+    cwd: string,
+  ): Promise<string | null> {
+    if (!Object.values(settings.assignments).some((a) => a.provider === 'antigravity')) return null;
+    const { antigravity } = this.deps;
+    if (antigravity === undefined) return 'Antigravityの会話を開けない';
+    return (await antigravity.findProblem(cwd)) ?? null;
   }
 
   private preflightSettings():
@@ -320,6 +350,7 @@ export class DocReviewService {
     const now = this.deps.now ?? Date.now;
     const outcomes: AspectOutcome[] = [];
     const queue = [...plan.aspects];
+    const replacements = [...plan.replacements];
     const total = plan.aspects.length;
     this.deps.log.info(
       `文書レビュー ${plan.id} を始めます（${total}観点、同時${plan.maxParallel}）`,
@@ -338,7 +369,11 @@ export class DocReviewService {
           if (abort.signal.aborted) return;
           const aspect = queue.shift();
           if (aspect === undefined) return;
-          outcomes.push(await this.reviewOne(origin, plan, aspect, abort.signal, now));
+          outcomes.push(
+            await this.reviewOne(origin, plan, aspect, abort.signal, now, (r) =>
+              replacements.push(r),
+            ),
+          );
           show();
         }
       };
@@ -360,7 +395,7 @@ export class DocReviewService {
       targetLabel: plan.target.label,
       audience: plan.audience,
       outcomes,
-      replacements: plan.replacements,
+      replacements,
       notStarted: queue,
     });
     await this.deps.ui.openDocument(report).catch((error: unknown) => {
@@ -375,8 +410,9 @@ export class DocReviewService {
     aspect: DocReviewAspect,
     signal: AbortSignal,
     now: () => number,
+    onReplaced: (replacement: DocReviewReplacement) => void,
   ): Promise<AspectOutcome> {
-    const assignment = plan.assigned.get(aspect.id);
+    let assignment = plan.assigned.get(aspect.id);
     const startedAt = now();
     let denied = 0;
     const outcome = (
@@ -393,20 +429,22 @@ export class DocReviewService {
     if (assignment === undefined) return outcome('failed', { reason: '担当が決まっていない' });
     try {
       const startedAt = Date.now();
-      const opened = await openWithin(
-        openReadOnlySession(
-          this.deps.hosts[assignment.provider],
-          {
-            ...assignment,
-            cwd: origin.cwd,
-            title: `文書レビュー ${aspect.label} ${PROVIDER_LABEL[assignment.provider]}`,
-            openTab: true,
-          },
-          this.deps.log,
-        ),
-        plan.timeoutMs,
-        signal,
-      );
+      const remaining = (): number => Math.max(1, plan.timeoutMs - (Date.now() - startedAt));
+      const open = (to: DocReviewAssignment): Promise<OpenResult> =>
+        openWithin(this.openSession(to, aspect, origin.cwd), remaining(), signal);
+      let opened: OpenResult;
+      try {
+        opened = await open(assignment);
+      } catch (error) {
+        // 依頼を送る前に使えないと分かったときだけ、別の担当へ回す（Issue #2636）
+        if (!(error instanceof AntigravityUnavailableError)) throw error;
+        const to = replaceAssignment(assignment, this.deps.usableProviders(), this.deps.deepModels);
+        if (to === undefined) throw error;
+        const reason = this.describeFailure(error.message);
+        onReplaced({ aspect: aspect.id, from: assignment, to, reason });
+        assignment = to;
+        opened = await open(to);
+      }
       if (opened.kind === 'cancelled') return outcome('cancelled', { reason: '取り消された' });
       if (opened.kind === 'timeout') {
         return outcome('failed', {
@@ -414,17 +452,15 @@ export class DocReviewService {
         });
       }
       const { session } = opened;
+      const prompt = buildReviewPrompt({
+        aspect,
+        target: plan.target,
+        audience: plan.audience,
+      });
       const result = await session.ask(
-        buildReviewPrompt({
-          aspect,
-          target: plan.target,
-          audience: plan.audience,
-        }),
-        {
-          // 会話を開くのに使った分を引き、1観点の合計を設定の秒数に収める
-          timeoutMs: Math.max(1, plan.timeoutMs - (Date.now() - startedAt)),
-          signal,
-        },
+        assignment.provider === 'antigravity' ? `${prompt}\n\n${NO_COMMAND_NOTE}` : prompt,
+        // 会話を開くのに使った分を引き、1観点の合計を設定の秒数に収める
+        { timeoutMs: remaining(), signal },
       );
       denied = session.deniedCount();
       if (result.ok) {
@@ -440,6 +476,27 @@ export class DocReviewService {
       this.deps.log.warn(`文書レビュー ${plan.id} の${aspect.label}が失敗しました: ${reason}`);
       return outcome('failed', { reason });
     }
+  }
+
+  private openSession(
+    assignment: DocReviewAssignment,
+    aspect: DocReviewAspect,
+    cwd: string,
+  ): Promise<ReadOnlySession> {
+    const title = `文書レビュー ${aspect.label} ${DOC_REVIEW_PROVIDER_LABEL[assignment.provider]}`;
+    const { provider, model, effort } = assignment;
+    if (provider === 'antigravity') {
+      const { antigravity } = this.deps;
+      if (antigravity === undefined) {
+        return Promise.reject(new AntigravityUnavailableError('Antigravityの会話を開けない'));
+      }
+      return antigravity.openSession({ cwd, modelId: antigravityModelId(assignment), title });
+    }
+    return openReadOnlySession(
+      this.deps.hosts[provider],
+      { provider, model, effort, cwd, title, openTab: true },
+      this.deps.log,
+    );
   }
 
   /** 終わりを知らせ、利用者が望めば報告を元の会話へ送る。元の会話が閉じていたら申し出ない。 */
