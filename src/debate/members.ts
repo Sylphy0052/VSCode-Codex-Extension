@@ -27,7 +27,7 @@ const MIN_TIMEOUT_SECONDS = 60;
 const MAX_TIMEOUT_SECONDS = 1800;
 const DEFAULT_TIMEOUT_SECONDS = 600;
 /** 元の参加者のeffortを置き換え先で使えないときの値。 */
-const FALLBACK_EFFORT = 'high';
+export const FALLBACK_EFFORT = 'high';
 
 /**
  * 既定の組。FableとAstraは拡張全体では扱わない（Issue #1803）が、この機能の既定値としてだけ使う
@@ -44,7 +44,7 @@ export const PROVIDER_LABEL: Readonly<Record<Provider, string>> = {
 };
 
 /** CLIの引数として安全な形だけを通す。名前が実在するかはCLIが決める。 */
-const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/u;
+export const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/u;
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; reason: string };
 
@@ -109,7 +109,7 @@ function parseParticipants(value: unknown): Parsed<readonly [DebateMember, Debat
 }
 
 /** Claude Codeの値は決まっている。Codexはモデルごとに違うので、判定を呼び出し側が選ぶ。 */
-function acceptsEffort(
+export function acceptsEffort(
   provider: Provider,
   effort: string,
   codexAccepts: (effort: string) => boolean,
