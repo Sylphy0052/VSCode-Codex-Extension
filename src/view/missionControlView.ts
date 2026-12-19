@@ -12,6 +12,8 @@ import {
   type DevServerConfirmation,
 } from './missionControlDevServers';
 import { runCandidateRequest, type CandidatePort } from './missionControlCandidates';
+import type { ServerActionResult } from '../localInference/server';
+import { parseLocalServerRequest, type LocalServerRequest } from './localInferenceServers';
 import type { DevServers } from '../process/devServers';
 import { runRestoreRequest, type RestorePort } from './missionControlRestore';
 import { runTakeoverRequest, type TakeoverPort } from './missionControlTakeover';
@@ -41,6 +43,7 @@ import type {
   McHistorySearchResult,
   McLaunchChoices,
   McLocalEndpoint,
+  McLocalServer,
   McLaunchRepo,
   McLaunchRequest,
   McPresetPreview,
@@ -180,6 +183,10 @@ export interface McLaunchPort {
   choices?(): Promise<McLaunchChoices>;
   /** ローカル推論の接続先と、モデルの読み込みの状態（Issue #2436）。 */
   localEndpoints?(): Promise<McLocalEndpoint[]>;
+  /** 推論サーバーを起動・停止する（Issue #2435）。停止の確認も出す。 */
+  localServer?(
+    request: LocalServerRequest,
+  ): Promise<{ result: ServerActionResult; server?: McLocalServer }>;
   /** フォルダ選択のダイアログを出す。選ばれなければ`undefined`。 */
   pickFolder(): Promise<McLaunchRepo | undefined>;
   previewPreset?(request: McLaunchRequest): Promise<McPresetPreview | { error: string }>;
@@ -675,6 +682,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'openSettingSource':
       case 'launchOptions':
       case 'localEndpoints':
+      case 'localServer':
       case 'pickFolder':
       case 'launch':
         this.handleLaunch(m);
@@ -892,6 +900,19 @@ export class MissionControlViewManager implements vscode.Disposable {
       }
       if (message.type === 'localEndpoints') {
         return { ok: true, localEndpoints: (await launcher.localEndpoints?.()) ?? [] };
+      }
+      if (message.type === 'localServer') {
+        const request = parseLocalServerRequest(message);
+        if (request === undefined) {
+          return { ok: false, error: '推論サーバーの操作の指定が正しくありません' };
+        }
+        if (launcher.localServer === undefined) {
+          return { ok: false, error: '推論サーバーはこの画面では操作できません' };
+        }
+        const { result, server } = await launcher.localServer(request);
+        return result.ok
+          ? { ok: true, message: result.message, server }
+          : { ok: false, error: result.message, server };
       }
       if (message.type === 'pickFolder') {
         const repo = await launcher.pickFolder();

@@ -33,6 +33,7 @@ import type {
   McIssueStartRequest,
   McLaunchChoices,
   McLocalEndpoint,
+  McLocalServer,
   McLaunchRepo,
   McLaunchRequest,
   McPresetPreview,
@@ -143,6 +144,7 @@ export interface ReplyResult {
   threadId?: string | undefined;
   choices?: McLaunchChoices | undefined;
   localEndpoints?: McLocalEndpoint[] | undefined;
+  server?: McLocalServer | undefined;
   preview?: McPresetPreview | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
   opened?: McOpenResult | undefined;
@@ -209,6 +211,12 @@ export interface Bridge {
   launchOptions(): Promise<ReplyResult>;
   /** ローカルの推論先と、モデルの読み込みの状態を聞き直す（Issue #2436）。 */
   localEndpoints(): Promise<ReplyResult>;
+  /** 推論サーバーを起動・停止する（Issue #2435）。停止の確認は拡張ホストが出す。 */
+  localServer(
+    endpointId: string,
+    action: 'start' | 'stop',
+    generation?: string,
+  ): Promise<ReplyResult>;
   /** フォルダ選択のダイアログを出させる。 */
   pickFolder(): Promise<ReplyResult>;
   previewPreset(request: McLaunchRequest): Promise<ReplyResult>;
@@ -564,6 +572,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           threadId: message.threadId,
           choices: message.choices,
           localEndpoints: message.localEndpoints,
+          server: message.server,
           preview: message.preview,
           outcomes: message.outcomes,
           opened: message.opened,
@@ -672,6 +681,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     },
     launchOptions: () => call({ type: 'launchOptions' }),
     localEndpoints: () => call({ type: 'localEndpoints' }),
+    localServer: (endpointId, action, generation) =>
+      call({ type: 'localServer', endpointId, action, generation }),
     pickFolder: () => call({ type: 'pickFolder' }),
     previewPreset: (request) => call({ ...request, type: 'previewPreset' }),
     openSettingSource: (provider, key, origin) =>

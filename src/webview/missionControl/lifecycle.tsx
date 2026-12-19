@@ -13,7 +13,12 @@ import {
 } from './historySearch';
 import { ConversationTreeView, useLineageNav } from './conversationTreeView';
 import { ProviderIcon } from './icons';
-import { LOCAL_MODEL_STATUS_LABELS, LocalModelFreshness, ModelMemoryLine } from './localModels';
+import {
+  LOCAL_MODEL_STATUS_LABELS,
+  LocalModelFreshness,
+  LocalServerStatus,
+  ModelMemoryLine,
+} from './localModels';
 import { historyRef, orderByGroup } from './sessionGroupRefs';
 import { HistoryGroups, useGroupSelection } from './sessionGroups';
 import {
@@ -157,6 +162,7 @@ function LocalInferenceFields(props: {
 
 /** ローカルの推論先を選んだときの注意書き。推論が動く場所は確かめられないため、断定しない。 */
 function LocalInferenceNotice(props: {
+  bridge: Bridge;
   endpoint: McLocalEndpoint;
   provider: McProvider;
   /** 開始ダイアログで選んでいるモデル。 */
@@ -167,6 +173,11 @@ function LocalInferenceNotice(props: {
     <div class="notice" data-local-inference-notice>
       <ModelMemoryLine model={endpoint.models.find((model) => model.id === props.modelId)} />
       <LocalModelFreshness endpoint={endpoint} />
+      <LocalServerStatus
+        key={`${endpoint.id} ${endpoint.baseUrl}`}
+        bridge={props.bridge}
+        endpoint={endpoint}
+      />
       {endpoint.error === undefined && endpoint.models.length === 0 ? (
         <p class="error">導入済みのモデルがありません。</p>
       ) : null}
@@ -188,6 +199,7 @@ function LocalInferenceNotice(props: {
 
 /** 開始ダイアログのmodel・effort・承認方針・プリセットの選択欄。 */
 export function LaunchSettingsFields(props: {
+  bridge: Bridge;
   choices: McLaunchChoices | undefined;
   provider: McProvider;
   value: McLaunchSettings;
@@ -364,6 +376,7 @@ export function LaunchSettingsFields(props: {
       </div>
       {isLocal && localEndpoint !== undefined ? (
         <LocalInferenceNotice
+          bridge={props.bridge}
           endpoint={localEndpoint}
           provider={provider}
           modelId={value.localModel}

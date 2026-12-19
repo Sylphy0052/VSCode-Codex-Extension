@@ -337,6 +337,7 @@ function StartForm(props: {
             provider={row.provider}
             value={row.settings}
             disabled={busy}
+            bridge={bridge}
             hidePresets
             onChange={(settings) => patch(row.key, { settings })}
             onProvider={(provider) => patch(row.key, { provider })}

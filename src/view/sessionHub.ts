@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import type { ApprovalDecision } from '../appserver/approvals';
 import { parseToolTiming, type ToolTiming } from '../chat/toolIntervals';
 import { parseCheckpointView, type CheckpointView } from '../chat/checkpointView';
+import { normalizeLoopbackUrl } from '../localInference/endpoint';
 import type { Logger } from '../log';
 import { isSessionProvider } from '../orchestrator/sessionBridge';
 import { stripControlChars } from '../orchestrator/sanitize';
@@ -109,6 +110,11 @@ export interface SharedSession {
    * テキストなので、読み手は1行へ畳んで文字列として表示するだけにする。古い版のファイルには無い。
    */
   skills?: SharedSkillUse[] | undefined;
+  /**
+   * ローカル推論の接続先のURL（Issue #2435）。推論サーバーを使っている会話を、全ウィンドウで
+   * 数えるのに使う。クラウドの会話と、古い版のウィンドウが書いたファイルには無い。
+   */
+  localBaseUrl?: string | undefined;
 }
 
 /** セッションで起動したskillの1件（Issue #2173）。 */
@@ -356,6 +362,10 @@ function normalizeSharedSession(session: SharedSession, windowId: string): Share
   const branch = inlineText(session.branch, MAX_SHARED_BRANCH_CHARS);
   // 起動したskill（Issue #2173）は要素ごとに確かめる
   const skills = parseSharedSkills(session.skills);
+  const localBaseUrl =
+    typeof session.localBaseUrl === 'string'
+      ? normalizeLoopbackUrl(session.localBaseUrl)
+      : undefined;
   return {
     ...session,
     loop,
@@ -371,6 +381,7 @@ function normalizeSharedSession(session: SharedSession, windowId: string): Share
     purpose,
     branch,
     skills,
+    localBaseUrl,
   };
 }
 

@@ -45,7 +45,12 @@ import {
 import type { ClaudeSpawnPort } from './claude/streamSession';
 import type { ClaudeConfig } from './claude/types';
 import { AppServerClient } from './codex/appServerClient';
-import { codexPaths, nodeLocatorDeps, resolveCodexHome } from './codex/cliLocator';
+import {
+  codexPaths,
+  nodeLocatorDeps,
+  resolveCodexHome,
+  resolveExecutable,
+} from './codex/cliLocator';
 import { CodexProfileStore } from './codex/profileStore';
 import { codexLoginCommand, codexSpawnEnv } from './codex/spawnEnv';
 import { CodexProvider } from './codex/provider';
@@ -66,6 +71,7 @@ import {
   readWorkflowsConfig,
   workspaceFolderPaths,
   readLocalInferenceEndpoints,
+  readLocalInferenceServerConfig,
 } from './config';
 import {
   nodeGitCommandRunner,
@@ -418,6 +424,13 @@ import {
 import { recallLineage } from './view/lineageRecall';
 import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
+import { InferenceServers } from './localInference/server';
+import {
+  manageInferenceServers,
+  runLocalServerRequest,
+  serverSessions,
+  toMcLocalServer,
+} from './view/localInferenceServers';
 import { sanitize as sanitizeForSharing } from './advisor/consult';
 import { parseDebateSettings } from './debate/members';
 import { DebateService } from './debate/service';
@@ -2493,6 +2506,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         // セッションの目的の1文要約（Issue #2172）。まだ無ければ載せない
         purpose: session.purpose,
         branch: session.branch,
+        // 推論サーバーを使う会話を全ウィンドウで数える（Issue #2435）。クラウドの会話には無い
+        localBaseUrl: session.localModel?.baseUrl,
         // 起動したskill（Issue #2173）。Codexは起動を見分けるイベントが無いので集まらない
         skills: state === undefined ? undefined : collectSkillUses(state.items),
         pending:
@@ -2535,6 +2550,24 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   sessionHubWriter.start();
   const sessionHubReader = new SessionHubReader(sessionHubRootDir, windowId, log);
   sessionHubReader.start();
+  // ローカルの推論サーバー（Issue #2435）。ウィンドウを閉じても動き続け、全ウィンドウで共有する
+  const inferenceServers = new InferenceServers({
+    dir: path.join(context.globalStorageUri.fsPath, 'local-inference-servers'),
+    locate: () =>
+      resolveExecutable(readLocalInferenceServerConfig().ollamaPath, 'ollama', nodeLocatorDeps),
+    contextLength: () => readLocalInferenceServerConfig().contextLength,
+    sessions: () =>
+      serverSessions(
+        [{ windowId, sessions: currentWindowSessions() }, ...sessionHubReader.getOthers()],
+        localInferenceSessions,
+        readLocalInferenceEndpoints().endpoints,
+      ),
+  });
+  context.subscriptions.push(
+    vscode.commands.registerCommand('agent.localInference.manageServer', () =>
+      manageInferenceServers(inferenceServers, readLocalInferenceEndpoints().endpoints),
+    ),
+  );
   const sessionHubRequestPort = new SessionHubRequestPort(sessionHubRootDir, windowId, log);
   // 統括ページからの操作は、自ウィンドウ分も要求ファイル経由で届いた分もここを通す
   // （Issue #1258）。どちらの入口でも同じ判定・同じ副作用になる
@@ -3549,7 +3582,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       await Promise.all([settings.modelCandidates('codex'), settings.modelCandidates('claude')]);
     },
     catalog: launchCatalog,
-    localEndpoints: () => {
+    localEndpoints: async () => {
       const { endpoints, warnings } = readLocalInferenceEndpoints();
       // 画面の表示中は繰り返し呼ばれるため、同じ警告を何度も残さない（Issue #2436）
       const joined = warnings.join('\n');
@@ -3559,8 +3592,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         }
       }
       lastEndpointWarnings = joined;
-      return listEndpointModels(endpoints);
+      const [models, servers] = await Promise.all([
+        listEndpointModels(endpoints),
+        Promise.all(endpoints.map(({ baseUrl }) => inferenceServers.describe(baseUrl))),
+      ]);
+      return models.map((endpoint, index) => {
+        const server = servers[index];
+        return server === undefined ? endpoint : { ...endpoint, server: toMcLocalServer(server) };
+      });
     },
+    localServer: (request) =>
+      runLocalServerRequest(inferenceServers, readLocalInferenceEndpoints().endpoints, request),
     settingFiles: launchSettingFiles,
     log,
   });

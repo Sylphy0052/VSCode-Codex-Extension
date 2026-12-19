@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1220.4",
+  "version": "2026.1220.5",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -607,6 +607,12 @@
         "title": "Mission Controlを開く（旧: セッション統括）",
         "category": "Agent",
         "icon": "$(project)"
+      },
+      {
+        "command": "agent.localInference.manageServer",
+        "title": "ローカルの推論サーバーを起動・停止…",
+        "category": "Agent",
+        "icon": "$(server-process)"
       },
       {
         "command": "agent.missionControl.open",
@@ -1319,6 +1325,20 @@
             "default": [],
             "scope": "machine",
             "markdownDescription": "会話に使うローカルの推論先（Ollama）。登録すると、Mission ControlでClaude CodeかCodexの会話を始めるときに、接続先とモデルを選べる。\n\n受けるのは、この端末（`127.0.0.1`・`localhost`・`::1`）の`http`のURLだけ。SSHトンネルなどで別のホストへ転送していても拡張機能からは分からないため、推論が動く場所は`runsOn`に書いておく。\n\nローカルの会話は、接続先に届かないときもクラウドのモデルへ切り替えない。要約・判定・セカンドオピニオンなど、会話の内容を別のモデルへ渡す機能は使えない。WebFetchなどのツール、MCP、hook、pluginによる外部への通信は止まらない。\n\nリポジトリ側の設定から接続先を差し込まれないよう`machine`スコープに固定している。Antigravityは未対応。"
+          },
+          "agent.localInference.ollamaPath": {
+            "type": "string",
+            "default": "",
+            "scope": "machine",
+            "markdownDescription": "拡張機能から推論サーバーを起動するときに使う`ollama`の場所。空なら`PATH`から探す。\n\n`ollama serve`を前面で実行する起動用のスクリプトも指定できる。起動に使う環境変数（`OLLAMA_HOST`・`OLLAMA_NO_CLOUD`など）は拡張機能が渡す。\n\n起動と停止に対応しているのはLinux（WSLを含む）だけ。リポジトリ側の設定から実行ファイルを差し替えられないよう`machine`スコープに固定している。"
+          },
+          "agent.localInference.contextLength": {
+            "type": "integer",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 10000000,
+            "scope": "machine",
+            "markdownDescription": "拡張機能から推論サーバーを起動するときの、文脈の上限（トークン）。`OLLAMA_CONTEXT_LENGTH`として渡す。`0`ならOllamaの既定に任せる。\n\nOllamaの既定は小さいことがあり、上限を超えると会話の前半が切り捨てられる。大きくするほど、モデルの読み込みに使うメモリが増える。\n\n変更は次に起動したサーバーから効く。"
           },
           "agent.sessions.messaging": {
             "type": "boolean",

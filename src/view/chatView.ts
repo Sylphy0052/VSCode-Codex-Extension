@@ -1066,7 +1066,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   /** 会話の設定欄で、読み込みの状態を調べるモデル（Issue #2436）。 */
-  private localModelRef(entry: ChatPanel): LocalModelRef | undefined {
+  protected override localModelRef(entry: ChatPanel): LocalModelRef | undefined {
     const id = this.threadIdOf(entry);
     return id === undefined
       ? localModelRefOf(entry.localLaunch, undefined)

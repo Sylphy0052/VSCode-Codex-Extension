@@ -664,6 +664,20 @@ export interface McLocalEndpoint {
   runningError?: string | undefined;
   /** モデルの状態を聞いた時刻（ミリ秒。Issue #2436）。 */
   observedAt: number;
+  /** 推論サーバーの状態（Issue #2435）。 */
+  server?: McLocalServer | undefined;
+}
+
+/** 推論サーバーの状態（Issue #2435）。値の意味は`src/localInference/server.ts`の`ServerView`と同じ。 */
+export interface McLocalServer {
+  state: 'running' | 'starting' | 'unresponsive' | 'stopped';
+  owner?: 'extension' | 'external' | undefined;
+  /** 停止の要求に付けて返す。見ていたサーバーと、止めるサーバーが同じかを確かめるのに使う。 */
+  generation?: string | undefined;
+  /** 利用中の会話の名前（全ウィンドウ）。 */
+  users: string[];
+  /** この環境で起動と停止ができない理由。 */
+  unsupported?: string | undefined;
 }
 
 /** 導入済みのモデル1件（Issue #2436）。`src/localInference/modelState.ts`の`LocalModelState`と同じ形。 */
@@ -1450,6 +1464,8 @@ export type McHostMessage =
       choices?: McLaunchChoices | undefined;
       /** `localEndpoints`の応答（Issue #2436）。 */
       localEndpoints?: McLocalEndpoint[] | undefined;
+      /** `localServer`の応答: 操作の後の状態（Issue #2435）。結果の説明は`message`。 */
+      server?: McLocalServer | undefined;
       preview?: McPresetPreview | undefined;
       /** `lifecycle`の応答: 1件ごとの結果（Issue #2149の1）。確認で取りやめたら無い。 */
       outcomes?: McLifecycleOutcome[] | undefined;
@@ -1701,6 +1717,14 @@ export type McWebviewMessage =
   | { type: 'launchOptions'; seq: number }
   /** ローカルの推論先と、モデルの読み込みの状態を聞き直す（Issue #2436）。 */
   | { type: 'localEndpoints'; seq: number }
+  /** 推論サーバーを起動・停止する（Issue #2435）。停止の確認は拡張ホストが出す。 */
+  | {
+      type: 'localServer';
+      seq: number;
+      endpointId: string;
+      action: 'start' | 'stop';
+      generation?: string | undefined;
+    }
   | ({ type: 'previewPreset'; seq: number } & McLaunchRequest)
   /** 起動値の採用元を開く（Issue #2405）。開く先は拡張ホストが許可表から決める。 */
   | {

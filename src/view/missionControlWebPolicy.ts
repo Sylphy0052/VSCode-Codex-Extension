@@ -20,6 +20,8 @@ const TYPE_POLICY = {
   launchOptions: 'allow',
   // `launchOptions`で返す一覧の取り直し（Issue #2436）
   localEndpoints: 'allow',
+  // 停止だけ下のcheckで拒否する
+  localServer: 'allow',
   previewPreset: 'allow',
   // 拡張ホスト側のエディタで設定画面・設定ファイルを開くため、ブラウザーからは出さない（Issue #2405）
   openSettingSource: 'deny',
@@ -193,6 +195,9 @@ function isWebGitRequest(m: Record<string, unknown>): boolean {
 function isAllowed(m: Record<string, unknown>): boolean {
   if (lookup(TYPE_POLICY, m.type) === 'deny') return false;
   switch (m.type) {
+    case 'localServer':
+      // 停止はVS Codeにmodalの確認を出すので、ブラウザーからは受けない（Issue #2435）
+      return m.action === 'start';
     case 'lifecycle':
       return m.op === 'close' || m.op === 'archive';
     case 'runTaskOp':

@@ -18,6 +18,7 @@ import {
   DEFAULT_AUTO_HANDOFF_THRESHOLD_PERCENT,
   readClaudeConfig,
   readLocalInferenceEndpoints,
+  readLocalInferenceServerConfig,
   readNotificationsConfig,
   readSecondOpinionConfig,
   readWorkflowsConfig,
@@ -1174,6 +1175,32 @@ describe('readWorkflowsConfig().splitSuggestThresholds（Issue #1508）', () => 
       fileCount: DEFAULT_SPLIT_SUGGEST_FILE_COUNT,
       lineCount: 200,
       turnCount: DEFAULT_SPLIT_SUGGEST_TURN_COUNT,
+    });
+  });
+});
+
+describe('readLocalInferenceServerConfig（Issue #2435）', () => {
+  it('未設定ならPATHから探し、文脈の上限はOllamaの既定に任せる', () => {
+    expect(readLocalInferenceServerConfig()).toEqual({ ollamaPath: '', contextLength: undefined });
+  });
+
+  it.each([
+    [32768, 32768],
+    [0, undefined],
+    [-1, undefined],
+    [10_000_001, undefined],
+    ['32768', undefined],
+  ])('文脈の上限 %j は %j として扱う', (value, expected) => {
+    __mock.setConfig('agent', { 'localInference.contextLength': value });
+    expect(readLocalInferenceServerConfig().contextLength).toBe(expected);
+  });
+
+  it('リポジトリの設定から実行ファイルを差し替えられないよう、端末の設定に限る', () => {
+    const properties = readManifestConfigurationProperties();
+    expect(properties['agent.localInference.ollamaPath']).toMatchObject({ scope: 'machine' });
+    expect(properties['agent.localInference.contextLength']).toMatchObject({
+      scope: 'machine',
+      maximum: 10_000_000,
     });
   });
 });
