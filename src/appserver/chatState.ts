@@ -2436,7 +2436,7 @@ function applyEventInner(
 }
 
 /** 失敗したターンの注記の文言。CLIのメッセージが読めなければ理由は書かない。 */
-function failureNoticeText(error: Record<string, unknown> | undefined): string {
+export function failureNoticeText(error: Record<string, unknown> | undefined): string {
   const message = sanitizeInlineText(str(error?.['message']), RECONNECT_TEXT_MAX_LENGTH);
   return message === '' ? '応答が失敗した' : `応答が失敗した（${message}）`;
 }
