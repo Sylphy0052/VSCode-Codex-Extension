@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { withFileLock } from '../util/keyedStateFile';
+import { LockTimeoutError, withFileLock } from '../util/keyedStateFile';
 import type { LocalInferenceEndpoint } from './endpoint';
 import { reasonOf } from './errorText';
 import { findModelStorage, freeBytes, remainingBytes } from './modelStorage';
@@ -254,27 +254,38 @@ export class ModelManager {
       if (!(await confirm(shown.plan))) {
         return { ok: true, message: '削除を取りやめました。モデルは残っています' };
       }
-      await this.store.prepare();
       // 削除の間に、ファイルを共有する別のモデルの取得を始めさせない
-      return await withFileLock(
-        this.store.lockPath(),
-        async () => {
-          const current = await this.checkDelete(endpoint, modelId, version);
-          if ('refusal' in current) {
-            return fail(current.refusal);
-          }
-          if (current.plan.storage !== shown.plan.storage) {
-            return fail('確認の間にモデルの保存先が変わったため、削除しませんでした');
-          }
-          const deleted = await this.runtimeFor(endpoint).deleteModel(modelId);
-          return deleted.status === 'ok'
-            ? { ok: true, message: `「${modelId}」を削除しました` }
-            : fail(deleted.message);
-        },
-        { keepLiveOwner: true },
-      );
+      return await this.exclusive(async () => {
+        const current = await this.checkDelete(endpoint, modelId, version);
+        if ('refusal' in current) {
+          return fail(current.refusal);
+        }
+        if (current.plan.storage !== shown.plan.storage) {
+          return fail('確認の間にモデルの保存先が変わったため、削除しませんでした');
+        }
+        const deleted = await this.runtimeFor(endpoint).deleteModel(modelId);
+        return deleted.status === 'ok'
+          ? { ok: true, message: `「${modelId}」を削除しました` }
+          : fail(deleted.message);
+      });
     } catch (error) {
       return fail(`モデルを削除できません（${reasonOf(error)}）`);
+    }
+  }
+
+  /** 取得の開始と削除を、全ウィンドウで1つずつ行う。 */
+  private async exclusive<R>(body: () => Promise<R>): Promise<R> {
+    await this.store.prepare();
+    try {
+      return await withFileLock(this.store.lockPath(), body, { keepLiveOwner: true });
+    } catch (error) {
+      // 大きいモデルの削除は、待つ上限より長くかかることがある
+      throw error instanceof LockTimeoutError
+        ? new Error(
+            'ほかのウィンドウでモデルの取得の準備か削除を行っています。少し待ってからやり直してください',
+            { cause: error },
+          )
+        : error;
     }
   }
 
@@ -325,43 +336,38 @@ export class ModelManager {
   private async claim(plan: PullPlan): Promise<{ record: PullRecord } | { refusal: string }> {
     const { endpoint, modelId, release, replaces } = plan;
     const storageKey = storageKeyOf(endpoint, plan.storage);
-    await this.store.prepare();
-    return withFileLock(
-      this.store.lockPath(),
-      async () => {
-        const [inventory, measured] = await Promise.all([
-          this.inventory(endpoint),
-          this.measure(plan.storage, release),
-        ]);
-        if (inventory.status !== 'ok') {
-          return { refusal: inventory.message };
-        }
-        if (
-          inventory.data.storage !== plan.storage ||
-          findModel(inventory.data.models, modelId)?.version !== replaces?.version
-        ) {
-          return { refusal: '確認の間に推論先の状態が変わりました。もう一度やり直してください' };
-        }
-        const refusal = await this.pullRefusal({ ...plan, ...measured });
-        if (refusal !== undefined) {
-          return { refusal };
-        }
-        const record: PullRecord = {
-          storageKey,
-          modelId,
-          digest: release.digest,
-          totalBytes: release.totalBytes,
-          completedBytes: 0,
-          status: 'active',
-          isReplacement: replaces !== undefined,
-          token: randomUUID(),
-          updatedAt: this.now(),
-        };
-        await this.store.write(record);
-        return { record };
-      },
-      { keepLiveOwner: true },
-    );
+    return this.exclusive(async () => {
+      const [inventory, measured] = await Promise.all([
+        this.inventory(endpoint),
+        this.measure(plan.storage, release),
+      ]);
+      if (inventory.status !== 'ok') {
+        return { refusal: inventory.message };
+      }
+      if (
+        inventory.data.storage !== plan.storage ||
+        findModel(inventory.data.models, modelId)?.version !== replaces?.version
+      ) {
+        return { refusal: '確認の間に推論先の状態が変わりました。もう一度やり直してください' };
+      }
+      const refusal = await this.pullRefusal({ ...plan, ...measured });
+      if (refusal !== undefined) {
+        return { refusal };
+      }
+      const record: PullRecord = {
+        storageKey,
+        modelId,
+        digest: release.digest,
+        totalBytes: release.totalBytes,
+        completedBytes: 0,
+        status: 'active',
+        isReplacement: replaces !== undefined,
+        token: randomUUID(),
+        updatedAt: this.now(),
+      };
+      await this.store.write(record);
+      return { record };
+    });
   }
 
   private async runPull(
@@ -379,23 +385,35 @@ export class ModelManager {
     });
     // 記録を保てなくなると、別のウィンドウが同じ取得や削除を始められる。その前に自分の取得を止める
     const lost = new AbortController();
-    let updatedAt = claimed.updatedAt;
+    // 終わらないか失敗の続く更新の、始めの時刻。最後の更新からの時間で測ると、スリープからの復帰で止まる
+    let pendingSince: number | undefined;
+    let isWriting = false;
+    const stopIfOverdue = (): void => {
+      if (pendingSince !== undefined && this.now() - pendingSince > PULL_STALE_MS / 2) {
+        lost.abort();
+      }
+    };
     const heartbeat = async (): Promise<void> => {
+      isWriting = true;
+      pendingSince ??= this.now();
       try {
         if (!(await this.store.update(snapshot('active')))) {
           lost.abort();
         }
-        updatedAt = this.now();
+        pendingSince = undefined;
       } catch {
-        if (this.now() - updatedAt > PULL_STALE_MS / 2) {
-          lost.abort();
-        }
+        stopIfOverdue();
+      } finally {
+        isWriting = false;
       }
     };
-    // 終わりの記録を、遅れて届いた途中の記録で上書きしないよう、順に書く
     let writing = Promise.resolve();
     const beat = setInterval(() => {
-      writing = writing.then(heartbeat);
+      if (isWriting) {
+        stopIfOverdue();
+      } else {
+        writing = heartbeat();
+      }
     }, PULL_HEARTBEAT_MS);
     let pulled: RuntimeResult<void>;
     try {
@@ -409,6 +427,7 @@ export class ModelManager {
       );
     } finally {
       clearInterval(beat);
+      // 終わりの記録を、遅れて届いた途中の記録で上書きしない
       await writing;
     }
     if (pulled.status !== 'ok') {

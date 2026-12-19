@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,7 @@ import {
   modelNameKey,
   parseModelName,
 } from '../../src/localInference/ollamaRegistry';
-import { PULL_HEARTBEAT_MS } from '../../src/localInference/pullRecord';
+import { PULL_HEARTBEAT_MS, PullRecordStore } from '../../src/localInference/pullRecord';
 import type { InstalledModel, RunningModel, RuntimeResult } from '../../src/localInference/runtime';
 import type { ServerSession } from '../../src/localInference/server';
 
@@ -372,6 +372,116 @@ describe('取得', () => {
       ok: false,
       message: expect.stringContaining('記録を更新できなくなった') as string,
     });
+  });
+
+  it('記録の更新の失敗は、短い間なら続け、失効する前に取得を止める', async () => {
+    const host = new FakeHost();
+    let open = (): void => undefined;
+    host.gate = new Promise((resolve) => (open = resolve));
+    const records = join(dir, 'records');
+    const manager = host.manager({ dir: records });
+    const plan = await planOf(manager);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const running = manager.pull(plan, () => undefined, never);
+    await vi.waitFor(() => expect(host.pulls).toBe(1));
+    await rm(records, { recursive: true });
+    await writeFile(records, '');
+    const beat = async (): Promise<void> => {
+      vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    await beat();
+    host.now += 9_000;
+    await beat();
+    expect(host.signal?.aborted).toBe(false);
+    host.now += 2_000;
+    await beat();
+    expect(host.signal?.aborted).toBe(true);
+    open();
+    expect(await running).toMatchObject({ ok: false });
+  });
+
+  it('記録の更新が終わらないまま長引いたら、失効する前に取得を止める', async () => {
+    const host = new FakeHost();
+    let open = (): void => undefined;
+    host.gate = new Promise((resolve) => (open = resolve));
+    const manager = host.manager();
+    const plan = await planOf(manager);
+    let finish = (_isOwn: boolean): void => undefined;
+    const update = vi
+      .spyOn(PullRecordStore.prototype, 'update')
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const running = manager.pull(plan, () => undefined, never);
+    await vi.waitFor(() => expect(host.pulls).toBe(1));
+    vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+    host.now += 9_000;
+    vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+    expect(host.signal?.aborted).toBe(false);
+    host.now += 2_000;
+    vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+    expect(host.signal?.aborted).toBe(true);
+    finish(true);
+    open();
+    expect(await running).toMatchObject({ ok: false });
+    update.mockRestore();
+  });
+
+  it('スリープから復帰しても、自分の記録が残っていれば取得を続ける', async () => {
+    const host = new FakeHost();
+    let open = (): void => undefined;
+    host.gate = new Promise((resolve) => (open = resolve));
+    const manager = host.manager();
+    const plan = await planOf(manager);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const running = manager.pull(plan, () => undefined, never);
+    await vi.waitFor(() => expect(host.pulls).toBe(1));
+    host.now += 3_600_000;
+    vi.advanceTimersByTime(PULL_HEARTBEAT_MS * 3);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+    expect(host.signal?.aborted).toBe(false);
+    open();
+    expect(await running).toMatchObject({ ok: true });
+  });
+
+  it('ほかのウィンドウの操作が終わらなければ、やり直すよう案内する', async () => {
+    const host = new FakeHost();
+    const manager = host.manager();
+    const plan = await planOf(manager);
+    await writeFile(join(dir, 'models.lock'), `${process.pid}-${randomUUID()}`);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const pulling = manager.pull(plan, () => undefined, never);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await pulling).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('少し待ってからやり直してください') as string,
+    });
+    expect(host.pulls).toBe(0);
+  });
+
+  it('保存先の分からない接続先で取得中なら、別の接続先のモデルを置き換えない', async () => {
+    const host = new FakeHost();
+    host.endpoints = [GPU, SUB];
+    host.installed = [model('qwen3:0.6b')];
+    let open = (): void => undefined;
+    host.gate = new Promise((resolve) => (open = resolve));
+    const manager = host.manager();
+    const other = await manager.planPull(SUB, 'other:1b');
+    if (!other.ok) {
+      throw new Error(other.message);
+    }
+    const pulling = manager.pull(other.plan, () => undefined, never);
+    await vi.waitFor(() => expect(host.pulls).toBe(1));
+    expect(await manager.planPull(GPU, 'new:1b')).toMatchObject({ ok: true });
+    host.release = V2;
+    expect(await manager.planPull(GPU, 'qwen3:0.6b')).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('other:1b') as string,
+    });
+    open();
+    await pulling;
   });
 
   it('記録を読めなければ、取得も削除も始めない', async () => {
