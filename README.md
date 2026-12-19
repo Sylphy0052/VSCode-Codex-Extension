@@ -127,7 +127,7 @@ Claude CodeかCodexの会話で、入力欄の下の天秤のボタンを押し�
 Claude CodeかCodexの会話で、入力欄の下の文書のボタンを押し、対象の文書と観点を選ぶ。観点は、筆者、読者、編集者、マネージャー、エンジニア、前提知識のない人、AIらしい言い回しの7つ。観点ごとに新しい会話が1つ開き、指摘が1つの報告にまとまって未保存のMarkdown文書として開く。
 
 - レビューする会話はファイルを変更できない。作業フォルダーの読み取りとWeb検索は使える。
-- 観点ごとの担当（プロバイダー・モデル・effort）は`agent.docReview.assignments`で変えられる。既定は計測で決めた値で、すべてCodexに任せる（[計測の記録](docs/doc-review-eval.md)）。
+- 観点ごとの担当（プロバイダー・モデル・effort）は`agent.docReview.assignments`で変えられる。既定は計測で決めた値で、すべてCodexに任せる（[計測の記録](docs/doc-review-eval.md)）。Claude Codeのほか、LinuxではAntigravityも指定できる。Antigravityには使える条件と残るリスクがある（[説明](docs/doc-review.md#antigravityに任せるとき)）。
 - 報告は、通知の「会話へ送る」で元の会話へ送れる。
 
 詳しくは[docs/doc-review.md](docs/doc-review.md)を参照。
