@@ -88,6 +88,32 @@ describe('Antigravityの変更を拒否する会話（Issue #2636）', () => {
     expect(t.sent).toHaveLength(2);
   });
 
+  it('続行の指示を送る前にモードが変わっていたら、2回目を送らない', async () => {
+    let mode = 'default';
+    const t = setup(
+      (session) => {
+        session.observe(tool);
+        session.deny(request);
+        mode = 'accept-edits';
+        return done;
+      },
+      { mode: () => mode },
+    );
+    await expect(t.ask()).resolves.toMatchObject({ ok: false, kind: 'failed' });
+    expect(t.sent).toEqual(['依頼']);
+  });
+
+  it('拒否の後に本文を出して終わったら、続けさせずにその本文を結果にする', async () => {
+    const t = setup((session) => {
+      session.observe(tool);
+      session.deny(request);
+      session.observe(chunk('指摘なし'));
+      return done;
+    });
+    await expect(t.ask()).resolves.toMatchObject({ ok: true, text: '指摘なし' });
+    expect(t.sent).toEqual(['依頼']);
+  });
+
   it('拒否が無いのに本文が空なら、続けさせずに失敗する', async () => {
     const t = setup(() => done);
     await expect(t.ask()).resolves.toMatchObject({ ok: false, kind: 'failed' });
@@ -179,11 +205,18 @@ describe('承認なしで操作を通す設定の検出', () => {
     expect(findPermissionGrant(home)).toBeUndefined();
   });
 
+  it.each(['request-review', 'strict'])('承認を求める設定「%s」は妨げない', (toolPermission) => {
+    put(MAIN, { toolPermission });
+    expect(findPermissionGrant(home)).toBeUndefined();
+  });
+
   it.each([
     [MAIN, { permissions: { allow: ['command(*)'] } }],
     [MAIN, { permissions: { allow: ['read_file(*)', 'mcp(gate/*)'] } }],
     [MAIN, { permissions: { allow: ['write_file(*)'] } }],
     [MAIN, { toolPermission: 'always-proceed' }],
+    [MAIN, { toolPermission: 'proceed-in-sandbox' }],
+    [MAIN, { toolPermission: '知らない値' }],
     ['config/config.json', { userSettings: { globalPermissionGrants: { allow: ['mcp(a/*)'] } } }],
     [PROJECT, { permissionGrants: { permissionGrants: { allow: ['command(*)'] } } }],
     [PROJECT, { permissionGrants: { allow: ['command(*)'] } }],
@@ -210,7 +243,11 @@ describe('承認なしで操作を通す設定の検出', () => {
     const writable = at('--bind', '/h/state', '/h/state');
     expect(writable).toBeGreaterThan(0);
     expect(at('--ro-bind', '/h/state/settings.json')).toBeGreaterThan(writable);
-    expect(at('--ro-bind-try', '/h/state/bin')).toBeGreaterThan(writable);
+    for (const name of ['bin', 'builtin', 'updater', 'mcp', 'skills']) {
+      expect(at('--ro-bind-try', `/h/state/${name}`)).toBeGreaterThan(writable);
+    }
+    // Dockerなどのソケットを通して、隔離の外へ書けないようにする
+    expect(at('--tmpfs', '/run')).toBeGreaterThan(0);
     expect(args.filter((a) => a === '--bind')).toHaveLength(2);
   });
 });

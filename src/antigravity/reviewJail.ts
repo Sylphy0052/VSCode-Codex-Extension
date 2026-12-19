@@ -7,16 +7,27 @@
  */
 
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute, sep } from 'node:path';
 
 /** 置き場の中で、会話の記録に要らないもの。書けると、隔離の外で後から実行・読み込みされうる。 */
-const PROTECTED_STATE = ['bin', 'builtin', 'updater', 'mcp'];
+const PROTECTED_STATE = ['bin', 'builtin', 'updater', 'mcp', 'skills'];
+/** `/run`を隠しても名前解決に要る置き場。`/etc/resolv.conf`がここを指す環境がある。 */
+const RESOLVER_DIRS = ['/run/systemd/resolve', '/run/resolvconf', '/run/NetworkManager'];
 const PROBE_TIMEOUT_MS = 5000;
 /** 承認なしで通っても、ファイルの変更も外部の操作も起きない許可ルール。 */
 const HARMLESS_RULE = /^read_file\(/u;
+/** コマンドの前に承認を求める`toolPermission`の値。知らない値は、承認なしで通すものとして扱う。 */
+const ASKING_PERMISSIONS: readonly unknown[] = [undefined, null, 'request-review', 'strict'];
 
 export interface ReviewJail {
   readonly wrap: (file: string, args: readonly string[]) => { file: string; args: string[] };
@@ -65,7 +76,10 @@ export function findPermissionGrant(home: string): string | undefined {
     `Antigravityの${where}に、承認なしで操作を通す設定がある`;
   try {
     const main = readSettings(join(stateDir(home), 'settings.json'));
-    if (main['toolPermission'] === 'always-proceed' || allowsChanges(main['permissions'])) {
+    if (
+      !ASKING_PERMISSIONS.includes(main['toolPermission']) ||
+      allowsChanges(main['permissions'])
+    ) {
       return unattended('settings.json');
     }
     const shared = readSettings(join(config, 'config.json'));
@@ -102,11 +116,16 @@ function contains(parent: string, child: string): boolean {
   return path === '' || (path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path));
 }
 
-/** `bwrap`の引数。`state`と`tmp`だけ書け、設定と実行物は重ねて読み取り専用にする。 */
+/**
+ * `bwrap`の引数。`state`と`tmp`だけ書け、設定と実行物は重ねて読み取り専用にする。
+ * `/run`は空にする。読み取り専用でもソケットには接続でき、DockerやWSLの仲介役を通して
+ * 隔離の外へ書けるため。
+ */
 export function jailArgs(state: string, tmp: string): string[] {
   const settings = join(state, 'settings.json');
   return [
-    ...['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc'],
+    ...['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run'],
+    ...RESOLVER_DIRS.flatMap((path) => ['--ro-bind-try', path, path]),
     ...['--bind', state, state, '--ro-bind', settings, settings],
     ...PROTECTED_STATE.flatMap((name) => {
       const path = join(state, name);
@@ -123,6 +142,8 @@ export function createReviewJail(home: string, cwd: string): ReviewJail {
   if (contains(state, realpathSync(cwd))) {
     throw new Error('作業フォルダーがAntigravityの記録の置き場の中にあるため、隔離できません');
   }
+  // 無いものは重ねられず、隔離の中で新しく作れてしまう
+  for (const name of PROTECTED_STATE) mkdirSync(join(state, name), { recursive: true });
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'agy-review-')));
   return {
     wrap: (file, args) => ({ file: 'bwrap', args: [...jailArgs(state, tmp), file, ...args] }),
@@ -139,6 +160,9 @@ export function createReviewJail(home: string, cwd: string): ReviewJail {
 export async function findJailProblem(home: string, cwd: string): Promise<string | undefined> {
   if (process.platform !== 'linux') {
     return '書き込みを止める隔離（bwrap）を、このOSでは使えない';
+  }
+  if (existsSync(stateDir(home)) && !existsSync(join(stateDir(home), 'settings.json'))) {
+    return 'Antigravityの設定ファイルが無い（agyを一度起動すると作られる）';
   }
   let jail: ReviewJail;
   try {

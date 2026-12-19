@@ -67,6 +67,16 @@ import {
 } from './reviewJail';
 
 const viewType = 'antigravity.chat';
+/** 文書レビューの会話で断る操作。承認の求め方を変えるか、内容を隔離の無い会話へ渡す。 */
+const REVIEW_BLOCKED_ACTIONS: ReadonlySet<string> = new Set([
+  'mode',
+  'startLoop',
+  'autoHandoff',
+  'autoApprove',
+  'fork',
+  'branch',
+  'handoff',
+]);
 
 type Action =
   | { type: 'answer'; id: string; submission: unknown }
@@ -509,9 +519,9 @@ export class AntigravityChats {
     modelId: string;
     title: string;
   }): Promise<AntigravityReadOnlySession> {
-    if (!trusted(input.cwd)) {
-      throw new AntigravityUnavailableError('作業フォルダーが、信頼済みで開いている場所ではない');
-    }
+    // 担当を決めた後に、許可が足されたりCLIが消えたりしていることがある
+    const problem = await this.findReviewProblem(input.cwd);
+    if (problem !== undefined) throw new AntigravityUnavailableError(problem);
     const panel = vscode.window.createWebviewPanel(
       viewType,
       input.title,
@@ -1240,7 +1250,7 @@ class Chat implements ActiveComposerTarget {
     if (this.review) {
       if (type === 'send' || type === 'queue') {
         if (this.review.busy) throw new Error('文書レビューの応答が終わってから送ってください。');
-      } else if (type === 'mode' || type === 'startLoop' || type === 'autoHandoff') {
+      } else if (REVIEW_BLOCKED_ACTIONS.has(type)) {
         this.post({ type: 'state', state });
         throw new Error('文書レビューの会話では、この操作を使えません。');
       }
@@ -1563,6 +1573,9 @@ class Chat implements ActiveComposerTarget {
       (state.modes.length && !state.modes.some((v) => v.id === state.mode))
     )
       throw new Error('モデルとモードを選択し直してください。');
+    // レビューの後に利用者が続ける質問も、許可が足されていれば送らない
+    const grant = this.reviewSource ? findPermissionGrant(homedir()) : undefined;
+    if (grant !== undefined) throw new Error(grant);
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
     const text = ordinary

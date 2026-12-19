@@ -178,6 +178,40 @@ describe('担当の決定（CLIが無いときの置き換え）', () => {
     });
   });
 
+  describe('Antigravityの担当', () => {
+    const antigravity = {
+      assignments: {
+        ...DEFAULT_DOC_REVIEW_ASSIGNMENTS,
+        reader: { provider: 'antigravity', model: 'gemini-helium', effort: 'medium' },
+      },
+    } as const;
+    const resolve = (usable: Provider[], problem?: string | null) =>
+      resolveAssignments(['reader'], antigravity, new Set(usable), deep, problem);
+
+    it('使えるなら、ほかのCLIが無くても置き換えない', () => {
+      const resolved = resolve([], null);
+      expect(resolved?.assigned.get('reader')).toEqual(antigravity.assignments.reader);
+      expect(resolved?.replacements).toEqual([]);
+    });
+
+    it.each([
+      [['codex', 'claude'], 'codex', 'gpt-6.1-sol'],
+      [['claude'], 'claude', 'opus'],
+    ] as const)('使えないとき、%jがあれば%sへ置き換えて理由を残す', (usable, provider, model) => {
+      const resolved = resolve([...usable], '隔離できない');
+      const to = { provider, model, effort: 'medium' };
+      expect(resolved?.assigned.get('reader')).toEqual(to);
+      expect(resolved?.replacements).toMatchObject([
+        { aspect: 'reader', to, reason: '隔離できない' },
+      ]);
+    });
+
+    it('確かめていなければ使わず、置き換え先も無ければ決められない', () => {
+      expect(resolve(['claude'])?.assigned.get('reader')?.provider).toBe('claude');
+      expect(resolve([], '隔離できない')).toBeUndefined();
+    });
+  });
+
   it('どちらのCLIも無ければ決められない', () => {
     expect(resolveAssignments(all, settings, new Set<Provider>(), deep)).toBeUndefined();
   });
