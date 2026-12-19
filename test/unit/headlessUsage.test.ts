@@ -467,6 +467,7 @@ function notifyChatView(
       maybeAutoReply: noop,
       observeOrdinaryCloseHint: noop,
       postState: noop,
+      local: { mustStayLocal: () => false },
       claudePath: () => '/fixture-private-path/claude',
     },
   );

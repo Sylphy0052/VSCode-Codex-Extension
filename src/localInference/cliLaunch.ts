@@ -18,6 +18,20 @@ const PROVIDER_SWITCHES = [
   'CLAUDE_CODE_USE_GATEWAY',
 ];
 
+/**
+ * モデルを選ぶ環境変数。どの場面で選ばれても同じモデルへ届くよう、すべてそろえる。
+ * `ANTHROPIC_SMALL_FAST_MODEL`は`ANTHROPIC_DEFAULT_HAIKU_MODEL`の古い名前で、古い版のCLIのために残す。
+ */
+const MODEL_VARIABLES = [
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
+];
+
 export interface LocalModelTarget {
   endpoint: LocalInferenceEndpoint;
   modelId: string;
@@ -58,14 +72,7 @@ export function claudeLocalEnv(
     ANTHROPIC_API_KEY: '',
     // 利用者が別の接続先向けに設定したヘッダー（鍵を含みうる）を推論先へ送らない
     ANTHROPIC_CUSTOM_HEADERS: '',
-    ANTHROPIC_MODEL: target.modelId,
-    // 会話の裏で使う小さいモデルやsubagentも、同じモデルへそろえる
-    ANTHROPIC_SMALL_FAST_MODEL: target.modelId,
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: target.modelId,
-    ANTHROPIC_DEFAULT_SONNET_MODEL: target.modelId,
-    ANTHROPIC_DEFAULT_OPUS_MODEL: target.modelId,
-    ANTHROPIC_DEFAULT_FABLE_MODEL: target.modelId,
-    CLAUDE_CODE_SUBAGENT_MODEL: target.modelId,
+    ...Object.fromEntries(MODEL_VARIABLES.map((name) => [name, target.modelId])),
     // 接続先を変えても残る`api.anthropic.com`への通信を止める
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     // 渡さないと、知らないモデルの上限を100万トークンと仮定して圧縮が働かない
@@ -86,12 +93,14 @@ export function claudeLocalSettings(
   return { env: claudeLocalEnv(target, inherited), apiKeyHelper: '' };
 }
 
-/** 推論先・モデルの指定を上書きしうる起動引数。`--settings`は2つ渡したときの勝ち負けを確かめていない。 */
+/** 推論先・モデルの指定を上書きしうるため、付いていればローカルの会話を断る起動引数。 */
 const CONFLICTING_FLAGS: ReadonlySet<string> = new Set([
+  // 拡張機能も渡すので2つになる。どちらが効くかを確かめていないため、安全側で断る
   '--settings',
   '--managed-settings',
   '--model',
   '--fallback-model',
+  // 会話をこの端末の外で動かす
   '--cloud',
   '--remote',
   '--teleport',
