@@ -24,6 +24,7 @@
 - 2026-08-24: squash merge を禁止した。`--merge` か `--rebase` を使う
 - 2026-10-09: b90・b115 のdev containersへは配布しない
 - 2026-12-19 利用者: FableとAstraを扱わない決定 (#1803) の例外として、議論の参加者 (`agent.debate.participants`) の既定値にだけ使う。参加者は変更を禁じ、Web検索は許す (#2622)
+- 2026-12-20 利用者: 文書レビューの担当へのAntigravityの計測は、費用が今の担当を下回らなかった試し7ターンで終え、既定をCodexのままにする。質は未採点で、`gemini-4-neon`は測っていない (#2642、`docs/doc-review-eval.md`)
 
 ## 却下した案
 
