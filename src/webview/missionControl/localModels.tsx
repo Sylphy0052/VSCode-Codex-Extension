@@ -2,7 +2,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
-import type { McLocalEndpoint, McLocalModel, McLocalModelRef } from './protocol';
+import type { McLocalEndpoint, McLocalModel, McLocalModelRef, McModelMemory } from './protocol';
 
 /** 前の応答を受け取ってから、次に聞くまでの間隔。 */
 const POLL_MS = 5_000;
@@ -14,6 +14,43 @@ export const LOCAL_MODEL_STATUS_LABELS: Record<McLocalModel['status'], string> =
   installed: '導入済み',
   unknown: '導入済み（読み込みの状態は不明）',
 };
+
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+
+function formatBytes(bytes: number): string {
+  return bytes >= GIB ? `${(bytes / GIB).toFixed(1)} GiB` : `${Math.round(bytes / MIB)} MiB`;
+}
+
+/**
+ * 読み込み済みのモデルの、VRAM使用量・対象デバイス・解放予定（Issue #2437）。
+ *
+ * 実行環境が報告しない値は「不明」と出し、0バイトや常駐とは書かない。
+ */
+export function describeModelMemory(memory: McModelMemory, now: number): string {
+  const usage = memory.bytes === undefined ? '不明' : formatBytes(memory.bytes);
+  const device = memory.deviceId ?? 'デバイス別の値は報告されていません';
+  let release = '不明（推論中か、解放の処理中か、期限が報告されていません）';
+  if (memory.residency === 'indefinite') {
+    release = 'なし（常駐）';
+  } else if (memory.residency === 'scheduled' && memory.expiresAt !== undefined) {
+    const time = Date.parse(memory.expiresAt);
+    release = !Number.isFinite(time)
+      ? '不明'
+      : time <= now
+        ? '予定の時刻を過ぎました（次の更新で確かめます）'
+        : `${new Date(time).toLocaleTimeString()}頃`;
+  }
+  return `VRAMの使用量: ${usage}（${device}）。解放の予定: ${release}`;
+}
+
+/** 読み込み済みのモデルに使用量が付いていれば、その説明を出す。 */
+export function ModelMemoryLine(props: { model: McLocalModel | undefined }): JSX.Element | null {
+  const memory = props.model?.memory;
+  return memory === undefined ? null : (
+    <p data-model-memory>{describeModelMemory(memory, Date.now())}</p>
+  );
+}
 
 /** 一覧を取れなかった接続先は、最後に分かった状態をその時刻のまま残す。 */
 export function mergeLocalEndpoints(
@@ -115,12 +152,19 @@ export function ConversationModelStatus(props: {
     setEndpoints((previous) => mergeLocalEndpoints(previous ?? [], next));
   });
   const endpoint = endpoints?.find((e) => e.id === model.endpointId);
+  const current = endpoint?.models.find((m) => m.id === model.modelId);
+  // 会話を始めたときと中身が違うモデルの使用量は、この会話のものとして出さない
+  const sameModel =
+    endpoint !== undefined &&
+    (model.baseUrl === undefined || model.baseUrl === endpoint.baseUrl) &&
+    current?.digest === model.modelDigest;
   return (
     <div class="muted" data-settings-local-model>
       <p>
         ローカルのモデルの状態:{' '}
         {endpoints === undefined ? '確認中…' : describeConversationModel(model, endpoint)}
       </p>
+      {sameModel ? <ModelMemoryLine model={current} /> : null}
       {endpoint === undefined ? null : <LocalModelFreshness endpoint={endpoint} />}
     </div>
   );
