@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { SerialQueue } from '../orchestrator/serialQueue';
 import type { GitCommandRunner } from '../orchestrator/worktree';
 import type { GitScreen, GitSelection } from '../webview/missionControl/gitProtocol';
-import { withSafeGitConfig } from './missionControlGit';
+import { withSafeGitConfig } from '../util/safeGit';
 import { readWorkingChanges } from './missionControlReview';
 
 export interface GitSession {

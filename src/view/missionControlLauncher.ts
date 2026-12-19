@@ -6,7 +6,7 @@ import {
   nodeWorktreeFileSystem,
   WorktreeCreationQueue,
 } from '../orchestrator/worktree';
-import { withSafeGitConfig } from './missionControlGit';
+import { withSafeGitConfig } from '../util/safeGit';
 import type {
   McLaunchDefaults,
   McLaunchRequest,

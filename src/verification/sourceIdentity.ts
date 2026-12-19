@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readlink, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
+import { nodeGitCommandRunner } from '../orchestrator/worktree';
+import { withSafeGitConfig } from '../util/safeGit';
 
 /**
  * 検証したソースの同一性（Issue #1377）。
@@ -35,17 +33,18 @@ export const CONTENT_HASH_MAX_BYTES = 32 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
+const safeGit = withSafeGitConfig(nodeGitCommandRunner);
+
 async function git(cwd: string, args: readonly string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', [...args], {
-    cwd,
-    timeout: GIT_TIMEOUT_MS,
-    maxBuffer: GIT_MAX_BUFFER_BYTES,
+  const result = await safeGit.run(args, cwd, {
+    timeoutMs: GIT_TIMEOUT_MS,
+    maxBufferBytes: GIT_MAX_BUFFER_BYTES,
     // `git status` が索引を書き換えるためのロックを取らない。検証の実行中に走る他のgit操作と
     // ぶつからないようにする
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-    encoding: 'utf8',
+    env: { GIT_OPTIONAL_LOCKS: '0' },
   });
-  return stdout;
+  if (result.code !== 0) throw new Error(result.stderr);
+  return result.stdout;
 }
 
 const shortHash = (value: string): string =>

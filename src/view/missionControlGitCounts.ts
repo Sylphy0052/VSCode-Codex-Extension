@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import { nodeGitCommandRunner } from '../orchestrator/worktree';
 import type { McGitCounts, McSession } from '../webview/missionControl/protocol';
-import { withSafeGitConfig } from './missionControlGit';
+import { withSafeGitConfig } from '../util/safeGit';
 
 const git = withSafeGitConfig(nodeGitCommandRunner);
 const limit = 200;

@@ -1,9 +1,10 @@
-import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import type { ChatItem, ChatState } from '../appserver/chatState';
+import { nodeGitCommandRunner } from '../orchestrator/worktree';
+import { withSafeGitConfig } from '../util/safeGit';
 
 /**
  * 引き継ぎ先の受領確認（Issue #1751）。
@@ -182,15 +183,11 @@ export interface HandoffGitFacts {
   diffHash: string | undefined;
 }
 
-function git(cwd: string, args: string[], timeoutMs: number): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      args,
-      { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
-      (error, stdout) => resolve(error === null ? stdout : undefined),
-    );
-  });
+const safeGit = withSafeGitConfig(nodeGitCommandRunner);
+
+async function git(cwd: string, args: string[], timeoutMs: number): Promise<string | undefined> {
+  const result = await safeGit.run(args, cwd, { timeoutMs, maxBufferBytes: 64 * 1024 * 1024 });
+  return result.code === 0 ? result.stdout : undefined;
 }
 
 /** 追跡差分と未追跡ファイル（パスと内容）のハッシュ先頭16桁。差分が無ければ `clean`、取れなければ `undefined`。 */

@@ -326,7 +326,7 @@ import {
   type McHostPort,
 } from './view/missionControlView';
 import { GitChangeController } from './view/missionControlGitChange';
-import { withSafeGitConfig } from './view/missionControlGit';
+import { withSafeGitConfig } from './util/safeGit';
 import { ReviewTracker } from './view/missionControlReview';
 import {
   RUNNING_TURNS_KEY,
