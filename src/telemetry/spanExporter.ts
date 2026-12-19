@@ -126,8 +126,8 @@ export class SpanExporter {
     const { signal } = this.abort;
     const spans = this.queue.splice(0, MAX_RUNS_PER_REQUEST).flat();
     if (url === undefined || spans.length === 0) return;
-    this.isSending = true;
     const body = toOtlpRequest(spans);
+    this.isSending = true;
     for (let attempt = 0; ; attempt++) {
       const outcome = await this.send(url, body, signal);
       // 無効化・送信先の変更の後は、数にも次の送信にも触らない

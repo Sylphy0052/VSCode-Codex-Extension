@@ -161,6 +161,31 @@ describe('処理の区間（#2433）', () => {
     expect(runs).toEqual([]);
   });
 
+  it('同じターンのまま応答中へ戻ったら、1つの実行として続ける', () => {
+    const { runs, spans } = recorder();
+    const turn = { ...idle, turnId: 't1' };
+    spans.observe(idle, T0, 1);
+    spans.observe({ ...idle, busy: true }, T0 + 1_000, 1);
+    spans.observe({ ...turn, busy: true }, T0 + 2_000, 1);
+    spans.observe(turn, T0 + 3_000, 1);
+    spans.observe({ ...turn, busy: true }, T0 + 4_000, 1);
+    spans.observe({ ...idle, turnCompletionSeq: 1, successfulTurnSeq: 1 }, T0 + 9_000, 1);
+    expect(runs).toMatchObject([{ result: 'ok', startAt: T0 + 1_000, endAt: T0 + 9_000 }]);
+  });
+
+  it('結果が届かないまま別のターンが始まったら、前を未完了として分ける', () => {
+    const { runs, spans } = recorder();
+    spans.observe(idle, T0, 1);
+    spans.observe({ ...idle, busy: true, turnId: 't1' }, T0 + 1_000, 1);
+    spans.observe({ ...idle, turnId: 't1' }, T0 + 2_000, 1);
+    spans.observe({ ...idle, busy: true, turnId: 't2' }, T0 + 5_000, 1);
+    spans.observe({ ...idle, turnCompletionSeq: 1, successfulTurnSeq: 1 }, T0 + 6_000, 1);
+    expect(runs).toMatchObject([
+      { result: 'incomplete', startAt: T0 + 1_000, endAt: T0 + 2_000 },
+      { result: 'ok', startAt: T0 + 5_000, endAt: T0 + 6_000 },
+    ]);
+  });
+
   it('重なった呼び出しは同じ工程、終わりと同時に始まった呼び出しは別の工程にする', () => {
     const stages = groupStages([call(30, 40), call(0, 20), call(10, 30)]);
     expect(stages.map((s) => [s.startAt - T0, s.endAt - T0, s.calls.length])).toEqual([
@@ -269,6 +294,23 @@ describe('3つのCLIの記録（#2433）', () => {
     expect(shapeOf(other.runs[0])).toEqual(shapeOf(runs[0]));
     const sent = [...runs, ...other.runs].map((run) => toOtlpSpans(run));
     expect(JSON.stringify(sent)).not.toContain(MARKER);
+  });
+
+  it.each([
+    ['ok', 'ok', 'ok'],
+    ['error', 'ok', 'error'],
+    ['ok', 'incomplete', 'incomplete'],
+    ['error', 'incomplete', 'error'],
+  ] as const)('重ねた送信が%sと%sなら、1つの実行の%sにする', (first, second, expected) => {
+    const spans = new AcpRunSpans(() => true);
+    spans.begin();
+    spans.begin();
+    spans.end(first);
+    expect(runs).toEqual([]);
+    spans.end(second);
+    // 対応する送信の無い終了は数えない
+    spans.end('error');
+    expect(runs).toMatchObject([{ result: expected }]);
   });
 
   it('受け口の例外は、待ちの記録を閉じたうえで元の呼び出し元へ返す', async () => {

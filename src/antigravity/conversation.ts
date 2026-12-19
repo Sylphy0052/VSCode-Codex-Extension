@@ -107,7 +107,11 @@ export class AntigravityConversation implements ConversationAdapter {
         question: (p: Fields) => this.question(p),
         duplicate: (id: string | number) => this.advisor?.cancelApproval(id),
         permission: (p: Fields, id: string | number) => this.permission(p, id),
-        closed: (message: string) => this.dispose(loginFailure(message)),
+        closed: (message: string) => {
+          // 利用者が閉じたときは先に`closed`が立つ。ここで立っていなければ接続の異常
+          if (!this.closed) this.runSpans.end('error');
+          this.dispose(loginFailure(message));
+        },
       }),
     );
     this.ready = this.initialize();
@@ -374,6 +378,7 @@ export class AntigravityConversation implements ConversationAdapter {
   private loadFailure(error: unknown) {
     const message = error instanceof Error ? error.message : '';
     const failure = loginFailure(error);
+    this.runSpans.end('error');
     this.dispose(failure);
     if (failure) return failure;
     const reason = message.includes('タイムアウト') ? 'timeout' : 'failed';

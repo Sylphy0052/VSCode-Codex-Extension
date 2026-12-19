@@ -109,6 +109,8 @@ export interface RunObservation extends ToolTimelineState {
   readonly items: readonly Pick<ChatItem, 'id' | 'kind' | 'status'>[];
   readonly busy: boolean;
   readonly turnFailed: boolean;
+  /** 応答中のターンのID。CLIが出さなければ`undefined` */
+  readonly turnId?: string | undefined;
   /** 終わったターンの通し番号と、最後に成功したターンの番号（`ChatState`と同じ意味） */
   readonly turnCompletionSeq: number;
   readonly successfulTurnSeq?: number | undefined;
@@ -117,6 +119,7 @@ export interface RunObservation extends ToolTimelineState {
 interface OpenRun {
   readonly startAt: number;
   readonly completionSeq: number;
+  readonly turnId?: string | undefined;
   /** 始まった時点で既にあった項目。これ以外のツールの項目を、このターンの呼び出しとして数える */
   readonly knownIds: ReadonlySet<string>;
   /** `busy`が落ちた時刻。ターンの結果が後から届くことがあるので、番号が進むまで待つ */
@@ -166,6 +169,7 @@ export class RunSpanRecorder {
     const timeline = (this.timeline ??= this.startTimeline(state, now, isStart));
     timeline.observe(state, now);
 
+    if (this.run !== undefined && state.busy) this.run = continueRun(this.run, state);
     const run = this.run;
     const hasCompleted = run !== undefined && state.turnCompletionSeq !== run.completionSeq;
     if (run !== undefined && hasCompleted) {
@@ -177,9 +181,10 @@ export class RunSpanRecorder {
       this.run = { ...run, endAt: now };
     }
     // 間引きの間に次のターンが始まると、応答中のまま番号だけが進む
-    if (isStart || (hasCompleted && state.busy)) {
+    if (state.busy && this.run === undefined && (isStart || hasCompleted)) {
       this.run = {
         startAt: now,
+        turnId: state.turnId,
         completionSeq: state.turnCompletionSeq,
         knownIds: new Set(
           state.items.filter((i) => !isRunningStatus(i.status)).map((item) => item.id),
@@ -241,6 +246,16 @@ export class RunSpanRecorder {
       unmeasuredCalls,
     });
   }
+}
+
+/**
+ * 応答中の状態を見たターンを続ける。Codexは`turn/completed`の前に`active`以外の状態を挟みうるので、
+ * 同じターンのまま応答中へ戻ったら、落ちていた`endAt`を取り消す。
+ */
+function continueRun(run: OpenRun, state: RunObservation): OpenRun {
+  if (state.turnId === undefined || state.turnCompletionSeq !== run.completionSeq) return run;
+  if (run.endAt === undefined) return { ...run, turnId: state.turnId };
+  return run.turnId === state.turnId ? { ...run, endAt: undefined } : run;
 }
 
 function runResultOf(state: RunObservation): RunResult {

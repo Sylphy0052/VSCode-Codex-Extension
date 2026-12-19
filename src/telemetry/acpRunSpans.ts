@@ -32,9 +32,10 @@ const stringOf = (value: unknown): string => (typeof value === 'string' ? value 
 export class AcpRunSpans {
   private items: readonly AcpItem[] = [];
   private approvals: readonly { requestId: string; itemId: string; toolItemId?: string }[] = [];
-  private isBusy = false;
+  /** 応答を待っている送信の数。応答中に重ねて送った分は、同じ実行に含める */
+  private pending = 0;
   private completionSeq = 0;
-  private result: RunResult = 'incomplete';
+  private result: RunResult = 'ok';
   private waitSeq = 0;
   private readonly recorder = new RunSpanRecorder('antigravity', () => true, emitRunSpan);
 
@@ -42,18 +43,22 @@ export class AcpRunSpans {
   constructor(private readonly isOwn: (params: Fields) => boolean) {}
 
   begin(): void {
-    if (this.isBusy) return;
-    this.items = [];
-    this.approvals = [];
-    this.observe();
-    this.isBusy = true;
+    if (this.pending === 0) {
+      this.items = [];
+      this.approvals = [];
+      this.result = 'ok';
+      this.observe();
+    }
+    this.pending++;
     this.observe();
   }
 
+  /** `begin`ごとに1回呼ぶ。重ねた送信の結果が分かれたら、悪い方を実行の結果にする。 */
   end(result: RunResult): void {
-    if (!this.isBusy) return;
-    this.isBusy = false;
-    this.result = result;
+    if (this.pending === 0) return;
+    if (this.result !== 'error' && result !== 'ok') this.result = result;
+    this.pending--;
+    if (this.pending > 0) return;
     this.completionSeq++;
     this.observe();
   }
@@ -79,7 +84,7 @@ export class AcpRunSpans {
     const update = fieldsOf(params.update);
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return;
     const id = stringOf(update.toolCallId);
-    if (!this.isBusy || id === '' || !this.isOwn(params)) return;
+    if (this.pending === 0 || id === '' || !this.isOwn(params)) return;
     const previous = this.items.find((item) => item.id === id);
     // 更新には変わった項目だけが載る
     const raw = stringOf(update.status);
@@ -96,7 +101,7 @@ export class AcpRunSpans {
   }
 
   private async wait<R>(params: Fields, tool: Fields, run: () => Promise<R>): Promise<R> {
-    if (!this.isBusy || !this.isOwn(params)) return run();
+    if (this.pending === 0 || !this.isOwn(params)) return run();
     const requestId = String(++this.waitSeq);
     const toolId = stringOf(tool.toolCallId);
     this.approvals = [
@@ -117,7 +122,7 @@ export class AcpRunSpans {
       items: this.items,
       approvals: this.approvals,
       prompts: [],
-      busy: this.isBusy,
+      busy: this.pending > 0,
       turnFailed: this.result === 'error',
       turnCompletionSeq: this.completionSeq,
       successfulTurnSeq: this.result === 'ok' ? this.completionSeq : undefined,

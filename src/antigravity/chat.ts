@@ -1652,8 +1652,8 @@ class Chat implements ActiveComposerTarget {
       this.post({ type: 'error', text: reason(e) });
     } finally {
       this.turns--;
+      this.runSpans.end(hasFailed ? 'error' : completed ? 'ok' : 'incomplete');
       if (!this.turns) {
-        this.runSpans.end(hasFailed ? 'error' : completed ? 'ok' : 'incomplete');
         this.mcp.endTurn();
         this.advisor?.endTurn();
         const success =
