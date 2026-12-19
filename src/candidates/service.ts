@@ -310,7 +310,7 @@ export class CandidateComparisons {
             candidate.verdict = await this.judge(comparison, candidate, command, controller.signal);
           } catch (error: unknown) {
             // 1つの案を確かめられなくても、残りの案は続ける
-            const reason = errorText(error);
+            const reason = `確認できませんでした: ${errorText(error)}`;
             candidate.verdict = { tree: '', outcome: 'unknown', reason, durationMs: 0, output: '' };
           }
           this.save();

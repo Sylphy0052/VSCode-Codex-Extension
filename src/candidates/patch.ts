@@ -47,12 +47,14 @@ async function withTempDir<T>(work: (dir: string) => Promise<T>): Promise<T> {
 
 /** 途中で強制終了したときに残った、差分の写しを消す。 */
 export async function removeStaleTempDirs(now: number, parent = os.tmpdir()): Promise<void> {
+  const uid = process.getuid?.();
   for (const name of await fsPromises.readdir(parent)) {
     if (!name.startsWith(TEMP_PREFIX)) continue;
     const dir = path.join(parent, name);
     try {
       const stat = await fsPromises.lstat(dir);
       if (!stat.isDirectory() || now - stat.mtimeMs < TEMP_STALE_MS) continue;
+      if (uid !== undefined && stat.uid !== uid) continue;
       await fsPromises.rm(dir, { recursive: true, force: true });
     } catch {
       // ほかの利用者のものや、同時に消えたもの。残っていても動作には影響しない
@@ -60,15 +62,29 @@ export async function removeStaleTempDirs(now: number, parent = os.tmpdir()): Pr
   }
 }
 
-const samePath = async (a: string, b: string): Promise<boolean> =>
-  (await fsPromises.realpath(a)) === (await fsPromises.realpath(b));
+/** どちらかが無ければ`false`。 */
+async function samePath(a: string, b: string): Promise<boolean> {
+  try {
+    return (await fsPromises.realpath(a)) === (await fsPromises.realpath(b));
+  } catch {
+    return false;
+  }
+}
+
+/** gitの管理フォルダーが、`common`のリポジトリが`cwd`のために作ったものか。 */
+async function isOwnAdminDir(admin: string, common: string, cwd: string): Promise<boolean> {
+  if (!(await samePath(path.dirname(admin), path.join(common, 'worktrees')))) return false;
+  // 管理フォルダーの側にも、作業フォルダーの`.git`の場所が書いてある。ほかの案のものを除く
+  const back = await fsPromises.readFile(path.join(admin, 'gitdir'), 'utf8').catch(() => undefined);
+  return back !== undefined && samePath(path.resolve(admin, back.trim()), path.join(cwd, '.git'));
+}
 
 /**
  * 案の作業フォルダーを、適用先のリポジトリのworktreeとして読むgit。
  *
  * 作業フォルダーの`.git`は案が書き換えられる。案の用意した場所を指していると、`git add`がそこの
- * 設定（`filter.*.clean`）のコマンドを、利用者の確認なしに動かす。適用先の`.git/worktrees/`の直下を
- * 指すことを確かめ、その後は`.git`も、共有部の場所を書いた`commondir`も読まない。
+ * 設定（`filter.*.clean`）のコマンドを、利用者の確認なしに動かす。適用先の`.git/worktrees/`にある
+ * この案のものを指すことを確かめ、その後は`.git`も、共有部の場所を書いた`commondir`も読まない。
  */
 async function candidateGit(
   root: string,
@@ -82,8 +98,8 @@ async function candidateGit(
   ).trim();
   const gitDir = output(await git.run(['rev-parse', '--absolute-git-dir'], cwd), what).trim();
   const real = await fsPromises.realpath(gitDir);
-  if (!(await samePath(path.dirname(real), path.join(common, 'worktrees')))) {
-    throw new Error(`${what}: gitの管理情報が、適用先のリポジトリのものではありません`);
+  if (!(await isOwnAdminDir(real, common, cwd))) {
+    throw new Error(`${what}: gitの管理情報が、この案のために作ったものではありません`);
   }
   const env = { GIT_DIR: real, GIT_COMMON_DIR: common, GIT_WORK_TREE: cwd };
   return {

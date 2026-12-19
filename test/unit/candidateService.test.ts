@@ -323,9 +323,20 @@ describe('受入の確認（Issue #2439）', () => {
     ).done;
     const verdicts = service.list()[0]!.candidates.map((candidate) => candidate.verdict);
     expect(verdicts).toMatchObject([
-      { outcome: 'unknown', reason: '起動できません' },
+      { outcome: 'unknown', reason: '確認できませんでした: 起動できません' },
       { outcome: 'pass' },
     ]);
+  });
+
+  it('差分を読めない案は未確認にして、コマンドを実行せず、残りの案を確かめる', async () => {
+    const { service, id, first } = await settled({ command: 'touch ran.txt' });
+    write(first, '.git', 'broken');
+    await (
+      await service.verify(id)
+    ).done;
+    const verdicts = service.list()[0]!.candidates.map((candidate) => candidate.verdict?.outcome);
+    expect(verdicts).toEqual(['unknown', 'pass']);
+    expect(fs.existsSync(path.join(first, 'ran.txt'))).toBe(false);
   });
 
   it('終了コードが無い結果は、不合格ではなく未確認にする', async () => {

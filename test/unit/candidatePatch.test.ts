@@ -72,14 +72,15 @@ describe('案の差分（Issue #2439）', () => {
     write(first, 'text.txt', 'changed\n');
     const pointTo = (target: string): void => write(first, '.git', `gitdir: ${target}\n`);
 
-    // 別のリポジトリそのもの、その中のworktree、本物の共有部を指す偽のworktree
+    // 別のリポジトリそのもの、その中のworktree、本物の共有部を指す偽のworktree、ほかの案のworktree
     const fake = path.join(first, 'fake');
     fs.cpSync(admin, fake, { recursive: true });
     write(fake, 'commondir', path.join(main, '.git'));
-    for (const target of [evil, path.join(evil, 'worktrees', path.basename(admin)), fake]) {
+    const other = run(second, 'rev-parse', '--absolute-git-dir').trim();
+    for (const target of [evil, path.join(evil, 'worktrees', path.basename(admin)), fake, other]) {
       pointTo(target);
       await expect(captureCandidate({ root: main, cwd: first, base }, git)).rejects.toThrow(
-        '適用先のリポジトリのものではありません',
+        'この案のために作ったものではありません',
       );
     }
     expect(fs.existsSync(marker)).toBe(false);
