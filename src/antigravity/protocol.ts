@@ -4,6 +4,18 @@ export const loginHint =
   '「設定」→「Agy」→「アカウント」でGoogleアカウントにログインしてください。';
 export const BRANCH_TEXT_LIMIT = 90000;
 export const BRANCH_DRAFT_LIMIT = BRANCH_TEXT_LIMIT + 1000;
+/** 実行モードの候補（値・表示名・説明）。操作を自動で承認する範囲を決める。 */
+export const AGY_MODES = [
+  ['', '既定', 'CLIの起動時の設定を使います。'],
+  ['plan', 'Plan', '変更を加える前に計画を立てます。'],
+  ['default', 'Default', 'CLIの許可設定に従って編集やコマンドの実行を確認します。'],
+  ['accept-edits', 'Accept edits', '作業フォルダー内の編集を自動で承認します。'],
+  ['auto', 'Auto', '編集とCLIが安全と判断したコマンドを自動で承認します。'],
+] as const;
+/** ブラウザー版Mission Controlから選べる実行モードか。自動で承認するものは選べない（Issue #2653）。 */
+export function isBrowserAgyMode(mode: unknown): boolean {
+  return mode === '' || mode === 'plan' || mode === 'default';
+}
 export interface Choice {
   id: string;
   name: string;

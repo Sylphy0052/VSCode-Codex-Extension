@@ -777,6 +777,27 @@ export interface McLaunchRequest extends McLaunchSettings {
   draft?: string | undefined;
 }
 
+/** Antigravityの会話を始める要求（Issue #2653）。指定できる項目がCodex・Claudeと違う。 */
+export interface McAntigravityLaunchRequest extends Pick<
+  McLaunchRequest,
+  'cwd' | 'prompt' | 'worktree' | 'draft'
+> {
+  provider: 'antigravity';
+  /** 無ければCLIの既定。 */
+  model?: string | undefined;
+  /** 実行モード。無ければCLIの既定。 */
+  mode?: string | undefined;
+}
+
+/** 起動画面で選べるCLIの要求。 */
+export type McAnyLaunchRequest = McLaunchRequest | McAntigravityLaunchRequest;
+
+/** Antigravityのモデルの候補1件。 */
+export interface McAntigravityModel {
+  id: string;
+  label: string;
+}
+
 /** 期日付きのTodo（Mission Control 段階24。Issue #2180）。ホストのglobalStateに保存する。 */
 export interface McTodo {
   /** ホストが振るid。 */
@@ -1464,6 +1485,8 @@ export type McHostMessage =
       choices?: McLaunchChoices | undefined;
       /** `localEndpoints`の応答（Issue #2436）。 */
       localEndpoints?: McLocalEndpoint[] | undefined;
+      /** `antigravityModels`の応答（Issue #2653）。一覧を取れなかった説明は`message`。 */
+      antigravityModels?: McAntigravityModel[] | undefined;
       /** `localServer`の応答: 操作の後の状態（Issue #2435）。結果の説明は`message`。 */
       server?: McLocalServer | undefined;
       preview?: McPresetPreview | undefined;
@@ -1767,7 +1790,9 @@ export type McWebviewMessage =
       origin: McSettingOrigin;
     }
   | { type: 'pickFolder'; seq: number }
-  | ({ type: 'launch'; seq: number } & McLaunchRequest)
+  | ({ type: 'launch'; seq: number } & McAnyLaunchRequest)
+  /** Antigravityのモデルの候補を聞く（Issue #2653）。時間がかかるので、選んだときだけ聞く。 */
+  | { type: 'antigravityModels'; seq: number; cwd: string }
   /** 閉じる・archive・delete（Issue #2149の1）。複数選択はまとめて1件で送る。 */
   | { type: 'lifecycle'; seq: number; op: McLifecycleOp; targets: McTarget[] }
   /** 履歴の一覧を取り寄せる（Issue #2149の3）。絞り込みはwebviewで行う。 */

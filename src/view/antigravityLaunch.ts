@@ -1,0 +1,126 @@
+import { AGY_MODES, isBrowserAgyMode } from '../antigravity/protocol';
+import type {
+  McAntigravityLaunchRequest,
+  McAntigravityModel,
+} from '../webview/missionControl/protocol';
+import { parseLaunchSettings } from './missionControlLaunchOptions';
+import type { McLaunchResult } from './missionControlLaunch';
+
+/**
+ * Mission Controlの起動画面からAntigravityの会話を始める処理（Issue #2653）のうち、vscodeに
+ * 依らない部分。CodexとClaudeの起動とは指定できる項目が違うので、別の要求として扱う。
+ */
+
+/** Antigravityの起動では指定できない項目。 */
+const UNSUPPORTED = [
+  'effort',
+  'approval',
+  'preset',
+  'profile',
+  'localEndpoint',
+  'localModel',
+] as const;
+
+/** モデルと実行モードを確かめる。対象外の項目が付いていれば理由の文を返す。 */
+export function parseAntigravitySettings(
+  message: Record<string, unknown>,
+): Pick<McAntigravityLaunchRequest, 'model' | 'mode'> | string {
+  const extra = UNSUPPORTED.filter((key) => {
+    const value = message[key];
+    return value !== undefined && value !== null && value !== '';
+  });
+  if (extra.length > 0) return `Antigravityの起動では指定できない項目です: ${extra.join('、')}`;
+  const settings = parseLaunchSettings({ model: message.model });
+  if (typeof settings === 'string') return settings;
+  const mode = message.mode ?? '';
+  if (!AGY_MODES.some(([id]) => id === mode)) return '実行モードの指定が不正です';
+  return {
+    ...(settings.model === undefined ? {} : { model: settings.model }),
+    ...(mode === '' ? {} : { mode: mode as string }),
+  };
+}
+
+/** ブラウザーから届いた起動の要求が、操作を自動で承認する実行モードを求めていないか。 */
+export function isBrowserLaunchAllowed(message: Record<string, unknown>): boolean {
+  return message.provider !== 'antigravity' || isBrowserAgyMode(message.mode ?? '');
+}
+
+/** 会話を開く側（`AntigravityChats`）。 */
+export interface AntigravityLauncher {
+  findLaunchProblem(cwd: string): string | undefined;
+  launchModels(cwd: string): Promise<{ id: string; name: string; effort: string }[]>;
+  recordWorktree(cwd: string): Promise<string>;
+  launch(input: {
+    cwd: string;
+    model: string;
+    mode: string;
+    prompt: string;
+    draft: string;
+    canChoose: boolean;
+  }): Promise<string>;
+}
+
+export interface AntigravityLaunchDeps {
+  antigravity: AntigravityLauncher;
+  createWorktree(cwd: string): Promise<{ ok: true; cwd: string } | { ok: false; error: string }>;
+  warn(message: string): void;
+}
+
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** モデルの候補。始められないフォルダーやCLIが無いときは`error`、一覧だけ取れないときは`notice`。 */
+export async function readAntigravityModels(
+  cwd: string,
+  { antigravity, warn }: Pick<AntigravityLaunchDeps, 'antigravity' | 'warn'>,
+): Promise<{ error: string } | { models: McAntigravityModel[]; notice?: string }> {
+  const problem = antigravity.findLaunchProblem(cwd);
+  if (problem !== undefined) return { error: problem };
+  try {
+    const models = await antigravity.launchModels(cwd);
+    return {
+      models: models.map(({ id, name, effort }) => ({
+        id,
+        label: effort === '' ? name : `${name}（${effort}）`,
+      })),
+    };
+  } catch (e: unknown) {
+    warn(`Mission Control: Antigravityのモデルの一覧を読めませんでした: ${messageOf(e)}`);
+    return { models: [], notice: 'モデルの一覧を取得できないため、CLIの既定だけを選べます。' };
+  }
+}
+
+/** 会話を始める。worktreeを作る前に、始められるフォルダーかとCLIの有無を確かめる。 */
+export async function launchAntigravitySession(
+  request: McAntigravityLaunchRequest,
+  canChoose: boolean,
+  deps: AntigravityLaunchDeps,
+): Promise<McLaunchResult> {
+  const { antigravity } = deps;
+  const problem = antigravity.findLaunchProblem(request.cwd);
+  if (problem !== undefined) return { ok: false, error: problem };
+  let cwd = request.cwd;
+  if (request.worktree) {
+    const created = await deps.createWorktree(request.cwd);
+    if (!created.ok) return created;
+    cwd = created.cwd;
+  }
+  try {
+    if (request.worktree) cwd = await antigravity.recordWorktree(cwd);
+    const threadId = await antigravity.launch({
+      cwd,
+      model: request.model ?? '',
+      mode: request.mode ?? '',
+      prompt: request.prompt,
+      draft: request.draft ?? '',
+      canChoose,
+    });
+    return { ok: true, cwd, threadId };
+  } catch (e: unknown) {
+    const error = messageOf(e);
+    deps.warn(`Mission Control: Antigravityの会話を始められませんでした: ${error}`);
+    return {
+      ok: false,
+      error: request.worktree ? `${error} 作成済みのworktreeは残っています。${cwd}` : error,
+    };
+  }
+}

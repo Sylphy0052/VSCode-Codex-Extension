@@ -50,6 +50,8 @@ import { confirmGoal } from './goal';
 import { restoreEdit } from './restore';
 import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from './sidebar';
 import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
+import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './launch';
+import { check, recordWorktree, trusted, useWorktreeState } from './workFolder';
 import { pickSkill, pickPersonalInstruction } from './skills';
 import { ChatQuestions } from './questions';
 import { ConversationContent, permission } from './content';
@@ -183,22 +185,13 @@ type Source = (
       sidebar?: Pick<State, 'model' | 'mode'>;
       /** 文書レビューの会話（Issue #2636）。隔離の中で動かし、承認の要求をすべて断る。 */
       review?: { modelId: string; title: string };
+      /** 起動画面から始める会話（Issue #2653）。 */
+      launch?: AntigravityLaunch;
     }
   | { kind: 'load' | 'fork'; sessionId: string }
 ) &
   Partial<Preferences>;
 
-function trusted(cwd: string) {
-  return (
-    vscode.workspace.isTrusted &&
-    vscode.workspace.workspaceFolders?.some(
-      (f) => f.uri.scheme === 'file' && f.uri.fsPath === cwd,
-    ) === true
-  );
-}
-function check(cwd: string) {
-  if (!trusted(cwd)) throw new Error('信頼済みの作業フォルダーを開いてください。');
-}
 function reason(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
@@ -403,6 +396,7 @@ export class AntigravityChats {
     private readonly context: vscode.ExtensionContext,
     readonly log: Logger,
   ) {
+    useWorktreeState(context.workspaceState);
     context.subscriptions.push(
       vscode.commands.registerCommand('antigravity.newChat', () => this.open()),
       vscode.commands.registerCommand('antigravity.history', () => this.history()),
@@ -501,6 +495,46 @@ export class AntigravityChats {
       { retainContextWhenHidden: true },
     );
     this.attach(panel, cwd, source, draft);
+  }
+  /** 起動画面から始められない理由（Issue #2653）。始められるなら`undefined`。 */
+  findLaunchProblem(cwd: string): string | undefined {
+    if (!trusted(cwd))
+      return 'Antigravityを始められるのは、このウィンドウで開いている信頼済みの作業フォルダーと、起動画面で作ったworktreeだけです。';
+    try {
+      executable();
+    } catch (e) {
+      return reason(e);
+    }
+    return undefined;
+  }
+  launchModels(cwd: string): ReturnType<typeof sidebarModels> {
+    check(cwd);
+    return sidebarModels(cwd, new AbortController().signal);
+  }
+  recordWorktree(cwd: string): Promise<string> {
+    return recordWorktree(cwd);
+  }
+  /**
+   * 起動画面から会話を始める（Issue #2653）。モデルと実行モードを適用し、会話が使える状態に
+   * なってからIDを返す。始められなければタブを閉じ、理由を例外で返す。
+   */
+  async launch(input: AntigravityLaunch & { cwd: string; draft: string }): Promise<string> {
+    const { cwd, draft, ...launch } = input;
+    const problem = this.findLaunchProblem(cwd);
+    if (problem !== undefined) throw new Error(problem);
+    const panel = vscode.window.createWebviewPanel(
+      viewType,
+      'Antigravity',
+      vscode.ViewColumn.Active,
+      { retainContextWhenHidden: true },
+    );
+    const chat = this.attach(panel, cwd, { kind: 'new', launch }, draft);
+    try {
+      return await chat.startLaunch();
+    } catch (error) {
+      panel.dispose();
+      throw error;
+    }
   }
   /** 文書レビューの会話に使えない理由（Issue #2636）。使えるなら`undefined`。 */
   async findReviewProblem(cwd: string): Promise<string | undefined> {
@@ -790,6 +824,9 @@ class Chat implements ActiveComposerTarget {
   private stopping = false;
   private live = false;
   private draft: string;
+  /** 起動画面から始める間だけ入る（Issue #2653）。 */
+  private launchDeadline: LaunchDeadline | undefined;
+  private launched: ((sessionId: string) => void) | undefined;
   constructor(
     readonly panel: vscode.WebviewPanel,
     readonly cwd: string,
@@ -874,6 +911,45 @@ class Chat implements ActiveComposerTarget {
     }
     if (!this.review || !this.live) throw new Error('会話を開く途中でタブが閉じられた');
     return this.review;
+  }
+  /** 起動画面から始める会話を開き、使える状態になったらIDを返す（Issue #2653）。 */
+  async startLaunch(): Promise<string> {
+    this.started = true;
+    this.beforeReady = [];
+    if (this.draft) this.post({ type: 'insert', text: this.draft });
+    let deadline: LaunchDeadline | undefined;
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        this.abort.signal.addEventListener('abort', () =>
+          reject(new Error('会話を開く途中でタブが閉じられました。')),
+        );
+        deadline = this.launchDeadline = new LaunchDeadline(LAUNCH_TIMEOUT_MS, () =>
+          reject(new Error('時間内にAntigravityの会話を始められませんでした。')),
+        );
+        this.launched = resolve;
+        this.connect().then(
+          () => reject(new Error('会話を始められませんでした。')),
+          (e: unknown) => reject(new Error(reason(e).includes(loginHint) ? loginHint : reason(e))),
+        );
+      });
+    } finally {
+      deadline?.clear();
+      this.launchDeadline = undefined;
+      this.launched = undefined;
+    }
+  }
+  /** 起動画面の指定を会話へ適用する。選び直しが取り消されたら例外を投げる。 */
+  private async applyLaunch(state: State, acp: Acp, launch: AntigravityLaunch): Promise<void> {
+    if (!state.models.length) throw new Error('会話で利用できるモデルがありません。' + loginHint);
+    const choose = () => resolveSidebarSettings(state, launch, this.abort.signal);
+    const target = launch.canChoose
+      ? await (this.launchDeadline?.pauseWhile(choose) ?? choose())
+      : { model: launch.model || state.model, mode: launch.mode || state.mode };
+    if (this.abort.signal.aborted) return;
+    if (!target) throw new Error('モデルか実行モードの選び直しが取り消されました。');
+    check(this.cwd);
+    await restoreHandoffSettings(acp, state, target);
+    check(this.cwd);
   }
   /** レビューの依頼を受ける口を作る。モデルとモードを固定できなければ例外を投げる。 */
   private async prepareReview(state: State, acp: Acp, modelId: string): Promise<void> {
@@ -1129,12 +1205,28 @@ class Chat implements ActiveComposerTarget {
         throw e;
       }
     }
+    const launch = source.kind === 'new' ? source.launch : undefined;
+    if (launch) await this.applyLaunch(state, acp, launch);
     if (review) await this.prepareReview(state, acp, review.modelId);
     if (this.abort.signal.aborted) return;
     this.live = true;
     this.manager.onSessionsChanged?.();
     this.post({ type: 'state', state });
     this.post({ type: 'end' });
+    this.launched?.(id);
+    if (launch?.prompt.trim()) {
+      const { model, mode } = state;
+      // 送れなければ、本文はsendが入力欄へ戻す
+      void this.send(
+        state,
+        acp,
+        { type: 'send', text: launch.prompt, model, mode },
+        'queued',
+      ).catch((e) => {
+        this.post({ type: 'insert', text: launch.prompt });
+        this.post({ type: 'error', text: reason(e) });
+      });
+    }
     if (continuation) {
       if (continuation.claim(id)) {
         void this.send(

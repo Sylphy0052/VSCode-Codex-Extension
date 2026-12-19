@@ -2,6 +2,7 @@ import { codexLoginCommand } from '../codex/spawnEnv';
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { AntigravityChats } from '../antigravity/chat';
+import { AGY_MODES } from '../antigravity/protocol';
 import {
   describeIdentity,
   isValidAccountId,
@@ -52,14 +53,6 @@ import {
   type SettingsProvider,
   type SettingsSnapshot,
 } from './settingsProvider';
-
-const AGY_MODES = [
-  ['', '既定', 'CLIの起動時の設定を使います。'],
-  ['plan', 'Plan', '変更を加える前に計画を立てます。'],
-  ['default', 'Default', 'CLIの許可設定に従って編集やコマンドの実行を確認します。'],
-  ['accept-edits', 'Accept edits', '作業フォルダー内の編集を自動で承認します。'],
-  ['auto', 'Auto', '編集とCLIが安全と判断したコマンドを自動で承認します。'],
-] as const;
 
 interface UsageView {
   percent: number;
