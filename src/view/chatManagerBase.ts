@@ -1301,6 +1301,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       entry.autoModel = new AutoModelRunner(
         {
           ...port,
+          stopped: (text) => {
+            port.note(text);
+            void this.warnStoppedSend(entry, text);
+          },
           provider: this.favoriteProvider,
           sessionId: () => entry.session.threadId,
           state: () => entry.session.getState(),
@@ -1324,6 +1328,21 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       );
     }
     return entry.autoModel;
+  }
+
+  /**
+   * Mission Controlから送った指示を止めたことは、会話タブの案内だけでは見えない。タブが
+   * 出ていなければ通知でも知らせる（Issue #2426）。
+   */
+  private async warnStoppedSend(entry: TPanel, text: string): Promise<void> {
+    if (entry.panel?.visible === true) {
+      return;
+    }
+    const open = '会話タブを開く';
+    const choice = await vscode.window.showWarningMessage(text, open);
+    if (choice === open && !entry.disposed) {
+      this.showPanel(entry, false);
+    }
   }
 
   /** 自動選択以外の経路でモデルを変える直前に呼ぶ（Issue #2426）。 */

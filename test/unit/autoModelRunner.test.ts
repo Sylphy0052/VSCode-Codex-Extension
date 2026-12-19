@@ -33,6 +33,7 @@ async function setup(store = new AutoModelStore()) {
     isFixed: false,
     onClassify: (): void => undefined,
     classified: 0,
+    stops: [] as string[],
   };
   const host: AutoModelHost = {
     provider: 'claude',
@@ -51,6 +52,7 @@ async function setup(store = new AutoModelStore()) {
       });
     },
     note: () => undefined,
+    stopped: (text) => void fake.stops.push(text),
     warn: () => undefined,
     usedPercent: () => undefined,
     prices: () => fake.prices,
@@ -119,6 +121,7 @@ describe('AutoModelRunner（Issue #2426）', () => {
     const { fake, runner, prepare } = await setup();
     fake.refusal = '使えないモデル';
     expect((await prepare()).kind).toBe('stop');
+    expect(fake.stops).toHaveLength(1);
     expect(fake.model).toBe('light-1');
     expect(runner.session()?.history[0]).toMatchObject({ kind: 'stop' });
   });
@@ -164,6 +167,7 @@ describe('AutoModelRunner（Issue #2426）', () => {
     const controller = new AbortController();
     fake.onClassify = () => controller.abort();
     expect((await prepare('停止する依頼', controller.signal)).kind).toBe('stop');
+    expect(fake.stops).toEqual([]);
     expect(fake.switched).toEqual([]);
   });
 
@@ -193,6 +197,7 @@ describe('AutoModelRunner（Issue #2426）', () => {
     runner.observe({ ...fake.state, observedModel: { model: 'light-1', source: 'messageStart' } });
     expect(runner.session()?.settings).toBeUndefined();
     expect((await prepare()).kind).toBe('stop');
+    expect(fake.stops[0]).toContain('会話タブの入力欄へ戻しました');
     expect((await prepare()).kind).toBe('send');
   });
 

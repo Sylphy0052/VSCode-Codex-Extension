@@ -92,7 +92,7 @@ describe('モデルの自動選択の設定欄（Issue #2426）', () => {
           kind: 'use',
           model: 'heavy-1',
           reason: '重い作業',
-          estimatedCost: { amount: 0.001, currency: 'USD' },
+          estimatedCost: { amount: 0.01234, currency: 'USD' },
         },
       ],
     });
@@ -100,7 +100,7 @@ describe('モデルの自動選択の設定欄（Issue #2426）', () => {
     expect(text).toContain('2.00 USD');
     expect(text).toContain('送信停止');
     expect(text).toContain('上限を超える');
-    expect(text).toContain('使用: heavy-1（見込み0.0010 USD）');
+    expect(text).toContain('使用: heavy-1（見込み0.0123 USD）');
     view.off()?.click();
     expect(view.changes).toEqual([null]);
   });

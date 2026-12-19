@@ -32,6 +32,8 @@ export interface AutoModelHost {
   /** モデルを切り替える。拒否されたら、元のモデルのまま例外を投げる。 */
   switchModel(model: string): Promise<UndoSwitch>;
   note(text: string): void;
+  /** 送信を止めたことを知らせる。指示を送った画面に会話が出ていないこともある。 */
+  stopped(text: string): void;
   warn(message: string): void;
   /** 利用枠の使用率（0〜100）。取れないか古ければ`undefined`。 */
   usedPercent(): number | undefined;
@@ -160,7 +162,9 @@ export class AutoModelRunner {
     if (this.blockedReason !== undefined) {
       const reason = this.blockedReason;
       this.blockedReason = undefined;
-      this.host.note(`送信を止めました。${reason}。内容を確かめてから送り直してください`);
+      this.host.stopped(
+        `送信を止め、指示を会話タブの入力欄へ戻しました。${reason}。内容を確かめてから送り直してください`,
+      );
       return { kind: 'stop' };
     }
     if (/^\s*\/model(\s|$)/.test(text)) {
@@ -276,7 +280,9 @@ export class AutoModelRunner {
 
   private stop(reason: string): AutoModelPreparation {
     this.record({ kind: 'stop', reason });
-    this.host.note(`モデルの自動選択: 送信を止め、指示を入力欄へ戻しました。${reason}`);
+    this.host.stopped(
+      `モデルの自動選択: 送信を止め、指示を会話タブの入力欄へ戻しました。${reason}`,
+    );
     return { kind: 'stop' };
   }
 
