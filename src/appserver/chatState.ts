@@ -2070,7 +2070,7 @@ function applyEventInner(
       return failed && failureKind === 'other' && !authFailed
         ? appendNotice(
             completed,
-            `turnFailed:${completedId ?? state.turnId ?? ''}`,
+            `turnFailed:${completedId ?? state.turnId ?? `seq${completed.turnCompletionSeq}`}`,
             failureNoticeText(rec(turn?.['error'])),
           )
         : completed;

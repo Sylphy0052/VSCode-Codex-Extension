@@ -2076,6 +2076,31 @@ describe('applyEvent / turn/completed（失敗の注記、Issue #2637）', () =>
     ).toHaveLength(0);
   });
 
+  it('同じターンの完了が再送されても、注記は1件のまま', () => {
+    const once = completed('failed', { message: 'x', codexErrorInfo: 'other' });
+    const twice = applyEvent(once, 'turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 't-1', status: 'failed', error: { message: 'x', codexErrorInfo: 'other' } },
+    });
+    expect(twice.items).toHaveLength(1);
+  });
+
+  it('別のターンが続けて失敗したら、ターンごとに注記が残る', () => {
+    const first = completed('failed', { message: 'a', codexErrorInfo: 'other' });
+    const started = applyEvent(first, 'turn/started', { turn: { id: 't-2' } });
+    const second = applyEvent(started, 'turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 't-2', status: 'failed', error: { message: 'b', codexErrorInfo: 'other' } },
+    });
+    expect(second.items).toHaveLength(2);
+  });
+
+  it('失敗の後に別の通知が来ても、注記は消えない', () => {
+    const failed = completed('failed', { message: 'x', codexErrorInfo: 'other' });
+    const after = applyEvent(failed, 'turn/started', { turn: { id: 't-2' } });
+    expect(after.items.some((item) => item.id.startsWith('turnFailed:'))).toBe(true);
+  });
+
   it('errorが届かない失敗には足さない（理由を決め打ちしない）', () => {
     expect(completed('failed').items).toHaveLength(0);
   });
