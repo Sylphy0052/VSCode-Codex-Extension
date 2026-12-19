@@ -60,10 +60,7 @@ export interface AspectChoice {
 
 export interface DocReviewUi {
   /** 対象を選ばせる。やめたら`undefined`。選べない理由は画面側で知らせて`undefined`を返す。 */
-  pickTarget(
-    lastResponse: string | undefined,
-    cwd: string,
-  ): Promise<DocReviewTargetInput | undefined>;
+  pickTarget(lastResponse: string | undefined): Promise<DocReviewTargetInput | undefined>;
   /** 観点を選ばせる（最初はすべて選んである）。やめたら`undefined`。 */
   pickAspects(choices: readonly AspectChoice[]): Promise<DocReviewAspectId[] | undefined>;
   /** 想定する読者を1行で聞く。空でもよい。やめたら`undefined`。 */
@@ -177,7 +174,11 @@ export class DocReviewService {
   /** 対象・観点・読者を聞いて、実行の計画にする。やめたり始められなければ`undefined`。 */
   private async choose(origin: DocReviewOrigin): Promise<ReviewPlan | undefined> {
     const { ui } = this.deps;
-    const input = await ui.pickTarget(origin.lastResponse(), origin.cwd);
+    // 応答がまだ無い会話は空文字を返すので、選択肢に出さない
+    const lastResponse = origin.lastResponse();
+    const input = await ui.pickTarget(
+      lastResponse === undefined || lastResponse.trim() === '' ? undefined : lastResponse,
+    );
     if (input === undefined) return undefined;
     const target = decideTarget(input, origin.cwd, (text) => this.deps.mask(text));
     if (!target.ok) {

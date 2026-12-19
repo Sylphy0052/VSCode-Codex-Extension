@@ -15,7 +15,28 @@ export const DOC_REVIEW_UNAVAILABLE_MESSAGE =
 
 const SEND_LABEL = '会話へ送る';
 
-type TargetItem = vscode.QuickPickItem & { pick: 'editor' | 'file' | 'response' };
+type TargetItem = vscode.QuickPickItem & {
+  pick: 'editor' | 'file' | 'response';
+  uri?: vscode.Uri | undefined;
+};
+
+/**
+ * エディターのタブで開いているファイル。各グループで前面のタブを先に並べる。
+ *
+ * ボタンは会話のwebviewから押すので、その時点の`activeTextEditor`は空になる。会話と同じグループの
+ * 裏にあるファイルは`visibleTextEditors`にも出ないため、タブから集める。
+ */
+function openFileUris(): vscode.Uri[] {
+  const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs);
+  const uris = [...tabs.filter((tab) => tab.isActive), ...tabs.filter((tab) => !tab.isActive)]
+    .map((tab) => tab.input)
+    .filter(
+      (input): input is vscode.TabInputText | vscode.TabInputCustom =>
+        input instanceof vscode.TabInputText || input instanceof vscode.TabInputCustom,
+    )
+    .map((input) => input.uri);
+  return [...new Map(uris.map((uri) => [uri.toString(), uri])).values()];
+}
 
 async function readFileTarget(uri: vscode.Uri): Promise<DocReviewTargetInput | undefined> {
   try {
@@ -35,17 +56,13 @@ async function readFileTarget(uri: vscode.Uri): Promise<DocReviewTargetInput | u
 async function pickTarget(
   lastResponse: string | undefined,
 ): Promise<DocReviewTargetInput | undefined> {
-  const editor = vscode.window.activeTextEditor;
   const items: TargetItem[] = [
-    ...(editor === undefined
-      ? []
-      : [
-          {
-            label: 'エディターで開いているファイル',
-            description: vscode.workspace.asRelativePath(editor.document.uri),
-            pick: 'editor' as const,
-          },
-        ]),
+    ...openFileUris().map((uri) => ({
+      label: 'エディターで開いているファイル',
+      description: vscode.workspace.asRelativePath(uri),
+      pick: 'editor' as const,
+      uri,
+    })),
     { label: 'ファイルを選ぶ', pick: 'file' },
     ...(lastResponse === undefined
       ? []
@@ -54,15 +71,14 @@ async function pickTarget(
   const picked = await vscode.window.showQuickPick(items, {
     title: '文書をレビューする（1/3 対象）',
     placeHolder: 'レビューする文書を選びます（1回に1つ）',
+    matchOnDescription: true,
     ignoreFocusOut: true,
   });
   if (picked === undefined) return undefined;
   if (picked.pick === 'response') {
     return lastResponse === undefined ? undefined : { kind: 'response', text: lastResponse };
   }
-  if (picked.pick === 'editor' && editor !== undefined) {
-    return readFileTarget(editor.document.uri);
-  }
+  if (picked.uri !== undefined) return readFileTarget(picked.uri);
   const files = await vscode.window.showOpenDialog({
     canSelectMany: false,
     canSelectFiles: true,

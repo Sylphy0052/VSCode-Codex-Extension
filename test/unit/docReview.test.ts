@@ -489,14 +489,17 @@ function setup(options: Setup = {}) {
   const notices: string[] = [];
   const progress: string[] = [];
   const offers: boolean[] = [];
+  const offeredResponses: (string | undefined)[] = [];
   let choices: readonly AspectChoice[] = [];
   const ui: DocReviewUi = {
-    pickTarget: () =>
-      Promise.resolve(
+    pickTarget: (lastResponse) => {
+      offeredResponses.push(lastResponse);
+      return Promise.resolve(
         'target' in options
           ? options.target
           : { kind: 'file', path: '/workspace/a/docs/x.md', text: '本文', dirty: false },
-      ),
+      );
+    },
     pickAspects: (items) => {
       choices = items;
       return Promise.resolve(options.aspects ?? items.map((item) => item.id));
@@ -532,6 +535,7 @@ function setup(options: Setup = {}) {
     documents,
     notices,
     progress,
+    offeredResponses,
     offers,
     choices: () => choices,
   };
@@ -749,6 +753,16 @@ describe('文書レビューの進行と報告（Issue #2623）', () => {
     await service.startFromButton(makeOrigin().origin);
     expect(sessions).toHaveLength(0);
     expect(notices.join('\n')).toContain('CLIも見つからない');
+  });
+
+  it.each([
+    ['応答があれば', '直近の応答', '直近の応答'],
+    ['応答がまだ無く空文字なら', '', undefined],
+  ])('%s、対象の選択肢へ渡す直近の応答は%jから%jになる', async (_name, last, expected) => {
+    const { service, offeredResponses } = setup();
+    await service.startFromButton(makeOrigin(last).origin);
+    await settle(2000);
+    expect(offeredResponses).toEqual([expected]);
   });
 
   it('観点を1つも選ばなければ始めない', async () => {
