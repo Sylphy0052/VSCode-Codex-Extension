@@ -1,0 +1,357 @@
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CandidateComparisons,
+  START_GRACE_MS,
+  type CandidateDeps,
+  type CandidateSession,
+} from '../../src/candidates/service';
+import { CANDIDATES_KEY, type StoredComparison } from '../../src/candidates/store';
+import { nodeGitCommandRunner } from '../../src/orchestrator/worktree';
+import { runVerifyCommand } from '../../src/verification/commandRunner';
+import { captureSourceIdentity } from '../../src/verification/sourceIdentity';
+import type { CandidateStart } from '../../src/webview/missionControl/candidateProtocol';
+
+const LINES = 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n';
+
+let dir: string;
+let main: string;
+let sessions: CandidateSession[];
+let stored: unknown;
+let now: number;
+let confirm: ReturnType<typeof vi.fn<CandidateDeps['confirm']>>;
+let launch: ReturnType<typeof vi.fn<CandidateDeps['launch']>>;
+let unsaved: string[];
+
+const run = (cwd: string, ...args: string[]): string =>
+  execFileSync('git', args, { cwd, encoding: 'utf8' });
+const write = (root: string, file: string, content: string): void =>
+  fs.writeFileSync(path.join(root, file), content);
+const read = (root: string, file: string): string => fs.readFileSync(path.join(root, file), 'utf8');
+
+function create(overrides: Partial<CandidateDeps> = {}): CandidateComparisons {
+  let worktrees = 0;
+  return new CandidateComparisons({
+    git: nodeGitCommandRunner,
+    memento: {
+      get: (key) => (key === CANDIDATES_KEY ? stored : undefined),
+      update: async (_key, value) => {
+        stored = value;
+      },
+    },
+    sessions: () => sessions,
+    createWorktree: async (cwd, base) => {
+      worktrees += 1;
+      const target = path.join(dir, `wt${worktrees}`);
+      run(cwd, 'worktree', 'add', '-q', '-b', `c${worktrees}`, target, base);
+      return { ok: true, cwd: target };
+    },
+    launch,
+    confirm,
+    unsaved: () => unsaved,
+    capture: captureSourceIdentity,
+    runCommand: runVerifyCommand,
+    realpath: (target) => fs.promises.realpath(target),
+    now: () => now,
+    changed: () => undefined,
+    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
+    ...overrides,
+  });
+}
+
+const input = (overrides: Partial<CandidateStart> = {}): CandidateStart => ({
+  cwd: main,
+  prompt: '直して',
+  candidates: [
+    { provider: 'claude', settings: {} },
+    { provider: 'codex', settings: { model: 'm', effort: 'high' } },
+  ],
+  parallel: 2,
+  ...overrides,
+});
+
+/** 会話の一覧を書き換えて、状態の変化を知らせる。 */
+function setBusy(service: CandidateComparisons, cwd: string, busy: boolean): void {
+  sessions = sessions.map((session) => (session.cwd === cwd ? { ...session, busy } : session));
+  service.observe();
+}
+
+const states = (service: CandidateComparisons): string[] =>
+  service.list()[0]!.candidates.map((candidate) => candidate.state);
+
+const usage = (conversation: string, turnId: string, totalTokens: number) => ({
+  cli: 'codex' as const,
+  account: '',
+  conversation,
+  turnId,
+  at: now,
+  status: 'final' as const,
+  models: [{ model: 'm', totalTokens }],
+});
+
+/** 2案を始めて、どちらも止まったところまで進める。 */
+async function settled(
+  overrides: Partial<CandidateStart> = {},
+): Promise<{ service: CandidateComparisons; id: string; first: string; second: string }> {
+  const service = create();
+  const id = (await service.start(input(overrides)))!;
+  await vi.waitFor(() => expect(states(service)).toEqual(['running', 'running']));
+  const [first, second] = service.list()[0]!.candidates.map((candidate) => candidate.cwd!);
+  setBusy(service, first!, false);
+  setBusy(service, second!, false);
+  expect(states(service)).toEqual(['stopped', 'stopped']);
+  return { service, id, first: first!, second: second! };
+}
+
+beforeEach(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'candidate-service-')));
+  main = path.join(dir, 'main');
+  fs.mkdirSync(main);
+  run(main, 'init', '-q');
+  run(main, 'config', 'user.name', 't');
+  run(main, 'config', 'user.email', 't@example.invalid');
+  run(main, 'config', 'commit.gpgsign', 'false');
+  write(main, 'text.txt', LINES);
+  run(main, 'add', '.');
+  run(main, 'commit', '-qm', 'base');
+  sessions = [];
+  stored = undefined;
+  now = 1_000_000;
+  unsaved = [];
+  confirm = vi.fn<CandidateDeps['confirm']>(async () => true);
+  launch = vi.fn<CandidateDeps['launch']>(async (request) => {
+    const threadId = `t${sessions.length + 1}`;
+    sessions = [
+      ...sessions,
+      { provider: request.provider, threadId, cwd: request.cwd, busy: true, needsReply: false },
+    ];
+    return { ok: true, threadId };
+  });
+});
+
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+describe('複数案の並行実行（Issue #2439）', () => {
+  it('すべての案を同じ基点・同じ指示で、別の作業フォルダーに始める', async () => {
+    const { service, first, second } = await settled();
+    const base = run(main, 'rev-parse', 'HEAD').trim();
+    expect(first).not.toBe(second);
+    expect([
+      run(first, 'rev-parse', 'HEAD').trim(),
+      run(second, 'rev-parse', 'HEAD').trim(),
+    ]).toEqual([base, base]);
+    expect(launch.mock.calls.map(([request]) => [request.provider, request.prompt])).toEqual([
+      ['claude', '直して'],
+      ['codex', '直して'],
+    ]);
+    expect(service.list()[0]!.candidates[1]!.model).toBe('m / high');
+  });
+
+  it('開始の確認で取りやめたら、作業フォルダーも会話も作らない', async () => {
+    confirm.mockResolvedValueOnce(false);
+    const service = create();
+    expect(await service.start(input())).toBeUndefined();
+    expect(service.list()).toEqual([]);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('未コミットの変更があれば、案に含まれないことを確認に出す', async () => {
+    write(main, 'text.txt', `mine\n${LINES}`);
+    confirm.mockResolvedValueOnce(false);
+    await create().start(input());
+    expect(confirm.mock.calls[0]![0].detail).toContain('未コミットの変更');
+  });
+
+  it('同時実行数を超える案は、動いている案が止まってから始める', async () => {
+    const service = create();
+    await service.start(input({ parallel: 1 }));
+    await vi.waitFor(() => expect(states(service)).toEqual(['running', 'waiting']));
+    service.observe();
+    expect(launch).toHaveBeenCalledTimes(1);
+    setBusy(service, service.list()[0]!.candidates[0]!.cwd!, false);
+    await vi.waitFor(() => expect(states(service)).toEqual(['stopped', 'running']));
+  });
+
+  it('開いた直後のまだ動いていない会話を、止まったとみなさない', async () => {
+    launch.mockImplementation(async (request) => {
+      sessions = [
+        { provider: 'claude', threadId: 't1', cwd: request.cwd, busy: false, needsReply: false },
+      ];
+      return { ok: true, threadId: 't1' };
+    });
+    const service = create();
+    await service.start(input({ parallel: 1 }));
+    await vi.waitFor(() => expect(states(service)[0]).toBe('running'));
+    service.observe();
+    expect(states(service)).toEqual(['running', 'waiting']);
+    now += START_GRACE_MS;
+    service.observe();
+    expect(states(service)[0]).toBe('stopped');
+  });
+
+  it('上限に届いたら、待っている案を始めない。同じターンの送り直しは二重に数えない', async () => {
+    const service = create();
+    await service.start(input({ parallel: 1, tokenLimit: 100 }));
+    await vi.waitFor(() => expect(states(service)).toEqual(['running', 'waiting']));
+    service.recordUsage(usage('t1', 'turn1', 60));
+    service.recordUsage(usage('t1', 'turn1', 70));
+    expect(service.list()[0]!.candidates[0]!.tokens).toBe(70);
+    service.recordUsage(usage('ほかの会話', 'turn1', 1000));
+    service.recordUsage(usage('t1', 'turn2', 30));
+    setBusy(service, service.list()[0]!.candidates[0]!.cwd!, false);
+    await vi.waitFor(() => expect(states(service)).toEqual(['stopped', 'skipped']));
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('1つの案を始められなくても、ほかの案は続ける', async () => {
+    launch.mockResolvedValueOnce({ ok: false, error: '開けません' });
+    const service = create();
+    await service.start(input({ parallel: 1 }));
+    await vi.waitFor(() => expect(states(service)).toEqual(['failed', 'running']));
+    expect(service.list()[0]!.candidates[0]).toMatchObject({ error: '開けません' });
+  });
+
+  it('再読み込みの後は、続けるまで待っている案を始めない', async () => {
+    const before = create();
+    await before.start(input({ parallel: 1 }));
+    await vi.waitFor(() => expect(states(before)).toEqual(['running', 'waiting']));
+    before.dispose();
+    sessions = [];
+    const after = create({
+      createWorktree: async () => ({ ok: false, error: '作れません' }),
+    });
+    after.observe();
+    expect(states(after)).toEqual(['stopped', 'waiting']);
+    expect(after.list()[0]!.paused).toBe(true);
+    after.resume(after.list()[0]!.id);
+    await vi.waitFor(() => expect(states(after)).toEqual(['stopped', 'failed']));
+  });
+
+  it('保存された形の合わない記録は読み飛ばす', () => {
+    stored = [{ id: 1 }, 'x', null];
+    expect(create().list()).toEqual([]);
+  });
+});
+
+describe('受入の確認（Issue #2439）', () => {
+  it('全案を同じコマンドで確かめ、合格と不合格を分ける', async () => {
+    const { service, id, first } = await settled({ command: 'test -f ok.txt' });
+    write(first, 'ok.txt', 'ok\n');
+    await service.verify(id);
+    const verdicts = service.list()[0]!.candidates.map((candidate) => candidate.verdict);
+    expect(verdicts.map((verdict) => [verdict?.outcome, verdict?.stale])).toEqual([
+      ['pass', false],
+      ['fail', false],
+    ]);
+  });
+
+  it('確かめた後に案が変わったら、結果を今の内容のものとして扱わない', async () => {
+    const { service, id, first } = await settled({ command: 'true' });
+    await service.verify(id);
+    write(first, 'later.txt', 'x\n');
+    await service.inspect(id);
+    const [one, two] = service.list()[0]!.candidates;
+    expect([one!.verdict?.stale, two!.verdict?.stale]).toEqual([true, false]);
+  });
+
+  it('終了コードが無い結果は、不合格ではなく未確認にする', async () => {
+    const { service, id } = await settled({ command: 'kill -9 $$' });
+    await service.verify(id);
+    expect(service.list()[0]!.candidates[0]!.verdict).toMatchObject({ outcome: 'unknown' });
+  });
+
+  it('確認で取りやめたら実行しない', async () => {
+    const { service, id, first } = await settled({ command: 'touch ran.txt' });
+    confirm.mockResolvedValueOnce(false);
+    await service.verify(id);
+    expect(fs.existsSync(path.join(first, 'ran.txt'))).toBe(false);
+  });
+});
+
+describe('案の適用（Issue #2439）', () => {
+  it('選んだ案だけを適用し、選ばなかった案の作業フォルダーを残す', async () => {
+    const { service, id, first, second } = await settled();
+    write(first, 'text.txt', LINES.replace('b', 'first'));
+    write(second, 'text.txt', LINES.replace('b', 'second'));
+    const prepared = await service.prepare(id, '2');
+    expect(prepared.blocked).toBeUndefined();
+    expect(prepared.diff).toContain('+second');
+    expect(read(main, 'text.txt')).toBe(LINES);
+    await service.apply(id, '2', prepared.token);
+    expect(read(main, 'text.txt')).toBe(LINES.replace('b', 'second'));
+    expect(read(first, 'text.txt')).toBe(LINES.replace('b', 'first'));
+    const [one, two] = service.list()[0]!.candidates;
+    expect([one!.appliedAt, two!.appliedAt]).toEqual([undefined, now]);
+  });
+
+  it('準備の後、確認を出している間に同じ行が編集されたら、何も書かずに止める', async () => {
+    const { service, id, first } = await settled();
+    write(first, 'text.txt', LINES.replace('b', 'first'));
+    const { token } = await service.prepare(id, '1');
+    const mine = LINES.replace('b', 'mine');
+    confirm.mockImplementationOnce(async () => {
+      write(main, 'text.txt', mine);
+      return true;
+    });
+    await expect(service.apply(id, '1', token)).rejects.toThrow('適用先が変わりました');
+    expect(read(main, 'text.txt')).toBe(mine);
+    expect(read(first, 'text.txt')).toBe(LINES.replace('b', 'first'));
+  });
+
+  it('準備の後に、案の内容かHEADが変わっても止める', async () => {
+    const { service, id, first } = await settled();
+    write(first, 'text.txt', LINES.replace('b', 'first'));
+    const one = await service.prepare(id, '1');
+    write(first, 'extra.txt', 'x\n');
+    await expect(service.apply(id, '1', one.token)).rejects.toThrow('案の内容が変わりました');
+    const two = await service.prepare(id, '1');
+    run(main, 'commit', '-q', '--allow-empty', '-m', 'next');
+    await expect(service.apply(id, '1', two.token)).rejects.toThrow('適用先が変わりました');
+    expect(read(main, 'text.txt')).toBe(LINES);
+  });
+
+  it('適用先が進んでいれば知らせ、同じ行が違えば適用できないようにする', async () => {
+    const { service, id, first } = await settled();
+    write(first, 'text.txt', LINES.replace('b', 'first'));
+    write(main, 'text.txt', LINES.replace('b', 'mine'));
+    run(main, 'commit', '-qam', 'mine');
+    const prepared = await service.prepare(id, '1');
+    expect(prepared.warnings.join()).toContain('HEAD');
+    expect(prepared.blocked).toContain('text.txt');
+    await expect(service.apply(id, '1', prepared.token)).rejects.toThrow('準備からやり直して');
+  });
+
+  it('保存していないファイルがある間と、会話が動いている間は適用しない', async () => {
+    const { service, id, first } = await settled();
+    write(first, 'text.txt', LINES.replace('b', 'first'));
+    const { token } = await service.prepare(id, '1');
+    unsaved = ['text.txt'];
+    await expect(service.apply(id, '1', token)).rejects.toThrow('保存していないファイル');
+    unsaved = [];
+    setBusy(service, first, true);
+    await expect(service.prepare(id, '1')).rejects.toThrow('止まってから');
+    expect(read(main, 'text.txt')).toBe(LINES);
+  });
+
+  it('別の案の印や、使い終わった印では適用しない', async () => {
+    const { service, id, first, second } = await settled();
+    write(first, 'a.txt', 'a\n');
+    write(second, 'b.txt', 'b\n');
+    const { token } = await service.prepare(id, '1');
+    await expect(service.apply(id, '2', token)).rejects.toThrow('準備からやり直して');
+    await service.apply(id, '1', token);
+    await expect(service.apply(id, '1', token)).rejects.toThrow('準備からやり直して');
+    expect(fs.existsSync(path.join(main, 'b.txt'))).toBe(false);
+  });
+
+  it('一覧から外しても、作業フォルダーは残る', async () => {
+    const { service, id, first, second } = await settled();
+    expect(await service.forget(id)).toBe(true);
+    expect(service.list()).toEqual([]);
+    expect(stored as StoredComparison[]).toEqual([]);
+    expect([fs.existsSync(first), fs.existsSync(second)]).toEqual([true, true]);
+  });
+});

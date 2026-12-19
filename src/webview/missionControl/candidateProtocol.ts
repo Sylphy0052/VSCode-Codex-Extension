@@ -5,6 +5,8 @@ import type { McLaunchSettings, McProvider } from './protocol';
 export const MIN_CANDIDATES = 2;
 export const MAX_CANDIDATES = 4;
 export const DEFAULT_PARALLEL = 2;
+/** 一覧に載せるファイルの数。記録を保存するので抑える。件数と行数は全体で数える。 */
+export const MAX_LISTED_FILES = 200;
 
 /** 案1件の、開始前に決める内容。 */
 export interface CandidateSpec {
@@ -29,6 +31,15 @@ export interface CandidateFile {
   /** バイナリは行数を持たない。 */
   added?: number | undefined;
   deleted?: number | undefined;
+}
+
+/** 案の変更のまとめ。 */
+export interface CandidateChanges {
+  count: number;
+  added: number;
+  deleted: number;
+  /** 先頭から{@link MAX_LISTED_FILES}件まで。 */
+  files: CandidateFile[];
 }
 
 /**
@@ -72,7 +83,7 @@ export interface CandidateView {
   /** CLIが返した費用の合計（USD）。返さないCLIでは`undefined`。 */
   costUsd?: number | undefined;
   /** 最後に読んだ差分。まだ読んでいなければ`undefined`。 */
-  files?: CandidateFile[] | undefined;
+  changes?: CandidateChanges | undefined;
   verdict?: CandidateVerdict | undefined;
   verifying: boolean;
   appliedAt?: number | undefined;
@@ -99,7 +110,7 @@ export interface CandidatePreparation {
   token: string;
   diff: string;
   truncated: boolean;
-  files: CandidateFile[];
+  changes: CandidateChanges;
   /** 当てられない理由。あれば適用できない。 */
   blocked?: string | undefined;
   /** 当てられるが、先に知っておくこと。 */
