@@ -67,6 +67,11 @@ export function ConversationControls({ bridge }: { bridge: Bridge }) {
       controls.current.querySelector('select')?.focus();
     }
   }, [view]);
+  useLayoutEffect(() => {
+    if (!channel.openCount || !controls.current) return;
+    controls.current.open = true;
+    controls.current.querySelector('select')?.focus();
+  }, [channel, channel.openCount]);
   if (!view) return null;
   const selected = view.entries.find((entry) => entry.key === view.selected);
   const button = (feature: ConversationFeature) => {

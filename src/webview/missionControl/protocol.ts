@@ -145,6 +145,33 @@ export interface McGitCounts {
   commits?: string[];
 }
 
+/** Antigravityのタブだけが持つ状態（Issue #2654）。 */
+export interface McAntigravityTab {
+  models: McAntigravityModel[];
+  modes: McAntigravityModel[];
+  /** 待ち行列に入っている指示の数。 */
+  queued: number;
+  isStopping: boolean;
+}
+
+/** 一覧からAntigravityのタブへの操作（Issue #2654）。ここに無い操作は受けない。 */
+export type McAntigravityAction =
+  | { action: 'reveal' }
+  | { action: 'interrupt' }
+  | { action: 'changeSetting'; setting: 'model' | 'mode'; value: string }
+  | {
+      action: 'send';
+      text: string;
+      /** 画面が見ていたモデルと実行モード。タブの今の値と違えば送らない。 */
+      model: string;
+      mode: string;
+      /** 同じ送信が2回届いたときに、1回だけ送るための印。 */
+      operationId: string;
+    };
+export type McAntigravityControl = Pick<McSession, 'threadId'> & {
+  cwd: string;
+} & McAntigravityAction;
+
 /** このウィンドウのACP会話。従来のセッション操作の宛先にはしない。 */
 export interface McAntigravitySession extends Pick<
   McSession,
@@ -161,6 +188,11 @@ export interface McAntigravitySession extends Pick<
   provider: 'antigravity';
   isCurrentWindow: true;
   conversationKey?: string;
+  /** モデルと実行モードの値。「会話の接続」の会話は実行モードを持たない。 */
+  model: string;
+  mode?: string;
+  /** タブで開いている会話。「会話の接続」欄の会話には付かない。 */
+  tab?: McAntigravityTab;
 }
 
 /** セッション一覧の1行。 */
@@ -1793,6 +1825,8 @@ export type McWebviewMessage =
   | ({ type: 'launch'; seq: number } & McAnyLaunchRequest)
   /** Antigravityのモデルの候補を聞く（Issue #2653）。時間がかかるので、選んだときだけ聞く。 */
   | { type: 'antigravityModels'; seq: number; cwd: string }
+  /** 一覧からAntigravityのタブを操作する（Issue #2654）。 */
+  | ({ type: 'antigravityControl'; seq: number } & McAntigravityControl)
   /** 閉じる・archive・delete（Issue #2149の1）。複数選択はまとめて1件で送る。 */
   | { type: 'lifecycle'; seq: number; op: McLifecycleOp; targets: McTarget[] }
   /** 履歴の一覧を取り寄せる（Issue #2149の3）。絞り込みはwebviewで行う。 */

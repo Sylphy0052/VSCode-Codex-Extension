@@ -1,0 +1,226 @@
+import type { JSX } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { Bridge, ReplyResult } from './bridge';
+import { ACTIVITY_LABELS } from './logic';
+import type {
+  McAntigravityAction,
+  McAntigravityModel,
+  McAntigravitySession,
+  McAntigravityTab,
+} from './protocol';
+
+/** タブで開いているAntigravityの会話。一覧から操作できるのはこれだけ。 */
+export type AntigravityTabSession = McAntigravitySession & { tab: McAntigravityTab };
+
+export function isAntigravityTab(session: McAntigravitySession): session is AntigravityTabSession {
+  return session.tab !== undefined;
+}
+
+const labelOf = (choices: readonly McAntigravityModel[] | undefined, id: string): string =>
+  choices?.find((choice) => choice.id === id)?.label ?? id;
+
+/** 一覧の行に出す、種別・モデル・実行モード・待ち行列。 */
+export function antigravityFacts(session: McAntigravitySession): string {
+  const { tab, model, mode } = session;
+  return [
+    tab === undefined ? '会話の接続' : 'タブ',
+    labelOf(tab?.models, model),
+    labelOf(tab?.modes, mode ?? ''),
+    tab !== undefined && tab.queued > 0 ? `待ち行列${String(tab.queued)}件` : '',
+  ]
+    .filter((fact) => fact !== '')
+    .join(' · ');
+}
+
+const newOperationId = (): string =>
+  `agy-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+type SendAction = Extract<McAntigravityAction, { action: 'send' }>;
+
+/** 会話ごとの下書きと、応答が無いまま打ち切った送信。別の行へ移っても残す。 */
+export interface AntigravityDrafts {
+  texts: Map<string, string>;
+  unanswered: Map<string, SendAction>;
+  /** 下書きを部品の外から書き換えたときに知らせる先。応答の前に行を移ると、送った側の部品は消えている */
+  listeners: Set<(key: string) => void>;
+}
+
+export function newAntigravityDrafts(): AntigravityDrafts {
+  return { texts: new Map(), unanswered: new Map(), listeners: new Set() };
+}
+
+/** 選んだAntigravityのタブの会話詳細（Issue #2654）。一覧から行える操作だけを出す。 */
+export function AntigravityDetail(props: {
+  session: AntigravityTabSession;
+  bridge: Bridge;
+  drafts: AntigravityDrafts;
+  onToast: (message: string) => void;
+}): JSX.Element {
+  const { session, bridge, drafts } = props;
+  const { tab } = session;
+  const [draft, setDraftState] = useState(drafts.texts.get(session.key) ?? '');
+  const [isBusy, setIsBusy] = useState(false);
+  const [error, setError] = useState('');
+  // 再描画を待たずに読める実行中の印。キーの連打で同じ指示を別のIDで2回送らないようにする
+  const isRunning = useRef(false);
+  useEffect(() => {
+    const sync = (key: string): void => {
+      if (key === session.key) setDraftState(drafts.texts.get(key) ?? '');
+    };
+    drafts.listeners.add(sync);
+    return () => {
+      drafts.listeners.delete(sync);
+    };
+  }, [drafts, session.key]);
+
+  const setDraft = (text: string): void => {
+    drafts.texts.set(session.key, text);
+    setDraftState(text);
+  };
+  const run = async (action: McAntigravityAction): Promise<ReplyResult | undefined> => {
+    if (isRunning.current) return undefined;
+    isRunning.current = true;
+    setIsBusy(true);
+    setError('');
+    let result: ReplyResult;
+    try {
+      result = await bridge.antigravityControl(session, action);
+    } catch (e) {
+      result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    } finally {
+      isRunning.current = false;
+      setIsBusy(false);
+    }
+    if (!result.ok) setError(result.error ?? '操作に失敗しました');
+    else if (result.message) props.onToast(result.message);
+    return result;
+  };
+  const send = async (): Promise<void> => {
+    if (isBusy || draft.trim() === '') return;
+    const { model, mode = '' } = session;
+    // 応答待ちの送信と、応答が無いまま打ち切った送信は届いているかもしれない。
+    // 同じ内容なら同じIDで送り、拡張側で2回目を送らないようにする。
+    // 応答を待つ間に行を移って戻ると部品が作り直されるので、控えは送る前に書く
+    const last = drafts.unanswered.get(session.key);
+    const action: SendAction =
+      last?.text === draft && last.model === model && last.mode === mode
+        ? last
+        : { action: 'send', text: draft, model, mode, operationId: newOperationId() };
+    if (isRunning.current) return;
+    drafts.unanswered.set(session.key, action);
+    const result = await run(action);
+    if (result === undefined) return;
+    if (result.timedOut !== true && drafts.unanswered.get(session.key) === action) {
+      drafts.unanswered.delete(session.key);
+    }
+    // 送った本文がまだ下書きなら消す。応答の前に行を移って戻った部品にも知らせる
+    if (result.ok && drafts.texts.get(session.key) === action.text) {
+      drafts.texts.set(session.key, '');
+      for (const listener of drafts.listeners) listener(session.key);
+    }
+  };
+  const renderSetting = (
+    name: 'model' | 'mode',
+    label: string,
+    choices: readonly McAntigravityModel[],
+  ): JSX.Element => {
+    const value = session[name] ?? '';
+    return (
+      <label>
+        {label}
+        <select
+          class="text-input"
+          aria-label={`Antigravityの${label}`}
+          value={value}
+          disabled={isBusy}
+          onChange={(e) =>
+            void run({ action: 'changeSetting', setting: name, value: e.currentTarget.value })
+          }
+        >
+          {choices.some((choice) => choice.id === value) ? null : (
+            <option value={value}>{value || '未選択'}</option>
+          )}
+          {choices.map((choice) => (
+            <option key={choice.id} value={choice.id}>
+              {choice.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  };
+  return (
+    <div class="detail antigravity-detail">
+      <h2>{session.title}</h2>
+      <p class="notice" role="status">
+        {tab.isStopping ? '停止の処理中' : ACTIVITY_LABELS[session.activity]}
+        {tab.queued > 0 ? ` · 待ち行列${String(tab.queued)}件` : ''} · {session.cwdLabel}
+      </p>
+      <div class="actions">
+        <button
+          type="button"
+          class="btn"
+          disabled={isBusy}
+          onClick={() => void run({ action: 'reveal' })}
+        >
+          タブを表示
+        </button>
+        {session.activity === 'idle' ? null : (
+          <button
+            type="button"
+            class="btn"
+            disabled={isBusy || tab.isStopping}
+            onClick={() => void run({ action: 'interrupt' })}
+          >
+            中断
+          </button>
+        )}
+      </div>
+      <div class="launch-grid">
+        {tab.models.length === 0 ? null : renderSetting('model', 'モデル', tab.models)}
+        {/* 自動で承認する範囲を決めるので、ブラウザーからは変えられない。値は見せる */}
+        {tab.modes.length === 0 ? null : bridge.browser === true ? (
+          <p class="notice">
+            実行モード: {labelOf(tab.modes, session.mode ?? '') || '未選択'}
+            （変更はVS Codeで行います）
+          </p>
+        ) : (
+          renderSetting('mode', '実行モード', tab.modes)
+        )}
+      </div>
+      <form
+        class="composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send();
+        }}
+      >
+        <textarea
+          class="text-input"
+          rows={4}
+          aria-label="Antigravityへの指示"
+          placeholder="指示（Ctrl+Enterで送信）。応答中は待ち行列へ入ります"
+          value={draft}
+          readOnly={isBusy}
+          onInput={(e) => setDraft(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.isComposing) return;
+            e.preventDefault();
+            void send();
+          }}
+        />
+        <div class="actions">
+          <button type="submit" class="btn primary" disabled={isBusy || draft.trim() === ''}>
+            {session.activity === 'idle' ? '送信' : '待ち行列へ入れる'}
+          </button>
+        </div>
+      </form>
+      {error === '' ? null : (
+        <p class="error" role="alert">
+          {error}
+        </p>
+      )}
+      <p class="notice">応答の本文、承認、質問への回答はタブで扱います。</p>
+    </div>
+  );
+}

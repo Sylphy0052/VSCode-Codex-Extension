@@ -253,14 +253,17 @@ export class LastOutputTracker {
   }
 }
 
+/** このウィンドウのAntigravityの会話1件（`AntigravityChats`が作る）。 */
+export interface McAntigravitySource extends Pick<McAntigravitySession, 'model' | 'mode' | 'tab'> {
+  threadId: string;
+  cwd: string;
+  title: string;
+  running: boolean;
+}
+
 export interface McSnapshotInput {
   sessions: readonly McSessionInput[];
-  antigravitySessions?: readonly {
-    threadId: string;
-    cwd: string;
-    title: string;
-    running: boolean;
-  }[];
+  antigravitySessions?: readonly McAntigravitySource[];
   /** 会話に属さない待ち項目（task runの質問）。全ウィンドウ分。 */
   windowPending: readonly PendingItem[];
   /** 共有ファイルを経由しない、現在の購読に限った質問と承認。 */
@@ -361,7 +364,8 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
     });
   }
   const antigravitySessions = new Map<string, McAntigravitySession>();
-  for (const { threadId, cwd, title, running } of input.antigravitySessions ?? []) {
+  for (const source of input.antigravitySessions ?? []) {
+    const { threadId, cwd, title, running, model, mode, tab } = source;
     const windowId = input.currentWindowId;
     const provider = 'antigravity';
     const key = JSON.stringify([windowId, provider, threadId, cwd]);
@@ -387,6 +391,9 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
       cwdLabel: path.basename(cwd),
       activity: approval ? 'approvalPending' : running ? 'running' : 'idle',
       ...(approval && { conversationKey: approval.conversationKey }),
+      model,
+      ...(mode !== undefined && { mode }),
+      ...(tab && { tab }),
     });
   }
   const resumable: McResumeItem[] = (input.resumable ?? []).map((entry) => {

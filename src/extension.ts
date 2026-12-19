@@ -4006,14 +4006,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     if (webOpenings) viewOpenings = webOpenings(manager, history);
     return manager;
   };
-  const missionControl = createMissionControlManager(missionControlHost.port);
+  const missionControlPort: McHostPort = {
+    ...missionControlHost.port,
+    antigravityControl: (request) => antigravity.controlFromList(request),
+  };
+  const missionControl = createMissionControlManager(missionControlPort);
   function refreshMissionControls(): void {
     missionControl.refresh();
     for (const manager of webMissionControls) manager.refresh();
   }
   openWebMissionControl.current = (send) => {
     // 通知はVS Code側のMCだけが出す。ブラウザーのタブごとに重ねない
-    const webHostPort: McHostPort = { ...missionControlHost.port };
+    const webHostPort: McHostPort = { ...missionControlPort };
     delete webHostPort.observe;
     const gitScreen = missionControlHost.port.gitScreen;
     if (gitScreen)

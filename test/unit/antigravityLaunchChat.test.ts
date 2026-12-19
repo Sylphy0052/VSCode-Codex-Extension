@@ -16,6 +16,9 @@ const bridge = vi.hoisted(() => ({
   postMessage: vi.fn(),
   showQuickPick: vi.fn(),
   request: vi.fn(),
+  cancel: vi.fn(),
+  caps: {} as object,
+  events: undefined as { update(p: unknown): void } | undefined,
   cliModels: vi.fn(async () => new Map()),
 }));
 
@@ -78,6 +81,7 @@ vi.mock('../../src/config', () => ({
   currentWorkspaceFolder: () => undefined,
   readSessionMessagingEnabled: () => false,
   readWorkflowsConfig: () => ({ stallRepeatCount: 4 }),
+  readChatLoopEngineeringConfig: () => undefined,
   readChatSendOnConfig: () => 'enter',
   readChatRenderMarkdownConfig: () => true,
   readChatProsConsConfig: () => ({ enabled: false, instruction: '' }),
@@ -98,11 +102,14 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
   cliModels: bridge.cliModels,
   Acp: class {
     running = true;
+    constructor(_file: string, _cwd: string, events: { update(p: unknown): void }) {
+      bridge.events = events;
+    }
     initialize() {
-      return {};
+      return bridge.caps;
     }
     request = bridge.request;
-    cancel = vi.fn();
+    cancel = bridge.cancel;
     dispose() {}
   },
 }));
@@ -355,4 +362,231 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
       expect(bridge.createPanel).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => {
+  const target = { threadId: 's', cwd: 'test' };
+  let chats: AntigravityChats;
+  let endTurn: ((result: object) => void)[];
+  let operation = 0;
+  const changed = vi.fn();
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    Object.assign(bridge, {
+      trusted: true,
+      hasCli: true,
+      caps: { promptCapabilities: { image: true } },
+    });
+    endTurn = [];
+    agy({ 'session/prompt': () => new Promise((resolve) => endTurn.push(resolve)) });
+    chats = new AntigravityChats(
+      { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
+    );
+    chats.onSessionsChanged = changed;
+    await chats.launch({
+      cwd: 'test',
+      model: 'base',
+      mode: 'default',
+      prompt: '',
+      draft: '',
+      canChoose: false,
+    });
+    bridge.receive?.({ type: 'ready' });
+    await vi.waitFor(() => expect(posted('state').length).toBeGreaterThan(0));
+    bridge.postMessage.mockClear();
+    changed.mockClear();
+  });
+  afterEach(() => {
+    bridge.caps = {};
+  });
+
+  const send = (patch: object = {}) =>
+    chats.controlFromList({
+      ...target,
+      action: 'send',
+      text: '指示',
+      model: 'base',
+      mode: 'default',
+      operationId: `op-${String((operation += 1))}`,
+      ...patch,
+    });
+  const change = (setting: 'model' | 'mode', value: string) =>
+    chats.controlFromList({ ...target, action: 'changeSetting', setting, value });
+  const interrupt = () => chats.controlFromList({ ...target, action: 'interrupt' });
+  const row = () => chats.missionControlSessions()[0];
+  const finish = async (stopReason = 'end_turn') => {
+    endTurn.shift()?.({ stopReason });
+    await vi.waitFor(() => expect(posted('end').length).toBeGreaterThan(0));
+  };
+  const prompts = () =>
+    (calls('session/prompt') as { prompt: { type: string; text?: string }[] }[]).map(
+      ({ prompt }) => prompt,
+    );
+  const image = { type: 'paste', name: 'a.png', url: 'data:image/png;base64,iVBORw0KGgo=' };
+
+  it('行に種別・モデル・実行モードを載せる', () => {
+    expect(row()).toMatchObject({
+      threadId: 's',
+      cwd: 'test',
+      running: false,
+      model: 'base',
+      mode: 'default',
+      tab: { queued: 0, isStopping: false, models: [{ id: 'base' }, { id: 'm' }] },
+    });
+  });
+
+  it('待機中の送信は応答の終わりを待たずに返り、開始と終了を一覧へ知らせる', async () => {
+    await expect(send()).resolves.toEqual({ outcome: 'sent', isRepeat: false });
+    expect(prompts()).toEqual([[{ type: 'text', text: '指示' }]]);
+    expect(row()?.running).toBe(true);
+    expect(changed).toHaveBeenCalled();
+    changed.mockClear();
+    await finish();
+    expect(row()?.running).toBe(false);
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('応答中の送信は待ち行列へ入れ、応答が終わってから送る', async () => {
+    await send();
+    await expect(send({ text: '次' })).resolves.toMatchObject({ outcome: 'queued' });
+    expect(prompts()).toHaveLength(1);
+    expect(row()?.tab?.queued).toBe(1);
+    bridge.events?.update({
+      sessionId: 's',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了' } },
+    });
+    await finish();
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+    expect(prompts()).toEqual([[{ type: 'text', text: '指示' }], [{ type: 'text', text: '次' }]]);
+    expect(row()?.tab?.queued).toBe(0);
+  });
+
+  it('同じ操作IDの2回目は送らず、1回目の結果を返す', async () => {
+    await send({ operationId: 'same' });
+    await expect(send({ operationId: 'same' })).resolves.toEqual({
+      outcome: 'sent',
+      isRepeat: true,
+    });
+    expect(prompts()).toHaveLength(1);
+    expect(row()?.tab?.queued).toBe(0);
+  });
+
+  it('同時に届いた同じ送信も1回だけ送り、断った結果も使い回す', async () => {
+    await Promise.all([send({ operationId: 'twin' }), send({ operationId: 'twin' })]);
+    expect(prompts()).toHaveLength(1);
+    await finish();
+    await expect(send({ operationId: 'no', model: 'm' })).rejects.toThrow('タブ側で変わりました');
+    await expect(send({ operationId: 'no' })).rejects.toThrow('タブ側で変わりました');
+    expect(prompts()).toHaveLength(1);
+  });
+
+  it('タブの未送信の画像は送らず、タブに残す', async () => {
+    bridge.receive?.(image);
+    await vi.waitFor(() => expect(posted('attachments')).toHaveLength(1));
+    await send();
+    expect(prompts()[0]).toEqual([{ type: 'text', text: '指示' }]);
+    expect(posted('attachments')).toHaveLength(1);
+    // 応答中は、待ち行列へ入れると画像の扱いが決まらないので断る
+    await expect(send({ text: '次' })).rejects.toThrow('未送信の画像');
+    await finish();
+    bridge.receive?.({ type: 'send', text: 'タブから', model: 'base', mode: 'default' });
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+    expect(prompts()[1]?.map(({ type }) => type)).toEqual(['text', 'image']);
+  });
+
+  it('設定がタブ側で変わっていたら送らず、タブの入力欄へも入れない', async () => {
+    await change('model', 'm');
+    await expect(send()).rejects.toThrow('タブ側で変わりました');
+    await expect(send({ model: 'm', mode: 'plan' })).rejects.toThrow('タブ側で変わりました');
+    expect(prompts()).toEqual([]);
+    expect(posted('insert')).toEqual([]);
+  });
+
+  it('待機中はモデルと実行モードを変え、変えた値で次を送る', async () => {
+    await change('model', 'm');
+    await change('mode', 'plan');
+    expect(calls('session/set_model')).toEqual([{ sessionId: 's', modelId: 'm' }]);
+    expect(calls('session/set_mode')).toEqual([{ sessionId: 's', modeId: 'plan' }]);
+    expect(row()).toMatchObject({ model: 'm', mode: 'plan' });
+    await expect(send({ model: 'm', mode: 'plan' })).resolves.toMatchObject({ outcome: 'sent' });
+  });
+
+  it('応答中の設定の変更と、候補に無い値は断る', async () => {
+    await expect(change('model', 'unknown')).rejects.toThrow('選べない値');
+    await send();
+    await expect(change('model', 'm')).rejects.toThrow('応答中');
+    await expect(change('mode', 'plan')).rejects.toThrow('応答中');
+    expect(calls('session/set_model')).toEqual([]);
+    expect(calls('session/set_mode')).toEqual([]);
+  });
+
+  it('CLIが断った設定の変更は、失敗として返す', async () => {
+    agy({ 'session/set_model': () => Promise.reject(new Error('使えないモデル')) });
+    await expect(change('model', 'm')).rejects.toThrow('使えないモデル');
+    expect(row()?.model).toBe('');
+  });
+
+  it('設定の変更中は、送信も設定の変更も断る', async () => {
+    let done: (value: object) => void = () => undefined;
+    agy({ 'session/set_model': () => new Promise((resolve) => (done = resolve)) });
+    const changing = change('model', 'm');
+    await expect(send()).rejects.toThrow('設定の変更中');
+    await expect(change('mode', 'plan')).rejects.toThrow('設定の変更中');
+    done({});
+    await changing;
+    expect(prompts()).toEqual([]);
+  });
+
+  it('応答中だけ中断でき、止まるまでは断り、止まったら次を送れる', async () => {
+    await expect(interrupt()).rejects.toThrow('応答していない');
+    await send();
+    await interrupt();
+    expect(bridge.cancel).toHaveBeenCalledWith('s');
+    expect(row()?.tab?.isStopping).toBe(true);
+    await expect(send()).rejects.toThrow('停止の処理中');
+    await expect(interrupt()).rejects.toThrow('停止の処理中');
+    expect(bridge.cancel).toHaveBeenCalledTimes(1);
+    await finish('cancelled');
+    await expect(send()).resolves.toMatchObject({ outcome: 'sent' });
+    expect(prompts()).toHaveLength(2);
+  });
+
+  it('ループの実行中は、応答の合間でも送信と設定の変更を断る', async () => {
+    bridge.receive?.({
+      type: 'startLoop',
+      plan: { initialPrompt: '始めて', continuePrompt: '続けて', maxIterations: 3 },
+    });
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    await expect(send()).rejects.toThrow('ループの実行中');
+    // 一時停止にして、応答は無いがループは続いている状態にする
+    bridge.receive?.({ type: 'pauseLoop' });
+    await finish();
+    expect(row()?.running).toBe(false);
+    await expect(send()).rejects.toThrow('ループの実行中');
+    await expect(change('model', 'm')).rejects.toThrow('ループの実行中');
+    expect(prompts()).toHaveLength(1);
+  });
+
+  it('CLI側で変わった実行モードを一覧へ知らせる', () => {
+    bridge.events?.update({
+      sessionId: 's',
+      update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' },
+    });
+    expect(row()?.mode).toBe('plan');
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('信頼を外したフォルダー、閉じたタブ、別の会話への操作は断る', async () => {
+    await expect(send({ threadId: 'other' })).rejects.toThrow('見つかりません');
+    await expect(send({ cwd: 'other' })).rejects.toThrow('見つかりません');
+    bridge.trusted = false;
+    await expect(send()).rejects.toThrow();
+    await expect(chats.controlFromList({ ...target, action: 'reveal' })).rejects.toThrow();
+    bridge.trusted = true;
+    bridge.closePanel?.();
+    await expect(send()).rejects.toThrow('見つかりません');
+    expect(prompts()).toEqual([]);
+  });
 });
