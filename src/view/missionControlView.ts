@@ -38,6 +38,7 @@ import type {
   McOpenResult,
   McHistorySearchResult,
   McLaunchChoices,
+  McLocalEndpoint,
   McLaunchRepo,
   McLaunchRequest,
   McPresetPreview,
@@ -174,6 +175,8 @@ export interface McLaunchPort {
   options(): Promise<McLaunchRepo[]>;
   /** model・effort・承認方針・プリセットの候補と、repoごとの前回の選択（Issue #2149の2）。 */
   choices?(): Promise<McLaunchChoices>;
+  /** ローカル推論の接続先と、モデルの読み込みの状態（Issue #2436）。 */
+  localEndpoints?(): Promise<McLocalEndpoint[]>;
   /** フォルダ選択のダイアログを出す。選ばれなければ`undefined`。 */
   pickFolder(): Promise<McLaunchRepo | undefined>;
   previewPreset?(request: McLaunchRequest): Promise<McPresetPreview | { error: string }>;
@@ -647,6 +650,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'previewPreset':
       case 'openSettingSource':
       case 'launchOptions':
+      case 'localEndpoints':
       case 'pickFolder':
       case 'launch':
         this.handleLaunch(m);
@@ -857,6 +861,9 @@ export class MissionControlViewManager implements vscode.Disposable {
           return undefined;
         });
         return { ok: true, repos: await launcher.options(), choices };
+      }
+      if (message.type === 'localEndpoints') {
+        return { ok: true, localEndpoints: (await launcher.localEndpoints?.()) ?? [] };
       }
       if (message.type === 'pickFolder') {
         const repo = await launcher.pickFolder();

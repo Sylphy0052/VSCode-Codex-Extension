@@ -31,6 +31,7 @@ import type {
   McIssueListing,
   McIssueStartRequest,
   McLaunchChoices,
+  McLocalEndpoint,
   McLaunchRepo,
   McLaunchRequest,
   McPresetPreview,
@@ -137,6 +138,7 @@ export interface ReplyResult {
   /** `launch`で起動した会話のID（Issue #2518）。 */
   threadId?: string | undefined;
   choices?: McLaunchChoices | undefined;
+  localEndpoints?: McLocalEndpoint[] | undefined;
   preview?: McPresetPreview | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
   opened?: McOpenResult | undefined;
@@ -199,6 +201,8 @@ export interface Bridge {
   request(target: McTarget, action: McControlAction): Promise<ControlResult>;
   /** 起動先の候補を取り寄せる。 */
   launchOptions(): Promise<ReplyResult>;
+  /** ローカルの推論先と、モデルの読み込みの状態を聞き直す（Issue #2436）。 */
+  localEndpoints(): Promise<ReplyResult>;
   /** フォルダ選択のダイアログを出させる。 */
   pickFolder(): Promise<ReplyResult>;
   previewPreset(request: McLaunchRequest): Promise<ReplyResult>;
@@ -547,6 +551,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           cwd: message.cwd,
           threadId: message.threadId,
           choices: message.choices,
+          localEndpoints: message.localEndpoints,
           preview: message.preview,
           outcomes: message.outcomes,
           opened: message.opened,
@@ -653,6 +658,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       });
     },
     launchOptions: () => call({ type: 'launchOptions' }),
+    localEndpoints: () => call({ type: 'localEndpoints' }),
     pickFolder: () => call({ type: 'pickFolder' }),
     previewPreset: (request) => call({ ...request, type: 'previewPreset' }),
     openSettingSource: (provider, key, origin) =>

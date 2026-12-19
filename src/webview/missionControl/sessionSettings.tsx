@@ -3,6 +3,7 @@ import type { JSX } from 'preact';
 import type { Bridge, ControlResult } from './bridge';
 import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
 import { CapabilitiesSection } from './capabilitiesSection';
+import { ConversationModelStatus } from './localModels';
 import type {
   McApprovalLevel,
   McSession,
@@ -334,6 +335,13 @@ export function SessionSettingsPanel(props: {
         <p class="muted" data-settings-local-inference>
           ローカルの推論先: {settings.localInference}。途中でmodelとeffortは変えられません
         </p>
+      )}
+      {settings.localModel === undefined ? null : (
+        <ConversationModelStatus
+          key={`${session.key} ${settings.localModel.endpointId}`}
+          bridge={bridge}
+          model={settings.localModel}
+        />
       )}
       {settings.profile === undefined ? null : (
         <p class="muted" data-settings-profile>

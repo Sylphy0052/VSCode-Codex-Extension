@@ -18,6 +18,8 @@ const TYPE_POLICY = {
   watch: 'allow',
   conversation: 'allow',
   launchOptions: 'allow',
+  // `launchOptions`で返す一覧の取り直し（Issue #2436）
+  localEndpoints: 'allow',
   previewPreset: 'allow',
   // 拡張ホスト側のエディタで設定画面・設定ファイルを開くため、ブラウザーからは出さない（Issue #2405）
   openSettingSource: 'deny',

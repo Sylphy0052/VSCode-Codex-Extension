@@ -1,3 +1,4 @@
+import type { LocalModelRef } from '../localInference/localSessions';
 import { randomUUID } from 'node:crypto';
 import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
@@ -1259,6 +1260,8 @@ export interface SessionSettingsDetail {
   profile?: string | undefined;
   /** ローカルの推論先の表示名（Issue #2422）。あればmodelとeffortは変えられない。 */
   localInference?: string | undefined;
+  /** ローカルの会話で使うモデル（Issue #2436）。読み込みの状態は画面が推論先へ聞く。 */
+  localModel?: LocalModelRef | undefined;
 }
 
 /**
@@ -2120,6 +2123,26 @@ export function parseSessionSettingsDetail(value: unknown): SessionSettingsDetai
       typeof v.localInference === 'string'
         ? v.localInference.slice(0, MAX_SETTING_VALUE_CHARS)
         : undefined,
+    localModel: parseLocalModelRef(v.localModel),
+  };
+}
+
+/** 突き合わせに使う値なので、長すぎる値は切り詰めずに捨てる。 */
+function parseLocalModelRef(value: unknown): LocalModelRef | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { endpointId, modelId, modelDigest, baseUrl } = value as Record<string, unknown>;
+  const isShortText = (text: unknown): text is string =>
+    typeof text === 'string' && text.length <= MAX_SETTING_VALUE_CHARS;
+  if (!isShortText(endpointId) || !isShortText(modelId) || !isShortText(modelDigest)) {
+    return undefined;
+  }
+  return {
+    endpointId,
+    modelId,
+    modelDigest,
+    baseUrl: isShortText(baseUrl) ? baseUrl : undefined,
   };
 }
 

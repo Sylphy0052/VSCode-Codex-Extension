@@ -13,6 +13,7 @@ import {
 } from './historySearch';
 import { ConversationTreeView, useLineageNav } from './conversationTreeView';
 import { ProviderIcon } from './icons';
+import { LOCAL_MODEL_STATUS_LABELS, LocalModelFreshness, ModelMemoryLine } from './localModels';
 import { historyRef, orderByGroup } from './sessionGroupRefs';
 import { HistoryGroups, useGroupSelection } from './sessionGroups';
 import {
@@ -143,8 +144,8 @@ function LocalInferenceFields(props: {
           >
             <option value="">選んでください</option>
             {endpoint.models.map((model) => (
-              <option key={model} value={model}>
-                {model}
+              <option key={model.id} value={model.id}>
+                {model.id} — {LOCAL_MODEL_STATUS_LABELS[model.status]}
               </option>
             ))}
           </select>
@@ -158,13 +159,14 @@ function LocalInferenceFields(props: {
 function LocalInferenceNotice(props: {
   endpoint: McLocalEndpoint;
   provider: McProvider;
+  /** 開始ダイアログで選んでいるモデル。 */
+  modelId: string | undefined;
 }): JSX.Element {
   const { endpoint } = props;
   return (
     <div class="notice" data-local-inference-notice>
-      {endpoint.error === undefined ? null : (
-        <p class="error">モデルの一覧を取れません。{endpoint.error}</p>
-      )}
+      <ModelMemoryLine model={endpoint.models.find((model) => model.id === props.modelId)} />
+      <LocalModelFreshness endpoint={endpoint} />
       {endpoint.error === undefined && endpoint.models.length === 0 ? (
         <p class="error">導入済みのモデルがありません。</p>
       ) : null}
@@ -220,7 +222,7 @@ export function LaunchSettingsFields(props: {
   return (
     <>
       <div class="launch-grid">
-        {localEndpoints.length > 0 ? (
+        {localEndpoints.length > 0 || isLocal ? (
           <LocalInferenceFields
             endpoints={localEndpoints}
             provider={provider}
@@ -353,7 +355,11 @@ export function LaunchSettingsFields(props: {
         ) : null}
       </div>
       {isLocal && localEndpoint !== undefined ? (
-        <LocalInferenceNotice endpoint={localEndpoint} provider={provider} />
+        <LocalInferenceNotice
+          endpoint={localEndpoint}
+          provider={provider}
+          modelId={value.localModel}
+        />
       ) : null}
     </>
   );

@@ -125,6 +125,7 @@ import {
   type LocalInferenceChoice,
   type LocalLaunch,
 } from '../localInference/launch';
+import { localModelRefOf, type LocalModelRef } from '../localInference/localSessions';
 import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
 import { localModelSettings, withLocalInferenceProgress } from './localInferenceUi';
 import { LOCAL_BLOCKED_MESSAGES, LOCAL_MODEL_FIXED_MESSAGE } from '../localInference/transferGuard';
@@ -987,6 +988,15 @@ export class ClaudeChatViewManager
     return endpoint === undefined ? '未確認' : `${endpoint.label}（${endpoint.baseUrl}）`;
   }
 
+  /** 会話の設定欄で、読み込みの状態を調べるモデル（Issue #2436）。 */
+  private localModelRef(entry: ClaudePanel): LocalModelRef | undefined {
+    const id = [...this.panels.entries()].find(([, candidate]) => candidate === entry)?.[0];
+    return localModelRefOf(
+      entry.session.localLaunch,
+      id === undefined ? undefined : this.local.selectionOf(id),
+    );
+  }
+
   /** 途中でモデルとeffortを変えさせない会話か。起動時に決めた推論先とモデルで動く（Issue #2422）。 */
   private isModelFixed(entry: ClaudePanel): boolean {
     const id = [...this.panels.entries()].find(([, candidate]) => candidate === entry)?.[0];
@@ -1562,6 +1572,7 @@ export class ClaudeChatViewManager
         entry.taskConfig !== undefined || entry.taskManaged ? undefined : [...(entry.roots ?? [])],
       profile: profileLabel,
       localInference: this.localInferenceLabel(entry),
+      localModel: this.localModelRef(entry),
     };
   }
 

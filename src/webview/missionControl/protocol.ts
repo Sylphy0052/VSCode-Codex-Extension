@@ -649,9 +649,46 @@ export interface McLocalEndpoint {
   baseUrl: string;
   /** 推論が動く場所の、利用者による申告。 */
   runsOn?: string | undefined;
-  models: string[];
+  models: McLocalModel[];
   /** モデルの一覧を取れなかった理由。 */
   error?: string | undefined;
+  /** 稼働中のモデルの一覧だけを取れなかった理由（Issue #2436）。 */
+  runningError?: string | undefined;
+  /** モデルの状態を聞いた時刻（ミリ秒。Issue #2436）。 */
+  observedAt: number;
+}
+
+/** 導入済みのモデル1件（Issue #2436）。`src/localInference/modelState.ts`の`LocalModelState`と同じ形。 */
+export interface McLocalModel {
+  id: string;
+  /** モデルの中身を表す値。 */
+  digest?: string | undefined;
+  status: 'loading' | 'resident' | 'otherVersion' | 'installed' | 'unknown';
+  /** 読み込み済みのモデルの使用量と解放予定（Issue #2437）。取れなければ無い。 */
+  memory?: McModelMemory | undefined;
+}
+
+/** `src/localInference/modelMemory.ts`の`ModelMemory`と同じ形（Issue #2437）。 */
+export interface McModelMemory {
+  endpointRef: string;
+  modelId: string;
+  /** デバイスを区別できない実行環境では無い。 */
+  deviceId?: string | undefined;
+  generation?: string | undefined;
+  /** 実行環境が報告した量。報告が無ければ無い（0ではない）。 */
+  bytes?: number | undefined;
+  /** 解放の予定時刻（ISO 8601）。`residency`が`scheduled`のときだけある。 */
+  expiresAt?: string | undefined;
+  residency: 'scheduled' | 'indefinite' | 'unknown';
+}
+
+/** 会話で使っているローカルのモデル（Issue #2436）。 */
+export interface McLocalModelRef {
+  endpointId: string;
+  modelId: string;
+  modelDigest: string;
+  /** 会話を始めたときの接続先。照合を終えていなければ無い。 */
+  baseUrl?: string | undefined;
 }
 
 export interface McPresetRow {
@@ -1401,6 +1438,8 @@ export type McHostMessage =
       threadId?: string | undefined;
       /** `launchOptions`の応答: model・effort・承認方針・プリセットの候補（Issue #2149の2）。 */
       choices?: McLaunchChoices | undefined;
+      /** `localEndpoints`の応答（Issue #2436）。 */
+      localEndpoints?: McLocalEndpoint[] | undefined;
       preview?: McPresetPreview | undefined;
       /** `lifecycle`の応答: 1件ごとの結果（Issue #2149の1）。確認で取りやめたら無い。 */
       outcomes?: McLifecycleOutcome[] | undefined;
@@ -1588,6 +1627,8 @@ export interface McSessionSettings {
   profile?: string | undefined;
   /** ローカルの推論先の表示名（Issue #2422）。あればmodelとeffortは変えられない。 */
   localInference?: string | undefined;
+  /** ローカルの会話で使うモデル（Issue #2436）。古い版のウィンドウの会話では無い。 */
+  localModel?: McLocalModelRef | undefined;
 }
 
 /**
@@ -1646,6 +1687,8 @@ export type McWebviewMessage =
   | { type: 'refreshSnapshot' }
   | ({ type: 'control'; seq: number } & McTarget & McControlAction)
   | { type: 'launchOptions'; seq: number }
+  /** ローカルの推論先と、モデルの読み込みの状態を聞き直す（Issue #2436）。 */
+  | { type: 'localEndpoints'; seq: number }
   | ({ type: 'previewPreset'; seq: number } & McLaunchRequest)
   /** 起動値の採用元を開く（Issue #2405）。開く先は拡張ホストが許可表から決める。 */
   | {
