@@ -467,6 +467,13 @@ export class DocReviewService {
       this.deps.ui.notify('warn', '会話が閉じられたため、報告を送れませんでした');
       return;
     }
+    // 復元しただけの会話は、読み込むまで待機に戻らない。押しても何も起きないように見せない
+    if (!origin.port.isIdle()) {
+      this.deps.ui.notify(
+        'info',
+        '元の会話の手が空いたら報告を送ります。まだ読み込まれていない会話は、「会話を読み込む」を押すと送ります',
+      );
+    }
     const wait = whenIdle(origin.port, {
       onClosed: () => {
         this.deliveries.delete(wait);

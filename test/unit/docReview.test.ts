@@ -978,24 +978,26 @@ describe('文書レビューの進行と報告（Issue #2623）', () => {
   });
 
   it('終わったら通知し、「会話へ送る」を押すと元の会話へ報告を1件だけ送る', async () => {
-    const { service, offers } = setup({ aspects: ['reader'], offerAnswer: true });
+    const { service, offers, notices } = setup({ aspects: ['reader'], offerAnswer: true });
     const { origin, sent } = makeOrigin();
     await service.startFromButton(origin);
     await settle();
     expect(offers).toEqual([true]);
     expect(sent).toHaveLength(1);
+    expect(notices).toEqual([]);
     expect(sent[0]).toContain('<<報告>>');
     expect(sent[0]).toContain('利用者に頼まれるまで始めないでください');
     expect(sent[0]).toContain('### 1. [high] 見出し「概要」');
   });
 
-  it('元の会話が応答中なら、待機に戻ってから送る', async () => {
-    const { service } = setup({ aspects: ['reader'], offerAnswer: true });
+  it('元の会話が応答中なら、待っていることを知らせ、待機に戻ってから送る', async () => {
+    const { service, notices } = setup({ aspects: ['reader'], offerAnswer: true });
     const { origin, state, sent, change } = makeOrigin();
     state.idle = false;
     await service.startFromButton(origin);
     await settle();
     expect(sent).toHaveLength(0);
+    expect(notices).toEqual([expect.stringContaining('手が空いたら報告を送ります')]);
     state.idle = true;
     change();
     await settle();
