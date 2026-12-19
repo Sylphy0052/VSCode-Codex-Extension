@@ -73,7 +73,7 @@ export function LocalModelFreshness(props: { endpoint: McLocalEndpoint }): JSX.E
       )}
       {endpoint.runningError === undefined ? null : (
         <p>
-          読み込み済みのモデルを確かめられません。モデルの読み込みが終わるまで、推論先が応答しないことがあります。
+          読み込み済みのモデルを確かめられません。モデルを読み込んでいる間や解放した直後は、推論先の応答が遅れることがあります。
           {endpoint.runningError}
         </p>
       )}
