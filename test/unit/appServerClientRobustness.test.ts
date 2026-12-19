@@ -205,6 +205,10 @@ describe('AppServerClient: 受信バッファの上限（issue #402、1点目・
     fake.emitStdout(respond(requestId(fake.writes, 'initialize'), {}));
     await Promise.resolve();
     await Promise.resolve();
+    // 分岐の前に、元の会話の提供元を答える（Issue #2422）
+    fake.emitStdout(respond(requestId(fake.writes, 'thread/read'), { thread: {} }));
+    await Promise.resolve();
+    await Promise.resolve();
 
     // `thread/fork`への正常な応答を、完成した行として先頭に置く
     const forkId = requestId(fake.writes, 'thread/fork');
@@ -234,6 +238,10 @@ describe('AppServerClient: 受信バッファの上限（issue #402、1点目・
     );
 
     fake.emitStdout(respond(requestId(fake.writes, 'initialize'), {}));
+    await Promise.resolve();
+    await Promise.resolve();
+    // 分岐の前に、元の会話の提供元を答える（Issue #2422）
+    fake.emitStdout(respond(requestId(fake.writes, 'thread/read'), { thread: {} }));
     await Promise.resolve();
     await Promise.resolve();
 

@@ -1315,7 +1315,7 @@
             },
             "default": [],
             "scope": "machine",
-            "markdownDescription": "会話に使うローカルの推論先（Ollama）。登録すると、Mission ControlでClaude Codeの会話を始めるときに、接続先とモデルを選べる。\n\n受けるのは、この端末（`127.0.0.1`・`localhost`・`::1`）の`http`のURLだけ。SSHトンネルなどで別のホストへ転送していても拡張機能からは分からないため、推論が動く場所は`runsOn`に書いておく。\n\nローカルの会話は、接続先に届かないときもクラウドのモデルへ切り替えない。要約・判定・セカンドオピニオンなど、会話の内容を別のモデルへ渡す機能は使えない。WebFetchなどのツール、MCP、hook、pluginによる外部への通信は止まらない。\n\nリポジトリ側の設定から接続先を差し込まれないよう`machine`スコープに固定している。CodexとAntigravityは未対応。"
+            "markdownDescription": "会話に使うローカルの推論先（Ollama）。登録すると、Mission ControlでClaude CodeかCodexの会話を始めるときに、接続先とモデルを選べる。\n\n受けるのは、この端末（`127.0.0.1`・`localhost`・`::1`）の`http`のURLだけ。SSHトンネルなどで別のホストへ転送していても拡張機能からは分からないため、推論が動く場所は`runsOn`に書いておく。\n\nローカルの会話は、接続先に届かないときもクラウドのモデルへ切り替えない。要約・判定・セカンドオピニオンなど、会話の内容を別のモデルへ渡す機能は使えない。WebFetchなどのツール、MCP、hook、pluginによる外部への通信は止まらない。\n\nリポジトリ側の設定から接続先を差し込まれないよう`machine`スコープに固定している。Antigravityは未対応。"
           },
           "agent.sessions.messaging": {
             "type": "boolean",

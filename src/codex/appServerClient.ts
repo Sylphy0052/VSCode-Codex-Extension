@@ -33,6 +33,7 @@ import {
   readThreadResponseId,
   type JsonRpcMessage,
 } from './jsonRpc';
+import { isCodexLocalProvider } from '../localInference/cliLaunch';
 import { killWithEscalation, MAX_APP_SERVER_LINE_BYTES } from '../process/childProcess';
 import { guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
 import {
@@ -52,6 +53,15 @@ import {
 } from './threadList';
 
 export type ForkResult = { ok: true; threadId: string } | { ok: false; error: string };
+
+const LOCAL_FORK_REFUSAL =
+  'ローカルのモデルと交わした会話は、ここからは分岐できません。会話を開いてから分岐してください';
+
+/** `thread/read`の応答から、スレッドの推論の提供元を読む。 */
+function readThreadModelProvider(result: unknown): unknown {
+  const thread = (result as { thread?: { modelProvider?: unknown } } | null | undefined)?.thread;
+  return thread?.modelProvider;
+}
 
 type CallResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -124,6 +134,9 @@ export class AppServerClient {
    * 自身のターンを渡す。含める側の `lastTurnId` を使うと、同じターンへ割り込んで送った
    * 指示から分岐したときに実行中のターン自身を指してCLIに拒否され、完了後は消したかった
    * 指示が分岐先に残る。
+   *
+   * ローカルのモデルと交わした会話は断る（Issue #2422）。推論先を渡さずに分岐すると外部の
+   * モデルへ切り替わり、この接続は会話用の関門（`CodexLocalSessions`）を通らない。
    */
   async forkThread(
     threadId: string,
@@ -136,6 +149,13 @@ export class AppServerClient {
 
     const result = await this.call<string>(
       async (request) => {
+        const source = await request('thread/read', { threadId, includeTurns: false });
+        if (source.error !== undefined) {
+          return { ok: false, error: source.error.message };
+        }
+        if (isCodexLocalProvider(readThreadModelProvider(source.result))) {
+          return { ok: false, error: LOCAL_FORK_REFUSAL };
+        }
         const forked = await request('thread/fork', { threadId, beforeTurnId });
         if (forked.error !== undefined) {
           return { ok: false, error: forked.error.message };

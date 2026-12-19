@@ -127,7 +127,8 @@ describe('AppServerClient.forkThread（Issue #1161）', () => {
     vi.useRealTimers();
   });
 
-  it('thread/forkへbeforeTurnIdを送る（lastTurnIdは送らない）', async () => {
+  /** 分岐を頼み、元の会話の提供元を答えるところまで進める。 */
+  async function forkFrom(modelProvider: string) {
     const fake = fakeChildProcess();
     spawnMock.mockReturnValueOnce(fake.proc);
     const client = new AppServerClient(() => 'codex', fakeLogger, 30_000);
@@ -143,6 +144,24 @@ describe('AppServerClient.forkThread（Issue #1161）', () => {
     fake.emitStdout(respond(initialize.id, {}));
     await vi.advanceTimersByTimeAsync(0);
 
+    const read = sentRequest(fake.writes, 'thread/read');
+    expect(read.params).toMatchObject({ threadId: '11111111-1111-1111-1111-111111111111' });
+    fake.emitStdout(respond(read.id, { thread: { modelProvider } }));
+    await vi.advanceTimersByTimeAsync(0);
+    return { fake, pending };
+  }
+
+  it('ローカルのモデルと交わした会話は、外部のモデルで分岐させない（Issue #2422）', async () => {
+    const { fake, pending } = await forkFrom('agent_local_gpu');
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      error: expect.stringContaining('ローカルのモデル'),
+    });
+    expect(fake.writes.join('')).not.toContain('thread/fork');
+  });
+
+  it('thread/forkへbeforeTurnIdを送る（lastTurnIdは送らない）', async () => {
+    const { fake, pending } = await forkFrom('openai');
     const fork = sentRequest(fake.writes, 'thread/fork');
     expect(fork.params).toEqual({
       threadId: '11111111-1111-1111-1111-111111111111',

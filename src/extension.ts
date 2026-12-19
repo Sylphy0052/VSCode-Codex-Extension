@@ -2794,7 +2794,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const isLocalConversation = (session: SharedSession): boolean =>
     session.provider === 'claude'
       ? claudeChat.mustStayLocal(session.threadId)
-      : localInferenceSessions.mustStayLocal(session.provider, session.threadId);
+      : chat.mustStayLocal(session.threadId);
   sessionBridgeHolder.current = {
     listSessions: () => [
       ...antigravity.messagingSessions(windowId),
@@ -2869,7 +2869,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         recallLineage(
           context.globalStorageUri.fsPath,
           args,
-          (id) => claudeChat.mustStayLocal(id) || localInferenceSessions.mustStayLocal('codex', id),
+          (id) => claudeChat.mustStayLocal(id) || chat.mustStayLocal(id),
         ),
       discussion: discussionHost.get,
       logPort: { error: (message) => log.error(message) },
@@ -3351,7 +3351,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       // 既定のアカウントでは開かない（Issue #2427）
       const profileId = launchSettings?.profile;
       return prompt.trim() === ''
-        ? chat.openNew(cwd, config, undefined, false, undefined, profileId)
+        ? launchSettings?.local === undefined
+          ? chat.openNew(cwd, config, undefined, false, undefined, profileId)
+          : chat.openNewLocal(cwd, launchSettings.local, config)
         : chat.openNewWithPrompt(
             cwd,
             prompt,
@@ -3359,6 +3361,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             config,
             launchSettings?.confirmSend,
             profileId,
+            launchSettings?.local,
           );
     }
     const config: ClaudeConfig | undefined =
