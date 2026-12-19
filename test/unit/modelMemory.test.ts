@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { modelMemory, type ModelMemoryKey } from '../../src/localInference/modelMemory';
+import type { RunningModel } from '../../src/localInference/runtime';
+
+const NOW = Date.parse('2026-12-19T10:00:00Z');
+const GIB = 1024 ** 3;
+
+const KEY: ModelMemoryKey = {
+  endpointRef: 'http://127.0.0.1:11434',
+  modelId: 'gpt-oss:20b',
+  deviceId: undefined,
+  generation: 'sha256:aaa',
+};
+
+const running = (over: Partial<RunningModel> = {}): RunningModel => ({
+  id: 'gpt-oss:20b',
+  digest: 'aaa',
+  contextLength: 8192,
+  vramBytes: 14 * GIB,
+  expiresAt: '2026-12-19T10:05:00Z',
+  ...over,
+});
+
+describe('モデルのVRAM使用量と解放予定（Issue #2437）', () => {
+  it('予定時刻が先なら、使用量と時刻を返し、予定ありとする', () => {
+    expect(modelMemory([running()], KEY, NOW)).toEqual({
+      ...KEY,
+      bytes: 14 * GIB,
+      expiresAt: '2026-12-19T10:05:00Z',
+      residency: 'scheduled',
+    });
+  });
+
+  it('タイムゾーン付き・小数秒の長い時刻も、未来なら予定として読む', () => {
+    const memory = modelMemory(
+      [running({ expiresAt: '2026-12-19T19:05:00.123456789+09:00' })],
+      KEY,
+      NOW,
+    );
+    expect(memory?.residency).toBe('scheduled');
+  });
+
+  it('保持期間が無期限のとき（約292年先）は、予定の時刻を出さず常駐とする', () => {
+    const memory = modelMemory([running({ expiresAt: '2318-12-19T10:00:00Z' })], KEY, NOW);
+    expect(memory).toMatchObject({ residency: 'indefinite', expiresAt: undefined });
+  });
+
+  it('1年先の予定は、常駐でなく予定として出す', () => {
+    const memory = modelMemory([running({ expiresAt: '2027-12-19T10:00:00Z' })], KEY, NOW);
+    expect(memory?.residency).toBe('scheduled');
+  });
+
+  it.each([
+    ['無い', undefined],
+    ['零時刻', '0001-01-01T00:00:00Z'],
+    ['過去', '2026-12-19T09:59:59Z'],
+    ['ちょうど今', '2026-12-19T10:00:00Z'],
+    ['読めない値', 'never'],
+  ])('予定が%sときは、常駐と断定せず不明とする', (_name, expiresAt) => {
+    const memory = modelMemory([running({ expiresAt })], KEY, NOW);
+    expect(memory).toMatchObject({ residency: 'unknown', expiresAt: undefined, bytes: 14 * GIB });
+  });
+
+  it('使用量の報告が無いとき0とせず不明とし、0の報告は0のまま返す', () => {
+    expect(modelMemory([running({ vramBytes: undefined })], KEY, NOW)?.bytes).toBeUndefined();
+    expect(modelMemory([running({ vramBytes: 0 })], KEY, NOW)?.bytes).toBe(0);
+  });
+
+  it('稼働中の一覧に無い（解放済み）モデルには、以前の値を返さない', () => {
+    expect(modelMemory([running()], KEY, NOW)).toBeDefined();
+    expect(modelMemory([], KEY, NOW)).toBeUndefined();
+    expect(modelMemory([running({ id: 'qwen3' })], KEY, NOW)).toBeUndefined();
+  });
+
+  it('同じ名前でも中身（digest）が違う読み込みの値は、この版の値としない', () => {
+    expect(modelMemory([running({ digest: 'bbb' })], KEY, NOW)).toBeUndefined();
+  });
+
+  it('digestの`sha256:`の有無が違っても、同じ中身なら同じ版として扱う', () => {
+    expect(
+      modelMemory([running({ digest: 'sha256:aaa' })], { ...KEY, generation: 'aaa' }, NOW),
+    ).toBeDefined();
+    expect(modelMemory([running({ digest: 'aaa' })], KEY, NOW)).toBeDefined();
+  });
+
+  it('版を比べられないとき（読み込み側・指定側のどちらかのdigestが無い）は値を返さない', () => {
+    expect(modelMemory([running({ digest: undefined })], KEY, NOW)).toBeUndefined();
+    expect(modelMemory([running()], { ...KEY, generation: undefined }, NOW)).toBeUndefined();
+  });
+
+  it('デバイスを指定されても、デバイス別の量を返さない実行環境の合計値を、そのデバイスの値としない', () => {
+    expect(modelMemory([running()], { ...KEY, deviceId: 'GPU-0' }, NOW)).toBeUndefined();
+  });
+
+  it('同じモデルが2つの実行単位で読み込まれているとき、使用量は合計し、予定は遅い方にする', () => {
+    const memory = modelMemory(
+      [
+        running({ vramBytes: 10 * GIB, expiresAt: '2026-12-19T10:05:00Z' }),
+        running({ vramBytes: 4 * GIB, expiresAt: '2026-12-19T10:30:00Z' }),
+      ],
+      KEY,
+      NOW,
+    );
+    expect(memory).toMatchObject({
+      bytes: 14 * GIB,
+      expiresAt: '2026-12-19T10:30:00Z',
+      residency: 'scheduled',
+    });
+  });
+
+  it('2つの実行単位の一方でも使用量が不明なら、合計を断定しない', () => {
+    const memory = modelMemory([running(), running({ vramBytes: undefined })], KEY, NOW);
+    expect(memory?.bytes).toBeUndefined();
+  });
+
+  it('2つの実行単位の一方でも予定が読めないなら、解放の時刻を断定しない', () => {
+    const memory = modelMemory([running(), running({ expiresAt: undefined })], KEY, NOW);
+    expect(memory).toMatchObject({ residency: 'unknown', expiresAt: undefined });
+  });
+
+  it('2つの実行単位の一方が無期限なら常駐とする', () => {
+    const memory = modelMemory(
+      [running(), running({ expiresAt: '2318-01-01T00:00:00Z' })],
+      KEY,
+      NOW,
+    );
+    expect(memory?.residency).toBe('indefinite');
+  });
+
+  it('返す値に、どの接続先・モデル・版・デバイスの値かを含める', () => {
+    expect(modelMemory([running()], KEY, NOW)).toMatchObject(KEY);
+  });
+});
