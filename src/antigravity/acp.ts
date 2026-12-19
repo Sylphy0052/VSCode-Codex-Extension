@@ -100,8 +100,11 @@ export class Acp {
     file: string,
     cwd: string,
     private readonly events: Events,
+    /** 隔離の中で動かすときの、起動コマンドの組み替え。 */
+    wrap?: (file: string, args: readonly string[]) => { file: string; args: string[] },
   ) {
-    const proc = (this.proc = spawn(file, ['acp'], { cwd, windowsHide: true }));
+    const command = wrap?.(file, ['acp']) ?? { file, args: ['acp'] };
+    const proc = (this.proc = spawn(command.file, command.args, { cwd, windowsHide: true }));
     const frames = new FrameBuffer(MAX_FRAME);
     // 診断には末尾だけを使い、認証情報を含み得る生の標準エラーは転送しない。
     let diagnostic = '';

@@ -101,7 +101,7 @@ function pickAspects(choices: readonly AspectChoice[]): Promise<DocReviewAspectI
     quickPick.items = choices.map((choice) => ({
       id: choice.id,
       label: choice.label,
-      description: `${choice.assignment}${choice.replaced ? '（CLIが無いため置き換え）' : ''}`,
+      description: `${choice.assignment}${choice.replacedReason === undefined ? '' : `（置き換え: ${choice.replacedReason}）`}`,
       detail: choice.focus,
     }));
     quickPick.selectedItems = quickPick.items;

@@ -1212,6 +1212,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       codex: overridableHost('codex', chat),
       claude: overridableHost('claude', claudeChat),
     },
+    antigravity: {
+      findProblem: (cwd) => antigravity.findReviewProblem(cwd),
+      openSession: (input) => antigravity.openReview(input),
+    },
     readSettings: () => parseDocReviewSettings(readRawDocReviewSettings()),
     usableProviders: () =>
       new Set(

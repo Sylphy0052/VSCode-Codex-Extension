@@ -2,11 +2,13 @@
  * 文書レビュー（Issue #2623）の応答の読み取りと、報告の整形。`vscode`に依存しない。
  */
 
-import { PROVIDER_LABEL } from '../debate/members';
-
 import { DOC_REVIEW_ASPECTS, type DocReviewAspect } from './aspects';
 import { FINDING_FIELDS, SEVERITIES } from './prompts';
-import type { DocReviewAssignment, DocReviewReplacement } from './settings';
+import {
+  DOC_REVIEW_PROVIDER_LABEL,
+  type DocReviewAssignment,
+  type DocReviewReplacement,
+} from './settings';
 
 export type Severity = (typeof SEVERITIES)[number];
 
@@ -141,7 +143,7 @@ export function formatDuration(ms: number): string {
 }
 
 export function describeAssignment(assignment: DocReviewAssignment): string {
-  return `${PROVIDER_LABEL[assignment.provider]} ${assignment.model}（effort ${assignment.effort}）`;
+  return `${DOC_REVIEW_PROVIDER_LABEL[assignment.provider]} ${assignment.model}（effort ${assignment.effort}）`;
 }
 
 /** 本文に現れない長さの囲みで、応答を原文のまま載せる。 */

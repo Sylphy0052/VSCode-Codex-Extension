@@ -3,19 +3,39 @@
  */
 
 import { FALLBACK_EFFORTS, isEffortToken } from '../codex/modelCatalog';
-import {
-  acceptsEffort,
-  FALLBACK_EFFORT,
-  MODEL_RE,
-  PROVIDER_LABEL,
-  type DebateMember,
-} from '../debate/members';
+import { acceptsEffort, FALLBACK_EFFORT, MODEL_RE, PROVIDER_LABEL } from '../debate/members';
 import type { Provider } from '../orchestrator/workflow';
 
 import { DOC_REVIEW_ASPECT_IDS, isDocReviewAspectId, type DocReviewAspectId } from './aspects';
 
+/**
+ * 観点を任せられるプロバイダー。オーケストレータと共用の`Provider`には足さない
+ * （計画や工程でも選べる状態になるため。Issue #2636）。
+ */
+export type DocReviewProvider = Provider | 'antigravity';
+
 /** 観点を任された、プロバイダー・モデル・effortの組。 */
-export type DocReviewAssignment = DebateMember;
+export interface DocReviewAssignment {
+  provider: DocReviewProvider;
+  /** Antigravityでは、段階を除いた名前（`gemini-helium`など）。 */
+  model: string;
+  effort: string;
+}
+
+export const DOC_REVIEW_PROVIDER_LABEL: Readonly<Record<DocReviewProvider, string>> = {
+  ...PROVIDER_LABEL,
+  antigravity: 'Antigravity',
+};
+
+/** Antigravityの会話に渡すモデルのID。段階が名前の末尾に付く。 */
+export function antigravityModelId(
+  assignment: Readonly<Pick<DocReviewAssignment, 'model' | 'effort'>>,
+): string {
+  return `${assignment.model}-${assignment.effort}`;
+}
+
+/** 設定の段階。実在する組かは、会話を作ったときの一覧で確かめる。 */
+const ANTIGRAVITY_EFFORT_RE = /^[a-z]{1,20}$/u;
 
 export interface DocReviewSettings {
   assignments: Readonly<Record<DocReviewAspectId, DocReviewAssignment>>;
@@ -100,14 +120,19 @@ function parseAssignments(
       unknown
     >;
     const { provider, model, effort } = entry;
-    if (provider !== 'claude' && provider !== 'codex') {
-      return fail(`${key}のproviderはclaudeかcodexです`);
+    if (provider !== 'claude' && provider !== 'codex' && provider !== 'antigravity') {
+      return fail(`${key}のproviderはclaude・codex・antigravityのどれかです`);
     }
     if (typeof model !== 'string' || !MODEL_RE.test(model)) {
       return fail(`${key}のmodelにモデル名を指定してください`);
     }
-    if (typeof effort !== 'string' || !acceptsEffort(provider, effort, isEffortToken)) {
-      return fail(`${key}のeffortが${PROVIDER_LABEL[provider]}で使えない値です`);
+    const accepted =
+      typeof effort === 'string' &&
+      (provider === 'antigravity'
+        ? ANTIGRAVITY_EFFORT_RE.test(effort)
+        : acceptsEffort(provider, effort, isEffortToken));
+    if (!accepted) {
+      return fail(`${key}のeffortが${DOC_REVIEW_PROVIDER_LABEL[provider]}で使えない値です`);
     }
     result[key] = { provider, model, effort };
   }
@@ -127,37 +152,54 @@ export interface ResolvedAssignments {
 }
 
 /**
- * 選んだ観点の担当を決める。CLIが見つからないプロバイダーの観点は、もう片方のプロバイダーへ
- * 置き換える。モデルは役割ごとの対応表の`deep`の段の値、effortは置き換え先で使える値ならそのまま、
- * 使えない値なら`high`にする。どちらのCLIも無ければ`undefined`。
+ * 使えない担当の置き換え先を決める。置き換えるのはClaude CodeとCodexの間と、Antigravityから
+ * この2つへ（Codexが先）。モデルは役割ごとの対応表の`deep`の段の値、effortは置き換え先で使える値なら
+ * そのまま、使えない値なら`high`にする。置き換え先のCLIも無ければ`undefined`。
+ */
+export function replaceAssignment(
+  from: DocReviewAssignment,
+  usable: ReadonlySet<Provider>,
+  deepModels: Readonly<Record<Provider, string>>,
+): DocReviewAssignment | undefined {
+  const order: readonly Provider[] = ['codex', 'claude'];
+  const provider = order.find((p) => p !== from.provider && usable.has(p));
+  if (provider === undefined) return undefined;
+  const effort = acceptsEffort(provider, from.effort, (e) => FALLBACK_EFFORTS.includes(e))
+    ? from.effort
+    : FALLBACK_EFFORT;
+  return { provider, model: deepModels[provider], effort };
+}
+
+/**
+ * 選んだ観点の担当を決める。使えないプロバイダーの観点は{@link replaceAssignment}で置き換える。
+ * 置き換え先も無ければ`undefined`。`antigravityProblem`はAntigravityを使えない理由で、使えるなら
+ * `null`。確かめていないときは使えないものとして扱う。
  */
 export function resolveAssignments(
   aspects: readonly DocReviewAspectId[],
   settings: Readonly<Pick<DocReviewSettings, 'assignments'>>,
   usable: ReadonlySet<Provider>,
   deepModels: Readonly<Record<Provider, string>>,
+  antigravityProblem: string | null = 'Antigravityを使えるか確かめていない',
 ): ResolvedAssignments | undefined {
   const assigned = new Map<DocReviewAspectId, DocReviewAssignment>();
   const replacements: DocReviewReplacement[] = [];
   for (const aspect of aspects) {
     const from = settings.assignments[aspect];
-    if (usable.has(from.provider)) {
+    const problem =
+      from.provider === 'antigravity'
+        ? antigravityProblem
+        : usable.has(from.provider)
+          ? null
+          : `${PROVIDER_LABEL[from.provider]}のCLIが見つからない`;
+    if (problem === null) {
       assigned.set(aspect, from);
       continue;
     }
-    const provider: Provider = from.provider === 'claude' ? 'codex' : 'claude';
-    if (!usable.has(provider)) return undefined;
-    const effort = acceptsEffort(provider, from.effort, (e) => FALLBACK_EFFORTS.includes(e))
-      ? from.effort
-      : FALLBACK_EFFORT;
-    const to: DocReviewAssignment = { provider, model: deepModels[provider], effort };
+    const to = replaceAssignment(from, usable, deepModels);
+    if (to === undefined) return undefined;
     assigned.set(aspect, to);
-    replacements.push({
-      aspect,
-      from,
-      to,
-      reason: `${PROVIDER_LABEL[from.provider]}のCLIが見つからない`,
-    });
+    replacements.push({ aspect, from, to, reason: problem });
   }
   return { assigned, replacements };
 }

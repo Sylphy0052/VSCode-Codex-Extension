@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1219.15",
+  "version": "2026.1219.16",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -2756,17 +2756,18 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "antigravity"
                     ],
                     "description": "担当のCLI。"
                   },
                   "model": {
                     "type": "string",
-                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。"
+                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。Antigravityは段階を除いた名前（例: gemini-helium）。"
                   },
                   "effort": {
                     "type": "string",
-                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、Codexはモデルが対応する値。"
+                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、CodexとAntigravityはモデルが対応する値。"
                   }
                 },
                 "required": [
@@ -2783,17 +2784,18 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "antigravity"
                     ],
                     "description": "担当のCLI。"
                   },
                   "model": {
                     "type": "string",
-                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。"
+                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。Antigravityは段階を除いた名前（例: gemini-helium）。"
                   },
                   "effort": {
                     "type": "string",
-                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、Codexはモデルが対応する値。"
+                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、CodexとAntigravityはモデルが対応する値。"
                   }
                 },
                 "required": [
@@ -2810,17 +2812,18 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "antigravity"
                     ],
                     "description": "担当のCLI。"
                   },
                   "model": {
                     "type": "string",
-                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。"
+                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。Antigravityは段階を除いた名前（例: gemini-helium）。"
                   },
                   "effort": {
                     "type": "string",
-                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、Codexはモデルが対応する値。"
+                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、CodexとAntigravityはモデルが対応する値。"
                   }
                 },
                 "required": [
@@ -2837,17 +2840,18 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "antigravity"
                     ],
                     "description": "担当のCLI。"
                   },
                   "model": {
                     "type": "string",
-                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。"
+                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。Antigravityは段階を除いた名前（例: gemini-helium）。"
                   },
                   "effort": {
                     "type": "string",
-                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、Codexはモデルが対応する値。"
+                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、CodexとAntigravityはモデルが対応する値。"
                   }
                 },
                 "required": [
@@ -2864,17 +2868,18 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "antigravity"
                     ],
                     "description": "担当のCLI。"
                   },
                   "model": {
                     "type": "string",
-                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。"
+                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。Antigravityは段階を除いた名前（例: gemini-helium）。"
                   },
                   "effort": {
                     "type": "string",
-                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、Codexはモデルが対応する値。"
+                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、CodexとAntigravityはモデルが対応する値。"
                   }
                 },
                 "required": [
@@ -2891,17 +2896,18 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "antigravity"
                     ],
                     "description": "担当のCLI。"
                   },
                   "model": {
                     "type": "string",
-                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。"
+                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。Antigravityは段階を除いた名前（例: gemini-helium）。"
                   },
                   "effort": {
                     "type": "string",
-                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、Codexはモデルが対応する値。"
+                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、CodexとAntigravityはモデルが対応する値。"
                   }
                 },
                 "required": [
@@ -2918,17 +2924,18 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "antigravity"
                     ],
                     "description": "担当のCLI。"
                   },
                   "model": {
                     "type": "string",
-                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。"
+                    "description": "モデル名。CLIが受け付ける名前をそのまま書く。Antigravityは段階を除いた名前（例: gemini-helium）。"
                   },
                   "effort": {
                     "type": "string",
-                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、Codexはモデルが対応する値。"
+                    "description": "effort。Claude Codeはlow・medium・high・xhigh・max、CodexとAntigravityはモデルが対応する値。"
                   }
                 },
                 "required": [
@@ -2978,7 +2985,7 @@
               }
             },
             "scope": "application",
-            "description": "文書レビュー（会話の下の文書レビューボタン）で、観点ごとにレビューを任せる担当。キーは観点のID（author・reader・editor・manager・engineer・novice・aiSmell）。書かなかった観点は既定の担当になる。CLIが見つからない担当は、もう片方のCLIの会話へ置き換える。既定は計測で決めた（docs/doc-review-eval.md）。"
+            "description": "文書レビュー（会話の下の文書レビューボタン）で、観点ごとにレビューを任せる担当。キーは観点のID（author・reader・editor・manager・engineer・novice・aiSmell）。書かなかった観点は既定の担当になる。使えない担当は、CodexかClaude Codeの会話へ置き換える。antigravityはLinuxだけで、bwrapが要る（docs/doc-review.md）。既定は計測で決めた（docs/doc-review-eval.md）。"
           },
           "agent.docReview.maxParallel": {
             "type": "integer",
