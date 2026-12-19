@@ -101,7 +101,14 @@ function estimate(input: AutoModelInput, model: string, price: TokenPrice): numb
   const context = input.contextTokens ?? ASSUMED_CONTEXT_TOKENS;
   const isChanged = model !== input.current;
   const { lastTurn } = input;
-  const hasLast = lastTurn?.inputTokens !== undefined && lastTurn.outputTokens !== undefined;
+  // `/compact`などモデルの応答を伴わないターンは、利用量がすべて0で届く。記録が無いのと同じに扱う
+  const hasLast =
+    lastTurn?.inputTokens !== undefined &&
+    lastTurn.outputTokens !== undefined &&
+    lastTurn.inputTokens +
+      (lastTurn.cachedInputTokens ?? 0) +
+      (lastTurn.cacheWriteInputTokens ?? 0) >
+      0;
   const base = hasLast
     ? lastTurn
     : {

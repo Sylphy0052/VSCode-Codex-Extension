@@ -79,6 +79,18 @@ describe('モデルの自動選択（Issue #2426）', () => {
     expect(result.kind === 'use' && result.estimatedCost.amount).toBeCloseTo(0.427);
   });
 
+  it('直前のターンの利用量がすべて0なら（圧縮の直後など）、今の文脈で見積もる', () => {
+    const lastTurn = {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    };
+    const result = chooseModel(input({ lastTurn }));
+    expect(result.kind === 'use' && result.estimatedCost.amount).toBeCloseTo(0.04);
+  });
+
   it('重い方が上限を超えれば軽い方にし、理由に残す', () => {
     const settings = { light: LIGHT, heavy: HEAVY, budget: { amount: 1, currency: 'USD' } };
     expect(chooseModel(input({ assessment: task(2), settings }))).toMatchObject({
