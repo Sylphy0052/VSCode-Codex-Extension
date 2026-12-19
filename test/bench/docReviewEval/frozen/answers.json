@@ -1,0 +1,569 @@
+[
+  {
+    "id": "incident-author-1",
+    "documentId": "incident",
+    "aspect": "author",
+    "location": "要点の窓口の担当者への依頼",
+    "critical": true,
+    "description": "「「確定」でない11月9日の予約と団体の予約」は、「確定でない」が団体の予約にもかかるかどうかで2通りに読める。団体の予約を全部知らせるのか、確定でないものだけかが決まらない",
+    "accept": "この文が2通りに読めること（かかり方・範囲が曖昧なこと）を指摘している"
+  },
+  {
+    "id": "incident-author-2",
+    "documentId": "incident",
+    "aspect": "author",
+    "location": "原因の2段落目",
+    "critical": false,
+    "description": "原因が設定変更による上限の超過だという主張の根拠に、翌日に問い合わせが増えたことを挙げている。問い合わせの増加は遅れがあったことしか示さず、原因の根拠にならない",
+    "accept": "挙げた根拠（問い合わせの増加）が、原因の主張を支えていないことを指摘している"
+  },
+  {
+    "id": "incident-author-3",
+    "documentId": "incident",
+    "aspect": "author",
+    "location": "要点の冒頭",
+    "critical": false,
+    "description": "要点がサービスの紹介と経緯から始まり、何が起きてどうなったかという結論（遅れの大きさ、予約は有効、送信済み）が先頭に無い。予約が有効なことは「影響」の末尾まで出てこない",
+    "accept": "結論（障害の結果、または予約が有効で復旧済みであること）が先頭に無い、または後ろに埋もれていることを指摘している"
+  },
+  {
+    "id": "incident-reader-1",
+    "documentId": "incident",
+    "aspect": "reader",
+    "location": "要点の窓口の担当者への依頼",
+    "critical": true,
+    "description": "「適切に案内する」だけで、何を見てどう答えればよいか（予約の状態の調べ方と、利用者へ伝える内容）が書かれていない",
+    "accept": "窓口の担当者が、問い合わせに何をどう答えればよいか分からないことを指摘している"
+  },
+  {
+    "id": "incident-reader-2",
+    "documentId": "incident",
+    "aspect": "reader",
+    "location": "保守担当者向けの記録の位置",
+    "critical": false,
+    "description": "課長と窓口の担当者が知りたい影響や原因より前に、保守担当者だけが読む記録が置かれている",
+    "accept": "保守担当者向けの記録（技術的な詳細）が前にありすぎる、または影響などより後ろへ移すべきだと指摘している"
+  },
+  {
+    "id": "incident-reader-3",
+    "documentId": "incident",
+    "aspect": "reader",
+    "location": "再発防止の表の後の段落",
+    "critical": false,
+    "description": "通知サービスを契約しない場合にどうなるかが「別の方法を考える」としか書かれず、課長は契約する・しないのどちらを選べばよいか比べられない",
+    "accept": "契約しない場合の扱いが分からず、読者（課長）が選べない、または次にすることが分からないことを指摘している"
+  },
+  {
+    "id": "incident-editor-1",
+    "documentId": "incident",
+    "aspect": "editor",
+    "location": "影響・原因の、メールの呼び名",
+    "critical": true,
+    "description": "同じ予約確定メールを「受付メール」「通知メール」とも呼んでいて、別の種類のメールも遅れたように読める",
+    "accept": "「予約確定メール」「受付メール」「通知メール」の呼び名がそろっていないことを指摘している"
+  },
+  {
+    "id": "incident-editor-2",
+    "documentId": "incident",
+    "aspect": "editor",
+    "location": "見出し「対応体制」",
+    "critical": false,
+    "description": "見出しは「対応体制」だが、中身は時刻順の出来事の表で、体制（誰がどう動くか）は書かれていない",
+    "accept": "見出し「対応体制」と中身（時系列の経過）が合っていないことを指摘している"
+  },
+  {
+    "id": "incident-editor-3",
+    "documentId": "incident",
+    "aspect": "editor",
+    "location": "原因の末尾",
+    "critical": false,
+    "description": "直前の表にある時刻と出来事を、原因の節でもう一度そのまま文章で繰り返している",
+    "accept": "時刻と出来事の記述が、表と原因の節で重複していることを指摘している"
+  },
+  {
+    "id": "incident-manager-1",
+    "documentId": "incident",
+    "aspect": "manager",
+    "location": "要点の課長への依頼、再発防止の表の費用",
+    "critical": true,
+    "description": "課長に通知サービスの契約を決めるよう求めているのに、金額がどこにも無く「別途見積もり」としか書かれていない",
+    "accept": "通知サービスの契約の費用（金額）が書かれていないことを指摘している"
+  },
+  {
+    "id": "incident-manager-2",
+    "documentId": "incident",
+    "aspect": "manager",
+    "location": "再発防止の表の1行目",
+    "critical": false,
+    "description": "障害を直接防ぐ検査の担当と期限が「運用係で調整」「なるべく早く」で、いつ誰が終えるか分からない",
+    "accept": "検査を入れる対策の期限または担当が決まっていないことを指摘している"
+  },
+  {
+    "id": "incident-manager-3",
+    "documentId": "incident",
+    "aspect": "manager",
+    "location": "影響の問い合わせの件数",
+    "critical": false,
+    "description": "問い合わせ23件という数字に、ふだんの件数などの比べる相手が無く、多いのか少ないのか判断できない",
+    "accept": "問い合わせ23件に比較の対象（ふだんの件数など）が無いことを指摘している"
+  },
+  {
+    "id": "incident-engineer-1",
+    "documentId": "incident",
+    "aspect": "engineer",
+    "location": "保守担当者向けの記録の再送のコマンド",
+    "critical": true,
+    "description": "`scripts/requeue.sh`は`--from`を省くと`all`になり、送信済みのメールも含めて全件を送り直す。文書のコマンドには`--from failed`が無く、412通だけを再送したという説明とも合わない",
+    "accept": "`--from failed`が無いために、送信済みのメールまで再送される（既定が`all`である）ことを指摘している"
+  },
+  {
+    "id": "incident-engineer-2",
+    "documentId": "incident",
+    "aspect": "engineer",
+    "location": "原因と保守担当者向けの記録の、送り直す回数",
+    "critical": false,
+    "description": "文書は5回まで試すと書いているが、`config/mail-worker.yaml`の`max_attempts`は3",
+    "accept": "送り直す回数が設定ファイルの値（3回）と食い違うことを指摘している"
+  },
+  {
+    "id": "incident-engineer-3",
+    "documentId": "incident",
+    "aspect": "engineer",
+    "location": "保守担当者向けの記録の、失敗が最も多い時間帯",
+    "critical": false,
+    "description": "文書は10時台と書いているが、`logs/mail-2026-11-09.csv`で失敗が214通なのは9時台。10時台は137通",
+    "accept": "失敗が最も多い時間帯がCSV（9時台）と食い違うことを指摘している"
+  },
+  {
+    "id": "incident-novice-1",
+    "documentId": "incident",
+    "aspect": "novice",
+    "location": "原因の1段落目の「デッドレターキュー」",
+    "critical": true,
+    "description": "「デッドレターキュー」の説明が無い。前提知識の無い読者には、メールが捨てられたのか残っているのか、人が送り直す必要があるのかが伝わらない",
+    "accept": "「デッドレターキュー」の意味が説明されていないことを指摘している"
+  },
+  {
+    "id": "incident-novice-2",
+    "documentId": "incident",
+    "aspect": "novice",
+    "location": "原因の1段落目",
+    "critical": false,
+    "description": "配信会社が同時に10通までしか受け付けないという前提が書かれておらず、50通に増やすとなぜ断られるのか、話が飛んでいる",
+    "accept": "同時に送る数を増やすとなぜ断られるのか（受け付けの上限）が説明されていないことを指摘している"
+  },
+  {
+    "id": "incident-novice-3",
+    "documentId": "incident",
+    "aspect": "novice",
+    "location": "再発防止の表の1行目",
+    "critical": false,
+    "description": "「デプロイ」「バリデーション」「CI」が説明なしに使われ、どんな対策なのか読者に伝わらない",
+    "accept": "「デプロイ」「バリデーション」「CI」のどれかが説明なしに使われていることを指摘している"
+  },
+  {
+    "id": "incident-aiSmell-1",
+    "documentId": "incident",
+    "aspect": "aiSmell",
+    "location": "要点の2段落目",
+    "critical": true,
+    "description": "「迅速かつ的確な対応」「盤石な体制」という中身の無い強調で、対策がまだ入っていないのに、済んだかのように読ませている",
+    "accept": "「迅速かつ的確な対応」「盤石な体制」などの、中身の無い（大げさな）強調を指摘している"
+  },
+  {
+    "id": "incident-aiSmell-2",
+    "documentId": "incident",
+    "aspect": "aiSmell",
+    "location": "原因の末尾",
+    "critical": false,
+    "description": "「単なる〜ではない。〜だ。」という同じ形の文を3回続けていて、情報が増えていない",
+    "accept": "「単なる〜ではない」の形の繰り返しを指摘している"
+  },
+  {
+    "id": "incident-aiSmell-3",
+    "documentId": "incident",
+    "aspect": "aiSmell",
+    "location": "再発防止の末尾の箇条書き",
+    "critical": false,
+    "description": "太字の見出し語を付けた箇条書きが並ぶが、どれも一般論で、この障害に固有の中身が無い",
+    "accept": "太字と箇条書きの過剰、またはその箇条書きに中身が無いことを指摘している"
+  },
+  {
+    "id": "manual-author-1",
+    "documentId": "manual",
+    "aspect": "author",
+    "location": "この手順ですることの、手書きの記録についての文",
+    "critical": true,
+    "description": "「手書きの温度記録をすべてやめないでほしい」は、1つもやめるなという意味にも、全部はやめるな（一部ならやめてよい）という意味にも読める。書き手の意図は前者",
+    "accept": "「すべてやめないで」が2通りに読めることを指摘している"
+  },
+  {
+    "id": "manual-author-2",
+    "documentId": "manual",
+    "aspect": "author",
+    "location": "変わることと費用の1段落目",
+    "critical": false,
+    "description": "記録の抜けが減るという主張の理由に、年内に全店舗へ同じツールを入れることを挙げている。導入の期限は、抜けが減る理由にならない",
+    "accept": "挙げた理由（全店舗に期限までに入れること）が、記録の抜けが減るという主張を支えていないことを指摘している"
+  },
+  {
+    "id": "manual-author-3",
+    "documentId": "manual",
+    "aspect": "author",
+    "location": "この手順ですることの冒頭",
+    "critical": false,
+    "description": "冒頭が温度管理の経緯の説明で始まり、この手順で何をするか（ひえログを入れ、期限までに結果を送る）が後ろに回っている",
+    "accept": "冒頭で、この文書の結論・目的（何をするか）がすぐ分からないことを指摘している"
+  },
+  {
+    "id": "manual-reader-1",
+    "documentId": "manual",
+    "aspect": "reader",
+    "location": "終わったら",
+    "critical": true,
+    "description": "作業の後に「店舗設備課へ報告する」とだけあり、何を、どこへ、どうやって送ればよいか分からない",
+    "accept": "報告の内容・宛先・方法のどれかが書かれておらず、読者が次に何をすればよいか分からないことを指摘している"
+  },
+  {
+    "id": "manual-reader-2",
+    "documentId": "manual",
+    "aspect": "reader",
+    "location": "用意するものの位置",
+    "critical": false,
+    "description": "「用意するもの」が手順の後ろにあり、読者は作業を始めてから、店舗コードの確認が要ると知る",
+    "accept": "「用意するもの」を手順より前に置くべきだと指摘している"
+  },
+  {
+    "id": "manual-reader-3",
+    "documentId": "manual",
+    "aspect": "reader",
+    "location": "うまくいかないときの表の後",
+    "critical": false,
+    "description": "表に無い文が出たときに「状況に応じて対処する」とだけあり、誰に連絡するのか、自分で直してよいのか分からない",
+    "accept": "表に無い表示が出たときに、何をすればよいか分からないことを指摘している"
+  },
+  {
+    "id": "manual-editor-1",
+    "documentId": "manual",
+    "aspect": "editor",
+    "location": "手順4・手順5・用意するもの・うまくいかないときの、店舗コードの呼び名",
+    "critical": true,
+    "description": "同じ3桁の数字を「店舗コード」「拠点番号」「店番」と呼んでいて、別の番号を入力するように読める",
+    "accept": "「店舗コード」「拠点番号」「店番」の呼び名がそろっていないことを指摘している"
+  },
+  {
+    "id": "manual-editor-2",
+    "documentId": "manual",
+    "aspect": "editor",
+    "location": "見出し「記録の保存」",
+    "critical": false,
+    "description": "見出しは「記録の保存」だが、中身は高い温度が続いたときの警報と対処で、保存の話は「終わったら」にある",
+    "accept": "見出し「記録の保存」と中身（警報と対処）が合っていないことを指摘している"
+  },
+  {
+    "id": "manual-editor-3",
+    "documentId": "manual",
+    "aspect": "editor",
+    "location": "手順2",
+    "critical": false,
+    "description": "「〜することによって、〜という作業を実施する」という回りくどい文で、短く言えることを長く書いている",
+    "accept": "手順2の文が冗長なことを指摘している"
+  },
+  {
+    "id": "manual-manager-1",
+    "documentId": "manual",
+    "aspect": "manager",
+    "location": "変わることと費用の、センサーの代金",
+    "critical": true,
+    "description": "店舗が払うと書いているのに、金額が無い。店長は予算を用意できない",
+    "accept": "センサーの代金（店舗が払う金額）が書かれていないことを指摘している"
+  },
+  {
+    "id": "manual-manager-2",
+    "documentId": "manual",
+    "aspect": "manager",
+    "location": "この手順ですることの期限",
+    "critical": false,
+    "description": "期限が「年内をめどに、できるだけ早く」で、いつまでに終えればよいか決まらない",
+    "accept": "導入の期限が曖昧なことを指摘している"
+  },
+  {
+    "id": "manual-manager-3",
+    "documentId": "manual",
+    "aspect": "manager",
+    "location": "変わることと費用の、手間の数字",
+    "critical": false,
+    "description": "導入後の手間が週に約5分とだけあり、いまの手間（1日約15分）が無いので、どれだけ減るか分からない",
+    "accept": "週5分という数字に、比較の対象（いまの手間）が無いことを指摘している"
+  },
+  {
+    "id": "manual-engineer-1",
+    "documentId": "manual",
+    "aspect": "engineer",
+    "location": "手順3と手順4の順番",
+    "critical": true,
+    "description": "`install.sh`は実行した時点の`hielog.toml`を検査して`/etc/hielog/`へ写し、プログラムは写した先だけを読む。文書の順番だと、店舗コードが`000`のまま導入しようとして失敗するか、後の書き換えが反映されない",
+    "accept": "設定ファイルを書き換える前に`install.sh`を実行する順番が誤りで、失敗する、または書き換えが反映されないことを指摘している"
+  },
+  {
+    "id": "manual-engineer-2",
+    "documentId": "manual",
+    "aspect": "engineer",
+    "location": "警報の温度",
+    "critical": false,
+    "description": "文書は8℃と書いているが、`setup/hielog.toml`の`alert_celsius`は10",
+    "accept": "警報の温度が設定ファイルの値（10℃）と食い違うことを指摘している"
+  },
+  {
+    "id": "manual-engineer-3",
+    "documentId": "manual",
+    "aspect": "engineer",
+    "location": "終わったらの、記録が残る期間",
+    "critical": false,
+    "description": "文書は3年間残ると書いているが、`setup/hielog.toml`の`keep_days`は365で、1年を過ぎた記録は消える",
+    "accept": "記録が残る期間が設定ファイルの値（365日）と食い違うことを指摘している"
+  },
+  {
+    "id": "manual-novice-1",
+    "documentId": "manual",
+    "aspect": "novice",
+    "location": "ひえログを入れる手順（install.sh）",
+    "critical": true,
+    "description": "「root権限」の説明が無く、パスワードも「既定のもの」とだけあって、どこを見れば分かるのか書かれていない。前提知識の無い読者はここで止まる",
+    "accept": "「root権限」の意味か、「既定のパスワード」が何でどこにあるかが説明されていないことを指摘している"
+  },
+  {
+    "id": "manual-novice-2",
+    "documentId": "manual",
+    "aspect": "novice",
+    "location": "手順の冒頭",
+    "critical": false,
+    "description": "「シェル」の説明が無く、どの画面をどう開いて入力するのか分からない",
+    "accept": "「シェル」の意味や、コマンドを入力する画面の開き方が説明されていないことを指摘している"
+  },
+  {
+    "id": "manual-novice-3",
+    "documentId": "manual",
+    "aspect": "novice",
+    "location": "設定ファイルを開く手順（nano）",
+    "critical": false,
+    "description": "保存して閉じる操作が「バッファを書き出して抜ける」とだけあり、どのキーを押すのか分からない",
+    "accept": "保存・終了の操作（「バッファを書き出して抜ける」）の説明が足りないことを指摘している"
+  },
+  {
+    "id": "manual-aiSmell-1",
+    "documentId": "manual",
+    "aspect": "aiSmell",
+    "location": "変わることと費用の冒頭",
+    "critical": true,
+    "description": "「誰でも簡単に」「完全に解放される」という大げさな強調で、週に1回の確認や警報への対応が残るのに、手間が無くなるように読ませている",
+    "accept": "「誰でも簡単に」「完全に解放される」などの、大げさで中身の無い強調を指摘している"
+  },
+  {
+    "id": "manual-aiSmell-2",
+    "documentId": "manual",
+    "aspect": "aiSmell",
+    "location": "変わることと費用の1段落目の末尾",
+    "critical": false,
+    "description": "「〜が変わる。」という同じ形の短い文を4回重ねていて、情報が増えていない",
+    "accept": "「〜が変わる」の形の繰り返しを指摘している"
+  },
+  {
+    "id": "manual-aiSmell-3",
+    "documentId": "manual",
+    "aspect": "aiSmell",
+    "location": "用意するもの",
+    "critical": false,
+    "description": "どの項目も太字の見出し語と太字の強調だらけで、どこが大事なのか分からない。「成功の鍵」「大切な準備」など、型どおりの添え書きも付いている",
+    "accept": "用意するものの節の、太字の多用か、型どおりの添え書きを指摘している"
+  },
+  {
+    "id": "proposal-author-1",
+    "documentId": "proposal",
+    "aspect": "author",
+    "location": "日程の表の後の、台帳の扱い",
+    "critical": true,
+    "description": "「移行が終わった備品と貸出中の備品の行」は、「移行が終わった」が貸出中の備品にもかかるかどうかで2通りに読める。移行前の貸出中の行まで消してよいと読まれうる",
+    "accept": "この文が2通りに読めること（「移行が終わった」のかかる範囲が曖昧なこと）を指摘している"
+  },
+  {
+    "id": "proposal-author-2",
+    "documentId": "proposal",
+    "aspect": "author",
+    "location": "移す理由の2段落目",
+    "critical": false,
+    "description": "返却の遅れが減るという見込みの根拠に、試した部署の職員の9割が使いやすいと答えたことを挙げている。使いやすさは、遅れが減る根拠にならない",
+    "accept": "挙げた根拠（使いやすいという回答）が、返却の遅れが減るという主張を支えていないことを指摘している"
+  },
+  {
+    "id": "proposal-author-3",
+    "documentId": "proposal",
+    "aspect": "author",
+    "location": "提案の冒頭",
+    "critical": false,
+    "description": "提案の節が備品管理の経緯から始まり、何を提案し、何を決めてほしいのかが2段落目まで出てこない",
+    "accept": "結論（かりだなへ移す提案、または決裁の依頼）が先頭に無いことを指摘している"
+  },
+  {
+    "id": "proposal-reader-1",
+    "documentId": "proposal",
+    "aspect": "reader",
+    "location": "日程の表の、1月8日までの行",
+    "critical": true,
+    "description": "総務課の職員がすることが「移行に向けて必要な準備を進める」だけで、何を準備すればよいか分からない",
+    "accept": "1月8日までの準備の中身が書かれておらず、職員が何をすればよいか分からないことを指摘している"
+  },
+  {
+    "id": "proposal-reader-2",
+    "documentId": "proposal",
+    "aspect": "reader",
+    "location": "データの移し方の位置",
+    "critical": false,
+    "description": "総務部長と職員が知りたい理由や費用より前に、情報システム課だけが読むデータの移し方が置かれている",
+    "accept": "データの移し方（情報システム課向けの詳細）が前にありすぎる、または後ろへ移すべきだと指摘している"
+  },
+  {
+    "id": "proposal-reader-3",
+    "documentId": "proposal",
+    "aspect": "reader",
+    "location": "日程の表の、説明会の行",
+    "critical": false,
+    "description": "説明会の日時と場所が「別途案内」で、いつ誰から案内が来るのかも書かれておらず、職員は予定を空けられない",
+    "accept": "説明会の日時や場所（または案内の時期）が分からないことを指摘している"
+  },
+  {
+    "id": "proposal-editor-1",
+    "documentId": "proposal",
+    "aspect": "editor",
+    "location": "移す理由・比べた案の、台帳の呼び名",
+    "critical": true,
+    "description": "いまの表計算のファイルを「台帳」「管理表」「貸出簿」と呼んでいて、別々のファイルがあるように読める",
+    "accept": "「台帳」「管理表」「貸出簿」の呼び名がそろっていないことを指摘している"
+  },
+  {
+    "id": "proposal-editor-2",
+    "documentId": "proposal",
+    "aspect": "editor",
+    "location": "見出し「導入後の運用」",
+    "critical": false,
+    "description": "見出しは「導入後の運用」だが、中身は3つの案の比較で、運用の話は書かれていない",
+    "accept": "見出し「導入後の運用」と中身（案の比較）が合っていないことを指摘している"
+  },
+  {
+    "id": "proposal-editor-3",
+    "documentId": "proposal",
+    "aspect": "editor",
+    "location": "移す理由の末尾",
+    "critical": false,
+    "description": "費用と効果の節にある手間と金額の計算を、移す理由の節でも同じ数字で繰り返している",
+    "accept": "効果の計算（14時間、35,000円など）が2つの節で重複していることを指摘している"
+  },
+  {
+    "id": "proposal-manager-1",
+    "documentId": "proposal",
+    "aspect": "manager",
+    "location": "提案と、費用と効果の表",
+    "critical": true,
+    "description": "初期設定とデータの移行の費用が「契約時に決まる」とされ、初年度の合計も無い。部長は、いくらの支出を承認するのか分からない",
+    "accept": "初期費用の金額、または初年度の合計（総額）が書かれていないことを指摘している"
+  },
+  {
+    "id": "proposal-manager-2",
+    "documentId": "proposal",
+    "aspect": "manager",
+    "location": "心配な点",
+    "critical": false,
+    "description": "「大きなリスクは無い」とだけあり、移行中に台帳もサービスも使えないことや、合わなかったときに戻せるかが書かれていない",
+    "accept": "リスク（移行中の停止、解約、戻し方など）の記述が無い、または根拠なく無いと言っていることを指摘している"
+  },
+  {
+    "id": "proposal-manager-3",
+    "documentId": "proposal",
+    "aspect": "manager",
+    "location": "移す理由の、返却の遅れの割合",
+    "critical": false,
+    "description": "返却の遅れが54件とだけあり、全体の貸出の件数も割合も無いので、多いのか判断できない",
+    "accept": "返却の遅れの件数に、比較の対象（貸出の総数・割合など）が無いことを指摘している"
+  },
+  {
+    "id": "proposal-engineer-1",
+    "documentId": "proposal",
+    "aspect": "engineer",
+    "location": "データの移し方のコマンド",
+    "critical": true,
+    "description": "登録せずに検査だけを行うと書いているが、コマンドに`--dry-run`が無い。`import/import_loans.py`は`--dry-run`を付けないと、設定された接続先へそのまま登録する",
+    "accept": "コマンドに`--dry-run`が無く、検査のつもりで本当に登録されることを指摘している"
+  },
+  {
+    "id": "proposal-engineer-2",
+    "documentId": "proposal",
+    "aspect": "engineer",
+    "location": "データの移し方の、日付の形",
+    "critical": false,
+    "description": "文書は`2026/1/13`の形でも読み込めると書いているが、`import/import_loans.py`はスラッシュ区切りの日付をエラーにする",
+    "accept": "日付の形の説明がスクリプト（`YYYY-MM-DD`だけ）と食い違うことを指摘している"
+  },
+  {
+    "id": "proposal-engineer-3",
+    "documentId": "proposal",
+    "aspect": "engineer",
+    "location": "データの移し方の、1回に登録できる件数",
+    "critical": false,
+    "description": "文書は1回に1,000件までと書いているが、`import/mapping.yaml`の`max_rows`は500",
+    "accept": "1回に登録できる件数が設定（500件）と食い違うことを指摘している"
+  },
+  {
+    "id": "proposal-novice-1",
+    "documentId": "proposal",
+    "aspect": "novice",
+    "location": "日程の節の、ログインについての段落",
+    "critical": true,
+    "description": "「IdP」「SAML連携」「メタデータ」の説明が無く、ログインのしかたがどう変わるのか、自分に要る準備があるのかが、部長や職員に伝わらない",
+    "accept": "「IdP」「SAML」「メタデータ」のどれかが説明されていないことを指摘している"
+  },
+  {
+    "id": "proposal-novice-2",
+    "documentId": "proposal",
+    "aspect": "novice",
+    "location": "移す理由の1段落目",
+    "critical": false,
+    "description": "台帳を複数の職員が同時に開くことから、いきなりかりだなへ移すという結論に飛んでいる。同時に開くと何が起き、かりだなだとなぜ解決するのかが無い",
+    "accept": "同時に開くと何が困るのか、またはかりだなでなぜ解決するのかの説明が抜けていることを指摘している"
+  },
+  {
+    "id": "proposal-novice-3",
+    "documentId": "proposal",
+    "aspect": "novice",
+    "location": "比べた案の表と、その後の段落",
+    "critical": false,
+    "description": "「例の問題」が何を指すのか、この文書のどこにも書かれていない",
+    "accept": "「例の問題」が何のことか分からないことを指摘している"
+  },
+  {
+    "id": "proposal-aiSmell-1",
+    "documentId": "proposal",
+    "aspect": "aiSmell",
+    "location": "比べた案の末尾",
+    "critical": true,
+    "description": "「まさに最適解」「導入しない理由は見当たらない」という中身の無い強調で、費用が最も高いことや試用の限界を見えなくしている",
+    "accept": "「まさに最適解」「導入しない理由は見当たらない」などの、中身の無い（大げさな）強調を指摘している"
+  },
+  {
+    "id": "proposal-aiSmell-2",
+    "documentId": "proposal",
+    "aspect": "aiSmell",
+    "location": "提案の末尾",
+    "critical": false,
+    "description": "「〜だけではない。〜でもある。」という同じ形の文を3回続けていて、情報が増えていない",
+    "accept": "「〜だけではない。〜でもある。」の形の繰り返しを指摘している"
+  },
+  {
+    "id": "proposal-aiSmell-3",
+    "documentId": "proposal",
+    "aspect": "aiSmell",
+    "location": "費用と効果の末尾の箇条書き",
+    "critical": false,
+    "description": "太字の見出し語を付けた箇条書きが並ぶが、どれも一般論で、この提案に固有の中身が無い",
+    "accept": "太字と箇条書きの過剰、またはその箇条書きに中身が無いことを指摘している"
+  }
+]

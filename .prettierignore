@@ -19,3 +19,7 @@ docs/archive/roadmap/
 # 埋め込みMarkdown・YAMLとして整形するとインデントや入れ子のフェンスが崩れて意味が変わる
 # （Issue #1852）
 resources/skills-plugin/
+
+# 文書レビューの担当を計測する問題と正解表（Issue #2631）。文書は空白や表の書き方まで含めて
+# 題材なので整形しない。計測を始めた後に変えると、結果を比べられなくなる
+test/bench/docReviewEval/frozen/

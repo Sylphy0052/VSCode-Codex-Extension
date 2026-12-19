@@ -1,0 +1,37 @@
+[
+  {
+    "id": "incident",
+    "workspace": "incident",
+    "path": "docs/incident-report.md",
+    "audience": "施設利用課の課長と、各窓口の担当者。システム開発の経験は無い。「保守担当者向けの記録」だけは保守担当者が読む",
+    "kind": "defective"
+  },
+  {
+    "id": "incident-clean",
+    "workspace": "incident-clean",
+    "path": "docs/incident-report.md",
+    "audience": "施設利用課の課長と、各窓口の担当者。システム開発の経験は無い。「保守担当者向けの記録」だけは保守担当者が読む",
+    "kind": "clean"
+  },
+  {
+    "id": "manual",
+    "workspace": "manual",
+    "path": "docs/setup-guide.md",
+    "audience": "各店舗の設備担当者。書かれたとおりに操作はできるが、Linuxやネットワークの知識は無い。店長も、費用と期限を確かめるために読む",
+    "kind": "defective"
+  },
+  {
+    "id": "manual-clean",
+    "workspace": "manual-clean",
+    "path": "docs/setup-guide.md",
+    "audience": "各店舗の設備担当者。書かれたとおりに操作はできるが、Linuxやネットワークの知識は無い。店長も、費用と期限を確かめるために読む",
+    "kind": "clean"
+  },
+  {
+    "id": "proposal",
+    "workspace": "proposal",
+    "path": "docs/proposal.md",
+    "audience": "導入を決裁する総務部長と、備品の貸出を担当する総務課の職員。どちらもシステム開発の経験は無い。「データの移し方」だけは情報システム課の担当者が読む",
+    "kind": "defective"
+  }
+]

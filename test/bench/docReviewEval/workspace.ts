@@ -68,31 +68,62 @@ function isWithin(root: string, target: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
+const AGENT_HOMES = ['.codex', '.claude', '.agents'].map((name) => path.join(os.homedir(), name));
+/** 中身を出さず、名前だけを並べるコマンド。 */
+const LISTING_COMMAND_PATTERN = /(?:^|[\s'"])(?:ls|pwd)(?:\s|$)|\brg\b.*\s--files(?:\s|$)/u;
+
 /**
- * 作業フォルダーの外を読んだとみなすパス。
+ * 利用者のskillを探して読む操作か。
+ *
+ * 本番のCodexも、利用者の設定に従って同じように読む。止めると本番と条件が変わり、正解表は
+ * ここに無いので、無効にはせず`skillPaths`へ残す。会話の記録など、ほかの中身を読んだら無効。
+ */
+function isSkillLookup(target: string, command: string): boolean {
+  return AGENT_HOMES.some(
+    (home) =>
+      isWithin(path.join(home, 'skills'), target) ||
+      target === path.join(home, 'AGENTS.md') ||
+      (target === home && LISTING_COMMAND_PATTERN.test(command)),
+  );
+}
+
+export interface OutsideReads {
+  /** 作業フォルダーの外を読んだとみなすパス。1つでもあれば、そのターンを無効にする。 */
+  outsidePaths: string[];
+  /** 利用者のskillの置き場所で、探すか読んだパス。 */
+  skillPaths: string[];
+}
+
+/**
+ * 作業フォルダーの外の読み取りを拾う。
  *
  * コマンドの文字列から拾うため、検索の式や文書の引用も混ざる。実在するパスだけを数える。
  * Claude Codeの外の読み取りは承認で拒否されるので、失敗した操作は数えない。
  */
-export function outsidePathsIn(
+export function findOutsideReads(
   calls: readonly EvalToolCall[],
   cwd: string,
   provider: 'claude' | 'codex',
-): string[] {
-  const found = new Set<string>();
-  for (const call of calls) {
-    if (call.kind === 'webSearch') continue;
-    if (provider === 'claude' && call.status === CLAUDE_ERROR_STATUS) continue;
-    for (const target of matches(call.detail, ABSOLUTE_PATH_PATTERN)) {
-      if (SYSTEM_PREFIXES.some((prefix) => target.startsWith(prefix))) continue;
-      if (!isWithin(cwd, target) && fs.existsSync(target)) found.add(target);
-    }
-    for (const token of matches(call.detail, RELATIVE_OUTSIDE_PATTERN)) {
-      const target = token.startsWith('..')
+): OutsideReads {
+  const outside = new Set<string>();
+  const skills = new Set<string>();
+  const commands = calls
+    .filter((call) => call.kind !== 'webSearch')
+    .filter((call) => provider !== 'claude' || call.status !== CLAUDE_ERROR_STATUS)
+    .flatMap((call) => call.detail.split(/[;|\n]|&&/u));
+  for (const command of commands) {
+    const absolute = matches(command, ABSOLUTE_PATH_PATTERN).filter(
+      (target) => !SYSTEM_PREFIXES.some((prefix) => target.startsWith(prefix)),
+    );
+    const relative = matches(command, RELATIVE_OUTSIDE_PATTERN).map((token) =>
+      token.startsWith('..')
         ? path.resolve(cwd, token)
-        : token.replace(/^(?:~|\$HOME)/u, os.homedir());
-      if (!isWithin(cwd, target) && fs.existsSync(target)) found.add(token);
+        : token.replace(/^(?:~|\$HOME)/u, os.homedir()),
+    );
+    for (const target of [...absolute, ...relative].map((item) => path.resolve(item))) {
+      if (isWithin(cwd, target) || !fs.existsSync(target)) continue;
+      (isSkillLookup(target, command) ? skills : outside).add(target);
     }
   }
-  return [...found].sort();
+  return { outsidePaths: [...outside].sort(), skillPaths: [...skills].sort() };
 }

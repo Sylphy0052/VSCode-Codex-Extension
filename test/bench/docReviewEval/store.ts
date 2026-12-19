@@ -42,8 +42,22 @@ export function turnsFile(phase: string): string {
   return path.join(RESULTS_DIR, `${RESULT_PREFIX}turns-${phase}.jsonl`);
 }
 
+/** 有効なターンだけを読む。作業フォルダーの外を読んで無効にした分は除く。 */
+export function readValidTurns(phase: string): TurnRecord[] {
+  return readJsonl<TurnRecord>(turnsFile(phase)).filter((record) => record.valid);
+}
+
 export function gradesFile(phase: string): string {
   return path.join(RESULTS_DIR, `${RESULT_PREFIX}grades-${phase}.jsonl`);
+}
+
+export function adjudicationsFile(phase: string): string {
+  return path.join(RESULTS_DIR, `${RESULT_PREFIX}adjudications-${phase}.jsonl`);
+}
+
+/** 追跡する採点の結果。ほかの計測の記録と違い、commitする。 */
+export function scoresFile(): string {
+  return path.join(RESULTS_DIR, `${RESULT_PREFIX}scores.jsonl`);
 }
 
 interface WithTokens {

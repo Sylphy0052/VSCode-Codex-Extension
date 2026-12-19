@@ -6,7 +6,7 @@ import { runCodexTurn } from '../secondOpinionEval/codexTurn';
 import { estimateCostUsd, type Candidate } from './candidates';
 import { runClaudeTurn } from './claudeTurn';
 import type { TurnRecord } from './types';
-import { copyWorkspace, outsidePathsIn } from './workspace';
+import { copyWorkspace, findOutsideReads } from './workspace';
 
 /** 1ターンの期限。`agent.docReview.timeoutSeconds`の既定と同じ。 */
 export const TURN_TIMEOUT_MS = 600_000;
@@ -51,7 +51,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
             deniedCount: 0,
           };
     const webSearches = countWebSearches(result.toolCalls);
-    const outsidePaths = outsidePathsIn(result.toolCalls, copy.dir, provider);
+    const reads = findOutsideReads(result.toolCalls, copy.dir, provider);
     const filesChanged = await copy.isChanged();
     const tokens = result.turnTokens;
     const cost =
@@ -77,9 +77,9 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       toolCalls: result.toolCalls,
       webSearches,
       deniedCount: result.deniedCount,
-      outsidePaths,
+      ...reads,
       filesChanged,
-      valid: outsidePaths.length === 0,
+      valid: reads.outsidePaths.length === 0,
       error: result.error ?? null,
     };
   } finally {

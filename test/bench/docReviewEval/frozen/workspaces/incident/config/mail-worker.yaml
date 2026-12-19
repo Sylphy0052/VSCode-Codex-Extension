@@ -1,0 +1,11 @@
+# 予約確定メールを送るプログラムの設定
+smtp:
+  host: smtp.mail-provider.example
+  port: 587
+  # 配信会社との契約で、同時に接続できるのは10本まで
+  max_connections: 5
+retry:
+  max_attempts: 3
+  interval_seconds: 60
+  # max_attempts回失敗したメールの移し先
+  on_give_up: failed
