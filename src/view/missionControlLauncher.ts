@@ -23,6 +23,7 @@ import type {
 import {
   buildLaunchRepos,
   createSessionWorktree,
+  removeUnusedSessionWorktree,
   launchMissionControlSession,
   type McWorktreeDeps,
   pushRecentRepo,
@@ -203,6 +204,7 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
             const result = await launchAntigravitySession(request, canChoose, {
               antigravity,
               createWorktree: (cwd) => createSessionWorktree(cwd, worktreeDeps),
+              removeWorktree: (cwd) => removeUnusedSessionWorktree(cwd, worktreeDeps),
               warn,
             });
             if (result.ok)

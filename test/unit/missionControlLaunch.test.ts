@@ -6,6 +6,7 @@ import {
   parseLaunchRequest,
   pushRecentRepo,
   readRecentRepos,
+  removeUnusedSessionWorktree,
   type McLaunchDeps,
 } from '../../src/view/missionControlLaunch';
 import type { McRepoResolver } from '../../src/view/missionControlModel';
@@ -122,6 +123,40 @@ describe('createSessionWorktree（Issue #2439）', () => {
       expect.anything(),
     );
     expect(d.open).not.toHaveBeenCalled();
+  });
+});
+
+describe('removeUnusedSessionWorktree（Issue #2653）', () => {
+  const cwd = '/w/app/.claude/worktrees/mc-1';
+  const enqueue = (task: () => Promise<unknown>) => task();
+  const remove = async (code: number) => {
+    const run = vi.fn(async (args: readonly string[], _cwd: string) => {
+      if (args[1] === '--git-common-dir') return { code: 0, stdout: '/w/app/.git\n', stderr: '' };
+      return { code: args[0] === 'worktree' ? code : 0, stdout: '', stderr: '' };
+    });
+    const isRemoved = await removeUnusedSessionWorktree(
+      cwd,
+      deps({ git: { run }, worktrees: { enqueue } as never }),
+    );
+    const changes = run.mock.calls.filter(([args]) => args[0] !== 'rev-parse');
+    return { isRemoved, changes };
+  };
+
+  it('本体のrepoから、変更を捨てずにworktreeとブランチを消す', async () => {
+    expect(await remove(0)).toEqual({
+      isRemoved: true,
+      changes: [
+        [['worktree', 'remove', cwd], '/w/app'],
+        [['branch', '-d', 'mc/mc-1'], '/w/app'],
+      ],
+    });
+  });
+
+  it('変更があってgitが断ったら、ブランチも残す', async () => {
+    expect(await remove(128)).toEqual({
+      isRemoved: false,
+      changes: [[['worktree', 'remove', cwd], '/w/app']],
+    });
   });
 });
 

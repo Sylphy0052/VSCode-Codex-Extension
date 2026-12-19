@@ -70,8 +70,9 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     launch: vi.fn<AntigravityLauncher['launch']>(),
   };
   const createWorktree = vi.fn();
+  const removeWorktree = vi.fn();
   const warn = vi.fn();
-  const deps = { antigravity, createWorktree, warn };
+  const deps = { antigravity, createWorktree, removeWorktree, warn };
   const request = {
     provider: 'antigravity' as const,
     cwd: '/repo',
@@ -114,12 +115,34 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     expect(antigravity.launch).not.toHaveBeenCalled();
   });
 
-  it('始められなければ理由と、残っているworktreeの場所を返す', async () => {
+  it('始められなければ、作ったworktreeを撤去して理由だけを返す', async () => {
     antigravity.launch.mockRejectedValue(new Error('接続できない'));
-    const result = await launchAntigravitySession(request, true, deps);
-    expect(result).toMatchObject({ ok: false });
-    expect(JSON.stringify(result)).toContain('接続できない');
-    expect(JSON.stringify(result)).toContain('/real/wt');
+    removeWorktree.mockResolvedValue(true);
+    await expect(launchAntigravitySession(request, true, deps)).resolves.toEqual({
+      ok: false,
+      error: '接続できない',
+    });
+    expect(removeWorktree.mock.calls).toEqual([['/link/wt']]);
+  });
+
+  it.each([() => Promise.resolve(false), () => Promise.reject(new Error('gitが無い'))])(
+    '撤去できなければ、残っているworktreeの場所も返す',
+    async (remove) => {
+      antigravity.launch.mockRejectedValue(new Error('接続できない'));
+      removeWorktree.mockImplementation(remove);
+      const result = JSON.stringify(await launchAntigravitySession(request, true, deps));
+      expect(result).toContain('接続できない');
+      expect(result).toContain('/real/wt');
+    },
+  );
+
+  it('始められたときと、もとのフォルダーで始めるときは何も撤去しない', async () => {
+    await launchAntigravitySession(request, true, deps);
+    antigravity.launch.mockRejectedValue(new Error('接続できない'));
+    await expect(
+      launchAntigravitySession({ ...request, worktree: false }, true, deps),
+    ).resolves.toEqual({ ok: false, error: '接続できない' });
+    expect(removeWorktree).not.toHaveBeenCalled();
   });
 
   it('ブラウザー版へ渡す口では、選び直しを求めない', async () => {

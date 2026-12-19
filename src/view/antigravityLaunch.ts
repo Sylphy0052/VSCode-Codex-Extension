@@ -65,6 +65,8 @@ export interface AntigravityLauncher {
 export interface AntigravityLaunchDeps {
   antigravity: AntigravityLauncher;
   createWorktree(cwd: string): Promise<{ ok: true; cwd: string } | { ok: false; error: string }>;
+  /** 使わなかったworktreeを撤去する。変更があるなどで残したら`false`。 */
+  removeWorktree(cwd: string): Promise<boolean>;
   warn(message: string): void;
 }
 
@@ -91,7 +93,10 @@ export async function readAntigravityModels(
   }
 }
 
-/** 会話を始める。worktreeを作る前に、始められるフォルダーかとCLIの有無を確かめる。 */
+/**
+ * 会話を始める。worktreeを作る前に、始められるフォルダーかとCLIの有無を確かめる。モデルが使えるかは
+ * 会話を開くまで分からないので、始められなければ作ったworktreeを撤去する。
+ */
 export async function launchAntigravitySession(
   request: McAntigravityLaunchRequest,
   canChoose: boolean,
@@ -101,13 +106,14 @@ export async function launchAntigravitySession(
   const problem = antigravity.findLaunchProblem(request.cwd);
   if (problem !== undefined) return { ok: false, error: problem };
   let cwd = request.cwd;
+  let createdWorktree: string | undefined;
   if (request.worktree) {
     const created = await deps.createWorktree(request.cwd);
     if (!created.ok) return created;
-    cwd = created.cwd;
+    cwd = createdWorktree = created.cwd;
   }
   try {
-    if (request.worktree) cwd = await antigravity.recordWorktree(cwd);
+    if (createdWorktree !== undefined) cwd = await antigravity.recordWorktree(cwd);
     const threadId = await antigravity.launch({
       cwd,
       model: request.model ?? '',
@@ -120,9 +126,11 @@ export async function launchAntigravitySession(
   } catch (e: unknown) {
     const error = messageOf(e);
     deps.warn(`Mission Control: Antigravityの会話を始められませんでした: ${error}`);
+    if (createdWorktree === undefined) return { ok: false, error };
+    const isRemoved = await deps.removeWorktree(createdWorktree).catch(() => false);
     return {
       ok: false,
-      error: request.worktree ? `${error}（作成済みのworktreeは残っています: ${cwd}）` : error,
+      error: isRemoved ? error : `${error}（作成済みのworktreeは残っています: ${cwd}）`,
     };
   }
 }

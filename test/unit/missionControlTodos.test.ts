@@ -212,6 +212,9 @@ describe('Todoの表示（Issue #2180）', () => {
   it('入力欄へ入れる文はCLIごとのskillの呼び方で作業名を続ける', () => {
     expect(todoDraftText(todo())).toBe('/gitlab-develop 設計を詰める');
     expect(todoDraftText(todo({ provider: 'codex' }))).toBe('$gitlab-develop 設計を詰める');
+    expect(todoDraftText({ ...todo(), provider: 'antigravity' })).toBe(
+      '設計を詰める（skill: gitlab-develop）',
+    );
     expect(todoDraftText(todo({ skill: '' }))).toBe('設計を詰める');
   });
 

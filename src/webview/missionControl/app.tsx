@@ -138,6 +138,7 @@ import type {
   McLaunchRequest,
   McLifecycleOp,
   McPendingItem,
+  McConfigCli,
   McProvider,
   McRepo,
   McRunOp,
@@ -3496,17 +3497,23 @@ function LaunchDialog(props: {
     setSettings(normalizeLaunchSettings(remembered.provider, remembered, choices));
   }, [choices, chosenKey, todo]);
 
-  /** CLIを切り替える。Todoからのときは入力欄へ入れる文のskillの呼び方も合わせる。 */
+  /** Todoから入れた文を書き換えていなければ、skillの書き方を選んだCLIに合わせる。 */
+  const matchPrompt = (next: McConfigCli): void => {
+    if (todo === undefined) return;
+    const currentCli = isAntigravity ? 'antigravity' : provider;
+    setPrompt((current) =>
+      current === todoDraftText({ ...todo, provider: currentCli })
+        ? todoDraftText({ ...todo, provider: next })
+        : current,
+    );
+  };
   const switchProvider = (next: McProvider): void => {
-    if (todo !== undefined) {
-      // 入れる文を書き換えていなければ、skillの呼び方（Claudeは`/`、Codexは`$`）を合わせる
-      setPrompt((current) =>
-        current === todoDraftText({ ...todo, provider })
-          ? todoDraftText({ ...todo, provider: next })
-          : current,
-      );
-    }
+    matchPrompt(next);
     setProvider(next);
+  };
+  const changeToAntigravity = (): void => {
+    matchPrompt('antigravity');
+    setIsAntigravity(true);
   };
   const changeProvider = (next: McProvider): void => {
     setIsAntigravity(false);
@@ -3639,7 +3646,7 @@ function LaunchDialog(props: {
             type="button"
             aria-pressed={isAntigravity}
             disabled={busy}
-            onClick={() => setIsAntigravity(true)}
+            onClick={changeToAntigravity}
           >
             Antigravity
           </button>

@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import {
   resolveGitCommonDir,
   resolveHeadCommit,
+  sessionBranchName,
   type GitCommandRunner,
   type WorktreeCreationQueue,
   type WorktreeFileSystemPort,
@@ -235,6 +236,25 @@ export async function createSessionWorktree(
   }
   await ensureWorktreesIgnored(repoRoot, created.cwd, deps);
   return { ok: true, cwd: created.cwd };
+}
+
+/**
+ * `createSessionWorktree`で作り、会話を始められずに使わなかったworktreeを、ブランチごと撤去する
+ * （Issue #2653）。変更があれば`git worktree remove`が断るので、そのまま残して`false`を返す。
+ */
+export async function removeUnusedSessionWorktree(
+  cwd: string,
+  deps: McWorktreeDeps,
+): Promise<boolean> {
+  const repoRoot = await mainRepoRoot(cwd, deps);
+  if (repoRoot === undefined) return false;
+  return deps.worktrees.enqueue(async () => {
+    const removed = await deps.git.run(['worktree', 'remove', cwd], repoRoot);
+    if (removed.code !== 0) return false;
+    // `-d`はcommitの積まれたブランチを消さない。消せずに残っても、作業フォルダーは片付いている
+    await deps.git.run(['branch', '-d', sessionBranchName(path.basename(cwd))], repoRoot);
+    return true;
+  });
 }
 
 /** 本体のrepoのtoplevel。worktreeの中で呼ばれても、`--git-common-dir`の親（本体）を返す。 */

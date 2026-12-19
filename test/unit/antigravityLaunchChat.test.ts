@@ -30,11 +30,18 @@ vi.mock('vscode', () => ({
     get isTrusted() {
       return bridge.trusted;
     },
-    workspaceFolders: [{ uri: { scheme: 'file', fsPath: 'test' } }],
+    workspaceFolders: ['test', 'other'].map((fsPath) => ({ uri: { scheme: 'file', fsPath } })),
     onDidChangeConfiguration: vi.fn(),
     onDidChangeWorkspaceFolders: vi.fn(),
   },
   commands: { registerCommand: vi.fn() },
+  CancellationTokenSource: class {
+    token = { isCancellationRequested: false };
+    cancel() {
+      this.token.isCancellationRequested = true;
+    }
+    dispose() {}
+  },
   ViewColumn: { Active: 1 },
   Uri: { joinPath: () => ({ fsPath: '' }) },
   window: {
@@ -184,7 +191,7 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
 
   it.each([
     [{ model: 'cli-only' }, '利用できません'],
-    [{ mode: 'auto' }, '自動で承認'],
+    [{ mode: 'auto' }, 'PlanかDefault'],
   ])('ブラウザーからは選び直しを求めず失敗にする: %j', async (patch, message) => {
     await expect(launch({ ...patch, canChoose: false })).rejects.toThrow(message);
     expect(bridge.showQuickPick).not.toHaveBeenCalled();
@@ -204,11 +211,11 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
       }),
     });
 
-  it.each(['auto', 'accept-edits'])(
-    'CLIの既定が操作を自動で承認するなら、ブラウザーからは既定のまま始めない: %s',
+  it.each(['auto', 'accept-edits', ''])(
+    'CLIの既定が自動承認か分からないときは、ブラウザーからは既定のまま始めない: %j',
     async (mode) => {
       startsIn(mode);
-      await expect(launch({ mode: '', canChoose: false })).rejects.toThrow('自動で承認');
+      await expect(launch({ mode: '', canChoose: false })).rejects.toThrow('PlanかDefault');
       expect(calls('session/prompt')).toEqual([]);
       expect(bridge.disposePanel).toHaveBeenCalled();
     },
@@ -230,6 +237,15 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
     expect(second).toEqual(first);
     expect(bridge.cliModels).toHaveBeenCalledTimes(1);
     await chats.launchModels('test');
+    expect(bridge.cliModels).toHaveBeenCalledTimes(2);
+  });
+
+  it('モデルの候補の取得に失敗しても次は取り直し、別のフォルダーとは結果を共有しない', async () => {
+    bridge.cliModels.mockRejectedValueOnce(new Error('timeout'));
+    await expect(chats.launchModels('test')).rejects.toThrow('timeout');
+    await expect(chats.launchModels('test')).resolves.toEqual([]);
+    bridge.cliModels.mockClear();
+    await Promise.all([chats.launchModels('test'), chats.launchModels('other')]);
     expect(bridge.cliModels).toHaveBeenCalledTimes(2);
   });
 
@@ -285,6 +301,17 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
     await vi.advanceTimersByTimeAsync(LAUNCH_TIMEOUT_MS * 3);
     pick({ id: 'm' });
     await expect(result).resolves.toBe('s');
+  });
+
+  it('選び直しの途中でタブを閉じたら、選択欄も閉じて失敗にする', async () => {
+    bridge.showQuickPick.mockReturnValue(new Promise(() => undefined));
+    const result = expect(launch({ model: 'cli-only' })).rejects.toThrow('タブが閉じられました');
+    await vi.waitFor(() => expect(bridge.showQuickPick).toHaveBeenCalled());
+    const token = bridge.showQuickPick.mock.calls[0]?.[2];
+    expect(token).toEqual({ isCancellationRequested: false });
+    bridge.closePanel?.();
+    await result;
+    expect(token).toEqual({ isCancellationRequested: true });
   });
 
   it('送信に失敗したら、会話は開いたまま指示を入力欄へ戻す', async () => {

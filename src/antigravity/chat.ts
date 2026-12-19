@@ -962,10 +962,10 @@ class Chat implements ActiveComposerTarget {
       : { model: launch.model || state.model, mode: launch.mode || state.mode };
     if (this.abort.signal.aborted) return;
     if (!target) throw new Error('モデルか実行モードの選び直しが取り消されました。');
-    // 「既定」の中身はCLIの設定しだいなので、会話から届いた値で確かめる
-    if (!launch.canChoose && !isBrowserAgyMode(target.mode))
+    // 「既定」の中身はCLIの設定しだいなので、会話から届いた値で確かめる。届かなければ断る
+    if (!launch.canChoose && (!target.mode || !isBrowserAgyMode(target.mode)))
       throw new Error(
-        '操作を自動で承認する実行モードでは、ブラウザーから始められません。「既定」がこのモードになっているときは、ほかの実行モードを選んでください。',
+        'ブラウザーから始められるのは、実行モードがPlanかDefaultの会話だけです。「既定」で始められないときは、どちらかを選んでください。',
       );
     check(this.cwd);
     await restoreHandoffSettings(acp, state, target);
