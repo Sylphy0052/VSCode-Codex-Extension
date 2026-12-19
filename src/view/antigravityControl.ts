@@ -1,0 +1,105 @@
+import type { ListControlOutcome } from '../antigravity/listControl';
+import type { Logger } from '../log';
+import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedReferences';
+import type { McAntigravityControl } from '../webview/missionControl/protocol';
+
+/**
+ * Mission Controlの一覧からAntigravityのタブを操作する要求の受け口（Issue #2654）。
+ *
+ * CodexとClaudeの操作（`sessionControlMessage.ts`）とは別の要求にして、対応する操作だけを型に出す。
+ * ここで知らない操作は断り、ほかのCLIの処理へは渡さない。
+ */
+
+/** 会話のID・設定の値・操作IDの長さの上限。どれも実際の値より十分長い。 */
+const MAX_ID_LENGTH = 256;
+
+const INVALID = '操作の指定が正しくありません';
+
+const OUTCOME_MESSAGES: Record<ListControlOutcome, string | undefined> = {
+  sent: '指示を送りました',
+  queued: '応答中のため、待ち行列へ入れました',
+  done: undefined,
+};
+
+function isId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value !== '' &&
+    value.length <= MAX_ID_LENGTH &&
+    !/[\r\n]/u.test(value)
+  );
+}
+
+/** 要求を確かめる。受けられないときは理由の文を返す。 */
+export function parseAntigravityControl(
+  message: Record<string, unknown>,
+): McAntigravityControl | string {
+  const { threadId, cwd, action } = message;
+  if (!isId(threadId) || typeof cwd !== 'string' || cwd === '') return INVALID;
+  const target = { threadId, cwd };
+  switch (action) {
+    case 'reveal':
+    case 'interrupt':
+      return { ...target, action };
+    case 'changeSetting': {
+      const { setting, value } = message;
+      if ((setting !== 'model' && setting !== 'mode') || !isId(value)) return INVALID;
+      return { ...target, action, setting, value };
+    }
+    case 'send': {
+      const { text, model, mode, operationId } = message;
+      if (typeof text !== 'string' || typeof model !== 'string' || typeof mode !== 'string')
+        return INVALID;
+      if (!isId(operationId)) return INVALID;
+      if (text.trim() === '') return '指示が空です';
+      if (hasCitationMarker(text)) return CITATION_ELSEWHERE_ERROR;
+      return { ...target, action, text, model, mode, operationId };
+    }
+    default:
+      return 'Antigravityの会話では使えない操作です';
+  }
+}
+
+/** ブラウザーから受けてよい操作か。自動で承認する範囲を決める実行モードは変えさせない。 */
+export function isBrowserAntigravityControlAllowed(message: Record<string, unknown>): boolean {
+  switch (message.action) {
+    case 'reveal':
+    case 'interrupt':
+    case 'send':
+      return true;
+    case 'changeSetting':
+      return message.setting === 'model';
+    default:
+      return false;
+  }
+}
+
+/** タブを操作する側（`AntigravityChats`）。断るときは理由の文で例外にする。 */
+export type AntigravityControlPort = (
+  request: McAntigravityControl,
+) => Promise<{ outcome: ListControlOutcome; isRepeat: boolean }>;
+
+/** 要求を確かめてタブへ渡し、画面へ返す応答を作る。ログには指示の本文を書かない。 */
+export async function runAntigravityControl(
+  message: Record<string, unknown>,
+  control: AntigravityControlPort,
+  log: Pick<Logger, 'info' | 'warn'>,
+): Promise<{ ok: true; message: string | undefined } | { ok: false; error: string }> {
+  const request = parseAntigravityControl(message);
+  if (typeof request === 'string') {
+    log.warn(`Mission Control: Antigravityの操作を断った（${request}）`);
+    return { ok: false, error: request };
+  }
+  const name = `${request.action}、会話${request.threadId.slice(0, 8)}`;
+  try {
+    const { outcome, isRepeat } = await control(request);
+    log.info(
+      `Mission Control: Antigravityの操作を受け付けた（${name}、${outcome}${isRepeat ? '、同じ送信の2回目' : ''}）`,
+    );
+    return { ok: true, message: OUTCOME_MESSAGES[outcome] };
+  } catch (e: unknown) {
+    const error = e instanceof Error ? e.message : String(e);
+    log.warn(`Mission Control: Antigravityの操作を断った（${name}）: ${error}`);
+    return { ok: false, error };
+  }
+}

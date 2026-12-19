@@ -1,4 +1,5 @@
 import type { McControlAction, McWebviewMessage } from '../webview/missionControl/protocol';
+import { isBrowserAntigravityControlAllowed } from './antigravityControl';
 import { isBrowserLaunchAllowed } from './antigravityLaunch';
 
 /**
@@ -57,6 +58,8 @@ const TYPE_POLICY = {
   control: 'allow',
   // Antigravityの、操作を自動で承認する実行モードだけ下のcheckで拒否する（Issue #2653）
   launch: 'allow',
+  // 実行モードの変更だけ下のcheckで拒否する（Issue #2654）
+  antigravityControl: 'allow',
   openSession: 'allow',
   historyOpen: 'allow',
   historySearch: 'allow',
@@ -202,6 +205,8 @@ function isAllowed(m: Record<string, unknown>): boolean {
   switch (m.type) {
     case 'launch':
       return isBrowserLaunchAllowed(m);
+    case 'antigravityControl':
+      return isBrowserAntigravityControlAllowed(m);
     case 'localServer':
       // 停止はVS Codeにmodalの確認を出すので、ブラウザーからは受けない（Issue #2435）
       return m.action === 'start';

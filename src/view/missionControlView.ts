@@ -95,6 +95,7 @@ import {
 } from '../provider/sharedReferences';
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
+import { runAntigravityControl, type AntigravityControlPort } from './antigravityControl';
 import type { readAntigravityModels } from './antigravityLaunch';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
 import { parseSettingSourceRequest } from './settingOrigin';
@@ -239,6 +240,8 @@ export interface McHostPort {
   takeover?: TakeoverPort | undefined;
   /** 会話とファイルの復元（Issue #2429）。 */
   restorer?: RestorePort | undefined;
+  /** 一覧からのAntigravityのタブの操作（Issue #2654）。 */
+  antigravityControl?: AntigravityControlPort | undefined;
   gitScreen?:
     | {
         controller: GitChangeController;
@@ -707,6 +710,9 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'resumeDismiss':
       case 'reloadWindow':
         this.handleHost(m);
+        return;
+      case 'antigravityControl':
+        this.handleAntigravityControl(m);
         return;
       case 'copyRef':
         this.handleCopyRef(m);
@@ -2169,6 +2175,20 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.log.warn(`Mission Control: 差分を読めませんでした: ${String(e)}`);
         this.postReply(seq, { ok: false, error: '差分を読めませんでした' });
       },
+    );
+  }
+
+  /** 一覧からのAntigravityのタブの操作（Issue #2654）。応答は`reply`で返す。 */
+  private handleAntigravityControl(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number') return;
+    const control = this.host?.antigravityControl;
+    if (control === undefined) {
+      this.postReply(seq, { ok: false, error: 'この操作はこの画面では使えません' });
+      return;
+    }
+    void runAntigravityControl(message, control, this.log).then((reply) =>
+      this.postReply(seq, reply),
     );
   }
 

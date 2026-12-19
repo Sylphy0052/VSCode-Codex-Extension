@@ -135,6 +135,11 @@ export class AntigravityConversation implements ConversationAdapter {
     };
   }
 
+  /** 一覧の行に出す状態（Issue #2654）。 */
+  listState(): { model: string } {
+    return { model: this.model };
+  }
+
   get state() {
     return this.current;
   }

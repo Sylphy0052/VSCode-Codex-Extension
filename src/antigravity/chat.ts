@@ -42,6 +42,8 @@ import {
   type ConversationState,
 } from '../provider/conversation';
 import type { MissionControlViewManager } from '../view/missionControlView';
+import type { McAntigravitySource } from '../view/missionControlModel';
+import type { McAntigravityAction, McAntigravityControl } from '../webview/missionControl/protocol';
 import { AntigravityConversation } from './conversation';
 import { Acp, cliModels, executable, loginHint, record, rows, str, type Fields } from './acp';
 import { Automation, restoreHandoffSettings, type Handoff } from './automation';
@@ -51,6 +53,7 @@ import { restoreEdit } from './restore';
 import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from './sidebar';
 import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
 import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './launch';
+import { SendLog, type ListControlOutcome } from './listControl';
 import { check, recordWorktree, trusted, useWorktreeState } from './workFolder';
 import { pickSkill, pickPersonalInstruction } from './skills';
 import { ChatQuestions } from './questions';
@@ -450,17 +453,31 @@ export class AntigravityChats {
     return [...this.tabs].flatMap((tab) => tab.endpoint() ?? []);
   }
   // 連携用IDや接続候補を含めず、ACPが開始・再開を確定した会話だけを返す。
-  missionControlSessions() {
-    const sessions = [];
-    for (const endpoint of [
-      ...this.sessionEndpoints(),
-      ...Array.from(this.conversations, (connection) => connection.endpoint()),
-    ]) {
+  missionControlSessions(): McAntigravitySource[] {
+    const sessions: McAntigravitySource[] = [];
+    for (const owner of [...this.tabs, ...this.conversations]) {
+      const endpoint = owner.endpoint();
       if (!endpoint?.process || endpoint.ended || !trusted(endpoint.cwd)) continue;
       const { threadId, cwd, title, request } = endpoint;
-      sessions.push({ threadId, cwd, title, running: !!request });
+      sessions.push({ threadId, cwd, title, running: !!request, ...owner.listState() });
     }
     return sessions;
+  }
+  private readonly listSends = new SendLog();
+  /** 一覧からの操作（Issue #2654）。受け付けた時点で返り、断るときは理由の文で例外にする。 */
+  async controlFromList({
+    threadId,
+    cwd,
+    ...action
+  }: McAntigravityControl): Promise<{ outcome: ListControlOutcome; isRepeat: boolean }> {
+    const run = async (): Promise<ListControlOutcome> => {
+      const tab = [...this.tabs].find((t) => t.cwd === cwd && t.sessionId === threadId);
+      if (!tab) throw new Error('この会話のタブが見つかりません。閉じていないか確かめてください。');
+      return tab.controlFromList(action);
+    };
+    if (action.action !== 'send') return { outcome: await run(), isRepeat: false };
+    const { isRepeat, outcome } = this.listSends.once(action.operationId, run);
+    return { outcome: await outcome, isRepeat };
   }
   getActiveComposerTarget() {
     return [...this.tabs].sort((a, b) => b.activeSequence - a.activeSequence)[0];
@@ -715,6 +732,76 @@ class Chat implements ActiveComposerTarget {
       history: () => this.automation.recentHistory(),
       reveal: () => this.panel.reveal(),
     };
+  }
+
+  /** 一覧の行に出す、タブだけが持つ状態（Issue #2654）。 */
+  listState(): Pick<McAntigravitySource, 'running' | 'model' | 'mode' | 'tab'> {
+    const { state } = this;
+    const toOption = ({ id, name }: { id: string; name: string }) => ({ id, label: name || id });
+    return {
+      running: this.turns > 0,
+      model: state?.model ?? '',
+      mode: state?.mode ?? '',
+      tab: {
+        models: (state?.models ?? []).map(toOption),
+        modes: (state?.modes ?? []).map(toOption),
+        queued: this.queue.length,
+        isStopping: this.stopping,
+      },
+    };
+  }
+
+  /** 一覧からの操作（Issue #2654）。断るときは理由を例外で返し、タブの入力欄には触れない。 */
+  async controlFromList(m: McAntigravityAction): Promise<ListControlOutcome> {
+    check(this.cwd);
+    // つながっていないときに確かめる先がタブなので、表示だけは接続の確認より先に通す
+    if (m.action === 'reveal') {
+      this.panel.reveal();
+      return 'done';
+    }
+    const { state, acp } = this;
+    if (!state || !acp || !this.endpoint()?.process)
+      throw new Error('CLIとつながっていません。タブを確かめてください。');
+    if (this.stopping) throw new Error('停止の処理中です。終わってから操作してください。');
+    if (m.action === 'interrupt') {
+      if (!this.turns) throw new Error('応答していないので、中断するものがありません。');
+      await this.handle({ type: 'stop' });
+      return 'done';
+    }
+    if (this.locked) throw new Error('設定の変更中です。終わってから操作してください。');
+    if (this.automation.loop.running)
+      throw new Error('ループの実行中です。タブでループを止めてから操作してください。');
+    if (m.action === 'changeSetting') {
+      if (this.turns || this.queue.length)
+        throw new Error('応答中は変えられません。応答が終わってから変えてください。');
+      const choices = m.setting === 'model' ? state.models : state.modes;
+      if (!choices.some((choice) => choice.id === m.value))
+        throw new Error('この会話では選べない値です。一覧を確かめてください。');
+      await this.handle({ type: m.setting, id: m.value });
+      return 'done';
+    }
+    const { text, model, mode } = m;
+    if (model !== state.model || mode !== state.mode)
+      throw new Error(
+        'モデルか実行モードがタブ側で変わりました。今の設定を確かめてから送り直してください。',
+      );
+    if (this.turns) {
+      if (this.box.snapshot().length)
+        throw new Error(
+          'タブの入力欄に未送信の画像があるため、待ち行列へ入れられません。応答が終わってから送ってください。',
+        );
+      await this.handle({ type: 'queue', text, model, mode });
+      return 'queued';
+    }
+    if (this.review?.busy) throw new Error('文書レビューの応答が終わってから送ってください。');
+    const message = { type: 'send' as const, text, model, mode };
+    this.checkSend(state, message);
+    this.automation.interrupt();
+    // 応答の終わりは待たない。受け付けた後の失敗は、タブから送ったときと同じくタブに出す。
+    void this.send(state, acp, message, 'list').catch((e) =>
+      this.post({ type: 'error', text: reason(e) }),
+    );
+    return 'sent';
   }
 
   summary(windowId: string): SessionSummary | undefined {
@@ -1044,6 +1131,7 @@ class Chat implements ActiveComposerTarget {
   }
   private activity() {
     this.post({ type: 'activity', busy: this.turns > 0, locked: this.locked || this.stopping });
+    this.manager.onSessionsChanged?.();
   }
   private async connect() {
     const file = executable();
@@ -1066,6 +1154,7 @@ class Chat implements ActiveComposerTarget {
           }
           this.state.mode = str(u.currentModeId);
           this.post({ type: 'state', state: this.state });
+          this.manager.onSessionsChanged?.();
         }
         // 履歴の失敗はログに残し、現在の操作のエラーとしては通知しない。
         const replay = !this.state && this.source.kind !== 'new';
@@ -1606,6 +1695,7 @@ class Chat implements ActiveComposerTarget {
 
   private postQueue() {
     this.post({ type: 'queue', items: this.queue.map(({ id, text }) => ({ id, text })) });
+    this.manager.onSessionsChanged?.();
   }
 
   private continueQueue(state: State, acp: Acp, success: boolean) {
@@ -1672,15 +1762,9 @@ class Chat implements ActiveComposerTarget {
     return true;
   }
 
-  private async send(
-    state: State,
-    acp: Acp,
-    m: Extract<Action, { type: 'send' }>,
-    source: 'manual' | 'queued' | 'automatic' = 'manual',
-    handoffRequest?: string,
-  ): Promise<Fields | undefined> {
+  /** 送れない状態なら、理由の文で例外にする。 */
+  private checkSend(state: State, m: Extract<Action, { type: 'send' }>): void {
     check(this.cwd);
-    const sessionId = this.sessionId;
     if (
       m.model !== state.model ||
       m.mode !== state.mode ||
@@ -1691,6 +1775,18 @@ class Chat implements ActiveComposerTarget {
     // レビューの後に利用者が続ける質問も、許可が足されていれば送らない
     const grant = this.reviewSource ? findPermissionGrant(homedir()) : undefined;
     if (grant !== undefined) throw new Error(grant);
+  }
+
+  /** `list`は一覧からの送信（Issue #2654）で、`manual`と違いタブの入力欄の画像を使わない。 */
+  private async send(
+    state: State,
+    acp: Acp,
+    m: Extract<Action, { type: 'send' }>,
+    source: 'manual' | 'list' | 'queued' | 'automatic' = 'manual',
+    handoffRequest?: string,
+  ): Promise<Fields | undefined> {
+    this.checkSend(state, m);
+    const sessionId = this.sessionId;
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
     const text = ordinary
