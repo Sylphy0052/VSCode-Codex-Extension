@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { ChatUsageMetric } from '../../provider/chatUsageMetrics';
+import { SpanExportSection } from './spanExport';
 import type { Bridge } from './bridge';
 import {
   activeSavedFilter,
@@ -480,6 +481,7 @@ export function PrefsDialog(props: {
         <p class="notice">
           チェックを変えるとすぐに設定へ書きます（ユーザー設定。ワークスペースに値があればそちら）。音のファイルと再生コマンドは設定エディタで変えてください。
         </p>
+        <SpanExportSection bridge={bridge} />
         {error === undefined ? null : (
           <p class="error" role="alert">
             {error}

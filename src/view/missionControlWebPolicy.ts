@@ -40,6 +40,9 @@ const TYPE_POLICY = {
   usageHistory: 'allow',
   tokenHistory: 'allow',
   usageForecast: 'allow',
+  // 会話の処理記録の送信先を見せ、変える。送信先のパスは認証情報を含みうるため、VS Codeの画面だけ（Issue #2433）
+  spanExport: 'deny',
+  setSpanExport: 'deny',
   // ユーザー単位の設定ファイルを読み書きするため、VS Codeの画面からだけ受ける（Issue #2414）
   configSyncPreview: 'deny',
   configSyncApply: 'deny',

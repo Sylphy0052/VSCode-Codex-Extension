@@ -57,6 +57,7 @@ import type {
   McTarget,
   McTurn,
   McTokenHistory,
+  McSpanExport,
   McUsageForecast,
   McUsageHistory,
   McTodo,
@@ -180,6 +181,8 @@ export interface ReplyResult {
   tokenHistory?: McTokenHistory | undefined;
   /** `usageForecast`の応答（Issue #2440）。 */
   usageForecast?: McUsageForecast | undefined;
+  /** `spanExport`・`setSpanExport`の応答（Issue #2433）。 */
+  spanExport?: McSpanExport | undefined;
   providerHealth?: McProviderHealth | undefined;
   configSyncPreview?: McConfigSyncPreview | undefined;
   configSyncApplied?: McConfigSyncApplied | undefined;
@@ -384,6 +387,9 @@ export interface Bridge {
   }): Promise<ReplyResult>;
   /** 会話の終了時の予測（Issue #2440）。 */
   usageForecast(): Promise<ReplyResult>;
+  /** 処理記録の出力の状態と変更（Issue #2433）。 */
+  spanExport(): Promise<ReplyResult>;
+  setSpanExport(change: { enabled: boolean; endpoint: string }): Promise<ReplyResult>;
   providerHealth(sourceId: McProviderHealth['sourceId'], refresh: boolean): Promise<ReplyResult>;
   /** 設定の同期の比較（Issue #2414）。 */
   configSyncPreview(from: McConfigCli, to: McConfigCli): Promise<ReplyResult>;
@@ -593,6 +599,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           usageHistory: message.usageHistory,
           tokenHistory: message.tokenHistory,
           usageForecast: message.usageForecast,
+          spanExport: message.spanExport,
           providerHealth: message.providerHealth,
           configSyncPreview: message.configSyncPreview,
           configSyncApplied: message.configSyncApplied,
@@ -787,6 +794,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     usageHistory: () => call({ type: 'usageHistory' }),
     tokenHistory: (query) => call({ type: 'tokenHistory', ...query }),
     usageForecast: () => call({ type: 'usageForecast' }),
+    spanExport: () => call({ type: 'spanExport' }),
+    setSpanExport: (change) => call({ type: 'setSpanExport', ...change }),
     configSyncPreview: (from, to) => call({ type: 'configSyncPreview', from, to }),
     configSyncApply: (from, to, destVersion, selectedIds) =>
       call({ type: 'configSyncApply', from, to, destVersion, selectedIds }),

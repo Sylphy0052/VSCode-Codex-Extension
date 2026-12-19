@@ -6,6 +6,7 @@ import { validPromptAnswer } from '../view/pendingItem';
 import { isDeepStrictEqual } from 'node:util';
 import { ADVISOR_SERVER, openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import { consultTool } from '../advisor/consult';
+import { AcpRunSpans } from '../telemetry/acpRunSpans';
 import { ConversationTranscript, type SessionEndpoint } from '../view/sessionOpening';
 import {
   prepareConversationRequest,
@@ -84,6 +85,7 @@ export class AntigravityConversation implements ConversationAdapter {
   private opening = false;
   private closed = false;
   private current: ConversationState;
+  private readonly runSpans = new AcpRunSpans((p) => p.sessionId === this.current.target.sessionId);
 
   readonly ready: Promise<AntigravityConversation>;
 
@@ -97,13 +99,21 @@ export class AntigravityConversation implements ConversationAdapter {
     private readonly pending: (id: string) => boolean = () => true,
   ) {
     this.current = { target: { ...state.target }, revision: state.revision };
-    this.acp = new Acp(executable(), cwd, {
-      update: (p) => this.update(p),
-      question: (p) => this.question(p),
-      duplicate: (id) => this.advisor?.cancelApproval(id),
-      permission: (p, id) => this.permission(p, id),
-      closed: (message) => this.dispose(loginFailure(message)),
-    });
+    this.acp = new Acp(
+      executable(),
+      cwd,
+      this.runSpans.wrap({
+        update: (p: Fields) => this.update(p),
+        question: (p: Fields) => this.question(p),
+        duplicate: (id: string | number) => this.advisor?.cancelApproval(id),
+        permission: (p: Fields, id: string | number) => this.permission(p, id),
+        closed: (message: string) => {
+          // 利用者が閉じたときは先に`closed`が立つ。ここで立っていなければ接続の異常
+          if (!this.closed) this.runSpans.end('error');
+          this.dispose(loginFailure(message));
+        },
+      }),
+    );
     this.ready = this.initialize();
   }
 
@@ -368,6 +378,7 @@ export class AntigravityConversation implements ConversationAdapter {
   private loadFailure(error: unknown) {
     const message = error instanceof Error ? error.message : '';
     const failure = loginFailure(error);
+    this.runSpans.end('error');
     this.dispose(failure);
     if (failure) return failure;
     const reason = message.includes('タイムアウト') ? 'timeout' : 'failed';
@@ -473,6 +484,7 @@ export class AntigravityConversation implements ConversationAdapter {
           stopping: false,
           report: beginConversationReport(this.provider, sessionId, request.payload.text),
         };
+        this.runSpans.begin();
         this.emit = emit;
         this.current = { target: this.current.target, revision };
         // 送信受付時にturnIdを返し、応答を待っている間も中断を受け付ける。
@@ -482,8 +494,12 @@ export class AntigravityConversation implements ConversationAdapter {
             prompt: [{ type: 'text', text: request.payload.text }],
           })
           .then(
-            (result) => this.endTurn(turnId, result.stopReason === 'end_turn'),
+            (result) => {
+              this.runSpans.end(result.stopReason === 'end_turn' ? 'ok' : 'incomplete');
+              this.endTurn(turnId, result.stopReason === 'end_turn');
+            },
             (error: unknown) => {
+              this.runSpans.end(this.closed ? 'incomplete' : 'error');
               this.endTurn(turnId);
               this.dispose(loginFailure(error));
             },

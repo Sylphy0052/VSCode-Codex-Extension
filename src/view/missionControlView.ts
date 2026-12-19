@@ -108,6 +108,7 @@ import {
 import { parseRunCommand } from './missionControlCommands';
 import { applyDeleteFilter, applySaveFilter, parseSetPref } from './missionControlPrefs';
 import type { McSettingsPort } from './missionControlSettings';
+import { parseSpanExportChange, type McSpanExportPort } from './missionControlSpanExport';
 import { isConfigCli, type McConfigSyncPort } from './missionControlConfigSync';
 import { daysBetween, isValidDay, isValidTimeZone, MAX_RANGE_DAYS } from './tokenHistory';
 import type { TokenHistoryQuery } from './tokenHistoryLoader';
@@ -402,6 +403,8 @@ export class MissionControlViewManager implements vscode.Disposable {
     private readonly tokenHistory?: (query: TokenHistoryQuery) => Promise<McTokenHistory>,
     /** 会話の終了時のトークン数・費用の予測（Issue #2440）。 */
     private readonly usageForecast?: () => Promise<McUsageForecast>,
+    /** 処理記録の出力（Issue #2433）。 */
+    private readonly spanExport?: McSpanExportPort,
   ) {}
 
   /** webviewの設定。`createWebviewPanel`と、Reload後の復元の両方で使う。 */
@@ -750,6 +753,10 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'tokenHistory':
         this.handleTokenHistory(m);
         return;
+      case 'spanExport':
+      case 'setSpanExport':
+        this.handleSpanExport(m);
+        break;
       case 'usageForecast':
         this.handleUsageForecast(m);
         return;
@@ -1491,6 +1498,41 @@ export class MissionControlViewManager implements vscode.Disposable {
       .catch((e: unknown) => {
         this.log.warn(`Mission Control: 期間別の利用量を読めませんでした: ${String(e)}`);
         this.postReply(seq, { ok: false, error: '利用量の履歴を読めませんでした' });
+      });
+  }
+
+  /** 処理記録の出力の状態の要求と変更（Issue #2433）。応答は`reply`の`spanExport`で返す。 */
+  private handleSpanExport(message: Record<string, unknown>): void {
+    const seq = message.seq;
+    if (typeof seq !== 'number') {
+      return;
+    }
+    const port = this.spanExport;
+    if (port === undefined) {
+      this.postReply(seq, { ok: false, error: 'この操作はこの画面では使えません' });
+      return;
+    }
+    if (message.type === 'spanExport') {
+      this.postReply(seq, { ok: true, spanExport: port.status() });
+      return;
+    }
+    const change = parseSpanExportChange(message);
+    if (typeof change === 'string') {
+      this.postReply(seq, { ok: false, error: change });
+      return;
+    }
+    void port
+      .set(change)
+      .then((error) =>
+        this.postReply(seq, {
+          ok: error === undefined,
+          ...(error !== undefined ? { error } : {}),
+          spanExport: port.status(),
+        }),
+      )
+      .catch((e: unknown) => {
+        this.log.warn(`Mission Control: 処理記録の出力を変えられませんでした: ${String(e)}`);
+        this.postReply(seq, { ok: false, error: '設定を変えられませんでした' });
       });
   }
 
