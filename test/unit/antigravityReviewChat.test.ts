@@ -249,4 +249,32 @@ describe('Antigravityの文書レビューの会話（Issue #2636）', () => {
     );
     expect(sent()).toBe(2);
   });
+
+  it('一覧からの送信は文書レビューの応答中なら断り、実行モードの変更はいつも断る（Issue #2654）', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    agy(['m', MODEL], {
+      'session/prompt': () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    const pending = (await open()).ask('依頼', { timeoutMs: 1000 });
+    await vi.waitFor(() => expect(methods()).toContain('session/prompt'));
+    const target = { threadId: 's', cwd: 'test' };
+    const send = { action: 'send', text: '指示', model: MODEL, mode: 'default' } as const;
+    await expect(
+      chats.controlFromList({ ...target, ...send, operationId: 'op-1' }),
+    ).rejects.toThrow('文書レビューの応答が終わってから');
+    await expect(
+      chats.controlFromList({
+        ...target,
+        action: 'changeSetting',
+        setting: 'mode',
+        value: 'default',
+      }),
+    ).rejects.toThrow();
+    expect(methods().filter((method) => method === 'session/prompt')).toHaveLength(1);
+    finish({ stopReason: 'end_turn' });
+    await pending;
+  });
 });

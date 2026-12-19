@@ -67,9 +67,15 @@ export function AntigravityDetail(props: {
     isRunning.current = true;
     setIsBusy(true);
     setError('');
-    const result = await bridge.antigravityControl(session, action);
-    isRunning.current = false;
-    setIsBusy(false);
+    let result: ReplyResult;
+    try {
+      result = await bridge.antigravityControl(session, action);
+    } catch (e) {
+      result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    } finally {
+      isRunning.current = false;
+      setIsBusy(false);
+    }
     if (!result.ok) setError(result.error ?? '操作に失敗しました');
     else if (result.message) props.onToast(result.message);
     return result;
@@ -77,16 +83,21 @@ export function AntigravityDetail(props: {
   const send = async (): Promise<void> => {
     if (isBusy || draft.trim() === '') return;
     const { model, mode = '' } = session;
-    // 応答が無いまま打ち切った送信は届いていたかもしれないので、同じ内容なら同じIDで送り直す
+    // 応答待ちの送信と、応答が無いまま打ち切った送信は届いているかもしれない。
+    // 同じ内容なら同じIDで送り、拡張側で2回目を送らないようにする。
+    // 応答を待つ間に行を移って戻ると部品が作り直されるので、控えは送る前に書く
     const last = drafts.unanswered.get(session.key);
     const action: SendAction =
       last?.text === draft && last.model === model && last.mode === mode
         ? last
         : { action: 'send', text: draft, model, mode, operationId: newOperationId() };
+    if (isRunning.current) return;
+    drafts.unanswered.set(session.key, action);
     const result = await run(action);
     if (result === undefined) return;
-    if (result.timedOut === true) drafts.unanswered.set(session.key, action);
-    else drafts.unanswered.delete(session.key);
+    if (result.timedOut !== true && drafts.unanswered.get(session.key) === action) {
+      drafts.unanswered.delete(session.key);
+    }
     if (result.ok) setDraft('');
   };
   const renderSetting = (
