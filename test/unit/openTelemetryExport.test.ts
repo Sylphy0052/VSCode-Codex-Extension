@@ -63,16 +63,16 @@ describe('処理の区間（#2433）', () => {
     const running = { id: 'a', kind: 'commandExecution', status: 'inProgress' };
     const busy = { ...idle, busy: true, items: [running] };
     const approvals = [{ requestId: 1, itemId: 'a', toolItemId: 'a' }];
-    spans.observe(idle, T0, true);
-    spans.observe({ ...idle, busy: true }, T0 + 1_000, true);
-    spans.observe(busy, T0 + 2_000, true);
-    spans.observe({ ...busy, approvals }, T0 + 4_000, true);
-    spans.observe(busy, T0 + 7_000, true);
+    spans.observe(idle, T0, 1);
+    spans.observe({ ...idle, busy: true }, T0 + 1_000, 1);
+    spans.observe(busy, T0 + 2_000, 1);
+    spans.observe({ ...busy, approvals }, T0 + 4_000, 1);
+    spans.observe(busy, T0 + 7_000, 1);
     const items = [{ ...running, status: 'exit 1' }];
-    spans.observe({ ...busy, items }, T0 + 12_000, true);
+    spans.observe({ ...busy, items }, T0 + 12_000, 1);
     expect(runs).toEqual([]);
     const ended = { ...idle, items, turnCompletionSeq: 1, successfulTurnSeq: 1 };
-    spans.observe(ended, T0 + 13_000, true);
+    spans.observe(ended, T0 + 13_000, 1);
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ result: 'ok', startAt: T0 + 1_000, endAt: T0 + 13_000 });
     expect(runs[0]?.stages.flatMap((s) => s.calls)).toEqual([
@@ -89,26 +89,26 @@ describe('処理の区間（#2433）', () => {
 
   it('応答が終わった後に届いた結果を使い、時刻は応答の終わりのままにする', () => {
     const { runs, spans } = recorder();
-    spans.observe({ ...idle, busy: true }, T0, true);
-    spans.observe(idle, T0 + 100, true);
+    spans.observe({ ...idle, busy: true }, T0, 1);
+    spans.observe(idle, T0 + 100, 1);
     expect(runs).toEqual([]);
-    spans.observe({ ...idle, turnFailed: true, turnCompletionSeq: 1 }, T0 + 500, true);
+    spans.observe({ ...idle, turnFailed: true, turnCompletionSeq: 1 }, T0 + 500, 1);
     expect(runs).toMatchObject([{ result: 'error', endAt: T0 + 100 }]);
   });
 
   it('成功の印も失敗の印も無い終わりは、成功にしない', () => {
     const { runs, spans } = recorder();
-    spans.observe({ ...idle, busy: true }, T0, true);
-    spans.observe({ ...idle, turnCompletionSeq: 1 }, T0 + 100, true);
+    spans.observe({ ...idle, busy: true }, T0, 1);
+    spans.observe({ ...idle, turnCompletionSeq: 1 }, T0 + 100, 1);
     expect(runs).toMatchObject([{ result: 'incomplete' }]);
   });
 
   it('応答中のまま番号だけが進んだら、2つのターンに分ける', () => {
     const { runs, spans } = recorder();
     const next = { ...idle, busy: true, turnCompletionSeq: 1, successfulTurnSeq: 1 };
-    spans.observe({ ...idle, busy: true }, T0, true);
-    spans.observe(next, T0 + 100, true);
-    spans.observe({ ...idle, turnCompletionSeq: 2, successfulTurnSeq: 2 }, T0 + 300, true);
+    spans.observe({ ...idle, busy: true }, T0, 1);
+    spans.observe(next, T0 + 100, 1);
+    spans.observe({ ...idle, turnCompletionSeq: 2, successfulTurnSeq: 2 }, T0 + 300, 1);
     expect(runs).toMatchObject([
       { result: 'ok', startAt: T0, endAt: T0 + 100 },
       { result: 'ok', startAt: T0 + 100, endAt: T0 + 300 },
@@ -122,10 +122,10 @@ describe('処理の区間（#2433）', () => {
       { id: 'open', kind: 'webSearch', status: 'inProgress' },
       { id: 'talk', kind: 'agentMessage', status: undefined },
     ];
-    spans.observe(idle, T0, true);
-    spans.observe({ ...idle, busy: true }, T0 + 100, true);
-    spans.observe({ ...idle, busy: true, items }, T0 + 200, true);
-    spans.observe({ ...idle, items, turnCompletionSeq: 1 }, T0 + 300, true);
+    spans.observe(idle, T0, 1);
+    spans.observe({ ...idle, busy: true }, T0 + 100, 1);
+    spans.observe({ ...idle, busy: true, items }, T0 + 200, 1);
+    spans.observe({ ...idle, items, turnCompletionSeq: 1 }, T0 + 300, 1);
     expect(runs).toMatchObject([{ stages: [], unmeasuredCalls: 2 }]);
   });
 
@@ -133,25 +133,32 @@ describe('処理の区間（#2433）', () => {
     const { runs, spans } = recorder();
     const running = { id: 'a', kind: 'fileRead', status: 'running' };
     const items = [{ ...running, status: 'completed' }];
-    spans.observe({ ...idle, busy: true }, T0, true);
-    spans.observe({ ...idle, busy: true, items: [running] }, T0 + 10, true);
-    spans.observe({ ...idle, items, turnCompletionSeq: 1 }, T0 + 20, true);
-    spans.observe({ ...idle, busy: true, items, turnCompletionSeq: 1 }, T0 + 30, true);
-    spans.observe({ ...idle, items, turnCompletionSeq: 2 }, T0 + 40, true);
+    spans.observe({ ...idle, busy: true }, T0, 1);
+    spans.observe({ ...idle, busy: true, items: [running] }, T0 + 10, 1);
+    spans.observe({ ...idle, items, turnCompletionSeq: 1 }, T0 + 20, 1);
+    spans.observe({ ...idle, busy: true, items, turnCompletionSeq: 1 }, T0 + 30, 1);
+    spans.observe({ ...idle, items, turnCompletionSeq: 2 }, T0 + 40, 1);
     expect(runs.map((r) => r.stages.length)).toEqual([1, 0]);
     expect(runs[1]?.unmeasuredCalls).toBe(0);
   });
 
   it('無効の間は作らず、応答の途中で有効にしてもそのターンは作らない', () => {
     const { runs, spans } = recorder();
-    spans.observe(idle, T0, false);
-    spans.observe({ ...idle, busy: true }, T0 + 1, false);
-    spans.observe({ ...idle, busy: true }, T0 + 2, true);
-    spans.observe({ ...idle, turnCompletionSeq: 1 }, T0 + 3, true);
+    spans.observe(idle, T0, undefined);
+    spans.observe({ ...idle, busy: true }, T0 + 1, undefined);
+    spans.observe({ ...idle, busy: true }, T0 + 2, 1);
+    spans.observe({ ...idle, turnCompletionSeq: 1 }, T0 + 3, 1);
     expect(runs).toEqual([]);
-    spans.observe({ ...idle, busy: true, turnCompletionSeq: 1 }, T0 + 4, true);
-    spans.observe({ ...idle, turnCompletionSeq: 2 }, T0 + 5, true);
+    spans.observe({ ...idle, busy: true, turnCompletionSeq: 1 }, T0 + 4, 1);
+    spans.observe({ ...idle, turnCompletionSeq: 2 }, T0 + 5, 1);
     expect(runs).toHaveLength(1);
+  });
+
+  it('応答の途中で設定が変わったら、状態の変化が無くてもそのターンは作らない', () => {
+    const { runs, spans } = recorder();
+    spans.observe({ ...idle, busy: true }, T0, 1);
+    spans.observe({ ...idle, turnCompletionSeq: 1 }, T0 + 1, 2);
+    expect(runs).toEqual([]);
   });
 
   it('重なった呼び出しは同じ工程、終わりと同時に始まった呼び出しは別の工程にする', () => {
@@ -183,7 +190,7 @@ describe('3つのCLIの記録（#2433）', () => {
   beforeEach(() => {
     vi.useFakeTimers({ now: T0 });
     runs = [];
-    setRunSpanSink({ isEnabled: () => true, accept: (run) => runs.push(run) });
+    setRunSpanSink({ activeGeneration: () => 1, accept: (run) => runs.push(run) });
   });
   afterEach(() => {
     setRunSpanSink(undefined);
@@ -205,7 +212,7 @@ describe('3つのCLIの記録（#2433）', () => {
   /** 1秒で呼び出しが始まって3秒承認を待ち、11秒で終わるターンを、Antigravityの通知で流す */
   async function runAntigravity(): Promise<void> {
     const spans = new AcpRunSpans((p) => p.sessionId === 'own');
-    const permission = async (): Promise<string> => {
+    const permission = async (_params: object, _id: unknown): Promise<string> => {
       await new Promise((resolve) => setTimeout(resolve, 3_000));
       return 'allow';
     };
@@ -253,11 +260,11 @@ describe('3つのCLIの記録（#2433）', () => {
     const approvals = [{ requestId: 1, itemId: MARKER, toolItemId: MARKER }];
     const items = [{ ...item, status: 'completed' }];
     const ended = { ...idle, items, turnCompletionSeq: 1, successfulTurnSeq: 1 };
-    other.spans.observe({ ...idle, busy: true }, T0, true);
-    other.spans.observe(busy, T0 + 1_000, true);
-    other.spans.observe({ ...busy, approvals }, T0 + 1_000, true);
-    other.spans.observe(busy, T0 + 4_000, true);
-    other.spans.observe(ended, T0 + 11_000, true);
+    other.spans.observe({ ...idle, busy: true }, T0, 1);
+    other.spans.observe(busy, T0 + 1_000, 1);
+    other.spans.observe({ ...busy, approvals }, T0 + 1_000, 1);
+    other.spans.observe(busy, T0 + 4_000, 1);
+    other.spans.observe(ended, T0 + 11_000, 1);
 
     expect(shapeOf(other.runs[0])).toEqual(shapeOf(runs[0]));
     const sent = [...runs, ...other.runs].map((run) => toOtlpSpans(run));
@@ -268,7 +275,7 @@ describe('3つのCLIの記録（#2433）', () => {
     const spans = new AcpRunSpans(() => true);
     const handlers = spans.wrap({
       update: vi.fn(),
-      permission: () => Promise.reject(new Error('閉じた')),
+      permission: (_params: object, _id: unknown) => Promise.reject(new Error('閉じた')),
     });
     spans.begin();
     await expect(handlers.permission({ toolCall: {} }, 1)).rejects.toThrow('閉じた');
@@ -377,11 +384,29 @@ describe('送信（#2433）', () => {
     expect(target.status()).toMatchObject({ sent: 1, dropped: 2 });
   });
 
-  it('待ち行列の上限を超えたら捨てる', () => {
-    const { target } = exporter(respondWith(200, '{}'));
+  it('巨大な応答は途中で受け取りをやめ、送れたものとして続ける', async () => {
+    const CHUNK_BYTES = 32 * 1024;
+    let pulled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        pulled++;
+        controller.enqueue(new Uint8Array(CHUNK_BYTES));
+      },
+    });
+    const { target } = exporter(async () => new Response(endless));
+    target.configure({ enabled: true, endpoint });
+    target.accept(sampleRun());
+    await vi.advanceTimersByTimeAsync(FLUSH_DELAY_MS);
+    expect(target.status()).toMatchObject({ sent: 3, dropped: 0 });
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it('待ち行列の上限を超えたら捨て、同じ警告を重ねない', () => {
+    const { target, warn } = exporter(respondWith(200, '{}'));
     target.configure({ enabled: true, endpoint });
     for (let i = 0; i < MAX_QUEUED_RUNS + 2; i++) target.accept(sampleRun());
     expect(target.status()).toMatchObject({ queuedRuns: MAX_QUEUED_RUNS, dropped: 6 });
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   describe.each([

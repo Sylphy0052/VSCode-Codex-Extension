@@ -18,8 +18,8 @@ export const RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000];
 const REQUEST_TIMEOUT_MS = 10_000;
 /** OTLPの仕様が再試行を認める応答。ほかの失敗は送り直さない。 */
 const RETRYABLE_STATUS: ReadonlySet<number> = new Set([429, 502, 503, 504]);
-/** 一部拒否の件数を読むために、応答の本文を受け取る長さの上限。 */
-const MAX_RESPONSE_CHARS = 64 * 1024;
+/** 一部拒否の件数を読むために、応答の本文を受け取る長さの上限。超えた分は受け取らない。 */
+const MAX_RESPONSE_BYTES = 64 * 1024;
 
 export interface SpanExporterConfig {
   readonly enabled: boolean;
@@ -47,6 +47,10 @@ export class SpanExporter {
   /** 送信中と再試行待ちの要求を止める。設定が変わるたびに作り直す */
   private abort = new AbortController();
   private isSending = false;
+  /** 設定を変えるたびに進む。前の設定の間に始まったターンを見分ける */
+  private generation = 0;
+  /** 直前に警告した失敗。送信先が止まっている間、同じ警告を重ねない */
+  private warnedError: ExportErrorCode | undefined;
   private counts: Pick<SpanExporterStatus, 'sent' | 'dropped' | 'lastResult'> = INITIAL_COUNTS;
 
   constructor(private readonly deps: SpanExporterDeps) {}
@@ -58,10 +62,12 @@ export class SpanExporter {
     this.config = next;
     this.url = parseEndpoint(next.endpoint);
     this.counts = INITIAL_COUNTS;
+    this.warnedError = undefined;
+    this.generation++;
   }
 
-  isEnabled(): boolean {
-    return this.config.enabled && this.url !== undefined;
+  activeGeneration(): number | undefined {
+    return this.config.enabled && this.url !== undefined ? this.generation : undefined;
   }
 
   status(): SpanExporterStatus {
@@ -79,7 +85,7 @@ export class SpanExporter {
 
   /** 会話の処理から呼ばれるので、待たせず、例外も投げない。 */
   accept(run: RunInterval): void {
-    if (!this.isEnabled()) return;
+    if (this.activeGeneration() === undefined) return;
     try {
       this.queue.push(toOtlpSpans(run));
     } catch (error) {
@@ -133,6 +139,7 @@ export class SpanExporter {
           dropped: this.counts.dropped,
           lastResult: { at: this.deps.now(), ok: true },
         };
+        this.warnedError = undefined;
         if (rejected > 0) this.drop(rejected, 'rejected');
         break;
       }
@@ -179,6 +186,8 @@ export class SpanExporter {
   private drop(count: number, error: ExportErrorCode): void {
     this.counts = { ...this.counts, dropped: this.counts.dropped + count };
     this.fail(error);
+    if (this.warnedError === error) return;
+    this.warnedError = error;
     this.deps.warn(`処理記録を${String(count)}件送れませんでした: ${error}`);
   }
 }
@@ -186,13 +195,31 @@ export class SpanExporter {
 /** 受理済みの応答から、拒否された件数を読む。読めないときは、送り直さず0件とみなす。 */
 async function readRejected(response: Response): Promise<number> {
   try {
-    const body = await response.text();
-    if (body.length > MAX_RESPONSE_CHARS) return 0;
+    const body = await readCapped(response);
+    if (body === undefined) return 0;
     const parsed = JSON.parse(body) as { partialSuccess?: { rejectedSpans?: unknown } } | null;
     const rejected = Number(parsed?.partialSuccess?.rejectedSpans ?? 0);
     return Number.isSafeInteger(rejected) && rejected > 0 ? rejected : 0;
   } catch {
     return 0;
+  }
+}
+
+/** 上限までの本文を読む。超えたら残りを受け取らずに`undefined`を返す。 */
+async function readCapped(response: Response): Promise<string | undefined> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks).toString('utf8');
+    size += value.byteLength;
+    if (size > MAX_RESPONSE_BYTES) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
   }
 }
 

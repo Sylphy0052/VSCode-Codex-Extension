@@ -1,4 +1,4 @@
-import { emitRunSpan, isRunSpanEnabled } from './runSpanSink';
+import { emitRunSpan, runSpanGeneration } from './runSpanSink';
 import { RunSpanRecorder, type RunObservation, type RunResult } from './runSpans';
 
 type Fields = Record<string, unknown>;
@@ -122,6 +122,6 @@ export class AcpRunSpans {
       turnCompletionSeq: this.completionSeq,
       successfulTurnSeq: this.result === 'ok' ? this.completionSeq : undefined,
     };
-    this.recorder.observe(state, Date.now(), isRunSpanEnabled());
+    this.recorder.observe(state, Date.now(), runSpanGeneration());
   }
 }

@@ -5,7 +5,8 @@ import type { RunInterval } from './runSpans';
  * 差し込んだ受け取り先へ渡すだけにする。差し込む前と無効の間は、区間を作らない。
  */
 export interface RunSpanSink {
-  isEnabled(): boolean;
+  /** 有効な設定の世代。無効なら`undefined`。設定が変わると値が変わる */
+  activeGeneration(): number | undefined;
   accept(run: RunInterval): void;
 }
 
@@ -15,8 +16,8 @@ export function setRunSpanSink(next: RunSpanSink | undefined): void {
   sink = next;
 }
 
-export function isRunSpanEnabled(): boolean {
-  return sink?.isEnabled() === true;
+export function runSpanGeneration(): number | undefined {
+  return sink?.activeGeneration();
 }
 
 export function emitRunSpan(run: RunInterval): void {

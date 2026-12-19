@@ -128,6 +128,7 @@ export class RunSpanRecorder {
   private timeline: ToolTimeline | undefined;
   private run: OpenRun | undefined;
   private wasBusy: boolean | undefined;
+  private generation: number | undefined;
 
   constructor(
     private readonly provider: SpanProvider,
@@ -135,14 +136,30 @@ export class RunSpanRecorder {
     private readonly emit: (run: RunInterval) => void,
   ) {}
 
-  observe(state: RunObservation, now: number, enabled: boolean): void {
+  /**
+   * 記録の失敗で会話の処理を止めないよう、例外は投げない。失敗したターンは捨てる。
+   * @param generation 有効な設定の世代。無効なら`undefined`
+   */
+  observe(state: RunObservation, now: number, generation: number | undefined): void {
     const wasBusy = this.wasBusy;
     this.wasBusy = state.busy;
-    if (!enabled) {
-      this.timeline = undefined;
-      this.run = undefined;
-      return;
+    // 無効の間に状態が変わらなくても、前の設定で始まったターンを次の送信先へ渡さない
+    if (generation === undefined || generation !== this.generation) this.reset();
+    this.generation = generation;
+    if (generation === undefined) return;
+    try {
+      this.record(state, now, wasBusy);
+    } catch {
+      this.reset();
     }
+  }
+
+  private reset(): void {
+    this.timeline = undefined;
+    this.run = undefined;
+  }
+
+  private record(state: RunObservation, now: number, wasBusy: boolean | undefined): void {
     // 新しい会話は、最初に見たときに応答が始まっていることがある。ツールがまだ無ければ始まりとみなす
     const isStart =
       state.busy && (wasBusy === undefined ? !state.items.some((i) => this.isTool(i)) : !wasBusy);

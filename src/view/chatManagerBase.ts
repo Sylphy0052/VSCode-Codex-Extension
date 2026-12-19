@@ -13,7 +13,7 @@ import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatCo
 import { toToolTiming, type ToolTiming } from '../chat/toolIntervals';
 import { isRunningStatus, ToolTimeline } from '../chat/toolTimeline';
 import { RunSpanRecorder } from '../telemetry/runSpans';
-import { emitRunSpan, isRunSpanEnabled } from '../telemetry/runSpanSink';
+import { emitRunSpan, runSpanGeneration } from '../telemetry/runSpanSink';
 import type { CheckpointView } from '../chat/checkpointView';
 import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
 import type { RestoreBranching, RestoreSource } from '../restore/restorer';
@@ -1526,7 +1526,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         this.favoriteProvider,
         isToolTurnKind,
         emitRunSpan,
-      )).observe(state, Date.now(), isRunSpanEnabled());
+      )).observe(state, Date.now(), runSpanGeneration());
     }
     this.clearHandoffKeptIfReused(entry, state);
     this.trackReplyUnread(entry);
