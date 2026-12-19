@@ -440,4 +440,17 @@ it('会話の設定の表示に、別ウィンドウの会話の推論先も出�
   expect(parseSessionSettingsDetail({ ...settings, localInference: 1 })?.localInference).toBe(
     undefined,
   );
+
+  // 読み込みの状態を調べるモデルも渡す。突き合わせに使えない値は捨てる（Issue #2436）
+  const localModel = { endpointId: 'gpu', modelId: 'm', modelDigest: 'd', baseUrl: 'http://x' };
+  const parsed = (value: unknown) =>
+    parseSessionSettingsDetail({ ...settings, localModel: value })?.localModel;
+  expect(parsed(localModel)).toEqual(localModel);
+  expect(parsed({ ...localModel, baseUrl: undefined })).toEqual({
+    ...localModel,
+    baseUrl: undefined,
+  });
+  expect(parsed({ ...localModel, modelDigest: undefined })).toBeUndefined();
+  expect(parsed({ ...localModel, modelId: 'm'.repeat(201) })).toBeUndefined();
+  expect(parsed('gpu')).toBeUndefined();
 });

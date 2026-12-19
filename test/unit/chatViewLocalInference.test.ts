@@ -147,6 +147,9 @@ describe('Codexの会話をローカルの推論先で始める', () => {
     expect(store.get('codex', 'thread-1')).toEqual(SELECTION);
     expect(manager.mustStayLocal('thread-1')).toBe(true);
     expect(JSON.stringify(entry('thread-1').session.getState().items)).toContain(ENDPOINT.baseUrl);
+    // 会話の設定欄で、読み込みの状態を調べるモデル（Issue #2436）
+    const settings = await manager.controlSessionAsync('thread-1', { kind: 'sessionSettings' });
+    expect(settings.settings?.localModel).toEqual({ ...SELECTION, baseUrl: ENDPOINT.baseUrl });
   });
 
   it('照合に通らなければ、外部のモデルでも始めない', async () => {

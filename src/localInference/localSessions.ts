@@ -14,6 +14,27 @@ export interface LocalSessionsDeps {
   prepare?: typeof prepareLocalLaunch;
 }
 
+/** 会話で使うモデル。導入済みの一覧と突き合わせて状態を出すのに使う（Issue #2436）。 */
+export interface LocalModelRef extends LocalInferenceSelection {
+  /** 照合を終えた会話だけが持つ。登録が後から変わったことを見分ける。 */
+  baseUrl?: string | undefined;
+}
+
+/** 照合の前（再開の途中など）は、保存した指定を使う。 */
+export function localModelRefOf(
+  launch: LocalLaunch | undefined,
+  selection: LocalInferenceSelection | undefined,
+): LocalModelRef | undefined {
+  return launch === undefined
+    ? selection
+    : {
+        endpointId: launch.endpoint.id,
+        baseUrl: launch.endpoint.baseUrl,
+        modelId: launch.modelId,
+        modelDigest: launch.modelDigest,
+      };
+}
+
 /** 会話ごとの推論先の決定のうち、CLIによらない部分（Issue #2422）。 */
 export class LocalSessions {
   protected store: LocalInferenceSessionStore | undefined;
