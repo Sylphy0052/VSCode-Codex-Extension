@@ -1510,6 +1510,30 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         });
         await tick();
         expect(optionText()).toBe('gpt-oss:20b — 読み込み済み');
+        // つながらなくなったら、最後に分かった状態を残して理由を出す
+        await choose('推論先', '');
+        await choose('推論先', 'gpu');
+        deliver({
+          type: 'reply',
+          seq: posted.filter((m) => m.type === 'localEndpoints').at(-1)?.seq,
+          ok: true,
+          localEndpoints: [
+            {
+              id: 'gpu',
+              label: 'GPUサーバー',
+              baseUrl: 'http://127.0.0.1:11434',
+              models: [],
+              error: '接続できません',
+              observedAt: 60_000,
+            },
+          ],
+        });
+        await tick();
+        await choose('ローカルのモデル', 'gpt-oss:20b');
+        expect(optionText()).toBe('gpt-oss:20b — 読み込み済み');
+        const stale = dialog.querySelector('[data-local-inference-notice]')?.textContent;
+        expect(stale).toContain('接続できません');
+        expect(stale).toContain(`${new Date(0).toLocaleTimeString()}時点`);
         await choose('起動するrepo', '/w/other');
         await submit();
         const launched = posted.find((m) => m.type === 'launch');

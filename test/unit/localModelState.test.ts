@@ -169,6 +169,42 @@ describe('会話の開始と状態のつながり（Issue #2436）', () => {
     expect(seen).toEqual([false, true, false]);
   });
 
+  it.each<[string, (signal: AbortSignal | undefined) => Promise<RuntimeResult<void>>]>([
+    ['読み込めなかった', () => Promise.resolve(failed)],
+    [
+      '取り消された',
+      (signal) =>
+        new Promise((resolve) => {
+          signal?.addEventListener('abort', () => resolve(failed));
+        }),
+    ],
+  ])('会話を始めるための読み込みが%sとき、読み込み中を残さない', async (_label, loadModel) => {
+    const model = { id: 'a:1', digest: 'da' };
+    const controller = new AbortController();
+    let wasLoading = false;
+    const runtime = {
+      status: () => Promise.resolve(ok({ version: '0.40.24', isCloudDisabled: true })),
+      listInstalled: () => Promise.resolve(ok([installed('a:1', 'da')])),
+      describeModel: () => Promise.resolve(ok({ capabilities: ['tools'], remoteHost: undefined })),
+      listRunning: () => Promise.resolve(ok([])),
+      loadModel: (_id: string, signal?: AbortSignal) => {
+        wasLoading = modelLoads.isLoading(ENDPOINT.baseUrl, model);
+        const loading = loadModel(signal);
+        controller.abort();
+        return loading;
+      },
+    } as unknown as LocalInferenceRuntime;
+
+    const result = await prepareLocalLaunch(
+      { endpointId: 'gpu', modelId: 'a:1' },
+      { endpoints: [ENDPOINT], signal: controller.signal, createRuntime: () => runtime },
+    );
+
+    expect(result.ok).toBe(false);
+    expect(wasLoading).toBe(true);
+    expect(modelLoads.isLoading(ENDPOINT.baseUrl, model)).toBe(false);
+  });
+
   it('照合の前は保存した指定を、照合の後は接続先のURLも渡す', () => {
     const selection = { endpointId: 'gpu', modelId: 'a:1', modelDigest: 'da' };
     const launch = { endpoint: ENDPOINT, modelId: 'a:1', modelDigest: 'da', contextTokens: 1 };

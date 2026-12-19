@@ -3577,8 +3577,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           const { endpoints, warnings } = readLocalInferenceEndpoints();
           // 画面の表示中は繰り返し呼ばれるため、同じ警告を何度も残さない（Issue #2436）
           const joined = warnings.join('\n');
-          if (joined !== '' && joined !== lastEndpointWarnings) {
-            log.warn(joined);
+          if (joined !== lastEndpointWarnings) {
+            for (const warning of warnings) {
+              log.warn(warning);
+            }
           }
           lastEndpointWarnings = joined;
           return listEndpointModels(endpoints);
