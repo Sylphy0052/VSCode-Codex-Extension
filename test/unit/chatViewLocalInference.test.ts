@@ -204,6 +204,7 @@ describe('Codexのローカルの会話から内容を渡す操作', () => {
     'startSecondOpinionFor',
     'startReconsiderationFor',
     'startDebateFromButton',
+    'startDocReviewFromButton',
     'secondOpinionPortFor',
     'discussWithWebGptIn',
   ] as const;
