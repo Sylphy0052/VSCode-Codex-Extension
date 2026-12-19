@@ -175,6 +175,34 @@ describe('Codexのローカル会話の関門', () => {
     const { request, sent } = setup({ 'thread/resume': { ...LOCAL, thread: { id: 't1' } } });
     await expect(request('thread/resume', { threadId: 't1' })).rejects.toThrow('記録がありません');
     expect(methods(sent)).toEqual(['thread/resume', 'thread/unsubscribe']);
+    await expect(request('turn/start', { threadId: 't1' })).rejects.toThrow('照合していない');
+    expect(methods(sent)).toEqual(['thread/resume', 'thread/unsubscribe']);
+  });
+
+  it('提供元を読み取れない会話は、分岐させない', async () => {
+    const { request, sent } = setup({ 'thread/read': { thread: { id: 't1' } } });
+    await expect(request('thread/fork', { threadId: 't1' })).rejects.toThrow('確かめられません');
+    expect(methods(sent)).toEqual(['thread/read']);
+  });
+
+  it('応答に提供元が無い会話は、外部の会話と覚えず、分岐の前に聞き直す', async () => {
+    const { request, sent } = setup({
+      'thread/resume': { thread: { id: 't1' } },
+      'thread/read': { thread: { id: 't1', modelProvider: 'agent_local_gpu' } },
+    });
+    await request('thread/resume', { threadId: 't1' });
+    await expect(request('thread/fork', { threadId: 't1' })).rejects.toThrow('記録がありません');
+    expect(methods(sent)).toEqual(['thread/resume', 'thread/read']);
+  });
+
+  it('分岐先を記録できなければ、分岐先の購読を外して失敗を伝える', async () => {
+    const { request, sent, store, sessions } = setup({
+      'thread/fork': { ...LOCAL, thread: { id: 't2' } },
+    });
+    await sessions.adopt('t1', LAUNCH);
+    store.set = () => Promise.reject(new Error('書き込めません'));
+    await expect(request('thread/fork', { threadId: 't1' })).rejects.toThrow('書き込めません');
+    expect(sent[1]).toEqual(['thread/unsubscribe', { threadId: 't2' }]);
   });
 
   it.each([

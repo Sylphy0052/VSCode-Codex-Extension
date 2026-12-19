@@ -11,6 +11,24 @@ interface RecordedRequest {
   params: unknown;
 }
 
+/** 応答に`modelProvider`が必ず入る要求（codex-cli 0.177.3の`generate-ts`で確認）。 */
+const THREAD_LOADING_METHODS: ReadonlySet<string> = new Set([
+  'thread/start',
+  'thread/resume',
+  'thread/fork',
+]);
+
+/** スレッドを返す応答に提供元を書いていなければ、実物と同じく必ず入れる。 */
+function withModelProvider(method: string | undefined, result: unknown): unknown {
+  return method !== undefined &&
+    THREAD_LOADING_METHODS.has(method) &&
+    typeof result === 'object' &&
+    result !== null &&
+    'thread' in result
+    ? { modelProvider: 'openai', ...result }
+    : result;
+}
+
 /**
  * `AppServerConnection` の差し替え。子プロセスを起動せず、`thread/start` 等の応答を
  * テストコードから任意のタイミングで返せるようにする。
@@ -58,7 +76,8 @@ export class FakeAppServerConnection implements AppServerConnectionPort {
       throw new Error(`保留中の要求がありません: id=${id}`);
     }
     this.waiting.delete(id);
-    entry.resolve({ id, result });
+    const method = this.requests.find((r) => r.id === id)?.method;
+    entry.resolve({ id, result: withModelProvider(method, result) });
   }
 
   /** methodに一致する、まだ応答していない最初の要求へ応答する。呼び出し順を気にせず書けるようにする。 */

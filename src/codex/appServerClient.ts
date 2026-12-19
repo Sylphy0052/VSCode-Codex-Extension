@@ -57,6 +57,9 @@ export type ForkResult = { ok: true; threadId: string } | { ok: false; error: st
 const LOCAL_FORK_REFUSAL =
   'ローカルのモデルと交わした会話は、ここからは分岐できません。会話を開いてから分岐してください';
 
+const UNKNOWN_PROVIDER_FORK_REFUSAL =
+  '会話で使っているモデルの提供元を確かめられないため、分岐できません';
+
 /** `thread/read`の応答から、スレッドの推論の提供元を読む。 */
 function readThreadModelProvider(result: unknown): unknown {
   const thread = (result as { thread?: { modelProvider?: unknown } } | null | undefined)?.thread;
@@ -153,7 +156,11 @@ export class AppServerClient {
         if (source.error !== undefined) {
           return { ok: false, error: source.error.message };
         }
-        if (isCodexLocalProvider(readThreadModelProvider(source.result))) {
+        const provider = readThreadModelProvider(source.result);
+        if (typeof provider !== 'string') {
+          return { ok: false, error: UNKNOWN_PROVIDER_FORK_REFUSAL };
+        }
+        if (isCodexLocalProvider(provider)) {
           return { ok: false, error: LOCAL_FORK_REFUSAL };
         }
         const forked = await request('thread/fork', { threadId, beforeTurnId });

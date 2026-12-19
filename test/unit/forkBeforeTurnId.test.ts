@@ -128,7 +128,7 @@ describe('AppServerClient.forkThread（Issue #1161）', () => {
   });
 
   /** 分岐を頼み、元の会話の提供元を答えるところまで進める。 */
-  async function forkFrom(modelProvider: string) {
+  async function forkFrom(modelProvider: string | undefined) {
     const fake = fakeChildProcess();
     spawnMock.mockReturnValueOnce(fake.proc);
     const client = new AppServerClient(() => 'codex', fakeLogger, 30_000);
@@ -156,6 +156,15 @@ describe('AppServerClient.forkThread（Issue #1161）', () => {
     await expect(pending).resolves.toEqual({
       ok: false,
       error: expect.stringContaining('ローカルのモデル'),
+    });
+    expect(fake.writes.join('')).not.toContain('thread/fork');
+  });
+
+  it('提供元を読み取れない会話は、分岐させない（Issue #2422）', async () => {
+    const { fake, pending } = await forkFrom(undefined);
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      error: expect.stringContaining('確かめられない'),
     });
     expect(fake.writes.join('')).not.toContain('thread/fork');
   });

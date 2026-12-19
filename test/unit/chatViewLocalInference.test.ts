@@ -231,6 +231,10 @@ describe('Codexのローカルの会話から内容を渡す操作', () => {
     const { manager, internals, local } = await openLocal();
 
     expect(await internals['startDebateFromTool']?.(local, {})).toMatchObject({ accepted: false });
+    expect(await internals['startRoadmapOrchestratorFromTool']?.(local, {})).toMatchObject({
+      accepted: false,
+      reason: expect.stringContaining('ローカルの会話'),
+    });
     expect(manager.takeoverSource('thread-1')?.blocked()).toContain('ローカルの会話');
     expect(
       manager.controlSession('thread-1', { kind: 'sideQuestion', text: '何をしていますか' }),
@@ -275,6 +279,29 @@ describe('Codexのローカルの会話から内容を渡す操作', () => {
     await internals['clearFromHub']?.(local);
     expect(paramsOf('thread/start')[1]).toMatchObject(LOCAL);
     expect(store.get('codex', 'thread-2')).toEqual(SELECTION);
+  });
+
+  it('続けて2回クリアしても、新しい会話は1つだけ開く', async () => {
+    const { internals, local, paramsOf } = await openLocal();
+
+    await Promise.all([internals['clearFromHub']?.(local), internals['clearFromHub']?.(local)]);
+
+    expect(paramsOf('thread/start')).toHaveLength(2);
+  });
+
+  it('スレッドidが決まる前の会話も、同じ推論先で引き継ぐ', async () => {
+    const { internals, local } = await openLocal();
+    const starting = {
+      localLaunch: (local as unknown as { localLaunch: unknown }).localLaunch,
+      session: { threadId: undefined },
+    };
+
+    expect(await internals['successorInference']?.(starting)).toMatchObject({
+      ok: true,
+      launch: { modelId: MODEL },
+    });
+    prepare.mockResolvedValue(REFUSED);
+    expect(await internals['successorInference']?.(starting)).toEqual({ ok: false });
   });
 });
 

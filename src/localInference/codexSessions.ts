@@ -14,6 +14,7 @@ const INFERENCE_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 const UNVERIFIED = 'ローカルの会話ですが、推論先を照合していないため送信しません';
+const UNKNOWN_PROVIDER = '会話で使っているモデルの提供元を確かめられません';
 const UNRECORDED =
   'ローカルのモデルと交わした会話ですが、推論先の記録がありません。外部のモデルへ送らないよう、開きません';
 
@@ -50,21 +51,26 @@ export class CodexLocalSessions extends LocalSessions {
 
   /**
    * 記録の無い会話が、外部のモデルの会話であることを確かめる。会話の内容を別の会話へ渡す前に呼ぶ。
-   * ローカルの推論先の会話だった場合と、app-serverに聞けなかった場合は例外にする。
+   * ローカルの推論先の会話だった場合と、app-serverから提供元を聞けなかった場合は例外にする。
    */
   async confirmCloud(connection: AppServerConnectionPort, threadId: string): Promise<void> {
     if (this.decisions.get(threadId) === 'cloud') {
       return;
     }
     const { result } = await connection.request('thread/read', { threadId, includeTurns: false });
-    this.refuseUnrecorded(threadId, asParams(asParams(result)['thread'])['modelProvider']);
+    const provider = asParams(asParams(result)['thread'])['modelProvider'];
+    this.refuseUnrecorded(threadId, provider);
+    if (typeof provider !== 'string') {
+      throw new Error(UNKNOWN_PROVIDER);
+    }
     this.decisions.set(threadId, 'cloud');
   }
 
   /** 外部のモデルで動くと応答で分かったスレッドを覚え、分岐のたびに聞き直さない。 */
   private noteCloud(result: unknown): void {
     const threadId = readThreadResponseId(result);
-    if (threadId !== undefined && !isCodexLocalProvider(asParams(result)['modelProvider'])) {
+    const provider = asParams(result)['modelProvider'];
+    if (threadId !== undefined && typeof provider === 'string' && !isCodexLocalProvider(provider)) {
       this.decisions.set(threadId, 'cloud');
     }
   }
@@ -119,7 +125,10 @@ export class CodexLocalSessions extends LocalSessions {
     if (method === 'thread/resume' || method === 'thread/fork') {
       return this.load(connection, method, threadId, asParams(params));
     }
-    if (INFERENCE_METHODS.has(method) && this.selectionOf(threadId) !== undefined) {
+    if (
+      INFERENCE_METHODS.has(method) &&
+      (this.selectionOf(threadId) !== undefined || this.isUnrecorded(threadId))
+    ) {
       return connection.request(method, this.inferenceParams(method, threadId, asParams(params)));
     }
     return connection.request(method, params);
@@ -173,7 +182,12 @@ export class CodexLocalSessions extends LocalSessions {
       this.decisions.set(loadedId, launch);
       this.verified.add(loadedId);
     } else {
-      await this.adopt(loadedId, launch);
+      try {
+        await this.adopt(loadedId, launch);
+      } catch (error) {
+        await this.discard(connection, loadedId);
+        throw error;
+      }
     }
     return response;
   }

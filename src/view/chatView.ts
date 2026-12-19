@@ -1068,7 +1068,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     notifyFailure = true,
   ): Promise<{ ok: true; launch?: LocalLaunch } | { ok: false }> {
     const id = this.threadIdOf(entry);
-    const selection = id === undefined ? undefined : this.local.selectionOf(id);
+    // スレッドidが決まる前の会話は、始めるときに照合した推論先で判断する
+    const starting = entry.localLaunch && {
+      endpointId: entry.localLaunch.endpoint.id,
+      modelId: entry.localLaunch.modelId,
+      modelDigest: entry.localLaunch.modelDigest,
+    };
+    const selection = (id === undefined ? undefined : this.local.selectionOf(id)) ?? starting;
     if (selection !== undefined) {
       const launch = await this.prepareLocal(selection, selection.modelDigest, notifyFailure);
       return launch === undefined ? { ok: false } : { ok: true, launch };
@@ -1734,6 +1740,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         reason: 'profileはClaude Codeの会話でだけ指定できます',
       });
     }
+    const refusal = this.localTransferRefusal(entry, 'orchestrator');
+    if (refusal !== undefined) return Promise.resolve({ accepted: false, reason: refusal });
     return startRoadmapOrchestratorFromTool(
       {
         engine: 'codex',
@@ -6579,7 +6587,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     const { cwd, profileId } = entry;
     // ローカルの会話は、消した後も同じ推論先で始める。照合できなければ消さない（Issue #2422）
     const inference = await this.successorInference(entry);
-    if (!inference.ok) {
+    // 照合を待つ間に閉じたか、もう一度クリアした場合は、新しい会話を重ねて開かない
+    if (!inference.ok || entry.disposed) {
       return;
     }
     this.teardown(entry);

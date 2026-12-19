@@ -206,7 +206,9 @@ describe('AppServerClient: 受信バッファの上限（issue #402、1点目・
     await Promise.resolve();
     await Promise.resolve();
     // 分岐の前に、元の会話の提供元を答える（Issue #2422）
-    fake.emitStdout(respond(requestId(fake.writes, 'thread/read'), { thread: {} }));
+    fake.emitStdout(
+      respond(requestId(fake.writes, 'thread/read'), { thread: { modelProvider: 'openai' } }),
+    );
     await Promise.resolve();
     await Promise.resolve();
 
@@ -241,7 +243,9 @@ describe('AppServerClient: 受信バッファの上限（issue #402、1点目・
     await Promise.resolve();
     await Promise.resolve();
     // 分岐の前に、元の会話の提供元を答える（Issue #2422）
-    fake.emitStdout(respond(requestId(fake.writes, 'thread/read'), { thread: {} }));
+    fake.emitStdout(
+      respond(requestId(fake.writes, 'thread/read'), { thread: { modelProvider: 'openai' } }),
+    );
     await Promise.resolve();
     await Promise.resolve();
 
