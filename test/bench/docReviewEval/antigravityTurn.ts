@@ -21,12 +21,15 @@ import {
   createReviewJail,
   findJailProblem,
   findPermissionGrant,
+  type ReviewJail,
 } from '../../../src/antigravity/reviewJail';
 import { antigravityModelId } from '../../../src/docReview/settings';
 import { sumTokenCounts, tokenCount, type TurnTokens } from '../../../src/provider/turnUsage';
 import type { EvalToolCall } from '../secondOpinionEval/types';
 
 import type { AntigravityEnvironment } from './types';
+
+const VERSION_TIMEOUT_MS = 10_000;
 
 /** 候補の失敗ではなく、計測する環境の問題。計測そのものを止める。 */
 export class EnvironmentProblemError extends Error {}
@@ -85,6 +88,9 @@ function sumTokens(usages: readonly (TurnTokens | undefined)[]): TurnTokens | un
   };
 }
 
+/** 対象の分からない操作の`detail`。 */
+const EMPTY_DETAIL = JSON.stringify({});
+
 /** 計測で記録する、操作の種類と対象。書き込む中身と、読んだ中身は残さない。 */
 function describeCall(update: Fields): EvalToolCall {
   const name = str(update.name) || str(update.title);
@@ -104,6 +110,16 @@ const USER_SKILL_DIRS = [
   '.gemini/config/skills',
 ];
 
+/** 途中経過の通知は変わった項目だけのことがあるので、前の通知で分かった操作と対象を残す。 */
+function mergeCall(before: EvalToolCall | undefined, after: EvalToolCall): EvalToolCall {
+  if (before === undefined) return after;
+  return {
+    kind: after.kind || before.kind,
+    detail: after.detail === EMPTY_DETAIL ? before.detail : after.detail,
+    status: after.status ?? before.status,
+  };
+}
+
 /** 会話で使えるコマンドのうち、利用者のskillの数。CLIに付いてくるものは数えない。 */
 function countUserSkills(home: string, commands: readonly Fields[]): number {
   return commands.filter((command) =>
@@ -119,17 +135,53 @@ function countMcpServers(home: string): number {
   return Object.values(servers).filter((server) => record(server).disabled !== true).length;
 }
 
+interface Preparation {
+  home: string;
+  file: string;
+  version: string;
+  mcpServers: number;
+  jail: ReviewJail;
+}
+
+/** 会話を開く前の準備。ここでの失敗は、どれも候補の出来ではなく環境の問題。 */
+async function prepare(cwd: string): Promise<Preparation> {
+  const home = os.homedir();
+  const problem = findPermissionGrant(home) ?? (await findJailProblem(home, cwd));
+  if (problem !== undefined) throw new EnvironmentProblemError(problem);
+  try {
+    const file = executable();
+    const version = execFileSync(file, ['--version'], {
+      encoding: 'utf8',
+      timeout: VERSION_TIMEOUT_MS,
+    }).trim();
+    return {
+      home,
+      file,
+      version,
+      mcpServers: countMcpServers(home),
+      jail: createReviewJail(home, cwd),
+    };
+  } catch (error) {
+    throw new EnvironmentProblemError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 export async function runAntigravityTurn(
   request: AntigravityTurnRequest,
 ): Promise<AntigravityTurnResult> {
-  const home = os.homedir();
-  const problem = findPermissionGrant(home) ?? (await findJailProblem(home, request.cwd));
-  if (problem !== undefined) throw new EnvironmentProblemError(problem);
+  const preparation = await prepare(request.cwd);
+  try {
+    return await runInJail(request, preparation);
+  } finally {
+    preparation.jail.dispose();
+  }
+}
 
-  const file = executable();
-  const version = execFileSync(file, ['--version'], { encoding: 'utf8' }).trim();
+async function runInJail(
+  request: AntigravityTurnRequest,
+  { home, file, version, mcpServers, jail }: Preparation,
+): Promise<AntigravityTurnResult> {
   const modelId = antigravityModelId(request);
-  const mcpServers = countMcpServers(home);
   const trace = (kind: string, value: unknown): void => {
     if (request.traceFile === undefined) return;
     fs.appendFileSync(request.traceFile, `${JSON.stringify({ kind, value })}\n`, 'utf8');
@@ -145,7 +197,6 @@ export async function runAntigravityTurn(
   let session: AntigravityReadOnlySession | undefined;
   let lastPrompt: Promise<unknown> = Promise.resolve();
 
-  const jail = createReviewJail(home, request.cwd);
   const acp = new Acp(
     file,
     request.cwd,
@@ -158,7 +209,8 @@ export async function runAntigravityTurn(
           commands = rows(update.availableCommands);
         }
         if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
-          calls.set(str(update.toolCallId), describeCall(update));
+          const id = str(update.toolCallId);
+          calls.set(id, mergeCall(calls.get(id), describeCall(update)));
         }
         if (update.sessionUpdate === 'current_mode_update') mode = str(update.currentModeId);
         session?.observe(update);
@@ -241,6 +293,5 @@ export async function runAntigravityTurn(
     throw new EnvironmentProblemError(error instanceof Error ? error.message : String(error));
   } finally {
     acp.dispose();
-    jail.dispose();
   }
 }

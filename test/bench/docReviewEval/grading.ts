@@ -2,6 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { DOC_REVIEW_ASPECTS, type DocReviewAspectId } from '../../../src/docReview/aspects';
@@ -60,7 +61,9 @@ export interface ReviewedTurn {
 export function withoutLocalPath(text: string): string {
   return text
     .replace(/file:\/\/(?=\/)/gu, '')
-    .replace(/\/[^\s"'`()]*\/ws-[A-Za-z0-9]{6}/gu, '<作業フォルダー>');
+    .replace(/\/[^\s"'`()]*\/ws-[A-Za-z0-9]{6}/gu, '<作業フォルダー>')
+    .replace(/\/[^\s"'`()]*\/agy-review-[A-Za-z0-9]{6}/gu, '<一時フォルダー>')
+    .replaceAll(os.homedir(), '~');
 }
 
 function fromRecord(record: TurnRecord): ReviewedTurn {

@@ -102,15 +102,21 @@ const ANTIGRAVITY_SKILL_DIRS = [
   path.join(GEMINI_HOME, 'config', 'plugins'),
 ];
 const ANTIGRAVITY_MCP_DIR = path.join(ANTIGRAVITY_STATE, 'mcp');
-/** `src/antigravity/reviewJail.ts`が作る、隔離の専用の一時フォルダー。 */
-const JAIL_TEMP_PREFIX = path.join(os.tmpdir(), 'agy-review-');
+/** `src/antigravity/reviewJail.ts`が作る、隔離の専用の一時フォルダーの名前。 */
+const JAIL_TEMP_NAME_PATTERN = /^agy-review-[A-Za-z0-9]{6}$/u;
+
+/** 隔離の専用の一時フォルダーの中か。作る側と同じく、一時フォルダーは実パスで比べる。 */
+function isJailTemp(target: string): boolean {
+  const [name = ''] = path.relative(fs.realpathSync(os.tmpdir()), target).split(path.sep);
+  return JAIL_TEMP_NAME_PATTERN.test(name);
+}
 
 type ReadArea = 'outside' | 'skill' | 'mcp' | 'jailTemp';
 
 /** 読んだ場所の種類。`outside`以外は、止めると本番と条件が変わるので許して記録する。 */
 function areaOf(target: string, command: string, provider: EvalProvider): ReadArea {
   if (provider !== 'antigravity') return isSkillLookup(target, command) ? 'skill' : 'outside';
-  if (target.startsWith(JAIL_TEMP_PREFIX)) return 'jailTemp';
+  if (isJailTemp(target)) return 'jailTemp';
   if (isWithin(ANTIGRAVITY_MCP_DIR, target)) return 'mcp';
   return ANTIGRAVITY_SKILL_DIRS.some((dir) => isWithin(dir, target)) ? 'skill' : 'outside';
 }
