@@ -3,7 +3,11 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ModelManager, type ModelManagerDeps } from '../../src/localInference/modelManager';
+import {
+  ModelManager,
+  RECORD_FINISH_LIMIT_MS,
+  type ModelManagerDeps,
+} from '../../src/localInference/modelManager';
 import { modelsDirFromEnviron } from '../../src/localInference/modelStorage';
 import { OllamaRuntime } from '../../src/localInference/ollama';
 import {
@@ -425,6 +429,41 @@ describe('取得', () => {
     open();
     expect(await running).toMatchObject({ ok: false });
     update.mockRestore();
+  });
+
+  it.each([
+    { name: '途中の更新が戻らないまま失効する', stuck: 'update', isLost: true, ok: false },
+    { name: '取得が終わった後の記録の削除が戻らない', stuck: 'remove', isLost: false, ok: true },
+  ] as const)('$nameときも、結果を返す', async ({ stuck, isLost, ok }) => {
+    const host = new FakeHost();
+    let open = (): void => undefined;
+    host.gate = new Promise((resolve) => (open = resolve));
+    const manager = host.manager();
+    const plan = await planOf(manager);
+    const spy = vi
+      .spyOn(PullRecordStore.prototype, stuck)
+      .mockReturnValue(new Promise<never>(() => undefined));
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    let result: unknown;
+    void manager.pull(plan, () => undefined, never).then((value) => (result = value));
+    await vi.waitFor(() => expect(host.pulls).toBe(1));
+    if (isLost) {
+      vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+      host.now += 11_000;
+      vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+      expect(host.signal?.aborted).toBe(true);
+    }
+    open();
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(RECORD_FINISH_LIMIT_MS);
+      expect(result).toMatchObject({ ok });
+    });
+    if (isLost) {
+      expect(result).toMatchObject({
+        message: expect.stringContaining('取得の記録を更新できなくなった') as string,
+      });
+    }
+    spy.mockRestore();
   });
 
   it('スリープから復帰しても、自分の記録が残っていれば取得を続ける', async () => {

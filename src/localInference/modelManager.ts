@@ -124,6 +124,19 @@ function groupInstalled(models: readonly InstalledModel[]): ManagedModel[] {
 const findModel = (models: readonly ManagedModel[], modelId: string): ManagedModel | undefined =>
   models.find(({ id }) => modelNameKey(id) === modelNameKey(modelId));
 
+/** 取得の終わりに、記録の読み書きを待つ上限。 */
+export const RECORD_FINISH_LIMIT_MS = 5_000;
+
+/** 終わるか失敗するか、上限が来るまで待つ。保存先が応答しないときに、結果の表示まで止めないため。 */
+async function settleWithin(work: Promise<void>, limitMs: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, limitMs);
+  });
+  await Promise.race([work.catch(() => undefined), limit]);
+  clearTimeout(timer);
+}
+
 export class ModelManager {
   private readonly store: PullRecordStore;
   private readonly runtimeFor: NonNullable<ModelManagerDeps['runtimeFor']>;
@@ -427,12 +440,19 @@ export class ModelManager {
       );
     } finally {
       clearInterval(beat);
-      // 終わりの記録を、遅れて届いた途中の記録で上書きしない
-      await writing;
     }
+    // 終わりの記録を、遅れて届いた途中の記録で上書きしない
+    const finishRecord = async (): Promise<void> => {
+      await writing;
+      if (pulled.status === 'ok') {
+        await this.store.remove(claimed);
+      } else {
+        await this.store.update(snapshot('interrupted'));
+      }
+    };
+    // 残った記録は、導入済みの版と同じなら次に一覧を出すときに消え、違えば中断した取得として出る
+    await settleWithin(finishRecord(), RECORD_FINISH_LIMIT_MS);
     if (pulled.status !== 'ok') {
-      // 書けなくても、更新の途絶えた記録として、中断した取得の一覧に出る
-      await this.store.update(snapshot('interrupted')).catch(() => false);
       if (lost.signal.aborted && !signal.aborted) {
         return fail(
           `「${plan.modelId}」の取得の記録を更新できなくなったため、取得を止めました。ほかのウィンドウで取得していないか、モデルの一覧で確かめてください`,
@@ -445,8 +465,6 @@ export class ModelManager {
           }
         : fail(`${pulled.message}。途中のデータは残っていて、続きから再開できます`);
     }
-    // 残っても、導入済みの版と同じ記録は、次に一覧を出すときに消える
-    await this.store.remove(claimed).catch(() => undefined);
     return this.verify(plan);
   }
 
