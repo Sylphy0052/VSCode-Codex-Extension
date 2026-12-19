@@ -5,11 +5,11 @@ import type { ReflexCliDeps } from '../reflex/reflexCli';
 import {
   chooseModel,
   classifyNextRequest,
-  formatAmount,
   priceCurrencyOf,
   type AutoModelDecision,
   type AutoModelSettings,
 } from './autoModel';
+import { formatAmount } from './formatAmount';
 import { findModelMismatch } from './handoffModelVerify';
 import type { TokenPrice } from './tokenHistory';
 
@@ -93,6 +93,11 @@ export class AutoModelRunner {
     return id === undefined ? undefined : this.store.get(this.host.provider, id);
   }
 
+  /** 設定欄に出す内容。この会話で使えなければ`undefined`。 */
+  view(): AutoModelSession | undefined {
+    return this.host.isModelFixed() ? undefined : (this.session() ?? { history: [] });
+  }
+
   /** 有効にする。できなければ理由を返す。 */
   async enable(light: string, heavy: string, amount: number): Promise<string | undefined> {
     const id = this.host.sessionId();
@@ -122,24 +127,29 @@ export class AutoModelRunner {
     await this.disable(`モデルが「${model === '' ? '既定' : model}」に変更されたため`);
   }
 
-  /** 解除する。有効でなければ何もしない。 */
-  async disable(reason: string): Promise<void> {
+  /**
+   * 解除する。有効でなければ何もしない。保存できなければ理由を返す。前に保存できなかった解除は、
+   * もう一度呼ぶと保存し直す。
+   */
+  async disable(reason: string): Promise<string | undefined> {
     const id = this.host.sessionId();
     this.watch = undefined;
-    if (id === undefined || this.settings() === undefined) {
-      return;
+    if (id === undefined || this.session()?.settings === undefined) {
+      return undefined;
     }
     this.isForcedOff = true;
     try {
       await this.store.disable(this.host.provider, id, reason);
     } catch (error) {
-      this.host.warn(`モデルの自動選択の解除を保存できませんでした: ${errorText(error)}`);
+      const failure = `モデルの自動選択の解除を保存できませんでした: ${errorText(error)}`;
+      this.host.warn(failure);
       this.host.note(
         'モデルの自動選択の解除を保存できませんでした。Mission Controlの設定で解除してください',
       );
-      return;
+      return failure;
     }
     this.host.note(`モデルの自動選択を解除しました（${reason}）`);
+    return undefined;
   }
 
   async prepare(

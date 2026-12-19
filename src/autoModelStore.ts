@@ -85,7 +85,8 @@ function readHistoryEntry(value: unknown): AutoModelRecord | undefined {
   };
 }
 
-function readSession(value: unknown): AutoModelSession | undefined {
+/** 信用しない値（保存ファイル、別ウィンドウの応答）を読み解く。読めない履歴の項目は捨てる。 */
+export function readAutoModelSession(value: unknown): AutoModelSession | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -104,7 +105,7 @@ export class AutoModelStore {
   private readonly file: KeyedStateFile<AutoModelSession>;
 
   constructor(filePath?: string) {
-    this.file = new KeyedStateFile(filePath, readSession, MAX_ENTRIES);
+    this.file = new KeyedStateFile(filePath, readAutoModelSession, MAX_ENTRIES);
   }
 
   get(provider: ProviderId, sessionId: string): AutoModelSession | undefined {

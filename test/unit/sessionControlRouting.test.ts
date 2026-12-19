@@ -70,6 +70,11 @@ describe('toRemoteControlInput', () => {
     { kind: 'changeSetting', change: { setting: 'planMode', value: true } },
     { kind: 'changeSetting', change: { setting: 'compactThreshold', value: 60 } },
     { kind: 'changeSetting', change: { setting: 'compactThreshold', value: null } },
+    {
+      kind: 'changeSetting',
+      change: { setting: 'autoModel', value: { light: 'a', heavy: 'b', amount: 0.5 } },
+    },
+    { kind: 'changeSetting', change: { setting: 'autoModel', value: null } },
     { kind: 'recentTurns', limit: 5, before: 10 },
   ])('宛先のウィンドウで同じ操作に戻る（$kind）', (action) => {
     expect(toSessionControlAction(toRemoteControlInput(otherTarget, action))).toEqual(action);

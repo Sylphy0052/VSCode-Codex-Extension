@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { initialChatState, type ChatState } from '../../src/appserver/chatState';
 import { AUTO_MODEL_HISTORY_MAX, AutoModelStore } from '../../src/autoModelStore';
 import { AutoModelRunner, type AutoModelHost } from '../../src/view/autoModelRunner';
@@ -23,7 +23,7 @@ const HARD_TASK = JSON.stringify({
   reasons: ['理由'],
 });
 
-async function setup() {
+async function setup(store = new AutoModelStore()) {
   const fake = {
     model: 'light-1',
     state: { ...initialChatState, threadId: 't1' } as ChatState,
@@ -67,7 +67,7 @@ async function setup() {
       },
     }),
   };
-  const runner = new AutoModelRunner(host, new AutoModelStore());
+  const runner = new AutoModelRunner(host, store);
   expect(await runner.enable('light-1', 'heavy-1', 1)).toBeUndefined();
   let count = 0;
   // 同じ文面は分類の結果が再利用されうるため、毎回変える
@@ -77,6 +77,20 @@ async function setup() {
 }
 
 describe('AutoModelRunner（Issue #2426）', () => {
+  it('解除を保存できなくても選び直さず、もう一度解除すると保存する', async () => {
+    const store = new AutoModelStore();
+    const { fake, runner, prepare } = await setup(store);
+    vi.spyOn(store, 'disable').mockRejectedValueOnce(new Error('書けない'));
+    expect(await runner.disable('手動')).toContain('書けない');
+    expect((await prepare()).kind).toBe('send');
+    expect(fake.classified).toBe(0);
+    expect(runner.session()?.settings).toBeDefined();
+
+    expect(await runner.disable('手動')).toBeUndefined();
+    expect(runner.session()).toMatchObject({ history: [{ kind: 'off', reason: '手動' }] });
+    expect(runner.session()?.settings).toBeUndefined();
+  });
+
   it('単価の分からないモデルとローカルの会話では有効にできない', async () => {
     const { fake, runner } = await setup();
     expect(await runner.enable('light-1', 'unknown-9', 1)).toContain('unknown-9');

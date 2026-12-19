@@ -27,6 +27,7 @@ import type { McChatUsageRow, McChildStatus } from '../webview/missionControl/pr
 import { readSharedChatUsage } from './missionControlChatUsage';
 import type { SessionActivityState } from './sessionActivity';
 import { isCompactThresholdPercent } from './compactThreshold';
+import { readAutoModelSession, type AutoModelSession } from '../autoModelStore';
 import type { SessionRoot } from '../session/rootGrants';
 
 /**
@@ -1273,6 +1274,21 @@ export interface SessionSettingsDetail {
   localInference?: string | undefined;
   /** ローカルの会話で使うモデル（Issue #2436）。読み込みの状態は画面が推論先へ聞く。 */
   localModel?: LocalModelRef | undefined;
+  /**
+   * モデルの自動選択の設定と履歴（Issue #2426）。`undefined`はこの会話で使えない
+   * （ローカルの推論先の会話・Antigravity）。`settings`が無ければ無効。
+   */
+  autoModel?: AutoModelSession | undefined;
+}
+
+/**
+ * モデルの自動選択の依頼（Issue #2426）。上限額の通貨は、受け取った側が2モデルの単価から決める。
+ */
+export interface AutoModelRequest {
+  light: string;
+  heavy: string;
+  /** 1回の依頼の見込み額の上限。 */
+  amount: number;
 }
 
 /**
@@ -1301,6 +1317,7 @@ export const SESSION_SETTING_KINDS = [
   'fastMode',
   'compactThreshold',
   'roots',
+  'autoModel',
 ] as const;
 export type SessionSettingKind = (typeof SESSION_SETTING_KINDS)[number];
 
@@ -1314,15 +1331,17 @@ export type SessionSettingChange =
   /** `null`はCLIの既定へ戻す（Issue #2417）。 */
   | { setting: 'compactThreshold'; value: number | null }
   /** 追加するルートの全体（Issue #2420）。 */
-  | { setting: 'roots'; value: SessionRoot[] };
+  | { setting: 'roots'; value: SessionRoot[] }
+  /** `null`は解除（Issue #2426）。 */
+  | { setting: 'autoModel'; value: AutoModelRequest | null };
 
 /**
- * CLIごとの経路（各ビューの`applySessionSetting`）へ回す設定。自動圧縮のしきい値は
- * 両CLIで同じ扱いなので基底クラスが受け持つ（Issue #2417）。
+ * CLIごとの経路（各ビューの`applySessionSetting`）へ回す設定。自動圧縮のしきい値（Issue #2417）と
+ * モデルの自動選択（Issue #2426）は両CLIで同じ扱いなので基底クラスが受け持つ。
  */
 export type CliSessionSettingChange = Exclude<
   SessionSettingChange,
-  { setting: 'compactThreshold' }
+  { setting: 'compactThreshold' | 'autoModel' }
 >;
 
 /** 追加ルートの数と、1件のパスの長さの上限。 */
@@ -1357,6 +1376,23 @@ export function parseSessionRoots(value: unknown): SessionRoot[] | undefined {
 /** model・effortの値の長さの上限。CLIのmodel名はこれより十分短い。 */
 const MAX_SETTING_VALUE_CHARS = 200;
 
+/** 信用しない値を`AutoModelRequest`に読み解く（Issue #2426）。形が違えば`undefined`。 */
+function parseAutoModelRequest(value: unknown): AutoModelRequest | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { light, heavy, amount } = value as Record<string, unknown>;
+  const isModel = (model: unknown): model is string =>
+    typeof model === 'string' && model !== '' && model.length <= MAX_SETTING_VALUE_CHARS;
+  return isModel(light) &&
+    isModel(heavy) &&
+    typeof amount === 'number' &&
+    Number.isFinite(amount) &&
+    amount > 0
+    ? { light, heavy, amount }
+    : undefined;
+}
+
 /**
  * 設定の変更を、信用せずに読み解く（Issue #2159）。webviewと別ウィンドウの要求ファイルの
  * どちらから届いた値も、ここを通してから使う。値が候補にあるかは受信側が確かめる。
@@ -1381,6 +1417,10 @@ export function parseSessionSettingChange(
     case 'roots': {
       const roots = parseSessionRoots(value);
       return roots === undefined ? undefined : { setting, value: roots };
+    }
+    case 'autoModel': {
+      const request = value === null ? null : parseAutoModelRequest(value);
+      return request === undefined ? undefined : { setting, value: request };
     }
     default:
       return undefined;
@@ -1532,8 +1572,8 @@ export interface SessionHubRequest {
   /** `kind === 'changeSetting'`のときの設定の種別（Issue #2159）。受信側が検証する。 */
   setting?: string | undefined;
   /** `kind === 'changeSetting'`のときの値。model・effort・承認レベルは文字列、plan/fastは真偽値。 */
-  /** `null`は自動圧縮のしきい値を既定へ戻す（Issue #2417）。配列は追加ルート（Issue #2420）。 */
-  settingValue?: string | boolean | number | null | SessionRoot[] | undefined;
+  /** `null`は自動圧縮のしきい値を既定へ戻すか（Issue #2417）、自動選択を解除する（Issue #2426）。 */
+  settingValue?: SessionSettingChange['value'] | undefined;
   /** `kind === 'cancelQueued'`のときの項目id。 */
   queuedId?: string | undefined;
   /** `kind === 'rename'`のときの新しい名前（Issue #2160）。受信側が検証する。 */
@@ -1654,7 +1694,7 @@ function parseRequest(raw: string): SessionHubRequest | undefined {
       typeof v.settingValue === 'number' ||
       v.settingValue === null
         ? v.settingValue
-        : parseSessionRoots(v.settingValue),
+        : (parseSessionRoots(v.settingValue) ?? parseAutoModelRequest(v.settingValue)),
   };
 }
 
@@ -2135,6 +2175,7 @@ export function parseSessionSettingsDetail(value: unknown): SessionSettingsDetai
         ? v.localInference.slice(0, MAX_SETTING_VALUE_CHARS)
         : undefined,
     localModel: parseLocalModelRef(v.localModel),
+    autoModel: readAutoModelSession(v.autoModel),
   };
 }
 
@@ -2270,7 +2311,7 @@ export class SessionHubRequestPort {
       index?: number | undefined;
       queuedId?: string | undefined;
       setting?: string | undefined;
-      settingValue?: string | boolean | number | null | SessionRoot[] | undefined;
+      settingValue?: SessionSettingChange['value'] | undefined;
       name?: string | undefined;
       messageId?: string | undefined;
     },

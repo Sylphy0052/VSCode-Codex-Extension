@@ -18,6 +18,8 @@ import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMe
 import { MESSAGING_MCP_SERVER_NAME } from '../../src/orchestrator/messaging';
 import type { TaskHandoffRequest, TaskSessionConfig } from '../../src/orchestrator/taskSession';
 import { buildControlResponse } from '../../src/claude/control';
+import { AutoModelStore } from '../../src/autoModelStore';
+import type { AutoModelRequest } from '../../src/view/sessionHub';
 import { SessionModelSettingsStore } from '../../src/sessionModelSettings';
 import type { McpServerView } from '../../src/provider/mcpServers';
 import type { MementoLike } from '../../src/util/memento';
@@ -4654,6 +4656,92 @@ describe('自動圧縮のしきい値（Issue #2417）', () => {
     finishTurn(session, written, 't4', 90);
     await flush();
     expect(compactCount(written)).toBe(1);
+  });
+});
+
+describe('ClaudeChatViewManager: モデルの自動選択の設定（Issue #2426）', () => {
+  const price = (model: string) => ({
+    model,
+    currency: 'USD',
+    effectiveFrom: '2026-01-01',
+    input: 1,
+    output: 1,
+  });
+
+  async function open(hasStore = true) {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    if (hasStore) {
+      manager.setAutoModel({ store: new AutoModelStore(), claudeUsedPercent: () => undefined });
+    }
+    const id = (await manager.openNew('/workspace/a'))!;
+    const session = sessions.at(-1)!;
+    session.setProfile({ id: 'p1', configDir: '/p1', settingsPath: '/p1/settings.json' });
+    session.receive(initLine(id));
+    session.receive(
+      `${JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'init-models',
+          response: {
+            models: ['light-1', 'heavy-1', 'free-1'].map((value) => ({
+              value,
+              displayName: value,
+            })),
+          },
+        },
+      })}\n`,
+    );
+    const change = (value: AutoModelRequest | null) =>
+      manager.controlSessionAsync(id, {
+        kind: 'changeSetting',
+        change: { setting: 'autoModel', value },
+      });
+    return { change };
+  }
+
+  beforeEach(() => {
+    __mock.reset();
+    vi.restoreAllMocks();
+    __mock.setConfig('agent', {
+      'missionControl.tokenPrices': [price('light-1'), price('heavy-1')],
+    });
+  });
+
+  it('候補にあり単価の分かる違う2モデルだけで有効にし、解除できる', async () => {
+    const { change } = await open();
+    const rejected: [AutoModelRequest, string][] = [
+      [{ light: 'light-1', heavy: 'other', amount: 1 }, 'other'],
+      [{ light: 'light-1', heavy: 'light-1', amount: 1 }, '違うモデル'],
+      [{ light: 'light-1', heavy: 'free-1', amount: 1 }, 'tokenPrices'],
+    ];
+    for (const [value, reason] of rejected) {
+      const result = await change(value);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain(reason);
+      expect(result.settings?.autoModel).toEqual({ history: [] });
+    }
+
+    const on = await change({ light: 'light-1', heavy: 'heavy-1', amount: 0.5 });
+    expect(on.ok).toBe(true);
+    expect(on.settings?.autoModel?.settings).toEqual({
+      light: 'light-1',
+      heavy: 'heavy-1',
+      budget: { amount: 0.5, currency: 'USD' },
+    });
+
+    const off = await change(null);
+    expect(off.ok).toBe(true);
+    expect(off.settings?.autoModel?.settings).toBeUndefined();
+    expect(off.settings?.autoModel?.history).toMatchObject([{ kind: 'off' }]);
+  });
+
+  it('保存先が無ければ欄を出さず、変更も断る', async () => {
+    const { change } = await open(false);
+    const result = await change({ light: 'light-1', heavy: 'heavy-1', amount: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.settings?.autoModel).toBeUndefined();
   });
 });
 

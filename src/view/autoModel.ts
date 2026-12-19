@@ -1,6 +1,7 @@
 import { modelMatches } from './handoffModelVerify';
 import { assessmentAxisLines, parseAssessment } from './handoffClassifier';
 import { applyCorrections, tierFor, type TaskAssessment } from './handoffRouter';
+import { formatAmount } from './formatAmount';
 import { costOf, priceFor, type TokenPrice } from './tokenHistory';
 import { CLAUDE_MODEL_ALIASES } from '../claude/types';
 import type { TurnTokens } from '../provider/turnUsage';
@@ -159,9 +160,6 @@ function preference(input: AutoModelInput): { models: string[]; reason: string }
   }
   return { models: isHeavy ? [heavy, light] : [light, heavy], reason: kind };
 }
-
-export const formatAmount = (amount: number, currency: string): string =>
-  `${amount < 0.01 ? amount.toFixed(4) : amount.toFixed(2)} ${currency}`;
 
 /** 2モデルの単価に共通の通貨。単価が分からないか通貨が違えば、上限額を確かめられない。 */
 export function priceCurrencyOf(

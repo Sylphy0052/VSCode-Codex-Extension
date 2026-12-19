@@ -113,6 +113,7 @@ import type {
   SessionRecentTurn,
   CliSessionSettingChange,
   SessionSettingChange,
+  AutoModelRequest,
   SessionSettingsDetail,
   SessionSideQuestion,
   SharedApprovalDecision,
@@ -661,6 +662,25 @@ export function abortAsRejection(signal: AbortSignal): Promise<never> {
   });
 }
 
+/** モデルの自動選択の依頼を断る理由（Issue #2426）。単価は`AutoModelRunner.enable`が確かめる。 */
+function rejectAutoModel(
+  current: SessionSettingsDetail,
+  request: AutoModelRequest | null,
+): string | undefined {
+  if (current.autoModel === undefined) {
+    return 'この会話ではモデルを自動で選べません';
+  }
+  if (request === null) {
+    return undefined;
+  }
+  const { light, heavy } = request;
+  const unknown = [light, heavy].find((slug) => !current.models.some((m) => m.slug === slug));
+  if (unknown !== undefined) {
+    return `${unknown} はこのセッションで選べるmodelにありません`;
+  }
+  return light === heavy ? '軽い作業用と重い作業用には、違うモデルを選んでください' : undefined;
+}
+
 /**
  * 設定の変更を、今の設定と候補に照らして断る（Issue #2159）。通せるなら`undefined`。
  *
@@ -699,6 +719,8 @@ export function rejectSettingChange(
       return current.roots === undefined
         ? 'この会話ではリポジトリを追加できません（タスクの会話・Antigravityは未対応です）'
         : undefined;
+    case 'autoModel':
+      return rejectAutoModel(current, change.value);
   }
 }
 
@@ -2879,7 +2901,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         // 候補の取り寄せは非同期（ファイルの走査・CLIへの問い合わせ）。`controlSessionAsync`が扱う
         return { ok: false, error: 'この操作は候補の取り寄せ口から呼んでください' };
       case 'sessionSettings':
-        return { ok: true, settings: this.settingsWithCompaction(entry) };
+        return { ok: true, settings: this.sharedSettingsOf(entry) };
       case 'changeSetting':
         // 全承認の同意ダイアログを待つため非同期。`controlSessionAsync`が扱う
         return { ok: false, error: 'この操作は設定変更の口から呼んでください' };
@@ -3051,30 +3073,47 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry: TPanel,
     change: SessionSettingChange,
   ): Promise<SessionControlResult> {
-    const before = this.settingsWithCompaction(entry);
+    const before = this.sharedSettingsOf(entry);
     const rejected = rejectSettingChange(before, change);
     if (rejected !== undefined) {
       return { ok: false, error: rejected, settings: before };
     }
     if (change.setting === 'compactThreshold') {
       this.setCompactThreshold(entry, change.value ?? undefined);
-      return { ok: true, settings: this.settingsWithCompaction(entry) };
+      return { ok: true, settings: this.sharedSettingsOf(entry) };
     }
     try {
-      const error = await this.applySessionSetting(entry, change);
-      const settings = this.settingsWithCompaction(entry);
+      const error =
+        change.setting === 'autoModel'
+          ? await this.changeAutoModel(entry, change.value)
+          : await this.applySessionSetting(entry, change);
+      const settings = this.sharedSettingsOf(entry);
       return error === undefined ? { ok: true, settings } : { ok: false, error, settings };
     } catch (e: unknown) {
       return {
         ok: false,
         error: e instanceof Error ? e.message : String(e),
-        settings: this.settingsWithCompaction(entry),
+        settings: this.sharedSettingsOf(entry),
       };
     }
   }
 
-  /** CLIごとの設定に、両CLI共通の自動圧縮のしきい値を足す（Issue #2417）。 */
-  private settingsWithCompaction(entry: TPanel): SessionSettingsDetail {
+  /** モデルの自動選択を有効にするか解除する（Issue #2426）。できなければ理由を返す。 */
+  private async changeAutoModel(
+    entry: TPanel,
+    request: AutoModelRequest | null,
+  ): Promise<string | undefined> {
+    const runner = this.autoModelOf(entry);
+    if (runner === undefined) {
+      return 'この会話ではモデルを自動で選べません';
+    }
+    return request === null
+      ? runner.disable('設定欄で解除されたため')
+      : runner.enable(request.light, request.heavy, request.amount);
+  }
+
+  /** CLIごとの設定に、両CLI共通の自動圧縮のしきい値（Issue #2417）と自動選択（Issue #2426）を足す。 */
+  private sharedSettingsOf(entry: TPanel): SessionSettingsDetail {
     const compaction = this.compactionOf(entry);
     const decision = configureCompaction({
       thresholdPercent: compaction.thresholdPercent,
@@ -3088,6 +3127,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     });
     return {
       ...this.sessionSettingsOf(entry),
+      autoModel: this.autoModelOf(entry)?.view(),
       compaction: {
         thresholdPercent: compaction.thresholdPercent,
         usedPercent: decision.usedPercent,
