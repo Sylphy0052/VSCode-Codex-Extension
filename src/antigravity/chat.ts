@@ -67,7 +67,7 @@ import {
 } from './reviewJail';
 
 const viewType = 'antigravity.chat';
-/** 文書レビューの会話で断る操作。承認の求め方を変えるか、内容を隔離の無い会話へ渡す。 */
+/** 文書レビューの会話で断る操作。承認の求め方を変えるか、隔離の無い会話へ移る。 */
 const REVIEW_BLOCKED_ACTIONS: ReadonlySet<string> = new Set([
   'mode',
   'startLoop',
@@ -76,6 +76,7 @@ const REVIEW_BLOCKED_ACTIONS: ReadonlySet<string> = new Set([
   'fork',
   'branch',
   'handoff',
+  'cli',
 ]);
 
 type Action =

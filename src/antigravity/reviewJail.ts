@@ -28,6 +28,7 @@ const PROBE_TIMEOUT_MS = 5000;
 const HARMLESS_RULE = /^read_file\(/u;
 /** コマンドの前に承認を求める`toolPermission`の値。知らない値は、承認なしで通すものとして扱う。 */
 const ASKING_PERMISSIONS: readonly unknown[] = [undefined, null, 'request-review', 'strict'];
+const RULE_KINDS: readonly string[] = ['allow', 'deny', 'ask'];
 
 export interface ReviewJail {
   readonly wrap: (file: string, args: readonly string[]) => { file: string; args: string[] };
@@ -57,11 +58,14 @@ function readSettings(path: string): Record<string, unknown> {
   return value;
 }
 
-/** 許可ルールの入れ物から、危険なルールがあるかを見る。読めない形は、あるものとして扱う。 */
+/** 許可ルールの入れ物から、危険なルールがあるかを見る。知らない項目や形は、あるものとして扱う。 */
 function allowsChanges(container: unknown): boolean {
   if (container === undefined || container === null) return false;
-  const allow = fields(container)?.['allow'];
-  if (allow === undefined && fields(container) !== undefined) return false;
+  const rules = fields(container);
+  if (rules === undefined) return true;
+  if (Object.keys(rules).some((key) => !RULE_KINDS.includes(key))) return true;
+  const allow = rules['allow'];
+  if (allow === undefined) return false;
   if (!Array.isArray(allow)) return true;
   return allow.some((rule) => typeof rule !== 'string' || !HARMLESS_RULE.test(rule.trim()));
 }
@@ -136,14 +140,20 @@ export function jailArgs(state: string, tmp: string): string[] {
   ];
 }
 
-/** 隔離を用意する。`settings.json`が無ければ`bwrap`が重ねられず、起動に失敗する。 */
+/** 会話を動かす隔離を用意する。 */
 export function createReviewJail(home: string, cwd: string): ReviewJail {
+  const jail = buildJail(home, cwd);
+  // 無いものは重ねられず、隔離の中で新しく作れてしまう
+  for (const name of PROTECTED_STATE) mkdirSync(join(stateDir(home), name), { recursive: true });
+  return jail;
+}
+
+/** `settings.json`が無ければ`bwrap`が重ねられず、起動に失敗する。 */
+function buildJail(home: string, cwd: string): ReviewJail {
   const state = realpathSync(stateDir(home));
   if (contains(state, realpathSync(cwd))) {
     throw new Error('作業フォルダーがAntigravityの記録の置き場の中にあるため、隔離できません');
   }
-  // 無いものは重ねられず、隔離の中で新しく作れてしまう
-  for (const name of PROTECTED_STATE) mkdirSync(join(state, name), { recursive: true });
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'agy-review-')));
   return {
     wrap: (file, args) => ({ file: 'bwrap', args: [...jailArgs(state, tmp), file, ...args] }),
@@ -166,7 +176,7 @@ export async function findJailProblem(home: string, cwd: string): Promise<string
   }
   let jail: ReviewJail;
   try {
-    jail = createReviewJail(home, cwd);
+    jail = buildJail(home, cwd);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
       ? 'Antigravityの記録の置き場が無い（agyを一度も使っていない）'

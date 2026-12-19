@@ -220,6 +220,7 @@ describe('承認なしで操作を通す設定の検出', () => {
     ['config/config.json', { userSettings: { globalPermissionGrants: { allow: ['mcp(a/*)'] } } }],
     [PROJECT, { permissionGrants: { permissionGrants: { allow: ['command(*)'] } } }],
     [PROJECT, { permissionGrants: { allow: ['command(*)'] } }],
+    [PROJECT, { permissionGrants: { autoApprove: true } }],
   ])('%sの許可を見つける: %j', (path, value) => {
     put(path, value);
     expect(findPermissionGrant(home)).toContain('承認なしで操作を通す設定がある');
@@ -247,7 +248,12 @@ describe('承認なしで操作を通す設定の検出', () => {
       expect(at('--ro-bind-try', `/h/state/${name}`)).toBeGreaterThan(writable);
     }
     // Dockerなどのソケットを通して、隔離の外へ書けないようにする
-    expect(at('--tmpfs', '/run')).toBeGreaterThan(0);
+    const hidden = at('--tmpfs', '/run');
+    expect(hidden).toBeGreaterThan(0);
+    // 先に重ねると、名前解決の置き場まで隠れる
+    for (const path of ['/run/systemd/resolve', '/run/resolvconf', '/run/NetworkManager']) {
+      expect(at('--ro-bind-try', path, path)).toBeGreaterThan(hidden);
+    }
     expect(args.filter((a) => a === '--bind')).toHaveLength(2);
   });
 });

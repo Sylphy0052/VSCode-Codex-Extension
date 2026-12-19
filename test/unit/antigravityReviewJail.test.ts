@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -33,9 +41,10 @@ describe.runIf(process.platform === 'linux')('Antigravityの隔離の用意（Is
     chmodSync(file, 0o755);
   };
 
-  it('隔離の中でコマンドが動けば、使えない理由は無い', async () => {
+  it('隔離の中でコマンドが動けば使える。確かめるだけでは置き場を変えない', async () => {
     fakeBwrap(0);
     await expect(findJailProblem(home, cwd)).resolves.toBeUndefined();
+    expect(readdirSync(state)).toEqual(['settings.json']);
   });
 
   it('bwrapが無い場合と起動できない場合を、別の理由にする', async () => {

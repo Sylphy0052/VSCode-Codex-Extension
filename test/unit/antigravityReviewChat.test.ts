@@ -212,8 +212,8 @@ describe('Antigravityの文書レビューの会話（Issue #2636）', () => {
     expect(session.deniedCount()).toBe(1);
   });
 
-  it.each(['mode', 'startLoop', 'autoHandoff', 'autoApprove', 'fork', 'branch', 'handoff'])(
-    '承認の求め方を変える操作と、隔離の無い会話へ渡す操作「%s」を断る',
+  it.each(['mode', 'startLoop', 'autoHandoff', 'autoApprove', 'fork', 'branch', 'handoff', 'cli'])(
+    '承認の求め方を変える操作と、隔離の無い会話へ移る操作「%s」を断る',
     async (type) => {
       await open();
       bridge.receive?.({ type: 'ready' });
