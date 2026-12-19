@@ -631,6 +631,39 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     });
   });
 
+  it('一覧からのAntigravityの操作は専用の入口だけへ渡し、ほかのCLIの操作へは渡さない（Issue #2654）', async () => {
+    const control = vi.fn();
+    const antigravityControl = vi.fn(async () => ({ outcome: 'sent', isRepeat: false }));
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      control,
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      { antigravityControl } as never,
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const target = { type: 'antigravityControl', threadId: 's', cwd: '/repo' };
+    const send = { action: 'send', text: '指示', model: 'm', mode: '', operationId: 'op' };
+    panel.webview.simulateMessage({ ...target, ...send, seq: 1 });
+    panel.webview.simulateMessage({ ...target, action: 'fork', seq: 2 });
+    panel.webview.simulateMessage({ ...target, provider: 'antigravity', ...send, type: 'control' });
+    const replies = () =>
+      panel.webview.sent.filter((m) => (m as { type?: string }).type === 'reply');
+    await vi.waitFor(() => expect(replies()).toHaveLength(2));
+    expect(replies()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ seq: 1, ok: true, message: '指示を送りました' }),
+        expect.objectContaining({ seq: 2, ok: false }),
+      ]),
+    );
+    expect(antigravityControl).toHaveBeenCalledTimes(1);
+    expect(antigravityControl).toHaveBeenCalledWith({ threadId: 's', cwd: '/repo', ...send });
+    expect(control).not.toHaveBeenCalled();
+    view.dispose();
+  });
+
   it('usageHistory: 作業履歴から組んだ推移を返し、読めなければ理由を返す（Issue #2176）', async () => {
     const history = { since: 0, until: 1, days: ['2026-11-26'], series: [] };
     const load = vi.fn().mockResolvedValueOnce(history).mockRejectedValueOnce(new Error('EIO'));

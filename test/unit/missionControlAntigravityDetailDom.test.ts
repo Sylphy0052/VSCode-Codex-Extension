@@ -1,0 +1,330 @@
+import { buildSync } from 'esbuild';
+import { JSDOM } from 'jsdom';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/** 一覧のAntigravityの行と会話詳細（Issue #2654）。配布物と同じ手順でbundleし、JSDOMの上で動かす。 */
+const bundle = buildSync({
+  entryPoints: [path.resolve(__dirname, '../../src/webview/missionControl/main.tsx')],
+  bundle: true,
+  write: false,
+  format: 'iife',
+  platform: 'browser',
+  jsx: 'automatic',
+  jsxImportSource: 'preact',
+}).outputFiles[0]?.text;
+
+const tick = async (ms = 60): Promise<void> => {
+  await vi.advanceTimersByTimeAsync(ms);
+};
+
+type Posted = Record<string, unknown>;
+
+const tabRow = (patch: object = {}) => ({
+  key: 'session:antigravity:w1:a1',
+  provider: 'antigravity',
+  isCurrentWindow: true,
+  windowId: 'w1',
+  threadId: 'a1',
+  repoKey: '/w/app',
+  title: 'タブの会話',
+  cwdLabel: 'app',
+  cwdFull: '/w/app',
+  activity: 'idle',
+  model: 'm-1',
+  mode: 'default',
+  tab: {
+    models: [
+      { id: 'm-1', label: 'Model One' },
+      { id: 'm-2', label: 'Model Two' },
+    ],
+    modes: [
+      { id: 'default', label: '既定' },
+      { id: 'plan', label: '計画' },
+    ],
+    queued: 0,
+    isStopping: false,
+  },
+  ...patch,
+});
+const connectionRow = {
+  ...tabRow(),
+  key: 'session:antigravity:w1:c1',
+  threadId: 'c1',
+  title: '接続の会話',
+  mode: undefined,
+  tab: undefined,
+};
+
+async function openList(options: { browser?: boolean; connected?: boolean } = {}) {
+  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
+    runScripts: 'outside-only',
+    url: 'https://mc.test/',
+    pretendToBeVisual: true,
+  });
+  const { window } = dom;
+  const { document } = window;
+  const globals = window as unknown as Record<string, unknown>;
+  const posted: Posted[] = [];
+  globals['acquireVsCodeApi'] = () => ({
+    postMessage: (m: Posted) => posted.push(m),
+    getState: () => undefined,
+    setState: () => undefined,
+  });
+  if (options.browser === true) globals['__missionControlBrowser'] = true;
+  window.eval(bundle ?? '');
+  const deliver = async (data: unknown): Promise<void> => {
+    window.dispatchEvent(new window.MessageEvent('message', { data }));
+    await tick();
+  };
+  const show = (...antigravitySessions: object[]): Promise<void> =>
+    deliver({
+      type: 'snapshot',
+      snapshot: {
+        now: 1_000,
+        windowId: 'w1',
+        repos: [{ key: '/w/app', label: 'app' }],
+        sessions: [],
+        antigravitySessions,
+        stallMs: 300_000,
+        pending: [],
+      },
+    });
+  await tick();
+  await show(tabRow(), connectionRow);
+  if (options.connected !== false)
+    await deliver({
+      type: 'conversations',
+      version: 1,
+      seq: 0,
+      entries: [
+        {
+          key: 'conversation-key',
+          target: {
+            provider: 'antigravity',
+            sessionId: 'c1',
+            windowId: 'w1',
+            rootId: '/w/app',
+            accountRef: 'account',
+            environmentId: 'local',
+            generation: 1,
+          },
+          revision: 1,
+          capabilities: {},
+        },
+      ],
+      selected: undefined,
+      subscribed: true,
+      pendingIds: [],
+      output: '',
+    });
+  const row = (title: string): HTMLElement => {
+    const found = [...document.querySelectorAll<HTMLElement>('[data-row]')].find((r) =>
+      r.textContent?.includes(title),
+    );
+    if (found === undefined) throw new Error(`${title}の行が無い`);
+    return found;
+  };
+  const select = async (title: string): Promise<void> => {
+    row(title).click();
+    await tick();
+  };
+  const detail = (): HTMLElement | null => document.querySelector('.antigravity-detail');
+  const button = (text: string): HTMLButtonElement | undefined =>
+    [...(detail()?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === text);
+  const click = async (text: string): Promise<void> => {
+    const found = button(text);
+    if (found === undefined) throw new Error(`${text}のボタンが無い`);
+    found.click();
+    await tick();
+  };
+  const field = (label: string): HTMLSelectElement | null =>
+    document.querySelector(`select[aria-label="Antigravityの${label}"]`);
+  const choose = async (label: string, value: string): Promise<void> => {
+    const found = field(label);
+    if (found === null) throw new Error(`${label}の選択欄が無い`);
+    found.value = value;
+    found.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await tick();
+  };
+  const input = (): HTMLTextAreaElement =>
+    document.querySelector('[aria-label="Antigravityへの指示"]') as HTMLTextAreaElement;
+  const type = async (text: string): Promise<void> => {
+    input().value = text;
+    input().dispatchEvent(new window.Event('input', { bubbles: true }));
+    await tick();
+  };
+  const sent = (): Posted[] => posted.filter((m) => m.type === 'antigravityControl');
+  const reply = (patch: object): Promise<void> =>
+    deliver({ type: 'reply', seq: sent().at(-1)?.seq, ...patch });
+  return {
+    document,
+    posted,
+    show,
+    row,
+    select,
+    detail,
+    button,
+    click,
+    field,
+    choose,
+    input,
+    type,
+    sent,
+    reply,
+  };
+}
+
+describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('行に種別・モデル・実行モード・待ち行列を出す', async () => {
+    const d = await openList();
+    expect(d.row('タブの会話').querySelector('.row-facts')?.textContent).toBe(
+      'タブ · Model One · 既定',
+    );
+    expect(d.row('接続の会話').querySelector('.row-facts')?.textContent).toBe('会話の接続 · m-1');
+    await d.show(tabRow({ activity: 'busy', tab: { ...tabRow().tab, queued: 2 } }));
+    expect(d.row('タブの会話').querySelector('.row-facts')?.textContent).toContain('待ち行列2件');
+  });
+
+  it('タブの行を選ぶと、見ていた設定と操作IDを付けて送り、成功したら下書きを消す', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    expect(d.row('タブの会話').getAttribute('aria-selected')).toBe('true');
+    expect(d.button('中断')).toBeUndefined();
+    await d.type('続けて');
+    await d.click('送信');
+    expect(d.sent()).toEqual([
+      expect.objectContaining({
+        threadId: 'a1',
+        cwd: '/w/app',
+        action: 'send',
+        text: '続けて',
+        model: 'm-1',
+        mode: 'default',
+        operationId: expect.stringMatching(/.+/),
+      }),
+    ]);
+    // 応答を待つ間の連打は送らない
+    d.input().dispatchEvent(
+      new (d.document.defaultView as unknown as typeof globalThis).KeyboardEvent('keydown', {
+        key: 'Enter',
+        ctrlKey: true,
+        bubbles: true,
+      }),
+    );
+    await tick();
+    expect(d.sent()).toHaveLength(1);
+    await d.reply({ ok: true, message: '送信しました' });
+    expect(d.input().value).toBe('');
+    expect(d.document.body.textContent).toContain('送信しました');
+  });
+
+  it('断られたら理由を出して下書きを残し、次は新しい操作IDで送る', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.type('続けて');
+    await d.click('送信');
+    await d.reply({ ok: false, error: '停止の処理中です' });
+    expect(d.detail()?.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      '停止の処理中です',
+    );
+    expect(d.input().value).toBe('続けて');
+    await d.click('送信');
+    const [first, second] = d.sent();
+    expect(second?.operationId).not.toBe(first?.operationId);
+  });
+
+  it('応答が無いまま打ち切った送信は、同じ内容なら同じ操作IDで、直したら別のIDで送る', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.type('続けて');
+    await d.click('送信');
+    await tick(61_000);
+    expect(d.detail()?.querySelector('[role="alert"]')).not.toBeNull();
+    await d.click('送信');
+    expect(d.sent()[1]?.operationId).toBe(d.sent()[0]?.operationId);
+    await tick(61_000);
+    await d.type('やり直して');
+    await d.click('送信');
+    expect(d.sent()[2]?.operationId).not.toBe(d.sent()[0]?.operationId);
+  });
+
+  it('応答中は中断でき、送信は待ち行列へ入れると示す', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.show(tabRow({ activity: 'busy' }));
+    expect(d.button('待ち行列へ入れる')).toBeDefined();
+    await d.click('中断');
+    expect(d.sent().at(-1)).toMatchObject({ action: 'interrupt', threadId: 'a1' });
+    await d.reply({ ok: true, message: '中断しました' });
+    await d.show(tabRow({ activity: 'busy', tab: { ...tabRow().tab, isStopping: true } }));
+    expect(d.button('中断')?.disabled).toBe(true);
+    expect(d.detail()?.textContent).toContain('停止の処理中');
+  });
+
+  it('設定の変更が断られたら、選択欄を今の値へ戻す', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.choose('モデル', 'm-2');
+    expect(d.sent().at(-1)).toMatchObject({
+      action: 'changeSetting',
+      setting: 'model',
+      value: 'm-2',
+    });
+    await d.reply({ ok: false, error: '応答中は変えられません' });
+    expect(d.field('モデル')?.value).toBe('m-1');
+    await d.choose('実行モード', 'plan');
+    expect(d.sent().at(-1)).toMatchObject({ setting: 'mode', value: 'plan' });
+  });
+
+  it('ブラウザーでは実行モードの値だけを見せる', async () => {
+    const d = await openList({ browser: true });
+    await d.select('タブの会話');
+    expect(d.field('モデル')).not.toBeNull();
+    expect(d.field('実行モード')).toBeNull();
+    expect(d.detail()?.textContent).toContain('実行モード: 既定');
+  });
+
+  it('別の行へ移っても、書きかけの指示を残す', async () => {
+    const other = tabRow({ key: 'session:antigravity:w1:a2', threadId: 'a2', title: '別の会話' });
+    const d = await openList();
+    await d.show(tabRow(), other);
+    await d.select('タブの会話');
+    await d.type('書きかけ');
+    await d.select('別の会話');
+    expect(d.input().value).toBe('');
+    await d.select('タブの会話');
+    expect(d.input().value).toBe('書きかけ');
+  });
+
+  it('「会話の接続」の行を選ぶと、その欄で選ぶ', async () => {
+    const d = await openList();
+    await d.select('接続の会話');
+    expect(d.row('接続の会話').getAttribute('aria-selected')).toBe('false');
+    expect(d.posted.filter((m) => m.type === 'conversation').at(-1)).toMatchObject({
+      action: 'select',
+      key: 'conversation-key',
+    });
+    expect(d.sent()).toEqual([]);
+  });
+
+  it('「会話の接続」に無い会話は、選べない理由を出す', async () => {
+    const d = await openList({ connected: false });
+    await d.select('接続の会話');
+    expect(d.document.body.textContent).toContain('別の画面の「会話の接続」で開いています');
+  });
+
+  it('タブが閉じて行が消えたら、会話詳細も消える', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.show(connectionRow);
+    expect(d.detail()).toBeNull();
+  });
+});
