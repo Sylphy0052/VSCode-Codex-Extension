@@ -193,6 +193,7 @@ import { TakeoverOwners } from './takeover/owners';
 import { Takeovers } from './takeover/transfer';
 import { readUncommittedChanges } from './view/missionControlTakeover';
 import { Restorer } from './restore/restorer';
+import { removeStaleTempDirs } from './candidates/patch';
 import { CandidateComparisons, type CandidateSession } from './candidates/service';
 import { runVerifyCommand } from './verification/commandRunner';
 import { captureSourceIdentity } from './verification/sourceIdentity';
@@ -3584,6 +3585,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     ),
   ];
   // 画面を閉じても案の順番を進めるので、画面とは別に持つ（Issue #2439）
+  void removeStaleTempDirs(Date.now()).catch((error: unknown) => {
+    log.warn(`複数案の比較: 一時フォルダーを片付けられませんでした: ${String(error)}`);
+  });
   const candidates = new CandidateComparisons({
     git: withSafeGitConfig(nodeGitCommandRunner),
     memento: context.workspaceState,

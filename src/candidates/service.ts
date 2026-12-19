@@ -306,7 +306,13 @@ export class CandidateComparisons {
           if (controller.signal.aborted) return;
           // 先の案を確かめている間に、会話が再び動いた案は確かめない
           if (this.stateOf(candidate, this.deps.sessions()) !== 'stopped') continue;
-          candidate.verdict = await this.judge(comparison, candidate, command, controller.signal);
+          try {
+            candidate.verdict = await this.judge(comparison, candidate, command, controller.signal);
+          } catch (error: unknown) {
+            // 1つの案を確かめられなくても、残りの案は続ける
+            const reason = errorText(error);
+            candidate.verdict = { tree: '', outcome: 'unknown', reason, durationMs: 0, output: '' };
+          }
           this.save();
         }
       } finally {
@@ -326,12 +332,12 @@ export class CandidateComparisons {
     const comparison = this.find(id);
     const candidate = this.findCandidate(comparison, candidateId);
     this.pending = undefined;
-    const { cwd, snapshot } = await this.readyToApply(comparison, candidate);
+    const snapshot = await this.readyToApply(comparison, candidate);
     const target = await this.deps.capture(comparison.root);
     if (target === undefined) throw new Error('適用先の状態を確認できませんでした。');
     const { base, root } = comparison;
     const preview = await withPatch(
-      { cwd, base, tree: snapshot.tree },
+      { root, base, tree: snapshot.tree },
       this.deps.git,
       async (file) => ({
         ...(await readPatchPreview(file)),
@@ -420,11 +426,11 @@ export class CandidateComparisons {
     pending: Pending,
   ): Promise<string> {
     const { root, base } = comparison;
-    const { cwd, snapshot } = await this.readyToApply(comparison, candidate);
+    const snapshot = await this.readyToApply(comparison, candidate);
     if (snapshot.tree !== pending.tree) {
       throw new Error('準備の後に、案の内容が変わりました。適用していません。');
     }
-    return withPatch({ cwd, base, tree: snapshot.tree }, this.deps.git, async (file) => {
+    return withPatch({ root, base, tree: snapshot.tree }, this.deps.git, async (file) => {
       const unsaved = this.deps.unsaved(root);
       if (unsaved.length > 0) {
         throw new Error(
@@ -453,9 +459,8 @@ export class CandidateComparisons {
   private async readyToApply(
     comparison: StoredComparison,
     candidate: StoredCandidate,
-  ): Promise<{ cwd: string; snapshot: CandidateSnapshot }> {
-    const { cwd } = candidate;
-    if (cwd === undefined || this.stateOf(candidate, this.deps.sessions()) !== 'stopped') {
+  ): Promise<CandidateSnapshot> {
+    if (this.stateOf(candidate, this.deps.sessions()) !== 'stopped') {
       throw new Error('この案の会話が止まってから適用してください。');
     }
     if (this.verifying.has(comparison.id)) {
@@ -464,7 +469,7 @@ export class CandidateComparisons {
     const snapshot = await this.snapshot(comparison, candidate);
     this.remember(candidate, snapshot);
     this.save();
-    return { cwd, snapshot };
+    return snapshot;
   }
 
   private blockReason(
@@ -516,13 +521,7 @@ export class CandidateComparisons {
     command: string,
     signal: AbortSignal,
   ): Promise<StoredVerdict> {
-    let before: CandidateSnapshot;
-    try {
-      before = await this.snapshot(comparison, candidate);
-    } catch (error: unknown) {
-      const reason = `差分を読めませんでした: ${errorText(error)}`;
-      return { tree: '', outcome: 'unknown', reason, durationMs: 0, output: '' };
-    }
+    const before = await this.snapshot(comparison, candidate);
     const result = await this.deps.runCommand({ command, cwd: candidate.cwd ?? '', signal });
     // コマンドが追跡対象を書き換えることもあるので、終わった後の内容で比べ直す
     try {
@@ -553,7 +552,8 @@ export class CandidateComparisons {
     candidate: StoredCandidate,
   ): Promise<CandidateSnapshot> {
     if (candidate.cwd === undefined) throw new Error('案の作業フォルダーがありません。');
-    return captureCandidate(candidate.cwd, comparison.base, this.deps.git);
+    const { root, base } = comparison;
+    return captureCandidate({ root, cwd: candidate.cwd, base }, this.deps.git);
   }
 
   private remember(candidate: StoredCandidate, snapshot: CandidateSnapshot): void {
@@ -616,7 +616,9 @@ export class CandidateComparisons {
       // 開く処理の間に始まった（すでに終わった）ターンは、次の状態の変化を待つと見落とす
       this.observeCandidate(candidate, this.deps.sessions());
     } catch (error: unknown) {
-      candidate.phase = 'failed';
+      // 会話が開いた後の失敗なら、会話は動き続ける。結果を比べて適用できるようにしておく
+      this.observeCandidate(candidate, this.deps.sessions());
+      candidate.phase = candidate.threads.length > 0 ? 'started' : 'failed';
       candidate.error = errorText(error);
       this.deps.log.warn(`複数案の比較: 案を始められませんでした: ${candidate.error}`);
     }

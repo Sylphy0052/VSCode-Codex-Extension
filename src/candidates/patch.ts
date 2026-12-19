@@ -17,6 +17,9 @@ const SNAPSHOT_TIMEOUT_MS = 5 * 60_000;
 /** 画面へ出す差分の上限（バイト）。適用するパッチには掛けない。 */
 export const DIFF_PREVIEW_MAX_BYTES = 512 * 1024;
 const SUBMODULE_MODE = '160000';
+const TEMP_PREFIX = 'agent-candidate-';
+/** 使い終わったはずの一時フォルダーとみなすまでの時間。1回の処理は数分で終わる。 */
+const TEMP_STALE_MS = 24 * 60 * 60_000;
 
 export interface CandidateSnapshot {
   /** 今の内容（未コミットと未追跡を含む。gitが無視するファイルは含まない）のtree。 */
@@ -34,12 +37,58 @@ function output(result: GitCommandResult, what: string): string {
 }
 
 async function withTempDir<T>(work: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'agent-candidate-'));
+  const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), TEMP_PREFIX));
   try {
     return await work(dir);
   } finally {
     await fsPromises.rm(dir, { recursive: true, force: true });
   }
+}
+
+/** 途中で強制終了したときに残った、差分の写しを消す。 */
+export async function removeStaleTempDirs(now: number, parent = os.tmpdir()): Promise<void> {
+  for (const name of await fsPromises.readdir(parent)) {
+    if (!name.startsWith(TEMP_PREFIX)) continue;
+    const dir = path.join(parent, name);
+    try {
+      const stat = await fsPromises.lstat(dir);
+      if (!stat.isDirectory() || now - stat.mtimeMs < TEMP_STALE_MS) continue;
+      await fsPromises.rm(dir, { recursive: true, force: true });
+    } catch {
+      // ほかの利用者のものや、同時に消えたもの。残っていても動作には影響しない
+    }
+  }
+}
+
+const samePath = async (a: string, b: string): Promise<boolean> =>
+  (await fsPromises.realpath(a)) === (await fsPromises.realpath(b));
+
+/**
+ * 案の作業フォルダーを、適用先のリポジトリのworktreeとして読むgit。
+ *
+ * 作業フォルダーの`.git`は案が書き換えられる。案の用意した場所を指していると、`git add`がそこの
+ * 設定（`filter.*.clean`）のコマンドを、利用者の確認なしに動かす。適用先の`.git/worktrees/`の直下を
+ * 指すことを確かめ、その後は`.git`も、共有部の場所を書いた`commondir`も読まない。
+ */
+async function candidateGit(
+  root: string,
+  cwd: string,
+  git: GitCommandRunner,
+): Promise<GitCommandRunner> {
+  const what = '案の作業フォルダーを確認できませんでした';
+  const common = output(
+    await git.run(['rev-parse', '--path-format=absolute', '--git-common-dir'], root),
+    what,
+  ).trim();
+  const gitDir = output(await git.run(['rev-parse', '--absolute-git-dir'], cwd), what).trim();
+  const real = await fsPromises.realpath(gitDir);
+  if (!(await samePath(path.dirname(real), path.join(common, 'worktrees')))) {
+    throw new Error(`${what}: gitの管理情報が、適用先のリポジトリのものではありません`);
+  }
+  const env = { GIT_DIR: real, GIT_COMMON_DIR: common, GIT_WORK_TREE: cwd };
+  return {
+    run: (args, at, options) => git.run(args, at, { ...options, env: { ...options?.env, ...env } }),
+  };
 }
 
 /** `cwd`のindexを写す。写せなければHEADから作り直す。 */
@@ -89,11 +138,11 @@ const DIFF_ARGS = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--
 
 /** 案の今の内容を、基点との差として読む。 */
 export function captureCandidate(
-  cwd: string,
-  base: string,
-  git: GitCommandRunner,
+  { root, cwd, base }: { root: string; cwd: string; base: string },
+  runner: GitCommandRunner,
 ): Promise<CandidateSnapshot> {
   return withTempDir(async (dir) => {
+    const git = await candidateGit(root, cwd, runner);
     const index = path.join(dir, 'index');
     await copyIndex(cwd, index, git);
     const options = { env: { GIT_INDEX_FILE: index }, timeoutMs: SNAPSHOT_TIMEOUT_MS };
@@ -114,9 +163,9 @@ export function captureCandidate(
   });
 }
 
-/** 基点からtreeまでのパッチを一時ファイルに作り、`work`へ渡す。終わったら消す。 */
+/** 基点からtreeまでのパッチを一時ファイルに作り、`work`へ渡す。終わったら消す。適用先で作る。 */
 export function withPatch<T>(
-  source: { cwd: string; base: string; tree: string },
+  source: { root: string; base: string; tree: string },
   git: GitCommandRunner,
   work: (patchFile: string) => Promise<T>,
 ): Promise<T> {
@@ -136,7 +185,7 @@ export function withPatch<T>(
           source.base,
           source.tree,
         ],
-        source.cwd,
+        source.root,
         { timeoutMs: SNAPSHOT_TIMEOUT_MS },
       ),
       '案の差分を作れませんでした',

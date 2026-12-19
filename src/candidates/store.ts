@@ -92,21 +92,23 @@ function isComparison(value: unknown): value is StoredComparison {
 }
 
 /**
- * 保存した比較を読む。形の合わないものは捨てる。再読み込みの前に始め終えていなかった案は失敗に
- * し、待っていた案は利用者が続けるまで始めない。
+ * 保存した比較を読む。形の合わないものは捨てる。再読み込みの前に会話が開いていなかった案は
+ * 失敗にし、待っていた案は利用者が続けるまで始めない。
  */
 export function loadComparisons(memento: CandidateMemento): StoredComparison[] {
   const raw = memento.get(CANDIDATES_KEY);
   if (!Array.isArray(raw)) return [];
   return raw.filter(isComparison).map((comparison) => {
     const candidates = comparison.candidates.map((candidate) =>
-      candidate.phase === 'starting'
-        ? {
-            ...candidate,
-            phase: 'failed' as const,
-            error: '開始の途中でウィンドウが再読み込みされました。',
-          }
-        : candidate,
+      candidate.phase !== 'starting'
+        ? candidate
+        : candidate.threads.length > 0
+          ? { ...candidate, phase: 'started' as const }
+          : {
+              ...candidate,
+              phase: 'failed' as const,
+              error: '開始の途中でウィンドウが再読み込みされました。',
+            },
     );
     return {
       ...comparison,

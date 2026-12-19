@@ -94,8 +94,9 @@ const usage = (conversation: string, turnId: string, totalTokens: number) => ({
 /** 2案を始めて、どちらも止まったところまで進める。 */
 async function settled(
   overrides: Partial<CandidateStart> = {},
+  deps: Partial<CandidateDeps> = {},
 ): Promise<{ service: CandidateComparisons; id: string; first: string; second: string }> {
-  const service = create();
+  const service = create(deps);
   const id = (await service.start(input(overrides)))!;
   await vi.waitFor(() => expect(states(service)).toEqual(['running', 'running']));
   const [first, second] = service.list()[0]!.candidates.map((candidate) => candidate.cwd!);
@@ -231,6 +232,40 @@ describe('複数案の並行実行（Issue #2439）', () => {
     expect(service.list()[0]!.candidates[0]).toMatchObject({ error: '開けません' });
   });
 
+  it('会話が開いた後に開始が失敗しても、その会話の結果を比べられる', async () => {
+    const open = launch.getMockImplementation()!;
+    launch.mockImplementationOnce(async (request) => {
+      await open(request);
+      throw new Error('応答がありません');
+    });
+    const service = create();
+    await service.start(input());
+    await vi.waitFor(() => expect(states(service)).toEqual(['running', 'running']));
+    const [one] = service.list()[0]!.candidates;
+    expect(one).toMatchObject({ error: '応答がありません', threadId: 't1' });
+    setBusy(service, one!.cwd!, false);
+    expect(states(service)).toEqual(['stopped', 'running']);
+  });
+
+  it('開始の途中で再読み込みしたら、会話が開いていた案だけを引き継ぐ', async () => {
+    const service = create();
+    await service.start(input());
+    await vi.waitFor(() => expect(states(service)).toEqual(['running', 'running']));
+    service.dispose();
+    const [comparison] = stored as StoredComparison[];
+    stored = [
+      {
+        ...comparison!,
+        candidates: comparison!.candidates.map((candidate, index) => ({
+          ...candidate,
+          phase: 'starting',
+          threads: index === 0 ? candidate.threads : [],
+        })),
+      },
+    ];
+    expect(states(create())).toEqual(['running', 'failed']);
+  });
+
   it('再読み込みの後は、続けるまで待っている案を始めない', async () => {
     const before = create();
     await before.start(input({ parallel: 1 }));
@@ -276,6 +311,21 @@ describe('受入の確認（Issue #2439）', () => {
     await service.inspect(id);
     const [one, two] = service.list()[0]!.candidates;
     expect([one!.verdict?.stale, two!.verdict?.stale]).toEqual([true, false]);
+  });
+
+  it('1つの案を確かめられなくても、残りの案を確かめる', async () => {
+    const runCommand = vi
+      .fn<CandidateDeps['runCommand']>(runVerifyCommand)
+      .mockRejectedValueOnce(new Error('起動できません'));
+    const { service, id } = await settled({ command: 'true' }, { runCommand });
+    await (
+      await service.verify(id)
+    ).done;
+    const verdicts = service.list()[0]!.candidates.map((candidate) => candidate.verdict);
+    expect(verdicts).toMatchObject([
+      { outcome: 'unknown', reason: '起動できません' },
+      { outcome: 'pass' },
+    ]);
   });
 
   it('終了コードが無い結果は、不合格ではなく未確認にする', async () => {

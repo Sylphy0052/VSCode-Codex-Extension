@@ -389,7 +389,7 @@ Codexだけを使う場合も同様で、Claude Code側の導線（履歴ビュ�
 
 ### 同じ課題の複数案を比べる
 
-Claude CodeとCodexに同じ課題を並行して解かせ、結果を比べて1案だけを採用する機能。gitリポジトリで使う。VS CodeのMission Controlだけで使え、ブラウザー版では使えない。
+Claude CodeとCodexに同じ課題を並行して解かせ、結果を比べて1案だけを採用する機能。commitが1件以上あるgitリポジトリで使う。VS CodeのMission Controlだけで使え、ブラウザー版では使えない。
 
 1. Mission Controlの「複数案」を押し、フォルダーと課題を入れる。案は2〜4個で、案ごとにCLI、モデル、effort、承認方針を選べる。受入の確認コマンド（例: `npm ci && npm test`）は任意
 2. 「案を作る…」を押し、確認に出たフォルダーと基点のcommitを見て進める。案ごとに新しいworktreeを作り、同じ課題を送る

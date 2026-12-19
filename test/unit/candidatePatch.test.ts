@@ -8,6 +8,7 @@ import {
   captureCandidate,
   checkPatch,
   readPatchPreview,
+  removeStaleTempDirs,
   withPatch,
 } from '../../src/candidates/patch';
 import { nodeGitCommandRunner as git } from '../../src/orchestrator/worktree';
@@ -61,13 +62,43 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe('案の差分（Issue #2439）', () => {
+  it('案が`.git`を自分の用意した場所へ向けたら、そこの設定のコマンドを動かさずに止める', async () => {
+    const evil = path.join(first, 'evil');
+    const marker = path.join(dir, 'ran');
+    const admin = run(first, 'rev-parse', '--absolute-git-dir').trim();
+    fs.cpSync(path.join(main, '.git'), evil, { recursive: true });
+    run(main, '--git-dir', evil, 'config', 'filter.x.clean', `touch '${marker}'; cat`);
+    write(first, '.gitattributes', '* filter=x\n');
+    write(first, 'text.txt', 'changed\n');
+    const pointTo = (target: string): void => write(first, '.git', `gitdir: ${target}\n`);
+
+    // 別のリポジトリそのもの、その中のworktree、本物の共有部を指す偽のworktree
+    const fake = path.join(first, 'fake');
+    fs.cpSync(admin, fake, { recursive: true });
+    write(fake, 'commondir', path.join(main, '.git'));
+    for (const target of [evil, path.join(evil, 'worktrees', path.basename(admin)), fake]) {
+      pointTo(target);
+      await expect(captureCandidate({ root: main, cwd: first, base }, git)).rejects.toThrow(
+        '適用先のリポジトリのものではありません',
+      );
+    }
+    expect(fs.existsSync(marker)).toBe(false);
+
+    // `.git`は本物のまま、共有部の場所だけを書き換える
+    pointTo(admin);
+    write(admin, 'commondir', evil);
+    await captureCandidate({ root: main, cwd: first, base }, git);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect((await captureCandidate({ root: main, cwd: first, base }, git)).files).not.toEqual([]);
+  });
+
   it('2つの案の変更が混ざらず、案のindexも変えない', async () => {
     write(first, 'text.txt', 'a\nfirst\nc\nd\ne\nf\ng\nh\ni\nj\n');
     write(second, 'new.txt', 'second\n');
     const before = [status(first), status(second)];
     const [one, two] = await Promise.all([
-      captureCandidate(first, base, git),
-      captureCandidate(second, base, git),
+      captureCandidate({ root: main, cwd: first, base }, git),
+      captureCandidate({ root: main, cwd: second, base }, git),
     ]);
     expect(one.files).toEqual([{ path: 'text.txt', added: 1, deleted: 1 }]);
     expect(two.files).toEqual([{ path: 'new.txt', added: 1, deleted: 0 }]);
@@ -75,18 +106,39 @@ describe('案の差分（Issue #2439）', () => {
     expect(status(main)).toBe('');
   });
 
+  it('日本語・空白・タブ・改行を含む名前のファイルを、そのままの名前で読んで運ぶ', async () => {
+    const names = ['日本語 の名前.txt', 'tab\tname.txt', 'line\nbreak.txt'];
+    for (const name of names) write(first, name, `${name}\n`);
+    const { tree, files } = await captureCandidate({ root: main, cwd: first, base }, git);
+    expect(files.map((file) => file.path).sort()).toEqual([...names].sort());
+    await withPatch({ root: main, base, tree }, git, (file) => applyPatch(main, file, git));
+    for (const name of names) expect(read(main, name).toString()).toBe(`${name}\n`);
+  });
+
+  it('1日より前に残った一時フォルダーだけを消す', async () => {
+    const parent = path.join(dir, 'tmp');
+    const names = ['agent-candidate-old', 'agent-candidate-new', 'other-old'];
+    for (const name of names) fs.mkdirSync(path.join(parent, name), { recursive: true });
+    const old = new Date(Date.now() - 25 * 60 * 60_000);
+    for (const name of names.filter((item) => item.endsWith('old'))) {
+      fs.utimesSync(path.join(parent, name), old, old);
+    }
+    await removeStaleTempDirs(Date.now(), parent);
+    expect(fs.readdirSync(parent).sort()).toEqual(['agent-candidate-new', 'other-old']);
+  });
+
   it('案がcommitした分と未コミットの分の両方を、基点からの差として読む', async () => {
     write(first, 'text.txt', 'a\ncommitted\nc\nd\ne\nf\ng\nh\ni\nj\n');
     run(first, 'commit', '-qam', 'work');
     write(first, '日本 語.txt', 'new\n');
-    const snapshot = await captureCandidate(first, base, git);
+    const snapshot = await captureCandidate({ root: main, cwd: first, base }, git);
     expect(snapshot.files.map((file) => file.path).sort()).toEqual(['text.txt', '日本 語.txt']);
   });
 
   it('無視の対象でも追跡中のファイルは読み、無視された新しいファイルは含めない', async () => {
     write(first, 'forced.txt', 'changed\n');
     write(first, 'ignored.txt', 'secret\n');
-    const snapshot = await captureCandidate(first, base, git);
+    const snapshot = await captureCandidate({ root: main, cwd: first, base }, git);
     expect(snapshot.files.map((file) => file.path)).toEqual(['forced.txt']);
   });
 
@@ -107,15 +159,17 @@ describe('案の差分（Issue #2439）', () => {
       '-m',
       'x',
     );
-    expect((await captureCandidate(first, base, git)).hasSubmodule).toBe(true);
-    expect((await captureCandidate(second, base, git)).hasSubmodule).toBe(false);
+    expect((await captureCandidate({ root: main, cwd: first, base }, git)).hasSubmodule).toBe(true);
+    expect((await captureCandidate({ root: main, cwd: second, base }, git)).hasSubmodule).toBe(
+      false,
+    );
   });
 });
 
 describe('案の適用（Issue #2439）', () => {
   const adopt = async (cwd: string): Promise<string | undefined> => {
-    const { tree } = await captureCandidate(cwd, base, git);
-    return withPatch({ cwd, base, tree }, git, (file) => applyPatch(main, file, git));
+    const { tree } = await captureCandidate({ root: main, cwd, base }, git);
+    return withPatch({ root: main, base, tree }, git, (file) => applyPatch(main, file, git));
   };
 
   it('文字コード・バイナリ・削除・実行ビット・末尾の空白をそのまま運ぶ', async () => {
@@ -148,8 +202,8 @@ describe('案の適用（Issue #2439）', () => {
     write(first, 'text.txt', 'a\nfirst\nc\nd\ne\nf\ng\nh\ni\nj\n');
     write(first, 'bin.dat', Buffer.from([9]));
     write(first, 'a-new.txt', 'new\n');
-    const { tree } = await captureCandidate(first, base, git);
-    await withPatch({ cwd: first, base, tree }, git, async (file) => {
+    const { tree } = await captureCandidate({ root: main, cwd: first, base }, git);
+    await withPatch({ root: main, base, tree }, git, async (file) => {
       expect(await checkPatch(main, file, git)).toContain('text.txt');
       expect(await applyPatch(main, file, git)).toContain('text.txt');
     });
@@ -162,8 +216,8 @@ describe('案の適用（Issue #2439）', () => {
 
   it('画面へ出す差分だけを上限で切り、切ったことを返す', async () => {
     write(first, 'new.txt', 'あいう\n'.repeat(100));
-    const { tree } = await captureCandidate(first, base, git);
-    await withPatch({ cwd: first, base, tree }, git, async (file) => {
+    const { tree } = await captureCandidate({ root: main, cwd: first, base }, git);
+    await withPatch({ root: main, base, tree }, git, async (file) => {
       const cut = await readPatchPreview(file, 400);
       expect(cut.truncated).toBe(true);
       expect(cut.diff.endsWith('\n')).toBe(true);
