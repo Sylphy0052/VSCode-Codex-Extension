@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import { formatAmount } from '../../view/formatAmount';
 import type {
@@ -38,6 +38,14 @@ export function AutoModelRow(props: {
   const [amount, setAmount] = useState(
     settings === undefined ? '' : String(settings.budget.amount),
   );
+  const budget = settings?.budget.amount;
+  // 別の画面で設定が変わったら合わせる。解除されたときは、有効にし直せるよう値を残す
+  useEffect(() => {
+    if (settings === undefined) return;
+    setLight(settings.light);
+    setHeavy(settings.heavy);
+    setAmount(String(settings.budget.amount));
+  }, [settings?.light, settings?.heavy, budget]);
   const parsed = Number(amount);
   const isAmountValid = amount !== '' && Number.isFinite(parsed) && parsed > 0;
   const isSameModel = light !== '' && light === heavy;
@@ -58,6 +66,9 @@ export function AutoModelRow(props: {
           {`${label}: ${m.label}`}
         </option>
       ))}
+      {value === '' || models.some((m) => m.slug === value) ? null : (
+        <option value={value}>{`${label}: ${value}（候補にありません）`}</option>
+      )}
     </select>
   );
   return (

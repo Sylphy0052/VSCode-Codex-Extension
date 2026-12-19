@@ -36,6 +36,8 @@ async function setup(store = new AutoModelStore()) {
     onSwitching: (): void | Promise<unknown> => undefined,
     classified: 0,
     stops: [] as string[],
+    notes: [] as string[],
+    undoError: undefined as Error | undefined,
   };
   const host: AutoModelHost = {
     provider: 'claude',
@@ -50,11 +52,12 @@ async function setup(store = new AutoModelStore()) {
       fake.switched.push(model);
       await fake.onSwitching();
       return () => {
+        if (fake.undoError !== undefined) return Promise.reject(fake.undoError);
         fake.model = before;
         return Promise.resolve();
       };
     },
-    note: () => undefined,
+    note: (text) => void fake.notes.push(text),
     stopped: (text) => void fake.stops.push(text),
     warn: () => undefined,
     usedPercent: () => undefined,
@@ -140,6 +143,16 @@ describe('AutoModelRunner（Issue #2426）', () => {
     expect(fake.model).toBe('light-1');
     runner.observe({ ...fake.state, observedModel: { model: 'light-1', source: 'messageStart' } });
     expect(runner.session()).toMatchObject({ settings: { light: 'light-1' }, history: [] });
+  });
+
+  it('元のモデルへ戻せなくても、済んだ送信を失敗にしない', async () => {
+    const { fake, prepare } = await setup();
+    fake.undoError = new Error('戻せない');
+    const prepared = await prepare();
+    fake.state = { ...fake.state, busy: true };
+    if (prepared.kind !== 'send') throw new Error('送れない');
+    await expect(prepared.onSent('queued')).resolves.toBeUndefined();
+    expect(fake.notes.at(-1)).toContain('戻せない');
   });
 
   it('CLIの休止を待つために待ち行列へ入ったときは、選んだモデルのまま記録する', async () => {

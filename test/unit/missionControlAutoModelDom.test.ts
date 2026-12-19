@@ -37,16 +37,26 @@ function show(autoModel: McAutoModel) {
   });
   window.eval(bundle ?? '');
   const changes: (McAutoModelRequest | null)[] = [];
-  (window as unknown as { mount: (props: unknown) => void }).mount({
-    autoModel,
-    models: MODELS,
-    disabled: false,
-    onChange: (value: McAutoModelRequest | null) => changes.push(value),
-  });
+  const render = (next: McAutoModel): void =>
+    (window as unknown as { mount: (props: unknown) => void }).mount({
+      autoModel: next,
+      models: MODELS,
+      disabled: false,
+      onChange: (value: McAutoModelRequest | null) => changes.push(value),
+    });
+  render(autoModel);
   const { document } = window;
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   return {
     changes,
+    update: async (next: McAutoModel) => {
+      render(next);
+      await settle();
+    },
+    values: () =>
+      [...document.querySelectorAll<HTMLSelectElement | HTMLInputElement>('select, input')].map(
+        (field) => field.value,
+      ),
     root: document.getElementById('root')!,
     apply: () => document.querySelector<HTMLButtonElement>('[data-auto-model-apply]')!,
     off: () => document.querySelector<HTMLButtonElement>('[data-auto-model-off]'),
@@ -103,6 +113,21 @@ describe('モデルの自動選択の設定欄（Issue #2426）', () => {
     expect(text).toContain('使用: heavy-1（見込み0.0123 USD）');
     view.off()?.click();
     expect(view.changes).toEqual([null]);
+  });
+
+  it('外で変わった設定に合わせ、候補に無いモデルも表示し、解除後は値を残す', async () => {
+    const settings = (light: string, amount: number) => ({
+      light,
+      heavy: 'heavy-1',
+      budget: { amount, currency: 'USD' },
+    });
+    const view = show({ settings: settings('light-1', 1), history: [] });
+    expect(view.values()).toEqual(['light-1', 'heavy-1', '1']);
+    await view.update({ settings: settings('gone-1', 2), history: [] });
+    expect(view.values()).toEqual(['gone-1', 'heavy-1', '2']);
+    expect(view.root.textContent).toContain('gone-1（候補にありません）');
+    await view.update({ history: [] });
+    expect(view.values()).toEqual(['gone-1', 'heavy-1', '2']);
   });
 
   it('受信側は、形の違う依頼を受け付けない', () => {

@@ -279,7 +279,14 @@ export class AutoModelRunner {
       if (this.watch === watch) {
         this.watch = undefined;
       }
-      await undo();
+      // 送信の成否はもう決まっている。戻せなくても、その結果を変えない
+      try {
+        await undo();
+      } catch (error) {
+        const failure = `元のモデルへ戻せませんでした: ${errorText(error)}`;
+        this.host.warn(failure);
+        this.host.note(`モデルの自動選択: ${failure}`);
+      }
     };
     return {
       kind: 'send',
