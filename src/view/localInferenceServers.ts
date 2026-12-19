@@ -38,7 +38,8 @@ export function serverSessions(
 ): ServerSession[] {
   return windows.flatMap(({ windowId, sessions }) =>
     sessions.map(({ provider, threadId, title, activity, localBaseUrl }) => {
-      const endpointId = store.get(provider, threadId)?.endpointId;
+      const selection = store.get(provider, threadId);
+      const endpointId = selection?.endpointId;
       const baseUrl =
         localBaseUrl ?? endpoints.find((endpoint) => endpoint.id === endpointId)?.baseUrl;
       return {
@@ -50,6 +51,7 @@ export function serverSessions(
         baseUrl,
         // 古い版のウィンドウの会話で、その接続先の登録が消えている場合など
         ...(endpointId !== undefined && baseUrl === undefined ? { isEndpointUnknown: true } : {}),
+        ...(selection === undefined ? {} : { modelId: selection.modelId }),
       };
     }),
   );
@@ -177,6 +179,21 @@ function withProgress<T>(title: string, run: () => Promise<T>): Thenable<T> {
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, run);
 }
 
+/** 推論先が1つも登録されていないときの案内。 */
+export async function offerEndpointSettings(): Promise<void> {
+  const openSettings = '設定を開く';
+  const answer = await vscode.window.showInformationMessage(
+    'ローカルの推論先が登録されていません。設定 agent.localInference.endpoints に追加してください',
+    openSettings,
+  );
+  if (answer === openSettings) {
+    await vscode.commands.executeCommand(
+      'workbench.action.openSettings',
+      'agent.localInference.endpoints',
+    );
+  }
+}
+
 /** コマンド「ローカルの推論サーバーを起動・停止…」。 */
 export async function manageInferenceServers(
   servers: InferenceServers,
@@ -184,17 +201,7 @@ export async function manageInferenceServers(
 ): Promise<void> {
   const items = await listServers(servers, endpoints);
   if (items.length === 0) {
-    const openSettings = '設定を開く';
-    const answer = await vscode.window.showInformationMessage(
-      'ローカルの推論先が登録されていません。設定 agent.localInference.endpoints に追加してください',
-      openSettings,
-    );
-    if (answer === openSettings) {
-      await vscode.commands.executeCommand(
-        'workbench.action.openSettings',
-        'agent.localInference.endpoints',
-      );
-    }
+    await offerEndpointSettings();
     return;
   }
   const picked = await vscode.window.showQuickPick(items, {

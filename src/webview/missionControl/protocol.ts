@@ -1725,6 +1725,8 @@ export type McWebviewMessage =
       action: 'start' | 'stop';
       generation?: string | undefined;
     }
+  /** モデルの取得・削除の画面をVS Codeに出す（Issue #2434）。 */
+  | { type: 'manageModels'; seq: number; endpointId: string }
   | ({ type: 'previewPreset'; seq: number } & McLaunchRequest)
   /** 起動値の採用元を開く（Issue #2405）。開く先は拡張ホストが許可表から決める。 */
   | {

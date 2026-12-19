@@ -76,6 +76,8 @@ describe('checkWebMessage', () => {
     // 停止の確認はVS Codeに出る（Issue #2435）
     { type: 'localServer', seq: 2, endpointId: 'gpu', action: 'stop', generation: 'g' },
     { type: 'localServer', seq: 2, endpointId: 'gpu' },
+    // 取得・削除の確認はVS Codeに出る（Issue #2434）
+    { type: 'manageModels', seq: 2, endpointId: 'gpu' },
     { type: 'runTaskOp', seq: 2, op: 'stop', runId: 'r', taskId: 't' },
     { type: 'runOp', seq: 2, op: 'switch', runId: 'r' },
     { type: 'runOp', seq: 2, op: 'suspend', runId: 'r' },

@@ -615,6 +615,12 @@
         "icon": "$(server-process)"
       },
       {
+        "command": "agent.localInference.manageModels",
+        "title": "ローカルのモデルを取得・削除…",
+        "category": "Agent",
+        "icon": "$(package)"
+      },
+      {
         "command": "agent.missionControl.open",
         "title": "Mission Controlを開く",
         "category": "Agent",
