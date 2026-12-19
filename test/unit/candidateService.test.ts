@@ -205,6 +205,24 @@ describe('複数案の並行実行（Issue #2439）', () => {
     expect(launch).toHaveBeenCalledTimes(1);
   });
 
+  it('費用は会話の累計を使い、ターンごとの費用と二重に数えない。会話を閉じても残す', async () => {
+    const { service } = await settled();
+    const turn = (conversation: string, costUsd: number) => ({
+      ...usage(conversation, 'turn1', 10),
+      models: [{ model: 'm', totalTokens: 10, costUsd }],
+    });
+    service.recordUsage(turn('t1', 0.2));
+    service.recordUsage(turn('t2', 0.3));
+    sessions = sessions.map((session) =>
+      session.threadId === 't1' ? { ...session, costUsd: 0.5 } : session,
+    );
+    service.observe();
+    sessions = [];
+    service.observe();
+    const costs = () => service.list()[0]!.candidates.map((candidate) => candidate.costUsd);
+    expect(costs()).toEqual([0.5, 0.3]);
+  });
+
   it('1つの案を始められなくても、ほかの案は続ける', async () => {
     launch.mockResolvedValueOnce({ ok: false, error: '開けません' });
     const service = create();

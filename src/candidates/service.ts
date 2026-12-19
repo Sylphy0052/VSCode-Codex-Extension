@@ -54,6 +54,8 @@ export interface CandidateSession {
   cwd: string;
   busy: boolean;
   needsReply: boolean;
+  /** 会話の累計の費用（USD）。 */
+  costUsd?: number | undefined;
 }
 
 export interface CandidateConfirmation {
@@ -99,6 +101,17 @@ const sum = (values: readonly (number | undefined)[]): number | undefined => {
 
 const tokensOf = (candidate: StoredCandidate): number | undefined =>
   sum(Object.values(candidate.turns).map((turn) => turn.tokens));
+
+/** 会話の最初のターンは、ターンごとの費用が不明になる。会話の累計があれば、そちらを使う。 */
+function costOf({ turns, costs = {} }: StoredCandidate): number | undefined {
+  const covered = Object.keys(costs);
+  return sum([
+    ...Object.values(costs),
+    ...Object.entries(turns)
+      .filter(([key]) => !covered.some((threadId) => key.startsWith(`${threadId}:`)))
+      .map(([, turn]) => turn.costUsd),
+  ]);
+}
 
 function turnTotal(report: TurnUsageReport): TurnTotal {
   return {
@@ -622,6 +635,11 @@ export class CandidateComparisons {
       .filter((threadId) => !candidate.threads.includes(threadId));
     if (added.length > 0) candidate.threads = [...candidate.threads, ...added];
     let changed = added.length > 0;
+    for (const { threadId, costUsd } of own) {
+      if (costUsd === undefined || candidate.costs?.[threadId] === costUsd) continue;
+      candidate.costs = { ...candidate.costs, [threadId]: costUsd };
+      changed = true;
+    }
     if (own.some((session) => session.busy)) {
       changed ||= !candidate.sawRunning || candidate.settledAt !== undefined;
       candidate.sawRunning = true;
@@ -678,7 +696,7 @@ export class CandidateComparisons {
           startedAt: candidate.startedAt,
           stoppedAt: candidate.settledAt,
           tokens: tokensOf(candidate),
-          costUsd: sum(Object.values(candidate.turns).map((turn) => turn.costUsd)),
+          costUsd: costOf(candidate),
           changes: candidate.snapshot?.changes,
           verdict: this.verdictOf(candidate),
           verifying: this.verifying.has(comparison.id),

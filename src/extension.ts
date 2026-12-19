@@ -3400,6 +3400,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     cwd: string,
     prompt: string,
     launchSettings: EffectiveLaunchSettings | undefined,
+    background = false,
   ): Promise<string | undefined> => {
     // 起動オプション（Issue #2149の2）は`agent.openPresetChat`と同じく`taskConfig`で渡す
     if (provider === 'codex') {
@@ -3428,6 +3429,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             launchSettings?.confirmSend,
             profileId,
             launchSettings?.local,
+            background,
           );
     }
     const config: ClaudeConfig | undefined =
@@ -3451,6 +3453,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           launchSettings?.confirmSend,
           launchSettings?.profile,
           launchSettings?.local,
+          background,
         );
   };
   // 起動値に効くCLIの設定ファイル（採用元を開く・確認のやり直し。Issue #2405）
@@ -3526,10 +3529,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         (session) => session.cwd,
       ),
     // Todoからの起動（Issue #2180）は送らずに入力欄へ入れる。先に会話を開いてから入れる
-    open: (provider, cwd, prompt, launchSettings, draft) =>
+    open: (provider, cwd, prompt, launchSettings, draft, background) =>
       openSessionWithDraft(
         {
-          open: openMissionControlChat,
+          open: (p, dir, text, settings) =>
+            openMissionControlChat(p, dir, text, settings, background),
           insertDraft: (p, id, text) =>
             (p === 'codex' ? chat : claudeChat).insertComposerDraft(id, text),
           warn: (message) => log.warn(message),
@@ -3567,6 +3571,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       cwd: cwd ?? '',
       busy: activity !== 'idle',
       needsReply: activity === 'approvalPending',
+      costUsd:
+        provider === 'claude'
+          ? claudeChat.getChatState(threadId)?.sessionCost?.totalCostUsd
+          : undefined,
     })),
     ...[...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()].flatMap(
       ({ provider, threadId, cwd, request }) =>
@@ -3585,9 +3593,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         ok: false,
         error: '作業フォルダーを作れません。',
       },
-    // 案の作業フォルダーと設定は、次の新規起動の候補や既定値にしない
+    // 案の作業フォルダーと設定は、次の新規起動の候補や既定値にしない。待っていた案が後から
+    // 始まっても、見ているタブを隠さない
     launch: async (request) => {
-      const result = await missionControlLauncher.launch(request, { remember: false });
+      const result = await missionControlLauncher.launch(request, {
+        remember: false,
+        background: true,
+      });
       if (!result.ok) return result;
       return result.threadId === undefined
         ? { ok: false, error: '会話を開けませんでした。' }

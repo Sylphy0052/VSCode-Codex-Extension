@@ -2007,13 +2007,14 @@ export class ClaudeChatViewManager
     cwd: string,
     config?: ClaudeConfig,
     profileId?: string,
+    preserveFocus = false,
   ): Promise<string | undefined> {
     if (profileId === undefined || profileId === '') {
-      return this.openNew(cwd, config);
+      return this.openNew(cwd, config, undefined, preserveFocus);
     }
     const profile = await this.resolveProfileLaunch(profileId, cwd);
     if (profile === undefined) return undefined;
-    return this.openNew(cwd, config, undefined, false, undefined, undefined, profile);
+    return this.openNew(cwd, config, undefined, preserveFocus, undefined, undefined, profile);
   }
 
   /**
@@ -2027,10 +2028,12 @@ export class ClaudeChatViewManager
     confirmSend?: () => Promise<boolean>,
     profileId?: string,
     local?: LocalInferenceChoice,
+    /** 見ているタブを隠さず、背面で開く（Issue #2439）。ローカルの推論先では使わない。 */
+    preserveFocus = false,
   ): Promise<string | undefined> {
     const sessionId =
       local === undefined
-        ? await this.openNewWithProfile(cwd, config, profileId)
+        ? await this.openNewWithProfile(cwd, config, profileId, preserveFocus)
         : await this.openNewLocal(cwd, local, config);
     if (sessionId === undefined) return undefined;
     if (confirmSend && !(await confirmSend())) return undefined;

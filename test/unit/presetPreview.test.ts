@@ -213,4 +213,31 @@ describe('起動前のプリセット確認（#2394）', () => {
       );
     },
   );
+
+  it.each([
+    [undefined, undefined, 2],
+    [{ remember: false, background: true }, true, 0],
+  ])('起動の指定%jを、会話の開き方と記憶へ反映する', async (options, background, updates) => {
+    const open = vi.fn(async (..._args: unknown[]) => 'session');
+    const update = vi.fn(async () => undefined);
+    const launcher = createMissionControlLauncher({
+      catalog: async () => catalog('claude'),
+      loadModels: vi.fn(),
+      open,
+      globalState: { get: vi.fn(), update, keys: () => [] },
+      historyCwds: async () => [],
+      sessionCwds: () => [],
+      resolveRepo: () => ({ key: 'a', label: 'a', full: process.cwd() }),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
+    });
+    const request = {
+      provider: 'claude' as const,
+      cwd: process.cwd(),
+      prompt: 'hello',
+      worktree: false,
+    };
+    expect(await launcher.launch(request, options)).toMatchObject({ ok: true });
+    expect(open.mock.calls[0]?.[5]).toBe(background);
+    expect(update).toHaveBeenCalledTimes(updates);
+  });
 });

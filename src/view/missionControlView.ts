@@ -1,3 +1,4 @@
+import { trackChatPanel } from './backgroundPanelTabs';
 import { MissionControlArtifacts } from './missionControlArtifacts';
 import { MissionControlDocuments } from './missionControlDocuments';
 import {
@@ -188,8 +189,14 @@ export interface McLaunchPort {
     key: McPresetRow['key'],
     origin: McSettingOrigin,
   ): Promise<string | undefined>;
-  /** `remember: false`なら、最近使ったrepoと前回の起動オプションに残さない。 */
-  launch(request: McLaunchRequest, options?: { remember?: boolean }): Promise<McLaunchResult>;
+  /**
+   * `remember: false`なら、最近使ったrepoと前回の起動オプションに残さない。
+   * `background: true`なら、見ているタブを隠さずに会話を開く。
+   */
+  launch(
+    request: McLaunchRequest,
+    options?: { remember?: boolean; background?: boolean },
+  ): Promise<McLaunchResult>;
   /** `baseCommit`からworktreeを作る（複数案の比較。Issue #2439）。会話は開かない。 */
   createWorktree?(
     cwd: string,
@@ -474,6 +481,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
     trackWebviewInputFocus(panel);
+    // 背面で開いた会話のタブに隠されたとき、表示し直せるようにする（Issue #2439）
+    trackChatPanel(panel);
     let wasVisible = panel.visible;
     panel.webview.html = renderMissionControlHtml(
       panel.webview,

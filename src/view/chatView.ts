@@ -2404,6 +2404,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     profileId?: string,
     /** ローカルの推論先で始めるときの選択（Issue #2422）。 */
     local?: LocalInferenceChoice,
+    /** 見ているタブを隠さず、背面で開く（Issue #2439）。ローカルの推論先では使わない。 */
+    preserveFocus = false,
   ): Promise<string | undefined> {
     if (local !== undefined && profileId !== undefined) {
       this.reportProfileFailure('プロファイルとローカルの推論先は、同時に使えません');
@@ -2411,7 +2413,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     const threadId =
       local === undefined
-        ? await this.openNew(cwd, config, undefined, false, undefined, profileId)
+        ? await this.openNew(cwd, config, undefined, preserveFocus, undefined, profileId)
         : await this.openNewLocal(cwd, local, config);
     return this.sendFirstPrompt(threadId, prompt, beforeSend, confirmSend);
   }

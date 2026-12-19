@@ -81,6 +81,7 @@ export interface MissionControlLauncherDeps {
   /**
    * 既存の`openNew` / `openNewWithPrompt`で会話を開く。`settings`があればその設定で開く。
    * `draft`があれば送らずに入力欄へ入れる（Issue #2180）。
+   * `background`なら、見ているタブを隠さずに開く（Issue #2439）。
    */
   open(
     provider: McProvider,
@@ -88,6 +89,7 @@ export interface MissionControlLauncherDeps {
     prompt: string,
     settings?: EffectiveLaunchSettings,
     draft?: string,
+    background?: boolean,
   ): Promise<string | undefined>;
   /** model・プリセット・拡張機能の設定（起動オプションの候補と検証に使う）。 */
   loadModels(): Promise<void>;
@@ -242,7 +244,10 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
           ...worktreeDeps,
           isDirectory,
           beforeOpen: recheck,
-          open: deps.open,
+          open: options?.background
+            ? (provider, cwd, prompt, settings, draft) =>
+                deps.open(provider, cwd, prompt, settings, draft, true)
+            : deps.open,
         },
         resolved,
       );

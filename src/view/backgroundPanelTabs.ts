@@ -18,7 +18,7 @@ export interface BackgroundOpenPlan {
 }
 
 /**
- * 表示し直しに使う本拡張のwebviewパネル（チャットとKanban）。Codex版とClaude版の管理クラスは
+ * 表示し直しに使う本拡張のwebviewパネル（チャット・Kanban・Mission Control）。Codex版とClaude版の管理クラスは
  * 別々にパネルを持つため、どのタブが見られていても引けるようモジュールで共有する。
  */
 const chatPanels = new Set<vscode.WebviewPanel>();

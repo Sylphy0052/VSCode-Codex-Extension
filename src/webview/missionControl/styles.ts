@@ -270,8 +270,10 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .candidate-form fieldset { min-width: 0; display: grid; gap: 6px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
 .candidate-scroll { overflow-x: auto; }
 .candidate-scroll table { width: 100%; }
-.candidate-scroll th { text-align: left; padding: 2px 10px 2px 0; }
-.candidate-scroll td { vertical-align: top; padding: 6px 10px 6px 0; border-top: 1px solid var(--vscode-panel-border); overflow-wrap: anywhere; }
+.candidate-scroll th { text-align: left; padding: 2px 10px 2px 0; white-space: nowrap; }
+.candidate-scroll td { vertical-align: top; padding: 6px 10px 6px 0; border-top: 1px solid var(--vscode-panel-border); }
+.candidate-scroll td:last-child { width: 40%; }
+.candidate-scroll .error, .candidate-scroll li, .candidate-path { overflow-wrap: anywhere; }
 .candidate-scroll ul { margin: 4px 0; padding-left: 18px; max-height: 30vh; overflow-y: auto; }
 .candidate-text { margin: 4px 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .candidate-path { color: var(--vscode-descriptionForeground); font-size: 11px; }

@@ -35,6 +35,8 @@ export interface StoredCandidate {
   sawRunning: boolean;
   /** ターンごとの利用量。CLIが同じターンを送り直すので、ターンのIDで置き換える。 */
   turns: Record<string, TurnTotal>;
+  /** 会話ごとの累計の費用（USD）。届いた会話は、ターンごとの費用より優先する。 */
+  costs?: Record<string, number> | undefined;
   snapshot?: { tree: string; changes: CandidateChanges } | undefined;
   verdict?: StoredVerdict | undefined;
   appliedAt?: number | undefined;
