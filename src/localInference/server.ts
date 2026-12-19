@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import type { LocateResult } from '../codex/cliLocator';
 import { withFileLock } from '../util/keyedStateFile';
 import type { SessionActivityState } from '../view/sessionActivity';
+import { reasonOf } from './errorText';
 import { OllamaRuntime } from './ollama';
 import {
   identifyProcess,
@@ -417,8 +418,4 @@ export class InferenceServers {
       ? undefined
       : 'この環境では、推論サーバーの起動と停止に対応していません。Ollamaを直接起動してください';
   }
-}
-
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

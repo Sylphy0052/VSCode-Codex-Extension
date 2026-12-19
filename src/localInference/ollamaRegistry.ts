@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { reasonOf } from './errorText';
 import type { FetchLike } from './ollama';
 import type { RuntimeResult } from './runtime';
 
@@ -13,7 +14,7 @@ const DEFAULT_NAMESPACE = 'library';
 const DEFAULT_TAG = 'latest';
 const REQUEST_TIMEOUT_MS = 15_000;
 /** 目録は数KB。異常に大きい応答を読み込まない。 */
-const MAX_MANIFEST_CHARS = 4 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 
 const MANIFEST_TYPE = 'application/vnd.docker.distribution.manifest.v2+json';
 const MANIFEST_LIST_TYPE = 'application/vnd.ollama.manifest.list.v2+json';
@@ -96,14 +97,28 @@ function readBlob(value: unknown): ModelBlob | undefined {
     : undefined;
 }
 
-function readManifest(text: string): RuntimeResult<ModelRelease> {
+/** 応答の本文を読む。上限を超えたら、残りを読まずに`undefined`を返す。 */
+async function readBody(response: Response, maxBytes: number): Promise<Buffer | undefined> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of (response.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > maxBytes) {
+      return undefined;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function readManifest(body: Buffer): RuntimeResult<ModelRelease> {
   const unreadable: RuntimeResult<ModelRelease> = {
     status: 'failed',
     message: '配布元の目録を読めませんでした',
   };
   let manifest: Record<string, unknown>;
   try {
-    const value: unknown = JSON.parse(text);
+    const value: unknown = JSON.parse(body.toString('utf8'));
     if (typeof value !== 'object' || value === null) {
       return unreadable;
     }
@@ -116,7 +131,7 @@ function readManifest(text: string): RuntimeResult<ModelRelease> {
     return {
       status: 'unsupported',
       message:
-        '環境ごとに複数の版を持つモデルです。どの版が選ばれるか事前に分からず、版と容量を確かめられないため取得できません',
+        '動かす環境によって中身が変わるモデルです。どれが選ばれるか事前に分からず、版と容量を確かめられないため取得できません',
     };
   }
   if (!Array.isArray(layers) || layers.length === 0) {
@@ -133,7 +148,7 @@ function readManifest(text: string): RuntimeResult<ModelRelease> {
   return {
     status: 'ok',
     data: {
-      digest: createHash('sha256').update(text, 'utf8').digest('hex'),
+      digest: createHash('sha256').update(body).digest('hex'),
       blobs: unique,
       totalBytes: unique.reduce((sum, blob) => sum + blob.size, 0),
     },
@@ -164,12 +179,11 @@ export async function fetchModelRelease(
     if (!response.ok) {
       return { status: 'failed', message: `配布元がHTTP ${response.status}を返しました` };
     }
-    const text = await response.text();
-    return text.length > MAX_MANIFEST_CHARS
+    const body = await readBody(response, MAX_MANIFEST_BYTES);
+    return body === undefined
       ? { status: 'failed', message: '配布元の目録が大きすぎます' }
-      : readManifest(text);
+      : readManifest(body);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return { status: 'failed', message: `配布元へ接続できませんでした（${reason}）` };
+    return { status: 'failed', message: `配布元へ接続できませんでした（${reasonOf(error)}）` };
   }
 }

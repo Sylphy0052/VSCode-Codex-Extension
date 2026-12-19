@@ -1,5 +1,6 @@
 import type { ProviderId } from '../provider/id';
 import type { LocalInferenceEndpoint } from './endpoint';
+import { reasonOf } from './errorText';
 import {
   prepareLocalLaunch,
   type LocalInferenceChoice,
@@ -123,8 +124,4 @@ export class LocalSessions {
     });
     this.decisions.set(sessionId, launch);
   }
-}
-
-export function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

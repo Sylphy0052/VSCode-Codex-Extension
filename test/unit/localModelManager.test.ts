@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import {
   modelNameKey,
   parseModelName,
 } from '../../src/localInference/ollamaRegistry';
+import { PULL_HEARTBEAT_MS } from '../../src/localInference/pullRecord';
 import type { InstalledModel, RunningModel, RuntimeResult } from '../../src/localInference/runtime';
 import type { ServerSession } from '../../src/localInference/server';
 
@@ -26,7 +27,10 @@ let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'model-manager-'));
 });
-afterEach(() => rm(dir, { recursive: true, force: true }));
+afterEach(async () => {
+  vi.useRealTimers();
+  await rm(dir, { recursive: true, force: true });
+});
 
 /** 1つの保存先を持つ、偽の推論先。`managers`を増やすと、別のウィンドウになる。 */
 class FakeHost {
@@ -44,6 +48,8 @@ class FakeHost {
   deleted: string[] = [];
   /** 取得を途中で待たせる。 */
   gate: Promise<void> = Promise.resolve();
+  /** 最後の取得に渡された中断の合図。 */
+  signal: AbortSignal | undefined;
 
   manager(over: Partial<ModelManagerDeps> = {}): ModelManager {
     return new ModelManager({
@@ -64,6 +70,7 @@ class FakeHost {
         listRunning: () => Promise.resolve(this.running),
         pullModel: async (modelId, onProgress, signal) => {
           this.pulls += 1;
+          this.signal = signal;
           onProgress({ digest: 'x', completedBytes: 400 });
           await this.gate;
           if (signal?.aborted === true) {
@@ -148,6 +155,17 @@ describe('配布元の目録', () => {
     });
     expect(await read('', 404)).toMatchObject({ status: 'failed' });
   });
+
+  it('大きすぎる目録は、最後まで読まずに断る', async () => {
+    const cancel = vi.fn();
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (controller) => controller.enqueue(new Uint8Array(1024 * 1024)),
+      cancel,
+    });
+    const result = await fetchModelRelease(name, () => Promise.resolve(new Response(endless)));
+    expect(result).toMatchObject({ status: 'failed' });
+    expect(cancel).toHaveBeenCalled();
+  });
 });
 
 describe('Ollamaへの取得の要求', () => {
@@ -169,6 +187,55 @@ describe('Ollamaへの取得の要求', () => {
     expect((await pull('{"error":"no space left on device"}\n')).result).toMatchObject({
       status: 'failed',
       message: expect.stringContaining('no space left') as string,
+    });
+  });
+
+  it('行や文字の途中で分かれて届いても読む', async () => {
+    const bytes = new TextEncoder().encode(
+      '{"status":"取得","digest":"d","completed":4}\n{"status":"success"}\n',
+    );
+    const onProgress = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        bytes.forEach((byte) => controller.enqueue(Uint8Array.of(byte)));
+        controller.close();
+      },
+    });
+    const runtime = new OllamaRuntime(GPU, () => Promise.resolve(new Response(body)));
+    expect(await runtime.pullModel('m:t', onProgress)).toMatchObject({ status: 'ok' });
+    expect(onProgress.mock.calls).toEqual([[{ digest: 'd', completedBytes: 4 }]]);
+  });
+
+  it('成功の後に別の行が続いても成功とし、成功の行が途中で切れていれば失敗とする', async () => {
+    expect((await pull('{"status":"success"}\n{"status":"x"}\n')).result.status).toBe('ok');
+    expect((await pull('{"status":"succ')).result.status).toBe('failed');
+  });
+
+  it('知らせが続く間は待ち、途絶えたら失敗とする', async () => {
+    vi.useFakeTimers();
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const runtime = new OllamaRuntime(GPU, (_url, init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => {
+          stream = controller;
+          init.signal?.addEventListener('abort', () => controller.error(init.signal?.reason));
+        },
+      });
+      return Promise.resolve(new Response(body));
+    });
+    const settled = vi.fn();
+    const result = runtime.pullModel('m:t', () => undefined);
+    void result.then(settled);
+    for (let i = 0; i < 3; i += 1) {
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      stream?.enqueue(new TextEncoder().encode('{"status":"pulling"}\n'));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(await result).toMatchObject({
+      status: 'failed',
+      message: expect.stringContaining('途絶え') as string,
     });
   });
 });
@@ -243,6 +310,109 @@ describe('取得', () => {
     });
     open();
     await running;
+  });
+
+  const recordFiles = async (): Promise<string[]> =>
+    (await readdir(dir)).filter((name) => name.endsWith('.json'));
+
+  it('取得が続く間は記録を更新し、ほかのウィンドウから取得中と分かる', async () => {
+    const host = new FakeHost();
+    let open = (): void => undefined;
+    host.gate = new Promise((resolve) => (open = resolve));
+    const manager = host.manager();
+    const plan = await planOf(manager);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const running = manager.pull(plan, () => undefined, never);
+    await vi.waitFor(() => expect(host.pulls).toBe(1));
+    host.now += 60_000;
+    vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+    await vi.waitFor(async () =>
+      expect(await host.manager().inventory(GPU)).toMatchObject({
+        data: { active: [{ completedBytes: 400 }], interrupted: [] },
+      }),
+    );
+    expect(host.signal?.aborted).toBe(false);
+    open();
+    expect(await running).toMatchObject({ ok: true });
+  });
+
+  it.each<[string, (host: FakeHost) => Promise<unknown>]>([
+    [
+      '途絶えたとみなされ、別のウィンドウが取得を始めた',
+      async (host) => {
+        const other = host.manager();
+        host.now += 60_000;
+        const plan = await planOf(other);
+        const gate = host.gate;
+        host.gate = Promise.resolve();
+        await other.pull(plan, () => undefined, AbortSignal.abort());
+        host.gate = gate;
+      },
+    ],
+    ['記録が消えた', async () => Promise.all((await recordFiles()).map((f) => rm(join(dir, f))))],
+    [
+      '記録が壊れた',
+      async () => Promise.all((await recordFiles()).map((f) => writeFile(join(dir, f), '{'))),
+    ],
+  ])('%sら、自分の取得を止める', async (_label, disturb) => {
+    const host = new FakeHost();
+    let open = (): void => undefined;
+    host.gate = new Promise((resolve) => (open = resolve));
+    const manager = host.manager();
+    const plan = await planOf(manager);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const running = manager.pull(plan, () => undefined, never);
+    await vi.waitFor(() => expect(host.pulls).toBe(1));
+    const { signal } = host;
+    await disturb(host);
+    vi.advanceTimersByTime(PULL_HEARTBEAT_MS);
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    open();
+    expect(await running).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('記録を更新できなくなった') as string,
+    });
+  });
+
+  it('記録を読めなければ、取得も削除も始めない', async () => {
+    const host = new FakeHost();
+    host.installed = [model('m:latest')];
+    const notDirectory = join(dir, 'file');
+    await writeFile(notDirectory, '');
+    const manager = host.manager({ dir: notDirectory });
+    expect(await manager.planPull(GPU, 'qwen3:0.6b')).toMatchObject({ ok: false });
+    expect(await manager.delete(GPU, 'm:latest', V1, yes)).toMatchObject({ ok: false });
+    expect(host.deleted).toEqual([]);
+  });
+
+  it('取得の後に一覧を読めなければ、成功としない', async () => {
+    const host = new FakeHost();
+    const manager = host.manager();
+    const plan = await planOf(manager);
+    let lists = 0;
+    const flaky = host.manager({
+      runtimeFor: () => ({
+        // 1回目は始める前の確認、2回目は取得の後の照合
+        listInstalled: () => Promise.resolve((lists += 1) === 1 ? ok([]) : failed),
+        listRunning: () => Promise.resolve(ok([])),
+        pullModel: () => Promise.resolve(ok(undefined)),
+        deleteModel: () => Promise.resolve(ok(undefined)),
+      }),
+    });
+    expect(await flaky.pull(plan, () => undefined, never)).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('確かめられません') as string,
+    });
+  });
+
+  it('中断した後にターミナルなどで取得し終えた記録は、一覧を出すときに消す', async () => {
+    const host = new FakeHost();
+    const manager = host.manager();
+    await manager.pull(await planOf(manager), () => undefined, AbortSignal.abort());
+    expect(await recordFiles()).toHaveLength(1);
+    host.installed = [model('qwen3:0.6b')];
+    expect(await manager.inventory(GPU)).toMatchObject({ data: { interrupted: [] } });
+    expect(await recordFiles()).toEqual([]);
   });
 
   it('確かめた版と違う版で導入されたら、成功としない', async () => {
@@ -353,5 +523,42 @@ describe('削除', () => {
     open();
     await pulling;
     expect(host.deleted).toEqual([]);
+  });
+
+  it.each<[string, string | undefined, boolean]>([
+    ['分からない', undefined, false],
+    ['違う', '/other', true],
+  ])('別の接続先で取得中、その保存先が%sとき', async (_label, storage, isDeleted) => {
+    const host = hostWith({ endpoints: [GPU, SUB] });
+    host.storages[SUB.baseUrl] = storage;
+    let open = (): void => undefined;
+    host.gate = new Promise((resolve) => (open = resolve));
+    const manager = host.manager();
+    const planned = await manager.planPull(SUB, 'qwen3:0.6b');
+    if (!planned.ok) {
+      throw new Error(planned.message);
+    }
+    const pulling = manager.pull(planned.plan, () => undefined, never);
+    await vi.waitFor(() => expect(host.pulls).toBe(1));
+    expect(await remove(host)).toMatchObject({ ok: isDeleted });
+    expect(host.deleted).toEqual(isDeleted ? ['m:latest'] : []);
+    open();
+    await pulling;
+  });
+
+  it('推論先が削除に失敗したら、理由を添えて失敗とする', async () => {
+    const host = hostWith({});
+    const manager = host.manager({
+      runtimeFor: () => ({
+        listInstalled: () => Promise.resolve(ok(host.installed)),
+        listRunning: () => Promise.resolve(host.running),
+        pullModel: () => Promise.resolve(ok(undefined)),
+        deleteModel: () => Promise.resolve(failed),
+      }),
+    });
+    expect(await manager.delete(GPU, 'm:latest', V1, yes)).toEqual({
+      ok: false,
+      message: '応答なし',
+    });
   });
 });

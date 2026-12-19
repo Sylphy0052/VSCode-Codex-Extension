@@ -2552,7 +2552,6 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   sessionHubWriter.start();
   const sessionHubReader = new SessionHubReader(sessionHubRootDir, windowId, log);
   sessionHubReader.start();
-  // ローカルの推論サーバー（Issue #2435）。ウィンドウを閉じても動き続け、全ウィンドウで共有する
   /** 全ウィンドウの開いている会話と、その接続先・モデル。 */
   const localInferenceUsers = () =>
     serverSessions(
@@ -2560,6 +2559,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       localInferenceSessions,
       readLocalInferenceEndpoints().endpoints,
     );
+  // ローカルの推論サーバー（Issue #2435）。ウィンドウを閉じても動き続け、全ウィンドウで共有する
   const inferenceServers = new InferenceServers({
     dir: path.join(context.globalStorageUri.fsPath, 'local-inference-servers'),
     locate: () =>

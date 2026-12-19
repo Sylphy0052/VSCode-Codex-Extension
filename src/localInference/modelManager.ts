@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { withFileLock } from '../util/keyedStateFile';
 import type { LocalInferenceEndpoint } from './endpoint';
+import { reasonOf } from './errorText';
 import { findModelStorage, freeBytes, remainingBytes } from './modelStorage';
 import { modelLoads } from './modelState';
 import { OllamaRuntime } from './ollama';
@@ -13,7 +14,13 @@ import {
   type ModelName,
   type ModelRelease,
 } from './ollamaRegistry';
-import { isActivePull, PULL_HEARTBEAT_MS, PullRecordStore, type PullRecord } from './pullRecord';
+import {
+  isActivePull,
+  PULL_HEARTBEAT_MS,
+  PULL_STALE_MS,
+  PullRecordStore,
+  type PullRecord,
+} from './pullRecord';
 import type { InstalledModel, LocalInferenceRuntime, RuntimeResult } from './runtime';
 import type { ServerSession } from './server';
 import { serverAddress } from './serverRecord';
@@ -27,7 +34,7 @@ type ModelRuntime = Pick<
   'listInstalled' | 'listRunning' | 'pullModel' | 'deleteModel'
 >;
 
-/** 導入済みのモデル。1つの名前に複数の版があれば、`version`へまとめる。 */
+/** 導入済みのモデル。同じ名前の中身が複数あれば、`version`へまとめる。 */
 export interface ManagedModel {
   id: string;
   /** 中身を表す値。取れなければ`undefined`。 */
@@ -81,9 +88,6 @@ export interface ModelManagerDeps {
 
 const fail = (message: string): { ok: false; message: string } => ({ ok: false, message });
 
-const reasonOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 export function formatByteSize(bytes: number): string {
   const gib = bytes / 1024 ** 3;
   return gib >= 1 ? `${gib.toFixed(1)} GiB` : `${Math.ceil(bytes / 1024 ** 2)} MiB`;
@@ -100,7 +104,7 @@ export const shortVersion = (version: string | undefined): string =>
 
 const bareDigest = (digest: string): string => digest.replace(/^sha256:/u, '');
 
-/** 1つの名前に複数の版を持つモデルは、一覧に同じ名前で複数回出る。 */
+/** 動かす環境によって中身が変わるモデルは、一覧に同じ名前で複数回出る。 */
 function groupInstalled(models: readonly InstalledModel[]): ManagedModel[] {
   const groups = new Map<string, InstalledModel[]>();
   for (const model of models) {
@@ -143,19 +147,27 @@ export class ModelManager {
       return installed;
     }
     const models = groupInstalled(installed.data);
-    const records = await this.store.list(storageKeyOf(endpoint, storage));
+    let all: PullRecord[];
+    try {
+      all = await this.store.list();
+    } catch (error) {
+      return { status: 'failed', message: `取得の記録を読めません（${reasonOf(error)}）` };
+    }
+    const key = storageKeyOf(endpoint, storage);
+    const records = all.filter(({ storageKey }) => storageKey === key);
     const isActive = (record: PullRecord): boolean => isActivePull(record, this.now());
+    // ターミナルなどで取得し終えたものは、再開の対象に出さない
+    const isFinished = (record: PullRecord): boolean =>
+      !isActive(record) && findModel(models, record.modelId)?.version === record.digest;
+    // 消せなくても、次に一覧を出すときにまた試す
+    await Promise.allSettled(records.filter(isFinished).map((r) => this.store.remove(r)));
     return {
       status: 'ok',
       data: {
         storage,
         models,
         active: records.filter(isActive),
-        // ターミナルなどで取得し終えたものは、再開の対象に出さない
-        interrupted: records.filter(
-          (record) =>
-            !isActive(record) && findModel(models, record.modelId)?.version !== record.digest,
-        ),
+        interrupted: records.filter((record) => !isActive(record) && !isFinished(record)),
       },
     };
   }
@@ -194,8 +206,12 @@ export class ModelManager {
       replaces: installed,
       previous: interrupted.find((r) => modelNameKey(r.modelId) === modelNameKey(modelId)),
     };
-    const refusal = await this.pullRefusal(plan);
-    return refusal === undefined ? { ok: true, plan } : fail(refusal);
+    try {
+      const refusal = await this.pullRefusal(plan);
+      return refusal === undefined ? { ok: true, plan } : fail(refusal);
+    } catch (error) {
+      return fail(`取得できるか確かめられません（${reasonOf(error)}）`);
+    }
   }
 
   /** 確認の済んだ取得を行う。`signal`で中断する。 */
@@ -204,14 +220,15 @@ export class ModelManager {
     onProgress: (completedBytes: number) => void,
     signal: AbortSignal,
   ): Promise<ModelActionResult> {
+    let claimed: Awaited<ReturnType<ModelManager['claim']>>;
     try {
-      const claimed = await this.claim(plan);
-      return 'refusal' in claimed
-        ? fail(claimed.refusal)
-        : await this.runPull(plan, claimed.record, onProgress, signal);
+      claimed = await this.claim(plan);
     } catch (error) {
       return fail(`モデルの取得を始められません（${reasonOf(error)}）`);
     }
+    return 'refusal' in claimed
+      ? fail(claimed.refusal)
+      : this.runPull(plan, claimed.record, onProgress, signal);
   }
 
   /** 中断した取得の記録を消す。途中のデータは推論先に残る。 */
@@ -237,11 +254,10 @@ export class ModelManager {
       if (!(await confirm(shown.plan))) {
         return { ok: true, message: '削除を取りやめました。モデルは残っています' };
       }
-      const key = storageKeyOf(endpoint, shown.plan.storage);
       await this.store.prepare();
       // 削除の間に、ファイルを共有する別のモデルの取得を始めさせない
       return await withFileLock(
-        this.store.lockPath(key),
+        this.store.lockPath(),
         async () => {
           const current = await this.checkDelete(endpoint, modelId, version);
           if ('refusal' in current) {
@@ -279,8 +295,11 @@ export class ModelManager {
   /** 取得を始められない理由。 */
   private async pullRefusal(plan: PullPlan): Promise<string | undefined> {
     const { endpoint, modelId, storage, replaces } = plan;
-    const active = await this.activePulls(storageKeyOf(endpoint, storage));
-    const same = active.find((r) => modelNameKey(r.modelId) === modelNameKey(modelId));
+    const key = storageKeyOf(endpoint, storage);
+    const active = await this.activePulls(key);
+    const same = active.find(
+      (r) => r.storageKey === key && modelNameKey(r.modelId) === modelNameKey(modelId),
+    );
     if (same !== undefined) {
       return `「${modelId}」は取得中です（${progressText(same)}）。終わるとモデルの一覧に出ます`;
     }
@@ -308,7 +327,7 @@ export class ModelManager {
     const storageKey = storageKeyOf(endpoint, plan.storage);
     await this.store.prepare();
     return withFileLock(
-      this.store.lockPath(storageKey),
+      this.store.lockPath(),
       async () => {
         const [inventory, measured] = await Promise.all([
           this.inventory(endpoint),
@@ -358,10 +377,25 @@ export class ModelManager {
       status,
       updatedAt: this.now(),
     });
+    // 記録を保てなくなると、別のウィンドウが同じ取得や削除を始められる。その前に自分の取得を止める
+    const lost = new AbortController();
+    let updatedAt = claimed.updatedAt;
+    const heartbeat = async (): Promise<void> => {
+      try {
+        if (!(await this.store.update(snapshot('active')))) {
+          lost.abort();
+        }
+        updatedAt = this.now();
+      } catch {
+        if (this.now() - updatedAt > PULL_STALE_MS / 2) {
+          lost.abort();
+        }
+      }
+    };
     // 終わりの記録を、遅れて届いた途中の記録で上書きしないよう、順に書く
     let writing = Promise.resolve();
     const beat = setInterval(() => {
-      writing = writing.then(() => this.store.update(snapshot('active'))).catch(() => undefined);
+      writing = writing.then(heartbeat);
     }, PULL_HEARTBEAT_MS);
     let pulled: RuntimeResult<void>;
     try {
@@ -371,14 +405,20 @@ export class ModelManager {
           completed.set(digest, completedBytes);
           onProgress(snapshot('active').completedBytes);
         },
-        signal,
+        AbortSignal.any([signal, lost.signal]),
       );
     } finally {
       clearInterval(beat);
       await writing;
     }
     if (pulled.status !== 'ok') {
-      await this.store.update(snapshot('interrupted'));
+      // 書けなくても、更新の途絶えた記録として、中断した取得の一覧に出る
+      await this.store.update(snapshot('interrupted')).catch(() => false);
+      if (lost.signal.aborted && !signal.aborted) {
+        return fail(
+          `「${plan.modelId}」の取得の記録を更新できなくなったため、取得を止めました。ほかのウィンドウで取得していないか、モデルの一覧で確かめてください`,
+        );
+      }
       return signal.aborted
         ? {
             ok: true,
@@ -386,7 +426,8 @@ export class ModelManager {
           }
         : fail(`${pulled.message}。途中のデータは残っていて、続きから再開できます`);
     }
-    await this.store.remove(claimed);
+    // 残っても、導入済みの版と同じ記録は、次に一覧を出すときに消える
+    await this.store.remove(claimed).catch(() => undefined);
     return this.verify(plan);
   }
 
@@ -416,7 +457,7 @@ export class ModelManager {
     if (inventory.status !== 'ok') {
       return { refusal: `推論先のモデルの一覧を取れません。${inventory.message}` };
     }
-    const { storage, models, active } = inventory.data;
+    const { storage, models } = inventory.data;
     const model = models.find(({ id }) => id === modelId);
     if (model === undefined) {
       return { refusal: `「${modelId}」は推論先にありません` };
@@ -427,6 +468,7 @@ export class ModelManager {
     if (model.version !== version) {
       return { refusal: `「${modelId}」の版が変わっています。確かめてからやり直してください` };
     }
+    const active = await this.activePulls(storageKeyOf(endpoint, storage));
     if (active.length > 0) {
       const names = active.map((record) => `「${record.modelId}」`).join('、');
       return {
@@ -439,8 +481,15 @@ export class ModelManager {
       : { refusal: `「${modelId}」を削除できません。${usage}` };
   }
 
+  /** 保存先を共有する取得。保存先が分からない接続先の取得は、共有しているとみなす。 */
   private async activePulls(storageKey: string): Promise<PullRecord[]> {
-    return (await this.store.list(storageKey)).filter((r) => isActivePull(r, this.now()));
+    return (await this.store.list()).filter(
+      (record) =>
+        isActivePull(record, this.now()) &&
+        (record.storageKey === storageKey ||
+          isUnknownStorage(record.storageKey) ||
+          isUnknownStorage(storageKey)),
+    );
   }
 
   /**
@@ -527,14 +576,20 @@ export class ModelManager {
   }
 }
 
+/** 保存先の分からない接続先の`storageKey`に付ける。 */
+const UNKNOWN_STORAGE_PREFIX = 'address:';
+
 function storageKeyOf(
   endpoint: Pick<LocalInferenceEndpoint, 'baseUrl'>,
   storage: string | undefined,
 ): string {
   return storage === undefined
-    ? `address:${serverAddress(endpoint.baseUrl).key}`
+    ? `${UNKNOWN_STORAGE_PREFIX}${serverAddress(endpoint.baseUrl).key}`
     : `path:${storage}`;
 }
+
+const isUnknownStorage = (storageKey: string): boolean =>
+  storageKey.startsWith(UNKNOWN_STORAGE_PREFIX);
 
 export function progressText({
   completedBytes,

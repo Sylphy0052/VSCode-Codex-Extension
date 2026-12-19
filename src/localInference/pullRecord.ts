@@ -28,7 +28,7 @@ export interface PullRecord {
 /** 取得中の記録を更新する間隔。 */
 export const PULL_HEARTBEAT_MS = 2_000;
 /** 更新がこれより長く途絶えた取得は、行っていたウィンドウが終わったとみなす。 */
-const PULL_STALE_MS = 20_000;
+export const PULL_STALE_MS = 20_000;
 
 const RECORD_FILE = /^[a-f0-9]{64}\.json$/u;
 
@@ -38,6 +38,10 @@ export const isActivePull = (record: PullRecord, now: number): boolean =>
 const hash = (...parts: string[]): string =>
   createHash('sha256').update(parts.join('\n')).digest('hex');
 
+const isMissing = (error: unknown): boolean =>
+  (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+
+/** 壊れた記録は`undefined`。取得中のウィンドウは、次の更新で気付いて取得を止める。 */
 function parseRecord(text: string): PullRecord | undefined {
   let value: unknown;
   try {
@@ -79,19 +83,26 @@ export class PullRecordStore {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
   }
 
-  /** 同じ保存先への取得の開始と削除を、全ウィンドウで1つずつにする。 */
-  lockPath(storageKey: string): string {
-    return join(this.dir, `${hash(storageKey)}.lock`);
+  /**
+   * 取得の開始と削除を、全ウィンドウで1つずつにする。保存先の分からない接続先は、ほかの接続先と
+   * 保存先を共有しうるため、保存先ごとには分けない。
+   */
+  lockPath(): string {
+    return join(this.dir, 'models.lock');
   }
 
-  async list(storageKey: string): Promise<PullRecord[]> {
-    const names = await readdir(this.dir).catch((): string[] => []);
+  /** 全部の保存先の記録。読めなければ例外を投げ、取得が無いものとして扱わせない。 */
+  async list(): Promise<PullRecord[]> {
+    const names = await readdir(this.dir).catch((error: unknown): string[] => {
+      if (isMissing(error)) {
+        return [];
+      }
+      throw error;
+    });
     const records = await Promise.all(
       names.filter((name) => RECORD_FILE.test(name)).map((name) => this.readFile(name)),
     );
-    return records.filter(
-      (record): record is PullRecord => record !== undefined && record.storageKey === storageKey,
-    );
+    return records.filter((record) => record !== undefined);
   }
 
   async write(record: PullRecord): Promise<void> {
@@ -106,12 +117,20 @@ export class PullRecordStore {
     }
   }
 
-  /** 自分の取得の記録だけを更新する。途絶えたとみなされ、別の取得が始まっていれば書かない。 */
-  async update(record: PullRecord): Promise<void> {
+  /**
+   * 自分の取得の記録だけを更新する。途絶えたとみなされて別の取得が始まったか、記録が消えたか壊れて
+   * いれば、書かずに`false`を返す。
+   *
+   * 読んでから書くまでの間に別の取得が始まると、その記録を上書きしうる。上書きされた側は次の更新で
+   * `false`を受け取って止まるので、続く取得は1つになる。
+   */
+  async update(record: PullRecord): Promise<boolean> {
     const current = await this.read(record.storageKey, record.modelId);
-    if (current?.token === record.token) {
-      await this.write(record);
+    if (current?.token !== record.token) {
+      return false;
     }
+    await this.write(record);
+    return true;
   }
 
   async remove(record: Pick<PullRecord, 'storageKey' | 'modelId' | 'token'>): Promise<void> {
@@ -126,7 +145,12 @@ export class PullRecordStore {
   }
 
   private async readFile(name: string): Promise<PullRecord | undefined> {
-    const text = await readFile(join(this.dir, name), 'utf8').catch(() => undefined);
+    const text = await readFile(join(this.dir, name), 'utf8').catch((error: unknown) => {
+      if (isMissing(error)) {
+        return undefined;
+      }
+      throw error;
+    });
     return text === undefined ? undefined : parseRecord(text);
   }
 
