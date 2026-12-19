@@ -56,6 +56,15 @@ async function holdsSocket(pid: string, sockets: ReadonlySet<string>): Promise<b
   return links.some((link) => sockets.has(link));
 }
 
+async function listeningSockets(port: number): Promise<Set<string>> {
+  const tables = await Promise.all(
+    ['/proc/net/tcp', '/proc/net/tcp6'].map((f) => readFile(f, 'utf8').catch(() => '')),
+  );
+  return new Set(
+    tables.flatMap((t) => listeningInodes(t, port)).map((inode) => `socket:[${inode}]`),
+  );
+}
+
 /** プロセスグループに、動いているプロセスが残っているか。`/proc`の無い環境では`false`。 */
 export async function hasLiveGroup(group: number): Promise<boolean> {
   return (await groupMembers(group).catch((): string[] => [])).length > 0;
@@ -71,13 +80,24 @@ export async function groupListensOn(
   platform: NodeJS.Platform = process.platform,
 ): Promise<boolean | undefined> {
   if (platform !== 'linux') return undefined;
-  const tables = await Promise.all(
-    ['/proc/net/tcp', '/proc/net/tcp6'].map((f) => readFile(f, 'utf8').catch(() => '')),
-  );
-  const sockets = new Set(
-    tables.flatMap((t) => listeningInodes(t, port)).map((inode) => `socket:[${inode}]`),
-  );
+  const sockets = await listeningSockets(port);
   if (sockets.size === 0) return false;
   const members = await groupMembers(group);
   return (await Promise.all(members.map((pid) => holdsSocket(pid, sockets)))).some(Boolean);
+}
+
+/**
+ * ポートで待ち受けているプロセス（Issue #2434）。Linux以外と、別の利用者のプロセスのように
+ * 中を見られないものは含まない。
+ */
+export async function listeningProcesses(
+  port: number,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string[]> {
+  if (platform !== 'linux') return [];
+  const sockets = await listeningSockets(port);
+  if (sockets.size === 0) return [];
+  const pids = (await readdir('/proc')).filter((name) => /^\d+$/u.test(name));
+  const holders = await Promise.all(pids.map((pid) => holdsSocket(pid, sockets)));
+  return pids.filter((_, index) => holders[index]);
 }

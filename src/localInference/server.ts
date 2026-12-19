@@ -39,6 +39,8 @@ export interface ServerSession extends ServerUser {
   baseUrl: string | undefined;
   /** ローカルの会話だが、接続先を特定できない。 */
   isEndpointUnknown?: boolean;
+  /** 会話が使うモデル。会話ごとの推論先の記録が無ければ、分からない。 */
+  modelId?: string;
 }
 
 /**
@@ -370,13 +372,14 @@ export class InferenceServers {
   }
 
   private usersOf(address: ServerAddress): ServerUser[] {
-    return this.deps.sessions().flatMap(({ baseUrl, isEndpointUnknown, ...user }) => {
+    return this.deps.sessions().flatMap((session) => {
+      const { baseUrl, isEndpointUnknown, windowId, provider, threadId, title, activity } = session;
       const isUser =
         baseUrl === undefined
           ? // このサーバーの応答を受けている途中かもしれないので、待機中になるまで止めさせない
-            isEndpointUnknown === true && user.activity !== 'idle'
+            isEndpointUnknown === true && activity !== 'idle'
           : serverAddress(baseUrl).key === address.key;
-      return isUser ? [user] : [];
+      return isUser ? [{ windowId, provider, threadId, title, activity }] : [];
     });
   }
 
