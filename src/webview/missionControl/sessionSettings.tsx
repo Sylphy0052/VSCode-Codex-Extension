@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
+import { AutoModelRow } from './autoModelRow';
 import type { Bridge, ControlResult } from './bridge';
 import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
 import { CapabilitiesSection } from './capabilitiesSection';
 import { ConversationModelStatus } from './localModels';
 import type {
   McApprovalLevel,
+  McAutoModelRequest,
   McSession,
   McSessionCompaction,
   McSessionRoot,
@@ -217,6 +219,25 @@ export function SessionSettingsPanel(props: {
     props.onToast('追加するリポジトリを変えました。次の送信から効きます');
   };
 
+  const changeAutoModel = async (value: McAutoModelRequest | null): Promise<void> => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setError(undefined);
+    const result = await send({ action: 'changeSetting', setting: 'autoModel', value });
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error ?? 'モデルの自動選択を変えられませんでした');
+      return;
+    }
+    props.onToast(
+      value === null
+        ? 'モデルの自動選択を解除しました'
+        : 'モデルの自動選択を有効にしました。次の送信から効きます',
+    );
+  };
+
   const disabled = busy || !settings.editable;
   // ローカルの会話のモデルは起動時に決まる（Issue #2422）
   const modelLocked = disabled || settings.localInference !== undefined;
@@ -329,6 +350,15 @@ export function SessionSettingsPanel(props: {
           compaction={settings.compaction}
           disabled={disabled}
           onChange={(value) => void changeCompactThreshold(value)}
+        />
+      )}
+      {settings.autoModel === undefined ? null : (
+        <AutoModelRow
+          key={session.key}
+          autoModel={settings.autoModel}
+          models={settings.models}
+          disabled={disabled}
+          onChange={(value) => void changeAutoModel(value)}
         />
       )}
       {settings.localInference === undefined ? null : (

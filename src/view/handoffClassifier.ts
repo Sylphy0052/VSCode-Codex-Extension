@@ -107,6 +107,32 @@ function foldEnds(text: string, limit: number): string {
   return `${single.slice(0, head)}…（中略）…${single.slice(single.length - tail)}`;
 }
 
+/** 分類の軸とtask_typeの説明。送信前のモデルの自動選択（Issue #2426）でも使う。 */
+export function assessmentAxisLines(): string[] {
+  const lines: string[] = [];
+  lines.push('## 軸の定義（各0〜2の整数）');
+  lines.push('');
+  lines.push(
+    '- difficulty: 0=定型・局所的 / 1=複数ステップ・自明でない / 2=深い推論・原因不明・複雑なアルゴリズム',
+  );
+  lines.push(
+    '- scope: 0=1コンポーネント / 1=数ファイルか1サブシステム / 2=リポジトリ横断・複数システム',
+  );
+  lines.push('- ambiguity: 0=要件が明確 / 1=設計判断が要る / 2=問題の定義自体を整理する必要がある');
+  lines.push(
+    '- risk: 0=低リスク / 1=互換性・データ・運用への影響 / 2=security・auth・production・migration・影響範囲が広い',
+  );
+  lines.push(
+    '- autonomy: 0=明示された指示を実行 / 1=実装の詳細を選ぶ / 2=分析・設計・実行まで自律的に進める',
+  );
+  lines.push('');
+  lines.push('## task_type（次のいずれか1つ）');
+  lines.push('');
+  lines.push(TASK_TYPES.join(', '));
+  lines.push('');
+  return lines;
+}
+
 /**
  * 分類を頼むプロンプトを組み立てる。
  *
@@ -134,26 +160,7 @@ export function buildClassifierPrompt(input: HandoffClassifierInput): string {
     '作業そのものを解かないでください。モデルやeffortも選ばないでください。分類だけを返します。',
   );
   lines.push('');
-  lines.push('## 軸の定義（各0〜2の整数）');
-  lines.push('');
-  lines.push(
-    '- difficulty: 0=定型・局所的 / 1=複数ステップ・自明でない / 2=深い推論・原因不明・複雑なアルゴリズム',
-  );
-  lines.push(
-    '- scope: 0=1コンポーネント / 1=数ファイルか1サブシステム / 2=リポジトリ横断・複数システム',
-  );
-  lines.push('- ambiguity: 0=要件が明確 / 1=設計判断が要る / 2=問題の定義自体を整理する必要がある');
-  lines.push(
-    '- risk: 0=低リスク / 1=互換性・データ・運用への影響 / 2=security・auth・production・migration・影響範囲が広い',
-  );
-  lines.push(
-    '- autonomy: 0=明示された指示を実行 / 1=実装の詳細を選ぶ / 2=分析・設計・実行まで自律的に進める',
-  );
-  lines.push('');
-  lines.push('## task_type（次のいずれか1つ）');
-  lines.push('');
-  lines.push(TASK_TYPES.join(', '));
-  lines.push('');
+  lines.push(...assessmentAxisLines());
   lines.push('## 引き継ぎ元の状況');
   lines.push('');
   lines.push(`- 作業ディレクトリ: ${input.cwd ?? '不明'}`);

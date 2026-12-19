@@ -1619,7 +1619,35 @@ export type McSettingChangeAction =
   /** 自動圧縮のしきい値（使用率%、1〜99）。`null`はCLIの既定へ戻す（Issue #2417）。 */
   | { action: 'changeSetting'; setting: 'compactThreshold'; value: number | null }
   /** 追加するルートの全体（Issue #2420）。 */
-  | { action: 'changeSetting'; setting: 'roots'; value: McSessionRoot[] };
+  | { action: 'changeSetting'; setting: 'roots'; value: McSessionRoot[] }
+  /** モデルの自動選択（Issue #2426）。`null`は解除。 */
+  | { action: 'changeSetting'; setting: 'autoModel'; value: McAutoModelRequest | null };
+
+/** モデルの自動選択の依頼（Issue #2426）。`sessionHub.ts`の`AutoModelRequest`と同じ形。 */
+export interface McAutoModelRequest {
+  light: string;
+  heavy: string;
+  /** 1回の依頼の見込み額の上限。通貨は2モデルの単価で決まる。 */
+  amount: number;
+}
+
+/** モデルの自動選択の設定と履歴（Issue #2426）。`autoModelStore.ts`の`AutoModelSession`と同じ形。 */
+export interface McAutoModel {
+  /** 有効なときだけある。 */
+  settings?:
+    { light: string; heavy: string; budget: { amount: number; currency: string } } | undefined;
+  /** 新しい順。 */
+  history: McAutoModelRecord[];
+}
+
+export interface McAutoModelRecord {
+  at: number;
+  /** `use`は選んで送った、`stop`は送信を止めた、`off`は自動選択を解除した。 */
+  kind: 'use' | 'stop' | 'off';
+  model?: string | undefined;
+  reason: string;
+  estimatedCost?: { amount: number; currency: string } | undefined;
+}
 
 /** 会話に追加したリポジトリのルート（Issue #2420）。`sessionHub.ts`の`SessionRoot`と同じ形。 */
 export interface McSessionRoot {
@@ -1657,6 +1685,8 @@ export interface McSessionSettings {
   localInference?: string | undefined;
   /** ローカルの会話で使うモデル（Issue #2436）。古い版のウィンドウの会話では無い。 */
   localModel?: McLocalModelRef | undefined;
+  /** モデルの自動選択（Issue #2426）。無ければこの会話で使えない。 */
+  autoModel?: McAutoModel | undefined;
 }
 
 /**

@@ -247,7 +247,7 @@ function addCost(costs: Record<string, number>, currency: string, amount: number
 }
 
 /** ターンの日に有効な単価。モデルが同じで適用開始日が最も新しいもの。 */
-function priceFor(
+export function priceFor(
   prices: readonly TokenPrice[],
   model: string,
   day: string,

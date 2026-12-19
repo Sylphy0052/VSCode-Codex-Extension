@@ -113,6 +113,7 @@ import type { ClaudeSessionStore } from '../claude/sessionStore';
 import { canShutdownIdle } from '../claude/idleShutdown';
 import {
   ClaudeStreamSession,
+  ControlTimeoutError,
   type ClaudeSpawnPort,
   type ForkLaunchOutcome,
   type ResumeOutcome,
@@ -216,6 +217,8 @@ import {
   judgeAutoReplyAskUserQuestion,
 } from '../chat/autoReplyReflex';
 import { reflexJudgeDeps, type ReflexJudgeDeps } from '../reflex/reflexJudge';
+import type { UndoSwitch } from './autoModelRunner';
+import { AUTO_MODEL_USAGE_MAX_AGE_MS } from './autoModel';
 import {
   buildClaudeSkillPrompt,
   type SkillSelectSettings,
@@ -723,6 +726,8 @@ function forkTarget(sourceId: string, cut: ForkCut | undefined): LaunchTarget {
 const ACCOUNT_POLL_INTERVAL_MS = 2 * 60_000;
 /** 切り替え直後の強制取得が失敗してから取り直すまでの待ち。取得権の再試行の間隔と揃える。 */
 const USAGE_RETRY_DELAY_MS = 60_000;
+/** モデルの自動選択で、切り替えの応答を待つ上限（Issue #2426）。 */
+const AUTO_MODEL_SWITCH_TIMEOUT_MS = 10_000;
 /** 上限でのアカウント切り替えを覚えておく時間。同じ上限で止まった別の会話が重ねて切り替えない。 */
 const LIMIT_SWITCH_MEMO_MS = 10 * 60_000;
 const LIMIT_AUTO_RESUME_INSTRUCTION = '前回の作業を続けて。現在の状態を確認してから再開して。';
@@ -6103,6 +6108,7 @@ export class ClaudeChatViewManager
       );
     }
     this.notifyNewApprovals(entry, state);
+    entry.autoModel?.observe(state);
     // AskUserQuestionの自動回答（Issue #1353）はCodexには無いClaude Code固有の経路。
     // 承認カードが増えるたびに判定する（ターン完了を待たない。ツール実行中に問い合わせが
     // 来ることがあるため）
@@ -6485,6 +6491,9 @@ export class ClaudeChatViewManager
     next: SessionProfile,
     send: readonly ('model' | 'effort')[],
   ): Promise<boolean> {
+    if (next.model !== entry.modelSettings.model) {
+      this.noteModelChangedByHand(entry, next.model);
+    }
     entry.modelSettings.model = next.model;
     entry.modelSettings.effort = next.effort;
     const saved = await this.persistModelSettings(entry);
@@ -6493,6 +6502,107 @@ export class ClaudeChatViewManager
     }
     this.refreshSettings(entry);
     return saved;
+  }
+
+  protected override autoModelPort(
+    entry: ClaudePanel,
+  ): ReturnType<BaseChatViewManager<ClaudePanel>['autoModelPort']> {
+    return {
+      currentModel: () => entry.modelSettings.model,
+      isModelFixed: () => this.isModelFixed(entry),
+      switchModel: (model) => this.switchAutoModel(entry, model),
+      note: (text) => entry.session.noteLocalEvent(`autoModel:${randomUUID()}`, text),
+      warn: (message) => this.log.warn(message),
+      usedPercent: () => this.autoModelUsedPercent(entry),
+      executable: () => this.claudePath(),
+    };
+  }
+
+  /** 会話のアカウントの利用枠の使用率。古い値は返さない（Issue #2426）。 */
+  private autoModelUsedPercent(entry: ClaudePanel): number | undefined {
+    const id = entry.session.profileId;
+    if (id === undefined) {
+      return this.claudeUsedPercent();
+    }
+    const usage = this.profileUsage?.peek(id);
+    const now = Date.now();
+    if (usage?.status !== 'ok' || now - usage.readAt > AUTO_MODEL_USAGE_MAX_AGE_MS) {
+      return undefined;
+    }
+    const isReset = usage.resetsAt !== undefined && usage.resetsAt <= now;
+    const percents = [isReset ? undefined : usage.fiveHourPct, usage.weeklyPct].filter(
+      (value): value is number => value !== undefined,
+    );
+    return percents.length === 0 ? undefined : Math.max(...percents);
+  }
+
+  /**
+   * 自動で選んだモデルへ切り替える（Issue #2426）。CLIが受け付けるまで設定を書き換えない。
+   * 応答が無いときは後から受け付けられうるため、CLIを休止し、次の起動で元のモデルに戻す。
+   */
+  private async switchAutoModel(entry: ClaudePanel, model: string): Promise<UndoSwitch> {
+    const before = { ...entry.modelSettings };
+    let applied: 'applied' | 'nextLaunch';
+    try {
+      applied = await entry.session.switchModel(model, AUTO_MODEL_SWITCH_TIMEOUT_MS);
+    } catch (error) {
+      if (error instanceof ControlTimeoutError) {
+        await this.restoreModelAfterTimeout(entry);
+      }
+      throw error;
+    }
+    if (entry.modelSettings.model !== before.model) {
+      // 応答を待つ間に、利用者が別のモデルを選んだ。そちらを残す
+      return () => Promise.resolve();
+    }
+    const heldBefore = entry.autoModelHeldEffort;
+    const effort = this.effortForAutoModel(
+      entry,
+      before.effort,
+      effortsFor(this.modelsFor(entry), model, CLAUDE_EFFORTS),
+    );
+    const apply = async (next: SessionModelSettings): Promise<void> => {
+      const isEffortChanged = next.effort !== entry.modelSettings.effort;
+      entry.modelSettings.model = next.model;
+      entry.modelSettings.effort = next.effort;
+      if (isEffortChanged && next.effort !== '' && applied === 'applied') {
+        entry.session.setEffort(next.effort);
+      }
+      await this.persistModelSettings(entry);
+      this.refreshSettings(entry);
+    };
+    await apply({ model, effort });
+    return async () => {
+      // 既定（空文字）へは、動いているCLIを戻す手段が無い。許可したモデルなのでそのまま残す
+      if (entry.modelSettings.model !== model || (applied === 'applied' && before.model === '')) {
+        return;
+      }
+      if (applied === 'applied') {
+        entry.session.setModel(before.model);
+      }
+      entry.autoModelHeldEffort = heldBefore;
+      await apply(before);
+    };
+  }
+
+  private async restoreModelAfterTimeout(entry: ClaudePanel): Promise<void> {
+    const isSuspended = await entry.session
+      .suspend({ cwd: entry.cwd, config: () => this.configFor(entry) })
+      .catch((error: unknown) => {
+        this.log.warn(`モデルの切り替えの後にCLIを休止できませんでした: ${String(error)}`);
+        return false;
+      });
+    // 休止できなければ、元のモデルへの変更を後ろに積む。CLIは要求を順に処理する
+    if (!isSuspended) {
+      entry.session.setModel(entry.modelSettings.model);
+      if (entry.modelSettings.model === '') {
+        // 既定へは、動いているCLIを戻す手段が無い
+        entry.session.noteLocalEvent(
+          `autoModel:${randomUUID()}`,
+          'モデルの切り替えを取り消せたか確かめられません。次の応答は、画面の表示と違うモデルになることがあります',
+        );
+      }
+    }
   }
 
   /** プロファイルの表示名（無害化済み）。名前が分からなければID。 */

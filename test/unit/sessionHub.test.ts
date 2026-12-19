@@ -1060,6 +1060,39 @@ describe('SessionHubRequestPort', () => {
     );
   });
 
+  it('モデルの自動選択の依頼と履歴が、別ウィンドウとの往復で欠けない（Issue #2426）', async () => {
+    const autoModel = {
+      settings: { light: 'a', heavy: 'b', budget: { amount: 0.5, currency: 'USD' } },
+      history: [{ at: 1, kind: 'stop' as const, reason: '上限超え' }],
+    };
+    const handler = vi.fn((): SessionHubRequestOutcome => ({
+      ok: true,
+      payload: {
+        settings: {
+          model: 'a',
+          effort: '',
+          models: [],
+          approvalLevel: 'ask',
+          approvalScope: 'session',
+          planMode: false,
+          editable: true,
+          autoModel,
+        },
+      },
+    }));
+    track(new SessionHubRequestWatcher(root, target, handler, makeLog())).start();
+    const reply = await makePort().request(target, {
+      kind: 'changeSetting',
+      provider: 'claude',
+      threadId: 'thread-9',
+      setting: 'autoModel',
+      settingValue: { light: 'a', heavy: 'b', amount: 0.5 },
+    });
+    const request = (handler.mock.calls[0] as unknown as [SessionHubRequest])[0];
+    expect(request.settingValue).toEqual({ light: 'a', heavy: 'b', amount: 0.5 });
+    expect(reply.payload?.settings?.autoModel).toEqual(autoModel);
+  });
+
   it('受信側と往復し、応答の中身を受け取って応答ファイルを消す', async () => {
     const handler = vi.fn((): SessionHubRequestOutcome => ({
       ok: true,

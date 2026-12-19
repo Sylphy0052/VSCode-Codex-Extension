@@ -69,6 +69,10 @@ import type { TakeoverOwners } from '../takeover/owners';
 import type { TakeoverSource, TakeoverSuccessor } from '../takeover/transfer';
 import { PendingHandoffChoice } from './handoffPending';
 import { SkillSelectGate } from './skillSelectGate';
+import type { AutoModelStore } from '../autoModelStore';
+import { AutoModelRunner, type AutoModelHost, type AutoModelPreparation } from './autoModelRunner';
+import { parseTokenPrices } from './tokenHistory';
+import { localDay } from './workUnits';
 import { buildEndSummaryMaterial, EndSummaryRunner, type EndSummaryDisplay } from './endSummary';
 import { playNotificationSound } from './notificationSound';
 import { judgeOrdinaryChatCloseHint, ordinaryChatCloseHintMaterial } from './ordinaryChatCloseHint';
@@ -109,6 +113,7 @@ import type {
   SessionRecentTurn,
   CliSessionSettingChange,
   SessionSettingChange,
+  AutoModelRequest,
   SessionSettingsDetail,
   SessionSideQuestion,
   SharedApprovalDecision,
@@ -304,8 +309,12 @@ export interface BaseChatPanel {
   lockedActionListeners: Array<(action: LockedTabAction) => void>;
   /** skill選択（issue #1451）で人の発言を順に送る関門。初めて使うときに作る。 */
   skillSelectGate?: SkillSelectGate;
+  /** モデルの自動選択（Issue #2426）。初めて使うときに作る。 */
+  autoModel?: AutoModelRunner;
+  /** 自動で選んだモデルで使えず外したeffort。使えるモデルへ戻ったら入れ直す（Issue #2426）。 */
+  autoModelHeldEffort?: string | undefined;
   composerSend?: {
-    phase: 'checkingSkill' | 'sending' | 'sent' | 'cancelled' | 'failed';
+    phase: 'checkingSkill' | 'choosingModel' | 'sending' | 'sent' | 'cancelled' | 'failed';
     attachmentCount: number;
   };
   /** 要約エージェント（issue #1473）の実行役。初めて要約するときに作る。 */
@@ -653,6 +662,25 @@ export function abortAsRejection(signal: AbortSignal): Promise<never> {
   });
 }
 
+/** モデルの自動選択の依頼を断る理由（Issue #2426）。単価は`AutoModelRunner.enable`が確かめる。 */
+function rejectAutoModel(
+  current: SessionSettingsDetail,
+  request: AutoModelRequest | null,
+): string | undefined {
+  if (current.autoModel === undefined) {
+    return 'この会話ではモデルを自動で選べません';
+  }
+  if (request === null) {
+    return undefined;
+  }
+  const { light, heavy } = request;
+  const unknown = [light, heavy].find((slug) => !current.models.some((m) => m.slug === slug));
+  if (unknown !== undefined) {
+    return `${unknown} はこのセッションで選べるmodelにありません`;
+  }
+  return light === heavy ? '軽い作業用と重い作業用には、違うモデルを選んでください' : undefined;
+}
+
 /**
  * 設定の変更を、今の設定と候補に照らして断る（Issue #2159）。通せるなら`undefined`。
  *
@@ -691,6 +719,8 @@ export function rejectSettingChange(
       return current.roots === undefined
         ? 'この会話ではリポジトリを追加できません（タスクの会話・Antigravityは未対応です）'
         : undefined;
+    case 'autoModel':
+      return rejectAutoModel(current, change.value);
   }
 }
 
@@ -1242,6 +1272,96 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     this.localInferenceSessions = store;
   }
 
+  private autoModelDeps:
+    { store: AutoModelStore; claudeUsedPercent: () => number | undefined } | undefined;
+
+  /**
+   * モデルの自動選択の保存先と、既定のアカウントのClaude Codeの利用枠（Issue #2426）。
+   * 渡さなければ自動選択は使えない。
+   */
+  setAutoModel(deps: { store: AutoModelStore; claudeUsedPercent: () => number | undefined }): void {
+    this.autoModelDeps = deps;
+  }
+
+  protected claudeUsedPercent(): number | undefined {
+    return this.autoModelDeps?.claudeUsedPercent();
+  }
+
+  /** 会話の自動選択の、CLIごとに違う部分。 */
+  protected abstract autoModelPort(
+    entry: TPanel,
+  ): Pick<
+    AutoModelHost,
+    'currentModel' | 'isModelFixed' | 'switchModel' | 'note' | 'warn' | 'usedPercent'
+  > & { executable: () => string };
+
+  protected autoModelOf(entry: TPanel): AutoModelRunner | undefined {
+    if (entry.autoModel === undefined && this.autoModelDeps !== undefined) {
+      const { executable, ...port } = this.autoModelPort(entry);
+      entry.autoModel = new AutoModelRunner(
+        {
+          ...port,
+          stopped: (text) => {
+            port.note(text);
+            void this.warnStoppedSend(entry, text);
+          },
+          provider: this.favoriteProvider,
+          sessionId: () => entry.session.threadId,
+          state: () => entry.session.getState(),
+          prices: () =>
+            parseTokenPrices(
+              vscode.workspace.getConfiguration('agent').get<unknown>('missionControl.tokenPrices'),
+            ),
+          today: () => localDay(Date.now()),
+          classifier: (signal) =>
+            this.reflexEnabledFor(entry)
+              ? reflexJudgeDeps(
+                  this.favoriteProvider,
+                  this.conversationInferenceOf(entry),
+                  executable(),
+                  port.warn,
+                  signal,
+                )
+              : undefined,
+        },
+        this.autoModelDeps.store,
+      );
+    }
+    return entry.autoModel;
+  }
+
+  /**
+   * Mission Controlから送った指示を止めたことは、会話タブの案内だけでは見えない。タブが
+   * 出ていなければ通知でも知らせる（Issue #2426）。
+   */
+  private async warnStoppedSend(entry: TPanel, text: string): Promise<void> {
+    if (entry.panel?.visible === true) {
+      return;
+    }
+    const open = '会話タブを開く';
+    const choice = await vscode.window.showWarningMessage(text, open);
+    if (choice === open && !entry.disposed) {
+      this.showPanel(entry, false);
+    }
+  }
+
+  /** 自動選択以外の経路でモデルを変える直前に呼ぶ（Issue #2426）。 */
+  protected noteModelChangedByHand(entry: TPanel, model: string): void {
+    entry.autoModelHeldEffort = undefined;
+    void this.autoModelOf(entry)?.changedByHand(model);
+  }
+
+  /**
+   * 自動で選んだモデルで使うeffort。使えなければ既定（空文字）にし、外した値は覚えておいて、
+   * 使えるモデルへ戻ったときに入れ直す（Issue #2426）。
+   */
+  protected effortForAutoModel(entry: TPanel, effort: string, allowed: readonly string[]): string {
+    const wanted = effort === '' ? (entry.autoModelHeldEffort ?? '') : effort;
+    const isUsable = wanted === '' || allowed.includes(wanted);
+    entry.autoModelHeldEffort = isUsable ? undefined : wanted;
+    return isUsable ? wanted : '';
+  }
+
   /** 複数の会話の内容を使う副次呼出しへ渡す推論先。1つでもローカルなら`local`。 */
   protected conversationInferenceOfEntries(...entries: readonly TPanel[]): ConversationInference {
     return entries.some((e) => this.conversationInferenceOf(e) === 'local') ? 'local' : 'cloud';
@@ -1335,7 +1455,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (state.busy) return `応答中です。終わるか中断してから${action}してください`;
     if (state.queued.length > 0 || state.held.length > 0)
       return `送信待ちの指示があります。送るか取り消してから${action}してください`;
-    if (entry.composerSend?.phase === 'checkingSkill' || entry.composerSend?.phase === 'sending')
+    const sendPhase = entry.composerSend?.phase;
+    if (sendPhase === 'checkingSkill' || sendPhase === 'choosingModel' || sendPhase === 'sending')
       return `指示を送っている途中です。終わってから${action}してください`;
     if (state.backgroundTerminals.length > 0)
       return `バックグラウンドの処理が動いています。終わるか止めてから${action}してください`;
@@ -1730,7 +1851,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         return;
       }
       if (type === 'cancelSkillSelection') {
-        if (entry.composerSend?.phase === 'checkingSkill') entry.skillSelectGate?.abortAll();
+        const phase = entry.composerSend?.phase;
+        if (phase === 'checkingSkill' || phase === 'choosingModel') {
+          entry.skillSelectGate?.abortAll();
+        }
         return;
       }
       if (this.releasesHiddenWebview(entry)) {
@@ -2796,7 +2920,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         // 候補の取り寄せは非同期（ファイルの走査・CLIへの問い合わせ）。`controlSessionAsync`が扱う
         return { ok: false, error: 'この操作は候補の取り寄せ口から呼んでください' };
       case 'sessionSettings':
-        return { ok: true, settings: this.settingsWithCompaction(entry) };
+        return { ok: true, settings: this.sharedSettingsOf(entry) };
       case 'changeSetting':
         // 全承認の同意ダイアログを待つため非同期。`controlSessionAsync`が扱う
         return { ok: false, error: 'この操作は設定変更の口から呼んでください' };
@@ -2968,30 +3092,47 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     entry: TPanel,
     change: SessionSettingChange,
   ): Promise<SessionControlResult> {
-    const before = this.settingsWithCompaction(entry);
+    const before = this.sharedSettingsOf(entry);
     const rejected = rejectSettingChange(before, change);
     if (rejected !== undefined) {
       return { ok: false, error: rejected, settings: before };
     }
     if (change.setting === 'compactThreshold') {
       this.setCompactThreshold(entry, change.value ?? undefined);
-      return { ok: true, settings: this.settingsWithCompaction(entry) };
+      return { ok: true, settings: this.sharedSettingsOf(entry) };
     }
     try {
-      const error = await this.applySessionSetting(entry, change);
-      const settings = this.settingsWithCompaction(entry);
+      const error =
+        change.setting === 'autoModel'
+          ? await this.changeAutoModel(entry, change.value)
+          : await this.applySessionSetting(entry, change);
+      const settings = this.sharedSettingsOf(entry);
       return error === undefined ? { ok: true, settings } : { ok: false, error, settings };
     } catch (e: unknown) {
       return {
         ok: false,
         error: e instanceof Error ? e.message : String(e),
-        settings: this.settingsWithCompaction(entry),
+        settings: this.sharedSettingsOf(entry),
       };
     }
   }
 
-  /** CLIごとの設定に、両CLI共通の自動圧縮のしきい値を足す（Issue #2417）。 */
-  private settingsWithCompaction(entry: TPanel): SessionSettingsDetail {
+  /** モデルの自動選択を有効にするか解除する（Issue #2426）。できなければ理由を返す。 */
+  private async changeAutoModel(
+    entry: TPanel,
+    request: AutoModelRequest | null,
+  ): Promise<string | undefined> {
+    const runner = this.autoModelOf(entry);
+    if (runner === undefined) {
+      return 'この会話ではモデルを自動で選べません';
+    }
+    return request === null
+      ? runner.disable('設定欄で解除されたため')
+      : runner.enable(request.light, request.heavy, request.amount);
+  }
+
+  /** CLIごとの設定に、両CLI共通の自動圧縮のしきい値（Issue #2417）と自動選択（Issue #2426）を足す。 */
+  private sharedSettingsOf(entry: TPanel): SessionSettingsDetail {
     const compaction = this.compactionOf(entry);
     const decision = configureCompaction({
       thresholdPercent: compaction.thresholdPercent,
@@ -3005,6 +3146,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     });
     return {
       ...this.sessionSettingsOf(entry),
+      autoModel: this.autoModelOf(entry)?.view(),
       compaction: {
         thresholdPercent: compaction.thresholdPercent,
         usedPercent: decision.usedPercent,
@@ -3517,6 +3659,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const setStatus = (phase?: NonNullable<BaseChatPanel['composerSend']>['phase']): void => {
       if (
         phase === 'checkingSkill' ||
+        phase === 'choosingModel' ||
         phase === 'sending' ||
         entry.composerSend === currentStatus
       ) {
@@ -3538,7 +3681,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         this.restoreQueuedText(entry, draft === '' ? text : `${draft}\n\n${text}`);
       }
     };
-    const deliver = async (selection: T | undefined): Promise<boolean> => {
+    const deliver = async (selection: T | undefined): Promise<'sent' | 'queued'> => {
       setStatus('sending');
       let result: 'sent' | 'queued';
       try {
@@ -3550,9 +3693,13 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       }
       // 待ち行列は既存の一覧に表示する。入力欄に追加結果を残すと、取り消しや送信後も表示が残る。
       setStatus(result === 'sent' ? 'sent' : undefined);
-      return true;
+      return result;
     };
-    if (!useSkillGate && !entry.skillSelectGate?.busy) return deliver(undefined);
+    const autoModel = this.autoModelOf(entry);
+    if (!useSkillGate && autoModel?.isActive !== true && !entry.skillSelectGate?.busy) {
+      await deliver(undefined);
+      return true;
+    }
 
     const gate = (entry.skillSelectGate ??= new SkillSelectGate());
     return gate.run(async (signal) => {
@@ -3573,7 +3720,35 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         else postState();
         return false;
       }
-      return deliver(selection);
+      // 前の送信が済んでから選ぶ。動いているターンのモデルは変えない（Issue #2426）
+      if (autoModel?.isActive !== true) {
+        await deliver(selection);
+        return true;
+      }
+      setStatus('choosingModel');
+      let prepared: AutoModelPreparation;
+      try {
+        prepared = await autoModel.prepare(text, attachments.length, signal);
+      } catch (error) {
+        restore();
+        setStatus('failed');
+        throw error;
+      }
+      if (prepared.kind === 'stop' || signal.aborted || entry.disposed) {
+        if (prepared.kind === 'send') await prepared.onFailed();
+        restore();
+        setStatus('cancelled');
+        return false;
+      }
+      let route: 'sent' | 'queued';
+      try {
+        route = await deliver(selection);
+      } catch (error) {
+        await prepared.onFailed();
+        throw error;
+      }
+      await prepared.onSent(route);
+      return true;
     });
   }
 

@@ -8,7 +8,11 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TakeoverOwners } from '../../src/takeover/owners';
 import type { ClaudeSessionStore } from '../../src/claude/sessionStore';
-import { ClaudeStreamSession, type ClaudeStreamOptions } from '../../src/claude/streamSession';
+import {
+  ClaudeStreamSession,
+  ControlTimeoutError,
+  type ClaudeStreamOptions,
+} from '../../src/claude/streamSession';
 import { LoopController } from '../../src/loop/loopController';
 import type { SideQuestionHistoryEntry } from '../../src/claude/control';
 import { MAX_SIDE_QUESTION_HISTORY } from '../../src/claude/sideQuestion';
@@ -18,6 +22,8 @@ import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMe
 import { MESSAGING_MCP_SERVER_NAME } from '../../src/orchestrator/messaging';
 import type { TaskHandoffRequest, TaskSessionConfig } from '../../src/orchestrator/taskSession';
 import { buildControlResponse } from '../../src/claude/control';
+import { AutoModelStore } from '../../src/autoModelStore';
+import type { AutoModelRequest } from '../../src/view/sessionHub';
 import { SessionModelSettingsStore } from '../../src/sessionModelSettings';
 import type { McpServerView } from '../../src/provider/mcpServers';
 import type { MementoLike } from '../../src/util/memento';
@@ -4654,6 +4660,204 @@ describe('自動圧縮のしきい値（Issue #2417）', () => {
     finishTurn(session, written, 't4', 90);
     await flush();
     expect(compactCount(written)).toBe(1);
+  });
+});
+
+describe('ClaudeChatViewManager: モデルの自動選択の設定（Issue #2426）', () => {
+  const price = (model: string) => ({
+    model,
+    currency: 'USD',
+    effectiveFrom: '2026-01-01',
+    input: 1,
+    output: 1,
+  });
+
+  async function open(hasStore = true) {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    if (hasStore) {
+      manager.setAutoModel({ store: new AutoModelStore(), claudeUsedPercent: () => undefined });
+    }
+    const id = (await manager.openNew('/workspace/a'))!;
+    const session = sessions.at(-1)!;
+    session.setProfile({ id: 'p1', configDir: '/p1', settingsPath: '/p1/settings.json' });
+    session.receive(initLine(id));
+    session.receive(
+      `${JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'init-models',
+          response: {
+            models: ['light-1', 'heavy-1', 'free-1'].map((value) => ({
+              value,
+              displayName: value,
+            })),
+          },
+        },
+      })}\n`,
+    );
+    const change = (value: AutoModelRequest | null) =>
+      manager.controlSessionAsync(id, {
+        kind: 'changeSetting',
+        change: { setting: 'autoModel', value },
+      });
+    return { change, manager, id, session };
+  }
+
+  beforeEach(() => {
+    __mock.reset();
+    vi.restoreAllMocks();
+    __mock.setConfig('agent', {
+      'missionControl.tokenPrices': [price('light-1'), price('heavy-1')],
+    });
+  });
+
+  it('候補にあり単価の分かる違う2モデルだけで有効にし、解除できる', async () => {
+    const { change } = await open();
+    const rejected: [AutoModelRequest, string][] = [
+      [{ light: 'light-1', heavy: 'other', amount: 1 }, 'other'],
+      [{ light: 'light-1', heavy: 'light-1', amount: 1 }, '違うモデル'],
+      [{ light: 'light-1', heavy: 'free-1', amount: 1 }, 'tokenPrices'],
+    ];
+    for (const [value, reason] of rejected) {
+      const result = await change(value);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain(reason);
+      expect(result.settings?.autoModel).toEqual({ history: [] });
+    }
+
+    const on = await change({ light: 'light-1', heavy: 'heavy-1', amount: 0.5 });
+    expect(on.ok).toBe(true);
+    expect(on.settings?.autoModel?.settings).toEqual({
+      light: 'light-1',
+      heavy: 'heavy-1',
+      budget: { amount: 0.5, currency: 'USD' },
+    });
+
+    const off = await change(null);
+    expect(off.ok).toBe(true);
+    expect(off.settings?.autoModel?.settings).toBeUndefined();
+    expect(off.settings?.autoModel?.history).toMatchObject([{ kind: 'off' }]);
+  });
+
+  /** 手動で`free-1`を選んだ後に、2モデルの自動選択を有効にした会話。 */
+  async function openActive() {
+    const opened = await open();
+    const { manager, id, session, change } = opened;
+    // 応答中は選び直さないので、ターンを終えておく
+    session.receive(resultLine());
+    expect(session.getState().busy).toBe(false);
+    const setModel = vi.spyOn(session, 'setModel').mockImplementation(() => undefined);
+    const pickModel = (value: string) =>
+      manager.controlSessionAsync(id, {
+        kind: 'changeSetting',
+        change: { setting: 'model', value },
+      });
+    await pickModel('free-1');
+    expect((await change({ light: 'light-1', heavy: 'heavy-1', amount: 5 })).ok).toBe(true);
+    setModel.mockClear();
+    const switchModel = vi.spyOn(session, 'switchModel').mockResolvedValue('applied');
+    const sent = vi.spyOn(session, 'sendOrQueue').mockReturnValue('sent');
+    const suspend = vi.spyOn(session, 'suspend').mockResolvedValue(true);
+    const entry = (
+      manager as unknown as {
+        panels: Map<
+          string,
+          {
+            modelSettings: { model: string };
+            composerDraft?: string;
+            composerSend?: { phase: string };
+            panel: { webview: { simulateMessage(message: unknown): void } };
+          }
+        >;
+      }
+    ).panels.get(id)!;
+    /** 送り、結果が決まるまで待つ。 */
+    const send = async () => {
+      delete entry.composerSend;
+      await manager.simulateWebviewMessage(id, { type: 'send', text: '送る指示' });
+      await vi.waitFor(() =>
+        expect(['sent', 'failed', 'cancelled']).toContain(entry.composerSend?.phase),
+      );
+    };
+    return { ...opened, entry, pickModel, send, sent, setModel, suspend, switchModel };
+  }
+
+  it('CLIが受け付けた後に、選んだモデルで1回だけ送る', async () => {
+    const { entry, send, sent, switchModel } = await openActive();
+    sent.mockImplementation(() => {
+      expect(entry.modelSettings.model).toBe('light-1');
+      return 'sent';
+    });
+    await send();
+    expect(switchModel.mock.calls.map(([model]) => model)).toEqual(['light-1']);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it('CLIに断られたら送らず、元のモデルと指示を残す', async () => {
+    const { entry, send, sent, suspend, switchModel } = await openActive();
+    switchModel.mockRejectedValue(new Error('使えない'));
+    await send();
+    expect(sent).not.toHaveBeenCalled();
+    expect(suspend).not.toHaveBeenCalled();
+    expect(entry.modelSettings.model).toBe('free-1');
+    expect(entry.composerDraft).toBe('送る指示');
+  });
+
+  it('応答が時間切れなら送らずにCLIを休止し、休止できなければ元のモデルへの変更を積む', async () => {
+    const { entry, send, sent, setModel, suspend, switchModel } = await openActive();
+    switchModel.mockRejectedValue(new ControlTimeoutError('時間切れ'));
+    await send();
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(setModel).not.toHaveBeenCalled();
+    suspend.mockResolvedValue(false);
+    await send();
+    expect(setModel).toHaveBeenCalledWith('free-1');
+    expect(sent).not.toHaveBeenCalled();
+    expect(entry.modelSettings.model).toBe('free-1');
+  });
+
+  it('送信に失敗したら、CLIと設定を元のモデルへ戻し、指示を残す', async () => {
+    const { entry, send, sent, setModel } = await openActive();
+    sent.mockImplementation(() => {
+      throw new Error('送れない');
+    });
+    await send();
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledWith('free-1'));
+    expect(entry.modelSettings.model).toBe('free-1');
+    expect(entry.composerDraft).toBe('送る指示');
+  });
+
+  it('応答を待つ間に利用者が選んだモデルは、上書きせずに送る', async () => {
+    const { entry, pickModel, send, sent, switchModel } = await openActive();
+    switchModel.mockImplementation(async () => {
+      await pickModel('heavy-1');
+      return 'applied';
+    });
+    await send();
+    expect(entry.modelSettings.model).toBe('heavy-1');
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it('応答を待つ間に取り消したら送らず、元のモデルと指示を残す', async () => {
+    const { entry, send, sent, setModel, switchModel } = await openActive();
+    switchModel.mockImplementation(async () => {
+      entry.panel.webview.simulateMessage({ type: 'cancelSkillSelection' });
+      return 'applied';
+    });
+    await send();
+    expect(sent).not.toHaveBeenCalled();
+    expect(setModel).toHaveBeenCalledWith('free-1');
+    expect(entry.modelSettings.model).toBe('free-1');
+    expect(entry.composerDraft).toBe('送る指示');
+  });
+
+  it('保存先が無ければ欄を出さず、変更も断る', async () => {
+    const { change } = await open(false);
+    const result = await change({ light: 'light-1', heavy: 'heavy-1', amount: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.settings?.autoModel).toBeUndefined();
   });
 });
 

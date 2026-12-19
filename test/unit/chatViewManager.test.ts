@@ -9,6 +9,7 @@ import { noDefaults } from '../../src/codex/configToml';
 import type { Logger } from '../../src/log';
 import type { FileSystemPort } from '../../src/session/ports';
 import type { SessionStore } from '../../src/session/sessionStore';
+import { AutoModelStore } from '../../src/autoModelStore';
 import { SessionModelSettingsStore } from '../../src/sessionModelSettings';
 import type { MementoLike } from '../../src/util/memento';
 import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMentions';
@@ -874,6 +875,63 @@ describe('ChatViewManager', () => {
       await tick();
       expect(turns(connection)).toHaveLength(0);
       expect(JSON.stringify(panel?.webview.sent)).toContain('古い会話への指示');
+    });
+  });
+
+  describe('モデルの自動選択（Issue #2426）', () => {
+    async function sendAutomatically() {
+      const price = (model: string) => ({
+        model,
+        currency: 'USD',
+        effectiveFrom: '2026-01-01',
+        input: 1,
+        output: 1,
+      });
+      __mock.setConfig('agent', {
+        'missionControl.tokenPrices': [price('light-1'), price('heavy-1')],
+      });
+      const { manager, connection } = createManager();
+      const store = new AutoModelStore();
+      manager.setAutoModel({ store, claudeUsedPercent: () => undefined });
+      const opening = manager.openNew('/workspace/root');
+      await tick();
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await opening;
+      await store.enable('codex', 'thread-A', {
+        light: 'light-1',
+        heavy: 'heavy-1',
+        budget: { amount: 5, currency: 'USD' },
+      });
+      const entry = (
+        manager as unknown as { panels: Map<string, { modelSettings: { model: string } }> }
+      ).panels.get('thread-A')!;
+      entry.modelSettings.model = 'free-1';
+      const sending = manager.simulateWebviewMessage('thread-A', {
+        type: 'send',
+        text: '送る指示',
+      });
+      void sending.catch(() => undefined);
+      await vi.waitFor(() =>
+        expect(connection.requests.filter((r) => r.method === 'turn/start')).toHaveLength(1),
+      );
+      expect(connection.requests.find((r) => r.method === 'turn/start')?.params).toMatchObject({
+        model: 'light-1',
+      });
+      return { connection, entry, history: () => store.get('codex', 'thread-A')?.history };
+    }
+
+    it('選んだモデルをturn/startで渡し、送れたら履歴に残す', async () => {
+      const { connection, entry, history } = await sendAutomatically();
+      connection.resolveFirst('turn/start', { turn: { id: 'turn-1' } });
+      await vi.waitFor(() => expect(history()).toMatchObject([{ kind: 'use', model: 'light-1' }]));
+      expect(entry.modelSettings.model).toBe('light-1');
+    });
+
+    it('送信に失敗したら元のモデルへ戻し、履歴に残さない', async () => {
+      const { connection, entry, history } = await sendAutomatically();
+      connection.rejectFirst('turn/start', '送れない');
+      await vi.waitFor(() => expect(entry.modelSettings.model).toBe('free-1'));
+      expect(history() ?? []).toEqual([]);
     });
   });
 

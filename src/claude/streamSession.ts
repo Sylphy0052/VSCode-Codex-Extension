@@ -216,6 +216,11 @@ export interface ClaudeProfileLaunch {
   settingsPath?: string | undefined;
 }
 
+/** 設定を変える要求に、時間内に応答が無かった。CLIが後から受け付けることがある。 */
+export class ControlTimeoutError extends Error {
+  override readonly name = 'ControlTimeoutError';
+}
+
 export class ClaudeStreamSession {
   private readonly turnUsageLog = new TurnUsageLog();
   private readonly modelUsageMeter = new ModelUsageMeter();
@@ -333,7 +338,7 @@ export class ClaudeStreamSession {
     string,
     (servers: McpServerView[] | undefined) => void
   >();
-  private readonly mcpConfigureWaiting = new Map<
+  private readonly configurationWaiting = new Map<
     string,
     { resolve: (response: ControlResponse) => void; reject: (error: Error) => void }
   >();
@@ -923,7 +928,7 @@ export class ClaudeStreamSession {
       this.rewindWaiting.size === 0 &&
       this.sideQuestionWaiting.size === 0 &&
       this.mcpStatusWaiting.size === 0 &&
-      this.mcpConfigureWaiting.size === 0 &&
+      this.configurationWaiting.size === 0 &&
       !this.mcpConfiguring &&
       this.skillsWaiting.size === 0
     );
@@ -1343,6 +1348,28 @@ export class ClaudeStreamSession {
     }
     const requestId = this.claim('settings', 'モデル', `モデルを ${model} に変えました`);
     this.write(buildSetModelRequest(requestId, model));
+  }
+
+  /**
+   * モデルを変え、CLIが受け付けたことを確かめてから返す（Issue #2426）。
+   *
+   * @returns `nextLaunch`はCLIが休止中（または休止の途中）で、次の起動の引数で決まること
+   * @throws {ControlTimeoutError} 応答が無い。後から受け付けられることがある
+   * @throws {Error} CLIが断った、または動いていない
+   */
+  async switchModel(model: string, timeoutMs: number): Promise<'applied' | 'nextLaunch'> {
+    if (this.lifecycle === 'suspended' || this.lifecycle === 'stopping') {
+      return 'nextLaunch';
+    }
+    if (!(await this.ensureProcess())) {
+      throw new Error('Claude Codeが起動していません');
+    }
+    await this.requestConfiguration(
+      { subtype: 'set_model', model },
+      timeoutMs,
+      'モデルの切り替えの応答が時間切れになりました',
+    );
+    return 'applied';
   }
 
   /**
@@ -1819,13 +1846,13 @@ export class ClaudeStreamSession {
     const proc = this.proc;
     this.mcpConfiguring = true;
     try {
-      const status = await this.requestMcpConfiguration({ subtype: 'mcp_status' }, 10000);
+      const status = await this.requestConfiguration({ subtype: 'mcp_status' }, 10000);
       const merged = mergeDynamicMcpServer(status.payload, name, config);
       if (this.proc !== proc || this.state.busy) {
         throw new Error('入力中にClaude Codeの状態が変わったため、議論を中断しました');
       }
       if (merged.connected) return;
-      const result = await this.requestMcpConfiguration(
+      const result = await this.requestConfiguration(
         { subtype: 'mcp_set_servers', servers: merged.servers },
         90000,
       );
@@ -1838,7 +1865,7 @@ export class ClaudeStreamSession {
           'MCPへ接続できませんでした。npxの実行環境とChromeの接続先を確認してください',
         );
       }
-      const updated = await this.requestMcpConfiguration({ subtype: 'mcp_status' }, 10000);
+      const updated = await this.requestConfiguration({ subtype: 'mcp_status' }, 10000);
       if (this.proc !== proc || !mergeDynamicMcpServer(updated.payload, name, config).connected) {
         throw new Error('議論用MCPの接続とツールを確認できませんでした');
       }
@@ -1847,28 +1874,29 @@ export class ClaudeStreamSession {
     }
   }
 
-  private requestMcpConfiguration(
+  /** 設定を変える要求を送り、応答を待つ（MCPの接続とモデルの切り替え）。 */
+  private requestConfiguration(
     request: Record<string, unknown>,
     timeoutMs: number,
     timeoutMessage = 'MCP接続の応答が時間切れになりました。議論は送信していません',
   ): Promise<ControlResponse> {
     if (this.proc === undefined) return Promise.reject(new Error('Claude Codeが終了しました'));
-    const requestId = this.claim('mcpConfigure');
+    const requestId = this.claim('configure');
     return new Promise((resolve, reject) => {
       const finish = () => {
         clearTimeout(timer);
-        this.mcpConfigureWaiting.delete(requestId);
+        this.configurationWaiting.delete(requestId);
         this.outgoing.delete(requestId);
       };
       const timer = setTimeout(() => {
         finish();
-        reject(new Error(timeoutMessage));
+        reject(new ControlTimeoutError(timeoutMessage));
       }, timeoutMs);
-      this.mcpConfigureWaiting.set(requestId, {
+      this.configurationWaiting.set(requestId, {
         resolve: (response) => {
           finish();
           if (response.ok) resolve(response);
-          else reject(new Error(response.error ?? 'Claude CodeがMCP接続要求を拒否しました'));
+          else reject(new Error(response.error ?? 'Claude Codeが要求を拒否しました'));
         },
         reject: (error) => {
           finish();
@@ -1939,7 +1967,7 @@ export class ClaudeStreamSession {
     }
     const proc = this.proc;
     const [mcp, skills] = await Promise.all([
-      this.requestMcpConfiguration(
+      this.requestConfiguration(
         { subtype: 'mcp_status' },
         CAPABILITIES_QUERY_TIMEOUT_MS,
         'MCPサーバーの照会が時間切れになりました',
@@ -2670,8 +2698,8 @@ export class ClaudeStreamSession {
       return;
     }
 
-    if (outgoing?.kind === 'mcpConfigure') {
-      this.mcpConfigureWaiting.get(response.requestId)?.resolve(response);
+    if (outgoing?.kind === 'configure') {
+      this.configurationWaiting.get(response.requestId)?.resolve(response);
       return;
     }
 
@@ -3029,10 +3057,10 @@ export class ClaudeStreamSession {
       resolve(undefined);
     }
     this.mcpStatusWaiting.clear();
-    for (const waiter of this.mcpConfigureWaiting.values()) {
-      waiter.reject(new Error('Claude Codeが終了したためMCP接続を中断しました'));
+    for (const waiter of this.configurationWaiting.values()) {
+      waiter.reject(new Error('Claude Codeが終了したため要求を中断しました'));
     }
-    this.mcpConfigureWaiting.clear();
+    this.configurationWaiting.clear();
     // reload_skillsの応答待ちも解放する。放置するとawaitしている側が永遠に待つ
     for (const resolve of this.skillsWaiting.values()) {
       resolve(undefined);
@@ -3069,7 +3097,7 @@ type OutgoingKind =
   | 'rewindFiles'
   | 'sideQuestion'
   | 'mcpStatus'
-  | 'mcpConfigure'
+  | 'configure'
   | 'reloadSkills';
 
 interface Outgoing {

@@ -209,6 +209,7 @@ import { nodeFileSystem } from './session/nodeFileSystem';
 import { nodeFileScan } from './session/nodeFileScan';
 import { purgeStaleOutputOffload } from './session/nodeOutputOffload';
 import { SessionModelSettingsStore, sessionModelSettingsFilePath } from './sessionModelSettings';
+import { AutoModelStore, autoModelFilePath } from './autoModelStore';
 import {
   LocalInferenceSessionStore,
   localInferenceSessionsFilePath,
@@ -399,7 +400,8 @@ import { FavoritesTreeProvider } from './view/favoritesTreeProvider';
 import { SettingsProvider } from './view/settingsProvider';
 import { UsageStatusBar } from './view/usageStatusBar';
 import { buildMcChatUsage, WindowChatUsage } from './view/missionControlChatUsage';
-import { buildMcUsage } from './view/missionControlUsage';
+import { buildMcUsage, freshUsedPercent } from './view/missionControlUsage';
+import { AUTO_MODEL_USAGE_MAX_AGE_MS } from './view/autoModel';
 import { normalizeRetentionDays, readWorkHistory, WorkHistoryStore } from './view/workHistory';
 import { setTurnUsageSink } from './provider/turnUsageSink';
 import { setRunSpanSink } from './telemetry/runSpanSink';
@@ -1136,6 +1138,20 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   }
   chat.setLocalInferenceSessions(localInferenceSessions);
   claudeChat.setLocalInferenceSessions(localInferenceSessions);
+  // 会話ごとのモデルの自動選択（Issue #2426）
+  const autoModel = {
+    store: new AutoModelStore(autoModelFilePath(context.globalStorageUri.fsPath)),
+    claudeUsedPercent: (): number | undefined => {
+      const now = Date.now();
+      return freshUsedPercent(
+        buildMcUsage(usageBar.current(), now).claude,
+        now,
+        AUTO_MODEL_USAGE_MAX_AGE_MS,
+      );
+    },
+  };
+  chat.setAutoModel(autoModel);
+  claudeChat.setAutoModel(autoModel);
   chat.setTakeoverOwners(takeoverOwners);
   claudeChat.setTakeoverOwners(takeoverOwners);
   claudeChat.setProfileStore(claudeProfileStore);
@@ -2628,6 +2644,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           if (run.code === 0) {
             if (op === 'delete') {
               await sessionModelSettings.delete('codex', threadId);
+              await autoModel.store.delete('codex', threadId);
             }
             result = { ok: true };
           } else {
@@ -4606,19 +4623,19 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     vscode.commands.registerCommand(
       'codex.archiveSession',
       withSession(log, 'codex.archiveSession', (s) => {
-        void runAction(actions, tree, log, sessionModelSettings, 'archive', s);
+        void runAction(actions, tree, log, [sessionModelSettings, autoModel.store], 'archive', s);
       }),
     ),
     vscode.commands.registerCommand(
       'codex.unarchiveSession',
       withSession(log, 'codex.unarchiveSession', (s) => {
-        void runAction(actions, tree, log, sessionModelSettings, 'unarchive', s);
+        void runAction(actions, tree, log, [sessionModelSettings, autoModel.store], 'unarchive', s);
       }),
     ),
     vscode.commands.registerCommand(
       'codex.deleteSession',
       withSession(log, 'codex.deleteSession', (s) => {
-        void runAction(actions, tree, log, sessionModelSettings, 'delete', s);
+        void runAction(actions, tree, log, [sessionModelSettings, autoModel.store], 'delete', s);
       }),
     ),
     vscode.commands.registerCommand('codex.showLog', () => log.show()),
@@ -7125,7 +7142,8 @@ async function runAction(
   actions: SessionActions,
   tree: SessionTreeProvider,
   log: Logger,
-  sessionModelSettings: SessionModelSettingsStore,
+  /** 会話を消したときに、その会話の分も消す保存先。 */
+  sessionStores: readonly Pick<SessionModelSettingsStore, 'delete'>[],
   action: SessionAction,
   session: SessionSummary,
 ): Promise<void> {
@@ -7147,7 +7165,9 @@ async function runAction(
   const result = await actions.run(action, session.id);
   if (result.code === 0) {
     if (action === 'delete') {
-      await sessionModelSettings.delete('codex', session.id);
+      for (const store of sessionStores) {
+        await store.delete('codex', session.id);
+      }
     }
     log.info(`${label}しました: ${name}`);
   } else {

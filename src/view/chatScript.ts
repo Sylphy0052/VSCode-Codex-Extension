@@ -2839,24 +2839,31 @@ export function chatScript(
   // いま添えている枚数。本文が空でも送れるかの判定に使う
   let attachmentCount = 0;
   let composerSend;
+  /** 送る前にskillかモデルを選んでいる間か。この間は取り消せる。 */
+  function isChoosingBeforeSend() {
+    return composerSend?.phase === 'checkingSkill' || composerSend?.phase === 'choosingModel';
+  }
   function renderComposerSend() {
     const phase = composerSend?.phase;
     const label = {
       checkingSkill: 'skillを選んでいます…',
+      choosingModel: 'モデルを選んでいます…',
       sending: '送信中…',
       sent: '送信済み',
       cancelled: '取消済み（未送信）',
       failed: '送信を確認できませんでした',
     }[phase];
     const parts = label ? [label] : [];
-    const checkingSkill = phase === 'checkingSkill';
-    if ((checkingSkill || phase === 'sending') && composerSend.attachmentCount > 0) {
+    const choosing = isChoosingBeforeSend();
+    if ((choosing || phase === 'sending') && composerSend.attachmentCount > 0) {
       parts.push('送信予定の添付 ' + composerSend.attachmentCount + '件');
     }
     if (el('input').value !== '') parts.push('下書きあり');
     if (attachmentCount > 0) parts.push('下書きの添付 ' + attachmentCount + '件');
     el('composerSendRow').hidden = parts.length === 0;
-    el('cancelSkillSelection').hidden = !checkingSkill;
+    const cancel = el('cancelSkillSelection');
+    cancel.hidden = !choosing;
+    cancel.textContent = phase === 'choosingModel' ? 'モデル選択を取り消す' : 'skill選択を取り消す';
     const status = el('composerSendStatus');
     const text = parts.join(' · ');
     if (status.textContent !== text) status.textContent = text;
@@ -4472,7 +4479,7 @@ export function chatScript(
   // 応答中のEscで中断する。画面のどこにフォーカスがあっても効くようにする
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (composerSend?.phase === 'checkingSkill') {
+    if (isChoosingBeforeSend()) {
       e.preventDefault();
       vscode.postMessage({ type: 'cancelSkillSelection' });
       return;
@@ -4562,7 +4569,7 @@ export function chatScript(
     // ターン完了時の自動デキューと競合すると別の指示を取り消しかねないため）
     if (
       e.key === 'Escape' &&
-      composerSend?.phase !== 'checkingSkill' &&
+      !isChoosingBeforeSend() &&
       !menuOpen() &&
       queuedMessages.length > 0 &&
       e.target.value.trim() === ''

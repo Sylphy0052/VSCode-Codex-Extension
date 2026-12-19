@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1220.8",
+  "version": "2026.1220.9",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -1152,7 +1152,7 @@
             "type": "boolean",
             "default": false,
             "scope": "window",
-            "markdownDescription": "Reflexモード（issue #1455）を有効にするか。入力欄の「…」メニューからも切り替えられる。有効にすると、会話しているCLIの軽量モデル（Claude Codeは `sonnet`、Codexは `gpt-6-luna`）で次の4つを判定する。自動返信モードの完了検証・質問への自動回答・危険度ゲート（`#agent.chat.autoReply.reflex.enabled#`）、条件付きループの完了宣言の検証（`#agent.chat.loopDoneCheck.enabled#`）、依頼ごとのskill選択（`#agent.chat.skillSelect.enabled#`）、オーケストレーターへの問いの回答者判定（`#agent.chat.answererJudge.enabled#`）。一部だけ止めるには、それぞれの設定を `false` にする。あわせて、自動引き継ぎの区切り判定（`#agent.autoHandoff.reflex.suggestThreshold#` ほか）が分類器からReflexへ切り替わる。判定1回に数秒〜十数秒かかり、利用枠も使う。"
+            "markdownDescription": "Reflexモード（issue #1455）を有効にするか。入力欄の「…」メニューからも切り替えられる。有効にすると、会話しているCLIの軽量モデル（Claude Codeは `sonnet`、Codexは `gpt-6-luna`）で次の5つを判定する。自動返信モードの完了検証・質問への自動回答・危険度ゲート（`#agent.chat.autoReply.reflex.enabled#`）、条件付きループの完了宣言の検証（`#agent.chat.loopDoneCheck.enabled#`）、依頼ごとのskill選択（`#agent.chat.skillSelect.enabled#`）、オーケストレーターへの問いの回答者判定（`#agent.chat.answererJudge.enabled#`）、モデルの自動選択を有効にした会話での依頼の分類（Issue #2426）。一部だけ止めるには、それぞれの設定を `false` にする。あわせて、自動引き継ぎの区切り判定（`#agent.autoHandoff.reflex.suggestThreshold#` ほか）が分類器からReflexへ切り替わる。判定1回に数秒〜十数秒かかり、利用枠も使う。"
           },
           "agent.chat.loopDoneCheck.enabled": {
             "type": "boolean",
@@ -2442,7 +2442,7 @@
                 }
               }
             },
-            "markdownDescription": "期間別のトークン・費用（Mission Controlの利用枠の推移。Issue #2432）で、CLIが費用を返さないモデル（Codexなど）を換算する単価。モデルごとに適用開始日・通貨・100万トークンあたりの単価を並べ、ターンの日に有効なうち最も新しい単価を使う。ここに無いモデルは費用不明として数え、合計に足さない（Claude Codeが返した費用はこの設定より優先する）。形の合わない項目は無視する。"
+            "markdownDescription": "期間別のトークン・費用（Mission Controlの利用枠の推移。Issue #2432）で、CLIが費用を返さないモデル（Codexなど）を換算する単価。モデルごとに適用開始日・通貨・100万トークンあたりの単価を並べ、ターンの日に有効なうち最も新しい単価を使う。ここに無いモデルは費用不明として数え、合計に足さない（Claude Codeが返した費用はこの設定より優先する）。形の合わない項目は無視する。Mission Controlのモデルの自動選択（Issue #2426）も、依頼の見込み額をこの単価で計算する。自動選択では、ここに単価の無いモデルを選べない。"
           },
           "agent.missionControl.sessionPurpose.enabled": {
             "type": "boolean",
