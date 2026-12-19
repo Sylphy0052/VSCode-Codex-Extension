@@ -187,7 +187,13 @@ export interface McLaunchPort {
     key: McPresetRow['key'],
     origin: McSettingOrigin,
   ): Promise<string | undefined>;
-  launch(request: McLaunchRequest): Promise<McLaunchResult>;
+  /** `remember: false`なら、最近使ったrepoと前回の起動オプションに残さない。 */
+  launch(request: McLaunchRequest, options?: { remember?: boolean }): Promise<McLaunchResult>;
+  /** `baseCommit`からworktreeを作る（複数案の比較。Issue #2439）。会話は開かない。 */
+  createWorktree?(
+    cwd: string,
+    baseCommit: string,
+  ): Promise<{ ok: true; cwd: string } | { ok: false; error: string }>;
 }
 
 const TAB_REQUIRED =

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildLaunchRepos,
+  createSessionWorktree,
   launchMissionControlSession,
   parseLaunchRequest,
   pushRecentRepo,
@@ -93,6 +94,32 @@ describe('launchMissionControlSession（Issue #2137）', () => {
       expect.anything(),
     );
     expect(d.open).toHaveBeenCalledWith('codex', '/w/app/.claude/worktrees/mc-1', '', undefined);
+  });
+});
+
+describe('createSessionWorktree（Issue #2439）', () => {
+  it('基点のcommitを渡すと、本体のHEADを見ずにそこから作る', async () => {
+    const run = vi.fn(async (args: readonly string[]) => {
+      if (args[1] === '--git-common-dir') return { code: 0, stdout: '/w/app/.git\n', stderr: '' };
+      if (args[1] === 'HEAD') return { code: 0, stdout: 'abcdef1\n', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    const create = vi.fn(async () => ({
+      ok: true as const,
+      cwd: '/w/app/.claude/worktrees/mc-1',
+      branch: 'b',
+    }));
+    const d = deps({ git: { run }, worktrees: { create } as never });
+    expect(await createSessionWorktree('/w/app', d, 'fedcba9')).toEqual({
+      ok: true,
+      cwd: '/w/app/.claude/worktrees/mc-1',
+    });
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ repoRoot: '/w/app', headCommit: 'fedcba9' }),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(d.open).not.toHaveBeenCalled();
   });
 });
 

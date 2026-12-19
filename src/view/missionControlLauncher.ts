@@ -16,7 +16,9 @@ import type {
 } from '../webview/missionControl/protocol';
 import {
   buildLaunchRepos,
+  createSessionWorktree,
   launchMissionControlSession,
+  type McWorktreeDeps,
   pushRecentRepo,
   readRecentRepos,
 } from './missionControlLaunch';
@@ -160,6 +162,19 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
     }
     return undefined;
   };
+  const worktreeDeps: McWorktreeDeps = {
+    git: withSafeGitConfig(nodeGitCommandRunner),
+    worktreeFs: nodeWorktreeFileSystem,
+    worktrees,
+    appendExclude: async (file, line) => {
+      const current = await fsPromises.readFile(file, 'utf8').catch(() => '');
+      if (current.split(/\r?\n/u).includes(line)) {
+        return;
+      }
+      const prefix = current === '' || current.endsWith('\n') ? '' : '\n';
+      await fsPromises.appendFile(file, `${prefix}${line}\n`, 'utf8');
+    },
+  };
   return {
     openSettingSource: (provider, key, origin) => openSettingSource(deps, provider, key, origin),
     async previewPreset(request) {
@@ -201,7 +216,8 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
       const info = deps.resolveRepo(folder.fsPath);
       return { path: folder.fsPath, key: info.key, label: info.label, source: 'picked' };
     },
-    async launch(request) {
+    createWorktree: (cwd, baseCommit) => createSessionWorktree(cwd, worktreeDeps, baseCommit),
+    async launch(request, options) {
       const resolved = await resolve(request);
       if (resolved !== undefined && 'error' in resolved) {
         return { ok: false, error: resolved.error };
@@ -223,18 +239,8 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
       const result = await launchMissionControlSession(
         request,
         {
-          git: withSafeGitConfig(nodeGitCommandRunner),
-          worktreeFs: nodeWorktreeFileSystem,
-          worktrees,
+          ...worktreeDeps,
           isDirectory,
-          appendExclude: async (file, line) => {
-            const current = await fsPromises.readFile(file, 'utf8').catch(() => '');
-            if (current.split(/\r?\n/u).includes(line)) {
-              return;
-            }
-            const prefix = current === '' || current.endsWith('\n') ? '' : '\n';
-            await fsPromises.appendFile(file, `${prefix}${line}\n`, 'utf8');
-          },
           beforeOpen: recheck,
           open: deps.open,
         },
@@ -245,7 +251,7 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
           ok: false,
           error: '会話の接続中に設定が変わったため、最初の指示は送信していません。' + sendError,
         };
-      if (result.ok) {
+      if (result.ok && options?.remember !== false) {
         await deps.globalState.update(RECENT_REPOS_KEY, pushRecentRepo(recent(), request.cwd));
         // ローカルの起動は覚えない。前回の外部の選択も、空の値で上書きしない（Issue #2422）
         if (resolved?.local === undefined) {
