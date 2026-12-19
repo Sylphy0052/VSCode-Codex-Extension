@@ -989,7 +989,7 @@ export class ClaudeChatViewManager
   }
 
   /** 会話の設定欄で、読み込みの状態を調べるモデル（Issue #2436）。 */
-  private localModelRef(entry: ClaudePanel): LocalModelRef | undefined {
+  protected override localModelRef(entry: ClaudePanel): LocalModelRef | undefined {
     const id = [...this.panels.entries()].find(([, candidate]) => candidate === entry)?.[0];
     return localModelRefOf(
       entry.session.localLaunch,

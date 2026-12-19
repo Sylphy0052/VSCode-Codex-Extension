@@ -1543,10 +1543,34 @@ export function readSessionPresetsConfig(): SessionPresetsConfig {
   return parseSessionPresets(c.get<unknown>('sessionPresets'));
 }
 
+/** package.jsonの`agent.localInference.contextLength`の`maximum`と同じ値。 */
+const MAX_LOCAL_CONTEXT_LENGTH = 10_000_000;
+
 /** ローカルの推論先の登録（`agent.localInference.endpoints`。Issue #2422）。検証は`src/localInference/endpoint.ts`。 */
 export function readLocalInferenceEndpoints(): ParsedLocalInferenceEndpoints {
   const c = vscode.workspace.getConfiguration('agent');
   return parseLocalInferenceEndpoints(c.get<unknown>('localInference.endpoints'));
+}
+
+export interface LocalInferenceServerConfig {
+  /** 空なら`ollama`をPATHから探す。 */
+  ollamaPath: string;
+  /** 文脈の上限（トークン）。`undefined`ならOllamaの既定に任せる。 */
+  contextLength: number | undefined;
+}
+
+/** 拡張機能から起動する推論サーバーの設定（Issue #2435）。範囲外の値は未指定として扱う。 */
+export function readLocalInferenceServerConfig(): LocalInferenceServerConfig {
+  const c = vscode.workspace.getConfiguration('agent');
+  const contextLength = positiveIntOr(
+    c.get<unknown>('localInference.contextLength'),
+    MAX_LOCAL_CONTEXT_LENGTH,
+    0,
+  );
+  return {
+    ollamaPath: str(c, 'localInference.ollamaPath').trim(),
+    contextLength: contextLength === 0 ? undefined : contextLength,
+  };
 }
 
 /** ワークフロー実行（design.md §16）の設定。 */

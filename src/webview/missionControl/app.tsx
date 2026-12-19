@@ -3586,6 +3586,7 @@ function LaunchDialog(props: {
           </button>
         </div>
         <LaunchSettingsFields
+          bridge={bridge}
           choices={choices}
           provider={provider}
           value={settings}

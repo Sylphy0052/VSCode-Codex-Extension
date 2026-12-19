@@ -1,6 +1,5 @@
 import * as fsPromises from 'node:fs/promises';
 import * as vscode from 'vscode';
-import type { LocalEndpointModels } from '../localInference/endpointModels';
 import type { Logger } from '../log';
 import {
   nodeGitCommandRunner,
@@ -10,8 +9,9 @@ import {
 import { withSafeGitConfig } from './missionControlGit';
 import type {
   McLaunchDefaults,
-  McProvider,
   McLaunchRequest,
+  McLocalEndpoint,
+  McProvider,
   McSettingOrigin,
 } from '../webview/missionControl/protocol';
 import {
@@ -91,7 +91,9 @@ export interface MissionControlLauncherDeps {
   loadModels(): Promise<void>;
   catalog(): Promise<LaunchCatalog>;
   /** ローカル推論の接続先と、導入済みのモデルの状態（Issue #2422・#2436）。画面を開くたびに聞く。 */
-  localEndpoints?(): Promise<LocalEndpointModels[]>;
+  localEndpoints?(): Promise<McLocalEndpoint[]>;
+  /** 推論サーバーを起動・停止する（Issue #2435）。 */
+  localServer?: McLaunchPort['localServer'];
   /** CLIの設定ファイルのパス（採用元を開くとき用。Issue #2405）。画面からは受け取らない。 */
   settingFiles?(): { claude: string; codex: string };
   log: Logger;
@@ -172,6 +174,7 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
       return buildLaunchChoices(await deps.catalog(), defaults(), localEndpoints);
     },
     localEndpoints: () => deps.localEndpoints?.() ?? Promise.resolve([]),
+    ...(deps.localServer === undefined ? {} : { localServer: deps.localServer }),
     async options() {
       let history: string[] = [];
       try {
