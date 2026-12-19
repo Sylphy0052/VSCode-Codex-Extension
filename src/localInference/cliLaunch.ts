@@ -52,6 +52,19 @@ function noProxyWithLoopback(inherited: Readonly<NodeJS.ProcessEnv>): string {
 }
 
 /**
+ * ループバックをプロキシの対象から外した環境。`undefined`（継承）なら、今の環境へ足す。
+ *
+ * `codex app-server`は全会話で1つのプロセスを共有するため、ローカルの会話を始める前から付けておく。
+ * 付けないと、プロキシの環境変数があるとき、127.0.0.1宛ての会話の本文がプロキシへ流れる
+ * （実測: codex-cli 0.177.3）。
+ */
+export function withLoopbackNoProxy(inherited: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  const base = inherited ?? process.env;
+  const noProxy = noProxyWithLoopback(base);
+  return { ...base, NO_PROXY: noProxy, no_proxy: noProxy };
+}
+
+/**
  * Claude Codeを推論先へ向ける環境変数（実測: claude 2.1.351）。
  *
  * 呼び出し側は、認証の環境変数を除いた環境へこれを足したうえで、`claudeLocalSettings`も
@@ -119,36 +132,74 @@ export function conflictingLocalArgs(additionalArgs: readonly unknown[]): string
   return [...new Set(flags)].filter((flag) => CONFLICTING_FLAGS.has(flag));
 }
 
+const CODEX_PROVIDER_PREFIX = 'agent_local_';
+
 /** Codexの`model_providers`に足すキー。利用者が`config.toml`に書いた提供元と混ざらない名前にする。 */
 export function codexProviderKey(endpoint: Pick<LocalInferenceEndpoint, 'id'>): string {
-  return `agent_local_${endpoint.id}`;
+  return `${CODEX_PROVIDER_PREFIX}${endpoint.id}`;
 }
+
+/** app-serverが返したスレッドの提供元が、拡張機能の足したローカルの推論先か。 */
+export function isCodexLocalProvider(modelProvider: unknown): boolean {
+  return typeof modelProvider === 'string' && modelProvider.startsWith(CODEX_PROVIDER_PREFIX);
+}
+
+/** 文脈の上限に対する、自動圧縮を始める割合。 */
+const AUTO_COMPACT_RATIO = 0.9;
 
 export interface CodexLocalThreadParams {
   model: string;
   modelProvider: string;
+  approvalsReviewer: 'user';
   config: Record<string, unknown>;
 }
+
+const asObject = (value: unknown): Record<string, unknown> =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 
 /**
  * `thread/start`・`thread/resume`・`thread/fork`のすべてへ渡す指定（実測: codex-cli 0.177.3）。
  *
  * `thread/fork`は提供元を渡さないと、元のスレッドの提供元を引き継がずに`openai`の既定モデルへ
- * 切り替わる。`thread/resume`は提供元だけを渡すとモデル名が既定へ戻る。3つとも省かない。
+ * 切り替わり、発言を送る前から`api.openai.com`へつなぐ。`thread/resume`は提供元だけを渡すと
+ * モデル名が既定へ戻る。3つとも省かない。
  */
 export function codexLocalThreadParams(
   target: LocalModelTarget,
   threadConfig: Readonly<Record<string, unknown>> = {},
 ): CodexLocalThreadParams {
   const key = codexProviderKey(target.endpoint);
-  const existing = threadConfig['model_providers'];
+  const { contextTokens } = target;
   return {
     model: target.modelId,
     modelProvider: key,
+    // 自動レビューは同じ推論先のモデルが判定する。承認を任せられる性能か分からないため、人に聞く
+    approvalsReviewer: 'user',
     config: {
       ...threadConfig,
+      // 推論先の側で動く検索で、Ollamaには無い
+      web_search: 'disabled',
+      features: {
+        ...asObject(threadConfig['features']),
+        // サブエージェントは、照合していない名前のモデルを選べる
+        multi_agent: false,
+        multi_agent_v2: false,
+      },
+      // 会話の記録を、後から別の会話のモデルに読ませる機能の対象から外す
+      memories: {
+        ...asObject(threadConfig['memories']),
+        generate_memories: false,
+        use_memories: false,
+      },
+      // 知らないモデルの文脈の上限を、Codexの仮定に任せない
+      ...(contextTokens === undefined
+        ? {}
+        : {
+            model_context_window: contextTokens,
+            model_auto_compact_token_limit: Math.floor(contextTokens * AUTO_COMPACT_RATIO),
+          }),
       model_providers: {
-        ...(typeof existing === 'object' && existing !== null ? existing : {}),
+        ...asObject(threadConfig['model_providers']),
         [key]: {
           name: target.endpoint.label,
           base_url: `${target.endpoint.baseUrl}/v1`,
@@ -162,9 +213,6 @@ export function codexLocalThreadParams(
 
 /** 応答が指定どおりの提供元とモデルか。違えば、1件も送らずにスレッドを捨てる。 */
 export function isCodexLocalThread(response: unknown, target: LocalModelTarget): boolean {
-  if (typeof response !== 'object' || response === null) {
-    return false;
-  }
-  const { model, modelProvider } = response as Record<string, unknown>;
+  const { model, modelProvider } = asObject(response);
   return model === target.modelId && modelProvider === codexProviderKey(target.endpoint);
 }

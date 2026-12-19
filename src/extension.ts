@@ -406,6 +406,7 @@ import {
   recordMessageLink,
 } from './view/sessionLinks';
 import { recallLineage } from './view/lineageRecall';
+import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
 import { sanitize as sanitizeForSharing } from './advisor/consult';
 import { parseDebateSettings } from './debate/members';
@@ -974,7 +975,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           onServerRequest,
           onDisconnect,
           undefined,
-          () => codexSpawnEnv({ profileHome }),
+          () => withLoopbackNoProxy(codexSpawnEnv({ profileHome })),
         );
       }
       chatConnectionHandlers = { onNotification, onServerRequest };
@@ -985,7 +986,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         onServerRequest,
         onDisconnect,
         undefined,
-        codexEnv,
+        () => withLoopbackNoProxy(codexEnv()),
       );
       return {
         get pid() {
