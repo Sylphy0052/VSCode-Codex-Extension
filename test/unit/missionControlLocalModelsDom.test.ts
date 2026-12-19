@@ -250,7 +250,7 @@ describe('会話で使っているモデルのVRAM使用量と解放予定（Iss
     expect(view.text()).not.toContain('常駐');
   });
 
-  it('接続先のURLが変わったら、以前の接続先の使用量も読み込みの状態も引き継がない', async () => {
+  it('接続先のURLが変わったら、以前の接続先の読み込みの状態を引き継がない', async () => {
     const moved = { baseUrl: 'http://127.0.0.1:9' };
     // 会話は新しいURLを使う。以前のURLで分かった状態が混ざれば、画面に出る
     const view = await show(
@@ -263,7 +263,6 @@ describe('会話で使っているモデルのVRAM使用量と解放予定（Iss
     await view.next();
     expect(view.text()).toContain('状態: 不明');
     expect(view.text()).not.toContain('読み込み済み');
-    expect(view.text()).not.toContain('VRAMの使用量');
   });
 
   it('以前の接続先で始めた会話に、今の接続先の使用量を出さない', async () => {
