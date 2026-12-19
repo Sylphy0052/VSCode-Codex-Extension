@@ -58,6 +58,8 @@ export const ASSUMED_CONTEXT_TOKENS = 20_000;
 export const ASSUMED_OUTPUT_TOKENS = 2_000;
 /** 利用枠をこれ以上使っていれば、軽い方を先に試す。 */
 export const USAGE_SAVING_PERCENT = 90;
+/** 利用枠の使用率を、今の値とみなす長さ。 */
+export const AUTO_MODEL_USAGE_MAX_AGE_MS = 60 * 60_000;
 /** 分類の待ち時間の上限。順番待ちを含む。 */
 export const AUTO_MODEL_CLASSIFY_TIMEOUT_MS = 20_000;
 /** 分類に渡す指示文の長さの上限。 */
@@ -161,21 +163,39 @@ function preference(input: AutoModelInput): { models: string[]; reason: string }
 export const formatAmount = (amount: number, currency: string): string =>
   `${amount < 0.01 ? amount.toFixed(4) : amount.toFixed(2)} ${currency}`;
 
+/** 2モデルの単価に共通の通貨。単価が分からないか通貨が違えば、上限額を確かめられない。 */
+export function priceCurrencyOf(
+  light: string,
+  heavy: string,
+  prices: readonly TokenPrice[],
+  day: string,
+): { ok: true; currency: string } | { ok: false; reason: string } {
+  const [lightPrice, heavyPrice] = [light, heavy].map((model) => priceOfModel(model, prices, day));
+  if (lightPrice === undefined || heavyPrice === undefined) {
+    const unknown = lightPrice === undefined ? light : heavy;
+    return { ok: false, reason: `「${unknown}」の単価が分からず、上限額を確かめられません` };
+  }
+  return lightPrice.currency === heavyPrice.currency
+    ? { ok: true, currency: lightPrice.currency }
+    : {
+        ok: false,
+        reason: `「${light}」と「${heavy}」の単価の通貨が違い、上限額を確かめられません`,
+      };
+}
+
 /** 次の依頼のモデルを選ぶ。選べなければ、送信を止める理由を返す。 */
 export function chooseModel(input: AutoModelInput): AutoModelDecision {
   const { settings } = input;
   const { budget } = settings;
-  for (const model of new Set([settings.light, settings.heavy])) {
-    const price = priceOfModel(model, input.prices, input.day);
-    if (price === undefined) {
-      return { kind: 'stop', reason: `「${model}」の単価が分からず、上限額を確かめられません` };
-    }
-    if (price.currency !== budget.currency) {
-      return {
-        kind: 'stop',
-        reason: `「${model}」の単価の通貨（${price.currency}）が、上限額の通貨（${budget.currency}）と違います`,
-      };
-    }
+  const currency = priceCurrencyOf(settings.light, settings.heavy, input.prices, input.day);
+  if (!currency.ok) {
+    return { kind: 'stop', reason: currency.reason };
+  }
+  if (currency.currency !== budget.currency) {
+    return {
+      kind: 'stop',
+      reason: `単価の通貨（${currency.currency}）が、上限額の通貨（${budget.currency}）と違います`,
+    };
   }
   const { models, reason } = preference(input);
   const skipped: string[] = [];

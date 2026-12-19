@@ -177,6 +177,7 @@ import {
 } from '../chat/autoReply';
 import { checkAutoReplyCompletion, checkAutoReplyDanger } from '../chat/autoReplyReflex';
 import { reflexJudgeDeps, type ReflexJudgeDeps } from '../reflex/reflexJudge';
+import type { UndoSwitch } from './autoModelRunner';
 import {
   type SkillSelectSettings,
   findExplicitCodexSkill,
@@ -1759,11 +1760,57 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * （`appserver/chatSession.ts`）。
    */
   private async updateModelSettings(entry: ChatPanel, next: SessionProfile): Promise<boolean> {
+    if (next.model !== entry.modelSettings.model) {
+      this.noteModelChangedByHand(entry, next.model);
+    }
     entry.modelSettings.model = next.model;
     entry.modelSettings.effort = next.effort;
     const saved = await this.persistModelSettings(entry);
     this.postState(entry);
     return saved;
+  }
+
+  protected override autoModelPort(
+    entry: ChatPanel,
+  ): ReturnType<BaseChatViewManager<ChatPanel>['autoModelPort']> {
+    return {
+      currentModel: () => entry.modelSettings.model,
+      isModelFixed: () => this.isModelFixed(entry),
+      switchModel: (model) => this.switchAutoModel(entry, model),
+      note: (text) => entry.session.noteLocalEvent(`autoModel:${randomUUID()}`, text),
+      warn: (message) => this.log.warn(message),
+      usedPercent: () => {
+        const usage = entry.session.getState().usage;
+        const isReset = usage?.resetsAt !== undefined && usage.resetsAt * 1000 <= Date.now();
+        return isReset ? undefined : usage?.usedPercent;
+      },
+      executable: () => readConfig().executablePath,
+    };
+  }
+
+  /** 自動で選んだモデルへ切り替える。次の`turn/start`で載る（Issue #2426）。 */
+  private async switchAutoModel(entry: ChatPanel, model: string): Promise<UndoSwitch> {
+    const before = { ...entry.modelSettings };
+    const heldBefore = entry.autoModelHeldEffort;
+    const effort = this.effortForAutoModel(
+      entry,
+      before.effort,
+      effortsFor(this.snapshotForEntry(entry).models, model),
+    );
+    const apply = async (next: SessionModelSettings): Promise<void> => {
+      entry.modelSettings.model = next.model;
+      entry.modelSettings.effort = next.effort;
+      await this.persistModelSettings(entry);
+      this.postState(entry);
+    };
+    await apply({ model, effort });
+    return async () => {
+      // 切り替えた後に利用者が変えたモデルは、戻さない
+      if (entry.modelSettings.model === model) {
+        entry.autoModelHeldEffort = heldBefore;
+        await apply(before);
+      }
+    };
   }
 
   /** エージェントが`start_roadmap_orchestrator`でロードマップのrunを起動する（Issue #2070）。 */
@@ -3920,6 +3967,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     entry.trace.info(`contextが軽いため引き継がず、modelをその場で ${model} へ切り替える`);
+    this.noteModelChangedByHand(entry, model);
     entry.modelSettings.model = model;
     const allowed = effortsFor(this.snapshotForEntry(entry).models, model);
     if (entry.modelSettings.effort !== '' && !allowed.includes(entry.modelSettings.effort)) {
@@ -4877,6 +4925,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       );
     }
     this.notifyNewApprovals(entry, state);
+    entry.autoModel?.observe(state);
     this.scheduleLimitAutoResume(entry, state, turnFinished);
     this.maybeAutoHandoff(entry, state);
     // 自動返信（Issue #1353）もターン完了契機。ループへ渡す前に判定する

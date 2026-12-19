@@ -69,6 +69,10 @@ import type { TakeoverOwners } from '../takeover/owners';
 import type { TakeoverSource, TakeoverSuccessor } from '../takeover/transfer';
 import { PendingHandoffChoice } from './handoffPending';
 import { SkillSelectGate } from './skillSelectGate';
+import type { AutoModelStore } from '../autoModelStore';
+import { AutoModelRunner, type AutoModelHost, type AutoModelPreparation } from './autoModelRunner';
+import { parseTokenPrices } from './tokenHistory';
+import { localDay } from './workUnits';
 import { buildEndSummaryMaterial, EndSummaryRunner, type EndSummaryDisplay } from './endSummary';
 import { playNotificationSound } from './notificationSound';
 import { judgeOrdinaryChatCloseHint, ordinaryChatCloseHintMaterial } from './ordinaryChatCloseHint';
@@ -304,8 +308,12 @@ export interface BaseChatPanel {
   lockedActionListeners: Array<(action: LockedTabAction) => void>;
   /** skill選択（issue #1451）で人の発言を順に送る関門。初めて使うときに作る。 */
   skillSelectGate?: SkillSelectGate;
+  /** モデルの自動選択（Issue #2426）。初めて使うときに作る。 */
+  autoModel?: AutoModelRunner;
+  /** 自動で選んだモデルで使えず外したeffort。使えるモデルへ戻ったら入れ直す（Issue #2426）。 */
+  autoModelHeldEffort?: string | undefined;
   composerSend?: {
-    phase: 'checkingSkill' | 'sending' | 'sent' | 'cancelled' | 'failed';
+    phase: 'checkingSkill' | 'choosingModel' | 'sending' | 'sent' | 'cancelled' | 'failed';
     attachmentCount: number;
   };
   /** 要約エージェント（issue #1473）の実行役。初めて要約するときに作る。 */
@@ -1242,6 +1250,77 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     this.localInferenceSessions = store;
   }
 
+  private autoModelDeps:
+    { store: AutoModelStore; claudeUsedPercent: () => number | undefined } | undefined;
+
+  /**
+   * モデルの自動選択の保存先と、既定のアカウントのClaude Codeの利用枠（Issue #2426）。
+   * 渡さなければ自動選択は使えない。
+   */
+  setAutoModel(deps: { store: AutoModelStore; claudeUsedPercent: () => number | undefined }): void {
+    this.autoModelDeps = deps;
+  }
+
+  protected claudeUsedPercent(): number | undefined {
+    return this.autoModelDeps?.claudeUsedPercent();
+  }
+
+  /** 会話の自動選択の、CLIごとに違う部分。 */
+  protected abstract autoModelPort(
+    entry: TPanel,
+  ): Pick<
+    AutoModelHost,
+    'currentModel' | 'isModelFixed' | 'switchModel' | 'note' | 'warn' | 'usedPercent'
+  > & { executable: () => string };
+
+  protected autoModelOf(entry: TPanel): AutoModelRunner | undefined {
+    if (entry.autoModel === undefined && this.autoModelDeps !== undefined) {
+      const { executable, ...port } = this.autoModelPort(entry);
+      entry.autoModel = new AutoModelRunner(
+        {
+          ...port,
+          provider: this.favoriteProvider,
+          sessionId: () => entry.session.threadId,
+          state: () => entry.session.getState(),
+          prices: () =>
+            parseTokenPrices(
+              vscode.workspace.getConfiguration('agent').get<unknown>('missionControl.tokenPrices'),
+            ),
+          today: () => localDay(Date.now()),
+          classifier: (signal) =>
+            this.reflexEnabledFor(entry)
+              ? reflexJudgeDeps(
+                  this.favoriteProvider,
+                  this.conversationInferenceOf(entry),
+                  executable(),
+                  port.warn,
+                  signal,
+                )
+              : undefined,
+        },
+        this.autoModelDeps.store,
+      );
+    }
+    return entry.autoModel;
+  }
+
+  /** 自動選択以外の経路でモデルを変える直前に呼ぶ（Issue #2426）。 */
+  protected noteModelChangedByHand(entry: TPanel, model: string): void {
+    entry.autoModelHeldEffort = undefined;
+    void this.autoModelOf(entry)?.changedByHand(model);
+  }
+
+  /**
+   * 自動で選んだモデルで使うeffort。使えなければ既定（空文字）にし、外した値は覚えておいて、
+   * 使えるモデルへ戻ったときに入れ直す（Issue #2426）。
+   */
+  protected effortForAutoModel(entry: TPanel, effort: string, allowed: readonly string[]): string {
+    const wanted = effort === '' ? (entry.autoModelHeldEffort ?? '') : effort;
+    const isUsable = wanted === '' || allowed.includes(wanted);
+    entry.autoModelHeldEffort = isUsable ? undefined : wanted;
+    return isUsable ? wanted : '';
+  }
+
   /** 複数の会話の内容を使う副次呼出しへ渡す推論先。1つでもローカルなら`local`。 */
   protected conversationInferenceOfEntries(...entries: readonly TPanel[]): ConversationInference {
     return entries.some((e) => this.conversationInferenceOf(e) === 'local') ? 'local' : 'cloud';
@@ -1335,7 +1414,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     if (state.busy) return `応答中です。終わるか中断してから${action}してください`;
     if (state.queued.length > 0 || state.held.length > 0)
       return `送信待ちの指示があります。送るか取り消してから${action}してください`;
-    if (entry.composerSend?.phase === 'checkingSkill' || entry.composerSend?.phase === 'sending')
+    const sendPhase = entry.composerSend?.phase;
+    if (sendPhase === 'checkingSkill' || sendPhase === 'choosingModel' || sendPhase === 'sending')
       return `指示を送っている途中です。終わってから${action}してください`;
     if (state.backgroundTerminals.length > 0)
       return `バックグラウンドの処理が動いています。終わるか止めてから${action}してください`;
@@ -1730,7 +1810,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         return;
       }
       if (type === 'cancelSkillSelection') {
-        if (entry.composerSend?.phase === 'checkingSkill') entry.skillSelectGate?.abortAll();
+        const phase = entry.composerSend?.phase;
+        if (phase === 'checkingSkill' || phase === 'choosingModel') {
+          entry.skillSelectGate?.abortAll();
+        }
         return;
       }
       if (this.releasesHiddenWebview(entry)) {
@@ -3517,6 +3600,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const setStatus = (phase?: NonNullable<BaseChatPanel['composerSend']>['phase']): void => {
       if (
         phase === 'checkingSkill' ||
+        phase === 'choosingModel' ||
         phase === 'sending' ||
         entry.composerSend === currentStatus
       ) {
@@ -3552,7 +3636,10 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       setStatus(result === 'sent' ? 'sent' : undefined);
       return true;
     };
-    if (!useSkillGate && !entry.skillSelectGate?.busy) return deliver(undefined);
+    const autoModel = this.autoModelOf(entry);
+    if (!useSkillGate && autoModel?.isActive !== true && !entry.skillSelectGate?.busy) {
+      return deliver(undefined);
+    }
 
     const gate = (entry.skillSelectGate ??= new SkillSelectGate());
     return gate.run(async (signal) => {
@@ -3573,7 +3660,32 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         else postState();
         return false;
       }
-      return deliver(selection);
+      // 前の送信が済んでから選ぶ。動いているターンのモデルは変えない（Issue #2426）
+      if (autoModel?.isActive !== true) return deliver(selection);
+      setStatus('choosingModel');
+      let prepared: AutoModelPreparation;
+      try {
+        prepared = await autoModel.prepare(text, attachments.length, signal);
+      } catch (error) {
+        restore();
+        setStatus('failed');
+        throw error;
+      }
+      if (prepared.kind === 'stop' || signal.aborted || entry.disposed) {
+        if (prepared.kind === 'send') await prepared.onFailed();
+        restore();
+        setStatus('cancelled');
+        return false;
+      }
+      let delivered: boolean;
+      try {
+        delivered = await deliver(selection);
+      } catch (error) {
+        await prepared.onFailed();
+        throw error;
+      }
+      prepared.onSent();
+      return delivered;
     });
   }
 

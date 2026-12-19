@@ -28,6 +28,27 @@ export function buildMcUsage(state: UsageState, now: number): McUsage {
   return usage;
 }
 
+/**
+ * 取得元の、最も使っている枠の使用率（Issue #2426）。リセットを過ぎた枠と、計測から
+ * `maxAgeMs`を超えたか計測の時刻が分からない枠は除く。残らなければ`undefined`。
+ */
+export function freshUsedPercent(
+  source: McUsageSource | undefined,
+  now: number,
+  maxAgeMs: number,
+): number | undefined {
+  const percents = (source?.windows ?? []).flatMap((window) => {
+    const sampledAt = window.sampledAt ?? source?.capturedAt;
+    return window.usedPercent === undefined ||
+      window.stale ||
+      sampledAt === undefined ||
+      now - sampledAt > maxAgeMs
+      ? []
+      : [window.usedPercent];
+  });
+  return percents.length === 0 ? undefined : Math.max(...percents);
+}
+
 function codexSource(snapshot: UsageSnapshot | undefined, now: number): McUsageSource | undefined {
   if (snapshot?.usedPercent === undefined) {
     return undefined;

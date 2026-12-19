@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ClaudeStreamSession } from '../../src/claude/streamSession';
+import { ClaudeStreamSession, ControlTimeoutError } from '../../src/claude/streamSession';
 import type { Logger } from '../../src/log';
 
 const fakeLogger: Logger = {
@@ -36,7 +36,7 @@ function createSession(): { session: ClaudeStreamSession; written: string[] } {
 interface Internals {
   skillsWaiting: Map<string, unknown>;
   outgoing: Map<string, unknown>;
-  mcpConfigureWaiting: Map<string, unknown>;
+  configurationWaiting: Map<string, unknown>;
 }
 
 function internals(session: ClaudeStreamSession): Internals {
@@ -65,7 +65,7 @@ describe('ClaudeStreamSession.readCapabilities（Issue #2404）', () => {
       const view = await pending;
 
       expect(internals(session).skillsWaiting.size).toBe(0);
-      expect(internals(session).mcpConfigureWaiting.size).toBe(0);
+      expect(internals(session).configurationWaiting.size).toBe(0);
       expect(internals(session).outgoing.size).toBe(0);
       expect(view.launch.ok).toBe(false);
       if (!view.launch.ok) {
@@ -143,5 +143,38 @@ describe('ClaudeStreamSession のモデル一覧（Issue #2427）', () => {
     session.receive(line({ commands: [] }));
     expect(session.getAvailableModels()).toBeUndefined();
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe('ClaudeStreamSession.switchModel（Issue #2426）', () => {
+  const respond = (session: ClaudeStreamSession, response: Record<string, unknown>): void => {
+    const [requestId] = [...internals(session).outgoing.keys()];
+    (
+      session as unknown as { handleControlResponse: (r: Record<string, unknown>) => void }
+    ).handleControlResponse({ requestId, ...response });
+  };
+
+  it('CLIが受け付けるまで待つ', async () => {
+    const { session, written } = createSession();
+    const pending = session.switchModel('opus', 1_000);
+    await vi.waitFor(() => expect(written).toHaveLength(1));
+    expect(written[0]).toContain('"set_model"');
+    respond(session, { ok: true });
+    await expect(pending).resolves.toBe('applied');
+  });
+
+  it('CLIが断ったら、その理由で失敗する', async () => {
+    const { session, written } = createSession();
+    const pending = session.switchModel('opus', 1_000);
+    const failed = expect(pending).rejects.toThrow('使えないモデル');
+    await vi.waitFor(() => expect(written).toHaveLength(1));
+    respond(session, { ok: false, error: '使えないモデル' });
+    await failed;
+  });
+
+  it('応答が無ければ、断られたのとは別の例外にする', async () => {
+    const { session } = createSession();
+    await expect(session.switchModel('opus', 10)).rejects.toBeInstanceOf(ControlTimeoutError);
+    expect(internals(session).configurationWaiting.size).toBe(0);
   });
 });
