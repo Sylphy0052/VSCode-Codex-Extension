@@ -3,7 +3,8 @@ import type { ExtensionContext } from 'vscode';
 
 import { AntigravityChats } from '../../src/antigravity/chat';
 import { LAUNCH_TIMEOUT_MS } from '../../src/antigravity/launch';
-import { loginHint } from '../../src/antigravity/protocol';
+import { loginHint, type State } from '../../src/antigravity/protocol';
+import { resolveSidebarSettings } from '../../src/antigravity/sidebar';
 
 const bridge = vi.hoisted(() => ({
   trusted: true,
@@ -312,6 +313,15 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
     bridge.closePanel?.();
     await result;
     expect(token).toEqual({ isCancellationRequested: true });
+  });
+
+  it('会話が先に閉じていれば、選択欄を出さない', async () => {
+    const state = { model: 'base', mode: '', models: [{ id: 'base' }], modes: [] };
+    const requested = { model: 'cli-only', mode: '' };
+    await expect(
+      resolveSidebarSettings(state as unknown as State, requested, AbortSignal.abort()),
+    ).resolves.toBeUndefined();
+    expect(bridge.showQuickPick).not.toHaveBeenCalled();
   });
 
   it('送信に失敗したら、会話は開いたまま指示を入力欄へ戻す', async () => {

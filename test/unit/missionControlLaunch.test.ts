@@ -129,10 +129,11 @@ describe('createSessionWorktree（Issue #2439）', () => {
 describe('removeUnusedSessionWorktree（Issue #2653）', () => {
   const cwd = '/w/app/.claude/worktrees/mc-1';
   const enqueue = (task: () => Promise<unknown>) => task();
-  const remove = async (code: number) => {
+  const remove = async (code: number, branchCode = 0, gitDir = '/w/app/.git\n') => {
     const run = vi.fn(async (args: readonly string[], _cwd: string) => {
-      if (args[1] === '--git-common-dir') return { code: 0, stdout: '/w/app/.git\n', stderr: '' };
-      return { code: args[0] === 'worktree' ? code : 0, stdout: '', stderr: '' };
+      if (args[0] === 'rev-parse')
+        return { code: gitDir === '' ? 128 : 0, stdout: gitDir, stderr: '' };
+      return { code: args[0] === 'worktree' ? code : branchCode, stdout: '', stderr: '' };
     });
     const isRemoved = await removeUnusedSessionWorktree(
       cwd,
@@ -150,6 +151,14 @@ describe('removeUnusedSessionWorktree（Issue #2653）', () => {
         [['branch', '-d', 'mc/mc-1'], '/w/app'],
       ],
     });
+  });
+
+  it('ブランチだけ消せなくても、作業フォルダーは片付いたと返す', async () => {
+    expect(await remove(0, 1)).toMatchObject({ isRemoved: true });
+  });
+
+  it('本体のrepoが分からなければ、何も消さない', async () => {
+    expect(await remove(0, 0, '')).toEqual({ isRemoved: false, changes: [] });
   });
 
   it('変更があってgitが断ったら、ブランチも残す', async () => {

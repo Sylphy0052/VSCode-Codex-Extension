@@ -116,7 +116,8 @@ export async function resolveSidebarSettings(
       });
     }
     if (!items.length) throw new Error('会話で利用できるモデルがありません。' + loginHint);
-    // 会話のタブを閉じたら、選択欄も閉じる
+    // 会話のタブを閉じたら、選択欄も閉じる。先に閉じていれば出さない
+    if (signal.aborted) return;
     const source = new vscode.CancellationTokenSource();
     const cancel = () => source.cancel();
     signal.addEventListener('abort', cancel, { once: true });
