@@ -128,7 +128,11 @@ import {
   LOCAL_MODEL_FIXED_MESSAGE,
   type LocalBlockedTransfer,
 } from '../localInference/transferGuard';
-import { TranscriptModelScanner, type TranscriptModels } from '../localInference/transcriptModel';
+import {
+  looksLikeLocalModel,
+  TranscriptModelScanner,
+  type TranscriptModels,
+} from '../localInference/transcriptModel';
 import type { ConversationInference } from '../loop/headlessCli';
 import { createTranscriptBuilder } from '../claude/transcript';
 import { effortsFor, type ModelInfo } from '../codex/modelCatalog';
@@ -977,6 +981,11 @@ export class ClaudeChatViewManager
     this.local.setStore(store);
   }
 
+  /** 会話の内容を、別のモデルへ見せてはならないか。記録を失った会話も含めて判定する。 */
+  mustStayLocal(sessionId: string): boolean {
+    return this.local.mustStayLocal(sessionId);
+  }
+
   protected override conversationInferenceFor(
     sessionId: string | undefined,
   ): ConversationInference {
@@ -1045,7 +1054,17 @@ export class ClaudeChatViewManager
     if (prepared.launch !== undefined) {
       entry.modelSettings = localModelSettings(prepared.launch);
     }
-    entry.session.start({ ...options, config: this.configFor(entry) });
+    try {
+      entry.session.start({ ...options, config: this.configFor(entry) });
+    } catch (e) {
+      if (prepared.launch === undefined) {
+        throw e;
+      }
+      // 照合の後に登録が変わった、送り先を変えうる起動引数があるなど、起動の関門が断った
+      const message = e instanceof Error ? e.message : String(e);
+      this.holdUnverified(entry, sessionId, options, history, { message, suspected: false });
+      return;
+    }
     if (prepared.launch !== undefined) {
       this.noteLocalLaunch(entry, prepared.launch);
     }
@@ -1069,29 +1088,67 @@ export class ClaudeChatViewManager
     const action = refused.suspected ? '外部のモデルで開く' : 'もう一度確かめる';
     void vscode.window
       .showWarningMessage(`Claude Code: ${refused.message}`, action)
-      .then((choice) => {
+      .then(async (choice) => {
         if (choice !== action || entry.disposed) {
-          return undefined;
+          return;
         }
         if (refused.suspected) {
+          // 1回の操作で会話の内容が外部へ出ないよう、送られることを示してもう一度確かめる
+          const confirmed = await vscode.window.showWarningMessage(
+            'この会話を外部のモデルで開きますか？',
+            {
+              modal: true,
+              detail:
+                'ローカルのモデルと交わした可能性のある会話です。開いて送信すると、これまでの履歴もAnthropicへ送られます。',
+            },
+            action,
+          );
+          if (confirmed !== action || entry.disposed) {
+            return;
+          }
           this.local.allowCloud(sessionId);
+          if (looksLikeLocalModel(entry.modelSettings.model)) {
+            // 保存済みのローカルのモデル名のままでは、外部では動かない
+            entry.modelSettings = this.initialModelSettings();
+          }
         }
-        return this.startExisting(entry, sessionId, options, history);
+        await this.startExisting(entry, sessionId, options, history);
       })
       .then(undefined, (e: unknown) => this.reportError(e));
   }
 
   /** 推論先を照合する間、待っていることを通知で示す（モデルの読み込みに時間がかかりうる）。 */
-  private withLocalProgress<T>(run: () => Promise<T>): Promise<T> {
+  private withLocalProgress<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     return Promise.resolve(
       vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
           title: 'ローカルの推論先を確かめています…',
+          cancellable: true,
         },
-        run,
+        async (_progress, token) => {
+          const controller = new AbortController();
+          const subscription = token.onCancellationRequested(() => controller.abort());
+          try {
+            return await run(controller.signal);
+          } finally {
+            subscription.dispose();
+          }
+        },
       ),
     );
+  }
+
+  /**
+   * 開きかけたローカルの会話を起動の関門が断ったとき、空のタブを残さず理由を知らせる
+   * （Issue #2422）。クラウドの会話の例外は、これまでどおり呼び出し元へ渡す。
+   */
+  private abandonLocalLaunch(entry: ClaudePanel, local: LocalLaunch | undefined, e: unknown): void {
+    if (local === undefined) {
+      throw e;
+    }
+    this.teardown(entry);
+    this.reportError(e);
   }
 
   /**
@@ -1106,14 +1163,14 @@ export class ClaudeChatViewManager
     const selection = id === undefined ? undefined : this.local.selectionOf(id);
     let message: string;
     if (selection !== undefined) {
-      const result = await this.withLocalProgress(() =>
-        this.local.prepare(selection, selection.modelDigest),
+      const result = await this.withLocalProgress((signal) =>
+        this.local.prepare(selection, selection.modelDigest, signal),
       );
       if (result.ok) {
         return result;
       }
       message = result.message;
-    } else if (id !== undefined && this.local.isSuspected(id)) {
+    } else if (entry.localHold !== undefined || (id !== undefined && this.local.isSuspected(id))) {
       message = 'ローカルの会話だったかを確認できないため、新しい会話へ引き継げません';
     } else {
       return { ok: true };
@@ -1131,7 +1188,9 @@ export class ClaudeChatViewManager
     choice: LocalInferenceChoice,
     config?: ClaudeConfig,
   ): Promise<string | undefined> {
-    const result = await this.withLocalProgress(() => this.local.prepare(choice));
+    const result = await this.withLocalProgress((signal) =>
+      this.local.prepare(choice, undefined, signal),
+    );
     if (!result.ok) {
       this.log.warn(`ローカルの会話を開始できません: ${result.message}`);
       void vscode.window.showErrorMessage(`Claude Code: ${result.message}`);
@@ -1920,12 +1979,17 @@ export class ClaudeChatViewManager
     entry.session.setProfile(profile);
     // プロファイルの会話を開いた直後に1回測る（Issue #2427）
     this.refreshProfileUsage(entry);
-    entry.session.start({
-      cwd: targetCwd,
-      target: { kind: 'new' },
-      sessionId,
-      config: this.configFor(entry),
-    });
+    try {
+      entry.session.start({
+        cwd: targetCwd,
+        target: { kind: 'new' },
+        sessionId,
+        config: this.configFor(entry),
+      });
+    } catch (e) {
+      this.abandonLocalLaunch(entry, local, e);
+      return undefined;
+    }
     if (local !== undefined) {
       this.noteLocalLaunch(entry, local);
     }
@@ -4141,8 +4205,8 @@ export class ClaudeChatViewManager
     // ローカルの会話の分岐は、分岐先の推論先を照合できてからタブを作る（Issue #2422）
     const isLocalSource = this.local.selectionOf(sourceId) !== undefined;
     let prepared = isLocalSource
-      ? await this.withLocalProgress(() =>
-          this.local.prepareFork(sourceId, forkId, { hasCloud: false }),
+      ? await this.withLocalProgress((signal) =>
+          this.local.prepareFork(sourceId, forkId, { hasCloud: false }, signal),
         )
       : undefined;
     if (prepared?.ok === false) {
@@ -4192,17 +4256,23 @@ export class ClaudeChatViewManager
     // 元のタブがプロファイルの会話なら、分岐先も同じプロファイルで起動する（Issue #2427）
     entry.session.setProfile(source?.session.getProfile());
     this.refreshProfileUsage(entry);
-    entry.session.start({
-      cwd: folder,
-      target: forkTarget(sourceId, cut),
-      sessionId: forkId,
-      config: this.configFor(entry),
-      initialItems: transcript.items,
-      initialTodos: transcript.todos,
-      initialTodoHistory: transcript.todoHistory,
-      // 途中からの分岐の`title`は「分岐」「修正」の見出しで、会話の名前ではない
-      ...(cut === undefined ? { initialName: title } : {}),
-    });
+    try {
+      entry.session.start({
+        cwd: folder,
+        target: forkTarget(sourceId, cut),
+        sessionId: forkId,
+        config: this.configFor(entry),
+        initialItems: transcript.items,
+        initialTodos: transcript.todos,
+        initialTodoHistory: transcript.todoHistory,
+        // 途中からの分岐の`title`は「分岐」「修正」の見出しで、会話の名前ではない
+        ...(cut === undefined ? { initialName: title } : {}),
+      });
+    } catch (e) {
+      this.abandonLocalLaunch(entry, prepared.launch, e);
+      await this.savePendingFork(forkId, undefined);
+      return undefined;
+    }
     if (prepared.launch !== undefined) {
       this.noteLocalLaunch(entry, prepared.launch);
     }
@@ -6083,6 +6153,10 @@ export class ClaudeChatViewManager
 
   /** 使っていないタブのCLIを終了してよいか（Issue #1808）。終了の直前にも呼び直す。 */
   private idleShutdownAllowed(entry: ClaudePanel): boolean {
+    // 次の送信での再開は、モデルの中身と組織の管理設定を照合し直せない（Issue #2422）
+    if (this.isModelFixed(entry)) {
+      return false;
+    }
     return canShutdownIdle({
       minutes: readIdleShutdownMinutes(),
       disposed: entry.disposed,

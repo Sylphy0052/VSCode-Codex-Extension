@@ -188,6 +188,51 @@ describe('ClaudeLocalSessions', () => {
     expect(sessions.resolve({ kind: 'fork', sessionId: 'f1', sourceId: 's1' })).toEqual(LAUNCH);
   });
 
+  it('分岐先を記録できなければ、例外にせず断る', async () => {
+    const { sessions, store } = setup();
+    await sessions.adopt('s1', LAUNCH);
+    store.set = () => Promise.reject(new Error('書けません'));
+    expect(await sessions.prepareFork('s1', 'f1', CLOUD_HISTORY)).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('書けません') as string,
+    });
+  });
+
+  it('途中で記録が消えても、照合済みの会話をローカルとして扱い続ける', async () => {
+    const { sessions, store } = setup();
+    await sessions.adopt('s1', LAUNCH);
+    await store.delete('claude', 's1');
+    expect(sessions.selectionOf('s1')).toEqual({
+      endpointId: 'gpu',
+      modelId: LAUNCH.modelId,
+      modelDigest: LAUNCH.modelDigest,
+    });
+    expect(sessions.mustStayLocal('s1')).toBe(true);
+  });
+
+  it('記録を読めず、履歴でも分からない会話は、読めるようになるまで疑いを残す', async () => {
+    const { sessions } = setup({ store: unreadableStore() });
+    expect(await sessions.prepareExisting('s1', { hasCloud: false })).toMatchObject({ ok: false });
+    expect(sessions.isSuspected('s1')).toBe(true);
+    sessions.setStore(new LocalInferenceSessionStore());
+    expect(await sessions.prepareExisting('s1', { hasCloud: false })).toEqual({ ok: true });
+    expect(sessions.isSuspected('s1')).toBe(false);
+  });
+
+  it('照合の途中の例外と取り消しは、起動しない結果として返す', async () => {
+    const { sessions, prepare } = setup();
+    const choice = { endpointId: 'gpu', modelId: 'm' };
+    prepare.mockRejectedValueOnce(new Error('切断'));
+    expect(await sessions.prepare(choice)).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('切断') as string,
+    });
+    expect(await sessions.prepare(choice, undefined, AbortSignal.abort())).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('取り消し') as string,
+    });
+  });
+
   it('分岐元を照合できなければ、分岐先を記録しない', async () => {
     const { sessions, store } = setup({ result: { ok: false, message: '届きません' } });
     await store.set('claude', 's1', { endpointId: 'gpu', modelId: 'm', modelDigest: 'd' });

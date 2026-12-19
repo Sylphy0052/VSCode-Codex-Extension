@@ -90,16 +90,23 @@ describe('ローカルの会話を始める前の照合（Issue #2422）', () =>
 
 describe('組織の管理設定の確認（Issue #2422）', () => {
   let root: string;
-  let options: { platform: 'linux'; managedDir: string; configDir: string };
+  let options: {
+    platform: 'linux';
+    managedDir: string;
+    configDir: string;
+    wslHost: { managedDir: string; regPath: string };
+  };
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'managed-'));
     options = {
       platform: 'linux',
       managedDir: join(root, 'managed'),
       configDir: join(root, 'config'),
+      wslHost: { managedDir: join(root, 'windows'), regPath: join(root, 'reg.exe') },
     };
     mkdirSync(join(options.managedDir, 'managed-settings.d'), { recursive: true });
     mkdirSync(options.configDir);
+    mkdirSync(options.wslHost.managedDir);
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -117,9 +124,21 @@ describe('組織の管理設定の確認（Issue #2422）', () => {
     ['断片のプロキシ', 'managed/managed-settings.d/10.json', '{"env":{"https_proxy":"x"}}'],
     ['配布された認証の補助', 'config/remote-settings.json', '{"apiKeyHelper":"/bin/x"}'],
     ['読めないJSON', 'managed/managed-settings.json', '{'],
+    ['設定を作るコマンド', 'managed/managed-settings.json', '{"policyHelper":{"path":"/x"}}'],
+    ['Windows側の接続先', 'windows/managed-settings.json', '{"env":{"ANTHROPIC_BASE_URL":"x"}}'],
   ])('%s があれば断る', async (_label, file, body) => {
     writeFileSync(join(root, file), body);
     expect(await managedSettingsRefusal(options)).toContain(join(root, file));
+  });
+
+  it('WSLでは、Windowsのレジストリに管理設定があるか確かめられなければ断る', async () => {
+    const reg = options.wslHost.regPath;
+    writeFileSync(reg, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    expect(await managedSettingsRefusal(options)).toBeUndefined();
+    writeFileSync(reg, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    expect(await managedSettingsRefusal(options)).toContain('HKLM');
+    writeFileSync(reg, '#!/bin/sh\nexit 5\n', { mode: 0o755 });
+    expect(await managedSettingsRefusal(options)).toContain('HKLM');
   });
 });
 
@@ -197,6 +216,9 @@ describe('Claude Codeの起動の関門（Issue #2422）', () => {
     expect(() => start({ refusal: '照合できません' })).toThrow('照合できません');
     expect(() => start(local, { additionalArgs: ['--settings=/tmp/x.json'] })).toThrow(
       '--settings',
+    );
+    expect(() => start(local, { additionalArgs: ['--remote-control'] })).toThrow(
+      '--remote-control',
     );
     expect(spawned).not.toHaveBeenCalled();
   });

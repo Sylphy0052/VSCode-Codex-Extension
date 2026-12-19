@@ -231,6 +231,7 @@ describe('CLIへ渡す指定', () => {
       CLAUDE_CODE_USE_BEDROCK: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_FOUNDRY: '',
+      CLAUDE_CODE_USE_MANTLE: '',
     });
   });
 

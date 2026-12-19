@@ -749,8 +749,21 @@ export const window = {
     Promise.resolve(state.showQuickPickAnswer?.(items)),
   withProgress: async <T>(
     _options: unknown,
-    task: (progress: { report: () => void }) => Thenable<T>,
-  ): Promise<T> => task({ report: () => undefined }),
+    task: (
+      progress: { report: () => void },
+      token: {
+        isCancellationRequested: boolean;
+        onCancellationRequested: () => { dispose: () => void };
+      },
+    ) => Thenable<T>,
+  ): Promise<T> =>
+    task(
+      { report: () => undefined },
+      {
+        isCancellationRequested: false,
+        onCancellationRequested: () => ({ dispose: () => undefined }),
+      },
+    ),
   /** テスト用: 表示はせず、状態を持つだけの項目を返す（issue #755）。 */
   createStatusBarItem: (alignment: StatusBarAlignment, priority?: number): FakeStatusBarItem =>
     new FakeStatusBarItem(alignment, priority),

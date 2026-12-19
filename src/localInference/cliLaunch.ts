@@ -15,7 +15,9 @@ const PROVIDER_SWITCHES = [
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_FOUNDRY',
   'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
   'CLAUDE_CODE_USE_GATEWAY',
+  'CLAUDE_CODE_USE_MANTLE',
 ];
 
 /**
@@ -104,6 +106,9 @@ const CONFLICTING_FLAGS: ReadonlySet<string> = new Set([
   '--cloud',
   '--remote',
   '--teleport',
+  // 会話を端末の外の画面へ中継する
+  '--remote-control',
+  '--rc',
 ]);
 
 /** 利用者が足した起動引数のうち、ローカルの会話と両立しないもの。 */

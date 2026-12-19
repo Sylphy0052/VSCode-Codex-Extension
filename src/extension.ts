@@ -2791,7 +2791,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // この変数を読む関数として渡してある（値そのものではなく）
   // 一覧には会話の内容から付けたタイトルが載るため、ローカルの会話は他の会話のモデルへ見せない（Issue #2422）
   const isLocalConversation = (session: SharedSession): boolean =>
-    localInferenceSessions.mustStayLocal(session.provider, session.threadId);
+    session.provider === 'claude'
+      ? claudeChat.mustStayLocal(session.threadId)
+      : localInferenceSessions.mustStayLocal(session.provider, session.threadId);
   sessionBridgeHolder.current = {
     listSessions: () => [
       ...antigravity.messagingSessions(windowId),
@@ -2866,9 +2868,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         recallLineage(
           context.globalStorageUri.fsPath,
           args,
-          (id) =>
-            localInferenceSessions.mustStayLocal('claude', id) ||
-            localInferenceSessions.mustStayLocal('codex', id),
+          (id) => claudeChat.mustStayLocal(id) || localInferenceSessions.mustStayLocal('codex', id),
         ),
       discussion: discussionHost.get,
       logPort: { error: (message) => log.error(message) },

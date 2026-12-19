@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import type { ClaudeSessionStore } from '../../src/claude/sessionStore';
+import * as htmlReport from '../../src/htmlReport';
 import { LocalInferenceSessionStore } from '../../src/localInference/sessionStore';
 import {
   LOCAL_BLOCKED_MESSAGES,
@@ -21,6 +22,10 @@ vi.mock('../../src/claude/usageProbe', () => ({
       return Promise.resolve(undefined);
     }
   },
+}));
+
+vi.mock('../../src/htmlReport', async (importOriginal) => ({
+  ...(await importOriginal<typeof htmlReport>()),
 }));
 
 const LOCAL = 'local-session';
@@ -307,6 +312,47 @@ describe('再開と引き継ぎ', () => {
     expect(entry.localHold).toBe('モデルが替わっています');
   });
 
+  it('照合の後に起動の関門が断っても、空のまま送信できる状態にしない', async () => {
+    vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined);
+    const { entry, session, sessions, resume } = await setupResume(LOCAL);
+    sessions['prepareExisting'] = vi.fn(() => Promise.resolve({ ok: true, launch }));
+    session.start.mockImplementation(() => {
+      throw new Error('起動引数が送り先を変えます');
+    });
+    await resume();
+    expect(entry.localHold).toBe('起動引数が送り先を変えます');
+    expect(session.showReadOnly).toHaveBeenCalledTimes(2);
+  });
+
+  it('ローカルだった可能性のある会話は、送られることを確かめてから外部のモデルで開く', async () => {
+    const warn = vi.spyOn(vscode.window, 'showWarningMessage') as unknown as ReturnType<
+      typeof vi.fn
+    >;
+    const { entry, session, sessions, resume } = await setupResume(CLOUD);
+    entry.modelSettings = { model: 'gpt-oss:20b', effort: '' };
+    let allowed = false;
+    sessions['prepareExisting'] = vi.fn(() =>
+      Promise.resolve(allowed ? { ok: true } : { ok: false, message: '記録なし', suspected: true }),
+    );
+    sessions['allowCloud'] = vi.fn(() => {
+      allowed = true;
+    });
+    const open = '外部のモデルで開く';
+
+    warn.mockResolvedValueOnce(open).mockResolvedValueOnce(undefined);
+    await resume();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+    expect(warn.mock.calls[1]?.[1]).toMatchObject({ modal: true });
+    expect(sessions['allowCloud']).not.toHaveBeenCalled();
+    expect(session.start).not.toHaveBeenCalled();
+
+    warn.mockResolvedValueOnce(open).mockResolvedValueOnce(open);
+    await resume();
+    await vi.waitFor(() => expect(session.start).toHaveBeenCalledOnce());
+    expect(entry.modelSettings.model).not.toBe('gpt-oss:20b');
+    expect(entry.localHold).toBeUndefined();
+  });
+
   it('クラウドの会話は、照合の表示を出さずに再開する', async () => {
     const { entry, session, resume } = await setupResume(CLOUD);
     await resume();
@@ -326,6 +372,7 @@ describe('再開と引き継ぎ', () => {
     expect(prepare).toHaveBeenCalledWith(
       expect.objectContaining({ endpointId: 'gpu', modelId: 'm' }),
       'd',
+      expect.any(AbortSignal),
     );
     prepare.mockResolvedValue({ ok: false, message: '止まっています' });
     expect(await (internals['successorInference'] as unknown as Call)(local, false)).toEqual({
@@ -334,6 +381,52 @@ describe('再開と引き継ぎ', () => {
     expect(await (internals['successorInference'] as unknown as Call)(cloud, false)).toEqual({
       ok: true,
     });
+    // 照合を終えていない会話は、記録が無くてもクラウドで開かせない
+    Object.assign(cloud, { localHold: '確かめています' });
+    expect(await (internals['successorInference'] as unknown as Call)(cloud, false)).toEqual({
+      ok: false,
+    });
+  });
+
+  it('使っていないCLIの自動終了は、ローカルの会話では行わない', async () => {
+    const { internals, local, cloud } = await setupResume(LOCAL);
+    const allowed = internals['idleShutdownAllowed'] as unknown as (entry: unknown) => boolean;
+    for (const entry of [local, cloud]) {
+      Object.assign(entry, { limitAutoResume: { pending: false } });
+      Object.assign(entry.session, { idleForSuspend: true });
+    }
+    expect(allowed.call(internals, cloud)).toBe(true);
+    expect(allowed.call(internals, local)).toBe(false);
+  });
+
+  it('HTML報告には、ローカルの会話を記録しない', async () => {
+    vi.spyOn(htmlReport, 'htmlReportEnabled').mockReturnValue(true);
+    const reportChat = vi.spyOn(htmlReport, 'reportChat').mockReturnValue(undefined);
+    const { internals, local, cloud } = await setupResume(LOCAL);
+    internals['takeoverRefusal'] = vi.fn(() => undefined);
+    internals['hasFinishedChatWork'] = vi.fn(() => true);
+    const turn = { enabled: () => true, includeRequest: () => true };
+    const observe = (entry: typeof local) => {
+      entry.session.getState = () =>
+        ({
+          items: [
+            { kind: 'userMessage', id: 'u', text: '依頼' },
+            { kind: 'agentMessage', id: 'a', text: '応答' },
+          ],
+          queued: [],
+          held: [],
+          approvals: [],
+          prompts: [],
+          turnCompletionSeq: 1,
+          successfulTurnSeq: 1,
+          turnResultText: '応答',
+        }) as never;
+      void (internals['observeHtmlReport'] as unknown as Call)(entry, true, () => false, turn);
+    };
+    observe(local);
+    expect(reportChat).not.toHaveBeenCalled();
+    observe(cloud);
+    expect(reportChat).toHaveBeenCalledOnce();
   });
 });
 

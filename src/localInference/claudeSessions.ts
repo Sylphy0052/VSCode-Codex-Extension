@@ -61,9 +61,18 @@ export class ClaudeLocalSessions {
     return this.suspected.has(sessionId);
   }
 
-  /** 会話に記録されている推論先。 */
+  /** 会話の推論先。記録ファイルが途中で消えても、このウィンドウで照合した会話は覚えている値を返す。 */
   selectionOf(sessionId: string): LocalInferenceSelection | undefined {
-    return this.store?.get('claude', sessionId);
+    const stored = this.store?.get('claude', sessionId);
+    const decision = this.decisions.get(sessionId);
+    if (stored !== undefined || decision === undefined || decision === 'cloud') {
+      return stored;
+    }
+    return {
+      endpointId: decision.endpoint.id,
+      modelId: decision.modelId,
+      modelDigest: decision.modelDigest,
+    };
   }
 
   /** CLIの起動の直前に呼ばれる。決まっていない会話を、クラウドの既定で起動させない。 */
@@ -92,16 +101,30 @@ export class ClaudeLocalSessions {
   };
 
   /** 新しい会話の推論先を照合する。`expectedDigest`は、元の会話から引き継ぐときに渡す。 */
-  async prepare(choice: LocalInferenceChoice, expectedDigest?: string): Promise<LocalLaunchResult> {
-    const refusal = await (this.deps.managedRefusal ?? managedSettingsRefusal)({
-      configDir: this.deps.configDir,
-    });
-    return refusal === undefined
-      ? (this.deps.prepare ?? prepareLocalLaunch)(choice, {
-          endpoints: this.deps.endpoints(),
-          expectedDigest,
-        })
-      : { ok: false, message: refusal };
+  async prepare(
+    choice: LocalInferenceChoice,
+    expectedDigest?: string,
+    signal?: AbortSignal,
+  ): Promise<LocalLaunchResult> {
+    try {
+      const refusal = await (this.deps.managedRefusal ?? managedSettingsRefusal)({
+        configDir: this.deps.configDir,
+      });
+      const result =
+        refusal === undefined
+          ? await (this.deps.prepare ?? prepareLocalLaunch)(choice, {
+              endpoints: this.deps.endpoints(),
+              expectedDigest,
+              ...(signal === undefined ? {} : { signal }),
+            })
+          : { ok: false as const, message: refusal };
+      // 取り消した直後に照合が終わっていても、会話は始めない
+      return signal?.aborted === true
+        ? { ok: false, message: 'ローカルの推論先の確認を取り消しました' }
+        : result;
+    } catch (error) {
+      return { ok: false, message: `ローカルの推論先を確かめられません（${reasonOf(error)}）` };
+    }
   }
 
   /** 照合を終えた推論先を、会話のものとして保存する。CLIを起動する前に呼ぶ。 */
@@ -121,10 +144,11 @@ export class ClaudeLocalSessions {
   async prepareExisting(
     sessionId: string,
     history: TranscriptModels,
+    signal?: AbortSignal,
   ): Promise<PreparedConversation> {
     const selection = this.selectionOf(sessionId);
     if (selection !== undefined) {
-      const result = await this.prepare(selection, selection.modelDigest);
+      const result = await this.prepare(selection, selection.modelDigest, signal);
       if (!result.ok) {
         return { ok: false, message: result.message, suspected: false };
       }
@@ -144,11 +168,14 @@ export class ClaudeLocalSessions {
     }
     if (this.store?.isUnreadable() === true) {
       if (!history.hasCloud) {
+        this.suspected.add(sessionId);
         return { ok: false, message: UNREADABLE, suspected: true };
       }
       // 履歴の応答がすべてクラウドのモデルなら、ローカルの会話ではない
       this.decisions.set(sessionId, 'cloud');
     }
+    // 記録を読めなかった間の疑いは、読めるようになってローカルでないと分かれば解く
+    this.suspected.delete(sessionId);
     return { ok: true };
   }
 
@@ -160,11 +187,20 @@ export class ClaudeLocalSessions {
     sourceId: string,
     forkId: string,
     history: TranscriptModels,
+    signal?: AbortSignal,
   ): Promise<PreparedConversation> {
     if (this.selectionOf(sourceId) !== undefined) {
-      const prepared = await this.prepareExisting(sourceId, history);
+      const prepared = await this.prepareExisting(sourceId, history, signal);
       if (prepared.ok && prepared.launch !== undefined) {
-        await this.adopt(forkId, prepared.launch);
+        try {
+          await this.adopt(forkId, prepared.launch);
+        } catch (error) {
+          return {
+            ok: false,
+            message: `分岐先の推論先を記録できません（${reasonOf(error)}）`,
+            suspected: false,
+          };
+        }
       }
       return prepared;
     }
@@ -179,4 +215,8 @@ export class ClaudeLocalSessions {
     this.suspected.delete(sessionId);
     this.decisions.set(sessionId, 'cloud');
   }
+}
+
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

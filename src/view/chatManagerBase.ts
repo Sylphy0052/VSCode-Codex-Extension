@@ -2313,6 +2313,8 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       state.turnFailed ||
       state.restore !== undefined ||
       !htmlReportEnabled() ||
+      // 報告の仕上げは記録を外部のモデルへ渡す。ローカルの会話は記録の時点で外す（Issue #2422）
+      this.conversationInferenceFor(sessionId) === 'local' ||
       this.takeoverRefusal(entry) !== undefined ||
       turn?.enabled() === false ||
       pending?.turn.enabled() === false ||
