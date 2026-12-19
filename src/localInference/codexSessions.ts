@@ -32,9 +32,48 @@ const asParams = (value: unknown): Params =>
 export class CodexLocalSessions extends LocalSessions {
   /** 指定どおりの推論先で読み込まれたことを確かめたスレッド。 */
   private readonly verified = new Set<string>();
+  /** ローカルの推論先の会話だと分かったが、記録が無いスレッド。 */
+  private readonly unrecorded = new Set<string>();
 
   constructor(deps: LocalSessionsDeps) {
     super('codex', deps);
+  }
+
+  override mustStayLocal(threadId: string): boolean {
+    return this.unrecorded.has(threadId) || super.mustStayLocal(threadId);
+  }
+
+  /** ローカルの推論先の会話だと分かったが、記録が無くて開けない会話か。 */
+  isUnrecorded(threadId: string): boolean {
+    return this.unrecorded.has(threadId);
+  }
+
+  /**
+   * 記録の無い会話が、外部のモデルの会話であることを確かめる。会話の内容を別の会話へ渡す前に呼ぶ。
+   * ローカルの推論先の会話だった場合と、app-serverに聞けなかった場合は例外にする。
+   */
+  async confirmCloud(connection: AppServerConnectionPort, threadId: string): Promise<void> {
+    if (this.decisions.get(threadId) === 'cloud') {
+      return;
+    }
+    const { result } = await connection.request('thread/read', { threadId, includeTurns: false });
+    this.refuseUnrecorded(threadId, asParams(asParams(result)['thread'])['modelProvider']);
+    this.decisions.set(threadId, 'cloud');
+  }
+
+  /** 外部のモデルで動くと応答で分かったスレッドを覚え、分岐のたびに聞き直さない。 */
+  private noteCloud(result: unknown): void {
+    const threadId = readThreadResponseId(result);
+    if (threadId !== undefined && !isCodexLocalProvider(asParams(result)['modelProvider'])) {
+      this.decisions.set(threadId, 'cloud');
+    }
+  }
+
+  private refuseUnrecorded(threadId: string, modelProvider: unknown): void {
+    if (isCodexLocalProvider(modelProvider)) {
+      this.unrecorded.add(threadId);
+      throw new Error(UNRECORDED);
+    }
   }
 
   /** 会話で使っている、照合を終えた推論先。 */
@@ -71,7 +110,11 @@ export class CodexLocalSessions extends LocalSessions {
   ): Promise<JsonRpcMessage> {
     const threadId = asParams(params)['threadId'];
     if (typeof threadId !== 'string') {
-      return connection.request(method, params);
+      const response = await connection.request(method, params);
+      if (method === 'thread/start') {
+        this.noteCloud(response.result);
+      }
+      return response;
     }
     if (method === 'thread/resume' || method === 'thread/fork') {
       return this.load(connection, method, threadId, asParams(params));
@@ -143,18 +186,17 @@ export class CodexLocalSessions extends LocalSessions {
     params: Params,
   ): Promise<JsonRpcMessage> {
     // 分岐は提供元を引き継がずに外部のモデルへ切り替わるため、分岐する前に元の会話を見る
-    if (method === 'thread/fork' && this.decisions.get(threadId) !== 'cloud') {
-      const { result } = await connection.request('thread/read', { threadId, includeTurns: false });
-      if (isCodexLocalProvider(asParams(asParams(result)['thread'])['modelProvider'])) {
-        throw new Error(UNRECORDED);
-      }
-      this.decisions.set(threadId, 'cloud');
+    if (method === 'thread/fork') {
+      await this.confirmCloud(connection, threadId);
     }
     const response = await connection.request(method, params);
-    if (isCodexLocalProvider(asParams(response.result)['modelProvider'])) {
+    try {
+      this.refuseUnrecorded(threadId, asParams(response.result)['modelProvider']);
+    } catch (error) {
       await this.discard(connection, readThreadResponseId(response.result));
-      throw new Error(UNRECORDED);
+      throw error;
     }
+    this.noteCloud(response.result);
     return response;
   }
 

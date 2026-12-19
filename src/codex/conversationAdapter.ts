@@ -64,6 +64,8 @@ export class CodexConversations {
     private readonly panelOpen: (id: string) => boolean,
     /** 今は送らせない理由（担当CLIの交代。Issue #2428）。 */
     private readonly refusal: (id: string) => string | undefined = () => undefined,
+    /** 内容を別のモデルへ渡してはならない会話か（Issue #2422）。 */
+    private readonly mustStayLocal: (id: string) => boolean = () => false,
   ) {}
 
   /** COREがあるときだけ、信頼済みワークスペースの各ルートに開始用の会話を用意する。 */
@@ -116,6 +118,7 @@ export class CodexConversations {
             add();
           },
           this.refusal,
+          this.mustStayLocal,
         );
         adapter.capabilities[sessionId ? 'start' : 'resume'] = 'unsupported';
         adapter.registration = host.register(state, adapter, adapter.reload);
@@ -200,6 +203,7 @@ class CodexConversationAdapter implements ConversationAdapter {
     private readonly budget: { used: number },
     private readonly onStarted: (id: string) => void,
     private readonly refusal: (id: string) => string | undefined,
+    private readonly mustStayLocal: (id: string) => boolean,
   ) {
     this.target = { ...state.target };
     this.revision = state.revision;
@@ -317,7 +321,9 @@ class CodexConversationAdapter implements ConversationAdapter {
           return fail(cancelled);
         };
         const resumeId = feature === 'resume' ? target.sessionId : undefined;
-        if (advisorEnabled()) {
+        // 相談の先は外部のモデルなので、ローカルの会話には渡さない（Issue #2422）
+        const isLocal = resumeId !== undefined && this.mustStayLocal(resumeId);
+        if (advisorEnabled() && !isLocal) {
           const closed = () =>
             this.disposed ||
             !this.connected() ||
@@ -407,11 +413,10 @@ class CodexConversationAdapter implements ConversationAdapter {
         case 'send': {
           if (turnId || !request.payload.text.trim()) return fail(stale);
           this.advisorPaused = false;
-          this.report = beginConversationReport(
-            this.provider,
-            target.sessionId,
-            request.payload.text,
-          );
+          // 報告の仕上げは記録を外部のモデルへ渡すため、ローカルの会話は記録しない（Issue #2422）
+          this.report = this.mustStayLocal(target.sessionId)
+            ? undefined
+            : beginConversationReport(this.provider, target.sessionId, request.payload.text);
           const config = this.config();
           const id = await current.startConversationTurn(request.payload.text, config);
           // turn/startの応答直後はまだ中断できない。応答より先に届く開始通知も照合する。

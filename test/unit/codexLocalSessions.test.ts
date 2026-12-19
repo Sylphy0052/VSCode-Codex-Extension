@@ -177,19 +177,45 @@ describe('Codexのローカル会話の関門', () => {
     expect(methods(sent)).toEqual(['thread/resume', 'thread/unsubscribe']);
   });
 
-  it('クラウドの会話の再開と分岐へは、推論先を足さない', async () => {
-    const { request, sent, sessions } = setup({
+  it.each([
+    ['thread/start', { cwd: '/work' }],
+    ['thread/resume', { threadId: 't1' }],
+  ])(
+    '%sで外部のモデルだと分かった会話は、聞き直さず、推論先も足さずに分岐する',
+    async (method, params) => {
+      const { request, sent, sessions } = setup({
+        [method]: { ...CLOUD, thread: { id: 't1' } },
+        'thread/fork': { ...CLOUD, thread: { id: 't2' } },
+      });
+      await request(method, params);
+      await request('thread/fork', { threadId: 't1' });
+      expect(sent).toEqual([
+        [method, params],
+        ['thread/fork', { threadId: 't1' }],
+      ]);
+      expect(sessions.mustStayLocal('t2')).toBe(false);
+    },
+  );
+
+  it('提供元がまだ分からない会話は、元の会話の提供元を確かめてから分岐する', async () => {
+    const { request, sent } = setup({
       'thread/read': { thread: { id: 't1', modelProvider: 'openai' } },
-      'thread/resume': { ...CLOUD, thread: { id: 't1' } },
       'thread/fork': { ...CLOUD, thread: { id: 't2' } },
     });
-    await request('thread/resume', { threadId: 't1' });
     await request('thread/fork', { threadId: 't1' });
     expect(sent).toEqual([
-      ['thread/resume', { threadId: 't1' }],
       ['thread/read', { threadId: 't1', includeTurns: false }],
       ['thread/fork', { threadId: 't1' }],
     ]);
-    expect(sessions.mustStayLocal('t2')).toBe(false);
+  });
+
+  it('ローカルの推論先で始まった会話は、記録する前でも外部の会話とみなさない', async () => {
+    const { request, sent } = setup({
+      'thread/start': { ...LOCAL, thread: { id: 't1' } },
+      'thread/read': { thread: { id: 't1', modelProvider: 'agent_local_gpu' } },
+    });
+    await request('thread/start', { cwd: '/work' });
+    await expect(request('thread/fork', { threadId: 't1' })).rejects.toThrow('記録がありません');
+    expect(methods(sent)).toEqual(['thread/start', 'thread/read']);
   });
 });

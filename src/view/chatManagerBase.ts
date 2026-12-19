@@ -1276,6 +1276,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       : undefined;
   }
 
+  /** 内容を外部へ渡す操作をローカルの会話で断り、理由を知らせる（Issue #2422）。 */
+  protected rejectLocalTransfer(entry: TPanel, transfer: LocalBlockedTransfer): boolean {
+    const refusal = this.localTransferRefusal(entry, transfer);
+    if (refusal === undefined) {
+      return false;
+    }
+    void vscode.window.showInformationMessage(refusal);
+    return true;
+  }
+
   setTakeoverOwners(owners: TakeoverOwners): void {
     this.takeoverOwners = owners;
   }
