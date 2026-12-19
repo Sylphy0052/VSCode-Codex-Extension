@@ -212,13 +212,17 @@ export function lastOutputLine(items: readonly OutputItem[]): string | undefined
 /**
  * 出力が動いたかを比べるための指紋。項目の数と、末尾の項目の種類・状態・本文の長さで作る。
  * 本文そのものは持たない（長い本文を覚え続けないため）。
+ *
+ * 拡張機能が足す注記（`settingsChanged`）は数えない。「応答が来ていない」の注記（Issue #2630）を
+ * 出力と数えると、停滞の起点がその時刻へずれる。
  */
 export function outputFingerprint(items: readonly OutputItem[]): string {
-  const last = items[items.length - 1];
+  const outputs = items.filter((item) => item.kind !== 'settingsChanged');
+  const last = outputs[outputs.length - 1];
   if (last === undefined) {
     return '0';
   }
-  return `${String(items.length)}|${last.kind}|${last.status ?? ''}|${String(last.text.length)}`;
+  return `${String(outputs.length)}|${last.kind}|${last.status ?? ''}|${String(last.text.length)}`;
 }
 
 /**

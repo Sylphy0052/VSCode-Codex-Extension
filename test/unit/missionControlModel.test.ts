@@ -243,6 +243,9 @@ describe('最終出力と停滞の材料（Issue #2137）', () => {
     expect(tracker.observe('k', outputFingerprint(items))).toBe(100);
     now = 200;
     expect(tracker.observe('k', outputFingerprint(items))).toBe(100);
+    // 拡張機能が足す注記は出力ではない（Issue #2630）
+    const notice = { kind: 'settingsChanged', text: '' };
+    expect(tracker.observe('k', outputFingerprint([...items, notice]))).toBe(100);
     expect(tracker.observe('k', outputFingerprint([{ ...items[0]!, text: 'abcd' }]))).toBe(200);
     tracker.retain(new Set());
     now = 300;
