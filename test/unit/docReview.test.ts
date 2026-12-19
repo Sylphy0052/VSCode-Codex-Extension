@@ -372,6 +372,8 @@ describe('応答の読み取りと報告', () => {
     // 観点の並びは定義の順（筆者→読者→編集者）
     expect(report.indexOf('## 筆者\n')).toBeLessThan(report.indexOf('## 読者\n'));
     expect(report.indexOf('## 読者\n')).toBeLessThan(report.indexOf('## 編集者\n'));
+    // 担当の表も、終わった順ではなく同じ順に並べる
+    expect(report.indexOf('| 筆者 |')).toBeLessThan(report.indexOf('| 読者 |'));
     // 書式どおりに読めなかった応答は、原文のまま節に載る
     expect(report).toContain('## 前提知識のない人\n\n書式どおりに読めなかったため');
     expect(report).toContain('自由な感想です');

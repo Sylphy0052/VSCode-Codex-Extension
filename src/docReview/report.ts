@@ -177,7 +177,10 @@ function renderSection(outcome: AspectOutcome): string[] {
 
 export function renderReport(input: ReportInput): string {
   const failed = input.outcomes.filter((o) => o.status === 'failed');
-  const rows = input.outcomes.map((o) =>
+  const ordered = DOC_REVIEW_ASPECTS.flatMap((aspect) =>
+    input.outcomes.filter((o) => o.aspect.id === aspect.id),
+  );
+  const rows = ordered.map((o) =>
     [
       o.aspect.label,
       describeAssignment(o.assignment),
@@ -188,9 +191,6 @@ export function renderReport(input: ReportInput): string {
     ]
       .map(cell)
       .join(' | '),
-  );
-  const ordered = DOC_REVIEW_ASPECTS.flatMap((aspect) =>
-    input.outcomes.filter((o) => o.aspect.id === aspect.id),
   );
   return [
     `# 文書レビューの報告 ${input.id}`,

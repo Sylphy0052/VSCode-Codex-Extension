@@ -1224,7 +1224,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     },
     isTrusted: () => vscode.workspace.isTrusted,
     mask: sanitizeForSharing,
-    wrapRecord: wrapRecordAsData,
+    wrapRecord: (record) => wrapRecordAsData(record, '文書レビューの報告'),
   });
   chat.setDocReviewService(docReview);
   claudeChat.setDocReviewService(docReview);
