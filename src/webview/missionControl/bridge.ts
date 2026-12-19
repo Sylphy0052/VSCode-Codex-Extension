@@ -217,6 +217,8 @@ export interface Bridge {
     action: 'start' | 'stop',
     generation?: string,
   ): Promise<ReplyResult>;
+  /** モデルの取得・削除の画面をVS Codeに出させる（Issue #2434）。取得の終わりは待たない。 */
+  manageModels(endpointId: string): Promise<ReplyResult>;
   /** フォルダ選択のダイアログを出させる。 */
   pickFolder(): Promise<ReplyResult>;
   previewPreset(request: McLaunchRequest): Promise<ReplyResult>;
@@ -683,6 +685,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     localEndpoints: () => call({ type: 'localEndpoints' }),
     localServer: (endpointId, action, generation) =>
       call({ type: 'localServer', endpointId, action, generation }),
+    manageModels: (endpointId) => call({ type: 'manageModels', endpointId }),
     pickFolder: () => call({ type: 'pickFolder' }),
     previewPreset: (request) => call({ ...request, type: 'previewPreset' }),
     openSettingSource: (provider, key, origin) =>

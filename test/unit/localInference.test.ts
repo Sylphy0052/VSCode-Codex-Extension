@@ -209,7 +209,6 @@ describe('Ollamaへの問い合わせと開始前の照合', () => {
         },
       ],
     });
-    expect((await runtime.pullModel()).status).toBe('unsupported');
   });
 });
 

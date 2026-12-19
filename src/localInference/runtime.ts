@@ -1,8 +1,8 @@
 /**
  * 推論の実行環境へ問い合わせる境界（Issue #2422）。
  *
- * 後続の機能（モデルの取得・削除 #2434、導入済みと読み込み済みの
- * 区別 #2436、VRAMの使用量 #2437）も同じ境界を使う。サーバーの起動・停止は、応答の無い相手も
+ * モデルの取得・削除（#2434）、導入済みと読み込み済みの
+ * 区別（#2436）、VRAMの使用量（#2437）も同じ境界を使う。サーバーの起動・停止は、応答の無い相手も
  * 扱うため`server.ts`が担う。操作に対応していないことは`unsupported`、
  * 対応しているが値が取れないことは項目の`undefined`で表し、両者を混ぜない。
  */
@@ -34,6 +34,12 @@ export interface ModelDetail {
   remoteHost: string | undefined;
 }
 
+/** 取得中のファイル1つの進み具合。全体の量は、取得の前に調べた版の容量から求める。 */
+export interface PullProgress {
+  digest: string;
+  completedBytes: number;
+}
+
 export interface RuntimeStatus {
   version: string;
   /** 実行環境のクラウド機能が無効か。確認できなければ`undefined`。 */
@@ -47,7 +53,14 @@ export interface LocalInferenceRuntime {
   describeModel(modelId: string, signal?: AbortSignal): Promise<RuntimeResult<ModelDetail>>;
   /** モデルをメモリへ読み込む。文脈の上限（`RunningModel.contextLength`）は読み込むまで分からない。 */
   loadModel(modelId: string, signal?: AbortSignal): Promise<RuntimeResult<void>>;
-  /** 以下は後続のIssueで実装する。それまでは`unsupported`を返す。 */
-  pullModel(modelId: string): Promise<RuntimeResult<void>>;
-  deleteModel(modelId: string): Promise<RuntimeResult<void>>;
+  /**
+   * モデルを取得する。`signal`で中断すると、途中のデータは実行環境に残り、次の取得で続きから始まる。
+   */
+  pullModel(
+    modelId: string,
+    onProgress: (progress: PullProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<RuntimeResult<void>>;
+  /** 使用中かどうかは見ずに消す。呼ぶ前に確かめる。 */
+  deleteModel(modelId: string, signal?: AbortSignal): Promise<RuntimeResult<void>>;
 }

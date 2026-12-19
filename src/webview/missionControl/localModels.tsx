@@ -256,6 +256,36 @@ export function LocalServerStatus(props: {
   );
 }
 
+/** モデルの取得・削除の画面をVS Codeに出すボタン（Issue #2434）。 */
+export function ManageModelsButton(props: { bridge: Bridge; endpointId: string }): JSX.Element {
+  const { bridge, endpointId } = props;
+  const [error, setError] = useState<string | undefined>(undefined);
+  const isLocked = bridge.browser === true;
+  const open = async (): Promise<void> => {
+    const result = await bridge.manageModels(endpointId);
+    setError(result.ok ? undefined : (result.error ?? 'モデルの管理を開けませんでした'));
+  };
+  return (
+    <div>
+      <button
+        type="button"
+        class="btn"
+        data-manage-models
+        disabled={isLocked}
+        title={isLocked ? BROWSER_UNAVAILABLE_REASON : undefined}
+        onClick={() => void open()}
+      >
+        モデルを取得・削除…
+      </button>
+      {error === undefined ? null : (
+        <p class="error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** 会話で使っているモデルが、今の推論先でどうなっているか。 */
 export function describeConversationModel(
   ref: McLocalModelRef,

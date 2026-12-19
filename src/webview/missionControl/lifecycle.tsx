@@ -17,6 +17,7 @@ import {
   LOCAL_MODEL_STATUS_LABELS,
   LocalModelFreshness,
   LocalServerStatus,
+  ManageModelsButton,
   ModelMemoryLine,
 } from './localModels';
 import { historyRef, orderByGroup } from './sessionGroupRefs';
@@ -178,6 +179,9 @@ function LocalInferenceNotice(props: {
         bridge={props.bridge}
         endpoint={endpoint}
       />
+      {endpoint.error === undefined ? (
+        <ManageModelsButton bridge={props.bridge} endpointId={endpoint.id} />
+      ) : null}
       {endpoint.error === undefined && endpoint.models.length === 0 ? (
         <p class="error">導入済みのモデルがありません。</p>
       ) : null}

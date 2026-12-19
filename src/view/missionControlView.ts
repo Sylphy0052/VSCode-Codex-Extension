@@ -187,6 +187,8 @@ export interface McLaunchPort {
   localServer?(
     request: LocalServerRequest,
   ): Promise<{ result: ServerActionResult; server?: McLocalServer }>;
+  /** モデルの取得・削除の画面を出す（Issue #2434）。取得の終わりは待たない。 */
+  manageModels?(endpointId: string): void;
   /** フォルダ選択のダイアログを出す。選ばれなければ`undefined`。 */
   pickFolder(): Promise<McLaunchRepo | undefined>;
   previewPreset?(request: McLaunchRequest): Promise<McPresetPreview | { error: string }>;
@@ -683,6 +685,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'launchOptions':
       case 'localEndpoints':
       case 'localServer':
+      case 'manageModels':
       case 'pickFolder':
       case 'launch':
         this.handleLaunch(m);
@@ -913,6 +916,14 @@ export class MissionControlViewManager implements vscode.Disposable {
         return result.ok
           ? { ok: true, message: result.message, server }
           : { ok: false, error: result.message, server };
+      }
+      if (message.type === 'manageModels') {
+        const { endpointId } = message;
+        if (typeof endpointId !== 'string' || launcher.manageModels === undefined) {
+          return { ok: false, error: 'モデルの管理はこの画面では開けません' };
+        }
+        launcher.manageModels(endpointId);
+        return { ok: true };
       }
       if (message.type === 'pickFolder') {
         const repo = await launcher.pickFolder();

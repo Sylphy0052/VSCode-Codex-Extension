@@ -169,6 +169,14 @@ async function reclaimLock(lockPath: string, staleToken: string): Promise<void> 
   }
 }
 
+/** 他者がlockを持ったまま、待つ上限を過ぎた。 */
+export class LockTimeoutError extends Error {
+  constructor(lockPath: string) {
+    super(`lockを取れなかった: ${lockPath}`);
+    this.name = 'LockTimeoutError';
+  }
+}
+
 /**
  * 他ウィンドウ（別プロセス）と排他するlockfile。`wx`で作れた側だけが書く。
  *
@@ -227,7 +235,7 @@ export async function withFileLock<R>(
       continue;
     }
     if (Date.now() >= deadline) {
-      throw new Error(`lockを取れなかった: ${lockPath}`);
+      throw new LockTimeoutError(lockPath);
     }
     await delay(LOCK_RETRY_MS);
   }

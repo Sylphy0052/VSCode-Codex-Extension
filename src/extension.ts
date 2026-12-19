@@ -431,6 +431,8 @@ import {
   serverSessions,
   toMcLocalServer,
 } from './view/localInferenceServers';
+import { ModelManager } from './localInference/modelManager';
+import { manageLocalModels } from './view/localInferenceModels';
 import { sanitize as sanitizeForSharing } from './advisor/consult';
 import { parseDebateSettings } from './debate/members';
 import { DebateService } from './debate/service';
@@ -2550,23 +2552,41 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   sessionHubWriter.start();
   const sessionHubReader = new SessionHubReader(sessionHubRootDir, windowId, log);
   sessionHubReader.start();
+  /** 全ウィンドウの開いている会話と、その接続先・モデル。 */
+  const localInferenceUsers = () =>
+    serverSessions(
+      [{ windowId, sessions: currentWindowSessions() }, ...sessionHubReader.getOthers()],
+      localInferenceSessions,
+      readLocalInferenceEndpoints().endpoints,
+    );
   // ローカルの推論サーバー（Issue #2435）。ウィンドウを閉じても動き続け、全ウィンドウで共有する
   const inferenceServers = new InferenceServers({
     dir: path.join(context.globalStorageUri.fsPath, 'local-inference-servers'),
     locate: () =>
       resolveExecutable(readLocalInferenceServerConfig().ollamaPath, 'ollama', nodeLocatorDeps),
     contextLength: () => readLocalInferenceServerConfig().contextLength,
-    sessions: () =>
-      serverSessions(
-        [{ windowId, sessions: currentWindowSessions() }, ...sessionHubReader.getOthers()],
-        localInferenceSessions,
-        readLocalInferenceEndpoints().endpoints,
-      ),
+    sessions: localInferenceUsers,
   });
+  const modelManager = new ModelManager({
+    dir: path.join(context.globalStorageUri.fsPath, 'local-inference-models'),
+    endpoints: () => readLocalInferenceEndpoints().endpoints,
+    sessions: localInferenceUsers,
+    isSessionStoreUnreadable: () => localInferenceSessions.isUnreadable(),
+  });
+  const openModelManager = (endpointId?: string): void => {
+    manageLocalModels(modelManager, readLocalInferenceEndpoints().endpoints, endpointId).catch(
+      (error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        log.warn(`ローカルのモデルの管理: ${reason}`);
+        void vscode.window.showErrorMessage(`モデルの管理に失敗しました（${reason}）`);
+      },
+    );
+  };
   context.subscriptions.push(
     vscode.commands.registerCommand('agent.localInference.manageServer', () =>
       manageInferenceServers(inferenceServers, readLocalInferenceEndpoints().endpoints),
     ),
+    vscode.commands.registerCommand('agent.localInference.manageModels', () => openModelManager()),
   );
   const sessionHubRequestPort = new SessionHubRequestPort(sessionHubRootDir, windowId, log);
   // 統括ページからの操作は、自ウィンドウ分も要求ファイル経由で届いた分もここを通す
@@ -3603,6 +3623,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     },
     localServer: (request) =>
       runLocalServerRequest(inferenceServers, readLocalInferenceEndpoints().endpoints, request),
+    manageModels: openModelManager,
     settingFiles: launchSettingFiles,
     log,
   });

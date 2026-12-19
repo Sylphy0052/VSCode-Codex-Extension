@@ -22,6 +22,8 @@ const TYPE_POLICY = {
   localEndpoints: 'allow',
   // 停止だけ下のcheckで拒否する
   localServer: 'allow',
+  // 選択も確認もVS Codeに出すので、ブラウザーからは受けない（Issue #2434）
+  manageModels: 'deny',
   previewPreset: 'allow',
   // 拡張ホスト側のエディタで設定画面・設定ファイルを開くため、ブラウザーからは出さない（Issue #2405）
   openSettingSource: 'deny',

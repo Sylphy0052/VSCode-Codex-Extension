@@ -91,6 +91,14 @@ describe('serverSessions', () => {
     ]);
     const unknown = serverSessions(windows, store, [ENDPOINT]).filter((s) => s.isEndpointUnknown);
     expect(unknown.map((s) => s.threadId)).toEqual(['gone']);
+    // 記録の無い会話のモデルは、分からないまま渡す（Issue #2434）
+    expect(serverSessions(windows, store, [ENDPOINT]).map((s) => [s.threadId, s.modelId])).toEqual([
+      ['new', 'm'],
+      ['old', 'm'],
+      ['gone', 'm'],
+      ['cloud', undefined],
+      ['old', undefined],
+    ]);
   });
 });
 

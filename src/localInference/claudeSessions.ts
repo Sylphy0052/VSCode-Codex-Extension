@@ -1,6 +1,7 @@
 import type { LocalInferenceResolver } from '../claude/streamSession';
 import type { LocalLaunch } from './launch';
-import { LocalSessions, reasonOf, type LocalSessionsDeps } from './localSessions';
+import { reasonOf } from './errorText';
+import { LocalSessions, type LocalSessionsDeps } from './localSessions';
 import { managedSettingsRefusal } from './managedSettings';
 import type { TranscriptModels } from './transcriptModel';
 

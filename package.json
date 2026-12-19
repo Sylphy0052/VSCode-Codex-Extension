@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1220.7",
+  "version": "2026.1220.8",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -613,6 +613,12 @@
         "title": "ローカルの推論サーバーを起動・停止…",
         "category": "Agent",
         "icon": "$(server-process)"
+      },
+      {
+        "command": "agent.localInference.manageModels",
+        "title": "ローカルのモデルを取得・削除…",
+        "category": "Agent",
+        "icon": "$(package)"
       },
       {
         "command": "agent.missionControl.open",

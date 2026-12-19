@@ -98,6 +98,8 @@ export interface MissionControlLauncherDeps {
   localEndpoints?(): Promise<McLocalEndpoint[]>;
   /** 推論サーバーを起動・停止する（Issue #2435）。 */
   localServer?: McLaunchPort['localServer'];
+  /** モデルの取得・削除の画面を出す（Issue #2434）。 */
+  manageModels?: McLaunchPort['manageModels'];
   /** CLIの設定ファイルのパス（採用元を開くとき用。Issue #2405）。画面からは受け取らない。 */
   settingFiles?(): { claude: string; codex: string };
   log: Logger;
@@ -192,6 +194,7 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
     },
     localEndpoints: () => deps.localEndpoints?.() ?? Promise.resolve([]),
     ...(deps.localServer === undefined ? {} : { localServer: deps.localServer }),
+    ...(deps.manageModels === undefined ? {} : { manageModels: deps.manageModels }),
     async options() {
       let history: string[] = [];
       try {
