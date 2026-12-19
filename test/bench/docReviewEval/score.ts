@@ -232,6 +232,11 @@ function printSplits(phase: string): void {
   console.error(`裁定が要る指摘: ${pending.length}件`);
 }
 
+/** 追跡するファイルに、手元の作業フォルダーの絶対パスを残さない。 */
+function withoutLocalPath(text: string): string {
+  return text.replace(/\/[^\s"'`()]*\/ws-[A-Za-z0-9]{6}/gu, '<作業フォルダー>');
+}
+
 function saveScores(phase: string): void {
   const turns = readValidTurns(phase);
   const findings = loadFindings(phase);
@@ -255,7 +260,7 @@ function saveScores(phase: string): void {
       .filter((finding) => finding.turnKey === turn.key)
       .map((finding) => ({
         id: finding.findingId,
-        text: finding.text,
+        text: withoutLocalPath(finding.text),
         opus: finding.opus,
         sol: finding.sol,
         final: gradeFor(finding, 'final'),

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
@@ -45,21 +45,35 @@ const FINDING = [
 ].join('\n');
 
 describe('設定の読み取り（Issue #2623）', () => {
-  it('何も指定しなければ、仮の担当・同時3・期限600秒になる', () => {
+  it('何も指定しなければ、既定の担当・同時3・期限600秒になる', () => {
     expect(parseDocReviewSettings({})).toEqual({
       ok: true,
       value: { assignments: DEFAULT_DOC_REVIEW_ASSIGNMENTS, maxParallel: 3, timeoutSeconds: 600 },
     });
-    expect(DEFAULT_DOC_REVIEW_ASSIGNMENTS.author).toEqual({
-      provider: 'claude',
-      model: 'opus',
-      effort: 'high',
+    // 計測で決めた担当（docs/doc-review-eval.md）
+    const sol = { provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium' };
+    expect(DEFAULT_DOC_REVIEW_ASSIGNMENTS).toEqual({
+      author: sol,
+      reader: sol,
+      editor: sol,
+      manager: sol,
+      engineer: { ...sol, effort: 'high' },
+      novice: sol,
+      aiSmell: { ...sol, model: 'gpt-6-luna' },
     });
-    expect(DEFAULT_DOC_REVIEW_ASSIGNMENTS.engineer).toEqual({
-      provider: 'codex',
-      model: 'gpt-6.1-sol',
-      effort: 'high',
-    });
+  });
+
+  it('package.jsonの既定とコードの既定が一致する（Issue #2631）', () => {
+    const manifest = JSON.parse(
+      readFileSync(path.join(__dirname, '../../package.json'), 'utf8'),
+    ) as { contributes: { configuration: unknown } };
+    const groups = [manifest.contributes.configuration].flat() as {
+      properties: Record<string, { default?: unknown }>;
+    }[];
+    const setting = groups
+      .map((group) => group.properties['agent.docReview.assignments'])
+      .find((item) => item !== undefined);
+    expect(setting?.default).toEqual(DEFAULT_DOC_REVIEW_ASSIGNMENTS);
   });
 
   it('観点のIDで指定した担当だけを置き換え、ほかの観点は既定のまま残す', () => {
@@ -125,15 +139,19 @@ describe('担当の決定（CLIが無いときの置き換え）', () => {
   });
 
   it('Codexが無ければ、Codex担当の観点をClaude Codeのdeepの段のモデルへ置き換え、effortは使える値ならそのまま', () => {
-    const resolved = resolveAssignments(all, settings, new Set<Provider>(['claude']), deep);
+    const author = { provider: 'claude', model: 'sonnet', effort: 'low' } as const;
+    const mixed = { assignments: { ...DEFAULT_DOC_REVIEW_ASSIGNMENTS, author } };
+    const resolved = resolveAssignments(all, mixed, new Set<Provider>(['claude']), deep);
     expect(resolved?.assigned.get('engineer')).toEqual({
       provider: 'claude',
       model: 'opus',
       effort: 'high',
     });
-    expect(resolved?.replacements.map((r) => r.aspect)).toEqual(['reader', 'manager', 'engineer']);
+    expect(resolved?.replacements.map((r) => r.aspect)).toEqual(
+      all.filter((aspect) => aspect !== 'author'),
+    );
     // Claude Code担当の観点は変えない
-    expect(resolved?.assigned.get('author')).toEqual(DEFAULT_DOC_REVIEW_ASSIGNMENTS.author);
+    expect(resolved?.assigned.get('author')).toEqual(author);
   });
 
   it('置き換え先で使えないeffort（Codexだけにあるultra）はhighにする', () => {
@@ -668,7 +686,7 @@ describe('文書レビューの進行と報告（Issue #2623）', () => {
       expect(report).toContain(`## ${label}\n`);
     }
     expect(report).toContain('Codex gpt-6.1-sol（effort high）');
-    expect(report).toContain('| 筆者 | Claude Code opus（effort high） | 完了 |');
+    expect(report).toContain('| 筆者 | Codex gpt-6.1-sol（effort medium） | 完了 |');
     expect(report).toContain('1234');
     expect(report).toContain('想定する読者: 新任の担当者');
     expect(report).toContain('失敗した観点: なし');
@@ -803,6 +821,9 @@ describe('文書レビューの進行と報告（Issue #2623）', () => {
     const { service, sessions, documents, choices } = setup({
       usable: ['claude'],
       aspects: ['engineer'],
+      settings: {
+        assignments: { author: { provider: 'claude', model: 'opus', effort: 'high' } },
+      },
     });
     await service.startFromButton(makeOrigin().origin);
     await settle();
