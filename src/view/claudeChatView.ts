@@ -123,6 +123,11 @@ import {
   type LocalLaunch,
 } from '../localInference/launch';
 import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
+import {
+  LOCAL_BLOCKED_MESSAGES,
+  LOCAL_MODEL_FIXED_MESSAGE,
+  type LocalBlockedTransfer,
+} from '../localInference/transferGuard';
 import { TranscriptModelScanner, type TranscriptModels } from '../localInference/transcriptModel';
 import type { ConversationInference } from '../loop/headlessCli';
 import { createTranscriptBuilder } from '../claude/transcript';
@@ -978,7 +983,27 @@ export class ClaudeChatViewManager
     return sessionId !== undefined && this.local.mustStayLocal(sessionId) ? 'local' : 'cloud';
   }
 
-  /** 照合を終えたローカルの会話を、画面のモデルの表示へ反映し、届く先を会話へ残す（Issue #2422）。 */
+  /** 内容を外部へ渡す操作をローカルの会話で断り、理由を知らせる（Issue #2422）。 */
+  private rejectLocalTransfer(entry: ClaudePanel, transfer: LocalBlockedTransfer): boolean {
+    const refusal = this.localTransferRefusal(entry, transfer);
+    if (refusal === undefined) {
+      return false;
+    }
+    void vscode.window.showInformationMessage(refusal);
+    return true;
+  }
+
+  /** 途中でモデルとeffortを変えさせない会話か。起動時に決めた推論先とモデルで動く（Issue #2422）。 */
+  private isModelFixed(entry: ClaudePanel): boolean {
+    const id = [...this.panels.entries()].find(([, candidate]) => candidate === entry)?.[0];
+    return (
+      entry.localHold !== undefined ||
+      entry.session.localLaunch !== undefined ||
+      (id !== undefined && this.local.selectionOf(id) !== undefined)
+    );
+  }
+
+  /** ローカルの会話の届く先を、会話へ残す（Issue #2422）。 */
   private noteLocalLaunch(entry: ClaudePanel, launch: LocalLaunch): void {
     entry.session.noteLocalEvent(`local-inference:${randomUUID()}`, describeLocalLaunch(launch));
   }
@@ -1525,6 +1550,9 @@ export class ClaudeChatViewManager
     entry: ClaudePanel,
     change: CliSessionSettingChange,
   ): Promise<string | undefined> {
+    if ((change.setting === 'model' || change.setting === 'effort') && this.isModelFixed(entry)) {
+      return LOCAL_MODEL_FIXED_MESSAGE;
+    }
     switch (change.setting) {
       case 'model':
         await this.applyConfig(entry, 'model', change.value);
@@ -2172,6 +2200,8 @@ export class ClaudeChatViewManager
     entry: ClaudePanel,
     request: DebateRequest,
   ): Promise<DebateStartResult> {
+    const refusal = this.localTransferRefusal(entry, 'debate');
+    if (refusal !== undefined) return { accepted: false, reason: refusal };
     const origin = this.debateOrigin(entry);
     if (this.debate === undefined || origin === undefined) {
       return { accepted: false, reason: DEBATE_UNAVAILABLE_MESSAGE };
@@ -2210,6 +2240,8 @@ export class ClaudeChatViewManager
     prepareOptions?: PrepareWebGptDiscussionOptions,
   ): Promise<void> {
     if (this.webGptPreparing.has(entry) || this.rejectIfInputLocked(entry)) return;
+    // コマンドとエージェントの依頼は、画面の操作の振り分けを通らない
+    if (this.rejectLocalTransfer(entry, 'webGpt')) return;
     if (prepared === undefined && this.webGptToolRequests.has(entry)) {
       void vscode.window.showInformationMessage(
         'この会話ではエージェントの依頼によるWebGPTとの議論が確認中か開始待ちです',
@@ -4706,7 +4738,8 @@ export class ClaudeChatViewManager
     await Promise.all(
       // プロファイルの会話は全体のログインに依らないので、再起動しない（Issue #2427）
       [...this.allPanels()]
-        .filter((entry) => entry.session.profileId === undefined)
+        // ローカルの会話はアカウントを使わない（Issue #2422）
+        .filter((entry) => entry.session.profileId === undefined && !this.isModelFixed(entry))
         .map((entry) =>
           entry.session
             .suspend({ cwd: entry.cwd, config: () => this.configFor(entry) })
@@ -4966,6 +4999,8 @@ export class ClaudeChatViewManager
       entry.panel === undefined ||
       // プロファイルの会話は別アカウントなので、全体のアカウントへ切り替えても直らない（Issue #2427）
       entry.session.profileId !== undefined ||
+      // ローカルの会話はアカウントを使わない（Issue #2422）
+      this.isModelFixed(entry) ||
       entry.limitAutoResume.suppressed ||
       !stoppedByUsageLimit(state)
     ) {
@@ -6348,7 +6383,7 @@ export class ClaudeChatViewManager
    * しない。空のmodelは「既定へ戻す」で今の会話へ効かないため何もしない。
    */
   private async switchModelInPlace(entry: ClaudePanel, model: string): Promise<void> {
-    if (model === '' || model === entry.modelSettings.model) {
+    if (model === '' || model === entry.modelSettings.model || this.isModelFixed(entry)) {
       return;
     }
     entry.trace.info(`contextが軽いため引き継がず、modelをその場で ${model} へ切り替える`);
@@ -6385,6 +6420,8 @@ export class ClaudeChatViewManager
     entry: ClaudePanel,
     args: StartRoadmapOrchestratorToolArgs,
   ): Promise<StartRoadmapOrchestratorToolResult> {
+    const refusal = this.localTransferRefusal(entry, 'orchestrator');
+    if (refusal !== undefined) return { accepted: false, reason: refusal };
     const folder = entry.cwd ?? currentWorkspaceFolder()?.uri.fsPath;
     let profileId: string | undefined;
     if (args.profile !== undefined) {
@@ -6429,6 +6466,9 @@ export class ClaudeChatViewManager
     entry: ClaudePanel,
     args: SessionProfileToolArgs,
   ): Promise<SessionProfileToolResult> {
+    if (this.isModelFixed(entry)) {
+      return Promise.resolve({ applied: false, message: LOCAL_MODEL_FIXED_MESSAGE });
+    }
     return applySessionProfileTool(
       {
         current: () => ({ model: entry.modelSettings.model, effort: entry.modelSettings.effort }),
@@ -6463,6 +6503,10 @@ export class ClaudeChatViewManager
    */
   private async applyProfileRecommendation(entry: ClaudePanel, itemId: unknown): Promise<void> {
     if (typeof itemId !== 'string') {
+      return;
+    }
+    if (this.isModelFixed(entry)) {
+      void vscode.window.showInformationMessage(LOCAL_MODEL_FIXED_MESSAGE);
       return;
     }
     const state = entry.session.getState();
@@ -6512,6 +6556,12 @@ export class ClaudeChatViewManager
       return;
     }
     if (mapped === 'model' || mapped === 'effort') {
+      if (this.isModelFixed(entry)) {
+        void vscode.window.showInformationMessage(LOCAL_MODEL_FIXED_MESSAGE);
+        // 選び直した表示を元へ戻す
+        this.refreshSettings(entry);
+        return;
+      }
       let { model, effort } = entry.modelSettings;
       if (mapped === 'model') {
         model = value;
@@ -7023,6 +7073,10 @@ export class ClaudeChatViewManager
       }
       if (type === 'handoffToNewSession') {
         void this.requestHandoff(entry, { kind: 'manual' });
+        return;
+      }
+      const transfer = typeof type === 'string' ? LOCAL_BLOCKED_MESSAGES.get(type) : undefined;
+      if (transfer !== undefined && this.rejectLocalTransfer(entry, transfer)) {
         return;
       }
       if (type === 'secondOpinion') {

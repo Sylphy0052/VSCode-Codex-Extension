@@ -2787,14 +2787,21 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // エージェント向けの口（design.md §16.21「宛先解決の統合」、Issue #1274）。
   // `WorkflowRunner`はこれより前に作られるため、`messaging.sessionBridge`は毎回
   // この変数を読む関数として渡してある（値そのものではなく）
+  // 一覧には会話の内容から付けたタイトルが載るため、ローカルの会話は他の会話のモデルへ見せない（Issue #2422）
+  const isLocalConversation = (session: SharedSession): boolean =>
+    localInferenceSessions.mustStayLocal(session.provider, session.threadId);
   sessionBridgeHolder.current = {
     listSessions: () => [
       ...antigravity.messagingSessions(windowId),
-      ...currentWindowSessions().map((session) => toSessionSummary(windowId, session, windowId)),
+      ...currentWindowSessions()
+        .filter((session) => !isLocalConversation(session))
+        .map((session) => toSessionSummary(windowId, session, windowId)),
       ...sessionHubReader
         .getOthers()
         .flatMap((other) =>
-          other.sessions.map((session) => toSessionSummary(other.windowId, session, windowId)),
+          other.sessions
+            .filter((session) => !isLocalConversation(session))
+            .map((session) => toSessionSummary(other.windowId, session, windowId)),
         ),
     ],
     send: async (target, body) => {
@@ -2853,7 +2860,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       windowId,
       sessionBridge: () => sessionBridgeHolder.current,
       recordSessionLink,
-      recallLineage: (args) => recallLineage(context.globalStorageUri.fsPath, args),
+      recallLineage: (args) =>
+        recallLineage(
+          context.globalStorageUri.fsPath,
+          args,
+          (id) =>
+            localInferenceSessions.mustStayLocal('claude', id) ||
+            localInferenceSessions.mustStayLocal('codex', id),
+        ),
       discussion: discussionHost.get,
       logPort: { error: (message) => log.error(message) },
       toolUsageMetrics: { enabled: readToolUsageMetricsEnabled, log: (line) => log.info(line) },

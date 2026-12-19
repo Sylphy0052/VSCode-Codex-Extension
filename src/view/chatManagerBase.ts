@@ -32,6 +32,7 @@ import {
   reportChat,
 } from '../htmlReport';
 import type { ConversationInference, HeadlessProvider } from '../loop/headlessCli';
+import { localTransferMessage, type LocalBlockedTransfer } from '../localInference/transferGuard';
 import { reflexJudgeDeps } from '../reflex/reflexJudge';
 import type { Logger } from '../log';
 import type { SessionModelSettings } from '../sessionModelSettings';
@@ -1265,6 +1266,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       : 'cloud';
   }
 
+  /** 会話の内容を別のモデルへ渡す操作を、ローカルの会話で断る理由。渡してよければ`undefined`。 */
+  protected localTransferRefusal(
+    entry: TPanel,
+    transfer: LocalBlockedTransfer,
+  ): string | undefined {
+    return this.conversationInferenceOf(entry) === 'local'
+      ? localTransferMessage(transfer)
+      : undefined;
+  }
+
   setTakeoverOwners(owners: TakeoverOwners): void {
     this.takeoverOwners = owners;
   }
@@ -1288,7 +1299,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     return {
       cwd: entry.cwd,
       items: () => entry.session.getState().items,
-      blocked: () => this.takeoverBlocked(entry),
+      blocked: () => this.localTransferRefusal(entry, 'takeover') ?? this.takeoverBlocked(entry),
     };
   }
 
@@ -2638,6 +2649,12 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
         entry.loop.resume();
         return { ok: true };
       case 'sideQuestion': {
+        // 他の会話の`ask_session`も同じ操作で届き、回答はその会話のモデルへ渡る。見分けられないため
+        // 統括ページからの質問も断る（会話のタブからは質問できる。Issue #2422）
+        const localRefusal = this.localTransferRefusal(entry, 'sideQuestion');
+        if (localRefusal !== undefined) {
+          return { ok: false, error: localRefusal };
+        }
         const question = action.text.trim();
         if (question === '') {
           return { ok: false, error: '質問の内容がありません' };

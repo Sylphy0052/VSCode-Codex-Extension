@@ -254,3 +254,20 @@ describe('recallLineage', () => {
     expect(r.text).not.toContain('別セッションの本文');
   });
 });
+
+describe('ローカルの会話を含む系列', () => {
+  it('1世代でもローカルなら、年表も詳細も返さない', async () => {
+    const ids = await buildChain('loc', 3);
+    const isLocal = (id: string): boolean => id === ids[0];
+
+    for (const args of [
+      { callerSessionId: ids[2]! },
+      { callerSessionId: ids[2]!, detailSessionId: ids[0]! },
+    ]) {
+      const result = await recallLineage(dir, args, isLocal);
+      expect(result.ok).toBe(false);
+      expect(result.text).not.toContain('の依頼');
+    }
+    expect((await recallLineage(dir, { callerSessionId: ids[2]! }, () => false)).ok).toBe(true);
+  });
+});
