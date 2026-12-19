@@ -143,14 +143,6 @@ export class OllamaRuntime implements LocalInferenceRuntime {
     return unsupported('モデルの削除');
   }
 
-  startServer(): Promise<RuntimeResult<void>> {
-    return unsupported('推論サーバーの起動');
-  }
-
-  stopServer(): Promise<RuntimeResult<void>> {
-    return unsupported('推論サーバーの停止');
-  }
-
   private async request<T>(
     path: string,
     read: (body: unknown) => T | undefined,
