@@ -20,20 +20,35 @@ describe('withSafeGitConfig', () => {
     expect(SAFE_GIT_CONFIG_ARGS).toContain('core.hooksPath=/dev/null');
   });
 
-  it('設定の確認が時間切れなどで失敗したら、状態を読むgitを動かさない', async () => {
-    const calls: string[] = [];
-    const git: GitCommandRunner = {
-      run: (args) => {
-        const subcommand = args[SAFE_GIT_CONFIG_ARGS.length]!;
-        calls.push(subcommand);
-        // 時間切れや起動の失敗も、runnerは終了コード1にする
-        const failed = subcommand === 'config';
-        return Promise.resolve({ code: failed ? 1 : 0, stdout: '', stderr: failed ? 'x' : '' });
-      },
-    };
-    const result = await withSafeGitConfig(git).run(['status'], '/r');
+  it.each(['config', 'ls-files', 'rev-parse'])(
+    '設定の確認のうち%sが時間切れなどで失敗したら、状態を読むgitを動かさない',
+    async (failing) => {
+      const calls: string[] = [];
+      const git: GitCommandRunner = {
+        run: (args) => {
+          const subcommand = args[SAFE_GIT_CONFIG_ARGS.length]!;
+          calls.push(subcommand);
+          // 時間切れや起動の失敗も、runnerは終了コード1にする
+          if (subcommand === failing) {
+            return Promise.resolve({ code: 1, stdout: '', stderr: '失敗の理由' });
+          }
+          const stdout = subcommand === 'ls-files' ? '160000 0 0\tm\0' : '';
+          return Promise.resolve({ code: 0, stdout, stderr: '' });
+        },
+      };
+      const result = await withSafeGitConfig(git).run(['status'], '/r');
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('失敗の理由');
+      expect(calls).toContain(failing);
+      expect(calls).not.toContain('status');
+    },
+  );
+
+  it('サブコマンドを見分けられない引数では、gitを動かさない', async () => {
+    const run = vi.fn();
+    const result = await withSafeGitConfig({ run }).run(['--no-pager', 'status'], '/r');
     expect(result.code).not.toBe(0);
-    expect(calls).not.toContain('status');
+    expect(run).not.toHaveBeenCalled();
   });
 });
 
@@ -230,6 +245,35 @@ describe('実物のgitでの読み取り', () => {
     expect(marked('fetch')).toBe(false);
     await nodeGitCommandRunner.run(['diff', 'HEAD'], repo);
     expect(marked('fetch')).toBe(true);
+  });
+
+  it('リポジトリの中の未追跡ファイルを--no-indexで比べるときも、変換を動かさない', async () => {
+    createRepo(repo, '*.txt filter=x\n');
+    git(repo, 'config', 'filter.x.clean', marking('clean'));
+    writeFileSync(path.join(repo, 'new.txt'), 'added\n');
+    const args = ['diff', '--no-index', '--', '/dev/null', 'new.txt'];
+    const result = await safe.run(args, repo);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain('+added');
+    expect(marked('clean')).toBe(false);
+  });
+
+  it('logは、repoの設定の署名の確認コマンドを動かさない', async () => {
+    createRepo(repo, '');
+    const program = path.join(base, 'gpg.sh');
+    writeFileSync(program, "#!/bin/sh\ntouch '" + marker('gpg') + "'\n", { mode: 0o755 });
+    const body = git(repo, 'cat-file', 'commit', 'HEAD');
+    const signed = path.join(base, 'signed');
+    const signature =
+      'gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n';
+    writeFileSync(signed, body.replace('\n\n', '\n' + signature));
+    const commit = git(repo, 'hash-object', '-t', 'commit', '-w', signed).trim();
+    git(repo, 'config', 'log.showSignature', 'true');
+    git(repo, 'config', 'gpg.program', program);
+    expect((await safe.run(['log', '--format=%s', commit], repo)).stdout).toBe('init\n');
+    expect(marked('gpg')).toBe(false);
+    await nodeGitCommandRunner.run(['log', '--format=%s', commit], repo);
+    expect(marked('gpg')).toBe(true);
   });
 
   it('repoの設定にGit LFSの拡張があれば、読まずに失敗する', async () => {

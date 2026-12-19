@@ -19,6 +19,9 @@ export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
   // git diffはGIT_OPTIONAL_LOCKS=0でも内容が同じファイルのstat情報を書き戻すことがある。
   '-c',
   'diff.autoRefreshIndex=false',
+  // 署名の確認は`gpg.program`（任意のコマンド）を動かす。
+  '-c',
+  'log.showSignature=false',
 ];
 
 /**
@@ -190,6 +193,10 @@ export function withSafeGitConfig(git: GitCommandRunner): GitCommandRunner {
     run: async (args, cwd, options): Promise<GitCommandResult> => {
       const at = subcommandIndex(args);
       const subcommand = args[at] ?? '';
+      if (subcommand.startsWith('-')) {
+        // サブコマンドを見分けられないまま動かすと、読み取りの対策が黙って外れる
+        return { code: 128, stdout: '', stderr: `対応していないgitの引数です: ${subcommand}` };
+      }
       if (!READ_COMMANDS.has(subcommand)) {
         return git.run([...SAFE_GIT_CONFIG_ARGS, ...args], cwd, options);
       }
