@@ -664,6 +664,22 @@ export interface McLocalModel {
   /** モデルの中身を表す値。 */
   digest?: string | undefined;
   status: 'loading' | 'resident' | 'otherVersion' | 'installed' | 'unknown';
+  /** 読み込み済みのモデルの使用量と解放予定（Issue #2437）。取れなければ無い。 */
+  memory?: McModelMemory | undefined;
+}
+
+/** `src/localInference/modelMemory.ts`の`ModelMemory`と同じ形（Issue #2437）。 */
+export interface McModelMemory {
+  endpointRef: string;
+  modelId: string;
+  /** デバイスを区別できない実行環境では無い。 */
+  deviceId?: string | undefined;
+  generation?: string | undefined;
+  /** 実行環境が報告した量。報告が無ければ無い（0ではない）。 */
+  bytes?: number | undefined;
+  /** 解放の予定時刻（ISO 8601）。`residency`が`scheduled`のときだけある。 */
+  expiresAt?: string | undefined;
+  residency: 'scheduled' | 'indefinite' | 'unknown';
 }
 
 /** 会話で使っているローカルのモデル（Issue #2436）。 */

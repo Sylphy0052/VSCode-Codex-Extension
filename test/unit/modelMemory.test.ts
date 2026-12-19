@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { listEndpointModels } from '../../src/localInference/endpointModels';
 import { modelMemory, type ModelMemoryKey } from '../../src/localInference/modelMemory';
-import type { RunningModel } from '../../src/localInference/runtime';
+import { ModelLoadTracker } from '../../src/localInference/modelState';
+import type { InstalledModel, RunningModel, RuntimeResult } from '../../src/localInference/runtime';
 
 const NOW = Date.parse('2026-12-19T10:00:00Z');
 const GIB = 1024 ** 3;
@@ -129,5 +131,54 @@ describe('モデルのVRAM使用量と解放予定（Issue #2437）', () => {
 
   it('返す値に、どの接続先・モデル・版・デバイスの値かを含める', () => {
     expect(modelMemory([running()], KEY, NOW)).toMatchObject(KEY);
+  });
+});
+
+describe('接続先の一覧への使用量の載せ方（Issue #2437）', () => {
+  const ENDPOINT = { id: 'gpu', label: 'GPUサーバー', baseUrl: 'http://127.0.0.1:11434' };
+  const installed = (id: string, digest: string): InstalledModel => ({
+    id,
+    digest,
+    sizeBytes: undefined,
+  });
+  const ok = <T>(data: T): RuntimeResult<T> => ({ status: 'ok', data });
+
+  async function modelsOf(
+    ps: RuntimeResult<RunningModel[]>,
+    loads = new ModelLoadTracker(),
+  ): Promise<Record<string, unknown>> {
+    const [endpoint] = await listEndpointModels(
+      [ENDPOINT],
+      () => ({
+        listInstalled: () =>
+          Promise.resolve(ok([installed('gpt-oss:20b', 'aaa'), installed('qwen3', 'ccc')])),
+        listRunning: () => Promise.resolve(ps),
+      }),
+      loads,
+    );
+    return Object.fromEntries((endpoint?.models ?? []).map((m) => [m.id, m.memory]));
+  }
+
+  it('読み込み済みのモデルにだけ、接続先のURLと版を添えた使用量を載せる', async () => {
+    const memory = await modelsOf(ok([running({ expiresAt: '2318-01-01T00:00:00Z' })]));
+    expect(memory['gpt-oss:20b']).toMatchObject({
+      endpointRef: ENDPOINT.baseUrl,
+      modelId: 'gpt-oss:20b',
+      generation: 'aaa',
+      bytes: 14 * GIB,
+      residency: 'indefinite',
+    });
+    expect(memory['qwen3']).toBeUndefined();
+  });
+
+  it('解放された後の一覧には、以前の使用量を残さない', async () => {
+    expect((await modelsOf(ok([running()])))['gpt-oss:20b']).toBeDefined();
+    expect((await modelsOf(ok([])))['gpt-oss:20b']).toBeUndefined();
+  });
+
+  it('別の版が読み込み済みのときと、稼働中の一覧を取れないときは、使用量を載せない', async () => {
+    expect((await modelsOf(ok([running({ digest: 'bbb' })])))['gpt-oss:20b']).toBeUndefined();
+    const failed: RuntimeResult<RunningModel[]> = { status: 'failed', message: '応答がありません' };
+    expect((await modelsOf(failed))['gpt-oss:20b']).toBeUndefined();
   });
 });
