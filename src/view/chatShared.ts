@@ -1404,6 +1404,9 @@ const COMPOSER_ICONS = {
   // 新しい会話2つの議論（Issue #2622）。吹き出しはセカンドオピニオンと紛れるため、天秤で表す
   debate:
     '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v11.5M5.2 13.5h5.6M3 4.2h10"/><path d="M3.6 4.4L1.4 9h4.4z"/><path d="M12.4 4.4L10.2 9h4.4z"/></svg>',
+  // 観点別の文書レビュー（Issue #2623）。文書に虫眼鏡を当てた形で表す
+  docReview:
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8H4.2a1 1 0 0 0-1 1v10.4a1 1 0 0 0 1 1H8"/><path d="M9 1.8l3 3V6"/><path d="M5.2 6.2h3M5.2 8.6h2"/><circle cx="11" cy="10.8" r="2.1"/><path d="M12.6 12.4l1.6 1.6"/></svg>',
   // 場面の台帳で再考する（Issue #2065）。チェックリストの印で「空欄を埋める」を表す
   reconsider:
     '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5l1.2 1.2 2-2.2"/><path d="M8 4.5h5.5"/><path d="M2.5 10.5l1.2 1.2 2-2.2"/><path d="M8 10.5h5.5"/></svg>',
@@ -1656,6 +1659,15 @@ function composerButtonSpec(id: ComposerButtonId, ctx: ComposerButtonContext): C
         hidden: false,
         pressed: false,
         icon: COMPOSER_ICONS.debate,
+      };
+    case 'docReview':
+      return {
+        ariaLabel: '文書を観点別にレビューする',
+        title:
+          '文書（開いているファイル・選んだファイル・直近の応答）を、筆者・読者・編集者・マネージャー・エンジニア・前提知識のない人・AIらしい言い回しの観点で、観点ごとの新しい会話がレビューします。会話はファイルを変更せず、報告は文書として開きます',
+        hidden: false,
+        pressed: false,
+        icon: COMPOSER_ICONS.docReview,
       };
     case 'reconsider':
       return {

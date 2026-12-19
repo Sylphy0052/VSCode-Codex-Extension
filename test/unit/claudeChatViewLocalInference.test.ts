@@ -36,6 +36,7 @@ const HANDLERS = [
   'startSecondOpinionFor',
   'startReconsiderationFor',
   'startDebateFromButton',
+  'startDocReviewFromButton',
   'secondOpinionPortFor',
 ] as const;
 
@@ -105,6 +106,7 @@ describe('ローカルの会話から内容を渡す操作', () => {
     // 減らすときは、その操作がローカルの会話の内容を外部へ送らなくなったことを確かめる
     expect(Object.keys(LOCAL_BLOCKED_TRANSFERS).sort()).toEqual([
       'debate',
+      'docReview',
       'orchestrator',
       'reconsider',
       'secondOpinion',
@@ -115,6 +117,7 @@ describe('ローカルの会話から内容を渡す操作', () => {
     expect([...LOCAL_BLOCKED_MESSAGES.keys()].sort()).toEqual([
       'askChatGptDiscuss',
       'debate',
+      'docReview',
       'reconsider',
       'secondOpinion',
       'secondOpinionApprove',

@@ -31,8 +31,10 @@ import {
   type PreparedWebGptDiscussion,
 } from './webGptDiscussionFromTool';
 import { DEBATE_UNAVAILABLE_MESSAGE } from './debateUi';
+import { DOC_REVIEW_UNAVAILABLE_MESSAGE } from './docReviewUi';
 import { panelIdlePort } from './whenIdle';
 import type { DebateOrigin, DebateService } from '../debate/service';
+import type { DocReviewOrigin, DocReviewService } from '../docReview/service';
 import type { DebateRequest, DebateStartResult } from '../debate/types';
 import { applySessionProfileTool, type SessionProfile } from './sessionProfileTool';
 import type {
@@ -2295,6 +2297,33 @@ export class ClaudeChatViewManager
       return;
     }
     await this.debate.startFromButton(origin, initialTopic);
+  }
+
+  /** 文書レビュー（Issue #2623）。`extension.ts`が注入する。 */
+  private docReview: DocReviewService | undefined;
+
+  setDocReviewService(service: DocReviewService): void {
+    this.docReview = service;
+  }
+
+  /** この会話を、文書レビューを始めた会話として見せる。作業フォルダーが決まらなければ`undefined`。 */
+  private docReviewOrigin(entry: ClaudePanel): DocReviewOrigin | undefined {
+    const base = this.debateOrigin(entry);
+    if (base === undefined) return undefined;
+    return {
+      ...base,
+      lastResponse: () => lastNonEmptyAgentMessageText(entry.session.getState().items),
+    };
+  }
+
+  private async startDocReviewFromButton(entry: ClaudePanel): Promise<void> {
+    if (this.rejectIfInputLocked(entry)) return;
+    const origin = this.docReviewOrigin(entry);
+    if (this.docReview === undefined || origin === undefined) {
+      void vscode.window.showWarningMessage(DOC_REVIEW_UNAVAILABLE_MESSAGE);
+      return;
+    }
+    await this.docReview.startFromButton(origin);
   }
 
   /** 三点メニューからはentryを固定し、入力中に別タブへ移っても送り先を変えない。 */
@@ -4737,6 +4766,8 @@ export class ClaudeChatViewManager
     this.webGptToolRequests.cancel(entry);
     // この会話から始めた議論（Issue #2622）の確認を閉じ、結論は文書で開かせる
     this.debate?.originClosed(entry);
+    // この会話から始めた文書レビュー（Issue #2623）の「会話へ送る」を取りやめる
+    this.docReview?.originClosed(entry);
     entry.limitAutoResume.cancel(this.disposing);
     if (entry.idleShutdownTimer !== undefined) {
       clearTimeout(entry.idleShutdownTimer);
@@ -7173,6 +7204,10 @@ export class ClaudeChatViewManager
       }
       if (type === 'reconsider') {
         void this.startReconsiderationFor(entry);
+        return;
+      }
+      if (type === 'docReview') {
+        void this.startDocReviewFromButton(entry);
         return;
       }
       if (type === 'debate') {
