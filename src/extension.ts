@@ -408,9 +408,12 @@ import { recallLineage } from './view/lineageRecall';
 import { sanitize as sanitizeForSharing } from './advisor/consult';
 import { parseDebateSettings } from './debate/members';
 import { DebateService } from './debate/service';
+import { parseDocReviewSettings } from './docReview/settings';
+import { DocReviewService } from './docReview/service';
 import { createDiscussionPortProvider, wrapRecordAsData } from './discussion/host';
 import { roleDefaults } from './orchestrator/rolePresets';
 import { debateUi, readRawDebateSettings } from './view/debateUi';
+import { docReviewUi, readRawDocReviewSettings } from './view/docReviewUi';
 import { loadUsageHistory } from './view/usageHistory';
 import { aggregateWorkUnits } from './view/workUnits';
 import { unitCost, unitCostTasks, usageByIssue } from './view/unitCost';
@@ -1198,6 +1201,32 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   chat.setDebateService(debate);
   claudeChat.setDebateService(debate);
   context.subscriptions.push(debate);
+  // 観点別の文書レビュー（Issue #2623）。議論と同じく両方の画面で1つを共有し、議論とは別に数える
+  const docReview = new DocReviewService({
+    ui: docReviewUi,
+    log,
+    hosts: {
+      codex: overridableHost('codex', chat),
+      claude: overridableHost('claude', claudeChat),
+    },
+    readSettings: () => parseDocReviewSettings(readRawDocReviewSettings()),
+    usableProviders: () =>
+      new Set(
+        [codex, claude]
+          .filter((provider) => provider.locate().ok)
+          .map((provider) => (provider === codex ? ('codex' as const) : ('claude' as const))),
+      ),
+    deepModels: {
+      codex: roleDefaults('architect', 'codex').model,
+      claude: roleDefaults('architect', 'claude').model,
+    },
+    isTrusted: () => vscode.workspace.isTrusted,
+    mask: sanitizeForSharing,
+    wrapRecord: wrapRecordAsData,
+  });
+  chat.setDocReviewService(docReview);
+  claudeChat.setDocReviewService(docReview);
+  context.subscriptions.push(docReview);
   // 要約セッションのrolloutもCodex側に書かれるため、後始末の口も同じくここで渡す（Issue #942）
   claudeChat.setSummaryRollout(chat.summaryRolloutDeps());
   // オーケストレータモードのタブは、ウィンドウを開き直したら閉じずに表示専用で預かる。

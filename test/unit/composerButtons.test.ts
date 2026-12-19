@@ -34,6 +34,7 @@ describe('COMPOSER_BUTTON_IDS（issue #296、入力欄アイコン列の正準�
       'handoffPresetPicker',
       'secondOpinion',
       'debate',
+      'docReview',
       'reconsider',
     ]);
   });
@@ -50,6 +51,7 @@ describe('DEFAULT_COMPOSER_BUTTONS（Issue #900で見直した既定の8つ）',
       'handoffToNewSession',
       'secondOpinion',
       'debate',
+      'docReview',
     ]);
   });
 });

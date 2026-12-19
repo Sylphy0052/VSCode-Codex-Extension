@@ -31,6 +31,7 @@ export const COMPOSER_BUTTON_IDS = [
   'handoffPresetPicker',
   'secondOpinion',
   'debate',
+  'docReview',
   'reconsider',
 ] as const;
 
@@ -65,6 +66,7 @@ export const DEFAULT_COMPOSER_BUTTONS: readonly ComposerButtonId[] = [
   'handoffToNewSession',
   'secondOpinion',
   'debate',
+  'docReview',
 ];
 
 export interface ComposerButtonsResult {

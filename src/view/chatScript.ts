@@ -4040,6 +4040,7 @@ export function chatScript(
   el('debate').addEventListener('click', () =>
     vscode.postMessage({ type: 'debate', text: el('input').value }),
   );
+  el('docReview').addEventListener('click', () => vscode.postMessage({ type: 'docReview' }));
   el('reconsider').addEventListener('click', () => vscode.postMessage({ type: 'reconsider' }));
   el('webGptDiscussion').addEventListener('click', () =>
     vscode.postMessage({ type: 'webGptDiscussion' }),
