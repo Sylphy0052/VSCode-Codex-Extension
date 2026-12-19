@@ -48,10 +48,10 @@ import {
 export const INTEGRATION_DIR_NAME = '_integration';
 
 /**
- * `headCommit` はコミットのSHA（省略形を含む7〜40桁の16進数）に限る。
+ * `headCommit` はコミットのSHA（省略形を含む7〜40桁か、SHA-256の64桁の16進数）に限る。
  * `worktree.ts` の `HEAD_COMMIT_PATTERN` と同じ理由・同じ正規表現の複製（フラグ注入対策）。
  */
-const HEAD_COMMIT_PATTERN = /^[0-9a-f]{7,40}$/;
+const HEAD_COMMIT_PATTERN = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
 
 /** `git show-ref`が返す省略なしのSHA（SHA-1の40桁、SHA-256の64桁）。 */
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;

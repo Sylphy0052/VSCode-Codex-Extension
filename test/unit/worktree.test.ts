@@ -570,6 +570,27 @@ describe('WorktreeCreationQueue.create', () => {
     expect(git.calls).toEqual([]);
   });
 
+  it.each([
+    ['SHA-1の40桁', 40, true],
+    ['SHA-256の64桁', 64, true],
+    ['どちらの長さでもない41桁', 41, false],
+    ['どちらの長さでもない65桁', 65, false],
+  ])('headCommitの桁数: %s', async (_name, length, accepted) => {
+    const git = new FakeGit();
+    git.respond(['rev-parse', '--verify'], { code: 1, stdout: '', stderr: '' });
+    git.respond(['worktree', 'add'], { code: 0, stdout: '', stderr: '' });
+    const headCommit = 'a'.repeat(length);
+
+    const result = await new WorktreeCreationQueue().create(
+      { repoRoot: '/repo', runId: RUN_ID, taskId: 'T2', headCommit, retry: undefined },
+      git,
+      new FakeFs(),
+    );
+
+    expect(!result.ok && result.reason === 'invalidHeadCommit').toBe(!accepted);
+    expect(git.calls.length > 0).toBe(accepted);
+  });
+
   it('全タスクが同じHEAD（実行開始時に固定した値）から分岐する', async () => {
     const git = new FakeGit();
     git.respond(['rev-parse', '--verify'], { code: 1, stdout: '', stderr: '' });
