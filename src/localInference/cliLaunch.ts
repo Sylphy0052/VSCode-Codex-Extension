@@ -15,12 +15,30 @@ const PROVIDER_SWITCHES = [
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_FOUNDRY',
   'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
   'CLAUDE_CODE_USE_GATEWAY',
+  'CLAUDE_CODE_USE_MANTLE',
+];
+
+/**
+ * モデルを選ぶ環境変数。どの場面で選ばれても同じモデルへ届くよう、すべてそろえる。
+ * `ANTHROPIC_SMALL_FAST_MODEL`は`ANTHROPIC_DEFAULT_HAIKU_MODEL`の古い名前で、古い版のCLIのために残す。
+ */
+const MODEL_VARIABLES = [
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
 ];
 
 export interface LocalModelTarget {
   endpoint: LocalInferenceEndpoint;
   modelId: string;
+  /** 推論先が実際に読み込む文脈の上限（トークン）。分からなければ`undefined`。 */
+  contextTokens?: number | undefined;
 }
 
 /** 利用者の除外指定を残したまま、ループバックを足す。`*`（すべて除外）は単独でだけ効くため触らない。 */
@@ -54,25 +72,51 @@ export function claudeLocalEnv(
     ANTHROPIC_BASE_URL: target.endpoint.baseUrl,
     ANTHROPIC_AUTH_TOKEN: PLACEHOLDER_TOKEN,
     ANTHROPIC_API_KEY: '',
-    ANTHROPIC_MODEL: target.modelId,
-    // 会話の裏で使う小さいモデルやsubagentも、同じモデルへそろえる
-    ANTHROPIC_SMALL_FAST_MODEL: target.modelId,
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: target.modelId,
-    ANTHROPIC_DEFAULT_SONNET_MODEL: target.modelId,
-    ANTHROPIC_DEFAULT_OPUS_MODEL: target.modelId,
-    ANTHROPIC_DEFAULT_FABLE_MODEL: target.modelId,
-    CLAUDE_CODE_SUBAGENT_MODEL: target.modelId,
+    // 利用者が別の接続先向けに設定したヘッダー（鍵を含みうる）を推論先へ送らない
+    ANTHROPIC_CUSTOM_HEADERS: '',
+    ...Object.fromEntries(MODEL_VARIABLES.map((name) => [name, target.modelId])),
     // 接続先を変えても残る`api.anthropic.com`への通信を止める
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    // 渡さないと、知らないモデルの上限を100万トークンと仮定して圧縮が働かない
+    ...(target.contextTokens === undefined
+      ? {}
+      : { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(target.contextTokens) }),
   };
 }
 
-/** `--settings`へ渡す値。利用者・プロジェクトの`settings.json`の`env`より優先される。 */
+/**
+ * `--settings`へ渡す値。利用者・プロジェクトの`settings.json`より優先される。`apiKeyHelper`は
+ * 残すと、利用者の鍵が`x-api-key`として推論先へ送られる（実測）ため、空で打ち消す。
+ */
 export function claudeLocalSettings(
   target: LocalModelTarget,
   inherited: Readonly<NodeJS.ProcessEnv>,
-): { env: Record<string, string> } {
-  return { env: claudeLocalEnv(target, inherited) };
+): { env: Record<string, string>; apiKeyHelper: string } {
+  return { env: claudeLocalEnv(target, inherited), apiKeyHelper: '' };
+}
+
+/** 推論先・モデルの指定を上書きしうるため、付いていればローカルの会話を断る起動引数。 */
+const CONFLICTING_FLAGS: ReadonlySet<string> = new Set([
+  // 拡張機能も渡すので2つになる。どちらが効くかを確かめていないため、安全側で断る
+  '--settings',
+  '--managed-settings',
+  '--model',
+  '--fallback-model',
+  // 会話をこの端末の外で動かす
+  '--cloud',
+  '--remote',
+  '--teleport',
+  // 会話を端末の外の画面へ中継する
+  '--remote-control',
+  '--rc',
+]);
+
+/** 利用者が足した起動引数のうち、ローカルの会話と両立しないもの。 */
+export function conflictingLocalArgs(additionalArgs: readonly unknown[]): string[] {
+  const flags = additionalArgs.flatMap((arg) =>
+    typeof arg === 'string' ? [arg.split('=')[0] ?? ''] : [],
+  );
+  return [...new Set(flags)].filter((flag) => CONFLICTING_FLAGS.has(flag));
 }
 
 /** Codexの`model_providers`に足すキー。利用者が`config.toml`に書いた提供元と混ざらない名前にする。 */

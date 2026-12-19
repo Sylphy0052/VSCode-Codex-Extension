@@ -3415,7 +3415,11 @@ function LaunchDialog(props: {
     lastWinners.current = { scope: previewScope, winners };
     setMovedSources({ scope: previewScope, moved });
   }, [preview?.revision]);
-  const blocked = busy || !chosen || (!!settings.preset && !preview);
+  const blocked =
+    busy ||
+    !chosen ||
+    (!!settings.preset && !preview) ||
+    (settings.localEndpoint !== undefined && settings.localModel === undefined);
 
   // repoを選んだら、そのrepoで前回選んだ値を既定にする
   const chosenKey = chosen?.key;
@@ -3424,6 +3428,10 @@ function LaunchDialog(props: {
       return;
     }
     appliedRepo.current = chosenKey;
+    // ローカルの推論先を選んだ後にrepoを変えても、外部のモデルへ戻さない（Issue #2422）
+    if (settings.localEndpoint !== undefined) {
+      return;
+    }
     const remembered = choices.defaults[chosenKey];
     if (remembered === undefined) {
       return;

@@ -35,6 +35,12 @@ import { buildClaudeStreamArgs } from './argvBuilder';
 import { withoutAuthEnv } from './authEnv';
 import { readClaudeAutoCompactWindow } from './autoCompactSettings';
 import {
+  claudeLocalEnv,
+  claudeLocalSettings,
+  conflictingLocalArgs,
+} from '../localInference/cliLaunch';
+import type { LocalLaunch } from '../localInference/launch';
+import {
   buildCanUseToolResponse,
   defaultDenyControlResponse,
   buildContextUsageRequest,
@@ -156,6 +162,19 @@ export type ForkLaunchOutcome = { ok: true } | { ok: false; reason: string };
  * 持ち主のプロファイルが削除済みなら`'deleted'`。
  */
 export type ProfileResolver = (sessionId: string) => ClaudeProfileLaunch | 'deleted' | undefined;
+
+/**
+ * 起動する会話の推論先（Issue #2422）。ローカルの会話なのに起動条件を満たさないときは
+ * `refusal`を返し、クラウドの既定で起動させない。
+ */
+export type LaunchInference = 'cloud' | LocalLaunch | { refusal: string };
+
+/** 起動の直前に推論先を引く関数。分岐では`sessionId`が分岐先、`sourceId`が分岐元。 */
+export type LocalInferenceResolver = (launch: {
+  kind: LaunchTarget['kind'];
+  sessionId: string | undefined;
+  sourceId: string | undefined;
+}) => LaunchInference;
 
 /** 休止のために入力を閉じてから、シグナルで止めるまで待つ時間。 */
 const SUSPEND_GRACE_MS = 5_000;
@@ -509,7 +528,10 @@ export class ClaudeStreamSession {
    */
   showReadOnly(
     sessionId: string,
-    initial: Pick<ClaudeStreamOptions, 'initialItems' | 'initialTodos' | 'initialTodoHistory'>,
+    initial: Pick<
+      ClaudeStreamOptions,
+      'initialItems' | 'initialTodos' | 'initialTodoHistory' | 'initialName'
+    >,
   ): void {
     this.update({
       ...initialClaudeState,
@@ -517,6 +539,7 @@ export class ClaudeStreamSession {
       items: initial.initialItems ?? [],
       todos: initial.initialTodos ?? initialClaudeState.todos,
       todoHistory: initial.initialTodoHistory ?? initialClaudeState.todoHistory,
+      name: initial.initialName,
     });
   }
 
@@ -631,6 +654,59 @@ export class ClaudeStreamSession {
     return this.profile?.id;
   }
 
+  private localInferenceResolver: LocalInferenceResolver | undefined;
+  /** 直近の起動で使ったローカルの推論先（Issue #2422）。クラウドの会話は`undefined`。 */
+  private launchedLocal: LocalLaunch | undefined;
+
+  /** 会話の推論先を引く関数（Issue #2422）。新規・再開・分岐・休止からの再開のすべてで呼ぶ。 */
+  setLocalInferenceResolver(resolver: LocalInferenceResolver | undefined): void {
+    this.localInferenceResolver = resolver;
+  }
+
+  /** 直近の起動で使ったローカルの推論先。 */
+  get localLaunch(): LocalLaunch | undefined {
+    return this.launchedLocal;
+  }
+
+  /** 起動に使うローカルの推論先。クラウドなら`undefined`、起動してはならなければ例外にする。 */
+  private resolveLocalLaunch(
+    options: Pick<ClaudeStreamOptions, 'target' | 'sessionId' | 'config'>,
+  ): LocalLaunch | undefined {
+    const { target } = options;
+    const inference =
+      this.localInferenceResolver?.({
+        kind: target.kind,
+        sessionId: target.kind === 'resume' ? target.sessionId : options.sessionId,
+        sourceId: target.kind === 'fork' ? target.sessionId : undefined,
+      }) ?? 'cloud';
+    if (inference === 'cloud') {
+      return undefined;
+    }
+    if ('refusal' in inference) {
+      throw new Error(inference.refusal);
+    }
+    if (this.profile !== undefined) {
+      throw new Error('プロファイルの会話では、ローカルの推論先を使えません');
+    }
+    const conflicts = conflictingLocalArgs(options.config.additionalArgs);
+    if (conflicts.length > 0) {
+      throw new Error(
+        `起動引数の${conflicts.join('、')}が推論の送り先を変えうるため、ローカルの会話を開始できません。設定 claude.additionalArgs と、読み取り専用で足したリポジトリを確認してください`,
+      );
+    }
+    return inference;
+  }
+
+  /** CLIの接続先・認証に関わる環境変数。ローカルの会話は、利用者の認証と接続先を外して上書きする。 */
+  private inferenceEnv(): NodeJS.ProcessEnv {
+    if (this.launchedLocal !== undefined) {
+      const inherited = withoutAuthEnv(process.env);
+      return { ...inherited, ...claudeLocalEnv(this.launchedLocal, inherited) };
+    }
+    // プロファイルの会話は、環境変数のアカウントで動かないよう認証の環境変数を外す（Issue #2427）
+    return this.profile === undefined ? process.env : withoutAuthEnv(process.env);
+  }
+
   /** `SKILL_RETRO_DISABLE=1`と`DECISION_GATE_DISABLE=1`を次回起動から渡す。起動前に呼ぶ。 */
   setSuppressSkillRetro(on: boolean): void {
     this.suppressSkillRetro = on;
@@ -657,19 +733,27 @@ export class ClaudeStreamSession {
         this.profile = owner;
       }
     }
+    const local = this.resolveLocalLaunch(options);
+    this.launchedLocal = local;
     const { args, warnings } = buildClaudeStreamArgs({
       target: options.target,
       sessionId: options.sessionId,
       cwd: options.cwd,
-      config: options.config,
+      config:
+        local === undefined
+          ? options.config
+          : { ...options.config, model: local.modelId, effort: '' },
       pluginDirs: omitDuplicatedBundledRoot(
         extensionPluginRoots(),
         this.profile?.configDir ?? this.configDir,
         (m) => this.log.warn(m),
       ),
-      ...(this.profile?.settingsPath === undefined
+      ...(this.profile?.settingsPath === undefined ? {} : { settings: this.profile.settingsPath }),
+      ...(local === undefined
         ? {}
-        : { profileSettings: this.profile.settingsPath }),
+        : {
+            settings: JSON.stringify(claudeLocalSettings(local, withoutAuthEnv(process.env))),
+          }),
     });
     for (const w of warnings) {
       this.log.warn(w);
@@ -693,8 +777,7 @@ export class ClaudeStreamSession {
       // 拡張も引き継がなくなるので、起動時点で有効なときだけ立てる。環境変数は起動時に固定
       // されるため、会話中にトグルを切り替えても次の起動まで反映されない
       env: {
-        // プロファイルの会話は、環境変数のアカウントで動かないよう認証の環境変数を外す（Issue #2427）
-        ...(this.profile === undefined ? process.env : withoutAuthEnv(process.env)),
+        ...this.inferenceEnv(),
         CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
         ...(this.profile !== undefined
           ? { CLAUDE_CONFIG_DIR: this.profile.configDir }
@@ -1083,21 +1166,27 @@ export class ClaudeStreamSession {
     const pending = this.pendingFork;
     // 再開の成否は`observeResume`が決める。起動の見届けを二重にしない
     this.forkLaunch = undefined;
-    this.launch({
-      cwd: relaunch.cwd,
-      target:
-        pending === undefined
-          ? { kind: 'resume', sessionId }
-          : {
-              kind: 'fork',
-              sessionId: pending.sourceId,
-              ...(pending.resumeSessionAt === undefined
-                ? {}
-                : { resumeSessionAt: pending.resumeSessionAt }),
-            },
-      sessionId: pending === undefined ? undefined : pending.forkId,
-      config: relaunch.config(),
-    });
+    try {
+      this.launch({
+        cwd: relaunch.cwd,
+        target:
+          pending === undefined
+            ? { kind: 'resume', sessionId }
+            : {
+                kind: 'fork',
+                sessionId: pending.sourceId,
+                ...(pending.resumeSessionAt === undefined
+                  ? {}
+                  : { resumeSessionAt: pending.resumeSessionAt }),
+              },
+        sessionId: pending === undefined ? undefined : pending.forkId,
+        config: relaunch.config(),
+      });
+    } catch (error) {
+      // ローカルの推論先の登録が消えたなど、起動の前に断ったとき（Issue #2422）
+      this.failResume(error instanceof Error ? error.message : String(error));
+      return;
+    }
     this.initializeControl();
     if (relaunch.planMode) {
       this.setPermissionMode('plan');
@@ -1195,6 +1284,11 @@ export class ClaudeStreamSession {
   private isControlOnlyResume(): boolean {
     const request = this.resumeRequest;
     return request !== undefined && request.text === '' && request.attachments.length === 0;
+  }
+
+  /** 直前の`resumeProcess`が、起動の前に断って終わったか。 */
+  private resumeRefused(): boolean {
+    return this.lifecycle === 'resumeFailed';
   }
 
   private failResume(reason: string): void {
@@ -2030,6 +2124,10 @@ export class ClaudeStreamSession {
     }
     if (this.lifecycle === 'suspended') {
       this.resumeProcess(text, attachments);
+      if (this.resumeRefused()) {
+        // 起動の前に断った。発言は`failResume`が受け口へ渡している
+        return;
+      }
     } else if (this.lifecycle === 'resuming' && this.isControlOnlyResume()) {
       // 発言以外の操作が始めた再開（`ensureProcess`）の最中に来た送信。再開が失敗したとき
       // 新しい会話で送り直せるよう、この発言を再開のきっかけとして覚える

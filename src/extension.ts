@@ -65,6 +65,7 @@ import {
   readSessionPresetsConfig,
   readWorkflowsConfig,
   workspaceFolderPaths,
+  readLocalInferenceEndpoints,
 } from './config';
 import {
   nodeGitCommandRunner,
@@ -405,6 +406,7 @@ import {
   recordMessageLink,
 } from './view/sessionLinks';
 import { recallLineage } from './view/lineageRecall';
+import { listEndpointModels } from './localInference/endpointModels';
 import { sanitize as sanitizeForSharing } from './advisor/consult';
 import { parseDebateSettings } from './debate/members';
 import { DebateService } from './debate/service';
@@ -2787,14 +2789,23 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // エージェント向けの口（design.md §16.21「宛先解決の統合」、Issue #1274）。
   // `WorkflowRunner`はこれより前に作られるため、`messaging.sessionBridge`は毎回
   // この変数を読む関数として渡してある（値そのものではなく）
+  // 一覧には会話の内容から付けたタイトルが載るため、ローカルの会話は他の会話のモデルへ見せない（Issue #2422）
+  const isLocalConversation = (session: SharedSession): boolean =>
+    session.provider === 'claude'
+      ? claudeChat.mustStayLocal(session.threadId)
+      : localInferenceSessions.mustStayLocal(session.provider, session.threadId);
   sessionBridgeHolder.current = {
     listSessions: () => [
       ...antigravity.messagingSessions(windowId),
-      ...currentWindowSessions().map((session) => toSessionSummary(windowId, session, windowId)),
+      ...currentWindowSessions()
+        .filter((session) => !isLocalConversation(session))
+        .map((session) => toSessionSummary(windowId, session, windowId)),
       ...sessionHubReader
         .getOthers()
         .flatMap((other) =>
-          other.sessions.map((session) => toSessionSummary(other.windowId, session, windowId)),
+          other.sessions
+            .filter((session) => !isLocalConversation(session))
+            .map((session) => toSessionSummary(other.windowId, session, windowId)),
         ),
     ],
     send: async (target, body) => {
@@ -2853,7 +2864,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       windowId,
       sessionBridge: () => sessionBridgeHolder.current,
       recordSessionLink,
-      recallLineage: (args) => recallLineage(context.globalStorageUri.fsPath, args),
+      recallLineage: (args) =>
+        recallLineage(
+          context.globalStorageUri.fsPath,
+          args,
+          (id) => claudeChat.mustStayLocal(id) || localInferenceSessions.mustStayLocal('codex', id),
+        ),
       discussion: discussionHost.get,
       logPort: { error: (message) => log.error(message) },
       toolUsageMetrics: { enabled: readToolUsageMetricsEnabled, log: (line) => log.info(line) },
@@ -3355,13 +3371,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           };
     // プロファイルのIDは拡張側で保存先と照合して解決する（Issue #2427）
     return prompt.trim() === ''
-      ? claudeChat.openNewWithProfile(cwd, config, launchSettings?.profile)
+      ? launchSettings?.local === undefined
+        ? claudeChat.openNewWithProfile(cwd, config, launchSettings?.profile)
+        : claudeChat.openNewLocal(cwd, launchSettings.local, config)
       : claudeChat.openNewWithPrompt(
           cwd,
           prompt,
           config,
           launchSettings?.confirmSend,
           launchSettings?.profile,
+          launchSettings?.local,
         );
   };
   // 起動値に効くCLIの設定ファイル（採用元を開く・確認のやり直し。Issue #2405）
@@ -3389,6 +3408,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       codexDefaults: extractDefaults(toml ?? ''),
       claudeDefaults: extractClaudeDefaults(json ?? ''),
       baseline: readSafetyBaseline(),
+      localEndpoints: readLocalInferenceEndpoints().endpoints,
       // 索引が壊れていても起動の設定は出す（プロファイルの選択だけを空にし、理由はログへ）
       claudeProfiles: (
         await claudeProfileStore.list().catch((e: unknown) => {
@@ -3519,6 +3539,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           ]);
         },
         catalog: launchCatalog,
+        localEndpoints: () => {
+          const { endpoints, warnings } = readLocalInferenceEndpoints();
+          for (const warning of warnings) {
+            log.warn(warning);
+          }
+          return listEndpointModels(endpoints);
+        },
         settingFiles: launchSettingFiles,
         log,
       }),

@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1219.5",
+  "version": "2026.1219.6",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -1281,6 +1281,41 @@
             "default": [],
             "scope": "resource",
             "markdownDescription": "名前付きのセッションプリセット。コマンド`エージェント: プリセットから新しい会話を開く…`（コマンドパレット・履歴ビューのタイトルバー）から選んで、モデル・承認・サンドボックス・作業ディレクトリをまとめて指定した新しい会話を開ける。\n\n`approvalMode`（Codexの承認方針・Claudeの`permissionMode`）と`sandbox`（Codexのみ）は、拡張機能側の現在の設定（`codex.approvalMode` / `codex.sandbox` / `claude.permissionMode`）より緩い方向へは適用されない。緩める指定は無視し、選択時に警告を出す（ワークフロー定義YAMLのクランプと同じ方針。設計書 §14.56・§16.16）。`model` / `effort`はクランプ対象外で自由に指定できる。\n\n`workingDirectory`はワークスペースフォルダ配下の絶対パスに限る。外を指す値は無視して警告を出し、通常の作業ディレクトリの決め方（マルチルートならQuickPickで選択、単一フォルダならそのフォルダ）へフォールバックする。\n\nプリセット自体は拡張機能の設定より権限を緩められないため、`machine`スコープには固定していない。リポジトリの`.vscode/settings.json`からプリセットを追加できる。プリセットが1件も無いときはコマンドを出さない。"
+          },
+          "agent.localInference.endpoints": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "baseUrl"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$",
+                  "description": "接続先の識別子。英小文字・数字・ハイフン・下線で40文字以内。会話の記録に使うため、後から変えると以前のローカルの会話を再開できなくなる。"
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "description": "画面に出す名前。空ならidを使う。"
+                },
+                "baseUrl": {
+                  "type": "string",
+                  "description": "OllamaのURL。この端末のhttpだけを受ける（例: http://127.0.0.1:11434）。認証情報・パス・クエリは付けられない。"
+                },
+                "runsOn": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "description": "推論が実際に動く場所のメモ（例: この端末、SSHトンネルの先のGPUサーバー）。画面に「利用者の申告」として出す。"
+                }
+              }
+            },
+            "default": [],
+            "scope": "machine",
+            "markdownDescription": "会話に使うローカルの推論先（Ollama）。登録すると、Mission ControlでClaude Codeの会話を始めるときに、接続先とモデルを選べる。\n\n受けるのは、この端末（`127.0.0.1`・`localhost`・`::1`）の`http`のURLだけ。SSHトンネルなどで別のホストへ転送していても拡張機能からは分からないため、推論が動く場所は`runsOn`に書いておく。\n\nローカルの会話は、接続先に届かないときもクラウドのモデルへ切り替えない。要約・判定・セカンドオピニオンなど、会話の内容を別のモデルへ渡す機能は使えない。WebFetchなどのツール、MCP、hook、pluginによる外部への通信は止まらない。\n\nリポジトリ側の設定から接続先を差し込まれないよう`machine`スコープに固定している。CodexとAntigravityは未対応。"
           },
           "agent.sessions.messaging": {
             "type": "boolean",

@@ -618,6 +618,32 @@ Claude CodeとCodexでは、プロファイルを作ると、会話ごとに別�
 - **削除**: プロファイルを削除すると、そのログインと履歴も消える。会話を開いている間は削除できない
 - **使えない場面**: Antigravityの会話では選べない。オーケストレータモードで選べるのはClaude Codeだけ。セカンドオピニオンの相談相手は、プロファイルの会話から始めても既定のアカウントで動く
 
+### ローカルのLLMで会話する
+
+Claude Codeの会話を、Ollamaで動かしているモデルで行える。会話の内容はAnthropicへ送られず、登録した接続先へ送られる。CodexとAntigravityは未対応。
+
+1. Ollamaを、環境変数`OLLAMA_NO_CLOUD=1`を付けて起動する。文脈の上限は`OLLAMA_CONTEXT_LENGTH`で決まる。64,000トークン以上を勧める
+2. ユーザー設定の`agent.localInference.endpoints`へ接続先を登録する
+
+   ```json
+   "agent.localInference.endpoints": [
+     { "id": "gpu", "label": "GPUサーバー", "baseUrl": "http://127.0.0.1:11434", "runsOn": "SSHトンネルの先のGPUサーバー" }
+   ]
+   ```
+
+3. Mission Controlで会話を始めるときに「推論先」と「ローカルのモデル」を選ぶ
+
+- **登録できる接続先**: この端末（`127.0.0.1`・`localhost`・`::1`）の`http`だけ。別のマシンのOllamaはSSHトンネルなどで手元へ転送する。転送していることは拡張機能から分からないため、推論が動く場所を`runsOn`に書いておくと画面に出る
+- **始める前の確認**: ツールに対応するモデルか、Ollamaのクラウド機能が無効か、組織の管理設定が送り先を変えないかを確かめる。どれかを確かめられなければ始めない
+- **接続できないとき**: 外部のモデルへは切り替わらない。再開・分岐・引き継ぎでも、同じ接続先の同じ中身のモデルかを確かめる。違えば、再開では履歴だけを表示し、分岐と引き継ぎでは新しい会話を開かない
+- **変えられないもの**: 途中でのモデルとeffortの変更、プロファイルとの併用
+- **使えない機能**: セカンドオピニオン、再考、議論、WebGPT、担当CLIの交代、会話名の自動生成など、会話の内容を別のモデルへ渡すもの。他の会話から中身を読むこともできない。統括ページからの脇道の質問も断るため、会話のタブから送る
+- **残らない記録**: HTML報告には載らない。報告の仕上げで、記録が外部のモデルへ渡るため
+- **終了しないCLI**: 使っていない会話のCLIを自動で終了する設定は効かない。止めるときはタブを閉じる
+- **止まらない通信**: WebFetchなどのツール、MCP、hook、pluginは外部へ通信することがある
+
+ツールに対応すると申告するモデルでも、Claude Codeから使うとツールが動かないことがある。`gpt-oss:20b`では動き、`qwen3-coder:30b`ではツールの呼び出しが文章のまま返った。
+
 ### MCPサーバー
 
 サイドバーの設定パネル下部に、設定されているMCPサーバーの一覧を出す（Codex / Claude Codeのタブそれぞれ）。issue #27・design.mdの TP-50。
@@ -1188,6 +1214,7 @@ tasks:
 | `agent.notifications.sound.handoffFile`          | `""`                                                                                    | window      | 自動引き継ぎの確認ダイアログが出たときに鳴らすWAVの絶対パス。空なら同梱音源                                                                                                                                                                                                                                                      |
 | `agent.notifications.sound.playerCommand`        | `""`                                                                                    | window      | 音を鳴らす外部コマンドの上書き。`${file}` を音源のパスへ置換する。空なら環境から自動で探す（Linux: `paplay` / `pw-play` / `aplay` / `ffplay`、macOS: `afplay`、Windows: `powershell.exe`）。シェルは介さない。`${file}` は加工せずそのまま差し込むため、引用が要る構文（PowerShellなど）を書く場合の引用はこの設定を書く側で行う |
 | `agent.sessionPresets`                           | `[]`                                                                                    | resource    | [プリセットから新しい会話を開く](#プリセットから新しい会話を開く)。`name` / `provider` / `model` / `effort` / `approvalMode` / `sandbox` / `workingDirectory` を持つ配列。`approvalMode` / `sandbox` は拡張機能側の現在の設定より緩められない                                                                                    |
+| `agent.localInference.endpoints`                 | `[]`                                                                                    | machine     | 会話に使うローカルの推論先（Ollama）。「ローカルのLLMで会話する」の節を参照                                                                                                                                                                                                                                                      |
 
 空文字は「そのフラグを渡さない」を意味し、CLI側の設定（`~/.codex/config.toml` / `~/.claude/settings.json`）に委譲する。設定パネルには委譲先の実際の値が `既定: gpt-6.1-sol` のように表示される。パネル上部のタブでCodexとClaude Codeを切り替える。
 

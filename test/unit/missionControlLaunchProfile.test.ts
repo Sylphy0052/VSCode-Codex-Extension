@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { listEndpointModels } from '../../src/localInference/endpointModels';
 import {
+  buildLaunchChoices,
   parseLaunchSettings,
   resolveLaunchSettings,
   type LaunchCatalog,
@@ -55,5 +57,67 @@ describe('起動時のプロファイル（Issue #2427）', () => {
 
   it('未指定なら従来どおりundefined', () => {
     expect(resolveLaunchSettings('claude', {}, catalog)).toBeUndefined();
+  });
+});
+
+describe('起動時のローカルの推論先（Issue #2422）', () => {
+  const endpoint = { id: 'gpu', label: 'GPUサーバー', baseUrl: 'http://127.0.0.1:11434' };
+  const withLocal: LaunchCatalog = {
+    ...catalog,
+    current: { ...catalog.current, claude: { model: 'opus', effort: 'high', approval: 'default' } },
+    localEndpoints: [endpoint],
+  };
+  const choice = { localEndpoint: 'gpu', localModel: 'gpt-oss:20b' };
+
+  it('推論先とモデルを実効値へ載せ、拡張機能の設定のmodelとeffortは使わない', () => {
+    const settings = parseLaunchSettings({ ...choice });
+    expect(settings).toEqual(choice);
+    expect(resolveLaunchSettings('claude', choice, withLocal)).toMatchObject({
+      local: { endpointId: 'gpu', modelId: 'gpt-oss:20b' },
+      model: 'gpt-oss:20b',
+      effort: '',
+      approvalMode: 'default',
+    });
+  });
+
+  it.each([
+    ['モデルが未選択', 'claude', { localEndpoint: 'gpu' }],
+    ['接続先が未選択', 'claude', { localModel: 'gpt-oss:20b' }],
+    ['登録に無い接続先', 'claude', { ...choice, localEndpoint: 'gone' }],
+    ['Codex', 'codex', choice],
+    ['modelの同時指定', 'claude', { ...choice, model: 'opus' }],
+    ['プロファイルの同時指定', 'claude', { ...choice, profile: 'p1' }],
+  ] as const)('%s なら断り、外部のモデルで起動しない', (_label, provider, settings) => {
+    expect(resolveLaunchSettings(provider, settings, withLocal)).toEqual({
+      error: expect.any(String),
+    });
+  });
+
+  it('緩い承認方針は、ローカルの推論先でも断る', () => {
+    expect(
+      resolveLaunchSettings('claude', { ...choice, approval: 'bypassPermissions' }, withLocal),
+    ).toHaveProperty('error');
+  });
+
+  it('接続先ごとにモデルを聞き、1件が止まっていても残りを出す', async () => {
+    const down = { ...endpoint, id: 'down' };
+    const listed = await listEndpointModels([endpoint, down], (target) => ({
+      listInstalled: () =>
+        Promise.resolve(
+          target.id === 'down'
+            ? { status: 'failed', message: '接続できません' }
+            : {
+                status: 'ok',
+                data: [{ id: 'gpt-oss:20b', digest: 'd', sizeBytes: undefined }],
+              },
+        ),
+    }));
+    expect(listed).toEqual([
+      { ...endpoint, models: ['gpt-oss:20b'] },
+      { ...down, models: [], error: '接続できません' },
+    ]);
+    expect(buildLaunchChoices(withLocal, {}, listed).localEndpoints).toEqual(listed);
+    // 登録が無ければ選択欄を出さない
+    expect(buildLaunchChoices(withLocal, {}, [])).not.toHaveProperty('localEndpoints');
   });
 });

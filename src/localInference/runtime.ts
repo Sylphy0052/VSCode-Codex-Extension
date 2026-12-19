@@ -44,6 +44,8 @@ export interface LocalInferenceRuntime {
   listInstalled(signal?: AbortSignal): Promise<RuntimeResult<InstalledModel[]>>;
   listRunning(signal?: AbortSignal): Promise<RuntimeResult<RunningModel[]>>;
   describeModel(modelId: string, signal?: AbortSignal): Promise<RuntimeResult<ModelDetail>>;
+  /** モデルをメモリへ読み込む。文脈の上限（`RunningModel.contextLength`）は読み込むまで分からない。 */
+  loadModel(modelId: string, signal?: AbortSignal): Promise<RuntimeResult<void>>;
   /** 以下は後続のIssueで実装する。それまでは`unsupported`を返す。 */
   pullModel(modelId: string): Promise<RuntimeResult<void>>;
   deleteModel(modelId: string): Promise<RuntimeResult<void>>;

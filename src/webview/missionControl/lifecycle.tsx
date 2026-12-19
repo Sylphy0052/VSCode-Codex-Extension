@@ -31,6 +31,7 @@ import type {
   McPresetPreview,
   McPresetRow,
   McLifecycleOp,
+  McLocalEndpoint,
   McProvider,
   McSettingOrigin,
   McSettingSource,
@@ -55,6 +56,17 @@ export function normalizeLaunchSettings(
     return settings;
   }
   const list = choices.providers[provider];
+  const approval = list.approvals.some((a) => a.value === settings.approval)
+    ? settings.approval
+    : undefined;
+  // 登録が一覧から消えていても選択を残す。黙って外すと、外部のモデルで起動してしまう（Issue #2422）
+  if (provider === 'claude' && settings.localEndpoint !== undefined) {
+    return {
+      approval,
+      localEndpoint: settings.localEndpoint,
+      localModel: settings.localModel,
+    };
+  }
   const preset = choices.presets.find((p) => p.name === settings.preset && p.provider === provider);
   const model = list.models.find((m) => m.slug === settings.model);
   const baseModel = list.models.find((m) => m.slug === (preset?.model || list.current.model));
@@ -66,9 +78,7 @@ export function normalizeLaunchSettings(
       settings.effort !== undefined && efforts.includes(settings.effort)
         ? settings.effort
         : undefined,
-    approval: list.approvals.some((a) => a.value === settings.approval)
-      ? settings.approval
-      : undefined,
+    approval,
     // プロファイルは一覧に無くなったIDを外す（Issue #2427）
     profile: profilesFor(choices, provider).some((p) => p.id === settings.profile)
       ? settings.profile
@@ -82,6 +92,87 @@ function profilesFor(
   provider: McProvider,
 ): ReadonlyArray<{ id: string; name: string }> {
   return (provider === 'claude' ? choices.claudeProfiles : choices.codexProfiles) ?? [];
+}
+
+/** ローカルの推論先とモデルの選択欄（Issue #2422）。接続先の登録があるClaudeのときだけ出す。 */
+function LocalInferenceFields(props: {
+  endpoints: readonly McLocalEndpoint[];
+  value: McLaunchSettings;
+  disabled: boolean;
+  onChange: (next: McLaunchSettings) => void;
+}): JSX.Element {
+  const { endpoints, value } = props;
+  const endpoint = endpoints.find((e) => e.id === value.localEndpoint);
+  return (
+    <>
+      <label>
+        推論先
+        <select
+          class="text-input"
+          aria-label="推論先"
+          value={value.localEndpoint ?? ''}
+          disabled={props.disabled}
+          onChange={(e) =>
+            // 外部のモデル向けの選択は、ローカルの推論先では使わない
+            props.onChange({
+              approval: value.approval,
+              localEndpoint: e.currentTarget.value || undefined,
+            })
+          }
+        >
+          <option value="">外部のモデル（Claude）</option>
+          {endpoints.map((e) => (
+            <option key={e.id} value={e.id}>
+              ローカル: {e.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {endpoint === undefined ? null : (
+        <label>
+          ローカルのモデル
+          <select
+            class="text-input"
+            aria-label="ローカルのモデル"
+            value={value.localModel ?? ''}
+            disabled={props.disabled || endpoint.models.length === 0}
+            onChange={(e) =>
+              props.onChange({ ...value, localModel: e.currentTarget.value || undefined })
+            }
+          >
+            <option value="">選んでください</option>
+            {endpoint.models.map((model) => (
+              <option key={model} value={model}>
+                {model}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </>
+  );
+}
+
+/** ローカルの推論先を選んだときの注意書き。推論が動く場所は確かめられないため、断定しない。 */
+function LocalInferenceNotice(props: { endpoint: McLocalEndpoint }): JSX.Element {
+  const { endpoint } = props;
+  return (
+    <div class="notice" data-local-inference-notice>
+      {endpoint.error === undefined ? null : (
+        <p class="error">モデルの一覧を取れません。{endpoint.error}</p>
+      )}
+      {endpoint.error === undefined && endpoint.models.length === 0 ? (
+        <p class="error">導入済みのモデルがありません。</p>
+      ) : null}
+      <p>
+        会話は「{endpoint.label}」（{endpoint.baseUrl}）へ送ります。推論が動く場所（利用者の申告）:{' '}
+        {endpoint.runsOn ?? '未登録'}。この端末のURLでも、別の機械へ転送していることがあります。
+      </p>
+      <p>
+        WebFetchなどのツール、MCP、hook、pluginは外部へ通信することがあります。会話の内容を外部のモデルへ渡す機能（セカンドオピニオンなど）と、途中でのモデルの変更は使えません。
+      </p>
+    </div>
+  );
 }
 
 /** 開始ダイアログのmodel・effort・承認方針・プリセットの選択欄。 */
@@ -113,128 +204,151 @@ export function LaunchSettingsFields(props: {
   const approvalLabel = (v: string): string =>
     list.approvals.find((a) => a.value === v)?.label ?? v;
   const set = (patch: McLaunchSettings): void => props.onChange({ ...value, ...patch });
+  const localEndpoints = choices.localEndpoints ?? [];
+  const isLocal = provider === 'claude' && value.localEndpoint !== undefined;
+  const localEndpoint = localEndpoints.find((e) => e.id === value.localEndpoint);
 
   return (
-    <div class="launch-grid">
-      <label>
-        プリセット
-        <select
-          class="text-input"
-          aria-label="プリセット"
-          value={value.preset ?? ''}
-          disabled={props.disabled}
-          onChange={(e) => {
-            const name = e.currentTarget.value;
-            const next = choices.presets.find((p) => p.name === name);
-            if (next !== undefined && next.provider !== provider) {
-              props.onProvider(next.provider);
-              props.onChange({ preset: next.name });
-            } else {
-              props.onChange(
-                normalizeLaunchSettings(provider, { ...value, preset: next?.name }, choices),
-              );
-            }
-          }}
-        >
-          <option value="">使わない</option>
-          {choices.presets.map((p) => (
-            <option key={p.name} value={p.name}>
-              {p.name}（{PROVIDER_LABELS[p.provider]}）
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        model
-        <select
-          class="text-input"
-          aria-label="model"
-          value={value.model ?? ''}
-          disabled={props.disabled}
-          onChange={(e) => {
-            const slug = e.currentTarget.value;
-            const next = list.models.find((m) => m.slug === slug);
-            const nextEfforts = (next ?? baseModel)?.efforts ?? list.efforts;
-            set({
-              model: next?.slug,
-              effort:
-                value.effort !== undefined && nextEfforts.includes(value.effort)
-                  ? value.effort
-                  : undefined,
-            });
-          }}
-        >
-          <option value="">
-            {baseLabel}
-            {base.model === '' ? '' : `（${base.model}）`}
-          </option>
-          {list.models.map((m) => (
-            <option key={m.slug} value={m.slug}>
-              {m.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        effort
-        <select
-          class="text-input"
-          aria-label="effort"
-          value={value.effort ?? ''}
-          disabled={props.disabled || efforts.length === 0}
-          onChange={(e) => set({ effort: e.currentTarget.value || undefined })}
-        >
-          <option value="">
-            {baseLabel}
-            {base.effort === '' ? '' : `（${base.effort}）`}
-          </option>
-          {efforts.map((effort) => (
-            <option key={effort} value={effort}>
-              {effort}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        承認方針
-        <select
-          class="text-input"
-          aria-label="承認方針"
-          value={value.approval ?? ''}
-          disabled={props.disabled}
-          onChange={(e) => set({ approval: e.currentTarget.value || undefined })}
-        >
-          <option value="">
-            {baseLabel}
-            {base.approval === '' ? '' : `（${approvalLabel(base.approval)}）`}
-          </option>
-          {list.approvals.map((a) => (
-            <option key={a.value} value={a.value}>
-              {a.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {profilesFor(choices, provider).length > 0 ? (
+    <>
+      <div class="launch-grid">
+        {provider === 'claude' && localEndpoints.length > 0 ? (
+          <LocalInferenceFields
+            endpoints={localEndpoints}
+            value={value}
+            disabled={props.disabled}
+            onChange={props.onChange}
+          />
+        ) : null}
+        {isLocal ? null : (
+          <>
+            <label>
+              プリセット
+              <select
+                class="text-input"
+                aria-label="プリセット"
+                value={value.preset ?? ''}
+                disabled={props.disabled}
+                onChange={(e) => {
+                  const name = e.currentTarget.value;
+                  const next = choices.presets.find((p) => p.name === name);
+                  if (next !== undefined && next.provider !== provider) {
+                    props.onProvider(next.provider);
+                    props.onChange({ preset: next.name });
+                  } else {
+                    props.onChange(
+                      normalizeLaunchSettings(provider, { ...value, preset: next?.name }, choices),
+                    );
+                  }
+                }}
+              >
+                <option value="">使わない</option>
+                {choices.presets.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.name}（{PROVIDER_LABELS[p.provider]}）
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              model
+              <select
+                class="text-input"
+                aria-label="model"
+                value={value.model ?? ''}
+                disabled={props.disabled}
+                onChange={(e) => {
+                  const slug = e.currentTarget.value;
+                  const next = list.models.find((m) => m.slug === slug);
+                  const nextEfforts = (next ?? baseModel)?.efforts ?? list.efforts;
+                  set({
+                    model: next?.slug,
+                    effort:
+                      value.effort !== undefined && nextEfforts.includes(value.effort)
+                        ? value.effort
+                        : undefined,
+                  });
+                }}
+              >
+                <option value="">
+                  {baseLabel}
+                  {base.model === '' ? '' : `（${base.model}）`}
+                </option>
+                {list.models.map((m) => (
+                  <option key={m.slug} value={m.slug}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              effort
+              <select
+                class="text-input"
+                aria-label="effort"
+                value={value.effort ?? ''}
+                disabled={props.disabled || efforts.length === 0}
+                onChange={(e) => set({ effort: e.currentTarget.value || undefined })}
+              >
+                <option value="">
+                  {baseLabel}
+                  {base.effort === '' ? '' : `（${base.effort}）`}
+                </option>
+                {efforts.map((effort) => (
+                  <option key={effort} value={effort}>
+                    {effort}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
         <label>
-          プロファイル
+          承認方針
           <select
             class="text-input"
-            aria-label="プロファイル"
-            value={value.profile ?? ''}
+            aria-label="承認方針"
+            value={value.approval ?? ''}
             disabled={props.disabled}
-            onChange={(e) => set({ profile: e.currentTarget.value || undefined })}
+            onChange={(e) => set({ approval: e.currentTarget.value || undefined })}
           >
-            <option value="">既定のアカウント</option>
-            {profilesFor(choices, provider).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
+            <option value="">
+              {baseLabel}
+              {base.approval === '' ? '' : `（${approvalLabel(base.approval)}）`}
+            </option>
+            {list.approvals.map((a) => (
+              <option key={a.value} value={a.value}>
+                {a.label}
               </option>
             ))}
           </select>
         </label>
+        {!isLocal && profilesFor(choices, provider).length > 0 ? (
+          <label>
+            プロファイル
+            <select
+              class="text-input"
+              aria-label="プロファイル"
+              value={value.profile ?? ''}
+              disabled={props.disabled}
+              onChange={(e) => set({ profile: e.currentTarget.value || undefined })}
+            >
+              <option value="">既定のアカウント</option>
+              {profilesFor(choices, provider).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+      </div>
+      {isLocal && localEndpoint !== undefined ? (
+        <LocalInferenceNotice endpoint={localEndpoint} />
       ) : null}
-    </div>
+      {provider === 'codex' && localEndpoints.length > 0 ? (
+        <p class="notice">ローカルの推論先は、Codexではまだ使えません。</p>
+      ) : null}
+    </>
   );
 }
 
