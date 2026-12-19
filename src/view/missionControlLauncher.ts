@@ -207,11 +207,16 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
               removeWorktree: (cwd) => removeUnusedSessionWorktree(cwd, worktreeDeps),
               warn,
             });
-            if (result.ok)
+            if (!result.ok) return result;
+            try {
               await deps.globalState.update(
                 RECENT_REPOS_KEY,
                 pushRecentRepo(recent(), request.cwd),
               );
+            } catch (e: unknown) {
+              // 会話は始まっているので、失敗として返すと二重に始めさせてしまう
+              warn(`Mission Control: 最近使ったrepoを保存できませんでした: ${String(e)}`);
+            }
             return result;
           },
         }),

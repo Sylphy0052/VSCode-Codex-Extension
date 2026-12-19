@@ -240,20 +240,22 @@ export async function createSessionWorktree(
 
 /**
  * `createSessionWorktree`で作り、会話を始められずに使わなかったworktreeを、ブランチごと撤去する
- * （Issue #2653）。変更があれば`git worktree remove`が断るので、そのまま残して`false`を返す。
+ * （Issue #2653）。変更やcommitがあればgitが断るので、そのまま残し、残ったものを文で返す。
  */
 export async function removeUnusedSessionWorktree(
   cwd: string,
   deps: McWorktreeDeps,
-): Promise<boolean> {
+): Promise<string | undefined> {
+  const left = `作成済みのworktreeは残っています: ${cwd}`;
   const repoRoot = await mainRepoRoot(cwd, deps);
-  if (repoRoot === undefined) return false;
+  if (repoRoot === undefined) return left;
   return deps.worktrees.enqueue(async () => {
     const removed = await deps.git.run(['worktree', 'remove', cwd], repoRoot);
-    if (removed.code !== 0) return false;
-    // `-d`はcommitの積まれたブランチを消さない。消せずに残っても、作業フォルダーは片付いている
-    await deps.git.run(['branch', '-d', sessionBranchName(path.basename(cwd))], repoRoot);
-    return true;
+    if (removed.code !== 0) return left;
+    // `-d`は、本体のHEADに含まれないcommitを持つブランチを消さない
+    const branch = sessionBranchName(path.basename(cwd));
+    const deleted = await deps.git.run(['branch', '-d', branch], repoRoot);
+    return deleted.code === 0 ? undefined : `作成済みのブランチは残っています: ${branch}`;
   });
 }
 

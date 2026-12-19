@@ -135,17 +135,17 @@ describe('removeUnusedSessionWorktree（Issue #2653）', () => {
         return { code: gitDir === '' ? 128 : 0, stdout: gitDir, stderr: '' };
       return { code: args[0] === 'worktree' ? code : branchCode, stdout: '', stderr: '' };
     });
-    const isRemoved = await removeUnusedSessionWorktree(
+    const left = await removeUnusedSessionWorktree(
       cwd,
       deps({ git: { run }, worktrees: { enqueue } as never }),
     );
     const changes = run.mock.calls.filter(([args]) => args[0] !== 'rev-parse');
-    return { isRemoved, changes };
+    return { left, changes };
   };
 
   it('本体のrepoから、変更を捨てずにworktreeとブランチを消す', async () => {
     expect(await remove(0)).toEqual({
-      isRemoved: true,
+      left: undefined,
       changes: [
         [['worktree', 'remove', cwd], '/w/app'],
         [['branch', '-d', 'mc/mc-1'], '/w/app'],
@@ -153,17 +153,17 @@ describe('removeUnusedSessionWorktree（Issue #2653）', () => {
     });
   });
 
-  it('ブランチだけ消せなくても、作業フォルダーは片付いたと返す', async () => {
-    expect(await remove(0, 1)).toMatchObject({ isRemoved: true });
+  it('ブランチだけ消せなければ、残ったブランチの名前を返す', async () => {
+    expect((await remove(0, 1)).left).toContain('mc/mc-1');
   });
 
   it('本体のrepoが分からなければ、何も消さない', async () => {
-    expect(await remove(0, 0, '')).toEqual({ isRemoved: false, changes: [] });
+    expect(await remove(0, 0, '')).toEqual({ left: expect.stringContaining(cwd), changes: [] });
   });
 
   it('変更があってgitが断ったら、ブランチも残す', async () => {
     expect(await remove(128)).toEqual({
-      isRemoved: false,
+      left: expect.stringContaining(cwd),
       changes: [[['worktree', 'remove', cwd], '/w/app']],
     });
   });

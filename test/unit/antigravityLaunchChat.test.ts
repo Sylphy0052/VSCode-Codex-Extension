@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionContext } from 'vscode';
 
 import { AntigravityChats } from '../../src/antigravity/chat';
-import { LAUNCH_TIMEOUT_MS } from '../../src/antigravity/launch';
+import { CHOICE_TIMEOUT_MS, LAUNCH_TIMEOUT_MS } from '../../src/antigravity/launch';
 import { loginHint, type State } from '../../src/antigravity/protocol';
 import { resolveSidebarSettings } from '../../src/antigravity/sidebar';
 
@@ -302,6 +302,20 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
     await vi.advanceTimersByTimeAsync(LAUNCH_TIMEOUT_MS * 3);
     pick({ id: 'm' });
     await expect(result).resolves.toBe('s');
+  });
+
+  it('選び直しが長引いたら、選択欄を閉じて失敗にし、後から選んでも始めない', async () => {
+    vi.useFakeTimers();
+    let pick: (value: unknown) => void = () => undefined;
+    bridge.showQuickPick.mockReturnValue(new Promise((resolve) => (pick = resolve)));
+    const result = expect(launch({ model: 'cli-only' })).rejects.toThrow('時間内に');
+    await vi.waitFor(() => expect(bridge.showQuickPick).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(CHOICE_TIMEOUT_MS);
+    await result;
+    expect(bridge.showQuickPick.mock.calls[0]?.[2]).toEqual({ isCancellationRequested: true });
+    pick({ id: 'm' });
+    await vi.advanceTimersByTimeAsync(LAUNCH_TIMEOUT_MS);
+    expect(bridge.request.mock.calls.map(([method]) => method)).not.toContain('session/prompt');
   });
 
   it('選び直しの途中でタブを閉じたら、選択欄も閉じて失敗にする', async () => {

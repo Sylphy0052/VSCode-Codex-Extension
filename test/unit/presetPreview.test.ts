@@ -240,4 +240,34 @@ describe('起動前のプリセット確認（#2394）', () => {
     expect(open.mock.calls[0]?.[5]).toBe(background);
     expect(update).toHaveBeenCalledTimes(updates);
   });
+
+  it('Antigravityを始めた後に最近使ったrepoを保存できなくても、起動は成功を返す（#2653）', async () => {
+    const warn = vi.fn();
+    const update = vi.fn(async () => Promise.reject(new Error('保存できない')));
+    const launcher = createMissionControlLauncher({
+      catalog: async () => catalog('claude'),
+      loadModels: vi.fn(),
+      open: vi.fn(),
+      globalState: { get: vi.fn(), update, keys: () => [] },
+      historyCwds: async () => [],
+      sessionCwds: () => [],
+      resolveRepo: () => ({ key: 'a', label: 'a', full: process.cwd() }),
+      log: { info: vi.fn(), warn, error: vi.fn(), show: vi.fn() },
+      antigravity: {
+        findLaunchProblem: () => undefined,
+        launchModels: async () => [],
+        recordWorktree: async (cwd) => cwd,
+        launch: async () => 's',
+      },
+    });
+    const result = await launcher.launchAntigravity?.({
+      provider: 'antigravity',
+      cwd: process.cwd(),
+      prompt: '',
+      worktree: false,
+    });
+    expect(result).toMatchObject({ ok: true, threadId: 's' });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('保存できない'));
+  });
 });

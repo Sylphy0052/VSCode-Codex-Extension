@@ -43,6 +43,11 @@ export function AntigravityFields(props: {
   const mode = modes.find(([id]) => id === (value.mode ?? ''));
   const list = models?.antigravityModels ?? [];
   const selected = value.model ?? '';
+  // フォルダーを替えるなどで一覧から消えたモデルは、CLIの既定へ戻す
+  const isGone = models !== undefined && selected !== '' && !list.some((m) => m.id === selected);
+  useEffect(() => {
+    if (isGone) onChange({ ...value, model: undefined });
+  }, [isGone]);
   const status =
     models === undefined ? 'モデルの一覧を取り寄せ中…' : models.ok ? models.message : undefined;
   return (

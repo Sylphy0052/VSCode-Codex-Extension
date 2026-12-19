@@ -117,7 +117,7 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
 
   it('始められなければ、作ったworktreeを撤去して理由だけを返す', async () => {
     antigravity.launch.mockRejectedValue(new Error('接続できない'));
-    removeWorktree.mockResolvedValue(true);
+    removeWorktree.mockResolvedValue(undefined);
     await expect(launchAntigravitySession(request, true, deps)).resolves.toEqual({
       ok: false,
       error: '接続できない',
@@ -125,16 +125,16 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     expect(removeWorktree.mock.calls).toEqual([['/link/wt']]);
   });
 
-  it.each([() => Promise.resolve(false), () => Promise.reject(new Error('gitが無い'))])(
-    '撤去できなければ、残っているworktreeの場所も返す',
-    async (remove) => {
-      antigravity.launch.mockRejectedValue(new Error('接続できない'));
-      removeWorktree.mockImplementation(remove);
-      const result = JSON.stringify(await launchAntigravitySession(request, true, deps));
-      expect(result).toContain('接続できない');
-      expect(result).toContain('/real/wt');
-    },
-  );
+  it.each([
+    [() => Promise.resolve('ブランチが残った: mc/1'), 'ブランチが残った: mc/1'],
+    [() => Promise.reject(new Error('gitが無い')), '/real/wt'],
+  ])('撤去しきれなければ、残ったものも返す: %#', async (remove, left) => {
+    antigravity.launch.mockRejectedValue(new Error('接続できない'));
+    removeWorktree.mockImplementation(remove);
+    const result = JSON.stringify(await launchAntigravitySession(request, true, deps));
+    expect(result).toContain('接続できない');
+    expect(result).toContain(left);
+  });
 
   it('始められたときと、もとのフォルダーで始めるときは何も撤去しない', async () => {
     await launchAntigravitySession(request, true, deps);

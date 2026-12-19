@@ -6,6 +6,12 @@ import type { State } from './protocol';
  */
 export const LAUNCH_TIMEOUT_MS = 60_000;
 
+/**
+ * 選び直しを待つ上限。起動画面は10分で応答を諦める（`bridge.ts`の`REPLY_TIMEOUT_MS`）ので、
+ * 失敗と出した後に会話が始まらないよう、worktreeの作成と上の期限を足しても収まる長さにする。
+ */
+export const CHOICE_TIMEOUT_MS = 5 * 60_000;
+
 /** 起動画面の指定。空の`model`・`mode`はCLIの既定。 */
 export interface AntigravityLaunch extends Pick<State, 'model' | 'mode'> {
   /** 使える状態になったら1回だけ送る。空なら送らない。 */
@@ -17,7 +23,7 @@ export interface AntigravityLaunch extends Pick<State, 'model' | 'mode'> {
   canChoose: boolean;
 }
 
-/** 利用者が選んでいる間は進まない期限。 */
+/** 利用者が選んでいる間は進まない期限。選ぶ時間には`CHOICE_TIMEOUT_MS`の別の上限を使う。 */
 export class LaunchDeadline {
   private timer: NodeJS.Timeout | undefined;
   private startedAt = 0;
@@ -41,9 +47,11 @@ export class LaunchDeadline {
   async pauseWhile<T>(wait: () => Promise<T>): Promise<T> {
     clearTimeout(this.timer);
     this.remaining = Math.max(0, this.remaining - (Date.now() - this.startedAt));
+    if (!this.isClosed) this.timer = setTimeout(this.expire, CHOICE_TIMEOUT_MS);
     try {
       return await wait();
     } finally {
+      clearTimeout(this.timer);
       this.resume();
     }
   }

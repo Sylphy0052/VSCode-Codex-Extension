@@ -65,8 +65,8 @@ export interface AntigravityLauncher {
 export interface AntigravityLaunchDeps {
   antigravity: AntigravityLauncher;
   createWorktree(cwd: string): Promise<{ ok: true; cwd: string } | { ok: false; error: string }>;
-  /** 使わなかったworktreeを撤去する。変更があるなどで残したら`false`。 */
-  removeWorktree(cwd: string): Promise<boolean>;
+  /** 使わなかったworktreeをブランチごと撤去する。残ったものがあれば、その説明を返す。 */
+  removeWorktree(cwd: string): Promise<string | undefined>;
   warn(message: string): void;
 }
 
@@ -127,11 +127,10 @@ export async function launchAntigravitySession(
     const error = messageOf(e);
     deps.warn(`Mission Control: Antigravityの会話を始められませんでした: ${error}`);
     if (createdWorktree === undefined) return { ok: false, error };
-    const isRemoved = await deps.removeWorktree(createdWorktree).catch(() => false);
-    return {
-      ok: false,
-      error: isRemoved ? error : `${error}（作成済みのworktreeは残っています: ${cwd}）`,
-    };
+    const left = await deps
+      .removeWorktree(createdWorktree)
+      .catch(() => `作成済みのworktreeは残っています: ${cwd}`);
+    return { ok: false, error: left === undefined ? error : `${error}（${left}）` };
   }
 }
 

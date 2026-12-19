@@ -169,6 +169,30 @@ describe('起動画面のAntigravityの欄（Issue #2653）', () => {
     expect(d.submitButton().disabled).toBe(false);
   });
 
+  it('替えたrepoの一覧に無いモデルは、CLIの既定へ戻して送る', async () => {
+    const d = await openLaunchDialog();
+    await d.clickButton('Antigravity');
+    await d.deliver({
+      type: 'reply',
+      seq: d.last('antigravityModels')?.seq,
+      ok: true,
+      antigravityModels: [{ id: 'm-1', label: 'Model One' }],
+    });
+    await d.choose(d.field(MODEL), 'm-1');
+    await d.choose(d.field(MODE), 'plan');
+    await d.choose(d.dialog.querySelector('select'), '/w/other');
+    await d.deliver({
+      type: 'reply',
+      seq: d.last('antigravityModels')?.seq,
+      ok: true,
+      antigravityModels: [],
+    });
+    expect([...(d.field(MODEL)?.options ?? [])].map((o) => o.value)).toEqual(['']);
+    await d.submit();
+    expect(d.last('launch')?.model).toBeUndefined();
+    expect(d.last('launch')).toMatchObject({ cwd: '/w/other', mode: 'plan' });
+  });
+
   it('前のrepoの遅れた応答で、今のrepoの起動を止めない', async () => {
     const d = await openLaunchDialog();
     await d.clickButton('Antigravity');
