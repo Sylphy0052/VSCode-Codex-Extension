@@ -1984,3 +1984,43 @@ describe('子（subagent）の印と再送（Issue #2424）', () => {
     }
   });
 });
+
+describe('applyEvent / error（再接続中、Issue #2630）', () => {
+  const error = { message: 'stream disconnected, retrying 2/5', codexErrorInfo: 'other' };
+
+  it('willRetryがtrueなら、切れていることと中断の方法を会話に出す', () => {
+    const state = applyEvent(initialChatState, 'error', {
+      threadId: 'th-1',
+      willRetry: true,
+      error,
+    });
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0]?.detail).toContain('接続が切れている');
+    expect(state.items[0]?.detail).toContain('中断');
+    expect(state.items[0]?.detail).toContain('retrying 2/5');
+  });
+
+  it('再試行のたびに同じ項目を上書きし、積み増さない', () => {
+    const first = applyEvent(initialChatState, 'error', {
+      threadId: 'th-1',
+      willRetry: true,
+      error,
+    });
+    const second = applyEvent(first, 'error', {
+      threadId: 'th-1',
+      willRetry: true,
+      error: { message: 'retrying 3/5' },
+    });
+    expect(second.items).toHaveLength(1);
+    expect(second.items[0]?.detail).toContain('retrying 3/5');
+  });
+
+  it('willRetryがfalseなら何も足さない（失敗はturn/completedが運ぶ）', () => {
+    const state = applyEvent(initialChatState, 'error', {
+      threadId: 'th-1',
+      willRetry: false,
+      error,
+    });
+    expect(state).toBe(initialChatState);
+  });
+});

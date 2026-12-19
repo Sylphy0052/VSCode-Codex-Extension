@@ -2381,10 +2381,26 @@ export function applyEvent(
       return appendNotice(state, `hookBlocked:${str(run?.['id'])}`, detail);
     }
 
+    // 推論先との接続が切れ、CLIが再接続を試している間（Issue #2630）。この間は`turn/completed`が
+    // 届かず「応答中」のまま見えるので、切れていることと止め方を会話へ出す。同じidで上書きする
+    case 'error': {
+      if (params['willRetry'] !== true) {
+        return state;
+      }
+      const message = str(rec(params['error'])?.['message']);
+      const detail =
+        '推論先との接続が切れている。再接続を試しているため応答が止まって見える。待てない場合は中断ボタンで止める' +
+        (message === '' ? '' : `（${sanitizeInlineText(message, RECONNECT_TEXT_MAX_LENGTH)}）`);
+      return appendNotice(state, `reconnecting:${str(params['threadId'])}`, detail);
+    }
+
     default:
       return state;
   }
 }
+
+/** 再接続中の通知へ付けるCLIのメッセージの長さの上限。 */
+const RECONNECT_TEXT_MAX_LENGTH = 200;
 
 /** 指示の送り先。 */
 export type SendRoute =
