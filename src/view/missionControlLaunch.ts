@@ -3,11 +3,18 @@ import * as path from 'node:path';
 import {
   resolveGitCommonDir,
   resolveHeadCommit,
+  sessionBranchName,
   type GitCommandRunner,
   type WorktreeCreationQueue,
   type WorktreeFileSystemPort,
 } from '../orchestrator/worktree';
-import type { McLaunchRepo, McLaunchRequest, McProvider } from '../webview/missionControl/protocol';
+import type {
+  McAnyLaunchRequest,
+  McLaunchRepo,
+  McLaunchRequest,
+  McProvider,
+} from '../webview/missionControl/protocol';
+import { parseAntigravitySettings } from './antigravityLaunch';
 import { parseLaunchSettings, type EffectiveLaunchSettings } from './missionControlLaunchOptions';
 import type { McRepoResolver } from './missionControlModel';
 
@@ -29,7 +36,7 @@ export const MAX_RECENT_LAUNCH_REPOS = 10;
  * webviewから届いた起動の要求を確かめる。`cwd`は絶対パスで、NULや改行を含まないものに限る
  * （実在の確認は`launchMissionControlSession`が非同期に行う）。不正なら理由の文を返す。
  */
-export function parseLaunchRequest(message: Record<string, unknown>): McLaunchRequest | string {
+export function parseLaunchRequest(message: Record<string, unknown>): McAnyLaunchRequest | string {
   const { cwd, provider, prompt, worktree, draft } = message;
   if (typeof cwd !== 'string' || cwd === '' || /[\0\r\n]/u.test(cwd)) {
     return '作業ディレクトリが不正です';
@@ -37,8 +44,8 @@ export function parseLaunchRequest(message: Record<string, unknown>): McLaunchRe
   if (!path.isAbsolute(cwd)) {
     return '作業ディレクトリは絶対パスで指定してください';
   }
-  if (provider !== 'codex' && provider !== 'claude') {
-    return 'CodexかClaudeを選んでください';
+  if (provider !== 'codex' && provider !== 'claude' && provider !== 'antigravity') {
+    return 'Codex・Claude・Antigravityのどれかを選んでください';
   }
   if (typeof prompt !== 'string') {
     return '最初の指示が不正です';
@@ -57,6 +64,18 @@ export function parseLaunchRequest(message: Record<string, unknown>): McLaunchRe
   }
   if (draft !== undefined && draft.trim() !== '' && prompt.trim() !== '') {
     return '最初の指示と入力欄へ入れる文は同時に指定できません';
+  }
+  if (provider === 'antigravity') {
+    const chosen = parseAntigravitySettings(message);
+    if (typeof chosen === 'string') return chosen;
+    return {
+      ...chosen,
+      cwd: path.resolve(cwd),
+      provider,
+      prompt,
+      worktree,
+      ...(draft === undefined || draft.trim() === '' ? {} : { draft }),
+    };
   }
   const settings = parseLaunchSettings(message);
   if (typeof settings === 'string') {
@@ -217,6 +236,27 @@ export async function createSessionWorktree(
   }
   await ensureWorktreesIgnored(repoRoot, created.cwd, deps);
   return { ok: true, cwd: created.cwd };
+}
+
+/**
+ * `createSessionWorktree`で作り、会話を始められずに使わなかったworktreeを、ブランチごと撤去する
+ * （Issue #2653）。変更やcommitがあればgitが断るので、そのまま残し、残ったものを文で返す。
+ */
+export async function removeUnusedSessionWorktree(
+  cwd: string,
+  deps: McWorktreeDeps,
+): Promise<string | undefined> {
+  const left = `作成済みのworktreeは残っています: ${cwd}`;
+  const repoRoot = await mainRepoRoot(cwd, deps);
+  if (repoRoot === undefined) return left;
+  return deps.worktrees.enqueue(async () => {
+    const removed = await deps.git.run(['worktree', 'remove', cwd], repoRoot);
+    if (removed.code !== 0) return left;
+    // `-d`は、本体のHEADに含まれないcommitを持つブランチを消さない
+    const branch = sessionBranchName(path.basename(cwd));
+    const deleted = await deps.git.run(['branch', '-d', branch], repoRoot);
+    return deleted.code === 0 ? undefined : `作成済みのブランチは残っています: ${branch}`;
+  });
 }
 
 /** 本体のrepoのtoplevel。worktreeの中で呼ばれても、`--git-common-dir`の親（本体）を返す。 */

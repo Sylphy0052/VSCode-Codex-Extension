@@ -116,9 +116,23 @@ export async function resolveSidebarSettings(
       });
     }
     if (!items.length) throw new Error('会話で利用できるモデルがありません。' + loginHint);
-    const picked = await vscode.window.showQuickPick(items, {
-      title: '指定した' + label + 'はこの会話では使えません',
-      placeHolder: 'この会話で使う' + label + 'を選んでください',
+    // 会話のタブを閉じたら、選択欄も閉じる。先に閉じていれば出さない
+    if (signal.aborted) return;
+    const source = new vscode.CancellationTokenSource();
+    const cancel = () => source.cancel();
+    signal.addEventListener('abort', cancel, { once: true });
+    const picked = await Promise.resolve(
+      vscode.window.showQuickPick(
+        items,
+        {
+          title: '指定した' + label + 'はこの会話では使えません',
+          placeHolder: 'この会話で使う' + label + 'を選んでください',
+        },
+        source.token,
+      ),
+    ).finally(() => {
+      signal.removeEventListener('abort', cancel);
+      source.dispose();
     });
     if (signal.aborted || !picked) return;
     target[key] = picked.id;

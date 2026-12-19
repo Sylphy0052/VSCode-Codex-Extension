@@ -315,6 +315,7 @@ import {
   LastOutputTracker,
   outputFingerprint,
 } from './view/missionControlModel';
+import { toBrowserLauncher } from './view/antigravityLaunch';
 import {
   createMissionControlLauncher,
   readMissionControlReplyWaitMs,
@@ -3642,6 +3643,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       runLocalServerRequest(inferenceServers, readLocalInferenceEndpoints().endpoints, request),
     manageModels: openModelManager,
     settingFiles: launchSettingFiles,
+    antigravity,
     log,
   });
   /** 案の状態を決めるのに使う、開いている会話。共通画面だけで開いている会話も含める。 */
@@ -3777,7 +3779,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       controlSessionAnywhere,
       context.extensionUri,
       log,
-      { ...missionControlLauncher, candidates },
+      {
+        ...(web ? toBrowserLauncher(missionControlLauncher) : missionControlLauncher),
+        candidates,
+      },
       hostPort,
       {
         lifecycle: (op, targets) => {

@@ -1,4 +1,4 @@
-import type { McProvider, McTodo, McTodoInput } from './protocol';
+import type { McConfigCli, McProvider, McTodo, McTodoInput } from './protocol';
 import { calendarDayKey, todayDate } from './workCalendarLogic';
 
 /**
@@ -57,10 +57,14 @@ export function todoToInput(todo: McTodo): McTodoInput {
 
 /**
  * Todoから開く会話の入力欄へ入れる文。skillはCLIごとの呼び方（Claudeは`/名前`、Codexは
- * `$名前`）で先頭に置き、作業名を続ける。送信はしない（人が確かめて送る）。
+ * `$名前`）で先頭に置き、作業名を続ける。Antigravityは指示文からの呼び方を確かめていないので、
+ * 名前だけを添える。送信はしない（人が確かめて送る）。
  */
-export function todoDraftText(todo: Pick<McTodo, 'title' | 'skill' | 'provider'>): string {
+export function todoDraftText(
+  todo: Pick<McTodo, 'title' | 'skill'> & { provider: McConfigCli },
+): string {
   if (todo.skill === '') return todo.title;
+  if (todo.provider === 'antigravity') return `${todo.title}（skill: ${todo.skill}）`;
   const prefix = todo.provider === 'codex' ? '$' : '/';
   return `${prefix}${todo.skill} ${todo.title}`;
 }

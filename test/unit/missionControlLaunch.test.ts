@@ -6,6 +6,7 @@ import {
   parseLaunchRequest,
   pushRecentRepo,
   readRecentRepos,
+  removeUnusedSessionWorktree,
   type McLaunchDeps,
 } from '../../src/view/missionControlLaunch';
 import type { McRepoResolver } from '../../src/view/missionControlModel';
@@ -24,7 +25,9 @@ describe('parseLaunchRequest（Issue #2137）', () => {
       '作業ディレクトリは絶対パスで指定してください',
     );
     expect(parseLaunchRequest({ ...ok, cwd: '/w/a\nb' })).toBe('作業ディレクトリが不正です');
-    expect(parseLaunchRequest({ ...ok, provider: 'gemini' })).toBe('CodexかClaudeを選んでください');
+    expect(parseLaunchRequest({ ...ok, provider: 'gemini' })).toBe(
+      'Codex・Claude・Antigravityのどれかを選んでください',
+    );
     expect(parseLaunchRequest({ ...ok, worktree: 'yes' })).toBe('worktreeの指定が不正です');
     expect(parseLaunchRequest({ ...ok, prompt: 'x'.repeat(100_001) })).toBe(
       '最初の指示が長すぎます',
@@ -120,6 +123,49 @@ describe('createSessionWorktree（Issue #2439）', () => {
       expect.anything(),
     );
     expect(d.open).not.toHaveBeenCalled();
+  });
+});
+
+describe('removeUnusedSessionWorktree（Issue #2653）', () => {
+  const cwd = '/w/app/.claude/worktrees/mc-1';
+  const enqueue = (task: () => Promise<unknown>) => task();
+  const remove = async (code: number, branchCode = 0, gitDir = '/w/app/.git\n') => {
+    const run = vi.fn(async (args: readonly string[], _cwd: string) => {
+      if (args[0] === 'rev-parse')
+        return { code: gitDir === '' ? 128 : 0, stdout: gitDir, stderr: '' };
+      return { code: args[0] === 'worktree' ? code : branchCode, stdout: '', stderr: '' };
+    });
+    const left = await removeUnusedSessionWorktree(
+      cwd,
+      deps({ git: { run }, worktrees: { enqueue } as never }),
+    );
+    const changes = run.mock.calls.filter(([args]) => args[0] !== 'rev-parse');
+    return { left, changes };
+  };
+
+  it('本体のrepoから、変更を捨てずにworktreeとブランチを消す', async () => {
+    expect(await remove(0)).toEqual({
+      left: undefined,
+      changes: [
+        [['worktree', 'remove', cwd], '/w/app'],
+        [['branch', '-d', 'mc/mc-1'], '/w/app'],
+      ],
+    });
+  });
+
+  it('ブランチだけ消せなければ、残ったブランチの名前を返す', async () => {
+    expect((await remove(0, 1)).left).toContain('mc/mc-1');
+  });
+
+  it('本体のrepoが分からなければ、何も消さない', async () => {
+    expect(await remove(0, 0, '')).toEqual({ left: expect.stringContaining(cwd), changes: [] });
+  });
+
+  it('変更があってgitが断ったら、ブランチも残す', async () => {
+    expect(await remove(128)).toEqual({
+      left: expect.stringContaining(cwd),
+      changes: [[['worktree', 'remove', cwd], '/w/app']],
+    });
   });
 });
 

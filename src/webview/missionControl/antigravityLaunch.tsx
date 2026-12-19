@@ -1,0 +1,106 @@
+import type { JSX } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import { AGY_MODES, isBrowserAgyMode } from '../../antigravity/protocol';
+import type { Bridge, ReplyResult } from './bridge';
+import type { McAntigravityLaunchRequest } from './protocol';
+
+export type AntigravitySettings = Pick<McAntigravityLaunchRequest, 'model' | 'mode'>;
+
+/**
+ * Antigravityで使えるモデルを聞く（Issue #2653）。`agy models`は時間がかかるので、
+ * Antigravityを選んだときだけ聞く。聞いている間は`undefined`。
+ */
+export function useAntigravityModels(
+  bridge: Bridge,
+  cwd: string | undefined,
+): ReplyResult | undefined {
+  const [answer, setAnswer] = useState<{ cwd: string; result: ReplyResult }>();
+  useEffect(() => {
+    if (cwd === undefined) return;
+    let active = true;
+    setAnswer(undefined);
+    void bridge.antigravityModels(cwd).then((result) => {
+      if (active) setAnswer({ cwd, result });
+    });
+    return () => {
+      active = false;
+    };
+  }, [bridge, cwd]);
+  return answer !== undefined && answer.cwd === cwd ? answer.result : undefined;
+}
+
+/** Antigravityのモデルと実行モードの欄。 */
+export function AntigravityFields(props: {
+  /** ブラウザー版では、操作を自動で承認する実行モードを出さない。 */
+  browser: boolean;
+  models: ReplyResult | undefined;
+  value: AntigravitySettings;
+  disabled: boolean;
+  onChange: (next: AntigravitySettings) => void;
+}): JSX.Element {
+  const { models, value, onChange } = props;
+  const modes = AGY_MODES.filter(([id]) => !props.browser || isBrowserAgyMode(id));
+  const mode = modes.find(([id]) => id === (value.mode ?? ''));
+  const list = models?.antigravityModels ?? [];
+  const selected = value.model ?? '';
+  // フォルダーを替えるなどで一覧から消えたモデルは、CLIの既定へ戻す
+  const isGone = models !== undefined && selected !== '' && !list.some((m) => m.id === selected);
+  useEffect(() => {
+    if (isGone) onChange({ ...value, model: undefined });
+  }, [isGone]);
+  const status =
+    models === undefined ? 'モデルの一覧を取り寄せ中…' : models.ok ? models.message : undefined;
+  return (
+    <>
+      <div class="launch-grid">
+        <label>
+          モデル
+          <select
+            class="text-input"
+            aria-label="Antigravityのモデル"
+            value={selected}
+            disabled={props.disabled}
+            onChange={(e) => onChange({ ...value, model: e.currentTarget.value || undefined })}
+          >
+            <option value="">CLIの既定</option>
+            {selected !== '' && !list.some((m) => m.id === selected) ? (
+              <option value={selected}>{selected}</option>
+            ) : null}
+            {list.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          実行モード
+          <select
+            class="text-input"
+            aria-label="Antigravityの実行モード"
+            value={value.mode ?? ''}
+            disabled={props.disabled}
+            onChange={(e) => onChange({ ...value, mode: e.currentTarget.value || undefined })}
+          >
+            {modes.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {mode === undefined ? null : <p class="notice">{mode[2]}</p>}
+      {status === undefined ? null : (
+        <p class="notice" role="status">
+          {status}
+        </p>
+      )}
+      {models?.ok === false ? (
+        <p class="error" role="alert">
+          {models.error ?? 'Antigravityを始められるか確かめられませんでした'}
+        </p>
+      ) : null}
+    </>
+  );
+}

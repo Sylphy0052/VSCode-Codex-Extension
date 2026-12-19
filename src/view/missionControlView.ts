@@ -45,6 +45,7 @@ import type {
   McLocalEndpoint,
   McLocalServer,
   McLaunchRepo,
+  McAntigravityLaunchRequest,
   McLaunchRequest,
   McPresetPreview,
   McPresetRow,
@@ -94,6 +95,7 @@ import {
 } from '../provider/sharedReferences';
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
+import type { readAntigravityModels } from './antigravityLaunch';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
 import { parseSettingSourceRequest } from './settingOrigin';
 import { MissionControlConversations } from './missionControlConversations';
@@ -206,6 +208,13 @@ export interface McLaunchPort {
     request: McLaunchRequest,
     options?: { remember?: boolean; background?: boolean },
   ): Promise<McLaunchResult>;
+  /** Antigravityのモデルの候補（Issue #2653）。始められないときは`error`。 */
+  antigravityModels?(cwd: string): ReturnType<typeof readAntigravityModels>;
+  /** Antigravityの会話を始める。`canChoose: false`なら、使えない設定の選び直しを求めない。 */
+  launchAntigravity?(
+    request: McAntigravityLaunchRequest,
+    options?: { canChoose: boolean },
+  ): Promise<McLaunchResult>;
   /** `baseCommit`からworktreeを作る（複数案の比較。Issue #2439）。会話は開かない。 */
   createWorktree?(
     cwd: string,
@@ -215,6 +224,7 @@ export interface McLaunchPort {
   candidates?: CandidatePort | undefined;
 }
 
+const ANTIGRAVITY_UNAVAILABLE = 'Antigravityはこの画面では始められません';
 const TAB_REQUIRED =
   'この会話は、このウィンドウの信頼済みの作業フォルダーのタブで開いていないため使えません。タブで開いてから確認してください。';
 
@@ -687,6 +697,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'localServer':
       case 'manageModels':
       case 'pickFolder':
+      case 'antigravityModels':
       case 'launch':
         this.handleLaunch(m);
         return;
@@ -938,6 +949,15 @@ export class MissionControlViewManager implements vscode.Disposable {
         const error = await launcher.openSettingSource(parsed.provider, parsed.key, parsed.origin);
         return error === undefined ? { ok: true } : { ok: false, error };
       }
+      if (message.type === 'antigravityModels') {
+        const { cwd } = message;
+        if (typeof cwd !== 'string') return { ok: false, error: '作業ディレクトリが不正です' };
+        const answer = await launcher.antigravityModels?.(cwd);
+        if (answer === undefined) return { ok: false, error: ANTIGRAVITY_UNAVAILABLE };
+        return 'error' in answer
+          ? { ok: false, error: answer.error }
+          : { ok: true, antigravityModels: answer.models, message: answer.notice };
+      }
       const request = parseLaunchRequest(message);
       if (typeof request === 'string') {
         return { ok: false, error: request };
@@ -945,6 +965,17 @@ export class MissionControlViewManager implements vscode.Disposable {
       // 起動時の最初の指示は引用を照合しない（会話がまだ無い）ので、引用入りは断る（Issue #2416）
       if (hasCitationMarker(request.prompt)) {
         return { ok: false, error: CITATION_ELSEWHERE_ERROR };
+      }
+      if (request.provider === 'antigravity') {
+        if (message.type !== 'launch') {
+          return { ok: false, error: 'Antigravityではプリセットを使えません' };
+        }
+        const launched = await launcher.launchAntigravity?.(request);
+        if (launched === undefined) return { ok: false, error: ANTIGRAVITY_UNAVAILABLE };
+        if (!launched.ok) return { ok: false, error: launched.error };
+        this.log.info(`Mission Control: antigravityの会話を起動した（${launched.cwd}）`);
+        this.refresh();
+        return { ok: true, cwd: launched.cwd, threadId: launched.threadId };
       }
       if (message.type === 'previewPreset') {
         const preview = await launcher.previewPreset?.(request);
