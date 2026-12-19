@@ -353,14 +353,14 @@ describe('応答の読み取りと報告', () => {
   });
 
   it('項目名の太字がコロンを含んでいても、値に記号を残さない', () => {
-    const parsed = parseReview(FINDING.replace('- 理由:', '- **理由:**'));
     const plain = parseReview(FINDING);
-    expect(parsed).toEqual(plain);
+    expect(parseReview(FINDING.replace('- 理由:', '- **理由:**'))).toEqual(plain);
+    expect(parseReview(FINDING.replace('- 理由: ', '- **理由:**'))).toEqual(plain);
     expect(plain.kind).toBe('findings');
   });
 
   it('応答の全体がコードブロックで囲まれていても、囲みを値に含めない', () => {
-    expect(parseReview(`\`\`\`markdown\n${FINDING}\n\`\`\``)).toEqual(parseReview(FINDING));
+    expect(parseReview(`\`\`\`Markdown\n${FINDING}\n\`\`\``)).toEqual(parseReview(FINDING));
   });
 
   it('値の先頭の太字は残し、末尾の区切り線は値に含めない', () => {
