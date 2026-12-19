@@ -12,6 +12,7 @@ import {
 import { FileMentionCatalog } from '../../src/provider/fileMentions';
 import type { FileSystemPort } from '../../src/session/ports';
 import { ClaudeChatViewManager } from '../../src/view/claudeChatView';
+import { parseSessionSettingsDetail } from '../../src/view/sessionHub';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
 
 vi.mock('../../src/claude/usageProbe', () => ({
@@ -241,4 +242,105 @@ describe('ローカルの会話のモデル', () => {
 
     expect(cloud.session.setModel).toHaveBeenCalledWith('opus');
   });
+});
+
+describe('再開と引き継ぎ', () => {
+  type Call = (...args: unknown[]) => Promise<unknown>;
+  const launch = {
+    endpoint: { id: 'gpu', label: 'GPU', baseUrl: 'http://127.0.0.1:11434' },
+    modelId: 'm',
+    modelDigest: 'd',
+    contextTokens: 131_072,
+  };
+
+  async function setupResume(id: string) {
+    const context = await setup();
+    const entry = id === LOCAL ? context.local : context.cloud;
+    const session = Object.assign(entry.session, {
+      showReadOnly: vi.fn(),
+      noteLocalEvent: vi.fn(),
+      start: vi.fn(),
+    });
+    const { internals } = context;
+    internals['configFor'] = vi.fn(() => ({ ...entry.modelSettings }));
+    const sessions = internals['local'] as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const resume = () =>
+      (internals['startExisting'] as unknown as Call)(
+        entry,
+        id,
+        { cwd: '/work', target: { kind: 'resume', sessionId: id } },
+        { hasCloud: id === CLOUD },
+      );
+    return {
+      ...context,
+      entry: entry as typeof entry & { localHold?: string },
+      session,
+      sessions,
+      resume,
+    };
+  }
+
+  it('照合に通ったら、記録したモデルで再開する', async () => {
+    const { entry, session, sessions, resume } = await setupResume(LOCAL);
+    sessions['prepareExisting'] = vi.fn(() => {
+      // 照合を待つ間は、送信を止めたまま履歴だけを出す
+      expect(entry.localHold).toBeDefined();
+      expect(session.start).not.toHaveBeenCalled();
+      return Promise.resolve({ ok: true, launch });
+    });
+    await resume();
+    expect(session.start).toHaveBeenCalledWith(
+      expect.objectContaining({ config: expect.objectContaining({ model: 'm', effort: '' }) }),
+    );
+    expect(entry.localHold).toBeUndefined();
+  });
+
+  it('照合に失敗したら起動せず、選び直すまで送信を止める', async () => {
+    vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined);
+    const { entry, session, sessions, resume } = await setupResume(LOCAL);
+    sessions['prepareExisting'] = vi.fn(() =>
+      Promise.resolve({ ok: false, message: 'モデルが替わっています', suspected: false }),
+    );
+    await resume();
+    expect(session.start).not.toHaveBeenCalled();
+    expect(session.showReadOnly).toHaveBeenCalled();
+    expect(entry.localHold).toBe('モデルが替わっています');
+  });
+
+  it('クラウドの会話は、照合の表示を出さずに再開する', async () => {
+    const { entry, session, resume } = await setupResume(CLOUD);
+    await resume();
+    expect(session.start).toHaveBeenCalledOnce();
+    expect(session.showReadOnly).not.toHaveBeenCalled();
+    expect(entry.localHold).toBeUndefined();
+  });
+
+  it('引き継ぎ先も同じ中身のモデルに限り、照合できなければ新しい会話を開かせない', async () => {
+    const { internals, sessions, local, cloud } = await setupResume(LOCAL);
+    const prepare = vi.fn(() => Promise.resolve({ ok: true, launch } as object));
+    sessions['prepare'] = prepare;
+    expect(await (internals['successorInference'] as unknown as Call)(local, false)).toEqual({
+      ok: true,
+      launch,
+    });
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ endpointId: 'gpu', modelId: 'm' }),
+      'd',
+    );
+    prepare.mockResolvedValue({ ok: false, message: '止まっています' });
+    expect(await (internals['successorInference'] as unknown as Call)(local, false)).toEqual({
+      ok: false,
+    });
+    expect(await (internals['successorInference'] as unknown as Call)(cloud, false)).toEqual({
+      ok: true,
+    });
+  });
+});
+
+it('会話の設定の表示に、別ウィンドウの会話の推論先も出せる', () => {
+  const settings = { model: 'm', effort: '', localInference: 'GPU / m' };
+  expect(parseSessionSettingsDetail(settings)?.localInference).toBe('GPU / m');
+  expect(parseSessionSettingsDetail({ ...settings, localInference: 1 })?.localInference).toBe(
+    undefined,
+  );
 });
