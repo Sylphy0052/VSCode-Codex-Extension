@@ -29,7 +29,11 @@ export interface ReadOnlySessionInput {
 }
 
 export type ReadOnlyTurnResult =
-  | { ok: true; text: string }
+  | {
+      ok: true;
+      text: string;
+      /** 読めたときの、ターンの総トークン数。 */ totalTokens?: number | undefined;
+    }
   | { ok: false; kind: 'timeout' | 'failed' | 'cancelled'; reason: string };
 
 export interface ReadOnlySession {
@@ -117,10 +121,12 @@ function createReadOnlySession(
   let broken: string | undefined;
   let stopReason: LoopStopReason | undefined;
   let turnText = '';
+  let turnTokens: number | undefined;
   // `awaitSingleTurn`は中断で終わったターンも本文で返すため、止まった理由を先に控える
   session.onFinished((reason, state) => {
     stopReason = reason;
     turnText = state.turnResultText;
+    turnTokens = state.turnTokens?.totalTokens;
     current = state;
   });
   // 参加者のタブへは利用者も直接送れる。その応答の途中で問いを送ると、利用者への答えを問いの答えと
@@ -179,6 +185,7 @@ function createReadOnlySession(
       if (after !== undefined) return after;
       stopReason = undefined;
       turnText = '';
+      turnTokens = undefined;
       try {
         await awaitSingleTurn(session, text, {
           timeoutMs,
@@ -216,7 +223,7 @@ function createReadOnlySession(
       // 本文が空のとき、`awaitSingleTurn`は会話に残る前の発言を返しうるため使わない
       return turnText.trim() === ''
         ? { ok: false, kind: 'failed', reason: '答えの本文が空だった' }
-        : { ok: true, text: turnText };
+        : { ok: true, text: turnText, totalTokens: turnTokens };
     },
   };
 }

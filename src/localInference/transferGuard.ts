@@ -7,6 +7,7 @@ export const LOCAL_BLOCKED_TRANSFERS = {
   reconsider: '再考',
   webGpt: 'WebGPTとの議論',
   debate: '議論',
+  docReview: '文書レビュー',
   orchestrator: 'オーケストレータの起動',
   takeover: '担当CLIの交代',
   sideQuestion: '他の会話や統括ページからの脇道の質問',
@@ -23,6 +24,7 @@ export const LOCAL_BLOCKED_MESSAGES: ReadonlyMap<string, LocalBlockedTransfer> =
   ['secondOpinionApprove', 'secondOpinion'],
   ['reconsider', 'reconsider'],
   ['debate', 'debate'],
+  ['docReview', 'docReview'],
   ['webGptDiscussion', 'webGpt'],
   ['askChatGptDiscuss', 'webGpt'],
 ] as const);
