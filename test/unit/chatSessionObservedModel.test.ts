@@ -433,6 +433,37 @@ describe('ChatSession: 控えと実際のターンがずれたとき（Issue #26
     expect(h.session.getState().observedModel).toBeUndefined();
     expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
   });
+  it('ターン開始の応答が返った後に失敗しても、そのターンの控えは残す', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    // 応答は返ったが、ターンIDが読めない（サーバーはターンを始めている）
+    await expect(h.session.startConversationTurn('指示', withModel(CHANGED))).rejects.toThrow(
+      'ターンIDがありません',
+    );
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.applyNotification('thread/tokenUsage/updated', {
+      threadId: 'th-1',
+      turnId: 'turn-1',
+      tokenUsage: usage(99, 1, 99, 1),
+    });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
+  });
+
+  it('会話を始め直したら、前の会話のターンのモデルを持ち越さない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(CHANGED));
+    // 完了しないまま会話を始め直す
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    await h.session.start('/w', withModel(STARTED));
+    const internal = h.session as unknown as { turnModels: Map<string, string> };
+    expect(internal.turnModels.size).toBe(0);
+  });
 });
 
 describe('isObservedModelStale: 設定を変えたときに「実測」を消すか（Issue #2665）', () => {

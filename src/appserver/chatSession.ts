@@ -1078,7 +1078,9 @@ export class ChatSession {
       }
       return reviewThreadId;
     } catch (e) {
-      if (sent !== undefined) {
+      // 応答が返った後の失敗は、サーバーがターンを始めていることがあるので控えを残す
+      // （`startConversationTurn`のターンID欠落と同じ扱い。余れば次の待機中の送信で捨てる）
+      if (sent !== undefined && !sent.settled) {
         this.forgetSentModel(sent);
       }
       if (delivery === 'inline') {
