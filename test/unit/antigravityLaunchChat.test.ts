@@ -530,6 +530,42 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
     expect(row()?.model).toBe('');
   });
 
+  describe('採用経路（#2405）', () => {
+    const origins = (key: 'model' | 'mode') =>
+      (posted('state').at(-1) as { state: State }).state.origins?.[key].map(
+        ({ origin, value, state }) => [origin, value, state],
+      );
+
+    it('起動画面の指定と変更の経路を新しい順に送り、同じ値でも採用元を移す', async () => {
+      await change('model', 'base');
+      expect(origins('model')).toEqual([
+        ['list', 'base', 'winner'],
+        ['launch', 'base', 'shadowed'],
+        ['cliDefault', 'base', 'shadowed'],
+      ]);
+      bridge.receive?.({ type: 'mode', id: 'plan' });
+      await vi.waitFor(() =>
+        expect(origins('mode')?.[0]).toEqual(['conversation', 'plan', 'winner']),
+      );
+      bridge.events?.update({
+        sessionId: 's',
+        update: { sessionUpdate: 'current_mode_update', currentModeId: 'default' },
+      });
+      expect(origins('mode')).toEqual([
+        ['cliNotice', 'default', 'winner'],
+        ['conversation', 'plan', 'shadowed'],
+        ['launch', 'default', 'shadowed'],
+        ['cliDefault', 'default', 'shadowed'],
+      ]);
+    });
+
+    it('CLIが断った変更は失敗を採用にし、値を未確認にする', async () => {
+      agy({ 'session/set_model': () => Promise.reject(new Error('使えないモデル')) });
+      await expect(change('model', 'm')).rejects.toThrow('使えないモデル');
+      expect(origins('model')?.[0]).toEqual(['failed', '', 'winner']);
+    });
+  });
+
   it('設定の変更中は、送信も設定の変更も断る', async () => {
     let done: (value: object) => void = () => undefined;
     agy({ 'session/set_model': () => new Promise((resolve) => (done = resolve)) });

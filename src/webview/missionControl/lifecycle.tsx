@@ -22,6 +22,7 @@ import {
 } from './localModels';
 import { historyRef, orderByGroup } from './sessionGroupRefs';
 import { HistoryGroups, useGroupSelection } from './sessionGroups';
+import { SettingSources } from './settingSources';
 import {
   EMPTY_HISTORY_FILTER,
   filterHistory,
@@ -956,52 +957,6 @@ export function HistoryDialog(props: {
   );
 }
 
-const SOURCE_STATE_LABEL: Record<McSettingSource['state'], string> = {
-  winner: '採用',
-  ignored: '無視',
-  shadowed: '下位',
-  unset: '未設定',
-};
-
-/**
- * 1行分の採用経路（Issue #2405）。優先順位の高い順に、値のある層と採用された層を並べる。
- * 値は拡張ホストでマスク済み。外部由来の文を含むので文字列として描くだけにする。
- */
-function SettingSources(props: {
-  row: McPresetRow;
-  onOpen?: ((key: McPresetRow['key'], origin: McSettingOrigin) => void) | undefined;
-}): JSX.Element | null {
-  const sources = props.row.sources;
-  if (sources === undefined || sources.length === 0) return null;
-  const shown = sources.filter((source) => source.state !== 'unset');
-  const unset = sources.length - shown.length;
-  return (
-    <details>
-      <summary>採用経路</summary>
-      <ol aria-label={`${props.row.key}の採用経路（優先順位の高い順）`}>
-        {shown.map((source) => (
-          <li key={source.origin}>
-            {source.state === 'winner' ? <strong>{source.label}</strong> : source.label}：
-            {source.value || (source.origin === 'cliDefault' ? '未確認' : '値なし')}（
-            {SOURCE_STATE_LABEL[source.state]}
-            {source.note ? `、${source.note}` : ''}）
-            {source.openable && props.onOpen && (
-              <button
-                type="button"
-                class="btn"
-                onClick={() => props.onOpen?.(props.row.key, source.origin)}
-              >
-                開く
-              </button>
-            )}
-          </li>
-        ))}
-      </ol>
-      {unset > 0 && <div class="row-sub">未設定の層: {unset}件</div>}
-    </details>
-  );
-}
-
 /** 採用された層の表示名。どの層も採用されていなければ`undefined`。 */
 export function winnerLabel(row: McPresetRow): string | undefined {
   return row.sources?.find((source) => source.state === 'winner')?.label;
@@ -1040,7 +995,11 @@ export function PresetPreview({
         <div key={row.key}>
           {row.key}：{row.requested || '未指定'} → {row.effective || 'CLIの設定'}（{row.reason}、
           {row.source}）{origin(row)}
-          <SettingSources row={row} onOpen={onOpenSource} />
+          <SettingSources<McSettingSource>
+            sources={row.sources}
+            name={`${row.key}の採用経路（優先順位の高い順）`}
+            onOpen={onOpenSource && ((origin) => onOpenSource(row.key, origin))}
+          />
         </div>
       ))}
       {unchanged.length > 0 && (
@@ -1049,7 +1008,11 @@ export function PresetPreview({
           {unchanged.map((row) => (
             <div key={row.key}>
               {row.key}：{row.effective || '指定なし'}（{row.source}）{origin(row)}
-              <SettingSources row={row} onOpen={onOpenSource} />
+              <SettingSources<McSettingSource>
+                sources={row.sources}
+                name={`${row.key}の採用経路（優先順位の高い順）`}
+                onOpen={onOpenSource && ((origin) => onOpenSource(row.key, origin))}
+              />
             </div>
           ))}
         </details>

@@ -61,6 +61,14 @@ import { pickSkill, pickPersonalInstruction } from './skills';
 import { ChatQuestions } from './questions';
 import { ConversationContent, permission } from './content';
 import { BRANCH_DRAFT_LIMIT, isBrowserAgyMode, type State, type Event } from './protocol';
+import {
+  EMPTY_SETTING_TRAIL,
+  recordRequested,
+  recordSetting,
+  settingOrigins,
+  startTrail,
+  type AgySettingTrail,
+} from './settingOrigin';
 import { runSideAsk, type SideAskResult } from './sideAsk';
 import {
   AntigravityReadOnlySession,
@@ -113,7 +121,7 @@ type Action =
     }
   | { type: 'startLoop'; plan: unknown }
   | { type: 'autoHandoff' | 'autoApprove'; enabled: boolean }
-  | { type: 'model' | 'mode' | 'remove' | 'cli'; id: string }
+  | { type: 'model' | 'mode' | 'remove' | 'cli'; id: string; fromList?: true }
   | { type: 'paste'; name: string; url: string }
   | { type: 'branch'; text: string }
   | { type: 'save' | 'unqueue' | 'restore'; index: number }
@@ -808,7 +816,7 @@ class Chat implements ActiveComposerTarget {
       const choices = m.setting === 'model' ? state.models : state.modes;
       if (!choices.some((choice) => choice.id === m.value))
         throw new Error('この会話では選べない値です。一覧を確かめてください。');
-      await this.handle({ type: m.setting, id: m.value });
+      await this.handle({ type: m.setting, id: m.value, fromList: true });
       return 'done';
     }
     const { text, model, mode } = m;
@@ -1004,6 +1012,8 @@ class Chat implements ActiveComposerTarget {
   private handedOff = false;
   private started = false;
   private locked = false;
+  /** モデル・実行モードを設定した経路（Issue #2405）。 */
+  private settingTrail: AgySettingTrail = EMPTY_SETTING_TRAIL;
   private turns = 0;
   private reportTurn: ReturnType<typeof captureHtmlReportTurn> | undefined;
   private generation = 0;
@@ -1165,6 +1175,7 @@ class Chat implements ActiveComposerTarget {
       );
     check(this.cwd);
     await restoreHandoffSettings(acp, state, target);
+    this.noteSettings(state, recordRequested(this.settingTrail, 'launch', launch, target));
     check(this.cwd);
   }
   /** レビューの依頼を受ける口を作る。モデルとモードを固定できなければ例外を投げる。 */
@@ -1176,6 +1187,10 @@ class Chat implements ActiveComposerTarget {
     state.model = modelId;
     await acp.request('session/set_mode', { sessionId, modeId: REVIEW_MODE });
     state.mode = REVIEW_MODE;
+    this.noteSettings(
+      state,
+      recordRequested(this.settingTrail, 'review', { model: modelId, mode: REVIEW_MODE }, state),
+    );
     this.review = new AntigravityReadOnlySession({
       sessionId,
       mode: () => state.mode,
@@ -1261,6 +1276,13 @@ class Chat implements ActiveComposerTarget {
           if (this.state.mode !== str(u.currentModeId)) {
             this.automation.invalidateHandoff();
             if (this.turns || this.automation.loop.running) this.automation.interrupt();
+            this.noteSettings(
+              this.state,
+              recordSetting(this.settingTrail, 'mode', {
+                origin: 'cliNotice',
+                value: str(u.currentModeId),
+              }),
+            );
           }
           this.state.mode = str(u.currentModeId);
           this.post({ type: 'state', state: this.state });
@@ -1416,6 +1438,7 @@ class Chat implements ActiveComposerTarget {
       fork: Boolean(record(caps.sessionCapabilities).fork),
       image: record(caps.promptCapabilities).image === true,
     });
+    this.noteSettings(state, startTrail(source.kind === 'new' ? 'cliDefault' : 'restored', state));
     const continuation = source.kind === 'new' ? source.continuation : undefined;
     if (source.kind === 'new' && source.sidebar) {
       const target = await resolveSidebarSettings(state, source.sidebar, this.abort.signal);
@@ -1426,13 +1449,26 @@ class Chat implements ActiveComposerTarget {
       }
       check(cwd);
       await restoreHandoffSettings(acp, state, target);
+      this.noteSettings(
+        state,
+        recordRequested(this.settingTrail, 'sidebar', source.sidebar, target),
+      );
     }
-    if (source.kind === 'new' && source.settings)
+    if (source.kind === 'new' && source.settings) {
       await restoreHandoffSettings(acp, state, source.settings);
+      this.noteSettings(
+        state,
+        recordRequested(this.settingTrail, 'branch', source.settings, source.settings),
+      );
+    }
     if (source.kind === 'new' && continuation) {
       delete source.continuation;
       try {
         await restoreHandoffSettings(acp, state, continuation);
+        this.noteSettings(
+          state,
+          recordRequested(this.settingTrail, 'handoff', continuation, continuation),
+        );
       } catch (e) {
         this.post({ type: 'insert', text: continuation.text });
         throw e;
@@ -1713,7 +1749,7 @@ class Chat implements ActiveComposerTarget {
         this.activity();
         return;
       }
-      await this.changeSetting(state, acp, type, m.id);
+      await this.changeSetting(state, acp, type, m.id, m.fromList ? 'list' : 'conversation');
     } else if (type === 'send') {
       this.automation.interrupt();
       await this.send(state, acp, m);
@@ -1794,7 +1830,19 @@ class Chat implements ActiveComposerTarget {
     for (const text of files.skipped) this.post({ type: 'error', text });
   }
 
-  private async changeSetting(state: State, acp: Acp, type: 'mode' | 'model', value: string) {
+  /** 設定の経路を差し替え、画面へ送る状態の採用経路を作り直す。送るのは呼び出し側。 */
+  private noteSettings(state: State, trail: AgySettingTrail): void {
+    this.settingTrail = trail;
+    state.origins = settingOrigins(trail);
+  }
+
+  private async changeSetting(
+    state: State,
+    acp: Acp,
+    type: 'mode' | 'model',
+    value: string,
+    origin: 'conversation' | 'list',
+  ) {
     const sessionId = this.sessionId;
     if (!(type === 'model' ? state.models : state.modes).some((o) => o.id === value)) {
       this.activity();
@@ -1807,8 +1855,13 @@ class Chat implements ActiveComposerTarget {
       if (type === 'model') await acp.request('session/set_model', { sessionId, modelId: value });
       else await acp.request('session/set_mode', { sessionId, modeId: value });
       state[type] = value;
+      this.noteSettings(state, recordSetting(this.settingTrail, type, { origin, value }));
     } catch (e) {
       state[type] = '';
+      this.noteSettings(
+        state,
+        recordSetting(this.settingTrail, type, { origin: 'failed', value: '' }),
+      );
       throw e;
     } finally {
       this.locked = false;

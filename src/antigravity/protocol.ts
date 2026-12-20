@@ -1,5 +1,6 @@
 import type { SendOnMode } from '../view/sendKey';
 import type { AttachmentView } from '../provider/attachments';
+import type { McSettingSource } from '../webview/missionControl/protocol';
 export const loginHint =
   '「設定」→「Agy」→「アカウント」でGoogleアカウントにログインしてください。';
 export const BRANCH_TEXT_LIMIT = 90000;
@@ -16,6 +17,22 @@ export const AGY_MODES = [
 export function isBrowserAgyMode(mode: unknown): boolean {
   return mode === '' || mode === 'plan' || mode === 'default';
 }
+/** Antigravityの会話のモデル・実行モードを決めた経路（Issue #2405）。 */
+export type AgySettingOrigin =
+  | 'conversation'
+  | 'list'
+  | 'cliNotice'
+  | 'review'
+  | 'launch'
+  | 'sidebar'
+  | 'branch'
+  | 'handoff'
+  | 'repick'
+  | 'restored'
+  | 'cliDefault'
+  | 'failed';
+/** 採用経路の1行。値は拡張ホストでマスク済み。開ける設定は無い。 */
+export type AgySettingSource = Omit<McSettingSource, 'origin'> & { origin: AgySettingOrigin };
 export interface Choice {
   id: string;
   name: string;
@@ -38,6 +55,8 @@ export interface State {
   turnSummary: boolean;
   autoHandoff: boolean;
   autoApprove: boolean;
+  /** モデル・実行モードの採用経路（新しい順）。 */
+  origins?: Record<'model' | 'mode', AgySettingSource[]>;
 }
 export type Event =
   | { type: 'question'; detail: import('../webview/missionControl/protocol').McApprovalDetail }
