@@ -1,0 +1,173 @@
+import { lstat, readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { antigravitySkillRoots } from '../configSync/reader';
+import {
+  buildCapabilitiesView,
+  type CapabilitiesView,
+  type CapabilityCandidate,
+} from '../provider/capabilities';
+import { sidebarMcp } from './sidebarMcp';
+
+/**
+ * Antigravityの会話で使えるスキル・MCPサーバーの一覧を作る（Issue #2404）。
+ *
+ * agy（1.6.1で実測）はACPでMCPサーバーやツールの登録状態を返さない。`session/new`の後に届く
+ * `available_commands_update`は名前と説明だけで、組み込みのコマンドとスキルが混ざっている。
+ * このため、実行時の照合はスキルだけ行い、MCPサーバーは「未対応」とする。一覧を作るために
+ * ツールを実行したり、CLIへ問い合わせたりはしない。
+ */
+
+/** 拡張機能が`session/new`で自分から渡したMCPサーバーの提供元。 */
+export const EXTENSION_MCP_ORIGIN = 'extension';
+
+export const MCP_UNSUPPORTED_REASON =
+  'AntigravityはACPでMCPサーバーとツールの登録状態を知らせないため、確かめられない（未対応）';
+
+export const COMMANDS_MIXED_WARNING =
+  '実行時のスキルは、Antigravityが知らせるスラッシュコマンドの名前と照合しています。提供元が unknown の項目には、組み込みのコマンドも含まれます。';
+
+export type SkillScope = 'user' | 'workspace';
+
+/** MCPの設定1件（設定の範囲ごとに読めなかったときは`error`）。接続方法などの設定本文は持たない。 */
+export type McpSetting = { name: string; scope: SkillScope; enabled: boolean } | { error: string };
+
+export interface SkillNames {
+  scope: SkillScope;
+  names: readonly string[];
+}
+
+export interface AntigravityCapabilityMaterial {
+  mcpSettings: readonly McpSetting[];
+  /** 拡張機能がこの会話の`session/new`・`session/load`で渡したMCPサーバーの名前。 */
+  injectedMcp: readonly string[];
+  skills: readonly SkillNames[];
+  /** 読めなかったスキルの置き場の説明。 */
+  skillErrors: readonly string[];
+  /** 最後に届いた`available_commands_update`の名前。まだ届いていなければ`undefined`。 */
+  availableCommands: readonly string[] | undefined;
+  capturedAt: number;
+}
+
+/** 材料から、起動予定と実行時の2段階の一覧を組み立てる。 */
+export function antigravityCapabilitiesView(m: AntigravityCapabilityMaterial): CapabilitiesView {
+  const candidates: CapabilityCandidate[] = [];
+  const warnings: string[] = [];
+  for (const setting of m.mcpSettings) {
+    if ('error' in setting) {
+      warnings.push(setting.error);
+      continue;
+    }
+    candidates.push({
+      kind: 'mcpServer',
+      origin: setting.scope,
+      name: setting.name,
+      enabled: setting.enabled,
+    });
+  }
+  for (const name of m.injectedMcp) {
+    candidates.push({ kind: 'mcpServer', origin: EXTENSION_MCP_ORIGIN, name, enabled: true });
+  }
+  for (const group of m.skills) {
+    for (const name of group.names) {
+      candidates.push({ kind: 'skill', origin: group.scope, name, enabled: true });
+    }
+  }
+  warnings.push(...m.skillErrors);
+  if (m.availableCommands !== undefined) {
+    warnings.push(COMMANDS_MIXED_WARNING);
+  }
+  return buildCapabilitiesView({
+    candidates,
+    warnings,
+    observation: {
+      mcpServers: undefined,
+      // 一覧がまだ届いていなければ、候補は確認中（起動後の一覧にまだ出ていない）のままにする
+      skills: { ok: true, value: m.availableCommands ?? [] },
+      plugins: undefined,
+      builtinTools: undefined,
+      unsupportedReason: MCP_UNSUPPORTED_REASON,
+    },
+    capturedAt: m.capturedAt,
+    allFailed: false,
+  });
+}
+
+const SCOPE_LABELS: Record<SkillScope, string> = {
+  user: 'ユーザー',
+  workspace: 'ワークスペース',
+};
+
+/**
+ * 置き場の直下で`SKILL.md`を持つディレクトリの名前を返す。シンボリックリンクはたどらない。
+ * 置き場が無ければ空。読めなければ`undefined`。
+ */
+async function skillNamesIn(root: string): Promise<string[] | undefined> {
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? [] : undefined;
+  }
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    try {
+      if ((await lstat(join(root, entry.name, 'SKILL.md'))).isFile()) names.push(entry.name);
+    } catch {
+      // SKILL.mdの無いディレクトリはスキルではない
+    }
+  }
+  return names.sort();
+}
+
+/** 範囲ごとにスキルの名前を集める。同じ範囲の同名は1つにする。 */
+export async function readSkillNames(
+  roots: readonly { scope: SkillScope; root: string }[],
+): Promise<{ skills: SkillNames[]; errors: string[] }> {
+  const byScope = new Map<SkillScope, Set<string>>();
+  const errors = new Set<string>();
+  for (const { scope, root } of roots) {
+    const names = await skillNamesIn(root);
+    if (names === undefined) {
+      errors.add(`${SCOPE_LABELS[scope]}のスキルの置き場を読めません`);
+      continue;
+    }
+    const seen = byScope.get(scope) ?? new Set<string>();
+    for (const name of names) seen.add(name);
+    byScope.set(scope, seen);
+  }
+  const skills = [...byScope].map(([scope, names]) => ({ scope, names: [...names] }));
+  return { skills, errors: [...errors] };
+}
+
+/** 会話の作業フォルダーと、タブが控えた材料から一覧を作る。 */
+export async function readAntigravityCapabilities(input: {
+  cwd: string;
+  injectedMcp: readonly string[];
+  availableCommands: readonly string[] | undefined;
+  now?: () => number;
+}): Promise<CapabilitiesView> {
+  const home = homedir();
+  const [mcp, skillNames] = await Promise.all([
+    sidebarMcp(input.cwd, []),
+    readSkillNames([
+      ...antigravitySkillRoots(home).map((root) => ({ scope: 'user' as const, root })),
+      { scope: 'workspace', root: join(input.cwd, '.agents', 'skills') },
+    ]),
+  ]);
+  // 接続方法・版など設定本文に由来する値は画面へ渡さない
+  const mcpSettings: McpSetting[] = mcp.map((item) =>
+    'error' in item
+      ? { error: item.error }
+      : { name: item.name, scope: item.scope, enabled: item.enabled },
+  );
+  return antigravityCapabilitiesView({
+    mcpSettings,
+    injectedMcp: input.injectedMcp,
+    skills: skillNames.skills,
+    skillErrors: skillNames.errors,
+    availableCommands: input.availableCommands,
+    capturedAt: (input.now ?? Date.now)(),
+  });
+}
