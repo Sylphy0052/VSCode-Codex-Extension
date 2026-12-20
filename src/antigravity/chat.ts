@@ -586,6 +586,8 @@ export class AntigravityChats {
     onRef({ provider: 'antigravity', sessionId });
     const tab = (): Chat | undefined => this.tabOf(sessionId);
     const closed = (): Error => new Error('交代先の会話が閉じられました');
+    /** 閉じたタブのagyのうち、終わったと確かめられていないもの。 */
+    const lingering: Promise<unknown>[] = [];
     return {
       ref: { provider: 'antigravity', sessionId },
       state: () => tab()?.receiptState(),
@@ -598,15 +600,35 @@ export class AntigravityChats {
       prepare: async () => {
         const current = tab();
         if (!current) throw closed();
-        await current.closeForTakeover();
-        await this.openTakeoverTab(cwd, { kind: 'load', sessionId, takeover: 'prepared' });
+        const exited = current.agyExited;
+        try {
+          await current.closeForTakeover();
+        } catch (error) {
+          if (exited) lingering.push(exited);
+          throw error;
+        }
+        await this.openTakeoverTab(cwd, { kind: 'load', sessionId, takeover: 'prepared' }, (p) =>
+          lingering.push(p),
+        );
       },
       activate: () => tab()?.activateTakeover(),
-      stop: async () => (await tab()?.stopTakeover()) ?? true,
+      // 開き直しで閉じたタブのagyも、終わったと確かめられるまで「止めた」としない
+      stop: async () => {
+        const stopped = (await tab()?.stopTakeover()) ?? true;
+        const waits = lingering.splice(0);
+        const gone = await Promise.all(waits.map((p) => settlesWithin(p, REOPEN_EXIT_WAIT_MS)));
+        lingering.push(...waits.filter((_, i) => !gone[i]));
+        return stopped && lingering.length === 0;
+      },
     };
   }
 
-  private async openTakeoverTab(cwd: string, source: Source): Promise<string> {
+  /** 開けなかったときは、タブを閉じ、起動しかけたagyの終わりを`onLingering`へ渡す。 */
+  private async openTakeoverTab(
+    cwd: string,
+    source: Source,
+    onLingering?: (exited: Promise<unknown>) => void,
+  ): Promise<string> {
     const panel = vscode.window.createWebviewPanel(
       viewType,
       'Antigravity',
@@ -617,7 +639,9 @@ export class AntigravityChats {
     try {
       return await chat.startTakeover();
     } catch (error) {
+      const exited = chat.agyExited;
       panel.dispose();
+      if (exited) onLingering?.(exited);
       throw error;
     }
   }
@@ -1529,6 +1553,7 @@ class Chat implements ActiveComposerTarget {
     const message = { type: 'send' as const, text, model: state.model, mode: state.mode };
     // 拒否を外すのは、送れるかの確認と送信の開始が同期で進む間だけ
     this.takeoverDelivering = true;
+    const endsBefore = this.turnEnds;
     let sent: Promise<unknown>;
     try {
       this.checkSend(state, message);
@@ -1536,7 +1561,19 @@ class Chat implements ActiveComposerTarget {
     } finally {
       this.takeoverDelivering = false;
     }
-    void sent.catch((e: unknown) => this.post({ type: 'error', text: reason(e) }));
+    void sent.catch((e: unknown) => {
+      // ターンを始める前に失敗したら、受領を待つ側が期限まで待たないよう、失敗したターンとして数える
+      if (this.turnEnds === endsBefore && !this.turns) {
+        this.turnEnds++;
+        this.lastTurnFailed = true;
+      }
+      this.post({ type: 'error', text: reason(e) });
+    });
+  }
+
+  /** 動いているagyが終わると解決する。agyに接続していなければ`undefined`。 */
+  get agyExited(): Promise<unknown> | undefined {
+    return this.acp?.exited;
   }
 
   /** 隔離を外して開き直すため、タブを閉じてagyの終了を待つ。終わらなければ例外。 */

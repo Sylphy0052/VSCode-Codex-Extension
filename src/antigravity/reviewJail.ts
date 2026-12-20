@@ -159,15 +159,26 @@ function buildJail(home: string, cwd: string, hideMcp = false): ReviewJail {
   if (contains(state, realpathSync(cwd))) {
     throw new Error('作業フォルダーがAntigravityの記録の置き場の中にあるため、隔離できません');
   }
-  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'agy-review-')));
-  // 空の設定は書ける`tmp`の外に置く。中から書き換えて、覆った設定を差し替えられないように
-  const hidden = hideMcp ? realpathSync(mkdtempSync(join(tmpdir(), 'agy-takeover-'))) : undefined;
-  const masks = hidden === undefined ? [] : mcpMasks(home, cwd, hidden);
   const remove = (dir: string): void => {
     void rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(
       () => undefined,
     );
   };
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'agy-review-')));
+  let hidden: string | undefined;
+  let masks: string[] = [];
+  try {
+    // 空の設定は書ける`tmp`の外に置く。中から書き換えて、覆った設定を差し替えられないように
+    if (hideMcp) {
+      hidden = realpathSync(mkdtempSync(join(tmpdir(), 'agy-takeover-')));
+      masks = mcpMasks(home, cwd, hidden);
+    }
+  } catch (error) {
+    // 隔離を返せないので、作った一時フォルダーはここで片付ける
+    remove(tmp);
+    if (hidden !== undefined) remove(hidden);
+    throw error;
+  }
   return {
     wrap: (file, args) => ({
       file: 'bwrap',

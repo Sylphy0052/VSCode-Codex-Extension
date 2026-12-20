@@ -495,6 +495,22 @@ describe('Antigravityの担当CLIの交代（Issue #2428）', () => {
       expect(prompts()).toEqual([]);
     });
 
+    it('prepare で閉じたタブの agy が終わらなければ、prepare は例外にし、stop は false を返す', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { successor } = await openReceiving();
+      bridge.neverExit = true;
+      const prepared = successor.prepare();
+      const failed = expect(prepared).rejects.toThrow('終わらない');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      // タブは閉じていて、開き直してもいない
+      expect(successor.state()).toBeUndefined();
+      expect(calls('session/load')).toEqual([]);
+      const stopped = successor.stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(stopped).resolves.toBe(false);
+    });
+
     it('タブが既に無ければ、stop は true を返す', async () => {
       const { successor } = await openReceiving();
       panels()[0]?.dispose();
