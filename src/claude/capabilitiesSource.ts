@@ -114,10 +114,15 @@ export function readMcpStatusCapabilities(payload: unknown): McpStatusCapabiliti
 
 /**
  * 接頭辞付きの名前を寄せてよい候補の出どころ。`reload_skills`の説明文に注記が無いもの
- * （`unknown`）と、プラグイン由来と判別できたもの（`plugin`）。ユーザー定義・プロジェクト定義の
- * スキルは`init`でも接頭辞なしで届くので、プラグインの同名スキルを寄せると取り違える。
+ * （`unknown`）だけ。ユーザー定義・プロジェクト定義のスキルは`init`でも接頭辞なしで届くので、
+ * プラグインの同名スキルを寄せると取り違える。プラグイン由来（`plugin`・`extension`）と判別
+ * できる候補は名前に接頭辞が付いており、そのままで突き合う。
+ *
+ * `unknown`にはCLI同梱のスキル（`dataviz`など）も入る。同梱の`dataviz`が実行時の一覧に無く、
+ * 別プラグインの`x:dataviz`だけがあると、それを`dataviz`へ寄せて使えると出す。応答に両者を
+ * 見分ける材料が無いため、この狭い場合は受け入れる。
  */
-const ALIGNABLE_SKILL_ORIGINS: ReadonlySet<string> = new Set(['unknown', 'plugin']);
+const ALIGNABLE_SKILL_ORIGINS: ReadonlySet<string> = new Set(['unknown']);
 
 /** `alignPluginSkillNames`へ渡す、`reload_skills`由来のスキル候補。 */
 export interface SkillCandidateName {
@@ -135,7 +140,7 @@ export interface SkillCandidateName {
  * 使えるのに確認中と出る。
  *
  * `<接頭辞>:<名前>`（最初の`:`で分ける）を候補の`<名前>`へ寄せるのは、取り違えようがない場合に限る。
- * - 出どころが`unknown`か`plugin`の候補に、接頭辞なしの`<名前>`がある
+ * - 出どころが`unknown`の候補に、接頭辞なしの`<名前>`がある
  * - `<接頭辞>:<名前>`そのものは候補に無い
  * - 実行時の一覧に、接頭辞なしの`<名前>`が無く、候補に無い接頭辞付きの`<名前>`が1つだけ
  *

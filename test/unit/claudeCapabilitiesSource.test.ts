@@ -82,10 +82,10 @@ describe('alignPluginSkillNames（#2660）', () => {
   it('候補が接頭辞なしで、実行時だけプラグイン接頭辞付きなら候補名へそろえる', () => {
     expect(
       alignPluginSkillNames(
-        [unknown('pdf'), { name: 'p', origin: 'plugin' }, unknown('own')],
-        ['anthropic-skills:pdf', 'x:p', 'own', 'extra'],
+        [unknown('pdf'), unknown('own')],
+        ['anthropic-skills:pdf', 'own', 'extra'],
       ),
-    ).toEqual(['pdf', 'p', 'own', 'extra']);
+    ).toEqual(['pdf', 'own', 'extra']);
   });
 
   it('ユーザー定義・プロジェクト定義の候補へは寄せない', () => {
