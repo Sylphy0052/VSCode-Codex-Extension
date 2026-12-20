@@ -826,7 +826,6 @@ class Chat implements ActiveComposerTarget {
       throw new Error('割り込みの指示がもう1件待っています。送られてから次を送ってください。');
     // 止める前に確かめる。送れない指示のために応答を止めない
     this.checkSend(state, message);
-    this.interruptReturned = undefined;
     this.interruptNext = message;
     try {
       await this.handle({ type: 'stop' });
@@ -834,12 +833,8 @@ class Chat implements ActiveComposerTarget {
       this.interruptNext = undefined;
       throw e;
     }
-    // 待つ間に応答が終わっていれば、finallyがもう送ったか、送れずに入力欄へ戻している
-    if (this.interruptNext !== message) {
-      if (this.interruptReturned !== message) return 'sent';
-      this.interruptReturned = undefined;
-      throw new Error('割り込みの指示を送れず、タブの入力欄に戻しました。タブを確かめてください。');
-    }
+    // 待つ間に応答が終わっていれば、finallyがもう送っている
+    if (this.interruptNext !== message) return 'sent';
     if (!this.stopping) {
       this.interruptNext = undefined;
       throw new Error('応答を止められませんでした。タブを確かめてください。');
@@ -850,31 +845,21 @@ class Chat implements ActiveComposerTarget {
   }
 
   /**
-   * 応答が終わったときに、割り込みの1件を取り出す（1回だけ）。CLIとの接続が切れたときや、
-   * 文書レビューの応答中は送らず、本文をタブの入力欄へ戻す。
+   * 応答が終わったときに、割り込みの1件を取り出す（1回だけ）。CLIとの接続が切れていれば送らず、
+   * 本文をタブの入力欄へ戻す。
    */
   private takeInterrupt(acp: Acp): Extract<Action, { type: 'send' }> | undefined {
     const message = this.interruptNext;
     if (!message) return undefined;
     this.interruptNext = undefined;
-    const connected =
-      this.live && this.acp === acp && !this.abort.signal.aborted && !!this.endpoint()?.process;
-    if (connected && !this.review?.busy) return message;
-    this.returnInterrupt(
-      message,
-      connected
-        ? '文書レビューの応答中のため、割り込みの指示を入力欄に戻しました。'
-        : 'CLIとの接続が切れたため、割り込みの指示を入力欄に戻しました。',
-    );
-    return undefined;
-  }
-
-  /** 割り込みの1件を送らずに、本文をタブの入力欄へ戻す。 */
-  private returnInterrupt(message: Extract<Action, { type: 'send' }>, text: string): void {
-    this.interruptReturned = message;
+    if (this.live && this.acp === acp && !this.abort.signal.aborted && this.endpoint()?.process)
+      return message;
     this.post({ type: 'insert', text: message.text });
-    this.post({ type: 'error', text });
-    this.manager.onSessionsChanged?.();
+    this.post({
+      type: 'error',
+      text: 'CLIとの接続が切れたため、割り込みの指示を入力欄に戻しました。',
+    });
+    return undefined;
   }
 
   /** 割り込みの1件を送る。待ち行列は残し、この1件の後に続ける。 */
@@ -992,8 +977,6 @@ class Chat implements ActiveComposerTarget {
    * 止まったのを確かめてから1回だけ送る。待ち行列の指示より先に送り、待ち行列はそのまま残す。
    */
   private interruptNext: Extract<Action, { type: 'send' }> | undefined;
-  /** 送らずに入力欄へ戻した割り込みの1件。受け付けを待つ一覧へ、送れなかったと返すために使う。 */
-  private interruptReturned: Extract<Action, { type: 'send' }> | undefined;
   private handedOff = false;
   private started = false;
   private locked = false;
@@ -1969,8 +1952,7 @@ class Chat implements ActiveComposerTarget {
         const response = this.automation.reportAnswer;
         const next = this.automation.finish(
           success,
-          // 割り込みの1件を送るときは、引き継ぎを始めない
-          state.autoHandoff && !this.handedOff && !this.queue.length && !this.interruptNext,
+          state.autoHandoff && !this.handedOff && !this.queue.length,
         );
         const record = () => {
           if (
