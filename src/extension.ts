@@ -201,7 +201,11 @@ import type { TakeoverProvider } from './webview/missionControl/takeoverProtocol
 import { readUncommittedChanges } from './view/missionControlTakeover';
 import { Restorer } from './restore/restorer';
 import { removeStaleTempDirs } from './candidates/patch';
-import { CandidateComparisons, type CandidateSession } from './candidates/service';
+import {
+  CandidateComparisons,
+  candidateSessionOf,
+  type CandidateSession,
+} from './candidates/service';
 import { runVerifyCommand } from './verification/commandRunner';
 import { captureSourceIdentity } from './verification/sourceIdentity';
 import { spawnDevServer } from './process/devServerSpawn';
@@ -316,7 +320,7 @@ import {
   LastOutputTracker,
   outputFingerprint,
 } from './view/missionControlModel';
-import { toBrowserLauncher } from './view/antigravityLaunch';
+import { launchAntigravityCandidate, toBrowserLauncher } from './view/antigravityLaunch';
 import {
   createMissionControlLauncher,
   readMissionControlReplyWaitMs,
@@ -3679,11 +3683,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           ? claudeChat.getChatState(threadId)?.sessionCost?.totalCostUsd
           : undefined,
     })),
-    ...[...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()].flatMap(
-      ({ provider, threadId, cwd, request }) =>
-        provider === 'antigravity'
-          ? []
-          : [{ provider, threadId, cwd, busy: request !== undefined, needsReply: false }],
+    ...[...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()].map(
+      candidateSessionOf,
     ),
   ];
   // 画面を閉じても案の順番を進めるので、画面とは別に持つ（Issue #2439）
@@ -3711,6 +3712,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         ? { ok: false, error: '会話を開けませんでした。' }
         : { ok: true, threadId: result.threadId };
     },
+    launchAntigravity: (request) => launchAntigravityCandidate(missionControlLauncher, request),
     confirm: async ({ message, detail, button }) =>
       (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button,
     unsaved: (root) =>

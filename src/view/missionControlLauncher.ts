@@ -199,15 +199,30 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
           antigravityModels: (cwd: string) => readAntigravityModels(cwd, { antigravity, warn }),
           async launchAntigravity(
             request: McAntigravityLaunchRequest,
-            { canChoose } = { canChoose: true },
+            {
+              canChoose = true,
+              allowAnyMode,
+              background,
+              recordGivenWorktree,
+              remember = true,
+            } = {},
           ) {
-            const result = await launchAntigravitySession(request, canChoose, {
-              antigravity,
-              createWorktree: (cwd) => createSessionWorktree(cwd, worktreeDeps),
-              removeWorktree: (cwd) => removeUnusedSessionWorktree(cwd, worktreeDeps),
-              warn,
-            });
-            if (!result.ok) return result;
+            const result = await launchAntigravitySession(
+              request,
+              canChoose,
+              {
+                antigravity,
+                createWorktree: (cwd) => createSessionWorktree(cwd, worktreeDeps),
+                removeWorktree: (cwd) => removeUnusedSessionWorktree(cwd, worktreeDeps),
+                warn,
+              },
+              {
+                ...(background === undefined ? {} : { background }),
+                ...(allowAnyMode === undefined ? {} : { allowAnyMode }),
+                ...(recordGivenWorktree === undefined ? {} : { recordGivenWorktree }),
+              },
+            );
+            if (!result.ok || !remember) return result;
             try {
               await deps.globalState.update(
                 RECENT_REPOS_KEY,

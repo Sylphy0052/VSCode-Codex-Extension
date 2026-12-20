@@ -12,6 +12,8 @@ const bridge = vi.hoisted(() => ({
   hasCli: true,
   createPanel: vi.fn(),
   disposePanel: vi.fn(),
+  executeCommand: vi.fn(async () => undefined),
+  activeTabGroup: undefined as unknown,
   closePanel: undefined as (() => void) | undefined,
   receive: undefined as ((message: unknown) => void) | undefined,
   postMessage: vi.fn(),
@@ -44,7 +46,14 @@ vi.mock('vscode', () => ({
       get: (key: string) => (key === 'missionControl.tokenPrices' ? bridge.prices : undefined),
     }),
   },
-  commands: { registerCommand: vi.fn() },
+  commands: { registerCommand: vi.fn(), executeCommand: bridge.executeCommand },
+  TabInputText: class {
+    constructor(readonly uri: unknown) {}
+  },
+  TabInputTextDiff: class {},
+  TabInputCustom: class {},
+  TabInputNotebook: class {},
+  TabInputWebview: class {},
   CancellationTokenSource: class {
     token = { isCancellationRequested: false };
     cancel() {
@@ -59,6 +68,12 @@ vi.mock('vscode', () => ({
     showWarningMessage: vi.fn(),
     showQuickPick: bridge.showQuickPick,
     registerWebviewPanelSerializer: vi.fn(),
+    tabGroups: {
+      get activeTabGroup() {
+        return bridge.activeTabGroup;
+      },
+      all: [],
+    },
     createWebviewPanel: (...args: unknown[]) => {
       bridge.createPanel(...args);
       let closed: () => void = () => undefined;
@@ -146,7 +161,7 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
   beforeEach(() => {
     vi.clearAllMocks();
     bridge.showQuickPick.mockReset();
-    Object.assign(bridge, { trusted: true, hasCli: true });
+    Object.assign(bridge, { trusted: true, hasCli: true, activeTabGroup: undefined });
     agy();
     chats = new AntigravityChats(
       { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
@@ -183,6 +198,33 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
     expect(bridge.showQuickPick).not.toHaveBeenCalled();
   });
 
+  it('背面で始めると、フォーカスを移さずに開き、見ていたタブを表示し直す（Issue #2439）', async () => {
+    const { TabInputText } = await import('vscode');
+    const uri = { fsPath: 'a.ts' };
+    bridge.activeTabGroup = {
+      viewColumn: 1,
+      activeTab: { input: new TabInputText(uri as never), isPreview: false },
+    };
+    await expect(launch({ background: true })).resolves.toBe('s');
+    expect(bridge.createPanel.mock.calls[0]?.[2]).toEqual({ viewColumn: 1, preserveFocus: true });
+    expect(bridge.executeCommand).toHaveBeenCalledWith('vscode.open', uri, {
+      viewColumn: 1,
+      preserveFocus: true,
+      preview: false,
+    });
+  });
+
+  it('背面の指定が無ければ、見ていたタブを表示し直さない', async () => {
+    const { TabInputText } = await import('vscode');
+    bridge.activeTabGroup = {
+      viewColumn: 1,
+      activeTab: { input: new TabInputText({} as never), isPreview: false },
+    };
+    await launch();
+    expect(bridge.createPanel.mock.calls[0]?.[2]).toBe(1);
+    expect(bridge.executeCommand).not.toHaveBeenCalled();
+  });
+
   it('空の指定はCLIの既定のまま使い、下書きは送らずに入力欄へ入れる', async () => {
     await launch({ model: '', mode: '', prompt: '', draft: '下書き' });
     bridge.receive?.({ type: 'ready' });
@@ -212,6 +254,42 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
     expect(bridge.showQuickPick).not.toHaveBeenCalled();
     expect(calls('session/prompt')).toEqual([]);
     expect(bridge.disposePanel).toHaveBeenCalled();
+  });
+
+  it('VS Codeで選んだ設定のまま始める案は、選び直しを求めずに自動承認の実行モードでも始める（Issue #2439）', async () => {
+    agy({
+      'session/new': () => ({
+        sessionId: 's',
+        models: { currentModelId: 'm', availableModels: [{ modelId: 'm' }] },
+        modes: {
+          currentModeId: 'default',
+          availableModes: [{ id: 'default' }, { id: 'plan' }, { id: 'auto' }],
+        },
+      }),
+    });
+    await expect(launch({ mode: 'auto', canChoose: false, allowAnyMode: true })).resolves.toBe('s');
+    expect(bridge.showQuickPick).not.toHaveBeenCalled();
+    expect(calls('session/set_mode')).toEqual([{ sessionId: 's', modeId: 'auto' }]);
+    expect(calls('session/prompt')).toEqual([
+      { sessionId: 's', prompt: [{ type: 'text', text: '依頼' }] },
+    ]);
+  });
+
+  it('VS Codeで選んだ設定のまま始める案でも、使えないモデルは選び直しを求めず失敗にする', async () => {
+    await expect(
+      launch({ model: 'cli-only', canChoose: false, allowAnyMode: true }),
+    ).rejects.toThrow('利用できません');
+    expect(bridge.showQuickPick).not.toHaveBeenCalled();
+    expect(calls('session/prompt')).toEqual([]);
+  });
+
+  it('VS Codeで選んだ設定のまま始める案でも、会話に無い実行モードは選び直しを求めず失敗にする', async () => {
+    await expect(
+      launch({ mode: 'cli-only', canChoose: false, allowAnyMode: true }),
+    ).rejects.toThrow('利用できません');
+    expect(bridge.showQuickPick).not.toHaveBeenCalled();
+    expect(calls('session/set_mode')).toEqual([]);
+    expect(calls('session/prompt')).toEqual([]);
   });
 
   const startsIn = (mode: string) =>

@@ -14,14 +14,16 @@ import { maskOutputTail, outcomeForExitCode } from '../verification/record';
 import type { SourceIdentity } from '../verification/sourceIdentity';
 import {
   MAX_LISTED_FILES,
+  type CandidateAntigravitySettings,
   type CandidateChanges,
   type CandidatePreparation,
+  type CandidateProvider,
   type CandidateStart,
   type CandidateState,
   type CandidateView,
   type ComparisonView,
 } from '../webview/missionControl/candidateProtocol';
-import type { McLaunchRequest, McProvider } from '../webview/missionControl/protocol';
+import type { McLaunchRequest } from '../webview/missionControl/protocol';
 import {
   applyPatch,
   captureCandidate,
@@ -49,13 +51,35 @@ export const START_GRACE_MS = 60_000;
 
 /** 開いている会話のうち、案の状態を決めるのに使う分。 */
 export interface CandidateSession {
-  provider: McProvider;
+  provider: CandidateProvider;
   threadId: string;
   cwd: string;
   busy: boolean;
-  needsReply: boolean;
+  /** 承認か回答を待っている。Antigravityは取れないので`undefined`（分からない）。 */
+  needsReply?: boolean | undefined;
   /** 会話の累計の費用（USD）。 */
   costUsd?: number | undefined;
+}
+
+/**
+ * 共通画面の会話の口から、案の状態を決める分を取り出す。`request`は動いている依頼で、
+ * Codex・Claudeは無ければ`undefined`、Antigravityは無ければ空文字になる。
+ */
+export function candidateSessionOf(endpoint: {
+  provider: CandidateProvider;
+  threadId: string;
+  cwd: string;
+  request: string | undefined;
+}): CandidateSession {
+  const { provider, threadId, cwd, request } = endpoint;
+  return {
+    provider,
+    threadId,
+    cwd,
+    busy: request !== undefined && request !== '',
+    // Antigravityは承認待ちを取れない（実行中として見える）ので、分からないとする
+    needsReply: provider === 'antigravity' ? undefined : false,
+  };
 }
 
 export interface CandidateConfirmation {
@@ -75,6 +99,13 @@ export interface CandidateDeps {
   launch(
     request: McLaunchRequest,
   ): Promise<{ ok: true; threadId: string } | { ok: false; error: string }>;
+  /**
+   * Antigravityの案を始める。作った作業フォルダーを記録してから、会話を開く。開いた会話の実パスを
+   * `cwd`で返す。
+   */
+  launchAntigravity(
+    request: CandidateAntigravitySettings & { cwd: string; prompt: string },
+  ): Promise<{ ok: true; threadId: string; cwd: string } | { ok: false; error: string }>;
   confirm(confirmation: CandidateConfirmation): Promise<boolean>;
   /** 適用先にある、保存していないファイル。 */
   unsaved(root: string): string[];
@@ -596,18 +627,36 @@ export class CandidateComparisons {
     try {
       const created = await this.deps.createWorktree(comparison.root, comparison.base);
       if (!created.ok) throw new Error(created.error);
-      // 会話が開く前に覚える。開いた直後の状態の変化と利用量を、この案のものとして受け取る
+      // 会話が開く前に覚える。開いた直後の状態の変化と利用量を、この案のものとして受け取る。
+      // Antigravityの会話は実パスで作業フォルダーを報告するので、起動中や起動に失敗したときも
+      // 照らし合わせられるよう先に実パスにする（実パスを取れなくても作業フォルダーは覚えておく）
       candidate.cwd = created.cwd;
+      if (candidate.spec.provider === 'antigravity') {
+        candidate.cwd = await this.deps.realpath(created.cwd);
+      }
       candidate.startedAt = this.deps.now();
       this.save();
       if (this.disposed) return;
-      const opened = await this.deps.launch({
-        ...candidate.spec.settings,
-        provider: candidate.spec.provider,
-        cwd: created.cwd,
-        prompt: comparison.prompt,
-        worktree: false,
-      });
+      const { spec } = candidate;
+      let opened: { ok: true; threadId: string } | { ok: false; error: string };
+      if (spec.provider === 'antigravity') {
+        const result = await this.deps.launchAntigravity({
+          ...spec.settings,
+          cwd: created.cwd,
+          prompt: comparison.prompt,
+        });
+        // Antigravityは実パスで開くので、会話の作業フォルダーと照らし合わせられるよう合わせる
+        if (result.ok) candidate.cwd = result.cwd;
+        opened = result;
+      } else {
+        opened = await this.deps.launch({
+          ...spec.settings,
+          provider: spec.provider,
+          cwd: created.cwd,
+          prompt: comparison.prompt,
+          worktree: false,
+        });
+      }
       if (!opened.ok) throw new Error(opened.error);
       if (!candidate.threads.includes(opened.threadId)) {
         candidate.threads = [...candidate.threads, opened.threadId];
@@ -689,9 +738,18 @@ export class CandidateComparisons {
           id: candidate.id,
           label: `案${candidate.id}`,
           provider: spec.provider,
-          model: [spec.settings.model, spec.settings.effort].filter(Boolean).join(' / '),
+          model: (spec.provider === 'antigravity'
+            ? [spec.settings.model, spec.settings.mode]
+            : [spec.settings.model, spec.settings.effort]
+          )
+            .filter(Boolean)
+            .join(' / '),
           state: this.stateOf(candidate, sessions),
-          needsReply: sessions.some((s) => s.cwd === candidate.cwd && s.needsReply),
+          // Antigravityは承認待ちを取れない。false（待っていない）と区別して「分からない」にする
+          needsReply:
+            spec.provider === 'antigravity'
+              ? undefined
+              : sessions.some((s) => s.cwd === candidate.cwd && s.needsReply === true),
           error: candidate.error,
           cwd: candidate.cwd,
           threadId: candidate.threads.at(-1),

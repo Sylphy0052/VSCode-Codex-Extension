@@ -72,7 +72,9 @@ function isCandidate(value: unknown): value is StoredCandidate {
     Array.isArray(value.threads) &&
     isRecord(value.turns) &&
     isRecord(value.spec) &&
-    (value.spec.provider === 'codex' || value.spec.provider === 'claude') &&
+    (value.spec.provider === 'codex' ||
+      value.spec.provider === 'claude' ||
+      value.spec.provider === 'antigravity') &&
     isRecord(value.spec.settings)
   );
 }

@@ -7,7 +7,9 @@ import {
   DEFAULT_PARALLEL,
   MAX_CANDIDATES,
   MIN_CANDIDATES,
+  type CandidateAntigravitySettings,
   type CandidatePreparation,
+  type CandidateProvider,
   type CandidateRequest,
   type CandidateResult,
   type CandidateSpec,
@@ -15,23 +17,71 @@ import {
   type CandidateView,
   type ComparisonView,
 } from './candidateProtocol';
+import { AntigravityFields, useAntigravityModels } from './antigravityLaunch';
 import { DiffView } from './diffView';
 import { LaunchSettingsFields, normalizeLaunchSettings } from './lifecycle';
 import { formatCost, formatElapsed, formatTokens } from './logic';
-import type { McLaunchChoices, McLaunchRepo, McProvider } from './protocol';
+import type { McLaunchChoices, McLaunchRepo } from './protocol';
 
 const POLL_MS = 2_000;
-const PROVIDERS: readonly McProvider[] = ['claude', 'codex'];
-const PROVIDER_TEXT: Record<McProvider, string> = { claude: 'Claude', codex: 'Codex' };
+const PROVIDERS: readonly CandidateProvider[] = ['claude', 'codex', 'antigravity'];
+const PROVIDER_TEXT: Record<CandidateProvider, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
 
-interface Row extends CandidateSpec {
-  key: number;
+type Row = CandidateSpec & { key: number };
+
+/** CLIを替えた案。設定の形が違うので引き継がず、同じCLIなら候補に無い値だけ外す。 */
+function switchProvider(
+  row: Row,
+  provider: CandidateProvider,
+  choices: McLaunchChoices | undefined,
+): Row {
+  if (provider === 'antigravity') {
+    return row.provider === 'antigravity' ? row : { key: row.key, provider, settings: {} };
+  }
+  return {
+    key: row.key,
+    provider,
+    settings: normalizeLaunchSettings(
+      provider,
+      row.provider === 'antigravity' ? {} : row.settings,
+      choices,
+    ),
+  };
+}
+
+/** Antigravityの案のモデルと実行モード。モデルの候補は、この案を選んだときだけ聞く。 */
+function AntigravityRowFields(props: {
+  bridge: Bridge;
+  cwd: string;
+  value: CandidateAntigravitySettings;
+  disabled: boolean;
+  onChange: (next: CandidateAntigravitySettings) => void;
+}): JSX.Element {
+  const models = useAntigravityModels(props.bridge, props.cwd === '' ? undefined : props.cwd);
+  return (
+    <>
+      <AntigravityFields
+        browser={props.bridge.browser === true}
+        models={models}
+        value={props.value}
+        disabled={props.disabled}
+        onChange={props.onChange}
+      />
+      <p class="notice">
+        Antigravityの案は、承認や回答を待っていても「実行中」と表示します。費用は取れません。
+      </p>
+    </>
+  );
 }
 
 /** `onOpen`は、案の会話を一覧で選ぶ。 */
 export function CandidateDialog(props: {
   bridge: Bridge;
-  onOpen: (provider: McProvider, threadId: string) => void;
+  onOpen: (provider: CandidateProvider, threadId: string) => void;
   onClose: () => void;
 }): JSX.Element {
   const { bridge } = props;
@@ -243,8 +293,8 @@ function StartForm(props: {
     setRepos((list = []) => [repo, ...list.filter((item) => item.path !== repo.path)]);
     setCwd(repo.path);
   };
-  const patch = (key: number, change: Partial<CandidateSpec>): void =>
-    setRows((list) => list.map((row) => (row.key === key ? { ...row, ...change } : row)));
+  const patch = (key: number, change: (row: Row) => Row): void =>
+    setRows((list) => list.map((row) => (row.key === key ? change(row) : row)));
   const tokenLimit = limit.trim() === '' ? undefined : Number(limit);
   const limitInvalid =
     tokenLimit !== undefined && !(Number.isSafeInteger(tokenLimit) && tokenLimit > 0);
@@ -310,10 +360,7 @@ function StartForm(props: {
                   aria-pressed={row.provider === provider}
                   disabled={busy}
                   onClick={() =>
-                    patch(row.key, {
-                      provider,
-                      settings: normalizeLaunchSettings(provider, row.settings, choices),
-                    })
+                    patch(row.key, (current) => switchProvider(current, provider, choices))
                   }
                 >
                   {PROVIDER_TEXT[provider]}
@@ -332,16 +379,30 @@ function StartForm(props: {
               </button>
             ) : null}
           </div>
-          <LaunchSettingsFields
-            choices={choices}
-            provider={row.provider}
-            value={row.settings}
-            disabled={busy}
-            bridge={bridge}
-            hidePresets
-            onChange={(settings) => patch(row.key, { settings })}
-            onProvider={(provider) => patch(row.key, { provider })}
-          />
+          {row.provider === 'antigravity' ? (
+            <AntigravityRowFields
+              bridge={bridge}
+              cwd={cwd}
+              value={row.settings}
+              disabled={busy}
+              onChange={(settings) =>
+                patch(row.key, (current) => ({ ...current, provider: 'antigravity', settings }))
+              }
+            />
+          ) : (
+            <LaunchSettingsFields
+              choices={choices}
+              provider={row.provider}
+              value={row.settings}
+              disabled={busy}
+              bridge={bridge}
+              hidePresets
+              onChange={(settings) =>
+                patch(row.key, (current) => ({ ...current, provider: row.provider, settings }))
+              }
+              onProvider={(provider) => patch(row.key, (current) => ({ ...current, provider }))}
+            />
+          )}
         </fieldset>
       ))}
       {rows.length < MAX_CANDIDATES ? (
@@ -425,7 +486,7 @@ function Comparison(props: {
   busy: boolean;
   onAct: (request: CandidateRequest) => void;
   onPrepare: (candidateId: string) => void;
-  onOpen: (provider: McProvider, threadId: string) => void;
+  onOpen: (provider: CandidateProvider, threadId: string) => void;
 }): JSX.Element {
   const { comparison, busy } = props;
   const { id, candidates, command } = comparison;
@@ -532,6 +593,7 @@ function stateText({ state, needsReply }: CandidateView): string {
     case 'starting':
       return '開始中';
     case 'running':
+      if (needsReply === undefined) return '実行中（承認・回答待ちかは不明）';
       return needsReply ? '承認・回答待ち' : '実行中';
     case 'stopped':
       return '停止';
@@ -558,7 +620,7 @@ function CandidateRow(props: {
   hasCommand: boolean;
   busy: boolean;
   onPrepare: () => void;
-  onOpen: (provider: McProvider, threadId: string) => void;
+  onOpen: (provider: CandidateProvider, threadId: string) => void;
 }): JSX.Element {
   const { candidate, busy } = props;
   const { changes, verdict, threadId, startedAt, stoppedAt } = candidate;
@@ -613,7 +675,13 @@ function CandidateRow(props: {
       </td>
       <td>
         {candidate.tokens === undefined ? '記録なし' : `${formatTokens(candidate.tokens)} tokens`}
-        {candidate.costUsd === undefined ? null : <div>{formatCost(candidate.costUsd)}</div>}
+        {candidate.costUsd === undefined ? (
+          candidate.provider === 'antigravity' ? (
+            <div>費用: 不明</div>
+          ) : null
+        ) : (
+          <div>{formatCost(candidate.costUsd)}</div>
+        )}
       </td>
       <td>
         {startedAt === undefined ? '—' : formatElapsed((stoppedAt ?? Date.now()) - startedAt)}

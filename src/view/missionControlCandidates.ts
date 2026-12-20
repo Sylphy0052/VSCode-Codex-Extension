@@ -54,7 +54,18 @@ function parseStart(raw: Record<string, unknown>): CandidateStart | string {
       worktree: false,
     });
     if (typeof launch === 'string') return launch;
-    if (launch.provider === 'antigravity') return '案には、CodexかClaude Codeを選んでください。';
+    if (launch.provider === 'antigravity') {
+      shared = { cwd: launch.cwd, prompt: launch.prompt };
+      // 指定した項目だけを持たせる。無い項目は保存せず、CLIの既定にする
+      specs.push({
+        provider: 'antigravity',
+        settings: {
+          ...(launch.model === undefined ? {} : { model: launch.model }),
+          ...(launch.mode === undefined ? {} : { mode: launch.mode }),
+        },
+      });
+      continue;
+    }
     const { provider, cwd, prompt, model, effort, approval, profile } = launch;
     if (launch.preset !== undefined || launch.localEndpoint !== undefined) {
       return '案では、プリセットとローカルの推論先を使えません。';

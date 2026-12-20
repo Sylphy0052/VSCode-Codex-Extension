@@ -59,6 +59,10 @@ export interface AntigravityLauncher {
     prompt: string;
     draft: string;
     canChoose: boolean;
+    /** `canChoose`が`false`でも実行モードを絞らない。 */
+    allowAnyMode?: boolean;
+    /** 見ているタブからフォーカスを奪わずに開く。 */
+    background?: boolean;
   }): Promise<string>;
 }
 
@@ -101,10 +105,21 @@ export async function launchAntigravitySession(
   request: McAntigravityLaunchRequest,
   canChoose: boolean,
   deps: AntigravityLaunchDeps,
+  options: {
+    background?: boolean;
+    /** VS Codeで選んだ設定のまま始める。選び直しは出さず、実行モードも絞らない。 */
+    allowAnyMode?: boolean;
+    /** 作成済みのworktreeで始めるので、開く前に記録する（`worktree: false`でも記録が要る）。 */
+    recordGivenWorktree?: boolean;
+  } = {},
 ): Promise<McLaunchResult> {
   const { antigravity } = deps;
-  const problem = antigravity.findLaunchProblem(request.cwd);
-  if (problem !== undefined) return { ok: false, error: problem };
+  // 作成済みのworktreeは記録するまで信頼済みにならないので、ここでは確かめない。記録した後に
+  // `launch`が同じ確認をする
+  if (options.recordGivenWorktree !== true) {
+    const problem = antigravity.findLaunchProblem(request.cwd);
+    if (problem !== undefined) return { ok: false, error: problem };
+  }
   let cwd = request.cwd;
   let createdWorktree: string | undefined;
   if (request.worktree) {
@@ -113,7 +128,9 @@ export async function launchAntigravitySession(
     cwd = createdWorktree = created.cwd;
   }
   try {
-    if (createdWorktree !== undefined) cwd = await antigravity.recordWorktree(cwd);
+    if (createdWorktree !== undefined || options.recordGivenWorktree === true) {
+      cwd = await antigravity.recordWorktree(cwd);
+    }
     const threadId = await antigravity.launch({
       cwd,
       model: request.model ?? '',
@@ -121,6 +138,8 @@ export async function launchAntigravitySession(
       prompt: request.prompt,
       draft: request.draft ?? '',
       canChoose,
+      ...(options.background === true ? { background: true } : {}),
+      ...(options.allowAnyMode === true ? { allowAnyMode: true } : {}),
     });
     return { ok: true, cwd, threadId };
   } catch (e: unknown) {
@@ -146,4 +165,37 @@ export function toBrowserLauncher(launcher: McLaunchPort): McLaunchPort {
       launcher.launchAntigravity?.(request, { canChoose: false }) ??
       Promise.resolve({ ok: false, error: 'Antigravityは使えません' }),
   };
+}
+
+/**
+ * 複数案の比較でAntigravityの案を始める（Issue #2439）。worktreeは作成済みなので、開く前に
+ * 記録する。記録しないと信頼済みの作業フォルダーにならない。設定は案のダイアログ（VS Code）で
+ * 選んだものなので、選び直しは出さないが、実行モードは絞らない。
+ */
+export async function launchAntigravityCandidate(
+  launcher: McLaunchPort,
+  request: { cwd: string; prompt: string; model?: string | undefined; mode?: string | undefined },
+): Promise<{ ok: true; threadId: string; cwd: string } | { ok: false; error: string }> {
+  if (launcher.launchAntigravity === undefined) {
+    return { ok: false, error: 'Antigravityは使えません' };
+  }
+  const { cwd, prompt, model, mode } = request;
+  const result = await launcher.launchAntigravity(
+    {
+      provider: 'antigravity',
+      cwd,
+      prompt,
+      worktree: false,
+      ...(model === undefined ? {} : { model }),
+      ...(mode === undefined ? {} : { mode }),
+    },
+    {
+      canChoose: false,
+      allowAnyMode: true,
+      background: true,
+      remember: false,
+      recordGivenWorktree: true,
+    },
+  );
+  return result.ok ? { ok: true, threadId: result.threadId, cwd: result.cwd } : result;
 }

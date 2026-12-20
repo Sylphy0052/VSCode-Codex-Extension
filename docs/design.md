@@ -10193,7 +10193,7 @@ Mission Controlの起動画面でAntigravityを選ぶと、通常のAntigravity�
 
 #### 型を分ける
 
-`McProvider`は`codex`と`claude`の2択を前提に多くの分岐で使われ、`antigravity`を足すとどちらかとして扱われる。このため`McAntigravityLaunchRequest`を別の型にし、起動の受け口だけが`McAnyLaunchRequest`（2つの合併型）を受け取る。Claude Code・Codexの起動や複数案の比較へ渡すと型エラーになる。Antigravityの要求に推論の強さや承認の方針などの対象外の項目が付いていれば、会話を作る前に項目名を示して断る。
+`McProvider`は`codex`と`claude`の2択を前提に多くの分岐で使われ、`antigravity`を足すとどちらかとして扱われる。このため`McAntigravityLaunchRequest`を別の型にし、起動の受け口だけが`McAnyLaunchRequest`（2つの合併型）を受け取る。Claude Code・Codexの起動へ渡すと型エラーになる。複数案の比較は、案の型だけで`CandidateProvider`（`McProvider`と`antigravity`の合併型）を使い、Antigravityの案はモデルと実行モードだけを持つ（Issue #2439）。Antigravityの要求に推論の強さや承認の方針などの対象外の項目が付いていれば、会話を作る前に項目名を示して断る。
 
 #### 使ってよい作業フォルダー
 
