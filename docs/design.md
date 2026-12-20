@@ -10098,7 +10098,7 @@ Ollamaのソース（`api/types.go`、`server/sched.go`）では、保持期間�
 
 ### 14.118 依頼ごとにモデルを自動で選ぶ（Issue #2426）
 
-Mission ControlのClaude CodeとCodexの会話で、手動で送る直前に、利用者が許可した2つのモデルから一方を選ぶ。有効にした会話だけに効く。Antigravityは、CLIが通知する利用量が1ターン分か会話の累計かを確かめていないため、対応していない。
+Mission ControlのClaude Code、Codex、Antigravityの会話で、手動で送る直前に、利用者が許可した2つのモデルから一方を選ぶ。有効にした会話だけに効く。Antigravityでの違いは末尾の「Antigravityの会話」にある。
 
 | 部品                                          | 役割                                                                           |
 | --------------------------------------------- | ------------------------------------------------------------------------------ |
@@ -10151,6 +10151,19 @@ Mission ControlのClaude CodeとCodexの会話で、手動で送る直前に、�
 | 応答したモデルが違うときの解除                                   | 模擬応答のテストだけ                                                                      | 模擬応答のテストだけ                                      |
 | 切り替え待ちの間の取り消し、手動の変更、別の送信の開始、時間切れ | 模擬応答のテストだけ                                                                      | 別の送信の開始だけ、CLIに依存しない部分を模擬応答でテスト |
 | Antigravity                                                      | 未対応                                                                                    | 未対応                                                    |
+
+#### Antigravityの会話
+
+`src/antigravity/autoModel.ts`の`AgyAutoModel`が、Claude Code・Codexと同じ`AutoModelRunner`へ会話の状態を渡す。送信の関所は`AntigravityChat.sendChosen`で、会話タブの手動送信とMission Controlの一覧からの送信だけが通る。待ち行列と割り込みの送信は選び直さない。
+
+- 利用量: `session/prompt`の応答の`usage`を1ターン分として読む。agy 1.6.1で同じ会話へ3回送ると、`totalTokens`が13,092・13,215・13,338と1ターン分ずつ届いた。`totalTokens`は`inputTokens`（キャッシュ読み取りを除く）、`cachedReadTokens`、`outputTokens`（思考を含む）の和だった
+- 文脈: `usage_update`の通知の`used`と`size`を今の文脈量とモデルの上限に使う。履歴の再生中の通知は使わない
+- 分類しない: Reflexを動かせるのはClaude CodeとCodexだけで、指示文をAntigravityの外へ送らないため。Reflexが無効なときと同じ選び方になる
+- 利用枠を使わない: `agy usage --json`の枠とモデルの対応は説明文にしか書かれておらず、推測になるため
+- 応答したモデルを確かめない: CLIが実際に動いたモデルを知らせないため
+- 切り替え: 既存のモデルの設定変更（`changeSetting`）で行い、拒まれたら送らない。送信に失敗したら、応答中でなければ元のモデルへ戻す。自動選択以外の経路でモデルを変えると解除する
+- 文書レビューの会話はモデルを固定しているので使えない
+- 設定欄は`antigravityDetail.tsx`に`AutoModelRow`を置く。ブラウザー版のMission Controlからも変えられる
 
 ### 14.119 Mission ControlからAntigravityの会話を始める（Issue #2653）
 
