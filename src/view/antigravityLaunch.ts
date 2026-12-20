@@ -114,8 +114,12 @@ export async function launchAntigravitySession(
   } = {},
 ): Promise<McLaunchResult> {
   const { antigravity } = deps;
-  const problem = antigravity.findLaunchProblem(request.cwd);
-  if (problem !== undefined) return { ok: false, error: problem };
+  // 作成済みのworktreeは記録するまで信頼済みにならないので、ここでは確かめない。記録した後に
+  // `launch`が同じ確認をする
+  if (options.recordGivenWorktree !== true) {
+    const problem = antigravity.findLaunchProblem(request.cwd);
+    if (problem !== undefined) return { ok: false, error: problem };
+  }
   let cwd = request.cwd;
   let createdWorktree: string | undefined;
   if (request.worktree) {

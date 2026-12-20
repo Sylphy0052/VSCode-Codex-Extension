@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CandidateComparisons,
   START_GRACE_MS,
+  candidateSessionOf,
   type CandidateDeps,
   type CandidateSession,
 } from '../../src/candidates/service';
@@ -571,6 +572,27 @@ describe('Antigravityの案（Issue #2439）', () => {
     await service.start(agyInput());
     await vi.waitFor(() => expect(states(service)).toEqual(['failed', 'running']));
     expect(service.list()[0]!.candidates[0]!.error).toContain('CLIが落ちました');
+  });
+
+  it('会話の口から状態を読むとき、Antigravityの空の依頼は止まっているとし、承認待ちは分からないとする', () => {
+    const base = { threadId: 't', cwd: '/w' };
+    // Antigravityは動いている依頼が無いと空文字を返す。実行中のままにしない
+    expect(candidateSessionOf({ ...base, provider: 'antigravity', request: '' })).toMatchObject({
+      busy: false,
+      needsReply: undefined,
+    });
+    expect(candidateSessionOf({ ...base, provider: 'antigravity', request: '3' })).toMatchObject({
+      busy: true,
+      needsReply: undefined,
+    });
+    expect(candidateSessionOf({ ...base, provider: 'codex', request: undefined })).toMatchObject({
+      busy: false,
+      needsReply: false,
+    });
+    expect(candidateSessionOf({ ...base, provider: 'claude', request: 'turn1' })).toMatchObject({
+      busy: true,
+      needsReply: false,
+    });
   });
 
   it('保存した記録のproviderは、antigravityを読み込み、知らないCLIの比較は捨てる', () => {

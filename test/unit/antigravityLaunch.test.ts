@@ -173,6 +173,20 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     expect(removeWorktree).not.toHaveBeenCalled();
   });
 
+  it('作成済みのworktreeは記録前の信頼の確認で断らず、記録してから開く', async () => {
+    // 記録するまでは信頼済みの場所ではない
+    antigravity.findLaunchProblem.mockReturnValue('信頼済みではない');
+    const given = { ...request, cwd: '/link/given', worktree: false };
+    await expect(
+      launchAntigravitySession(given, false, deps, { recordGivenWorktree: true }),
+    ).resolves.toEqual({ ok: true, cwd: '/real/wt', threadId: 's' });
+    expect(antigravity.recordWorktree).toHaveBeenCalledWith('/link/given');
+    // 記録しない起動では、従来どおり先に断る
+    await expect(
+      launchAntigravitySession({ ...request, worktree: false }, true, deps),
+    ).resolves.toEqual({ ok: false, error: '信頼済みではない' });
+  });
+
   it('既定の起動は、記録もbackgroundも、実行モードを絞らない指定も付けない', async () => {
     await launchAntigravitySession({ ...request, worktree: false }, true, deps);
     expect(antigravity.recordWorktree).not.toHaveBeenCalled();

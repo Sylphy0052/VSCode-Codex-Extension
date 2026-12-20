@@ -61,6 +61,27 @@ export interface CandidateSession {
   costUsd?: number | undefined;
 }
 
+/**
+ * 共通画面の会話の口から、案の状態を決める分を取り出す。`request`は動いている依頼で、
+ * Codex・Claudeは無ければ`undefined`、Antigravityは無ければ空文字になる。
+ */
+export function candidateSessionOf(endpoint: {
+  provider: CandidateProvider;
+  threadId: string;
+  cwd: string;
+  request: string | undefined;
+}): CandidateSession {
+  const { provider, threadId, cwd, request } = endpoint;
+  return {
+    provider,
+    threadId,
+    cwd,
+    busy: request !== undefined && request !== '',
+    // Antigravityは承認待ちを取れない（実行中として見える）ので、分からないとする
+    needsReply: provider === 'antigravity' ? undefined : false,
+  };
+}
+
 export interface CandidateConfirmation {
   message: string;
   detail: string;
