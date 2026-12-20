@@ -833,7 +833,8 @@ class Chat implements ActiveComposerTarget {
       this.interruptNext = undefined;
       throw e;
     }
-    // 待つ間に応答が終わっていれば、finallyがもう送っている
+    // 防御のための分岐。停止の要求は待たずに返り、応答の終わりはCLIからの入出力を待つので、
+    // この間にfinallyが控えを取り出すことは通常ない
     if (this.interruptNext !== message) return 'sent';
     if (!this.stopping) {
       this.interruptNext = undefined;
