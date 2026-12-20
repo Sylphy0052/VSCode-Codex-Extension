@@ -404,7 +404,7 @@ export function SessionSettingsPanel(props: {
  * 会話に追加するリポジトリの一覧と、読み書きの切り替え・削除・追加（Issue #2420）。
  * 変更のたびに一覧の全体を送る。検証（実パス・重複・入れ子）は受信側が行う。
  */
-function RootsRow(props: {
+export function RootsRow(props: {
   roots: McSessionRoot[];
   disabled: boolean;
   lockedReason: string | undefined;

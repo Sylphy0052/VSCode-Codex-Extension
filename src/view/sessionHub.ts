@@ -29,7 +29,9 @@ import { readSharedChatUsage } from './missionControlChatUsage';
 import type { SessionActivityState } from './sessionActivity';
 import { isCompactThresholdPercent } from './compactThreshold';
 import { readAutoModelSession, type AutoModelSession } from '../autoModelStore';
-import type { SessionRoot } from '../session/rootGrants';
+import { parseSessionRoots, type SessionRoot } from '../session/rootGrants';
+
+export { parseSessionRoots };
 
 /**
  * このPCで開いている全VS Codeウィンドウのセッションを1画面で統括する
@@ -1336,35 +1338,6 @@ export type CliSessionSettingChange = Exclude<
   SessionSettingChange,
   { setting: 'compactThreshold' | 'autoModel' }
 >;
-
-/** 追加ルートの数と、1件のパスの長さの上限。 */
-const MAX_SESSION_ROOTS = 8;
-const MAX_ROOT_PATH_CHARS = 4096;
-
-/** 信用しない値を`SessionRoot[]`に読み解く（Issue #2420）。形が違えば`undefined`。 */
-export function parseSessionRoots(value: unknown): SessionRoot[] | undefined {
-  if (!Array.isArray(value) || value.length > MAX_SESSION_ROOTS) {
-    return undefined;
-  }
-  const roots: SessionRoot[] = [];
-  for (const item of value as unknown[]) {
-    if (typeof item !== 'object' || item === null) {
-      return undefined;
-    }
-    const { path, access } = item as { path?: unknown; access?: unknown };
-    if (
-      typeof path !== 'string' ||
-      path === '' ||
-      path.length > MAX_ROOT_PATH_CHARS ||
-      path.includes('\0') ||
-      (access !== 'read' && access !== 'write')
-    ) {
-      return undefined;
-    }
-    roots.push({ path, access });
-  }
-  return roots;
-}
 
 /** model・effortの値の長さの上限。CLIのmodel名はこれより十分短い。 */
 const MAX_SETTING_VALUE_CHARS = 200;

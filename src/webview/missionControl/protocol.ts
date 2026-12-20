@@ -156,6 +156,8 @@ export interface McAntigravityTab {
   hasInterrupt: boolean;
   /** モデルの自動選択（Issue #2426）。無ければこの会話で使えない。 */
   autoModel?: McAutoModel | undefined;
+  /** 会話に追加したリポジトリ（Issue #2420）。無ければこの会話で追加できない。 */
+  roots?: McSessionRoot[] | undefined;
 }
 
 /** 一覧からAntigravityのタブへの操作（Issue #2654）。ここに無い操作は受けない。 */
@@ -165,6 +167,11 @@ export type McAntigravityAction =
   | { action: 'changeSetting'; setting: 'model' | 'mode'; value: string }
   /** モデルの自動選択を有効にするか（`null`は解除）。応答中でも変えられる（Issue #2426）。 */
   | { action: 'changeSetting'; setting: 'autoModel'; value: McAutoModelRequest | null }
+  /**
+   * 会話に追加するリポジトリの全体（Issue #2420）。待機中だけ変えられ、タブを閉じて同じ会話を
+   * 開き直す。ブラウザーからは変えられない。
+   */
+  | { action: 'changeSetting'; setting: 'roots'; value: McSessionRoot[] }
   | {
       action: 'send';
       text: string;

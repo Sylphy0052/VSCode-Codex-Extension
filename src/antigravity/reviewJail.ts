@@ -22,7 +22,7 @@ import { join, relative, isAbsolute, sep } from 'node:path';
 /** 置き場の中で、会話の記録に要らないもの。書けると、隔離の外で後から実行・読み込みされうる。 */
 const PROTECTED_STATE = ['bin', 'builtin', 'updater', 'mcp', 'skills'];
 /** `/run`を隠しても名前解決に要る置き場。`/etc/resolv.conf`がここを指す環境がある。 */
-const RESOLVER_DIRS = ['/run/systemd/resolve', '/run/resolvconf', '/run/NetworkManager'];
+export const RESOLVER_DIRS = ['/run/systemd/resolve', '/run/resolvconf', '/run/NetworkManager'];
 const PROBE_TIMEOUT_MS = 5000;
 /** 承認なしで通っても、ファイルの変更も外部の操作も起きない許可ルール。 */
 const HARMLESS_RULE = /^read_file\(/u;

@@ -1,0 +1,314 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ExtensionContext } from 'vscode';
+
+import { AntigravityChats } from '../../src/antigravity/chat';
+
+type Wrap = (file: string, args: readonly string[]) => { file: string; args: string[] };
+type Events = {
+  update(p: unknown): void;
+  permission(p: Record<string, unknown>, id: number): Promise<string | undefined>;
+};
+
+const bridge = vi.hoisted(() => ({
+  createPanel: vi.fn(),
+  disposePanel: vi.fn(),
+  receive: undefined as ((message: unknown) => void) | undefined,
+  postMessage: vi.fn(),
+  request: vi.fn(),
+  caps: {} as object,
+  events: undefined as Events | undefined,
+  wraps: [] as (Wrap | undefined)[],
+  jailProblem: vi.fn(
+    async (_readOnly: readonly string[]): Promise<string | undefined> => undefined,
+  ),
+}));
+
+vi.mock('../../src/htmlReport', () => ({
+  captureHtmlReportTurn: () => undefined,
+  linkReportSession: vi.fn(),
+  reportChat: vi.fn(),
+}));
+vi.mock('vscode', () => ({
+  env: {},
+  workspace: {
+    onDidGrantWorkspaceTrust: vi.fn(),
+    isTrusted: true,
+    workspaceFolders: [{ uri: { scheme: 'file', fsPath: 'test' } }],
+    onDidChangeConfiguration: vi.fn(),
+    onDidChangeWorkspaceFolders: vi.fn(),
+    getConfiguration: () => ({ get: () => undefined }),
+  },
+  commands: { registerCommand: vi.fn() },
+  ViewColumn: { Active: 1 },
+  Uri: { joinPath: () => ({ fsPath: '' }) },
+  window: {
+    showErrorMessage: vi.fn(),
+    showWarningMessage: vi.fn(),
+    showInformationMessage: vi.fn(),
+    registerWebviewPanelSerializer: vi.fn(),
+    createWebviewPanel: (...args: unknown[]) => {
+      bridge.createPanel(...args);
+      let closed: () => void = () => undefined;
+      return {
+        title: args[1],
+        onDidChangeViewState: vi.fn(),
+        reveal: vi.fn(),
+        onDidDispose: (handler: () => void) => (closed = handler),
+        dispose: () => {
+          bridge.disposePanel();
+          closed();
+        },
+        webview: {
+          onDidReceiveMessage: (handler: (message: unknown) => void) => (bridge.receive = handler),
+          postMessage: bridge.postMessage,
+          asWebviewUri: () => '',
+          cspSource: '',
+        },
+      };
+    },
+  },
+}));
+vi.mock('../../src/config', () => ({
+  currentWorkspaceFolder: () => undefined,
+  readSessionMessagingEnabled: () => false,
+  readWorkflowsConfig: () => ({ stallRepeatCount: 4 }),
+  readChatLoopEngineeringConfig: () => undefined,
+  readChatSendOnConfig: () => 'enter',
+  readChatRenderMarkdownConfig: () => true,
+  readChatProsConsConfig: () => ({ enabled: false, instruction: '' }),
+  readChatTurnSummaryConfig: () => ({ enabled: false, instruction: '' }),
+  readAutoHandoffEnabled: () => false,
+  readAutoHandoffAutoApprove: () => false,
+  readAutoHandoffThresholdPercent: () => 20,
+  readAutoHandoffSoftThresholdPercent: () => 40,
+  readAutoHandoffBoundaryAction: () => 'off',
+  readAutoHandoffOnHandoffPrompt: () => false,
+}));
+vi.mock('../../src/antigravity/acp', async (original) => ({
+  ...(await original<typeof import('../../src/antigravity/acp')>()),
+  executable: () => 'agy',
+  cliModels: vi.fn(async () => new Map()),
+  Acp: class {
+    running = true;
+    constructor(_file: string, _cwd: string, events: Events, wrap?: Wrap) {
+      bridge.events = events;
+      bridge.wraps.push(wrap);
+    }
+    initialize() {
+      return bridge.caps;
+    }
+    request = bridge.request;
+    cancel = vi.fn();
+    dispose() {}
+  },
+}));
+vi.mock('../../src/antigravity/rootJail', async (original) => ({
+  ...(await original<typeof import('../../src/antigravity/rootJail')>()),
+  findRootJailProblem: bridge.jailProblem,
+}));
+
+const calls = (method: string): unknown[] =>
+  bridge.request.mock.calls.filter(([name]) => name === method).map(([, params]) => params);
+const posted = (type: string): unknown[] =>
+  bridge.postMessage.mock.calls.map(([event]) => event).filter((event) => event.type === type);
+
+const session = {
+  sessionId: 's',
+  models: { currentModelId: 'base', availableModels: [{ modelId: 'base' }] },
+  modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+};
+
+describe('Antigravityの会話にリポジトリを追加する（Issue #2420）', () => {
+  const target = { threadId: 's', cwd: 'test' };
+  let chats: AntigravityChats;
+  let endTurn: ((result: object) => void)[];
+  let dir: string;
+  let editable: string;
+  let readOnly: string;
+
+  const start = async (caps: object): Promise<void> => {
+    bridge.caps = caps;
+    await chats.launch({
+      cwd: 'test',
+      model: 'base',
+      mode: 'default',
+      prompt: '',
+      draft: '',
+      canChoose: false,
+    });
+    bridge.receive?.({ type: 'ready' });
+    await vi.waitFor(() => expect(posted('state').length).toBeGreaterThan(0));
+    bridge.postMessage.mockClear();
+  };
+  const changeRoots = (value: { path: string; access: 'read' | 'write' }[]) =>
+    chats.controlFromList({ ...target, action: 'changeSetting', setting: 'roots', value });
+  const row = () => chats.missionControlSessions()[0];
+  /** 開き直した後の新しいタブを動かし、接続が終わるまで待つ。 */
+  const ready = async (): Promise<void> => {
+    bridge.receive?.({ type: 'ready' });
+    await vi.waitFor(() => expect(calls('session/load')).toHaveLength(1));
+    await vi.waitFor(() => expect(posted('state').length).toBeGreaterThan(0));
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    bridge.wraps = [];
+    bridge.jailProblem.mockResolvedValue(undefined);
+    endTurn = [];
+    const replies: Record<string, () => unknown> = {
+      'session/new': () => session,
+      'session/load': () => ({ models: session.models, modes: session.modes }),
+      'session/set_model': () => ({}),
+      'session/set_mode': () => ({}),
+      'session/prompt': () => new Promise((resolve) => endTurn.push(resolve)),
+    };
+    bridge.request.mockImplementation(async (method: string) => replies[method]?.());
+    chats = new AntigravityChats(
+      { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
+    );
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'agy-roots-')));
+    editable = join(dir, 'editable');
+    readOnly = join(dir, 'readonly');
+    mkdirSync(editable);
+    mkdirSync(readOnly);
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    bridge.caps = {};
+  });
+
+  const supported = {
+    loadSession: true,
+    sessionCapabilities: { additionalDirectories: {} },
+  };
+
+  it('CLIが追加フォルダーを受けなければ、一覧に欄を出さず、変更も断る', async () => {
+    await start({ loadSession: true });
+    expect(row()?.tab?.roots).toBeUndefined();
+    await expect(changeRoots([{ path: editable, access: 'write' }])).rejects.toThrow(
+      'この会話ではリポジトリを追加できません',
+    );
+    expect(bridge.disposePanel).not.toHaveBeenCalled();
+  });
+
+  it('待機中に変えると、タブを閉じて同じ会話を追加フォルダー付きで開き直し、読み取り専用側だけ隔離する', async () => {
+    await start(supported);
+    expect(row()?.tab?.roots).toEqual([]);
+    expect(bridge.wraps).toEqual([undefined]);
+    const roots = [
+      { path: editable, access: 'write' as const },
+      { path: readOnly, access: 'read' as const },
+    ];
+    await expect(changeRoots(roots)).resolves.toEqual({ outcome: 'done', isRepeat: false });
+    expect(bridge.disposePanel).toHaveBeenCalledTimes(1);
+    expect(bridge.createPanel).toHaveBeenCalledTimes(2);
+    expect(bridge.jailProblem).toHaveBeenCalledWith([readOnly]);
+    await ready();
+    expect(calls('session/load')).toEqual([
+      expect.objectContaining({
+        cwd: 'test',
+        sessionId: 's',
+        additionalDirectories: [editable, readOnly],
+      }),
+    ]);
+    const wrap = bridge.wraps[1];
+    expect(wrap).toBeTypeOf('function');
+    const command = wrap?.('agy', ['acp']);
+    expect(command?.file).toBe('bwrap');
+    const args = command?.args ?? [];
+    const bound = (flag: string): string[] =>
+      args.flatMap((arg, i) => (arg === flag ? [args[i + 1] ?? ''] : []));
+    expect(bound('--ro-bind')).toEqual([readOnly]);
+    expect(args.indexOf('--ro-bind')).toBeGreaterThan(args.indexOf('--bind'));
+    expect(args.slice(-3)).toEqual(['--', 'agy', 'acp']);
+    expect(row()?.tab?.roots).toEqual(roots);
+  });
+
+  it('編集もできるリポジトリだけなら隔離せずに開き直す', async () => {
+    await start(supported);
+    await changeRoots([{ path: editable, access: 'write' }]);
+    expect(bridge.jailProblem).not.toHaveBeenCalled();
+    await ready();
+    expect(calls('session/load')).toEqual([
+      expect.objectContaining({ additionalDirectories: [editable] }),
+    ]);
+    expect(bridge.wraps[1]).toBeUndefined();
+  });
+
+  it('隔離を使えない環境では、読み取り専用の追加を理由付きで断り、タブは閉じない', async () => {
+    await start(supported);
+    bridge.jailProblem.mockResolvedValue('bwrapが見つかりません');
+    await expect(changeRoots([{ path: readOnly, access: 'read' }])).rejects.toThrow(
+      /bwrapが見つかりません。読み取り専用では追加できません/u,
+    );
+    expect(bridge.disposePanel).not.toHaveBeenCalled();
+  });
+
+  it('作業フォルダーと重なるか、見つからないフォルダーは断る', async () => {
+    await start(supported);
+    await expect(changeRoots([{ path: realpathSync('test'), access: 'read' }])).rejects.toThrow(
+      '作業フォルダと重なっています',
+    );
+    await expect(changeRoots([{ path: join(dir, 'missing'), access: 'read' }])).rejects.toThrow(
+      'フォルダが見つかりません',
+    );
+    expect(bridge.disposePanel).not.toHaveBeenCalled();
+  });
+
+  it('応答中は断り、タブを閉じない', async () => {
+    await start(supported);
+    await chats.controlFromList({
+      ...target,
+      action: 'send',
+      text: '指示',
+      model: 'base',
+      mode: 'default',
+      operationId: 'op-1',
+    });
+    await expect(changeRoots([{ path: editable, access: 'write' }])).rejects.toThrow(
+      '応答中は変えられません',
+    );
+    expect(bridge.disposePanel).not.toHaveBeenCalled();
+    endTurn.shift()?.({ stopReason: 'end_turn' });
+  });
+
+  it('読み取り専用側への編集の承認は、直接でもリンク経由でも尋ねる前に断る', async () => {
+    symlinkSync(readOnly, join(editable, 'link'));
+    await start(supported);
+    await changeRoots([
+      { path: editable, access: 'write' },
+      { path: readOnly, access: 'read' },
+    ]);
+    await ready();
+    await chats.controlFromList({
+      ...target,
+      action: 'send',
+      text: '指示',
+      model: 'base',
+      mode: 'default',
+      operationId: 'op-2',
+    });
+    await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+    const options = [
+      { optionId: 'yes', kind: 'allow_once' },
+      { optionId: 'no', kind: 'reject_once' },
+    ];
+    for (const path of [join(readOnly, 'a.txt'), join(editable, 'link', 'a.txt')]) {
+      await expect(
+        bridge.events?.permission(
+          { sessionId: 's', options, toolCall: { kind: 'edit', locations: [{ path }] } },
+          1,
+        ),
+      ).resolves.toBe('no');
+    }
+    expect(posted('status')).toContainEqual({
+      type: 'status',
+      text: `読み取り専用のリポジトリへの書き込みを断りました: ${join(readOnly, 'a.txt')}`,
+    });
+    endTurn.shift()?.({ stopReason: 'end_turn' });
+  });
+});

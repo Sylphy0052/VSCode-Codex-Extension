@@ -85,6 +85,13 @@ import {
   findPermissionGrant,
   type ReviewJail,
 } from './reviewJail';
+import { createRootJail, findReadOnlyWrite, findRootJailProblem } from './rootJail';
+import {
+  authorizeRoots,
+  readOnlyRealPaths,
+  type RootGrant,
+  type SessionRoot,
+} from '../session/rootGrants';
 
 const viewType = 'antigravity.chat';
 /** 控えるコマンド名の上限。実測では34件で、画面側も500件で切る。 */
@@ -209,7 +216,10 @@ type Source = (
     }
   | { kind: 'load' | 'fork'; sessionId: string }
 ) &
-  Partial<Preferences>;
+  Partial<Preferences> & {
+    /** 会話に追加するリポジトリ（Issue #2420）。変えるときは会話を開き直す。 */
+    roots?: readonly SessionRoot[];
+  };
 
 function reason(e: unknown) {
   return e instanceof Error ? e.message : String(e);
@@ -738,6 +748,10 @@ class Chat implements ActiveComposerTarget {
 
   private review: AntigravityReadOnlySession | undefined;
   private jail: ReviewJail | undefined;
+  /** 追加したリポジトリの許可（Issue #2420）。接続するたびに実パスを確かめ直す。 */
+  private rootGrants: readonly RootGrant[] = [];
+  /** CLIが`additionalDirectories`を受けるか。接続するまで分からない。 */
+  private rootsSupported = false;
   private autoModelHelper: AgyAutoModel | undefined;
   /** 画面の準備ができるまでの通知。レビューの会話は画面を待たずに始めるため、溜めて後で渡す。 */
   private beforeReady: Event[] | undefined;
@@ -780,8 +794,49 @@ class Chat implements ActiveComposerTarget {
         isStopping: this.stopping,
         hasInterrupt: this.interruptNext !== undefined,
         autoModel: this.autoModel()?.runner.view(),
+        roots: this.canChangeRoots()
+          ? (this.source.roots ?? []).map(({ path, access }) => ({ path, access }))
+          : undefined,
       },
     };
+  }
+
+  /** 会話にリポジトリを追加できるか（Issue #2420）。文書レビューと連携中の会話は対象外。 */
+  private canChangeRoots(): boolean {
+    return this.rootsSupported && !this.reviewSource && !this.registration;
+  }
+
+  /**
+   * 追加するリポジトリを変える（Issue #2420）。隔離と`additionalDirectories`は起動時にしか
+   * 決められないので、このタブを閉じ、同じ会話を新しいタブで開き直す。応答中は断る。
+   */
+  private async reopenWithRoots(state: State, roots: readonly SessionRoot[]): Promise<void> {
+    if (!this.canChangeRoots()) throw new Error('この会話ではリポジトリを追加できません。');
+    const busy = (): boolean =>
+      this.turns > 0 || this.queue.length > 0 || this.interruptNext !== undefined;
+    if (busy()) throw new Error('応答中は変えられません。応答が終わってから変えてください。');
+    const result = authorizeRoots(roots, this.cwd);
+    if (!result.ok) throw new Error(result.reason);
+    const readOnly = readOnlyRealPaths(result.grants);
+    if (readOnly.length) {
+      const problem = await findRootJailProblem(readOnly);
+      if (problem !== undefined)
+        throw new Error(
+          `${problem}。読み取り専用では追加できません（編集もできるリポジトリは追加できます）。`,
+        );
+    }
+    // 確かめている間に応答が始まったり、接続が切れたりしていれば開き直さない
+    if (!this.live || busy() || this.locked || this.stopping)
+      throw new Error('会話の状態が変わりました。確かめてから変え直してください。');
+    const { sessionId, cwd } = this;
+    this.panel.dispose();
+    this.manager.open(cwd, {
+      kind: 'load',
+      sessionId,
+      roots,
+      autoHandoff: state.autoHandoff,
+      autoApprove: state.autoApprove,
+    });
   }
 
   /**
@@ -919,6 +974,10 @@ class Chat implements ActiveComposerTarget {
     if (this.locked) throw new Error('設定の変更中です。終わってから操作してください。');
     if (this.automation.loop.running)
       throw new Error('ループの実行中です。タブでループを止めてから操作してください。');
+    if (m.action === 'changeSetting' && m.setting === 'roots') {
+      await this.reopenWithRoots(state, m.value);
+      return 'done';
+    }
     if (m.action === 'changeSetting') {
       if (this.turns || this.queue.length)
         throw new Error('応答中は変えられません。応答が終わってから変えてください。');
@@ -1371,6 +1430,16 @@ class Chat implements ActiveComposerTarget {
     this.post({ type: 'activity', busy: this.turns > 0, locked: this.locked || this.stopping });
     this.manager.onSessionsChanged?.();
   }
+  /** 追加したリポジトリを確かめ直し、読み取り専用のものがあれば隔離を用意する（Issue #2420）。 */
+  private prepareRoots(): void {
+    const roots = this.source.roots ?? [];
+    if (!roots.length) return;
+    const result = authorizeRoots(roots, this.cwd);
+    if (!result.ok) throw new Error(result.reason);
+    this.rootGrants = result.grants;
+    const readOnly = readOnlyRealPaths(result.grants);
+    if (readOnly.length) this.jail = createRootJail(readOnly);
+  }
   private async connect() {
     const file = executable();
     const review = this.reviewSource;
@@ -1378,6 +1447,7 @@ class Chat implements ActiveComposerTarget {
     if (this.abort.signal.aborted) return;
     check(this.cwd);
     if (review) this.jail = createReviewJail(homedir(), this.cwd);
+    else this.prepareRoots();
     let current: Acp | undefined;
     const events: ConstructorParameters<typeof Acp>[2] = {
       update: (p) => {
@@ -1446,6 +1516,16 @@ class Chat implements ActiveComposerTarget {
         if (review) return this.review?.deny(p);
         const gen = this.generation;
         if (!this.turns || this.stopping || p.sessionId !== this.sessionId) return undefined;
+        // 読み取り専用のリポジトリへの書き込みは、利用者に尋ねる前に断る（Issue #2420）
+        const blocked = findReadOnlyWrite(p, this.cwd, this.rootGrants);
+        if (blocked !== undefined) {
+          this.post({
+            type: 'status',
+            text: `読み取り専用のリポジトリへの書き込みを断りました: ${blocked}`,
+          });
+          this.automation.interrupt();
+          return str(rows(p.options).find((o) => o.kind === 'reject_once')?.optionId) || undefined;
+        }
         this.pendingPermissions++;
         let choice;
         try {
@@ -1490,6 +1570,9 @@ class Chat implements ActiveComposerTarget {
     const { source, cwd } = this;
     if (source.kind === 'load' && !caps.loadSession)
       throw new Error('このCLIでは履歴を再開できません。');
+    this.rootsSupported = Boolean(record(caps.sessionCapabilities).additionalDirectories);
+    if (this.rootGrants.length && !this.rootsSupported)
+      throw new Error('このCLIでは会話にリポジトリを追加できません。');
     if (this.abort.signal.aborted) return;
     this.advisor = await openAntigravityAdvisor(
       !review && record(caps.mcpCapabilities).http === true,
@@ -1519,6 +1602,9 @@ class Chat implements ActiveComposerTarget {
       cwd,
       mcpServers,
       ...(source.kind === 'new' ? {} : { sessionId: source.sessionId }),
+      ...(this.rootGrants.length
+        ? { additionalDirectories: this.rootGrants.map((grant) => grant.realPath) }
+        : {}),
     });
     if (this.abort.signal.aborted) return;
     // 渡せたサーバーだけを控える。要求が失敗・中断したときに、起動予定へ出さないため

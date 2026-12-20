@@ -2,6 +2,7 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge, ReplyResult } from './bridge';
 import { AutoModelRow } from './autoModelRow';
+import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
 import { CapabilitiesSection } from './capabilitiesSection';
 import { ACTIVITY_LABELS } from './logic';
 import type {
@@ -10,6 +11,7 @@ import type {
   McAntigravitySession,
   McAntigravityTab,
 } from './protocol';
+import { RootsRow } from './sessionSettings';
 
 /** タブで開いているAntigravityの会話。一覧から操作できるのはこれだけ。 */
 export type AntigravityTabSession = McAntigravitySession & { tab: McAntigravityTab };
@@ -218,6 +220,26 @@ export function AntigravityDetail(props: {
           models={tab.models.map(({ id, label }) => ({ slug: id, label, efforts: [] }))}
           disabled={isBusy}
           onChange={(value) => void run({ action: 'changeSetting', setting: 'autoModel', value })}
+        />
+      )}
+      {tab.roots === undefined ? null : (
+        <RootsRow
+          key={session.key}
+          roots={tab.roots}
+          disabled={isBusy || session.activity !== 'idle' || bridge.browser === true}
+          lockedReason={
+            bridge.browser === true
+              ? BROWSER_UNAVAILABLE_REASON
+              : session.activity === 'idle'
+                ? 'リポジトリを変えると、タブを閉じて同じ会話を開き直します'
+                : '応答中は変えられません'
+          }
+          onChange={(roots) =>
+            void run({ action: 'changeSetting', setting: 'roots', value: roots }).then((result) => {
+              if (result?.ok === true)
+                props.onToast('追加するリポジトリを変えたため、会話を開き直しました');
+            })
+          }
         />
       )}
       <form
