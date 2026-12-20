@@ -74,10 +74,7 @@ export function antigravityCapabilitiesView(m: AntigravityCapabilityMaterial): C
     }
   }
   warnings.push(...m.skillErrors);
-  if (m.availableCommands !== undefined) {
-    warnings.push(COMMANDS_MIXED_WARNING);
-  }
-  return buildCapabilitiesView({
+  const view = buildCapabilitiesView({
     candidates,
     warnings,
     observation: {
@@ -91,6 +88,12 @@ export function antigravityCapabilitiesView(m: AntigravityCapabilityMaterial): C
     capturedAt: m.capturedAt,
     allFailed: false,
   });
+  // 組み込みコマンドが混ざる注意は、一覧の出どころである実行時の欄にだけ付ける
+  if (m.availableCommands === undefined || !view.runtime.ok) return view;
+  return {
+    ...view,
+    runtime: { ...view.runtime, warnings: [...view.runtime.warnings, COMMANDS_MIXED_WARNING] },
+  };
 }
 
 const SCOPE_LABELS: Record<SkillScope, string> = {

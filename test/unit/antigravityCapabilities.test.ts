@@ -81,6 +81,8 @@ describe('antigravityCapabilitiesView', () => {
     expect(find(runtime, 'skill', 'workspace', 'local-only')?.state).toBe('pending');
     expect(find(runtime, 'skill', 'unknown', 'goal')?.state).toBe('available');
     expect(view.runtime.ok && view.runtime.warnings).toContain(COMMANDS_MIXED_WARNING);
+    // 注意は一覧の出どころの実行時の欄だけに付け、起動予定の欄には付けない
+    expect(view.launch.ok && view.launch.warnings).not.toContain(COMMANDS_MIXED_WARNING);
   });
 
   it('コマンドの一覧がまだ届いていなければ、スキルは確認中のままで、未対応にはしない', () => {
