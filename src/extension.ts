@@ -320,7 +320,7 @@ import {
   LastOutputTracker,
   outputFingerprint,
 } from './view/missionControlModel';
-import { toBrowserLauncher } from './view/antigravityLaunch';
+import { launchAntigravityCandidate, toBrowserLauncher } from './view/antigravityLaunch';
 import {
   createMissionControlLauncher,
   readMissionControlReplyWaitMs,
@@ -3712,30 +3712,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         ? { ok: false, error: '会話を開けませんでした。' }
         : { ok: true, threadId: result.threadId };
     },
-    // worktreeは作成済みなので、開く前に記録する。記録しないと信頼済みの作業フォルダーにならない
-    launchAntigravity: async ({ cwd, prompt, model, mode }) => {
-      const launch = missionControlLauncher.launchAntigravity;
-      if (launch === undefined) return { ok: false, error: 'Antigravityは使えません。' };
-      const result = await launch(
-        {
-          provider: 'antigravity',
-          cwd,
-          prompt,
-          worktree: false,
-          ...(model === undefined ? {} : { model }),
-          ...(mode === undefined ? {} : { mode }),
-        },
-        // 設定は案のダイアログ（VS Code）で選んだもの。選び直しは出さないが、モードは絞らない
-        {
-          canChoose: false,
-          anyMode: true,
-          background: true,
-          remember: false,
-          recordGivenWorktree: true,
-        },
-      );
-      return result.ok ? { ok: true, threadId: result.threadId, cwd: result.cwd } : result;
-    },
+    launchAntigravity: (request) => launchAntigravityCandidate(missionControlLauncher, request),
     confirm: async ({ message, detail, button }) =>
       (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button,
     unsaved: (root) =>

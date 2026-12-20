@@ -166,3 +166,36 @@ export function toBrowserLauncher(launcher: McLaunchPort): McLaunchPort {
       Promise.resolve({ ok: false, error: 'Antigravityは使えません' }),
   };
 }
+
+/**
+ * 複数案の比較でAntigravityの案を始める（Issue #2439）。worktreeは作成済みなので、開く前に
+ * 記録する。記録しないと信頼済みの作業フォルダーにならない。設定は案のダイアログ（VS Code）で
+ * 選んだものなので、選び直しは出さないが、実行モードは絞らない。
+ */
+export async function launchAntigravityCandidate(
+  launcher: McLaunchPort,
+  request: { cwd: string; prompt: string; model?: string | undefined; mode?: string | undefined },
+): Promise<{ ok: true; threadId: string; cwd: string } | { ok: false; error: string }> {
+  if (launcher.launchAntigravity === undefined) {
+    return { ok: false, error: 'Antigravityは使えません。' };
+  }
+  const { cwd, prompt, model, mode } = request;
+  const result = await launcher.launchAntigravity(
+    {
+      provider: 'antigravity',
+      cwd,
+      prompt,
+      worktree: false,
+      ...(model === undefined ? {} : { model }),
+      ...(mode === undefined ? {} : { mode }),
+    },
+    {
+      canChoose: false,
+      anyMode: true,
+      background: true,
+      remember: false,
+      recordGivenWorktree: true,
+    },
+  );
+  return result.ok ? { ok: true, threadId: result.threadId, cwd: result.cwd } : result;
+}

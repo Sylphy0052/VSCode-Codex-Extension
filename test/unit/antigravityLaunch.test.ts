@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   launchAntigravitySession,
   readAntigravityModels,
+  launchAntigravityCandidate,
   toBrowserLauncher,
   type AntigravityLauncher,
 } from '../../src/view/antigravityLaunch';
@@ -200,6 +201,40 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     await toBrowserLauncher({ ...launcher, launchAntigravity }).launchAntigravity?.(request);
     expect(launchAntigravity).toHaveBeenCalledWith(request, { canChoose: false });
     expect(toBrowserLauncher(launcher).launchAntigravity).toBeUndefined();
+  });
+
+  it('案の口は、作成済みのworktreeを記録して背面で開き、選び直しを出さずモードも絞らない（Issue #2439）', async () => {
+    const launchAntigravity = vi
+      .fn()
+      .mockResolvedValue({ ok: true, cwd: '/real/wt', threadId: 's' });
+    const launcher = { options: vi.fn(), pickFolder: vi.fn(), launch: vi.fn() };
+    await expect(
+      launchAntigravityCandidate(
+        { ...launcher, launchAntigravity },
+        { cwd: '/wt', prompt: '依頼', mode: 'auto' },
+      ),
+    ).resolves.toEqual({ ok: true, threadId: 's', cwd: '/real/wt' });
+    expect(launchAntigravity).toHaveBeenCalledWith(
+      { provider: 'antigravity', cwd: '/wt', prompt: '依頼', worktree: false, mode: 'auto' },
+      {
+        canChoose: false,
+        anyMode: true,
+        background: true,
+        remember: false,
+        recordGivenWorktree: true,
+      },
+    );
+    launchAntigravity.mockResolvedValue({ ok: false, error: '信頼済みではない' });
+    await expect(
+      launchAntigravityCandidate(
+        { ...launcher, launchAntigravity },
+        { cwd: '/wt', prompt: '依頼' },
+      ),
+    ).resolves.toEqual({ ok: false, error: '信頼済みではない' });
+    // Antigravityを使えない環境では、開かずに理由を返す
+    await expect(
+      launchAntigravityCandidate(launcher, { cwd: '/wt', prompt: '依頼' }),
+    ).resolves.toEqual({ ok: false, error: 'Antigravityは使えません。' });
   });
 
   it('モデルの一覧だけ取れないときは、CLIの既定で始められる', async () => {
