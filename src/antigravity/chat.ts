@@ -3,6 +3,7 @@ import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import type { RegisteredConversation } from '../view/missionControlConversations';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import * as vscode from 'vscode';
+import { modelUsageFromTokens } from '../provider/turnUsageReport';
 import { emitTurnUsage } from '../provider/turnUsageSink';
 import { AcpRunSpans } from '../telemetry/acpRunSpans';
 import type { UnreadNotifications } from '../view/unreadNotifications';
@@ -54,7 +55,7 @@ import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from 
 import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
 import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './launch';
 import { SendLog, type ListControlOutcome } from './listControl';
-import { AgyAutoModel } from './autoModel';
+import { AgyAutoModel, agyTurnTokens } from './autoModel';
 import type { AutoModelStore } from '../autoModelStore';
 import type { UndoSwitch } from '../view/autoModelRunner';
 import type { AutoModelRequest } from '../view/autoModel';
@@ -1703,18 +1704,21 @@ class Chat implements ActiveComposerTarget {
     });
   }
   /**
-   * ターンの利用量を渡す（期間別の集計、Issue #2432）。`usage.totalTokens`が1ターン分か
-   * 会話の累計かは実機で未確認なので、利用量は渡さず、ターンがあったことだけを欠測として数える。
+   * ターンの利用量を渡す（期間別の集計、Issue #2432）。`session/prompt`の応答の`usage`は、
+   * agy 1.6.1で1ターン分と実測済み（`agyTurnTokens`、Issue #2426）。応答が無い・読めないターン
+   * （失敗や中断）は利用量を渡さず、ターンがあったことだけを欠測として数える。
    */
-  private reportTurnUsage(sessionId: string): void {
+  private reportTurnUsage(sessionId: string, usage?: unknown): void {
+    const model = this.state?.model || 'unknown';
+    const row = modelUsageFromTokens(model, agyTurnTokens(usage));
     emitTurnUsage({
       cli: 'antigravity',
       account: 'agy-default',
       conversation: sessionId,
       turnId: randomUUID(),
       at: Date.now(),
-      status: 'missing',
-      models: [],
+      status: row === undefined ? 'missing' : 'final',
+      models: row === undefined ? [] : [row],
     });
   }
 
@@ -2532,10 +2536,10 @@ class Chat implements ActiveComposerTarget {
     let completed = false;
     let hasFailed = false;
     let usageReported = false;
-    const reportUsage = (): void => {
+    const reportUsage = (usage?: unknown): void => {
       if (usageReported) return;
       usageReported = true;
-      this.reportTurnUsage(sessionId);
+      this.reportTurnUsage(sessionId, usage);
     };
     this.turns++;
     this.runSpans.begin();
@@ -2544,7 +2548,7 @@ class Chat implements ActiveComposerTarget {
     if (source === 'manual') this.post({ type: 'attachments', items: [] });
     try {
       const result = await acp.request('session/prompt', { sessionId, prompt });
-      reportUsage();
+      reportUsage(result.usage);
       this.autoModel()?.noteTurnEnd(result.usage);
       completed = result.stopReason === 'end_turn';
       if (!completed) this.automation.interrupt();
