@@ -81,6 +81,7 @@ import {
 } from './control';
 import { describeResumedMcp, readInitMcpServers, type InitMcpServer } from './idleShutdown';
 import {
+  alignPluginSkillNames,
   readInitCapabilities,
   readMcpStatusCapabilities,
   type InitCapabilities,
@@ -2023,7 +2024,9 @@ export class ClaudeStreamSession {
     const init = this.lastInitCapabilities;
     if (skillsObserved === undefined && init !== undefined) {
       // 実行時の登録はinitが知らせた一覧だけで判断する。initがまだ無ければ候補は確認中のまま
-      skillsObserved = { ok: true, value: init.skills };
+      // プラグイン由来のスキルは、initだけ`<プラグイン>:`付きで届くことがあるので候補名へそろえる（#2660）
+      const skillCandidates = candidates.filter((c) => c.kind === 'skill');
+      skillsObserved = { ok: true, value: alignPluginSkillNames(skillCandidates, init.skills) };
     }
     return buildCapabilitiesView({
       candidates,
