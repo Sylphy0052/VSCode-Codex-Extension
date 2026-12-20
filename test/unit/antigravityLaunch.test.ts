@@ -148,7 +148,11 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
   it('作成済みのworktreeを渡すときは、開く前に記録し、フォーカスを奪わずに開く。失敗しても撤去しない', async () => {
     const given = { ...request, cwd: '/link/given', worktree: false };
     await expect(
-      launchAntigravitySession(given, false, deps, { background: true, recordGivenWorktree: true }),
+      launchAntigravitySession(given, false, deps, {
+        background: true,
+        anyMode: true,
+        recordGivenWorktree: true,
+      }),
     ).resolves.toEqual({ ok: true, cwd: '/real/wt', threadId: 's' });
     expect(createWorktree).not.toHaveBeenCalled();
     expect(antigravity.recordWorktree).toHaveBeenCalledWith('/link/given');
@@ -159,6 +163,7 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
       prompt: '依頼',
       draft: '',
       canChoose: false,
+      anyMode: true,
       background: true,
     });
     antigravity.launch.mockRejectedValue(new Error('接続できない'));
@@ -168,10 +173,11 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     expect(removeWorktree).not.toHaveBeenCalled();
   });
 
-  it('既定の起動は、記録もbackgroundも付けない', async () => {
+  it('既定の起動は、記録もbackgroundも、実行モードを絞らない指定も付けない', async () => {
     await launchAntigravitySession({ ...request, worktree: false }, true, deps);
     expect(antigravity.recordWorktree).not.toHaveBeenCalled();
     expect(antigravity.launch.mock.calls[0]![0]).not.toHaveProperty('background');
+    expect(antigravity.launch.mock.calls[0]![0]).not.toHaveProperty('anyMode');
   });
 
   it('ブラウザー版へ渡す口では、選び直しを求めない', async () => {

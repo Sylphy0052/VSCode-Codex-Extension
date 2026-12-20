@@ -221,6 +221,8 @@ export interface McLaunchPort {
     request: McAntigravityLaunchRequest,
     options?: {
       canChoose?: boolean;
+      /** `canChoose: false`でも実行モードを絞らない（VS Codeで選んだ設定のまま始める）。 */
+      anyMode?: boolean;
       /** 見ているタブを隠さずに開く。 */
       background?: boolean;
       /** `false`なら、最近使ったrepoに残さない。 */

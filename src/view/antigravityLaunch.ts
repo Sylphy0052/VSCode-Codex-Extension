@@ -59,6 +59,8 @@ export interface AntigravityLauncher {
     prompt: string;
     draft: string;
     canChoose: boolean;
+    /** `canChoose`が`false`でも実行モードを絞らない。 */
+    anyMode?: boolean;
     /** 見ているタブからフォーカスを奪わずに開く。 */
     background?: boolean;
   }): Promise<string>;
@@ -105,6 +107,8 @@ export async function launchAntigravitySession(
   deps: AntigravityLaunchDeps,
   options: {
     background?: boolean;
+    /** VS Codeで選んだ設定のまま始める。選び直しは出さず、実行モードも絞らない。 */
+    anyMode?: boolean;
     /** 作成済みのworktreeで始めるので、開く前に記録する（`worktree: false`でも記録が要る）。 */
     recordGivenWorktree?: boolean;
   } = {},
@@ -131,6 +135,7 @@ export async function launchAntigravitySession(
       draft: request.draft ?? '',
       canChoose,
       ...(options.background === true ? { background: true } : {}),
+      ...(options.anyMode === true ? { anyMode: true } : {}),
     });
     return { ok: true, cwd, threadId };
   } catch (e: unknown) {

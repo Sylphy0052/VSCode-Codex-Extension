@@ -606,8 +606,13 @@ export class CandidateComparisons {
     try {
       const created = await this.deps.createWorktree(comparison.root, comparison.base);
       if (!created.ok) throw new Error(created.error);
-      // 会話が開く前に覚える。開いた直後の状態の変化と利用量を、この案のものとして受け取る
+      // 会話が開く前に覚える。開いた直後の状態の変化と利用量を、この案のものとして受け取る。
+      // Antigravityの会話は実パスで作業フォルダーを報告するので、起動中や起動に失敗したときも
+      // 照らし合わせられるよう先に実パスにする（実パスを取れなくても作業フォルダーは覚えておく）
       candidate.cwd = created.cwd;
+      if (candidate.spec.provider === 'antigravity') {
+        candidate.cwd = await this.deps.realpath(created.cwd);
+      }
       candidate.startedAt = this.deps.now();
       this.save();
       if (this.disposed) return;

@@ -3730,7 +3730,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           ...(model === undefined ? {} : { model }),
           ...(mode === undefined ? {} : { mode }),
         },
-        { canChoose: false, background: true, remember: false, recordGivenWorktree: true },
+        // 設定は案のダイアログ（VS Code）で選んだもの。選び直しは出さないが、モードは絞らない
+        {
+          canChoose: false,
+          anyMode: true,
+          background: true,
+          remember: false,
+          recordGivenWorktree: true,
+        },
       );
       return result.ok ? { ok: true, threadId: result.threadId, cwd: result.cwd } : result;
     },

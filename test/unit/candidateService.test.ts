@@ -536,6 +536,43 @@ describe('Antigravityの案（Issue #2439）', () => {
     expect(service.list()[0]!.candidates[0]!.error).toBe('ログインが必要です');
   });
 
+  it('リンク経由の作業フォルダーで、会話を開いた後に起動が失敗しても、その会話を案のものとして追う', async () => {
+    const link = path.join(dir, 'link');
+    let made = 0;
+    const service = create({
+      createWorktree: async (cwd, base) => {
+        made += 1;
+        const target = path.join(dir, `wt-fail${made}`);
+        run(cwd, 'worktree', 'add', '-q', '-b', `fail${made}`, target, base);
+        if (made > 1) return { ok: true, cwd: target };
+        fs.symlinkSync(target, link);
+        return { ok: true, cwd: link };
+      },
+    });
+    // 会話は実パスで開いたが、その後の設定の適用で失敗した
+    launchAntigravity.mockImplementationOnce(async (request) => {
+      const cwd = fs.realpathSync(request.cwd);
+      sessions = [
+        ...sessions,
+        { provider: 'antigravity', threadId: 'agy1', cwd, busy: true, needsReply: undefined },
+      ];
+      return { ok: false, error: '設定を適用できません' };
+    });
+    await service.start(agyInput());
+    await vi.waitFor(() => expect(states(service)).toEqual(['running', 'running']));
+    const [agy] = service.list()[0]!.candidates;
+    expect(agy!.cwd).toBe(path.join(dir, 'wt-fail1'));
+    expect(agy!.threadId).toBe('agy1');
+  });
+
+  it('Antigravityの起動が例外で終わっても、その案だけ失敗にして理由を残す', async () => {
+    launchAntigravity.mockRejectedValueOnce(new Error('CLIが落ちました'));
+    const service = create();
+    await service.start(agyInput());
+    await vi.waitFor(() => expect(states(service)).toEqual(['failed', 'running']));
+    expect(service.list()[0]!.candidates[0]!.error).toContain('CLIが落ちました');
+  });
+
   it('保存した記録のproviderは、antigravityを読み込み、知らないCLIの比較は捨てる', () => {
     const record = (id: string, provider: string) => ({
       id,

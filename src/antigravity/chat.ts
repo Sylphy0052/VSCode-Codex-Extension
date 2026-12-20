@@ -1663,7 +1663,11 @@ class Chat implements ActiveComposerTarget {
     if (this.abort.signal.aborted) return;
     if (!target) throw new Error('モデルか実行モードの選び直しが取り消されました。');
     // 「既定」の中身はCLIの設定しだいなので、会話から届いた値で確かめる。届かなければ断る
-    if (!launch.canChoose && (!target.mode || !isBrowserAgyMode(target.mode)))
+    if (
+      !launch.canChoose &&
+      launch.anyMode !== true &&
+      (!target.mode || !isBrowserAgyMode(target.mode))
+    )
       throw new Error(
         'ブラウザーから始められるのは、実行モードがPlanかDefaultの会話だけです。「既定」で始められないときは、どちらかを選んでください。',
       );

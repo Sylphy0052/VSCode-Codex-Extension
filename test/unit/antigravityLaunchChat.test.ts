@@ -256,6 +256,33 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
     expect(bridge.disposePanel).toHaveBeenCalled();
   });
 
+  it('VS Codeで選んだ設定のまま始める案は、選び直しを求めずに自動承認の実行モードでも始める（Issue #2439）', async () => {
+    agy({
+      'session/new': () => ({
+        sessionId: 's',
+        models: { currentModelId: 'm', availableModels: [{ modelId: 'm' }] },
+        modes: {
+          currentModeId: 'default',
+          availableModes: [{ id: 'default' }, { id: 'plan' }, { id: 'auto' }],
+        },
+      }),
+    });
+    await expect(launch({ mode: 'auto', canChoose: false, anyMode: true })).resolves.toBe('s');
+    expect(bridge.showQuickPick).not.toHaveBeenCalled();
+    expect(calls('session/set_mode')).toEqual([{ sessionId: 's', modeId: 'auto' }]);
+    expect(calls('session/prompt')).toEqual([
+      { sessionId: 's', prompt: [{ type: 'text', text: '依頼' }] },
+    ]);
+  });
+
+  it('VS Codeで選んだ設定のまま始める案でも、使えないモデルは選び直しを求めず失敗にする', async () => {
+    await expect(launch({ model: 'cli-only', canChoose: false, anyMode: true })).rejects.toThrow(
+      '利用できません',
+    );
+    expect(bridge.showQuickPick).not.toHaveBeenCalled();
+    expect(calls('session/prompt')).toEqual([]);
+  });
+
   const startsIn = (mode: string) =>
     agy({
       'session/new': () => ({
