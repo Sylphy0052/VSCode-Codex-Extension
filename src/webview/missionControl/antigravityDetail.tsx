@@ -12,6 +12,7 @@ import type {
   McAntigravityTab,
 } from './protocol';
 import { RootsRow } from './sessionSettings';
+import { TakeoverPanel } from './takeoverPanel';
 
 /** タブで開いているAntigravityの会話。一覧から操作できるのはこれだけ。 */
 export type AntigravityTabSession = McAntigravitySession & { tab: McAntigravityTab };
@@ -295,6 +296,18 @@ export function AntigravityDetail(props: {
         sessionKey={session.key}
         load={() => bridge.antigravityCapabilities(session)}
       />
+      {/* 交代先はVS Codeのタブで開くので、ブラウザーでは出さない（Issue #2428） */}
+      {bridge.browser !== true && (
+        <TakeoverPanel
+          key={'takeover-' + session.key}
+          session={{
+            windowId: session.windowId,
+            provider: 'antigravity',
+            threadId: session.threadId,
+          }}
+          bridge={bridge}
+        />
+      )}
     </div>
   );
 }

@@ -3142,7 +3142,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       (provider === 'antigravity' &&
         missionControl.conversations
           .sessionEndpoints()
-          .some((endpoint) => endpoint.provider === 'antigravity' && endpoint.threadId === sessionId)),
+          .some(
+            (endpoint) => endpoint.provider === 'antigravity' && endpoint.threadId === sessionId,
+          )),
     capture: captureSourceIdentity,
     changes: (cwd) => readUncommittedChanges(takeoverGit, cwd),
     notify: (outcome) => void vscode.window.showInformationMessage(`担当CLIの交代: ${outcome}`),

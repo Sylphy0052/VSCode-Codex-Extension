@@ -5,7 +5,7 @@ import type { ArtifactRequest, ArtifactResult } from './artifactProtocol';
 import type { CandidateRequest, CandidateResult } from './candidateProtocol';
 import type { DevServerRequest, DevServerResult } from './devServerProtocol';
 import type { RestoreRequest, RestoreResult } from './restoreProtocol';
-import type { TakeoverRequest, TakeoverResult } from './takeoverProtocol';
+import type { TakeoverRequest, TakeoverResult, TakeoverTarget } from './takeoverProtocol';
 import type { PreviewRequest, PreviewResult } from './previewProtocol';
 import type { DocumentRequest, DocumentScreen } from './documentProtocol';
 import type { GitRequest, GitScreen } from './gitProtocol';
@@ -352,7 +352,7 @@ export interface Bridge {
   /** 複数案の開始・比較・適用（Issue #2439）。 */
   candidates(request: CandidateRequest): Promise<ReplyResult>;
   /** 会話の担当CLIの交代（Issue #2428）。 */
-  takeover(target: McTarget, request: TakeoverRequest): Promise<ReplyResult>;
+  takeover(target: TakeoverTarget, request: TakeoverRequest): Promise<ReplyResult>;
   /** 会話とファイルの復元（Issue #2429）。 */
   restore(target: McTarget, request: RestoreRequest): Promise<ReplyResult>;
   /** 成果物ごとの更新状態（editorRefで引く）。会話画面を閉じても残す。 */
@@ -800,7 +800,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     devServers: (conversationKey, request) =>
       call({ type: 'devServers', conversationKey, request }),
     candidates: (request) => call({ type: 'candidates', request }),
-    takeover: (to, request) => call({ type: 'takeover', ...targetOnly(to), request }),
+    takeover: ({ windowId, provider, threadId }, request) =>
+      call({ type: 'takeover', windowId, provider, threadId, request }),
     restore: (to, request) => call({ type: 'restore', ...targetOnly(to), request }),
     artifactStates,
     gitChange: (to, request) =>

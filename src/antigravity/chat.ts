@@ -336,6 +336,7 @@ export class AntigravityChats {
               seen,
               budget,
               (id) => registration.isPending(id),
+              (id) => this.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: id }),
             );
             this.conversations.add(connection);
           }

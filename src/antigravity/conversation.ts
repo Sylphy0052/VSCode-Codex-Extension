@@ -97,6 +97,8 @@ export class AntigravityConversation implements ConversationAdapter {
     private readonly seenTools = new Set<string>(),
     private readonly budget = { used: 0 },
     private readonly pending: (id: string) => boolean = () => true,
+    /** 担当CLIの交代（Issue #2428）で、この会話へ送らせない理由。 */
+    private readonly refusal: (id: string) => string | undefined = () => undefined,
   ) {
     this.current = { target: { ...state.target }, revision: state.revision };
     this.acp = new Acp(
@@ -463,6 +465,9 @@ export class AntigravityConversation implements ConversationAdapter {
       }
       case 'send': {
         if (!this.emit || this.turn || !str(request.payload.text).trim()) return stale;
+        // 担当を別のCLIへ渡した会話には送らない。Codexの共通画面と同じく失敗で返す
+        if (this.refusal(sessionId) !== undefined)
+          return { ...base, ok: false, reason: 'failed', recovery: 'reload' };
         if (this.refreshMcp) {
           const subscription = this.subscriptionId;
           this.opening = true;

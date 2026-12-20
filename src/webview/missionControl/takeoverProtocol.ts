@@ -2,6 +2,13 @@
 
 export type TakeoverProvider = 'claude' | 'codex' | 'antigravity';
 
+/** 交代元の会話。Antigravityの会話もMission Controlの会話と同じ形で指す。 */
+export interface TakeoverTarget {
+  windowId: string;
+  provider: TakeoverProvider;
+  threadId: string;
+}
+
 /** 利用者が編集して承認する要約。 */
 export interface TakeoverSummary {
   goal: string;
