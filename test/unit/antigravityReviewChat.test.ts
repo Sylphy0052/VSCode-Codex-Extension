@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionContext } from 'vscode';
 
 import { AntigravityChats } from '../../src/antigravity/chat';
+import { AutoModelStore } from '../../src/autoModelStore';
 import { loginHint } from '../../src/antigravity/protocol';
 import { AntigravityUnavailableError } from '../../src/antigravity/readOnlySession';
 
@@ -154,6 +155,23 @@ describe('Antigravityの文書レビューの会話（Issue #2636）', () => {
       ['session/set_mode', { sessionId: 's', modeId: 'default' }],
       ['session/prompt', { sessionId: 's', prompt: [{ type: 'text', text: '依頼' }] }],
     ]);
+  });
+
+  it('モデルを固定する会話なので、自動選択を出さず、一覧からも有効にできない（Issue #2426）', async () => {
+    chats.autoModelStore = new AutoModelStore();
+    await ask();
+    const [row] = chats.missionControlSessions();
+    expect(row?.tab).toBeDefined();
+    expect(row?.tab?.autoModel).toBeUndefined();
+    await expect(
+      chats.controlFromList({
+        threadId: row?.threadId ?? '',
+        cwd: 'test',
+        action: 'changeSetting',
+        setting: 'autoModel',
+        value: { light: 'm', heavy: MODEL, amount: 1 },
+      }),
+    ).rejects.toThrow('自動で選べません');
   });
 
   it('元の会話のフォーカスを奪わずに開き、画面の準備ができたら溜めた内容を流す', async () => {
