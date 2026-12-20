@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge, ReplyResult } from './bridge';
+import { AutoModelRow } from './autoModelRow';
 import { CapabilitiesSection } from './capabilitiesSection';
 import { ACTIVITY_LABELS } from './logic';
 import type {
@@ -210,6 +211,15 @@ export function AntigravityDetail(props: {
           renderSetting('mode', '実行モード', tab.modes)
         )}
       </div>
+      {tab.autoModel === undefined ? null : (
+        <AutoModelRow
+          key={session.key}
+          autoModel={tab.autoModel}
+          models={tab.models.map(({ id, label }) => ({ slug: id, label, efforts: [] }))}
+          disabled={isBusy}
+          onChange={(value) => void run({ action: 'changeSetting', setting: 'autoModel', value })}
+        />
+      )}
       <form
         class="composer"
         onSubmit={(e) => {
