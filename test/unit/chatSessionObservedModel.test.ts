@@ -6,7 +6,7 @@ import { emptyConfig, type CodexConfig } from '../../src/codex/types';
 import type { Logger } from '../../src/log';
 import type { TurnUsageReport } from '../../src/provider/turnUsageReport';
 import { setTurnUsageSink } from '../../src/provider/turnUsageSink';
-import { isObservedModelStale } from '../../src/view/handoffModelVerify';
+import { shouldDiscardObservedModel } from '../../src/view/handoffModelVerify';
 
 /** Issue #2665: 会話の途中でモデルを変えたとき、「実測」と利用量を変えた後のモデルにする。 */
 
@@ -265,13 +265,124 @@ describe('ChatSession: 設定のモデルを変えたとき（Issue #2665）', (
     expect(h.session.getState().observedModel).toBeUndefined();
   });
 
-  it('応答中は消さない', async () => {
+  it('応答中はその場では消さず、ターンが終わったときに消す（終わった後に前のモデルの警告を残さない）', async () => {
+    const h = harness({ rollout: { 'turn-1': { model: STARTED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(STARTED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    expect(h.session.getState().busy).toBe(true);
+    h.session.discardObservedModel();
+    // 走っているターンは開始時のモデルで動いているので、応答中は残す
+    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.session.getState().observedModel).toBeUndefined();
+    // 終わったターンの値は前のモデルのものなので、記録ファイルからも埋め直さない
+    expect(h.reads).toEqual([]);
+  });
+
+  it('応答中に変えた後の次のターンは、そのターンの値で「実測」を埋める', async () => {
+    const h = harness({ rollout: { 'turn-2': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(STARTED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.discardObservedModel();
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await runTurn(h, 'turn-2', withModel(CHANGED));
+    expect(h.session.getState().observedModel?.model).toBe(CHANGED);
+  });
+
+  it('「実測」を読み直す前の応答中に変えたら、終わったターンの値を入れない', async () => {
+    const h = harness({ rollout: { 'turn-1': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(CHANGED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    // 開始時と違うモデルで送ったので、ここで「実測」は空になっている
+    expect(h.session.getState().observedModel).toBeUndefined();
+    h.session.discardObservedModel();
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.session.getState().observedModel).toBeUndefined();
+    expect(h.reads).toEqual([]);
+  });
+
+  it('`busy`が先に下りてから完了が届くまでの間に変えても、終わったターンの値を残さない', async () => {
+    const h = harness({ rollout: { 'turn-1': { model: STARTED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(STARTED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    // `thread/status/changed`は`turn/completed`より先に届く
+    h.session.applyNotification('thread/status/changed', {
+      threadId: 'th-1',
+      status: { type: 'idle' },
+    });
+    expect(h.session.getState().busy).toBe(false);
+    h.session.discardObservedModel();
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.session.getState().observedModel).toBeUndefined();
+    expect(h.reads).toEqual([]);
+  });
+
+  it('応答中に変えたターンが接続切れで終わっても、前のモデルの「実測」を残さない', async () => {
     const h = harness();
     await h.session.start('/w', withModel(STARTED));
     await h.session.send('指示', withModel(STARTED));
-    expect(h.session.getState().busy).toBe(true);
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
     h.session.discardObservedModel();
-    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+    h.session.markTurnFailed();
+    expect(h.session.getState().observedModel).toBeUndefined();
+  });
+
+  it('記録ファイルを読んでいる途中で変えたら、読んだ値を入れない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    let release: (() => void) | undefined;
+    h.session.observedModelReader = () =>
+      new Promise((resolve) => {
+        release = () => resolve({ model: CHANGED, source: 'rollout' });
+      });
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+    // 読み取りが終わる前に、設定を別のモデルへ変えた
+    h.session.discardObservedModel();
+    release?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.session.getState().observedModel).toBeUndefined();
+  });
+
+  it('応答中に変えた後で送信が失敗しても、次のターンの「実測」は埋める', async () => {
+    const h = harness({ rollout: { 'turn-1': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    const connection = (h.session as unknown as { connection: { request: unknown } }).connection;
+    const original = connection.request as (m: string, p: unknown) => Promise<unknown>;
+    let fail: ((e: Error) => void) | undefined;
+    connection.request = (method: string, params: unknown) =>
+      method === 'turn/start'
+        ? new Promise((_resolve, reject) => {
+            fail = reject;
+          })
+        : original(method, params);
+    const sending = h.session.send('失敗', withModel(STARTED));
+    // 送信の応答を待つ間（応答中の扱い）に、設定を変えた。このターンは始まらずに終わる
+    h.session.discardObservedModel();
+    fail?.(new Error('接続切れ'));
+    await expect(sending).rejects.toThrow('接続切れ');
+    connection.request = original;
+
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+    expect(h.session.getState().observedModel?.model).toBe(CHANGED);
   });
 
   it('ローカルの推論先の会話は消さない', async () => {
@@ -466,22 +577,26 @@ describe('ChatSession: 控えと実際のターンがずれたとき（Issue #26
   });
 });
 
-describe('isObservedModelStale: 設定を変えたときに「実測」を消すか（Issue #2665）', () => {
+describe('shouldDiscardObservedModel: 設定のモデルを変えたときに「実測」を捨てるか（Issue #2665）', () => {
   const observed = (model?: string): ObservedModel => ({ model, source: 'rollout' });
 
-  it('設定と違うモデルの「実測」は古い', () => {
-    expect(isObservedModelStale(CHANGED, observed(STARTED))).toBe(true);
+  it('変えた後の設定と違うモデルの「実測」は捨てる', () => {
+    expect(shouldDiscardObservedModel(CHANGED, observed(STARTED))).toBe(true);
   });
 
-  it('同じモデル、日付付きの完全なID、別名は古くない', () => {
-    expect(isObservedModelStale(STARTED, observed(STARTED))).toBe(false);
-    expect(isObservedModelStale(STARTED, observed(`${STARTED}-20261001`))).toBe(false);
-    expect(isObservedModelStale('opus', observed('claude-opus-5-5'))).toBe(false);
+  it('変えた後の設定と同じモデル、日付付きの完全なID、別名の「実測」は残す', () => {
+    expect(shouldDiscardObservedModel(STARTED, observed(STARTED))).toBe(false);
+    expect(shouldDiscardObservedModel(STARTED, observed(`${STARTED}-20261001`))).toBe(false);
+    expect(shouldDiscardObservedModel('opus', observed('claude-opus-5-5'))).toBe(false);
   });
 
-  it('設定が空（CLIの既定）か、実測が無いときは消さない', () => {
-    expect(isObservedModelStale('', observed(STARTED))).toBe(false);
-    expect(isObservedModelStale(CHANGED, undefined)).toBe(false);
-    expect(isObservedModelStale(CHANGED, observed(undefined))).toBe(false);
+  it('「実測」が空のときも捨てる側にする（これから入る値が前のモデルのものになる）', () => {
+    expect(shouldDiscardObservedModel(CHANGED, undefined)).toBe(true);
+    expect(shouldDiscardObservedModel(CHANGED, observed(undefined))).toBe(true);
+  });
+
+  it('設定が空（CLIの既定）なら、比べる相手が無いので捨てない', () => {
+    expect(shouldDiscardObservedModel('', observed(STARTED))).toBe(false);
+    expect(shouldDiscardObservedModel('  ', undefined)).toBe(false);
   });
 });

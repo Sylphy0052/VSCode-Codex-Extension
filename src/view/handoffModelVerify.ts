@@ -52,14 +52,19 @@ export function modelMatches(expected: string, actual: string): boolean {
 }
 
 /**
- * 設定のモデルを変えた後に残っている「実測」が、前のモデルのものか（Issue #2665）。
- * 設定が空（CLIの既定に任せる）のときと、実測にモデルが無いときは比べない。
+ * 設定のモデルを変えたとき、「実測」を捨てるか（Issue #2665）。いまの「実測」が変えた後の
+ * モデルと合っていれば残す。「実測」が空のときも捨てる側にする（応答中や記録ファイルの
+ * 読み直し中で、これから入る値が前のモデルのものになるため）。設定が空（CLIの既定に任せる）
+ * なら比べる相手が無いので捨てない。
  */
-export function isObservedModelStale(
+export function shouldDiscardObservedModel(
   settingModel: string,
   observed: ObservedModel | undefined,
 ): boolean {
-  return observed?.model !== undefined && !modelMatches(settingModel, observed.model);
+  if (settingModel.trim() === '') {
+    return false;
+  }
+  return observed?.model === undefined || !modelMatches(settingModel, observed.model);
 }
 
 /** effortは値をそのまま比べる。設定側が未指定（CLIの既定に任せる）か、実測が無ければ比べない。 */

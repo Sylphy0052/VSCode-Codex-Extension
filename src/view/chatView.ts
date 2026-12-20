@@ -264,9 +264,9 @@ import {
   describeModelRebuild,
   findLaunchMismatch,
   findModelMismatch,
-  isObservedModelStale,
   observedModelView,
   settleHandoffDestination,
+  shouldDiscardObservedModel,
   type HandoffDestination,
   type ObservedModelView,
 } from './handoffModelVerify';
@@ -1761,11 +1761,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * （`appserver/chatSession.ts`）。
    */
   private async updateModelSettings(entry: ChatPanel, next: SessionProfile): Promise<boolean> {
-    if (next.model !== entry.modelSettings.model) {
+    const modelChanged = next.model !== entry.modelSettings.model;
+    if (modelChanged) {
       this.noteModelChangedByHand(entry, next.model);
     }
     entry.modelSettings.model = next.model;
     entry.modelSettings.effort = next.effort;
+    if (modelChanged) {
+      this.discardObservedModelOfPreviousSetting(entry);
+    }
     const saved = await this.persistModelSettings(entry);
     this.postState(entry);
     return saved;
@@ -1799,8 +1803,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       effortsFor(this.snapshotForEntry(entry).models, model),
     );
     const apply = async (next: SessionModelSettings): Promise<void> => {
+      const modelChanged = next.model !== entry.modelSettings.model;
       entry.modelSettings.model = next.model;
       entry.modelSettings.effort = next.effort;
+      if (modelChanged) {
+        this.discardObservedModelOfPreviousSetting(entry);
+      }
       await this.persistModelSettings(entry);
       this.postState(entry);
     };
@@ -2163,16 +2171,20 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return { ...snapshot, defaults: own.defaults, models: own.models ?? snapshot.models };
   }
 
-  /** 保存に失敗したときだけ`false`を返す（保存しない会話・保存先が無い場合は`true`）。 */
-  private async persistModelSettings(entry: ChatPanel, threadId?: string): Promise<boolean> {
-    // モデルを変えたら、前のモデルの「実測」は古い。次のターンの結果が出るまで出さない（Issue #2665）。
-    // 別のスレッド（`threadId`指定）の保存では、このセッションの「実測」に触れない
+  /**
+   * 設定のモデルを変えたので、前のモデルの「実測」を出さない（Issue #2665）。モデルが変わった
+   * ときだけ呼ぶ。effortだけの変更で呼ぶと、本当の食い違いの表示まで消してしまう。
+   */
+  private discardObservedModelOfPreviousSetting(entry: ChatPanel): void {
     if (
-      threadId === undefined &&
-      isObservedModelStale(entry.modelSettings.model, entry.session.getState().observedModel)
+      shouldDiscardObservedModel(entry.modelSettings.model, entry.session.getState().observedModel)
     ) {
       entry.session.discardObservedModel();
     }
+  }
+
+  /** 保存に失敗したときだけ`false`を返す（保存しない会話・保存先が無い場合は`true`）。 */
+  private async persistModelSettings(entry: ChatPanel, threadId?: string): Promise<boolean> {
     const id = threadId ?? entry.session.threadId;
     if (
       (threadId === undefined && !entry.persistModelSettings) ||
@@ -3978,6 +3990,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry.trace.info(`contextが軽いため引き継がず、modelをその場で ${model} へ切り替える`);
     this.noteModelChangedByHand(entry, model);
     entry.modelSettings.model = model;
+    this.discardObservedModelOfPreviousSetting(entry);
     const allowed = effortsFor(this.snapshotForEntry(entry).models, model);
     if (entry.modelSettings.effort !== '' && !allowed.includes(entry.modelSettings.effort)) {
       entry.modelSettings.effort = '';
