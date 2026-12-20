@@ -1983,6 +1983,9 @@ class Chat implements ActiveComposerTarget {
       state[type] = value;
       this.noteSettings(state, recordSetting(this.settingTrail, type, { origin, value }));
     } catch (e) {
+      // 自動選択の切り替えをCLIが断ったときは、接続が続いていれば元のモデルのままと分かる。
+      // 今のモデルを空にせず、送信の照合が空の値で外れないようにする（Issue #2426）
+      if (origin === 'autoModel' && this.acp === acp && this.live) throw e;
       state[type] = '';
       this.noteSettings(
         state,

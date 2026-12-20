@@ -939,6 +939,21 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     );
     expect(prompts()).toEqual([]);
     expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+    // 断られたCLIは元のモデルのままなので、会話のモデルも元の値を示す
+    expect(row()?.model).toBe('base');
+  });
+
+  it('切り替えた後に送信が失敗したら、元のモデルへ戻す', async () => {
+    replies({ 'session/prompt': () => Promise.reject(new Error('送れない')) });
+    await enable();
+    await send();
+    await vi.waitFor(() =>
+      expect(calls('session/set_model')).toEqual([
+        { sessionId: 's', modelId: 'lite' },
+        { sessionId: 's', modelId: 'base' },
+      ]),
+    );
+    expect(row()?.model).toBe('base');
   });
 
   it('手でモデルを変えたら解除し、次の送信はそのモデルのまま送る', async () => {
