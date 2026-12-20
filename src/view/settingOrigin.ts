@@ -136,8 +136,12 @@ export const HIDDEN_SETTING_VALUE = '[値は非表示]';
  * 長い文字列など、秘密が紛れうる値）は伏せる。どちらも`maskForLog`を通す。
  */
 function displayValue(key: SettingKey, value: string): string {
-  if (key !== 'workingDirectory' && !PLAIN_SETTING_VALUE.test(value)) return HIDDEN_SETTING_VALUE;
-  return maskForLog(value);
+  return key === 'workingDirectory' ? maskForLog(value) : maskSettingValue(value);
+}
+
+/** 名前・版番号の形の値だけを`maskForLog`を通して返し、それ以外は伏せる。 */
+export function maskSettingValue(value: string): string {
+  return PLAIN_SETTING_VALUE.test(value) ? maskForLog(value) : HIDDEN_SETTING_VALUE;
 }
 
 function present(value: string | undefined): value is string {

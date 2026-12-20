@@ -2,6 +2,7 @@ import { observeChatInputFocus } from '../../view/chatInputFocusScript';
 import { PromptForm } from '../missionControl/answerForms';
 import { quoteError, selectionRangeIn, type ErrorQuote } from '../missionControl/errorQuote';
 import { QuotePreview } from '../missionControl/errorQuoteView';
+import { SettingSources } from '../missionControl/settingSources';
 import { render } from 'preact';
 import { useState, useRef, useEffect } from 'preact/hooks';
 import {
@@ -701,6 +702,27 @@ function App() {
                 ))}
               </select>
             )}
+          </div>
+        )}
+        {state?.origins && (
+          <div class="setting-origins">
+            {(['model', 'mode'] as const)
+              .filter((key) => key === 'model' || state.modes.length > 0)
+              .map((key) => {
+                const sources = state.origins?.[key] ?? [];
+                const name = key === 'model' ? 'モデル' : '実行モード';
+                const winner = sources.find((source) => source.state === 'winner');
+                return (
+                  <div class="muted" key={key}>
+                    {name}の採用元: {winner?.label ?? '未確認'}
+                    <SettingSources
+                      sources={sources}
+                      name={`${name}の採用経路（新しい順）`}
+                      shadowedLabel="上書き済み"
+                    />
+                  </div>
+                );
+              })}
           </div>
         )}
         <div class="row">
