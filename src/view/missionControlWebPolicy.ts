@@ -60,6 +60,8 @@ const TYPE_POLICY = {
   launch: 'allow',
   // 実行モードの変更だけ下のcheckで拒否する（Issue #2654）
   antigravityControl: 'allow',
+  // 読むだけ。スキル・MCPの名前と状態を返す（Issue #2404）
+  antigravityCapabilities: 'allow',
   openSession: 'allow',
   historyOpen: 'allow',
   historySearch: 'allow',

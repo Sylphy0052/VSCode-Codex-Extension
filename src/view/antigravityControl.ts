@@ -1,5 +1,10 @@
 import type { ListControlOutcome } from '../antigravity/listControl';
 import type { Logger } from '../log';
+import type { CapabilitiesView } from '../provider/capabilities';
+import {
+  sanitizeCapabilitiesView,
+  sanitizeCapabilityReason,
+} from '../provider/capabilitiesSanitize';
 import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedReferences';
 import type { McAntigravityControl } from '../webview/missionControl/protocol';
 
@@ -111,5 +116,31 @@ export async function runAntigravityControl(
     const error = e instanceof Error ? e.message : String(e);
     log.warn(`Mission Control: Antigravityの操作を断った（${name}）: ${error}`);
     return { ok: false, error };
+  }
+}
+
+/** 会話で使えるスキル・MCPを照会する側（`AntigravityChats`）。断るときは理由の文で例外にする。 */
+export type AntigravityCapabilitiesPort = (target: {
+  threadId: string;
+  cwd: string;
+}) => Promise<CapabilitiesView>;
+
+/** スキル・MCPの照会（Issue #2404）を確かめてタブへ渡し、画面へ返す応答を作る。 */
+export async function runAntigravityCapabilities(
+  message: Record<string, unknown>,
+  port: AntigravityCapabilitiesPort,
+  log: Pick<Logger, 'warn'>,
+): Promise<{ ok: true; capabilities: CapabilitiesView } | { ok: false; error: string }> {
+  const { threadId, cwd } = message;
+  if (!isId(threadId) || typeof cwd !== 'string' || cwd === '')
+    return { ok: false, error: INVALID };
+  try {
+    return { ok: true, capabilities: sanitizeCapabilitiesView(await port({ threadId, cwd })) };
+  } catch (e: unknown) {
+    const error = sanitizeCapabilityReason(e instanceof Error ? e.message : String(e));
+    log.warn(
+      `Mission Control: Antigravityのスキル・MCPを照会できなかった（会話${threadId.slice(0, 8)}）: ${error}`,
+    );
+    return { ok: false, error: `使えるスキル・ツールを取り寄せられませんでした: ${error}` };
   }
 }

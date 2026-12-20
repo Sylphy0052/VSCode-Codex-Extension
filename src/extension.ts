@@ -4009,6 +4009,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const missionControlPort: McHostPort = {
     ...missionControlHost.port,
     antigravityControl: (request) => antigravity.controlFromList(request),
+    antigravityCapabilities: (target) => antigravity.capabilitiesFromList(target),
   };
   const missionControl = createMissionControlManager(missionControlPort);
   function refreshMissionControls(): void {
