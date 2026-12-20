@@ -45,6 +45,9 @@ function harness(
       if (method === 'turn/start') {
         requested.push(params);
       }
+      if (method === 'review/start') {
+        return { result: { reviewThreadId: 'th-1' } };
+      }
       return { result: method === 'thread/start' ? startResult(options.provider) : {} };
     },
   } as unknown as AppServerConnection;
@@ -257,20 +260,68 @@ describe('ChatSession: 設定のモデルを変えたとき（Issue #2665）', (
   it('次に送る前でも、前のモデルの「実測」を消す', async () => {
     const h = harness();
     await h.session.start('/w', withModel(STARTED));
-    h.session.discardStaleObservedModel(CHANGED);
+    h.session.discardObservedModel();
     expect(h.session.getState().observedModel).toBeUndefined();
   });
 
-  it('同じモデルのとき、空のとき、応答中は消さない', async () => {
+  it('応答中は消さない', async () => {
     const h = harness();
     await h.session.start('/w', withModel(STARTED));
-    h.session.discardStaleObservedModel(STARTED);
-    h.session.discardStaleObservedModel('');
-    expect(h.session.getState().observedModel?.model).toBe(STARTED);
-
     await h.session.send('指示', withModel(STARTED));
     expect(h.session.getState().busy).toBe(true);
-    h.session.discardStaleObservedModel(CHANGED);
+    h.session.discardObservedModel();
     expect(h.session.getState().observedModel?.model).toBe(STARTED);
+  });
+
+  it('ローカルの推論先の会話は消さない', async () => {
+    const h = harness({ provider: 'agent_local_x' });
+    await h.session.start('/w', withModel(STARTED));
+    h.session.discardObservedModel();
+    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+  });
+});
+
+describe('ChatSession: 控えと実際のターンがずれたとき（Issue #2665）', () => {
+  it('レビューのターンが先に始まっても、次の送信のモデルを取り違えない', async () => {
+    const h = harness({ rollout: { 'turn-2': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.startReview({ type: 'uncommittedChanges' } as never, 'inline');
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await runTurn(h, 'turn-2', withModel(CHANGED));
+    expect(h.session.getState().observedModel?.model).toBe(CHANGED);
+  });
+
+  it('余った控えは、応答が終わった後の次の送信へ持ち越さない', async () => {
+    const h = harness({ rollout: { 'turn-2': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    // サーバーが受けたのに失敗扱いになった送信の控え（turn/startedは届かず、控えだけが残る）
+    (h.session as unknown as { sentModels: unknown[] }).sentModels.push({ model: 'gpt-6-sol' });
+    await runTurn(h, 'turn-2', withModel(CHANGED));
+    expect(h.session.getState().observedModel?.model).toBe(CHANGED);
+    expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
+  });
+
+  it('読み直しの間に会話の完了が進んだら、古い読み取りを捨てる', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    const releases: Array<() => void> = [];
+    h.session.observedModelReader = () =>
+      new Promise((resolve) => {
+        releases.push(() => resolve({ model: 'stale-model', source: 'rollout' }));
+      });
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+    // 読み取りの途中で、別のターンが終わった（このターンの読み取りも保留のまま）
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-2' } });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    releases[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.session.getState().observedModel).toBeUndefined();
   });
 });

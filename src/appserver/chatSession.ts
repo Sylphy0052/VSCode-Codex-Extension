@@ -115,7 +115,10 @@ interface WaitingPrompt {
   prompt: PendingPrompt;
 }
 
-/** `turn/start`で渡したモデル。渡さなかった送信は`undefined`（Issue #2665）。 */
+/**
+ * `turn/start`で渡したモデル。渡さなかった送信は`undefined`（Issue #2665）。控えの取り消しを
+ * 参照の同一性で行うため、文字列でなくオブジェクトにしている。
+ */
 interface SentModel {
   model: string | undefined;
 }
@@ -745,8 +748,13 @@ export class ChatSession {
   }
 
   /** `turn/start`へ渡すモデルを、送った順に控える。返す値は失敗時の取り消しに使う。 */
-  private rememberSentModel(config: CodexConfig): SentModel {
-    const sent: SentModel = { model: config.model === '' ? undefined : config.model };
+  private rememberSentModel(model: string, wasBusy: boolean): SentModel {
+    // 応答が終わっていれば、送ったターンはすべて`turn/started`を済ませている。残った控えは、
+    // 失敗扱いにした送信をサーバーが受けていたなどで余ったもので、次のターンへ持ち越さない
+    if (!wasBusy) {
+      this.sentModels = [];
+    }
+    const sent: SentModel = { model: model === '' ? undefined : model };
     this.sentModels.push(sent);
     return sent;
   }
@@ -765,7 +773,7 @@ export class ChatSession {
     const threadId = this.threadId;
     if (!threadId) throw new Error('スレッドが開始されていません');
     const params = this.turnParams(threadId, text, config, []);
-    const sent = this.rememberSentModel(config);
+    const sent = this.rememberSentModel(config.model, this.state.busy);
     let result: unknown;
     try {
       ({ result } = await this.connection.request('turn/start', params));
@@ -815,8 +823,8 @@ export class ChatSession {
           confirm: () => confirmReceipt?.(),
         };
     if (pending !== undefined) this.pendingTurnInput = pending;
+    const sent = this.rememberSentModel(config.model, pending === undefined);
     this.update({ ...this.state, busy: true, turnFailed: false, turnFailureKind: undefined });
-    const sent = this.rememberSentModel(config);
     try {
       const request = this.connection.request('turn/start', params);
       await (pending === undefined ? request : Promise.race([request, receipt]));
@@ -1049,6 +1057,8 @@ export class ChatSession {
       throw new Error('スレッドが開始されていません');
     }
     const params = buildReviewStartParams(threadId, target, delivery);
+    // レビューのターンも`turn/started`を起こす。控えの順を保つため、モデルなしの控えを置く
+    const sent = delivery === 'inline' ? this.rememberSentModel('', this.state.busy) : undefined;
     if (delivery === 'inline') {
       this.update({ ...this.state, busy: true, turnFailed: false, turnFailureKind: undefined });
     }
@@ -1060,6 +1070,9 @@ export class ChatSession {
       }
       return reviewThreadId;
     } catch (e) {
+      if (sent !== undefined) {
+        this.forgetSentModel(sent);
+      }
       if (delivery === 'inline') {
         this.update({ ...this.state, busy: false });
       }
@@ -1174,8 +1187,9 @@ export class ChatSession {
           next.turnTokens,
           next.turnFailed || interrupted ? 'provisional' : 'final',
         );
-        if (this.finishTurnModel(finishedTurnId) && next.observedModel === undefined) {
-          void this.refreshObservedModel(finishedTurnId);
+        this.finishTurnModel(finishedTurnId);
+        if (next.observedModel === undefined && this.silenceWatch === undefined) {
+          void this.refreshObservedModel(finishedTurnId, next.threadId, next.turnCompletionSeq);
         }
       }
       this.update(next);
@@ -1490,7 +1504,11 @@ export class ChatSession {
 
   /** サーバーがモデルを振り替えたターンは、振り替え先を、そのターンのモデルにする。 */
   private recordReroutedModel(params: Record<string, unknown>): void {
-    const turnId = this.state.codexTurnUsage?.turnId;
+    const notified = params['turnId'];
+    const turnId =
+      typeof notified === 'string' && notified !== ''
+        ? notified
+        : this.state.codexTurnUsage?.turnId;
     const toModel = params['toModel'];
     if (turnId !== undefined && typeof toModel === 'string' && toModel !== '') {
       this.turnModels.set(turnId, toModel);
@@ -1498,17 +1516,19 @@ export class ChatSession {
   }
 
   /**
-   * 設定のモデルが変わったので、前のモデルの「実測」を消す（Issue #2665）。応答中は、走っている
-   * ターンの値なので消さない。モデルが空（CLIの既定に任せる）のときも、比べる相手が無いので消さない。
+   * 設定のモデルが変わったので、前のモデルの「実測」を消す（Issue #2665）。変わったかどうかの
+   * 判定（別名の吸収を含む）は呼び出し側が行う。応答中は、走っているターンの値なので消さない。
    */
-  discardStaleObservedModel(model: string): void {
-    const observed = this.state.observedModel;
-    if (this.state.busy || model === '' || observed?.model === undefined) {
+  discardObservedModel(): void {
+    // ローカルの推論先は、モデルを書き換えて送るので、設定と「実測」の違いは古さを意味しない
+    if (
+      this.state.busy ||
+      this.silenceWatch !== undefined ||
+      this.state.observedModel === undefined
+    ) {
       return;
     }
-    if (observed.model !== model) {
-      this.update({ ...this.state, observedModel: undefined });
-    }
+    this.update({ ...this.state, observedModel: undefined });
   }
 
   /** ターンが終わったので控えを捨てる。そのターンのモデルを控えていたかを返す。 */
@@ -1520,7 +1540,11 @@ export class ChatSession {
    * 消してあった「実測」を、記録ファイルのそのターンの値で埋める。読めなければ空のまま
    * （古い値を出すより、設定だけを出す）。読む間に次のターンが始まっていたら何もしない。
    */
-  private async refreshObservedModel(turnId: string | undefined): Promise<void> {
+  private async refreshObservedModel(
+    turnId: string | undefined,
+    threadId: string | undefined,
+    completionSeq: number,
+  ): Promise<void> {
     if (turnId === undefined || this.observedModelReader === undefined) {
       return;
     }
@@ -1533,7 +1557,14 @@ export class ChatSession {
       );
       return;
     }
-    if (observed === undefined || this.state.busy || this.state.observedModel !== undefined) {
+    // 読む間に、次のターンが終わった・会話が替わった・値が入ったときは、古い読み取りを捨てる
+    if (
+      observed === undefined ||
+      this.state.busy ||
+      this.state.observedModel !== undefined ||
+      this.state.threadId !== threadId ||
+      this.state.turnCompletionSeq !== completionSeq
+    ) {
       return;
     }
     this.update({ ...this.state, observedModel: observed });
