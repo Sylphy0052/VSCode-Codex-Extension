@@ -340,6 +340,42 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.sent().at(-1)).toMatchObject({ setting: 'mode', value: 'plan' });
   });
 
+  it('追加できる会話では、リポジトリの一覧を出し、追加すると全体を送る（Issue #2420）', async () => {
+    const d = await openList();
+    const roots = [{ path: '/w/lib', access: 'read' }];
+    await d.show(tabRow({ tab: { ...tabRow().tab, roots } }), connectionRow);
+    await d.select('タブの会話');
+    expect(d.detail()?.textContent).toContain('/w/lib');
+    const path = d
+      .detail()
+      ?.querySelector<HTMLInputElement>('input[aria-label="追加するリポジトリの絶対パス"]');
+    if (!path) throw new Error('パスの入力欄が無い');
+    path.value = '/w/other';
+    const view = path.ownerDocument.defaultView;
+    if (!view) throw new Error('windowが無い');
+    path.dispatchEvent(new view.Event('input', { bubbles: true }));
+    await tick();
+    await d.click('追加');
+    expect(d.sent().at(-1)).toMatchObject({
+      action: 'changeSetting',
+      setting: 'roots',
+      value: [...roots, { path: '/w/other', access: 'read' }],
+    });
+  });
+
+  it('追加できない会話では欄を出さず、応答中とブラウザーでは変えられない（Issue #2420）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    expect(d.detail()?.querySelector('[data-settings-roots]')).toBeNull();
+    const withRoots = { ...tabRow().tab, roots: [{ path: '/w/lib', access: 'read' }] };
+    await d.show(tabRow({ tab: withRoots, activity: 'running' }), connectionRow);
+    expect(d.button('削除')?.disabled).toBe(true);
+    const web = await openList({ browser: true });
+    await web.show(tabRow({ tab: withRoots }), connectionRow);
+    await web.select('タブの会話');
+    expect(web.button('削除')?.disabled).toBe(true);
+  });
+
   it('ブラウザーでは実行モードの値だけを見せる', async () => {
     const d = await openList({ browser: true });
     await d.select('タブの会話');

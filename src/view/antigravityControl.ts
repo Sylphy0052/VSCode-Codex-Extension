@@ -7,6 +7,7 @@ import {
 } from '../provider/capabilitiesSanitize';
 import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedReferences';
 import type { McAntigravityControl } from '../webview/missionControl/protocol';
+import { parseSessionRoots } from '../session/rootGrants';
 import { parseAutoModelRequest } from './autoModel';
 
 /**
@@ -54,6 +55,10 @@ export function parseAntigravityControl(
         const request = value === null ? null : parseAutoModelRequest(value);
         return request === undefined ? INVALID : { ...target, action, setting, value: request };
       }
+      if (setting === 'roots') {
+        const roots = parseSessionRoots(value);
+        return roots === undefined ? INVALID : { ...target, action, setting, value: roots };
+      }
       if ((setting !== 'model' && setting !== 'mode') || !isId(value)) return INVALID;
       return { ...target, action, setting, value };
     }
@@ -88,7 +93,8 @@ export function isBrowserAntigravityControlAllowed(message: Record<string, unkno
     case 'send':
       return true;
     case 'changeSetting':
-      // 自動選択は、Claude Code・Codexの会話と同じくブラウザーからも変えられる（Issue #2426）
+      // 自動選択は、Claude Code・Codexの会話と同じくブラウザーからも変えられる（Issue #2426）。
+      // 追加するリポジトリ（Issue #2420）は読み書きの範囲を広げるので、Claude Code・Codexと同じく断る
       return message.setting === 'model' || message.setting === 'autoModel';
     default:
       return false;

@@ -114,6 +114,20 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
       expect(typeof change(value)).toBe('string');
   });
 
+  it('追加するリポジトリの一覧を受け、形の正しくない値は断る（Issue #2420）', () => {
+    const change = (value: unknown) =>
+      parseAntigravityControl({ ...target, action: 'changeSetting', setting: 'roots', value });
+    expect(change([{ path: '/r', access: 'read', extra: 1 }])).toEqual({
+      ...target,
+      action: 'changeSetting',
+      setting: 'roots',
+      value: [{ path: '/r', access: 'read' }],
+    });
+    expect(change([])).toMatchObject({ setting: 'roots', value: [] });
+    for (const value of [undefined, null, '/r', [{ path: '/r', access: 'rw' }], [{ path: '' }]])
+      expect(typeof change(value)).toBe('string');
+  });
+
   it('ブラウザーからは、実行モードの変更と対象外の操作を断る', () => {
     const isAllowed = (patch: object) =>
       checkWebMessage({ type: 'antigravityControl', seq: 1, ...target, ...patch }).allowed;
@@ -123,6 +137,7 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
     expect(isAllowed({ action: 'changeSetting', setting: 'model', value: 'm' })).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'autoModel', value: null })).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'mode', value: 'plan' })).toBe(false);
+    expect(isAllowed({ action: 'changeSetting', setting: 'roots', value: [] })).toBe(false);
     expect(isAllowed({ action: 'changeSetting', value: 'auto' })).toBe(false);
     expect(isAllowed({ action: 'fork' })).toBe(false);
     expect(isAllowed({})).toBe(false);

@@ -125,3 +125,32 @@ function realPathOrParent(p: string, realpath: (p: string) => string): string {
 export function readOnlyRealPaths(grants: readonly RootGrant[]): string[] {
   return grants.filter((g) => g.access === 'read').map((g) => g.realPath);
 }
+
+/** 追加ルートの数と、1件のパスの長さの上限。 */
+const MAX_SESSION_ROOTS = 8;
+const MAX_ROOT_PATH_CHARS = 4096;
+
+/** 信用しない値を`SessionRoot[]`に読み解く（Issue #2420）。形が違えば`undefined`。 */
+export function parseSessionRoots(value: unknown): SessionRoot[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_SESSION_ROOTS) {
+    return undefined;
+  }
+  const roots: SessionRoot[] = [];
+  for (const item of value as unknown[]) {
+    if (typeof item !== 'object' || item === null) {
+      return undefined;
+    }
+    const { path: rootPath, access } = item as { path?: unknown; access?: unknown };
+    if (
+      typeof rootPath !== 'string' ||
+      rootPath === '' ||
+      rootPath.length > MAX_ROOT_PATH_CHARS ||
+      rootPath.includes('\0') ||
+      (access !== 'read' && access !== 'write')
+    ) {
+      return undefined;
+    }
+    roots.push({ path: rootPath, access });
+  }
+  return roots;
+}
