@@ -1,5 +1,7 @@
 import { observeChatInputFocus } from '../../view/chatInputFocusScript';
 import { PromptForm } from '../missionControl/answerForms';
+import { quoteError, selectionRangeIn, type ErrorQuote } from '../missionControl/errorQuote';
+import { QuotePreview } from '../missionControl/errorQuoteView';
 import { render } from 'preact';
 import { useState, useRef, useEffect } from 'preact/hooks';
 import {
@@ -317,9 +319,48 @@ function App() {
   const [files, setFiles] = useState<AttachmentView[]>([]);
   const [queue, setQueue] = useState<Extract<ChatEvent, { type: 'queue' }>['items']>([]);
   const [commands, setCommands] = useState<Choice[]>([]);
+  const [quote, setQuote] = useState<ErrorQuote>();
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  /** 処理の出力で選んだ範囲から、原因を尋ねる引用を作ってプレビューを開く（Issue #2401）。 */
+  function pickQuote(button: HTMLElement, entry: Entry, index: number) {
+    const body = button.closest('.item')?.querySelector('.body');
+    const range = body ? selectionRangeIn(body, window.getSelection()) : undefined;
+    if (entry.type !== 'chunk' || range === undefined) {
+      setError('この処理の出力の中で、引用するエラーの範囲を選んでから押してください。');
+      return;
+    }
+    const next = quoteError(
+      { role: entry.role, text: entry.text, title: entry.title, truncated: false },
+      index,
+      range,
+    );
+    if ('error' in next) {
+      setError(next.error);
+      return;
+    }
+    setError('');
+    setQuote(next);
+  }
+  /** 引用の下書きを入力欄のカーソル位置へ入れる。入力済みの文章は消さず、送信もしない。 */
+  function insertQuote(text: string): string | undefined {
+    const el = input.current;
+    const caretBefore = el?.selectionEnd;
+    let caret: number | undefined;
+    // 入力の直後でまだ描画されていない本文にも足すよう、前の更新を受けてから組み立てる
+    setDraft((current) => {
+      const start = Math.min(caretBefore ?? current.length, current.length);
+      const lead = start === 0 || current[start - 1] === '\n' ? '' : '\n';
+      caret = start + lead.length + text.length;
+      return current.slice(0, start) + lead + text + current.slice(start);
+    });
+    requestAnimationFrame(() => {
+      el?.focus();
+      if (caret !== undefined) el?.setSelectionRange(caret, caret);
+    });
+    return undefined;
+  }
   function pasteImage(file: File) {
     if (file.size > MAX_ATTACHMENT_BYTES) {
       setError('画像は1枚5MB以下にしてください。');
@@ -569,6 +610,17 @@ function App() {
                     ここから分岐
                   </button>
                 )}
+                {m.role === 'tool' && (
+                  <button
+                    class="quote-error"
+                    title="選んだ範囲を引用して、原因を尋ねる下書きを作る（送信はしない）"
+                    // 押したときに出力の選択が外れないようにする
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => pickQuote(e.currentTarget, m, index)}
+                  >
+                    原因を質問
+                  </button>
+                )}
                 {m.edits?.map((edit) => (
                   <button
                     disabled={disabled || busy || loop?.running}
@@ -597,6 +649,14 @@ function App() {
             }}
           />
         ))}
+        {quote && (
+          <QuotePreview
+            key={quote.source + ':' + quote.range.start + '-' + quote.range.end}
+            quote={quote}
+            onInsert={insertQuote}
+            onClose={() => setQuote(undefined)}
+          />
+        )}
         {status && <div role="status">{status}</div>}
         {(state?.prosCons || state?.turnSummary) && (
           <div class="muted">

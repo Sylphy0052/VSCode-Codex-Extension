@@ -115,10 +115,12 @@ export class ConversationContent {
       if (str(u.title)) this.tools.set(id, str(u.title));
       this.post({ type: 'end' });
       const edits = !replay && u.status !== 'failed' ? this.snapshots(u) : [];
+      const title = this.tools.get(id);
       this.post({
         type: 'chunk',
         role: 'tool',
-        text: toolText({ ...u, title: this.tools.get(id) }) || id,
+        text: toolText({ ...u, title }) || id,
+        ...(title ? { title } : {}),
         ...(edits.length ? { edits } : {}),
       });
       for (const c of rows(u.content)) {

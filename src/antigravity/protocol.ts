@@ -61,6 +61,8 @@ export type Event =
       type: 'chunk';
       role: 'user' | 'agent' | 'tool';
       text: string;
+      /** ツールの見出し（`role`が`tool`のときだけ。エラーを引用するときの発生場所。Issue #2401）。 */
+      title?: string;
       edits?: { index: number; path: string }[];
     }
   | { type: 'image'; url: string; index: number }
