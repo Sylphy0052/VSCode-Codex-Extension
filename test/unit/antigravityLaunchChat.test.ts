@@ -267,7 +267,7 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
         },
       }),
     });
-    await expect(launch({ mode: 'auto', canChoose: false, anyMode: true })).resolves.toBe('s');
+    await expect(launch({ mode: 'auto', canChoose: false, allowAnyMode: true })).resolves.toBe('s');
     expect(bridge.showQuickPick).not.toHaveBeenCalled();
     expect(calls('session/set_mode')).toEqual([{ sessionId: 's', modeId: 'auto' }]);
     expect(calls('session/prompt')).toEqual([
@@ -276,10 +276,19 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
   });
 
   it('VS Codeで選んだ設定のまま始める案でも、使えないモデルは選び直しを求めず失敗にする', async () => {
-    await expect(launch({ model: 'cli-only', canChoose: false, anyMode: true })).rejects.toThrow(
-      '利用できません',
-    );
+    await expect(
+      launch({ model: 'cli-only', canChoose: false, allowAnyMode: true }),
+    ).rejects.toThrow('利用できません');
     expect(bridge.showQuickPick).not.toHaveBeenCalled();
+    expect(calls('session/prompt')).toEqual([]);
+  });
+
+  it('VS Codeで選んだ設定のまま始める案でも、会話に無い実行モードは選び直しを求めず失敗にする', async () => {
+    await expect(
+      launch({ mode: 'cli-only', canChoose: false, allowAnyMode: true }),
+    ).rejects.toThrow('利用できません');
+    expect(bridge.showQuickPick).not.toHaveBeenCalled();
+    expect(calls('session/set_mode')).toEqual([]);
     expect(calls('session/prompt')).toEqual([]);
   });
 

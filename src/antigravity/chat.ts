@@ -729,7 +729,7 @@ export class AntigravityChats {
     trackChatPanel(panel);
     plan?.restore?.().then(undefined, (e: unknown) => {
       this.log.warn(
-        `背面で開いたAntigravityのタブの裏になったタブを表示し直せませんでした: ${e instanceof Error ? e.message : String(e)}`,
+        `Antigravityのタブを背面で開いた後、見ていたタブを表示し直せませんでした: ${e instanceof Error ? e.message : String(e)}`,
       );
     });
     const chat = this.attach(panel, cwd, { kind: 'new', launch }, draft);
@@ -1665,7 +1665,7 @@ class Chat implements ActiveComposerTarget {
     // 「既定」の中身はCLIの設定しだいなので、会話から届いた値で確かめる。届かなければ断る
     if (
       !launch.canChoose &&
-      launch.anyMode !== true &&
+      launch.allowAnyMode !== true &&
       (!target.mode || !isBrowserAgyMode(target.mode))
     )
       throw new Error(

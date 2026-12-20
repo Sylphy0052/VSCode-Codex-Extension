@@ -199,7 +199,13 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
           antigravityModels: (cwd: string) => readAntigravityModels(cwd, { antigravity, warn }),
           async launchAntigravity(
             request: McAntigravityLaunchRequest,
-            { canChoose = true, anyMode, background, recordGivenWorktree, remember = true } = {},
+            {
+              canChoose = true,
+              allowAnyMode,
+              background,
+              recordGivenWorktree,
+              remember = true,
+            } = {},
           ) {
             const result = await launchAntigravitySession(
               request,
@@ -212,7 +218,7 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
               },
               {
                 ...(background === undefined ? {} : { background }),
-                ...(anyMode === undefined ? {} : { anyMode }),
+                ...(allowAnyMode === undefined ? {} : { allowAnyMode }),
                 ...(recordGivenWorktree === undefined ? {} : { recordGivenWorktree }),
               },
             );

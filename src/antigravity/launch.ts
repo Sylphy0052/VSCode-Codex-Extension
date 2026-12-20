@@ -25,7 +25,7 @@ export interface AntigravityLaunch extends Pick<State, 'model' | 'mode'> {
    * `canChoose`が`false`でも実行モードを絞らない。VS Codeで選んだ設定のまま、選び直しを出さずに
    * 始める起動（複数案の比較。Issue #2439）で使う。
    */
-  anyMode?: boolean;
+  allowAnyMode?: boolean;
 }
 
 /** 利用者が選んでいる間は進まない期限。選ぶ時間には`CHOICE_TIMEOUT_MS`の別の上限を使う。 */

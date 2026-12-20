@@ -151,7 +151,7 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     await expect(
       launchAntigravitySession(given, false, deps, {
         background: true,
-        anyMode: true,
+        allowAnyMode: true,
         recordGivenWorktree: true,
       }),
     ).resolves.toEqual({ ok: true, cwd: '/real/wt', threadId: 's' });
@@ -164,7 +164,7 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
       prompt: '依頼',
       draft: '',
       canChoose: false,
-      anyMode: true,
+      allowAnyMode: true,
       background: true,
     });
     antigravity.launch.mockRejectedValue(new Error('接続できない'));
@@ -192,7 +192,7 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     await launchAntigravitySession({ ...request, worktree: false }, true, deps);
     expect(antigravity.recordWorktree).not.toHaveBeenCalled();
     expect(antigravity.launch.mock.calls[0]![0]).not.toHaveProperty('background');
-    expect(antigravity.launch.mock.calls[0]![0]).not.toHaveProperty('anyMode');
+    expect(antigravity.launch.mock.calls[0]![0]).not.toHaveProperty('allowAnyMode');
   });
 
   it('ブラウザー版へ渡す口では、選び直しを求めない', async () => {
@@ -218,7 +218,7 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
       { provider: 'antigravity', cwd: '/wt', prompt: '依頼', worktree: false, mode: 'auto' },
       {
         canChoose: false,
-        anyMode: true,
+        allowAnyMode: true,
         background: true,
         remember: false,
         recordGivenWorktree: true,
@@ -234,7 +234,7 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
     // Antigravityを使えない環境では、開かずに理由を返す
     await expect(
       launchAntigravityCandidate(launcher, { cwd: '/wt', prompt: '依頼' }),
-    ).resolves.toEqual({ ok: false, error: 'Antigravityは使えません。' });
+    ).resolves.toEqual({ ok: false, error: 'Antigravityは使えません' });
   });
 
   it('モデルの一覧だけ取れないときは、CLIの既定で始められる', async () => {

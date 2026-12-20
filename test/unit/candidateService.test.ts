@@ -574,6 +574,22 @@ describe('Antigravityの案（Issue #2439）', () => {
     expect(service.list()[0]!.candidates[0]!.error).toContain('CLIが落ちました');
   });
 
+  it('Antigravityの案の作業フォルダーを実パスにできなければ、起動せずにその案だけ失敗にし、作業フォルダーは覚えておく', async () => {
+    const service = create({
+      // 元のフォルダーは読め、作ったばかりの案のworktreeだけ読めない
+      realpath: async (target) => {
+        if (path.basename(target).startsWith('wt')) throw new Error('実パスを読めません');
+        return fs.promises.realpath(target);
+      },
+    });
+    await service.start(agyInput());
+    await vi.waitFor(() => expect(states(service)).toEqual(['failed', 'running']));
+    const [agy] = service.list()[0]!.candidates;
+    expect(agy!.error).toContain('実パスを読めません');
+    expect(agy!.cwd).toBe(path.join(dir, 'wt1'));
+    expect(launchAntigravity).not.toHaveBeenCalled();
+  });
+
   it('会話の口から状態を読むとき、Antigravityの空の依頼は止まっているとし、承認待ちは分からないとする', () => {
     const base = { threadId: 't', cwd: '/w' };
     // Antigravityは動いている依頼が無いと空文字を返す。実行中のままにしない

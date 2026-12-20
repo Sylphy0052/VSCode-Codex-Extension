@@ -60,7 +60,7 @@ export interface AntigravityLauncher {
     draft: string;
     canChoose: boolean;
     /** `canChoose`が`false`でも実行モードを絞らない。 */
-    anyMode?: boolean;
+    allowAnyMode?: boolean;
     /** 見ているタブからフォーカスを奪わずに開く。 */
     background?: boolean;
   }): Promise<string>;
@@ -108,7 +108,7 @@ export async function launchAntigravitySession(
   options: {
     background?: boolean;
     /** VS Codeで選んだ設定のまま始める。選び直しは出さず、実行モードも絞らない。 */
-    anyMode?: boolean;
+    allowAnyMode?: boolean;
     /** 作成済みのworktreeで始めるので、開く前に記録する（`worktree: false`でも記録が要る）。 */
     recordGivenWorktree?: boolean;
   } = {},
@@ -139,7 +139,7 @@ export async function launchAntigravitySession(
       draft: request.draft ?? '',
       canChoose,
       ...(options.background === true ? { background: true } : {}),
-      ...(options.anyMode === true ? { anyMode: true } : {}),
+      ...(options.allowAnyMode === true ? { allowAnyMode: true } : {}),
     });
     return { ok: true, cwd, threadId };
   } catch (e: unknown) {
@@ -177,7 +177,7 @@ export async function launchAntigravityCandidate(
   request: { cwd: string; prompt: string; model?: string | undefined; mode?: string | undefined },
 ): Promise<{ ok: true; threadId: string; cwd: string } | { ok: false; error: string }> {
   if (launcher.launchAntigravity === undefined) {
-    return { ok: false, error: 'Antigravityは使えません。' };
+    return { ok: false, error: 'Antigravityは使えません' };
   }
   const { cwd, prompt, model, mode } = request;
   const result = await launcher.launchAntigravity(
@@ -191,7 +191,7 @@ export async function launchAntigravityCandidate(
     },
     {
       canChoose: false,
-      anyMode: true,
+      allowAnyMode: true,
       background: true,
       remember: false,
       recordGivenWorktree: true,
