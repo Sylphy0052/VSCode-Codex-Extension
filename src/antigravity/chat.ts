@@ -750,6 +750,7 @@ class Chat implements ActiveComposerTarget {
         modes: (state?.modes ?? []).map(toOption),
         queued: this.queue.length,
         isStopping: this.stopping,
+        hasInterrupt: this.interruptNext !== undefined,
       },
     };
   }
@@ -798,6 +799,8 @@ class Chat implements ActiveComposerTarget {
         throw new Error(
           'タブの入力欄に未送信の画像があるため、待ち行列へ入れられません。応答が終わってから送ってください。',
         );
+      if (m.sendMode === 'interrupt')
+        return this.interruptWith(state, { type: 'send', text, model, mode });
       await this.handle({ type: 'queue', text, model, mode });
       return 'queued';
     }
@@ -809,6 +812,63 @@ class Chat implements ActiveComposerTarget {
       this.post({ type: 'error', text: reason(e) }),
     );
     return 'sent';
+  }
+
+  /**
+   * 応答を止めて、止まったらこの1件を送る（Issue #2400）。ACPの取消は通知で、取消を求めただけでは
+   * 止まったか分からないので、送るのは`session/prompt`の応答が返った後（`send`のfinally）にする。
+   */
+  private async interruptWith(
+    state: State,
+    message: Extract<Action, { type: 'send' }>,
+  ): Promise<ListControlOutcome> {
+    if (this.interruptNext)
+      throw new Error('割り込みの指示がもう1件待っています。送られてから次を送ってください。');
+    // 止める前に確かめる。送れない指示のために応答を止めない
+    this.checkSend(state, message);
+    this.interruptNext = message;
+    try {
+      await this.handle({ type: 'stop' });
+    } catch (e) {
+      this.interruptNext = undefined;
+      throw e;
+    }
+    // 待つ間に応答が終わっていれば、finallyがもう送っている
+    if (this.interruptNext !== message) return 'sent';
+    if (!this.stopping) {
+      this.interruptNext = undefined;
+      throw new Error('応答を止められませんでした。タブを確かめてください。');
+    }
+    this.post({ type: 'status', text: '一覧からの割り込みを受けました。止まったら送ります。' });
+    this.manager.onSessionsChanged?.();
+    return 'interrupting';
+  }
+
+  /**
+   * 応答が終わったときに、割り込みの1件を取り出す（1回だけ）。CLIとの接続が切れていれば送らず、
+   * 本文をタブの入力欄へ戻す。
+   */
+  private takeInterrupt(acp: Acp): Extract<Action, { type: 'send' }> | undefined {
+    const message = this.interruptNext;
+    if (!message) return undefined;
+    this.interruptNext = undefined;
+    if (this.live && this.acp === acp && !this.abort.signal.aborted && this.endpoint()?.process)
+      return message;
+    this.post({ type: 'insert', text: message.text });
+    this.post({
+      type: 'error',
+      text: 'CLIとの接続が切れたため、割り込みの指示を入力欄に戻しました。',
+    });
+    return undefined;
+  }
+
+  /** 割り込みの1件を送る。待ち行列は残し、この1件の後に続ける。 */
+  private sendInterrupt(state: State, acp: Acp, message: Extract<Action, { type: 'send' }>): void {
+    void this.send(state, acp, message, 'list').catch((error) => {
+      this.post({ type: 'insert', text: message.text });
+      this.continueQueue(state, acp, false);
+      this.post({ type: 'error', text: reason(error) });
+    });
   }
 
   summary(windowId: string): SessionSummary | undefined {
@@ -912,6 +972,11 @@ class Chat implements ActiveComposerTarget {
   );
   private readonly queue: (Extract<Action, { type: 'queue' }> & { id: number })[] = [];
   private queueId = 0;
+  /**
+   * 一覧から割り込みで受けた次の1件（Issue #2400）。停止を求めた後、`session/prompt`の応答で
+   * 止まったのを確かめてから1回だけ送る。待ち行列の指示より先に送り、待ち行列はそのまま残す。
+   */
+  private interruptNext: Extract<Action, { type: 'send' }> | undefined;
   private handedOff = false;
   private started = false;
   private locked = false;
@@ -1912,7 +1977,9 @@ class Chat implements ActiveComposerTarget {
           }
         };
         if (!next) record();
-        this.continueQueue(state, acp, success);
+        const interrupt = this.takeInterrupt(acp);
+        if (interrupt) this.sendInterrupt(state, acp, interrupt);
+        else this.continueQueue(state, acp, success);
         if (next)
           void this.handoff(
             state,

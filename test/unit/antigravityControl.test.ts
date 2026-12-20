@@ -56,6 +56,28 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
     },
   );
 
+  it('次の1件の送り方は割り込みだけを残し、待機は既定として落とし、知らない値は断る（Issue #2400）', () => {
+    expect(parseAntigravityControl({ ...send, sendMode: 'interrupt' })).toEqual({
+      ...send,
+      sendMode: 'interrupt',
+    });
+    expect(parseAntigravityControl({ ...send, sendMode: 'wait' })).toEqual(send);
+    expect(typeof parseAntigravityControl({ ...send, sendMode: 'steer' })).toBe('string');
+    expect(typeof parseAntigravityControl({ ...send, sendMode: true })).toBe('string');
+  });
+
+  it('割り込みを受けたら、止まってから送ると返す（Issue #2400）', async () => {
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const accepted = vi.fn(async () => ({ outcome: 'interrupting' as const, isRepeat: false }));
+    await expect(
+      runAntigravityControl({ ...send, sendMode: 'interrupt' }, accepted, log),
+    ).resolves.toEqual({
+      ok: true,
+      message: '応答を止めています。止まったら、この指示を次の1件として送ります',
+    });
+    expect(accepted).toHaveBeenCalledWith(expect.objectContaining({ sendMode: 'interrupt' }));
+  });
+
   it('結果を返し、本文を含めずにログへ1行残す', async () => {
     const log = { info: vi.fn(), warn: vi.fn() };
     const accepted = vi.fn(async () => ({ outcome: 'queued' as const, isRepeat: false }));

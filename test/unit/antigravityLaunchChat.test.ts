@@ -553,6 +553,99 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
     expect(prompts()).toHaveLength(2);
   });
 
+  describe('次の1件の割り込み（Issue #2400）', () => {
+    const texts = () => prompts().map((prompt) => prompt[0]?.text);
+
+    it('応答を止め、止まったのを確かめてから割り込みの1件だけを先に送り、待ち行列は後に残す', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'B' });
+      await expect(send({ text: 'C', sendMode: 'interrupt' })).resolves.toEqual({
+        outcome: 'interrupting',
+        isRepeat: false,
+      });
+      expect(bridge.cancel).toHaveBeenCalledTimes(1);
+      expect(row()?.tab).toMatchObject({ queued: 1, isStopping: true, hasInterrupt: true });
+      // 取消を求めただけでは送らない
+      expect(texts()).toEqual(['A']);
+      await finish('cancelled');
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+      expect(row()?.tab).toMatchObject({ queued: 1, isStopping: false, hasInterrupt: false });
+      // 待ち行列の指示は入力欄へ戻さない
+      expect(posted('insert')).toEqual([]);
+      bridge.postMessage.mockClear();
+      bridge.events?.update({
+        sessionId: 's',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了' } },
+      });
+      await finish();
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C', 'B']));
+      expect(row()?.tab?.queued).toBe(0);
+    });
+
+    it('次の送信には割り込みが残らず、既定の待ち行列へ入る', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      await finish('cancelled');
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+      await expect(send({ text: 'D' })).resolves.toMatchObject({ outcome: 'queued' });
+      expect(bridge.cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('同じ操作IDが二度届いても、止めるのも送るのも1回だけ', async () => {
+      await send({ text: 'A' });
+      const twice = await Promise.all([
+        send({ text: 'C', sendMode: 'interrupt', operationId: 'int' }),
+        send({ text: 'C', sendMode: 'interrupt', operationId: 'int' }),
+      ]);
+      expect(twice.map(({ outcome }) => outcome)).toEqual(['interrupting', 'interrupting']);
+      expect(bridge.cancel).toHaveBeenCalledTimes(1);
+      await finish('cancelled');
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+      await expect(
+        send({ text: 'C', sendMode: 'interrupt', operationId: 'int' }),
+      ).resolves.toMatchObject({ outcome: 'interrupting', isRepeat: true });
+      expect(texts()).toEqual(['A', 'C']);
+      expect(bridge.cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('停止を待つ間の2件目の割り込みは断る', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      await expect(send({ text: 'E', sendMode: 'interrupt' })).rejects.toThrow('停止の処理中');
+      await finish('cancelled');
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+    });
+
+    it('応答していなければ、割り込みでもそのまま送る', async () => {
+      await expect(send({ text: 'A', sendMode: 'interrupt' })).resolves.toMatchObject({
+        outcome: 'sent',
+      });
+      expect(bridge.cancel).not.toHaveBeenCalled();
+      expect(texts()).toEqual(['A']);
+    });
+
+    it('送れない指示のためには応答を止めない', async () => {
+      await send({ text: 'A' });
+      await expect(send({ text: 'C', sendMode: 'interrupt', model: 'm' })).rejects.toThrow(
+        'タブ側で変わりました',
+      );
+      bridge.receive?.(image);
+      await vi.waitFor(() => expect(posted('attachments')).toHaveLength(1));
+      await expect(send({ text: 'C', sendMode: 'interrupt' })).rejects.toThrow('未送信の画像');
+      expect(bridge.cancel).not.toHaveBeenCalled();
+      expect(row()?.tab?.hasInterrupt).toBe(false);
+    });
+
+    it('停止の後にタブを閉じたら、割り込みの1件は送らない', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      bridge.closePanel?.();
+      endTurn.shift()?.({ stopReason: 'cancelled' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(texts()).toEqual(['A']);
+    });
+  });
+
   it('ループの実行中は、応答の合間でも送信と設定の変更を断る', async () => {
     bridge.receive?.({
       type: 'startLoop',

@@ -18,6 +18,7 @@ const INVALID = '操作の指定が正しくありません';
 const OUTCOME_MESSAGES: Record<ListControlOutcome, string | undefined> = {
   sent: '指示を送りました',
   queued: '応答中のため、待ち行列へ入れました',
+  interrupting: '応答を止めています。止まったら、この指示を次の1件として送ります',
   done: undefined,
 };
 
@@ -47,13 +48,22 @@ export function parseAntigravityControl(
       return { ...target, action, setting, value };
     }
     case 'send': {
-      const { text, model, mode, operationId } = message;
+      const { text, model, mode, operationId, sendMode } = message;
       if (typeof text !== 'string' || typeof model !== 'string' || typeof mode !== 'string')
         return INVALID;
       if (!isId(operationId)) return INVALID;
+      if (sendMode !== undefined && sendMode !== 'wait' && sendMode !== 'interrupt') return INVALID;
       if (text.trim() === '') return '指示が空です';
       if (hasCitationMarker(text)) return CITATION_ELSEWHERE_ERROR;
-      return { ...target, action, text, model, mode, operationId };
+      return {
+        ...target,
+        action,
+        text,
+        model,
+        mode,
+        operationId,
+        ...(sendMode === 'interrupt' ? { sendMode } : {}),
+      };
     }
     default:
       return 'Antigravityの会話では使えない操作です';

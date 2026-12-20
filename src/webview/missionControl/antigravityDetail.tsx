@@ -61,6 +61,8 @@ export function AntigravityDetail(props: {
   const [draft, setDraftState] = useState(drafts.texts.get(session.key) ?? '');
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState('');
+  /** 応答中に送る次の1件の送り方（Issue #2400）。送れたら待機へ戻す。 */
+  const [nextMode, setNextMode] = useState<'wait' | 'interrupt'>('wait');
   // 再描画を待たずに読める実行中の印。キーの連打で同じ指示を別のIDで2回送らないようにする
   const isRunning = useRef(false);
   useEffect(() => {
@@ -98,14 +100,26 @@ export function AntigravityDetail(props: {
   const send = async (): Promise<void> => {
     if (isBusy || draft.trim() === '') return;
     const { model, mode = '' } = session;
+    // 割り込みは応答中だけ意味を持つ。待機中に送るときは送り方を付けない
+    const sendMode = session.activity !== 'idle' && nextMode === 'interrupt' ? nextMode : undefined;
     // 応答待ちの送信と、応答が無いまま打ち切った送信は届いているかもしれない。
     // 同じ内容なら同じIDで送り、拡張側で2回目を送らないようにする。
     // 応答を待つ間に行を移って戻ると部品が作り直されるので、控えは送る前に書く
     const last = drafts.unanswered.get(session.key);
     const action: SendAction =
-      last?.text === draft && last.model === model && last.mode === mode
+      last?.text === draft &&
+      last.model === model &&
+      last.mode === mode &&
+      last.sendMode === sendMode
         ? last
-        : { action: 'send', text: draft, model, mode, operationId: newOperationId() };
+        : {
+            action: 'send',
+            text: draft,
+            model,
+            mode,
+            operationId: newOperationId(),
+            ...(sendMode === undefined ? {} : { sendMode }),
+          };
     if (isRunning.current) return;
     drafts.unanswered.set(session.key, action);
     const result = await run(action);
@@ -118,6 +132,8 @@ export function AntigravityDetail(props: {
       drafts.texts.set(session.key, '');
       for (const listener of drafts.listeners) listener(session.key);
     }
+    // 送り方は次の1件だけに効かせ、受け付けられたら既定の待機へ戻す
+    if (result.ok) setNextMode('wait');
   };
   const renderSetting = (
     name: 'model' | 'mode',
@@ -154,6 +170,7 @@ export function AntigravityDetail(props: {
       <h2>{session.title}</h2>
       <p class="notice" role="status">
         {tab.isStopping ? '停止の処理中' : ACTIVITY_LABELS[session.activity]}
+        {tab.hasInterrupt ? ' · 割り込みの指示を停止後に送信' : ''}
         {tab.queued > 0 ? ` · 待ち行列${String(tab.queued)}件` : ''} · {session.cwdLabel}
       </p>
       <div class="actions">
@@ -211,8 +228,24 @@ export function AntigravityDetail(props: {
         />
         <div class="actions">
           <button type="submit" class="btn primary" disabled={isBusy || draft.trim() === ''}>
-            {session.activity === 'idle' ? '送信' : '待ち行列へ入れる'}
+            {session.activity === 'idle'
+              ? '送信'
+              : nextMode === 'interrupt'
+                ? '止めて送る'
+                : '待ち行列へ入れる'}
           </button>
+          {session.activity === 'idle' ? null : (
+            <button
+              type="button"
+              class="btn"
+              disabled={isBusy}
+              aria-pressed={nextMode === 'interrupt'}
+              title="次の1件だけ、今の応答を止めてから送る。止まったのを確かめてから送り、送信後は待機へ戻る"
+              onClick={() => setNextMode((m) => (m === 'interrupt' ? 'wait' : 'interrupt'))}
+            >
+              {nextMode === 'interrupt' ? '次の1件: 割り込み' : '次の1件: 待機'}
+            </button>
+          )}
         </div>
       </form>
       {error === '' ? null : (
