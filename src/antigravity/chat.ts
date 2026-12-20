@@ -1014,6 +1014,8 @@ class Chat implements ActiveComposerTarget {
   private locked = false;
   /** モデル・実行モードを設定した経路（Issue #2405）。 */
   private settingTrail: AgySettingTrail = EMPTY_SETTING_TRAIL;
+  /** 会話から変更中の実行モード。CLIがその変更を通知で返しても、CLIの変更として記録しない。 */
+  private modeInFlight: string | undefined;
   private turns = 0;
   private reportTurn: ReturnType<typeof captureHtmlReportTurn> | undefined;
   private generation = 0;
@@ -1279,13 +1281,15 @@ class Chat implements ActiveComposerTarget {
           if (this.state.mode !== str(u.currentModeId)) {
             this.automation.invalidateHandoff();
             if (this.turns || this.automation.loop.running) this.automation.interrupt();
-            this.noteSettings(
-              this.state,
-              recordSetting(this.settingTrail, 'mode', {
-                origin: 'cliNotice',
-                value: str(u.currentModeId),
-              }),
-            );
+            // 開始時の指定と会話からの変更は、自分の`set_mode`への通知なので記録しない
+            if (this.live && this.modeInFlight !== str(u.currentModeId))
+              this.noteSettings(
+                this.state,
+                recordSetting(this.settingTrail, 'mode', {
+                  origin: 'cliNotice',
+                  value: str(u.currentModeId),
+                }),
+              );
           }
           this.state.mode = str(u.currentModeId);
           this.post({ type: 'state', state: this.state });
@@ -1859,7 +1863,10 @@ class Chat implements ActiveComposerTarget {
     this.activity();
     try {
       if (type === 'model') await acp.request('session/set_model', { sessionId, modelId: value });
-      else await acp.request('session/set_mode', { sessionId, modeId: value });
+      else {
+        this.modeInFlight = value;
+        await acp.request('session/set_mode', { sessionId, modeId: value });
+      }
       state[type] = value;
       this.noteSettings(state, recordSetting(this.settingTrail, type, { origin, value }));
     } catch (e) {
@@ -1870,6 +1877,7 @@ class Chat implements ActiveComposerTarget {
       );
       throw e;
     } finally {
+      this.modeInFlight = undefined;
       this.locked = false;
       this.post({ type: 'state', state });
       this.activity();

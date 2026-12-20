@@ -17,7 +17,12 @@ const SOURCE_STATE_LABEL: Record<SettingSourceView['state'], string> = {
 };
 
 /** 値が空のとき「未確認」と出す区分。CLIの中で決まり、拡張機能からは値が分からない。 */
-const UNKNOWN_ORIGINS: ReadonlySet<string> = new Set(['cliDefault', 'failed']);
+const UNKNOWN_ORIGINS: ReadonlySet<string> = new Set([
+  'cliDefault',
+  'cliNotice',
+  'restored',
+  'failed',
+]);
 
 export function SettingSources<T extends SettingSourceView>(props: {
   sources: readonly T[] | undefined;

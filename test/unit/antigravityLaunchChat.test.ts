@@ -559,6 +559,24 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
       ]);
     });
 
+    it('自分の変更をCLIが通知で返しても、CLIの変更として重ねない', async () => {
+      agy({
+        'session/set_mode': () => {
+          bridge.events?.update({
+            sessionId: 's',
+            update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' },
+          });
+          return {};
+        },
+      });
+      await change('mode', 'plan');
+      expect(origins('mode')).toEqual([
+        ['list', 'plan', 'winner'],
+        ['launch', 'default', 'shadowed'],
+        ['cliDefault', 'default', 'shadowed'],
+      ]);
+    });
+
     it('CLIが断った変更は失敗を採用にし、値を未確認にする', async () => {
       agy({ 'session/set_model': () => Promise.reject(new Error('使えないモデル')) });
       await expect(change('model', 'm')).rejects.toThrow('使えないモデル');
