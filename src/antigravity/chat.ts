@@ -63,7 +63,7 @@ import { ConversationContent, permission } from './content';
 import { BRANCH_DRAFT_LIMIT, isBrowserAgyMode, type State, type Event } from './protocol';
 import {
   EMPTY_SETTING_TRAIL,
-  recordRequested,
+  recordReached,
   recordSetting,
   settingOrigins,
   startTrail,
@@ -1174,8 +1174,7 @@ class Chat implements ActiveComposerTarget {
         'ブラウザーから始められるのは、実行モードがPlanかDefaultの会話だけです。「既定」で始められないときは、どちらかを選んでください。',
       );
     check(this.cwd);
-    await restoreHandoffSettings(acp, state, target);
-    this.noteSettings(state, recordRequested(this.settingTrail, 'launch', launch, target));
+    await this.applyRequested(acp, state, 'launch', launch, target);
     check(this.cwd);
   }
   /** レビューの依頼を受ける口を作る。モデルとモードを固定できなければ例外を投げる。 */
@@ -1185,11 +1184,15 @@ class Chat implements ActiveComposerTarget {
     const { sessionId } = this;
     await acp.request('session/set_model', { sessionId, modelId });
     state.model = modelId;
+    this.noteSettings(
+      state,
+      recordSetting(this.settingTrail, 'model', { origin: 'review', value: modelId }),
+    );
     await acp.request('session/set_mode', { sessionId, modeId: REVIEW_MODE });
     state.mode = REVIEW_MODE;
     this.noteSettings(
       state,
-      recordRequested(this.settingTrail, 'review', { model: modelId, mode: REVIEW_MODE }, state),
+      recordSetting(this.settingTrail, 'mode', { origin: 'review', value: REVIEW_MODE }),
     );
     this.review = new AntigravityReadOnlySession({
       sessionId,
@@ -1448,27 +1451,15 @@ class Chat implements ActiveComposerTarget {
         return;
       }
       check(cwd);
-      await restoreHandoffSettings(acp, state, target);
-      this.noteSettings(
-        state,
-        recordRequested(this.settingTrail, 'sidebar', source.sidebar, target),
-      );
+      await this.applyRequested(acp, state, 'sidebar', source.sidebar, target);
     }
     if (source.kind === 'new' && source.settings) {
-      await restoreHandoffSettings(acp, state, source.settings);
-      this.noteSettings(
-        state,
-        recordRequested(this.settingTrail, 'branch', source.settings, source.settings),
-      );
+      await this.applyRequested(acp, state, 'branch', source.settings, source.settings);
     }
     if (source.kind === 'new' && continuation) {
       delete source.continuation;
       try {
-        await restoreHandoffSettings(acp, state, continuation);
-        this.noteSettings(
-          state,
-          recordRequested(this.settingTrail, 'handoff', continuation, continuation),
-        );
+        await this.applyRequested(acp, state, 'handoff', continuation, continuation);
       } catch (e) {
         this.post({ type: 'insert', text: continuation.text });
         throw e;
@@ -1828,6 +1819,21 @@ class Chat implements ActiveComposerTarget {
       this.insert(files.paths.map((p) => '@' + JSON.stringify(p)).join(' ') + ' ');
     for (const item of files.attachments) this.add(item.name, item.dataUrl);
     for (const text of files.skipped) this.post({ type: 'error', text });
+  }
+
+  /** 開始時の指定を適用し、適用できた設定の経路を記録する。途中で失敗しても届いた分は記録する。 */
+  private async applyRequested(
+    acp: Acp,
+    state: State,
+    origin: 'launch' | 'sidebar' | 'branch' | 'handoff',
+    requested: Pick<State, 'model' | 'mode'>,
+    target: Pick<State, 'model' | 'mode'>,
+  ): Promise<void> {
+    try {
+      await restoreHandoffSettings(acp, state, target);
+    } finally {
+      this.noteSettings(state, recordReached(this.settingTrail, origin, requested, target, state));
+    }
   }
 
   /** 設定の経路を差し替え、画面へ送る状態の採用経路を作り直す。送るのは呼び出し側。 */

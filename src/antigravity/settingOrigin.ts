@@ -100,6 +100,29 @@ export function recordRequested(
   return next;
 }
 
+/**
+ * 開始時の指定を適用した後（途中で失敗した後も）に記録する。今の値が適用先に届いた設定だけを
+ * `recordRequested`で記録する。`restoreHandoffSettings`はモデルを変えてからモードを変えるので、
+ * モードで失敗するとモデルだけが変わっている。届かなかった設定は前の記録（今の値）のまま。
+ */
+export function recordReached(
+  trail: AgySettingTrail,
+  origin: AgySettingOrigin,
+  requested: Pick<State, 'model' | 'mode'>,
+  applied: Pick<State, 'model' | 'mode'>,
+  current: Pick<State, 'model' | 'mode'>,
+): AgySettingTrail {
+  return recordRequested(
+    trail,
+    origin,
+    {
+      model: current.model === applied.model ? requested.model : '',
+      mode: current.mode === applied.mode ? requested.mode : '',
+    },
+    applied,
+  );
+}
+
 export interface AgySettingExplanation {
   /** 新しい順。 */
   orderedSources: AgySettingSource[];

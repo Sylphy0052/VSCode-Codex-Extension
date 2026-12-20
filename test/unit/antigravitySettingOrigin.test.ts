@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_SETTING_EVENTS,
   explainAgySetting,
+  recordReached,
   recordRequested,
   recordSetting,
   startTrail,
@@ -68,6 +69,36 @@ describe('Antigravityの設定の採用経路（#2405）', () => {
       ['cliDefault', 'default', 'winner'],
     ]);
     expect(explainAgySetting('model', trail).orderedSources[1]?.note).toBe('この会話では使えない');
+  });
+
+  it('開始時の指定が途中で失敗したら、今の値まで届いた設定だけを記録する', () => {
+    const start = startTrail('cliDefault', { model: 'g', mode: 'default' });
+    // モデルは変わり、モードの変更で失敗した
+    const trail = recordReached(
+      start,
+      'branch',
+      { model: 'm', mode: 'plan' },
+      { model: 'm', mode: 'plan' },
+      { model: 'm', mode: 'default' },
+    );
+    expect(brief('model', trail)).toEqual([
+      ['branch', 'm', 'winner'],
+      ['cliDefault', 'g', 'shadowed'],
+    ]);
+    expect(brief('mode', trail)).toEqual([['cliDefault', 'default', 'winner']]);
+    // 何も変えられなければ記録しない
+    expect(
+      recordReached(
+        start,
+        'branch',
+        { model: 'm', mode: 'plan' },
+        { model: 'm', mode: 'plan' },
+        {
+          model: 'g',
+          mode: 'default',
+        },
+      ),
+    ).toEqual(start);
   });
 
   it('後からの変更が採用になり、変更の失敗は値を未確認として採用にする', () => {
