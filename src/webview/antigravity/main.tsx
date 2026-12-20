@@ -328,9 +328,11 @@ function App() {
     const body = button.closest('.item')?.querySelector('.body');
     const range = body ? selectionRangeIn(body, window.getSelection()) : undefined;
     if (entry.type !== 'chunk' || range === undefined) {
-      setError('この処理の出力の中で、引用するエラーの範囲を選んでから押してください。');
+      // 選択が無いときも、ほかの行や入力欄へはみ出したときもここへ来る
+      setError('この処理の出力の中だけで、引用するエラーの範囲を選んでから押してください。');
       return;
     }
+    // 処理の出力は拡張側で切り詰めずに全文を送る（`toolText`）ので、切れ目の注意は要らない
     const next = quoteError(
       { role: entry.role, text: entry.text, title: entry.title, truncated: false },
       index,
@@ -343,12 +345,18 @@ function App() {
     setError('');
     setQuote(next);
   }
-  /** 引用の下書きを入力欄のカーソル位置へ入れる。入力済みの文章は消さず、送信もしない。 */
+  /**
+   * 引用の下書きを入力欄のカーソル位置へ入れる。入力済みの文章は消さず、送信もしない。
+   * 戻り値は`QuotePreview`の`onInsert`（`QuoteInserter`）の形に合わせたもので、入れられない
+   * 理由の文を返す欄。このタブの入力欄は送信で空にするまで常に入れられるので、常に`undefined`。
+   */
   function insertQuote(text: string): string | undefined {
     const el = input.current;
     const caretBefore = el?.selectionEnd;
     let caret: number | undefined;
-    // 入力の直後でまだ描画されていない本文にも足すよう、前の更新を受けてから組み立てる
+    // 入力の直後でまだ描画されていない本文にも足すよう、前の更新を受けてから組み立てる。
+    // 更新関数は遅くとも次の描画の前に呼ばれ、`requestAnimationFrame`はその後に動くので、
+    // `caret`はそこで決まっている（決まっていなければカーソルを動かさない）
     setDraft((current) => {
       const start = Math.min(caretBefore ?? current.length, current.length);
       const lead = start === 0 || current[start - 1] === '\n' ? '' : '\n';
@@ -422,6 +430,7 @@ function App() {
           break;
         case 'fatal':
           setQuestions([]);
+          setQuote(undefined);
           setFatal(true);
           setStatus('');
           setError(m.text);
@@ -466,7 +475,8 @@ function App() {
           break;
         case 'chunk': {
           const last = entries.at(-1);
-          if (!split && last?.type === 'chunk' && last.role === m.role)
+          // 見出しの違う処理（ツールの出力と思考など）はつながない。引用の発生場所がずれるため
+          if (!split && last?.type === 'chunk' && last.role === m.role && last.title === m.title)
             entries[entries.length - 1] = { ...last, text: last.text + m.text };
           else entries.push(m);
           split = false;

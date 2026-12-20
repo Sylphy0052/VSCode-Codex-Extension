@@ -180,4 +180,66 @@ describe('Antigravityのチャットタブで原因を質問する', () => {
     expect(t.button('原因を質問', t.doc.querySelector('#log .user')!)).toBeUndefined();
     expect(t.button('原因を質問', t.doc.querySelector('#log .agent')!)).toBeUndefined();
   });
+
+  it('入力欄の途中にカーソルがあれば、その位置へ入れて前後の文章を残す', async () => {
+    const t = await setup();
+    await twoFailures(t);
+    t.type('前の文後の文');
+    t.input.setSelectionRange(3, 3);
+    t.select(0, 'Error: first failure');
+    t.quoteButton(0).click();
+    const preview = await vi.waitFor(() => {
+      const found = t.doc.querySelector('.quote-preview');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    t.button('指示欄に入れる', preview)!.click();
+    await vi.waitFor(() => expect(t.input.value).toContain('first failure'));
+    const value = t.input.value;
+    expect(value.startsWith('前の文\nこのエラーの原因を調べてください。')).toBe(true);
+    expect(value.endsWith('--- 引用ここまで ---\n後の文')).toBe(true);
+  });
+
+  it('2つの処理の出力にまたがって選ぶと、理由を出してプレビューを開かない', async () => {
+    const t = await setup();
+    await twoFailures(t);
+    const bodies = t.doc.querySelectorAll('#log .tool .body');
+    const range = t.doc.createRange();
+    range.setStart(bodies[0]!.firstChild!, 0);
+    range.setEnd(bodies[1]!.firstChild!, 5);
+    const selection = t.window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    t.quoteButton(0).click();
+    await vi.waitFor(() =>
+      expect(t.doc.querySelector('[role=alert]')?.textContent).toContain('出力の中だけで'),
+    );
+    expect(t.doc.querySelector('.quote-preview')).toBeNull();
+  });
+
+  it('見出しの違う処理の行はつなげず、引用の発生場所が別の処理にならない', async () => {
+    const t = await setup();
+    await twoFailures(t);
+    // 処理の出力の直後に、見出しの無い思考の行が続く
+    t.receive({ type: 'chunk', role: 'tool', text: '思考: 型を確かめる' });
+    await vi.waitFor(() => expect(t.doc.querySelectorAll('#log .tool')).toHaveLength(3));
+    t.select(2, '型を確かめる');
+    t.quoteButton(2).click();
+    const preview = await vi.waitFor(() => {
+      const found = t.doc.querySelector('.quote-preview');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(preview.querySelector('.quote-source')?.textContent).not.toContain('npm run build');
+  });
+
+  it('接続が切れたら、開いていたプレビューを閉じる', async () => {
+    const t = await setup();
+    await twoFailures(t);
+    t.select(0, 'Error: first failure');
+    t.quoteButton(0).click();
+    await vi.waitFor(() => expect(t.doc.querySelector('.quote-preview')).not.toBeNull());
+    t.receive({ type: 'fatal', text: '接続が切れました' });
+    await vi.waitFor(() => expect(t.doc.querySelector('.quote-preview')).toBeNull());
+  });
 });
