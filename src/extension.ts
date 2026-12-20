@@ -1153,6 +1153,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   };
   chat.setAutoModel(autoModel);
   claudeChat.setAutoModel(autoModel);
+  antigravity.autoModelStore = autoModel.store;
   chat.setTakeoverOwners(takeoverOwners);
   claudeChat.setTakeoverOwners(takeoverOwners);
   claudeChat.setProfileStore(claudeProfileStore);

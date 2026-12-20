@@ -154,6 +154,8 @@ export interface McAntigravityTab {
   isStopping: boolean;
   /** 応答の停止を待って送る、割り込みの指示があるか（Issue #2400）。 */
   hasInterrupt: boolean;
+  /** モデルの自動選択（Issue #2426）。無ければこの会話で使えない。 */
+  autoModel?: McAutoModel | undefined;
 }
 
 /** 一覧からAntigravityのタブへの操作（Issue #2654）。ここに無い操作は受けない。 */
@@ -161,6 +163,8 @@ export type McAntigravityAction =
   | { action: 'reveal' }
   | { action: 'interrupt' }
   | { action: 'changeSetting'; setting: 'model' | 'mode'; value: string }
+  /** モデルの自動選択を有効にするか（`null`は解除）。応答中でも変えられる（Issue #2426）。 */
+  | { action: 'changeSetting'; setting: 'autoModel'; value: McAutoModelRequest | null }
   | {
       action: 'send';
       text: string;

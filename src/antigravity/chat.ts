@@ -54,6 +54,10 @@ import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from 
 import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
 import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './launch';
 import { SendLog, type ListControlOutcome } from './listControl';
+import { AgyAutoModel } from './autoModel';
+import type { AutoModelStore } from '../autoModelStore';
+import type { UndoSwitch } from '../view/autoModelRunner';
+import type { AutoModelRequest } from '../view/autoModel';
 import { readAntigravityCapabilities } from './capabilitiesSource';
 import type { CapabilitiesView } from '../provider/capabilities';
 import { check, recordWorktree, trusted, useWorktreeState } from './workFolder';
@@ -212,6 +216,8 @@ function reason(e: unknown) {
 }
 
 export class AntigravityChats {
+  /** モデルの自動選択の保存先（Issue #2426）。無ければ自動選択を使えない。 */
+  autoModelStore?: AutoModelStore;
   onMcpChanged?: () => void;
   showAccount?: () => Promise<void>;
   unreadNotifications?: UnreadNotifications;
@@ -732,6 +738,7 @@ class Chat implements ActiveComposerTarget {
 
   private review: AntigravityReadOnlySession | undefined;
   private jail: ReviewJail | undefined;
+  private autoModelHelper: AgyAutoModel | undefined;
   /** 画面の準備ができるまでの通知。レビューの会話は画面を待たずに始めるため、溜めて後で渡す。 */
   private beforeReady: Event[] | undefined;
   private get reviewSource() {
@@ -772,8 +779,104 @@ class Chat implements ActiveComposerTarget {
         queued: this.queue.length,
         isStopping: this.stopping,
         hasInterrupt: this.interruptNext !== undefined,
+        autoModel: this.autoModel()?.runner.view(),
       },
     };
+  }
+
+  /**
+   * モデルの自動選択（Issue #2426）。文書レビューの会話はモデルを固定するので使えない。
+   * 保存先が無ければ`undefined`。
+   */
+  private autoModel(): AgyAutoModel | undefined {
+    const store = this.manager.autoModelStore;
+    if (!store || this.reviewSource) return undefined;
+    this.autoModelHelper ??= new AgyAutoModel(
+      {
+        sessionId: () => this.sessionId,
+        currentModel: () => this.state?.model ?? '',
+        busy: () => this.turns > 0,
+        switchModel: (model) => this.switchModelAuto(model),
+        note: (text) => this.post({ type: 'status', text }),
+        isVisible: () => this.panel.visible,
+        reveal: () => this.panel.reveal(),
+        log: this.manager.log,
+      },
+      store,
+    );
+    return this.autoModelHelper;
+  }
+
+  /** 自動選択を有効にするか（`null`は解除）。できなければ理由を返す。 */
+  private async changeAutoModel(
+    state: State,
+    request: AutoModelRequest | null,
+  ): Promise<string | undefined> {
+    const runner = this.autoModel()?.runner;
+    if (!runner) return 'この会話ではモデルを自動で選べません';
+    if (request !== null) {
+      const missing = [request.light, request.heavy].find(
+        (model) => !state.models.some((choice) => choice.id === model),
+      );
+      if (missing !== undefined) return `「${missing}」はこの会話で使えるモデルの一覧にありません`;
+    }
+    const error = await (request === null
+      ? runner.disable('設定欄で解除されたため')
+      : runner.enable(request.light, request.heavy, request.amount));
+    this.manager.onSessionsChanged?.();
+    return error;
+  }
+
+  /** 自動選択でモデルを変える。戻す関数は、変えた後に利用者が別のモデルを選んでいれば何もしない。 */
+  private async switchModelAuto(model: string): Promise<UndoSwitch> {
+    const { state, acp } = this;
+    if (!state || !acp || !this.live) throw new Error('CLIとつながっていません');
+    if (!state.models.some((choice) => choice.id === model))
+      throw new Error('この会話で使えるモデルの一覧にありません');
+    if (this.locked) throw new Error('設定の変更中です');
+    const previous = state.model;
+    await this.changeSetting(state, acp, 'model', model, 'autoModel');
+    return async () => {
+      if (this.state !== state || this.acp !== acp || !this.live || state.model !== model) return;
+      if (this.turns || this.locked || previous === '') return;
+      await this.changeSetting(state, acp, 'model', previous, 'autoModel');
+    };
+  }
+
+  /**
+   * 手動の送信を、自動選択を通してから送る（Issue #2426）。止めたときは本文を入力欄へ戻す。
+   * 待ち行列・割り込み・自動の送信は、応答中のターンのモデルを変えないため選び直さない。
+   */
+  private async sendChosen(
+    state: State,
+    acp: Acp,
+    m: Extract<Action, { type: 'send' }>,
+    source: 'manual' | 'list',
+  ): Promise<void> {
+    const runner = this.autoModel()?.runner;
+    if (!runner?.isActive) {
+      await this.send(state, acp, m, source);
+      return;
+    }
+    // 画面が古い値を見ていたら、切り替える前に断る
+    this.checkSend(state, m);
+    const before = state.model;
+    const attachments = source === 'manual' ? this.box.snapshot().length : 0;
+    const prepared = await runner.prepare(m.text, attachments, this.abort.signal);
+    if (prepared.kind === 'stop') {
+      if (!this.abort.signal.aborted) this.post({ type: 'insert', text: m.text });
+      return;
+    }
+    // 自動で切り替えたときだけ、切り替えた後のモデルで送る。`send`の照合は画面が見ていた値を比べる
+    const message = state.model !== before ? { ...m, model: state.model } : m;
+    let result: Fields | undefined;
+    try {
+      result = await this.send(state, acp, message, source);
+    } catch (e) {
+      await prepared.onFailed();
+      throw e;
+    }
+    await (result === undefined ? prepared.onFailed() : prepared.onSent('sent'));
   }
 
   /** 会話で使えるスキル・MCPの一覧（Issue #2404）。CLIへは問い合わせず、控えた材料と設定から作る。 */
@@ -805,6 +908,12 @@ class Chat implements ActiveComposerTarget {
     if (m.action === 'interrupt') {
       if (!this.turns) throw new Error('応答していないので、中断するものがありません。');
       await this.handle({ type: 'stop' });
+      return 'done';
+    }
+    // CLIへは何も送らず、次の手動の送信から効くので、応答中でも変えられる
+    if (m.action === 'changeSetting' && m.setting === 'autoModel') {
+      const error = await this.changeAutoModel(state, m.value);
+      if (error !== undefined) throw new Error(error);
       return 'done';
     }
     if (this.locked) throw new Error('設定の変更中です。終わってから操作してください。');
@@ -839,7 +948,7 @@ class Chat implements ActiveComposerTarget {
     this.checkSend(state, message);
     this.automation.interrupt();
     // 応答の終わりは待たない。受け付けた後の失敗は、タブから送ったときと同じくタブに出す。
-    void this.send(state, acp, message, 'list').catch((e) =>
+    void this.sendChosen(state, acp, message, 'list').catch((e) =>
       this.post({ type: 'error', text: reason(e) }),
     );
     return 'sent';
@@ -1313,6 +1422,7 @@ class Chat implements ActiveComposerTarget {
             .map((c) => str(c.name))
             .filter((name) => name !== '')
             .slice(0, MAX_AVAILABLE_COMMANDS);
+        if (!replay && u.sessionUpdate === 'usage_update') this.autoModel()?.noteUpdate(u);
         this.automation.update(u, this.turns > 0, replay);
         this.content.update(u, replay);
       },
@@ -1747,7 +1857,7 @@ class Chat implements ActiveComposerTarget {
       await this.changeSetting(state, acp, type, m.id, m.fromList ? 'list' : 'conversation');
     } else if (type === 'send') {
       this.automation.interrupt();
-      await this.send(state, acp, m);
+      await this.sendChosen(state, acp, m, 'manual');
     }
   }
   private async options() {
@@ -1851,13 +1961,16 @@ class Chat implements ActiveComposerTarget {
     acp: Acp,
     type: 'mode' | 'model',
     value: string,
-    origin: 'conversation' | 'list',
+    origin: 'conversation' | 'list' | 'autoModel',
   ) {
     const sessionId = this.sessionId;
     if (!(type === 'model' ? state.models : state.modes).some((o) => o.id === value)) {
       this.activity();
       return;
     }
+    // 手で選んだモデルを次の依頼でも保つため、自動選択を解除する（Issue #2426）
+    if (type === 'model' && origin !== 'autoModel')
+      void this.autoModel()?.runner.changedByHand(value);
     this.automation.invalidateHandoff();
     this.locked = true;
     this.activity();
@@ -2019,6 +2132,7 @@ class Chat implements ActiveComposerTarget {
     try {
       const result = await acp.request('session/prompt', { sessionId, prompt });
       reportUsage();
+      this.autoModel()?.noteTurnEnd(result.usage);
       completed = result.stopReason === 'end_turn';
       if (!completed) this.automation.interrupt();
       const usage = record(result.usage);
@@ -2041,6 +2155,7 @@ class Chat implements ActiveComposerTarget {
       if (this.abort.signal.aborted) return undefined;
       hasFailed = true;
       reportUsage();
+      this.autoModel()?.noteTurnEnd(undefined);
       if (this.turns > 1) this.automation.interrupt();
       for (const item of images)
         this.add(item.name, 'data:' + item.mediaType + ';base64,' + item.data);

@@ -4,6 +4,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { parseAutoModelRequest, type AutoModelRequest } from './autoModel';
 import type { ApprovalDecision } from '../appserver/approvals';
 import { parseToolTiming, type ToolTiming } from '../chat/toolIntervals';
 import { parseCheckpointView, type CheckpointView } from '../chat/checkpointView';
@@ -1281,15 +1282,7 @@ export interface SessionSettingsDetail {
   autoModel?: AutoModelSession | undefined;
 }
 
-/**
- * モデルの自動選択の依頼（Issue #2426）。上限額の通貨は、受け取った側が2モデルの単価から決める。
- */
-export interface AutoModelRequest {
-  light: string;
-  heavy: string;
-  /** 1回の依頼の見込み額の上限。 */
-  amount: number;
-}
+export type { AutoModelRequest } from './autoModel';
 
 /**
  * 会話ごとの自動圧縮のしきい値の今の状態（Issue #2417）。適用先はこの会話だけで、
@@ -1376,22 +1369,6 @@ export function parseSessionRoots(value: unknown): SessionRoot[] | undefined {
 /** model・effortの値の長さの上限。CLIのmodel名はこれより十分短い。 */
 const MAX_SETTING_VALUE_CHARS = 200;
 
-/** 信用しない値を`AutoModelRequest`に読み解く（Issue #2426）。形が違えば`undefined`。 */
-function parseAutoModelRequest(value: unknown): AutoModelRequest | undefined {
-  if (typeof value !== 'object' || value === null) {
-    return undefined;
-  }
-  const { light, heavy, amount } = value as Record<string, unknown>;
-  const isModel = (model: unknown): model is string =>
-    typeof model === 'string' && model !== '' && model.length <= MAX_SETTING_VALUE_CHARS;
-  return isModel(light) &&
-    isModel(heavy) &&
-    typeof amount === 'number' &&
-    Number.isFinite(amount) &&
-    amount > 0
-    ? { light, heavy, amount }
-    : undefined;
-}
 
 /**
  * 設定の変更を、信用せずに読み解く（Issue #2159）。webviewと別ウィンドウの要求ファイルの

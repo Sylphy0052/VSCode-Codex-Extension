@@ -7,6 +7,7 @@ import {
 } from '../provider/capabilitiesSanitize';
 import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedReferences';
 import type { McAntigravityControl } from '../webview/missionControl/protocol';
+import { parseAutoModelRequest } from './autoModel';
 
 /**
  * Mission Controlの一覧からAntigravityのタブを操作する要求の受け口（Issue #2654）。
@@ -49,6 +50,10 @@ export function parseAntigravityControl(
       return { ...target, action };
     case 'changeSetting': {
       const { setting, value } = message;
+      if (setting === 'autoModel') {
+        const request = value === null ? null : parseAutoModelRequest(value);
+        return request === undefined ? INVALID : { ...target, action, setting, value: request };
+      }
       if ((setting !== 'model' && setting !== 'mode') || !isId(value)) return INVALID;
       return { ...target, action, setting, value };
     }
@@ -83,7 +88,8 @@ export function isBrowserAntigravityControlAllowed(message: Record<string, unkno
     case 'send':
       return true;
     case 'changeSetting':
-      return message.setting === 'model';
+      // 自動選択は、Claude Code・Codexの会話と同じくブラウザーからも変えられる（Issue #2426）
+      return message.setting === 'model' || message.setting === 'autoModel';
     default:
       return false;
   }

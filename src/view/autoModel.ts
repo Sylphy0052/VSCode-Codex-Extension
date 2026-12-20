@@ -266,3 +266,33 @@ export async function classifyNextRequest(
     parseAssessment,
   );
 }
+
+/**
+ * モデルの自動選択の依頼（Issue #2426）。上限額の通貨は、受け取った側が2モデルの単価から決める。
+ */
+export interface AutoModelRequest {
+  light: string;
+  heavy: string;
+  /** 1回の依頼の見込み額の上限。 */
+  amount: number;
+}
+
+/** 依頼に書けるモデル名の長さの上限。実際の名前より十分長い。 */
+const MAX_REQUEST_MODEL_CHARS = 200;
+
+/** 信用しない値を`AutoModelRequest`に読み解く（Issue #2426）。形が違えば`undefined`。 */
+export function parseAutoModelRequest(value: unknown): AutoModelRequest | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { light, heavy, amount } = value as Record<string, unknown>;
+  const isModel = (model: unknown): model is string =>
+    typeof model === 'string' && model !== '' && model.length <= MAX_REQUEST_MODEL_CHARS;
+  return isModel(light) &&
+    isModel(heavy) &&
+    typeof amount === 'number' &&
+    Number.isFinite(amount) &&
+    amount > 0
+    ? { light, heavy, amount }
+    : undefined;
+}

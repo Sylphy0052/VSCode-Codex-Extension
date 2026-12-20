@@ -21,6 +21,7 @@ export function isBrowserAgyMode(mode: unknown): boolean {
 export type AgySettingOrigin =
   | 'conversation'
   | 'list'
+  | 'autoModel'
   | 'cliNotice'
   | 'review'
   | 'launch'
