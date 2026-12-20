@@ -244,6 +244,33 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     expect(bridge.createPanel).toHaveBeenCalledTimes(2);
   });
 
+  it('隔離を確かめている間の2回目の変更は断り、開き直しは1回だけにする', async () => {
+    let probed: (problem: string | undefined) => void = () => undefined;
+    await start(supported);
+    bridge.jailProblem.mockReturnValueOnce(new Promise((resolve) => (probed = resolve)));
+    const first = changeRoots([{ path: readOnly, access: 'read' }]);
+    await vi.waitFor(() => expect(bridge.jailProblem).toHaveBeenCalledTimes(1));
+    await expect(changeRoots([{ path: editable, access: 'write' }])).rejects.toThrow(
+      'リポジトリを変えている途中です',
+    );
+    expect(bridge.disposePanel).not.toHaveBeenCalled();
+    probed(undefined);
+    await expect(first).resolves.toMatchObject({ outcome: 'done' });
+    expect(bridge.disposePanel).toHaveBeenCalledTimes(1);
+    expect(bridge.createPanel).toHaveBeenCalledTimes(2);
+  });
+
+  it('隔離を確かめて断られた後は、もう一度変えられる', async () => {
+    await start(supported);
+    bridge.jailProblem.mockResolvedValueOnce('bwrapが見つかりません');
+    await expect(changeRoots([{ path: readOnly, access: 'read' }])).rejects.toThrow(
+      'bwrapが見つかりません',
+    );
+    await expect(changeRoots([{ path: editable, access: 'write' }])).resolves.toMatchObject({
+      outcome: 'done',
+    });
+  });
+
   it('編集もできるリポジトリだけなら隔離せずに開き直す', async () => {
     await start(supported);
     await changeRoots([{ path: editable, access: 'write' }]);

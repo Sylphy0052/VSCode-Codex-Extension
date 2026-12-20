@@ -754,6 +754,8 @@ class Chat implements ActiveComposerTarget {
   private rootGrants: readonly RootGrant[] = [];
   /** CLIが`additionalDirectories`を受けるか。接続するまで分からない。 */
   private rootsSupported = false;
+  /** 追加するリポジトリを変えて開き直している途中か。重ねて開き直さないため。 */
+  private reopening = false;
   private autoModelHelper: AgyAutoModel | undefined;
   /** 画面の準備ができるまでの通知。レビューの会話は画面を待たずに始めるため、溜めて後で渡す。 */
   private beforeReady: Event[] | undefined;
@@ -814,9 +816,24 @@ class Chat implements ActiveComposerTarget {
    */
   private async reopenWithRoots(state: State, roots: readonly SessionRoot[]): Promise<void> {
     if (!this.canChangeRoots()) throw new Error('この会話ではリポジトリを追加できません。');
+    if (this.reopening)
+      throw new Error('リポジトリを変えている途中です。終わってから変えてください。');
     const busy = (): boolean =>
       this.turns > 0 || this.queue.length > 0 || this.interruptNext !== undefined;
     if (busy()) throw new Error('応答中は変えられません。応答が終わってから変えてください。');
+    this.reopening = true;
+    try {
+      await this.reopen(state, roots, busy);
+    } finally {
+      this.reopening = false;
+    }
+  }
+
+  private async reopen(
+    state: State,
+    roots: readonly SessionRoot[],
+    busy: () => boolean,
+  ): Promise<void> {
     const result = authorizeRoots(roots, this.cwd);
     if (!result.ok) throw new Error(result.reason);
     const readOnly = readOnlyRealPaths(result.grants);
@@ -835,11 +852,14 @@ class Chat implements ActiveComposerTarget {
     this.panel.dispose();
     // 前のagyが終わってから開き直す。同じ会話の記録を2つのプロセスが同時に触らないように。
     // 強制終了（`KILL_ESCALATION_DELAY_MS`）より少し長く待ち、それでも終わらなければ開き直す
-    if (exited)
+    if (exited) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         exited,
-        new Promise((resolve) => setTimeout(resolve, REOPEN_EXIT_WAIT_MS)),
+        new Promise((resolve) => (timer = setTimeout(resolve, REOPEN_EXIT_WAIT_MS))),
       ]);
+      clearTimeout(timer);
+    }
     this.manager.open(cwd, {
       kind: 'load',
       sessionId,

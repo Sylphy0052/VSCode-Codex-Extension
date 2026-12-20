@@ -13,6 +13,8 @@ import { attributeToRoot, type RootGrant } from '../session/rootGrants';
 import { RESOLVER_DIRS, type ReviewJail } from './reviewJail';
 
 const PROBE_TIMEOUT_MS = 5000;
+/** 起動できない理由に添える、bwrapのエラーの文字数の上限。 */
+const MAX_PROBE_DETAIL_CHARS = 200;
 /** ACPのツールの種類のうち、ファイルを書き換えるもの。 */
 const WRITING_KINDS: readonly unknown[] = ['edit', 'delete', 'move'];
 
@@ -77,16 +79,21 @@ export async function findRootJailProblem(
     return '読み取り専用のリポジトリを守る隔離（bwrap）を、このOSでは使えません';
   }
   const { file, args } = createRootJail(readOnly).wrap('true', []);
+  let stderr = '';
   try {
     await new Promise<void>((resolve, reject) => {
-      execFile(file, args, { timeout: PROBE_TIMEOUT_MS }, (error) =>
-        error === null ? resolve() : reject(error),
-      );
+      execFile(file, args, { timeout: PROBE_TIMEOUT_MS }, (error, _stdout, err) => {
+        stderr = String(err);
+        if (error === null) resolve();
+        else reject(error);
+      });
     });
     return undefined;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT'
-      ? '読み取り専用のリポジトリを守るツール（bwrap）が見つかりません'
-      : '読み取り専用のリポジトリを守る隔離（bwrap）を起動できません';
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return '読み取り専用のリポジトリを守るツール（bwrap）が見つかりません';
+    // 原因を切り分けられるよう、bwrapの出したエラーの1行目を添える
+    const detail = stderr.trim().split('\n')[0]?.slice(0, MAX_PROBE_DETAIL_CHARS) ?? '';
+    return `読み取り専用のリポジトリを守る隔離（bwrap）を起動できません${detail ? `（${detail}）` : ''}`;
   }
 }

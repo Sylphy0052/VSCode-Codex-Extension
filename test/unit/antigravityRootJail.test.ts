@@ -13,7 +13,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { createRootJail, findReadOnlyWrite, rootJailArgs } from '../../src/antigravity/rootJail';
+import {
+  createRootJail,
+  findReadOnlyWrite,
+  findRootJailProblem,
+  rootJailArgs,
+} from '../../src/antigravity/rootJail';
 import type { RootGrant } from '../../src/session/rootGrants';
 
 describe('読み取り専用のリポジトリを守る隔離（Issue #2420）', () => {
@@ -140,6 +145,15 @@ describe.runIf(canJail)(
         expect(shell(script).status).not.toBe(0);
       expect(readFileSync(join(readOnly, 'same.txt'), 'utf8')).toBe('R');
       expect(existsSync(join(readOnly, 'new.txt'))).toBe(false);
+    });
+
+    it('隔離を使えるかの確認は、使えれば何も返さず、使えなければbwrapのエラーを添えて返す', async () => {
+      await expect(findRootJailProblem([readOnly])).resolves.toBeUndefined();
+      const problem = await findRootJailProblem([join(dir, 'missing')]);
+      expect(problem).toMatch(
+        /^読み取り専用のリポジトリを守る隔離（bwrap）を起動できません（.+）$/u,
+      );
+      expect(problem).toContain(join(dir, 'missing'));
     });
 
     it('隔離の外（ルートの外の一時フォルダー）には今まで通り書ける', () => {
