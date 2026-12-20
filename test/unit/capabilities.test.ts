@@ -97,6 +97,35 @@ describe('reconcileCapabilities', () => {
     });
   });
 
+  it('CLIが知らせない種別の候補は、指定した理由を添えて未対応にする', () => {
+    const reason = 'このCLIはMCPの登録状態を知らせない（未対応）';
+    const items = reconcileCapabilities(
+      [
+        serverA,
+        { ...serverB, enabled: false },
+        { kind: 'skill', origin: 'user', name: 'review', enabled: true },
+      ],
+      { ...none, skills: { ok: true, value: ['review'] }, unsupportedReason: reason },
+    );
+    expect(find(items, 'mcpServer', 'user', 'a')).toMatchObject({ state: 'unsupported', reason });
+    expect(find(items, 'mcpServer', 'user', 'b')?.state).toBe('disabled');
+    // 知らせが届いた種別には理由を使わない
+    expect(find(items, 'skill', 'user', 'review')).toEqual({
+      kind: 'skill',
+      origin: 'user',
+      name: 'review',
+      state: 'available',
+    });
+  });
+
+  it('理由を指定しなければ、知らせの無い候補は従来どおり「起動後の一覧にまだ出ていない」', () => {
+    const items = reconcileCapabilities([serverA], none);
+    expect(find(items, 'mcpServer', 'user', 'a')).toMatchObject({
+      state: 'pending',
+      reason: '起動後の一覧にまだ出ていない',
+    });
+  });
+
   it('MCPの照会全体が失敗したら、有効な候補は失敗、無効な候補は無効のまま', () => {
     const items = reconcileCapabilities([serverA, { ...serverB, enabled: false }], {
       ...none,

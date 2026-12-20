@@ -221,7 +221,8 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .capabilities-table caption { text-align: left; font-weight: 600; padding: 2px 0; }
 .capabilities-table th, .capabilities-table td { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--vscode-panel-border, transparent); word-break: break-word; }
 .capabilities-table tr[data-capability-state='failed'] td { color: var(--vscode-errorForeground, inherit); }
-.capabilities-table tr[data-capability-state='disabled'] td { opacity: 0.6; }
+.capabilities-table tr[data-capability-state='disabled'] td,
+.capabilities-table tr[data-capability-state='unsupported'] td { opacity: 0.6; }
 .launch-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .launch-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
 .launch-grid label { display: grid; gap: 2px; }

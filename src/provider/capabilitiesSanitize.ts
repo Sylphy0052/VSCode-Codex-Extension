@@ -27,6 +27,7 @@ const STATES: ReadonlySet<string> = new Set<CapabilityState>([
   'disabled',
   'pending',
   'failed',
+  'unsupported',
 ]);
 
 function readItem(raw: unknown): CapabilityItem | undefined {

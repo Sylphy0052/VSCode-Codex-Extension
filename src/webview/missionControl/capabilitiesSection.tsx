@@ -23,6 +23,7 @@ const STATE_LABELS: Record<CapabilityState, string> = {
   disabled: '無効',
   pending: '確認中',
   failed: '失敗',
+  unsupported: '未対応',
 };
 
 /** 1つの段階の一覧を、種別ごとの表にして出す。 */
