@@ -113,40 +113,59 @@ export function readMcpStatusCapabilities(payload: unknown): McpStatusCapabiliti
 }
 
 /**
+ * 接頭辞付きの名前を寄せてよい候補の出どころ。`reload_skills`の説明文に注記が無いもの
+ * （`unknown`）と、プラグイン由来と判別できたもの（`plugin`）。ユーザー定義・プロジェクト定義の
+ * スキルは`init`でも接頭辞なしで届くので、プラグインの同名スキルを寄せると取り違える。
+ */
+const ALIGNABLE_SKILL_ORIGINS: ReadonlySet<string> = new Set(['unknown', 'plugin']);
+
+/** `alignPluginSkillNames`へ渡す、`reload_skills`由来のスキル候補。 */
+export interface SkillCandidateName {
+  name: string;
+  /** `SkillOrigin`の値（`user`・`project`・`plugin`・`unknown`など）。 */
+  origin: string;
+}
+
+/**
  * `init`が知らせたスキル名を、`reload_skills`の候補名へそろえる（Issue #2660）。
  *
  * 実測（CLI 2.1.351）: プラグイン`anthropic-skills`のスキルは、`reload_skills`では`pdf`と
- * 接頭辞なしで届き、`init`の`skills`では`anthropic-skills:pdf`と`<プラグイン>:`付きで届く。
- * そのままでは名前が突き合わず、使えるのに確認中と出る。
+ * 接頭辞なしで届き（説明文にも出どころの注記が無い）、`init`の`skills`では
+ * `anthropic-skills:pdf`と`<プラグイン>:`付きで届く。そのままでは名前が突き合わず、
+ * 使えるのに確認中と出る。
  *
- * `<接頭辞>:<名前>`を候補の`<名前>`へ寄せるのは、取り違えようがない場合に限る。
- * - 候補に接頭辞なしの`<名前>`があり、接頭辞付きの同じ名前は候補に無い
- * - 実行時の一覧に、接頭辞なしの`<名前>`が無く、同じ`<名前>`を持つ接頭辞付きの名前が1つだけ
+ * `<接頭辞>:<名前>`（最初の`:`で分ける）を候補の`<名前>`へ寄せるのは、取り違えようがない場合に限る。
+ * - 出どころが`unknown`か`plugin`の候補に、接頭辞なしの`<名前>`がある
+ * - `<接頭辞>:<名前>`そのものは候補に無い
+ * - 実行時の一覧に、接頭辞なしの`<名前>`が無く、候補に無い接頭辞付きの`<名前>`が1つだけ
  *
  * 別プラグインの同名スキルが2つ以上あれば、どれが候補か決められないので寄せない
  * （同名の別スキルを統合しない。#2404）。
  */
 export function alignPluginSkillNames(
-  candidateNames: readonly string[],
+  candidates: readonly SkillCandidateName[],
   observedNames: readonly string[],
 ): string[] {
-  const candidates = new Set(candidateNames);
+  const candidateNames = new Set(candidates.map((c) => c.name));
+  const alignTargets = new Set(
+    candidates.filter((c) => ALIGNABLE_SKILL_ORIGINS.has(c.origin)).map((c) => c.name),
+  );
   const observed = new Set(observedNames);
-  const prefixedCount = new Map<string, number>();
+  const unclaimedCount = new Map<string, number>();
   for (const name of observed) {
     const bare = bareSkillName(name);
-    if (bare !== undefined) {
-      prefixedCount.set(bare, (prefixedCount.get(bare) ?? 0) + 1);
+    if (bare !== undefined && !candidateNames.has(name)) {
+      unclaimedCount.set(bare, (unclaimedCount.get(bare) ?? 0) + 1);
     }
   }
   return observedNames.map((name) => {
     const bare = bareSkillName(name);
     if (
       bare === undefined ||
-      candidates.has(name) ||
-      !candidates.has(bare) ||
+      candidateNames.has(name) ||
+      !alignTargets.has(bare) ||
       observed.has(bare) ||
-      prefixedCount.get(bare) !== 1
+      unclaimedCount.get(bare) !== 1
     ) {
       return name;
     }

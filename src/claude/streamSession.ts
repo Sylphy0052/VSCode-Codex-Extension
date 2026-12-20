@@ -2025,8 +2025,8 @@ export class ClaudeStreamSession {
     if (skillsObserved === undefined && init !== undefined) {
       // 実行時の登録はinitが知らせた一覧だけで判断する。initがまだ無ければ候補は確認中のまま
       // プラグイン由来のスキルは、initだけ`<プラグイン>:`付きで届くことがあるので候補名へそろえる（#2660）
-      const skillNames = candidates.filter((c) => c.kind === 'skill').map((c) => c.name);
-      skillsObserved = { ok: true, value: alignPluginSkillNames(skillNames, init.skills) };
+      const skillCandidates = candidates.filter((c) => c.kind === 'skill');
+      skillsObserved = { ok: true, value: alignPluginSkillNames(skillCandidates, init.skills) };
     }
     return buildCapabilitiesView({
       candidates,
