@@ -51,6 +51,17 @@ export function modelMatches(expected: string, actual: string): boolean {
   return got.startsWith(`${want}-`) && /^\d{8}$/.test(got.slice(want.length + 1));
 }
 
+/**
+ * 設定のモデルを変えた後に残っている「実測」が、前のモデルのものか（Issue #2665）。
+ * 設定が空（CLIの既定に任せる）のときと、実測にモデルが無いときは比べない。
+ */
+export function isObservedModelStale(
+  settingModel: string,
+  observed: ObservedModel | undefined,
+): boolean {
+  return observed?.model !== undefined && !modelMatches(settingModel, observed.model);
+}
+
 /** effortは値をそのまま比べる。設定側が未指定（CLIの既定に任せる）か、実測が無ければ比べない。 */
 export function effortMatches(expected: string, actual: string | undefined): boolean {
   const want = expected.trim().toLowerCase();

@@ -264,7 +264,7 @@ import {
   describeModelRebuild,
   findLaunchMismatch,
   findModelMismatch,
-  modelMatches,
+  isObservedModelStale,
   observedModelView,
   settleHandoffDestination,
   type HandoffDestination,
@@ -2167,15 +2167,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   private async persistModelSettings(entry: ChatPanel, threadId?: string): Promise<boolean> {
     // モデルを変えたら、前のモデルの「実測」は古い。次のターンの結果が出るまで出さない（Issue #2665）。
     // 別のスレッド（`threadId`指定）の保存では、このセッションの「実測」に触れない
-    if (threadId === undefined) {
-      const observed = entry.session.getState().observedModel;
-      if (
-        entry.modelSettings.model !== '' &&
-        observed?.model !== undefined &&
-        !modelMatches(entry.modelSettings.model, observed.model)
-      ) {
-        entry.session.discardObservedModel();
-      }
+    if (
+      threadId === undefined &&
+      isObservedModelStale(entry.modelSettings.model, entry.session.getState().observedModel)
+    ) {
+      entry.session.discardObservedModel();
     }
     const id = threadId ?? entry.session.threadId;
     if (

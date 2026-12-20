@@ -6,6 +6,7 @@ import { emptyConfig, type CodexConfig } from '../../src/codex/types';
 import type { Logger } from '../../src/log';
 import type { TurnUsageReport } from '../../src/provider/turnUsageReport';
 import { setTurnUsageSink } from '../../src/provider/turnUsageSink';
+import { isObservedModelStale } from '../../src/view/handoffModelVerify';
 
 /** Issue #2665: 会話の途中でモデルを変えたとき、「実測」と利用量を変えた後のモデルにする。 */
 
@@ -299,7 +300,10 @@ describe('ChatSession: 控えと実際のターンがずれたとき（Issue #26
     const h = harness({ rollout: { 'turn-2': { model: CHANGED, source: 'rollout' } } });
     await h.session.start('/w', withModel(STARTED));
     // サーバーが受けたのに失敗扱いになった送信の控え（turn/startedは届かず、控えだけが残る）
-    (h.session as unknown as { sentModels: unknown[] }).sentModels.push({ model: 'gpt-6-sol' });
+    (h.session as unknown as { sentModels: unknown[] }).sentModels.push({
+      model: 'gpt-6-sol',
+      settled: true,
+    });
     await runTurn(h, 'turn-2', withModel(CHANGED));
     expect(h.session.getState().observedModel?.model).toBe(CHANGED);
     expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
@@ -323,5 +327,130 @@ describe('ChatSession: 控えと実際のターンがずれたとき（Issue #26
     releases[0]?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(h.session.getState().observedModel).toBeUndefined();
+  });
+
+  it('レビューの送信が失敗したときは控えを取り消し、次のターンのモデルがずれない', async () => {
+    const h = harness({ rollout: { 'turn-1': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    const conn = (h.session as unknown as { connection: { request: unknown } }).connection;
+    const original = conn.request as (m: string, p: unknown) => Promise<unknown>;
+    conn.request = async (method: string, params: unknown) => {
+      if (method === 'review/start') {
+        throw new Error('接続切れ');
+      }
+      return original(method, params);
+    };
+    await expect(
+      h.session.startReview({ type: 'uncommittedChanges' } as never, 'inline'),
+    ).rejects.toThrow('接続切れ');
+    conn.request = original;
+
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+    expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
+  });
+
+  it('同じターンの`turn/started`が2回届いても、次のターンの控えを取らない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示1', withModel(CHANGED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.applyNotification('thread/tokenUsage/updated', {
+      threadId: 'th-1',
+      turnId: 'turn-1',
+      tokenUsage: usage(99, 1, 99, 1),
+    });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await h.session.send('指示2', withModel('gpt-6-sol'));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-2' } });
+    h.session.applyNotification('thread/tokenUsage/updated', {
+      threadId: 'th-1',
+      turnId: 'turn-2',
+      tokenUsage: usage(298, 2, 199, 1),
+    });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(h.reports.map((r) => r.models[0]!.model)).toEqual([CHANGED, 'gpt-6-sol']);
+  });
+
+  it('応答を待つ間に続けて送っても、先の送信の控えを捨てない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    const conn = (h.session as unknown as { connection: { request: unknown } }).connection;
+    const original = conn.request as (m: string, p: unknown) => Promise<unknown>;
+    // 1回目の応答を止めたまま、2回目を送る（どちらもまだ`turn/started`が来ていない）
+    let releaseFirst: (() => void) | undefined;
+    let calls = 0;
+    conn.request = async (method: string, params: unknown) => {
+      if (method !== 'turn/start') return original(method, params);
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return { result: { turn: { id: `turn-${calls}` } } };
+    };
+    const first = h.session.startConversationTurn('指示1', withModel(CHANGED));
+    await h.session.startConversationTurn('指示2', withModel('gpt-6-sol'));
+    releaseFirst?.();
+    await first;
+    conn.request = original;
+
+    let total = 0;
+    for (const turnId of ['turn-1', 'turn-2']) {
+      total += 100;
+      h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: turnId } });
+      h.session.applyNotification('thread/tokenUsage/updated', {
+        threadId: 'th-1',
+        turnId,
+        tokenUsage: usage(total - total / 100, total / 100, 99, 1),
+      });
+      h.session.applyNotification('turn/completed', {
+        threadId: 'th-1',
+        turn: { id: turnId, status: 'completed' },
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(h.reports.map((r) => r.models[0]!.model)).toEqual([CHANGED, 'gpt-6-sol']);
+  });
+
+  it('記録ファイルの読み取りが例外を出しても、「実測」は空のままで落ちない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    h.session.observedModelReader = async () => {
+      throw new Error('読めない');
+    };
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+    expect(h.session.getState().observedModel).toBeUndefined();
+    expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
+  });
+});
+
+describe('isObservedModelStale: 設定を変えたときに「実測」を消すか（Issue #2665）', () => {
+  const observed = (model?: string): ObservedModel => ({ model, source: 'rollout' });
+
+  it('設定と違うモデルの「実測」は古い', () => {
+    expect(isObservedModelStale(CHANGED, observed(STARTED))).toBe(true);
+  });
+
+  it('同じモデル、日付付きの完全なID、別名は古くない', () => {
+    expect(isObservedModelStale(STARTED, observed(STARTED))).toBe(false);
+    expect(isObservedModelStale(STARTED, observed(`${STARTED}-20261001`))).toBe(false);
+    expect(isObservedModelStale('opus', observed('claude-opus-5-5'))).toBe(false);
+  });
+
+  it('設定が空（CLIの既定）か、実測が無いときは消さない', () => {
+    expect(isObservedModelStale('', observed(STARTED))).toBe(false);
+    expect(isObservedModelStale(CHANGED, undefined)).toBe(false);
+    expect(isObservedModelStale(CHANGED, observed(undefined))).toBe(false);
   });
 });

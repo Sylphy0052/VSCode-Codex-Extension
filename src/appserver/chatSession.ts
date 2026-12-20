@@ -121,6 +121,8 @@ interface WaitingPrompt {
  */
 interface SentModel {
   model: string | undefined;
+  /** 送信の応答が返った。応答待ちの控えは、次の送信で捨てない。 */
+  settled: boolean;
 }
 
 /**
@@ -268,6 +270,7 @@ export class ChatSession {
   /** `thread/start`・`thread/resume`・`thread/fork`の応答から、見張るかどうかを決める。 */
   private watchSilenceIfLocal(result: unknown): void {
     this.sentModels = [];
+    this.turnModels.clear();
     this.silenceWatch?.stop();
     this.silenceWatch = isCodexLocalProvider(readModelProvider(result))
       ? new SilenceWatch(
@@ -748,13 +751,15 @@ export class ChatSession {
   }
 
   /** `turn/start`へ渡すモデルを、送った順に控える。返す値は失敗時の取り消しに使う。 */
-  private rememberSentModel(model: string, wasBusy: boolean): SentModel {
-    // 応答が終わっていれば、送ったターンはすべて`turn/started`を済ませている。残った控えは、
-    // 失敗扱いにした送信をサーバーが受けていたなどで余ったもので、次のターンへ持ち越さない
-    if (!wasBusy) {
-      this.sentModels = [];
+  private rememberSentModel(model: string): SentModel {
+    // 応答が終わっていれば、応答の返った送信はすべて`turn/started`を済ませている。残った控えは、
+    // 失敗扱いにした送信をサーバーが受けていたなどで余ったもので、次のターンへ持ち越さない。
+    // 応答待ちの控えは、まだ`turn/started`が来ていないだけなので残す（`busy`を立てない
+    // `startConversationTurn`を続けて呼んだときに、先の控えを消さないため）
+    if (!this.state.busy) {
+      this.sentModels = this.sentModels.filter((s) => !s.settled);
     }
-    const sent: SentModel = { model: model === '' ? undefined : model };
+    const sent: SentModel = { model: model === '' ? undefined : model, settled: false };
     this.sentModels.push(sent);
     return sent;
   }
@@ -773,10 +778,11 @@ export class ChatSession {
     const threadId = this.threadId;
     if (!threadId) throw new Error('スレッドが開始されていません');
     const params = this.turnParams(threadId, text, config, []);
-    const sent = this.rememberSentModel(config.model, this.state.busy);
+    const sent = this.rememberSentModel(config.model);
     let result: unknown;
     try {
       ({ result } = await this.connection.request('turn/start', params));
+      sent.settled = true;
     } catch (e) {
       this.forgetSentModel(sent);
       throw e;
@@ -823,11 +829,12 @@ export class ChatSession {
           confirm: () => confirmReceipt?.(),
         };
     if (pending !== undefined) this.pendingTurnInput = pending;
-    const sent = this.rememberSentModel(config.model, pending === undefined);
+    const sent = this.rememberSentModel(config.model);
     this.update({ ...this.state, busy: true, turnFailed: false, turnFailureKind: undefined });
     try {
       const request = this.connection.request('turn/start', params);
       await (pending === undefined ? request : Promise.race([request, receipt]));
+      sent.settled = true;
     } catch (e) {
       this.forgetSentModel(sent);
       // 送信に失敗したらターンは始まっていない。`busy`を戻さないと、画面はスピナーと停止ボタンを
@@ -1058,12 +1065,13 @@ export class ChatSession {
     }
     const params = buildReviewStartParams(threadId, target, delivery);
     // レビューのターンも`turn/started`を起こす。控えの順を保つため、モデルなしの控えを置く
-    const sent = delivery === 'inline' ? this.rememberSentModel('', this.state.busy) : undefined;
+    const sent = delivery === 'inline' ? this.rememberSentModel('') : undefined;
     if (delivery === 'inline') {
       this.update({ ...this.state, busy: true, turnFailed: false, turnFailureKind: undefined });
     }
     try {
       const response = await this.connection.request('review/start', params);
+      if (sent !== undefined) sent.settled = true;
       const reviewThreadId = readReviewThreadId(response.result);
       if (reviewThreadId === undefined) {
         throw new Error('reviewThreadIdを読み取れませんでした');
