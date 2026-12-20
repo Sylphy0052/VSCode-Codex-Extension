@@ -6,7 +6,7 @@ import type { AgySettingOrigin, AgySettingSource, State } from './protocol';
  *
  * ACPの会話は、最後に成功した`session/set_model`・`session/set_mode`（またはCLIの通知）の値で
  * 動く。VS Codeの設定のような優先順位の層は無いので、設定した経路を時系列で記録し、最後の
- * ものを採用、それより前を「後の指定で上書き」として新しい順に並べる。CLIの内部の設定は
+ * ものを採用、それより前を「上書き済み」として新しい順に並べる。CLIの内部の設定は
  * 公開されていないので、CLIが決めた値の内訳は推測せず「未確認」とする。
  */
 
@@ -130,7 +130,7 @@ export interface AgySettingExplanation {
   maskedValue: string;
 }
 
-/** 1つの設定の採用経路を返す。採用は最後の有効な経路で、それより前の経路は上書きされた側。 */
+/** 1つの設定の採用経路を返す。採用は最後の有効な経路で、それより前の経路は上書きされた側（画面は「上書き済み」）。 */
 export function explainAgySetting(
   key: AgySettingKey,
   trail: AgySettingTrail,
@@ -154,7 +154,7 @@ export function explainAgySetting(
       if (event.ignored !== undefined) return { ...base, state: 'ignored', note: event.ignored };
       if (index === winnerIndex)
         return { ...base, state: 'winner', note: WINNER_NOTES[event.origin] ?? '' };
-      return { ...base, state: 'shadowed', note: '後の指定で上書き' };
+      return { ...base, state: 'shadowed', note: '' };
     })
     .reverse();
   const winner = events[winnerIndex];
