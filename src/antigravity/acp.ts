@@ -96,6 +96,8 @@ export class Acp {
     return [...this.prompts].join(',');
   }
   private cancelTimer: NodeJS.Timeout | undefined;
+  /** プロセスが終わったら解決する。起動に失敗したときは解決しないことがある。 */
+  readonly exited: Promise<void>;
   constructor(
     file: string,
     cwd: string,
@@ -105,6 +107,7 @@ export class Acp {
   ) {
     const command = wrap?.(file, ['acp']) ?? { file, args: ['acp'] };
     const proc = (this.proc = spawn(command.file, command.args, { cwd, windowsHide: true }));
+    this.exited = new Promise((resolve) => proc.once('close', () => resolve()));
     const frames = new FrameBuffer(MAX_FRAME);
     // 診断には末尾だけを使い、認証情報を含み得る生の標準エラーは転送しない。
     let diagnostic = '';

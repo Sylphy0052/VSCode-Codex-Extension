@@ -94,6 +94,8 @@ import {
 } from '../session/rootGrants';
 
 const viewType = 'antigravity.chat';
+/** 追加するリポジトリを変えて開き直すときに、前のagyの終了を待つ上限（Issue #2420）。 */
+const REOPEN_EXIT_WAIT_MS = 5000;
 /** 控えるコマンド名の上限。実測では34件で、画面側も500件で切る。 */
 const MAX_AVAILABLE_COMMANDS = 1000;
 /** 文書レビューの会話で断る操作。承認の求め方を変えるか、隔離の無い会話へ移る。 */
@@ -829,7 +831,15 @@ class Chat implements ActiveComposerTarget {
     if (!this.live || busy() || this.locked || this.stopping)
       throw new Error('会話の状態が変わりました。確かめてから変え直してください。');
     const { sessionId, cwd } = this;
+    const exited = this.acp?.exited;
     this.panel.dispose();
+    // 前のagyが終わってから開き直す。同じ会話の記録を2つのプロセスが同時に触らないように。
+    // 強制終了（`KILL_ESCALATION_DELAY_MS`）より少し長く待ち、それでも終わらなければ開き直す
+    if (exited)
+      await Promise.race([
+        exited,
+        new Promise((resolve) => setTimeout(resolve, REOPEN_EXIT_WAIT_MS)),
+      ]);
     this.manager.open(cwd, {
       kind: 'load',
       sessionId,

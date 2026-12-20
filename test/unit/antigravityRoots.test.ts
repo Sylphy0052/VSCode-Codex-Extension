@@ -21,6 +21,7 @@ const bridge = vi.hoisted(() => ({
   caps: {} as object,
   events: undefined as Events | undefined,
   wraps: [] as (Wrap | undefined)[],
+  exited: Promise.resolve() as Promise<void>,
   jailProblem: vi.fn(
     async (_readOnly: readonly string[]): Promise<string | undefined> => undefined,
   ),
@@ -101,6 +102,7 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
       return bridge.caps;
     }
     request = bridge.request;
+    exited = bridge.exited;
     cancel = vi.fn();
     dispose() {}
   },
@@ -156,6 +158,7 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
   beforeEach(() => {
     vi.clearAllMocks();
     bridge.wraps = [];
+    bridge.exited = Promise.resolve();
     bridge.jailProblem.mockResolvedValue(undefined);
     endTurn = [];
     const replies: Record<string, () => unknown> = {
@@ -226,6 +229,19 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     expect(args.indexOf('--ro-bind')).toBeGreaterThan(args.indexOf('--bind'));
     expect(args.slice(-3)).toEqual(['--', 'agy', 'acp']);
     expect(row()?.tab?.roots).toEqual(roots);
+  });
+
+  it('前のagyが終わってから同じ会話を開き直す', async () => {
+    let exit: () => void = () => undefined;
+    bridge.exited = new Promise((resolve) => (exit = resolve));
+    await start(supported);
+    const changing = changeRoots([{ path: editable, access: 'write' }]);
+    await vi.waitFor(() => expect(bridge.disposePanel).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(bridge.createPanel).toHaveBeenCalledTimes(1);
+    exit();
+    await expect(changing).resolves.toMatchObject({ outcome: 'done' });
+    expect(bridge.createPanel).toHaveBeenCalledTimes(2);
   });
 
   it('編集もできるリポジトリだけなら隔離せずに開き直す', async () => {

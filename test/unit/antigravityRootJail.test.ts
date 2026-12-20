@@ -1,9 +1,19 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { findReadOnlyWrite, rootJailArgs } from '../../src/antigravity/rootJail';
+import { createRootJail, findReadOnlyWrite, rootJailArgs } from '../../src/antigravity/rootJail';
 import type { RootGrant } from '../../src/session/rootGrants';
 
 describe('読み取り専用のリポジトリを守る隔離（Issue #2420）', () => {
@@ -88,3 +98,53 @@ describe('読み取り専用のルートへの書き込みの判定（Issue #242
     ).toBeUndefined();
   });
 });
+
+/** この環境で`bwrap`を動かせるか。動かせなければ実物での確認を飛ばす。 */
+const canJail =
+  process.platform === 'linux' &&
+  spawnSync('bwrap', [...rootJailArgs([]), 'true'], { timeout: 5000 }).status === 0;
+
+describe.runIf(canJail)(
+  '実物のbwrapで、読み取り専用のルートへの書き込みを止める（Issue #2420）',
+  () => {
+    let dir: string;
+    let editable: string;
+    let readOnly: string;
+    beforeEach(() => {
+      dir = realpathSync(mkdtempSync(join(tmpdir(), 'agy-rootjail-real-')));
+      editable = join(dir, 'editable');
+      readOnly = join(dir, 'readonly');
+      mkdirSync(editable);
+      mkdirSync(readOnly);
+      // 同じ名前のファイルを両方に置く（受入基準1）
+      writeFileSync(join(editable, 'same.txt'), 'E');
+      writeFileSync(join(readOnly, 'same.txt'), 'R');
+      symlinkSync(readOnly, join(editable, 'link'));
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    const shell = (script: string) => {
+      const { file, args } = createRootJail([readOnly]).wrap('sh', ['-c', script]);
+      return spawnSync(file, args, { cwd: editable, timeout: 10000, encoding: 'utf8' });
+    };
+
+    it('編集もできる側は書けて、読み取り専用側は直接もリンク経由も書けない', () => {
+      expect(shell('echo E2 > same.txt').status).toBe(0);
+      expect(readFileSync(join(editable, 'same.txt'), 'utf8')).toBe('E2\n');
+      for (const target of [join(readOnly, 'same.txt'), 'link/same.txt']) {
+        const result = shell(`echo X > ${target}`);
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toMatch(/Read-only file system/u);
+      }
+      for (const script of [`rm ${join(readOnly, 'same.txt')}`, 'touch link/new.txt'])
+        expect(shell(script).status).not.toBe(0);
+      expect(readFileSync(join(readOnly, 'same.txt'), 'utf8')).toBe('R');
+      expect(existsSync(join(readOnly, 'new.txt'))).toBe(false);
+    });
+
+    it('隔離の外（ルートの外の一時フォルダー）には今まで通り書ける', () => {
+      expect(shell(`echo O > ${join(dir, 'outside.txt')}`).status).toBe(0);
+      expect(readFileSync(join(dir, 'outside.txt'), 'utf8')).toBe('O\n');
+    });
+  },
+);
