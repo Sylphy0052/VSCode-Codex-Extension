@@ -392,7 +392,10 @@ export function SessionSettingsPanel(props: {
           {error}
         </p>
       )}
-      <CapabilitiesSection session={session} bridge={bridge} />
+      <CapabilitiesSection
+        sessionKey={session.key}
+        load={() => bridge.request(session, { action: 'capabilities' })}
+      />
     </div>
   );
 }

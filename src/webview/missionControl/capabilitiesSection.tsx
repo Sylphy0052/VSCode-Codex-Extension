@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
-import type { Bridge } from './bridge';
-import type { McSession } from './protocol';
+import type { ReplyResult } from './bridge';
 import type {
   CapabilitiesView,
   CapabilityItem,
@@ -85,9 +84,16 @@ function CapabilityKindTable(props: {
   );
 }
 
-/** セッション設定の「使えるスキル・ツール」節。開いたときに1回取得し、再取得もできる。 */
-export function CapabilitiesSection(props: { session: McSession; bridge: Bridge }): JSX.Element {
-  const { session, bridge } = props;
+/**
+ * 「使えるスキル・ツール」節。開いたときに1回取得し、再取得もできる。
+ * 取得の方法は呼び出し側が決める（Claude・Codexは`control`、Antigravityは専用の要求）。
+ * `sessionKey`が変わったら取り直す。
+ */
+export function CapabilitiesSection(props: {
+  sessionKey: string;
+  load: () => Promise<ReplyResult>;
+}): JSX.Element {
+  const { sessionKey, load } = props;
   const [view, setView] = useState<CapabilitiesView | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
@@ -99,7 +105,7 @@ export function CapabilitiesSection(props: { session: McSession; bridge: Bridge 
     setView(undefined);
     setError(undefined);
     setLoading(true);
-    void bridge.request(session, { action: 'capabilities' }).then((result) => {
+    void load().then((result) => {
       if (stopped) {
         return;
       }
@@ -113,8 +119,8 @@ export function CapabilitiesSection(props: { session: McSession; bridge: Bridge 
     return () => {
       stopped = true;
     };
-    // 開いたとき（セッションが変わったとき）と、再取得ボタンを押したときだけ取る
-  }, [bridge, session.key, reload]);
+    // 開いたとき（セッションが変わったとき）と、再取得ボタンを押したときだけ取る。loadは毎回作り直されるので依存に入れない
+  }, [sessionKey, reload]);
 
   return (
     <div class="session-capabilities" data-capabilities>

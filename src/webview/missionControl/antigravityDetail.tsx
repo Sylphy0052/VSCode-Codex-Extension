@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge, ReplyResult } from './bridge';
+import { CapabilitiesSection } from './capabilitiesSection';
 import { ACTIVITY_LABELS } from './logic';
 import type {
   McAntigravityAction,
@@ -258,6 +259,10 @@ export function AntigravityDetail(props: {
         </p>
       )}
       <p class="notice">応答の本文、承認、質問への回答はタブで扱います。</p>
+      <CapabilitiesSection
+        sessionKey={session.key}
+        load={() => bridge.antigravityCapabilities(session)}
+      />
     </div>
   );
 }
