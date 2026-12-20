@@ -59,6 +59,8 @@ export interface AntigravityLauncher {
     prompt: string;
     draft: string;
     canChoose: boolean;
+    /** 見ているタブからフォーカスを奪わずに開く。 */
+    background?: boolean;
   }): Promise<string>;
 }
 
@@ -101,6 +103,11 @@ export async function launchAntigravitySession(
   request: McAntigravityLaunchRequest,
   canChoose: boolean,
   deps: AntigravityLaunchDeps,
+  options: {
+    background?: boolean;
+    /** 作成済みのworktreeで始めるので、開く前に記録する（`worktree: false`でも記録が要る）。 */
+    recordGivenWorktree?: boolean;
+  } = {},
 ): Promise<McLaunchResult> {
   const { antigravity } = deps;
   const problem = antigravity.findLaunchProblem(request.cwd);
@@ -113,7 +120,9 @@ export async function launchAntigravitySession(
     cwd = createdWorktree = created.cwd;
   }
   try {
-    if (createdWorktree !== undefined) cwd = await antigravity.recordWorktree(cwd);
+    if (createdWorktree !== undefined || options.recordGivenWorktree === true) {
+      cwd = await antigravity.recordWorktree(cwd);
+    }
     const threadId = await antigravity.launch({
       cwd,
       model: request.model ?? '',
@@ -121,6 +130,7 @@ export async function launchAntigravitySession(
       prompt: request.prompt,
       draft: request.draft ?? '',
       canChoose,
+      ...(options.background === true ? { background: true } : {}),
     });
     return { ok: true, cwd, threadId };
   } catch (e: unknown) {

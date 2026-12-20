@@ -1,6 +1,6 @@
 /** 同じ課題の複数案を並べる画面の通信（Issue #2439）。 */
 
-import type { McLaunchSettings, McProvider } from './protocol';
+import type { McAntigravityLaunchRequest, McLaunchSettings, McProvider } from './protocol';
 
 export const MIN_CANDIDATES = 2;
 export const MAX_CANDIDATES = 4;
@@ -8,11 +8,19 @@ export const DEFAULT_PARALLEL = 2;
 /** 一覧に載せるファイルの数。記録を保存するので抑える。件数と行数は全体で数える。 */
 export const MAX_LISTED_FILES = 200;
 
-/** 案1件の、開始前に決める内容。 */
-export interface CandidateSpec {
-  provider: McProvider;
-  settings: McLaunchSettings;
-}
+/**
+ * 案に使えるCLI。Antigravityは`McProvider`に入れない方針（設計書）なので、ここだけで足す。
+ * 複数providerを扱う他の処理へ渡すと型エラーになる。
+ */
+export type CandidateProvider = McProvider | 'antigravity';
+
+/** Antigravityの案が持つ設定。Codex・Claudeと指定できる項目が違う。 */
+export type CandidateAntigravitySettings = Pick<McAntigravityLaunchRequest, 'model' | 'mode'>;
+
+/** 案1件の、開始前に決める内容。設定の形はCLIごとに違う。 */
+export type CandidateSpec =
+  | { provider: McProvider; settings: McLaunchSettings }
+  | { provider: 'antigravity'; settings: CandidateAntigravitySettings };
 
 export interface CandidateStart {
   cwd: string;
@@ -64,12 +72,15 @@ export interface CandidateView {
   id: string;
   /** `案1`など。 */
   label: string;
-  provider: McProvider;
-  /** 指定したモデルとeffort。既定のままなら空文字。 */
+  provider: CandidateProvider;
+  /** 指定したモデルとeffort（Antigravityはモデルと実行モード）。既定のままなら空文字。 */
   model: string;
   state: CandidateState;
-  /** 承認か回答を待っている。 */
-  needsReply: boolean;
+  /**
+   * 承認か回答を待っている。`undefined`は分からない（Antigravityは待ち状態を取れず、承認待ちも
+   * 実行中として見える）。`false`とは区別する。
+   */
+  needsReply?: boolean | undefined;
   /** 始められなかった理由。 */
   error?: string | undefined;
   /** 作業フォルダー。作る前は無い。 */
@@ -80,7 +91,7 @@ export interface CandidateView {
   stoppedAt?: number | undefined;
   /** 利用量の記録が届いたターンの合計。1件も無ければ`undefined`。 */
   tokens?: number | undefined;
-  /** CLIが返した費用の合計（USD）。返さないCLIでは`undefined`。 */
+  /** CLIが返した費用の合計（USD）。返さないCLI（Antigravityを含む）では`undefined`で、0とは違う。 */
   costUsd?: number | undefined;
   /** 最後に読んだ差分。まだ読んでいなければ`undefined`。 */
   changes?: CandidateChanges | undefined;

@@ -219,7 +219,15 @@ export interface McLaunchPort {
   /** Antigravityの会話を始める。`canChoose: false`なら、使えない設定の選び直しを求めない。 */
   launchAntigravity?(
     request: McAntigravityLaunchRequest,
-    options?: { canChoose: boolean },
+    options?: {
+      canChoose?: boolean;
+      /** 見ているタブを隠さずに開く。 */
+      background?: boolean;
+      /** `false`なら、最近使ったrepoに残さない。 */
+      remember?: boolean;
+      /** `cwd`は作成済みのworktree。開く前に記録する（複数案の比較。Issue #2439）。 */
+      recordGivenWorktree?: boolean;
+    },
   ): Promise<McLaunchResult>;
   /** `baseCommit`からworktreeを作る（複数案の比較。Issue #2439）。会話は開かない。 */
   createWorktree?(

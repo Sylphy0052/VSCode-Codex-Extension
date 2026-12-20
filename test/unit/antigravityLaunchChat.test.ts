@@ -12,6 +12,8 @@ const bridge = vi.hoisted(() => ({
   hasCli: true,
   createPanel: vi.fn(),
   disposePanel: vi.fn(),
+  executeCommand: vi.fn(async () => undefined),
+  activeTabGroup: undefined as unknown,
   closePanel: undefined as (() => void) | undefined,
   receive: undefined as ((message: unknown) => void) | undefined,
   postMessage: vi.fn(),
@@ -44,7 +46,14 @@ vi.mock('vscode', () => ({
       get: (key: string) => (key === 'missionControl.tokenPrices' ? bridge.prices : undefined),
     }),
   },
-  commands: { registerCommand: vi.fn() },
+  commands: { registerCommand: vi.fn(), executeCommand: bridge.executeCommand },
+  TabInputText: class {
+    constructor(readonly uri: unknown) {}
+  },
+  TabInputTextDiff: class {},
+  TabInputCustom: class {},
+  TabInputNotebook: class {},
+  TabInputWebview: class {},
   CancellationTokenSource: class {
     token = { isCancellationRequested: false };
     cancel() {
@@ -59,6 +68,12 @@ vi.mock('vscode', () => ({
     showWarningMessage: vi.fn(),
     showQuickPick: bridge.showQuickPick,
     registerWebviewPanelSerializer: vi.fn(),
+    tabGroups: {
+      get activeTabGroup() {
+        return bridge.activeTabGroup;
+      },
+      all: [],
+    },
     createWebviewPanel: (...args: unknown[]) => {
       bridge.createPanel(...args);
       let closed: () => void = () => undefined;
@@ -146,7 +161,7 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
   beforeEach(() => {
     vi.clearAllMocks();
     bridge.showQuickPick.mockReset();
-    Object.assign(bridge, { trusted: true, hasCli: true });
+    Object.assign(bridge, { trusted: true, hasCli: true, activeTabGroup: undefined });
     agy();
     chats = new AntigravityChats(
       { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
@@ -181,6 +196,33 @@ describe('起動画面から始めるAntigravityの会話（Issue #2653）', () 
       { sessionId: 's', prompt: [{ type: 'text', text: '依頼' }] },
     ]);
     expect(bridge.showQuickPick).not.toHaveBeenCalled();
+  });
+
+  it('背面で始めると、フォーカスを移さずに開き、見ていたタブを表示し直す（Issue #2439）', async () => {
+    const { TabInputText } = await import('vscode');
+    const uri = { fsPath: 'a.ts' };
+    bridge.activeTabGroup = {
+      viewColumn: 1,
+      activeTab: { input: new TabInputText(uri as never), isPreview: false },
+    };
+    await expect(launch({ background: true })).resolves.toBe('s');
+    expect(bridge.createPanel.mock.calls[0]?.[2]).toEqual({ viewColumn: 1, preserveFocus: true });
+    expect(bridge.executeCommand).toHaveBeenCalledWith('vscode.open', uri, {
+      viewColumn: 1,
+      preserveFocus: true,
+      preview: false,
+    });
+  });
+
+  it('背面の指定が無ければ、見ていたタブを表示し直さない', async () => {
+    const { TabInputText } = await import('vscode');
+    bridge.activeTabGroup = {
+      viewColumn: 1,
+      activeTab: { input: new TabInputText({} as never), isPreview: false },
+    };
+    await launch();
+    expect(bridge.createPanel.mock.calls[0]?.[2]).toBe(1);
+    expect(bridge.executeCommand).not.toHaveBeenCalled();
   });
 
   it('空の指定はCLIの既定のまま使い、下書きは送らずに入力欄へ入れる', async () => {

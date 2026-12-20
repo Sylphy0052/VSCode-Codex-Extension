@@ -3680,10 +3680,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           : undefined,
     })),
     ...[...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()].flatMap(
-      ({ provider, threadId, cwd, request }) =>
-        provider === 'antigravity'
-          ? []
-          : [{ provider, threadId, cwd, busy: request !== undefined, needsReply: false }],
+      ({ provider, threadId, cwd, request }) => [
+        {
+          provider,
+          threadId,
+          cwd,
+          busy: request !== undefined,
+          // Antigravityは承認待ちを取れない（実行中として見える）ので、分からないとする
+          needsReply: provider === 'antigravity' ? undefined : false,
+        },
+      ],
     ),
   ];
   // 画面を閉じても案の順番を進めるので、画面とは別に持つ（Issue #2439）
@@ -3710,6 +3716,23 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       return result.threadId === undefined
         ? { ok: false, error: '会話を開けませんでした。' }
         : { ok: true, threadId: result.threadId };
+    },
+    // worktreeは作成済みなので、開く前に記録する。記録しないと信頼済みの作業フォルダーにならない
+    launchAntigravity: async ({ cwd, prompt, model, mode }) => {
+      const launch = missionControlLauncher.launchAntigravity;
+      if (launch === undefined) return { ok: false, error: 'Antigravityは使えません。' };
+      const result = await launch(
+        {
+          provider: 'antigravity',
+          cwd,
+          prompt,
+          worktree: false,
+          ...(model === undefined ? {} : { model }),
+          ...(mode === undefined ? {} : { mode }),
+        },
+        { canChoose: false, background: true, remember: false, recordGivenWorktree: true },
+      );
+      return result.ok ? { ok: true, threadId: result.threadId, cwd: result.cwd } : result;
     },
     confirm: async ({ message, detail, button }) =>
       (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button,

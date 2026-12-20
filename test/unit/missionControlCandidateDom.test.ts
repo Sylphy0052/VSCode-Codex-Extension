@@ -140,6 +140,86 @@ describe('複数案の画面（Issue #2439）', () => {
     expect(ui.document.querySelectorAll('.candidate-scroll tbody tr')).toHaveLength(2);
   });
 
+  it('案のCLIにAntigravityを選び、モデルの候補を聞いて、実行モードを付けて始める', async () => {
+    const ui = await boot([]);
+    const options = ui.posted.find((m) => m.type === 'launchOptions');
+    ui.deliver({
+      type: 'reply',
+      seq: options?.seq,
+      ok: true,
+      repos: [{ path: '/w/app', key: 'app', label: 'app', source: 'recent' }],
+    });
+    await tick();
+    const textarea = ui.document.querySelector<HTMLTextAreaElement>('.candidate-form textarea')!;
+    textarea.value = '直して';
+    textarea.dispatchEvent(new ui.window.Event('input', { bubbles: true }));
+    await tick();
+    await ui.click('Antigravity');
+    // Antigravityを選んだときだけ、そのフォルダーのモデルの候補を聞く
+    expect(ui.posted.filter((m) => m.type === 'antigravityModels')).toMatchObject([
+      { cwd: '/w/app' },
+    ]);
+    // 通常のCLIに戻すと、Antigravityの欄は消え、選び直せる
+    const pickCli = async (name: string): Promise<void> => {
+      [...ui.document.querySelectorAll<HTMLButtonElement>('[aria-label="案1のCLI"] button')]
+        .find((button) => button.textContent === name)!
+        .click();
+      await tick();
+    };
+    await pickCli('Claude');
+    expect(ui.document.querySelector('select[aria-label="Antigravityの実行モード"]')).toBeNull();
+    await pickCli('Antigravity');
+    const mode = ui.document.querySelector<HTMLSelectElement>(
+      'select[aria-label="Antigravityの実行モード"]',
+    )!;
+    mode.value = 'plan';
+    mode.dispatchEvent(new ui.window.Event('change', { bubbles: true }));
+    await tick();
+    ui.document
+      .querySelector('.candidate-form')!
+      .dispatchEvent(new ui.window.Event('submit', { bubbles: true, cancelable: true }));
+    await tick();
+    expect(ui.sent('start').map((m) => m.request)).toMatchObject([
+      {
+        candidates: [
+          { provider: 'antigravity', settings: { mode: 'plan' } },
+          { provider: 'codex' },
+        ],
+      },
+    ]);
+  });
+
+  it('Antigravityの案は承認待ちと費用を「不明」と示し、他のCLIの「待っていない」とは分ける', async () => {
+    const ui = await boot([
+      comparison({
+        candidates: [
+          candidate('1', {
+            provider: 'antigravity',
+            state: 'running',
+            needsReply: undefined,
+            stoppedAt: undefined,
+          }),
+          candidate('2', { state: 'running', needsReply: false, stoppedAt: undefined }),
+          candidate('3', {
+            provider: 'codex',
+            state: 'running',
+            needsReply: true,
+            stoppedAt: undefined,
+          }),
+        ],
+      }),
+    ]);
+    const [agy, claude, codex] = [
+      ...ui.document.querySelectorAll('.candidate-scroll tbody tr'),
+    ].map((row) => row.textContent ?? '');
+    expect(agy).toContain('Antigravity');
+    expect(agy).toContain('実行中（承認・回答待ちかは不明）');
+    expect(agy).toContain('費用: 不明');
+    expect(claude).toContain('実行中');
+    expect(claude).not.toContain('不明');
+    expect(codex).toContain('承認・回答待ち');
+  });
+
   it('止まった案の差分を1回だけ自動で読み、結果を案ごとに並べる', async () => {
     const item = comparison({
       candidates: [

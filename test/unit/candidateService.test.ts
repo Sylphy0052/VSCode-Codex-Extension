@@ -9,7 +9,7 @@ import {
   type CandidateDeps,
   type CandidateSession,
 } from '../../src/candidates/service';
-import { CANDIDATES_KEY, type StoredComparison } from '../../src/candidates/store';
+import { CANDIDATES_KEY, loadComparisons, type StoredComparison } from '../../src/candidates/store';
 import { nodeGitCommandRunner } from '../../src/orchestrator/worktree';
 import { runVerifyCommand } from '../../src/verification/commandRunner';
 import { captureSourceIdentity } from '../../src/verification/sourceIdentity';
@@ -24,6 +24,7 @@ let stored: unknown;
 let now: number;
 let confirm: ReturnType<typeof vi.fn<CandidateDeps['confirm']>>;
 let launch: ReturnType<typeof vi.fn<CandidateDeps['launch']>>;
+let launchAntigravity: ReturnType<typeof vi.fn<CandidateDeps['launchAntigravity']>>;
 let unsaved: string[];
 
 const run = (cwd: string, ...args: string[]): string =>
@@ -50,6 +51,7 @@ function create(overrides: Partial<CandidateDeps> = {}): CandidateComparisons {
       return { ok: true, cwd: target };
     },
     launch,
+    launchAntigravity,
     confirm,
     unsaved: () => unsaved,
     capture: captureSourceIdentity,
@@ -129,6 +131,14 @@ beforeEach(() => {
       { provider: request.provider, threadId, cwd: request.cwd, busy: true, needsReply: false },
     ];
     return { ok: true, threadId };
+  });
+  launchAntigravity = vi.fn<CandidateDeps['launchAntigravity']>(async (request) => {
+    const cwd = fs.realpathSync(request.cwd);
+    sessions = [
+      ...sessions,
+      { provider: 'antigravity', threadId: 'agy1', cwd, busy: true, needsReply: undefined },
+    ];
+    return { ok: true, threadId: 'agy1', cwd };
   });
 });
 
@@ -456,5 +466,101 @@ describe('案の適用（Issue #2439）', () => {
     expect(service.list()).toEqual([]);
     expect(stored as StoredComparison[]).toEqual([]);
     expect([fs.existsSync(first), fs.existsSync(second)]).toEqual([true, true]);
+  });
+});
+
+describe('Antigravityの案（Issue #2439）', () => {
+  const agyInput = (): CandidateStart =>
+    input({
+      candidates: [
+        { provider: 'antigravity', settings: { model: 'gemini-x', mode: 'plan' } },
+        { provider: 'codex', settings: {} },
+      ],
+    });
+
+  it('Antigravityの案は専用の口で、案の作業フォルダー・課題・モデル・モードを渡して始める', async () => {
+    const service = create();
+    await service.start(agyInput());
+    await vi.waitFor(() => expect(states(service)).toEqual(['running', 'running']));
+    const view = service.list()[0]!.candidates;
+    expect(launchAntigravity).toHaveBeenCalledTimes(1);
+    expect(launchAntigravity).toHaveBeenCalledWith({
+      model: 'gemini-x',
+      mode: 'plan',
+      cwd: view[0]!.cwd,
+      prompt: '直して',
+    });
+    // 通常の口は、Codexの案だけに使う
+    expect(launch.mock.calls.map(([request]) => request.provider)).toEqual(['codex']);
+    expect(view[0]!.provider).toBe('antigravity');
+    expect(view[0]!.model).toBe('gemini-x / plan');
+    expect(view[0]!.threadId).toBe('agy1');
+  });
+
+  it('開いた会話の実パスを案の作業フォルダーにして、その会話を案のものとして追う', async () => {
+    const link = path.join(dir, 'link');
+    let made = 0;
+    const service = create({
+      createWorktree: async (cwd, base) => {
+        made += 1;
+        const target = path.join(dir, `wt-real${made}`);
+        run(cwd, 'worktree', 'add', '-q', '-b', `real${made}`, target, base);
+        // 1つ目（Antigravityの案）だけ、リンク経由の道筋で渡す
+        if (made > 1) return { ok: true, cwd: target };
+        fs.symlinkSync(target, link);
+        return { ok: true, cwd: link };
+      },
+    });
+    await service.start(agyInput());
+    await vi.waitFor(() => expect(states(service)[0]).toBe('running'));
+    expect(service.list()[0]!.candidates[0]!.cwd).toBe(path.join(dir, 'wt-real1'));
+    setBusy(service, path.join(dir, 'wt-real1'), false);
+    expect(states(service)[0]).toBe('stopped');
+  });
+
+  it('承認待ちと費用は取れないので、falseや0にせず分からないままにする', async () => {
+    const service = create();
+    await service.start(agyInput());
+    await vi.waitFor(() => expect(states(service)).toEqual(['running', 'running']));
+    const [agy, codex] = service.list()[0]!.candidates;
+    expect(agy!.needsReply).toBeUndefined();
+    expect(agy!.costUsd).toBeUndefined();
+    expect(codex!.needsReply).toBe(false);
+  });
+
+  it('Antigravityを始められなければ、その案だけ失敗にして理由を残す', async () => {
+    launchAntigravity.mockResolvedValueOnce({ ok: false, error: 'ログインが必要です' });
+    const service = create();
+    await service.start(agyInput());
+    await vi.waitFor(() => expect(states(service)).toEqual(['failed', 'running']));
+    expect(service.list()[0]!.candidates[0]!.error).toBe('ログインが必要です');
+  });
+
+  it('保存した記録のproviderは、antigravityを読み込み、知らないCLIの比較は捨てる', () => {
+    const record = (id: string, provider: string) => ({
+      id,
+      prompt: 'p',
+      root: '/r',
+      base: 'b',
+      createdAt: 1,
+      parallel: 1,
+      paused: false,
+      candidates: [
+        {
+          id: '1',
+          spec: { provider, settings: {} },
+          phase: 'failed',
+          threads: [],
+          sawRunning: false,
+          turns: {},
+        },
+      ],
+    });
+    const loaded = loadComparisons({
+      get: () => [record('ok', 'antigravity'), record('ng', 'gemini')],
+      update: async () => undefined,
+    });
+    expect(loaded.map((item) => item.id)).toEqual(['ok']);
+    expect(loaded[0]!.candidates[0]!.spec.provider).toBe('antigravity');
   });
 });

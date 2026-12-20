@@ -1,4 +1,5 @@
 import { trackWebviewInputFocus } from '../view/chatInputFocus';
+import { planBackgroundOpen, trackChatPanel } from '../view/backgroundPanelTabs';
 import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import type { RegisteredConversation } from '../view/missionControlConversations';
 import type { SessionEndpoint } from '../view/sessionOpening';
@@ -706,17 +707,31 @@ export class AntigravityChats {
   /**
    * 起動画面から会話を始める（Issue #2653）。モデルと実行モードを適用し、会話が使える状態に
    * なってからIDを返す。始められなければタブを閉じ、理由を例外で返す。
+   * `background`なら、見ているタブからフォーカスを奪わずに開く（複数案の比較。Issue #2439）。
    */
-  async launch(input: AntigravityLaunch & { cwd: string; draft: string }): Promise<string> {
-    const { cwd, draft, ...launch } = input;
+  async launch(
+    input: AntigravityLaunch & { cwd: string; draft: string; background?: boolean },
+  ): Promise<string> {
+    const { cwd, draft, background, ...launch } = input;
     const problem = this.findLaunchProblem(cwd);
     if (problem !== undefined) throw new Error(problem);
+    // `preserveFocus`だけでは作ったタブがグループの表示中になり、見ていたタブが隠れる。
+    // Codex・Claudeの背面起動と同じく、作成直後に見ていたタブを表示し直す（Issue #1699）
+    const plan = background === true ? planBackgroundOpen(vscode.ViewColumn.Active) : undefined;
     const panel = vscode.window.createWebviewPanel(
       viewType,
       'Antigravity',
-      vscode.ViewColumn.Active,
+      plan === undefined
+        ? vscode.ViewColumn.Active
+        : { viewColumn: plan.viewColumn ?? vscode.ViewColumn.Active, preserveFocus: true },
       { retainContextWhenHidden: true },
     );
+    trackChatPanel(panel);
+    plan?.restore?.().then(undefined, (e: unknown) => {
+      this.log.warn(
+        `背面で開いたAntigravityのタブの裏になったタブを表示し直せませんでした: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    });
     const chat = this.attach(panel, cwd, { kind: 'new', launch }, draft);
     try {
       return await chat.startLaunch();

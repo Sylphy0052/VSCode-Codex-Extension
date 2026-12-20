@@ -51,6 +51,24 @@ describe('複数案の要求の検証（Issue #2439）', () => {
     );
   });
 
+  it('Antigravityの案は、モデルと実行モードだけを設定に持つ', () => {
+    const parsed = parseCandidateRequest(
+      start({
+        candidates: [
+          { provider: 'antigravity', settings: { model: 'gemini-x', mode: 'plan' } },
+          { provider: 'antigravity', settings: {} },
+        ],
+      }),
+    );
+    expect(parsed).toMatchObject({
+      kind: 'start',
+      candidates: [
+        { provider: 'antigravity', settings: { model: 'gemini-x', mode: 'plan' } },
+        { provider: 'antigravity', settings: {} },
+      ],
+    });
+  });
+
   it.each([
     ['案が1つ', { candidates: [{ provider: 'claude', settings: {} }], parallel: 1 }],
     [
@@ -58,10 +76,28 @@ describe('複数案の要求の検証（Issue #2439）', () => {
       { candidates: Array.from({ length: 5 }, () => ({ provider: 'claude', settings: {} })) },
     ],
     [
-      '対象外のCLI',
+      '未知のCLI',
       {
         candidates: [
-          { provider: 'antigravity', settings: {} },
+          { provider: 'gemini', settings: {} },
+          { provider: 'codex', settings: {} },
+        ],
+      },
+    ],
+    [
+      'Antigravityに指定できない項目（effort）',
+      {
+        candidates: [
+          { provider: 'antigravity', settings: { effort: 'high' } },
+          { provider: 'codex', settings: {} },
+        ],
+      },
+    ],
+    [
+      'Antigravityにない実行モード',
+      {
+        candidates: [
+          { provider: 'antigravity', settings: { mode: 'yolo' } },
           { provider: 'codex', settings: {} },
         ],
       },
