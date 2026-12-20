@@ -111,3 +111,54 @@ export function readMcpStatusCapabilities(payload: unknown): McpStatusCapabiliti
     connectorsPending: asRecord(payload)?.['connectorsPending'] === true,
   };
 }
+
+/**
+ * `init`が知らせたスキル名を、`reload_skills`の候補名へそろえる（Issue #2660）。
+ *
+ * 実測（CLI 2.1.351）: プラグイン`anthropic-skills`のスキルは、`reload_skills`では`pdf`と
+ * 接頭辞なしで届き、`init`の`skills`では`anthropic-skills:pdf`と`<プラグイン>:`付きで届く。
+ * そのままでは名前が突き合わず、使えるのに確認中と出る。
+ *
+ * `<接頭辞>:<名前>`を候補の`<名前>`へ寄せるのは、取り違えようがない場合に限る。
+ * - 候補に接頭辞なしの`<名前>`があり、接頭辞付きの同じ名前は候補に無い
+ * - 実行時の一覧に、接頭辞なしの`<名前>`が無く、同じ`<名前>`を持つ接頭辞付きの名前が1つだけ
+ *
+ * 別プラグインの同名スキルが2つ以上あれば、どれが候補か決められないので寄せない
+ * （同名の別スキルを統合しない。#2404）。
+ */
+export function alignPluginSkillNames(
+  candidateNames: readonly string[],
+  observedNames: readonly string[],
+): string[] {
+  const candidates = new Set(candidateNames);
+  const observed = new Set(observedNames);
+  const prefixedCount = new Map<string, number>();
+  for (const name of observed) {
+    const bare = bareSkillName(name);
+    if (bare !== undefined) {
+      prefixedCount.set(bare, (prefixedCount.get(bare) ?? 0) + 1);
+    }
+  }
+  return observedNames.map((name) => {
+    const bare = bareSkillName(name);
+    if (
+      bare === undefined ||
+      candidates.has(name) ||
+      !candidates.has(bare) ||
+      observed.has(bare) ||
+      prefixedCount.get(bare) !== 1
+    ) {
+      return name;
+    }
+    return bare;
+  });
+}
+
+/** `<接頭辞>:<名前>`の`<名前>`。接頭辞が無い・どちらかが空なら`undefined`。 */
+function bareSkillName(name: string): string | undefined {
+  const colon = name.indexOf(':');
+  if (colon <= 0 || colon === name.length - 1) {
+    return undefined;
+  }
+  return name.slice(colon + 1);
+}

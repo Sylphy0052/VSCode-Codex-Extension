@@ -108,6 +108,68 @@ describe('ClaudeStreamSession.readCapabilities（Issue #2404）', () => {
   });
 });
 
+describe('ClaudeStreamSession.readCapabilities のプラグイン由来スキル（Issue #2660）', () => {
+  /** 書き込まれた制御要求のうち、subtypeが一致するもののrequest_id。 */
+  function requestId(written: string[], subtype: string): string {
+    for (const raw of written) {
+      const msg = JSON.parse(raw) as { request_id?: string; request?: { subtype?: string } };
+      if (msg.request?.subtype === subtype && msg.request_id !== undefined) {
+        return msg.request_id;
+      }
+    }
+    throw new Error(`${subtype}の要求が書き込まれていない`);
+  }
+
+  function success(id: string, response: unknown): string {
+    return `${JSON.stringify({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response },
+    })}\n`;
+  }
+
+  it('reload_skillsで接頭辞なし・initで接頭辞付きのスキルを、使えると出す', async () => {
+    const { session, written } = createSession();
+    session.receive(
+      `${JSON.stringify({
+        type: 'system',
+        subtype: 'init',
+        tools: [],
+        skills: ['anthropic-skills:pdf', 'a:dup', 'b:dup'],
+        plugins: [],
+      })}\n`,
+    );
+    const pending = session.readCapabilities();
+    session.receive(success(requestId(written, 'mcp_status'), { mcpServers: [] }));
+    session.receive(
+      success(requestId(written, 'reload_skills'), {
+        skills: [
+          { name: 'pdf', description: 'PDF' },
+          { name: 'dup', description: 'D' },
+        ],
+      }),
+    );
+    const view = await pending;
+
+    expect(view.runtime.ok).toBe(true);
+    if (!view.runtime.ok) {
+      return;
+    }
+    const skills = view.runtime.items
+      .filter((i) => i.kind === 'skill')
+      .map((i) => `${i.name}=${i.state}`);
+    // 別プラグインの同名（a:dup・b:dup）は候補のdupへ寄せず、dupは確認中のまま
+    expect(skills).toEqual(
+      expect.arrayContaining([
+        'pdf=available',
+        'dup=pending',
+        'a:dup=available',
+        'b:dup=available',
+      ]),
+    );
+    expect(skills).not.toContain('anthropic-skills:pdf=available');
+  });
+});
+
 describe('ClaudeStreamSession のモデル一覧（Issue #2427）', () => {
   function line(response: unknown): string {
     return `${JSON.stringify({

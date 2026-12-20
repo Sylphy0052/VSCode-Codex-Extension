@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alignPluginSkillNames,
   readInitCapabilities,
   readMcpStatusCapabilities,
 } from '../../src/claude/capabilitiesSource';
@@ -72,5 +73,29 @@ describe('readMcpStatusCapabilities', () => {
       { name: 'f', state: 'failed', reason: '接続に失敗しました', tools: undefined },
       { name: 'g', state: 'pending', tools: undefined },
     ]);
+  });
+});
+
+describe('alignPluginSkillNames（#2660）', () => {
+  it('候補が接頭辞なしで、実行時だけプラグイン接頭辞付きなら候補名へそろえる', () => {
+    expect(alignPluginSkillNames(['pdf', 'own'], ['anthropic-skills:pdf', 'own', 'extra'])).toEqual(
+      ['pdf', 'own', 'extra'],
+    );
+  });
+
+  it('接頭辞違いの同名スキルが2つあれば、どちらも寄せない', () => {
+    expect(alignPluginSkillNames(['pdf'], ['a:pdf', 'b:pdf'])).toEqual(['a:pdf', 'b:pdf']);
+  });
+
+  it('接頭辞付きの名前が候補にあれば、その名前のまま照合する', () => {
+    expect(alignPluginSkillNames(['pdf', 'a:pdf'], ['a:pdf'])).toEqual(['a:pdf']);
+  });
+
+  it('実行時に接頭辞なしの同名もあれば、接頭辞付きは別スキルとして残す', () => {
+    expect(alignPluginSkillNames(['pdf'], ['pdf', 'a:pdf'])).toEqual(['pdf', 'a:pdf']);
+  });
+
+  it('候補に無い名前と、接頭辞や名前が空のものは変えない', () => {
+    expect(alignPluginSkillNames(['x'], ['a:y', ':x', 'a:'])).toEqual(['a:y', ':x', 'a:']);
   });
 });
