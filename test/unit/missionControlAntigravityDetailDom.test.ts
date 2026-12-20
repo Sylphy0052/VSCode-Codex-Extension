@@ -296,6 +296,18 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.sent().at(-1)).not.toHaveProperty('sendMode');
   });
 
+  it('割り込みを選んだまま送らずに応答が終わったら、次の応答では待機に戻っている（Issue #2400）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.show(tabRow({ activity: 'busy' }));
+    await d.click('次の1件: 待機');
+    expect(d.button('次の1件: 割り込み')).toBeDefined();
+    await d.show(tabRow());
+    await d.show(tabRow({ activity: 'busy' }));
+    expect(d.button('次の1件: 待機')?.getAttribute('aria-pressed')).toBe('false');
+    expect(d.button('待ち行列へ入れる')).toBeDefined();
+  });
+
   it('割り込みが断られたら下書きと選択を残し、待機中に送るときは送り方を付けない（Issue #2400）', async () => {
     const d = await openList();
     await d.select('タブの会話');

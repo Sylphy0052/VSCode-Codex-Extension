@@ -17,6 +17,7 @@ const bridge = vi.hoisted(() => ({
   showQuickPick: vi.fn(),
   request: vi.fn(),
   cancel: vi.fn(),
+  acp: undefined as { running: boolean } | undefined,
   caps: {} as object,
   events: undefined as { update(p: unknown): void } | undefined,
   cliModels: vi.fn(async () => new Map()),
@@ -104,6 +105,7 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
     running = true;
     constructor(_file: string, _cwd: string, events: { update(p: unknown): void }) {
       bridge.events = events;
+      bridge.acp = this;
     }
     initialize() {
       return bridge.caps;
@@ -634,6 +636,57 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
       await expect(send({ text: 'C', sendMode: 'interrupt' })).rejects.toThrow('未送信の画像');
       expect(bridge.cancel).not.toHaveBeenCalled();
       expect(row()?.tab?.hasInterrupt).toBe(false);
+    });
+
+    it('停止の応答がend_turnで返っても、割り込みの1件を1回だけ送り、待ち行列はその後に送る', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'B' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      await finish();
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+      bridge.postMessage.mockClear();
+      bridge.events?.update({
+        sessionId: 's',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了' } },
+      });
+      await finish();
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C', 'B']));
+      bridge.postMessage.mockClear();
+      await finish();
+      expect(texts()).toEqual(['A', 'C', 'B']);
+      expect(posted('insert')).toEqual([]);
+    });
+
+    it('停止の後にCLIとの接続が切れていたら送らず、割り込みの指示を入力欄へ戻す', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      bridge.acp!.running = false;
+      endTurn.shift()?.({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(posted('insert')).toEqual([{ type: 'insert', text: 'C' }]));
+      expect(posted('error')).toContainEqual({
+        type: 'error',
+        text: 'CLIとの接続が切れたため、割り込みの指示を入力欄に戻しました。',
+      });
+      expect(texts()).toEqual(['A']);
+      expect(row()).toBeUndefined();
+    });
+
+    it('割り込みの1件の送信に失敗したら、その指示と待ち行列を順に入力欄へ戻す', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'B' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      agy({
+        'session/prompt': () => Promise.reject(new Error('送れません')),
+      });
+      await finish('cancelled');
+      await vi.waitFor(() =>
+        expect(posted('insert')).toEqual([
+          { type: 'insert', text: 'C' },
+          { type: 'insert', text: 'B' },
+        ]),
+      );
+      expect(texts()).toEqual(['A', 'C']);
+      expect(row()?.tab).toMatchObject({ queued: 0, hasInterrupt: false });
     });
 
     it('停止の後にタブを閉じたら、割り込みの1件は送らない', async () => {

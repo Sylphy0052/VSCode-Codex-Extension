@@ -65,6 +65,10 @@ export function AntigravityDetail(props: {
   const [nextMode, setNextMode] = useState<'wait' | 'interrupt'>('wait');
   // 再描画を待たずに読める実行中の印。キーの連打で同じ指示を別のIDで2回送らないようにする
   const isRunning = useRef(false);
+  // 送らないまま応答が終わったら、選んだ割り込みを次の応答へ持ち越さない
+  useEffect(() => {
+    if (session.activity === 'idle') setNextMode('wait');
+  }, [session.activity]);
   useEffect(() => {
     const sync = (key: string): void => {
       if (key === session.key) setDraftState(drafts.texts.get(key) ?? '');
