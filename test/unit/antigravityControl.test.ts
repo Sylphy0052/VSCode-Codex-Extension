@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { MAX_REMEMBERED_SENDS, SendLog } from '../../src/antigravity/listControl';
-import { parseAntigravityControl, runAntigravityControl } from '../../src/view/antigravityControl';
+import {
+  parseAntigravityControl,
+  runAntigravityCapabilities,
+  runAntigravityControl,
+} from '../../src/view/antigravityControl';
 import { checkWebMessage } from '../../src/view/missionControlWebPolicy';
 
 const target = { threadId: 'conversation-1', cwd: '/w/app' };
@@ -120,5 +124,60 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
     // 未確定の1件を残すので、結果の決まった古いものを2件捨てる
     expect(log.once('2', run).isRepeat).toBe(true);
     expect(log.once('1', run).isRepeat).toBe(false);
+  });
+});
+
+describe('Antigravityの会話のスキル・MCPの照会（Issue #2404）', () => {
+  const view = {
+    launch: { ok: true as const, phase: 'launch' as const, items: [], warnings: [] },
+    runtime: {
+      ok: true as const,
+      phase: 'runtime' as const,
+      items: [
+        { kind: 'skill' as const, origin: 'user', name: 'review\nx', state: 'available' as const },
+      ],
+      warnings: [],
+    },
+    capturedAt: 1,
+  };
+
+  it('会話と作業フォルダーだけをタブへ渡し、名前を整えた一覧を返す', async () => {
+    const port = vi.fn().mockResolvedValue(view);
+    const reply = await runAntigravityCapabilities({ ...target, action: 'x' }, port, {
+      warn: vi.fn(),
+    });
+    expect(port).toHaveBeenCalledWith(target);
+    expect(reply.ok).toBe(true);
+    const runtime = reply.ok ? reply.capabilities.runtime : undefined;
+    expect(runtime?.ok && runtime.items[0]?.name).toBe('review x');
+  });
+
+  it.each([{ threadId: '' }, { threadId: 'a\nb' }, { cwd: '' }, { cwd: 1 }])(
+    '会話や作業フォルダーの指定が不正(%o)なら、タブへ渡さず断る',
+    async (patch) => {
+      const port = vi.fn();
+      const reply = await runAntigravityCapabilities({ ...target, ...patch }, port, {
+        warn: vi.fn(),
+      });
+      expect(reply).toEqual({ ok: false, error: '操作の指定が正しくありません' });
+      expect(port).not.toHaveBeenCalled();
+    },
+  );
+
+  it('タブが見つからないなどで断られたら、理由を添えて失敗を返し、ログに残す', async () => {
+    const port = vi.fn().mockRejectedValue(new Error('この会話のタブが見つかりません。'));
+    const log = { warn: vi.fn() };
+    const reply = await runAntigravityCapabilities(target, port, log);
+    expect(reply).toEqual({
+      ok: false,
+      error: '使えるスキル・ツールを取り寄せられませんでした: この会話のタブが見つかりません。',
+    });
+    expect(log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('ブラウザー版からの照会も受ける', () => {
+    expect(checkWebMessage({ type: 'antigravityCapabilities', seq: 1, ...target }).allowed).toBe(
+      true,
+    );
   });
 });

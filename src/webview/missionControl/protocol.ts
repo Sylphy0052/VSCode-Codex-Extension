@@ -1526,6 +1526,8 @@ export type McHostMessage =
       localEndpoints?: McLocalEndpoint[] | undefined;
       /** `antigravityModels`の応答（Issue #2653）。一覧を取れなかった説明は`message`。 */
       antigravityModels?: McAntigravityModel[] | undefined;
+      /** `antigravityCapabilities`の応答（Issue #2404）。 */
+      capabilities?: CapabilitiesView | undefined;
       /** `localServer`の応答: 操作の後の状態（Issue #2435）。結果の説明は`message`。 */
       server?: McLocalServer | undefined;
       preview?: McPresetPreview | undefined;
@@ -1834,6 +1836,8 @@ export type McWebviewMessage =
   | { type: 'antigravityModels'; seq: number; cwd: string }
   /** 一覧からAntigravityのタブを操作する（Issue #2654）。 */
   | ({ type: 'antigravityControl'; seq: number } & McAntigravityControl)
+  /** Antigravityの会話で使えるスキル・MCPを聞く（Issue #2404）。 */
+  | { type: 'antigravityCapabilities'; seq: number; threadId: string; cwd: string }
   /** 閉じる・archive・delete（Issue #2149の1）。複数選択はまとめて1件で送る。 */
   | { type: 'lifecycle'; seq: number; op: McLifecycleOp; targets: McTarget[] }
   /** 履歴の一覧を取り寄せる（Issue #2149の3）。絞り込みはwebviewで行う。 */

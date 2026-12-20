@@ -33,6 +33,16 @@ export interface SyncPaths {
   antigravitySkillsDir: string;
 }
 
+/** Antigravityがユーザーのスキルを探す置き場（優先順）。 */
+export function antigravitySkillRoots(home: string): string[] {
+  return [
+    join(home, '.gemini', 'config', 'skills'),
+    join(home, '.agents', 'skills'),
+    join(home, '.gemini', 'antigravity-cli', 'skills'),
+    join(home, '.gemini', 'skills'),
+  ];
+}
+
 export function buildSyncPaths(input: {
   homedir: string;
   claudeHome: string;
@@ -40,12 +50,7 @@ export function buildSyncPaths(input: {
   codexHome: string | undefined;
 }): SyncPaths {
   const codexHome = input.codexHome?.trim() ? input.codexHome : join(input.homedir, '.codex');
-  const roots = [
-    join(input.homedir, '.gemini', 'config', 'skills'),
-    join(input.homedir, '.agents', 'skills'),
-    join(input.homedir, '.gemini', 'antigravity-cli', 'skills'),
-    join(input.homedir, '.gemini', 'skills'),
-  ];
+  const roots = antigravitySkillRoots(input.homedir);
   return {
     claudeConfigFile: input.claudeConfigFile,
     claudeSkillsDir: join(input.claudeHome, 'skills'),

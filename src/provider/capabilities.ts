@@ -28,8 +28,9 @@ export type CapabilityKind = 'skill' | 'mcpServer' | 'tool' | 'plugin';
  * - `disabled`: 設定で無効にしてある
  * - `pending`: まだ確かめられていない（接続前、接続中、起動後の一覧に出てこない）
  * - `failed`: 接続や照会に失敗した。理由を`reason`に添える
+ * - `unsupported`: CLIがその種別の登録状態を知らせないため、確かめられない。待っても変わらない
  */
-export type CapabilityState = 'available' | 'disabled' | 'pending' | 'failed';
+export type CapabilityState = 'available' | 'disabled' | 'pending' | 'failed' | 'unsupported';
 
 export interface CapabilityItem {
   name: string;
@@ -91,6 +92,12 @@ export interface RuntimeObservation {
   plugins: Observed<readonly string[]>;
   /** MCP由来でない組み込みツールの名前。 */
   builtinTools: Observed<readonly string[]>;
+  /**
+   * CLIがそもそも知らせない種別（値が`undefined`の種別）を「未対応（`unsupported`）」にするときの理由。
+   * 省くと、従来どおり確認中（「起動後の一覧にまだ出ていない」）にする。待っても知らせが来ないCLI
+   * （AntigravityのMCPなど）で、確認中と読ませないために使う。
+   */
+  unsupportedReason?: string | undefined;
 }
 
 const KIND_ORDER: Record<CapabilityKind, number> = {
@@ -146,19 +153,30 @@ export function launchCapabilities(candidates: readonly CapabilityCandidate[]): 
   return sortCapabilities([...indexCapabilities(items).values()]);
 }
 
+/** CLIが知らせない種別の候補に付ける状態と理由。 */
+interface Unreported {
+  state: Extract<CapabilityState, 'pending' | 'unsupported'>;
+  reason: string;
+}
+
 /** 候補と起動後の登録状態を照合し、実行時の一覧を作る。 */
 export function reconcileCapabilities(
   candidates: readonly CapabilityCandidate[],
   observed: RuntimeObservation,
 ): CapabilityItem[] {
+  const unreported: Unreported =
+    observed.unsupportedReason === undefined
+      ? { state: 'pending', reason: NOT_REPORTED_REASON }
+      : { state: 'unsupported', reason: observed.unsupportedReason };
   const items: CapabilityItem[] = [
     ...reconcileMcp(
       candidates.filter((c) => c.kind === 'mcpServer'),
       observed.mcpServers,
+      unreported,
     ),
-    ...reconcileNamed('skill', candidates, observed.skills),
-    ...reconcileNamed('plugin', candidates, observed.plugins),
-    ...reconcileNamed('tool', candidates, observed.builtinTools, BUILTIN_TOOL_ORIGIN),
+    ...reconcileNamed('skill', candidates, observed.skills, unreported),
+    ...reconcileNamed('plugin', candidates, observed.plugins, unreported),
+    ...reconcileNamed('tool', candidates, observed.builtinTools, unreported, BUILTIN_TOOL_ORIGIN),
   ];
   return sortCapabilities([...indexCapabilities(items).values()]);
 }
@@ -166,6 +184,7 @@ export function reconcileCapabilities(
 function reconcileMcp(
   candidates: readonly CapabilityCandidate[],
   observed: Observed<readonly ObservedMcpServer[]>,
+  unreported: Unreported,
 ): CapabilityItem[] {
   const items: CapabilityItem[] = [];
   const byName = new Map<string, ObservedMcpServer>();
@@ -183,7 +202,7 @@ function reconcileMcp(
       continue;
     }
     if (observed === undefined) {
-      items.push(item('mcpServer', c.origin, c.name, 'pending', NOT_REPORTED_REASON));
+      items.push(item('mcpServer', c.origin, c.name, unreported.state, unreported.reason));
       continue;
     }
     if (!observed.ok) {
@@ -228,6 +247,7 @@ function reconcileNamed(
   kind: CapabilityKind,
   allCandidates: readonly CapabilityCandidate[],
   observed: Observed<readonly string[]>,
+  unreported: Unreported,
   fallbackOrigin?: string,
 ): CapabilityItem[] {
   const candidates = allCandidates.filter((c) => c.kind === kind);
@@ -235,7 +255,7 @@ function reconcileNamed(
   if (observed === undefined) {
     return candidates.map((c) =>
       c.enabled
-        ? item(kind, c.origin, c.name, 'pending', NOT_REPORTED_REASON)
+        ? item(kind, c.origin, c.name, unreported.state, unreported.reason)
         : item(kind, c.origin, c.name, 'disabled', DISABLED_REASON),
     );
   }

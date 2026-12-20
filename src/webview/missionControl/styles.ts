@@ -216,12 +216,13 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .warn { color: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow)); }
 .help-box.launch-box { box-sizing: border-box; width: min(560px, 92vw); max-height: 96vh; overflow-y: auto; display: grid; gap: 8px; }
 .launch-box label { display: grid; gap: 2px; }
-.capabilities-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.capabilities-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26em), 1fr)); gap: 8px; }
 .capabilities-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 0.92em; }
 .capabilities-table caption { text-align: left; font-weight: 600; padding: 2px 0; }
-.capabilities-table th, .capabilities-table td { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--vscode-panel-border, transparent); word-break: break-word; }
+.capabilities-table th, .capabilities-table td { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--vscode-panel-border, transparent); overflow-wrap: anywhere; }
 .capabilities-table tr[data-capability-state='failed'] td { color: var(--vscode-errorForeground, inherit); }
-.capabilities-table tr[data-capability-state='disabled'] td { opacity: 0.6; }
+.capabilities-table tr[data-capability-state='disabled'] td,
+.capabilities-table tr[data-capability-state='unsupported'] td { opacity: 0.6; }
 .launch-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .launch-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
 .launch-grid label { display: grid; gap: 2px; }

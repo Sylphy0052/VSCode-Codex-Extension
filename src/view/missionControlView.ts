@@ -95,7 +95,12 @@ import {
 } from '../provider/sharedReferences';
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
-import { runAntigravityControl, type AntigravityControlPort } from './antigravityControl';
+import {
+  runAntigravityCapabilities,
+  runAntigravityControl,
+  type AntigravityCapabilitiesPort,
+  type AntigravityControlPort,
+} from './antigravityControl';
 import type { readAntigravityModels } from './antigravityLaunch';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
 import { parseSettingSourceRequest } from './settingOrigin';
@@ -242,6 +247,8 @@ export interface McHostPort {
   restorer?: RestorePort | undefined;
   /** 一覧からのAntigravityのタブの操作（Issue #2654）。 */
   antigravityControl?: AntigravityControlPort | undefined;
+  /** Antigravityの会話で使えるスキル・MCPの照会（Issue #2404）。 */
+  antigravityCapabilities?: AntigravityCapabilitiesPort | undefined;
   gitScreen?:
     | {
         controller: GitChangeController;
@@ -713,6 +720,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'antigravityControl':
         this.handleAntigravityControl(m);
+        return;
+      case 'antigravityCapabilities':
+        this.handleAntigravityCapabilities(m);
         return;
       case 'copyRef':
         this.handleCopyRef(m);
@@ -2188,6 +2198,20 @@ export class MissionControlViewManager implements vscode.Disposable {
       return;
     }
     void runAntigravityControl(message, control, this.log).then((reply) =>
+      this.postReply(seq, reply),
+    );
+  }
+
+  /** Antigravityの会話で使えるスキル・MCPの照会（Issue #2404）。応答は`reply`で返す。 */
+  private handleAntigravityCapabilities(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number') return;
+    const port = this.host?.antigravityCapabilities;
+    if (port === undefined) {
+      this.postReply(seq, { ok: false, error: 'この操作はこの画面では使えません' });
+      return;
+    }
+    void runAntigravityCapabilities(message, port, this.log).then((reply) =>
       this.postReply(seq, reply),
     );
   }

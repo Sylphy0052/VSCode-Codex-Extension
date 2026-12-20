@@ -173,6 +173,7 @@ async function openList(options: { browser?: boolean; connected?: boolean } = {}
     type,
     sent,
     reply,
+    deliver,
   };
 }
 
@@ -441,5 +442,60 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     await d.select('タブの会話');
     await d.show(connectionRow);
     expect(d.detail()).toBeNull();
+  });
+
+  it('詳細を開くと使えるスキル・ツールを照会し、起動予定と実行時を別欄に出す。MCPは「未対応」と出る（Issue #2404）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    const asked = (): Posted[] => d.posted.filter((m) => m.type === 'antigravityCapabilities');
+    expect(asked()).toEqual([expect.objectContaining({ threadId: 'a1', cwd: '/w/app' })]);
+    const view = {
+      launch: {
+        ok: true,
+        phase: 'launch',
+        warnings: [],
+        items: [
+          { kind: 'skill', origin: 'home', name: 'review', state: 'available' },
+          { kind: 'mcpServer', origin: 'user', name: 'docs', state: 'available' },
+        ],
+      },
+      runtime: {
+        ok: true,
+        phase: 'runtime',
+        warnings: ['組み込みコマンドが混ざります'],
+        items: [
+          { kind: 'skill', origin: 'home', name: 'review', state: 'available' },
+          {
+            kind: 'mcpServer',
+            origin: 'user',
+            name: 'docs',
+            state: 'unsupported',
+            reason: 'ACPが登録状態を返さない',
+          },
+        ],
+      },
+    };
+    await d.deliver({ type: 'reply', seq: asked()[0]?.seq, ok: true, capabilities: view });
+    const phase = (name: string): HTMLElement | null =>
+      d.document.querySelector(`[data-capabilities-phase="${name}"]`);
+    expect(phase('launch')?.textContent).toContain('review');
+    expect(phase('runtime')?.textContent).toContain('組み込みコマンドが混ざります');
+    expect(
+      phase('runtime')?.querySelector('[data-capability-state="unsupported"]')?.textContent,
+    ).toContain('未対応');
+    // 再取得は同じ要求をもう1度送る
+    d.document.querySelector<HTMLButtonElement>('[data-capabilities-reload]')?.click();
+    await tick();
+    expect(asked()).toHaveLength(2);
+  });
+
+  it('照会に失敗したら、その理由を出す（Issue #2404）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    const seq = d.posted.filter((m) => m.type === 'antigravityCapabilities')[0]?.seq;
+    await d.deliver({ type: 'reply', seq, ok: false, error: 'タブが閉じています' });
+    expect(d.document.querySelector('[data-capabilities-error]')?.textContent).toBe(
+      'タブが閉じています',
+    );
   });
 });

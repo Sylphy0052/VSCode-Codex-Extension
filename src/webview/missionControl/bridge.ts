@@ -152,6 +152,8 @@ export interface ReplyResult {
   timedOut?: boolean | undefined;
   /** `antigravityModels`の応答（Issue #2653）。 */
   antigravityModels?: McAntigravityModel[] | undefined;
+  /** `antigravityCapabilities`の応答（Issue #2404）。 */
+  capabilities?: CapabilitiesView | undefined;
   server?: McLocalServer | undefined;
   preview?: McPresetPreview | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
@@ -243,6 +245,10 @@ export interface Bridge {
   antigravityControl(
     target: Pick<McAntigravitySession, 'threadId' | 'cwdFull'>,
     action: McAntigravityAction,
+  ): Promise<ReplyResult>;
+  /** Antigravityの会話で使えるスキル・MCPを聞く（Issue #2404）。 */
+  antigravityCapabilities(
+    target: Pick<McAntigravitySession, 'threadId' | 'cwdFull'>,
   ): Promise<ReplyResult>;
   /** 閉じる・archive・delete（Issue #2149の1）。確認は拡張ホストが出す。 */
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
@@ -596,6 +602,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
           choices: message.choices,
           localEndpoints: message.localEndpoints,
           antigravityModels: message.antigravityModels,
+          capabilities: message.capabilities,
           server: message.server,
           preview: message.preview,
           outcomes: message.outcomes,
@@ -718,6 +725,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
         { ...action, type: 'antigravityControl', threadId, cwd: cwdFull },
         ANTIGRAVITY_CONTROL_TIMEOUT_MS,
       ),
+    antigravityCapabilities: ({ threadId, cwdFull }) =>
+      call({ type: 'antigravityCapabilities', threadId, cwd: cwdFull }),
     launch: (request) => {
       if (request.provider === 'antigravity') {
         const { cwd, provider, prompt, worktree, draft, model, mode } = request;
