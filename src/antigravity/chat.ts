@@ -1249,6 +1249,7 @@ class Chat implements ActiveComposerTarget {
     if (this.abort.signal.aborted) return;
     check(this.cwd);
     if (review) this.jail = createReviewJail(homedir(), this.cwd);
+    let current: Acp | undefined;
     const events: ConstructorParameters<typeof Acp>[2] = {
       update: (p) => {
         if (this.sessionId && p.sessionId !== this.sessionId) return;
@@ -1277,7 +1278,8 @@ class Chat implements ActiveComposerTarget {
           this.questions.cancel(str(u.toolCallId));
         if (this.live && this.turns && !this.stopping && this.mcp.update(u))
           this.manager.onMcpChanged?.();
-        if (u.sessionUpdate === 'available_commands_update')
+        // 接続し直したあとに、前の接続の遅れた通知を新しい接続の控えへ入れない
+        if (u.sessionUpdate === 'available_commands_update' && (!current || this.acp === current))
           this.availableCommands = rows(u.availableCommands)
             .map((c) => str(c.name))
             .filter((name) => name !== '')
@@ -1339,7 +1341,10 @@ class Chat implements ActiveComposerTarget {
         this.post({ type: 'fatal', text });
       },
     };
-    const acp = (this.acp = new Acp(file, this.cwd, this.runSpans.wrap(events), this.jail?.wrap));
+    const acp =
+      (this.acp =
+      current =
+        new Acp(file, this.cwd, this.runSpans.wrap(events), this.jail?.wrap));
     this.availableCommands = undefined;
     this.injectedMcp = [];
     const caps = await acp.initialize();
@@ -1371,13 +1376,14 @@ class Chat implements ActiveComposerTarget {
     );
     if (this.abort.signal.aborted) return;
     const mcpServers = [...this.servers(caps), ...(this.advisor?.acpServers() ?? [])];
-    this.injectedMcp = mcpServers.map((server) => server.name);
     const result = await acp.request('session/' + source.kind, {
       cwd,
       mcpServers,
       ...(source.kind === 'new' ? {} : { sessionId: source.sessionId }),
     });
     if (this.abort.signal.aborted) return;
+    // 渡せたサーバーだけを控える。要求が失敗・中断したときに、起動予定へ出さないため
+    this.injectedMcp = mcpServers.map((server) => server.name);
     const id = source.kind === 'load' ? source.sessionId : str(result.sessionId);
     if (
       !id.trim() ||

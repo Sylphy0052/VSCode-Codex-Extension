@@ -1,6 +1,6 @@
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { antigravitySkillRoots } from '../configSync/reader';
 import {
   buildCapabilitiesView,
@@ -99,40 +99,57 @@ const SCOPE_LABELS: Record<SkillScope, string> = {
 };
 
 /**
- * 置き場の直下で`SKILL.md`を持つディレクトリの名前を返す。シンボリックリンクはたどらない。
- * 置き場が無ければ空。読めなければ`undefined`。
+ * 置き場の直下で`SKILL.md`を持つディレクトリの名前を返す。直下のシンボリックリンクはたどらない。
+ * `within`を渡したときは、置き場の実体がその中に収まらなければ空にする。
+ * 置き場が無ければ空。読めなければ`undefined`。`SKILL.md`だけ読めなかったものは`unreadable`に立てる。
  */
-async function skillNamesIn(root: string): Promise<string[] | undefined> {
+async function skillNamesIn(
+  root: string,
+  within?: string,
+): Promise<{ names: string[]; unreadable: boolean } | undefined> {
   let entries;
   try {
+    // 作業フォルダーの中の置き場は、symlinkで外へ出るものを読まない。
+    // 信頼していないリポジトリが`.agents/skills`を他の場所へ向けて、その名前を一覧へ出させないため
+    if (within !== undefined) {
+      const [real, base] = await Promise.all([realpath(root), realpath(within)]);
+      if (real !== base && !real.startsWith(base + sep)) return { names: [], unreadable: false };
+    }
     entries = await readdir(root, { withFileTypes: true });
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? [] : undefined;
+    return (e as NodeJS.ErrnoException).code === 'ENOENT'
+      ? { names: [], unreadable: false }
+      : undefined;
   }
   const names: string[] = [];
+  let unreadable = false;
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     try {
       if ((await lstat(join(root, entry.name, 'SKILL.md'))).isFile()) names.push(entry.name);
-    } catch {
-      // SKILL.mdの無いディレクトリはスキルではない
+    } catch (e) {
+      // SKILL.mdの無いディレクトリはスキルではない。権限などで読めなかったものは、一覧から黙って消さない
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') unreadable = true;
     }
   }
-  return names.sort();
+  return { names: names.sort(), unreadable };
 }
 
 /** 範囲ごとにスキルの名前を集める。同じ範囲の同名は1つにする。 */
 export async function readSkillNames(
-  roots: readonly { scope: SkillScope; root: string }[],
+  roots: readonly { scope: SkillScope; root: string; within?: string }[],
 ): Promise<{ skills: SkillNames[]; errors: string[] }> {
   const byScope = new Map<SkillScope, Set<string>>();
   const errors = new Set<string>();
-  for (const { scope, root } of roots) {
-    const names = await skillNamesIn(root);
-    if (names === undefined) {
+  for (const { scope, root, within } of roots) {
+    const found = await skillNamesIn(root, within);
+    if (found === undefined) {
       errors.add(`${SCOPE_LABELS[scope]}のスキルの置き場を読めません`);
       continue;
     }
+    if (found.unreadable) errors.add(`${SCOPE_LABELS[scope]}のスキルの一部を読めません`);
+    const { names } = found;
     const seen = byScope.get(scope) ?? new Set<string>();
     for (const name of names) seen.add(name);
     byScope.set(scope, seen);
@@ -153,7 +170,11 @@ export async function readAntigravityCapabilities(input: {
     sidebarMcp(input.cwd, []),
     readSkillNames([
       ...antigravitySkillRoots(home).map((root) => ({ scope: 'user' as const, root })),
-      { scope: 'workspace', root: join(input.cwd, '.agents', 'skills') },
+      {
+        scope: 'workspace',
+        root: join(input.cwd, '.agents', 'skills'),
+        within: input.cwd,
+      },
     ]),
   ]);
   // 接続方法・版など設定本文に由来する値は画面へ渡さない

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -148,6 +148,54 @@ describe('readSkillNames', () => {
       { scope: 'user', names: ['review', 'deploy'] },
       { scope: 'workspace', names: ['local'] },
     ]);
+  });
+
+  it('作業フォルダーの置き場がsymlinkで外を向くときは読まず、中に収まるsymlinkは読む', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'agy-skills-'));
+    const outside = join(dir, 'outside');
+    const cwd = join(dir, 'repo');
+    await mkdir(join(outside, 'secret-skill'), { recursive: true });
+    await writeFile(join(outside, 'secret-skill', 'SKILL.md'), 'x');
+    await mkdir(join(cwd, '.agents'), { recursive: true });
+    await symlink(outside, join(cwd, '.agents', 'skills'));
+    const escaped = await readSkillNames([
+      { scope: 'workspace', root: join(cwd, '.agents', 'skills'), within: cwd },
+    ]);
+    expect(escaped.errors).toEqual([]);
+    expect(escaped.skills).toEqual([{ scope: 'workspace', names: [] }]);
+    // 同じ置き場でも、within無し（ホームの置き場）ならリンクをたどる
+    const home = await readSkillNames([{ scope: 'user', root: join(cwd, '.agents', 'skills') }]);
+    expect(home.skills).toEqual([{ scope: 'user', names: ['secret-skill'] }]);
+    // フォルダーの中に収まるリンクは読む
+    const inner = join(cwd, 'real-skills');
+    await mkdir(join(inner, 'ok'), { recursive: true });
+    await writeFile(join(inner, 'ok', 'SKILL.md'), 'x');
+    await rm(join(cwd, '.agents', 'skills'));
+    await symlink(inner, join(cwd, '.agents', 'skills'));
+    const within = await readSkillNames([
+      { scope: 'workspace', root: join(cwd, '.agents', 'skills'), within: cwd },
+    ]);
+    expect(within.skills).toEqual([{ scope: 'workspace', names: ['ok'] }]);
+  });
+
+  it('SKILL.mdだけ読めないスキルは、一覧から黙って消さず警告にする', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'agy-skills-'));
+    const root = join(dir, 'skills');
+    await mkdir(join(root, 'ok'), { recursive: true });
+    await writeFile(join(root, 'ok', 'SKILL.md'), 'x');
+    await mkdir(join(root, 'locked'), { recursive: true });
+    await writeFile(join(root, 'locked', 'SKILL.md'), 'x');
+    await chmod(join(root, 'locked'), 0o000);
+    try {
+      const result = await readSkillNames([{ scope: 'user', root }]);
+      // root権限では読めてしまうので、読めなかった場合だけ警告を見る
+      if (result.errors.length > 0) {
+        expect(result.errors).toEqual(['ユーザーのスキルの一部を読めません']);
+        expect(result.skills).toEqual([{ scope: 'user', names: ['ok'] }]);
+      }
+    } finally {
+      await chmod(join(root, 'locked'), 0o755);
+    }
   });
 
   it('読めない置き場は範囲ごとの警告にする', async () => {
