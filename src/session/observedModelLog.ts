@@ -32,9 +32,13 @@ export async function readTranscriptModel(filePath: string): Promise<ObservedMod
 
 /**
  * Codexのrolloutの、最後の`turn_context`行の`payload.model` / `payload.effort`を読む。
- * 読めなければ`undefined`。
+ * `turnId`を渡したときは、その`payload.turn_id`の行だけを読む（別のターンの値を拾わない。
+ * Issue #2665）。読めなければ`undefined`。
  */
-export async function readRolloutModel(filePath: string): Promise<ObservedModel | undefined> {
+export async function readRolloutModel(
+  filePath: string,
+  turnId?: string,
+): Promise<ObservedModel | undefined> {
   let found: ObservedModel | undefined;
   for (const line of await readLines(filePath)) {
     const record = parseRecord(line);
@@ -42,6 +46,9 @@ export async function readRolloutModel(filePath: string): Promise<ObservedModel 
       continue;
     }
     const payload = asRecord(record['payload']);
+    if (turnId !== undefined && asString(payload?.['turn_id']) !== turnId) {
+      continue;
+    }
     const model = asString(payload?.['model']);
     const effort = asString(payload?.['effort']);
     if (model === undefined && effort === undefined) {
