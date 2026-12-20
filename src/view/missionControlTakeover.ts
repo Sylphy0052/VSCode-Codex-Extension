@@ -22,9 +22,14 @@ export interface TakeoverPort {
   takeovers: Pick<Takeovers, 'status' | 'draft' | 'transfer' | 'cancel' | 'recheck' | 'release'>;
   /** 交代先の実行先とアカウント。 */
   identify(provider: TakeoverProvider): ConversationIdentity;
+  /**
+   * Antigravityの会話を交代元にするときの作業フォルダー。このウィンドウのタブで、信頼済みの
+   * 作業フォルダーの会話でなければ`undefined`。
+   */
+  antigravityPlace?(sessionId: string): string | undefined;
 }
 
-const PROVIDERS: readonly TakeoverProvider[] = ['claude', 'codex'];
+const PROVIDERS: readonly TakeoverProvider[] = ['claude', 'codex', 'antigravity'];
 
 const isProvider = (value: unknown): value is TakeoverProvider =>
   PROVIDERS.some((provider) => provider === value);

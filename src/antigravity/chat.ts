@@ -86,6 +86,10 @@ import {
   type ReviewJail,
 } from './reviewJail';
 import { createRootJail, findReadOnlyWrite, findRootJailProblem } from './rootJail';
+import { TakeoverTranscript } from './takeoverTranscript';
+import { initialChatState, type ChatState } from '../appserver/chatState';
+import type { TakeoverOwners, TakeoverRef } from '../takeover/owners';
+import type { TakeoverSource, TakeoverSuccessor } from '../takeover/transfer';
 import {
   authorizeRoots,
   readOnlyRealPaths,
@@ -221,10 +225,25 @@ type Source = (
   Partial<Preferences> & {
     /** 会話に追加するリポジトリ（Issue #2420）。変えるときは会話を開き直す。 */
     roots?: readonly SessionRoot[];
+    /** 担当CLIの交代先として開く段階（Issue #2428）。`Chat.takeoverPhase`を参照。 */
+    takeover?: TakeoverPhase;
   };
+
+type TakeoverPhase = 'receiving' | 'prepared';
 
 function reason(e: unknown) {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** `promise`が`ms`以内に終われば真。 */
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const done = await Promise.race([
+    promise.then(() => true),
+    new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), ms))),
+  ]);
+  clearTimeout(timer);
+  return done;
 }
 
 export class AntigravityChats {
@@ -233,6 +252,8 @@ export class AntigravityChats {
   onMcpChanged?: () => void;
   showAccount?: () => Promise<void>;
   unreadNotifications?: UnreadNotifications;
+  /** 担当CLIの交代（Issue #2428）の記録。送信を断るときに見る。 */
+  takeoverOwners?: TakeoverOwners;
   private readonly tabs = new Set<Chat>();
   private readonly conversations = new Set<AntigravityConversation>();
 
@@ -523,6 +544,81 @@ export class AntigravityChats {
   }
   getActiveComposerTarget() {
     return [...this.tabs].sort((a, b) => b.activeSequence - a.activeSequence)[0];
+  }
+
+  private tabOf(sessionId: string): Chat | undefined {
+    return sessionId === '' ? undefined : [...this.tabs].find((t) => t.sessionId === sessionId);
+  }
+
+  /** 会話がこのウィンドウのタブで開いているか（Issue #2428）。 */
+  hasOpenSession(sessionId: string): boolean {
+    return this.tabOf(sessionId) !== undefined;
+  }
+
+  /** 交代元として使う会話。タブで開いていなければ`undefined`（Issue #2428）。 */
+  takeoverSource(sessionId: string): TakeoverSource | undefined {
+    return this.tabOf(sessionId)?.takeoverSource();
+  }
+
+  /** 交代を始められる会話の作業フォルダー。信頼済みでなければ`undefined`（Issue #2428）。 */
+  takeoverPlace(sessionId: string): string | undefined {
+    const tab = this.tabOf(sessionId);
+    return tab && trusted(tab.cwd) ? tab.cwd : undefined;
+  }
+
+  /**
+   * 交代先を、受領を確かめるまで何も変えられない状態で開く（Issue #2428）。隔離して承認をすべて
+   * 断るので、承認なしで通す許可の設定があれば開かない。`onRef`は送信を受け付ける前に呼ぶ。
+   */
+  async openTakeoverSuccessor(
+    cwd: string,
+    onRef: (ref: TakeoverRef) => void,
+  ): Promise<TakeoverSuccessor> {
+    const problem = await this.findReviewProblem(cwd);
+    if (problem !== undefined) throw new Error(`Antigravityを交代先にできません: ${problem}`);
+    const sessionId = await this.openTakeoverTab(cwd, {
+      kind: 'new',
+      takeover: 'receiving',
+      autoHandoff: false,
+      autoApprove: false,
+    });
+    onRef({ provider: 'antigravity', sessionId });
+    const tab = (): Chat | undefined => this.tabOf(sessionId);
+    const closed = (): Error => new Error('交代先の会話が閉じられました');
+    return {
+      ref: { provider: 'antigravity', sessionId },
+      state: () => tab()?.receiptState(),
+      deliver: async (text) => {
+        const current = tab();
+        if (!current) throw closed();
+        current.deliverTakeover(text);
+      },
+      // 隔離は起動時にしか外せないので、同じ会話を隔離なしで開き直す。送信と承認は断ったまま
+      prepare: async () => {
+        const current = tab();
+        if (!current) throw closed();
+        await current.closeForTakeover();
+        await this.openTakeoverTab(cwd, { kind: 'load', sessionId, takeover: 'prepared' });
+      },
+      activate: () => tab()?.activateTakeover(),
+      stop: async () => (await tab()?.stopTakeover()) ?? true,
+    };
+  }
+
+  private async openTakeoverTab(cwd: string, source: Source): Promise<string> {
+    const panel = vscode.window.createWebviewPanel(
+      viewType,
+      'Antigravity',
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: true },
+      { retainContextWhenHidden: true },
+    );
+    const chat = this.attach(panel, cwd, source, '');
+    try {
+      return await chat.startTakeover();
+    } catch (error) {
+      panel.dispose();
+      throw error;
+    }
   }
   open(
     cwd = currentWorkspaceFolder()?.uri.fsPath ?? '',
@@ -1232,6 +1328,18 @@ class Chat implements ActiveComposerTarget {
   /** 起動画面から始める間だけ入る（Issue #2653）。 */
   private launchDeadline: LaunchDeadline | undefined;
   private launched: ((sessionId: string) => void) | undefined;
+  /** 担当CLIの交代（Issue #2428）で使う、発言とツールの控え。 */
+  readonly transcript = new TakeoverTranscript();
+  /**
+   * 交代先として開いた会話の段階（Issue #2428）。`receiving`は隔離の中で受領を待つ間、
+   * `prepared`は隔離を外して開き直してから担当が移るまで。どちらの間も送信と承認を断る。
+   */
+  private takeoverPhase: TakeoverPhase | undefined;
+  /** 受領の依頼を送る呼び出しの間だけ立てる。 */
+  private takeoverDelivering = false;
+  /** 終わったターンの数と、最後のターンが失敗したか。受領の照合に使う。 */
+  private turnEnds = 0;
+  private lastTurnFailed = false;
   constructor(
     readonly panel: vscode.WebviewPanel,
     readonly cwd: string,
@@ -1241,6 +1349,7 @@ class Chat implements ActiveComposerTarget {
     private readonly uri: vscode.Uri,
   ) {
     this.draft = draft;
+    this.takeoverPhase = source.takeover;
     if (source.kind === 'load') this.sessionId = source.sessionId;
     trackWebviewInputFocus(panel);
     const unread = manager.unreadNotifications;
@@ -1326,6 +1435,137 @@ class Chat implements ActiveComposerTarget {
     if (!this.review || !this.live) throw new Error('会話を開く途中でタブが閉じられた');
     return this.review;
   }
+  /**
+   * 担当CLIの交代先として会話を開き、使える状態になったらIDを返す（Issue #2428）。
+   * 開けなければ例外を投げる。
+   */
+  async startTakeover(): Promise<string> {
+    this.started = true;
+    this.beforeReady = [];
+    this.historyTitle = this.panel.title;
+    try {
+      await this.connect();
+    } catch (e) {
+      const text = reason(e);
+      throw new Error(text.includes(loginHint) ? loginHint : text);
+    }
+    if (!this.live || !this.sessionId) throw new Error('会話を開く途中でタブが閉じられた');
+    this.post({
+      type: 'status',
+      text:
+        this.takeoverPhase === 'receiving'
+          ? '担当CLIの交代先です。受領を確かめるまで、ファイルの変更・コマンド・MCPは使えず、送信もできません。'
+          : '受領を確かめました。担当が移るまで送信できません。',
+    });
+    return this.sessionId;
+  }
+
+  /** 交代先の受領で使う実行モード。編集・コマンド・MCPの前に必ず承認を求めるものに固定する。 */
+  private async prepareTakeover(state: State, acp: Acp): Promise<void> {
+    if (!state.modes.some((m) => m.id === REVIEW_MODE))
+      throw new Error('承認を求める実行モード（' + REVIEW_MODE + '）がこの会話にありません');
+    await acp.request('session/set_mode', { sessionId: this.sessionId, modeId: REVIEW_MODE });
+    state.mode = REVIEW_MODE;
+    this.noteSettings(
+      state,
+      recordSetting(this.settingTrail, 'mode', { origin: 'takeover', value: REVIEW_MODE }),
+    );
+  }
+
+  /** 担当CLIの交代（Issue #2428）で、この会話へ送らせない理由。 */
+  private takeoverRefusal(): string | undefined {
+    if (this.takeoverDelivering) return undefined;
+    if (this.takeoverPhase !== undefined)
+      return '引き継ぎの受領を待っているため、この会話にはまだ送れません';
+    return this.sessionId
+      ? this.manager.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: this.sessionId })
+      : undefined;
+  }
+
+  /** 交代元として使うときの形（Issue #2428）。 */
+  takeoverSource(): TakeoverSource {
+    return {
+      cwd: this.cwd,
+      items: () => this.transcript.items(),
+      blocked: () => this.takeoverBlocked(),
+    };
+  }
+
+  /** 交代元が区切りまで進んでいない理由。 */
+  private takeoverBlocked(): string | undefined {
+    if (!this.live || !this.sessionId) return 'この会話は接続していません';
+    if (this.reviewSource) return '文書レビューの会話は交代できません';
+    if (this.takeoverPhase !== undefined) return '受領を待っている会話は交代できません';
+    if (this.rootGrants.length)
+      return '追加したリポジトリは交代先へ引き継げません。外してから交代してください';
+    if (this.reopening || this.locked || this.stopping)
+      return '会話を開き直しているか、止めている途中です。終わってから交代してください';
+    if (this.automation.loop.running) return 'ループの実行中です。止めてから交代してください';
+    if (this.pendingPermissions || this.questions.size)
+      return '承認か質問への回答を待っています。答えてから交代してください';
+    if (this.turns) return '応答中です。終わるか中断してから交代してください';
+    if (this.queue.length || this.interruptNext !== undefined)
+      return '送信待ちの指示があります。送るか取り消してから交代してください';
+    return undefined;
+  }
+
+  /** 交代先の受領を確かめるための状態。接続が切れていれば`undefined`。 */
+  receiptState(): ChatState | undefined {
+    if (!this.live) return undefined;
+    return {
+      ...initialChatState,
+      busy: this.turns > 0,
+      turnFailed: this.lastTurnFailed,
+      turnCompletionSeq: this.turnEnds,
+      items: this.transcript.items(),
+    };
+  }
+
+  /** 受領の依頼を1回だけ送る。応答の終わりは待たず、結果は`receiptState`で見る。 */
+  deliverTakeover(text: string): void {
+    const { state, acp } = this;
+    if (!state || !acp || !this.live) throw new Error('交代先の会話に接続していません');
+    const message = { type: 'send' as const, text, model: state.model, mode: state.mode };
+    // 拒否を外すのは、送れるかの確認と送信の開始が同期で進む間だけ
+    this.takeoverDelivering = true;
+    let sent: Promise<unknown>;
+    try {
+      this.checkSend(state, message);
+      sent = this.send(state, acp, message, 'automatic');
+    } finally {
+      this.takeoverDelivering = false;
+    }
+    void sent.catch((e: unknown) => this.post({ type: 'error', text: reason(e) }));
+  }
+
+  /** 隔離を外して開き直すため、タブを閉じてagyの終了を待つ。終わらなければ例外。 */
+  async closeForTakeover(): Promise<void> {
+    if (this.turns || this.pendingPermissions || this.questions.size)
+      throw new Error('交代先の応答が終わっていません');
+    const exited = this.acp?.exited;
+    this.panel.dispose();
+    if (exited && !(await settlesWithin(exited, REOPEN_EXIT_WAIT_MS)))
+      throw new Error('交代先のAntigravityが終わらないため、開き直せませんでした');
+  }
+
+  /** 担当が移った。送信と承認を受け付ける。 */
+  activateTakeover(): void {
+    this.takeoverPhase = undefined;
+    this.post({ type: 'status', text: '担当がこの会話へ移りました。続きの指示を送れます。' });
+    this.activity();
+  }
+
+  /** 交代先を止める。agyが終わったことを確かめられたら真。 */
+  async stopTakeover(): Promise<boolean> {
+    // 止めた後の会話は、交代の記録（`void`）が送信を断る
+    this.takeoverPhase ??= 'prepared';
+    const acp = this.acp;
+    if (!acp) return true;
+    const exited = acp.exited;
+    acp.dispose();
+    return settlesWithin(exited, REOPEN_EXIT_WAIT_MS * 2);
+  }
+
   /** 起動画面から始める会話を開き、使える状態になったらIDを返す（Issue #2653）。 */
   async startLaunch(): Promise<string> {
     this.started = true;
@@ -1476,7 +1716,9 @@ class Chat implements ActiveComposerTarget {
     await this.mcp.captureSettings(this.cwd);
     if (this.abort.signal.aborted) return;
     check(this.cwd);
-    if (review) this.jail = createReviewJail(homedir(), this.cwd);
+    const receiving = this.takeoverPhase === 'receiving';
+    // 交代先は受領まで、レビューと同じ隔離に入れ、MCPの設定も隠す（Issue #2428）
+    if (review || receiving) this.jail = createReviewJail(homedir(), this.cwd, receiving);
     else this.prepareRoots();
     let current: Acp | undefined;
     const events: ConstructorParameters<typeof Acp>[2] = {
@@ -1525,8 +1767,13 @@ class Chat implements ActiveComposerTarget {
         if (!replay && u.sessionUpdate === 'usage_update') this.autoModel()?.noteUpdate(u);
         this.automation.update(u, this.turns > 0, replay);
         this.content.update(u, replay);
+        this.transcript.update(u);
       },
       question: async (p) => {
+        if (this.takeoverPhase) {
+          this.transcript.approval('質問');
+          return { action: 'cancel' };
+        }
         if (
           review ||
           !this.live ||
@@ -1544,6 +1791,11 @@ class Chat implements ActiveComposerTarget {
       },
       permission: async (p) => {
         if (review) return this.review?.deny(p);
+        // 交代先は受領して担当が移るまで、何も許さない（Issue #2428）
+        if (this.takeoverPhase) {
+          this.transcript.approval(str(record(p.toolCall).title) || 'ツール');
+          return str(rows(p.options).find((o) => o.kind === 'reject_once')?.optionId) || undefined;
+        }
         const gen = this.generation;
         if (!this.turns || this.stopping || p.sessionId !== this.sessionId) return undefined;
         // 読み取り専用のリポジトリへの書き込みは、利用者に尋ねる前に断る（Issue #2420）
@@ -1605,7 +1857,7 @@ class Chat implements ActiveComposerTarget {
       throw new Error('このCLIでは会話にリポジトリを追加できません。');
     if (this.abort.signal.aborted) return;
     this.advisor = await openAntigravityAdvisor(
-      !review && record(caps.mcpCapabilities).http === true,
+      !review && this.takeoverPhase !== 'receiving' && record(caps.mcpCapabilities).http === true,
       cwd,
       () => {
         if (
@@ -1698,6 +1950,7 @@ class Chat implements ActiveComposerTarget {
     const launch = source.kind === 'new' ? source.launch : undefined;
     if (launch) await this.applyLaunch(state, acp, launch);
     if (review) await this.prepareReview(state, acp, review.modelId);
+    if (receiving) await this.prepareTakeover(state, acp);
     if (this.abort.signal.aborted) return;
     this.live = true;
     this.manager.onSessionsChanged?.();
@@ -1746,8 +1999,8 @@ class Chat implements ActiveComposerTarget {
         type: 'error',
         text: '会話で利用できるモデルがありません。' + loginHint,
       });
-    // 一覧との照合は隔離の外でagyを動かす。モデルを固定したレビューの会話には要らない
-    if (review) return;
+    // 一覧との照合は隔離の外でagyを動かす。モデルを固定したレビューの会話と交代先には要らない
+    if (review || this.takeoverPhase) return;
     try {
       const all = await cliModels(file, cwd, this.abort.signal);
       state.cliOnly = [...all]
@@ -2188,6 +2441,8 @@ class Chat implements ActiveComposerTarget {
   /** 送れない状態なら、理由の文で例外にする。 */
   private checkSend(state: State, m: Extract<Action, { type: 'send' }>): void {
     check(this.cwd);
+    const refusal = this.takeoverRefusal();
+    if (refusal !== undefined) throw new Error(refusal);
     if (
       m.model !== state.model ||
       m.mode !== state.mode ||
@@ -2209,6 +2464,7 @@ class Chat implements ActiveComposerTarget {
     handoffRequest?: string,
   ): Promise<Fields | undefined> {
     this.checkSend(state, m);
+    this.transcript.sent(m.text);
     const sessionId = this.sessionId;
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
@@ -2287,6 +2543,8 @@ class Chat implements ActiveComposerTarget {
       this.turns--;
       this.runSpans.end(hasFailed ? 'error' : completed ? 'ok' : 'incomplete');
       if (!this.turns) {
+        this.turnEnds++;
+        this.lastTurnFailed = hasFailed || !completed;
         this.mcp.endTurn();
         this.advisor?.endTurn();
         const success =

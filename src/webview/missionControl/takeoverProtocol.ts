@@ -1,6 +1,6 @@
 // 担当CLIの交代の要求と応答（Issue #2428）。作業フォルダーと版は拡張が持ち、画面からは受けない。
 
-export type TakeoverProvider = 'claude' | 'codex';
+export type TakeoverProvider = 'claude' | 'codex' | 'antigravity';
 
 /** 利用者が編集して承認する要約。 */
 export interface TakeoverSummary {

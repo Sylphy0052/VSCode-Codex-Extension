@@ -231,6 +231,8 @@ export interface McLaunchPort {
 }
 
 const ANTIGRAVITY_UNAVAILABLE = 'Antigravityはこの画面では始められません';
+/** Antigravityの会話IDの長さの上限。実際のID（UUID）より十分長い。 */
+const MAX_ANTIGRAVITY_THREAD_ID_LENGTH = 256;
 const TAB_REQUIRED =
   'この会話は、このウィンドウの信頼済みの作業フォルダーのタブで開いていないため使えません。タブで開いてから確認してください。';
 
@@ -2096,6 +2098,26 @@ export class MissionControlViewManager implements vscode.Disposable {
       : undefined;
   }
 
+  /**
+   * Antigravityの詳細は会話の詳細と別の画面で、見ている会話の記録が無い。このウィンドウの
+   * タブで開いている会話かを、交代の口で確かめる（Issue #2428）。
+   */
+  private antigravityTakeoverTarget(message: Record<string, unknown>) {
+    const { windowId, threadId } = message;
+    if (
+      windowId !== this.windowId ||
+      typeof threadId !== 'string' ||
+      threadId === '' ||
+      threadId.length > MAX_ANTIGRAVITY_THREAD_ID_LENGTH ||
+      /[\r\n]/u.test(threadId)
+    )
+      return undefined;
+    const cwd = this.host?.takeover?.antigravityPlace?.(threadId);
+    return cwd === undefined
+      ? undefined
+      : { ref: { provider: 'antigravity' as const, sessionId: threadId }, cwd };
+  }
+
   private handleTakeover(message: Record<string, unknown>): void {
     const { seq } = message;
     if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return;
@@ -2104,7 +2126,10 @@ export class MissionControlViewManager implements vscode.Disposable {
       if (this.panel === panel) this.postReply(seq, result);
     };
     const port = this.host?.takeover;
-    const opened = this.openTabTarget(message);
+    const opened =
+      message.provider === 'antigravity'
+        ? this.antigravityTakeoverTarget(message)
+        : this.openTabTarget(message);
     if (!port || !opened) {
       reply({ ok: true, takeover: { kind: 'unavailable', reason: TAB_REQUIRED } });
       return;

@@ -197,6 +197,7 @@ import { nodeCommandRunner as nodeAccountCommandRunner } from './process/command
 import { DevServers } from './process/devServers';
 import { TakeoverOwners } from './takeover/owners';
 import { Takeovers } from './takeover/transfer';
+import type { TakeoverProvider } from './webview/missionControl/takeoverProtocol';
 import { readUncommittedChanges } from './view/missionControlTakeover';
 import { Restorer } from './restore/restorer';
 import { removeStaleTempDirs } from './candidates/patch';
@@ -1156,6 +1157,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   antigravity.autoModelStore = autoModel.store;
   chat.setTakeoverOwners(takeoverOwners);
   claudeChat.setTakeoverOwners(takeoverOwners);
+  antigravity.takeoverOwners = takeoverOwners;
   claudeChat.setProfileStore(claudeProfileStore);
   context.subscriptions.push(
     vscode.commands.registerCommand('claude.manageProfiles', () =>
@@ -3128,15 +3130,19 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   context.subscriptions.push(devServers);
   // 画面を閉じても交代を続けるので、画面とは別に持つ（Issue #2428）
   const takeoverGit = withSafeGitConfig(nodeGitCommandRunner);
+  const takeoverManager = (provider: TakeoverProvider) =>
+    provider === 'codex' ? chat : provider === 'claude' ? claudeChat : antigravity;
   const takeovers = new Takeovers({
     owners: takeoverOwners,
-    source: ({ provider, sessionId }) =>
-      (provider === 'codex' ? chat : claudeChat).takeoverSource(sessionId),
-    open: (provider, cwd, onRef) =>
-      (provider === 'codex' ? chat : claudeChat).openTakeoverSuccessor(cwd, onRef),
+    source: ({ provider, sessionId }) => takeoverManager(provider).takeoverSource(sessionId),
+    open: (provider, cwd, onRef) => takeoverManager(provider).openTakeoverSuccessor(cwd, onRef),
     isOpen: ({ provider, sessionId }) =>
-      (provider === 'codex' ? chat : claudeChat).hasOpenSession(sessionId) ||
-      (provider === 'codex' && chat.hasMissionControlSession(sessionId)),
+      takeoverManager(provider).hasOpenSession(sessionId) ||
+      (provider === 'codex' && chat.hasMissionControlSession(sessionId)) ||
+      (provider === 'antigravity' &&
+        missionControl.conversations
+          .sessionEndpoints()
+          .some((endpoint) => endpoint.provider === 'antigravity' && endpoint.threadId === sessionId)),
     capture: captureSourceIdentity,
     changes: (cwd) => readUncommittedChanges(takeoverGit, cwd),
     notify: (outcome) => void vscode.window.showInformationMessage(`担当CLIの交代: ${outcome}`),
@@ -3183,6 +3189,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       takeovers,
       identify: (provider) =>
         identity.resolveIdentity({ provider, environmentId: hostEnvironmentId }),
+      // Antigravityの詳細は別の画面なので、タブと作業フォルダーをここで確かめる
+      antigravityPlace: (sessionId) => {
+        if (!vscode.workspace.isTrusted) return undefined;
+        const cwd = antigravity.takeoverPlace(sessionId);
+        return cwd !== undefined &&
+          vscode.workspace.workspaceFolders?.some(
+            ({ uri }) => uri.scheme === 'file' && uri.fsPath === cwd,
+          )
+          ? cwd
+          : undefined;
+      },
     },
     gitScreen: {
       controller: createGitChangeController(),

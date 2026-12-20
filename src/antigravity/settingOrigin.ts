@@ -35,6 +35,7 @@ const LABELS: Record<AgySettingOrigin, string> = {
   autoModel: 'モデルの自動選択で変更',
   cliNotice: 'CLIが変更',
   review: '文書レビューの固定',
+  takeover: '担当CLIの交代の受領',
   launch: '起動画面の指定',
   sidebar: 'サイドバーの指定',
   branch: '分岐元の会話の設定',

@@ -5,10 +5,10 @@
  * 会話を、ウィンドウの再読み込みや履歴から開き直しても送れないよう、保存して残す。
  */
 
-import type { HandoffProvider } from '../view/handoff';
+import type { TakeoverProvider } from '../webview/missionControl/takeoverProtocol';
 
 export interface TakeoverRef {
-  readonly provider: HandoffProvider;
+  readonly provider: TakeoverProvider;
   readonly sessionId: string;
 }
 
@@ -47,7 +47,9 @@ export function takeoverKey({ provider, sessionId }: TakeoverRef): string {
 
 function readRef(value: unknown): TakeoverRef | undefined {
   const ref = value as Partial<TakeoverRef> | null | undefined;
-  return (ref?.provider === 'claude' || ref?.provider === 'codex') &&
+  return (ref?.provider === 'claude' ||
+    ref?.provider === 'codex' ||
+    ref?.provider === 'antigravity') &&
     typeof ref.sessionId === 'string'
     ? { provider: ref.provider, sessionId: ref.sessionId }
     : undefined;

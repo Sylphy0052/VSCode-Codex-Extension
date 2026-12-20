@@ -14,6 +14,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  writeFileSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -125,7 +126,7 @@ function contains(parent: string, child: string): boolean {
  * `/run`は空にする。読み取り専用でもソケットには接続でき、DockerやWSLの仲介役を通して
  * 隔離の外へ書けるため。
  */
-export function jailArgs(state: string, tmp: string): string[] {
+export function jailArgs(state: string, tmp: string, masks: readonly string[] = []): string[] {
   const settings = join(state, 'settings.json');
   return [
     ...['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run'],
@@ -136,34 +137,64 @@ export function jailArgs(state: string, tmp: string): string[] {
       return ['--ro-bind-try', path, path];
     }),
     ...['--bind', tmp, tmp, '--setenv', 'TMPDIR', tmp],
+    ...masks,
     ...['--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session', '--'],
   ];
 }
 
-/** 会話を動かす隔離を用意する。 */
-export function createReviewJail(home: string, cwd: string): ReviewJail {
-  const jail = buildJail(home, cwd);
+/**
+ * 会話を動かす隔離を用意する。`hideMcp`は担当CLIの交代先（Issue #2428）で、受領までMCPの
+ * ツールを見せないために使う。
+ */
+export function createReviewJail(home: string, cwd: string, hideMcp = false): ReviewJail {
+  const jail = buildJail(home, cwd, hideMcp);
   // 無いものは重ねられず、隔離の中で新しく作れてしまう
   for (const name of PROTECTED_STATE) mkdirSync(join(stateDir(home), name), { recursive: true });
   return jail;
 }
 
 /** `settings.json`が無ければ`bwrap`が重ねられず、起動に失敗する。 */
-function buildJail(home: string, cwd: string): ReviewJail {
+function buildJail(home: string, cwd: string, hideMcp = false): ReviewJail {
   const state = realpathSync(stateDir(home));
   if (contains(state, realpathSync(cwd))) {
     throw new Error('作業フォルダーがAntigravityの記録の置き場の中にあるため、隔離できません');
   }
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'agy-review-')));
+  // 空の設定は書ける`tmp`の外に置く。中から書き換えて、覆った設定を差し替えられないように
+  const hidden = hideMcp ? realpathSync(mkdtempSync(join(tmpdir(), 'agy-takeover-'))) : undefined;
+  const masks = hidden === undefined ? [] : mcpMasks(home, cwd, hidden);
+  const remove = (dir: string): void => {
+    void rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(
+      () => undefined,
+    );
+  };
   return {
-    wrap: (file, args) => ({ file: 'bwrap', args: [...jailArgs(state, tmp), file, ...args] }),
+    wrap: (file, args) => ({
+      file: 'bwrap',
+      args: [...jailArgs(state, tmp, masks), file, ...args],
+    }),
     // 終わりかけのagyが書いている間は消せないことがある。残っても一時フォルダーなので害は無い
     dispose: () => {
-      void rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(
-        () => undefined,
-      );
+      remove(tmp);
+      if (hidden !== undefined) remove(hidden);
     },
   };
+}
+
+/**
+ * 利用者とプロジェクトのMCPの設定を、空のファイルで覆う`bwrap`の引数（Issue #2428）。
+ * 無い設定は覆わない（全体が読み取り専用なので、中から作ることもできない）。
+ */
+export function mcpMasks(home: string, cwd: string, hidden: string): string[] {
+  const empty = join(hidden, 'mcp_config.json');
+  writeFileSync(empty, '');
+  const config = join(home, '.gemini', 'config');
+  const files = [join(config, 'mcp_config.json'), join(cwd, '.agents', 'mcp_config.json')];
+  const plugins = join(config, 'plugins');
+  return [
+    ...files.filter((path) => existsSync(path)).flatMap((path) => ['--ro-bind', empty, path]),
+    ...(existsSync(plugins) ? ['--tmpfs', plugins] : []),
+  ];
 }
 
 /** 隔離の中でコマンドを1つ動かし、隔離を使えない理由があれば返す。 */
