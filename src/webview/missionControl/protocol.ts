@@ -152,6 +152,8 @@ export interface McAntigravityTab {
   /** 待ち行列に入っている指示の数。 */
   queued: number;
   isStopping: boolean;
+  /** 応答の停止を待って送る、割り込みの指示があるか（Issue #2400）。 */
+  hasInterrupt: boolean;
 }
 
 /** 一覧からAntigravityのタブへの操作（Issue #2654）。ここに無い操作は受けない。 */
@@ -167,6 +169,11 @@ export type McAntigravityAction =
       mode: string;
       /** 同じ送信が2回届いたときに、1回だけ送るための印。 */
       operationId: string;
+      /**
+       * 応答中に送るときの、次の1件の送り方（Issue #2400）。`wait`（既定）は待ち行列へ入れ、
+       * `interrupt`は今の応答を止め、止まったのを確かめてからこの1件だけを送る。
+       */
+      sendMode?: 'wait' | 'interrupt' | undefined;
     };
 export type McAntigravityControl = Pick<McSession, 'threadId'> & {
   cwd: string;

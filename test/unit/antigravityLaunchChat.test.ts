@@ -17,6 +17,7 @@ const bridge = vi.hoisted(() => ({
   showQuickPick: vi.fn(),
   request: vi.fn(),
   cancel: vi.fn(),
+  acp: undefined as { running: boolean } | undefined,
   caps: {} as object,
   events: undefined as { update(p: unknown): void } | undefined,
   cliModels: vi.fn(async () => new Map()),
@@ -104,6 +105,7 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
     running = true;
     constructor(_file: string, _cwd: string, events: { update(p: unknown): void }) {
       bridge.events = events;
+      bridge.acp = this;
     }
     initialize() {
       return bridge.caps;
@@ -551,6 +553,150 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
     await finish('cancelled');
     await expect(send()).resolves.toMatchObject({ outcome: 'sent' });
     expect(prompts()).toHaveLength(2);
+  });
+
+  describe('次の1件の割り込み（Issue #2400）', () => {
+    const texts = () => prompts().map((prompt) => prompt[0]?.text);
+
+    it('応答を止め、止まったのを確かめてから割り込みの1件だけを先に送り、待ち行列は後に残す', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'B' });
+      await expect(send({ text: 'C', sendMode: 'interrupt' })).resolves.toEqual({
+        outcome: 'interrupting',
+        isRepeat: false,
+      });
+      expect(bridge.cancel).toHaveBeenCalledTimes(1);
+      expect(row()?.tab).toMatchObject({ queued: 1, isStopping: true, hasInterrupt: true });
+      // 取消を求めただけでは送らない
+      expect(texts()).toEqual(['A']);
+      await finish('cancelled');
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+      expect(row()?.tab).toMatchObject({ queued: 1, isStopping: false, hasInterrupt: false });
+      // 待ち行列の指示は入力欄へ戻さない
+      expect(posted('insert')).toEqual([]);
+      bridge.postMessage.mockClear();
+      bridge.events?.update({
+        sessionId: 's',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了' } },
+      });
+      await finish();
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C', 'B']));
+      expect(row()?.tab?.queued).toBe(0);
+    });
+
+    it('次の送信には割り込みが残らず、既定の待ち行列へ入る', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      await finish('cancelled');
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+      await expect(send({ text: 'D' })).resolves.toMatchObject({ outcome: 'queued' });
+      expect(bridge.cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('同じ操作IDが二度届いても、止めるのも送るのも1回だけ', async () => {
+      await send({ text: 'A' });
+      const twice = await Promise.all([
+        send({ text: 'C', sendMode: 'interrupt', operationId: 'int' }),
+        send({ text: 'C', sendMode: 'interrupt', operationId: 'int' }),
+      ]);
+      expect(twice.map(({ outcome }) => outcome)).toEqual(['interrupting', 'interrupting']);
+      expect(bridge.cancel).toHaveBeenCalledTimes(1);
+      await finish('cancelled');
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+      await expect(
+        send({ text: 'C', sendMode: 'interrupt', operationId: 'int' }),
+      ).resolves.toMatchObject({ outcome: 'interrupting', isRepeat: true });
+      expect(texts()).toEqual(['A', 'C']);
+      expect(bridge.cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('停止を待つ間の2件目の割り込みは断る', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      await expect(send({ text: 'E', sendMode: 'interrupt' })).rejects.toThrow('停止の処理中');
+      await finish('cancelled');
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+    });
+
+    it('応答していなければ、割り込みでもそのまま送る', async () => {
+      await expect(send({ text: 'A', sendMode: 'interrupt' })).resolves.toMatchObject({
+        outcome: 'sent',
+      });
+      expect(bridge.cancel).not.toHaveBeenCalled();
+      expect(texts()).toEqual(['A']);
+    });
+
+    it('送れない指示のためには応答を止めない', async () => {
+      await send({ text: 'A' });
+      await expect(send({ text: 'C', sendMode: 'interrupt', model: 'm' })).rejects.toThrow(
+        'タブ側で変わりました',
+      );
+      bridge.receive?.(image);
+      await vi.waitFor(() => expect(posted('attachments')).toHaveLength(1));
+      await expect(send({ text: 'C', sendMode: 'interrupt' })).rejects.toThrow('未送信の画像');
+      expect(bridge.cancel).not.toHaveBeenCalled();
+      expect(row()?.tab?.hasInterrupt).toBe(false);
+    });
+
+    it('停止の応答がend_turnで返っても、割り込みの1件を1回だけ送り、待ち行列はその後に送る', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'B' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      await finish();
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C']));
+      bridge.postMessage.mockClear();
+      bridge.events?.update({
+        sessionId: 's',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了' } },
+      });
+      await finish();
+      await vi.waitFor(() => expect(texts()).toEqual(['A', 'C', 'B']));
+      bridge.postMessage.mockClear();
+      await finish();
+      expect(texts()).toEqual(['A', 'C', 'B']);
+      expect(posted('insert')).toEqual([]);
+    });
+
+    it('停止の後にCLIとの接続が切れていたら送らず、割り込みの指示を入力欄へ戻す', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      bridge.acp!.running = false;
+      endTurn.shift()?.({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(posted('insert')).toEqual([{ type: 'insert', text: 'C' }]));
+      expect(posted('error')).toContainEqual({
+        type: 'error',
+        text: 'CLIとの接続が切れたため、割り込みの指示を入力欄に戻しました。',
+      });
+      expect(texts()).toEqual(['A']);
+      expect(row()).toBeUndefined();
+    });
+
+    it('割り込みの1件の送信に失敗したら、その指示と待ち行列を順に入力欄へ戻す', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'B' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      agy({
+        'session/prompt': () => Promise.reject(new Error('送れません')),
+      });
+      await finish('cancelled');
+      await vi.waitFor(() =>
+        expect(posted('insert')).toEqual([
+          { type: 'insert', text: 'C' },
+          { type: 'insert', text: 'B' },
+        ]),
+      );
+      expect(texts()).toEqual(['A', 'C']);
+      expect(row()?.tab).toMatchObject({ queued: 0, hasInterrupt: false });
+    });
+
+    it('停止の後にタブを閉じたら、割り込みの1件は送らない', async () => {
+      await send({ text: 'A' });
+      await send({ text: 'C', sendMode: 'interrupt' });
+      bridge.closePanel?.();
+      endTurn.shift()?.({ stopReason: 'cancelled' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(texts()).toEqual(['A']);
+    });
   });
 
   it('ループの実行中は、応答の合間でも送信と設定の変更を断る', async () => {

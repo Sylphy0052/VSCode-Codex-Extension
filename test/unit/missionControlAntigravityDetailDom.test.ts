@@ -44,6 +44,7 @@ const tabRow = (patch: object = {}) => ({
     ],
     queued: 0,
     isStopping: false,
+    hasInterrupt: false,
   },
   ...patch,
 });
@@ -267,6 +268,60 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     await d.show(tabRow({ activity: 'busy', tab: { ...tabRow().tab, isStopping: true } }));
     expect(d.button('中断')?.disabled).toBe(true);
     expect(d.detail()?.textContent).toContain('停止の処理中');
+  });
+
+  it('応答中は次の1件だけ割り込みにでき、受け付けられたら待機へ戻る（Issue #2400）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    expect(d.button('次の1件: 待機')).toBeUndefined();
+    await d.show(tabRow({ activity: 'busy' }));
+    await d.click('次の1件: 待機');
+    expect(d.button('次の1件: 割り込み')?.getAttribute('aria-pressed')).toBe('true');
+    expect(d.button('止めて送る')).toBeDefined();
+    await d.type('先にこれ');
+    await d.click('止めて送る');
+    expect(d.sent().at(-1)).toMatchObject({
+      action: 'send',
+      text: '先にこれ',
+      sendMode: 'interrupt',
+    });
+    await d.reply({ ok: true, message: '応答を止めています' });
+    expect(d.button('次の1件: 待機')).toBeDefined();
+    await d.show(tabRow({ activity: 'busy', tab: { ...tabRow().tab, hasInterrupt: true } }));
+    expect(d.detail()?.textContent).toContain('割り込みの指示を停止後に送信');
+    // 次の送信は既定の待ち行列へ入れる
+    await d.type('その次');
+    await d.click('待ち行列へ入れる');
+    expect(d.sent().at(-1)).toMatchObject({ action: 'send', text: 'その次' });
+    expect(d.sent().at(-1)).not.toHaveProperty('sendMode');
+  });
+
+  it('割り込みを選んだまま送らずに応答が終わったら、次の応答では待機に戻っている（Issue #2400）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.show(tabRow({ activity: 'busy' }));
+    await d.click('次の1件: 待機');
+    expect(d.button('次の1件: 割り込み')).toBeDefined();
+    await d.show(tabRow());
+    await d.show(tabRow({ activity: 'busy' }));
+    expect(d.button('次の1件: 待機')?.getAttribute('aria-pressed')).toBe('false');
+    expect(d.button('待ち行列へ入れる')).toBeDefined();
+  });
+
+  it('割り込みが断られたら下書きと選択を残し、待機中に送るときは送り方を付けない（Issue #2400）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.show(tabRow({ activity: 'busy' }));
+    await d.click('次の1件: 待機');
+    await d.type('先にこれ');
+    await d.click('止めて送る');
+    await d.reply({ ok: false, error: '割り込みの指示がもう1件待っています' });
+    expect(d.input().value).toBe('先にこれ');
+    expect(d.button('次の1件: 割り込み')).toBeDefined();
+    await d.show(tabRow());
+    await d.click('送信');
+    expect(d.sent().at(-1)).toMatchObject({ action: 'send', text: '先にこれ' });
+    expect(d.sent().at(-1)).not.toHaveProperty('sendMode');
   });
 
   it('設定の変更が断られたら、選択欄を今の値へ戻す', async () => {

@@ -3,8 +3,11 @@
  * 依らない部分。
  */
 
-/** 受け付けた操作の結果。断ったときは理由の文を持つ例外にする。 */
-export type ListControlOutcome = 'sent' | 'queued' | 'done';
+/**
+ * 受け付けた操作の結果。断ったときは理由の文を持つ例外にする。`interrupting`は応答の停止を
+ * 求めた段階で、指示は停止の完了を確かめてから送る（Issue #2400）。
+ */
+export type ListControlOutcome = 'sent' | 'queued' | 'interrupting' | 'done';
 
 /** 控えておく送信の数。同じ送信が届き直すのは直後だけなので、古いものから捨てる。 */
 export const MAX_REMEMBERED_SENDS = 200;
