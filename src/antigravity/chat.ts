@@ -1055,6 +1055,15 @@ class Chat implements ActiveComposerTarget {
  .body {white-space:pre-wrap;overflow-wrap:anywhere}
  .notice {color:var(--vscode-errorForeground);max-height:8em;overflow:auto}
  .muted {color:var(--vscode-descriptionForeground)}
+ .quote-preview {margin:6px 0;padding:6px 8px;border:1px solid var(--vscode-focusBorder,var(--vscode-panel-border));border-radius:4px}
+ .quote-preview .quote-source {margin:0 0 4px;overflow-wrap:anywhere}
+ .quote-preview .quote-question {display:flex;gap:6px;align-items:center}
+ .quote-preview .quote-question input {flex:1;min-width:0;background:var(--vscode-input-background);color:var(--vscode-input-foreground)}
+ .quote-preview .quote-excerpt {margin:6px 0;max-height:30vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--vscode-editor-font-family,monospace)}
+ .quote-preview .notice {color:var(--vscode-descriptionForeground)}
+ .quote-preview .error {color:var(--vscode-errorForeground)}
+ .quote-preview .quote-actions {display:flex;gap:6px}
+ .quote-preview button {width:auto!important}
  </style></head><body><script nonce="${nonce}" src="${script}"></script></body></html>`;
   }
   dispose() {

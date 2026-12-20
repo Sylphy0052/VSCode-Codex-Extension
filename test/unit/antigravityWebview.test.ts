@@ -52,7 +52,7 @@ it('送信の通知が遅れても、送信直後に入力した追加指示だ�
     receive({ type: 'end', operationId: '1' });
     receive({ type: 'chunk', role: 'tool', text: '処理内容' });
     receive({ type: 'sent', text: '次の質問' });
-    await vi.waitFor(() => expect(window.document.querySelectorAll('#log button')).toHaveLength(3));
+    await vi.waitFor(() => expect(window.document.querySelectorAll('#log button')).toHaveLength(4));
     // F046 後続の発言が届いても、指定した操作の応答行を表示してから確認を返す。
     const reply = window.document.querySelector<HTMLElement>('#log .agent')!;
     const scroll = vi.fn();

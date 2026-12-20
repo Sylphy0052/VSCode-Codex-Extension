@@ -165,7 +165,13 @@ it('再開時は過去の失敗をログに残し、進行中の失敗だけを�
   const content = new ConversationContent(post);
   const failure = { sessionUpdate: 'tool_call_update', title: 'edit', status: 'failed' };
   content.update(failure, true);
-  expect(post).toHaveBeenCalledWith({ type: 'chunk', role: 'tool', text: 'edit\nfailed' });
+  // 見出しは引用の発生場所に使う（Issue #2401）
+  expect(post).toHaveBeenCalledWith({
+    type: 'chunk',
+    role: 'tool',
+    text: 'edit\nfailed',
+    title: 'edit',
+  });
   expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
   content.update(failure);
   expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
