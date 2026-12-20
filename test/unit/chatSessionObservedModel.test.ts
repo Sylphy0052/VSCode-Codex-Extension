@@ -1,0 +1,276 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ObservedModel } from '../../src/appserver/chatState';
+import { ChatSession } from '../../src/appserver/chatSession';
+import type { AppServerConnection } from '../../src/appserver/connection';
+import { emptyConfig, type CodexConfig } from '../../src/codex/types';
+import type { Logger } from '../../src/log';
+import type { TurnUsageReport } from '../../src/provider/turnUsageReport';
+import { setTurnUsageSink } from '../../src/provider/turnUsageSink';
+
+/** Issue #2665: 会話の途中でモデルを変えたとき、「実測」と利用量を変えた後のモデルにする。 */
+
+const STARTED = 'gpt-6.3-astra';
+const CHANGED = 'gpt-6-luna';
+
+function startResult(modelProvider?: string) {
+  return {
+    thread: { id: 'th-1' },
+    model: STARTED,
+    approvalPolicy: 'on-request',
+    sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false },
+    ...(modelProvider === undefined ? {} : { modelProvider }),
+  };
+}
+
+interface Harness {
+  session: ChatSession;
+  reports: TurnUsageReport[];
+  requested: Array<Record<string, unknown>>;
+  reads: string[];
+}
+
+/** `rollout`は、ターンIDごとに記録ファイルから読めるモデル。 */
+function harness(
+  options: { rollout?: Record<string, ObservedModel>; provider?: string } = {},
+): Harness {
+  const reports: TurnUsageReport[] = [];
+  const requested: Array<Record<string, unknown>> = [];
+  const reads: string[] = [];
+  setTurnUsageSink((r) => reports.push(r));
+  const connection = {
+    async ensureStarted() {
+      return undefined;
+    },
+    async request(method: string, params: Record<string, unknown>) {
+      if (method === 'turn/start') {
+        requested.push(params);
+      }
+      return { result: method === 'thread/start' ? startResult(options.provider) : {} };
+    },
+  } as unknown as AppServerConnection;
+  const log = { info() {}, warn() {}, error() {} } as unknown as Logger;
+  const session = new ChatSession(connection, log, () => undefined);
+  session.observedModelReader = async (turnId) => {
+    reads.push(turnId);
+    return options.rollout?.[turnId];
+  };
+  return { session, reports, requested, reads };
+}
+
+/** 累計と直近を、入力・出力とも差分が合うように作る（合わないと境界を確定できず欠測になる）。 */
+function usage(totalInput: number, totalOutput: number, lastInput: number, lastOutput: number) {
+  const part = (input: number, output: number) => ({
+    totalTokens: input + output,
+    inputTokens: input,
+    cachedInputTokens: 0,
+    outputTokens: output,
+    reasoningOutputTokens: 0,
+  });
+  return {
+    total: part(totalInput, totalOutput),
+    last: part(lastInput, lastOutput),
+    modelContextWindow: 200_000,
+  };
+}
+
+/** 1ターンを、送信から完了まで流す。 */
+async function runTurn(h: Harness, turnId: string, config: CodexConfig): Promise<void> {
+  await h.session.send('指示', config);
+  h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: turnId } });
+  h.session.applyNotification('thread/tokenUsage/updated', {
+    threadId: 'th-1',
+    turnId,
+    tokenUsage: usage(99, 1, 99, 1),
+  });
+  h.session.applyNotification('turn/completed', {
+    threadId: 'th-1',
+    turn: { id: turnId, status: 'completed' },
+  });
+  // 記録ファイルの読み直しは非同期なので、待つ
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+const withModel = (model: string): CodexConfig => ({ ...emptyConfig, model });
+
+afterEach(() => setTurnUsageSink(undefined));
+
+describe('ChatSession: 途中でモデルを変えた会話の「実測」と利用量（Issue #2665）', () => {
+  it('開始時と違うモデルで送ると、「実測」は記録ファイルのそのターンの値になり、利用量もそのモデルの分になる', async () => {
+    const h = harness({
+      rollout: { 'turn-1': { model: CHANGED, effort: 'low', source: 'rollout' } },
+    });
+    await h.session.start('/w', withModel(STARTED));
+    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+
+    expect(h.session.getState().observedModel).toEqual({
+      model: CHANGED,
+      effort: 'low',
+      source: 'rollout',
+    });
+    expect(h.reads).toEqual(['turn-1']);
+    expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
+  });
+
+  it('ターンの途中は、開始時の古いモデルを「実測」に残さない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(CHANGED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    expect(h.session.getState().observedModel).toBeUndefined();
+  });
+
+  it('記録ファイルから読めなかったときは、「実測」を空のままにする（古い値へ戻さない）', async () => {
+    const h = harness({ rollout: {} });
+    await h.session.start('/w', withModel(STARTED));
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+    expect(h.session.getState().observedModel).toBeUndefined();
+    expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
+  });
+
+  it('同じモデルで送ったターンは、「実測」を消さず、記録ファイルも読まない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    await runTurn(h, 'turn-1', withModel(STARTED));
+    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+    expect(h.reads).toEqual([]);
+    expect(h.reports[0]!.models[0]!.model).toBe(STARTED);
+  });
+
+  it('モデルを渡さない送信（CLIの既定に任せる）は、「実測」を変えない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    await runTurn(h, 'turn-1', withModel(''));
+    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+    expect(h.reads).toEqual([]);
+  });
+
+  it('サーバーが振り替えたターンは、振り替え先が「実測」と利用量のモデルになる', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(CHANGED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.applyNotification('model/rerouted', {
+      threadId: 'th-1',
+      fromModel: CHANGED,
+      toModel: 'gpt-6-sol',
+      reason: 'highRiskCyberActivity',
+    });
+    h.session.applyNotification('thread/tokenUsage/updated', {
+      threadId: 'th-1',
+      turnId: 'turn-1',
+      tokenUsage: usage(99, 1, 99, 1),
+    });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(h.session.getState().observedModel).toMatchObject({
+      model: 'gpt-6-sol',
+      source: 'rerouted',
+    });
+    expect(h.reads).toEqual([]);
+    expect(h.reports[0]!.models[0]!.model).toBe('gpt-6-sol');
+  });
+
+  it('前のターンの振り替えが残っていても、次のターンで別のモデルを送れば古い振り替え先を出さない', async () => {
+    const h = harness({ rollout: { 'turn-2': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(STARTED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.applyNotification('model/rerouted', {
+      threadId: 'th-1',
+      fromModel: STARTED,
+      toModel: 'gpt-6-sol',
+      reason: 'x',
+    });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await runTurn(h, 'turn-2', withModel(CHANGED));
+    expect(h.session.getState().observedModel?.model).toBe(CHANGED);
+  });
+
+  it('応答中に次のターンを送っても、前のターンの利用量は前のモデルの分になる', async () => {
+    const h = harness({ rollout: { 'turn-2': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示1', withModel(STARTED));
+    await h.session.send('指示2', withModel(CHANGED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.applyNotification('thread/tokenUsage/updated', {
+      threadId: 'th-1',
+      turnId: 'turn-1',
+      tokenUsage: usage(99, 1, 99, 1),
+    });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-2' } });
+    h.session.applyNotification('thread/tokenUsage/updated', {
+      threadId: 'th-1',
+      turnId: 'turn-2',
+      tokenUsage: usage(298, 2, 199, 1),
+    });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(h.reports.map((r) => r.models[0]!.model)).toEqual([STARTED, CHANGED]);
+  });
+
+  it('ローカルの推論先の会話は、送ったモデルが使われたモデルとは限らないので、何も変えない', async () => {
+    const h = harness({ provider: 'agent_local_x' });
+    await h.session.start('/w', withModel(STARTED));
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+    expect(h.reads).toEqual([]);
+    expect(h.reports[0]!.models[0]!.model).toBe(STARTED);
+  });
+
+  it('送信が失敗したときは控えを取り消し、次のターンのモデルがずれない', async () => {
+    const h = harness({ rollout: { 'turn-1': { model: CHANGED, source: 'rollout' } } });
+    await h.session.start('/w', withModel(STARTED));
+    const request = (h.session as unknown as { connection: { request: unknown } }).connection;
+    const original = request.request as (m: string, p: unknown) => Promise<unknown>;
+    request.request = async (method: string, params: unknown) => {
+      if (method === 'turn/start') {
+        throw new Error('接続切れ');
+      }
+      return original(method, params);
+    };
+    await expect(h.session.send('失敗', withModel('gpt-6-sol'))).rejects.toThrow('接続切れ');
+    request.request = original;
+
+    await runTurn(h, 'turn-1', withModel(CHANGED));
+    expect(h.reports[0]!.models[0]!.model).toBe(CHANGED);
+  });
+});
+
+describe('ChatSession: 設定のモデルを変えたとき（Issue #2665）', () => {
+  it('次に送る前でも、前のモデルの「実測」を消す', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    h.session.discardStaleObservedModel(CHANGED);
+    expect(h.session.getState().observedModel).toBeUndefined();
+  });
+
+  it('同じモデルのとき、空のとき、応答中は消さない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    h.session.discardStaleObservedModel(STARTED);
+    h.session.discardStaleObservedModel('');
+    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+
+    await h.session.send('指示', withModel(STARTED));
+    expect(h.session.getState().busy).toBe(true);
+    h.session.discardStaleObservedModel(CHANGED);
+    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+  });
+});
