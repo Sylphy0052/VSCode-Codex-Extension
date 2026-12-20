@@ -176,13 +176,7 @@ export function reconcileCapabilities(
     ),
     ...reconcileNamed('skill', candidates, observed.skills, unreported),
     ...reconcileNamed('plugin', candidates, observed.plugins, unreported),
-    ...reconcileNamed(
-      'tool',
-      candidates,
-      observed.builtinTools,
-      unreported,
-      BUILTIN_TOOL_ORIGIN,
-    ),
+    ...reconcileNamed('tool', candidates, observed.builtinTools, unreported, BUILTIN_TOOL_ORIGIN),
   ];
   return sortCapabilities([...indexCapabilities(items).values()]);
 }

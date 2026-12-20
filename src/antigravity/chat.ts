@@ -54,6 +54,8 @@ import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from 
 import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
 import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './launch';
 import { SendLog, type ListControlOutcome } from './listControl';
+import { readAntigravityCapabilities } from './capabilitiesSource';
+import type { CapabilitiesView } from '../provider/capabilities';
 import { check, recordWorktree, trusted, useWorktreeState } from './workFolder';
 import { pickSkill, pickPersonalInstruction } from './skills';
 import { ChatQuestions } from './questions';
@@ -73,6 +75,8 @@ import {
 } from './reviewJail';
 
 const viewType = 'antigravity.chat';
+/** 控えるコマンド名の上限。実測では34件で、画面側も500件で切る。 */
+const MAX_AVAILABLE_COMMANDS = 1000;
 /** 文書レビューの会話で断る操作。承認の求め方を変えるか、隔離の無い会話へ移る。 */
 const REVIEW_BLOCKED_ACTIONS: ReadonlySet<string> = new Set([
   'mode',
@@ -482,6 +486,15 @@ export class AntigravityChats {
     );
     return { outcome: await outcome, isRepeat };
   }
+  /** 一覧から、会話で使えるスキル・MCPを照会する（Issue #2404）。見つからなければ理由の文で例外にする。 */
+  async capabilitiesFromList({
+    threadId,
+    cwd,
+  }: Pick<McAntigravityControl, 'threadId' | 'cwd'>): Promise<CapabilitiesView> {
+    const tab = [...this.tabs].find((t) => t.cwd === cwd && t.sessionId === threadId);
+    if (!tab) throw new Error('この会話のタブが見つかりません。閉じていないか確かめてください。');
+    return tab.capabilities();
+  }
   getActiveComposerTarget() {
     return [...this.tabs].sort((a, b) => b.activeSequence - a.activeSequence)[0];
   }
@@ -755,6 +768,16 @@ class Chat implements ActiveComposerTarget {
     };
   }
 
+  /** 会話で使えるスキル・MCPの一覧（Issue #2404）。CLIへは問い合わせず、控えた材料と設定から作る。 */
+  capabilities(): Promise<CapabilitiesView> {
+    check(this.cwd);
+    return readAntigravityCapabilities({
+      cwd: this.cwd,
+      injectedMcp: this.injectedMcp,
+      availableCommands: this.availableCommands,
+    });
+  }
+
   /**
    * 一覧からの操作（Issue #2654）。断るときは理由を例外で返し、タブの入力欄には触れない。
    * 受け付けた後に送信が失敗したときは、一覧へはもう結果を返しているので、タブから送ったときと
@@ -986,6 +1009,10 @@ class Chat implements ActiveComposerTarget {
   private generation = 0;
   private readonly notifyUnread: ReturnType<UnreadNotifications['bind']> | undefined;
   readonly mcp = new McpActivity();
+  /** 最後に届いた`available_commands_update`の名前（Issue #2404）。接続のたびに捨てる。 */
+  private availableCommands: string[] | undefined;
+  /** 拡張機能がこの接続の`session/new`・`session/load`で渡したMCPサーバーの名前（Issue #2404）。 */
+  private injectedMcp: string[] = [];
   private readonly questions = new ChatQuestions((event) => this.post(event));
   private pendingPermissions = 0;
   private readonly runSpans = new AcpRunSpans((p) => p.sessionId === this.sessionId);
@@ -1250,6 +1277,11 @@ class Chat implements ActiveComposerTarget {
           this.questions.cancel(str(u.toolCallId));
         if (this.live && this.turns && !this.stopping && this.mcp.update(u))
           this.manager.onMcpChanged?.();
+        if (u.sessionUpdate === 'available_commands_update')
+          this.availableCommands = rows(u.availableCommands)
+            .map((c) => str(c.name))
+            .filter((name) => name !== '')
+            .slice(0, MAX_AVAILABLE_COMMANDS);
         this.automation.update(u, this.turns > 0, replay);
         this.content.update(u, replay);
       },
@@ -1308,6 +1340,8 @@ class Chat implements ActiveComposerTarget {
       },
     };
     const acp = (this.acp = new Acp(file, this.cwd, this.runSpans.wrap(events), this.jail?.wrap));
+    this.availableCommands = undefined;
+    this.injectedMcp = [];
     const caps = await acp.initialize();
     const { source, cwd } = this;
     if (source.kind === 'load' && !caps.loadSession)
@@ -1336,9 +1370,11 @@ class Chat implements ActiveComposerTarget {
       () => this.abort.signal.aborted,
     );
     if (this.abort.signal.aborted) return;
+    const mcpServers = [...this.servers(caps), ...(this.advisor?.acpServers() ?? [])];
+    this.injectedMcp = mcpServers.map((server) => server.name);
     const result = await acp.request('session/' + source.kind, {
       cwd,
-      mcpServers: [...this.servers(caps), ...(this.advisor?.acpServers() ?? [])],
+      mcpServers,
       ...(source.kind === 'new' ? {} : { sessionId: source.sessionId }),
     });
     if (this.abort.signal.aborted) return;
