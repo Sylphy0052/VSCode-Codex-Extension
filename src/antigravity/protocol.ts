@@ -24,6 +24,7 @@ export type AgySettingOrigin =
   | 'autoModel'
   | 'cliNotice'
   | 'review'
+  | 'takeover'
   | 'launch'
   | 'sidebar'
   | 'branch'

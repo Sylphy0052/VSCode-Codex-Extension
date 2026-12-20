@@ -1128,7 +1128,13 @@ describe('Gitと差分の他ウィンドウ拒否（Issue #2519）', () => {
     expect(await ask(1, target)).toMatchObject(unavailable);
     panel.webview.simulateMessage({ type: 'watch', target, sessionDetail: true });
     expect(await ask(2, target)).toMatchObject({
-      takeover: { kind: 'view', view: { place: '/w/r', destinations: [{ provider: 'claude' }] } },
+      takeover: {
+        kind: 'view',
+        view: {
+          place: '/w/r',
+          destinations: [{ provider: 'claude' }, { provider: 'antigravity' }],
+        },
+      },
     });
     expect(takeovers.status).toHaveBeenCalledWith({ provider: 'codex', sessionId: 't' });
     expect(await ask(3, { ...target, threadId: 'x' })).toMatchObject(unavailable);

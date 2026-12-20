@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
-import type { McTarget } from './protocol';
 import type {
   TakeoverDraft,
   TakeoverProvider,
   TakeoverRequest,
   TakeoverSummary,
+  TakeoverTarget,
   TakeoverView,
 } from './takeoverProtocol';
 
@@ -30,7 +30,7 @@ const STATE_TEXT: Record<Exclude<TakeoverView['state'], 'idle' | 'running'>, str
  * 同じ作業フォルダーで担当CLIを交代する（Issue #2428）。下書きを編集して承認すると、前任を止めて
  * 交代先を開く。交代の途中の間だけ、状態を取り直す。
  */
-export function TakeoverPanel({ bridge, session }: { bridge: Bridge; session: McTarget }) {
+export function TakeoverPanel({ bridge, session }: { bridge: Bridge; session: TakeoverTarget }) {
   const [view, setView] = useState<TakeoverView>();
   const [draft, setDraft] = useState<TakeoverDraft>();
   const [destination, setDestination] = useState<TakeoverProvider>();
@@ -137,6 +137,8 @@ export function TakeoverPanel({ bridge, session }: { bridge: Bridge; session: Mc
                 モデルと承認の設定は引き継がず、交代先の既定で始まります。
                 {chosen.provider === 'codex' &&
                   'CodexのMCPとプラグインは、交代の後にウィンドウを再読み込みするまで使えません。'}
+                {chosen.provider === 'antigravity' &&
+                  'Antigravityは受け取りを返すまで、MCPとプラグインを外した隔離の中で動きます。'}
               </div>
               {FIELDS.map(({ key, label, rows }) => (
                 <label key={key}>

@@ -34,7 +34,10 @@ describe('Mission Controlからの担当CLIの交代（Issue #2428）', () => {
       kind: 'view',
       view: {
         place: '/w',
-        destinations: [{ provider: 'codex', label: 'Codex', where: 'WSL · アカウント未確認' }],
+        destinations: [
+          { provider: 'codex', label: 'Codex', where: 'WSL · アカウント未確認' },
+          { provider: 'antigravity', label: 'Antigravity', where: 'WSL · アカウント未確認' },
+        ],
         state: 'idle',
         outcome: undefined,
       },
@@ -80,7 +83,7 @@ describe('Mission Controlからの担当CLIの交代（Issue #2428）', () => {
       {},
       { op: 'x' },
       { ...transfer, draftId: 1 },
-      { ...transfer, destination: 'antigravity' },
+      { ...transfer, destination: 'gemini' },
       { ...transfer, summary: { ...summary, goal: '' } },
     ])
       await expect(run(bad)).rejects.toThrow();

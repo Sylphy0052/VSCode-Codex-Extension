@@ -23,6 +23,7 @@ import { buildTakeoverPrompt, draftSummary, maskSummary, sameSummary } from './s
 export const TAKEOVER_LABELS: Record<TakeoverProvider, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
+  antigravity: 'Antigravity',
 };
 
 /** 前任の会話。 */
