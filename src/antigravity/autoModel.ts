@@ -80,7 +80,12 @@ export class AgyAutoModel {
         note: (text) => port.note(text),
         stopped: (text) => {
           port.note(text);
-          void this.warnStopped(text);
+          // 閉じたタブの`visible`は例外になる。止めたことは案内と履歴に残っている
+          void this.warnStopped(text).catch((e: unknown) =>
+            port.log.warn(
+              `自動選択の通知を出せません: ${e instanceof Error ? e.message : String(e)}`,
+            ),
+          );
         },
         warn: (message) => port.log.warn(message),
         usedPercent: () => undefined,
