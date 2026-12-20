@@ -265,15 +265,15 @@ describe('ChatSession: 設定のモデルを変えたとき（Issue #2665）', (
     expect(h.session.getState().observedModel).toBeUndefined();
   });
 
-  it('応答中はその場では消さず、ターンが終わったときに消す（終わった後に前のモデルの警告を残さない）', async () => {
+  it('応答中に変えたら、その場で消し、ターンが終わっても前のモデルの値で埋め直さない', async () => {
     const h = harness({ rollout: { 'turn-1': { model: STARTED, source: 'rollout' } } });
     await h.session.start('/w', withModel(STARTED));
     await h.session.send('指示', withModel(STARTED));
     h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
     expect(h.session.getState().busy).toBe(true);
     h.session.discardObservedModel();
-    // 走っているターンは開始時のモデルで動いているので、応答中は残す
-    expect(h.session.getState().observedModel?.model).toBe(STARTED);
+    // 残すと、利用者が自分で変えただけなのに、応答が終わるまで「設定と違います」が出続ける
+    expect(h.session.getState().observedModel).toBeUndefined();
     h.session.applyNotification('turn/completed', {
       threadId: 'th-1',
       turn: { id: 'turn-1', status: 'completed' },
@@ -336,12 +336,42 @@ describe('ChatSession: 設定のモデルを変えたとき（Issue #2665）', (
     expect(h.reads).toEqual([]);
   });
 
+  it('応答中に変えた後で振り替えの知らせが届いても、ターンが終わったら前のモデルの振り替え先を残さない', async () => {
+    const h = harness();
+    await h.session.start('/w', withModel(STARTED));
+    await h.session.send('指示', withModel(STARTED));
+    h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
+    h.session.discardObservedModel();
+    h.session.applyNotification('model/rerouted', {
+      threadId: 'th-1',
+      turnId: 'turn-1',
+      fromModel: STARTED,
+      toModel: 'gpt-6-sol',
+      reason: 'capacity',
+    });
+    h.session.applyNotification('turn/completed', {
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.session.getState().observedModel).toBeUndefined();
+  });
+
   it('応答中に変えたターンが接続切れで終わっても、前のモデルの「実測」を残さない', async () => {
     const h = harness();
     await h.session.start('/w', withModel(STARTED));
     await h.session.send('指示', withModel(STARTED));
     h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
     h.session.discardObservedModel();
+    // 変えた後に届いた振り替え先も、前のモデルのターンのもの
+    h.session.applyNotification('model/rerouted', {
+      threadId: 'th-1',
+      turnId: 'turn-1',
+      fromModel: STARTED,
+      toModel: 'gpt-6-sol',
+      reason: 'capacity',
+    });
+    expect(h.session.getState().observedModel?.model).toBe('gpt-6-sol');
     h.session.markTurnFailed();
     expect(h.session.getState().observedModel).toBeUndefined();
   });

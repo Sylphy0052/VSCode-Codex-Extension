@@ -261,7 +261,7 @@ export class ChatSession {
   /** ターンIDごとの、そのターンで使ったと見なすモデル。送ったモデルを、振り替えの通知が上書きする。 */
   private readonly turnModels = new Map<string, string>();
 
-  /** 応答中に設定のモデルが変わった。走っているターンが終わっても、その「実測」は出さない。 */
+  /** 応答中に設定のモデルが変わった。走っているターンが終わっても、その「実測」で埋め直さない。 */
   private discardObservedAfterTurn = false;
 
   /** 「実測」を捨てた回数。記録ファイルを読む間に捨てられたら、読んだ値を入れない。 */
@@ -1539,8 +1539,9 @@ export class ChatSession {
 
   /**
    * 設定のモデルが変わったので、前のモデルの「実測」を出さない（Issue #2665）。捨てるかどうかの
-   * 判定（別名の吸収を含む）は呼び出し側が行う。応答中は、走っているターンの値なのでその場では
-   * 消さず、ターンが終わったときに消す（終わった後に、前のモデルの値と警告を残さない）。
+   * 判定（別名の吸収を含む）は呼び出し側が行う。応答中に変えたときは、走っているターンの値も
+   * 前のモデルのものになるので、その場で消したうえで、ターンが終わっても埋め直さない
+   * （残すと、利用者が自分で変えただけなのに「設定と違います」が出続ける）。
    */
   discardObservedModel(): void {
     // ローカルの推論先は、モデルを書き換えて送るので、設定と「実測」の違いは古さを意味しない
@@ -1553,7 +1554,6 @@ export class ChatSession {
     // いないので、`turnId`が残っていれば応答中として扱う（`markTurnFailed`と同じ見方）
     if (this.state.busy || this.state.turnId !== undefined) {
       this.discardObservedAfterTurn = true;
-      return;
     }
     if (this.state.observedModel !== undefined) {
       this.update({ ...this.state, observedModel: undefined });
