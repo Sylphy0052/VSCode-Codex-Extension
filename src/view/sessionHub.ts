@@ -1369,7 +1369,6 @@ export function parseSessionRoots(value: unknown): SessionRoot[] | undefined {
 /** model・effortの値の長さの上限。CLIのmodel名はこれより十分短い。 */
 const MAX_SETTING_VALUE_CHARS = 200;
 
-
 /**
  * 設定の変更を、信用せずに読み解く（Issue #2159）。webviewと別ウィンドウの要求ファイルの
  * どちらから届いた値も、ここを通してから使う。値が候補にあるかは受信側が確かめる。
