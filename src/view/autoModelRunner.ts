@@ -1,7 +1,6 @@
 import type { ChatState, ObservedModel } from '../appserver/chatState';
-import type { AutoModelSession, AutoModelStore } from '../autoModelStore';
+import type { AutoModelProvider, AutoModelSession, AutoModelStore } from '../autoModelStore';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
-import type { ProviderId } from '../provider/id';
 import type { ReflexCliDeps } from '../reflex/reflexCli';
 import {
   chooseModel,
@@ -20,14 +19,20 @@ const ASSUMED_ATTACHMENT_TOKENS = 2_000;
 /** 切り替えを取り消す。切り替えた後に、利用者がモデルを変えていれば何もしない。 */
 export type UndoSwitch = () => Promise<void>;
 
+/** 自動選択が読む会話の状態。Antigravityは`ChatState`を持たないので、この項目だけを作る。 */
+export type AutoModelState = Pick<
+  ChatState,
+  'busy' | 'context' | 'turnTokens' | 'observedModel' | 'turnCompletionSeq'
+>;
+
 /** 会話1つ分の、CLIごとに違う操作。 */
 export interface AutoModelHost {
-  provider: ProviderId;
+  provider: AutoModelProvider;
   /** 会話のID。まだ決まっていなければ`undefined`。 */
   sessionId(): string | undefined;
   /** 今のモデル。CLIの既定に任せているときは空文字。 */
   currentModel(): string;
-  state(): ChatState;
+  state(): AutoModelState;
   /** モデルを変えられない会話（ローカルの推論先）か。 */
   isModelFixed(): boolean;
   /** モデルを切り替える。拒否されたら、元のモデルのまま例外を投げる。 */
@@ -205,7 +210,7 @@ export class AutoModelRunner {
   }
 
   /** 会話の状態が変わるたびに呼ぶ。選んだモデルと違うモデルで動いていたら、次の送信を止める。 */
-  observe(state: ChatState): void {
+  observe(state: AutoModelState): void {
     const watch = this.watch;
     if (watch === undefined) {
       return;

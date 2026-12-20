@@ -32,6 +32,7 @@ const KEYS: readonly AgySettingKey[] = ['model', 'mode'];
 const LABELS: Record<AgySettingOrigin, string> = {
   conversation: '会話の選択欄で変更',
   list: 'Mission Controlから変更',
+  autoModel: 'モデルの自動選択で変更',
   cliNotice: 'CLIが変更',
   review: '文書レビューの固定',
   launch: '起動画面の指定',

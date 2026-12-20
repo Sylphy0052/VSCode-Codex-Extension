@@ -9,6 +9,9 @@ const MAX_ENTRIES = 10_000;
 export const AUTO_MODEL_HISTORY_MAX = 20;
 const FILE_NAME = 'auto-model-sessions.json';
 
+/** 自動選択を使える会話のCLI。Antigravityは`ProviderId`に含まれないので、ここで足す（Issue #2426）。 */
+export type AutoModelProvider = ProviderId | 'antigravity';
+
 /** 1回分の選択の記録（Issue #2426）。 */
 export interface AutoModelRecord {
   /** 記録した時刻（エポックミリ秒）。 */
@@ -108,13 +111,13 @@ export class AutoModelStore {
     this.file = new KeyedStateFile(filePath, readAutoModelSession, MAX_ENTRIES);
   }
 
-  get(provider: ProviderId, sessionId: string): AutoModelSession | undefined {
+  get(provider: AutoModelProvider, sessionId: string): AutoModelSession | undefined {
     return this.file.get(`${provider}.${sessionId}`);
   }
 
   /** 自動選択を有効にする（設定の変更も同じ）。 */
   async enable(
-    provider: ProviderId,
+    provider: AutoModelProvider,
     sessionId: string,
     settings: AutoModelSettings,
   ): Promise<void> {
@@ -123,7 +126,7 @@ export class AutoModelStore {
   }
 
   /** 自動選択を解除し、理由を履歴に残す。有効でなければ何もしない。 */
-  async disable(provider: ProviderId, sessionId: string, reason: string): Promise<void> {
+  async disable(provider: AutoModelProvider, sessionId: string, reason: string): Promise<void> {
     const session = this.get(provider, sessionId);
     if (session?.settings === undefined) {
       return;
@@ -134,7 +137,7 @@ export class AutoModelStore {
   }
 
   async record(
-    provider: ProviderId,
+    provider: AutoModelProvider,
     sessionId: string,
     record: Omit<AutoModelRecord, 'at'>,
   ): Promise<void> {
@@ -145,7 +148,7 @@ export class AutoModelStore {
     });
   }
 
-  async delete(provider: ProviderId, sessionId: string): Promise<void> {
+  async delete(provider: AutoModelProvider, sessionId: string): Promise<void> {
     await this.file.delete(`${provider}.${sessionId}`);
   }
 }

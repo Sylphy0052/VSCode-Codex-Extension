@@ -99,6 +99,21 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
     expect(JSON.stringify([log.info.mock.calls, log.warn.mock.calls])).not.toContain('秘密の指示');
   });
 
+  it('モデルの自動選択の設定と解除を受け、形の正しくない値は断る（Issue #2426）', () => {
+    const change = (value: unknown) =>
+      parseAntigravityControl({ ...target, action: 'changeSetting', setting: 'autoModel', value });
+    const request = { light: 'lite', heavy: 'pro', amount: 1 };
+    expect(change({ ...request, extra: 'x' })).toEqual({
+      ...target,
+      action: 'changeSetting',
+      setting: 'autoModel',
+      value: request,
+    });
+    expect(change(null)).toMatchObject({ setting: 'autoModel', value: null });
+    for (const value of [undefined, 'lite', { ...request, amount: 0 }, { ...request, light: '' }])
+      expect(typeof change(value)).toBe('string');
+  });
+
   it('ブラウザーからは、実行モードの変更と対象外の操作を断る', () => {
     const isAllowed = (patch: object) =>
       checkWebMessage({ type: 'antigravityControl', seq: 1, ...target, ...patch }).allowed;
@@ -106,6 +121,7 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
     expect(isAllowed({ action: 'interrupt' })).toBe(true);
     expect(isAllowed(send)).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'model', value: 'm' })).toBe(true);
+    expect(isAllowed({ action: 'changeSetting', setting: 'autoModel', value: null })).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'mode', value: 'plan' })).toBe(false);
     expect(isAllowed({ action: 'changeSetting', value: 'auto' })).toBe(false);
     expect(isAllowed({ action: 'fork' })).toBe(false);

@@ -5,6 +5,7 @@ import { AntigravityChats } from '../../src/antigravity/chat';
 import { CHOICE_TIMEOUT_MS, LAUNCH_TIMEOUT_MS } from '../../src/antigravity/launch';
 import { loginHint, type State } from '../../src/antigravity/protocol';
 import { resolveSidebarSettings } from '../../src/antigravity/sidebar';
+import { AutoModelStore } from '../../src/autoModelStore';
 
 const bridge = vi.hoisted(() => ({
   trusted: true,
@@ -21,6 +22,7 @@ const bridge = vi.hoisted(() => ({
   caps: {} as object,
   events: undefined as { update(p: unknown): void } | undefined,
   cliModels: vi.fn(async () => new Map()),
+  prices: [] as unknown[],
 }));
 
 vi.mock('../../src/htmlReport', () => ({
@@ -38,6 +40,9 @@ vi.mock('vscode', () => ({
     workspaceFolders: ['test', 'other'].map((fsPath) => ({ uri: { scheme: 'file', fsPath } })),
     onDidChangeConfiguration: vi.fn(),
     onDidChangeWorkspaceFolders: vi.fn(),
+    getConfiguration: () => ({
+      get: (key: string) => (key === 'missionControl.tokenPrices' ? bridge.prices : undefined),
+    }),
   },
   commands: { registerCommand: vi.fn() },
   CancellationTokenSource: class {
@@ -788,5 +793,208 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
     bridge.closePanel?.();
     await expect(send()).rejects.toThrow('見つかりません');
     expect(prompts()).toEqual([]);
+  });
+});
+
+describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () => {
+  const target = { threadId: 's', cwd: 'test' };
+  let chats: AntigravityChats;
+  let endTurn: ((result: object) => void)[];
+  let operation = 0;
+  /** 今の`base`は許可リストの外。`lite`と`pro`を許可し、単価は`lite`が安い（1Mトークンあたり）。 */
+  const replies = (overrides: Record<string, () => unknown> = {}) =>
+    agy({
+      'session/new': () => ({
+        sessionId: 's',
+        models: {
+          currentModelId: 'base',
+          availableModels: [{ modelId: 'base' }, { modelId: 'lite' }, { modelId: 'pro' }],
+        },
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+      }),
+      'session/prompt': () => new Promise((resolve) => endTurn.push(resolve)),
+      ...overrides,
+    });
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    Object.assign(bridge, { trusted: true, hasCli: true, caps: {} });
+    bridge.prices = [
+      { model: 'lite', effectiveFrom: '2000-01-01', currency: 'USD', input: 1, output: 1 },
+      { model: 'pro', effectiveFrom: '2000-01-01', currency: 'USD', input: 10, output: 10 },
+    ];
+    endTurn = [];
+    replies();
+    chats = new AntigravityChats(
+      { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
+    );
+    chats.autoModelStore = new AutoModelStore();
+    await chats.launch({
+      cwd: 'test',
+      model: 'base',
+      mode: 'default',
+      prompt: '',
+      draft: '',
+      canChoose: false,
+    });
+    bridge.receive?.({ type: 'ready' });
+    await vi.waitFor(() => expect(posted('state').length).toBeGreaterThan(0));
+    bridge.postMessage.mockClear();
+  });
+  afterEach(() => {
+    bridge.prices = [];
+  });
+
+  const send = (model = 'base') =>
+    chats.controlFromList({
+      ...target,
+      action: 'send',
+      text: '指示',
+      model,
+      mode: 'default',
+      operationId: `auto-${String((operation += 1))}`,
+    });
+  const enable = (amount = 1, light = 'lite', heavy = 'pro') =>
+    chats.controlFromList({
+      ...target,
+      action: 'changeSetting',
+      setting: 'autoModel',
+      value: { light, heavy, amount },
+    });
+  const row = () => chats.missionControlSessions()[0];
+  const autoModel = () => row()?.tab?.autoModel;
+  const prompts = () => calls('session/prompt');
+  const finish = (usage?: object) => endTurn.shift()?.({ stopReason: 'end_turn', usage });
+
+  it('有効にすると、送る前に許可した軽い作業用へ切り替えてから送り、履歴と採用経路に残す', async () => {
+    await expect(enable()).resolves.toMatchObject({ outcome: 'done' });
+    expect(autoModel()?.settings).toEqual({
+      light: 'lite',
+      heavy: 'pro',
+      budget: { amount: 1, currency: 'USD' },
+    });
+    await send();
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    const order = bridge.request.mock.calls
+      .map(([method]) => method)
+      .filter((method) => method === 'session/set_model' || method === 'session/prompt');
+    expect(order).toEqual(['session/set_model', 'session/prompt']);
+    expect(calls('session/set_model')).toEqual([{ sessionId: 's', modelId: 'lite' }]);
+    expect(row()?.model).toBe('lite');
+    const states = posted('state') as { state: State }[];
+    const origins = states.at(-1)?.state.origins?.model ?? [];
+    expect(origins.find((source) => source.state === 'winner')).toMatchObject({
+      origin: 'autoModel',
+      value: 'lite',
+    });
+    finish();
+    await vi.waitFor(() =>
+      expect(autoModel()?.history[0]).toMatchObject({ kind: 'use', model: 'lite' }),
+    );
+  });
+
+  it('単価の無いモデルと、会話で選べないモデルでは有効にしない', async () => {
+    bridge.prices = bridge.prices.slice(0, 1);
+    await expect(enable()).rejects.toThrow('tokenPrices');
+    await expect(enable(1, 'lite', 'unknown')).rejects.toThrow('使えるモデルの一覧にありません');
+    expect(autoModel()?.settings).toBeUndefined();
+  });
+
+  it('上限額に収まらなければ送らず、本文をタブの入力欄へ戻して理由を残す', async () => {
+    await enable(0.001);
+    await send();
+    await vi.waitFor(() => expect(autoModel()?.history[0]).toMatchObject({ kind: 'stop' }));
+    expect(prompts()).toEqual([]);
+    expect(calls('session/set_model')).toEqual([]);
+    expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+  });
+
+  it('直前のターンの利用量を1ターン分として見積もる', async () => {
+    await enable(1);
+    await send();
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    // 軽い作業用でも2,000,000トークンなら2ドルで、上限の1ドルを超える
+    finish({
+      inputTokens: 2_000_000,
+      cachedReadTokens: 0,
+      outputTokens: 0,
+      totalTokens: 2_000_000,
+    });
+    await vi.waitFor(() => expect(row()?.running).toBe(false));
+    await send('lite');
+    await vi.waitFor(() => expect(autoModel()?.history[0]).toMatchObject({ kind: 'stop' }));
+    expect(prompts()).toHaveLength(1);
+  });
+
+  it('CLIが切り替えを断ったら送らない', async () => {
+    replies({ 'session/set_model': () => Promise.reject(new Error('使えないモデル')) });
+    await enable();
+    await send();
+    await vi.waitFor(() =>
+      expect(autoModel()?.history[0]).toMatchObject({
+        kind: 'stop',
+        reason: expect.stringContaining('使えないモデル'),
+      }),
+    );
+    expect(prompts()).toEqual([]);
+    expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+    // 断られたCLIは元のモデルのままなので、会話のモデルも元の値を示す
+    expect(row()?.model).toBe('base');
+  });
+
+  it('切り替えた後に送信が失敗したら、元のモデルへ戻す', async () => {
+    replies({ 'session/prompt': () => Promise.reject(new Error('送れない')) });
+    await enable();
+    await send();
+    await vi.waitFor(() =>
+      expect(calls('session/set_model')).toEqual([
+        { sessionId: 's', modelId: 'lite' },
+        { sessionId: 's', modelId: 'base' },
+      ]),
+    );
+    expect(row()?.model).toBe('base');
+  });
+
+  it('手でモデルを変えたら解除し、次の送信はそのモデルのまま送る', async () => {
+    await enable();
+    await chats.controlFromList({
+      ...target,
+      action: 'changeSetting',
+      setting: 'model',
+      value: 'pro',
+    });
+    await vi.waitFor(() => expect(autoModel()?.history[0]).toMatchObject({ kind: 'off' }));
+    expect(autoModel()?.settings).toBeUndefined();
+    await send('pro');
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    expect(calls('session/set_model')).toEqual([{ sessionId: 's', modelId: 'pro' }]);
+  });
+
+  it('応答中に入れた待ち行列の指示は、選び直さずに今のモデルで送る', async () => {
+    await send();
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    await enable();
+    await expect(send()).resolves.toMatchObject({ outcome: 'queued' });
+    // 応答の本文が無いターンの後は、待ち行列を送らない
+    bridge.events?.update({
+      sessionId: 's',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了' } },
+    });
+    finish();
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+    expect(calls('session/set_model')).toEqual([]);
+  });
+
+  it('設定欄から解除できる', async () => {
+    await enable();
+    await chats.controlFromList({
+      ...target,
+      action: 'changeSetting',
+      setting: 'autoModel',
+      value: null,
+    });
+    expect(autoModel()?.settings).toBeUndefined();
+    expect(autoModel()?.history[0]).toMatchObject({ kind: 'off' });
   });
 });
