@@ -2164,6 +2164,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
 
   /** 保存に失敗したときだけ`false`を返す（保存しない会話・保存先が無い場合は`true`）。 */
   private async persistModelSettings(entry: ChatPanel, threadId?: string): Promise<boolean> {
+    // モデルを変えたら、前のモデルの「実測」は古い。次のターンの結果が出るまで出さない（Issue #2665）
+    entry.session.discardStaleObservedModel(entry.modelSettings.model);
     const id = threadId ?? entry.session.threadId;
     if (
       (threadId === undefined && !entry.persistModelSettings) ||
@@ -4511,6 +4513,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       () => entry.cwd,
     );
     session.sendGuard = () => this.takeoverRefusal(entry);
+    // 会話の途中でモデルを変えたとき、「実測」を記録ファイルのそのターンの値で読み直す（Issue #2665）
+    session.observedModelReader = async (turnId) => {
+      const threadId = session.threadId;
+      const filePath =
+        threadId === undefined ? undefined : await this.store?.resolveRolloutPath(threadId);
+      return filePath === undefined ? undefined : readRolloutModel(filePath, turnId);
+    };
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),
       (status) => this.onLoopStatus(entry, status),
