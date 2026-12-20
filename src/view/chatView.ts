@@ -266,6 +266,7 @@ import {
   findModelMismatch,
   observedModelView,
   settleHandoffDestination,
+  shouldDiscardObservedModel,
   type HandoffDestination,
   type ObservedModelView,
 } from './handoffModelVerify';
@@ -1760,11 +1761,15 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * （`appserver/chatSession.ts`）。
    */
   private async updateModelSettings(entry: ChatPanel, next: SessionProfile): Promise<boolean> {
-    if (next.model !== entry.modelSettings.model) {
+    const modelChanged = next.model !== entry.modelSettings.model;
+    if (modelChanged) {
       this.noteModelChangedByHand(entry, next.model);
     }
     entry.modelSettings.model = next.model;
     entry.modelSettings.effort = next.effort;
+    if (modelChanged) {
+      this.discardObservedModelOfPreviousSetting(entry);
+    }
     const saved = await this.persistModelSettings(entry);
     this.postState(entry);
     return saved;
@@ -1798,8 +1803,12 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       effortsFor(this.snapshotForEntry(entry).models, model),
     );
     const apply = async (next: SessionModelSettings): Promise<void> => {
+      const modelChanged = next.model !== entry.modelSettings.model;
       entry.modelSettings.model = next.model;
       entry.modelSettings.effort = next.effort;
+      if (modelChanged) {
+        this.discardObservedModelOfPreviousSetting(entry);
+      }
       await this.persistModelSettings(entry);
       this.postState(entry);
     };
@@ -2160,6 +2169,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return snapshot;
     }
     return { ...snapshot, defaults: own.defaults, models: own.models ?? snapshot.models };
+  }
+
+  /**
+   * 設定のモデルを変えたので、前のモデルの「実測」を出さない（Issue #2665）。モデルが変わった
+   * ときだけ呼ぶ。effortだけの変更で呼ぶと、本当の食い違いの表示まで消してしまう。
+   */
+  private discardObservedModelOfPreviousSetting(entry: ChatPanel): void {
+    if (
+      shouldDiscardObservedModel(entry.modelSettings.model, entry.session.getState().observedModel)
+    ) {
+      entry.session.discardObservedModel();
+    }
   }
 
   /** 保存に失敗したときだけ`false`を返す（保存しない会話・保存先が無い場合は`true`）。 */
@@ -3969,6 +3990,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     entry.trace.info(`contextが軽いため引き継がず、modelをその場で ${model} へ切り替える`);
     this.noteModelChangedByHand(entry, model);
     entry.modelSettings.model = model;
+    this.discardObservedModelOfPreviousSetting(entry);
     const allowed = effortsFor(this.snapshotForEntry(entry).models, model);
     if (entry.modelSettings.effort !== '' && !allowed.includes(entry.modelSettings.effort)) {
       entry.modelSettings.effort = '';
@@ -4511,6 +4533,13 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       () => entry.cwd,
     );
     session.sendGuard = () => this.takeoverRefusal(entry);
+    // 会話の途中でモデルを変えたとき、「実測」を記録ファイルのそのターンの値で読み直す（Issue #2665）
+    session.observedModelReader = async (turnId) => {
+      const threadId = session.threadId;
+      const filePath =
+        threadId === undefined ? undefined : await this.store?.resolveRolloutPath(threadId);
+      return filePath === undefined ? undefined : readRolloutModel(filePath, turnId);
+    };
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),
       (status) => this.onLoopStatus(entry, status),
