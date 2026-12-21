@@ -312,6 +312,40 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
     });
   });
 
+  describe('一覧の設定欄で使用量と解放予定を調べるモデル（Issue #2437）', () => {
+    const listedModel = (): unknown =>
+      [
+        ...(chats as unknown as { tabs: Set<{ listState(): { tab: { localModel?: unknown } } }> })
+          .tabs,
+      ][0]!.listState().tab.localModel;
+
+    it('推論先を持って始めた会話は、照合した接続先・モデル・中身を渡す', async () => {
+      await open(false, { kind: 'new', local: { launch: LAUNCH } } as never);
+      expect(listedModel()).toEqual({
+        endpointId: 'ollama',
+        baseUrl: 'http://127.0.0.1:11434',
+        modelId: 'qwen3:1.7b',
+        modelDigest: 'd1',
+      });
+    });
+
+    it('記録だけでローカルと分かる会話は、記録の指定を渡し、隔離HOMEの名前は渡さない', async () => {
+      await open(true);
+      vi.mocked(chats.local!.selectionOf).mockReturnValue({
+        endpointId: 'gpu',
+        modelId: 'm1',
+        modelDigest: 'd',
+        homeDir: 'home-s1',
+      } as never);
+      expect(listedModel()).toEqual({ endpointId: 'gpu', modelId: 'm1', modelDigest: 'd' });
+    });
+
+    it('クラウドの会話には渡さない', async () => {
+      await open(false);
+      expect(listedModel()).toBeUndefined();
+    });
+  });
+
   describe('ローカルと判定する条件', () => {
     it('記録に残っている会話は、タブがローカルの推論先を持たなくてもローカルとして扱う', async () => {
       await open(true);

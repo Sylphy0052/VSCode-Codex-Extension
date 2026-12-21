@@ -35,6 +35,7 @@ import {
 import type { LocalInferenceEndpoint } from '../localInference/endpoint';
 import type { LocalInferenceChoice } from '../localInference/launch';
 import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
+import { localModelRefOf, type LocalModelRef } from '../localInference/localSessions';
 import {
   AntigravityLocalSessions,
   describeAntigravityLocal,
@@ -1014,8 +1015,28 @@ class Chat implements ActiveComposerTarget {
         roots: this.canChangeRoots()
           ? (this.source.roots ?? []).map(({ path, access }) => ({ path, access }))
           : undefined,
+        localModel: this.localModelRef(),
       },
     };
+  }
+
+  /**
+   * 設定欄で使用量と解放予定を調べるモデル（Issue #2437）。照合前は記録から取る。
+   * 記録の隔離HOMEの名前は画面へ渡さない。
+   */
+  private localModelRef(): LocalModelRef | undefined {
+    if (!this.isLocal) return undefined;
+    const plan = this.localPlan ?? (this.source.kind === 'new' ? this.source.local : undefined);
+    const stored = this.sessionId ? this.manager.local?.selectionOf(this.sessionId) : undefined;
+    const ref = localModelRefOf(plan?.launch, stored);
+    return (
+      ref && {
+        endpointId: ref.endpointId,
+        modelId: ref.modelId,
+        modelDigest: ref.modelDigest,
+        ...(ref.baseUrl === undefined ? {} : { baseUrl: ref.baseUrl }),
+      }
+    );
   }
 
   /** 会話にリポジトリを追加できるか（Issue #2420）。文書レビューと連携中の会話は対象外。 */

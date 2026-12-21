@@ -11,6 +11,7 @@ import type {
   McAntigravitySession,
   McAntigravityTab,
 } from './protocol';
+import { ConversationModelStatus } from './localModels';
 import { RootsRow } from './sessionSettings';
 import { TakeoverPanel } from './takeoverPanel';
 
@@ -221,6 +222,13 @@ export function AntigravityDetail(props: {
           models={tab.models.map(({ id, label }) => ({ slug: id, label, efforts: [] }))}
           disabled={isBusy}
           onChange={(value) => void run({ action: 'changeSetting', setting: 'autoModel', value })}
+        />
+      )}
+      {tab.localModel === undefined ? null : (
+        <ConversationModelStatus
+          key={`${session.key} ${tab.localModel.endpointId}`}
+          bridge={bridge}
+          model={tab.localModel}
         />
       )}
       {tab.roots === undefined ? null : (
