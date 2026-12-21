@@ -1084,6 +1084,7 @@ export class TaskStageRunner {
       this.lowPriorityStarts.add(key);
     }
     let lease: MergeKeyLease | undefined;
+    let repump = false;
     try {
       if (target.stage === 'mergeCleanup') {
         const run = this.deps.store.find(runId);
@@ -1102,7 +1103,8 @@ export class TaskStageRunner {
       }
       // Issueのコメントの読み込み（最大60秒）もロックの外で済ませる。ロックの中で読むと、
       // 同じタスクへの`stopStage`がその間待たされる（Issue #1641・#2673）
-      const issueComments = await this.preReadStageIssueComments(runId, target);
+      const pre = await this.preReadStageIssueComments(runId, target);
+      const issueComments = pre.comments;
       // Issueを読む間（Issue #2673）に拡張機能が終了した。まだ何も開いていないので、ここで抜ける
       if (this.disposed) {
         return false;
@@ -1114,6 +1116,11 @@ export class TaskStageRunner {
       if (started) {
         // 鍵は帳簿へ移した。放すのは後片付け・停止・失敗のとき
         lease = undefined;
+      } else if (pre.waited && !this.stillQueued(runId, target)) {
+        // 読む間は同じタスクへの`pump`が`starting`で門前払いになる。その間に止めて別の工程として
+        // 受け付け直されていたら、次のきっかけを待たずに選び直す。この工程自身がまだqueuedなら
+        // 選び直さない（同じ工程を読み直し続けない）
+        repump = true;
       }
       return started;
     } catch (e) {
@@ -1128,7 +1135,21 @@ export class TaskStageRunner {
       lease?.release();
       this.starting.delete(key);
       this.lowPriorityStarts.delete(key);
+      if (repump && !this.disposed) {
+        void this.pumpFolder(runId);
+      }
     }
+  }
+
+  /** 指定の工程が、今もqueued（設定を受け付けて待っている）か。 */
+  private stillQueued(runId: string, target: StageRef): boolean {
+    const run = this.deps.store.find(runId);
+    return (
+      run !== undefined &&
+      listQueuedStages(run).some(
+        (ref) => ref.taskId === target.taskId && ref.stage === target.stage,
+      )
+    );
   }
 
   /** 工程を始める。帳簿へ載せたら`true`。 */
@@ -1296,20 +1317,23 @@ export class TaskStageRunner {
   private async preReadStageIssueComments(
     runId: string,
     target: StageRef,
-  ): Promise<StageIssueComments | undefined> {
+  ): Promise<{ comments: StageIssueComments | undefined; waited: boolean }> {
     const run = this.deps.store.find(runId);
     const task = run === undefined ? undefined : getTask(run, target.taskId);
     if (
       run === undefined ||
       task === undefined ||
-      !listQueuedStages(run).some(
-        (ref) => ref.taskId === target.taskId && ref.stage === target.stage,
-      ) ||
+      !this.stillQueued(runId, target) ||
       (target.stage === 'implement' && implementSessionBlockReason(task) !== undefined)
     ) {
-      return undefined;
+      return { comments: undefined, waited: false };
     }
-    return this.readStageIssueComments(run, task, target.stage);
+    // 読みに行くとき（待ちが生じうるとき）だけ`waited`にする
+    const waited =
+      this.deps.readIssue !== undefined &&
+      task.issueNumber !== undefined &&
+      ISSUE_COMMENT_STAGES.has(target.stage);
+    return { comments: await this.readStageIssueComments(run, task, target.stage), waited };
   }
 
   /**
@@ -1343,6 +1367,10 @@ export class TaskStageRunner {
         read(run.workspaceRoot, task.issueNumber, { comments: true, signal: abort.signal }),
         timedOut,
       ]);
+      // 待つ間に拡張機能が終了した。閉じた出力チャネルへ書かず、何も返さない
+      if (this.disposed) {
+        return undefined;
+      }
       if (outcome === 'timeout') {
         throw new Error(`${String(ISSUE_COMMENT_READ_TIMEOUT_MS / 1000)}秒以内に読めなかった`);
       }
@@ -1364,6 +1392,9 @@ export class TaskStageRunner {
     } finally {
       clearTimeout(timer);
       this.commentReads.delete(abort);
+    }
+    if (this.disposed) {
+      return undefined;
     }
     this.deps.logInfo?.(
       `${task.taskId}: Issue #${String(task.issueNumber)}のコメントを読めなかった（工程へ直接読むよう指示する）: ${sanitizeForLog(message)}`,

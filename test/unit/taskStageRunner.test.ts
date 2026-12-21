@@ -2603,6 +2603,158 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
     expect(signal?.aborted).toBe(true);
   });
 
+  it('Issueを読む間にdisposeして読み込みが中止で失敗しても、ログを書かず工程を失敗にしない', async () => {
+    const warn = vi.fn();
+    const readIssue = vi.fn(
+      (_root: string, _issue: number, passed?: FetchIssueOptions) =>
+        new Promise<ReturnType<typeof readOutcome>>((_resolve, reject) => {
+          passed?.signal?.addEventListener('abort', () => {
+            reject(new Error('中止された'));
+          });
+        }),
+    );
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue, logInfo: warn },
+    });
+    const pumping = t.runner.pump('run-1');
+    await flush();
+    expect(readIssue).toHaveBeenCalledTimes(1);
+    t.runner.dispose();
+    await pumping;
+    await flush();
+    expect(warn).not.toHaveBeenCalled();
+    expect(t.sessions).toHaveLength(0);
+    expect(t.task().gates ?? []).toHaveLength(0);
+    expect(t.task().stages.implement.status).not.toBe('halted');
+  });
+
+  it('Issueを読む間に工程を止めたら、読み込みが終わっても工程を開かない', async () => {
+    let release: (() => void) | undefined;
+    const readIssue = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof readOutcome>>((resolve) => {
+          release = () => resolve(readOutcome([COMMENT_OWNER]));
+        }),
+    );
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    const pumping = t.runner.pump('run-1');
+    await flush();
+    expect(await t.runner.stopStage('run-1', 'T1')).toBe(true);
+    release?.();
+    await pumping;
+    await flush();
+    expect(t.openClaude).not.toHaveBeenCalled();
+    expect(t.sessions).toHaveLength(0);
+    expect(t.task()).toMatchObject({ attention: 'stopped' });
+    expect(t.task().stages.implement.status).toBe('halted');
+  });
+
+  it('Issueを読む間に止めて別の工程を受け付け直したら、読み込みが終わった後で新しい工程を始める', async () => {
+    let release: (() => void) | undefined;
+    let calls = 0;
+    const readIssue = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise<ReturnType<typeof readOutcome>>((resolve) => {
+          release = () => resolve(readOutcome([COMMENT_OWNER]));
+        });
+      }
+      return Promise.resolve(readOutcome([COMMENT_OTHER]));
+    });
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    const pumping = t.runner.pump('run-1');
+    await flush();
+    expect(await t.runner.stopStage('run-1', 'T1')).toBe(true);
+    // 止めた後、同じタスクを別の工程（review）として受け付け直す
+    t.runs.set('run-1', makeRun([queuedTask('T1', 'review', WORKTREE_TASK)]));
+    release?.();
+    await pumping;
+    await flush();
+    expect(t.sessions).toHaveLength(1);
+    expect(t.task().stages.review.status).toBe('running');
+    expect(t.session().plans[0]?.initialPrompt).toContain('通りすがりの意見');
+    // 選び直しは1回だけ（読み直し続けない）
+    expect(readIssue).toHaveBeenCalledTimes(2);
+  });
+
+  describe('最適化のループの後', () => {
+    const OPT_SPEC = {
+      metricSource: 'wallTime',
+      metricCommand: 'bench',
+      direction: 'minimize',
+      minImprovement: { kind: 'absolute', value: 1 },
+      significanceLevel: 0.05,
+      correctnessCommand: 'test',
+      allowedPaths: ['src'],
+      budget: { maxTrials: 3, maxMinutes: 10 },
+      measurementRuns: 5,
+    } as unknown as NonNullable<OrchestratedTask['optimization']>;
+
+    function loopHost() {
+      return {
+        runLoop: vi.fn(async () => ({
+          kind: 'stopped' as const,
+          reason: 'trialBudget' as const,
+          state: {
+            phase: 'baseline' as const,
+            trials: 0,
+            elapsedMs: 0,
+            plateau: 0,
+            rebuilt: false,
+            inconclusiveStreak: 0,
+          },
+        })),
+        restoreWorkTree: vi.fn(),
+        ledgerSummaryForPrompt: vi.fn(),
+        checkPullRequestTree: vi.fn(),
+        remeasureAfterReview: vi.fn(),
+        checkMerge: vi.fn(),
+        cleanup: vi.fn(),
+      };
+    }
+
+    it('PRを書くセッションへ、Issueのコメントの節を渡す', async () => {
+      const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER]));
+      const t = build(
+        [makeRun([queuedTask('T1', 'implement', { optimization: OPT_SPEC, ...WORKTREE_TASK })])],
+        {
+          deps: { readIssue, optimizeLoop: loopHost() } as unknown as Partial<TaskStageRunnerDeps>,
+        },
+      );
+      await t.runner.pump('run-1');
+      await flush();
+      expect(readIssue).toHaveBeenCalledTimes(1);
+      expect(t.sessions).toHaveLength(1);
+      expect(t.session().plans[0]?.initialPrompt).toContain('方針Bで進める');
+    });
+
+    it('ループの後にコメントを読む間も、同じタスクのstopStageは待たされない', async () => {
+      const readIssue = vi.fn(() => new Promise<ReturnType<typeof readOutcome>>(() => undefined));
+      const t = build(
+        [makeRun([queuedTask('T1', 'implement', { optimization: OPT_SPEC, ...WORKTREE_TASK })])],
+        {
+          deps: { readIssue, optimizeLoop: loopHost() } as unknown as Partial<TaskStageRunnerDeps>,
+        },
+      );
+      void t.runner.pump('run-1');
+      await flush();
+      expect(readIssue).toHaveBeenCalledTimes(1);
+      const stopped = await Promise.race([
+        t.runner.stopStage('run-1', 'T1'),
+        new Promise<'blocked'>((resolve) => {
+          setTimeout(() => resolve('blocked'), 50);
+        }),
+      ]);
+      expect(stopped).toBe(true);
+      expect(t.sessions).toHaveLength(0);
+      t.runner.dispose();
+    });
+  });
+
   it('Issueを読む待ちが上限を超えたら、一時的な失敗として扱い、工程を始める', async () => {
     vi.useFakeTimers();
     try {
