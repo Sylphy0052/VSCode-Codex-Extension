@@ -1,4 +1,13 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -183,6 +192,38 @@ describe('隔離HOME', () => {
     await removeAgyHome(homesDir, copied);
     expect(readFileSync(join(from, 'history.json'), 'utf8')).toBe('h');
   });
+
+  it('保存領域の中からsymlinkで外を指す隔離HOMEは使わず、指す先も消さない', async () => {
+    const root = scratch();
+    const homesDir = join(root, 'homes');
+    const outside = join(root, 'outside');
+    mkdirSync(homesDir);
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'keep'), 'k');
+    const link = join(homesDir, 'h-link');
+    symlinkSync(outside, link);
+    await expect(prepareAgyHome(homesDir, link)).rejects.toThrow('保存領域の外');
+    await expect(copyAgyHome(homesDir, link)).rejects.toThrow('保存領域の外');
+    await removeAgyHome(homesDir, link);
+    expect(readFileSync(join(outside, 'keep'), 'utf8')).toBe('k');
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    '分岐の写しに失敗したら、途中まで写したHOMEを残さない',
+    async () => {
+      const homesDir = join(scratch(), 'homes');
+      const from = await prepareAgyHome(homesDir);
+      const unreadable = join(from, 'secret');
+      writeFileSync(unreadable, 's');
+      chmodSync(unreadable, 0o000);
+      try {
+        await expect(copyAgyHome(homesDir, from)).rejects.toThrow();
+        expect(readdirSync(homesDir)).toEqual([from.slice(homesDir.length + 1)]);
+      } finally {
+        chmodSync(unreadable, 0o600);
+      }
+    },
+  );
 });
 
 describe('startAgyLocalRuntime（Issue #2671）', () => {
@@ -222,6 +263,25 @@ describe('startAgyLocalRuntime（Issue #2671）', () => {
     await expect(startAgyLocalRuntime(given)).rejects.toThrow();
     expect(readdirSync(given.paths.homesDir)).toEqual([]);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    '版を読む間にagyが推論先以外へつなごうとしたら、起動せず理由を返す',
+    async () => {
+      const given = input(() => Promise.resolve(undefined));
+      // 版を答える前に、渡されたプロキシへCONNECTを送る偽のagy
+      const connect = [
+        "const u=new URL(process.env.HTTPS_PROXY);",
+        "const s=require('net').connect(Number(u.port),'127.0.0.1',()=>",
+        "s.write('CONNECT telemetry.example:443 HTTP/1.1\\r\\nHost: telemetry.example:443\\r\\n\\r\\n'));",
+        "s.on('data',()=>{s.destroy();process.stdout.write('1.6.1');});",
+      ].join('');
+      writeFileSync(given.userAgy, `#!/bin/sh\n"${process.execPath}" -e "${connect}"\n`);
+      chmodSync(given.userAgy, 0o700);
+      const { readVersion: _unused, ...rest } = given;
+      await expect(startAgyLocalRuntime(rest)).rejects.toThrow('telemetry.example:443');
+      expect(readdirSync(given.paths.homesDir)).toEqual([]);
+    },
+  );
 
   it('再開で渡した隔離HOMEは、起動できなくても消さない', async () => {
     const given = input(() => Promise.resolve(undefined));

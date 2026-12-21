@@ -101,6 +101,19 @@ class Deadline {
   }
 }
 
+/** `waiting`の終わりを待つ。先に中断されたら、その理由で投げる。 */
+function untilAborted(waiting: Promise<void>, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    void waiting.then(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    });
+  });
+}
+
 export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<GeminiBridge> {
   const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const firstMs = options.firstResponseTimeoutMs ?? FIRST_RESPONSE_TIMEOUT_MS;
@@ -109,6 +122,8 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
   const expectedKey = Buffer.from(options.apiKey);
   const active = new Set<AbortController>();
   let isClosed = false;
+  /** 待ち受けを始めた後に決まる、agyが送る`Host`。 */
+  let expectedHost = '';
   /**
    * 推論先へ流している要求の終わり。agyは会話名の生成などで要求を同時に送るが、Ollamaは既定で
    * 1つずつ処理する。後の要求が推論先で待たされる間に最初の応答の時間切れになり、会話ごと
@@ -125,15 +140,21 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
       }
       sendError(res, code, message);
     };
+    // 名前を127.0.0.1へ向けた別のサイトからの要求（DNS rebinding）を断る
+    if (req.headers.host !== expectedHost) {
+      sendError(res, 403, '接続先の名前が一致しません');
+      return;
+    }
+    // 鍵の照合を入口の判定より先に行う。鍵の無い接続で会話を止めさせないため
+    if (!keyMatches(req.headers['x-goog-api-key'], expectedKey)) {
+      // 同じ端末の別のプロセスからの接続。会話の失敗ではないため止めない
+      sendError(res, 403, '鍵が一致しません');
+      return;
+    }
     const path = (req.url ?? '').split('?')[0] ?? '';
     if (req.method !== 'POST' || !STREAM_PATH.test(path)) {
       // agyの版が変わって別の入口を使い始めたことを表す。黙って断るとagyが繰り返すだけになる
       fail(`ローカルの変換が知らない要求を受けました（${req.method ?? ''} ${path}）`, 404);
-      return;
-    }
-    if (!keyMatches(req.headers['x-goog-api-key'], expectedKey)) {
-      // 同じ端末の別のプロセスからの接続。会話の失敗ではないため止めない
-      sendError(res, 403, '鍵が一致しません');
       return;
     }
     let body: unknown;
@@ -159,16 +180,17 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
         deadline.controller.abort(new Error('agyが接続を切りました'));
       }
     });
-    // 前の要求が終わるまで待つ。待つ間は時間切れを数えない
+    // 前の要求が終わるまで待つ。待つ間は時間切れを数えない。待ちの途中で切られたら待つのをやめるが、
+    // 次の要求は前の要求の終わりも待つよう、行列は前の要求につなげる
     const previous = turn;
     let release = (): void => {};
-    turn = new Promise<void>((resolve) => {
+    const mine = new Promise<void>((resolve) => {
       release = resolve;
     });
+    turn = previous.then(() => mine);
     let isConnected = false;
     try {
-      await previous;
-      deadline.controller.signal.throwIfAborted();
+      await untilAborted(previous, deadline.controller.signal);
       deadline.arm(firstMs, `ローカルのモデルが${firstMs / 1000}秒たっても応答しません`);
       const response = await fetchImpl(`${options.baseUrl}/api/chat`, {
         redirect: 'error',
@@ -238,6 +260,7 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
     });
   });
   const { port } = server.address() as AddressInfo;
+  expectedHost = `127.0.0.1:${port}`;
   return {
     url: `http://127.0.0.1:${port}`,
     close: () =>

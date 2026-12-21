@@ -7,13 +7,16 @@ import {
   cp,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
+  realpath,
   rename,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { AcpCommand, AcpWrap } from './acp';
 import { startDenyProxy } from '../localInference/denyProxy';
@@ -204,9 +207,29 @@ async function readRecord(dir: string): Promise<PinRecord | undefined> {
   }
 }
 
+/** 写しの途中の置き場を、別のウィンドウが使っていないとみなすまでの時間。 */
+const STALE_STAGING_MS = 60 * 60 * 1000;
+
+/** 写しの途中で拡張機能が落ちたときに残った置き場を消す。新しいものは別のウィンドウが使っている。 */
+async function removeStaleStaging(dir: string, now = Date.now()): Promise<void> {
+  const prefix = `${basename(dir)}.tmp-`;
+  const names = await readdir(dirname(dir)).catch(() => [] as string[]);
+  await Promise.allSettled(
+    names
+      .filter((name) => name.startsWith(prefix))
+      .map(async (name) => {
+        const path = join(dirname(dir), name);
+        if (now - (await stat(path)).mtimeMs > STALE_STAGING_MS) {
+          await rm(path, { recursive: true, force: true });
+        }
+      }),
+  );
+}
+
 /** 利用者のagyを写す。同時に別のウィンドウが写しても、途中の写しを使わないよう名前を替えて置く。 */
 async function copyPinned(userFile: string, dir: string, version: string): Promise<void> {
   await mkdir(dirname(dir), { recursive: true, mode: 0o700 });
+  await removeStaleStaging(dir);
   const staging = await mkdtemp(`${dir}.tmp-`);
   try {
     const file = join(staging, 'agy');
@@ -294,10 +317,23 @@ export function versionReader(
 /** 隔離HOMEを作る。利用者の`~/.gemini/`の代わりに、Gemini形式の接続を使う設定だけを置く。 */
 export async function prepareAgyHome(homesDir: string, existing?: string): Promise<string> {
   await mkdir(homesDir, { recursive: true, mode: 0o700 });
-  const home = existing ?? (await mkdtemp(join(homesDir, 'h-')));
-  if (!isInside(home, homesDir)) {
-    throw new Error('隔離HOMEが拡張機能の保存領域の外を指しています');
+  if (existing !== undefined) {
+    if (!(await isInside(existing, homesDir))) {
+      throw new Error('隔離HOMEが拡張機能の保存領域の外を指しています');
+    }
+    return writeAgyHomeSettings(existing);
   }
+  const home = await mkdtemp(join(homesDir, 'h-'));
+  try {
+    return await writeAgyHomeSettings(home);
+  } catch (error) {
+    // 作ったばかりのHOMEは会話の履歴を持たないので、途中で失敗したら残さない
+    await rm(home, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function writeAgyHomeSettings(home: string): Promise<string> {
   await mkdir(join(home, 'tmp'), { recursive: true, mode: 0o700 });
   const settings = join(home, ...SETTINGS_PATH);
   await mkdir(dirname(settings), { recursive: true, mode: 0o700 });
@@ -316,24 +352,34 @@ export async function prepareAgyHome(homesDir: string, existing?: string): Promi
   return home;
 }
 
-function isInside(target: string, parent: string): boolean {
-  const path = relative(resolve(parent), resolve(target));
-  return path !== '' && !path.startsWith('..') && !isAbsolute(path);
+/** symlinkをたどった実体で、`target`が`parent`の中にあるかを見る。無いパスは中に無いとみなす。 */
+async function isInside(target: string, parent: string): Promise<boolean> {
+  try {
+    const path = relative(await realpath(parent), await realpath(target));
+    return path !== '' && !path.startsWith('..') && !isAbsolute(path);
+  } catch {
+    return false;
+  }
 }
 
 /** 会話を消したときに隔離HOMEを消す。保存領域の外は消さない。 */
 export async function removeAgyHome(homesDir: string, home: string): Promise<void> {
-  if (!isInside(home, homesDir)) return;
+  if (!(await isInside(home, homesDir))) return;
   await rm(home, { recursive: true, force: true });
 }
 
 /** 分岐した会話に、元の会話の履歴を持つ別の隔離HOMEを用意する。 */
 export async function copyAgyHome(homesDir: string, from: string): Promise<string> {
-  if (!isInside(from, homesDir)) {
+  if (!(await isInside(from, homesDir))) {
     throw new Error('分岐元の隔離HOMEが拡張機能の保存領域の外を指しています');
   }
   const home = await mkdtemp(join(homesDir, 'h-'));
-  await cp(from, home, { recursive: true });
+  try {
+    await cp(from, home, { recursive: true });
+  } catch (error) {
+    await rm(home, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
   return home;
 }
 
@@ -386,6 +432,12 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
       readVersion: input.readVersion ?? versionReader(env),
     });
     if (!pinned.ok) throw new Error(pinned.message);
+    // 版を読む`agy --version`の間は、会話の側の受け手がまだいない。その間の試みもここで止める
+    if (proxy.attempted !== undefined) {
+      throw new Error(
+        `Antigravityが推論先以外への接続（${proxy.attempted}）を試みたため、会話を止めました`,
+      );
+    }
     const opened = bridge;
     return {
       homeDir: home,
@@ -406,8 +458,9 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
       },
     };
   } catch (error) {
-    // 作ったばかりのHOMEは会話の履歴を持たないので、起動できなければ残さない
-    await Promise.all([
+    // 作ったばかりのHOMEは会話の履歴を持たないので、起動できなければ残さない。
+    // 片付けの失敗で、利用者に示す元の理由を置き換えない
+    await Promise.allSettled([
       bridge?.close(),
       proxy.close(),
       created === undefined ? undefined : removeAgyHome(input.paths.homesDir, created),

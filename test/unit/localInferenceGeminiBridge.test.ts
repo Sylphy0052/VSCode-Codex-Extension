@@ -1,4 +1,10 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import {
+  createServer,
+  request,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startGeminiBridge, type GeminiBridge } from '../../src/localInference/geminiBridge';
@@ -132,6 +138,37 @@ describe('startGeminiBridge', () => {
     expect(failures).toEqual([]);
   });
 
+  it('Hostが待ち受けの127.0.0.1と違う要求は、鍵が合っても403で断り、会話を止めない', async () => {
+    const { failures } = await start(await closedPort());
+    const port = new URL(bridge?.url ?? '').port;
+    const reply = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: STREAM,
+          headers: { host: `evil.example:${port}`, 'x-goog-api-key': KEY },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        },
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify(BODY));
+    });
+    expect(reply).toBe(403);
+    expect(failures).toEqual([]);
+  });
+
+  it('鍵の無い接続は、知らない入口でも403で断り、会話を止めない', async () => {
+    const { failures } = await start(await closedPort());
+    const response = await fetch(`${bridge?.url}/`);
+    expect(response.status).toBe(403);
+    expect(failures).toEqual([]);
+  });
+
   it.each<[string, string, string]>([
     ['GET', '/v1beta/models', 'GET'],
     ['POST', '/v1beta/models/gemini:generateContent', ':generateContent'],
@@ -260,6 +297,39 @@ describe('startGeminiBridge', () => {
     expect([first.status, second.status]).toEqual([200, 200]);
     expect(events(await first.text())).toHaveLength(4);
     expect(events(await second.text())).toHaveLength(4);
+    expect(maxInFlight).toBe(1);
+    expect(failures).toEqual([]);
+  });
+
+  it('待ち行列の途中で切られた要求は推論先へ送らず、後の要求は前の要求の終わりを待つ', async () => {
+    let calls = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const base = await fakeOllama((_req, res) => {
+      calls += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      setTimeout(() => {
+        inFlight -= 1;
+        ndjson(res, [{ message: { role: 'assistant', content: 'x' }, done: true }]);
+      }, 300);
+    });
+    const { failures } = await start(base);
+    const first = post(STREAM, BODY);
+    const cut = new AbortController();
+    const second = fetch(`${bridge?.url}${STREAM}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY },
+      body: JSON.stringify(BODY),
+      signal: cut.signal,
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    cut.abort();
+    await second;
+    const third = await post(STREAM, BODY);
+    expect((await first).status).toBe(200);
+    expect(third.status).toBe(200);
+    expect(calls).toBe(2);
     expect(maxInFlight).toBe(1);
     expect(failures).toEqual([]);
   });
