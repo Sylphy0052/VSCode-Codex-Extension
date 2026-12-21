@@ -2562,7 +2562,13 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
     ]);
     const issue = await fetchIssue(cli, 'github', '/repo', 7);
     expect(cli.calls).toHaveLength(1);
-    expect(cli.calls[0]?.args).toEqual(['issue', 'view', '7', '--json', 'title,state,body,comments']);
+    expect(cli.calls[0]?.args).toEqual([
+      'issue',
+      'view',
+      '7',
+      '--json',
+      'title,state,body,comments',
+    ]);
     expect(issue).toEqual({
       title: '題',
       state: 'OPEN',
@@ -2625,7 +2631,10 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
       body: `n${String(100 - i)}`,
       author: { username: 'owner' },
     }));
-    const cli = new SequencedCli([ok({ title: '題', state: 'opened', description: '本文' }), ok(notes)]);
+    const cli = new SequencedCli([
+      ok({ title: '題', state: 'opened', description: '本文' }),
+      ok(notes),
+    ]);
     const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
     expect(issue?.comments).toHaveLength(ISSUE_COMMENTS_MAX_COUNT);
     expect(issue?.comments?.at(-1)?.body).toBe('n100');

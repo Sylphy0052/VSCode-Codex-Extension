@@ -111,8 +111,7 @@ export interface StagePromptInput {
 
 /** 工程へ添えるIssueのコメント。`failed`は取得できなかったことを示す（工程は止めない）。 */
 export type StageIssueComments =
-  | { kind: 'read'; comments: readonly IssueComment[] }
-  | { kind: 'failed' };
+  { kind: 'read'; comments: readonly IssueComment[] } | { kind: 'failed' };
 
 /**
  * Issueのコメントの節（Issue #2673）。起票後にコメントで足された利用者の判断を工程に

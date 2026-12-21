@@ -170,7 +170,12 @@ function stagePromptVariants(): {
       stages: ['implement'],
       issueComments: { kind: 'read', comments: [] },
     },
-    { task: dummyTask(), goal: undefined, stages: ['implement'], issueComments: { kind: 'failed' } },
+    {
+      task: dummyTask(),
+      goal: undefined,
+      stages: ['implement'],
+      issueComments: { kind: 'failed' },
+    },
   ];
 }
 
