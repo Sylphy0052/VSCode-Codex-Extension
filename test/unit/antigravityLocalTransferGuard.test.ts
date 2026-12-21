@@ -1,0 +1,364 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as vscode from 'vscode';
+import type { ExtensionContext } from 'vscode';
+
+import { AntigravityChats } from '../../src/antigravity/chat';
+
+interface Panel {
+  receive: (message: unknown) => void;
+  post: ReturnType<typeof vi.fn>;
+  dispose: () => void;
+}
+const bridge = vi.hoisted(() => ({
+  trusted: true,
+  messaging: false,
+  grant: undefined as string | undefined,
+  jailProblem: undefined as string | undefined,
+  neverExit: false,
+  panels: [] as unknown[],
+  acps: [] as unknown[],
+  jailArgs: [] as unknown[][],
+  disposePanel: vi.fn(),
+  request: vi.fn(),
+}));
+const jailWrap = vi.hoisted(() => vi.fn());
+const panels = (): Panel[] => bridge.panels as Panel[];
+
+vi.mock('../../src/htmlReport', () => ({
+  captureHtmlReportTurn: () => undefined,
+  linkReportSession: vi.fn(),
+  reportChat: vi.fn(),
+}));
+vi.mock('vscode', () => ({
+  env: {},
+  workspace: {
+    onDidGrantWorkspaceTrust: vi.fn(),
+    get isTrusted() {
+      return bridge.trusted;
+    },
+    workspaceFolders: [{ uri: { scheme: 'file', fsPath: 'test' } }],
+    onDidChangeConfiguration: vi.fn(),
+    onDidChangeWorkspaceFolders: vi.fn(),
+  },
+  commands: { registerCommand: vi.fn() },
+  ViewColumn: { Active: 1 },
+  Uri: { joinPath: () => ({ fsPath: '' }) },
+  window: {
+    showErrorMessage: vi.fn(),
+    showWarningMessage: vi.fn(),
+    showInformationMessage: vi.fn(),
+    registerWebviewPanelSerializer: vi.fn(),
+    createWebviewPanel: (...args: unknown[]) => {
+      let closed: () => void = () => undefined;
+      let receive: (message: unknown) => void = () => undefined;
+      const post = vi.fn();
+      bridge.panels.push({
+        receive: (message: unknown) => receive(message),
+        post,
+        dispose: () => {
+          bridge.disposePanel();
+          closed();
+        },
+      });
+      return {
+        title: args[1],
+        onDidChangeViewState: vi.fn(),
+        reveal: vi.fn(),
+        onDidDispose: (handler: () => void) => (closed = handler),
+        dispose: () => {
+          bridge.disposePanel();
+          closed();
+        },
+        webview: {
+          onDidReceiveMessage: (handler: (message: unknown) => void) => (receive = handler),
+          postMessage: post,
+          asWebviewUri: () => '',
+          cspSource: '',
+        },
+      };
+    },
+  },
+}));
+vi.mock('../../src/config', () => ({
+  currentWorkspaceFolder: () => undefined,
+  readSessionMessagingEnabled: () => bridge.messaging,
+  readWorkflowsConfig: () => ({ stallRepeatCount: 4 }),
+  readChatSendOnConfig: () => 'enter',
+  readChatRenderMarkdownConfig: () => true,
+  readChatProsConsConfig: () => ({ enabled: false, instruction: '' }),
+  readChatTurnSummaryConfig: () => ({ enabled: false, instruction: '' }),
+  readAutoHandoffEnabled: () => false,
+  readAutoHandoffAutoApprove: () => false,
+}));
+vi.mock('../../src/antigravity/reviewJail', () => ({
+  createReviewJail: (...args: unknown[]) => {
+    bridge.jailArgs.push(args);
+    return { wrap: jailWrap, dispose: vi.fn() };
+  },
+  findJailProblem: async () => bridge.jailProblem,
+  findPermissionGrant: () => bridge.grant,
+}));
+vi.mock('../../src/antigravity/acp', async (original) => ({
+  ...(await original<typeof import('../../src/antigravity/acp')>()),
+  executable: () => 'agy',
+  cliModels: async () => new Map(),
+  Acp: class {
+    running = true;
+    exited: Promise<void>;
+    private finish: () => void = () => undefined;
+    dispose = vi.fn(() => {
+      if (!bridge.neverExit) this.finish();
+    });
+    request = bridge.request;
+    constructor(_file: string, _cwd: string, events: unknown, wrap: unknown) {
+      this.exited = new Promise<void>((resolve) => (this.finish = resolve));
+      bridge.acps.push({ events, wrap, dispose: this.dispose });
+    }
+    initialize() {
+      return { loadSession: true, mcpCapabilities: { http: true }, sessionCapabilities: {} };
+    }
+  },
+}));
+
+const confirmGoal = vi.hoisted(() => vi.fn());
+vi.mock('../../src/antigravity/goal', () => ({ confirmGoal }));
+
+const MODELS = { currentModelId: 'm', availableModels: [{ modelId: 'm' }] };
+const MODES = {
+  currentModeId: 'accept-edits',
+  availableModes: [{ id: 'default' }, { id: 'accept-edits' }],
+};
+const LAUNCH = {
+  endpoint: { id: 'ollama', label: 'Ollama', baseUrl: 'http://127.0.0.1:11434' },
+  modelId: 'qwen3:1.7b',
+  modelDigest: 'd1',
+  contextTokens: 8192,
+};
+const goalPlan = {
+  initialPrompt: '初回',
+  continuePrompt: '続き',
+  maxIterations: 2,
+  goal: { purpose: '目的', acceptanceCriteria: '条件' },
+};
+
+/** ローカルの会話の記録先の代役。`stay`が真を返すIDの会話をローカルとして扱う。 */
+function fakeLocal(stay: (id: string) => boolean) {
+  return {
+    mustStayLocal: stay,
+    prepareExisting: async () => ({ ok: true }),
+    start: async () => ({
+      wrap: undefined,
+      homeDir: 'home',
+      version: '1',
+      close: async () => undefined,
+    }),
+    record: vi.fn(async () => undefined),
+    discardHome: async () => undefined,
+  };
+}
+const panelPosted = (panel: Panel | undefined, type: string, text: string): boolean =>
+  (panel?.post.mock.calls ?? []).some(
+    ([m]) =>
+      (m as { type?: string }).type === type && (m as { text?: string }).text?.includes(text),
+  );
+
+describe('Antigravityのローカルの会話の内容を外へ渡さない操作の拒否（Issue #2671）', () => {
+  let chats: AntigravityChats;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.assign(bridge, {
+      trusted: true,
+      messaging: false,
+      grant: undefined,
+      jailProblem: undefined,
+      neverExit: false,
+      panels: [],
+      acps: [],
+      jailArgs: [],
+    });
+    let n = 0;
+    bridge.request.mockImplementation(async (method: string) => {
+      if (method === 'session/new') return { sessionId: 's' + ++n, models: MODELS, modes: MODES };
+      if (method === 'session/load') return { models: MODELS, modes: MODES };
+      if (method === 'session/prompt') return { stopReason: 'end_turn' };
+      return {};
+    });
+    chats = new AntigravityChats(
+      { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
+    );
+  });
+
+  /** 会話`s1`を開いて、準備ができるまで待つ。`stay`が真ならローカルの会話。 */
+  async function open(
+    stay: boolean,
+    source: Parameters<AntigravityChats['open']>[1] = { kind: 'new' },
+  ): Promise<void> {
+    chats.local = fakeLocal((id) => stay && id === 's1') as unknown as AntigravityChats['local'];
+    chats.open('test', source);
+    panels()[0]?.receive({ type: 'ready' });
+    await vi.waitFor(() => expect(chats.hasOpenSession('s1')).toBe(true));
+    await vi.waitFor(() =>
+      expect(panels()[0]?.post).toHaveBeenCalledWith(expect.objectContaining({ type: 'state' })),
+    );
+  }
+  const tabId = (): string =>
+    [...(chats as unknown as { tabs: Set<{ messagingId: string }> }).tabs][0]!.messagingId;
+
+  describe('ローカルと判定する条件', () => {
+    it('記録に残っている会話は、タブがローカルの推論先を持たなくてもローカルとして扱う', async () => {
+      await open(true);
+      expect(chats.takeoverSource('s1')?.blocked()).toContain('担当CLIの交代');
+    });
+
+    it('推論先を持って始めた会話は、記録の判定が偽でもローカルとして扱う', async () => {
+      await open(false, { kind: 'new', local: { launch: LAUNCH } } as never);
+      expect(chats.takeoverSource('s1')?.blocked()).toContain('担当CLIの交代');
+    });
+
+    it('どれにも当たらないクラウドの会話は、ローカルとして扱わない', async () => {
+      await open(false);
+      expect(chats.takeoverSource('s1')?.blocked()).toBeUndefined();
+    });
+  });
+
+  describe('担当の交代', () => {
+    it('ローカルの会話は、交代できない理由を返す', async () => {
+      await open(true);
+      expect(chats.takeoverSource('s1')?.blocked()).toBe(
+        'ローカルの会話では、内容を外部へ送らないよう、担当CLIの交代を使えません',
+      );
+    });
+
+    it('クラウドの会話は交代できる', async () => {
+      await open(false);
+      expect(chats.takeoverSource('s1')?.blocked()).toBeUndefined();
+    });
+  });
+
+  describe('議論の問い', () => {
+    it('ローカルの会話は、議論の問いを断り、未対応として返す', async () => {
+      await open(true);
+      await expect(
+        chats.sideAsk(tabId(), '問い', new AbortController().signal, 1000),
+      ).resolves.toEqual({
+        ok: false,
+        error: 'ローカルの会話では、内容を外部へ送らないよう、議論を使えません',
+        unsupported: true,
+      });
+    });
+
+    it('クラウドの会話は、議論を断る文言では返さない', async () => {
+      await open(false);
+      const result = await chats.sideAsk(tabId(), '問い', new AbortController().signal, 1000);
+      expect(result.ok === false && result.error).not.toContain('議論を使えません');
+    });
+  });
+
+  describe('会話間連携', () => {
+    function withMessaging(): void {
+      bridge.messaging = true;
+      chats.messaging = {
+        register: () => ({
+          url: 'http://127.0.0.1:1/mcp',
+          bind: vi.fn(),
+          dispose: vi.fn(),
+          isPending: () => false,
+        }),
+      } as unknown as AntigravityChats['messaging'];
+      bridge.request.mockImplementation(async (method: string) => {
+        if (method === 'session/new') return { sessionId: 's1', models: MODELS, modes: MODES };
+        return {};
+      });
+    }
+    // 連携の宛先に出す会話の登録が、ACP初期化の`mcpCapabilities.http`を必要とする
+
+    it('クラウドの会話は、連携の一覧に出て、届いたメッセージの確認へ進む', async () => {
+      chats.local = fakeLocal(() => false) as unknown as AntigravityChats['local'];
+      withMessaging();
+      chats.open('test', { kind: 'new', messaging: true });
+      panels()[0]?.receive({ type: 'ready' });
+      await vi.waitFor(() => expect(chats.messagingSessions('w')).toHaveLength(1));
+      await chats.receiveMessage(tabId(), '内容');
+      expect(vscodeWarning()).toHaveBeenCalled();
+    });
+
+    it('ローカルの会話は、連携の一覧に出ず、届いたメッセージも受けない', async () => {
+      chats.local = fakeLocal((id) => id === 's1') as unknown as AntigravityChats['local'];
+      withMessaging();
+      chats.open('test', { kind: 'new', messaging: true });
+      panels()[0]?.receive({ type: 'ready' });
+      await vi.waitFor(() => expect(chats.hasOpenSession('s1')).toBe(true));
+      await vi.waitFor(() =>
+        expect(panels()[0]?.post).toHaveBeenCalledWith(expect.objectContaining({ type: 'state' })),
+      );
+      expect(chats.messagingSessions('w')).toEqual([]);
+      await expect(chats.receiveMessage(tabId(), '内容')).resolves.toEqual({
+        ok: false,
+        error: '会話が使用中か連携が無効です。',
+      });
+      expect(vscodeWarning()).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('ループの達成判定', () => {
+    const startLoop = (): void => panels()[0]?.receive({ type: 'startLoop', plan: goalPlan });
+
+    it('ローカルの会話は、達成判定の確認へ進まずに断る', async () => {
+      await open(true);
+      startLoop();
+      await vi.waitFor(() =>
+        expect(panelPosted(panels()[0], 'error', 'ループの達成判定を使えません')).toBe(true),
+      );
+      expect(confirmGoal).not.toHaveBeenCalled();
+    });
+
+    it('クラウドの会話は、達成判定の確認へ進む', async () => {
+      await open(false);
+      startLoop();
+      await vi.waitFor(() => expect(confirmGoal).toHaveBeenCalledTimes(1));
+    });
+  });
+
+  describe('新しいタブへの引き継ぎ', () => {
+    // 引き継ぐ会話の履歴ができるよう、先に1回送って応答が終わるのを待つ
+    const handoff = async (): Promise<void> => {
+      panels()[0]?.receive({ type: 'send', text: '依頼', model: 'm', mode: 'accept-edits' });
+      await vi.waitFor(() =>
+        expect(bridge.request.mock.calls.some(([m]) => m === 'session/prompt')).toBe(true),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      panels()[0]?.receive({ type: 'handoff' });
+    };
+
+    it('ローカルの会話は、確認も出さずに断りを表示し、タブを増やさない', async () => {
+      await open(true);
+      await handoff();
+      await vi.waitFor(() =>
+        expect(panelPosted(panels()[0], 'status', '新しいタブへの引き継ぎを使えません')).toBe(true),
+      );
+      expect(vscodeInfo()).not.toHaveBeenCalled();
+      expect(panels()).toHaveLength(1);
+    });
+
+    it('クラウドの会話は、引き継ぎの確認へ進む', async () => {
+      await open(false);
+      await handoff();
+      await vi.waitFor(() => expect(vscodeInfo()).toHaveBeenCalledTimes(1));
+      expect(panelPosted(panels()[0], 'status', '新しいタブへの引き継ぎを使えません')).toBe(false);
+    });
+  });
+});
+
+function vscodeWarning(): ReturnType<typeof vi.fn> {
+  return vscodeWindow().showWarningMessage;
+}
+function vscodeInfo(): ReturnType<typeof vi.fn> {
+  return vscodeWindow().showInformationMessage;
+}
+function vscodeWindow() {
+  return vscode.window as unknown as Record<
+    'showWarningMessage' | 'showInformationMessage',
+    ReturnType<typeof vi.fn>
+  >;
+}
