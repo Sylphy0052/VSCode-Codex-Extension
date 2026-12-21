@@ -26,6 +26,8 @@ import {
   isSharedApprovalDecision,
   isSharedHandoffDecision,
   MAX_SHARED_PURPOSE_CHARS,
+  MAX_SHARED_LOCAL_SESSIONS,
+  parseSharedLocalSessions,
   parseSharedSkills,
   SessionHubReader,
   SessionHubRequestPort,
@@ -296,6 +298,24 @@ describe('SessionHubWriter', () => {
     expect(log.warn.mock.calls[0]?.[0]).toContain('共有ファイルの書き込みに失敗');
   });
 
+  it('会話の一覧を集める処理が投げてもwarnを残して例外にしない', async () => {
+    const log = makeLog();
+    const writer = new SessionHubWriter(
+      root,
+      randomUUID(),
+      () => [],
+      log,
+      () => [],
+      undefined,
+      () => {
+        throw new Error('boom');
+      },
+    );
+    await expect(writer.write()).resolves.toBeUndefined();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn.mock.calls[0]?.[0]).toContain('boom');
+  });
+
   it('実行中のwrite()は印だけ付けて戻り、終わった直後に最新の状態でもう1回書く', async () => {
     const windowId = randomUUID();
     let n = 0;
@@ -436,6 +456,48 @@ describe('SessionHubReader', () => {
       // 読めないURLは捨てずに、接続先を特定できない会話として残す
       ['remote', undefined, undefined],
     ]);
+  });
+
+  it('手元のモデルで動く会話の文字列を信用せず、型違いは捨て、長さを200文字で切る（Issue #2434）', () => {
+    const base = { provider: 'antigravity', activity: 'running' };
+    const long = 'x'.repeat(201);
+    const parsed = parseSharedLocalSessions([
+      { ...base, threadId: long, title: long, modelId: long },
+      { ...base, threadId: 't-num', title: 1, modelId: 123, localBaseUrl: 9 },
+      { ...base, threadId: '' },
+      { ...base, threadId: ' \u0000 ' },
+    ]);
+    expect(parsed).toEqual([
+      {
+        provider: 'antigravity',
+        threadId: 'x'.repeat(200),
+        title: 'x'.repeat(200),
+        activity: 'running',
+        localBaseUrl: undefined,
+        modelId: 'x'.repeat(200),
+      },
+      // 型の違う`title`・`modelId`・URLは捨てるが、会話そのものは使用中として残す
+      {
+        provider: 'antigravity',
+        threadId: 't-num',
+        title: 'Antigravity',
+        activity: 'running',
+        localBaseUrl: undefined,
+        modelId: undefined,
+      },
+    ]);
+  });
+
+  it(`手元のモデルで動く会話は1ウィンドウ${MAX_SHARED_LOCAL_SESSIONS}件までを読む（Issue #2434）`, () => {
+    const items = Array.from({ length: MAX_SHARED_LOCAL_SESSIONS + 5 }, (_, i) => ({
+      provider: 'antigravity',
+      threadId: `t${i}`,
+      title: 'agy',
+      activity: 'idle',
+    }));
+    const parsed = parseSharedLocalSessions(items);
+    expect(parsed).toHaveLength(MAX_SHARED_LOCAL_SESSIONS);
+    expect(parsed.at(-1)?.threadId).toBe(`t${MAX_SHARED_LOCAL_SESSIONS - 1}`);
   });
 
   it('localSessionsの無い古い版のファイルも読める', async () => {

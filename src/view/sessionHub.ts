@@ -137,8 +137,13 @@ export interface SharedLocalSession {
   modelId?: string | undefined;
 }
 
-/** `SharedLocalSession`の`title`・`modelId`の上限（文字数）。 */
+/** `SharedLocalSession`の`threadId`・`title`・`modelId`の上限（文字数）。 */
 const MAX_SHARED_LOCAL_TEXT_CHARS = 200;
+/**
+ * 1ウィンドウ分の`SharedLocalSession`を読む上限（件数）。壊れた・巨大なファイルで処理と表示が
+ * 膨らまないようにする。1ウィンドウで開くタブの数としては十分に大きい。
+ */
+export const MAX_SHARED_LOCAL_SESSIONS = 100;
 
 /** セッションで起動したskillの1件（Issue #2173）。 */
 export interface SharedSkillUse {
@@ -430,33 +435,36 @@ export function inlineText(value: unknown, max: number): string | undefined {
 /**
  * 手元のモデルで動く会話の一覧（Issue #2434）を、形の合う要素だけ読む。使用中の判定に使うので、
  * 接続先のURLが読めない要素も捨てずに「接続先を特定できない会話」として残す。
+ * 先頭から`MAX_SHARED_LOCAL_SESSIONS`件までを見る。
  */
 export function parseSharedLocalSessions(value: unknown): SharedLocalSession[] {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((item: unknown): SharedLocalSession[] => {
-    if (typeof item !== 'object' || item === null) return [];
-    const v = item as Record<string, unknown>;
-    const threadId = inlineText(v.threadId, MAX_SHARED_LOCAL_TEXT_CHARS);
-    if (
-      v.provider !== 'antigravity' ||
-      threadId === undefined ||
-      !ACTIVITY_STATES.includes(v.activity as SessionActivityState)
-    ) {
-      return [];
-    }
-    const localBaseUrl =
-      typeof v.localBaseUrl === 'string' ? normalizeLoopbackUrl(v.localBaseUrl) : undefined;
-    return [
-      {
-        provider: 'antigravity',
-        threadId,
-        title: inlineText(v.title, MAX_SHARED_LOCAL_TEXT_CHARS) ?? 'Antigravity',
-        activity: v.activity as SessionActivityState,
-        localBaseUrl,
-        modelId: inlineText(v.modelId, MAX_SHARED_LOCAL_TEXT_CHARS),
-      },
-    ];
-  });
+  return value
+    .slice(0, MAX_SHARED_LOCAL_SESSIONS)
+    .flatMap((item: unknown): SharedLocalSession[] => {
+      if (typeof item !== 'object' || item === null) return [];
+      const v = item as Record<string, unknown>;
+      const threadId = inlineText(v.threadId, MAX_SHARED_LOCAL_TEXT_CHARS);
+      if (
+        v.provider !== 'antigravity' ||
+        threadId === undefined ||
+        !ACTIVITY_STATES.includes(v.activity as SessionActivityState)
+      ) {
+        return [];
+      }
+      const localBaseUrl =
+        typeof v.localBaseUrl === 'string' ? normalizeLoopbackUrl(v.localBaseUrl) : undefined;
+      return [
+        {
+          provider: 'antigravity',
+          threadId,
+          title: inlineText(v.title, MAX_SHARED_LOCAL_TEXT_CHARS) ?? 'Antigravity',
+          activity: v.activity as SessionActivityState,
+          localBaseUrl,
+          modelId: inlineText(v.modelId, MAX_SHARED_LOCAL_TEXT_CHARS),
+        },
+      ];
+    });
 }
 
 function withOwnerWindow(items: readonly PendingItem[], windowId: string): PendingItem[] {
@@ -611,15 +619,16 @@ export class SessionHubWriter {
     do {
       this.writePending = false;
       this.lastWriteAt = Date.now();
-      const payload: SharedSessionFile = {
-        windowId: this.windowId,
-        updatedAt: Date.now(),
-        sessions: [...this.getSessions()],
-        pending: [...this.getWindowPending()],
-        chatUsage: this.getWindowChatUsage?.(),
-        localSessions: this.getWindowLocalSessions && [...this.getWindowLocalSessions()],
-      };
       try {
+        // 会話の一覧を集める処理が投げても、`void this.write()`の呼び出し元へ漏らさずログに残す
+        const payload: SharedSessionFile = {
+          windowId: this.windowId,
+          updatedAt: Date.now(),
+          sessions: [...this.getSessions()],
+          pending: [...this.getWindowPending()],
+          chatUsage: this.getWindowChatUsage?.(),
+          localSessions: this.getWindowLocalSessions && [...this.getWindowLocalSessions()],
+        };
         await mkdir(sessionsDir(this.root), { recursive: true });
         await writeAtomic(
           this.filePath,
