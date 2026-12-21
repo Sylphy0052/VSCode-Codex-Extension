@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -151,6 +152,25 @@ describe('pinVerifiedAgy', () => {
     },
   );
 
+  it('写しの途中で残った置き場は、古いものだけ消し、別のウィンドウが使う新しいものは残す', async () => {
+    const dir = scratch();
+    const binDir = join(dir, 'bin');
+    mkdirSync(binDir);
+    const stale = join(binDir, '1.6.1.tmp-old');
+    const fresh = join(binDir, '1.6.1.tmp-new');
+    mkdirSync(stale);
+    mkdirSync(fresh);
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(stale, twoHoursAgo, twoHoursAgo);
+    const result = await pinVerifiedAgy(userAgy(dir, 'v1'), binDir, {
+      verified: [verifiedOf('1.6.1', 'v1')],
+      platform: PLATFORM,
+    });
+    expect(result.ok).toBe(true);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
+  });
+
   it('別の環境向けに確かめたファイルは、中身が同じでも使わない', async () => {
     const dir = scratch();
     const result = await pinVerifiedAgy(userAgy(dir, 'v1'), join(dir, 'bin'), {
@@ -219,6 +239,13 @@ describe('隔離HOME', () => {
     expect(readFileSync(join(copied, 'history.json'), 'utf8')).toBe('h');
     await removeAgyHome(homesDir, copied);
     expect(readFileSync(join(from, 'history.json'), 'utf8')).toBe('h');
+  });
+
+  it('再開で渡した隔離HOMEが無ければ、見つからないと伝える', async () => {
+    const homesDir = join(scratch(), 'homes');
+    await expect(prepareAgyHome(homesDir, join(homesDir, 'h-gone'))).rejects.toThrow(
+      '見つかりません',
+    );
   });
 
   it('保存領域の中からsymlinkで外を指す隔離HOMEは使わず、指す先も消さない', async () => {

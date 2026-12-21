@@ -120,6 +120,8 @@ describe('Antigravityのローカルの会話の推論先（Issue #2671）', () 
     ['0.13.0', true],
     ['1.0.0', true],
     ['0.34.4', true],
+    ['v0.12.6', true],
+    ['0.12.6-rc1', true],
   ])('Ollamaの版%sで会話を始めてよいか: %s', async (version, isAllowed) => {
     const { sessions, state } = setup();
     await recorded(sessions, 's1');
@@ -131,6 +133,17 @@ describe('Antigravityのローカルの会話の推論先（Issue #2671）', () 
       if (!isAllowed) expect(result.ok ? '' : result.message).toContain('0.12.6以上');
     }
   });
+
+  it.each(['dev', '', '0.12'])(
+    'Ollamaの版を読めない（%s）ときは、古いかもしれないので始めない',
+    async (version) => {
+      const { sessions, state } = setup();
+      state.prepared = { ok: true, launch: { ...LAUNCH, serverVersion: version } };
+      const result = await sessions.prepareNew({ endpointId: 'ollama', modelId: 'qwen3:1.7b' });
+      expect(result.ok).toBe(false);
+      expect(result.ok ? '' : result.message).toContain('版を確かめられない');
+    },
+  );
 
   it('再開の照合に失敗したら、開かない', async () => {
     const { sessions, state } = setup();

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -15,7 +15,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AcpCommand, AcpWrap } from './acp';
 import { startDenyProxy } from '../localInference/denyProxy';
 import { normalizeLoopbackUrl } from '../localInference/endpoint';
@@ -263,7 +263,11 @@ async function copyPinned(userFile: string, dir: string, expected: VerifiedAgy):
     await writeFile(join(staging, 'record.json'), JSON.stringify(record));
     await rename(staging, dir).catch(async (error: unknown) => {
       // 別のウィンドウが先に置いた。置かれた方を使う
-      if ((await readRecord(dir)) === undefined) throw error;
+      if ((await readRecord(dir)) === undefined) {
+        throw new Error(`${dir} に途中までの写しが残っています。消してから始め直してください`, {
+          cause: error,
+        });
+      }
     });
   } finally {
     await rm(staging, { recursive: true, force: true });
@@ -344,6 +348,9 @@ export async function pinVerifiedAgy(
 export async function prepareAgyHome(homesDir: string, existing?: string): Promise<string> {
   await mkdir(homesDir, { recursive: true, mode: 0o700 });
   if (existing !== undefined) {
+    if (!existsSync(existing)) {
+      throw new Error('ローカルの会話の履歴（隔離HOME）が見つかりません');
+    }
     if (!(await isInside(existing, homesDir))) {
       throw new Error('隔離HOMEが拡張機能の保存領域の外を指しています');
     }
@@ -382,7 +389,7 @@ async function writeAgyHomeSettings(home: string): Promise<string> {
 async function isInside(target: string, parent: string): Promise<boolean> {
   try {
     const path = relative(await realpath(parent), await realpath(target));
-    return path !== '' && !path.startsWith('..') && !isAbsolute(path);
+    return path !== '' && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
   } catch {
     return false;
   }

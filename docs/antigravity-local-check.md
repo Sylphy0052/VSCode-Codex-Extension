@@ -1,6 +1,6 @@
 # Antigravityのローカルの会話の実機確認
 
-Antigravityのローカルの会話（Issue #2671、`docs/design.md` §14.117「Antigravityの起動の関門」）を、実際のVS CodeとOllamaで確かめる手順と、その結果をまとめる。確かめた版の一覧（`src/antigravity/localRuntime.ts`の`VERIFIED_AGY_VERSIONS`）へ新しい版のagyを足すときも、この手順でstraceを取り直し、結果をPRに載せる。
+Antigravityのローカルの会話（Issue #2671、`docs/design.md` §14.117「Antigravityの起動の関門」）を、実際のVS CodeとOllamaで確かめる手順と、その結果をまとめる。確かめた版の一覧（`src/antigravity/localRuntime.ts`の`VERIFIED_AGYS`）へ新しいagyを足すときも、この手順でstraceを取り直し、結果をPRに載せる。
 
 方式はCLAUDE.mdの「実機確認」と同じで、仮想ディスプレイの上で隔離したVS Codeを起動し、Playwrightで操作する。
 

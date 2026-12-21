@@ -42,9 +42,10 @@ export const MIN_AGY_CONTEXT_TOKENS = 16_384;
  */
 export const MIN_OLLAMA_VERSION: readonly [number, number, number] = [0, 12, 6];
 
-function isOlderThan(version: string, min: readonly [number, number, number]): boolean {
+/** 版が`min`より前なら`true`。`x.y.z`と読めない版は、古いかもしれないので`undefined`を返す。 */
+function isOlderThan(version: string, min: readonly [number, number, number]): boolean | undefined {
   const parts = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
-  if (parts === null) return false; // 読めない版は判定しない
+  if (parts === null) return undefined;
   const [major, minor, patch] = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
   for (const [index, value] of [major, minor, patch].entries()) {
     if (value !== min[index]) return value < (min[index] ?? 0);
@@ -53,7 +54,14 @@ function isOlderThan(version: string, min: readonly [number, number, number]): b
 }
 
 function contextProblem(launch: LocalLaunch): string | undefined {
-  if (launch.serverVersion !== undefined && isOlderThan(launch.serverVersion, MIN_OLLAMA_VERSION)) {
+  const isOld =
+    launch.serverVersion === undefined
+      ? false
+      : isOlderThan(launch.serverVersion, MIN_OLLAMA_VERSION);
+  if (isOld === undefined) {
+    return `Ollamaの版（${launch.serverVersion ?? ''}）を読めないため、Antigravityのローカルの会話を始めません。${MIN_OLLAMA_VERSION.join('.')}より前の版は文脈の上限を超えた入力を黙って切り詰めるので、版を確かめられない推論先は使いません`;
+  }
+  if (isOld) {
     return `Ollamaの版が古いため、Antigravityのローカルの会話を始められません（今は${launch.serverVersion}、${MIN_OLLAMA_VERSION.join('.')}以上が要ります）。古い版は文脈の上限を超えた入力を黙って切り詰めます。Ollamaを更新してください`;
   }
   if (launch.contextTokens >= MIN_AGY_CONTEXT_TOKENS) return undefined;
