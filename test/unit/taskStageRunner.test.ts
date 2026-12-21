@@ -28,7 +28,13 @@ import type {
   TaskSessionInput,
 } from '../../src/orchestrator/taskSession';
 import { REPORT_STAGE_RESULT_TOOL } from '../../src/orchestrator/taskStagePrompts';
-import { TaskStageRunner, type TaskStageRunnerDeps } from '../../src/orchestrator/taskStageRunner';
+import {
+  ISSUE_COMMENT_READ_TIMEOUT_MS,
+  TaskStageRunner,
+  type TaskStageRunnerDeps,
+} from '../../src/orchestrator/taskStageRunner';
+import type { FetchIssueOptions } from '../../src/orchestrator/forge';
+import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import { approveMergeRetention } from '../../src/orchestrator/taskMergeRetention';
 import type { MergeEvidence } from '../../src/orchestrator/taskMergeEvidence';
 import {
@@ -2405,5 +2411,437 @@ describe('TaskStageRunner 最適化タスクのimplement (Issue #2111)', () => {
     await flush();
     expect(optimizeLoop.remeasureAfterReview).toHaveBeenCalledTimes(1);
     expect(t.task().gates).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issueのコメントの配線（Issue #2673）
+// ---------------------------------------------------------------------------
+
+describe('TaskStageRunner Issueのコメントを工程の指示文へ添える（Issue #2673）', () => {
+  const COMMENT_OWNER = { author: 'owner', privileged: true, body: '方針Bで進める' };
+  const COMMENT_OTHER = { author: 'guest', privileged: false, body: '通りすがりの意見' };
+  const FAIL_SECTION = 'のコメントを取得できなかった。着手前にgh/glabで';
+
+  function readOutcome(comments?: readonly (typeof COMMENT_OWNER)[]) {
+    return {
+      kind: 'read' as const,
+      issue: {
+        title: '題',
+        state: 'OPEN',
+        body: '本文',
+        ...(comments === undefined ? {} : { comments: [...comments] }),
+      },
+    };
+  }
+
+  async function pumpWith(stage: TaskStage, readIssue: IssueReader) {
+    const t = build([makeRun([queuedTask('T1', stage, WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    await t.runner.pump('run-1');
+    return { t, prompt: t.session().plans[0]?.initialPrompt ?? '' };
+  }
+
+  it.each(['implement', 'review'] as const)(
+    '%s工程は、Issueを読んでコメント本文（権限の区別つき）を指示文へ入れる',
+    async (stage) => {
+      const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER, COMMENT_OTHER]));
+      const { t, prompt } = await pumpWith(stage, readIssue);
+      expect(readIssue).toHaveBeenCalledTimes(1);
+      expect(readIssue).toHaveBeenCalledWith('/tmp/ws', 1, {
+        comments: true,
+        signal: expect.any(AbortSignal),
+      });
+      expect(prompt).toContain('方針Bで進める');
+      expect(prompt).toContain('通りすがりの意見');
+      expect(prompt).toContain('投稿者: owner、権限あり');
+      expect(prompt).toContain('投稿者: guest、権限なし');
+      expect(prompt.indexOf('方針Bで進める')).toBeLessThan(prompt.indexOf('通りすがりの意見'));
+      expect(t.task().stages[stage].status).toBe('running');
+    },
+  );
+
+  it('コメントが0件なら「なし」の1行だけを入れる', async () => {
+    const { prompt } = await pumpWith(
+      'implement',
+      vi.fn(async () => readOutcome([])),
+    );
+    expect(prompt).toContain('Issue #1のコメント: なし');
+  });
+
+  it.each(['issuePlan', 'issueCreate', 'mergeCleanup'] as const)(
+    '添えない工程（%s）はIssueを読まず、コメントの節も出さない',
+    async (stage) => {
+      const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER]));
+      const { prompt } = await pumpWith(stage, readIssue);
+      expect(readIssue).not.toHaveBeenCalled();
+      expect(prompt).not.toContain('方針Bで進める');
+      expect(prompt).not.toContain('Issue #1のコメント');
+      expect(prompt).not.toContain(FAIL_SECTION);
+    },
+  );
+
+  it('Issueの無いタスクではIssueを読まない', async () => {
+    const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER]));
+    const t = build(
+      [makeRun([queuedTask('T1', 'review', { ...WORKTREE_TASK, issueNumber: undefined })])],
+      {
+        deps: { readIssue },
+      },
+    );
+    await t.runner.pump('run-1');
+    expect(readIssue).not.toHaveBeenCalled();
+    expect(t.session().plans[0]?.initialPrompt).not.toContain('方針Bで進める');
+  });
+
+  it('一時的な失敗でも工程は止めず、gh/glabで直接読む指示を入れる', async () => {
+    const warn = vi.fn();
+    const readIssue = vi.fn(async () => ({ kind: 'failed' as const, message: 'network down' }));
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue, logInfo: warn },
+    });
+    await t.runner.pump('run-1');
+    const prompt = t.session().plans[0]?.initialPrompt ?? '';
+    expect(prompt).toContain(`Issue #1${FAIL_SECTION}`);
+    expect(t.task().stages.implement.status).toBe('running');
+    expect(t.task().gates ?? []).toHaveLength(0);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('readIssueが例外を投げても工程は止めず、直接読む指示を入れる', async () => {
+    const readIssue = vi.fn(async () => {
+      throw new Error('boom');
+    });
+    const { t, prompt } = await pumpWith('review', readIssue);
+    expect(prompt).toContain(`Issue #1${FAIL_SECTION}`);
+    expect(t.task().stages.review.status).toBe('running');
+  });
+
+  it('本文は読めたがコメントだけ取れなかったときも、直接読む指示を入れる', async () => {
+    const { prompt } = await pumpWith(
+      'implement',
+      vi.fn(async () => readOutcome()),
+    );
+    expect(prompt).toContain(`Issue #1${FAIL_SECTION}`);
+  });
+
+  it('試し直しても変わらない失敗（permanent）ではコメントの節を出さない', async () => {
+    const readIssue = vi.fn(async () => ({
+      kind: 'failed' as const,
+      message: 'originがforgeでない',
+      permanent: true as const,
+    }));
+    const { t, prompt } = await pumpWith('implement', readIssue);
+    expect(readIssue).toHaveBeenCalledTimes(1);
+    expect(prompt).not.toContain('Issue #1のコメント');
+    expect(prompt).not.toContain(FAIL_SECTION);
+    expect(t.task().stages.implement.status).toBe('running');
+  });
+
+  it('readIssueが無い環境では節を出さずに開始する', async () => {
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])]);
+    await t.runner.pump('run-1');
+    expect(t.task().stages.implement.status).toBe('running');
+    expect(t.session().plans[0]?.initialPrompt).not.toContain('Issue #1のコメント');
+  });
+
+  it('Issueを読む間に拡張機能が終了したら、セッションを開かない', async () => {
+    let release: (() => void) | undefined;
+    const readIssue = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof readOutcome>>((resolve) => {
+          release = () => resolve(readOutcome([COMMENT_OWNER]));
+        }),
+    );
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    const pumping = t.runner.pump('run-1');
+    await flush();
+    expect(readIssue).toHaveBeenCalledTimes(1);
+    t.runner.dispose();
+    release?.();
+    await pumping;
+    await flush();
+    expect(t.openClaude).not.toHaveBeenCalled();
+    expect(t.sessions).toHaveLength(0);
+  });
+
+  it('Issueを読む間も、同じタスクのstopStageはロックを待たずに完了する', async () => {
+    const readIssue = vi.fn(() => new Promise<ReturnType<typeof readOutcome>>(() => undefined));
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    void t.runner.pump('run-1');
+    await flush();
+    expect(readIssue).toHaveBeenCalledTimes(1);
+    const stopped = await Promise.race([
+      t.runner.stopStage('run-1', 'T1'),
+      new Promise<'blocked'>((resolve) => {
+        setTimeout(() => resolve('blocked'), 50);
+      }),
+    ]);
+    expect(stopped).toBe(true);
+    expect(t.sessions).toHaveLength(0);
+    t.runner.dispose();
+  });
+
+  it('Issueを読む間にdisposeしたら、読み込みへ渡した中止の信号を中止する', async () => {
+    let signal: AbortSignal | undefined;
+    const readIssue = vi.fn((_root: string, _issue: number, passed?: FetchIssueOptions) => {
+      signal = passed?.signal;
+      return new Promise<ReturnType<typeof readOutcome>>(() => undefined);
+    });
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    void t.runner.pump('run-1');
+    await flush();
+    expect(signal?.aborted).toBe(false);
+    t.runner.dispose();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('Issueを読む間にdisposeして読み込みが中止で失敗しても、ログを書かず工程を失敗にしない', async () => {
+    const warn = vi.fn();
+    const readIssue = vi.fn(
+      (_root: string, _issue: number, passed?: FetchIssueOptions) =>
+        new Promise<ReturnType<typeof readOutcome>>((_resolve, reject) => {
+          passed?.signal?.addEventListener('abort', () => {
+            reject(new Error('中止された'));
+          });
+        }),
+    );
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue, logInfo: warn },
+    });
+    const pumping = t.runner.pump('run-1');
+    await flush();
+    expect(readIssue).toHaveBeenCalledTimes(1);
+    t.runner.dispose();
+    await pumping;
+    await flush();
+    expect(warn).not.toHaveBeenCalled();
+    expect(t.sessions).toHaveLength(0);
+    expect(t.task().gates ?? []).toHaveLength(0);
+    expect(t.task().stages.implement.status).not.toBe('halted');
+  });
+
+  it('Issueを読む間に工程を止めたら、読み込みが終わっても工程を開かない', async () => {
+    let release: (() => void) | undefined;
+    const readIssue = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof readOutcome>>((resolve) => {
+          release = () => resolve(readOutcome([COMMENT_OWNER]));
+        }),
+    );
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    const pumping = t.runner.pump('run-1');
+    await flush();
+    expect(await t.runner.stopStage('run-1', 'T1')).toBe(true);
+    release?.();
+    await pumping;
+    await flush();
+    expect(t.openClaude).not.toHaveBeenCalled();
+    expect(t.sessions).toHaveLength(0);
+    expect(t.task()).toMatchObject({ attention: 'stopped' });
+    expect(t.task().stages.implement.status).toBe('halted');
+  });
+
+  it('Issueを読む間に止めて別の工程を受け付け直したら、読み込みが終わった後で新しい工程を始める', async () => {
+    let release: (() => void) | undefined;
+    let calls = 0;
+    const readIssue = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise<ReturnType<typeof readOutcome>>((resolve) => {
+          release = () => resolve(readOutcome([COMMENT_OWNER]));
+        });
+      }
+      return Promise.resolve(readOutcome([COMMENT_OTHER]));
+    });
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    const pumping = t.runner.pump('run-1');
+    await flush();
+    expect(await t.runner.stopStage('run-1', 'T1')).toBe(true);
+    // 止めた後、同じタスクを別の工程（review）として受け付け直す
+    t.runs.set('run-1', makeRun([queuedTask('T1', 'review', WORKTREE_TASK)]));
+    release?.();
+    await pumping;
+    await flush();
+    expect(t.sessions).toHaveLength(1);
+    expect(t.task().stages.review.status).toBe('running');
+    expect(t.session().plans[0]?.initialPrompt).toContain('通りすがりの意見');
+    // 選び直しは1回だけ（読み直し続けない）
+    expect(readIssue).toHaveBeenCalledTimes(2);
+  });
+
+  describe('最適化のループの後', () => {
+    const OPT_SPEC = {
+      metricSource: 'wallTime',
+      metricCommand: 'bench',
+      direction: 'minimize',
+      minImprovement: { kind: 'absolute', value: 1 },
+      significanceLevel: 0.05,
+      correctnessCommand: 'test',
+      allowedPaths: ['src'],
+      budget: { maxTrials: 3, maxMinutes: 10 },
+      measurementRuns: 5,
+    } as unknown as NonNullable<OrchestratedTask['optimization']>;
+
+    function loopHost() {
+      return {
+        runLoop: vi.fn(async () => ({
+          kind: 'stopped' as const,
+          reason: 'trialBudget' as const,
+          state: {
+            phase: 'baseline' as const,
+            trials: 0,
+            elapsedMs: 0,
+            plateau: 0,
+            rebuilt: false,
+            inconclusiveStreak: 0,
+          },
+        })),
+        restoreWorkTree: vi.fn(),
+        ledgerSummaryForPrompt: vi.fn(),
+        checkPullRequestTree: vi.fn(),
+        remeasureAfterReview: vi.fn(),
+        checkMerge: vi.fn(),
+        cleanup: vi.fn(),
+      };
+    }
+
+    it('PRを書くセッションへ、Issueのコメントの節を渡す', async () => {
+      const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER]));
+      const t = build(
+        [makeRun([queuedTask('T1', 'implement', { optimization: OPT_SPEC, ...WORKTREE_TASK })])],
+        {
+          deps: { readIssue, optimizeLoop: loopHost() } as unknown as Partial<TaskStageRunnerDeps>,
+        },
+      );
+      await t.runner.pump('run-1');
+      await flush();
+      expect(readIssue).toHaveBeenCalledTimes(1);
+      expect(t.sessions).toHaveLength(1);
+      expect(t.session().plans[0]?.initialPrompt).toContain('方針Bで進める');
+    });
+
+    it('ループの後にコメントを読む間も、同じタスクのstopStageは待たされない', async () => {
+      const readIssue = vi.fn(() => new Promise<ReturnType<typeof readOutcome>>(() => undefined));
+      const t = build(
+        [makeRun([queuedTask('T1', 'implement', { optimization: OPT_SPEC, ...WORKTREE_TASK })])],
+        {
+          deps: { readIssue, optimizeLoop: loopHost() } as unknown as Partial<TaskStageRunnerDeps>,
+        },
+      );
+      void t.runner.pump('run-1');
+      await flush();
+      expect(readIssue).toHaveBeenCalledTimes(1);
+      const stopped = await Promise.race([
+        t.runner.stopStage('run-1', 'T1'),
+        new Promise<'blocked'>((resolve) => {
+          setTimeout(() => resolve('blocked'), 50);
+        }),
+      ]);
+      expect(stopped).toBe(true);
+      expect(t.sessions).toHaveLength(0);
+      t.runner.dispose();
+    });
+  });
+
+  it('Issueを読む待ちが上限を超えたら、一時的な失敗として扱い、工程を始める', async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.fn();
+      const readIssue = vi.fn(() => new Promise<ReturnType<typeof readOutcome>>(() => undefined));
+      const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+        deps: { readIssue, logInfo: warn },
+      });
+      const pumping = t.runner.pump('run-1');
+      // 上限の1ms前は未解決（工程を始めない）、上限ちょうどで打ち切る
+      await vi.advanceTimersByTimeAsync(ISSUE_COMMENT_READ_TIMEOUT_MS - 1);
+      expect(t.sessions).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await pumping;
+      expect(t.session().plans[0]?.initialPrompt).toContain(`Issue #1${FAIL_SECTION}`);
+      expect(t.task().stages.implement.status).toBe('running');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('60秒以内に読めなかった');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('打ち切るとき、読み込みへ渡した中止の信号も中止する', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const readIssue = vi.fn((_root: string, _issue: number, passed?: FetchIssueOptions) => {
+        signal = passed?.signal;
+        return new Promise<ReturnType<typeof readOutcome>>(() => undefined);
+      });
+      const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+        deps: { readIssue },
+      });
+      const pumping = t.runner.pump('run-1');
+      await vi.advanceTimersByTimeAsync(ISSUE_COMMENT_READ_TIMEOUT_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await pumping;
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('読み込みが失敗した（rejectした）ときもタイマーを残さない', async () => {
+    vi.useFakeTimers();
+    try {
+      const readIssue = vi.fn(async () => {
+        throw new Error('boom');
+      });
+      const { t, prompt } = await pumpWith('implement', readIssue);
+      expect(prompt).toContain(`Issue #1${FAIL_SECTION}`);
+      expect(t.task().stages.implement.status).toBe('running');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('上限の前に読めたらタイマーを残さない', async () => {
+    vi.useFakeTimers();
+    try {
+      const { prompt } = await pumpWith(
+        'implement',
+        vi.fn(async () => readOutcome([COMMENT_OWNER])),
+      );
+      expect(prompt).toContain('方針Bで進める');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('投稿者の権限を確かめきれなかった印があれば、指示文へ1行足してログに残す', async () => {
+    const warn = vi.fn();
+    const readIssue = vi.fn(async () => ({
+      kind: 'read' as const,
+      issue: { ...readOutcome([COMMENT_OTHER]).issue, commentAuthorsUnverified: true as const },
+    }));
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue, logInfo: warn },
+    });
+    await t.runner.pump('run-1');
+    const prompt = t.session().plans[0]?.initialPrompt ?? '';
+    expect(prompt).toContain('投稿者の権限を確かめきれなかったため');
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

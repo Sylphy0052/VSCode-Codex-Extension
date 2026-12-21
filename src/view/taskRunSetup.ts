@@ -528,6 +528,8 @@ export function setupTaskRun(deps: TaskRunSetupDeps): vscode.Disposable[] {
     git: deps.git,
     fs: nodeWorktreeFileSystem,
     observation,
+    // implement・reviewの工程へIssueのコメントを添える（Issue #2673）
+    readIssue: createIssueReader(ports),
     resolveBaseCommit: (root) => resolveRoadmapBaseCommit(ports, root),
     sessionConfig: (engine) => deps.sessionConfig(engine),
     autoApprove: () => deps.readBaseline().allowAutoApprove,

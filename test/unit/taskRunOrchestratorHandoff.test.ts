@@ -753,6 +753,80 @@ describe('get_run_stateの差分の記録（Issue #1980）', () => {
   });
 });
 
+describe('get_issueのコメント（Issue #2673）', () => {
+  async function callGetIssue(
+    readIssue: NonNullable<TaskRunOrchestratorDeps['readIssue']>,
+  ): Promise<{ text: string; isError: boolean }> {
+    const runBox = { current: makeRun({ planStatus: 'drafting' }) };
+    const s1 = makeFakeSession('s1');
+    const openTaskSession = vi.fn().mockResolvedValueOnce(s1.session);
+    const orch = new TaskRunOrchestrator({
+      ...makeDeps({ openTaskSession }, runBox),
+      readIssue,
+    });
+    await orch.open('run-1');
+    return (
+      orch as unknown as {
+        callTool(
+          runId: string,
+          generation: number,
+          name: string,
+          rawArgs: unknown,
+        ): Promise<{ text: string; isError: boolean }>;
+      }
+    ).callTool('run-1', runBox.current.orchestratorGeneration, 'get_issue', { issueNumber: 7 });
+  }
+
+  it('本文の後に、権限の区別つきのコメントを古い順で返す', async () => {
+    const readIssue = vi.fn(async (_root: string, _n: number) => ({
+      kind: 'read' as const,
+      issue: {
+        title: '題',
+        state: 'OPEN',
+        body: '本文だけ',
+        comments: [
+          { author: 'owner', privileged: true, body: '最初の判断' },
+          { author: 'guest', privileged: false, body: '後の意見' },
+        ],
+      },
+    }));
+    const outcome = await callGetIssue(readIssue);
+    expect(outcome.isError).toBe(false);
+    expect(readIssue).toHaveBeenCalledWith(expect.any(String), 7, { comments: true });
+    expect(outcome.text).toContain('- コメント（古い順。30件まで。権限ありを優先して残す）:');
+    expect(outcome.text).toContain('投稿者: owner、権限あり');
+    expect(outcome.text).toContain('投稿者: guest、権限なし');
+    expect(outcome.text.indexOf('最初の判断')).toBeGreaterThan(outcome.text.indexOf('本文だけ'));
+    expect(outcome.text.indexOf('後の意見')).toBeGreaterThan(outcome.text.indexOf('最初の判断'));
+  });
+
+  it('投稿者の権限を確かめきれなかった印があれば、参考扱いにする旨の1行を添える', async () => {
+    const issue = {
+      title: '題',
+      state: 'OPEN',
+      body: '本文',
+      comments: [{ author: 'guest', privileged: false, body: '意見' }],
+    };
+    const unverified = await callGetIssue(async () => ({
+      kind: 'read' as const,
+      issue: { ...issue, commentAuthorsUnverified: true as const },
+    }));
+    expect(unverified.text).toContain('投稿者の権限を確かめきれなかったため');
+    const verified = await callGetIssue(async () => ({ kind: 'read' as const, issue }));
+    expect(verified.text).not.toContain('投稿者の権限を確かめきれなかったため');
+  });
+
+  it('コメントだけ取れなかったIssueは、本文を返しつつその旨を書く', async () => {
+    const outcome = await callGetIssue(async () => ({
+      kind: 'read' as const,
+      issue: { title: '題', state: 'OPEN', body: '本文だけ' },
+    }));
+    expect(outcome.isError).toBe(false);
+    expect(outcome.text).toContain('本文だけ');
+    expect(outcome.text).toContain('- コメント: 取得できなかった');
+  });
+});
+
 describe('イベント通知の件数と字数（Issue #1981）', () => {
   function notify(orch: TaskRunOrchestrator, event: TaskRunOrchestratorEvent): void {
     (orch as unknown as { notify(runId: string, event: TaskRunOrchestratorEvent): void }).notify(

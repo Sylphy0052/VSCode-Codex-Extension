@@ -1401,8 +1401,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     // ローカルのマージだけへ倒す（`checkForgePrerequisites`。ワークフロー自体は止めない）
     forge: {
       cli: {
-        run: (command, args, cwd) =>
-          (forgeOverrides.cli ?? nodeCliCommandRunner).run(command, args, cwd),
+        run: (command, args, cwd, signal) =>
+          (forgeOverrides.cli ?? nodeCliCommandRunner).run(command, args, cwd, signal),
       },
       cliAvailability: {
         isOnPath: (command) =>
@@ -1574,8 +1574,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       worktreeQueue,
       git: { run: (args, cwd) => (forgeOverrides.git ?? nodeGitCommandRunner).run(args, cwd) },
       cli: {
-        run: (command, args, cwd) =>
-          (forgeOverrides.cli ?? nodeCliCommandRunner).run(command, args, cwd),
+        run: (command, args, cwd, signal) =>
+          (forgeOverrides.cli ?? nodeCliCommandRunner).run(command, args, cwd, signal),
       },
       sessionConfig: (engine) => {
         const effective = buildEffectiveTaskConfig(
