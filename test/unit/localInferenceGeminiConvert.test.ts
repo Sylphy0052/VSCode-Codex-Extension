@@ -381,6 +381,25 @@ describe('ollamaLineToGemini', () => {
     });
   });
 
+  it('要求の全量が無い行は、キャッシュから読んだ量だけを文脈の量にしない', () => {
+    const result = ollamaLineToGemini(
+      JSON.stringify({
+        message: { role: 'assistant', content: '' },
+        done: true,
+        done_reason: 'stop',
+        prompt_eval_cached_count: 500,
+        eval_count: 7,
+      }),
+      'm',
+      ids(),
+    );
+    expect(result.kind === 'chunk' && result.chunk.usageMetadata).toEqual({
+      promptTokenCount: 0,
+      candidatesTokenCount: 7,
+      totalTokenCount: 7,
+    });
+  });
+
   it('中身の無い途中の行は読み飛ばす', () => {
     expect(
       ollamaLineToGemini(JSON.stringify({ message: { content: '' }, done: false }), 'm', ids()),

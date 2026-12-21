@@ -280,10 +280,11 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
       });
       panels()[0]?.receive({ type: 'autoHandoff', enabled: true });
       panels()[0]?.receive({ type: 'send', text: '依頼', model: 'm', mode: 'accept-edits' });
+      // `end`を送った後、同じ同期の処理の中で`finish`と`handoff`の冒頭（断りの文・確認）まで進む。
+      // `end`が見えた時点で判定は済んでいるので、時間で待たない
       await vi.waitFor(() =>
         expect(panels()[0]?.post).toHaveBeenCalledWith(expect.objectContaining({ type: 'end' })),
       );
-      await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
     it('ローカルの会話は、残りが0%でも自動の引き継ぎを動かさず、断りの文も出さない', async () => {
