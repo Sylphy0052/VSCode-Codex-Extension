@@ -2573,6 +2573,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     log,
     currentWindowPending,
     () => chatUsage.rows(),
+    () => antigravity.localSessions(),
   );
   sessionHubWriter.start();
   const sessionHubReader = new SessionHubReader(sessionHubRootDir, windowId, log);
@@ -2580,7 +2581,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   /** 全ウィンドウの開いている会話と、その接続先・モデル。 */
   const localInferenceUsers = () =>
     serverSessions(
-      [{ windowId, sessions: currentWindowSessions() }, ...sessionHubReader.getOthers()],
+      [
+        {
+          windowId,
+          sessions: currentWindowSessions(),
+          localSessions: antigravity.localSessions(),
+        },
+        ...sessionHubReader.getOthers(),
+      ],
       localInferenceSessions,
       readLocalInferenceEndpoints().endpoints,
     );
@@ -4095,7 +4103,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     }),
   );
   reportTarget.missionControl = () => missionControl.activeReportTarget();
-  antigravity.onSessionsChanged = () => refreshMissionControls();
+  antigravity.onSessionsChanged = () => {
+    refreshMissionControls();
+    // 手元のモデルで動く会話（Issue #2434）を、heartbeatを待たず他ウィンドウの使用中の判定へ伝える
+    sessionHubWriter.requestWrite();
+  };
   context.subscriptions.push(antigravity.registerConversations(missionControl, windowId));
   context.subscriptions.push(
     claudeChat.registerConversations(missionControl.conversations, windowId),

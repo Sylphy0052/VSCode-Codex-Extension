@@ -32,12 +32,12 @@ const STOP_BUTTON = '停止する';
  * ウィンドウの会話と、推論先を照合する前の会話は、会話ごとの推論先の記録と今の登録から補う。
  */
 export function serverSessions(
-  windows: readonly Pick<SharedWindowSessions, 'windowId' | 'sessions'>[],
+  windows: readonly Pick<SharedWindowSessions, 'windowId' | 'sessions' | 'localSessions'>[],
   store: Pick<LocalInferenceSessionStore, 'get'>,
   endpoints: readonly LocalInferenceEndpoint[],
 ): ServerSession[] {
-  return windows.flatMap(({ windowId, sessions }) =>
-    sessions.map(({ provider, threadId, title, activity, localBaseUrl }) => {
+  return windows.flatMap(({ windowId, sessions, localSessions = [] }) => [
+    ...sessions.map(({ provider, threadId, title, activity, localBaseUrl }) => {
       const selection = store.get(provider, threadId);
       const endpointId = selection?.endpointId;
       const baseUrl =
@@ -54,7 +54,20 @@ export function serverSessions(
         ...(selection === undefined ? {} : { modelId: selection.modelId }),
       };
     }),
-  );
+    // Antigravityの会話（Issue #2434）は、書いたウィンドウが接続先とモデルを引いて載せる
+    ...localSessions.map(
+      ({ provider, threadId, title, activity, localBaseUrl, modelId }): ServerSession => ({
+        windowId,
+        provider,
+        threadId,
+        title,
+        activity,
+        baseUrl: localBaseUrl,
+        ...(localBaseUrl === undefined ? { isEndpointUnknown: true } : {}),
+        ...(modelId === undefined ? {} : { modelId }),
+      }),
+    ),
+  ]);
 }
 
 /** 画面へ渡す形。ウィンドウや会話のIDは載せない。 */

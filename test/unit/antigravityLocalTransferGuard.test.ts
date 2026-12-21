@@ -20,6 +20,7 @@ const bridge = vi.hoisted(() => ({
   jailArgs: [] as unknown[][],
   disposePanel: vi.fn(),
   request: vi.fn(),
+  endpoints: [] as { id: string; label: string; baseUrl: string }[],
 }));
 const jailWrap = vi.hoisted(() => vi.fn());
 const panels = (): Panel[] => bridge.panels as Panel[];
@@ -94,6 +95,8 @@ vi.mock('../../src/config', () => ({
   readAutoHandoffSoftThresholdPercent: () => 40,
   readAutoHandoffBoundaryAction: () => 'start',
   readAutoHandoffOnHandoffPrompt: () => true,
+  // 推論先の登録（Issue #2434）。記録だけでローカルと分かる会話の接続先を引く
+  readLocalInferenceEndpoints: () => ({ endpoints: bridge.endpoints }),
 }));
 vi.mock('../../src/antigravity/reviewJail', () => ({
   createReviewJail: (...args: unknown[]) => {
@@ -215,6 +218,49 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
   }
   const tabId = (): string =>
     [...(chats as unknown as { tabs: Set<{ messagingId: string }> }).tabs][0]!.messagingId;
+
+  describe('モデルの削除と推論サーバーの停止で使用中に数える会話（Issue #2434）', () => {
+    it('推論先を持って始めた会話は、照合した接続先とモデルで、タブごとのIDで数える', async () => {
+      await open(false, { kind: 'new', local: { launch: LAUNCH } } as never);
+      expect(chats.localSessions()).toEqual([
+        {
+          provider: 'antigravity',
+          threadId: tabId(),
+          title: expect.any(String),
+          activity: 'idle',
+          localBaseUrl: LAUNCH.endpoint.baseUrl,
+          modelId: LAUNCH.modelId,
+        },
+      ]);
+    });
+
+    it('記録だけでローカルと分かる会話は、記録の推論先を登録から引く', async () => {
+      bridge.endpoints = [{ id: 'gpu', label: 'GPU', baseUrl: 'http://127.0.0.1:9' }];
+      await open(true);
+      vi.mocked(chats.local!.selectionOf).mockReturnValue({
+        endpointId: 'gpu',
+        modelId: 'm1',
+        modelDigest: 'd',
+      });
+      expect(chats.localSessions()).toEqual([
+        expect.objectContaining({ localBaseUrl: 'http://127.0.0.1:9', modelId: 'm1' }),
+      ]);
+    });
+
+    it('接続先もモデルも分からないローカルの会話も、数から落とさない', async () => {
+      bridge.endpoints = [];
+      await open(true);
+      const [use] = chats.localSessions();
+      expect(use).toMatchObject({ provider: 'antigravity', threadId: tabId() });
+      expect(use).not.toHaveProperty('localBaseUrl');
+      expect(use).not.toHaveProperty('modelId');
+    });
+
+    it('クラウドの会話は数えない', async () => {
+      await open(false);
+      expect(chats.localSessions()).toEqual([]);
+    });
+  });
 
   describe('ローカルと判定する条件', () => {
     it('記録に残っている会話は、タブがローカルの推論先を持たなくてもローカルとして扱う', async () => {

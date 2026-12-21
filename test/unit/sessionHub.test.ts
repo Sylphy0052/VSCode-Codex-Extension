@@ -255,6 +255,36 @@ describe('SessionHubWriter', () => {
     expect(await readdir(path.join(root, 'sessions'))).toEqual([`${windowId}.json`]);
   });
 
+  it('手元のモデルで動く会話の一覧を書く。渡さなければ書かない（Issue #2434）', async () => {
+    const windowId = randomUUID();
+    const local = {
+      provider: 'antigravity' as const,
+      threadId: 'a1',
+      title: 'agy',
+      activity: 'idle' as const,
+      localBaseUrl: 'http://127.0.0.1:9',
+      modelId: 'm1',
+    };
+    await new SessionHubWriter(
+      root,
+      windowId,
+      () => [],
+      makeLog(),
+      () => [],
+      undefined,
+      () => [local],
+    ).write();
+    const written = JSON.parse(await readFile(sessionsPath(windowId), 'utf8')) as {
+      localSessions?: unknown;
+    };
+    expect(written.localSessions).toEqual([local]);
+    const plain = randomUUID();
+    await new SessionHubWriter(root, plain, () => [], makeLog()).write();
+    expect(JSON.parse(await readFile(sessionsPath(plain), 'utf8'))).not.toHaveProperty(
+      'localSessions',
+    );
+  });
+
   it('書き込みに失敗してもwarnを残して例外にしない', async () => {
     // rootが通常ファイルなので、sessionsのmkdirがENOTDIRになる
     const blocker = path.join(root, 'blocker');
@@ -381,6 +411,39 @@ describe('SessionHubReader', () => {
     expect(others).toHaveLength(1);
     expect(others[0]?.windowId).toBe(other);
     expect(others[0]?.sessions.map((s) => s.threadId)).toEqual(['t1']);
+  });
+
+  it('手元のモデルで動く会話の一覧を読み、形の合わない要素は捨て、URLは正規化する（Issue #2434）', async () => {
+    const { reader, internals } = makeReader();
+    const other = randomUUID();
+    const base = { provider: 'antigravity', title: 'agy', activity: 'idle' };
+    await putSessionFile(other, {
+      ...fileBody(other, []),
+      localSessions: [
+        { ...base, threadId: 'ok', localBaseUrl: 'http://localhost:9/', modelId: 'm1' },
+        { ...base, threadId: 'remote', localBaseUrl: 'http://example.com:9' },
+        { ...base, threadId: 'codex', provider: 'codex' },
+        { ...base, threadId: 'bad', activity: 'unknown' },
+        { ...base },
+        'junk',
+      ],
+    });
+    await internals.reconcileAll();
+    const locals = reader.getOthers()[0]?.localSessions ?? [];
+    expect(locals.map((s) => [s.threadId, s.localBaseUrl, s.modelId])).toEqual([
+      // 既存の会話（`localBaseUrl`）と同じ正規化。末尾の`/`を落とす
+      ['ok', 'http://localhost:9', 'm1'],
+      // 読めないURLは捨てずに、接続先を特定できない会話として残す
+      ['remote', undefined, undefined],
+    ]);
+  });
+
+  it('localSessionsの無い古い版のファイルも読める', async () => {
+    const { reader, internals } = makeReader();
+    const other = randomUUID();
+    await putSessionFile(other, fileBody(other, [session('t1')]));
+    await internals.reconcileAll();
+    expect(reader.getOthers()[0]?.localSessions).toEqual([]);
   });
 
   it('自分のファイル・形の合わないファイル名・json以外は読まない', async () => {

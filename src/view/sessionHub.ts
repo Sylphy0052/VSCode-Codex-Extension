@@ -121,6 +121,25 @@ export interface SharedSession {
   localBaseUrl?: string | undefined;
 }
 
+/**
+ * 手元のモデルで動くAntigravityの会話（Issue #2434）。モデルの削除と推論サーバーの停止で、
+ * 使用中の会話を全ウィンドウで数えるのに使う。従来のセッション操作（`SharedSession`）には載せない。
+ */
+export interface SharedLocalSession {
+  provider: 'antigravity';
+  /** タブごとの連携用ID。接続前のタブは会話のIDを持たないため、会話のIDは使わない。 */
+  threadId: string;
+  title: string;
+  activity: SessionActivityState;
+  /** 接続先のURL。無ければ接続先を特定できない会話として、安全側に数える。 */
+  localBaseUrl?: string | undefined;
+  /** 会話が使うモデル。無ければ、どのモデルも使うものとして数える。 */
+  modelId?: string | undefined;
+}
+
+/** `SharedLocalSession`の`title`・`modelId`の上限（文字数）。 */
+const MAX_SHARED_LOCAL_TEXT_CHARS = 200;
+
 /** セッションで起動したskillの1件（Issue #2173）。 */
 export interface SharedSkillUse {
   name: string;
@@ -219,6 +238,8 @@ interface SharedSessionFile {
    */
   pending?: PendingItem[] | undefined;
   chatUsage?: McChatUsageRow[] | undefined;
+  /** 手元のモデルで動くAntigravityの会話（Issue #2434）。古い版のファイルには無い。 */
+  localSessions?: SharedLocalSession[] | undefined;
 }
 
 /** 読み込み側が扱う、他ウィンドウ1つ分のスナップショット。 */
@@ -229,6 +250,8 @@ export interface SharedWindowSessions {
   /** task runの質問と、従来のセッション操作に対応しない会話の待ち項目。 */
   pending?: PendingItem[] | undefined;
   chatUsage?: McChatUsageRow[] | undefined;
+  /** 手元のモデルで動くAntigravityの会話（Issue #2434）。古い版のウィンドウには無い。 */
+  localSessions?: SharedLocalSession[] | undefined;
 }
 
 /** heartbeatの間隔。状態変化時はこれを待たず、下の間引きの範囲で書く。 */
@@ -404,6 +427,38 @@ export function inlineText(value: unknown, max: number): string | undefined {
   return text === '' ? undefined : text;
 }
 
+/**
+ * 手元のモデルで動く会話の一覧（Issue #2434）を、形の合う要素だけ読む。使用中の判定に使うので、
+ * 接続先のURLが読めない要素も捨てずに「接続先を特定できない会話」として残す。
+ */
+export function parseSharedLocalSessions(value: unknown): SharedLocalSession[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown): SharedLocalSession[] => {
+    if (typeof item !== 'object' || item === null) return [];
+    const v = item as Record<string, unknown>;
+    const threadId = inlineText(v.threadId, MAX_SHARED_LOCAL_TEXT_CHARS);
+    if (
+      v.provider !== 'antigravity' ||
+      threadId === undefined ||
+      !ACTIVITY_STATES.includes(v.activity as SessionActivityState)
+    ) {
+      return [];
+    }
+    const localBaseUrl =
+      typeof v.localBaseUrl === 'string' ? normalizeLoopbackUrl(v.localBaseUrl) : undefined;
+    return [
+      {
+        provider: 'antigravity',
+        threadId,
+        title: inlineText(v.title, MAX_SHARED_LOCAL_TEXT_CHARS) ?? 'Antigravity',
+        activity: v.activity as SessionActivityState,
+        localBaseUrl,
+        modelId: inlineText(v.modelId, MAX_SHARED_LOCAL_TEXT_CHARS),
+      },
+    ];
+  });
+}
+
 function withOwnerWindow(items: readonly PendingItem[], windowId: string): PendingItem[] {
   return items.map((item) => ({ ...item, session: { ...item.session, windowId } }));
 }
@@ -448,6 +503,7 @@ function parseSharedSessionFile(raw: string, windowId: string): SharedSessionFil
     sessions,
     pending,
     chatUsage: readSharedChatUsage(v.chatUsage),
+    localSessions: parseSharedLocalSessions(v.localSessions),
   };
 }
 
@@ -500,6 +556,8 @@ export class SessionHubWriter {
     /** 会話に属さない待ち項目（task runの質問。Issue #2135）。省略時は書かない。 */
     private readonly getWindowPending: () => readonly PendingItem[] = () => [],
     private readonly getWindowChatUsage?: () => McChatUsageRow[],
+    /** 手元のモデルで動くAntigravityの会話（Issue #2434）。省略時は書かない。 */
+    private readonly getWindowLocalSessions?: () => readonly SharedLocalSession[],
   ) {
     this.filePath = path.join(sessionsDir(this.root), `${this.windowId}.json`);
   }
@@ -559,6 +617,7 @@ export class SessionHubWriter {
         sessions: [...this.getSessions()],
         pending: [...this.getWindowPending()],
         chatUsage: this.getWindowChatUsage?.(),
+        localSessions: this.getWindowLocalSessions && [...this.getWindowLocalSessions()],
       };
       try {
         await mkdir(sessionsDir(this.root), { recursive: true });
