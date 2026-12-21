@@ -729,8 +729,20 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       call({ type: 'antigravityCapabilities', threadId, cwd: cwdFull }),
     launch: (request) => {
       if (request.provider === 'antigravity') {
-        const { cwd, provider, prompt, worktree, draft, model, mode } = request;
-        return call({ type: 'launch', cwd, provider, prompt, worktree, draft, model, mode });
+        const { cwd, provider, prompt, worktree, draft, model, mode, localEndpoint, localModel } =
+          request;
+        return call({
+          type: 'launch',
+          cwd,
+          provider,
+          prompt,
+          worktree,
+          draft,
+          model,
+          mode,
+          localEndpoint,
+          localModel,
+        });
       }
       return call({
         type: 'launch',

@@ -22,13 +22,46 @@ describe('Antigravityの起動要求の検証（Issue #2653）', () => {
     expect(parseLaunchRequest({ ...base, model: '', mode: '', draft: ' ' })).toEqual(base);
   });
 
-  it.each(['effort', 'approval', 'preset', 'profile', 'localEndpoint', 'localModel'])(
+  it.each(['effort', 'approval', 'preset', 'profile'])(
     '対象外の項目は、項目名を付けて拒否する: %s',
     (key) => {
       const result = parseLaunchRequest({ ...base, [key]: 'x' });
       expect(result).toEqual(expect.stringContaining(key));
     },
   );
+
+  it('ローカルの推論先とモデルの組を受け取る（Issue #2671）', () => {
+    expect(
+      parseLaunchRequest({
+        ...base,
+        localEndpoint: 'ollama',
+        localModel: 'qwen3:1.7b',
+        mode: 'plan',
+      }),
+    ).toEqual({ ...base, localEndpoint: 'ollama', localModel: 'qwen3:1.7b', mode: 'plan' });
+  });
+
+  it.each([{ localEndpoint: 'ollama' }, { localModel: 'qwen3:1.7b' }])(
+    'ローカルの推論先とモデルの片方だけでは、クラウドで始めずに拒否する: %j',
+    (patch) => {
+      expect(parseLaunchRequest({ ...base, ...patch })).toBe(
+        'ローカルの推論先とモデルを両方選んでください',
+      );
+    },
+  );
+
+  it('ローカルの推論先とクラウドのモデルは同時に指定できない', () => {
+    expect(
+      parseLaunchRequest({ ...base, model: 'm', localEndpoint: 'ollama', localModel: 'q' }),
+    ).toBe('ローカルの推論先とモデルは同時に指定できません');
+  });
+
+  it.each([
+    { localEndpoint: 1, localModel: 'q' },
+    { localEndpoint: 'o', localModel: 'a\nb' },
+  ])('ローカルの推論先の不正な値は拒否する: %j', (patch) => {
+    expect(typeof parseLaunchRequest({ ...base, ...patch })).toBe('string');
+  });
 
   it.each([['bypass'], [1], [['auto']], [{}]])('知らない実行モードは拒否する: %j', (mode) => {
     expect(parseLaunchRequest({ ...base, mode })).toBe('実行モードの指定が不正です');
@@ -104,6 +137,27 @@ describe('Antigravityの会話を始める処理（Issue #2653）', () => {
       draft: '',
       canChoose: true,
     });
+  });
+
+  it('ローカルの推論先を、会話を開く側へ渡す（Issue #2671）', async () => {
+    await launchAntigravitySession(
+      {
+        provider: 'antigravity',
+        cwd: '/repo',
+        prompt: '依頼',
+        worktree: false,
+        localEndpoint: 'ollama',
+        localModel: 'qwen3:1.7b',
+      },
+      true,
+      deps,
+    );
+    expect(antigravity.launch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: '',
+        local: { endpointId: 'ollama', modelId: 'qwen3:1.7b' },
+      }),
+    );
   });
 
   it('始められないフォルダーでは、worktreeも会話も作らない', async () => {

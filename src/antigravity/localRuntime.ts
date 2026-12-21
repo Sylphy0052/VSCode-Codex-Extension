@@ -365,6 +365,7 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
   );
   const apiKey = randomBytes(MIN_KEY_CHARS / 2).toString('hex');
   let bridge: Awaited<ReturnType<typeof startGeminiBridge>> | undefined;
+  let created: string | undefined;
   try {
     bridge = await startGeminiBridge({
       baseUrl: launch.endpoint.baseUrl,
@@ -377,6 +378,7 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
       onFailure: input.onFailure,
     });
     const home = await prepareAgyHome(input.paths.homesDir, input.homeDir);
+    if (input.homeDir === undefined) created = home;
     const baseEnv = input.baseEnv ?? process.env;
     const to: Destination = { home, apiKey, bridgeUrl: bridge.url, proxyUrl: proxy.url };
     const env = agyLocalEnv(baseEnv, to);
@@ -404,7 +406,12 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
       },
     };
   } catch (error) {
-    await Promise.all([bridge?.close(), proxy.close()]);
+    // 作ったばかりのHOMEは会話の履歴を持たないので、起動できなければ残さない
+    await Promise.all([
+      bridge?.close(),
+      proxy.close(),
+      created === undefined ? undefined : removeAgyHome(input.paths.homesDir, created),
+    ]);
     throw error;
   }
 }

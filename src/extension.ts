@@ -1144,6 +1144,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   }
   chat.setLocalInferenceSessions(localInferenceSessions);
   claudeChat.setLocalInferenceSessions(localInferenceSessions);
+  antigravity.setLocalInferenceSessions(localInferenceSessions);
   // 会話ごとのモデルの自動選択（Issue #2426）
   const autoModel = {
     store: new AutoModelStore(autoModelFilePath(context.globalStorageUri.fsPath)),

@@ -20,7 +20,7 @@ const tick = async (): Promise<void> => {
 
 type Posted = Record<string, unknown>;
 
-async function openLaunchDialog(options: { browser?: boolean } = {}) {
+async function openLaunchDialog(options: { browser?: boolean; choices?: unknown } = {}) {
   const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     url: 'https://mc.test/',
@@ -63,6 +63,7 @@ async function openLaunchDialog(options: { browser?: boolean } = {}) {
       { path: '/w/app', key: '/w/app', label: 'app', source: 'history' },
       { path: '/w/other', key: '/w/other', label: 'other', source: 'history' },
     ],
+    ...(options.choices === undefined ? {} : { choices: options.choices }),
   });
   const dialog = window.document.querySelector('[role="dialog"]') as HTMLElement;
   const clickButton = async (text: string): Promise<void> => {
@@ -236,5 +237,65 @@ describe('起動画面のAntigravityの欄（Issue #2653）', () => {
     const d = await openLaunchDialog({ browser });
     await d.clickButton('Antigravity');
     expect([...(d.field(MODE)?.options ?? [])].map((o) => o.value)).toEqual(expected);
+  });
+});
+
+describe('起動画面のAntigravityのローカルの推論先（Issue #2671）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const list = {
+    models: [],
+    efforts: [],
+    approvals: [],
+    current: { model: '', effort: '', approval: '' },
+  };
+  const choices = {
+    providers: { codex: list, claude: list },
+    presets: [],
+    localEndpoints: [
+      {
+        id: 'ollama',
+        label: '手元のOllama',
+        baseUrl: 'http://127.0.0.1:11434',
+        models: [{ id: 'qwen3:1.7b', digest: 'd', status: 'installed' }],
+        observedAt: 0,
+      },
+    ],
+    defaults: {},
+  };
+
+  it('推論先とモデルを選ぶと、クラウドのモデルを付けずにローカルの組で起動を求める', async () => {
+    const d = await openLaunchDialog({ choices });
+    await d.clickButton('Antigravity');
+    await d.deliver({
+      type: 'reply',
+      seq: d.last('antigravityModels')?.seq,
+      ok: true,
+      antigravityModels: [{ id: 'm-1', label: 'Model One' }],
+    });
+    await d.choose(d.field('Antigravityのモデル'), 'm-1');
+    await d.choose(d.field('Antigravityの推論先'), 'ollama');
+    expect(d.field('Antigravityのモデル')?.closest('label')?.hidden).toBe(true);
+    await d.choose(d.field('Antigravityのローカルのモデル'), 'qwen3:1.7b');
+    await d.submit();
+
+    const sent = d.last('launch');
+    expect(sent).toMatchObject({
+      provider: 'antigravity',
+      localEndpoint: 'ollama',
+      localModel: 'qwen3:1.7b',
+    });
+    expect(sent?.['model']).toBeUndefined();
+  });
+
+  it('推論先の登録が無ければ、推論先の欄を出さない', async () => {
+    const d = await openLaunchDialog();
+    await d.clickButton('Antigravity');
+    expect(d.field('Antigravityの推論先')).toBeNull();
   });
 });

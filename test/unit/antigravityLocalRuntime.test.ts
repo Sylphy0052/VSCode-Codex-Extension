@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,7 +9,9 @@ import {
   pinVerifiedAgy,
   prepareAgyHome,
   removeAgyHome,
+  startAgyLocalRuntime,
 } from '../../src/antigravity/localRuntime';
+import type { LocalLaunch } from '../../src/localInference/launch';
 
 const TO = {
   home: '/store/homes/h-1',
@@ -180,5 +182,51 @@ describe('隔離HOME', () => {
     expect(readFileSync(join(copied, 'history.json'), 'utf8')).toBe('h');
     await removeAgyHome(homesDir, copied);
     expect(readFileSync(join(from, 'history.json'), 'utf8')).toBe('h');
+  });
+});
+
+describe('startAgyLocalRuntime（Issue #2671）', () => {
+  const launch: LocalLaunch = {
+    endpoint: { id: 'ollama', label: 'Ollama', baseUrl: 'http://127.0.0.1:9' },
+    modelId: 'qwen3:1.7b',
+    modelDigest: 'd',
+    contextTokens: 8192,
+  };
+
+  function input(readVersion: () => Promise<string | undefined>) {
+    const dir = scratch();
+    const userAgy = join(dir, 'agy');
+    writeFileSync(userAgy, 'binary');
+    const paths = { binDir: join(dir, 'bin'), homesDir: join(dir, 'homes') };
+    return { launch, userAgy, paths, onFailure: () => undefined, baseEnv: {}, readVersion };
+  }
+
+  it('写したagyを、隔離HOMEと推論先だけへの接続で起動する組み替えを返す', async () => {
+    const given = input(() => Promise.resolve('1.6.1'));
+    const runtime = await startAgyLocalRuntime(given);
+    try {
+      const command = runtime.wrap(given.userAgy, ['acp']);
+      expect(command.file).not.toBe(given.userAgy);
+      expect(command.file.startsWith(given.paths.binDir)).toBe(true);
+      expect(command.args).toEqual(['acp', '--disable-telemetry']);
+      expect(command.env?.HOME).toBe(runtime.homeDir);
+      expect(runtime.homeDir.startsWith(given.paths.homesDir)).toBe(true);
+      expect(runtime.version).toBe('1.6.1');
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('確かめていない版では起動せず、作った隔離HOMEも残さない', async () => {
+    const given = input(() => Promise.resolve('9.9.9'));
+    await expect(startAgyLocalRuntime(given)).rejects.toThrow();
+    expect(readdirSync(given.paths.homesDir)).toEqual([]);
+  });
+
+  it('再開で渡した隔離HOMEは、起動できなくても消さない', async () => {
+    const given = input(() => Promise.resolve(undefined));
+    const home = await prepareAgyHome(given.paths.homesDir);
+    await expect(startAgyLocalRuntime({ ...given, homeDir: home })).rejects.toThrow();
+    expect(existsSync(home)).toBe(true);
   });
 });

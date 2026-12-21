@@ -231,7 +231,8 @@ export class Acp {
       killWithEscalation(this.proc);
     this.events.closed(reason);
   }
-  dispose() {
-    this.close('接続を閉じました。');
+  /** 接続を閉じる。`reason`は会話の画面に出す理由。 */
+  dispose(reason = '接続を閉じました。') {
+    this.close(reason);
   }
 }

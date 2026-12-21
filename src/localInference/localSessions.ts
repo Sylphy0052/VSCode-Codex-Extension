@@ -1,4 +1,3 @@
-import type { ProviderId } from '../provider/id';
 import type { LocalInferenceEndpoint } from './endpoint';
 import { reasonOf } from './errorText';
 import {
@@ -7,7 +6,11 @@ import {
   type LocalLaunch,
   type LocalLaunchResult,
 } from './launch';
-import type { LocalInferenceSelection, LocalInferenceSessionStore } from './sessionStore';
+import type {
+  LocalInferenceOwner,
+  LocalInferenceSelection,
+  LocalInferenceSessionStore,
+} from './sessionStore';
 
 export interface LocalSessionsDeps {
   endpoints: () => readonly LocalInferenceEndpoint[];
@@ -42,7 +45,7 @@ export class LocalSessions {
   protected readonly decisions = new Map<string, 'cloud' | LocalLaunch>();
 
   constructor(
-    private readonly provider: ProviderId,
+    private readonly provider: LocalInferenceOwner,
     private readonly baseDeps: LocalSessionsDeps,
   ) {}
 
@@ -113,7 +116,7 @@ export class LocalSessions {
   }
 
   /** 照合を終えた推論先を、会話のものとして保存する。会話の内容を送る前に呼ぶ。 */
-  async adopt(sessionId: string, launch: LocalLaunch): Promise<void> {
+  async adopt(sessionId: string, launch: LocalLaunch, home?: string): Promise<void> {
     if (this.store === undefined) {
       throw new Error('ローカル推論の会話の記録先がありません');
     }
@@ -121,6 +124,7 @@ export class LocalSessions {
       endpointId: launch.endpoint.id,
       modelId: launch.modelId,
       modelDigest: launch.modelDigest,
+      ...(home === undefined ? {} : { home }),
     });
     this.decisions.set(sessionId, launch);
   }

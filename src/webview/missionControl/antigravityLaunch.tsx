@@ -2,9 +2,13 @@ import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { AGY_MODES, isBrowserAgyMode } from '../../antigravity/protocol';
 import type { Bridge, ReplyResult } from './bridge';
-import type { McAntigravityLaunchRequest } from './protocol';
+import { LOCAL_MODEL_STATUS_LABELS } from './localModels';
+import type { McAntigravityLaunchRequest, McLocalEndpoint } from './protocol';
 
-export type AntigravitySettings = Pick<McAntigravityLaunchRequest, 'model' | 'mode'>;
+export type AntigravitySettings = Pick<
+  McAntigravityLaunchRequest,
+  'model' | 'mode' | 'localEndpoint' | 'localModel'
+>;
 
 /**
  * Antigravityで使えるモデルを聞く（Issue #2653）。`agy models`は時間がかかるので、
@@ -37,8 +41,12 @@ export function AntigravityFields(props: {
   value: AntigravitySettings;
   disabled: boolean;
   onChange: (next: AntigravitySettings) => void;
+  /** ローカルの推論先（Issue #2671）。登録があるときだけ選択欄を出す。 */
+  localEndpoints?: readonly McLocalEndpoint[];
 }): JSX.Element {
   const { models, value, onChange } = props;
+  const localEndpoints = props.localEndpoints ?? [];
+  const endpoint = localEndpoints.find((e) => e.id === value.localEndpoint);
   const modes = AGY_MODES.filter(([id]) => !props.browser || isBrowserAgyMode(id));
   const mode = modes.find(([id]) => id === (value.mode ?? ''));
   const list = models?.antigravityModels ?? [];
@@ -53,7 +61,53 @@ export function AntigravityFields(props: {
   return (
     <>
       <div class="launch-grid">
-        <label>
+        {localEndpoints.length === 0 ? null : (
+          <label>
+            推論先
+            <select
+              class="text-input"
+              aria-label="Antigravityの推論先"
+              value={value.localEndpoint ?? ''}
+              disabled={props.disabled}
+              onChange={(e) =>
+                // クラウドのモデルの選択は、ローカルの推論先では使わない
+                onChange({
+                  ...(value.mode === undefined ? {} : { mode: value.mode }),
+                  localEndpoint: e.currentTarget.value || undefined,
+                })
+              }
+            >
+              <option value="">外部のモデル（Antigravity）</option>
+              {localEndpoints.map((e) => (
+                <option key={e.id} value={e.id}>
+                  ローカル: {e.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {endpoint === undefined ? null : (
+          <label>
+            ローカルのモデル
+            <select
+              class="text-input"
+              aria-label="Antigravityのローカルのモデル"
+              value={value.localModel ?? ''}
+              disabled={props.disabled || endpoint.models.length === 0}
+              onChange={(e) =>
+                onChange({ ...value, localModel: e.currentTarget.value || undefined })
+              }
+            >
+              <option value="">選んでください</option>
+              {endpoint.models.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.id} — {LOCAL_MODEL_STATUS_LABELS[model.status]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label hidden={value.localEndpoint !== undefined}>
           モデル
           <select
             class="text-input"

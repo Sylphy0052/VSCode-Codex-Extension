@@ -29,7 +29,16 @@ import {
   setChatProsConsEnabled,
   setChatTurnSummaryEnabled,
   readChatRenderMarkdownConfig,
+  readLocalInferenceEndpoints,
 } from '../config';
+import type { LocalInferenceChoice } from '../localInference/launch';
+import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
+import {
+  AntigravityLocalSessions,
+  describeAntigravityLocal,
+  type AntigravityLocalPlan,
+} from './localChat';
+import type { AgyLocalRuntime } from './localRuntime';
 import { captureHtmlReportTurn, linkReportSession, reportChat } from '../htmlReport';
 import { AttachmentBox } from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
@@ -221,6 +230,8 @@ type Source = (
       review?: { modelId: string; title: string };
       /** 起動画面から始める会話（Issue #2653）。 */
       launch?: AntigravityLaunch;
+      /** ローカルのモデルで動かす会話（Issue #2671）。照合を済ませた推論先。 */
+      local?: AntigravityLocalPlan;
     }
   | { kind: 'load' | 'fork'; sessionId: string }
 ) &
@@ -256,7 +267,18 @@ export class AntigravityChats {
   unreadNotifications?: UnreadNotifications;
   /** 担当CLIの交代（Issue #2428）の記録。送信を断るときに見る。 */
   takeoverOwners?: TakeoverOwners;
+  /** ローカルのモデルで動かす会話の推論先（Issue #2671）。記録先を渡すまでは使えない。 */
+  local?: AntigravityLocalSessions;
   private readonly tabs = new Set<Chat>();
+
+  setLocalInferenceSessions(store: LocalInferenceSessionStore): void {
+    const local = new AntigravityLocalSessions({
+      endpoints: () => readLocalInferenceEndpoints().endpoints,
+      storageDir: this.context.globalStorageUri.fsPath,
+    });
+    local.setStore(store);
+    this.local = local;
+  }
   private readonly conversations = new Set<AntigravityConversation>();
 
   /** 画面（VS Code版・ブラウザーのタブ）ごとに呼ぶ。返り値を破棄すると、その画面の会話を閉じる。 */
@@ -710,11 +732,25 @@ export class AntigravityChats {
    * `background`なら、見ているタブからフォーカスを奪わずに開く（複数案の比較。Issue #2439）。
    */
   async launch(
-    input: AntigravityLaunch & { cwd: string; draft: string; background?: boolean },
+    input: AntigravityLaunch & {
+      cwd: string;
+      draft: string;
+      background?: boolean;
+      /** ローカルのモデルで動かすときの推論先（Issue #2671）。 */
+      local?: LocalInferenceChoice;
+    },
   ): Promise<string> {
-    const { cwd, draft, background, ...launch } = input;
+    const { cwd, draft, background, local: choice, ...launch } = input;
     const problem = this.findLaunchProblem(cwd);
     if (problem !== undefined) throw new Error(problem);
+    let local: AntigravityLocalPlan | undefined;
+    if (choice !== undefined) {
+      if (this.local === undefined) throw new Error('ローカル推論の会話の記録先がありません');
+      // 照合できなければ、クラウドの既定へ切り替えずに断る
+      const prepared = await this.local.prepareNew(choice);
+      if (!prepared.ok) throw new Error(prepared.message);
+      local = prepared.local;
+    }
     // `preserveFocus`だけでは作ったタブがグループの表示中になり、見ていたタブが隠れる。
     // Codex・Claudeの背面起動と同じく、作成直後に見ていたタブを表示し直す（Issue #1699）
     const plan = background === true ? planBackgroundOpen(vscode.ViewColumn.Active) : undefined;
@@ -732,7 +768,12 @@ export class AntigravityChats {
         `Antigravityのタブを背面で開いた後、見ていたタブを表示し直せませんでした: ${e instanceof Error ? e.message : String(e)}`,
       );
     });
-    const chat = this.attach(panel, cwd, { kind: 'new', launch }, draft);
+    const chat = this.attach(
+      panel,
+      cwd,
+      { kind: 'new', launch, ...(local === undefined ? {} : { local }) },
+      draft,
+    );
     try {
       return await chat.startLaunch();
     } catch (error) {
@@ -894,6 +935,8 @@ class Chat implements ActiveComposerTarget {
   /** 追加するリポジトリを変えて開き直している途中か。重ねて開き直さないため。 */
   private reopening = false;
   private autoModelHelper: AgyAutoModel | undefined;
+  /** ローカルのモデルで動いている会話の推論先（Issue #2671）。モデルの切り替えと外部連携を止める。 */
+  private localPlan: AntigravityLocalPlan | undefined;
   /** 画面の準備ができるまでの通知。レビューの会話は画面を待たずに始めるため、溜めて後で渡す。 */
   private beforeReady: Event[] | undefined;
   private get reviewSource() {
@@ -1012,7 +1055,7 @@ class Chat implements ActiveComposerTarget {
    */
   private autoModel(): AgyAutoModel | undefined {
     const store = this.manager.autoModelStore;
-    if (!store || this.reviewSource) return undefined;
+    if (!store || this.reviewSource || this.localPlan) return undefined;
     this.autoModelHelper ??= new AgyAutoModel(
       {
         sessionId: () => this.sessionId,
@@ -1291,6 +1334,8 @@ class Chat implements ActiveComposerTarget {
 
   private servers(caps: Fields) {
     if (this.source.kind !== 'new' || !this.source.messaging) return [];
+    // 会話間連携は、ローカルの会話の内容を他の会話（クラウドのモデル）へ渡せてしまう
+    if (this.localPlan) throw new Error('ローカルのモデルの会話では、会話間連携を使えません。');
     if (
       !this.manager.messaging ||
       !readSessionMessagingEnabled() ||
@@ -1771,17 +1816,65 @@ class Chat implements ActiveComposerTarget {
     const readOnly = readOnlyRealPaths(result.grants);
     if (readOnly.length) this.jail = createRootJail(readOnly);
   }
+  /**
+   * 会話の推論先を決める（Issue #2671）。ローカルの会話なら照合を済ませた推論先、クラウドの会話なら
+   * `undefined`。ローカルの会話を照合できなければ、クラウドで開かずに例外を投げる。
+   */
+  private async prepareLocalPlan(): Promise<AntigravityLocalPlan | undefined> {
+    const { source } = this;
+    if (source.kind === 'new') return source.local;
+    const sessions = this.manager.local;
+    if (!sessions) return undefined;
+    const prepared = await sessions.prepareExisting(
+      source.sessionId,
+      source.kind,
+      this.abort.signal,
+    );
+    if (!prepared.ok) throw new Error(prepared.message);
+    return prepared.local;
+  }
+
   private async connect() {
     const file = executable();
     const review = this.reviewSource;
     await this.mcp.captureSettings(this.cwd);
     if (this.abort.signal.aborted) return;
     check(this.cwd);
+    const sessions = this.manager.local;
+    const local = (this.localPlan = await this.prepareLocalPlan());
+    // 分岐のために写した履歴は、会話を記録するまで持ち主がいない
+    let recorded = this.source.kind === 'load';
+    const discardHome = (home: string | undefined) => {
+      if (recorded || home === undefined || !sessions) return;
+      sessions.discardHome(home).catch((e: unknown) => {
+        this.manager.log.warn(`ローカルの会話の隔離HOMEを片付けられませんでした: ${reason(e)}`);
+      });
+    };
+    if (this.abort.signal.aborted) {
+      discardHome(local?.homeDir);
+      return;
+    }
     const receiving = this.takeoverPhase === 'receiving';
+    if (local && (review || receiving)) {
+      discardHome(local.homeDir);
+      throw new Error('ローカルのモデルの会話は、この開き方に対応していません。');
+    }
     // 交代先は受領まで、レビューと同じ隔離に入れ、MCPの設定も隠す（Issue #2428）
     if (review || receiving) this.jail = createReviewJail(homedir(), this.cwd, receiving);
     else this.prepareRoots();
     let current: Acp | undefined;
+    let runtime: AgyLocalRuntime | undefined;
+    const closeRuntime = () => {
+      const opened = runtime;
+      runtime = undefined;
+      if (!opened) return;
+      opened.close().then(
+        () => discardHome(opened.homeDir),
+        (e: unknown) => {
+          this.manager.log.warn(`ローカルの会話の変換を閉じられませんでした: ${reason(e)}`);
+        },
+      );
+    };
     const events: ConstructorParameters<typeof Acp>[2] = {
       update: (p) => {
         if (this.sessionId && p.sessionId !== this.sessionId) return;
@@ -1888,6 +1981,7 @@ class Chat implements ActiveComposerTarget {
         return choice;
       },
       closed: (text) => {
+        closeRuntime();
         this.questions.cancel();
         this.review?.closed(text);
         // 切断後のタブが再開を妨げないよう、履歴の控えを残してIDを解放する。
@@ -1903,10 +1997,30 @@ class Chat implements ActiveComposerTarget {
         this.post({ type: 'fatal', text });
       },
     };
-    const acp =
-      (this.acp =
-      current =
-        new Acp(file, this.cwd, this.runSpans.wrap(events), this.jail?.wrap));
+    if (local) {
+      if (!sessions) throw new Error('ローカル推論の会話の記録先がありません');
+      try {
+        // 推論先の失敗・推論先以外への接続を検出したら、agyを止めて理由を画面に出す
+        runtime = await sessions.start(local, file, (message) => current?.dispose(message));
+      } catch (e) {
+        discardHome(local.homeDir);
+        throw e;
+      }
+      if (this.abort.signal.aborted) {
+        closeRuntime();
+        return;
+      }
+    }
+    let acp: Acp;
+    try {
+      acp =
+        this.acp =
+        current =
+          new Acp(file, this.cwd, this.runSpans.wrap(events), runtime?.wrap ?? this.jail?.wrap);
+    } catch (e) {
+      closeRuntime();
+      throw e;
+    }
     this.availableCommands = undefined;
     this.injectedMcp = [];
     const caps = await acp.initialize();
@@ -1917,8 +2031,12 @@ class Chat implements ActiveComposerTarget {
     if (this.rootGrants.length && !this.rootsSupported)
       throw new Error('このCLIでは会話にリポジトリを追加できません。');
     if (this.abort.signal.aborted) return;
+    // 助言役はクラウドのモデルなので、ローカルの会話には付けない
     this.advisor = await openAntigravityAdvisor(
-      !review && this.takeoverPhase !== 'receiving' && record(caps.mcpCapabilities).http === true,
+      !review &&
+        !local &&
+        this.takeoverPhase !== 'receiving' &&
+        record(caps.mcpCapabilities).http === true,
       cwd,
       () => {
         if (
@@ -1960,6 +2078,11 @@ class Chat implements ActiveComposerTarget {
     )
       throw new Error('会話IDを取得できませんでした。');
     this.sessionId = id;
+    // 内容を送る前に、ローカルの会話であることを記録する。記録できなければ始めない
+    if (local && runtime && !recorded) {
+      await sessions?.record(id, local, runtime.homeDir);
+      recorded = true;
+    }
     const models = record(result.models),
       modes = record(result.modes);
     const state: State = (this.state = {
@@ -1984,6 +2107,14 @@ class Chat implements ActiveComposerTarget {
       fork: Boolean(record(caps.sessionCapabilities).fork),
       image: record(caps.promptCapabilities).image === true,
     });
+    if (local) {
+      // CLIが示すのはクラウドのモデル名。実際に答えるのは照合したローカルのモデルだけ
+      const { modelId, endpoint, acceptsImages } = local.launch;
+      state.model = modelId;
+      state.models = [{ id: modelId, name: `${modelId}（ローカル）`, description: endpoint.label }];
+      state.image = state.image && acceptsImages === true;
+      state.local = describeAntigravityLocal(local.launch, cwd);
+    }
     this.noteSettings(state, startTrail(source.kind === 'new' ? 'cliDefault' : 'restored', state));
     const continuation = source.kind === 'new' ? source.continuation : undefined;
     if (source.kind === 'new' && source.sidebar) {
@@ -2060,8 +2191,8 @@ class Chat implements ActiveComposerTarget {
         type: 'error',
         text: '会話で利用できるモデルがありません。' + loginHint,
       });
-    // 一覧との照合は隔離の外でagyを動かす。モデルを固定したレビューの会話と交代先には要らない
-    if (review || this.takeoverPhase) return;
+    // 一覧との照合は隔離の外でagyを動かす。モデルを固定したレビューの会話・交代先・ローカルの会話には要らない
+    if (review || this.takeoverPhase || local) return;
     try {
       const all = await cliModels(file, cwd, this.abort.signal);
       state.cliOnly = [...all]
@@ -2394,7 +2525,11 @@ class Chat implements ActiveComposerTarget {
     origin: 'conversation' | 'list' | 'autoModel',
   ) {
     const sessionId = this.sessionId;
-    if (!(type === 'model' ? state.models : state.modes).some((o) => o.id === value)) {
+    // ローカルの会話のモデルは、照合した1つに固定する（CLIへ別のモデル名を渡さない）
+    if (
+      (type === 'model' && this.localPlan) ||
+      !(type === 'model' ? state.models : state.modes).some((o) => o.id === value)
+    ) {
       this.activity();
       return;
     }
