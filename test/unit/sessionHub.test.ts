@@ -488,16 +488,31 @@ describe('SessionHubReader', () => {
     ]);
   });
 
-  it(`ローカルのモデルで動く会話は1ウィンドウ${MAX_SHARED_LOCAL_SESSIONS}件までを読む（Issue #2434）`, () => {
-    const items = Array.from({ length: MAX_SHARED_LOCAL_SESSIONS + 5 }, (_, i) => ({
+  it(`ローカルのモデルで動く会話は${MAX_SHARED_LOCAL_SESSIONS}件までにし、超えた分は接続先もモデルも不明な1件にまとめる（Issue #2434）`, () => {
+    const valid = (i: number, activity = 'idle') => ({
       provider: 'antigravity',
       threadId: `t${i}`,
       title: 'agy',
-      activity: 'idle',
-    }));
-    const parsed = parseSharedLocalSessions(items);
+      activity,
+      localBaseUrl: 'http://127.0.0.1:9',
+      modelId: 'm1',
+    });
+    // 形の合わない要素が先頭に並んでも、後ろの会話を落とさない
+    const junk = Array.from({ length: MAX_SHARED_LOCAL_SESSIONS }, () => 'junk');
+    const fits = Array.from({ length: MAX_SHARED_LOCAL_SESSIONS }, (_, i) => valid(i));
+    expect(parseSharedLocalSessions([...junk, ...fits])).toHaveLength(MAX_SHARED_LOCAL_SESSIONS);
+
+    const over = [...fits, valid(100), valid(101, 'running')];
+    const parsed = parseSharedLocalSessions(over);
     expect(parsed).toHaveLength(MAX_SHARED_LOCAL_SESSIONS);
-    expect(parsed.at(-1)?.threadId).toBe(`t${MAX_SHARED_LOCAL_SESSIONS - 1}`);
+    expect(parsed.at(-2)?.threadId).toBe(`t${MAX_SHARED_LOCAL_SESSIONS - 2}`);
+    // 上限の最後の1件と、超えた2件の計3件をまとめる。接続先とモデルが無いので、全推論先・全モデルで使用中に数える
+    expect(parsed.at(-1)).toEqual({
+      provider: 'antigravity',
+      threadId: 'overflow',
+      title: 'ほか3件の会話',
+      activity: 'running',
+    });
   });
 
   it('localSessionsの無い古い版のファイルも読める', async () => {

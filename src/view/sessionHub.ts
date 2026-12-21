@@ -140,8 +140,8 @@ export interface SharedLocalSession {
 /** `SharedLocalSession`の`threadId`・`title`・`modelId`の上限（文字数）。 */
 const MAX_SHARED_LOCAL_TEXT_CHARS = 200;
 /**
- * 1ウィンドウ分の`SharedLocalSession`を読む上限（件数）。壊れた・巨大なファイルで処理と表示が
- * 膨らまないようにする。1ウィンドウで開くタブの数としては十分に大きい。
+ * 1ウィンドウ分の`SharedLocalSession`を読む上限（件数）。壊れた・巨大なファイルで使用中の会話の
+ * 一覧と表示が膨らまないようにする。1ウィンドウで開くタブの数としては十分に大きい。
  */
 export const MAX_SHARED_LOCAL_SESSIONS = 100;
 
@@ -435,36 +435,47 @@ export function inlineText(value: unknown, max: number): string | undefined {
 /**
  * ローカルのモデルで動く会話の一覧（Issue #2434）を、形の合う要素だけ読む。使用中の判定に使うので、
  * 接続先のURLが読めない要素も捨てずに「接続先を特定できない会話」として残す。
- * 先頭から`MAX_SHARED_LOCAL_SESSIONS`件までを見る。
+ * 形の合う要素が`MAX_SHARED_LOCAL_SESSIONS`件を超えたら、超えた分を接続先もモデルも分からない
+ * 会話1件にまとめる。どの推論先・モデルでも使用中に数えられ、数え落とさない。
  */
 export function parseSharedLocalSessions(value: unknown): SharedLocalSession[] {
   if (!Array.isArray(value)) return [];
-  return value
-    .slice(0, MAX_SHARED_LOCAL_SESSIONS)
-    .flatMap((item: unknown): SharedLocalSession[] => {
-      if (typeof item !== 'object' || item === null) return [];
-      const v = item as Record<string, unknown>;
-      const threadId = inlineText(v.threadId, MAX_SHARED_LOCAL_TEXT_CHARS);
-      if (
-        v.provider !== 'antigravity' ||
-        threadId === undefined ||
-        !ACTIVITY_STATES.includes(v.activity as SessionActivityState)
-      ) {
-        return [];
-      }
-      const localBaseUrl =
-        typeof v.localBaseUrl === 'string' ? normalizeLoopbackUrl(v.localBaseUrl) : undefined;
-      return [
-        {
-          provider: 'antigravity',
-          threadId,
-          title: inlineText(v.title, MAX_SHARED_LOCAL_TEXT_CHARS) ?? 'Antigravity',
-          activity: v.activity as SessionActivityState,
-          localBaseUrl,
-          modelId: inlineText(v.modelId, MAX_SHARED_LOCAL_TEXT_CHARS),
-        },
-      ];
-    });
+  const parsed = value.flatMap((item: unknown): SharedLocalSession[] => {
+    if (typeof item !== 'object' || item === null) return [];
+    const v = item as Record<string, unknown>;
+    const threadId = inlineText(v.threadId, MAX_SHARED_LOCAL_TEXT_CHARS);
+    if (
+      v.provider !== 'antigravity' ||
+      threadId === undefined ||
+      !ACTIVITY_STATES.includes(v.activity as SessionActivityState)
+    ) {
+      return [];
+    }
+    const localBaseUrl =
+      typeof v.localBaseUrl === 'string' ? normalizeLoopbackUrl(v.localBaseUrl) : undefined;
+    return [
+      {
+        provider: 'antigravity',
+        threadId,
+        title: inlineText(v.title, MAX_SHARED_LOCAL_TEXT_CHARS) ?? 'Antigravity',
+        activity: v.activity as SessionActivityState,
+        localBaseUrl,
+        modelId: inlineText(v.modelId, MAX_SHARED_LOCAL_TEXT_CHARS),
+      },
+    ];
+  });
+  if (parsed.length <= MAX_SHARED_LOCAL_SESSIONS) return parsed;
+  const kept = parsed.slice(0, MAX_SHARED_LOCAL_SESSIONS - 1);
+  const rest = parsed.slice(MAX_SHARED_LOCAL_SESSIONS - 1);
+  return [
+    ...kept,
+    {
+      provider: 'antigravity',
+      threadId: 'overflow',
+      title: `ほか${rest.length}件の会話`,
+      activity: rest.some((s) => s.activity === 'running') ? 'running' : 'idle',
+    },
+  ];
 }
 
 function withOwnerWindow(items: readonly PendingItem[], windowId: string): PendingItem[] {

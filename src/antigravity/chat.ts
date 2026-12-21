@@ -844,8 +844,6 @@ export class AntigravityChats {
   private attach(panel: vscode.WebviewPanel, cwd: string, source: Source, draft: string): Chat {
     const chat = new Chat(panel, cwd, source, draft, this, this.context.extensionUri);
     this.tabs.add(chat);
-    // 接続前のローカルの会話も使用中に数えるため、開いた時点で他ウィンドウへ伝える（Issue #2434）
-    this.onSessionsChanged?.();
     panel.onDidDispose(() => {
       const endpoint = chat.endpoint();
       if (endpoint) this.onSessionEnded?.(endpoint);
@@ -854,6 +852,9 @@ export class AntigravityChats {
       chat.dispose();
       this.onSessionsChanged?.();
     });
+    // 接続前のローカルの会話も使用中に数えるため、開いた時点で他ウィンドウへ伝える（Issue #2434）。
+    // 通知が投げてもタブを片付けられるよう、閉じたときの処理を登録してから呼ぶ
+    this.onSessionsChanged?.();
     return chat;
   }
   sidebarData(section: 'agyModels' | 'agyAccount' | 'agyMcp', signal: AbortSignal) {

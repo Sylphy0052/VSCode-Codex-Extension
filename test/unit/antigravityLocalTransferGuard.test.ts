@@ -279,6 +279,9 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
 
     it('応答中の会話は、使用中の状態をrunningで渡す', async () => {
       await open(false, { kind: 'new', local: { launch: LAUNCH } } as never);
+      expect(chats.localSessions()).toEqual([expect.objectContaining({ activity: 'idle' })]);
+      // 制約: 応答中の数（`turns`）を直接立てて、`localUse()`の分岐だけを確かめる。
+      // 送信で`turns`が増えることは、このテストでは通していない
       (chats as unknown as { tabs: Set<{ turns: number }> }).tabs.forEach((t) => (t.turns = 1));
       expect(chats.localSessions()).toEqual([expect.objectContaining({ activity: 'running' })]);
     });
