@@ -2532,7 +2532,6 @@ class Chat implements ActiveComposerTarget {
     for (const text of files.skipped) this.post({ type: 'error', text });
   }
 
-  /** 開始時の指定を適用し、適用できた設定の経路を記録する。途中で失敗しても届いた分は記録する。 */
   /**
    * 「新しい会話」と「ここから分岐」で、この会話から新しい会話を開く（Issue #2676）。ローカルの
    * 会話なら、同じ推論先とモデルを照合し直してローカルの会話として開く。照合できなければ、外部の
@@ -2582,6 +2581,7 @@ class Chat implements ActiveComposerTarget {
     return stored && { endpointId: stored.endpointId, modelId: stored.modelId };
   }
 
+  /** 開始時の指定を適用し、適用できた設定の経路を記録する。途中で失敗しても届いた分は記録する。 */
   private async applyRequested(
     acp: Acp,
     state: State,

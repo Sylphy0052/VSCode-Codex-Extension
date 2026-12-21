@@ -134,6 +134,8 @@ const LAUNCH = {
   modelDigest: 'd1',
   contextTokens: 8192,
 };
+/** 照合し直した推論先。照合のたびに文脈の上限などを取り直すので、元の`LAUNCH`とは別の値にする。 */
+const PREPARED = { ...LAUNCH, contextTokens: 32768 };
 const goalPlan = {
   initialPrompt: '初回',
   continuePrompt: '続き',
@@ -154,12 +156,10 @@ function fakeLocal(stay: (id: string) => boolean) {
     }),
     record: vi.fn(async () => undefined),
     discardHome: async () => undefined,
-    prepareNew: vi.fn(async () => ({ ok: true, local: { launch: PREPARED } })),
+    prepareNew: vi.fn(async (): Promise<unknown> => ({ ok: true, local: { launch: PREPARED } })),
     selectionOf: vi.fn((): unknown => undefined),
   };
 }
-/** 照合し直した推論先。照合のたびに文脈の上限などを取り直すので、元の`LAUNCH`とは別の値にする。 */
-const PREPARED = { ...LAUNCH, contextTokens: 32768 };
 const panelPosted = (panel: Panel | undefined, type: string, text: string): boolean =>
   (panel?.post.mock.calls ?? []).some(
     ([m]) =>
@@ -468,6 +468,51 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
       finish({ ok: true, local: { launch: PREPARED } });
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(opened).not.toHaveBeenCalled();
+    });
+
+    it('照合に失敗した後に押し直すと、照合し直して開く', async () => {
+      await open(false, LOCAL_SOURCE);
+      fake().prepareNew.mockResolvedValueOnce({ ok: false, message: '推論先が止まっています' });
+      const opened = spyOpen();
+      panels()[0]?.receive({ type: 'new' });
+      await vi.waitFor(() =>
+        expect(panelPosted(panels()[0], 'error', '推論先が止まっています')).toBe(true),
+      );
+      panels()[0]?.receive({ type: 'new' });
+      await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+      expect(fake().prepareNew).toHaveBeenCalledTimes(2);
+      expect(panelPosted(panels()[0], 'error', 'ローカルの推論先を確かめています')).toBe(false);
+    });
+
+    it('照合が成功しても推論先を返さなければ、外部のモデルで開かない', async () => {
+      await open(false, LOCAL_SOURCE);
+      fake().prepareNew.mockResolvedValue({ ok: true } as never);
+      const opened = spyOpen();
+      panels()[0]?.receive({ type: 'new' });
+      await vi.waitFor(() =>
+        expect(panelPosted(panels()[0], 'error', 'ローカルの推論先を照合できない')).toBe(true),
+      );
+      expect(opened).not.toHaveBeenCalled();
+    });
+
+    it('ローカルの会話の記録先が無ければ、外部のモデルで開かずに理由を出す', async () => {
+      await open(false, LOCAL_SOURCE);
+      (chats as unknown as { local: undefined }).local = undefined;
+      const opened = spyOpen();
+      panels()[0]?.receive({ type: 'new' });
+      await vi.waitFor(() =>
+        expect(panelPosted(panels()[0], 'error', '推論先を確かめられない')).toBe(true),
+      );
+      expect(opened).not.toHaveBeenCalled();
+    });
+
+    it('照合した推論先と記録が食い違えば、照合した推論先を使う', async () => {
+      await open(true, LOCAL_SOURCE);
+      fake().selectionOf.mockReturnValue({ endpointId: 'other', modelId: 'x', modelDigest: 'd9' });
+      const opened = spyOpen();
+      panels()[0]?.receive({ type: 'new' });
+      await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+      expect(fake().prepareNew).toHaveBeenCalledWith(CHOICE, expect.any(AbortSignal));
     });
 
     it('クラウドの会話は、照合せずに今までどおり開く', async () => {
