@@ -158,7 +158,9 @@ import {
   REPORT_STAGE_RESULT_TOOL,
   STAGE_LABELS,
   stageScopeReminder,
+  type StageIssueComments,
 } from './taskStagePrompts';
+import type { IssueReader } from './taskRunRoadmapForge';
 import { parseStageReport, REPORT_STAGE_RESULT_DEFINITION } from './taskStageReportMcp';
 import { formatUntrusted, sanitizeInlineText } from './untrustedText';
 import type { McpToolDefinition } from './messaging';
@@ -326,7 +328,15 @@ export interface TaskStageRunnerDeps {
    * 未設定なら積まない。
    */
   runNotes?: Pick<RunNotesStore, 'recordRemaining'>;
+  /**
+   * Issueを読む（Issue #2673）。implement・reviewの工程を開くとき、起票後に足された判断を
+   * 指示へ添えるためにコメントを読む。未設定なら添えない。
+   */
+  readIssue?: IssueReader;
 }
+
+/** Issueのコメントを指示へ添える工程（Issue #2673）。 */
+const ISSUE_COMMENT_STAGES: ReadonlySet<TaskStage> = new Set(['implement', 'review']);
 
 /** 工程の実行が使う最適化のループの口（実体は`OptimizeLoopHost`）。 */
 export type OptimizeLoopRunnerPort = Pick<
@@ -1214,6 +1224,7 @@ export class TaskStageRunner {
     const { taskId, stage } = ref;
     let entry: LiveStageSession;
     let extra: string | undefined;
+    const issueComments = await this.readStageIssueComments(started, task, stage);
     try {
       extra = await this.prepareOptimizePrSession(started, task, cwd, ref);
       entry = await this.openStageSession(started, ref, cwd, decision, lease);
@@ -1250,12 +1261,43 @@ export class TaskStageRunner {
             ...(extra === undefined ? {} : { extra }),
             // runの目的と完了条件を全工程の指示文へ渡す（Issue #2238）。未設定なら省かれる
             goal: readTaskRunGoal(started),
+            issueComments,
           },
           this.newId(),
         ),
       ),
     );
     return true;
+  }
+
+  /**
+   * implement・reviewの工程へ添えるIssueのコメントを読む（Issue #2673）。添えない工程、
+   * Issueの無いタスク、`readIssue`が無い環境では`undefined`。読めなかったときは工程を止めず
+   * `failed`を返し、指示文で工程自身にgh/glabで読ませる。
+   */
+  private async readStageIssueComments(
+    run: TaskRun,
+    task: OrchestratedTask,
+    stage: TaskStage,
+  ): Promise<StageIssueComments | undefined> {
+    const read = this.deps.readIssue;
+    if (read === undefined || task.issueNumber === undefined || !ISSUE_COMMENT_STAGES.has(stage)) {
+      return undefined;
+    }
+    let message: string;
+    try {
+      const outcome = await read(run.workspaceRoot, task.issueNumber);
+      if (outcome.kind === 'read' && outcome.issue.comments !== undefined) {
+        return { kind: 'read', comments: outcome.issue.comments };
+      }
+      message = outcome.kind === 'read' ? 'コメントだけ取得できなかった' : outcome.message;
+    } catch (e) {
+      message = errorMessage(e);
+    }
+    this.deps.logInfo?.(
+      `${task.taskId}: Issue #${String(task.issueNumber)}のコメントを読めなかった（工程へ直接読むよう指示する）: ${message}`,
+    );
+    return { kind: 'failed' };
   }
 
   // ---- 最適化のループ（Issue #2111） ----
