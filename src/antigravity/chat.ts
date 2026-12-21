@@ -443,7 +443,7 @@ export class AntigravityChats {
     return [...this.tabs].flatMap((t) => t.summary(windowId) ?? []);
   }
   /**
-   * 手元のモデルで動く会話のタブ（Issue #2434）。モデルの削除と推論サーバーの停止で、使用中に
+   * ローカルのモデルで動く会話のタブ（Issue #2434）。モデルの削除と推論サーバーの停止で、使用中に
    * 数える。接続の前後や待機中も、タブが開いていれば数える。
    */
   localSessions(): SharedLocalSession[] {
@@ -1313,7 +1313,7 @@ class Chat implements ActiveComposerTarget {
     });
   }
 
-  /** 手元のモデルで動く会話なら、使用中の判定に渡す形（Issue #2434）。 */
+  /** ローカルのモデルで動く会話なら、使用中の判定に渡す形（Issue #2434）。 */
   localUse(endpoints: readonly LocalInferenceEndpoint[]): SharedLocalSession | undefined {
     if (!this.isLocal) return undefined;
     const plan = this.localPlan ?? (this.source.kind === 'new' ? this.source.local : undefined);

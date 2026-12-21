@@ -122,7 +122,7 @@ export interface SharedSession {
 }
 
 /**
- * 手元のモデルで動くAntigravityの会話（Issue #2434）。モデルの削除と推論サーバーの停止で、
+ * ローカルのモデルで動くAntigravityの会話（Issue #2434）。モデルの削除と推論サーバーの停止で、
  * 使用中の会話を全ウィンドウで数えるのに使う。従来のセッション操作（`SharedSession`）には載せない。
  */
 export interface SharedLocalSession {
@@ -243,7 +243,7 @@ interface SharedSessionFile {
    */
   pending?: PendingItem[] | undefined;
   chatUsage?: McChatUsageRow[] | undefined;
-  /** 手元のモデルで動くAntigravityの会話（Issue #2434）。古い版のファイルには無い。 */
+  /** ローカルのモデルで動くAntigravityの会話（Issue #2434）。古い版のファイルには無い。 */
   localSessions?: SharedLocalSession[] | undefined;
 }
 
@@ -255,7 +255,7 @@ export interface SharedWindowSessions {
   /** task runの質問と、従来のセッション操作に対応しない会話の待ち項目。 */
   pending?: PendingItem[] | undefined;
   chatUsage?: McChatUsageRow[] | undefined;
-  /** 手元のモデルで動くAntigravityの会話（Issue #2434）。古い版のウィンドウには無い。 */
+  /** ローカルのモデルで動くAntigravityの会話（Issue #2434）。古い版のウィンドウには無い。 */
   localSessions?: SharedLocalSession[] | undefined;
 }
 
@@ -433,7 +433,7 @@ export function inlineText(value: unknown, max: number): string | undefined {
 }
 
 /**
- * 手元のモデルで動く会話の一覧（Issue #2434）を、形の合う要素だけ読む。使用中の判定に使うので、
+ * ローカルのモデルで動く会話の一覧（Issue #2434）を、形の合う要素だけ読む。使用中の判定に使うので、
  * 接続先のURLが読めない要素も捨てずに「接続先を特定できない会話」として残す。
  * 先頭から`MAX_SHARED_LOCAL_SESSIONS`件までを見る。
  */
@@ -564,7 +564,7 @@ export class SessionHubWriter {
     /** 会話に属さない待ち項目（task runの質問。Issue #2135）。省略時は書かない。 */
     private readonly getWindowPending: () => readonly PendingItem[] = () => [],
     private readonly getWindowChatUsage?: () => McChatUsageRow[],
-    /** 手元のモデルで動くAntigravityの会話（Issue #2434）。省略時は書かない。 */
+    /** ローカルのモデルで動くAntigravityの会話（Issue #2434）。省略時は書かない。 */
     private readonly getWindowLocalSessions?: () => readonly SharedLocalSession[],
   ) {
     this.filePath = path.join(sessionsDir(this.root), `${this.windowId}.json`);

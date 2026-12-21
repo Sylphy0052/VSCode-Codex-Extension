@@ -257,7 +257,7 @@ describe('SessionHubWriter', () => {
     expect(await readdir(path.join(root, 'sessions'))).toEqual([`${windowId}.json`]);
   });
 
-  it('手元のモデルで動く会話の一覧を書く。渡さなければ書かない（Issue #2434）', async () => {
+  it('ローカルのモデルで動く会話の一覧を書く。渡さなければ書かない（Issue #2434）', async () => {
     const windowId = randomUUID();
     const local = {
       provider: 'antigravity' as const,
@@ -433,7 +433,7 @@ describe('SessionHubReader', () => {
     expect(others[0]?.sessions.map((s) => s.threadId)).toEqual(['t1']);
   });
 
-  it('手元のモデルで動く会話の一覧を読み、形の合わない要素は捨て、URLは正規化する（Issue #2434）', async () => {
+  it('ローカルのモデルで動く会話の一覧を読み、形の合わない要素は捨て、URLは正規化する（Issue #2434）', async () => {
     const { reader, internals } = makeReader();
     const other = randomUUID();
     const base = { provider: 'antigravity', title: 'agy', activity: 'idle' };
@@ -458,7 +458,7 @@ describe('SessionHubReader', () => {
     ]);
   });
 
-  it('手元のモデルで動く会話の文字列を信用せず、型違いは捨て、長さを200文字で切る（Issue #2434）', () => {
+  it('ローカルのモデルで動く会話の文字列を信用せず、型違いは捨て、長さを200文字で切る（Issue #2434）', () => {
     const base = { provider: 'antigravity', activity: 'running' };
     const long = 'x'.repeat(201);
     const parsed = parseSharedLocalSessions([
@@ -488,7 +488,7 @@ describe('SessionHubReader', () => {
     ]);
   });
 
-  it(`手元のモデルで動く会話は1ウィンドウ${MAX_SHARED_LOCAL_SESSIONS}件までを読む（Issue #2434）`, () => {
+  it(`ローカルのモデルで動く会話は1ウィンドウ${MAX_SHARED_LOCAL_SESSIONS}件までを読む（Issue #2434）`, () => {
     const items = Array.from({ length: MAX_SHARED_LOCAL_SESSIONS + 5 }, (_, i) => ({
       provider: 'antigravity',
       threadId: `t${i}`,

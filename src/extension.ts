@@ -4105,7 +4105,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   reportTarget.missionControl = () => missionControl.activeReportTarget();
   antigravity.onSessionsChanged = () => {
     refreshMissionControls();
-    // 手元のモデルで動く会話（Issue #2434）を、heartbeatを待たず他ウィンドウの使用中の判定へ伝える
+    // ローカルのモデルで動く会話（Issue #2434）を、heartbeatを待たず他ウィンドウの使用中の判定へ伝える
     sessionHubWriter.requestWrite();
   };
   context.subscriptions.push(antigravity.registerConversations(missionControl, windowId));
