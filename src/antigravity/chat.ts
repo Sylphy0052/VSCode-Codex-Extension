@@ -39,6 +39,7 @@ import {
   type AntigravityLocalPlan,
 } from './localChat';
 import type { AgyLocalRuntime } from './localRuntime';
+import { localTransferMessage } from '../localInference/transferGuard';
 import { captureHtmlReportTurn, linkReportSession, reportChat } from '../htmlReport';
 import { AttachmentBox } from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
@@ -360,7 +361,11 @@ export class AntigravityChats {
               seen,
               budget,
               (id) => registration.isPending(id),
-              (id) => this.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: id }),
+              (id) =>
+                // この経路はクラウドのagyで会話を開くので、ローカルの会話へは送らない（Issue #2671）
+                this.local?.mustStayLocal(id) === true
+                  ? 'ローカルのモデルの会話は、この画面からは送れません。会話のタブから送ってください'
+                  : this.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: id }),
             );
             this.conversations.add(connection);
           }
@@ -455,6 +460,8 @@ export class AntigravityChats {
     const tab = [...this.tabs].find((t) => t.messagingId === threadId);
     if (!tab || !threadId || !tab.sessionId || !trusted(tab.cwd))
       return { ok: false, error: '連携中の会話がありません。', unsupported: true };
+    // 問いの答えは議論の相手（クラウドのモデル）へ渡る
+    if (tab.isLocal) return { ok: false, error: localTransferMessage('debate'), unsupported: true };
     const cwd = tab.cwd;
     try {
       check(cwd);
@@ -937,6 +944,17 @@ class Chat implements ActiveComposerTarget {
   private autoModelHelper: AgyAutoModel | undefined;
   /** ローカルのモデルで動いている会話の推論先（Issue #2671）。モデルの切り替えと外部連携を止める。 */
   private localPlan: AntigravityLocalPlan | undefined;
+  /**
+   * 内容を外部（クラウドのモデル・他の会話）へ渡してはならない会話か（Issue #2671）。照合の前や、
+   * 接続が切れた後も、記録が残っていれば真。
+   */
+  get isLocal(): boolean {
+    return (
+      this.localPlan !== undefined ||
+      (this.source.kind === 'new' && this.source.local !== undefined) ||
+      (this.sessionId !== '' && this.manager.local?.mustStayLocal(this.sessionId) === true)
+    );
+  }
   /** 画面の準備ができるまでの通知。レビューの会話は画面を待たずに始めるため、溜めて後で渡す。 */
   private beforeReady: Event[] | undefined;
   private get reviewSource() {
@@ -1282,7 +1300,13 @@ class Chat implements ActiveComposerTarget {
   }
 
   summary(windowId: string): SessionSummary | undefined {
-    if (!this.live || !this.registration || !trusted(this.cwd) || !readSessionMessagingEnabled())
+    if (
+      !this.live ||
+      !this.registration ||
+      this.isLocal ||
+      !trusted(this.cwd) ||
+      !readSessionMessagingEnabled()
+    )
       return;
     const provider = 'antigravity';
     return {
@@ -1298,6 +1322,7 @@ class Chat implements ActiveComposerTarget {
   async receiveMessage(text: string) {
     const available = () =>
       this.live &&
+      !this.isLocal &&
       trusted(this.cwd) &&
       this.registration &&
       readSessionMessagingEnabled() &&
@@ -1581,6 +1606,7 @@ class Chat implements ActiveComposerTarget {
   private takeoverBlocked(): string | undefined {
     if (!this.live || !this.sessionId) return 'この会話は接続していません';
     if (this.reviewSource) return '文書レビューの会話は交代できません';
+    if (this.isLocal) return localTransferMessage('takeover');
     if (this.takeoverPhase !== undefined) return '受領を待っている会話は交代できません';
     if (this.rootGrants.length)
       return '追加したリポジトリは交代先へ引き継げません。外してから交代してください';
@@ -2368,6 +2394,11 @@ class Chat implements ActiveComposerTarget {
         throw new Error('応答とループの終了を待ってください。');
       if (this.box.snapshot().length) throw new Error('ループ開始前に添付を外してください。');
       if (record(m.plan).goal) {
+        // 達成判定は別のCLI（クラウドのモデル）へ会話の内容を渡す
+        if (this.isLocal)
+          throw new Error(
+            'ローカルの会話では、内容を外部へ送らないよう、ループの達成判定を使えません。',
+          );
         this.locked = true;
         this.activity();
         try {
@@ -2589,6 +2620,14 @@ class Chat implements ActiveComposerTarget {
   }
 
   private async handoff(state: State, handoff: Handoff, manual = false, reportRequest?: string) {
+    // 引き継ぎ先はクラウドのモデルで始まる新しいタブなので、ローカルの会話の内容を渡さない
+    if (this.isLocal) {
+      this.post({
+        type: 'status',
+        text: 'ローカルの会話では、内容を外部へ送らないよう、新しいタブへの引き継ぎを使えません。',
+      });
+      return false;
+    }
     const { model, mode, autoApprove, autoHandoff } = state;
     const current = () =>
       this.live &&

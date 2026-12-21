@@ -2993,7 +2993,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         recallLineage(
           context.globalStorageUri.fsPath,
           args,
-          (id) => claudeChat.mustStayLocal(id) || chat.mustStayLocal(id),
+          (id) =>
+            claudeChat.mustStayLocal(id) ||
+            chat.mustStayLocal(id) ||
+            antigravity.local?.mustStayLocal(id) === true,
         ),
       discussion: discussionHost.get,
       logPort: { error: (message) => log.error(message) },
