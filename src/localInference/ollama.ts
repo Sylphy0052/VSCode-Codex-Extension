@@ -85,7 +85,7 @@ function readDetail(body: unknown): ModelDetail | undefined {
 }
 
 /** 応答の本文を1行ずつ読む。最後の改行が無い行も渡す。 */
-async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   const decoder = new TextDecoder();
   let rest = '';
   for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
