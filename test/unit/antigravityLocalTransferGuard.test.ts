@@ -340,6 +340,22 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
       expect(listedModel()).toEqual({ endpointId: 'gpu', modelId: 'm1', modelDigest: 'd' });
     });
 
+    it('推論先と記録の両方がある会話は、記録より照合した推論先を渡す', async () => {
+      await open(true, { kind: 'new', local: { launch: LAUNCH } } as never);
+      vi.mocked(chats.local!.selectionOf).mockReturnValue({
+        endpointId: 'gpu',
+        modelId: 'm1',
+        modelDigest: 'd',
+        homeDir: 'home-s1',
+      } as never);
+      expect(listedModel()).toEqual({
+        endpointId: 'ollama',
+        baseUrl: 'http://127.0.0.1:11434',
+        modelId: 'qwen3:1.7b',
+        modelDigest: 'd1',
+      });
+    });
+
     it('クラウドの会話には渡さない', async () => {
       await open(false);
       expect(listedModel()).toBeUndefined();
