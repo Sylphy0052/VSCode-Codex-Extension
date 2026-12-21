@@ -944,6 +944,8 @@ class Chat implements ActiveComposerTarget {
   private autoModelHelper: AgyAutoModel | undefined;
   /** ローカルのモデルで動いている会話の推論先（Issue #2671）。モデルの切り替えと外部連携を止める。 */
   private localPlan: AntigravityLocalPlan | undefined;
+  /** 「新しい会話」「ここから分岐」のために推論先を照合し直している途中か（Issue #2676）。 */
+  private openingLocal = false;
   /**
    * 内容を外部（クラウドのモデル・他の会話）へ渡してはならない会話か（Issue #2671）。照合の前や、
    * 接続が切れた後も、記録が残っていれば真。
@@ -2299,7 +2301,7 @@ class Chat implements ActiveComposerTarget {
     }
     if (type === 'account') return this.manager.showAccount?.();
     if (type === 'history') return this.manager.history(this.cwd);
-    if (type === 'new') return this.manager.open(this.cwd);
+    if (type === 'new') return this.openNext({});
     const state = this.state,
       acp = this.acp;
     if (
@@ -2343,10 +2345,8 @@ class Chat implements ActiveComposerTarget {
         this.generation === generation;
       if (!current()) throw new Error('応答とループの終了を待ってください。');
       if (type === 'branch')
-        return this.manager.open(
-          this.cwd,
+        return this.openNext(
           {
-            kind: 'new',
             settings: { model: state.model, mode: state.mode },
             autoHandoff: state.autoHandoff,
             autoApprove: state.autoApprove,
@@ -2533,6 +2533,55 @@ class Chat implements ActiveComposerTarget {
   }
 
   /** 開始時の指定を適用し、適用できた設定の経路を記録する。途中で失敗しても届いた分は記録する。 */
+  /**
+   * 「新しい会話」と「ここから分岐」で、この会話から新しい会話を開く（Issue #2676）。ローカルの
+   * 会話なら、同じ推論先とモデルを照合し直してローカルの会話として開く。照合できなければ、外部の
+   * モデルで開かずに理由を例外で返す。
+   */
+  private async openNext(
+    next: { settings?: Pick<State, 'model' | 'mode'> } & Partial<Preferences>,
+    draft = '',
+  ): Promise<void> {
+    if (!this.isLocal) {
+      this.manager.open(this.cwd, { kind: 'new', ...next }, draft);
+      return;
+    }
+    if (this.openingLocal)
+      throw new Error('ローカルの推論先を確かめています。終わってから押し直してください。');
+    const sessions = this.manager.local;
+    const choice = this.localChoice();
+    if (!sessions || !choice)
+      throw new Error(
+        'ローカルの会話ですが、推論先を確かめられないため、新しい会話を開きません。起動画面から推論先を選んでください。',
+      );
+    this.openingLocal = true;
+    try {
+      const prepared = await sessions.prepareNew(choice, this.abort.signal);
+      // 照合の間にタブを閉じたら、新しい会話も開かない
+      if (this.abort.signal.aborted) return;
+      if (!prepared.ok) throw new Error(prepared.message);
+      const local = prepared.local;
+      if (!local) throw new Error('ローカルの推論先を照合できないため、新しい会話を開きません。');
+      // モデルは照合した1つに固定される。分岐元の`state.model`をCLIへ渡さない
+      const settings = next.settings && { model: local.launch.modelId, mode: next.settings.mode };
+      this.manager.open(
+        this.cwd,
+        { kind: 'new', ...next, ...(settings ? { settings } : {}), local },
+        draft,
+      );
+    } finally {
+      this.openingLocal = false;
+    }
+  }
+
+  /** この会話の推論先とモデル。接続前や再開の照合に失敗したタブでは、記録から取る。 */
+  private localChoice(): LocalInferenceChoice | undefined {
+    const plan = this.localPlan ?? (this.source.kind === 'new' ? this.source.local : undefined);
+    if (plan) return { endpointId: plan.launch.endpoint.id, modelId: plan.launch.modelId };
+    const stored = this.sessionId ? this.manager.local?.selectionOf(this.sessionId) : undefined;
+    return stored && { endpointId: stored.endpointId, modelId: stored.modelId };
+  }
+
   private async applyRequested(
     acp: Acp,
     state: State,
