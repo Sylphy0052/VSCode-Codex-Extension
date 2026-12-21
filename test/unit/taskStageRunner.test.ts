@@ -28,7 +28,11 @@ import type {
   TaskSessionInput,
 } from '../../src/orchestrator/taskSession';
 import { REPORT_STAGE_RESULT_TOOL } from '../../src/orchestrator/taskStagePrompts';
-import { TaskStageRunner, type TaskStageRunnerDeps } from '../../src/orchestrator/taskStageRunner';
+import {
+  ISSUE_COMMENT_READ_TIMEOUT_MS,
+  TaskStageRunner,
+  type TaskStageRunnerDeps,
+} from '../../src/orchestrator/taskStageRunner';
 import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import { approveMergeRetention } from '../../src/orchestrator/taskMergeRetention';
 import type { MergeEvidence } from '../../src/orchestrator/taskMergeEvidence';
@@ -2444,7 +2448,7 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
       const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER, COMMENT_OTHER]));
       const { t, prompt } = await pumpWith(stage, readIssue);
       expect(readIssue).toHaveBeenCalledTimes(1);
-      expect(readIssue).toHaveBeenCalledWith('/tmp/ws', 1);
+      expect(readIssue).toHaveBeenCalledWith('/tmp/ws', 1, expect.any(AbortSignal));
       expect(prompt).toContain('方針Bで進める');
       expect(prompt).toContain('通りすがりの意見');
       expect(prompt).toContain('投稿者: owner、権限あり');
@@ -2569,14 +2573,53 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
         deps: { readIssue, logInfo: warn },
       });
       const pumping = t.runner.pump('run-1');
-      await vi.advanceTimersByTimeAsync(59_000);
+      // 上限の1ms前は未解決（工程を始めない）、上限ちょうどで打ち切る
+      await vi.advanceTimersByTimeAsync(ISSUE_COMMENT_READ_TIMEOUT_MS - 1);
       expect(t.sessions).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(2_000);
+      expect(warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       await pumping;
       expect(t.session().plans[0]?.initialPrompt).toContain(`Issue #1${FAIL_SECTION}`);
       expect(t.task().stages.implement.status).toBe('running');
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0]?.[0])).toContain('60秒以内に読めなかった');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('打ち切るとき、読み込みへ渡した中止の信号も中止する', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const readIssue = vi.fn((_root: string, _issue: number, passed?: AbortSignal) => {
+        signal = passed;
+        return new Promise<ReturnType<typeof readOutcome>>(() => undefined);
+      });
+      const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+        deps: { readIssue },
+      });
+      const pumping = t.runner.pump('run-1');
+      await vi.advanceTimersByTimeAsync(ISSUE_COMMENT_READ_TIMEOUT_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await pumping;
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('読み込みが失敗した（rejectした）ときもタイマーを残さない', async () => {
+    vi.useFakeTimers();
+    try {
+      const readIssue = vi.fn(async () => {
+        throw new Error('boom');
+      });
+      const { t, prompt } = await pumpWith('implement', readIssue);
+      expect(prompt).toContain(`Issue #1${FAIL_SECTION}`);
+      expect(t.task().stages.implement.status).toBe('running');
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }

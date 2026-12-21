@@ -1,5 +1,5 @@
 import { ISSUE_COMMENTS_MAX_COUNT, type IssueComment } from './forge';
-import { formatIssueComments, ISSUE_COMMENT_AUTHORS_UNVERIFIED_NOTE } from './issueComments';
+import { formatIssueComments, ISSUE_COMMENT_AUTHORS_UNVERIFIED_STAGE_NOTE } from './issueComments';
 import { requirementsOf } from './taskRequirements';
 import { randomUUID } from 'crypto';
 import { LEDGER_FORMAT } from '../secondOpinion/ledger';
@@ -150,7 +150,9 @@ function stageIssueCommentLines(
   return [
     '',
     `${issue}のコメント（古い順。${String(ISSUE_COMMENTS_MAX_COUNT)}件まで。権限ありを優先して残す）。${rule}`,
-    ...(issueComments.authorsUnverified === true ? [ISSUE_COMMENT_AUTHORS_UNVERIFIED_NOTE] : []),
+    ...(issueComments.authorsUnverified === true
+      ? [ISSUE_COMMENT_AUTHORS_UNVERIFIED_STAGE_NOTE]
+      : []),
     ...formatIssueComments(issueNumber, issueComments.comments, nonce),
   ];
 }

@@ -151,13 +151,17 @@ export type IssueReadOutcome =
   | { kind: 'failed'; message: string; permanent?: true };
 
 /** runのリポジトリ（originのforge）から番号でIssueを読む口（`get_issue`、Issue #2037）。 */
-export type IssueReader = (workspaceRoot: string, issueNumber: number) => Promise<IssueReadOutcome>;
+export type IssueReader = (
+  workspaceRoot: string,
+  issueNumber: number,
+  signal?: AbortSignal,
+) => Promise<IssueReadOutcome>;
 
 export function createIssueReader(ports: {
   git: GitCommandRunner;
   cli: CliCommandRunner;
 }): IssueReader {
-  return async (workspaceRoot, issueNumber) => {
+  return async (workspaceRoot, issueNumber, signal) => {
     const detected = await detectRoadmapForge(ports, workspaceRoot);
     if (detected.kind === 'gitFailed') {
       return { kind: 'failed', message: 'originのURLを取得できないため、Issueを読めません' };
@@ -169,7 +173,7 @@ export function createIssueReader(ports: {
         permanent: true,
       };
     }
-    const issue = await fetchIssue(ports.cli, detected.host, workspaceRoot, issueNumber);
+    const issue = await fetchIssue(ports.cli, detected.host, workspaceRoot, issueNumber, signal);
     return issue === undefined
       ? { kind: 'failed', message: `Issue #${String(issueNumber)} を取得できませんでした` }
       : { kind: 'read', issue };

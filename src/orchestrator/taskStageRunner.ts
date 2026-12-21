@@ -342,7 +342,7 @@ const ISSUE_COMMENT_STAGES: ReadonlySet<TaskStage> = new Set(['implement', 'revi
  * Issueのコメントを読む待ちの上限（Issue #2673）。GitLabは本体・メンバー・note最大3ページで最大5回
  * （各30秒まで）呼ぶため、全体にも上限を置く。超えたら一時的な失敗として扱い、工程を始める。
  */
-const ISSUE_COMMENT_READ_TIMEOUT_MS = 60_000;
+export const ISSUE_COMMENT_READ_TIMEOUT_MS = 60_000;
 
 /** 工程の実行が使う最適化のループの口（実体は`OptimizeLoopHost`）。 */
 export type OptimizeLoopRunnerPort = Pick<
@@ -1297,11 +1297,19 @@ export class TaskStageRunner {
     }
     let message: string;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // 打ち切ったら、読み込み中のgh・glabの子プロセスも止める
+    const abort = new AbortController();
     try {
       const timedOut = new Promise<'timeout'>((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), ISSUE_COMMENT_READ_TIMEOUT_MS);
+        timer = setTimeout(() => {
+          abort.abort();
+          resolve('timeout');
+        }, ISSUE_COMMENT_READ_TIMEOUT_MS);
       });
-      const outcome = await Promise.race([read(run.workspaceRoot, task.issueNumber), timedOut]);
+      const outcome = await Promise.race([
+        read(run.workspaceRoot, task.issueNumber, abort.signal),
+        timedOut,
+      ]);
       if (outcome === 'timeout') {
         throw new Error(`${String(ISSUE_COMMENT_READ_TIMEOUT_MS / 1000)}秒以内に読めなかった`);
       }

@@ -1623,11 +1623,16 @@ describe('parsePullRequestNumberFromUrl', () => {
  * 応答差し替えができないため、この専用フェイクを使う。
  */
 class SequencedCli implements CliCommandRunner {
-  calls: Array<{ command: string; args: string[]; cwd: string }> = [];
+  calls: Array<{ command: string; args: string[]; cwd: string; signal?: AbortSignal }> = [];
   constructor(private readonly results: CliCommandResult[]) {}
 
-  async run(command: string, args: readonly string[], cwd: string): Promise<CliCommandResult> {
-    this.calls.push({ command, args: [...args], cwd });
+  async run(
+    command: string,
+    args: readonly string[],
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<CliCommandResult> {
+    this.calls.push({ command, args: [...args], cwd, ...(signal === undefined ? {} : { signal }) });
     const next = this.results.shift();
     return next ?? { code: 0, stdout: '', stderr: '' };
   }
@@ -2683,21 +2688,21 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
     const cli = new SequencedCli([
       ok({ title: '題', state: 'opened', description: null }),
       ok([
-        { username: 'owner', access_level: 40 },
-        { username: 'guest', access_level: 10 },
-      ]),
-      ok([
         { id: 4, body: '権限の無い依頼', author: { username: 'guest' }, created_at: '2026-12-04' },
         { id: 3, body: '最新の判断', author: { username: 'owner' }, created_at: '2026-12-03' },
         { id: 2, body: 'ラベルを付けた', system: true, author: { username: 'owner' } },
         { id: 1, body: '最初の判断', author: { username: 'owner' }, created_at: '2026-12-01' },
       ]),
+      ok([
+        { username: 'owner', access_level: 40 },
+        { username: 'guest', access_level: 10 },
+      ]),
     ]);
     const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
     expect(cli.calls.map((call) => call.args)).toEqual([
       ['api', 'projects/:id/issues/9'],
-      ['api', 'projects/:id/members/all?per_page=100'],
       ['api', notesPath(1)],
+      ['api', 'projects/:id/members/all?per_page=100'],
     ]);
     expect(issue).toEqual({
       title: '題',
@@ -2723,8 +2728,8 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
       );
     const cli = new SequencedCli([
       ok({ title: '題', state: 'opened', description: '本文' }),
-      ok([]),
       fullPage('a'),
+      ok([]),
       fullPage('b'),
       fullPage('c'),
       fullPage('d'),
@@ -2732,8 +2737,8 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
     const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
     expect(cli.calls.map((call) => call.args[1])).toEqual([
       'projects/:id/issues/9',
-      'projects/:id/members/all?per_page=100',
       notesPath(1),
+      'projects/:id/members/all?per_page=100',
       notesPath(2),
       notesPath(3),
     ]);
@@ -2746,7 +2751,6 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
   it('GitLabで権限者のコメントが上限に達したら、次のページを取りに行かない', async () => {
     const cli = new SequencedCli([
       ok({ title: '題', state: 'opened', description: '本文' }),
-      ok([{ username: 'owner', access_level: 40 }]),
       ok(
         Array.from({ length: 100 }, (_, i) => ({
           id: i,
@@ -2754,12 +2758,13 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
           author: { username: 'owner' },
         })),
       ),
+      ok([{ username: 'owner', access_level: 40 }]),
     ]);
     const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
     expect(cli.calls.map((call) => call.args[1])).toEqual([
       'projects/:id/issues/9',
-      'projects/:id/members/all?per_page=100',
       notesPath(1),
+      'projects/:id/members/all?per_page=100',
     ]);
     expect(issue?.comments).toHaveLength(ISSUE_COMMENTS_MAX_COUNT);
     expect(issue?.comments?.every((comment) => comment.privileged)).toBe(true);
@@ -2768,7 +2773,6 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
   it('GitLabで1ページ目が権限なしで埋まり、権限者のコメントが2ページ目だけにあっても残す', async () => {
     const cli = new SequencedCli([
       ok({ title: '題', state: 'opened', description: '本文' }),
-      ok([{ username: 'owner', access_level: 40 }]),
       ok(
         Array.from({ length: 100 }, (_, i) => ({
           id: 200 - i,
@@ -2776,6 +2780,7 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
           author: { username: 'guest' },
         })),
       ),
+      ok([{ username: 'owner', access_level: 40 }]),
       ok([{ id: 1, body: '古い判断', author: { username: 'owner' } }]),
     ]);
     const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
@@ -2797,8 +2802,8 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
     async (_name, response) => {
       const cli = new SequencedCli([
         ok({ title: '題', state: 'opened', description: '本文' }),
-        response,
         ok([{ id: 1, body: '判断', author: { username: 'owner' } }]),
+        response,
       ]);
       const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
       expect(issue?.comments).toEqual([{ author: 'owner', privileged: false, body: '判断' }]);
@@ -2809,7 +2814,6 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
   it('GitLabでnoteの取得に失敗しても、本文は読めた扱いにしてコメントを付けない', async () => {
     const cli = new SequencedCli([
       ok({ title: '題', state: 'opened', description: '本文' }),
-      { code: 1, stdout: '', stderr: '403 Forbidden' },
       { code: 1, stdout: '', stderr: '403 Forbidden' },
     ]);
     expect(await fetchIssue(cli, 'gitlab', '/repo', 9)).toEqual({
@@ -2822,7 +2826,6 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
   it('GitLabのnoteが配列でなければ、コメントを付けない', async () => {
     const cli = new SequencedCli([
       ok({ title: '題', state: 'opened', description: '本文' }),
-      ok([]),
       ok({ message: 'unexpected' }),
     ]);
     expect((await fetchIssue(cli, 'gitlab', '/repo', 9))?.comments).toBeUndefined();
@@ -2831,7 +2834,6 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
   it('GitLabのnoteがJSONとして読めなければ、コメントを付けない', async () => {
     const cli = new SequencedCli([
       ok({ title: '題', state: 'opened', description: '本文' }),
-      ok([]),
       { code: 0, stdout: '<html>502</html>', stderr: '' },
     ]);
     const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
@@ -2841,17 +2843,56 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
   it('GitLabで投稿者の無いnoteは、投稿者を空にして権限なしに倒す', async () => {
     const cli = new SequencedCli([
       ok({ title: '題', state: 'opened', description: '本文' }),
-      // 投稿者名が空のメンバーが居ても、投稿者不明のnoteへ権限を付けない
-      ok([{ username: '', access_level: 50 }]),
       ok([
         { id: 2, body: '作者なし', author: null },
         { id: 1, body: '作者欄なし' },
       ]),
+      // 投稿者名が空のメンバーが居ても、投稿者不明のnoteへ権限を付けない
+      ok([{ username: '', access_level: 50 }]),
     ]);
     expect((await fetchIssue(cli, 'gitlab', '/repo', 9))?.comments).toEqual([
       { author: '', privileged: false, body: '作者欄なし' },
       { author: '', privileged: false, body: '作者なし' },
     ]);
+  });
+
+  it('GitHubでコメントが0件なら、権限者の一覧を取らず、確かめきれなかった印も付けない', async () => {
+    const cli = new SequencedCli([
+      ok({ title: '題', state: 'OPEN', body: '本文', comments: [] }),
+      { code: 1, stdout: '', stderr: '403' },
+    ]);
+    const issue = await fetchIssue(cli, 'github', '/repo', 7);
+    expect(cli.calls).toHaveLength(1);
+    expect(issue).toEqual({ title: '題', state: 'OPEN', body: '本文', comments: [] });
+  });
+
+  it('GitLabでコメントが0件（システムnoteだけ）なら、メンバー一覧を取らず、印も付けない', async () => {
+    const cli = new SequencedCli([
+      ok({ title: '題', state: 'opened', description: '本文' }),
+      ok([{ id: 1, body: 'ラベルを付けた', system: true, author: { username: 'owner' } }]),
+      { code: 1, stdout: '', stderr: '403' },
+    ]);
+    const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
+    expect(cli.calls.map((call) => call.args[1])).toEqual(['projects/:id/issues/9', notesPath(1)]);
+    expect(issue).toEqual({ title: '題', state: 'opened', body: '本文', comments: [] });
+  });
+
+  it.each([
+    ['github', [githubIssueWithComment, ok([{ login: 'owner' }])]],
+    [
+      'gitlab',
+      [
+        ok({ title: '題', state: 'opened', description: '本文' }),
+        ok([{ id: 1, body: '判断', author: { username: 'owner' } }]),
+        ok([{ username: 'owner', access_level: 40 }]),
+      ],
+    ],
+  ] as const)('%sでは、渡した中止の信号をすべてのCLI呼び出しへ引き継ぐ', async (host, results) => {
+    const cli = new SequencedCli([...results]);
+    const { signal } = new AbortController();
+    await fetchIssue(cli, host, '/repo', 7, signal);
+    expect(cli.calls.length).toBeGreaterThanOrEqual(2);
+    expect(cli.calls.every((call) => call.signal === signal)).toBe(true);
   });
 
   it('GitHubの応答のcommentsがnullなら、コメント無しのまま本文は読めた扱いにする', async () => {

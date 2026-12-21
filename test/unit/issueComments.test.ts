@@ -81,4 +81,15 @@ describe('formatIssueForOrchestratorのコメント（Issue #2673）', () => {
     expect(formatIssueForOrchestrator(5, { ...base, comments: [] })).toContain('- コメント: なし');
     expect(formatIssueForOrchestrator(5, base)).toContain('- コメント: 取得できなかった');
   });
+
+  it('権限を確かめきれなかったときの注記は、Orchestratorにはユーザーへの確認を促し、ask_orchestratorは示さない', () => {
+    const text = formatIssueForOrchestrator(5, {
+      ...base,
+      comments: [{ author: 'a', privileged: false, body: '意見' }],
+      commentAuthorsUnverified: true,
+    });
+    expect(text).toContain('投稿者の権限を確かめきれなかったため');
+    expect(text).toContain('ユーザーに確認する');
+    expect(text).not.toContain('ask_orchestrator');
+  });
 });

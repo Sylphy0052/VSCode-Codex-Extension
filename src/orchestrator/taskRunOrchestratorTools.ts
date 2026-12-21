@@ -1,5 +1,8 @@
 import { ISSUE_COMMENTS_MAX_COUNT, type IssueComment } from './forge';
-import { formatIssueComments, ISSUE_COMMENT_AUTHORS_UNVERIFIED_NOTE } from './issueComments';
+import {
+  formatIssueComments,
+  ISSUE_COMMENT_AUTHORS_UNVERIFIED_ORCHESTRATOR_NOTE,
+} from './issueComments';
 import type { McpToolDefinition } from './messaging';
 import { parseOptimizeRequest, type OptimizeRequest } from './optimizeRequest';
 import { MAX_USER_ANSWER_LENGTH, parseUserAnswer } from './roadmapQuestionMcp';
@@ -665,7 +668,7 @@ function orchestratorIssueCommentLines(
   }
   return [
     `- コメント（古い順。${String(ISSUE_COMMENTS_MAX_COUNT)}件まで。権限ありを優先して残す）:`,
-    ...(authorsUnverified ? [`- ${ISSUE_COMMENT_AUTHORS_UNVERIFIED_NOTE}`] : []),
+    ...(authorsUnverified ? [`- ${ISSUE_COMMENT_AUTHORS_UNVERIFIED_ORCHESTRATOR_NOTE}`] : []),
     ...formatIssueComments(issueNumber, comments),
   ];
 }
