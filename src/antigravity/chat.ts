@@ -2850,9 +2850,10 @@ class Chat implements ActiveComposerTarget {
         this.post({ type: 'end' });
         // finishは履歴へ応答を移してから継続の要否を決める。
         const response = this.automation.reportAnswer;
+        // ローカルの会話は引き継ぎを必ず断るので、自動の引き継ぎを動かさない（Issue #2677）
         const next = this.automation.finish(
           success,
-          state.autoHandoff && !this.handedOff && !this.queue.length,
+          state.autoHandoff && !this.handedOff && !this.queue.length && !this.localPlan,
         );
         const record = () => {
           if (
