@@ -431,7 +431,9 @@ export function ollamaLineToGemini(
     modelVersion: modelId,
   };
   if (isDone) {
-    const prompt = count(item['prompt_eval_count']) + count(item['prompt_eval_cached_count']);
+    // `prompt_eval_count`は要求の全量で、`prompt_eval_cached_count`はその内数。足すと
+    // キャッシュの分を二重に数え、agyの使用量が上限を超える（Ollama 0.34.4で実測。Issue #2677）
+    const prompt = count(item['prompt_eval_count']);
     const output = count(item['eval_count']);
     chunk.usageMetadata = {
       promptTokenCount: prompt,
