@@ -36,7 +36,26 @@ const UNREADABLE =
  */
 export const MIN_AGY_CONTEXT_TOKENS = 16_384;
 
+/**
+ * 変換が送る`truncate: false`・`shift: false`をOllamaが受け付ける最初の版（`api.ChatRequest`に
+ * 入ったのがv0.12.6）。古い版は知らない項目を無視し、文脈の上限を超えた入力を黙って切り詰める。
+ */
+export const MIN_OLLAMA_VERSION: readonly [number, number, number] = [0, 12, 6];
+
+function isOlderThan(version: string, min: readonly [number, number, number]): boolean {
+  const parts = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  if (parts === null) return false; // 読めない版は判定しない
+  const [major, minor, patch] = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
+  for (const [index, value] of [major, minor, patch].entries()) {
+    if (value !== min[index]) return value < (min[index] ?? 0);
+  }
+  return false;
+}
+
 function contextProblem(launch: LocalLaunch): string | undefined {
+  if (launch.serverVersion !== undefined && isOlderThan(launch.serverVersion, MIN_OLLAMA_VERSION)) {
+    return `Ollamaの版が古いため、Antigravityのローカルの会話を始められません（今は${launch.serverVersion}、${MIN_OLLAMA_VERSION.join('.')}以上が要ります）。古い版は文脈の上限を超えた入力を黙って切り詰めます。Ollamaを更新してください`;
+  }
   if (launch.contextTokens >= MIN_AGY_CONTEXT_TOKENS) return undefined;
   return `Antigravityは最初の要求だけで約11,000トークンを使うため、文脈の上限が${MIN_AGY_CONTEXT_TOKENS.toLocaleString('en-US')}トークン以上の推論先が要ります（今は${launch.contextTokens.toLocaleString('en-US')}）。設定agent.localInference.contextLengthか環境変数OLLAMA_CONTEXT_LENGTHで上げ、推論サーバーを起動し直してください`;
 }

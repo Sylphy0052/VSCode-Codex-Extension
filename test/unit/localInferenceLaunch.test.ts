@@ -66,6 +66,7 @@ describe('ローカルの会話を始める前の照合（Issue #2422）', () =>
         contextTokens: 131_072,
         modelDigest: digest,
         acceptsImages: false,
+        serverVersion: '0.32.1',
       },
     });
   });

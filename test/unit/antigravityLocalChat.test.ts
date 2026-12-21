@@ -113,6 +113,25 @@ describe('Antigravityのローカルの会話の推論先（Issue #2671）', () 
     expect(sessions.mustStayLocal('s1')).toBe(true);
   });
 
+  it.each<[string, boolean]>([
+    ['0.12.5', false],
+    ['0.11.10', false],
+    ['0.12.6', true],
+    ['0.13.0', true],
+    ['1.0.0', true],
+    ['0.34.4', true],
+  ])('Ollamaの版%sで会話を始めてよいか: %s', async (version, isAllowed) => {
+    const { sessions, state } = setup();
+    await recorded(sessions, 's1');
+    state.prepared = { ok: true, launch: { ...LAUNCH, serverVersion: version } };
+    const fresh = await sessions.prepareNew({ endpointId: 'ollama', modelId: 'qwen3:1.7b' });
+    const resumed = await sessions.prepareExisting('s1', 'load');
+    for (const result of [fresh, resumed]) {
+      expect(result.ok).toBe(isAllowed);
+      if (!isAllowed) expect(result.ok ? '' : result.message).toContain('0.12.6以上');
+    }
+  });
+
   it('再開の照合に失敗したら、開かない', async () => {
     const { sessions, state } = setup();
     await recorded(sessions, 's1');

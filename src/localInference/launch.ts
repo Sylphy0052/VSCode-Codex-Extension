@@ -17,6 +17,8 @@ export interface LocalLaunch extends LocalModelTarget {
   modelDigest: string;
   /** モデルが画像を受け付けると申告しているか（Ollamaの`vision`）。無ければ受け付けないとみなす。 */
   acceptsImages?: boolean;
+  /** 推論サーバーが答えた版（Ollamaの`/api/version`）。 */
+  serverVersion?: string;
 }
 
 export type LocalLaunchResult = { ok: true; launch: LocalLaunch } | { ok: false; message: string };
@@ -99,6 +101,7 @@ export async function prepareLocalLaunch(
       contextTokens,
       modelDigest: checked.modelDigest,
       acceptsImages: checked.capabilities.includes('vision'),
+      serverVersion: checked.version,
     },
   };
 }
