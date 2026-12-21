@@ -351,14 +351,54 @@ describe('ollamaLineToGemini', () => {
           ],
           modelVersion: 'm',
           usageMetadata: {
-            promptTokenCount: prompt + cached,
+            promptTokenCount: prompt,
             candidatesTokenCount: output,
-            totalTokenCount: prompt + cached + output,
+            totalTokenCount: prompt + output,
           },
         },
       });
     },
   );
+
+  it('キャッシュから読んだ量は要求の全量の内数なので、文脈の量へ足さない（Issue #2677）', () => {
+    // Ollama 0.34.4で、ツールの呼び出しを含む2回目の要求に実際に返った値
+    const result = ollamaLineToGemini(
+      JSON.stringify({
+        message: { role: 'assistant', content: '' },
+        done: true,
+        done_reason: 'stop',
+        prompt_eval_count: 11542,
+        prompt_eval_cached_count: 11410,
+        eval_count: 645,
+      }),
+      'm',
+      ids(),
+    );
+    expect(result.kind === 'chunk' && result.chunk.usageMetadata).toEqual({
+      promptTokenCount: 11542,
+      candidatesTokenCount: 645,
+      totalTokenCount: 12187,
+    });
+  });
+
+  it('要求の全量が無い行は、キャッシュから読んだ量だけを文脈の量にしない', () => {
+    const result = ollamaLineToGemini(
+      JSON.stringify({
+        message: { role: 'assistant', content: '' },
+        done: true,
+        done_reason: 'stop',
+        prompt_eval_cached_count: 500,
+        eval_count: 7,
+      }),
+      'm',
+      ids(),
+    );
+    expect(result.kind === 'chunk' && result.chunk.usageMetadata).toEqual({
+      promptTokenCount: 0,
+      candidatesTokenCount: 7,
+      totalTokenCount: 7,
+    });
+  });
 
   it('中身の無い途中の行は読み飛ばす', () => {
     expect(

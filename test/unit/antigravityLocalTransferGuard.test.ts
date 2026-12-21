@@ -89,6 +89,11 @@ vi.mock('../../src/config', () => ({
   readChatTurnSummaryConfig: () => ({ enabled: false, instruction: '' }),
   readAutoHandoffEnabled: () => false,
   readAutoHandoffAutoApprove: () => false,
+  // 自動の引き継ぎの判定（Issue #2677）。既定値と同じ
+  readAutoHandoffThresholdPercent: () => 20,
+  readAutoHandoffSoftThresholdPercent: () => 40,
+  readAutoHandoffBoundaryAction: () => 'start',
+  readAutoHandoffOnHandoffPrompt: () => true,
 }));
 vi.mock('../../src/antigravity/reviewJail', () => ({
   createReviewJail: (...args: unknown[]) => {
@@ -251,6 +256,49 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
       await open(false);
       usage();
       expect(panelPosted(panels()[0], 'usage', '使用量 1200 / 1048576')).toBe(true);
+    });
+  });
+
+  describe('自動の引き継ぎ（Issue #2677）', () => {
+    /** 自動の引き継ぎを有効にして1回送り、応答中に上限を超える使用量を届けて終わりを待つ。 */
+    async function sendOverLimit(): Promise<void> {
+      bridge.request.mockImplementation(async (method: string, params: unknown) => {
+        if (method === 'session/new') return { sessionId: 's1', models: MODELS, modes: MODES };
+        if (method !== 'session/prompt') return {};
+        const { events } = bridge.acps[0] as { events: { update: (p: unknown) => void } };
+        const sessionId = (params as { sessionId: string }).sessionId;
+        events.update({
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了' } },
+        });
+        // 上限（ローカル8192、クラウド1048576）をどちらも超える量
+        events.update({
+          sessionId,
+          update: { sessionUpdate: 'usage_update', used: 2_000_000, size: 1_048_576 },
+        });
+        return { stopReason: 'end_turn' };
+      });
+      panels()[0]?.receive({ type: 'autoHandoff', enabled: true });
+      panels()[0]?.receive({ type: 'send', text: '依頼', model: 'm', mode: 'accept-edits' });
+      // `end`を送った後、同じ同期の処理の中で`finish`と`handoff`の冒頭（断りの文・確認）まで進む。
+      // `end`が見えた時点で判定は済んでいるので、時間で待たない
+      await vi.waitFor(() =>
+        expect(panels()[0]?.post).toHaveBeenCalledWith(expect.objectContaining({ type: 'end' })),
+      );
+    }
+
+    it('ローカルの会話は、残りが0%でも自動の引き継ぎを動かさず、断りの文も出さない', async () => {
+      await open(true);
+      await sendOverLimit();
+      expect(panelPosted(panels()[0], 'status', '新しいタブへの引き継ぎを使えません')).toBe(false);
+      expect(vscodeInfo()).not.toHaveBeenCalled();
+      expect(panels()).toHaveLength(1);
+    });
+
+    it('クラウドの会話は、残りが0%なら自動の引き継ぎへ進む', async () => {
+      await open(false);
+      await sendOverLimit();
+      await vi.waitFor(() => expect(vscodeInfo()).toHaveBeenCalled());
     });
   });
 
