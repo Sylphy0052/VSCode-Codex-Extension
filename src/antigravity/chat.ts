@@ -2853,7 +2853,7 @@ class Chat implements ActiveComposerTarget {
         // ローカルの会話は引き継ぎを必ず断るので、自動の引き継ぎを動かさない（Issue #2677）
         const next = this.automation.finish(
           success,
-          state.autoHandoff && !this.handedOff && !this.queue.length && !this.localPlan,
+          state.autoHandoff && !this.handedOff && !this.queue.length && !this.isLocal,
         );
         const record = () => {
           if (
