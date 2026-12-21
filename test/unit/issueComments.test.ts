@@ -53,6 +53,8 @@ describe('formatIssueComments（Issue #2673）', () => {
       [{ author: 'x', privileged: false, body: 'あ'.repeat(ISSUE_COMMENT_BODY_MAX_LENGTH + 10) }],
       'n',
     ).join('\n');
+    // 上限ちょうどまでは残し、それを超える分だけを切る
+    expect(text).toContain('あ'.repeat(ISSUE_COMMENT_BODY_MAX_LENGTH));
     expect(text).not.toContain('あ'.repeat(ISSUE_COMMENT_BODY_MAX_LENGTH + 1));
     expect(text).toContain(`…（以下省略。上限${String(ISSUE_COMMENT_BODY_MAX_LENGTH)}文字）`);
     expect(text).toContain('issue-5.comment-1の出力ここまで');

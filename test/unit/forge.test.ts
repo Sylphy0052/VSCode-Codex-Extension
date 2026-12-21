@@ -2715,6 +2715,43 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
     expect((await fetchIssue(cli, 'gitlab', '/repo', 9))?.comments).toBeUndefined();
   });
 
+  it('GitLabのnoteがJSONとして読めなければ、コメントを付けない', async () => {
+    const cli = new SequencedCli([
+      ok({ title: '題', state: 'opened', description: '本文' }),
+      ok([]),
+      { code: 0, stdout: '<html>502</html>', stderr: '' },
+    ]);
+    const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
+    expect(issue).toEqual({ title: '題', state: 'opened', body: '本文' });
+  });
+
+  it('GitLabで投稿者の無いnoteは、投稿者を空にして権限なしに倒す', async () => {
+    const cli = new SequencedCli([
+      ok({ title: '題', state: 'opened', description: '本文' }),
+      // 投稿者名が空のメンバーが居ても、投稿者不明のnoteへ権限を付けない
+      ok([{ username: '', access_level: 50 }]),
+      ok([
+        { id: 2, body: '作者なし', author: null },
+        { id: 1, body: '作者欄なし' },
+      ]),
+    ]);
+    expect((await fetchIssue(cli, 'gitlab', '/repo', 9))?.comments).toEqual([
+      { author: '', privileged: false, body: '作者欄なし' },
+      { author: '', privileged: false, body: '作者なし' },
+    ]);
+  });
+
+  it('GitHubの応答のcommentsがnullなら、コメント無しのまま本文は読めた扱いにする', async () => {
+    const cli = new SequencedCli([
+      ok({ title: '題', state: 'OPEN', body: '本文', comments: null }),
+    ]);
+    expect(await fetchIssue(cli, 'github', '/repo', 7)).toEqual({
+      title: '題',
+      state: 'OPEN',
+      body: '本文',
+    });
+  });
+
   it('本体の取得に失敗したら、コメントを取りに行かずundefinedを返す', async () => {
     const cli = new SequencedCli([{ code: 1, stdout: '', stderr: 'not found' }]);
     expect(await fetchIssue(cli, 'gitlab', '/repo', 9)).toBeUndefined();
