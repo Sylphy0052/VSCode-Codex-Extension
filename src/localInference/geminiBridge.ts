@@ -109,6 +109,12 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
   const expectedKey = Buffer.from(options.apiKey);
   const active = new Set<AbortController>();
   let isClosed = false;
+  /**
+   * 推論先へ流している要求の終わり。agyは会話名の生成などで要求を同時に送るが、Ollamaは既定で
+   * 1つずつ処理する。後の要求が推論先で待たされる間に最初の応答の時間切れになり、会話ごと
+   * 止まったため（Issue #2671の実機の確認）、ここで1つずつ流す。
+   */
+  let turn: Promise<void> = Promise.resolve();
 
   const relay = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     let hasFailed = false;
@@ -153,9 +159,17 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
         deadline.controller.abort(new Error('agyが接続を切りました'));
       }
     });
-    deadline.arm(firstMs, `ローカルのモデルが${firstMs / 1000}秒たっても応答しません`);
+    // 前の要求が終わるまで待つ。待つ間は時間切れを数えない
+    const previous = turn;
+    let release = (): void => {};
+    turn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     let isConnected = false;
     try {
+      await previous;
+      deadline.controller.signal.throwIfAborted();
+      deadline.arm(firstMs, `ローカルのモデルが${firstMs / 1000}秒たっても応答しません`);
       const response = await fetchImpl(`${options.baseUrl}/api/chat`, {
         redirect: 'error',
         method: 'POST',
@@ -207,6 +221,7 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
     } finally {
       deadline.clear();
       active.delete(deadline.controller);
+      release();
     }
   };
 

@@ -221,6 +221,49 @@ describe('startGeminiBridge', () => {
     expect(failures[0]).toContain('応答しません');
   });
 
+  it('同時に来た要求は1つずつ推論先へ送り、前の要求を待つ間は最初の応答の期限を数えない', async () => {
+    // Ollamaの既定のように、要求を1つずつ処理する推論先。後の要求は前の要求が終わるまで待たせる
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let queue: Promise<void> = Promise.resolve();
+    const base = await fakeOllama((_req, res) => {
+      queue = queue.then(
+        () =>
+          new Promise<void>((done) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+            let sent = 0;
+            const timer = setInterval(() => {
+              sent += 1;
+              const isLast = sent === 4;
+              res.write(
+                JSON.stringify({
+                  message: { role: 'assistant', content: String(sent) },
+                  done: isLast,
+                  ...(isLast ? { done_reason: 'stop' } : {}),
+                }) + '\n',
+              );
+              if (isLast) {
+                clearInterval(timer);
+                inFlight -= 1;
+                res.end();
+                done();
+              }
+            }, 100);
+          }),
+      );
+    });
+    // 1つ目の応答は約400msかかる。後の要求が推論先で待たされると、150msの期限を過ぎる
+    const { failures } = await start(base, { firstResponseTimeoutMs: 150 });
+    const [first, second] = await Promise.all([post(STREAM, BODY), post(STREAM, BODY)]);
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect(events(await first.text())).toHaveLength(4);
+    expect(events(await second.text())).toHaveLength(4);
+    expect(maxInFlight).toBe(1);
+    expect(failures).toEqual([]);
+  });
+
   it('応答の途中で期限まで何も来なければ、会話へ知らせて接続を切る', async () => {
     const base = await fakeOllama((_req, res) => {
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
