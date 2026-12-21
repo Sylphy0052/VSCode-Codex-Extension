@@ -15,6 +15,8 @@ export interface LocalInferenceChoice {
 export interface LocalLaunch extends LocalModelTarget {
   contextTokens: number;
   modelDigest: string;
+  /** モデルが画像を受け付けると申告しているか（Ollamaの`vision`）。無ければ受け付けないとみなす。 */
+  acceptsImages?: boolean;
 }
 
 export type LocalLaunchResult = { ok: true; launch: LocalLaunch } | { ok: false; message: string };
@@ -96,6 +98,7 @@ export async function prepareLocalLaunch(
       modelId: choice.modelId,
       contextTokens,
       modelDigest: checked.modelDigest,
+      acceptsImages: checked.capabilities.includes('vision'),
     },
   };
 }
