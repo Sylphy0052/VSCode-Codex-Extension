@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
@@ -17,7 +16,6 @@ import {
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { promisify } from 'node:util';
 import type { AcpCommand, AcpWrap } from './acp';
 import { startDenyProxy } from '../localInference/denyProxy';
 import { normalizeLoopbackUrl } from '../localInference/endpoint';
@@ -34,11 +32,33 @@ import type { LocalLaunch } from '../localInference/launch';
  * 利用者のagyをそのまま起動すると、確かめていない版で動きうる（判断の記録 F27）。
  */
 
+/** 外部への接続が0件だとstraceで確かめたagyのファイル。 */
+export interface VerifiedAgy {
+  version: string;
+  /** `process.platform`と`process.arch`を`-`でつないだもの（例: `linux-x64`）。 */
+  platform: string;
+  /** ファイルの大きさ（バイト）。sha256を計算する前の絞り込みに使う。 */
+  size: number;
+  sha256: string;
+}
+
 /**
- * ローカルの会話で、外部への接続が0件だと確かめた版。上げるときは、READMEの手順でstraceを
- * 取って確かめてからPRで足す。古い順に並べ、写しが複数あれば後ろの版を使う。
+ * ローカルの会話で、外部への接続が0件だと確かめたagy。版番号はagyの自己申告なので信じず、
+ * ファイルのsha256で照合する。足すときは`docs/antigravity-local-check.md`の手順でstraceを取り、
+ * 確かめたファイルの値をPRで足す。古い順に並べ、写しが複数あれば後ろのものを使う。
  */
-export const VERIFIED_AGY_VERSIONS: readonly string[] = ['1.6.1'];
+export const VERIFIED_AGYS: readonly VerifiedAgy[] = [
+  {
+    version: '1.6.1',
+    platform: 'linux-x64',
+    size: 369_959_912,
+    sha256: '93a2c733b736b700109b4efe9455e553fd97727d69f3dd3974cda0229b899a57',
+  },
+];
+
+export function currentPlatform(): string {
+  return `${process.platform}-${process.arch}`;
+}
 
 /** VS Codeの環境変数のうち、agyへそのまま渡すもの。ほかは渡さない（判断の記録 F26）。 */
 const PASSED_ENV: readonly string[] = [
@@ -79,7 +99,6 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set(
 );
 /** 使い捨ての鍵の長さの下限（16進の文字数）。 */
 const MIN_KEY_CHARS = 32;
-const VERSION_TIMEOUT_MS = 30_000;
 const SETTINGS_PATH = ['.gemini', 'antigravity-cli', 'settings.json'] as const;
 
 export interface AgyLocalPaths {
@@ -190,9 +209,8 @@ export type PinResult =
   { ok: true; file: string; version: string } | { ok: false; message: string };
 
 export interface PinDeps {
-  /** 利用者のagyの版。読めなければ`undefined`。 */
-  readVersion: (file: string) => Promise<string | undefined>;
-  verified?: readonly string[];
+  verified?: readonly VerifiedAgy[];
+  platform?: string;
 }
 
 async function readRecord(dir: string): Promise<PinRecord | undefined> {
@@ -226,8 +244,11 @@ async function removeStaleStaging(dir: string, now = Date.now()): Promise<void> 
   );
 }
 
-/** 利用者のagyを写す。同時に別のウィンドウが写しても、途中の写しを使わないよう名前を替えて置く。 */
-async function copyPinned(userFile: string, dir: string, version: string): Promise<void> {
+/**
+ * 利用者のagyを写す。同時に別のウィンドウが写しても、途中の写しを使わないよう名前を替えて置く。
+ * 照合の後に利用者のagyが替わっても通さないよう、写しのsha256を確かめてから置く。
+ */
+async function copyPinned(userFile: string, dir: string, expected: VerifiedAgy): Promise<void> {
   await mkdir(dirname(dir), { recursive: true, mode: 0o700 });
   await removeStaleStaging(dir);
   const staging = await mkdtemp(`${dir}.tmp-`);
@@ -235,7 +256,10 @@ async function copyPinned(userFile: string, dir: string, version: string): Promi
     const file = join(staging, 'agy');
     await copyFile(userFile, file);
     await chmod(file, 0o700);
-    const record: PinRecord = { version, sha256: await sha256Of(file) };
+    const record: PinRecord = { version: expected.version, sha256: await sha256Of(file) };
+    if (record.sha256 !== expected.sha256) {
+      throw new Error('写している間に利用者のagyが替わりました');
+    }
     await writeFile(join(staging, 'record.json'), JSON.stringify(record));
     await rename(staging, dir).catch(async (error: unknown) => {
       // 別のウィンドウが先に置いた。置かれた方を使う
@@ -246,22 +270,41 @@ async function copyPinned(userFile: string, dir: string, version: string): Promi
   }
 }
 
+/** 利用者のagyが、確かめたファイルのどれと同じかを調べる。大きさが合うものだけsha256を計算する。 */
+async function matchVerified(
+  userFile: string,
+  candidates: readonly VerifiedAgy[],
+): Promise<VerifiedAgy | undefined> {
+  const size = await stat(userFile).then(
+    (info) => info.size,
+    () => undefined,
+  );
+  if (size === undefined || !candidates.some((candidate) => candidate.size === size)) {
+    return undefined;
+  }
+  const actual = await sha256Of(userFile).catch(() => undefined);
+  return candidates.find((candidate) => candidate.sha256 === actual);
+}
+
 /**
- * ローカルの会話で起動する、確かめた版のagyの写しを決める。利用者のagyが確かめた版なら写し、
- * 写しのsha256を毎回照合する。合わなければ断る。
+ * ローカルの会話で起動する、確かめたagyの写しを決める。利用者のagyのsha256が確かめたファイルと
+ * 同じなら写し、写しのsha256を毎回、一覧の値と照合する。合わなければ断る。利用者のagyは起動しない。
  */
 export async function pinVerifiedAgy(
   userFile: string,
   binDir: string,
-  deps: PinDeps,
+  deps: PinDeps = {},
 ): Promise<PinResult> {
-  const verified = deps.verified ?? VERIFIED_AGY_VERSIONS;
-  const userVersion = await deps.readVersion(userFile);
-  if (userVersion !== undefined && verified.includes(userVersion)) {
-    const dir = join(binDir, userVersion);
+  const platform = deps.platform ?? currentPlatform();
+  const candidates = (deps.verified ?? VERIFIED_AGYS).filter(
+    (candidate) => candidate.platform === platform,
+  );
+  const matched = await matchVerified(userFile, candidates);
+  if (matched !== undefined) {
+    const dir = join(binDir, matched.version);
     if ((await readRecord(dir)) === undefined) {
       try {
-        await copyPinned(userFile, dir, userVersion);
+        await copyPinned(userFile, dir, matched);
       } catch (error) {
         return {
           ok: false,
@@ -270,47 +313,30 @@ export async function pinVerifiedAgy(
       }
     }
   }
-  const order = [...verified].reverse();
+  const order = [...candidates].reverse();
   const preferred =
-    userVersion !== undefined && verified.includes(userVersion)
-      ? [userVersion, ...order.filter((version) => version !== userVersion)]
-      : order;
-  for (const version of preferred) {
-    const dir = join(binDir, version);
+    matched === undefined ? order : [matched, ...order.filter((item) => item !== matched)];
+  for (const candidate of preferred) {
+    const dir = join(binDir, candidate.version);
     const record = await readRecord(dir);
-    if (record === undefined || record.version !== version) continue;
+    if (record === undefined || record.version !== candidate.version) continue;
     const file = join(dir, 'agy');
     const actual = await sha256Of(file).catch(() => undefined);
-    if (actual !== record.sha256) {
+    if (actual !== candidate.sha256) {
       return {
         ok: false,
-        message: `確かめた版のAntigravity CLI（${version}）の写しが書き換わっています。${dir} を消してから、確かめた版のagyで始め直してください`,
+        message: `確かめた版のAntigravity CLI（${candidate.version}）の写しが、確かめたファイルと一致しません。${dir} を消してから、確かめた版のagyで始め直してください`,
       };
     }
-    return { ok: true, file, version };
+    return { ok: true, file, version: candidate.version };
   }
+  const known = candidates.map((candidate) => candidate.version).join('、');
   return {
     ok: false,
-    message: `Antigravity CLIの版（${userVersion ?? '不明'}）は、ローカルの会話で外部への接続が無いことを確かめた版（${verified.join('、')}）ではありません。拡張機能の更新で確かめた版が増えるのを待つか、確かめた版のagyを入れてください`,
-  };
-}
-
-/** `agy --version`を、隔離した環境で読む。外へ通信しても拒否用のプロキシで断られる。 */
-export function versionReader(
-  env: NodeJS.ProcessEnv,
-): (file: string) => Promise<string | undefined> {
-  return async (file) => {
-    try {
-      const { stdout } = await promisify(execFile)(file, ['--version'], {
-        env,
-        timeout: VERSION_TIMEOUT_MS,
-        windowsHide: true,
-      });
-      const version = stdout.trim();
-      return /^\d+\.\d+\.\d+$/.test(version) ? version : undefined;
-    } catch {
-      return undefined;
-    }
+    message:
+      known === ''
+        ? `この環境（${platform}）には、ローカルの会話で外部への接続が無いことを確かめたAntigravity CLIがまだありません`
+        : `Antigravity CLIが、ローカルの会話で外部への接続が無いことを確かめたファイル（${platform}の${known}）と一致しません。拡張機能の更新で確かめたものが増えるのを待つか、確かめた版のagyを入れてください`,
   };
 }
 
@@ -400,7 +426,8 @@ export interface AgyLocalRuntimeInput {
   /** 会話を止めるべき失敗（推論先の失敗・推論先以外への接続）。 */
   onFailure: (message: string) => void;
   baseEnv?: NodeJS.ProcessEnv;
-  readVersion?: (file: string) => Promise<string | undefined>;
+  /** 確かめたagyの一覧と環境。テストで差し替える。 */
+  pin?: PinDeps;
 }
 
 /** 変換・拒否用のプロキシ・隔離HOME・確かめた版の写しをそろえ、agyの起動の組み替えを返す。 */
@@ -428,16 +455,8 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
     const baseEnv = input.baseEnv ?? process.env;
     const to: Destination = { home, apiKey, bridgeUrl: bridge.url, proxyUrl: proxy.url };
     const env = agyLocalEnv(baseEnv, to);
-    const pinned = await pinVerifiedAgy(input.userAgy, input.paths.binDir, {
-      readVersion: input.readVersion ?? versionReader(env),
-    });
+    const pinned = await pinVerifiedAgy(input.userAgy, input.paths.binDir, input.pin);
     if (!pinned.ok) throw new Error(pinned.message);
-    // 版を読む`agy --version`の間は、会話の側の受け手がまだいない。その間の試みもここで止める
-    if (proxy.attempted !== undefined) {
-      throw new Error(
-        `Antigravityが推論先以外への接続（${proxy.attempted}）を試みたため、会話を止めました`,
-      );
-    }
     const opened = bridge;
     return {
       homeDir: home,

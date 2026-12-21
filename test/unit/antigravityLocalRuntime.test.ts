@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -19,6 +20,8 @@ import {
   prepareAgyHome,
   removeAgyHome,
   startAgyLocalRuntime,
+  VERIFIED_AGYS,
+  type VerifiedAgy,
 } from '../../src/antigravity/localRuntime';
 import type { LocalLaunch } from '../../src/localInference/launch';
 
@@ -104,59 +107,84 @@ describe('findLocalCommandProblem', () => {
 });
 
 describe('pinVerifiedAgy', () => {
+  const PLATFORM = 'linux-x64';
+
   function userAgy(dir: string, body: string): string {
     const file = join(dir, 'agy-user');
     writeFileSync(file, body);
     return file;
   }
 
-  it('確かめた版なら写し、写しを起動に使う。利用者のagyが更新されても写しは変わらない', async () => {
+  function verifiedOf(version: string, body: string, platform = PLATFORM): VerifiedAgy {
+    const sha256 = createHash('sha256').update(body).digest('hex');
+    return { version, platform, size: Buffer.byteLength(body), sha256 };
+  }
+
+  it('確かめたファイルと同じなら写し、写しを起動に使う。利用者のagyが替わっても写しは変わらない', async () => {
     const dir = scratch();
     const binDir = join(dir, 'bin');
     const user = userAgy(dir, 'v1');
-    const first = await pinVerifiedAgy(user, binDir, {
-      readVersion: async () => '1.6.1',
-      verified: ['1.6.1'],
-    });
+    const deps = { verified: [verifiedOf('1.6.1', 'v1')], platform: PLATFORM };
+    const first = await pinVerifiedAgy(user, binDir, deps);
     expect(first).toEqual({ ok: true, file: join(binDir, '1.6.1', 'agy'), version: '1.6.1' });
     writeFileSync(user, 'v2');
-    const second = await pinVerifiedAgy(user, binDir, {
-      readVersion: async () => '1.7.0',
-      verified: ['1.6.1'],
-    });
+    const second = await pinVerifiedAgy(user, binDir, deps);
     expect(second).toEqual(first);
     expect(readFileSync(join(binDir, '1.6.1', 'agy'), 'utf8')).toBe('v1');
   });
 
-  it('写しがまだ無く、利用者のagyが確かめた版でなければ断る', async () => {
+  it.each<[string, string]>([
+    ['大きさが同じで中身が違う', 'v9'],
+    ['大きさも違う', 'v1-rebuilt'],
+  ])(
+    '写しがまだ無く、利用者のagyが確かめたファイルと違えば（%s）写さずに断る',
+    async (_label, body) => {
+      const dir = scratch();
+      const binDir = join(dir, 'bin');
+      const result = await pinVerifiedAgy(userAgy(dir, body), binDir, {
+        verified: [verifiedOf('1.6.1', 'v1')],
+        platform: PLATFORM,
+      });
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.message).toContain('一致しません');
+      expect(existsSync(binDir)).toBe(false);
+    },
+  );
+
+  it('別の環境向けに確かめたファイルは、中身が同じでも使わない', async () => {
     const dir = scratch();
-    const result = await pinVerifiedAgy(userAgy(dir, 'v2'), join(dir, 'bin'), {
-      readVersion: async () => '1.7.0',
-      verified: ['1.6.1'],
+    const result = await pinVerifiedAgy(userAgy(dir, 'v1'), join(dir, 'bin'), {
+      verified: [verifiedOf('1.6.1', 'v1', 'darwin-arm64')],
+      platform: PLATFORM,
     });
     expect(result.ok).toBe(false);
-    expect(!result.ok && result.message).toContain('1.7.0');
+    expect(!result.ok && result.message).toContain(`この環境（${PLATFORM}）`);
   });
 
-  it('版を読めないときも、写しが無ければ断る', async () => {
-    const dir = scratch();
-    const result = await pinVerifiedAgy(userAgy(dir, 'x'), join(dir, 'bin'), {
-      readVersion: async () => undefined,
-      verified: ['1.6.1'],
-    });
-    expect(result.ok).toBe(false);
-  });
-
-  it('写しのsha256が記録と合わなければ断る', async () => {
+  it('写しが確かめたファイルと合わなければ、記録が書き換えられていても断る', async () => {
     const dir = scratch();
     const binDir = join(dir, 'bin');
     const user = userAgy(dir, 'v1');
-    const deps = { readVersion: async () => '1.6.1', verified: ['1.6.1'] };
+    const deps = { verified: [verifiedOf('1.6.1', 'v1')], platform: PLATFORM };
     await pinVerifiedAgy(user, binDir, deps);
-    writeFileSync(join(binDir, '1.6.1', 'agy'), 'tampered');
+    const copy = join(binDir, '1.6.1', 'agy');
+    writeFileSync(copy, 'tampered');
+    const forged = createHash('sha256').update('tampered').digest('hex');
+    writeFileSync(
+      join(binDir, '1.6.1', 'record.json'),
+      JSON.stringify({ version: '1.6.1', sha256: forged }),
+    );
     const result = await pinVerifiedAgy(user, binDir, deps);
     expect(result.ok).toBe(false);
-    expect(!result.ok && result.message).toContain('書き換わっています');
+    expect(!result.ok && result.message).toContain('一致しません');
+  });
+
+  it('確かめたファイルの一覧は、照合に要る値の形がそろっている', () => {
+    for (const item of VERIFIED_AGYS) {
+      expect(item.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(item.size).toBeGreaterThan(0);
+      expect(item.platform).toMatch(/^[a-z0-9]+-[a-z0-9]+$/);
+    }
   });
 });
 
@@ -234,16 +262,25 @@ describe('startAgyLocalRuntime（Issue #2671）', () => {
     contextTokens: 8192,
   };
 
-  function input(readVersion: () => Promise<string | undefined>) {
+  const BODY = 'binary';
+  const VERIFIED: VerifiedAgy = {
+    version: '1.6.1',
+    platform: 'linux-x64',
+    size: Buffer.byteLength(BODY),
+    sha256: createHash('sha256').update(BODY).digest('hex'),
+  };
+
+  function input(verified: readonly VerifiedAgy[]) {
     const dir = scratch();
     const userAgy = join(dir, 'agy');
-    writeFileSync(userAgy, 'binary');
+    writeFileSync(userAgy, BODY);
     const paths = { binDir: join(dir, 'bin'), homesDir: join(dir, 'homes') };
-    return { launch, userAgy, paths, onFailure: () => undefined, baseEnv: {}, readVersion };
+    const pin = { verified, platform: 'linux-x64' };
+    return { launch, userAgy, paths, onFailure: () => undefined, baseEnv: {}, pin };
   }
 
   it('写したagyを、隔離HOMEと推論先だけへの接続で起動する組み替えを返す', async () => {
-    const given = input(() => Promise.resolve('1.6.1'));
+    const given = input([VERIFIED]);
     const runtime = await startAgyLocalRuntime(given);
     try {
       const command = runtime.wrap(given.userAgy, ['acp']);
@@ -258,33 +295,14 @@ describe('startAgyLocalRuntime（Issue #2671）', () => {
     }
   });
 
-  it('確かめていない版では起動せず、作った隔離HOMEも残さない', async () => {
-    const given = input(() => Promise.resolve('9.9.9'));
-    await expect(startAgyLocalRuntime(given)).rejects.toThrow();
+  it('確かめたファイルと違うagyでは起動せず、作った隔離HOMEも残さない', async () => {
+    const given = input([{ ...VERIFIED, sha256: '0'.repeat(64) }]);
+    await expect(startAgyLocalRuntime(given)).rejects.toThrow('一致しません');
     expect(readdirSync(given.paths.homesDir)).toEqual([]);
   });
 
-  it.skipIf(process.platform === 'win32')(
-    '版を読む間にagyが推論先以外へつなごうとしたら、起動せず理由を返す',
-    async () => {
-      const given = input(() => Promise.resolve(undefined));
-      // 版を答える前に、渡されたプロキシへCONNECTを送る偽のagy
-      const connect = [
-        "const u=new URL(process.env.HTTPS_PROXY);",
-        "const s=require('net').connect(Number(u.port),'127.0.0.1',()=>",
-        "s.write('CONNECT telemetry.example:443 HTTP/1.1\\r\\nHost: telemetry.example:443\\r\\n\\r\\n'));",
-        "s.on('data',()=>{s.destroy();process.stdout.write('1.6.1');});",
-      ].join('');
-      writeFileSync(given.userAgy, `#!/bin/sh\n"${process.execPath}" -e "${connect}"\n`);
-      chmodSync(given.userAgy, 0o700);
-      const { readVersion: _unused, ...rest } = given;
-      await expect(startAgyLocalRuntime(rest)).rejects.toThrow('telemetry.example:443');
-      expect(readdirSync(given.paths.homesDir)).toEqual([]);
-    },
-  );
-
   it('再開で渡した隔離HOMEは、起動できなくても消さない', async () => {
-    const given = input(() => Promise.resolve(undefined));
+    const given = input([]);
     const home = await prepareAgyHome(given.paths.homesDir);
     await expect(startAgyLocalRuntime({ ...given, homeDir: home })).rejects.toThrow();
     expect(existsSync(home)).toBe(true);

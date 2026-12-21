@@ -13,8 +13,6 @@ import type { AddressInfo } from 'node:net';
 export interface DenyProxy {
   /** `HTTPS_PROXY`・`HTTP_PROXY`へ渡す値。 */
   readonly url: string;
-  /** 最初に試みられた接続先。`onAttempt`の受け手がまだいない間の試みも、起動の側で確かめられるよう残す。 */
-  readonly attempted: string | undefined;
   close(): Promise<void>;
 }
 
@@ -30,11 +28,11 @@ function describeTarget(method: string | undefined, url: string | undefined): st
 const ABSOLUTE_FORM = /^https?:\/\//i;
 
 export async function startDenyProxy(onAttempt: (target: string) => void): Promise<DenyProxy> {
-  let attempted: string | undefined;
+  let hasAttempted = false;
   // 知らせるのは最初の1回だけにする。会話は1回目で止まる
   const attempt = (target: string): void => {
-    if (attempted !== undefined) return;
-    attempted = target;
+    if (hasAttempted) return;
+    hasAttempted = true;
     onAttempt(target);
   };
   const server = http.createServer((req, res) => {
@@ -66,9 +64,6 @@ export async function startDenyProxy(onAttempt: (target: string) => void): Promi
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}`,
-    get attempted() {
-      return attempted;
-    },
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());

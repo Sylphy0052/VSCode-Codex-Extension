@@ -305,8 +305,13 @@ describe('startGeminiBridge', () => {
     let calls = 0;
     let inFlight = 0;
     let maxInFlight = 0;
+    let reached = (): void => {};
+    const firstReached = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
     const base = await fakeOllama((_req, res) => {
       calls += 1;
+      reached();
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       setTimeout(() => {
@@ -316,6 +321,8 @@ describe('startGeminiBridge', () => {
     });
     const { failures } = await start(base);
     const first = post(STREAM, BODY);
+    // 1つ目が推論先へ届いてから送り、2つ目を確実に待ち行列へ入れる
+    await firstReached;
     const cut = new AbortController();
     const second = fetch(`${bridge?.url}${STREAM}`, {
       method: 'POST',

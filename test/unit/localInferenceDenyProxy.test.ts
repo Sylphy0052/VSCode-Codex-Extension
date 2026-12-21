@@ -75,15 +75,13 @@ describe('startDenyProxy', () => {
     expect(attempts[0]?.startsWith('CONNECT aaa')).toBe(true);
   });
 
-  it('知らせるのは最初の1回だけで、受け手がいない間の試みも後から確かめられる', async () => {
+  it('知らせるのは最初の1回だけにする', async () => {
     const attempts: string[] = [];
     proxy = await startDenyProxy((target) => attempts.push(target));
-    expect(proxy.attempted).toBeUndefined();
     const connect = (host: string): string => `CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`;
     await rawExchange(portOf(proxy.url), connect('a.example.com:443'));
     await rawExchange(portOf(proxy.url), connect('b.example.com:443'));
     expect(attempts).toEqual(['CONNECT a.example.com:443']);
-    expect(proxy.attempted).toBe('CONNECT a.example.com:443');
   });
 
   it('プロキシとしての形式でない要求（ブラウザが直接開いたなど）は断るが、会話は止めない', async () => {
@@ -92,6 +90,5 @@ describe('startDenyProxy', () => {
     const response = await fetch(`${proxy.url}/`);
     expect(response.status).toBe(400);
     expect(attempts).toEqual([]);
-    expect(proxy.attempted).toBeUndefined();
   });
 });
