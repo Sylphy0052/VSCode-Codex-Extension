@@ -1290,8 +1290,14 @@ async function fetchGitlabIssueComments(
   return { comments: selectIssueComments(comments.reverse()), unverified };
 }
 
+export interface FetchIssueOptions {
+  /** コメントと投稿者の権限まで取るか。既定は取らない（本文だけで足りる呼び出しのCLI呼び出しと失敗要因を増やさない）。 */
+  comments?: boolean;
+  signal?: AbortSignal;
+}
+
 /**
- * Issueの題・状態・本文とコメントを1件取得する（Issue #2037・#2673）。取得できなければ `undefined`。
+ * Issueの題・状態・本文を1件取得する。`comments`を指定するとコメントも取る（Issue #2037・#2673）。取得できなければ `undefined`。
  * 経路は`fetchIssueBody`と同じで、GitHubは `gh issue view --json`、GitLabは `glab api` を読む。
  * コメントはGitHubでは同じ呼び出しで、GitLabではnoteのAPIを別に呼んで取る。投稿者の権限は、
  * GitHubはpush権限のある人の一覧、GitLabはメンバー一覧を別に呼んで決める。
@@ -1301,16 +1307,24 @@ export async function fetchIssue(
   host: ForgeHost,
   cwd: string,
   issue: number,
-  signal?: AbortSignal,
+  options: FetchIssueOptions = {},
 ): Promise<FetchedIssue | undefined> {
   if (!Number.isSafeInteger(issue) || issue <= 0) {
     return undefined;
   }
+  const { signal } = options;
+  const withComments = options.comments === true;
   const result =
     host === 'github'
       ? await cli.run(
           'gh',
-          ['issue', 'view', String(issue), '--json', 'title,state,body,comments'],
+          [
+            'issue',
+            'view',
+            String(issue),
+            '--json',
+            withComments ? 'title,state,body,comments' : 'title,state,body',
+          ],
           cwd,
           signal,
         )
@@ -1338,6 +1352,9 @@ export async function fetchIssue(
     return undefined;
   }
   const fetched: FetchedIssue = { title, state, body: body ?? '' };
+  if (!withComments) {
+    return fetched;
+  }
   if (host === 'github') {
     if (!Array.isArray(record.comments)) {
       return fetched;

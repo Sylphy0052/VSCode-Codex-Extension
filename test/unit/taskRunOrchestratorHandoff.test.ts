@@ -792,7 +792,7 @@ describe('get_issueのコメント（Issue #2673）', () => {
     }));
     const outcome = await callGetIssue(readIssue);
     expect(outcome.isError).toBe(false);
-    expect(readIssue).toHaveBeenCalledWith(expect.any(String), 7);
+    expect(readIssue).toHaveBeenCalledWith(expect.any(String), 7, { comments: true });
     expect(outcome.text).toContain('- コメント（古い順。30件まで。権限ありを優先して残す）:');
     expect(outcome.text).toContain('投稿者: owner、権限あり');
     expect(outcome.text).toContain('投稿者: guest、権限なし');

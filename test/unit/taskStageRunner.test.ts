@@ -33,6 +33,7 @@ import {
   TaskStageRunner,
   type TaskStageRunnerDeps,
 } from '../../src/orchestrator/taskStageRunner';
+import type { FetchIssueOptions } from '../../src/orchestrator/forge';
 import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import { approveMergeRetention } from '../../src/orchestrator/taskMergeRetention';
 import type { MergeEvidence } from '../../src/orchestrator/taskMergeEvidence';
@@ -2448,7 +2449,10 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
       const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER, COMMENT_OTHER]));
       const { t, prompt } = await pumpWith(stage, readIssue);
       expect(readIssue).toHaveBeenCalledTimes(1);
-      expect(readIssue).toHaveBeenCalledWith('/tmp/ws', 1, expect.any(AbortSignal));
+      expect(readIssue).toHaveBeenCalledWith('/tmp/ws', 1, {
+        comments: true,
+        signal: expect.any(AbortSignal),
+      });
       expect(prompt).toContain('方針Bで進める');
       expect(prompt).toContain('通りすがりの意見');
       expect(prompt).toContain('投稿者: owner、権限あり');
@@ -2564,6 +2568,41 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
     expect(t.sessions).toHaveLength(0);
   });
 
+  it('Issueを読む間も、同じタスクのstopStageはロックを待たずに完了する', async () => {
+    const readIssue = vi.fn(() => new Promise<ReturnType<typeof readOutcome>>(() => undefined));
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    void t.runner.pump('run-1');
+    await flush();
+    expect(readIssue).toHaveBeenCalledTimes(1);
+    const stopped = await Promise.race([
+      t.runner.stopStage('run-1', 'T1'),
+      new Promise<'blocked'>((resolve) => {
+        setTimeout(() => resolve('blocked'), 50);
+      }),
+    ]);
+    expect(stopped).toBe(true);
+    expect(t.sessions).toHaveLength(0);
+    t.runner.dispose();
+  });
+
+  it('Issueを読む間にdisposeしたら、読み込みへ渡した中止の信号を中止する', async () => {
+    let signal: AbortSignal | undefined;
+    const readIssue = vi.fn((_root: string, _issue: number, passed?: FetchIssueOptions) => {
+      signal = passed?.signal;
+      return new Promise<ReturnType<typeof readOutcome>>(() => undefined);
+    });
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    void t.runner.pump('run-1');
+    await flush();
+    expect(signal?.aborted).toBe(false);
+    t.runner.dispose();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('Issueを読む待ちが上限を超えたら、一時的な失敗として扱い、工程を始める', async () => {
     vi.useFakeTimers();
     try {
@@ -2592,8 +2631,8 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
     vi.useFakeTimers();
     try {
       let signal: AbortSignal | undefined;
-      const readIssue = vi.fn((_root: string, _issue: number, passed?: AbortSignal) => {
-        signal = passed;
+      const readIssue = vi.fn((_root: string, _issue: number, passed?: FetchIssueOptions) => {
+        signal = passed?.signal;
         return new Promise<ReturnType<typeof readOutcome>>(() => undefined);
       });
       const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {

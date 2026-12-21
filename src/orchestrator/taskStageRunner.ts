@@ -490,6 +490,8 @@ export class TaskStageRunner {
   private readonly lowPriorityStarts = new Set<string>();
   /** タスクごとの操作（開始・報告・引き継ぎ・終了・停止）を直列にする。 */
   private readonly locks = new Map<string, SerialQueue>();
+  /** 読み込み中のIssueのコメントの中止口（Issue #2673）。`dispose`で止め、gh・glabの子プロセスを残さない。 */
+  private readonly commentReads = new Set<AbortController>();
   private disposed = false;
   /** mergeの鍵が空いたら、そのリポジトリのrunを選び直す（Issue #1953）。 */
   private readonly mergeKeyReleasedSubscription: { dispose(): void };
@@ -1098,8 +1100,17 @@ export class TaskStageRunner {
       if (this.deps.drive !== undefined && !(await this.deps.drive.canDrive(runId))) {
         return false;
       }
+      // Issueのコメントの読み込み（最大60秒）もロックの外で済ませる。ロックの中で読むと、
+      // 同じタスクへの`stopStage`がその間待たされる（Issue #1641・#2673）
+      const issueComments = await this.preReadStageIssueComments(runId, target);
+      // Issueを読む間（Issue #2673）に拡張機能が終了した。まだ何も開いていないので、ここで抜ける
+      if (this.disposed) {
+        return false;
+      }
       const held = lease;
-      const started = await this.withTaskLock(key, () => this.startStageInner(runId, target, held));
+      const started = await this.withTaskLock(key, () =>
+        this.startStageInner(runId, target, held, issueComments),
+      );
       if (started) {
         // 鍵は帳簿へ移した。放すのは後片付け・停止・失敗のとき
         lease = undefined;
@@ -1125,6 +1136,7 @@ export class TaskStageRunner {
     runId: string,
     target: StageRef,
     lease: MergeKeyLease | undefined,
+    issueComments: StageIssueComments | undefined,
   ): Promise<boolean> {
     const { taskId, stage } = target;
     let run = this.deps.store.find(runId);
@@ -1214,7 +1226,7 @@ export class TaskStageRunner {
       this.startOptimizeLoop(runId, ref, cwd, decision);
       return true;
     }
-    return this.openAndRunStage(started, task, ref, cwd, decision, lease);
+    return this.openAndRunStage(started, task, ref, cwd, decision, lease, issueComments);
   }
 
   /** 始めた実行回のセッションを開き、最初の指示を送る。帳簿へ載せたら`true`。 */
@@ -1225,16 +1237,12 @@ export class TaskStageRunner {
     cwd: string,
     decision: StageDecision,
     lease: MergeKeyLease | undefined,
+    issueComments: StageIssueComments | undefined,
   ): Promise<boolean> {
     const { runId } = started;
     const { taskId, stage } = ref;
     let entry: LiveStageSession;
     let extra: string | undefined;
-    const issueComments = await this.readStageIssueComments(started, task, stage);
-    // Issueを読む間（Issue #2673）に拡張機能が終了した。まだ何も開いていないので、ここで抜ける
-    if (this.disposed) {
-      return false;
-    }
     try {
       extra = await this.prepareOptimizePrSession(started, task, cwd, ref);
       entry = await this.openStageSession(started, ref, cwd, decision, lease);
@@ -1281,6 +1289,30 @@ export class TaskStageRunner {
   }
 
   /**
+   * `startStage`のロックの前に、始める工程へ添えるIssueのコメントを読む（Issue #2673）。
+   * 工程の対象はロック前に`store`から引ける範囲で判定し、コメントの要らない工程・Issueの無いタスク・
+   * 始めない工程（最適化のループで始める`implement`、開き直す一時停止の工程）では読まない。
+   */
+  private async preReadStageIssueComments(
+    runId: string,
+    target: StageRef,
+  ): Promise<StageIssueComments | undefined> {
+    const run = this.deps.store.find(runId);
+    const task = run === undefined ? undefined : getTask(run, target.taskId);
+    if (
+      run === undefined ||
+      task === undefined ||
+      !listQueuedStages(run).some(
+        (ref) => ref.taskId === target.taskId && ref.stage === target.stage,
+      ) ||
+      (target.stage === 'implement' && implementSessionBlockReason(task) !== undefined)
+    ) {
+      return undefined;
+    }
+    return this.readStageIssueComments(run, task, target.stage);
+  }
+
+  /**
    * implement・reviewの工程へ添えるIssueのコメントを読む（Issue #2673）。添えない工程、
    * Issueの無いタスク、`readIssue`が無い環境、originがGitHub・GitLabでない（試し直しても読めない）
    * ときは`undefined`。一時的に読めなかったときは工程を止めず`failed`を返し、指示文で工程自身に
@@ -1299,6 +1331,7 @@ export class TaskStageRunner {
     let timer: ReturnType<typeof setTimeout> | undefined;
     // 打ち切ったら、読み込み中のgh・glabの子プロセスも止める
     const abort = new AbortController();
+    this.commentReads.add(abort);
     try {
       const timedOut = new Promise<'timeout'>((resolve) => {
         timer = setTimeout(() => {
@@ -1307,7 +1340,7 @@ export class TaskStageRunner {
         }, ISSUE_COMMENT_READ_TIMEOUT_MS);
       });
       const outcome = await Promise.race([
-        read(run.workspaceRoot, task.issueNumber, abort.signal),
+        read(run.workspaceRoot, task.issueNumber, { comments: true, signal: abort.signal }),
         timedOut,
       ]);
       if (outcome === 'timeout') {
@@ -1316,7 +1349,7 @@ export class TaskStageRunner {
       if (outcome.kind === 'read' && outcome.issue.comments !== undefined) {
         if (outcome.issue.commentAuthorsUnverified === true) {
           this.deps.logInfo?.(
-            `${task.taskId}: Issue #${String(task.issueNumber)}のコメントの投稿者の権限を確かめきれなかった（全員を権限なしとして指示へ添える）`,
+            `${task.taskId}: Issue #${String(task.issueNumber)}のコメントの投稿者の権限を確かめきれなかった（確かめられなかった投稿者は権限なしとして指示へ添える）`,
           );
           return { kind: 'read', comments: outcome.issue.comments, authorsUnverified: true };
         }
@@ -1330,6 +1363,7 @@ export class TaskStageRunner {
       message = errorMessage(e);
     } finally {
       clearTimeout(timer);
+      this.commentReads.delete(abort);
     }
     this.deps.logInfo?.(
       `${task.taskId}: Issue #${String(task.issueNumber)}のコメントを読めなかった（工程へ直接読むよう指示する）: ${sanitizeForLog(message)}`,
@@ -1428,8 +1462,14 @@ export class TaskStageRunner {
         await this.saveOptimizeLoop(runId, handle.ref.taskId, state);
       },
     });
+    // PRを書くセッションへ添えるIssueのコメントは、ロックの外で読む。ロックの中で読むと、
+    // 同じタスクへの`stopStage`がその間待たされる（Issue #1641・#2673）
+    const issueComments =
+      outcome.kind === 'stopped' && handle.stopReason === undefined
+        ? await this.readStageIssueComments(run, task, handle.ref.stage)
+        : undefined;
     await this.withTaskLock(liveKey(runId, handle.ref.taskId), () =>
-      this.afterOptimizeLoop(runId, handle, cwd, decision, outcome),
+      this.afterOptimizeLoop(runId, handle, cwd, decision, outcome, issueComments),
     );
   }
 
@@ -1440,6 +1480,7 @@ export class TaskStageRunner {
     cwd: string,
     decision: StageDecision,
     outcome: OptimizeLoopOutcome,
+    issueComments: StageIssueComments | undefined,
   ): Promise<void> {
     const { taskId } = handle.ref;
     await this.saveOptimizeLoop(runId, taskId, outcome.state);
@@ -1490,6 +1531,10 @@ export class TaskStageRunner {
       taskId,
       `最適化のループが止まった（${STOP_REASON_LABELS[outcome.reason]}）。最良の候補からPRを作る`,
     );
+    // Issueを読む間（Issue #2673）に拡張機能が終了した。まだ何も開いていないので、ここで抜ける
+    if (this.disposed) {
+      return;
+    }
     await this.openAndRunStage(
       current,
       { ...task, optimizeLoop: outcome.state },
@@ -1497,6 +1542,7 @@ export class TaskStageRunner {
       cwd,
       decision,
       undefined,
+      issueComments,
     );
   }
 
@@ -3053,6 +3099,10 @@ export class TaskStageRunner {
   dispose(): void {
     this.disposed = true;
     this.mergeKeyReleasedSubscription.dispose();
+    for (const abort of this.commentReads) {
+      abort.abort();
+    }
+    this.commentReads.clear();
     for (const entry of [...this.live.values()]) {
       this.release(entry, { dispose: true });
     }

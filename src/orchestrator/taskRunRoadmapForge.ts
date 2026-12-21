@@ -1,5 +1,6 @@
 import {
   fetchIssue,
+  type FetchIssueOptions,
   fetchIssueBody,
   nodeForgeFileSystem,
   updateIssue,
@@ -154,14 +155,14 @@ export type IssueReadOutcome =
 export type IssueReader = (
   workspaceRoot: string,
   issueNumber: number,
-  signal?: AbortSignal,
+  options?: FetchIssueOptions,
 ) => Promise<IssueReadOutcome>;
 
 export function createIssueReader(ports: {
   git: GitCommandRunner;
   cli: CliCommandRunner;
 }): IssueReader {
-  return async (workspaceRoot, issueNumber, signal) => {
+  return async (workspaceRoot, issueNumber, options) => {
     const detected = await detectRoadmapForge(ports, workspaceRoot);
     if (detected.kind === 'gitFailed') {
       return { kind: 'failed', message: 'originのURLを取得できないため、Issueを読めません' };
@@ -173,7 +174,7 @@ export function createIssueReader(ports: {
         permanent: true,
       };
     }
-    const issue = await fetchIssue(ports.cli, detected.host, workspaceRoot, issueNumber, signal);
+    const issue = await fetchIssue(ports.cli, detected.host, workspaceRoot, issueNumber, options);
     return issue === undefined
       ? { kind: 'failed', message: `Issue #${String(issueNumber)} を取得できませんでした` }
       : { kind: 'read', issue };

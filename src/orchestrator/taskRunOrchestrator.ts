@@ -1643,7 +1643,9 @@ export class TaskRunOrchestrator {
     if (this.deps.readIssue === undefined) {
       return { text: 'この環境ではIssueを読めません', isError: true };
     }
-    const outcome = await this.deps.readIssue(run.workspaceRoot, issueNumber);
+    const outcome = await this.deps.readIssue(run.workspaceRoot, issueNumber, {
+      comments: true,
+    });
     return outcome.kind === 'read'
       ? { text: formatIssueForOrchestrator(issueNumber, outcome.issue), isError: false }
       : { text: outcome.message, isError: true };

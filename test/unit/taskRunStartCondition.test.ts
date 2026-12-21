@@ -526,6 +526,13 @@ describe('着手条件の関門（Controller経由）', () => {
     expect(findOpenGate(taskOf(runOf(h, runId), 104))?.kind).toBe('startCondition');
   });
 
+  it('着手条件の確認はIssueの本文だけを読み、コメントは取りに行かない（Issue #2673）', async () => {
+    const h = setup(BODIES);
+    await startApproved(h, { scope: [103] });
+    expect(h.readIssue).toHaveBeenCalled();
+    expect(h.readIssue.mock.calls.every(([, , options]) => options?.comments !== true)).toBe(true);
+  });
+
   it('範囲外のタスクには立てず、範囲を広げて入ったときに立てる（Issue #2221の範囲との組合せ）', async () => {
     const h = setup(BODIES);
     const runId = await startApproved(h, { scope: [103] });

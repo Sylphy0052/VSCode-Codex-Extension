@@ -57,4 +57,15 @@ describe('createIssueReader（Issue #2233）', () => {
     expect(ghFailed.kind).toBe('failed');
     expect(ghFailed).not.toHaveProperty('permanent');
   });
+
+  it('optionsのcommentsとsignalをghの呼び出しへ引き継ぐ（Issue #2673）', async () => {
+    const { signal } = new AbortController();
+    const p = ports(ok('git@github.com:o/r.git'));
+    await createIssueReader(p)('/r', 1, { signal });
+    await createIssueReader(p)('/r', 1, { comments: true });
+    const calls = p.cli.run.mock.calls as unknown as [string, string[], string, AbortSignal?][];
+    expect(calls[0]?.[1]).toContain('title,state,body');
+    expect(calls[0]?.[3]).toBe(signal);
+    expect(calls[1]?.[1]).toContain('title,state,body,comments');
+  });
 });
