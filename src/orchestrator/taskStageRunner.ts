@@ -162,6 +162,7 @@ import {
 } from './taskStagePrompts';
 import type { IssueReader } from './taskRunRoadmapForge';
 import { parseStageReport, REPORT_STAGE_RESULT_DEFINITION } from './taskStageReportMcp';
+import { sanitizeForLog } from './sanitize';
 import { formatUntrusted, sanitizeInlineText } from './untrustedText';
 import type { McpToolDefinition } from './messaging';
 import type { GitCommandRunner, WorktreeCreationQueue, WorktreeFileSystemPort } from './worktree';
@@ -1225,6 +1226,10 @@ export class TaskStageRunner {
     let entry: LiveStageSession;
     let extra: string | undefined;
     const issueComments = await this.readStageIssueComments(started, task, stage);
+    // Issueを読む間（Issue #2673）に拡張機能が終了した。まだ何も開いていないので、ここで抜ける
+    if (this.disposed) {
+      return false;
+    }
     try {
       extra = await this.prepareOptimizePrSession(started, task, cwd, ref);
       entry = await this.openStageSession(started, ref, cwd, decision, lease);
@@ -1272,8 +1277,9 @@ export class TaskStageRunner {
 
   /**
    * implement・reviewの工程へ添えるIssueのコメントを読む（Issue #2673）。添えない工程、
-   * Issueの無いタスク、`readIssue`が無い環境では`undefined`。読めなかったときは工程を止めず
-   * `failed`を返し、指示文で工程自身にgh/glabで読ませる。
+   * Issueの無いタスク、`readIssue`が無い環境、originがGitHub・GitLabでない（試し直しても読めない）
+   * ときは`undefined`。一時的に読めなかったときは工程を止めず`failed`を返し、指示文で工程自身に
+   * gh/glabで読ませる。
    */
   private async readStageIssueComments(
     run: TaskRun,
@@ -1290,12 +1296,15 @@ export class TaskStageRunner {
       if (outcome.kind === 'read' && outcome.issue.comments !== undefined) {
         return { kind: 'read', comments: outcome.issue.comments };
       }
+      if (outcome.kind === 'failed' && outcome.permanent === true) {
+        return undefined;
+      }
       message = outcome.kind === 'read' ? 'コメントだけ取得できなかった' : outcome.message;
     } catch (e) {
       message = errorMessage(e);
     }
     this.deps.logInfo?.(
-      `${task.taskId}: Issue #${String(task.issueNumber)}のコメントを読めなかった（工程へ直接読むよう指示する）: ${message}`,
+      `${task.taskId}: Issue #${String(task.issueNumber)}のコメントを読めなかった（工程へ直接読むよう指示する）: ${sanitizeForLog(message)}`,
     );
     return { kind: 'failed' };
   }

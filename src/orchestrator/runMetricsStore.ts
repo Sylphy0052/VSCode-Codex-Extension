@@ -161,7 +161,15 @@ function stagePromptVariants(): {
       stages: ['implement', 'review'],
       issueComments: {
         kind: 'read',
-        comments: [{ author: 'author', body: 'comment', createdAt: '1970-01-01T00:00:00.000Z' }],
+        comments: [
+          {
+            author: 'author',
+            privileged: true,
+            body: 'comment',
+            createdAt: '1970-01-01T00:00:00.000Z',
+          },
+          { author: 'outsider', privileged: false, body: 'comment' },
+        ],
       },
     },
     {

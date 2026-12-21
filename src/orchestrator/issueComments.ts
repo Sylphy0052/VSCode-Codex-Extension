@@ -10,7 +10,8 @@ const ISSUE_COMMENT_DATE_MAX_LENGTH = 40;
  * Issueのコメントを、Orchestratorと工程へ渡す行へ整形する（Issue #2673）。
  *
  * コメントは外部の人が書いたテキストなので、投稿者と日時は1行へ均し、本文は1件ずつ
- * `formatUntrusted`で囲う。並びは`fetchIssue`が返したまま（古い順）にする。
+ * `formatUntrusted`で囲う。投稿者がrepoの権限者かを見出しに示す（読む側が扱いを分けるため）。
+ * 並びは`fetchIssue`が返したまま（古い順）にする。
  * `nonce`は雛形のハッシュ（`runMetricsStore.ts`）を固定するときだけ渡す。
  */
 export function formatIssueComments(
@@ -28,7 +29,7 @@ export function formatIssueComments(
         ? ''
         : `、日時: ${sanitizeInlineText(comment.createdAt, ISSUE_COMMENT_DATE_MAX_LENGTH)}`;
     return [
-      `- コメント${String(index + 1)}（投稿者: ${author}${date}）:`,
+      `- コメント${String(index + 1)}（投稿者: ${author}、${comment.privileged ? '権限あり' : '権限なし'}${date}）:`,
       formatUntrusted(comment.body, {
         id: `issue-${String(issueNumber)}`,
         field: `comment-${String(index + 1)}`,

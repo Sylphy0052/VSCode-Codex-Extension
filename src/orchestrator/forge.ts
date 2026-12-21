@@ -982,8 +982,13 @@ export async function fetchIssueBodyResult(
  * 無害化しない。表示する側が`formatUntrusted`で囲う（`ReviewComment`と同じ分担）。
  */
 export interface IssueComment {
-  /** 投稿者のユーザー名。空文字なら不明として扱う。 */
+  /** 投稿者のユーザー名。空白だけ・空文字なら不明として扱う。 */
   author: string;
+  /**
+   * 投稿者がrepoの権限者か。GitHubは`authorAssociation`がOWNER・MEMBER・COLLABORATOR、
+   * GitLabはDeveloper以上のメンバー。確かめられないときは`false`（権限なしの側へ倒す）。
+   */
+  privileged: boolean;
   body: string;
   createdAt?: string;
 }
@@ -995,6 +1000,15 @@ export const ISSUE_COMMENTS_MAX_COUNT = 30;
  * `ISSUE_COMMENTS_MAX_COUNT`より多めに取り、除いた後で切る。
  */
 const GITLAB_ISSUE_NOTES_PER_PAGE = 100;
+/** GitLabのnoteを辿るページ数の上限。工程を開く前の待ちを抑える。 */
+const GITLAB_ISSUE_NOTES_MAX_PAGES = 3;
+/** GitLabでコメントを権限者のものとして扱うアクセスレベルの下限（30 = Developer）。 */
+const GITLAB_PRIVILEGED_ACCESS_LEVEL = 30;
+const GITHUB_PRIVILEGED_ASSOCIATIONS: ReadonlySet<string> = new Set([
+  'OWNER',
+  'MEMBER',
+  'COLLABORATOR',
+]);
 
 export interface FetchedIssue {
   title: string;
@@ -1002,10 +1016,31 @@ export interface FetchedIssue {
   state: string;
   body: string;
   /**
-   * 新しい`ISSUE_COMMENTS_MAX_COUNT`件を古い順に並べたもの（Issue #2673）。
+   * `selectIssueComments`で選んだコメントを古い順に並べたもの（Issue #2673）。
    * コメントだけ取得できなかったときは未設定（本文の取得は成功として扱う）。
    */
   comments?: IssueComment[];
+}
+
+/**
+ * 古い順のコメントから`ISSUE_COMMENTS_MAX_COUNT`件を選ぶ（Issue #2673。純粋関数）。
+ * 権限者のコメントを新しい順に先に取り、残りの枠を権限なしのコメントで新しい順に埋める。
+ * 権限なしの投稿者がコメントを連投しても、権限者の判断が枠から押し出されないようにする。
+ * 並びは古い順のまま返す。
+ */
+export function selectIssueComments(comments: readonly IssueComment[]): IssueComment[] {
+  if (comments.length <= ISSUE_COMMENTS_MAX_COUNT) {
+    return [...comments];
+  }
+  const kept = new Set<number>();
+  for (const privilegedOnly of [true, false]) {
+    for (let i = comments.length - 1; i >= 0 && kept.size < ISSUE_COMMENTS_MAX_COUNT; i -= 1) {
+      if (!privilegedOnly || comments[i]?.privileged === true) {
+        kept.add(i);
+      }
+    }
+  }
+  return comments.filter((_, index) => kept.has(index));
 }
 
 /**
@@ -1022,6 +1057,7 @@ export function parseGithubIssueComments(raw: unknown): IssueComment[] | undefin
     if (typeof entry !== 'object' || entry === null) continue;
     const record = entry as {
       author?: { login?: unknown } | null;
+      authorAssociation?: unknown;
       body?: unknown;
       createdAt?: unknown;
       isMinimized?: unknown;
@@ -1030,45 +1066,140 @@ export function parseGithubIssueComments(raw: unknown): IssueComment[] | undefin
     const body = typeof record.body === 'string' ? record.body : '';
     if (body.trim() === '') continue;
     const author = typeof record.author?.login === 'string' ? record.author.login : '';
+    const privileged =
+      author.trim() !== '' &&
+      typeof record.authorAssociation === 'string' &&
+      GITHUB_PRIVILEGED_ASSOCIATIONS.has(record.authorAssociation);
     comments.push(
       typeof record.createdAt === 'string'
-        ? { author, body, createdAt: record.createdAt }
+        ? { author, privileged, body, createdAt: record.createdAt }
+        : { author, privileged, body },
+    );
+  }
+  return selectIssueComments(comments);
+}
+
+/**
+ * GitLabのIssueのnote（1ページ分）を解釈する（Issue #2673。純粋関数）。`count`はシステムnoteを
+ * 含む応答の件数で、次のページがあるかの判定に使う。システムnoteと空の本文は除く。
+ * 配列でなければ`undefined`。権限は呼び出し側が付ける。
+ */
+export function parseGitlabIssueNotes(
+  stdout: string,
+): { count: number; comments: Omit<IssueComment, 'privileged'>[] } | undefined {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(data)) {
+    return undefined;
+  }
+  const comments: Omit<IssueComment, 'privileged'>[] = [];
+  for (const entry of data as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as {
+      system?: unknown;
+      body?: unknown;
+      author?: { username?: unknown } | null;
+      created_at?: unknown;
+    };
+    if (record.system === true) continue;
+    const body = typeof record.body === 'string' ? record.body : '';
+    if (body.trim() === '') continue;
+    const author = typeof record.author?.username === 'string' ? record.author.username : '';
+    comments.push(
+      typeof record.created_at === 'string'
+        ? { author, body, createdAt: record.created_at }
         : { author, body },
     );
   }
-  return comments.slice(-ISSUE_COMMENTS_MAX_COUNT);
+  return { count: data.length, comments };
+}
+
+/**
+ * GitLabのプロジェクトのメンバー（継承を含む）のうち、Developer以上のユーザー名を返す
+ * （Issue #2673）。取得・解釈に失敗したら空の集合（全員を権限なしとして扱う）。
+ * 1ページ（100人）を超えるメンバーは見ないため、権限なしの側へ倒れる。
+ */
+async function fetchGitlabPrivilegedUsers(
+  cli: CliCommandRunner,
+  cwd: string,
+): Promise<ReadonlySet<string>> {
+  const result = await cli.run(
+    'glab',
+    ['api', `projects/:id/members/all?per_page=${String(GITLAB_ISSUE_NOTES_PER_PAGE)}`],
+    cwd,
+  );
+  if (result.code !== 0) {
+    return new Set();
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(result.stdout);
+  } catch {
+    return new Set();
+  }
+  if (!Array.isArray(data)) {
+    return new Set();
+  }
+  const users = new Set<string>();
+  for (const entry of data as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { username, access_level: accessLevel } = entry as {
+      username?: unknown;
+      access_level?: unknown;
+    };
+    if (
+      typeof username === 'string' &&
+      username.trim() !== '' &&
+      typeof accessLevel === 'number' &&
+      accessLevel >= GITLAB_PRIVILEGED_ACCESS_LEVEL
+    ) {
+      users.add(username);
+    }
+  }
+  return users;
 }
 
 /**
  * GitLabのIssueのnoteを新しい順に取り、古い順へ並べ直して返す（Issue #2673）。
- * システムnoteと空の本文は`parseGitlabReviewComments`が除く。取得・解釈に失敗したら`undefined`。
+ * 権限者のコメントが`ISSUE_COMMENTS_MAX_COUNT`件集まるか、noteが尽きるか、
+ * `GITLAB_ISSUE_NOTES_MAX_PAGES`ページに達するまでページを辿る。noteの取得・解釈に失敗したら`undefined`。
  */
 async function fetchGitlabIssueComments(
   cli: CliCommandRunner,
   cwd: string,
   issue: number,
 ): Promise<IssueComment[] | undefined> {
-  const result = await cli.run(
-    'glab',
-    [
-      'api',
-      `projects/:id/issues/${String(issue)}/notes?sort=desc&order_by=created_at&per_page=${String(GITLAB_ISSUE_NOTES_PER_PAGE)}`,
-    ],
-    cwd,
-  );
-  if (result.code !== 0) {
-    return undefined;
-  }
-  const parsed = parseGitlabReviewComments(result.stdout);
-  if (!parsed.ok) {
-    return undefined;
-  }
-  return parsed.comments
-    .slice(0, ISSUE_COMMENTS_MAX_COUNT)
-    .reverse()
-    .map(({ author, body, createdAt }) =>
-      createdAt === undefined ? { author, body } : { author, body, createdAt },
+  const privilegedUsers = await fetchGitlabPrivilegedUsers(cli, cwd);
+  const newestFirst: IssueComment[] = [];
+  for (let page = 1; page <= GITLAB_ISSUE_NOTES_MAX_PAGES; page += 1) {
+    const result = await cli.run(
+      'glab',
+      [
+        'api',
+        `projects/:id/issues/${String(issue)}/notes?sort=desc&order_by=created_at&per_page=${String(GITLAB_ISSUE_NOTES_PER_PAGE)}&page=${String(page)}`,
+      ],
+      cwd,
     );
+    if (result.code !== 0) {
+      return undefined;
+    }
+    const parsed = parseGitlabIssueNotes(result.stdout);
+    if (parsed === undefined) {
+      return undefined;
+    }
+    for (const comment of parsed.comments) {
+      newestFirst.push({ ...comment, privileged: privilegedUsers.has(comment.author) });
+    }
+    const privilegedCount = newestFirst.filter((comment) => comment.privileged).length;
+    if (parsed.count < GITLAB_ISSUE_NOTES_PER_PAGE || privilegedCount >= ISSUE_COMMENTS_MAX_COUNT) {
+      break;
+    }
+  }
+  return selectIssueComments(newestFirst.reverse());
 }
 
 /**
