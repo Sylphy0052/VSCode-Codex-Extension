@@ -100,6 +100,47 @@ describe('serverSessions', () => {
       ['old', undefined],
     ]);
   });
+
+  it('Antigravityのローカルの会話も数え、接続先の無い会話は接続先を特定できない会話にする（Issue #2434）', () => {
+    const store = { get: vi.fn(() => undefined) };
+    const local = {
+      provider: 'antigravity' as const,
+      title: 'agy',
+      activity: 'idle' as const,
+    };
+    const windows = [
+      {
+        windowId: 'w1',
+        sessions: [],
+        localSessions: [
+          { ...local, threadId: 'a1', localBaseUrl: 'http://127.0.0.1:9', modelId: 'm1' },
+          { ...local, threadId: 'a2' },
+        ],
+      },
+    ];
+    expect(serverSessions(windows, store, [ENDPOINT])).toEqual([
+      {
+        windowId: 'w1',
+        provider: 'antigravity',
+        threadId: 'a1',
+        title: 'agy',
+        activity: 'idle',
+        baseUrl: 'http://127.0.0.1:9',
+        modelId: 'm1',
+      },
+      {
+        windowId: 'w1',
+        provider: 'antigravity',
+        threadId: 'a2',
+        title: 'agy',
+        activity: 'idle',
+        baseUrl: undefined,
+        isEndpointUnknown: true,
+      },
+    ]);
+    // 推論先の記録はClaude Code・Codexの会話のIDで引くもので、タブのIDでは引かない
+    expect(store.get).not.toHaveBeenCalled();
+  });
 });
 
 describe('画面からの要求', () => {

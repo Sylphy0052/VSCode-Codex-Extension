@@ -3,6 +3,7 @@ import { planBackgroundOpen, trackChatPanel } from '../view/backgroundPanelTabs'
 import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import type { RegisteredConversation } from '../view/missionControlConversations';
 import type { SessionEndpoint } from '../view/sessionOpening';
+import type { SharedLocalSession } from '../view/sessionHub';
 import * as vscode from 'vscode';
 import { modelUsageFromTokens } from '../provider/turnUsageReport';
 import { emitTurnUsage } from '../provider/turnUsageSink';
@@ -31,6 +32,7 @@ import {
   readChatRenderMarkdownConfig,
   readLocalInferenceEndpoints,
 } from '../config';
+import type { LocalInferenceEndpoint } from '../localInference/endpoint';
 import type { LocalInferenceChoice } from '../localInference/launch';
 import type { LocalInferenceSessionStore } from '../localInference/sessionStore';
 import {
@@ -440,6 +442,14 @@ export class AntigravityChats {
   messagingSessions(windowId: string): SessionSummary[] {
     return [...this.tabs].flatMap((t) => t.summary(windowId) ?? []);
   }
+  /**
+   * ローカルのモデルで動く会話のタブ（Issue #2434）。モデルの削除と推論サーバーの停止で、使用中に
+   * 数える。接続の前後や待機中も、タブが開いていれば数える。
+   */
+  localSessions(): SharedLocalSession[] {
+    const endpoints = readLocalInferenceEndpoints().endpoints;
+    return [...this.tabs].flatMap((t) => t.localUse(endpoints) ?? []);
+  }
   async receiveMessage(id: string, body: string) {
     const tab = [...this.tabs].find((t) => t.messagingId === id);
     if (!tab || !id) return { ok: false, error: '連携中の会話がありません。' };
@@ -842,6 +852,9 @@ export class AntigravityChats {
       chat.dispose();
       this.onSessionsChanged?.();
     });
+    // 接続前のローカルの会話も使用中に数えるため、開いた時点で他ウィンドウへ伝える（Issue #2434）。
+    // 通知が投げてもタブを片付けられるよう、閉じたときの処理を登録してから呼ぶ
+    this.onSessionsChanged?.();
     return chat;
   }
   sidebarData(section: 'agyModels' | 'agyAccount' | 'agyMcp', signal: AbortSignal) {
@@ -1299,6 +1312,24 @@ class Chat implements ActiveComposerTarget {
       this.continueQueue(state, acp, false);
       this.post({ type: 'error', text: reason(error) });
     });
+  }
+
+  /** ローカルのモデルで動く会話なら、使用中の判定に渡す形（Issue #2434）。 */
+  localUse(endpoints: readonly LocalInferenceEndpoint[]): SharedLocalSession | undefined {
+    if (!this.isLocal) return undefined;
+    const plan = this.localPlan ?? (this.source.kind === 'new' ? this.source.local : undefined);
+    const choice = this.localChoice();
+    const localBaseUrl =
+      plan?.launch.endpoint.baseUrl ??
+      endpoints.find((endpoint) => endpoint.id === choice?.endpointId)?.baseUrl;
+    return {
+      provider: 'antigravity',
+      threadId: this.messagingId,
+      title: this.panel.title,
+      activity: this.turns ? 'running' : 'idle',
+      ...(localBaseUrl === undefined ? {} : { localBaseUrl }),
+      ...(choice === undefined ? {} : { modelId: choice.modelId }),
+    };
   }
 
   summary(windowId: string): SessionSummary | undefined {

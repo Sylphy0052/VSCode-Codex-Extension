@@ -26,6 +26,8 @@ import {
   isSharedApprovalDecision,
   isSharedHandoffDecision,
   MAX_SHARED_PURPOSE_CHARS,
+  MAX_SHARED_LOCAL_SESSIONS,
+  parseSharedLocalSessions,
   parseSharedSkills,
   SessionHubReader,
   SessionHubRequestPort,
@@ -255,6 +257,36 @@ describe('SessionHubWriter', () => {
     expect(await readdir(path.join(root, 'sessions'))).toEqual([`${windowId}.json`]);
   });
 
+  it('ローカルのモデルで動く会話の一覧を書く。渡さなければ書かない（Issue #2434）', async () => {
+    const windowId = randomUUID();
+    const local = {
+      provider: 'antigravity' as const,
+      threadId: 'a1',
+      title: 'agy',
+      activity: 'idle' as const,
+      localBaseUrl: 'http://127.0.0.1:9',
+      modelId: 'm1',
+    };
+    await new SessionHubWriter(
+      root,
+      windowId,
+      () => [],
+      makeLog(),
+      () => [],
+      undefined,
+      () => [local],
+    ).write();
+    const written = JSON.parse(await readFile(sessionsPath(windowId), 'utf8')) as {
+      localSessions?: unknown;
+    };
+    expect(written.localSessions).toEqual([local]);
+    const plain = randomUUID();
+    await new SessionHubWriter(root, plain, () => [], makeLog()).write();
+    expect(JSON.parse(await readFile(sessionsPath(plain), 'utf8'))).not.toHaveProperty(
+      'localSessions',
+    );
+  });
+
   it('書き込みに失敗してもwarnを残して例外にしない', async () => {
     // rootが通常ファイルなので、sessionsのmkdirがENOTDIRになる
     const blocker = path.join(root, 'blocker');
@@ -264,6 +296,24 @@ describe('SessionHubWriter', () => {
     await expect(writer.write()).resolves.toBeUndefined();
     expect(log.warn).toHaveBeenCalledTimes(1);
     expect(log.warn.mock.calls[0]?.[0]).toContain('共有ファイルの書き込みに失敗');
+  });
+
+  it('会話の一覧を集める処理が投げてもwarnを残して例外にしない', async () => {
+    const log = makeLog();
+    const writer = new SessionHubWriter(
+      root,
+      randomUUID(),
+      () => [],
+      log,
+      () => [],
+      undefined,
+      () => {
+        throw new Error('boom');
+      },
+    );
+    await expect(writer.write()).resolves.toBeUndefined();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn.mock.calls[0]?.[0]).toContain('boom');
   });
 
   it('実行中のwrite()は印だけ付けて戻り、終わった直後に最新の状態でもう1回書く', async () => {
@@ -381,6 +431,96 @@ describe('SessionHubReader', () => {
     expect(others).toHaveLength(1);
     expect(others[0]?.windowId).toBe(other);
     expect(others[0]?.sessions.map((s) => s.threadId)).toEqual(['t1']);
+  });
+
+  it('ローカルのモデルで動く会話の一覧を読み、形の合わない要素は捨て、URLは正規化する（Issue #2434）', async () => {
+    const { reader, internals } = makeReader();
+    const other = randomUUID();
+    const base = { provider: 'antigravity', title: 'agy', activity: 'idle' };
+    await putSessionFile(other, {
+      ...fileBody(other, []),
+      localSessions: [
+        { ...base, threadId: 'ok', localBaseUrl: 'http://localhost:9/', modelId: 'm1' },
+        { ...base, threadId: 'remote', localBaseUrl: 'http://example.com:9' },
+        { ...base, threadId: 'codex', provider: 'codex' },
+        { ...base, threadId: 'bad', activity: 'unknown' },
+        { ...base },
+        'junk',
+      ],
+    });
+    await internals.reconcileAll();
+    const locals = reader.getOthers()[0]?.localSessions ?? [];
+    expect(locals.map((s) => [s.threadId, s.localBaseUrl, s.modelId])).toEqual([
+      // 既存の会話（`localBaseUrl`）と同じ正規化。末尾の`/`を落とす
+      ['ok', 'http://localhost:9', 'm1'],
+      // 読めないURLは捨てずに、接続先を特定できない会話として残す
+      ['remote', undefined, undefined],
+    ]);
+  });
+
+  it('ローカルのモデルで動く会話の文字列を信用せず、型違いは捨て、長さを200文字で切る（Issue #2434）', () => {
+    const base = { provider: 'antigravity', activity: 'running' };
+    const long = 'x'.repeat(201);
+    const parsed = parseSharedLocalSessions([
+      { ...base, threadId: long, title: long, modelId: long },
+      { ...base, threadId: 't-num', title: 1, modelId: 123, localBaseUrl: 9 },
+      { ...base, threadId: '' },
+      { ...base, threadId: ' \u0000 ' },
+    ]);
+    expect(parsed).toEqual([
+      {
+        provider: 'antigravity',
+        threadId: 'x'.repeat(200),
+        title: 'x'.repeat(200),
+        activity: 'running',
+        localBaseUrl: undefined,
+        modelId: 'x'.repeat(200),
+      },
+      // 型の違う`title`・`modelId`・URLは捨てるが、会話そのものは使用中として残す
+      {
+        provider: 'antigravity',
+        threadId: 't-num',
+        title: 'Antigravity',
+        activity: 'running',
+        localBaseUrl: undefined,
+        modelId: undefined,
+      },
+    ]);
+  });
+
+  it(`ローカルのモデルで動く会話は${MAX_SHARED_LOCAL_SESSIONS}件までにし、超えた分は接続先もモデルも不明な1件にまとめる（Issue #2434）`, () => {
+    const valid = (i: number, activity = 'idle') => ({
+      provider: 'antigravity',
+      threadId: `t${i}`,
+      title: 'agy',
+      activity,
+      localBaseUrl: 'http://127.0.0.1:9',
+      modelId: 'm1',
+    });
+    // 形の合わない要素が先頭に並んでも、後ろの会話を落とさない
+    const junk = Array.from({ length: MAX_SHARED_LOCAL_SESSIONS }, () => 'junk');
+    const fits = Array.from({ length: MAX_SHARED_LOCAL_SESSIONS }, (_, i) => valid(i));
+    expect(parseSharedLocalSessions([...junk, ...fits])).toHaveLength(MAX_SHARED_LOCAL_SESSIONS);
+
+    const over = [...fits, valid(100), valid(101, 'running')];
+    const parsed = parseSharedLocalSessions(over);
+    expect(parsed).toHaveLength(MAX_SHARED_LOCAL_SESSIONS);
+    expect(parsed.at(-2)?.threadId).toBe(`t${MAX_SHARED_LOCAL_SESSIONS - 2}`);
+    // 上限の最後の1件と、超えた2件の計3件をまとめる。接続先とモデルが無いので、全推論先・全モデルで使用中に数える
+    expect(parsed.at(-1)).toEqual({
+      provider: 'antigravity',
+      threadId: 'overflow',
+      title: 'ほか3件の会話',
+      activity: 'running',
+    });
+  });
+
+  it('localSessionsの無い古い版のファイルも読める', async () => {
+    const { reader, internals } = makeReader();
+    const other = randomUUID();
+    await putSessionFile(other, fileBody(other, [session('t1')]));
+    await internals.reconcileAll();
+    expect(reader.getOthers()[0]?.localSessions).toEqual([]);
   });
 
   it('自分のファイル・形の合わないファイル名・json以外は読まない', async () => {
