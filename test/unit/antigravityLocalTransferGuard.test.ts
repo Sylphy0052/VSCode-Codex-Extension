@@ -224,6 +224,32 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
     });
   });
 
+  describe('使用量の表示', () => {
+    /** agyの`usage_update`を届ける。sizeはGeminiの文脈の上限。 */
+    function usage(): void {
+      const { events } = bridge.acps[0] as {
+        events: { update: (p: unknown) => void };
+      };
+      events.update({
+        sessionId: 's1',
+        update: { sessionUpdate: 'usage_update', used: 1200, size: 1_048_576 },
+      });
+    }
+
+    it('ローカルの会話は、分母を推論先の文脈の上限にする', async () => {
+      await open(false, { kind: 'new', local: { launch: LAUNCH } } as never);
+      usage();
+      expect(panelPosted(panels()[0], 'usage', '使用量 1200 / 8192')).toBe(true);
+      expect(panelPosted(panels()[0], 'usage', '1048576')).toBe(false);
+    });
+
+    it('クラウドの会話は、agyの返した上限のまま出す', async () => {
+      await open(false);
+      usage();
+      expect(panelPosted(panels()[0], 'usage', '使用量 1200 / 1048576')).toBe(true);
+    });
+  });
+
   describe('担当の交代', () => {
     it('ローカルの会話は、交代できない理由を返す', async () => {
       await open(true);

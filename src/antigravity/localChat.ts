@@ -30,6 +30,17 @@ export type PreparedAntigravityConversation =
 const UNREADABLE =
   'ローカル推論の会話の記録を読めず、この会話がローカルだったかを確認できないため、開きません';
 
+/**
+ * agyの会話に要る文脈の上限（トークン）。agy 1.6.1の最初の要求は、指示と道具の説明だけで
+ * 約11,000トークンあった。4,096では最初の要求から断られた（Issue #2671の実機の確認）。
+ */
+export const MIN_AGY_CONTEXT_TOKENS = 16_384;
+
+function contextProblem(launch: LocalLaunch): string | undefined {
+  if (launch.contextTokens >= MIN_AGY_CONTEXT_TOKENS) return undefined;
+  return `Antigravityは最初の要求だけで約11,000トークンを使うため、文脈の上限が${MIN_AGY_CONTEXT_TOKENS.toLocaleString('en-US')}トークン以上の推論先が要ります（今は${launch.contextTokens.toLocaleString('en-US')}）。設定agent.localInference.contextLengthか環境変数OLLAMA_CONTEXT_LENGTHで上げ、推論サーバーを起動し直してください`;
+}
+
 /** 作業フォルダーにあると、ローカルの会話でもagyが読む設定。 */
 const WORKSPACE_SETTINGS = ['.agents', '.gemini', '.mcp.json', 'hooks.json'] as const;
 
@@ -52,7 +63,11 @@ export class AntigravityLocalSessions extends LocalSessions {
     signal?: AbortSignal,
   ): Promise<PreparedAntigravityConversation> {
     const result = await this.prepare(choice, undefined, signal);
-    return result.ok ? { ok: true, local: { launch: result.launch } } : result;
+    if (!result.ok) return result;
+    const problem = contextProblem(result.launch);
+    return problem === undefined
+      ? { ok: true, local: { launch: result.launch } }
+      : { ok: false, message: problem };
   }
 
   /**
@@ -77,6 +92,8 @@ export class AntigravityLocalSessions extends LocalSessions {
     }
     const result = await this.prepare(stored, stored.modelDigest, signal);
     if (!result.ok) return result;
+    const problem = contextProblem(result.launch);
+    if (problem !== undefined) return { ok: false, message: problem };
     const home = join(this.paths.homesDir, stored.home);
     if (!existsSync(home)) {
       return { ok: false, message: 'ローカルの会話の履歴が見つからないため、開けません' };

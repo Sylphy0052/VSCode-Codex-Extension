@@ -1904,7 +1904,12 @@ class Chat implements ActiveComposerTarget {
     const events: ConstructorParameters<typeof Acp>[2] = {
       update: (p) => {
         if (this.sessionId && p.sessionId !== this.sessionId) return;
-        const u = record(p.update);
+        const raw = record(p.update);
+        // agyはGeminiの文脈の上限を返す。ローカルの会話では推論先の上限に置き換える（Issue #2671）
+        const u =
+          raw.sessionUpdate === 'usage_update' && this.localPlan
+            ? { ...raw, size: this.localPlan.launch.contextTokens }
+            : raw;
         this.review?.observe(u);
         if (str(u.title) && u.sessionUpdate === 'session_info_update' && !review)
           this.panel.title = this.historyTitle = 'Antigravity · ' + str(u.title).slice(0, 60);

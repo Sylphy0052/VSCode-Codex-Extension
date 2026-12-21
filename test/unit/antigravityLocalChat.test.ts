@@ -14,7 +14,7 @@ const LAUNCH: LocalLaunch = {
   endpoint: ENDPOINT,
   modelId: 'qwen3:1.7b',
   modelDigest: 'd1',
-  contextTokens: 8192,
+  contextTokens: 16_384,
 };
 
 let dir: string;
@@ -97,6 +97,20 @@ describe('Antigravityのローカルの会話の推論先（Issue #2671）', () 
       local: { launch: LAUNCH, homeDir: home },
     });
     expect(digests).toEqual(['d1']);
+  });
+
+  it('文脈の上限が16,384トークンに満たない推論先では、新しい会話も再開も始めない', async () => {
+    const { sessions, state } = setup();
+    await recorded(sessions, 's1');
+    state.prepared = { ok: true, launch: { ...LAUNCH, contextTokens: 16_383 } };
+    const fresh = await sessions.prepareNew({ endpointId: 'ollama', modelId: 'qwen3:1.7b' });
+    const resumed = await sessions.prepareExisting('s1', 'load');
+    for (const result of [fresh, resumed]) {
+      expect(result.ok).toBe(false);
+      expect(result.ok ? '' : result.message).toContain('16,384トークン以上');
+      expect(result.ok ? '' : result.message).toContain('agent.localInference.contextLength');
+    }
+    expect(sessions.mustStayLocal('s1')).toBe(true);
   });
 
   it('再開の照合に失敗したら、開かない', async () => {
@@ -209,7 +223,7 @@ describe('ローカルの会話の説明（Issue #2671）', () => {
     const text = describeAntigravityLocal(LAUNCH, dir);
     expect(text).toContain('手元のOllama');
     expect(text).toContain('qwen3:1.7b');
-    expect(text).toContain('8,192トークン');
+    expect(text).toContain('16,384トークン');
     expect(text).toContain('作業フォルダーの設定（.gemini、.mcp.json）');
   });
 });
