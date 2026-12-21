@@ -3169,7 +3169,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 画面を閉じた後に分岐先の起動が失敗しても元へ返すので、画面とは別に持つ（Issue #2429）
   const restorer = new Restorer({
     source: ({ provider, sessionId }) =>
-      (provider === 'codex' ? chat : claudeChat).restoreSource(sessionId),
+      provider === 'antigravity'
+        ? antigravity.restoreSource(sessionId)
+        : (provider === 'codex' ? chat : claudeChat).restoreSource(sessionId),
     running: () => [
       ...currentWindowManagedSessions()
         .filter((session) => session.activity !== 'idle')
@@ -3179,9 +3181,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           cwd: cwd ?? '',
           title,
         })),
-      // 共通画面だけで開いている会話とAntigravityは、上の一覧に出ない
+      // 共通画面だけで開いている会話とAntigravityは、上の一覧に出ない。
+      // Antigravityは待機中に空文字を返すので、空も動いていない扱いにする
       ...[...tabSessionEndpoints(), ...missionControl.conversations.sessionEndpoints()]
-        .filter((endpoint) => endpoint.request !== undefined)
+        .filter((endpoint) => !!endpoint.request)
         .map(({ provider, threadId, cwd, title }) => ({
           provider,
           sessionId: threadId,

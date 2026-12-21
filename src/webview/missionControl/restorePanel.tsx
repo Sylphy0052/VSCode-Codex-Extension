@@ -1,11 +1,11 @@
 import { useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
-import type { McTarget } from './protocol';
 import type {
   RestoreFileAction,
   RestorePoint,
   RestorePreview,
   RestoreRequest,
+  RestoreTarget,
 } from './restoreProtocol';
 
 const ACTION_TEXT: Record<RestoreFileAction, string> = {
@@ -18,7 +18,7 @@ const ACTION_TEXT: Record<RestoreFileAction, string> = {
 /**
  * 会話とファイルを、選んだ発言の直前へまとめて戻す（Issue #2429）。影響を確かめてから戻す。
  */
-export function RestorePanel({ bridge, session }: { bridge: Bridge; session: McTarget }) {
+export function RestorePanel({ bridge, session }: { bridge: Bridge; session: RestoreTarget }) {
   const [points, setPoints] = useState<RestorePoint[]>();
   const [preview, setPreview] = useState<RestorePreview>();
   const [busy, setBusy] = useState(false);

@@ -25,7 +25,7 @@ import {
 import { buildRestorePlan, pointText, restorePoints, type RestorePlan } from './plan';
 
 export interface RestoreRef {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'antigravity';
   sessionId: string;
 }
 

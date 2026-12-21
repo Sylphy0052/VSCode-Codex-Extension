@@ -13,6 +13,7 @@ import type {
 } from './protocol';
 import { ConversationModelStatus } from './localModels';
 import { RootsRow } from './sessionSettings';
+import { RestorePanel } from './restorePanel';
 import { TakeoverPanel } from './takeoverPanel';
 
 /** タブで開いているAntigravityの会話。一覧から操作できるのはこれだけ。 */
@@ -308,6 +309,18 @@ export function AntigravityDetail(props: {
       {bridge.browser !== true && (
         <TakeoverPanel
           key={'takeover-' + session.key}
+          session={{
+            windowId: session.windowId,
+            provider: 'antigravity',
+            threadId: session.threadId,
+          }}
+          bridge={bridge}
+        />
+      )}
+      {/* 分岐した会話はVS Codeのタブで開くので、ブラウザーでは出さない（Issue #2429） */}
+      {bridge.browser !== true && (
+        <RestorePanel
+          key={'restore-' + session.key}
           session={{
             windowId: session.windowId,
             provider: 'antigravity',

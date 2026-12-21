@@ -1,5 +1,12 @@
 /** 会話とファイルをまとめて戻す操作の、画面と拡張のやり取り（Issue #2429）。 */
 
+/** 戻す会話。Antigravityの会話も同じ形で指す。 */
+export interface RestoreTarget {
+  windowId: string;
+  provider: 'claude' | 'codex' | 'antigravity';
+  threadId: string;
+}
+
 export type RestoreRequest =
   /** 戻す先に選べる発言の一覧。 */
   | { op: 'list' }
