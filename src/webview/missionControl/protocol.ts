@@ -158,6 +158,8 @@ export interface McAntigravityTab {
   autoModel?: McAutoModel | undefined;
   /** 会話に追加したリポジトリ（Issue #2420）。無ければこの会話で追加できない。 */
   roots?: McSessionRoot[] | undefined;
+  /** ローカルの推論先で動く会話のモデル（Issue #2437）。使用量と解放予定は画面が推論先へ聞く。 */
+  localModel?: McLocalModelRef | undefined;
 }
 
 /** 一覧からAntigravityのタブへの操作（Issue #2654）。ここに無い操作は受けない。 */
