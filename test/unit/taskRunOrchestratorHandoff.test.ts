@@ -800,6 +800,22 @@ describe('get_issueのコメント（Issue #2673）', () => {
     expect(outcome.text.indexOf('後の意見')).toBeGreaterThan(outcome.text.indexOf('最初の判断'));
   });
 
+  it('投稿者の権限を確かめきれなかった印があれば、参考扱いにする旨の1行を添える', async () => {
+    const issue = {
+      title: '題',
+      state: 'OPEN',
+      body: '本文',
+      comments: [{ author: 'guest', privileged: false, body: '意見' }],
+    };
+    const unverified = await callGetIssue(async () => ({
+      kind: 'read' as const,
+      issue: { ...issue, commentAuthorsUnverified: true as const },
+    }));
+    expect(unverified.text).toContain('投稿者の権限を確かめきれなかったため');
+    const verified = await callGetIssue(async () => ({ kind: 'read' as const, issue }));
+    expect(verified.text).not.toContain('投稿者の権限を確かめきれなかったため');
+  });
+
   it('コメントだけ取れなかったIssueは、本文を返しつつその旨を書く', async () => {
     const outcome = await callGetIssue(async () => ({
       kind: 'read' as const,

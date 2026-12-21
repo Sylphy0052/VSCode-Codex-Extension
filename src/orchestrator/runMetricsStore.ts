@@ -182,6 +182,16 @@ function stagePromptVariants(): {
       task: dummyTask(),
       goal: undefined,
       stages: ['implement'],
+      issueComments: {
+        kind: 'read',
+        comments: [{ author: 'outsider', privileged: false, body: 'comment' }],
+        authorsUnverified: true,
+      },
+    },
+    {
+      task: dummyTask(),
+      goal: undefined,
+      stages: ['implement'],
       issueComments: { kind: 'failed' },
     },
   ];

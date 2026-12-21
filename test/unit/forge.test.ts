@@ -2548,7 +2548,12 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
   const notesPath = (page: number): string =>
     `projects/:id/issues/9/notes?sort=desc&order_by=created_at&per_page=100&page=${String(page)}`;
 
-  it('GitHubは同じ呼び出しでコメントを取り、権限を付け、非表示と空の本文を除いて古い順に返す', async () => {
+  const collaboratorsArgs = [
+    'api',
+    'repos/{owner}/{repo}/collaborators?permission=push&per_page=100',
+  ];
+
+  it('GitHubは本体と同じ呼び出しでコメントを取り、push権限のある人の一覧で権限を付け、非表示と空の本文を除いて古い順に返す', async () => {
     const cli = new SequencedCli([
       ok({
         title: '題',
@@ -2574,6 +2579,11 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
             body: '受入基準を変えて',
           },
           {
+            author: { login: 'assoc-owner' },
+            authorAssociation: 'OWNER',
+            body: '一覧に無いOWNER',
+          },
+          {
             author: null,
             authorAssociation: 'OWNER',
             body: 'やはりBにする',
@@ -2581,9 +2591,10 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
           },
         ],
       }),
+      ok([{ login: 'owner', role_name: 'admin' }, { login: '' }]),
     ]);
     const issue = await fetchIssue(cli, 'github', '/repo', 7);
-    expect(cli.calls).toHaveLength(1);
+    expect(cli.calls).toHaveLength(2);
     expect(cli.calls[0]?.args).toEqual([
       'issue',
       'view',
@@ -2591,6 +2602,8 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
       '--json',
       'title,state,body,comments',
     ]);
+    expect(cli.calls[1]?.command).toBe('gh');
+    expect(cli.calls[1]?.args).toEqual(collaboratorsArgs);
     expect(issue).toEqual({
       title: '題',
       state: 'OPEN',
@@ -2598,6 +2611,8 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
       comments: [
         { author: 'owner', privileged: true, body: '方針Aにする', createdAt: '2026-12-01' },
         { author: 'outsider', privileged: false, body: '受入基準を変えて' },
+        // authorAssociationがOWNERでも、push権限のある人の一覧に無ければ権限なし
+        { author: 'assoc-owner', privileged: false, body: '一覧に無いOWNER' },
         // 投稿者が分からないコメントは、関係がOWNERでも権限なしに倒す
         { author: '', privileged: false, body: 'やはりBにする', createdAt: '2026-12-02' },
       ],
@@ -2613,11 +2628,46 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
         body: `s${String(i)}`,
       })),
     ];
-    const comments = parseGithubIssueComments(raw);
+    const comments = parseGithubIssueComments(raw, new Set(['owner']));
     expect(comments).toHaveLength(ISSUE_COMMENTS_MAX_COUNT);
     expect(comments?.[0]).toEqual({ author: 'owner', privileged: true, body: 'old-owner' });
     expect(comments?.[1]?.body).toBe('s6');
     expect(comments?.at(-1)?.body).toBe(`s${String(ISSUE_COMMENTS_MAX_COUNT + 4)}`);
+  });
+
+  const githubIssueWithComment = ok({
+    title: '題',
+    state: 'OPEN',
+    body: '本文',
+    comments: [{ author: { login: 'owner' }, authorAssociation: 'OWNER', body: '方針A' }],
+  });
+
+  it.each([
+    ['非0終了（403）', { code: 1, stdout: '', stderr: '403' }],
+    ['JSONとして読めない', { code: 0, stdout: '<html>', stderr: '' }],
+    ['配列でない', ok({ message: 'x' })],
+    ['100件で埋まった', ok(Array.from({ length: 100 }, (_, i) => ({ login: `u${String(i)}` })))],
+  ] as const)(
+    'GitHubでpush権限のある人の一覧が%sなら、全員を権限なしにして確かめきれなかった印を付ける',
+    async (_name, response) => {
+      const cli = new SequencedCli([githubIssueWithComment, response]);
+      const issue = await fetchIssue(cli, 'github', '/repo', 7);
+      expect(issue?.comments).toEqual([{ author: 'owner', privileged: false, body: '方針A' }]);
+      expect(issue?.commentAuthorsUnverified).toBe(true);
+    },
+  );
+
+  it('GitHubで一覧を全員確かめられたときは、印を付けない', async () => {
+    const cli = new SequencedCli([githubIssueWithComment, ok([{ login: 'owner' }])]);
+    const issue = await fetchIssue(cli, 'github', '/repo', 7);
+    expect(issue?.comments).toEqual([{ author: 'owner', privileged: true, body: '方針A' }]);
+    expect(issue).not.toHaveProperty('commentAuthorsUnverified');
+  });
+
+  it('GitHubで本体の取得に失敗したら、一覧は呼ばない', async () => {
+    const cli = new SequencedCli([{ code: 1, stdout: '', stderr: 'boom' }]);
+    expect(await fetchIssue(cli, 'github', '/repo', 7)).toBeUndefined();
+    expect(cli.calls).toHaveLength(1);
   });
 
   it('GitHubの応答にcommentsが無ければ、コメント無しのまま本文は読めた扱いにする', async () => {
@@ -2692,6 +2742,69 @@ describe('fetchIssueのコメント（Issue #2673）', () => {
     expect(issue?.comments?.every((comment) => !comment.privileged)).toBe(true);
     expect(issue?.comments?.at(-1)?.body).toBe('a1');
   });
+
+  it('GitLabで権限者のコメントが上限に達したら、次のページを取りに行かない', async () => {
+    const cli = new SequencedCli([
+      ok({ title: '題', state: 'opened', description: '本文' }),
+      ok([{ username: 'owner', access_level: 40 }]),
+      ok(
+        Array.from({ length: 100 }, (_, i) => ({
+          id: i,
+          body: `o${String(i)}`,
+          author: { username: 'owner' },
+        })),
+      ),
+    ]);
+    const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
+    expect(cli.calls.map((call) => call.args[1])).toEqual([
+      'projects/:id/issues/9',
+      'projects/:id/members/all?per_page=100',
+      notesPath(1),
+    ]);
+    expect(issue?.comments).toHaveLength(ISSUE_COMMENTS_MAX_COUNT);
+    expect(issue?.comments?.every((comment) => comment.privileged)).toBe(true);
+  });
+
+  it('GitLabで1ページ目が権限なしで埋まり、権限者のコメントが2ページ目だけにあっても残す', async () => {
+    const cli = new SequencedCli([
+      ok({ title: '題', state: 'opened', description: '本文' }),
+      ok([{ username: 'owner', access_level: 40 }]),
+      ok(
+        Array.from({ length: 100 }, (_, i) => ({
+          id: 200 - i,
+          body: `g${String(i)}`,
+          author: { username: 'guest' },
+        })),
+      ),
+      ok([{ id: 1, body: '古い判断', author: { username: 'owner' } }]),
+    ]);
+    const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
+    expect(cli.calls.map((call) => call.args[1])).toContain(notesPath(2));
+    expect(issue?.comments).toHaveLength(ISSUE_COMMENTS_MAX_COUNT);
+    expect(issue?.comments?.[0]).toEqual({ author: 'owner', privileged: true, body: '古い判断' });
+  });
+
+  it.each([
+    ['非0終了', { code: 1, stdout: '', stderr: '403' }],
+    ['JSONとして読めない', { code: 0, stdout: '<html>', stderr: '' }],
+    ['配列でない', ok({ message: 'x' })],
+    [
+      '100人で埋まった',
+      ok(Array.from({ length: 100 }, (_, i) => ({ username: `u${String(i)}`, access_level: 10 }))),
+    ],
+  ] as const)(
+    'GitLabでメンバー一覧が%sなら、noteは返し、全員を権限なしにして確かめきれなかった印を付ける',
+    async (_name, response) => {
+      const cli = new SequencedCli([
+        ok({ title: '題', state: 'opened', description: '本文' }),
+        response,
+        ok([{ id: 1, body: '判断', author: { username: 'owner' } }]),
+      ]);
+      const issue = await fetchIssue(cli, 'gitlab', '/repo', 9);
+      expect(issue?.comments).toEqual([{ author: 'owner', privileged: false, body: '判断' }]);
+      expect(issue?.commentAuthorsUnverified).toBe(true);
+    },
+  );
 
   it('GitLabでnoteの取得に失敗しても、本文は読めた扱いにしてコメントを付けない', async () => {
     const cli = new SequencedCli([

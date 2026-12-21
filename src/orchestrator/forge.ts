@@ -985,7 +985,7 @@ export interface IssueComment {
   /** 投稿者のユーザー名。空白だけ・空文字なら不明として扱う。 */
   author: string;
   /**
-   * 投稿者がrepoの権限者か。GitHubは`authorAssociation`がOWNER・MEMBER・COLLABORATOR、
+   * 投稿者がrepoの権限者か。GitHubはpush権限のある人（`collaborators?permission=push`の一覧）、
    * GitLabはDeveloper以上のメンバー。確かめられないときは`false`（権限なしの側へ倒す）。
    */
   privileged: boolean;
@@ -1000,15 +1000,14 @@ export const ISSUE_COMMENTS_MAX_COUNT = 30;
  * `ISSUE_COMMENTS_MAX_COUNT`より多めに取り、除いた後で切る。
  */
 const GITLAB_ISSUE_NOTES_PER_PAGE = 100;
+/** GitLabのAPIで一覧を1回に取る件数（メンバー一覧）。 */
+const GITLAB_API_PER_PAGE = 100;
+/** GitHubのAPIで一覧を1回に取る件数（push権限のある人）。 */
+const GITHUB_API_PER_PAGE = 100;
 /** GitLabのnoteを辿るページ数の上限。工程を開く前の待ちを抑える。 */
 const GITLAB_ISSUE_NOTES_MAX_PAGES = 3;
 /** GitLabでコメントを権限者のものとして扱うアクセスレベルの下限（30 = Developer）。 */
 const GITLAB_PRIVILEGED_ACCESS_LEVEL = 30;
-const GITHUB_PRIVILEGED_ASSOCIATIONS: ReadonlySet<string> = new Set([
-  'OWNER',
-  'MEMBER',
-  'COLLABORATOR',
-]);
 
 export interface FetchedIssue {
   title: string;
@@ -1020,6 +1019,11 @@ export interface FetchedIssue {
    * コメントだけ取得できなかったときは未設定（本文の取得は成功として扱う）。
    */
   comments?: IssueComment[];
+  /**
+   * 権限者の一覧を取れなかった、または1ページに収まらず全員を確かめられなかったとき`true`
+   * （Issue #2673）。権限なしと表示されたコメントにも権限者のものが含まれうる。GitHubはpush権限のある人の一覧、GitLabはメンバー一覧で確かめる。
+   */
+  commentAuthorsUnverified?: true;
 }
 
 /**
@@ -1033,6 +1037,7 @@ export function selectIssueComments(comments: readonly IssueComment[]): IssueCom
     return [...comments];
   }
   const kept = new Set<number>();
+  // 1周目は権限者だけを新しい順に、2周目は残りの枠を全員の新しい順で埋める
   for (const privilegedOnly of [true, false]) {
     for (let i = comments.length - 1; i >= 0 && kept.size < ISSUE_COMMENTS_MAX_COUNT; i -= 1) {
       if (!privilegedOnly || comments[i]?.privileged === true) {
@@ -1046,9 +1051,13 @@ export function selectIssueComments(comments: readonly IssueComment[]): IssueCom
 /**
  * `gh issue view --json comments`の`comments`を解釈する（Issue #2673。純粋関数）。
  * ghは古い順に返す。本文の無いコメントと、非表示にされた（`isMinimized`）コメントは除く。
+ * 権限は`privilegedUsers`（push権限のある人のログイン名）に載っている投稿者だけが持つ。
  * 配列でなければ`undefined`。
  */
-export function parseGithubIssueComments(raw: unknown): IssueComment[] | undefined {
+export function parseGithubIssueComments(
+  raw: unknown,
+  privilegedUsers: ReadonlySet<string>,
+): IssueComment[] | undefined {
   if (!Array.isArray(raw)) {
     return undefined;
   }
@@ -1057,7 +1066,6 @@ export function parseGithubIssueComments(raw: unknown): IssueComment[] | undefin
     if (typeof entry !== 'object' || entry === null) continue;
     const record = entry as {
       author?: { login?: unknown } | null;
-      authorAssociation?: unknown;
       body?: unknown;
       createdAt?: unknown;
       isMinimized?: unknown;
@@ -1066,10 +1074,7 @@ export function parseGithubIssueComments(raw: unknown): IssueComment[] | undefin
     const body = typeof record.body === 'string' ? record.body : '';
     if (body.trim() === '') continue;
     const author = typeof record.author?.login === 'string' ? record.author.login : '';
-    const privileged =
-      author.trim() !== '' &&
-      typeof record.authorAssociation === 'string' &&
-      GITHUB_PRIVILEGED_ASSOCIATIONS.has(record.authorAssociation);
+    const privileged = author.trim() !== '' && privilegedUsers.has(author);
     comments.push(
       typeof record.createdAt === 'string'
         ? { author, privileged, body, createdAt: record.createdAt }
@@ -1119,30 +1124,73 @@ export function parseGitlabIssueNotes(
 }
 
 /**
- * GitLabのプロジェクトのメンバー（継承を含む）のうち、Developer以上のユーザー名を返す
+ * GitHubのrepoでpush権限のある人（`collaborators?permission=push`）のログイン名を返す
  * （Issue #2673）。取得・解釈に失敗したら空の集合（全員を権限なしとして扱う）。
- * 1ページ（100人）を超えるメンバーは見ないため、権限なしの側へ倒れる。
+ * 1ページ（100人）で埋まったときは全員を見ていないため、`verified`は`false`。
  */
-async function fetchGitlabPrivilegedUsers(
+async function fetchGithubPrivilegedUsers(
   cli: CliCommandRunner,
   cwd: string,
-): Promise<ReadonlySet<string>> {
+): Promise<{ users: ReadonlySet<string>; verified: boolean }> {
+  const unverified = { users: new Set<string>(), verified: false };
   const result = await cli.run(
-    'glab',
-    ['api', `projects/:id/members/all?per_page=${String(GITLAB_ISSUE_NOTES_PER_PAGE)}`],
+    'gh',
+    [
+      'api',
+      `repos/{owner}/{repo}/collaborators?permission=push&per_page=${String(GITHUB_API_PER_PAGE)}`,
+    ],
     cwd,
   );
   if (result.code !== 0) {
-    return new Set();
+    return unverified;
   }
   let data: unknown;
   try {
     data = JSON.parse(result.stdout);
   } catch {
-    return new Set();
+    return unverified;
   }
   if (!Array.isArray(data)) {
-    return new Set();
+    return unverified;
+  }
+  const users = new Set<string>();
+  for (const entry of data as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { login } = entry as { login?: unknown };
+    if (typeof login === 'string' && login.trim() !== '') {
+      users.add(login);
+    }
+  }
+  return { users, verified: data.length < GITHUB_API_PER_PAGE };
+}
+
+/**
+ * GitLabのプロジェクトのメンバー（継承を含む）のうち、Developer以上のユーザー名を返す
+ * （Issue #2673）。取得・解釈に失敗したら空の集合（全員を権限なしとして扱う）。
+ * 1ページ（100人）を超えるメンバーは見ないため、権限なしの側へ倒れる。
+ * `verified`は、一覧を取れて1ページに収まった（全員を確かめられた）ときだけ`true`。
+ */
+async function fetchGitlabPrivilegedUsers(
+  cli: CliCommandRunner,
+  cwd: string,
+): Promise<{ users: ReadonlySet<string>; verified: boolean }> {
+  const unverified = { users: new Set<string>(), verified: false };
+  const result = await cli.run(
+    'glab',
+    ['api', `projects/:id/members/all?per_page=${String(GITLAB_API_PER_PAGE)}`],
+    cwd,
+  );
+  if (result.code !== 0) {
+    return unverified;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(result.stdout);
+  } catch {
+    return unverified;
+  }
+  if (!Array.isArray(data)) {
+    return unverified;
   }
   const users = new Set<string>();
   for (const entry of data as unknown[]) {
@@ -1160,20 +1208,21 @@ async function fetchGitlabPrivilegedUsers(
       users.add(username);
     }
   }
-  return users;
+  return { users, verified: data.length < GITLAB_API_PER_PAGE };
 }
 
 /**
  * GitLabのIssueのnoteを新しい順に取り、古い順へ並べ直して返す（Issue #2673）。
  * 権限者のコメントが`ISSUE_COMMENTS_MAX_COUNT`件集まるか、noteが尽きるか、
  * `GITLAB_ISSUE_NOTES_MAX_PAGES`ページに達するまでページを辿る。noteの取得・解釈に失敗したら`undefined`。
+ * `unverified`は、メンバー一覧で投稿者の権限を確かめきれなかったときだけ`true`。
  */
 async function fetchGitlabIssueComments(
   cli: CliCommandRunner,
   cwd: string,
   issue: number,
-): Promise<IssueComment[] | undefined> {
-  const privilegedUsers = await fetchGitlabPrivilegedUsers(cli, cwd);
+): Promise<{ comments: IssueComment[]; unverified: boolean } | undefined> {
+  const { users: privilegedUsers, verified } = await fetchGitlabPrivilegedUsers(cli, cwd);
   const newestFirst: IssueComment[] = [];
   for (let page = 1; page <= GITLAB_ISSUE_NOTES_MAX_PAGES; page += 1) {
     const result = await cli.run(
@@ -1199,13 +1248,14 @@ async function fetchGitlabIssueComments(
       break;
     }
   }
-  return selectIssueComments(newestFirst.reverse());
+  return { comments: selectIssueComments(newestFirst.reverse()), unverified: !verified };
 }
 
 /**
  * Issueの題・状態・本文とコメントを1件取得する（Issue #2037・#2673）。取得できなければ `undefined`。
  * 経路は`fetchIssueBody`と同じで、GitHubは `gh issue view --json`、GitLabは `glab api` を読む。
- * コメントはGitHubでは同じ呼び出しで、GitLabではnoteのAPIを別に呼んで取る。
+ * コメントはGitHubでは同じ呼び出しで、GitLabではnoteのAPIを別に呼んで取る。投稿者の権限は、
+ * GitHubはpush権限のある人の一覧、GitLabはメンバー一覧を別に呼んで決める。
  */
 export async function fetchIssue(
   cli: CliCommandRunner,
@@ -1247,11 +1297,26 @@ export async function fetchIssue(
     return undefined;
   }
   const fetched: FetchedIssue = { title, state, body: body ?? '' };
-  const comments =
-    host === 'github'
-      ? parseGithubIssueComments(record.comments)
-      : await fetchGitlabIssueComments(cli, cwd, issue);
-  return comments === undefined ? fetched : { ...fetched, comments };
+  if (host === 'github') {
+    if (!Array.isArray(record.comments)) {
+      return fetched;
+    }
+    const { users, verified } = await fetchGithubPrivilegedUsers(cli, cwd);
+    const comments = parseGithubIssueComments(record.comments, users);
+    if (comments === undefined) {
+      return fetched;
+    }
+    return verified
+      ? { ...fetched, comments }
+      : { ...fetched, comments, commentAuthorsUnverified: true };
+  }
+  const gitlab = await fetchGitlabIssueComments(cli, cwd, issue);
+  if (gitlab === undefined) {
+    return fetched;
+  }
+  return gitlab.unverified
+    ? { ...fetched, comments: gitlab.comments, commentAuthorsUnverified: true }
+    : { ...fetched, comments: gitlab.comments };
 }
 
 export interface UpdateIssueRequest {

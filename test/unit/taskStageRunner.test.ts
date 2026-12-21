@@ -2559,4 +2559,55 @@ describe('TaskStageRunner Issueのコメントを工程の指示文へ添える�
     expect(t.openClaude).not.toHaveBeenCalled();
     expect(t.sessions).toHaveLength(0);
   });
+
+  it('Issueを読む待ちが上限を超えたら、一時的な失敗として扱い、工程を始める', async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.fn();
+      const readIssue = vi.fn(() => new Promise<ReturnType<typeof readOutcome>>(() => undefined));
+      const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+        deps: { readIssue, logInfo: warn },
+      });
+      const pumping = t.runner.pump('run-1');
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(t.sessions).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await pumping;
+      expect(t.session().plans[0]?.initialPrompt).toContain(`Issue #1${FAIL_SECTION}`);
+      expect(t.task().stages.implement.status).toBe('running');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('60秒以内に読めなかった');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('上限の前に読めたらタイマーを残さない', async () => {
+    vi.useFakeTimers();
+    try {
+      const { prompt } = await pumpWith(
+        'implement',
+        vi.fn(async () => readOutcome([COMMENT_OWNER])),
+      );
+      expect(prompt).toContain('方針Bで進める');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('投稿者の権限を確かめきれなかった印があれば、指示文へ1行足してログに残す', async () => {
+    const warn = vi.fn();
+    const readIssue = vi.fn(async () => ({
+      kind: 'read' as const,
+      issue: { ...readOutcome([COMMENT_OTHER]).issue, commentAuthorsUnverified: true as const },
+    }));
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue, logInfo: warn },
+    });
+    await t.runner.pump('run-1');
+    const prompt = t.session().plans[0]?.initialPrompt ?? '';
+    expect(prompt).toContain('投稿者の権限を確かめきれなかったため');
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
 });

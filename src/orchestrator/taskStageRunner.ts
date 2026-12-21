@@ -338,6 +338,11 @@ export interface TaskStageRunnerDeps {
 
 /** Issueのコメントを指示へ添える工程（Issue #2673）。 */
 const ISSUE_COMMENT_STAGES: ReadonlySet<TaskStage> = new Set(['implement', 'review']);
+/**
+ * Issueのコメントを読む待ちの上限（Issue #2673）。GitLabは本体・メンバー・note最大3ページで最大5回
+ * （各30秒まで）呼ぶため、全体にも上限を置く。超えたら一時的な失敗として扱い、工程を始める。
+ */
+const ISSUE_COMMENT_READ_TIMEOUT_MS = 60_000;
 
 /** 工程の実行が使う最適化のループの口（実体は`OptimizeLoopHost`）。 */
 export type OptimizeLoopRunnerPort = Pick<
@@ -1291,9 +1296,22 @@ export class TaskStageRunner {
       return undefined;
     }
     let message: string;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const outcome = await read(run.workspaceRoot, task.issueNumber);
+      const timedOut = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), ISSUE_COMMENT_READ_TIMEOUT_MS);
+      });
+      const outcome = await Promise.race([read(run.workspaceRoot, task.issueNumber), timedOut]);
+      if (outcome === 'timeout') {
+        throw new Error(`${String(ISSUE_COMMENT_READ_TIMEOUT_MS / 1000)}秒以内に読めなかった`);
+      }
       if (outcome.kind === 'read' && outcome.issue.comments !== undefined) {
+        if (outcome.issue.commentAuthorsUnverified === true) {
+          this.deps.logInfo?.(
+            `${task.taskId}: Issue #${String(task.issueNumber)}のコメントの投稿者の権限を確かめきれなかった（全員を権限なしとして指示へ添える）`,
+          );
+          return { kind: 'read', comments: outcome.issue.comments, authorsUnverified: true };
+        }
         return { kind: 'read', comments: outcome.issue.comments };
       }
       if (outcome.kind === 'failed' && outcome.permanent === true) {
@@ -1302,6 +1320,8 @@ export class TaskStageRunner {
       message = outcome.kind === 'read' ? 'コメントだけ取得できなかった' : outcome.message;
     } catch (e) {
       message = errorMessage(e);
+    } finally {
+      clearTimeout(timer);
     }
     this.deps.logInfo?.(
       `${task.taskId}: Issue #${String(task.issueNumber)}のコメントを読めなかった（工程へ直接読むよう指示する）: ${sanitizeForLog(message)}`,
