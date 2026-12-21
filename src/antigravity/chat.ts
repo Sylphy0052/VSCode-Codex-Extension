@@ -65,6 +65,9 @@ import { Automation, restoreHandoffSettings, type Handoff } from './automation';
 import type { Logger } from '../log';
 import { confirmGoal } from './goal';
 import { restoreEdit } from './restore';
+import { AntigravityRestoreTrack, verifiedState } from './restoreTrack';
+import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
+import type { RestoreSource } from '../restore/restorer';
 import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from './sidebar';
 import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
 import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './launch';
@@ -237,7 +240,13 @@ type Source = (
       /** ローカルのモデルで動かす会話（Issue #2671）。照合を済ませた推論先。 */
       local?: AntigravityLocalPlan;
     }
-  | { kind: 'load' | 'fork'; sessionId: string }
+  | { kind: 'load'; sessionId: string }
+  | {
+      kind: 'fork';
+      sessionId: string;
+      /** このIDの応答を含むターンの直後で分岐する。省くと全体を写す（Issue #2429）。 */
+      at?: string;
+    }
 ) &
   Partial<Preferences> & {
     /** 会話に追加するリポジトリ（Issue #2420）。変えるときは会話を開き直す。 */
@@ -601,6 +610,38 @@ export class AntigravityChats {
   /** 交代元として使う会話。タブで開いていなければ`undefined`（Issue #2428）。 */
   takeoverSource(sessionId: string): TakeoverSource | undefined {
     return this.tabOf(sessionId)?.takeoverSource();
+  }
+
+  /** 会話とファイルをまとめて戻す対象。タブで開いていなければ`undefined`（Issue #2429）。 */
+  restoreSource(sessionId: string): RestoreSource | undefined {
+    return this.tabOf(sessionId)?.restoreSource();
+  }
+
+  /**
+   * 途中から分岐した会話をタブで開き、履歴を読み込んで選んだ位置で切れたと確かめるまで待つ
+   * （Issue #2429）。開けなければタブを閉じて例外を投げる。`draft`は入力欄へ入れる（送らない）。
+   */
+  async openRestored(
+    cwd: string,
+    source: Extract<Source, { kind: 'fork' }>,
+    draft: string,
+  ): Promise<void> {
+    check(cwd);
+    const panel = vscode.window.createWebviewPanel(
+      viewType,
+      'Antigravity',
+      vscode.ViewColumn.Active,
+      {
+        retainContextWhenHidden: true,
+      },
+    );
+    const chat = this.attach(panel, cwd, source, draft);
+    try {
+      await chat.startRestored();
+    } catch (error) {
+      panel.dispose();
+      throw error;
+    }
   }
 
   /** 交代を始められる会話の作業フォルダー。信頼済みでなければ`undefined`（Issue #2428）。 */
@@ -1462,6 +1503,9 @@ class Chat implements ActiveComposerTarget {
     (event) => this.post(event),
   );
   private readonly queue: (Extract<Action, { type: 'queue' }> & { id: number })[] = [];
+  /** 復元点の記録と会話の復元が読む項目（Issue #2419・#2429）。 */
+  private readonly restoreTrack = new AntigravityRestoreTrack();
+  private checkpoints: WorkspaceCheckpoints | undefined;
   private queueId = 0;
   /**
    * 一覧から割り込みで受けた次の1件（Issue #2400）。停止を求めた後、`session/prompt`の応答で
@@ -1579,6 +1623,7 @@ class Chat implements ActiveComposerTarget {
   }
   dispose() {
     this.abort.abort();
+    this.checkpoints?.dispose();
     this.advisor?.dispose();
     this.disconnectMessaging();
     this.automation.loop.stop('manual');
@@ -1600,6 +1645,21 @@ class Chat implements ActiveComposerTarget {
     if (!this.review || !this.live) throw new Error('会話を開く途中でタブが閉じられた');
     return this.review;
   }
+  /** 戻した会話を開き、使える状態になるまで待つ（Issue #2429）。開けなければ例外を投げる。 */
+  async startRestored(): Promise<void> {
+    this.started = true;
+    this.beforeReady = [];
+    this.historyTitle = this.panel.title;
+    try {
+      await this.connect();
+    } catch (e) {
+      const text = reason(e);
+      throw new Error(text.includes(loginHint) ? loginHint : text);
+    }
+    if (!this.live || !this.sessionId) throw new Error('会話を開く途中でタブが閉じられました。');
+    if (this.draft) this.post({ type: 'insert', text: this.draft });
+  }
+
   /**
    * 担当CLIの交代先として会話を開き、使える状態になったらIDを返す（Issue #2428）。
    * 開けなければ例外を投げる。
@@ -1654,6 +1714,119 @@ class Chat implements ActiveComposerTarget {
       items: () => this.transcript.items(),
       blocked: () => this.takeoverBlocked(),
     };
+  }
+
+  /**
+   * ファイル編集の操作前・操作後を復元点として保存する（Issue #2419）。agyはファイルを直接書くが、
+   * 編集の通知は書き込みの前に届く。記録の失敗で会話を止めないよう、例外はログに残して続ける。
+   */
+  private observeCheckpoints(): void {
+    if (!this.live || this.reviewSource) return;
+    try {
+      const errors = (this.checkpoints ??= new WorkspaceCheckpoints()).observe(
+        this.cwd,
+        { items: this.restoreTrack.items(), busy: this.turns > 0 },
+        Date.now(),
+      );
+      for (const message of errors)
+        this.manager.log.warn(`復元点を記録できませんでした: ${message}`);
+    } catch (e) {
+      this.manager.log.warn(`復元点を記録できませんでした: ${reason(e)}`);
+    }
+  }
+
+  /** 会話とファイルをまとめて戻す対象（Issue #2429）。接続していなければ`undefined`。 */
+  restoreSource(): RestoreSource | undefined {
+    if (!this.live || !this.sessionId || !trusted(this.cwd)) return undefined;
+    const { cwd } = this;
+    const unselectable = 'この発言の直前では会話を分岐できません';
+    const unforkable = 'このCLIでは会話を途中から分岐できません';
+    const pointOf = (id: string) => this.restoreTrack.pointOf(id);
+    const problemOf = (id: string): string | undefined => {
+      const point = pointOf(id);
+      if (point === undefined) return unselectable;
+      return point.kind === 'fork' && !this.state?.fork ? unforkable : undefined;
+    };
+    return {
+      cwd,
+      items: () => this.restoreTrack.items(),
+      blocked: () => this.restoreBlocked(),
+      stateOf: (id) =>
+        verifiedState(
+          this.checkpoints?.stateOf(id, Date.now()),
+          this.restoreTrack.originsOf(id),
+          cwd,
+          (hash) => this.checkpoints?.bodyOf(hash),
+        ),
+      bodyOf: (hash) => this.checkpoints?.bodyOf(hash),
+      selectable: (id) => problemOf(id) === undefined,
+      check: (id) => Promise.resolve(problemOf(id)),
+      branch: (id) => {
+        const problem = problemOf(id);
+        const point = pointOf(id);
+        if (problem !== undefined || point === undefined)
+          return Promise.reject(new Error(`${problem ?? unselectable}。`));
+        const state = this.state;
+        if (point.kind === 'first')
+          return Promise.resolve({
+            open: () =>
+              this.openNext(
+                state
+                  ? {
+                      settings: { model: state.model, mode: state.mode },
+                      autoHandoff: state.autoHandoff,
+                      autoApprove: state.autoApprove,
+                    }
+                  : {},
+                point.text,
+              ),
+          });
+        const sessionId = this.sessionId;
+        // 分岐はagyが写した履歴の上で作るため、開くタブの中で行う。失敗すればファイルは元へ返る
+        return Promise.resolve({
+          open: () =>
+            this.manager.openRestored(
+              cwd,
+              { kind: 'fork', sessionId, at: point.messageId },
+              point.text,
+            ),
+        });
+      },
+    };
+  }
+
+  /** 今は戻せない理由。 */
+  private restoreBlocked(): string | undefined {
+    if (!this.live || !this.sessionId) return 'この会話は接続していません';
+    if (this.reviewSource) return '文書レビューの会話は戻せません';
+    if (this.takeoverPhase !== undefined) return '受領を待っている会話は戻せません';
+    if (this.rootGrants.length)
+      return '追加したリポジトリは分岐した会話へ引き継げません。外してから戻してください';
+    if (this.reopening || this.locked || this.stopping || this.openingLocal)
+      return '会話を開き直しているか、止めている途中です。終わってから戻してください';
+    if (this.automation.loop.running) return 'ループの実行中です。止めてから戻してください';
+    if (this.pendingPermissions || this.questions.size)
+      return '承認か質問への回答を待っています。答えてから戻してください';
+    if (this.turns) return '応答中です。終わるか中断してから戻してください';
+    if (this.queue.length || this.interruptNext !== undefined)
+      return '送信待ちの指示があります。送るか取り消してから戻してください';
+    return undefined;
+  }
+
+  /**
+   * 途中から分岐した会話の履歴を読み込み、選んだ位置で切れたかを確かめる（Issue #2429）。
+   * agyが指定を無視すると全体を写すので、最後の応答のIDで見分ける。
+   */
+  private async loadRestoredFork(
+    acp: Acp,
+    sessionId: string,
+    at: string,
+    mcpServers: readonly unknown[],
+  ): Promise<void> {
+    await acp.request('session/load', { cwd: this.cwd, mcpServers, sessionId });
+    if (this.abort.signal.aborted) return;
+    if (this.restoreTrack.lastMessageId() !== at)
+      throw new Error('分岐した会話の履歴が、選んだ発言の直前と一致しませんでした。');
   }
 
   /** 交代元が区切りまで進んでいない理由。 */
@@ -2007,6 +2180,8 @@ class Chat implements ActiveComposerTarget {
         this.automation.update(u, this.turns > 0, replay);
         this.content.update(u, replay);
         this.transcript.update(u);
+        this.restoreTrack.update(u, replay);
+        if (!replay) this.observeCheckpoints();
       },
       question: async (p) => {
         if (this.takeoverPhase) {
@@ -2148,6 +2323,10 @@ class Chat implements ActiveComposerTarget {
       cwd,
       mcpServers,
       ...(source.kind === 'new' ? {} : { sessionId: source.sessionId }),
+      // agy独自の指定。入れ子で渡す（ドット区切りのキーは無視され、全体を写す）
+      ...(source.kind === 'fork' && source.at !== undefined
+        ? { _meta: { jetbrains: { air: { fork: { messageId: source.at } } } } }
+        : {}),
       ...(this.rootGrants.length
         ? { additionalDirectories: this.rootGrants.map((grant) => grant.realPath) }
         : {}),
@@ -2167,6 +2346,10 @@ class Chat implements ActiveComposerTarget {
     if (local && runtime && !recorded) {
       await sessions?.record(id, local, runtime.homeDir);
       recorded = true;
+    }
+    if (source.kind === 'fork' && source.at !== undefined) {
+      await this.loadRestoredFork(acp, id, source.at, mcpServers);
+      if (this.abort.signal.aborted) return;
     }
     const models = record(result.models),
       modes = record(result.modes);
@@ -2230,6 +2413,8 @@ class Chat implements ActiveComposerTarget {
     if (receiving) await this.prepareTakeover(state, acp);
     if (this.abort.signal.aborted) return;
     this.live = true;
+    // 履歴にあった編集は記録しない。ここで記録器に今の項目を見せておく
+    this.observeCheckpoints();
     this.manager.onSessionsChanged?.();
     this.post({ type: 'state', state });
     this.post({ type: 'end' });
@@ -2806,6 +2991,7 @@ class Chat implements ActiveComposerTarget {
   ): Promise<Fields | undefined> {
     this.checkSend(state, m);
     this.transcript.sent(m.text);
+    this.restoreTrack.sent(m.text, this.turns > 0);
     const sessionId = this.sessionId;
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
@@ -2841,6 +3027,7 @@ class Chat implements ActiveComposerTarget {
       this.reportTurnUsage(sessionId, usage);
     };
     this.turns++;
+    this.observeCheckpoints();
     this.runSpans.begin();
     this.activity();
     this.post({ type: 'sent', text });
@@ -2882,6 +3069,7 @@ class Chat implements ActiveComposerTarget {
       this.post({ type: 'error', text: reason(e) });
     } finally {
       this.turns--;
+      this.observeCheckpoints();
       this.runSpans.end(hasFailed ? 'error' : completed ? 'ok' : 'incomplete');
       if (!this.turns) {
         this.turnEnds++;

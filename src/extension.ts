@@ -3169,7 +3169,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 画面を閉じた後に分岐先の起動が失敗しても元へ返すので、画面とは別に持つ（Issue #2429）
   const restorer = new Restorer({
     source: ({ provider, sessionId }) =>
-      (provider === 'codex' ? chat : claudeChat).restoreSource(sessionId),
+      provider === 'antigravity'
+        ? antigravity.restoreSource(sessionId)
+        : (provider === 'codex' ? chat : claudeChat).restoreSource(sessionId),
     running: () => [
       ...currentWindowManagedSessions()
         .filter((session) => session.activity !== 'idle')

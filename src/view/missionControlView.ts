@@ -2081,7 +2081,10 @@ export class MissionControlViewManager implements vscode.Disposable {
       if (this.panel === panel) this.postReply(seq, result);
     };
     const restorer = this.host?.restorer;
-    const opened = this.openTabTarget(message);
+    const opened =
+      message.provider === 'antigravity'
+        ? this.antigravityTakeoverTarget(message)
+        : this.openTabTarget(message);
     if (!restorer || !opened) {
       reply({ ok: true, restore: { kind: 'unavailable', reason: TAB_REQUIRED } });
       return;
