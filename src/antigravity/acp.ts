@@ -66,6 +66,15 @@ export async function cliModels(file: string, cwd: string, signal: AbortSignal) 
   return models;
 }
 
+/** 組み替えた起動コマンド。`env`を指定したときは、それだけを渡す（Issue #2671）。 */
+export interface AcpCommand {
+  file: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+export type AcpWrap = (file: string, args: readonly string[]) => AcpCommand;
+
 interface Events {
   update(params: Fields): void;
   question?(params: Fields): Promise<unknown>;
@@ -103,10 +112,15 @@ export class Acp {
     cwd: string,
     private readonly events: Events,
     /** 隔離の中で動かすときの、起動コマンドの組み替え。 */
-    wrap?: (file: string, args: readonly string[]) => { file: string; args: string[] },
+    wrap?: AcpWrap,
   ) {
-    const command = wrap?.(file, ['acp']) ?? { file, args: ['acp'] };
-    const proc = (this.proc = spawn(command.file, command.args, { cwd, windowsHide: true }));
+    const command: AcpCommand = wrap?.(file, ['acp']) ?? { file, args: ['acp'] };
+    // 環境変数を指定しない組み替えでは、VS Codeの環境変数をそのまま渡す
+    const proc = (this.proc = spawn(command.file, command.args, {
+      cwd,
+      windowsHide: true,
+      ...(command.env === undefined ? {} : { env: command.env }),
+    }));
     this.exited = new Promise((resolve) => proc.once('close', () => resolve()));
     const frames = new FrameBuffer(MAX_FRAME);
     // 診断には末尾だけを使い、認証情報を含み得る生の標準エラーは転送しない。
@@ -217,7 +231,8 @@ export class Acp {
       killWithEscalation(this.proc);
     this.events.closed(reason);
   }
-  dispose() {
-    this.close('接続を閉じました。');
+  /** 接続を閉じる。`reason`は会話の画面に出す理由。 */
+  dispose(reason = '接続を閉じました。') {
+    this.close(reason);
   }
 }

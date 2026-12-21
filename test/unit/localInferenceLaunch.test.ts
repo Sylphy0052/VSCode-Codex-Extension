@@ -60,7 +60,14 @@ describe('ローカルの会話を始める前の照合（Issue #2422）', () =>
   it('未読込のモデルは読み込んでから、文脈の上限を聞く', async () => {
     expect(await prepare(runtimeOf())).toEqual({
       ok: true,
-      launch: { endpoint, modelId, contextTokens: 131_072, modelDigest: digest },
+      launch: {
+        endpoint,
+        modelId,
+        contextTokens: 131_072,
+        modelDigest: digest,
+        acceptsImages: false,
+        serverVersion: '0.32.1',
+      },
     });
   });
 

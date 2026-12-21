@@ -10,7 +10,7 @@ export type PreflightFailure =
   | 'tools-unsupported';
 
 export type PreflightResult =
-  | { ok: true; modelDigest: string; version: string }
+  | { ok: true; modelDigest: string; version: string; capabilities: readonly string[] }
   | { ok: false; reason: PreflightFailure; message: string };
 
 const fail = (reason: PreflightFailure, message: string): PreflightResult => ({
@@ -77,5 +77,10 @@ export async function checkLocalModel(
   if (detail.data.capabilities?.includes('tools') !== true) {
     return fail('tools-unsupported', `モデル「${modelId}」はツールの呼び出しに対応していません`);
   }
-  return { ok: true, modelDigest: model.digest, version: status.data.version };
+  return {
+    ok: true,
+    modelDigest: model.digest,
+    version: status.data.version,
+    capabilities: detail.data.capabilities,
+  };
 }

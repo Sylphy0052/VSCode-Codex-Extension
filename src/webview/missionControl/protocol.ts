@@ -837,6 +837,9 @@ export interface McAntigravityLaunchRequest extends Pick<
   model?: string | undefined;
   /** 実行モード。無ければCLIの既定。 */
   mode?: string | undefined;
+  /** ローカルの推論先（Issue #2671）。`localModel`と組で指定し、`model`とは同時に指定しない。 */
+  localEndpoint?: string | undefined;
+  localModel?: string | undefined;
 }
 
 /** 起動画面で選べるCLIの要求。 */

@@ -669,6 +669,7 @@ function App() {
           />
         )}
         {status && <div role="status">{status}</div>}
+        {state?.local && <div class="muted body">{state.local}</div>}
         {(state?.prosCons || state?.turnSummary) && (
           <div class="muted">
             通常の送信に追加{'\u3000'}

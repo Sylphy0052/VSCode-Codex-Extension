@@ -51,6 +51,8 @@ export interface State {
   messaging: boolean;
   fork: boolean;
   image: boolean;
+  /** ローカルのモデルの会話（Issue #2671）なら、内容の届く先と作業フォルダーの設定の告知。 */
+  local?: string;
   sendOn: SendOnMode;
   markdown: boolean;
   prosCons: boolean;

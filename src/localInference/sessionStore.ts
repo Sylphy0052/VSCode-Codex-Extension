@@ -3,6 +3,9 @@ import type { ProviderId } from '../provider/id';
 import { KeyedStateFile } from '../util/keyedStateFile';
 import type { LocalInferenceEndpoint } from './endpoint';
 
+/** 記録の持ち主。Antigravityは`ProviderId`に含まれないので足す（Issue #2671）。 */
+export type LocalInferenceOwner = ProviderId | 'antigravity';
+
 /**
  * 保存する件数の上限。捨てられた会話は「ローカルの会話だった」ことが分からなくなるため、
  * 通常の利用では届かない値にする。
@@ -16,7 +19,15 @@ export interface LocalInferenceSelection {
   modelId: string;
   /** 会話を始めたときのモデルの中身。再開時に、同じ名前で差し替わっていないかを照合する。 */
   modelDigest: string;
+  /**
+   * Antigravityの会話の隔離HOMEのディレクトリ名（保存領域の`homes/`の下）。会話の履歴がここに
+   * あるので、再開・分岐で同じHOMEを使う（Issue #2671）。
+   */
+  home?: string;
 }
+
+/** 隔離HOMEのディレクトリ名として受け付ける形。区切り文字や`..`を含む値を記録から読まない。 */
+const HOME_NAME = /^h-[A-Za-z0-9_-]{1,64}$/u;
 
 export function localInferenceSessionsFilePath(globalStorageDir: string): string {
   return join(globalStorageDir, FILE_NAME);
@@ -26,12 +37,23 @@ function readSelection(value: unknown): LocalInferenceSelection | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
   }
-  const { endpointId, modelId, modelDigest } = value as Record<string, unknown>;
-  return typeof endpointId === 'string' &&
-    typeof modelId === 'string' &&
-    typeof modelDigest === 'string'
-    ? { endpointId, modelId, modelDigest }
-    : undefined;
+  const { endpointId, modelId, modelDigest, home } = value as Record<string, unknown>;
+  if (
+    typeof endpointId !== 'string' ||
+    typeof modelId !== 'string' ||
+    typeof modelDigest !== 'string'
+  ) {
+    return undefined;
+  }
+  // 形の合わないHOMEは、ローカルの会話の記録ごと捨てずに、HOMEだけを欠けた扱いにする
+  return typeof home === 'string' && HOME_NAME.test(home)
+    ? { endpointId, modelId, modelDigest, home }
+    : { endpointId, modelId, modelDigest };
+}
+
+/** 記録できる隔離HOMEのディレクトリ名か。 */
+export function isLocalHomeName(name: string): boolean {
+  return HOME_NAME.test(name);
 }
 
 /** 会話ごとの推論先。`filePath`が`undefined`ならメモリ上にだけ持つ。 */
@@ -42,7 +64,7 @@ export class LocalInferenceSessionStore {
     this.file = new KeyedStateFile(filePath, readSelection, MAX_ENTRIES);
   }
 
-  get(provider: ProviderId, sessionId: string): LocalInferenceSelection | undefined {
+  get(provider: LocalInferenceOwner, sessionId: string): LocalInferenceSelection | undefined {
     const stored = this.file.get(`${provider}.${sessionId}`);
     return stored === undefined ? undefined : { ...stored };
   }
@@ -56,7 +78,7 @@ export class LocalInferenceSessionStore {
    * 会話の内容を外部へ送ってはならないか。保存ファイルを読めない間は、ローカルの会話を
    * クラウドと取り違えないよう、すべての会話を対象とみなす。
    */
-  mustStayLocal(provider: ProviderId, sessionId: string): boolean {
+  mustStayLocal(provider: LocalInferenceOwner, sessionId: string): boolean {
     return this.isUnreadable() || this.get(provider, sessionId) !== undefined;
   }
 
@@ -65,7 +87,7 @@ export class LocalInferenceSessionStore {
    * 以前のローカルの会話がすべてクラウド扱いになるため。
    */
   async set(
-    provider: ProviderId,
+    provider: LocalInferenceOwner,
     sessionId: string,
     selection: LocalInferenceSelection,
   ): Promise<void> {
@@ -74,7 +96,7 @@ export class LocalInferenceSessionStore {
   }
 
   /** 分岐・複製した会話へ推論先を引き継ぐ。元がローカルの会話でなければ何もしない。 */
-  async copy(provider: ProviderId, fromId: string, toId: string): Promise<void> {
+  async copy(provider: LocalInferenceOwner, fromId: string, toId: string): Promise<void> {
     this.assertReadable();
     const selection = this.get(provider, fromId);
     if (selection !== undefined) {
@@ -82,7 +104,7 @@ export class LocalInferenceSessionStore {
     }
   }
 
-  async delete(provider: ProviderId, sessionId: string): Promise<void> {
+  async delete(provider: LocalInferenceOwner, sessionId: string): Promise<void> {
     this.assertReadable();
     await this.file.delete(`${provider}.${sessionId}`);
   }

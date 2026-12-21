@@ -3462,7 +3462,10 @@ function LaunchDialog(props: {
   }, [repos.status]);
 
   // ローカルの推論先を選んでいる間は、モデルの読み込みの状態を聞き直す（Issue #2436）
-  useLocalEndpointPolling(bridge, settings.localEndpoint !== undefined, (next) => {
+  const isLocalChosen = isAntigravity
+    ? agySettings.localEndpoint !== undefined
+    : settings.localEndpoint !== undefined;
+  useLocalEndpointPolling(bridge, isLocalChosen, (next) => {
     setChoices(
       (prev) =>
         prev && { ...prev, localEndpoints: mergeLocalEndpoints(prev.localEndpoints ?? [], next) },
@@ -3718,6 +3721,7 @@ function LaunchDialog(props: {
             value={agySettings}
             disabled={busy}
             onChange={setAgySettings}
+            localEndpoints={choices?.localEndpoints ?? []}
           />
         ) : (
           <LaunchSettingsFields
