@@ -9942,7 +9942,7 @@ codex-cli 0.177.3を偽の推論先と記録用のプロキシにつないで確
 
 #### Antigravityの起動の関門（Issue #2671）
 
-Antigravity CLI（`agy`）が受け取れる接続先はGemini形式だけで、Ollamaは公式にはGemini形式を受け付けない。そこで拡張機能の中で変換を動かし、agyをその変換だけへつなぐ。既製の変換（LiteLLMなど）を使わない理由は判断の記録`docs/decisions/2026-12-21-antigravity-local-model-converter.md`にある。
+Antigravity CLI（`agy`）が受け取れる接続先はGemini形式だけで、Ollamaの公式資料に載るAPIにGemini形式は無い（2026-12-21に確かめた。判断の記録を参照）。そこで拡張機能の中で変換を動かし、agyをその変換だけへつなぐ。既製の変換（LiteLLMなど）を使わない理由は判断の記録`docs/decisions/2026-12-21-antigravity-local-model-converter.md`にある。
 
 | 部品                              | 役目                                                                                                                                                                                                                                                     |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -9952,14 +9952,14 @@ Antigravity CLI（`agy`）が受け取れる接続先はGemini形式だけで、
 | `src/antigravity/localRuntime.ts` | 隔離HOME、agyへ渡す環境変数、確かめた版の写し、起動の条件の照合                                                                                                                                                                                          |
 | `src/antigravity/localChat.ts`    | 会話ごとの推論先と隔離HOMEの記録、再開・分岐の照合、会話の画面に出す説明                                                                                                                                                                                 |
 
-起動の直前に`findLocalCommandProblem`が次の6つを確かめ、1つでも欠ければ起動しない。
+起動の直前に`findLocalCommandProblem`が次の6つの条件を確かめ、1つでも欠ければ起動しない。
 
 - HOMEが会話ごとの隔離HOMEで、利用者のHOMEではない
 - 環境変数が許可したものだけ（`PATH`・ロケール・Windowsの実行に要るものと、拡張機能が値を決めるもの）。agyのバイナリには隔離を崩しうる環境変数の名前が入っているため、VS Codeの環境変数をそのまま渡さない
 - `GEMINI_API_KEY`が起動ごとの使い捨ての鍵
 - `GOOGLE_GEMINI_BASE_URL`がループバックの変換
 - 引数に`--disable-telemetry`がある
-- 4つのプロキシの環境変数が、どれもループバックの拒否用のプロキシ
+- プロキシの環境変数（`HTTPS_PROXY`・`HTTP_PROXY`・`https_proxy`・`http_proxy`）が、どれもループバックの拒否用のプロキシ
 
 変換の決まりは次のとおり。
 
