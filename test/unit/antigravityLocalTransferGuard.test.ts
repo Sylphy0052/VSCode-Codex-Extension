@@ -247,6 +247,42 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
       ]);
     });
 
+    it('再開した会話は、記録や登録より、接続時に照合し直した推論先で数える', async () => {
+      bridge.endpoints = [{ id: 'gpu', label: 'GPU', baseUrl: 'http://127.0.0.1:9' }];
+      const prepared = {
+        ...LAUNCH,
+        endpoint: { id: 'gpu', label: 'GPU', baseUrl: 'http://127.0.0.1:18450' },
+        modelId: 'm-prepared',
+      };
+      chats.local = {
+        ...fakeLocal((id) => id === 's1'),
+        prepareExisting: async () => ({ ok: true, local: { launch: prepared } }),
+      } as unknown as NonNullable<AntigravityChats['local']>;
+      chats.open('test', { kind: 'load', sessionId: 's1' });
+      panels()[0]?.receive({ type: 'ready' });
+      await vi.waitFor(() => expect(chats.hasOpenSession('s1')).toBe(true));
+      vi.mocked(chats.local!.selectionOf).mockReturnValue({
+        endpointId: 'gpu',
+        modelId: 'm-stored',
+        modelDigest: 'd',
+      });
+      // 照合前は記録と登録から引く。照合が済んだら、照合した推論先に切り替わる
+      await vi.waitFor(() =>
+        expect(chats.localSessions()).toEqual([
+          expect.objectContaining({
+            localBaseUrl: 'http://127.0.0.1:18450',
+            modelId: 'm-prepared',
+          }),
+        ]),
+      );
+    });
+
+    it('応答中の会話は、使用中の状態をrunningで渡す', async () => {
+      await open(false, { kind: 'new', local: { launch: LAUNCH } } as never);
+      (chats as unknown as { tabs: Set<{ turns: number }> }).tabs.forEach((t) => (t.turns = 1));
+      expect(chats.localSessions()).toEqual([expect.objectContaining({ activity: 'running' })]);
+    });
+
     it('接続先もモデルも分からないローカルの会話も、数から落とさない', async () => {
       bridge.endpoints = [];
       await open(true);
@@ -254,6 +290,17 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
       expect(use).toMatchObject({ provider: 'antigravity', threadId: tabId() });
       expect(use).not.toHaveProperty('localBaseUrl');
       expect(use).not.toHaveProperty('modelId');
+    });
+
+    it('タブを開いた時点で、接続を待たずに会話の変化を知らせる', () => {
+      const changed = vi.fn();
+      chats.onSessionsChanged = changed;
+      chats.local = fakeLocal(() => false) as unknown as NonNullable<AntigravityChats['local']>;
+      chats.open('test', { kind: 'new', local: { launch: LAUNCH } } as never);
+      expect(changed).toHaveBeenCalled();
+      expect(chats.localSessions()).toEqual([
+        expect.objectContaining({ localBaseUrl: LAUNCH.endpoint.baseUrl }),
+      ]);
     });
 
     it('クラウドの会話は数えない', async () => {

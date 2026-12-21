@@ -844,6 +844,8 @@ export class AntigravityChats {
   private attach(panel: vscode.WebviewPanel, cwd: string, source: Source, draft: string): Chat {
     const chat = new Chat(panel, cwd, source, draft, this, this.context.extensionUri);
     this.tabs.add(chat);
+    // 接続前のローカルの会話も使用中に数えるため、開いた時点で他ウィンドウへ伝える（Issue #2434）
+    this.onSessionsChanged?.();
     panel.onDidDispose(() => {
       const endpoint = chat.endpoint();
       if (endpoint) this.onSessionEnded?.(endpoint);
