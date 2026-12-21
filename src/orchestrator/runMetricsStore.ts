@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { appendChatPromotedGuidance, CHAT_PROMOTED_GUIDANCE } from '../chat/chatPrompts';
 import { computeRunMetrics, type RunMetrics, type RunMetricsKeys } from './runMetrics';
 import type { RunKind } from './runSummary';
-import { buildStagePrompt } from './taskStagePrompts';
+import { buildStagePrompt, type StageIssueComments } from './taskStagePrompts';
 import {
   formatIssueDevelopmentSteps,
   formatTaskExecutionContractReference,
@@ -117,12 +117,14 @@ function dummyTask(): OrchestratedTask {
  * 初回と差し戻し、reviewは前回の結果の有無、全工程は目的・過去の失敗の有無）。1つの入力では片側の分岐しか
  * 通らず、もう片側の雛形を変えてもハッシュが変わらなかった（初回implementの文を変えた#2221で発覚）。
  * 全工程に共通の3通りに加え、mergeCleanupだけはブランチとworktreeを保持する場合も通す。
+ * implement・reviewはIssueのコメント（Issue #2673）がある・無い・取れなかった場合も通す。
  */
 function stagePromptVariants(): {
   task: OrchestratedTask;
   goal: TaskRunGoal | undefined;
   stages?: readonly TaskStage[];
   retainMergeArtifacts?: boolean;
+  issueComments?: StageIssueComments;
 }[] {
   // 何も無い入力。Issue・ブランチ・PR・下書きが無いときの代わりの文（「(不明)」「#<番号>」等）も通す
   const bare: OrchestratedTask = {
@@ -153,6 +155,22 @@ function stagePromptVariants(): {
     { task: full, goal: { objective: 'objective', completionCriteria: 'criteria' } },
     { task: noBranch, goal: undefined },
     { task: dummyTask(), goal: undefined, stages: ['mergeCleanup'], retainMergeArtifacts: true },
+    {
+      task: dummyTask(),
+      goal: undefined,
+      stages: ['implement', 'review'],
+      issueComments: {
+        kind: 'read',
+        comments: [{ author: 'author', body: 'comment', createdAt: '1970-01-01T00:00:00.000Z' }],
+      },
+    },
+    {
+      task: dummyTask(),
+      goal: undefined,
+      stages: ['implement'],
+      issueComments: { kind: 'read', comments: [] },
+    },
+    { task: dummyTask(), goal: undefined, stages: ['implement'], issueComments: { kind: 'failed' } },
   ];
 }
 
@@ -162,7 +180,13 @@ function stagePromptVariants(): {
  */
 export function stagePromptHashInput(): string {
   const parts = stagePromptVariants().flatMap((variant) => {
-    const { task, goal, stages = TASK_STAGES, retainMergeArtifacts = false } = variant;
+    const {
+      task,
+      goal,
+      stages = TASK_STAGES,
+      retainMergeArtifacts = false,
+      issueComments,
+    } = variant;
     return stages.map((stage) => {
       const ref: StageReportRef = {
         taskId: task.taskId,
@@ -180,6 +204,7 @@ export function stagePromptHashInput(): string {
             extra: 'extra',
             goal,
             retainMergeArtifacts,
+            issueComments,
           },
           'nonce',
         );
