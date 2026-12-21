@@ -194,7 +194,9 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
     stay: boolean,
     source: Parameters<AntigravityChats['open']>[1] = { kind: 'new' },
   ): Promise<void> {
-    chats.local = fakeLocal((id) => stay && id === 's1') as unknown as AntigravityChats['local'];
+    chats.local = fakeLocal((id) => stay && id === 's1') as unknown as NonNullable<
+      AntigravityChats['local']
+    >;
     chats.open('test', source);
     panels()[0]?.receive({ type: 'ready' });
     await vi.waitFor(() => expect(chats.hasOpenSession('s1')).toBe(true));
@@ -265,7 +267,7 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
           dispose: vi.fn(),
           isPending: () => false,
         }),
-      } as unknown as AntigravityChats['messaging'];
+      } as unknown as NonNullable<AntigravityChats['messaging']>;
       bridge.request.mockImplementation(async (method: string) => {
         if (method === 'session/new') return { sessionId: 's1', models: MODELS, modes: MODES };
         return {};
@@ -274,7 +276,7 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
     // 連携の宛先に出す会話の登録が、ACP初期化の`mcpCapabilities.http`を必要とする
 
     it('クラウドの会話は、連携の一覧に出て、届いたメッセージの確認へ進む', async () => {
-      chats.local = fakeLocal(() => false) as unknown as AntigravityChats['local'];
+      chats.local = fakeLocal(() => false) as unknown as NonNullable<AntigravityChats['local']>;
       withMessaging();
       chats.open('test', { kind: 'new', messaging: true });
       panels()[0]?.receive({ type: 'ready' });
@@ -284,7 +286,9 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
     });
 
     it('ローカルの会話は、連携の一覧に出ず、届いたメッセージも受けない', async () => {
-      chats.local = fakeLocal((id) => id === 's1') as unknown as AntigravityChats['local'];
+      chats.local = fakeLocal((id) => id === 's1') as unknown as NonNullable<
+        AntigravityChats['local']
+      >;
       withMessaging();
       chats.open('test', { kind: 'new', messaging: true });
       panels()[0]?.receive({ type: 'ready' });
