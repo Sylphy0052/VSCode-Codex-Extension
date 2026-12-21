@@ -29,6 +29,7 @@ import type {
 } from '../../src/orchestrator/taskSession';
 import { REPORT_STAGE_RESULT_TOOL } from '../../src/orchestrator/taskStagePrompts';
 import { TaskStageRunner, type TaskStageRunnerDeps } from '../../src/orchestrator/taskStageRunner';
+import type { IssueReader } from '../../src/orchestrator/taskRunRoadmapForge';
 import { approveMergeRetention } from '../../src/orchestrator/taskMergeRetention';
 import type { MergeEvidence } from '../../src/orchestrator/taskMergeEvidence';
 import {
@@ -2405,5 +2406,157 @@ describe('TaskStageRunner 最適化タスクのimplement (Issue #2111)', () => {
     await flush();
     expect(optimizeLoop.remeasureAfterReview).toHaveBeenCalledTimes(1);
     expect(t.task().gates).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issueのコメントの配線（Issue #2673）
+// ---------------------------------------------------------------------------
+
+describe('TaskStageRunner Issueのコメントを工程の指示文へ添える（Issue #2673）', () => {
+  const COMMENT_OWNER = { author: 'owner', privileged: true, body: '方針Bで進める' };
+  const COMMENT_OTHER = { author: 'guest', privileged: false, body: '通りすがりの意見' };
+  const FAIL_SECTION = 'のコメントを取得できなかった。着手前にgh/glabで';
+
+  function readOutcome(comments?: readonly (typeof COMMENT_OWNER)[]) {
+    return {
+      kind: 'read' as const,
+      issue: {
+        title: '題',
+        state: 'OPEN',
+        body: '本文',
+        ...(comments === undefined ? {} : { comments: [...comments] }),
+      },
+    };
+  }
+
+  async function pumpWith(stage: TaskStage, readIssue: IssueReader) {
+    const t = build([makeRun([queuedTask('T1', stage, WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    await t.runner.pump('run-1');
+    return { t, prompt: t.session().plans[0]?.initialPrompt ?? '' };
+  }
+
+  it.each(['implement', 'review'] as const)(
+    '%s工程は、Issueを読んでコメント本文（権限の区別つき）を指示文へ入れる',
+    async (stage) => {
+      const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER, COMMENT_OTHER]));
+      const { t, prompt } = await pumpWith(stage, readIssue);
+      expect(readIssue).toHaveBeenCalledTimes(1);
+      expect(readIssue).toHaveBeenCalledWith('/tmp/ws', 1);
+      expect(prompt).toContain('方針Bで進める');
+      expect(prompt).toContain('通りすがりの意見');
+      expect(prompt).toContain('投稿者: owner、権限あり');
+      expect(prompt).toContain('投稿者: guest、権限なし');
+      expect(prompt.indexOf('方針Bで進める')).toBeLessThan(prompt.indexOf('通りすがりの意見'));
+      expect(t.task().stages[stage].status).toBe('running');
+    },
+  );
+
+  it('コメントが0件なら「なし」の1行だけを入れる', async () => {
+    const { prompt } = await pumpWith(
+      'implement',
+      vi.fn(async () => readOutcome([])),
+    );
+    expect(prompt).toContain('Issue #1のコメント: なし');
+  });
+
+  it.each(['issuePlan', 'issueCreate', 'mergeCleanup'] as const)(
+    '添えない工程（%s）はIssueを読まず、コメントの節も出さない',
+    async (stage) => {
+      const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER]));
+      const { prompt } = await pumpWith(stage, readIssue);
+      expect(readIssue).not.toHaveBeenCalled();
+      expect(prompt).not.toContain('方針Bで進める');
+      expect(prompt).not.toContain('Issue #1のコメント');
+      expect(prompt).not.toContain(FAIL_SECTION);
+    },
+  );
+
+  it('Issueの無いタスクではIssueを読まない', async () => {
+    const readIssue = vi.fn(async () => readOutcome([COMMENT_OWNER]));
+    const t = build(
+      [makeRun([queuedTask('T1', 'review', { ...WORKTREE_TASK, issueNumber: undefined })])],
+      {
+        deps: { readIssue },
+      },
+    );
+    await t.runner.pump('run-1');
+    expect(readIssue).not.toHaveBeenCalled();
+    expect(t.session().plans[0]?.initialPrompt).not.toContain('方針Bで進める');
+  });
+
+  it('一時的な失敗でも工程は止めず、gh/glabで直接読む指示を入れる', async () => {
+    const warn = vi.fn();
+    const readIssue = vi.fn(async () => ({ kind: 'failed' as const, message: 'network down' }));
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue, logInfo: warn },
+    });
+    await t.runner.pump('run-1');
+    const prompt = t.session().plans[0]?.initialPrompt ?? '';
+    expect(prompt).toContain(`Issue #1${FAIL_SECTION}`);
+    expect(t.task().stages.implement.status).toBe('running');
+    expect(t.task().gates ?? []).toHaveLength(0);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('readIssueが例外を投げても工程は止めず、直接読む指示を入れる', async () => {
+    const readIssue = vi.fn(async () => {
+      throw new Error('boom');
+    });
+    const { t, prompt } = await pumpWith('review', readIssue);
+    expect(prompt).toContain(`Issue #1${FAIL_SECTION}`);
+    expect(t.task().stages.review.status).toBe('running');
+  });
+
+  it('本文は読めたがコメントだけ取れなかったときも、直接読む指示を入れる', async () => {
+    const { prompt } = await pumpWith(
+      'implement',
+      vi.fn(async () => readOutcome()),
+    );
+    expect(prompt).toContain(`Issue #1${FAIL_SECTION}`);
+  });
+
+  it('試し直しても変わらない失敗（permanent）ではコメントの節を出さない', async () => {
+    const readIssue = vi.fn(async () => ({
+      kind: 'failed' as const,
+      message: 'originがforgeでない',
+      permanent: true as const,
+    }));
+    const { t, prompt } = await pumpWith('implement', readIssue);
+    expect(readIssue).toHaveBeenCalledTimes(1);
+    expect(prompt).not.toContain('Issue #1のコメント');
+    expect(prompt).not.toContain(FAIL_SECTION);
+    expect(t.task().stages.implement.status).toBe('running');
+  });
+
+  it('readIssueが無い環境では節を出さずに開始する', async () => {
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])]);
+    await t.runner.pump('run-1');
+    expect(t.task().stages.implement.status).toBe('running');
+    expect(t.session().plans[0]?.initialPrompt).not.toContain('Issue #1のコメント');
+  });
+
+  it('Issueを読む間に拡張機能が終了したら、セッションを開かない', async () => {
+    let release: (() => void) | undefined;
+    const readIssue = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof readOutcome>>((resolve) => {
+          release = () => resolve(readOutcome([COMMENT_OWNER]));
+        }),
+    );
+    const t = build([makeRun([queuedTask('T1', 'implement', WORKTREE_TASK)])], {
+      deps: { readIssue },
+    });
+    const pumping = t.runner.pump('run-1');
+    await flush();
+    expect(readIssue).toHaveBeenCalledTimes(1);
+    t.runner.dispose();
+    release?.();
+    await pumping;
+    await flush();
+    expect(t.openClaude).not.toHaveBeenCalled();
+    expect(t.sessions).toHaveLength(0);
   });
 });
