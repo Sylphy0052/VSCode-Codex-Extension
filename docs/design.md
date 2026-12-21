@@ -6057,7 +6057,7 @@ runごとに、タスクとは別のセッションを1つだけ立てる。人�
 | `remove_task`              | `taskId`                                  | 後述（新設、§16.29、roadmap W4、Issue #338）         |
 | `update_task_dependencies` | `taskId` / `dependsOn`                    | 後述（新設、§16.29、roadmap W4、Issue #338）         |
 
-オーケストレータモード（Issue #1505）のOrchestratorは、同じMCPサーバの別の接続で`taskRunOrchestratorTools.ts`の`TASK_RUN_ORCHESTRATOR_TOOLS`を使う。そのうち`get_issue`（引数`issueNumber`、Issue #2037）は、runのリポジトリ（originのforge）のIssueを番号で読み、題・状態を`sanitizeInlineText`で1行にし、本文を`formatUntrusted`で囲って返す。Orchestratorは全権限で動き（#1697）、BashのIssue閲覧を機械的に止める手段が無いため、Issue本文を読む正規の経路をこのツールにし、導入文でもBashではなくこのツールを使うよう指示する。コメント・PRの本文と差分は返さない。工程セッションの接続には出さない。
+オーケストレータモード（Issue #1505）のOrchestratorは、同じMCPサーバの別の接続で`taskRunOrchestratorTools.ts`の`TASK_RUN_ORCHESTRATOR_TOOLS`を使う。そのうち`get_issue`（引数`issueNumber`、Issue #2037）は、runのリポジトリ（originのforge）のIssueを番号で読み、題・状態を`sanitizeInlineText`で1行にし、本文を`formatUntrusted`で囲って返す。Orchestratorは全権限で動き（#1697）、BashのIssue閲覧を機械的に止める手段が無いため、Issue本文を読む正規の経路をこのツールにし、導入文でもBashではなくこのツールを使うよう指示する。起票後にコメントで足された判断を拾うため、コメントも返す（Issue #2673）。コメントは新しい30件を古い順に並べ、投稿者と日時を1行に均し、本文を1件ずつ`formatUntrusted`で囲う（`issueComments.ts`の`formatIssueComments`）。投稿者では絞らない（PRのレビューコメント（§16.30）と同じ）。GitHubは非表示にされたコメントを、GitLabはシステムnoteを除く。コメントだけ取れなかったときは本文を返し、コメントは取得できなかったと書く。PRの本文と差分は返さない。工程セッションの接続には出さない。工程には、implement・reviewの工程を開くときに拡張機能がコメントを読んで指示へ添える（同じ整形。取れなかったときは工程を止めず、gh/glabで直接読むよう書く）。
 
 - 制御ツールは**既存のrunnerのメソッドをそのまま呼ぶ**。Viewのボタンが通るのと同じ経路にし、モデル用の別経路を作らない。状態遷移の正しさを1か所（`runState.ts`）に保つため
 - `stop_task` の対象は「走行中のタスク」に限らない。**衝突解決セッション（`live.mergeResolutions`。§16.17「コンフリクト」5.）も対象**（issue #514）。`merging` のタスク自身のループは既に終わっているが、統合worktreeで開く衝突解決セッションはまだ生きており、そちらへ `stopLoop()` を届ける。`WorkflowRunner.stopTask` は戻り値（`boolean`）を「送り先を見つけて `stopLoop()` を呼べたか」の根拠にし、見つからなければ `false` を返す。制御ツール側（`buildOrchestratorControlPort` の `stopTask`）はこれを見て `no(...)` を返し、届いていないのに「止めました」という成功を返さない。人はワークフローViewを見て「止まっていない」ことに気づけるが、オーケストレーターは応答（`accepted`）しか見ないため、一度嘘の成功を返すとその経路を二度と再試行しない
@@ -6179,6 +6179,7 @@ export function sanitizeInlineText(text: string, maxLength: number): string;
 - `roadmap.ts` の `formatRoadmapMaterial`（ロードマップ項目の本文 `item.text` を `formatUntrusted` で囲う）、`buildRoadmapPlanGoal`（ロードマップのタイトル・フェーズ名を `sanitizeInlineText` で1行に均す）、`buildRoadmapPrompt`（`goal` を `formatUntrusted` で囲い、Issueタイトルとワークスペースの一覧の各要素を `sanitizeInlineText` で均す）
 - `planner.ts` の `buildPlannerPrompt`（ゴール文を `formatUntrusted` で囲う）と `sanitizeEntryName`（旧来の独自実装を `sanitizeInlineText` への委譲に置き換えた）
 - `taskRunOrchestratorTools.ts` の `formatIssueForOrchestrator`（オーケストレータモードの`get_issue`。Issueの題・状態を `sanitizeInlineText` で1行にし、本文を `formatUntrusted` で囲う。Issue #2037、§16.23）
+- `issueComments.ts` の `formatIssueComments`（Issueのコメント。投稿者・日時を `sanitizeInlineText` で1行にし、本文を1件ずつ `formatUntrusted` で囲う。`get_issue` とimplement・reviewの工程の指示で使う。Issue #2673、§16.23）
 
 `buildRoadmapPlanGoal` が組み立てたゴール文は、そのまま `buildPlannerPrompt` の `goal` として渡り、そちらで改めて `formatUntrusted` により囲われる。`buildRoadmapPlanGoal` の側で `formatUntrusted` の囲いまで付けると二重囲いになるため、そちらでは `sanitizeInlineText` による1行化だけにとどめてある。囲いを二重に掛けても安全性が下がるわけではないが、プロンプトの見た目が余計に複雑になるだけで実益が無いという判断である。
 
