@@ -977,16 +977,104 @@ export async function fetchIssueBodyResult(
   }
 }
 
+/**
+ * Issueに付いた1件のコメント（Issue #2673）。`body`は外部の人が書いたテキストで、ここでは
+ * 無害化しない。表示する側が`formatUntrusted`で囲う（`ReviewComment`と同じ分担）。
+ */
+export interface IssueComment {
+  /** 投稿者のユーザー名。空文字なら不明として扱う。 */
+  author: string;
+  body: string;
+  createdAt?: string;
+}
+
+/** `fetchIssue`が返すコメントの件数の上限。起票後に足された新しい判断を残すため、新しい側から数える。 */
+export const ISSUE_COMMENTS_MAX_COUNT = 30;
+/**
+ * GitLabのnoteを1回で取る件数。システムnote（ラベルの付け替え等）も件数に入るため、
+ * `ISSUE_COMMENTS_MAX_COUNT`より多めに取り、除いた後で切る。
+ */
+const GITLAB_ISSUE_NOTES_PER_PAGE = 100;
+
 export interface FetchedIssue {
   title: string;
   /** forgeの表記のまま（GitHubは`OPEN`/`CLOSED`、GitLabは`opened`/`closed`）。 */
   state: string;
   body: string;
+  /**
+   * 新しい`ISSUE_COMMENTS_MAX_COUNT`件を古い順に並べたもの（Issue #2673）。
+   * コメントだけ取得できなかったときは未設定（本文の取得は成功として扱う）。
+   */
+  comments?: IssueComment[];
 }
 
 /**
- * Issueの題・状態・本文を1件取得する（Issue #2037）。取得できなければ `undefined`。
+ * `gh issue view --json comments`の`comments`を解釈する（Issue #2673。純粋関数）。
+ * ghは古い順に返す。本文の無いコメントと、非表示にされた（`isMinimized`）コメントは除く。
+ * 配列でなければ`undefined`。
+ */
+export function parseGithubIssueComments(raw: unknown): IssueComment[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const comments: IssueComment[] = [];
+  for (const entry of raw as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as {
+      author?: { login?: unknown } | null;
+      body?: unknown;
+      createdAt?: unknown;
+      isMinimized?: unknown;
+    };
+    if (record.isMinimized === true) continue;
+    const body = typeof record.body === 'string' ? record.body : '';
+    if (body.trim() === '') continue;
+    const author = typeof record.author?.login === 'string' ? record.author.login : '';
+    comments.push(
+      typeof record.createdAt === 'string'
+        ? { author, body, createdAt: record.createdAt }
+        : { author, body },
+    );
+  }
+  return comments.slice(-ISSUE_COMMENTS_MAX_COUNT);
+}
+
+/**
+ * GitLabのIssueのnoteを新しい順に取り、古い順へ並べ直して返す（Issue #2673）。
+ * システムnoteと空の本文は`parseGitlabReviewComments`が除く。取得・解釈に失敗したら`undefined`。
+ */
+async function fetchGitlabIssueComments(
+  cli: CliCommandRunner,
+  cwd: string,
+  issue: number,
+): Promise<IssueComment[] | undefined> {
+  const result = await cli.run(
+    'glab',
+    [
+      'api',
+      `projects/:id/issues/${String(issue)}/notes?sort=desc&order_by=created_at&per_page=${String(GITLAB_ISSUE_NOTES_PER_PAGE)}`,
+    ],
+    cwd,
+  );
+  if (result.code !== 0) {
+    return undefined;
+  }
+  const parsed = parseGitlabReviewComments(result.stdout);
+  if (!parsed.ok) {
+    return undefined;
+  }
+  return parsed.comments
+    .slice(0, ISSUE_COMMENTS_MAX_COUNT)
+    .reverse()
+    .map(({ author, body, createdAt }) =>
+      createdAt === undefined ? { author, body } : { author, body, createdAt },
+    );
+}
+
+/**
+ * Issueの題・状態・本文とコメントを1件取得する（Issue #2037・#2673）。取得できなければ `undefined`。
  * 経路は`fetchIssueBody`と同じで、GitHubは `gh issue view --json`、GitLabは `glab api` を読む。
+ * コメントはGitHubでは同じ呼び出しで、GitLabではnoteのAPIを別に呼んで取る。
  */
 export async function fetchIssue(
   cli: CliCommandRunner,
@@ -999,7 +1087,11 @@ export async function fetchIssue(
   }
   const result =
     host === 'github'
-      ? await cli.run('gh', ['issue', 'view', String(issue), '--json', 'title,state,body'], cwd)
+      ? await cli.run(
+          'gh',
+          ['issue', 'view', String(issue), '--json', 'title,state,body,comments'],
+          cwd,
+        )
       : await cli.run('glab', ['api', `projects/:id/issues/${String(issue)}`], cwd);
   if (result.code !== 0) {
     return undefined;
@@ -1020,10 +1112,15 @@ export async function fetchIssue(
     return undefined;
   }
   // GitLabは説明が空のIssueで`description: null`を返す。取得の失敗と分けて空の本文として扱う
-  if (body === null) {
-    return { title, state, body: '' };
+  if (body !== null && typeof body !== 'string') {
+    return undefined;
   }
-  return typeof body === 'string' ? { title, state, body } : undefined;
+  const fetched: FetchedIssue = { title, state, body: body ?? '' };
+  const comments =
+    host === 'github'
+      ? parseGithubIssueComments(record.comments)
+      : await fetchGitlabIssueComments(cli, cwd, issue);
+  return comments === undefined ? fetched : { ...fetched, comments };
 }
 
 export interface UpdateIssueRequest {
