@@ -27,6 +27,14 @@ export function toolStatusOf(status: string): string | undefined {
   return undefined;
 }
 
+/**
+ * `session/fork`で`messageId`を含むターンの直後から分岐させる、agy独自の指定。
+ * 入れ子で渡す。ドット区切りのキーにすると無視され、会話の全体を写してしまう。
+ */
+export function forkAtMeta(messageId: string): Fields {
+  return { _meta: { jetbrains: { air: { fork: { messageId } } } } };
+}
+
 /** 完了時の差分のうち、変更前の本文の検算に使う部分。 */
 export interface EditOrigin {
   path: string;

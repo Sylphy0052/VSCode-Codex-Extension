@@ -10,6 +10,7 @@ import {
 } from '../../src/chat/workspaceCheckpoints';
 import {
   AntigravityRestoreTrack,
+  forkAtMeta,
   toolStatusOf,
   verifiedState,
 } from '../../src/antigravity/restoreTrack';
@@ -41,6 +42,14 @@ describe('toolStatusOf', () => {
     expect(toolStatusOf('failed')).toBe('failed');
     expect(toolStatusOf('cancelled')).toBe('failed');
     expect(toolStatusOf('')).toBeUndefined();
+  });
+});
+
+describe('forkAtMeta', () => {
+  it('agyが読む入れ子の形で応答IDを渡す（ドット区切りのキーは無視される）', () => {
+    expect(forkAtMeta('step-3')).toEqual({
+      _meta: { jetbrains: { air: { fork: { messageId: 'step-3' } } } },
+    });
   });
 });
 

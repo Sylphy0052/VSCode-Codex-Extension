@@ -65,7 +65,7 @@ import { Automation, restoreHandoffSettings, type Handoff } from './automation';
 import type { Logger } from '../log';
 import { confirmGoal } from './goal';
 import { restoreEdit } from './restore';
-import { AntigravityRestoreTrack, verifiedState } from './restoreTrack';
+import { AntigravityRestoreTrack, forkAtMeta, verifiedState } from './restoreTrack';
 import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
 import type { RestoreSource } from '../restore/restorer';
 import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from './sidebar';
@@ -1745,7 +1745,9 @@ class Chat implements ActiveComposerTarget {
     const problemOf = (id: string): string | undefined => {
       const point = pointOf(id);
       if (point === undefined) return unselectable;
-      return point.kind === 'fork' && !this.state?.fork ? unforkable : undefined;
+      if (point.kind !== 'fork') return undefined;
+      if (!this.state) return '会話の接続を待っています。つながってから戻してください';
+      return this.state.fork ? undefined : unforkable;
     };
     return {
       cwd,
@@ -1825,8 +1827,11 @@ class Chat implements ActiveComposerTarget {
   ): Promise<void> {
     await acp.request('session/load', { cwd: this.cwd, mcpServers, sessionId });
     if (this.abort.signal.aborted) return;
-    if (this.restoreTrack.lastMessageId() !== at)
-      throw new Error('分岐した会話の履歴が、選んだ発言の直前と一致しませんでした。');
+    const last = this.restoreTrack.lastMessageId();
+    if (last !== at)
+      throw new Error(
+        `分岐した会話の履歴が、選んだ発言の直前と一致しませんでした（最後の応答: ${last ?? 'なし'}、指定: ${at}）。Antigravityの版で分岐の指定が変わった可能性があります。`,
+      );
   }
 
   /** 交代元が区切りまで進んでいない理由。 */
@@ -2323,10 +2328,7 @@ class Chat implements ActiveComposerTarget {
       cwd,
       mcpServers,
       ...(source.kind === 'new' ? {} : { sessionId: source.sessionId }),
-      // agy独自の指定。入れ子で渡す（ドット区切りのキーは無視され、全体を写す）
-      ...(source.kind === 'fork' && source.at !== undefined
-        ? { _meta: { jetbrains: { air: { fork: { messageId: source.at } } } } }
-        : {}),
+      ...(source.kind === 'fork' && source.at !== undefined ? forkAtMeta(source.at) : {}),
       ...(this.rootGrants.length
         ? { additionalDirectories: this.rootGrants.map((grant) => grant.realPath) }
         : {}),
