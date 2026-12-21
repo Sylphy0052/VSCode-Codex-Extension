@@ -54,10 +54,8 @@ function isOlderThan(version: string, min: readonly [number, number, number]): b
 }
 
 function contextProblem(launch: LocalLaunch): string | undefined {
-  const isOld =
-    launch.serverVersion === undefined
-      ? false
-      : isOlderThan(launch.serverVersion, MIN_OLLAMA_VERSION);
+  // 版が無い・読めないときは、古いかもしれないので始めない
+  const isOld = isOlderThan(launch.serverVersion ?? '', MIN_OLLAMA_VERSION);
   if (isOld === undefined) {
     return `Ollamaの版（${launch.serverVersion ?? ''}）を読めないため、Antigravityのローカルの会話を始めません。${MIN_OLLAMA_VERSION.join('.')}より前の版は文脈の上限を超えた入力を黙って切り詰めるので、版を確かめられない推論先は使いません`;
   }

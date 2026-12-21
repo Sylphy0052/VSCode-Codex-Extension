@@ -15,6 +15,7 @@ const LAUNCH: LocalLaunch = {
   modelId: 'qwen3:1.7b',
   modelDigest: 'd1',
   contextTokens: 16_384,
+  serverVersion: '0.13.0',
 };
 
 let dir: string;
@@ -134,11 +135,14 @@ describe('Antigravityのローカルの会話の推論先（Issue #2671）', () 
     }
   });
 
-  it.each(['dev', '', '0.12'])(
+  it.each(['dev', '', '0.12', undefined])(
     'Ollamaの版を読めない（%s）ときは、古いかもしれないので始めない',
     async (version) => {
       const { sessions, state } = setup();
-      state.prepared = { ok: true, launch: { ...LAUNCH, serverVersion: version } };
+      const launch: LocalLaunch = { ...LAUNCH };
+      if (version === undefined) delete launch.serverVersion;
+      else launch.serverVersion = version;
+      state.prepared = { ok: true, launch };
       const result = await sessions.prepareNew({ endpointId: 'ollama', modelId: 'qwen3:1.7b' });
       expect(result.ok).toBe(false);
       expect(result.ok ? '' : result.message).toContain('版を確かめられない');
