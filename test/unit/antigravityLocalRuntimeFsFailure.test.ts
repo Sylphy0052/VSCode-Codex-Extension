@@ -1,0 +1,96 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { pinVerifiedAgy, prepareAgyHome } from '../../src/antigravity/localRuntime';
+
+// ファイル操作を差し替えないと起こせない失敗経路を確かめる（Issue #2671）。
+const failures = vi.hoisted(() => ({
+  writeFile: undefined as ((path: string) => boolean) | undefined,
+  copyFile: undefined as ((src: string, dest: string) => string | undefined) | undefined,
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      const [path] = args;
+      if (typeof path === 'string' && failures.writeFile?.(path) === true) {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      return actual.writeFile(...args);
+    },
+    copyFile: async (src: string, dest: string) => {
+      const replaced = failures.copyFile?.(src, dest);
+      if (replaced !== undefined) {
+        // 照合の後、写す前に利用者のagyが替わった状況
+        await actual.writeFile(dest, replaced);
+        return;
+      }
+      return actual.copyFile(src, dest);
+    },
+  };
+});
+
+function scratch(): string {
+  return mkdtempSync(join(tmpdir(), 'agy-local-fs-'));
+}
+
+afterEach(() => {
+  failures.writeFile = undefined;
+  failures.copyFile = undefined;
+});
+
+describe('隔離HOMEへの書き込みが失敗したとき', () => {
+  it('新しい隔離HOMEは残さず、失敗を伝える', async () => {
+    const homesDir = join(scratch(), 'homes');
+    failures.writeFile = (path) => path.endsWith('settings.json');
+    await expect(prepareAgyHome(homesDir)).rejects.toThrow('ENOSPC');
+    expect(readdirSync(homesDir)).toEqual([]);
+  });
+
+  it('再開で渡した隔離HOMEは、書き込みに失敗しても消さない', async () => {
+    const homesDir = join(scratch(), 'homes');
+    const home = await prepareAgyHome(homesDir);
+    writeFileSync(join(home, 'history'), 'kept');
+    failures.writeFile = (path) => path.endsWith('settings.json');
+    // 既に正しい設定があれば書かないので、設定を崩してから再開する
+    writeFileSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'), '{}');
+    await expect(prepareAgyHome(homesDir, home)).rejects.toThrow('ENOSPC');
+    expect(existsSync(join(home, 'history'))).toBe(true);
+  });
+});
+
+describe('写した直後のsha256が確かめたファイルと合わないとき', () => {
+  it('写しを置かず、途中物も残さずに断る', async () => {
+    const dir = scratch();
+    const binDir = join(dir, 'bin');
+    const user = join(dir, 'agy-user');
+    writeFileSync(user, 'v1');
+    const verified = {
+      version: '1.6.1',
+      platform: 'linux-x64',
+      size: 2,
+      sha256: createHash('sha256').update('v1').digest('hex'),
+    };
+    failures.copyFile = () => 'v9';
+    const result = await pinVerifiedAgy(user, binDir, {
+      verified: [verified],
+      platform: 'linux-x64',
+    });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.message).toContain('替わりました');
+    expect(existsSync(join(binDir, '1.6.1'))).toBe(false);
+    expect(readdirSync(binDir)).toEqual([]);
+
+    // 利用者のagyが元に戻れば、次は写せる
+    failures.copyFile = undefined;
+    const retried = await pinVerifiedAgy(user, binDir, {
+      verified: [verified],
+      platform: 'linux-x64',
+    });
+    expect(retried).toEqual({ ok: true, file: join(binDir, '1.6.1', 'agy'), version: '1.6.1' });
+  });
+});

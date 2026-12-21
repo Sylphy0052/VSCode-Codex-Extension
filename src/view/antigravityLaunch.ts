@@ -1,4 +1,5 @@
 import { AGY_MODES, isBrowserAgyMode } from '../antigravity/protocol';
+import type { LocalInferenceChoice } from '../localInference/launch';
 import type {
   McAntigravityLaunchRequest,
   McAntigravityModel,
@@ -13,32 +14,38 @@ import type { McLaunchPort } from './missionControlView';
  */
 
 /** Antigravityの起動では指定できない項目。 */
-const UNSUPPORTED_LAUNCH_KEYS = [
-  'effort',
-  'approval',
-  'preset',
-  'profile',
-  'localEndpoint',
-  'localModel',
-] as const;
+const UNSUPPORTED_LAUNCH_KEYS = ['effort', 'approval', 'preset', 'profile'] as const;
 
-/** モデルと実行モードを確かめる。対象外の項目が付いていれば理由の文を返す。 */
+/** モデル・実行モード・ローカルの推論先を確かめる。対象外の項目が付いていれば理由の文を返す。 */
 export function parseAntigravitySettings(
   message: Record<string, unknown>,
-): Pick<McAntigravityLaunchRequest, 'model' | 'mode'> | string {
+): Pick<McAntigravityLaunchRequest, 'model' | 'mode' | 'localEndpoint' | 'localModel'> | string {
   const extra = UNSUPPORTED_LAUNCH_KEYS.filter((key) => {
     const value = message[key];
     return value !== undefined && value !== null && value !== '';
   });
   if (extra.length > 0) return `Antigravityの起動では指定できない項目です: ${extra.join('、')}`;
-  const settings = parseLaunchSettings({ model: message.model });
+  const settings = parseLaunchSettings({
+    model: message.model,
+    localEndpoint: message.localEndpoint,
+    localModel: message.localModel,
+  });
   if (typeof settings === 'string') return settings;
   const mode = message.mode ?? '';
   if (typeof mode !== 'string' || !AGY_MODES.some(([id]) => id === mode))
     return '実行モードの指定が不正です';
+  const { model, localEndpoint, localModel } = settings;
+  // どれか1つでも欠けたまま進めると、クラウドのモデルで始まってしまう
+  if ((localEndpoint === undefined) !== (localModel === undefined))
+    return 'ローカルの推論先とモデルを両方選んでください';
+  if (localEndpoint !== undefined && model !== undefined)
+    return 'ローカルの推論先とモデルは同時に指定できません';
   return {
-    ...(settings.model === undefined ? {} : { model: settings.model }),
+    ...(model === undefined ? {} : { model }),
     ...(mode === '' ? {} : { mode }),
+    ...(localEndpoint === undefined || localModel === undefined
+      ? {}
+      : { localEndpoint, localModel }),
   };
 }
 
@@ -63,6 +70,8 @@ export interface AntigravityLauncher {
     allowAnyMode?: boolean;
     /** 見ているタブからフォーカスを奪わずに開く。 */
     background?: boolean;
+    /** ローカルのモデルで動かすときの推論先（Issue #2671）。 */
+    local?: LocalInferenceChoice;
   }): Promise<string>;
 }
 
@@ -138,6 +147,9 @@ export async function launchAntigravitySession(
       prompt: request.prompt,
       draft: request.draft ?? '',
       canChoose,
+      ...(request.localEndpoint === undefined || request.localModel === undefined
+        ? {}
+        : { local: { endpointId: request.localEndpoint, modelId: request.localModel } }),
       ...(options.background === true ? { background: true } : {}),
       ...(options.allowAnyMode === true ? { allowAnyMode: true } : {}),
     });

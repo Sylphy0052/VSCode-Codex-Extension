@@ -112,6 +112,7 @@ describe('Ollamaへの問い合わせと開始前の照合', () => {
       ok: true,
       modelDigest: 'abc',
       version: '0.40.24',
+      capabilities: ['completion', 'tools'],
     });
   });
 
