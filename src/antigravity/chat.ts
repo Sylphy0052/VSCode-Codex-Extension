@@ -382,6 +382,8 @@ export class AntigravityChats {
                 this.local?.mustStayLocal(id) === true
                   ? 'ローカルのモデルの会話は、この画面からは送れません。会話のタブから送ってください'
                   : this.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: id }),
+              (threadId, firstPrompt) =>
+                this.onHistoryNote?.({ threadId, cwd, firstPrompt, updatedAt: Date.now() }),
             );
             this.conversations.add(connection);
           }
@@ -390,13 +392,6 @@ export class AntigravityChats {
           if (result.ok && result.feature === 'start') register(cwd, initial(cwd));
           if (result.ok && (result.feature === 'start' || result.feature === 'resume'))
             this.onSessionsChanged?.();
-          if (result.ok && request.feature === 'send')
-            this.onHistoryNote?.({
-              threadId: request.target.sessionId,
-              cwd,
-              firstPrompt: request.payload.text,
-              updatedAt: Date.now(),
-            });
           return result;
         },
       };

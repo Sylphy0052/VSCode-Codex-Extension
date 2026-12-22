@@ -417,21 +417,33 @@ it('接続済みタブが終了したら履歴を一度だけ保存し、再開�
   expect(ended).toHaveBeenCalledOnce();
 });
 
-it('Mission Controlの中の会話も、応答が終わったら書き留める（Issue #2688）', async () => {
+it.each([
+  ['本文が届いた時点で1回だけ書き留める', 'text', 1],
+  ['本文が無くても正常に終われば書き留める', 'end_turn', 1],
+  ['応答の無い取り消しは書き留めない', 'cancelled', 0],
+  ['応答の無い失敗は書き留めない', 'error', 0],
+] as const)('Mission Controlの中の会話は、%s（Issue #2688）', async (_name, outcome, count) => {
   const note = vi.fn();
   manager.onHistoryNote = note;
   const views: McConversationView[] = [];
   const conversations = new MissionControlConversations((view) => views.push(view), vi.fn());
   manager.registerConversations({ conversations }, 'w');
-  bridge.request.mockReset().mockResolvedValueOnce({ sessionId: 'mc' });
-  bridge.request.mockResolvedValue({ stopReason: 'end_turn' });
+  let finish!: (result: { stopReason: string }) => void;
+  let fail!: (error: Error) => void;
+  const prompt = new Promise((resolve, reject) => {
+    finish = resolve;
+    fail = reject;
+  });
+  bridge.request
+    .mockReset()
+    .mockImplementation((method: string) =>
+      method === 'session/prompt' ? prompt : Promise.resolve({ sessionId: 'mc' }),
+    );
   const key = views.at(-1)!.entries[0]!.key;
   conversations.receive({ action: 'select', key, seq: 1 });
   conversations.receive({ action: 'execute', key, seq: 2, feature: 'start', expectedRevision: 0 });
   const started = () => views.at(-1)!.entries.find((e) => e.target.sessionId === 'mc');
   await vi.waitFor(() => expect(started()).toBeDefined());
-  expect(note).not.toHaveBeenCalled();
-
   conversations.receive({
     action: 'execute',
     key: started()!.key,
@@ -441,12 +453,28 @@ it('Mission Controlの中の会話も、応答が終わったら書き留める�
     expectedRevision: started()!.revision,
   });
   await vi.waitFor(() =>
-    expect(note).toHaveBeenCalledWith({
-      threadId: 'mc',
-      cwd: 'test',
-      firstPrompt: '依頼',
-      updatedAt: expect.any(Number),
-    }),
+    expect(bridge.request).toHaveBeenCalledWith('session/prompt', expect.anything()),
+  );
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await settle();
+  // 送信を受け付けただけでは書き留めない
+  expect(note).not.toHaveBeenCalled();
+
+  if (outcome === 'text') {
+    for (const text of ['回', '答'])
+      bridge.update({
+        sessionId: 'mc',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+      });
+    expect(note).toHaveBeenCalledOnce();
+  }
+  if (outcome === 'error') fail(new Error('上限'));
+  else finish({ stopReason: outcome === 'text' ? 'end_turn' : outcome });
+  await settle();
+  expect(note.mock.calls).toEqual(
+    Array(count).fill([
+      { threadId: 'mc', cwd: 'test', firstPrompt: '依頼', updatedAt: expect.any(Number) },
+    ]),
   );
 });
 

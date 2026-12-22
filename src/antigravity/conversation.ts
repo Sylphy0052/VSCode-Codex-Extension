@@ -77,6 +77,8 @@ export class AntigravityConversation implements ConversationAdapter {
     | {
         id: string;
         stopping: boolean;
+        /** 送った依頼文。応答があったことを知らせたら消す。 */
+        unanswered: string | undefined;
         report: ReturnType<typeof beginConversationReport>;
       }
     | undefined;
@@ -99,6 +101,8 @@ export class AntigravityConversation implements ConversationAdapter {
     private readonly pending: (id: string) => boolean = () => true,
     /** 担当CLIの交代（Issue #2428）で、この会話へ送らせない理由。 */
     private readonly refusal: (id: string) => string | undefined = () => undefined,
+    /** 送った依頼に応答があった（Issue #2688）。依頼ごとに1回だけ呼ぶ。 */
+    private readonly onAnswered: (sessionId: string, prompt: string) => void = () => undefined,
   ) {
     this.current = { target: { ...state.target }, revision: state.revision };
     this.acp = new Acp(
@@ -227,6 +231,7 @@ export class AntigravityConversation implements ConversationAdapter {
     const text = str(content.text);
     if (!text) return;
     this.transcript.append(text);
+    this.noteAnswered();
     this.turn.report?.append(text, str(update.messageId));
     const turnId = this.turn.id;
     if (this.emit) {
@@ -326,8 +331,17 @@ export class AntigravityConversation implements ConversationAdapter {
     }
   }
 
+  private noteAnswered(): void {
+    const prompt = this.turn?.unanswered;
+    if (!this.turn || prompt === undefined) return;
+    this.turn.unanswered = undefined;
+    this.onAnswered(this.current.target.sessionId, prompt);
+  }
+
   private endTurn(turnId: string, success = false) {
     if (this.closed || this.turn?.id !== turnId) return;
+    // 本文の無い応答（ツールの実行だけなど）でも、正常に終われば応答とみなす
+    if (success) this.noteAnswered();
     this.advisor?.endTurn();
     const report =
       success &&
@@ -492,6 +506,7 @@ export class AntigravityConversation implements ConversationAdapter {
         this.turn = {
           id: turnId,
           stopping: false,
+          unanswered: request.payload.text,
           report: beginConversationReport(this.provider, sessionId, request.payload.text),
         };
         this.runSpans.begin();
