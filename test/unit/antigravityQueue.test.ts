@@ -22,6 +22,7 @@ const bridge = vi.hoisted(() => ({
 }));
 
 vi.mock('../../src/htmlReport', () => ({
+  beginConversationReport: () => undefined,
   captureHtmlReportTurn: () => ({ enabled: () => true, includeRequest: () => true }),
   linkReportSession: bridge.link,
   reportChat: bridge.report,
@@ -147,6 +148,37 @@ it('ACPに連続復帰し、画面を開き直しても送信を繰り返さず�
     'session/new',
     'session/prompt',
   ]);
+});
+
+it('発話のある会話だけを、CLIの付けた見出しと最初の依頼文で書き留める（Issue #2688）', async () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  const setTitle = (title: string): void =>
+    bridge.update({ sessionId: 's', update: { sessionUpdate: 'session_info_update', title } });
+  setTitle('発話の前');
+  expect(note).not.toHaveBeenCalled();
+
+  bridge.receive({ type: 'send', text: '最初の質問', model: 'm', mode: '' });
+  expect(note).toHaveBeenLastCalledWith({
+    threadId: 's',
+    cwd: 'test',
+    title: 'Antigravity · 発話の前',
+    firstPrompt: '最初の質問',
+    updatedAt: expect.any(Number),
+  });
+  await vi.waitFor(() => expect(note).toHaveBeenCalledTimes(2));
+  setTitle('後の見出し');
+  bridge.receive({ type: 'send', text: '次の質問', model: 'm', mode: '' });
+  expect(note).toHaveBeenLastCalledWith(
+    expect.objectContaining({ title: 'Antigravity · 後の見出し', firstPrompt: '最初の質問' }),
+  );
+});
+
+it('見出しが付く前の会話は、仮の見出しを渡さない（Issue #2688）', () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  bridge.receive({ type: 'send', text: '質問', model: 'm', mode: '' });
+  expect(note).toHaveBeenCalledWith(expect.objectContaining({ threadId: 's', title: undefined }));
 });
 
 it.each(['/compact', '!command', '#file'])('コマンドや参照の入力%sは変更しない', (text) => {
@@ -320,6 +352,39 @@ it('接続済みタブが終了したら履歴を一度だけ保存し、再開�
   expect(bridge.reveal).not.toHaveBeenCalled();
   close?.();
   expect(ended).toHaveBeenCalledOnce();
+});
+
+it('Mission Controlの中の会話も、送った時点で書き留める（Issue #2688）', async () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  const views: McConversationView[] = [];
+  const conversations = new MissionControlConversations((view) => views.push(view), vi.fn());
+  manager.registerConversations({ conversations }, 'w');
+  bridge.request.mockReset().mockResolvedValueOnce({ sessionId: 'mc' });
+  bridge.request.mockResolvedValue({ stopReason: 'end_turn' });
+  const key = views.at(-1)!.entries[0]!.key;
+  conversations.receive({ action: 'select', key, seq: 1 });
+  conversations.receive({ action: 'execute', key, seq: 2, feature: 'start', expectedRevision: 0 });
+  const started = () => views.at(-1)!.entries.find((e) => e.target.sessionId === 'mc');
+  await vi.waitFor(() => expect(started()).toBeDefined());
+  expect(note).not.toHaveBeenCalled();
+
+  conversations.receive({
+    action: 'execute',
+    key: started()!.key,
+    seq: 3,
+    feature: 'send',
+    text: '依頼',
+    expectedRevision: started()!.revision,
+  });
+  await vi.waitFor(() =>
+    expect(note).toHaveBeenCalledWith({
+      threadId: 'mc',
+      cwd: 'test',
+      firstPrompt: '依頼',
+      updatedAt: expect.any(Number),
+    }),
+  );
 });
 
 it('Mission Controlで認証失敗後もログイン案内を残し、設定を開いても再送しない', async () => {

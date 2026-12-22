@@ -157,6 +157,13 @@ describe('Antigravityの文書レビューの会話（Issue #2636）', () => {
     ]);
   });
 
+  it('終わった後も、履歴とグループに残す記録を作らない（Issue #2688）', async () => {
+    const note = vi.fn();
+    chats.onHistoryNote = note;
+    await expect(ask()).resolves.toMatchObject({ ok: true });
+    expect(note).not.toHaveBeenCalled();
+  });
+
   it('モデルを固定する会話なので、自動選択を出さず、一覧からも有効にできない（Issue #2426）', async () => {
     chats.autoModelStore = new AutoModelStore();
     await ask();

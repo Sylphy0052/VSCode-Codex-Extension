@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import { dirname } from 'node:path';
 
 import type { SessionSummary } from '../codex/types';
+import { isSessionProvider, type SessionProvider } from '../orchestrator/sessionBridge';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 
 /**
@@ -11,6 +12,9 @@ import { sanitizeInlineText } from '../orchestrator/untrustedText';
  * 外れる。見出しと最初の依頼文を、一覧で見かけたときに`<globalStorage>/mission-control/`へ
  * 書き留めておき、transcriptが消えた後も履歴の検索で引けるようにする。目録からは消さない
  * （件数が`SESSION_CATALOG_MAX`を超えたら、更新の古いものから捨てる）。
+ *
+ * Antigravityの会話は拡張から読める一覧が無いので、発話があったときにここへ書き留め、
+ * 再読み込みの後の履歴とグループに使う（Issue #2688）。
  */
 
 export const SESSION_CATALOG_FILE = 'session-catalog.json';
@@ -27,7 +31,7 @@ const PATH_MAX = 1_000;
 const THREAD_ID_MAX = 200;
 
 export interface SessionCatalogEntry {
-  provider: 'claude' | 'codex';
+  provider: SessionProvider;
   threadId: string;
   title?: string | undefined;
   firstPrompt?: string | undefined;
@@ -38,6 +42,18 @@ export interface SessionCatalogEntry {
   transcriptPath?: string | undefined;
   /** archive済みか（Codex）。一覧に無いスレッドを開き直す前にarchiveを解除するのに使う。 */
   archived?: boolean | undefined;
+}
+
+/** Antigravityの会話を目録へ書き留めるときの1件（Issue #2688）。 */
+export interface AntigravityCatalogNote {
+  threadId: string;
+  cwd: string;
+  /** CLIが付けた見出し。まだ無ければ省き、記録済みの見出しを残す。 */
+  title?: string | undefined;
+  /** 会話の最初の依頼文。続きの発話を渡さない。 */
+  firstPrompt?: string | undefined;
+  /** 発話の時刻（ms）。開いただけなら省き、記録済みの時刻を残す。 */
+  updatedAt?: number | undefined;
 }
 
 export function catalogKey(provider: string, threadId: string): string {
@@ -54,7 +70,7 @@ function isEntry(value: unknown): value is SessionCatalogEntry {
   }
   const v = value as Record<string, unknown>;
   return (
-    (v.provider === 'claude' || v.provider === 'codex') &&
+    isSessionProvider(v.provider) &&
     typeof v.threadId === 'string' &&
     v.threadId !== '' &&
     // idは鍵としてそのまま使うので、均すと変わるもの（改行・制御文字・長すぎる）は捨てる
@@ -114,6 +130,20 @@ export function toCatalogEntry(
   };
 }
 
+function toAntigravityEntry(
+  note: AntigravityCatalogNote,
+  previous: SessionCatalogEntry | undefined,
+): SessionCatalogEntry {
+  return {
+    provider: 'antigravity',
+    threadId: note.threadId,
+    title: inline(note.title, TITLE_MAX) ?? previous?.title,
+    firstPrompt: previous?.firstPrompt ?? inline(note.firstPrompt, PROMPT_MAX),
+    cwd: inline(note.cwd, PATH_MAX) ?? previous?.cwd,
+    updatedAt: Math.max(note.updatedAt ?? 0, previous?.updatedAt ?? 0) || Date.now(),
+  };
+}
+
 function sameEntry(a: SessionCatalogEntry, b: SessionCatalogEntry): boolean {
   return (
     a.title === b.title &&
@@ -129,6 +159,12 @@ interface Logger {
   warn(message: string): void;
 }
 
+interface CatalogChange {
+  key: string;
+  /** 記録済みの値から次の値を作る。`undefined`なら変えない。 */
+  next(previous: SessionCatalogEntry | undefined): SessionCatalogEntry | undefined;
+}
+
 export class SessionCatalog {
   private readonly entries = new Map<string, SessionCatalogEntry>();
   /** 最後に読んだ・書いた時のファイルの版。変わっていれば別のウィンドウが書いている。 */
@@ -142,22 +178,40 @@ export class SessionCatalog {
 
   /** 一覧で見かけたセッションを書き留め、目録の全件を返す。 */
   merge(sessions: readonly SessionSummary[]): Promise<SessionCatalogEntry[]> {
+    return this.enqueue(
+      sessions.map((session) => ({
+        key: catalogKey(session.provider, session.id),
+        next: (previous) => toCatalogEntry(session, previous),
+      })),
+    );
+  }
+
+  /** Antigravityの会話を1件書き留める。 */
+  async noteAntigravity(note: AntigravityCatalogNote): Promise<void> {
+    await this.enqueue([
+      {
+        key: catalogKey('antigravity', note.threadId),
+        next: (previous) => toAntigravityEntry(note, previous),
+      },
+    ]);
+  }
+
+  private enqueue(changes: readonly CatalogChange[]): Promise<SessionCatalogEntry[]> {
     // 同じウィンドウの中では1本ずつ（読み直し・書き込みが交互に走らないように）
-    const run = this.queue.then(() => this.doMerge(sessions));
+    const run = this.queue.then(() => this.apply(changes));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async doMerge(sessions: readonly SessionSummary[]): Promise<SessionCatalogEntry[]> {
+  private async apply(changes: readonly CatalogChange[]): Promise<SessionCatalogEntry[]> {
     // 目録は作り直せない記録なので、別のウィンドウ（globalStorageを共有する）が書いた分を
     // 取り込んでから重ねる。取り込まずに書くと、その分を上書きで消してしまう
     await this.reloadIfChanged();
     const before = new Map(this.entries);
-    for (const session of sessions) {
-      const key = catalogKey(session.provider, session.id);
-      const next = toCatalogEntry(session, this.entries.get(key));
-      if (next !== undefined) {
-        this.entries.set(key, next);
+    for (const { key, next } of changes) {
+      const entry = next(this.entries.get(key));
+      if (entry !== undefined) {
+        this.entries.set(key, entry);
       }
     }
     // 同じセッションを状態DBと一覧の両方から重ねるので、途中の値ではなく最後の値で比べる

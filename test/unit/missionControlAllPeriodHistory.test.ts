@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { previewRequest } from '../../src/codex/threadList';
 import type { SessionSummary } from '../../src/codex/types';
@@ -17,6 +17,7 @@ import {
   transcriptPathsToCheck,
 } from '../../src/view/missionControlSessions';
 import { missingFiles, SessionCatalog } from '../../src/view/sessionCatalog';
+import { SessionOpenings } from '../../src/view/sessionOpening';
 import { KEY_HELP, mapKey } from '../../src/webview/missionControl/keys';
 import { EMPTY_HISTORY_FILTER, filterHistory } from '../../src/webview/missionControl/logic';
 import { toHandoffQuery } from '../../src/webview/missionControl/ledgerLogic';
@@ -142,6 +143,82 @@ describe('SessionCatalog', () => {
       transcriptPath: '/r/x1.jsonl',
       archived: true,
     });
+  });
+});
+
+describe('Antigravityの会話（Issue #2688）', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'catalog-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('再読み込みの後も履歴に出て、そのまま再開できる', async () => {
+    const path = join(dir, 'catalog.json');
+    await new SessionCatalog(path).noteAntigravity({
+      threadId: 'agy1',
+      cwd: '/home/u/repo',
+      title: 'Antigravity · 調査',
+      firstPrompt: '最初の依頼',
+      updatedAt: 1_000,
+    });
+    // 別のインスタンスで読む（再読み込みに当たる）
+    const catalog = await new SessionCatalog(path).merge([summary('c1')]);
+    const built = buildAllPeriodHistory({
+      listed: [summary('c1')],
+      catalog,
+      handoffs: [],
+      missing: new Set(),
+      resolveRepo,
+    });
+    expect(built.items.find((i) => i.threadId === 'agy1')).toMatchObject({
+      provider: 'antigravity',
+      title: 'Antigravity · 調査',
+      firstPrompt: '最初の依頼',
+      cwdFull: '/home/u/repo',
+      updatedAt: 1_000,
+    });
+    expect(built.offList).toEqual([]);
+
+    const resume = vi.fn(async () => undefined);
+    const openings = new SessionOpenings(
+      'w',
+      () => [],
+      async () => ({ text: '', recorded: false, complete: true }),
+      resume,
+    );
+    const row = openings.list(built.items).find((i) => i.threadId === 'agy1')!;
+    expect(row.opening).toMatchObject({ status: 'unknown', resumable: true });
+    await openings.openSession('w', 'agy1', row.opening!.generation, 'resume');
+    expect(resume).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 'agy1', cwdFull: '/home/u/repo' }),
+    );
+  });
+
+  it('見出しと時刻の無い記録では、前の見出し・最初の依頼文・時刻を残す', async () => {
+    const catalog = new SessionCatalog(join(dir, 'catalog.json'));
+    await catalog.noteAntigravity({
+      threadId: 'agy1',
+      cwd: '/r',
+      title: '見出し',
+      firstPrompt: '最初',
+      updatedAt: 1_000,
+    });
+    await catalog.noteAntigravity({ threadId: 'agy1', cwd: '/r', firstPrompt: '続き' });
+    expect(await catalog.merge([])).toEqual([
+      expect.objectContaining({ title: '見出し', firstPrompt: '最初', updatedAt: 1_000 }),
+    ]);
+    await catalog.noteAntigravity({
+      threadId: 'agy1',
+      cwd: '/r',
+      title: '新しい見出し',
+      updatedAt: 2_000,
+    });
+    expect(await catalog.merge([])).toEqual([
+      expect.objectContaining({ title: '新しい見出し', firstPrompt: '最初', updatedAt: 2_000 }),
+    ]);
   });
 });
 

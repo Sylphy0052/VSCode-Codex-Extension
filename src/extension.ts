@@ -3345,8 +3345,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     async (item: McHistoryItem): Promise<string | undefined> => {
       if (!vscode.workspace.isTrusted) return '信頼済みのワークスペースで再開してください';
       if (item.provider === 'antigravity') {
-        antigravity.open(item.cwdFull, { kind: 'load', sessionId: item.threadId });
-        return;
+        try {
+          antigravity.open(item.cwdFull, { kind: 'load', sessionId: item.threadId });
+          return;
+        } catch (e: unknown) {
+          // 目録には別のフォルダーの会話も載るので、どこを開けばよいかを示す（Issue #2688）
+          return `${e instanceof Error ? e.message : String(e)}（この会話の作業フォルダー: ${item.cwdFull}）`;
+        }
       }
       const target = resolveHistoryOpen(
         cache.sessions,
@@ -3376,6 +3381,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     path.join(missionControlStateDir, SESSION_CATALOG_FILE),
     log,
   );
+  antigravity.onHistoryNote = (note) => {
+    void sessionCatalog.noteAntigravity(note).catch((e: unknown) => {
+      log.warn(`Antigravityの会話を目録へ書き留められませんでした: ${String(e)}`);
+    });
+  };
   // 全期間の履歴は件数が多く、ライブの一覧の解決結果（上限256件）を押し出さないよう別に持つ
   const missionControlHistoryRepoResolver = createRepoResolver(undefined, 5_000);
   // 利用枠はステータスバーとMission Control（Issue #2162）が同じ値を読む。MCのタブはReload後に

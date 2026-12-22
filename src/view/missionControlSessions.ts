@@ -455,6 +455,10 @@ export function buildAllPeriodHistory(input: {
         group,
       ),
     );
+    // Antigravityの会話はIDと作業場所で直接開くので、開き直す先の解決に載せない（Issue #2688）
+    if (provider === 'antigravity') {
+      continue;
+    }
     offList.push({
       provider,
       threadId,
