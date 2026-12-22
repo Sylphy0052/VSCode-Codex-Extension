@@ -416,7 +416,8 @@ export class SessionStore {
       a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0,
     );
     const limited = sorted.slice(0, maxEntries);
-    const named = await mapWithLimit(limited, MTIME_CONCURRENCY_LIMIT, async (session) => {
+    const named = await mapWithLimit(limited, MTIME_CONCURRENCY_LIMIT, async (listed) => {
+      const session = await this.withForkOrigin(listed);
       if (session.threadName !== undefined || session.rolloutPath === undefined) {
         return session;
       }
@@ -428,6 +429,18 @@ export class SessionStore {
       return { ...session, threadName };
     });
     return { sessions: named, skippedIndexLines: 0, unresolved };
+  }
+
+  /**
+   * `thread/list`が分岐元を返さないとき、ロールアウトの1行目から補う（Issue #2686）。
+   * 実測（codex-cli 0.177.3）では、分岐したスレッドでも`forkedFromId`が`null`で返る。
+   */
+  private async withForkOrigin(session: SessionSummary): Promise<SessionSummary> {
+    if (session.forkedFromId !== undefined || session.rolloutPath === undefined) {
+      return session;
+    }
+    const forkedFromId = (await this.resolveMeta(session.id, session.rolloutPath))?.forkedFromId;
+    return typeof forkedFromId === 'string' ? { ...session, forkedFromId } : session;
   }
 
   /** `thread/list`の集約結果へスコープ絞り込み、実在確認、名称補完を適用する。 */
@@ -514,6 +527,7 @@ export class SessionStore {
         updatedAt,
         cwd: meta.cwd,
         archived: location.archived,
+        ...(typeof meta.forkedFromId === 'string' ? { forkedFromId: meta.forkedFromId } : {}),
         ...(source.profileId === undefined ? {} : { profileId: source.profileId }),
       });
     }
@@ -784,18 +798,16 @@ export class SessionStore {
 
   private async resolveMeta(id: string, filePath: string): Promise<SessionMeta | undefined> {
     const cached = this.cache.get(id);
-    if (cached !== undefined) {
+    // 分岐元の有無を持たない古いキャッシュは一度だけ読み直す（Issue #2686）。派生スレッドは
+    // 一覧に出さないので、読み直さない
+    if (cached !== undefined && (cached.forkedFromId !== undefined || !isUserThread(cached))) {
       return cached;
     }
 
     const line = await this.fs.readFirstLine(filePath);
-    if (line === undefined) {
-      return undefined;
-    }
-
-    const meta = parseSessionMeta(line);
+    const meta = line === undefined ? undefined : parseSessionMeta(line);
     if (meta === undefined) {
-      return undefined;
+      return cached;
     }
 
     this.cache.set(id, meta);

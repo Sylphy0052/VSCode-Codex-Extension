@@ -25,6 +25,25 @@ const realLine = JSON.stringify({
 });
 
 describe('parseSessionMeta', () => {
+  it.each([
+    ['利用者の会話の分岐', { thread_source: 'user', forked_from_id: 'src' }, 'src'],
+    ['thread_sourceの無い分岐', { forked_from_id: 'src' }, 'src'],
+    ['分岐でない会話', {}, null],
+    ['空の値', { forked_from_id: '' }, null],
+    ['自分自身', { forked_from_id: ID }, null],
+    ['文字列でない値', { forked_from_id: 1 }, null],
+    ['サブエージェント', { thread_source: 'subagent', forked_from_id: 'src' }, null],
+    [
+      'sourceだけで分かるサブエージェント',
+      { source: { subagent: {} }, forked_from_id: 'src' },
+      null,
+    ],
+  ])('分岐元を読む: %s（Issue #2686）', (_name, payload, expected) => {
+    const base = { session_id: ID, cwd: '/w', timestamp: '2026-12-22T00:00:00Z', source: 'vscode' };
+    const line = JSON.stringify({ type: 'session_meta', payload: { ...base, ...payload } });
+    expect(parseSessionMeta(line)?.forkedFromId).toBe(expected);
+  });
+
   it('実データ形式から必要なフィールドを取り出す', () => {
     const meta = parseSessionMeta(realLine);
     expect(meta).toBeDefined();

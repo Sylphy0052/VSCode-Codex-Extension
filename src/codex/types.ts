@@ -106,6 +106,11 @@ export interface SessionMeta {
   /** 文字列（"vscode" / "exec"）にもオブジェクト（subagent）にもなりうる。 */
   source: unknown;
   threadSource: string | undefined;
+  /**
+   * 利用者の会話の分岐元のid（Issue #2686）。分岐でなければ`null`。`undefined`は、この項目が
+   * 無かった版の保存済みキャッシュから読んだ値で、分岐の有無が分からないことを表す。
+   */
+  forkedFromId?: string | null | undefined;
 }
 
 /**
@@ -141,8 +146,9 @@ export interface SessionSummary {
    */
   parentThreadId?: string | undefined;
   /**
-   * 分岐元のスレッドのid（Issue #2399）。`thread/list`の`forkedFromId`。分岐で作ったスレッド
-   * だけが持つ。履歴の系列のツリーで、分岐元との関係に使う。
+   * 分岐元のスレッドのid（Issue #2399）。`thread/list`の`forkedFromId`か、それが空なら
+   * ロールアウト1行目の`forked_from_id`（Issue #2686）。分岐で作ったスレッドだけが持つ。
+   * 履歴の系列のツリーで、分岐元との関係に使う。
    */
   forkedFromId?: string | undefined;
   /**
