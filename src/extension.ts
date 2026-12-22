@@ -355,7 +355,7 @@ import {
   transcriptPathsToCheck,
   type McOffListSession,
 } from './view/missionControlSessions';
-import { SessionOpenings } from './view/sessionOpening';
+import { resumeAntigravity, SessionOpenings } from './view/sessionOpening';
 import type { HistoryBody } from './view/historyBodySearch';
 import { readTranscriptUtterances } from './view/handoffLineage';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
@@ -3345,13 +3345,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     async (item: McHistoryItem): Promise<string | undefined> => {
       if (!vscode.workspace.isTrusted) return '信頼済みのワークスペースで再開してください';
       if (item.provider === 'antigravity') {
-        try {
-          antigravity.open(item.cwdFull, { kind: 'load', sessionId: item.threadId });
-          return;
-        } catch (e: unknown) {
-          // 目録には別のフォルダーの会話も載るので、どこを開けばよいかを示す（Issue #2688）
-          return `${e instanceof Error ? e.message : String(e)}（この会話の作業フォルダー: ${item.cwdFull}）`;
-        }
+        return resumeAntigravity(antigravity, item);
       }
       const target = resolveHistoryOpen(
         cache.sessions,

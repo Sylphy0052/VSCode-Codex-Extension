@@ -50,10 +50,10 @@ export interface AntigravityCatalogNote {
   cwd: string;
   /** CLIが付けた見出し。まだ無ければ省き、記録済みの見出しを残す。 */
   title?: string | undefined;
-  /** 会話の最初の依頼文。続きの発話を渡さない。 */
+  /** 分かる範囲で最初の依頼文。記録済みの依頼文があれば、そちらを残す。 */
   firstPrompt?: string | undefined;
-  /** 発話の時刻（ms）。開いただけなら省き、記録済みの時刻を残す。 */
-  updatedAt?: number | undefined;
+  /** 発話か見出しの更新の時刻（ms）。 */
+  updatedAt: number;
 }
 
 export function catalogKey(provider: string, threadId: string): string {
@@ -140,7 +140,7 @@ function toAntigravityEntry(
     title: inline(note.title, TITLE_MAX) ?? previous?.title,
     firstPrompt: previous?.firstPrompt ?? inline(note.firstPrompt, PROMPT_MAX),
     cwd: inline(note.cwd, PATH_MAX) ?? previous?.cwd,
-    updatedAt: Math.max(note.updatedAt ?? 0, previous?.updatedAt ?? 0) || Date.now(),
+    updatedAt: Math.max(note.updatedAt, previous?.updatedAt ?? 0),
   };
 }
 
@@ -191,7 +191,11 @@ export class SessionCatalog {
     await this.enqueue([
       {
         key: catalogKey('antigravity', note.threadId),
-        next: (previous) => toAntigravityEntry(note, previous),
+        next: (previous) => {
+          const entry = toAntigravityEntry(note, previous);
+          // 読み戻すときに捨てられるidは書かない
+          return isEntry(entry) ? entry : undefined;
+        },
       },
     ]);
   }
@@ -206,7 +210,7 @@ export class SessionCatalog {
   private async apply(changes: readonly CatalogChange[]): Promise<SessionCatalogEntry[]> {
     // 目録は作り直せない記録なので、別のウィンドウ（globalStorageを共有する）が書いた分を
     // 取り込んでから重ねる。取り込まずに書くと、その分を上書きで消してしまう
-    await this.reloadIfChanged();
+    const dropped = await this.reloadIfChanged();
     const before = new Map(this.entries);
     for (const { key, next } of changes) {
       const entry = next(this.entries.get(key));
@@ -215,10 +219,12 @@ export class SessionCatalog {
       }
     }
     // 同じセッションを状態DBと一覧の両方から重ねるので、途中の値ではなく最後の値で比べる
-    let changed = [...this.entries].some(([key, entry]) => {
-      const previous = before.get(key);
-      return previous === undefined || !sameEntry(previous, entry);
-    });
+    let changed =
+      dropped ||
+      [...this.entries].some(([key, entry]) => {
+        const previous = before.get(key);
+        return previous === undefined || !sameEntry(previous, entry);
+      });
     if (this.entries.size > SESSION_CATALOG_MAX) {
       const oldest = [...this.entries.values()]
         .sort((a, b) => a.updatedAt - b.updatedAt)
@@ -251,37 +257,47 @@ export class SessionCatalog {
     }
   }
 
-  /** ファイルが前に読んだ・書いた時から変わっていれば読み、更新の新しい方を残して重ねる。 */
-  private async reloadIfChanged(): Promise<void> {
+  /**
+   * ファイルが前に読んだ・書いた時から変わっていれば読み、更新の新しい方を残して重ねる。
+   * 手元にあるAntigravityの行がファイルから落ちていれば`true`。別のウィンドウと書き込みが
+   * 重なったか、Antigravityの行を扱わない前の版が書いたときに起き、一覧から取り直せない。
+   */
+  private async reloadIfChanged(): Promise<boolean> {
     const version = await this.versionOf();
     if (version === undefined || version === this.seenVersion) {
-      return;
+      return false;
     }
     let raw: string;
     try {
       raw = await fs.readFile(this.path, 'utf8');
     } catch {
-      return;
+      return false;
     }
     this.seenVersion = version;
     try {
       const parsed = JSON.parse(raw) as { version?: unknown; entries?: unknown };
       if (parsed.version !== CATALOG_VERSION || !Array.isArray(parsed.entries)) {
-        return;
+        return false;
       }
+      const stored = new Set<string>();
       for (const value of parsed.entries) {
         if (!isEntry(value)) {
           continue;
         }
         const entry = normalizeStored(value);
         const key = catalogKey(entry.provider, entry.threadId);
+        stored.add(key);
         const current = this.entries.get(key);
         if (current === undefined || entry.updatedAt > current.updatedAt) {
           this.entries.set(key, entry);
         }
       }
+      return [...this.entries].some(
+        ([key, entry]) => entry.provider === 'antigravity' && !stored.has(key),
+      );
     } catch (e: unknown) {
       this.log?.warn(`セッション目録を読めないため作り直します: ${String(e)}`);
+      return false;
     }
   }
 

@@ -150,35 +150,98 @@ it('ACPに連続復帰し、画面を開き直しても送信を繰り返さず�
   ]);
 });
 
-it('発話のある会話だけを、CLIの付けた見出しと最初の依頼文で書き留める（Issue #2688）', async () => {
+const setTitle = (title: string): void =>
+  bridge.update({ sessionId: 's', update: { sessionUpdate: 'session_info_update', title } });
+const startAnswer = (): void =>
+  bridge.update({
+    sessionId: 's',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回答' } },
+  });
+
+it('応答のあった会話を、CLIの付けた見出しと最初の依頼文で書き留める（Issue #2688）', async () => {
   const note = vi.fn();
   manager.onHistoryNote = note;
-  const setTitle = (title: string): void =>
-    bridge.update({ sessionId: 's', update: { sessionUpdate: 'session_info_update', title } });
   setTitle('発話の前');
-  expect(note).not.toHaveBeenCalled();
-
   bridge.receive({ type: 'send', text: '最初の質問', model: 'm', mode: '' });
-  expect(note).toHaveBeenLastCalledWith({
-    threadId: 's',
-    cwd: 'test',
-    title: 'Antigravity · 発話の前',
-    firstPrompt: '最初の質問',
-    updatedAt: expect.any(Number),
-  });
+  expect(note).not.toHaveBeenCalled();
+  // ターンの途中で再読み込みしても残るよう、応答が始まった時点で書き留める
+  startAnswer();
+  expect(note.mock.calls).toEqual([
+    [
+      {
+        threadId: 's',
+        cwd: 'test',
+        title: 'Antigravity · 発話の前',
+        firstPrompt: '最初の質問',
+        updatedAt: expect.any(Number),
+      },
+    ],
+  ]);
   await vi.waitFor(() => expect(note).toHaveBeenCalledTimes(2));
   setTitle('後の見出し');
+  expect(note).toHaveBeenCalledTimes(3);
   bridge.receive({ type: 'send', text: '次の質問', model: 'm', mode: '' });
+  await vi.waitFor(() => expect(note).toHaveBeenCalledTimes(4));
   expect(note).toHaveBeenLastCalledWith(
     expect.objectContaining({ title: 'Antigravity · 後の見出し', firstPrompt: '最初の質問' }),
   );
 });
 
-it('見出しが付く前の会話は、仮の見出しを渡さない（Issue #2688）', () => {
+it('見出しが付く前の会話は、仮の見出しを渡さない（Issue #2688）', async () => {
   const note = vi.fn();
   manager.onHistoryNote = note;
   bridge.receive({ type: 'send', text: '質問', model: 'm', mode: '' });
-  expect(note).toHaveBeenCalledWith(expect.objectContaining({ threadId: 's', title: undefined }));
+  await vi.waitFor(() =>
+    expect(note).toHaveBeenCalledWith(expect.objectContaining({ threadId: 's', title: undefined })),
+  );
+});
+
+it('応答の無いまま失敗した依頼は書き留めず、次に応答のあった依頼を最初とする（Issue #2688）', async () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  bridge.request.mockRejectedValueOnce(new Error('上限'));
+  bridge.receive({ type: 'send', text: '失敗した質問', model: 'm', mode: '' });
+  await vi.waitFor(() =>
+    expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'insert', text: '失敗した質問' }),
+  );
+  setTitle('失敗の後');
+  expect(note).not.toHaveBeenCalled();
+  bridge.receive({ type: 'send', text: '通った質問', model: 'm', mode: '' });
+  await vi.waitFor(() =>
+    expect(note).toHaveBeenCalledWith(expect.objectContaining({ firstPrompt: '通った質問' })),
+  );
+});
+
+it('開き直しただけの会話は書き留めず、続きに応答があれば書き留める（Issue #2688）', async () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  bridge.postMessage.mockClear();
+  bridge.request.mockReset().mockImplementation(async (method: string) => {
+    if (method !== 'session/load') return { stopReason: 'end_turn' };
+    // 前のやり取りの再生。発話の無い会話や文書レビューの会話と区別できない
+    bridge.update({
+      sessionId: 'old',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '前の回答' } },
+    });
+    bridge.update({
+      sessionId: 'old',
+      update: { sessionUpdate: 'session_info_update', title: '前の見出し' },
+    });
+    return { models: { currentModelId: 'm', availableModels: [{ modelId: 'm', name: 'Model' }] } };
+  });
+  manager.open('test', { kind: 'load', sessionId: 'old' });
+  bridge.receive({ type: 'ready' });
+  await vi.waitFor(() =>
+    expect(bridge.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'state' })),
+  );
+  expect(note).not.toHaveBeenCalled();
+
+  bridge.receive({ type: 'send', text: '続き', model: 'm', mode: '' });
+  await vi.waitFor(() =>
+    expect(note).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 'old', title: 'Antigravity · 前の見出し' }),
+    ),
+  );
 });
 
 it.each(['/compact', '!command', '#file'])('コマンドや参照の入力%sは変更しない', (text) => {
@@ -354,7 +417,7 @@ it('接続済みタブが終了したら履歴を一度だけ保存し、再開�
   expect(ended).toHaveBeenCalledOnce();
 });
 
-it('Mission Controlの中の会話も、送った時点で書き留める（Issue #2688）', async () => {
+it('Mission Controlの中の会話も、応答が終わったら書き留める（Issue #2688）', async () => {
   const note = vi.fn();
   manager.onHistoryNote = note;
   const views: McConversationView[] = [];

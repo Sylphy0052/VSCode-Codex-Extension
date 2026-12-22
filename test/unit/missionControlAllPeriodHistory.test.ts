@@ -17,7 +17,7 @@ import {
   transcriptPathsToCheck,
 } from '../../src/view/missionControlSessions';
 import { missingFiles, SessionCatalog } from '../../src/view/sessionCatalog';
-import { SessionOpenings } from '../../src/view/sessionOpening';
+import { resumeAntigravity, SessionOpenings } from '../../src/view/sessionOpening';
 import { KEY_HELP, mapKey } from '../../src/webview/missionControl/keys';
 import {
   EMPTY_HISTORY_FILTER,
@@ -201,7 +201,7 @@ describe('Antigravityの会話（Issue #2688）', () => {
     );
   });
 
-  it('見出しと時刻の無い記録では、前の見出し・最初の依頼文・時刻を残す', async () => {
+  it('見出しの無い記録では前の見出しを、続きの依頼では前の依頼文を残し、時刻を戻さない', async () => {
     const catalog = new SessionCatalog(join(dir, 'catalog.json'));
     await catalog.noteAntigravity({
       threadId: 'agy1',
@@ -210,7 +210,12 @@ describe('Antigravityの会話（Issue #2688）', () => {
       firstPrompt: '最初',
       updatedAt: 1_000,
     });
-    await catalog.noteAntigravity({ threadId: 'agy1', cwd: '/r', firstPrompt: '続き' });
+    await catalog.noteAntigravity({
+      threadId: 'agy1',
+      cwd: '/r',
+      firstPrompt: '続き',
+      updatedAt: 500,
+    });
     expect(await catalog.merge([])).toEqual([
       expect.objectContaining({ title: '見出し', firstPrompt: '最初', updatedAt: 1_000 }),
     ]);
@@ -223,6 +228,55 @@ describe('Antigravityの会話（Issue #2688）', () => {
     expect(await catalog.merge([])).toEqual([
       expect.objectContaining({ title: '新しい見出し', firstPrompt: '最初', updatedAt: 2_000 }),
     ]);
+  });
+
+  it('見出しの無い会話は、最初の依頼文を見出しにする。ほかのCLIの表示は変えない', () => {
+    const built = buildAllPeriodHistory({
+      listed: [],
+      catalog: (['antigravity', 'claude'] as const).map((provider) => ({
+        provider,
+        threadId: provider,
+        firstPrompt: '最初の依頼',
+        updatedAt: 1,
+      })),
+      handoffs: [],
+      missing: new Set(),
+      resolveRepo,
+    });
+    const titles = Object.fromEntries(built.items.map((i) => [i.threadId, i.title]));
+    expect(titles).toEqual({ antigravity: '最初の依頼', claude: '(名称未設定)' });
+  });
+
+  it('別のウィンドウの書き込みで落ちた行を、次の機会に書き戻す', async () => {
+    const path = join(dir, 'catalog.json');
+    const catalog = new SessionCatalog(path);
+    await catalog.noteAntigravity({ threadId: 'agy1', cwd: '/r', updatedAt: 1_000 });
+    const file = JSON.parse(await readFile(path, 'utf8')) as object;
+    await writeFile(path, JSON.stringify({ ...file, entries: [] }));
+    await catalog.merge([]);
+    expect(await new SessionCatalog(path).merge([])).toEqual([
+      expect.objectContaining({ threadId: 'agy1' }),
+    ]);
+  });
+
+  it('読み戻せないidの会話は書き留めない', async () => {
+    const catalog = new SessionCatalog(join(dir, 'catalog.json'));
+    for (const threadId of ['', 'a\nb', 'x'.repeat(201)])
+      await catalog.noteAntigravity({ threadId, cwd: '/r', updatedAt: 1 });
+    expect(await catalog.merge([])).toEqual([]);
+  });
+
+  it('開けないときは、理由と会話の作業フォルダーを返す', () => {
+    const item = { threadId: 'agy1', cwdFull: '/home/u/other' };
+    const open = vi.fn();
+    expect(resumeAntigravity({ open }, item)).toBeUndefined();
+    expect(open).toHaveBeenCalledWith('/home/u/other', { kind: 'load', sessionId: 'agy1' });
+    open.mockImplementation(() => {
+      throw new Error('フォルダーを開いてください');
+    });
+    expect(resumeAntigravity({ open }, item)).toBe(
+      'フォルダーを開いてください（この会話の作業フォルダー: /home/u/other）',
+    );
   });
 });
 

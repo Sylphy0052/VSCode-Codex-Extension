@@ -394,8 +394,7 @@ export class AntigravityChats {
             this.onHistoryNote?.({
               threadId: request.target.sessionId,
               cwd,
-              // 再開した会話では最初の依頼文が分からない
-              firstPrompt: resume ? undefined : request.payload.text,
+              firstPrompt: request.payload.text,
               updatedAt: Date.now(),
             });
           return result;
@@ -1033,20 +1032,29 @@ class Chat implements ActiveComposerTarget {
   }
 
   private historyTitle = DEFAULT_TITLE;
-  /** 新しい会話で最初に送った依頼文。無ければ、まだ発話が無い。 */
+  /** このタブで最初に応答のあった依頼文。 */
   private firstPrompt: string | undefined;
-  /** 履歴とグループに残すため、発話のある会話を書き留める（Issue #2688）。 */
-  private noteForHistory(updatedAt?: number): void {
-    if (!this.live || !this.sessionId || this.reviewSource || !trusted(this.cwd)) return;
-    if (this.source.kind === 'new' && this.firstPrompt === undefined) return;
+  /** このタブから送った依頼に応答があった。 */
+  private answered = false;
+  /**
+   * 履歴とグループに残すため、会話を書き留める（Issue #2688）。開いただけでは、発話の無い会話や
+   * 文書レビューの会話を開き直したものと区別できないので、送った依頼に応答があってから残す。
+   */
+  private noteForHistory(): void {
+    if (!this.answered || !this.sessionId || this.reviewSource || !trusted(this.cwd)) return;
     this.manager.onHistoryNote?.({
       threadId: this.sessionId,
       cwd: this.cwd,
       // 仮の見出しで、記録済みの見出しを上書きしない
       title: this.historyTitle === DEFAULT_TITLE ? undefined : this.historyTitle,
       firstPrompt: this.firstPrompt,
-      updatedAt,
+      updatedAt: Date.now(),
     });
+  }
+  private noteAnswered(): void {
+    if (this.answered) return;
+    this.answered = true;
+    this.noteForHistory();
   }
   endpoint(): SessionEndpoint | undefined {
     if (!this.sessionId || !trusted(this.cwd)) return;
@@ -1509,6 +1517,7 @@ class Chat implements ActiveComposerTarget {
       (event.type === 'image' || (event.type === 'chunk' && event.role !== 'user'))
     ) {
       this.hasTurnOutput = true;
+      this.noteAnswered();
     }
     this.post(event);
   });
@@ -2448,7 +2457,6 @@ class Chat implements ActiveComposerTarget {
     this.live = true;
     // 履歴にあった編集は記録しない。ここで記録器に今の項目を見せておく
     this.observeCheckpoints();
-    this.noteForHistory();
     this.manager.onSessionsChanged?.();
     this.post({ type: 'state', state });
     this.post({ type: 'end' });
@@ -3041,6 +3049,7 @@ class Chat implements ActiveComposerTarget {
     if (!this.turns) {
       this.generation++;
       this.hasTurnOutput = false;
+      if (!this.answered) this.firstPrompt = m.text;
       this.reportTurn = captureHtmlReportTurn();
       this.automation.begin(text, source === 'automatic');
     }
@@ -3061,8 +3070,6 @@ class Chat implements ActiveComposerTarget {
       this.reportTurnUsage(sessionId, usage);
     };
     this.turns++;
-    if (this.source.kind === 'new') this.firstPrompt ??= m.text;
-    this.noteForHistory(Date.now());
     this.observeCheckpoints();
     this.runSpans.begin();
     this.activity();
@@ -3105,7 +3112,8 @@ class Chat implements ActiveComposerTarget {
       this.post({ type: 'error', text: reason(e) });
     } finally {
       this.turns--;
-      this.noteForHistory(Date.now());
+      if (completed) this.answered = true;
+      this.noteForHistory();
       this.observeCheckpoints();
       this.runSpans.end(hasFailed ? 'error' : completed ? 'ok' : 'incomplete');
       if (!this.turns) {
