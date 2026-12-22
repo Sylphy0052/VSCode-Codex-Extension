@@ -9993,7 +9993,7 @@ Antigravity CLI（`agy`）が受け取れる接続先はGemini形式だけで、
 - 隔離HOMEは保存領域の`antigravity-local/homes/h-*`に会話ごとに作り、`.gemini/antigravity-cli/settings.json`へ`modelProvider: "gemini"`だけを置く。agyの会話の履歴はここに残るので、会話のidに結び付けて残し、会話を消したときに消す
 - 推論先と隔離HOMEの名前は、会話のidが決まった直後、内容を送る前に記録する。再開ではモデルの中身を照合してから同じHOMEで開き、分岐ではHOMEを写した別のHOMEで開く。照合できなければ開かない
 - サイドバーの「履歴から再開」は利用者のHOMEを読むので、ローカルの会話は載らない。Mission Controlの一覧や履歴など、会話のidが分かる経路から再開する
-- Mission Controlの履歴に出すため、発話のあるAntigravityの会話（クラウドとローカルの両方）は、id・見出し・最初の依頼文・作業フォルダー・更新時刻を全期間の目録（`mission-control/session-catalog.json`）へ書き留める（Issue #2688）。文書レビューの会話は書き留めない。目録に載る前に使い、その後開いていない会話は出ない
+- Mission Controlの履歴に出すため、Antigravityの会話（クラウドとローカルの両方）は、送った依頼に応答があったときに、id・見出し・最初の依頼文・作業フォルダー・更新時刻を全期間の目録（`mission-control/session-catalog.json`）へ書き留める（Issue #2688）。タブの会話は応答が始まった時点、Mission Controlの中だけの会話は応答が終わった時点で書く。開いただけの会話と文書レビューの会話は書き留めない。文書レビューの会話を開き直して続きを送ると、普通の会話として残る。CLIが見出しを付けなければ、最初の依頼文を見出しにする。目録に載る前に使い、その後続きを送っていない会話は出ない
 - 開いたフォルダーにagyが読む設定（`.agents`・`.gemini`・`.mcp.json`・`hooks.json`）があれば、会話の先頭でそれを知らせる
 
 確認の範囲は次のとおり。手順と測った値は`docs/antigravity-local-check.md`にある。
