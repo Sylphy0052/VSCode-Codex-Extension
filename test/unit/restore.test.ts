@@ -286,6 +286,62 @@ describe('会話とファイルをまとめて戻す（Issue #2429）', () => {
     });
   });
 
+  it('戻した後の文に、記録できず戻していない操作の数を出す（Issue #2684）', async () => {
+    write('a.txt', '0');
+    const s = setup();
+    s.say('u0');
+    s.put({ id: 'c0', kind: 'commandExecution', status: 'completed' });
+    s.say('u1');
+    s.edit('a.txt', '1');
+    s.put({ id: 'c1', kind: 'commandExecution', status: 'completed' });
+    s.put({ id: 'c2', kind: 'mcpToolCall', status: 'completed' });
+    const message = await s.restore('u1');
+    expect(message).toContain('1件のファイルを戻し');
+    // 戻す先より前の操作（c0）は数えない
+    expect(message).toContain(
+      'コマンドなどの実行が2件あり、それによるファイルの変更は戻していません。',
+    );
+  });
+
+  it('コマンドの実行だけなら、ファイルを戻したと書かない（Issue #2684）', async () => {
+    const s = setup();
+    s.say('u1');
+    s.put({ id: 'c', kind: 'commandExecution', status: 'completed' });
+    write('made.txt', 'シェルで作成');
+    const message = await s.restore('u1');
+    expect(read('made.txt')).toBe('シェルで作成');
+    expect(message).not.toContain('件のファイルを戻し');
+    expect(message).toContain('戻したファイルはありません。');
+    expect(message).toContain('コマンドなどの実行が1件あり');
+  });
+
+  it('ファイルが既に戻す先と同じなら、戻したと書かない（Issue #2684）', async () => {
+    write('a.txt', '0');
+    const s = setup();
+    s.say('u1');
+    s.edit('a.txt', '1');
+    write('a.txt', '0');
+    const message = await s.restore('u1');
+    expect(message).toContain('戻したファイルはありません。');
+    expect(message).not.toContain('件のファイルを戻し');
+  });
+
+  it('拒否したコマンドは数えず、失敗したコマンドは数える（Issue #2684）', async () => {
+    const s = setup();
+    s.say('u1');
+    s.put({ id: 'c1', kind: 'commandExecution', status: 'declined' });
+    s.put({ id: 'c2', kind: 'commandExecution', status: 'failed' });
+    expect(await s.restorer.preview(ref, 'u1')).toMatchObject({ untracked: 1 });
+  });
+
+  it('記録できない操作が無ければ、その文を出さない（Issue #2684）', async () => {
+    write('a.txt', '0');
+    const s = setup();
+    s.say('u1');
+    s.edit('a.txt', '1');
+    expect(await s.restore('u1')).not.toContain('コマンドなどの実行');
+  });
+
   it('会話が動いている・分岐できない・未保存の編集があるときは断る', async () => {
     write('a.txt', '0');
     const s = setup();
