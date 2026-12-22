@@ -450,7 +450,8 @@ export class SessionStore {
       return session;
     }
     const meta = await this.resolveMeta(session.id, session.rolloutPath);
-    if (meta === undefined) {
+    // 読めずに古いキャッシュが返ったとき（分岐元の有無が不明）も、次から読み直さない
+    if (meta?.forkedFromId === undefined) {
       this.unreadableMetas.set(session.id, session.updatedAt);
       return session;
     }

@@ -333,10 +333,13 @@ describe('SessionStore.list（thread/list優先・ファイル読みへの退避
       expect(fs.firstLineReads).toBe(0);
     });
 
-    it('1行目が壊れていても会話は一覧に残り、会話が更新されるまで読み直さない', async () => {
+    it.each([
+      ['キャッシュ無し', {}],
+      ['古いキャッシュあり', { [ID_A]: oldMeta }],
+    ])('1行目が壊れていても一覧に残り、更新されるまで読み直さない（%s）', async (_, cached) => {
       const files = { [filePath]: '{broken' };
       const fs = new FakeFs(files);
-      const store = new SessionStore(fs, paths, new InMemoryMetaCache());
+      const store = new SessionStore(fs, paths, new InMemoryMetaCache(cached));
       store.attachThreadList(okPort([listed]));
       expect(await origins(store)).toEqual([[ID_A, undefined]]);
       expect(await origins(store)).toEqual([[ID_A, undefined]]);
