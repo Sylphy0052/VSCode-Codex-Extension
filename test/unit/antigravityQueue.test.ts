@@ -6,6 +6,7 @@ import type { McConversationView } from '../../src/webview/missionControl/protoc
 import { loginHint } from '../../src/antigravity/protocol';
 import { SessionOpenings } from '../../src/view/sessionOpening';
 import { AntigravityChats } from '../../src/antigravity/chat';
+import { AntigravityConversation } from '../../src/antigravity/conversation';
 
 const bridge = vi.hoisted(() => ({
   warning: vi.fn(),
@@ -22,6 +23,7 @@ const bridge = vi.hoisted(() => ({
 }));
 
 vi.mock('../../src/htmlReport', () => ({
+  beginConversationReport: () => undefined,
   captureHtmlReportTurn: () => ({ enabled: () => true, includeRequest: () => true }),
   linkReportSession: bridge.link,
   reportChat: bridge.report,
@@ -147,6 +149,100 @@ it('ACPに連続復帰し、画面を開き直しても送信を繰り返さず�
     'session/new',
     'session/prompt',
   ]);
+});
+
+const setTitle = (title: string): void =>
+  bridge.update({ sessionId: 's', update: { sessionUpdate: 'session_info_update', title } });
+const startAnswer = (): void =>
+  bridge.update({
+    sessionId: 's',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回答' } },
+  });
+
+it('応答のあった会話を、CLIの付けた見出しと最初の依頼文で書き留める（Issue #2688）', async () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  setTitle('発話の前');
+  bridge.receive({ type: 'send', text: '最初の質問', model: 'm', mode: '' });
+  expect(note).not.toHaveBeenCalled();
+  // ターンの途中で再読み込みしても残るよう、応答が始まった時点で書き留める
+  startAnswer();
+  expect(note.mock.calls).toEqual([
+    [
+      {
+        threadId: 's',
+        cwd: 'test',
+        title: 'Antigravity · 発話の前',
+        firstPrompt: '最初の質問',
+        updatedAt: expect.any(Number),
+      },
+    ],
+  ]);
+  await vi.waitFor(() => expect(note).toHaveBeenCalledTimes(2));
+  setTitle('後の見出し');
+  expect(note).toHaveBeenCalledTimes(3);
+  bridge.receive({ type: 'send', text: '次の質問', model: 'm', mode: '' });
+  await vi.waitFor(() => expect(note).toHaveBeenCalledTimes(4));
+  expect(note).toHaveBeenLastCalledWith(
+    expect.objectContaining({ title: 'Antigravity · 後の見出し', firstPrompt: '最初の質問' }),
+  );
+});
+
+it('見出しが付く前の会話は、仮の見出しを渡さない（Issue #2688）', async () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  bridge.receive({ type: 'send', text: '質問', model: 'm', mode: '' });
+  await vi.waitFor(() =>
+    expect(note).toHaveBeenCalledWith(expect.objectContaining({ threadId: 's', title: undefined })),
+  );
+});
+
+it('応答の無いまま失敗した依頼は書き留めず、次に応答のあった依頼を最初とする（Issue #2688）', async () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  bridge.request.mockRejectedValueOnce(new Error('上限'));
+  bridge.receive({ type: 'send', text: '失敗した質問', model: 'm', mode: '' });
+  await vi.waitFor(() =>
+    expect(bridge.postMessage).toHaveBeenCalledWith({ type: 'insert', text: '失敗した質問' }),
+  );
+  setTitle('失敗の後');
+  expect(note).not.toHaveBeenCalled();
+  bridge.receive({ type: 'send', text: '通った質問', model: 'm', mode: '' });
+  await vi.waitFor(() =>
+    expect(note).toHaveBeenCalledWith(expect.objectContaining({ firstPrompt: '通った質問' })),
+  );
+});
+
+it('開き直しただけの会話は書き留めず、続きに応答があれば書き留める（Issue #2688）', async () => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  bridge.postMessage.mockClear();
+  bridge.request.mockReset().mockImplementation(async (method: string) => {
+    if (method !== 'session/load') return { stopReason: 'end_turn' };
+    // 前のやり取りの再生。発話の無い会話や文書レビューの会話と区別できない
+    bridge.update({
+      sessionId: 'old',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '前の回答' } },
+    });
+    bridge.update({
+      sessionId: 'old',
+      update: { sessionUpdate: 'session_info_update', title: '前の見出し' },
+    });
+    return { models: { currentModelId: 'm', availableModels: [{ modelId: 'm', name: 'Model' }] } };
+  });
+  manager.open('test', { kind: 'load', sessionId: 'old' });
+  bridge.receive({ type: 'ready' });
+  await vi.waitFor(() =>
+    expect(bridge.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'state' })),
+  );
+  expect(note).not.toHaveBeenCalled();
+
+  bridge.receive({ type: 'send', text: '続き', model: 'm', mode: '' });
+  await vi.waitFor(() =>
+    expect(note).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 'old', title: 'Antigravity · 前の見出し' }),
+    ),
+  );
 });
 
 it.each(['/compact', '!command', '#file'])('コマンドや参照の入力%sは変更しない', (text) => {
@@ -320,6 +416,132 @@ it('接続済みタブが終了したら履歴を一度だけ保存し、再開�
   expect(bridge.reveal).not.toHaveBeenCalled();
   close?.();
   expect(ended).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['本文が届いた時点で1回だけ書き留める', 'text', 1],
+  ['本文が無くても正常に終われば書き留める', 'end_turn', 1],
+  ['応答の無い取り消しは書き留めない', 'cancelled', 0],
+  ['応答の無い失敗は書き留めない', 'error', 0],
+] as const)('Mission Controlの中の会話は、%s（Issue #2688）', async (_name, outcome, count) => {
+  const note = vi.fn();
+  manager.onHistoryNote = note;
+  const views: McConversationView[] = [];
+  const conversations = new MissionControlConversations((view) => views.push(view), vi.fn());
+  manager.registerConversations({ conversations }, 'w');
+  let finish!: (result: { stopReason: string }) => void;
+  let fail!: (error: Error) => void;
+  const prompt = new Promise((resolve, reject) => {
+    finish = resolve;
+    fail = reject;
+  });
+  bridge.request
+    .mockReset()
+    .mockImplementation((method: string) =>
+      method === 'session/prompt' ? prompt : Promise.resolve({ sessionId: 'mc' }),
+    );
+  const key = views.at(-1)!.entries[0]!.key;
+  conversations.receive({ action: 'select', key, seq: 1 });
+  conversations.receive({ action: 'execute', key, seq: 2, feature: 'start', expectedRevision: 0 });
+  const started = () => views.at(-1)!.entries.find((e) => e.target.sessionId === 'mc');
+  await vi.waitFor(() => expect(started()).toBeDefined());
+  conversations.receive({
+    action: 'execute',
+    key: started()!.key,
+    seq: 3,
+    feature: 'send',
+    text: '依頼',
+    expectedRevision: started()!.revision,
+  });
+  await vi.waitFor(() =>
+    expect(bridge.request).toHaveBeenCalledWith('session/prompt', expect.anything()),
+  );
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await settle();
+  // 送信を受け付けただけでは書き留めない
+  expect(note).not.toHaveBeenCalled();
+
+  if (outcome === 'text') {
+    for (const text of ['回', '答'])
+      bridge.update({
+        sessionId: 'mc',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+      });
+    expect(note).toHaveBeenCalledOnce();
+  }
+  if (outcome === 'error') fail(new Error('上限'));
+  else finish({ stopReason: outcome === 'text' ? 'end_turn' : outcome });
+  await settle();
+  expect(note.mock.calls).toEqual(
+    Array(count).fill([
+      { threadId: 'mc', cwd: 'test', firstPrompt: '依頼', updatedAt: expect.any(Number) },
+    ]),
+  );
+});
+
+it('共通画面を閉じている間の応答も、続きの依頼への応答も、依頼ごとに1回知らせる（Issue #2688）', async () => {
+  const answered = vi.fn();
+  bridge.request
+    .mockReset()
+    .mockImplementation((method: string) =>
+      method === 'session/prompt'
+        ? new Promise((resolve) => (finish = resolve))
+        : Promise.resolve({ sessionId: 'mc' }),
+    );
+  let finish: (result: { stopReason: string }) => void = () => undefined;
+  const target = {
+    provider: 'antigravity',
+    environmentId: 'e',
+    accountRef: 'a',
+    sessionId: 'new',
+    windowId: 'w',
+    rootId: 'r',
+    generation: 1,
+  } as const;
+  const conversation = new AntigravityConversation(
+    { target, revision: 0 },
+    'test',
+    () => true,
+    vi.fn(),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    answered,
+  );
+  await conversation.ready;
+  const execute = (feature: string, payload: object) =>
+    conversation.execute(
+      {
+        feature,
+        requestId: feature,
+        target: conversation.state.target,
+        expectedRevision: conversation.state.revision,
+        payload,
+      } as never,
+      vi.fn(),
+    );
+  const chunk = (): void =>
+    bridge.update({
+      sessionId: 'mc',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回答' } },
+    });
+  const start = await execute('start', {});
+  expect(start).toMatchObject({ ok: true });
+  expect(await execute('send', { text: '1通目' })).toMatchObject({ ok: true });
+  chunk();
+  finish({ stopReason: 'end_turn' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(answered.mock.calls).toEqual([['mc', '1通目']]);
+
+  expect(await execute('send', { text: '2通目' })).toMatchObject({ ok: true });
+  const { subscriptionId } = (start as unknown as { data: { subscriptionId: string } }).data;
+  expect(await execute('unsubscribe', { subscriptionId })).toMatchObject({ ok: true });
+  chunk();
+  expect(answered.mock.calls).toEqual([
+    ['mc', '1通目'],
+    ['mc', '2通目'],
+  ]);
 });
 
 it('Mission Controlで認証失敗後もログイン案内を残し、設定を開いても再送しない', async () => {

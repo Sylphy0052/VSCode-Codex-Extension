@@ -25,10 +25,11 @@ import { HistoryGroups, useGroupSelection } from './sessionGroups';
 import { SettingSources } from './settingSources';
 import {
   EMPTY_HISTORY_FILTER,
+  LIFECYCLE_LABELS,
+  emptyHistoryText,
   filterHistory,
   filterHistoryWithBody,
   historyRepos,
-  LIFECYCLE_LABELS,
   type McHistoryFilter,
 } from './logic';
 import type {
@@ -659,7 +660,7 @@ export function HistoryDialog(props: {
             );
           }
           const notice = mode === 'terminal' ? '端末を確認できないため履歴を表示します。\n' : '';
-          setPreview({ item, text: notice + (opened.text || '表示できる発話がありません。') });
+          setPreview({ item, text: notice + (opened.text || emptyHistoryText(item)) });
         } else {
           props.onOpened('「' + item.title + '」を開きました', item, filter.query.trim());
         }

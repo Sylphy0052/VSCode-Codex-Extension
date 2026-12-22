@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import { dirname } from 'node:path';
 
 import type { SessionSummary } from '../codex/types';
+import { isSessionProvider, type SessionProvider } from '../orchestrator/sessionBridge';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 
 /**
@@ -11,6 +12,9 @@ import { sanitizeInlineText } from '../orchestrator/untrustedText';
  * 外れる。見出しと最初の依頼文を、一覧で見かけたときに`<globalStorage>/mission-control/`へ
  * 書き留めておき、transcriptが消えた後も履歴の検索で引けるようにする。目録からは消さない
  * （件数が`SESSION_CATALOG_MAX`を超えたら、更新の古いものから捨てる）。
+ *
+ * Antigravityの会話は拡張から読める一覧が無いので、発話があったときにここへ書き留め、
+ * 再読み込みの後の履歴とグループに使う（Issue #2688）。
  */
 
 export const SESSION_CATALOG_FILE = 'session-catalog.json';
@@ -27,7 +31,7 @@ const PATH_MAX = 1_000;
 const THREAD_ID_MAX = 200;
 
 export interface SessionCatalogEntry {
-  provider: 'claude' | 'codex';
+  provider: SessionProvider;
   threadId: string;
   title?: string | undefined;
   firstPrompt?: string | undefined;
@@ -38,6 +42,18 @@ export interface SessionCatalogEntry {
   transcriptPath?: string | undefined;
   /** archive済みか（Codex）。一覧に無いスレッドを開き直す前にarchiveを解除するのに使う。 */
   archived?: boolean | undefined;
+}
+
+/** Antigravityの会話を目録へ書き留めるときの1件（Issue #2688）。 */
+export interface AntigravityCatalogNote {
+  threadId: string;
+  cwd: string;
+  /** CLIが付けた見出し。まだ無ければ省き、記録済みの見出しを残す。 */
+  title?: string | undefined;
+  /** 分かる範囲で最初の依頼文。記録済みの依頼文があれば、そちらを残す。 */
+  firstPrompt?: string | undefined;
+  /** 発話か見出しの更新の時刻（ms）。 */
+  updatedAt: number;
 }
 
 export function catalogKey(provider: string, threadId: string): string {
@@ -54,7 +70,7 @@ function isEntry(value: unknown): value is SessionCatalogEntry {
   }
   const v = value as Record<string, unknown>;
   return (
-    (v.provider === 'claude' || v.provider === 'codex') &&
+    isSessionProvider(v.provider) &&
     typeof v.threadId === 'string' &&
     v.threadId !== '' &&
     // idは鍵としてそのまま使うので、均すと変わるもの（改行・制御文字・長すぎる）は捨てる
@@ -114,6 +130,20 @@ export function toCatalogEntry(
   };
 }
 
+function toAntigravityEntry(
+  note: AntigravityCatalogNote,
+  previous: SessionCatalogEntry | undefined,
+): SessionCatalogEntry {
+  return {
+    provider: 'antigravity',
+    threadId: note.threadId,
+    title: inline(note.title, TITLE_MAX) ?? previous?.title,
+    firstPrompt: previous?.firstPrompt ?? inline(note.firstPrompt, PROMPT_MAX),
+    cwd: inline(note.cwd, PATH_MAX) ?? previous?.cwd,
+    updatedAt: Math.max(note.updatedAt, previous?.updatedAt ?? 0),
+  };
+}
+
 function sameEntry(a: SessionCatalogEntry, b: SessionCatalogEntry): boolean {
   return (
     a.title === b.title &&
@@ -129,6 +159,12 @@ interface Logger {
   warn(message: string): void;
 }
 
+interface CatalogChange {
+  key: string;
+  /** 記録済みの値から次の値を作る。`undefined`なら変えない。 */
+  next(previous: SessionCatalogEntry | undefined): SessionCatalogEntry | undefined;
+}
+
 export class SessionCatalog {
   private readonly entries = new Map<string, SessionCatalogEntry>();
   /** 最後に読んだ・書いた時のファイルの版。変わっていれば別のウィンドウが書いている。 */
@@ -142,29 +178,53 @@ export class SessionCatalog {
 
   /** 一覧で見かけたセッションを書き留め、目録の全件を返す。 */
   merge(sessions: readonly SessionSummary[]): Promise<SessionCatalogEntry[]> {
+    return this.enqueue(
+      sessions.map((session) => ({
+        key: catalogKey(session.provider, session.id),
+        next: (previous) => toCatalogEntry(session, previous),
+      })),
+    );
+  }
+
+  /** Antigravityの会話を1件書き留める。 */
+  async noteAntigravity(note: AntigravityCatalogNote): Promise<void> {
+    await this.enqueue([
+      {
+        key: catalogKey('antigravity', note.threadId),
+        next: (previous) => {
+          const entry = toAntigravityEntry(note, previous);
+          // 読み戻すときに捨てられるidは書かない
+          return isEntry(entry) ? entry : undefined;
+        },
+      },
+    ]);
+  }
+
+  private enqueue(changes: readonly CatalogChange[]): Promise<SessionCatalogEntry[]> {
     // 同じウィンドウの中では1本ずつ（読み直し・書き込みが交互に走らないように）
-    const run = this.queue.then(() => this.doMerge(sessions));
+    const run = this.queue.then(() => this.apply(changes));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async doMerge(sessions: readonly SessionSummary[]): Promise<SessionCatalogEntry[]> {
+  private async apply(changes: readonly CatalogChange[]): Promise<SessionCatalogEntry[]> {
     // 目録は作り直せない記録なので、別のウィンドウ（globalStorageを共有する）が書いた分を
     // 取り込んでから重ねる。取り込まずに書くと、その分を上書きで消してしまう
-    await this.reloadIfChanged();
+    const dropped = await this.reloadIfChanged();
     const before = new Map(this.entries);
-    for (const session of sessions) {
-      const key = catalogKey(session.provider, session.id);
-      const next = toCatalogEntry(session, this.entries.get(key));
-      if (next !== undefined) {
-        this.entries.set(key, next);
+    for (const { key, next } of changes) {
+      const entry = next(this.entries.get(key));
+      if (entry !== undefined) {
+        this.entries.set(key, entry);
       }
     }
     // 同じセッションを状態DBと一覧の両方から重ねるので、途中の値ではなく最後の値で比べる
-    let changed = [...this.entries].some(([key, entry]) => {
-      const previous = before.get(key);
-      return previous === undefined || !sameEntry(previous, entry);
-    });
+    let changed =
+      dropped ||
+      [...this.entries].some(([key, entry]) => {
+        const previous = before.get(key);
+        return previous === undefined || !sameEntry(previous, entry);
+      });
     if (this.entries.size > SESSION_CATALOG_MAX) {
       const oldest = [...this.entries.values()]
         .sort((a, b) => a.updatedAt - b.updatedAt)
@@ -197,37 +257,47 @@ export class SessionCatalog {
     }
   }
 
-  /** ファイルが前に読んだ・書いた時から変わっていれば読み、更新の新しい方を残して重ねる。 */
-  private async reloadIfChanged(): Promise<void> {
+  /**
+   * ファイルが前に読んだ・書いた時から変わっていれば読み、更新の新しい方を残して重ねる。
+   * 手元にあるAntigravityの行がファイルから落ちていれば`true`。別のウィンドウと書き込みが
+   * 重なったか、Antigravityの行を扱わない前の版が書いたときに起き、一覧から取り直せない。
+   */
+  private async reloadIfChanged(): Promise<boolean> {
     const version = await this.versionOf();
     if (version === undefined || version === this.seenVersion) {
-      return;
+      return false;
     }
     let raw: string;
     try {
       raw = await fs.readFile(this.path, 'utf8');
     } catch {
-      return;
+      return false;
     }
     this.seenVersion = version;
     try {
       const parsed = JSON.parse(raw) as { version?: unknown; entries?: unknown };
       if (parsed.version !== CATALOG_VERSION || !Array.isArray(parsed.entries)) {
-        return;
+        return false;
       }
+      const stored = new Set<string>();
       for (const value of parsed.entries) {
         if (!isEntry(value)) {
           continue;
         }
         const entry = normalizeStored(value);
         const key = catalogKey(entry.provider, entry.threadId);
+        stored.add(key);
         const current = this.entries.get(key);
         if (current === undefined || entry.updatedAt > current.updatedAt) {
           this.entries.set(key, entry);
         }
       }
+      return [...this.entries].some(
+        ([key, entry]) => entry.provider === 'antigravity' && !stored.has(key),
+      );
     } catch (e: unknown) {
       this.log?.warn(`セッション目録を読めないため作り直します: ${String(e)}`);
+      return false;
     }
   }
 

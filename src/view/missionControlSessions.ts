@@ -435,6 +435,8 @@ export function buildAllPeriodHistory(input: {
     const title =
       inline(entry?.title, HISTORY_TITLE_MAX) ??
       inline(group?.request, HISTORY_TITLE_MAX) ??
+      // CLIが見出しを付けないことがあり、ほかに見出しを得る先も無い（Issue #2688）
+      (provider === 'antigravity' ? inline(entry?.firstPrompt, HISTORY_TITLE_MAX) : undefined) ??
       '(名称未設定)';
     const repo = input.resolveRepo(cwd);
     const archived = entry?.archived === true;
@@ -455,6 +457,10 @@ export function buildAllPeriodHistory(input: {
         group,
       ),
     );
+    // Antigravityの会話はIDと作業場所で直接開くので、開き直す先の解決に載せない（Issue #2688）
+    if (provider === 'antigravity') {
+      continue;
+    }
     offList.push({
       provider,
       threadId,

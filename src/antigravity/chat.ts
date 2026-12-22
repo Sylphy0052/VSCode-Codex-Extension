@@ -2,6 +2,7 @@ import { trackWebviewInputFocus } from '../view/chatInputFocus';
 import { planBackgroundOpen, trackChatPanel } from '../view/backgroundPanelTabs';
 import { openAntigravityAdvisor, type Advisor } from '../advisor/advisor';
 import type { RegisteredConversation } from '../view/missionControlConversations';
+import type { AntigravityCatalogNote } from '../view/sessionCatalog';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import type { SharedLocalSession } from '../view/sessionHub';
 import * as vscode from 'vscode';
@@ -131,6 +132,9 @@ const REVIEW_BLOCKED_ACTIONS: ReadonlySet<string> = new Set([
   'handoff',
   'cli',
 ]);
+
+/** CLIが見出しを付けるまでの仮の見出し。 */
+const DEFAULT_TITLE = 'Antigravity';
 
 type Action =
   | { type: 'answer'; id: string; submission: unknown }
@@ -378,6 +382,8 @@ export class AntigravityChats {
                 this.local?.mustStayLocal(id) === true
                   ? 'ローカルのモデルの会話は、この画面からは送れません。会話のタブから送ってください'
                   : this.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: id }),
+              (threadId, firstPrompt) =>
+                this.onHistoryNote?.({ threadId, cwd, firstPrompt, updatedAt: Date.now() }),
             );
             this.conversations.add(connection);
           }
@@ -551,6 +557,8 @@ export class AntigravityChats {
     );
   }
   onSessionsChanged?: () => void;
+  /** 発話のある会話を、再読み込みの後も履歴とグループから開けるよう書き留める（Issue #2688）。 */
+  onHistoryNote?: (note: AntigravityCatalogNote) => void;
   onSessionEnded?: (endpoint: SessionEndpoint) => void;
   sessionEndpoints(): SessionEndpoint[] {
     return [...this.tabs].flatMap((tab) => tab.endpoint() ?? []);
@@ -1018,7 +1026,31 @@ class Chat implements ActiveComposerTarget {
     return this.source.kind === 'new' ? this.source.review : undefined;
   }
 
-  private historyTitle = 'Antigravity';
+  private historyTitle = DEFAULT_TITLE;
+  /** このタブで最初に応答のあった依頼文。 */
+  private firstPrompt: string | undefined;
+  /** このタブから送った依頼に応答があった。 */
+  private answered = false;
+  /**
+   * 履歴とグループに残すため、会話を書き留める（Issue #2688）。開いただけでは、発話の無い会話や
+   * 文書レビューの会話を開き直したものと区別できないので、送った依頼に応答があってから残す。
+   */
+  private noteForHistory(): void {
+    if (!this.answered || !this.sessionId || this.reviewSource || !trusted(this.cwd)) return;
+    this.manager.onHistoryNote?.({
+      threadId: this.sessionId,
+      cwd: this.cwd,
+      // 仮の見出しで、記録済みの見出しを上書きしない
+      title: this.historyTitle === DEFAULT_TITLE ? undefined : this.historyTitle,
+      firstPrompt: this.firstPrompt,
+      updatedAt: Date.now(),
+    });
+  }
+  private noteAnswered(): void {
+    if (this.answered) return;
+    this.answered = true;
+    this.noteForHistory();
+  }
   endpoint(): SessionEndpoint | undefined {
     if (!this.sessionId || !trusted(this.cwd)) return;
     return {
@@ -1480,6 +1512,7 @@ class Chat implements ActiveComposerTarget {
       (event.type === 'image' || (event.type === 'chunk' && event.role !== 'user'))
     ) {
       this.hasTurnOutput = true;
+      this.noteAnswered();
     }
     this.post(event);
   });
@@ -2143,8 +2176,10 @@ class Chat implements ActiveComposerTarget {
             ? { ...raw, size: this.localPlan.launch.contextTokens }
             : raw;
         this.review?.observe(u);
-        if (str(u.title) && u.sessionUpdate === 'session_info_update' && !review)
+        if (str(u.title) && u.sessionUpdate === 'session_info_update' && !review) {
           this.panel.title = this.historyTitle = 'Antigravity · ' + str(u.title).slice(0, 60);
+          this.noteForHistory();
+        }
         if (this.state && u.sessionUpdate === 'current_mode_update') {
           if (this.state.mode !== str(u.currentModeId)) {
             this.automation.invalidateHandoff();
@@ -3009,6 +3044,7 @@ class Chat implements ActiveComposerTarget {
     if (!this.turns) {
       this.generation++;
       this.hasTurnOutput = false;
+      if (!this.answered) this.firstPrompt = m.text;
       this.reportTurn = captureHtmlReportTurn();
       this.automation.begin(text, source === 'automatic');
     }
@@ -3071,6 +3107,8 @@ class Chat implements ActiveComposerTarget {
       this.post({ type: 'error', text: reason(e) });
     } finally {
       this.turns--;
+      if (completed) this.answered = true;
+      this.noteForHistory();
       this.observeCheckpoints();
       this.runSpans.end(hasFailed ? 'error' : completed ? 'ok' : 'incomplete');
       if (!this.turns) {

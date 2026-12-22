@@ -355,7 +355,7 @@ import {
   transcriptPathsToCheck,
   type McOffListSession,
 } from './view/missionControlSessions';
-import { SessionOpenings } from './view/sessionOpening';
+import { resumeAntigravity, SessionOpenings } from './view/sessionOpening';
 import type { HistoryBody } from './view/historyBodySearch';
 import { readTranscriptUtterances } from './view/handoffLineage';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
@@ -3345,8 +3345,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     async (item: McHistoryItem): Promise<string | undefined> => {
       if (!vscode.workspace.isTrusted) return '信頼済みのワークスペースで再開してください';
       if (item.provider === 'antigravity') {
-        antigravity.open(item.cwdFull, { kind: 'load', sessionId: item.threadId });
-        return;
+        return resumeAntigravity(antigravity, item);
       }
       const target = resolveHistoryOpen(
         cache.sessions,
@@ -3376,6 +3375,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     path.join(missionControlStateDir, SESSION_CATALOG_FILE),
     log,
   );
+  antigravity.onHistoryNote = (note) => {
+    void sessionCatalog.noteAntigravity(note).catch((e: unknown) => {
+      log.warn(`Antigravityの会話を目録へ書き留められませんでした: ${String(e)}`);
+    });
+  };
   // 全期間の履歴は件数が多く、ライブの一覧の解決結果（上限256件）を押し出さないよう別に持つ
   const missionControlHistoryRepoResolver = createRepoResolver(undefined, 5_000);
   // 利用枠はステータスバーとMission Control（Issue #2162）が同じ値を読む。MCのタブはReload後に

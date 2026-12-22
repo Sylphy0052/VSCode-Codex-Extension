@@ -312,3 +312,17 @@ export class SessionOpenings {
 function readText(body: HistoryBody): string {
   return body.text + (body.complete ? '' : '\n記録を最後まで読めませんでした。');
 }
+
+/** Antigravityの会話を開く。開けなければ、画面に出す理由を返す。 */
+export function resumeAntigravity(
+  chats: { open(cwd: string, source: { kind: 'load'; sessionId: string }): void },
+  item: Pick<McHistoryItem, 'cwdFull' | 'threadId'>,
+): string | undefined {
+  try {
+    chats.open(item.cwdFull, { kind: 'load', sessionId: item.threadId });
+    return undefined;
+  } catch (e: unknown) {
+    // 目録には別のフォルダーの会話も載るので、どこを開けばよいかを示す（Issue #2688）
+    return `${e instanceof Error ? e.message : String(e)}（この会話の作業フォルダー: ${item.cwdFull}）`;
+  }
+}
