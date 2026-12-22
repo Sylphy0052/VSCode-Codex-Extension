@@ -90,6 +90,13 @@ const sameRef = (a: { provider: string; sessionId: string }, b: RestoreRef): boo
 const reasonOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** 記録できず戻していない変更があることを伝える文（Issue #2684）。無ければ空。 */
+function untrackedNote(count: number): string {
+  return count > 0
+    ? `コマンドなどの実行が${count}件あり、それによるファイルの変更は戻していません。`
+    : '';
+}
+
 /** 確かめた内容と、戻す直前の内容が同じかを比べるための値。 */
 function signatureOf({ targets, files, untracked, blocked }: RestorePlan): string {
   return JSON.stringify([
@@ -205,7 +212,11 @@ export class Restorer {
     const kept = fs.existsSync(directory)
       ? `戻す前の内容は7日間、次の場所に残します: ${directory}`
       : '';
-    return `${targets.length}件のファイルを戻し、分岐した会話を新しいタブで開きました。選んだ発言の本文は入力欄に入れてあり、まだ送っていません。${kept}`;
+    const done =
+      targets.length > 0
+        ? `${targets.length}件のファイルを戻し、分岐した会話を新しいタブで開きました。`
+        : '分岐した会話を新しいタブで開きました。戻したファイルはありません。';
+    return `${done}${untrackedNote(plan.untracked)}選んだ発言の本文は入力欄に入れてあり、まだ送っていません。${kept}`;
   }
 
   private sourceOf(ref: RestoreRef): RestoreSource {
