@@ -6,6 +6,7 @@ import type { McConversationView } from '../../src/webview/missionControl/protoc
 import { loginHint } from '../../src/antigravity/protocol';
 import { SessionOpenings } from '../../src/view/sessionOpening';
 import { AntigravityChats } from '../../src/antigravity/chat';
+import { AntigravityConversation } from '../../src/antigravity/conversation';
 
 const bridge = vi.hoisted(() => ({
   warning: vi.fn(),
@@ -476,6 +477,71 @@ it.each([
       { threadId: 'mc', cwd: 'test', firstPrompt: '依頼', updatedAt: expect.any(Number) },
     ]),
   );
+});
+
+it('共通画面を閉じている間の応答も、続きの依頼への応答も、依頼ごとに1回知らせる（Issue #2688）', async () => {
+  const answered = vi.fn();
+  bridge.request
+    .mockReset()
+    .mockImplementation((method: string) =>
+      method === 'session/prompt'
+        ? new Promise((resolve) => (finish = resolve))
+        : Promise.resolve({ sessionId: 'mc' }),
+    );
+  let finish: (result: { stopReason: string }) => void = () => undefined;
+  const target = {
+    provider: 'antigravity',
+    environmentId: 'e',
+    accountRef: 'a',
+    sessionId: 'new',
+    windowId: 'w',
+    rootId: 'r',
+    generation: 1,
+  } as const;
+  const conversation = new AntigravityConversation(
+    { target, revision: 0 },
+    'test',
+    () => true,
+    vi.fn(),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    answered,
+  );
+  await conversation.ready;
+  const execute = (feature: string, payload: object) =>
+    conversation.execute(
+      {
+        feature,
+        requestId: feature,
+        target: conversation.state.target,
+        expectedRevision: conversation.state.revision,
+        payload,
+      } as never,
+      vi.fn(),
+    );
+  const chunk = (): void =>
+    bridge.update({
+      sessionId: 'mc',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回答' } },
+    });
+  const start = await execute('start', {});
+  expect(start).toMatchObject({ ok: true });
+  expect(await execute('send', { text: '1通目' })).toMatchObject({ ok: true });
+  chunk();
+  finish({ stopReason: 'end_turn' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(answered.mock.calls).toEqual([['mc', '1通目']]);
+
+  expect(await execute('send', { text: '2通目' })).toMatchObject({ ok: true });
+  const { subscriptionId } = (start as unknown as { data: { subscriptionId: string } }).data;
+  expect(await execute('unsubscribe', { subscriptionId })).toMatchObject({ ok: true });
+  chunk();
+  expect(answered.mock.calls).toEqual([
+    ['mc', '1通目'],
+    ['mc', '2通目'],
+  ]);
 });
 
 it('Mission Controlで認証失敗後もログイン案内を残し、設定を開いても再送しない', async () => {
