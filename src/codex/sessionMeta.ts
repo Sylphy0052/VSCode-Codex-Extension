@@ -38,7 +38,7 @@ export function parseSessionMeta(firstLine: string): SessionMeta | undefined {
 
   const originator = p['originator'];
   const threadSource = p['thread_source'];
-  return {
+  const meta: SessionMeta = {
     sessionId,
     cwd,
     timestamp,
@@ -46,6 +46,18 @@ export function parseSessionMeta(firstLine: string): SessionMeta | undefined {
     source: p['source'],
     threadSource: typeof threadSource === 'string' ? threadSource : undefined,
   };
+  return { ...meta, forkedFromId: forkOrigin(p['forked_from_id'], meta) };
+}
+
+/**
+ * 利用者の会話の分岐元。サブエージェントのスレッドも`forked_from_id`を持つが（実測:
+ * codex-cli 0.177.3）、利用者が分岐したものではないので使わない（Issue #2686）。
+ */
+function forkOrigin(value: unknown, meta: SessionMeta): string | null {
+  const isSubagent = !isUserThread(meta) || asObject(meta.source)?.['subagent'] !== undefined;
+  return typeof value === 'string' && value !== '' && value !== meta.sessionId && !isSubagent
+    ? value
+    : null;
 }
 
 const ROLLOUT_RE =

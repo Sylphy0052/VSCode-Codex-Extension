@@ -289,6 +289,104 @@ describe('SessionStore.list（thread/list優先・ファイル読みへの退避
     expect(fs.firstLineReads).toBe(0);
   });
 
+  describe('分岐元をロールアウトから補う（Issue #2686）', () => {
+    const filePath = rollout(`${paths.sessions}/2026/08/07`, ID_A);
+    const forkLine = JSON.stringify({
+      type: 'session_meta',
+      payload: {
+        session_id: ID_A,
+        cwd: '/work/alpha',
+        timestamp: '2026-08-06T15:00:00Z',
+        source: 'vscode',
+        forked_from_id: ID_B,
+      },
+    });
+    const listed = {
+      ...threadSession(ID_A, '/work/alpha', '2026-08-06T15:09:29Z'),
+      rolloutPath: filePath,
+    };
+    const oldMeta = {
+      sessionId: ID_A,
+      cwd: '/work/alpha',
+      timestamp: '2026-08-06T15:00:00Z',
+      originator: undefined,
+      source: 'vscode',
+      threadSource: undefined,
+    };
+    const origins = async (store: SessionStore) =>
+      (await store.list(options({ scope: 'all' }))).sessions.map((s) => [s.id, s.forkedFromId]);
+
+    it('thread/listに分岐元が無ければ補い、2回目は読み直さない', async () => {
+      const fs = new FakeFs({ [filePath]: forkLine });
+      const store = new SessionStore(fs, paths, new InMemoryMetaCache());
+      store.attachThreadList(okPort([listed]));
+      expect(await origins(store)).toEqual([[ID_A, ID_B]]);
+      expect(await origins(store)).toEqual([[ID_A, ID_B]]);
+      expect(fs.firstLineReads).toBe(1);
+    });
+
+    it('thread/listに分岐元があれば、その値を使いファイルを読まない', async () => {
+      const fs = new FakeFs({ [filePath]: forkLine });
+      const store = new SessionStore(fs, paths, new InMemoryMetaCache());
+      store.attachThreadList(okPort([{ ...listed, forkedFromId: ID_C }]));
+      expect(await origins(store)).toEqual([[ID_A, ID_C]]);
+      expect(fs.firstLineReads).toBe(0);
+    });
+
+    it.each([
+      ['キャッシュ無し', {}],
+      ['古いキャッシュあり', { [ID_A]: oldMeta }],
+    ])('1行目が壊れていても一覧に残り、更新されるまで読み直さない（%s）', async (_, cached) => {
+      const files = { [filePath]: '{broken' };
+      const fs = new FakeFs(files);
+      const store = new SessionStore(fs, paths, new InMemoryMetaCache(cached));
+      store.attachThreadList(okPort([listed]));
+      expect(await origins(store)).toEqual([[ID_A, undefined]]);
+      expect(await origins(store)).toEqual([[ID_A, undefined]]);
+      expect(fs.firstLineReads).toBe(1);
+
+      files[filePath] = forkLine;
+      store.attachThreadList(okPort([{ ...listed, updatedAt: '2026-08-06T16:00:00Z' }]));
+      expect(await origins(store)).toEqual([[ID_A, ID_B]]);
+    });
+
+    it('補った値はキャッシュの保存が要ると分かり、getSessionsでも返る', async () => {
+      const cache = new InMemoryMetaCache();
+      const store = new SessionStore(new FakeFs({ [filePath]: forkLine }), paths, cache);
+      expect(cache.takeChanged()).toBe(false);
+      store.attachThreadList(okPort([listed]));
+      await origins(store);
+      expect(cache.takeChanged()).toBe(true);
+      await origins(store);
+      expect(cache.takeChanged()).toBe(false);
+      expect((await store.getSessions([ID_A]))[0]?.forkedFromId).toBe(ID_B);
+    });
+
+    it('分岐元の有無を持たない古いキャッシュは、一度だけ読み直す', async () => {
+      const fs = new FakeFs({ [filePath]: forkLine });
+      const store = new SessionStore(fs, paths, new InMemoryMetaCache({ [ID_A]: oldMeta }));
+      store.attachThreadList(okPort([listed]));
+      expect(await origins(store)).toEqual([[ID_A, ID_B]]);
+      expect(await origins(store)).toEqual([[ID_A, ID_B]]);
+      expect(fs.firstLineReads).toBe(1);
+    });
+
+    it('ファイルから作る一覧にも出る。読めなければ古いキャッシュのまま並べる', async () => {
+      const fork = new SessionStore(
+        new FakeFs({ [filePath]: forkLine }),
+        paths,
+        new InMemoryMetaCache(),
+      );
+      expect(await origins(fork)).toEqual([[ID_A, ID_B]]);
+      const broken = new SessionStore(
+        new FakeFs({ [filePath]: '{broken' }),
+        paths,
+        new InMemoryMetaCache({ [ID_A]: oldMeta }),
+      );
+      expect(await origins(broken)).toEqual([[ID_A, undefined]]);
+    });
+  });
+
   it('thread/listの結果にもworkspaceスコープの絞り込みを適用する', async () => {
     const store = new SessionStore(buildFs(), paths, new InMemoryMetaCache());
     store.attachThreadList(

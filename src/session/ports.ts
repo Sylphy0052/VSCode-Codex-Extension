@@ -155,6 +155,7 @@ export interface MetaCachePort {
 
 export class InMemoryMetaCache implements MetaCachePort {
   private readonly map = new Map<string, SessionMeta>();
+  private changed = false;
 
   constructor(initial: Record<string, SessionMeta> = {}) {
     for (const [k, v] of Object.entries(initial)) {
@@ -168,6 +169,7 @@ export class InMemoryMetaCache implements MetaCachePort {
 
   set(sessionId: string, meta: SessionMeta): void {
     this.map.set(sessionId, meta);
+    this.changed = true;
   }
 
   delete(sessionId: string): void {
@@ -176,6 +178,13 @@ export class InMemoryMetaCache implements MetaCachePort {
 
   keys(): string[] {
     return [...this.map.keys()];
+  }
+
+  /** 前に呼んでから`set`されたか。呼ぶと、変化なしに戻る。保存が要るかの判断に使う。 */
+  takeChanged(): boolean {
+    const changed = this.changed;
+    this.changed = false;
+    return changed;
   }
 
   toRecord(): Record<string, SessionMeta> {
