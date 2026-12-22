@@ -554,6 +554,13 @@ export function parseDay(value: string): number | undefined {
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** 本文が空のときの文。閉じたAntigravityの会話は本文を読めないだけなので、発話が無いとは書かない。 */
+export function emptyHistoryText(item: Pick<McHistoryItem, 'provider' | 'opening'>): string {
+  return item.provider === 'antigravity' && item.opening?.resumable
+    ? 'Antigravityの会話の本文は、ここには表示できません。「再開」を押すと、会話を開いて読めます。'
+    : '表示できる発話がありません。';
+}
+
 /**
  * 見出し・最初の依頼文・handoffに残った依頼文・repo・セッションid（Issue #2178）と日付で絞り、
  * 新しい順に並べる。日付で絞るときは、更新時刻の分からない（`updatedAt`が0の）項目を外す。

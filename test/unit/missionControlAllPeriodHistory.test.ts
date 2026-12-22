@@ -19,7 +19,11 @@ import {
 import { missingFiles, SessionCatalog } from '../../src/view/sessionCatalog';
 import { SessionOpenings } from '../../src/view/sessionOpening';
 import { KEY_HELP, mapKey } from '../../src/webview/missionControl/keys';
-import { EMPTY_HISTORY_FILTER, filterHistory } from '../../src/webview/missionControl/logic';
+import {
+  EMPTY_HISTORY_FILTER,
+  emptyHistoryText,
+  filterHistory,
+} from '../../src/webview/missionControl/logic';
 import { toHandoffQuery } from '../../src/webview/missionControl/ledgerLogic';
 
 const resolveRepo = (cwd: string | undefined) => ({
@@ -462,5 +466,24 @@ describe('handoff台帳のキー', () => {
       }),
     ).toEqual({ kind: 'ledger' });
     expect(KEY_HELP.some(([, label]) => label.includes('handoff台帳'))).toBe(true);
+  });
+});
+
+describe('本文が空の履歴の文（Issue #2688）', () => {
+  const opening = { windowId: 'w', generation: 1, status: 'unknown', resumable: true } as const;
+
+  it('再開できるAntigravityの会話には、発話が無いと書かず再開を案内する', () => {
+    const text = emptyHistoryText({ provider: 'antigravity', opening });
+    expect(text).toContain('再開');
+    expect(text).not.toContain('発話がありません');
+  });
+
+  it('再開できない会話とほかのCLIの会話には、表示できる発話が無いと書く', () => {
+    const none = '表示できる発話がありません。';
+    expect(
+      emptyHistoryText({ provider: 'antigravity', opening: { ...opening, resumable: false } }),
+    ).toBe(none);
+    expect(emptyHistoryText({ provider: 'claude', opening })).toBe(none);
+    expect(emptyHistoryText({ provider: 'codex', opening })).toBe(none);
   });
 });
