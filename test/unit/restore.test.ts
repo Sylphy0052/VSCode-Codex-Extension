@@ -315,6 +315,25 @@ describe('会話とファイルをまとめて戻す（Issue #2429）', () => {
     expect(message).toContain('コマンドなどの実行が1件あり');
   });
 
+  it('ファイルが既に戻す先と同じなら、戻したと書かない（Issue #2684）', async () => {
+    write('a.txt', '0');
+    const s = setup();
+    s.say('u1');
+    s.edit('a.txt', '1');
+    write('a.txt', '0');
+    const message = await s.restore('u1');
+    expect(message).toContain('戻したファイルはありません。');
+    expect(message).not.toContain('件のファイルを戻し');
+  });
+
+  it('拒否したコマンドは数えず、失敗したコマンドは数える（Issue #2684）', async () => {
+    const s = setup();
+    s.say('u1');
+    s.put({ id: 'c1', kind: 'commandExecution', status: 'declined' });
+    s.put({ id: 'c2', kind: 'commandExecution', status: 'failed' });
+    expect(await s.restorer.preview(ref, 'u1')).toMatchObject({ untracked: 1 });
+  });
+
   it('記録できない操作が無ければ、その文を出さない（Issue #2684）', async () => {
     write('a.txt', '0');
     const s = setup();

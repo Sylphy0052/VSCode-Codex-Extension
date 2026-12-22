@@ -125,7 +125,8 @@ export function buildRestorePlan(
   const last = new Map<string, string | null>();
   let untracked = 0;
   for (const item of items.slice(start)) {
-    if (UNTRACKED_KINDS.has(item.kind)) untracked += 1;
+    // 拒否した操作は実行されていない。失敗（`failed`・`エラー`）は途中までの変更がありうるので数える
+    if (UNTRACKED_KINDS.has(item.kind) && item.status !== 'declined') untracked += 1;
     if (item.kind !== 'fileChange') continue;
     const state = deps.stateOf(item.id);
     const problems = operationProblems(item, state);
