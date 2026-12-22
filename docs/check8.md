@@ -2,6 +2,8 @@
 
 **実機確認が必須の21通りはすべて合格。** [#2396](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2396)で定めた残り3通りのうち、F042のCodexとAntigravityは個別の実機操作と同時保留の模擬結合で合格。F076のAntigravityは対象外・未検証。24通りすべての実機合格とは数えない。
 
+残りの44機能を含む全52機能の結果は、[総合検証の結果](verify-2441.md)にある。
+
 ## 8機能×3CLI
 
 [固定したmain](https://github.com/Sylphy0052/VSCode-Codex-Extension/commit/9af5c1413c846f3ea1fce6f6bdc3d6b29e1d47f7)は`9af5c141`（拡張2026.1213.20）。T8・T11取り込み後の[前版](https://github.com/Sylphy0052/VSCode-Codex-Extension/commit/14f45290d4a53d59cfb4c419c859741deba91e4f)は`14f45290`（2026.1213.17）。両版ともUbuntu 22.04、Linux版VS Code 1.150.0、Node.js 24.19.0、Git 2.34.1と表のCLIを使用。Xvfb上でPlaywrightから拡張開発ホストのMission Controlと通常タブを操作した。表の実機・模擬結果はすべて2026.1213.20で再取得した。前版の結果は不合格の経緯を示すためだけに使った。

@@ -26,6 +26,7 @@
 - 2026-12-19 利用者: FableとAstraを扱わない決定 (#1803) の例外として、議論の参加者 (`agent.debate.participants`) の既定値にだけ使う。参加者は変更を禁じ、Web検索は許す (#2622)
 - 2026-12-20 利用者: 文書レビューの担当へのAntigravityの計測は、費用が今の担当を下回らなかった試し7ターンで終え、既定をCodexのままにする。質は未採点で、`gemini-4-neon`は測っていない (#2642、`docs/doc-review-eval.md`)
 - 2026-12-21 利用者: Antigravityのローカル会話は、拡張機能の中にGemini形式とOllamaをつなぐ変換を作って実現する。既製の変換を利用者に立ててもらう案と、作らない案は採らない (#2630、実装 #2671、`docs/decisions/2026-12-21-antigravity-local-model-converter.md`)
+- 2026-12-22 利用者: #2441の検証に限り、普段のアカウントでClaude CodeとCodexからクラウドへ送ることを許可した。Antigravityはローカルのモデルだけに送る (#2441、`docs/verify-2441.md`)
 
 ## 却下した案
 
