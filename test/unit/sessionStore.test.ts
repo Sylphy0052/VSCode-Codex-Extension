@@ -333,14 +333,30 @@ describe('SessionStore.list（thread/list優先・ファイル読みへの退避
       expect(fs.firstLineReads).toBe(0);
     });
 
-    it('1行目が壊れていても、会話は一覧に残る', async () => {
-      const store = new SessionStore(
-        new FakeFs({ [filePath]: '{broken' }),
-        paths,
-        new InMemoryMetaCache(),
-      );
+    it('1行目が壊れていても会話は一覧に残り、会話が更新されるまで読み直さない', async () => {
+      const files = { [filePath]: '{broken' };
+      const fs = new FakeFs(files);
+      const store = new SessionStore(fs, paths, new InMemoryMetaCache());
       store.attachThreadList(okPort([listed]));
       expect(await origins(store)).toEqual([[ID_A, undefined]]);
+      expect(await origins(store)).toEqual([[ID_A, undefined]]);
+      expect(fs.firstLineReads).toBe(1);
+
+      files[filePath] = forkLine;
+      store.attachThreadList(okPort([{ ...listed, updatedAt: '2026-08-06T16:00:00Z' }]));
+      expect(await origins(store)).toEqual([[ID_A, ID_B]]);
+    });
+
+    it('補った値はキャッシュの保存が要ると分かり、getSessionsでも返る', async () => {
+      const cache = new InMemoryMetaCache();
+      const store = new SessionStore(new FakeFs({ [filePath]: forkLine }), paths, cache);
+      expect(cache.takeChanged()).toBe(false);
+      store.attachThreadList(okPort([listed]));
+      await origins(store);
+      expect(cache.takeChanged()).toBe(true);
+      await origins(store);
+      expect(cache.takeChanged()).toBe(false);
+      expect((await store.getSessions([ID_A]))[0]?.forkedFromId).toBe(ID_B);
     });
 
     it('分岐元の有無を持たない古いキャッシュは、一度だけ読み直す', async () => {

@@ -54,8 +54,7 @@ export function parseSessionMeta(firstLine: string): SessionMeta | undefined {
  * codex-cli 0.177.3）、利用者が分岐したものではないので使わない（Issue #2686）。
  */
 function forkOrigin(value: unknown, meta: SessionMeta): string | null {
-  const isSubagent =
-    !isUserThread(meta) || (typeof meta.source === 'object' && meta.source !== null);
+  const isSubagent = !isUserThread(meta) || asObject(meta.source)?.['subagent'] !== undefined;
   return typeof value === 'string' && value !== '' && value !== meta.sessionId && !isSubagent
     ? value
     : null;

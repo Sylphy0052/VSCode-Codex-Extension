@@ -3889,6 +3889,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
               ).flat(),
             ]),
           ]);
+          // 補った分岐元を次の起動でも使えるように残す（Issue #2686）
+          if (cache.takeChanged()) {
+            void persistCache(context, cache);
+          }
           const sessions = mergeArchivedSessions(listed, [...archived, ...claudeMore]);
           // 全期間（Issue #2178）: 一覧で見かけたセッションを目録へ書き留め、目録とhandoffに
           // 残ったセッション（transcriptが消えたものを含む）を重ねる

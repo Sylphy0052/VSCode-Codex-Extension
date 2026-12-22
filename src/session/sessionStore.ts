@@ -144,6 +144,12 @@ export class SessionStore {
   /** 一覧の更新のたびに同じ警告を重ねない。読めるようになったら消す。 */
   private readonly warnedProfileFailures = new Map<string, string>();
 
+  /**
+   * 1行目を読めなかった会話のidと、その時の更新時刻。更新されるまで、一覧のたびに読み直さない
+   * （Issue #2686）。
+   */
+  private readonly unreadableMetas = new Map<string, string>();
+
   private readonly defaultSource: RolloutSource;
 
   constructor(
@@ -436,11 +442,22 @@ export class SessionStore {
    * 実測（codex-cli 0.177.3）では、分岐したスレッドでも`forkedFromId`が`null`で返る。
    */
   private async withForkOrigin(session: SessionSummary): Promise<SessionSummary> {
-    if (session.forkedFromId !== undefined || session.rolloutPath === undefined) {
+    if (
+      session.forkedFromId !== undefined ||
+      session.rolloutPath === undefined ||
+      this.unreadableMetas.get(session.id) === session.updatedAt
+    ) {
       return session;
     }
-    const forkedFromId = (await this.resolveMeta(session.id, session.rolloutPath))?.forkedFromId;
-    return typeof forkedFromId === 'string' ? { ...session, forkedFromId } : session;
+    const meta = await this.resolveMeta(session.id, session.rolloutPath);
+    if (meta === undefined) {
+      this.unreadableMetas.set(session.id, session.updatedAt);
+      return session;
+    }
+    this.unreadableMetas.delete(session.id);
+    return typeof meta.forkedFromId === 'string'
+      ? { ...session, forkedFromId: meta.forkedFromId }
+      : session;
   }
 
   /** `thread/list`の集約結果へスコープ絞り込み、実在確認、名称補完を適用する。 */
@@ -635,6 +652,7 @@ export class SessionStore {
         updatedAt,
         cwd: meta.cwd,
         archived: location.archived,
+        ...(typeof meta.forkedFromId === 'string' ? { forkedFromId: meta.forkedFromId } : {}),
         ...(hit.source.profileId === undefined ? {} : { profileId: hit.source.profileId }),
       };
       return session;

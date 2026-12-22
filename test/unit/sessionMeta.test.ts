@@ -38,6 +38,11 @@ describe('parseSessionMeta', () => {
       { source: { subagent: {} }, forked_from_id: 'src' },
       null,
     ],
+    [
+      'subagentでないオブジェクトのsource',
+      { source: { custom: 'x' }, forked_from_id: 'src' },
+      'src',
+    ],
   ])('分岐元を読む: %s（Issue #2686）', (_name, payload, expected) => {
     const base = { session_id: ID, cwd: '/w', timestamp: '2026-12-22T00:00:00Z', source: 'vscode' };
     const line = JSON.stringify({ type: 'session_meta', payload: { ...base, ...payload } });
