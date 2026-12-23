@@ -18,6 +18,7 @@ import {
 } from '../view/handoff';
 import { clipMiddle } from '../view/handoffDigest';
 import { shouldResetReportStart, record, rows, str, type Acp, type Fields } from './acp';
+import { childIdOf } from './childId';
 import type { Event, State } from './protocol';
 
 export async function restoreHandoffSettings(
@@ -225,7 +226,9 @@ export class Automation {
     if (
       active &&
       (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') &&
-      u.status === 'failed'
+      u.status === 'failed' &&
+      // 子の操作の失敗は親へ伝わり、親が続け方を決める
+      childIdOf(str(u.toolCallId)) === undefined
     )
       this.interrupt();
   }

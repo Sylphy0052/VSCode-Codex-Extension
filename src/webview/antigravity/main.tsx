@@ -29,6 +29,16 @@ function post(type: string, fields: Record<string, unknown> = {}) {
   api.postMessage({ type, ...fields });
 }
 type Entry = Extract<ChatEvent, { type: 'chunk' | 'image' }>;
+
+const isChildEntry = (entry: Entry | undefined): boolean => entry?.isChild === true;
+
+/** 末尾の子の操作を除いた、最後の行の位置。無ければ-1。 */
+function lastParentIndex(entries: readonly Entry[]): number {
+  let index = entries.length - 1;
+  while (isChildEntry(entries[index])) index--;
+  return index;
+}
+
 function inline(tokens: InlineToken[]) {
   return tokens.map((t) => {
     switch (t.type) {
@@ -457,7 +467,11 @@ function App() {
         case 'end': {
           const last = entries.at(-1);
           if (m.operationId && last && (last.type === 'image' || last.role !== 'user')) {
-            ends.set(m.operationId, entries.length - 1);
+            const index = lastParentIndex(entries);
+            const parent = entries[index];
+            const hasReply = parent && (parent.type === 'image' || parent.role !== 'user');
+            // 返答の途中に届いた子の操作でなく、返答の行を示す
+            ends.set(m.operationId, hasReply ? index : entries.length - 1);
           }
           split = true;
           break;
@@ -472,13 +486,19 @@ function App() {
           setStatus('');
           follow.current = true;
           entries.push(m);
-          split = true;
+          if (!m.isChild) split = true;
           break;
         case 'chunk': {
-          const last = entries.at(-1);
+          if (m.isChild) {
+            entries.push(m);
+            break;
+          }
+          // 間に入った子の操作を飛ばして、途中の発言につなぐ
+          const index = lastParentIndex(entries);
+          const last = entries[index];
           // 見出しの違う処理（ツールの出力と思考など）はつながない。引用の発生場所がずれるため
           if (!split && last?.type === 'chunk' && last.role === m.role && last.title === m.title)
-            entries[entries.length - 1] = { ...last, text: last.text + m.text };
+            entries[index] = { ...last, text: last.text + m.text };
           else entries.push(m);
           split = false;
           break;
