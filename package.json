@@ -2158,7 +2158,7 @@
             "minimum": 1,
             "maximum": 99,
             "scope": "window",
-            "markdownDescription": "自動引き継ぎ（Issue #1079）が始まるコンテキスト残量の割合。残りがこの値以下になった時点、または自動圧縮が走った時点で、会話を新しいセッションへ引き継ぐ。既定の20は入力欄の残量表示が「残りわずか」に変わる境界と同じ。ON/OFFはこの設定ではなく `agent.autoHandoff.enabled`（新規セッションの初期値）と、会話ごとの入力欄の「…」メニューの「自動引き継ぎ」で切り替える。Codex/Claude Code両画面共通。"
+            "markdownDescription": "自動引き継ぎ（Issue #1079）が始まるコンテキスト残量の割合。残りがこの値以下になった時点、または自動圧縮が走った時点で、会話を新しいセッションへ引き継ぐ。直前の応答に未回答の質問があるか、承認・問い合わせが残っている間は始めず、回答後のターンが終わってから判定し直す（Issue #2727）。既定の20は入力欄の残量表示が「残りわずか」に変わる境界と同じ。ON/OFFはこの設定ではなく `agent.autoHandoff.enabled`（新規セッションの初期値）と、会話ごとの入力欄の「…」メニューの「自動引き継ぎ」で切り替える。Codex/Claude Code両画面共通。"
           },
           "agent.autoHandoff.softThresholdPercent": {
             "type": "number",
