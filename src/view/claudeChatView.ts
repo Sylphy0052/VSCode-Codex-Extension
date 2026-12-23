@@ -338,6 +338,7 @@ import {
   type DestinationResponseOutcome,
   type HandoffOutcome,
   type HandoffTrigger,
+  hasFinishedTurnSinceOpen,
 } from './handoff';
 import {
   describeModelGiveUp,
@@ -2958,6 +2959,10 @@ export class ClaudeChatViewManager
     }
     if (entry.autoHandoffDisabled) {
       this.markBackgroundWait(entry, undefined);
+      return;
+    }
+    // 復元・履歴から開いただけの会話では、分類も引き継ぎも始めない（Issue #2690）
+    if (!hasFinishedTurnSinceOpen(state)) {
       return;
     }
     const trigger = decideAutoHandoff({
