@@ -145,6 +145,24 @@ describe('/api/mc/post の操作IDと、ストリームの上限（Issue #2565�
     expect(received).toHaveLength(4);
   });
 
+  it('64KBを超える操作は、画像を添えた送信だけ受ける（Issue #2717）', async () => {
+    const { post, received } = await start();
+    const attachments = [{ name: '図.png', dataUrl: 'x'.repeat(70_000) }];
+    const send = { type: 'antigravityControl', seq: 1, action: 'send', text: '指示' };
+
+    expect((await post({ ...send, attachments })).status).toBe(200);
+    expect(
+      (await post({ type: 'control', seq: 2, action: 'sendWithAttachments', attachments })).status,
+    ).toBe(200);
+    expect(received).toHaveLength(2);
+
+    // 添付の無い長い本文と、送信以外の操作は、これまでどおり断る
+    expect((await post({ ...send, text: 'x'.repeat(70_000) })).status).toBe(413);
+    expect((await post({ ...send, text: 'x'.repeat(70_000), attachments: [] })).status).toBe(413);
+    expect((await post({ ...send, action: 'reveal', attachments })).status).toBe(413);
+    expect(received).toHaveLength(2);
+  });
+
   it('形の違う操作IDは400で、実行しない', async () => {
     const { post, received } = await start();
     expect((await post(message, 'not-a-uuid')).status).toBe(400);
