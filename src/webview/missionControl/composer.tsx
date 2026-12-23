@@ -18,14 +18,8 @@ import {
   stepIndex,
   type McCompletionToken,
 } from './composerLogic';
-import { editTemplate } from '../../provider/promptTemplates';
-import type {
-  McAttachment,
-  McPromptTemplate,
-  McQueuedMessage,
-  McSession,
-  McSlashCommand,
-} from './protocol';
+import type { McAttachment, McQueuedMessage, McSession, McSlashCommand } from './protocol';
+import { useTemplateInsertion } from './templateInsert';
 import { TemplatesDialog } from './templates';
 import { ReferencesDialog } from './references';
 
@@ -61,29 +55,11 @@ const FILE_QUERY_DEBOUNCE_MS = 150;
 /** 送信キューを開いている間に読み直す間隔。 */
 const QUEUE_POLL_MS = 2_000;
 
-/** 定型文・参照資料の画面を開いた時点の指示欄。 */
-interface TemplateRange {
-  /** 開いた画面（定型文か参照資料か。Issue #2416）。 */
-  kind: 'template' | 'reference';
-  sessionKey: string;
-  text: string;
-  start: number;
-  end: number;
-}
-
 /**
  * 送信の失敗。送信前の照合で使えない引用を外したとき（Issue #2416）は、外した下書きも返し、
  * 指示欄をそれに置き換える（送ってはいない）。
  */
 export type ComposerSendFailure = string | { error: string; draft: string };
-
-/** 直前の定型文の挿入。挿入後に指示欄を変えていなければ、挿入前へ戻せる（Issue #2415）。 */
-interface TemplateInsert {
-  before: string;
-  after: string;
-  start: number;
-  end: number;
-}
 
 interface Completion {
   token: McCompletionToken;
@@ -103,14 +79,6 @@ const toSendable = (list: readonly McAttachment[]): McAttachment[] =>
 /** 指示欄の版。本文か添付の並びが変われば変わる（送り直しの計画が古くなったかを見る）。 */
 const composerRevision = (text: string, list: readonly ComposerAttachment[]): string =>
   `${text}\u0000${list.map((a) => a.id).join(',')}`;
-
-/** Ctrl+Zで定型文を取り消した後、標準の取り消しを入れ直しの対象として待つ時間。 */
-const UNDO_RESTORE_MS = 1000;
-
-/** ブラウザ標準の取り消し（Ctrl+Zやメニューの「元に戻す」）による入力か。 */
-function isHistoryUndo(e: Event): boolean {
-  return e instanceof InputEvent && e.inputType === 'historyUndo';
-}
 
 /** 貼り付けられた画像をデータURLにする。 */
 function readAsDataUrl(file: File): Promise<string> {
@@ -172,30 +140,20 @@ export function Composer(props: {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const queueRef = useRef<HTMLUListElement>(null);
   const pendingCaret = useRef<number | undefined>(undefined);
-  /**
-   * 定型文の画面を開いた時点の会話・指示欄の文字・選択範囲。閉じるまで持つ（Issue #2415）。
-   * 挿入は画面の応答を待った後に呼ばれるので、最新の値をrefでも持つ。
-   */
-  const [templateRange, setTemplateRange] = useState<TemplateRange | undefined>(undefined);
-  const templateRangeRef = useRef(templateRange);
-  templateRangeRef.current = templateRange;
-  const textRef = useRef(text);
-  textRef.current = text;
-  const [lastInsert, setLastInsert] = useState<TemplateInsert | undefined>(undefined);
-  /** 取り消しで戻す選択範囲。描画の後で入力欄へ当てる。 */
-  const pendingRange = useRef<{ start: number; end: number } | undefined>(undefined);
-  /**
-   * Ctrl+Zで定型文を取り消したときに戻した文と選択範囲。VS Codeのwebviewは、Ctrl+Zのkeydownを
-   * 止めても後から標準の取り消し（`historyUndo`の入力）を走らせ、選択範囲を崩すので、それが
-   * 届いたら入れ直す。次の入力・keydown（IMEの変換中を除く）・blur・クリック・1秒の経過で捨てる。
-   */
-  const pendingUndoRestore = useRef<{ text: string; start: number; end: number } | undefined>(
-    undefined,
-  );
   /** スラッシュコマンドの一覧。会話ごとに1回だけ取り寄せる。 */
   const commands = useRef<McSlashCommand[] | undefined>(undefined);
   /** 古い候補の応答で新しい候補を上書きしないための番号。 */
   const querySeq = useRef(0);
+  const templates = useTemplateInsertion({
+    sessionKey: session.key,
+    text,
+    setText,
+    inputRef,
+    onEdit: () => {
+      querySeq.current += 1;
+      setCompletion(undefined);
+    },
+  });
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** Escで閉じた語。同じ語の中で打ち続ける間は出し直さない。 */
   const dismissed = useRef<number | undefined>(undefined);
@@ -213,11 +171,6 @@ export function Composer(props: {
     if (pendingCaret.current !== undefined && inputRef.current !== null) {
       inputRef.current.setSelectionRange(pendingCaret.current, pendingCaret.current);
       pendingCaret.current = undefined;
-    }
-    if (pendingRange.current !== undefined && inputRef.current !== null) {
-      inputRef.current.focus();
-      inputRef.current.setSelectionRange(pendingRange.current.start, pendingRange.current.end);
-      pendingRange.current = undefined;
     }
   });
 
@@ -296,100 +249,6 @@ export function Composer(props: {
     setCompletion(undefined);
     pendingCaret.current = next.caret;
   };
-
-  const openTemplates = (kind: TemplateRange['kind'] = 'template'): void => {
-    const input = inputRef.current;
-    const start = input?.selectionStart ?? text.length;
-    setTemplateRange({
-      kind,
-      sessionKey: session.key,
-      text,
-      start,
-      end: input?.selectionEnd ?? start,
-    });
-  };
-
-  // 画面を開いたまま別の会話を選んだら閉じる（前の会話のリポジトリへ保存・挿入しない）
-  useEffect(() => {
-    setTemplateRange((range) =>
-      range === undefined || range.sessionKey === session.key ? range : undefined,
-    );
-  }, [session.key]);
-
-  /** 開いた時点の選択範囲を定型文の本文で置き換える。CLIへは何も送らない。 */
-  const insertTemplate = (
-    template: Pick<McPromptTemplate, 'body' | 'revision'>,
-    expectedRevision: number,
-    kind: TemplateRange['kind'] = 'template',
-  ): string | undefined => {
-    const range = templateRangeRef.current;
-    const current = textRef.current;
-    if (range === undefined || range.kind !== kind) {
-      return '定型文の画面は閉じられています';
-    }
-    if (range.text !== current) {
-      return '定型文の画面を開いた後に指示欄が変わったため、挿入しませんでした';
-    }
-    const result = editTemplate(template, expectedRevision, {
-      text: current,
-      start: range.start,
-      end: range.end,
-    });
-    if (!result.ok) {
-      return 'この定型文は別の画面で保存し直されました。内容を確かめてから挿入してください';
-    }
-    setTemplateRange(undefined);
-    querySeq.current += 1;
-    setCompletion(undefined);
-    setText(result.text);
-    setLastInsert({ before: current, after: result.text, start: range.start, end: range.end });
-    pendingRange.current = { start: result.cursor, end: result.cursor };
-    return undefined;
-  };
-
-  /**
-   * 参照資料の引用（境界行つき）を、開いた時点の選択範囲へ挿入する（Issue #2416）。
-   * 境界行は行頭に置く必要があるので、行の途中なら改行を前に足す。取り消しは定型文と同じ。
-   */
-  const insertCitation = (citation: string): string | undefined => {
-    const range = templateRangeRef.current;
-    const current = textRef.current;
-    if (range === undefined || range.kind !== 'reference') {
-      return '参照資料の画面は閉じられています';
-    }
-    if (range.text !== current) {
-      return '参照資料の画面を開いた後に指示欄が変わったため、挿入しませんでした';
-    }
-    const start = Math.min(range.start, range.end);
-    const atLineStart = start === 0 || current[start - 1] === '\n';
-    return insertTemplate(
-      { body: atLineStart ? citation : `\n${citation}`, revision: 1 },
-      1,
-      'reference',
-    );
-  };
-
-  /** 指示欄を送信前の照合で外した下書きに置き換える（Issue #2416）。カーソルは末尾。 */
-  const replaceDraft = (draft: string): void => {
-    querySeq.current += 1;
-    setCompletion(undefined);
-    setLastInsert(undefined);
-    setText(draft);
-    pendingRange.current = { start: draft.length, end: draft.length };
-  };
-
-  /** 直前の定型文の挿入を取り消す。挿入後に指示欄を変えていたら何もしない。 */
-  const undoTemplate = (): boolean => {
-    if (lastInsert === undefined || lastInsert.after !== text) {
-      return false;
-    }
-    setText(lastInsert.before);
-    setLastInsert(undefined);
-    pendingRange.current = { start: lastInsert.start, end: lastInsert.end };
-    setCompletion(undefined);
-    return true;
-  };
-  const canUndoTemplate = lastInsert !== undefined && lastInsert.after === text;
 
   const insertAtCaret = (insert: string, openCompletion: boolean): void => {
     const input = inputRef.current;
@@ -503,23 +362,7 @@ export function Composer(props: {
         return '送信中です。送信が終わってから入れてください';
       }
       // プレビューを開いた後に打った文章も残すよう、押した時点の本文とカーソル位置へ入れる
-      const current = textRef.current;
-      const input = inputRef.current;
-      // 指示欄で範囲を選んでいても置き換えず、その後ろへ足す（入力済みの文章を消さない）。
-      // 前の挿入がまだ描画されていなければ、DOMのカーソルは古いので、予約済みの位置を使う
-      const caretBefore = pendingRange.current?.end ?? input?.selectionEnd ?? current.length;
-      const start = Math.min(caretBefore, current.length);
-      const lead = start === 0 || current[start - 1] === '\n' ? '' : '\n';
-      const next = `${current.slice(0, start)}${lead}${draft}${current.slice(start)}`;
-      // 次の描画より前にもう一度入れても、1回目を落とさない
-      textRef.current = next;
-      querySeq.current += 1;
-      setCompletion(undefined);
-      setText(next);
-      setLastInsert({ before: current, after: next, start, end: start });
-      const caret = start + lead.length + draft.length;
-      pendingRange.current = { start: caret, end: caret };
-      input?.focus();
+      templates.insertAtCaret(draft);
       return undefined;
     },
   };
@@ -576,7 +419,7 @@ export function Composer(props: {
         setError(failure);
       } else {
         // 使えない引用を外した下書きに置き換える（ほかの本文と添付は残す。Issue #2416）
-        replaceDraft(failure.draft);
+        templates.replaceAll(failure.draft);
         setError(failure.error);
       }
     });
@@ -662,7 +505,7 @@ export function Composer(props: {
       return;
     }
     if (failure !== undefined) {
-      replaceDraft(failure.draft);
+      templates.replaceAll(failure.draft);
       setRetryError(failure.error);
       return;
     }
@@ -712,23 +555,7 @@ export function Composer(props: {
     if (e.isComposing) {
       return;
     }
-    // 次のキー操作が来たら、定型文の取り消しの後始末は済んだものとする
-    pendingUndoRestore.current = undefined;
-    // 定型文の挿入は状態経由で入るので、ブラウザの取り消し履歴に載らない。Ctrl+Zで1回の
-    // 編集として戻す（挿入後に変えていれば標準の取り消しに任せる）
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && canUndoTemplate) {
-      e.preventDefault();
-      const before = lastInsert;
-      if (undoTemplate() && before !== undefined) {
-        const restore = { text: before.before, start: before.start, end: before.end };
-        pendingUndoRestore.current = restore;
-        // Web版のように標準の取り消しが来ない環境でも、印を残し続けない
-        window.setTimeout(() => {
-          if (pendingUndoRestore.current === restore) pendingUndoRestore.current = undefined;
-        }, UNDO_RESTORE_MS);
-      }
-      return;
-    }
+    if (templates.handleUndoKey(e)) return;
     if (completion !== undefined) {
       const down = e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n');
       const up = e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p');
@@ -810,14 +637,7 @@ export function Composer(props: {
               completion === undefined ? undefined : `${listId}-${String(completion.index)}`
             }
             onInput={(e) => {
-              const undone = pendingUndoRestore.current;
-              pendingUndoRestore.current = undefined;
-              if (undone !== undefined && isHistoryUndo(e)) {
-                e.currentTarget.value = undone.text;
-                e.currentTarget.setSelectionRange(undone.start, undone.end);
-                setText(undone.text);
-                return;
-              }
+              if (templates.handleHistoryUndo(e)) return;
               const value = e.currentTarget.value;
               setText(value);
               updateCompletion(value, e.currentTarget.selectionStart);
@@ -830,11 +650,9 @@ export function Composer(props: {
             }}
             onClick={(e) => updateCompletion(e.currentTarget.value, e.currentTarget.selectionStart)}
             onPaste={onPaste}
-            onPointerDown={() => {
-              pendingUndoRestore.current = undefined;
-            }}
+            onPointerDown={templates.forgetUndoKey}
             onBlur={() => {
-              pendingUndoRestore.current = undefined;
+              templates.forgetUndoKey();
               setCompletion(undefined);
             }}
           />
@@ -976,7 +794,7 @@ export function Composer(props: {
             class="btn"
             disabled={sending}
             title="定型文を選んで、入力欄の選択範囲へ挿入する（送信はしない）"
-            onClick={() => openTemplates('template')}
+            onClick={() => templates.open('template')}
           >
             定型文…
           </button>
@@ -985,18 +803,16 @@ export function Composer(props: {
             class="btn"
             disabled={sending}
             title="この会話に共有された参照資料を、入力欄の選択範囲へ引用として挿入する（送信はしない）"
-            onClick={() => openTemplates('reference')}
+            onClick={() => templates.open('reference')}
           >
             参照資料…
           </button>
-          {canUndoTemplate ? (
+          {templates.canUndo ? (
             <button
               type="button"
               class="btn"
               title="直前の定型文の挿入を取り消す（Ctrl+Z）"
-              onClick={() => {
-                undoTemplate();
-              }}
+              onClick={templates.undo}
             >
               挿入を取り消す
             </button>
@@ -1047,26 +863,20 @@ export function Composer(props: {
           </div>
         )}
       </form>
-      {templateRange?.kind === 'reference' ? (
+      {templates.openKind === 'reference' ? (
         <ReferencesDialog
           bridge={bridge}
           session={session}
-          onClose={() => {
-            setTemplateRange(undefined);
-            pendingRange.current = { start: templateRange.start, end: templateRange.end };
-          }}
-          onInsert={insertCitation}
+          onClose={templates.close}
+          onInsert={templates.insertCitation}
         />
       ) : null}
-      {templateRange?.kind !== 'template' ? null : (
+      {templates.openKind !== 'template' ? null : (
         <TemplatesDialog
           bridge={bridge}
           repoKey={session.repoKey}
-          onClose={() => {
-            setTemplateRange(undefined);
-            pendingRange.current = { start: templateRange.start, end: templateRange.end };
-          }}
-          onInsert={insertTemplate}
+          onClose={templates.close}
+          onInsert={templates.insert}
         />
       )}
     </>

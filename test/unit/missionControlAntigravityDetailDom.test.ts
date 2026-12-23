@@ -457,6 +457,112 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.input().value).toBe('書きかけ');
   });
 
+  describe('定型文の挿入（Issue #2715）', () => {
+    const personal = {
+      id: 'p1',
+      title: 'まとめ',
+      body: '/compact\n次の行',
+      scope: 'personal',
+      revision: 1,
+      updatedAt: 0,
+    };
+    const project = { ...personal, id: 'q1', scope: 'project', body: 'プロジェクトの本文' };
+
+    /** 「abcdef」の「cd」を選んで、定型文の画面を開く。 */
+    const openTemplates = async () => {
+      const d = await openList();
+      await d.select('タブの会話');
+      await d.type('abcdef');
+      d.input().setSelectionRange(2, 4);
+      await d.click('定型文…');
+      const requests = () => d.posted.filter((m) => m.type === 'templates');
+      const answer = (...templates: object[]): Promise<void> =>
+        d.deliver({
+          type: 'reply',
+          seq: requests().at(-1)?.seq,
+          ok: true,
+          templates,
+          templateRepo: '/w/app',
+        });
+      expect(requests().at(-1)).toMatchObject({ repoKey: '/w/app' });
+      await answer(personal, project);
+      const insert = async (index: number, ...latest: object[]): Promise<void> => {
+        const options = d.detail()?.querySelectorAll<HTMLElement>('[role="option"]');
+        options?.[index]?.click();
+        await tick();
+        await d.click('挿入');
+        await answer(...(latest.length === 0 ? [personal, project] : latest));
+      };
+      return { ...d, insert };
+    };
+    const selection = (input: HTMLTextAreaElement) => [input.selectionStart, input.selectionEnd];
+
+    it('選んだ範囲だけを置き換え、送らずに、取り消すと元の文と選択へ戻る', async () => {
+      const d = await openTemplates();
+      await d.insert(0);
+      expect(d.input().value).toBe('ab/compact\n次の行ef');
+      expect(d.detail()?.querySelector('[role="dialog"]')).toBeNull();
+      expect(d.sent()).toEqual([]);
+      await d.click('挿入を取り消す');
+      expect(d.input().value).toBe('abcdef');
+      expect(selection(d.input())).toEqual([2, 4]);
+      expect(d.button('挿入を取り消す')).toBeUndefined();
+      expect(d.sent()).toEqual([]);
+    });
+
+    it('Ctrl+Zで取り消した後に標準の取り消しが走っても、文と選択範囲を保つ', async () => {
+      const d = await openTemplates();
+      await d.insert(0);
+      const window = d.document.defaultView as unknown as typeof globalThis;
+      d.input().dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }),
+      );
+      await tick();
+      expect(d.input().value).toBe('abcdef');
+      d.input().value = 'abc';
+      d.input().dispatchEvent(
+        new window.InputEvent('input', { inputType: 'historyUndo', bubbles: true }),
+      );
+      await tick();
+      expect(d.input().value).toBe('abcdef');
+      expect(selection(d.input())).toEqual([2, 4]);
+    });
+
+    it('同名の個人用とプロジェクト用を区別し、挿入後に直した文だけを送る', async () => {
+      const d = await openTemplates();
+      const titles = [...(d.detail()?.querySelectorAll('.row-title') ?? [])];
+      expect(titles.map((e) => e.textContent)).toEqual([
+        'まとめ（個人用）',
+        'まとめ（プロジェクト用）',
+      ]);
+      await d.insert(1);
+      expect(d.input().value).toBe('abプロジェクトの本文ef');
+      await d.type('直した文');
+      expect(d.button('挿入を取り消す')).toBeUndefined();
+      await d.click('送信');
+      expect(d.sent().map((m) => m.text)).toEqual(['直した文']);
+    });
+
+    it('一覧を読んだ後に保存し直されていたら挿入しない', async () => {
+      const d = await openTemplates();
+      await d.insert(0, { ...personal, revision: 2 }, project);
+      expect(d.input().value).toBe('abcdef');
+      expect(d.detail()?.textContent).toContain('別の画面で保存し直されました');
+    });
+
+    it('送信の処理中は、画面を開くことも取り消すこともできない', async () => {
+      const d = await openTemplates();
+      await d.insert(0);
+      await d.click('送信');
+      expect(d.button('定型文…')?.disabled).toBe(true);
+      expect(d.button('挿入を取り消す')?.disabled).toBe(true);
+      await d.reply({ ok: true });
+      expect(d.input().value).toBe('');
+      expect(d.button('定型文…')?.disabled).toBe(false);
+      expect(d.button('挿入を取り消す')).toBeUndefined();
+    });
+  });
+
   it('「会話の接続」の行を選ぶと、その欄で選ぶ', async () => {
     const d = await openList();
     await d.select('接続の会話');
