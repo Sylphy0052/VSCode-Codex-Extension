@@ -63,6 +63,8 @@ export interface AntigravityDrafts {
   unanswered: Map<string, SendAction>;
   /** 応答を待っている最後の送信の印。行を移って部品が作り直されても、処理中と分かるようにする */
   sending: Map<string, symbol>;
+  /** 読み取り中の貼り付けの数。読み取りの間に行を移って戻っても、画像を置いて送らないようにする */
+  pasteReads: Map<string, { current: number }>;
   /** 下書きを部品の外から書き換えたときに知らせる先。応答の前に行を移ると、送った側の部品は消えている */
   listeners: Set<(key: string) => void>;
 }
@@ -73,11 +75,19 @@ export function newAntigravityDrafts(): AntigravityDrafts {
     attachments: new Map(),
     unanswered: new Map(),
     sending: new Map(),
+    pasteReads: new Map(),
     listeners: new Set(),
   };
 }
 
 const NO_ATTACHMENTS: readonly DraftAttachment[] = [];
+
+/** 会話の、読み取り中の貼り付けの数。 */
+function pasteReadsOf(drafts: AntigravityDrafts, key: string): { current: number } {
+  const reads = drafts.pasteReads.get(key) ?? { current: 0 };
+  drafts.pasteReads.set(key, reads);
+  return reads;
+}
 
 /** 会話の添付を変えて画面へ知らせる。ファイル選択の応答は、別の行へ移った後にも届く。 */
 function updateAttachments(
@@ -210,8 +220,8 @@ export function AntigravityDetail(props: {
             ...(sendable.length === 0 ? {} : { attachments: sendable }),
           };
     if (isRunning.current) return undefined;
-    // 行を移って戻ると操作欄は使えるが、前の送信は届いているかもしれない。同じ本文を添付だけ
-    // 変えて送ると別の指示として2回届くので、結果が分かるまで待ってもらう
+    // 行を移って戻ると操作欄は使えるが、前の送信は届いているかもしれない。同じ本文を添付や
+    // 設定だけ変えて送ると別の指示として2回届くので、結果が分かるまで待ってもらう
     if (drafts.sending.has(session.key) && action !== last && last?.text === text) {
       setError(SENDING_REASON);
       return { ok: false, error: SENDING_REASON };
@@ -253,6 +263,7 @@ export function AntigravityDetail(props: {
     setAttachments: (update) => updateAttachments(drafts, session.key, update),
     isBusy: isControlling,
     refusal: noImageReason,
+    pasteReads: pasteReadsOf(drafts, session.key),
     onError: setError,
     resend: async (text, keep) => {
       if (attachmentRefusal !== undefined) return attachmentRefusal;

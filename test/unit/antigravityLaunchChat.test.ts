@@ -10,6 +10,7 @@ import { loginHint, type State } from '../../src/antigravity/protocol';
 import { resolveSidebarSettings } from '../../src/antigravity/sidebar';
 import { AutoModelStore } from '../../src/autoModelStore';
 import { nodeFileSystem } from '../../src/session/nodeFileSystem';
+import { AutoModelRunner } from '../../src/view/autoModelRunner';
 
 const bridge = vi.hoisted(() => ({
   trusted: true,
@@ -1140,6 +1141,19 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
       await enable();
       await withImage('lost-trust');
       await vi.waitFor(() => expect(posted('error')).toHaveLength(1));
+      expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+      expect(posted('attachments')).toMatchObject([{ items: [{ name: '図.png' }] }]);
+      expect(prompts()).toEqual([]);
+    });
+
+    it('モデルを選ぶ処理が例外で終わっても、本文と画像を入力欄へ戻す', async () => {
+      await enable();
+      const prepare = vi
+        .spyOn(AutoModelRunner.prototype, 'prepare')
+        .mockRejectedValueOnce(new Error('設定を保存できません'));
+      await withImage('prepare-failed');
+      await vi.waitFor(() => expect(posted('error')).toHaveLength(1));
+      prepare.mockRestore();
       expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
       expect(posted('attachments')).toMatchObject([{ items: [{ name: '図.png' }] }]);
       expect(prompts()).toEqual([]);

@@ -594,10 +594,15 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
       await d.click('送信（画像2枚）');
       await d.select('別の会話');
       await d.select('タブの会話');
+      await d.click('送信（画像2枚）');
+      expect(d.sent()).toHaveLength(2);
+      expect(d.sent()[1]?.operationId).toBe(d.sent()[0]?.operationId);
+      await d.select('別の会話');
+      await d.select('タブの会話');
       d.document.querySelector<HTMLButtonElement>('[aria-label="b.pngを外す"]')?.click();
       await tick();
       await d.click('送信（画像1枚）');
-      expect(d.sent()).toHaveLength(1);
+      expect(d.sent()).toHaveLength(2);
       expect(d.detail()?.textContent).toContain('同じ本文の送信の結果を待っています');
     });
 
@@ -625,6 +630,47 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
         expect(d.detail()?.textContent).toContain('貼り付けた画像を読み込んでいます');
         await d.click('送信（画像1枚）');
         expect(d.sentNames()).toEqual(['貼付.png']);
+      });
+
+      it('読み取りの間に別の行へ移って戻っても、終わるまで送らない', async () => {
+        const d = await open();
+        // 読み取りの終わりを、行を移って戻った後まで遅らせる
+        const readers: { onload: (() => void) | null; result: string }[] = [];
+        d.dom.window.FileReader = class {
+          onload = null;
+          result = 'data:image/png;base64,eA==';
+          readAsDataURL() {
+            readers.push(this);
+          }
+        } as never;
+        await d.type('見て');
+        await paste(d);
+        await d.select('別の会話');
+        await d.select('タブの会話');
+        await d.click('送信');
+        expect(d.sent()).toHaveLength(0);
+        readers[0]?.onload?.();
+        await tick();
+        await d.click('送信（画像1枚）');
+        expect(d.sentNames()).toEqual(['貼付.png']);
+      });
+
+      it('読み取りに失敗したら理由を出し、本文だけで送れる', async () => {
+        const d = await open();
+        d.dom.window.FileReader = class {
+          onerror: (() => void) | null = null;
+          error = new Error('壊れています');
+          readAsDataURL() {
+            this.onerror?.();
+          }
+        } as never;
+        await d.type('見て');
+        await paste(d);
+        await tick();
+        expect(d.detail()?.textContent).toContain('壊れています');
+        await d.click('送信');
+        expect(d.sent()).toHaveLength(1);
+        expect(d.sentNames()).toBeUndefined();
       });
 
       it('画像を受け取れない会話では、添えずに理由を出す', async () => {

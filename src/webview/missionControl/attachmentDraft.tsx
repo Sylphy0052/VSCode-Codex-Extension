@@ -67,6 +67,8 @@ export interface AttachmentDraftOptions {
   /** 画像を受け取れない会話で、貼り付けを断る理由。 */
   refusal?: string | undefined;
   onError: (message: string) => void;
+  /** 読み取り中の貼り付けの数の置き場所。部品が作り直されても数え続けるときに渡す。 */
+  pasteReads?: { current: number } | undefined;
   /**
    * 残す添付と元の本文を送る。断られたら画面に出す理由を返す。送れたら`undefined`を返し、
    * 本文の片付けは使う側が行う（添付はここで外す）。
@@ -115,8 +117,8 @@ export function useAttachmentDraft(options: AttachmentDraftOptions): AttachmentD
   const sendSeq = useRef(0);
   /** 送り直しの最中か。再描画を待たずに二重押下を止める（Issue #2402）。 */
   const retrying = useRef(false);
-  /** 読み取り中の貼り付けの数。 */
-  const pasteReads = useRef(0);
+  const ownPasteReads = useRef(0);
+  const pasteReads = options.pasteReads ?? ownPasteReads;
   const limits = attachmentLimits(options.provider);
   const measured = measureAttachments(attachments, limits);
   const revision = draftRevision(text, attachments);
