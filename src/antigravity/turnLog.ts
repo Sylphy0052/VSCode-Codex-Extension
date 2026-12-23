@@ -31,7 +31,8 @@ const LAUNCH_TOOL = 'invoke_subagent';
 const ITEM_PREFIX = 'agy-tool:';
 
 /** 記録から読んだ子の様子と、Codexの子の状態の値。 */
-const CHILD_STATUSES: Readonly<Record<ChildRecordState, string>> = {
+const CHILD_STATUSES: Readonly<Record<ChildRecordState, string | undefined>> = {
+  unknown: undefined,
   active: 'running',
   idle: 'completed',
   killed: 'interrupted',

@@ -241,7 +241,8 @@ async function readRegularFile(target: string, maxBytes: number): Promise<string
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   let handle: fs.FileHandle | undefined;
   try {
-    // Windowsには`O_NOFOLLOW`と`O_NONBLOCK`が無い
+    // Windowsには`O_NOFOLLOW`と`O_NONBLOCK`が無い。開く前に確かめ、リンクなら読まない
+    if (O_NOFOLLOW === undefined && (await fs.lstat(target)).isSymbolicLink()) return undefined;
     handle = await fs.open(target, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > maxBytes) return undefined;

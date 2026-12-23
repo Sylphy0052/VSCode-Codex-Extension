@@ -7,7 +7,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shouldResetReportStart } from '../../src/antigravity/acp';
-import { AntigravityChildRecords, type ChildLinks } from '../../src/antigravity/childRecords';
+import {
+  AntigravityChildRecords,
+  type ChildLinks,
+  type ChildRecordState,
+} from '../../src/antigravity/childRecords';
 import { AntigravityTurnLog } from '../../src/antigravity/turnLog';
 import { nodeFileSystem } from '../../src/session/nodeFileSystem';
 import { runAntigravityTurns } from '../../src/view/antigravityTurns';
@@ -68,7 +72,7 @@ describe('子の作業の一覧', () => {
     turns: await turnsOf(links),
     start: 0,
   });
-  const linksOf = (a: 'active' | 'idle' | 'killed', b: 'active' | 'idle' | 'killed'): ChildLinks =>
+  const linksOf = (a: ChildRecordState, b: ChildRecordState): ChildLinks =>
     new Map([
       [LAUNCH_A, { childId: CHILD_A, state: a }],
       [LAUNCH_B, { childId: CHILD_B, state: b }],
@@ -155,6 +159,11 @@ describe('子の作業の一覧', () => {
     expect(await statusesOf()).toEqual([[`agy-tool:${LAUNCH_A}`, 'stopped']]);
   });
 
+  it('様子を決められない子は、応答中でも不明と出す', async () => {
+    launch(LAUNCH_A, '調査');
+    expect(await statusesOf(linksOf('unknown', 'idle'))).toEqual([[CHILD_A, 'unknown']]);
+  });
+
   it('応答が終わった後と履歴の再生では、終わった記録の無い子を進行中にしない', async () => {
     launch(LAUNCH_A, '調査');
     launch(LAUNCH_B, '確認', true);
@@ -211,12 +220,13 @@ describe('子の記録の読み取り', () => {
       sourceMetadata: { tool: { toolCall: { id: launchId } } },
     });
   };
-  const addMessages = (conversation: string, count: number): Promise<void[]> =>
+  const addMessages = (conversation: string, count: number, content = ''): Promise<void[]> =>
     Promise.all(
       Array.from({ length: count }, (_, n) =>
         put(join(folder(conversation, 'messages'), `${id(1_000 + n)}.json`), {
           sender: PARENT,
           timestamp: at(30),
+          content,
         }),
       ),
     );
@@ -271,7 +281,51 @@ describe('子の記録の読み取り', () => {
     expect((await records.read(PARENT)).get(LAUNCH_A)?.state).toBe('idle');
   });
 
-  it('連絡が500件を超える子は、一部だけで判断せず結び付けないで、1回だけ知らせる', async () => {
+  it('親への連絡が500件を超えたら、子は結び付けたまま、状態を不明にして知らせる', async () => {
+    const warn = vi.fn();
+    const records = new AntigravityChildRecords(nodeFileSystem, home, warn);
+    await addChild(CHILD_A, LAUNCH_A);
+    await addChild(CHILD_B, LAUNCH_B, 'KILLED');
+    await notifyIdle(CHILD_A, 20);
+    await addMessages(PARENT, 500);
+    const expected = [
+      [LAUNCH_A, { childId: CHILD_A, state: 'unknown' }],
+      [LAUNCH_B, { childId: CHILD_B, state: 'killed' }],
+    ];
+    expect([...(await records.read(PARENT))]).toEqual(expected);
+    expect([...(await records.read(PARENT))]).toEqual(expected);
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('500件を超える')]]);
+  });
+
+  it('大きすぎて読めない連絡が後から届いた子は、手を空けたとみなさず不明にする', async () => {
+    await addChild(CHILD_A, LAUNCH_A);
+    await notifyIdle(CHILD_A, 20);
+    await addMessages(CHILD_A, 1, 'x'.repeat(1024 * 1024));
+    expect(await read()).toEqual([[LAUNCH_A, { childId: CHILD_A, state: 'unknown' }]]);
+  });
+
+  it('1回で読み切れない量の連絡は、途中までで判断せず、次の読み取りで続きを読む', async () => {
+    const records = new AntigravityChildRecords(nodeFileSystem, home);
+    await addChild(CHILD_A, LAUNCH_A);
+    await addMessages(CHILD_A, 18, 'x'.repeat(1_040_000));
+    expect((await records.read(PARENT)).size).toBe(0);
+    expect((await records.read(PARENT)).size).toBe(1);
+  });
+
+  it('子は100件までを結び付け、後から増えた結び付かない子も知らせる', async () => {
+    const warn = vi.fn();
+    const records = new AntigravityChildRecords(nodeFileSystem, home, warn);
+    const add = (n: number) => addChild(id(2_000 + n), id(3_000 + n));
+    for (let n = 0; n < 101; n += 1) await add(n);
+    expect((await records.read(PARENT)).size).toBe(100);
+    await records.read(PARENT);
+    expect(warn).toHaveBeenCalledTimes(1);
+    await add(101);
+    expect((await records.read(PARENT)).size).toBe(100);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('連絡が500件を超える子は、一部だけで判断せず結び付けない', async () => {
     const warn = vi.fn();
     const records = new AntigravityChildRecords(nodeFileSystem, home, warn);
     await addChild(CHILD_A, LAUNCH_A);
@@ -281,7 +335,8 @@ describe('子の記録の読み取り', () => {
     await addMessages(CHILD_A, 500);
     expect((await records.read(PARENT)).size).toBe(0);
     await records.read(PARENT);
-    expect(warn).toHaveBeenCalledTimes(1);
+    // 件数の超過と、結び付かない子とを、1回ずつ知らせる
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 
   it('連絡のファイルがほかの場所へのリンクなら読まない', async () => {

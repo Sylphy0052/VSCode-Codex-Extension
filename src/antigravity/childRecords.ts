@@ -15,8 +15,11 @@ import { isConversationId } from './childId';
  * - `brain/<親>/.system_generated/messages/*.json`: 子が手を空けたという、agyからの連絡
  */
 
-/** 子の様子。`active`は、終わった記録も止めた記録も無いことだけを表す。 */
-export type ChildRecordState = 'active' | 'idle' | 'killed';
+/**
+ * 子の様子。`active`は、終わった記録も止めた記録も無いことだけを表す。
+ * `unknown`は、読めない連絡があって決められないこと。
+ */
+export type ChildRecordState = 'active' | 'idle' | 'killed' | 'unknown';
 
 export interface ChildLink {
   readonly childId: string;
@@ -50,6 +53,12 @@ interface Message {
 type ReadPorts = FileSystemPort &
   Required<Pick<FileSystemPort, 'listDirectory' | 'realPath' | 'readRegularFile'>>;
 
+/** フォルダーの連絡。`isComplete`は、すべて読めたか。 */
+interface Inbox {
+  readonly messages: readonly Message[];
+  readonly isComplete: boolean;
+}
+
 /** 1回の読み取りで、あと何文字読めるか。 */
 interface Budget {
   left: number;
@@ -64,13 +73,14 @@ function canRead(fs: FileSystemPort): fs is ReadPorts {
 export class AntigravityChildRecords {
   /** 連絡は書かれた後に変わらないので、読めたものは読み直さない。 */
   private readonly messages = new Map<string, Message>();
-  private hasWarned = false;
+  /** 知らせ済みの理由と子。取り直しのたびに同じ警告を出さない。 */
+  private readonly warned = new Set<string>();
 
   constructor(
     private readonly fs: FileSystemPort,
     /** agyが使うHOME。ローカルの会話では隔離HOME。 */
     private readonly home: string,
-    /** 結び付けられない子があることを、1回だけ知らせる。agyの記録の形が変わると起きる。 */
+    /** 結び付けられない子や読めない連絡を知らせる。agyの記録の形が変わると起きる。 */
     private readonly warn: (message: string) => void = () => undefined,
   ) {}
 
@@ -86,17 +96,29 @@ export class AntigravityChildRecords {
     const notices = await this.readMessages(fs, folderOf(brain, parentId, 'messages'), budget);
     const links = new Map<string, ChildLink>();
     // 開くファイルが一度に増えすぎないよう、順に読む
-    for (const childId of notices === undefined ? [] : children.slice(0, MAX_CHILDREN)) {
-      const link = await this.linkOf(fs, brain, parentId, childId, notices ?? [], budget);
-      if (link !== undefined) links.set(...link);
+    const unlinked: string[] = children.slice(MAX_CHILDREN);
+    for (const childId of children.slice(0, MAX_CHILDREN)) {
+      const link = await this.linkOf(fs, brain, parentId, childId, notices, budget);
+      if (link === undefined) unlinked.push(childId);
+      else links.set(...link);
     }
-    if (links.size < children.length && !this.hasWarned) {
-      this.hasWarned = true;
-      this.warn(
-        `Antigravityの子${children.length}件のうち${children.length - links.size}件を、記録から起動と結び付けられませんでした`,
-      );
-    }
+    this.warnUnlinked(unlinked, children.length);
     return links;
+  }
+
+  private warnUnlinked(unlinked: readonly string[], total: number): void {
+    const added = unlinked.filter((childId) => !this.warned.has(childId));
+    if (added.length === 0) return;
+    for (const childId of added) this.warned.add(childId);
+    this.warn(
+      `Antigravityの子${total}件のうち${unlinked.length}件を、記録から起動と結び付けられませんでした`,
+    );
+  }
+
+  private warnOnce(message: string): void {
+    if (this.warned.has(message)) return;
+    this.warned.add(message);
+    this.warn(message);
   }
 
   private async linkOf(
@@ -104,12 +126,12 @@ export class AntigravityChildRecords {
     brain: string,
     parentId: string,
     childId: string,
-    notices: readonly Message[],
+    notices: Inbox | undefined,
     budget: Budget,
   ): Promise<[string, ChildLink] | undefined> {
     const received = await this.readMessages(fs, folderOf(brain, childId, 'messages'), budget);
-    const launch = received
-      ?.filter((m) => m.sender === parentId && m.toolCallId !== '')
+    const launch = received?.messages
+      .filter((m) => m.sender === parentId && m.toolCallId !== '')
       .reduce<Message | undefined>((a, b) => (a === undefined || b.at < a.at ? b : a), undefined);
     if (received === undefined || launch === undefined) return undefined;
     const descriptor = await readJson(
@@ -123,27 +145,33 @@ export class AntigravityChildRecords {
   }
 
   /**
-   * 連絡をすべて読む。多すぎるときは`undefined`。名前は時刻の順ではないので、一部だけを読むと
-   * 起動や最後の連絡が抜け、状態を取り違える。
+   * 連絡をすべて読む。上限を超えるときは`undefined`。名前は時刻の順ではないので、一部だけを
+   * 読むと起動や最後の連絡が抜け、状態を取り違える。
    */
   private async readMessages(
     fs: ReadPorts,
     folder: string,
     budget: Budget,
-  ): Promise<Message[] | undefined> {
+  ): Promise<Inbox | undefined> {
     const names = await namesIn(fs, folder);
-    if (names.length > MAX_MESSAGES) return undefined;
+    if (names.length > MAX_MESSAGES) {
+      this.warnOnce(`Antigravityの連絡が${MAX_MESSAGES}件を超える会話があり、子の状態を読めません`);
+      return undefined;
+    }
     const messages: Message[] = [];
     for (const name of names) {
       const file = join(folder, name + JSON_SUFFIX);
       const known = this.messages.get(file);
       if (known === undefined && budget.left <= 0) return undefined;
       const message = known ?? messageOf(await readJson(fs, file, budget));
-      if (message === undefined) continue;
+      if (message === undefined) {
+        this.warnOnce('Antigravityの連絡に読めないものがあり、子の状態を決められません');
+        continue;
+      }
       this.messages.set(file, message);
       messages.push(message);
     }
-    return messages;
+    return { messages, isComplete: messages.length === names.length };
   }
 }
 
@@ -151,14 +179,15 @@ export class AntigravityChildRecords {
 function stateOf(
   state: string,
   childId: string,
-  received: readonly Message[],
-  notices: readonly Message[],
+  received: Inbox,
+  notices: Inbox | undefined,
 ): ChildRecordState {
   if (state === KILLED_STATE) return 'killed';
+  if (!received.isComplete || !notices?.isComplete) return 'unknown';
   const idleAt = Math.max(
-    ...notices.filter((m) => m.isIdleNotice && m.sourceId === childId).map((m) => m.at),
+    ...notices.messages.filter((m) => m.isIdleNotice && m.sourceId === childId).map((m) => m.at),
   );
-  return idleAt >= Math.max(...received.map((m) => m.at)) ? 'idle' : 'active';
+  return idleAt >= Math.max(...received.messages.map((m) => m.at)) ? 'idle' : 'active';
 }
 
 function messageOf(value: Fields | undefined): Message | undefined {
