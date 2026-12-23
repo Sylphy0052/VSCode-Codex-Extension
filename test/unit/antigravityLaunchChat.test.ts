@@ -571,6 +571,31 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
     expect(prompts()).toHaveLength(1);
   });
 
+  it('引用の印がある本文は、照合を通した本文だけを送り、照合が無ければ断る（Issue #2716）', async () => {
+    const text = '前\n[[ref:x@1]] 題名\n本文\n[[/ref:x]]';
+    await expect(send({ text })).rejects.toThrow('参照資料の引用を含む本文');
+    expect(prompts()).toHaveLength(0);
+    const request = {
+      ...target,
+      action: 'send' as const,
+      text,
+      model: 'base',
+      mode: 'default',
+      operationId: 'cited',
+    };
+    const prepare = vi.fn(() => '照合した本文');
+    await chats.controlFromList(request, prepare);
+    // 届き直しは送らないので、照合もしない
+    await expect(chats.controlFromList(request, prepare)).resolves.toMatchObject({
+      isRepeat: true,
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledWith(text);
+    expect(prompts()).toHaveLength(1);
+    expect(JSON.stringify(prompts())).toContain('照合した本文');
+    expect(JSON.stringify(prompts())).not.toContain('[[ref:');
+  });
+
   it('タブの未送信の画像は送らず、タブに残す', async () => {
     bridge.receive?.(image);
     await vi.waitFor(() => expect(posted('attachments')).toHaveLength(1));

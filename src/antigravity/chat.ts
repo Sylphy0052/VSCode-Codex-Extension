@@ -78,6 +78,7 @@ import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from 
 import { changeSidebarMcp, McpActivity, sidebarMcp } from './sidebarMcp';
 import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './launch';
 import { SendLog, type ListControlOutcome } from './listControl';
+import { refuseCitations, type PrepareSend } from '../view/antigravityControl';
 import { AgyAutoModel, agyTurnTokens } from './autoModel';
 import type { AutoModelStore } from '../autoModelStore';
 import type { UndoSwitch } from '../view/autoModelRunner';
@@ -604,16 +605,20 @@ export class AntigravityChats {
     return sessions;
   }
   private readonly listSends = new SendLog();
-  /** 一覧からの操作（Issue #2654）。受け付けた時点で返り、断るときは理由の文で例外にする。 */
-  async controlFromList({
-    threadId,
-    cwd,
-    ...action
-  }: McAntigravityControl): Promise<{ outcome: ListControlOutcome; isRepeat: boolean }> {
+  /**
+   * 一覧からの操作（Issue #2654）。受け付けた時点で返り、断るときは理由の文で例外にする。
+   * 送信は、初めて届いたときだけ`prepareSend`で引用を照合してから送る（Issue #2716）。
+   */
+  async controlFromList(
+    { threadId, cwd, ...action }: McAntigravityControl,
+    prepareSend: PrepareSend = refuseCitations,
+  ): Promise<{ outcome: ListControlOutcome; isRepeat: boolean }> {
     const run = async (): Promise<ListControlOutcome> => {
       const tab = [...this.tabs].find((t) => t.cwd === cwd && t.sessionId === threadId);
       if (!tab) throw new Error('この会話のタブが見つかりません。閉じていないか確かめてください。');
-      return tab.controlFromList(action);
+      return tab.controlFromList(
+        action.action === 'send' ? { ...action, text: prepareSend(action.text) } : action,
+      );
     };
     if (action.action !== 'send') return { outcome: await run(), isRepeat: false };
     const { isRepeat, outcome } = this.listSends.once(
