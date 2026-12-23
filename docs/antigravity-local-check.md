@@ -33,10 +33,12 @@ Xvfb :97 -screen 0 1400x900x24 &
 
 ```text
 <scratch>/home/.gemini/MARKER.txt      # 目印。agyがここを開かないことを確かめる
-<scratch>/home/.local/bin/agy          # 確かめる版のagyへのシンボリックリンク
+<scratch>/home/.local/bin/agy          # 確かめる版のagyの写し（リンクにしない）
 <scratch>/sample/                      # 作業フォルダー（git init済み）
 <scratch>/profile/User/settings.json
 ```
+
+agyは`cp`で写す。シンボリックリンクにすると、隔離したVS Codeから起動したagyが自動更新で普段使うagyを書き換える（2026-12-23に1.6.1から1.6.2へ替わった）。
 
 `settings.json`は次のとおり。
 

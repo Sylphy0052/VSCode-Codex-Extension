@@ -204,26 +204,23 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     chats.open('test', source);
     return ready(0);
   };
-  /** 既定と違うモデルとモードにした会話`s1`を開く。 */
-  const openChanged = () => open({ kind: 'new', settings: { model: 'm', mode: 'plan' } });
-
-  it('会話を分岐すると、元のモデル・実行モード・自動引き継ぎの設定で始める', async () => {
-    await open({
+  /** 既定と違う設定。引き継ぎの設定は、テストの既定がどちらもオフ。 */
+  const CHANGED = { model: 'm', mode: 'plan', autoHandoff: true, autoApprove: true };
+  /** 既定と違う設定にした会話`s1`を開く。 */
+  const openChanged = () =>
+    open({
       kind: 'new',
       settings: { model: 'm', mode: 'plan' },
       autoHandoff: true,
       autoApprove: true,
     });
+
+  it('会話を分岐すると、元のモデル・実行モード・自動引き継ぎの設定で始める', async () => {
+    await openChanged();
     bridge.request.mockClear();
     panels()[0]!.receive({ type: 'fork' });
     const forked = await ready(1);
-    expect(forked).toMatchObject({
-      sessionId: 's2',
-      model: 'm',
-      mode: 'plan',
-      autoHandoff: true,
-      autoApprove: true,
-    });
+    expect(forked).toMatchObject({ sessionId: 's2', ...CHANGED });
     expect(calls('session/set_model')).toEqual([{ sessionId: 's2', modelId: 'm' }]);
     expect(calls('session/set_mode')).toEqual([{ sessionId: 's2', modeId: 'plan' }]);
     expect(origins(forked, 'mode')).toEqual([
@@ -243,35 +240,52 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     await failure(1, '指定したモデルまたは実行モードを利用できません');
   });
 
-  it('途中からの分岐では、続けて読み込んだ会話の値と比べて元の設定にする', async () => {
-    await openChanged();
-    const events = () => (bridge.acps.at(-1) as { events: { update(p: unknown): void } }).events;
-    const say = (sessionId: string, sessionUpdate: string, messageId?: string) =>
-      events().update({
-        sessionId,
-        update: { sessionUpdate, messageId, content: { type: 'text', text: '本文' } },
+  describe('途中の発言から分岐するとき', () => {
+    /** 会話`s1`の途中から分岐する。`loaded`は、分岐した会話を読み込んだときの応答。 */
+    const branchMidway = async (loaded: object) => {
+      await openChanged();
+      const say = (sessionUpdate: string, messageId?: string) =>
+        (bridge.acps.at(-1) as { events: { update(p: unknown): void } }).events.update({
+          sessionId: 's2',
+          update: { sessionUpdate, messageId, content: { type: 'text', text: '本文' } },
+        });
+      // 分岐の応答は元の値。続く読み込みの応答を今の値とみなす
+      replies['session/fork'] = () => ({
+        sessionId: 's2',
+        models: { ...MODELS, currentModelId: 'm' },
+        modes: { ...MODES, currentModeId: 'plan' },
       });
-    // 分岐の応答は元の値、読み込みの応答は既定の値。後の値を今の値とみなす
-    replies['session/fork'] = () => ({
-      sessionId: 's2',
-      models: { ...MODELS, currentModelId: 'm' },
-      modes: { ...MODES, currentModeId: 'plan' },
-    });
-    replies['session/load'] = () => {
-      say('s2', 'user_message_chunk');
-      say('s2', 'agent_message_chunk', 'a1');
-      return { models: MODELS, modes: MODES };
+      replies['session/load'] = () => {
+        say('user_message_chunk');
+        say('agent_message_chunk', 'a1');
+        return loaded;
+      };
+      bridge.request.mockClear();
+      const tab = [...(chats as unknown as { tabs: Set<{ restoreTrack: object }> }).tabs][0]!;
+      Object.assign(tab.restoreTrack, {
+        pointOf: () => ({ kind: 'fork', messageId: 'a1', text: '下書き' }),
+      });
+      const source = chats.restoreSource('s1')!;
+      return (await source.branch('u2')) as unknown as { open(): Promise<void> };
     };
-    bridge.request.mockClear();
-    const tab = [...(chats as unknown as { tabs: Set<{ restoreTrack: object }> }).tabs][0]!;
-    Object.assign(tab.restoreTrack, {
-      pointOf: () => ({ kind: 'fork', messageId: 'a1', text: '下書き' }),
+
+    it('続けて読み込んだ会話の値と比べて元の設定にする', async () => {
+      await (await branchMidway({ models: MODELS, modes: MODES })).open();
+      expect(await ready(1)).toMatchObject({ sessionId: 's2', ...CHANGED });
+      expect(calls('session/set_mode')).toEqual([{ sessionId: 's2', modeId: 'plan' }]);
     });
-    const source = chats.restoreSource('s1')!;
-    const branched = (await source.branch('u2')) as unknown as { open(): Promise<void> };
-    await branched.open();
-    expect(await ready(1)).toMatchObject({ sessionId: 's2', model: 'm', mode: 'plan' });
-    expect(calls('session/set_mode')).toEqual([{ sessionId: 's2', modeId: 'plan' }]);
+
+    it('分岐先で使えない実行モードなら、失敗を返して分岐先を残さない', async () => {
+      const branched = await branchMidway({
+        models: MODELS,
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+      });
+      await expect(branched.open()).rejects.toThrow(
+        '指定したモデルまたは実行モードを利用できません',
+      );
+      expect(chats.hasOpenSession('s2')).toBe(false);
+      expect(chats.hasOpenSession('s1')).toBe(true);
+    });
   });
 
   describe('リポジトリの追加で開き直すとき', () => {
@@ -289,7 +303,7 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       bridge.request.mockClear();
       await reopen();
       const reopened = await ready(1);
-      expect(reopened).toMatchObject({ sessionId: 's1', model: 'm', mode: 'plan' });
+      expect(reopened).toMatchObject({ sessionId: 's1', ...CHANGED });
       expect(calls('session/set_mode')).toEqual([{ sessionId: 's1', modeId: 'plan' }]);
       expect(origins(reopened, 'mode')?.[0]).toEqual(['reopened', 'plan', 'winner']);
     });
