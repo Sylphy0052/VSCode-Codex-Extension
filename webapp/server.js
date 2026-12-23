@@ -27,13 +27,19 @@ for (const [route, name, type] of [
   files.set(route, { type, url: new URL('./public/' + name, import.meta.url) });
 }
 
-// MCの画面からの送信のうち、画像付きの送信（control/sendWithAttachments）だけは添付画像
-// （1回の合計10MB、src/provider/attachments.ts）をbase64で含むので14MBまで受ける。ほかは64KB。
+// MCの画面からの送信のうち、画像付きの送信（control/sendWithAttachmentsと、添付のある
+// antigravityControl/send）だけは、添付画像（1回の合計10MB、src/provider/attachments.ts）を
+// base64で含むので14MBまで受ける。ほかは64KB。
 const MC_POST_LIMIT = 14 * 1024 * 1024;
 const MC_POST_SMALL_LIMIT = 65536;
 // ブラウザーのタブ1つにつき拡張側でManagerを1つ作るので、同時に開ける数を絞る。
 const MC_MAX_STREAMS = 8;
-const withAttachments = (data) => data?.type === 'control' && data.action === 'sendWithAttachments';
+const withAttachments = (data) =>
+  (data?.type === 'control' && data.action === 'sendWithAttachments') ||
+  (data?.type === 'antigravityControl' &&
+    data.action === 'send' &&
+    Array.isArray(data.attachments) &&
+    data.attachments.length > 0);
 // 受信のストリームが黙って切れたことに気付くため、間隔を空けて空行を送る。
 const MC_KEEPALIVE_MS = 25000;
 // 画面が読まずに溜まった送信の上限。超えたら接続を切り、画面に読み直させて状態をそろえる（Issue #2565）

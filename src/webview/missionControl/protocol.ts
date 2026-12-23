@@ -154,6 +154,8 @@ export interface McAntigravityTab {
   isStopping: boolean;
   /** 応答の停止を待って送る、割り込みの指示があるか（Issue #2400）。 */
   hasInterrupt: boolean;
+  /** 画像を受け取れる会話か（Issue #2717）。CLIと、ローカルの会話ではモデルの対応で決まる。 */
+  acceptsImages: boolean;
   /** やり取りが変わるたびに増える値（Issue #2712）。画面を隠していた間の変化を見つけるのに使う。 */
   turnsRevision: number;
   /** モデルの自動選択（Issue #2426）。無ければこの会話で使えない。 */
@@ -189,6 +191,8 @@ export type McAntigravityAction =
        * `interrupt`は今の応答を止め、止まったのを確かめてからこの1件だけを送る。
        */
       sendMode?: 'wait' | 'interrupt' | undefined;
+      /** 添える画像（Issue #2717）。待機中の送信だけに付けられ、応答中は送信ごと断る。 */
+      attachments?: Pick<McAttachment, 'name' | 'dataUrl'>[] | undefined;
     };
 export type McAntigravityControl = Pick<McSession, 'threadId'> & {
   cwd: string;

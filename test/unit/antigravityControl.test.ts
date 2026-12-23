@@ -20,7 +20,7 @@ const send = {
 
 describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () => {
   it('対応する操作だけを、余計な項目を落として受ける', () => {
-    expect(parseAntigravityControl({ ...send, type: 'x', attachments: ['a'] })).toEqual(send);
+    expect(parseAntigravityControl({ ...send, type: 'x', extra: ['a'] })).toEqual(send);
     expect(parseAntigravityControl({ ...target, action: 'interrupt', text: 'x' })).toEqual({
       ...target,
       action: 'interrupt',
@@ -145,12 +145,28 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
       expect(typeof change(value)).toBe('string');
   });
 
+  it('添付は名前と中身だけを受け、枚数・大きさ・形が正しくなければ送信ごと断る（Issue #2717）', () => {
+    const image = { name: 'a.png', dataUrl: 'data:image/png;base64,AAAA' };
+    const parse = (attachments: unknown) => parseAntigravityControl({ ...send, attachments });
+    expect(parse([{ ...image, file: { path: '/w/a.png' } }])).toEqual({
+      ...send,
+      attachments: [image],
+    });
+    const tooLarge = { ...image, dataUrl: `data:image/png;base64,${'A'.repeat(7_200_000)}` };
+    for (const value of [null, [], ['a'], [{ name: 'a' }], Array(6).fill(image), [tooLarge]])
+      expect(parse(value)).toContain('添付');
+  });
+
   it('ブラウザーからは、実行モードの変更と対象外の操作を断る', () => {
     const isAllowed = (patch: object) =>
       checkWebMessage({ type: 'antigravityControl', seq: 1, ...target, ...patch }).allowed;
     expect(isAllowed({ action: 'reveal' })).toBe(true);
     expect(isAllowed({ action: 'interrupt' })).toBe(true);
     expect(isAllowed(send)).toBe(true);
+    // 添付付きの送信も、Claude Code・Codexの`sendWithAttachments`と同じく許す（Issue #2717）
+    expect(
+      isAllowed({ ...send, attachments: [{ name: 'a', dataUrl: 'data:image/png;base64,AAAA' }] }),
+    ).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'model', value: 'm' })).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'autoModel', value: null })).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'mode', value: 'plan' })).toBe(false);

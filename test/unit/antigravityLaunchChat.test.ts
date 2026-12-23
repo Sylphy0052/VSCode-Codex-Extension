@@ -10,6 +10,7 @@ import { loginHint, type State } from '../../src/antigravity/protocol';
 import { resolveSidebarSettings } from '../../src/antigravity/sidebar';
 import { AutoModelStore } from '../../src/autoModelStore';
 import { nodeFileSystem } from '../../src/session/nodeFileSystem';
+import { AutoModelRunner } from '../../src/view/autoModelRunner';
 
 const bridge = vi.hoisted(() => ({
   trusted: true,
@@ -610,6 +611,84 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
     expect(prompts()[1]?.map(({ type }) => type)).toEqual(['text', 'image']);
   });
 
+  describe('画像を添えた送信（Issue #2717）', () => {
+    const png = (name: string, data = 'iVBORw0KGgo=') => ({
+      name,
+      dataUrl: `data:image/png;base64,${data}`,
+    });
+    const names = () =>
+      (posted('attachments').at(-1) as { items: { name: string }[] }).items.map(({ name }) => name);
+
+    it('本文と画像を順に送り、枚数を会話へ出し、タブの未送信の画像には触れない', async () => {
+      bridge.receive?.(image);
+      await vi.waitFor(() => expect(posted('attachments')).toHaveLength(1));
+      await send({ attachments: [png('1.png', 'AAAA'), png('2.png', 'BBBB')] });
+      expect(prompts()).toEqual([
+        [
+          { type: 'text', text: '指示' },
+          { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+          { type: 'image', data: 'BBBB', mimeType: 'image/png' },
+        ],
+      ]);
+      expect(posted('sent')).toEqual([{ type: 'sent', text: '指示', images: 2 }]);
+      const { items } = await chats.turnsFromList(target);
+      expect(items.map(({ text }) => text)).toEqual(['指示\n\n（画像2枚）']);
+      expect(names()).toEqual(['a.png']);
+    });
+
+    it('画像を受け取れない会話では、画面を通らない要求も断る', async () => {
+      bridge.closePanel?.();
+      Object.assign(bridge, { caps: {} });
+      await chats.launch({
+        cwd: 'test',
+        model: 'base',
+        mode: 'default',
+        prompt: '',
+        draft: '',
+        canChoose: false,
+      });
+      bridge.receive?.({ type: 'ready' });
+      await vi.waitFor(() =>
+        expect(chats.missionControlSessions().map((s) => s.tab?.acceptsImages)).toEqual([false]),
+      );
+      await expect(send({ attachments: [png('1.png')] })).rejects.toThrow(
+        'この会話は画像を受け取れません',
+      );
+      expect(prompts()).toEqual([]);
+    });
+
+    it('応答中は待ち行列にも割り込みにも入れずに断る', async () => {
+      await send();
+      const attachments = [png('1.png')];
+      await expect(send({ attachments })).rejects.toThrow('応答中は画像を付けて送れません');
+      await expect(send({ attachments, sendMode: 'interrupt' })).rejects.toThrow('応答中は画像');
+      expect(row()?.tab?.queued).toBe(0);
+      expect(bridge.cancel).not.toHaveBeenCalled();
+    });
+
+    it('1枚でも受けられない画像があれば、何も送らずに名前と理由を返す', async () => {
+      const attachments = [
+        png('ok.png'),
+        { name: 'x.svg', dataUrl: 'data:image/svg+xml;base64,A' },
+      ];
+      await expect(send({ attachments })).rejects.toThrow('x.svg: image/svg+xml は送れません');
+      expect(prompts()).toEqual([]);
+    });
+
+    it('送信が失敗したら本文と画像をタブの入力欄へ戻し、空きが無く戻せない画像は名前を知らせる', async () => {
+      agy({ 'session/prompt': () => Promise.reject(new Error('送れない')) });
+      for (let i = 0; i < 4; i += 1) bridge.receive?.(image);
+      await vi.waitFor(() => expect(posted('attachments')).toHaveLength(4));
+      await send({ attachments: [png('戻る.png'), png('戻らない.png')] });
+      await vi.waitFor(() => expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]));
+      expect(names()).toEqual(['a.png', 'a.png', 'a.png', 'a.png', '戻る.png']);
+      const errors = JSON.stringify(posted('error'));
+      expect(errors).toContain('送れない');
+      expect(errors).toContain('戻らない.png');
+      expect(errors).not.toContain('戻る.png');
+    });
+  });
+
   it('設定がタブ側で変わっていたら送らず、タブの入力欄へも入れない', async () => {
     await change('model', 'm');
     await expect(send()).rejects.toThrow('タブ側で変わりました');
@@ -925,7 +1004,11 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    Object.assign(bridge, { trusted: true, hasCli: true, caps: {} });
+    Object.assign(bridge, {
+      trusted: true,
+      hasCli: true,
+      caps: { promptCapabilities: { image: true } },
+    });
     bridge.prices = [
       { model: 'lite', effectiveFrom: '2000-01-01', currency: 'USD', input: 1, output: 1 },
       { model: 'pro', effectiveFrom: '2000-01-01', currency: 'USD', input: 10, output: 10 },
@@ -950,6 +1033,7 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     bridge.postMessage.mockClear();
   });
   afterEach(() => {
+    bridge.caps = {};
     bridge.prices = [];
   });
 
@@ -1019,6 +1103,74 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     expect(prompts()).toEqual([]);
     expect(calls('session/set_model')).toEqual([]);
     expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+  });
+
+  it('上限額で止めたら、一覧から添えた画像もタブの入力欄へ戻す（Issue #2717）', async () => {
+    await enable(0.001);
+    await chats.controlFromList({
+      ...target,
+      action: 'send',
+      text: '指示',
+      model: 'base',
+      mode: 'default',
+      operationId: 'with-image',
+      attachments: [{ name: '図.png', dataUrl: 'data:image/png;base64,AAAA' }],
+    });
+    await vi.waitFor(() =>
+      expect(posted('attachments')).toMatchObject([{ items: [{ name: '図.png' }] }]),
+    );
+    expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+    expect(prompts()).toEqual([]);
+  });
+
+  describe('モデルを選んでいる間（Issue #2717）', () => {
+    const withImage = (operationId: string) =>
+      chats.controlFromList({
+        ...target,
+        action: 'send',
+        text: '指示',
+        model: 'base',
+        mode: 'default',
+        operationId,
+        attachments: [{ name: '図.png', dataUrl: 'data:image/png;base64,AAAA' }],
+      });
+
+    it('送れなくなったら、本文と画像をタブの入力欄へ戻して理由を出す', async () => {
+      // モデルを切り替えている間に、作業フォルダーの信頼が外れる
+      replies({ 'session/set_model': () => ((bridge.trusted = false), {}) });
+      await enable();
+      await withImage('lost-trust');
+      await vi.waitFor(() => expect(posted('error')).toHaveLength(1));
+      expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+      expect(posted('attachments')).toMatchObject([{ items: [{ name: '図.png' }] }]);
+      expect(prompts()).toEqual([]);
+    });
+
+    it('モデルを選ぶ処理が例外で終わっても、本文と画像を入力欄へ戻す', async () => {
+      await enable();
+      const prepare = vi
+        .spyOn(AutoModelRunner.prototype, 'prepare')
+        .mockRejectedValueOnce(new Error('設定を保存できません'));
+      await withImage('prepare-failed');
+      await vi.waitFor(() => expect(posted('error')).toHaveLength(1));
+      prepare.mockRestore();
+      expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+      expect(posted('attachments')).toMatchObject([{ items: [{ name: '図.png' }] }]);
+      expect(prompts()).toEqual([]);
+    });
+
+    it('切り替えが終わるまで次の送信を断り、先の指示だけを送る', async () => {
+      let switched: (value: object) => void = () => undefined;
+      replies({ 'session/set_model': () => new Promise((resolve) => (switched = resolve)) });
+      await enable();
+      await withImage('first');
+      await vi.waitFor(() => expect(calls('session/set_model')).toHaveLength(1));
+      await expect(withImage('second')).rejects.toThrow('設定の変更中です');
+      switched({});
+      await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+      finish();
+      expect(posted('insert')).toEqual([]);
+    });
   });
 
   it('直前のターンの利用量を1ターン分として見積もる', async () => {

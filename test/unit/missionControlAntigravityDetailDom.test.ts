@@ -45,6 +45,7 @@ const tabRow = (patch: object = {}) => ({
     queued: 0,
     isStopping: false,
     hasInterrupt: false,
+    acceptsImages: true,
     turnsRevision: 0,
   },
   ...patch,
@@ -160,6 +161,7 @@ async function openList(options: { browser?: boolean; connected?: boolean } = {}
   const reply = (patch: object): Promise<void> =>
     deliver({ type: 'reply', seq: sent().at(-1)?.seq, ...patch });
   return {
+    dom,
     document,
     posted,
     show,
@@ -455,6 +457,271 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.input().value).toBe('');
     await d.select('タブの会話');
     expect(d.input().value).toBe('書きかけ');
+  });
+
+  describe('添付（Issue #2717）', () => {
+    const MB = 1024 * 1024;
+    /** 中身が`mb`メガバイトの画像。`file`は元ファイルの控え。 */
+    const picture = (name: string, mb: number, hasFile = false) => ({
+      name,
+      dataUrl: `data:image/png;base64,${'A'.repeat(Math.ceil((mb * MB) / 3) * 4)}`,
+      ...(hasFile ? { file: { path: `/w/${name}`, mtimeMs: 1, size: 1 } } : {}),
+    });
+    const open = async (patch: object = {}, options: { browser?: boolean } = {}) => {
+      const d = await openList(options);
+      const other = tabRow({ key: 'session:antigravity:w1:a2', threadId: 'a2', title: '別の会話' });
+      await d.show(tabRow(patch), other);
+      await d.select('タブの会話');
+      const last = (type: string) => d.posted.filter((m) => m.type === type).at(-1);
+      const answer = (type: string, result: object) =>
+        d.deliver({ type: 'reply', seq: last(type)?.seq, ok: true, ...result });
+      const attach = async (...attachments: object[]) => {
+        await d.click('添付…');
+        await answer('pickAttachments', { attachments });
+      };
+      const names = () =>
+        [...d.document.querySelectorAll('[data-attachment] button')].map((b) =>
+          b.getAttribute('aria-label')?.replace('を外す', ''),
+        );
+      const panel = () => d.document.querySelector('.attachment-retry');
+      const toggle = async (index: number) => {
+        panel()?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[index]?.click();
+        await tick();
+      };
+      const clickRetry = async () => {
+        panel()?.querySelector<HTMLButtonElement>('.btn.primary')?.click();
+        await tick();
+      };
+      const sentNames = () =>
+        (d.sent().at(-1)?.attachments as { name: string }[] | undefined)?.map((a) => a.name);
+      return { ...d, answer, attach, names, panel, toggle, clickRetry, sentNames };
+    };
+
+    it('本文と画像を送り、送れたら両方を下書きから消す', async () => {
+      const d = await open();
+      await d.attach(picture('a.png', 1, true));
+      await d.type('見て');
+      await d.click('送信（画像1枚）');
+      // 元ファイルの控えと画面だけのidは送らない
+      expect(d.sent()[0]?.attachments).toEqual([
+        { name: 'a.png', dataUrl: picture('a.png', 1).dataUrl },
+      ]);
+      await d.reply({ ok: true });
+      expect([d.input().value, d.names()]).toEqual(['', []]);
+    });
+
+    it('上限を超えたら送らず、1つ外すと残り2つを元の順で送る', async () => {
+      const d = await open();
+      await d.attach(picture('a.png', 4), picture('b.png', 4), picture('c.png', 4));
+      await d.type('比べて');
+      await d.click('送信（画像3枚）');
+      expect(d.sent()).toHaveLength(0);
+      expect(d.panel()?.textContent).toContain('合計 10.0MB までです');
+      await d.toggle(1);
+      await d.clickRetry();
+      expect(d.sent()[0]?.text).toBe('比べて');
+      expect(d.sentNames()).toEqual(['a.png', 'c.png']);
+      await d.reply({ ok: true });
+      expect([d.input().value, d.names(), d.panel()]).toEqual(['', [], null]);
+    });
+
+    it('送り直しが断られたら、本文と添付をすべて残して理由を出す', async () => {
+      const d = await open();
+      await d.attach(picture('a.png', 4), picture('b.png', 4), picture('c.png', 4));
+      await d.type('比べて');
+      await d.click('送信（画像3枚）');
+      await d.toggle(0);
+      await d.clickRetry();
+      await d.reply({ ok: false, error: '応答中です' });
+      expect(d.panel()?.textContent).toContain('応答中です');
+      expect([d.input().value, d.names()]).toEqual(['比べて', ['a.png', 'b.png', 'c.png']]);
+    });
+
+    it('元のファイルが変わっていたら送らずに選び直しを求め、それを外せば送れる', async () => {
+      const d = await open();
+      await d.attach(
+        picture('a.png', 6, true),
+        picture('b.png', 1, true),
+        picture('c.png', 1, true),
+      );
+      await d.type('見て');
+      await d.click('送信（画像3枚）');
+      await d.clickRetry();
+      await d.answer('checkAttachmentFiles', { changedFiles: ['/w/b.png'] });
+      expect(d.sent()).toHaveLength(0);
+      expect(d.panel()?.textContent).toContain('元のファイルが変わりました');
+      await d.toggle(1);
+      await d.clickRetry();
+      await d.answer('checkAttachmentFiles', { changedFiles: [] });
+      expect(d.sentNames()).toEqual(['c.png']);
+    });
+
+    it('送信の結果を待つ間に足した画像は、送れた後も下書きに残す', async () => {
+      const d = await open();
+      await d.click('添付…');
+      const picking = d.posted.filter((m) => m.type === 'pickAttachments').at(-1);
+      await d.attach(picture('a.png', 1));
+      await d.type('見て');
+      await d.click('送信（画像1枚）');
+      await d.deliver({
+        type: 'reply',
+        seq: picking?.seq,
+        ok: true,
+        attachments: [picture('late.png', 1)],
+      });
+      await d.reply({ ok: true });
+      expect([d.input().value, d.names()]).toEqual(['', ['late.png']]);
+    });
+
+    it('元のファイルを確かめる間に行を移って書き換えたら、送り直さない', async () => {
+      const d = await open();
+      await d.attach(picture('a.png', 6, true), picture('b.png', 1, true));
+      await d.type('見て');
+      await d.click('送信（画像2枚）');
+      await d.clickRetry();
+      await d.select('別の会話');
+      await d.select('タブの会話');
+      await d.type('書き換えた');
+      await d.answer('checkAttachmentFiles', { changedFiles: [] });
+      expect(d.sent()).toHaveLength(0);
+      expect([d.input().value, d.names()]).toEqual(['書き換えた', ['a.png', 'b.png']]);
+    });
+
+    it('結果を待つ間に行を移って戻ったとき、同じ内容は同じ操作IDで送り、添付だけ変えたら断る', async () => {
+      const d = await open();
+      await d.attach(picture('a.png', 1), picture('b.png', 1));
+      await d.type('見て');
+      await d.click('送信（画像2枚）');
+      await d.select('別の会話');
+      await d.select('タブの会話');
+      await d.click('送信（画像2枚）');
+      expect(d.sent()).toHaveLength(2);
+      expect(d.sent()[1]?.operationId).toBe(d.sent()[0]?.operationId);
+      await d.select('別の会話');
+      await d.select('タブの会話');
+      d.document.querySelector<HTMLButtonElement>('[aria-label="b.pngを外す"]')?.click();
+      await tick();
+      await d.click('送信（画像1枚）');
+      expect(d.sent()).toHaveLength(2);
+      expect(d.detail()?.textContent).toContain('同じ本文の送信の結果を待っています');
+    });
+
+    describe('貼り付け', () => {
+      const paste = async (d: Awaited<ReturnType<typeof open>>) => {
+        const { window } = d.dom;
+        const file = new window.File(['x'], '貼付.png', { type: 'image/png' });
+        const event = new window.Event('paste', { bubbles: true, cancelable: true });
+        Object.assign(event, {
+          clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+        });
+        d.input().dispatchEvent(event);
+      };
+
+      it('読み取りが終わるまで送らず、終われば画像と一緒に送る', async () => {
+        const d = await open();
+        await d.type('見て');
+        await paste(d);
+        d.button('送信')?.click();
+        expect(d.sent()).toHaveLength(0);
+        await vi.waitFor(async () => {
+          await tick();
+          expect(d.names()).toEqual(['貼付.png']);
+        });
+        expect(d.detail()?.textContent).toContain('貼り付けた画像を読み込んでいます');
+        await d.click('送信（画像1枚）');
+        expect(d.sentNames()).toEqual(['貼付.png']);
+      });
+
+      it('読み取りの間に別の行へ移って戻っても、終わるまで送らない', async () => {
+        const d = await open();
+        // 読み取りの終わりを、行を移って戻った後まで遅らせる
+        const readers: { onload: (() => void) | null; result: string }[] = [];
+        d.dom.window.FileReader = class {
+          onload = null;
+          result = 'data:image/png;base64,eA==';
+          readAsDataURL() {
+            readers.push(this);
+          }
+        } as never;
+        await d.type('見て');
+        await paste(d);
+        await d.select('別の会話');
+        await d.select('タブの会話');
+        await d.click('送信');
+        expect(d.sent()).toHaveLength(0);
+        readers[0]?.onload?.();
+        await tick();
+        await d.click('送信（画像1枚）');
+        expect(d.sentNames()).toEqual(['貼付.png']);
+      });
+
+      it('読み取りに失敗したら理由を出し、本文だけで送れる', async () => {
+        const d = await open();
+        d.dom.window.FileReader = class {
+          onerror: (() => void) | null = null;
+          error = new Error('壊れています');
+          readAsDataURL() {
+            this.onerror?.();
+          }
+        } as never;
+        await d.type('見て');
+        await paste(d);
+        await tick();
+        expect(d.detail()?.textContent).toContain('壊れています');
+        await d.click('送信');
+        expect(d.sent()).toHaveLength(1);
+        expect(d.sentNames()).toBeUndefined();
+      });
+
+      it('画像を受け取れない会話では、添えずに理由を出す', async () => {
+        const d = await open({ tab: { ...tabRow().tab, acceptsImages: false } });
+        await paste(d);
+        await tick();
+        expect(d.names()).toEqual([]);
+        expect(d.detail()?.textContent).toContain('この会話は画像を受け取れません');
+      });
+    });
+
+    it('応答中は送らず、本文と添付を残す', async () => {
+      const d = await open({ activity: 'running' });
+      await d.attach(picture('a.png', 1));
+      await d.type('見て');
+      await d.click('待ち行列へ入れる');
+      expect(d.sent()).toHaveLength(0);
+      expect(d.detail()?.textContent).toContain('応答中は画像を付けて送れません');
+      expect([d.input().value, d.names()]).toEqual(['見て', ['a.png']]);
+    });
+
+    it('画像を受け取れない会話では、理由を付けて選べなくする', async () => {
+      const d = await open({ tab: { ...tabRow().tab, acceptsImages: false } });
+      expect(d.button('添付…')?.disabled).toBe(true);
+      expect(d.button('添付…')?.title).toContain('画像を受け取れません');
+    });
+
+    it('選んでいる間に別の行へ移っても、選んだ会話の添付になる', async () => {
+      const d = await open();
+      await d.click('添付…');
+      await d.select('別の会話');
+      await d.answer('pickAttachments', { attachments: [picture('a.png', 1)], paths: ['/w/b.md'] });
+      expect(d.names()).toEqual([]);
+      await d.select('タブの会話');
+      expect(d.names()).toEqual(['a.png']);
+      expect(d.document.body.textContent).toContain('画像以外は添えられません（b.md）');
+    });
+
+    it('打ち切った送信は、添付が同じなら同じ操作IDで、変えたら別のIDで送る', async () => {
+      const d = await open();
+      await d.attach(picture('a.png', 1), picture('b.png', 1));
+      await d.type('見て');
+      await d.click('送信（画像2枚）');
+      await tick(61_000);
+      await d.click('送信（画像2枚）');
+      expect(d.sent()[1]?.operationId).toBe(d.sent()[0]?.operationId);
+      await tick(61_000);
+      await d.click('外す');
+      await d.click('送信（画像1枚）');
+      expect(d.sent()[2]?.operationId).not.toBe(d.sent()[0]?.operationId);
+    });
   });
 
   describe('定型文の挿入（Issue #2715）', () => {

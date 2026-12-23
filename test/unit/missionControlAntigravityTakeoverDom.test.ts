@@ -45,6 +45,7 @@ const tabRow = (patch: object = {}) => ({
     queued: 0,
     isStopping: false,
     hasInterrupt: false,
+    acceptsImages: true,
     turnsRevision: 0,
   },
   ...patch,

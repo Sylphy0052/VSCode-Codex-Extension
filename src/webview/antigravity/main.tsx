@@ -7,6 +7,7 @@ import { render } from 'preact';
 import { useState, useRef, useEffect } from 'preact/hooks';
 import {
   BRANCH_TEXT_LIMIT,
+  withImageNote,
   type Choice,
   type Event as ChatEvent,
   type State,
@@ -479,7 +480,7 @@ function App() {
         case 'sent':
           follow.current = true;
           setStatus('');
-          entries.push({ type: 'chunk', role: 'user', text: m.text });
+          entries.push({ type: 'chunk', role: 'user', text: withImageNote(m.text, m.images) });
           split = true;
           break;
         case 'image':
