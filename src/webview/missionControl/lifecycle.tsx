@@ -11,7 +11,7 @@ import {
   HistoryPreview,
   useHistoryBodySearch,
 } from './historySearch';
-import { ConversationTreeView, useLineageNav } from './conversationTreeView';
+import { LineageTimelineView, useLineageNav } from './lineageTimelineView';
 import { ProviderIcon } from './icons';
 import {
   LOCAL_MODEL_STATUS_LABELS,
@@ -799,10 +799,11 @@ export function HistoryDialog(props: {
           <p class="empty">一致する履歴はありません。</p>
         ) : null}
         {treeRoot === undefined ? null : (
-          <ConversationTreeView
+          <LineageTimelineView
             key={treeRoot}
             bridge={bridge}
             root={treeRoot}
+            focus={lineage.focus}
             items={items}
             omitted={state.status === 'ok' ? state.omitted : 0}
             saved={lineage.saved(treeRoot)}
@@ -811,7 +812,11 @@ export function HistoryDialog(props: {
               setError(undefined);
               setFocus({ ref, widened: false });
             }}
-            onRemember={(view) => lineage.remember(treeRoot, view)}
+            onOpen={(item, view) => {
+              lineage.leave(treeRoot, view);
+              open(item);
+            }}
+            onError={setError}
             onClose={(view) => lineage.leave(treeRoot, view)}
           />
         )}
