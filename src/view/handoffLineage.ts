@@ -130,6 +130,8 @@ export interface TranscriptUtterances {
   startedByHandoff?: boolean;
   /** transcriptを最後まで読めなかったときの理由。集めた発話は全件ではない。 */
   readError?: string;
+  /** 途中経過（Codexのcommentary）を除いた、最後の応答の1件。最後の応答も求めて読んだときだけ持つ。 */
+  lastAnswer?: string;
 }
 
 /**
@@ -390,12 +392,14 @@ function createAccumulator(isAutoSent: AutoSentMatcher) {
   let pending: ExtractedUtterance | undefined;
   let parent: LineageRef | undefined;
   let startedByHandoff = false;
+  let lastAnswer: string | undefined;
   return {
-    assistant(text: string, at: string | undefined): void {
+    assistant(text: string, at: string | undefined, commentary = false): void {
       const trimmed = text.trim();
       if (trimmed === '') {
         return;
       }
+      if (!commentary) lastAnswer = trimmed;
       pending =
         pending === undefined
           ? { role: 'assistant', at, text: detach(trimmed), auto: false }
@@ -429,6 +433,9 @@ function createAccumulator(isAutoSent: AutoSentMatcher) {
         items: includeLastAnswer && pending ? [...items, pending] : items,
         parent,
         startedByHandoff,
+        ...(includeLastAnswer && lastAnswer !== undefined
+          ? { lastAnswer: detach(lastAnswer) }
+          : {}),
       };
     },
   };
@@ -520,7 +527,11 @@ function createCodexUtteranceCollector(isAutoSent: AutoSentMatcher): UtteranceCo
       }
       const at = str(entry['timestamp']);
       if (payload['role'] === 'assistant') {
-        acc.assistant(textOf(payload['content'], ['text', 'output_text']), at);
+        acc.assistant(
+          textOf(payload['content'], ['text', 'output_text']),
+          at,
+          payload['phase'] === 'commentary',
+        );
       } else if (payload['role'] === 'user') {
         const text = textOf(payload['content'], ['text', 'input_text']).replace(/^\s+/u, '');
         if (!CODEX_INJECTED_USER_TEXT.test(text) && !CODEX_INJECTED_SKILL.test(text)) {
@@ -550,6 +561,7 @@ export async function readTranscriptUtterances(
   transcriptPath: string,
   source: AutoSentMatcher | 'history' = NO_AUTO_SENT,
   strict = false,
+  includeLastAnswer = source === 'history',
 ): Promise<TranscriptUtterances> {
   const collector = createUtteranceCollector(
     provider,
@@ -568,8 +580,26 @@ export async function readTranscriptUtterances(
     rl.close();
     stream.destroy();
   }
-  const result = collector.result(source === 'history');
+  const result = collector.result(includeLastAnswer);
   return readError === undefined ? result : { ...result, readError };
+}
+
+/** 拡張機能・CLI・別セッションが送った文と、節目の開始文を除いた、最初の人の発話（Issue #2742）。 */
+export function firstHumanRequest(
+  items: Iterable<{ text: string; source: UtteranceSource }>,
+): string | undefined {
+  for (const item of items) {
+    const text = item.text.trim();
+    if (
+      text !== '' &&
+      effectiveSource(item) === 'human' &&
+      text !== LIMIT_AUTO_RESUME_INSTRUCTION &&
+      !MILESTONE_PROMPT.test(text)
+    ) {
+      return text;
+    }
+  }
+  return undefined;
 }
 
 function idNumber(id: string): number {
@@ -747,7 +777,7 @@ function* snapshotLines(records: readonly LineageRecord[]): Generator<string> {
   }
 }
 
-const TRIGGER_LABEL: Record<HandoffTrigger['kind'], string> = {
+export const TRIGGER_LABEL: Record<HandoffTrigger['kind'], string> = {
   manual: '手動',
   threshold: 'コンテキスト残量の閾値',
   compactBoundary: '自動圧縮',

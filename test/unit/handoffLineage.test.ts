@@ -267,6 +267,27 @@ describe('readTranscriptUtterances', () => {
     expect(history.items.map((item) => item.text)).toEqual(['最後の応答']);
   });
 
+  it('途中経過を除いた最後の応答を1件だけ返し、途中経過しか無ければ返さない（Issue #2742）', async () => {
+    const p = join(dir, 'last.jsonl');
+    const codex = (text: string, phase?: string) =>
+      j({
+        type: 'response_item',
+        payload: { type: 'message', role: 'assistant', phase, content: [{ type: 'text', text }] },
+      });
+    const read = () => readTranscriptUtterances('codex', p, 'history');
+    await writeFile(p, [codex('調べます', 'commentary')].join('\n'), 'utf8');
+    expect((await read()).lastAnswer).toBeUndefined();
+    await writeFile(
+      p,
+      [codex('1つ目', 'final_answer'), codex('2つ目'), codex('次を調べます', 'commentary')].join(
+        '\n',
+      ),
+      'utf8',
+    );
+    expect((await read()).lastAnswer).toBe('2つ目');
+    expect((await readTranscriptUtterances('codex', p)).lastAnswer).toBeUndefined();
+  });
+
   it('読めなければreadErrorを付ける', async () => {
     const r = await readTranscriptUtterances('claude', join(dir, 'missing.jsonl'));
     expect(r.readError).toBeTypeOf('string');

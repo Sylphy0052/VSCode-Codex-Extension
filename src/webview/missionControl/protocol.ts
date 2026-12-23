@@ -1127,6 +1127,35 @@ export interface McLineageEdge {
 }
 
 /**
+ * 年表の1項目の文（Issue #2742）。過去の会話から取った外部由来のテキストなので、文字列として
+ * 描くだけにする。資格情報らしい文字列は伏せてある。
+ */
+export interface McLineageText {
+  text: string;
+  /** 取得元。CLIの会話記録・申し送り・系列ファイル・履歴の題名・HTML報告。 */
+  source: 'transcript' | 'note' | 'lineage' | 'title' | 'report';
+  /** 元の文の一部だけか（申し送りの抜粋、または長さの上限で切った）。 */
+  clipped: boolean;
+}
+
+/** 年表の1つの会話の項目（Issue #2742）。どこにも記録が無い項目は持たない。 */
+export interface McLineageEntry {
+  /** `<provider>:<会話ID>`。 */
+  ref: string;
+  /** 前の会話から移った時刻（ms）。 */
+  startedAt?: number | undefined;
+  /** 次の会話へ引き継いだ時刻（ms）。 */
+  endedAt?: number | undefined;
+  /** 次の会話へ引き継いだ契機。 */
+  trigger?: string | undefined;
+  request?: McLineageText | undefined;
+  answer?: McLineageText | undefined;
+  issue?: number | undefined;
+  /** 申し送りのファイル名（`handoffOpen`に渡す）。 */
+  note?: string | undefined;
+}
+
+/**
  * 履歴の本文検索の一致（Issue #2397）。`opening`は一致した行の`McOpening.generation`。抜粋は
  * 外部由来のテキストを1行に均したもの。
  */

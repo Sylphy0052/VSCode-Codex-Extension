@@ -466,6 +466,40 @@ export async function reportDataFile(dir: string): Promise<string | undefined> {
   }
 }
 
+/**
+ * 1つの会話の期間に入る、最後の会話の応答（Issue #2742）。引き継いだ会話は同じ報告を共有し、報告の
+ * 項目は会話IDを持たないため、呼び出し側が期間を絞る。読むだけで、報告は書き換えない。読めなければ
+ * `undefined`。
+ */
+export async function readReportAnswer(
+  root: string,
+  provider: string,
+  sessionId: string,
+  fromMs: number,
+  toMs: number,
+): Promise<string | undefined> {
+  try {
+    const key = sessionKey(provider, sessionId);
+    const id = (await optionalFile(join(root, key + '.link'))) ?? key;
+    if (!/^[a-f0-9]{64}$/u.test(id)) return undefined;
+    const text =
+      (await optionalFile(join(root, id, 'pending.json'))) ??
+      (await optionalFile(join(root, id, 'source.json')));
+    const source: unknown = text === undefined ? undefined : JSON.parse(text);
+    if (!isChange(source)) return undefined;
+    return source.events
+      .filter((event) => event.id.startsWith('chat:'))
+      .map((event) => ({ at: Date.parse(event.at), result: event.result }))
+      .filter(({ at, result }) => at >= fromMs && at <= toMs && result.trim() !== '')
+      .reduce<{ at: number; result: string } | undefined>(
+        (last, event) => (last === undefined || event.at >= last.at ? event : last),
+        undefined,
+      )?.result;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readQueue(dir: string) {
   const files = (await readdir(dir)).filter((name) => queuedFile.test(name));
   const changes: Change[] = [];

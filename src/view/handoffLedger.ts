@@ -216,7 +216,7 @@ async function readHead(path: string, bytes: number): Promise<string> {
   }
 }
 
-async function forEachLimit<T>(
+export async function forEachLimit<T>(
   items: readonly T[],
   limit: number,
   run: (item: T) => Promise<void>,
