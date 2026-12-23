@@ -1,10 +1,14 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -179,6 +183,91 @@ describe('pinVerifiedAgy', () => {
     });
     expect(result.ok).toBe(false);
     expect(!result.ok && result.message).toContain(`この環境（${PLATFORM}）`);
+  });
+
+  describe('古い写しの片付け', () => {
+    const VERSIONS = ['1.6.1', '1.6.2', '1.6.3', '1.6.4'];
+    const verified = VERSIONS.map((version) => verifiedOf(version, `body-${version}`));
+
+    /** 指定した版の写しを置く。中身は確かめたファイルと同じにする。 */
+    function withCopies(versions: readonly string[]): { dir: string; binDir: string } {
+      const dir = scratch();
+      const binDir = join(dir, 'bin');
+      for (const version of versions) {
+        const copy = join(binDir, version);
+        mkdirSync(copy, { recursive: true });
+        writeFileSync(join(copy, 'agy'), `body-${version}`);
+        const sha256 = createHash('sha256').update(`body-${version}`).digest('hex');
+        writeFileSync(join(copy, 'record.json'), JSON.stringify({ version, sha256 }));
+      }
+      return { dir, binDir };
+    }
+
+    const idle = { verified, platform: PLATFORM, runningFiles: () => Promise.resolve([]) };
+
+    it('新しい版へ切り替えると、直前の1版を残して、それより古い写しを消す', async () => {
+      const { dir, binDir } = withCopies(['1.6.1', '1.6.2', '1.6.3']);
+      const result = await pinVerifiedAgy(userAgy(dir, 'body-1.6.4'), binDir, idle);
+      expect(result).toEqual({ ok: true, file: join(binDir, '1.6.4', 'agy'), version: '1.6.4' });
+      expect(readdirSync(binDir).sort()).toEqual(['1.6.3', '1.6.4']);
+    });
+
+    it('間の版の写しが無ければ、残っている中で最も新しい古い版を残す', async () => {
+      const { dir, binDir } = withCopies(['1.6.1', '1.6.4']);
+      await pinVerifiedAgy(userAgy(dir, 'unknown'), binDir, idle);
+      expect(readdirSync(binDir).sort()).toEqual(['1.6.1', '1.6.4']);
+    });
+
+    it('使う版より新しい写しと、一覧に無いフォルダーは残す', async () => {
+      const { dir, binDir } = withCopies(['1.6.1', '1.6.2', '1.6.3', '1.6.4', '1.7.0']);
+      const result = await pinVerifiedAgy(userAgy(dir, 'body-1.6.3'), binDir, idle);
+      expect(result.ok && result.version).toBe('1.6.3');
+      expect(readdirSync(binDir).sort()).toEqual(['1.6.2', '1.6.3', '1.6.4', '1.7.0']);
+    });
+
+    it('動いているプロセスがある写しは残し、ほかの古い写しは消す', async () => {
+      const { dir, binDir } = withCopies(['1.6.1', '1.6.2', '1.6.3', '1.6.4']);
+      const running = join(realpathSync(binDir), '1.6.1', 'agy');
+      await pinVerifiedAgy(userAgy(dir, 'unknown'), binDir, {
+        ...idle,
+        runningFiles: () => Promise.resolve([running]),
+      });
+      expect(readdirSync(binDir).sort()).toEqual(['1.6.1', '1.6.3', '1.6.4']);
+    });
+
+    it('使用中か調べられなければ、どれも消さない', async () => {
+      const { dir, binDir } = withCopies(VERSIONS);
+      const result = await pinVerifiedAgy(userAgy(dir, 'unknown'), binDir, {
+        ...idle,
+        runningFiles: () => Promise.resolve(undefined),
+      });
+      expect(result.ok).toBe(true);
+      expect(readdirSync(binDir).sort()).toEqual(VERSIONS);
+    });
+
+    it.runIf(process.platform === 'linux')(
+      '実際に動いているプロセスを見つけ、終わった後の起動で消す',
+      async () => {
+        const { dir, binDir } = withCopies(VERSIONS);
+        const copy = join(binDir, '1.6.1', 'agy');
+        copyFileSync('/bin/sleep', copy);
+        chmodSync(copy, 0o700);
+        const child = spawn(copy, ['60']);
+        const deps = { verified, platform: PLATFORM };
+        const user = userAgy(dir, 'unknown');
+        try {
+          await once(child, 'spawn');
+          await pinVerifiedAgy(user, binDir, deps);
+          expect(readdirSync(binDir).sort()).toEqual(['1.6.1', '1.6.3', '1.6.4']);
+        } finally {
+          const exited = once(child, 'exit');
+          child.kill('SIGKILL');
+          await exited;
+        }
+        await pinVerifiedAgy(user, binDir, deps);
+        expect(readdirSync(binDir).sort()).toEqual(['1.6.3', '1.6.4']);
+      },
+    );
   });
 
   it('写しが確かめたファイルと合わなければ、記録が書き換えられていても断る', async () => {
