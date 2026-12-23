@@ -862,6 +862,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       );
       this.cancelLimitAutoResume(entry);
       this.noteUserAction(entry);
+      this.webGptToolRequests.noteDiscussionStarted(entry);
       if (doneCheck === undefined) {
         await entry.session.send(prompt, this.configFor(entry));
         this.reportActivity(entry, prompt);
@@ -5148,6 +5149,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           return;
         }
         this.noteUserSendAfterHandoff(entry);
+        this.webGptToolRequests.noteUserSend(entry);
         if (entry.session.getState().restore !== undefined) {
           return;
         }

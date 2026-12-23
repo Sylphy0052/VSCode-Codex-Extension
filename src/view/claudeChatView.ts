@@ -2396,6 +2396,7 @@ export class ClaudeChatViewManager
       );
       this.cancelLimitAutoResume(entry);
       this.noteUserAction(entry);
+      this.webGptToolRequests.noteDiscussionStarted(entry);
       if (doneCheck === undefined) {
         this.dispatch(entry, prompt);
       } else {
@@ -7082,6 +7083,7 @@ export class ClaudeChatViewManager
           return;
         }
         this.noteUserSendAfterHandoff(entry);
+        this.webGptToolRequests.noteUserSend(entry);
         this.cancelLimitAutoResume(entry);
         // 人が自分で送り直したら、中断で止めていた自動再開も再び有効にする（Issue #1202）
         this.clearLimitAutoResumeSuppression(entry);
