@@ -1120,6 +1120,10 @@ export interface McLineageEdge {
   parent: string;
   child: string;
   kind: 'handoff' | 'fork';
+  /** 引き継いだ・分岐した時刻（ms）。CLIが報告した分岐元には無い。 */
+  at?: number | undefined;
+  /** 作り直しで放棄した引き継ぎ先（Issue #2742）。 */
+  abandoned?: true | undefined;
 }
 
 /**

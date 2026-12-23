@@ -73,24 +73,26 @@ export async function collectLineage(
   let partial = false;
   /**
    * 関係を登録し、`peer`をたどり先に積む。自分自身への関係は捨てる。関係が上限に達したら
-   * 新しい関係は足さず、打ち切ったことにする。
+   * 新しい関係は足さず、打ち切ったことにする。同じ関係は親と子の両方の記録から来るので、片方にしか
+   * 無い項目（作り直しの印は親だけ）を足し合わせる。
    */
-  const link = (
-    parent: string,
-    child: string,
-    kind: McLineageEdge['kind'],
-    peer: string,
-    next: string[],
-  ): void => {
-    if (parent === child) return;
-    const key = `${kind}\n${parent}\n${child}`;
-    if (!edges.has(key)) {
-      if (edges.size >= maxEdges) {
-        truncated = true;
-        return;
-      }
-      edges.set(key, { parent, child, kind });
+  const link = (edge: McLineageEdge, peer: string, next: string[]): void => {
+    if (edge.parent === edge.child) return;
+    const key = `${edge.kind}\n${edge.parent}\n${edge.child}`;
+    const known = edges.get(key);
+    if (known === undefined && edges.size >= maxEdges) {
+      truncated = true;
+      return;
     }
+    const at = edge.at ?? known?.at;
+    const abandoned = edge.abandoned ?? known?.abandoned;
+    edges.set(key, {
+      parent: edge.parent,
+      child: edge.child,
+      kind: edge.kind,
+      ...(at === undefined ? {} : { at }),
+      ...(abandoned === undefined ? {} : { abandoned }),
+    });
     next.push(peer);
   };
   /** 1つの会話から読む関係を上限で切る。 */
@@ -105,20 +107,24 @@ export async function collectLineage(
     if ((provider === 'claude' || provider === 'codex') && isValidSessionId(id)) {
       const links = await sources.relations(id);
       if (links.partial === true) partial = true;
-      for (const { provider: by, peer, kind } of capped(links.parents)) {
+      for (const { provider: by, peer, kind, at } of capped(links.parents)) {
         if (by !== provider || !isValidSessionId(peer)) continue;
         const parent = `${provider}:${peer}`;
-        link(parent, ref, kind, parent, next);
+        link({ parent, child: ref, kind, at }, parent, next);
       }
-      for (const { provider: by, peer, kind } of capped(links.children)) {
+      for (const { provider: by, peer, kind, at, abandoned } of capped(links.children)) {
         if (by !== provider || !isValidSessionId(peer)) continue;
         const child = `${provider}:${peer}`;
-        link(ref, child, kind, child, next);
+        link({ parent: ref, child, kind, at, abandoned }, child, next);
       }
     }
     const forkParent = forks.parentOf.get(ref);
-    if (forkParent !== undefined) link(forkParent, ref, 'fork', forkParent, next);
-    for (const child of forks.childrenOf.get(ref) ?? []) link(ref, child, 'fork', child, next);
+    if (forkParent !== undefined) {
+      link({ parent: forkParent, child: ref, kind: 'fork' }, forkParent, next);
+    }
+    for (const child of forks.childrenOf.get(ref) ?? []) {
+      link({ parent: ref, child, kind: 'fork' }, child, next);
+    }
     for (const peer of next) {
       if (visited.has(peer)) continue;
       if (visited.size >= max) {
