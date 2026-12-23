@@ -1,4 +1,4 @@
-import type { ChatState } from '../appserver/chatState';
+import type { ChatItem, ChatState } from '../appserver/chatState';
 import { proseLines, stripLineDecoration } from './handoff';
 
 /**
@@ -29,12 +29,30 @@ const ASKS_MID_LINE =
 /** 許可を求める問い。見出しでは、説明の見出し（「なぜ遅いのか？」）と分けるためこの形だけを拾う。 */
 const ASKS_PERMISSION =
   /(?:よい|良い|いい)(?:です)?か[。．?？]?$|(?:して|で)(?:よい|良い|いい)[?？]$/u;
+/** 見出しで方針を尋ねる問い（「この方針で進めますか？」）。「なぜ〜ますか？」は説明の見出しとみなす。 */
+const ASKS_IN_HEADING = /^(?!なぜ|どう|何|いつ|どこ).*ますか[?？]?$/u;
+/** 選択を求める問い。疑問符が無くても、行の終わりにあれば拾う。 */
+const ASKS_CHOICE = /(?:どちら|どれ|どの案|どの方).*か[。．]?$/u;
+/** これから質問を並べる前置き（「確認したいことは次の2件です」）。 */
+const ANNOUNCES_QUESTIONS =
+  /(?:確認したい|判断して(?:ほしい|いただきたい)|決めて(?:ほしい|いただきたい)|お聞きしたい)(?:こと|点)(?:は|が)[^。]*(?:次の|以下の|あります)/u;
 /** 回答を求める依頼。「再読み込みしてください」のような作業の案内は含めない。 */
 const REQUESTS_ANSWER =
-  /(?:教えて|選んで|決めて|指定して|指示して|指示を|判断して|ご?判断|返信して|返答して|回答して|答えて)(?:ください|下さい)[。．]?$/u;
+  /(?:(?:回答|返信|返答|判断|指示|選択|承認|許可)を?お願い(?:します|いたします|致します)|(?:教えて|知らせて|お知らせ|選んで|選択して|決めて|指定して|指示して|指示を|判断して|ご?判断|返信して|返答して|回答して|ご回答|ご返信|答えて)(?:ください|下さい))[。．]?$/u;
+/** 途中の行の依頼は、操作の手順（「一覧から選んでください」）と分けるため、問う内容があるものだけを拾う。 */
+const NAMES_WHAT_TO_ANSWER =
+  /か(?:どうか)?[をに、]?(?:ご|お)?(?:教えて|知らせ|選んで|選択|決めて|指定|指示|判断|返信|返答|回答|答えて)|判断|回答|返答|承認|許可|どちら|どれ|どの案|どの方/u;
+/** 「不明点があれば教えてください」のような結びの挨拶。 */
+const COURTESY =
+  /(?:質問|不明|疑問|問題|不具合|要望|気になる|気づ)[^。]*(?:あれば|あったら|ましたら|場合は|際は)/u;
 /** 新しいセッションへ移る案内。質問ではないので、引き継ぎを止めない（Issue #1707）。 */
 const MENTIONS_NEW_SESSION =
   /(?:新しい|新規|次の|別の?|新)(?:セッション|チャット)|\/?handoff|引き継/u;
+
+/** 行末の括弧書き。「進めるか？（推奨: 進める）」の問いを読むために落とす。 */
+const TRAILING_NOTE = /\s*(?:（[^（）]*）|\([^()]*\))[。．]?$/u;
+/** 会話へ差し込まれる、利用者の発言ではない本文の先頭。 */
+const INJECTED_MESSAGE = /^\s*<(?:task-notification|event|cross-session-message)\b/u;
 
 /** 応答に、利用者の回答が要る質問が含まれているか。 */
 export function hasUnansweredQuestion(text: string): boolean {
@@ -46,7 +64,7 @@ export function hasUnansweredQuestion(text: string): boolean {
 }
 
 function asksQuestion(line: string, next: string | undefined): boolean {
-  const prose = stripLineDecoration(line);
+  const prose = proseOf(line);
   const label = QUESTION_LABEL.exec(line);
   if (label !== null) {
     const rest = stripLineDecoration(line.slice(label[0].length));
@@ -54,39 +72,84 @@ function asksQuestion(line: string, next: string | undefined): boolean {
     return (
       content !== '' &&
       !NONE.test(content) &&
-      (rest === '' || ENDS_AS_QUESTION.test(rest) || ASKS_MID_LINE.test(rest))
+      // 見出し語があれば自問ではないので、行の途中の疑問符も問いとして扱う
+      (rest === '' ||
+        /[?？]/u.test(rest) ||
+        ENDS_AS_QUESTION.test(rest) ||
+        ASKS_MID_LINE.test(rest))
     );
   }
-  if (HEADING.test(line)) {
-    return ASKS_PERMISSION.test(prose);
-  }
-  return ENDS_WITH_QUESTION_MARK.test(prose) || ASKS_MID_LINE.test(prose.replace(QUOTED_PARTS, ''));
-}
-
-/** 最後の行は、疑問符の無い問い（「どちらにするか。」）と、回答を求める依頼も拾う。 */
-function endsAskingUser(line: string): boolean {
-  const prose = stripLineDecoration(line);
-  if (ENDS_AS_QUESTION.test(prose)) {
+  if (ANNOUNCES_QUESTIONS.test(prose)) {
     return true;
   }
-  const lastSentence = prose.split(/[。．](?=.)/u).at(-1) ?? '';
-  return REQUESTS_ANSWER.test(lastSentence) && !MENTIONS_NEW_SESSION.test(lastSentence);
+  if (HEADING.test(line)) {
+    return ASKS_PERMISSION.test(prose) || ASKS_IN_HEADING.test(prose);
+  }
+  return (
+    ENDS_WITH_QUESTION_MARK.test(prose) ||
+    ASKS_MID_LINE.test(prose.replace(QUOTED_PARTS, '')) ||
+    ASKS_CHOICE.test(prose) ||
+    // 「進めてよいですか（推奨: はい）」は、括弧書きを落とすと「か」で終わる
+    (prose !== stripLineDecoration(line) && ENDS_AS_QUESTION.test(prose)) ||
+    (requestsAnswer(prose) && NAMES_WHAT_TO_ANSWER.test(lastSentenceOf(prose)))
+  );
+}
+
+function proseOf(line: string): string {
+  return stripLineDecoration(stripLineDecoration(line).replace(TRAILING_NOTE, ''));
+}
+
+function lastSentenceOf(prose: string): string {
+  return prose.split(/[。．](?=.)/u).at(-1) ?? '';
+}
+
+function requestsAnswer(prose: string): boolean {
+  const sentence = lastSentenceOf(prose);
+  return (
+    REQUESTS_ANSWER.test(sentence) &&
+    !MENTIONS_NEW_SESSION.test(sentence) &&
+    !COURTESY.test(sentence)
+  );
+}
+
+/** 最後の行は、疑問符の無い問い（「進めるか。」）と、回答を求める依頼を広く拾う。 */
+function endsAskingUser(line: string): boolean {
+  const prose = proseOf(line);
+  return ENDS_AS_QUESTION.test(prose) || requestsAnswer(prose);
+}
+
+/** 承認・問い合わせが未応答で残っているか。 */
+export function hasPendingRequest(state: Pick<ChatState, 'approvals' | 'prompts'>): boolean {
+  return state.approvals.length > 0 || state.prompts.length > 0;
 }
 
 /**
- * 利用者の回答・承認を待っているか。待っている間は、契機を問わず自動引き継ぎを始めない。
+ * 利用者がまだ答えていない質問を含む応答のID。無ければ `undefined`。
  *
- * 質問の後に利用者の発言があれば、回答済みとして扱う。
+ * ターンが終わるたびに呼び、前回の戻り値を `knownId` に渡す。質問の後にバックグラウンド処理の
+ * 完了などで応答が増えても、利用者が発言するまでは同じ質問を待ち続ける。ターンの途中の応答まで
+ * さかのぼって調べないのは、作業中の自問を質問と読み違えないため。
  */
-export function isAwaitingUser(state: Pick<ChatState, 'approvals' | 'prompts' | 'items'>): boolean {
-  if (state.approvals.length > 0 || state.prompts.length > 0) {
-    return true;
+export function findOpenQuestionId(
+  items: readonly ChatItem[],
+  knownId?: string,
+): string | undefined {
+  const lastReply = items.map(isUserReply).lastIndexOf(true);
+  const answers = items
+    .slice(lastReply + 1)
+    .filter((item) => item.kind === 'agentMessage' && item.text.trim() !== '');
+  if (knownId !== undefined && answers.some((item) => item.id === knownId)) {
+    return knownId;
   }
-  const last = state.items
-    .filter(
-      (item) =>
-        item.kind === 'userMessage' || (item.kind === 'agentMessage' && item.text.trim() !== ''),
-    )
-    .at(-1);
-  return last?.kind === 'agentMessage' && hasUnansweredQuestion(last.text);
+  const last = answers.at(-1);
+  return last !== undefined && hasUnansweredQuestion(last.text) ? last.id : undefined;
+}
+
+function isUserReply(item: ChatItem): boolean {
+  return item.kind === 'userMessage' && !INJECTED_MESSAGE.test(item.text);
+}
+
+/** 直前の応答のID。Reflexが本文を回答待ちと判定したとき、待つ対象として控える。 */
+export function lastAnswerId(items: readonly ChatItem[]): string | undefined {
+  return items.filter((item) => item.kind === 'agentMessage' && item.text.trim() !== '').at(-1)?.id;
 }

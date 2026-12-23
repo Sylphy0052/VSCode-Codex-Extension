@@ -1582,7 +1582,7 @@ export interface SafeBoundaryGateInput {
    *
    * `pendingPrompts` が数えるのは `ask_user` のような**構造化された**問い合わせだけで、
    * 地の文での「この方針で進めてよいか」は数に入らない。回答待ちのまま引き継ぐと、新
-   * セッションが質問を申し送りと読んで勝手に実行する。判定は `endsWithUserQuestion`。
+   * セッションが質問を申し送りと読んで勝手に実行する。
    */
   awaitingUserAnswer: boolean;
   /** 送信待ちで積まれている指示の件数。 */

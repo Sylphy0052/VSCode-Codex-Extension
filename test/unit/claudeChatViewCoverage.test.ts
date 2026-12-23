@@ -2525,6 +2525,10 @@ describe('引き継ぎの失敗系と後始末', () => {
   const handoffStore = (): ClaudeSessionStore =>
     fakeStore({ resolveTranscriptPath: async () => TRANSCRIPT });
 
+  const userLine = (uuid: string, text: string): string =>
+    `${JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
+  const resultLine = `${JSON.stringify({ type: 'result' })}\n`;
+
   const assistantTextLine = (uuid: string, text: string): string =>
     `${JSON.stringify({
       type: 'assistant',
@@ -2615,6 +2619,47 @@ describe('引き継ぎの失敗系と後始末', () => {
     await first;
     // 新しいタブは1枚だけ増える
     expect(__mock.createdPanels).toHaveLength(2);
+  });
+
+  it.each([
+    ['質問が届いたら新しいタブを開かない', '進めてよいか？', false],
+    ['質問の無い応答なら続ける', 'テストが終わった。', true],
+  ])('自動引き継ぎの準備中に%s（Issue #2727）', async (_name, text, opens) => {
+    let release: (path: string) => void = () => undefined;
+    const { sessions } = stubStartCapturing();
+    const manager = createManager({
+      store: fakeStore({
+        resolveTranscriptPath: () =>
+          new Promise<string>((resolve) => {
+            release = resolve;
+          }),
+      }),
+    });
+    const id = await openSession(manager);
+    const open = vi.spyOn(manager, 'openNew').mockResolvedValue(undefined);
+    await manager.simulateWebviewMessage(id, { type: 'autoHandoff', on: true });
+    await manager.simulateWebviewMessage(id, { type: 'autoHandoffAutoApprove', on: true });
+    const session = sessions[0]!;
+    session.receive(
+      initLine('s1') +
+        userLine('u1', '作って') +
+        assistantTextLine('a1', '作りました') +
+        resultLine,
+    );
+    (session as unknown as { update(next: unknown): void }).update({
+      ...session.getState(),
+      context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+    });
+    await flush();
+    session.receive(assistantTextLine('a-bg', text) + resultLine);
+    release(TRANSCRIPT);
+
+    const cancelled = (): boolean =>
+      JSON.stringify(session.getState().items).includes('準備中に質問が届いたため');
+    await vi.waitFor(() => expect(cancelled() || open.mock.calls.length > 0).toBe(true));
+    await flush();
+    expect(open.mock.calls.length > 0).toBe(opens);
+    expect(cancelled()).toBe(!opens);
   });
 
   it('引き継ぎ先のタブを開けなければ、旧タブを残して失敗を知らせる', async () => {
@@ -3148,9 +3193,18 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
       stage: { 区切り: 0.12, 判断待ち: 0.88, 途中: 0 },
     });
 
-    const { requestHandoff } = await finishedTurn({ reflex: true });
+    const { requestHandoff, sessions } = await finishedTurn({ reflex: true });
 
     await vi.waitFor(() => expect(judgeHandoffBoundary).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(requestHandoff).not.toHaveBeenCalled();
+
+    // 同じ応答のまま、後から残量が閾値以下になっても始めない
+    const session = sessions[0]!;
+    (session as unknown as { update(next: unknown): void }).update({
+      ...session.getState(),
+      context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+    });
     await flush();
     expect(requestHandoff).not.toHaveBeenCalled();
   });
@@ -3178,6 +3232,12 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
     await flush();
     expect(requestHandoff).not.toHaveBeenCalled();
     expect(notices()).toBe(1);
+
+    // バックグラウンド処理の完了などで、利用者の発言が無いまま応答が増えても待ち続ける
+    session.receive(assistantLine('a-bg', 'テストが終わりました') + resultLine);
+    setContext(91);
+    await flush();
+    expect(requestHandoff).not.toHaveBeenCalled();
 
     session.receive(userLine('u2', '進めて') + assistantLine('a2', '終わりました') + resultLine);
     setContext(92);

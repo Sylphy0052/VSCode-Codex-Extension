@@ -303,7 +303,7 @@ import {
   judgeHandoffBoundary,
   type HandoffReflexSettings,
 } from './handoffBoundaryReflex';
-import { hasUnansweredQuestion, isAwaitingUser } from './unansweredQuestion';
+import { findOpenQuestionId, hasPendingRequest, lastAnswerId } from './unansweredQuestion';
 import { createHandoffAcceptanceJudge } from './handoffAcceptanceReflex';
 import {
   chooseHandoffModelSettings,
@@ -572,6 +572,8 @@ interface ChatPanel extends BaseChatPanel {
   autoHandoffOfferedTurnSeq: number | undefined;
   /** 回答待ちのため自動引き継ぎを見送ったと知らせたターンの`turnCompletionSeq`（Issue #2727）。 */
   autoHandoffAwaitingTurnSeq: number | undefined;
+  /** 利用者がまだ答えていない質問を含む応答のID（Issue #2727）。 */
+  openQuestionId: string | undefined;
   /**
    * 直前に見た圧縮項目（`kind: 'contextCompaction'`）の件数。増えたら圧縮が走った。
    *
@@ -2785,6 +2787,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.log.info('引き継ぎは確認ダイアログで中止されました');
       return 'declined';
     }
+    // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
+    if (
+      trigger.kind !== 'manual' &&
+      autoApprove &&
+      (hasPendingRequest(entry.session.getState()) || entry.openQuestionId !== undefined)
+    ) {
+      entry.session.noteLocalEvent(
+        `autoHandoffAwaiting:${Date.now()}`,
+        '準備中に質問が届いたため、自動引き継ぎを取りやめました。回答後のターンが終わってから判定し直します',
+      );
+      return 'failed';
+    }
     if (autoApprove) {
       entry.session.noteLocalEvent(
         `autoHandoffAutoApprove:${Date.now()}`,
@@ -2831,8 +2845,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         busy: state.busy,
         // 回答待ちのまま引き継ぐのは手動だけ（Issue #2727）。申し送りの質問を承諾済みと
         // 読まれないよう、状態として渡す
-        awaitingUserAnswer:
-          lastAssistantMessage !== undefined && hasUnansweredQuestion(lastAssistantMessage),
+        awaitingUserAnswer: findOpenQuestionId(state.items, entry.openQuestionId) !== undefined,
         recentUserMessages: recentUserMessages(state),
         requests: replay?.requests ?? screenRequestCandidates(state, instructions),
         unverifiedRequests,
@@ -3327,7 +3340,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     // 回答待ちの間は、残量の閾値・自動圧縮も含めてどの契機でも始めない（Issue #2727）
-    if (!state.busy && isAwaitingUser(state)) {
+    if (!state.busy) {
+      entry.openQuestionId = findOpenQuestionId(state.items, entry.openQuestionId);
+    }
+    if (!state.busy && (hasPendingRequest(state) || entry.openQuestionId !== undefined)) {
       this.markBackgroundWait(entry, undefined);
       this.noteHandoffAwaitingUser(entry, state);
       return;
@@ -4160,6 +4176,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       await this.switchModelInPlace(entry, probe.switchInPlaceModel);
       latest = entry.session.getState();
     }
+    if (reading.awaitingUserAnswer) {
+      // 後から残量の閾値や自動圧縮の契機が成立しても、回答までは始めない（Issue #2727）
+      entry.openQuestionId = lastAnswerId(latest.items);
+    }
     const { trigger, waitGate } = decideProbedHandoff(latest, entry, key, {
       enabled: latest.autoHandoff,
       busy: latest.busy,
@@ -4655,6 +4675,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       autoHandoffFailedTurnSeq: undefined,
       autoHandoffOfferedTurnSeq: undefined,
       autoHandoffAwaitingTurnSeq: undefined,
+      openQuestionId: undefined,
       lastCompactionCount: undefined,
       lastSafeBoundaryKey: undefined,
       trace: new HandoffTrace(this.log),

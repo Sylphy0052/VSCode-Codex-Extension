@@ -13,15 +13,16 @@ vi.mock('../../src/config', () => ({
 
 function setup() {
   const sent: string[] = [];
+  const post = vi.fn();
   const auto = new Automation(async (text) => {
     sent.push(text);
     auto.begin(text, true);
-  }, vi.fn());
+  }, post);
   const reply = (text: string, active = true) =>
     auto.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }, active);
   const usage = (used: number, size = 100) =>
     auto.update({ sessionUpdate: 'usage_update', used, size }, true);
-  return { auto, sent, reply, usage };
+  return { auto, sent, reply, usage, post };
 }
 
 const plan = { initialPrompt: '初回', continuePrompt: '続き', maxIterations: 2 };
@@ -81,6 +82,19 @@ describe('Antigravityの自動引き継ぎ', () => {
     expect(next?.text).toContain('利用者の依頼');
     expect(next?.text).toContain('応答結果');
     expect(next?.text).not.toMatch(/思考|道具/u);
+  });
+
+  it.each([
+    ['閾値以下', 85, 1],
+    ['余裕あり', 50, 0],
+  ])('残量が%sで質問が未回答なら、見送りを知らせるのは閾値以下のときだけ', (_name, used, times) => {
+    const { auto, reply, usage, post } = setup();
+    auto.begin('依頼', false);
+    usage(used);
+    reply('続けますか？');
+    expect(auto.finish(true, true)).toBeUndefined();
+    const notices = post.mock.calls.filter(([e]) => JSON.stringify(e).includes('回答待ちのため'));
+    expect(notices).toHaveLength(times);
   });
 
   it('前回の残量と履歴の残量では引き継がない', () => {
