@@ -1414,8 +1414,18 @@ export function endsWithUserQuestion(text: string): boolean {
 }
 
 export function lastProseLine(text: string): string {
+  return proseLines(text).map(stripLineDecoration).filter(Boolean).at(-1) ?? '';
+}
+
+/** 行頭の箇条書き記号・見出し・引用符と、行末の強調を落とす。 */
+export function stripLineDecoration(line: string): string {
+  return line.replace(DECORATION_PREFIX, '').replace(DECORATION_SUFFIX, '').trim();
+}
+
+/** コードブロックの外にある行。飾りは落とさない。 */
+export function proseLines(text: string): string[] {
   let fence: string | undefined;
-  let last = '';
+  const lines: string[] = [];
   for (const rawLine of text.split('\n')) {
     const line = rawLine.replace(/\r$/, '');
     const marks = CODE_FENCE.exec(line)?.[1];
@@ -1424,19 +1434,13 @@ export function lastProseLine(text: string): string {
         fence = marks;
         continue;
       }
-    } else {
+      lines.push(line);
+    } else if (marks !== undefined && marks[0] === fence[0] && marks.length >= fence.length) {
       // 閉じフェンスは開きと同じ種類で同じ長さ以上、かつ後ろに情報文字列を付けられない
-      if (marks !== undefined && marks[0] === fence[0] && marks.length >= fence.length) {
-        fence = undefined;
-      }
-      continue;
-    }
-    const trimmed = line.replace(DECORATION_PREFIX, '').replace(DECORATION_SUFFIX, '').trim();
-    if (trimmed !== '') {
-      last = trimmed;
+      fence = undefined;
     }
   }
-  return last;
+  return lines;
 }
 
 /**
@@ -1543,8 +1547,8 @@ export interface AutoHandoffDecisionInput {
    * 「この方針で進めてよいか。よければ新セッションで実装する」のように提案と質問が同じ
    * 応答に並ぶためで、提案だけを見て発火すると回答を待たずに実装が始まる。
    *
-   * 残量の閾値（`threshold`）と自動圧縮（`compactBoundary`）は止めない。残量が尽きる方が
-   * 損失が大きく、その場合はポインタファイルへ回答待ちである旨を書いて引き継ぐ。
+   * 残量の閾値（`threshold`）と自動圧縮（`compactBoundary`）も止める（Issue #2727）。質問が
+   * 画面から消え、引き継ぎ先が回答を待たずに進めるため。残量が尽きたときはCLIの自動圧縮に任せる。
    */
   awaitingUserAnswer?: boolean;
   /**
@@ -1728,6 +1732,10 @@ export function decideAutoHandoff(input: AutoHandoffDecisionInput): HandoffTrigg
   if (input.backgroundRunning === true) {
     return undefined;
   }
+  // 回答待ちは区切りではない（Issue #1191）。残量の閾値・自動圧縮もここで止める（Issue #2727）
+  if (input.awaitingUserAnswer === true) {
+    return undefined;
+  }
   if (input.remainingPercent !== undefined && input.remainingPercent <= input.thresholdPercent) {
     return { kind: 'threshold', remainingPercent: input.remainingPercent };
   }
@@ -1736,11 +1744,6 @@ export function decideAutoHandoff(input: AutoHandoffDecisionInput): HandoffTrigg
   }
   // 前段（決定論的な条件）はどの区切り契機にも必須。ここを通っていなければ何も発火しない
   if (input.boundaryGatePassed !== true && input.safeBoundary !== true) {
-    return undefined;
-  }
-  // 回答待ちは区切りではない（Issue #1191）。前段の検知をすり抜けて分類器が拾った場合も
-  // ここで止める
-  if (input.awaitingUserAnswer === true) {
     return undefined;
   }
   if (input.milestone !== undefined) {

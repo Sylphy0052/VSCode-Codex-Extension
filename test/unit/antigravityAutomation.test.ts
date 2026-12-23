@@ -115,17 +115,28 @@ describe('Antigravityの自動引き継ぎ', () => {
     expect(auto.finish(true, true)).toMatchObject({ text: block, confirm: true });
   });
 
-  it.each(['無効', '失敗', '割り込み', '転送直後', '履歴', '回答待ち', '残量不明', '余裕あり'])(
-    '%sでは引き継がない',
-    (reason) => {
-      const { auto, reply, usage } = setup();
-      auto.begin('依頼', reason === '転送直後');
-      usage(reason === '余裕あり' ? 79 : 85, reason === '残量不明' ? 0 : 100);
-      if (reason === '割り込み') auto.interrupt();
-      reply(reason === '回答待ち' ? '続けますか？' : '応答', reason !== '履歴');
-      expect(auto.finish(reason !== '失敗', reason !== '無効')).toBeUndefined();
-    },
-  );
+  it.each([
+    '無効',
+    '失敗',
+    '割り込み',
+    '転送直後',
+    '履歴',
+    '回答待ち',
+    '質問の後に説明',
+    '残量不明',
+    '余裕あり',
+  ])('%sでは引き継がない', (reason) => {
+    const { auto, reply, usage } = setup();
+    auto.begin('依頼', reason === '転送直後');
+    usage(reason === '余裕あり' ? 79 : 85, reason === '残量不明' ? 0 : 100);
+    if (reason === '割り込み') auto.interrupt();
+    const answers: Record<string, string> = {
+      回答待ち: '続けますか？',
+      質問の後に説明: '進めてよいか？\n\n- 推奨: 進める。',
+    };
+    reply(answers[reason] ?? '応答', reason !== '履歴');
+    expect(auto.finish(reason !== '失敗', reason !== '無効')).toBeUndefined();
+  });
 });
 
 it('再開した会話の最初の依頼も引き継ぐが、古い引き継ぎ文では発火しない', () => {

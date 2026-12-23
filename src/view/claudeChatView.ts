@@ -381,6 +381,7 @@ import {
   judgeHandoffBoundary,
   type HandoffReflexSettings,
 } from './handoffBoundaryReflex';
+import { hasUnansweredQuestion, isAwaitingUser } from './unansweredQuestion';
 import { createHandoffAcceptanceJudge } from './handoffAcceptanceReflex';
 import {
   chooseHandoffModelSettings,
@@ -515,6 +516,8 @@ interface ClaudePanel extends BaseChatPanel {
    * 同じターンの材料で状態が更新されるたびに提案を出し直さないための目印。
    */
   autoHandoffOfferedTurnSeq: number | undefined;
+  /** 回答待ちのため自動引き継ぎを見送ったと知らせたターンの`turnCompletionSeq`（Issue #2727）。 */
+  autoHandoffAwaitingTurnSeq: number | undefined;
   /**
    * 直前に見た圧縮項目（`kind: 'contextCompaction'`）の件数。増えたら自動圧縮が
    * 走ったと判る。専用のイベントを`ChatState`へ足さずに済ませるため、項目を数える。
@@ -2195,6 +2198,29 @@ export class ClaudeChatViewManager
   }
 
   /**
+   * 回答待ちのため自動引き継ぎを見送ったことを、残量が閾値以下のときだけ会話へ出す
+   * （Issue #2727）。1ターンに1回だけ出す。
+   */
+  private noteHandoffAwaitingUser(entry: ClaudePanel, state: ChatState): void {
+    const remainingPercent = state.context?.remainingPercent;
+    if (
+      !state.autoHandoff ||
+      this.autoHandoffHeld(entry, state) ||
+      entry.autoHandoffAwaitingTurnSeq === state.turnCompletionSeq ||
+      remainingPercent === undefined ||
+      remainingPercent > readAutoHandoffThresholdPercent()
+    ) {
+      return;
+    }
+    entry.autoHandoffAwaitingTurnSeq = state.turnCompletionSeq;
+    entry.trace.info(`回答待ちのため自動引き継ぎを見送った（残り${remainingPercent}%）`);
+    entry.session.noteLocalEvent(
+      `autoHandoffAwaiting:${Date.now()}`,
+      '質問への回答待ちのため、自動引き継ぎを見送りました。回答後のターンが終わってから判定し直します',
+    );
+  }
+
+  /**
    * 自動引き継ぎをもう一度起こせるようにする（トグルのOFF→ON、タスク用セッションの
    * `rearmAutoHandoff`）。人が求めた操作なので、失敗したターンの目印も消す。
    */
@@ -2202,6 +2228,7 @@ export class ClaudeChatViewManager
     entry.autoHandoffStarted = false;
     entry.autoHandoffFailedTurnSeq = undefined;
     entry.autoHandoffOfferedTurnSeq = undefined;
+    entry.autoHandoffAwaitingTurnSeq = undefined;
   }
 
   /**
@@ -2505,14 +2532,10 @@ export class ClaudeChatViewManager
         trigger,
         turnFailed: state.turnFailed,
         busy: state.busy,
-        // 回答待ちのまま引き継ぐのは残量の閾値・自動圧縮の契機だけ（Issue #1191）。その
-        // ときに申し送りの質問を承諾済みと読まれないよう、状態として渡す。引き継ぎの提案で
-        // 終わった応答の質問は引き継ぐかどうかの問いで、引き継いだ時点で答えは出ている
-        // （Issue #1707）
+        // 回答待ちのまま引き継ぐのは手動だけ（Issue #2727）。申し送りの質問を承諾済みと
+        // 読まれないよう、状態として渡す
         awaitingUserAnswer:
-          trigger.kind !== 'assistantSuggested' &&
-          lastAssistantMessage !== undefined &&
-          endsWithUserQuestion(lastAssistantMessage),
+          lastAssistantMessage !== undefined && hasUnansweredQuestion(lastAssistantMessage),
         recentUserMessages: recentUserMessages(state),
         requests: replay?.requests ?? screenRequestCandidates(state, instructions),
         unverifiedRequests,
@@ -2963,6 +2986,12 @@ export class ClaudeChatViewManager
     }
     // 復元・履歴から開いただけの会話では、分類も引き継ぎも始めない（Issue #2690）
     if (!hasFinishedTurnSinceOpen(state)) {
+      return;
+    }
+    // 回答待ちの間は、残量の閾値・自動圧縮も含めてどの契機でも始めない（Issue #2727）
+    if (!state.busy && isAwaitingUser(state)) {
+      this.markBackgroundWait(entry, undefined);
+      this.noteHandoffAwaitingUser(entry, state);
       return;
     }
     const trigger = decideAutoHandoff({
@@ -3974,8 +4003,10 @@ export class ClaudeChatViewManager
       handoffSuggested: ctx.onAssistantSuggestion && reading.handoffSuggested,
       handoffSuggestReason: reasons.suggestReason,
       // 引き継ぎを提案して終わった応答の質問は、引き継ぐかどうかの問いとして扱う。それ以外の
-      // 質問で終わった応答は返答待ちとして止める
-      awaitingUserAnswer: ctx.questionEnded && !reading.handoffSuggested,
+      // 質問で終わった応答は返答待ちとして止める。
+      // 引き継ぎ以外の回答待ちと判定したときは、提案があっても止める（Issue #2727）
+      awaitingUserAnswer:
+        reading.awaitingUserAnswer || (ctx.questionEnded && !reading.handoffSuggested),
       readingAnswer: reading.readingAnswer,
       profileChanged: ctx.onProfileChange && probe?.profileDiffers === true,
       ...(probe === undefined ? {} : { profile: probe.profile }),
@@ -5842,6 +5873,7 @@ export class ClaudeChatViewManager
       autoHandoffStarted: false,
       autoHandoffFailedTurnSeq: undefined,
       autoHandoffOfferedTurnSeq: undefined,
+      autoHandoffAwaitingTurnSeq: undefined,
       lastCompactionCount: undefined,
       lastSafeBoundaryKey: undefined,
       trace: new HandoffTrace(this.log),
