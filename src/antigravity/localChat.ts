@@ -158,7 +158,7 @@ export class AntigravityLocalSessions extends LocalSessions {
   start(
     plan: AntigravityLocalPlan,
     userAgy: string,
-    onFailure: (message: string) => void,
+    onFailure: (message: string, canResume: boolean) => void,
   ): Promise<AgyLocalRuntime> {
     return startAgyLocalRuntime({
       launch: plan.launch,
@@ -168,6 +168,15 @@ export class AntigravityLocalSessions extends LocalSessions {
       onFailure,
     });
   }
+}
+
+/**
+ * 失敗で止まった会話の画面に出す文。開き直して続けられる失敗には、その手順を足す（Issue #2704）。
+ * 会話の「履歴」ボタンはAntigravityのCLIの一覧で、ローカルの会話が出ないので、Mission Controlを指す。
+ */
+export function describeLocalFailure(message: string, canResume: boolean): string {
+  if (!canResume) return message;
+  return `${message.replace(/。$/, '')}。推論先を確かめてから、Mission Controlの「履歴」でこの会話を「再開」すると続けられます（このタブからは送れません）`;
 }
 
 /**

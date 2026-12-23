@@ -56,17 +56,21 @@ function ndjson(res: ServerResponse, lines: unknown[]): void {
 async function start(
   baseUrl: string,
   options: { firstResponseTimeoutMs?: number; idleTimeoutMs?: number } = {},
-): Promise<{ failures: string[] }> {
+): Promise<{ failures: string[]; resumable: boolean[] }> {
   const failures: string[] = [];
+  const resumable: boolean[] = [];
   bridge = await startGeminiBridge({
     baseUrl,
     target: { modelId: 'qwen3:8b', contextTokens: 16_384, acceptsImages: false },
     apiKey: KEY,
-    onFailure: (message) => failures.push(message),
+    onFailure: (message, canResume) => {
+      failures.push(message);
+      resumable.push(canResume);
+    },
     newId: () => 'call-1',
     ...options,
   });
-  return { failures };
+  return { failures, resumable };
 }
 
 function post(path: string, body: unknown, key = KEY): Promise<Response> {
@@ -191,23 +195,43 @@ describe('startGeminiBridge', () => {
       calls += 1;
       ndjson(res, [{ done: true }]);
     });
-    const { failures } = await start(base);
+    const { failures, resumable } = await start(base);
     const response = await post(STREAM, { contents: [], tools: [{ googleSearch: {} }] });
     expect(response.status).toBe(400);
+    expect(resumable).toEqual([false]);
     expect(calls).toBe(0);
     expect(failures).toHaveLength(1);
     expect(failures[0]).toContain('googleSearch');
   });
 
   it('推論先へつなげないときは、待たずに会話へ知らせる', async () => {
-    const { failures } = await start(await closedPort());
+    const { failures, resumable } = await start(await closedPort());
     const started = Date.now();
     const response = await post(STREAM, BODY);
     expect(response.status).toBe(502);
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(failures).toHaveLength(1);
     expect(failures[0]).toContain('接続できません');
+    expect(resumable).toEqual([true]);
   });
+
+  it.each<[number, string, boolean]>([
+    [400, 'error', false],
+    [503, 'error', true],
+    [500, 'request exceeds the available context size', false],
+    [302, 'moved', false],
+  ])(
+    '推論先がHTTP %s（%s）を返したとき、開き直して続けられるかは%s',
+    async (status, text, expected) => {
+      const base = await fakeOllama((_req, res) => {
+        res.writeHead(status, status === 302 ? { location: 'http://127.0.0.1:1/' } : {});
+        res.end(text);
+      });
+      const { resumable } = await start(base);
+      await post(STREAM, BODY);
+      expect(resumable).toEqual([expected]);
+    },
+  );
 
   it('推論先がエラーの状態を返したら、その本文を添えて会話へ知らせる', async () => {
     const base = await fakeOllama((_req, res) => {

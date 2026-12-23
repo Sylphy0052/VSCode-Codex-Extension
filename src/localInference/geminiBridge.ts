@@ -28,8 +28,11 @@ export interface GeminiBridgeOptions {
   target: OllamaTarget;
   /** agyへ渡す使い捨ての鍵。一致しない要求は403で断る。 */
   apiKey: string;
-  /** 会話を止めるべき失敗。同じ要求につき1回だけ呼ぶ。 */
-  onFailure: (message: string) => void;
+  /**
+   * 会話を止めるべき失敗。同じ要求につき1回だけ呼ぶ。
+   * `canResume`は、推論先の不調が原因で、直せば同じ会話を開き直して続けられる失敗。
+   */
+  onFailure: (message: string, canResume: boolean) => void;
   fetchImpl?: FetchLike;
   firstResponseTimeoutMs?: number;
   idleTimeoutMs?: number;
@@ -114,6 +117,15 @@ function untilAborted(waiting: Promise<void>, signal: AbortSignal): Promise<void
   });
 }
 
+/** 推論先が、文脈の上限超えを400以外の状態やエラーの行で返した場合を見分ける。 */
+const CONTEXT_OVERFLOW = /context (size|length|window)/i;
+
+/** `redirect: 'error'`で断った転送か。Node.jsは理由を`cause`に入れる。 */
+function isRedirect(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof Error && cause.message.includes('redirect');
+}
+
 export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<GeminiBridge> {
   const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const firstMs = options.firstResponseTimeoutMs ?? FIRST_RESPONSE_TIMEOUT_MS;
@@ -133,10 +145,10 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
 
   const relay = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     let hasFailed = false;
-    const fail = (message: string, code = 502): void => {
+    const fail = (message: string, code = 502, canResume = false): void => {
       if (!hasFailed && !isClosed) {
         hasFailed = true;
-        options.onFailure(message);
+        options.onFailure(message, canResume);
       }
       sendError(res, code, message);
     };
@@ -202,7 +214,9 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
       isConnected = true;
       if (!response.ok || response.body === null) {
         const text = (await response.text().catch(() => '')).slice(0, 500);
-        fail(`ローカルの推論先がHTTP ${response.status}を返しました。${text}`);
+        // 4xx（文脈の上限超えなど）は、開き直して同じ内容を送ると再び失敗する
+        const isServerFault = response.status >= 500 && !CONTEXT_OVERFLOW.test(text);
+        fail(`ローカルの推論先がHTTP ${response.status}を返しました。${text}`, 502, isServerFault);
         return;
       }
       let isDone = false;
@@ -212,7 +226,7 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
           continue;
         }
         if (result.kind === 'error') {
-          fail(result.message);
+          fail(result.message, 502, !CONTEXT_OVERFLOW.test(result.message));
           return;
         }
         deadline.arm(idleMs, `ローカルのモデルの応答が${idleMs / 1000}秒途絶えました`);
@@ -226,7 +240,7 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
         }
       }
       if (!isDone) {
-        fail('ローカルのモデルの応答が途中で切れました');
+        fail('ローカルのモデルの応答が途中で切れました', 502, true);
         return;
       }
       res.end();
@@ -239,7 +253,8 @@ export async function startGeminiBridge(options: GeminiBridgeOptions): Promise<G
         : isConnected
           ? `ローカルの推論先の応答が途切れました（${reasonOf(error)}）`
           : `ローカルの推論先に接続できません（${reasonOf(error)}）`;
-      fail(reason);
+      // 推論先がほかの場所へ転送する設定は、開き直しても変わらない
+      fail(reason, 502, !isRedirect(error));
     } finally {
       deadline.clear();
       active.delete(deadline.controller);

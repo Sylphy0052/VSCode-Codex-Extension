@@ -40,6 +40,7 @@ import { localModelRefOf, type LocalModelRef } from '../localInference/localSess
 import {
   AntigravityLocalSessions,
   describeAntigravityLocal,
+  describeLocalFailure,
   type AntigravityLocalPlan,
 } from './localChat';
 import type { AgyLocalRuntime } from './localRuntime';
@@ -2323,7 +2324,9 @@ class Chat implements ActiveComposerTarget {
       if (!sessions) throw new Error('ローカル推論の会話の記録先がありません');
       try {
         // 推論先の失敗・推論先以外への接続を検出したら、agyを止めて理由を画面に出す
-        runtime = await sessions.start(local, file, (message) => current?.dispose(message));
+        runtime = await sessions.start(local, file, (message, canResume) =>
+          current?.dispose(describeLocalFailure(message, canResume)),
+        );
         if (runtime.warning !== undefined) {
           this.manager.log.warn(`${runtime.warning}。先に写した${runtime.version}で動かします`);
         }
