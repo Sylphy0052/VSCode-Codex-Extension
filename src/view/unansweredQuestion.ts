@@ -31,8 +31,12 @@ const ASKS_PERMISSION =
   /(?:よい|良い|いい)(?:です)?か[。．?？]?$|(?:して|で)(?:よい|良い|いい)[?？]$/u;
 /** 見出しで方針を尋ねる問い（「この方針で進めますか？」）。「なぜ〜ますか？」は説明の見出しとみなす。 */
 const ASKS_IN_HEADING = /^(?!なぜ|どう|何|いつ|どこ).*ますか[?？]?$/u;
-/** 選択を求める問い。疑問符が無くても、行の終わりにあれば拾う。 */
-const ASKS_CHOICE = /(?:どちら|どれ|どの案|どの方).*か[。．]?$/u;
+/** 選択を求める問い。疑問符が無くても、行の終わりにあれば拾う。「〜したか」は確認項目の列挙とみなす。 */
+const ASKS_CHOICE = /(?:どちら|どれ|どの案|どの方).*(?<!た)か[。．]?$/u;
+/** 括弧書きの前にある問い。「件数が減るか（A・B）」のような確認項目の列挙は含めない。 */
+const ASKS_BEFORE_NOTE = /(?:よい|良い|いい|ます|です|しょう)か[。．]?$/u;
+/** 問いに添えた推奨。 */
+const RECOMMENDS = /[（(]\s*(?:推奨|おすすめ|お勧め)/u;
 /** これから質問を並べる前置き（「確認したいことは次の2件です」）。 */
 const ANNOUNCES_QUESTIONS =
   /(?:確認したい|判断して(?:ほしい|いただきたい)|決めて(?:ほしい|いただきたい)|お聞きしたい)(?:こと|点)(?:は|が)[^。]*(?:次の|以下の|あります)/u;
@@ -90,7 +94,8 @@ function asksQuestion(line: string, next: string | undefined): boolean {
     ASKS_MID_LINE.test(prose.replace(QUOTED_PARTS, '')) ||
     ASKS_CHOICE.test(prose) ||
     // 「進めてよいですか（推奨: はい）」は、括弧書きを落とすと「か」で終わる
-    (prose !== stripLineDecoration(line) && ENDS_AS_QUESTION.test(prose)) ||
+    ASKS_BEFORE_NOTE.test(prose) ||
+    (RECOMMENDS.test(line) && ENDS_AS_QUESTION.test(prose)) ||
     (requestsAnswer(prose) && NAMES_WHAT_TO_ANSWER.test(lastSentenceOf(prose)))
   );
 }
