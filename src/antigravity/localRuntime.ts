@@ -8,6 +8,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  readlink,
   realpath,
   rename,
   rm,
@@ -222,7 +223,7 @@ export type PinResult =
       ok: true;
       file: string;
       version: string;
-      /** 新しい版を写せず、先に写した版で動くときの理由。 */
+      /** 動くが知らせること（新しい版を写せなかった、古い写しを消せなかった）。 */
       warning?: string;
     }
   | { ok: false; message: string };
@@ -230,6 +231,8 @@ export type PinResult =
 export interface PinDeps {
   verified?: readonly VerifiedAgy[];
   platform?: string;
+  /** 動いているプロセスの実行ファイル。調べられなければ`undefined`。 */
+  runningFiles?: () => Promise<readonly string[] | undefined>;
 }
 
 async function readRecord(dir: string): Promise<PinRecord | undefined> {
@@ -309,6 +312,78 @@ async function matchVerified(
   return candidates.find((candidate) => candidate.sha256 === actual);
 }
 
+/** 動いているプロセスの実行ファイルを`/proc`から集める。`/proc`の無い環境では`undefined`。 */
+async function runningExecutables(): Promise<readonly string[] | undefined> {
+  const names = await readdir('/proc').catch(() => undefined);
+  const pids = names?.filter((name) => /^\d+$/.test(name)) ?? [];
+  if (pids.length === 0) return undefined;
+  // カーネルのスレッド、終わったプロセス、ほかの利用者のプロセスは読めない。写しを動かすのは同じ利用者だけ
+  const files = await Promise.all(
+    pids.map((pid) => readlink(`/proc/${pid}/exe`).catch(() => undefined)),
+  );
+  return files.filter((file) => file !== undefined);
+}
+
+/**
+ * 起動する写しより古い版の写しを、使えるもののうち最も新しい1つを残して消す（Issue #2739）。1つ残すのは、拡張機能を
+ * 前の版へ戻したときに使うため。agyは動いている間に自分のファイルをもう一度起動しうるので、
+ * 使用中の写しは消さず、使用中か調べられないときも消さない。消せなかった理由を返す。
+ */
+async function removeOldCopies(
+  binDir: string,
+  used: VerifiedAgy,
+  candidates: readonly VerifiedAgy[],
+  runningFiles: () => Promise<readonly string[] | undefined>,
+): Promise<string | undefined> {
+  const olderCopies: { dir: string; version: string; sha256: string }[] = [];
+  const older = candidates
+    .slice(0, candidates.indexOf(used))
+    .filter((candidate) => candidate.version !== used.version)
+    .reverse();
+  for (const { version, sha256 } of older) {
+    const dir = join(binDir, version);
+    await removeStaleStaging(dir);
+    if (existsSync(dir)) olderCopies.push({ dir, version, sha256 });
+  }
+  // 1つだけなら残す1つに当たるので、大きなファイルを照合せずに残す
+  if (olderCopies.length < 2) return undefined;
+  const running = await runningFiles();
+  if (running === undefined) return undefined;
+  // 壊れた写しを残して使える写しを消さないよう、残す1つは中身を照合して選ぶ
+  let kept: string | undefined;
+  for (const { dir, version, sha256 } of olderCopies) {
+    if ((await readRecord(dir))?.version !== version) continue;
+    try {
+      if ((await sha256Of(join(dir, 'agy'))) !== sha256) continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      // 一時的に読めないだけの使える写しを消さないよう、この回は何も消さない
+      return `古い版のAntigravity CLIの写しを確かめられず、消しませんでした（${dir}: ${reasonOf(error)}）`;
+    }
+    kept = dir;
+    break;
+  }
+  const removable = olderCopies.map(({ dir }) => dir).filter((dir) => dir !== kept);
+  const failures: string[] = [];
+  for (const dir of removable) {
+    try {
+      const prefix = `${await realpath(dir)}${sep}`;
+      if (running.some((file) => file.startsWith(prefix))) continue;
+      // 途中で落ちても壊れた写しに見えないよう、名前を替えてから消す。残れば`removeStaleStaging`が消す
+      const trash = `${dir}.tmp-${randomBytes(4).toString('hex')}`;
+      await rename(dir, trash);
+      await rm(trash, { recursive: true, force: true });
+    } catch (error) {
+      // 別のウィンドウが先に消した
+      if (!existsSync(dir) && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      failures.push(`${dir}: ${reasonOf(error)}`);
+    }
+  }
+  return failures.length === 0
+    ? undefined
+    : `古い版のAntigravity CLIの写しを消せませんでした（${failures.join('、')}）`;
+}
+
 /**
  * ローカルの会話で起動する、確かめたagyの写しを決める。利用者のagyのsha256が確かめたファイルと
  * 同じなら写し、写しのsha256を毎回、一覧の値と照合する。合わなければ断る。利用者のagyは起動しない。
@@ -350,11 +425,17 @@ export async function pinVerifiedAgy(
         message: `確かめた版のAntigravity CLI（${candidate.version}）の写しが、確かめたファイルと一致しません。${dir} を消してから、確かめた版のagyで始め直してください`,
       };
     }
+    const warnings = [
+      copyFailure === undefined
+        ? undefined
+        : `${copyFailure}。先に写した${candidate.version}で動かします`,
+      await removeOldCopies(binDir, candidate, candidates, deps.runningFiles ?? runningExecutables),
+    ].filter((warning) => warning !== undefined);
     return {
       ok: true,
       file,
       version: candidate.version,
-      ...(copyFailure === undefined ? {} : { warning: copyFailure }),
+      ...(warnings.length === 0 ? {} : { warning: warnings.join('。') }),
     };
   }
   if (copyFailure !== undefined) return { ok: false, message: copyFailure };
@@ -444,7 +525,7 @@ export interface AgyLocalRuntime {
   readonly wrap: AcpWrap;
   readonly homeDir: string;
   readonly version: string;
-  /** 新しい版を写せず、先に写した版で動くときの理由。 */
+  /** 動くが知らせること（新しい版を写せなかった、古い写しを消せなかった）。 */
   readonly warning?: string;
   close(): Promise<void>;
 }

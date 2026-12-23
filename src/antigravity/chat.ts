@@ -2407,7 +2407,7 @@ class Chat implements ActiveComposerTarget {
         );
         this.childRecords = this.childRecordsIn(runtime.homeDir);
         if (runtime.warning !== undefined) {
-          this.manager.log.warn(`${runtime.warning}。先に写した${runtime.version}で動かします`);
+          this.manager.log.warn(runtime.warning);
         }
       } catch (e) {
         discardHome(local.homeDir);
