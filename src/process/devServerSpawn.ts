@@ -10,15 +10,25 @@ export function devServerEnv(
   return { ...Object.fromEntries(kept), PORT: String(port) };
 }
 
-/** シェルを通さず、引数を分けて起動する。 */
+/**
+ * 拡張ホストが後始末をせずに終わっても、サーバーを残さないための見張り（Issue #2694）。
+ *
+ * 拡張ホストが消えると標準入力が閉じるので、それを待ってグループごと止める。裏で動かす処理の
+ * 標準入力は`/dev/null`になるため、先に3番へ写して渡す。止める操作のSIGTERMでは見張りを終わらせない。
+ * サーバーは`exec`で起動するので、PID・終了コード・シグナルは直接起動したときと同じになる。
+ */
+const WATCHED_EXEC = `exec 3<&0
+(trap "" TERM INT HUP; cat <&3; kill -KILL 0) >/dev/null 2>&1 &
+exec "$@" 3<&-`;
+
+/** コマンドと引数はシェルに解釈させず、分けたまま渡す。Windowsでは呼ばない（`/bin/sh`が無い）。 */
 export function spawnDevServer(command: DevCommand, cwd: string): ChildProcess {
-  return spawn(command.executable, [...command.args], {
+  return spawn('/bin/sh', ['-c', WATCHED_EXEC, 'sh', command.executable, ...command.args], {
     cwd,
     env: devServerEnv(process.env, command.port),
-    // 標準入力が閉じると終わるツールがあるので、開いたまま持つ
+    // 標準入力が閉じると終わるツールがあるので、開いたまま持つ。見張りもこれで拡張ホストの終了を知る
     stdio: ['pipe', 'pipe', 'pipe'],
     // 子孫までまとめて止められるよう、独立したグループにする
-    detached: process.platform !== 'win32',
-    windowsHide: true,
+    detached: true,
   });
 }

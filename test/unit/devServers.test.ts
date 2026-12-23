@@ -1,11 +1,17 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+import { buildSync } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildDevCommand, readDevScripts } from '../../src/process/devServerCommand';
-import { devServerEnv } from '../../src/process/devServerSpawn';
+import {
+  buildDevCommand,
+  readDevScripts,
+  type DevCommand,
+} from '../../src/process/devServerCommand';
+import { devServerEnv, spawnDevServer } from '../../src/process/devServerSpawn';
 import { DevServers } from '../../src/process/devServers';
 import { groupListensOn } from '../../src/process/portOwner';
 import { probeLoopbackPort } from '../../src/view/missionControlPreviews';
@@ -164,5 +170,89 @@ describe.runIf(process.platform === 'linux')('開発サーバーの管理（Issu
     const id = await servers.start(request('/a', await freePort()));
     await until(() => expect(stateOf('/a', id)).toBe('ended'));
     expect(servers.list('/a')[0]?.note).toContain('起動できませんでした');
+  }, 30_000);
+});
+
+describe.skipIf(process.platform === 'win32')('開発サーバーの見張り（Issue #2694）', () => {
+  const SPAWN_MODULE = path.resolve(__dirname, '../../src/process/devServerSpawn.ts');
+  /** 拡張ホストの代わり。`spawnDevServer`でサーバーを起動し、サーバーの出力をそのまま流す。 */
+  const startHost = (source: string): ChildProcess => {
+    const command = { executable: process.execPath, args: ['-e', source], port: 0 };
+    const { outputFiles } = buildSync({
+      stdin: {
+        contents: `import { spawnDevServer } from ${JSON.stringify(SPAWN_MODULE)};
+          const child = spawnDevServer(${JSON.stringify(command)}, ${JSON.stringify(tmpdir())});
+          child.stdout.pipe(process.stdout);`,
+        resolveDir: __dirname,
+      },
+      bundle: true,
+      platform: 'node',
+      write: false,
+    });
+    return spawn(process.execPath, ['-e', outputFiles[0]?.text ?? ''], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+  };
+  const IGNORING_SERVER = `const s=require('node:net').createServer().listen(0,'127.0.0.1',()=>
+    console.log(JSON.stringify({pid:process.pid,port:s.address().port})));
+    process.on('SIGTERM',()=>console.log('無視'));`;
+
+  it.each([
+    { name: '強制終了すると、サーバーも止まる', terminated: false },
+    { name: 'SIGTERMの後に強制終了しても、サーバーが止まる', terminated: true },
+  ])(
+    '拡張ホストを$name',
+    async ({ terminated }) => {
+      const host = startHost(IGNORING_SERVER);
+      let output = '';
+      host.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString()));
+      await vi.waitFor(() => expect(output).toContain('\n'), { timeout: 10_000 });
+      const { pid, port } = JSON.parse(output.split('\n')[0] ?? '') as {
+        pid: number;
+        port: number;
+      };
+      try {
+        if (terminated) {
+          process.kill(-pid, 'SIGTERM');
+          await vi.waitFor(() => expect(output).toContain('無視'), { timeout: 10_000 });
+        }
+        // 拡張ホストが動いている間は止めない
+        expect(await probeLoopbackPort(port)).toBe(true);
+        host.kill('SIGKILL');
+        await vi.waitFor(async () => expect(await probeLoopbackPort(port)).toBe(false), {
+          timeout: 10_000,
+        });
+      } finally {
+        host.kill('SIGKILL');
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // 見張りが止めていれば、グループは残っていない
+        }
+      }
+    },
+    30_000,
+  );
+
+  it('引数をシェルに解釈させず、終了コードをそのまま返す', async () => {
+    const source = 'console.log(JSON.stringify(process.argv.slice(1)));process.exit(3)';
+    const extra = ['a b', '$(echo x)', '"; exit 9'];
+    const child = spawnDevServer(
+      {
+        executable: process.execPath as DevCommand['executable'],
+        args: ['-e', source, ...extra],
+        port: 20_000,
+      },
+      tmpdir(),
+    );
+    let output = '';
+    child.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString()));
+    try {
+      expect(await once(child, 'close')).toEqual([3, null]);
+    } finally {
+      // 見張りを終わらせる
+      child.stdin?.destroy();
+    }
+    expect(JSON.parse(output)).toEqual(extra);
   }, 30_000);
 });
