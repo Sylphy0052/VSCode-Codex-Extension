@@ -235,7 +235,6 @@ type Source = (
       kind: 'new';
       messaging?: boolean;
       continuation?: Continuation;
-      settings?: Pick<State, 'model' | 'mode'>;
       sidebar?: Pick<State, 'model' | 'mode'>;
       /** 文書レビューの会話（Issue #2636）。隔離の中で動かし、承認の要求をすべて断る。 */
       review?: { modelId: string; title: string };
@@ -253,6 +252,11 @@ type Source = (
     }
 ) &
   Partial<Preferences> & {
+    /**
+     * 元の会話から引き継ぐモデルと実行モード。agyは`session/fork`・`session/load`で開いた会話を
+     * 既定の値で始めるので、開いた後に適用する（Issue #2696）。
+     */
+    settings?: Pick<State, 'model' | 'mode'>;
     /** 会話に追加するリポジトリ（Issue #2420）。変えるときは会話を開き直す。 */
     roots?: readonly SessionRoot[];
     /** 担当CLIの交代先として開く段階（Issue #2428）。`Chat.takeoverPhase`を参照。 */
@@ -260,6 +264,26 @@ type Source = (
   };
 
 type TakeoverPhase = 'receiving' | 'prepared';
+
+/** 今のモデルと実行モードが、会話の候補にあるか。変更に失敗した後は空になる。 */
+function hasUsableSettings({ models, modes, model, mode }: State): boolean {
+  return (
+    models.some(({ id }) => id === model) && (!modes.length || modes.some(({ id }) => id === mode))
+  );
+}
+
+/** この会話から開く会話へ引き継ぐ設定。 */
+function inheritedFrom(state: State): Pick<Source, 'settings'> & Preferences {
+  const { model, mode, autoHandoff, autoApprove } = state;
+  return { settings: { model, mode }, autoHandoff, autoApprove };
+}
+
+/** ローカルの会話のモデルを決めた経路。CLIは決めない。 */
+function localModelOrigin(source: Source): 'launch' | 'branch' | 'local' {
+  if (source.kind !== 'new') return 'local';
+  if (source.launch) return 'launch';
+  return source.settings ? 'branch' : 'local';
+}
 
 function reason(e: unknown) {
   return e instanceof Error ? e.message : String(e);
@@ -1154,7 +1178,10 @@ class Chat implements ActiveComposerTarget {
     // 確かめている間に応答が始まったり、接続が切れたりしていれば開き直さない
     if (!this.live || busy() || this.locked || this.stopping)
       throw new Error('会話の状態が変わりました。確かめてから変え直してください。');
+    // 開き直した会話へ渡せない設定なら、タブを閉じる前に断る
+    if (!hasUsableSettings(state)) throw new Error('モデルとモードを選択し直してください。');
     const { sessionId, cwd } = this;
+    const inherited = inheritedFrom(state);
     const exited = this.acp?.exited;
     this.panel.dispose();
     // 前のagyが終わってから開き直す。同じ会話の記録を2つのプロセスが同時に触らないように。
@@ -1171,8 +1198,7 @@ class Chat implements ActiveComposerTarget {
       kind: 'load',
       sessionId,
       roots,
-      autoHandoff: state.autoHandoff,
-      autoApprove: state.autoApprove,
+      ...inherited,
     });
   }
 
@@ -1804,17 +1830,7 @@ class Chat implements ActiveComposerTarget {
         const state = this.state;
         if (point.kind === 'first')
           return Promise.resolve({
-            open: () =>
-              this.openNext(
-                state
-                  ? {
-                      settings: { model: state.model, mode: state.mode },
-                      autoHandoff: state.autoHandoff,
-                      autoApprove: state.autoApprove,
-                    }
-                  : {},
-                point.text,
-              ),
+            open: () => this.openNext(state ? inheritedFrom(state) : {}, point.text),
           });
         const sessionId = this.sessionId;
         // 分岐はagyが写した履歴の上で作るため、開くタブの中で行う。失敗すればファイルは元へ返る
@@ -1822,7 +1838,12 @@ class Chat implements ActiveComposerTarget {
           open: () =>
             this.manager.openRestored(
               cwd,
-              { kind: 'fork', sessionId, at: point.messageId },
+              {
+                kind: 'fork',
+                sessionId,
+                at: point.messageId,
+                ...(state ? inheritedFrom(state) : {}),
+              },
               point.text,
             ),
         });
@@ -1857,14 +1878,15 @@ class Chat implements ActiveComposerTarget {
     sessionId: string,
     at: string,
     mcpServers: readonly unknown[],
-  ): Promise<void> {
-    await acp.request('session/load', { cwd: this.cwd, mcpServers, sessionId });
-    if (this.abort.signal.aborted) return;
+  ): Promise<Fields> {
+    const loaded = await acp.request('session/load', { cwd: this.cwd, mcpServers, sessionId });
+    if (this.abort.signal.aborted) return loaded;
     const last = this.restoreTrack.lastMessageId();
     if (last !== at)
       throw new Error(
         `分岐した会話の履歴が、選んだ発言の直前と一致しませんでした（最後の応答: ${last ?? 'なし'}、指定: ${at}）。Antigravityの版で分岐の指定が変わった可能性があります。`,
       );
+    return loaded;
   }
 
   /** 交代元が区切りまで進んでいない理由。 */
@@ -2384,12 +2406,14 @@ class Chat implements ActiveComposerTarget {
       await sessions?.record(id, local, runtime.homeDir);
       recorded = true;
     }
+    // 途中からの分岐では続けて履歴を読み込むので、今の値はその応答から取る
+    let opened = result;
     if (source.kind === 'fork' && source.at !== undefined) {
-      await this.loadRestoredFork(acp, id, source.at, mcpServers);
+      opened = { ...result, ...(await this.loadRestoredFork(acp, id, source.at, mcpServers)) };
       if (this.abort.signal.aborted) return;
     }
-    const models = record(result.models),
-      modes = record(result.modes);
+    const models = record(opened.models),
+      modes = record(opened.modes);
     const state: State = (this.state = {
       cwd,
       sessionId: id,
@@ -2420,7 +2444,14 @@ class Chat implements ActiveComposerTarget {
       state.image = state.image && acceptsImages === true;
       state.local = describeAntigravityLocal(local.launch, cwd);
     }
-    this.noteSettings(state, startTrail(source.kind === 'new' ? 'cliDefault' : 'restored', state));
+    this.noteSettings(
+      state,
+      startTrail(
+        source.kind === 'new' ? 'cliDefault' : 'restored',
+        state,
+        local ? localModelOrigin(source) : undefined,
+      ),
+    );
     const continuation = source.kind === 'new' ? source.continuation : undefined;
     if (source.kind === 'new' && source.sidebar) {
       const target = await resolveSidebarSettings(state, source.sidebar, this.abort.signal);
@@ -2432,8 +2463,18 @@ class Chat implements ActiveComposerTarget {
       check(cwd);
       await this.applyRequested(acp, state, 'sidebar', source.sidebar, target);
     }
-    if (source.kind === 'new' && source.settings) {
-      await this.applyRequested(acp, state, 'branch', source.settings, source.settings);
+    if (source.settings) {
+      // 同じ値で始められなければ例外にする（Planの会話から、編集できる会話を黙って始めない）。
+      // ローカルのモデルは照合した1つに固定し、経路は上で記録した
+      const { model, mode } = source.settings;
+      await this.applyRequested(
+        acp,
+        state,
+        source.kind === 'load' ? 'reopened' : 'branch',
+        { model: local ? '' : model, mode },
+        { model: local ? state.model : model, mode },
+      );
+      if (this.abort.signal.aborted) return;
     }
     if (source.kind === 'new' && continuation) {
       delete source.continuation;
@@ -2618,15 +2659,7 @@ class Chat implements ActiveComposerTarget {
         !this.pendingPermissions &&
         this.generation === generation;
       if (!current()) throw new Error('応答とループの終了を待ってください。');
-      if (type === 'branch')
-        return this.openNext(
-          {
-            settings: { model: state.model, mode: state.mode },
-            autoHandoff: state.autoHandoff,
-            autoApprove: state.autoApprove,
-          },
-          m.text,
-        );
+      if (type === 'branch') return this.openNext(inheritedFrom(state), m.text);
       const edit = this.content.edit(m.index);
       if (!edit) throw new Error('戻せるのは直近20件の変更です。');
       return restoreEdit(this.cwd, edit, current);
@@ -2704,7 +2737,7 @@ class Chat implements ActiveComposerTarget {
       return;
     }
     if (type === 'fork' && state.fork && !this.turns && !loop.running)
-      return this.manager.open(this.cwd, { kind: 'fork', sessionId });
+      return this.manager.open(this.cwd, { kind: 'fork', sessionId, ...inheritedFrom(state) });
     if (type === 'cli' && state.cliOnly.some((c) => c.id === m.id)) {
       const terminal = vscode.window.createTerminal({
         name: 'Antigravity',
@@ -2859,7 +2892,7 @@ class Chat implements ActiveComposerTarget {
   private async applyRequested(
     acp: Acp,
     state: State,
-    origin: 'launch' | 'sidebar' | 'branch' | 'handoff',
+    origin: 'launch' | 'sidebar' | 'branch' | 'handoff' | 'reopened',
     requested: Pick<State, 'model' | 'mode'>,
     target: Pick<State, 'model' | 'mode'>,
   ): Promise<void> {
@@ -3006,12 +3039,7 @@ class Chat implements ActiveComposerTarget {
     check(this.cwd);
     const refusal = this.takeoverRefusal();
     if (refusal !== undefined) throw new Error(refusal);
-    if (
-      m.model !== state.model ||
-      m.mode !== state.mode ||
-      !state.models.some((v) => v.id === state.model) ||
-      (state.modes.length && !state.modes.some((v) => v.id === state.mode))
-    )
+    if (m.model !== state.model || m.mode !== state.mode || !hasUsableSettings(state))
       throw new Error('モデルとモードを選択し直してください。');
     // レビューの後に利用者が続ける質問も、許可が足されていれば送らない
     const grant = this.reviewSource ? findPermissionGrant(homedir()) : undefined;
