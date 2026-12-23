@@ -20,7 +20,7 @@ import { parseAutoModelRequest } from './autoModel';
 /** 会話のID・設定の値・操作IDの長さの上限。どれも実際の値より十分長い。 */
 const MAX_ID_LENGTH = 256;
 
-const INVALID = '操作の指定が正しくありません';
+export const INVALID = '操作の指定が正しくありません';
 
 const OUTCOME_MESSAGES: Record<ListControlOutcome, string | undefined> = {
   sent: '指示を送りました',
@@ -29,7 +29,7 @@ const OUTCOME_MESSAGES: Record<ListControlOutcome, string | undefined> = {
   done: undefined,
 };
 
-function isId(value: unknown): value is string {
+export function isId(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value !== '' &&

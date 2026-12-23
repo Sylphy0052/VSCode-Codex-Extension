@@ -45,6 +45,7 @@ const tabRow = (patch: object = {}) => ({
     queued: 0,
     isStopping: false,
     hasInterrupt: false,
+    turnsRevision: 0,
   },
   ...patch,
 });
@@ -533,5 +534,90 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.document.querySelector('[data-capabilities-error]')?.textContent).toBe(
       'タブが閉じています',
     );
+  });
+
+  it('会話のやり取りとツールの時間を出し、応答中は末尾を取り直す（Issue #2712）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    const asked = (): Posted[] => d.posted.filter((m) => m.type === 'antigravityTurns');
+    expect(asked()).toMatchObject([{ threadId: 'a1', cwd: '/w/app' }]);
+    const answer = (timing: object): Promise<void> =>
+      d.deliver({
+        type: 'reply',
+        seq: asked().at(-1)?.seq,
+        ok: true,
+        turns: [
+          { role: 'user', text: '依頼' },
+          { role: 'tool', text: 'a.txt', title: '$ ls', timing },
+          { role: 'tool', text: '', title: '読み取り: b.txt', timing: { state: 'unrecorded' } },
+        ],
+        turnStart: 0,
+        turnTotal: 3,
+      });
+    await answer({ state: 'running', startedAt: 0 });
+    expect(d.detail()?.textContent).toContain('依頼');
+    expect(d.detail()?.textContent).toContain('$ ls');
+
+    // 応答が始まったらすぐ取り、続いている間は2秒ごとに取る
+    const done = {
+      state: 'done',
+      startedAt: 0,
+      endedAt: 10_000,
+      activeMs: 7_000,
+      waitingMs: 3_000,
+    };
+    await d.show(tabRow({ activity: 'busy' }));
+    expect(asked()).toHaveLength(2);
+    await answer({ state: 'running', startedAt: 0 });
+    await tick(2_100);
+    expect(asked()).toHaveLength(3);
+    await answer(done);
+    expect(d.detail()?.textContent).toContain('実行 7.0秒・待機 3.0秒');
+    expect(d.detail()?.textContent).toContain('記録なし');
+
+    // 応答が終わったら1回だけ取り、その後は取り直さない
+    await d.show(tabRow({ activity: 'idle' }));
+    expect(asked()).toHaveLength(4);
+    await answer(done);
+    await tick(6_500);
+    expect(asked()).toHaveLength(4);
+  });
+
+  it('画面を隠していた間に始まって終わった応答も、行の版が変わったら取り直す（Issue #2712）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    const asked = (): Posted[] => d.posted.filter((m) => m.type === 'antigravityTurns');
+    const answer = (...texts: string[]): Promise<void> =>
+      d.deliver({
+        type: 'reply',
+        seq: asked().at(-1)?.seq,
+        ok: true,
+        turns: texts.map((text) => ({ role: 'user', text })),
+        turnStart: 0,
+        turnTotal: texts.length,
+      });
+    const revise = (turnsRevision: number): Promise<void> =>
+      d.show(tabRow({ tab: { ...tabRow().tab, turnsRevision } }));
+    await answer('1件目');
+    await revise(0);
+    expect(asked()).toHaveLength(1);
+    await revise(1);
+    expect(asked()).toHaveLength(2);
+    // 取り直しの途中でさらに変わったら、届いた後にもう1回取る
+    await revise(2);
+    expect(asked()).toHaveLength(2);
+    await answer('1件目', '2件目');
+    expect(asked()).toHaveLength(3);
+    await answer('1件目', '2件目', '3件目');
+    expect(d.detail()?.textContent).toContain('3件目');
+    expect(asked()).toHaveLength(3);
+  });
+
+  it('やり取りを読めなかった理由を出す（Issue #2712）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    const seq = d.posted.filter((m) => m.type === 'antigravityTurns')[0]?.seq;
+    await d.deliver({ type: 'reply', seq, ok: false, error: 'タブが閉じています' });
+    expect(d.detail()?.textContent).toContain('タブが閉じています');
   });
 });

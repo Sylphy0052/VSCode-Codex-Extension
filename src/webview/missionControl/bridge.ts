@@ -154,6 +154,10 @@ export interface ReplyResult {
   antigravityModels?: McAntigravityModel[] | undefined;
   /** `antigravityCapabilities`の応答（Issue #2404）。 */
   capabilities?: CapabilitiesView | undefined;
+  /** `antigravityTurns`の応答（Issue #2712）。範囲の意味は`ControlResult`と同じ。 */
+  turns?: McTurn[] | undefined;
+  turnStart?: number | undefined;
+  turnTotal?: number | undefined;
   server?: McLocalServer | undefined;
   preview?: McPresetPreview | undefined;
   outcomes?: McLifecycleOutcome[] | undefined;
@@ -249,6 +253,11 @@ export interface Bridge {
   /** Antigravityの会話で使えるスキル・MCPを聞く（Issue #2404）。 */
   antigravityCapabilities(
     target: Pick<McAntigravitySession, 'threadId' | 'cwdFull'>,
+  ): Promise<ReplyResult>;
+  /** Antigravityの会話のやり取りを範囲指定で読む（Issue #2712）。`before`を省くと末尾から取る。 */
+  antigravityTurns(
+    target: Pick<McAntigravitySession, 'threadId' | 'cwdFull'>,
+    range: { limit: number; before?: number | undefined },
   ): Promise<ReplyResult>;
   /** 閉じる・archive・delete（Issue #2149の1）。確認は拡張ホストが出す。 */
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
@@ -583,65 +592,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       const resolve = replies.get(message.seq);
       if (resolve !== undefined) {
         replies.delete(message.seq);
-        resolve({
-          ok: message.ok,
-          error: message.error,
-          documents: message.documents,
-          artifact: message.artifact,
-          portPreview: message.portPreview,
-          devServers: message.devServers,
-          candidates: message.candidates,
-          takeover: message.takeover,
-          restore: message.restore,
-          git: message.git,
-          diff: message.diff,
-          repos: message.repos,
-          repo: message.repo,
-          cwd: message.cwd,
-          threadId: message.threadId,
-          choices: message.choices,
-          localEndpoints: message.localEndpoints,
-          antigravityModels: message.antigravityModels,
-          capabilities: message.capabilities,
-          server: message.server,
-          preview: message.preview,
-          outcomes: message.outcomes,
-          opened: message.opened,
-          history: message.history,
-          historyOmitted: message.historyOmitted,
-          historySearch: message.historySearch,
-          handoffs: message.handoffs,
-          workUnits: message.workUnits,
-          unitCost: message.unitCost,
-          calendar: message.calendar,
-          todos: message.todos,
-          templates: message.templates,
-          templateConflict: message.templateConflict,
-          templateRepo: message.templateRepo,
-          groups: message.groups,
-          savedGroup: message.savedGroup,
-          groupConflict: message.groupConflict,
-          lineage: message.lineage,
-          references: message.references,
-          referenceConflict: message.referenceConflict,
-          citation: message.citation,
-          referenceDraft: message.referenceDraft,
-          issues: message.issues,
-          forge: message.forge,
-          issueBody: message.issueBody,
-          message: message.message,
-          attachments: message.attachments,
-          paths: message.paths,
-          changedFiles: message.changedFiles,
-          usageHistory: message.usageHistory,
-          tokenHistory: message.tokenHistory,
-          usageForecast: message.usageForecast,
-          spanExport: message.spanExport,
-          providerHealth: message.providerHealth,
-          configSyncPreview: message.configSyncPreview,
-          configSyncApplied: message.configSyncApplied,
-          stale: message.stale,
-        });
+        // 項目を1つずつ写すと、応答へ足した項目が画面へ届かなくなる（Issue #2712）
+        resolve(message);
       }
       return;
     }
@@ -727,6 +679,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       ),
     antigravityCapabilities: ({ threadId, cwdFull }) =>
       call({ type: 'antigravityCapabilities', threadId, cwd: cwdFull }),
+    antigravityTurns: ({ threadId, cwdFull }, range) =>
+      call({ type: 'antigravityTurns', threadId, cwd: cwdFull, ...range }),
     launch: (request) => {
       if (request.provider === 'antigravity') {
         const { cwd, provider, prompt, worktree, draft, model, mode, localEndpoint, localModel } =

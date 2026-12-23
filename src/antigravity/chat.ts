@@ -68,6 +68,7 @@ import type { Logger } from '../log';
 import { confirmGoal } from './goal';
 import { restoreEdit } from './restore';
 import { AntigravityRestoreTrack, forkAtMeta, verifiedState } from './restoreTrack';
+import { AntigravityTurnLog, type AntigravityTurnSource } from './turnLog';
 import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
 import type { RestoreSource } from '../restore/restorer';
 import { loginAgy, resolveSidebarSettings, sidebarModels, sidebarAccount } from './sidebar';
@@ -627,6 +628,15 @@ export class AntigravityChats {
     if (!tab) throw new Error('この会話のタブが見つかりません。閉じていないか確かめてください。');
     return tab.capabilities();
   }
+  /** 一覧から、会話のやり取りを読む（Issue #2712）。見つからなければ理由の文で例外にする。 */
+  turnsFromList({
+    threadId,
+    cwd,
+  }: Pick<McAntigravityControl, 'threadId' | 'cwd'>): AntigravityTurnSource {
+    const tab = [...this.tabs].find((t) => t.cwd === cwd && t.sessionId === threadId);
+    if (!tab) throw new Error('この会話のタブが見つかりません。閉じていないか確かめてください。');
+    return tab.turnSource();
+  }
   getActiveComposerTarget() {
     return [...this.tabs].sort((a, b) => b.activeSequence - a.activeSequence)[0];
   }
@@ -1109,6 +1119,7 @@ class Chat implements ActiveComposerTarget {
         queued: this.queue.length,
         isStopping: this.stopping,
         hasInterrupt: this.interruptNext !== undefined,
+        turnsRevision: this.turnLog.revision,
         autoModel: this.autoModel()?.runner.view(),
         roots: this.canChangeRoots()
           ? (this.source.roots ?? []).map(({ path, access }) => ({ path, access }))
@@ -1296,6 +1307,12 @@ class Chat implements ActiveComposerTarget {
       throw e;
     }
     await (result === undefined ? prepared.onFailed() : prepared.onSent('sent'));
+  }
+
+  /** 会話詳細に出すやり取り（Issue #2712）。 */
+  turnSource(): AntigravityTurnSource {
+    check(this.cwd);
+    return this.turnLog.source();
   }
 
   /** 会話で使えるスキル・MCPの一覧（Issue #2404）。CLIへは問い合わせず、控えた材料と設定から作る。 */
@@ -1565,6 +1582,8 @@ class Chat implements ActiveComposerTarget {
   private readonly queue: (Extract<Action, { type: 'queue' }> & { id: number })[] = [];
   /** 復元点の記録と会話の復元が読む項目（Issue #2419・#2429）。 */
   private readonly restoreTrack = new AntigravityRestoreTrack();
+  /** 会話詳細に出すやり取りと、ツールの時間（Issue #2712）。 */
+  private readonly turnLog = new AntigravityTurnLog();
   private checkpoints: WorkspaceCheckpoints | undefined;
   private queueId = 0;
   /**
@@ -2244,6 +2263,7 @@ class Chat implements ActiveComposerTarget {
         this.content.update(u, replay);
         this.transcript.update(u);
         this.restoreTrack.update(u, replay);
+        this.turnLog.update(u, replay);
         if (!replay) this.observeCheckpoints();
       },
       question: async (p) => {
@@ -2261,7 +2281,7 @@ class Chat implements ActiveComposerTarget {
         )
           return { action: 'cancel' };
         const generation = this.generation;
-        const result = await this.questions.ask(p);
+        const result = await this.turnLog.wait(p, () => this.questions.ask(p));
         if (generation === this.generation && this.turns && record(result).action !== 'accept')
           this.automation.interrupt();
         return result;
@@ -2288,7 +2308,7 @@ class Chat implements ActiveComposerTarget {
         this.pendingPermissions++;
         let choice;
         try {
-          choice = await permission(p);
+          choice = await this.turnLog.wait(record(p.toolCall), () => permission(p));
         } catch (e) {
           if (gen === this.generation) this.automation.interrupt();
           throw e;
@@ -2306,6 +2326,7 @@ class Chat implements ActiveComposerTarget {
       closed: (text) => {
         closeRuntime();
         this.questions.cancel();
+        this.turnLog.settle();
         this.review?.closed(text);
         // 切断後のタブが再開を妨げないよう、履歴の控えを残してIDを解放する。
         // パネルを閉じた場合はonDidDisposeで既に保存している。
@@ -3063,6 +3084,7 @@ class Chat implements ActiveComposerTarget {
     this.checkSend(state, m);
     this.transcript.sent(m.text);
     this.restoreTrack.sent(m.text, this.turns > 0);
+    this.turnLog.sent(m.text);
     const sessionId = this.sessionId;
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
@@ -3149,6 +3171,7 @@ class Chat implements ActiveComposerTarget {
         this.turnEnds++;
         this.lastTurnFailed = hasFailed || !completed;
         this.mcp.endTurn();
+        this.turnLog.settle();
         this.advisor?.endTurn();
         const success =
           completed &&

@@ -101,6 +101,7 @@ import {
   type AntigravityCapabilitiesPort,
   type AntigravityControlPort,
 } from './antigravityControl';
+import { runAntigravityTurns, type AntigravityTurnsPort } from './antigravityTurns';
 import type { readAntigravityModels } from './antigravityLaunch';
 import { parseLaunchRequest, type McLaunchResult } from './missionControlLaunch';
 import { parseSettingSourceRequest } from './settingOrigin';
@@ -261,6 +262,8 @@ export interface McHostPort {
   antigravityControl?: AntigravityControlPort | undefined;
   /** Antigravityの会話で使えるスキル・MCPの照会（Issue #2404）。 */
   antigravityCapabilities?: AntigravityCapabilitiesPort | undefined;
+  /** Antigravityの会話のやり取りの読み取り（Issue #2712）。 */
+  antigravityTurns?: AntigravityTurnsPort | undefined;
   gitScreen?:
     | {
         controller: GitChangeController;
@@ -735,6 +738,9 @@ export class MissionControlViewManager implements vscode.Disposable {
         return;
       case 'antigravityCapabilities':
         this.handleAntigravityCapabilities(m);
+        return;
+      case 'antigravityTurns':
+        this.handleAntigravityTurns(m);
         return;
       case 'copyRef':
         this.handleCopyRef(m);
@@ -2251,6 +2257,19 @@ export class MissionControlViewManager implements vscode.Disposable {
     }
     void runAntigravityCapabilities(message, port, this.log).then((reply) =>
       this.postReply(seq, reply),
+    );
+  }
+
+  /** Antigravityの会話のやり取りの読み取り（Issue #2712）。応答は`reply`で返す。 */
+  private handleAntigravityTurns(message: Record<string, unknown>): void {
+    const { seq } = message;
+    if (typeof seq !== 'number') return;
+    const port = this.host?.antigravityTurns;
+    this.postReply(
+      seq,
+      port === undefined
+        ? { ok: false, error: 'この操作はこの画面では使えません' }
+        : runAntigravityTurns(message, port, this.log),
     );
   }
 
