@@ -13,6 +13,7 @@ import type {
   McAntigravityTab,
 } from './protocol';
 import { ConversationModelStatus } from './localModels';
+import { ReferencesDialog } from './references';
 import { RootsRow } from './sessionSettings';
 import { RestorePanel } from './restorePanel';
 import { TakeoverPanel } from './takeoverPanel';
@@ -75,6 +76,13 @@ export function AntigravityDetail(props: {
   const [nextMode, setNextMode] = useState<'wait' | 'interrupt'>('wait');
   // 再描画を待たずに読める実行中の印。キーの連打で同じ指示を別のIDで2回送らないようにする
   const isRunning = useRef(false);
+  const isMounted = useRef(true);
+  useEffect(
+    () => () => {
+      isMounted.current = false;
+    },
+    [],
+  );
   // 送らないまま応答が終わったら、選んだ割り込みを次の応答へ持ち越さない
   useEffect(() => {
     if (session.activity === 'idle') setNextMode('wait');
@@ -148,14 +156,21 @@ export function AntigravityDetail(props: {
     if (result.timedOut !== true && drafts.unanswered.get(session.key) === action) {
       drafts.unanswered.delete(session.key);
     }
-    // 送った本文がまだ下書きなら消す。応答の前に行を移って戻った部品にも知らせる
-    if (result.ok && drafts.texts.get(session.key) === action.text) {
-      drafts.texts.set(session.key, '');
+    // 送った本文がまだ下書きなら、送れたら消し、使えない引用があれば外した下書きへ替える
+    // （Issue #2716）。応答の前に行を移って戻った部品にも知らせる
+    const nextDraft = result.ok ? '' : result.citationDraft;
+    if (nextDraft !== undefined && drafts.texts.get(session.key) === action.text) {
+      drafts.texts.set(session.key, nextDraft);
       for (const listener of drafts.listeners) listener(session.key);
+      // 行を移っていると理由の欄は出ないので、黙って下書きを変えないように知らせる
+      if (!result.ok && !isMounted.current && result.error) props.onToast(result.error);
     }
     // 送り方は次の1件だけに効かせ、受け付けられたら既定の待機へ戻す
     if (result.ok) setNextMode('wait');
   };
+  /** 送信の処理中に入れると送った文が消えずに残るので、その間は挿入を断る。 */
+  const refuseWhileRunning = (insert: () => string | undefined): string | undefined =>
+    isRunning.current ? '処理中のため、挿入しませんでした。終わってから挿入してください' : insert();
   const renderSetting = (
     name: 'model' | 'mode',
     label: string,
@@ -318,12 +333,21 @@ export function AntigravityDetail(props: {
           >
             定型文…
           </button>
+          <button
+            type="button"
+            class="btn"
+            disabled={isBusy}
+            title="この会話に共有された参照資料を、入力欄の選択範囲へ引用として挿入する（送信はしない）"
+            onClick={() => templates.open('reference')}
+          >
+            参照資料…
+          </button>
           {templates.canUndo ? (
             <button
               type="button"
               class="btn"
               disabled={isBusy}
-              title="直前の定型文の挿入を取り消す（Ctrl+Z）"
+              title="直前の挿入を取り消す（Ctrl+Z）"
               onClick={templates.undo}
             >
               挿入を取り消す
@@ -331,16 +355,21 @@ export function AntigravityDetail(props: {
           ) : null}
         </div>
       </form>
-      {templates.openKind === undefined ? null : (
+      {templates.openKind === 'reference' ? (
+        <ReferencesDialog
+          bridge={bridge}
+          session={session}
+          onClose={templates.close}
+          onInsert={(citation) => refuseWhileRunning(() => templates.insertCitation(citation))}
+        />
+      ) : null}
+      {templates.openKind !== 'template' ? null : (
         <TemplatesDialog
           bridge={bridge}
           repoKey={session.repoKey}
           onClose={templates.close}
           onInsert={(template, revision) =>
-            // 送信の処理中に入れると、送った文が消えずに残る
-            isRunning.current
-              ? '処理中のため、挿入しませんでした。終わってから挿入してください'
-              : templates.insert(template, revision)
+            refuseWhileRunning(() => templates.insert(template, revision))
           }
         />
       )}

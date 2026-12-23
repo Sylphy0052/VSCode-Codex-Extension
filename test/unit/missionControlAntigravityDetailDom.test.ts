@@ -596,6 +596,101 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     });
   });
 
+  describe('参照資料の挿入と、送れない引用の差し戻し（Issue #2716）', () => {
+    const citation = '[[ref:r1@1]] 設計メモ\n本文\n[[/ref:r1]]\n';
+    const reference = {
+      id: 'r1',
+      title: '設計メモ',
+      body: '本文',
+      source: { kind: 'manual', label: 'メモ' },
+      allowed: [{ kind: 'conversation', provider: 'antigravity', threadId: 'a1' }],
+      expiresAt: Date.now() + 1e12,
+      revision: 1,
+      createdAt: 0,
+      updatedAt: 0,
+      uses: [],
+    };
+    const usableBy = { provider: 'antigravity', threadId: 'a1', cwd: '/w/app' };
+    const open = async (browser = false) => {
+      const d = await openList({ browser });
+      await d.select('タブの会話');
+      await d.type('前後');
+      d.input().setSelectionRange(1, 1);
+      await d.click('参照資料…');
+      const answer = (type: string, patch: object): Promise<void> =>
+        d.deliver({
+          type: 'reply',
+          seq: d.posted.filter((m) => m.type === type).at(-1)?.seq,
+          ...patch,
+        });
+      return { ...d, answer };
+    };
+    const insert = async (browser = false) => {
+      const d = await open(browser);
+      expect(d.posted.filter((m) => m.type === 'references').at(-1)).toMatchObject({ usableBy });
+      await d.answer('references', { ok: true, references: [reference] });
+      await d.click('挿入');
+      expect(d.posted.filter((m) => m.type === 'referenceCite').at(-1)).toMatchObject({
+        ...usableBy,
+        id: 'r1',
+        revision: 1,
+      });
+      await d.answer('referenceCite', { ok: true, citation });
+      return d;
+    };
+
+    it.each([false, true])(
+      '行の途中では改行を足して入れ、送らず、取り消せる（ブラウザー: %s）',
+      async (browser) => {
+        const d = await insert(browser);
+        expect(d.input().value).toBe(`前\n${citation}後`);
+        expect(d.sent()).toEqual([]);
+        await d.click('挿入を取り消す');
+        expect(d.input().value).toBe('前後');
+      },
+    );
+
+    it('共有された資料が無ければ挿入できない', async () => {
+      const d = await open();
+      await d.answer('references', { ok: true, references: [] });
+      expect(d.detail()?.textContent).toContain('この会話に共有されている参照資料はありません');
+      expect(d.button('挿入')?.disabled).toBe(true);
+    });
+
+    const refused = {
+      ok: false,
+      error: '送信を止め、使えない引用を下書きから外しました',
+      citationDraft: '前\n後',
+      citationsRemoved: [{ id: 'r1', title: '設計メモ', reason: 'revoked' }],
+    };
+
+    it('送れない引用を外した下書きへ替えて理由を出し、送り直すと別の送信として本文だけを送る', async () => {
+      const d = await insert();
+      await d.click('送信');
+      await d.reply(refused);
+      expect(d.input().value).toBe('前\n後');
+      expect(d.detail()?.querySelector('[role="alert"]')?.textContent).toBe(refused.error);
+      await d.click('送信');
+      const [first, second] = d.sent();
+      expect(second).toMatchObject({ text: '前\n後' });
+      expect(second?.operationId).not.toBe(first?.operationId);
+      await d.reply({ ok: true });
+      expect(d.input().value).toBe('');
+    });
+
+    it('応答の前に行を移っていても、下書きを替えて理由を知らせる', async () => {
+      const d = await insert();
+      await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+      await d.click('送信');
+      await d.select('別の会話');
+      await d.reply(refused);
+      expect(d.document.body.textContent).toContain(refused.error);
+      expect(d.input().value).toBe('');
+      await d.select('タブの会話');
+      expect(d.input().value).toBe('前\n後');
+    });
+  });
+
   it('「会話の接続」の行を選ぶと、その欄で選ぶ', async () => {
     const d = await openList();
     await d.select('接続の会話');
