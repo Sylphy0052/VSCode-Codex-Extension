@@ -214,6 +214,21 @@ it('子の操作は親の発言を区切らず、失敗も親のエラーにし�
   ]);
 });
 
+it('画像には、子の操作が返したものだけ子の印を付ける', () => {
+  const post = vi.fn();
+  const content = new ConversationContent(post);
+  const update = (toolCallId: string) =>
+    content.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId,
+      content: [{ type: 'content', content: image(4) }],
+    });
+  update('0a1b2c3d-1111-4222-8333-444455556666:call_1');
+  update('call_2');
+  const images = post.mock.calls.map(([event]) => event).filter(({ type }) => type === 'image');
+  expect(images.map(({ isChild }) => isChild)).toEqual([true, undefined]);
+});
+
 it('選択した画像を読み込めない場合は理由を示し、画像を追加しない', async () => {
   const post = vi.fn();
   const content = new ConversationContent(post);

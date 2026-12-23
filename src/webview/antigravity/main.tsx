@@ -30,8 +30,7 @@ function post(type: string, fields: Record<string, unknown> = {}) {
 }
 type Entry = Extract<ChatEvent, { type: 'chunk' | 'image' }>;
 
-const isChildEntry = (entry: Entry | undefined): boolean =>
-  entry?.type === 'chunk' && entry.isChild === true;
+const isChildEntry = (entry: Entry | undefined): boolean => entry?.isChild === true;
 
 /** 末尾の子の操作を除いた、最後の行の位置。無ければ-1。 */
 function lastParentIndex(entries: readonly Entry[]): number {
@@ -487,7 +486,7 @@ function App() {
           setStatus('');
           follow.current = true;
           entries.push(m);
-          split = true;
+          if (!m.isChild) split = true;
           break;
         case 'chunk': {
           if (m.isChild) {

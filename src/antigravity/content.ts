@@ -138,7 +138,7 @@ export class ConversationContent {
       });
       for (const c of rows(u.content)) {
         const b = record(c.content);
-        if (b.type === 'image') this.image(b);
+        if (b.type === 'image') this.image(b, isChild);
       }
       if (!replay && !isChild && u.status === 'failed')
         this.post({
@@ -170,7 +170,7 @@ export class ConversationContent {
       this.post({ type: 'usage', text: '使用量 ' + String(u.used) + ' / ' + String(u.size) });
     }
   }
-  private image(b: Fields) {
+  private image(b: Fields, isChild = false) {
     const mime = str(b.mimeType);
     const data = Buffer.from(str(b.data), 'base64');
     if (
@@ -187,7 +187,12 @@ export class ConversationContent {
     }
     this.total += data.length;
     const index = this.images.push({ mime, data }) - 1;
-    this.post({ type: 'image', url: 'data:' + mime + ';base64,' + data.toString('base64'), index });
+    this.post({
+      type: 'image',
+      url: 'data:' + mime + ';base64,' + data.toString('base64'),
+      index,
+      ...(isChild ? { isChild } : {}),
+    });
   }
   async preview(sessionId: string) {
     // CLIがパスだけを返す場合も、利用者がダイアログで選んだファイルだけを読む。

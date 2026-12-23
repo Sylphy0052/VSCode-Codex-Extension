@@ -92,6 +92,6 @@ export type Event =
       /** 子（subagent）の操作。前の発言を区切らない。 */
       isChild?: boolean;
     }
-  | { type: 'image'; url: string; index: number }
+  | { type: 'image'; url: string; index: number; isChild?: boolean }
   | { type: 'end'; operationId?: string }
   | { type: 'showUnread'; requestId: number; row: { kind: 'end'; id: string } };
