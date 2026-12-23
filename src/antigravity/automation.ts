@@ -65,8 +65,6 @@ export class Automation {
   private queueSafe = false;
   private unfinishedPlan = false;
   private compacting = false;
-  /** 圧縮が終わるまでループへ渡さずに持つ、終わったターンの記録（Issue #2720）。 */
-  private heldTurn: ChatState | undefined;
   private sequence = 0;
   private readonly commandEvidenceItems = new Map<string, ChatItem>();
   private handoffRevision = 0;
@@ -253,16 +251,9 @@ export class Automation {
       this.interrupt();
   }
 
-  /** 圧縮の間に止めていたループを続ける。利用者が止めていれば何もしない。 */
-  releaseLoop() {
-    const turn = this.heldTurn;
-    this.heldTurn = undefined;
-    if (turn) this.loop.observe(turn);
-  }
-
   /**
    * `compactFirst`は、ループの次の指示より先に圧縮を頼めたら`true`を返す（Issue #2720）。
-   * そのときは、圧縮のターンが終わってからループを続ける。
+   * そのときも停止の判定はすぐに行い、次の指示だけを圧縮のターンの後に送る。
    */
   finish(
     success: boolean,
@@ -274,7 +265,7 @@ export class Automation {
       this.answer = '';
       // 止められた、またはCLIが断ったときは、ほかの失敗と同じく待ち行列を入力欄へ戻す
       if (!success) this.queueSafe = false;
-      this.releaseLoop();
+      this.loop.release();
       return;
     }
     if (!success) {
@@ -306,8 +297,8 @@ export class Automation {
           },
         ],
       };
-      if (compactFirst()) this.heldTurn = turn;
-      else this.loop.observe(turn);
+      if (compactFirst()) this.loop.hold();
+      this.loop.observe(turn);
       return;
     }
     if (!enabled || this.interrupted || !answer) return;

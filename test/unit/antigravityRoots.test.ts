@@ -254,6 +254,25 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     expect(row()?.tab?.compaction?.thresholdPercent).toBe(50);
   });
 
+  it('開き直したときに再生される過去の使用率は、今の使用率に数えない（Issue #2720）', async () => {
+    await start(supported);
+    const usage = (used: number) =>
+      bridge.events?.update({
+        sessionId: 's',
+        update: { sessionUpdate: 'usage_update', used, size: 1000 },
+      });
+    const reply = bridge.request.getMockImplementation();
+    bridge.request.mockImplementation(async (method: string, params: unknown) => {
+      if (method === 'session/load') usage(900);
+      return reply?.(method, params);
+    });
+    await changeRoots([{ path: editable, access: 'write' }]);
+    await ready();
+    expect(row()?.tab?.compaction?.usedPercent).toBeUndefined();
+    usage(300);
+    expect(row()?.tab?.compaction?.usedPercent).toBe(30);
+  });
+
   it('前のagyが終わってから同じ会話を開き直す', async () => {
     let exit: () => void = () => undefined;
     bridge.exited = new Promise((resolve) => (exit = resolve));

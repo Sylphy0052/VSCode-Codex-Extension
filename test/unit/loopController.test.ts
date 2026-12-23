@@ -371,6 +371,70 @@ describe('LoopController', () => {
     expect(controller.stop('taskStopped')).toBe(false);
   });
 
+  describe('hold/release（ターンの合間に圧縮を挟む、Issue #2720）', () => {
+    const start = (overrides: Partial<LoopPlan> = {}) => {
+      const { sent, send } = spy();
+      let now = 0;
+      const controller = new LoopController(send, undefined, undefined, () => now);
+      controller.start(plan(overrides));
+      return { sent, controller, advance: (ms: number) => (now += ms) };
+    };
+
+    it('待たせた指示をrelease()で1回だけ送り、送るまで回数を進めない', () => {
+      const { sent, controller } = start();
+      controller.hold();
+      runTurn(controller);
+      expect(sent).toEqual(['第1話を執筆']);
+      expect(controller.getStatus().iteration).toBe(1);
+      expect(controller.isPaused).toBe(false);
+      controller.release();
+      controller.release();
+      expect(sent).toEqual(['第1話を執筆', '次へ']);
+    });
+
+    it('停止の判定は待たせず、止まった後のrelease()は何も送らない', () => {
+      const { sent, controller } = start({ maxIterations: 1 });
+      controller.hold();
+      runTurn(controller);
+      expect(controller.getStatus().stopReason).toBe('maxReached');
+      controller.release();
+      expect(sent).toHaveLength(1);
+    });
+
+    it('待たせている間のresume()では送らず、一時停止中のrelease()でも送らない', () => {
+      const { sent, controller } = start();
+      controller.hold();
+      runTurn(controller);
+      controller.pause();
+      controller.resume();
+      expect(sent).toHaveLength(1);
+      controller.pause();
+      controller.release();
+      expect(sent).toHaveLength(1);
+      controller.resume();
+      expect(sent).toHaveLength(2);
+    });
+
+    it('待たせている間に時間の上限を越えたら、送らずに止まる', () => {
+      const { sent, controller, advance } = start({ maxDurationMs: 1000 });
+      controller.hold();
+      runTurn(controller);
+      advance(5000);
+      controller.release();
+      expect(sent).toHaveLength(1);
+      expect(controller.getStatus().stopReason).toBe('timedOut');
+    });
+
+    it('止めて始め直したループは待たせない', () => {
+      const { sent, controller } = start();
+      controller.hold();
+      controller.stop('manual');
+      controller.start(plan());
+      runTurn(controller);
+      expect(sent).toEqual(['第1話を執筆', '第1話を執筆', '次へ']);
+    });
+  });
+
   describe('pause/resume（design.md §16.21 waitingReplyへの遷移）', () => {
     it('一時停止中はターンが終わっても継続指示を送らない。runningのまま止まる', () => {
       const { sent, send } = spy();

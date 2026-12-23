@@ -1385,7 +1385,7 @@ class Chat implements ActiveComposerTarget {
     ).catch((e: unknown) => {
       this.noteCompaction(this.compaction.fail(reason(e)));
       // 送る前に断られたときは圧縮のターンが無いので、ここでループを続ける
-      this.automation.releaseLoop();
+      this.automation.loop.release();
     });
     // 送信の通知で状態文が消えるので、送った後に出す
     if (this.compaction.running)
@@ -1402,11 +1402,14 @@ class Chat implements ActiveComposerTarget {
     if (!this.live) return;
     this.post({
       type: 'status',
-      text:
-        failure === undefined
-          ? '圧縮が終わりました。使用率は次の応答から下がります。'
-          : `圧縮できませんでした。使用率が下がるまで頼み直しません: ${failure}`,
+      text: failure === undefined ? '圧縮が終わりました。使用率は次の応答から下がります。' : '',
     });
+    // 状態文は、続けて送る指示の通知で消える。失敗の理由は、利用者が次に操作するまで残す
+    if (failure !== undefined)
+      this.post({
+        type: 'error',
+        text: `圧縮できませんでした。使用率が下がるまで頼み直しません: ${failure}`,
+      });
   }
 
   /** 自動選択でモデルを変える。戻す関数は、変えた後に利用者が別のモデルを選んでいれば何もしない。 */

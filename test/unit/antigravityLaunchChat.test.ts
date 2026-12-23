@@ -27,7 +27,13 @@ const bridge = vi.hoisted(() => ({
   cancel: vi.fn(),
   acp: undefined as { running: boolean } | undefined,
   caps: {} as object,
-  events: undefined as { update(p: unknown): void; closed(text: string): void } | undefined,
+  events: undefined as
+    | {
+        update(p: unknown): void;
+        closed(text: string): void;
+        permission(p: object, id: number): Promise<string | undefined>;
+      }
+    | undefined,
   cliModels: vi.fn(async () => new Map()),
   prices: [] as unknown[],
 }));
@@ -131,7 +137,11 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
     constructor(
       _file: string,
       _cwd: string,
-      events: { update(p: unknown): void; closed(text: string): void },
+      events: {
+        update(p: unknown): void;
+        closed(text: string): void;
+        permission(p: object, id: number): Promise<string | undefined>;
+      },
     ) {
       bridge.events = events;
       bridge.acp = this;
@@ -1523,7 +1533,9 @@ describe('Antigravityの会話の自動圧縮のしきい値（Issue #2720）', 
     });
     await endCompaction({ stopReason: 'end_turn' });
     expect(compaction()?.lastFailure).toBe('context summarization: HTTP 500');
-    expect(JSON.stringify(posted('status'))).toContain('圧縮できませんでした');
+    // 状態文は続く送信で消えるので、失敗は消えない側へ出す
+    expect(JSON.stringify(posted('error'))).toContain('圧縮できませんでした');
+    expect(posted('status').at(-1)).toEqual({ type: 'status', text: '' });
     await send();
     await answer(60);
     expect(compactions()).toBe(1);
@@ -1561,7 +1573,7 @@ describe('Antigravityの会話の自動圧縮のしきい値（Issue #2720）', 
       expect(posted('fatal')).toEqual([{ type: 'fatal', text: '推論先が失敗した' }]),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(JSON.stringify(posted('status'))).not.toContain('圧縮できませんでした');
+    expect(JSON.stringify(posted('error'))).not.toContain('圧縮できませんでした');
   });
 
   it('圧縮を頼んだことは、送信の通知より後に出し、画面から消えないようにする', async () => {
@@ -1597,6 +1609,68 @@ describe('Antigravityの会話の自動圧縮のしきい値（Issue #2720）', 
     await answer(60);
     expect(compactions()).toBe(1);
     expect(texts()).toHaveLength(4);
+  });
+
+  it('ループの最後の応答の後に圧縮しても、圧縮の終わりを待たずに回数の上限で終える', async () => {
+    await setThreshold(50);
+    await startLoop(1);
+    await answer(60);
+    expect(texts()).toEqual(['始めて', '/compact']);
+    expect(posted('loop').at(-1)).toMatchObject({ running: false, stopReason: 'maxReached' });
+    bridge.receive?.({ type: 'send', text: '続き', model: 'base', mode: 'default' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(posted('loop').at(-1)).toMatchObject({ stopReason: 'maxReached' });
+    await endCompaction();
+    expect(texts()).toEqual(['始めて', '/compact', '続き']);
+  });
+
+  it('圧縮を送る前に断られても、ループを止まったままにしない', async () => {
+    await setThreshold(50);
+    await startLoop();
+    // 応答の間にワークスペースの信頼が外れると、圧縮も次の指示も送る前に断られる
+    bridge.trusted = false;
+    await answer(60);
+    await vi.waitFor(() =>
+      expect(posted('loop').at(-1)).toMatchObject({ running: false, stopReason: 'failed' }),
+    );
+    expect(texts()).toEqual(['始めて']);
+  });
+
+  it('圧縮の途中でループを一時停止したら、圧縮が終わっても再開するまで送らない', async () => {
+    await setThreshold(50);
+    await startLoop();
+    await answer(60);
+    bridge.receive?.({ type: 'pauseLoop' });
+    await endCompaction();
+    expect(texts()).toEqual(['始めて', '/compact']);
+    bridge.receive?.({ type: 'resumeLoop' });
+    await vi.waitFor(() => expect(texts()).toHaveLength(3));
+    expect(texts()[2]).toContain('続けて');
+  });
+
+  it('承認を待っている間は、使用率がしきい値を越えても頼まない', async () => {
+    await setThreshold(50);
+    await send();
+    void bridge.events?.permission(
+      { sessionId: 's1', toolCall: { toolCallId: 't', title: '編集' }, options: [] },
+      1,
+    );
+    notify({ sessionUpdate: 'usage_update', used: 900, size: 1000 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(compactions()).toBe(0);
+  });
+
+  it('担当が別のCLIへ移った会話には頼まず、失敗にも数えない', async () => {
+    await setThreshold(50);
+    await send();
+    Object.assign(chats, { takeoverOwners: { refusal: () => '担当は別のCLIへ移りました' } });
+    await answer(60);
+    expect(compactions()).toBe(0);
+    expect(compaction()?.lastFailure).toBeUndefined();
+    delete chats.takeoverOwners;
+    await send();
+    await answer(60);
+    expect(compactions()).toBe(1);
   });
 
   it('ループの合間の圧縮をCLIが断っても、ループを続ける', async () => {
