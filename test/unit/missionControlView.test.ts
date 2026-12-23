@@ -659,7 +659,11 @@ describe('MissionControlViewManager（Issue #2136）', () => {
       ]),
     );
     expect(antigravityControl).toHaveBeenCalledTimes(1);
-    expect(antigravityControl).toHaveBeenCalledWith({ threadId: 's', cwd: '/repo', ...send });
+    // 2つ目は送信の直前に引用を照合する関数（Issue #2716）
+    expect(antigravityControl).toHaveBeenCalledWith(
+      { threadId: 's', cwd: '/repo', ...send },
+      expect.any(Function),
+    );
     expect(control).not.toHaveBeenCalled();
     view.dispose();
   });

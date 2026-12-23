@@ -73,6 +73,7 @@ import type {
   McSessionGroup,
   McSessionGroupInput,
   McReferenceInput,
+  McReferenceTarget,
   McRoundtableRequest,
   McRemovedCitation,
   McSharedReference,
@@ -185,6 +186,9 @@ export interface ReplyResult {
   references?: McSharedReference[] | undefined;
   referenceConflict?: McSharedReference | null | undefined;
   citation?: string | undefined;
+  /** Antigravityへの送信で、使えない引用を外した下書きと外した引用（Issue #2716）。 */
+  citationDraft?: string | undefined;
+  citationsRemoved?: McRemovedCitation[] | undefined;
   referenceDraft?: { title: string; body: string; sourceLabel: string } | undefined;
   issues?: McIssueListing | undefined;
   forge?: McForgeListing | undefined;
@@ -315,17 +319,17 @@ export interface Bridge {
    * 参照資料（Issue #2416）。`usableBy`を渡すと、その会話で今使える資料だけを返す。
    * 無ければ管理の一覧（すべて）。
    */
-  references(usableBy?: McTarget): Promise<ReplyResult>;
+  references(usableBy?: ReferenceSession): Promise<ReplyResult>;
   referenceSave(reference: McReferenceInput): Promise<ReplyResult>;
   /** `usableBy`を付けると、応答の一覧はその会話で使える資料だけになる。 */
   referenceRevoke(
     reference: Pick<McSharedReference, 'id' | 'revision'>,
-    usableBy?: McTarget,
+    usableBy?: ReferenceSession,
   ): Promise<ReplyResult>;
   referenceDelete(reference: Pick<McSharedReference, 'id' | 'revision'>): Promise<ReplyResult>;
   /** 挿入する引用を受け取る。ホストが共有先・期限・取消・版を照合する。 */
   referenceCite(
-    to: McTarget,
+    to: ReferenceSession,
     reference: Pick<McSharedReference, 'id' | 'revision'>,
   ): Promise<ReplyResult>;
   referenceFromHandoff(name: string): Promise<ReplyResult>;
@@ -748,13 +752,18 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     groupDelete: ({ id, revision }) => call({ type: 'groupDelete', id, revision }),
     historyLineage: (ref) => call({ type: 'historyLineage', ref }),
     references: (usableBy) =>
-      call({ type: 'references', usableBy: usableBy && targetOnly(usableBy) }),
+      call({ type: 'references', usableBy: usableBy && referenceTargetOnly(usableBy) }),
     referenceSave: (reference) => call({ type: 'referenceSave', reference }),
     referenceRevoke: ({ id, revision }, usableBy) =>
-      call({ type: 'referenceRevoke', id, revision, usableBy: usableBy && targetOnly(usableBy) }),
+      call({
+        type: 'referenceRevoke',
+        id,
+        revision,
+        usableBy: usableBy && referenceTargetOnly(usableBy),
+      }),
     referenceDelete: ({ id, revision }) => call({ type: 'referenceDelete', id, revision }),
     referenceCite: (to, { id, revision }) =>
-      call({ type: 'referenceCite', ...targetOnly(to), id, revision }),
+      call({ type: 'referenceCite', ...referenceTargetOnly(to), id, revision }),
     referenceFromHandoff: (name) => call({ type: 'referenceFromHandoff', name }),
     roundtableStart: (request) => call({ type: 'roundtableStart', request }),
     roundtableCancel: (discussionId) => call({ type: 'roundtableCancel', discussionId }),
@@ -857,9 +866,19 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
   };
 }
 
+/** 参照資料を使う会話。Antigravityの行は、照合先を見分ける作業ディレクトリも使う（Issue #2716）。 */
+export type ReferenceSession =
+  McTarget | Pick<McAntigravitySession, 'provider' | 'threadId' | 'cwdFull'>;
+
 /** 宛先の3つの値だけを取り出す（行の項目をそのまま渡されても、余計な値を送らない）。 */
 function targetOnly(target: McTarget): McTarget {
   return { windowId: target.windowId, provider: target.provider, threadId: target.threadId };
+}
+
+function referenceTargetOnly(session: ReferenceSession): McReferenceTarget {
+  return session.provider === 'antigravity'
+    ? { provider: session.provider, threadId: session.threadId, cwd: session.cwdFull }
+    : targetOnly(session);
 }
 
 /** タブを切り替えても下書きは会話ごとに保持し、webviewの永続状態には入れない。 */

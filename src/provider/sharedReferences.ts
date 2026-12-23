@@ -233,6 +233,9 @@ export function describeRemoved(removed: readonly McRemovedCitation[]): string {
   return `送信を止め、使えない引用を下書きから外しました: ${items}。残りを確かめてから送ってください`;
 }
 
+/** 照合先の会話か参照資料の保存先が見つからず、断るときの文。 */
+export const CITATION_UNCHECKED_ERROR = '引用を確かめられないため送りませんでした';
+
 /** 引用を照合できない送信口で断るときの文。 */
 export const CITATION_ELSEWHERE_ERROR =
   '参照資料の引用を含む本文は、Mission Controlの指示欄から送ってください（共有先と期限をそこで確かめます）';

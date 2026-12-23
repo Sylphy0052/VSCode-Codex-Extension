@@ -79,7 +79,10 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
       ok: true,
       message: '応答を止めています。止まったら、この指示を次の1件として送ります',
     });
-    expect(accepted).toHaveBeenCalledWith(expect.objectContaining({ sendMode: 'interrupt' }));
+    expect(accepted).toHaveBeenCalledWith(
+      expect.objectContaining({ sendMode: 'interrupt' }),
+      expect.any(Function),
+    );
   });
 
   it('結果を返し、本文を含めずにログへ1行残す', async () => {
@@ -97,6 +100,20 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
     expect(log.info).toHaveBeenCalledTimes(1);
     expect(log.warn).toHaveBeenCalledTimes(1);
     expect(JSON.stringify([log.info.mock.calls, log.warn.mock.calls])).not.toContain('秘密の指示');
+  });
+
+  it('照合を渡さない受け口では、引用の印がある本文を断る（Issue #2716）', async () => {
+    const delivered = vi.fn();
+    const reply = await runAntigravityControl(
+      { ...send, text: '[[ref:x@1]] 題名\n本文\n[[/ref:x]]' },
+      (request, prepareSend) => {
+        if (request.action === 'send') delivered(prepareSend(request.text));
+        return Promise.resolve({ outcome: 'sent', isRepeat: false });
+      },
+      { info: vi.fn(), warn: vi.fn() },
+    );
+    expect(reply).toMatchObject({ ok: false });
+    expect(delivered).not.toHaveBeenCalled();
   });
 
   it('モデルの自動選択の設定と解除を受け、形の正しくない値は断る（Issue #2426）', () => {

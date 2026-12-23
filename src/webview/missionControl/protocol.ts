@@ -1594,6 +1594,9 @@ export type McHostMessage =
       referenceConflict?: McSharedReference | null | undefined;
       /** `referenceCite`の応答: 指示欄へ挿入する引用（境界行つき）。 */
       citation?: string | undefined;
+      /** `antigravityControl`の送信で、使えない引用を外した下書きと外した引用（Issue #2716）。 */
+      citationDraft?: string | undefined;
+      citationsRemoved?: McRemovedCitation[] | undefined;
       /** `referenceFromHandoff`の応答: 参照資料の下書き。 */
       referenceDraft?: { title: string; body: string; sourceLabel: string } | undefined;
       /** `issueList`の応答（Issue #2150）。 */
@@ -1643,6 +1646,13 @@ export interface McTarget {
   provider: McProvider;
   threadId: string;
 }
+
+/**
+ * 参照資料を使う会話（Issue #2716）。Antigravityは同じ会話idでも作業ディレクトリが違えば別の行に
+ * なるので、`cwd`で見分ける。
+ */
+export type McReferenceTarget =
+  McTarget | { provider: 'antigravity'; threadId: string; cwd: string };
 
 /**
  * webview → 拡張ホストの操作。`action`以降の形は`sessionControlMessage.ts`の`parseAction`が
@@ -1950,17 +1960,17 @@ export type McWebviewMessage =
    * 資料だけを扱う（ホストが共有先・期限・取消を照合する）。`revision`は始めた時の版。
    * `usableBy`を付けた取消は、応答の一覧もその会話で使える資料に絞る（ブラウザー版はこの形だけ）。
    */
-  | { type: 'references'; seq: number; usableBy?: McTarget | undefined }
+  | { type: 'references'; seq: number; usableBy?: McReferenceTarget | undefined }
   | { type: 'referenceSave'; seq: number; reference: McReferenceInput }
   | {
       type: 'referenceRevoke';
       seq: number;
       id: string;
       revision: number;
-      usableBy?: McTarget | undefined;
+      usableBy?: McReferenceTarget | undefined;
     }
   | { type: 'referenceDelete'; seq: number; id: string; revision: number }
-  | ({ type: 'referenceCite'; seq: number; id: string; revision: number } & McTarget)
+  | ({ type: 'referenceCite'; seq: number; id: string; revision: number } & McReferenceTarget)
   | { type: 'referenceFromHandoff'; seq: number; name: string }
   /** 議論の開始（Issue #2418）。`request`はホストが検証する。同意の後に応答し、記録は`roundtableUpdate`で流す。 */
   | { type: 'roundtableStart'; seq: number; request: McRoundtableRequest }

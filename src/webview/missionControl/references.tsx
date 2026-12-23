@@ -11,7 +11,13 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { referenceDenial } from '../../provider/sharedReferences';
 import type { Bridge, ReplyResult } from './bridge';
-import type { McAllowedRef, McReferenceInput, McSession, McSharedReference } from './protocol';
+import type {
+  McAllowedRef,
+  McAntigravitySession,
+  McReferenceInput,
+  McSession,
+  McSharedReference,
+} from './protocol';
 
 const BODY_PREVIEW_CHARS = 80;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -20,6 +26,9 @@ const LIFETIME_DAYS = [1, 7, 30, 90] as const;
 const DEFAULT_LIFETIME_DAYS = 7;
 
 type View = 'usable' | 'manage';
+
+/** 参照資料の画面で選べる会話。 */
+type DialogSession = McSession | McAntigravitySession;
 
 /** 編集中の資料。`lifetimeDays`が`undefined`なら期限を変えない（編集のとき）。 */
 export interface ReferenceDraft {
@@ -57,7 +66,7 @@ const sameAllowed = (a: McAllowedRef, b: McAllowedRef): boolean =>
     : b.kind === 'conversation' && a.provider === b.provider && a.threadId === b.threadId;
 
 /** 選んだ会話の共有先（会話そのものと、分かればそのリポジトリ）。 */
-function sessionAllowed(session: McSession | undefined): {
+function sessionAllowed(session: DialogSession | undefined): {
   conversation?: McAllowedRef;
   project?: McAllowedRef;
 } {
@@ -71,7 +80,11 @@ function sessionAllowed(session: McSession | undefined): {
 }
 
 /** 管理の一覧に出す、選んだ会話から見た状態。 */
-function statusFor(ref: McSharedReference, session: McSession | undefined, now: number): string {
+function statusFor(
+  ref: McSharedReference,
+  session: DialogSession | undefined,
+  now: number,
+): string {
   if (ref.revokedAt !== undefined) return '取消済み';
   if (!(now < ref.expiresAt)) return '期限切れ';
   if (session === undefined) return `${formatTime(ref.expiresAt)}まで`;
@@ -86,7 +99,7 @@ function statusFor(ref: McSharedReference, session: McSession | undefined, now: 
 export function ReferencesDialog(props: {
   bridge: Bridge;
   /** 選んだ会話。無ければ管理だけ（挿入はできない）。 */
-  session: McSession | undefined;
+  session: DialogSession | undefined;
   /** 開いたときに編集を始める下書き（handoff台帳からの取り込み）。 */
   initialDraft?: ReferenceDraft | undefined;
   onClose: () => void;
@@ -236,7 +249,7 @@ export function ReferencesDialog(props: {
       if (!alive.current) return;
       if (applyChange(result, '共有を取り消せませんでした', scope !== undefined)) {
         setNotice(
-          '共有を取り消しました。未送信の下書きの引用は送信前に外れます。送信済みの内容は取り戻せません',
+          '共有を取り消しました。未送信の下書きの引用は送信前に外れます。送信済みの内容と、待ち行列に入った指示の内容は取り戻せません',
         );
       }
     });

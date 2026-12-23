@@ -596,6 +596,195 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     });
   });
 
+  describe('参照資料の挿入と、送れない引用の差し戻し（Issue #2716）', () => {
+    const citation = '[[ref:r1@1]] 設計メモ\n本文\n[[/ref:r1]]\n';
+    const reference = {
+      id: 'r1',
+      title: '設計メモ',
+      body: '本文',
+      source: { kind: 'manual', label: 'メモ' },
+      allowed: [{ kind: 'conversation', provider: 'antigravity', threadId: 'a1' }],
+      expiresAt: Date.now() + 1e12,
+      revision: 1,
+      createdAt: 0,
+      updatedAt: 0,
+      uses: [],
+    };
+    const usableBy = { provider: 'antigravity', threadId: 'a1', cwd: '/w/app' };
+    const open = async (browser = false) => {
+      const d = await openList({ browser });
+      await d.select('タブの会話');
+      await d.type('前後');
+      d.input().setSelectionRange(1, 1);
+      await d.click('参照資料…');
+      const answer = (type: string, patch: object): Promise<void> =>
+        d.deliver({
+          type: 'reply',
+          seq: d.posted.filter((m) => m.type === type).at(-1)?.seq,
+          ...patch,
+        });
+      return { ...d, answer };
+    };
+    const insert = async (browser = false) => {
+      const d = await open(browser);
+      expect(d.posted.filter((m) => m.type === 'references').at(-1)).toMatchObject({ usableBy });
+      await d.answer('references', { ok: true, references: [reference] });
+      await d.click('挿入');
+      expect(d.posted.filter((m) => m.type === 'referenceCite').at(-1)).toMatchObject({
+        ...usableBy,
+        id: 'r1',
+        revision: 1,
+      });
+      await d.answer('referenceCite', { ok: true, citation });
+      return d;
+    };
+
+    it.each([false, true])(
+      '行の途中では改行を足して入れ、送らず、取り消せる（ブラウザー: %s）',
+      async (browser) => {
+        const d = await insert(browser);
+        expect(d.input().value).toBe(`前\n${citation}後`);
+        expect(d.sent()).toEqual([]);
+        await d.click('挿入を取り消す');
+        expect(d.input().value).toBe('前後');
+      },
+    );
+
+    it('共有された資料が無ければ挿入できない', async () => {
+      const d = await open();
+      await d.answer('references', { ok: true, references: [] });
+      expect(d.detail()?.textContent).toContain('この会話に共有されている参照資料はありません');
+      expect(d.button('挿入')?.disabled).toBe(true);
+    });
+
+    const refused = {
+      ok: false,
+      error: '送信を止め、使えない引用を下書きから外しました',
+      citationDraft: '前\n後',
+      citationsRemoved: [{ id: 'r1', title: '設計メモ', reason: 'revoked' }],
+    };
+
+    it('送れない引用を外した下書きへ替えて理由を出し、送り直すと別の送信として本文だけを送る', async () => {
+      const d = await insert();
+      await d.click('送信');
+      await d.reply(refused);
+      expect(d.input().value).toBe('前\n後');
+      expect(d.detail()?.querySelector('[role="alert"]')?.textContent).toBe(refused.error);
+      await d.click('送信');
+      const [first, second] = d.sent();
+      expect(second).toMatchObject({ text: '前\n後' });
+      expect(second?.operationId).not.toBe(first?.operationId);
+      await d.reply({ ok: true });
+      expect(d.input().value).toBe('');
+    });
+
+    it('応答の前に行を移っていても、下書きを替えて理由を知らせる', async () => {
+      const d = await insert();
+      await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+      await d.click('送信');
+      await d.select('別の会話');
+      await d.reply(refused);
+      expect(d.document.body.textContent).toContain(refused.error);
+      expect(d.input().value).toBe('');
+      await d.select('タブの会話');
+      expect(d.input().value).toBe('前\n後');
+    });
+
+    it('応答の前に書き足した下書きは替えず、行を移っていても理由を知らせる', async () => {
+      const d = await insert();
+      await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+      await d.click('送信');
+      const edited = `${d.input().value}追記`;
+      await d.type(edited);
+      await d.select('別の会話');
+      await d.reply(refused);
+      expect(d.document.body.textContent).toContain(refused.error);
+      await d.select('タブの会話');
+      expect(d.input().value).toBe(edited);
+    });
+
+    it('外した下書きが返らない失敗も、行を移っていれば知らせ、下書きを残す', async () => {
+      const d = await insert();
+      const before = d.input().value;
+      await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+      await d.click('送信');
+      await d.select('別の会話');
+      await d.reply({ ok: false, error: '引用の境界が崩れています' });
+      expect(d.document.body.textContent).toContain('引用の境界が崩れています');
+      await d.select('タブの会話');
+      expect(d.input().value).toBe(before);
+    });
+
+    it.each([false, true])(
+      '送信の処理中は挿入を断り、終わったら入れられる（行を移って戻る: %s）',
+      async (isMoved) => {
+        const d = await open();
+        await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+        await d.click('送信');
+        if (isMoved) {
+          await d.select('別の会話');
+          await d.select('タブの会話');
+          await d.click('参照資料…');
+        }
+        const cite = async (): Promise<void> => {
+          await d.click('挿入');
+          await d.answer('referenceCite', { ok: true, citation });
+        };
+        await d.answer('references', { ok: true, references: [reference] });
+        await cite();
+        expect(d.detail()?.textContent).toContain('処理中のため、挿入しませんでした');
+        expect(d.input().value).toBe('前後');
+        await d.reply({ ok: true });
+        expect(d.input().value).toBe('');
+        // 開いた後に指示欄が変わった画面からは入れられないので、開き直す
+        await d.click('閉じる');
+        await d.click('参照資料…');
+        await d.answer('references', { ok: true, references: [reference] });
+        await cite();
+        expect(d.input().value).toBe(citation);
+      },
+    );
+
+    it('行を移って戻り送り直したら、先の送信にだけ失敗が返っても挿入を断る', async () => {
+      const d = await open();
+      await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+      await d.click('送信');
+      await d.select('別の会話');
+      await d.select('タブの会話');
+      await d.click('送信');
+      const [first, second] = d.sent();
+      expect(second?.operationId).toBe(first?.operationId);
+      // 送り直しの応答を待つ間も行を移り、部品の実行中の印に頼らない形で確かめる
+      await d.select('別の会話');
+      await d.select('タブの会話');
+      const insertAgain = async (): Promise<void> => {
+        await d.click('参照資料…');
+        await d.answer('references', { ok: true, references: [reference] });
+        await d.click('挿入');
+        await d.answer('referenceCite', { ok: true, citation });
+      };
+      await d.deliver({ type: 'reply', seq: first?.seq, ok: false, error: '応答がありません' });
+      await insertAgain();
+      expect(d.detail()?.textContent).toContain('処理中のため、挿入しませんでした');
+      expect(d.input().value).toBe('前後');
+      await d.deliver({ type: 'reply', seq: second?.seq, ok: false, error: '応答がありません' });
+      await d.click('閉じる');
+      await insertAgain();
+      expect(d.input().value).toContain(citation);
+    });
+
+    it('共有を取り消したら、待ち行列に入った指示の内容は取り戻せないと伝える', async () => {
+      const d = await open(true);
+      await d.answer('references', { ok: true, references: [reference] });
+      await d.click('共有を取り消す');
+      await d.click('もう一度押すと共有を取り消す');
+      await d.answer('referenceRevoke', { ok: true, references: [] });
+      expect(d.detail()?.textContent).toContain(
+        '送信済みの内容と、待ち行列に入った指示の内容は取り戻せません',
+      );
+    });
+  });
+
   it('「会話の接続」の行を選ぶと、その欄で選ぶ', async () => {
     const d = await openList();
     await d.select('接続の会話');

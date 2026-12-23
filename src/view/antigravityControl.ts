@@ -6,7 +6,7 @@ import {
   sanitizeCapabilityReason,
 } from '../provider/capabilitiesSanitize';
 import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedReferences';
-import type { McAntigravityControl } from '../webview/missionControl/protocol';
+import type { McAntigravityControl, McRemovedCitation } from '../webview/missionControl/protocol';
 import { parseSessionRoots } from '../session/rootGrants';
 import { parseAutoModelRequest } from './autoModel';
 
@@ -69,7 +69,6 @@ export function parseAntigravityControl(
       if (!isId(operationId)) return INVALID;
       if (sendMode !== undefined && sendMode !== 'wait' && sendMode !== 'interrupt') return INVALID;
       if (text.trim() === '') return '指示が空です';
-      if (hasCitationMarker(text)) return CITATION_ELSEWHERE_ERROR;
       return {
         ...target,
         action,
@@ -101,9 +100,42 @@ export function isBrowserAntigravityControlAllowed(message: Record<string, unkno
   }
 }
 
-/** タブを操作する側（`AntigravityChats`）。断るときは理由の文で例外にする。 */
+/** 送信前の引用の照合で送らなかったときの応答の追加分（Issue #2416）。 */
+export interface McCitationResult {
+  /** 使えない引用を外した下書き。指示欄をこれに置き換える。 */
+  citationDraft?: string | undefined;
+  citationsRemoved?: McRemovedCitation[] | undefined;
+}
+
+/** 引用のために送信を断るときの例外。外した下書きも画面へ返す（Issue #2716）。 */
+export class CitationRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly citation: McCitationResult = {},
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * 送る直前に本文の引用を照合し、CLIへ送る本文を返す（Issue #2716）。送れないときは
+ * `CitationRefusedError`にする。
+ */
+export type PrepareSend = (text: string) => string;
+
+/** 照合する手段が無いときの`PrepareSend`。引用の印がある本文は断る。 */
+export const refuseCitations: PrepareSend = (text) => {
+  if (hasCitationMarker(text)) throw new CitationRefusedError(CITATION_ELSEWHERE_ERROR);
+  return text;
+};
+
+/**
+ * タブを操作する側（`AntigravityChats`）。断るときは理由の文で例外にする。`prepareSend`は、
+ * 初めて届いた送信でだけ呼ぶ（届き直しは送らないので、1回目の結果を返す）。
+ */
 export type AntigravityControlPort = (
   request: McAntigravityControl,
+  prepareSend: PrepareSend,
 ) => Promise<{ outcome: ListControlOutcome; isRepeat: boolean }>;
 
 /** 要求を確かめてタブへ渡し、画面へ返す応答を作る。ログには指示の本文を書かない。 */
@@ -111,7 +143,10 @@ export async function runAntigravityControl(
   message: Record<string, unknown>,
   control: AntigravityControlPort,
   log: Pick<Logger, 'info' | 'warn'>,
-): Promise<{ ok: true; message: string | undefined } | { ok: false; error: string }> {
+  prepareSend: PrepareSend = refuseCitations,
+): Promise<
+  { ok: true; message: string | undefined } | ({ ok: false; error: string } & McCitationResult)
+> {
   const request = parseAntigravityControl(message);
   if (typeof request === 'string') {
     log.warn(`Mission Control: Antigravityの操作を断った（${request}）`);
@@ -119,13 +154,18 @@ export async function runAntigravityControl(
   }
   const name = `${request.action}、会話${request.threadId.slice(0, 8)}`;
   try {
-    const { outcome, isRepeat } = await control(request);
+    const { outcome, isRepeat } = await control(request, prepareSend);
     log.info(
       `Mission Control: Antigravityの操作を受け付けた（${name}、${outcome}${isRepeat ? '、同じ送信の2回目' : ''}）`,
     );
     return { ok: true, message: OUTCOME_MESSAGES[outcome] };
   } catch (e: unknown) {
     const error = e instanceof Error ? e.message : String(e);
+    if (e instanceof CitationRefusedError) {
+      // 理由の文には資料の題名が入るので、ログには書かない
+      log.warn(`Mission Control: Antigravityの操作を断った（${name}）: 引用を送れない`);
+      return { ok: false, error, ...e.citation };
+    }
     log.warn(`Mission Control: Antigravityの操作を断った（${name}）: ${error}`);
     return { ok: false, error };
   }

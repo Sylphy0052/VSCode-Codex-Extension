@@ -60,7 +60,6 @@ import type {
   McUsageHistory,
   McWorkCalendar,
   McUnitCost,
-  McRemovedCitation,
   McWorkUnit,
 } from '../webview/missionControl/protocol';
 import { validCalendarMonth } from './workCalendar';
@@ -89,6 +88,7 @@ import {
   CITATION_ELSEWHERE_ERROR,
   containsCitationMarker,
   describeRemoved,
+  CITATION_UNCHECKED_ERROR,
   hasCitationMarker,
   shareReference,
   type ReferenceTarget,
@@ -96,10 +96,12 @@ import {
 import { MISSION_CONTROL_STYLES } from '../webview/missionControl/styles';
 import type { SessionControlResult } from './chatManagerBase';
 import {
+  CitationRefusedError,
   runAntigravityCapabilities,
   runAntigravityControl,
   type AntigravityCapabilitiesPort,
   type AntigravityControlPort,
+  type McCitationResult,
 } from './antigravityControl';
 import { runAntigravityChildHistory, type AntigravityChildPort } from './antigravityChildHistory';
 import { runAntigravityTurns, type AntigravityTurnsPort } from './antigravityTurns';
@@ -136,12 +138,7 @@ import {
   parseAttachmentFileStamps,
   pickAttachmentFiles,
 } from './missionControlAttachments';
-import {
-  parseAction,
-  parseTarget,
-  type SessionControl,
-  type SessionControlTarget,
-} from './sessionControlMessage';
+import { parseAction, parseTarget, type SessionControl } from './sessionControlMessage';
 
 /**
  * 照合のために覚える、選ばせたファイルの数（Issue #2402）。1回の送信の枚数より十分大きくする。
@@ -338,13 +335,6 @@ export interface McSessionPort {
    * ファイル名だけを受ける。失敗は理由の文。
    */
   handoffReference?(name: string): Promise<McReferenceDraft | string>;
-}
-
-/** 送信前の引用の照合で送らなかったときの応答の追加分（Issue #2416）。 */
-interface McCitationResult {
-  /** 使えない引用を外した下書き。指示欄をこれに置き換える。 */
-  citationDraft?: string;
-  citationsRemoved?: McRemovedCitation[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1166,6 +1156,9 @@ export class MissionControlViewManager implements vscode.Disposable {
    * repoKeyはホストが会話の作業ディレクトリから求めた値を使う（webviewの値は使わない）。
    */
   private referenceTarget(message: Record<string, unknown>): ReferenceTarget | undefined {
+    if (message.provider === 'antigravity') {
+      return this.antigravityReferenceTarget(message.threadId, message.cwd);
+    }
     const target = parseTarget(message);
     if (target === undefined) return undefined;
     const session = this.latestSnapshot?.sessions.find(
@@ -1173,6 +1166,19 @@ export class MissionControlViewManager implements vscode.Disposable {
         s.windowId === target.windowId &&
         s.provider === target.provider &&
         s.threadId === target.threadId,
+    );
+    if (session === undefined) return undefined;
+    return {
+      provider: session.provider,
+      threadId: session.threadId,
+      repoKey: templateRepoKey(session.repoKey),
+    };
+  }
+
+  /** Antigravityのタブの会話を参照資料の照合先にする（Issue #2716）。無ければ`undefined`。 */
+  private antigravityReferenceTarget(threadId: unknown, cwd: unknown): ReferenceTarget | undefined {
+    const session = this.latestSnapshot?.antigravitySessions?.find(
+      (s) => s.tab !== undefined && s.threadId === threadId && s.cwdFull === cwd,
     );
     if (session === undefined) return undefined;
     return {
@@ -1265,18 +1271,17 @@ export class MissionControlViewManager implements vscode.Disposable {
    * 使えない引用・崩れた境界があれば送らない理由と、外した下書きを返す。
    */
   private checkCitations(
-    target: SessionControlTarget,
+    refTarget: ReferenceTarget | undefined,
     text: string,
   ):
     | { ok: true; text: string; record?: () => void }
     | { ok: false; result: SessionControlResult & McCitationResult } {
     if (!hasCitationMarker(text)) return { ok: true, text };
     const store = this.sessionPort?.references;
-    const refTarget = this.referenceTarget({ ...target });
     if (store === undefined || refTarget === undefined) {
       return {
         ok: false,
-        result: { ok: false, error: '引用を確かめられないため送りませんでした' },
+        result: { ok: false, error: CITATION_UNCHECKED_ERROR },
       };
     }
     const checked = applyCitations(text, (id) => store.get(id), refTarget, store.now());
@@ -2247,9 +2252,25 @@ export class MissionControlViewManager implements vscode.Disposable {
       this.postReply(seq, { ok: false, error: 'この操作はこの画面では使えません' });
       return;
     }
-    void runAntigravityControl(message, control, this.log).then((reply) =>
-      this.postReply(seq, reply),
-    );
+    // 送る直前に引用の共有先・期限・取消を照合する（Issue #2716）
+    let record: (() => void) | undefined;
+    const prepareSend = (text: string): string => {
+      const target = this.antigravityReferenceTarget(message.threadId, message.cwd);
+      const checked = this.checkCitations(target, text);
+      if (!checked.ok) {
+        const { error, citationDraft, citationsRemoved } = checked.result;
+        throw new CitationRefusedError(error ?? CITATION_UNCHECKED_ERROR, {
+          citationDraft,
+          citationsRemoved,
+        });
+      }
+      record = checked.record;
+      return checked.text;
+    };
+    void runAntigravityControl(message, control, this.log, prepareSend).then((reply) => {
+      if (reply.ok) record?.();
+      this.postReply(seq, { ...reply });
+    });
   }
 
   /** Antigravityの会話で使えるスキル・MCPの照会（Issue #2404）。応答は`reply`で返す。 */
@@ -2496,7 +2517,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       return;
     }
     if ('text' in action && typeof action.text === 'string') {
-      const checked = this.checkCitations(target, action.text);
+      const checked = this.checkCitations(this.referenceTarget({ ...target }), action.text);
       if (!checked.ok) {
         this.postResult(seq, checked.result);
         return;
