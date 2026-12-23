@@ -13,6 +13,7 @@ import {
   hasHandoffAcceptance,
   resolveHandoffGitFacts,
   stateHasHandoffAcceptance,
+  withAutoHandoffAcceptance,
 } from '../../src/view/handoffAcceptance';
 
 const ID = '20260930T010203-abc123';
@@ -39,6 +40,17 @@ describe('buildHandoffAcceptanceInstruction', () => {
         text.indexOf('受け取ったら、次の順で応答すること'),
       );
     }
+  });
+});
+
+describe('withAutoHandoffAcceptance', () => {
+  // 依頼が終わった後に、引き継ぎ先が別の作業を始めないようにする（Issue #2735）
+  it('本文の後に、頼まれた作業が終わったら止まる条件と受領行を添える', () => {
+    const text = withAutoHandoffAcceptance('本文', ID);
+    expect(text.startsWith('本文\n')).toBe(true);
+    expect(text).toContain('頼まれた作業が終わったら');
+    expect(text).toContain('結果を報告して止まる');
+    expect(text.split('\n').at(-1)).toContain(ID);
   });
 });
 
