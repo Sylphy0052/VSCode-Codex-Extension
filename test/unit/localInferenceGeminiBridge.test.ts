@@ -215,18 +215,23 @@ describe('startGeminiBridge', () => {
     expect(resumable).toEqual([true]);
   });
 
-  it.each<[number, boolean]>([
-    [400, false],
-    [503, true],
-  ])('推論先がHTTP %sを返したとき、開き直して続けられるかは%s', async (status, expected) => {
-    const base = await fakeOllama((_req, res) => {
-      res.writeHead(status);
-      res.end('error');
-    });
-    const { resumable } = await start(base);
-    await post(STREAM, BODY);
-    expect(resumable).toEqual([expected]);
-  });
+  it.each<[number, string, boolean]>([
+    [400, 'error', false],
+    [503, 'error', true],
+    [500, 'request exceeds the available context size', false],
+    [302, 'moved', false],
+  ])(
+    '推論先がHTTP %s（%s）を返したとき、開き直して続けられるかは%s',
+    async (status, text, expected) => {
+      const base = await fakeOllama((_req, res) => {
+        res.writeHead(status, status === 302 ? { location: 'http://127.0.0.1:1/' } : {});
+        res.end(text);
+      });
+      const { resumable } = await start(base);
+      await post(STREAM, BODY);
+      expect(resumable).toEqual([expected]);
+    },
+  );
 
   it('推論先がエラーの状態を返したら、その本文を添えて会話へ知らせる', async () => {
     const base = await fakeOllama((_req, res) => {
