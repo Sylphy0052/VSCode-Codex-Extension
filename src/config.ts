@@ -2003,6 +2003,14 @@ export function readSessionMessagingEnabled(): boolean {
   return vscode.workspace.getConfiguration('agent').get<boolean>('sessions.messaging') !== false;
 }
 
+/**
+ * エージェントが議題と送信上限を渡したWebGPTとの議論を、確認なしで始めるか（Issue #2732）。
+ * 既定は`true`。`false`なら毎回モーダルと入力欄で確かめる。
+ */
+export function readWebGptAutoStart(): boolean {
+  return vscode.workspace.getConfiguration('agent.webGpt').get<boolean>('autoStart') !== false;
+}
+
 /** ChatGPT（Web）での画像生成の許可方法。 */
 export type WebGptImageGenerationMode = 'ask' | 'always' | 'off';
 
