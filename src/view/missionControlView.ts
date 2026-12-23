@@ -77,7 +77,8 @@ import {
   type GroupChange,
   type SessionGroupStore,
 } from './missionControlGroups';
-import { collectLineage, type LineageSources } from './conversationLineage';
+import { collectLineage, type LineageSources, MAX_LINEAGE_NODES } from './conversationLineage';
+import { type LineageEntrySources, readLineageDetail, readLineageEntries } from './lineageEntries';
 import {
   parseReferenceInput,
   type ReferenceChange,
@@ -330,6 +331,8 @@ export interface McSessionPort {
   groups?: SessionGroupStore;
   /** 会話のつながり記録の親と子（Issue #2399）。無ければ系列はCodexの分岐元だけになる。 */
   relations?: LineageSources['relations'];
+  /** 年表の各会話の項目を取る先（Issue #2742）。題名は直前の`history`から取る。 */
+  lineageSources?: Omit<LineageEntrySources, 'relations' | 'title'>;
   /**
    * handoff台帳の1件から参照資料の下書きを作る（Issue #2416）。`name`は台帳の索引にある
    * ファイル名だけを受ける。失敗は理由の文。
@@ -770,6 +773,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'groupSave':
       case 'groupDelete':
       case 'historyLineage':
+      case 'lineageEntries':
+      case 'lineageDetail':
       case 'references':
       case 'referenceSave':
       case 'referenceRevoke':
@@ -1360,6 +1365,36 @@ export class MissionControlViewManager implements vscode.Disposable {
         return lineage === undefined
           ? { ok: false, error: '会話を指定できませんでした' }
           : { ok: true, lineage };
+      }
+      if (message.type === 'lineageEntries' || message.type === 'lineageDetail') {
+        const { relations, lineageSources } = port;
+        if (relations === undefined || lineageSources === undefined) {
+          return { ok: false, error: 'この操作はこの画面では使えません' };
+        }
+        const titles = new Map(
+          this.historyItems.map((item) => [`${item.provider}:${item.threadId}`, item.title]),
+        );
+        const sources: LineageEntrySources = {
+          ...lineageSources,
+          relations: async (id) => {
+            const { parents, children, partial } = await relations(id);
+            return { parents: [...parents], children: [...children], partial: partial === true };
+          },
+          title: (ref) => titles.get(ref),
+        };
+        if (message.type === 'lineageDetail') {
+          const { ref } = message;
+          return typeof ref === 'string' && ref !== ''
+            ? { ok: true, lineageEntries: [await readLineageDetail(ref, sources)] }
+            : { ok: false, error: '会話を指定できませんでした' };
+        }
+        const refs: unknown = message.refs;
+        return Array.isArray(refs) &&
+          // 経路の両端には、たどる上限の外の会話が葉として付く
+          refs.length <= MAX_LINEAGE_NODES + 2 &&
+          refs.every((ref): ref is string => typeof ref === 'string')
+          ? { ok: true, lineageEntries: await readLineageEntries(refs, sources) }
+          : { ok: false, error: '会話を指定できませんでした' };
       }
       if (message.type === 'workUnits') {
         const { days } = message;

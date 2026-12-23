@@ -138,7 +138,7 @@ import { purgeRoadmapRunSavedData } from './orchestrator/roadmapRunPurge';
 import { purgeLegacyProgramState } from './orchestrator/programStatePurge';
 import { WorkflowRunStore } from './orchestrator/runStore';
 import { TaskRunStore } from './orchestrator/taskRunStore';
-import { flushHtmlReports } from './htmlReport';
+import { flushHtmlReports, readReportAnswer } from './htmlReport';
 import { setupHtmlReport } from './view/htmlReportMenu';
 import { WorkflowRunner, nodeWorkflowFilePort } from './orchestrator/runner';
 import { RunNotesStore } from './orchestrator/runNotes';
@@ -357,7 +357,11 @@ import {
 } from './view/missionControlSessions';
 import { resumeAntigravity, SessionOpenings } from './view/sessionOpening';
 import type { HistoryBody } from './view/historyBodySearch';
-import { readTranscriptUtterances } from './view/handoffLineage';
+import {
+  loadAutoSentMatcher,
+  readLineageSnapshot,
+  readTranscriptUtterances,
+} from './view/handoffLineage';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
 import { readStateDbThreads } from './codex/stateDbThreads';
 import {
@@ -429,6 +433,7 @@ import {
   recordHandoffLinks,
   recordMessageLink,
 } from './view/sessionLinks';
+import type { LineageEntrySources } from './view/lineageEntries';
 import { recallLineage } from './view/lineageRecall';
 import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
@@ -3371,6 +3376,69 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     path.join(missionControlStateDir, HANDOFF_LEDGER_INDEX_FILE),
     log,
   );
+  /** 申し送りの先頭を読む。台帳に載っているファイルだけを読む（webviewの名前でパスを組ませない。Issue #2416）。 */
+  const readHandoffHead = async (name: string): Promise<string | undefined> => {
+    const file = handoffLedger.pathOf(name);
+    if (file === undefined) return undefined;
+    // 台帳のディレクトリの外を指すsymlinkは辿らない（Windowsには無いので0）
+    const flags = fsPromises.constants.O_RDONLY | (fsPromises.constants.O_NOFOLLOW ?? 0);
+    const handle = await fsPromises.open(file, flags);
+    try {
+      // 参照資料の本文の上限（2万字）に足りる分だけ読む
+      const buffer = Buffer.alloc(128 * 1024);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      // 途中で切れた末尾のマルチバイト文字は捨てる（streamにすると次の呼出し待ちで出さない）
+      return new TextDecoder().decode(buffer.subarray(0, bytesRead), { stream: true });
+    } finally {
+      await handle.close();
+    }
+  };
+  /** 系列の年表が読む記録（Issue #2742）。どれも読めなければ「記録なし」として扱う。 */
+  const lineageSourcesIn = (
+    cache: McHistoryCache,
+  ): Omit<LineageEntrySources, 'relations' | 'title'> => {
+    const storage = context.globalStorageUri.fsPath;
+    const unreadable = (what: string) => (e: unknown) => {
+      log.warn(`系列の年表: ${what}を読めませんでした: ${String(e)}`);
+      return undefined;
+    };
+    return {
+      notes: async () => {
+        await handoffLedger.refresh();
+        return handoffLedger.list();
+      },
+      readNote: (name) => readHandoffHead(name).catch(unreadable('申し送り')),
+      snapshot: (ref) => readLineageSnapshot(storage, ref),
+      transcript: async (provider, sessionId) => {
+        const listed = cache.sessions.find((s) => s.provider === provider && s.id === sessionId);
+        const file =
+          (provider === 'claude' ? listed?.transcriptPath : listed?.rolloutPath) ??
+          cache.offList.find((s) => s.provider === provider && s.threadId === sessionId)
+            ?.transcriptPath ??
+          (await (
+            provider === 'claude'
+              ? claudeStore.resolveTranscriptPath(sessionId)
+              : store.resolveRolloutPath(sessionId)
+          ).catch(unreadable('会話記録の場所')));
+        if (!file) return undefined;
+        const sent = await loadAutoSentMatcher(storage, new Date(), sessionId).catch(
+          unreadable('自動送信の記録'),
+        );
+        const isAutoSent = (text: string, at: string | undefined): boolean => {
+          try {
+            return sent?.(text, at) ?? false;
+          } catch {
+            // 送信元を確かめられない発話は、表示では人の発話として残す
+            return false;
+          }
+        };
+        const read = await readTranscriptUtterances(provider, file, isAutoSent, false, true);
+        return read.readError === undefined ? read : undefined;
+      },
+      report: (provider, sessionId, fromMs, toMs) =>
+        readReportAnswer(path.join(storage, 'html-reports'), provider, sessionId, fromMs, toMs),
+    };
+  };
   const sessionCatalog = new SessionCatalog(
     path.join(missionControlStateDir, SESSION_CATALOG_FILE),
     log,
@@ -3955,29 +4023,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         groups: new SessionGroupStore(context.globalState),
         relations: (sessionId) => readRelationLinks(context.globalStorageUri.fsPath, sessionId),
         references: new ReferenceStore(context.globalState),
+        lineageSources: lineageSourcesIn(history),
         handoffReference: async (name) => {
-          // 台帳に載っているファイルだけを読む（webviewの名前でパスを組ませない。Issue #2416）
-          const file = handoffLedger.pathOf(name);
           const entry = handoffLedger.list().find((e) => e.name === name);
-          if (file === undefined || entry === undefined) {
-            return 'handoffが見つかりません。台帳を開き直してください';
-          }
           try {
-            // 台帳のディレクトリの外を指すsymlinkは辿らない（Windowsには無いので0）
-            const flags = fsPromises.constants.O_RDONLY | (fsPromises.constants.O_NOFOLLOW ?? 0);
-            const handle = await fsPromises.open(file, flags);
-            try {
-              // 参照資料の本文の上限（2万字）に足りる分だけ読む
-              const buffer = Buffer.alloc(128 * 1024);
-              const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-              // 途中で切れた末尾のマルチバイト文字は捨てる（streamにすると次の呼出し待ちで出さない）
-              const text = new TextDecoder().decode(buffer.subarray(0, bytesRead), {
-                stream: true,
-              });
-              return handoffReferenceDraft(entry, text);
-            } finally {
-              await handle.close();
+            const text = await readHandoffHead(name);
+            if (text === undefined || entry === undefined) {
+              return 'handoffが見つかりません。台帳を開き直してください';
             }
+            return handoffReferenceDraft(entry, text);
           } catch (e: unknown) {
             return `handoffを読めませんでした: ${String(e)}`;
           }

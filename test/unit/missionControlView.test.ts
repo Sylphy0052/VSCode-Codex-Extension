@@ -308,6 +308,87 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     view.dispose();
   });
 
+  it('lineageEntries・lineageDetail: 履歴の題名を添えて項目を返し、形の合わない要求は断る（Issue #2742）', async () => {
+    const transcript = vi.fn(async () => ({
+      items: [{ role: 'user' as const, at: undefined, text: '元の依頼', auto: false }],
+      parent: undefined,
+      lastAnswer: '最後の応答',
+    }));
+    const item = {
+      provider: 'claude' as const,
+      threadId: 'a',
+      title: '題名',
+      repoKey: 'r',
+      repoLabel: 'r',
+      cwdFull: '/r',
+      updatedAt: 0,
+      archived: false,
+    };
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      {
+        lifecycle: async () => ({ cancelled: true }) as const,
+        history: async () => [item],
+        historyOpen: async () => undefined,
+        relations: async () => ({ parents: [], children: [] }),
+        lineageSources: {
+          notes: async () => [],
+          readNote: async () => undefined,
+          snapshot: async () => undefined,
+          transcript,
+          report: async () => undefined,
+        },
+      },
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const call = async (seq: number, message: object) => {
+      panel.webview.simulateMessage({ ...message, seq });
+      const found = () =>
+        panel.webview.sent.find(
+          (m) => (m as { type: string }).type === 'reply' && (m as { seq: number }).seq === seq,
+        );
+      await vi.waitFor(() => expect(found()).toBeDefined());
+      return found();
+    };
+    await call(1, { type: 'history' });
+    expect(await call(2, { type: 'lineageEntries', refs: ['claude:a', 'claude:b'] })).toMatchObject(
+      {
+        ok: true,
+        lineageEntries: [
+          { ref: 'claude:a', request: { text: '題名', source: 'title' } },
+          { ref: 'claude:b' },
+        ],
+      },
+    );
+    // 行の項目では会話記録を読まない
+    expect(transcript).not.toHaveBeenCalled();
+    expect(await call(3, { type: 'lineageDetail', ref: 'claude:a' })).toMatchObject({
+      ok: true,
+      lineageEntries: [
+        {
+          request: { text: '元の依頼', source: 'transcript' },
+          answer: { text: '最後の応答', source: 'transcript' },
+        },
+      ],
+    });
+    const tooMany = Array.from({ length: 1000 }, (_, i) => `claude:${i}`);
+    for (const [seq, message] of [
+      [4, { type: 'lineageEntries', refs: 'claude:a' }],
+      [5, { type: 'lineageEntries', refs: [1] }],
+      [6, { type: 'lineageEntries', refs: tooMany }],
+      [7, { type: 'lineageDetail', ref: 42 }],
+    ] as const) {
+      expect(await call(seq, message)).toMatchObject({ ok: false });
+    }
+    view.dispose();
+  });
+
   it('copyRef: 確かめた宛先からセッションidを組み立ててコピーし、形の合わない宛先は断る（Issue #2138）', async () => {
     const { panel } = open(() => snapshot(0));
     env.clipboard.written.length = 0;

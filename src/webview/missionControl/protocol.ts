@@ -1623,6 +1623,8 @@ export type McHostMessage =
       savedGroup?: McSessionGroup | undefined;
       /** `groupSave`・`groupDelete`で版が合わなかったとき: 保存されている方（消えていれば`null`）。 */
       groupConflict?: McSessionGroup | null | undefined;
+      /** `lineageEntries`・`lineageDetail`の応答（Issue #2742）。 */
+      lineageEntries?: McLineageEntry[] | undefined;
       /** `historyLineage`の応答: 関係と、上限で打ち切ったか（Issue #2399）。 */
       lineage?: { edges: McLineageEdge[]; truncated: boolean; partial?: boolean } | undefined;
       /** 参照資料の応答（Issue #2416）: 管理の一覧、または指定した会話で使える資料。 */
@@ -1962,6 +1964,10 @@ export type McWebviewMessage =
   | { type: 'groupDelete'; seq: number; id: string; revision: number }
   /** 会話の系列の関係を取る（Issue #2399）。`ref`は`<provider>:<会話ID>`。 */
   | { type: 'historyLineage'; seq: number; ref: string }
+  /** 年表の行の項目（Issue #2742）。`refs`は経路の会話を古い順に並べたもの。 */
+  | { type: 'lineageEntries'; seq: number; refs: string[] }
+  /** 年表の1つの会話の詳細（Issue #2742）。CLIの会話記録を読む。 */
+  | { type: 'lineageDetail'; seq: number; ref: string }
   | { type: 'handoffLedger'; seq: number; query: McHandoffQuery }
   | { type: 'handoffOpen'; seq: number; name: string }
   /** 作業単位の集計（Issue #2177）。`days`は直近何日分か（0なら保持期間の全部）。 */
