@@ -243,6 +243,17 @@ describe('pinVerifiedAgy', () => {
       expect(readdirSync(binDir).sort()).toEqual(['1.6.2', '1.6.4']);
     });
 
+    it('古い写しを読めずに照合できなければ、どれも消さずに警告を残す', async () => {
+      const { dir, binDir } = withCopies(VERSIONS);
+      const unreadable = join(binDir, '1.6.3', 'agy');
+      rmSync(unreadable);
+      mkdirSync(unreadable);
+      const result = await pinVerifiedAgy(userAgy(dir, 'unknown'), binDir, idle);
+      expect(result.ok && result.version).toBe('1.6.4');
+      expect(result.ok && result.warning).toContain('消しませんでした');
+      expect(readdirSync(binDir).sort()).toEqual(VERSIONS);
+    });
+
     it('消す途中で終わって残った古い版の残骸を、次の起動で消す', async () => {
       const { dir, binDir } = withCopies(['1.6.4']);
       const trash = join(binDir, '1.6.1.tmp-abcd');

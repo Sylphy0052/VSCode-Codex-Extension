@@ -345,6 +345,7 @@ async function removeOldCopies(
     await removeStaleStaging(dir);
     if (existsSync(dir)) olderCopies.push({ dir, version, sha256 });
   }
+  // 1つだけなら残す1つに当たるので、大きなファイルを照合せずに残す
   if (olderCopies.length < 2) return undefined;
   const running = await runningFiles();
   if (running === undefined) return undefined;
@@ -352,7 +353,13 @@ async function removeOldCopies(
   let kept: string | undefined;
   for (const { dir, version, sha256 } of olderCopies) {
     if ((await readRecord(dir))?.version !== version) continue;
-    if ((await sha256Of(join(dir, 'agy')).catch(() => undefined)) !== sha256) continue;
+    try {
+      if ((await sha256Of(join(dir, 'agy'))) !== sha256) continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      // 一時的に読めないだけの使える写しを消さないよう、この回は何も消さない
+      return `古い版のAntigravity CLIの写しを確かめられず、消しませんでした（${dir}: ${reasonOf(error)}）`;
+    }
     kept = dir;
     break;
   }
