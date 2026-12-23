@@ -2787,18 +2787,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       this.log.info('引き継ぎは確認ダイアログで中止されました');
       return 'declined';
     }
-    // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
-    if (
-      trigger.kind !== 'manual' &&
-      autoApprove &&
-      (hasPendingRequest(entry.session.getState()) || entry.openQuestionId !== undefined)
-    ) {
-      entry.session.noteLocalEvent(
-        `autoHandoffAwaiting:${Date.now()}`,
-        '準備中に質問が届いたため、自動引き継ぎを取りやめました。回答後のターンが終わってから判定し直します',
-      );
-      return 'failed';
-    }
     if (autoApprove) {
       entry.session.noteLocalEvent(
         `autoHandoffAutoApprove:${Date.now()}`,
@@ -2845,7 +2833,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         busy: state.busy,
         // 回答待ちのまま引き継ぐのは手動だけ（Issue #2727）。申し送りの質問を承諾済みと
         // 読まれないよう、状態として渡す
-        awaitingUserAnswer: findOpenQuestionId(state.items, entry.openQuestionId) !== undefined,
+        awaitingUserAnswer:
+          findOpenQuestionId(state.items, entry.openQuestionId, entry.taskManaged) !== undefined,
         recentUserMessages: recentUserMessages(state),
         requests: replay?.requests ?? screenRequestCandidates(state, instructions),
         unverifiedRequests,
@@ -2890,6 +2879,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     );
     if (savedPromptPath === undefined) {
       firstText = pointerText;
+    }
+    // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
+    if (
+      trigger.kind !== 'manual' &&
+      autoApprove &&
+      (hasPendingRequest(entry.session.getState()) || entry.openQuestionId !== undefined)
+    ) {
+      entry.session.noteLocalEvent(
+        `autoHandoffAwaiting:${Date.now()}`,
+        '準備中に質問が届いたため、自動引き継ぎを取りやめました。回答後のターンが終わってから判定し直します',
+      );
+      return 'failed';
     }
     // 引き継ぎ1回につき1件の記録（Issue #1752）。新タブを開けた・委譲できた後にだけ呼び、
     // 失敗した試行は数えない。記録できなくても引き継ぎは止めない
@@ -3341,7 +3342,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     // 回答待ちの間は、残量の閾値・自動圧縮も含めてどの契機でも始めない（Issue #2727）
     if (!state.busy) {
-      entry.openQuestionId = findOpenQuestionId(state.items, entry.openQuestionId);
+      entry.openQuestionId = findOpenQuestionId(
+        state.items,
+        entry.openQuestionId,
+        entry.taskManaged,
+      );
     }
     if (!state.busy && (hasPendingRequest(state) || entry.openQuestionId !== undefined)) {
       this.markBackgroundWait(entry, undefined);

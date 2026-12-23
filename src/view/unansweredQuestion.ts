@@ -32,7 +32,7 @@ const ASKS_PERMISSION =
 /** 見出しで方針を尋ねる問い（「この方針で進めますか？」）。「なぜ〜ますか？」は説明の見出しとみなす。 */
 const ASKS_IN_HEADING = /^(?!なぜ|どう|何|いつ|どこ).*ますか[?？]?$/u;
 /** 選択を求める問い。疑問符が無くても、行の終わりにあれば拾う。「〜したか」は確認項目の列挙とみなす。 */
-const ASKS_CHOICE = /(?:どちら|どれ|どの案|どの方).*(?<!た)か[。．]?$/u;
+const ASKS_CHOICE = /(?:どちら|どれ|どの案|どの方(?![法式針向])).*(?<!た)か[。．]?$/u;
 /** 括弧書きの前にある問い。「件数が減るか（A・B）」のような確認項目の列挙は含めない。 */
 const ASKS_BEFORE_NOTE = /(?:よい|良い|いい|ます|です|しょう)か[。．]?$/u;
 /** 問いに添えた推奨。 */
@@ -45,10 +45,10 @@ const REQUESTS_ANSWER =
   /(?:(?:回答|返信|返答|判断|指示|選択|承認|許可)を?お願い(?:します|いたします|致します)|(?:教えて|知らせて|お知らせ|選んで|選択して|決めて|指定して|指示して|指示を|判断して|ご?判断|返信して|返答して|回答して|ご回答|ご返信|答えて)(?:ください|下さい))[。．]?$/u;
 /** 途中の行の依頼は、操作の手順（「一覧から選んでください」）と分けるため、問う内容があるものだけを拾う。 */
 const NAMES_WHAT_TO_ANSWER =
-  /か(?:どうか)?[をに、]?(?:ご|お)?(?:教えて|知らせ|選んで|選択|決めて|指定|指示|判断|返信|返答|回答|答えて)|判断|回答|返答|承認|許可|どちら|どれ|どの案|どの方/u;
+  /か(?:どうか)?[をに、]?(?:ご|お)?(?:教えて|知らせ|選んで|選択|決めて|指定|指示|判断|返信|返答|回答|答えて)|教えて|知らせ|答えて|判断|回答|返答|承認|許可|どちら|どれ|どの案|どの方(?![法式針向])/u;
 /** 「不明点があれば教えてください」のような結びの挨拶。 */
 const COURTESY =
-  /(?:質問|不明|疑問|問題|不具合|要望|気になる|気づ)[^。]*(?:あれば|あったら|ましたら|場合は|際は)/u;
+  /(?:何か|質問|不明|疑問|問題|不具合|要望|気になる|気づ)[^。]*(?:あれば|あったら|ましたら|場合は|際は)/u;
 /** 新しいセッションへ移る案内。質問ではないので、引き継ぎを止めない（Issue #1707）。 */
 const MENTIONS_NEW_SESSION =
   /(?:新しい|新規|次の|別の?|新)(?:セッション|チャット)|\/?handoff|引き継/u;
@@ -57,6 +57,7 @@ const MENTIONS_NEW_SESSION =
 const TRAILING_NOTE = /\s*(?:（[^（）]*）|\([^()]*\))[。．]?$/u;
 /** 会話へ差し込まれる、利用者の発言ではない本文の先頭。 */
 const INJECTED_MESSAGE = /^\s*<(?:task-notification|event|cross-session-message)\b/u;
+const CROSS_SESSION_MESSAGE = /^\s*<cross-session-message\b/u;
 
 /** 応答に、利用者の回答が要る質問が含まれているか。 */
 export function hasUnansweredQuestion(text: string): boolean {
@@ -134,12 +135,16 @@ export function hasPendingRequest(state: Pick<ChatState, 'approvals' | 'prompts'
  * ターンが終わるたびに呼び、前回の戻り値を `knownId` に渡す。質問の後にバックグラウンド処理の
  * 完了などで応答が増えても、利用者が発言するまでは同じ質問を待ち続ける。ターンの途中の応答まで
  * さかのぼって調べないのは、作業中の自問を質問と読み違えないため。
+ *
+ * `taskManaged` は無人で走るタスク用の会話か。回答する相手が別のセッションなので、そこから届いた
+ * 連絡を回答とみなす。それ以外の会話では、利用者への質問が残っているため回答に数えない。
  */
 export function findOpenQuestionId(
   items: readonly ChatItem[],
   knownId?: string,
+  taskManaged = false,
 ): string | undefined {
-  const lastReply = items.map(isUserReply).lastIndexOf(true);
+  const lastReply = items.map((item) => isReply(item, taskManaged)).lastIndexOf(true);
   const answers = items
     .slice(lastReply + 1)
     .filter((item) => item.kind === 'agentMessage' && item.text.trim() !== '');
@@ -150,8 +155,13 @@ export function findOpenQuestionId(
   return last !== undefined && hasUnansweredQuestion(last.text) ? last.id : undefined;
 }
 
-function isUserReply(item: ChatItem): boolean {
-  return item.kind === 'userMessage' && !INJECTED_MESSAGE.test(item.text);
+function isReply(item: ChatItem, taskManaged: boolean): boolean {
+  if (item.kind !== 'userMessage') {
+    return false;
+  }
+  return (
+    !INJECTED_MESSAGE.test(item.text) || (taskManaged && CROSS_SESSION_MESSAGE.test(item.text))
+  );
 }
 
 /** 直前の応答のID。Reflexが本文を回答待ちと判定したとき、待つ対象として控える。 */

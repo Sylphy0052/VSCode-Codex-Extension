@@ -32,6 +32,7 @@ describe('未回答の質問の検知（Issue #2727）', () => {
     ['途中の行で判断を求める', 'A案とB案のどちらにするか、判断してください。\n\n推奨はA案です。'],
     ['途中の行で可否を尋ねる', '進めてよいか教えてください。\n\n以上です。'],
     ['途中の行で選択を求める', 'A案とB案のどちらにするか。\n\n推奨はA案。'],
+    ['途中の行で情報を求める', 'ログを見て原因を教えてください。\n\n以上。'],
     ['承認を求める', '準備が終わった。承認をお願いします。'],
     ['質問を並べる前置き', '確認したいことは次の2件です。\n\n1. 対象範囲\n2. 期限'],
     ['見出しで方針を尋ねる', '## この方針で進めますか？\n\n推奨は進める。'],
@@ -57,6 +58,7 @@ describe('未回答の質問の検知（Issue #2727）', () => {
     ['結びの挨拶', '完了しました。ほかにご質問があればお知らせください。'],
     ['不明点の案内', '不明点があれば教えてください。'],
     ['途中の行の操作手順', '1. 一覧からモデルを選んでください。\n2. 保存する。\n\n以上。'],
+    ['途中の比較の自問', 'どの方法が速いか。\n\n計測の結果、Aだった。'],
     ['確認項目の列挙', '- 件数が減るか（A・B）\n- どちらに置かれたか。\n\n順に確かめる。'],
     ['疑問形の説明の見出し', '## なぜ遅くなりますか？\n\n索引が無いため。'],
     ['空文字', ''],
@@ -98,6 +100,13 @@ describe('未回答の質問の追跡（Issue #2727）', () => {
       expect(findOpenQuestionId(items, 'q')).toBe('q');
     },
   );
+
+  it('無人で走るタスク用の会話では、別のセッションからの連絡を回答とみなす', () => {
+    const items = [question, item('n', 'userMessage', '<cross-session-message>進めて'), report];
+    expect(findOpenQuestionId(items, 'q', true)).toBeUndefined();
+    const notified = [question, item('n', 'userMessage', '<task-notification>完了'), report];
+    expect(findOpenQuestionId(notified, 'q', true)).toBe('q');
+  });
 
   it('ターンの途中の問いは、知られていなければ質問に数えない', () => {
     expect(findOpenQuestionId([question, report])).toBeUndefined();
