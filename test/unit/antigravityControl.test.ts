@@ -131,6 +131,25 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
       expect(typeof change(value)).toBe('string');
   });
 
+  it('自動圧縮のしきい値と解除を受け、1〜99の整数でない値は断る（Issue #2720）', () => {
+    const change = (value: unknown) =>
+      parseAntigravityControl({
+        ...target,
+        action: 'changeSetting',
+        setting: 'compactThreshold',
+        value,
+      });
+    for (const value of [1, 99, null])
+      expect(change(value)).toEqual({
+        ...target,
+        action: 'changeSetting',
+        setting: 'compactThreshold',
+        value,
+      });
+    for (const value of [0, 100, 50.5, '50', undefined, NaN])
+      expect(typeof change(value)).toBe('string');
+  });
+
   it('追加するリポジトリの一覧を受け、形の正しくない値は断る（Issue #2420）', () => {
     const change = (value: unknown) =>
       parseAntigravityControl({ ...target, action: 'changeSetting', setting: 'roots', value });
@@ -169,6 +188,9 @@ describe('一覧からのAntigravityの操作の受け口（Issue #2654）', () 
     ).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'model', value: 'm' })).toBe(true);
     expect(isAllowed({ action: 'changeSetting', setting: 'autoModel', value: null })).toBe(true);
+    expect(isAllowed({ action: 'changeSetting', setting: 'compactThreshold', value: 50 })).toBe(
+      true,
+    );
     expect(isAllowed({ action: 'changeSetting', setting: 'mode', value: 'plan' })).toBe(false);
     expect(isAllowed({ action: 'changeSetting', setting: 'roots', value: [] })).toBe(false);
     expect(isAllowed({ action: 'changeSetting', value: 'auto' })).toBe(false);

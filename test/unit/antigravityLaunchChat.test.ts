@@ -27,7 +27,7 @@ const bridge = vi.hoisted(() => ({
   cancel: vi.fn(),
   acp: undefined as { running: boolean } | undefined,
   caps: {} as object,
-  events: undefined as { update(p: unknown): void } | undefined,
+  events: undefined as { update(p: unknown): void; closed(text: string): void } | undefined,
   cliModels: vi.fn(async () => new Map()),
   prices: [] as unknown[],
 }));
@@ -128,7 +128,11 @@ vi.mock('../../src/antigravity/acp', async (original) => ({
   cliModels: bridge.cliModels,
   Acp: class {
     running = true;
-    constructor(_file: string, _cwd: string, events: { update(p: unknown): void }) {
+    constructor(
+      _file: string,
+      _cwd: string,
+      events: { update(p: unknown): void; closed(text: string): void },
+    ) {
       bridge.events = events;
       bridge.acp = this;
     }
@@ -1330,6 +1334,253 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     });
     expect(autoModel()?.settings).toBeUndefined();
     expect(autoModel()?.history[0]).toMatchObject({ kind: 'off' });
+  });
+});
+
+describe('Antigravityの会話の自動圧縮のしきい値（Issue #2720）', () => {
+  let chats: AntigravityChats;
+  let endTurn: ((result: object) => void)[];
+  let operation = 0;
+  const DONE = { stopReason: 'end_turn', usage: { totalTokens: 10 } };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    Object.assign(bridge, {
+      trusted: true,
+      hasCli: true,
+      caps: { promptCapabilities: { image: true } },
+    });
+    endTurn = [];
+    let opened = 0;
+    agy({
+      'session/new': () => ({
+        sessionId: `s${String((opened += 1))}`,
+        models: { currentModelId: 'base', availableModels: [{ modelId: 'base' }] },
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+      }),
+      'session/prompt': () => new Promise((resolve) => endTurn.push(resolve)),
+    });
+    chats = new AntigravityChats(
+      { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
+    );
+    await open();
+    notify({
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [{ name: 'compact' }],
+    });
+    bridge.postMessage.mockClear();
+  });
+  afterEach(() => {
+    bridge.caps = {};
+  });
+
+  const open = async () => {
+    bridge.postMessage.mockClear();
+    await chats.launch({
+      cwd: 'test',
+      model: 'base',
+      mode: 'default',
+      prompt: '',
+      draft: '',
+      canChoose: false,
+    });
+    bridge.receive?.({ type: 'ready' });
+    await vi.waitFor(() => expect(posted('state').length).toBeGreaterThan(0));
+  };
+  const notify = (update: object, sessionId = 's1') => bridge.events?.update({ sessionId, update });
+  const row = (threadId = 's1') =>
+    chats.missionControlSessions().find((session) => session.threadId === threadId);
+  const compaction = (threadId?: string) => row(threadId)?.tab?.compaction;
+  const setThreshold = (value: number | null) =>
+    chats.controlFromList({
+      threadId: 's1',
+      cwd: 'test',
+      action: 'changeSetting',
+      setting: 'compactThreshold',
+      value,
+    });
+  const send = (text = '指示') =>
+    chats.controlFromList({
+      threadId: 's1',
+      cwd: 'test',
+      action: 'send',
+      text,
+      model: 'base',
+      mode: 'default',
+      operationId: `compact-${String((operation += 1))}`,
+    });
+  const texts = () =>
+    (calls('session/prompt') as { prompt: { text: string }[] }[]).map(
+      ({ prompt }) => prompt[0]?.text,
+    );
+  const compactions = () => texts().filter((text) => text === '/compact').length;
+  /** 応答の本文と使用率（%）を届け、ターンを終える。 */
+  const answer = async (percent: number, result: object = DONE) => {
+    notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完了' } });
+    notify({ sessionUpdate: 'usage_update', used: percent * 10, size: 1000 });
+    endTurn.shift()?.(result);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  /** 使用率60%で応答が終わり、しきい値50%の圧縮を頼んだところまで進める。 */
+  const startCompaction = async () => {
+    await setThreshold(50);
+    await send();
+    await answer(60);
+    expect(texts()).toEqual(['指示', '/compact']);
+  };
+  const endCompaction = async (result: object = DONE) => {
+    notify({ sessionUpdate: 'usage_update', used: 600, size: 1000 });
+    endTurn.shift()?.(result);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  it('しきい値を越えて終わったターンの後に1回だけ圧縮を頼み、同じ使用率では頼み直さない', async () => {
+    await startCompaction();
+    expect(row()?.running).toBe(true);
+    await endCompaction();
+    expect(row()?.running).toBe(false);
+    await send('次の指示');
+    await answer(60);
+    expect(compactions()).toBe(1);
+    await send('下がる指示');
+    await answer(20);
+    expect(compaction()).toMatchObject({ thresholdPercent: 50, usedPercent: 20 });
+    await send('また越える指示');
+    await answer(70);
+    expect(compactions()).toBe(2);
+  });
+
+  it('しきい値に届かない間と、既定へ戻した後は頼まない', async () => {
+    await setThreshold(50);
+    await send();
+    await answer(49);
+    await setThreshold(null);
+    expect(compaction()).toMatchObject({ thresholdPercent: undefined, effective: 'default' });
+    await send();
+    await answer(90);
+    expect(compactions()).toBe(0);
+  });
+
+  it('応答中でも指定でき、その応答が終わってから頼む', async () => {
+    await send();
+    notify({ sessionUpdate: 'usage_update', used: 600, size: 1000 });
+    await setThreshold(50);
+    expect(compactions()).toBe(0);
+    await answer(60);
+    expect(compactions()).toBe(1);
+  });
+
+  it('途中で止まったターンの後は頼まない', async () => {
+    await setThreshold(50);
+    await send();
+    await answer(60, { stopReason: 'cancelled' });
+    expect(compactions()).toBe(0);
+  });
+
+  it('待ち行列があれば先に送り、空になったターンの後に頼む', async () => {
+    await setThreshold(50);
+    await send('1つ目');
+    await send('2つ目');
+    await answer(60);
+    expect(texts()).toEqual(['1つ目', '2つ目']);
+    await answer(60);
+    expect(texts()).toEqual(['1つ目', '2つ目', '/compact']);
+  });
+
+  it.each([
+    ['圧縮できた', DONE],
+    ['圧縮できなかった', { stopReason: 'end_turn' }],
+  ])('圧縮の間に積んだ指示を、%sときも圧縮の後に送る', async (_name, result) => {
+    await startCompaction();
+    await expect(send('一覧から')).resolves.toMatchObject({ outcome: 'queued' });
+    bridge.receive?.({ type: 'send', text: 'タブから', model: 'base', mode: 'default' });
+    await vi.waitFor(() => expect(row()?.tab?.queued).toBe(2));
+    expect(texts()).toHaveLength(2);
+    await endCompaction(result);
+    expect(texts()).toEqual(['指示', '/compact', '一覧から']);
+    await answer(20);
+    expect(texts()).toEqual(['指示', '/compact', '一覧から', 'タブから']);
+    expect(posted('insert')).toEqual([]);
+  });
+
+  it('圧縮を利用者が止めたら、積んだ指示は送らず入力欄へ戻す', async () => {
+    await startCompaction();
+    await send('積んだ指示');
+    bridge.receive?.({ type: 'stop' });
+    await vi.waitFor(() => expect(bridge.cancel).toHaveBeenCalledTimes(1));
+    await endCompaction({ stopReason: 'cancelled' });
+    expect(texts()).toHaveLength(2);
+    expect(posted('insert')).toEqual([{ type: 'insert', text: '積んだ指示' }]);
+    expect(compaction()?.lastFailure).toContain('途中で止まりました');
+  });
+
+  it('圧縮の失敗は理由を設定欄と会話に出し、使用率が下がるまで頼み直さない', async () => {
+    await startCompaction();
+    notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'context summarization: HTTP 500' },
+    });
+    await endCompaction({ stopReason: 'end_turn' });
+    expect(compaction()?.lastFailure).toBe('context summarization: HTTP 500');
+    expect(JSON.stringify(posted('status'))).toContain('圧縮できませんでした');
+    await send();
+    await answer(60);
+    expect(compactions()).toBe(1);
+  });
+
+  it('CLIが要求を断ったときも、失敗として残して会話を続けられる', async () => {
+    const reply = bridge.request.getMockImplementation();
+    bridge.request.mockImplementation(async (method: string, params: { prompt?: object[] }) => {
+      if (JSON.stringify(params.prompt)?.includes('/compact')) throw new Error('要求を断った');
+      return reply?.(method, params);
+    });
+    await setThreshold(50);
+    await send();
+    await answer(60);
+    await vi.waitFor(() => expect(compaction()?.lastFailure).toContain('要求を断った'));
+    expect(row()?.running).toBe(false);
+    expect(posted('insert')).toEqual([]);
+    await send('続き');
+    expect(texts().at(-1)).toBe('続き');
+  });
+
+  it('圧縮の途中で会話ごと止まったら、止まった理由だけを出す', async () => {
+    const reply = bridge.request.getMockImplementation();
+    bridge.request.mockImplementation(async (method: string, params: { prompt?: object[] }) => {
+      if (JSON.stringify(params.prompt)?.includes('/compact')) {
+        bridge.events?.closed('推論先が失敗した');
+        throw new Error('推論先が失敗した');
+      }
+      return reply?.(method, params);
+    });
+    await setThreshold(50);
+    await send();
+    await answer(60);
+    await vi.waitFor(() =>
+      expect(posted('fatal')).toEqual([{ type: 'fatal', text: '推論先が失敗した' }]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(JSON.stringify(posted('status'))).not.toContain('圧縮できませんでした');
+  });
+
+  it('指定は、その会話だけに効く', async () => {
+    await setThreshold(50);
+    await open();
+    notify(
+      { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact' }] },
+      's2',
+    );
+    expect(compaction('s1')?.thresholdPercent).toBe(50);
+    expect(compaction('s2')?.thresholdPercent).toBeUndefined();
+  });
+
+  it('圧縮のコマンドの通知が無ければ、理由を示して指定を断る', async () => {
+    notify({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'model' }] });
+    expect(row()?.tab?.compactionProblem).toContain('対応していない');
+    await expect(setThreshold(50)).rejects.toThrow('対応していない');
+    expect(compaction()?.thresholdPercent).toBeUndefined();
+    await expect(setThreshold(null)).resolves.toMatchObject({ outcome: 'done' });
   });
 });
 

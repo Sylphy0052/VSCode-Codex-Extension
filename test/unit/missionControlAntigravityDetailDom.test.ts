@@ -379,6 +379,63 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(web.button('削除')?.disabled).toBe(true);
   });
 
+  it('自動圧縮のしきい値を設定して既定へ戻せる。応答中とブラウザーでも変えられる（Issue #2720）', async () => {
+    const compaction = { thresholdPercent: undefined, usedPercent: 38, effective: 'default' };
+    const base = tabRow();
+    const withCompaction = (patch: object, activity = 'idle') =>
+      tabRow({ activity, tab: { ...base.tab, compaction: { ...compaction, ...patch } } });
+    const d = await openList({ browser: true });
+    await d.show(withCompaction({}, 'running'));
+    await d.select('タブの会話');
+    const area = () => d.detail()?.querySelector('[data-settings-compaction]');
+    const button = (name: string) =>
+      area()?.querySelector<HTMLButtonElement>(`[data-settings-compact-${name}]`);
+    expect(area()?.textContent).toContain('CLIの既定 · 今の使用率: 38%');
+    expect(button('reset')?.disabled).toBe(true);
+    const input = area()?.querySelector('input');
+    if (!input) throw new Error('入力欄が無い');
+    input.value = '30';
+    input.dispatchEvent(new d.dom.window.Event('input', { bubbles: true }));
+    await tick();
+    button('apply')?.click();
+    await tick();
+    expect(d.sent().at(-1)).toMatchObject({
+      action: 'changeSetting',
+      setting: 'compactThreshold',
+      value: 30,
+    });
+    await d.reply({ ok: true });
+    await d.show(
+      withCompaction({ thresholdPercent: 30, effective: 'extension', lastFailure: 'HTTP 500' }),
+    );
+    expect(area()?.textContent).toContain('使用率30%で圧縮');
+    expect(area()?.textContent).toContain('HTTP 500');
+    button('reset')?.click();
+    await tick();
+    expect(d.sent().at(-1)).toMatchObject({ setting: 'compactThreshold', value: null });
+  });
+
+  it('圧縮に対応していないCLIでは、理由を出して指定させない（Issue #2720）', async () => {
+    const base = tabRow();
+    const d = await openList();
+    await d.show(
+      tabRow({
+        tab: {
+          ...base.tab,
+          compaction: { thresholdPercent: undefined, usedPercent: 38, effective: 'default' },
+          compactionProblem: 'このCLIは圧縮に対応していません',
+        },
+      }),
+    );
+    await d.select('タブの会話');
+    const area = d.detail()?.querySelector('[data-settings-compaction]');
+    expect(area?.textContent).toContain('このCLIは圧縮に対応していません');
+    expect(area?.querySelector('input')?.disabled).toBe(true);
+    expect(area?.querySelector<HTMLButtonElement>('[data-settings-compact-apply]')?.disabled).toBe(
+      true,
+    );
+  });
+
   it('ブラウザーでは実行モードの値だけを見せる', async () => {
     const d = await openList({ browser: true });
     await d.select('タブの会話');

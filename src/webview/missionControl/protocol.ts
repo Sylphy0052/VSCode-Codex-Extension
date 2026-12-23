@@ -160,6 +160,10 @@ export interface McAntigravityTab {
   turnsRevision: number;
   /** モデルの自動選択（Issue #2426）。無ければこの会話で使えない。 */
   autoModel?: McAutoModel | undefined;
+  /** 自動圧縮のしきい値（Issue #2720）。文書レビューの会話には無い。 */
+  compaction?: McSessionCompaction | undefined;
+  /** しきい値を指定できない理由。指定できるなら無い。 */
+  compactionProblem?: string | undefined;
   /** 会話に追加したリポジトリ（Issue #2420）。無ければこの会話で追加できない。 */
   roots?: McSessionRoot[] | undefined;
   /** ローカルの推論先で動く会話のモデル（Issue #2437）。使用量と解放予定は画面が推論先へ聞く。 */
@@ -173,6 +177,8 @@ export type McAntigravityAction =
   | { action: 'changeSetting'; setting: 'model' | 'mode'; value: string }
   /** モデルの自動選択を有効にするか（`null`は解除）。応答中でも変えられる（Issue #2426）。 */
   | { action: 'changeSetting'; setting: 'autoModel'; value: McAutoModelRequest | null }
+  /** 自動圧縮のしきい値（使用率%。`null`はCLIの既定）。応答中でも変えられる（Issue #2720）。 */
+  | { action: 'changeSetting'; setting: 'compactThreshold'; value: number | null }
   /**
    * 会話に追加するリポジトリの全体（Issue #2420）。待機中だけ変えられ、タブを閉じて同じ会話を
    * 開き直す。ブラウザーからは変えられない。

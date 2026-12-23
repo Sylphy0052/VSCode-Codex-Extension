@@ -21,7 +21,7 @@ import type {
 } from './protocol';
 import { ConversationModelStatus } from './localModels';
 import { ReferencesDialog } from './references';
-import { RootsRow } from './sessionSettings';
+import { CompactionRow, RootsRow } from './sessionSettings';
 import { RestorePanel } from './restorePanel';
 import { TakeoverPanel } from './takeoverPanel';
 import { useTemplateInsertion } from './templateInsert';
@@ -399,6 +399,17 @@ export function AntigravityDetail(props: {
           models={tab.models.map(({ id, label }) => ({ slug: id, label, efforts: [] }))}
           disabled={isBusy}
           onChange={(value) => void run({ action: 'changeSetting', setting: 'autoModel', value })}
+        />
+      )}
+      {tab.compaction === undefined ? null : (
+        <CompactionRow
+          key={`compaction ${session.key}`}
+          compaction={tab.compaction}
+          problem={tab.compactionProblem}
+          disabled={isBusy}
+          onChange={(value) =>
+            void run({ action: 'changeSetting', setting: 'compactThreshold', value })
+          }
         />
       )}
       {tab.localModel === undefined ? null : (

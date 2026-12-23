@@ -63,6 +63,7 @@ export class Automation {
   private lastHandoffBlock: string | undefined;
   private queueSafe = false;
   private unfinishedPlan = false;
+  private compacting = false;
   private sequence = 0;
   private readonly commandEvidenceItems = new Map<string, ChatItem>();
   private handoffRevision = 0;
@@ -140,6 +141,15 @@ export class Automation {
     this.queueSafe = true;
     if (this.loop.running)
       this.loop.observe({ ...initialChatState, busy: true, turnCompletionSeq: this.sequence });
+  }
+
+  /**
+   * 拡張機能が頼んだ圧縮のターンを始める（Issue #2720）。利用者とのやり取りではないので、引き継ぎに
+   * 使う履歴と引き継ぎの提案を残し、間に入った待ち行列は圧縮の後に続ける。
+   */
+  beginCompaction() {
+    this.begin('', true);
+    this.compacting = true;
   }
 
   // ループと引き継ぎには従来の全文を渡し、報告だけを最後の本文に絞る。
@@ -235,6 +245,12 @@ export class Automation {
   }
 
   finish(success: boolean, enabled: boolean): Handoff | undefined {
+    if (this.compacting) {
+      this.compacting = false;
+      this.answer = '';
+      if (!success) this.queueSafe = false;
+      return;
+    }
     if (!success) {
       this.queueSafe = false;
       this.request = '';

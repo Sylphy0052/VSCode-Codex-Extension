@@ -503,8 +503,10 @@ function compactionNotice(compaction: McSessionCompaction): string | undefined {
  * 会話ごとの自動圧縮のしきい値（Issue #2417）。適用先はこの会話だけで、タブを再読込すると
  * CLIの既定へ戻る。
  */
-function CompactionRow(props: {
+export function CompactionRow(props: {
   compaction: McSessionCompaction;
+  /** しきい値を指定できない理由（Issue #2720）。既定へ戻す操作は止めない。 */
+  problem?: string | undefined;
   disabled: boolean;
   onChange: (value: number | null) => void;
 }): JSX.Element {
@@ -514,7 +516,7 @@ function CompactionRow(props: {
   );
   const parsed = Number(draft);
   const valid = draft !== '' && Number.isInteger(parsed) && parsed >= 1 && parsed <= 99;
-  const notice = compactionNotice(compaction);
+  const notice = props.problem ?? compactionNotice(compaction);
   return (
     <div class="session-compaction" data-settings-compaction>
       <p class="notice">
@@ -535,14 +537,14 @@ function CompactionRow(props: {
           aria-label="自動圧縮のしきい値（使用率%）"
           placeholder="1〜99"
           value={draft}
-          disabled={props.disabled}
+          disabled={props.disabled || props.problem !== undefined}
           onInput={(e) => setDraft(e.currentTarget.value)}
         />
         <button
           type="button"
           class="btn"
           data-settings-compact-apply
-          disabled={props.disabled || !valid}
+          disabled={props.disabled || props.problem !== undefined || !valid}
           onClick={() => props.onChange(parsed)}
         >
           しきい値を設定する
