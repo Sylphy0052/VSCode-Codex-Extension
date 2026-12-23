@@ -17,7 +17,9 @@
  *   他と同じく無効化できる。`config/read` の `mcp_servers` にも現れないため、名前を明示的に足す。
  * - 逆に、`url` で定義されたサーバへ `command` を添えると、両方を持つ不正な設定になって
  *   `thread/start` が失敗する（`url is not supported for stdio`。codex-cli 0.177.3、Issue #2622）。
- *   定義のあるサーバには `enabled` だけを渡す。
+ * - CLIの起動時の引数で足したサーバは、渡した内容で定義が置き換わる。`enabled` だけを渡すと
+ *   `invalid transport` で失敗する（codex-cli 0.177.3・0.179.0、Issue #2710）。
+ *   定義のあるサーバには、元の定義と同じ `command` か `url` を添える。
  *
  * `vscode` には依存しない。`config/read` の生の応答を受け取り、オーバーレイを返すだけ。
  *
@@ -44,6 +46,15 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+/** 元の定義の接続方法。`config/read` は、使わないほうの項目を `null` で返すことがある。 */
+function transportOf(server: unknown): { command: string } | { url: string } | undefined {
+  const { command, url } = record(server) ?? {};
+  if (typeof command === 'string') {
+    return { command };
+  }
+  return typeof url === 'string' ? { url } : undefined;
 }
 
 /**
@@ -87,8 +98,8 @@ export function buildDisabledMcpServersOverlay(
   for (const name of BUILTIN_MCP_SERVER_NAMES) {
     overlay[name] = { enabled: false, command: DISABLED_TRANSPORT_COMMAND };
   }
-  for (const name of Object.keys(configured ?? {})) {
-    overlay[name] = { enabled: false };
+  for (const [name, server] of Object.entries(configured ?? {})) {
+    overlay[name] = { enabled: false, ...transportOf(server) };
   }
   return { ok: true, overlay };
 }

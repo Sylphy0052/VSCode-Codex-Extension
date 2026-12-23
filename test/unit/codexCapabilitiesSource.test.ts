@@ -20,6 +20,7 @@ describe('readMcpServerStatusCapabilities', () => {
           { name: 'g', runtimeStatus: 'cancelled' },
           { name: 'h', runtimeStatus: null, serverInfo: { name: 'h' }, tools: { x: {} } },
           { name: 'i', runtimeStatus: null, serverInfo: null },
+          { name: 'j', runtimeStatus: null, serverInfo: null, toolsError: 'startup failed' },
         ],
       },
       new Map([['b', false]]),
@@ -47,6 +48,7 @@ describe('readMcpServerStatusCapabilities', () => {
       { name: 'g', state: 'failed', reason: 'cancelled', tools: undefined },
       { name: 'h', state: 'available', tools: ['x'] },
       { name: 'i', state: 'pending', reason: '実行時の状態なし', tools: undefined },
+      { name: 'j', state: 'failed', reason: 'startup failed', tools: undefined },
     ]);
   });
 

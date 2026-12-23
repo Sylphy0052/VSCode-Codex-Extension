@@ -228,9 +228,11 @@ describe('ChatViewManager', () => {
 
       const start = connection.requests.find((r) => r.method === 'thread/start');
       expect(start).toBeDefined();
-      const overlay = (start?.params as { config?: { mcp_servers?: Record<string, unknown> } })
-        ?.config?.mcp_servers;
-      expect(Object.keys(overlay ?? {}).sort()).toEqual(['codex_apps', 'playwright']);
+      // 起動時の引数で足したサーバーは、接続方法を添えないと始められない（#2710）
+      expect((start?.params as { config?: unknown }).config).toEqual({
+        'mcp_servers.codex_apps': { enabled: false, command: 'true' },
+        'mcp_servers.playwright': { enabled: false, command: 'npx' },
+      });
 
       connection.resolveFirst('thread/start', threadStartResult('thread-A'));
       await started;
@@ -813,11 +815,18 @@ describe('ChatViewManager', () => {
       const read = connection.requests.find((r) => r.method === 'config/read');
       expect(read?.params).toEqual({ cwd: '/workspace/root' });
       const { config } = connection.requests.find((r) => r.method === 'thread/start')?.params as {
-        config: { mcp_servers: Record<string, { enabled?: boolean }>; features: unknown };
+        config: Record<string, unknown>;
       };
-      expect(Object.keys(config.mcp_servers).sort()).toEqual(['codex_apps', 'writer']);
-      expect(Object.values(config.mcp_servers).every((s) => s.enabled === false)).toBe(true);
-      expect(config.features).toEqual({ plugins: false });
+      expect(
+        Object.keys(config)
+          .filter((key) => key.startsWith('mcp_servers'))
+          .sort(),
+      ).toEqual(['mcp_servers.codex_apps', 'mcp_servers.writer']);
+      expect(config).toMatchObject({
+        'mcp_servers.codex_apps': { enabled: false },
+        'mcp_servers.writer': { enabled: false },
+        features: { plugins: false },
+      });
     });
 
     it('交代でない新規会話は、これまでどおりMCPを渡し、プラグインを切らない', async () => {
@@ -827,10 +836,11 @@ describe('ChatViewManager', () => {
       const opening = manager.openNew('/workspace/root');
       await tick();
       const { config } = connection.requests.find((r) => r.method === 'thread/start')?.params as {
-        config: { mcp_servers: Record<string, { url?: string }>; features?: unknown };
+        config: Record<string, unknown>;
       };
-      expect(Object.values(config.mcp_servers).map((s) => s.url)).toContain(registration.url);
-      expect(config.features).toBeUndefined();
+      expect(config['mcp_servers.task-messaging']).toMatchObject({ url: registration.url });
+      expect(config['mcp_servers']).toBeUndefined();
+      expect(config['features']).toBeUndefined();
       connection.resolveFirst('thread/start', threadStartResult('thread-A'));
       await opening;
       expect(registration.bind).toHaveBeenCalledWith('thread-A');
@@ -1895,7 +1905,7 @@ describe('ChatViewManager', () => {
         sandbox: 'read-only',
         config: {
           web_search: 'cached',
-          mcp_servers: { remote: { enabled: false } },
+          'mcp_servers.remote': { enabled: false, url: 'https://example.com/mcp' },
           skills: { include_instructions: false },
           features: { plugins: false },
         },
@@ -1919,11 +1929,11 @@ describe('ChatViewManager', () => {
       const threadStart = connection.requests.find((r) => r.method === 'thread/start');
       const params = threadStart?.params as {
         config?: {
-          mcp_servers?: Record<string, unknown>;
+          'mcp_servers.task-messaging'?: unknown;
           skills?: { include_instructions?: boolean };
         };
       };
-      expect(params.config?.mcp_servers?.['task-messaging']).toBeDefined();
+      expect(params.config?.['mcp_servers.task-messaging']).toBeDefined();
       expect(params.config?.skills).toEqual({ include_instructions: false });
 
       connection.resolveFirst('thread/start', threadStartResult('thread-A'));
@@ -1960,8 +1970,8 @@ describe('ChatViewManager', () => {
       await tick();
 
       const threadStart = connection.requests.find((r) => r.method === 'thread/start');
-      const params = threadStart?.params as { config?: { mcp_servers?: Record<string, unknown> } };
-      expect(params.config?.mcp_servers?.['task-messaging']).toEqual({
+      const params = threadStart?.params as { config?: Record<string, unknown> };
+      expect(params.config?.['mcp_servers.task-messaging']).toEqual({
         url: 'http://127.0.0.1:12345/mcp/abc',
         type: 'streamable_http',
       });
