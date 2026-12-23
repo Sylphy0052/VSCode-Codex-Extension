@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { FileSystemPort } from '../session/ports';
 import { record, str, type Fields } from './acp';
 import { isConversationId } from './childId';
@@ -218,14 +218,18 @@ async function namesIn(fs: ReadPorts, folder: string): Promise<string[]> {
 
 /**
  * フォルダー直下の`<ID>.json`のID。`isComplete`は、すべて挙げられたか。
- * フォルダーがまだ無いのは正常で、ほかの場所へのリンクか一覧を取れないときだけ偽にする。
+ * フォルダーがまだ無いのは正常で、リンクのときと、有無や中身を確かめられないときだけ偽にする。
  */
 export async function listNames(
   fs: ReadPorts,
   folder: string,
 ): Promise<{ names: string[]; isComplete: boolean }> {
   const real = await fs.realPath(folder);
-  if (real === undefined) return { names: [], isComplete: true };
+  if (real === undefined) {
+    // 行き先の無いリンクも`undefined`になるので、名前が無いことまで確かめる
+    const siblings = await fs.listDirectory(dirname(folder));
+    return { names: [], isComplete: siblings?.includes(basename(folder)) === false };
+  }
   const files = real === folder ? await fs.listDirectory(folder) : undefined;
   if (files === undefined) return { names: [], isComplete: false };
   const names = files

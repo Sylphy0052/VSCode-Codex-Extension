@@ -51,7 +51,7 @@ const RESULT_SUFFIX: Readonly<Record<string, string>> = {
 };
 
 /** 親への連絡として送った発言のID。ほかの発言は、同じ文でも親へは届いていない。 */
-const SENT_ID = /:call:\d+(?:#\d+)?$/u;
+const SENT_ID = /:call:\d+$/u;
 
 /** この項目が、子がツールで送った連絡か。 */
 export function isSentMessage(itemId: string): boolean {
@@ -85,7 +85,8 @@ export async function readAntigravityChild(
   const file = join(logs, LOG_FILE);
   const text = await fs.readRegularFile(file, MAX_TRANSCRIPT_BYTES);
   if (text === undefined) {
-    const size = (await fs.statLite?.(file))?.size ?? 0;
+    const isLink = (await fs.realPath(file)) !== file;
+    const size = isLink ? 0 : ((await fs.statLite?.(file))?.size ?? 0);
     return size > MAX_TRANSCRIPT_BYTES ? { ok: false, code: 'tooLarge' } : unreadable;
   }
   const items = parseChildTranscript(text, parentId);
@@ -107,11 +108,11 @@ async function readReports(
   for (const name of names.slice(0, MAX_REPORT_FILES)) {
     const message =
       budget.left > 0 ? await readJson(fs, join(folder, `${name}.json`), budget) : undefined;
-    if (typeof message?.sender !== 'string' || typeof message.content !== 'string') {
-      isReportsComplete = false;
-    } else if (message.sender === childId) {
-      reports.push(message.content);
-    }
+    const isRead = typeof message?.sender === 'string';
+    // 利用者からの連絡には`content`が無いので、この子の連絡だけで本文を確かめる
+    if (isRead && message.sender !== childId) continue;
+    if (isRead && typeof message.content === 'string') reports.push(message.content);
+    else isReportsComplete = false;
   }
   return { reports, isReportsComplete };
 }

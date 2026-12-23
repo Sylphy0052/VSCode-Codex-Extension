@@ -3,6 +3,8 @@ import type { Logger } from '../log';
 import {
   childHistoryFailure,
   childHistoryPage,
+  comparableLines,
+  NO_PARENT,
   type ChildHistoryResult,
 } from '../provider/childHistory';
 import { INVALID, isId } from './antigravityControl';
@@ -22,8 +24,6 @@ export type AntigravityChildPort = (target: {
 
 export type AntigravityChildHistoryReply =
   { ok: true; childHistory: ChildHistoryResult } | { ok: false; error: string };
-
-const NO_ITEMS: ReadonlySet<string> = new Set();
 
 /** 要求を確かめて、求められたページを返す。ログにも応答にも、本文・パス・例外の生の文を書かない。 */
 export async function runAntigravityChildHistory(
@@ -57,19 +57,13 @@ export async function runAntigravityChildHistory(
     warn(read.code);
     return { ok: true, childHistory: childHistoryFailure(read.code) };
   }
+  // 送っていない発言や届かなかった連絡が、届いた連絡の1行と同じ文でも、親に届いたとは扱わない
+  const reports = new Set(read.reports.map(comparableLines));
   const result = childHistoryPage(read.items, cursor, limit, {
-    itemIds: NO_ITEMS,
-    rootTexts: read.reports,
+    ...NO_PARENT,
+    isDelivered: (item, text) => isSentMessage(item.id) && reports.has(comparableLines(text)),
   });
-  if (!result.ok) return { ok: true, childHistory: result };
-  // 送っていない発言が、送った連絡の1行と同じ文でも、親に届いたとは扱わない
-  const messages = result.page.messages.map((message) => ({
-    ...message,
-    inParent: message.inParent && isSentMessage(message.id),
-  }));
-  const coverage = {
-    ...result.page.coverage,
-    ...(read.isReportsComplete ? {} : { originIncomplete: true }),
-  };
-  return { ok: true, childHistory: { ok: true, page: { ...result.page, messages, coverage } } };
+  if (!result.ok || read.isReportsComplete) return { ok: true, childHistory: result };
+  const coverage = { ...result.page.coverage, originIncomplete: true };
+  return { ok: true, childHistory: { ok: true, page: { ...result.page, coverage } } };
 }

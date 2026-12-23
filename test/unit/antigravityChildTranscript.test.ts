@@ -175,6 +175,7 @@ describe('子の記録を読む', () => {
     await transcript(planner(send(PARENT, '報告')));
     await report(50, { sender: CHILD, content: '報告' });
     await report(51, { sender: OTHER, content: '別の子の報告' });
+    await report(54, { sender: 'user', stepPayload: 'CA4=' });
     await report(52, {
       sender: 'system',
       content: '手を空けた',
@@ -203,8 +204,12 @@ describe('子の記録を読む', () => {
 
   it('親への連絡のフォルダーは、無ければ0件、読めなければ照合が一部だけと返す', async () => {
     await transcript(planner({ content: '発言' }));
+    await mkdir(folder(PARENT, 'subagents'), { recursive: true });
     expect(await read()).toMatchObject({ ok: true, reports: [], isReportsComplete: true });
     const messages = folder(PARENT, 'messages');
+    await symlink(join(home, '無い'), messages);
+    expect(await read()).toMatchObject({ ok: true, isReportsComplete: false });
+    await rm(messages);
     await put(messages, 'フォルダーでない');
     expect(await read()).toMatchObject({ ok: true, isReportsComplete: false });
     await rm(messages);
@@ -228,6 +233,10 @@ describe('子の記録を読む', () => {
     const file = join(folder(CHILD, 'logs'), 'transcript_full.jsonl');
     await truncate(file, 16 * 1024 * 1024 + 1);
     expect(await read()).toEqual({ ok: false, code: 'tooLarge' });
+    const outside = join(home, 'outside.jsonl');
+    await rename(file, outside);
+    await symlink(outside, file);
+    expect(await read()).toEqual({ ok: false, code: 'unreadable' });
   });
 
   it('記録が無い・IDの形でない・場所がリンクのときは、読めないと返す', async () => {
@@ -295,13 +304,18 @@ describe('Mission Controlからの読み取りの要求', () => {
     expect(JSON.stringify(reply)).not.toContain('originIncomplete');
   });
 
-  it('送っていない発言は、報告の1行と同じ文でも、親に届いたとは扱わない', async () => {
-    const text = planner({ content: '完了' }) + planner(send(PARENT, '結果\n完了'));
+  it('送っていない発言と届かなかった連絡は、届いた連絡の1行と同じ文でも、親に届いたとは扱わない', async () => {
+    const text = [
+      planner({ content: '完了' }),
+      planner(send(PARENT, '完了')),
+      planner(send(PARENT, '結果\n完了')),
+    ].join('');
     const { reply } = await run(request, found(text, ['結果\n完了']));
     expect(reply).toMatchObject({
       childHistory: {
         page: {
           messages: [
+            { text: '完了', inParent: false },
             { text: '完了', inParent: false },
             { text: '結果\n完了', inParent: true },
           ],
