@@ -101,6 +101,13 @@ function asksQuestion(line: string, next: string | undefined): boolean {
   );
 }
 
+/**
+ * 「同じ症状が出たら教えてください」のような条件付きの案内。今答えるものは無い。
+ * 「終わったら知らせてください」「よかったら教えてください」は返事を待つので含めない。
+ */
+const CONDITIONAL_OFFER =
+  /(?:(?<!終わっ|済ん|でき|よかっ|良かっ)(?:たら|だら)|場合は)[^。]*(?:教えて|知らせて)(?:ください|下さい)/u;
+
 function proseOf(line: string): string {
   return stripLineDecoration(stripLineDecoration(line).replace(TRAILING_NOTE, ''));
 }
@@ -114,7 +121,8 @@ function requestsAnswer(prose: string): boolean {
   return (
     REQUESTS_ANSWER.test(sentence) &&
     !MENTIONS_NEW_SESSION.test(sentence) &&
-    !COURTESY.test(sentence)
+    !COURTESY.test(sentence) &&
+    !CONDITIONAL_OFFER.test(sentence)
   );
 }
 
