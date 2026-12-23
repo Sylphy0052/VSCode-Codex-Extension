@@ -1,6 +1,11 @@
 import type { AppServerConnectionPort } from '../appserver/connection';
 import { readThreadResponseId, type JsonRpcMessage } from '../codex/jsonRpc';
-import { codexLocalThreadParams, isCodexLocalProvider, isCodexLocalThread } from './cliLaunch';
+import {
+  codexLocalThreadParams,
+  codexProviderKey,
+  isCodexLocalProvider,
+  isCodexLocalThread,
+} from './cliLaunch';
 import type { LocalLaunch } from './launch';
 import { LocalSessions, type LocalSessionsDeps } from './localSessions';
 
@@ -8,6 +13,8 @@ import { LocalSessions, type LocalSessionsDeps } from './localSessions';
 const INFERENCE_METHODS: ReadonlySet<string> = new Set([
   'turn/start',
   'turn/steer',
+  // 承認の確認役を変えられる。外部のモデルへ判断を渡さないよう、`turn/start`と同じくそろえる
+  'thread/settings/update',
   'review/start',
   'thread/compact/start',
   'thread/approveGuardianDeniedAction',
@@ -116,7 +123,10 @@ export class CodexLocalSessions extends LocalSessions {
   ): Promise<JsonRpcMessage> {
     const threadId = asParams(params)['threadId'];
     if (typeof threadId !== 'string') {
-      const response = await connection.request(method, params);
+      const response = await connection.request(
+        method,
+        method === 'thread/start' ? this.startParams(asParams(params)) : params,
+      );
       if (method === 'thread/start') {
         this.noteCloud(response.result);
       }
@@ -134,13 +144,36 @@ export class CodexLocalSessions extends LocalSessions {
     return connection.request(method, params);
   }
 
+  /**
+   * ローカルの会話の権限を調べるスレッド（Issue #2692）は、提供元とモデルの名前だけを持つ。
+   * 照合を終えた会話の推論先から、残りの指定を補う。
+   */
+  private startParams(params: Params): Params {
+    const { modelProvider, model } = params;
+    if (!isCodexLocalProvider(modelProvider) || params['config'] !== undefined) {
+      return params;
+    }
+    const launch = [...this.verified]
+      .map((threadId) => this.launchOf(threadId))
+      .find(
+        (found) =>
+          found !== undefined &&
+          found.modelId === model &&
+          codexProviderKey(found.endpoint) === modelProvider,
+      );
+    if (launch === undefined) {
+      throw new Error('ローカルの推論先を確かめられないため、スレッドを始められません');
+    }
+    return { ...params, ...codexLocalThreadParams(launch) };
+  }
+
   private inferenceParams(method: string, threadId: string, params: Params): Params {
     const launch = this.launchOf(threadId);
     const refusal = launch === undefined ? UNVERIFIED : this.endpointRefusal(launch);
     if (launch === undefined || refusal !== undefined) {
       throw new Error(refusal);
     }
-    if (method !== 'turn/start') {
+    if (method !== 'turn/start' && method !== 'thread/settings/update') {
       return params;
     }
     // モデルとeffortは会話を始めたときのまま。画面の設定が残っていても、ここでそろえる

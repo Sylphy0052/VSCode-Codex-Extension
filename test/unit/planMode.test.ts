@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ChatSession } from '../../src/appserver/chatSession';
 import { applyEvent, describePlan, initialChatState } from '../../src/appserver/chatState';
 import type { AppServerConnection } from '../../src/appserver/connection';
-import { PLAN_POLICY, readTurnPolicy, turnPolicyFor } from '../../src/appserver/planMode';
+import { PLAN_POLICY } from '../../src/appserver/planMode';
 import { emptyConfig } from '../../src/codex/types';
 import type { Logger } from '../../src/log';
 
@@ -13,98 +13,11 @@ const START_RESULT = {
   sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false },
 };
 
-describe('readTurnPolicy', () => {
-  it('開始時の応答から効いている権限を読む', () => {
-    expect(readTurnPolicy(START_RESULT)).toEqual({
-      approvalPolicy: 'on-request',
-      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: false },
-    });
-  });
-
-  it('権限が入っていない応答では何も返さない', () => {
-    expect(readTurnPolicy({ thread: { id: 'th-1' } })).toBeUndefined();
-    expect(readTurnPolicy(undefined)).toBeUndefined();
-    expect(readTurnPolicy({ approvalPolicy: 'never' })).toBeUndefined();
-  });
-});
-
-describe('turnPolicyFor', () => {
-  const baseline = { approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite' } };
-
-  it('計画モード中は読み取り専用にする', () => {
-    expect(turnPolicyFor(true, baseline, false, '')).toEqual(PLAN_POLICY);
-  });
-
-  it('設定のサンドボックスより計画モードを優先する', () => {
-    expect(turnPolicyFor(true, baseline, false, 'danger-full-access')).toEqual(PLAN_POLICY);
-  });
-
+describe('PLAN_POLICY', () => {
   it('読み取り専用のとき承認を求めない', () => {
     // 書き込みの失敗がサンドボックス脱出の承認要求へ化けると、そこで許可されてしまう
     expect(PLAN_POLICY.approvalPolicy).toBe('never');
     expect(PLAN_POLICY.sandboxPolicy).toEqual({ type: 'readOnly' });
-  });
-
-  it('設定が空で一度も入っていなければ権限に触らない', () => {
-    expect(turnPolicyFor(false, baseline, false, '')).toBeUndefined();
-  });
-
-  it('設定のサンドボックスを毎ターン渡す', () => {
-    expect(turnPolicyFor(false, baseline, false, 'read-only')).toEqual({
-      sandboxPolicy: { type: 'readOnly' },
-    });
-  });
-
-  it('抜けたあとは開始時の権限へ戻す', () => {
-    // turn/start の指定は「このターン以降」に効くため、明示的に戻さないと読み取り専用のまま
-    expect(turnPolicyFor(false, baseline, true, '')).toEqual(baseline);
-  });
-
-  it('抜けたあとに設定があれば、承認方針だけ戻して設定のサンドボックスを使う', () => {
-    expect(turnPolicyFor(false, baseline, true, 'danger-full-access')).toEqual({
-      approvalPolicy: 'on-request',
-      sandboxPolicy: { type: 'dangerFullAccess' },
-    });
-  });
-
-  it('戻し先が判らなければ何も送らない', () => {
-    expect(turnPolicyFor(false, undefined, true, '')).toBeUndefined();
-  });
-
-  it('bypassのときはサンドボックスを張らず承認も求めない（issue #222）', () => {
-    // thread/start は SandboxMode の3値しか取らないため、フラグ相当の指定は
-    // ターン側の sandboxPolicy でしか表現できない
-    expect(turnPolicyFor(false, baseline, false, '', undefined, true)).toEqual({
-      approvalPolicy: 'never',
-      sandboxPolicy: { type: 'externalSandbox' },
-    });
-  });
-
-  it('bypassは設定のサンドボックスより優先する', () => {
-    expect(turnPolicyFor(false, baseline, false, 'read-only', undefined, true)).toEqual({
-      approvalPolicy: 'never',
-      sandboxPolicy: { type: 'externalSandbox' },
-    });
-  });
-
-  it('計画モードはbypassより優先する', () => {
-    // 読み取り専用の保証は人の承認を前提にしている。保護を外す指定に負けてはいけない
-    expect(turnPolicyFor(true, baseline, false, '', undefined, true)).toEqual(PLAN_POLICY);
-  });
-
-  it('書き込み範囲とネットワークの指定を載せる', () => {
-    expect(
-      turnPolicyFor(false, baseline, false, 'workspace-write', {
-        writableRoots: ['/tmp/work'],
-        networkAccess: true,
-      }),
-    ).toEqual({
-      sandboxPolicy: {
-        type: 'workspaceWrite',
-        writableRoots: ['/tmp/work'],
-        networkAccess: true,
-      },
-    });
   });
 });
 

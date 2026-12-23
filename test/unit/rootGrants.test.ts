@@ -124,6 +124,23 @@ describe('rootGrants (Issue #2420)', () => {
     expect(applyRootsToCodexConfig(base, undefined, a)).toBe(base);
   });
 
+  it.each(['read', 'write'] as const)(
+    'Codex: read-onlyは追加ルート（%s）があってもworkspace-writeへ引き上げない',
+    (access) => {
+      const roots = [{ path: b, access }];
+      const readOnly = applyRootsToCodexConfig({ ...base, sandbox: 'read-only' }, roots, a);
+      expect(readOnly.sandbox).toBe('read-only');
+      // 全承認が勝つ設定は読み取り専用にならないので、これまでどおり引き上げる
+      const bypass = applyRootsToCodexConfig(
+        { ...base, sandbox: 'read-only', bypassApprovalsAndSandbox: true },
+        roots,
+        a,
+      );
+      expect(bypass.sandbox).toBe('workspace-write');
+      expect(bypass.bypassApprovalsAndSandbox).toBe(false);
+    },
+  );
+
   it('Codex: 読取専用ルートへの変更（リンク経由・パス不明を含む）は承認カードなしで拒否する', () => {
     const roots = [{ path: b, access: 'read' as const }];
     const deny = readOnlyFileChangeDenier(

@@ -187,6 +187,11 @@ function requestsOf(chat: OpenedChat, method: string): Array<{ params: unknown }
   return chat.connection.requests.filter((r) => r.method === method);
 }
 
+/** 分岐した会話の最初の送信は、CLIの既定の権限を調べてから出る（Issue #2692）。 */
+function resolveDefaults(chat: OpenedChat, forked: { thread: { id: string } }): void {
+  chat.connection.resolveFirst('thread/start', { ...forked, thread: { id: 'th-defaults' } });
+}
+
 function stateOf(chat: OpenedChat): ChatState {
   return chat.session().getState();
 }
@@ -1303,6 +1308,8 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(requestsOf(chat, 'thread/fork')).toHaveLength(1);
       chat.connection.resolveFirst('thread/fork', FORK_RESULT);
       await tick(20);
+      resolveDefaults(chat, FORK_RESULT);
+      await tick(20);
       const starts = requestsOf(chat, 'turn/start');
       expect(starts).toHaveLength(1);
       expect(starts[0]?.params).toMatchObject({ threadId: 'th-side-1' });
@@ -1328,6 +1335,8 @@ describe('chatView.ts の補完カバレッジ', () => {
       const asking = chat.post({ type: 'send', text: '/btw 質問' });
       await tick(20);
       chat.connection.resolveFirst('thread/fork', FORK_RESULT);
+      await tick(20);
+      resolveDefaults(chat, FORK_RESULT);
       await tick(20);
       chat.connection.rejectFirst('turn/start', 'side send failed');
       await asking;
@@ -1467,6 +1476,8 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(requestsOf(chat, 'thread/fork')).toHaveLength(1);
       chat.connection.resolveFirst('thread/fork', FORK_RESULT);
       await tick(20);
+      resolveDefaults(chat, FORK_RESULT);
+      await tick(20);
       const starts = requestsOf(chat, 'turn/start');
       expect(starts).toHaveLength(1);
       expect(starts[0]?.params).toMatchObject({ threadId: 'th-side-2' });
@@ -1495,6 +1506,8 @@ describe('chatView.ts の補完カバレッジ', () => {
       const { id } = askSide(chat, '質問');
       await tick(20);
       chat.connection.resolveFirst('thread/fork', FORK_RESULT);
+      await tick(20);
+      resolveDefaults(chat, FORK_RESULT);
       await tick(20);
       chat.connection.resolveFirst('turn/start', {});
       await tick(20);

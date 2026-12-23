@@ -653,12 +653,30 @@ turn/completed
 | `read-only`          | `{ type: 'readOnly' }`         |
 | `workspace-write`    | `{ type: 'workspaceWrite' }`   |
 | `danger-full-access` | `{ type: 'dangerFullAccess' }` |
-| 空（CLIへ委譲）      | 載せない                       |
+| 空（CLIへ委譲）      | 載せない（下の例外を除く）     |
 
 - 省略した項目はapp-server側の既定になる（`writableRoots: []` / `networkAccess: false` / `excludeSlashTmp: false` / `excludeTmpdirEnvVar: false`）。これは `thread/start` に `sandbox: 'workspace-write'` を渡したときの実効値と同じ形
 - `codex.sandboxWritableRoots` / `codex.sandboxNetworkAccess` で `workspaceWrite` の中身を指定できる。前者はTUIの `/sandbox-add-read-dir` に相当する。**絶対パスでない要素は黙って落とす**（app-serverが `AbsolutePathBuf` を要求するため）
 - **権限を広げる変更には確認を挟む**。`SANDBOX_MODES` の宣言順がそのまま安全順で、いまの値が空（CLIへ委譲）のときは何が効いているか判らないため、読み取り専用以外への変更を確認対象にする
-- 優先順位は Plan mode > 設定 > スレッド開始時の指定。Plan mode中はセレクタを無効にして理由を出す
+- 優先順位は Plan mode > 設定 > CLIの既定。Plan mode中はセレクタを無効にして理由を出す
+
+設定が空でも、次の場合は権限を載せる（Issue #2692、`src/appserver/turnPermissions.ts`）。app-serverでは一度送った権限が以降のターンにも残り、再開・分岐した会話も引き継ぐため、載せないと緩い権限のまま動く。
+
+| 場合                                          | 送る権限                                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 前に送った権限が残っている                    | CLIの既定                                                                                      |
+| 再開・分岐した会話の権限が、CLIの既定より緩い | CLIの既定。既定より厳しい項目は変えない                                                        |
+| CLIの既定を調べられない                       | 読み取り専用・都度承認。いまの値のほうが厳しい項目は変えない。会話に知らせ、次の発言で調べ直す |
+
+- サンドボックス・承認・承認の確認役ごとに判断する
+- CLIの既定は、権限を指定しない一時的なスレッド（`ephemeral`）を始めて応答から読む。`config/read` は、`config.toml` に書いていない場合の既定を返さない。調べるのは必要なターンだけで、モデルは呼ばない
+- 既定が名前付きの権限プロファイルなら、`sandboxPolicy` ではなく `permissions` で送る。`sandboxPolicy` では、読ませないパスなどの制限が落ちる
+- ローカルの推論先の会話では、同じ推論先を指定して調べる。指定しないと、外部のモデルの提供元へつながる
+- レビュー（`review/start`）は権限を受け取らない。載せる権限があるときは、始める前に `thread/settings/update` で反映する
+- 会話を読み込んでいる間の送信は、残っている権限が判るまで待つ。待っている間に停止するか画面を閉じると、送信を取りやめる
+- 名前付きの権限プロファイルが持つ、読ませないパスは、`readOnly` と厳しさを比べられない。次の2つの場合は書き込みを止めるほうを優先するため、読ませないパスの制限は掛からない
+  - 既定が書き込み可のプロファイルで、引き継いだ権限がプロファイルなしの読み取り専用のとき（読み取り専用のまま変えない）
+  - 書き込み可のプロファイルで動いていた会話で、既定を調べられないとき（読み取り専用へ下げる）
 
 ### 会話途中からの分岐
 
@@ -1296,7 +1314,7 @@ Claude Codeは消費率（`usedPercent`）を返さない。実測した中身�
 - 実測: この指定のあと「plan.txt を作れ」と指示すると「権限が読み取り専用のため作成できません」と答え、ファイルは作られなかった
 - **承認を `never` にするのは必須**。`on-request` のままだと、書き込みの失敗がサンドボックス脱出の承認要求へ化け、そこで許可すると読み取り専用でなくなる
 - **`turn/start` の指定は「このターン以降」に効く**。一度送ったら、抜けるときに明示的に戻さないと読み取り専用のままになる
-- 戻し先は `thread/start` / `thread/resume` の応答に入っている `approvalPolicy` と `sandbox` を控えておく。設定値から組み立て直すと、設定が空（CLIの `config.toml` へ委譲）のときに推測することになる
+- 戻し先は、設定に値があればその値、空ならCLIの既定（§9.5「サンドボックスをターン単位で変える」）。新しく始めた会話では、`thread/start` の応答に入っている `approvalPolicy` と `sandbox` を既定として控えておく
 - **戻し先を読めなかったスレッドではPlan modeに入れない**。入れてしまうと読み取り専用から出られなくなる
 - 設定のサンドボックス（§9.5「サンドボックスをターン単位で変える」）よりPlan modeを優先する。書けないことを権限で保証するため
 - TUIの `/plan` は計画を促す指示も入れるが、`turn/start` に指示を差し込む口は無い（`developerInstructions` は `thread/start` のみ）。**指示は足さない**。ユーザーが送った文面をそのまま送る。つまりTUIの `/plan` とは別物で、保証するのは「書けないこと」だけ
@@ -2981,7 +2999,7 @@ fork（§14.40）は`view/item/context`の`1_open@1`にしか登録されてお�
 
 #### 3段階の承認レベルとは併存しない（Issue #1180）
 
-bypassは`approvalMode` / `sandbox` / `approvalsReviewer`の3項目より優先される（`thread/start`では承認まわりを載せず、`turnPolicyFor`が`approvalPolicy: 'never'`と外部サンドボックス指定を返す）。そのため両方を独立に持つと、承認レベルを「全確認」へ戻したつもりでも実際は素通しのまま、という食い違いが起きる。
+bypassは`approvalMode` / `sandbox` / `approvalsReviewer`の3項目より優先される（`thread/start`では承認まわりを載せず、`planTurnPermissions`が`approvalPolicy: 'never'`と外部サンドボックス指定を返す）。そのため両方を独立に持つと、承認レベルを「全確認」へ戻したつもりでも実際は素通しのまま、という食い違いが起きる。
 
 - **書き込み側**: `updateApprovalLevel`（`src/view/settingsProvider.ts`）は3項目を書く前にbypassを`false`にする。読み直してまだ立っていれば3項目を書かずに`false`を返し、理由を出す。先に落とすのは、落とせなかったときに「表示は全確認・実際は素通し」という食い違いを新しく作らないため
 - **表示側**: `levelFromCodexSettings`（`src/provider/approvalLevel.ts`）はbypassが立っている間、3項目が何であれ`full`を返す。実効状態は承認なし・サンドボックスなしであり、「全確認」と表示してはならない
@@ -2991,7 +3009,7 @@ bypassは`approvalMode` / `sandbox` / `approvalsReviewer`の3項目より優先�
 
 実測では`SandboxPolicy`に`externalSandbox`があり、承認側の`approvalPolicy: never`と組にしてフラグ1枚と同じ意味になる。ただし`ThreadStartParams`は`sandbox`（`SandboxMode`の3値）しか取らず`sandboxPolicy`を持たない。`sandboxPolicy`を取るのは`TurnStartParams`だけであるため、`thread/start`では表現できない。
 
-有効なときは`thread/start`へ承認まわりを一切載せず、ターンごとに`turnPolicyFor`が組を送る。中途半端な値（`sandbox: danger-full-access`など）を送ると、ターン側の指定が届くまでの間だけ別の権限で動くことになる。
+有効なときは`thread/start`へ承認まわりを一切載せず、ターンごとに`planTurnPermissions`が組を送る。中途半端な値（`sandbox: danger-full-access`など）を送ると、ターン側の指定が届くまでの間だけ別の権限で動くことになる。
 
 #### 優先順位
 

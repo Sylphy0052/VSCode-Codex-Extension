@@ -120,7 +120,7 @@ CLIフラグ1枚に対応する単一の値は無く、**2つの指定の組**�
 - `SandboxPolicy`に`externalSandbox`がある。`{ "type": "externalSandbox" }`が「Codexはサンドボックスを張らない」の意（`networkAccess`は既定`restricted`だが、サンドボックスを張らない以上こちらからは指定しない）。
 - 承認側は`approvalPolicy: "never"`。
 
-置き場所に制約がある。`ThreadStartParams`は`sandbox`（`SandboxMode`の3値）しか取らず、`sandboxPolicy`を**持たない**。`sandboxPolicy`を取るのは`TurnStartParams`だけ。したがって`thread/start`では表現できず、ターンごとに送る（[src/appserver/planMode.ts](../src/appserver/planMode.ts)の`turnPolicyFor`）。有効なときは`thread/start`へ承認まわりを一切載せない（中途半端な値を送るより、ターン側で決める）。
+置き場所に制約がある。`ThreadStartParams`は`sandbox`（`SandboxMode`の3値）しか取らず、`sandboxPolicy`を**持たない**。`sandboxPolicy`を取るのは`TurnStartParams`だけ。したがって`thread/start`では表現できず、ターンごとに送る（[src/appserver/turnPermissions.ts](../src/appserver/turnPermissions.ts)の`planTurnPermissions`）。有効なときは`thread/start`へ承認まわりを一切載せない（中途半端な値を送るより、ターン側で決める）。
 
 #### 他の指定との優先順位
 

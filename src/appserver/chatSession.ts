@@ -57,7 +57,6 @@ import {
   type CodexSkillSelection,
 } from '../provider/attachments';
 import type { AppServerConnectionPort, ServerRequest } from './connection';
-import { readTurnPolicy, turnPolicyFor, type TurnPolicy } from './planMode';
 import {
   buildAsyncAnswerText,
   buildPromptResponse,
@@ -67,6 +66,16 @@ import {
   type PendingPrompt,
   type PromptSubmission,
 } from './prompts';
+import {
+  canRestorePermissions,
+  needsDefaults,
+  openedPermissions,
+  planTurnPermissions,
+  readEffectivePermissions,
+  type DefaultsLookup,
+  type HeldPermissions,
+  type TurnPermissionParams,
+} from './turnPermissions';
 import { SilenceWatch } from './silenceWatch';
 import {
   buildReviewStartParams,
@@ -115,6 +124,22 @@ interface WaitingPrompt {
   prompt: PendingPrompt;
 }
 
+/** 権限を調べるスレッドを、会話のスレッドと同じ条件で始めるための控え。 */
+interface ThreadOrigin {
+  cwd?: string | undefined;
+  /** ローカルの推論先の会話だけが持つ。 */
+  local?: { modelProvider: unknown; model: string | undefined };
+}
+
+const STOPPED = '停止したため、送信していません';
+const SWITCHED = '権限を確かめる間に会話が切り替わったか読み込み直されたため、送信を中止しました';
+
+/** 進行中の、CLIの既定の権限の問い合わせ。`cancel`で、待っている送信をまとめて取りやめる。 */
+interface PendingLookup {
+  result: Promise<DefaultsLookup>;
+  cancel: (reason: string) => void;
+}
+
 /**
  * `turn/start`で渡したモデル。渡さなかった送信は`undefined`（Issue #2665）。控えの取り消しを
  * 参照の同一性で行うため、文字列でなくオブジェクトにしている。
@@ -147,10 +172,22 @@ export class ChatSession {
   private readonly waiting = new Map<number | string, WaitingApproval>();
   /** 回答待ちの問い合わせ。応答を返すまでapp-serverは待ち続ける。 */
   private readonly waitingPrompts = new Map<number | string, WaitingPrompt>();
-  /** スレッド開始時に効いていた権限。Plan modeを抜けるときの戻し先。 */
-  private baseline: TurnPolicy | undefined;
-  /** 一度でもPlan modeの権限を送ったか。送っていれば明示的に戻す必要がある。 */
-  private policyOverridden = false;
+  /** スレッドに残っている権限の素性。設定が空のときに何を送り直すかを決める（Issue #2692）。 */
+  private permissions: HeldPermissions = openedPermissions(
+    readEffectivePermissions(undefined),
+    undefined,
+    'started',
+  );
+  /** スレッドの作業フォルダとローカルの推論先。CLIの既定の権限を同じ条件で調べるのに使う。 */
+  private threadOrigin: ThreadOrigin = {};
+  /** 続けて送った発言の順番を保つために、進行中の問い合わせを共有する。 */
+  private defaultsLookup: PendingLookup | undefined;
+  /** 読み込み中のスレッド。終わるまで残っている権限が判らないので、送信はこれを待つ。失敗しない。 */
+  private loading: Promise<void> | undefined;
+  /** 停止した回数。読み込みを待つ間に停止した送信を見分ける。 */
+  private stopCount = 0;
+  /** 既定を調べられなかったことを会話へ知らせたか。毎ターン繰り返さない。 */
+  private hasNotifiedFallback = false;
   /** 採番用。画面へ出す一言のidに使う。 */
   private noticeCount = 0;
   /**
@@ -354,8 +391,7 @@ export class ChatSession {
     if (local !== undefined) {
       await this.confirmLocalStart(threadId, response.result, local);
     }
-    // 応答に「いま効いている権限」が入っている。Plan modeを抜けるときの戻し先にする
-    this.baseline = readTurnPolicy(response.result);
+    this.notePermissions(response.result, config, 'started', cwd);
     // 応答の`model`は、このスレッドで実際に使うmodel（Issue #2016）。`reasoningEffort`は
     // 載せない。effortは`thread/start`へ渡さず`turn/start`で毎ターン渡すため、応答の値は
     // config.tomlの既定値で、実際に使う値とは限らない
@@ -428,6 +464,26 @@ export class ChatSession {
             : undefined,
       },
     });
+    const loaded = this.loadThread(threadId, cwd, settings);
+    const loading = loaded.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.loading = loading;
+    try {
+      await loaded;
+    } finally {
+      if (this.loading === loading) {
+        this.loading = undefined;
+      }
+    }
+  }
+
+  private async loadThread(
+    threadId: string,
+    cwd: string | undefined,
+    settings: Parameters<ChatSession['resume']>[2],
+  ): Promise<void> {
     await this.connection.ensureStarted();
     const params: Record<string, unknown> = {
       threadId,
@@ -450,6 +506,7 @@ export class ChatSession {
     settings?.onResumed?.(readThreadId(response.result), readStartedModel(response.result));
     this.boundProcess = process;
     this.applyThreadSnapshot(threadId, response.result);
+    this.notePermissions(response.result, settings?.config, 'loaded', cwd);
     void this.loadAutoCompactLimit(threadId, cwd);
   }
 
@@ -591,6 +648,7 @@ export class ChatSession {
         : sourceItems.filter((item) => item.kind === 'userMessage' || item.kind === 'agentMessage');
     this.boundProcess = this.connection.processIdentity;
     this.applyThreadSnapshot(threadId, result, history);
+    this.notePermissions(result, undefined, 'loaded', undefined);
     return threadId;
   }
 
@@ -600,7 +658,6 @@ export class ChatSession {
     result: unknown,
     items = readInitialItems(result),
   ): void {
-    this.baseline = readTurnPolicy(result);
     this.watchSilenceIfLocal(result);
     this.update({
       ...this.state,
@@ -615,6 +672,163 @@ export class ChatSession {
     });
   }
 
+  /** スレッドを開いた応答から、残っている権限とその素性を控える。 */
+  private notePermissions(
+    result: unknown,
+    config: CodexConfig | undefined,
+    origin: 'started' | 'loaded',
+    cwd: string | undefined,
+  ): void {
+    this.permissions = openedPermissions(readEffectivePermissions(result), config, origin);
+    this.cancelLookup(SWITCHED);
+    this.hasNotifiedFallback = false;
+    const provider = readModelProvider(result);
+    this.threadOrigin = {
+      cwd: readThreadCwd(result) ?? cwd,
+      ...(isCodexLocalProvider(provider)
+        ? { local: { modelProvider: provider, model: readStartedModel(result) } }
+        : {}),
+    };
+  }
+
+  /**
+   * CLIの既定の権限を調べる（Issue #2692）。
+   *
+   * 権限を指定しない一時的なスレッドを始め、応答の値を読む。`config/read`は、config.tomlに
+   * 書いていない場合の既定（フォルダを信頼しているかで変わる）を返さない。モデルは呼ばない。
+   */
+  private async readDefaultPermissions(): Promise<DefaultsLookup> {
+    const { cwd, local } = this.threadOrigin;
+    try {
+      const { result } = await this.connection.request('thread/start', {
+        ephemeral: true,
+        ...(cwd === undefined ? {} : { cwd }),
+        // ローカルの会話から外部のモデルの提供元へつながないようにする。足りない指定は
+        // 接続の関門（`CodexLocalSessions.guard`）が補う
+        ...local,
+      });
+      const threadId = readThreadId(result);
+      if (threadId !== undefined) {
+        this.connection
+          .request('thread/unsubscribe', { threadId })
+          .catch((e: unknown) =>
+            this.log.warn(`権限を調べたスレッドの購読を外せません: ${String(e)}`),
+          );
+      }
+      return readEffectivePermissions(result);
+    } catch (e) {
+      this.log.warn(`CLIの既定の権限を調べられませんでした: ${String(e)}`);
+      return 'unavailable';
+    }
+  }
+
+  /**
+   * このターンの権限を決める。CLIの既定が要るときだけ待つ。待つ間に送信してよい条件や
+   * スレッドが変わっていたら例外にする。
+   */
+  private async lookUpDefaults(threadId: string): Promise<DefaultsLookup> {
+    const lookup = (this.defaultsLookup ??= this.beginLookup());
+    const defaults = await lookup.result;
+    if (this.defaultsLookup === lookup) {
+      this.defaultsLookup = undefined;
+    }
+    this.assertStillSendable(threadId);
+    return defaults;
+  }
+
+  /** 待つ間に、送信してよい条件やスレッドが変わっていないかを確かめ直す。 */
+  private assertStillSendable(threadId: string): void {
+    this.assertSendable();
+    if (this.state.threadId !== threadId) {
+      throw new Error(SWITCHED);
+    }
+  }
+
+  private async waitForLoading(threadId: string): Promise<void> {
+    const stopCount = this.stopCount;
+    while (this.loading !== undefined) {
+      await this.loading;
+    }
+    if (this.stopCount !== stopCount) {
+      throw new Error(STOPPED);
+    }
+    this.assertStillSendable(threadId);
+  }
+
+  private beginLookup(): PendingLookup {
+    let cancel = (_reason: string): void => undefined;
+    const result = new Promise<DefaultsLookup>((resolve, reject) => {
+      cancel = (reason) => reject(new Error(reason));
+      void this.readDefaultPermissions().then(resolve);
+    });
+    return { result, cancel };
+  }
+
+  private cancelLookup(reason: string): void {
+    const lookup = this.defaultsLookup;
+    this.defaultsLookup = undefined;
+    lookup?.cancel(reason);
+  }
+
+  /** 送信を待たせている間は止めるターンがまだ無い。待っている送信そのものを取りやめる。 */
+  private cancelWaitingSends(): void {
+    this.stopCount++;
+    this.cancelLookup(STOPPED);
+  }
+
+  private mustLookUpDefaults(config: CodexConfig, isPlanMode: boolean): boolean {
+    // 先の発言が問い合わせを待っていれば、追い越さないように一緒に待つ
+    return this.defaultsLookup !== undefined || needsDefaults(this.permissions, config, isPlanMode);
+  }
+
+  /**
+   * 権限を決めて、それを載せた要求を送る。既定の権限へ戻せたと記録するのは、成功した後だけにする。
+   * CLIの既定を調べる必要が無ければ、待たずに`request`を呼ぶ（送信の順番を変えないため）。
+   */
+  private async requestWithPermissions(
+    threadId: string,
+    config: CodexConfig,
+    request: (permissions: TurnPermissionParams) => Promise<{ result?: unknown }>,
+  ): Promise<unknown> {
+    // 待つ間に計画モードを切り替えたら、厳しいほう（計画モード）で送る
+    const wasPlanMode = this.state.planMode;
+    if (this.loading !== undefined) {
+      await this.waitForLoading(threadId);
+    }
+    const defaults = this.mustLookUpDefaults(config, wasPlanMode || this.state.planMode)
+      ? await this.lookUpDefaults(threadId)
+      : undefined;
+    const isPlanMode = wasPlanMode || this.state.planMode;
+    const plan = planTurnPermissions(this.permissions, config, isPlanMode, defaults);
+    this.permissions = plan.sent;
+    if (plan.isFallback && !this.hasNotifiedFallback) {
+      this.hasNotifiedFallback = true;
+      this.update(
+        appendNotice(
+          this.state,
+          `permissions:${this.noticeCount++}`,
+          'Codexの既定の権限を確かめられなかったため、読み取り専用・都度承認で送ります（いまのほうが厳しい項目は変えません）。次の発言で確かめ直します',
+        ),
+      );
+    } else if (defaults !== undefined && !plan.isFallback) {
+      this.hasNotifiedFallback = false;
+    }
+    // 待つ間に別の発言が権限を変えていたら、その記録を残す
+    const record = (next: HeldPermissions): void => {
+      if (this.permissions === plan.sent) {
+        this.permissions = next;
+      }
+    };
+    try {
+      const { result } = await request(plan.params);
+      record(plan.settled);
+      return result;
+    } catch (e) {
+      record(plan.failed);
+      throw e;
+    }
+  }
+
   /**
    * Plan modeを切り替える。効くのは**次の発言から**。
    *
@@ -625,7 +839,7 @@ export class ChatSession {
     if (this.state.planMode === on) {
       return;
     }
-    if (on && this.baseline === undefined) {
+    if (on && !canRestorePermissions(this.permissions)) {
       // 抜けるときに戻せない。入れてしまうと読み取り専用から出られなくなる
       throw new Error('このスレッドの権限を読み取れなかったため、計画モードに入れません');
     }
@@ -705,7 +919,8 @@ export class ChatSession {
     text: string,
     config: CodexConfig,
     attachments: readonly Attachment[],
-    skill?: CodexSkillSelection,
+    skill: CodexSkillSelection | undefined,
+    permissions: TurnPermissionParams,
   ): Record<string, unknown> {
     const params: Record<string, unknown> = {
       threadId,
@@ -717,44 +932,7 @@ export class ChatSession {
     if (config.reasoningEffort !== '') {
       params['effort'] = config.reasoningEffort;
     }
-    // bypassのときは承認方針も自動レビューも載せない。`turnPolicyFor` が
-    // `approvalPolicy: never` を返すため、ここで載せると打ち消し合う（issue #222）
-    if (!config.bypassApprovalsAndSandbox && config.approvalMode !== '') {
-      params['approvalPolicy'] = config.approvalMode;
-    }
-    // 計画モード中は載せない。読み取り専用の保証（`PLAN_POLICY`）は人の承認を前提にしており、
-    // 承認要求の判断を自動レビューへ渡すと保証の根拠が変わってしまう
-    if (
-      !this.state.planMode &&
-      !config.bypassApprovalsAndSandbox &&
-      isApprovalsReviewer(config.approvalsReviewer)
-    ) {
-      params['approvalsReviewer'] = config.approvalsReviewer;
-    }
-
-    const policy = turnPolicyFor(
-      this.state.planMode,
-      this.baseline,
-      this.policyOverridden,
-      config.sandbox,
-      {
-        writableRoots: config.sandboxWritableRoots,
-        networkAccess: config.sandboxNetworkAccess,
-      },
-      config.bypassApprovalsAndSandbox,
-    );
-    if (policy !== undefined) {
-      // Plan modeの指定は設定パネルの承認方針より優先する（書けないことを保証するため）
-      if (policy.approvalPolicy !== undefined) {
-        params['approvalPolicy'] = policy.approvalPolicy;
-      }
-      if (policy.sandboxPolicy !== undefined) {
-        params['sandboxPolicy'] = policy.sandboxPolicy;
-      }
-      this.policyOverridden = this.state.planMode;
-    }
-
-    return params;
+    return { ...params, ...permissions };
   }
 
   /** `turn/start`へ渡すモデルを、送った順に控える。返す値は失敗時の取り消しに使う。 */
@@ -786,11 +964,15 @@ export class ChatSession {
     this.assertSendable();
     const threadId = this.threadId;
     if (!threadId) throw new Error('スレッドが開始されていません');
-    const params = this.turnParams(threadId, text, config, []);
     const sent = this.rememberSentModel(config.model);
     let result: unknown;
     try {
-      ({ result } = await this.connection.request('turn/start', params));
+      result = await this.requestWithPermissions(threadId, config, (permissions) =>
+        this.connection.request(
+          'turn/start',
+          this.turnParams(threadId, text, config, [], undefined, permissions),
+        ),
+      );
       sent.settled = true;
     } catch (e) {
       this.forgetSentModel(sent);
@@ -805,9 +987,9 @@ export class ChatSession {
    * 発言を送る。モデル・effort・承認方針・サンドボックスはここで毎回渡す。
    *
    * `turn/start` の指定は「このターン以降」に効くため、会話の途中で権限を変えられる。
-   * 設定が空（CLIのconfig.tomlへ委譲）のときだけスレッド開始時の指定に任せる。
-   * Plan mode中は設定より優先して読み取り専用へ落とし、抜けたあとの最初のターンで
-   * 開始時の権限を送り直す。
+   * 設定が空（CLIのconfig.tomlへ委譲）のときは載せない。ただし、前に送った権限が残っている
+   * ときと、再開した会話の権限が緩いときは、CLIの既定を調べて送り直す（`turnPermissions.ts`）。
+   * Plan mode中は設定より優先して読み取り専用へ落とし、抜けたあとの最初のターンで元へ戻す。
    */
   async send(
     text: string,
@@ -820,8 +1002,6 @@ export class ChatSession {
     if (threadId === undefined) {
       throw new Error('スレッドが開始されていません');
     }
-
-    const params = this.turnParams(threadId, text, config, attachments, skill);
 
     // RPC応答が失われても、このスレッドに同じ本文と画像が現れればCLIの受理を確認できる。
     let confirmReceipt: (() => void) | undefined;
@@ -841,7 +1021,12 @@ export class ChatSession {
     const sent = this.rememberSentModel(config.model);
     this.update({ ...this.state, busy: true, turnFailed: false, turnFailureKind: undefined });
     try {
-      const request = this.connection.request('turn/start', params);
+      const request = this.requestWithPermissions(threadId, config, (permissions) =>
+        this.connection.request(
+          'turn/start',
+          this.turnParams(threadId, text, config, attachments, skill, permissions),
+        ),
+      );
       await (pending === undefined ? request : Promise.race([request, receipt]));
       sent.settled = true;
     } catch (e) {
@@ -1063,10 +1248,17 @@ export class ChatSession {
    * `busy` を立てる。`detached` は別スレッドで動くため、このセッションの状態には
    * 触れない（呼び出し側が `reviewThreadId` で新しい画面を開いて追う）。
    *
+   * `review/start` は権限を受け取らず、スレッドに残っている権限で動く。載せる権限があるときは、
+   * 先に `thread/settings/update` で反映する（Issue #2692）。
+   *
    * レビュー中かどうかの表示は `enteredReviewMode` / `exitedReviewMode` 項目の到着
    * （`chatState.deriveReviewing`）を正とする。ここでは開始の合図だけ扱う。
    */
-  async startReview(target: ReviewTarget, delivery: ReviewDelivery): Promise<string> {
+  async startReview(
+    target: ReviewTarget,
+    delivery: ReviewDelivery,
+    config: CodexConfig,
+  ): Promise<string> {
     this.assertSendable();
     const threadId = this.state.threadId;
     if (threadId === undefined) {
@@ -1079,9 +1271,14 @@ export class ChatSession {
       this.update({ ...this.state, busy: true, turnFailed: false, turnFailureKind: undefined });
     }
     try {
-      const response = await this.connection.request('review/start', params);
+      const result = await this.requestWithPermissions(threadId, config, async (permissions) => {
+        if (Object.keys(permissions).length > 0) {
+          await this.connection.request('thread/settings/update', { threadId, ...permissions });
+        }
+        return this.connection.request('review/start', params);
+      });
       if (sent !== undefined) sent.settled = true;
-      const reviewThreadId = readReviewThreadId(response.result);
+      const reviewThreadId = readReviewThreadId(result);
       if (reviewThreadId === undefined) {
         throw new Error('reviewThreadIdを読み取れませんでした');
       }
@@ -1100,6 +1297,7 @@ export class ChatSession {
   }
 
   async interrupt(): Promise<void> {
+    this.cancelWaitingSends();
     const threadId = this.state.threadId;
     const turnId = this.state.turnId;
     // app-serverは中断するターンの指定を要求する。進行中のターンが無ければ何もしない
@@ -1641,6 +1839,7 @@ export class ChatSession {
 
   /** 画面を閉じるときなど。保留中の要求を全て拒否して解放し、覚えていた状態も破棄する。 */
   dispose(): void {
+    this.cancelWaitingSends();
     this.releasePendingApprovals();
     this.silenceWatch?.stop();
     this.silenceWatch = undefined;
@@ -1682,6 +1881,13 @@ function readStartedModel(result: unknown): string | undefined {
   }
   const model = (result as Record<string, unknown>)['model'];
   return typeof model === 'string' && model !== '' ? model : undefined;
+}
+
+/** スレッドを開いた応答の作業フォルダ。無ければ`undefined`。 */
+function readThreadCwd(result: unknown): string | undefined {
+  const cwd =
+    typeof result === 'object' && result !== null && 'cwd' in result ? result.cwd : undefined;
+  return typeof cwd === 'string' && cwd !== '' ? cwd : undefined;
 }
 
 function readThreadName(result: unknown): string | undefined {
@@ -1742,7 +1948,7 @@ function threadSettingsParams(
   const params: Record<string, unknown> = {};
   // `thread/start` は `SandboxMode` の3値しか取らず、サンドボックスを張らない指定
   // （`externalSandbox`）を表現できない。bypassのときは承認まわりを一切載せず、
-  // ターン側の `sandboxPolicy` で決める（issue #222。`turnPolicyFor` 参照）
+  // ターン側の `sandboxPolicy` で決める（issue #222。`planTurnPermissions` 参照）
   if (!config.bypassApprovalsAndSandbox) {
     if (config.sandbox !== '') {
       params['sandbox'] = config.sandbox;

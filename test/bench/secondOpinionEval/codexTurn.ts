@@ -40,7 +40,7 @@ import type { EvalToolCall } from './types';
  * - `sandbox: 'read-only'` … Advisorは読み取りのみ。`turn/start` 側の `sandboxPolicy` と組で効く
  * - `approvalPolicy: 'never'` … 承認要求を出さない
  * - `approvalsReviewer` は送らない（`toCodexConfig` が空に固定している）
- * - `bypassApprovalsAndSandbox` は false なので、`turnPolicyFor` は設定由来の
+ * - `bypassApprovalsAndSandbox` は false なので、`planTurnPermissions` は設定由来の
  *   `sandboxPolicy` だけを返す
  */
 const SANDBOX_MODE = 'read-only';
@@ -249,7 +249,7 @@ export async function runCodexTurn(request: CodexTurnRequest): Promise<CodexTurn
       model: request.model,
       effort: request.effort,
       approvalPolicy: APPROVAL_POLICY,
-      // 本体は `turnPolicyFor` がこれを載せる（planMode無し・bypass無しなので、設定由来の
+      // 本体は `planTurnPermissions` がこれを載せる（planMode無し・bypass無しなので、設定由来の
       // `sandboxPolicy` だけが出る）。`thread/start` の `sandbox` と組で読み取り専用になる
       sandboxPolicy: sandboxPolicyFor(SANDBOX_MODE),
     };

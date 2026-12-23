@@ -4916,7 +4916,9 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     // 認証切れで失敗した直後は送らず待ち行列に残す。送っても同じ認証切れで失敗するだけで、
     // 再ログインの後に利用者の指示が失われたように見える（Issue #2427）
     if (turnFinished && state.queued.length > 0 && state.turnAuthFailed !== true) {
-      void entry.session.sendNextQueued(this.configFor(entry));
+      entry.session
+        .sendNextQueued(this.configFor(entry))
+        .catch((e: unknown) => this.reportError(e));
     }
     if (turnFinished) {
       // 認証切れはその会話だけに案内する。成功したターンは認証が戻った印として案内を解く
@@ -6590,7 +6592,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     try {
       const reviewThreadId = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'レビューを開始しています…' },
-        () => entry.session.startReview(target, deliveryChoice.delivery),
+        () => entry.session.startReview(target, deliveryChoice.delivery, this.configFor(entry)),
       );
       this.log.info(`レビューを開始しました: ${reviewThreadId} (${deliveryChoice.delivery})`);
       if (deliveryChoice.delivery === 'detached') {

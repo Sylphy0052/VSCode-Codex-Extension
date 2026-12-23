@@ -61,6 +61,7 @@ describe('Codexのローカル会話の関門', () => {
   it.each([
     'turn/start',
     'turn/steer',
+    'thread/settings/update',
     'review/start',
     'thread/compact/start',
     'thread/approveGuardianDeniedAction',
@@ -71,12 +72,44 @@ describe('Codexのローカル会話の関門', () => {
     expect(sent).toEqual([]);
   });
 
+  it('権限を調べるスレッドは、照合を終えた会話の推論先を補って始める', async () => {
+    const { request, sent, sessions } = setup();
+    await sessions.adopt('t1', LAUNCH);
+    await request('thread/start', { ephemeral: true, cwd: '/work', ...LOCAL });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.[1]).toMatchObject({
+      ephemeral: true,
+      cwd: '/work',
+      ...LOCAL,
+      config: { model_providers: { agent_local_gpu: { base_url: `${ENDPOINT.baseUrl}/v1` } } },
+    });
+  });
+
+  it.each([
+    ['照合した会話が無い', false, MODEL],
+    ['モデルが違う', true, 'other:7b'],
+  ])('%sローカルの提供元では、スレッドを始めない', async (_name, adopted, model) => {
+    const { request, sent, sessions } = setup();
+    if (adopted) await sessions.adopt('t1', LAUNCH);
+    await expect(request('thread/start', { ...LOCAL, model })).rejects.toThrow('確かめられない');
+    expect(sent).toEqual([]);
+  });
+
   it('照合していない会話でも、中断と読み取りは通す', async () => {
     const { request, sent, store } = setup();
     await store.set('codex', 't1', SELECTION);
     await request('turn/interrupt', { threadId: 't1' });
     await request('thread/read', { threadId: 't1' });
     expect(methods(sent)).toEqual(['turn/interrupt', 'thread/read']);
+  });
+
+  it('権限だけを変える要求でも、承認の相手を利用者にそろえる', async () => {
+    const { request, sent, sessions } = setup();
+    await sessions.adopt('t1', LAUNCH);
+    await request('thread/settings/update', { threadId: 't1', approvalsReviewer: 'auto_review' });
+    expect(sent).toEqual([
+      ['thread/settings/update', { threadId: 't1', model: MODEL, approvalsReviewer: 'user' }],
+    ]);
   });
 
   it('発言のモデルと承認の相手をそろえ、effortを外す', async () => {

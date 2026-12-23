@@ -68,7 +68,7 @@ npx tsx test/bench/secondOpinionEval/probe.ts [--out <トレース出力先>]
 | `turn/start`   | `approvalPolicy`     | `never`                                                               |
 | `turn/start`   | `sandboxPolicy`      | `{ type: 'readOnly' }`（`sandboxPolicyFor('read-only')`）             |
 
-`approvalsReviewer` は送らない（本番の `toCodexConfig` が空に固定している）。`bypassApprovalsAndSandbox` も false なので、`turnPolicyFor` は設定由来の `sandboxPolicy` だけを返す。
+`approvalsReviewer` は送らない（本番の `toCodexConfig` が空に固定している）。`bypassApprovalsAndSandbox` も false なので、`planTurnPermissions` は設定由来の `sandboxPolicy` だけを返す。
 
 MCPを無効化するのは速度のためだけではない。既定のまま開くと利用者の `config.toml` のサーバと組み込みの `codex_apps` が接続され、ツール定義がターンへ載る。本番は載せないので、載せたまま測ると別物を測ることになる。
 
