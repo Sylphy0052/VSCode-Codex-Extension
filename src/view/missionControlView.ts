@@ -88,6 +88,7 @@ import {
   CITATION_ELSEWHERE_ERROR,
   containsCitationMarker,
   describeRemoved,
+  CITATION_UNCHECKED_ERROR,
   hasCitationMarker,
   shareReference,
   type ReferenceTarget,
@@ -1280,7 +1281,7 @@ export class MissionControlViewManager implements vscode.Disposable {
     if (store === undefined || refTarget === undefined) {
       return {
         ok: false,
-        result: { ok: false, error: '引用を確かめられないため送りませんでした' },
+        result: { ok: false, error: CITATION_UNCHECKED_ERROR },
       };
     }
     const checked = applyCitations(text, (id) => store.get(id), refTarget, store.now());
@@ -2258,7 +2259,7 @@ export class MissionControlViewManager implements vscode.Disposable {
       const checked = this.checkCitations(target, text);
       if (!checked.ok) {
         const { error, citationDraft, citationsRemoved } = checked.result;
-        throw new CitationRefusedError(error ?? '引用を確かめられないため送りませんでした', {
+        throw new CitationRefusedError(error ?? CITATION_UNCHECKED_ERROR, {
           citationDraft,
           citationsRemoved,
         });

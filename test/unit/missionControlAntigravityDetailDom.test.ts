@@ -689,6 +689,100 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
       await d.select('タブの会話');
       expect(d.input().value).toBe('前\n後');
     });
+
+    it('応答の前に書き足した下書きは替えず、行を移っていても理由を知らせる', async () => {
+      const d = await insert();
+      await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+      await d.click('送信');
+      const edited = `${d.input().value}追記`;
+      await d.type(edited);
+      await d.select('別の会話');
+      await d.reply(refused);
+      expect(d.document.body.textContent).toContain(refused.error);
+      await d.select('タブの会話');
+      expect(d.input().value).toBe(edited);
+    });
+
+    it('外した下書きが返らない失敗も、行を移っていれば知らせ、下書きを残す', async () => {
+      const d = await insert();
+      const before = d.input().value;
+      await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+      await d.click('送信');
+      await d.select('別の会話');
+      await d.reply({ ok: false, error: '引用の境界が崩れています' });
+      expect(d.document.body.textContent).toContain('引用の境界が崩れています');
+      await d.select('タブの会話');
+      expect(d.input().value).toBe(before);
+    });
+
+    it.each([false, true])(
+      '送信の処理中は挿入を断り、終わったら入れられる（行を移って戻る: %s）',
+      async (isMoved) => {
+        const d = await open();
+        await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+        await d.click('送信');
+        if (isMoved) {
+          await d.select('別の会話');
+          await d.select('タブの会話');
+          await d.click('参照資料…');
+        }
+        const cite = async (): Promise<void> => {
+          await d.click('挿入');
+          await d.answer('referenceCite', { ok: true, citation });
+        };
+        await d.answer('references', { ok: true, references: [reference] });
+        await cite();
+        expect(d.detail()?.textContent).toContain('処理中のため、挿入しませんでした');
+        expect(d.input().value).toBe('前後');
+        await d.reply({ ok: true });
+        expect(d.input().value).toBe('');
+        // 開いた後に指示欄が変わった画面からは入れられないので、開き直す
+        await d.click('閉じる');
+        await d.click('参照資料…');
+        await d.answer('references', { ok: true, references: [reference] });
+        await cite();
+        expect(d.input().value).toBe(citation);
+      },
+    );
+
+    it('行を移って戻り送り直したら、先の送信だけが打ち切られても挿入を断る', async () => {
+      const d = await open();
+      await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
+      await d.click('送信');
+      await d.select('別の会話');
+      await d.select('タブの会話');
+      await d.click('送信');
+      const [first, second] = d.sent();
+      expect(second?.operationId).toBe(first?.operationId);
+      // 送り直しの応答を待つ間も行を移り、部品の実行中の印に頼らない形で確かめる
+      await d.select('別の会話');
+      await d.select('タブの会話');
+      const insertAgain = async (): Promise<void> => {
+        await d.click('参照資料…');
+        await d.answer('references', { ok: true, references: [reference] });
+        await d.click('挿入');
+        await d.answer('referenceCite', { ok: true, citation });
+      };
+      await d.deliver({ type: 'reply', seq: first?.seq, ok: false, error: '応答がありません' });
+      await insertAgain();
+      expect(d.detail()?.textContent).toContain('処理中のため、挿入しませんでした');
+      expect(d.input().value).toBe('前後');
+      await d.deliver({ type: 'reply', seq: second?.seq, ok: false, error: '応答がありません' });
+      await d.click('閉じる');
+      await insertAgain();
+      expect(d.input().value).toContain(citation);
+    });
+
+    it('共有を取り消したら、待ち行列に入った指示の内容は取り戻せないと伝える', async () => {
+      const d = await open(true);
+      await d.answer('references', { ok: true, references: [reference] });
+      await d.click('共有を取り消す');
+      await d.click('もう一度押すと共有を取り消す');
+      await d.answer('referenceRevoke', { ok: true, references: [] });
+      expect(d.detail()?.textContent).toContain(
+        '送信済みの内容と、待ち行列に入った指示の内容は取り戻せません',
+      );
+    });
   });
 
   it('「会話の接続」の行を選ぶと、その欄で選ぶ', async () => {

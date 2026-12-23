@@ -45,11 +45,12 @@ const read = (): McSnapshot => ({
   pending: [],
 });
 
-function memento() {
+function memento(isFailing: () => boolean) {
   const data = new Map<string, unknown>();
   return {
     get: (k: string): unknown => data.get(k),
     update: (k: string, v: unknown): Promise<void> => {
+      if (isFailing()) return Promise.reject(new Error('保存先に書けない'));
       data.set(k, v);
       return Promise.resolve();
     },
@@ -60,9 +61,13 @@ type Screen = 'VS Code' | 'ブラウザー';
 
 function setup(screen: Screen) {
   let now = NOW;
+  let isFailing = false;
   const warn = vi.fn();
   const log: Logger = { info: vi.fn(), warn, error: vi.fn(), show: vi.fn() };
-  const store = new ReferenceStore(memento(), () => now);
+  const store = new ReferenceStore(
+    memento(() => isFailing),
+    () => now,
+  );
   const delivered: string[] = [];
   const sends = new SendLog();
   // タブの側と同じく、初めて届いた送信だけを照合して送る
@@ -153,6 +158,9 @@ function setup(screen: Screen) {
     send,
     save,
     draftWith,
+    failSaving: () => {
+      isFailing = true;
+    },
     advance: (ms: number) => {
       now += ms;
     },
@@ -218,6 +226,19 @@ describe.each<Screen>(['VS Code', 'ブラウザー'])(
       await vi.waitFor(() =>
         expect(store.get(id)?.uses).toMatchObject([{ provider: 'antigravity', threadId: 'a1' }]),
       );
+      view.dispose();
+    });
+
+    it('利用の記録を保存できなくても送信は成功とし、題名を含めずに警告を残す', async () => {
+      const { view, warn, delivered, send, save, draftWith, failSaving } = setup(screen);
+      const draft = await draftWith(await save(toA1));
+      failSaving();
+      expect(await send(draft)).toMatchObject({ ok: true });
+      expect(delivered).toHaveLength(1);
+      await vi.waitFor(() =>
+        expect(warn).toHaveBeenCalledWith('Mission Control: 参照資料の利用を記録できませんでした'),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('設計メモ');
       view.dispose();
     });
 

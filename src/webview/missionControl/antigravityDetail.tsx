@@ -52,12 +52,14 @@ type SendAction = Extract<McAntigravityAction, { action: 'send' }>;
 export interface AntigravityDrafts {
   texts: Map<string, string>;
   unanswered: Map<string, SendAction>;
+  /** 応答を待っている最後の送信の印。行を移って部品が作り直されても、処理中と分かるようにする */
+  sending: Map<string, symbol>;
   /** 下書きを部品の外から書き換えたときに知らせる先。応答の前に行を移ると、送った側の部品は消えている */
   listeners: Set<(key: string) => void>;
 }
 
 export function newAntigravityDrafts(): AntigravityDrafts {
-  return { texts: new Map(), unanswered: new Map(), listeners: new Set() };
+  return { texts: new Map(), unanswered: new Map(), sending: new Map(), listeners: new Set() };
 }
 
 /** 選んだAntigravityのタブの会話詳細（Issue #2654）。一覧から行える操作だけを出す。 */
@@ -122,8 +124,12 @@ export function AntigravityDetail(props: {
       isRunning.current = false;
       setIsBusy(false);
     }
-    if (!result.ok) setError(result.error ?? '操作に失敗しました');
-    else if (result.message) props.onToast(result.message);
+    if (!result.ok) {
+      const reason = result.error ?? '操作に失敗しました';
+      setError(reason);
+      // 行を移っていると理由の欄は出ないので、通知で知らせる
+      if (!isMounted.current) props.onToast(reason);
+    } else if (result.message) props.onToast(result.message);
     return result;
   };
   const send = async (): Promise<void> => {
@@ -151,7 +157,11 @@ export function AntigravityDetail(props: {
           };
     if (isRunning.current) return;
     drafts.unanswered.set(session.key, action);
+    // 同じ指示の送り直しは操作IDも同じなので、IDではなく呼び出しごとの印で見分ける
+    const sending = Symbol(action.operationId);
+    drafts.sending.set(session.key, sending);
     const result = await run(action);
+    if (drafts.sending.get(session.key) === sending) drafts.sending.delete(session.key);
     if (result === undefined) return;
     if (result.timedOut !== true && drafts.unanswered.get(session.key) === action) {
       drafts.unanswered.delete(session.key);
@@ -162,15 +172,15 @@ export function AntigravityDetail(props: {
     if (nextDraft !== undefined && drafts.texts.get(session.key) === action.text) {
       drafts.texts.set(session.key, nextDraft);
       for (const listener of drafts.listeners) listener(session.key);
-      // 行を移っていると理由の欄は出ないので、黙って下書きを変えないように知らせる
-      if (!result.ok && !isMounted.current && result.error) props.onToast(result.error);
     }
     // 送り方は次の1件だけに効かせ、受け付けられたら既定の待機へ戻す
     if (result.ok) setNextMode('wait');
   };
   /** 送信の処理中に入れると送った文が消えずに残るので、その間は挿入を断る。 */
   const refuseWhileRunning = (insert: () => string | undefined): string | undefined =>
-    isRunning.current ? '処理中のため、挿入しませんでした。終わってから挿入してください' : insert();
+    isRunning.current || drafts.sending.has(session.key)
+      ? '処理中のため、挿入しませんでした。終わってから挿入してください'
+      : insert();
   const renderSetting = (
     name: 'model' | 'mode',
     label: string,

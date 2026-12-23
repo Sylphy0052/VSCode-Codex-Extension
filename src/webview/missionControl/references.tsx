@@ -249,7 +249,7 @@ export function ReferencesDialog(props: {
       if (!alive.current) return;
       if (applyChange(result, '共有を取り消せませんでした', scope !== undefined)) {
         setNotice(
-          '共有を取り消しました。未送信の下書きの引用は送信前に外れます。送信済みの内容は取り戻せません',
+          '共有を取り消しました。未送信の下書きの引用は送信前に外れます。送信済みの内容と、待ち行列に入った指示の内容は取り戻せません',
         );
       }
     });
