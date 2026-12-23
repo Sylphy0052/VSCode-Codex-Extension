@@ -32,6 +32,10 @@ async function setup(store = new AutoModelStore()) {
     refusal: undefined as string | undefined,
     isFixed: false,
     onClassify: (): void => undefined,
+    /** Reflexモードがオフか。 */
+    isReflexOff: false,
+    /** 分類の応答。`undefined`なら時間切れ。 */
+    answer: HARD_TASK as string | undefined,
     /** 切り替えの応答を待つ間に起きること。 */
     onSwitching: (): void | Promise<unknown> => undefined,
     classified: 0,
@@ -63,17 +67,24 @@ async function setup(store = new AutoModelStore()) {
     usedPercent: () => undefined,
     prices: () => fake.prices,
     today: () => '2026-12-20',
-    classifier: (signal) => ({
-      provider: 'claude',
-      conversationInference: 'cloud',
-      executable: 'claude',
-      signal,
-      run: () => {
-        fake.classified += 1;
-        fake.onClassify();
-        return Promise.resolve({ ok: true, text: HARD_TASK } as never);
-      },
-    }),
+    classifier: (signal) =>
+      fake.isReflexOff
+        ? 'disabled'
+        : {
+            provider: 'claude',
+            conversationInference: 'cloud',
+            executable: 'claude',
+            signal,
+            run: () => {
+              fake.classified += 1;
+              fake.onClassify();
+              return Promise.resolve(
+                fake.answer === undefined
+                  ? { ok: false, reason: 'timeout' }
+                  : { ok: true, text: fake.answer },
+              );
+            },
+          },
   };
   const runner = new AutoModelRunner(host, store);
   expect(await runner.enable('light-1', 'heavy-1', 1)).toBeUndefined();
@@ -198,6 +209,22 @@ describe('AutoModelRunner（Issue #2426）', () => {
     fake.prices = [price('light-1', 1)];
     expect((await prepare()).kind).toBe('stop');
     expect(fake.switched).toEqual([]);
+  });
+
+  it('分類が無効なときと失敗したときで、会話に出す理由を分ける', async () => {
+    const { fake, prepare } = await setup();
+    fake.isReflexOff = true;
+    expect((await prepare()).kind).toBe('send');
+    expect(fake.classified).toBe(0);
+    expect(fake.notes.at(-1)).toContain('作業の分類が無効（Reflexモードがオフ）のため');
+
+    fake.isReflexOff = false;
+    for (const answer of [undefined, '読めない応答']) {
+      fake.answer = answer;
+      expect((await prepare()).kind).toBe('send');
+      expect(fake.notes.at(-1)).toContain('作業の分類に失敗したため');
+    }
+    expect(fake.classified).toBe(2);
   });
 
   it('応答中は、分類も切り替えもせずに送る', async () => {

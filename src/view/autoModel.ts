@@ -21,12 +21,24 @@ export interface AutoModelSettings {
   budget: { amount: number; currency: string };
 }
 
+/**
+ * 作業の分類が無い理由（Issue #2442のF074）。`disabled`はReflexモードがオフ、`unsupported`は
+ * 分類を使えないCLIの会話、`failed`は分類を試して時間切れや読めない応答などで失敗したこと。
+ */
+export type AutoModelUnclassified = 'disabled' | 'unsupported' | 'failed';
+
+const UNCLASSIFIED_REASONS: Record<AutoModelUnclassified, string> = {
+  disabled: '作業の分類が無効（Reflexモードがオフ）のため',
+  unsupported: '作業の分類に対応していない会話のため',
+  failed: '作業の分類に失敗したため',
+};
+
 export interface AutoModelInput {
   settings: AutoModelSettings;
   /** 今のモデル。CLIの既定に任せているときは空文字。 */
   current: string;
-  /** 分類できなかったときは`undefined`。 */
-  assessment: TaskAssessment | undefined;
+  /** 作業の分類。無ければその理由。 */
+  assessment: TaskAssessment | AutoModelUnclassified;
   /** 今の文脈のトークン数。会話の始めなどで分からなければ`undefined`。 */
   contextTokens: number | undefined;
   /** 今のモデルの文脈の上限。 */
@@ -151,10 +163,11 @@ function windowOf(input: AutoModelInput, model: string): number {
 /** 試す順と、その理由。 */
 function preference(input: AutoModelInput): { models: string[]; reason: string } {
   const { light, heavy } = input.settings;
-  if (input.assessment === undefined) {
+  if (typeof input.assessment === 'string') {
+    const why = UNCLASSIFIED_REASONS[input.assessment];
     return input.current === heavy
-      ? { models: [heavy, light], reason: '作業を分類できなかったため、今のモデルを優先' }
-      : { models: [light, heavy], reason: '作業を分類できなかったため、軽い作業用を優先' };
+      ? { models: [heavy, light], reason: `${why}、今のモデルを優先` }
+      : { models: [light, heavy], reason: `${why}、軽い作業用を優先` };
   }
   const { assessment } = applyCorrections(input.assessment, { turnFailed: false });
   const isHeavy = tierFor(assessment).tier > 0;

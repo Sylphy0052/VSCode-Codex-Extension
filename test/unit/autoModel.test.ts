@@ -126,13 +126,23 @@ describe('モデルの自動選択（Issue #2426）', () => {
     expect(chooseModel(input({ ...heavy, usedPercent: 90 }))).toMatchObject({ model: LIGHT });
   });
 
-  it('分類できなければ許可したモデルのうち今のモデルを保ち、許可の外なら軽い方にする', () => {
-    const none = { assessment: undefined };
-    expect(chooseModel(input({ ...none, current: HEAVY }))).toMatchObject({ model: HEAVY });
-    expect(chooseModel(input({ ...none, current: 'claude-haiku-5-5' }))).toMatchObject({
-      model: LIGHT,
-    });
-  });
+  it.each([
+    ['disabled', '作業の分類が無効（Reflexモードがオフ）のため'],
+    ['unsupported', '作業の分類に対応していない会話のため'],
+    ['failed', '作業の分類に失敗したため'],
+  ] as const)(
+    '分類が無ければ（%s）今の重い方を保つか軽い方にし、理由を分けて示す',
+    (assessment, why) => {
+      expect(chooseModel(input({ assessment, current: HEAVY }))).toMatchObject({
+        model: HEAVY,
+        reason: `${why}、今のモデルを優先`,
+      });
+      expect(chooseModel(input({ assessment, current: 'claude-haiku-5-5' }))).toMatchObject({
+        model: LIGHT,
+        reason: `${why}、軽い作業用を優先`,
+      });
+    },
+  );
 
   it('別名の単価は、合うモデルが1つのときだけ使う', () => {
     expect(priceOfModel('opus', prices, DAY)?.model).toBe(HEAVY);

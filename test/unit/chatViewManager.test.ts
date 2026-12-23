@@ -924,6 +924,8 @@ describe('ChatViewManager', () => {
       const { connection, entry, history } = await sendAutomatically();
       connection.resolveFirst('turn/start', { turn: { id: 'turn-1' } });
       await vi.waitFor(() => expect(history()).toMatchObject([{ kind: 'use', model: 'light-1' }]));
+      // Reflexモードは既定でオフ
+      expect(history()).toMatchObject([{ reason: expect.stringContaining('分類が無効') }]);
       expect(entry.modelSettings.model).toBe('light-1');
     });
 
