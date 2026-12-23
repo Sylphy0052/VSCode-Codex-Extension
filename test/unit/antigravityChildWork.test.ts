@@ -297,6 +297,28 @@ describe('子の記録の読み取り', () => {
     expect(warn.mock.calls).toEqual([[expect.stringContaining('500件を超える')]]);
   });
 
+  it('親への連絡か子の一覧の記録が壊れている子は、不明にする', async () => {
+    const warn = vi.fn();
+    const records = new AntigravityChildRecords(nodeFileSystem, home, warn);
+    await addChild(CHILD_A, LAUNCH_A);
+    await notifyIdle(CHILD_A, 20);
+    const unknown = [[LAUNCH_A, { childId: CHILD_A, state: 'unknown' }]];
+    const broken = join(folder(PARENT, 'messages'), `${id(51)}.json`);
+    await put(broken, '{"sender":');
+    expect([...(await records.read(PARENT))]).toEqual(unknown);
+    await records.read(PARENT);
+    expect(warn).toHaveBeenCalledTimes(1);
+    // 別のファイルが壊れたら、それも知らせる
+    await rename(broken, join(folder(PARENT, 'messages'), `${id(52)}.json`));
+    await records.read(PARENT);
+    expect(warn).toHaveBeenCalledTimes(2);
+
+    await rm(join(folder(PARENT, 'messages'), `${id(52)}.json`));
+    expect((await records.read(PARENT)).get(LAUNCH_A)?.state).toBe('idle');
+    await put(join(folder(PARENT, 'subagents'), `${CHILD_A}.json`), '{"state":');
+    expect([...(await records.read(PARENT))]).toEqual(unknown);
+  });
+
   it('大きすぎて読めない連絡が後から届いた子は、手を空けたとみなさず不明にする', async () => {
     await addChild(CHILD_A, LAUNCH_A);
     await notifyIdle(CHILD_A, 20);
@@ -305,11 +327,13 @@ describe('子の記録の読み取り', () => {
   });
 
   it('1回で読み切れない量の連絡は、途中までで判断せず、次の読み取りで続きを読む', async () => {
-    const records = new AntigravityChildRecords(nodeFileSystem, home);
+    const warn = vi.fn();
+    const records = new AntigravityChildRecords(nodeFileSystem, home, warn);
     await addChild(CHILD_A, LAUNCH_A);
     await addMessages(CHILD_A, 18, 'x'.repeat(1_040_000));
     expect((await records.read(PARENT)).size).toBe(0);
     expect((await records.read(PARENT)).size).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('子は100件までを結び付け、後から増えた結び付かない子も知らせる', async () => {

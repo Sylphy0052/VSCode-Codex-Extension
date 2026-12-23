@@ -102,7 +102,8 @@ export class AntigravityChildRecords {
       if (link === undefined) unlinked.push(childId);
       else links.set(...link);
     }
-    this.warnUnlinked(unlinked, children.length);
+    // 量の上限で後回しにした子は、次の読み取りで続きを読む
+    if (budget.left > 0) this.warnUnlinked(unlinked, children.length);
     return links;
   }
 
@@ -115,9 +116,10 @@ export class AntigravityChildRecords {
     );
   }
 
-  private warnOnce(message: string): void {
-    if (this.warned.has(message)) return;
-    this.warned.add(message);
+  /** `path`のフォルダーかファイルについて、1回だけ知らせる。 */
+  private warnOnce(path: string, message: string): void {
+    if (this.warned.has(path)) return;
+    this.warned.add(path);
     this.warn(message);
   }
 
@@ -138,10 +140,7 @@ export class AntigravityChildRecords {
       fs,
       join(folderOf(brain, parentId, 'subagents'), childId + JSON_SUFFIX),
     );
-    return [
-      launch.toolCallId,
-      { childId, state: stateOf(str(descriptor?.state), childId, received, notices) },
-    ];
+    return [launch.toolCallId, { childId, state: stateOf(descriptor, childId, received, notices) }];
   }
 
   /**
@@ -155,7 +154,10 @@ export class AntigravityChildRecords {
   ): Promise<Inbox | undefined> {
     const names = await namesIn(fs, folder);
     if (names.length > MAX_MESSAGES) {
-      this.warnOnce(`Antigravityの連絡が${MAX_MESSAGES}件を超える会話があり、子の状態を読めません`);
+      this.warnOnce(
+        folder,
+        `Antigravityの連絡が${MAX_MESSAGES}件を超える会話があり、子の状態を読めません`,
+      );
       return undefined;
     }
     const messages: Message[] = [];
@@ -165,7 +167,7 @@ export class AntigravityChildRecords {
       if (known === undefined && budget.left <= 0) return undefined;
       const message = known ?? messageOf(await readJson(fs, file, budget));
       if (message === undefined) {
-        this.warnOnce('Antigravityの連絡に読めないものがあり、子の状態を決められません');
+        this.warnOnce(file, 'Antigravityの連絡に読めないものがあり、子の状態を決められません');
         continue;
       }
       this.messages.set(file, message);
@@ -177,13 +179,13 @@ export class AntigravityChildRecords {
 
 /** 手を空けたという連絡より後に、子へ新しい連絡が届いていれば、まだ動いているとみる。 */
 function stateOf(
-  state: string,
+  descriptor: Fields | undefined,
   childId: string,
   received: Inbox,
   notices: Inbox | undefined,
 ): ChildRecordState {
-  if (state === KILLED_STATE) return 'killed';
-  if (!received.isComplete || !notices?.isComplete) return 'unknown';
+  if (str(descriptor?.state) === KILLED_STATE) return 'killed';
+  if (descriptor === undefined || !received.isComplete || !notices?.isComplete) return 'unknown';
   const idleAt = Math.max(
     ...notices.messages.filter((m) => m.isIdleNotice && m.sourceId === childId).map((m) => m.at),
   );
