@@ -340,7 +340,7 @@ interface PendingDelivery {
 }
 
 const REVIEW_RETURNED_NOTICE =
-  '届かなかったレビュー指摘を入力欄に戻しました。まとめて送った指摘は下書きにも戻るので、どちらか一方から送ってください。';
+  'レビュー指摘を送らずに入力欄に戻しました。まとめて送った指摘は下書きにも戻るので、どちらか一方から送ってください。';
 
 export class AntigravityChats {
   /** モデルの自動選択の保存先（Issue #2426）。無ければ自動選択を使えない。 */
