@@ -325,7 +325,7 @@ async function runningExecutables(): Promise<readonly string[] | undefined> {
 }
 
 /**
- * 起動する写しより古い版の写しを、新しい順に1つ残して消す（Issue #2739）。1つ残すのは、拡張機能を
+ * 起動する写しより古い版の写しを、使えるもののうち最も新しい1つを残して消す（Issue #2739）。1つ残すのは、拡張機能を
  * 前の版へ戻したときに使うため。agyは動いている間に自分のファイルをもう一度起動しうるので、
  * 使用中の写しは消さず、使用中か調べられないときも消さない。消せなかった理由を返す。
  */
@@ -335,25 +335,28 @@ async function removeOldCopies(
   candidates: readonly VerifiedAgy[],
   runningFiles: () => Promise<readonly string[] | undefined>,
 ): Promise<string | undefined> {
-  const olderDirs = candidates
+  const olderCopies: { dir: string; version: string; sha256: string }[] = [];
+  const older = candidates
     .slice(0, candidates.indexOf(used))
     .filter((candidate) => candidate.version !== used.version)
-    .map((candidate) => join(binDir, candidate.version))
     .reverse();
-  let hasPrevious = false;
-  const removable: string[] = [];
-  for (const dir of olderDirs) {
+  for (const { version, sha256 } of older) {
+    const dir = join(binDir, version);
     await removeStaleStaging(dir);
-    if (!existsSync(dir)) continue;
-    if (!hasPrevious && (await readRecord(dir)) !== undefined) {
-      hasPrevious = true;
-      continue;
-    }
-    removable.push(dir);
+    if (existsSync(dir)) olderCopies.push({ dir, version, sha256 });
   }
-  if (removable.length === 0) return undefined;
+  if (olderCopies.length < 2) return undefined;
   const running = await runningFiles();
   if (running === undefined) return undefined;
+  // 壊れた写しを残して使える写しを消さないよう、残す1つは中身を照合して選ぶ
+  let kept: string | undefined;
+  for (const { dir, version, sha256 } of olderCopies) {
+    if ((await readRecord(dir))?.version !== version) continue;
+    if ((await sha256Of(join(dir, 'agy')).catch(() => undefined)) !== sha256) continue;
+    kept = dir;
+    break;
+  }
+  const removable = olderCopies.map(({ dir }) => dir).filter((dir) => dir !== kept);
   const failures: string[] = [];
   for (const dir of removable) {
     try {

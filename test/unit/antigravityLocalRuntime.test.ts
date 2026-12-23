@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -205,6 +206,12 @@ describe('pinVerifiedAgy', () => {
 
     const idle = { verified, platform: PLATFORM, runningFiles: () => Promise.resolve([]) };
 
+    it('3版の写しがあるときに最新の版を使うと、最も古い写しだけを消す', async () => {
+      const { dir, binDir } = withCopies(['1.6.2', '1.6.3', '1.6.4']);
+      await pinVerifiedAgy(userAgy(dir, 'body-1.6.4'), binDir, idle);
+      expect(readdirSync(binDir).sort()).toEqual(['1.6.3', '1.6.4']);
+    });
+
     it('新しい版へ切り替えると、直前の1版を残して、それより古い写しを消す', async () => {
       const { dir, binDir } = withCopies(['1.6.1', '1.6.2', '1.6.3']);
       const result = await pinVerifiedAgy(userAgy(dir, 'body-1.6.4'), binDir, idle);
@@ -219,10 +226,43 @@ describe('pinVerifiedAgy', () => {
     });
 
     it('使う版より新しい写しと、一覧に無いフォルダーは残す', async () => {
-      const { dir, binDir } = withCopies(['1.6.1', '1.6.2', '1.6.3', '1.6.4', '1.7.0']);
+      const { dir, binDir } = withCopies(['1.6.0', '1.6.1', '1.6.2', '1.6.3', '1.6.4']);
       const result = await pinVerifiedAgy(userAgy(dir, 'body-1.6.3'), binDir, idle);
       expect(result.ok && result.version).toBe('1.6.3');
-      expect(readdirSync(binDir).sort()).toEqual(['1.6.2', '1.6.3', '1.6.4', '1.7.0']);
+      expect(readdirSync(binDir).sort()).toEqual(['1.6.0', '1.6.2', '1.6.3', '1.6.4']);
+    });
+
+    it.each<[string, (copy: string) => void]>([
+      ['記録が無い', (copy) => rmSync(join(copy, 'record.json'))],
+      ['agyが無い', (copy) => rmSync(join(copy, 'agy'))],
+      ['agyの中身が違う', (copy) => writeFileSync(join(copy, 'agy'), 'body-broken')],
+    ])('直前の版の写しが壊れていれば（%s）、その前の使える写しを残す', async (_label, spoil) => {
+      const { dir, binDir } = withCopies(['1.6.2', '1.6.3', '1.6.4']);
+      spoil(join(binDir, '1.6.3'));
+      await pinVerifiedAgy(userAgy(dir, 'unknown'), binDir, idle);
+      expect(readdirSync(binDir).sort()).toEqual(['1.6.2', '1.6.4']);
+    });
+
+    it('消す途中で終わって残った古い版の残骸を、次の起動で消す', async () => {
+      const { dir, binDir } = withCopies(['1.6.4']);
+      const trash = join(binDir, '1.6.1.tmp-abcd');
+      mkdirSync(trash);
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      utimesSync(trash, twoHoursAgo, twoHoursAgo);
+      await pinVerifiedAgy(userAgy(dir, 'unknown'), binDir, idle);
+      expect(readdirSync(binDir)).toEqual(['1.6.4']);
+    });
+
+    it('保存領域がリンクの先にあっても、動いているプロセスがある写しは残す', async () => {
+      const { dir, binDir } = withCopies(VERSIONS);
+      const linked = join(dir, 'linked-bin');
+      symlinkSync(binDir, linked);
+      const running = join(realpathSync(binDir), '1.6.1', 'agy');
+      await pinVerifiedAgy(userAgy(dir, 'unknown'), linked, {
+        ...idle,
+        runningFiles: () => Promise.resolve([running]),
+      });
+      expect(readdirSync(binDir).sort()).toEqual(['1.6.1', '1.6.3', '1.6.4']);
     });
 
     it('動いているプロセスがある写しは残し、ほかの古い写しは消す', async () => {
