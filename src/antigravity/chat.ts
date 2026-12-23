@@ -2324,6 +2324,9 @@ class Chat implements ActiveComposerTarget {
       try {
         // 推論先の失敗・推論先以外への接続を検出したら、agyを止めて理由を画面に出す
         runtime = await sessions.start(local, file, (message) => current?.dispose(message));
+        if (runtime.warning !== undefined) {
+          this.manager.log.warn(`${runtime.warning}。先に写した${runtime.version}で動かします`);
+        }
       } catch (e) {
         discardHome(local.homeDir);
         throw e;

@@ -54,6 +54,12 @@ export const VERIFIED_AGYS: readonly VerifiedAgy[] = [
     size: 369_959_912,
     sha256: '93a2c733b736b700109b4efe9455e553fd97727d69f3dd3974cda0229b899a57',
   },
+  {
+    version: '1.6.2',
+    platform: 'linux-x64',
+    size: 374_969_320,
+    sha256: 'd44ab3fb5911bb0d5cf11ec64b53c6bb5f53d2958b01431c99ab3c3750052fab',
+  },
 ];
 
 export function currentPlatform(): string {
@@ -206,7 +212,14 @@ interface PinRecord {
 }
 
 export type PinResult =
-  { ok: true; file: string; version: string } | { ok: false; message: string };
+  | {
+      ok: true;
+      file: string;
+      version: string;
+      /** 新しい版を写せず、先に写した版で動くときの理由。 */
+      warning?: string;
+    }
+  | { ok: false; message: string };
 
 export interface PinDeps {
   verified?: readonly VerifiedAgy[];
@@ -304,16 +317,15 @@ export async function pinVerifiedAgy(
     (candidate) => candidate.platform === platform,
   );
   const matched = await matchVerified(userFile, candidates);
+  // 写せなくても、先に写した確かめた版があればそれで動く（容量不足など）。無ければこの理由で断る
+  let copyFailure: string | undefined;
   if (matched !== undefined) {
     const dir = join(binDir, matched.version);
     if ((await readRecord(dir)) === undefined) {
       try {
         await copyPinned(userFile, dir, matched);
       } catch (error) {
-        return {
-          ok: false,
-          message: `確かめた版のAntigravity CLIを写せませんでした（${reasonOf(error)}）`,
-        };
+        copyFailure = `確かめた版のAntigravity CLIを写せませんでした（${reasonOf(error)}）`;
       }
     }
   }
@@ -332,8 +344,14 @@ export async function pinVerifiedAgy(
         message: `確かめた版のAntigravity CLI（${candidate.version}）の写しが、確かめたファイルと一致しません。${dir} を消してから、確かめた版のagyで始め直してください`,
       };
     }
-    return { ok: true, file, version: candidate.version };
+    return {
+      ok: true,
+      file,
+      version: candidate.version,
+      ...(copyFailure === undefined ? {} : { warning: copyFailure }),
+    };
   }
+  if (copyFailure !== undefined) return { ok: false, message: copyFailure };
   const known = candidates.map((candidate) => candidate.version).join('、');
   return {
     ok: false,
@@ -420,6 +438,8 @@ export interface AgyLocalRuntime {
   readonly wrap: AcpWrap;
   readonly homeDir: string;
   readonly version: string;
+  /** 新しい版を写せず、先に写した版で動くときの理由。 */
+  readonly warning?: string;
   close(): Promise<void>;
 }
 
@@ -468,6 +488,7 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
     return {
       homeDir: home,
       version: pinned.version,
+      ...(pinned.warning === undefined ? {} : { warning: pinned.warning }),
       wrap: (_file, args) => {
         // 渡されたファイルは利用者のagy。自動更新で版が変わりうるため、写しを起動する
         const command: AcpCommand = {
