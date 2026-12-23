@@ -819,14 +819,22 @@ export interface TurnPage {
   total: number;
 }
 
-/** 記録からやり取り1件の実行時間を作る（#2412）。記録の無い項目は`undefined`。 */
+/**
+ * 記録からやり取り1件の実行時間を作る（#2412）。時間を数える種類なのに記録が無い項目は
+ * 「記録なし」にする（Issue #2700）。時間を数えない種類は`undefined`。
+ */
 export function toolTimingOf(
-  timeline: ToolTimeline,
+  timeline: ToolTimeline | undefined,
   item: ChatItem,
   now: number,
 ): ToolTiming | undefined {
-  const result = timeline.timingFor(item.id, now);
-  return result === undefined ? undefined : toToolTiming(result, isRunningStatus(item.status));
+  if (!isToolTurnKind(item)) {
+    return undefined;
+  }
+  const result = timeline?.timingFor(item.id, now);
+  return result === undefined
+    ? { state: 'unrecorded' }
+    : toToolTiming(result, isRunningStatus(item.status));
 }
 
 /** 会話の項目1件を、やり取り1件へ変える（Issue #2157）。載せない項目は`undefined`。 */
@@ -2839,7 +2847,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
           entry.session.getState(),
           action.limit,
           action.before,
-          timeline === undefined ? undefined : (item) => toolTimingOf(timeline, item, now),
+          (item) => toolTimingOf(timeline, item, now),
           checkpoints === undefined ? undefined : (item) => checkpoints.viewFor(item.id, now),
         );
         return {

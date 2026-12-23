@@ -142,6 +142,30 @@ describe('describeCanUseTool', () => {
     expect(approval?.kind).toBe('permissions');
     expect(approval?.title).toContain('WebFetch');
   });
+
+  it('待っている呼び出しのidを、どの種類の承認にも結び付ける（#2700）', () => {
+    const question = {
+      question: 'どちらにしますか',
+      header: '方式',
+      multiSelect: false,
+      options: [
+        { label: 'A', description: '' },
+        { label: 'B', description: '' },
+      ],
+    };
+    const requests: [string, Record<string, unknown>][] = [
+      ['Bash', { command: 'npm test' }],
+      ['Edit', { file_path: '/w/repo/src/a.ts' }],
+      ['WebFetch', { url: 'https://x' }],
+      ['AskUserQuestion', { questions: [question] }],
+    ];
+    for (const [tool_name, input] of requests) {
+      const approval = describeCanUseTool('r1', { tool_name, input, tool_use_id: 'toolu_1' });
+      expect(approval?.toolItemId, tool_name).toBe('toolu_1');
+      // 表示用のidは変えない（項目の差分を引くのに使う）
+      expect(approval?.itemId, tool_name).toBeUndefined();
+    }
+  });
 });
 
 describe('buildCanUseToolResponse', () => {

@@ -151,7 +151,7 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .turn-checkpoint.partial { color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }
 .turn-checkpoint-detail { margin: 2px 0 2px 20px; padding: 0; list-style: none; font-size: 11px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
 .tool-timing-summary { display: grid; gap: 2px; }
-.tool-timing-total { margin: 0; font-size: 11px; }
+.tool-timing-total, .tool-timing-unrecorded { margin: 0; font-size: 11px; }
 .tool-timing-longest { margin: 0; padding-left: 20px; font-size: 11px; }
 .tool-timing-jump { padding: 0; color: var(--vscode-textLink-foreground); background: none; border: none; cursor: pointer; text-align: left; font-size: 11px; }
 .tool-timing-jump:hover { text-decoration: underline; }

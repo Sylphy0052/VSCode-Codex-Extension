@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatItem } from '../../src/appserver/chatState';
+import { initialChatState } from '../../src/appserver/chatState';
 import { ToolTimeline } from '../../src/chat/toolTimeline';
+import { describeCanUseTool } from '../../src/claude/control';
+import { applyStreamEvent } from '../../src/claude/streamJson';
+import { isToolTurnKind } from '../../src/provider/childHistory';
 import { readRecentTurns, readTurnPage, toolTimingOf } from '../../src/view/chatManagerBase';
 
 /**
@@ -148,7 +152,7 @@ describe('readTurnPage（Issue #2157）', () => {
 });
 
 describe('readTurnPage の実行時間（#2412）', () => {
-  it('ツールの行に記録の時間を付け、記録の無い行・発言には付けない', () => {
+  it('ツールの行に記録の時間を付け、記録の無い行は「記録なし」にし、発言には付けない', () => {
     const timeline = new ToolTimeline();
     const running = { ...item('commandExecution', 'npm test', 'c1'), status: 'inProgress' };
     timeline.observe({ items: [], approvals: [], prompts: [] }, 0);
@@ -170,7 +174,76 @@ describe('readTurnPage の実行時間（#2412）', () => {
     );
     expect(turns[0]?.timing).toBeUndefined();
     expect(turns[1]?.timing).toMatchObject({ state: 'done', activeMs: 7000, waitingMs: 3000 });
-    expect(turns[2]?.timing).toBeUndefined();
+    expect(turns[2]?.timing).toEqual({ state: 'unrecorded' });
+  });
+
+  it('記録がまだ1件も無い会話のツールは「記録なし」、時間を数えない通知の行には付けない（#2700）', () => {
+    const items = [
+      item('commandExecution', 'ls', 'c1'),
+      item('askUserQuestion', '回答', 'q1'),
+      item('subAgentActivity', '', 's1'),
+    ];
+    const { turns } = readTurnPage({ items }, 10, undefined, (i) => toolTimingOf(undefined, i, 0));
+    expect(turns.map((t) => t.timing)).toEqual([
+      { state: 'unrecorded' },
+      { state: 'unrecorded' },
+      undefined,
+    ]);
+  });
+
+  it('Claude Codeの質問の行に、並行するコマンドがあっても回答を待った時間を出す（#2700）', () => {
+    const input = {
+      questions: [
+        {
+          question: 'どちらにしますか',
+          header: '方式',
+          multiSelect: false,
+          options: [
+            { label: 'A', description: '' },
+            { label: 'B', description: '' },
+          ],
+        },
+      ],
+    };
+    const timeline = new ToolTimeline(isToolTurnKind);
+    const waiting = { approvals: [], prompts: [] };
+    timeline.observe({ items: [], ...waiting }, 0);
+    const started = applyStreamEvent(initialChatState, {
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'tool_use', id: 'bash1', name: 'Bash', input: { command: 'sleep 60' } },
+          { type: 'tool_use', id: 'ask1', name: 'AskUserQuestion', input },
+        ],
+      },
+    });
+    timeline.observe({ items: started.items, ...waiting }, 1000);
+    const approval = describeCanUseTool('r1', {
+      tool_name: 'AskUserQuestion',
+      input,
+      tool_use_id: 'ask1',
+    });
+    timeline.observe(
+      { items: started.items, approvals: approval ? [approval] : [], prompts: [] },
+      1000,
+    );
+    timeline.observe({ items: started.items, ...waiting }, 16_000);
+    const answered = applyStreamEvent(started, {
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'ask1', content: 'A' }] },
+    });
+    timeline.observe({ items: answered.items, ...waiting }, 17_000);
+
+    const { turns } = readTurnPage({ items: answered.items }, 10, undefined, (i) =>
+      toolTimingOf(timeline, i, 17_000),
+    );
+    expect(turns[0]).toMatchObject({ title: '$ sleep 60', timing: { waitingMs: 0 } });
+    expect(turns[1]).toMatchObject({
+      role: 'tool',
+      title: '質問: 方式',
+      text: 'A',
+      timing: { state: 'done', activeMs: 1000, waitingMs: 15_000 },
+    });
   });
 
   it('実行中の行は計測中', () => {
