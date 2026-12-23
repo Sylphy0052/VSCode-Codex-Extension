@@ -40,6 +40,7 @@ import {
 } from '../../src/view/claudeChatView';
 import {
   __mock,
+  commands as fakeCommands,
   Uri,
   ViewColumn,
   window as fakeWindow,
@@ -2899,6 +2900,35 @@ describe('ワークフローの導線（issue #250）', () => {
     await flush();
 
     expect(__mock.executedCommands).toContain('agent.workflows.view');
+  });
+
+  it('前のセッションを帯へ送り、入口からその会話の年表を開く（Issue #2742）', async () => {
+    const { calls, sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const asked: string[] = [];
+    manager.setLineageOriginReader(async (sessionId) => {
+      asked.push(sessionId);
+      return { kind: 'handoff', generation: 2 };
+    });
+    await manager.openNew();
+    const sessionId = String(calls[0]?.sessionId);
+    sessions[0]?.receive(initLine(sessionId));
+    await flush();
+
+    expect(asked).toEqual([sessionId]);
+    const executed = vi.spyOn(fakeCommands, 'executeCommand');
+    const panel = __mock.lastCreatedPanel();
+    expect(panel?.webview.sent).toContainEqual({
+      type: 'lineageOrigin',
+      origin: { kind: 'handoff', generation: 2 },
+    });
+    panel?.webview.simulateMessage({ type: 'openLineage', focus: 'parent' });
+    panel?.webview.simulateMessage({ type: 'openLineage', focus: 'elsewhere' });
+    await flush();
+
+    expect(executed.mock.calls.filter(([id]) => id === 'agent.missionControl.open')).toEqual([
+      ['agent.missionControl.open', { ref: `claude:${sessionId}`, focus: 'parent' }],
+    ]);
   });
 
   it('三点メニューのMission Controlからagent.missionControl.openを実行する', async () => {

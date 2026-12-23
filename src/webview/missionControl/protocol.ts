@@ -1120,6 +1120,41 @@ export interface McLineageEdge {
   parent: string;
   child: string;
   kind: 'handoff' | 'fork';
+  /** 引き継いだ・分岐した時刻（ms）。CLIが報告した分岐元には無い。 */
+  at?: number | undefined;
+  /** 作り直しで放棄した引き継ぎ先（Issue #2742）。 */
+  abandoned?: true | undefined;
+}
+
+/**
+ * 年表の1項目の文（Issue #2742）。過去の会話から取った外部由来のテキストなので、文字列として
+ * 描くだけにする。資格情報らしい文字列は伏せてある。
+ */
+export interface McLineageText {
+  text: string;
+  /** 取得元。CLIの会話記録・申し送り・系列ファイル・履歴の題名・HTML報告。 */
+  source: 'transcript' | 'note' | 'lineage' | 'title' | 'report';
+  /** 元の文の一部だけか（申し送りの抜粋、または長さの上限で切った）。 */
+  clipped: boolean;
+}
+
+/** 年表の1つの会話の項目（Issue #2742）。どこにも記録が無い項目は持たない。 */
+export interface McLineageEntry {
+  /** `<provider>:<会話ID>`。 */
+  ref: string;
+  /** 前の会話から移った時刻（ms）。 */
+  startedAt?: number | undefined;
+  /** 次の会話へ引き継いだ時刻（ms）。 */
+  endedAt?: number | undefined;
+  /** 次の会話へ引き継いだ契機。 */
+  trigger?: string | undefined;
+  request?: McLineageText | undefined;
+  answer?: McLineageText | undefined;
+  issue?: number | undefined;
+  /** 申し送りのファイル名（`handoffOpen`に渡す）。 */
+  note?: string | undefined;
+  /** 残っているのに読めなかった記録がある。無い項目を「記録なし」と言い切れない。 */
+  unread?: true;
 }
 
 /**
@@ -1475,10 +1510,19 @@ export interface McRoundtableRequest {
   sendLimit: number;
 }
 
+/** 系列の年表の行き先。`parent`なら、前の会話の詳細を開く（Issue #2742）。 */
+export interface McLineageTarget {
+  /** `<provider>:<会話ID>` */
+  ref: string;
+  focus: 'current' | 'parent';
+}
+
 /** 拡張ホスト → webview。 */
 export type McHostMessage =
   /** 議論の記録の更新、または失敗（Issue #2418）。 */
   | { type: 'roundtableUpdate'; discussionId: string; record?: RoundtableRecord; error?: string }
+  /** 会話画面の帯から、系列の年表を開く（Issue #2742）。 */
+  | ({ type: 'openLineage' } & McLineageTarget)
   | McConversationView
   | { type: 'snapshot'; snapshot: McSnapshot }
   /** 表示中の成果物のファイルが変わった（Issue #2421）。 */
@@ -1590,6 +1634,8 @@ export type McHostMessage =
       savedGroup?: McSessionGroup | undefined;
       /** `groupSave`・`groupDelete`で版が合わなかったとき: 保存されている方（消えていれば`null`）。 */
       groupConflict?: McSessionGroup | null | undefined;
+      /** `lineageEntries`・`lineageDetail`の応答（Issue #2742）。 */
+      lineageEntries?: McLineageEntry[] | undefined;
       /** `historyLineage`の応答: 関係と、上限で打ち切ったか（Issue #2399）。 */
       lineage?: { edges: McLineageEdge[]; truncated: boolean; partial?: boolean } | undefined;
       /** 参照資料の応答（Issue #2416）: 管理の一覧、または指定した会話で使える資料。 */
@@ -1929,6 +1975,10 @@ export type McWebviewMessage =
   | { type: 'groupDelete'; seq: number; id: string; revision: number }
   /** 会話の系列の関係を取る（Issue #2399）。`ref`は`<provider>:<会話ID>`。 */
   | { type: 'historyLineage'; seq: number; ref: string }
+  /** 年表の行の項目（Issue #2742）。`refs`は経路の会話を古い順に並べたもの。 */
+  | { type: 'lineageEntries'; seq: number; refs: string[] }
+  /** 年表の1つの会話の詳細（Issue #2742）。CLIの会話記録を読む。 */
+  | { type: 'lineageDetail'; seq: number; ref: string }
   | { type: 'handoffLedger'; seq: number; query: McHandoffQuery }
   | { type: 'handoffOpen'; seq: number; name: string }
   /** 作業単位の集計（Issue #2177）。`days`は直近何日分か（0なら保持期間の全部）。 */

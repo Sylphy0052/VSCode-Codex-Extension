@@ -212,6 +212,21 @@ async function walkFiles(dir: string, accept: (name: string) => boolean): Promis
   return found;
 }
 
+async function unreadableDirectory(dir: string): Promise<string | undefined> {
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : dir;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const found = await unreadableDirectory(`${dir}/${entry.name}`);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 async function listDirectory(dir: string): Promise<string[] | undefined> {
   try {
     return await fs.readdir(dir);
@@ -336,6 +351,8 @@ export const nodeFileSystem: FileSystemPort = {
       return [];
     }
   },
+
+  unreadableDirectory,
 
   readHeadUntil,
   readHeadDigestUntil,

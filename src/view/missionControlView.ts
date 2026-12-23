@@ -38,6 +38,7 @@ import type {
   McHandoffListing,
   McHandoffQuery,
   McHistoryItem,
+  McLineageTarget,
   McOpenMode,
   McOpenResult,
   McHistorySearchResult,
@@ -77,7 +78,10 @@ import {
   type GroupChange,
   type SessionGroupStore,
 } from './missionControlGroups';
-import { collectLineage, type LineageSources } from './conversationLineage';
+import { collectLineage, type LineageSources, MAX_LINEAGE_NODES } from './conversationLineage';
+import { isLineageFocus } from './lineageBanner';
+import { isValidSessionId } from './sessionLinks';
+import { type LineageEntrySources, readLineageDetail, readLineageEntries } from './lineageEntries';
 import {
   parseReferenceInput,
   type ReferenceChange,
@@ -147,6 +151,20 @@ import { parseAction, parseTarget, type SessionControl } from './sessionControlM
 const MAX_PICKED_ATTACHMENT_FILES = 200;
 
 export const MISSION_CONTROL_OPEN_COMMAND = 'agent.missionControl.open';
+
+/**
+ * 開くコマンドの引数から、年表の行き先を取り出す（Issue #2742）。コマンドはメニューや
+ * ほかの拡張機能からも呼ばれるため、形の合わない引数は無かったものとして扱う。
+ */
+export function lineageTargetOf(value: unknown): McLineageTarget | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { ref, focus } = value as Record<string, unknown>;
+  if (typeof ref !== 'string' || !isLineageFocus(focus)) return undefined;
+  const [, provider, id] = /^(claude|codex):(.+)$/u.exec(ref) ?? [];
+  return provider !== undefined && id !== undefined && isValidSessionId(id)
+    ? { ref, focus }
+    : undefined;
+}
 /** Mission Controlのタブを閉じる（Issue #2152の5。開いていなければ何もしない）。 */
 export const MISSION_CONTROL_CLOSE_COMMAND = 'agent.missionControl.close';
 
@@ -330,6 +348,8 @@ export interface McSessionPort {
   groups?: SessionGroupStore;
   /** 会話のつながり記録の親と子（Issue #2399）。無ければ系列はCodexの分岐元だけになる。 */
   relations?: LineageSources['relations'];
+  /** 年表の各会話の項目を取る先（Issue #2742）。題名は直前の`history`から取る。 */
+  lineageSources?: Omit<LineageEntrySources, 'relations' | 'title'>;
   /**
    * handoff台帳の1件から参照資料の下書きを作る（Issue #2416）。`name`は台帳の索引にある
    * ファイル名だけを受ける。失敗は理由の文。
@@ -393,6 +413,10 @@ export class MissionControlViewManager implements vscode.Disposable {
   private readonly panelDisposables: vscode.Disposable[] = [];
   private lastPendingIds: string | undefined;
   private dirty = false;
+  /** 今の画面から`ready`が届いたか。届く前に送ったメッセージは画面に届かない。 */
+  private webviewReady = false;
+  /** まだ画面へ送っていない年表の行き先（Issue #2742）。 */
+  private pendingLineage: McLineageTarget | undefined;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
   private lastPostAt = 0;
   // webviewを読み直すとseqは1から始まる。以前の履歴を新しい要求に返さない。
@@ -406,6 +430,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private historyItems: readonly McHistoryItem[] = [];
   /** たどっている最中の系列（Issue #2399）。同じ会話の要求が重なったら1回の読み取りを共有する。 */
   private readonly lineageRuns = new Map<string, ReturnType<typeof collectLineage>>();
+  /** 実行中の詳細の読み取り。会話記録は大きいので、同じ会話の要求が重なったら1回にまとめる。 */
+  private readonly detailRuns = new Map<string, ReturnType<typeof readLineageDetail>>();
   // 履歴一覧を取り直すたびに進める。系列の共有は同じ一覧を見ている要求の間に限る
   private historyGeneration = 0;
   /** 最後に送ったスナップショットのウィンドウid（自ウィンドウか他ウィンドウかの判定に使う）。 */
@@ -462,10 +488,13 @@ export class MissionControlViewManager implements vscode.Disposable {
     };
   }
 
-  show(): void {
+  /** `lineage`を渡すと、その会話の系列の年表を開く（Issue #2742）。 */
+  show(lineage?: McLineageTarget): void {
+    if (lineage !== undefined) this.pendingLineage = lineage;
     if (this.panel !== undefined) {
       this.panel.reveal();
       this.schedulePost();
+      this.sendLineage();
       return;
     }
     const snapshot = this.read();
@@ -477,6 +506,14 @@ export class MissionControlViewManager implements vscode.Disposable {
     );
     this.attach(panel);
     this.log.info('Mission Controlを開いた');
+  }
+
+  /** 年表の行き先を画面へ送る。画面の準備ができる前なら、`ready`が届くまで待つ。 */
+  private sendLineage(): void {
+    const target = this.pendingLineage;
+    if (target === undefined || !this.webviewReady || this.panel === undefined) return;
+    this.pendingLineage = undefined;
+    void this.panel.webview.postMessage({ type: 'openLineage', ...target });
   }
 
   close(): void {
@@ -538,6 +575,8 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.watchingSessionDetail = false;
         this.resetHistory();
         this.dirty = false;
+        this.webviewReady = false;
+        this.pendingLineage = undefined;
         this.panel = undefined;
         for (const d of this.panelDisposables.splice(0)) {
           d.dispose();
@@ -667,6 +706,8 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.conversations.reset();
         this.conversations.publish();
         this.post();
+        this.webviewReady = true;
+        this.sendLineage();
         return;
       case 'refreshSnapshot':
         this.post();
@@ -770,6 +811,8 @@ export class MissionControlViewManager implements vscode.Disposable {
       case 'groupSave':
       case 'groupDelete':
       case 'historyLineage':
+      case 'lineageEntries':
+      case 'lineageDetail':
       case 'references':
       case 'referenceSave':
       case 'referenceRevoke':
@@ -1325,7 +1368,10 @@ export class MissionControlViewManager implements vscode.Disposable {
     const expired = () =>
       (message.type === 'history' ||
         message.type === 'openSession' ||
-        message.type === 'historySearch') &&
+        message.type === 'historySearch' ||
+        message.type === 'historyLineage' ||
+        message.type === 'lineageEntries' ||
+        message.type === 'lineageDetail') &&
       this.historyEpoch !== epoch;
     const seq = message.seq;
     if (typeof seq !== 'number') {
@@ -1360,6 +1406,43 @@ export class MissionControlViewManager implements vscode.Disposable {
         return lineage === undefined
           ? { ok: false, error: '会話を指定できませんでした' }
           : { ok: true, lineage };
+      }
+      if (message.type === 'lineageEntries' || message.type === 'lineageDetail') {
+        const { relations, lineageSources } = port;
+        if (relations === undefined || lineageSources === undefined) {
+          return { ok: false, error: 'この操作はこの画面では使えません' };
+        }
+        const titles = new Map(
+          this.historyItems.map((item) => [`${item.provider}:${item.threadId}`, item.title]),
+        );
+        const sources: LineageEntrySources = {
+          ...lineageSources,
+          relations: async (id) => {
+            const { parents, children, partial } = await relations(id);
+            return { parents: [...parents], children: [...children], partial: partial === true };
+          },
+          title: (ref) => titles.get(ref),
+        };
+        if (message.type === 'lineageDetail') {
+          const { ref } = message;
+          if (typeof ref !== 'string' || ref === '') {
+            return { ok: false, error: '会話を指定できませんでした' };
+          }
+          const key = `${this.historyGeneration}\n${ref}`;
+          let run = this.detailRuns.get(key);
+          if (run === undefined) {
+            run = readLineageDetail(ref, sources).finally(() => this.detailRuns.delete(key));
+            this.detailRuns.set(key, run);
+          }
+          return { ok: true, lineageEntries: [await run] };
+        }
+        const refs: unknown = message.refs;
+        return Array.isArray(refs) &&
+          // 経路の両端には、たどる上限の外の会話が葉として付く
+          refs.length <= MAX_LINEAGE_NODES + 2 &&
+          refs.every((ref): ref is string => typeof ref === 'string')
+          ? { ok: true, lineageEntries: await readLineageEntries(refs, sources) }
+          : { ok: false, error: '会話を指定できませんでした' };
       }
       if (message.type === 'workUnits') {
         const { days } = message;

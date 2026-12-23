@@ -231,14 +231,14 @@ describe('readRelationLinks（Issue #2399）', () => {
     );
     await recordHandoffLinks(dir, { provider: 'claude', parent: 'root', child: 'p', at: 0 });
     const links = await readRelationLinks(dir, 'p');
-    expect(links.parents).toEqual([{ kind: 'handoff', peer: 'root', provider: 'claude' }]);
+    expect(links.parents).toEqual([{ kind: 'handoff', peer: 'root', provider: 'claude', at: 0 }]);
     expect(links.children).toEqual([
-      { kind: 'handoff', peer: 'c1', provider: 'claude' },
-      { kind: 'handoff', peer: 'c2', provider: 'claude' },
-      { kind: 'fork', peer: 'f1', provider: 'claude' },
+      { kind: 'handoff', peer: 'c1', provider: 'claude', at: 1, abandoned: true },
+      { kind: 'handoff', peer: 'c2', provider: 'claude', at: 2 },
+      { kind: 'fork', peer: 'f1', provider: 'claude', at: 4 },
     ]);
     expect(await readRelationLinks(dir, 'f1')).toEqual({
-      parents: [{ kind: 'fork', peer: 'p', provider: 'claude' }],
+      parents: [{ kind: 'fork', peer: 'p', provider: 'claude', at: 4 }],
       children: [],
       partial: false,
     });

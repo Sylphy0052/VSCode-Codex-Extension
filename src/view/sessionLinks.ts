@@ -560,19 +560,55 @@ export interface RelationLink {
   kind: 'handoff' | 'fork';
   peer: string;
   provider: SessionLinkProvider;
+  /** 記録した時刻（ms）。 */
+  at?: number | undefined;
+  /** 引き継ぎの契機（親の記録だけが持つ）。 */
+  trigger?: string | undefined;
+  /** 引き継ぎのときに書いた系列ファイルと申し送りの名前（Issue #2742）。 */
+  lineageId?: string | undefined;
+  snapshot?: string | undefined;
+  /** 引き継ぎ元で作ったIssue・PRのURL（親の記録だけが持つ）。 */
+  issues?: string[] | undefined;
+  /** 作り直しで放棄した引き継ぎ先（同じ親に、後から書いた別の引き継ぎ先がある）。 */
+  abandoned?: true | undefined;
 }
 
 /** 記録1行を、親か子の関係にする。関係でない記録（メッセージ）は`undefined`。 */
 function relationOf(r: StoredLink): { side: 'parent' | 'child'; link: RelationLink } | undefined {
   switch (r.kind) {
-    case 'handoffOut':
-      return { side: 'child', link: { kind: 'handoff', peer: r.child, provider: r.provider } };
-    case 'handoffIn':
-      return { side: 'parent', link: { kind: 'handoff', peer: r.parent, provider: r.provider } };
+    case 'handoffOut': {
+      const { at, provider, trigger, lineageId, snapshot, issues } = r;
+      return {
+        side: 'child',
+        link: {
+          kind: 'handoff',
+          peer: r.child,
+          provider,
+          at,
+          trigger,
+          lineageId,
+          snapshot,
+          issues,
+        },
+      };
+    }
+    case 'handoffIn': {
+      const { at, provider, lineageId, snapshot } = r;
+      return {
+        side: 'parent',
+        link: { kind: 'handoff', peer: r.parent, provider, at, lineageId, snapshot },
+      };
+    }
     case 'forkOut':
-      return { side: 'child', link: { kind: 'fork', peer: r.peer, provider: r.provider } };
+      return {
+        side: 'child',
+        link: { kind: 'fork', peer: r.peer, provider: r.provider, at: r.at },
+      };
     case 'forkIn':
-      return { side: 'parent', link: { kind: 'fork', peer: r.peer, provider: r.provider } };
+      return {
+        side: 'parent',
+        link: { kind: 'fork', peer: r.peer, provider: r.provider, at: r.at },
+      };
     default:
       return undefined;
   }
@@ -590,7 +626,10 @@ export async function readRelationLinks(
   const parents = new Map<string, RelationLink>();
   const children = new Map<string, RelationLink>();
   const { records, cut } = await readRawSessionLinksTail(baseDir, sessionId);
+  /** 最後に書いた引き継ぎ先。それより前の引き継ぎ先は作り直しで放棄したもの（`readSessionLinks`と同じ）。 */
+  let lastChild: string | undefined;
   for (const record of records) {
+    if (record.kind === 'handoffOut' && record.child !== sessionId) lastChild = record.child;
     const relation = relationOf(record);
     if (relation === undefined || relation.link.peer === sessionId) continue;
     const { link } = relation;
@@ -599,5 +638,11 @@ export async function readRelationLinks(
       link,
     );
   }
-  return { parents: [...parents.values()], children: [...children.values()], partial: cut };
+  return {
+    parents: [...parents.values()],
+    children: [...children.values()].map((link) =>
+      link.kind === 'handoff' && link.peer !== lastChild ? { ...link, abandoned: true } : link,
+    ),
+    partial: cut,
+  };
 }

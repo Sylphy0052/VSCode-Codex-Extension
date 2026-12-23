@@ -331,6 +331,7 @@ import {
 } from './view/missionControlLauncher';
 import {
   MISSION_CONTROL_CLOSE_COMMAND,
+  lineageTargetOf,
   MISSION_CONTROL_OPEN_COMMAND,
   MissionControlViewManager,
   type McHostPort,
@@ -432,6 +433,9 @@ import {
   recordHandoffLinks,
   recordMessageLink,
 } from './view/sessionLinks';
+import type { LineageEntrySources } from './view/lineageEntries';
+import { lineageEntrySources } from './view/lineageSources';
+import { lineageOriginSources, readLineageOrigin } from './view/lineageOrigin';
 import { recallLineage } from './view/lineageRecall';
 import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
@@ -1160,6 +1164,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       );
     },
   };
+  // 会話の上部の帯に出す、前のセッションと世代番号（Issue #2742）
+  const lineageOrigins = lineageOriginSources(context.globalStorageUri.fsPath);
+  const lineageOriginOf = (provider: 'codex' | 'claude') => (sessionId: string) =>
+    readLineageOrigin(provider, sessionId, lineageOrigins).catch((e: unknown) => {
+      log.warn(`前のセッションの記録を読めませんでした: ${String(e)}`);
+      throw e;
+    });
+  chat.setLineageOriginReader(lineageOriginOf('codex'));
+  claudeChat.setLineageOriginReader(lineageOriginOf('claude'));
+  const reloadLineageOrigin = (provider: 'codex' | 'claude', sessionId: string): void =>
+    (provider === 'codex' ? chat : claudeChat).reloadLineageOrigin(sessionId);
   chat.setAutoModel(autoModel);
   claudeChat.setAutoModel(autoModel);
   antigravity.autoModelStore = autoModel.store;
@@ -1331,13 +1346,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     void recordMessageLink(context.globalStorageUri.fsPath, event);
   };
   // 起動時に1回、work-historyの引き継ぎの親子をつながり記録へ書き写す（冪等。Issue #2372）
-  void backfillHandoffLinksFromWorkHistory(context.globalStorageUri.fsPath).catch(
-    (error: unknown) => {
+  void backfillHandoffLinksFromWorkHistory(context.globalStorageUri.fsPath)
+    .then((written) => {
+      if (written === 0) return;
+      chat.reloadLineageOrigin();
+      claudeChat.reloadLineageOrigin();
+    })
+    .catch((error: unknown) => {
       log.warn(
         `引き継ぎの親子の書き写しに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
       );
-    },
-  );
+    });
   // worktreeの作成はワークフローとオーケストレータモードで同じ列に並べる
   const worktreeQueue = new WorktreeCreationQueue();
   // runをまたいで教訓を蓄積する仕組み（Issue #1599）。拡張機能全体で1インスタンスを
@@ -3390,6 +3409,43 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     path.join(missionControlStateDir, HANDOFF_LEDGER_INDEX_FILE),
     log,
   );
+  /** 申し送りの先頭を読む。台帳に載っているファイルだけを読む（webviewの名前でパスを組ませない。Issue #2416）。 */
+  const readHandoffHead = async (name: string): Promise<string | undefined> => {
+    const file = handoffLedger.pathOf(name);
+    if (file === undefined) return undefined;
+    // 台帳のディレクトリの外を指すsymlinkは辿らない（Windowsには無いので0）
+    const flags = fsPromises.constants.O_RDONLY | (fsPromises.constants.O_NOFOLLOW ?? 0);
+    const handle = await fsPromises.open(file, flags);
+    try {
+      // 参照資料の本文の上限（2万字）に足りる分だけ読む
+      const buffer = Buffer.alloc(128 * 1024);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      // 途中で切れた末尾のマルチバイト文字は捨てる（streamにすると次の呼出し待ちで出さない）
+      return new TextDecoder().decode(buffer.subarray(0, bytesRead), { stream: true });
+    } finally {
+      await handle.close();
+    }
+  };
+  /** 系列の年表が読む記録（Issue #2742）。会話記録の場所は、履歴の一覧にあればそれを使う。 */
+  const lineageSourcesIn = (
+    cache: McHistoryCache,
+  ): Omit<LineageEntrySources, 'relations' | 'title'> =>
+    lineageEntrySources({
+      storage: context.globalStorageUri.fsPath,
+      ledger: handoffLedger,
+      readNote: readHandoffHead,
+      listedPath: (provider, sessionId) => {
+        const listed = cache.sessions.find((s) => s.provider === provider && s.id === sessionId);
+        return (
+          (provider === 'claude' ? listed?.transcriptPath : listed?.rolloutPath) ??
+          cache.offList.find((s) => s.provider === provider && s.threadId === sessionId)
+            ?.transcriptPath
+        );
+      },
+      claudeStore,
+      codexStore: store,
+      warn: (message) => log.warn(message),
+    });
   const sessionCatalog = new SessionCatalog(
     path.join(missionControlStateDir, SESSION_CATALOG_FILE),
     log,
@@ -3469,7 +3525,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       parent: parentThreadId,
       child: childThreadId,
       ...detail,
-    });
+    }).then(() => reloadLineageOrigin(provider, childThreadId));
   });
   // 分岐の親子も残す（Issue #2399）。書けなければ記録へ残し、分岐そのものは止めない
   setForkLinkSink((provider, parentThreadId, childThreadId) => {
@@ -3479,6 +3535,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       child: childThreadId,
     }).then((written) => {
       if (!written) log.warn(`[sessionLinks] ${provider}の分岐の記録を書けませんでした`);
+      else reloadLineageOrigin(provider, childThreadId);
     });
   });
   // 処理記録の出力（Issue #2433）。既定は無効で、設定の変更は開いている全ウィンドウへ届く
@@ -3974,29 +4031,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         groups: new SessionGroupStore(context.globalState),
         relations: (sessionId) => readRelationLinks(context.globalStorageUri.fsPath, sessionId),
         references: new ReferenceStore(context.globalState),
+        lineageSources: lineageSourcesIn(history),
         handoffReference: async (name) => {
-          // 台帳に載っているファイルだけを読む（webviewの名前でパスを組ませない。Issue #2416）
-          const file = handoffLedger.pathOf(name);
           const entry = handoffLedger.list().find((e) => e.name === name);
-          if (file === undefined || entry === undefined) {
-            return 'handoffが見つかりません。台帳を開き直してください';
-          }
           try {
-            // 台帳のディレクトリの外を指すsymlinkは辿らない（Windowsには無いので0）
-            const flags = fsPromises.constants.O_RDONLY | (fsPromises.constants.O_NOFOLLOW ?? 0);
-            const handle = await fsPromises.open(file, flags);
-            try {
-              // 参照資料の本文の上限（2万字）に足りる分だけ読む
-              const buffer = Buffer.alloc(128 * 1024);
-              const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-              // 途中で切れた末尾のマルチバイト文字は捨てる（streamにすると次の呼出し待ちで出さない）
-              const text = new TextDecoder().decode(buffer.subarray(0, bytesRead), {
-                stream: true,
-              });
-              return handoffReferenceDraft(entry, text);
-            } finally {
-              await handle.close();
+            const text = await readHandoffHead(name);
+            if (text === undefined || entry === undefined) {
+              return 'handoffが見つかりません。台帳を開き直してください';
             }
+            return handoffReferenceDraft(entry, text);
           } catch (e: unknown) {
             return `handoffを読めませんでした: ${String(e)}`;
           }
@@ -4252,8 +4295,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       .registerRoots(host, workspaceFolderPaths, windowId, vscode.env.remoteName ?? 'local')
       .catch(() => log.warn('共通画面にCodexの会話を登録できませんでした'));
   }
-  function showMissionControl(): void {
-    missionControl.show();
+  function showMissionControl(target?: unknown): void {
+    missionControl.show(lineageTargetOf(target));
     registerCodexConversations();
   }
   context.subscriptions.push(

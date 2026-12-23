@@ -148,7 +148,7 @@ export interface SessionSummary {
   /**
    * 分岐元のスレッドのid（Issue #2399）。`thread/list`の`forkedFromId`か、それが空なら
    * ロールアウト1行目の`forked_from_id`（Issue #2686）。分岐で作ったスレッドだけが持つ。
-   * 履歴の系列のツリーで、分岐元との関係に使う。
+   * 系列の年表で、分岐元との関係に使う。
    */
   forkedFromId?: string | undefined;
   /**

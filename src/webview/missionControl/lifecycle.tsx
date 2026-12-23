@@ -11,7 +11,7 @@ import {
   HistoryPreview,
   useHistoryBodySearch,
 } from './historySearch';
-import { ConversationTreeView, useLineageNav } from './conversationTreeView';
+import { LineageTimelineView, useLineageNav } from './lineageTimelineView';
 import { ProviderIcon } from './icons';
 import {
   LOCAL_MODEL_STATUS_LABELS,
@@ -34,6 +34,7 @@ import {
 } from './logic';
 import type {
   McHistoryItem,
+  McLineageTarget,
   McHistorySearchHit,
   McLaunchChoices,
   McLaunchSettings,
@@ -534,6 +535,8 @@ export function HistoryDialog(props: {
   bridge: Bridge;
   /** 開いたときの検索語（handoff台帳から「履歴でセッションを探す」で来たとき）。 */
   initialQuery?: string | undefined;
+  /** 履歴を読み終えたら開く年表（会話画面の帯から来たとき。Issue #2742）。 */
+  initialLineage?: McLineageTarget | undefined;
   onClose: () => void;
   /** 開き直した。`query`は開いたときの検索語（詳細ペインの会話内検索へ引き継ぐ）。 */
   onOpened: (message: string, item: McHistoryItem, query: string) => void;
@@ -584,8 +587,13 @@ export function HistoryDialog(props: {
   }, [items, filter, bodyScope, bodySearch.hits, group]);
   const shown = matched.slice(0, HISTORY_SHOWN_MAX);
   const index = Math.min(cursor, Math.max(shown.length - 1, 0));
-  // 系列のツリー（Issue #2399）。ツリーで選んだ会話へ一覧の選択を移す
+  // 系列の年表（Issue #2742）。年表で選んだ会話へ一覧の選択を移す
   const lineage = useLineageNav();
+  useEffect(() => {
+    // 開いたときに1回だけ。Codexの分岐元は履歴の一覧から引くため、一覧が届いてから開く
+    if (props.initialLineage === undefined || state.status !== 'ok') return;
+    lineage.open(props.initialLineage.ref, props.initialLineage.focus);
+  }, [state.status]);
   // `widened`: 絞り込みを外した後か（外しても見つからなければ諦める）
   const [focus, setFocus] = useState<{ ref: string; widened: boolean } | undefined>(undefined);
   useEffect(() => {
@@ -683,8 +691,12 @@ export function HistoryDialog(props: {
   };
 
   const { root: treeRoot, back: backRoot } = lineage;
+  useEffect(() => {
+    // 年表のボタンごとフォーカスが消えるので、開いたときと同じ検索欄へ戻す（矢印とEnterが効く）
+    if (backRoot !== undefined) queryRef.current?.focus();
+  }, [backRoot]);
   const onKeyDown = (e: KeyboardEvent): void => {
-    // ツリーを出している間、一覧は隠れている。ツリーのボタンは標準の操作に任せる
+    // 年表を出している間、一覧は隠れている。年表のボタンは標準の操作に任せる
     if (treeRoot !== undefined) return;
     const target = e.target;
     // 日付欄・選択欄の矢印は値を変える標準の操作に任せる
@@ -799,10 +811,12 @@ export function HistoryDialog(props: {
           <p class="empty">一致する履歴はありません。</p>
         ) : null}
         {treeRoot === undefined ? null : (
-          <ConversationTreeView
+          <LineageTimelineView
             key={treeRoot}
             bridge={bridge}
             root={treeRoot}
+            chat={props.initialLineage?.ref}
+            focus={lineage.focus}
             items={items}
             omitted={state.status === 'ok' ? state.omitted : 0}
             saved={lineage.saved(treeRoot)}
@@ -811,7 +825,11 @@ export function HistoryDialog(props: {
               setError(undefined);
               setFocus({ ref, widened: false });
             }}
-            onRemember={(view) => lineage.remember(treeRoot, view)}
+            onOpen={(item, view) => {
+              lineage.leave(treeRoot, view);
+              open(item);
+            }}
+            onError={setError}
             onClose={(view) => lineage.leave(treeRoot, view)}
           />
         )}

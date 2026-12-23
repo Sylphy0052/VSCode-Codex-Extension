@@ -76,6 +76,18 @@ ${completionEvidenceStyles()}
   body.background-running::after { border-color: var(--vscode-charts-yellow); }
   /* 応答中は赤。busyクラスの付け外しは chatScript.ts の apply() が行う */
   body.busy::after { border-color: var(--vscode-charts-red); }
+  /* 引き継ぎか分岐で始まった会話の上部の帯（Issue #2742） */
+  #lineageBanner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 16px;
+    border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-widget-border));
+    color: var(--vscode-descriptionForeground);
+    font-size: 0.85em;
+  }
+  #lineageBanner[hidden] { display: none; }
   #logWrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #deferredRestore {
     margin: auto;

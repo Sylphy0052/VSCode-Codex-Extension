@@ -7670,6 +7670,7 @@ export class ClaudeChatViewManager
         });
         // お気に入り（Issue #1366）も作り直したwebviewへ送り直す（前回値と同じでも送る）
         this.resendFavorite(entry);
+        this.resendLineageOrigin(entry);
         void this.postCommands(entry);
         return;
       }
@@ -7755,6 +7756,10 @@ export class ClaudeChatViewManager
             }),
           )
           .catch((e: unknown) => this.reportError(e));
+        return;
+      }
+      if (type === 'openLineage') {
+        this.openLineage(entry, m['focus']);
         return;
       }
       if (type === 'toggleFavorite') {

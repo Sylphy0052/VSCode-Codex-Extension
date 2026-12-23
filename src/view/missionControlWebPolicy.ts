@@ -71,6 +71,8 @@ const TYPE_POLICY = {
   historySearch: 'allow',
   // 系列の関係を読むだけ。書き込みもCLIへの送信もしない（Issue #2399）
   historyLineage: 'allow',
+  lineageEntries: 'allow',
+  lineageDetail: 'allow',
   runOp: 'allow',
   runParallel: 'allow',
   issueStart: 'allow',

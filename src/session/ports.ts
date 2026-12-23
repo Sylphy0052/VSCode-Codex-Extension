@@ -38,6 +38,11 @@ export interface FileSystemPort {
   listRollouts(dir: string): Promise<string[]>;
   /** ディレクトリを再帰的に走査し、*.jsonl の絶対パスを返す。 */
   listJsonl(dir: string): Promise<string[]>;
+  /**
+   * `dir`とその下で、あるのに開けない最初のディレクトリを返す（Issue #2742）。上の走査は開けない
+   * 場所を飛ばすので、見つからなかった記録を「無い」と言い切る前に使う。
+   */
+  unreadableDirectory?(dir: string): Promise<string | undefined>;
   /** ディレクトリを再帰的に走査し、*.md の絶対パスを返す。 */
   listMarkdown(dir: string): Promise<string[]>;
   /** 先頭 maxLines 行だけを読む。全文をメモリに載せないための専用メソッド。 */
