@@ -334,9 +334,13 @@ const ANSWER_STARTED_UPDATES: ReadonlySet<string> = new Set([
 interface PendingDelivery {
   readonly id: number;
   readonly text: string;
+  readonly isReview?: boolean;
   /** 届いたか、届かずに終わったかが決まったときに呼ぶ。 */
   readonly onSettled?: (isDelivered: boolean) => void;
 }
+
+const REVIEW_RETURNED_NOTICE =
+  '届かなかったレビュー指摘を入力欄に戻しました。まとめて送った指摘は下書きにも戻るので、どちらか一方から送ってください。';
 
 export class AntigravityChats {
   /** モデルの自動選択の保存先（Issue #2426）。無ければ自動選択を使えない。 */
@@ -1356,9 +1360,10 @@ class Chat implements ActiveComposerTarget {
     m: Extract<Action, { type: 'send' }>,
     source: 'manual' | 'list',
     listImages: readonly Attachment[] = [],
+    delivery?: PendingDelivery,
   ): Promise<Fields | undefined> {
     const runner = this.autoModel()?.runner;
-    if (!runner?.isActive) return this.send(state, acp, m, source, undefined, listImages);
+    if (!runner?.isActive) return this.send(state, acp, m, source, undefined, listImages, delivery);
     // 画面が古い値を見ていたら、切り替える前に断る
     this.checkSend(state, m);
     const before = state.model;
@@ -1391,11 +1396,15 @@ class Chat implements ActiveComposerTarget {
       // 待つ間に設定などが変わっていれば送らない。`send`の中の失敗は`send`が戻す
       try {
         this.checkSend(state, message);
+        if (delivery && this.turns)
+          throw new Error(
+            'モデルを選ぶ間に別の応答が始まったため、レビュー指摘を送りませんでした。',
+          );
       } catch (e) {
         giveBackToTab();
         throw e;
       }
-      result = await this.send(state, acp, message, source, undefined, listImages);
+      result = await this.send(state, acp, message, source, undefined, listImages, delivery);
     } catch (e) {
       await prepared.onFailed();
       throw e;
@@ -1549,8 +1558,10 @@ class Chat implements ActiveComposerTarget {
     if (!endpoint?.process || endpoint.ended || this.reviewSource || !trusted(this.cwd))
       return undefined;
     // 応答が始まる前に届くのを待つ1件があるのは、モデルの自動選択の途中。重ねて送らない
-    const isPreparing = this.delivering !== undefined && !this.turns;
+    const isPreparing = this.deliveries.length > 0 && !this.turns;
     if (this.locked || this.stopping || this.automation.loop.running || isPreparing)
+      return undefined;
+    if (!this.state || !hasUsableSettings(this.state) || this.takeoverRefusal() !== undefined)
       return undefined;
     const isWaiting = this.pendingPermissions > 0 || this.questions.size > 0;
     return {
@@ -1574,7 +1585,7 @@ class Chat implements ActiveComposerTarget {
     try {
       this.checkSend(state, message);
       if (this.turns) {
-        const id = this.enqueue({ ...message, type: 'queue' });
+        const id = this.enqueue({ ...message, type: 'queue' }, true);
         return { result: 'queued', queuedId: this.queuedIdOf(id) };
       }
       this.automation.interrupt();
@@ -1583,10 +1594,10 @@ class Chat implements ActiveComposerTarget {
       return { result: 'deliveryFailed' };
     }
     const isDelivered = await new Promise<boolean>((resolve) => {
-      const item: PendingDelivery = { id: ++this.queueId, text, onSettled: resolve };
-      this.delivering = item;
+      const item = { id: ++this.queueId, text, isReview: true, onSettled: resolve };
+      this.deliveries = [...this.deliveries, item];
       // 応答の終わりは待たない。届いた後の失敗は、一覧からの送信と同じくタブに出す
-      void this.sendChosen(state, acp, message, 'list')
+      void this.sendChosen(state, acp, message, 'list', [], item)
         .then((result) => this.settleDelivery(item, result !== undefined))
         .catch((e: unknown) => {
           this.settleDelivery(item, false);
@@ -1598,8 +1609,8 @@ class Chat implements ActiveComposerTarget {
 
   /** 渡した1件が届いたか、届かずに終わったかを決める。先に決まっていれば何もしない。 */
   private settleDelivery(item: PendingDelivery | undefined, isDelivered: boolean): void {
-    if (item === undefined || this.delivering !== item) return;
-    this.delivering = undefined;
+    if (item === undefined || !this.deliveries.includes(item)) return;
+    this.deliveries = this.deliveries.filter((other) => other !== item);
     if (!isDelivered) this.noteCancelled([item]);
     item.onSettled?.(isDelivered);
     this.manager.onSessionsChanged?.();
@@ -1612,7 +1623,7 @@ class Chat implements ActiveComposerTarget {
    */
   reviewQueueState(queuedId: string | undefined): ReconcileChatState | undefined {
     if (!queuedId?.startsWith(this.queueKey)) return undefined;
-    const waiting = this.delivering ? [this.delivering, ...this.queue] : this.queue;
+    const waiting = [...this.deliveries, ...this.queue];
     return {
       queued: waiting.map(({ id, text }) => ({ id: this.queuedIdOf(id), text })),
       cancelledQueued: this.cancelledQueue,
@@ -1623,23 +1634,25 @@ class Chat implements ActiveComposerTarget {
     return this.queueKey + id;
   }
 
-  private enqueue(m: Extract<Action, { type: 'queue' }>): number {
+  private enqueue(m: Extract<Action, { type: 'queue' }>, isReview = false): number {
     const id = ++this.queueId;
-    this.queue.push({ ...m, id });
+    this.queue.push({ ...m, id, isReview });
     this.postQueue();
     return id;
   }
 
   /** 届かなかった項目を控える。一度に戻す分は、照合が済むまで上限を超えても捨てない。 */
-  private noteCancelled(items: readonly { id: number; text: string }[]): void {
+  private noteCancelled(items: readonly PendingDelivery[]): void {
     this.cancelledQueue = [
       ...this.cancelledQueue,
       ...items.map(({ id, text }) => ({ id: this.queuedIdOf(id), text })),
     ].slice(-Math.max(MAX_CANCELLED_QUEUED, items.length));
+    if (items.some(({ isReview }) => isReview))
+      this.post({ type: 'status', text: REVIEW_RETURNED_NOTICE });
   }
 
   /** 待ち行列から送らずに取り除いた項目を控え、本文を入力欄へ戻す。 */
-  private returnQueued(items: readonly { id: number; text: string }[]): void {
+  private returnQueued(items: readonly PendingDelivery[]): void {
     this.noteCancelled(items);
     for (const { text } of items) this.post({ type: 'insert', text });
     this.postQueue();
@@ -1840,7 +1853,7 @@ class Chat implements ActiveComposerTarget {
     },
     (event) => this.post(event),
   );
-  private readonly queue: (Extract<Action, { type: 'queue' }> & { id: number })[] = [];
+  private readonly queue: (Extract<Action, { type: 'queue' }> & PendingDelivery)[] = [];
   /** 復元点の記録と会話の復元が読む項目（Issue #2419・#2429）。 */
   private readonly restoreTrack = new AntigravityRestoreTrack();
   /** 会話詳細に出すやり取りと、ツールの時間（Issue #2712）。 */
@@ -1852,7 +1865,10 @@ class Chat implements ActiveComposerTarget {
   private readonly queueKey = `${randomUUID()}:`;
   /** 届かなかった項目。直近`MAX_CANCELLED_QUEUED`件だけ持つ。 */
   private cancelledQueue: ReconcileChatState['cancelledQueued'] = [];
-  private delivering: PendingDelivery | undefined;
+  /** CLIへ渡す途中の項目。届いたか、届かずに終わったかが決まるまで持つ。 */
+  private deliveries: readonly PendingDelivery[] = [];
+  /** 今の応答を始めた依頼。別の応答の通知で、渡す前の項目を届いたことにしないために分ける。 */
+  private requested: PendingDelivery | undefined;
   /**
    * 一覧から割り込みで受けた次の1件（Issue #2400）。停止を求めた後、`session/prompt`の応答で
    * 止まったのを確かめてから1回だけ送る。待ち行列の指示より先に送り、待ち行列はそのまま残す。
@@ -1969,6 +1985,7 @@ class Chat implements ActiveComposerTarget {
   }
   dispose() {
     this.abort.abort();
+    for (const item of this.deliveries) this.settleDelivery(item, false);
     this.checkpoints?.dispose();
     this.advisor?.dispose();
     this.disconnectMessaging();
@@ -2486,7 +2503,7 @@ class Chat implements ActiveComposerTarget {
             : raw;
         this.review?.observe(u);
         if (this.turns && ANSWER_STARTED_UPDATES.has(str(u.sessionUpdate)))
-          this.settleDelivery(this.delivering, true);
+          this.settleDelivery(this.requested, true);
         if (str(u.title) && u.sessionUpdate === 'session_info_update' && !review) {
           this.panel.title = this.historyTitle = 'Antigravity · ' + str(u.title).slice(0, 60);
           this.noteForHistory();
@@ -3257,15 +3274,16 @@ class Chat implements ActiveComposerTarget {
   private continueQueue(state: State, acp: Acp, success: boolean) {
     if (!this.queue.length) return;
     if (!success || !this.automation.canSendQueued) {
-      this.returnQueued(this.queue.splice(0));
+      // 後から出した文が残る。レビュー指摘があれば、その案内を優先する
       this.post({ type: 'status', text: '待機中の指示を送らず入力欄に戻しました。' });
+      this.returnQueued(this.queue.splice(0));
       return;
     }
     const item = this.queue.shift();
     if (!item) return;
-    this.delivering = item;
+    this.deliveries = [...this.deliveries, item];
     this.postQueue();
-    void this.send(state, acp, { ...item, type: 'send' }, 'queued')
+    void this.send(state, acp, { ...item, type: 'send' }, 'queued', undefined, [], item)
       .then((result) => this.settleDelivery(item, result !== undefined))
       .catch((error: unknown) => {
         this.settleDelivery(item, false);
@@ -3352,8 +3370,10 @@ class Chat implements ActiveComposerTarget {
     source: 'manual' | 'list' | 'queued' | 'automatic' = 'manual',
     handoffRequest?: string,
     listImages: readonly Attachment[] = [],
+    delivery?: PendingDelivery,
   ): Promise<Fields | undefined> {
     this.checkSend(state, m);
+    if (!this.turns) this.requested = delivery;
     const images = source === 'manual' ? this.box.take() : listImages;
     this.transcript.sent(m.text);
     this.restoreTrack.sent(m.text, this.turns > 0);

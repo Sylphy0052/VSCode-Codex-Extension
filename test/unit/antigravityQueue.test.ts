@@ -755,6 +755,58 @@ describe('レビュー指摘の送り先（Issue #2718）', () => {
     expect(inserted()).toEqual(['届かない']);
   });
 
+  it.each(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'])(
+    '%sが届いたら、応答が始まったものとして送信済みにする',
+    async (sessionUpdate) => {
+      holdPrompt();
+      const results: unknown[] = [];
+      void send('指摘').then((result) => results.push(result));
+      setTitle('見出しの更新');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(results).toEqual([]);
+      bridge.update({
+        sessionId: 's',
+        update: { sessionUpdate, toolCallId: 't', content: { type: 'text', text: '考え中' } },
+      });
+      await vi.waitFor(() => expect(results).toEqual([{ result: 'sent' }]));
+    },
+  );
+
+  it('通知が無いまま応答が終わったら、その指摘は送信済み、後に積んだ指摘は取り消しとして返す', async () => {
+    const first = holdPrompt();
+    const sending = send('先');
+    const queued = await send('後');
+    expect(queued.result).toBe('queued');
+    first.resolve({ stopReason: 'end_turn' });
+    expect(await sending).toEqual({ result: 'sent' });
+    // 応答の本文が無いときは、待ち行列を進めずに戻す
+    expect(manager.reviewQueueState('s', queued.queuedId)).toEqual(
+      cancelled(queued.queuedId, '後'),
+    );
+    expect(prompts()).toHaveLength(1);
+  });
+
+  it('応答が始まる前にタブを閉じたら、送れなかったと返す', async () => {
+    holdPrompt();
+    const sending = send('指摘');
+    bridge.close();
+    expect(await sending).toEqual({ result: 'deliveryFailed' });
+  });
+
+  it('入力欄へ戻した指摘は、下書きと二重に送らないよう案内する', async () => {
+    const statuses = (): string[] =>
+      bridge.postMessage.mock.calls
+        .filter(([event]) => event.type === 'status')
+        .map(([event]) => event.text);
+    startTurn();
+    bridge.receive({ type: 'queue', text: '手入力', model: 'm', mode: '' });
+    await send('指摘');
+    bridge.receive({ type: 'unqueue', index: 1 });
+    expect(statuses()).toEqual([]);
+    bridge.receive({ type: 'unqueue', index: 2 });
+    expect(statuses()).toEqual([expect.stringContaining('どちらか一方から送ってください')]);
+  });
+
   it('一度に多く戻しても、すべてを取り消しとして返す', async () => {
     const finish = startTurn();
     const ids: (string | undefined)[] = [];

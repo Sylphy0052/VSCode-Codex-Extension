@@ -1114,6 +1114,52 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     expect(posted('insert')).toEqual([{ type: 'insert', text: '指摘' }]);
   });
 
+  it('モデルを選ぶ間に手入力の応答が始まったら、指摘を送らず送れなかったと返す（Issue #2718）', async () => {
+    await enable();
+    let choose: (value: unknown) => void = () => undefined;
+    const prepare = vi
+      .spyOn(AutoModelRunner.prototype, 'prepare')
+      .mockReturnValueOnce(new Promise((resolve) => (choose = resolve as typeof choose)))
+      .mockResolvedValue({
+        kind: 'send',
+        onSent: async () => undefined,
+        onFailed: async () => undefined,
+      } as never);
+    const results: unknown[] = [];
+    const sending = chats.sendReviewFeedback('s', '指摘').then((result) => results.push(result));
+    bridge.receive?.({ type: 'send', text: '手入力', model: 'base', mode: 'default' });
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    bridge.events?.update({
+      sessionId: 's',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回答' } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(results).toEqual([]);
+    const onFailed = vi.fn(async () => undefined);
+    choose({ kind: 'send', onSent: async () => undefined, onFailed });
+    await sending;
+    prepare.mockRestore();
+    expect(results).toEqual([{ result: 'deliveryFailed' }]);
+    expect(onFailed).toHaveBeenCalledOnce();
+    expect(prompts()).toHaveLength(1);
+    expect(posted('insert')).toEqual([{ type: 'insert', text: '指摘' }]);
+    finish();
+  });
+
+  it('担当が移った会話と、モードの選び直しが要る会話は、指摘の送り先に出さない（Issue #2718）', () => {
+    expect(chats.reviewSessions()).toHaveLength(1);
+    const refusal = vi.fn(() => '担当は別のCLIへ移りました');
+    Object.assign(chats, { takeoverOwners: { refusal } });
+    expect(chats.reviewSessions()).toEqual([]);
+    delete chats.takeoverOwners;
+    expect(chats.reviewSessions()).toHaveLength(1);
+    bridge.events?.update({
+      sessionId: 's',
+      update: { sessionUpdate: 'current_mode_update', currentModeId: '一覧に無いモード' },
+    });
+    expect(chats.reviewSessions()).toEqual([]);
+  });
+
   it('モデルを選んでいる間は、次のレビュー指摘を断る（Issue #2718）', async () => {
     let switched: (value: object) => void = () => undefined;
     replies({ 'session/set_model': () => new Promise((resolve) => (switched = resolve)) });
