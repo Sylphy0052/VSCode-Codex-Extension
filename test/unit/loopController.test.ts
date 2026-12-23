@@ -1081,6 +1081,31 @@ describe('LoopController（ゴール駆動、issue #892）', () => {
     expect(sent[1]).toContain('リフレッシュトークンを調べる');
   });
 
+  it.each([
+    ['release()より先に', true],
+    ['release()より後に', false],
+  ])(
+    'hold()の間の評価が%s終わっても、次の指示を1回だけ送る（Issue #2720）',
+    async (_name, first) => {
+      const sent: string[] = [];
+      let settle: (e: GoalEvaluation) => void = () => undefined;
+      const loop = new LoopController((t) => void sent.push(t));
+      loop.start(goalPlan(() => new Promise((resolve) => (settle = resolve))));
+      const evaluated = async () => {
+        settle(evaluation());
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      };
+      loop.hold();
+      await finishTurn(loop);
+      if (first) await evaluated();
+      else loop.release();
+      expect(sent).toHaveLength(1);
+      if (first) loop.release();
+      else await evaluated();
+      expect(sent).toHaveLength(2);
+    },
+  );
+
   it('Workerへ終了条件（<<LOOP_DONE>>の依頼）を付けない', async () => {
     const sent: string[] = [];
     const loop = new LoopController((t) => void sent.push(t));
