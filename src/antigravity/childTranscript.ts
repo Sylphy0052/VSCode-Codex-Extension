@@ -4,28 +4,36 @@ import type { ChildHistoryFailureCode } from '../provider/childHistoryTypes';
 import type { FileSystemPort } from '../session/ports';
 import { record, str, type Fields } from './acp';
 import { isConversationId } from './childId';
-import { canRead, folderOf, namesIn, readJson, type Budget, type ReadPorts } from './childRecords';
+import {
+  canRead,
+  folderOf,
+  listNames,
+  readJson,
+  type Budget,
+  type ReadPorts,
+} from './childRecords';
 
 /**
  * Antigravityの子（subagent）の会話の全文を、agyが残す記録から読む（Issue #2714）。
  *
  * 子は独立した会話で、`brain/<子>/.system_generated/logs/transcript_full.jsonl`に1行1手順で残る。
  * 親へ届いた連絡は`brain/<親>/.system_generated/messages/*.json`にあり、子の発言と照合する。
- * どちらも公開の仕様に無い形式なので、知らない形が1行でもあれば全体を読めないものとして断る。
+ * どちらも公開の仕様に無い形式なので、知らない形や種類の行が1つでもあれば、全体を読めないものとして断る。
  * 子が親の会話に属するかは、呼び出し側が確かめる。
  */
 
-/** 記録の大きさの上限。項目をすべてメモリへ載せるので、際限なく読まない。 */
-const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+/** 記録の大きさの上限。項目をすべてメモリへ載せ、ページごとに読み直すので、際限なく読まない。 */
+const MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
 const MAX_REPORT_FILES = 500;
 const MAX_REPORT_CHARS = 16 * 1024 * 1024;
 
 const LOG_FILE = 'transcript_full.jsonl';
 const SHORT_ID_LENGTH = 8;
 
-/** 子へ届いた連絡を、agyがモデルへ渡すときの形。 */
-const DELIVERED =
-  /<SYSTEM_MESSAGE>\n\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=([\s\S]*)\n<\/SYSTEM_MESSAGE>\s*$/u;
+/** 子へ届いた連絡を、agyがモデルへ渡すときの形。前置きの後に、この囲みが付く。 */
+const DELIVERED_OPEN = '<SYSTEM_MESSAGE>\n[Message] ';
+const DELIVERED_CLOSE = '\n</SYSTEM_MESSAGE>';
+const DELIVERED_HEAD = /^timestamp=\S+ sender=(\S+) priority=\S+ content=/u;
 const USER_REQUEST = /^<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/u;
 
 /** 引数の1つだけで何をしたかが分かるツールと、画面の見出しを決める項目の種類。 */
@@ -36,10 +44,19 @@ const SIMPLE_TOOLS: ReadonlyMap<string, { kind: string; arg: string }> = new Map
 ]);
 
 const RESULT_SUFFIX: Readonly<Record<string, string>> = {
+  DONE: '',
   ERROR: '（失敗）',
   CANCELED: '（取り消し）',
   RUNNING: '（実行中）',
 };
+
+/** 親への連絡として送った発言のID。ほかの発言は、同じ文でも親へは届いていない。 */
+const SENT_ID = /:call:\d+(?:#\d+)?$/u;
+
+/** この項目が、子がツールで送った連絡か。 */
+export function isSentMessage(itemId: string): boolean {
+  return SENT_ID.test(itemId);
+}
 
 export type AntigravityChildRead =
   | {
@@ -65,8 +82,12 @@ export async function readAntigravityChild(
   const logs = folderOf(brain, childId, 'logs');
   // フォルダーがほかの場所へのリンクなら読まない
   if ((await fs.realPath(logs)) !== logs) return unreadable;
-  const text = await fs.readRegularFile(join(logs, LOG_FILE), MAX_TRANSCRIPT_BYTES);
-  if (text === undefined) return unreadable;
+  const file = join(logs, LOG_FILE);
+  const text = await fs.readRegularFile(file, MAX_TRANSCRIPT_BYTES);
+  if (text === undefined) {
+    const size = (await fs.statLite?.(file))?.size ?? 0;
+    return size > MAX_TRANSCRIPT_BYTES ? { ok: false, code: 'tooLarge' } : unreadable;
+  }
   const items = parseChildTranscript(text, parentId);
   if (items === undefined) return { ok: false, code: 'format' };
   return { ok: true, items, ...(await readReports(fs, brain, parentId, childId)) };
@@ -79,26 +100,20 @@ async function readReports(
   childId: string,
 ): Promise<{ reports: string[]; isReportsComplete: boolean }> {
   const folder = folderOf(brain, parentId, 'messages');
-  const names = await namesIn(fs, folder);
+  const { names, isComplete } = await listNames(fs, folder);
   const budget: Budget = { left: MAX_REPORT_CHARS };
   const reports: string[] = [];
-  let isReportsComplete = names.length <= MAX_REPORT_FILES;
+  let isReportsComplete = isComplete && names.length <= MAX_REPORT_FILES;
   for (const name of names.slice(0, MAX_REPORT_FILES)) {
     const message =
       budget.left > 0 ? await readJson(fs, join(folder, `${name}.json`), budget) : undefined;
-    if (message === undefined) isReportsComplete = false;
-    else if (isFrom(message, childId)) reports.push(str(message.content));
+    if (typeof message?.sender !== 'string' || typeof message.content !== 'string') {
+      isReportsComplete = false;
+    } else if (message.sender === childId) {
+      reports.push(message.content);
+    }
   }
   return { reports, isReportsComplete };
-}
-
-/** 子が送った連絡か、子についてagyが送った連絡（手を空けた知らせなど）か。 */
-function isFrom(message: Fields, childId: string): boolean {
-  const sender = str(message.sender);
-  return (
-    sender === childId ||
-    (sender === 'system' && str(record(message.sourceMetadata).conversationId) === childId)
-  );
 }
 
 /** 記録を項目の列にする。知らない形なら`undefined`。 */
@@ -168,35 +183,53 @@ function parseStep(line: string): Step | undefined {
 function parseCalls(value: unknown): ToolCall[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const calls = value.map((call) => {
-    const { name, args } = record(call);
-    return { name: str(name), args: record(args) };
+    const { name, args = {} } = record(call);
+    const isKnown = str(name) !== '' && isObject(args);
+    return isKnown ? { name: str(name), args: record(args) } : undefined;
   });
-  return calls.every(({ name }) => name !== '') ? calls : undefined;
+  return calls.every((call) => call !== undefined) ? calls : undefined;
 }
 
+const isObject = (value: unknown): boolean =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** 確かめてある種類の行だけを項目にする。新しい種類には、公開してよい本文か分からないものがありうる。 */
 function itemsOf(step: Step, parentId: string): ChatItem[] | undefined {
-  switch (step.source) {
-    case 'USER_EXPLICIT':
+  const kind = `${step.source}/${step.type}`;
+  if (step.calls.length > 0 && kind !== 'MODEL/PLANNER_RESPONSE') return undefined;
+  switch (kind) {
+    case 'USER_EXPLICIT/USER_INPUT':
       return [itemOf(step.id, 'userMessage', USER_REQUEST.exec(step.content)?.[1] ?? step.content)];
-    case 'SYSTEM':
-      return [systemItem(step, parentId)];
-    case 'MODEL':
-      return step.type === 'PLANNER_RESPONSE' ? plannerItems(step, parentId) : [resultItem(step)];
+    case 'SYSTEM/SYSTEM_MESSAGE':
+      return [messageItem(step, parentId)];
+    case 'SYSTEM/CHECKPOINT':
+      // 会話の要約には子の思考が混ざりうるので、本文を載せない
+      return [itemOf(step.id, 'subAgentActivity', '', 'Antigravityが会話を要約')];
+    case 'MODEL/PLANNER_RESPONSE':
+      return plannerItems(step, parentId);
+    case 'MODEL/GENERIC':
+      return [resultItem(step)];
     default:
       return undefined;
   }
 }
 
 /** 親からの依頼と、それ以外の連絡。 */
-function systemItem(step: Step, parentId: string): ChatItem {
-  // 会話の要約など、連絡でない記録には子の思考が混ざりうるので、本文を載せない
-  if (step.type !== 'SYSTEM_MESSAGE') {
-    return itemOf(step.id, 'subAgentActivity', '', `Antigravityの記録（${step.type}）`);
-  }
-  const [, sender = '', body = step.content] = DELIVERED.exec(step.content) ?? [];
+function messageItem(step: Step, parentId: string): ChatItem {
+  const { sender, body } = deliveredOf(step.content) ?? { sender: '', body: step.content };
   if (sender === parentId) return itemOf(step.id, 'userMessage', body);
   const from = isConversationId(sender) ? `会話${shortId(sender)}` : 'Antigravity';
   return itemOf(step.id, 'subAgentActivity', body, `${from}からの連絡`);
+}
+
+/** 囲みの中の送り手と本文。長い本文でも、囲みを探すのは1回だけにする。 */
+function deliveredOf(content: string): { sender: string; body: string } | undefined {
+  const start = content.indexOf(DELIVERED_OPEN);
+  const text = content.trimEnd();
+  if (start < 0 || !text.endsWith(DELIVERED_CLOSE)) return undefined;
+  const inner = text.slice(start + DELIVERED_OPEN.length, -DELIVERED_CLOSE.length);
+  const head = DELIVERED_HEAD.exec(inner);
+  return head === null ? undefined : { sender: head[1] ?? '', body: inner.slice(head[0].length) };
 }
 
 function plannerItems(step: Step, parentId: string): ChatItem[] {
@@ -225,7 +258,12 @@ function callItem(id: string, { name, args }: ToolCall, parentId: string): ChatI
 /** ツールの結果。記録には、どの呼出しの結果かが無いので、呼出しとは結び付けずに並べる。 */
 function resultItem(step: Step): ChatItem {
   const text = [step.content, step.error].filter((t) => t !== '').join('\n');
-  return itemOf(step.id, 'mcpToolCall', text, `結果${RESULT_SUFFIX[step.status] ?? ''}`);
+  return itemOf(
+    step.id,
+    'mcpToolCall',
+    text,
+    `結果${RESULT_SUFFIX[step.status] ?? `（${step.status}）`}`,
+  );
 }
 
 const shortId = (id: string): string => id.slice(0, SHORT_ID_LENGTH);

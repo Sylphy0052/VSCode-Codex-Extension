@@ -9,6 +9,7 @@ import { CHOICE_TIMEOUT_MS, LAUNCH_TIMEOUT_MS } from '../../src/antigravity/laun
 import { loginHint, type State } from '../../src/antigravity/protocol';
 import { resolveSidebarSettings } from '../../src/antigravity/sidebar';
 import { AutoModelStore } from '../../src/autoModelStore';
+import { nodeFileSystem } from '../../src/session/nodeFileSystem';
 
 const bridge = vi.hoisted(() => ({
   trusted: true,
@@ -1153,6 +1154,66 @@ describe('一覧から読む子の会話の全文（Issue #2714）', () => {
     await expect(read(STRANGER)).resolves.toEqual(denied);
     await expect(read(CHILD, { cwd: 'other' })).resolves.toEqual(denied);
     await expect(read(CHILD, { threadId: STRANGER })).resolves.toEqual(denied);
+  });
+
+  it('起動の記録で結び付いた子は、操作がまだ無くても読む', async () => {
+    const LAUNCH = '00000012-0000-4000-8000-000000000000';
+    const put = async (owner: string, name: string, file: string, value: object) => {
+      const dir = join(home, '.gemini/antigravity-cli/brain', owner, '.system_generated', name);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, `${file}.json`), JSON.stringify(value));
+    };
+    await put(PARENT, 'subagents', STRANGER, {
+      conversationId: STRANGER,
+      state: 'SUBAGENT_STATE_ALIVE',
+    });
+    await put(STRANGER, 'messages', LAUNCH, {
+      sender: PARENT,
+      timestamp: '2026-12-23T00:00:00Z',
+      sourceMetadata: { tool: { toolCall: { id: LAUNCH } } },
+    });
+    await expect(read(STRANGER)).resolves.toEqual(denied);
+    bridge.events?.update({
+      sessionId: PARENT,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: LAUNCH,
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { Prompt: 'p', Role: 'r', TypeName: 'research' },
+      },
+    });
+    await expect(read(STRANGER)).resolves.toMatchObject({
+      ok: true,
+      items: [{ text: `${STRANGER}の発言` }],
+    });
+  });
+
+  it('断るときは子の記録を開かず、同じ子の同時の要求では1回だけ開く', async () => {
+    const open = vi.spyOn(nodeFileSystem, 'readRegularFile');
+    const opened = (childId: string) =>
+      open.mock.calls.filter(([file]) => file.includes(childId) && file.endsWith('.jsonl'));
+    try {
+      await expect(read(STRANGER)).resolves.toEqual(denied);
+      expect(opened(STRANGER)).toHaveLength(0);
+      const [first, second] = await Promise.all([read(), read()]);
+      expect(first).toMatchObject({ ok: true });
+      expect(second).toEqual(first);
+      expect(opened(CHILD)).toHaveLength(1);
+      await read();
+      expect(opened(CHILD)).toHaveLength(2);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('読んでいる間に別の会話へ切り替わったら、本文を返さない', async () => {
+    const [tab] = (chats as unknown as { tabs: Set<{ sessionId: string }> }).tabs;
+    const reading = read();
+    if (tab === undefined) throw new Error('タブが無い');
+    tab.sessionId = STRANGER;
+    await expect(reading).resolves.toEqual(denied);
   });
 
   it('作業フォルダーの信頼が外れたら、例外にせず断る', async () => {

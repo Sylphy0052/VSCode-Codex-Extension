@@ -75,6 +75,8 @@ export function applyChildHistoryReply(
       ...page.coverage,
       // 末尾側は、最初に読んだ範囲のまま保つ（古い方へ足しても新しい側は変わらない）
       end: previous === undefined ? page.coverage.end : previous.end,
+      // 照合が一部だけのページが1つでも残っていれば、注意書きを消さない
+      ...(previous?.originIncomplete === true ? { originIncomplete: true } : {}),
     },
     nextCursor: page.nextCursor,
     notice: undefined,

@@ -25,6 +25,7 @@ export const CHILD_HISTORY_REASONS = {
   failed: '子の記録を読み取れませんでした。しばらくして再試行してください',
   unsupported: 'このCLIは子の全文の読み取りに対応していません',
   unreadable: '子の記録を読めません（記録が無いか、読み取りを許されていません）',
+  tooLarge: '子の記録が大きすぎるため読めません',
   format: '子の記録が、確かめてある形式と違うため読めません（CLIの更新で変わった可能性があります）',
 } as const;
 
@@ -36,6 +37,7 @@ export const FAILURE_CODES: readonly ChildHistoryFailureCode[] = [
   'failed',
   'unsupported',
   'unreadable',
+  'tooLarge',
   'format',
 ];
 

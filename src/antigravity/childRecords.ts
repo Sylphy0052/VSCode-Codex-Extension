@@ -211,14 +211,29 @@ export function folderOf(brain: string, conversationId: string, name: string): s
   return join(brain, conversationId, '.system_generated', name);
 }
 
-/** フォルダー直下の`<ID>.json`のID。フォルダーがほかの場所へのリンクなら読まない。 */
-export async function namesIn(fs: ReadPorts, folder: string): Promise<string[]> {
-  if ((await fs.realPath(folder)) !== folder) return [];
-  return ((await fs.listDirectory(folder)) ?? [])
+/** フォルダー直下の`<ID>.json`のID。読めなければ空にする。 */
+async function namesIn(fs: ReadPorts, folder: string): Promise<string[]> {
+  return (await listNames(fs, folder)).names;
+}
+
+/**
+ * フォルダー直下の`<ID>.json`のID。`isComplete`は、すべて挙げられたか。
+ * フォルダーがまだ無いのは正常で、ほかの場所へのリンクか一覧を取れないときだけ偽にする。
+ */
+export async function listNames(
+  fs: ReadPorts,
+  folder: string,
+): Promise<{ names: string[]; isComplete: boolean }> {
+  const real = await fs.realPath(folder);
+  if (real === undefined) return { names: [], isComplete: true };
+  const files = real === folder ? await fs.listDirectory(folder) : undefined;
+  if (files === undefined) return { names: [], isComplete: false };
+  const names = files
     .filter((name) => name.endsWith(JSON_SUFFIX))
     .map((name) => name.slice(0, -JSON_SUFFIX.length))
     .filter(isConversationId)
     .sort();
+  return { names, isComplete: true };
 }
 
 export async function readJson(

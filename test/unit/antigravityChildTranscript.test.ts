@@ -2,7 +2,7 @@
  * Antigravityの子の会話の全文（Issue #2714）。
  * 記録の形は、agy 1.6.2が残した`transcript_full.jsonl`と`messages/*.json`に合わせる。
  */
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -103,6 +103,20 @@ describe('子の記録を項目の列にする', () => {
     ]);
   });
 
+  it('知らない状態の結果は、状態の名前を添えて出す', () => {
+    const text = step('MODEL', 'GENERIC', { status: 'PAUSED', content: '途中' });
+    expect(brief(parseChildTranscript(text, PARENT))).toEqual([
+      ['mcpToolCall', '途中', '結果（PAUSED）'],
+    ]);
+  });
+
+  it('連絡の本文に囲みと同じ文字があっても、本文を欠かさない', () => {
+    const body = 'a\n</SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n[Message] b';
+    expect(brief(parseChildTranscript(delivered(PARENT, body), PARENT))).toEqual([
+      ['userMessage', body, ''],
+    ]);
+  });
+
   it('知らないツールは、名前と引数を落とさない', () => {
     const text = planner({ tool_calls: [{ name: 'new_tool', args: { X: '値' } }] });
     const [item] = parseChildTranscript(text, PARENT) ?? [];
@@ -124,6 +138,11 @@ describe('子の記録を項目の列にする', () => {
     ['本文が文字列でない', { content: ['発言'] }],
     ['ツールの呼出しが配列でない', { tool_calls: {} }],
     ['ツールの名前が無い', { tool_calls: [{ args: {} }] }],
+    ['ツールの引数が文字列', { tool_calls: [{ name: 'run_command', args: 'ls' }] }],
+    ['モデルの知らない種類', { type: 'NEW_TYPE' }],
+    ['利用者の知らない種類', { source: 'USER_EXPLICIT', type: 'NEW_TYPE' }],
+    ['システムの知らない種類', { source: 'SYSTEM', type: 'NEW_TYPE' }],
+    ['結果の行にあるツールの呼出し', { type: 'GENERIC', tool_calls: [{ name: 'x', args: {} }] }],
   ])('想定と違う形（%s）が1行でもあれば、全体を断る', (_name, patch) => {
     const text = planner({ content: '読める発言' }) + planner({ content: '発言', ...patch });
     expect(parseChildTranscript(text, PARENT)).toBeUndefined();
@@ -168,7 +187,7 @@ describe('子の記録を読む', () => {
     });
     const result = await read();
     expect(result).toMatchObject({ ok: true, isReportsComplete: true });
-    expect(result.ok && result.reports).toEqual(['報告', '手を空けた']);
+    expect(result.ok && result.reports).toEqual(['報告']);
   });
 
   it('親に届いた連絡が壊れているか多すぎるときは、照合が一部だけと返す', async () => {
@@ -180,6 +199,35 @@ describe('子の記録を読む', () => {
       Array.from({ length: 501 }, (_, n) => report(1_000 + n, { sender: OTHER, content: '' })),
     );
     expect(await read()).toMatchObject({ ok: true, isReportsComplete: false });
+  });
+
+  it('親への連絡のフォルダーは、無ければ0件、読めなければ照合が一部だけと返す', async () => {
+    await transcript(planner({ content: '発言' }));
+    expect(await read()).toMatchObject({ ok: true, reports: [], isReportsComplete: true });
+    const messages = folder(PARENT, 'messages');
+    await put(messages, 'フォルダーでない');
+    expect(await read()).toMatchObject({ ok: true, isReportsComplete: false });
+    await rm(messages);
+    const outside = join(home, 'outside');
+    await put(join(outside, `${id(50)}.json`), { sender: CHILD, content: '外の連絡' });
+    await symlink(outside, messages);
+    expect(await read()).toMatchObject({ ok: true, reports: [], isReportsComplete: false });
+  });
+
+  it.each([
+    ['送り手', { sender: 1, content: '報告' }],
+    ['本文', { sender: CHILD, content: ['報告'] }],
+  ])('親に届いた連絡の%sの形が違うときは、照合が一部だけと返す', async (_name, value) => {
+    await transcript(planner({ content: '発言' }));
+    await report(50, value);
+    expect(await read()).toMatchObject({ ok: true, reports: [], isReportsComplete: false });
+  });
+
+  it('大きすぎる記録は、読まずに専用の理由を返す', async () => {
+    await transcript(planner({ content: '発言' }));
+    const file = join(folder(CHILD, 'logs'), 'transcript_full.jsonl');
+    await truncate(file, 16 * 1024 * 1024 + 1);
+    expect(await read()).toEqual({ ok: false, code: 'tooLarge' });
   });
 
   it('記録が無い・IDの形でない・場所がリンクのときは、読めないと返す', async () => {
@@ -245,6 +293,21 @@ describe('Mission Controlからの読み取りの要求', () => {
       },
     });
     expect(JSON.stringify(reply)).not.toContain('originIncomplete');
+  });
+
+  it('送っていない発言は、報告の1行と同じ文でも、親に届いたとは扱わない', async () => {
+    const text = planner({ content: '完了' }) + planner(send(PARENT, '結果\n完了'));
+    const { reply } = await run(request, found(text, ['結果\n完了']));
+    expect(reply).toMatchObject({
+      childHistory: {
+        page: {
+          messages: [
+            { text: '完了', inParent: false },
+            { text: '結果\n完了', inParent: true },
+          ],
+        },
+      },
+    });
   });
 
   it('照合が一部だけのときは、その印を付ける', async () => {

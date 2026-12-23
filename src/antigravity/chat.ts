@@ -1337,8 +1337,19 @@ class Chat implements ActiveComposerTarget {
     return this.turnLog.source(await this.childRecords.read(this.sessionId));
   }
 
-  /** この会話の子の全文（Issue #2714）。読む前と後に、この会話の子かを確かめる。 */
-  async readChild(childId: string): Promise<AntigravityChildRead> {
+  private readonly childReads = new Map<string, Promise<AntigravityChildRead>>();
+
+  /** この会話の子の全文（Issue #2714）。同じ子を読んでいる間の要求は、その結果を共有する。 */
+  readChild(childId: string): Promise<AntigravityChildRead> {
+    const running = this.childReads.get(childId);
+    if (running !== undefined) return running;
+    const read = this.readChildOnce(childId).finally(() => this.childReads.delete(childId));
+    this.childReads.set(childId, read);
+    return read;
+  }
+
+  /** 読む前と後に、この会話の子かを確かめる。 */
+  private async readChildOnce(childId: string): Promise<AntigravityChildRead> {
     const { sessionId } = this;
     // 信頼が外れたときも例外にせず`denied`で返し、画面に表示済みの本文を閉じさせる
     const isOwn = async (): Promise<boolean> =>
