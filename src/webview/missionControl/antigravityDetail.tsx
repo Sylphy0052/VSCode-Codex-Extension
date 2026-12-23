@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Bridge, ReplyResult } from './bridge';
+import { AntigravityConversation } from './antigravityConversation';
 import { AutoModelRow } from './autoModelRow';
 import { BROWSER_UNAVAILABLE_REASON } from './browserLimits';
 import { CapabilitiesSection } from './capabilitiesSection';
@@ -300,7 +301,12 @@ export function AntigravityDetail(props: {
           {error}
         </p>
       )}
-      <p class="notice">応答の本文、承認、質問への回答はタブで扱います。</p>
+      <p class="notice">承認と質問への回答はタブで扱います。</p>
+      <AntigravityConversation
+        key={'conversation-' + session.key}
+        session={session}
+        bridge={bridge}
+      />
       <CapabilitiesSection
         sessionKey={session.key}
         load={() => bridge.antigravityCapabilities(session)}

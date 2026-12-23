@@ -154,6 +154,8 @@ export interface McAntigravityTab {
   isStopping: boolean;
   /** 応答の停止を待って送る、割り込みの指示があるか（Issue #2400）。 */
   hasInterrupt: boolean;
+  /** やり取りが変わるたびに増える値（Issue #2712）。画面を隠していた間の変化を見つけるのに使う。 */
+  turnsRevision: number;
   /** モデルの自動選択（Issue #2426）。無ければこの会話で使えない。 */
   autoModel?: McAutoModel | undefined;
   /** 会話に追加したリポジトリ（Issue #2420）。無ければこの会話で追加できない。 */
@@ -1544,6 +1546,10 @@ export type McHostMessage =
       antigravityModels?: McAntigravityModel[] | undefined;
       /** `antigravityCapabilities`の応答（Issue #2404）。 */
       capabilities?: CapabilitiesView | undefined;
+      /** `antigravityTurns`の応答（Issue #2712）。範囲の意味は`controlResult`と同じ。 */
+      turns?: McTurn[] | undefined;
+      turnStart?: number | undefined;
+      turnTotal?: number | undefined;
       /** `localServer`の応答: 操作の後の状態（Issue #2435）。結果の説明は`message`。 */
       server?: McLocalServer | undefined;
       preview?: McPresetPreview | undefined;
@@ -1854,6 +1860,15 @@ export type McWebviewMessage =
   | ({ type: 'antigravityControl'; seq: number } & McAntigravityControl)
   /** Antigravityの会話で使えるスキル・MCPを聞く（Issue #2404）。 */
   | { type: 'antigravityCapabilities'; seq: number; threadId: string; cwd: string }
+  /** Antigravityの会話のやり取りを読む（Issue #2712）。 */
+  | {
+      type: 'antigravityTurns';
+      seq: number;
+      threadId: string;
+      cwd: string;
+      limit: number;
+      before?: number | undefined;
+    }
   /** 閉じる・archive・delete（Issue #2149の1）。複数選択はまとめて1件で送る。 */
   | { type: 'lifecycle'; seq: number; op: McLifecycleOp; targets: McTarget[] }
   /** 履歴の一覧を取り寄せる（Issue #2149の3）。絞り込みはwebviewで行う。 */

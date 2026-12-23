@@ -62,6 +62,8 @@ const TYPE_POLICY = {
   antigravityControl: 'allow',
   // 読むだけ。スキル・MCPの名前と状態を返す（Issue #2404）
   antigravityCapabilities: 'allow',
+  // 会話のやり取りを読むだけ。Claude Code・Codexの`recentTurns`と同じく許可する（Issue #2712）
+  antigravityTurns: 'allow',
   openSession: 'allow',
   historyOpen: 'allow',
   historySearch: 'allow',
