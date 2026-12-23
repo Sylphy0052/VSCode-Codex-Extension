@@ -54,6 +54,12 @@ export const VERIFIED_AGYS: readonly VerifiedAgy[] = [
     size: 369_959_912,
     sha256: '93a2c733b736b700109b4efe9455e553fd97727d69f3dd3974cda0229b899a57',
   },
+  {
+    version: '1.6.2',
+    platform: 'linux-x64',
+    size: 374_969_320,
+    sha256: 'd44ab3fb5911bb0d5cf11ec64b53c6bb5f53d2958b01431c99ab3c3750052fab',
+  },
 ];
 
 export function currentPlatform(): string {
