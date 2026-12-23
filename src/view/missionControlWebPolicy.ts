@@ -64,6 +64,8 @@ const TYPE_POLICY = {
   antigravityCapabilities: 'allow',
   // 会話のやり取りを読むだけ。Claude Code・Codexの`recentTurns`と同じく許可する（Issue #2712）
   antigravityTurns: 'allow',
+  // 子の会話を読むだけ。Claude Code・Codexの`childHistory`と同じく許可する（Issue #2714）
+  antigravityChildHistory: 'allow',
   openSession: 'allow',
   historyOpen: 'allow',
   historySearch: 'allow',

@@ -69,6 +69,7 @@ import { confirmGoal } from './goal';
 import { restoreEdit } from './restore';
 import { AntigravityRestoreTrack, forkAtMeta, verifiedState } from './restoreTrack';
 import { AntigravityChildRecords } from './childRecords';
+import { readAntigravityChild, type AntigravityChildRead } from './childTranscript';
 import { nodeFileSystem } from '../session/nodeFileSystem';
 import { AntigravityTurnLog, type AntigravityTurnSource } from './turnLog';
 import { WorkspaceCheckpoints } from '../chat/workspaceCheckpoints';
@@ -638,6 +639,20 @@ export class AntigravityChats {
     const tab = [...this.tabs].find((t) => t.cwd === cwd && t.sessionId === threadId);
     if (!tab) throw new Error('この会話のタブが見つかりません。閉じていないか確かめてください。');
     return tab.turnSource();
+  }
+  /** 一覧から、子の会話の全文を読む（Issue #2714）。読んでいる間にタブが閉じたら本文を返さない。 */
+  async childFromList({
+    threadId,
+    cwd,
+    childId,
+  }: Pick<McAntigravityControl, 'threadId' | 'cwd'> & {
+    childId: string;
+  }): Promise<AntigravityChildRead> {
+    const find = (): Chat | undefined =>
+      [...this.tabs].find((t) => t.cwd === cwd && t.sessionId === threadId);
+    const tab = find();
+    const read = await tab?.readChild(childId);
+    return read === undefined || find() !== tab ? { ok: false, code: 'denied' } : read;
   }
   getActiveComposerTarget() {
     return [...this.tabs].sort((a, b) => b.activeSequence - a.activeSequence)[0];
@@ -1320,6 +1335,35 @@ class Chat implements ActiveComposerTarget {
     check(this.cwd);
     if (!this.turnLog.hasLaunches) return this.turnLog.source();
     return this.turnLog.source(await this.childRecords.read(this.sessionId));
+  }
+
+  private readonly childReads = new Map<string, Promise<AntigravityChildRead>>();
+
+  /** この会話の子の全文（Issue #2714）。同じ子を読んでいる間の要求は、その結果を共有する。 */
+  readChild(childId: string): Promise<AntigravityChildRead> {
+    const running = this.childReads.get(childId);
+    if (running !== undefined) return running;
+    const read = this.readChildOnce(childId).finally(() => this.childReads.delete(childId));
+    this.childReads.set(childId, read);
+    return read;
+  }
+
+  /** 読む前と後に、この会話の子かを確かめる。 */
+  private async readChildOnce(childId: string): Promise<AntigravityChildRead> {
+    const { sessionId } = this;
+    // 信頼が外れたときも例外にせず`denied`で返し、画面に表示済みの本文を閉じさせる
+    const isOwn = async (): Promise<boolean> =>
+      trusted(this.cwd) &&
+      this.sessionId === sessionId &&
+      this.turnLog.hasChild(childId, await this.childRecords.read(sessionId));
+    if (!(await isOwn())) return { ok: false, code: 'denied' };
+    const read = await readAntigravityChild(
+      nodeFileSystem,
+      this.childRecords.home,
+      sessionId,
+      childId,
+    );
+    return (await isOwn()) ? read : { ok: false, code: 'denied' };
   }
 
   /** 会話で使えるスキル・MCPの一覧（Issue #2404）。CLIへは問い合わせず、控えた材料と設定から作る。 */

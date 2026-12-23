@@ -107,6 +107,15 @@ export class AntigravityTurnLog {
     };
   }
 
+  /** この会話の子か。`source`が一覧に出す子だけを通す。 */
+  hasChild(childId: string, links: ChildLinks): boolean {
+    return this.source(links).items.some(
+      (item) =>
+        item.parentToolUseId === childId ||
+        item.agents?.some((agent) => agent.threadId === childId) === true,
+    );
+  }
+
   /** 起動した子。対応が分からない間は、起動の呼出しのIDで1件として出し、ほかの子と結び付けない。 */
   private childOf(launch: ChatItem, links: ChildLinks): CollabAgentRef {
     const link = links.get(launch.id.slice(ITEM_PREFIX.length));

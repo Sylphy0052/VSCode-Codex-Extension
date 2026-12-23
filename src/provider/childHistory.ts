@@ -95,6 +95,11 @@ export interface ChildParentView {
   itemIds: ReadonlySet<string>;
   /** 親側でこの子を起動した項目（root）の本文。 */
   rootTexts: readonly string[];
+  /**
+   * 発言が親に届いたかを、CLIの記録から直接決められるときの判定。渡すと`rootTexts`とは照合しない。
+   * `text`は切り詰める前の本文。
+   */
+  isDelivered?: (item: ChatItem, text: string) => boolean;
 }
 
 export const NO_PARENT: ChildParentView = { itemIds: new Set(), rootTexts: [] };
@@ -126,7 +131,7 @@ function assignIds(items: readonly ChatItem[]): Eligible[] {
 }
 
 /** 行ごとに前後の空白を落とし、空行を除く。 */
-function comparableLines(text: string): string {
+export function comparableLines(text: string): string {
   return text
     .split('\n')
     .map((line) => line.trim())
@@ -154,7 +159,7 @@ function toMessage(entry: Eligible, parent: ChildParentView): ChildHistoryMessag
       id: entry.id,
       role: item.kind === 'userMessage' ? 'user' : 'agent',
       ...capped,
-      inParent: appearsIn(parent.rootTexts, full),
+      inParent: parent.isDelivered?.(item, full) ?? appearsIn(parent.rootTexts, full),
     };
   }
   if (item.kind === 'fileChange') {
@@ -209,7 +214,7 @@ export function childHistoryPage(
     end = at;
   }
   const comparable: ChildParentView = {
-    itemIds: parent.itemIds,
+    ...parent,
     rootTexts: parent.rootTexts.map(comparableLines),
   };
   const messages: ChildHistoryMessage[] = [];

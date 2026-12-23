@@ -616,6 +616,83 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(asked()).toHaveLength(3);
   });
 
+  it('子の全文を開き、親に届いた発言を区別し、読めなくなったら本文を閉じる（Issue #2714）', async () => {
+    const d = await openList();
+    await d.select('タブの会話');
+    await d.deliver({
+      type: 'reply',
+      seq: d.posted.filter((m) => m.type === 'antigravityTurns')[0]?.seq,
+      ok: true,
+      turns: [
+        {
+          role: 'tool',
+          text: '',
+          title: '子の起動: 調査',
+          children: [{ id: 'child-1', eventId: 'e1', root: true, status: 'completed' }],
+        },
+      ],
+      turnStart: 0,
+      turnTotal: 1,
+    });
+    const press = async (selector: string, text = ''): Promise<void> => {
+      const found = [...d.document.querySelectorAll<HTMLElement>(selector)].find((b) =>
+        b.textContent?.includes(text),
+      );
+      if (found === undefined) throw new Error(`${selector} ${text}が無い`);
+      found.click();
+      await tick();
+    };
+    const asked = (): Posted[] => d.posted.filter((m) => m.type === 'antigravityChildHistory');
+    const answer = (childHistory: object): Promise<void> =>
+      d.deliver({ type: 'reply', seq: asked().at(-1)?.seq, ok: true, childHistory });
+    await press('.child-activity-open');
+    await press('.child-history-open');
+    expect(asked()).toMatchObject([{ threadId: 'a1', cwd: '/w/app', childId: 'child-1' }]);
+
+    const message = (id: string, role: string, inParent: boolean) => ({
+      id,
+      role,
+      text: `本文${id}`,
+      truncated: false,
+      inParent,
+    });
+    await answer({
+      ok: true,
+      page: {
+        messages: [
+          message('1', 'user', false),
+          message('2', 'agent', false),
+          message('3', 'agent', true),
+        ],
+        coverage: {
+          start: 0,
+          end: 3,
+          total: 3,
+          omittedReasoning: 0,
+          requestMissing: false,
+          originIncomplete: true,
+        },
+      },
+    });
+    const rows = (): (string | undefined)[][] =>
+      [...d.document.querySelectorAll('[data-child-message]')].map((row) => [
+        row.querySelector('.turn-text')?.textContent ?? undefined,
+        row.querySelector('.child-history-origin')?.textContent ?? undefined,
+      ]);
+    expect(rows()).toEqual([
+      ['本文1', undefined],
+      ['本文2', '子の記録だけ'],
+      ['本文3', '親に届いた発言'],
+    ]);
+    const dialog = (): string => d.document.querySelector('[role="dialog"]')?.textContent ?? '';
+    expect(dialog()).toContain('親に届いた連絡の一部を読めない');
+
+    await press('[role="dialog"] button', '最新を読み直す');
+    await answer({ ok: false, code: 'denied', reason: '読めない理由' });
+    expect(rows()).toEqual([]);
+    expect(dialog()).toContain('読めない理由');
+  });
+
   it('やり取りを読めなかった理由を出す（Issue #2712）', async () => {
     const d = await openList();
     await d.select('タブの会話');

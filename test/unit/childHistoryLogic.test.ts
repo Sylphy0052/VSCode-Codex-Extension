@@ -45,6 +45,23 @@ describe('applyChildHistoryReply', () => {
     expect(next.nextCursor).toBe('m6');
   });
 
+  it.each([
+    [true, false],
+    [false, true],
+  ])('照合が一部だけの範囲が残る間は、続きを読んでも印を保つ（前%s・後%s）', (before, after) => {
+    const page = (ids: string[], start: number, isPartial: boolean): ChildHistoryResult => {
+      const result = okPage(ids, start, start + 1);
+      if (!result.ok || !isPartial) return result;
+      const coverage = { ...result.page.coverage, originIncomplete: true };
+      return { ok: true, page: { ...result.page, coverage } };
+    };
+    const first = applyChildHistoryReply(EMPTY_CHILD_HISTORY, 'latest', page(['m9'], 9, before));
+    const next = applyChildHistoryReply(first, 'older', page(['m8'], 8, after));
+    expect(next.coverage?.originIncomplete).toBe(true);
+    const latest = applyChildHistoryReply(next, 'latest', page(['m9'], 9, false));
+    expect(latest.coverage?.originIncomplete).toBeUndefined();
+  });
+
   it('先頭まで届けばnextCursorが消える', () => {
     const next = applyChildHistoryReply(loaded, 'older', okPage(['m0'], 0, 1));
     expect(next.nextCursor).toBeUndefined();

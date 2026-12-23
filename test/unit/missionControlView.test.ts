@@ -664,6 +664,37 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     view.dispose();
   });
 
+  it('一覧からのAntigravityの子の全文は、会話と子を渡して読み、口が無ければ断る（Issue #2714）', async () => {
+    const antigravityChild = vi.fn(async () => ({ ok: false, code: 'tooLarge' }));
+    const replyOf = async (host: object): Promise<unknown> => {
+      const view = new MissionControlViewManager(
+        () => snapshot(0),
+        vi.fn(),
+        Uri.file('/ext') as never,
+        log,
+        undefined,
+        host as never,
+      );
+      view.show();
+      const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+      const request = { threadId: 's', cwd: '/repo', childId: 'c', limit: 50, seq: 1 };
+      panel.webview.simulateMessage({ type: 'antigravityChildHistory', ...request });
+      const reply = () => panel.webview.sent.find((m) => (m as { type?: string }).type === 'reply');
+      await vi.waitFor(() => expect(reply()).toBeDefined());
+      view.dispose();
+      return reply();
+    };
+    expect(await replyOf({ antigravityChild })).toMatchObject({
+      seq: 1,
+      ok: true,
+      childHistory: { ok: false, code: 'tooLarge', reason: expect.stringContaining('大きすぎる') },
+    });
+    expect(antigravityChild).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 's', cwd: '/repo', childId: 'c' }),
+    );
+    expect(await replyOf({})).toMatchObject({ seq: 1, ok: false });
+  });
+
   it('usageHistory: 作業履歴から組んだ推移を返し、読めなければ理由を返す（Issue #2176）', async () => {
     const history = { since: 0, until: 1, days: ['2026-11-26'], series: [] };
     const load = vi.fn().mockResolvedValueOnce(history).mockRejectedValueOnce(new Error('EIO'));

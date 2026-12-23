@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { FileSystemPort } from '../session/ports';
 import { record, str, type Fields } from './acp';
 import { isConversationId } from './childId';
@@ -50,7 +50,7 @@ interface Message {
   readonly isIdleNotice: boolean;
 }
 
-type ReadPorts = FileSystemPort &
+export type ReadPorts = FileSystemPort &
   Required<Pick<FileSystemPort, 'listDirectory' | 'realPath' | 'readRegularFile'>>;
 
 /** フォルダーの連絡。`isComplete`は、すべて読めたか。 */
@@ -60,11 +60,11 @@ interface Inbox {
 }
 
 /** 1回の読み取りで、あと何文字読めるか。 */
-interface Budget {
+export interface Budget {
   left: number;
 }
 
-function canRead(fs: FileSystemPort): fs is ReadPorts {
+export function canRead(fs: FileSystemPort): fs is ReadPorts {
   return (
     fs.listDirectory !== undefined && fs.realPath !== undefined && fs.readRegularFile !== undefined
   );
@@ -79,7 +79,7 @@ export class AntigravityChildRecords {
   constructor(
     private readonly fs: FileSystemPort,
     /** agyが使うHOME。ローカルの会話では隔離HOME。 */
-    private readonly home: string,
+    readonly home: string,
     /** 結び付けられない子や読めない連絡を知らせる。agyの記録の形が変わると起きる。 */
     private readonly warn: (message: string) => void = () => undefined,
   ) {}
@@ -207,21 +207,44 @@ function messageOf(value: Fields | undefined): Message | undefined {
   };
 }
 
-function folderOf(brain: string, conversationId: string, name: string): string {
+export function folderOf(brain: string, conversationId: string, name: string): string {
   return join(brain, conversationId, '.system_generated', name);
 }
 
-/** フォルダー直下の`<ID>.json`のID。フォルダーがほかの場所へのリンクなら読まない。 */
+/** フォルダー直下の`<ID>.json`のID。読めなければ空にする。 */
 async function namesIn(fs: ReadPorts, folder: string): Promise<string[]> {
-  if ((await fs.realPath(folder)) !== folder) return [];
-  return ((await fs.listDirectory(folder)) ?? [])
+  return (await listNames(fs, folder)).names;
+}
+
+/**
+ * フォルダー直下の`<ID>.json`のID。`isComplete`は、すべて挙げられたか。
+ * フォルダーがまだ無いのは正常で、リンクのときと、有無や中身を確かめられないときだけ偽にする。
+ */
+export async function listNames(
+  fs: ReadPorts,
+  folder: string,
+): Promise<{ names: string[]; isComplete: boolean }> {
+  const real = await fs.realPath(folder);
+  if (real === undefined) {
+    // 行き先の無いリンクも`undefined`になるので、名前が無いことまで確かめる
+    const siblings = await fs.listDirectory(dirname(folder));
+    return { names: [], isComplete: siblings?.includes(basename(folder)) === false };
+  }
+  const files = real === folder ? await fs.listDirectory(folder) : undefined;
+  if (files === undefined) return { names: [], isComplete: false };
+  const names = files
     .filter((name) => name.endsWith(JSON_SUFFIX))
     .map((name) => name.slice(0, -JSON_SUFFIX.length))
     .filter(isConversationId)
     .sort();
+  return { names, isComplete: true };
 }
 
-async function readJson(fs: ReadPorts, file: string, budget?: Budget): Promise<Fields | undefined> {
+export async function readJson(
+  fs: ReadPorts,
+  file: string,
+  budget?: Budget,
+): Promise<Fields | undefined> {
   const text = await fs.readRegularFile(file, MAX_FILE_BYTES);
   if (text === undefined) return undefined;
   if (budget !== undefined) budget.left -= text.length;
