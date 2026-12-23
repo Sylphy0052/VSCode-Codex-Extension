@@ -7,6 +7,7 @@ import { MAX_IMAGE_BYTES, mediaTypeForPath } from '../provider/imageRefs';
 import { SUPPORTED_MEDIA_TYPES } from '../provider/attachments';
 import { MAX_CONVERSATION_IMAGE_BYTES, record, rows, str, type Fields } from './acp';
 import { MAX_EDIT_BYTES, type EditSnapshot } from './restore';
+import { childIdOf } from './childId';
 import type { Event } from './protocol';
 
 export function toolText(tool: Fields) {
@@ -85,6 +86,9 @@ export class ConversationContent {
     return refs;
   }
   private readonly tools = new Map<string, string>();
+  /** 最後に届いた発言のIDと、その後に子の操作が届いたか。 */
+  private messageId = '';
+  private hasChildSince = false;
   constructor(private readonly post: (e: Event) => void) {}
   update(u: Fields, replay = false) {
     const kind = u.sessionUpdate;
@@ -94,6 +98,11 @@ export class ConversationContent {
       kind === 'user_message_chunk' ||
       kind === 'agent_thought_chunk'
     ) {
+      const messageId = str(u.messageId);
+      // 子の操作では区切らないので、その間に始まった別の発言はここで区切る
+      if (this.hasChildSince && messageId !== this.messageId) this.post({ type: 'end' });
+      this.messageId = messageId;
+      this.hasChildSince = false;
       if (block.type === 'image') {
         this.image(block);
         return;
@@ -113,7 +122,10 @@ export class ConversationContent {
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       const id = str(u.toolCallId);
       if (str(u.title)) this.tools.set(id, str(u.title));
-      this.post({ type: 'end' });
+      // 子の操作は、親の発言の途中にも届く。親の発言を区切らず、失敗も親のエラーにしない
+      const isChild = childIdOf(id) !== undefined;
+      if (isChild) this.hasChildSince = true;
+      else this.post({ type: 'end' });
       const edits = !replay && u.status !== 'failed' ? this.snapshots(u) : [];
       const title = this.tools.get(id);
       this.post({
@@ -122,12 +134,13 @@ export class ConversationContent {
         text: toolText({ ...u, title }) || id,
         ...(title ? { title } : {}),
         ...(edits.length ? { edits } : {}),
+        ...(isChild ? { isChild } : {}),
       });
       for (const c of rows(u.content)) {
         const b = record(c.content);
         if (b.type === 'image') this.image(b);
       }
-      if (!replay && u.status === 'failed')
+      if (!replay && !isChild && u.status === 'failed')
         this.post({
           type: 'error',
           text:

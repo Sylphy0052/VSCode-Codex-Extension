@@ -48,11 +48,19 @@ it('送信の通知が遅れても、送信直後に入力した追加指示だ�
       mode: '',
     });
 
-    receive({ type: 'chunk', role: 'agent', text: '返答' });
+    // 発言の途中に届いた子の操作は、発言を2つに分けない
+    receive({ type: 'chunk', role: 'agent', text: '返' });
+    receive({ type: 'chunk', role: 'tool', text: '子の処理', isChild: true });
+    receive({ type: 'chunk', role: 'agent', text: '答' });
+    await vi.waitFor(() =>
+      expect(
+        Array.from(window.document.querySelectorAll('#log .body'), (body) => body.textContent),
+      ).toEqual(['最初の質問', '返答', '子の処理']),
+    );
     receive({ type: 'end', operationId: '1' });
     receive({ type: 'chunk', role: 'tool', text: '処理内容' });
     receive({ type: 'sent', text: '次の質問' });
-    await vi.waitFor(() => expect(window.document.querySelectorAll('#log button')).toHaveLength(4));
+    await vi.waitFor(() => expect(window.document.querySelectorAll('#log button')).toHaveLength(5));
     // F046 後続の発言が届いても、指定した操作の応答行を表示してから確認を返す。
     const reply = window.document.querySelector<HTMLElement>('#log .agent')!;
     const scroll = vi.fn();

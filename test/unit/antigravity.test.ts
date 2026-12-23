@@ -177,6 +177,43 @@ it('再開時は過去の失敗をログに残し、進行中の失敗だけを�
   expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
 });
 
+it('子の操作は親の発言を区切らず、失敗も親のエラーにしない。別の発言は区切る', () => {
+  const post = vi.fn();
+  const content = new ConversationContent(post);
+  const say = (text: string, messageId: string) =>
+    content.update({
+      sessionUpdate: 'agent_message_chunk',
+      messageId,
+      content: { type: 'text', text },
+    });
+  const child = {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: '0a1b2c3d-1111-4222-8333-444455556666:call_1',
+    title: 'run',
+    status: 'failed',
+  };
+  say('前半', 'm1');
+  content.update(child);
+  say('後半', 'm1');
+  content.update(child);
+  say('次', 'm2');
+  const childChunk = {
+    type: 'chunk',
+    role: 'tool',
+    text: 'run\nfailed',
+    title: 'run',
+    isChild: true,
+  };
+  expect(post.mock.calls.map(([event]) => event)).toEqual([
+    { type: 'chunk', role: 'agent', text: '前半' },
+    childChunk,
+    { type: 'chunk', role: 'agent', text: '後半' },
+    childChunk,
+    { type: 'end' },
+    { type: 'chunk', role: 'agent', text: '次' },
+  ]);
+});
+
 it('選択した画像を読み込めない場合は理由を示し、画像を追加しない', async () => {
   const post = vi.fn();
   const content = new ConversationContent(post);
