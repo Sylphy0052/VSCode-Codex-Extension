@@ -16,6 +16,8 @@ import { ConversationModelStatus } from './localModels';
 import { RootsRow } from './sessionSettings';
 import { RestorePanel } from './restorePanel';
 import { TakeoverPanel } from './takeoverPanel';
+import { useTemplateInsertion } from './templateInsert';
+import { TemplatesDialog } from './templates';
 
 /** タブで開いているAntigravityの会話。一覧から操作できるのはこれだけ。 */
 export type AntigravityTabSession = McAntigravitySession & { tab: McAntigravityTab };
@@ -91,6 +93,13 @@ export function AntigravityDetail(props: {
     drafts.texts.set(session.key, text);
     setDraftState(text);
   };
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const templates = useTemplateInsertion({
+    sessionKey: session.key,
+    text: draft,
+    setText: setDraft,
+    inputRef,
+  });
   const run = async (action: McAntigravityAction): Promise<ReplyResult | undefined> => {
     if (isRunning.current) return undefined;
     isRunning.current = true;
@@ -261,15 +270,21 @@ export function AntigravityDetail(props: {
         }}
       >
         <textarea
+          ref={inputRef}
           class="text-input"
           rows={4}
           aria-label="Antigravityへの指示"
           placeholder="指示（Ctrl+Enterで送信）。応答中は待ち行列へ入ります"
           value={draft}
           readOnly={isBusy}
-          onInput={(e) => setDraft(e.currentTarget.value)}
+          onInput={(e) => {
+            if (!templates.handleHistoryUndo(e)) setDraft(e.currentTarget.value);
+          }}
+          onPointerDown={templates.forgetUndoKey}
+          onBlur={templates.forgetUndoKey}
           onKeyDown={(e) => {
-            if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.isComposing) return;
+            if (e.isComposing || isBusy || templates.handleUndoKey(e)) return;
+            if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
             e.preventDefault();
             void send();
           }}
@@ -294,8 +309,41 @@ export function AntigravityDetail(props: {
               {nextMode === 'interrupt' ? '次の1件: 割り込み' : '次の1件: 待機'}
             </button>
           )}
+          <button
+            type="button"
+            class="btn"
+            disabled={isBusy}
+            title="定型文を選んで、入力欄の選択範囲へ挿入する（送信はしない）"
+            onClick={() => templates.open('template')}
+          >
+            定型文…
+          </button>
+          {templates.canUndo ? (
+            <button
+              type="button"
+              class="btn"
+              disabled={isBusy}
+              title="直前の定型文の挿入を取り消す（Ctrl+Z）"
+              onClick={templates.undo}
+            >
+              挿入を取り消す
+            </button>
+          ) : null}
         </div>
       </form>
+      {templates.openKind === undefined ? null : (
+        <TemplatesDialog
+          bridge={bridge}
+          repoKey={session.repoKey}
+          onClose={templates.close}
+          onInsert={(template, revision) =>
+            // 送信の処理中に入れると、送った文が消えずに残る
+            isRunning.current
+              ? '処理中のため、挿入しませんでした。終わってから挿入してください'
+              : templates.insert(template, revision)
+          }
+        />
+      )}
       {error === '' ? null : (
         <p class="error" role="alert">
           {error}

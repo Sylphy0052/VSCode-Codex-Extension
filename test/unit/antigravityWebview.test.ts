@@ -2,6 +2,50 @@ import { buildSync } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { expect, it, vi } from 'vitest';
 
+it('子の操作と画像は親の発言を分けず、未読の移動先にもしない。終わった発言にはつながない', async () => {
+  const bundle = buildSync({
+    entryPoints: ['src/webview/antigravity/main.tsx'],
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  });
+  const { window } = new JSDOM('<body></body>', {
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  try {
+    const postMessage = vi.fn();
+    window.acquireVsCodeApi = () => ({ postMessage, setState: vi.fn() });
+    window.eval(bundle.outputFiles[0]!.text);
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({ type: 'ready' }));
+    const receive = (data: object) =>
+      window.dispatchEvent(new window.MessageEvent('message', { data }));
+    const say = (text: string) => receive({ type: 'chunk', role: 'agent', text });
+    const child = () => receive({ type: 'chunk', role: 'tool', text: '子の処理', isChild: true });
+    const replies = () =>
+      Array.from(window.document.querySelectorAll('#log .agent .body'), (body) => body.textContent);
+
+    say('返');
+    child();
+    receive({ type: 'image', url: 'data:image/png;base64,AA==', index: 0, isChild: true });
+    say('答');
+    receive({ type: 'end', operationId: '1' });
+    child();
+    say('次');
+    await vi.waitFor(() => expect(replies()).toEqual(['返答', '次']));
+
+    const reply = window.document.querySelector<HTMLElement>('#log .agent')!;
+    const scroll = vi.fn();
+    reply.scrollIntoView = scroll;
+    reply.getClientRects = () => [new window.DOMRect()] as unknown as DOMRectList;
+    receive({ type: 'showUnread', row: { kind: 'end', id: '1' }, requestId: 3 });
+    await vi.waitFor(() => expect(scroll).toHaveBeenCalledOnce());
+  } finally {
+    window.close();
+  }
+});
+
 it('送信の通知が遅れても、送信直後に入力した追加指示だけが入力欄に残る', async () => {
   const bundle = buildSync({
     entryPoints: ['src/webview/antigravity/main.tsx'],

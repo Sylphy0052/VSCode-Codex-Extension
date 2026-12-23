@@ -89,7 +89,9 @@ export type Event =
       /** ツールの見出し（`role`が`tool`のときだけ。エラーを引用するときの発生場所。Issue #2401）。 */
       title?: string;
       edits?: { index: number; path: string }[];
+      /** 子（subagent）の操作。前の発言を区切らない。 */
+      isChild?: boolean;
     }
-  | { type: 'image'; url: string; index: number }
+  | { type: 'image'; url: string; index: number; isChild?: boolean }
   | { type: 'end'; operationId?: string }
   | { type: 'showUnread'; requestId: number; row: { kind: 'end'; id: string } };

@@ -70,6 +70,24 @@ describe('Antigravityのループ', () => {
   });
 });
 
+const CHILD_CALL = '0a1b2c3d-1111-4222-8333-444455556666:call_1';
+
+it.each([
+  ['子', CHILD_CALL, true],
+  ['親', 'call_1', false],
+])('%sの操作が失敗した後に、続きと待機指示を送れるか', (_, toolCallId, canContinue) => {
+  const { auto, sent, reply } = setup();
+  auto.start(plan);
+  auto.begin('初回', true);
+  auto.update({ sessionUpdate: 'tool_call', toolCallId, status: 'in_progress' }, true);
+  auto.update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' }, true);
+  reply('結果');
+  auto.finish(true, true);
+  expect(auto.loop.running).toBe(canContinue);
+  expect(sent).toEqual(canContinue ? ['初回', '続き'] : ['初回']);
+  expect(auto.canSendQueued).toBe(canContinue);
+});
+
 describe('Antigravityの自動引き継ぎ', () => {
   it('残量が閾値なら依頼と回答だけを渡し、思考やツール出力を除く', () => {
     const { auto, reply, usage } = setup();
