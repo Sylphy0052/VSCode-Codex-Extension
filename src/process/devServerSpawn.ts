@@ -11,24 +11,41 @@ export function devServerEnv(
 }
 
 /**
+ * 拡張ホストが消えて標準入力が閉じたら、サーバーのグループを止める。全プロセスへSIGTERMが届いても、
+ * 拡張ホストが消えるまで残る。
+ */
+const WATCH = 'trap "" TERM INT HUP; read -r _ || kill -s KILL -- "-$1"';
+
+/**
  * 拡張ホストが後始末をせずに終わっても、サーバーを残さないための見張り（Issue #2694）。
  *
- * 拡張ホストが消えると標準入力が閉じるので、それを待ってグループごと止める。裏で動かす処理の
- * 標準入力は`/dev/null`になるため、先に3番へ写して渡す。止める操作のSIGTERMでは見張りを終わらせない。
- * サーバーは`exec`で起動するので、PID・終了コード・シグナルは直接起動したときと同じになる。
+ * サーバーをシェル経由で起動すると、環境変数の一部が消え、標準入力も取り合うので、別に起動する。
  */
-const WATCHED_EXEC = `exec 3<&0
-(trap "" TERM INT HUP; cat <&3; kill -KILL 0) >/dev/null 2>&1 &
-exec "$@" 3<&-`;
+function watchHost(server: ChildProcess): void {
+  if (server.pid === undefined) return;
+  const watcher = spawn('/bin/sh', ['-c', WATCH, 'sh', String(server.pid)], {
+    cwd: '/',
+    env: {},
+    stdio: ['pipe', 'ignore', 'ignore'],
+    detached: true,
+  });
+  // 見張りを起動できなくても、サーバーは使える
+  watcher.on('error', () => undefined);
+  watcher.stdin.on('error', () => undefined);
+  // 番号が別のグループに使い回される前に終わらせる
+  server.once('exit', () => watcher.kill('SIGKILL'));
+}
 
-/** コマンドと引数はシェルに解釈させず、分けたまま渡す。Windowsでは呼ばない（`/bin/sh`が無い）。 */
+/** シェルを通さず、引数を分けて起動する。Windowsでは呼ばない（見張りの`/bin/sh`が無い）。 */
 export function spawnDevServer(command: DevCommand, cwd: string): ChildProcess {
-  return spawn('/bin/sh', ['-c', WATCHED_EXEC, 'sh', command.executable, ...command.args], {
+  const server = spawn(command.executable, [...command.args], {
     cwd,
     env: devServerEnv(process.env, command.port),
-    // 標準入力が閉じると終わるツールがあるので、開いたまま持つ。見張りもこれで拡張ホストの終了を知る
+    // 標準入力が閉じると終わるツールがあるので、開いたまま持つ
     stdio: ['pipe', 'pipe', 'pipe'],
     // 子孫までまとめて止められるよう、独立したグループにする
     detached: true,
   });
+  watchHost(server);
+  return server;
 }

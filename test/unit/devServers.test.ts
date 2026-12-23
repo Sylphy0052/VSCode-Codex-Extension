@@ -1,17 +1,12 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { buildSync } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  buildDevCommand,
-  readDevScripts,
-  type DevCommand,
-} from '../../src/process/devServerCommand';
-import { devServerEnv, spawnDevServer } from '../../src/process/devServerSpawn';
+import { buildDevCommand, readDevScripts } from '../../src/process/devServerCommand';
+import { devServerEnv } from '../../src/process/devServerSpawn';
 import { DevServers } from '../../src/process/devServers';
 import { groupListensOn } from '../../src/process/portOwner';
 import { probeLoopbackPort } from '../../src/view/missionControlPreviews';
@@ -199,21 +194,25 @@ describe.skipIf(process.platform === 'win32')('開発サーバーの見張り（
 
   it.each([
     { name: '強制終了すると、サーバーも止まる', terminated: false },
-    { name: 'SIGTERMの後に強制終了しても、サーバーが止まる', terminated: true },
+    { name: '全プロセスへのSIGTERMの後に強制終了しても、サーバーが止まる', terminated: true },
   ])(
     '拡張ホストを$name',
     async ({ terminated }) => {
       const host = startHost(IGNORING_SERVER);
       let output = '';
+      let group: number | undefined;
       host.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString()));
-      await vi.waitFor(() => expect(output).toContain('\n'), { timeout: 10_000 });
-      const { pid, port } = JSON.parse(output.split('\n')[0] ?? '') as {
-        pid: number;
-        port: number;
-      };
       try {
+        await vi.waitFor(() => expect(output).toContain('\n'), { timeout: 10_000 });
+        const { pid, port } = JSON.parse(output.split('\n')[0] ?? '') as {
+          pid: number;
+          port: number;
+        };
+        group = pid;
         if (terminated) {
-          process.kill(-pid, 'SIGTERM');
+          // サーバーと見張りの両方へ送る
+          const children = execFileSync('pgrep', ['-P', String(host.pid)], { encoding: 'utf8' });
+          for (const child of children.trim().split('\n')) process.kill(Number(child), 'SIGTERM');
           await vi.waitFor(() => expect(output).toContain('無視'), { timeout: 10_000 });
         }
         // 拡張ホストが動いている間は止めない
@@ -224,35 +223,24 @@ describe.skipIf(process.platform === 'win32')('開発サーバーの見張り（
         });
       } finally {
         host.kill('SIGKILL');
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch {
-          // 見張りが止めていれば、グループは残っていない
-        }
+        if (group !== undefined)
+          try {
+            process.kill(-group, 'SIGKILL');
+          } catch {
+            // 見張りが止めていれば、グループは残っていない
+          }
       }
     },
     30_000,
   );
 
-  it('引数をシェルに解釈させず、終了コードをそのまま返す', async () => {
-    const source = 'console.log(JSON.stringify(process.argv.slice(1)));process.exit(3)';
-    const extra = ['a b', '$(echo x)', '"; exit 9'];
-    const child = spawnDevServer(
-      {
-        executable: process.execPath as DevCommand['executable'],
-        args: ['-e', source, ...extra],
-        port: 20_000,
-      },
-      tmpdir(),
-    );
-    let output = '';
-    child.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString()));
+  it('サーバーが自分で終わったら、見張りも終わる', async () => {
+    // 見張りが残っていれば、拡張ホストの代わりのプロセスも終わらない
+    const host = startHost('process.exit(3)');
     try {
-      expect(await once(child, 'close')).toEqual([3, null]);
+      await vi.waitFor(() => expect(host.exitCode).toBe(0), { timeout: 10_000 });
     } finally {
-      // 見張りを終わらせる
-      child.stdin?.destroy();
+      host.kill('SIGKILL');
     }
-    expect(JSON.parse(output)).toEqual(extra);
   }, 30_000);
 });
