@@ -691,15 +691,22 @@ export class SessionStore {
   }
 
   /**
-   * `resolveRolloutPath`と同じ場所を返す。読めないプロファイルがあって見つからないときは、
-   * 「無い」と言い切れないので例外にする（系列の年表、Issue #2742）。
+   * `resolveRolloutPath`と同じ場所を返す。読めないプロファイルかフォルダーがあって見つからない
+   * ときは、「無い」と言い切れないので例外にする（系列の年表、Issue #2742）。
    */
   async resolveRolloutPathOrThrow(sessionId: string): Promise<string | undefined> {
     const { found, failed } = await this.locateOne(sessionId);
-    if (found === undefined && failed) {
-      throw new Error('会話記録を探せません。読めないプロファイルがあります');
+    if (found !== undefined) return found.location.filePath;
+    if (failed) throw new Error('会話記録を探せません。読めないプロファイルがあります');
+    const { sources } = await this.profileSources();
+    for (const { paths } of [this.defaultSource, ...sources]) {
+      for (const dir of [paths.sessions, paths.archivedSessions]) {
+        if ((await this.fs.unreadableDirectory?.(dir)) !== undefined) {
+          throw new Error('会話記録を探せません。読めないフォルダーがあります');
+        }
+      }
     }
-    return found?.location.filePath;
+    return undefined;
   }
 
   /**

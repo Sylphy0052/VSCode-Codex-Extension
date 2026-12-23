@@ -2,6 +2,13 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { claudePaths } from '../../src/claude/cliLocator';
+import { ClaudeSessionStore } from '../../src/claude/sessionStore';
+import { codexPaths } from '../../src/codex/cliLocator';
+import { nodeFileSystem } from '../../src/session/nodeFileSystem';
+import { InMemoryMetaCache } from '../../src/session/ports';
+import { SessionStore } from '../../src/session/sessionStore';
+import { HandoffLedger } from '../../src/view/handoffLedger';
 import { lineageSnapshotPath } from '../../src/view/handoffLineage';
 import { lineageEntrySources } from '../../src/view/lineageSources';
 
@@ -21,7 +28,9 @@ function setup(over: Partial<Parameters<typeof lineageEntrySources>[0]> = {}) {
     storage,
     ledger: { refresh: async () => undefined, ...EMPTY },
     readNote: async () => undefined,
-    transcriptPath: async () => undefined,
+    listedPath: () => undefined,
+    claudeStore: { resolveTranscriptPathOrThrow: async () => undefined },
+    codexStore: { resolveRolloutPathOrThrow: async () => undefined },
     warn,
     ...over,
   });
@@ -32,7 +41,7 @@ function setup(over: Partial<Parameters<typeof lineageEntrySources>[0]> = {}) {
 describe('年表の記録の取得元（Issue #2742）', () => {
   it('会話記録は、消えていれば無し、残っているのに読めなければ理由を残して例外にする', async () => {
     const file = join(storage, 'a.jsonl');
-    const { sources, warn } = setup({ transcriptPath: async () => file });
+    const { sources, warn } = setup({ listedPath: () => file });
     expect(await sources.transcript('claude', 'a')).toBeUndefined();
     expect(warn).not.toHaveBeenCalled();
     await mkdir(file);
@@ -41,6 +50,35 @@ describe('年表の記録の取得元（Issue #2742）', () => {
 
     const noPath = setup();
     expect(await noPath.sources.transcript('claude', 'a')).toBeUndefined();
+  });
+
+  it('会話記録が見つからず、保存先に読めないフォルダーがあれば例外にする', async () => {
+    const id = '019fcc9d-e6dd-7390-88cc-7c37b91b27bf';
+    const { sources } = setup({
+      claudeStore: new ClaudeSessionStore(nodeFileSystem, claudePaths(join(storage, 'claude'))),
+      codexStore: new SessionStore(
+        nodeFileSystem,
+        codexPaths(join(storage, 'codex')),
+        new InMemoryMetaCache(),
+      ),
+    });
+    for (const [provider, dir] of [
+      ['claude', 'claude/projects'],
+      ['codex', 'codex/archived_sessions'],
+    ] as const) {
+      expect(await sources.transcript(provider, id)).toBeUndefined();
+      await mkdir(dirname(join(storage, dir)), { recursive: true });
+      // ファイルをフォルダーとして開くと、権限の有無によらず失敗する
+      await writeFile(join(storage, dir), '');
+      await expect(sources.transcript(provider, id)).rejects.toThrow('読めないフォルダー');
+    }
+  });
+
+  it('台帳が読めなかった申し送りの会話IDを渡す', async () => {
+    const dir = join(storage, 'handoff');
+    await mkdir(join(dir, 'b-2026-11-25T00-00-00-000.md'), { recursive: true });
+    const { sources } = setup({ ledger: new HandoffLedger(dir, join(storage, 'index.json')) });
+    expect(await sources.notes()).toEqual({ entries: [], unreadable: new Set(['b']) });
   });
 
   it('会話記録から、人の発話と最後の応答を返す', async () => {
@@ -55,7 +93,7 @@ describe('年表の記録の取得元（Issue #2742）', () => {
       file,
       `${line('user', '依頼')}\n${line('assistant', [{ type: 'text', text: '応答' }])}\n`,
     );
-    const { sources } = setup({ transcriptPath: async () => file });
+    const { sources } = setup({ listedPath: () => file });
     const read = await sources.transcript('claude', 'a');
     expect(read?.items[0]).toMatchObject({ role: 'user', text: '依頼' });
     expect(read?.lastAnswer).toBe('応答');

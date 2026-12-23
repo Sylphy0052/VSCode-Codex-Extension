@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -220,6 +220,8 @@ describe('HandoffLedger', () => {
     // フォルダーをファイルとして読むと、権限の有無によらず読み取りに失敗する
     const broken = join(handoffDir, 'b-2026-11-25T00-00-00-000.md');
     await mkdir(broken);
+    // 一覧を取ってから読むまでに消えたファイルは、無い扱い
+    await symlink(join(dir, 'gone.md'), join(handoffDir, 'c-2026-11-25T00-00-00-000.md'));
     const warnings: string[] = [];
     const ledger = new HandoffLedger(handoffDir, indexPath, { warn: (m) => warnings.push(m) });
     await ledger.refresh();

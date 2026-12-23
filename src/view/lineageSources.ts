@@ -4,7 +4,9 @@
  */
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { ClaudeSessionStore } from '../claude/sessionStore';
 import { readReportAnswer } from '../htmlReport';
+import type { SessionStore } from '../session/sessionStore';
 import type { HandoffLedger } from './handoffLedger';
 import {
   lineageSnapshotPath,
@@ -19,8 +21,10 @@ export interface LineageSourceDeps {
   storage: string;
   ledger: Pick<HandoffLedger, 'refresh' | 'list' | 'unreadableSessions'>;
   readNote: LineageEntrySources['readNote'];
-  /** CLIの会話記録の場所。無ければ`undefined`。 */
-  transcriptPath: (provider: 'claude' | 'codex', sessionId: string) => Promise<string | undefined>;
+  /** 履歴の一覧にある、CLIの会話記録の場所。無ければ各CLIの保存先から探す。 */
+  listedPath: (provider: 'claude' | 'codex', sessionId: string) => string | undefined;
+  claudeStore: Pick<ClaudeSessionStore, 'resolveTranscriptPathOrThrow'>;
+  codexStore: Pick<SessionStore, 'resolveRolloutPathOrThrow'>;
   warn: (message: string) => void;
 }
 
@@ -61,7 +65,11 @@ export function lineageEntrySources(
       ),
     transcript: (provider, sessionId) =>
       logged('会話記録', async () => {
-        const file = await deps.transcriptPath(provider, sessionId);
+        const file =
+          deps.listedPath(provider, sessionId) ??
+          (await (provider === 'claude'
+            ? deps.claudeStore.resolveTranscriptPathOrThrow(sessionId)
+            : deps.codexStore.resolveRolloutPathOrThrow(sessionId)));
         if (!file) return undefined;
         const sent = await loadAutoSentMatcher(storage, new Date(), sessionId).catch(
           (e: unknown) => {

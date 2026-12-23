@@ -3434,17 +3434,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       storage: context.globalStorageUri.fsPath,
       ledger: handoffLedger,
       readNote: readHandoffHead,
-      transcriptPath: async (provider, sessionId) => {
+      listedPath: (provider, sessionId) => {
         const listed = cache.sessions.find((s) => s.provider === provider && s.id === sessionId);
         return (
           (provider === 'claude' ? listed?.transcriptPath : listed?.rolloutPath) ??
           cache.offList.find((s) => s.provider === provider && s.threadId === sessionId)
-            ?.transcriptPath ??
-          (provider === 'claude'
-            ? claudeStore.resolveTranscriptPath(sessionId)
-            : store.resolveRolloutPathOrThrow(sessionId))
+            ?.transcriptPath
         );
       },
+      claudeStore,
+      codexStore: store,
       warn: (message) => log.warn(message),
     });
   const sessionCatalog = new SessionCatalog(

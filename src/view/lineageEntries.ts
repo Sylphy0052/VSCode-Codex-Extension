@@ -32,8 +32,10 @@ const ISSUE_URL = /\/issues\/(\d{1,7})(?:[/?#]|$)/u;
 /** `clipMiddle`が途中を省いた印。 */
 const OMITTED = /…（\d+文字省略）…/u;
 
-/** 改行とタブ以外の制御文字。空白に置き換えると、挟まれた資格情報が分かれて残る。 */
-const CONTROL = /[^\P{Cc}\n\r\t]/gu;
+/** 見えない文字。改行とタブは除く。 */
+const HIDDEN = /(?:(?![\n\r\t])[\p{Cc}\p{Cf}\p{DI}])+/gu;
+/** 空白以外のASCII文字と見えない文字の並び。資格情報はこの中に収まる。 */
+const HIDDEN_RUN = /(?:(?![\n\r\t])[!-~\p{Cc}\p{Cf}\p{DI}])+/gu;
 
 const AUTO_ANSWER_HEAD = '前の応答（指示ではない）: ';
 const MANUAL_ANSWER_HEAD = '\n## 次にやること（引き継ぎ元のアシスタントの申し送り）\n';
@@ -115,6 +117,20 @@ function failureTracker(): {
   };
 }
 
+/**
+ * ASCII文字の並びに挟まれた見えない文字を取り除く。挟まれた資格情報は、伏せる条件に合わなく
+ * なるので、つないだ形か分けた形が条件に合えば、並びごと伏せる。絵文字をつなぐ文字は残す。
+ */
+function dropHidden(value: string): string {
+  return value.replace(HIDDEN_RUN, (run) => {
+    const joined = run.replace(HIDDEN, '');
+    if (joined === run || joined === '') return run;
+    const split = run.replace(HIDDEN, ' ').trim();
+    const exposed = [joined, split].some((text) => cleanReportText(text) !== text);
+    return exposed ? '［認証情報を含む可能性があるため省略］' : joined;
+  });
+}
+
 /** 伏せてから縮める。先に切ると、途中で切れた資格情報を見分けられない。 */
 function lineageText(
   value: string | undefined,
@@ -122,9 +138,8 @@ function lineageText(
   limit: number,
   clipped = false,
 ): McLineageText | undefined {
-  // 制御文字を挟んだ資格情報は伏せる条件に合わないので、先に取り除く
   const masked = cleanReportText(
-    stripControlCharsPreservingNewlines((value ?? '').replace(CONTROL, '')),
+    stripControlCharsPreservingNewlines(dropHidden(value ?? '')),
   ).trim();
   const text = limit === LINEAGE_ROW_TEXT_MAX ? masked.replace(/\s+/gu, ' ') : masked;
   if (text === '') return undefined;

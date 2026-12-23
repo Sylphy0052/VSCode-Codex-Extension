@@ -279,13 +279,26 @@ describe('readLineageEntries（Issue #2742）', () => {
     ]);
   });
 
-  it('制御文字を挟んだ資格情報も伏せる', async () => {
-    for (const between of ['\u0000', '\u200b']) {
-      world.titles.set('claude:a', `鍵 ghp_A1b2${between}${'C3d4E5f6'.repeat(5)}`);
-      const [a] = await rows('claude:a');
-      expect(a?.request?.text).toContain('鍵');
-      expect(a?.request?.text).not.toContain('C3d4E5f6');
+  it('見えない文字を挟んだ資格情報は、途中でも直前でも伏せる', async () => {
+    const [head, tail] = ['ghp_A1b2', 'C3d4E5f6'.repeat(5)];
+    for (const hidden of ['\u0000', '\u200b', '\u200d', '\u00ad', '\u2062', '\ufe0f']) {
+      // 途中 / 直前の語につながる形 / それだけで条件に合う長さの後 に挟む
+      for (const text of [
+        `鍵 ${head}${hidden}${tail}`,
+        `鍵 id${hidden}${head}${tail}`,
+        `鍵 ${head}${tail}${hidden}${tail}`,
+      ]) {
+        world.titles.set('claude:a', text);
+        const [a] = await rows('claude:a');
+        expect(a?.request?.text).toMatch(/^鍵 /u);
+        expect(a?.request?.text).not.toContain('C3d4');
+      }
     }
+  });
+
+  it('資格情報でなければ、見えない文字だけを取り除き、絵文字のつなぎは残す', async () => {
+    world.titles.set('claude:a', '\u001b[31merror\u001b[0m を直す 👩\u200d💻');
+    expect((await rows('claude:a'))[0]?.request?.text).toBe('[31merror[0m を直す 👩\u200d💻');
   });
 
   it('Issue番号は、ブランチ・題名・作ったIssueのURLの順に取る', async () => {
@@ -407,7 +420,10 @@ describe('readReportAnswer（Issue #2742）', () => {
     expect(await read('evil', -Infinity, Infinity)).toBeUndefined();
     // 壊れた報告は、無い報告と区別する
     await writeFile(join(root, key('a'), 'source.json'), '{"events":');
-    await expect(read('a', -Infinity, 2)).rejects.toThrow('報告の記録を解析できません');
+    // 解析の例外の文（本文の一部を引用する）を足していないことまで見る
+    await expect(read('a', -Infinity, 2)).rejects.toMatchObject({
+      message: '報告の記録を解析できません',
+    });
     await writeFile(join(root, key('a'), 'source.json'), '{}');
     await expect(read('a', -Infinity, 2)).rejects.toThrow('形が正しくありません');
   });
