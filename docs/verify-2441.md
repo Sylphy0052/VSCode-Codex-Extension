@@ -47,7 +47,7 @@
 | F016 分岐をたどる       | 拡張機能から行う分岐は記録できる。外で作られた分岐の親を取得できるかは未確認                                            | [#2721](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2721) |
 | F092 定型文の挿入       | Mission ControlにAntigravityの指示欄ができた。挿入口はまだ無い                                                          | [#2715](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2715) |
 | F093 参照資料の挿入     | F092と同じ                                                                                                              | [#2716](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2716) |
-| F112 子の作業をたどる   | agyにも子の作業（subagent）がある。「子に当たる概念が無い」は誤り。承認の要らない操作が届くかは未確認                   | [#2713](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2713) |
+| F112 子の作業をたどる   | 子ごとの状態と、承認の要る操作の履歴を出した。2026-12-23に確かめ、合格（[修正後の再確認](#修正後の再確認)）             | [#2713](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2713) |
 | F113 子の会話全文       | 子の記録は残る。拡張機能からの会話で同じ記録ができるかは未確認                                                          | [#2714](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2714) |
 | F132 指摘の一括送信     | 送り先がClaude CodeとCodexに限られている。拡張機能の変更で加えられる見込み                                              | [#2718](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2718) |
 | F154 使用量の予測       | もとから見込みと実績が出ていた。検証表の「対象外」は誤り。2026-12-23に確かめ、合格（[修正後の再確認](#修正後の再確認)） | [#2719](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2719) |
@@ -117,6 +117,11 @@
   - 結果: 4秒かかるコマンドの承認を約3秒待たせると「実行 4.0秒・待機 3.5秒」と出ました。質問に48秒後に答えると、その時間は待機だけに入りました。回答を待つ間は「計測中」、VS Codeを再起動する前の操作は「記録なし」と出ました（[画面](investigations/2712/antigravity-tool-timing.jpg)）。
   - 通知の届き方: 14種類は開始と終了の両方が届きました。`search_web`は、ローカルの会話ではWeb検索を断って会話を止めるため、開始だけを確かめました。引数の誤りで始まらなかった呼び出しは、失敗の通知だけが届くので「記録なし」になります。
   - 確かめていないこと: クラウドのモデルの会話と、Web検索が終わったときの通知。Claude CodeとCodexの表示は、既存の単体テストだけで確かめました。
+- F112（Antigravity）: [#2713](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2713)で、Antigravityの会話が動かした子の作業（subagent）をMission Controlの「子の作業」に出し、合格です。検証表の「子に当たる概念が無い」は誤りで、子の起動と、承認の要る子の操作は、親の会話へ届いていました。2026-12-23に、修正したブランチを隔離したVS Codeで動かして確かめました。
+  - 確かめ方: AntigravityのCLI 1.6.2を、応答を模した推論先につなぎました。決めた順で子を動かすためです。子の起動、コマンドの実行、承認、画面はすべて実物です。
+  - 結果: 子2つにコマンドを2回ずつ交互に実行させ、片方を選ぶと、その子の起動とコマンド2回だけが実行順に出ました（[画面](investigations/2713/antigravity-child-work.jpg)）。別の会話では、子の操作から親の会話の該当箇所へ移動でき、再読込しても子は2件のままでした。
+  - 出せないもの: 子のファイルの読み取り（`read_file`）は、承認が要らず、Antigravityから届きません。会話を開き直すと、それより前の子は起動だけが届き、操作は届きません。どちらも未取得だと一覧の上に出します。
+  - 確かめていないこと: クラウドのモデルの会話と、コマンドの実行・ファイルの読み取り以外の子の操作。Claude CodeとCodexの表示は、単体テストだけで確かめました。
 
 ## 横断試験
 
