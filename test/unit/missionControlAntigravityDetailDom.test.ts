@@ -745,7 +745,7 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
       },
     );
 
-    it('行を移って戻り送り直したら、先の送信だけが打ち切られても挿入を断る', async () => {
+    it('行を移って戻り送り直したら、先の送信にだけ失敗が返っても挿入を断る', async () => {
       const d = await open();
       await d.show(tabRow(), tabRow({ key: 'k2', threadId: 'a2', title: '別の会話' }));
       await d.click('送信');
