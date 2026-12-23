@@ -212,7 +212,14 @@ interface PinRecord {
 }
 
 export type PinResult =
-  { ok: true; file: string; version: string } | { ok: false; message: string };
+  | {
+      ok: true;
+      file: string;
+      version: string;
+      /** 新しい版を写せず、先に写した版で動くときの理由。 */
+      warning?: string;
+    }
+  | { ok: false; message: string };
 
 export interface PinDeps {
   verified?: readonly VerifiedAgy[];
@@ -337,7 +344,12 @@ export async function pinVerifiedAgy(
         message: `確かめた版のAntigravity CLI（${candidate.version}）の写しが、確かめたファイルと一致しません。${dir} を消してから、確かめた版のagyで始め直してください`,
       };
     }
-    return { ok: true, file, version: candidate.version };
+    return {
+      ok: true,
+      file,
+      version: candidate.version,
+      ...(copyFailure === undefined ? {} : { warning: copyFailure }),
+    };
   }
   if (copyFailure !== undefined) return { ok: false, message: copyFailure };
   const known = candidates.map((candidate) => candidate.version).join('、');
@@ -426,6 +438,8 @@ export interface AgyLocalRuntime {
   readonly wrap: AcpWrap;
   readonly homeDir: string;
   readonly version: string;
+  /** 新しい版を写せず、先に写した版で動くときの理由。 */
+  readonly warning?: string;
   close(): Promise<void>;
 }
 
@@ -474,6 +488,7 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
     return {
       homeDir: home,
       version: pinned.version,
+      ...(pinned.warning === undefined ? {} : { warning: pinned.warning }),
       wrap: (_file, args) => {
         // 渡されたファイルは利用者のagy。自動更新で版が変わりうるため、写しを起動する
         const command: AcpCommand = {

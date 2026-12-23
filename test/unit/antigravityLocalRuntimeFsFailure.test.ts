@@ -114,7 +114,12 @@ describe('新しい確かめた版を写せないとき', () => {
     writeFileSync(user, 'v2');
     failures.writeFile = (path) => path.endsWith('record.json');
     const result = await pinVerifiedAgy(user, binDir, { verified, platform: 'linux-x64' });
-    expect(result).toEqual({ ok: true, file: join(binDir, '1.6.1', 'agy'), version: '1.6.1' });
+    expect(result).toEqual({
+      ok: true,
+      file: join(binDir, '1.6.1', 'agy'),
+      version: '1.6.1',
+      warning: expect.stringContaining('ENOSPC') as string,
+    });
     expect(readdirSync(binDir)).toEqual(['1.6.1']);
   });
 
