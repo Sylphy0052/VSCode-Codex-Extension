@@ -65,13 +65,27 @@ export function validateWebGptDiscussionInitial(
   return undefined;
 }
 
-/** 現在の会話で使う場合も、Chromeの準備と入力は共通にする。 */
-export async function prepareWebGptDiscussion(
-  useCurrentContext = false,
-  options: PrepareWebGptDiscussionOptions = {},
-): Promise<{ endpoint: string; topic: string; urls: string[]; maxSends: number } | undefined> {
-  const { initial, token, requester, fixedTopic } = options;
-  const titleSuffix = requester === undefined ? '' : `（${requester}からの依頼）`;
+/** 開始に要る値がそろった依頼。確認の入力欄を出さずに始められる（Issue #2732）。 */
+export interface CompleteWebGptDiscussionValues {
+  topic: string;
+  urls: readonly string[];
+  maxSends: number;
+}
+
+/**
+ * 議題と送信上限がそろっていれば、開始に要る値を返す（Issue #2732）。会話URLは無ければ新規会話。
+ * 欠けているものがあれば`undefined`を返し、呼び出し元は従来の入力欄で利用者に確かめる。
+ */
+export function completeWebGptDiscussionValues(
+  initial: WebGptDiscussionInitialValues,
+): CompleteWebGptDiscussionValues | undefined {
+  const { topic, urls, maxSends } = initial;
+  if (topic === undefined || topic.trim() === '' || maxSends === undefined) return undefined;
+  return { topic, urls: urls ?? [], maxSends };
+}
+
+/** 信頼済みワークスペースかを確かめ、Chromeへ接続する。未起動なら起動する。 */
+async function connectWebGptBrowser(): Promise<string> {
   if (!vscode.workspace.isTrusted) {
     throw new Error('WebGPTとの議論には信頼済みワークスペースが必要です');
   }
@@ -87,6 +101,26 @@ export async function prepareWebGptDiscussion(
     },
     () => ensureWebGptBrowser(endpoint),
   );
+  return endpoint;
+}
+
+/** 値がそろった依頼を、入力欄を出さずに準備する（Issue #2732）。値は検証済みのものを渡す。 */
+export async function prepareWebGptDiscussionWithoutPrompt(
+  values: CompleteWebGptDiscussionValues,
+): Promise<{ endpoint: string; topic: string; urls: string[]; maxSends: number }> {
+  const urls = parseConversationUrls(values.urls.join(' '));
+  const endpoint = await connectWebGptBrowser();
+  return { endpoint, topic: values.topic, urls, maxSends: values.maxSends };
+}
+
+/** 現在の会話で使う場合も、Chromeの準備と入力は共通にする。 */
+export async function prepareWebGptDiscussion(
+  useCurrentContext = false,
+  options: PrepareWebGptDiscussionOptions = {},
+): Promise<{ endpoint: string; topic: string; urls: string[]; maxSends: number } | undefined> {
+  const { initial, token, requester, fixedTopic } = options;
+  const titleSuffix = requester === undefined ? '' : `（${requester}からの依頼）`;
+  const endpoint = await connectWebGptBrowser();
   if (token?.isCancellationRequested === true) return;
   const rawUrls = await vscode.window.showInputBox(
     {
