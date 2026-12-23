@@ -5,11 +5,13 @@
  * 承認・回答の待ちを、ほかの2つのCLIと同じ記録（`ToolTimeline`）へ渡す。`vscode`に依存しない。
  */
 
-import type { ChatItem, FileDiff } from '../appserver/chatState';
+import type { ChatItem, CollabAgentRef, FileDiff } from '../appserver/chatState';
 import { toToolTiming, type ToolTiming } from '../chat/toolIntervals';
 import { isRunningStatus, ToolTimeline } from '../chat/toolTimeline';
 import { isToolTurnKind } from '../provider/childHistory';
 import { record, rows, str, type Fields } from './acp';
+import { childIdOf } from './childId';
+import { NO_CHILD_LINKS, type ChildLinks, type ChildRecordState } from './childRecords';
 import { toolStatusOf } from './restoreTrack';
 
 /** 1項目に控える本文の文字数の上限。画面へ送る長さより長く、会話の全体を溜め込まない。 */
@@ -22,6 +24,18 @@ const ITEM_KINDS: ReadonlyMap<string, string> = new Map([
   ['search', 'webSearch'],
 ]);
 const OTHER_TOOL_KIND = 'mcpToolCall';
+/** 子（subagent）の起動。Codexの子の起動と同じ種類にして、「子の作業」の起点にする（Issue #2713）。 */
+const LAUNCH_KIND = 'collabAgentToolCall';
+const LAUNCH_TOOL = 'invoke_subagent';
+
+const ITEM_PREFIX = 'agy-tool:';
+
+/** 記録から読んだ子の様子と、Codexの子の状態の値。 */
+const CHILD_STATUSES: Readonly<Record<ChildRecordState, string>> = {
+  active: 'running',
+  idle: 'completed',
+  killed: 'interrupted',
+};
 
 const UNRECORDED: ToolTiming = { state: 'unrecorded' };
 
@@ -49,8 +63,11 @@ export class AntigravityTurnLog {
   private readonly unfinished = new Set<string>();
   /** 終了が開始より先に届いた呼出し。 */
   private readonly reversed = new Set<string>();
-  /** 続きの断片を足してよい発言か。ツールや思考が挟まれば区切る。 */
-  private isOpen = false;
+  /** この接続で起動した子。履歴の再生で読んだ起動は、今も動いているか分からないので入れない。 */
+  private readonly launched = new Set<string>();
+  private isResponding = false;
+  /** 続きの断片を足してよい発言。親のツールや思考が挟まれば区切る。 */
+  private openId: string | undefined;
   private openMessageId = '';
   private seq = 0;
 
@@ -73,14 +90,40 @@ export class AntigravityTurnLog {
     this.observe();
   }
 
-  source(): AntigravityTurnSource {
+  /** 子を起動した呼出しがあるか。無ければ、子の記録を読まずに済む。 */
+  get hasLaunches(): boolean {
+    return this.list.some((item) => item.kind === LAUNCH_KIND);
+  }
+
+  /** `links`は、起動の呼出しと子の会話の対応。 */
+  source(links: ChildLinks = NO_CHILD_LINKS): AntigravityTurnSource {
     const now = this.now();
-    return { items: this.list, timingOf: (item) => this.timingOf(item, now) };
+    return {
+      items: this.list.map((item) =>
+        item.kind === LAUNCH_KIND ? { ...item, agents: [this.childOf(item, links)] } : item,
+      ),
+      timingOf: (item) => this.timingOf(item, now),
+    };
+  }
+
+  /** 起動した子。対応が分からない間は、起動の呼出しのIDで1件として出し、ほかの子と結び付けない。 */
+  private childOf(launch: ChatItem, links: ChildLinks): CollabAgentRef {
+    const link = links.get(launch.id.slice(ITEM_PREFIX.length));
+    if (link === undefined) {
+      const isFailed = launch.status === 'failed';
+      return { threadId: launch.id, status: isFailed ? 'errored' : undefined };
+    }
+    const isRunning = this.isResponding && this.launched.has(launch.id);
+    return {
+      threadId: link.childId,
+      status: link.state === 'active' && !isRunning ? undefined : CHILD_STATUSES[link.state],
+    };
   }
 
   /** こちらから送った指示。ACPは送った本文を通知し直さない。 */
   sent(text: string): void {
-    this.isOpen = false;
+    this.openId = undefined;
+    this.isResponding = true;
     this.push(blank(this.nextId(), 'userMessage', clip(text)));
   }
 
@@ -96,7 +139,7 @@ export class AntigravityTurnLog {
       this.append('agentMessage', update);
       return;
     }
-    if (kind === 'agent_thought_chunk') this.isOpen = false;
+    if (kind === 'agent_thought_chunk') this.openId = undefined;
     if (kind === 'tool_call' || kind === 'tool_call_update') this.tool(update, isReplay);
   }
 
@@ -126,11 +169,16 @@ export class AntigravityTurnLog {
 
   /** 応答が終わった。終了の通知が届かなかった呼出しを、計測中のまま残さない。 */
   settle(): void {
-    this.isOpen = false;
+    this.openId = undefined;
+    this.isResponding = false;
     const isLeft = (item: ChatItem): boolean =>
       isToolTurnKind(item) && isRunningStatus(item.status);
     const left = this.list.filter(isLeft);
-    if (left.length === 0) return;
+    if (left.length === 0) {
+      // 進行中と出していた子の状態が変わるので、画面に取り直させる
+      if (this.hasLaunches) this.changes += 1;
+      return;
+    }
     for (const { id } of left) this.unfinished.add(id);
     this.list = this.list.map((item) => (isLeft(item) ? { ...item, status: undefined } : item));
     this.live = this.live.filter((item) => !this.unfinished.has(item.id));
@@ -150,20 +198,24 @@ export class AntigravityTurnLog {
     const text = str(content.text);
     if (content.type !== 'text' || text === '') return;
     const messageId = str(update.messageId);
-    const last = this.list[this.list.length - 1];
-    if (this.isOpen && last?.kind === kind && messageId === this.openMessageId) {
-      this.list = [...this.list.slice(0, -1), { ...last, text: clip(last.text + text) }];
+    const open = this.list.find((item) => item.id === this.openId);
+    if (open?.kind === kind && messageId === this.openMessageId) {
+      const next = { ...open, text: clip(open.text + text) };
+      this.list = this.list.map((item) => (item === open ? next : item));
       return;
     }
-    this.push(blank(this.nextId(), kind, clip(text)));
-    this.isOpen = true;
+    const id = this.nextId();
+    this.push(blank(id, kind, clip(text)));
+    this.openId = id;
     this.openMessageId = messageId;
   }
 
   private tool(update: Fields, isReplay: boolean): void {
     const toolCallId = str(update.toolCallId);
     if (toolCallId === '') return;
-    this.isOpen = false;
+    const childId = childIdOf(toolCallId);
+    // 子の操作は、親の発言の途中にも届く
+    if (childId === undefined) this.openId = undefined;
     const id = itemIdOf(toolCallId);
     const existing = this.list.find((item) => item.id === id);
     const reported = toolStatusOf(str(update.status));
@@ -171,7 +223,12 @@ export class AntigravityTurnLog {
     if (isEnded && isRunningStatus(reported) && !this.unfinished.has(id)) this.reversed.add(id);
     // 遅れて届いた開始で、終わった呼出しを実行中へ戻さない
     const status = isEnded ? existing.status : (reported ?? existing?.status ?? 'inProgress');
-    const item = toolItem(existing ?? blank(id, OTHER_TOOL_KIND, ''), update, status);
+    const first = existing ?? {
+      ...blank(id, OTHER_TOOL_KIND, ''),
+      ...(childId === undefined ? {} : { parentToolUseId: childId }),
+    };
+    const item = toolItem(first, update, status);
+    if (item.kind === LAUNCH_KIND && !isReplay) this.launched.add(id);
     if (existing === undefined) this.push(item);
     else this.list = this.list.map((i) => (i.id === id ? item : i));
     if (isReplay || this.unfinished.has(id)) return;
@@ -211,14 +268,22 @@ function toolItem(previous: ChatItem, update: Fields, status: string | undefined
     .filter((t) => t !== '')
     .join('\n');
   const reportedKind = str(update.kind);
-  const base =
-    reportedKind === '' ? previous.kind : (ITEM_KINDS.get(reportedKind) ?? OTHER_TOOL_KIND);
+  // 子がさらに起動した子は、起動の知らせだけでは行き先が分からないので、その子の操作として出す
+  const isLaunch =
+    previous.kind === LAUNCH_KIND ||
+    (str(update.name) === LAUNCH_TOOL && previous.parentToolUseId === undefined);
+  const base = isLaunch
+    ? LAUNCH_KIND
+    : reportedKind === ''
+      ? previous.kind
+      : (ITEM_KINDS.get(reportedKind) ?? OTHER_TOOL_KIND);
+  const role = isLaunch ? str(record(update.rawInput).Role) : '';
   const nextDiffs = diffs.length > 0 ? diffs : previous.diffs;
   return {
     ...previous,
     // 差分の無いファイル変更は一覧に載らない。差分が届くまでは、ほかのツールと同じ形で出す
     kind: nextDiffs.length > 0 ? 'fileChange' : base,
-    detail: str(update.title) || previous.detail,
+    detail: role || (isLaunch && previous.detail) || str(update.title) || previous.detail,
     text: text === '' ? previous.text : clip(text),
     status,
     diffs: nextDiffs,
@@ -252,7 +317,7 @@ function prefixLines(text: string, prefix: string): string {
         .join('\n');
 }
 
-const itemIdOf = (toolCallId: string): string => `agy-tool:${toolCallId}`;
+const itemIdOf = (toolCallId: string): string => ITEM_PREFIX + toolCallId;
 
 const clip = (text: string): string => text.slice(0, MAX_TEXT_CHARS);
 

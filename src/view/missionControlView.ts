@@ -2265,12 +2265,11 @@ export class MissionControlViewManager implements vscode.Disposable {
     const { seq } = message;
     if (typeof seq !== 'number') return;
     const port = this.host?.antigravityTurns;
-    this.postReply(
-      seq,
-      port === undefined
-        ? { ok: false, error: 'この操作はこの画面では使えません' }
-        : runAntigravityTurns(message, port, this.log),
-    );
+    if (port === undefined) {
+      this.postReply(seq, { ok: false, error: 'この操作はこの画面では使えません' });
+      return;
+    }
+    void runAntigravityTurns(message, port, this.log).then((reply) => this.postReply(seq, reply));
   }
 
   /** レビュー待ち・再開待ち・Reloadの要求（Issue #2138）。応答は`reply`で返す。 */

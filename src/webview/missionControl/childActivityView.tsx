@@ -15,6 +15,13 @@ const STATUS_LABELS: Readonly<Record<ChildStatus, string>> = {
 const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   claude: 'Claude Code',
   codex: 'Codex',
+  antigravity: 'Antigravity',
+};
+
+/** CLIから届かず、一覧にも履歴にも出せない操作の説明（Issue #2713）。 */
+const PROVIDER_NOTES: Readonly<Record<string, string>> = {
+  antigravity:
+    'ファイルの読み取りなど承認の要らない操作と、会話を開き直す前の子の操作は、Antigravityから届かないため未取得です。',
 };
 
 const NO_NAME_LABEL = '（名前なし）';
@@ -50,9 +57,11 @@ export function ChildActivitySummary(props: {
   const chosen = children.find((c) => c.ref.id === selected);
   const activity = chosen === undefined ? undefined : childActivity(sources, chosen.ref);
   const providerLabel = PROVIDER_LABELS[props.provider] ?? props.provider;
+  const providerNote = PROVIDER_NOTES[props.provider];
   return (
     <div class="child-activity" data-no-akey>
       <p class="notice child-activity-title">子の作業（{children.length}件）</p>
+      {providerNote === undefined ? null : <p class="notice">{providerNote}</p>}
       <table class="child-activity-list">
         <thead>
           <tr>

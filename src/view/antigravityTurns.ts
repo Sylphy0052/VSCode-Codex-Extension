@@ -14,18 +14,18 @@ import { readTurnPage, type TurnPage } from './chatManagerBase';
 export type AntigravityTurnsPort = (target: {
   threadId: string;
   cwd: string;
-}) => AntigravityTurnSource;
+}) => AntigravityTurnSource | Promise<AntigravityTurnSource>;
 
 export type AntigravityTurnsReply =
   | { ok: true; turns: TurnPage['turns']; turnStart: number; turnTotal: number }
   | { ok: false; error: string };
 
 /** 要求を確かめて、求められた範囲のやり取りを返す。ログには本文を書かない。 */
-export function runAntigravityTurns(
+export async function runAntigravityTurns(
   message: Record<string, unknown>,
   port: AntigravityTurnsPort,
   log: Pick<Logger, 'warn'>,
-): AntigravityTurnsReply {
+): Promise<AntigravityTurnsReply> {
   const { threadId, cwd, limit, before } = message;
   if (
     !isId(threadId) ||
@@ -37,7 +37,7 @@ export function runAntigravityTurns(
     return { ok: false, error: INVALID };
   }
   try {
-    const { items, timingOf } = port({ threadId, cwd });
+    const { items, timingOf } = await port({ threadId, cwd });
     const page = readTurnPage({ items: [...items] }, limit, before, timingOf);
     return { ok: true, turns: page.turns, turnStart: page.start, turnTotal: page.total };
   } catch (e: unknown) {

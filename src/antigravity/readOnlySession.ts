@@ -9,6 +9,7 @@
 import type { ReadOnlySession, ReadOnlyTurnResult } from '../readOnlySession/readOnlySession';
 
 import { record, rows, str, type Fields } from './acp';
+import { childIdOf } from './childId';
 
 /** レビューの会話を固定するモード。編集とコマンドの前に承認を求める。 */
 export const REVIEW_MODE = 'default';
@@ -69,7 +70,9 @@ export class AntigravityReadOnlySession implements ReadOnlySession {
   /** `session/update`の中身を渡す。 */
   observe(update: Fields): void {
     if (!this.running) return;
-    if (update.sessionUpdate === 'tool_call') this.text = '';
+    // 子の操作は親の発言の途中にも届くので、本文を捨てない（Issue #2713）
+    if (update.sessionUpdate === 'tool_call' && childIdOf(str(update.toolCallId)) === undefined)
+      this.text = '';
     if (update.sessionUpdate === 'agent_message_chunk') {
       const content = record(update.content);
       if (content.type === 'text') this.text += str(content.text);

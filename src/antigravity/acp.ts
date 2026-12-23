@@ -13,6 +13,7 @@ import {
 } from '../codex/jsonRpc';
 import { killWithEscalation, MAX_LINE_BUFFER_BYTES } from '../process/childProcess';
 import { guardStdinErrors, safeWriteStdin } from '../process/stdinSafety';
+import { childIdOf } from './childId';
 import { loginHint } from './protocol';
 
 export const MAX_CONVERSATION_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -31,9 +32,10 @@ export function str(v: unknown): string {
 }
 
 // 進捗と最終回答を分ける。接続先からメッセージIDが来ない場合にも使う。
+// 子の操作は親の発言の途中にも届くので、親の回答を区切らない（Issue #2713）。
 export function shouldResetReportStart(update: Fields): boolean {
   return (
-    update.sessionUpdate === 'tool_call' ||
+    (update.sessionUpdate === 'tool_call' && childIdOf(str(update.toolCallId)) === undefined) ||
     update.sessionUpdate === 'agent_thought_chunk' ||
     (update.sessionUpdate === 'plan' &&
       rows(update.entries).some((entry) => entry.status !== 'completed'))
