@@ -31,6 +31,9 @@ function activeAndWaiting(timing: ToolTiming): string {
 
 /** ツールの行に添える時間の表示 (#2412) */
 export function timingLabel(timing: ToolTiming): string {
+  if (timing.state === 'unrecorded') {
+    return '記録なし';
+  }
   const detail = activeAndWaiting(timing);
   if (timing.state === 'running') {
     return detail === '' ? '計測中' : `計測中（${detail}）`;

@@ -211,6 +211,10 @@ describe('toToolTiming / parseToolTiming / summarizeTimings', () => {
     ).toEqual({ state: 'partial', segments: [{ kind: 'active', startAt: 0, endAt: 10 }] });
   });
 
+  it('記録なしは別ウィンドウから届いても保ち、時間の値は持ち込まない（#2700）', () => {
+    expect(parseToolTiming({ state: 'unrecorded', activeMs: 5 })).toEqual({ state: 'unrecorded' });
+  });
+
   it('確定なのに実行時間が無ければ未確定に落とす', () => {
     expect(parseToolTiming({ state: 'done' })).toEqual({ state: 'partial' });
     expect(parseToolTiming({ state: 'done', activeMs: 5 })).toEqual({ state: 'done', activeMs: 5 });

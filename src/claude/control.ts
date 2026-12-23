@@ -851,11 +851,13 @@ export function describeCanUseTool(
     return undefined;
   }
   const input = rec(request['input']) ?? {};
+  // 承認・回答を待つ時間を、待っている呼び出しの行へ結び付ける（Issue #2700）
+  const toolItemId = str(request['tool_use_id']) || undefined;
 
   // AskUserQuestion（issue #685）は選択UIが要る特殊なツールなので、他のツール（コマンド/
   // ファイル変更/汎用permissions）と分けて専用の承認カードを組む。
   if (name === 'AskUserQuestion') {
-    return describeAskUserQuestion(requestId, input);
+    return describeAskUserQuestion(requestId, input, toolItemId);
   }
 
   const tool = describeTool(name, input);
@@ -867,6 +869,7 @@ export function describeCanUseTool(
       title: 'コマンドの実行を許可しますか',
       detail: tool.detail,
       itemId: undefined,
+      toolItemId,
     };
   }
   if (tool.kind === 'fileChange') {
@@ -876,6 +879,7 @@ export function describeCanUseTool(
       title: 'ファイルの変更を許可しますか',
       detail: tool.detail,
       itemId: undefined,
+      toolItemId,
     };
   }
   return {
@@ -884,6 +888,7 @@ export function describeCanUseTool(
     title: `${name} の実行を許可しますか`,
     detail: tool.detail === name ? summarizeInput(input) : tool.detail,
     itemId: undefined,
+    toolItemId,
   };
 }
 

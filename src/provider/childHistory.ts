@@ -34,6 +34,8 @@ export const TOOL_TURN_PREFIX: Readonly<Record<string, string>> = {
   webSearch: '検索: ',
   // Codexのsubagent操作（Issue #2424）。子の作業一覧が起点にする
   collabAgentToolCall: 'エージェント: ',
+  // Claude Codeの選択式の質問（Issue #2700）。回答を待つ時間を行に出す
+  askUserQuestion: '質問: ',
 };
 
 /**

@@ -106,6 +106,7 @@ export function summarizeAskUserQuestions(questions: AskUserQuestionItem[]): str
 export function describeAskUserQuestion(
   requestId: string,
   input: Record<string, unknown>,
+  toolItemId?: string | undefined,
 ): PendingApproval | undefined {
   const questions = readAskUserQuestions(input['questions']);
   const detail = questions === undefined ? undefined : summarizeAskUserQuestions(questions);
@@ -118,6 +119,7 @@ export function describeAskUserQuestion(
     title: '質問への回答を選んでください',
     detail,
     itemId: undefined,
+    toolItemId,
     questions,
   };
 }

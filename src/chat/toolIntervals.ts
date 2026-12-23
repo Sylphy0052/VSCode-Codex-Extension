@@ -243,9 +243,12 @@ export function aggregateIntervals(results: readonly ToolIntervalResult[]): Tool
   return summarizeTimings(results);
 }
 
-/** 画面へ送るツール1件の時間 (#2412)。`state`は 計測中 / 確定 / 未確定 */
+/**
+ * 画面へ送るツール1件の時間 (#2412)。`state`は 計測中 / 確定 / 未確定 / 記録なし。
+ * 記録はメモリ上だけにあるので、再起動や再読み込みの前の呼び出しは「記録なし」になる (#2700)
+ */
 export interface ToolTiming {
-  readonly state: 'running' | 'done' | 'partial';
+  readonly state: 'running' | 'done' | 'partial' | 'unrecorded';
   readonly activeMs?: number | undefined;
   readonly waitingMs?: number | undefined;
   /** 実行・待機の区間 (epoch ms)。並行の呼び出しの経過時間を合併で求めるのに使う */
@@ -284,6 +287,7 @@ function isNonNegativeFinite(v: unknown): v is number {
 export function parseToolTiming(raw: unknown): ToolTiming | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined;
   const v = raw as Record<string, unknown>;
+  if (v.state === 'unrecorded') return { state: 'unrecorded' };
   if (v.state !== 'running' && v.state !== 'done' && v.state !== 'partial') return undefined;
   const segments: ToolSegment[] = [];
   if (Array.isArray(v.segments)) {

@@ -35,6 +35,10 @@ describe('timingLabel', () => {
     expect(timingLabel({ state: 'done', activeMs: 1000, waitingMs: 0 })).toBe('実行 1.0秒');
   });
 
+  it('記録が無ければ「記録なし」（#2700）', () => {
+    expect(timingLabel({ state: 'unrecorded' })).toBe('記録なし');
+  });
+
   it('計測中・未確定を区別する', () => {
     expect(timingLabel({ state: 'running' })).toBe('計測中');
     expect(timingLabel({ state: 'running', waitingMs: 2000 })).toBe('計測中（待機 2.0秒）');

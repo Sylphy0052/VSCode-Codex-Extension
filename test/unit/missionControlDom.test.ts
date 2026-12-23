@@ -2130,6 +2130,63 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(doc.querySelector('.turn.tool .turn-output')?.textContent).toContain('out1');
     });
 
+    it('記録の無い行は「記録なし」と出し、集計では未確定と分けて数える（#2700）', async () => {
+      const { window, lastRequest, reply } = await setup();
+      const tool = (title: string, timing: unknown) => ({
+        role: 'tool' as const,
+        text: '',
+        title,
+        truncated: false,
+        timing,
+      });
+      reply(
+        lastRequest()?.seq,
+        [
+          tool('$ old', { state: 'unrecorded' }),
+          tool('$ new', {
+            state: 'done',
+            activeMs: 7000,
+            waitingMs: 0,
+            segments: [{ kind: 'active', startAt: 0, endAt: 7000 }],
+          }),
+        ],
+        0,
+        2,
+      );
+      await tick();
+      const doc = window.document;
+      const labels = [...doc.querySelectorAll('.turn-timing')].map((e) => e.textContent);
+      expect(labels).toEqual(['記録なし', '実行 7.0秒']);
+      const total = doc.querySelector('.tool-timing-total')?.textContent;
+      expect(total).toContain('経過 7.0秒');
+      expect(total).not.toContain('未確定');
+      expect(doc.querySelector('.tool-timing-unrecorded')?.textContent).toContain('記録なし 1件');
+    });
+
+    it('すべての行に記録が無ければ、集計に0秒ではなく「記録なし」と出す（#2700）', async () => {
+      const { window, lastRequest, reply } = await setup();
+      reply(
+        lastRequest()?.seq,
+        [
+          {
+            role: 'tool',
+            text: '',
+            title: '$ old',
+            truncated: false,
+            timing: { state: 'unrecorded' },
+          },
+        ],
+        0,
+        1,
+      );
+      await tick();
+      const doc = window.document;
+      const total = doc.querySelector('.tool-timing-total')?.textContent;
+      expect(total).toContain('記録なし');
+      expect(total).not.toContain('経過');
+      expect(doc.querySelectorAll('.tool-timing-jump')).toHaveLength(0);
+    });
+
     it('ファイル変更の行に復元点を出し、開くと保存範囲と除外の理由を出す（#2419）', async () => {
       const { window, lastRequest, reply } = await setup();
       reply(
