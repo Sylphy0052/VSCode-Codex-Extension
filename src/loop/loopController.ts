@@ -561,6 +561,24 @@ export class LoopController {
     return this.status.running;
   }
 
+  /** 動いているループへ設定された指示・ゴール・終了条件。動いていなければ`undefined`。 */
+  get requestText(): string | undefined {
+    const plan = this.plan;
+    if (!this.status.running || plan === undefined) {
+      return undefined;
+    }
+    const goal = plan.goal?.definition;
+    const lines = [
+      ['最初の指示', plan.initialPrompt],
+      ['繰り返す指示', plan.continuePrompt],
+      ['目的', goal?.purpose],
+      ['受入基準', goal?.acceptanceCriteria],
+      ['制約', goal?.constraints],
+      ['終了条件', plan.condition],
+    ].flatMap(([label, value]) => (value ? [`${label}: ${value}`] : []));
+    return lines.length === 0 ? undefined : lines.join('\n');
+  }
+
   /**
    * `pause()` で一時停止中か（Issue #1097）。
    *

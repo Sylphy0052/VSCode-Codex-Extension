@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1223.21",
+  "version": "2026.1223.22",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -2213,6 +2213,12 @@
             "default": "start",
             "scope": "window",
             "markdownDescription": "区切りの契機（`agent.autoHandoff.onAssistantSuggestion` のアシスタントの提案と `agent.autoHandoff.onMilestone` の作業の節目）で新しいセッションを開くか（Issue #1947 / #1950）。既定の `start` では区切りでも自動で引き継ぐ。`offer` では、残量が `agent.autoHandoff.softThresholdPercent` 以下のときだけ自動で引き継ぎ、それ以外はチャットに提案を1回出して止める。引き継ぐときは引き継ぎボタンを押す。残量の閾値・自動圧縮・model/effortの変化による引き継ぎはこの設定に関係なく自動で行う。"
+          },
+          "agent.autoHandoff.goalGuard": {
+            "type": "boolean",
+            "default": true,
+            "scope": "window",
+            "markdownDescription": "自動引き継ぎを始める直前に、残りの作業が利用者の依頼の範囲にあるかを確かめる（Issue #2735）。最初の依頼、その後の指示、最終応答をReflexの判定へ渡し、依頼の続きと言えるときだけ引き継ぐ。依頼された作業が終わっているとき、次の作業が依頼から外れているとき、判定できなかったときは、理由をチャットに出して止まる。止まった後は、指示を送るか引き継ぎボタンで続けられる。すべての自動の契機に効き、手動の引き継ぎには効かない。`agent.chat.reflex.enabled` がOFFでも動く。タスク用セッションとローカルのモデルの会話は対象外。引き継ぎのたびに判定を1回行うため、その分の時間と利用枠を使う。Codex/Claude Code両画面共通（Antigravityは対象外）。"
           },
           "agent.autoHandoff.closeOldTab": {
             "type": "boolean",

@@ -154,6 +154,17 @@ describe('declaresDone', () => {
 });
 
 describe('LoopController', () => {
+  it('requestTextは、動いている間だけ設定された指示と終了条件を返す（Issue #2735）', () => {
+    const controller = new LoopController(() => undefined);
+    expect(controller.requestText).toBeUndefined();
+    controller.start(plan({ condition: '20話完了' }));
+    expect(controller.requestText).toBe(
+      '最初の指示: 第1話を執筆\n繰り返す指示: 次へ\n終了条件: 20話完了',
+    );
+    controller.stop('manual');
+    expect(controller.requestText).toBeUndefined();
+  });
+
   it('開始すると初回指示を送る', () => {
     const { sent, send } = spy();
     new LoopController(send).start(plan());

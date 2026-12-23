@@ -28,7 +28,7 @@ import {
   shellQuote,
 } from './handoff';
 import type { ChatState } from '../appserver/chatState';
-import { CHAT_PROMOTED_GUIDANCE } from '../chat/chatPrompts';
+import { CHAT_PROMOTED_GUIDANCE, LIMIT_AUTO_RESUME_INSTRUCTION } from '../chat/chatPrompts';
 import { DEFAULT_PROS_CONS_INSTRUCTION } from './prosCons';
 import { DEFAULT_TURN_SUMMARY_INSTRUCTION } from './turnSummary';
 import { isCrossWindowText } from '../orchestrator/messaging';
@@ -934,24 +934,29 @@ const MILESTONE_PROMPT = /^前提: cwd=.+\r?\n次: .+(?:\r?\nmodel\/effort: .+)?
 const CONTINUATION =
   /^(?:続けて|続きを?|次へ?|進めて|お願い(?:します)?|はい|了解|ok|continue|keep going)[。！!\s]*$/iu;
 
-// 空行の後にも本人の制約があり得るため、既知の定型文だけを末尾から外して判定する。
-function recentRequests(messages: Iterable<string>, instructions: readonly string[]): string[] {
+// 空行の後にも本人の制約があり得るため、既知の定型文だけを末尾から外す。
+function stripKnownInstructions(text: string, instructions: readonly string[]): string {
   const suffixes = [
-    ...instructions.map((text) => text.trim().replace(/\r\n/gu, '\n')),
+    ...instructions.map((instruction) => instruction.trim().replace(/\r\n/gu, '\n')),
     DEFAULT_TURN_SUMMARY_INSTRUCTION,
     DEFAULT_PROS_CONS_INSTRUCTION,
     CHAT_PROMOTED_GUIDANCE.join('\n'),
   ];
+  let body = text.replace(/\r\n/gu, '\n');
+  for (const suffix of suffixes) {
+    if (suffix && body.endsWith(`\n\n${suffix}`)) {
+      body = body.slice(0, -suffix.length).trimEnd();
+    }
+  }
+  return body;
+}
+
+function recentRequests(messages: Iterable<string>, instructions: readonly string[]): string[] {
   const requests: string[] = [];
   const seen = new Set<string>();
   for (const text of messages) {
     if (!text || MILESTONE_PROMPT.test(text)) continue;
-    let body = text.replace(/\r\n/gu, '\n');
-    for (const suffix of suffixes) {
-      if (suffix && body.endsWith(`\n\n${suffix}`)) {
-        body = body.slice(0, -suffix.length).trimEnd();
-      }
-    }
+    const body = stripKnownInstructions(text, instructions);
     if (seen.has(body) || (requests.length > 0 && CONTINUATION.test(body))) continue;
     seen.add(body);
     requests.push(text);
@@ -1026,6 +1031,62 @@ function newLineageId(createdAt: Date): string {
   return `${stamp}-${randomBytes(3).toString('hex')}`;
 }
 
+/** 引き継ぎ元のtranscriptと、親の世代までの記録。 */
+interface HandoffSourceRecords {
+  items: readonly ExtractedUtterance[];
+  parent: LineageRef | undefined;
+  parentRecords: readonly LineageRecord[];
+  /** 親があるはずなのに、その記録を読めなかった。 */
+  parentMissing: boolean;
+}
+
+/**
+ * 引き継ぎ元のtranscriptと親の系列ファイルを読む。transcriptを読み切れなかったときは
+ * `undefined`。記録ファイルの不備は例外のまま呼び出し側へ返す。
+ */
+async function readHandoffSource(
+  baseDir: string,
+  input: Omit<PrepareReplayInput, 'instructions'>,
+  logWarn: (message: string) => void,
+): Promise<HandoffSourceRecords | undefined> {
+  const manual = input.trigger.kind === 'manual';
+  const isAutoSent = await loadAutoSentMatcher(baseDir, input.createdAt, input.sessionId);
+  const extracted = await readTranscriptUtterances(
+    input.provider,
+    input.transcriptPath,
+    isAutoSent,
+    !manual,
+  );
+  if (extracted.readError !== undefined) {
+    // 途中までの発話を「全件」として渡すと、落ちた指示が無かったことになる
+    logWarn(
+      `引き継ぎ元のtranscriptを読み切れなかったため、系列の発話を使えません: ${extracted.readError}`,
+    );
+    return undefined;
+  }
+  let parent = extracted.parent;
+  let expectedParent = extracted.startedByHandoff === true;
+  if (parent === undefined) {
+    // 本文だけで始まったセッションにも、親子関係の記録から同じ継承条件を適用する。
+    const inherited = await readHandoffIn(baseDir, input.sessionId, manual ? 'recall' : 'inherit');
+    expectedParent ||= inherited !== undefined;
+    if (
+      inherited?.lineageId &&
+      inherited.snapshot &&
+      SAFE_REF_PART.test(inherited.lineageId) &&
+      SAFE_REF_PART.test(inherited.snapshot)
+    ) {
+      parent = { lineageId: inherited.lineageId, snapshot: inherited.snapshot };
+    }
+  }
+  const parentRecords = parent && (await readLineageSnapshot(baseDir, parent, 'inherit'));
+  const parentMissing = (expectedParent || parent !== undefined) && parentRecords === undefined;
+  if (parentMissing) {
+    if (!manual || !extracted.parent) parent = undefined;
+  }
+  return { items: extracted.items, parent, parentRecords: parentRecords ?? [], parentMissing };
+}
+
 /**
  * 引き継ぎ元のtranscriptと親の系列ファイルから、この引き継ぎの系列ファイルを書き、replayの節を
  * 返す。書けなかったときは `undefined`（呼び出し側はreplay無しで引き継ぐ）。例外は投げない。
@@ -1037,51 +1098,20 @@ export async function prepareHandoffReplay(
 ): Promise<HandoffReplay | undefined> {
   try {
     const manual = input.trigger.kind === 'manual';
-    const isAutoSent = await loadAutoSentMatcher(baseDir, input.createdAt, input.sessionId);
-    const extracted = await readTranscriptUtterances(
-      input.provider,
-      input.transcriptPath,
-      isAutoSent,
-      !manual,
-    );
-    if (extracted.readError !== undefined) {
-      // 途中までの発話を「全件」として渡すと、落ちた指示が無かったことになる
-      logWarn(
-        `引き継ぎ元のtranscriptを読み切れなかったため、系列の発話を入れずに引き継ぎます: ${extracted.readError}`,
-      );
+    const source = await readHandoffSource(baseDir, input, logWarn);
+    if (source === undefined) {
       return undefined;
     }
-    let parent = extracted.parent;
-    let expectedParent = extracted.startedByHandoff === true;
-    if (parent === undefined) {
-      // 本文だけで始まったセッションにも、親子関係の記録から同じ継承条件を適用する。
-      const inherited = await readHandoffIn(
-        baseDir,
-        input.sessionId,
-        manual ? 'recall' : 'inherit',
-      );
-      expectedParent ||= inherited !== undefined;
-      if (
-        inherited?.lineageId &&
-        inherited.snapshot &&
-        SAFE_REF_PART.test(inherited.lineageId) &&
-        SAFE_REF_PART.test(inherited.snapshot)
-      ) {
-        parent = { lineageId: inherited.lineageId, snapshot: inherited.snapshot };
-      }
-    }
-    const parentRecords = parent && (await readLineageSnapshot(baseDir, parent, 'inherit'));
-    const parentMissing = (expectedParent || parent !== undefined) && parentRecords === undefined;
-    if (parentMissing) {
-      if (!manual) logWarn('親の系列が不完全なため、欠落を記録し、この世代から保存を再開します');
-      if (!manual || !extracted.parent) parent = undefined;
+    const { parent, parentMissing } = source;
+    if (parentMissing && !manual) {
+      logWarn('親の系列が不完全なため、欠落を記録し、この世代から保存を再開します');
     }
     const ref: LineageRef = {
       lineageId: parent?.lineageId ?? newLineageId(input.createdAt),
       // ポインタファイルと同じ名前にして、どの引き継ぎの記録か辿れるようにする
       snapshot: handoffPointerFileName(input.sessionId, input.createdAt).replace(/\.md$/u, ''),
     };
-    const records = appendGeneration(parentRecords ?? [], extracted.items, {
+    const records = appendGeneration(source.parentRecords, source.items, {
       sessionId: input.sessionId,
       trigger: input.trigger.kind,
       createdAt: input.createdAt,
@@ -1127,6 +1157,64 @@ export async function prepareHandoffReplay(
     logWarn(
       `引き継ぎ系列の発話を記録できませんでした: ${e instanceof Error ? e.message : String(e)}`,
     );
+    return undefined;
+  }
+}
+
+/** 系列に残る人の発話1件。 */
+export interface HumanUtterance {
+  text: string;
+  /** その発話の直前にあったアシスタントの応答。 */
+  before: string | undefined;
+}
+
+export interface HumanUtterances {
+  /** 最初の依頼から順に並べた、人の発話の全件。 */
+  utterances: readonly HumanUtterance[];
+  /** 親の世代の記録が欠けていて、先頭が最初の依頼とは限らない。 */
+  incomplete: boolean;
+}
+
+/**
+ * 系列の最初の世代から今の会話まで、人の発話を古い順に返す（Issue #2735）。系列ファイルは書かない。
+ *
+ * 拡張機能や別セッションが送った文（上限解除後の自動続行を含む）と、節目の開始文は人の依頼に数えない。末尾に付く既知の定型文は
+ * 外す。読み切れなかったときは`undefined`を返し、例外は投げない。
+ */
+export async function readHumanUtterances(
+  baseDir: string,
+  input: PrepareReplayInput,
+  logWarn: (message: string) => void,
+): Promise<HumanUtterances | undefined> {
+  try {
+    const source = await readHandoffSource(baseDir, input, logWarn);
+    if (source === undefined) {
+      return undefined;
+    }
+    const records = appendGeneration(source.parentRecords, source.items, {
+      sessionId: input.sessionId,
+      trigger: input.trigger.kind,
+      createdAt: input.createdAt,
+      parentMissing: source.parentMissing,
+    });
+    const utterances: HumanUtterance[] = [];
+    let before: string | undefined;
+    for (const record of records) {
+      if (record.kind === 'assistant') {
+        before = record.text;
+      } else if (record.kind === 'user' && effectiveSource(record) === 'human') {
+        const text = stripKnownInstructions(record.text.trim(), input.instructions ?? []).trim();
+        if (text !== '' && text !== LIMIT_AUTO_RESUME_INSTRUCTION && !MILESTONE_PROMPT.test(text)) {
+          utterances.push({ text, before });
+        }
+      }
+    }
+    return {
+      utterances,
+      incomplete: records.some((record) => record.kind === 'handoff' && record.parentMissing),
+    };
+  } catch (e) {
+    logWarn(`引き継ぎ系列の発話を読めませんでした: ${e instanceof Error ? e.message : String(e)}`);
     return undefined;
   }
 }

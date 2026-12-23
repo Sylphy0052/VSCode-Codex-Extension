@@ -57,6 +57,12 @@ vi.mock('../../src/claude/usageProbe', () => ({
   },
 }));
 
+// 依頼の範囲の照合（Issue #2735）は実CLIを起動するため、判定の呼び出しだけ差し替える。既定は通す
+vi.mock('../../src/view/handoffGoalGuard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/view/handoffGoalGuard')>()),
+  passesHandoffGoalGuard: () => Promise.resolve(true),
+}));
+
 const fakeLogger: Logger = {
   info: () => undefined,
   warn: () => undefined,

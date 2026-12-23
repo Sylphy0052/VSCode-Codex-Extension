@@ -168,6 +168,7 @@ import {
   readAutoHandoffOnAssistantSuggestion,
   readAutoHandoffOnHandoffPrompt,
   readAutoHandoffBoundaryAction,
+  readAutoHandoffGoalGuard,
   readAutoHandoffOnMilestone,
   readAutoHandoffReflexConfig,
   readHandoffAcceptanceThreshold,
@@ -196,6 +197,7 @@ import { lastAgentMessage } from '../loop/loopEngineering';
 import { createLoopDoneCheckConfig, describeLoopDoneCheck } from '../loop/loopDoneCheck';
 import type { LoopDoneCheckConfig } from '../loop/loopDoneCheck';
 import { pushTurnSignature, detectStalledLoop } from '../loop/stallDetector';
+import { LIMIT_AUTO_RESUME_INSTRUCTION } from '../chat/chatPrompts';
 import { AutoReplyAgent, autoReplyAgentCloseReasonFor } from '../chat/autoReplyAgent';
 import {
   AUTO_REPLY_ACTIVITY,
@@ -381,6 +383,7 @@ import {
   judgeHandoffBoundary,
   type HandoffReflexSettings,
 } from './handoffBoundaryReflex';
+import { passesHandoffGoalGuard } from './handoffGoalGuard';
 import { findOpenQuestionId, hasPendingRequest, lastAnswerId } from './unansweredQuestion';
 import { createHandoffAcceptanceJudge } from './handoffAcceptanceReflex';
 import {
@@ -736,7 +739,6 @@ const USAGE_RETRY_DELAY_MS = 60_000;
 const AUTO_MODEL_SWITCH_TIMEOUT_MS = 10_000;
 /** 上限でのアカウント切り替えを覚えておく時間。同じ上限で止まった別の会話が重ねて切り替えない。 */
 const LIMIT_SWITCH_MEMO_MS = 10 * 60_000;
-const LIMIT_AUTO_RESUME_INSTRUCTION = '前回の作業を続けて。現在の状態を確認してから再開して。';
 
 /**
  * Claude Codeチャットパネルの生成オプション（design.md §14.48、issue #287）。
@@ -2135,18 +2137,28 @@ export class ClaudeChatViewManager
       return;
     }
     this.handoffPreparing.add(entry);
+    this.compactedWhilePreparing.delete(entry);
     if (!manual) {
       entry.autoHandoffStarted = true;
     }
     let outcome: HandoffOutcome = 'failed';
+    // 照合で止めたときは、照合した時点のターンを控える。待つ間に終わったターンは判定し直す
+    let stoppedTurnSeq: number | undefined = entry.session.getState().turnCompletionSeq;
     try {
-      if (!manual) {
-        entry.session.noteLocalEvent(
-          `autoHandoff:${Date.now()}`,
-          '自動引き継ぎを開始しました。新しいセッションへ引き継ぎます',
-        );
+      if (
+        manual ||
+        !this.needsGoalGuard(entry) ||
+        (await this.passesGoalGuard(entry, sessionId, trigger))
+      ) {
+        if (!manual) {
+          entry.session.noteLocalEvent(
+            `autoHandoff:${Date.now()}`,
+            '自動引き継ぎを開始しました。新しいセッションへ引き継ぎます',
+          );
+        }
+        stoppedTurnSeq = undefined;
+        outcome = await this.startHandoff(entry, sessionId, trigger, manual, preassessed);
       }
-      outcome = await this.startHandoff(entry, sessionId, trigger, manual, preassessed);
     } catch (e) {
       const message = `引き継ぎが例外で止まりました: ${e instanceof Error ? e.message : String(e)}`;
       this.log.warn(message);
@@ -2159,12 +2171,65 @@ export class ClaudeChatViewManager
     if (!manual && outcome === 'failed') {
       entry.autoHandoffStarted = false;
       // 準備中に別のターンが終わっていることがあるため、試した時点ではなく今のターンを控える
-      entry.autoHandoffFailedTurnSeq = entry.session.getState().turnCompletionSeq;
+      entry.autoHandoffFailedTurnSeq = stoppedTurnSeq ?? entry.session.getState().turnCompletionSeq;
       if (entry.disposed) {
         return;
       }
-      this.log.info('自動引き継ぎに失敗したため、次のターンが終わってから判定し直します');
+      const latest = entry.session.getState();
+      if (latest.turnCompletionSeq !== entry.autoHandoffFailedTurnSeq) {
+        // 照合を待つ間に終わったターンの通知は、準備中のため見送られている。ここで判定する
+        this.maybeAutoHandoff(entry, latest, this.compactedWhilePreparing.has(entry));
+        return;
+      }
+      this.log.info('自動引き継ぎをしなかったため、次のターンが終わってから判定し直します');
     }
+  }
+
+  /**
+   * 引き継ぐ前に依頼の範囲を照合するか（Issue #2735）。タスク用セッションは工程の側が範囲を決める。
+   * ローカルのモデルの会話は、照合の材料をクラウドへ送らないため対象にしない。
+   */
+  private needsGoalGuard(entry: ClaudePanel): boolean {
+    return (
+      readAutoHandoffGoalGuard() &&
+      !entry.taskManaged &&
+      entry.handoffDelegate === undefined &&
+      this.conversationInferenceOf(entry) !== 'local'
+    );
+  }
+
+  private passesGoalGuard(
+    entry: ClaudePanel,
+    sessionId: string,
+    trigger: HandoffTrigger,
+  ): Promise<boolean> {
+    return passesHandoffGoalGuard({
+      provider: 'claude',
+      storageDir: this.globalStorageDir,
+      sessionId,
+      trigger,
+      nextPrompt: buildMilestonePrompt({
+        trigger,
+        cwd: entry.cwd,
+        createdReferences: extractCreatedReferences(entry.session.getState().items),
+      }),
+      loopRequest: entry.loop.requestText,
+      instructions: [readChatTurnSummaryConfig().instruction, readChatProsConsConfig().instruction],
+      deps: reflexJudgeDeps(
+        'claude',
+        this.conversationInferenceOf(entry),
+        this.claudePath(),
+        (message) => entry.trace.warn(message),
+        undefined,
+      ),
+      resolveTranscriptPath: () =>
+        resolveWithRetry(() => this.store.resolveTranscriptPath(sessionId)),
+      getState: () => entry.session.getState(),
+      isDisposed: () => entry.disposed,
+      continuesByItself: () => entry.loop.running || entry.session.getState().autoReply,
+      trace: entry.trace,
+      note: (text) => entry.session.noteLocalEvent(`autoHandoffGoal:${Date.now()}`, text),
+    });
   }
 
   /**
@@ -2973,11 +3038,19 @@ export class ClaudeChatViewManager
    *
    * ターン実行中は発火させない。安全な区切り（`busy` が落ちている）まで待つ。
    */
-  private maybeAutoHandoff(entry: ClaudePanel, state: ChatState): void {
+  private maybeAutoHandoff(
+    entry: ClaudePanel,
+    state: ChatState,
+    /** 引き継ぎの準備中に走り、まだ判定していない自動圧縮があるか。 */
+    missedCompaction = false,
+  ): void {
     const advance = advanceCompactionCount(entry.lastCompactionCount, countCompactions(state));
     entry.lastCompactionCount = advance.lastCompactionCount;
     // 拡張がしきい値で要求した圧縮は「自動圧縮が走った」契機に数えない（Issue #2417）
-    const compacted = this.absorbRequestedCompaction(entry, advance.compacted);
+    const compacted = this.absorbRequestedCompaction(entry, advance.compacted) || missedCompaction;
+    if (compacted && this.handoffPreparing.has(entry)) {
+      this.compactedWhilePreparing.add(entry);
+    }
 
     if (entry.disposed) {
       return;
