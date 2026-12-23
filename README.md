@@ -113,7 +113,7 @@ CLIコーディングエージェント（Codex / Claude Code / Antigravity）�
 
 ### Antigravityの自動送信
 
-自動引き継ぎと自動承認の初期値は共通設定の`agent.autoHandoff.enabled`と`agent.autoHandoff.autoApprove`で、どちらも既定はオン。通常の応答が完了したとき、CLIが通知したコンテキストの残量が`agent.autoHandoff.thresholdPercent`以下（既定20%）なら、同じ作業フォルダーの新しいAntigravityタブに最初の依頼と直近のやり取りを抜粋して送る。画像、思考、ツール出力は含めない。
+自動引き継ぎと自動承認の初期値は共通設定の`agent.autoHandoff.enabled`と`agent.autoHandoff.autoApprove`で、どちらも既定はオン。通常の応答が完了したとき、CLIが通知したコンテキストの残量が`agent.autoHandoff.thresholdPercent`以下（既定20%）なら、同じ作業フォルダーの新しいAntigravityタブに最初の依頼と直近のやり取りを抜粋して送る。画像、思考、ツール出力は含めない。応答に未回答の質問があるときは引き継がず、回答後の応答が終わってから判定し直す。
 
 `agent.autoHandoff.onHandoffPrompt`がオンで、応答に所定の引き継ぎ文（`handoff/v1`）があれば、その本文を使う。残量に余裕がある場合の確認には`agent.autoHandoff.boundaryAction`を使う。元のモデル・思考レベルとモードを再現できなければ送信しない。元のタブは残し、引き継ぎ直後の応答から次の引き継ぎは始めない。
 

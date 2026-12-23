@@ -303,6 +303,7 @@ import {
   judgeHandoffBoundary,
   type HandoffReflexSettings,
 } from './handoffBoundaryReflex';
+import { findOpenQuestionId, hasPendingRequest, lastAnswerId } from './unansweredQuestion';
 import { createHandoffAcceptanceJudge } from './handoffAcceptanceReflex';
 import {
   chooseHandoffModelSettings,
@@ -569,6 +570,10 @@ interface ChatPanel extends BaseChatPanel {
   autoHandoffFailedTurnSeq: number | undefined;
   /** 引き継ぎを提案だけで止めたターンの`turnCompletionSeq`（`claudeChatView.ts`と同じ扱い）。 */
   autoHandoffOfferedTurnSeq: number | undefined;
+  /** 回答待ちのため自動引き継ぎを見送ったと知らせたターンの`turnCompletionSeq`（Issue #2727）。 */
+  autoHandoffAwaitingTurnSeq: number | undefined;
+  /** 利用者がまだ答えていない質問を含む応答のID（Issue #2727）。 */
+  openQuestionId: string | undefined;
   /**
    * 直前に見た圧縮項目（`kind: 'contextCompaction'`）の件数。増えたら圧縮が走った。
    *
@@ -2635,11 +2640,35 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     return true;
   }
 
+  /**
+   * 回答待ちのため自動引き継ぎを見送ったことを、残量が閾値以下のときだけ会話へ出す
+   * （Issue #2727）。1ターンに1回だけ出す。
+   */
+  private noteHandoffAwaitingUser(entry: ChatPanel, state: ChatState): void {
+    const remainingPercent = state.context?.remainingPercent;
+    if (
+      !state.autoHandoff ||
+      this.autoHandoffHeld(entry, state) ||
+      entry.autoHandoffAwaitingTurnSeq === state.turnCompletionSeq ||
+      remainingPercent === undefined ||
+      remainingPercent > readAutoHandoffThresholdPercent()
+    ) {
+      return;
+    }
+    entry.autoHandoffAwaitingTurnSeq = state.turnCompletionSeq;
+    entry.trace.info(`回答待ちのため自動引き継ぎを見送った（残り${remainingPercent}%）`);
+    entry.session.noteLocalEvent(
+      `autoHandoffAwaiting:${Date.now()}`,
+      '質問への回答待ちのため、自動引き継ぎを見送りました。回答後のターンが終わってから判定し直します',
+    );
+  }
+
   /** 自動引き継ぎをもう一度起こせるようにする（`claudeChatView.ts`の同名メソッドと同じ）。 */
   private rearmAutoHandoff(entry: ChatPanel): void {
     entry.autoHandoffStarted = false;
     entry.autoHandoffFailedTurnSeq = undefined;
     entry.autoHandoffOfferedTurnSeq = undefined;
+    entry.autoHandoffAwaitingTurnSeq = undefined;
   }
 
   /**
@@ -2803,14 +2832,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         trigger,
         turnFailed: state.turnFailed,
         busy: state.busy,
-        // 回答待ちのまま引き継ぐのは残量の閾値・自動圧縮の契機だけ（Issue #1191）。その
-        // ときに申し送りの質問を承諾済みと読まれないよう、状態として渡す。引き継ぎの提案で
-        // 終わった応答の質問は引き継ぐかどうかの問いで、引き継いだ時点で答えは出ている
-        // （Issue #1707）
+        // 回答待ちのまま引き継ぐのは手動だけ（Issue #2727）。申し送りの質問を承諾済みと
+        // 読まれないよう、状態として渡す
         awaitingUserAnswer:
-          trigger.kind !== 'assistantSuggested' &&
-          lastAssistantMessage !== undefined &&
-          endsWithUserQuestion(lastAssistantMessage),
+          findOpenQuestionId(state.items, entry.openQuestionId, entry.taskManaged) !== undefined,
         recentUserMessages: recentUserMessages(state),
         requests: replay?.requests ?? screenRequestCandidates(state, instructions),
         unverifiedRequests,
@@ -2855,6 +2880,18 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     );
     if (savedPromptPath === undefined) {
       firstText = pointerText;
+    }
+    // 準備を待つ間に質問・承認が届いていれば、人が確認していない引き継ぎは取りやめる（Issue #2727）
+    if (
+      trigger.kind !== 'manual' &&
+      autoApprove &&
+      (hasPendingRequest(entry.session.getState()) || entry.openQuestionId !== undefined)
+    ) {
+      entry.session.noteLocalEvent(
+        `autoHandoffAwaiting:${Date.now()}`,
+        '準備中に質問が届いたため、自動引き継ぎを取りやめました。回答後のターンが終わってから判定し直します',
+      );
+      return 'failed';
     }
     // 引き継ぎ1回につき1件の記録（Issue #1752）。新タブを開けた・委譲できた後にだけ呼び、
     // 失敗した試行は数えない。記録できなくても引き継ぎは止めない
@@ -3302,6 +3339,19 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     }
     // 復元・履歴から開いただけの会話では、分類も引き継ぎも始めない（Issue #2690）
     if (!hasFinishedTurnSinceOpen(state)) {
+      return;
+    }
+    // 回答待ちの間は、残量の閾値・自動圧縮も含めてどの契機でも始めない（Issue #2727）
+    if (!state.busy) {
+      entry.openQuestionId = findOpenQuestionId(
+        state.items,
+        entry.openQuestionId,
+        entry.taskManaged,
+      );
+    }
+    if (!state.busy && (hasPendingRequest(state) || entry.openQuestionId !== undefined)) {
+      this.markBackgroundWait(entry, undefined);
+      this.noteHandoffAwaitingUser(entry, state);
       return;
     }
     const trigger = decideAutoHandoff({
@@ -4132,6 +4182,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       await this.switchModelInPlace(entry, probe.switchInPlaceModel);
       latest = entry.session.getState();
     }
+    if (reading.awaitingUserAnswer) {
+      // 後から残量の閾値や自動圧縮の契機が成立しても、回答までは始めない（Issue #2727）
+      entry.openQuestionId = lastAnswerId(latest.items);
+    }
     const { trigger, waitGate } = decideProbedHandoff(latest, entry, key, {
       enabled: latest.autoHandoff,
       busy: latest.busy,
@@ -4145,8 +4199,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       handoffSuggested: ctx.onAssistantSuggestion && reading.handoffSuggested,
       handoffSuggestReason: reasons.suggestReason,
       // 引き継ぎを提案して終わった応答の質問は、引き継ぐかどうかの問いとして扱う。それ以外の
-      // 質問で終わった応答は返答待ちとして止める
-      awaitingUserAnswer: ctx.questionEnded && !reading.handoffSuggested,
+      // 質問で終わった応答は返答待ちとして止める。
+      // 引き継ぎ以外の回答待ちと判定したときは、提案があっても止める（Issue #2727）
+      awaitingUserAnswer:
+        reading.awaitingUserAnswer || (ctx.questionEnded && !reading.handoffSuggested),
       readingAnswer: reading.readingAnswer,
       profileChanged: ctx.onProfileChange && probe?.profileDiffers === true,
       ...(probe === undefined ? {} : { profile: probe.profile }),
@@ -4624,6 +4680,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       autoHandoffStarted: false,
       autoHandoffFailedTurnSeq: undefined,
       autoHandoffOfferedTurnSeq: undefined,
+      autoHandoffAwaitingTurnSeq: undefined,
+      openQuestionId: undefined,
       lastCompactionCount: undefined,
       lastSafeBoundaryKey: undefined,
       trace: new HandoffTrace(this.log),

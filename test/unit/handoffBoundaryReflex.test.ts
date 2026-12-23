@@ -26,13 +26,23 @@ describe('applyHandoffReflexThresholds（Issue #1710）', () => {
         { suggested: 0.6, reading: 0.5, stage: { 区切り: 0.6 } },
         settings,
       ),
-    ).toEqual({ handoffSuggested: true, readingAnswer: true, switchSafe: false });
+    ).toEqual({
+      handoffSuggested: true,
+      readingAnswer: true,
+      switchSafe: false,
+      awaitingUserAnswer: false,
+    });
     expect(
       applyHandoffReflexThresholds(
         { suggested: 0.59, reading: 0.49, stage: { 区切り: 0.6 } },
         settings,
       ),
-    ).toEqual({ handoffSuggested: false, readingAnswer: false, switchSafe: true });
+    ).toEqual({
+      handoffSuggested: false,
+      readingAnswer: false,
+      switchSafe: true,
+      awaitingUserAnswer: false,
+    });
     expect(
       applyHandoffReflexThresholds({ suggested: 0, reading: 0, stage: { 区切り: 0.59 } }, settings)
         .switchSafe,
@@ -83,6 +93,20 @@ describe('judgeHandoffBoundary（Issue #1710）', () => {
   it('呼び出しが失敗してanswersがundefinedのときはundefined', async () => {
     const stub = reflexStub(REFLEX_TIMEOUT);
     expect(await judgeHandoffBoundary(stub.deps, material)).toBeUndefined();
+  });
+});
+
+describe('判断待ちの判定（Issue #2727）', () => {
+  it.each([
+    [0.88, true],
+    [0.5, true],
+    [0.49, false],
+  ])('判断待ち%dなら、提案があっても回答待ちは%s', (awaiting, expected) => {
+    const reading = applyHandoffReflexThresholds(
+      { suggested: 0.92, reading: 0.99, stage: { 区切り: 0.12, 判断待ち: awaiting } },
+      { enabled: true, suggestThreshold: 0.6, readingThreshold: 0.5, boundaryThreshold: 0.6 },
+    );
+    expect(reading).toMatchObject({ handoffSuggested: true, awaitingUserAnswer: expected });
   });
 });
 
