@@ -201,6 +201,17 @@ describe('ReviewDraftStore', () => {
   });
 });
 
+describe('確認の文のCLI名', () => {
+  it.each([
+    ['codex', 'Codexの会話へ'],
+    ['claude', 'Claude Codeの会話へ'],
+    ['antigravity', 'Antigravityの会話へ'],
+  ] as const)('%sは「%s」と出す（Issue #2718）', (provider, expected) => {
+    const drafts = twoFileDrafts(new ReviewDraftStore(memento()));
+    expect(reviewBatchMessages(provider, drafts).confirmation.startsWith(expected)).toBe(true);
+  });
+});
+
 describe('feedbackLocation', () => {
   it('まとめて送った記録は代表のファイル表示だけ、1件送信は行範囲付き', () => {
     const base = {

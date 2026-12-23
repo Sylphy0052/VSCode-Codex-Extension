@@ -1,4 +1,8 @@
-import type { ReviewFailureReason } from './localReview';
+import {
+  REVIEW_PROVIDER_LABEL,
+  type LocalReviewProvider,
+  type ReviewFailureReason,
+} from './localReview';
 
 /** ローカルレビュー指摘の状態（Issue #1381）。 */
 export type ReviewFeedbackState =
@@ -24,7 +28,7 @@ export function canTransition(from: ReviewFeedbackState, to: ReviewFeedbackState
 
 export interface ReviewFeedbackRecord {
   readonly id: string;
-  readonly provider: 'codex' | 'claude';
+  readonly provider: LocalReviewProvider;
   readonly threadId: string;
   readonly file: string;
   readonly startLine: number;
@@ -125,15 +129,21 @@ function isSameMessage(
  * 限界: 取り消しの記録は直近の一定件数だけで、照合より前にそれを超えて取り消されると
  * 送信済み扱いになる。待ち行列から取り出した後に送信が失敗して積み直された場合も、
  * その間に照合が走ると送信済み扱いになる。
+ * `getState`には控えた項目idも渡す。待ち行列が作り直された会話を、送信済みと取り違えずに
+ * 「会話が無い」と返せるようにするためである（Issue #2718）。
  */
 export function reconcileQueuedFeedback(
   records: readonly ReviewFeedbackRecord[],
-  getState: (provider: 'codex' | 'claude', threadId: string) => ReconcileChatState | undefined,
+  getState: (
+    provider: LocalReviewProvider,
+    threadId: string,
+    queuedId: string | undefined,
+  ) => ReconcileChatState | undefined,
 ): { id: string; to: 'sent' | 'failed' | 'discarded' }[] {
   const result: { id: string; to: 'sent' | 'failed' | 'discarded' }[] = [];
   for (const r of records) {
     if (r.state !== 'queued') continue;
-    const state = getState(r.provider, r.threadId);
+    const state = getState(r.provider, r.threadId, r.queuedId);
     if (state === undefined) {
       result.push({ id: r.id, to: 'failed' });
     } else if (!state.queued.some((m) => isSameMessage(r, m))) {
@@ -151,7 +161,8 @@ function isRecord(value: unknown): value is ReviewFeedbackRecord {
   const v = value as Record<string, unknown>;
   return (
     typeof v.id === 'string' &&
-    (v.provider === 'codex' || v.provider === 'claude') &&
+    typeof v.provider === 'string' &&
+    Object.hasOwn(REVIEW_PROVIDER_LABEL, v.provider) &&
     typeof v.threadId === 'string' &&
     typeof v.file === 'string' &&
     typeof v.startLine === 'number' &&
