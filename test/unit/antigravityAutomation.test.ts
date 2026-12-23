@@ -115,6 +115,36 @@ describe('Antigravityの自動引き継ぎ', () => {
     expect(notices).toHaveLength(times);
   });
 
+  it('圧縮のターンでは引き継がず、前のやり取りと引き継ぎの提案を残す（Issue #2720）', () => {
+    const { auto, reply, usage } = setup();
+    auto.begin('依頼', false);
+    usage(50);
+    reply(fenced);
+    auto.finish(true, false);
+    auto.beginCompaction();
+    usage(95);
+    reply('圧縮の本文');
+    expect(auto.finish(true, true)).toBeUndefined();
+    expect(auto.recentHistory()).toContain('依頼');
+    expect(auto.recentHistory()).not.toContain('圧縮の本文');
+    expect(auto.manualHandoff().text).toBe(block);
+  });
+
+  it('読み直した会話の圧縮の依頼は、引き継ぐやり取りに数えない（Issue #2720）', () => {
+    const { auto } = setup();
+    const replay = (sessionUpdate: string, text: string) =>
+      auto.update({ sessionUpdate, content: { type: 'text', text } }, false, true);
+    for (const n of [1, 2, 3, 4]) {
+      replay('user_message_chunk', `依頼${String(n)}`);
+      replay('agent_message_chunk', `応答${String(n)}`);
+      replay('user_message_chunk', '/compact');
+      replay('agent_message_chunk', '圧縮に失敗');
+    }
+    const { text } = auto.manualHandoff();
+    for (const n of [1, 2, 3, 4]) expect(text).toContain(`依頼${String(n)}`);
+    expect(text).not.toContain('/compact');
+  });
+
   it('前回の残量と履歴の残量では引き継がない', () => {
     const { auto, reply, usage } = setup();
     auto.begin('最初', false);

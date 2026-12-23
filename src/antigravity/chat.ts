@@ -87,6 +87,7 @@ import { LAUNCH_TIMEOUT_MS, LaunchDeadline, type AntigravityLaunch } from './lau
 import { SendLog, type ListControlOutcome } from './listControl';
 import { refuseCitations, type PrepareSend } from '../view/antigravityControl';
 import { AgyAutoModel, agyTurnTokens } from './autoModel';
+import { AgyCompaction, COMPACT_PROMPT, findCompactProblem } from './compaction';
 import type { AutoModelStore } from '../autoModelStore';
 import type { UndoSwitch } from '../view/autoModelRunner';
 import type { AutoModelRequest } from '../view/autoModel';
@@ -274,6 +275,8 @@ type Source = (
     roots?: readonly SessionRoot[];
     /** 担当CLIの交代先として開く段階（Issue #2428）。`Chat.takeoverPhase`を参照。 */
     takeover?: TakeoverPhase;
+    /** 同じ会話を開き直すときに保つ、自動圧縮のしきい値（Issue #2720）。 */
+    compactThreshold?: number | undefined;
   };
 
 type TakeoverPhase = 'receiving' | 'prepared';
@@ -1199,6 +1202,12 @@ class Chat implements ActiveComposerTarget {
         acceptsImages: state?.image === true,
         turnsRevision: this.turnLog.revision,
         autoModel: this.autoModel()?.runner.view(),
+        ...(this.reviewSource
+          ? {}
+          : {
+              compaction: this.compaction.view(),
+              compactionProblem: findCompactProblem(this.availableCommands),
+            }),
         roots: this.canChangeRoots()
           ? (this.source.roots ?? []).map(({ path, access }) => ({ path, access }))
           : undefined,
@@ -1272,6 +1281,7 @@ class Chat implements ActiveComposerTarget {
     if (!hasUsableSettings(state)) throw new Error('モデルとモードを選択し直してください。');
     const { sessionId, cwd } = this;
     const inherited = inheritedFrom(state);
+    const compactThreshold = this.compaction.thresholdPercent;
     const exited = this.acp?.exited;
     this.panel.dispose();
     // 前のagyが終わってから開き直す。同じ会話の記録を2つのプロセスが同時に触らないように。
@@ -1288,6 +1298,7 @@ class Chat implements ActiveComposerTarget {
       kind: 'load',
       sessionId,
       roots,
+      compactThreshold,
       ...inherited,
     });
   }
@@ -1333,6 +1344,72 @@ class Chat implements ActiveComposerTarget {
       : runner.enable(request.light, request.heavy, request.amount));
     this.manager.onSessionsChanged?.();
     return error;
+  }
+
+  /** 自動圧縮のしきい値を変える（Issue #2720）。`null`はCLIの既定へ戻す。 */
+  private changeCompactThreshold(value: number | null): void {
+    if (this.reviewSource) throw new Error('文書レビューの会話では、しきい値を指定できません。');
+    const problem = value === null ? undefined : findCompactProblem(this.availableCommands);
+    if (problem !== undefined) throw new Error(problem);
+    this.compaction.setThreshold(value ?? undefined);
+    this.manager.onSessionsChanged?.();
+  }
+
+  /**
+   * ターンが終わったときに使用率を見て、しきい値を越えていれば圧縮を1回だけ頼む（Issue #2720）。
+   * 続けて送る指示や引き継ぎがあれば頼まず、次のターンの終わりに見直す。頼んだら`true`を返す。
+   */
+  private compactAtThreshold(
+    state: State,
+    acp: Acp,
+    turn: { success: boolean; handoffStarted: boolean },
+  ): boolean {
+    if (this.reviewSource || findCompactProblem(this.availableCommands) !== undefined) return false;
+    const why = this.compaction.request({
+      busy:
+        !turn.success ||
+        this.turns > 0 ||
+        this.locked ||
+        this.queue.length > 0 ||
+        this.takeoverRefusal() !== undefined,
+      handoffStarted: turn.handoffStarted,
+    });
+    if (why === undefined) return false;
+    this.manager.log.info(`自動圧縮のしきい値で圧縮を要求する: ${why}`);
+    const { model, mode } = state;
+    void this.send(
+      state,
+      acp,
+      { type: 'send', text: COMPACT_PROMPT, model, mode },
+      'compact',
+    ).catch((e: unknown) => {
+      this.noteCompaction(this.compaction.fail(reason(e)));
+      // 送る前に断られたときは圧縮のターンが無いので、ここでループを続ける
+      this.automation.loop.release();
+    });
+    // 送信の通知で状態文が消えるので、送った後に出す
+    if (this.compaction.running)
+      this.post({ type: 'status', text: `${why}になったため、圧縮しています。` });
+    return true;
+  }
+
+  /** 頼んだ圧縮の結果を会話に出す。 */
+  private noteCompaction(failure: string | undefined): void {
+    if (failure !== undefined)
+      this.manager.log.warn(`自動圧縮のしきい値による圧縮に失敗した: ${failure}`);
+    this.manager.onSessionsChanged?.();
+    // 会話ごと止まったときは、止まった理由と続け方が既に出ている
+    if (!this.live) return;
+    this.post({
+      type: 'status',
+      text: failure === undefined ? '圧縮が終わりました。使用率は次の応答から下がります。' : '',
+    });
+    // 状態文は、続けて送る指示の通知で消える。失敗の理由は、利用者が次に操作するまで残す
+    if (failure !== undefined)
+      this.post({
+        type: 'error',
+        text: `圧縮できませんでした。使用率が下がるまで頼み直しません: ${failure}`,
+      });
   }
 
   /** 自動選択でモデルを変える。戻す関数は、変えた後に利用者が別のモデルを選んでいれば何もしない。 */
@@ -1490,6 +1567,10 @@ class Chat implements ActiveComposerTarget {
     if (m.action === 'changeSetting' && m.setting === 'autoModel') {
       const error = await this.changeAutoModel(state, m.value);
       if (error !== undefined) throw new Error(error);
+      return 'done';
+    }
+    if (m.action === 'changeSetting' && m.setting === 'compactThreshold') {
+      this.changeCompactThreshold(m.value);
       return 'done';
     }
     if (this.locked) throw new Error('設定の変更中です。終わってから操作してください。');
@@ -1883,6 +1964,8 @@ class Chat implements ActiveComposerTarget {
   private locked = false;
   /** モデル・実行モードを設定した経路（Issue #2405）。 */
   private settingTrail: AgySettingTrail = EMPTY_SETTING_TRAIL;
+  /** 自動圧縮のしきい値（Issue #2720）。タブのメモリだけに持つ。 */
+  private readonly compaction = new AgyCompaction();
   /** 会話から変更中の実行モード。CLIがその変更を通知で返しても、CLIの変更として記録しない。 */
   private modeInFlight: string | undefined;
   private turns = 0;
@@ -1925,6 +2008,7 @@ class Chat implements ActiveComposerTarget {
   ) {
     this.draft = draft;
     this.takeoverPhase = source.takeover;
+    this.compaction.setThreshold(source.compactThreshold);
     if (source.kind === 'load') this.sessionId = source.sessionId;
     trackWebviewInputFocus(panel);
     const unread = manager.unreadNotifications;
@@ -2543,11 +2627,15 @@ class Chat implements ActiveComposerTarget {
         if (this.live && this.turns && !this.stopping && this.mcp.update(u))
           this.manager.onMcpChanged?.();
         // 接続し直したあとに、前の接続の遅れた通知を新しい接続の控えへ入れない
-        if (u.sessionUpdate === 'available_commands_update' && (!current || this.acp === current))
+        if (u.sessionUpdate === 'available_commands_update' && (!current || this.acp === current)) {
           this.availableCommands = rows(u.availableCommands)
             .map((c) => str(c.name))
             .filter((name) => name !== '')
             .slice(0, MAX_AVAILABLE_COMMANDS);
+          // しきい値を指定できるかが変わる（Issue #2720）
+          this.manager.onSessionsChanged?.();
+        }
+        if (!replay) this.compaction.noteUpdate(u);
         if (!replay && u.sessionUpdate === 'usage_update') this.autoModel()?.noteUpdate(u);
         this.automation.update(u, this.turns > 0, replay);
         this.content.update(u, replay);
@@ -3073,6 +3161,15 @@ class Chat implements ActiveComposerTarget {
       }
       await this.changeSetting(state, acp, type, m.id, m.fromList ? 'list' : 'conversation');
     } else if (type === 'send') {
+      if (this.turns && this.compaction.running) {
+        // 圧縮の応答と混ざらないよう、圧縮の後に送る（Issue #2720）
+        if (this.box.snapshot().length)
+          throw new Error('圧縮の途中です。画像を付けた指示は、終わってから送ってください。');
+        // ループの途中の発言と同じく、利用者の指示を優先してループを止める
+        loop.noteUserAction();
+        this.enqueue({ ...m, type: 'queue' });
+        return;
+      }
       this.automation.interrupt();
       await this.sendChosen(state, acp, m, 'manual');
     }
@@ -3365,13 +3462,13 @@ class Chat implements ActiveComposerTarget {
 
   /**
    * `list`は一覧からの送信（Issue #2654）で、`manual`と違いタブの入力欄の画像を使わず、
-   * 一覧から届いた`listImages`を送る（Issue #2717）。
+   * 一覧から届いた`listImages`を送る（Issue #2717）。`compact`は、しきい値で頼む圧縮（Issue #2720）。
    */
   private async send(
     state: State,
     acp: Acp,
     m: Extract<Action, { type: 'send' }>,
-    source: 'manual' | 'list' | 'queued' | 'automatic' = 'manual',
+    source: 'manual' | 'list' | 'queued' | 'automatic' | 'compact' = 'manual',
     handoffRequest?: string,
     listImages: readonly Attachment[] = [],
     delivery?: PendingDelivery,
@@ -3398,7 +3495,8 @@ class Chat implements ActiveComposerTarget {
       this.hasTurnOutput = false;
       if (!this.answered) this.firstPrompt = m.text;
       this.reportTurn = captureHtmlReportTurn();
-      this.automation.begin(text, source === 'automatic');
+      if (source === 'compact') this.automation.beginCompaction();
+      else this.automation.begin(text, source === 'automatic');
     }
     const reportTurn = this.reportTurn;
     const request = ordinary ? m.text : handoffRequest;
@@ -3427,6 +3525,7 @@ class Chat implements ActiveComposerTarget {
       reportUsage(result.usage);
       this.autoModel()?.noteTurnEnd(result.usage);
       completed = result.stopReason === 'end_turn';
+      if (source === 'compact') this.noteCompaction(this.compaction.settle(result));
       if (!completed) this.automation.interrupt();
       const usage = record(result.usage);
       if (typeof usage.totalTokens === 'number')
@@ -3451,7 +3550,7 @@ class Chat implements ActiveComposerTarget {
       this.autoModel()?.noteTurnEnd(undefined);
       if (this.turns > 1) this.automation.interrupt();
       const lost = this.returnImages(images);
-      if (source === 'automatic') throw e;
+      if (source === 'automatic' || source === 'compact') throw e;
       // finallyで後続の待機指示を戻す前に、送信できなかった本文を戻す。
       // 届いた後のレビュー指摘は送信済みとして記録してあるので、戻すと二重の送信を招く
       const isDeliveredReview = delivery?.isReview === true && !this.deliveries.includes(delivery);
@@ -3478,16 +3577,23 @@ class Chat implements ActiveComposerTarget {
           !this.questions.size;
         this.questions.endTurn();
         // レビューの終わりは、文書レビューの側が7観点まとめて知らせる
-        if (success && this.hasTurnOutput && !this.review?.busy)
+        // 圧縮は利用者が待つ応答ではないので、未読として知らせない
+        if (success && this.hasTurnOutput && !this.review?.busy && source !== 'compact')
           this.notifyUnread?.({ kind: 'end', id: String(this.generation) });
         this.stopping = false;
         this.post({ type: 'end' });
         // finishは履歴へ応答を移してから継続の要否を決める。
         const response = this.automation.reportAnswer;
         // ローカルの会話は引き継ぎを必ず断るので、自動の引き継ぎを動かさない（Issue #2677）
+        let isCompactionChecked = source === 'compact';
+        const compactFirst = (handoffStarted = false) => {
+          isCompactionChecked = true;
+          return this.compactAtThreshold(state, acp, { success, handoffStarted });
+        };
         const next = this.automation.finish(
           success,
           state.autoHandoff && !this.handedOff && !this.queue.length && !this.isLocal,
+          compactFirst,
         );
         const record = () => {
           if (
@@ -3515,6 +3621,8 @@ class Chat implements ActiveComposerTarget {
         const interrupt = this.takeInterrupt(acp);
         if (interrupt) this.sendInterrupt(state, acp, interrupt);
         else this.continueQueue(state, acp, success);
+        // 圧縮のターンの使用量は圧縮前のままなので、次の応答が終わってから見る
+        if (!isCompactionChecked) compactFirst(next !== undefined);
         if (next)
           void this.handoff(
             state,

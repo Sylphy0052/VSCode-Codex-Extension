@@ -410,6 +410,8 @@ export class LoopController {
    * 生きているため、design.mdの「waitingReplyも並列の枠を占める」という状態と整合する。
    */
   private paused = false;
+  /** 拡張機能の都合で次の指示を待たせているか（`hold()`、Issue #2720）。利用者の一時停止とは別に持つ。 */
+  private held = false;
   /**
    * 直近ターンの応答テキストの履歴（design.md §16.27、Issue #336）。`stallThreshold`件を
    * 超えた古い分は持たない。`start()`・`stop()`で空に戻す（前のループ実行の履歴を
@@ -620,6 +622,32 @@ export class LoopController {
       return;
     }
     this.paused = false;
+    this.sendPending(this.plan);
+  }
+
+  /**
+   * ターンの合間に拡張機能が別のターン（圧縮など）を挟む間、次の指示を待たせる（Issue #2720）。
+   * 停止の判定は待たせない。`release()`か、ループの停止で解ける。
+   */
+  hold(): void {
+    this.held = this.status.running;
+  }
+
+  /** `hold()`を解き、保留していた指示があれば送る。利用者が一時停止していれば`resume()`まで送らない。 */
+  release(): void {
+    if (!this.held) {
+      return;
+    }
+    this.held = false;
+    if (this.plan !== undefined) {
+      this.sendPending(this.plan);
+    }
+  }
+
+  private sendPending(plan: LoopPlan): void {
+    if (this.paused || this.held) {
+      return;
+    }
     const pending = this.pendingPrompt;
     if (pending === undefined) {
       // 送るべき指示がまだ決まっていない（issue #909）。ターンが走行中なら、その完了時の
@@ -632,7 +660,7 @@ export class LoopController {
     // （issue #914）。ターンが完了した時点では超えていなくても、返信を待っている間に
     // 上限へ達することがある——人が2時間後に答えることもある。回数上限を見直さないのは、
     // 待っている間に`iteration`が進むことはなく、保留を作った時点の判定で足りるため
-    if (this.hasExceededDuration(this.plan)) {
+    if (this.hasExceededDuration(plan)) {
       this.stop('timedOut');
       return;
     }
@@ -727,6 +755,7 @@ export class LoopController {
     this.sawBusy = false;
     this.resultSeqAtTurnStart = undefined;
     this.paused = false;
+    this.held = false;
     this.stallHistory = [];
     this.startedAt = undefined;
     this.goalEvidence = [];
@@ -956,14 +985,14 @@ export class LoopController {
   }
 
   /**
-   * 次のターンを送る。**一時停止中なら送らず、送るはずだった指示を保留する**（issue #909）。
+   * 次のターンを送る。**一時停止中か`hold()`の間は送らず、送るはずだった指示を保留する**（issue #909）。
    *
    * `pause()`が止めるのは次の指示の送信だけであり、ターンの後始末（停止判定）ではない。
    * 保留した指示は`resume()`がそのまま送る。ここで捨てて`resume()`側で組み立て直すと、
    * ゴール駆動では直前の評価の`gaps`・`nextFocus`が失われる。
    */
   private sendNext(prompt: string): void {
-    if (this.paused) {
+    if (this.paused || this.held) {
       this.pendingPrompt = prompt;
       return;
     }

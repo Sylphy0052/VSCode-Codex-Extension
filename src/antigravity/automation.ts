@@ -1,4 +1,4 @@
-import { initialChatState, type ChatItem } from '../appserver/chatState';
+import { initialChatState, type ChatItem, type ChatState } from '../appserver/chatState';
 import {
   readAutoHandoffBoundaryAction,
   readAutoHandoffOnHandoffPrompt,
@@ -20,6 +20,7 @@ import { hasUnansweredQuestion } from '../view/unansweredQuestion';
 import { clipMiddle } from '../view/handoffDigest';
 import { shouldResetReportStart, record, rows, str, type Acp, type Fields } from './acp';
 import { childIdOf } from './childId';
+import { COMPACT_PROMPT } from './compaction';
 import type { Event, State } from './protocol';
 
 export async function restoreHandoffSettings(
@@ -63,6 +64,7 @@ export class Automation {
   private lastHandoffBlock: string | undefined;
   private queueSafe = false;
   private unfinishedPlan = false;
+  private compacting = false;
   private sequence = 0;
   private readonly commandEvidenceItems = new Map<string, ChatItem>();
   private handoffRevision = 0;
@@ -110,6 +112,12 @@ export class Automation {
 
   private remember() {
     if (!this.request) return;
+    // 会話を読み直すと、圧縮の依頼も利用者の発言として届く。引き継ぐやり取りには数えない
+    if (this.request.trim() === COMPACT_PROMPT) {
+      this.request = '';
+      this.answer = '';
+      return;
+    }
     this.lastHandoffBlock = extractHandoffPrompt(this.answer.trim());
     this.history.push(
       '利用者\n' +
@@ -140,6 +148,15 @@ export class Automation {
     this.queueSafe = true;
     if (this.loop.running)
       this.loop.observe({ ...initialChatState, busy: true, turnCompletionSeq: this.sequence });
+  }
+
+  /**
+   * 拡張機能が頼んだ圧縮のターンを始める（Issue #2720）。利用者とのやり取りではないので、引き継ぎに
+   * 使う履歴と引き継ぎの提案を残し、間に入った待ち行列は圧縮の後に続ける。
+   */
+  beginCompaction() {
+    this.begin('', true);
+    this.compacting = true;
   }
 
   // ループと引き継ぎには従来の全文を渡し、報告だけを最後の本文に絞る。
@@ -234,7 +251,23 @@ export class Automation {
       this.interrupt();
   }
 
-  finish(success: boolean, enabled: boolean): Handoff | undefined {
+  /**
+   * `compactFirst`は、ループの次の指示より先に圧縮を頼めたら`true`を返す（Issue #2720）。
+   * そのときも停止の判定はすぐに行い、次の指示だけを圧縮のターンの後に送る。
+   */
+  finish(
+    success: boolean,
+    enabled: boolean,
+    compactFirst: () => boolean = () => false,
+  ): Handoff | undefined {
+    if (this.compacting) {
+      this.compacting = false;
+      this.answer = '';
+      // 止められた、またはCLIが断ったときは、ほかの失敗と同じく待ち行列を入力欄へ戻す
+      if (!success) this.queueSafe = false;
+      this.loop.release();
+      return;
+    }
     if (!success) {
       this.queueSafe = false;
       this.request = '';
@@ -247,7 +280,7 @@ export class Automation {
     if (!answer || endsWithUserQuestion(answer)) this.queueSafe = false;
     if (this.loop.running) {
       const id = String(++this.sequence);
-      this.loop.observe({
+      const turn: ChatState = {
         ...initialChatState,
         turnCompletionSeq: this.sequence,
         turnResultText: answer,
@@ -263,7 +296,9 @@ export class Automation {
             diffs: [],
           },
         ],
-      });
+      };
+      if (compactFirst()) this.loop.hold();
+      this.loop.observe(turn);
       return;
     }
     if (!enabled || this.interrupted || !answer) return;

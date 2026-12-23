@@ -10,6 +10,7 @@ import { CITATION_ELSEWHERE_ERROR, hasCitationMarker } from '../provider/sharedR
 import type { McAntigravityControl, McRemovedCitation } from '../webview/missionControl/protocol';
 import { parseSessionRoots } from '../session/rootGrants';
 import { parseAutoModelRequest } from './autoModel';
+import { isCompactThresholdPercent } from './compactThreshold';
 
 /**
  * Mission Controlの一覧からAntigravityのタブを操作する要求の受け口（Issue #2654）。
@@ -56,6 +57,10 @@ export function parseAntigravityControl(
         const request = value === null ? null : parseAutoModelRequest(value);
         return request === undefined ? INVALID : { ...target, action, setting, value: request };
       }
+      if (setting === 'compactThreshold')
+        return value === null || isCompactThresholdPercent(value)
+          ? { ...target, action, setting, value }
+          : INVALID;
       if (setting === 'roots') {
         const roots = parseSessionRoots(value);
         return roots === undefined ? INVALID : { ...target, action, setting, value: roots };
@@ -98,9 +103,14 @@ export function isBrowserAntigravityControlAllowed(message: Record<string, unkno
     case 'send':
       return true;
     case 'changeSetting':
-      // 自動選択は、Claude Code・Codexの会話と同じくブラウザーからも変えられる（Issue #2426）。
+      // 自動選択（Issue #2426）と自動圧縮のしきい値（Issue #2720）は、Claude Code・Codexの会話と
+      // 同じくブラウザーからも変えられる。
       // 追加するリポジトリ（Issue #2420）は読み書きの範囲を広げるので、Claude Code・Codexと同じく断る
-      return message.setting === 'model' || message.setting === 'autoModel';
+      return (
+        message.setting === 'model' ||
+        message.setting === 'autoModel' ||
+        message.setting === 'compactThreshold'
+      );
     default:
       return false;
   }

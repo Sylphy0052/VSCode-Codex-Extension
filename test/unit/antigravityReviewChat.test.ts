@@ -172,7 +172,7 @@ describe('Antigravityの文書レビューの会話（Issue #2636）', () => {
     expect(note).not.toHaveBeenCalled();
   });
 
-  it('モデルを固定する会話なので、自動選択を出さず、一覧からも有効にできない（Issue #2426）', async () => {
+  it('モデルを固定する会話なので、自動選択を出さず、一覧からも有効にできない。自動圧縮のしきい値も同じ（Issue #2426・#2720）', async () => {
     chats.autoModelStore = new AutoModelStore();
     await ask();
     const [row] = chats.missionControlSessions();
@@ -187,6 +187,16 @@ describe('Antigravityの文書レビューの会話（Issue #2636）', () => {
         value: { light: 'm', heavy: MODEL, amount: 1 },
       }),
     ).rejects.toThrow('自動で選べません');
+    expect(row?.tab?.compaction).toBeUndefined();
+    await expect(
+      chats.controlFromList({
+        threadId: row?.threadId ?? '',
+        cwd: 'test',
+        action: 'changeSetting',
+        setting: 'compactThreshold',
+        value: 50,
+      }),
+    ).rejects.toThrow('文書レビュー');
   });
 
   it('元の会話のフォーカスを奪わずに開き、画面の準備ができたら溜めた内容を流す', async () => {
