@@ -968,7 +968,11 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     });
     finish();
     await vi.waitFor(() =>
-      expect(autoModel()?.history[0]).toMatchObject({ kind: 'use', model: 'lite' }),
+      expect(autoModel()?.history[0]).toMatchObject({
+        kind: 'use',
+        model: 'lite',
+        reason: '作業の分類に対応していない会話のため、軽い作業用を優先',
+      }),
     );
   });
 

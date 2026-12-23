@@ -94,7 +94,7 @@ export class AgyAutoModel {
             vscode.workspace.getConfiguration('agent').get<unknown>('missionControl.tokenPrices'),
           ),
         today: () => localDay(Date.now()),
-        classifier: () => undefined,
+        classifier: () => 'unsupported',
       },
       store,
     );

@@ -1330,7 +1330,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
                   port.warn,
                   signal,
                 )
-              : undefined,
+              : 'disabled',
         },
         this.autoModelDeps.store,
       );

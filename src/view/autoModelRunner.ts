@@ -8,6 +8,7 @@ import {
   priceCurrencyOf,
   type AutoModelDecision,
   type AutoModelSettings,
+  type AutoModelUnclassified,
 } from './autoModel';
 import { formatAmount } from './formatAmount';
 import { findModelMismatch } from './handoffModelVerify';
@@ -46,8 +47,10 @@ export interface AutoModelHost {
   prices(): readonly TokenPrice[];
   /** 今日（`YYYY-MM-DD`）。 */
   today(): string;
-  /** 作業の分類に使う口。Reflexが無効なら`undefined`。 */
-  classifier(signal: AbortSignal): Omit<ReflexCliDeps, 'timeoutMs'> | undefined;
+  /** 作業の分類に使う口。使えなければその理由。 */
+  classifier(
+    signal: AbortSignal,
+  ): Omit<ReflexCliDeps, 'timeoutMs'> | Exclude<AutoModelUnclassified, 'failed'>;
 }
 
 /** 送る直前の結果。`send`なら送ってよい。`stop`なら送らずに入力欄へ戻す。 */
@@ -184,7 +187,8 @@ export class AutoModelRunner {
       return SEND_AS_IS;
     }
     const deps = this.host.classifier(signal);
-    const assessment = deps === undefined ? undefined : await classifyNextRequest(deps, text);
+    const assessment =
+      typeof deps === 'string' ? deps : ((await classifyNextRequest(deps, text)) ?? 'failed');
     if (signal.aborted) {
       return { kind: 'stop' };
     }
