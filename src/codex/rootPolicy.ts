@@ -16,6 +16,7 @@ export function codexCanSeparateRoots(
  *   workspace-writeのsandboxが書込を拒否する（承認要求に回るパスは`approvals`側で拒否する）
  * - 実効設定が分離できないもの（空文字・`danger-full-access`・bypass）なら、
  *   `workspace-write`へ引き上げる。グローバル設定が後から変わっても保護が外れないようにするため
+ * - `read-only`は書き換えない。どこにも書けないので、読取専用ルートも守られる（Issue #2692）
  * - 実パスの評価に失敗したら書込ルートを足さない（権限を狭める側へ倒す）
  */
 export function applyRootsToCodexConfig(
@@ -31,7 +32,8 @@ export function applyRootsToCodexConfig(
     authorized?.ok === true
       ? authorized.grants.filter((g) => g.access === 'write').map((g) => g.realPath)
       : [];
-  const enforce = !codexCanSeparateRoots(config);
+  const isReadOnly = config.sandbox === 'read-only' && !config.bypassApprovalsAndSandbox;
+  const enforce = !isReadOnly && !codexCanSeparateRoots(config);
   return {
     ...config,
     ...(enforce ? { sandbox: 'workspace-write', bypassApprovalsAndSandbox: false } : {}),

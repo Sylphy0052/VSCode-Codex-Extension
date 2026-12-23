@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1223.1",
+  "version": "2026.1223.2",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -1395,7 +1395,7 @@
             ],
             "default": "",
             "scope": "machine",
-            "markdownDescription": "サンドボックスの方針。空なら `~/.codex/config.toml` に委譲する。会話の途中で変えると次の発言から効く。\n\n画面の「承認」（3段階）を選ぶと `codex.approvalMode` / `codex.approvalsReviewer` と一緒に書き換わる。"
+            "markdownDescription": "サンドボックスの方針。空なら `~/.codex/config.toml` に委譲する。会話の途中で変えると次の発言から効き、空に戻した場合も `config.toml` の権限に戻る。\n\n画面の「承認」（3段階）を選ぶと `codex.approvalMode` / `codex.approvalsReviewer` と一緒に書き換わる。"
           },
           "codex.sandboxWritableRoots": {
             "type": "array",
@@ -1422,7 +1422,7 @@
             ],
             "default": "",
             "scope": "machine",
-            "markdownDescription": "コマンド実行の承認方針。空なら `~/.codex/config.toml` に委譲する。\n\n設定パネルやチャット画面の「承認」（全確認 / Auto / 全承認の3段階）を選ぶと、この項目と `codex.sandbox` / `codex.approvalsReviewer` がまとめて書き換わる。個別に指定した場合、3段階のどれとも一致しない組み合わせは画面に「カスタム」と表示される（対応表は docs/approval-modes.md）。"
+            "markdownDescription": "コマンド実行の承認方針。空なら `~/.codex/config.toml` に委譲する。会話の途中で変えると次の発言から効き、空に戻した場合も `config.toml` の承認方針に戻る。\n\n設定パネルやチャット画面の「承認」（全確認 / Auto / 全承認の3段階）を選ぶと、この項目と `codex.sandbox` / `codex.approvalsReviewer` がまとめて書き換わる。個別に指定した場合、3段階のどれとも一致しない組み合わせは画面に「カスタム」と表示される（対応表は docs/approval-modes.md）。"
           },
           "codex.approvalsReviewer": {
             "type": "string",

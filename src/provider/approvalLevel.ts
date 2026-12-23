@@ -115,7 +115,7 @@ export function claudePermissionModeForLevel(level: ApprovalLevel): string {
  * 何が効くか拡張機能側では決められないため、どのレベルにも一致させない。
  *
  * **`bypassApprovalsAndSandbox`が立っている間は、3項目が何であれ`full`**（issue #1180）。
- * bypassは3項目より優先され（`chatSession.ts`の`start`/`send`、`turnPolicyFor`）、実効状態は
+ * bypassは3項目より優先され（`chatSession.ts`の`start`/`send`、`planTurnPermissions`）、実効状態は
  * 承認なし・サンドボックスなしになる。3項目だけを見て「全確認」と表示すると、保護を戻した
  * つもりの表示と実際に送る権限が食い違う。
  */

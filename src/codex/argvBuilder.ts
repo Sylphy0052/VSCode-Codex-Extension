@@ -26,7 +26,7 @@ export function isUnsafeCombination(config: CodexConfig): boolean {
  *
  * 確認ダイアログの本文に使う。**何が起きるか**を書く（設定キー名を並べるだけでは、
  * 押してよいかを判断できない）。当てはまるものが複数ある場合は、実際に効くほうを
- * 述べる（`bypass` は他の指定を打ち消して勝つ。`turnPolicyFor` 参照）。
+ * 述べる（`bypass` は他の指定を打ち消して勝つ。`planTurnPermissions` 参照）。
  */
 export function describeUnsafeCombination(config: CodexConfig): string | undefined {
   if (config.bypassApprovalsAndSandbox) {

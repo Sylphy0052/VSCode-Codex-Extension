@@ -427,7 +427,7 @@ describe('ChatSession: 控えと実際のターンがずれたとき（Issue #26
   it('レビューのターンが先に始まっても、次の送信のモデルを取り違えない', async () => {
     const h = harness({ rollout: { 'turn-2': { model: CHANGED, source: 'rollout' } } });
     await h.session.start('/w', withModel(STARTED));
-    await h.session.startReview({ type: 'uncommittedChanges' } as never, 'inline');
+    await h.session.startReview({ type: 'uncommittedChanges' } as never, 'inline', emptyConfig);
     h.session.applyNotification('turn/started', { threadId: 'th-1', turn: { id: 'turn-1' } });
     h.session.applyNotification('turn/completed', {
       threadId: 'th-1',
@@ -482,7 +482,7 @@ describe('ChatSession: 控えと実際のターンがずれたとき（Issue #26
       return original(method, params);
     };
     await expect(
-      h.session.startReview({ type: 'uncommittedChanges' } as never, 'inline'),
+      h.session.startReview({ type: 'uncommittedChanges' } as never, 'inline', emptyConfig),
     ).rejects.toThrow('接続切れ');
     conn.request = original;
 
