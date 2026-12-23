@@ -5,6 +5,8 @@ import type { RegisteredConversation } from '../view/missionControlConversations
 import type { AntigravityCatalogNote } from '../view/sessionCatalog';
 import type { SessionEndpoint } from '../view/sessionOpening';
 import type { SharedLocalSession } from '../view/sessionHub';
+import type { LocalReviewSession, ReviewDeliveryResult } from '../view/localReview';
+import type { ReconcileChatState } from '../view/reviewFeedbackStore';
 import * as vscode from 'vscode';
 import { modelUsageFromTokens } from '../provider/turnUsageReport';
 import { emitTurnUsage } from '../provider/turnUsageSink';
@@ -311,6 +313,15 @@ async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boo
   return done;
 }
 
+/** レビュー指摘を送った結果（Issue #2718）。`queuedId`は待ち行列に積んだときだけ付く。 */
+interface ReviewFeedbackDelivery {
+  readonly result: ReviewDeliveryResult;
+  readonly queuedId?: string;
+}
+
+/** 照合用に覚えておく、送らずに取り除いた項目の数。 */
+const MAX_CANCELLED_QUEUED = 20;
+
 export class AntigravityChats {
   /** モデルの自動選択の保存先（Issue #2426）。無ければ自動選択を使えない。 */
   autoModelStore?: AutoModelStore;
@@ -608,6 +619,21 @@ export class AntigravityChats {
       sessions.push({ threadId, cwd, title, running: !!request, ...owner.listState() });
     }
     return sessions;
+  }
+  /** レビュー指摘の送り先にできる会話（Issue #2718）。承認か回答を待つ会話は応答中に数えない。 */
+  reviewSessions(): LocalReviewSession[] {
+    return [...this.tabs].flatMap((tab) => tab.reviewSession() ?? []);
+  }
+  /** 差分で確定したレビュー指摘を、明示された会話へ1回だけ送る（Issue #2718）。 */
+  sendReviewFeedback(sessionId: string, text: string): ReviewFeedbackDelivery {
+    return this.tabOf(sessionId)?.sendReviewFeedback(text) ?? { result: 'sessionUnavailable' };
+  }
+  /** 待ち行列に積んだ指摘の照合に使う状態。その項目を積んだタブがもう無ければ`undefined`。 */
+  reviewQueueState(
+    sessionId: string,
+    queuedId: string | undefined,
+  ): ReconcileChatState | undefined {
+    return this.tabOf(sessionId)?.reviewQueueState(queuedId);
   }
   private readonly listSends = new SendLog();
   /**
@@ -1498,6 +1524,89 @@ class Chat implements ActiveComposerTarget {
     return box.take();
   }
 
+  /** レビュー指摘の送り先としての会話（Issue #2718）。文書レビューの会話は編集できないので外す。 */
+  reviewSession(): LocalReviewSession | undefined {
+    const endpoint = this.endpoint();
+    if (!endpoint?.process || endpoint.ended || this.reviewSource || !trusted(this.cwd))
+      return undefined;
+    const isWaiting = this.pendingPermissions > 0 || this.questions.size > 0;
+    return {
+      provider: 'antigravity',
+      threadId: this.sessionId,
+      title: this.historyTitle,
+      cwd: this.cwd,
+      activity: isWaiting ? 'approvalPending' : this.turns > 0 ? 'running' : 'idle',
+    };
+  }
+
+  /**
+   * レビュー指摘を送る（Issue #2718）。応答中なら待ち行列に積み、照合用の項目idを返す。
+   * 入力欄の画像は利用者が別の発言のために用意したものなので、一緒に送らず残す。
+   */
+  sendReviewFeedback(text: string): ReviewFeedbackDelivery {
+    const { state, acp } = this;
+    if (
+      !state ||
+      !acp ||
+      !this.reviewSession() ||
+      this.locked ||
+      this.stopping ||
+      this.automation.loop.running
+    )
+      return { result: 'sessionUnavailable' };
+    const message = { type: 'send' as const, text, model: state.model, mode: state.mode };
+    try {
+      this.checkSend(state, message);
+      if (this.turns) {
+        const id = this.enqueue({ ...message, type: 'queue' });
+        return { result: 'queued', queuedId: this.queuedIdOf(id) };
+      }
+      this.automation.interrupt();
+    } catch (e) {
+      this.post({ type: 'error', text: reason(e) });
+      return { result: 'deliveryFailed' };
+    }
+    // 応答の終わりは待たない。受け付けた後の失敗は、一覧からの送信と同じくタブに出す
+    void this.sendChosen(state, acp, message, 'list').catch((e) =>
+      this.post({ type: 'error', text: reason(e) }),
+    );
+    return { result: 'sent' };
+  }
+
+  /**
+   * 待ち行列と、送らずに取り除いた項目（Issue #2718）。待ち行列はタブのメモリにしか無いので、
+   * 別のタブ（再読み込みの前など）が積んだ項目には`undefined`を返す。空の待ち行列を返すと、
+   * 届いていない指摘が送信済みになる。
+   */
+  reviewQueueState(queuedId: string | undefined): ReconcileChatState | undefined {
+    if (!queuedId?.startsWith(this.queueKey)) return undefined;
+    return {
+      queued: this.queue.map(({ id, text }) => ({ id: this.queuedIdOf(id), text })),
+      cancelledQueued: this.cancelledQueue,
+    };
+  }
+
+  private queuedIdOf(id: number): string {
+    return this.queueKey + id;
+  }
+
+  private enqueue(m: Extract<Action, { type: 'queue' }>): number {
+    const id = ++this.queueId;
+    this.queue.push({ ...m, id });
+    this.postQueue();
+    return id;
+  }
+
+  /** 待ち行列から送らずに取り除いた項目を控え、本文を入力欄へ戻す。 */
+  private returnQueued(items: readonly { id: number; text: string }[]): void {
+    this.cancelledQueue = [
+      ...this.cancelledQueue,
+      ...items.map(({ id, text }) => ({ id: this.queuedIdOf(id), text })),
+    ].slice(-MAX_CANCELLED_QUEUED);
+    for (const { text } of items) this.post({ type: 'insert', text });
+    this.postQueue();
+  }
+
   /** 送れなかった画像をタブの入力欄へ戻す。空きが無くて戻せなかったものがあれば、その説明を返す。 */
   private returnImages(images: readonly Attachment[]): string {
     if (images.length === 0) return '';
@@ -1701,6 +1810,10 @@ class Chat implements ActiveComposerTarget {
   private childRecords = this.childRecordsIn(homedir());
   private checkpoints: WorkspaceCheckpoints | undefined;
   private queueId = 0;
+  /** 項目idの接頭辞。番号はタブごとに1から振るので、別のタブが積んだ項目と区別する。 */
+  private readonly queueKey = `${randomUUID()}:`;
+  /** 送らずに待ち行列から取り除いた項目。直近`MAX_CANCELLED_QUEUED`件だけ持つ。 */
+  private cancelledQueue: ReconcileChatState['cancelledQueued'] = [];
   /**
    * 一覧から割り込みで受けた次の1件（Issue #2400）。停止を求めた後、`session/prompt`の応答で
    * 止まったのを確かめてから1回だけ送る。待ち行列の指示より先に送り、待ち行列はそのまま残す。
@@ -2824,17 +2937,12 @@ class Chat implements ActiveComposerTarget {
         throw new Error('通常の応答中に、添付のない指示だけを待機できます。');
       if (m.model !== state.model || m.mode !== state.mode)
         throw new Error('モデルとモードを選択し直してください。');
-      this.queue.push({ ...m, id: ++this.queueId });
-      this.postQueue();
+      this.enqueue(m);
       return;
     }
     if (type === 'unqueue') {
       const index = this.queue.findIndex((item) => item.id === m.index);
-      if (index >= 0) {
-        const [item] = this.queue.splice(index, 1);
-        if (item) this.post({ type: 'insert', text: item.text });
-        this.postQueue();
-      }
+      if (index >= 0) this.returnQueued(this.queue.splice(index, 1));
       return;
     }
     if (type === 'autoHandoff' || type === 'autoApprove') {
@@ -3108,8 +3216,7 @@ class Chat implements ActiveComposerTarget {
   private continueQueue(state: State, acp: Acp, success: boolean) {
     if (!this.queue.length) return;
     if (!success || !this.automation.canSendQueued) {
-      for (const item of this.queue.splice(0)) this.post({ type: 'insert', text: item.text });
-      this.postQueue();
+      this.returnQueued(this.queue.splice(0));
       this.post({ type: 'status', text: '待機中の指示を送らず入力欄に戻しました。' });
       return;
     }

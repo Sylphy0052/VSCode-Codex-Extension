@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RECAP_INSTRUCTION } from '../../src/appserver/chatSession';
 import type { ExtensionContext } from 'vscode';
 import { MissionControlConversations } from '../../src/view/missionControlConversations';
@@ -564,4 +564,102 @@ it('Mission Controlで認証失敗後もログイン案内を残し、設定を�
     'session/new',
     'session/new',
   ]);
+});
+
+describe('レビュー指摘の送り先（Issue #2718）', () => {
+  const prompts = (): string[] =>
+    bridge.request.mock.calls
+      .filter(([method]) => method === 'session/prompt')
+      .map(([, params]) => params.prompt[0].text);
+  const inserted = (): string[] =>
+    bridge.postMessage.mock.calls
+      .filter(([event]) => event.type === 'insert')
+      .map(([event]) => event.text);
+  /** 応答中のまま止め、返した関数で応答を終わらせる。 */
+  const startTurn = (): ((result: unknown) => void) => {
+    let finish: (result: unknown) => void = () => undefined;
+    bridge.request.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    bridge.receive({ type: 'send', text: '初回', model: 'm', mode: '' });
+    startAnswer();
+    return finish;
+  };
+  const send = (text: string) => manager.sendReviewFeedback('s', text);
+
+  it('応答中の会話だけを実行中として返す', async () => {
+    expect(manager.reviewSessions()).toMatchObject([
+      { provider: 'antigravity', threadId: 's', cwd: 'test', activity: 'idle' },
+    ]);
+    const finish = startTurn();
+    expect(manager.reviewSessions()).toMatchObject([{ threadId: 's', activity: 'running' }]);
+    finish({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(manager.reviewSessions()[0]?.activity).toBe('idle'));
+    bridge.close();
+    expect(manager.reviewSessions()).toEqual([]);
+  });
+
+  it('応答中は待ち行列に積み、応答の後に1回だけ送って待ち行列から消す', async () => {
+    const finish = startTurn();
+    const sent = send('指摘');
+    expect(sent).toEqual({ result: 'queued', queuedId: expect.any(String) });
+    expect(prompts()).toHaveLength(1);
+    expect(manager.reviewQueueState('s', sent.queuedId)).toEqual({
+      queued: [{ id: sent.queuedId, text: '指摘' }],
+      cancelledQueued: [],
+    });
+    finish({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+    expect(prompts()[1]).toContain('指摘');
+    expect(manager.reviewQueueState('s', sent.queuedId)).toEqual({
+      queued: [],
+      cancelledQueued: [],
+    });
+    expect(inserted()).toEqual([]);
+  });
+
+  it('待ち行列から外した指摘だけを取り消しとして返す', () => {
+    startTurn();
+    const first = send('同じ本文');
+    const second = send('同じ本文');
+    expect(first.queuedId).not.toBe(second.queuedId);
+    bridge.receive({ type: 'unqueue', index: 1 });
+    expect(manager.reviewQueueState('s', first.queuedId)).toEqual({
+      queued: [{ id: second.queuedId, text: '同じ本文' }],
+      cancelledQueued: [{ id: first.queuedId, text: '同じ本文' }],
+    });
+    expect(inserted()).toEqual(['同じ本文']);
+  });
+
+  it('応答が途中で終わり送らずに入力欄へ戻した指摘は、取り消しとして返す', async () => {
+    const finish = startTurn();
+    const sent = send('指摘');
+    finish({ stopReason: 'cancelled' });
+    await vi.waitFor(() => expect(inserted()).toEqual(['指摘']));
+    expect(manager.reviewQueueState('s', sent.queuedId)).toEqual({
+      queued: [],
+      cancelledQueued: [{ id: sent.queuedId, text: '指摘' }],
+    });
+    expect(prompts()).toHaveLength(1);
+  });
+
+  it('別のタブが積んだ項目や閉じたタブの項目は、送信済みと取り違えないよう状態を返さない', () => {
+    startTurn();
+    const sent = send('指摘');
+    expect(manager.reviewQueueState('s', '前のタブ:1')).toBeUndefined();
+    expect(manager.reviewQueueState('s', undefined)).toBeUndefined();
+    bridge.close();
+    expect(manager.reviewQueueState('s', sent.queuedId)).toBeUndefined();
+  });
+
+  it('応答していなければその場で送り、会話が無いか停止中なら送らない', async () => {
+    expect(manager.sendReviewFeedback('別の会話', '指摘')).toEqual({
+      result: 'sessionUnavailable',
+    });
+    expect(send('指摘')).toEqual({ result: 'sent' });
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    await vi.waitFor(() => expect(manager.reviewSessions()[0]?.activity).toBe('idle'));
+    startTurn();
+    bridge.receive({ type: 'stop' });
+    expect(send('停止中の指摘')).toEqual({ result: 'sessionUnavailable' });
+    expect(prompts()).toHaveLength(2);
+  });
 });

@@ -253,6 +253,7 @@ import {
   noReviewCandidateMessage,
   PendingReviewFeedback,
   REVIEW_DISCARD_ACTION,
+  REVIEW_PROVIDER_LABEL,
   REVIEW_QUEUED_MESSAGE,
   REVIEW_RETRY_ACTION,
   reviewCandidates,
@@ -260,6 +261,7 @@ import {
   reviewFailureOf,
   reviewMessages,
   reviewRetryPrompt,
+  type LocalReviewProvider,
   type LocalReviewSession,
   type ReviewDeliveryResult,
   type ReviewFailureReason,
@@ -1744,8 +1746,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const reconcileQueuedReviewFeedback = (): void => {
     for (const { id, to } of reconcileQueuedFeedback(
       reviewFeedbackStore.list(),
-      (provider, threadId) =>
-        provider === 'codex' ? chat.getChatState(threadId) : claudeChat.getChatState(threadId),
+      (provider, threadId, queuedId) =>
+        provider === 'antigravity'
+          ? antigravity.reviewQueueState(threadId, queuedId)
+          : provider === 'codex'
+            ? chat.getChatState(threadId)
+            : claudeChat.getChatState(threadId),
     )) {
       const moved = reviewFeedbackStore.transition(id, to);
       // まとめて送った指摘が会話の終了で届かなかった場合は、下書きが送り直しの経路になる
@@ -1842,16 +1848,23 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const allLocalReviewSessions = (): LocalReviewSession[] => [
     ...chat.managedSessions().map((session) => ({ ...session, provider: 'codex' as const })),
     ...claudeChat.managedSessions().map((session) => ({ ...session, provider: 'claude' as const })),
+    ...antigravity.reviewSessions(),
   ];
   // 指摘の本文を会話へ送る。応答中なら待ち行列に積まれ、取り消しの照合用に項目idを控える。
   const deliverReviewPayload = async (
-    target: { provider: 'codex' | 'claude'; threadId: string },
+    target: { provider: LocalReviewProvider; threadId: string },
     payload: string,
   ): Promise<{
     failure: ReviewFailureReason | undefined;
     queued: boolean;
     queuedId: string | undefined;
   }> => {
+    if (target.provider === 'antigravity') {
+      const { result, queuedId } = antigravity.sendReviewFeedback(target.threadId, payload);
+      const queued = result === 'queued';
+      if (queued) void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
+      return { failure: reviewFailureOf(result), queued, queuedId };
+    }
     let sent: ReviewDeliveryResult;
     try {
       sent =
@@ -2019,7 +2032,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       const target = await vscode.window.showQuickPick(
         availableCandidates.map((session) => ({
           label: session.title,
-          description: session.provider === 'codex' ? 'Codex' : 'Claude Code',
+          description: REVIEW_PROVIDER_LABEL[session.provider],
           session,
         })),
         { title: 'レビュー指摘の送信先', placeHolder: '実行中の対象エージェント会話を選択' },
@@ -2265,7 +2278,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       const target = await vscode.window.showQuickPick(
         destinations.map((session) => ({
           label: session.title,
-          description: session.provider === 'codex' ? 'Codex' : 'Claude Code',
+          description: REVIEW_PROVIDER_LABEL[session.provider],
           session,
         })),
         { title: 'レビューの送信先', placeHolder: '実行中の対象エージェント会話を選択' },
@@ -4117,6 +4130,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   );
   reportTarget.missionControl = () => missionControl.activeReportTarget();
   antigravity.onSessionsChanged = () => {
+    // 待ち行列に積んだレビュー指摘が送られたか、取り消されたかを照合する（Issue #2718）
+    reconcileQueuedReviewFeedback();
+    refreshAttention();
     refreshMissionControls();
     // ローカルのモデルで動く会話（Issue #2434）を、heartbeatを待たず他ウィンドウの使用中の判定へ伝える
     sessionHubWriter.requestWrite();

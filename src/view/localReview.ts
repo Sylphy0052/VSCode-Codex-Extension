@@ -1,6 +1,16 @@
 import { isWithinAnyRoot, isWithinRoot } from '../util/paths';
 
-export type LocalReviewProvider = 'codex' | 'claude';
+/** 指摘の送り先にできる会話のCLI。 */
+export type LocalReviewProvider = 'codex' | 'claude' | 'antigravity';
+
+/** 差分を表示して指摘の元になれる会話のCLI。Antigravityの会話は差分を開く操作を持たない。 */
+export type LocalReviewSourceProvider = Exclude<LocalReviewProvider, 'antigravity'>;
+
+export const REVIEW_PROVIDER_LABEL: Readonly<Record<LocalReviewProvider, string>> = {
+  codex: 'Codex',
+  claude: 'Claude Code',
+  antigravity: 'Antigravity',
+};
 
 export interface LocalReviewSession {
   provider: LocalReviewProvider;
@@ -11,7 +21,7 @@ export interface LocalReviewSession {
 }
 
 export interface LocalReviewSource {
-  provider: LocalReviewProvider;
+  provider: LocalReviewSourceProvider;
   threadId: string;
   cwd: string | undefined;
 }
@@ -84,7 +94,7 @@ export function reviewMessages(input: {
       '```',
     ].join('\n'),
     confirmation: [
-      `${input.provider === 'codex' ? 'Codex' : 'Claude Code'}の会話へ次のレビュー指摘を送信しますか？`,
+      `${REVIEW_PROVIDER_LABEL[input.provider]}の会話へ次のレビュー指摘を送信しますか？`,
       ...details,
       '引用:',
       input.selected,

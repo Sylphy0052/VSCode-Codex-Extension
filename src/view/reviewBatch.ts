@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  REVIEW_PROVIDER_LABEL,
   reviewCandidates,
   type LocalReviewProvider,
   type LocalReviewSession,
@@ -123,7 +124,7 @@ export function reviewBatchMessages(
     }),
   ].join('\n\n');
   const confirmation = [
-    `${provider === 'codex' ? 'Codex' : 'Claude Code'}の会話へ次のレビュー指摘を1件の依頼として送信しますか？（${summary}）`,
+    `${REVIEW_PROVIDER_LABEL[provider]}の会話へ次のレビュー指摘を1件の依頼として送信しますか？（${summary}）`,
     ...ordered.map((d, i) => `${i + 1}. ${d.file}:${d.startLine}-${d.endLine}  ${d.comment}`),
   ].join('\n');
   return { payload, confirmation };
