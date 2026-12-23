@@ -228,6 +228,7 @@ function TimelineRow(props: {
         type="button"
         class="lineage-row"
         data-lineage-nav="row"
+        data-no-akey
         aria-expanded={opened}
         onClick={props.onToggle}
       >
@@ -402,7 +403,10 @@ export function LineageTimelineView(props: {
     return () => document.removeEventListener('keydown', onKey, true);
   }, []);
 
-  /** 上下の矢印とHome・Endで、行・区切り・「別の続き」のボタンを順に移る。 */
+  /**
+   * 上下の矢印とHome・Endで、行・区切り・「別の続き」のボタンを順に移る。長い系列で英字の
+   * アクセスキーを使い切らないよう、これらのボタンには割り当てない（`data-no-akey`）。
+   */
   const onKeyDown = (e: KeyboardEvent): void => {
     const buttons = navButtons();
     const at = buttons.indexOf(document.activeElement as HTMLElement);
@@ -474,6 +478,7 @@ export function LineageTimelineView(props: {
           type="button"
           class="btn"
           data-lineage-nav="branches"
+          data-no-akey
           aria-expanded={branching.has(step.ref)}
           onClick={() => flip(setBranching, step.ref)}
         >
@@ -486,6 +491,7 @@ export function LineageTimelineView(props: {
                 type="button"
                 class="btn lineage-branch"
                 data-lineage-nav="branch"
+                data-no-akey
                 onClick={() => switchTo(branch.ref)}
               >
                 {`${branchKind(branch)} · ${titleOf(branch.ref, byRef.get(branch.ref))}`}
@@ -580,6 +586,7 @@ export function LineageTimelineView(props: {
                       type="button"
                       class="btn lineage-section-head"
                       data-lineage-nav="section"
+                      data-no-akey
                       aria-expanded={open}
                       onClick={() => flip(setFolded, key)}
                     >

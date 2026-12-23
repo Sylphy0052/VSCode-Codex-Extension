@@ -15,6 +15,8 @@ const bundle = buildSync({
     contents: [
       "import { h, render } from 'preact';",
       "import { HistoryDialog } from './lifecycle';",
+      "import { refreshAccessKeys } from './accessKeys';",
+      'window.__refreshAccessKeys = () => refreshAccessKeys(document);',
       'window.__mount = (bridge, initialLineage) => {',
       "  const root = document.getElementById('root');",
       '  render(h(HistoryDialog, { bridge, initialLineage, onClose() {}, onOpened() {}, onShowHandoffs() {} }), root);',
@@ -84,6 +86,7 @@ const ENTRIES: McLineageEntry[] = [
 
 interface Win {
   __mount(bridge: unknown, initialLineage?: McLineageTarget): void;
+  __refreshAccessKeys(): void;
 }
 
 interface Options {
@@ -165,6 +168,7 @@ function boot(options: Options = {}) {
   return {
     doc,
     calls,
+    refreshAccessKeys: () => window.__refreshAccessKeys(),
     button,
     buttons,
     rowOf,
@@ -357,6 +361,17 @@ describe('系列の年表の操作（Issue #2742）', () => {
     expect(press('ArrowUp')).toBe('別の続き2件');
   });
 
+  it('矢印で移れるボタンには英字のアクセスキーを割り当てず、詳細のボタンに残す', async () => {
+    const ui = await openTimeline();
+    ui.toggle(1);
+    await settle();
+    ui.refreshAccessKeys();
+    const nav = [...ui.doc.querySelectorAll('[data-lineage-nav]')];
+    expect(nav.length).toBeGreaterThan(0);
+    expect(nav.filter((button) => button.hasAttribute('data-akey'))).toEqual([]);
+    expect(ui.button('履歴の行へ移る').hasAttribute('data-akey')).toBe(true);
+  });
+
   it('履歴の行へ移ると絞り込みを外してその行を選び、戻ると開いた詳細と区切りが残る', async () => {
     const ui = boot();
     await settle();
@@ -387,6 +402,8 @@ describe('系列の年表の操作（Issue #2742）', () => {
     await settle();
     expect(ui.doc.querySelector('.history-tree')).toBeNull();
     expect(ui.doc.querySelector('[role="dialog"][aria-label="履歴"]')).not.toBeNull();
+    // 一覧の矢印とEnterが続けて効くよう、検索欄にフォーカスがある
+    expect(ui.doc.activeElement?.getAttribute('type')).toBe('search');
     ui.button('系列へ戻る').click();
     await settle();
     expect(ui.doc.querySelector('.lineage-timeline')?.scrollTop).toBe(40);

@@ -691,6 +691,10 @@ export function HistoryDialog(props: {
   };
 
   const { root: treeRoot, back: backRoot } = lineage;
+  useEffect(() => {
+    // 年表のボタンごとフォーカスが消えるので、開いたときと同じ検索欄へ戻す（矢印とEnterが効く）
+    if (backRoot !== undefined) queryRef.current?.focus();
+  }, [backRoot]);
   const onKeyDown = (e: KeyboardEvent): void => {
     // ツリーを出している間、一覧は隠れている。ツリーのボタンは標準の操作に任せる
     if (treeRoot !== undefined) return;
