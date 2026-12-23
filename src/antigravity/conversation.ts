@@ -27,6 +27,7 @@ import {
   str,
   type Fields,
 } from './acp';
+import { childIdOf } from './childId';
 
 function loginFailure(error: unknown) {
   const message = error instanceof Error ? error.message : error;
@@ -212,7 +213,9 @@ export class AntigravityConversation implements ConversationAdapter {
     }
     if (
       (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') &&
-      update.status === 'failed'
+      update.status === 'failed' &&
+      // 子の操作の失敗は親へ伝わり、親が答えを決める（Issue #2713）
+      childIdOf(toolId) === undefined
     )
       this.turn.report = undefined;
     if (shouldResetReportStart(update)) this.turn.report?.discardProgress();

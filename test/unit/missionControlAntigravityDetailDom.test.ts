@@ -575,12 +575,15 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     expect(d.detail()?.textContent).toContain('実行 7.0秒・待機 3.0秒');
     expect(d.detail()?.textContent).toContain('記録なし');
 
-    // 応答が終わったら1回だけ取り、その後は取り直さない
+    // 応答が終わったらすぐ取り、遅れて書かれる子の記録のために2秒後にもう1回だけ取る（Issue #2713）
     await d.show(tabRow({ activity: 'idle' }));
     expect(asked()).toHaveLength(4);
     await answer(done);
+    await tick(2_100);
+    expect(asked()).toHaveLength(5);
+    await answer(done);
     await tick(6_500);
-    expect(asked()).toHaveLength(4);
+    expect(asked()).toHaveLength(5);
   });
 
   it('画面を隠していた間に始まって終わった応答も、行の版が変わったら取り直す（Issue #2712）', async () => {
