@@ -197,6 +197,7 @@ import { lastAgentMessage } from '../loop/loopEngineering';
 import { createLoopDoneCheckConfig, describeLoopDoneCheck } from '../loop/loopDoneCheck';
 import type { LoopDoneCheckConfig } from '../loop/loopDoneCheck';
 import { pushTurnSignature, detectStalledLoop } from '../loop/stallDetector';
+import { LIMIT_AUTO_RESUME_INSTRUCTION } from '../chat/chatPrompts';
 import { AutoReplyAgent, autoReplyAgentCloseReasonFor } from '../chat/autoReplyAgent';
 import {
   AUTO_REPLY_ACTIVITY,
@@ -738,7 +739,6 @@ const USAGE_RETRY_DELAY_MS = 60_000;
 const AUTO_MODEL_SWITCH_TIMEOUT_MS = 10_000;
 /** 上限でのアカウント切り替えを覚えておく時間。同じ上限で止まった別の会話が重ねて切り替えない。 */
 const LIMIT_SWITCH_MEMO_MS = 10 * 60_000;
-const LIMIT_AUTO_RESUME_INSTRUCTION = '前回の作業を続けて。現在の状態を確認してから再開して。';
 
 /**
  * Claude Codeチャットパネルの生成オプション（design.md §14.48、issue #287）。
@@ -2141,6 +2141,8 @@ export class ClaudeChatViewManager
       entry.autoHandoffStarted = true;
     }
     let outcome: HandoffOutcome = 'failed';
+    // 照合で止めたときは、照合した時点のターンを控える。待つ間に終わったターンは判定し直す
+    let stoppedTurnSeq: number | undefined = entry.session.getState().turnCompletionSeq;
     try {
       if (
         manual ||
@@ -2153,6 +2155,7 @@ export class ClaudeChatViewManager
             '自動引き継ぎを開始しました。新しいセッションへ引き継ぎます',
           );
         }
+        stoppedTurnSeq = undefined;
         outcome = await this.startHandoff(entry, sessionId, trigger, manual, preassessed);
       }
     } catch (e) {
@@ -2167,8 +2170,14 @@ export class ClaudeChatViewManager
     if (!manual && outcome === 'failed') {
       entry.autoHandoffStarted = false;
       // 準備中に別のターンが終わっていることがあるため、試した時点ではなく今のターンを控える
-      entry.autoHandoffFailedTurnSeq = entry.session.getState().turnCompletionSeq;
+      entry.autoHandoffFailedTurnSeq = stoppedTurnSeq ?? entry.session.getState().turnCompletionSeq;
       if (entry.disposed) {
+        return;
+      }
+      const latest = entry.session.getState();
+      if (latest.turnCompletionSeq !== entry.autoHandoffFailedTurnSeq) {
+        // 照合を待つ間に終わったターンの通知は、準備中のため見送られている。ここで判定する
+        this.maybeAutoHandoff(entry, latest);
         return;
       }
       this.log.info('自動引き継ぎをしなかったため、次のターンが終わってから判定し直します');

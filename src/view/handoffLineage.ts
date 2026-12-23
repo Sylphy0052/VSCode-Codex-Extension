@@ -28,7 +28,7 @@ import {
   shellQuote,
 } from './handoff';
 import type { ChatState } from '../appserver/chatState';
-import { CHAT_PROMOTED_GUIDANCE } from '../chat/chatPrompts';
+import { CHAT_PROMOTED_GUIDANCE, LIMIT_AUTO_RESUME_INSTRUCTION } from '../chat/chatPrompts';
 import { DEFAULT_PROS_CONS_INSTRUCTION } from './prosCons';
 import { DEFAULT_TURN_SUMMARY_INSTRUCTION } from './turnSummary';
 import { isCrossWindowText } from '../orchestrator/messaging';
@@ -1060,7 +1060,7 @@ async function readHandoffSource(
   if (extracted.readError !== undefined) {
     // 途中までの発話を「全件」として渡すと、落ちた指示が無かったことになる
     logWarn(
-      `引き継ぎ元のtranscriptを読み切れなかったため、系列の発話を入れずに引き継ぎます: ${extracted.readError}`,
+      `引き継ぎ元のtranscriptを読み切れなかったため、系列の発話を使えません: ${extracted.readError}`,
     );
     return undefined;
   }
@@ -1082,7 +1082,6 @@ async function readHandoffSource(
   const parentRecords = parent && (await readLineageSnapshot(baseDir, parent, 'inherit'));
   const parentMissing = (expectedParent || parent !== undefined) && parentRecords === undefined;
   if (parentMissing) {
-    if (!manual) logWarn('親の系列が不完全なため、欠落を記録し、この世代から保存を再開します');
     if (!manual || !extracted.parent) parent = undefined;
   }
   return { items: extracted.items, parent, parentRecords: parentRecords ?? [], parentMissing };
@@ -1104,6 +1103,9 @@ export async function prepareHandoffReplay(
       return undefined;
     }
     const { parent, parentMissing } = source;
+    if (parentMissing && !manual) {
+      logWarn('親の系列が不完全なため、欠落を記録し、この世代から保存を再開します');
+    }
     const ref: LineageRef = {
       lineageId: parent?.lineageId ?? newLineageId(input.createdAt),
       // ポインタファイルと同じ名前にして、どの引き継ぎの記録か辿れるようにする
@@ -1176,7 +1178,7 @@ export interface HumanUtterances {
 /**
  * 系列の最初の世代から今の会話まで、人の発話を古い順に返す（Issue #2735）。系列ファイルは書かない。
  *
- * 拡張機能や別セッションが送った文と、節目の開始文は人の依頼に数えない。末尾に付く既知の定型文は
+ * 拡張機能や別セッションが送った文（上限解除後の自動続行を含む）と、節目の開始文は人の依頼に数えない。末尾に付く既知の定型文は
  * 外す。読み切れなかったときは`undefined`を返し、例外は投げない。
  */
 export async function readHumanUtterances(
@@ -1202,7 +1204,7 @@ export async function readHumanUtterances(
         before = record.text;
       } else if (record.kind === 'user' && effectiveSource(record) === 'human') {
         const text = stripKnownInstructions(record.text.trim(), input.instructions ?? []).trim();
-        if (text !== '' && !MILESTONE_PROMPT.test(text)) {
+        if (text !== '' && text !== LIMIT_AUTO_RESUME_INSTRUCTION && !MILESTONE_PROMPT.test(text)) {
           utterances.push({ text, before });
         }
       }

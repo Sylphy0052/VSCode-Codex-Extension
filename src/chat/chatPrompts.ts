@@ -34,3 +34,7 @@ export function appendChatPromotedGuidance(
   }
   return `${text.replace(/\s+$/u, '')}\n\n${guidance.join('\n')}`;
 }
+
+/** 使用量上限の解除後やアカウントの切り替え後に、拡張機能が自動で送る続行の指示。 */
+export const LIMIT_AUTO_RESUME_INSTRUCTION =
+  '前回の作業を続けて。現在の状態を確認してから再開して。';

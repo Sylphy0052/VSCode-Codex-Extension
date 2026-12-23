@@ -25,11 +25,13 @@ const GOAL_OPTIONS = [GOAL_CONTINUES, GOAL_DONE, GOAL_DRIFTED] as const;
 /** 「続き」の確率がこれ以上のときだけ引き継ぐ。標本54件の測定で目視の判断とおおむね合った値。 */
 export const GOAL_CONTINUES_THRESHOLD = 0.5;
 
-/** 最初の依頼の後の指示を、新しい側から何件まで渡すか。 */
-const RECENT_INSTRUCTION_LIMIT = 4;
-
 // 判定の材料の上限（コードポイント単位）。合計は`REFLEX_STATE_LIMIT`（2万）に収める
 const REQUEST_MAX_LENGTH = 2000;
+/** 長い依頼は末尾に範囲や制約が書かれることが多いため、上限のうちこの長さを末尾へ割り当てる。 */
+const REQUEST_TAIL_LENGTH = 800;
+/** 最初の依頼の後の指示を、新しい側から合計でどこまで渡すか。 */
+const RECENT_INSTRUCTIONS_MAX_LENGTH = 5000;
+const NEXT_PROMPT_MAX_LENGTH = 1000;
 const BEFORE_MAX_LENGTH = 600;
 const FINAL_MESSAGE_MAX_LENGTH = 8000;
 /** この長さ以下の指示は、それだけでは何への返答か分からないため、直前の応答の末尾を添える。 */
@@ -57,12 +59,14 @@ const QUESTION = [
 export interface HandoffGoalMaterial {
   /** 人の発話。古い順。無ければ空。 */
   readonly utterances: readonly HumanUtterance[];
-  /** 親の世代の記録が欠けていて、先頭が最初の依頼とは限らない。 */
+  /** 前の世代の記録が欠けているか、最初の発言が画像だけで、先頭が最初の依頼とは限らない。 */
   readonly incomplete: boolean;
-  /** 会話の最初の発言。人の発話が1件も無いときだけ使う。 */
+  /** 会話の最初の発言。人の発話が1件も無いときと、`incomplete`のときに使う。 */
   readonly openingMessage: string | undefined;
   /** 最後の指示より後の応答。 */
   readonly finalMessage: string;
+  /** 利用者が設定して動いているループの内容。 */
+  readonly loopRequest?: string;
   /** 節目の契機で引き継ぎ先へ渡す本文。 */
   readonly nextPrompt?: string;
 }
@@ -72,44 +76,89 @@ function keepHead(text: string, maxLength: number): string {
   return truncated ? `${head}…` : head;
 }
 
+function keepEnds(text: string): string {
+  const chars = [...text];
+  return chars.length <= REQUEST_MAX_LENGTH
+    ? text
+    : `${chars.slice(0, REQUEST_MAX_LENGTH - REQUEST_TAIL_LENGTH).join('')}\n…（中略）…\n${chars.slice(-REQUEST_TAIL_LENGTH).join('')}`;
+}
+
 function keepTail(text: string, maxLength: number): string {
   const chars = [...text];
   return chars.length <= maxLength ? text : `…${chars.slice(-maxLength).join('')}`;
 }
 
 function renderUtterance({ text, before }: HumanUtterance): string {
-  const body = keepHead(text, REQUEST_MAX_LENGTH);
+  const body = keepEnds(text);
   return before !== undefined && [...text].length <= SHORT_REPLY_MAX_LENGTH
     ? `（直前の応答の末尾: ${keepTail(before, BEFORE_MAX_LENGTH)}）\n${body}`
     : body;
 }
 
+/** 新しい側から上限に収まる分だけを、古い順で返す。最も新しい1件は必ず残す。 */
+function recentInstructions(later: readonly HumanUtterance[]): readonly string[] {
+  const kept: string[] = [];
+  let length = 0;
+  for (const utterance of [...later].reverse()) {
+    const text = renderUtterance(utterance);
+    length += [...text].length;
+    if (kept.length > 0 && length > RECENT_INSTRUCTIONS_MAX_LENGTH) {
+      break;
+    }
+    kept.unshift(text);
+  }
+  return kept;
+}
+
+function renderFirstRequest({
+  utterances,
+  incomplete,
+  openingMessage,
+}: HandoffGoalMaterial): string | undefined {
+  const first = utterances[0];
+  if (first === undefined) {
+    return openingMessage === undefined
+      ? undefined
+      : `（人の依頼の記録が無い。次は会話の最初の発言で、引き継ぎ文か、拡張機能か別のセッションが送ったもの）\n${keepEnds(openingMessage)}`;
+  }
+  if (!incomplete) {
+    return renderUtterance(first);
+  }
+  // 引き継ぎ文を貼って始めた会話では、元の依頼が引き継ぎ文の中にしか無い
+  const opening =
+    openingMessage === undefined || openingMessage.trim().startsWith(first.text)
+      ? []
+      : [`（会話の最初の発言。引き継ぎ文など）\n${keepEnds(openingMessage)}`];
+  return [
+    ...opening,
+    `（これより前の依頼の記録が欠けている。次は残っている中で最も古い依頼）\n${renderUtterance(first)}`,
+  ].join('\n\n');
+}
+
 /** 判定へ渡す「状態」の本文。依頼に当たるものが何も無ければ`undefined`。 */
 export function renderHandoffGoalState(material: HandoffGoalMaterial): string | undefined {
-  const [first, ...later] = material.utterances;
-  let request: string;
-  if (first !== undefined) {
-    request = material.incomplete
-      ? `（前の世代の記録が欠けている。次は残っている中で最も古い依頼）\n${renderUtterance(first)}`
-      : renderUtterance(first);
-  } else if (material.openingMessage !== undefined) {
-    request = `（人の依頼の記録が無い。次は会話の最初の発言で、人の依頼ではなく、拡張機能か別のセッションが送ったもの）\n${keepHead(material.openingMessage, REQUEST_MAX_LENGTH)}`;
-  } else {
+  const { loopRequest, nextPrompt } = material;
+  const request =
+    renderFirstRequest(material) ?? (loopRequest === undefined ? undefined : '（無し）');
+  if (request === undefined) {
     return undefined;
   }
-  const recent = later.slice(-RECENT_INSTRUCTION_LIMIT).map(renderUtterance);
+  const recent = recentInstructions(material.utterances.slice(1));
   return [
     '## 利用者の最初の依頼',
     request,
     '',
     '## その後の利用者の指示（古い順）',
     recent.length === 0 ? '（無し）' : recent.join('\n\n'),
+    ...(loopRequest === undefined
+      ? []
+      : ['', '## 利用者が設定した繰り返しの内容（これも利用者の依頼）', keepEnds(loopRequest)]),
     '',
     '## エージェントの最終応答',
     keepTail(material.finalMessage, FINAL_MESSAGE_MAX_LENGTH),
-    ...(material.nextPrompt === undefined
+    ...(nextPrompt === undefined
       ? []
-      : ['', '## 引き継ぎ先へ渡す指示', material.nextPrompt]),
+      : ['', '## 引き継ぎ先へ渡す指示', keepHead(nextPrompt, NEXT_PROMPT_MAX_LENGTH)]),
   ].join('\n');
 }
 
@@ -149,6 +198,11 @@ export function finalMessageSinceLastInstruction(state: Pick<ChatState, 'items'>
 
 function openingMessageOf(state: Pick<ChatState, 'items'>): string | undefined {
   return state.items.find((item) => item.kind === 'userMessage' && item.text.trim() !== '')?.text;
+}
+
+/** 会話が画像だけの発言で始まったか。本文が無い発言は系列の記録に残らない。 */
+function opensWithoutText(state: Pick<ChatState, 'items'>): boolean {
+  return state.items.find((item) => item.kind === 'userMessage')?.text.trim() === '';
 }
 
 /** 判定を待つ間に、自動引き継ぎを取りやめる状況になったか。 */
@@ -196,9 +250,9 @@ export interface HandoffGoalGuardInput {
 
 async function judgeGoal(
   input: HandoffGoalGuardInput,
-  finalMessage: string,
-  openingMessage: string | undefined,
+  started: ChatState,
 ): Promise<HandoffGoalStop | undefined> {
+  const finalMessage = finalMessageSinceLastInstruction(started);
   if (input.storageDir === undefined || finalMessage === '') {
     input.trace.warn('依頼の範囲を照合する材料が無い（系列の置き場所か最終応答）');
     return 'failed';
@@ -224,17 +278,12 @@ async function judgeGoal(
     return 'failed';
   }
   const state = renderHandoffGoalState({
-    incomplete: source.incomplete,
-    // ループの指示は自動送信として記録され、人の発話に入らない。設定した内容を依頼として足す
-    utterances:
-      input.loopRequest === undefined
-        ? source.utterances
-        : [
-            ...source.utterances,
-            { text: `（ループの設定）\n${input.loopRequest}`, before: undefined },
-          ],
-    openingMessage,
+    utterances: source.utterances,
+    incomplete: source.incomplete || opensWithoutText(started),
+    openingMessage: openingMessageOf(started),
     finalMessage,
+    // ループの指示は自動送信として記録され、人の発話に入らない。設定した内容を依頼として足す
+    ...(input.loopRequest === undefined ? {} : { loopRequest: input.loopRequest }),
     ...(input.nextPrompt === undefined ? {} : { nextPrompt: input.nextPrompt }),
   });
   if (state === undefined) {
@@ -269,11 +318,7 @@ export async function passesHandoffGoalGuard(input: HandoffGoalGuardInput): Prom
   input.trace.info('依頼の範囲を照合する');
   let stop: HandoffGoalStop | undefined;
   try {
-    stop = await judgeGoal(
-      input,
-      finalMessageSinceLastInstruction(started),
-      openingMessageOf(started),
-    );
+    stop = await judgeGoal(input, started);
   } catch (e) {
     input.trace.warn(
       `依頼の範囲の照合が例外で止まった: ${e instanceof Error ? e.message : String(e)}`,

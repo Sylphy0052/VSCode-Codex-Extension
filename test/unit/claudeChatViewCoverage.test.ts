@@ -2572,7 +2572,7 @@ describe('引き継ぎの失敗系と後始末', () => {
           .getState()
           .items.map((i) => i.detail)
           .filter((text) => text.includes('自動引き継ぎ'));
-      return { manager, internals, entry, request, localEvents };
+      return { manager, internals, entry, request, localEvents, sessions };
     }
 
     it('通らなければ、開始を知らせず新しいタブも開かない', async () => {
@@ -2590,6 +2590,46 @@ describe('引き継ぎの失敗系と後始末', () => {
       });
       expect(localEvents()).toEqual(['自動引き継ぎを始めずに止まりました']);
       expect(__mock.createdPanels).toHaveLength(1);
+    });
+
+    it.each([
+      ['止めたターンでは始めず、次のターンが終われば判定し直す', false],
+      ['照合を待つ間に終わったターンも、改めて判定する', true],
+    ])('%s', async (_name, finishWhileWaiting) => {
+      const { sessions } = await setup();
+      const session = sessions[0]!;
+      const finishTurn = async (n: number): Promise<void> => {
+        session.receive(
+          userLine(`u${n}`, '進めて') +
+            assistantTextLine(`a${n}`, `${n}つ目が終わりました`) +
+            resultLine,
+        );
+        (session as unknown as { update(next: unknown): void }).update({
+          ...session.getState(),
+          context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+        });
+        await flush();
+      };
+      let release: (passed: boolean) => void = () => undefined;
+      guard.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+      session.receive(initLine('s1'));
+
+      await finishTurn(1);
+      expect(guard).toHaveBeenCalledTimes(1);
+      if (finishWhileWaiting) {
+        await finishTurn(2);
+        expect(guard).toHaveBeenCalledTimes(1);
+      }
+      release(false);
+      await flush();
+      if (!finishWhileWaiting) {
+        session.noteLocalEvent('other', '別の更新');
+        await flush();
+        expect(guard).toHaveBeenCalledTimes(1);
+        await finishTurn(2);
+      }
+      expect(guard).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(__mock.createdPanels).toHaveLength(2));
     });
 
     it('通れば、開始を知らせて新しいタブを開く', async () => {

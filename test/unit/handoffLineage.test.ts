@@ -19,6 +19,7 @@ import {
   type ExtractedUtterance,
   type LineageRecord,
 } from '../../src/view/handoffLineage';
+import { LIMIT_AUTO_RESUME_INSTRUCTION } from '../../src/chat/chatPrompts';
 import { recordHandoffLinks } from '../../src/view/sessionLinks';
 
 let dir: string;
@@ -692,6 +693,7 @@ describe('readHumanUtterances（Issue #2735）', () => {
       assistant('保存も直しますか'),
       user('はい\n\n' + suffix),
       user('前提: cwd=/w\n次: #10を実装'),
+      user(LIMIT_AUTO_RESUME_INSTRUCTION),
     ]);
 
     const result = await readHumanUtterances(dir, inputOf('child', path), vi.fn());

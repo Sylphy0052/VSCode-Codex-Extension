@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REFLEX_STATE_LIMIT } from '../../src/reflex/reflexJudge';
 import { initialChatState, type ChatItem, type ChatState } from '../../src/appserver/chatState';
 import {
   decideHandoffGoal,
@@ -52,16 +53,30 @@ describe('decideHandoffGoal', () => {
 describe('renderHandoffGoalState', () => {
   const base = { incomplete: false, openingMessage: undefined, finalMessage: '最終応答' };
 
-  it('最初の依頼は件数が増えても残し、その後の指示は新しい4件に絞る', () => {
-    const utterances = ['最初の依頼', '指示A', '指示B', '指示C', '指示D', '指示E'].map((t) =>
-      said(t),
-    );
-    const text = renderHandoffGoalState({ ...base, utterances })!;
-    expect(text).toContain('最初の依頼');
-    expect(text).not.toContain('指示A');
-    const order = ['指示B', '指示C', '指示D', '指示E', '最終応答'].map((t) => text.indexOf(t));
+  it('最初の依頼とその後の指示を、最終応答まで古い順に並べる', () => {
+    const texts = ['最初の依頼', '指示A', '指示B', '指示C', '指示D', '指示E'];
+    const text = renderHandoffGoalState({ ...base, utterances: texts.map((t) => said(t)) })!;
+    const order = [...texts, '最終応答'].map((t) => text.lastIndexOf(t));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(order[0]).toBeGreaterThan(0);
+  });
+
+  it('指示が長く続いても最初の依頼と新しい指示を残し、判定の上限に収める', () => {
+    const long = (name: string) => said(`${name}${'あ'.repeat(3000)}${name}の制約`);
+    const text = renderHandoffGoalState({
+      ...base,
+      incomplete: true,
+      openingMessage: 'い'.repeat(5000),
+      utterances: ['最初', '古い', '中間', '最新'].map(long),
+      finalMessage: 'う'.repeat(20_000),
+      loopRequest: 'え'.repeat(5000),
+      nextPrompt: 'お'.repeat(5000),
+    })!;
+    // 範囲を決める制約は長い依頼の末尾に書かれることがある
+    expect(text).toContain('最初の制約');
+    expect(text).toContain('最新の制約');
+    expect(text).not.toContain('古いの制約');
+    expect([...text].length).toBeLessThanOrEqual(REFLEX_STATE_LIMIT);
   });
 
   it('短い返答にだけ、直前の応答を添える', () => {
@@ -100,8 +115,25 @@ describe('renderHandoffGoalState', () => {
       utterances: [said('依頼')],
       nextPrompt: '次: #10を実装',
     });
-    expect(text).toContain('前の世代の記録が欠けている');
+    expect(text).toContain('記録が欠けている');
     expect(text).toContain('次: #10を実装');
+  });
+
+  it('引き継ぎ文を貼って始めた会話では、後の短い返答だけを最初の依頼にしない', () => {
+    const material = {
+      ...base,
+      openingMessage: '# 継続 作業: 一覧画面の実装',
+      utterances: [said('続けて')],
+    };
+    expect(renderHandoffGoalState({ ...material, incomplete: true })).toContain('一覧画面の実装');
+    expect(renderHandoffGoalState({ ...material, incomplete: false })).not.toContain(
+      '一覧画面の実装',
+    );
+  });
+
+  it('人の発話が無くても、動いているループの設定があれば依頼として使う', () => {
+    const text = renderHandoffGoalState({ ...base, utterances: [], loopRequest: '目的: 全話' });
+    expect(text).toContain('目的: 全話');
   });
 });
 
@@ -242,6 +274,18 @@ describe('passesHandoffGoalGuard', () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain('確かめられなかった');
     expect(stub.prompts).toHaveLength(0);
+  });
+
+  it('画像だけの発言で始まった会話では、最初の依頼が残っていないと断る', async () => {
+    const items = [
+      item('userMessage', ''),
+      item('agentMessage', '直しますか'),
+      item('userMessage', '一覧画面を作って'),
+      item('agentMessage', '半分まで作りました'),
+    ];
+    const stub = reflexStub(answer(0.9, 0.1, 0));
+    await run(stub, { getState: () => stateOf({ items }) });
+    expect(stub.prompts[0]).toContain('記録が欠けている');
   });
 
   it('自動送信した文は人の依頼に数えず、ループの設定を依頼として足す', async () => {
