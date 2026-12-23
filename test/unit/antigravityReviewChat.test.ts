@@ -146,6 +146,14 @@ describe('Antigravityの文書レビューの会話（Issue #2636）', () => {
   const open = () => chats.openReview({ cwd: 'test', modelId: MODEL, title: '読者' });
   const ask = async () => (await open()).ask('依頼', { timeoutMs: 1000 });
 
+  it('編集できないので、レビュー指摘の送り先に出さない（Issue #2718）', async () => {
+    await open();
+    expect(chats.reviewSessions()).toEqual([]);
+    await expect(chats.sendReviewFeedback('s', '指摘')).resolves.toEqual({
+      result: 'sessionUnavailable',
+    });
+  });
+
   it('隔離の中で起動し、モデルと承認を求めるモードを固定してから依頼を送る', async () => {
     await expect(ask()).resolves.toEqual({ ok: true, text: '指摘なし', totalTokens: 12 });
     expect(bridge.wrap).toBe(jailWrap);

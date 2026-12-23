@@ -271,6 +271,7 @@ import {
   failureState,
   reconcileQueuedFeedback,
   ReviewFeedbackStore,
+  type ReconcileChatState,
 } from './view/reviewFeedbackStore';
 import {
   batchFileLabel,
@@ -1743,15 +1744,20 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   });
   // キュー待ちの指摘は、待ち行列から消えたら送られたもの（利用者の取り消しは会話が記録する）、
   // 会話が閉じていたら失敗とする
+  const reviewQueueStates: Readonly<
+    Record<
+      LocalReviewProvider,
+      (threadId: string, queuedId: string | undefined) => ReconcileChatState | undefined
+    >
+  > = {
+    codex: (threadId) => chat.getChatState(threadId),
+    claude: (threadId) => claudeChat.getChatState(threadId),
+    antigravity: (threadId, queuedId) => antigravity.reviewQueueState(threadId, queuedId),
+  };
   const reconcileQueuedReviewFeedback = (): void => {
     for (const { id, to } of reconcileQueuedFeedback(
       reviewFeedbackStore.list(),
-      (provider, threadId, queuedId) =>
-        provider === 'antigravity'
-          ? antigravity.reviewQueueState(threadId, queuedId)
-          : provider === 'codex'
-            ? chat.getChatState(threadId)
-            : claudeChat.getChatState(threadId),
+      (provider, threadId, queuedId) => reviewQueueStates[provider](threadId, queuedId),
     )) {
       const moved = reviewFeedbackStore.transition(id, to);
       // まとめて送った指摘が会話の終了で届かなかった場合は、下書きが送り直しの経路になる
@@ -1860,7 +1866,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     queuedId: string | undefined;
   }> => {
     if (target.provider === 'antigravity') {
-      const { result, queuedId } = antigravity.sendReviewFeedback(target.threadId, payload);
+      const { result, queuedId } = await antigravity.sendReviewFeedback(target.threadId, payload);
       const queued = result === 'queued';
       if (queued) void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
       return { failure: reviewFailureOf(result), queued, queuedId };

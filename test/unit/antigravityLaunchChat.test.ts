@@ -1105,6 +1105,31 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
   });
 
+  it('上限額に収まらなければ、レビュー指摘は送れなかったと返す（Issue #2718）', async () => {
+    await enable(0.001);
+    await expect(chats.sendReviewFeedback('s', '指摘')).resolves.toEqual({
+      result: 'deliveryFailed',
+    });
+    expect(prompts()).toEqual([]);
+    expect(posted('insert')).toEqual([{ type: 'insert', text: '指摘' }]);
+  });
+
+  it('モデルを選んでいる間は、次のレビュー指摘を断る（Issue #2718）', async () => {
+    let switched: (value: object) => void = () => undefined;
+    replies({ 'session/set_model': () => new Promise((resolve) => (switched = resolve)) });
+    await enable();
+    const first = chats.sendReviewFeedback('s', '先');
+    await expect(chats.sendReviewFeedback('s', '後')).resolves.toEqual({
+      result: 'sessionUnavailable',
+    });
+    await vi.waitFor(() => expect(calls('session/set_model')).toHaveLength(1));
+    switched({});
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    finish();
+    await expect(first).resolves.toEqual({ result: 'sent' });
+    expect(posted('insert')).toEqual([]);
+  });
+
   it('上限額で止めたら、一覧から添えた画像もタブの入力欄へ戻す（Issue #2717）', async () => {
     await enable(0.001);
     await chats.controlFromList({
