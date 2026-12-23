@@ -1,6 +1,16 @@
 import { isWithinAnyRoot, isWithinRoot } from '../util/paths';
 
-export type LocalReviewProvider = 'codex' | 'claude';
+/** 指摘の送り先にできる会話のCLI。 */
+export type LocalReviewProvider = 'codex' | 'claude' | 'antigravity';
+
+/** 差分を表示して指摘の元になれる会話のCLI。Antigravityの会話は差分を開く操作を持たない。 */
+export type LocalReviewSourceProvider = Exclude<LocalReviewProvider, 'antigravity'>;
+
+export const REVIEW_PROVIDER_LABEL: Readonly<Record<LocalReviewProvider, string>> = {
+  codex: 'Codex',
+  claude: 'Claude Code',
+  antigravity: 'Antigravity',
+};
 
 export interface LocalReviewSession {
   provider: LocalReviewProvider;
@@ -11,7 +21,7 @@ export interface LocalReviewSession {
 }
 
 export interface LocalReviewSource {
-  provider: LocalReviewProvider;
+  provider: LocalReviewSourceProvider;
   threadId: string;
   cwd: string | undefined;
 }
@@ -84,7 +94,7 @@ export function reviewMessages(input: {
       '```',
     ].join('\n'),
     confirmation: [
-      `${input.provider === 'codex' ? 'Codex' : 'Claude Code'}の会話へ次のレビュー指摘を送信しますか？`,
+      `${REVIEW_PROVIDER_LABEL[input.provider]}の会話へ次のレビュー指摘を送信しますか？`,
       ...details,
       '引用:',
       input.selected,
@@ -94,9 +104,13 @@ export function reviewMessages(input: {
 
 export function reviewDeliveryFailureMessage(
   result: 'sessionUnavailable' | 'deliveryFailed',
+  provider: LocalReviewProvider,
 ): string {
-  return result === 'sessionUnavailable'
-    ? '送信先の会話は終了したか、送信できる状態ではありません'
+  if (result === 'sessionUnavailable')
+    return '送信先の会話は終了したか、送信できる状態ではありません';
+  // Antigravityは、モデルの自動選択が止めたときなど、接続以外の理由でも送らずに終わる
+  return provider === 'antigravity'
+    ? 'Antigravityの会話へ送れませんでした。会話のタブの表示を確かめてからもう一度送信してください'
     : 'providerへの送信に失敗しました。接続状態を確認してからもう一度送信してください';
 }
 
@@ -119,11 +133,14 @@ export const REVIEW_QUEUED_MESSAGE =
 export const REVIEW_RETRY_ACTION = '見直して送り直す';
 export const REVIEW_DISCARD_ACTION = '破棄する';
 
-export function reviewRetryPrompt(reason: ReviewFailureReason): string {
+export function reviewRetryPrompt(
+  reason: ReviewFailureReason,
+  provider: LocalReviewProvider,
+): string {
   const cause =
     reason === 'stale'
       ? '対象のDiffまたは送信先の状態が変わりました。'
-      : `${reviewDeliveryFailureMessage(reason)}。`;
+      : `${reviewDeliveryFailureMessage(reason, provider)}。`;
   return `${cause}指摘は保持しています。対象のDiffを開いて確かめてから「${REVIEW_RETRY_ACTION}」を選ぶと、同じ内容を再検査して送ります`;
 }
 

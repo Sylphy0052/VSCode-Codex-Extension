@@ -65,6 +65,22 @@ describe('保存と復元', () => {
     expect(s2.get(a.id)?.state).toBe('draft');
     expect(s2.get(b.id)?.state).toBe('failed');
   });
+  it('Antigravityへ送った記録も復元し、知らないCLIの記録は捨てる（Issue #2718）', () => {
+    const m = memento();
+    const s1 = new ReviewFeedbackStore(m);
+    const r = s1.add({ ...input, provider: 'antigravity' });
+    s1.transition(r.id, 'sending');
+    s1.transition(r.id, 'sent');
+    const saved = m.data.get(REVIEW_FEEDBACK_KEY) as object[];
+    m.data.set(REVIEW_FEEDBACK_KEY, [
+      ...saved,
+      { ...saved[0], id: 'x', provider: 'other' },
+      { ...saved[0], id: 'y', provider: 'toString' },
+    ]);
+    expect(new ReviewFeedbackStore(m).list()).toMatchObject([
+      { id: r.id, provider: 'antigravity', state: 'sent' },
+    ]);
+  });
   it('壊れた要素は捨てる', () => {
     expect(new ReviewFeedbackStore(memento([{ x: 1 }, 'a'])).list()).toEqual([]);
   });
@@ -151,6 +167,18 @@ describe('reconcileQueuedFeedback', () => {
   it('会話が無ければfailed。queued以外は触らない', () => {
     const r = [rec('a', 'codex', 'queued'), rec('b', 'codex', 'sent')];
     expect(reconcileQueuedFeedback(r, () => undefined)).toEqual([{ id: 'a', to: 'failed' }]);
+  });
+  it('控えた項目idを渡し、その項目を知らない会話ならfailedにする（Issue #2718）', () => {
+    const r = [
+      { ...rec('a', 'codex', 'queued'), provider: 'antigravity' as const, queuedId: 'k:1' },
+    ];
+    const calls: unknown[][] = [];
+    const out = reconcileQueuedFeedback(r, (...args) => {
+      calls.push(args);
+      return undefined;
+    });
+    expect(calls).toEqual([['antigravity', 't', 'k:1']]);
+    expect(out).toEqual([{ id: 'a', to: 'failed' }]);
   });
   it('件数上限ではqueuedより先にsentを捨てる', () => {
     const store = new ReviewFeedbackStore(memento());
