@@ -231,6 +231,29 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     expect(row()?.tab?.roots).toEqual(roots);
   });
 
+  it('開き直しても、自動圧縮のしきい値を保つ（Issue #2720）', async () => {
+    await start(supported);
+    const announce = () =>
+      bridge.events?.update({
+        sessionId: 's',
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [{ name: 'compact' }],
+        },
+      });
+    announce();
+    await chats.controlFromList({
+      ...target,
+      action: 'changeSetting',
+      setting: 'compactThreshold',
+      value: 50,
+    });
+    await changeRoots([{ path: editable, access: 'write' }]);
+    await ready();
+    announce();
+    expect(row()?.tab?.compaction?.thresholdPercent).toBe(50);
+  });
+
   it('前のagyが終わってから同じ会話を開き直す', async () => {
     let exit: () => void = () => undefined;
     bridge.exited = new Promise((resolve) => (exit = resolve));

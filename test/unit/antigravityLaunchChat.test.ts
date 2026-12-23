@@ -1564,6 +1564,105 @@ describe('Antigravityの会話の自動圧縮のしきい値（Issue #2720）', 
     expect(JSON.stringify(posted('status'))).not.toContain('圧縮できませんでした');
   });
 
+  it('圧縮を頼んだことは、送信の通知より後に出し、画面から消えないようにする', async () => {
+    await startCompaction();
+    const events = bridge.postMessage.mock.calls.map(([event]) => JSON.stringify(event));
+    const lastOf = (part: string) =>
+      events.reduce((last, event, index) => (event.includes(part) ? index : last), -1);
+    const sent = lastOf('"type":"sent"');
+    const notice = lastOf('圧縮しています');
+    expect(sent).toBeGreaterThan(-1);
+    expect(notice).toBeGreaterThan(sent);
+  });
+
+  const startLoop = async (maxIterations = 3) => {
+    bridge.receive?.({
+      type: 'startLoop',
+      plan: { initialPrompt: '始めて', continuePrompt: '続けて', maxIterations },
+    });
+    await vi.waitFor(() => expect(texts()).toHaveLength(1));
+  };
+
+  it.each([
+    ['圧縮できた', DONE],
+    ['圧縮できなかった', { stopReason: 'end_turn' }],
+  ])('ループの合間でも圧縮を先に頼み、%sときも次の指示を1回だけ送る', async (_name, result) => {
+    await setThreshold(50);
+    await startLoop();
+    await answer(60);
+    expect(texts()).toEqual(['始めて', '/compact']);
+    await endCompaction(result);
+    expect(texts()).toHaveLength(3);
+    expect(texts()[2]).toContain('続けて');
+    await answer(60);
+    expect(compactions()).toBe(1);
+    expect(texts()).toHaveLength(4);
+  });
+
+  it('ループの合間の圧縮をCLIが断っても、ループを続ける', async () => {
+    const reply = bridge.request.getMockImplementation();
+    bridge.request.mockImplementation(async (method: string, params: { prompt?: object[] }) => {
+      if (JSON.stringify(params.prompt)?.includes('/compact')) throw new Error('要求を断った');
+      return reply?.(method, params);
+    });
+    await setThreshold(50);
+    await startLoop();
+    await answer(60);
+    await vi.waitFor(() => expect(texts()).toHaveLength(3));
+    expect(texts()[2]).toContain('続けて');
+  });
+
+  it.each([
+    ['停止', { type: 'stop' }, { stopReason: 'cancelled' }, []],
+    [
+      'タブからの指示',
+      { type: 'send', text: '割り込み', model: 'base', mode: 'default' },
+      DONE,
+      ['割り込み'],
+    ],
+  ])('ループの合間の圧縮の途中の%sで、ループを終える', async (_name, action, result, rest) => {
+    await setThreshold(50);
+    await startLoop();
+    await answer(60);
+    bridge.receive?.(action);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await endCompaction(result);
+    expect(texts()).toEqual(['始めて', '/compact', ...rest]);
+    await answer(20);
+    expect(texts()).toHaveLength(2 + rest.length);
+  });
+
+  it('圧縮の途中に届いた画像付きの指示は断り、画像を残す', async () => {
+    await startCompaction();
+    bridge.receive?.({ type: 'paste', name: 'a.png', url: 'data:image/png;base64,iVBORw0KGgo=' });
+    await vi.waitFor(() => expect(posted('attachments')).toHaveLength(1));
+    bridge.receive?.({ type: 'send', text: '画像を見て', model: 'base', mode: 'default' });
+    await vi.waitFor(() =>
+      expect(JSON.stringify(posted('error'))).toContain('画像を付けた指示は、終わってから'),
+    );
+    expect(texts()).toHaveLength(2);
+    expect(posted('attachments')).toHaveLength(1);
+    expect(row()?.tab?.queued).toBe(0);
+  });
+
+  it('CLIが圧縮を断ったら、間に積んだ指示を入力欄へ戻し、一覧へも知らせる', async () => {
+    let refuse: (e: Error) => void = () => undefined;
+    const reply = bridge.request.getMockImplementation();
+    bridge.request.mockImplementation((method: string, params: { prompt?: object[] }) =>
+      JSON.stringify(params.prompt)?.includes('/compact')
+        ? new Promise((_resolve, reject) => (refuse = reject))
+        : reply?.(method, params),
+    );
+    await startCompaction();
+    await send('積んだ指示');
+    let shown: string | undefined;
+    chats.onSessionsChanged = () => (shown = compaction()?.lastFailure);
+    refuse(new Error('要求を断った'));
+    await vi.waitFor(() => expect(shown).toContain('要求を断った'));
+    expect(posted('insert')).toEqual([{ type: 'insert', text: '積んだ指示' }]);
+    expect(texts()).toHaveLength(2);
+  });
+
   it('指定は、その会話だけに効く', async () => {
     await setThreshold(50);
     await open();

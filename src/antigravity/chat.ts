@@ -1357,40 +1357,47 @@ class Chat implements ActiveComposerTarget {
 
   /**
    * ターンが終わったときに使用率を見て、しきい値を越えていれば圧縮を1回だけ頼む（Issue #2720）。
-   * 続けて送る指示・ループ・引き継ぎがあれば頼まず、次のターンの終わりに見直す。
+   * 続けて送る指示や引き継ぎがあれば頼まず、次のターンの終わりに見直す。頼んだら`true`を返す。
    */
   private compactAtThreshold(
     state: State,
     acp: Acp,
     turn: { success: boolean; handoffStarted: boolean },
-  ): void {
-    if (this.reviewSource || findCompactProblem(this.availableCommands) !== undefined) return;
+  ): boolean {
+    if (this.reviewSource || findCompactProblem(this.availableCommands) !== undefined) return false;
     const why = this.compaction.request({
       busy:
         !turn.success ||
         this.turns > 0 ||
         this.locked ||
         this.queue.length > 0 ||
-        this.automation.loop.running ||
         this.takeoverRefusal() !== undefined,
-      handoffStarted: turn.handoffStarted || this.handedOff,
+      handoffStarted: turn.handoffStarted,
     });
-    if (why === undefined) return;
+    if (why === undefined) return false;
     this.manager.log.info(`自動圧縮のしきい値で圧縮を要求する: ${why}`);
-    this.post({ type: 'status', text: `${why}になったため、圧縮を頼みます。` });
     const { model, mode } = state;
     void this.send(
       state,
       acp,
       { type: 'send', text: COMPACT_PROMPT, model, mode },
       'compact',
-    ).catch((e: unknown) => this.noteCompaction(this.compaction.fail(reason(e))));
+    ).catch((e: unknown) => {
+      this.noteCompaction(this.compaction.fail(reason(e)));
+      // 送る前に断られたときは圧縮のターンが無いので、ここでループを続ける
+      this.automation.releaseLoop();
+    });
+    // 送信の通知で状態文が消えるので、送った後に出す
+    if (this.compaction.running)
+      this.post({ type: 'status', text: `${why}になったため、圧縮しています。` });
+    return true;
   }
 
   /** 頼んだ圧縮の結果を会話に出す。 */
   private noteCompaction(failure: string | undefined): void {
     if (failure !== undefined)
       this.manager.log.warn(`自動圧縮のしきい値による圧縮に失敗した: ${failure}`);
+    this.manager.onSessionsChanged?.();
     // 会話ごと止まったときは、止まった理由と続け方が既に出ている
     if (!this.live) return;
     this.post({
@@ -3155,6 +3162,8 @@ class Chat implements ActiveComposerTarget {
         // 圧縮の応答と混ざらないよう、圧縮の後に送る（Issue #2720）
         if (this.box.snapshot().length)
           throw new Error('圧縮の途中です。画像を付けた指示は、終わってから送ってください。');
+        // ループの途中の発言と同じく、利用者の指示を優先してループを止める
+        loop.noteUserAction();
         this.enqueue({ ...m, type: 'queue' });
         return;
       }
@@ -3573,9 +3582,15 @@ class Chat implements ActiveComposerTarget {
         // finishは履歴へ応答を移してから継続の要否を決める。
         const response = this.automation.reportAnswer;
         // ローカルの会話は引き継ぎを必ず断るので、自動の引き継ぎを動かさない（Issue #2677）
+        let isCompactionChecked = source === 'compact';
+        const compactFirst = (handoffStarted = false) => {
+          isCompactionChecked = true;
+          return this.compactAtThreshold(state, acp, { success, handoffStarted });
+        };
         const next = this.automation.finish(
           success,
           state.autoHandoff && !this.handedOff && !this.queue.length && !this.isLocal,
+          compactFirst,
         );
         const record = () => {
           if (
@@ -3604,8 +3619,7 @@ class Chat implements ActiveComposerTarget {
         if (interrupt) this.sendInterrupt(state, acp, interrupt);
         else this.continueQueue(state, acp, success);
         // 圧縮のターンの使用量は圧縮前のままなので、次の応答が終わってから見る
-        if (source !== 'compact')
-          this.compactAtThreshold(state, acp, { success, handoffStarted: next !== undefined });
+        if (!isCompactionChecked) compactFirst(next !== undefined);
         if (next)
           void this.handoff(
             state,

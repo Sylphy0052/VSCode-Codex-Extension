@@ -1,4 +1,4 @@
-import { initialChatState, type ChatItem } from '../appserver/chatState';
+import { initialChatState, type ChatItem, type ChatState } from '../appserver/chatState';
 import {
   readAutoHandoffBoundaryAction,
   readAutoHandoffOnHandoffPrompt,
@@ -20,6 +20,7 @@ import { hasUnansweredQuestion } from '../view/unansweredQuestion';
 import { clipMiddle } from '../view/handoffDigest';
 import { shouldResetReportStart, record, rows, str, type Acp, type Fields } from './acp';
 import { childIdOf } from './childId';
+import { COMPACT_PROMPT } from './compaction';
 import type { Event, State } from './protocol';
 
 export async function restoreHandoffSettings(
@@ -64,6 +65,8 @@ export class Automation {
   private queueSafe = false;
   private unfinishedPlan = false;
   private compacting = false;
+  /** 圧縮が終わるまでループへ渡さずに持つ、終わったターンの記録（Issue #2720）。 */
+  private heldTurn: ChatState | undefined;
   private sequence = 0;
   private readonly commandEvidenceItems = new Map<string, ChatItem>();
   private handoffRevision = 0;
@@ -111,6 +114,12 @@ export class Automation {
 
   private remember() {
     if (!this.request) return;
+    // 会話を読み直すと、圧縮の依頼も利用者の発言として届く。引き継ぐやり取りには数えない
+    if (this.request.trim() === COMPACT_PROMPT) {
+      this.request = '';
+      this.answer = '';
+      return;
+    }
     this.lastHandoffBlock = extractHandoffPrompt(this.answer.trim());
     this.history.push(
       '利用者\n' +
@@ -244,11 +253,28 @@ export class Automation {
       this.interrupt();
   }
 
-  finish(success: boolean, enabled: boolean): Handoff | undefined {
+  /** 圧縮の間に止めていたループを続ける。利用者が止めていれば何もしない。 */
+  releaseLoop() {
+    const turn = this.heldTurn;
+    this.heldTurn = undefined;
+    if (turn) this.loop.observe(turn);
+  }
+
+  /**
+   * `compactFirst`は、ループの次の指示より先に圧縮を頼めたら`true`を返す（Issue #2720）。
+   * そのときは、圧縮のターンが終わってからループを続ける。
+   */
+  finish(
+    success: boolean,
+    enabled: boolean,
+    compactFirst: () => boolean = () => false,
+  ): Handoff | undefined {
     if (this.compacting) {
       this.compacting = false;
       this.answer = '';
+      // 止められた、またはCLIが断ったときは、ほかの失敗と同じく待ち行列を入力欄へ戻す
       if (!success) this.queueSafe = false;
+      this.releaseLoop();
       return;
     }
     if (!success) {
@@ -263,7 +289,7 @@ export class Automation {
     if (!answer || endsWithUserQuestion(answer)) this.queueSafe = false;
     if (this.loop.running) {
       const id = String(++this.sequence);
-      this.loop.observe({
+      const turn: ChatState = {
         ...initialChatState,
         turnCompletionSeq: this.sequence,
         turnResultText: answer,
@@ -279,7 +305,9 @@ export class Automation {
             diffs: [],
           },
         ],
-      });
+      };
+      if (compactFirst()) this.heldTurn = turn;
+      else this.loop.observe(turn);
       return;
     }
     if (!enabled || this.interrupted || !answer) return;
