@@ -635,6 +635,27 @@ describe('一覧からのAntigravityのタブの操作（Issue #2654）', () => 
       expect(names()).toEqual(['a.png']);
     });
 
+    it('画像を受け取れない会話では、画面を通らない要求も断る', async () => {
+      bridge.closePanel?.();
+      Object.assign(bridge, { caps: {} });
+      await chats.launch({
+        cwd: 'test',
+        model: 'base',
+        mode: 'default',
+        prompt: '',
+        draft: '',
+        canChoose: false,
+      });
+      bridge.receive?.({ type: 'ready' });
+      await vi.waitFor(() =>
+        expect(chats.missionControlSessions().map((s) => s.tab?.acceptsImages)).toEqual([false]),
+      );
+      await expect(send({ attachments: [png('1.png')] })).rejects.toThrow(
+        'この会話は画像を受け取れません',
+      );
+      expect(prompts()).toEqual([]);
+    });
+
     it('応答中は待ち行列にも割り込みにも入れずに断る', async () => {
       await send();
       const attachments = [png('1.png')];
@@ -1099,6 +1120,43 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     );
     expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
     expect(prompts()).toEqual([]);
+  });
+
+  describe('モデルを選んでいる間（Issue #2717）', () => {
+    const withImage = (operationId: string) =>
+      chats.controlFromList({
+        ...target,
+        action: 'send',
+        text: '指示',
+        model: 'base',
+        mode: 'default',
+        operationId,
+        attachments: [{ name: '図.png', dataUrl: 'data:image/png;base64,AAAA' }],
+      });
+
+    it('送れなくなったら、本文と画像をタブの入力欄へ戻して理由を出す', async () => {
+      // モデルを切り替えている間に、作業フォルダーの信頼が外れる
+      replies({ 'session/set_model': () => ((bridge.trusted = false), {}) });
+      await enable();
+      await withImage('lost-trust');
+      await vi.waitFor(() => expect(posted('error')).toHaveLength(1));
+      expect(posted('insert')).toEqual([{ type: 'insert', text: '指示' }]);
+      expect(posted('attachments')).toMatchObject([{ items: [{ name: '図.png' }] }]);
+      expect(prompts()).toEqual([]);
+    });
+
+    it('切り替えが終わるまで次の送信を断り、先の指示だけを送る', async () => {
+      let switched: (value: object) => void = () => undefined;
+      replies({ 'session/set_model': () => new Promise((resolve) => (switched = resolve)) });
+      await enable();
+      await withImage('first');
+      await vi.waitFor(() => expect(calls('session/set_model')).toHaveLength(1));
+      await expect(withImage('second')).rejects.toThrow('設定の変更中です');
+      switched({});
+      await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+      finish();
+      expect(posted('insert')).toEqual([]);
+    });
   });
 
   it('直前のターンの利用量を1ターン分として見積もる', async () => {

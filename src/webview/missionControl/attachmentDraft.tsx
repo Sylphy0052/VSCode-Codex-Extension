@@ -87,6 +87,8 @@ export interface AttachmentDraft {
   hold: () => void;
   closeRetry: () => void;
   onPaste: (e: ClipboardEvent) => void;
+  /** 貼り付けた画像を読み取っている途中か。描画を待たずに分かるよう、呼んだ時点の値を返す。 */
+  isReadingPaste: () => boolean;
   retry:
     | {
         pending: PendingSend;
@@ -113,6 +115,8 @@ export function useAttachmentDraft(options: AttachmentDraftOptions): AttachmentD
   const sendSeq = useRef(0);
   /** 送り直しの最中か。再描画を待たずに二重押下を止める（Issue #2402）。 */
   const retrying = useRef(false);
+  /** 読み取り中の貼り付けの数。 */
+  const pasteReads = useRef(0);
   const limits = attachmentLimits(options.provider);
   const measured = measureAttachments(attachments, limits);
   const revision = draftRevision(text, attachments);
@@ -234,20 +238,25 @@ export function useAttachmentDraft(options: AttachmentDraftOptions): AttachmentD
       options.onError(options.refusal);
       return;
     }
+    pasteReads.current += 1;
     void Promise.all(
       files.map(async (file, i) => ({
         name: file.name !== '' ? file.name : `貼り付け${String(attachments.length + i + 1)}.png`,
         dataUrl: await readAsDataUrl(file),
       })),
-    ).then(
-      (added) => {
-        const images = withAttachmentIds(added.filter((a) => a.dataUrl.startsWith('data:')));
-        setAttachments((list) => [...list, ...images]);
-      },
-      (err: unknown) => {
-        options.onError(`画像を読み込めませんでした: ${String(err)}`);
-      },
-    );
+    )
+      .then(
+        (added) => {
+          const images = withAttachmentIds(added.filter((a) => a.dataUrl.startsWith('data:')));
+          setAttachments((list) => [...list, ...images]);
+        },
+        (err: unknown) => {
+          options.onError(`画像を読み込めませんでした: ${String(err)}`);
+        },
+      )
+      .finally(() => {
+        pasteReads.current -= 1;
+      });
   };
 
   return {
@@ -260,6 +269,7 @@ export function useAttachmentDraft(options: AttachmentDraftOptions): AttachmentD
     hold,
     closeRetry,
     onPaste,
+    isReadingPaste: () => pasteReads.current > 0,
     retry:
       pending === undefined
         ? undefined

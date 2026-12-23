@@ -100,6 +100,10 @@ const NO_IMAGE_REASON =
   'この会話は画像を受け取れません（CLIか、使っているモデルが画像に対応していません）';
 const RESPONDING_REASON =
   '応答中は画像を付けて送れません。応答が終わってから送ってください（本文と添付は残しています）';
+const READING_REASON =
+  '貼り付けた画像を読み込んでいます。指示欄の下に出てから送ってください（送っていません）';
+const SENDING_REASON =
+  '同じ本文の送信の結果を待っています。結果が出てから送ってください（送っていません）';
 
 /** 選んだAntigravityのタブの会話詳細（Issue #2654）。一覧から行える操作だけを出す。 */
 export function AntigravityDetail(props: {
@@ -206,6 +210,12 @@ export function AntigravityDetail(props: {
             ...(sendable.length === 0 ? {} : { attachments: sendable }),
           };
     if (isRunning.current) return undefined;
+    // 行を移って戻ると操作欄は使えるが、前の送信は届いているかもしれない。同じ本文を添付だけ
+    // 変えて送ると別の指示として2回届くので、結果が分かるまで待ってもらう
+    if (drafts.sending.has(session.key) && action !== last && last?.text === text) {
+      setError(SENDING_REASON);
+      return { ok: false, error: SENDING_REASON };
+    }
     drafts.unanswered.set(session.key, action);
     // 同じ指示の送り直しは操作IDも同じなので、IDではなく呼び出しごとの印で見分ける
     const sending = Symbol(action.operationId);
@@ -262,6 +272,10 @@ export function AntigravityDetail(props: {
   const isBusy = attachmentDraft.isBusy;
   const send = async (): Promise<void> => {
     if (isBusy || draft.trim() === '') return;
+    if (attachmentDraft.isReadingPaste()) {
+      setError(READING_REASON);
+      return;
+    }
     if (attachments.length > 0 && attachmentRefusal !== undefined) {
       setError(attachmentRefusal);
       return;

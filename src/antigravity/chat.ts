@@ -1322,18 +1322,38 @@ class Chat implements ActiveComposerTarget {
     this.checkSend(state, m);
     const before = state.model;
     const attachments = source === 'manual' ? this.box.snapshot().length : listImages.length;
-    const prepared = await runner.prepare(m.text, attachments, this.abort.signal);
-    if (prepared.kind === 'stop') {
+    /** 送らなかった指示を入力欄へ戻す。 */
+    const giveBack = (): void => {
       if (this.abort.signal.aborted) return;
       this.post({ type: 'insert', text: m.text });
       const lost = this.returnImages(listImages);
       if (lost !== '') this.post({ type: 'error', text: lost });
+    };
+    // 一覧へは受け付けたと返した後なので、送る前の失敗でも一覧の下書きはもう無い
+    const giveBackToTab = (): void => {
+      if (source === 'list') giveBack();
+    };
+    const prepared = await runner
+      .prepare(m.text, attachments, this.abort.signal)
+      .catch((e: unknown) => {
+        giveBackToTab();
+        throw e;
+      });
+    if (prepared.kind === 'stop') {
+      giveBack();
       return;
     }
     // 自動で切り替えたときだけ、切り替えた後のモデルで送る。`send`の照合は画面が見ていた値を比べる
     const message = state.model !== before ? { ...m, model: state.model } : m;
     let result: Fields | undefined;
     try {
+      // 待つ間に設定などが変わっていれば送らない。`send`の中の失敗は`send`が戻す
+      try {
+        this.checkSend(state, message);
+      } catch (e) {
+        giveBackToTab();
+        throw e;
+      }
       result = await this.send(state, acp, message, source, undefined, listImages);
     } catch (e) {
       await prepared.onFailed();
