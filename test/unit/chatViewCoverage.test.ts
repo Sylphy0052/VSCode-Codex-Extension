@@ -1802,6 +1802,56 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect((panel as unknown as { disposed: boolean }).disposed).toBe(true);
     });
 
+    it.each([
+      ['質問が未回答', '進めてよいか？\n\n- 推奨: 進める。', 0],
+      ['質問なし', '完了しました。', 1],
+    ])(
+      '残量が閾値以下で%sのとき、引き継ぎを始めるかを質問の有無で決める（Issue #2727）',
+      async (_n, text, calls) => {
+        __mock.setConfig('agent', { 'autoHandoff.enabled': true });
+        const { manager, connection } = createManager();
+        const internals = manager as unknown as {
+          maybeAutoHandoffAtSafeBoundary: unknown;
+          requestHandoff: unknown;
+          panels: Map<string, { session: ChatSession }>;
+        };
+        internals.maybeAutoHandoffAtSafeBoundary = vi.fn().mockResolvedValue(undefined);
+        const requestHandoff = vi.fn().mockResolvedValue(undefined);
+        internals.requestHandoff = requestHandoff;
+        const opening = manager.openThread('thread-q', '会話', '/workspace/root', null);
+        await tick(30);
+        connection.resolveFirst('thread/resume', {
+          thread: {
+            id: 'thread-q',
+            turns: [
+              {
+                id: 'turn-0',
+                items: [{ type: 'agentMessage', id: 'a0', text, phase: 'final_answer' }],
+              },
+            ],
+          },
+        });
+        await opening;
+        await tick(20);
+        const session = internals.panels.get('thread-q')!.session;
+        connection.notify('turn/started', { threadId: 'thread-q', turn: { id: 'turn-1' } });
+        (session as unknown as { update(next: unknown): void }).update({
+          ...session.getState(),
+          context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+        });
+        expect(requestHandoff).not.toHaveBeenCalled();
+        connection.notify('turn/completed', {
+          threadId: 'thread-q',
+          turn: { id: 'turn-1', status: 'completed' },
+        });
+        await tick(20);
+        expect(Math.min(requestHandoff.mock.calls.length, 1)).toBe(calls);
+        if (calls === 1) {
+          expect(requestHandoff.mock.calls[0]?.[1]).toMatchObject({ kind: 'threshold' });
+        }
+      },
+    );
+
     it('履歴を読み込んだだけでは自動引き継ぎを判定せず、ターンが終われば判定する（Issue #2690）', async () => {
       __mock.setConfig('agent', { 'autoHandoff.enabled': true });
       const { manager, connection } = createManager();

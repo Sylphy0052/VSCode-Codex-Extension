@@ -13,15 +13,16 @@ vi.mock('../../src/config', () => ({
 
 function setup() {
   const sent: string[] = [];
+  const post = vi.fn();
   const auto = new Automation(async (text) => {
     sent.push(text);
     auto.begin(text, true);
-  }, vi.fn());
+  }, post);
   const reply = (text: string, active = true) =>
     auto.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }, active);
   const usage = (used: number, size = 100) =>
     auto.update({ sessionUpdate: 'usage_update', used, size }, true);
-  return { auto, sent, reply, usage };
+  return { auto, sent, reply, usage, post };
 }
 
 const plan = { initialPrompt: '初回', continuePrompt: '続き', maxIterations: 2 };
@@ -101,6 +102,19 @@ describe('Antigravityの自動引き継ぎ', () => {
     expect(next?.text).not.toMatch(/思考|道具/u);
   });
 
+  it.each([
+    ['閾値以下', 85, 1],
+    ['余裕あり', 50, 0],
+  ])('残量が%sで質問が未回答なら、見送りを知らせるのは閾値以下のときだけ', (_name, used, times) => {
+    const { auto, reply, usage, post } = setup();
+    auto.begin('依頼', false);
+    usage(used);
+    reply('続けますか？');
+    expect(auto.finish(true, true)).toBeUndefined();
+    const notices = post.mock.calls.filter(([e]) => JSON.stringify(e).includes('回答待ちのため'));
+    expect(notices).toHaveLength(times);
+  });
+
   it('前回の残量と履歴の残量では引き継がない', () => {
     const { auto, reply, usage } = setup();
     auto.begin('最初', false);
@@ -133,17 +147,28 @@ describe('Antigravityの自動引き継ぎ', () => {
     expect(auto.finish(true, true)).toMatchObject({ text: block, confirm: true });
   });
 
-  it.each(['無効', '失敗', '割り込み', '転送直後', '履歴', '回答待ち', '残量不明', '余裕あり'])(
-    '%sでは引き継がない',
-    (reason) => {
-      const { auto, reply, usage } = setup();
-      auto.begin('依頼', reason === '転送直後');
-      usage(reason === '余裕あり' ? 79 : 85, reason === '残量不明' ? 0 : 100);
-      if (reason === '割り込み') auto.interrupt();
-      reply(reason === '回答待ち' ? '続けますか？' : '応答', reason !== '履歴');
-      expect(auto.finish(reason !== '失敗', reason !== '無効')).toBeUndefined();
-    },
-  );
+  it.each([
+    '無効',
+    '失敗',
+    '割り込み',
+    '転送直後',
+    '履歴',
+    '回答待ち',
+    '質問の後に説明',
+    '残量不明',
+    '余裕あり',
+  ])('%sでは引き継がない', (reason) => {
+    const { auto, reply, usage } = setup();
+    auto.begin('依頼', reason === '転送直後');
+    usage(reason === '余裕あり' ? 79 : 85, reason === '残量不明' ? 0 : 100);
+    if (reason === '割り込み') auto.interrupt();
+    const answers: Record<string, string> = {
+      回答待ち: '続けますか？',
+      質問の後に説明: '進めてよいか？\n\n- 推奨: 進める。',
+    };
+    reply(answers[reason] ?? '応答', reason !== '履歴');
+    expect(auto.finish(reason !== '失敗', reason !== '無効')).toBeUndefined();
+  });
 });
 
 it('再開した会話の最初の依頼も引き継ぐが、古い引き継ぎ文では発火しない', () => {

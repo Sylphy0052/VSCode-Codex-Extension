@@ -2531,6 +2531,10 @@ describe('引き継ぎの失敗系と後始末', () => {
   const handoffStore = (): ClaudeSessionStore =>
     fakeStore({ resolveTranscriptPath: async () => TRANSCRIPT });
 
+  const userLine = (uuid: string, text: string): string =>
+    `${JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
+  const resultLine = `${JSON.stringify({ type: 'result' })}\n`;
+
   const assistantTextLine = (uuid: string, text: string): string =>
     `${JSON.stringify({
       type: 'assistant',
@@ -2703,6 +2707,47 @@ describe('引き継ぎの失敗系と後始末', () => {
     await first;
     // 新しいタブは1枚だけ増える
     expect(__mock.createdPanels).toHaveLength(2);
+  });
+
+  it.each([
+    ['質問が届いたら新しいタブを開かない', '進めてよいか？', false],
+    ['質問の無い応答なら続ける', 'テストが終わった。', true],
+  ])('自動引き継ぎの準備中に%s（Issue #2727）', async (_name, text, opens) => {
+    let release: (path: string) => void = () => undefined;
+    const { sessions } = stubStartCapturing();
+    const manager = createManager({
+      store: fakeStore({
+        resolveTranscriptPath: () =>
+          new Promise<string>((resolve) => {
+            release = resolve;
+          }),
+      }),
+    });
+    const id = await openSession(manager);
+    const open = vi.spyOn(manager, 'openNew').mockResolvedValue(undefined);
+    await manager.simulateWebviewMessage(id, { type: 'autoHandoff', on: true });
+    await manager.simulateWebviewMessage(id, { type: 'autoHandoffAutoApprove', on: true });
+    const session = sessions[0]!;
+    session.receive(
+      initLine('s1') +
+        userLine('u1', '作って') +
+        assistantTextLine('a1', '作りました') +
+        resultLine,
+    );
+    (session as unknown as { update(next: unknown): void }).update({
+      ...session.getState(),
+      context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+    });
+    await flush();
+    session.receive(assistantTextLine('a-bg', text) + resultLine);
+    release(TRANSCRIPT);
+
+    const cancelled = (): boolean =>
+      JSON.stringify(session.getState().items).includes('準備中に質問が届いたため');
+    await vi.waitFor(() => expect(cancelled() || open.mock.calls.length > 0).toBe(true));
+    await flush();
+    expect(open.mock.calls.length > 0).toBe(opens);
+    expect(cancelled()).toBe(!opens);
   });
 
   it('引き継ぎ先のタブを開けなければ、旧タブを残して失敗を知らせる', async () => {
@@ -3229,6 +3274,65 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
     expect(requestHandoff).not.toHaveBeenCalled();
   });
 
+  it('Reflexが判断待ちと判定したら、提案があっても発火しない（Issue #2727）', async () => {
+    vi.mocked(judgeHandoffBoundary).mockResolvedValue({
+      suggested: 0.92,
+      reading: 0.99,
+      stage: { 区切り: 0.12, 判断待ち: 0.88, 途中: 0 },
+    });
+
+    const { requestHandoff, sessions } = await finishedTurn({ reflex: true });
+
+    await vi.waitFor(() => expect(judgeHandoffBoundary).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(requestHandoff).not.toHaveBeenCalled();
+
+    // 同じ応答のまま、後から残量が閾値以下になっても始めない
+    const session = sessions[0]!;
+    (session as unknown as { update(next: unknown): void }).update({
+      ...session.getState(),
+      context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+    });
+    await flush();
+    expect(requestHandoff).not.toHaveBeenCalled();
+  });
+
+  it('残量が閾値以下でも質問が未回答なら始めず、回答後のターンが終われば始める（Issue #2727）', async () => {
+    const { requestHandoff, sessions } = await finishedTurn({
+      reflex: true,
+      assistantText: '**質問**: この案で進めるか？\n\n- 推奨: 進める。',
+    });
+    const session = sessions[0]!;
+    const setContext = (usedTokens: number): void => {
+      const internals = session as unknown as { update(next: unknown): void };
+      internals.update({
+        ...session.getState(),
+        context: { usedTokens, contextWindow: 100, remainingPercent: 100 - usedTokens },
+      });
+    };
+    const notices = (): number =>
+      session.getState().items.filter((i) => JSON.stringify(i).includes('質問への回答待ちのため'))
+        .length;
+
+    expect(judgeHandoffBoundary).not.toHaveBeenCalled();
+    setContext(90);
+    setContext(91);
+    await flush();
+    expect(requestHandoff).not.toHaveBeenCalled();
+    expect(notices()).toBe(1);
+
+    // バックグラウンド処理の完了などで、利用者の発言が無いまま応答が増えても待ち続ける
+    session.receive(assistantLine('a-bg', 'テストが終わりました') + resultLine);
+    setContext(91);
+    await flush();
+    expect(requestHandoff).not.toHaveBeenCalled();
+
+    session.receive(userLine('u2', '進めて') + assistantLine('a2', '終わりました') + resultLine);
+    setContext(92);
+    await vi.waitFor(() => expect(requestHandoff).toHaveBeenCalled());
+    expect(requestHandoff.mock.calls[0]?.[1]).toMatchObject({ kind: 'threshold' });
+  });
+
   it('Reflexの判定が失敗（undefined）なら発火しない', async () => {
     vi.mocked(judgeHandoffBoundary).mockResolvedValue(undefined);
 
@@ -3336,17 +3440,33 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
     expect(requestHandoff.mock.calls[0]?.[2]).toBe(assessment);
   });
 
-  it('Reflexでも質問で終わった応答は、引き継ぎの提案でなければ返答待ちとして止める', async () => {
-    vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict({ suggested: 0.1 }));
+  it('質問で終わった応答は、引き継ぎの提案があってもReflexを起動せずに止める（Issue #2727）', async () => {
+    vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict({ suggested: 0.9 }));
 
     const { requestHandoff } = await finishedTurn({
       reflex: true,
-      assistantText: 'どちらの案にしますか？',
+      assistantText: '次は新しいセッションを推奨。どちらの案にしますか？',
+    });
+
+    await flush();
+    expect(judgeHandoffBoundary).not.toHaveBeenCalled();
+    expect(requestHandoff).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['提案でなければ返答待ちとして止める', 0.1, 0],
+    ['提案なら発火する', 0.9, 1],
+  ])('依頼の文で終わった応答はReflexで判定し、%s', async (_name, suggested, calls) => {
+    vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict({ suggested }));
+
+    const { requestHandoff } = await finishedTurn({
+      reflex: true,
+      assistantText: '続きは新しいセッションで進めてください。',
     });
 
     await vi.waitFor(() => expect(judgeHandoffBoundary).toHaveBeenCalledTimes(1));
     await flush();
-    expect(requestHandoff).not.toHaveBeenCalled();
+    expect(requestHandoff).toHaveBeenCalledTimes(calls);
   });
 
   it('Reflexが無効で分類器も無効なら、判定を起動せず発火しない', async () => {

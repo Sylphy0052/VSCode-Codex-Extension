@@ -864,7 +864,7 @@ describe('引き継ぎ後に旧タブを閉じるかの判定（Issue #1158 / #1
     });
   });
 
-  it('回答待ちで終わっているときは区切り待ちの契機を全部止める（Issue #1191）', () => {
+  it('回答待ちで終わっているときは契機を全部止める（Issue #1191 / #2727）', () => {
     const base = {
       enabled: true,
       busy: false,
@@ -882,12 +882,18 @@ describe('引き継ぎ後に旧タブを閉じるかの判定（Issue #1158 / #1
     expect(decideAutoHandoff({ ...base, profileChanged: true })).toBeUndefined();
     // 残量が緩い閾値以下でも、区切りを待つ契機であれば止まる
     expect(decideAutoHandoff({ ...base, remainingPercent: 30 })).toBeUndefined();
-    // 残量が厳しい閾値以下・自動圧縮は従来どおり発火する
-    expect(decideAutoHandoff({ ...base, remainingPercent: 10 })).toEqual({
+    // 残量が厳しい閾値以下・自動圧縮でも止まる（Issue #2727）
+    expect(decideAutoHandoff({ ...base, remainingPercent: 10 })).toBeUndefined();
+    expect(decideAutoHandoff({ ...base, compacted: true })).toBeUndefined();
+    // 回答待ちでなければ残量・自動圧縮で発火する
+    const answered = { ...base, awaitingUserAnswer: false };
+    expect(decideAutoHandoff({ ...answered, remainingPercent: 10 })).toEqual({
       kind: 'threshold',
       remainingPercent: 10,
     });
-    expect(decideAutoHandoff({ ...base, compacted: true })).toEqual({ kind: 'compactBoundary' });
+    expect(decideAutoHandoff({ ...answered, compacted: true })).toEqual({
+      kind: 'compactBoundary',
+    });
     // 回答待ちでなければ従来どおり提案で発火する
     expect(
       decideAutoHandoff({ ...base, awaitingUserAnswer: false, handoffSuggested: true }),

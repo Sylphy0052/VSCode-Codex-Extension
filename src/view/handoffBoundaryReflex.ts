@@ -40,6 +40,12 @@ export const DEFAULT_HANDOFF_REFLEX_SUGGEST_THRESHOLD = 0.6;
 export const DEFAULT_HANDOFF_REFLEX_READING_THRESHOLD = 0.5;
 export const DEFAULT_HANDOFF_REFLEX_BOUNDARY_THRESHOLD = 0.6;
 
+/**
+ * q3の「判断待ち」がこれ以上なら回答待ちとして止める（Issue #2727）。3択の確率なので、0.5以上なら
+ * 必ず最も高い選択肢になる。
+ */
+const AWAITING_THRESHOLD = 0.5;
+
 // 選択肢の名前には約物を入れない（Claudeが応答のキーで全角括弧を書き換えた前例がある）
 const STAGE_BOUNDARY = '区切り';
 const STAGE_AWAITING = '判断待ち';
@@ -78,6 +84,8 @@ export interface HandoffBoundaryReading {
   readonly readingAnswer: boolean;
   /** `softThreshold`・`profileChanged`を発火させてよい区切りか。 */
   readonly switchSafe: boolean;
+  /** 引き継ぎ以外の事柄で利用者の回答を待っている（q3）。提案があっても発火させない（Issue #2727）。 */
+  readonly awaitingUserAnswer: boolean;
 }
 
 function keepHead(text: string, maxLength: number): string {
@@ -166,6 +174,7 @@ export function applyHandoffReflexThresholds(
     readingAnswer,
     switchSafe:
       !readingAnswer && (verdict.stage[STAGE_BOUNDARY] ?? 0) >= settings.boundaryThreshold,
+    awaitingUserAnswer: (verdict.stage[STAGE_AWAITING] ?? 0) >= AWAITING_THRESHOLD,
   };
 }
 

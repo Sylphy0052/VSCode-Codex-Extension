@@ -16,6 +16,7 @@ import {
   extractHandoffPrompt,
   offersInsteadOfAutoHandoff,
 } from '../view/handoff';
+import { hasUnansweredQuestion } from '../view/unansweredQuestion';
 import { clipMiddle } from '../view/handoffDigest';
 import { shouldResetReportStart, record, rows, str, type Acp, type Fields } from './acp';
 import { childIdOf } from './childId';
@@ -265,7 +266,17 @@ export class Automation {
       });
       return;
     }
-    if (!enabled || this.interrupted || !this.queueSafe) return;
+    if (!enabled || this.interrupted || !answer) return;
+    // 質問の後に説明が続く応答でも、回答を得るまでは引き継がない（Issue #2727）
+    if (hasUnansweredQuestion(answer)) {
+      if (this.remaining !== undefined && this.remaining <= readAutoHandoffThresholdPercent())
+        this.post({
+          type: 'status',
+          text: '質問への回答待ちのため、自動引き継ぎを見送りました。回答後の応答が終わってから判定し直します。',
+        });
+      return;
+    }
+    if (!this.queueSafe) return;
     const block = readAutoHandoffOnHandoffPrompt() ? this.lastHandoffBlock : undefined;
     const trigger = decideAutoHandoff({
       enabled,
