@@ -339,6 +339,8 @@ interface PendingDelivery {
   readonly onSettled?: (isDelivered: boolean) => void;
 }
 
+const REVIEW_DELIVERED_NOTICE =
+  'レビュー指摘は会話に届いているため、入力欄には戻していません。続ける場合は、続きを指示してください。';
 const REVIEW_RETURNED_NOTICE =
   'レビュー指摘を送らずに入力欄に戻しました。まとめて送った指摘は下書きにも戻るので、どちらか一方から送ってください。';
 
@@ -1561,6 +1563,8 @@ class Chat implements ActiveComposerTarget {
     const isPreparing = this.deliveries.length > 0 && !this.turns;
     if (this.locked || this.stopping || this.automation.loop.running || isPreparing)
       return undefined;
+    // 許可の拒否などで中断扱いになった応答の後は、待ち行列を進めずに戻す。積んでも届かない
+    if (this.turns > 0 && !this.automation.canSendQueued) return undefined;
     if (!this.state || !hasUsableSettings(this.state) || this.takeoverRefusal() !== undefined)
       return undefined;
     const isWaiting = this.pendingPermissions > 0 || this.questions.size > 0;
@@ -3449,8 +3453,11 @@ class Chat implements ActiveComposerTarget {
       const lost = this.returnImages(images);
       if (source === 'automatic') throw e;
       // finallyで後続の待機指示を戻す前に、送信できなかった本文を戻す。
-      this.post({ type: 'insert', text: m.text });
-      this.post({ type: 'error', text: [reason(e), lost].filter(Boolean).join('\n') });
+      // 届いた後のレビュー指摘は送信済みとして記録してあるので、戻すと二重の送信を招く
+      const isDeliveredReview = delivery?.isReview === true && !this.deliveries.includes(delivery);
+      if (!isDeliveredReview) this.post({ type: 'insert', text: m.text });
+      const notice = isDeliveredReview ? REVIEW_DELIVERED_NOTICE : '';
+      this.post({ type: 'error', text: [reason(e), lost, notice].filter(Boolean).join('\n') });
     } finally {
       this.turns--;
       if (completed) this.answered = true;

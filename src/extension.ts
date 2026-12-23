@@ -2126,7 +2126,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       while (failure !== undefined) {
         pendingReviewFeedback.hold(feedback);
         const choice = await vscode.window.showWarningMessage(
-          reviewRetryPrompt(failure),
+          reviewRetryPrompt(failure, target.session.provider),
           REVIEW_RETRY_ACTION,
           REVIEW_DISCARD_ACTION,
         );
@@ -2359,7 +2359,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       refreshAttention();
       if (failure !== undefined) {
         void vscode.window.showWarningMessage(
-          `${failure === 'stale' ? '対象のDiffまたは送信先の状態が変わりました' : reviewDeliveryFailureMessage(failure)}。下書きは残しています。もう一度「まとめて送る」を実行してください`,
+          `${failure === 'stale' ? '対象のDiffまたは送信先の状態が変わりました' : reviewDeliveryFailureMessage(failure, target.session.provider)}。下書きは残しています。もう一度「まとめて送る」を実行してください`,
         );
       } else if (!queued) {
         void vscode.window.showInformationMessage(

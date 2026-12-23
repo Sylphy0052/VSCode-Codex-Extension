@@ -82,8 +82,18 @@ describe('ローカルレビューの送信境界（Issue#1234）', () => {
   });
 
   it('会話終了とprovider送信失敗を別の復旧案として表示する', () => {
-    expect(reviewDeliveryFailureMessage('sessionUnavailable')).toContain('会話は終了');
-    expect(reviewDeliveryFailureMessage('deliveryFailed')).toContain('providerへの送信に失敗');
+    expect(reviewDeliveryFailureMessage('sessionUnavailable', 'codex')).toContain('会話は終了');
+    for (const provider of ['codex', 'claude'] as const)
+      expect(reviewDeliveryFailureMessage('deliveryFailed', provider)).toContain(
+        'providerへの送信に失敗',
+      );
+  });
+
+  it('Antigravityの失敗は接続に限らないので、会話のタブを見るよう案内する（Issue #2718）', () => {
+    const message = reviewDeliveryFailureMessage('deliveryFailed', 'antigravity');
+    expect(message).toContain('会話のタブの表示を確かめて');
+    expect(message).not.toContain('接続');
+    expect(reviewRetryPrompt('deliveryFailed', 'antigravity')).toContain(message);
   });
 });
 
@@ -100,12 +110,12 @@ describe('送れなかった指摘の保持と送り直し（Issue #1376）', ()
   });
 
   it('送り直しの案内は失敗の理由ごとに原因を示し、指摘を保持していると伝える', () => {
-    expect(reviewRetryPrompt('stale')).toContain('状態が変わりました');
-    expect(reviewRetryPrompt('sessionUnavailable')).toContain('会話は終了');
-    expect(reviewRetryPrompt('deliveryFailed')).toContain('providerへの送信に失敗');
+    expect(reviewRetryPrompt('stale', 'codex')).toContain('状態が変わりました');
+    expect(reviewRetryPrompt('sessionUnavailable', 'codex')).toContain('会話は終了');
+    expect(reviewRetryPrompt('deliveryFailed', 'codex')).toContain('providerへの送信に失敗');
     for (const reason of ['stale', 'sessionUnavailable', 'deliveryFailed'] as const) {
-      expect(reviewRetryPrompt(reason)).toContain('指摘は保持しています');
-      expect(reviewRetryPrompt(reason)).toContain(REVIEW_RETRY_ACTION);
+      expect(reviewRetryPrompt(reason, 'codex')).toContain('指摘は保持しています');
+      expect(reviewRetryPrompt(reason, 'codex')).toContain(REVIEW_RETRY_ACTION);
     }
   });
 

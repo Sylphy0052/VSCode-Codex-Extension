@@ -104,9 +104,13 @@ export function reviewMessages(input: {
 
 export function reviewDeliveryFailureMessage(
   result: 'sessionUnavailable' | 'deliveryFailed',
+  provider: LocalReviewProvider,
 ): string {
-  return result === 'sessionUnavailable'
-    ? '送信先の会話は終了したか、送信できる状態ではありません'
+  if (result === 'sessionUnavailable')
+    return '送信先の会話は終了したか、送信できる状態ではありません';
+  // Antigravityは、モデルの自動選択が止めたときなど、接続以外の理由でも送らずに終わる
+  return provider === 'antigravity'
+    ? 'Antigravityの会話へ送れませんでした。会話のタブの表示を確かめてからもう一度送信してください'
     : 'providerへの送信に失敗しました。接続状態を確認してからもう一度送信してください';
 }
 
@@ -129,11 +133,14 @@ export const REVIEW_QUEUED_MESSAGE =
 export const REVIEW_RETRY_ACTION = '見直して送り直す';
 export const REVIEW_DISCARD_ACTION = '破棄する';
 
-export function reviewRetryPrompt(reason: ReviewFailureReason): string {
+export function reviewRetryPrompt(
+  reason: ReviewFailureReason,
+  provider: LocalReviewProvider,
+): string {
   const cause =
     reason === 'stale'
       ? '対象のDiffまたは送信先の状態が変わりました。'
-      : `${reviewDeliveryFailureMessage(reason)}。`;
+      : `${reviewDeliveryFailureMessage(reason, provider)}。`;
   return `${cause}指摘は保持しています。対象のDiffを開いて確かめてから「${REVIEW_RETRY_ACTION}」を選ぶと、同じ内容を再検査して送ります`;
 }
 

@@ -715,7 +715,7 @@ describe('レビュー指摘の送り先（Issue #2718）', () => {
     expect(inserted()).toEqual(['指摘']);
   });
 
-  it('応答が始まった後の失敗は、届いているので取り消しにしない', async () => {
+  it('応答が始まった後の失敗は、届いているので取り消しにせず、入力欄にも戻さない', async () => {
     const finish = startTurn();
     const sent = await send('指摘');
     const next = holdPrompt();
@@ -725,8 +725,25 @@ describe('レビュー指摘の送り先（Issue #2718）', () => {
     const settled = { queued: [], cancelledQueued: [] };
     expect(manager.reviewQueueState('s', sent.queuedId)).toEqual(settled);
     next.reject(new Error('途中で切断'));
-    await vi.waitFor(() => expect(inserted()).toEqual(['指摘']));
+    await vi.waitFor(() =>
+      expect(bridge.postMessage).toHaveBeenCalledWith({
+        type: 'error',
+        text: expect.stringMatching(/途中で切断[^]*会話に届いているため/),
+      }),
+    );
+    expect(inserted()).toEqual([]);
     expect(manager.reviewQueueState('s', sent.queuedId)).toEqual(settled);
+  });
+
+  it('待ち行列から渡した手入力の指示は、応答の途中の失敗でも入力欄へ戻す', async () => {
+    const finish = startTurn();
+    bridge.receive({ type: 'queue', text: '手入力', model: 'm', mode: '' });
+    const next = holdPrompt();
+    finish({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2));
+    startAnswer();
+    next.reject(new Error('途中で切断'));
+    await vi.waitFor(() => expect(inserted()).toEqual(['手入力']));
   });
 
   it('待っている間にCLIが終わったら、状態を返さない', async () => {
@@ -845,6 +862,25 @@ describe('レビュー指摘の送り先（Issue #2718）', () => {
     answer('今回だけ許可');
     expect(await asked).toBe('yes');
     expect(manager.reviewSessions()[0]?.activity).toBe('running');
+  });
+
+  it('許可を断った応答の間は、待ち行列を進めないので候補に出さず、終われば送れる', async () => {
+    const finish = startTurn();
+    bridge.warning.mockResolvedValueOnce(undefined);
+    await bridge.permission({
+      sessionId: 's',
+      toolCall: { title: '実行', rawInput: { command: 'ls' } },
+      options: [
+        { kind: 'allow_once', optionId: 'yes' },
+        { kind: 'reject_once', optionId: 'no' },
+      ],
+    });
+    expect(manager.reviewSessions()).toEqual([]);
+    expect(await send('指摘')).toEqual({ result: 'sessionUnavailable' });
+    finish({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(manager.reviewSessions()[0]?.activity).toBe('idle'));
+    expect(await send('指摘')).toEqual({ result: 'sent' });
+    expect(prompts()).toHaveLength(2);
   });
 
   it('届かなかった指摘だけが、記録の照合を通って下書きへ戻る', async () => {
