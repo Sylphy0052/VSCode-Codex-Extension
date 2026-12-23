@@ -450,8 +450,8 @@ export interface AgyLocalRuntimeInput {
   paths: AgyLocalPaths;
   /** 再開・分岐では、記録した隔離HOMEを渡す。 */
   homeDir?: string;
-  /** 会話を止めるべき失敗（推論先の失敗・推論先以外への接続）。 */
-  onFailure: (message: string) => void;
+  /** 会話を止めるべき失敗（推論先の失敗・推論先以外への接続）。`canResume`は`geminiBridge`と同じ。 */
+  onFailure: (message: string, canResume: boolean) => void;
   baseEnv?: NodeJS.ProcessEnv;
   /** 確かめたagyの一覧と環境。テストで差し替える。 */
   pin?: PinDeps;
@@ -461,7 +461,10 @@ export interface AgyLocalRuntimeInput {
 export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise<AgyLocalRuntime> {
   const { launch } = input;
   const proxy = await startDenyProxy((target) =>
-    input.onFailure(`Antigravityが推論先以外への接続（${target}）を試みたため、会話を止めました`),
+    input.onFailure(
+      `Antigravityが推論先以外への接続（${target}）を試みたため、会話を止めました`,
+      false,
+    ),
   );
   const apiKey = randomBytes(MIN_KEY_CHARS / 2).toString('hex');
   let bridge: Awaited<ReturnType<typeof startGeminiBridge>> | undefined;
