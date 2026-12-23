@@ -126,6 +126,8 @@ import {
   MAX_TURN_CHILDREN,
   parseTurnId,
 } from './sessionHub';
+import { isLineageFocus, LineageBanners } from './lineageBanner';
+import type { LineageOrigin } from './lineageOrigin';
 import type { McChildStatus } from '../webview/missionControl/protocol';
 import { isClaudeAgentItem } from '../claude/transcript';
 import {
@@ -1280,6 +1282,38 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     this.localInferenceSessions = store;
   }
 
+  private lineageBanners: LineageBanners<TPanel> | undefined;
+
+  /** 会話の上部の帯に出す、前のセッションの読み取り（Issue #2742）。渡さなければ帯を出さない。 */
+  setLineageOriginReader(read: (sessionId: string) => Promise<LineageOrigin | undefined>): void {
+    this.lineageBanners = new LineageBanners<TPanel>(read, (entry, origin) => {
+      void entry.panel?.webview.postMessage({ type: 'lineageOrigin', origin });
+    });
+  }
+
+  /** つながりの記録が書かれた。`sessionId`を省くと、開いている全部の会話を読み直す。 */
+  reloadLineageOrigin(sessionId?: string): void {
+    for (const entry of this.allPanels()) {
+      if (sessionId === undefined || entry.session.threadId === sessionId) {
+        this.lineageBanners?.reload(entry);
+      }
+    }
+  }
+
+  protected resendLineageOrigin(entry: TPanel): void {
+    this.lineageBanners?.resend(entry, entry.session.threadId);
+  }
+
+  /** 帯の入口から、この会話の系列の年表をMission Controlで開く。 */
+  protected openLineage(entry: TPanel, focus: unknown): void {
+    const threadId = entry.session.threadId;
+    if (threadId === undefined || !isLineageFocus(focus)) return;
+    void vscode.commands.executeCommand('agent.missionControl.open', {
+      ref: `${this.favoriteProvider}:${threadId}`,
+      focus,
+    });
+  }
+
   private autoModelDeps:
     { store: AutoModelStore; claudeUsedPercent: () => number | undefined } | undefined;
 
@@ -1673,6 +1707,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     // 確定したタイミングで実値を送りたいので、下の早期returnより前に置く
     this.postFavorite(entry);
     const threadId = entry.session.threadId;
+    this.lineageBanners?.observe(entry, threadId);
     if (threadId === undefined) {
       return;
     }

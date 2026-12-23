@@ -46,6 +46,33 @@ function open(read: () => McSnapshot, control = vi.fn()) {
 }
 
 describe('MissionControlViewManager（Issue #2136）', () => {
+  it('年表の行き先は画面の準備ができてから1回だけ送り、開いていればすぐ送る（Issue #2742）', () => {
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+    );
+    view.show({ ref: 'claude:first', focus: 'parent' });
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const opened = (): unknown[] =>
+      panel.webview.sent.filter((m) => (m as { type: string }).type === 'openLineage');
+    expect(opened()).toEqual([]);
+    panel.webview.simulateMessage({ type: 'ready' });
+    const first = { type: 'openLineage', ref: 'claude:first', focus: 'parent' };
+    expect(opened()).toEqual([first]);
+    // 画面を読み直しても、行き先の無い表示でも、前の行き先は開き直さない
+    panel.webview.simulateMessage({ type: 'ready' });
+    view.show();
+    expect(opened()).toEqual([first]);
+    view.show({ ref: 'codex:second', focus: 'current' });
+    expect(opened()).toEqual([
+      first,
+      { type: 'openLineage', ref: 'codex:second', focus: 'current' },
+    ]);
+    view.dispose();
+  });
+
   it('再読込前の履歴の応答は同じseqでも返さず、不正な操作は渡さない', async () => {
     const resetOpenings = vi.fn();
     const openSession = vi.fn(
@@ -305,6 +332,123 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     expect(relations.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
     expect(control).not.toHaveBeenCalled();
     expect(lifecycle).not.toHaveBeenCalled();
+    view.dispose();
+  });
+
+  it('lineageEntries・lineageDetail: 履歴の題名を添えて項目を返し、形の合わない要求は断る（Issue #2742）', async () => {
+    const transcript = vi.fn(async () => ({
+      items: [{ role: 'user' as const, at: undefined, text: '元の依頼', auto: false }],
+      parent: undefined,
+      lastAnswer: '最後の応答',
+    }));
+    const item = {
+      provider: 'claude' as const,
+      threadId: 'a',
+      title: '題名',
+      repoKey: 'r',
+      repoLabel: 'r',
+      cwdFull: '/r',
+      updatedAt: 0,
+      archived: false,
+    };
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+      undefined,
+      undefined,
+      {
+        lifecycle: async () => ({ cancelled: true }) as const,
+        history: async () => [item],
+        historyOpen: async () => undefined,
+        relations: async () => ({ parents: [], children: [] }),
+        lineageSources: {
+          notes: async () => ({ entries: [], unreadable: new Set() }),
+          readNote: async () => undefined,
+          snapshot: async () => undefined,
+          transcript,
+          report: async () => undefined,
+        },
+      },
+    );
+    view.show();
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const call = async (seq: number, message: object) => {
+      panel.webview.simulateMessage({ ...message, seq });
+      const found = () =>
+        panel.webview.sent.find(
+          (m) => (m as { type: string }).type === 'reply' && (m as { seq: number }).seq === seq,
+        );
+      await vi.waitFor(() => expect(found()).toBeDefined());
+      return found();
+    };
+    await call(1, { type: 'history' });
+    expect(await call(2, { type: 'lineageEntries', refs: ['claude:a', 'claude:b'] })).toMatchObject(
+      {
+        ok: true,
+        lineageEntries: [
+          { ref: 'claude:a', request: { text: '題名', source: 'title' } },
+          { ref: 'claude:b' },
+        ],
+      },
+    );
+    // 行の項目では会話記録を読まない
+    expect(transcript).not.toHaveBeenCalled();
+    expect(await call(3, { type: 'lineageDetail', ref: 'claude:a' })).toMatchObject({
+      ok: true,
+      lineageEntries: [
+        {
+          request: { text: '元の依頼', source: 'transcript' },
+          answer: { text: '最後の応答', source: 'transcript' },
+        },
+      ],
+    });
+    const tooMany = Array.from({ length: 1000 }, (_, i) => `claude:${i}`);
+    for (const [seq, message] of [
+      [4, { type: 'lineageEntries', refs: 'claude:a' }],
+      [5, { type: 'lineageEntries', refs: [1] }],
+      [6, { type: 'lineageEntries', refs: tooMany }],
+      [7, { type: 'lineageDetail', ref: 42 }],
+    ] as const) {
+      expect(await call(seq, message)).toMatchObject({ ok: false });
+    }
+
+    // 同じ会話の詳細を重ねて要求しても、会話記録は1回だけ読む。終わった後の要求では読み直す
+    transcript.mockClear();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const said = await transcript();
+    transcript.mockClear();
+    transcript.mockImplementation(async () => {
+      await gate;
+      return said;
+    });
+    const both = [8, 9].map((seq) => call(seq, { type: 'lineageDetail', ref: 'claude:a' }));
+    await vi.waitFor(() => expect(transcript).toHaveBeenCalled());
+    release();
+    expect(await Promise.all(both)).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(transcript).toHaveBeenCalledTimes(1);
+    await call(10, { type: 'lineageDetail', ref: 'claude:a' });
+    expect(transcript).toHaveBeenCalledTimes(2);
+
+    // 画面を作り直すと番号が振り直されるので、前の画面が頼んだ応答は返さない
+    let finish = (): void => undefined;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    transcript.mockImplementation(async () => {
+      await held;
+      return said;
+    });
+    panel.webview.simulateMessage({ type: 'lineageDetail', seq: 11, ref: 'claude:a' });
+    await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(3));
+    panel.webview.simulateMessage({ type: 'ready' });
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      panel.webview.sent.some(
+        (m) => (m as { type: string }).type === 'reply' && (m as { seq: number }).seq === 11,
+      ),
+    ).toBe(false);
     view.dispose();
   });
 

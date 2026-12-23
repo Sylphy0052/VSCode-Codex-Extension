@@ -302,13 +302,28 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .history-list .row-lineage { padding: 0 6px; font-size: 12px; }
 .history-tree { display: grid; gap: 4px; }
 .history-tree-bar { display: flex; gap: 6px; }
-.history-tree-nodes { margin: 0; padding: 0; list-style: none; max-height: 50vh; overflow: auto; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
-.history-tree-nodes li { display: flex; align-items: center; gap: 4px; padding: 2px 6px; }
-.history-tree-nodes li[aria-current='true'] { background: var(--vscode-list-inactiveSelectionBackground); }
-.history-tree-nodes li.unresolved .tree-title { opacity: 0.7; font-style: italic; }
-.history-tree-nodes .tree-toggle { display: inline-block; width: 18px; padding: 0; text-align: center; }
-.history-tree-nodes .tree-kind { color: var(--vscode-descriptionForeground); font-size: 11px; white-space: nowrap; }
-.history-tree-nodes .tree-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.lineage-timeline, .lineage-timeline ol { margin: 0; padding: 0; list-style: none; }
+.lineage-timeline { max-height: 65vh; overflow: auto; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
+.lineage-section-head { position: sticky; top: 0; z-index: 1; width: 100%; border: 0; border-radius: 0; text-align: left; font-weight: 600; background: var(--vscode-sideBarSectionHeader-background, var(--vscode-editorWidget-background)); }
+.lineage-timeline li[data-lineage] { border-bottom: 1px solid var(--vscode-panel-border); }
+.lineage-timeline li[aria-current='true'] { background: var(--vscode-list-inactiveSelectionBackground); }
+.lineage-timeline li.unresolved .lineage-title { opacity: 0.7; font-style: italic; }
+.lineage-row { display: grid; gap: 2px; width: 100%; padding: 6px 8px; color: inherit; background: transparent; border: 0; font: inherit; text-align: left; cursor: pointer; }
+.lineage-row:hover { background: var(--vscode-list-hoverBackground); }
+.lineage-row:focus-visible, .lineage-section-head:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.lineage-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.lineage-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lineage-tag { padding: 0 4px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; font-size: 11px; white-space: nowrap; }
+.lineage-tag.current { color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); }
+.lineage-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.lineage-item { display: grid; grid-template-columns: 7em minmax(0, 1fr) auto; gap: 6px; align-items: baseline; }
+.lineage-name, .lineage-source, .lineage-none { color: var(--vscode-descriptionForeground); font-size: 11px; }
+.lineage-row .lineage-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lineage-detail { display: grid; gap: 8px; margin: 0 8px 8px; padding: 8px; background: var(--vscode-textBlockQuote-background, transparent); border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-panel-border)); }
+.lineage-detail .lineage-text { max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lineage-actions, .lineage-branches { display: flex; flex-wrap: wrap; gap: 6px; }
+.lineage-branches { padding: 0 8px 6px; }
+.lineage-branch { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .template-form { display: grid; gap: 8px; }
 .template-form label { display: grid; gap: 4px; }
 .reference-detail { display: grid; gap: 2px; word-break: break-word; }

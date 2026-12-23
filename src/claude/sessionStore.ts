@@ -424,6 +424,21 @@ export class ClaudeSessionStore {
   }
 
   /**
+   * `resolveTranscriptPath`と同じ場所を返す。読めないフォルダーがあって見つからないときは、
+   * 「無い」と言い切れないので例外にする（系列の年表、Issue #2742）。
+   */
+  async resolveTranscriptPathOrThrow(sessionId: string): Promise<string | undefined> {
+    const found = await this.resolveTranscriptPath(sessionId);
+    if (found !== undefined) return found;
+    for (const root of await this.projectRoots()) {
+      if ((await this.fs.unreadableDirectory?.(root)) !== undefined) {
+        throw new Error('会話記録を探せません。読めないフォルダーがあります');
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * idから作業ディレクトリを引く。
    *
    * リロードで復元されたパネルはcwdを持たないため、transcriptの素性から取り戻す。

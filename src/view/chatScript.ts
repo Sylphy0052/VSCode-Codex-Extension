@@ -4177,6 +4177,22 @@ export function chatScript(
     vscode.postMessage({ type: 'toggleFavorite' }),
   );
 
+  // 前のセッションがある会話の帯（Issue #2742）。世代番号は、最初の会話まで確かめられたときだけ届く
+  function applyLineageOrigin(origin) {
+    const known = origin !== null && typeof origin === 'object';
+    el('lineageBanner').hidden = !known;
+    if (!known) return;
+    const label = origin.kind === 'fork' ? '分岐した会話' : '引き継いだ会話';
+    el('lineageGeneration').textContent =
+      typeof origin.generation === 'number' ? origin.generation + '世代目（' + label + '）' : label;
+  }
+  el('lineageParent').addEventListener('click', () =>
+    vscode.postMessage({ type: 'openLineage', focus: 'parent' }),
+  );
+  el('lineageAll').addEventListener('click', () =>
+    vscode.postMessage({ type: 'openLineage', focus: 'current' }),
+  );
+
   // お気に入り（Issue #1366）。スレッドがまだ始まっていない間は拡張側から
   // favorite: nullが届き、ボタン自体を隠す。以後は真偽値で表示・ラベルを切り替える
   function applyFavorite(favorite) {
@@ -4713,6 +4729,9 @@ export function chatScript(
     }
     if (data.type === 'favorite' && (data.favorite === null || typeof data.favorite === 'boolean')) {
       applyFavorite(data.favorite);
+    }
+    if (data.type === 'lineageOrigin') {
+      applyLineageOrigin(data.origin);
     }
     if (data.type === 'loopAutoGoal' && typeof data.enabled === 'boolean') {
       autoGoalEnabled = data.enabled;
