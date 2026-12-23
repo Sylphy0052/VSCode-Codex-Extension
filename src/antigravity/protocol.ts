@@ -29,6 +29,8 @@ export type AgySettingOrigin =
   | 'sidebar'
   | 'branch'
   | 'handoff'
+  | 'reopened'
+  | 'local'
   | 'repick'
   | 'restored'
   | 'cliDefault'

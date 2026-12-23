@@ -40,6 +40,8 @@ const LABELS: Record<AgySettingOrigin, string> = {
   sidebar: 'サイドバーの指定',
   branch: '分岐元の会話の設定',
   handoff: '引き継ぎ元の会話の設定',
+  reopened: '開き直す前の設定',
+  local: 'ローカルの推論先の引き継ぎ',
   repick: '開始時に選び直し',
   restored: '読み込んだ会話の値',
   cliDefault: 'CLIの既定',
@@ -49,6 +51,7 @@ const LABELS: Record<AgySettingOrigin, string> = {
 /** 採用されたときに添える説明。CLIの中で決まる値は内訳を推測しない。 */
 const WINNER_NOTES: Partial<Record<AgySettingOrigin, string>> = {
   cliNotice: 'CLIからの通知で変わった',
+  local: '元の会話か保存した記録のモデルに固定',
   restored: 'CLIが会話から復元。内訳は未確認',
   cliDefault: 'CLIの設定で決まる。内訳は未確認',
   failed: 'CLIへの変更が失敗し、今の値は未確認',
@@ -68,12 +71,19 @@ export function recordSetting(
   return { ...trail, [key]: kept };
 }
 
-/** 会話の開始時に届いた値から記録を作り直す。`origin`は新規なら`cliDefault`、読み込みなら`restored`。 */
+/**
+ * 会話の開始時に届いた値から記録を作り直す。`origin`は新規なら`cliDefault`、読み込みなら`restored`。
+ * ローカルの会話のモデルはCLIが決めないので、決めた経路を`modelOrigin`で渡す（Issue #2696）。
+ */
 export function startTrail(
   origin: 'cliDefault' | 'restored',
   values: Pick<State, 'model' | 'mode'>,
+  modelOrigin: AgySettingOrigin = origin,
 ): AgySettingTrail {
-  return { model: [{ origin, value: values.model }], mode: [{ origin, value: values.mode }] };
+  return {
+    model: [{ origin: modelOrigin, value: values.model }],
+    mode: [{ origin, value: values.mode }],
+  };
 }
 
 /**
