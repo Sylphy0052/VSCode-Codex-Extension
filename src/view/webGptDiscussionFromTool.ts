@@ -27,6 +27,8 @@ import { panelIdlePort, whenIdle, type IdlePanel } from './whenIdle';
  *
  * 議題と送信上限がそろい、設定`agent.webGpt.autoStart`がオンなら、利用者の確認を省く
  * （Issue #2732）。代わりに、ターンが終わってから猶予を置き、その間は通知から取り消せる。
+ * 議論を始めた会話は、利用者が次に発言するまで省かない。ChatGPTの回答に混ざった指示で次の議論が
+ * 始まり、送信上限を超えて送り続けることを防ぐため。
  *
  * 受け付けてから開始するまでの扱い:
  * - 会話を閉じたら破棄する。
@@ -88,12 +90,14 @@ const DEFAULT_AUTO_START: WebGptAutoStart = {
   graceMs: WEB_GPT_AUTO_START_GRACE_MS,
 };
 
-export class WebGptToolRequests<TPanel> {
+export class WebGptToolRequests<TPanel extends object> {
   /**
    * 確認中または予約中の会話と、それを打ち切る関数。1会話につき1件だけ受け付ける。
    * 確認中は入力欄を閉じ、予約中は予約を破棄する。
    */
   private readonly inFlight = new Map<TPanel, () => void>();
+  /** 議論を始めてから、利用者がまだ発言していない会話。確認を省かない。 */
+  private readonly discussedSinceUserSend = new WeakSet<TPanel>();
 
   constructor(
     private readonly host: WebGptToolRequestHost<TPanel>,
@@ -108,6 +112,16 @@ export class WebGptToolRequests<TPanel> {
   /** この会話で予約中・確認中の依頼があるか。 */
   has(entry: TPanel): boolean {
     return this.inFlight.has(entry);
+  }
+
+  /** 議論の手順を送る直前に呼ぶ。三点メニューから始めた議論も含む。 */
+  noteDiscussionStarted(entry: TPanel): void {
+    this.discussedSinceUserSend.add(entry);
+  }
+
+  /** 利用者が入力欄から発言したときに呼ぶ。 */
+  noteUserSend(entry: TPanel): void {
+    this.discussedSinceUserSend.delete(entry);
   }
 
   /** 会話を閉じたときに呼ぶ。確認中なら入力欄を閉じ、予約中なら破棄する。 */
@@ -133,9 +147,8 @@ export class WebGptToolRequests<TPanel> {
     this.inFlight.set(entry, () => undefined);
     let accepted = false;
     try {
-      const complete = this.autoStart.isEnabled()
-        ? completeWebGptDiscussionValues(args)
-        : undefined;
+      const canSkipPrompt = this.autoStart.isEnabled() && !this.discussedSinceUserSend.has(entry);
+      const complete = canSkipPrompt ? completeWebGptDiscussionValues(args) : undefined;
       const prepared =
         complete === undefined
           ? await this.confirm(entry, args)
@@ -262,7 +275,7 @@ export class WebGptToolRequests<TPanel> {
       graceMs > 0 ? `応答の終了から${Math.round(graceMs / 1000)}秒後に` : '応答の終了後に';
     void vscode.window
       .showInformationMessage(
-        `WebGPTとの議論を受け付けました（${this.host.title(entry)}）。${timing}開始します。`,
+        `WebGPTとの議論を受け付けました（${toNotificationText(this.host.title(entry))}）。${timing}開始します。`,
         '取り消す',
       )
       .then((choice) => {
@@ -330,9 +343,13 @@ async function askToProceed(requester: string, args: WebGptDiscussionToolArgs): 
   return choice === proceed;
 }
 
-/** 通知の1行に収める。リンクの書式は無効にし、改行は空白にする。 */
+/** 通知の1行にする。リンクの書式は無効にし、改行は空白にする。 */
+function toNotificationText(text: string): string {
+  return text.replace(/\s+/gu, ' ').replaceAll('](', '] (').trim();
+}
+
 function summarizeTopic(topic: string): string {
-  const line = topic.replace(/\s+/gu, ' ').replaceAll('](', '] (').trim();
+  const line = toNotificationText(topic);
   const chars = [...line];
   return chars.length > COUNTDOWN_TOPIC_LENGTH
     ? `${chars.slice(0, COUNTDOWN_TOPIC_LENGTH).join('')}…`
@@ -354,7 +371,7 @@ function showCountdown(
   const shown = vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: `WebGPTとの議論を始めます（${requester}）`,
+      title: `WebGPTとの議論を始めます（${toNotificationText(requester)}）`,
       cancellable: true,
     },
     async (progress, token) => {

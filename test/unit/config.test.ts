@@ -26,6 +26,7 @@ import {
   normalizeOrchestratorUnresponsiveSec,
   normalizeMaxOrchestratorRespawns,
   readTaskRunEndReviewConfig,
+  readWebGptAutoStart,
 } from '../../src/config';
 import { DEFAULT_DIFF_PRESENTATION_THRESHOLDS } from '../../src/secondOpinion/diffIndex';
 import {
@@ -1225,5 +1226,15 @@ describe('readLocalInferenceEndpoints（Issue #2422）', () => {
       scope: 'machine',
       default: [],
     });
+  });
+});
+
+describe('readWebGptAutoStart（Issue #2732）', () => {
+  it('既定はオンで、falseのときだけオフにする', () => {
+    expect(readWebGptAutoStart()).toBe(true);
+    __mock.setConfig('agent.webGpt', { autoStart: false });
+    expect(readWebGptAutoStart()).toBe(false);
+    __mock.setConfig('agent.webGpt', { autoStart: true });
+    expect(readWebGptAutoStart()).toBe(true);
   });
 });

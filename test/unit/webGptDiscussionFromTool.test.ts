@@ -6,6 +6,7 @@ import {
   WebGptToolRequests,
   type PreparedWebGptDiscussion,
 } from '../../src/view/webGptDiscussionFromTool';
+import type { CompleteWebGptDiscussionValues } from '../../src/view/webGptDiscussionCommand';
 
 // 共通のモックに無い、信頼済みワークスペースの判定と打ち切りの部品を足す
 vi.mock('vscode', async () => {
@@ -38,14 +39,22 @@ function args(over: Partial<WebGptDiscussionToolArgs> = {}): WebGptDiscussionToo
   return { topic: '議題', urls: undefined, maxSends: 3, ...over };
 }
 
-function setUp(enabled = true) {
+function setUp(enabled = true, title = '会話') {
   const panel: Panel = { open: true, idle: false, listeners: new Set() };
   const start = vi.fn(async (_panel: Panel, _request: PreparedWebGptDiscussion) => undefined);
+  const prepare = vi.fn(
+    async (values: CompleteWebGptDiscussionValues): Promise<PreparedWebGptDiscussion> => ({
+      endpoint: 'http://127.0.0.1:9222',
+      topic: values.topic,
+      urls: [...values.urls],
+      maxSends: values.maxSends,
+    }),
+  );
   // 従来の入力欄。利用者がキャンセルした扱いにする
   const prompt = vi.fn(async () => undefined);
   const requests = new WebGptToolRequests<Panel>(
     {
-      title: () => '会話',
+      title: () => title,
       isOpen: (entry) => entry.open,
       isIdle: (entry) => entry.idle,
       unavailableReason: () => undefined,
@@ -59,12 +68,7 @@ function setUp(enabled = true) {
     60_000,
     {
       isEnabled: () => enabled,
-      prepare: async (values) => ({
-        endpoint: 'http://127.0.0.1:9222',
-        topic: values.topic,
-        urls: [...values.urls],
-        maxSends: values.maxSends,
-      }),
+      prepare,
       graceMs: GRACE_MS,
     },
   );
@@ -73,7 +77,7 @@ function setUp(enabled = true) {
     for (const listener of [...panel.listeners]) listener();
     await vi.advanceTimersByTimeAsync(1);
   };
-  return { panel, start, prompt, requests, setIdle };
+  return { panel, start, prompt, prepare, requests, setIdle };
 }
 
 describe('WebGptToolRequestsの確認の省略（Issue #2732）', () => {
@@ -209,5 +213,119 @@ describe('WebGptToolRequestsの確認の省略（Issue #2732）', () => {
     await setIdle(true);
     await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it('議論を始めた会話は、利用者が次に発言するまで確認を省かない', async () => {
+    const { panel, prompt, requests } = setUp();
+
+    requests.noteDiscussionStarted(panel);
+    expect((await requests.request(panel, args())).accepted).toBe(false);
+    expect(modal).toHaveBeenCalledTimes(1);
+    expect(prompt).toHaveBeenCalledTimes(1);
+
+    requests.noteUserSend(panel);
+    expect((await requests.request(panel, args())).accepted).toBe(true);
+    expect(modal).toHaveBeenCalledTimes(1);
+  });
+
+  it('別の会話で議論を始めても、この会話の確認は省く', async () => {
+    const { panel, requests } = setUp();
+
+    requests.noteDiscussionStarted({ open: true, idle: true, listeners: new Set() });
+
+    expect((await requests.request(panel, args())).accepted).toBe(true);
+    expect(modal).not.toHaveBeenCalled();
+  });
+
+  it('応答中に受付の通知から取り消すと始めない', async () => {
+    const { panel, start, requests, setIdle } = setUp();
+    vi.mocked(vscode.window.showInformationMessage).mockResolvedValueOnce('取り消す' as never);
+
+    await requests.request(panel, args());
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests.has(panel)).toBe(false);
+    await setIdle(true);
+    await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+
+    expect(countdowns).toBe(0);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('開始待ちと猶予の間は2件目を断り、始めるのは1件目だけ', async () => {
+    const { panel, start, requests, setIdle } = setUp();
+
+    await requests.request(panel, args({ topic: '1件目' }));
+    expect((await requests.request(panel, args({ topic: '2件目' }))).accepted).toBe(false);
+    await setIdle(true);
+    expect((await requests.request(panel, args({ topic: '3件目' }))).accepted).toBe(false);
+    await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+
+    expect(start.mock.calls.map(([, request]) => request.topic)).toEqual(['1件目']);
+  });
+
+  it('猶予の間に信頼が外れたら始めない', async () => {
+    const { panel, start, requests, setIdle } = setUp();
+    const workspace = vscode.workspace as { isTrusted: boolean };
+
+    await requests.request(panel, args());
+    await setIdle(true);
+    workspace.isTrusted = false;
+    try {
+      await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+    } finally {
+      workspace.isTrusted = true;
+    }
+
+    expect(start).not.toHaveBeenCalled();
+    expect(requests.has(panel)).toBe(false);
+  });
+
+  it('Chromeへの接続に失敗したら理由を返し、次の依頼を受け付けられる', async () => {
+    const { panel, prepare, requests } = setUp();
+    prepare.mockRejectedValueOnce(new Error('接続できません'));
+
+    expect(await requests.request(panel, args())).toEqual({
+      accepted: false,
+      reason: '接続できません',
+    });
+    expect((await requests.request(panel, args())).accepted).toBe(true);
+  });
+
+  it('猶予の通知を出せなければ始めず、次の依頼を受け付けられる', async () => {
+    const { panel, start, requests, setIdle } = setUp();
+    vi.mocked(vscode.window.withProgress).mockRejectedValueOnce(new Error('表示できません'));
+
+    await requests.request(panel, args());
+    await setIdle(true);
+    await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+
+    expect(start).not.toHaveBeenCalled();
+    expect(requests.has(panel)).toBe(false);
+  });
+
+  it('会話名と議題のリンクの書式を通知で無効にする', async () => {
+    const link = '[表示](command:example)';
+    const { panel, requests, setIdle } = setUp(true, link);
+    const messages: string[] = [];
+    vi.mocked(vscode.window.withProgress).mockImplementationOnce(((
+      options: { title: string },
+      task: (progress: unknown, token: unknown) => Promise<unknown>,
+    ) => {
+      messages.push(options.title);
+      return task(
+        { report: ({ message }: { message: string }) => messages.push(message) },
+        { onCancellationRequested: () => ({ dispose: () => undefined }) },
+      );
+    }) as never);
+
+    await requests.request(panel, args({ topic: link }));
+    messages.push(String(vi.mocked(vscode.window.showInformationMessage).mock.calls[0]?.[0]));
+    await setIdle(true);
+
+    expect(messages).toHaveLength(3);
+    for (const message of messages) {
+      expect(message).toContain('表示');
+      expect(message).not.toContain('](');
+    }
   });
 });
