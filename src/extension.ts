@@ -328,6 +328,7 @@ import {
 } from './view/missionControlLauncher';
 import {
   MISSION_CONTROL_CLOSE_COMMAND,
+  lineageTargetOf,
   MISSION_CONTROL_OPEN_COMMAND,
   MissionControlViewManager,
   type McHostPort,
@@ -434,6 +435,7 @@ import {
   recordMessageLink,
 } from './view/sessionLinks';
 import type { LineageEntrySources } from './view/lineageEntries';
+import { lineageOriginSources, readLineageOrigin } from './view/lineageOrigin';
 import { recallLineage } from './view/lineageRecall';
 import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
@@ -1162,6 +1164,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       );
     },
   };
+  // 会話の上部の帯に出す、前のセッションと世代番号（Issue #2742）
+  const lineageOrigins = lineageOriginSources(context.globalStorageUri.fsPath);
+  const lineageOriginOf = (provider: 'codex' | 'claude') => (sessionId: string) =>
+    readLineageOrigin(provider, sessionId, lineageOrigins).catch((e: unknown) => {
+      log.warn(`前のセッションの記録を読めませんでした: ${String(e)}`);
+      return undefined;
+    });
+  chat.setLineageOriginReader(lineageOriginOf('codex'));
+  claudeChat.setLineageOriginReader(lineageOriginOf('claude'));
+  const reloadLineageOrigin = (provider: 'codex' | 'claude', sessionId: string): void =>
+    (provider === 'codex' ? chat : claudeChat).reloadLineageOrigin(sessionId);
   chat.setAutoModel(autoModel);
   claudeChat.setAutoModel(autoModel);
   antigravity.autoModelStore = autoModel.store;
@@ -1333,13 +1346,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     void recordMessageLink(context.globalStorageUri.fsPath, event);
   };
   // 起動時に1回、work-historyの引き継ぎの親子をつながり記録へ書き写す（冪等。Issue #2372）
-  void backfillHandoffLinksFromWorkHistory(context.globalStorageUri.fsPath).catch(
-    (error: unknown) => {
+  void backfillHandoffLinksFromWorkHistory(context.globalStorageUri.fsPath)
+    .then((written) => {
+      if (written === 0) return;
+      chat.reloadLineageOrigin();
+      claudeChat.reloadLineageOrigin();
+    })
+    .catch((error: unknown) => {
       log.warn(
         `引き継ぎの親子の書き写しに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
       );
-    },
-  );
+    });
   // worktreeの作成はワークフローとオーケストレータモードで同じ列に並べる
   const worktreeQueue = new WorktreeCreationQueue();
   // runをまたいで教訓を蓄積する仕組み（Issue #1599）。拡張機能全体で1インスタンスを
@@ -3518,7 +3535,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       parent: parentThreadId,
       child: childThreadId,
       ...detail,
-    });
+    }).then(() => reloadLineageOrigin(provider, childThreadId));
   });
   // 分岐の親子も残す（Issue #2399）。書けなければ記録へ残し、分岐そのものは止めない
   setForkLinkSink((provider, parentThreadId, childThreadId) => {
@@ -3528,6 +3545,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       child: childThreadId,
     }).then((written) => {
       if (!written) log.warn(`[sessionLinks] ${provider}の分岐の記録を書けませんでした`);
+      else reloadLineageOrigin(provider, childThreadId);
     });
   });
   // 処理記録の出力（Issue #2433）。既定は無効で、設定の変更は開いている全ウィンドウへ届く
@@ -4284,8 +4302,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       .registerRoots(host, workspaceFolderPaths, windowId, vscode.env.remoteName ?? 'local')
       .catch(() => log.warn('共通画面にCodexの会話を登録できませんでした'));
   }
-  function showMissionControl(): void {
-    missionControl.show();
+  function showMissionControl(target?: unknown): void {
+    missionControl.show(lineageTargetOf(target));
     registerCodexConversations();
   }
   context.subscriptions.push(

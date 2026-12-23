@@ -6,6 +6,7 @@ import type {
   McHistoryItem,
   McLineageEdge,
   McLineageEntry,
+  McLineageTarget,
 } from '../../src/webview/missionControl/protocol';
 
 // 履歴ダイアログの系列の年表（Issue #2742）。ダイアログをbundleしてJSDOMで動かす
@@ -14,9 +15,9 @@ const bundle = buildSync({
     contents: [
       "import { h, render } from 'preact';",
       "import { HistoryDialog } from './lifecycle';",
-      'window.__mount = (bridge) => {',
+      'window.__mount = (bridge, initialLineage) => {',
       "  const root = document.getElementById('root');",
-      '  render(h(HistoryDialog, { bridge, onClose() {}, onOpened() {}, onShowHandoffs() {} }), root);',
+      '  render(h(HistoryDialog, { bridge, initialLineage, onClose() {}, onOpened() {}, onShowHandoffs() {} }), root);',
       '};',
     ].join('\n'),
     resolveDir: path.resolve(__dirname, '../../src/webview/missionControl'),
@@ -82,7 +83,7 @@ const ENTRIES: McLineageEntry[] = [
 ];
 
 interface Win {
-  __mount(bridge: unknown): void;
+  __mount(bridge: unknown, initialLineage?: McLineageTarget): void;
 }
 
 interface Options {
@@ -91,6 +92,7 @@ interface Options {
   edges?: McLineageEdge[];
   entries?: McLineageEntry[];
   browser?: boolean;
+  initialLineage?: McLineageTarget;
   lineage?: () => Promise<unknown>;
   lineageEntries?: () => Promise<unknown>;
   lineageDetail?: (ref: string) => Promise<unknown>;
@@ -106,44 +108,47 @@ function boot(options: Options = {}) {
   const doc = dom.window.document;
   const calls = { details: [] as string[], notes: [] as string[], asked: [] as string[][] };
   const entries = options.entries ?? ENTRIES;
-  window.__mount({
-    browser: options.browser,
-    history: async () => ({
-      ok: true,
-      history: options.history ?? HISTORY,
-      historyOmitted: options.omitted ?? 0,
-    }),
-    historySearch: async () => ({ ok: true, hits: [] }),
-    groups: async () => ({ ok: true, groups: [] }),
-    historyLineage:
-      options.lineage ??
-      (async () => ({ ok: true, lineage: { edges: options.edges ?? EDGES, truncated: false } })),
-    lineageEntries: async (refs: string[]) => {
-      calls.asked.push(refs);
-      return options.lineageEntries === undefined
-        ? { ok: true, lineageEntries: entries.filter((e) => refs.includes(e.ref)) }
-        : options.lineageEntries();
+  window.__mount(
+    {
+      browser: options.browser,
+      history: async () => ({
+        ok: true,
+        history: options.history ?? HISTORY,
+        historyOmitted: options.omitted ?? 0,
+      }),
+      historySearch: async () => ({ ok: true, hits: [] }),
+      groups: async () => ({ ok: true, groups: [] }),
+      historyLineage:
+        options.lineage ??
+        (async () => ({ ok: true, lineage: { edges: options.edges ?? EDGES, truncated: false } })),
+      lineageEntries: async (refs: string[]) => {
+        calls.asked.push(refs);
+        return options.lineageEntries === undefined
+          ? { ok: true, lineageEntries: entries.filter((e) => refs.includes(e.ref)) }
+          : options.lineageEntries();
+      },
+      lineageDetail: async (ref: string) => {
+        calls.details.push(ref);
+        return options.lineageDetail === undefined
+          ? {
+              ok: true,
+              lineageEntries: [
+                {
+                  ref,
+                  request: text('全文の依頼\n2行目', 'transcript'),
+                  answer: text('全文の応答', 'transcript'),
+                },
+              ],
+            }
+          : options.lineageDetail(ref);
+      },
+      handoffOpen: async (name: string) => {
+        calls.notes.push(name);
+        return { ok: true };
+      },
     },
-    lineageDetail: async (ref: string) => {
-      calls.details.push(ref);
-      return options.lineageDetail === undefined
-        ? {
-            ok: true,
-            lineageEntries: [
-              {
-                ref,
-                request: text('全文の依頼\n2行目', 'transcript'),
-                answer: text('全文の応答', 'transcript'),
-              },
-            ],
-          }
-        : options.lineageDetail(ref);
-    },
-    handoffOpen: async (name: string) => {
-      calls.notes.push(name);
-      return { ok: true };
-    },
-  });
+    options.initialLineage,
+  );
   const buttons = (): HTMLButtonElement[] => [...doc.querySelectorAll('button')];
   const button = (label: string): HTMLButtonElement => {
     const found = buttons().find(
@@ -415,6 +420,27 @@ describe('系列の年表の操作（Issue #2742）', () => {
     ui.button('履歴の行へ移る').click();
     await settle();
     expect(ui.notices()).toContain('選んだ会話を一覧に出せませんでした');
+  });
+});
+
+describe('会話画面の帯からの行き先（Issue #2742）', () => {
+  it('前のセッションへの入口では、その会話の詳細を開いてフォーカスを置く', async () => {
+    const ui = boot({ initialLineage: { ref: claude(3), focus: 'parent' } });
+    await settle();
+    expect(ui.detail(2)?.textContent).toContain('全文の応答');
+    expect(ui.detail(3)).toBeNull();
+    expect(ui.doc.activeElement).toBe(ui.rowOf(2).querySelector('.lineage-row'));
+    expect(ui.rowOf(3).getAttribute('aria-current')).toBe('true');
+  });
+
+  it('系列全体への入口では今の会話の行に置き、一覧へ戻った後に開き直さない', async () => {
+    const ui = boot({ initialLineage: { ref: claude(3), focus: 'current' } });
+    await settle();
+    expect(ui.detail(2)).toBeNull();
+    expect(ui.doc.activeElement).toBe(ui.rowOf(3).querySelector('.lineage-row'));
+    ui.button('一覧へ戻る').click();
+    await settle();
+    expect(ui.doc.querySelector('.history-tree')).toBeNull();
   });
 });
 

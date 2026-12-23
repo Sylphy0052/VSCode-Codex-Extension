@@ -38,6 +38,7 @@ import type {
   McHandoffListing,
   McHandoffQuery,
   McHistoryItem,
+  McLineageTarget,
   McOpenMode,
   McOpenResult,
   McHistorySearchResult,
@@ -78,6 +79,8 @@ import {
   type SessionGroupStore,
 } from './missionControlGroups';
 import { collectLineage, type LineageSources, MAX_LINEAGE_NODES } from './conversationLineage';
+import { isLineageFocus } from './lineageBanner';
+import { isValidSessionId } from './sessionLinks';
 import { type LineageEntrySources, readLineageDetail, readLineageEntries } from './lineageEntries';
 import {
   parseReferenceInput,
@@ -148,6 +151,20 @@ import { parseAction, parseTarget, type SessionControl } from './sessionControlM
 const MAX_PICKED_ATTACHMENT_FILES = 200;
 
 export const MISSION_CONTROL_OPEN_COMMAND = 'agent.missionControl.open';
+
+/**
+ * 開くコマンドの引数から、年表の行き先を取り出す（Issue #2742）。コマンドはメニューや
+ * ほかの拡張機能からも呼ばれるため、形の合わない引数は無かったものとして扱う。
+ */
+export function lineageTargetOf(value: unknown): McLineageTarget | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { ref, focus } = value as Record<string, unknown>;
+  if (typeof ref !== 'string' || !isLineageFocus(focus)) return undefined;
+  const [, provider, id] = /^(claude|codex):(.+)$/u.exec(ref) ?? [];
+  return provider !== undefined && id !== undefined && isValidSessionId(id)
+    ? { ref, focus }
+    : undefined;
+}
 /** Mission Controlのタブを閉じる（Issue #2152の5。開いていなければ何もしない）。 */
 export const MISSION_CONTROL_CLOSE_COMMAND = 'agent.missionControl.close';
 
@@ -396,6 +413,10 @@ export class MissionControlViewManager implements vscode.Disposable {
   private readonly panelDisposables: vscode.Disposable[] = [];
   private lastPendingIds: string | undefined;
   private dirty = false;
+  /** 今の画面から`ready`が届いたか。届く前に送ったメッセージは画面に届かない。 */
+  private webviewReady = false;
+  /** まだ画面へ送っていない年表の行き先（Issue #2742）。 */
+  private pendingLineage: McLineageTarget | undefined;
   private postTimer: ReturnType<typeof setTimeout> | undefined;
   private lastPostAt = 0;
   // webviewを読み直すとseqは1から始まる。以前の履歴を新しい要求に返さない。
@@ -465,10 +486,13 @@ export class MissionControlViewManager implements vscode.Disposable {
     };
   }
 
-  show(): void {
+  /** `lineage`を渡すと、その会話の系列の年表を開く（Issue #2742）。 */
+  show(lineage?: McLineageTarget): void {
+    if (lineage !== undefined) this.pendingLineage = lineage;
     if (this.panel !== undefined) {
       this.panel.reveal();
       this.schedulePost();
+      this.sendLineage();
       return;
     }
     const snapshot = this.read();
@@ -480,6 +504,14 @@ export class MissionControlViewManager implements vscode.Disposable {
     );
     this.attach(panel);
     this.log.info('Mission Controlを開いた');
+  }
+
+  /** 年表の行き先を画面へ送る。画面の準備ができる前なら、`ready`が届くまで待つ。 */
+  private sendLineage(): void {
+    const target = this.pendingLineage;
+    if (target === undefined || !this.webviewReady || this.panel === undefined) return;
+    this.pendingLineage = undefined;
+    void this.panel.webview.postMessage({ type: 'openLineage', ...target });
   }
 
   close(): void {
@@ -541,6 +573,8 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.watchingSessionDetail = false;
         this.resetHistory();
         this.dirty = false;
+        this.webviewReady = false;
+        this.pendingLineage = undefined;
         this.panel = undefined;
         for (const d of this.panelDisposables.splice(0)) {
           d.dispose();
@@ -670,6 +704,8 @@ export class MissionControlViewManager implements vscode.Disposable {
         this.conversations.reset();
         this.conversations.publish();
         this.post();
+        this.webviewReady = true;
+        this.sendLineage();
         return;
       case 'refreshSnapshot':
         this.post();

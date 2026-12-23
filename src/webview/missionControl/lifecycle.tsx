@@ -34,6 +34,7 @@ import {
 } from './logic';
 import type {
   McHistoryItem,
+  McLineageTarget,
   McHistorySearchHit,
   McLaunchChoices,
   McLaunchSettings,
@@ -534,6 +535,8 @@ export function HistoryDialog(props: {
   bridge: Bridge;
   /** 開いたときの検索語（handoff台帳から「履歴でセッションを探す」で来たとき）。 */
   initialQuery?: string | undefined;
+  /** 履歴を読み終えたら開く年表（会話画面の帯から来たとき。Issue #2742）。 */
+  initialLineage?: McLineageTarget | undefined;
   onClose: () => void;
   /** 開き直した。`query`は開いたときの検索語（詳細ペインの会話内検索へ引き継ぐ）。 */
   onOpened: (message: string, item: McHistoryItem, query: string) => void;
@@ -586,6 +589,11 @@ export function HistoryDialog(props: {
   const index = Math.min(cursor, Math.max(shown.length - 1, 0));
   // 系列のツリー（Issue #2399）。ツリーで選んだ会話へ一覧の選択を移す
   const lineage = useLineageNav();
+  useEffect(() => {
+    // 開いたときに1回だけ。Codexの分岐元は履歴の一覧から引くため、一覧が届いてから開く
+    if (props.initialLineage === undefined || state.status !== 'ok') return;
+    lineage.open(props.initialLineage.ref, props.initialLineage.focus);
+  }, [state.status]);
   // `widened`: 絞り込みを外した後か（外しても見つからなければ諦める）
   const [focus, setFocus] = useState<{ ref: string; widened: boolean } | undefined>(undefined);
   useEffect(() => {

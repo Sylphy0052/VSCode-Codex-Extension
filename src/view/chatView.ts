@@ -5821,6 +5821,10 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         });
         return;
       }
+      if (type === 'openLineage') {
+        this.openLineage(entry, m['focus']);
+        return;
+      }
       if (type === 'toggleFavorite') {
         this.toggleFavorite(entry);
         return;
@@ -5864,6 +5868,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         });
         // お気に入り（Issue #1366）も作り直したwebviewへ送り直す（前回値と同じでも送る）
         this.resendFavorite(entry);
+        this.resendLineageOrigin(entry);
         await this.postCommands(entry);
       }
     } catch (e) {

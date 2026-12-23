@@ -46,6 +46,33 @@ function open(read: () => McSnapshot, control = vi.fn()) {
 }
 
 describe('MissionControlViewManager（Issue #2136）', () => {
+  it('年表の行き先は画面の準備ができてから1回だけ送り、開いていればすぐ送る（Issue #2742）', () => {
+    const view = new MissionControlViewManager(
+      () => snapshot(0),
+      vi.fn(),
+      Uri.file('/ext') as never,
+      log,
+    );
+    view.show({ ref: 'claude:first', focus: 'parent' });
+    const panel = __mock.lastCreatedPanel() as FakeWebviewPanel;
+    const opened = (): unknown[] =>
+      panel.webview.sent.filter((m) => (m as { type: string }).type === 'openLineage');
+    expect(opened()).toEqual([]);
+    panel.webview.simulateMessage({ type: 'ready' });
+    const first = { type: 'openLineage', ref: 'claude:first', focus: 'parent' };
+    expect(opened()).toEqual([first]);
+    // 画面を読み直しても、行き先の無い表示でも、前の行き先は開き直さない
+    panel.webview.simulateMessage({ type: 'ready' });
+    view.show();
+    expect(opened()).toEqual([first]);
+    view.show({ ref: 'codex:second', focus: 'current' });
+    expect(opened()).toEqual([
+      first,
+      { type: 'openLineage', ref: 'codex:second', focus: 'current' },
+    ]);
+    view.dispose();
+  });
+
   it('再読込前の履歴の応答は同じseqでも返さず、不正な操作は渡さない', async () => {
     const resetOpenings = vi.fn();
     const openSession = vi.fn(

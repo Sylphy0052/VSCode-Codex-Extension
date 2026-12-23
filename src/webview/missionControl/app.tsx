@@ -138,6 +138,7 @@ import type {
   McApprovalDetail,
   McAntigravitySession,
   McAttachment,
+  McLineageTarget,
   McControlAction,
   McLaunchChoices,
   McLaunchRepo,
@@ -412,6 +413,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const [historyOpen, setHistoryOpen] = useState(false);
   // 履歴を開いたときの検索語（handoff台帳から来たとき。Issue #2178）
   const [historyQuery, setHistoryQuery] = useState<string | undefined>(undefined);
+  /** 会話画面の帯から開いた年表の行き先（Issue #2742）。`at`で、頼まれるたびに開き直す。 */
+  const [historyLineage, setHistoryLineage] = useState<
+    (McLineageTarget & { at: number }) | undefined
+  >(undefined);
   // handoff台帳（Issue #2178）。`session`は開いたときのセッションの絞り込み
   const [ledger, setLedger] = useState<{ session?: string | undefined } | undefined>(undefined);
   /** handoff台帳から取り込んだ参照資料の下書き（Issue #2416）。開いている間だけ持つ。 */
@@ -481,11 +486,18 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       setClockOffset(next.now - Date.now());
       setSnapshot(withoutResolved(next, resolved));
     });
+    const offLineage = bridge.onOpenLineage((target) => {
+      setLedger(undefined);
+      setHistoryQuery(undefined);
+      setHistoryLineage((prev) => ({ ...target, at: (prev?.at ?? 0) + 1 }));
+      setHistoryOpen(true);
+    });
     // 初回の一覧は`ready`に対して送られる（listenerを張る前に送られても届かないため）
     bridge.ready();
     return () => {
       unsubscribe();
       off();
+      offLineage();
     };
   }, [bridge, resolved]);
 
@@ -776,6 +788,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
 
   const openHistory = (query: string | undefined): void => {
     setHistoryQuery(query);
+    setHistoryLineage(undefined);
     setHistoryOpen(true);
   };
 
@@ -2609,8 +2622,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       ) : null}
       {historyOpen ? (
         <HistoryDialog
+          key={historyLineage?.at}
           bridge={bridge}
           initialQuery={historyQuery}
+          initialLineage={historyLineage}
           onClose={() => setHistoryOpen(false)}
           onOpened={(message, item, query) => {
             setHistoryOpen(false);

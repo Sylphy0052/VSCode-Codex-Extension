@@ -1508,10 +1508,19 @@ export interface McRoundtableRequest {
   sendLimit: number;
 }
 
+/** 系列の年表の行き先。`parent`なら、前の会話の詳細を開く（Issue #2742）。 */
+export interface McLineageTarget {
+  /** `<provider>:<会話ID>` */
+  ref: string;
+  focus: 'current' | 'parent';
+}
+
 /** 拡張ホスト → webview。 */
 export type McHostMessage =
   /** 議論の記録の更新、または失敗（Issue #2418）。 */
   | { type: 'roundtableUpdate'; discussionId: string; record?: RoundtableRecord; error?: string }
+  /** 会話画面の帯から、系列の年表を開く（Issue #2742）。 */
+  | ({ type: 'openLineage' } & McLineageTarget)
   | McConversationView
   | { type: 'snapshot'; snapshot: McSnapshot }
   /** 表示中の成果物のファイルが変わった（Issue #2421）。 */

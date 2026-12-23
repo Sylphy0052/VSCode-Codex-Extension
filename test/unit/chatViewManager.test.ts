@@ -23,7 +23,12 @@ import {
 import { STATE_POST_INTERVAL_MS, type ChatActivity } from '../../src/view/chatShared';
 import { RECAP_INSTRUCTION, type ChatSession } from '../../src/appserver/chatSession';
 import type { TaskHandoffRequest, TaskSessionConfig } from '../../src/orchestrator/taskSession';
-import { __mock, ViewColumn, window as fakeWindow } from '../mocks/vscode';
+import {
+  __mock,
+  commands as fakeCommands,
+  ViewColumn,
+  window as fakeWindow,
+} from '../mocks/vscode';
 import {
   fakeConnectionFactory,
   type FakeAppServerConnection,
@@ -2257,6 +2262,30 @@ describe('ChatViewManager', () => {
 
       expect(connection.requests.find((r) => r.method === 'turn/start')).toBeUndefined();
     });
+  });
+
+  it('前のセッションを帯へ送り、入口からその会話の年表を開く（Issue #2742）', async () => {
+    const { manager, connection } = createManager();
+    manager.setLineageOriginReader(async () => ({ parent: 'p', kind: 'handoff', generation: 2 }));
+    const opened = manager.openNew();
+    await tick();
+    connection.resolveFirst('thread/start', threadStartResult('thread-lineage'));
+    await opened;
+    await tick();
+
+    const executed = vi.spyOn(fakeCommands, 'executeCommand');
+    const panel = __mock.lastCreatedPanel();
+    expect(panel?.webview.sent).toContainEqual({
+      type: 'lineageOrigin',
+      origin: { kind: 'handoff', generation: 2 },
+    });
+    panel?.webview.simulateMessage({ type: 'openLineage', focus: 'parent' });
+    panel?.webview.simulateMessage({ type: 'openLineage', focus: 'elsewhere' });
+    await tick();
+
+    expect(executed.mock.calls.filter(([id]) => id === 'agent.missionControl.open')).toEqual([
+      ['agent.missionControl.open', { ref: 'codex:thread-lineage', focus: 'parent' }],
+    ]);
   });
 
   it('三点メニューのMission Controlからagent.missionControl.openを実行する', async () => {

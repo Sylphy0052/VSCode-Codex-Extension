@@ -12,7 +12,13 @@ import {
   type LineageStep,
   lineageSteps,
 } from './lineageTimeline';
-import type { McHistoryItem, McLineageEdge, McLineageEntry, McLineageText } from './protocol';
+import type {
+  McHistoryItem,
+  McLineageEdge,
+  McLineageEntry,
+  McLineageTarget,
+  McLineageText,
+} from './protocol';
 import { historyRef } from './sessionGroupRefs';
 import { type LineageDetail, useLineageDetails, useVisibleRef } from './useLineageDetails';
 
@@ -44,8 +50,7 @@ export interface TimelineViewState {
   scrollTop: number;
 }
 
-/** 年表を開くときの行き先。`parent`なら、前の会話の詳細を開く。 */
-export type LineageFocus = 'current' | 'parent';
+type LineageFocus = McLineageTarget['focus'];
 
 /**
  * 年表の開閉と、戻るときの状態。`open`で年表を出し、`leave`で一覧へ移る（戻り先と画面の状態を

@@ -71,6 +71,7 @@ import type {
   McPromptTemplateInput,
   McLineageEdge,
   McLineageEntry,
+  McLineageTarget,
   McSessionGroup,
   McSessionGroupInput,
   McReferenceInput,
@@ -343,6 +344,8 @@ export interface Bridge {
   roundtableStart(request: McRoundtableRequest): Promise<ReplyResult>;
   roundtableCancel(discussionId: string): Promise<ReplyResult>;
   onRoundtable(listener: (update: RoundtableUpdate) => void): () => void;
+  /** 会話画面の帯から、系列の年表を開くよう頼まれた（Issue #2742）。 */
+  onOpenLineage(listener: (target: McLineageTarget) => void): () => void;
   /** レビュー待ちの1ファイルをdiffエディタで開かせる（Issue #2138の1）。 */
   openDiff(target: McTarget, path: string): Promise<ReplyResult>;
   /** レビュー待ちの1ファイルの差分を文字で受け取る（ブラウザー版のページ内表示。Issue #2519）。 */
@@ -554,6 +557,7 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
   const listeners = new Set<(snapshot: McSnapshot) => void>();
   const liveListeners = new Set<(live: LiveTurns) => void>();
   const roundtableListeners = new Set<(update: RoundtableUpdate) => void>();
+  const openLineageListeners = new Set<(target: McLineageTarget) => void>();
   const call = (
     message: Record<string, unknown>,
     timeoutMs = REPLY_TIMEOUT_MS,
@@ -583,6 +587,12 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     }
     if (message.type === 'conversations') {
       conversations.receive(message);
+      return;
+    }
+    if (message.type === 'openLineage') {
+      for (const listener of openLineageListeners) {
+        listener({ ref: message.ref, focus: message.focus });
+      }
       return;
     }
     if (message.type === 'roundtableUpdate') {
@@ -775,6 +785,12 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
     referenceFromHandoff: (name) => call({ type: 'referenceFromHandoff', name }),
     roundtableStart: (request) => call({ type: 'roundtableStart', request }),
     roundtableCancel: (discussionId) => call({ type: 'roundtableCancel', discussionId }),
+    onOpenLineage(listener) {
+      openLineageListeners.add(listener);
+      return () => {
+        openLineageListeners.delete(listener);
+      };
+    },
     onRoundtable(listener) {
       roundtableListeners.add(listener);
       return () => {
