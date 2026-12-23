@@ -13,11 +13,13 @@ afterEach(async () => {
   await rm(storage, { recursive: true, force: true });
 });
 
+const EMPTY = { list: () => [], unreadableSessions: () => new Set<string>() };
+
 function setup(over: Partial<Parameters<typeof lineageEntrySources>[0]> = {}) {
   const warn = vi.fn<(message: string) => void>();
   const sources = lineageEntrySources({
     storage,
-    ledger: { refresh: async () => undefined, list: () => [] },
+    ledger: { refresh: async () => undefined, ...EMPTY },
     readNote: async () => undefined,
     transcriptPath: async () => undefined,
     warn,
@@ -73,7 +75,7 @@ describe('年表の記録の取得元（Issue #2742）', () => {
 
   it('申し送りの索引と本文の失敗は、理由を残して例外にする', async () => {
     const fail = () => Promise.reject(new Error('EACCES'));
-    const { sources, warn } = setup({ ledger: { refresh: fail, list: () => [] }, readNote: fail });
+    const { sources, warn } = setup({ ledger: { refresh: fail, ...EMPTY }, readNote: fail });
     await expect(sources.notes()).rejects.toThrow('EACCES');
     await expect(sources.readNote('a.md')).rejects.toThrow('EACCES');
     expect(warn.mock.calls.map(([m]) => m)).toEqual([

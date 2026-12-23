@@ -297,6 +297,20 @@ describe('SessionStore: 読めないプロファイル', () => {
   });
 });
 
+describe('SessionStore.resolveRolloutPathOrThrow', () => {
+  it('読めないプロファイルがあって見つからないときだけ例外にする', async () => {
+    const fs = new FakeFs(buildFiles());
+    const { store } = build({ fs, profiles: registered });
+    expect(await store.resolveRolloutPathOrThrow(ID_NOWHERE)).toBeUndefined();
+    fs.failPrefix = P1;
+    store.invalidateFileFallback();
+    await expect(store.resolveRolloutPathOrThrow(ID_P1)).rejects.toThrow('読めないプロファイル');
+    expect(await store.resolveRolloutPathOrThrow(ID_P2)).toContain(ID_P2);
+    // ほかの呼び出し元の扱いは変えない
+    expect(await store.resolveRolloutPath(ID_P1)).toBeUndefined();
+  });
+});
+
 describe('SessionStore.ownerOf', () => {
   it('既定のホームの会話は既定、プロファイルの会話はそのID', async () => {
     const { store } = build({ profiles: registered });

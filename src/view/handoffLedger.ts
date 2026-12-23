@@ -261,6 +261,8 @@ interface Logger {
 
 export class HandoffLedger {
   private readonly entries = new Map<string, HandoffLedgerEntry>();
+  /** 直近の`refresh`で、残っているのに読めなかったファイル。 */
+  private unreadable: ReadonlySet<string> = new Set();
   private loaded = false;
   private refreshing: Promise<void> | undefined;
   /** 本文の検索の世代。新しい検索が来たら古い検索は読むのをやめる。 */
@@ -285,6 +287,11 @@ export class HandoffLedger {
   /** 索引の全件（新しい順）。 */
   list(): HandoffLedgerEntry[] {
     return [...this.entries.values()].sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  /** 直近の`refresh`で読めなかった申し送りの会話ID。`list`には載らない。 */
+  unreadableSessions(): ReadonlySet<string> {
+    return new Set([...this.unreadable].map((name) => parseFileName(name).sessionId));
   }
 
   /** 台帳に載っているファイルの絶対パス。載っていない名前には`undefined`（パスを組ませない）。 */
@@ -354,15 +361,22 @@ export class HandoffLedger {
       }
     }
     const added = names.filter((name) => !this.entries.has(name));
+    const unreadable = new Set<string>();
     await forEachLimit(added, READ_CONCURRENCY, async (name) => {
       try {
         const text = await readHead(join(this.handoffDir, name), HEAD_READ_BYTES);
         this.entries.set(name, parseHandoffText(name, text));
         changed = true;
-      } catch {
-        // 読めないファイル（消えた・権限）は索引に入れず、次のrefreshで読み直す
+      } catch (e: unknown) {
+        // 読めないファイルは索引に入れず、次のrefreshで読み直す。消えたファイルは無い扱い
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+        unreadable.add(name);
+        if (!this.unreadable.has(name)) {
+          this.log?.warn(`handoff台帳: 申し送りを読めませんでした: ${String(e)}`);
+        }
       }
     });
+    this.unreadable = unreadable;
     if (changed) {
       await this.persist();
     }

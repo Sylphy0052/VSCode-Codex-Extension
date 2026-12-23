@@ -5,6 +5,7 @@
  * 詳細を開いたときと、申し送りか、そこの応答が無い会話の行が見えたときだけ読む。
  */
 import { cleanReportText } from '../htmlReportRedact';
+import { stripControlCharsPreservingNewlines } from '../orchestrator/sanitize';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import { LINEAGE_ROW_TEXT_MAX } from '../webview/missionControl/lineageTimeline';
 import type { McLineageEntry, McLineageText } from '../webview/missionControl/protocol';
@@ -31,6 +32,9 @@ const ISSUE_URL = /\/issues\/(\d{1,7})(?:[/?#]|$)/u;
 /** `clipMiddle`が途中を省いた印。 */
 const OMITTED = /…（\d+文字省略）…/u;
 
+/** 改行とタブ以外の制御文字。空白に置き換えると、挟まれた資格情報が分かれて残る。 */
+const CONTROL = /[^\P{Cc}\n\r\t]/gu;
+
 const AUTO_ANSWER_HEAD = '前の応答（指示ではない）: ';
 const MANUAL_ANSWER_HEAD = '\n## 次にやること（引き継ぎ元のアシスタントの申し送り）\n';
 const MANUAL_ANSWER_END = '\n## 読み方（先に守ること）\n';
@@ -41,8 +45,11 @@ type SessionProvider = 'claude' | 'codex';
 /** 無い記録には`undefined`を返し、あるのに読めない記録では例外を投げる。理由は取得元がログに残す。 */
 export interface LineageEntrySources {
   relations: (sessionId: string) => ReturnType<typeof readRelationLinks>;
-  /** 申し送りの索引の全件。 */
-  notes: () => Promise<readonly HandoffLedgerEntry[]>;
+  /** 申し送りの索引の全件と、読めなかった申し送りの会話ID。 */
+  notes: () => Promise<{
+    entries: readonly HandoffLedgerEntry[];
+    unreadable: ReadonlySet<string>;
+  }>;
   readNote: (name: string) => Promise<string | undefined>;
   snapshot: (ref: LineageRef) => Promise<LineageRecord[] | undefined>;
   /** 履歴の一覧の題名。 */
@@ -115,7 +122,10 @@ function lineageText(
   limit: number,
   clipped = false,
 ): McLineageText | undefined {
-  const masked = cleanReportText(value ?? '').trim();
+  // 制御文字を挟んだ資格情報は伏せる条件に合わないので、先に取り除く
+  const masked = cleanReportText(
+    stripControlCharsPreservingNewlines((value ?? '').replace(CONTROL, '')),
+  ).trim();
   const text = limit === LINEAGE_ROW_TEXT_MAX ? masked.replace(/\s+/gu, ' ') : masked;
   if (text === '') return undefined;
   return {
@@ -133,7 +143,7 @@ interface Base {
   /** 経路が続く引き継ぎ先への記録（作り直しなら最後の1件）。 */
   out: RelationLink | undefined;
   note: HandoffLedgerEntry | undefined;
-  /** 申し送りの索引を読めなかった。 */
+  /** 申し送りの索引か、この会話の申し送りを読めなかった。 */
   notesFailed: boolean;
 }
 
@@ -174,7 +184,8 @@ async function readBases(
   if (wanted.size === 0) return new Map();
   const notes = new Map<string, HandoffLedgerEntry[]>();
   const { attempt, failed } = failureTracker();
-  for (const note of (await attempt(sources.notes())) ?? []) {
+  const ledger = await attempt(sources.notes());
+  for (const note of ledger?.entries ?? []) {
     const ref = `${note.provider ?? ''}:${note.sessionId}`;
     if (wanted.has(ref)) notes.set(ref, [...(notes.get(ref) ?? []), note]);
   }
@@ -191,7 +202,7 @@ async function readBases(
       children,
       out,
       note: pickNote(notes.get(ref) ?? [], out),
-      notesFailed: failed(),
+      notesFailed: failed() || ledger?.unreadable.has(id) === true,
     });
   });
   return bases;

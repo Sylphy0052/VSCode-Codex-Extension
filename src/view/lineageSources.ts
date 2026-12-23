@@ -17,7 +17,7 @@ import type { LineageEntrySources } from './lineageEntries';
 export interface LineageSourceDeps {
   /** 拡張機能の保存先。 */
   storage: string;
-  ledger: Pick<HandoffLedger, 'refresh' | 'list'>;
+  ledger: Pick<HandoffLedger, 'refresh' | 'list' | 'unreadableSessions'>;
   readNote: LineageEntrySources['readNote'];
   /** CLIの会話記録の場所。無ければ`undefined`。 */
   transcriptPath: (provider: 'claude' | 'codex', sessionId: string) => Promise<string | undefined>;
@@ -49,7 +49,7 @@ export function lineageEntrySources(
     notes: () =>
       logged('申し送りの索引', async () => {
         await ledger.refresh();
-        return ledger.list();
+        return { entries: ledger.list(), unreadable: ledger.unreadableSessions() };
       }),
     readNote: (name) => logged('申し送り', () => deps.readNote(name)),
     snapshot: (ref) =>

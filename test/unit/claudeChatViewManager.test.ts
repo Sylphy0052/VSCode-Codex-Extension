@@ -2908,7 +2908,7 @@ describe('ワークフローの導線（issue #250）', () => {
     const asked: string[] = [];
     manager.setLineageOriginReader(async (sessionId) => {
       asked.push(sessionId);
-      return { parent: 'p', kind: 'handoff', generation: 2 };
+      return { kind: 'handoff', generation: 2 };
     });
     await manager.openNew();
     const sessionId = String(calls[0]?.sessionId);

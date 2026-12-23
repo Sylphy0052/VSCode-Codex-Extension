@@ -44,6 +44,7 @@ const auto = (over: Partial<HandoffPointerInput> = {}) =>
 class World {
   readonly log: string[] = [];
   readonly notes = new Map<string, string>();
+  readonly unreadable = new Set<string>();
   readonly snapshots = new Map<string, LineageRecord[]>();
   readonly links = new Map<string, { parents: RelationLink[]; children: RelationLink[] }>();
   readonly titles = new Map<string, string>();
@@ -73,9 +74,12 @@ class World {
     return {
       relations: (id) => Promise.resolve({ ...this.of(id), partial: false }),
       notes: () =>
-        Promise.resolve(
-          [...this.notes].map(([n, text]): HandoffLedgerEntry => parseHandoffText(n, text)),
-        ),
+        Promise.resolve({
+          entries: [...this.notes].map(([n, text]): HandoffLedgerEntry =>
+            parseHandoffText(n, text),
+          ),
+          unreadable: this.unreadable,
+        }),
       readNote: (name) => Promise.resolve(this.notes.get(name)),
       snapshot: ({ snapshot }) => {
         this.log.push(`snapshot:${snapshot}`);
@@ -253,6 +257,37 @@ describe('readLineageEntries（Issue #2742）', () => {
     expect((await rows(...refs)).map((e) => e.unread)).toEqual([undefined, undefined]);
   });
 
+  it('申し送り1枚だけを読めなければ、その会話にだけ印を付ける', async () => {
+    world.unreadable.add('a');
+    expect((await rows('claude:a', 'claude:b')).map((e) => e.unread)).toEqual([true, undefined]);
+  });
+
+  it('新しい系列ファイルを読めなくても、古い1枚で依頼が見つかれば印を付けない', async () => {
+    world.handoff('a', 'b', 10, { lineageId: 'l', snapshot: 's1' });
+    world.handoff('b', 'c', 20, { lineageId: 'l', snapshot: 's2' });
+    world.snapshots.set('s1', [said('a', 'aの依頼')]);
+    const sources = world.sources();
+    const found = await readLineageEntries(['claude:a', 'claude:b', 'claude:c'], {
+      ...sources,
+      snapshot: (ref) =>
+        ref.snapshot === 's2' ? Promise.reject(new Error('EACCES')) : sources.snapshot(ref),
+    });
+    expect(found.map((e) => [e.request?.text, e.unread])).toEqual([
+      ['aの依頼', undefined],
+      [undefined, true],
+      [undefined, undefined],
+    ]);
+  });
+
+  it('制御文字を挟んだ資格情報も伏せる', async () => {
+    for (const between of ['\u0000', '\u200b']) {
+      world.titles.set('claude:a', `鍵 ghp_A1b2${between}${'C3d4E5f6'.repeat(5)}`);
+      const [a] = await rows('claude:a');
+      expect(a?.request?.text).toContain('鍵');
+      expect(a?.request?.text).not.toContain('C3d4E5f6');
+    }
+  });
+
   it('Issue番号は、ブランチ・題名・作ったIssueのURLの順に取る', async () => {
     const url = (n: number) => `https://example.com/o/r/issues/${n}`;
     world.handoff('t', 'x', 1, { issues: [url(7)] });
@@ -372,7 +407,7 @@ describe('readReportAnswer（Issue #2742）', () => {
     expect(await read('evil', -Infinity, Infinity)).toBeUndefined();
     // 壊れた報告は、無い報告と区別する
     await writeFile(join(root, key('a'), 'source.json'), '{"events":');
-    await expect(read('a', -Infinity, 2)).rejects.toThrow();
+    await expect(read('a', -Infinity, 2)).rejects.toThrow('報告の記録を解析できません');
     await writeFile(join(root, key('a'), 'source.json'), '{}');
     await expect(read('a', -Infinity, 2)).rejects.toThrow('形が正しくありません');
   });

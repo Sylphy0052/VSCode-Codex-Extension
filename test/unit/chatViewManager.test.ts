@@ -2266,7 +2266,7 @@ describe('ChatViewManager', () => {
 
   it('前のセッションを帯へ送り、入口からその会話の年表を開く（Issue #2742）', async () => {
     const { manager, connection } = createManager();
-    manager.setLineageOriginReader(async () => ({ parent: 'p', kind: 'handoff', generation: 2 }));
+    manager.setLineageOriginReader(async () => ({ kind: 'handoff', generation: 2 }));
     const opened = manager.openNew();
     await tick();
     connection.resolveFirst('thread/start', threadStartResult('thread-lineage'));

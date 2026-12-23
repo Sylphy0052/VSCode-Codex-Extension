@@ -3442,7 +3442,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
             ?.transcriptPath ??
           (provider === 'claude'
             ? claudeStore.resolveTranscriptPath(sessionId)
-            : store.resolveRolloutPath(sessionId))
+            : store.resolveRolloutPathOrThrow(sessionId))
         );
       },
       warn: (message) => log.warn(message),

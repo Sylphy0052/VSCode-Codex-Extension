@@ -485,7 +485,13 @@ export async function readReportAnswer(
     (await optionalFile(join(root, id, 'pending.json'))) ??
     (await optionalFile(join(root, id, 'source.json')));
   if (text === undefined) return undefined;
-  const source: unknown = JSON.parse(text);
+  let source: unknown;
+  try {
+    source = JSON.parse(text);
+  } catch {
+    // 解析の例外は本文の一部を引用するので、呼び出し側のログへ渡さない
+    throw new ReportError('報告の記録を解析できません');
+  }
   if (!isChange(source)) throw new ReportError('報告の記録の形が正しくありません');
   return source.events
     .filter((event) => event.id.startsWith('chat:'))

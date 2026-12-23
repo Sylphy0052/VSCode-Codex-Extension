@@ -364,7 +364,7 @@ describe('MissionControlViewManager（Issue #2136）', () => {
         historyOpen: async () => undefined,
         relations: async () => ({ parents: [], children: [] }),
         lineageSources: {
-          notes: async () => [],
+          notes: async () => ({ entries: [], unreadable: new Set() }),
           readNote: async () => undefined,
           snapshot: async () => undefined,
           transcript,

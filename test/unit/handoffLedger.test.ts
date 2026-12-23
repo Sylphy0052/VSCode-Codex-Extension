@@ -215,6 +215,23 @@ describe('HandoffLedger', () => {
     expect(saved.entries).toHaveLength(1);
   });
 
+  it('残っているのに読めない申し送りは会話IDを返し、1回だけ警告する', async () => {
+    await put('a-2026-11-25T00-00-00-000.md', handoffText({ sessionId: 'a' }));
+    // フォルダーをファイルとして読むと、権限の有無によらず読み取りに失敗する
+    const broken = join(handoffDir, 'b-2026-11-25T00-00-00-000.md');
+    await mkdir(broken);
+    const warnings: string[] = [];
+    const ledger = new HandoffLedger(handoffDir, indexPath, { warn: (m) => warnings.push(m) });
+    await ledger.refresh();
+    await ledger.refresh();
+    expect(ledger.list().map((e) => e.sessionId)).toEqual(['a']);
+    expect([...ledger.unreadableSessions()]).toEqual(['b']);
+    expect(warnings).toEqual([expect.stringContaining('申し送りを読めませんでした')]);
+    await rm(broken, { recursive: true });
+    await ledger.refresh();
+    expect(ledger.unreadableSessions().size).toBe(0);
+  });
+
   it('索引に細工した名前が載っていてもパスを組まない', async () => {
     await put('a-2026-11-25T00-00-00-000.md', handoffText({ sessionId: 'a' }));
     await new HandoffLedger(handoffDir, indexPath).refresh();

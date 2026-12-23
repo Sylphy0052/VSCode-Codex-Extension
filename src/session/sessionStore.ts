@@ -691,6 +691,18 @@ export class SessionStore {
   }
 
   /**
+   * `resolveRolloutPath`と同じ場所を返す。読めないプロファイルがあって見つからないときは、
+   * 「無い」と言い切れないので例外にする（系列の年表、Issue #2742）。
+   */
+  async resolveRolloutPathOrThrow(sessionId: string): Promise<string | undefined> {
+    const { found, failed } = await this.locateOne(sessionId);
+    if (found === undefined && failed) {
+      throw new Error('会話記録を探せません。読めないプロファイルがあります');
+    }
+    return found?.location.filePath;
+  }
+
+  /**
    * 会話の持ち主のプロファイルID（Issue #2427）。既定のホームにあれば、またはどこにも無ければ
    * `undefined`。登録が消えたプロファイルのディレクトリにあるときも、そのIDを返す（呼び出し側が
    * 登録を確かめ、既定で開かずに断る）。一覧で分かった結果を先に見て、探索を省く。
