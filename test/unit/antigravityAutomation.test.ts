@@ -235,6 +235,8 @@ it('自動がオフでも手動で抜粋を確認でき、新規送信後は古�
   expect(manual.confirm).toBe(true);
   expect(manual.text).toContain('依頼');
   expect(manual.text).toContain('結果');
+  // Antigravityは依頼の範囲を照合しないため、終わっていたら止まるよう文で頼む（Issue #2735）
+  expect(manual.text).toContain('止まってください');
   expect(manual.isCurrent()).toBe(true);
   auto.begin('別件', false);
   expect(manual.isCurrent()).toBe(false);

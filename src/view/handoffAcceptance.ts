@@ -78,9 +78,16 @@ export function withHandoffAcceptance(
   return `${text}\n${buildHandoffAcceptanceInstruction(handoffId, withChecklist)}`;
 }
 
+/**
+ * 自動引き継ぎの指示へ添える、止まる条件（Issue #2735）。依頼が終わった後に、引き継ぎ先が別の
+ * 作業を始めないようにする。
+ */
+export const AUTO_HANDOFF_STOP_NOTE =
+  '続けるのは、利用者が頼んだ作業の残りだけ。頼まれた作業が終わったら、次のIssueや別の作業を始めず、結果を報告して止まる。';
+
 /** 自動では受領行だけ求め、履歴や進捗の再掲を省く。 */
 export function withAutoHandoffAcceptance(text: string, handoffId: string): string {
-  return `${text}\n確認後、次の1行を単独で書いて続ける。\n${HANDOFF_ACCEPTED_TOKEN} ${handoffId}`;
+  return `${text}\n${AUTO_HANDOFF_STOP_NOTE}\n確認後、次の1行を単独で書いて続ける。\n${HANDOFF_ACCEPTED_TOKEN} ${handoffId}`;
 }
 
 const ACCEPTED_LINE = new RegExp(`^\\s*${HANDOFF_ACCEPTED_TOKEN}\\s+(\\S+)\\s*$`, 'gmu');

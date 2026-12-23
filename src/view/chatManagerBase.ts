@@ -1522,6 +1522,9 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   /** 引き継ぎを準備している最中のentry。手動と自動で共用し、二重起動を止める。 */
   protected readonly handoffPreparing = new Set<TPanel>();
 
+  /** 引き継ぎの準備中に自動圧縮が走ったentry。準備を取りやめた後の判定で契機に数える（Issue #2735）。 */
+  protected readonly compactedWhilePreparing = new WeakSet<TPanel>();
+
   /** 登録時のcwdとセッションの同一性はホスト内だけで照合する。 */
   gitSession(threadId: string):
     | {

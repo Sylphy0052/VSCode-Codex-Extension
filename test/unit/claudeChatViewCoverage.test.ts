@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatState } from '../../src/appserver/chatState';
 import type { ClaudeSessionStore } from '../../src/claude/sessionStore';
 import {
   ClaudeStreamSession,
@@ -25,6 +26,7 @@ import { selectSkill } from '../../src/reflex/skillSelect';
 import { planGoalDraft } from '../../src/view/goalDraftFactory';
 import { prepareWebGptDiscussion } from '../../src/view/webGptDiscussionCommand';
 import { judgeHandoffBoundary } from '../../src/view/handoffBoundaryReflex';
+import { passesHandoffGoalGuard } from '../../src/view/handoffGoalGuard';
 import { probeSafeBoundary } from '../../src/view/handoffModelChoice';
 import {
   approveSecondOpinionHandoff,
@@ -82,6 +84,11 @@ vi.mock('../../src/view/secondOpinionCommand', async (importOriginal) => ({
 vi.mock('../../src/view/handoffBoundaryReflex', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/view/handoffBoundaryReflex')>()),
   judgeHandoffBoundary: vi.fn(),
+}));
+// 依頼の範囲の照合（Issue #2735）も実CLIを起動する。既定は通す
+vi.mock('../../src/view/handoffGoalGuard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/view/handoffGoalGuard')>()),
+  passesHandoffGoalGuard: vi.fn(async () => true),
 }));
 vi.mock('../../src/view/handoffModelChoice', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/view/handoffModelChoice')>()),
@@ -2539,6 +2546,182 @@ describe('引き継ぎの失敗系と後始末', () => {
   beforeEach(() => {
     // 引き継ぎ先のレベル判定は実CLIを起動するため切る。確認ダイアログも既定の自動承認に任せる
     __mock.setConfig('agent', { 'autoHandoff.router': false });
+  });
+
+  describe('依頼の範囲の照合（Issue #2735）', () => {
+    const guard = vi.mocked(passesHandoffGoalGuard);
+    type Internals = {
+      panels: Map<string, { taskManaged: boolean; handoffDelegate?: unknown }>;
+      requestHandoff(entry: unknown, trigger: { kind: string }): Promise<void>;
+      conversationInferenceOf(entry: unknown): 'local' | 'cloud';
+    };
+
+    /** 自動引き継ぎをONにしたタブを1枚開き、引き継ぎを直接始められるようにする。 */
+    async function setup(store: ClaudeSessionStore = handoffStore()) {
+      guard.mockReset();
+      guard.mockResolvedValue(true);
+      const { sessions } = stubStartCapturing();
+      vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
+      const manager = createManager({ store });
+      const id = await openSession(manager);
+      await manager.simulateWebviewMessage(id, { type: 'autoHandoff', on: true });
+      const internals = manager as unknown as Internals;
+      const entry = internals.panels.get(id)!;
+      const request = (kind: string): Promise<void> => internals.requestHandoff(entry, { kind });
+      const localEvents = (): string[] =>
+        sessions[0]!
+          .getState()
+          .items.map((i) => i.detail)
+          .filter((text) => text.includes('自動引き継ぎ'));
+      return { manager, internals, entry, request, localEvents, sessions };
+    }
+
+    it('通らなければ、開始を知らせず新しいタブも開かない', async () => {
+      const { request, localEvents } = await setup();
+      guard.mockImplementationOnce(async (input) => {
+        input.note('自動引き継ぎを始めずに止まりました');
+        return false;
+      });
+
+      await request('compactBoundary');
+
+      expect(guard.mock.calls[0]?.[0]).toMatchObject({
+        provider: 'claude',
+        trigger: { kind: 'compactBoundary' },
+      });
+      expect(localEvents()).toEqual(['自動引き継ぎを始めずに止まりました']);
+      expect(__mock.createdPanels).toHaveLength(1);
+    });
+
+    it.each([
+      ['止めたターンでは始めず、次のターンが終われば判定し直す', false],
+      ['照合を待つ間に終わったターンも、改めて判定する', true],
+    ])('%s', async (_name, finishWhileWaiting) => {
+      const { sessions } = await setup();
+      const session = sessions[0]!;
+      const finishTurn = async (n: number): Promise<void> => {
+        session.receive(
+          userLine(`u${n}`, '進めて') +
+            assistantTextLine(`a${n}`, `${n}つ目が終わりました`) +
+            resultLine,
+        );
+        (session as unknown as { update(next: unknown): void }).update({
+          ...session.getState(),
+          context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+        });
+        await flush();
+      };
+      let release: (passed: boolean) => void = () => undefined;
+      guard.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+      session.receive(initLine('s1'));
+
+      await finishTurn(1);
+      expect(guard).toHaveBeenCalledTimes(1);
+      if (finishWhileWaiting) {
+        await finishTurn(2);
+        expect(guard).toHaveBeenCalledTimes(1);
+      }
+      release(false);
+      await flush();
+      if (!finishWhileWaiting) {
+        session.noteLocalEvent('other', '別の更新');
+        await flush();
+        expect(guard).toHaveBeenCalledTimes(1);
+        await finishTurn(2);
+      }
+      expect(guard).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(__mock.createdPanels).toHaveLength(2));
+    });
+
+    /** 1ターンを終わらせてから、状態を直接書き換える。 */
+    const finishTurnWithState = async (
+      session: ClaudeStreamSession,
+      change: (state: ChatState) => Partial<ChatState>,
+    ): Promise<void> => {
+      session.receive(userLine('u9', '進めて') + assistantTextLine('a9', '終わりました'));
+      session.receive(resultLine);
+      (session as unknown as { update(next: unknown): void }).update({
+        ...session.getState(),
+        ...change(session.getState()),
+      });
+      await flush();
+    };
+
+    it('照合を待つ間に走った自動圧縮も、止めた後の判定で契機に数える', async () => {
+      const { request, sessions } = await setup();
+      const session = sessions[0]!;
+      session.receive(initLine('s1'));
+      let release: (passed: boolean) => void = () => undefined;
+      guard.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+      const first = request('threshold');
+      await finishTurnWithState(session, (state) => ({
+        items: [...state.items, { ...state.items[0]!, id: 'c1', kind: 'contextCompaction' }],
+      }));
+
+      release(false);
+      await first;
+      await flush();
+
+      expect(guard).toHaveBeenCalledTimes(2);
+      expect(guard.mock.calls[1]?.[0].trigger).toMatchObject({ kind: 'compactBoundary' });
+    });
+
+    it('照合を通った後の準備が失敗したら、準備中に終わったターンでは始め直さない', async () => {
+      let fail: (reason: Error) => void = () => undefined;
+      const resolveTranscriptPath = vi.fn(
+        () => new Promise<string>((_resolve, reject) => (fail = reject)),
+      );
+      const { request, sessions } = await setup(fakeStore({ resolveTranscriptPath }));
+      const session = sessions[0]!;
+      session.receive(initLine('s1'));
+      const first = request('threshold');
+      await vi.waitFor(() => expect(resolveTranscriptPath).toHaveBeenCalled());
+      await finishTurnWithState(session, () => ({
+        context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+      }));
+
+      fail(new Error('disk error'));
+      await first;
+      await flush();
+
+      expect(guard).toHaveBeenCalledTimes(1);
+    });
+
+    it('通れば、開始を知らせて新しいタブを開く', async () => {
+      const { request, localEvents } = await setup();
+      await request('compactBoundary');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(localEvents()[0]).toContain('自動引き継ぎを開始しました');
+      expect(__mock.createdPanels).toHaveLength(2);
+    });
+
+    it('手動の引き継ぎは照合しない', async () => {
+      const { request } = await setup();
+      await request('manual');
+      expect(guard).not.toHaveBeenCalled();
+      expect(__mock.createdPanels).toHaveLength(2);
+    });
+
+    it.each(['設定OFF', 'タスク用', '委譲先あり', 'ローカル推論'])(
+      '%sなら照合しない',
+      async (scenario) => {
+        const { request, entry, internals } = await setup();
+        if (scenario === '設定OFF') {
+          __mock.setConfig('agent', {
+            'autoHandoff.router': false,
+            'autoHandoff.goalGuard': false,
+          });
+        } else if (scenario === 'タスク用') {
+          entry.taskManaged = true;
+        } else if (scenario === '委譲先あり') {
+          entry.handoffDelegate = async () => true;
+        } else {
+          internals.conversationInferenceOf = () => 'local';
+        }
+        await request('compactBoundary');
+        expect(guard).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('ポインタの置き場所が渡されていなければ、新しいタブを開かずに警告する', async () => {

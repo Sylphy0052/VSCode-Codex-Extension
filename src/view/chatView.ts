@@ -125,6 +125,7 @@ import {
   readAutoHandoffOnAssistantSuggestion,
   readAutoHandoffOnHandoffPrompt,
   readAutoHandoffBoundaryAction,
+  readAutoHandoffGoalGuard,
   readAutoHandoffOnMilestone,
   readAutoHandoffReflexConfig,
   readHandoffAcceptanceThreshold,
@@ -163,6 +164,7 @@ import { lastAgentMessage } from '../loop/loopEngineering';
 import { createLoopDoneCheckConfig, describeLoopDoneCheck } from '../loop/loopDoneCheck';
 import type { LoopDoneCheckConfig } from '../loop/loopDoneCheck';
 import { pushTurnSignature, detectStalledLoop } from '../loop/stallDetector';
+import { LIMIT_AUTO_RESUME_INSTRUCTION } from '../chat/chatPrompts';
 import { AutoReplyAgent, autoReplyAgentCloseReasonFor } from '../chat/autoReplyAgent';
 import {
   AUTO_REPLY_ACTIVITY,
@@ -303,6 +305,7 @@ import {
   judgeHandoffBoundary,
   type HandoffReflexSettings,
 } from './handoffBoundaryReflex';
+import { passesHandoffGoalGuard } from './handoffGoalGuard';
 import { findOpenQuestionId, hasPendingRequest, lastAnswerId } from './unansweredQuestion';
 import { createHandoffAcceptanceJudge } from './handoffAcceptanceReflex';
 import {
@@ -401,7 +404,6 @@ import {
 import { LimitAutoResume } from './limitAutoResume';
 
 const VIEW_TYPE = 'codex.chat';
-const LIMIT_AUTO_RESUME_INSTRUCTION = '前回の作業を続けて。現在の状態を確認してから再開して。';
 /** Mission Controlから閉じる前の`turn/interrupt`の応答を待つ上限（Issue #2149の1）。 */
 const CLOSE_INTERRUPT_TIMEOUT_MS = 5_000;
 /** 重複の確認のために他のプロファイルのアカウントを読む期限。通常の応答は数秒で返る。 */
@@ -2580,18 +2582,28 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     this.handoffPreparing.add(entry);
+    this.compactedWhilePreparing.delete(entry);
     if (!manual) {
       entry.autoHandoffStarted = true;
     }
     let outcome: HandoffOutcome = 'failed';
+    // 照合で止めたときは、照合した時点のターンを控える。待つ間に終わったターンは判定し直す
+    let stoppedTurnSeq: number | undefined = entry.session.getState().turnCompletionSeq;
     try {
-      if (!manual) {
-        entry.session.noteLocalEvent(
-          `autoHandoff:${Date.now()}`,
-          '自動引き継ぎを開始しました。新しいセッションへ引き継ぎます',
-        );
+      if (
+        manual ||
+        !this.needsGoalGuard(entry) ||
+        (await this.passesGoalGuard(entry, threadId, trigger))
+      ) {
+        if (!manual) {
+          entry.session.noteLocalEvent(
+            `autoHandoff:${Date.now()}`,
+            '自動引き継ぎを開始しました。新しいセッションへ引き継ぎます',
+          );
+        }
+        stoppedTurnSeq = undefined;
+        outcome = await this.startHandoff(entry, threadId, trigger, manual, preassessed);
       }
-      outcome = await this.startHandoff(entry, threadId, trigger, manual, preassessed);
     } catch (e) {
       const message = `引き継ぎが例外で止まりました: ${errorMessage(e)}`;
       this.log.warn(message);
@@ -2604,12 +2616,64 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (!manual && outcome === 'failed') {
       entry.autoHandoffStarted = false;
       // 準備中に別のターンが終わっていることがあるため、試した時点ではなく今のターンを控える
-      entry.autoHandoffFailedTurnSeq = entry.session.getState().turnCompletionSeq;
+      entry.autoHandoffFailedTurnSeq = stoppedTurnSeq ?? entry.session.getState().turnCompletionSeq;
       if (entry.disposed) {
         return;
       }
-      this.log.info('自動引き継ぎに失敗したため、次のターンが終わってから判定し直します');
+      const latest = entry.session.getState();
+      if (latest.turnCompletionSeq !== entry.autoHandoffFailedTurnSeq) {
+        // 照合を待つ間に終わったターンの通知は、準備中のため見送られている。ここで判定する
+        this.maybeAutoHandoff(entry, latest, this.compactedWhilePreparing.has(entry));
+        return;
+      }
+      this.log.info('自動引き継ぎをしなかったため、次のターンが終わってから判定し直します');
     }
+  }
+
+  /** 引き継ぐ前に依頼の範囲を照合するか（`claudeChatView.ts`の同名メソッドと同じ）。 */
+  private needsGoalGuard(entry: ChatPanel): boolean {
+    return (
+      readAutoHandoffGoalGuard() &&
+      !entry.taskManaged &&
+      entry.handoffDelegate === undefined &&
+      this.conversationInferenceOf(entry) !== 'local'
+    );
+  }
+
+  private passesGoalGuard(
+    entry: ChatPanel,
+    threadId: string,
+    trigger: HandoffTrigger,
+  ): Promise<boolean> {
+    return passesHandoffGoalGuard({
+      provider: 'codex',
+      storageDir: this.globalStorageDir,
+      sessionId: threadId,
+      trigger,
+      nextPrompt: buildMilestonePrompt({
+        trigger,
+        cwd: entry.cwd,
+        createdReferences: extractCreatedReferences(entry.session.getState().items),
+      }),
+      loopRequest: entry.loop.requestText,
+      instructions: [readChatTurnSummaryConfig().instruction, readChatProsConsConfig().instruction],
+      deps: reflexJudgeDeps(
+        'codex',
+        this.conversationInferenceOf(entry),
+        readConfig().executablePath,
+        (message) => entry.trace.warn(message),
+        undefined,
+      ),
+      resolveTranscriptPath: async () =>
+        this.store === undefined
+          ? undefined
+          : resolveWithRetry(() => this.store!.resolveHandoffRolloutPath(threadId), 10, 500),
+      getState: () => entry.session.getState(),
+      isDisposed: () => entry.disposed,
+      continuesByItself: () => entry.loop.running || entry.session.getState().autoReply,
+      trace: entry.trace,
+      note: (text) => entry.session.noteLocalEvent(`autoHandoffGoal:${Date.now()}`, text),
+    });
   }
 
   /** 区切りの契機で提案だけで止める（`claudeChatView.ts`の同名メソッドと同じ）。 */
@@ -3311,11 +3375,19 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 判定の中身はClaude Code側の `maybeAutoHandoff` と同じ（`handoff.ts`の
    * `decideAutoHandoff`）。
    */
-  private maybeAutoHandoff(entry: ChatPanel, state: ChatState): void {
+  private maybeAutoHandoff(
+    entry: ChatPanel,
+    state: ChatState,
+    /** 引き継ぎの準備中に走り、まだ判定していない自動圧縮があるか。 */
+    missedCompaction = false,
+  ): void {
     const advance = advanceCompactionCount(entry.lastCompactionCount, countCompactions(state));
     entry.lastCompactionCount = advance.lastCompactionCount;
     // 拡張がしきい値で要求した圧縮は「自動圧縮が走った」契機に数えない（Issue #2417）
-    const compacted = this.absorbRequestedCompaction(entry, advance.compacted);
+    const compacted = this.absorbRequestedCompaction(entry, advance.compacted) || missedCompaction;
+    if (compacted && this.handoffPreparing.has(entry)) {
+      this.compactedWhilePreparing.add(entry);
+    }
 
     if (entry.disposed) {
       return;
