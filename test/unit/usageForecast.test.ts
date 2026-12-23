@@ -278,6 +278,39 @@ describe('forecastUsage: 予測時点より後の記録', () => {
     const prepared = prepareForecast([...baseline, ...later], OPTIONS);
     expect(prepared.forecast(TARGET)).toEqual(before);
   });
+
+  it('Antigravityの記録でも予測を出し、後の日時の大きな記録を足しても変わらない（Issue #2719）', () => {
+    const agy = { cli: 'antigravity', account: 'agy-default', model: 'qwen3:1.7b' } as const;
+    const target: ForecastTarget = {
+      cli: agy.cli,
+      account: agy.account,
+      conversation: 'agy-target',
+    };
+    const baseline = [
+      ...REMAINING.flatMap((r, i) => pastCase(`agy-p${String(i)}`, r, agy)),
+      ...conv({ ...agy, conversation: 'agy-target', end: ASOF - 10 * MIN, turns: [100, 100] }),
+    ];
+    const before = forecastUsage(baseline, target, OPTIONS);
+    // 実績200。残り[100..500]の四分位は200・300・400。agyは費用を返さないので単価不明
+    expect(before).toMatchObject({
+      k: 2,
+      actualTokens: 200,
+      missingTurns: 0,
+      tokens: { kind: 'forecast', range: { q1: 400, median: 500, q3: 600 }, sampleSize: 5 },
+      cost: { kind: 'noPrice' },
+    });
+
+    const later = [
+      ...conv({
+        ...agy,
+        conversation: 'agy-target',
+        end: ASOF + 2 * HOUR,
+        turns: [1e9],
+      }).map((r) => ({ ...r, turnId: 'later-target' })),
+      ...pastCase('agy-new', 1e9, { ...agy, end: ASOF + 4 * HOUR }),
+    ];
+    expect(forecastUsage([...baseline, ...later], target, OPTIONS)).toEqual(before);
+  });
 });
 
 describe('forecastUsage: 費用', () => {
@@ -431,7 +464,7 @@ describe('forecastUsage: 費用', () => {
 });
 
 describe('forecastUsage: 利用量を取れない・欠測と暫定値', () => {
-  it('全部欠測（Antigravity）なら、トークンも費用も「利用量を取れない」で、欠測のターン数を返す', () => {
+  it('全部欠測（失敗や中断だけの会話）なら、トークンも費用も「利用量を取れない」で、欠測のターン数を返す', () => {
     const turns = conv({
       cli: 'antigravity',
       conversation: 'agy',

@@ -52,7 +52,7 @@ export type TokenEstimate =
   | { kind: 'forecast'; range: ForecastRange; sampleSize: number }
   /** 事例が`MIN_FORECAST_SAMPLES`件に満たない。 */
   | { kind: 'insufficient'; sampleSize: number }
-  /** 利用量を1件も取れていない（全部欠測。Antigravityなど）。 */
+  /** 利用量を1件も取れていない（全部のターンが失敗や中断で欠測）。 */
   | { kind: 'noUsage' };
 
 export type CostEstimate =
