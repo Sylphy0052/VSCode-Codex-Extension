@@ -36,11 +36,9 @@ function startWatcher(): ChildProcess {
   return watcher;
 }
 
-/** シェルを通さず、引数を分けて起動する。Windowsでは呼ばない（見張りの`/bin/sh`が無い）。 */
-export function spawnDevServer(command: DevCommand, cwd: string): ChildProcess {
-  // サーバーだけが動いている時間を短くするため、先に起動する
-  const watcher = startWatcher();
-  const server = spawn(command.executable, [...command.args], {
+/** シェルを通さず、引数を分けて起動する。 */
+function startServer(command: DevCommand, cwd: string): ChildProcess {
+  return spawn(command.executable, [...command.args], {
     cwd,
     env: devServerEnv(process.env, command.port),
     // 標準入力が閉じると終わるツールがあるので、開いたまま持つ
@@ -48,10 +46,19 @@ export function spawnDevServer(command: DevCommand, cwd: string): ChildProcess {
     // 子孫までまとめて止められるよう、独立したグループにする
     detached: true,
   });
-  if (server.pid === undefined) {
-    watcher.kill('SIGKILL');
-    return server;
+}
+
+/** 開発サーバーを見張りと一緒に起動する。Windowsでは呼ばない（見張りの`/bin/sh`が無い）。 */
+export function spawnDevServer(command: DevCommand, cwd: string): ChildProcess {
+  // サーバーだけが動いている時間を短くするため、先に起動する
+  const watcher = startWatcher();
+  let server: ChildProcess | undefined;
+  try {
+    server = startServer(command, cwd);
+  } finally {
+    if (server?.pid === undefined) watcher.kill('SIGKILL');
   }
+  if (server.pid === undefined) return server;
   watcher.stdin?.write(`${String(server.pid)}\n`);
   // 番号が別のグループに使い回される前に終わらせる
   server.once('exit', () => watcher.kill('SIGKILL'));
