@@ -29,6 +29,8 @@ export type ChildLinks = ReadonlyMap<string, ChildLink>;
 export const NO_CHILD_LINKS: ChildLinks = new Map();
 
 const MAX_FILE_BYTES = 1024 * 1024;
+/** 1回の読み取りで新しく読む量の上限（文字数）。 */
+const MAX_TOTAL_CHARS = 16 * 1024 * 1024;
 const MAX_CHILDREN = 100;
 const MAX_MESSAGES = 500;
 const JSON_SUFFIX = '.json';
@@ -46,20 +48,30 @@ interface Message {
 }
 
 type ReadPorts = FileSystemPort &
-  Required<Pick<FileSystemPort, 'listDirectory' | 'realPath' | 'fileInfo'>>;
+  Required<Pick<FileSystemPort, 'listDirectory' | 'realPath' | 'readRegularFile'>>;
+
+/** 1回の読み取りで、あと何文字読めるか。 */
+interface Budget {
+  left: number;
+}
 
 function canRead(fs: FileSystemPort): fs is ReadPorts {
-  return fs.listDirectory !== undefined && fs.realPath !== undefined && fs.fileInfo !== undefined;
+  return (
+    fs.listDirectory !== undefined && fs.realPath !== undefined && fs.readRegularFile !== undefined
+  );
 }
 
 export class AntigravityChildRecords {
   /** 連絡は書かれた後に変わらないので、読めたものは読み直さない。 */
   private readonly messages = new Map<string, Message>();
+  private hasWarned = false;
 
   constructor(
     private readonly fs: FileSystemPort,
     /** agyが使うHOME。ローカルの会話では隔離HOME。 */
     private readonly home: string,
+    /** 結び付けられない子があることを、1回だけ知らせる。agyの記録の形が変わると起きる。 */
+    private readonly warn: (message: string) => void = () => undefined,
   ) {}
 
   /** 親の会話の子を、起動の呼出しごとに返す。記録が無ければ空。 */
@@ -68,13 +80,23 @@ export class AntigravityChildRecords {
     if (!isConversationId(parentId) || !canRead(fs)) return NO_CHILD_LINKS;
     const brain = await fs.realPath(join(this.home, '.gemini', 'antigravity-cli', 'brain'));
     if (brain === undefined) return NO_CHILD_LINKS;
-    const children = await namesIn(fs, folderOf(brain, parentId, 'subagents'), MAX_CHILDREN);
+    const children = await namesIn(fs, folderOf(brain, parentId, 'subagents'));
     if (children.length === 0) return NO_CHILD_LINKS;
-    const notices = await this.readMessages(fs, folderOf(brain, parentId, 'messages'));
-    const links = await Promise.all(
-      children.map((childId) => this.linkOf(fs, brain, parentId, childId, notices)),
-    );
-    return new Map(links.filter((link) => link !== undefined));
+    const budget: Budget = { left: MAX_TOTAL_CHARS };
+    const notices = await this.readMessages(fs, folderOf(brain, parentId, 'messages'), budget);
+    const links = new Map<string, ChildLink>();
+    // 開くファイルが一度に増えすぎないよう、順に読む
+    for (const childId of notices === undefined ? [] : children.slice(0, MAX_CHILDREN)) {
+      const link = await this.linkOf(fs, brain, parentId, childId, notices ?? [], budget);
+      if (link !== undefined) links.set(...link);
+    }
+    if (links.size < children.length && !this.hasWarned) {
+      this.hasWarned = true;
+      this.warn(
+        `Antigravityの子${children.length}件のうち${children.length - links.size}件を、記録から起動と結び付けられませんでした`,
+      );
+    }
+    return links;
   }
 
   private async linkOf(
@@ -83,12 +105,13 @@ export class AntigravityChildRecords {
     parentId: string,
     childId: string,
     notices: readonly Message[],
+    budget: Budget,
   ): Promise<[string, ChildLink] | undefined> {
-    const received = await this.readMessages(fs, folderOf(brain, childId, 'messages'));
+    const received = await this.readMessages(fs, folderOf(brain, childId, 'messages'), budget);
     const launch = received
-      .filter((m) => m.sender === parentId && m.toolCallId !== '')
+      ?.filter((m) => m.sender === parentId && m.toolCallId !== '')
       .reduce<Message | undefined>((a, b) => (a === undefined || b.at < a.at ? b : a), undefined);
-    if (launch === undefined) return undefined;
+    if (received === undefined || launch === undefined) return undefined;
     const descriptor = await readJson(
       fs,
       join(folderOf(brain, parentId, 'subagents'), childId + JSON_SUFFIX),
@@ -99,19 +122,28 @@ export class AntigravityChildRecords {
     ];
   }
 
-  private async readMessages(fs: ReadPorts, folder: string): Promise<Message[]> {
-    const names = await namesIn(fs, folder, MAX_MESSAGES);
-    const read = await Promise.all(
-      names.map(async (name) => {
-        const file = join(folder, name + JSON_SUFFIX);
-        const known = this.messages.get(file);
-        if (known !== undefined) return known;
-        const message = messageOf(await readJson(fs, file));
-        if (message !== undefined) this.messages.set(file, message);
-        return message;
-      }),
-    );
-    return read.filter((message) => message !== undefined);
+  /**
+   * 連絡をすべて読む。多すぎるときは`undefined`。名前は時刻の順ではないので、一部だけを読むと
+   * 起動や最後の連絡が抜け、状態を取り違える。
+   */
+  private async readMessages(
+    fs: ReadPorts,
+    folder: string,
+    budget: Budget,
+  ): Promise<Message[] | undefined> {
+    const names = await namesIn(fs, folder);
+    if (names.length > MAX_MESSAGES) return undefined;
+    const messages: Message[] = [];
+    for (const name of names) {
+      const file = join(folder, name + JSON_SUFFIX);
+      const known = this.messages.get(file);
+      if (known === undefined && budget.left <= 0) return undefined;
+      const message = known ?? messageOf(await readJson(fs, file, budget));
+      if (message === undefined) continue;
+      this.messages.set(file, message);
+      messages.push(message);
+    }
+    return messages;
   }
 }
 
@@ -149,22 +181,19 @@ function folderOf(brain: string, conversationId: string, name: string): string {
 }
 
 /** フォルダー直下の`<ID>.json`のID。フォルダーがほかの場所へのリンクなら読まない。 */
-async function namesIn(fs: ReadPorts, folder: string, max: number): Promise<string[]> {
+async function namesIn(fs: ReadPorts, folder: string): Promise<string[]> {
   if ((await fs.realPath(folder)) !== folder) return [];
   return ((await fs.listDirectory(folder)) ?? [])
     .filter((name) => name.endsWith(JSON_SUFFIX))
     .map((name) => name.slice(0, -JSON_SUFFIX.length))
     .filter(isConversationId)
-    .sort()
-    .slice(0, max);
+    .sort();
 }
 
-async function readJson(fs: ReadPorts, file: string): Promise<Fields | undefined> {
-  if ((await fs.realPath(file)) !== file) return undefined;
-  const info = await fs.fileInfo(file);
-  if (info === undefined || !info.isFile || info.size > MAX_FILE_BYTES) return undefined;
-  const text = await fs.readTextFile(file);
+async function readJson(fs: ReadPorts, file: string, budget?: Budget): Promise<Fields | undefined> {
+  const text = await fs.readRegularFile(file, MAX_FILE_BYTES);
   if (text === undefined) return undefined;
+  if (budget !== undefined) budget.left -= text.length;
   try {
     return record(JSON.parse(text));
   } catch {

@@ -1311,6 +1311,10 @@ class Chat implements ActiveComposerTarget {
     await (result === undefined ? prepared.onFailed() : prepared.onSent('sent'));
   }
 
+  private childRecordsIn(home: string): AntigravityChildRecords {
+    return new AntigravityChildRecords(nodeFileSystem, home, (m) => this.manager.log.warn(m));
+  }
+
   /** 会話詳細に出すやり取り（Issue #2712）。 */
   async turnSource(): Promise<AntigravityTurnSource> {
     check(this.cwd);
@@ -1587,7 +1591,7 @@ class Chat implements ActiveComposerTarget {
   private readonly restoreTrack = new AntigravityRestoreTrack();
   /** 会話詳細に出すやり取りと、ツールの時間（Issue #2712）。 */
   private readonly turnLog = new AntigravityTurnLog();
-  private childRecords = new AntigravityChildRecords(nodeFileSystem, homedir());
+  private childRecords = this.childRecordsIn(homedir());
   private checkpoints: WorkspaceCheckpoints | undefined;
   private queueId = 0;
   /**
@@ -2352,7 +2356,7 @@ class Chat implements ActiveComposerTarget {
         runtime = await sessions.start(local, file, (message, canResume) =>
           current?.dispose(describeLocalFailure(message, canResume)),
         );
-        this.childRecords = new AntigravityChildRecords(nodeFileSystem, runtime.homeDir);
+        this.childRecords = this.childRecordsIn(runtime.homeDir);
         if (runtime.warning !== undefined) {
           this.manager.log.warn(`${runtime.warning}。先に写した${runtime.version}で動かします`);
         }

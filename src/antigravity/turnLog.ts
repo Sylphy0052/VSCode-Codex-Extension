@@ -277,7 +277,7 @@ function toolItem(previous: ChatItem, update: Fields, status: string | undefined
     : reportedKind === ''
       ? previous.kind
       : (ITEM_KINDS.get(reportedKind) ?? OTHER_TOOL_KIND);
-  const role = isLaunch ? str(record(update.rawInput).Role) : '';
+  const role = isLaunch ? clip(str(record(update.rawInput).Role)) : '';
   const nextDiffs = diffs.length > 0 ? diffs : previous.diffs;
   return {
     ...previous,

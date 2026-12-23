@@ -58,6 +58,17 @@ describe('Antigravityの変更を拒否する会話（Issue #2636）', () => {
     expect(t.sent).toEqual(['依頼']);
   });
 
+  it('子の操作が本文の途中に届いても、結果の本文を捨てない（Issue #2713）', async () => {
+    const child = '00000002-0000-4000-8000-000000000000:call_1';
+    const t = setup((session) => {
+      session.observe(chunk('指摘'));
+      session.observe({ ...tool, toolCallId: child });
+      session.observe(chunk('なし'));
+      return done;
+    });
+    await expect(t.ask()).resolves.toMatchObject({ ok: true, text: '指摘なし' });
+  });
+
   it('承認の要求は許可の選択肢があっても断り、数える', () => {
     const { session } = setup(() => done);
     expect(session.deny(request)).toBe('no');

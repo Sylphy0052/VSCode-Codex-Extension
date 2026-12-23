@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import type { ExtensionContext } from 'vscode';
@@ -152,13 +155,13 @@ const goalPlan = {
 };
 
 /** ローカルの会話の記録先の代役。`stay`が真を返すIDの会話をローカルとして扱う。 */
-function fakeLocal(stay: (id: string) => boolean) {
+function fakeLocal(stay: (id: string) => boolean, homeDir = 'home') {
   return {
     mustStayLocal: stay,
     prepareExisting: async () => ({ ok: true }),
     start: async () => ({
       wrap: undefined,
-      homeDir: 'home',
+      homeDir,
       version: '1',
       close: async () => undefined,
     }),
@@ -218,6 +221,52 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
   }
   const tabId = (): string =>
     [...(chats as unknown as { tabs: Set<{ messagingId: string }> }).tabs][0]!.messagingId;
+
+  it('子の記録は、利用者のHOMEではなく会話の隔離HOMEから読む（Issue #2713）', async () => {
+    const [parent, child, launch] = [1, 2, 3].map(
+      (n) => `0000000${n}-0000-4000-8000-000000000000`,
+    ) as [string, string, string];
+    const home = await mkdtemp(join(await realpath(tmpdir()), 'agy-child-home-'));
+    const brain = join(home, '.gemini', 'antigravity-cli', 'brain');
+    const put = async (conversation: string, folder: string, name: string, value: object) => {
+      const target = join(brain, conversation, '.system_generated', folder);
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, `${name}.json`), JSON.stringify(value));
+    };
+    try {
+      await put(parent, 'subagents', child, {});
+      await put(child, 'messages', launch, {
+        sender: parent,
+        timestamp: '2026-12-23T00:00:00Z',
+        sourceMetadata: { tool: { toolCall: { id: launch } } },
+      });
+      bridge.request.mockImplementation(async (method: string) =>
+        method === 'session/new' ? { sessionId: parent, models: MODELS, modes: MODES } : {},
+      );
+      chats.local = fakeLocal(() => true, home) as unknown as NonNullable<
+        AntigravityChats['local']
+      >;
+      chats.open('test', { kind: 'new', local: { launch: LAUNCH } } as never);
+      panels()[0]?.receive({ type: 'ready' });
+      await vi.waitFor(() => expect(chats.hasOpenSession(parent)).toBe(true));
+      const { events } = bridge.acps[0] as { events: { update: (p: object) => void } };
+      events.update({
+        sessionId: parent,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: launch,
+          name: 'invoke_subagent',
+          status: 'in_progress',
+          rawInput: { Role: '調査' },
+        },
+      });
+      const [tab] = (chats as unknown as { tabs: Set<{ turnSource: () => Promise<unknown> }> })
+        .tabs;
+      expect(JSON.stringify(await tab?.turnSource())).toContain(child);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 
   describe('モデルの削除と推論サーバーの停止で使用中に数える会話（Issue #2434）', () => {
     it('推論先を持って始めた会話は、照合した接続先とモデルで、タブごとのIDで数える', async () => {

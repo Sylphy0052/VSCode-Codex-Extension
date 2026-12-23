@@ -104,7 +104,11 @@ export function AntigravityConversation(props: {
     if (current.isIdle !== isIdle || current.revision !== revision) refresh();
   }, [isIdle, revision, refresh]);
   useEffect(() => {
-    if (isIdle) return undefined;
+    if (isIdle) {
+      // 子を止めた記録は、応答が終わった後に書かれることがある（Issue #2713）
+      const last = setTimeout(refresh, REFRESH_MS);
+      return () => clearTimeout(last);
+    }
     const timer = setInterval(refresh, REFRESH_MS);
     return () => clearInterval(timer);
   }, [isIdle, refresh]);

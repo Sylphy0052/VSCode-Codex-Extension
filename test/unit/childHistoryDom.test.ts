@@ -17,7 +17,7 @@ const bundle = buildSync({
       const w = window;
       render(
         h(ChildActivitySummary, {
-          provider: 'claude',
+          provider: w.__provider,
           conversationKey: 'k1',
           turns: [
             { role: 'tool', text: '', truncated: false, title: 'ツール: Agent: 調査',
@@ -68,7 +68,7 @@ const older: ChildHistoryResult = {
 
 const wait = (ms = 80): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-function boot(replies: ChildHistoryResult[]) {
+function boot(replies: ChildHistoryResult[], provider = 'claude') {
   const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     url: 'https://mc.test/',
@@ -83,6 +83,7 @@ function boot(replies: ChildHistoryResult[]) {
       return { ok: true, childHistory: queue.shift() };
     },
   };
+  (window as unknown as Record<string, unknown>)['__provider'] = provider;
   window.eval(bundle ?? '');
   return { window, requests };
 }
@@ -291,5 +292,19 @@ describe('子の全文の画面（Issue #2438）', () => {
     release({ ok: true, childHistory: older });
     await wait();
     expect(texts(window)).toEqual(['本文m0', '本文m1', '本文m2', '本文m3']);
+  });
+});
+
+describe('取得できない操作の説明（Issue #2713）', () => {
+  it.each([
+    ['antigravity', true],
+    ['claude', false],
+    ['codex', false],
+  ])('%sの一覧に出すか: %s', async (provider, isShown) => {
+    const { window } = boot([], provider);
+    await wait();
+    const text = window.document.body.textContent ?? '';
+    expect(text).toContain('子の作業');
+    expect(text.includes('未取得')).toBe(isShown);
   });
 });

@@ -135,6 +135,13 @@ describe('子の作業の一覧', () => {
     expect(await statusesOf()).toEqual([[`agy-tool:${LAUNCH_A}`, 'unknown']]);
   });
 
+  it('対応の分からない起動と子の操作は、推測で結ばず別々に出す', async () => {
+    launch(LAUNCH_A, '調査');
+    operate('completed');
+    const ids = (await statusesOf()).map(([child]) => child);
+    expect(ids.sort()).toEqual([CHILD_A, `agy-tool:${LAUNCH_A}`].sort());
+  });
+
   it('起動そのものが失敗したら停止と出す', async () => {
     log.update(
       {
@@ -204,6 +211,15 @@ describe('子の記録の読み取り', () => {
       sourceMetadata: { tool: { toolCall: { id: launchId } } },
     });
   };
+  const addMessages = (conversation: string, count: number): Promise<void[]> =>
+    Promise.all(
+      Array.from({ length: count }, (_, n) =>
+        put(join(folder(conversation, 'messages'), `${id(1_000 + n)}.json`), {
+          sender: PARENT,
+          timestamp: at(30),
+        }),
+      ),
+    );
   const notifyIdle = (child: string, second: number): Promise<void> =>
     put(join(folder(PARENT, 'messages'), `${id(50)}.json`), {
       sender: 'system',
@@ -224,6 +240,57 @@ describe('子の記録の読み取り', () => {
     ]);
     await notifyIdle(CHILD_A, 20);
     expect(await read()).toContainEqual([LAUNCH_A, { childId: CHILD_A, state: 'idle' }]);
+  });
+
+  it('手を空けたという連絡は、名指しされた子だけに当てる', async () => {
+    await addChild(CHILD_A, LAUNCH_A);
+    await addChild(CHILD_B, LAUNCH_B);
+    await notifyIdle(CHILD_A, 20);
+    expect(await read()).toEqual([
+      [LAUNCH_A, { childId: CHILD_A, state: 'idle' }],
+      [LAUNCH_B, { childId: CHILD_B, state: 'active' }],
+    ]);
+  });
+
+  it('起動は、名前の順ではなく最も古い連絡から決める', async () => {
+    await addChild(CHILD_A, LAUNCH_A);
+    await put(join(folder(CHILD_A, 'messages'), `${id(39)}.json`), {
+      sender: PARENT,
+      timestamp: at(30),
+      sourceMetadata: { tool: { toolCall: { id: id(14) } } },
+    });
+    expect(await read()).toEqual([[LAUNCH_A, { childId: CHILD_A, state: 'active' }]]);
+  });
+
+  it('同じ読み手で読み直しても、後から届いた連絡を反映する', async () => {
+    const records = new AntigravityChildRecords(nodeFileSystem, home);
+    await addChild(CHILD_A, LAUNCH_A);
+    expect((await records.read(PARENT)).get(LAUNCH_A)?.state).toBe('active');
+    await notifyIdle(CHILD_A, 20);
+    expect((await records.read(PARENT)).get(LAUNCH_A)?.state).toBe('idle');
+    expect((await records.read(PARENT)).get(LAUNCH_A)?.state).toBe('idle');
+  });
+
+  it('連絡が500件を超える子は、一部だけで判断せず結び付けないで、1回だけ知らせる', async () => {
+    const warn = vi.fn();
+    const records = new AntigravityChildRecords(nodeFileSystem, home, warn);
+    await addChild(CHILD_A, LAUNCH_A);
+    await addMessages(CHILD_A, 499);
+    expect((await records.read(PARENT)).size).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+    await addMessages(CHILD_A, 500);
+    expect((await records.read(PARENT)).size).toBe(0);
+    await records.read(PARENT);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('連絡のファイルがほかの場所へのリンクなら読まない', async () => {
+    await addChild(CHILD_A, LAUNCH_A);
+    const file = join(folder(CHILD_A, 'messages'), `${id(40)}.json`);
+    const moved = join(home, 'moved.json');
+    await rename(file, moved);
+    await symlink(moved, file);
+    expect(await read()).toEqual([]);
   });
 
   it('手を空けた後に新しい連絡が届いた子は、終わったとみなさない', async () => {

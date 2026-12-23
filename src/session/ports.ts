@@ -118,6 +118,12 @@ export interface FileSystemPort {
    * 読めなければ`undefined`。
    */
   fileInfo?(target: string): Promise<{ isFile: boolean; size: number } | undefined>;
+  /**
+   * 通常のファイルを`maxBytes`まで読む（Issue #2713）。シンボリックリンクはたどらない。
+   * 確かめたファイルと読むファイルが入れ替わらないよう、開いた実体を確かめてから読む。
+   * 読めない・大きすぎるときは`undefined`。
+   */
+  readRegularFile?(target: string, maxBytes: number): Promise<string | undefined>;
 }
 
 /**
