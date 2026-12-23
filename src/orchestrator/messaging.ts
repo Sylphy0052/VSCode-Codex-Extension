@@ -1669,8 +1669,10 @@ export const START_WEBGPT_DISCUSSION_TOOL: McpToolDefinition = {
   name: 'start_webgpt_discussion',
   description:
     'この会話でWebGPT（ブラウザのChatGPT）との議論を始める。利用者が「WebGPTと議論して」と' +
-    '頼んだとき、または設計判断が割れて外部の意見が欲しいときに呼ぶ。呼ぶと利用者に議題・' +
-    '会話URL・送信上限の確認を求め、確定するまでこのツールは戻らない。結果が`accepted: true`なら' +
+    '頼んだとき、または設計判断が割れて外部の意見が欲しいときに呼ぶ。議題と送信上限が' +
+    '分かっているときは`topic`と`maxSends`を両方渡すこと（利用者の設定が許せば、確認なしで' +
+    '受け付ける）。欠けているか設定がオフなら、利用者に議題・会話URL・送信上限の確認を求め、' +
+    '確定するまでこのツールは戻らない。結果が`accepted: true`なら' +
     '**このターンをすぐ終えること**（ターンの終了後に拡張機能が議論の手順を送る）。' +
     '`accepted: false`なら`reason`を利用者へ伝え、議論は始まっていない。',
   inputSchema: {
