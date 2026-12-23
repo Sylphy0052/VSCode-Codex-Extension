@@ -11,19 +11,20 @@ export function devServerEnv(
 }
 
 /**
- * 拡張ホストが消えて標準入力が閉じたら、サーバーのグループを止める。全プロセスへSIGTERMが届いても、
- * 拡張ホストが消えるまで残る。
+ * 1行目でサーバーのグループを受け取り、拡張ホストが消えて標準入力が閉じたら止める。
+ * 全プロセスへSIGTERMが届いても、拡張ホストが消えるまで残る。
  */
-const WATCH = 'trap "" TERM INT HUP; read -r _ || kill -s KILL -- "-$1"';
+const WATCH = `trap "" TERM INT HUP
+read -r group && { read -r _ || kill -s KILL -- "-$group"; }`;
 
 /**
  * 拡張ホストが後始末をせずに終わっても、サーバーを残さないための見張り（Issue #2694）。
  *
  * サーバーをシェル経由で起動すると、環境変数の一部が消え、標準入力も取り合うので、別に起動する。
  */
-function watchHost(server: ChildProcess): void {
-  if (server.pid === undefined) return;
-  const watcher = spawn('/bin/sh', ['-c', WATCH, 'sh', String(server.pid)], {
+function startWatcher(): ChildProcess {
+  // ファイル記述子が足りないと`stdin`が無いので、`ChildProcess`として扱う
+  const watcher: ChildProcess = spawn('/bin/sh', ['-c', WATCH], {
     cwd: '/',
     env: {},
     stdio: ['pipe', 'ignore', 'ignore'],
@@ -31,13 +32,14 @@ function watchHost(server: ChildProcess): void {
   });
   // 見張りを起動できなくても、サーバーは使える
   watcher.on('error', () => undefined);
-  watcher.stdin.on('error', () => undefined);
-  // 番号が別のグループに使い回される前に終わらせる
-  server.once('exit', () => watcher.kill('SIGKILL'));
+  watcher.stdin?.on('error', () => undefined);
+  return watcher;
 }
 
 /** シェルを通さず、引数を分けて起動する。Windowsでは呼ばない（見張りの`/bin/sh`が無い）。 */
 export function spawnDevServer(command: DevCommand, cwd: string): ChildProcess {
+  // サーバーだけが動いている時間を短くするため、先に起動する
+  const watcher = startWatcher();
   const server = spawn(command.executable, [...command.args], {
     cwd,
     env: devServerEnv(process.env, command.port),
@@ -46,6 +48,12 @@ export function spawnDevServer(command: DevCommand, cwd: string): ChildProcess {
     // 子孫までまとめて止められるよう、独立したグループにする
     detached: true,
   });
-  watchHost(server);
+  if (server.pid === undefined) {
+    watcher.kill('SIGKILL');
+    return server;
+  }
+  watcher.stdin?.write(`${String(server.pid)}\n`);
+  // 番号が別のグループに使い回される前に終わらせる
+  server.once('exit', () => watcher.kill('SIGKILL'));
   return server;
 }

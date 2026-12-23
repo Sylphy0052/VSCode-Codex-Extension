@@ -186,6 +186,7 @@ describe.skipIf(process.platform === 'win32')('開発サーバーの見張り（
     });
     return spawn(process.execPath, ['-e', outputFiles[0]?.text ?? ''], {
       stdio: ['ignore', 'pipe', 'inherit'],
+      detached: true,
     });
   };
   const IGNORING_SERVER = `const s=require('node:net').createServer().listen(0,'127.0.0.1',()=>
@@ -217,7 +218,8 @@ describe.skipIf(process.platform === 'win32')('開発サーバーの見張り（
         }
         // 拡張ホストが動いている間は止めない
         expect(await probeLoopbackPort(port)).toBe(true);
-        host.kill('SIGKILL');
+        // 拡張ホストのグループごと止めても、見張りは残る
+        process.kill(-(host.pid ?? NaN), 'SIGKILL');
         await vi.waitFor(async () => expect(await probeLoopbackPort(port)).toBe(false), {
           timeout: 10_000,
         });
