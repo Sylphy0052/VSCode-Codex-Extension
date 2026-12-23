@@ -310,16 +310,15 @@ export async function pinVerifiedAgy(
     (candidate) => candidate.platform === platform,
   );
   const matched = await matchVerified(userFile, candidates);
+  // 写せなくても、先に写した確かめた版があればそれで動く（容量不足など）。無ければこの理由で断る
+  let copyFailure: string | undefined;
   if (matched !== undefined) {
     const dir = join(binDir, matched.version);
     if ((await readRecord(dir)) === undefined) {
       try {
         await copyPinned(userFile, dir, matched);
       } catch (error) {
-        return {
-          ok: false,
-          message: `確かめた版のAntigravity CLIを写せませんでした（${reasonOf(error)}）`,
-        };
+        copyFailure = `確かめた版のAntigravity CLIを写せませんでした（${reasonOf(error)}）`;
       }
     }
   }
@@ -340,6 +339,7 @@ export async function pinVerifiedAgy(
     }
     return { ok: true, file, version: candidate.version };
   }
+  if (copyFailure !== undefined) return { ok: false, message: copyFailure };
   const known = candidates.map((candidate) => candidate.version).join('、');
   return {
     ok: false,

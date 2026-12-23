@@ -94,3 +94,40 @@ describe('写した直後のsha256が確かめたファイルと合わないと�
     expect(retried).toEqual({ ok: true, file: join(binDir, '1.6.1', 'agy'), version: '1.6.1' });
   });
 });
+
+describe('新しい確かめた版を写せないとき', () => {
+  const entry = (version: string, content: string) => ({
+    version,
+    platform: 'linux-x64',
+    size: content.length,
+    sha256: createHash('sha256').update(content).digest('hex'),
+  });
+  const verified = [entry('1.6.1', 'v1'), entry('1.6.2', 'v2')];
+
+  it('先に写した確かめた版があれば、それで動く', async () => {
+    const dir = scratch();
+    const binDir = join(dir, 'bin');
+    const user = join(dir, 'agy-user');
+    writeFileSync(user, 'v1');
+    await pinVerifiedAgy(user, binDir, { verified, platform: 'linux-x64' });
+
+    writeFileSync(user, 'v2');
+    failures.writeFile = (path) => path.endsWith('record.json');
+    const result = await pinVerifiedAgy(user, binDir, { verified, platform: 'linux-x64' });
+    expect(result).toEqual({ ok: true, file: join(binDir, '1.6.1', 'agy'), version: '1.6.1' });
+    expect(readdirSync(binDir)).toEqual(['1.6.1']);
+  });
+
+  it('使える写しが無ければ、写せなかった理由を伝えて断る', async () => {
+    const dir = scratch();
+    const user = join(dir, 'agy-user');
+    writeFileSync(user, 'v2');
+    failures.writeFile = (path) => path.endsWith('record.json');
+    const result = await pinVerifiedAgy(user, join(dir, 'bin'), {
+      verified,
+      platform: 'linux-x64',
+    });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.message).toContain('ENOSPC');
+  });
+});
