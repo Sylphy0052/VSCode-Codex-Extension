@@ -1789,6 +1789,52 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect((panel as unknown as { disposed: boolean }).disposed).toBe(true);
     });
 
+    it('履歴を読み込んだだけでは自動引き継ぎを判定せず、ターンが終われば判定する（Issue #2690）', async () => {
+      __mock.setConfig('agent', { 'autoHandoff.enabled': true });
+      const { manager, connection } = createManager();
+      const internals = manager as unknown as {
+        maybeAutoHandoffAtSafeBoundary: unknown;
+        requestHandoff: unknown;
+        panels: Map<string, { session: ChatSession }>;
+      };
+      const atBoundary = vi.fn().mockResolvedValue(undefined);
+      const requestHandoff = vi.fn().mockResolvedValue(undefined);
+      internals.maybeAutoHandoffAtSafeBoundary = atBoundary;
+      internals.requestHandoff = requestHandoff;
+
+      const opening = manager.openThread('thread-old', '過去の会話', '/workspace/root', null);
+      await tick(30);
+      connection.resolveFirst('thread/resume', {
+        thread: {
+          id: 'thread-old',
+          turns: [
+            {
+              id: 'turn-0',
+              items: [
+                { type: 'userMessage', id: 'u0', content: [{ type: 'text', text: '過去の依頼' }] },
+                { type: 'agentMessage', id: 'a0', text: '過去の応答', phase: 'final_answer' },
+              ],
+            },
+          ],
+        },
+      });
+      await opening;
+      await tick(20);
+      const state = internals.panels.get('thread-old')!.session.getState();
+      expect(state.items.map((i) => i.kind)).toEqual(['userMessage', 'agentMessage']);
+      expect(state.autoHandoff).toBe(true);
+      expect(atBoundary).not.toHaveBeenCalled();
+      expect(requestHandoff).not.toHaveBeenCalled();
+
+      connection.notify('turn/started', { threadId: 'thread-old', turn: { id: 'turn-1' } });
+      connection.notify('turn/completed', {
+        threadId: 'thread-old',
+        turn: { id: 'turn-1', status: 'completed' },
+      });
+      await tick(20);
+      expect(atBoundary).toHaveBeenCalled();
+    });
+
     it('既に開いている会話のパネルは重ねず破棄する', async () => {
       const chat = await openChat();
       const panel = newPanel();

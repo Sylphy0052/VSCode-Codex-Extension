@@ -3063,6 +3063,63 @@ describe('自動引き継ぎ: 区切り待ちの契機（Reflex・分類器）',
     return { requestHandoff, manager, sessions, id };
   }
 
+  it.each([true, false])(
+    '復元しただけでは分類も引き継ぎも始めず、ターンが終われば始める（Issue #2690、Reflex=%s）',
+    async (reflex) => {
+      vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict());
+      vi.mocked(probeSafeBoundary).mockResolvedValue(
+        probeOf({ profileChanged: true, profileDiffers: true }),
+      );
+      __mock.setConfig('agent', {
+        'chat.reflex.enabled': reflex,
+        'autoHandoff.enabled': true,
+        'autoHandoff.router': true,
+        'autoHandoff.onProfileChange': true,
+      });
+      // CLIの起動だけを止め、過去の発言を状態へ入れる処理は本物を通す
+      const proto = ClaudeStreamSession.prototype as unknown as {
+        launch: () => void;
+        initializeControl: () => void;
+      };
+      vi.spyOn(proto, 'launch').mockImplementation(() => undefined);
+      vi.spyOn(proto, 'initializeControl').mockImplementation(() => undefined);
+      const manager = createManager({
+        store: fakeStore({
+          resolveTranscriptPath: async () => '/t/restore.jsonl',
+          resolveCwd: async () => '/workspace/restored',
+        }),
+        fileSystem: {
+          ...fakeFileSystem,
+          readTextFile: async () =>
+            userLine('u0', '過去の依頼') + assistantLine('a0', '過去の応答') + resultLine,
+        },
+      });
+      const requestHandoff = vi.fn().mockResolvedValue(undefined);
+      (manager as unknown as { requestHandoff: unknown }).requestHandoff = requestHandoff;
+
+      const panel = fakeWindow.createWebviewPanel('claude.chat', 'x', ViewColumn.Active, {});
+      await manager.restorePanel(panel as never, { threadId: 'restored-1' });
+      const session = (
+        manager as unknown as { panels: Map<string, { session: ClaudeStreamSession }> }
+      ).panels.get('restored-1')!.session;
+      session.receive(initLine('restored-1'));
+      await flush();
+
+      // 判定の材料と設定はそろっている。止めているのはターンの完了だけ
+      expect(session.getState().items.map((i) => i.kind)).toEqual(
+        expect.arrayContaining(['userMessage', 'agentMessage']),
+      );
+      expect(session.getState().autoHandoff).toBe(true);
+      expect(judgeHandoffBoundary).not.toHaveBeenCalled();
+      expect(probeSafeBoundary).not.toHaveBeenCalled();
+      expect(requestHandoff).not.toHaveBeenCalled();
+
+      session.receive(userLine('u1', '続けて') + assistantLine('a1', '続けました') + resultLine);
+      await vi.waitFor(() => expect(requestHandoff).toHaveBeenCalledTimes(1));
+      expect(requestHandoff.mock.calls[0]?.[1]).toMatchObject({ kind: 'profileChanged' });
+    },
+  );
+
   it('Reflexが引き継ぎの提案と区切りを返せば、assistantSuggestedで発火する', async () => {
     vi.mocked(judgeHandoffBoundary).mockResolvedValue(verdict({ suggested: 0.9 }));
 

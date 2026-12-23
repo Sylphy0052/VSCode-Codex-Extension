@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1222.5",
+  "version": "2026.1223.1",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -2144,7 +2144,7 @@
             "type": "boolean",
             "default": true,
             "scope": "window",
-            "markdownDescription": "新しい会話で自動引き継ぎ（Issue #1079）を最初から有効にする。この設定が決めるのは新規セッションの初期値だけで、会話ごとの切り替えは入力欄の「…」メニューの「自動引き継ぎ」で行う（その操作はこの設定を書き換えず、その会話の中だけで効く）。引き継ぎ先のセッションは引き継ぎ元の値をそのまま継ぐ。OFFにすると、これまでどおり会話ごとに手で入れる形になる。Codex/Claude Code両画面共通。"
+            "markdownDescription": "新しい会話で自動引き継ぎ（Issue #1079）を最初から有効にする。この設定が決めるのは新規セッションの初期値だけで、会話ごとの切り替えは入力欄の「…」メニューの「自動引き継ぎ」で行う（その操作はこの設定を書き換えず、その会話の中だけで効く）。引き継ぎ先のセッションは引き継ぎ元の値をそのまま継ぐ。OFFにすると、これまでどおり会話ごとに手で入れる形になる。再起動で復元した会話と履歴から開いた会話では、開いた後に応答が1回終わるまで自動引き継ぎを始めない（Issue #2690）。Codex/Claude Code両画面共通。"
           },
           "agent.autoHandoff.autoApprove": {
             "type": "boolean",

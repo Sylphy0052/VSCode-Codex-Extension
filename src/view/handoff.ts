@@ -1606,6 +1606,17 @@ interface BoundaryPanel {
   loop: { getStatus(): { running: boolean }; isPaused: boolean };
 }
 
+/**
+ * このパネルを開いてから、ターンが1回以上終わったか（Issue #2690）。
+ *
+ * 偽の間は、分類器の起動も含めて自動引き継ぎの判定を始めない。復元や履歴から開いた会話は
+ * 過去の発言を持って始まるため、これを見ないと昔の区切りを今の区切りと読み、利用者が何も
+ * 操作していないのに分類と引き継ぎでクラウドへ送信する。
+ */
+export function hasFinishedTurnSinceOpen(state: Pick<ChatState, 'turnCompletionSeq'>): boolean {
+  return state.turnCompletionSeq > 0;
+}
+
 /** 判定開始時と、応答を待つ間にバックグラウンド処理が始まったときの両方で使う。 */
 export function safeBoundaryGate(
   state: ChatState,
