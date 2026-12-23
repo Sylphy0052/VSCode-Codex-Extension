@@ -336,7 +336,12 @@ export function AntigravityDetail(props: {
           bridge={bridge}
           repoKey={session.repoKey}
           onClose={templates.close}
-          onInsert={templates.insert}
+          onInsert={(template, revision) =>
+            // 送信の処理中に入れると、送った文が消えずに残る
+            isRunning.current
+              ? '処理中のため、挿入しませんでした。終わってから挿入してください'
+              : templates.insert(template, revision)
+          }
         />
       )}
       {error === '' ? null : (

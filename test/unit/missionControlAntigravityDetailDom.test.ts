@@ -496,6 +496,18 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
       return { ...d, insert };
     };
     const selection = (input: HTMLTextAreaElement) => [input.selectionStart, input.selectionEnd];
+    const windowOf = (input: HTMLTextAreaElement) =>
+      input.ownerDocument.defaultView as unknown as typeof globalThis;
+    const ctrlZ = (input: HTMLTextAreaElement): void => {
+      const { KeyboardEvent } = windowOf(input);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    };
+    /** VS Codeのwebviewが後から走らせる標準の取り消し。 */
+    const nativeUndo = (input: HTMLTextAreaElement, value: string): void => {
+      const { InputEvent } = windowOf(input);
+      input.value = value;
+      input.dispatchEvent(new InputEvent('input', { inputType: 'historyUndo', bubbles: true }));
+    };
 
     it('選んだ範囲だけを置き換え、送らずに、取り消すと元の文と選択へ戻る', async () => {
       const d = await openTemplates();
@@ -513,19 +525,37 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
     it('Ctrl+Zで取り消した後に標準の取り消しが走っても、文と選択範囲を保つ', async () => {
       const d = await openTemplates();
       await d.insert(0);
-      const window = d.document.defaultView as unknown as typeof globalThis;
-      d.input().dispatchEvent(
-        new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }),
-      );
+      ctrlZ(d.input());
       await tick();
       expect(d.input().value).toBe('abcdef');
-      d.input().value = 'abc';
-      d.input().dispatchEvent(
-        new window.InputEvent('input', { inputType: 'historyUndo', bubbles: true }),
-      );
+      nativeUndo(d.input(), 'abc');
       await tick();
       expect(d.input().value).toBe('abcdef');
       expect(selection(d.input())).toEqual([2, 4]);
+    });
+
+    it.each(['blur', 'pointerdown'])(
+      'Ctrl+Zの後に%sが来たら、標準の取り消しを奪わない',
+      async (type) => {
+        const d = await openTemplates();
+        await d.insert(0);
+        ctrlZ(d.input());
+        await tick();
+        d.input().dispatchEvent(new (windowOf(d.input()).Event)(type));
+        nativeUndo(d.input(), 'abc');
+        await tick();
+        expect(d.input().value).toBe('abc');
+      },
+    );
+
+    it('送信の処理中は、開いたままの画面からも挿入しない', async () => {
+      const d = await openTemplates();
+      await d.click('送信');
+      await d.insert(0);
+      expect(d.input().value).toBe('abcdef');
+      expect(d.detail()?.textContent).toContain('処理中のため、挿入しませんでした');
+      await d.reply({ ok: true });
+      expect(d.input().value).toBe('');
     });
 
     it('同名の個人用とプロジェクト用を区別し、挿入後に直した文だけを送る', async () => {
@@ -556,6 +586,9 @@ describe('一覧からのAntigravityの操作の画面（Issue #2654）', () => 
       await d.click('送信');
       expect(d.button('定型文…')?.disabled).toBe(true);
       expect(d.button('挿入を取り消す')?.disabled).toBe(true);
+      ctrlZ(d.input());
+      await tick();
+      expect(d.input().value).toBe('ab/compact\n次の行ef');
       await d.reply({ ok: true });
       expect(d.input().value).toBe('');
       expect(d.button('定型文…')?.disabled).toBe(false);
