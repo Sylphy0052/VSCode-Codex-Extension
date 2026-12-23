@@ -2,6 +2,7 @@ import type { JSX } from 'preact';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { AntigravityTabSession } from './antigravityDetail';
 import type { Bridge, ReplyResult } from './bridge';
+import type { ReadChildHistory } from './childHistoryView';
 import { Conversation, type ConversationKeys, type TurnLogState } from './conversation';
 import {
   hasOlderTurns,
@@ -50,6 +51,11 @@ export function AntigravityConversation(props: {
           { limit: TURN_PAGE_SIZE, ...(before === undefined ? {} : { before }) },
         )
         .catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) })),
+    [bridge, threadId, cwdFull],
+  );
+
+  const readChild = useCallback<ReadChildHistory>(
+    (page) => bridge.antigravityChildHistory({ threadId, cwdFull }, page),
     [bridge, threadId, cwdFull],
   );
 
@@ -146,6 +152,7 @@ export function AntigravityConversation(props: {
       keysRef={keysRef}
       provider="antigravity"
       conversationKey={session.key}
+      readChild={readChild}
       onReload={reload}
       onLoadOlder={() => loadOlder(false)}
       onLoadAll={() => loadOlder(true)}

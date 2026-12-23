@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
-import { useMemo, useState } from 'preact/hooks';
+import { useCallback, useMemo, useState } from 'preact/hooks';
 import { childActivity, listChildren, type ChildSource, type ChildStatus } from './childActivity';
-import { ChildHistoryDialog } from './childHistoryView';
+import { ChildHistoryDialog, type ReadChildHistory } from './childHistoryView';
 import type { Bridge } from './bridge';
 import type { McTarget, McTurn } from './protocol';
 
@@ -24,6 +24,9 @@ const PROVIDER_NOTES: Readonly<Record<string, string>> = {
     'ファイルの読み取りなど承認の要らない操作と、会話を開き直す前の子の操作は、Antigravityから届かないため未取得です。',
 };
 
+/** 子の発言が親に届いたかの表示。親の画面に出るとは限らないCLIだけ、言い方を変える（Issue #2714）。 */
+const REPORTED_LABELS: Readonly<Record<string, string>> = { antigravity: '親に届いた発言' };
+
 const NO_NAME_LABEL = '（名前なし）';
 
 /** 会話詳細に出す「子の作業」一覧と、選んだ子の活動履歴（Issue #2424） */
@@ -36,7 +39,19 @@ export function ChildActivitySummary(props: {
   /** 子の全文を読み取り専用で開く口（Issue #2438）。渡さなければ「全文を開く」を出さない。 */
   bridge?: Bridge | undefined;
   target?: McTarget | undefined;
+  /** 子の全文を`bridge`と`target`以外の経路で読む口（Issue #2714）。 */
+  readChild?: ReadChildHistory | undefined;
 }): JSX.Element | null {
+  const { bridge, target, readChild } = props;
+  const readByTarget = useCallback<ReadChildHistory>(
+    (page) =>
+      bridge === undefined || target === undefined
+        ? Promise.resolve({ ok: false })
+        : bridge.request(target, { action: 'childHistory', ...page }),
+    [bridge, target],
+  );
+  const read =
+    readChild ?? (bridge === undefined || target === undefined ? undefined : readByTarget);
   const [selected, setSelected] = useState<string | undefined>(undefined);
   const [historyFor, setHistoryFor] = useState<string | undefined>(undefined);
   const sources = useMemo<ChildSource[]>(
@@ -109,9 +124,7 @@ export function ChildActivitySummary(props: {
               親の発言へ戻る
             </button>
           )}
-          {props.bridge === undefined ||
-          props.target === undefined ||
-          chosen === undefined ? null : (
+          {read === undefined || chosen === undefined ? null : (
             <button
               type="button"
               class="btn child-history-open"
@@ -135,13 +148,11 @@ export function ChildActivitySummary(props: {
           </ol>
         </div>
       )}
-      {historyFor === undefined ||
-      props.bridge === undefined ||
-      props.target === undefined ? null : (
+      {historyFor === undefined || read === undefined ? null : (
         <ChildHistoryDialog
-          key={`${props.target.windowId}:${props.target.threadId}:${historyFor}`}
-          bridge={props.bridge}
-          target={props.target}
+          key={`${target?.windowId ?? ''}:${target?.threadId ?? props.conversationKey}:${historyFor}`}
+          read={read}
+          reportedLabel={REPORTED_LABELS[props.provider]}
           childId={historyFor}
           onClose={() => setHistoryFor(undefined)}
         />

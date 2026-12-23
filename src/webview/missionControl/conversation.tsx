@@ -7,6 +7,7 @@ import { checkpointDetailLines, checkpointLabel } from './checkpointFormat';
 import { timingLabel } from './toolTimingFormat';
 import { ToolTimingSummary } from './toolTimingView';
 import { ChildActivitySummary } from './childActivityView';
+import type { ReadChildHistory } from './childHistoryView';
 import type { ErrorQuote, QuoteInserter } from './errorQuote';
 import { QuoteErrorButton, QuotePreview } from './errorQuoteView';
 import {
@@ -97,6 +98,8 @@ export function Conversation(props: {
   /** 子の全文を開くための宛先（Issue #2438）。渡さなければ「全文を開く」を出さない。 */
   bridge?: Bridge | undefined;
   target?: McTarget | undefined;
+  /** 子の全文を`bridge`と`target`以外の経路で読む口（Issue #2714）。 */
+  readChild?: ReadChildHistory | undefined;
   /** 最初に入れておく検索語（履歴の検索から開いたとき。Issue #2178）。 */
   initialQuery?: string | undefined;
   /**
@@ -320,6 +323,7 @@ export function Conversation(props: {
             onJump={jumpToTurn}
             bridge={props.bridge}
             target={props.target}
+            readChild={props.readChild}
           />
           <div class="turn-log" ref={logRef} onScroll={onScroll} data-no-akey>
             {older ? (

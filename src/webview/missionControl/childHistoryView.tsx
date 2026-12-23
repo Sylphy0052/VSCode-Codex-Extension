@@ -1,8 +1,11 @@
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { ChildHistoryMessage, ChildHistoryRole } from '../../provider/childHistoryTypes';
+import type {
+  ChildHistoryMessage,
+  ChildHistoryResult,
+  ChildHistoryRole,
+} from '../../provider/childHistoryTypes';
 import { trapTab } from './accessKeys';
-import type { Bridge } from './bridge';
 import {
   applyChildHistoryReply,
   describeCoverage,
@@ -11,7 +14,17 @@ import {
   type ChildHistoryReply,
   type ChildHistoryState,
 } from './childHistoryLogic';
-import type { McTarget } from './protocol';
+
+/** 子の全文を1ページ読む口。`cursor`を省くと末尾から読む。 */
+export type ReadChildHistory = (page: {
+  childId: string;
+  cursor?: string | undefined;
+  limit: number;
+}) => Promise<{
+  ok: boolean;
+  error?: string | undefined;
+  childHistory?: ChildHistoryResult | undefined;
+}>;
 
 /** 1回に読むページの件数。拡張ホストの上限（50件）に合わせる。 */
 const PAGE_SIZE = 50;
@@ -23,20 +36,29 @@ const ROLE_LABELS: Readonly<Record<ChildHistoryRole, string>> = {
   diff: '差分',
 };
 
-function toReply(result: Awaited<ReturnType<Bridge['request']>>): ChildHistoryReply {
+function toReply(result: Awaited<ReturnType<ReadChildHistory>>): ChildHistoryReply {
   if (!result.ok) {
     return { ok: false, code: 'error', reason: result.error ?? '子の全文を読み取れませんでした' };
   }
   return result.childHistory ?? { ok: false, code: 'error', reason: '応答の形式が不正です' };
 }
 
-function MessageRow(props: { message: ChildHistoryMessage }): JSX.Element {
-  const { message } = props;
+function MessageRow(props: {
+  message: ChildHistoryMessage;
+  reportedLabel: string | undefined;
+}): JSX.Element {
+  const { message, reportedLabel } = props;
+  // 親へ届いたかを示す言い方のときは、親が送った依頼には付けない
+  const hasOrigin = reportedLabel === undefined || message.role !== 'user';
   return (
     <li class={`turn ${message.role}`} data-child-message={message.id}>
       <p class="turn-meta">
         <span class="turn-role">{ROLE_LABELS[message.role]}</span>{' '}
-        <span class="child-history-origin">{message.inParent ? '親にも表示' : '子の記録だけ'}</span>
+        {hasOrigin ? (
+          <span class="child-history-origin">
+            {message.inParent ? (reportedLabel ?? '親にも表示') : '子の記録だけ'}
+          </span>
+        ) : null}
         {message.truncated ? (
           <span class="child-history-truncated">（長いため途中で切り詰めています）</span>
         ) : null}
@@ -57,12 +79,13 @@ function MessageRow(props: { message: ChildHistoryMessage }): JSX.Element {
  * 届いた古い応答は捨てる。
  */
 export function ChildHistoryDialog(props: {
-  bridge: Bridge;
-  target: McTarget;
+  read: ReadChildHistory;
   childId: string;
+  /** 親に届いた発言の印。省くと「親にも表示」。 */
+  reportedLabel?: string | undefined;
   onClose: () => void;
 }): JSX.Element {
-  const { bridge, target, childId } = props;
+  const { read, childId } = props;
   const [state, setState] = useState<ChildHistoryState>(EMPTY_CHILD_HISTORY);
   const [loading, setLoading] = useState<ChildHistoryLoadMode | undefined>('latest');
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -90,13 +113,8 @@ export function ChildHistoryDialog(props: {
     // 前の「古い発言を読む」が失敗していると高さが残るので、毎回入れ直す
     heightBefore.current = mode === 'older' ? listRef.current?.scrollHeight : undefined;
     setLoading(mode);
-    void bridge
-      .request(target, {
-        action: 'childHistory',
-        childId,
-        ...(cursor === undefined ? {} : { cursor }),
-        limit: PAGE_SIZE,
-      })
+    void read({ childId, ...(cursor === undefined ? {} : { cursor }), limit: PAGE_SIZE })
+      .catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
       .then((result) => {
         if (generation.current !== mine) {
           return;
@@ -184,6 +202,11 @@ export function ChildHistoryDialog(props: {
         {coverage?.requestMissing === true ? (
           <p class="notice">このCLIの記録からは、子への依頼文を取得できませんでした。</p>
         ) : null}
+        {coverage?.originIncomplete === true ? (
+          <p class="notice">
+            親に届いた連絡の一部を読めないため、「子の記録だけ」の発言にも、親に届いたものがありえます。
+          </p>
+        ) : null}
         {notice === undefined ? null : (
           <p class="error" role="alert">
             {notice.reason}
@@ -216,7 +239,11 @@ export function ChildHistoryDialog(props: {
             {/* スクロールできる一覧はTabで止まる。Tabの循環から漏れないよう、明示して対象に入れる */}
             <ul class="turn-log child-history-list" ref={listRef} tabIndex={0} data-no-akey>
               {state.messages.map((message) => (
-                <MessageRow key={message.id} message={message} />
+                <MessageRow
+                  key={message.id}
+                  message={message}
+                  reportedLabel={props.reportedLabel}
+                />
               ))}
             </ul>
           </>

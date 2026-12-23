@@ -50,7 +50,7 @@ interface Message {
   readonly isIdleNotice: boolean;
 }
 
-type ReadPorts = FileSystemPort &
+export type ReadPorts = FileSystemPort &
   Required<Pick<FileSystemPort, 'listDirectory' | 'realPath' | 'readRegularFile'>>;
 
 /** フォルダーの連絡。`isComplete`は、すべて読めたか。 */
@@ -60,11 +60,11 @@ interface Inbox {
 }
 
 /** 1回の読み取りで、あと何文字読めるか。 */
-interface Budget {
+export interface Budget {
   left: number;
 }
 
-function canRead(fs: FileSystemPort): fs is ReadPorts {
+export function canRead(fs: FileSystemPort): fs is ReadPorts {
   return (
     fs.listDirectory !== undefined && fs.realPath !== undefined && fs.readRegularFile !== undefined
   );
@@ -79,7 +79,7 @@ export class AntigravityChildRecords {
   constructor(
     private readonly fs: FileSystemPort,
     /** agyが使うHOME。ローカルの会話では隔離HOME。 */
-    private readonly home: string,
+    readonly home: string,
     /** 結び付けられない子や読めない連絡を知らせる。agyの記録の形が変わると起きる。 */
     private readonly warn: (message: string) => void = () => undefined,
   ) {}
@@ -207,12 +207,12 @@ function messageOf(value: Fields | undefined): Message | undefined {
   };
 }
 
-function folderOf(brain: string, conversationId: string, name: string): string {
+export function folderOf(brain: string, conversationId: string, name: string): string {
   return join(brain, conversationId, '.system_generated', name);
 }
 
 /** フォルダー直下の`<ID>.json`のID。フォルダーがほかの場所へのリンクなら読まない。 */
-async function namesIn(fs: ReadPorts, folder: string): Promise<string[]> {
+export async function namesIn(fs: ReadPorts, folder: string): Promise<string[]> {
   if ((await fs.realPath(folder)) !== folder) return [];
   return ((await fs.listDirectory(folder)) ?? [])
     .filter((name) => name.endsWith(JSON_SUFFIX))
@@ -221,7 +221,11 @@ async function namesIn(fs: ReadPorts, folder: string): Promise<string[]> {
     .sort();
 }
 
-async function readJson(fs: ReadPorts, file: string, budget?: Budget): Promise<Fields | undefined> {
+export async function readJson(
+  fs: ReadPorts,
+  file: string,
+  budget?: Budget,
+): Promise<Fields | undefined> {
   const text = await fs.readRegularFile(file, MAX_FILE_BYTES);
   if (text === undefined) return undefined;
   if (budget !== undefined) budget.left -= text.length;

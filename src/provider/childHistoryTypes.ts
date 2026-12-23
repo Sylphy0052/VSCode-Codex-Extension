@@ -24,6 +24,8 @@ export const CHILD_HISTORY_REASONS = {
   stale: '続きの位置が古くなりました。最新を読み直してください',
   failed: '子の記録を読み取れませんでした。しばらくして再試行してください',
   unsupported: 'このCLIは子の全文の読み取りに対応していません',
+  unreadable: '子の記録を読めません（記録が無いか、読み取りを許されていません）',
+  format: '子の記録が、確かめてある形式と違うため読めません（CLIの更新で変わった可能性があります）',
 } as const;
 
 export type ChildHistoryFailureCode = keyof typeof CHILD_HISTORY_REASONS;
@@ -33,6 +35,8 @@ export const FAILURE_CODES: readonly ChildHistoryFailureCode[] = [
   'stale',
   'failed',
   'unsupported',
+  'unreadable',
+  'format',
 ];
 
 export type ChildHistoryRole = 'user' | 'agent' | 'tool' | 'diff';
@@ -61,6 +65,8 @@ export interface ChildHistoryCoverage {
   omittedReasoning: number;
   /** 依頼文（子への最初の発言）が記録から取れない。 */
   requestMissing: boolean;
+  /** 親に届いた発言かどうかを、一部しか確かめられなかった（Issue #2714）。 */
+  originIncomplete?: boolean | undefined;
 }
 
 export interface ChildHistoryPage {

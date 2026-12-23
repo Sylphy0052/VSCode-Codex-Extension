@@ -1546,6 +1546,8 @@ export type McHostMessage =
       antigravityModels?: McAntigravityModel[] | undefined;
       /** `antigravityCapabilities`の応答（Issue #2404）。 */
       capabilities?: CapabilitiesView | undefined;
+      /** `antigravityChildHistory`の応答（Issue #2714）。 */
+      childHistory?: ChildHistoryResult | undefined;
       /** `antigravityTurns`の応答（Issue #2712）。範囲の意味は`controlResult`と同じ。 */
       turns?: McTurn[] | undefined;
       turnStart?: number | undefined;
@@ -1868,6 +1870,16 @@ export type McWebviewMessage =
       cwd: string;
       limit: number;
       before?: number | undefined;
+    }
+  /** Antigravityの子の会話の全文を読む（Issue #2714）。 */
+  | {
+      type: 'antigravityChildHistory';
+      seq: number;
+      threadId: string;
+      cwd: string;
+      childId: string;
+      cursor?: string | undefined;
+      limit: number;
     }
   /** 閉じる・archive・delete（Issue #2149の1）。複数選択はまとめて1件で送る。 */
   | { type: 'lifecycle'; seq: number; op: McLifecycleOp; targets: McTarget[] }

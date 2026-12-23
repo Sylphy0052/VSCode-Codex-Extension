@@ -154,6 +154,8 @@ export interface ReplyResult {
   antigravityModels?: McAntigravityModel[] | undefined;
   /** `antigravityCapabilities`の応答（Issue #2404）。 */
   capabilities?: CapabilitiesView | undefined;
+  /** `antigravityChildHistory`の応答（Issue #2714）。 */
+  childHistory?: ChildHistoryResult | undefined;
   /** `antigravityTurns`の応答（Issue #2712）。範囲の意味は`ControlResult`と同じ。 */
   turns?: McTurn[] | undefined;
   turnStart?: number | undefined;
@@ -258,6 +260,11 @@ export interface Bridge {
   antigravityTurns(
     target: Pick<McAntigravitySession, 'threadId' | 'cwdFull'>,
     range: { limit: number; before?: number | undefined },
+  ): Promise<ReplyResult>;
+  /** Antigravityの子の会話の全文を読む（Issue #2714）。`cursor`を省くと末尾から取る。 */
+  antigravityChildHistory(
+    target: Pick<McAntigravitySession, 'threadId' | 'cwdFull'>,
+    page: { childId: string; cursor?: string | undefined; limit: number },
   ): Promise<ReplyResult>;
   /** 閉じる・archive・delete（Issue #2149の1）。確認は拡張ホストが出す。 */
   lifecycle(op: McLifecycleOp, targets: readonly McTarget[]): Promise<ReplyResult>;
@@ -681,6 +688,8 @@ export function createBridge(api: VsCodeApi, target: MessageTarget): Bridge {
       call({ type: 'antigravityCapabilities', threadId, cwd: cwdFull }),
     antigravityTurns: ({ threadId, cwdFull }, range) =>
       call({ type: 'antigravityTurns', threadId, cwd: cwdFull, ...range }),
+    antigravityChildHistory: ({ threadId, cwdFull }, page) =>
+      call({ type: 'antigravityChildHistory', threadId, cwd: cwdFull, ...page }),
     launch: (request) => {
       if (request.provider === 'antigravity') {
         const { cwd, provider, prompt, worktree, draft, model, mode, localEndpoint, localModel } =
