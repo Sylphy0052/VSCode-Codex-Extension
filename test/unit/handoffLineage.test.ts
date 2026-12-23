@@ -10,6 +10,7 @@ import {
   loadAutoSentMatcher,
   parseLineageRef,
   prepareHandoffReplay,
+  readHumanUtterances,
   readLineageSnapshot,
   readTranscriptUtterances,
   recordAutoSentPrompt,
@@ -658,5 +659,69 @@ describe('自動引き継ぎの系列', () => {
     ]);
     expect(child.marker).toContain('欠落');
     expect(child.requests).toBeUndefined();
+  });
+});
+
+describe('readHumanUtterances（Issue #2735）', () => {
+  const suffix = '要約を付けてください。'.repeat(5);
+  const inputOf = (sessionId: string, transcriptPath: string) => ({
+    provider: 'claude' as const,
+    sessionId,
+    transcriptPath,
+    trigger: { kind: 'compactBoundary' as const },
+    createdAt: new Date(),
+    instructions: [suffix],
+  });
+  async function write(sessionId: string, lines: object[]): Promise<string> {
+    const path = join(dir, `${sessionId}.jsonl`);
+    await writeFile(path, lines.map(j).join('\n'));
+    return path;
+  }
+  const user = (content: string): object => ({ type: 'user', message: { content } });
+  const assistant = (text: string): object => ({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text }] },
+  });
+
+  it('親の世代の依頼から順に返し、定型文を外して直前の応答を添える', async () => {
+    const parentPath = await write('parent', [user('一覧画面を作って')]);
+    const parent = await prepareHandoffReplay(dir, inputOf('parent', parentPath), vi.fn());
+    const before = await readdir(join(dir, 'handoff'), { recursive: true });
+    const path = await write('child', [
+      user('前セッションの続き。\n' + parent!.marker),
+      assistant('保存も直しますか'),
+      user('はい\n\n' + suffix),
+      user('前提: cwd=/w\n次: #10を実装'),
+    ]);
+
+    const result = await readHumanUtterances(dir, inputOf('child', path), vi.fn());
+
+    expect(result).toEqual({
+      utterances: [
+        { text: '一覧画面を作って', before: undefined },
+        { text: 'はい', before: '保存も直しますか' },
+      ],
+      incomplete: false,
+    });
+    // 照合のためだけに系列の世代を増やさない
+    expect(await readdir(join(dir, 'handoff'), { recursive: true })).toEqual(before);
+  });
+
+  it('親の記録が無ければ、欠けていることを返す', async () => {
+    const path = await write('child', [
+      user('前セッションの続き。\n<HANDOFF_REPLAY lineage="gone" snapshot="x">'),
+      user('保存を直して'),
+    ]);
+    const result = await readHumanUtterances(dir, inputOf('child', path), vi.fn());
+    expect(result?.incomplete).toBe(true);
+    expect(result?.utterances.map((u) => u.text)).toEqual(['保存を直して']);
+  });
+
+  it('会話の記録を読めなければundefinedを返し、理由をログへ出す', async () => {
+    const warn = vi.fn();
+    expect(
+      await readHumanUtterances(dir, inputOf('s', join(dir, 'none.jsonl')), warn),
+    ).toBeUndefined();
+    expect(warn).toHaveBeenCalled();
   });
 });

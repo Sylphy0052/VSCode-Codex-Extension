@@ -25,6 +25,7 @@ import { selectSkill } from '../../src/reflex/skillSelect';
 import { planGoalDraft } from '../../src/view/goalDraftFactory';
 import { prepareWebGptDiscussion } from '../../src/view/webGptDiscussionCommand';
 import { judgeHandoffBoundary } from '../../src/view/handoffBoundaryReflex';
+import { passesHandoffGoalGuard } from '../../src/view/handoffGoalGuard';
 import { probeSafeBoundary } from '../../src/view/handoffModelChoice';
 import {
   approveSecondOpinionHandoff,
@@ -82,6 +83,11 @@ vi.mock('../../src/view/secondOpinionCommand', async (importOriginal) => ({
 vi.mock('../../src/view/handoffBoundaryReflex', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/view/handoffBoundaryReflex')>()),
   judgeHandoffBoundary: vi.fn(),
+}));
+// 依頼の範囲の照合（Issue #2735）も実CLIを起動する。既定は通す
+vi.mock('../../src/view/handoffGoalGuard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/view/handoffGoalGuard')>()),
+  passesHandoffGoalGuard: vi.fn(async () => true),
 }));
 vi.mock('../../src/view/handoffModelChoice', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/view/handoffModelChoice')>()),
@@ -2535,6 +2541,88 @@ describe('引き継ぎの失敗系と後始末', () => {
   beforeEach(() => {
     // 引き継ぎ先のレベル判定は実CLIを起動するため切る。確認ダイアログも既定の自動承認に任せる
     __mock.setConfig('agent', { 'autoHandoff.router': false });
+  });
+
+  describe('依頼の範囲の照合（Issue #2735）', () => {
+    const guard = vi.mocked(passesHandoffGoalGuard);
+    type Internals = {
+      panels: Map<string, { taskManaged: boolean; handoffDelegate?: unknown }>;
+      requestHandoff(entry: unknown, trigger: { kind: string }): Promise<void>;
+      conversationInferenceOf(entry: unknown): 'local' | 'cloud';
+    };
+
+    /** 自動引き継ぎをONにしたタブを1枚開き、引き継ぎを直接始められるようにする。 */
+    async function setup() {
+      guard.mockReset();
+      guard.mockResolvedValue(true);
+      const { sessions } = stubStartCapturing();
+      vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
+      const manager = createManager({ store: handoffStore() });
+      const id = await openSession(manager);
+      await manager.simulateWebviewMessage(id, { type: 'autoHandoff', on: true });
+      const internals = manager as unknown as Internals;
+      const entry = internals.panels.get(id)!;
+      const request = (kind: string): Promise<void> => internals.requestHandoff(entry, { kind });
+      const localEvents = (): string[] =>
+        sessions[0]!
+          .getState()
+          .items.map((i) => i.detail)
+          .filter((text) => text.includes('自動引き継ぎ'));
+      return { manager, internals, entry, request, localEvents };
+    }
+
+    it('通らなければ、開始を知らせず新しいタブも開かない', async () => {
+      const { request, localEvents } = await setup();
+      guard.mockImplementationOnce(async (input) => {
+        input.note('自動引き継ぎを始めずに止まりました');
+        return false;
+      });
+
+      await request('compactBoundary');
+
+      expect(guard.mock.calls[0]?.[0]).toMatchObject({
+        provider: 'claude',
+        trigger: { kind: 'compactBoundary' },
+      });
+      expect(localEvents()).toEqual(['自動引き継ぎを始めずに止まりました']);
+      expect(__mock.createdPanels).toHaveLength(1);
+    });
+
+    it('通れば、開始を知らせて新しいタブを開く', async () => {
+      const { request, localEvents } = await setup();
+      await request('compactBoundary');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(localEvents()[0]).toContain('自動引き継ぎを開始しました');
+      expect(__mock.createdPanels).toHaveLength(2);
+    });
+
+    it('手動の引き継ぎは照合しない', async () => {
+      const { request } = await setup();
+      await request('manual');
+      expect(guard).not.toHaveBeenCalled();
+      expect(__mock.createdPanels).toHaveLength(2);
+    });
+
+    it.each(['設定OFF', 'タスク用', '委譲先あり', 'ローカル推論'])(
+      '%sなら照合しない',
+      async (scenario) => {
+        const { request, entry, internals } = await setup();
+        if (scenario === '設定OFF') {
+          __mock.setConfig('agent', {
+            'autoHandoff.router': false,
+            'autoHandoff.goalGuard': false,
+          });
+        } else if (scenario === 'タスク用') {
+          entry.taskManaged = true;
+        } else if (scenario === '委譲先あり') {
+          entry.handoffDelegate = async () => true;
+        } else {
+          internals.conversationInferenceOf = () => 'local';
+        }
+        await request('compactBoundary');
+        expect(guard).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('ポインタの置き場所が渡されていなければ、新しいタブを開かずに警告する', async () => {

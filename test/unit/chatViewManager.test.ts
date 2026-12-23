@@ -15,6 +15,7 @@ import type { MementoLike } from '../../src/util/memento';
 import { FileMentionCatalog, type FileScanPort } from '../../src/provider/fileMentions';
 import type { SettingsProvider } from '../../src/view/settingsProvider';
 import { ChatViewManager, deriveTitle } from '../../src/view/chatView';
+import { passesHandoffGoalGuard } from '../../src/view/handoffGoalGuard';
 import {
   ManuallyNamedSessionStore,
   type SessionAutoNameHost,
@@ -27,6 +28,12 @@ import {
   fakeConnectionFactory,
   type FakeAppServerConnection,
 } from '../helpers/fakeAppServerConnection';
+
+// 依頼の範囲の照合（Issue #2735）は実CLIを起動するため、判定の呼び出しだけ差し替える。既定は通す
+vi.mock('../../src/view/handoffGoalGuard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/view/handoffGoalGuard')>()),
+  passesHandoffGoalGuard: vi.fn(async () => true),
+}));
 
 const fakeLogger: Logger = {
   info: () => undefined,
@@ -3139,6 +3146,52 @@ describe('handoffプロンプトの決定論検知で自動引き継ぎする（
     const connection = await finishTurnWith(HANDOFF_PROMPT);
     await vi.waitFor(() => {
       expect(threadStarts(connection)).toBe(2);
+    });
+  });
+
+  describe('依頼の範囲の照合（Issue #2735）', () => {
+    const guard = vi.mocked(passesHandoffGoalGuard);
+    beforeEach(() => {
+      guard.mockClear();
+      __mock.setConfig('agent', { 'autoHandoff.router': false });
+    });
+
+    const finishAnotherTurn = async (connection: FakeAppServerConnection): Promise<void> => {
+      const at = { threadId: 'thread-orig', turnId: 'turn-2' };
+      connection.notify('turn/started', { threadId: 'thread-orig', turn: { id: 'turn-2' } });
+      connection.notify('item/completed', {
+        ...at,
+        item: { id: 'i2', type: 'agentMessage', text: HANDOFF_PROMPT },
+      });
+      connection.notify('turn/completed', at);
+      connection.notify('thread/status/changed', {
+        threadId: 'thread-orig',
+        status: { type: 'idle' },
+      });
+      await tick(20);
+    };
+
+    it('通らなければ新しいセッションを開かず、次のターンが終わってから判定し直す', async () => {
+      guard.mockResolvedValueOnce(false);
+      const connection = await finishTurnWith(HANDOFF_PROMPT);
+      await tick(20);
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(guard.mock.calls[0]?.[0]).toMatchObject({
+        provider: 'codex',
+        sessionId: 'thread-orig',
+      });
+      expect(threadStarts(connection)).toBe(1);
+
+      await finishAnotherTurn(connection);
+      expect(guard).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(threadStarts(connection)).toBe(2));
+    });
+
+    it('goalGuard=false なら照合せずに引き継ぐ', async () => {
+      __mock.setConfig('agent', { 'autoHandoff.router': false, 'autoHandoff.goalGuard': false });
+      const connection = await finishTurnWith(HANDOFF_PROMPT);
+      await vi.waitFor(() => expect(threadStarts(connection)).toBe(2));
+      expect(guard).not.toHaveBeenCalled();
     });
   });
 

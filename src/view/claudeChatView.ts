@@ -168,6 +168,7 @@ import {
   readAutoHandoffOnAssistantSuggestion,
   readAutoHandoffOnHandoffPrompt,
   readAutoHandoffBoundaryAction,
+  readAutoHandoffGoalGuard,
   readAutoHandoffOnMilestone,
   readAutoHandoffReflexConfig,
   readHandoffAcceptanceThreshold,
@@ -381,6 +382,7 @@ import {
   judgeHandoffBoundary,
   type HandoffReflexSettings,
 } from './handoffBoundaryReflex';
+import { passesHandoffGoalGuard } from './handoffGoalGuard';
 import { createHandoffAcceptanceJudge } from './handoffAcceptanceReflex';
 import {
   chooseHandoffModelSettings,
@@ -2135,13 +2137,19 @@ export class ClaudeChatViewManager
     }
     let outcome: HandoffOutcome = 'failed';
     try {
-      if (!manual) {
-        entry.session.noteLocalEvent(
-          `autoHandoff:${Date.now()}`,
-          '自動引き継ぎを開始しました。新しいセッションへ引き継ぎます',
-        );
+      if (
+        manual ||
+        !this.needsGoalGuard(entry) ||
+        (await this.passesGoalGuard(entry, sessionId, trigger))
+      ) {
+        if (!manual) {
+          entry.session.noteLocalEvent(
+            `autoHandoff:${Date.now()}`,
+            '自動引き継ぎを開始しました。新しいセッションへ引き継ぎます',
+          );
+        }
+        outcome = await this.startHandoff(entry, sessionId, trigger, manual, preassessed);
       }
-      outcome = await this.startHandoff(entry, sessionId, trigger, manual, preassessed);
     } catch (e) {
       const message = `引き継ぎが例外で止まりました: ${e instanceof Error ? e.message : String(e)}`;
       this.log.warn(message);
@@ -2158,8 +2166,55 @@ export class ClaudeChatViewManager
       if (entry.disposed) {
         return;
       }
-      this.log.info('自動引き継ぎに失敗したため、次のターンが終わってから判定し直します');
+      this.log.info('自動引き継ぎをしなかったため、次のターンが終わってから判定し直します');
     }
+  }
+
+  /**
+   * 引き継ぐ前に依頼の範囲を照合するか（Issue #2735）。タスク用セッションは工程の側が範囲を決める。
+   * ローカルのモデルの会話は、照合の材料をクラウドへ送らないため対象にしない。
+   */
+  private needsGoalGuard(entry: ClaudePanel): boolean {
+    return (
+      readAutoHandoffGoalGuard() &&
+      !entry.taskManaged &&
+      entry.handoffDelegate === undefined &&
+      this.conversationInferenceOf(entry) !== 'local'
+    );
+  }
+
+  private passesGoalGuard(
+    entry: ClaudePanel,
+    sessionId: string,
+    trigger: HandoffTrigger,
+  ): Promise<boolean> {
+    return passesHandoffGoalGuard({
+      provider: 'claude',
+      storageDir: this.globalStorageDir,
+      sessionId,
+      trigger,
+      nextPrompt: buildMilestonePrompt({
+        trigger,
+        cwd: entry.cwd,
+        createdReferences: extractCreatedReferences(entry.session.getState().items),
+      }),
+      loopRequest: entry.loop.requestText,
+      instructions: [readChatTurnSummaryConfig().instruction, readChatProsConsConfig().instruction],
+      deps: reflexJudgeDeps(
+        'claude',
+        this.conversationInferenceOf(entry),
+        this.claudePath(),
+        (message) => entry.trace.warn(message),
+        undefined,
+      ),
+      resolveTranscriptPath: () =>
+        resolveWithRetry(() => this.store.resolveTranscriptPath(sessionId)),
+      getState: () => entry.session.getState(),
+      isDisposed: () => entry.disposed,
+      continuesByItself: () => entry.loop.running || entry.session.getState().autoReply,
+      trace: entry.trace,
+      note: (text) => entry.session.noteLocalEvent(`autoHandoffGoal:${Date.now()}`, text),
+    });
   }
 
   /**
