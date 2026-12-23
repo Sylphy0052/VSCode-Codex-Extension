@@ -50,6 +50,15 @@ describe('checkWebMessage', () => {
     { type: 'forgeIssueBody', seq: 1, folder: '/w/r', number: 1 },
     // Antigravityの会話のやり取りの読み取り（Issue #2712）
     { type: 'antigravityTurns', seq: 1, threadId: 'a1', cwd: '/w/r', limit: 50 },
+    // Antigravityの子の会話の読み取り（Issue #2714）
+    {
+      type: 'antigravityChildHistory',
+      seq: 1,
+      threadId: 'a1',
+      cwd: '/w/r',
+      childId: 'c',
+      limit: 50,
+    },
   ])('許可する: $type $action $op', (message) => {
     expect(checkWebMessage(message)).toEqual({ allowed: true });
   });

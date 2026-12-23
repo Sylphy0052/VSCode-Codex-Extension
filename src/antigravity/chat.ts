@@ -1339,9 +1339,10 @@ class Chat implements ActiveComposerTarget {
 
   /** この会話の子の全文（Issue #2714）。読む前と後に、この会話の子かを確かめる。 */
   async readChild(childId: string): Promise<AntigravityChildRead> {
-    check(this.cwd);
     const { sessionId } = this;
+    // 信頼が外れたときも例外にせず`denied`で返し、画面に表示済みの本文を閉じさせる
     const isOwn = async (): Promise<boolean> =>
+      trusted(this.cwd) &&
       this.sessionId === sessionId &&
       this.turnLog.hasChild(childId, await this.childRecords.read(sessionId));
     if (!(await isOwn())) return { ok: false, code: 'denied' };

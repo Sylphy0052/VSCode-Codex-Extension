@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionContext } from 'vscode';
 
@@ -1078,5 +1081,93 @@ describe('Antigravityの会話のモデルの自動選択（Issue #2426）', () 
     });
     expect(autoModel()?.settings).toBeUndefined();
     expect(autoModel()?.history[0]).toMatchObject({ kind: 'off' });
+  });
+});
+
+describe('一覧から読む子の会話の全文（Issue #2714）', () => {
+  const PARENT = '00000001-0000-4000-8000-000000000000';
+  const CHILD = '00000002-0000-4000-8000-000000000000';
+  const STRANGER = '00000003-0000-4000-8000-000000000000';
+  const denied = { ok: false, code: 'denied' };
+  let home: string;
+  let chats: AntigravityChats;
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    Object.assign(bridge, { trusted: true, hasCli: true, activeTabGroup: undefined });
+    home = await mkdtemp(join(tmpdir(), 'agy-child-chat-'));
+    vi.stubEnv('HOME', home);
+    for (const id of [CHILD, STRANGER]) {
+      const logs = join(home, '.gemini/antigravity-cli/brain', id, '.system_generated/logs');
+      await mkdir(logs, { recursive: true });
+      const step = { step_index: 0, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE' };
+      await writeFile(
+        join(logs, 'transcript_full.jsonl'),
+        `${JSON.stringify({ ...step, content: `${id}の発言` })}\n`,
+      );
+    }
+    agy({
+      'session/new': () => ({
+        sessionId: PARENT,
+        models: { currentModelId: 'base', availableModels: [{ modelId: 'base' }] },
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+      }),
+    });
+    chats = new AntigravityChats(
+      { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
+    );
+    await chats.launch({
+      cwd: 'test',
+      model: '',
+      mode: '',
+      prompt: '依頼',
+      draft: '',
+      canChoose: true,
+    });
+    bridge.receive?.({ type: 'ready' });
+    await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+    // 子の操作は、親の会話へ`<子の会話ID>:<操作のID>`で届く
+    bridge.events?.update({
+      sessionId: PARENT,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: `${CHILD}:op`,
+        kind: 'execute',
+        title: 'ls',
+        status: 'pending',
+      },
+    });
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  });
+  const read = (childId = CHILD, patch: object = {}) =>
+    chats.childFromList({ threadId: PARENT, cwd: 'test', childId, ...patch });
+
+  it('この会話の子は読み、記録があってもほかの会話は断る', async () => {
+    await expect(read()).resolves.toMatchObject({
+      ok: true,
+      items: [{ kind: 'agentMessage', text: `${CHILD}の発言` }],
+    });
+    await expect(read(STRANGER)).resolves.toEqual(denied);
+    await expect(read(CHILD, { cwd: 'other' })).resolves.toEqual(denied);
+    await expect(read(CHILD, { threadId: STRANGER })).resolves.toEqual(denied);
+  });
+
+  it('作業フォルダーの信頼が外れたら、例外にせず断る', async () => {
+    bridge.trusted = false;
+    await expect(read()).resolves.toEqual(denied);
+  });
+
+  it('読んでいる間に信頼が外れるかタブが閉じたら、本文を返さない', async () => {
+    const untrusted = read();
+    bridge.trusted = false;
+    await expect(untrusted).resolves.toEqual(denied);
+    bridge.trusted = true;
+    await expect(read()).resolves.toMatchObject({ ok: true });
+    const closed = read();
+    bridge.closePanel?.();
+    await expect(closed).resolves.toEqual(denied);
   });
 });
