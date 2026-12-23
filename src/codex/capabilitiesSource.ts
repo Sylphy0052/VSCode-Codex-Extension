@@ -44,8 +44,12 @@ function observe(entry: Record<string, unknown>, name: string): ObservedMcpServe
     case 'cancelled':
       return failed(toolsError !== '' ? toolsError : status);
     case null:
+      // 会話に結び付かない照会では、起動に失敗しても`runtimeStatus`は入らず`toolsError`だけが入る
+      if (toolsError !== '') {
+        return failed(toolsError);
+      }
       if (asRecord(entry['serverInfo']) !== undefined) {
-        return toolsError !== '' ? failed(toolsError) : { name, state: 'available', tools };
+        return { name, state: 'available', tools };
       }
       return { name, state: 'pending', reason: '実行時の状態なし', tools: undefined };
     default:

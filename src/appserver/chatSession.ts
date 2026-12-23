@@ -3,6 +3,7 @@ import { TurnUsageLog, type TurnTokens } from '../provider/turnUsage';
 import { modelUsageFromTokens } from '../provider/turnUsageReport';
 import { emitTurnUsage } from '../provider/turnUsageSink';
 import { finishCodexTurnUsage, NEW_CODEX_TURN_USAGE } from './codexTurnUsage';
+import { splitMcpServerKeys } from '../codex/threadMcpConfig';
 import { isApprovalsReviewer, type CodexConfig } from '../codex/types';
 import {
   codexLocalThreadParams,
@@ -352,7 +353,8 @@ export class ChatSession {
    *
    * `threadConfig` を渡すと、`thread/start`の`config`フィールド
    * （`ThreadStartParams`。`codex app-server generate-json-schema`のスキーマでは
-   * `additionalProperties: true`の自由形式）へそのまま差し込む（実測。CLI 0.147.0）。
+   * `additionalProperties: true`の自由形式）へ差し込む（実測。CLI 0.147.0）。`mcp_servers`だけは、
+   * 起動時の引数で足したサーバーを消さないよう、キーを分けて送る（`splitMcpServerKeys`、Issue #2710）。
    * **`config.toml`には一切書き込まれない**（`config/read`で確認済み。スレッド限定の
    * オーバーレイ）。中身（`mcp_servers`によるタスク間メッセージング design.md §16.21、
    * `skills`によるskillの非提示 Issue #1061）を決めるのは呼び出し側で、このクラス自身は
@@ -380,7 +382,12 @@ export class ChatSession {
     const params: Record<string, unknown> = {
       cwd,
       ...threadSettingsParams(config, threadConfig),
-      ...(local === undefined ? {} : codexLocalThreadParams(local.launch, threadConfig)),
+      ...(local === undefined
+        ? {}
+        : codexLocalThreadParams(
+            local.launch,
+            threadConfig === undefined ? undefined : splitMcpServerKeys(threadConfig),
+          )),
     };
     const process = this.connection.processIdentity;
     const response = await this.connection.request('thread/start', params);
@@ -492,7 +499,7 @@ export class ChatSession {
         : settings.config === undefined
           ? settings.threadConfig === undefined
             ? {}
-            : { config: settings.threadConfig }
+            : { config: splitMcpServerKeys(settings.threadConfig) }
           : threadSettingsParams(settings.config, settings.threadConfig)),
     };
     if (cwd !== undefined) {
@@ -1964,7 +1971,7 @@ function threadSettingsParams(
     params['model'] = config.model;
   }
   if (threadConfig !== undefined) {
-    params['config'] = threadConfig;
+    params['config'] = splitMcpServerKeys(threadConfig);
   }
   return params;
 }

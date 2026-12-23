@@ -427,14 +427,14 @@ suite('Codex画面: プロトコルの状態遷移と配線（Issue #187）', ()
     assert.equal(connection?.callsFor('thread/resume').length, 1);
     // 履歴の再開にも会話専用のメッセージング接続を渡す（#2051）。
     const params = connection?.firstCall('thread/resume')?.params as {
-      config?: { mcp_servers?: { 'task-messaging'?: { url?: string } } };
+      config?: { 'mcp_servers.task-messaging'?: { url?: string } };
     };
-    const url = params.config?.mcp_servers?.['task-messaging']?.url;
+    const url = params.config?.['mcp_servers.task-messaging']?.url;
     assert.ok(url && /^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f]{32}$/.test(url));
     assert.deepEqual(params, {
       threadId: 'thread-history',
       config: {
-        mcp_servers: { 'task-messaging': { type: 'streamable_http', tool_timeout_sec: 900, url } },
+        'mcp_servers.task-messaging': { type: 'streamable_http', tool_timeout_sec: 900, url },
       },
     });
     await waitFor(

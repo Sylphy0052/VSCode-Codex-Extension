@@ -7,12 +7,13 @@ import {
 /**
  * `thread/start` へ渡すMCP無効化オーバーレイ（Issue #944）。
  *
- * 実測（codex-cli 0.148.0）で分かっているのは次の4点で、この検査はそれを形として固定する。
+ * 実測（codex-cli 0.148.0）で分かっているのは次の5点で、この検査はそれを形として固定する。
  * - `mcp_servers: {}` では何も無効化されない（マージであって置換ではない）
  * - `config.toml` 由来のサーバは名前ごとに `enabled: false` を渡せば接続されなくなる
  * - `codex_apps` は `config/read` に現れず、`command` を添えないと `invalid transport` で
  *   `thread/start` 自体が失敗する
  * - `url` のサーバへ `command` を添えると、`thread/start` 自体が失敗する（codex-cli 0.177.3）
+ * - 起動時の引数で足したサーバは、接続方法を添えないと `thread/start` 自体が失敗する（0.179.0）
  */
 describe('buildDisabledMcpServersOverlay', () => {
   const configRead = {
@@ -20,7 +21,8 @@ describe('buildDisabledMcpServersOverlay', () => {
       mcp_servers: {
         playwright: { command: 'npx', enabled: true },
         codegraph: { command: 'codegraph', enabled: true },
-        remote: { url: 'https://example.com/mcp' },
+        remote: { command: null, url: 'https://example.com/mcp' },
+        broken: {},
       },
     },
   };
@@ -39,10 +41,11 @@ describe('buildDisabledMcpServersOverlay', () => {
     expect(overlay).toEqual({
       // 定義の無いサーバは、`enabled: false` だけだと `thread/start` が失敗する
       codex_apps: { enabled: false, command: 'true' },
-      // `url` のサーバへ `command` を添えても失敗するので、定義のあるサーバには添えない
-      playwright: { enabled: false },
-      codegraph: { enabled: false },
-      remote: { enabled: false },
+      // 定義のあるサーバには、元と同じ種類の接続方法だけを添える
+      playwright: { enabled: false, command: 'npx' },
+      codegraph: { enabled: false, command: 'codegraph' },
+      remote: { enabled: false, url: 'https://example.com/mcp' },
+      broken: { enabled: false },
     });
   });
 
