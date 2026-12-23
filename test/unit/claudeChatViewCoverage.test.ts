@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatState } from '../../src/appserver/chatState';
 import type { ClaudeSessionStore } from '../../src/claude/sessionStore';
 import {
   ClaudeStreamSession,
@@ -2556,12 +2557,12 @@ describe('引き継ぎの失敗系と後始末', () => {
     };
 
     /** 自動引き継ぎをONにしたタブを1枚開き、引き継ぎを直接始められるようにする。 */
-    async function setup() {
+    async function setup(store: ClaudeSessionStore = handoffStore()) {
       guard.mockReset();
       guard.mockResolvedValue(true);
       const { sessions } = stubStartCapturing();
       vi.spyOn(ClaudeStreamSession.prototype, 'sendOrQueue').mockReturnValue('sent');
-      const manager = createManager({ store: handoffStore() });
+      const manager = createManager({ store });
       const id = await openSession(manager);
       await manager.simulateWebviewMessage(id, { type: 'autoHandoff', on: true });
       const internals = manager as unknown as Internals;
@@ -2630,6 +2631,60 @@ describe('引き継ぎの失敗系と後始末', () => {
       }
       expect(guard).toHaveBeenCalledTimes(2);
       await vi.waitFor(() => expect(__mock.createdPanels).toHaveLength(2));
+    });
+
+    /** 1ターンを終わらせてから、状態を直接書き換える。 */
+    const finishTurnWithState = async (
+      session: ClaudeStreamSession,
+      change: (state: ChatState) => Partial<ChatState>,
+    ): Promise<void> => {
+      session.receive(userLine('u9', '進めて') + assistantTextLine('a9', '終わりました'));
+      session.receive(resultLine);
+      (session as unknown as { update(next: unknown): void }).update({
+        ...session.getState(),
+        ...change(session.getState()),
+      });
+      await flush();
+    };
+
+    it('照合を待つ間に走った自動圧縮も、止めた後の判定で契機に数える', async () => {
+      const { request, sessions } = await setup();
+      const session = sessions[0]!;
+      session.receive(initLine('s1'));
+      let release: (passed: boolean) => void = () => undefined;
+      guard.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+      const first = request('threshold');
+      await finishTurnWithState(session, (state) => ({
+        items: [...state.items, { ...state.items[0]!, id: 'c1', kind: 'contextCompaction' }],
+      }));
+
+      release(false);
+      await first;
+      await flush();
+
+      expect(guard).toHaveBeenCalledTimes(2);
+      expect(guard.mock.calls[1]?.[0].trigger).toMatchObject({ kind: 'compactBoundary' });
+    });
+
+    it('照合を通った後の準備が失敗したら、準備中に終わったターンでは始め直さない', async () => {
+      let fail: (reason: Error) => void = () => undefined;
+      const resolveTranscriptPath = vi.fn(
+        () => new Promise<string>((_resolve, reject) => (fail = reject)),
+      );
+      const { request, sessions } = await setup(fakeStore({ resolveTranscriptPath }));
+      const session = sessions[0]!;
+      session.receive(initLine('s1'));
+      const first = request('threshold');
+      await vi.waitFor(() => expect(resolveTranscriptPath).toHaveBeenCalled());
+      await finishTurnWithState(session, () => ({
+        context: { usedTokens: 90, contextWindow: 100, remainingPercent: 10 },
+      }));
+
+      fail(new Error('disk error'));
+      await first;
+      await flush();
+
+      expect(guard).toHaveBeenCalledTimes(1);
     });
 
     it('通れば、開始を知らせて新しいタブを開く', async () => {

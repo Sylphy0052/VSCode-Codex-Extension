@@ -3187,6 +3187,19 @@ describe('handoffプロンプトの決定論検知で自動引き継ぎする（
       await vi.waitFor(() => expect(threadStarts(connection)).toBe(2));
     });
 
+    it('照合を待つ間に終わったターンも、止めた後に判定する', async () => {
+      let release: (passed: boolean) => void = () => undefined;
+      guard.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+      const connection = await finishTurnWith(HANDOFF_PROMPT);
+      await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(1));
+      await finishAnotherTurn(connection);
+      expect(guard).toHaveBeenCalledTimes(1);
+
+      release(false);
+      await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(threadStarts(connection)).toBe(2));
+    });
+
     it('goalGuard=false なら照合せずに引き継ぐ', async () => {
       __mock.setConfig('agent', { 'autoHandoff.router': false, 'autoHandoff.goalGuard': false });
       const connection = await finishTurnWith(HANDOFF_PROMPT);

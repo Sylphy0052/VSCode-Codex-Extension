@@ -67,7 +67,8 @@ describe('renderHandoffGoalState', () => {
       ...base,
       incomplete: true,
       openingMessage: 'い'.repeat(5000),
-      utterances: ['最初', '古い', '中間', '最新'].map(long),
+      // 新しい側の短い指示が、合計の上限いっぱいまで入る並び
+      utterances: [...['最初', '古い', '中間', '最新'].map(long), said('か'.repeat(490))],
       finalMessage: 'う'.repeat(20_000),
       loopRequest: 'え'.repeat(5000),
       nextPrompt: 'お'.repeat(5000),

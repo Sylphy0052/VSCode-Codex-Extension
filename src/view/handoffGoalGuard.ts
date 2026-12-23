@@ -30,7 +30,7 @@ const REQUEST_MAX_LENGTH = 2000;
 /** 長い依頼は末尾に範囲や制約が書かれることが多いため、上限のうちこの長さを末尾へ割り当てる。 */
 const REQUEST_TAIL_LENGTH = 800;
 /** 最初の依頼の後の指示を、新しい側から合計でどこまで渡すか。 */
-const RECENT_INSTRUCTIONS_MAX_LENGTH = 5000;
+const RECENT_INSTRUCTIONS_MAX_LENGTH = 4500;
 const NEXT_PROMPT_MAX_LENGTH = 1000;
 const BEFORE_MAX_LENGTH = 600;
 const FINAL_MESSAGE_MAX_LENGTH = 8000;

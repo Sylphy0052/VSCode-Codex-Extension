@@ -2582,6 +2582,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       return;
     }
     this.handoffPreparing.add(entry);
+    this.compactedWhilePreparing.delete(entry);
     if (!manual) {
       entry.autoHandoffStarted = true;
     }
@@ -2622,7 +2623,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       const latest = entry.session.getState();
       if (latest.turnCompletionSeq !== entry.autoHandoffFailedTurnSeq) {
         // 照合を待つ間に終わったターンの通知は、準備中のため見送られている。ここで判定する
-        this.maybeAutoHandoff(entry, latest);
+        this.maybeAutoHandoff(entry, latest, this.compactedWhilePreparing.has(entry));
         return;
       }
       this.log.info('自動引き継ぎをしなかったため、次のターンが終わってから判定し直します');
@@ -3374,11 +3375,19 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 判定の中身はClaude Code側の `maybeAutoHandoff` と同じ（`handoff.ts`の
    * `decideAutoHandoff`）。
    */
-  private maybeAutoHandoff(entry: ChatPanel, state: ChatState): void {
+  private maybeAutoHandoff(
+    entry: ChatPanel,
+    state: ChatState,
+    /** 引き継ぎの準備中に走り、まだ判定していない自動圧縮があるか。 */
+    missedCompaction = false,
+  ): void {
     const advance = advanceCompactionCount(entry.lastCompactionCount, countCompactions(state));
     entry.lastCompactionCount = advance.lastCompactionCount;
     // 拡張がしきい値で要求した圧縮は「自動圧縮が走った」契機に数えない（Issue #2417）
-    const compacted = this.absorbRequestedCompaction(entry, advance.compacted);
+    const compacted = this.absorbRequestedCompaction(entry, advance.compacted) || missedCompaction;
+    if (compacted && this.handoffPreparing.has(entry)) {
+      this.compactedWhilePreparing.add(entry);
+    }
 
     if (entry.disposed) {
       return;
