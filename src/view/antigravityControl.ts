@@ -1,5 +1,6 @@
 import type { ListControlOutcome } from '../antigravity/listControl';
 import type { Logger } from '../log';
+import { parseAttachmentInputs } from '../provider/attachments';
 import type { CapabilitiesView } from '../provider/capabilities';
 import {
   sanitizeCapabilitiesView,
@@ -69,6 +70,10 @@ export function parseAntigravityControl(
       if (!isId(operationId)) return INVALID;
       if (sendMode !== undefined && sendMode !== 'wait' && sendMode !== 'interrupt') return INVALID;
       if (text.trim() === '') return '指示が空です';
+      const attachments =
+        message.attachments === undefined ? [] : parseAttachmentInputs(message.attachments);
+      if (attachments === undefined)
+        return '添付の枚数か大きさが上限を超えているか、画像として読めません。外すか、添付し直してください';
       return {
         ...target,
         action,
@@ -77,6 +82,7 @@ export function parseAntigravityControl(
         mode,
         operationId,
         ...(sendMode === 'interrupt' ? { sendMode } : {}),
+        ...(attachments.length === 0 ? {} : { attachments }),
       };
     }
     default:

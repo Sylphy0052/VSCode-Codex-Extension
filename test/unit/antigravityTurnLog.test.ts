@@ -111,6 +111,11 @@ describe('ツールの時間', () => {
 });
 
 describe('やり取り', () => {
+  it('画像を添えた指示には枚数を出す（Issue #2717）', async () => {
+    log.sent('見て', 2);
+    expect((await read()).turns.map(({ text }) => text)).toEqual(['見て\n\n（画像2枚）']);
+  });
+
   it('発言とツールを届いた順に並べ、ツールを挟んだ応答は分ける', async () => {
     log.sent('依頼');
     say('調べ');

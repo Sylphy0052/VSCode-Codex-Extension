@@ -1,5 +1,12 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  AttachmentDraftView,
+  toSendable,
+  useAttachmentDraft,
+  withAttachmentIds,
+  type DraftAttachment,
+} from './attachmentDraft';
 import type { Bridge, ReplyResult } from './bridge';
 import { AntigravityConversation } from './antigravityConversation';
 import { AutoModelRow } from './autoModelRow';
@@ -51,6 +58,8 @@ type SendAction = Extract<McAntigravityAction, { action: 'send' }>;
 /** 会話ごとの下書きと、応答が無いまま打ち切った送信。別の行へ移っても残す。 */
 export interface AntigravityDrafts {
   texts: Map<string, string>;
+  /** 会話ごとの添付（Issue #2717）。中身を変えるときは配列ごと置き換える */
+  attachments: Map<string, readonly DraftAttachment[]>;
   unanswered: Map<string, SendAction>;
   /** 応答を待っている最後の送信の印。行を移って部品が作り直されても、処理中と分かるようにする */
   sending: Map<string, symbol>;
@@ -59,8 +68,38 @@ export interface AntigravityDrafts {
 }
 
 export function newAntigravityDrafts(): AntigravityDrafts {
-  return { texts: new Map(), unanswered: new Map(), sending: new Map(), listeners: new Set() };
+  return {
+    texts: new Map(),
+    attachments: new Map(),
+    unanswered: new Map(),
+    sending: new Map(),
+    listeners: new Set(),
+  };
 }
+
+const NO_ATTACHMENTS: readonly DraftAttachment[] = [];
+
+/** 会話の添付を変えて画面へ知らせる。ファイル選択の応答は、別の行へ移った後にも届く。 */
+function updateAttachments(
+  drafts: AntigravityDrafts,
+  key: string,
+  update: (list: readonly DraftAttachment[]) => readonly DraftAttachment[],
+): void {
+  drafts.attachments.set(key, update(drafts.attachments.get(key) ?? NO_ATTACHMENTS));
+  for (const listener of drafts.listeners) listener(key);
+}
+
+const isSameAttachments = (
+  a: SendAction['attachments'] = [],
+  b: SendAction['attachments'] = [],
+): boolean =>
+  a.length === b.length &&
+  a.every((item, i) => item.name === b[i]?.name && item.dataUrl === b[i]?.dataUrl);
+
+const NO_IMAGE_REASON =
+  'この会話は画像を受け取れません（CLIか、使っているモデルが画像に対応していません）';
+const RESPONDING_REASON =
+  '応答中は画像を付けて送れません。応答が終わってから送ってください（本文と添付は残しています）';
 
 /** 選んだAntigravityのタブの会話詳細（Issue #2654）。一覧から行える操作だけを出す。 */
 export function AntigravityDetail(props: {
@@ -72,7 +111,10 @@ export function AntigravityDetail(props: {
   const { session, bridge, drafts } = props;
   const { tab } = session;
   const [draft, setDraftState] = useState(drafts.texts.get(session.key) ?? '');
-  const [isBusy, setIsBusy] = useState(false);
+  const [attachments, setAttachments] = useState(
+    drafts.attachments.get(session.key) ?? NO_ATTACHMENTS,
+  );
+  const [isControlling, setIsControlling] = useState(false);
   const [error, setError] = useState('');
   /** 応答中に送る次の1件の送り方（Issue #2400）。送れたら待機へ戻す。 */
   const [nextMode, setNextMode] = useState<'wait' | 'interrupt'>('wait');
@@ -91,7 +133,9 @@ export function AntigravityDetail(props: {
   }, [session.activity]);
   useEffect(() => {
     const sync = (key: string): void => {
-      if (key === session.key) setDraftState(drafts.texts.get(key) ?? '');
+      if (key !== session.key) return;
+      setDraftState(drafts.texts.get(key) ?? '');
+      setAttachments(drafts.attachments.get(key) ?? NO_ATTACHMENTS);
     };
     drafts.listeners.add(sync);
     return () => {
@@ -113,7 +157,7 @@ export function AntigravityDetail(props: {
   const run = async (action: McAntigravityAction): Promise<ReplyResult | undefined> => {
     if (isRunning.current) return undefined;
     isRunning.current = true;
-    setIsBusy(true);
+    setIsControlling(true);
     setError('');
     let result: ReplyResult;
     try {
@@ -122,7 +166,7 @@ export function AntigravityDetail(props: {
       result = { ok: false, error: e instanceof Error ? e.message : String(e) };
     } finally {
       isRunning.current = false;
-      setIsBusy(false);
+      setIsControlling(false);
     }
     if (!result.ok) {
       const reason = result.error ?? '操作に失敗しました';
@@ -132,9 +176,13 @@ export function AntigravityDetail(props: {
     } else if (result.message) props.onToast(result.message);
     return result;
   };
-  const send = async (): Promise<void> => {
-    if (isBusy || draft.trim() === '') return;
+  /** 本文と添付を送り、送れた分を下書きから消す。何も送らなかったときは`undefined`を返す。 */
+  const deliver = async (
+    text: string,
+    images: readonly DraftAttachment[],
+  ): Promise<ReplyResult | undefined> => {
     const { model, mode = '' } = session;
+    const sendable = toSendable(images);
     // 割り込みは応答中だけ意味を持つ。待機中に送るときは送り方を付けない
     const sendMode = session.activity !== 'idle' && nextMode === 'interrupt' ? nextMode : undefined;
     // 応答待ちの送信と、応答が無いまま打ち切った送信は届いているかもしれない。
@@ -142,27 +190,29 @@ export function AntigravityDetail(props: {
     // 応答を待つ間に行を移って戻ると部品が作り直されるので、控えは送る前に書く
     const last = drafts.unanswered.get(session.key);
     const action: SendAction =
-      last?.text === draft &&
+      last?.text === text &&
       last.model === model &&
       last.mode === mode &&
-      last.sendMode === sendMode
+      last.sendMode === sendMode &&
+      isSameAttachments(last.attachments, sendable)
         ? last
         : {
             action: 'send',
-            text: draft,
+            text,
             model,
             mode,
             operationId: newOperationId(),
             ...(sendMode === undefined ? {} : { sendMode }),
+            ...(sendable.length === 0 ? {} : { attachments: sendable }),
           };
-    if (isRunning.current) return;
+    if (isRunning.current) return undefined;
     drafts.unanswered.set(session.key, action);
     // 同じ指示の送り直しは操作IDも同じなので、IDではなく呼び出しごとの印で見分ける
     const sending = Symbol(action.operationId);
     drafts.sending.set(session.key, sending);
     const result = await run(action);
     if (drafts.sending.get(session.key) === sending) drafts.sending.delete(session.key);
-    if (result === undefined) return;
+    if (result === undefined) return undefined;
     if (result.timedOut !== true && drafts.unanswered.get(session.key) === action) {
       drafts.unanswered.delete(session.key);
     }
@@ -173,12 +223,78 @@ export function AntigravityDetail(props: {
       drafts.texts.set(session.key, nextDraft);
       for (const listener of drafts.listeners) listener(session.key);
     }
+    if (result.ok && images.length > 0) {
+      const sentIds = new Set(images.map((image) => image.id));
+      updateAttachments(drafts, session.key, (list) => list.filter((a) => !sentIds.has(a.id)));
+    }
     // 送り方は次の1件だけに効かせ、受け付けられたら既定の待機へ戻す
     if (result.ok) setNextMode('wait');
+    return result;
+  };
+  const noImageReason = tab.acceptsImages ? undefined : NO_IMAGE_REASON;
+  /** 今は添付付きで送れない理由。大きい画像を渡してから断られないよう、送る前に見る。 */
+  const attachmentRefusal =
+    noImageReason ?? (session.activity === 'idle' ? undefined : RESPONDING_REASON);
+  const attachmentDraft = useAttachmentDraft({
+    provider: 'antigravity',
+    bridge,
+    text: draft,
+    attachments,
+    setAttachments: (update) => updateAttachments(drafts, session.key, update),
+    isBusy: isControlling,
+    refusal: noImageReason,
+    onError: setError,
+    resend: async (text, keep) => {
+      if (attachmentRefusal !== undefined) return attachmentRefusal;
+      // 元ファイルを確かめている間に別の行へ移り、戻った画面で直されていたら送らない
+      if (
+        drafts.texts.get(session.key) !== text ||
+        drafts.attachments.get(session.key) !== attachments
+      )
+        return '送り直す前に指示欄が変わりました。もう一度送信してください（送っていません）';
+      const result = await deliver(text, keep);
+      if (result?.ok === true) return undefined;
+      // 理由は送り直しの画面に出す
+      setError('');
+      return result?.error ?? '送れませんでした';
+    },
+  });
+  const isBusy = attachmentDraft.isBusy;
+  const send = async (): Promise<void> => {
+    if (isBusy || draft.trim() === '') return;
+    if (attachments.length > 0 && attachmentRefusal !== undefined) {
+      setError(attachmentRefusal);
+      return;
+    }
+    // 上限を超えていたら送らずに、外す添付を選んでもらう
+    if (attachmentDraft.isOverLimit) {
+      attachmentDraft.hold();
+      setError('');
+      return;
+    }
+    attachmentDraft.closeRetry();
+    await deliver(draft, attachments);
+  };
+  const attach = async (): Promise<void> => {
+    const result = await bridge.pickAttachments(session.cwdFull);
+    const images = withAttachmentIds(result.attachments ?? []);
+    if (images.length > 0) updateAttachments(drafts, session.key, (list) => [...list, ...images]);
+    const names = (result.paths ?? []).map((path) => path.split(/[\\/]/u).at(-1) ?? path);
+    const reason = result.ok
+      ? [
+          result.message,
+          names.length === 0 ? undefined : `画像以外は添えられません（${names.join('、')}）`,
+        ]
+          .filter((part) => part !== undefined && part !== '')
+          .join('\n')
+      : (result.error ?? '添付を選べませんでした');
+    setError(reason);
+    if (reason !== '' && !isMounted.current) props.onToast(reason);
+    inputRef.current?.focus();
   };
   /** 送信の処理中に入れると送った文が消えずに残るので、その間は挿入を断る。 */
   const refuseWhileRunning = (insert: () => string | undefined): string | undefined =>
-    isRunning.current || drafts.sending.has(session.key)
+    isBusy || isRunning.current || drafts.sending.has(session.key)
       ? '処理中のため、挿入しませんでした。終わってから挿入してください'
       : insert();
   const renderSetting = (
@@ -299,12 +415,13 @@ export function AntigravityDetail(props: {
           class="text-input"
           rows={4}
           aria-label="Antigravityへの指示"
-          placeholder="指示（Ctrl+Enterで送信）。応答中は待ち行列へ入ります"
+          placeholder="指示（Ctrl+Enterで送信、Ctrl+Vで画像）。応答中は待ち行列へ入ります"
           value={draft}
           readOnly={isBusy}
           onInput={(e) => {
             if (!templates.handleHistoryUndo(e)) setDraft(e.currentTarget.value);
           }}
+          onPaste={attachmentDraft.onPaste}
           onPointerDown={templates.forgetUndoKey}
           onBlur={templates.forgetUndoKey}
           onKeyDown={(e) => {
@@ -314,10 +431,13 @@ export function AntigravityDetail(props: {
             void send();
           }}
         />
+        <AttachmentDraftView draft={attachmentDraft} />
         <div class="actions">
           <button type="submit" class="btn primary" disabled={isBusy || draft.trim() === ''}>
             {session.activity === 'idle'
-              ? '送信'
+              ? attachments.length > 0
+                ? `送信（画像${String(attachments.length)}枚）`
+                : '送信'
               : nextMode === 'interrupt'
                 ? '止めて送る'
                 : '待ち行列へ入れる'}
@@ -334,6 +454,15 @@ export function AntigravityDetail(props: {
               {nextMode === 'interrupt' ? '次の1件: 割り込み' : '次の1件: 待機'}
             </button>
           )}
+          <button
+            type="button"
+            class="btn"
+            disabled={isBusy || noImageReason !== undefined}
+            title={noImageReason ?? '画像を選んで添える（応答中は画像を付けて送れない）'}
+            onClick={() => void attach()}
+          >
+            添付…
+          </button>
           <button
             type="button"
             class="btn"

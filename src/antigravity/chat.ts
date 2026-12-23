@@ -46,7 +46,12 @@ import {
 import type { AgyLocalRuntime } from './localRuntime';
 import { localTransferMessage } from '../localInference/transferGuard';
 import { captureHtmlReportTurn, linkReportSession, reportChat } from '../htmlReport';
-import { AttachmentBox } from '../provider/attachments';
+import {
+  AttachmentBox,
+  toDataUrl,
+  type Attachment,
+  type AttachmentInput,
+} from '../provider/attachments';
 import { nextActivePanelSequence, type ActiveComposerTarget } from '../view/activePanelSequence';
 import { RECAP_INSTRUCTION } from '../appserver/chatSession';
 import { appendManualSendInstructions } from '../view/prosCons';
@@ -1141,6 +1146,7 @@ class Chat implements ActiveComposerTarget {
         queued: this.queue.length,
         isStopping: this.stopping,
         hasInterrupt: this.interruptNext !== undefined,
+        acceptsImages: state?.image === true,
         turnsRevision: this.turnLog.revision,
         autoModel: this.autoModel()?.runner.view(),
         roots: this.canChangeRoots()
@@ -1297,6 +1303,7 @@ class Chat implements ActiveComposerTarget {
 
   /**
    * 手動の送信を、自動選択を通してから送る（Issue #2426）。止めたときは本文を入力欄へ戻す。
+   * `listImages`は一覧から届いた画像（Issue #2717）で、送らなかったときは本文と一緒に戻す。
    * 待ち行列・割り込み・自動の送信は、応答中のターンのモデルを変えないため選び直さない。
    */
   private async sendChosen(
@@ -1304,26 +1311,30 @@ class Chat implements ActiveComposerTarget {
     acp: Acp,
     m: Extract<Action, { type: 'send' }>,
     source: 'manual' | 'list',
+    listImages: readonly Attachment[] = [],
   ): Promise<void> {
     const runner = this.autoModel()?.runner;
     if (!runner?.isActive) {
-      await this.send(state, acp, m, source);
+      await this.send(state, acp, m, source, undefined, listImages);
       return;
     }
     // 画面が古い値を見ていたら、切り替える前に断る
     this.checkSend(state, m);
     const before = state.model;
-    const attachments = source === 'manual' ? this.box.snapshot().length : 0;
+    const attachments = source === 'manual' ? this.box.snapshot().length : listImages.length;
     const prepared = await runner.prepare(m.text, attachments, this.abort.signal);
     if (prepared.kind === 'stop') {
-      if (!this.abort.signal.aborted) this.post({ type: 'insert', text: m.text });
+      if (this.abort.signal.aborted) return;
+      this.post({ type: 'insert', text: m.text });
+      const lost = this.returnImages(listImages);
+      if (lost !== '') this.post({ type: 'error', text: lost });
       return;
     }
     // 自動で切り替えたときだけ、切り替えた後のモデルで送る。`send`の照合は画面が見ていた値を比べる
     const message = state.model !== before ? { ...m, model: state.model } : m;
     let result: Fields | undefined;
     try {
-      result = await this.send(state, acp, message, source);
+      result = await this.send(state, acp, message, source, undefined, listImages);
     } catch (e) {
       await prepared.onFailed();
       throw e;
@@ -1430,7 +1441,11 @@ class Chat implements ActiveComposerTarget {
         'モデルか実行モードがタブ側で変わりました。今の設定を確かめてから送り直してください。',
       );
     if (this.review?.busy) throw new Error('文書レビューの応答が終わってから送ってください。');
+    const attachments = m.attachments ?? [];
     if (this.turns) {
+      // 待ち行列と割り込みの1件は画像を持てない。断れば、本文と添付は一覧の下書きに残る
+      if (attachments.length)
+        throw new Error('応答中は画像を付けて送れません。応答が終わってから送ってください。');
       if (this.box.snapshot().length)
         throw new Error(
           'タブの入力欄に未送信の画像があるため、待ち行列へ入れられません。応答が終わってから送ってください。',
@@ -1442,12 +1457,35 @@ class Chat implements ActiveComposerTarget {
     }
     const message = { type: 'send' as const, text, model, mode };
     this.checkSend(state, message);
+    const images = this.readListImages(state, attachments);
     this.automation.interrupt();
     // 応答の終わりは待たない。受け付けた後の失敗は、タブから送ったときと同じくタブに出す。
-    void this.sendChosen(state, acp, message, 'list').catch((e) =>
+    void this.sendChosen(state, acp, message, 'list', images).catch((e) =>
       this.post({ type: 'error', text: reason(e) }),
     );
     return 'sent';
+  }
+
+  /** 一覧から届いた画像を、タブの入力欄と同じ上限で確かめる（Issue #2717）。1枚でも駄目なら送らない。 */
+  private readListImages(state: State, inputs: readonly AttachmentInput[]): Attachment[] {
+    if (inputs.length > 0 && !state.image)
+      throw new Error('この会話は画像を受け取れません。画像を外してから送ってください。');
+    const box = new AttachmentBox();
+    for (const { name, dataUrl } of inputs) {
+      const added = box.add(name, dataUrl);
+      if ('reason' in added) throw new Error(`${name}: ${added.reason}`);
+    }
+    return box.take();
+  }
+
+  /** 送れなかった画像をタブの入力欄へ戻す。空きが無くて戻せなかったものがあれば、その説明を返す。 */
+  private returnImages(images: readonly Attachment[]): string {
+    if (images.length === 0) return '';
+    const lost = images.filter((item) => 'reason' in this.box.add(item.name, toDataUrl(item)));
+    this.post({ type: 'attachments', items: this.box.snapshot() });
+    return lost.length === 0
+      ? ''
+      : `入力欄に空きが無いため、画像を戻せませんでした（${lost.map((item) => item.name).join('、')}）。添付し直してください。`;
   }
 
   /**
@@ -3131,18 +3169,23 @@ class Chat implements ActiveComposerTarget {
     if (grant !== undefined) throw new Error(grant);
   }
 
-  /** `list`は一覧からの送信（Issue #2654）で、`manual`と違いタブの入力欄の画像を使わない。 */
+  /**
+   * `list`は一覧からの送信（Issue #2654）で、`manual`と違いタブの入力欄の画像を使わず、
+   * 一覧から届いた`listImages`を送る（Issue #2717）。
+   */
   private async send(
     state: State,
     acp: Acp,
     m: Extract<Action, { type: 'send' }>,
     source: 'manual' | 'list' | 'queued' | 'automatic' = 'manual',
     handoffRequest?: string,
+    listImages: readonly Attachment[] = [],
   ): Promise<Fields | undefined> {
     this.checkSend(state, m);
+    const images = source === 'manual' ? this.box.take() : listImages;
     this.transcript.sent(m.text);
     this.restoreTrack.sent(m.text, this.turns > 0);
-    this.turnLog.sent(m.text);
+    this.turnLog.sent(m.text, images.length);
     const sessionId = this.sessionId;
     // コマンドの引数や、ループ・引き継ぎで組み立てた本文は変更しない。
     const ordinary = source !== 'automatic' && !/^[/!#]/u.test(m.text.trimStart());
@@ -3150,7 +3193,6 @@ class Chat implements ActiveComposerTarget {
       ? appendManualSendInstructions(m.text, readChatProsConsConfig(), readChatTurnSummaryConfig())
       : m.text;
     const previousImages = this.content.imageCount;
-    const images = source === 'manual' ? this.box.take() : [];
     const prompt: Fields[] = [
       { type: 'text', text },
       ...images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mediaType })),
@@ -3182,7 +3224,7 @@ class Chat implements ActiveComposerTarget {
     this.observeCheckpoints();
     this.runSpans.begin();
     this.activity();
-    this.post({ type: 'sent', text });
+    this.post({ type: 'sent', text, images: images.length });
     if (source === 'manual') this.post({ type: 'attachments', items: [] });
     try {
       const result = await acp.request('session/prompt', { sessionId, prompt });
@@ -3212,13 +3254,11 @@ class Chat implements ActiveComposerTarget {
       reportUsage();
       this.autoModel()?.noteTurnEnd(undefined);
       if (this.turns > 1) this.automation.interrupt();
-      for (const item of images)
-        this.add(item.name, 'data:' + item.mediaType + ';base64,' + item.data);
-      this.post({ type: 'attachments', items: this.box.snapshot() });
+      const lost = this.returnImages(images);
       if (source === 'automatic') throw e;
       // finallyで後続の待機指示を戻す前に、送信できなかった本文を戻す。
       this.post({ type: 'insert', text: m.text });
-      this.post({ type: 'error', text: reason(e) });
+      this.post({ type: 'error', text: [reason(e), lost].filter(Boolean).join('\n') });
     } finally {
       this.turns--;
       if (completed) this.answered = true;

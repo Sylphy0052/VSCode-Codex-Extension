@@ -12,6 +12,7 @@ import { isToolTurnKind } from '../provider/childHistory';
 import { record, rows, str, type Fields } from './acp';
 import { childIdOf } from './childId';
 import { NO_CHILD_LINKS, type ChildLinks, type ChildRecordState } from './childRecords';
+import { withImageNote } from './protocol';
 import { toolStatusOf } from './restoreTrack';
 
 /** 1項目に控える本文の文字数の上限。画面へ送る長さより長く、会話の全体を溜め込まない。 */
@@ -130,11 +131,11 @@ export class AntigravityTurnLog {
     };
   }
 
-  /** こちらから送った指示。ACPは送った本文を通知し直さない。 */
-  sent(text: string): void {
+  /** こちらから送った指示。ACPは送った本文を通知し直さない。`images`は添えた画像の枚数。 */
+  sent(text: string, images = 0): void {
     this.openId = undefined;
     this.isResponding = true;
-    this.push(blank(this.nextId(), 'userMessage', clip(text)));
+    this.push(blank(this.nextId(), 'userMessage', withImageNote(clip(text), images)));
   }
 
   /** `session/update`を1件読む。`isReplay`は履歴の再生中か。 */

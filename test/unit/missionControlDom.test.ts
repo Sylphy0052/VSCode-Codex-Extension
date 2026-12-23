@@ -1059,6 +1059,58 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     expect(doc.activeElement?.tagName).toBe('BUTTON');
   });
 
+  it('指示欄の添付が上限を超えたら送らず、変わったファイルを外して残りを送り直す（Issue #2402）', async () => {
+    const { window, posted, deliver } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+    await tick();
+    const doc = window.document;
+    const click = async (find: (b: HTMLButtonElement) => boolean): Promise<void> => {
+      [...doc.querySelectorAll<HTMLButtonElement>('form.composer button')].find(find)?.click();
+      await tick();
+    };
+    const answer = async (type: string, result: object): Promise<void> => {
+      const seq = posted.filter((m) => m.type === type).at(-1)?.seq;
+      deliver({ type: 'reply', seq, ok: true, ...result });
+      await tick();
+    };
+    const dataUrl = `data:image/png;base64,${'A'.repeat(5_600_000)}`;
+    const attachments = ['a', 'b', 'c'].map((name) => ({
+      name,
+      dataUrl,
+      file: { path: `/w/${name}`, mtimeMs: 1, size: 1 },
+    }));
+    await click((b) => b.textContent?.trim() === '添付…');
+    await answer('pickAttachments', { attachments });
+    const input = doc.querySelector('textarea.composer-input') as HTMLTextAreaElement;
+    input.value = '比べて';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await tick();
+    await click((b) => b.type === 'submit');
+    const sends = () => posted.filter((m) => m.action === 'sendWithAttachments');
+    expect(sends()).toHaveLength(0);
+    const toggle = async (index: number): Promise<void> => {
+      doc.querySelectorAll<HTMLInputElement>('.attachment-retry input')[index]?.click();
+      await tick();
+    };
+    const retry = () => click((b) => b.closest('.attachment-retry') !== null);
+    await toggle(0);
+    await retry();
+    await answer('checkAttachmentFiles', { changedFiles: ['/w/b'] });
+    expect(sends()).toHaveLength(0);
+    await toggle(1);
+    await toggle(0);
+    await retry();
+    await answer('checkAttachmentFiles', { changedFiles: [] });
+    expect(sends()).toMatchObject([
+      { text: '比べて', attachments: [{ name: 'a' }, { name: 'c' }] },
+    ]);
+    deliver({ type: 'controlResult', seq: sends()[0]?.seq, ok: true });
+    await tick();
+    expect(input.value).toBe('');
+    expect(doc.querySelectorAll('[data-attachment], .attachment-retry')).toHaveLength(0);
+  });
+
   it('送信したあとに遅れて届いた@の候補で、空になった指示欄へ候補を出さない（Issue #2158のレビュー）', async () => {
     const { window, posted, deliver } = boot();
     await tick();

@@ -1,14 +1,12 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  attachmentLimits,
-  measureAttachments,
-  retryAttachments,
-  type PendingSend,
-  type RetryItem,
-} from '../../provider/attachmentRetry';
-import { formatSize } from '../../provider/attachments';
-import { AttachmentRetryPanel } from './attachmentRetryPanel';
+  AttachmentDraftView,
+  toSendable,
+  useAttachmentDraft,
+  withAttachmentIds,
+  type DraftAttachment,
+} from './attachmentDraft';
 import type { Bridge } from './bridge';
 import {
   applyCompletion,
@@ -67,33 +65,6 @@ interface Completion {
   index: number;
 }
 
-/** 指示欄の添付。`id`は指示欄の中で変わらず、外す・残すの指定に使う（Issue #2402）。 */
-interface ComposerAttachment extends McAttachment {
-  id: string;
-}
-
-/** 送る形にする。idと元ファイルの控えは画面の中だけで使う。 */
-const toSendable = (list: readonly McAttachment[]): McAttachment[] =>
-  list.map(({ name, dataUrl }) => ({ name, dataUrl }));
-
-/** 指示欄の版。本文か添付の並びが変われば変わる（送り直しの計画が古くなったかを見る）。 */
-const composerRevision = (text: string, list: readonly ComposerAttachment[]): string =>
-  `${text}\u0000${list.map((a) => a.id).join(',')}`;
-
-/** 貼り付けられた画像をデータURLにする。 */
-function readAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve(typeof reader.result === 'string' ? reader.result : '');
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error('読み込めませんでした'));
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 export function Composer(props: {
   session: McSession;
   bridge: Bridge;
@@ -107,32 +78,10 @@ export function Composer(props: {
 }): JSX.Element {
   const { session, bridge } = props;
   const [text, setText] = useState('');
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const nextAttachmentId = useRef(1);
-  /** 容量超過で送らなかった指示（Issue #2402）。送り直すか、やめるまで持つ。 */
-  const [pendingSend, setPendingSend] = useState<PendingSend | undefined>(undefined);
-  const [keepIds, setKeepIds] = useState<ReadonlySet<string>>(new Set());
-  const [needsReselect, setNeedsReselect] = useState<ReadonlySet<string>>(new Set());
-  const [retryError, setRetryError] = useState<string | undefined>(undefined);
-  const sendSeq = useRef(0);
+  const [attachments, setAttachments] = useState<readonly DraftAttachment[]>([]);
   /** 次の1件だけの送り方（Issue #2400）。送信に成功したら待機へ戻す。 */
   const [nextMode, setNextMode] = useState<'wait' | 'interrupt'>('wait');
-  /** 送り直しの最中か。`sending`の再描画を待たずに二重押下を止める（Issue #2402）。 */
-  const retrying = useRef(false);
-  const limits = attachmentLimits(session.provider);
-  const revision = composerRevision(text, attachments);
-  /** 待ちの後で、その間に指示欄が変わったかを見るための最新の版。 */
-  const revisionRef = useRef(revision);
-  revisionRef.current = revision;
-  const measured = measureAttachments(attachments, limits);
-  const overIds = new Set(measured.sizes.filter((size) => size.overLimit).map((size) => size.id));
-  const withIds = (list: readonly McAttachment[]): ComposerAttachment[] =>
-    list.map((a) => {
-      const id = `att-${String(nextAttachmentId.current)}`;
-      nextAttachmentId.current += 1;
-      return { ...a, id };
-    });
-  const [sending, setSending] = useState(false);
+  const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [completion, setCompletion] = useState<Completion | undefined>(undefined);
   const [queue, setQueue] = useState<McQueuedMessage[] | undefined>(undefined);
@@ -154,6 +103,33 @@ export function Composer(props: {
       setCompletion(undefined);
     },
   });
+  const draft = useAttachmentDraft({
+    provider: session.provider,
+    bridge,
+    text,
+    attachments,
+    setAttachments,
+    isBusy: isSending,
+    onError: setError,
+    resend: async (held, keep) => {
+      const failure = await props.onSend(held, toSendable(keep), 'wait');
+      if (typeof failure === 'string') {
+        return failure;
+      }
+      if (failure !== undefined) {
+        templates.replaceAll(failure.draft);
+        return failure.error;
+      }
+      // 本文は送っている間に書き足されていたら、書き足した分を消さないよう残す
+      // （送った本文のままのときだけ空にする）
+      setText((current) => (current === held ? '' : current));
+      if (queue !== undefined) {
+        loadQueue();
+      }
+      return undefined;
+    },
+  });
+  const sending = draft.isBusy;
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** Escで閉じた語。同じ語の中で打ち続ける間は出し直さない。 */
   const dismissed = useRef<number | undefined>(undefined);
@@ -272,7 +248,7 @@ export function Composer(props: {
         setError(result.error ?? '添付を選べませんでした');
         return;
       }
-      const images = withIds(result.attachments ?? []);
+      const images = withAttachmentIds(result.attachments ?? []);
       if (images.length > 0) {
         setAttachments((list) => [...list, ...images]);
       }
@@ -383,22 +359,13 @@ export function Composer(props: {
     }
     setCompletion(undefined);
     // 上限を超えていたら送らない（未受理が確定するので、送り直しても二重に届かない。Issue #2402）
-    if (measured.reasons.length > 0) {
-      sendSeq.current += 1;
-      setPendingSend({
-        sendId: `send-${String(sendSeq.current)}`,
-        text,
-        items: attachments.map(({ id, name, dataUrl }) => ({ id, name, dataUrl })),
-        revision,
-      });
-      setKeepIds(new Set(attachments.filter((a) => !overIds.has(a.id)).map((a) => a.id)));
-      setNeedsReselect(new Set());
-      setRetryError(undefined);
+    if (draft.isOverLimit) {
+      draft.hold();
       setError(undefined);
       return;
     }
-    closeRetry();
-    setSending(true);
+    draft.closeRetry();
+    setIsSending(true);
     setError(undefined);
     // 送った下書きへの候補の取り寄せが保留なら止める（送信後の空の指示欄に古い候補を出さない）
     querySeq.current += 1;
@@ -407,7 +374,7 @@ export function Composer(props: {
       debounce.current = undefined;
     }
     void props.onSend(text, toSendable(attachments), nextMode).then((failure) => {
-      setSending(false);
+      setIsSending(false);
       if (failure === undefined) {
         setNextMode('wait');
         setText('');
@@ -423,132 +390,6 @@ export function Composer(props: {
         setError(failure.error);
       }
     });
-  };
-
-  const closeRetry = (): void => {
-    setPendingSend(undefined);
-    setKeepIds(new Set());
-    setNeedsReselect(new Set());
-    setRetryError(undefined);
-  };
-
-  /**
-   * ファイルから選んだ残す添付の元ファイルを確かめる。送ってよければ`undefined`、だめなら
-   * 画面に出す理由を返す（変わったものは`needsReselect`へ印を付ける）。
-   */
-  const verifyAttachmentFiles = async (
-    keep: readonly { id: string }[],
-  ): Promise<string | undefined> => {
-    const byId = new Map(attachments.map((a) => [a.id, a]));
-    const files = keep.flatMap((item) => {
-      const file = byId.get(item.id)?.file;
-      return file === undefined ? [] : [{ id: item.id, file }];
-    });
-    if (files.length === 0) {
-      return undefined;
-    }
-    const checked = await bridge.checkAttachmentFiles(files.map((f) => f.file));
-    if (!checked.ok) {
-      return `${checked.error ?? '添付の元ファイルを確かめられませんでした'}（送っていません）`;
-    }
-    const changed = new Set(checked.changedFiles ?? []);
-    const bad = files.filter((f) => changed.has(f.file.path)).map((f) => f.id);
-    if (bad.length === 0) {
-      return undefined;
-    }
-    setNeedsReselect(new Set(bad));
-    return '元のファイルが変わった（または確かめられなかった）添付があります。外すか、添付し直してください（送っていません）';
-  };
-
-  /**
-   * 残す添付を選んだ指示を送り直す（Issue #2402）。元の本文と、残す添付を元の並びのまま送る。
-   * ファイルから選んだ画像は、送る直前に元ファイルが変わっていないかを確かめ、変わっていれば
-   * 再選択を求めて何も送らない。貼り付けた画像は元ファイルが無いので照合しない。
-   */
-  const retry = async (): Promise<void> => {
-    if (pendingSend === undefined || sending || retrying.current) {
-      return;
-    }
-    const pending = pendingSend;
-    const plan = retryAttachments(pending, keepIds, revision, limits);
-    if (!plan.accepted) {
-      return;
-    }
-    retrying.current = true;
-    setSending(true);
-    setRetryError(undefined);
-    try {
-      await sendRetry(pending, plan.keep);
-    } catch (e: unknown) {
-      setRetryError(`送り直せませんでした: ${String(e)}`);
-    } finally {
-      retrying.current = false;
-      setSending(false);
-    }
-  };
-
-  /** 照合・版の確認を通ったときだけ、残す添付と元の本文を送る。 */
-  const sendRetry = async (pending: PendingSend, keep: readonly RetryItem[]): Promise<void> => {
-    const rejected = await verifyAttachmentFiles(keep);
-    if (rejected !== undefined) {
-      setRetryError(rejected);
-      return;
-    }
-    // 確かめている間に指示欄が変わっていたら、古い計画では送らない
-    if (revisionRef.current !== pending.revision) {
-      setRetryError('送り直す前に指示欄が変わりました。もう一度送信してください（送っていません）');
-      return;
-    }
-    const failure = await props.onSend(pending.text, toSendable(keep), 'wait');
-    if (typeof failure === 'string') {
-      setRetryError(failure);
-      return;
-    }
-    if (failure !== undefined) {
-      templates.replaceAll(failure.draft);
-      setRetryError(failure.error);
-      return;
-    }
-    // 受け付けられたら、控えた送信と、外したものを含めた元の添付を指示欄から解放する
-    const sentIds = new Set(pending.items.map((item) => item.id));
-    setAttachments((list) => list.filter((a) => !sentIds.has(a.id)));
-    // 添付は控えた送信の分を外す。本文は送っている間に書き足されていたら、書き足した分を
-    // 消さないよう残す（送った本文のままのときだけ空にする）
-    setText((current) => (current === pending.text ? '' : current));
-    closeRetry();
-    if (queue !== undefined) {
-      loadQueue();
-    }
-  };
-
-  const onPaste = (e: ClipboardEvent): void => {
-    const items = [...(e.clipboardData?.items ?? [])];
-    // 文字も載っている貼り付け（ブラウザからのコピーなど）は文字として通す
-    if (items.some((item) => item.kind === 'string' && item.type === 'text/plain')) {
-      return;
-    }
-    const files = items
-      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => file !== null);
-    if (files.length === 0) {
-      return;
-    }
-    e.preventDefault();
-    void Promise.all(
-      files.map(async (file, i) => ({
-        name: file.name !== '' ? file.name : `貼り付け${String(attachments.length + i + 1)}.png`,
-        dataUrl: await readAsDataUrl(file),
-      })),
-    ).then(
-      (added) => {
-        const images = withIds(added.filter((a) => a.dataUrl.startsWith('data:')));
-        setAttachments((list) => [...list, ...images]);
-      },
-      (err: unknown) => {
-        setError(`画像を読み込めませんでした: ${String(err)}`);
-      },
-    );
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
@@ -649,7 +490,7 @@ export function Composer(props: {
               }
             }}
             onClick={(e) => updateCompletion(e.currentTarget.value, e.currentTarget.selectionStart)}
-            onPaste={onPaste}
+            onPaste={draft.onPaste}
             onPointerDown={templates.forgetUndoKey}
             onBlur={() => {
               templates.forgetUndoKey();
@@ -688,76 +529,7 @@ export function Composer(props: {
             </ul>
           )}
         </div>
-        {attachments.length === 0 ? null : (
-          <div class="composer-attachments" aria-label="添付する画像">
-            {attachments.map((a, i) => {
-              const size = measured.sizes[i];
-              const over = overIds.has(a.id);
-              return (
-                <span
-                  key={a.id}
-                  class={over ? 'composer-attachment over' : 'composer-attachment'}
-                  data-attachment={a.id}
-                >
-                  <img src={a.dataUrl} alt="" />
-                  {a.name}
-                  {size === undefined ? null : (
-                    <span class="muted">
-                      {size.estimated ? '約' : ''}
-                      {formatSize(size.bytes)}
-                    </span>
-                  )}
-                  {over ? <span class="error">上限超過</span> : null}
-                  <button
-                    type="button"
-                    class="btn"
-                    disabled={sending}
-                    aria-label={`${a.name}を外す`}
-                    onClick={() => setAttachments((list) => list.filter((b) => b.id !== a.id))}
-                  >
-                    外す
-                  </button>
-                </span>
-              );
-            })}
-            <span
-              class={
-                measured.reasons.length > 0
-                  ? 'composer-attachment-total error'
-                  : 'composer-attachment-total muted'
-              }
-              data-testid="composer-attachment-total"
-            >
-              合計 {formatSize(measured.totalBytes)} / {formatSize(limits.totalBytes)}・
-              {String(attachments.length)} / {String(limits.count)}枚
-            </span>
-          </div>
-        )}
-        {pendingSend === undefined ? null : (
-          <AttachmentRetryPanel
-            pending={pendingSend}
-            plan={retryAttachments(pendingSend, keepIds, revision, limits)}
-            keepIds={keepIds}
-            needsReselect={needsReselect}
-            busy={sending}
-            error={retryError}
-            onToggle={(id, keep) => {
-              setKeepIds((current) => {
-                const next = new Set(current);
-                if (keep) {
-                  next.add(id);
-                } else {
-                  next.delete(id);
-                }
-                return next;
-              });
-            }}
-            onRetry={() => {
-              void retry();
-            }}
-            onCancel={closeRetry}
-          />
-        )}
+        <AttachmentDraftView draft={draft} />
         <div class="actions">
           <button
             type="submit"

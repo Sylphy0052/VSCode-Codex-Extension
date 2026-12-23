@@ -81,7 +81,8 @@ export type Event =
       maxIterations: number;
       stopReason: string | undefined;
     }
-  | { type: 'sent'; text: string }
+  /** `images`は添えた画像の枚数（Issue #2717）。 */
+  | { type: 'sent'; text: string; images: number }
   | {
       type: 'chunk';
       role: 'user' | 'agent' | 'tool';
@@ -95,3 +96,8 @@ export type Event =
   | { type: 'image'; url: string; index: number; isChild?: boolean }
   | { type: 'end'; operationId?: string }
   | { type: 'showUnread'; requestId: number; row: { kind: 'end'; id: string } };
+
+/** 会話に出す指示の末尾へ、添えた画像の枚数を足す（Issue #2717）。画像そのものは会話に出さない。 */
+export function withImageNote(text: string, images: number): string {
+  return images === 0 ? text : `${text}\n\n（画像${String(images)}枚）`;
+}
