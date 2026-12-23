@@ -4,6 +4,9 @@
  */
 import type { McLineageEdge } from './protocol';
 
+/** 行に出す1項目の長さ。全文は詳細に出す。 */
+export const LINEAGE_ROW_TEXT_MAX = 300;
+
 /** 経路に入らない子の会話。選ぶと、その会話を通る経路に切り替える。 */
 export interface LineageBranch {
   ref: string;

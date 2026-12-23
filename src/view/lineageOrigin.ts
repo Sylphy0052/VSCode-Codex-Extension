@@ -1,15 +1,17 @@
 /**
  * 会話の上部の帯（Issue #2742）に出す、前のセッションと世代番号。つながり記録だけで判定する。
  */
-import { type LineageRecord, readLineageSnapshot } from './handoffLineage';
+import {
+  type LineageRecord,
+  type LineageRef,
+  readLineageSnapshot,
+  safeLineageRef,
+} from './handoffLineage';
 import { isValidSessionId, readRelationLinks, type SessionLinkProvider } from './sessionLinks';
 
 const MAX_GENERATIONS = 500;
-const SAFE_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
 export interface LineageOrigin {
-  /** 前のセッションの会話ID。 */
-  parent: string;
   /** 前のセッションとの関係。 */
   kind: 'handoff' | 'fork';
   /** 最初の会話を1とした番号。最初の会話まで確かにたどれたときだけ持つ。 */
@@ -18,7 +20,7 @@ export interface LineageOrigin {
 
 export interface LineageOriginSources {
   relations: (sessionId: string) => ReturnType<typeof readRelationLinks>;
-  snapshot: (ref: { lineageId: string; snapshot: string }) => Promise<LineageRecord[] | undefined>;
+  snapshot: (ref: LineageRef) => Promise<LineageRecord[] | undefined>;
 }
 
 export function lineageOriginSources(baseDir: string): LineageOriginSources {
@@ -42,7 +44,8 @@ export async function readLineageOrigin(
 ): Promise<LineageOrigin | undefined> {
   const seen = new Set([sessionId]);
   let origin: LineageOrigin | undefined;
-  let lineage: { lineageId: string; snapshot: string } | undefined;
+  let lineage: LineageRef | undefined;
+  let handedOff = false;
   for (let id = sessionId; ;) {
     const { parents, children, partial } = await sources.relations(id);
     const own = parents.filter((l) => l.provider === provider && isValidSessionId(l.peer));
@@ -51,25 +54,20 @@ export async function readLineageOrigin(
       if (origin === undefined) return undefined;
       const known = !partial && children.some((l) => l.provider === provider && seen.has(l.peer));
       if (!known) return origin;
-      const records = lineage === undefined ? [] : await sources.snapshot(lineage);
-      // 参照のある系列ファイルを読めないときも、欠けが無いとは確かめられない
+      const records = lineage && (await sources.snapshot(lineage));
+      // 引き継ぎがあるのに系列ファイルの参照が無い（過去の作業履歴から書き写した記録）か、ファイルを
+      // 読めないときは、欠けが無いとは確かめられない。分岐だけの系列は、系列ファイルを持たない
       const broken =
-        records === undefined ||
-        records.some((r) => r.kind === 'handoff' && r.parentMissing === true);
+        records === undefined
+          ? handedOff
+          : records.some((r) => r.kind === 'handoff' && r.parentMissing === true);
       return broken ? origin : { ...origin, generation: seen.size };
     }
-    origin ??= { parent: via.peer, kind: via.kind };
+    origin ??= { kind: via.kind };
+    handedOff ||= via.kind === 'handoff';
     if (partial || seen.has(via.peer) || seen.size >= MAX_GENERATIONS) return origin;
     // 系列ファイルは累積なので、いちばん新しい1枚だけを見る
-    if (
-      lineage === undefined &&
-      via.lineageId !== undefined &&
-      via.snapshot !== undefined &&
-      SAFE_PART.test(via.lineageId) &&
-      SAFE_PART.test(via.snapshot)
-    ) {
-      lineage = { lineageId: via.lineageId, snapshot: via.snapshot };
-    }
+    lineage ??= safeLineageRef(via);
     seen.add(via.peer);
     id = via.peer;
   }

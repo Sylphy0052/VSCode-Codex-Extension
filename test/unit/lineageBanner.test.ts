@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LineageBanners, type LineageBannerView } from '../../src/view/lineageBanner';
+import { LineageBanners } from '../../src/view/lineageBanner';
 import type { LineageOrigin } from '../../src/view/lineageOrigin';
 import { lineageTargetOf } from '../../src/view/missionControlView';
 
@@ -9,7 +9,7 @@ const flush = async (): Promise<void> => {
 
 function setup(read: (sessionId: string) => Promise<LineageOrigin | undefined>) {
   const asked: string[] = [];
-  const posted: (LineageBannerView | null)[] = [];
+  const posted: (LineageOrigin | null)[] = [];
   const banners = new LineageBanners<object>(
     (id) => {
       asked.push(id);
@@ -22,12 +22,11 @@ function setup(read: (sessionId: string) => Promise<LineageOrigin | undefined>) 
 
 describe('会話の上部の帯（Issue #2742）', () => {
   it('同じ会話の間は1回だけ読み、前のセッションがあるときだけ送る', async () => {
-    const child = setup(async () => ({ parent: 'p', kind: 'handoff', generation: 3 }));
+    const child = setup(async () => ({ kind: 'handoff', generation: 3 }));
     for (let i = 0; i < 3; i += 1) child.banners.observe(child.entry, 'a');
     await flush();
     child.banners.observe(child.entry, 'a');
     expect(child.asked).toEqual(['a']);
-    // 前のセッションの会話IDは画面へ渡さない
     expect(child.posted).toEqual([{ kind: 'handoff', generation: 3 }]);
 
     const first = setup(async () => undefined);
@@ -37,24 +36,24 @@ describe('会話の上部の帯（Issue #2742）', () => {
   });
 
   it('会話が替わったら帯を消し、新しい会話の分を出す', async () => {
-    const s = setup(async (id) => (id === 'a' ? { parent: 'p', kind: 'fork' } : undefined));
+    const s = setup(async (id) => (id === 'a' ? { kind: 'fork' } : undefined));
     s.banners.observe(s.entry, 'a');
     await flush();
     s.banners.observe(s.entry, undefined);
     s.banners.observe(s.entry, 'b');
     await flush();
-    expect(s.posted).toEqual([{ kind: 'fork', generation: undefined }, null]);
+    expect(s.posted).toEqual([{ kind: 'fork' }, null]);
   });
 
   it('開いた後につながりが書かれたら読み直して出す', async () => {
     let written = false;
-    const s = setup(async () => (written ? { parent: 'p', kind: 'handoff' } : undefined));
+    const s = setup(async () => (written ? { kind: 'handoff' } : undefined));
     s.banners.observe(s.entry, 'a');
     await flush();
     written = true;
     s.banners.reload(s.entry);
     await flush();
-    expect(s.posted).toEqual([{ kind: 'handoff', generation: undefined }]);
+    expect(s.posted).toEqual([{ kind: 'handoff' }]);
     // 画面を作り直したら、読み直さずに同じ内容を送る
     s.banners.resend(s.entry, 'a');
     expect(s.posted).toHaveLength(2);
@@ -62,11 +61,41 @@ describe('会話の上部の帯（Issue #2742）', () => {
   });
 
   it('状態の変化が届いていない会話も、画面の準備ができたら読んで出す', async () => {
-    const s = setup(async () => ({ parent: 'p', kind: 'handoff' }));
+    const s = setup(async () => ({ kind: 'handoff' }));
     s.banners.resend(s.entry, 'a');
     await flush();
-    expect(s.posted.at(-1)).toEqual({ kind: 'handoff', generation: undefined });
+    expect(s.posted.at(-1)).toEqual({ kind: 'handoff' });
     expect(s.asked).toEqual(['a']);
+  });
+
+  it('読み取りに失敗した会話は、次に画面の準備ができたときに読み直す', async () => {
+    let broken = true;
+    const s = setup(async () => {
+      if (broken) throw new Error('EIO');
+      return { kind: 'handoff' };
+    });
+    s.banners.observe(s.entry, 'a');
+    await flush();
+    // 応答中に細かく届く状態の変化では読み直さない
+    s.banners.observe(s.entry, 'a');
+    expect(s.asked).toEqual(['a']);
+    broken = false;
+    s.banners.resend(s.entry, 'a');
+    await flush();
+    expect(s.asked).toEqual(['a', 'a']);
+    expect(s.posted.at(-1)).toEqual({ kind: 'handoff' });
+  });
+
+  it('同じ会話の読み直しが重なっても、後から始めた読み取りの結果を残す', async () => {
+    const waiting: ((origin: LineageOrigin | undefined) => void)[] = [];
+    const s = setup(() => new Promise((resolve) => waiting.push(resolve)));
+    s.banners.observe(s.entry, 'a');
+    s.banners.reload(s.entry);
+    waiting[1]?.({ kind: 'handoff', generation: 2 });
+    await flush();
+    waiting[0]?.(undefined);
+    await flush();
+    expect(s.posted).toEqual([{ kind: 'handoff', generation: 2 }]);
   });
 
   it('遅れて届いた前の会話の結果を、今の会話へ出さない', async () => {
@@ -75,7 +104,7 @@ describe('会話の上部の帯（Issue #2742）', () => {
     s.banners.observe(s.entry, 'a');
     s.banners.observe(s.entry, 'b');
     waiting.get('b')?.(undefined);
-    waiting.get('a')?.({ parent: 'p', kind: 'handoff' });
+    waiting.get('a')?.({ kind: 'handoff' });
     await flush();
     expect(s.posted).toEqual([]);
   });

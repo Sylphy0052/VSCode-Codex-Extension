@@ -413,6 +413,42 @@ describe('MissionControlViewManager（Issue #2136）', () => {
     ] as const) {
       expect(await call(seq, message)).toMatchObject({ ok: false });
     }
+
+    // 同じ会話の詳細を重ねて要求しても、会話記録は1回だけ読む。終わった後の要求では読み直す
+    transcript.mockClear();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const said = await transcript();
+    transcript.mockClear();
+    transcript.mockImplementation(async () => {
+      await gate;
+      return said;
+    });
+    const both = [8, 9].map((seq) => call(seq, { type: 'lineageDetail', ref: 'claude:a' }));
+    await vi.waitFor(() => expect(transcript).toHaveBeenCalled());
+    release();
+    expect(await Promise.all(both)).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(transcript).toHaveBeenCalledTimes(1);
+    await call(10, { type: 'lineageDetail', ref: 'claude:a' });
+    expect(transcript).toHaveBeenCalledTimes(2);
+
+    // 画面を作り直すと番号が振り直されるので、前の画面が頼んだ応答は返さない
+    let finish = (): void => undefined;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    transcript.mockImplementation(async () => {
+      await held;
+      return said;
+    });
+    panel.webview.simulateMessage({ type: 'lineageDetail', seq: 11, ref: 'claude:a' });
+    await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(3));
+    panel.webview.simulateMessage({ type: 'ready' });
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      panel.webview.sent.some(
+        (m) => (m as { type: string }).type === 'reply' && (m as { seq: number }).seq === 11,
+      ),
+    ).toBe(false);
     view.dispose();
   });
 

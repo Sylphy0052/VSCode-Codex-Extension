@@ -7,6 +7,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Bridge } from './bridge';
 import {
+  LINEAGE_ROW_TEXT_MAX,
   type LineageBranch,
   lineageSections,
   type LineageStep,
@@ -36,8 +37,7 @@ const SOURCE_LABEL: Record<McLineageText['source'], string> = {
   report: 'HTML報告',
 };
 
-/** 行に出す文の長さ。全文は詳細に出す。 */
-const ROW_TEXT_MAX = 300;
+const UNREAD = '読み込めませんでした';
 
 /** たどり始めた会話ごとに残す画面の状態。 */
 export interface TimelineViewState {
@@ -136,7 +136,7 @@ function ItemText(props: {
   full: boolean;
 }): JSX.Element {
   const { name, value, waiting, full } = props;
-  const cut = !full && value !== undefined && value.text.length > ROW_TEXT_MAX;
+  const cut = !full && value !== undefined && value.text.length > LINEAGE_ROW_TEXT_MAX;
   return (
     <span class="lineage-item">
       <span class="lineage-name">{name}</span>
@@ -145,7 +145,7 @@ function ItemText(props: {
       ) : (
         <>
           <span class="lineage-text">
-            {cut ? `${value.text.slice(0, ROW_TEXT_MAX)}…` : value.text}
+            {cut ? `${value.text.slice(0, LINEAGE_ROW_TEXT_MAX)}…` : value.text}
           </span>
           <span class="lineage-source">
             {SOURCE_LABEL[value.source]}
@@ -193,7 +193,8 @@ function needsTranscript(entry: McLineageEntry | undefined): boolean {
 
 function TimelineRow(props: {
   step: LineageStep;
-  current: boolean;
+  /** たどり始めた会話に付ける印。 */
+  mark: string | undefined;
   item: McHistoryItem | undefined;
   entry: McLineageEntry | undefined;
   entriesFailed: boolean;
@@ -208,20 +209,34 @@ function TimelineRow(props: {
   const lazy = needsTranscript(entry);
   const rowRef = useVisibleRef<HTMLLIElement>(lazy && detail === undefined, props.onVisible);
   const failed = props.entriesFailed || detail?.status === 'error';
+  const unread = detail?.status === 'ok' ? detail.entry.unread : entry?.unread;
   const waiting = failed
-    ? '読み込めませんでした'
+    ? UNREAD
     : entry === undefined || (lazy && detail?.status !== 'ok')
       ? '読み込み中…'
-      : undefined;
+      : unread
+        ? UNREAD
+        : undefined;
   const row = rowTexts(entry, detail);
   const full = detailTexts(entry, detail);
   const detailWaiting =
-    detail?.status === 'error' ? detail.error : detail?.status === 'ok' ? undefined : '読み込み中…';
+    detail?.status === 'error' || (detail?.status === 'ok' && unread)
+      ? UNREAD
+      : detail?.status === 'ok'
+        ? undefined
+        : '読み込み中…';
+  // ほかの記録で埋まった項目だけを見ても失敗に気付けないので、詳細の下に出す
+  const trouble =
+    detail?.status === 'error'
+      ? detail.error
+      : detail?.status === 'ok' && unread
+        ? '読み込めない記録がありました'
+        : undefined;
   return (
     <li
       ref={rowRef}
       data-lineage={step.ref}
-      aria-current={props.current ? 'true' : undefined}
+      aria-current={props.mark === undefined ? undefined : 'true'}
       class={item === undefined ? 'unresolved' : undefined}
     >
       <button
@@ -236,7 +251,7 @@ function TimelineRow(props: {
           <span class="lineage-time">{timeLabel(step, entry, item)}</span>
           <span class="lineage-tag">{providerOf(step.ref)}</span>
           {step.kind === 'fork' ? <span class="lineage-tag">分岐</span> : null}
-          {props.current ? <span class="lineage-tag current">今の会話</span> : null}
+          {props.mark === undefined ? null : <span class="lineage-tag current">{props.mark}</span>}
           <span class="lineage-title">{titleOf(step.ref, item)}</span>
         </span>
         <ItemText name="依頼" value={row.request} waiting={waiting} full={false} />
@@ -252,6 +267,9 @@ function TimelineRow(props: {
         <div class="lineage-detail" role="group" aria-label={`${titleOf(step.ref, item)}の詳細`}>
           <ItemText name="依頼" value={full.request} waiting={detailWaiting} full />
           <ItemText name="最後の応答" value={full.answer} waiting={detailWaiting} full />
+          {trouble === undefined ? null : (
+            <p class="notice">{`${trouble}。閉じて開き直すと読み直します。`}</p>
+          )}
           <div class="lineage-actions">{props.actions}</div>
         </div>
       ) : null}
@@ -264,6 +282,8 @@ function TimelineRow(props: {
 export function LineageTimelineView(props: {
   bridge: Bridge;
   root: string;
+  /** 会話画面から来たときの、その会話。履歴の行から開いた会話は「今の会話」と呼ばない。 */
+  chat: string | undefined;
   focus: LineageFocus;
   items: readonly McHistoryItem[];
   /** 履歴の一覧から省いた件数。Codexの分岐元は一覧の行から引くため、省いた行の関係は出ない。 */
@@ -276,6 +296,7 @@ export function LineageTimelineView(props: {
   onClose: (state: TimelineViewState) => void;
 }): JSX.Element {
   const { bridge, root, items, saved } = props;
+  const rootLabel = root === props.chat ? '今の会話' : '選んだ会話';
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
   const [through, setThrough] = useState(saved?.through ?? root);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set(saved?.opened));
@@ -371,6 +392,12 @@ export function LineageTimelineView(props: {
   ];
   useEffect(() => {
     if (target === undefined || !ready) return;
+    // 行き先が畳んだ区切りの中なら、開いて描き直してから移る
+    const hidden = sections.find(({ refs }) => refs.includes(target))?.refs[0];
+    if (hidden !== undefined && folded.has(hidden)) {
+      flip(setFolded, hidden);
+      return;
+    }
     const row = navButtons().find(
       (button) =>
         button.dataset['lineageNav'] === 'row' &&
@@ -379,7 +406,7 @@ export function LineageTimelineView(props: {
     row?.focus({ preventScroll: true });
     row?.scrollIntoView?.({ block: 'center' });
     setTarget(undefined);
-  }, [target, ready]);
+  }, [target, ready, folded]);
 
   const state = (): TimelineViewState => ({
     through,
@@ -505,7 +532,7 @@ export function LineageTimelineView(props: {
     <TimelineRow
       key={step.ref}
       step={step}
-      current={step.ref === root}
+      mark={step.ref === root ? rootLabel : undefined}
       item={byRef.get(step.ref)}
       entry={entries.get(step.ref)}
       entriesFailed={entriesError !== undefined && !entries.has(step.ref)}
@@ -536,7 +563,7 @@ export function LineageTimelineView(props: {
         </button>
         {through === root ? null : (
           <button type="button" class="btn" onClick={() => switchTo(root)}>
-            今の会話の経路へ戻る
+            {`${rootLabel}の経路へ戻る`}
           </button>
         )}
       </div>

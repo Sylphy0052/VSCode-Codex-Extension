@@ -42,17 +42,19 @@ async function writeSnapshot(parentMissing: boolean): Promise<void> {
 describe('readLineageOrigin（Issue #2742）', () => {
   it('親の無い会話は返さず、3番目の会話は前の会話と3世代目を返す', async () => {
     await link('a', 'b', 1);
-    await link('b', 'c', 2);
+    await link('b', 'c', 2, LINEAGE);
+    await writeSnapshot(false);
     expect(await origin('a')).toBeUndefined();
     expect(await origin('none')).toBeUndefined();
-    expect(await origin('c')).toEqual({ parent: 'b', kind: 'handoff', generation: 3 });
+    expect(await origin('c')).toEqual({ kind: 'handoff', generation: 3 });
   });
 
   it('途中の会話の記録ファイルが無ければ、前の会話だけを返して番号を付けない', async () => {
     await link('a', 'b', 1);
-    await link('b', 'c', 2);
+    await link('b', 'c', 2, LINEAGE);
+    await writeSnapshot(false);
     await rm(sessionLinksPath(base, 'b') as string);
-    expect(await origin('c')).toEqual({ parent: 'b', kind: 'handoff' });
+    expect(await origin('c')).toEqual({ kind: 'handoff' });
   });
 
   it('系列ファイルに親の欠けの印があるか、参照先を読めなければ番号を付けない', async () => {
@@ -64,13 +66,21 @@ describe('readLineageOrigin（Issue #2742）', () => {
     expect((await origin('b'))?.generation).toBe(2);
   });
 
+  it('系列ファイルの参照が無い引き継ぎ（過去の作業履歴の書き写し）では番号を付けない', async () => {
+    await link('a', 'b', 1);
+    expect(await origin('b')).toEqual({ kind: 'handoff' });
+    // 引き継ぎの後に分岐しても、欠けを確かめられないのは同じ
+    await recordForkLinks(base, { provider: 'claude', parent: 'b', child: 'c', at: 2 });
+    expect(await origin('c')).toEqual({ kind: 'fork' });
+  });
+
   it('分岐も親として数え、別のCLIの記録と循環では番号を付けない', async () => {
     await recordForkLinks(base, { provider: 'codex', parent: 'a', child: 'b', at: 1 });
-    expect(await origin('b', 'codex')).toEqual({ parent: 'a', kind: 'fork', generation: 2 });
+    expect(await origin('b', 'codex')).toEqual({ kind: 'fork', generation: 2 });
     expect(await origin('b', 'claude')).toBeUndefined();
     await link('x', 'y', 1);
     await link('y', 'x', 2);
-    expect(await origin('y')).toEqual({ parent: 'x', kind: 'handoff' });
+    expect(await origin('y')).toEqual({ kind: 'handoff' });
   });
 });
 

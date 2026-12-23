@@ -587,7 +587,7 @@ export function HistoryDialog(props: {
   }, [items, filter, bodyScope, bodySearch.hits, group]);
   const shown = matched.slice(0, HISTORY_SHOWN_MAX);
   const index = Math.min(cursor, Math.max(shown.length - 1, 0));
-  // 系列のツリー（Issue #2399）。ツリーで選んだ会話へ一覧の選択を移す
+  // 系列の年表（Issue #2742）。年表で選んだ会話へ一覧の選択を移す
   const lineage = useLineageNav();
   useEffect(() => {
     // 開いたときに1回だけ。Codexの分岐元は履歴の一覧から引くため、一覧が届いてから開く
@@ -696,7 +696,7 @@ export function HistoryDialog(props: {
     if (backRoot !== undefined) queryRef.current?.focus();
   }, [backRoot]);
   const onKeyDown = (e: KeyboardEvent): void => {
-    // ツリーを出している間、一覧は隠れている。ツリーのボタンは標準の操作に任せる
+    // 年表を出している間、一覧は隠れている。年表のボタンは標準の操作に任せる
     if (treeRoot !== undefined) return;
     const target = e.target;
     // 日付欄・選択欄の矢印は値を変える標準の操作に任せる
@@ -815,6 +815,7 @@ export function HistoryDialog(props: {
             key={treeRoot}
             bridge={bridge}
             root={treeRoot}
+            chat={props.initialLineage?.ref}
             focus={lineage.focus}
             items={items}
             omitted={state.status === 'ok' ? state.omitted : 0}

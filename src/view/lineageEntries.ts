@@ -2,10 +2,11 @@
  * 系列の年表（Issue #2742）に出す、各会話の依頼・最後の応答・契機などを集める。
  *
  * 行はどれも小さい記録（つながり記録・申し送り・系列ファイル）だけから作り、CLIの会話記録は、
- * 詳細を開いたときと、申し送りの無い会話の行が見えたときだけ読む。
+ * 詳細を開いたときと、申し送りか、そこの応答が無い会話の行が見えたときだけ読む。
  */
 import { cleanReportText } from '../htmlReportRedact';
 import { sanitizeInlineText } from '../orchestrator/untrustedText';
+import { LINEAGE_ROW_TEXT_MAX } from '../webview/missionControl/lineageTimeline';
 import type { McLineageEntry, McLineageText } from '../webview/missionControl/protocol';
 import { forEachLimit, type HandoffLedgerEntry, LEDGER_REQUEST_MAX } from './handoffLedger';
 import {
@@ -13,14 +14,13 @@ import {
   firstHumanRequest,
   type LineageRecord,
   type LineageRef,
+  safeLineageRef,
   TRIGGER_LABEL,
   type TranscriptUtterances,
 } from './handoffLineage';
 import { isValidSessionId, type readRelationLinks, type RelationLink } from './sessionLinks';
 import { extractIssueNumber } from './workHistoryRecorder';
 
-/** 行に出す1項目の長さ。 */
-export const LINEAGE_ROW_TEXT_MAX = 300;
 /** 詳細に出す1項目の長さ。 */
 export const LINEAGE_DETAIL_TEXT_MAX = 20_000;
 /** 依頼を探すために読む系列ファイルの枚数。累積なので、新しい1枚でほとんど揃う。 */
@@ -28,7 +28,6 @@ export const LINEAGE_SNAPSHOT_READS_MAX = 8;
 const READ_CONCURRENCY = 16;
 
 const ISSUE_URL = /\/issues\/(\d{1,7})(?:[/?#]|$)/u;
-const SAFE_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 /** `clipMiddle`が途中を省いた印。 */
 const OMITTED = /…（\d+文字省略）…/u;
 
@@ -39,6 +38,7 @@ const MANUAL_ANSWER_CUT = /…\n\nここで切り詰めてある。[^\n]*$/u;
 
 type SessionProvider = 'claude' | 'codex';
 
+/** 無い記録には`undefined`を返し、あるのに読めない記録では例外を投げる。理由は取得元がログに残す。 */
 export interface LineageEntrySources {
   relations: (sessionId: string) => ReturnType<typeof readRelationLinks>;
   /** 申し送りの索引の全件。 */
@@ -79,6 +79,35 @@ export function parseNoteAnswer(note: string): { text: string; clipped: boolean 
   return answer ? { text: answer, clipped: OMITTED.test(answer) } : undefined;
 }
 
+/**
+ * 申し送りの`### ユーザー発話`の最初の1件。索引（`parseHandoffText`）と同じ行を、切らずに返す。
+ * 索引の文は伏せる前に切ってあるため、切れた文はこちらから取り直す。
+ */
+function parseNoteRequest(note: string): string | undefined {
+  let inside = false;
+  for (const line of note.split(/\r?\n/u)) {
+    if (line.startsWith('#')) inside = line.startsWith('### ユーザー発話');
+    else if (inside && line.startsWith('- ')) return line.slice(2).trim();
+  }
+  return undefined;
+}
+
+/** 記録を読み、失敗したら覚えておいて`undefined`を返す。 */
+function failureTracker(): {
+  attempt: <T>(read: Promise<T>) => Promise<T | undefined>;
+  failed: () => boolean;
+} {
+  let failed = false;
+  return {
+    attempt: (read) =>
+      read.catch(() => {
+        failed = true;
+        return undefined;
+      }),
+    failed: () => failed,
+  };
+}
+
 /** 伏せてから縮める。先に切ると、途中で切れた資格情報を見分けられない。 */
 function lineageText(
   value: string | undefined,
@@ -104,6 +133,8 @@ interface Base {
   /** 経路が続く引き継ぎ先への記録（作り直しなら最後の1件）。 */
   out: RelationLink | undefined;
   note: HandoffLedgerEntry | undefined;
+  /** 申し送りの索引を読めなかった。 */
+  notesFailed: boolean;
 }
 
 function parseRef(ref: string): { provider: SessionProvider; id: string } | undefined {
@@ -142,7 +173,8 @@ async function readBases(
   );
   if (wanted.size === 0) return new Map();
   const notes = new Map<string, HandoffLedgerEntry[]>();
-  for (const note of await sources.notes()) {
+  const { attempt, failed } = failureTracker();
+  for (const note of (await attempt(sources.notes())) ?? []) {
     const ref = `${note.provider ?? ''}:${note.sessionId}`;
     if (wanted.has(ref)) notes.set(ref, [...(notes.get(ref) ?? []), note]);
   }
@@ -159,6 +191,7 @@ async function readBases(
       children,
       out,
       note: pickNote(notes.get(ref) ?? [], out),
+      notesFailed: failed(),
     });
   });
   return bases;
@@ -183,14 +216,16 @@ function issueOf({ out, note }: Base, title: string | undefined): number | undef
 
 /**
  * 申し送りに依頼が無い会話の依頼を、系列ファイルから探す。系列ファイルは引き継ぐたびに前の分を
- * 全部書き写すので、新しい会話の1枚から読み、揃ったら止める。
+ * 全部書き写すので、新しい会話の1枚から読み、揃ったら止める。`unread`は、読めないファイルがあって
+ * 見つからなかった会話。
  */
 async function requestsFromSnapshots(
   refs: readonly string[],
   bases: ReadonlyMap<string, Base>,
   sources: LineageEntrySources,
-): Promise<Map<string, string>> {
+): Promise<{ found: Map<string, string>; unread: Set<string> }> {
   const found = new Map<string, string>();
+  const unread = new Set<string>();
   const missing = new Map<string, string>();
   for (const [ref, base] of bases) {
     if (base.note === undefined || base.note.request === '') missing.set(base.id, ref);
@@ -202,13 +237,14 @@ async function requestsFromSnapshots(
     if (newer !== undefined) missing.delete(newer);
     newer = bases.get(ref)?.id;
     if (missing.size === 0 || reads >= LINEAGE_SNAPSHOT_READS_MAX) break;
-    const { lineageId, snapshot } = bases.get(ref)?.out ?? {};
-    if (!lineageId || !snapshot || !SAFE_PART.test(lineageId) || !SAFE_PART.test(snapshot)) {
-      continue;
-    }
+    const at = safeLineageRef(bases.get(ref)?.out);
+    if (at === undefined) continue;
     reads += 1;
+    const { attempt, failed } = failureTracker();
+    const records = (await attempt(sources.snapshot(at))) ?? [];
+    if (failed()) for (const target of missing.values()) unread.add(target);
     const bySession = new Map<string, Extract<LineageRecord, { kind: 'user' }>[]>();
-    for (const record of (await sources.snapshot({ lineageId, snapshot })) ?? []) {
+    for (const record of records) {
       if (record.kind !== 'user' || !missing.has(record.sessionId)) continue;
       const own = bySession.get(record.sessionId);
       if (own) own.push(record);
@@ -219,18 +255,14 @@ async function requestsFromSnapshots(
       const request = firstHumanRequest(records);
       if (target === undefined || request === undefined) continue;
       found.set(target, request);
+      unread.delete(target);
       missing.delete(id);
     }
   }
-  return found;
+  return { found, unread };
 }
 
-async function noteAnswer(
-  note: HandoffLedgerEntry | undefined,
-  sources: LineageEntrySources,
-  limit: number,
-): Promise<McLineageText | undefined> {
-  const text = note && (await sources.readNote(note.name));
+function noteAnswer(text: string | undefined, limit: number): McLineageText | undefined {
   const answer = text === undefined ? undefined : parseNoteAnswer(text);
   return answer && lineageText(answer.text, 'note', limit, answer.clipped);
 }
@@ -263,24 +295,24 @@ async function buildEntries(
       return;
     }
     const { note, out, parents } = base;
-    const noted = note?.request ?? '';
+    const { attempt, failed } = failureTracker();
+    const noteText = note && (await attempt(sources.readNote(note.name)));
+    const indexed = note?.request ?? '';
+    const noted =
+      indexed.length > LEDGER_REQUEST_MAX ? (parseNoteRequest(noteText ?? '') ?? '') : indexed;
     entries.set(ref, {
       ref,
       startedAt: parents.find((l) => l.kind === 'handoff')?.at ?? parents[0]?.at,
       endedAt: out?.at ?? (note?.createdAt || undefined),
       trigger: triggerOf(base),
       request:
-        lineageText(
-          noted,
-          'note',
-          LINEAGE_ROW_TEXT_MAX,
-          OMITTED.test(noted) || noted.length > LEDGER_REQUEST_MAX,
-        ) ??
-        lineageText(older.get(ref), 'lineage', LINEAGE_ROW_TEXT_MAX) ??
+        lineageText(noted, 'note', LINEAGE_ROW_TEXT_MAX, OMITTED.test(noted)) ??
+        lineageText(older.found.get(ref), 'lineage', LINEAGE_ROW_TEXT_MAX) ??
         fromTitle,
-      answer: await noteAnswer(note, sources, LINEAGE_ROW_TEXT_MAX),
+      answer: noteAnswer(noteText, LINEAGE_ROW_TEXT_MAX),
       issue: issueOf(base, title),
       note: note?.name,
+      ...(base.notesFailed || failed() || older.unread.has(ref) ? { unread: true as const } : {}),
     });
   });
   return refs.flatMap((ref) => entries.get(ref) ?? []);
@@ -323,18 +355,22 @@ export async function readLineageDetail(
   const [entry = { ref }] = await buildEntries([ref], bases, sources);
   const base = bases.get(ref);
   if (base === undefined) return entry;
-  const transcript = await sources.transcript(base.provider, base.id);
+  const { attempt, failed } = failureTracker();
+  const { note } = base;
+  const transcript = await attempt(sources.transcript(base.provider, base.id));
   const request = firstHumanRequest(
     (transcript?.items ?? []).flatMap((item) =>
       item.role === 'user' ? [{ text: item.text, source: classifyUtterance(item) }] : [],
     ),
   );
+  const answer =
+    lineageText(transcript?.lastAnswer, 'transcript', LINEAGE_DETAIL_TEXT_MAX) ??
+    noteAnswer(note && (await attempt(sources.readNote(note.name))), LINEAGE_DETAIL_TEXT_MAX) ??
+    (await attempt(reportAnswer(base, sources)));
   return {
     ...entry,
     request: lineageText(request, 'transcript', LINEAGE_DETAIL_TEXT_MAX) ?? entry.request,
-    answer:
-      lineageText(transcript?.lastAnswer, 'transcript', LINEAGE_DETAIL_TEXT_MAX) ??
-      (await noteAnswer(base.note, sources, LINEAGE_DETAIL_TEXT_MAX)) ??
-      (await reportAnswer(base, sources)),
+    answer,
+    ...(failed() ? { unread: true as const } : {}),
   };
 }

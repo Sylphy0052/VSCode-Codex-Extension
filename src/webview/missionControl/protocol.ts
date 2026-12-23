@@ -1153,6 +1153,8 @@ export interface McLineageEntry {
   issue?: number | undefined;
   /** 申し送りのファイル名（`handoffOpen`に渡す）。 */
   note?: string | undefined;
+  /** 残っているのに読めなかった記録がある。無い項目を「記録なし」と言い切れない。 */
+  unread?: true;
 }
 
 /**

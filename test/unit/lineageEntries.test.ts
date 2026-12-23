@@ -12,7 +12,6 @@ import {
 import { type HandoffLedgerEntry, parseHandoffText } from '../../src/view/handoffLedger';
 import type { LineageRecord } from '../../src/view/handoffLineage';
 import {
-  LINEAGE_ROW_TEXT_MAX,
   LINEAGE_SNAPSHOT_READS_MAX,
   type LineageEntrySources,
   parseNoteAnswer,
@@ -20,6 +19,7 @@ import {
   readLineageEntries,
 } from '../../src/view/lineageEntries';
 import type { RelationLink } from '../../src/view/sessionLinks';
+import { LINEAGE_ROW_TEXT_MAX } from '../../src/webview/missionControl/lineageTimeline';
 
 const AT = Date.UTC(2026, 11, 23);
 const input = (over: Partial<HandoffPointerInput> = {}): HandoffPointerInput => ({
@@ -217,6 +217,42 @@ describe('readLineageEntries（Issue #2742）', () => {
     expect(b?.request?.text).not.toContain('hunter2');
   });
 
+  it('索引で切れた依頼は、申し送りの本文を伏せてから縮める', async () => {
+    // 索引は300字で切るので、資格情報の途中で切れると伏せる条件に合わない
+    const token = `ghp_${'A1b2C3d4'.repeat(5)}`;
+    const request = `${'あ'.repeat(285)} ${token} 続き`;
+    world.note(auto({ requests: [request] }));
+    const [a] = await rows('claude:a');
+    expect(a?.request?.source).toBe('note');
+    expect(a?.request?.text).toContain('あ'.repeat(285));
+    expect(a?.request?.text).not.toContain('ghp_A1');
+  });
+
+  it('読めない記録があった会話にだけ印を付け、ほかの記録で埋める', async () => {
+    world.titles.set('claude:a', '題名');
+    world.note(auto({ sessionId: 'b', requests: ['依頼'], nextSteps: '抜粋' }));
+    const fail = () => Promise.reject(new Error('EACCES'));
+    const refs = ['claude:a', 'claude:b'];
+
+    const noIndex = await readLineageEntries(refs, { ...world.sources(), notes: fail });
+    expect(noIndex.map((e) => [e.request?.text, e.unread])).toEqual([
+      ['題名', true],
+      [undefined, true],
+    ]);
+
+    const noNote = await readLineageEntries(refs, { ...world.sources(), readNote: fail });
+    expect(noNote.map((e) => [e.request?.text, e.answer, e.unread])).toEqual([
+      ['題名', undefined, undefined],
+      ['依頼', undefined, true],
+    ]);
+
+    world.handoff('a', 'b', 1, { lineageId: 'l', snapshot: 's' });
+    const noSnapshot = await readLineageEntries(refs, { ...world.sources(), snapshot: fail });
+    expect(noSnapshot.map((e) => e.unread)).toEqual([true, undefined]);
+    // 参照先のファイルが消えているだけなら「記録なし」
+    expect((await rows(...refs)).map((e) => e.unread)).toEqual([undefined, undefined]);
+  });
+
   it('Issue番号は、ブランチ・題名・作ったIssueのURLの順に取る', async () => {
     const url = (n: number) => `https://example.com/o/r/issues/${n}`;
     world.handoff('t', 'x', 1, { issues: [url(7)] });
@@ -236,6 +272,21 @@ describe('readLineageDetail（Issue #2742）', () => {
       request: { text: '元の依頼\n2行目', source: 'transcript', clipped: false },
       answer: { text: '全文\n2行目', source: 'transcript', clipped: false },
     });
+  });
+
+  it('会話記録かHTML報告を読めなければ、ほかの記録で埋めたうえで印を付ける', async () => {
+    world.note(auto({ requests: ['依頼'], nextSteps: '抜粋' }));
+    const fail = () => Promise.reject(new Error('EIO'));
+    expect(await readLineageDetail('claude:a', { ...world.sources(), transcript: fail })).toEqual(
+      expect.objectContaining({
+        answer: { text: '抜粋', source: 'note', clipped: false },
+        unread: true,
+      }),
+    );
+    const none = await readLineageDetail('claude:z', { ...world.sources(), report: fail });
+    expect(none).toMatchObject({ ref: 'claude:z', unread: true });
+    expect(none.answer).toBeUndefined();
+    expect((await detail('claude:z')).unread).toBeUndefined();
   });
 
   it('会話記録が無ければ申し送り、それも無ければHTML報告から応答を取る', async () => {
@@ -319,5 +370,10 @@ describe('readReportAnswer（Issue #2742）', () => {
     expect(await read('none', -Infinity, Infinity)).toBeUndefined();
     await writeFile(join(root, `${key('evil')}.link`), '../../etc');
     expect(await read('evil', -Infinity, Infinity)).toBeUndefined();
+    // 壊れた報告は、無い報告と区別する
+    await writeFile(join(root, key('a'), 'source.json'), '{"events":');
+    await expect(read('a', -Infinity, 2)).rejects.toThrow();
+    await writeFile(join(root, key('a'), 'source.json'), '{}');
+    await expect(read('a', -Infinity, 2)).rejects.toThrow('形が正しくありません');
   });
 });

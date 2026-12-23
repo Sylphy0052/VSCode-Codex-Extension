@@ -209,15 +209,15 @@ async function openTimeline(options: Options = {}, title = '今の会話の題�
 }
 
 describe('系列の年表の並びと行（Issue #2742）', () => {
-  it('古い順に並べ、今の会話に印を付け、Issueの変わり目で区切る', async () => {
+  it('古い順に並べ、選んだ会話に印を付け、Issueの変わり目で区切る', async () => {
     const ui = await openTimeline();
     expect(ui.refs()).toEqual([claude(1), claude(2), claude(3)]);
     expect(ui.rowOf(3).getAttribute('aria-current')).toBe('true');
-    expect(ui.rowOf(3).querySelector('.lineage-tag.current')?.textContent).toBe('今の会話');
+    expect(ui.rowOf(3).querySelector('.lineage-tag.current')?.textContent).toBe('選んだ会話');
     expect(ui.doc.querySelectorAll('[aria-current="true"]')).toHaveLength(1);
     expect(ui.sections()).toEqual(['▾ Issue #10（1件）', '▾ Issue #20（2件）']);
     expect(ui.doc.querySelector('.history-list')?.hasAttribute('hidden')).toBe(true);
-    // 開いた直後は、今の会話の行にフォーカスがある
+    // 開いた直後は、選んだ会話の行にフォーカスがある
     expect(ui.doc.activeElement).toBe(ui.rowOf(3).querySelector('.lineage-row'));
   });
 
@@ -249,6 +249,71 @@ describe('系列の年表の並びと行（Issue #2742）', () => {
     const failed = await openTimeline({ lineageDetail: async () => ({ ok: false }) });
     expect(failed.rowOf(3).textContent).toContain('最後の応答読み込めませんでした');
     expect(failed.rowOf(3).textContent).not.toContain('記録なし');
+  });
+
+  it('読めない記録があった会話は、無い項目を「読み込めませんでした」と出し、開き直すと読み直す', async () => {
+    let unread = true;
+    const ui = await openTimeline({
+      lineageDetail: async (ref) => ({
+        ok: true,
+        lineageEntries: [
+          unread
+            ? { ref, request: text('題名だけ'), unread }
+            : { ref, request: text('題名だけ'), answer: text('読めた応答', 'transcript') },
+        ],
+      }),
+    });
+    expect(ui.rowOf(3).textContent).toContain('最後の応答読み込めませんでした');
+    ui.toggle(3);
+    await settle();
+    expect(ui.detail(3)?.textContent).toContain('読み込めない記録がありました');
+    unread = false;
+    ui.toggle(3);
+    await settle();
+    ui.toggle(3);
+    await settle();
+    expect(ui.detail(3)?.textContent).toContain('読めた応答');
+    expect(ui.detail(3)?.textContent).not.toContain('読み込めない記録がありました');
+  });
+
+  it('詳細の読み取りに失敗した会話は開き直すと読み直し、読めた会話は読み直さない', async () => {
+    let broken = true;
+    const ui = await openTimeline({
+      lineageDetail: async (ref) =>
+        broken
+          ? { ok: false, error: '失敗の理由' }
+          : { ok: true, lineageEntries: [{ ref, answer: text('読めた応答', 'transcript') }] },
+    });
+    ui.toggle(1);
+    await settle();
+    expect(ui.detail(1)?.textContent).toContain('失敗の理由');
+    broken = false;
+    for (let i = 0; i < 4; i += 1) {
+      ui.toggle(1);
+      await settle();
+    }
+    expect(ui.detail(1)?.textContent).toContain('読めた応答');
+    expect(ui.calls.details.filter((ref) => ref === claude(1))).toHaveLength(2);
+  });
+
+  it('見えた行の会話記録は1件ずつ読み、年表を閉じたら残りを読まない', async () => {
+    const waiting: (() => void)[] = [];
+    const ui = await openTimeline({
+      entries: [1, 2, 3].map((n) => ({ ref: claude(n) })),
+      lineageDetail: (ref) =>
+        new Promise((resolve) =>
+          waiting.push(() => resolve({ ok: true, lineageEntries: [{ ref }] })),
+        ),
+    });
+    expect(ui.calls.details).toHaveLength(1);
+    waiting[0]?.();
+    await settle();
+    expect(ui.calls.details).toHaveLength(2);
+    ui.button('一覧へ戻る').click();
+    await settle();
+    waiting[1]?.();
+    await settle();
+    expect(ui.calls.details).toHaveLength(2);
   });
 
   it('過去の会話の文を、HTMLとして解釈せず文字のまま出す', async () => {
@@ -324,9 +389,51 @@ describe('系列の年表の操作（Issue #2742）', () => {
     // 印は、たどり始めた会話にだけ付く
     expect(ui.doc.querySelector('[aria-current="true"]')).toBeNull();
 
-    ui.button('今の会話の経路へ戻る').click();
+    ui.button('選んだ会話の経路へ戻る').click();
     await settle();
     expect(ui.refs()).toEqual([claude(1), claude(2), claude(3)]);
+  });
+
+  it('経路を切り替えた後に届いた、前の経路の応答は使わない', async () => {
+    const waiting: ((reply: unknown) => void)[] = [];
+    const ui = await openTimeline({
+      lineageEntries: () => new Promise((resolve) => waiting.push(resolve)),
+    });
+    const ok = { ok: true, lineageEntries: ENTRIES };
+    waiting[0]?.(ok);
+    await settle();
+    ui.button('別の続き2件').click();
+    await settle();
+    ui.button('分岐 · 分岐した会話').click();
+    await settle();
+    ui.button('選んだ会話の経路へ戻る').click();
+    await settle();
+    expect(waiting).toHaveLength(3);
+    waiting[1]?.({ ok: false, error: '前の経路の失敗' });
+    await settle();
+    // 今の経路の応答はまだなので、年表は出さない
+    expect(ui.refs()).toEqual([]);
+    waiting[2]?.(ok);
+    await settle();
+    expect(ui.refs()).toEqual([claude(1), claude(2), claude(3)]);
+    expect(ui.notices()).toEqual([]);
+  });
+
+  it('行き先が畳んだ区切りの中なら、開いてから移る', async () => {
+    const ui = await openTimeline({
+      entries: [...ENTRIES, { ref: claude(5), issue: 20, note: 'e.md', answer: text('応答5') }],
+    });
+    ui.button('別の続き2件').click();
+    await settle();
+    ui.button('分岐 · 分岐した会話').click();
+    await settle();
+    ui.button('Issue #20').click();
+    await settle();
+    expect(ui.refs()).toEqual([claude(1)]);
+    ui.button('選んだ会話の経路へ戻る').click();
+    await settle();
+    expect(ui.refs()).toEqual([claude(1), claude(2), claude(3)]);
+    expect(ui.doc.activeElement).toBe(ui.rowOf(3).querySelector('.lineage-row'));
   });
 
   it('区切りを畳むと中の行だけが消え、開くと戻る', async () => {
@@ -455,6 +562,8 @@ describe('会話画面の帯からの行き先（Issue #2742）', () => {
     await settle();
     expect(ui.detail(2)).toBeNull();
     expect(ui.doc.activeElement).toBe(ui.rowOf(3).querySelector('.lineage-row'));
+    // 会話画面から来たときだけ「今の会話」と呼ぶ
+    expect(ui.rowOf(3).querySelector('.lineage-tag.current')?.textContent).toBe('今の会話');
     ui.button('一覧へ戻る').click();
     await settle();
     expect(ui.doc.querySelector('.history-tree')).toBeNull();

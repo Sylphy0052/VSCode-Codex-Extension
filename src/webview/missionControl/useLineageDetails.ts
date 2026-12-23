@@ -11,7 +11,8 @@ export type LineageDetail =
 
 /**
  * 会話ごとの詳細。`request`は、`urgent`（行を開いた）ならすぐ、そうでなければ前の1件が終わって
- * から読む。読み終えた会話は読み直さない。失敗した会話は、行を開き直すと読み直す。
+ * から読む。読み終えた会話は読み直さない。失敗したか、読めない記録があった会話は、行を開き直すと
+ * 読み直す。
  */
 export function useLineageDetails(bridge: Bridge): {
   details: ReadonlyMap<string, LineageDetail>;
@@ -41,8 +42,8 @@ export function useLineageDetails(bridge: Bridge): {
         .lineageDetail(ref)
         .catch(() => ({ ok: false as const, error: undefined }));
       const entry = result.ok ? result.lineageEntries?.[0] : undefined;
+      if (entry === undefined || entry.unread) started.current.delete(ref);
       if (entry === undefined) {
-        started.current.delete(ref);
         put({ status: 'error', error: result.error ?? '詳細を読み込めませんでした' });
       } else {
         put({ status: 'ok', entry });

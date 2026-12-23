@@ -138,7 +138,7 @@ import { purgeRoadmapRunSavedData } from './orchestrator/roadmapRunPurge';
 import { purgeLegacyProgramState } from './orchestrator/programStatePurge';
 import { WorkflowRunStore } from './orchestrator/runStore';
 import { TaskRunStore } from './orchestrator/taskRunStore';
-import { flushHtmlReports, readReportAnswer } from './htmlReport';
+import { flushHtmlReports } from './htmlReport';
 import { setupHtmlReport } from './view/htmlReportMenu';
 import { WorkflowRunner, nodeWorkflowFilePort } from './orchestrator/runner';
 import { RunNotesStore } from './orchestrator/runNotes';
@@ -361,11 +361,7 @@ import {
 } from './view/missionControlSessions';
 import { resumeAntigravity, SessionOpenings } from './view/sessionOpening';
 import type { HistoryBody } from './view/historyBodySearch';
-import {
-  loadAutoSentMatcher,
-  readLineageSnapshot,
-  readTranscriptUtterances,
-} from './view/handoffLineage';
+import { readTranscriptUtterances } from './view/handoffLineage';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
 import { readStateDbThreads } from './codex/stateDbThreads';
 import {
@@ -438,6 +434,7 @@ import {
   recordMessageLink,
 } from './view/sessionLinks';
 import type { LineageEntrySources } from './view/lineageEntries';
+import { lineageEntrySources } from './view/lineageSources';
 import { lineageOriginSources, readLineageOrigin } from './view/lineageOrigin';
 import { recallLineage } from './view/lineageRecall';
 import { withLoopbackNoProxy } from './localInference/cliLaunch';
@@ -1172,7 +1169,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const lineageOriginOf = (provider: 'codex' | 'claude') => (sessionId: string) =>
     readLineageOrigin(provider, sessionId, lineageOrigins).catch((e: unknown) => {
       log.warn(`前のセッションの記録を読めませんでした: ${String(e)}`);
-      return undefined;
+      throw e;
     });
   chat.setLineageOriginReader(lineageOriginOf('codex'));
   claudeChat.setLineageOriginReader(lineageOriginOf('claude'));
@@ -3429,52 +3426,27 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       await handle.close();
     }
   };
-  /** 系列の年表が読む記録（Issue #2742）。どれも読めなければ「記録なし」として扱う。 */
+  /** 系列の年表が読む記録（Issue #2742）。会話記録の場所は、履歴の一覧にあればそれを使う。 */
   const lineageSourcesIn = (
     cache: McHistoryCache,
-  ): Omit<LineageEntrySources, 'relations' | 'title'> => {
-    const storage = context.globalStorageUri.fsPath;
-    const unreadable = (what: string) => (e: unknown) => {
-      log.warn(`系列の年表: ${what}を読めませんでした: ${String(e)}`);
-      return undefined;
-    };
-    return {
-      notes: async () => {
-        await handoffLedger.refresh();
-        return handoffLedger.list();
-      },
-      readNote: (name) => readHandoffHead(name).catch(unreadable('申し送り')),
-      snapshot: (ref) => readLineageSnapshot(storage, ref),
-      transcript: async (provider, sessionId) => {
+  ): Omit<LineageEntrySources, 'relations' | 'title'> =>
+    lineageEntrySources({
+      storage: context.globalStorageUri.fsPath,
+      ledger: handoffLedger,
+      readNote: readHandoffHead,
+      transcriptPath: async (provider, sessionId) => {
         const listed = cache.sessions.find((s) => s.provider === provider && s.id === sessionId);
-        const file =
+        return (
           (provider === 'claude' ? listed?.transcriptPath : listed?.rolloutPath) ??
           cache.offList.find((s) => s.provider === provider && s.threadId === sessionId)
             ?.transcriptPath ??
-          (await (
-            provider === 'claude'
-              ? claudeStore.resolveTranscriptPath(sessionId)
-              : store.resolveRolloutPath(sessionId)
-          ).catch(unreadable('会話記録の場所')));
-        if (!file) return undefined;
-        const sent = await loadAutoSentMatcher(storage, new Date(), sessionId).catch(
-          unreadable('自動送信の記録'),
+          (provider === 'claude'
+            ? claudeStore.resolveTranscriptPath(sessionId)
+            : store.resolveRolloutPath(sessionId))
         );
-        const isAutoSent = (text: string, at: string | undefined): boolean => {
-          try {
-            return sent?.(text, at) ?? false;
-          } catch {
-            // 送信元を確かめられない発話は、表示では人の発話として残す
-            return false;
-          }
-        };
-        const read = await readTranscriptUtterances(provider, file, isAutoSent, false, true);
-        return read.readError === undefined ? read : undefined;
       },
-      report: (provider, sessionId, fromMs, toMs) =>
-        readReportAnswer(path.join(storage, 'html-reports'), provider, sessionId, fromMs, toMs),
-    };
-  };
+      warn: (message) => log.warn(message),
+    });
   const sessionCatalog = new SessionCatalog(
     path.join(missionControlStateDir, SESSION_CATALOG_FILE),
     log,

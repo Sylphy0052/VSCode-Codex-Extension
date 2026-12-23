@@ -54,7 +54,7 @@ function forkIndex(items: readonly McHistoryItem[]): {
  * 止まる）。同じ親子の同じ種類の関係は1件にする。`rootRef`が参照の形でなければ`undefined`。
  *
  * 会話が`max`件に達したら新しい会話へは進まないが、訪問済みの会話から出る関係は返す（相手は
- * ツリーの葉として出る）。関係が`maxEdges`件に達したとき、1つの会話の親・子が
+ * 経路の端として出る）。関係が`maxEdges`件に達したとき、1つの会話の親・子が
  * `MAX_LINKS_PER_NODE`件を超えたときも`truncated`を立てる。古い記録を読めなかったときは`partial`。
  */
 export async function collectLineage(

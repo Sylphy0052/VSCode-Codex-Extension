@@ -94,6 +94,26 @@ export interface LineageRef {
   snapshot: string;
 }
 
+const SAFE_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+
+/** 系列のフォルダー名・ファイル名に使ってよい形か。記録の値からパスを組む前に確かめる。 */
+export function isSafeLineagePart(value: string): boolean {
+  return SAFE_PART.test(value);
+}
+
+/** つながり記録にある系列ファイルへの参照。欠けているか、パスに使えない形なら`undefined`。 */
+export function safeLineageRef(
+  link: { lineageId?: string | undefined; snapshot?: string | undefined } | undefined,
+): LineageRef | undefined {
+  const { lineageId, snapshot } = link ?? {};
+  return lineageId !== undefined &&
+    snapshot !== undefined &&
+    isSafeLineagePart(lineageId) &&
+    isSafeLineagePart(snapshot)
+    ? { lineageId, snapshot }
+    : undefined;
+}
+
 function isUtteranceSource(value: unknown): value is UtteranceSource {
   return value === 'human' || value === 'auto' || value === 'session';
 }

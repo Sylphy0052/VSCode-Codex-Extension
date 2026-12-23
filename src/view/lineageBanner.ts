@@ -5,18 +5,17 @@
 import type { McLineageTarget } from '../webview/missionControl/protocol';
 import type { LineageOrigin } from './lineageOrigin';
 
-/** 帯に出す分だけ。前のセッションの会話IDは画面に要らないので渡さない。 */
-export type LineageBannerView = Pick<LineageOrigin, 'kind' | 'generation'>;
-
 export function isLineageFocus(value: unknown): value is McLineageTarget['focus'] {
   return value === 'current' || value === 'parent';
 }
 
 interface Shown {
   sessionId: string;
-  view: LineageBannerView | undefined;
+  view: LineageOrigin | undefined;
   /** 読み取りの通し番号。後から始めた読み取りを、前の結果で上書きしない。 */
   run: number;
+  /** 読み取りに失敗した。次に画面の準備ができたときに読み直す。 */
+  failed?: true;
 }
 
 export class LineageBanners<TEntry extends object> {
@@ -25,7 +24,7 @@ export class LineageBanners<TEntry extends object> {
 
   constructor(
     private readonly read: (sessionId: string) => Promise<LineageOrigin | undefined>,
-    private readonly post: (entry: TEntry, view: LineageBannerView | null) => void,
+    private readonly post: (entry: TEntry, view: LineageOrigin | null) => void,
   ) {}
 
   /** 会話の状態が変わるたびに呼ぶ。同じ会話の間は何もしない。 */
@@ -39,11 +38,13 @@ export class LineageBanners<TEntry extends object> {
 
   /**
    * 画面の準備ができたとき。覚えている内容を送り直す。開いただけの会話は状態の変化が
-   * 届かないことがあるため、まだ読んでいなければここで読む。
+   * 届かないことがあるため、まだ読んでいないか、読み取りに失敗していればここで読む。
    */
   resend(entry: TEntry, sessionId: string | undefined): void {
-    this.post(entry, this.shown.get(entry)?.view ?? null);
-    this.observe(entry, sessionId);
+    const now = this.shown.get(entry);
+    this.post(entry, now?.view ?? null);
+    if (now?.failed && now.sessionId === sessionId) this.reload(entry);
+    else this.observe(entry, sessionId);
   }
 
   /** つながりが書かれた会話を読み直す。引き継ぎ先は、開いた後に親の記録が書かれる。 */
@@ -52,15 +53,20 @@ export class LineageBanners<TEntry extends object> {
     if (now !== undefined) this.load(entry, now.sessionId, now.view);
   }
 
-  private load(entry: TEntry, sessionId: string, view: LineageBannerView | undefined): void {
+  private load(entry: TEntry, sessionId: string, view: LineageOrigin | undefined): void {
     const run = ++this.runs;
     this.shown.set(entry, { sessionId, view, run });
-    void this.read(sessionId).then((origin) => {
-      if (this.shown.get(entry)?.run !== run) return;
-      const next =
-        origin === undefined ? undefined : { kind: origin.kind, generation: origin.generation };
-      this.shown.set(entry, { sessionId, view: next, run });
-      if (next !== undefined || view !== undefined) this.post(entry, next ?? null);
-    });
+    void this.read(sessionId).then(
+      (next) => {
+        if (this.shown.get(entry)?.run !== run) return;
+        this.shown.set(entry, { sessionId, view: next, run });
+        if (next !== undefined || view !== undefined) this.post(entry, next ?? null);
+      },
+      () => {
+        // 理由は読み取り側がログに残す。出ている帯は消さない
+        if (this.shown.get(entry)?.run !== run) return;
+        this.shown.set(entry, { sessionId, view, run, failed: true });
+      },
+    );
   }
 }

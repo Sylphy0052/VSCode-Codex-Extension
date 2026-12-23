@@ -430,6 +430,8 @@ export class MissionControlViewManager implements vscode.Disposable {
   private historyItems: readonly McHistoryItem[] = [];
   /** たどっている最中の系列（Issue #2399）。同じ会話の要求が重なったら1回の読み取りを共有する。 */
   private readonly lineageRuns = new Map<string, ReturnType<typeof collectLineage>>();
+  /** 実行中の詳細の読み取り。会話記録は大きいので、同じ会話の要求が重なったら1回にまとめる。 */
+  private readonly detailRuns = new Map<string, ReturnType<typeof readLineageDetail>>();
   // 履歴一覧を取り直すたびに進める。系列の共有は同じ一覧を見ている要求の間に限る
   private historyGeneration = 0;
   /** 最後に送ったスナップショットのウィンドウid（自ウィンドウか他ウィンドウかの判定に使う）。 */
@@ -1366,7 +1368,10 @@ export class MissionControlViewManager implements vscode.Disposable {
     const expired = () =>
       (message.type === 'history' ||
         message.type === 'openSession' ||
-        message.type === 'historySearch') &&
+        message.type === 'historySearch' ||
+        message.type === 'historyLineage' ||
+        message.type === 'lineageEntries' ||
+        message.type === 'lineageDetail') &&
       this.historyEpoch !== epoch;
     const seq = message.seq;
     if (typeof seq !== 'number') {
@@ -1420,9 +1425,16 @@ export class MissionControlViewManager implements vscode.Disposable {
         };
         if (message.type === 'lineageDetail') {
           const { ref } = message;
-          return typeof ref === 'string' && ref !== ''
-            ? { ok: true, lineageEntries: [await readLineageDetail(ref, sources)] }
-            : { ok: false, error: '会話を指定できませんでした' };
+          if (typeof ref !== 'string' || ref === '') {
+            return { ok: false, error: '会話を指定できませんでした' };
+          }
+          const key = `${this.historyGeneration}\n${ref}`;
+          let run = this.detailRuns.get(key);
+          if (run === undefined) {
+            run = readLineageDetail(ref, sources).finally(() => this.detailRuns.delete(key));
+            this.detailRuns.set(key, run);
+          }
+          return { ok: true, lineageEntries: [await run] };
         }
         const refs: unknown = message.refs;
         return Array.isArray(refs) &&
