@@ -56,7 +56,7 @@ function priorOutputs(task: OrchestratedTask): string[] {
   }
   if (task.review !== undefined) {
     lines.push(
-      `レビュー: ${task.review.passed ? '通過' : '指摘あり'} 残した指摘${String(task.review.remainingFindings.length)}件`,
+      `レビュー: ${task.review.passed ? '通過' : '不通過'} 残した指摘${String(task.review.remainingFindings.length)}件`,
     );
   }
   return lines;

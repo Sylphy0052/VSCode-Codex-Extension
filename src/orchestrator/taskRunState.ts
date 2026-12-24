@@ -329,7 +329,7 @@ export interface TaskClosure {
 }
 
 /**
- * 関門の種類: レビューで直さずに残した指摘がある / 工程が失敗・要対応で止まった / 最適化（Issue #2106） /
+ * 関門の種類: レビューの後に残った点がある / 工程が失敗・要対応で止まった / 最適化（Issue #2106） /
  * 着手条件（Issue #2222。本文に着手条件があるIssue、または着手条件で外したタスクに依存する）。
  */
 export type StageGateKind = 'reviewFindings' | 'stageFailed' | 'optimization' | 'startCondition';
@@ -342,7 +342,7 @@ export type OptimizeGateReason =
   'baselineFailed' | 'treeMismatch' | 'worsenedAfterReview' | 'preMergeFailed';
 
 /**
- * 関門の決着: 実装へ差し戻す / 指摘を残したまま進める / 同じ工程をやり直す /
+ * 関門の決着: 実装へ差し戻す / 残った点を承知で進める / 同じ工程をやり直す /
  * mergeせずに完了にする（Issue #1851）。
  */
 export type StageGateChoice = 'sendBack' | 'proceed' | 'retry' | 'close';

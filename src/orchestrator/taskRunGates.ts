@@ -1,6 +1,7 @@
 import { applyOptimizeGateResolution } from './optimizeLoop';
 import type { RoadmapAskArgs } from './roadmapQuestionMcp';
 import { tallyPrunedGates } from './runMetrics';
+import { formatUnsettledSceneLines } from './taskRunDigest';
 import { normalizeFailureCause, previousStageFailures, STAGE_LABELS } from './taskStagePrompts';
 import {
   closeTaskBeforeStart,
@@ -48,10 +49,13 @@ export const MAX_GATES_PER_TASK = 30;
 
 const MAX_DETAIL_ITEM_LENGTH = 300;
 const MAX_DETAIL_ITEMS = 20;
+/** 関門の詳細に載せる未実測の場面の文の長さの上限。 */
+const MAX_DETAIL_SCENE_LENGTH = 100;
 
 /** Reflexへ示す選択肢。全角の括弧を入れない（Reflexが半角へ書き換えて照合できなくなる）。 */
 export const GATE_OPTION_SEND_BACK = '実装へ差し戻す';
-export const GATE_OPTION_PROCEED = '指摘を残したまま進める';
+/** 残るのは指摘とは限らない（未実測の場面だけのこともある。Issue #2822）。 */
+export const GATE_OPTION_PROCEED = '残った点を承知で進める';
 export const GATE_OPTION_RETRY = '同じ工程をやり直す';
 export const GATE_OPTION_ASK_USER = 'ユーザーに判断を上げる';
 /** Reflexへは示さない（取り消せない判断なので自動では選ばせない）。Issue #1851。 */
@@ -97,7 +101,7 @@ export function isGateChoiceAllowed(
 }
 
 /**
- * レビューが通過しなかった（medium以上の指摘が残った）タスクか。この状態で指摘を残したまま
+ * レビューが通過しなかった（medium以上の指摘か、未実測の場面が残った）タスクか。この状態で
  * 進めるかは、Reflexには選ばせない（選択肢として示さず、判定が`proceed`でも決着させない）。
  * 回答者判定でオーケストレーターが決めてよいとされたら、オーケストレーターも選べる（Issue #1771）。
  */
@@ -107,7 +111,7 @@ export function isReviewFailed(task: OrchestratedTask): boolean {
 
 /**
  * 実装への差し戻しが上限（`MAX_REVIEW_ROUNDS`）に達したか。達した後の差し戻しはユーザーだけが
- * 選べる。Reflexとオーケストレーターが選べるのは、指摘を残したまま進めるかユーザーへ回すかだけ（Issue #1771）。
+ * 選べる。Reflexとオーケストレーターが選べるのは、残った点を承知で進めるかユーザーへ回すかだけ（Issue #1771）。
  */
 export function isReviewRoundsExhausted(task: OrchestratedTask): boolean {
   return (task.reviewRounds ?? 0) >= MAX_REVIEW_ROUNDS;
@@ -196,14 +200,47 @@ export function needsReviewGate(review: StageReviewResult | undefined): boolean 
   return review !== undefined && (!review.passed || review.remainingFindings.length > 0);
 }
 
-/** 残った指摘を関門の詳細にする。 */
+/**
+ * 関門の詳細の1行目。レビューは指摘が無くても、台帳に未実測の場面が残れば通過しないので、
+ * 通過しなかったことだけから「指摘が残っている」とは書かない（Issue #2822）。
+ */
+function reviewGateHeadline(review: StageReviewResult): string {
+  if (review.passed) {
+    return 'high・mediumの指摘は残っていない';
+  }
+  const digest = review.ledger?.kind === 'parsed' ? review.ledger.digest : undefined;
+  const scenes = digest?.unsettledSceneCount ?? 0;
+  const openFindings = digest?.openFindingCount ?? 0;
+  const findings = review.remainingFindings.length;
+  if (findings > 0) {
+    return scenes > 0
+      ? `直していない指摘が${String(findings)}件、未実測の場面が${String(scenes)}件残っている`
+      : 'high・mediumの指摘が残っている';
+  }
+  if (openFindings > 0) {
+    // 台帳の集計は指摘の文を持たないので、件数と読む場所だけを書く
+    const sceneText = scenes > 0 ? `、未実測の場面が${String(scenes)}件` : '';
+    return `台帳に未対応の指摘が${String(openFindings)}件${sceneText}残っている（指摘の内容はレビューの要約にある）`;
+  }
+  return scenes > 0
+    ? `直していない指摘は無いが、未実測の場面が${String(scenes)}件残っている`
+    : 'レビューは通過していないが、残った指摘も未実測の場面も報告されていない';
+}
+
+/**
+ * 残った指摘と未実測の場面を関門の詳細にする。表示する側は長い詳細を後ろから切るので、
+ * 数と長さに上限がある場面を、指摘より前に置く。
+ */
 export function reviewGateDetail(review: StageReviewResult): string {
   const findings = review.remainingFindings
     .slice(0, MAX_DETAIL_ITEMS)
     .map((f) => `- ${sanitizeInlineText(f, MAX_DETAIL_ITEM_LENGTH)}`);
   const omitted = review.remainingFindings.length - findings.length;
   return [
-    review.passed ? 'high・mediumの指摘は残っていない' : 'high・mediumの指摘が残っている',
+    reviewGateHeadline(review),
+    ...(review.passed
+      ? []
+      : formatUnsettledSceneLines(review, '- 未実測の場面: ', MAX_DETAIL_SCENE_LENGTH)),
     ...findings,
     ...(omitted > 0 ? [`（ほか${String(omitted)}件）`] : []),
   ].join('\n');
@@ -256,10 +293,10 @@ export function orchestratorGateScope(task: OrchestratedTask, gate: StageGate): 
     return undefined;
   }
   if (isReviewRoundsExhausted(task)) {
-    return `${REVIEW_ROUNDS_EXHAUSTED_SUMMARY}ため、実装へ差し戻せるのはユーザーだけ。オーケストレーターが選べるのは、指摘を残したまま進めるかユーザーへ回すか`;
+    return `${REVIEW_ROUNDS_EXHAUSTED_SUMMARY}ため、実装へ差し戻せるのはユーザーだけ。オーケストレーターが選べるのは、残った点を承知で進めるかユーザーへ回すか`;
   }
   return isReviewFailed(task)
-    ? 'レビューが通過していない（medium以上の指摘が残った）。オーケストレーターは実装への差し戻しのほか、指摘を残したまま進めることも選べる'
+    ? 'レビューが通過していない。オーケストレーターは実装への差し戻しのほか、残った点を承知で進めることも選べる'
     : undefined;
 }
 
@@ -926,7 +963,7 @@ function sendBackToImplement(task: OrchestratedTask): OrchestratedTask {
  * タスクが関門を開いたときの状態から動いているときはそのまま返す（呼び出し側は戻り値が元の
  * runかどうかで受理を判定する）。
  * - `sendBack`: 「実装とPR作成」から やり直す（同じworktree・ブランチ・PRを使う）
- * - `proceed`: 指摘を残したまま「mergeとcleanup」へ進む。レビューが通過しなかったタスクでも
+ * - `proceed`: 残った点を承知で「mergeとcleanup」へ進む。レビューが通過しなかったタスクでも
  *   Reflex・オーケストレーター・ユーザーの誰でも選べる（Issue #1771）
  * - `sendBack`は、差し戻しが上限に達した後はユーザーの決着だけ受け付ける（Issue #1771）
  * - `retry`: 止まった工程を未着手へ戻す（`resetStageForRetry`）
@@ -1126,9 +1163,9 @@ export function buildGateQuestion(task: OrchestratedTask, gate: StageGate): Gate
     const failed = isReviewFailed(task);
     const exhausted = isReviewRoundsExhausted(task);
     return {
-      question: `${task.taskId}のレビューが直さずに残した指摘がある。次にどうするか。`,
+      question: `${task.taskId}のレビューの後に残った点がある。次にどうするか。`,
       reason:
-        `レビューを終えたが指摘が残った。実装への差し戻しはこれまで${String(rounds)}回` +
+        `レビューを終えたが、直していない指摘か未実測の場面が残った。実装への差し戻しはこれまで${String(rounds)}回` +
         `（上限${String(MAX_REVIEW_ROUNDS)}回）。差し戻すと同じPRへ追加の修正をしてからレビューし直す。`,
       options: [
         ...(exhausted ? [] : [GATE_OPTION_SEND_BACK]),

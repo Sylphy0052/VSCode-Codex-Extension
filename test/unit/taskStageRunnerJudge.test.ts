@@ -209,7 +209,7 @@ describe('TaskStageRunner.judgeGate', () => {
       await t.internals.judgeGate('run-1', 'T1', 'g1', undefined);
       expect(judgeAnswerer).toHaveBeenCalledTimes(1);
       expect(judgeAnswerer.mock.calls[0]?.[2].evidence).toContain(
-        'オーケストレーターは実装への差し戻しのほか、指摘を残したまま進めることも選べる',
+        'オーケストレーターは実装への差し戻しのほか、残った点を承知で進めることも選べる',
       );
       expect(findStageGate(t.run(), 'T1', 'g1')?.status).toBe('awaitingOrchestrator');
     },

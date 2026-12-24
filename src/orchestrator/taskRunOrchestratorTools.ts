@@ -405,7 +405,7 @@ export const TASK_RUN_ORCHESTRATOR_TOOLS: readonly McpToolDefinition[] = [
           type: 'string',
           enum: [...STAGE_GATE_CHOICES],
           description:
-            'sendBack=実装へ差し戻す / proceed=指摘を残したまま進める（この2つはレビューの関門）/ retry=同じ工程をやり直す / close=mergeせずに完了にする（この2つは失敗の関門）。closeは重複・取り下げのようにPRをmergeしないと決めたタスクに使い、依存する後続タスクは実装を始められる',
+            'sendBack=実装へ差し戻す / proceed=残った点を承知で進める（この2つはレビューの関門）/ retry=同じ工程をやり直す / close=mergeせずに完了にする（この2つは失敗の関門）。closeは重複・取り下げのようにPRをmergeしないと決めたタスクに使い、依存する後続タスクは実装を始められる',
         },
         reason: {
           type: 'string',
