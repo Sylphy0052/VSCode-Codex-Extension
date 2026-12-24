@@ -244,6 +244,31 @@ describe('取得の続きと失敗', () => {
     }
   });
 
+  it('GitHubへの問い合わせ文は、項目名がくっつかず括弧も対応している（Issue #2748）', async () => {
+    const queries: string[] = [];
+    const cli = fakeCli(
+      githubWith((args) => {
+        if (args[1] === 'graphql') {
+          queries.push(args.find((arg) => arg.startsWith('query='))?.slice('query='.length) ?? '');
+        }
+        return undefined;
+      }),
+    );
+    await fetchReviewDraftSnapshot(cli, 'github', '/w', 12);
+    expect(queries).toHaveLength(1);
+    const query = queries[0] ?? '';
+    // 応答から読む項目が1語ずつ並ぶこと。知らない語が混じれば、隣の項目とつながっている
+    const known = [
+      ...['query', 'id', 'ID', 'after', 'String', 'node', 'on', 'PullRequest', 'reviewThreads'],
+      ...['first', 'pageInfo', 'hasNextPage', 'endCursor', 'nodes', 'isResolved', 'path', 'line'],
+      ...['originalLine', 'comments', 'databaseId', 'url', 'body', 'author', 'login'],
+    ];
+    const words = new Set(query.match(/[A-Za-z_]\w*/g) ?? []);
+    expect([...words].sort()).toEqual([...known].sort());
+    expect(query.split('{').length).toBe(query.split('}').length);
+    expect(query.split('(').length).toBe(query.split(')').length);
+  });
+
   it('1スレッドのコメントが取りきれなければ、欠けた下書きを作らず失敗にする', async () => {
     const cli = fakeCli(
       githubWith((args) => (args[1] === 'graphql' ? threadsPage([1], undefined, true) : undefined)),
