@@ -28,7 +28,7 @@ import {
   type Fields,
 } from './acp';
 import { childIdOf } from './childId';
-import { additionalDirectoriesOf, type RootGuard } from './rootGuard';
+import { additionalDirectoriesOf, NO_ROOTS, type RootGuard } from './rootGuard';
 
 function loginFailure(error: unknown) {
   const message = error instanceof Error ? error.message : error;
@@ -106,7 +106,7 @@ export class AntigravityConversation implements ConversationAdapter {
     /** 送った依頼に応答があった（Issue #2688）。依頼ごとに1回だけ呼ぶ。 */
     private readonly onAnswered: (sessionId: string, prompt: string) => void = () => undefined,
     /** 再開する会話に足したリポジトリと、その隔離（Issue #2776）。 */
-    private readonly guard: RootGuard = { grants: [], jail: undefined },
+    private readonly guard: RootGuard = NO_ROOTS,
   ) {
     this.current = { target: { ...state.target }, revision: state.revision };
     this.acp = new Acp(

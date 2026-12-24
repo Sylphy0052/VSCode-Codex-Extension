@@ -192,7 +192,10 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     mkdirSync(editable);
     mkdirSync(readOnly);
     parentOf = new Map();
-    store = new AgySessionRootStore(join(dir, 'records'), async () => ({ parentOf }));
+    store = new AgySessionRootStore(join(dir, 'records'), async () => ({
+      parentOf,
+      unread: false,
+    }));
     chats.sessionRoots = store;
   });
   afterEach(() => {
@@ -241,7 +244,8 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     const args = command?.args ?? [];
     const bound = (flag: string): string[] =>
       args.flatMap((arg, i) => (arg === flag ? [args[i + 1] ?? ''] : []));
-    expect(bound('--ro-bind')).toEqual([readOnly]);
+    // 記録の置き場も書けなくしないと、会話の中から次に開くときの守りを外せる
+    expect(bound('--ro-bind')).toEqual([readOnly, join(dir, 'records')]);
     expect(args.indexOf('--ro-bind')).toBeGreaterThan(args.indexOf('--bind'));
     expect(args.slice(-3)).toEqual(['--', 'agy', 'acp']);
     expect(row()?.tab?.roots).toEqual(roots);
@@ -399,14 +403,17 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     ]);
     await ready();
     expect(startRuntime.mock.calls.at(-1)?.[2]).toEqual(['test', editable, readOnly]);
-    expect(bridge.jailProblem).toHaveBeenLastCalledWith([readOnly], [gitMask]);
+    expect(bridge.jailProblem).toHaveBeenLastCalledWith(
+      [readOnly, join(dir, 'records')],
+      [gitMask],
+    );
     const command = bridge.wraps[1]?.('agy', ['acp']);
     const args = command?.args.join(' ') ?? '';
     expect(command?.file).toBe('bwrap');
     // 読み取り専用のルートの後に重ねないと、そのルートの中の設定を覆えない
-    expect(args).toContain(
-      `--ro-bind ${readOnly} ${readOnly} --ro-bind ${gitMask.source} ${gitMask.target} `,
-    );
+    const mask = args.indexOf(`--ro-bind ${gitMask.source} ${gitMask.target} `);
+    expect(args).toContain(`--ro-bind ${readOnly} ${readOnly} `);
+    expect(mask).toBeGreaterThan(args.indexOf(`--ro-bind ${readOnly} ${readOnly} `));
     expect(args).toMatch(/ -- \/pinned\/agy acp --disable-telemetry$/u);
     expect(command).toHaveProperty('env', localEnv);
   });
@@ -502,9 +509,14 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
   describe('開き直した会話の守り（Issue #2776）', () => {
     const warn = vi.mocked(vscode.window.showWarningMessage);
     const readRoots = () => [{ path: readOnly, access: 'read' as const }];
+    const recorded = (path = readOnly) => [
+      { path, access: 'read' as const, realPath: realpathSync(path) },
+    ];
     const isJailed = (wrap: Wrap | undefined): boolean => {
       const { file, args } = wrap?.('agy', ['acp']) ?? { file: 'agy', args: [] };
-      return file === 'bwrap' && args[args.indexOf('--ro-bind') + 1] === readOnly;
+      const bound = args.flatMap((arg, i) => (arg === '--ro-bind' ? [args[i + 1]] : []));
+      // 記録の置き場も書けなくしないと、会話の中から次に開くときの守りを外せる
+      return file === 'bwrap' && bound.includes(readOnly) && bound.includes(join(dir, 'records'));
     };
     const open = async (source: object): Promise<void> => {
       chats.open('test', source as Parameters<AntigravityChats['open']>[1]);
@@ -534,7 +546,7 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     });
 
     it('履歴から開いた会話を、足したときと同じ隔離とフォルダーで開く', async () => {
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       await open({ kind: 'load', sessionId: 's' });
       expect(bridge.wraps.map(isJailed)).toEqual([true]);
       expect(calls('session/load')).toEqual([
@@ -545,7 +557,7 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     });
 
     it('起動し直しで復元したタブも守る', async () => {
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       const register = vi.mocked(vscode.window.registerWebviewPanelSerializer);
       const serializer = register.mock.calls[0]?.[1];
       const panel = vscode.window.createWebviewPanel('', '', 1);
@@ -556,14 +568,14 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     });
 
     it('分岐した会話も守り、内容を送る前に分岐先の記録を残す', async () => {
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       reply('session/fork', { ...session, sessionId: 'child' });
       await open({ kind: 'fork', sessionId: 's' });
       expect(bridge.wraps.map(isJailed)).toEqual([true]);
       expect(calls('session/fork')).toEqual([
         expect.objectContaining({ additionalDirectories: [readOnly] }),
       ]);
-      await expect(store.resolve('child')).resolves.toEqual(readRoots());
+      await expect(store.resolve('child')).resolves.toEqual(recorded());
     });
 
     it('記録の無い会話は隔離も問い合わせもせず、記録も作らない', async () => {
@@ -576,18 +588,18 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     });
 
     it('隔離を使えなければ、理由を出してagyを起動せず、記録も残す', async () => {
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       bridge.jailProblem.mockResolvedValue('bwrapが見つかりません');
       await open({ kind: 'load', sessionId: 's' });
       expect(bridge.wraps).toEqual([]);
       expect(posted('fatal')).toEqual([
         expect.objectContaining({ text: expect.stringContaining('bwrapが見つかりません') }),
       ]);
-      await expect(store.resolve('s')).resolves.toEqual(readRoots());
+      await expect(store.resolve('s')).resolves.toEqual(recorded());
     });
 
     it('隔離を使えずに始められなかったローカルの分岐は、写した隔離HOMEを残さない', async () => {
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       useLocal([]);
       const discardHome = vi.fn(async (_home: string) => undefined);
       Object.assign(chats.local ?? {}, { discardHome });
@@ -598,7 +610,8 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     });
 
     it('フォルダーが消えた会話は、利用者が外すと選んだときだけ外して開き、外したことを記録する', async () => {
-      await store.set('s', readRoots());
+      const before = recorded();
+      await store.set('s', before);
       rmSync(readOnly, { recursive: true });
       warn.mockResolvedValue('外して開く' as never);
       await open({ kind: 'load', sessionId: 's' });
@@ -608,16 +621,21 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       });
       expect(row()?.tab?.roots).toEqual([]);
       parentOf.set('s', 'parent');
-      await store.set('parent', readRoots());
+      await store.set('parent', before);
       await expect(store.resolve('s')).resolves.toEqual([]);
     });
 
     it('記録が壊れた会話は黙って開かず、ほかの会話は開ける', async () => {
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       writeFileSync(join(dir, 'records', 's.json'), '{');
+      warn.mockResolvedValue('外して開く' as never);
       await open({ kind: 'load', sessionId: 's' });
       expect(bridge.wraps).toEqual([]);
-      expect(posted('fatal')).toHaveLength(1);
+      expect(posted('fatal')).toEqual([
+        expect.objectContaining({ text: expect.stringContaining(join(dir, 'records', 's.json')) }),
+      ]);
+      // 外す操作を出すと、一時的に読めないだけの記録を上書きできてしまう
+      expect(warn).not.toHaveBeenCalled();
       bridge.postMessage.mockClear();
       await open({ kind: 'load', sessionId: 'other' });
       expect(bridge.wraps).toEqual([undefined]);
@@ -630,8 +648,96 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       expect(bridge.disposePanel).not.toHaveBeenCalled();
     });
 
+    it('リンクの行き先が足したときと変わっていれば、別の場所を守って開かずに断る', async () => {
+      const link = join(dir, 'link');
+      symlinkSync(readOnly, link);
+      await store.set('s', recorded(link));
+      rmSync(link);
+      symlinkSync(editable, link);
+      await open({ kind: 'load', sessionId: 's' });
+      expect(bridge.wraps).toEqual([]);
+      expect(posted('fatal')).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('別の場所を指しています') }),
+      ]);
+    });
+
+    it('CLIが追加フォルダーを受けなくなっていれば、外すと選んだときだけ開く', async () => {
+      await store.set('s', recorded());
+      bridge.caps = { loadSession: true, sessionCapabilities: {} };
+      await open({ kind: 'load', sessionId: 's' });
+      expect(calls('session/load')).toEqual([]);
+      expect(posted('fatal')).toHaveLength(1);
+      await expect(store.resolve('s')).resolves.toEqual(recorded());
+      warn.mockResolvedValue('外して開く' as never);
+      bridge.postMessage.mockClear();
+      await open({ kind: 'load', sessionId: 's' });
+      expect(calls('session/load')).toEqual([
+        expect.not.objectContaining({ additionalDirectories: expect.anything() }),
+      ]);
+      await expect(store.resolve('s')).resolves.toEqual([]);
+    });
+
+    it('足していない会話から分岐しても、会話を使えるようにする前に空の記録を残す', async () => {
+      reply('session/fork', { ...session, sessionId: 'child' });
+      const set = vi.spyOn(store, 'set');
+      await open({ kind: 'fork', sessionId: 's' });
+      expect(set.mock.calls).toEqual([['child', []]]);
+      const shown = bridge.postMessage.mock.calls.findIndex(
+        ([message]) => (message as { type?: string }).type === 'state',
+      );
+      expect(set.mock.invocationCallOrder[0]).toBeLessThan(
+        bridge.postMessage.mock.invocationCallOrder[shown] ?? 0,
+      );
+    });
+
+    it('「ここから分岐」で開く新しい会話へ、元の会話の指定を渡す', async () => {
+      await store.set('s', recorded());
+      await open({ kind: 'load', sessionId: 's' });
+      const opened = vi.spyOn(chats, 'open').mockImplementation(() => undefined);
+      bridge.receive?.({ type: 'branch', text: '前の本文' });
+      await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+      expect(opened.mock.calls[0]?.[1]).toMatchObject({ kind: 'new', roots: recorded() });
+    });
+
+    it('引き継ぎで開く新しい会話へ、元の会話の指定を渡す', async () => {
+      await store.set('s', recorded());
+      await open({ kind: 'load', sessionId: 's' });
+      const opened = vi.spyOn(chats, 'open').mockImplementation(() => undefined);
+      vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('引き継ぐ' as never);
+      // 引き継ぐ履歴ができるよう、先に1回送って応答が終わるのを待つ
+      bridge.receive?.({ type: 'send', text: '依頼', model: 'base', mode: 'default' });
+      await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+      endTurn.shift()?.({ stopReason: 'end_turn' });
+      await vi.waitFor(() => {
+        bridge.receive?.({ type: 'handoff' });
+        expect(vscode.window.showInformationMessage).toHaveBeenCalled();
+      });
+      await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+      expect(opened.mock.calls[0]?.[1]).toMatchObject({ kind: 'new', roots: recorded() });
+    });
+
+    it('別の画面で同じ会話に足されていれば、古い一覧で上書きせずに断る', async () => {
+      await start(bridge.caps);
+      await store.set('s', recorded());
+      await expect(changeRoots([{ path: editable, access: 'write' }])).rejects.toThrow('別の画面');
+      await expect(store.resolve('s')).resolves.toEqual(recorded());
+      expect(bridge.disposePanel).not.toHaveBeenCalled();
+    });
+
+    it('記録している間に接続が切れたら、開き直さずに記録を戻す', async () => {
+      await start(bridge.caps);
+      const { set } = AgySessionRootStore.prototype;
+      vi.spyOn(store, 'set').mockImplementationOnce(async (...args) => {
+        await set.apply(store, args);
+        bridge.events?.closed('切断');
+      });
+      await expect(changeRoots(readRoots())).rejects.toThrow('会話の状態が変わりました');
+      await expect(store.resolve('s')).resolves.toEqual([]);
+      expect(calls('session/load')).toEqual([]);
+    });
+
     it('一時質問を元の会話と同じ隔離で動かし、複製先も記録する', async () => {
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       await open({ kind: 'load', sessionId: 's' });
       reply('session/fork', { sessionId: 'copy' });
       const id = messagingId();
@@ -641,13 +747,13 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       expect(calls('session/fork')).toEqual([
         expect.objectContaining({ sessionId: 's', additionalDirectories: [readOnly] }),
       ]);
-      await expect(store.resolve('copy')).resolves.toEqual(readRoots());
+      await expect(store.resolve('copy')).resolves.toEqual(recorded());
       endTurn.shift()?.({ stopReason: 'end_turn' });
       await asking;
     });
 
     it('一時質問の前に隔離を使えなくなっていれば、起動せずに断る', async () => {
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       await open({ kind: 'load', sessionId: 's' });
       bridge.jailProblem.mockResolvedValue('bwrapが見つかりません');
       const id = messagingId();
@@ -658,7 +764,8 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       expect(bridge.wraps).toHaveLength(1);
     });
 
-    it('共通画面で再開する会話も、足したときと同じ隔離とフォルダーで開く', async () => {
+    /** 共通画面に会話を登録し、最後に登録された会話へ要求を送る関数を返す。 */
+    const useConversations = () => {
       type Registered = Parameters<
         Parameters<AntigravityChats['registerConversations']>[0]['conversations']['register']
       >;
@@ -679,16 +786,49 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
           vi.fn(),
         );
       };
+      return { registered, run };
+    };
+
+    it('共通画面で再開する会話も、足したときと同じ隔離とフォルダーで開く', async () => {
+      const { registered, run } = useConversations();
       await expect(run('start')).resolves.toMatchObject({ ok: true });
       expect(bridge.wraps).toEqual([undefined]);
       bridge.events?.closed('切断');
       expect(registered.at(-1)?.state.target.sessionId).toBe('s');
-      await store.set('s', readRoots());
+      await store.set('s', recorded());
       await expect(run('resume')).resolves.toMatchObject({ ok: true });
       expect(bridge.wraps.map(isJailed)).toEqual([false, true]);
       expect(calls('session/load')).toEqual([
         expect.objectContaining({ sessionId: 's', additionalDirectories: [readOnly] }),
       ]);
+    });
+
+    it('共通画面の再開が重なっても、つなぐのは1つにする', async () => {
+      const { run } = useConversations();
+      await run('start');
+      bridge.events?.closed('切断');
+      await store.set('s', recorded());
+      const results = await Promise.all([run('resume'), run('resume')]);
+      expect(results.map(({ ok }) => ok).sort()).toEqual([false, true]);
+      expect(bridge.wraps.map(isJailed)).toEqual([false, true]);
+    });
+
+    it('共通画面でも開いている会話に足したら、守りの無い接続を閉じる', async () => {
+      const { registered, run } = useConversations();
+      await run('start');
+      // 復元したタブは、同じ会話が共通画面で開いていても断られない
+      const register = vi.mocked(vscode.window.registerWebviewPanelSerializer);
+      const panel = vscode.window.createWebviewPanel('', '', 1);
+      await register.mock.calls[0]?.[1].deserializeWebviewPanel(panel, {
+        cwd: 'test',
+        sessionId: 's',
+      });
+      bridge.receive?.({ type: 'ready' });
+      await vi.waitFor(() => expect(posted('state').length).toBeGreaterThan(0));
+      const before = registered.length;
+      await changeRoots(readRoots());
+      expect(registered.length).toBeGreaterThan(before);
+      expect(registered.at(-1)?.adapter.capabilities).toEqual({ resume: 'supported' });
     });
   });
 });

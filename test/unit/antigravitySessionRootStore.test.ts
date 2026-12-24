@@ -1,22 +1,32 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgySessionRootStore } from '../../src/antigravity/sessionRootStore';
 
-const read = [{ path: '/ro', access: 'read' as const }];
-const write = [{ path: '/rw', access: 'write' as const }];
+const read = [{ path: '/ro', access: 'read' as const, realPath: '/real/ro' }];
+const write = [{ path: '/rw', access: 'write' as const, realPath: '/rw' }];
 
 describe('会話に足したリポジトリの記録（Issue #2776）', () => {
   let dir: string;
   let parentOf: Map<string, string>;
-  const readAncestors = vi.fn(async (_id: string) => ({ parentOf }));
+  let unread: boolean;
+  const readAncestors = vi.fn(async (_id: string) => ({ parentOf, unread }));
   const create = () => new AgySessionRootStore(dir, readAncestors);
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'agy-root-store-'));
     parentOf = new Map();
+    unread = false;
     readAncestors.mockClear();
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -48,6 +58,47 @@ describe('会話に足したリポジトリの記録（Issue #2776）', () => {
     expect(readAncestors).not.toHaveBeenCalled();
   });
 
+  it('分岐元から引き継いだ指定は、後で分岐元が変わっても保つ', async () => {
+    parentOf.set('child', 'parent');
+    await create().set('parent', read);
+    await create().resolve('child');
+    await create().set('parent', []);
+    await expect(create().resolve('child')).resolves.toEqual(read);
+  });
+
+  it('足していない会話から分岐した会話は、開いた後で分岐元に足しても引き継がない', async () => {
+    parentOf.set('child', 'parent');
+    await create().resolve('child');
+    await create().set('parent', read);
+    await expect(create().resolve('child')).resolves.toEqual([]);
+  });
+
+  it('分岐元を読めなければ、足した会話があるときだけ「無い」とせずに投げる', async () => {
+    unread = true;
+    await expect(create().resolve('child')).resolves.toEqual([]);
+    await create().set('dropped', []);
+    await expect(create().resolve('child')).resolves.toEqual([]);
+    await create().set('other', read);
+    await expect(create().resolve('child')).rejects.toThrow('分岐元を確かめられない');
+    // 途中まで読めて記録が見つかれば、その先を読めなくてもよい
+    parentOf.set('child', 'other');
+    await expect(create().resolve('child')).resolves.toEqual(read);
+  });
+
+  it('ほかの利用者に読ませず、書きかけの古い残りだけを片付ける', async () => {
+    await create().set('a', read);
+    expect(statSync(join(dir, 'a.json')).mode & 0o077).toBe(0);
+    const old = join(dir, '.old.tmp');
+    const recent = join(dir, '.recent.tmp');
+    writeFileSync(old, '');
+    writeFileSync(recent, '');
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    utimesSync(old, yesterday, yesterday);
+    await create().set('b', []);
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(recent)).toBe(true);
+  });
+
   it('分岐元が循環していても終わる', async () => {
     parentOf = new Map([
       ['a', 'b'],
@@ -56,7 +107,7 @@ describe('会話に足したリポジトリの記録（Issue #2776）', () => {
     await expect(create().resolve('a')).resolves.toEqual([]);
   });
 
-  it.each(['{', '{}', '[{"path":"/ro","access":"other"}]'])(
+  it.each(['{', '{}', '[{"path":"/ro","access":"other"}]', '[{"path":"/ro","access":"read"}]'])(
     '壊れた記録（%s）は「無い」とせずに投げる',
     async (text) => {
       writeFileSync(join(dir, 'a.json'), text);

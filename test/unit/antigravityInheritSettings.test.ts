@@ -175,7 +175,10 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
     );
     rootsDir = mkdtempSync(join(tmpdir(), 'agy-inherit-'));
-    chats.sessionRoots = new AgySessionRootStore(rootsDir, async () => ({ parentOf: new Map() }));
+    chats.sessionRoots = new AgySessionRootStore(rootsDir, async () => ({
+      parentOf: new Map(),
+      unread: false,
+    }));
     chats.local = {
       mustStayLocal: () => false,
       prepareExisting: async (id: string) =>
