@@ -339,7 +339,9 @@ function appendUserEntry(
     return '';
   }
 
-  if (!isHumanMessage(entry, sidechain)) {
+  // 圧縮後の要約は、CLIが利用者の発言と同じ形で残す（Issue #2798）。`isHumanMessage` へ
+  // 入れると、要約のほかに発言の無い会話が一覧から消える（sessionStore.tsのisBackgroundOnly）
+  if (entry['isCompactSummary'] === true || !isHumanMessage(entry, sidechain)) {
     return '';
   }
   const raw = messageText(entry);
