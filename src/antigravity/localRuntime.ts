@@ -582,13 +582,14 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
     const pinned = await pinVerifiedAgy(input.userAgy, input.paths.binDir, input.pin);
     if (!pinned.ok) throw new Error(pinned.message);
     const opened = bridge;
-    remotes = await maskGitRemotes(input.repositories, join(home, GIT_MASK_DIR));
-    const warnings = [pinned.warning, ...remotes.problems].filter((item) => item !== undefined);
+    const masked = await maskGitRemotes(input.repositories, join(home, GIT_MASK_DIR));
+    remotes = masked;
+    const warnings = [pinned.warning, ...masked.problems].filter((item) => item !== undefined);
     return {
       homeDir: home,
       version: pinned.version,
       ...(warnings.length === 0 ? {} : { warning: warnings.join('。') }),
-      gitMasks: remotes.masks,
+      gitMasks: masked.masks,
       wrap: (_file, args) => {
         // 渡されたファイルは利用者のagy。自動更新で版が変わりうるため、写しを起動する
         const command: AcpCommand = {
@@ -601,7 +602,7 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
         return command;
       },
       close: async () => {
-        await Promise.all([opened.close(), proxy.close()]);
+        await Promise.all([opened.close(), proxy.close(), masked.dispose()]);
       },
     };
   } catch (error) {

@@ -71,7 +71,11 @@ export function rootJailArgs(
   return [
     ...base,
     ...readOnly.flatMap((path) => ['--ro-bind', path, path]),
-    ...gitMasks.flatMap(({ source, target }) => ['--ro-bind', source, target]),
+    ...gitMasks.flatMap(({ source, target }) => [
+      ...['--ro-bind', source, target],
+      // 元の写しを書き換えると覆った先の中身も変わるので、写しも書けなくする
+      ...['--ro-bind', source, source],
+    ]),
     ...['--unshare-pid', '--die-with-parent', '--new-session', '--'],
   ];
 }

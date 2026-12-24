@@ -49,14 +49,16 @@ describe('Gitのリモートを隠す写し（Issue #2762）', () => {
     const before = readFileSync(target, 'utf8');
     const { masks, problems } = await maskGitRemotes([repo], masksDir);
     expect(problems).toEqual([]);
-    expect(masks).toEqual([{ source: join(masksDir, '1'), target }]);
-    const masked = readFileSync(join(masksDir, '1'), 'utf8');
+    expect(masks.map((mask) => mask.target)).toEqual([target]);
+    const source = masks[0]?.source ?? '';
+    expect(source.startsWith(`${masksDir}/`)).toBe(true);
+    const masked = readFileSync(source, 'utf8');
     expect(masked).not.toContain('git.invalid');
     expect(masked).not.toContain('[remote');
     expect(masked).toContain('autocrlf = input');
     expect(readFileSync(target, 'utf8')).toBe(before);
     // 設定には認証情報が入りうるので、写しは本人だけが読めるようにする
-    expect(statSync(join(masksDir, '1')).mode & 0o777).toBe(0o600);
+    expect(statSync(source).mode & 0o777).toBe(0o600);
   });
 
   it('リモートの無いリポジトリとGitでないフォルダーは覆わない', async () => {
@@ -76,6 +78,21 @@ describe('Gitのリモートを隠す写し（Issue #2762）', () => {
     expect(masks.map((mask) => mask.target)).toEqual([join(repo, '.git', 'config')]);
   });
 
+  it('worktreeごとの設定にあるリモートも隠す', async () => {
+    const repo = repository('repo', { origin: 'https://git.invalid/a' });
+    const tree = join(dir, 'tree');
+    git(repo, 'worktree', 'add', '-q', tree);
+    git(repo, 'config', 'extensions.worktreeConfig', 'true');
+    git(tree, 'config', '--worktree', 'remote.own.url', 'https://git.invalid/b');
+    const { masks, problems } = await maskGitRemotes([tree], masksDir);
+    expect(problems).toEqual([]);
+    expect(masks.map((mask) => mask.target)).toEqual([
+      join(repo, '.git', 'config'),
+      join(repo, '.git', 'worktrees', 'tree', 'config.worktree'),
+    ]);
+    for (const { source } of masks) expect(readFileSync(source, 'utf8')).not.toContain('[remote');
+  });
+
   it('サブモジュールでは、サブモジュールの設定を覆う', async () => {
     const library = repository('library');
     const repo = repository('repo');
@@ -84,6 +101,24 @@ describe('Gitのリモートを隠す写し（Issue #2762）', () => {
     expect(masks.map((mask) => mask.target)).toEqual([
       join(repo, '.git', 'modules', 'lib', 'config'),
     ]);
+  });
+
+  it('片付けると自分の写しだけを消し、開き直した会話の写しは残す', async () => {
+    const repo = repository('repo', { origin: 'https://git.invalid/a' });
+    const before = await maskGitRemotes([repo], masksDir);
+    const after = await maskGitRemotes([repo], masksDir);
+    await before.dispose();
+    expect(existsSync(after.masks[0]?.source ?? '')).toBe(true);
+    await after.dispose();
+    expect(existsSync(after.masks[0]?.source ?? '')).toBe(false);
+  });
+
+  it('HEADが壊れたリポジトリは、Gitでないフォルダーと区別して理由を返す', async () => {
+    const broken = repository('broken', { origin: 'https://git.invalid/a' });
+    writeFileSync(join(broken, '.git', 'HEAD'), 'garbage');
+    const { masks, problems } = await maskGitRemotes([broken], masksDir);
+    expect(masks).toEqual([]);
+    expect(problems).toHaveLength(1);
   });
 
   it('前に作った写しは残さない', async () => {
@@ -113,7 +148,8 @@ describe.runIf(canJail)('実物のbwrapで、Gitのリモートを隠す（Issue
   /** 隔離の中でシェルのコマンドを動かし、終了コードと出力を返す。 */
   async function runIn(repo: string, readOnly: readonly string[], script: string) {
     const { masks } = await maskGitRemotes([repo], masksDir);
-    const { file, args } = createRootJail(readOnly, masks).wrap('sh', ['-c', script]);
+    const mask = masks[0]?.source ?? '';
+    const { file, args } = createRootJail(readOnly, masks).wrap('sh', ['-c', script, 'sh', mask]);
     return spawnSync(file, args, { cwd: repo, encoding: 'utf8', timeout: 10_000 });
   }
 
@@ -129,6 +165,16 @@ describe.runIf(canJail)('実物のbwrapで、Gitのリモートを隠す（Issue
     expect(result.status).toBe(0);
     expect(git(repo, 'log', '-1', '--format=%s')).toBe('in-jail\n');
     expect(git(repo, 'remote')).toBe('origin\n');
+  });
+
+  it('中から写しを書き換えて、リモートを見せ直すことはできない', async () => {
+    const repo = repository('repo', { origin: 'https://git.invalid/a' });
+    const result = await runIn(
+      repo,
+      [],
+      `echo '[remote "x"] url = y' >> "$1"; rm -f "$1"; echo "[$(git remote)]"`,
+    );
+    expect(result.stdout).toBe('[]\n');
   });
 
   it('読み取り専用のリポジトリでもリモートを隠し、書き込みは止めたままにする', async () => {

@@ -483,6 +483,8 @@ describe('startAgyLocalRuntime（Issue #2671）', () => {
       return given.onFailure.mock.calls[0]?.[0] ?? '';
     } finally {
       await runtime.close();
+      // 閉じたら、認証情報が入りうる設定の写しを残さない
+      for (const { source } of runtime.gitMasks) expect(existsSync(source)).toBe(false);
     }
   }
 
