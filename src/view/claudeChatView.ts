@@ -436,6 +436,8 @@ interface ClaudePanel extends BaseChatPanel {
   // 基底の`ChatSessionLike`より狭い`ClaudeStreamSession`へ絞るため`session`だけ再宣言する
   session: ClaudeStreamSession;
   cwd: string;
+  /** 会話の記録を読めず、CLIを起動していない理由（Issue #2824）。送信を断る。 */
+  recordHold?: string | undefined;
   /** 送信前の添付画像。送るまでここに溜める。 */
   attachments: AttachmentBox;
   /**
@@ -1085,19 +1087,23 @@ export class ClaudeChatViewManager
     sourceId: string,
     optionsOf: (
       transcript: Awaited<ReturnType<ClaudeChatViewManager['readTranscript']>>,
-    ) => Omit<ClaudeStreamOptions, 'config'>,
+    ) => Omit<ClaudeStreamOptions, 'config'> | Promise<Omit<ClaudeStreamOptions, 'config'>>,
   ): Promise<void> {
     const transcript = await this.readTranscript(sourceId);
+    const options = await optionsOf(transcript);
     if (entry.disposed) {
       return;
     }
-    const options = optionsOf(transcript);
     if (transcript.readError === undefined) {
+      entry.recordHold = undefined;
       await this.startExisting(entry, sessionId, options, transcript.models);
+      if (!entry.disposed) {
+        this.noteUnreadableTranscript(entry, transcript.searchError);
+      }
       return;
     }
     const message = describeUnreadableTranscript(transcript.readError);
-    entry.localHold = message;
+    entry.recordHold = message;
     entry.session.showReadOnly(sessionId, options);
     entry.session.noteLocalEvent(
       `transcript-unreadable:${randomUUID()}`,
@@ -1203,6 +1209,8 @@ export class ClaudeChatViewManager
         return result;
       }
       message = result.message;
+    } else if (entry.recordHold !== undefined) {
+      message = `${entry.recordHold}。新しい会話へ引き継げません`;
     } else if (entry.localHold !== undefined || (id !== undefined && this.local.isSuspected(id))) {
       message = 'ローカルの会話だったかを確認できないため、新しい会話へ引き継げません';
     } else {
@@ -4274,7 +4282,7 @@ export class ClaudeChatViewManager
         initialTodos: transcript.todos,
         initialTodoHistory: transcript.todoHistory,
       });
-      this.noteUnreadableTranscript(entry, transcript.readError);
+      this.noteUnreadableTranscript(entry, transcript.readError ?? transcript.searchError);
     }
     await this.persistModelSettings(entry, sessionId);
     return this.buildTaskSession(entry, sessionId, input.mcp !== undefined);
@@ -4476,6 +4484,7 @@ export class ClaudeChatViewManager
     if (prepared.launch !== undefined) {
       this.noteLocalLaunch(entry, prepared.launch);
     }
+    this.noteUnreadableTranscript(entry, sourceTranscript.searchError);
     // 元のタブが開いていてplan中なら、分岐先もplan modeで始める（Issue #2217）。
     // 戻し先（`permissionMode`）は元のタブの値。元のタブが閉じていれば引き継がない
     if (source?.session.getState().planMode === true) {
@@ -5542,13 +5551,15 @@ export class ClaudeChatViewManager
     models: TranscriptModels;
     /** 記録があるのに読めなかった理由（Issue #2824）。記録が無いと確かめられたときは付けない。 */
     readError?: string;
+    /** 読めないフォルダーがあって、記録が無いと言い切れない理由（Issue #2824）。中身は空。 */
+    searchError?: string;
   }> {
     const empty = { items: [], todos: [], todoHistory: [], models: { hasCloud: false } };
     let filePath: string | undefined;
     try {
       filePath = await this.store.resolveTranscriptPathOrThrow(sessionId);
     } catch (e) {
-      return { ...empty, readError: e instanceof Error ? e.message : String(e) };
+      return { ...empty, searchError: e instanceof Error ? e.message : String(e) };
     }
     if (filePath === undefined) {
       return empty;
@@ -5602,7 +5613,7 @@ export class ClaudeChatViewManager
       initialTodoHistory: transcript.todoHistory,
     });
     entry.session.noteLocalEvent('held-task-panel', HELD_TASK_PANEL_NOTICE);
-    this.noteUnreadableTranscript(entry, transcript.readError);
+    this.noteUnreadableTranscript(entry, transcript.readError ?? transcript.searchError);
   }
 
   /**
@@ -5639,7 +5650,11 @@ export class ClaudeChatViewManager
     // 復元されたパネルはcwdを保持していない。transcriptの素性から取り戻す
     const cwd = (await this.store.resolveCwd(sessionId)) ?? currentWorkspaceFolder()?.uri.fsPath;
     if (cwd === undefined) {
-      void vscode.window.showErrorMessage('作業ディレクトリを特定できませんでした');
+      const { readError, searchError } = await this.readTranscript(sessionId);
+      const unreadable = readError ?? searchError;
+      void vscode.window.showErrorMessage(
+        `作業ディレクトリを特定できませんでした${unreadable === undefined ? '' : `。${describeUnreadableTranscript(unreadable)}`}`,
+      );
       panel.dispose();
       return;
     }
@@ -5658,16 +5673,20 @@ export class ClaudeChatViewManager
     if (advisorEnabled()) await this.registerAdvisor(entry, sessionId);
     if (entry.disposed) return;
     this.registerSessionMessaging(entry, sessionId);
-    await this.startFromTranscript(entry, sessionId, sessionId, (transcript) => ({
-      cwd,
-      target: { kind: 'resume', sessionId },
-      sessionId: undefined,
-      initialItems: transcript.items,
-      initialTodos: transcript.todos,
-      initialTodoHistory: transcript.todoHistory,
-      // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
-      initialName: this.store.getName(sessionId),
-    }));
+    await this.startFromTranscript(entry, sessionId, sessionId, async (transcript) => {
+      // 記録を読めない間は作業ディレクトリも分からないことがある。やり直しで読めたら引き直す（Issue #2824）
+      entry.cwd = (await this.store.resolveCwd(sessionId)) ?? entry.cwd;
+      return {
+        cwd: entry.cwd,
+        target: { kind: 'resume', sessionId },
+        sessionId: undefined,
+        initialItems: transcript.items,
+        initialTodos: transcript.todos,
+        initialTodoHistory: transcript.todoHistory,
+        // 人が付けた名前があれば開いた時点からタブ名に反映する（issue #199）
+        initialName: this.store.getName(sessionId),
+      };
+    });
     if (entry.disposed) return;
     entry.limitAutoResume.restore(state);
   }
@@ -5979,7 +5998,7 @@ export class ClaudeChatViewManager
       return owner.kind === 'deleted' ? 'deleted' : launch;
     });
 
-    session.sendGuard = () => entry.localHold ?? this.takeoverRefusal(entry);
+    session.sendGuard = () => entry.localHold ?? entry.recordHold ?? this.takeoverRefusal(entry);
     session.setLocalInferenceResolver(this.local.resolve);
     const loop = new LoopController(
       (text) => this.sendFromLoop(entry, text),

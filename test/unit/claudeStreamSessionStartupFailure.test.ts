@@ -14,7 +14,17 @@ const fakeLogger: Logger = {
 const SESSION_ID = '11111111-1111-1111-1111-111111111111';
 const REASON = `No conversation found with session ID: ${SESSION_ID}`;
 
-function resume() {
+type Target = Parameters<ClaudeStreamSession['start']>[0]['target'];
+
+const RESUME: Target = { kind: 'resume', sessionId: SESSION_ID };
+/** 途中の発言からの分岐。 */
+const CUT_FORK: Target = {
+  kind: 'fork',
+  sessionId: '22222222-2222-2222-2222-222222222222',
+  resumeSessionAt: '33333333-3333-3333-3333-333333333333',
+};
+
+function resume(target = RESUME, onForkLaunch?: ClaudeStreamSession['onForkLaunch']) {
   const { proc } = createFakeChildProcess();
   const spawnProcess: ClaudeSpawnPort = () => proc;
   const session = new ClaudeStreamSession(
@@ -26,10 +36,11 @@ function resume() {
     undefined,
     spawnProcess,
   );
+  session.onForkLaunch = onForkLaunch;
   session.start({
     cwd: '/w',
-    target: { kind: 'resume', sessionId: SESSION_ID },
-    sessionId: undefined,
+    target,
+    sessionId: target.kind === 'fork' ? SESSION_ID : undefined,
     config: emptyClaudeConfig,
   });
   return {
@@ -86,6 +97,18 @@ describe('ClaudeStreamSession: 最初の発言より前の失敗を会話に残�
 
     expect(startup()).toEqual([]);
     expect(turnFailures()).toBe(1);
+  });
+
+  it('途中の発言からの分岐は、受け手がいれば任せ、いなければ会話に残す', () => {
+    const outcomes: unknown[] = [];
+    const handled = resume(CUT_FORK, (outcome) => outcomes.push(outcome));
+    handled.proc.emit('exit', 1);
+    expect(outcomes).toHaveLength(1);
+    expect(handled.startup()).toEqual([]);
+
+    const restored = resume(CUT_FORK);
+    restored.proc.emit('exit', 1);
+    expect(restored.startup()).toHaveLength(1);
   });
 
   it('会話が始まった後の終了では、起動の失敗と書かない', () => {

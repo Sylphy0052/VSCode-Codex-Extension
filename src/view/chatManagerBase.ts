@@ -263,10 +263,7 @@ export interface BaseChatPanel {
    * （Issue #1775）。`openTaskSession`が同じ会話か後継の会話を開くと、このタブのパネルを引き取る。
    */
   displayOnly?: boolean;
-  /**
-   * CLIを起動せずに会話を出している理由。送信を断る。ローカルの推論先を照合できない（Issue #2422）か、
-   * 会話の記録を読めない（Issue #2824）とき。
-   */
+  /** ローカルの推論先を照合できず、履歴だけを出している理由（Issue #2422）。送信を断る。 */
   localHold?: string | undefined;
   /** `attachPanel`がパネルへ張ったイベントの購読。パネルを別のentryへ付け替えるときに解く。 */
   panelSubscriptions?: vscode.Disposable[];

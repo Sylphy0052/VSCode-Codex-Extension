@@ -1202,9 +1202,49 @@ describe('パネルの復元・名前変更・クリア', () => {
       expect(__mock.createdPanels.at(-1)?.disposed).toBe(true);
     });
 
-    it('記録を探せないフォルダーがあるときも、空の会話として開かない', async () => {
-      const { calls } = stubStartCapturing();
+    it('読めない間の送信は、読めない理由で断る', async () => {
+      const { sessions } = stubStartCapturing();
       __mock.showWarningMessageAnswer = undefined;
+      const guards = vi.spyOn(ClaudeStreamSession.prototype, 'showReadOnly');
+      const { manager } = unreadable();
+
+      await manager.openThread('locked-1', '会話', '/workspace/locked');
+
+      expect(sessions).toHaveLength(0);
+      const session = guards.mock.contexts[0] as ClaudeStreamSession;
+      expect(session.sendGuard?.()).toBe(REASON);
+    });
+
+    it('復元のやり直しでは、読めるようになった記録の作業ディレクトリで起動する', async () => {
+      const { calls } = stubStartCapturing();
+      const readable = { value: false };
+      const manager = createManager({
+        store: fakeStore({
+          resolveTranscriptPath: async () => '/t/locked.jsonl',
+          resolveCwd: async () => (readable.value ? '/workspace/other' : undefined),
+        }),
+        fileSystem: {
+          ...fakeFileSystem,
+          forEachLine: async () => readable.value,
+          readFailure: async () => ({ missing: false, reason: '閲覧の権限がありません' }),
+        },
+      });
+      vi.spyOn(fakeWindow, 'showWarningMessage').mockImplementation((async (
+        _message: string,
+        action: string,
+      ) => {
+        readable.value = true;
+        return action;
+      }) as never);
+
+      await manager.restorePanel(newPanel() as never, { threadId: 'locked-1' });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+      expect(calls[0]?.cwd).toBe('/workspace/other');
+    });
+
+    it('記録を探せないフォルダーがあるときは、起動したうえで探せなかったことを残す', async () => {
+      const { calls } = stubStartCapturing();
       const manager = createManager({
         store: fakeStore({
           resolveTranscriptPathOrThrow: async () => {
@@ -1214,10 +1254,19 @@ describe('パネルの復元・名前変更・クリア', () => {
       });
 
       await manager.openThread('locked-1', '会話', '/workspace/locked');
-      await flush();
 
-      expect(calls).toHaveLength(0);
+      expect(calls).toHaveLength(1);
       expect(await shown(__mock.createdPanels.at(-1))).toContain('会話記録を探せません');
+    });
+
+    it('工程の再開では、起動したうえで読めなかったことを残す', async () => {
+      const { calls } = stubStartCapturing();
+      const { manager } = unreadable();
+
+      await manager.openTaskSession({ ...TASK_INPUT, resume: { sessionId: 'locked-1' } });
+
+      expect(calls).toHaveLength(1);
+      expect(logged.warn.join()).toContain(REASON);
     });
 
     it('記録が無いと確かめられた会話は、今までどおり開く', async () => {

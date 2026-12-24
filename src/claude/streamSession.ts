@@ -582,8 +582,11 @@ export class ClaudeStreamSession {
       options.target.kind === 'fork' && options.target.resumeSessionAt !== undefined
         ? { stderr: undefined }
         : undefined;
-    // 切る位置を付けた分岐の失敗は、`onForkLaunch`の受け手が知らせる
-    this.startupWatch = this.forkLaunch === undefined ? { stderr: undefined } : undefined;
+    // 切る位置を付けた分岐の失敗は、`onForkLaunch`の受け手がいれば、そちらが知らせる
+    this.startupWatch =
+      this.forkLaunch === undefined || this.onForkLaunch === undefined
+        ? { stderr: undefined }
+        : undefined;
     this.lifecycle = 'running';
     this.relaunchOptions = undefined;
     // 前のプロセスで持ち越した再開後のMCP比較を、新しい会話の最初の`init`へ混ぜない
