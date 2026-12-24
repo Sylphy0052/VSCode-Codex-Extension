@@ -119,6 +119,11 @@ export interface SharedSession {
    * 数えるのに使う。クラウドの会話と、古い版のウィンドウが書いたファイルには無い。
    */
   localBaseUrl?: string | undefined;
+  /**
+   * モデルの自動選択の履歴に最後に足した時刻（ms。Issue #2761）。設定欄が履歴を読み直す合図に使う。
+   * 履歴が無い会話と、古い版のウィンドウが書いたファイルには無い。
+   */
+  autoModelAt?: number | undefined;
 }
 
 /**
@@ -398,6 +403,7 @@ function normalizeSharedSession(session: SharedSession, windowId: string): Share
     typeof session.localBaseUrl === 'string'
       ? normalizeLoopbackUrl(session.localBaseUrl)
       : undefined;
+  const autoModelAt = nonNegativeNumber(session.autoModelAt);
   return {
     ...session,
     loop,
@@ -414,6 +420,7 @@ function normalizeSharedSession(session: SharedSession, windowId: string): Share
     branch,
     skills,
     localBaseUrl,
+    autoModelAt,
   };
 }
 

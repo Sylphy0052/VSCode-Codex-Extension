@@ -350,6 +350,7 @@ export function buildMissionControlSnapshot(input: McSnapshotInput): McSnapshot 
       branch: session.branch,
       // 起動したskill（Issue #2173）
       skills: session.skills,
+      autoModelAt: session.autoModelAt,
     });
   }
   for (const item of input.windowPending) {

@@ -281,6 +281,8 @@ export interface McSession {
    * テキストなので、文字列として描くだけにする。まだ無いとき・古い版のウィンドウでは無い。
    */
   skills?: McSkillUse[] | undefined;
+  /** モデルの自動選択の履歴に最後に足した時刻（ms。Issue #2761）。設定欄が履歴を読み直す合図。 */
+  autoModelAt?: number | undefined;
 }
 
 /** セッションで起動したskillの1件（Issue #2173）。 */

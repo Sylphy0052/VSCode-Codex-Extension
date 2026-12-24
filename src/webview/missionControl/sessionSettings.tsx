@@ -109,8 +109,17 @@ export function SessionSettingsPanel(props: {
     };
     // セッションが変わったとき・変更の後・セッションの動き（ターンの開始と終わり、modelの表示）が
     // 変わったときに読み直す。Claudeの承認レベルやplan / fast modeはCLIの通知で確定し、
-    // タブ側で変えた値もここへは届かないため、取り寄せ直さないと古い値を出し続ける
-  }, [bridge, session.key, reload, session.activity, session.activitySince, session.model]);
+    // タブ側で変えた値もここへは届かないため、取り寄せ直さないと古い値を出し続ける。
+    // 自動選択の履歴は、これらが変わらないまま増えることがある（Issue #2761）
+  }, [
+    bridge,
+    session.key,
+    reload,
+    session.activity,
+    session.activitySince,
+    session.model,
+    session.autoModelAt,
+  ]);
 
   if (settings === undefined) {
     return (

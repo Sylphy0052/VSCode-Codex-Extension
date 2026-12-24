@@ -254,7 +254,7 @@ describe('最終出力と停滞の材料（Issue #2137）', () => {
 
   it('スナップショットへ最終出力・時刻・停滞の閾値を載せる', () => {
     const snapshot = buildMissionControlSnapshot({
-      sessions: [session({ lastOutput: 'build ok', lastOutputAt: 50 })],
+      sessions: [session({ lastOutput: 'build ok', lastOutputAt: 50, autoModelAt: 40 })],
       windowPending: [],
       currentWindowId: 'w-self',
       resolveRepo: resolveByCwd,
@@ -263,7 +263,11 @@ describe('最終出力と停滞の材料（Issue #2137）', () => {
       stallMs: 60_000,
     });
     expect(snapshot.stallMs).toBe(60_000);
-    expect(snapshot.sessions[0]).toMatchObject({ lastOutput: 'build ok', lastOutputAt: 50 });
+    expect(snapshot.sessions[0]).toMatchObject({
+      lastOutput: 'build ok',
+      lastOutputAt: 50,
+      autoModelAt: 40,
+    });
   });
 });
 

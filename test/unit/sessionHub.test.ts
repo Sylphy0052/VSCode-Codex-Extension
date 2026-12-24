@@ -662,6 +662,21 @@ describe('SessionHubReader', () => {
     expect(sessions[1]?.skills).toBeUndefined();
   });
 
+  it('自動選択の履歴の時刻は、正しい数値だけを取り込む（Issue #2761）', async () => {
+    const { reader, internals } = makeReader();
+    const other = randomUUID();
+    await putSessionFile(
+      other,
+      fileBody(other, [
+        session('ok', { autoModelAt: 40 }),
+        session('junk', { autoModelAt: '40' as never }),
+      ]),
+    );
+    await internals.reconcileAll();
+    const sessions = reader.getOthers()[0]?.sessions ?? [];
+    expect(sessions.map((s) => s.autoModelAt)).toEqual([40, undefined]);
+  });
+
   it('ローカル推論の接続先は、この端末のURLだけを取り込む（Issue #2435）', async () => {
     const { reader, internals } = makeReader();
     const other = randomUUID();
