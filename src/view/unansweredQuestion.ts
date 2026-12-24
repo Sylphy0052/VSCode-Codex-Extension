@@ -1,4 +1,5 @@
 import type { ChatItem, ChatState } from '../appserver/chatState';
+import { isCrossSessionMessage } from '../claude/transcript';
 import { proseLines, stripLineDecoration } from './handoff';
 
 /**
@@ -60,7 +61,6 @@ const MENTIONS_NEW_SESSION =
 const TRAILING_NOTE = /\s*(?:（[^（）]*）|\([^()]*\))[。．]?$/u;
 /** 会話へ差し込まれる、利用者の発言ではない本文の先頭。 */
 const INJECTED_MESSAGE = /^\s*<(?:task-notification|event|cross-session-message)\b/u;
-const CROSS_SESSION_MESSAGE = /^\s*<cross-session-message\b/u;
 
 /** 応答に、利用者の回答が要る質問が含まれているか。 */
 export function hasUnansweredQuestion(text: string): boolean {
@@ -170,9 +170,7 @@ function isReply(item: ChatItem, taskManaged: boolean): boolean {
   if (item.kind !== 'userMessage') {
     return false;
   }
-  return (
-    !INJECTED_MESSAGE.test(item.text) || (taskManaged && CROSS_SESSION_MESSAGE.test(item.text))
-  );
+  return !INJECTED_MESSAGE.test(item.text) || (taskManaged && isCrossSessionMessage(item.text));
 }
 
 /** 直前の応答のID。Reflexが本文を回答待ちと判定したとき、待つ対象として控える。 */

@@ -1039,7 +1039,7 @@ describe('applyStreamEvent', () => {
       expect(apply([ownMessage, reworded]).items.map((i) => i.id)).toEqual(['own-1']);
     });
 
-    it('同じ文でも、目印が無ければ利用者の発言として積む', () => {
+    it('同じ文でも、利用者が送った発言のエコーなら発言として積む', () => {
       const typed = { ...cutOffNotice, isSynthetic: undefined, isReplay: true };
       const state = apply([typed]);
       expect(userMessages(state).map((i) => i.id)).toEqual(['cut-1']);
@@ -1085,6 +1085,92 @@ describe('applyStreamEvent', () => {
       expect(userMessages(state).map((i) => [i.id, i.text])).toEqual([
         ['int-1', '[Request interrupted by user]'],
       ]);
+    });
+
+    it.each([
+      ['isMeta付きのhookの差し戻し', { isMeta: true, hook_feedback: { event: 'Stop' } }, '続けて'],
+      ['hook_feedbackがobjectでない', { isSynthetic: true, hook_feedback: 'Stop' }, '続けて'],
+      ['isMeta付きの割り込み', { isMeta: true }, '[Request interrupted by user]'],
+      ['ツールの割り込み', { isSynthetic: true }, '[Request interrupted by user for tool use]'],
+      [
+        '別のセッションからの連絡',
+        { isSynthetic: true },
+        '<cross-session-message from="a">進めて</cross-session-message>',
+      ],
+    ])('例外の行は、目印の種類や書き方が違っても発言として積む: %s', (_label, marks, text) => {
+      const state = apply([
+        { type: 'user', uuid: 'x-1', message: { content: [{ type: 'text', text }] }, ...marks },
+      ]);
+      expect(userMessages(state).map((i) => i.text)).toEqual([text]);
+    });
+
+    it('割り込みの通知を文の途中で引いているだけの行は積まない', () => {
+      const text = 'The log shows [Request interrupted by user]. Continue.';
+      const state = apply([
+        {
+          type: 'user',
+          uuid: 'q-1',
+          isSynthetic: true,
+          message: { content: [{ type: 'text', text }] },
+        },
+      ]);
+      expect(state.items).toEqual([]);
+    });
+
+    it('Skillの起動結果の直後に届いたhookの差し戻しは、Skillの本文とみなさず発言として積む', () => {
+      const state = apply([
+        {
+          type: 'assistant',
+          message: {
+            id: 'm1',
+            content: [{ type: 'tool_use', id: 't1', name: 'Skill', input: { skill: 'a:b' } }],
+          },
+        },
+        {
+          type: 'user',
+          message: {
+            content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Launching skill: a:b' }],
+          },
+        },
+        {
+          type: 'user',
+          uuid: 'hook-1',
+          isSynthetic: true,
+          hook_feedback: { event: 'Stop' },
+          message: { content: [{ type: 'text', text: '続けて' }] },
+        },
+      ]);
+      expect(state.items.filter((i) => i.id !== 't1').map((i) => [i.id, i.kind])).toEqual([
+        ['hook-1', 'userMessage'],
+      ]);
+    });
+
+    it('差し込んだ行に入った編集の失敗も、編集したファイルから外す', () => {
+      const state = apply([
+        {
+          type: 'assistant',
+          message: {
+            id: 'm1',
+            content: [
+              { type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: '/w/denied.ts' } },
+              { type: 'tool_use', id: 't2', name: 'Edit', input: { file_path: '/w/ok.ts' } },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          uuid: 'mix-2',
+          isSynthetic: true,
+          message: {
+            content: [
+              { type: 'tool_result', tool_use_id: 't1', content: 'denied', is_error: true },
+              { type: 'text', text: 'CLIが足した文' },
+            ],
+          },
+        },
+      ]);
+      expect(state.turnEditedFiles).toEqual(['/w/ok.ts']);
+      expect(userMessages(state)).toEqual([]);
     });
 
     it('差し込んだ行に画像が付いていても、送った画像として積まない', () => {

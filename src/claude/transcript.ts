@@ -817,6 +817,16 @@ export function isSkillContextEntry(entry: Record<string, unknown>, text: string
   return entry['isSynthetic'] === true && isSkillContextText(text);
 }
 
+/** 応答を中断したときにCLIが足す行か。後ろに ` for tool use` が付く形もある。 */
+export function isInterruptNotice(text: string): boolean {
+  return text.startsWith('[Request interrupted by user');
+}
+
+/** 別のセッションから届いた連絡の囲いで始まる本文か。 */
+export function isCrossSessionMessage(text: string): boolean {
+  return /^\s*<cross-session-message\b/u.test(text);
+}
+
 /** 書き出しだけでSkill注入と判る文面か（本文・再実行時の注記の両方）。 */
 function isSkillContextText(text: string): boolean {
   if (text.startsWith(SKILL_CONTEXT_PREFIX)) {
