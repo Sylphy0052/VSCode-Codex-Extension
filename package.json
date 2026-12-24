@@ -75,6 +75,11 @@
           "group": "navigation@1"
         },
         {
+          "command": "agent.missionControl.openWeb",
+          "when": "view == agent.attention",
+          "group": "navigation@2"
+        },
+        {
           "command": "agent.webGpt.discuss",
           "when": "view == codex.sessions",
           "group": "navigation@9"
@@ -2340,9 +2345,9 @@
           },
           "agent.missionControl.webAutoStart": {
             "type": "boolean",
-            "default": true,
+            "default": false,
             "scope": "machine",
-            "description": "拡張の起動時にWebUIを1つだけ起動し、ブラウザーで開く。全ウィンドウの再起動後に反映する。"
+            "description": "拡張の起動時にWebUIを1つだけ起動し、ブラウザーで開く。オフ（既定）のときは、ステータスバーの「WebUI」や地球儀ボタンを押すまでWebUIを起動しない。全ウィンドウの再起動後に反映する。"
           },
           "agent.missionControl.webPort": {
             "type": "integer",

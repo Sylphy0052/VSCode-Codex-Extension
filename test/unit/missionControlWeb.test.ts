@@ -56,6 +56,15 @@ describe('checkWebControl（旧WebUIの操作の確認）', () => {
   });
 });
 
+const manifest = JSON.parse(
+  readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'),
+) as {
+  contributes: {
+    commands: readonly { command: string; title: string }[];
+    configuration: unknown;
+  };
+};
+
 describe('ステータスバーの「WebUI」（Issue #2829）', () => {
   /** 実装が返す `vscode.StatusBarItem`（モックは `FakeStatusBarItem`）を覗く。 */
   const create = () =>
@@ -79,15 +88,24 @@ describe('ステータスバーの「WebUI」（Issue #2829）', () => {
   });
 
   it('押すと、package.jsonにあるWebUIを開くコマンドを呼ぶ', () => {
-    const manifest = JSON.parse(
-      readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'),
-    ) as { contributes: { commands: readonly { command: string; title: string }[] } };
-
     expect(create().command).toBe('agent.missionControl.openWeb');
     // コマンドの定義が無いと、押しても何も起きない
     expect(
       manifest.contributes.commands.find((c) => c.command === 'agent.missionControl.openWeb')
         ?.title,
     ).toBe('Mission ControlのWebUIをブラウザーで開く');
+  });
+});
+
+describe('設定`agent.missionControl.webAutoStart`（Issue #2829）', () => {
+  it('既定はオフで、開く操作までWebUIを起動しない', () => {
+    const groups = [manifest.contributes.configuration].flat() as {
+      properties: Record<string, { default?: unknown }>;
+    }[];
+    const setting = groups
+      .map((group) => group.properties['agent.missionControl.webAutoStart'])
+      .find((item) => item !== undefined);
+
+    expect(setting?.default).toBe(false);
   });
 });
