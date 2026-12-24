@@ -241,7 +241,7 @@ export function attach({
     }
   }
 
-  // 地球儀ボタンのたびに、1回限り・60秒の合言葉を配信担当へ登録し、URLの`#`へ付ける（Issue #2553）。
+  // 開く操作（ステータスバーの「WebUI」や地球儀ボタン）のたびに、1回限り・60秒の合言葉を配信担当へ登録し、URLの`#`へ付ける（Issue #2553）。
   // 配信担当が自分でも別ウィンドウでも、同じ内部経路（ループバック）で登録する。平文は渡さない。
   async function issuePassphrase(value) {
     const phrase = randomBytes(32).toString('hex');
@@ -273,7 +273,7 @@ export function attach({
       // 登録の失敗（開いているタブの上限、配信担当の交代など）は、ブラウザーの問題と分けて案内する。
       if (!disposed)
         warn(
-          'WebUIの接続用の合言葉を登録できませんでした。しばらくしてから、Mission Controlの地球儀ボタンで再試行してください。',
+          'WebUIの接続用の合言葉を登録できませんでした。しばらくしてから、ステータスバーの「WebUI」を押して再試行してください。',
         );
       return;
     }
@@ -287,7 +287,7 @@ export function attach({
         // 起動関数の例外も、VS Codeが開けなかった場合と同じ手順で案内する。
       }
       if (!disposed)
-        warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');
+        warn('ブラウザーを開けませんでした。ステータスバーの「WebUI」を押して再試行してください。');
     })();
   }
 

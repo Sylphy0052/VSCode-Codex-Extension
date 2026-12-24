@@ -13,7 +13,7 @@
   const NOTICE_MS = 8000;
   // 接続数の上限（429）は、ほかのタブが閉じるまで解けない。読み直さず、同じタブIDで少数回だけ試す
   const FULL_RETRIES = 3;
-  const REOPEN_TEXT = 'VS CodeのMission Controlで地球儀ボタンを押してWebUIを開き直してください。';
+  const REOPEN_TEXT = 'VS Codeのステータスバーの「WebUI」を押して、WebUIを開き直してください。';
   const REJECTED_TEXT =
     REOPEN_TEXT + '接続の合言葉が無い、期限切れ、使用済み、または接続が拒否されました。';
   const FULL_TEXT =
