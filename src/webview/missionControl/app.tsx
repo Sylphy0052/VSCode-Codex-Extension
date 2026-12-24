@@ -120,6 +120,7 @@ import {
   type McSessionOp,
 } from './keys';
 import { Composer, type ComposerKeysRef, type ComposerSendFailure } from './composer';
+import { pruneAbsentDrafts } from './absentDrafts';
 import { newComposerDrafts, type ComposerDrafts } from './composerDrafts';
 import { CommandPalette, type McPaletteEntry } from './palette';
 import { mergeLocalEndpoints, useLocalEndpointPolling } from './localModels';
@@ -551,6 +552,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   // 一覧から操作できるのは、タブで開いている会話だけ（Issue #2654）
   const antigravityTabs = useMemo(() => antigravity.filter(isAntigravityTab), [antigravity]);
   const composerDrafts = useRef<ComposerDrafts>(newComposerDrafts());
+  useEffect(() => {
+    if (snapshot === undefined) return;
+    pruneAbsentDrafts(composerDrafts.current.byKey, new Set(snapshot.sessions.map((s) => s.key)));
+  }, [snapshot]);
   const antigravityDrafts = useRef<AntigravityDrafts>(newAntigravityDrafts());
   const rowIds = useMemo(
     () => [

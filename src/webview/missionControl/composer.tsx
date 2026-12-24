@@ -113,6 +113,17 @@ export function Composer(props: {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const queueRef = useRef<HTMLUListElement>(null);
   const pendingCaret = useRef<number | undefined>(undefined);
+  // 移る前に選んだファイルのパスが末尾へ足されても、書いている位置を動かさない
+  const shown = inputRef.current;
+  if (
+    shown !== null &&
+    pendingCaret.current === undefined &&
+    shown.value !== text &&
+    shown.selectionStart < shown.value.length &&
+    text.startsWith(shown.value)
+  ) {
+    pendingCaret.current = shown.selectionStart;
+  }
   /** スラッシュコマンドの一覧。会話ごとに1回だけ取り寄せる。 */
   const commands = useRef<McSlashCommand[] | undefined>(undefined);
   /** 古い候補の応答で新しい候補を上書きしないための番号。 */
@@ -373,6 +384,11 @@ export function Composer(props: {
     attach,
     toggleQueue,
     complete: (trigger) => {
+      // 送信が済むと指示欄を空にするので、その間に入れた文字は消える
+      if (sending) {
+        setHint('送信中です。送信が終わってから入れてください');
+        return;
+      }
       if (trigger === '/' && text !== '') {
         // スラッシュコマンドは行頭でしか効かない。書きかけの本文の前へ足さない
         inputRef.current?.focus();

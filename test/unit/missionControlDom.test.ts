@@ -1404,6 +1404,28 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       expect(t.alert()).toBe('会話が見つかりません');
     });
 
+    it('会話を移って戻った後にパスが届いても、カーソルを動かさない', async () => {
+      const t = await openTwo();
+      await t.write('前半と後半');
+      const answer = await t.pick();
+      await t.select('s2');
+      await t.select('s1');
+      t.input().focus();
+      t.input().setSelectionRange(2, 2);
+      await answer({ paths: ['src/a.ts'] });
+      expect(t.input().value).toMatch(/^前半と後半.*src\/a\.ts/u);
+      expect(t.input().selectionStart).toBe(2);
+    });
+
+    it('送信中は、パレットから@を入れず、理由を出す', async () => {
+      const t = await openTwo();
+      await t.write('送る文');
+      await t.submit();
+      await t.palette('ファイルを補完');
+      expect(t.input().value).toBe('送る文');
+      expect(t.alert()).toBe('送信中です。送信が終わってから入れてください');
+    });
+
     it('スラッシュコマンドの注意は、会話を移って戻ると出さない', async () => {
       const t = await openTwo();
       await t.write('書きかけ');

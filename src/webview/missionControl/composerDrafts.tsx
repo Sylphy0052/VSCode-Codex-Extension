@@ -76,11 +76,9 @@ export function useComposerDraft(drafts: ComposerDrafts, key: string): ComposerD
     update: (change) => {
       const current = latest();
       const next = { ...current, ...change(current) };
-      if (isEmpty(next)) {
-        drafts.byKey.delete(key);
-      } else {
-        drafts.byKey.set(key, next);
-      }
+      // 入れ直して、最後に書いた順に並べる（pruneAbsentDraftsが古い順に捨てる）
+      drafts.byKey.delete(key);
+      if (!isEmpty(next)) drafts.byKey.set(key, next);
       for (const listener of drafts.listeners) listener(key);
     },
   };
