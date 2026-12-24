@@ -83,6 +83,8 @@ interface Host {
   attach(options: {
     port: number;
     manual: boolean;
+    /** 開く操作まで自分からは配信を始めず、ほかのウィンドウが始めた配信にだけ加わる（Issue #2829） */
+    passive: boolean;
     storage: string;
     control: (raw: unknown) => Promise<unknown>;
     missionControl?:
@@ -95,6 +97,8 @@ interface Host {
     notedock: () => Promise<NoteDockEnv>;
     openBrowser: (url: string) => Thenable<boolean>;
     warn: (message: string) => void;
+    /** 画面に出さず、拡張のログだけへ書く */
+    log: (message: string) => void;
   }): vscode.Disposable & {
     show(): Promise<void>;
     ready: Promise<unknown>;
@@ -182,6 +186,8 @@ export function registerMissionControlWeb(
 ): void {
   const config = vscode.workspace.getConfiguration('agent.missionControl');
   const port = config.get<number>('webPort', 4317);
+  // 既定（オフ）では、開く操作（ステータスバー・地球儀ボタン・コマンド）まで配信を始めない（Issue #2829）
+  const autoStart = config.get<boolean>('webAutoStart', false);
   let disposed = false;
   let active: ReturnType<Host['attach']> | undefined;
   let loading: Promise<void> | undefined;
@@ -190,6 +196,8 @@ export function registerMissionControlWeb(
     log.warn(message);
     void vscode.window.showWarningMessage(message);
   };
+  // 開く操作も自動起動も無いときの失敗は、頼まれていない警告になるのでログだけに残す
+  const quiet = (message: string) => log.warn(message);
   const control = async (raw: unknown) => {
     if (!vscode.workspace.isTrusted || disposed) return WEB_CONTROL_DENIED;
     const checked = checkWebControl(raw, sessions());
@@ -203,7 +211,8 @@ export function registerMissionControlWeb(
       return;
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      warn('agent.missionControl.webPortに1〜65535を指定してください。');
+      const report = manual || autoStart ? warn : quiet;
+      report('agent.missionControl.webPortに1〜65535を指定してください。');
       return;
     }
     if (active) return manual ? active.show() : undefined;
@@ -216,6 +225,7 @@ export function registerMissionControlWeb(
       active = host.attach({
         port,
         manual: showOnLoad,
+        passive: !autoStart,
         storage: context.globalStorageUri.fsPath,
         control,
         missionControl: openMissionControl && {
@@ -238,11 +248,15 @@ export function registerMissionControlWeb(
             process.env,
           ),
         warn,
+        log: quiet,
         openBrowser: (address) => vscode.env.openExternal(vscode.Uri.parse(address)),
       });
       await active.ready;
     })()
-      .catch(() => warn('WebUIを読み込めません。拡張のインストールを確認してください。'))
+      .catch(() => {
+        const report = showOnLoad || autoStart ? warn : quiet;
+        report('WebUIを読み込めません。拡張のインストールを確認してください。');
+      })
       .finally(() => {
         loading = undefined;
         showOnLoad = false;
@@ -261,10 +275,9 @@ export function registerMissionControlWeb(
       promptNoteDockToken(context.secrets),
     ),
   );
-  if (
-    context.extensionMode !== vscode.ExtensionMode.Test &&
-    config.get<boolean>('webAutoStart', true)
-  ) {
+  // 設定がオフでも読み込む。開く操作をしていないウィンドウも、ほかのウィンドウが始めた配信の
+  // 待機には加わり、配信担当が閉じたら引き継ぐ（自分からは始めない）
+  if (context.extensionMode !== vscode.ExtensionMode.Test) {
     void start(false);
     context.subscriptions.push(
       vscode.workspace.onDidGrantWorkspaceTrust(() => {
