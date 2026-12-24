@@ -12,6 +12,8 @@ interface ComposerDraft {
   attachments: readonly DraftAttachment[];
   /** 送信の結果を待っているか。待つ間に会話を移って戻っても、同じ下書きを2回送らせない。 */
   isSending: boolean;
+  /** 送信中に届いたファイルのパス。送った文と混ざらないよう分けて持ち、送信が終わったら本文へ足す。 */
+  lateInsert: string;
   /** 指示欄に出す失敗の理由。移った後に届いた失敗も、戻ったときに読めるようにする。 */
   error: string | undefined;
 }
@@ -30,6 +32,7 @@ const EMPTY_DRAFT: ComposerDraft = {
   text: '',
   attachments: [],
   isSending: false,
+  lateInsert: '',
   error: undefined,
 };
 
@@ -37,7 +40,15 @@ const isEmpty = (draft: ComposerDraft): boolean =>
   draft.text === '' &&
   draft.attachments.length === 0 &&
   !draft.isSending &&
+  draft.lateInsert === '' &&
   draft.error === undefined;
+
+/** 送信を終える。送信中に届いたパスを本文の後ろへ足す。 */
+export function endSending(current: ComposerDraft): Partial<ComposerDraft> {
+  const { text, lateInsert } = current;
+  const gap = lateInsert !== '' && text !== '' && !/\s$/u.test(text) ? ' ' : '';
+  return { isSending: false, lateInsert: '', text: `${text}${gap}${lateInsert}` };
+}
 
 export interface ComposerDraftHandle extends ComposerDraft {
   /** 描画を待たずに、今の下書きを読む。 */

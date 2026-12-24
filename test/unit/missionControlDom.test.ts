@@ -1347,6 +1347,27 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       await t.reply(0, { ok: true });
       expect(t.attached()).toBe(1);
       expect(t.input().value).toContain('src/a.ts');
+      expect(t.input().value).not.toContain('送る文');
+    });
+
+    it('送信中にパスが届いて引用が外されたら、外した下書きの後ろへパスを足す', async () => {
+      const t = await openTwo();
+      await t.write('引用つきの文');
+      const answer = await t.pick();
+      await t.submit();
+      await answer({ paths: ['src/a.ts'] });
+      await t.reply(0, { ok: false, error: '引用を外しました', citationDraft: '外した文' });
+      expect(t.input().value).toMatch(/^外した文 .*src\/a\.ts/u);
+    });
+
+    it('ファイルを選んでいる間に届いた送信の失敗の理由を、選び終えても消さない', async () => {
+      const t = await openTwo();
+      await t.write('送る文');
+      const answer = await t.pick();
+      await t.submit();
+      await t.reply(0, { ok: false, error: '会話が見つかりません' });
+      await answer({ attachments: [image] });
+      expect(t.alert()).toBe('会話が見つかりません');
     });
 
     it.each([

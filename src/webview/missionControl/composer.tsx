@@ -8,7 +8,7 @@ import {
   withAttachmentIds,
 } from './attachmentDraft';
 import type { Bridge } from './bridge';
-import { useComposerDraft, type ComposerDrafts } from './composerDrafts';
+import { endSending, useComposerDraft, type ComposerDrafts } from './composerDrafts';
 import {
   applyCompletion,
   completionTokenAt,
@@ -85,7 +85,8 @@ export function Composer(props: {
   const setText = (next: string): void => composerDraft.update(() => ({ text: next }));
   const setAttachments: AttachmentDraftOptions['setAttachments'] = (change) =>
     composerDraft.update((current) => ({ attachments: change(current.attachments) }));
-  const setIsSending = (next: boolean): void => composerDraft.update(() => ({ isSending: next }));
+  const setIsSending = (next: boolean): void =>
+    composerDraft.update((current) => (next ? { isSending: true } : endSending(current)));
   /** 会話を移って、この指示欄が消えていないか。 */
   const isMounted = useRef(true);
   useEffect(
@@ -96,8 +97,11 @@ export function Composer(props: {
   );
   const setError = (reason: string | undefined): void =>
     composerDraft.update(() => ({ error: reason }));
+  /** 候補の取り寄せの失敗やスラッシュコマンドの注意。会話を移ったら要らないので、下書きには残さない。 */
+  const [hint, setHint] = useState<string | undefined>(undefined);
   /** 失敗の理由を指示欄へ出す。会話を移った後なら、どの会話の失敗かが分かる通知も出す。 */
   const report = (reason: string): void => {
+    setHint(undefined);
     setError(reason);
     if (!isMounted.current) props.onToast(`「${session.title}」への指示: ${reason}`);
   };
@@ -126,12 +130,8 @@ export function Composer(props: {
       setCompletion(undefined);
     },
   });
-  /**
-   * 使えない引用を外した下書きに置き換える（ほかの本文と添付は残す。Issue #2416）。
-   * 送っている間に本文へ書き足されていたら、その分を消さないよう置き換えない。
-   */
-  const replaceDraft = (sent: string, next: string): void => {
-    if (composerDraft.latest().text !== sent) return;
+  /** 使えない引用を外した下書きに置き換える（ほかの本文と添付は残す。Issue #2416）。 */
+  const replaceDraft = (next: string): void => {
     if (isMounted.current) {
       templates.replaceAll(next);
     } else {
@@ -157,7 +157,7 @@ export function Composer(props: {
         return failure;
       }
       if (failure !== undefined) {
-        replaceDraft(held, failure.draft);
+        replaceDraft(failure.draft);
         return failure.error;
       }
       // 本文は送っている間に書き足されていたら、書き足した分を消さないよう残す
@@ -195,7 +195,7 @@ export function Composer(props: {
     if (list === undefined) {
       void bridge.request(session, { action: 'commandCandidates' }).then((result) => {
         if (!result.ok) {
-          setError(result.error ?? 'スラッシュコマンドの候補を取り寄せられませんでした');
+          setHint(result.error ?? 'スラッシュコマンドの候補を取り寄せられませんでした');
           return;
         }
         commands.current = result.commands ?? [];
@@ -224,7 +224,7 @@ export function Composer(props: {
             return;
           }
           if (!result.ok) {
-            setError(result.error ?? 'ファイルの候補を取り寄せられませんでした');
+            setHint(result.error ?? 'ファイルの候補を取り寄せられませんでした');
             setCompletion(undefined);
             return;
           }
@@ -285,6 +285,7 @@ export function Composer(props: {
   };
 
   const attach = (): void => {
+    const errorBefore = error;
     void bridge.pickAttachments(session.cwdFull).then((result) => {
       if (!result.ok) {
         report(result.error ?? '添付を選べませんでした');
@@ -296,12 +297,19 @@ export function Composer(props: {
       }
       const paths = result.paths ?? [];
       if (paths.length > 0) {
-        insertAtCaret(`${paths.map(mentionOf).join(' ')} `, false);
+        const mentions = `${paths.map(mentionOf).join(' ')} `;
+        if (composerDraft.latest().isSending) {
+          composerDraft.update((current) => ({ lateInsert: current.lateInsert + mentions }));
+        } else {
+          insertAtCaret(mentions, false);
+        }
       }
-      if (result.message === undefined) {
-        setError(undefined);
-      } else {
+      if (result.message !== undefined) {
         report(result.message);
+      } else if (composerDraft.latest().error === errorBefore) {
+        // 選んでいる間に届いた送信の失敗は消さない
+        setHint(undefined);
+        setError(undefined);
       }
       inputRef.current?.focus();
     });
@@ -370,7 +378,7 @@ export function Composer(props: {
       if (trigger === '/' && text !== '') {
         // スラッシュコマンドは行頭でしか効かない。書きかけの本文の前へ足さない
         inputRef.current?.focus();
-        setError('スラッシュコマンドは指示欄が空のときだけ使えます');
+        setHint('スラッシュコマンドは指示欄が空のときだけ使えます');
         return;
       }
       insertAtCaret(trigger, true);
@@ -410,9 +418,8 @@ export function Composer(props: {
     if (failure === undefined) {
       const sentIds = new Set(attachments.map((a) => a.id));
       composerDraft.update((current) => ({
-        isSending: false,
-        // 送っている間に遅れて届いた添付とファイルのパスは、送っていないので残す
-        text: current.text === text ? '' : current.text,
+        ...endSending({ ...current, text: '' }),
+        // 送っている間に遅れて届いた添付は、送っていないので残す
         attachments: current.attachments.filter((a) => !sentIds.has(a.id)),
       }));
       setNextMode('wait');
@@ -421,10 +428,10 @@ export function Composer(props: {
       }
       return;
     }
-    setIsSending(false);
     if (typeof failure !== 'string') {
-      replaceDraft(text, failure.draft);
+      replaceDraft(failure.draft);
     }
+    setIsSending(false);
     report(typeof failure === 'string' ? failure : failure.error);
   };
 
@@ -436,11 +443,13 @@ export function Composer(props: {
     // 上限を超えていたら送らない（未受理が確定するので、送り直しても二重に届かない。Issue #2402）
     if (draft.isOverLimit) {
       draft.hold();
+      setHint(undefined);
       setError(undefined);
       return;
     }
     draft.closeRetry();
     setIsSending(true);
+    setHint(undefined);
     setError(undefined);
     // 送った下書きへの候補の取り寄せが保留なら止める（送信後の空の指示欄に古い候補を出さない）
     querySeq.current += 1;
@@ -512,6 +521,7 @@ export function Composer(props: {
 
   const listId = `composer-candidates-${session.key}`;
   const active = completion?.items[completion.index];
+  const shownError = hint ?? error;
   return (
     <>
       <form
@@ -649,9 +659,9 @@ export function Composer(props: {
             </button>
           ) : null}
         </div>
-        {error === undefined ? null : (
+        {shownError === undefined ? null : (
           <p class="error" role="alert">
-            {error}
+            {shownError}
           </p>
         )}
         {queue === undefined ? null : (
