@@ -136,7 +136,21 @@ function stagePromptVariants(): {
   };
   const full: OrchestratedTask = {
     ...dummyTask(),
-    review: { summary: 'review', remainingFindings: ['finding'], passed: false },
+    review: {
+      summary: 'review',
+      remainingFindings: ['finding'],
+      passed: false,
+      ledger: {
+        kind: 'parsed',
+        digest: {
+          genuineSceneCount: 2,
+          unsettledSceneCount: 2,
+          unsettledScenes: [{ id: 'S1', text: 'scene' }],
+          openFindingCount: 0,
+          filled: false,
+        },
+      },
+    },
     gates: TASK_STAGES.map((stage) => ({
       gateId: `gate-${stage}`,
       kind: 'stageFailed',

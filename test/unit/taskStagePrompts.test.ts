@@ -11,7 +11,7 @@ import { hashStagePrompts, stagePromptHashInput } from '../../src/orchestrator/r
  * 入力が通っていない（#2221の初回implementの文がこれで鍵に効かなかった）。
  */
 const EXPECTED_STAGE_PROMPT_HASH =
-  '1cb458218bb6ab42c68087c0fb67c748827926a27381cd87734b16c206ce2499';
+  '7d1376f842c93061f744ee054cad182ec8bc97c0696ecc21245acdb3489004ae';
 
 describe('hashStagePrompts', () => {
   it('雛形のハッシュが期待値と一致する', () => {
@@ -26,8 +26,9 @@ describe('hashStagePrompts', () => {
     ['受入基準のIDと版', '- T0-R1 v1 criteria'],
     ['要件別の結果報告', '報告のrequirementResultsに受入基準別の結果を入れる。'],
     ['初回のimplement', 'を入れたPRを作る。'],
-    ['差し戻しのimplement', 'レビューで指摘が残ったため差し戻された。'],
+    ['差し戻しのimplement', 'レビューの後に残った点があるため差し戻された。'],
     ['前回のレビューで残った指摘（implement）', '前回のレビューで残った指摘:'],
+    ['未実測のまま残った場面（implement）', '- S1 scene\n- ほか1件'],
     ['review（前回の結果あり）', 'previousReviewSummary'],
     ['review（前回の残った指摘あり）', 'previousRemainingFindings'],
     ['通常のmergeCleanup', 'リモートブランチを消す。'],

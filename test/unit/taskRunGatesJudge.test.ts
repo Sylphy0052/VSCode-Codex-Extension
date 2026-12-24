@@ -10,9 +10,15 @@ import {
   gateChoiceFromAnswer,
   isRepeatedFailure,
   markGateAwaitingOrchestrator,
+  reviewGateDetail,
 } from '../../src/orchestrator/taskRunGates';
 import { buildStagePrompt } from '../../src/orchestrator/taskStagePrompts';
-import { getTask, type StageGate, type TaskRun } from '../../src/orchestrator/taskRunState';
+import {
+  getTask,
+  type ReviewLedgerState,
+  type StageGate,
+  type TaskRun,
+} from '../../src/orchestrator/taskRunState';
 import {
   FIXTURE_NOW,
   haltedTask,
@@ -33,15 +39,83 @@ function gateOf(run: TaskRun, taskId: string, gateId: string): StageGate {
   return gate;
 }
 
+/** Issue #2822: 通過しなかった理由を、指摘と未実測の場面に分けて書く。 */
+describe('reviewGateDetail', () => {
+  const ledgerOf = (
+    unsettledSceneCount: number,
+    openFindingCount: number,
+    unsettledScenes: readonly { id: string; text: string }[] = [],
+  ): ReviewLedgerState => ({
+    kind: 'parsed',
+    digest: {
+      genuineSceneCount: 8,
+      unsettledSceneCount,
+      unsettledScenes,
+      openFindingCount,
+      filled: false,
+    },
+  });
+  const scene = { id: 'S3', text: 'Reloadの後\nに再開する' };
+
+  it('指摘が無く未実測の場面だけが残れば、指摘が残っているとは書かず場面を並べる', () => {
+    expect(reviewGateDetail({ ...reviewResult(false, []), ledger: ledgerOf(2, 0, [scene]) })).toBe(
+      '直していない指摘は無いが、未実測の場面が2件残っている\n' +
+        '- 未実測の場面: S3 Reloadの後 に再開する\n- 未実測の場面: ほか1件',
+    );
+  });
+
+  it('指摘と未実測の場面の両方が残れば、両方を書く', () => {
+    expect(
+      reviewGateDetail({ ...reviewResult(false, ['表記の揺れ']), ledger: ledgerOf(1, 0, [scene]) }),
+    ).toBe(
+      '直していない指摘と、未実測の場面が1件残っている\n- 表記の揺れ\n' +
+        '- 未実測の場面: S3 Reloadの後 に再開する',
+    );
+  });
+
+  it('指摘だけが残れば、指摘が残っていることを書く', () => {
+    expect(
+      reviewGateDetail({ ...reviewResult(false, ['mediumの指摘']), ledger: ledgerOf(0, 1) }),
+    ).toBe('high・mediumの指摘が残っている\n- mediumの指摘');
+  });
+
+  it('台帳にだけ未対応の指摘があれば、その件数を書く', () => {
+    expect(reviewGateDetail({ ...reviewResult(false, []), ledger: ledgerOf(0, 2) })).toBe(
+      '台帳に未対応の指摘が2件残っている',
+    );
+    expect(reviewGateDetail({ ...reviewResult(false, []), ledger: ledgerOf(1, 2, [scene]) })).toBe(
+      '台帳に未対応の指摘が2件と、未実測の場面が1件残っている\n' +
+        '- 未実測の場面: S3 Reloadの後 に再開する',
+    );
+  });
+
+  it.each<[string, ReviewLedgerState | undefined]>([
+    ['台帳が無い', { kind: 'none' }],
+    ['台帳を集計していない', undefined],
+    ['台帳に残りが無い', ledgerOf(0, 0)],
+  ])('%sうえに指摘も無ければ、理由が報告されていないと書く', (_label, ledger) => {
+    const review = reviewResult(false, []);
+    expect(reviewGateDetail(ledger === undefined ? review : { ...review, ledger })).toBe(
+      'レビューは通過していないが、残った指摘も未実測の場面も報告されていない',
+    );
+  });
+
+  it('通過して軽い指摘だけが残れば、これまでと同じ文にする', () => {
+    expect(reviewGateDetail({ ...reviewResult(true, ['lowの指摘']), ledger: ledgerOf(0, 1) })).toBe(
+      'high・mediumの指摘は残っていない\n- lowの指摘',
+    );
+  });
+});
+
 describe('buildGateQuestion', () => {
   it('レビューが通過した関門は「進める」を選択肢に入れて推奨にする', () => {
     const task = reviewedTask('T1', reviewResult(true, ['lowの指摘']), { reviewRounds: 1 });
     const run = withOpenGate(makeRun([task]), 'T1', 'g1', 'reviewFindings', '残った指摘');
     const question = buildGateQuestion(task, gateOf(run, 'T1', 'g1'));
     expect(question).toEqual({
-      question: 'T1のレビューが直さずに残した指摘がある。次にどうするか。',
+      question: 'T1のレビューの後に残った点がある。次にどうするか。',
       reason:
-        'レビューを終えたが指摘が残った。実装への差し戻しはこれまで1回（上限3回）。' +
+        'レビューを終えたが、直していない指摘か未実測の場面が残った。実装への差し戻しはこれまで1回（上限3回）。' +
         '差し戻すと同じPRへ追加の修正をしてからレビューし直す。',
       options: [GATE_OPTION_SEND_BACK, GATE_OPTION_PROCEED, GATE_OPTION_ASK_USER],
       recommended: GATE_OPTION_PROCEED,
@@ -127,6 +201,38 @@ describe('buildStagePrompt の前回までの失敗', () => {
       'nonce',
     );
     expect(clean).not.toContain('前回までの失敗');
+  });
+});
+
+describe('buildStagePrompt の差し戻し', () => {
+  it('指摘が無く未実測の場面だけで差し戻されたら、その場面を実装の工程へ渡す（Issue #2822）', () => {
+    const task = reviewedTask(
+      'T1',
+      {
+        ...reviewResult(false, []),
+        ledger: {
+          kind: 'parsed',
+          digest: {
+            genuineSceneCount: 3,
+            unsettledSceneCount: 2,
+            unsettledScenes: [{ id: 'S2', text: '再読み込みの後に再開する' }],
+            openFindingCount: 0,
+            filled: false,
+          },
+        },
+      },
+      { pullRequest: { number: 7, url: 'https://example.com/pull/7' } },
+    );
+    const ref = {
+      executionId: 'run-1',
+      taskId: 'T1',
+      stage: 'implement',
+      attemptId: 'a1',
+    } as const;
+    const prompt = buildStagePrompt({ task, ref, instruction: undefined, cwd: '/w' }, 'nonce');
+    expect(prompt).toContain('前回のレビューで未実測のまま残った場面:');
+    expect(prompt).toContain('- S2 再読み込みの後に再開する\n- ほか1件');
+    expect(prompt).not.toContain('前回のレビューで残った指摘:');
   });
 });
 

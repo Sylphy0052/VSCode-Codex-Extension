@@ -2080,7 +2080,7 @@ export class TaskRunController {
         return resetStageForRetry(r, taskId, this.now());
       }
       if (gate.kind === 'reviewFindings') {
-        rejection = 'レビューの関門を先に決着させる（差し戻す、または指摘を残したまま進める）';
+        rejection = 'レビューの関門を先に決着させる（差し戻す、または残った点を承知で進める）';
         return r;
       }
       if (gate.kind === 'startCondition') {
@@ -2169,7 +2169,7 @@ export class TaskRunController {
       }
       const gate = findOpenGate(task);
       if (gate?.kind === 'reviewFindings') {
-        rejection = 'レビューの関門を先に決着させる（差し戻す、または指摘を残したまま進める）';
+        rejection = 'レビューの関門を先に決着させる（差し戻す、または残った点を承知で進める）';
         return r;
       }
       const closed =
@@ -3221,7 +3221,7 @@ export class TaskRunController {
         isReviewRoundsExhausted(task)
       ) {
         rejection =
-          '実装への差し戻しが上限に達しているため、差し戻せるのはユーザーだけ。指摘を残したまま進めるか、escalate_to_userでユーザーへ回す';
+          '実装への差し戻しが上限に達しているため、差し戻せるのはユーザーだけ。残った点を承知で進めるか、escalate_to_userでユーザーへ回す';
         return r;
       }
       if (choice === 'close' && (closeReason ?? '').trim() === '') {
