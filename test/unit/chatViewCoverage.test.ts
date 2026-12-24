@@ -1898,6 +1898,58 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(atBoundary).toHaveBeenCalled();
     });
 
+    it('読み込む前の会話へ統括ページから送ると理由を返し、読み込めば同じ指示を送れる（Issue #2754）', async () => {
+      const { manager, connection } = createManager();
+      await manager.restorePanel(newPanel(), { threadId: 'thread-r' });
+      const internals = manager as unknown as {
+        dispatchMessage(entry: unknown, message: unknown): void;
+        panels: Map<string, { session: ChatSession; attachments: { list: readonly unknown[] } }>;
+      };
+      const entry = internals.panels.get('thread-r')!;
+      const turnStarts = (): unknown[] =>
+        connection.requests.filter((r) => r.method === 'turn/start');
+      const send = { kind: 'send', text: '続けて', sendId: 'send-1' } as const;
+      const withImage = {
+        kind: 'sendWithAttachments',
+        text: '画像を見て',
+        attachments: [{ name: 'a.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }],
+      } as const;
+      const loadHint = expect.stringContaining('「会話を読み込む」を押してから');
+
+      expect(entry.session.getState().restore?.state).toBe('deferred');
+      expect(manager.controlSession('thread-r', send)).toEqual({ ok: false, error: loadHint });
+      expect(
+        manager.controlSession('thread-r', {
+          ...withImage,
+          attachments: [...withImage.attachments],
+        }),
+      ).toEqual({ ok: false, error: loadHint });
+      expect(entry.attachments.list).toHaveLength(0);
+
+      internals.dispatchMessage(entry, { type: 'resume' });
+      await tick(30);
+      expect(entry.session.getState().restore?.state).toBe('loading');
+      expect(manager.controlSession('thread-r', send)).toEqual({
+        ok: false,
+        error: expect.stringContaining('読み込み中'),
+      });
+      connection.rejectFirst('thread/resume', 'boom');
+      await tick(30);
+      expect(entry.session.getState().restore?.state).toBe('failed');
+      expect(manager.controlSession('thread-r', send)).toEqual({ ok: false, error: loadHint });
+      expect(turnStarts()).toHaveLength(0);
+
+      internals.dispatchMessage(entry, { type: 'resume' });
+      await tick(30);
+      connection.resolveFirst('thread/resume', { thread: { id: 'thread-r', turns: [] } });
+      await tick(30);
+      // 断られた送信IDは使用済みにしない。使用済みだと、送り直しが成功と返るだけで届かない
+      expect(manager.controlSession('thread-r', send)).toEqual({ ok: true });
+      await tick(30);
+      expect(turnStarts()).toHaveLength(1);
+      expect(JSON.stringify(turnStarts()[0])).toContain('続けて');
+    });
+
     it('既に開いている会話のパネルは重ねず破棄する', async () => {
       const chat = await openChat();
       const panel = newPanel();

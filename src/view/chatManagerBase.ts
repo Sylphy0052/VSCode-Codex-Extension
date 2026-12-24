@@ -1155,6 +1155,15 @@ const TAKEOVER_REFUSED_HUB_ACTIONS: ReadonlySet<SessionControlAction['kind']> = 
   'rewind',
 ] as const);
 
+/**
+ * 履歴を読み込み終えていない会話（`restore`がある状態）へ、統括ページから送ろうとしたときの案内。
+ * 送る処理はこの状態の指示を黙って捨てるので、先に断って下書きを残させる（Issue #2754）。
+ */
+const NOT_LOADED_MESSAGE =
+  'この会話はまだ読み込まれていないため、送っていません。会話のタブで「会話を読み込む」を押してから送ってください';
+const LOADING_MESSAGE =
+  'この会話は読み込み中のため、送っていません。読み込みが終わってから送ってください';
+
 /** 入力欄を閉じたタブへの操作を断るときの案内。 */
 export const INPUT_LOCKED_MESSAGE =
   'ロードマップ実行のIssueセッションには直接入力できません。タブの「Orchestrator経由で指示」かKanbanから指示してください';
@@ -2812,6 +2821,16 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     const refusal = this.takeoverRefusal(entry);
     if (refusal !== undefined && TAKEOVER_REFUSED_HUB_ACTIONS.has(action.kind)) {
       return { ok: false, error: refusal };
+    }
+    const restore = entry.session.getState().restore;
+    if (
+      restore !== undefined &&
+      (action.kind === 'send' || action.kind === 'sendWithAttachments')
+    ) {
+      return {
+        ok: false,
+        error: restore.state === 'loading' ? LOADING_MESSAGE : NOT_LOADED_MESSAGE,
+      };
     }
     switch (action.kind) {
       case 'open':
