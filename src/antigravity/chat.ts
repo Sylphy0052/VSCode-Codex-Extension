@@ -71,7 +71,17 @@ import type { MissionControlViewManager } from '../view/missionControlView';
 import type { McAntigravitySource } from '../view/missionControlModel';
 import type { McAntigravityAction, McAntigravityControl } from '../webview/missionControl/protocol';
 import { AntigravityConversation } from './conversation';
-import { Acp, cliModels, executable, loginHint, record, rows, str, type Fields } from './acp';
+import {
+  Acp,
+  cliModels,
+  executable,
+  loginHint,
+  nestWraps,
+  record,
+  rows,
+  str,
+  type Fields,
+} from './acp';
 import { Automation, restoreHandoffSettings, type Handoff } from './automation';
 import type { Logger } from '../log';
 import { confirmGoal } from './goal';
@@ -2766,7 +2776,12 @@ class Chat implements ActiveComposerTarget {
       acp =
         this.acp =
         current =
-          new Acp(file, this.cwd, this.runSpans.wrap(events), runtime?.wrap ?? this.jail?.wrap);
+          new Acp(
+            file,
+            this.cwd,
+            this.runSpans.wrap(events),
+            nestWraps(runtime?.wrap, this.jail?.wrap),
+          );
     } catch (e) {
       closeRuntime();
       throw e;

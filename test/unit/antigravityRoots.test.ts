@@ -324,6 +324,46 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     expect(bridge.wraps[1]).toBeUndefined();
   });
 
+  it('ローカルのモデルの会話でも、読み取り専用側を隔離し、ローカル用の起動の指定を残す（Issue #2768）', async () => {
+    const localEnv = { HOME: '/isolated' };
+    const launch = {
+      endpoint: { id: 'o', label: 'O', baseUrl: 'http://127.0.0.1:1' },
+      modelId: 'm',
+      contextTokens: 32768,
+    };
+    chats.local = {
+      mustStayLocal: () => true,
+      selectionOf: () => undefined,
+      prepareExisting: async () => ({ ok: true, local: { launch, homeDir: '/isolated' } }),
+      start: async () => ({
+        wrap: (_file: string, args: readonly string[]) => ({
+          file: '/pinned/agy',
+          args: [...args, '--disable-telemetry'],
+          env: localEnv,
+        }),
+        homeDir: '/isolated',
+        version: '1',
+        close: async () => undefined,
+      }),
+      record: async () => undefined,
+      discardHome: async () => undefined,
+    } as unknown as NonNullable<AntigravityChats['local']>;
+    await start(supported);
+    await changeRoots([{ path: readOnly, access: 'read' }]);
+    await ready();
+    const command = bridge.wraps[1]?.('agy', ['acp']);
+    expect(command?.file).toBe('bwrap');
+    const args = command?.args ?? [];
+    const bind = args.indexOf('--ro-bind');
+    expect(args.slice(bind, bind + 3)).toEqual(['--ro-bind', readOnly, readOnly]);
+    expect(args.slice(args.indexOf('--') + 1)).toEqual([
+      '/pinned/agy',
+      'acp',
+      '--disable-telemetry',
+    ]);
+    expect(command).toHaveProperty('env', localEnv);
+  });
+
   it('隔離を使えない環境では、読み取り専用の追加を理由付きで断り、タブは閉じない', async () => {
     await start(supported);
     bridge.jailProblem.mockResolvedValue('bwrapが見つかりません');

@@ -9980,6 +9980,8 @@ Antigravity CLI（`agy`）が受け取れる接続先はGemini形式だけで、
 - 引数に`--disable-telemetry`がある
 - プロキシの環境変数（`HTTPS_PROXY`・`HTTP_PROXY`・`https_proxy`・`http_proxy`）が、どれもループバックの拒否用のプロキシ
 
+読み取り専用で足したリポジトリがあれば、条件を確かめた起動コマンドを、さらに`rootJail.ts`の隔離（`bwrap`）で包む（`acp.ts`の`nestWraps`、Issue #2768）。ローカルの会話でも、シェルのコマンドからの書き込みをOSに止めさせる。
+
 変換の決まりは次のとおり。
 
 - 要求のモデル名に関係なく、会話で選んだローカルのモデルへ送る。ACPの`session/set_model`はローカルの名前を受け付けないため使わず、画面には選んだモデル名を出す
