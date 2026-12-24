@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseUnifiedDiffHunks, reverseApplyHunks } from '../util/diffRestore';
+import { parseUnifiedDiffHunks, reverseApplyHunks, stripMoveTrailer } from '../util/diffRestore';
 import type { ChatItem } from './chatState';
 
 /** 復元はproviderの差分表現から独立した、存在の有無を含む前後像で扱う。 */
@@ -109,11 +109,7 @@ export class FileRewindJournal {
           images.push({ path: source, before: change.diff, after: undefined });
         } else if (change.kind === 'update') {
           if (after === undefined) failure(`編集後のファイルがありません: ${destination}`);
-          const trailer = change.movePath ? `\n\n\nMoved to: ${change.movePath}` : '';
-          const diff =
-            trailer && change.diff.endsWith(trailer)
-              ? change.diff.slice(0, -trailer.length)
-              : change.diff;
+          const diff = stripMoveTrailer(change.diff, change.movePath);
           const before = diff === '' && change.movePath ? after : reverseUpdate(after, diff);
           if (source !== destination) {
             if (read(cwd, source) !== undefined) failure(`移動元が残っています: ${source}`);
