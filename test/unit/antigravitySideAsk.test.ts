@@ -55,13 +55,23 @@ function fake(options: FakeOptions = {}) {
   };
 }
 
-function run(f: ReturnType<typeof fake>, over: { signal?: AbortSignal; timeoutMs?: number } = {}) {
+function run(
+  f: ReturnType<typeof fake>,
+  over: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    additionalDirectories?: Fields;
+    onForked?: (id: string) => Promise<void>;
+  } = {},
+) {
   return runSideAsk({
     sourceId: 'src',
     cwd: '/work',
     text: '問い',
     signal: over.signal ?? new AbortController().signal,
     timeoutMs: over.timeoutMs ?? 5000,
+    additionalDirectories: over.additionalDirectories ?? {},
+    onForked: over.onForked ?? (async () => undefined),
     create: f.create,
     describeError: (e) => (e instanceof Error ? e.message : String(e)),
   });
@@ -81,6 +91,28 @@ describe('runSideAsk', () => {
       params: { cwd: '/work', mcpServers: [], sessionId: 'src' },
     });
     expect(f.calls[1]?.params.sessionId).toBe('forked');
+    expect(f.disposed()).toBeGreaterThan(0);
+  });
+
+  it('追加フォルダーを付けて複製し、複製先のIDを知らせ終えてから問う（Issue #2776）', async () => {
+    const f = fake({ chunks: ['回答'] });
+    const methodsAtNotice: string[][] = [];
+    const onForked = vi.fn(async (_id: string) => {
+      await Promise.resolve();
+      methodsAtNotice.push(f.calls.map(({ method }) => method));
+    });
+    const additionalDirectories = { additionalDirectories: ['/ro'] };
+    await expect(run(f, { additionalDirectories, onForked })).resolves.toMatchObject({ ok: true });
+    expect(f.calls[0]?.params).toMatchObject({ sessionId: 'src', additionalDirectories: ['/ro'] });
+    expect(onForked).toHaveBeenCalledWith('forked');
+    expect(methodsAtNotice).toEqual([['session/fork']]);
+  });
+
+  it('複製先を記録できなければ問わずに失敗で返す（Issue #2776）', async () => {
+    const f = fake({ chunks: ['回答'] });
+    const onForked = () => Promise.reject(new Error('記録できません'));
+    await expect(run(f, { onForked })).resolves.toEqual({ ok: false, error: '記録できません' });
+    expect(f.calls.map(({ method }) => method)).toEqual(['session/fork']);
     expect(f.disposed()).toBeGreaterThan(0);
   });
 

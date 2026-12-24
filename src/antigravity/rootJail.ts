@@ -47,6 +47,24 @@ export function findReadOnlyWrite(
   return undefined;
 }
 
+/** 隔離の中で作り直す場所。元のものを重ねると、`/run`のソケットなどがまた見えてしまう。 */
+const REPLACED_DIRS: readonly string[] = ['/run', '/dev', '/proc'];
+
+/**
+ * 守る場所の親フォルダーを、浅い順に返す。自分自身へ重ねてマウント先にすると、改名も削除も
+ * できなくなる（Issue #2776）。重ねないと、会話の中から親ごと移して同じパスに別のものを置き、
+ * 次に開くときの守りを外せる。
+ */
+function pinnedAncestors(paths: readonly string[]): string[] {
+  const ancestors = new Set<string>();
+  for (const target of paths) {
+    if (REPLACED_DIRS.some((dir) => target === dir || target.startsWith(`${dir}/`))) continue;
+    for (let dir = path.dirname(target); dir !== path.dirname(dir); dir = path.dirname(dir))
+      ancestors.add(dir);
+  }
+  return [...ancestors].sort((a, b) => a.length - b.length);
+}
+
 /**
  * `bwrap`の引数。全体を書けるまま重ね、読み取り専用のルートだけを`--ro-bind`にする。
  * `/run`は空にする。DockerやWSLの仲介役のソケットを通すと、隔離の外から読み取り専用の
@@ -70,6 +88,8 @@ export function rootJailArgs(
         ];
   return [
     ...base,
+    // 読み取り専用のルートの中を通る親もあるので、書けるまま重ねるのは先に済ませる
+    ...pinnedAncestors(readOnly).flatMap((dir) => ['--bind', dir, dir]),
     ...readOnly.flatMap((path) => ['--ro-bind', path, path]),
     ...gitMasks.flatMap(({ source, target }) => [
       ...['--ro-bind', source, target],

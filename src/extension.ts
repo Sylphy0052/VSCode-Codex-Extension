@@ -240,6 +240,7 @@ import { registerDiagnosticDraft } from './view/diagnosticDraft';
 import { UnreadNotifications } from './view/unreadNotifications';
 import { AntigravityChats } from './antigravity/chat';
 import { agyConversationsDir, readForkParents } from './antigravity/forkParents';
+import { AgySessionRootStore, agySessionRootsDir } from './antigravity/sessionRootStore';
 import type { ActiveComposerTarget } from './view/activePanelSequence';
 import { approvalPendingBadge, type ApprovalPendingSession } from './view/approvalPending';
 import { ApprovalStatusBar, SHOW_APPROVAL_PENDING_COMMAND } from './view/approvalStatusBar';
@@ -1169,6 +1170,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   chat.setLocalInferenceSessions(localInferenceSessions);
   claudeChat.setLocalInferenceSessions(localInferenceSessions);
   antigravity.setLocalInferenceSessions(localInferenceSessions);
+  /** Antigravityの会話の分岐元を読む。ローカルの会話は、DBの置き場所が会話ごとに違う。 */
+  const readAntigravityForks = (sessionIds: readonly string[]) =>
+    readForkParents(sessionIds, (id) =>
+      antigravity.local ? antigravity.local.conversationsDirOf(id) : agyConversationsDir(),
+    );
+  antigravity.sessionRoots = new AgySessionRootStore(
+    agySessionRootsDir(context.globalStorageUri.fsPath),
+    (sessionId) => readAntigravityForks([sessionId]),
+  );
   // 会話ごとのモデルの自動選択（Issue #2426）
   const autoModel = {
     store: new AutoModelStore(autoModelFilePath(context.globalStorageUri.fsPath)),
@@ -4056,10 +4066,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         templates: new TemplateStore(context.globalState),
         groups: new SessionGroupStore(context.globalState),
         relations: (sessionId) => readRelationLinks(context.globalStorageUri.fsPath, sessionId),
-        antigravityForks: (sessionIds) =>
-          readForkParents(sessionIds, (id) =>
-            antigravity.local ? antigravity.local.conversationsDirOf(id) : agyConversationsDir(),
-          ),
+        antigravityForks: readAntigravityForks,
         references: new ReferenceStore(context.globalState),
         lineageSources: lineageSourcesIn(history),
         handoffReference: async (name) => {

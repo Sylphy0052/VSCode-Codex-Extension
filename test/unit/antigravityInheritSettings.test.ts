@@ -1,8 +1,12 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { window, type ExtensionContext } from 'vscode';
 
 import { AntigravityChats } from '../../src/antigravity/chat';
 import type { State } from '../../src/antigravity/protocol';
+import { AgySessionRootStore } from '../../src/antigravity/sessionRootStore';
 import { setForkLinkSink } from '../../src/view/workHistoryRecorder';
 
 interface Panel {
@@ -151,6 +155,7 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
   let chats: AntigravityChats;
   let replies: Record<string, () => unknown>;
   let links: string[][];
+  let rootsDir: string;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -169,6 +174,11 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       { subscriptions: [], extensionUri: {} } as unknown as ExtensionContext,
       { info: vi.fn(), warn: vi.fn(), error: vi.fn(), show: vi.fn() },
     );
+    rootsDir = mkdtempSync(join(tmpdir(), 'agy-inherit-'));
+    chats.sessionRoots = new AgySessionRootStore(rootsDir, async () => ({
+      parentOf: new Map(),
+      unread: false,
+    }));
     chats.local = {
       mustStayLocal: () => false,
       prepareExisting: async (id: string) =>
@@ -186,7 +196,10 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     } as unknown as NonNullable<AntigravityChats['local']>;
   });
 
-  afterEach(() => setForkLinkSink(undefined));
+  afterEach(() => {
+    setForkLinkSink(undefined);
+    rmSync(rootsDir, { recursive: true, force: true });
+  });
 
   const calls = (method: string): unknown[] =>
     bridge.request.mock.calls.filter(([name]) => name === method).map(([, params]) => params);

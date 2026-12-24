@@ -26,17 +26,26 @@ describe('読み取り専用のリポジトリを守る隔離（Issue #2420）',
     const args = rootJailArgs(['/ro/a', '/ro/b']);
     const pairs = (flag: string): string[][] =>
       args.flatMap((arg, i) => (arg === flag ? [[args[i + 1] ?? '', args[i + 2] ?? '']] : []));
-    expect(pairs('--bind')).toEqual([['/', '/']]);
+    expect(pairs('--bind')).toEqual([
+      ['/', '/'],
+      ['/ro', '/ro'],
+    ]);
     expect(pairs('--ro-bind')).toEqual([
       ['/ro/a', '/ro/a'],
       ['/ro/b', '/ro/b'],
     ]);
     // 後に書いた重ね方が勝つので、読み取り専用は全体より後でなければならない
-    expect(args.indexOf('--ro-bind')).toBeGreaterThan(args.indexOf('--bind'));
+    expect(args.indexOf('--ro-bind')).toBeGreaterThan(args.lastIndexOf('--bind'));
     // 仲介役のソケットを通した書き込みを防ぐため、/runは空にする
     expect(args.join(' ')).toContain('--tmpfs /run');
     expect(args).toContain('--die-with-parent');
     expect(args.at(-1)).toBe('--');
+  });
+
+  it('親を重ねるときも、空にした/runは元に戻さない', () => {
+    const args = rootJailArgs(['/run/media/disk/repo', '/running/repo']);
+    const bound = args.flatMap((arg, i) => (arg === '--bind' ? [args[i + 1]] : []));
+    expect(bound).toEqual(['/', '/running']);
   });
 });
 
@@ -145,6 +154,23 @@ describe.runIf(canJail)(
         expect(shell(script).status).not.toBe(0);
       expect(readFileSync(join(readOnly, 'same.txt'), 'utf8')).toBe('R');
       expect(existsSync(join(readOnly, 'new.txt'))).toBe(false);
+    });
+
+    it('親フォルダーごと移して、同じパスに別のものを置くこともできない（Issue #2776）', () => {
+      const parent = join(dir, 'parent');
+      const nested = join(parent, 'nested');
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, 'record'), 'R');
+      const { file, args } = createRootJail([nested]).wrap('sh', [
+        '-c',
+        `mv ${dir} ${dir}-moved; mv ${parent} ${parent}-moved; mkdir -p ${nested}; echo X > ${nested}/record; echo O > ${parent}/other`,
+      ]);
+      spawnSync(file, args, { cwd: editable, timeout: 10000 });
+      expect(existsSync(`${dir}-moved`)).toBe(false);
+      expect(existsSync(`${parent}-moved`)).toBe(false);
+      expect(readFileSync(join(nested, 'record'), 'utf8')).toBe('R');
+      // 守る場所の隣には、今まで通り書ける
+      expect(readFileSync(join(parent, 'other'), 'utf8')).toBe('O\n');
     });
 
     it('隔離を使えるかの確認は、使えれば何も返さず、使えなければbwrapのエラーを添えて返す', async () => {

@@ -32,7 +32,11 @@ export interface SideAskOptions {
   text: string;
   signal: AbortSignal;
   timeoutMs: number;
+  /** `session/fork`へ足す、会話に追加したリポジトリの指定。 */
+  additionalDirectories: Fields;
   create(events: SideAskEvents): SideAskAcp;
+  /** 複製した会話のIDが決まったら、問いを送る前に呼ぶ。投げれば問わない。 */
+  onForked(forkedId: string): Promise<void>;
   /** 失敗を利用者向けの文にする。 */
   describeError(error: unknown): string;
 }
@@ -81,9 +85,15 @@ export async function runSideAsk(options: SideAskOptions): Promise<SideAskResult
         unsupported: true,
       };
     }
-    const forked = await acp.request('session/fork', { cwd, mcpServers: [], sessionId: sourceId });
+    const forked = await acp.request('session/fork', {
+      cwd,
+      mcpServers: [],
+      sessionId: sourceId,
+      ...options.additionalDirectories,
+    });
     forkedId = str(forked.sessionId);
     if (!forkedId || forkedId === sourceId) return { ok: false, error: '複製に失敗しました。' };
+    await options.onForked(forkedId);
     await acp.request('session/prompt', { sessionId: forkedId, prompt: [{ type: 'text', text }] });
     const late = cancelled();
     if (late) return late;
