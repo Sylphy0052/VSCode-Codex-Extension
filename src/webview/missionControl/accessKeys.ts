@@ -31,6 +31,11 @@ function reservedFor(scope: HTMLElement): ReadonlySet<string> {
   return boundLetters('sessions');
 }
 
+/** `hidden`の付いた枠の中か。見えないので、フォーカスもキーも届かせない。 */
+function isHidden(element: HTMLElement): boolean {
+  return element.closest('[hidden]') !== null;
+}
+
 function isUsable(element: HTMLElement): boolean {
   if ((element as HTMLButtonElement).disabled === true) {
     return false;
@@ -38,6 +43,7 @@ function isUsable(element: HTMLElement): boolean {
   if (element.closest('[data-key-label]') !== null || element.closest('[data-no-akey]') !== null) {
     return false;
   }
+  if (isHidden(element)) return false;
   // 閉じた<details>の中身は見えない（<summary>だけは見える）
   const details = element.closest('details');
   if (details !== null && !details.open && element.tagName !== 'SUMMARY') {
@@ -213,7 +219,7 @@ export function submitAround(target: EventTarget | null): boolean {
 export function trapTab(dialog: HTMLElement, backward: boolean): boolean {
   const focusables = [
     ...dialog.querySelectorAll<HTMLElement>(`${ACTIONABLE}, [tabindex]:not([tabindex="-1"])`),
-  ].filter((element) => (element as HTMLButtonElement).disabled !== true);
+  ].filter((element) => (element as HTMLButtonElement).disabled !== true && !isHidden(element));
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   if (first === undefined || last === undefined) {

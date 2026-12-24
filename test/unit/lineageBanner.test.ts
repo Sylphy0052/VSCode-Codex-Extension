@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LineageBanners } from '../../src/view/lineageBanner';
+import { LineageBanners, type LineageOriginReader } from '../../src/view/lineageBanner';
 import type { LineageOrigin } from '../../src/view/lineageOrigin';
 import { lineageTargetOf } from '../../src/view/missionControlView';
 
@@ -7,13 +7,13 @@ const flush = async (): Promise<void> => {
   for (let i = 0; i < 5; i += 1) await Promise.resolve();
 };
 
-function setup(read: (sessionId: string) => Promise<LineageOrigin | undefined>) {
+function setup(read: LineageOriginReader) {
   const asked: string[] = [];
   const posted: (LineageOrigin | null)[] = [];
   const banners = new LineageBanners<object>(
-    (id) => {
+    (id, onOrigin) => {
       asked.push(id);
-      return read(id);
+      return read(id, onOrigin);
     },
     (_, view) => posted.push(view),
   );
@@ -33,6 +33,80 @@ describe('会話の上部の帯（Issue #2742）', () => {
     first.banners.observe(first.entry, 'a');
     await flush();
     expect(first.posted).toEqual([]);
+  });
+
+  it('題名を待つ間も帯を先に出し、待つ間に会話が替わったら消す', async () => {
+    const waiting = new Map<string, (view: LineageOrigin) => void>();
+    const s = setup((id, onOrigin) => {
+      onOrigin?.({ kind: 'handoff' }, 'p');
+      return new Promise((resolve) => waiting.set(id, resolve));
+    });
+    s.banners.observe(s.entry, 'a');
+    await flush();
+    expect(s.posted).toEqual([{ kind: 'handoff' }]);
+    const full: LineageOrigin = { kind: 'handoff', parentTitle: '前の題名' };
+    waiting.get('a')?.(full);
+    await flush();
+    expect(s.posted).toEqual([{ kind: 'handoff' }, full]);
+    // 読み直しの間は、出ている題名を消さない
+    s.banners.reload(s.entry);
+    await flush();
+    expect(s.posted).toHaveLength(2);
+
+    const moved = setup((_id, onOrigin) => {
+      onOrigin?.({ kind: 'fork' }, 'p');
+      return new Promise(() => undefined);
+    });
+    moved.banners.observe(moved.entry, 'a');
+    moved.banners.observe(moved.entry, undefined);
+    expect(moved.posted).toEqual([{ kind: 'fork' }, null]);
+  });
+
+  it('読み直しで題名を読めなければ、出ている帯を残し、次に準備ができたときに読み直す', async () => {
+    const full: LineageOrigin = { kind: 'handoff', parentTitle: '前の題名' };
+    let broken = false;
+    const s = setup(async (_id, onOrigin) => {
+      onOrigin?.({ kind: 'handoff' }, 'p');
+      if (broken) throw new Error('読めない');
+      return full;
+    });
+    s.banners.observe(s.entry, 'a');
+    await flush();
+    broken = true;
+    s.banners.reload(s.entry);
+    await flush();
+    expect(s.posted.at(-1)).toEqual(full);
+    broken = false;
+    s.banners.resend(s.entry, 'a');
+    await flush();
+    expect(s.asked).toHaveLength(3);
+    expect(s.posted.at(-1)).toEqual(full);
+  });
+
+  it('読み直しで題名だけ読めなければ、新しいつながりを出し、題名は前と同じ会話のときだけ残す', async () => {
+    const reread = async (parent: string): Promise<LineageOrigin | null | undefined> => {
+      let again = false;
+      const s = setup(async (_id, onOrigin) => {
+        if (!again) {
+          onOrigin?.({ kind: 'handoff' }, 'p');
+          return { kind: 'handoff', parentTitle: '前の題名' };
+        }
+        onOrigin?.({ kind: 'handoff', generation: 4 }, parent);
+        throw new Error('読めない');
+      });
+      s.banners.observe(s.entry, 'a');
+      await flush();
+      again = true;
+      s.banners.reload(s.entry);
+      await flush();
+      return s.posted.at(-1);
+    };
+    expect(await reread('p')).toEqual({
+      kind: 'handoff',
+      generation: 4,
+      parentTitle: '前の題名',
+    });
+    expect(await reread('q')).toEqual({ kind: 'handoff', generation: 4 });
   });
 
   it('会話が替わったら帯を消し、新しい会話の分を出す', async () => {

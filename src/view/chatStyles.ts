@@ -88,6 +88,16 @@ ${completionEvidenceStyles()}
     font-size: 0.85em;
   }
   #lineageBanner[hidden] { display: none; }
+  #lineageParentTitle {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--vscode-foreground);
+  }
+  #lineageParentTitle[hidden] { display: none; }
   #logWrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #deferredRestore {
     margin: auto;

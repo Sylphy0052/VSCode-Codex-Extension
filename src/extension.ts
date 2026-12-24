@@ -438,7 +438,13 @@ import {
 } from './view/sessionLinks';
 import type { LineageEntrySources } from './view/lineageEntries';
 import { lineageEntrySources } from './view/lineageSources';
-import { lineageOriginSources, readLineageOrigin } from './view/lineageOrigin';
+import {
+  cleanLineageTitle,
+  type LineageOriginSources,
+  lineageOriginSources,
+  readLineageOrigin,
+} from './view/lineageOrigin';
+import type { LineageOriginReader } from './view/lineageBanner';
 import { recallLineage } from './view/lineageRecall';
 import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
@@ -1193,12 +1199,21 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     },
   };
   // 会話の上部の帯に出す、前のセッションと世代番号（Issue #2742）
-  const lineageOrigins = lineageOriginSources(context.globalStorageUri.fsPath);
-  const lineageOriginOf = (provider: 'codex' | 'claude') => (sessionId: string) =>
-    readLineageOrigin(provider, sessionId, lineageOrigins).catch((e: unknown) => {
-      log.warn(`前のセッションの記録を読めませんでした: ${String(e)}`);
-      throw e;
-    });
+  const lineageOrigins: LineageOriginSources = {
+    ...lineageOriginSources(context.globalStorageUri.fsPath),
+    // 例外は「題名なし」に変えずに投げる。帯は題名の前まで分かった分を出し、後で読み直す
+    title: async (provider, sessionId) => {
+      const [found] = await (provider === 'claude' ? claudeStore : store).getSessions([sessionId]);
+      return cleanLineageTitle(found?.threadName);
+    },
+  };
+  const lineageOriginOf =
+    (provider: 'codex' | 'claude'): LineageOriginReader =>
+    (sessionId, onOrigin) =>
+      readLineageOrigin(provider, sessionId, lineageOrigins, onOrigin).catch((e: unknown) => {
+        log.warn(`前のセッションの記録を読めませんでした: ${String(e)}`);
+        throw e;
+      });
   chat.setLineageOriginReader(lineageOriginOf('codex'));
   claudeChat.setLineageOriginReader(lineageOriginOf('claude'));
   const reloadLineageOrigin = (provider: 'codex' | 'claude', sessionId: string): void =>

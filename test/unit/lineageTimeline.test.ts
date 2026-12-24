@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { McLineageEdge } from '../../src/webview/missionControl/protocol';
-import { lineageSections, lineageSteps } from '../../src/webview/missionControl/lineageTimeline';
+import {
+  lineageRows,
+  matchesLineageQuery,
+  lineageSteps,
+} from '../../src/webview/missionControl/lineageTimeline';
 
 const handoff = (parent: string, child: string, at: number, abandoned?: true): McLineageEdge => ({
   parent,
@@ -81,27 +85,28 @@ describe('lineageSteps（Issue #2742）', () => {
   });
 });
 
-describe('lineageSections（Issue #2742）', () => {
-  const split = (issues: (number | undefined)[]) =>
-    lineageSections(
-      issues.map((_, i) => String(i)),
-      (ref) => issues[Number(ref)],
+describe('lineageRows（Issue #2810）', () => {
+  const steps = ['a', 'b', 'c', 'd', 'e'].map((ref) => ({ ref, branches: [] }));
+  const rows = (kept: string) =>
+    lineageRows(steps, (step) => kept.includes(step.ref)).map((row) =>
+      'ref' in row ? row.ref : `${row.place}${String(row.hidden)}`,
     );
 
-  it('Issueの変わり目で区切り、戻ってきたIssueは別の区切りにする', () => {
-    expect(split([1, 1, 2, 1])).toEqual([
-      { issue: 1, refs: ['0', '1'] },
-      { issue: 2, refs: ['2'] },
-      { issue: 1, refs: ['3'] },
-    ]);
+  it('隠れた区間を、前・間・後の件数に置き換える', () => {
+    expect(rows('abcde')).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect(rows('bd')).toEqual(['before1', 'b', 'between1', 'd', 'after1']);
+    expect(rows('ae')).toEqual(['a', 'between3', 'e']);
+    expect(rows('')).toEqual([]);
+  });
+});
+
+describe('matchesLineageQuery（Issue #2810）', () => {
+  it('全角・半角と大文字・小文字を区別せず、すべての語を含むものだけに一致する', () => {
+    expect(matchesLineageQuery('ａｇｙ　#27', ['#2736 Agyの確認', undefined])).toBe(true);
+    expect(matchesLineageQuery('agy 無い語', ['#2736 Agyの確認'])).toBe(false);
   });
 
-  it('番号の取れない会話は前の区切りに入れ、先頭だけは番号なしの区切りにする', () => {
-    expect(split([undefined, 1, undefined, 1, 2])).toEqual([
-      { issue: undefined, refs: ['0'] },
-      { issue: 1, refs: ['1', '2', '3'] },
-      { issue: 2, refs: ['4'] },
-    ]);
-    expect(split([])).toEqual([]);
+  it('別の項目にまたがる文字列には一致しない', () => {
+    expect(matchesLineageQuery('確認応答', ['確認', '応答'])).toBe(false);
   });
 });

@@ -3,7 +3,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { lineageSnapshotPath } from '../../src/view/handoffLineage';
-import { lineageOriginSources, readLineageOrigin } from '../../src/view/lineageOrigin';
+import {
+  cleanLineageTitle,
+  lineageOriginSources,
+  readLineageOrigin,
+} from '../../src/view/lineageOrigin';
 import {
   readRelationLinks,
   recordForkLinks,
@@ -38,6 +42,29 @@ async function writeSnapshot(parentMissing: boolean): Promise<void> {
   };
   await writeFile(path, `${JSON.stringify(record)}\n`);
 }
+
+describe('前のセッションの題名（Issue #2810）', () => {
+  const titled = (id: string, title: (id: string) => string | undefined) =>
+    readLineageOrigin('claude', id, {
+      ...lineageOriginSources(base),
+      title: async (_provider, sessionId) => title(sessionId),
+    });
+
+  it('最初の会話ではなく、すぐ前の会話の題名を返し、分からなければ持たない', async () => {
+    await link('a', 'b', 1);
+    await link('b', 'c', 2);
+    expect((await titled('c', (id) => `${id}の題名`))?.parentTitle).toBe('bの題名');
+    expect(await titled('c', () => undefined)).not.toHaveProperty('parentTitle');
+    expect(await titled('a', () => '題名')).toBeUndefined();
+  });
+
+  it('題名は1行に均し、資格情報らしい文字列を伏せ、空なら持たない', () => {
+    expect(cleanLineageTitle(' 1行目\n2行目 ')).toBe('1行目 2行目');
+    expect(cleanLineageTitle('password: hunter2secret')).not.toContain('hunter2secret');
+    expect(cleanLineageTitle(' \n')).toBeUndefined();
+    expect(cleanLineageTitle(undefined)).toBeUndefined();
+  });
+});
 
 describe('readLineageOrigin（Issue #2742）', () => {
   it('親の無い会話は返さず、3番目の会話は前の会話と3世代目を返す', async () => {
