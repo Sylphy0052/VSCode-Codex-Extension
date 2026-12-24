@@ -223,7 +223,7 @@ export function renderBoard(input: BoardInput): string {
     return `<section class="bcol bcol-${kind}" aria-labelledby="b-${kind}">
       <h2 id="b-${kind}">${title}<span class="bcount">${cards.length}件</span></h2>
       ${note ? `<p class="bnote">${note}</p>` : ''}
-      ${cards.length ? `<ul>${cards.map(card).join('')}</ul>` : `<p class="bempty">${age === undefined ? empty : 'この種類の残りは「なし」と書かれています。'}</p>`}
+      ${cards.length ? `<ul>${cards.map(card).join('')}</ul>` : `<p class="bempty">${age === undefined ? empty : '該当する回答に、残っている項目はありません。'}</p>`}
       ${folded}</section>`;
   }).join('');
 

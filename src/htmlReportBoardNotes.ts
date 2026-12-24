@@ -15,7 +15,7 @@ const KINDS: readonly { kind: BoardKind; pattern: RegExp }[] = [
   {
     kind: 'ask',
     pattern:
-      /^(?:決めてほしい|判断してほしい|確認してほしい|判断が必要|判断待ち|確認待ち|回答待ち|お願い(?:したいこと|事項)?$|次の判断)/u,
+      /^(?:決めてほしい|判断してほしい|確認してほしい|判断が必要|判断待ち|確認待ち|回答待ち|お願い(?:$|が|したい|事項)|次の判断)/u,
   },
   {
     kind: 'unverified',
@@ -35,15 +35,15 @@ const NOT_REMAINING = /^残り(?:時間|容量|枠|残量|トークン|コンテ
 /** 残課題の番号（Q01など）を付けて別に管理している見出し。二重に出さない。 */
 const NUMBERED = /^(?:残課題|未解決点|残作業|残った指摘|未実測の場面)$/u;
 
-/** 「残りの2件も修正しました」のように、見出し語で始まる文。残りの一覧の見出しではない。 */
-const SENTENCE = /(?:ます|ました|ません|です|だった|された|済み$|完了$)/u;
+/** 「残りの2件も修正しました」のように、終わったことを述べる文。残りの一覧の見出しではない。 */
+const FINISHED = /(?:ました|だった|された|できます|(?<!未)(?:済み|完了))$/u;
 
 /** 「残っている作業はありません」のように、残りが無いことを見出しで述べたもの。 */
-const NOTHING_LABEL = /^残.*(?:ありません|なし|無し)$/u;
+const NOTHING_LABEL = /(?:ありません|なし|無し)$/u;
 
-/** 「なし。ただし…」のように続きがあるものは、項目として残す。 */
+/** 「なし。ただし…」のように条件が続くものは、項目として残す。 */
 const NOTHING =
-  /^(?:残り(?:の作業)?は)?(?:特に)?(?:なし|無し|ありません|該当なし|0件)(?:です)?[。．]?$/u;
+  /^(?:残り(?:の作業)?は)?(?:特に)?(?:なし|無し|ありません|該当なし|0件)(?:です)?(?:[（(](?:すべて|全て|全部|いずれも)[^（()）]*[)）])?[。．]?(?:以上(?:です)?[。．]?)?$/u;
 
 const BOLD_LINE = /^\*\*([^*]+)\*\*(?:[（(][^（()）]*[)）])?[:：]?$/u;
 const BULLET = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u;
@@ -80,7 +80,7 @@ function readLabel(label: string): Label | undefined {
   const kind = KINDS.find(({ pattern }) => pattern.test(text))?.kind;
   if (!kind) return undefined;
   if (NOTHING_LABEL.test(text)) return { kind, isNothing: true };
-  return SENTENCE.test(text) ? undefined : { kind, isNothing: false };
+  return FINISHED.test(text) ? undefined : { kind, isNothing: false };
 }
 
 /** Markdownの見出しと、太字だけの行。`level`が小さいほど上位。 */
@@ -91,9 +91,21 @@ function readHeading(line: string): { text: string; level: number } | undefined 
   return bold === undefined ? undefined : { text: bold, level: BOLD_LEVEL };
 }
 
+/** 括弧の中の区切りは、ラベルの終わりとみなさない。 */
+function labelEnd(text: string): number {
+  let depth = 0;
+  for (let index = 0; index < Math.min(text.length, LABEL_SEARCH_MAX); index++) {
+    const char = text.charAt(index);
+    if (/[（(]/u.test(char)) depth++;
+    else if (/[)）]/u.test(char)) depth = Math.max(0, depth - 1);
+    else if (depth === 0 && /[：:｜]/u.test(char)) return index;
+  }
+  return -1;
+}
+
 function readInlineLabel(line: string): (Label & { body: string }) | undefined {
   const text = line.replace(/^[-*+]\s+/u, '');
-  const at = text.slice(0, LABEL_SEARCH_MAX).search(/[：:｜]/u);
+  const at = labelEnd(text);
   if (at <= 0 || /[。、`]/u.test(text.slice(0, at))) return undefined;
   const label = readLabel(text.slice(0, at));
   return (
