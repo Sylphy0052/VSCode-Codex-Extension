@@ -921,12 +921,14 @@ export function claudeSearchResults(
 /**
  * 人の発言かどうか。
  * subagentの指示・ツール結果・システム挿入は表示名にも会話の起点にも使わない。
+ * 圧縮後の要約も、CLIが利用者の発言と同じ形で残すので `isCompactSummary` で除く（Issue #2798）。
  */
 function isHumanMessage(entry: Record<string, unknown>, sidechain: boolean): boolean {
   if (
     str(entry['type']) !== 'user' ||
     (!sidechain && entry['isSidechain'] === true) ||
-    entry['isMeta'] === true
+    entry['isMeta'] === true ||
+    entry['isCompactSummary'] === true
   ) {
     return false;
   }

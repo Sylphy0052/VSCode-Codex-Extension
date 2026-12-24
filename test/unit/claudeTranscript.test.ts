@@ -107,6 +107,16 @@ describe('sessionIdFromTranscriptName', () => {
 });
 
 describe('parseTranscriptHead', () => {
+  it('圧縮後の要約を表示名に使わない（Issue #2798）', () => {
+    const meta = parseTranscriptHead([
+      userLine('This session is being continued from a previous conversation.', {
+        isCompactSummary: true,
+      }),
+      userLine('続きを直して'),
+    ]);
+    expect(meta?.firstUserText).toBe('続きを直して');
+  });
+
   it('先頭の非ユーザー行を読み飛ばして素性を取り出す', () => {
     const meta = parseTranscriptHead([
       JSON.stringify({ type: 'queue-operation', operation: 'enqueue', sessionId: ID }),
@@ -455,6 +465,33 @@ describe('transcriptItems', () => {
       }),
     ]);
     expect(items).toEqual([]);
+  });
+
+  it('圧縮後の要約を発言として並べず、前後の発言は残す（Issue #2798）', () => {
+    const summary = 'This session is being continued from a previous conversation.';
+    const { items } = transcriptItems([
+      userLine('圧縮の前'),
+      userLine(summary, { isCompactSummary: true }),
+      // 実際のtranscriptは本文を文字列で持つことがある
+      userLine('', { isCompactSummary: true, message: { role: 'user', content: summary } }),
+      userLine('圧縮の後'),
+    ]);
+    expect(items.map((i) => [i.kind, i.text])).toEqual([
+      ['userMessage', '圧縮の前'],
+      ['userMessage', '圧縮の後'],
+    ]);
+  });
+
+  it('要約と同じ書き出しの文を利用者が送ったときは発言として残す（Issue #2798）', () => {
+    const text = 'This session is being continued from a previous conversation.';
+    const { items } = transcriptItems([
+      userLine(text),
+      userLine(text, { isCompactSummary: false }),
+    ]);
+    expect(items.map((i) => [i.kind, i.text])).toEqual([
+      ['userMessage', text],
+      ['userMessage', text],
+    ]);
   });
 
   it('TodoWriteは会話の項目には積まない', () => {
