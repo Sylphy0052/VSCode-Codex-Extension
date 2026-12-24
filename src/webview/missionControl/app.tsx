@@ -183,6 +183,7 @@ interface PersistedState {
 type McPane = 'rail' | 'list' | 'detail';
 
 const CHAT_TAB_OPENED = 'チャットタブを開きました';
+const ANTIGRAVITY_TAB_UNAVAILABLE = 'Antigravityの会話は、ここからタブを開けません';
 
 /** 経過時間の表示を描き直す間隔。 */
 const TICK_MS = 5_000;
@@ -1261,7 +1262,7 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       setToast(
         selectedAntigravity === undefined
           ? 'チャットタブを開くセッションを選んでください'
-          : 'Antigravityの会話は、ここからタブを開けません',
+          : ANTIGRAVITY_TAB_UNAVAILABLE,
       );
       return;
     }
@@ -1436,7 +1437,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         return;
       }
       case 'openTab':
-        openTab(focusedSession);
+        // 要対応・再開待ちの行は対象にしない（回答欄の操作と取り違えないように）
+        openTab(selectedSession);
         return;
       case 'replyWaiting':
         selectReplyWaiting(command.delta);
@@ -2334,6 +2336,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                       ? setSelected(sessionRowId(session))
                       : openConnection(session)
                   }
+                  onDblClick={(event) => {
+                    if (isAntigravityTab(session) && isRowDoubleClick(event.target)) {
+                      setToast(ANTIGRAVITY_TAB_UNAVAILABLE);
+                    }
+                  }}
                 >
                   <StatusIcon status={session.activity} label={ACTIVITY_LABELS[session.activity]} />
                   <span class="row-title" title={session.threadId}>
@@ -3040,6 +3047,11 @@ function SessionGitCounts({ session }: { session: Pick<McSession, 'gitCounts'> }
   );
 }
 
+/** 行のダブルクリックとして扱うか。行の中のボタンとGitの欄（一覧の文字の選択など）では扱わない。 */
+function isRowDoubleClick(target: EventTarget | null): boolean {
+  return !(target instanceof Element) || target.closest('button, a, .row-git') === null;
+}
+
 function SessionRow(props: {
   requirements: JSX.Element;
   pending: readonly McPendingItem[];
@@ -3094,8 +3106,7 @@ function SessionRow(props: {
       aria-checked={props.marked}
       onClick={props.onSelect}
       onDblClick={(event) => {
-        // 行の中のボタン（Gitの件数・待ち項目）を続けて押したときは開かない
-        if (!(event.target instanceof Element) || event.target.closest('button, a') === null) {
+        if (isRowDoubleClick(event.target)) {
           props.onOpenTab();
         }
       }}

@@ -341,7 +341,7 @@ export function Conversation(props: {
             target={props.target}
             readChild={props.readChild}
           />
-          <div class="turn-log" ref={logRef} onScroll={onScroll} data-no-akey>
+          <div class="turn-log conversation-log" ref={logRef} onScroll={onScroll} data-no-akey>
             {older ? (
               <p class="notice turn-older">
                 {olderLoading ? (

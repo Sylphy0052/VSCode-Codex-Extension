@@ -88,7 +88,7 @@ body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.se
 .detail { padding: 10px; display: grid; gap: 10px; align-content: start; }
 .detail-main, .detail-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; }
 .detail-main { gap: 8px; }
-.detail-main .turn-log { max-height: var(--mc-log-max, 60vh); }
+.detail-main .conversation-log { max-height: var(--mc-log-max, 60vh); }
 .detail-head { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
 .detail-head h2 { flex: 1 1 auto; min-width: 0; }
 .detail-head .btn { flex: none; }

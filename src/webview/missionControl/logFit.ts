@@ -13,7 +13,7 @@ export function logMaxHeight(paneHeight: number, othersHeight: number): number {
 }
 
 /**
- * 指示欄の下端が画面に収まるように、会話の欄（`.turn-log`）の高さの上限を決める（Issue #2825）。
+ * 指示欄の下端が画面に収まるように、会話の欄（`.conversation-log`）の高さの上限を決める（Issue #2825）。
  *
  * 要対応・処理時間の集計・指示欄の件数や行数で周りの高さが変わるので、CSSの固定値ではなく測って
  * 決める。会話が短ければ中身の高さのままになる。`mainRef`は題名から指示欄までの枠。
@@ -31,7 +31,7 @@ export function useLogFit(mainRef: RefObject<HTMLElement | null>): void {
         main.style.removeProperty('--mc-log-max');
         return;
       }
-      const log = main.querySelector<HTMLElement>('.turn-log');
+      const log = main.querySelector<HTMLElement>('.conversation-log');
       if (log === null) {
         return;
       }
