@@ -69,7 +69,7 @@ import type {
   McTodoInput,
   McPromptTemplate,
   McPromptTemplateInput,
-  McLineageEdge,
+  McLineage,
   McLineageEntry,
   McLineageTarget,
   McSessionGroup,
@@ -183,7 +183,7 @@ export interface ReplyResult {
   groups?: McSessionGroup[] | undefined;
   savedGroup?: McSessionGroup | undefined;
   groupConflict?: McSessionGroup | null | undefined;
-  lineage?: { edges: McLineageEdge[]; truncated: boolean; partial?: boolean } | undefined;
+  lineage?: McLineage | undefined;
   lineageEntries?: McLineageEntry[] | undefined;
   /** 参照資料の応答（Issue #2416）。 */
   references?: McSharedReference[] | undefined;

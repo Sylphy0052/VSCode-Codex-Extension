@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -249,6 +249,30 @@ describe('ローカルの会話の記録のHOME（Issue #2671）', () => {
       });
     },
   );
+});
+
+describe('会話の履歴の置き場所（Issue #2721）', () => {
+  it('ローカルの会話は記録した隔離HOME、記録の無い会話はクラウドとする', async () => {
+    const { sessions } = setup();
+    const home = await recorded(sessions, 's1');
+    expect(sessions.conversationsDirOf('s1')).toBe(
+      join(home, '.gemini', 'antigravity-cli', 'conversations'),
+    );
+    expect(sessions.conversationsDirOf('s2')).toBe(
+      join(homedir(), '.gemini', 'antigravity-cli', 'conversations'),
+    );
+  });
+
+  it('HOMEの欠けた記録と、読めない記録ファイルでは、クラウドとせず分からないとする', async () => {
+    const store = new LocalInferenceSessionStore();
+    await store.set('antigravity', 's1', { endpointId: 'e', modelId: 'm', modelDigest: 'd' });
+    expect(setup(store).sessions.conversationsDirOf('s1')).toBeUndefined();
+    const file = join(dir, 'broken.json');
+    await writeFile(file, '{');
+    expect(setup(new LocalInferenceSessionStore(file)).sessions.conversationsDirOf('s1')).toBe(
+      undefined,
+    );
+  });
 });
 
 describe('ローカルの会話の説明（Issue #2671）', () => {

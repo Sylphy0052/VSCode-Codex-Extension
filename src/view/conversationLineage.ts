@@ -1,10 +1,10 @@
 /**
  * 会話の系列（Issue #2399）。1つの会話から、明示された記録だけをたどって親子の関係を集める。
  *
- * 記録は2つ: つながり記録（sessionLinks）の引き継ぎ・分岐と、Codexが報告した分岐元
- * （履歴の行の`forkedFrom`）。題名や時刻からは推定しない。参照は`<provider>:<会話ID>`で扱い、
- * 記録に書かれたproviderが会話のproviderと違えば結ばない（つながり記録のファイル名は
- * providerを含まず、別のCLIの同じIDの会話を取り違えうるため）。
+ * 記録は2つ: つながり記録（sessionLinks）の引き継ぎ・分岐と、CLIが残した分岐元
+ * （Codexは履歴の行の`forkedFrom`、Antigravityは会話のDB）。題名や時刻からは推定しない。
+ * 参照は`<provider>:<会話ID>`で扱い、記録に書かれたproviderが会話のproviderと違えば結ばない
+ * （つながり記録のファイル名はproviderを含まず、別のCLIの同じIDの会話を取り違えうるため）。
  */
 import type { McHistoryItem, McLineageEdge } from '../webview/missionControl/protocol';
 import { groupRefOf, isGroupRef } from './missionControlGroups';
@@ -18,12 +18,14 @@ export const MAX_LINEAGE_EDGES = 1000;
 export const MAX_LINKS_PER_NODE = 100;
 
 export interface LineageSources {
-  /** つながり記録の親と子。claude・codexの会話だけ呼ばれる。`partial`は古い記録を読めなかったとき。 */
+  /** つながり記録の親と子。`partial`は古い記録を読めなかったとき。 */
   relations: (
     sessionId: string,
   ) => Promise<{ parents: RelationLink[]; children: RelationLink[]; partial?: boolean }>;
-  /** 直前に渡した履歴の一覧（Codexの分岐元を持つ）。 */
+  /** 直前に渡した履歴の一覧（CLIが残した分岐元を持つ）。 */
   items: readonly McHistoryItem[];
+  /** 一覧の行とは別に読んだ分岐元（子の参照 → 親の参照）。一覧に無い会話も含む。 */
+  forkParents?: ReadonlyMap<string, string>;
 }
 
 function splitRef(ref: string): { provider: string; id: string } {
@@ -31,21 +33,23 @@ function splitRef(ref: string): { provider: string; id: string } {
   return { provider: ref.slice(0, colon), id: ref.slice(colon + 1) };
 }
 
-/** 履歴の一覧からCLIが報告した分岐元の関係を引く表を作る。 */
-function forkIndex(items: readonly McHistoryItem[]): {
+/** CLIが残した分岐元の関係を引く表を作る。 */
+function forkIndex({ items, forkParents }: LineageSources): {
   parentOf: Map<string, string>;
   childrenOf: Map<string, string[]>;
 } {
   const parentOf = new Map<string, string>();
   const childrenOf = new Map<string, string[]>();
-  for (const item of items) {
-    if (item.forkedFrom === undefined || !isValidSessionId(item.forkedFrom)) continue;
-    const child = groupRefOf(item);
-    const parent = groupRefOf({ provider: item.provider, threadId: item.forkedFrom });
-    if (parent === child) continue;
+  const add = (child: string, parent: string): void => {
+    if (parent === child) return;
     parentOf.set(child, parent);
     childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), child]);
+  };
+  for (const item of items) {
+    if (item.forkedFrom === undefined || !isValidSessionId(item.forkedFrom)) continue;
+    add(groupRefOf(item), groupRefOf({ provider: item.provider, threadId: item.forkedFrom }));
   }
+  for (const [child, parent] of forkParents ?? []) add(child, parent);
   return { parentOf, childrenOf };
 }
 
@@ -64,7 +68,7 @@ export async function collectLineage(
   maxEdges = MAX_LINEAGE_EDGES,
 ): Promise<{ edges: McLineageEdge[]; truncated: boolean; partial: boolean } | undefined> {
   if (!isGroupRef(rootRef)) return undefined;
-  const forks = forkIndex(sources.items);
+  const forks = forkIndex(sources);
   const edges = new Map<string, McLineageEdge>();
   const visited = new Set([rootRef]);
   const queue = [rootRef];
@@ -104,7 +108,7 @@ export async function collectLineage(
   for (let ref = queue.shift(); ref !== undefined; ref = queue.shift()) {
     const { provider, id } = splitRef(ref);
     const next: string[] = [];
-    if ((provider === 'claude' || provider === 'codex') && isValidSessionId(id)) {
+    if (isValidSessionId(id)) {
       const links = await sources.relations(id);
       if (links.partial === true) partial = true;
       for (const { provider: by, peer, kind, at } of capped(links.parents)) {

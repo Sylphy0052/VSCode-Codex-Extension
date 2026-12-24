@@ -19,6 +19,7 @@ import {
   TRIGGER_LABEL,
   type TranscriptUtterances,
 } from './handoffLineage';
+import { antigravityIdOf } from './missionControlGroups';
 import { isValidSessionId, type readRelationLinks, type RelationLink } from './sessionLinks';
 import { extractIssueNumber } from './workHistoryRecorder';
 
@@ -171,6 +172,17 @@ function parseRef(ref: string): { provider: SessionProvider; id: string } | unde
     : undefined;
 }
 
+/** Antigravityの会話を分岐した時刻（Issue #2721）。拡張機能から分岐したときだけ記録がある。 */
+async function antigravityForkedAt(
+  ref: string,
+  sources: LineageEntrySources,
+): Promise<number | undefined> {
+  const id = antigravityIdOf(ref);
+  if (id === undefined || !isValidSessionId(id)) return undefined;
+  const { parents } = await sources.relations(id);
+  return parents.find((link) => link.provider === 'antigravity')?.at;
+}
+
 /** 会話ごとの申し送り。引き継ぎの記録が指す1枚を選び、無ければ最新の1枚にする。 */
 function pickNote(
   notes: readonly HandoffLedgerEntry[],
@@ -317,7 +329,8 @@ async function buildEntries(
     const base = bases.get(ref);
     if (base === undefined) {
       const issue = extractIssueNumber(undefined, title);
-      entries.set(ref, { ref, request: fromTitle, issue });
+      const startedAt = await antigravityForkedAt(ref, sources);
+      entries.set(ref, { ref, startedAt, request: fromTitle, issue });
       return;
     }
     const { note, out, parents } = base;

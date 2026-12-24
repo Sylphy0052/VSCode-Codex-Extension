@@ -1,3 +1,4 @@
+import { agyConversationsDir } from './forkParents';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { LocalInferenceChoice, LocalLaunch } from '../localInference/launch';
@@ -138,6 +139,17 @@ export class AntigravityLocalSessions extends LocalSessions {
         message: `分岐先の履歴を用意できません（${error instanceof Error ? error.message : String(error)}）`,
       };
     }
+  }
+
+  /**
+   * 会話のDBの置き場所（Issue #2721）。ローカルの会話は、会話ごとの隔離HOMEの中にある。
+   * 記録ファイルを読めないか、隔離HOMEの名前が欠けていて分からなければ`undefined`。
+   * ローカルの会話の記録ごと無くなった会話は見分けられず、クラウドの置き場所を返す。
+   */
+  conversationsDirOf(sessionId: string): string | undefined {
+    if (!this.mustStayLocal(sessionId)) return agyConversationsDir();
+    const home = this.store?.get('antigravity', sessionId)?.home;
+    return home === undefined ? undefined : agyConversationsDir(join(this.paths.homesDir, home));
   }
 
   /** 会話IDが決まった後に、推論先と隔離HOMEを記録する。会話の内容を送る前に呼ぶ。 */

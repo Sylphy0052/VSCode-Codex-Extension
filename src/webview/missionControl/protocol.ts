@@ -1114,7 +1114,7 @@ export interface McHistoryItem {
    * 本文を読む）。確かめられなかったら無い。
    */
   transcriptMissing?: boolean | undefined;
-  /** 分岐元の会話ID（Issue #2399）。同じproviderの会話を指す。CLIが報告したときだけ持つ。 */
+  /** 分岐元の会話ID（Issue #2399）。同じproviderの会話を指す。CLIの記録にあるときだけ持つ。 */
   forkedFrom?: string | undefined;
 }
 
@@ -1130,6 +1130,17 @@ export interface McLineageEdge {
   at?: number | undefined;
   /** 作り直しで放棄した引き継ぎ先（Issue #2742）。 */
   abandoned?: true | undefined;
+}
+
+/** 1つの会話からたどった関係。 */
+export interface McLineage {
+  edges: McLineageEdge[];
+  /** 関係が多く、途中までたどって打ち切った。 */
+  truncated: boolean;
+  /** 記録が大きく、古い関係を読めなかった会話がある。 */
+  partial?: boolean;
+  /** 分岐元の記録を読めなかったAntigravityの会話がある（Issue #2721）。 */
+  forksUnread?: boolean;
 }
 
 /**
@@ -1643,7 +1654,7 @@ export type McHostMessage =
       /** `lineageEntries`・`lineageDetail`の応答（Issue #2742）。 */
       lineageEntries?: McLineageEntry[] | undefined;
       /** `historyLineage`の応答: 関係と、上限で打ち切ったか（Issue #2399）。 */
-      lineage?: { edges: McLineageEdge[]; truncated: boolean; partial?: boolean } | undefined;
+      lineage?: McLineage | undefined;
       /** 参照資料の応答（Issue #2416）: 管理の一覧、または指定した会話で使える資料。 */
       references?: McSharedReference[] | undefined;
       /** `referenceSave`などで版が合わなかったとき: 保存されている方（消えていれば`null`）。 */

@@ -594,13 +594,14 @@ describe('系列の年表の知らせ（Issue #2742）', () => {
       omitted: 3,
       lineage: async () => ({
         ok: true,
-        lineage: { edges: EDGES, truncated: true, partial: true },
+        lineage: { edges: EDGES, truncated: true, partial: true, forksUnread: true },
       }),
     });
     expect(ui.notices()).toEqual([
-      '履歴の一覧から3件を省いているため、Codexの分岐の一部が出ないことがあります。',
+      '履歴の一覧から3件を省いているため、CodexとAntigravityの分岐の一部が出ないことがあります。',
       '関係が多いため、途中までたどって打ち切りました。',
       '記録が大きい会話があり、古い関係を読めていません。',
+      'Antigravityの記録に読めないものがあるため、拡張機能の外で作った分岐の一部が出ないことがあります。',
     ]);
   });
 

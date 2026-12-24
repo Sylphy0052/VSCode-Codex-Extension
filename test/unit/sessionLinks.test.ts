@@ -249,6 +249,19 @@ describe('readRelationLinks（Issue #2399）', () => {
     ]);
   });
 
+  it('Antigravityの分岐を、CLIの名前を付けて両側に残す（Issue #2721）', async () => {
+    const provider = 'antigravity';
+    expect(await recordForkLinks(dir, { provider, parent: 'p', child: 'f', at: 1 })).toBe(true);
+    expect(await readRelationLinks(dir, 'p')).toEqual({
+      parents: [],
+      children: [{ kind: 'fork', peer: 'f', provider, at: 1 }],
+      partial: false,
+    });
+    expect((await readRelationLinks(dir, 'f')).parents).toEqual([
+      { kind: 'fork', peer: 'p', provider, at: 1 },
+    ]);
+  });
+
   it('壊れた分岐の記録と、相手のidがパスにならない記録は読まない', async () => {
     const path = sessionLinksPath(dir, 'x');
     if (path === undefined) throw new Error('パスが無い');
@@ -257,7 +270,7 @@ describe('readRelationLinks（Issue #2399）', () => {
       path,
       [
         JSON.stringify({ kind: 'forkIn', at: 1, peer: '../evil', provider: 'claude' }),
-        JSON.stringify({ kind: 'forkIn', at: 1, peer: 'ok', provider: 'antigravity' }),
+        JSON.stringify({ kind: 'forkIn', at: 1, peer: 'ok', provider: 'other' }),
         JSON.stringify({ kind: 'forkOut', at: 1, provider: 'codex' }),
         '{',
       ].join('\n'),

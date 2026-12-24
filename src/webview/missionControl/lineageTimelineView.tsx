@@ -126,7 +126,13 @@ function branchKind(branch: LineageBranch): string {
 type Loaded =
   | { status: 'loading' }
   | { status: 'error'; error: string }
-  | { status: 'ok'; edges: McLineageEdge[]; truncated: boolean; partial: boolean };
+  | {
+      status: 'ok';
+      edges: McLineageEdge[];
+      truncated: boolean;
+      partial: boolean;
+      forksUnread: boolean;
+    };
 
 /** 項目の文の出し方。`waiting`は、まだ記録なしと決められないとき。 */
 function ItemText(props: {
@@ -286,7 +292,7 @@ export function LineageTimelineView(props: {
   chat: string | undefined;
   focus: LineageFocus;
   items: readonly McHistoryItem[];
-  /** 履歴の一覧から省いた件数。Codexの分岐元は一覧の行から引くため、省いた行の関係は出ない。 */
+  /** 履歴の一覧から省いた件数。CLIが残した分岐元は一覧の行から引くため、省いた行の関係は出ない。 */
   omitted: number;
   saved: TimelineViewState | undefined;
   onSelect: (ref: string, state: TimelineViewState) => void;
@@ -322,8 +328,8 @@ export function LineageTimelineView(props: {
           setLoaded({ status: 'error', error: result.error ?? '系列を読み込めませんでした' });
           return;
         }
-        const { edges, truncated, partial = false } = result.lineage;
-        setLoaded({ status: 'ok', edges, truncated, partial });
+        const { edges, truncated, partial = false, forksUnread = false } = result.lineage;
+        setLoaded({ status: 'ok', edges, truncated, partial, forksUnread });
         if (saved !== undefined) return;
         const path = lineageSteps(root, edges);
         const before = path[path.findIndex((step) => step.ref === root) - 1]?.ref;
@@ -574,9 +580,7 @@ export function LineageTimelineView(props: {
       {entriesError === undefined ? null : <p class="error">{entriesError}</p>}
       {noRelation ? (
         <p class="notice">
-          {root.startsWith('antigravity:')
-            ? 'Antigravityの会話は親子・分岐を記録しないため、独立した会話として表示します。'
-            : 'この会話の親子・分岐の記録はありません。記録に残った関係だけを表示します。'}
+          この会話の親子・分岐の記録はありません。記録に残った関係だけを表示します。
         </p>
       ) : null}
       {unresolved > 0 ? (
@@ -586,7 +590,7 @@ export function LineageTimelineView(props: {
       ) : null}
       {steps !== undefined && props.omitted > 0 ? (
         <p class="notice">
-          {`履歴の一覧から${String(props.omitted)}件を省いているため、Codexの分岐の一部が出ないことがあります。`}
+          {`履歴の一覧から${String(props.omitted)}件を省いているため、CodexとAntigravityの分岐の一部が出ないことがあります。`}
         </p>
       ) : null}
       {loaded.status === 'ok' && loaded.truncated ? (
@@ -594,6 +598,11 @@ export function LineageTimelineView(props: {
       ) : null}
       {loaded.status === 'ok' && loaded.partial ? (
         <p class="notice">記録が大きい会話があり、古い関係を読めていません。</p>
+      ) : null}
+      {loaded.status === 'ok' && loaded.forksUnread ? (
+        <p class="notice">
+          Antigravityの記録に読めないものがあるため、拡張機能の外で作った分岐の一部が出ないことがあります。
+        </p>
       ) : null}
       {!ready ? null : (
         <ol

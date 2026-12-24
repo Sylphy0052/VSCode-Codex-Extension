@@ -61,6 +61,8 @@ export interface State {
   turnSummary: boolean;
   autoHandoff: boolean;
   autoApprove: boolean;
+  /** まだ系列に残していない分岐元（Issue #2721）。応答の前にタブを開き直しても失わないよう持つ。 */
+  branchedFrom?: string;
   /** モデル・実行モードの採用経路（新しい順）。 */
   origins?: Record<'model' | 'mode', AgySettingSource[]>;
 }
@@ -68,6 +70,8 @@ export type Event =
   | { type: 'question'; detail: import('../webview/missionControl/protocol').McApprovalDetail }
   | { type: 'questionClosed'; id: string }
   | { type: 'state'; state: State }
+  /** 分岐元を系列に残した。`state`を送ると表示中の状態文が消えるので分ける（Issue #2721）。 */
+  | { type: 'forkNoted' }
   | { type: 'insert' | 'error' | 'status' | 'fatal' | 'usage'; text: string }
   | { type: 'attachments'; items: AttachmentView[] }
   | { type: 'commands'; items: Choice[] }
