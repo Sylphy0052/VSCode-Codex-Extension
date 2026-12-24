@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import MarkdownIt from 'markdown-it';
+import { BOARD_STYLE, renderBoard } from './htmlReportBoard';
 
 export interface RunQuestion {
   section: '残った指摘' | '未実測の場面';
@@ -8,6 +9,8 @@ export interface RunQuestion {
 
 export interface ReportEvent {
   id: string;
+  /** 回答したセッション。keyは会話IDのハッシュで、元のIDは残さない。導入前の記録には無い。 */
+  session?: { key: string; provider: string };
   requestOmitted?: boolean;
   // 元の行番号を発生順に保持する。再マスクで消えた課題の番号は再利用しない。
   questionLines?: number[];
@@ -409,18 +412,21 @@ export function renderReport(
   };
   // scriptのraw textではHTMLエンティティが展開されない。JSONのエスケープを使う。
   const json = JSON.stringify(record).replaceAll('<', '\\u003c').replaceAll('{{', '\\u007b\\u007b');
-  const cards = tasks.map(
-    (task) => `<li id="c-${task.id}">
-      <p class="step">${task.id}｜${escapeText(task.source)}</p>
-      <h3>${excerpt(task.title, 72)}</h3>
-      <div class="res"><b>結果</b>${excerpt(task.result, 180)}</div>
-      <p class="src"><a href="#${task.report}">詳細を見る→</a></p></li>`,
-  );
-  const older =
-    cards.length > 6
-      ? `<details class="fold"><summary>以前の経緯（${cards.length - 6}件）</summary>
-       <ol class="path">${cards.slice(0, -6).join('')}</ol></details>`
-      : '';
+  const board = renderBoard({
+    isChat: chat,
+    tasks: tasks.map((task, index) => ({
+      id: task.id,
+      title: task.title,
+      result: task.result,
+      at: task.source,
+      requestOmitted: events[index]?.requestOmitted,
+      exampleLines: events[index]?.exampleLines,
+      session: events[index]?.session,
+    })),
+    pending: record.pending,
+    summary,
+    escape: escapeText,
+  });
   const links = tasks.map(
     (task) => `<li><a href="#${task.report}">${task.id}｜${excerpt(task.title, 40)}</a></li>`,
   );
@@ -444,24 +450,15 @@ export function renderReport(
 <title>${excerpt(first.title, 64)}｜進捗報告</title>
 <style>${layout.style}
 .view { overflow-wrap: anywhere; }
-.report-text { white-space: pre-wrap; }
-</style></head><body>
+.report-text { white-space: pre-wrap; }${BOARD_STYLE}</style></head><body>
 <div class="topbar"><div class="in">
 <p class="ttl">進捗報告<span>${scope}</span></p>
-<nav class="tabs"${layout.tabs}
+<nav class="tabs"${layout.tabs.replace('マネージャ・顧客向け', 'ボード')}
 <main class="wrap">
-<div class="view" id="customer" data-title="マネージャ・顧客向け">
-  <div class="hero"><div><p class="eyebrow">${scope}｜${escapeText(latest.at)}</p>
-    <h1>${excerpt(latest.title, 80)}</h1><p class="lead">${excerpt(summary, 360)}</p>
-    <p class="src"><a href="#e-conclusion">詳細を見る→</a></p></div>
-    <aside class="answer"><h2>これまでの記録</h2>
-      <p class="big">${tasks.length}<small>件</small></p>
-      <p>記録の件数には、検証結果が未確認のものも含みます。</p>
-      <a href="#l-overview">報告の仕組みを見る→</a></aside></div>
+<div class="view" id="customer" data-title="ボード">
+  ${board}
   <section class="block changes" id="c-changes" hidden>
     <h2>前回からの変更</h2><ul id="changes-list"></ul></section>
-  <section class="block" id="c-path"><h2>これまでの経緯</h2>
-    ${older}<ol class="path">${cards.slice(-6).join('')}</ol></section>
 </div>
 <div class="view" id="logic" data-title="仕組み" hidden>
   <section class="block" id="l-overview"><h1>報告の仕組み</h1>

@@ -1131,6 +1131,7 @@ export function reportChat(input: {
       events: [
         {
           id: 'chat:' + hash(key + input.turnId),
+          session: { key: key.slice(0, 16), provider: input.provider },
           title: includeRequest ? input.request : input.response,
           requestOmitted: !includeRequest,
           result: input.response,
