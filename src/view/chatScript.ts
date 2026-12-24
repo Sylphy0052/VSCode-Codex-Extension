@@ -134,6 +134,7 @@ export function chatScript(
   let currentApproval = '';
   /** 拡張機能が自動で動かす会話か。承認の欄とShift+Tabを無効にする（Issue #2797）。 */
   let approvalLocked = false;
+  const APPROVAL_LOCKED_TITLE = '拡張機能が自動で動かす会話の承認は、起動時の設定で固定されています';
   /**
    * 承認レベル（3段階）の表示名・説明・プロバイダごとの実効値。
    * 定義元は拡張機能側の src/provider/approvalLevel.ts で、ここへは組み立て済みの値が入る。
@@ -2313,6 +2314,7 @@ export function chatScript(
     // 拡張機能が自動で動かす会話は承認の設定が固定（Issue #2797）
     approvalLocked = !!s.approvalLocked;
     el('approvalMode').disabled = approvalLocked;
+    el('approvalMode').title = approvalLocked ? APPROVAL_LOCKED_TITLE : '';
     const level = el('approvalLevel');
     if (level) {
       const custom = level.querySelector('option[value=""]');
@@ -2327,7 +2329,7 @@ export function chatScript(
       level.value = currentApproval;
       level.disabled = approvalLocked;
       const meta = currentApproval ? APPROVAL_LEVEL_META[currentApproval] : undefined;
-      level.title = meta
+      level.title = approvalLocked ? APPROVAL_LOCKED_TITLE : meta
         ? meta.description + '（' + meta.effective[APPROVAL_PROVIDER] + '）'
         : '承認の詳細で個別に指定されています';
     }
@@ -2340,7 +2342,7 @@ export function chatScript(
       sandbox.value = s.sandbox || '';
       // 計画モード中は読み取り専用が優先される。選ばせても効かないので止める
       sandbox.disabled = !!planning || approvalLocked;
-      sandbox.title = planning
+      sandbox.title = approvalLocked ? APPROVAL_LOCKED_TITLE : planning
         ? '計画モード中は読み取り専用が優先されます'
         : '次の発言から効きます';
     }

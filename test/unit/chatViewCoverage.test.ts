@@ -2557,6 +2557,95 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(panelOf(cleared, 'thread-B').taskConfig).toEqual(presetConfig);
     });
 
+    it('別タブのレビューへも、変えた設定を引き継ぐ', async () => {
+      const chat = await openChat({ taskConfig: presetConfig });
+      answerReviewPicks('uncommittedChanges', 'detached');
+      const reviewing = chat.post({ type: 'review' });
+      // 会話ごとの権限は、レビューを始める前に送る
+      await answer(chat, 'thread/settings/update', {});
+      await answer(chat, 'review/start', { reviewThreadId: 'thread-R' });
+      await tick(30);
+      chat.connection.resolveFirst('thread/resume', { thread: { id: 'thread-R' } });
+      await reviewing;
+      expect(panelOf(chat, 'thread-R').taskConfig).toEqual(presetConfig);
+    });
+
+    it.each([
+      ['先頭の発言', 'u1'],
+      ['途中の発言', 'u2'],
+    ])('%sの直前へ戻した会話へも、変えた設定を引き継ぐ', async (_name, messageId) => {
+      const chat = await openChat({ taskConfig: presetConfig });
+      const session = chat.session();
+      (session as unknown as { update(next: unknown): void }).update({
+        ...session.getState(),
+        items: [
+          { id: 'u1', kind: 'userMessage', text: '最初', turnId: 'turn-1' },
+          { id: 'a1', kind: 'agentMessage', text: '応答', turnId: 'turn-1' },
+          { id: 'u2', kind: 'userMessage', text: '次', turnId: 'turn-2' },
+        ],
+      });
+      const branching = (
+        chat.manager as unknown as {
+          restoreBranching: (entry: unknown) => {
+            branch: (id: string) => Promise<{ open: () => Promise<void> }>;
+          };
+        }
+      ).restoreBranching(panelOf(chat));
+      const preparing = branching.branch(messageId);
+      if (messageId === 'u2') {
+        await answer(chat, 'thread/fork', { thread: { id: 'thread-B' } });
+      }
+      const opening = (await preparing).open();
+      await answer(chat, messageId === 'u2' ? 'thread/resume' : 'thread/start', {
+        thread: { id: 'thread-B', turns: [] },
+      });
+      await opening;
+      expect(panelOf(chat, 'thread-B').taskConfig).toEqual(presetConfig);
+    });
+
+    it('引き継ぐのは権限の項目だけで、モデルや追加の引数は全体の設定から始める', async () => {
+      const permissions = {
+        approvalMode: 'untrusted',
+        approvalsReviewer: 'user',
+        sandbox: 'workspace-write',
+        sandboxWritableRoots: ['/data'],
+        sandboxNetworkAccess: true,
+        bypassApprovalsAndSandbox: true,
+      };
+      const chat = await openChat({
+        taskConfig: {
+          ...emptyConfig,
+          ...permissions,
+          model: 'preset-model',
+          reasoningEffort: 'high',
+          additionalArgs: ['--preset'],
+        },
+      });
+      const clearing = chat.manager.clearActive();
+      await answer(chat, 'thread/start', { thread: { id: 'thread-B' } });
+      await clearing;
+      expect(panelOf(chat, 'thread-B')).toMatchObject({
+        taskConfig: { ...emptyConfig, ...permissions },
+        modelSettings: { model: '', effort: '' },
+      });
+    });
+
+    it('会話ごとの設定を持つ会話でもリポジトリの欄を出し、自動で動かす会話では出さない', async () => {
+      const chat = await openChat({ taskConfig: presetConfig });
+      Object.assign(panelOf(chat), { cwd: makeTempDir() });
+      const change = (): ReturnType<ChatViewManager['controlSessionAsync']> =>
+        chat.manager.controlSessionAsync('thread-A', {
+          kind: 'changeSetting',
+          change: { setting: 'roots', value: [] },
+        });
+      expect(await change()).toMatchObject({ ok: true, settings: { roots: [] } });
+
+      Object.assign(panelOf(chat), { taskManaged: true });
+      const refused = await change();
+      expect(refused.ok).toBe(false);
+      expect(refused.settings?.roots).toBeUndefined();
+    });
+
     it('Codex全体の設定に従う会話の分岐先は、全体の設定に従ったまま', async () => {
       const chat = await openChat();
       const forking = chat.post({ type: 'fork', turnId: 'turn-1' });
@@ -2571,7 +2660,6 @@ describe('chatView.ts の補完カバレッジ', () => {
       Object.assign(panelOf(chat), { taskManaged: true });
       const internal = chat.manager as unknown as {
         settingsSnapshotFor: (entry: unknown) => Record<string, unknown>;
-        inheritedConfigOf: (entry: unknown) => CodexConfig | undefined;
       };
       expect(internal.settingsSnapshotFor(panelOf(chat))).toMatchObject({
         approvalLevel: '',
@@ -2580,7 +2668,11 @@ describe('chatView.ts の補完カバレッジ', () => {
         approvalLocked: true,
       });
       Object.assign(panelOf(chat), { taskConfig: presetConfig });
-      expect(internal.inheritedConfigOf(panelOf(chat))).toBeUndefined();
+      const forking = chat.post({ type: 'fork', turnId: 'turn-1' });
+      await answer(chat, 'thread/fork', { thread: { id: 'thread-B' } });
+      await answer(chat, 'thread/resume', { thread: { id: 'thread-B', turns: [] } });
+      await forking;
+      expect(panelOf(chat, 'thread-B').taskConfig).toBeUndefined();
     });
 
     it.each([

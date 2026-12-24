@@ -67,6 +67,7 @@ describe('承認の設定が固定の会話の画面（Issue #2797）', () => {
     try {
       view.show(true);
       expect(FIELDS.map((id) => view.field(id).disabled)).toEqual([true, true, true]);
+      for (const id of FIELDS) expect(view.field(id).title).toContain('固定されています');
       view.shiftTab();
       expect(view.levelChanges()).toEqual([]);
       expect(view.field('approvalLevel').value).toBe('auto');
@@ -80,6 +81,7 @@ describe('承認の設定が固定の会話の画面（Issue #2797）', () => {
     try {
       view.show(false);
       expect(FIELDS.map((id) => view.field(id).disabled)).toEqual([false, false, false]);
+      for (const id of FIELDS) expect(view.field(id).title).not.toContain('固定されています');
       view.shiftTab();
       expect(view.levelChanges()).toEqual([{ type: 'approvalLevel', level: 'ask' }]);
     } finally {

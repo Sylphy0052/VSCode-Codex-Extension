@@ -2133,12 +2133,26 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   /**
    * 分岐・復元・クリアなど、この会話の続きとして開く会話へ渡す設定（Issue #2797）。渡さないと、
    * 会話で厳しくした承認が、断りなくCodex全体の設定へ戻る。自動で動かす会話の設定は渡さない。
+   * 引き継ぐのは権限の項目だけで、モデルなどは新しい会話と同じくCodex全体の設定から始める。
    */
   private inheritedConfigOf(entry: ChatPanel): CodexConfig | undefined {
-    return this.approvalScopeOf(entry) === 'session' ? entry.taskConfig : undefined;
+    const own = entry.taskConfig;
+    if (own === undefined || this.approvalScopeOf(entry) !== 'session') return undefined;
+    return {
+      ...readConfig().codex,
+      approvalMode: own.approvalMode,
+      approvalsReviewer: own.approvalsReviewer,
+      sandbox: own.sandbox,
+      sandboxWritableRoots: own.sandboxWritableRoots,
+      sandboxNetworkAccess: own.sandboxNetworkAccess,
+      bypassApprovalsAndSandbox: own.bypassApprovalsAndSandbox,
+    };
   }
 
-  /** 承認レベルを持ち主へ書く。固定の会話、または同意の取り消しなら`false`。 */
+  /**
+   * 承認レベルを持ち主へ書く。固定の会話、同意の取り消し、確認を待つ間に設定が変わった場合は
+   * 書かずに`false`を返す。
+   */
   private async changeApprovalLevel(entry: ChatPanel, level: ApprovalLevel): Promise<boolean> {
     const scope = this.approvalScopeOf(entry);
     if (scope === 'task') return false;
@@ -2147,7 +2161,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (current === undefined) return false;
     const next = codexSettingsForLevel(level);
     // 読み取り専用の会話は「全確認」や「Auto」でも書き込めるようになるので、緩める確認を出す。
-    // bypass中は既に制限が無く、どのレベルへ変えても広がらない
+    // bypass中は既に制限が無いので、全承認以外へ変えるときの確認は省く
     const isAgreed = isUnsafeLevel(level)
       ? await this.settings.confirmCodexFullApproval()
       : current.bypassApprovalsAndSandbox ||
@@ -3100,6 +3114,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
         );
         const opened = newThreadId === undefined ? undefined : this.panels.get(newThreadId);
         if (opened !== undefined && newThreadId !== undefined) {
+          // 承認が固定の会話の設定を渡したので、引き継ぎ先でも変えさせない（Issue #2797）
+          if (this.approvalScopeOf(entry) === 'task') {
+            opened.approvalFixed = true;
+            this.postState(opened);
+          }
           linkReportSession('codex', threadId, 'codex', newThreadId);
           destinationThreadId = newThreadId;
           return opened;
@@ -7065,7 +7084,6 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    */
   protected override sessionSettingsOf(entry: ChatPanel): SessionSettingsDetail {
     const snapshot = this.snapshotForEntry(entry);
-    const task = entry.taskConfig;
     return {
       model: entry.modelSettings.model,
       effort: entry.modelSettings.effort,
@@ -7075,7 +7093,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
       planMode: entry.session.getState().planMode,
       fastMode: undefined,
       editable: !entry.inputLock,
-      roots: task !== undefined || entry.taskManaged ? undefined : [...(entry.roots ?? [])],
+      roots: this.approvalScopeOf(entry) === 'task' ? undefined : [...(entry.roots ?? [])],
       // プロファイルの会話は名前を出す（読み取り専用）。名前が引けなければID（Issue #2427）
       profile:
         entry.profileId === undefined
@@ -7135,7 +7153,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    * 読取専用ルートを分けられるのは実効設定が`workspace-write`でbypassでないときだけ。
    */
   private applyRoots(entry: ChatPanel, roots: readonly SessionRoot[]): string | undefined {
-    if (entry.taskConfig !== undefined || entry.taskManaged) {
+    if (this.approvalScopeOf(entry) === 'task') {
       return 'タスクの会話ではリポジトリを追加できません';
     }
     if (entry.cwd === undefined) {
@@ -7145,7 +7163,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (!authorized.ok) {
       return authorized.reason;
     }
-    if (roots.length > 0 && !codexCanSeparateRoots(readConfig().codex)) {
+    if (roots.length > 0 && !codexCanSeparateRoots(entry.taskConfig ?? readConfig().codex)) {
       return 'リポジトリごとに権限を分けるには、サンドボックスをworkspace-write（全承認でない）にしてください';
     }
     entry.roots = roots.length === 0 ? undefined : roots;

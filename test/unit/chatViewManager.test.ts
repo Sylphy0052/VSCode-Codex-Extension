@@ -1,3 +1,4 @@
+import { emptyConfig } from '../../src/codex/types';
 import { UnreadNotifications } from '../../src/view/unreadNotifications';
 import * as nodeFs from 'node:fs';
 import * as nodePath from 'node:path';
@@ -3325,6 +3326,38 @@ describe('handoffPrecheckとrearmAutoHandoff（Issue #1580）', () => {
     // 委譲先が代わりに開くので、このタブからthread/startは1本のまま
     expect(connection.requests.filter((r) => r.method === 'thread/start')).toHaveLength(1);
   });
+
+  it.each([true, false])(
+    '承認の固定(%s)は、手動で引き継いだ先の会話でも同じ（Issue #2797）',
+    async (approvalFixed) => {
+      const store = fakeSessionStore({
+        resolveHandoffRolloutPath: async () => '/home/user/.codex/sessions/rollout-x.jsonl',
+      });
+      const { manager, connection } = createManager({ store });
+      const opened = manager.openNew('/workspace/root', { ...emptyConfig, sandbox: 'read-only' });
+      await tick();
+      connection.resolveFirst('thread/start', threadStartResult('thread-A'));
+      await opened;
+      const panels = (manager as unknown as { panels: Map<string, Record<string, unknown>> })
+        .panels;
+      Object.assign(panels.get('thread-A')!, { approvalFixed });
+
+      const handing = manager.handoffToNewSession();
+      await vi.waitFor(() =>
+        expect(connection.requests.filter((r) => r.method === 'thread/start')).toHaveLength(2),
+      );
+      connection.resolveFirst('thread/start', threadStartResult('thread-B'));
+      await vi.waitFor(() => expect(panels.has('thread-B')).toBe(true));
+      await vi.waitFor(() =>
+        expect(connection.requests.some((r) => r.method === 'turn/start')).toBe(true),
+      );
+      connection.resolveFirst('turn/start', {});
+      await handing;
+
+      const settings = await manager.controlSessionAsync('thread-B', { kind: 'sessionSettings' });
+      expect(settings.settings?.approvalScope).toBe(approvalFixed ? 'task' : 'session');
+    },
+  );
 
   it('自動引き継ぎは1回発火したら再発火せず、rearmAutoHandoffで次の契機に発火し直す', async () => {
     // タスク管理下のセッションは「安全な区切り」判定を通らない（`!taskManaged`が前提の
