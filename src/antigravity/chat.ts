@@ -257,6 +257,8 @@ type Source = (
       launch?: AntigravityLaunch;
       /** ローカルのモデルで動かす会話（Issue #2671）。照合を済ませた推論先。 */
       local?: AntigravityLocalPlan;
+      /** 「ここから分岐」で本文を写した元の会話。系列の親として残す（Issue #2721）。 */
+      branchedFrom?: string;
     }
   | { kind: 'load'; sessionId: string }
   | {
@@ -2898,8 +2900,14 @@ class Chat implements ActiveComposerTarget {
     if (receiving) await this.prepareTakeover(state, acp);
     if (this.abort.signal.aborted) return;
     this.live = true;
-    // どちらの入口（分岐・途中からの分岐）もここを通る。始められなかった分岐は残さない（Issue #2721）
-    if (source.kind === 'fork') reportForkLink('antigravity', source.sessionId, id);
+    // 分岐の入口はどれもここを通る。始められなかった分岐は残さない（Issue #2721）
+    const parent =
+      source.kind === 'fork'
+        ? source.sessionId
+        : source.kind === 'new'
+          ? source.branchedFrom
+          : undefined;
+    if (parent !== undefined) reportForkLink('antigravity', parent, id);
     // 履歴にあった編集は記録しない。ここで記録器に今の項目を見せておく
     this.observeCheckpoints();
     this.manager.onSessionsChanged?.();
@@ -3068,7 +3076,8 @@ class Chat implements ActiveComposerTarget {
         !this.pendingPermissions &&
         this.generation === generation;
       if (!current()) throw new Error('応答とループの終了を待ってください。');
-      if (type === 'branch') return this.openNext(inheritedFrom(state), m.text);
+      if (type === 'branch')
+        return this.openNext({ ...inheritedFrom(state), branchedFrom: sessionId }, m.text);
       const edit = this.content.edit(m.index);
       if (!edit) throw new Error('戻せるのは直近20件の変更です。');
       return restoreEdit(this.cwd, edit, current);
@@ -3258,7 +3267,10 @@ class Chat implements ActiveComposerTarget {
    * モデルで開かずに理由を例外で返す。
    */
   private async openNext(
-    next: { settings?: Pick<State, 'model' | 'mode'> } & Partial<Preferences>,
+    next: {
+      settings?: Pick<State, 'model' | 'mode'>;
+      branchedFrom?: string;
+    } & Partial<Preferences>,
     draft = '',
   ): Promise<void> {
     if (!this.isLocal) {

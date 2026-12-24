@@ -243,6 +243,28 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     expect(links).toEqual([['antigravity', 's1', 's2']]);
   });
 
+  it.each([
+    ['外部のモデル', undefined],
+    ['ローカルのモデル', LOCAL],
+  ])(
+    '%sの会話で「ここから分岐」を押すと、親子を1回だけ残す（Issue #2721）',
+    async (_name, local) => {
+      await open({ kind: 'new', ...(local ? { local } : {}) } as Opened);
+      replies['session/new'] = () => ({ sessionId: 's3', models: MODELS, modes: MODES });
+      panels()[0]!.receive({ type: 'branch', text: '下書き' });
+      await ready(1);
+      expect(links).toEqual([['antigravity', 's1', 's3']]);
+    },
+  );
+
+  it('「新しい会話」では親子を残さない（Issue #2721）', async () => {
+    await openChanged();
+    replies['session/new'] = () => ({ sessionId: 's3', models: MODELS, modes: MODES });
+    panels()[0]!.receive({ type: 'new' });
+    await ready(1);
+    expect(links).toEqual([]);
+  });
+
   it('分岐先で使えない実行モードなら、既定のモードで始めずに失敗を示す', async () => {
     await openChanged();
     replies['session/fork'] = () => ({
