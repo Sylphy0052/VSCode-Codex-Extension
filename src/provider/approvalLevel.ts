@@ -134,6 +134,15 @@ export function levelFromCodexSettings(settings: CodexApprovalSettings): Approva
   });
 }
 
+/**
+ * Claude Codeが返した今の承認方法を、起動引数と選択肢で使う名前へそろえる（Issue #2760）。
+ * `manual`で起動したCLIは`default`と返す（CLI 2.1.354で確認）。そのまま使うと、どの選択肢にも
+ * 当たらず、段階の表示が「カスタム」になる。
+ */
+export function claudePermissionModeFromCli(mode: string): string {
+  return mode === 'default' ? 'manual' : mode;
+}
+
 /** Claude Codeの`permissionMode`がどのレベルにあたるかを引く。 */
 export function levelFromClaudePermissionMode(mode: string): ApprovalLevel | undefined {
   return APPROVAL_LEVELS.find((level) => claudePermissionModeForLevel(level) === mode);

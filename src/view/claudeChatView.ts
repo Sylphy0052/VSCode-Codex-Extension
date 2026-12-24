@@ -412,6 +412,7 @@ import { SessionModelSettingsStore, type SessionModelSettings } from '../session
 import {
   APPROVAL_LEVEL_CYCLE,
   claudePermissionModeForLevel,
+  claudePermissionModeFromCli,
   isApprovalLevel,
   isUnsafeLevel,
   levelFromClaudePermissionMode,
@@ -1676,7 +1677,10 @@ export class ClaudeChatViewManager
     // 他のタブで変えた値が、変更の届いていないこのタブにも出てしまう。通知がまだ無い間・
     // 休止中・Plan mode中（戻し先を出す）はタブの値で代える
     const actual = entry.session.getState().permissionMode;
-    const approvalMode = actual === undefined || actual === 'plan' ? entry.permissionMode : actual;
+    const approvalMode =
+      actual === undefined || actual === 'plan'
+        ? entry.permissionMode
+        : claudePermissionModeFromCli(actual);
     return {
       models: this.modelsFor(entry),
       efforts: effortsFor(this.modelsFor(entry), entry.modelSettings.model, CLAUDE_EFFORTS),
