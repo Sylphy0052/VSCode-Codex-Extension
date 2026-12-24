@@ -3446,11 +3446,18 @@ function LaunchDialog(props: {
   const [settings, setSettings] = useState<McLaunchSettings>({});
   /** 前回の選択を当てたrepo。repoを選び直したときだけ当て直す。 */
   const appliedRepo = useRef<string | undefined>(undefined);
+  /** フォルダーを選んだか。候補を取り寄せられなくても、選んだフォルダーは残す。 */
+  const hasPicked = useRef(false);
 
   useEffect(() => {
     void bridge.launchOptions().then((result) => {
       if (!result.ok) {
-        setRepos({ status: 'error', error: result.error ?? '候補を取り寄せられませんでした' });
+        const message = result.error ?? '候補を取り寄せられませんでした';
+        if (hasPicked.current) {
+          setError(message);
+        } else {
+          setRepos({ status: 'error', error: message });
+        }
         return;
       }
       const listed = result.repos ?? [];
@@ -3468,7 +3475,14 @@ function LaunchDialog(props: {
               },
               ...listed,
             ];
-      setRepos({ status: 'ok', value: list });
+      // 候補が届く前に選んだフォルダーは、選択中のまま先頭に残す（Issue #2763）
+      setRepos((prev) => {
+        const picked = prev.status === 'ok' ? prev.value : [];
+        return {
+          status: 'ok',
+          value: [...picked, ...list.filter((r) => !picked.some((p) => p.path === r.path))],
+        };
+      });
       setChoices(result.choices);
       setPath((current) => current ?? (todoRepo !== '' ? todoRepo : list[0]?.path));
     });
@@ -3610,6 +3624,7 @@ function LaunchDialog(props: {
       if (repo === undefined) {
         return;
       }
+      hasPicked.current = true;
       setRepos((prev) =>
         prev.status === 'ok'
           ? { status: 'ok', value: [repo, ...prev.value.filter((r) => r.path !== repo.path)] }
