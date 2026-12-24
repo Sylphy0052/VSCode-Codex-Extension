@@ -106,6 +106,8 @@ export function readAutoModelSession(value: unknown): AutoModelSession | undefin
 /** 会話ごとの自動選択の設定と履歴。`filePath`が`undefined`ならメモリ上にだけ持つ。 */
 export class AutoModelStore {
   private readonly file: KeyedStateFile<AutoModelSession>;
+  /** 保存が終わるたびに呼ぶ（失敗したときも）。画面を読み直すのに使う（Issue #2761）。 */
+  onDidChange?: () => void;
 
   constructor(filePath?: string) {
     this.file = new KeyedStateFile(filePath, readAutoModelSession, MAX_ENTRIES);
@@ -115,6 +117,11 @@ export class AutoModelStore {
     return this.file.get(`${provider}.${sessionId}`);
   }
 
+  /** いちばん新しい履歴の時刻。履歴が無ければ`undefined`。 */
+  lastRecordedAt(provider: AutoModelProvider, sessionId: string): number | undefined {
+    return this.get(provider, sessionId)?.history[0]?.at;
+  }
+
   /** 自動選択を有効にする（設定の変更も同じ）。 */
   async enable(
     provider: AutoModelProvider,
@@ -122,7 +129,7 @@ export class AutoModelStore {
     settings: AutoModelSettings,
   ): Promise<void> {
     const history = this.get(provider, sessionId)?.history ?? [];
-    await this.file.set(`${provider}.${sessionId}`, { settings, history });
+    await this.save(provider, sessionId, { settings, history });
   }
 
   /** 自動選択を解除し、理由を履歴に残す。有効でなければ何もしない。 */
@@ -131,7 +138,7 @@ export class AutoModelStore {
     if (session?.settings === undefined) {
       return;
     }
-    await this.file.set(`${provider}.${sessionId}`, {
+    await this.save(provider, sessionId, {
       history: prepend(session.history, { at: Date.now(), kind: 'off', reason }),
     });
   }
@@ -142,7 +149,7 @@ export class AutoModelStore {
     record: Omit<AutoModelRecord, 'at'>,
   ): Promise<void> {
     const session = this.get(provider, sessionId);
-    await this.file.set(`${provider}.${sessionId}`, {
+    await this.save(provider, sessionId, {
       ...session,
       history: prepend(session?.history ?? [], { at: Date.now(), ...record }),
     });
@@ -150,6 +157,18 @@ export class AutoModelStore {
 
   async delete(provider: AutoModelProvider, sessionId: string): Promise<void> {
     await this.file.delete(`${provider}.${sessionId}`);
+  }
+
+  private async save(
+    provider: AutoModelProvider,
+    sessionId: string,
+    session: AutoModelSession,
+  ): Promise<void> {
+    try {
+      await this.file.set(`${provider}.${sessionId}`, session);
+    } finally {
+      this.onDidChange?.();
+    }
   }
 }
 

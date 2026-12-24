@@ -2576,6 +2576,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         localBaseUrl: session.localModel?.baseUrl,
         // 起動したskill（Issue #2173）。Codexは起動を見分けるイベントが無いので集まらない
         skills: state === undefined ? undefined : collectSkillUses(state.items),
+        // モデルの自動選択の履歴が増えたことを設定欄へ伝える（Issue #2761）
+        autoModelAt: autoModel.store.lastRecordedAt(provider, session.threadId),
         pending:
           state === undefined
             ? []
@@ -4196,6 +4198,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     refreshAttention();
     refreshMissionControls();
     // ローカルのモデルで動く会話（Issue #2434）を、heartbeatを待たず他ウィンドウの使用中の判定へ伝える
+    sessionHubWriter.requestWrite();
+  };
+  // 自動選択の履歴は、会話の状態が変わらないまま増えることがある（Issue #2761）
+  autoModel.store.onDidChange = () => {
+    refreshMissionControls();
     sessionHubWriter.requestWrite();
   };
   context.subscriptions.push(antigravity.registerConversations(missionControl, windowId));

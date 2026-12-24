@@ -96,6 +96,23 @@ async function setup(store = new AutoModelStore()) {
 }
 
 describe('AutoModelRunner（Issue #2426）', () => {
+  it('送ったときも止めたときも、履歴を足した後に知らせる（Issue #2761）', async () => {
+    const store = new AutoModelStore();
+    const { fake, prepare } = await setup(store);
+    const seen: (string | undefined)[] = [];
+    store.onDidChange = () => void seen.push(store.get('claude', 't1')?.history[0]?.kind);
+    expect(store.lastRecordedAt('claude', 't1')).toBeUndefined();
+
+    const sent = await prepare();
+    if (sent.kind === 'send') await sent.onSent('sent');
+    await vi.waitFor(() => expect(seen).toEqual(['use']));
+    expect(store.lastRecordedAt('claude', 't1')).toBeTypeOf('number');
+
+    fake.prices = [];
+    expect((await prepare()).kind).toBe('stop');
+    await vi.waitFor(() => expect(seen).toEqual(['use', 'stop']));
+  });
+
   it('解除を保存できなくても選び直さず、もう一度解除すると保存する', async () => {
     const store = new AutoModelStore();
     const { fake, runner, prepare } = await setup(store);
