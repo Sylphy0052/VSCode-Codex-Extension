@@ -170,6 +170,53 @@ describe('ClaudeStreamSession: やり直し中の注記を残さない（Issue #
     expect(retryNotices(session)).toHaveLength(0);
   });
 
+  it('やり直し中に中断すると、切れた本文が遅れて届いても失敗とは出さない', () => {
+    const { session, receive } = createBusySession();
+    receive({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } });
+    receive({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '一' } },
+    });
+    receive({
+      type: 'stream_event',
+      event: { type: 'message_stop' },
+      abandoned_blocks: { api_message_id: 'm1', from_block_index: 0 },
+    });
+    receive(retry);
+    session.interrupt();
+    // CLI 2.1.354で実測した、中断の後に届く並び
+    receive({
+      type: 'assistant',
+      aborted: true,
+      message: { id: 'msg_cut_m1', content: [{ type: 'text', text: '一' }] },
+    });
+    expect(session.getState().busy).toBe(false);
+    receive({ type: 'result', subtype: 'error_during_execution', is_error: true, uuid: 'r1' });
+
+    expect(session.getState().busy).toBe(false);
+    expect(notices(session)).toHaveLength(0);
+    expect(
+      session
+        .getState()
+        .items.filter((item) => item.kind === 'agentMessage')
+        .map((item) => item.text),
+    ).toEqual(['一']);
+  });
+
+  it('取り込み待ちの指示が残っていて応答中のままでも、中断すると注記が消える', () => {
+    const { session, receive } = createBusySession();
+    receive(retry);
+    session.sendOrQueue('急いで');
+    session.flushQueue();
+    expect(session.getState().held).toHaveLength(1);
+    expect(retryNotices(session)).toHaveLength(1);
+
+    session.interrupt();
+
+    expect(session.getState().busy).toBe(true);
+    expect(retryNotices(session)).toHaveLength(0);
+  });
+
   it('やり直し中にプロセスが落ちると、注記が消える', () => {
     const { session, proc, receive } = createBusySession();
     receive(retry);

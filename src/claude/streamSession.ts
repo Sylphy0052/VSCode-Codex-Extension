@@ -2370,6 +2370,8 @@ export class ClaudeStreamSession {
     // 応答を受けたときに外す（`releaseHeldAfterInterrupt`）
     if (updateState && this.state.held.length > 0) {
       this.interruptDeferred = true;
+      // 応答中のままなので`update()`では消えない。止めた後まで、やり直し中と見せない（Issue #2834）
+      this.update(removeReconnectNotice(this.state));
     } else if (updateState) {
       // 走っていたターンがあったときだけ確定させる（issue #939）。CLIは中断後に`result`を
       // 返さないことがあるためここが確定点になるが、ターンを抱えていない状態で進めると、

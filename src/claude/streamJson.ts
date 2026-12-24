@@ -96,16 +96,23 @@ export const initialClaudeState: ChatState = {
   backgroundTerminals: NO_BACKGROUND_TERMINALS,
 };
 
-/** 本線のモデルの呼び出しが進んだとわかる行。 */
-const PROGRESS_EVENT_TYPES = new Set(['stream_event', 'assistant', 'result']);
+/** モデルの呼び出しが進んだとわかる行か。圧縮の呼び出しは、応答の行ではなく境界の行で終わる。 */
+function isModelProgress(event: Record<string, unknown>): boolean {
+  const type = str(event['type']);
+  return (
+    type === 'stream_event' ||
+    type === 'assistant' ||
+    type === 'result' ||
+    (type === 'system' && str(event['subtype']) === 'compact_boundary')
+  );
+}
 
 export function applyStreamEvent(state: ChatState, event: Record<string, unknown>): ChatState {
   const next = applyStreamEventInner(state, event);
   // やり直しが通るか、失敗で終わったら、やり直し中の注記を消す（Issue #2834）。道具の呼び出しから
-  // 再開すると断片の取り込みは状態を変えないので、個々の取り込みの中ではなくここで消す
-  return PROGRESS_EVENT_TYPES.has(str(event['type'])) && !isChildEvent(event)
-    ? removeReconnectNotice(next)
-    : next;
+  // 再開すると断片の取り込みは状態を変えないので、個々の取り込みの中ではなくここで消す。
+  // `api_retry`からは子の会話のやり直しかを見分けられないので、子の行でも消す
+  return isModelProgress(event) ? removeReconnectNotice(next) : next;
 }
 
 function applyStreamEventInner(state: ChatState, event: Record<string, unknown>): ChatState {
@@ -178,7 +185,7 @@ function applySystem(state: ChatState, event: Record<string, unknown>): ChatStat
  * 値は欠けることがあるので、届いた分だけを文に入れる。
  */
 function applyApiRetry(state: ChatState, event: Record<string, unknown>): ChatState {
-  if (!state.busy || isChildEvent(event)) {
+  if (!state.busy) {
     return state;
   }
   const attempt = num(event['attempt']);
@@ -379,7 +386,9 @@ function applyAssistant(received: ChatState, event: Record<string, unknown>): Ch
           // 次ターンの断片が前の項目を上書きし、完成応答が別項目として追加される。
           streamingMessageId: undefined,
         }),
-    busy: true,
+    // 切れた本文の出し直しは、中断した後にも届く。応答中へ戻すと、続く`result`を中断ではなく
+    // 失敗とみなして「応答が失敗した」と出す（Issue #2834）
+    busy: event['aborted'] === true ? state.busy : true,
   };
 }
 
