@@ -2409,5 +2409,207 @@ describe('chatView.ts の補完カバレッジ', () => {
       });
       expect(updates).toEqual([]);
     });
+
+    interface PanelView {
+      taskConfig: CodexConfig | undefined;
+      approvalFixed?: boolean;
+    }
+    function panelOf(chat: OpenedChat, threadId = chat.threadId): PanelView {
+      return (chat.manager as unknown as { panels: Map<string, PanelView> }).panels.get(threadId)!;
+    }
+    const readOnlyConfig: CodexConfig = { ...presetConfig, sandbox: 'read-only' };
+    const bypassConfig: CodexConfig = { ...presetConfig, bypassApprovalsAndSandbox: true };
+
+    it('Mission Controlからの変更もその会話だけに効き、次のターンへ載る', async () => {
+      const updates: unknown[][] = [];
+      const chat = await openChat({
+        taskConfig: presetConfig,
+        settings: fakeSettingsProvider({}, updates),
+      });
+      const before = await chat.manager.controlSessionAsync('thread-A', {
+        kind: 'sessionSettings',
+      });
+      expect(before.settings).toMatchObject({ approvalLevel: 'auto', approvalScope: 'session' });
+
+      const changed = await chat.manager.controlSessionAsync('thread-A', {
+        kind: 'changeSetting',
+        change: { setting: 'approvalLevel', value: 'ask' },
+      });
+      expect(changed.ok).toBe(true);
+      expect(changed.settings).toMatchObject({ approvalLevel: 'ask', approvalScope: 'session' });
+      expect(updates).toEqual([]);
+      expect(await turnParams(chat)).toMatchObject({
+        approvalPolicy: 'untrusted',
+        approvalsReviewer: 'user',
+      });
+    });
+
+    it('Mission Controlで全承認の確認を取り消すと、失敗と今の値を返す', async () => {
+      const chat = await openChat({
+        taskConfig: presetConfig,
+        settings: fakeSettingsProvider({ confirmCodexFullApproval: async () => false }),
+      });
+      const result = await chat.manager.controlSessionAsync('thread-A', {
+        kind: 'changeSetting',
+        change: { setting: 'approvalLevel', value: 'full' },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.settings?.approvalLevel).toBe('auto');
+      expect(panelOf(chat).taskConfig).toEqual(presetConfig);
+    });
+
+    it('全承認に同意すると、その会話の次のターンから効く', async () => {
+      const updates: unknown[][] = [];
+      const confirm = vi.fn(async () => true);
+      const chat = await openChat({
+        taskConfig: presetConfig,
+        settings: fakeSettingsProvider({ confirmCodexFullApproval: confirm }, updates),
+      });
+      await chat.post({ type: 'approvalLevel', level: 'full' });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect((await sentSettings(chat))['approvalLevel']).toBe('full');
+      expect(updates).toEqual([]);
+      expect(await turnParams(chat)).toMatchObject({
+        approvalPolicy: 'never',
+        sandboxPolicy: { type: 'dangerFullAccess' },
+      });
+    });
+
+    it.each([
+      ['レベル', { type: 'approvalLevel', level: 'ask' }],
+      ['詳細', { type: 'config', key: 'approvalMode', value: 'untrusted' }],
+    ])('制限なしで始めた会話は、%sを変えると制限なしが外れる', async (_name, message) => {
+      const chat = await openChat({ taskConfig: bypassConfig });
+      await chat.post(message);
+      expect(panelOf(chat).taskConfig?.bypassApprovalsAndSandbox).toBe(false);
+      expect(await turnParams(chat)).toMatchObject({
+        approvalPolicy: 'untrusted',
+        sandboxPolicy: { type: 'workspaceWrite' },
+      });
+    });
+
+    it('読み取り専用の会話は、全確認へ変えるときも緩める確認を出す', async () => {
+      const confirm = vi.fn(async () => false);
+      const chat = await openChat({
+        taskConfig: readOnlyConfig,
+        settings: fakeSettingsProvider({ confirmPermissionChange: confirm }),
+      });
+      await chat.post({ type: 'approvalLevel', level: 'ask' });
+      expect(confirm).toHaveBeenCalledWith(readOnlyConfig, 'sandbox', 'workspace-write');
+      expect(panelOf(chat).taskConfig).toEqual(readOnlyConfig);
+
+      confirm.mockResolvedValue(true);
+      await chat.post({ type: 'approvalLevel', level: 'ask' });
+      expect(panelOf(chat).taskConfig).toMatchObject({
+        approvalMode: 'untrusted',
+        sandbox: 'workspace-write',
+      });
+    });
+
+    it.each([
+      ['レベル', { type: 'approvalLevel', level: 'full' }],
+      ['詳細', { type: 'config', key: 'sandbox', value: 'danger-full-access' }],
+    ])('%sの確認を待つ間に設定が変わったら、同意しても反映しない', async (_name, message) => {
+      let agree: (value: boolean) => void = () => undefined;
+      const pending = (): Promise<boolean> => new Promise((resolve) => (agree = resolve));
+      const chat = await openChat({
+        taskConfig: presetConfig,
+        settings: fakeSettingsProvider({
+          confirmCodexFullApproval: pending,
+          confirmPermissionChange: async (_current: unknown, key: string, value: string) =>
+            key === 'sandbox' && value === 'danger-full-access' ? pending() : true,
+        }),
+      });
+      const waiting = chat.post(message);
+      await tick(20);
+      await chat.post({ type: 'approvalLevel', level: 'ask' });
+      agree(true);
+      await waiting;
+      expect(panelOf(chat).taskConfig).toMatchObject({
+        approvalMode: 'untrusted',
+        sandbox: 'workspace-write',
+      });
+    });
+
+    it('分岐先・先頭からの書き直し・クリア後の会話へ、変えた設定を引き継ぐ', async () => {
+      const forked = await openChat({ taskConfig: presetConfig });
+      await forked.post({ type: 'approvalLevel', level: 'ask' });
+      const askConfig = panelOf(forked).taskConfig;
+      expect(askConfig?.approvalMode).toBe('untrusted');
+      const forking = forked.post({ type: 'fork', turnId: 'turn-1' });
+      await answer(forked, 'thread/fork', { thread: { id: 'thread-B' } });
+      await answer(forked, 'thread/resume', { thread: { id: 'thread-B', turns: [] } });
+      await forking;
+      expect(panelOf(forked, 'thread-B').taskConfig).toEqual(askConfig);
+
+      const resent = await openChat({ taskConfig: presetConfig });
+      const resending = resent.post({ type: 'editResend', text: '書き直した指示' });
+      await answer(resent, 'thread/start', { thread: { id: 'thread-B' } });
+      await answer(resent, 'turn/start', {});
+      await resending;
+      expect(panelOf(resent, 'thread-B').taskConfig).toEqual(presetConfig);
+
+      const cleared = await openChat({ taskConfig: presetConfig });
+      const clearing = cleared.manager.clearActive();
+      await tick(20);
+      cleared.connection.resolveFirst('thread/start', { thread: { id: 'thread-B' } });
+      await clearing;
+      expect(panelOf(cleared, 'thread-B').taskConfig).toEqual(presetConfig);
+    });
+
+    it('Codex全体の設定に従う会話の分岐先は、全体の設定に従ったまま', async () => {
+      const chat = await openChat();
+      const forking = chat.post({ type: 'fork', turnId: 'turn-1' });
+      await answer(chat, 'thread/fork', { thread: { id: 'thread-B' } });
+      await answer(chat, 'thread/resume', { thread: { id: 'thread-B', turns: [] } });
+      await forking;
+      expect(panelOf(chat, 'thread-B').taskConfig).toBeUndefined();
+    });
+
+    it('自動で動かす会話は、起動時の値が無ければ欄を空にし、値も引き継がない', async () => {
+      const chat = await openChat();
+      Object.assign(panelOf(chat), { taskManaged: true });
+      const internal = chat.manager as unknown as {
+        settingsSnapshotFor: (entry: unknown) => Record<string, unknown>;
+        inheritedConfigOf: (entry: unknown) => CodexConfig | undefined;
+      };
+      expect(internal.settingsSnapshotFor(panelOf(chat))).toMatchObject({
+        approvalLevel: '',
+        approvalMode: '',
+        sandbox: '',
+        approvalLocked: true,
+      });
+      Object.assign(panelOf(chat), { taskConfig: presetConfig });
+      expect(internal.inheritedConfigOf(panelOf(chat))).toBeUndefined();
+    });
+
+    it.each([
+      ['自動で動かす会話', true],
+      ['人が始めた会話', false],
+    ])('%sから開いた一時質問の承認の固定は、元の会話に合わせる', async (_name, taskManaged) => {
+      const chat = await openChat({ taskConfig: presetConfig });
+      Object.assign(panelOf(chat), { taskManaged });
+      const forked = {
+        thread: { id: 'th-side-1', name: null, turns: [] },
+        approvalPolicy: 'on-request',
+        sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false },
+      };
+      const asking = (
+        chat.manager as unknown as {
+          startSideQuestion: (entry: unknown, question: string) => Promise<void>;
+        }
+      ).startSideQuestion(panelOf(chat), '質問');
+      await answer(chat, 'thread/fork', forked);
+      await tick(20);
+      await chat.manager.simulateWebviewMessage('th-side-1', {
+        type: 'approvalLevel',
+        level: 'ask',
+      });
+      expect(panelOf(chat, 'th-side-1').taskConfig?.approvalMode).toBe(
+        taskManaged ? 'on-request' : 'untrusted',
+      );
+      chat.connection.rejectFirst('turn/start', 'テストの終わり');
+      await asking;
+    });
   });
 });
