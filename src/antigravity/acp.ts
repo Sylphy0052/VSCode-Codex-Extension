@@ -77,6 +77,22 @@ export interface AcpCommand {
 
 export type AcpWrap = (file: string, args: readonly string[]) => AcpCommand;
 
+/**
+ * 2つの組み替えを重ねる。ローカルの会話の起動（`inner`）と、読み取り専用のリポジトリの隔離
+ * （`outer`）は、片方だけでは守りが欠ける（Issue #2768）。`outer`が環境変数を指定しなければ、
+ * `inner`の指定を引き継ぐ。
+ */
+export function nestWraps(
+  inner: AcpWrap | undefined,
+  outer: AcpWrap | undefined,
+): AcpWrap | undefined {
+  if (inner === undefined || outer === undefined) return inner ?? outer;
+  return (file, args) => {
+    const command = inner(file, args);
+    return { ...command, ...outer(command.file, command.args) };
+  };
+}
+
 interface Events {
   update(params: Fields): void;
   question?(params: Fields): Promise<unknown>;

@@ -1015,13 +1015,13 @@ export const ISSUE_COMMENTS_MAX_COUNT = 30;
  * GitLabのnoteを1回で取る件数。システムnote（ラベルの付け替え等）も件数に入るため、
  * `ISSUE_COMMENTS_MAX_COUNT`より多めに取り、除いた後で切る。
  */
-const GITLAB_ISSUE_NOTES_PER_PAGE = 100;
+const GITLAB_2768TES_PER_PAGE = 100;
 /** GitLabのAPIで一覧を1回に取る件数（メンバー一覧）。 */
 const GITLAB_MEMBERS_PER_PAGE = 100;
 /** GitHubのAPIで一覧を1回に取る件数（push権限のある人）。 */
 const GITHUB_COLLABORATORS_PER_PAGE = 100;
 /** GitLabのnoteを辿るページ数の上限。工程を開く前の待ちを抑える。 */
-const GITLAB_ISSUE_NOTES_MAX_PAGES = 3;
+const GITLAB_2768TES_MAX_PAGES = 3;
 /** GitLabでコメントを権限者のものとして扱うアクセスレベルの下限（30 = Developer）。 */
 const GITLAB_PRIVILEGED_ACCESS_LEVEL = 30;
 
@@ -1234,7 +1234,7 @@ async function fetchGitlabPrivilegedUsers(
 /**
  * GitLabのIssueのnoteを新しい順に取り、古い順へ並べ直して返す（Issue #2673）。
  * 権限者のコメントが`ISSUE_COMMENTS_MAX_COUNT`件集まるか、noteが尽きるか、
- * `GITLAB_ISSUE_NOTES_MAX_PAGES`ページに達するまでページを辿る。noteの取得・解釈に失敗したら`undefined`。
+ * `GITLAB_2768TES_MAX_PAGES`ページに達するまでページを辿る。noteの取得・解釈に失敗したら`undefined`。
  * `unverified`は、メンバー一覧で投稿者の権限を確かめきれなかったときだけ`true`。
  * コメントが1件も無ければメンバー一覧は取らず、`unverified`も付けない。
  */
@@ -1246,12 +1246,12 @@ async function fetchGitlabIssueComments(
 ): Promise<{ comments: IssueComment[]; unverified: boolean } | undefined> {
   const newestFirst: Omit<IssueComment, 'privileged'>[] = [];
   let members: { users: ReadonlySet<string>; unverified: boolean } | undefined;
-  for (let page = 1; page <= GITLAB_ISSUE_NOTES_MAX_PAGES; page += 1) {
+  for (let page = 1; page <= GITLAB_2768TES_MAX_PAGES; page += 1) {
     const result = await cli.run(
       'glab',
       [
         'api',
-        `projects/:id/issues/${String(issue)}/notes?sort=desc&order_by=created_at&per_page=${String(GITLAB_ISSUE_NOTES_PER_PAGE)}&page=${String(page)}`,
+        `projects/:id/issues/${String(issue)}/notes?sort=desc&order_by=created_at&per_page=${String(GITLAB_2768TES_PER_PAGE)}&page=${String(page)}`,
       ],
       cwd,
       signal,
@@ -1264,7 +1264,7 @@ async function fetchGitlabIssueComments(
       return undefined;
     }
     newestFirst.push(...parsed.comments);
-    const exhausted = parsed.count < GITLAB_ISSUE_NOTES_PER_PAGE;
+    const exhausted = parsed.count < GITLAB_2768TES_PER_PAGE;
     if (newestFirst.length === 0) {
       if (exhausted) {
         return { comments: [], unverified: false };
