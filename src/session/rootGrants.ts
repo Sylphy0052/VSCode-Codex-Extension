@@ -106,7 +106,11 @@ export function attributeToRoot<T extends { readonly realPath: string }>(
   return best;
 }
 
-function realPathOrParent(p: string, realpath: (p: string) => string): string {
+/** 実パス。存在しないパスは、最も近い既存の親を`realpath`して残りを足す。 */
+export function realPathOrParent(
+  p: string,
+  realpath: (p: string) => string = (target) => fs.realpathSync(target),
+): string {
   const tail: string[] = [];
   let current = p;
   for (;;) {

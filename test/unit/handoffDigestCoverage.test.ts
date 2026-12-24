@@ -181,6 +181,24 @@ describe('createClaudeDigestBuilder', () => {
     expect(b.result()?.editedFiles).toEqual(['/a.ts', '/b.ts', '/n.ipynb']);
   });
 
+  it('失敗した編集のファイルは入れず、別の編集が成功していれば残す（Issue #2785）', () => {
+    const b = createClaudeDigestBuilder();
+    feed(
+      b,
+      claudeToolUse('t1', 'Edit', { file_path: '/denied.ts' }),
+      claudeToolResult('t1', 'Permission denied', true),
+      claudeToolUse('t2', 'Edit', { file_path: '/later-ok.ts' }),
+      claudeToolResult('t2', 'String not found', true),
+      claudeToolUse('t3', 'Edit', { file_path: '/later-ok.ts' }),
+      claudeToolResult('t3', 'ok'),
+      claudeToolUse('t4', 'Edit', { file_path: '/first-ok.ts' }),
+      claudeToolResult('t4', 'ok'),
+      claudeToolUse('t5', 'Edit', { file_path: '/first-ok.ts' }),
+      claudeToolResult('t5', 'String not found', true),
+    );
+    expect(b.result()?.editedFiles).toEqual(['/later-ok.ts', '/first-ok.ts']);
+  });
+
   it('assistantのcontentが配列でない・tool_use以外の要素は無視する', () => {
     const b = createClaudeDigestBuilder();
     feed(
@@ -753,7 +771,8 @@ describe('readHandoffDigest', () => {
       userMessages: ['依頼です'],
       failedTools: [{ tool: 'Edit: /a.ts', error: 'bad' }],
       runningJobs: [],
-      editedFiles: ['/a.ts'],
+      // 失敗した編集は「編集したファイル」に入れない（Issue #2785）
+      editedFiles: [],
     });
   });
 

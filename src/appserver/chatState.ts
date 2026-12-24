@@ -94,6 +94,18 @@ export interface WebSearchResult {
 /** Web検索結果を持たない項目のための空配列。 */
 export const NO_SEARCH_RESULTS: WebSearchResult[] = [];
 
+/** Claude Codeのツールが失敗したときの項目のstatus。Codexは`failed`・`declined`を使う。 */
+export const CLAUDE_FAILED_STATUS = 'エラー';
+
+/** ターン中の編集1回分（Issue #2785）。 */
+export interface TurnEdit {
+  /** 編集を頼んだtool_useのid。 */
+  id: string;
+  path: string;
+  /** 失敗の結果が届いたか。 */
+  failed: boolean;
+}
+
 export interface ChatItem {
   id: string;
   /** app-server の ThreadItem の種類。未知の種類も捨てずに保持する。 */
@@ -247,7 +259,7 @@ const FINISHED_ITEM_STATUSES: ReadonlySet<string> = new Set([
   'declined',
   'interrupted',
   'background',
-  'エラー',
+  CLAUDE_FAILED_STATUS,
 ]);
 
 /**
@@ -1043,8 +1055,14 @@ export interface ChatState {
    * 直前に完了/失敗したターンで編集したファイルパス。
    * Codexは items を turnId で辿って作るため、ここは常に turn/completed・turn/failed 時点で埋める。
    * Claude Codeは tool_use（Edit/Write/NotebookEdit）から都度積み、ターン開始時にリセットする。
+   * 失敗の結果（`is_error`）が届いた編集は除く（Issue #2785）。
    */
   turnEditedFiles: string[];
+  /**
+   * `turnEditedFiles`の元になる、このターンの編集1回ごとの記録（Claude Codeのみ、Issue #2785）。
+   * 同じファイルを何度も編集し、一部だけ失敗したときに、一覧から外してよいかを決めるために持つ。
+   */
+  turnEdits?: readonly TurnEdit[] | undefined;
   /**
    * TODO一覧（Claude Codeのみ）。`TodoWrite` を使わないセッションでは空のまま。
    *

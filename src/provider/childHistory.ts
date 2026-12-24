@@ -5,7 +5,7 @@
  * `thread/read`から作ったもの）を受け取り、載せる項目を選んで末尾からページに切る。
  * 別ウィンドウ・別の版から届いた応答は`readChildHistoryResult`で読み直してから使う。
  */
-import type { ChatItem } from '../appserver/chatState';
+import { CLAUDE_FAILED_STATUS, type ChatItem } from '../appserver/chatState';
 import {
   childHistoryFailure,
   FAILURE_CODES,
@@ -74,14 +74,23 @@ export function isTurnItem(item: ChatItem): boolean {
   return turnPrefixOf(item.kind) !== undefined;
 }
 
-/** ファイル変更の見出し。 */
-export function diffTitleOf(item: Pick<ChatItem, 'diffs'>): string {
-  return item.diffs
+/** 書き込めなかったファイル変更の見出しに付ける印（Issue #2785）。 */
+function failureMarkOf(status: string | undefined): string {
+  if (status === 'declined') {
+    return '（拒否）';
+  }
+  return status === 'failed' || status === CLAUDE_FAILED_STATUS ? '（失敗）' : '';
+}
+
+/** ファイル変更の見出し。失敗した変更は、成功と見分けられるよう先頭に印を付ける。 */
+export function diffTitleOf(item: Pick<ChatItem, 'diffs' | 'status'>): string {
+  const titles = item.diffs
     .map(
       (diff) =>
         `${diff.kind} ${diff.movePath === undefined ? diff.path : `${diff.path} → ${diff.movePath}`}`,
     )
     .join(', ');
+  return `${failureMarkOf(item.status)}${titles}`;
 }
 
 /** ファイル変更の本文。 */

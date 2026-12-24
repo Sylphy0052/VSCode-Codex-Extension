@@ -6,6 +6,7 @@ import {
   capOutput,
   currentTurnIndex,
   failureNoticeText,
+  CLAUDE_FAILED_STATUS,
   isFinishedItemStatus,
   NO_BACKGROUND_TERMINALS,
   NO_TODO_HISTORY,
@@ -16,6 +17,7 @@ import {
   type BackgroundTerminalItem,
   type ChatItem,
   type ChatState,
+  type TurnEdit,
 } from '../appserver/chatState';
 import { readClaudeResultImages } from '../provider/imageRefs';
 import { parseAutocompactReport } from './autocompactText';
@@ -78,6 +80,7 @@ export const initialClaudeState: ChatState = {
   reviewing: false,
   turnResultText: '',
   turnEditedFiles: [],
+  turnEdits: [],
   // Claude Codeは `result` の1イベントで `busy: false` と `turnResultText` を同時に決めるため、
   // Codexのような順序の食い違い（issue #939）は起きない。それでも読み手を共通にするため、
   // 完了の世代はプロバイダを問わず同じ意味で持つ
@@ -140,7 +143,23 @@ function applySystem(state: ChatState, event: Record<string, unknown>): ChatStat
     // 前のターンの成果を次のターンへ持ち越さない
     turnResultText: '',
     turnEditedFiles: [],
+    turnEdits: [],
   };
+}
+
+/** 失敗した編集を除いたパスの一覧。結果がまだ届いていない編集は含める。 */
+function editedFilesOf(edits: readonly TurnEdit[]): string[] {
+  return [...new Set(edits.filter((edit) => !edit.failed).map((edit) => edit.path))];
+}
+
+/** 失敗の結果が届いた編集に印を付ける。該当が無ければ同じ配列を返す。 */
+function markFailedEdits(
+  edits: readonly TurnEdit[],
+  failedIds: ReadonlySet<string>,
+): readonly TurnEdit[] {
+  return edits.some((edit) => failedIds.has(edit.id))
+    ? edits.map((edit) => (failedIds.has(edit.id) ? { ...edit, failed: true } : edit))
+    : edits;
 }
 
 function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatState {
@@ -158,7 +177,7 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
       ? state.completedBlockOffset.count
       : 0;
   let items = state.items;
-  let editedFiles = state.turnEditedFiles;
+  let edits = state.turnEdits ?? [];
   let todos = state.todos;
   let todoHistory = state.todoHistory;
   let autocompactWindow = state.autocompactWindow;
@@ -245,8 +264,10 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
       // Edit/Write/NotebookEdit はファイル編集。作業記録の成果行に使うため集めておく
       if (tool.kind === 'fileChange') {
         const filePath = str(input['file_path']);
-        if (filePath !== '' && !editedFiles.includes(filePath)) {
-          editedFiles = [...editedFiles, filePath];
+        const id = str(part['id']);
+        // 同じ呼び出しが再送されても二重に積まない
+        if (filePath !== '' && !edits.some((edit) => edit.id === id && edit.path === filePath)) {
+          edits = [...edits, { id, path: filePath, failed: false }];
         }
       }
     }
@@ -257,7 +278,6 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
 
   if (
     items === state.items &&
-    editedFiles === state.turnEditedFiles &&
     todos === state.todos &&
     autocompactWindow === state.autocompactWindow &&
     autoCompactLimit === state.autoCompactLimit &&
@@ -271,7 +291,8 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
   return {
     ...state,
     items,
-    turnEditedFiles: editedFiles,
+    turnEditedFiles: editedFilesOf(edits),
+    turnEdits: edits,
     todos,
     todoHistory,
     autocompactWindow,
@@ -396,7 +417,23 @@ function applyUser(received: ChatState, event: Record<string, unknown>): ChatSta
     });
   }
 
-  return items === state.items ? state : { ...state, items };
+  const before = state.turnEdits ?? [];
+  const edits = markFailedEdits(before, failedToolIds(content));
+  if (items === state.items && edits === before) {
+    return state;
+  }
+  return edits === before
+    ? { ...state, items }
+    : { ...state, items, turnEdits: edits, turnEditedFiles: editedFilesOf(edits) };
+}
+
+/** 失敗の結果が届いたツール呼び出しのid。 */
+function failedToolIds(content: readonly Record<string, unknown>[]): ReadonlySet<string> {
+  return new Set(
+    content
+      .filter((part) => str(part['type']) === 'tool_result' && part['is_error'] === true)
+      .map((part) => str(part['tool_use_id'])),
+  );
 }
 
 /**
@@ -601,7 +638,7 @@ function contextFromAssistant(
  * ループ実行を止める判断に使うため、完了と区別して持つ。
  *
  * `result` フィールドにはそのターンのアシスタントの最終応答テキストが入る
- * （作業記録の成果行に使う。`turnEditedFiles` は tool_use から積んだものをそのまま使う）。
+ * （作業記録の成果行に使う。`turnEditedFiles` は tool_use から積み、失敗した編集を除いたものを使う）。
  */
 function applyResult(state: ChatState, event: Record<string, unknown>): ChatState {
   const resultId = str(event['uuid']);
@@ -805,7 +842,7 @@ function applyStatus(state: ChatState, event: Record<string, unknown>): ChatStat
       kind: 'contextCompaction',
       text: str(event['compact_error']) || '理由は判りません',
       detail: '',
-      status: 'エラー',
+      status: CLAUDE_FAILED_STATUS,
       turnId: undefined,
       diffs: [],
       searchResults: [],

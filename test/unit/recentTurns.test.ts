@@ -119,6 +119,23 @@ describe('readTurnPage（Issue #2157）', () => {
     expect(page.start).toBe(15);
   });
 
+  it.each([
+    ['エラー', '（失敗）update a.ts'],
+    ['failed', '（失敗）update a.ts'],
+    ['declined', '（拒否）update a.ts'],
+    ['completed', 'update a.ts'],
+    ['running', 'update a.ts'],
+  ])('statusが%sの変更の見出しは「%s」（Issue #2785）', (status, title) => {
+    const change: ChatItem = {
+      ...item('fileChange', ''),
+      status,
+      diffs: [
+        { path: 'a.ts', kind: 'update', movePath: undefined, diff: '+b', editReplace: undefined },
+      ],
+    };
+    expect(readTurnPage({ items: [change] }, 10).turns[0]?.title).toBe(title);
+  });
+
   it('diffは見出しにファイル、本文にdiffを入れ、ツールの出力は短く切る', () => {
     const change: ChatItem = {
       ...item('fileChange', ''),

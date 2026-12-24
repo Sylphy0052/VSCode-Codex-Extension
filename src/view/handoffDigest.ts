@@ -159,7 +159,8 @@ interface DigestState {
   failedTools: HandoffFailedTool[];
   /** ジョブのID → 表示名。挿入順を保つ。 */
   runningJobs: Map<string, string>;
-  editedFiles: Set<string>;
+  /** 編集の識別子（tool_use id。無ければパス）→ パス。失敗した編集はこの単位で外す。 */
+  edits: Map<string, string>;
 }
 
 function emptyState(): DigestState {
@@ -169,8 +170,17 @@ function emptyState(): DigestState {
     userMessages: [],
     failedTools: [],
     runningJobs: new Map(),
-    editedFiles: new Set(),
+    edits: new Map(),
   };
+}
+
+function editKey(id: string): string {
+  return `id:${id}`;
+}
+
+/** 編集を積む。`id`が無いものは、失敗で外されないようパスごとに持つ。 */
+function addEdit(state: DigestState, path: string, id?: string): void {
+  state.edits.set(id === undefined ? `path:${path}` : editKey(id), path);
 }
 
 function toDigest(state: DigestState): HandoffDigest {
@@ -180,7 +190,7 @@ function toDigest(state: DigestState): HandoffDigest {
     userMessages: [...state.userMessages],
     failedTools: [...state.failedTools],
     runningJobs: [...state.runningJobs.values()].slice(-MAX_RUNNING_JOBS),
-    editedFiles: [...state.editedFiles].slice(-MAX_EDITED_FILES),
+    editedFiles: [...new Set(state.edits.values())].slice(-MAX_EDITED_FILES),
   };
 }
 
@@ -286,7 +296,7 @@ export function createClaudeDigestBuilder(): HandoffDigestBuilder {
       const pathKey = CLAUDE_EDIT_TOOLS[name];
       const path = pathKey !== undefined && isObject(input) ? str(input[pathKey]) : undefined;
       if (path !== undefined && path !== '') {
-        state.editedFiles.add(path);
+        addEdit(state, path, id);
       }
     }
   };
@@ -301,6 +311,10 @@ export function createClaudeDigestBuilder(): HandoffDigestBuilder {
       const label = (id === undefined ? undefined : toolLabels.get(id)) ?? 'tool';
       if (part['is_error'] === true) {
         addFailure(state, label, textOf(part['content']));
+        // 書き込めなかった編集は「編集したファイル」に入れない（Issue #2785）
+        if (id !== undefined) {
+          state.edits.delete(editKey(id));
+        }
       }
       if (
         id !== undefined &&
@@ -373,7 +387,7 @@ export function createClaudeDigestBuilder(): HandoffDigestBuilder {
     const backups = isObject(snapshot) ? snapshot['trackedFileBackups'] : undefined;
     if (isObject(backups)) {
       for (const path of Object.keys(backups)) {
-        state.editedFiles.add(path);
+        addEdit(state, path);
       }
     }
   };
@@ -511,7 +525,7 @@ export function createCodexDigestBuilder(): HandoffDigestBuilder {
       const changes = item['changes'];
       const paths = isObject(changes) ? Object.keys(changes) : [];
       for (const path of paths) {
-        state.editedFiles.add(path);
+        addEdit(state, path);
       }
       if (failed) {
         const stderr = str(item['stderr']) ?? '';
