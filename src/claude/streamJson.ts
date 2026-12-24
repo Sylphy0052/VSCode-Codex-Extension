@@ -216,21 +216,25 @@ function markFailedEdits(
     : edits;
 }
 
-function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatState {
+function applyAssistant(received: ChatState, event: Record<string, unknown>): ChatState {
   const message = rec(event['message']);
   const content = list(message?.['content']);
   const messageId = str(message?.['id']);
   const isChild = isChildEvent(event);
+  // 断片を流さないやり直しでは、`message_start`無しで新しい応答が届く
+  const state = isRetriedReply(received, event) ? dropAbandonedItems(received) : received;
   // 1つのメッセージのブロックが複数の `assistant` イベントへ分かれて届くと、各イベントの
   // content配列は1件だけになり位置が常に0になる。断片側のidはメッセージ内の絶対ブロック
   // 番号（`content_block_delta` の `index`）で作るため、位置をそのまま使うと thinking が
   // 先行したときにidがずれ、完成応答が別項目として並ぶ（issue #1239）。同じメッセージに
   // ついて受け取り済みのブロック数を足して絶対番号へ戻す。全ブロックが1イベントで届く
   // 経路では常に0のままなので、従来と同じidになる
+  const parentToolUseId = str(event['parent_tool_use_id']);
+  const receivedBlocks = isChild
+    ? state.childBlockOffsets?.get(parentToolUseId)
+    : state.completedBlockOffset;
   const blockOffset =
-    messageId !== '' && state.completedBlockOffset?.messageId === messageId
-      ? state.completedBlockOffset.count
-      : 0;
+    messageId !== '' && receivedBlocks?.messageId === messageId ? receivedBlocks.count : 0;
   // やり直しも失敗したときの、切れた本文の出し直し。捨てられた項目の場所へ入れる（Issue #2832）
   const abandoned =
     event['aborted'] === true && !isChild ? abandonedItemIds(state) : new Set<string>();
@@ -306,7 +310,6 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
       const input = rec(part['input']) ?? {};
       const tool = describeTool(name, input);
       // 子（subagent）の中の操作には、起動元のtool_use idを印として付ける（Issue #2424）
-      const parentToolUseId = str(event['parent_tool_use_id']);
       items = upsertToolStart(items, {
         id: str(part['id']),
         kind: tool.kind,
@@ -360,10 +363,15 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
     context,
     // 次のイベントが同じメッセージの続きのブロックだったときに絶対番号を復元するための
     // 受け取り済みブロック数（issue #1239）。message.idが無ければ足し合わせる相手を
-    // 決められないため持たない
+    // 決められないため持たない。
     // 子の会話の行は、本線の応答が流れている間にも届く。本線の状態には触れない（Issue #2832）
     ...(isChild
-      ? {}
+      ? {
+          childBlockOffsets: new Map(state.childBlockOffsets).set(parentToolUseId, {
+            messageId,
+            count: blockOffset + content.length,
+          }),
+        }
       : {
           completedBlockOffset:
             messageId === '' ? undefined : { messageId, count: blockOffset + content.length },
@@ -632,14 +640,8 @@ function applyPartial(state: ChatState, event: Record<string, unknown>): ChatSta
     // メッセージ（`<synthetic>`）は会話のmodelではないので使わない
     const model = str(message?.['model']);
     const isMainModel = model !== '' && model !== '<synthetic>';
-    // やり直しの応答は頭から書き直される。切れた本文はCLIの会話の記録にも残らない
-    const abandoned = abandonedItemIds(state);
     return {
-      ...state,
-      ...(abandoned.size === 0
-        ? {}
-        : { items: state.items.filter((item) => !abandoned.has(item.id)) }),
-      abandonedBlocks: undefined,
+      ...dropAbandonedItems(state),
       streamingMessageId: id === '' ? undefined : id,
       ...(isMainModel
         ? {
@@ -1114,6 +1116,36 @@ function applyAbandonedBlocks(state: ChatState, event: Record<string, unknown>):
   return messageId === '' || fromIndex === undefined
     ? state
     : { ...state, abandonedBlocks: { messageId, fromIndex } };
+}
+
+/**
+ * 切れた応答の途中の項目を消す（Issue #2832）。やり直しの応答は頭から書き直され、切れた本文は
+ * CLIの会話の記録にも残らない。
+ */
+function dropAbandonedItems(state: ChatState): ChatState {
+  if (state.abandonedBlocks === undefined) {
+    return state;
+  }
+  const abandoned = abandonedItemIds(state);
+  return {
+    ...state,
+    items: state.items.filter((item) => !abandoned.has(item.id)),
+    abandonedBlocks: undefined,
+  };
+}
+
+/** 切れた応答の、やり直しの完成応答か。切れた本文の出し直しと、CLIが合成した失敗の文言は除く。 */
+function isRetriedReply(state: ChatState, event: Record<string, unknown>): boolean {
+  const message = rec(event['message']);
+  const messageId = str(message?.['id']);
+  return (
+    state.abandonedBlocks !== undefined &&
+    !isChildEvent(event) &&
+    event['aborted'] !== true &&
+    str(message?.['model']) !== '<synthetic>' &&
+    messageId !== '' &&
+    messageId !== state.abandonedBlocks.messageId
+  );
 }
 
 /** CLIが捨てたブロックの、途中の項目のid。 */

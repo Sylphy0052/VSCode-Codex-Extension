@@ -1646,7 +1646,15 @@ describe('応答が途中で切れたとき（Issue #2832）', () => {
     isReplay: true,
     message: { role: 'user', content: [text(value)] },
   });
-  const apiError = done('synthetic-1', text('API Error: Connection dropped'));
+  const apiError = {
+    type: 'assistant',
+    message: {
+      id: 'synthetic-1',
+      model: '<synthetic>',
+      content: [text('API Error: Connection dropped')],
+    },
+    parent_tool_use_id: null,
+  };
 
   /** 切れるまでの並び。思考が先にあると、切れた本文は1番目のブロックになる。 */
   const cutOff = (withThinking: boolean) => [
@@ -1667,7 +1675,7 @@ describe('応答が途中で切れたとき（Issue #2832）', () => {
 
   const shown = (state: ChatState) =>
     state.items
-      .filter((item) => item.kind !== 'reasoning')
+      .filter((item) => item.kind === 'userMessage' || item.kind === 'agentMessage')
       .map((item) => [item.kind === 'userMessage' ? '利用者' : '応答', item.text]);
   const expectUniqueIds = (state: ChatState) => {
     const ids = state.items.map((item) => item.id);
@@ -1802,6 +1810,95 @@ describe('応答が途中で切れたとき（Issue #2832）', () => {
     const finished = apply([...events, done('msg_a', text('前半後半'))]);
     expect(shown(finished)).toEqual(expected);
     expectUniqueIds(finished);
+  });
+
+  it('切れる前に終わっていた、同じターンの前のメッセージは消さない', () => {
+    const before = [
+      init,
+      start('msg_0'),
+      ...textBlock(0, '調べます'),
+      ...textBlock(1, '続き'),
+      done('msg_0', text('調べます')),
+      done('msg_0', text('続き')),
+      start('msg_a'),
+      ...textBlock(0, '一'),
+      cut('msg_a', 0),
+    ];
+    expect(shown(apply([...before, start('msg_b'), ...textBlock(0, '新')]))).toEqual([
+      ['応答', '調べます'],
+      ['応答', '続き'],
+      ['応答', '新'],
+    ]);
+    expect(
+      shown(apply([...before, done('msg_cut_msg_a', text('一'), { aborted: true }), apiError])),
+    ).toEqual([
+      ['応答', '調べます'],
+      ['応答', '続き'],
+      ['応答', '一'],
+      ['応答', 'API Error: Connection dropped'],
+    ]);
+  });
+
+  it('やり直しの応答が断片無しで届いても、切れた応答を消す', () => {
+    const state = apply([...cutOff(true), done('msg_b', text('一、二、三'))]);
+    expect(shown(state)).toEqual([
+      ['利用者', '数えて'],
+      ['応答', '一、二、三'],
+    ]);
+  });
+
+  it('切れた本文の出し直しが無く失敗の文言だけが届いたら、途中までの応答を残す', () => {
+    expect(shown(apply([...cutOff(true), apiError]))).toEqual([
+      ['利用者', '数えて'],
+      ['応答', '一\n二\n'],
+      ['応答', 'API Error: Connection dropped'],
+    ]);
+  });
+
+  it.each([
+    ['範囲が無い', {}],
+    ['メッセージのidが無い', { abandoned_blocks: { from_block_index: 0 } }],
+    ['番号が無い', { abandoned_blocks: { api_message_id: 'msg_a' } }],
+    [
+      '子の会話の行',
+      {
+        abandoned_blocks: { api_message_id: 'msg_a', from_block_index: 0 },
+        parent_tool_use_id: 'agent1',
+      },
+    ],
+  ])('捨てた範囲を決められない知らせでは、何も消さない（%s）', (_label, extra) => {
+    const state = apply([
+      init,
+      start('msg_a'),
+      ...textBlock(0, '一'),
+      streamed({ type: 'message_stop' }, extra),
+      start('msg_b'),
+      ...textBlock(0, '二'),
+    ]);
+    expect(shown(state)).toEqual([
+      ['応答', '一'],
+      ['応答', '二'],
+    ]);
+  });
+
+  it('子の会話の本文が、ブロックごとに分かれて交互に届いても上書きしない', () => {
+    const agent = (id: string) => ({ parent_tool_use_id: id });
+    const state = apply([
+      init,
+      done('c1', text('子1の前半'), agent('agent1')),
+      done('c2', text('子2の前半'), agent('agent2')),
+      done('m1', text('本線')),
+      done('c1', text('子1の後半'), agent('agent1')),
+      done('c2', text('子2の後半'), agent('agent2')),
+    ]);
+    expect(shown(state).map(([, value]) => value)).toEqual([
+      '子1の前半',
+      '子2の前半',
+      '本線',
+      '子1の後半',
+      '子2の後半',
+    ]);
+    expectUniqueIds(state);
   });
 
   it('子の会話のやり直しで、本線の切れた応答を消さない', () => {
