@@ -81,6 +81,8 @@ async function isDirectory(target: string): Promise<boolean> {
 export interface MissionControlLauncherDeps {
   resolveRepo: McRepoResolver;
   globalState: vscode.Memento;
+  /** VS Codeでいま開いているフォルダー（ワークスペースの並び順）。 */
+  openFolders(): string[];
   /** 開いているセッションのcwd（全ウィンドウ）。 */
   sessionCwds(): Array<string | undefined>;
   /** 履歴に出るセッションのcwd（新しい順）。 */
@@ -257,7 +259,12 @@ export function createMissionControlLauncher(deps: MissionControlLauncherDeps): 
         deps.log.warn(`Mission Control: 履歴から起動先の候補を読めませんでした: ${String(e)}`);
       }
       return buildLaunchRepos(
-        { recent: recent(), sessionCwds: defined(deps.sessionCwds()), historyCwds: history },
+        {
+          openFolders: deps.openFolders(),
+          recent: recent(),
+          sessionCwds: defined(deps.sessionCwds()),
+          historyCwds: history,
+        },
         deps.resolveRepo,
         isDirectory,
       );

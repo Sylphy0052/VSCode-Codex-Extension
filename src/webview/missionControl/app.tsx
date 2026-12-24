@@ -3402,6 +3402,7 @@ function SessionDetail(props: {
 /** 起動先の候補の出どころ（選択肢の見出し）。 */
 const LAUNCH_SOURCE_LABELS: Record<McLaunchRepo['source'], string> = {
   picked: '選んだフォルダ',
+  workspace: '開いているフォルダ',
   recent: '最近使った',
   session: '開いているセッション',
   history: '履歴',
@@ -3656,7 +3657,7 @@ function LaunchDialog(props: {
       );
     });
   };
-  const groups = (['picked', 'recent', 'session', 'history'] as const)
+  const groups = (['picked', 'workspace', 'recent', 'session', 'history'] as const)
     .map((source) => ({ source, repos: list.filter((repo) => repo.source === source) }))
     .filter((group) => group.repos.length > 0);
 
