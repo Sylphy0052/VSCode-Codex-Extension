@@ -1913,6 +1913,106 @@ describe('応答が途中で切れたとき（Issue #2832）', () => {
   });
 });
 
+describe('モデルの呼び出しのやり直し中の注記（Issue #2834）', () => {
+  const init = { type: 'system', subtype: 'init', session_id: ID };
+  const retry = (attempt: number, extra: Record<string, unknown> = {}) => ({
+    type: 'system',
+    subtype: 'api_retry',
+    attempt,
+    max_retries: 10,
+    retry_delay_ms: 531,
+    error_status: null,
+    error: 'unknown',
+    ...extra,
+  });
+  const notices = (events: Record<string, unknown>[]) =>
+    apply(events)
+      .items.filter((item) => item.kind === 'settingsChanged')
+      .map((item) => item.detail);
+  const partial = (inner: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    type: 'stream_event',
+    event: inner,
+    ...extra,
+  });
+
+  it('やり直しが続いても注記は1つで、回数と待ち時間が最新になる', () => {
+    expect(notices([init, retry(1)])).toEqual([
+      'モデルの呼び出しをやり直している（1/10回目、約1秒待って再試行）。待てない場合は中断ボタンで止める',
+    ]);
+    expect(notices([init, retry(1), retry(2, { retry_delay_ms: 39_300 })])).toEqual([
+      'モデルの呼び出しをやり直している（2/10回目、約39秒待って再試行）。待てない場合は中断ボタンで止める',
+    ]);
+  });
+
+  it('HTTPの状態が届いたら添え、欠けた値は書かない', () => {
+    expect(notices([init, retry(1, { error_status: 529, retry_delay_ms: 2000 })])).toEqual([
+      'モデルの呼び出しをやり直している（1/10回目、HTTP 529、約2秒待って再試行）。待てない場合は中断ボタンで止める',
+    ]);
+    expect(notices([init, retry(3, { max_retries: undefined, retry_delay_ms: 100 })])).toEqual([
+      'モデルの呼び出しをやり直している（3回目、約1秒待って再試行）。待てない場合は中断ボタンで止める',
+    ]);
+    expect(notices([init, { type: 'system', subtype: 'api_retry' }])).toEqual([
+      'モデルの呼び出しをやり直している。待てない場合は中断ボタンで止める',
+    ]);
+  });
+
+  it.each([
+    ['新しい応答の始まり', partial({ type: 'message_start', message: { id: 'm1' } })],
+    [
+      '道具の呼び出しの始まり',
+      partial({
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id: 't1', name: 'Bash', input: {} },
+      }),
+    ],
+    [
+      '完成した応答',
+      { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'はい' }] } },
+    ],
+    ['ターンの終わり', { type: 'result', subtype: 'success', result: '' }],
+  ])('%sで注記が消える', (_label, event) => {
+    expect(notices([init, retry(1), event])).toEqual([]);
+  });
+
+  it.each([
+    ['子の会話の応答', { type: 'assistant', parent_tool_use_id: 'agent1', message: { id: 'c1' } }],
+    ['圧縮の終わり', { type: 'system', subtype: 'compact_boundary', uuid: 'b1' }],
+  ])('%sでも注記が消える', (_label, event) => {
+    expect(notices([init, retry(1), event])).toEqual([]);
+  });
+
+  it.each([
+    ['状態の通知', { type: 'system', subtype: 'status', status: 'requesting' }],
+    ['hookの開始', { type: 'system', subtype: 'hook_started' }],
+    ['上限の通知', { type: 'rate_limit_event', rate_limit_info: {} }],
+    [
+      '道具の結果',
+      {
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+      },
+    ],
+    [
+      'CLIが差し込んだ行',
+      {
+        type: 'user',
+        isSynthetic: true,
+        message: { content: [{ type: 'text', text: 'Resume directly.' }] },
+      },
+    ],
+  ])('モデルの応答ではない行（%s）では、注記を残す', (_label, event) => {
+    expect(notices([init, retry(1), event])).toHaveLength(1);
+  });
+
+  it('応答中でなければ注記を出さない', () => {
+    expect(notices([retry(1)])).toEqual([]);
+    expect(notices([init, { type: 'result', subtype: 'success', result: '' }, retry(1)])).toEqual(
+      [],
+    );
+  });
+});
+
 describe('TODO一覧（TodoWrite）', () => {
   it('TodoWriteのtool_useを専用一覧にし、会話の項目には積まない', () => {
     const state = apply([

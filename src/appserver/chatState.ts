@@ -2017,7 +2017,7 @@ export function applyEvent(
     : next;
 }
 
-/** 再接続中・無応答の注記の項目id。会話（ChatState）ごとに1つだけ持つ。 */
+/** 再接続中・無応答・やり直し中（Claude Code）の注記の項目id。会話（ChatState）ごとに1つだけ持つ。 */
 export const RECONNECT_NOTICE_ID = 'reconnecting';
 
 export function hasReconnectNotice(state: ChatState): boolean {
