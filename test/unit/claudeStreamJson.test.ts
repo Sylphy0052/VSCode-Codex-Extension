@@ -1592,6 +1592,327 @@ describe('applyStreamEvent', () => {
   });
 });
 
+describe('応答が途中で切れたとき（Issue #2832）', () => {
+  const init = { type: 'system', subtype: 'init', session_id: ID };
+  const streamed = (inner: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    type: 'stream_event',
+    event: inner,
+    parent_tool_use_id: null,
+    ...extra,
+  });
+  const start = (id: string) =>
+    streamed({ type: 'message_start', message: { id, role: 'assistant', content: [] } });
+  const textBlock = (index: number, ...texts: string[]) => [
+    streamed({ type: 'content_block_start', index, content_block: { type: 'text', text: '' } }),
+    ...texts.map((text) =>
+      streamed({ type: 'content_block_delta', index, delta: { type: 'text_delta', text } }),
+    ),
+  ];
+  const thinkingBlock = (index: number, thinking: string) => [
+    streamed({
+      type: 'content_block_start',
+      index,
+      content_block: { type: 'thinking', thinking: '' },
+    }),
+    streamed({
+      type: 'content_block_delta',
+      index,
+      delta: { type: 'thinking_delta', thinking },
+    }),
+  ];
+  const done = (
+    id: string,
+    part: Record<string, unknown>,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    type: 'assistant',
+    message: { id, role: 'assistant', content: [part] },
+    parent_tool_use_id: null,
+    ...extra,
+  });
+  const text = (value: string) => ({ type: 'text', text: value });
+  const thought = (value: string) => ({ type: 'thinking', thinking: value });
+  /** 応答が切れたときの`message_stop`。`from`番目のブロックから捨てたと知らせる。 */
+  const cut = (id: string, from: number) =>
+    streamed(
+      { type: 'message_stop' },
+      { api_message_id: id, abandoned_blocks: { api_message_id: id, from_block_index: from } },
+    );
+  const retry = (attempt: number) => ({ type: 'system', subtype: 'api_retry', attempt });
+  const result = (uuid: string) => ({ type: 'result', subtype: 'success', uuid, result: '' });
+  const ask = (uuid: string, value: string) => ({
+    type: 'user',
+    uuid,
+    isReplay: true,
+    message: { role: 'user', content: [text(value)] },
+  });
+  const apiError = {
+    type: 'assistant',
+    message: {
+      id: 'synthetic-1',
+      model: '<synthetic>',
+      content: [text('API Error: Connection dropped')],
+    },
+    parent_tool_use_id: null,
+  };
+
+  /** 切れるまでの並び。思考が先にあると、切れた本文は1番目のブロックになる。 */
+  const cutOff = (withThinking: boolean) => [
+    init,
+    ask('u1', '数えて'),
+    start('msg_a'),
+    ...(withThinking ? [...thinkingBlock(0, '考える'), done('msg_a', thought('考える'))] : []),
+    ...textBlock(withThinking ? 1 : 0, '一\n', '二\n'),
+    cut('msg_a', withThinking ? 1 : 0),
+    retry(1),
+  ];
+  const failed = (withThinking: boolean) => [
+    ...cutOff(withThinking),
+    done('msg_cut_msg_a', text('一\n二\n'), { aborted: true }),
+    apiError,
+    result('r1'),
+  ];
+
+  const shown = (state: ChatState) =>
+    state.items
+      .filter((item) => item.kind === 'userMessage' || item.kind === 'agentMessage')
+      .map((item) => [item.kind === 'userMessage' ? '利用者' : '応答', item.text]);
+  const expectUniqueIds = (state: ChatState) => {
+    const ids = state.items.map((item) => item.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  };
+
+  for (const withThinking of [true, false]) {
+    const label = withThinking ? '思考あり' : '思考なし';
+
+    it(`やり直しが失敗すると、途中までの応答を1回だけ残す（${label}）`, () => {
+      const state = apply(failed(withThinking));
+      expect(shown(state)).toEqual([
+        ['利用者', '数えて'],
+        ['応答', '一\n二\n'],
+        ['応答', 'API Error: Connection dropped'],
+      ]);
+      expect(state.items.some((item) => item.id === 'msg_cut_msg_a:text:0')).toBe(true);
+      expectUniqueIds(state);
+    });
+
+    it(`やり直しを待つ間は、途中までの応答を残す（${label}）`, () => {
+      expect(shown(apply(cutOff(withThinking)))).toEqual([
+        ['利用者', '数えて'],
+        ['応答', '一\n二\n'],
+      ]);
+    });
+
+    it(`やり直しが始まると、切れた応答を消して新しい応答だけを出す（${label}）`, () => {
+      const events = [...cutOff(withThinking), start('msg_b'), ...textBlock(0, '一', '、二')];
+      const streaming = apply(events);
+      expect(shown(streaming)).toEqual([
+        ['利用者', '数えて'],
+        ['応答', '一、二'],
+      ]);
+      expectUniqueIds(streaming);
+      // 切れる前に完成していた思考は残す
+      expect(streaming.items.filter((item) => item.kind === 'reasoning')).toHaveLength(
+        withThinking ? 1 : 0,
+      );
+
+      const finished = apply([...events, done('msg_b', text('一、二、三')), result('r1')]);
+      expect(shown(finished)).toEqual([
+        ['利用者', '数えて'],
+        ['応答', '一、二、三'],
+      ]);
+    });
+  }
+
+  it('思考の途中で切れて失敗すると、本文を思考の項目へ入れない', () => {
+    const state = apply([
+      init,
+      start('msg_a'),
+      ...thinkingBlock(0, '考えかけ'),
+      cut('msg_a', 0),
+      done('msg_cut_msg_a', text('本文'), { aborted: true }),
+    ]);
+    expect(state.items.map((item) => [item.kind, item.text])).toEqual([
+      ['reasoning', '考えかけ'],
+      ['agentMessage', '本文'],
+    ]);
+  });
+
+  it('失敗した後の応答は、その質問の下に入る', () => {
+    const state = apply([
+      ...failed(true),
+      init,
+      ask('u2', '1+1は?'),
+      start('msg_c'),
+      ...thinkingBlock(0, '足す'),
+      done('msg_c', thought('足す')),
+      ...textBlock(1, '2'),
+      done('msg_c', text('2')),
+      result('r2'),
+    ]);
+    expect(shown(state).slice(-2)).toEqual([
+      ['利用者', '1+1は?'],
+      ['応答', '2'],
+    ]);
+    expect(shown(state)).toHaveLength(5);
+    expectUniqueIds(state);
+  });
+
+  it('切れたままresultが届かずに次のターンが始まっても、途中までの応答を消さない', () => {
+    const state = apply([
+      ...cutOff(true),
+      init,
+      ask('u2', '続けて'),
+      start('msg_c'),
+      ...textBlock(0, '三'),
+    ]);
+    expect(shown(state)).toEqual([
+      ['利用者', '数えて'],
+      ['応答', '一\n二\n'],
+      ['利用者', '続けて'],
+      ['応答', '三'],
+    ]);
+  });
+
+  it('切れたままresultで終わったら、同じ会話の後の応答が始まっても消さない', () => {
+    const state = apply([...cutOff(true), result('r1'), start('msg_c'), ...textBlock(0, '三')]);
+    expect(shown(state).slice(1)).toEqual([
+      ['応答', '一\n二\n'],
+      ['応答', '三'],
+    ]);
+  });
+
+  it('本線の応答の途中に子の会話の行が届いても、本線の本文は1つの項目のまま続く', () => {
+    const child = { parent_tool_use_id: 'agent1' };
+    const events = [
+      init,
+      start('msg_a'),
+      ...thinkingBlock(0, '考える'),
+      done('msg_a', thought('考える')),
+      ...textBlock(1, '前半'),
+      done('msg_child', text('子の本文'), child),
+      streamed({ type: 'message_start', message: { id: 'msg_child2' } }, child),
+      streamed(
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '子の断片' } },
+        child,
+      ),
+      streamed({
+        type: 'content_block_delta',
+        index: 1,
+        delta: { type: 'text_delta', text: '後半' },
+      }),
+    ];
+    const expected = [
+      ['応答', '前半後半'],
+      ['応答', '子の本文'],
+    ];
+    expect(shown(apply(events))).toEqual(expected);
+    const finished = apply([...events, done('msg_a', text('前半後半'))]);
+    expect(shown(finished)).toEqual(expected);
+    expectUniqueIds(finished);
+  });
+
+  it('切れる前に終わっていた、同じターンの前のメッセージは消さない', () => {
+    const before = [
+      init,
+      start('msg_0'),
+      ...textBlock(0, '調べます'),
+      ...textBlock(1, '続き'),
+      done('msg_0', text('調べます')),
+      done('msg_0', text('続き')),
+      start('msg_a'),
+      ...textBlock(0, '一'),
+      cut('msg_a', 0),
+    ];
+    expect(shown(apply([...before, start('msg_b'), ...textBlock(0, '新')]))).toEqual([
+      ['応答', '調べます'],
+      ['応答', '続き'],
+      ['応答', '新'],
+    ]);
+    expect(
+      shown(apply([...before, done('msg_cut_msg_a', text('一'), { aborted: true }), apiError])),
+    ).toEqual([
+      ['応答', '調べます'],
+      ['応答', '続き'],
+      ['応答', '一'],
+      ['応答', 'API Error: Connection dropped'],
+    ]);
+  });
+
+  it('やり直しの応答が断片無しで届いても、切れた応答を消す', () => {
+    const state = apply([...cutOff(true), done('msg_b', text('一、二、三'))]);
+    expect(shown(state)).toEqual([
+      ['利用者', '数えて'],
+      ['応答', '一、二、三'],
+    ]);
+  });
+
+  it('切れた本文の出し直しが無く失敗の文言だけが届いたら、途中までの応答を残す', () => {
+    expect(shown(apply([...cutOff(true), apiError]))).toEqual([
+      ['利用者', '数えて'],
+      ['応答', '一\n二\n'],
+      ['応答', 'API Error: Connection dropped'],
+    ]);
+  });
+
+  it.each([
+    ['範囲が無い', {}],
+    ['メッセージのidが無い', { abandoned_blocks: { from_block_index: 0 } }],
+    ['番号が無い', { abandoned_blocks: { api_message_id: 'msg_a' } }],
+    [
+      '子の会話の行',
+      {
+        abandoned_blocks: { api_message_id: 'msg_a', from_block_index: 0 },
+        parent_tool_use_id: 'agent1',
+      },
+    ],
+  ])('捨てた範囲を決められない知らせでは、何も消さない（%s）', (_label, extra) => {
+    const state = apply([
+      init,
+      start('msg_a'),
+      ...textBlock(0, '一'),
+      streamed({ type: 'message_stop' }, extra),
+      start('msg_b'),
+      ...textBlock(0, '二'),
+    ]);
+    expect(shown(state)).toEqual([
+      ['応答', '一'],
+      ['応答', '二'],
+    ]);
+  });
+
+  it('子の会話の本文が、ブロックごとに分かれて交互に届いても上書きしない', () => {
+    const agent = (id: string) => ({ parent_tool_use_id: id });
+    const state = apply([
+      init,
+      done('c1', text('子1の前半'), agent('agent1')),
+      done('c2', text('子2の前半'), agent('agent2')),
+      done('m1', text('本線')),
+      done('c1', text('子1の後半'), agent('agent1')),
+      done('c2', text('子2の後半'), agent('agent2')),
+    ]);
+    expect(shown(state).map(([, value]) => value)).toEqual([
+      '子1の前半',
+      '子2の前半',
+      '本線',
+      '子1の後半',
+      '子2の後半',
+    ]);
+    expectUniqueIds(state);
+  });
+
+  it('子の会話のやり直しで、本線の切れた応答を消さない', () => {
+    const state = apply([
+      ...cutOff(true),
+      streamed(
+        { type: 'message_start', message: { id: 'msg_child' } },
+        { parent_tool_use_id: 'agent1' },
+      ),
+    ]);
+    expect(shown(state)).toContainEqual(['応答', '一\n二\n']);
+  });
+});
+
 describe('TODO一覧（TodoWrite）', () => {
   it('TodoWriteのtool_useを専用一覧にし、会話の項目には積まない', () => {
     const state = apply([
