@@ -1167,8 +1167,39 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         input().dispatchEvent(event);
       };
       const attached = () => doc.querySelectorAll('[data-attachment]').length;
+      const press = (key: string): void => {
+        (doc.activeElement ?? doc.body).dispatchEvent(
+          new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+        );
+      };
+      const palette = async (query: string): Promise<void> => {
+        input().blur();
+        press(':');
+        await tick();
+        const search = doc.querySelector(
+          '[aria-label="コマンドパレット"] input',
+        ) as HTMLInputElement;
+        search.value = query;
+        search.dispatchEvent(new window.Event('input', { bubbles: true }));
+        await tick();
+        press('Enter');
+        await tick();
+      };
       await select('s1');
-      return { doc, input, select, write, submit, pick, paste, sends, reply, attached, alert };
+      return {
+        doc,
+        input,
+        select,
+        write,
+        submit,
+        pick,
+        paste,
+        sends,
+        reply,
+        attached,
+        alert,
+        palette,
+      };
     }
 
     it('書きかけの文と添付が、それぞれ元の会話にだけ戻る', async () => {
@@ -1358,6 +1389,30 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
       await answer({ paths: ['src/a.ts'] });
       await t.reply(0, { ok: false, error: '引用を外しました', citationDraft: '外した文' });
       expect(t.input().value).toMatch(/^外した文 .*src\/a\.ts/u);
+    });
+
+    it('前と同じ理由の失敗でも、ファイルを選んでいる間に届いたら消さない', async () => {
+      const t = await openTwo();
+      await t.write('送る文');
+      await t.submit();
+      await t.reply(0, { ok: false, error: '会話が見つかりません' });
+      const answer = await t.pick();
+      expect(t.alert()).toBeUndefined();
+      await t.submit();
+      await t.reply(1, { ok: false, error: '会話が見つかりません' });
+      await answer({ attachments: [image] });
+      expect(t.alert()).toBe('会話が見つかりません');
+    });
+
+    it('スラッシュコマンドの注意は、会話を移って戻ると出さない', async () => {
+      const t = await openTwo();
+      await t.write('書きかけ');
+      await t.palette('スラッシュコマンド');
+      expect(t.alert()).toBe('スラッシュコマンドは指示欄が空のときだけ使えます');
+      await t.select('s2');
+      await t.select('s1');
+      expect(t.input().value).toBe('書きかけ');
+      expect(t.alert()).toBeUndefined();
     });
 
     it('ファイルを選んでいる間に届いた送信の失敗の理由を、選び終えても消さない', async () => {

@@ -285,7 +285,9 @@ export function Composer(props: {
   };
 
   const attach = (): void => {
-    const errorBefore = error;
+    // 前の理由は選び始めるときに消す。選び終えてから消すと、その間に届いた送信の失敗まで消える
+    setHint(undefined);
+    setError(undefined);
     void bridge.pickAttachments(session.cwdFull).then((result) => {
       if (!result.ok) {
         report(result.error ?? '添付を選べませんでした');
@@ -306,10 +308,6 @@ export function Composer(props: {
       }
       if (result.message !== undefined) {
         report(result.message);
-      } else if (composerDraft.latest().error === errorBefore) {
-        // 選んでいる間に届いた送信の失敗は消さない
-        setHint(undefined);
-        setError(undefined);
       }
       inputRef.current?.focus();
     });
