@@ -48,7 +48,7 @@ Antigravityの「旧版で合格」の行には、クラウドのモデルで確
 
 順5を確かめ直す途中で、別の不具合が2件見つかりました。どちらも[条件から外してよい原因](verify-2441.md#条件から外す部分)に当たらないため、公開前に直します。#2800は直し、残りは#2801の1件です。
 
-- [#2800](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2800)（v2026.1224.35で修正）: Claude Codeがファイルの一部を編集した差分に、レビューの指摘を付けられませんでした。直した後に、その差分でF132（C）を確かめ直し、合格しました
+- [#2800](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2800)（v2026.1224.36で修正）: Claude Codeがファイルの一部を編集した差分に、レビューの指摘を付けられませんでした。直した後に、その差分でF132（C）を確かめ直し、合格しました
 - [#2801](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2801): Claude CodeとCodexの長い会話でタブを閉じると、本文検索の対象が直近の64,000字だけになり、そのことが画面に出ません。直した後に、F007（C・X）として確かめます
 
 順3の途中で見つけた不具合は7件で、すべて直しました。最後に残っていた[#2776](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2776)は、v2026.1224.26で直っています。
