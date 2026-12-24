@@ -2045,6 +2045,9 @@ describe('モデルの呼び出しのやり直し中の注記（Issue #2834）',
     expect(notices([init, retry(1, { error_status: 529, retry_delay_ms: 2000 })])).toEqual([
       'モデルの呼び出しをやり直している（1/10回目、HTTP 529、約2秒待って再試行）。待てない場合は中断ボタンで止める',
     ]);
+    expect(notices([init, retry(3, { max_retries: undefined, retry_delay_ms: 100 })])).toEqual([
+      'モデルの呼び出しをやり直している（3回目、約1秒待って再試行）。待てない場合は中断ボタンで止める',
+    ]);
     expect(notices([init, { type: 'system', subtype: 'api_retry' }])).toEqual([
       'モデルの呼び出しをやり直している。待てない場合は中断ボタンで止める',
     ]);
@@ -2069,21 +2072,34 @@ describe('モデルの呼び出しのやり直し中の注記（Issue #2834）',
     expect(notices([init, retry(1), event])).toEqual([]);
   });
 
-  it('子の会話の行では、注記を出しも消しもしない', () => {
-    const child = { parent_tool_use_id: 'agent1' };
-    expect(notices([init, retry(1, child)])).toEqual([]);
-    expect(
-      notices([
-        init,
-        retry(1),
-        partial({ type: 'message_start', message: { id: 'c1' } }, child),
-        {
-          type: 'assistant',
-          message: { id: 'c1', content: [{ type: 'text', text: '子' }] },
-          ...child,
-        },
-      ]),
-    ).toHaveLength(1);
+  it.each([
+    ['子の会話の応答', { type: 'assistant', parent_tool_use_id: 'agent1', message: { id: 'c1' } }],
+    ['圧縮の終わり', { type: 'system', subtype: 'compact_boundary', uuid: 'b1' }],
+  ])('%sでも注記が消える', (_label, event) => {
+    expect(notices([init, retry(1), event])).toEqual([]);
+  });
+
+  it.each([
+    ['状態の通知', { type: 'system', subtype: 'status', status: 'requesting' }],
+    ['hookの開始', { type: 'system', subtype: 'hook_started' }],
+    ['上限の通知', { type: 'rate_limit_event', rate_limit_info: {} }],
+    [
+      '道具の結果',
+      {
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+      },
+    ],
+    [
+      'CLIが差し込んだ行',
+      {
+        type: 'user',
+        isSynthetic: true,
+        message: { content: [{ type: 'text', text: 'Resume directly.' }] },
+      },
+    ],
+  ])('モデルの応答ではない行（%s）では、注記を残す', (_label, event) => {
+    expect(notices([init, retry(1), event])).toHaveLength(1);
   });
 
   it('応答中でなければ注記を出さない', () => {

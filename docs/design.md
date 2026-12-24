@@ -10569,8 +10569,11 @@ Claude Codeの応答の途中で通信が切れると、流れていた途中の
 Claude CodeのCLIは、モデルの呼び出しに失敗すると、待ち時間を延ばしながら最大10回やり直す。通信が切れたままだと、失敗と決まるまで約3分かかり、その間は応答の行が届かない。やり直しのたびに届く`system`の`api_retry`（`attempt`・`max_retries`・`retry_delay_ms`・`error_status`）を読み、何回目か・待ち時間・止め方を会話の注記に出す。
 
 - 注記は、Codexの再接続中の注記と同じid（`RECONNECT_NOTICE_ID`）で上書きする。会話に出るのは1つだけで、終わった後には残さない
-- 消すのは2か所。本線の応答が進んだとき（`stream_event`・`assistant`・`result`）は`applyStreamEvent`の外側で、応答中でなくなったときは`ClaudeStreamSession.update()`で消す。中断ではCLIが`result`を返さないことがあり、前者だけでは注記が残る
-- 応答中でないときと、子の会話（`parent_tool_use_id`が付く行）の`api_retry`では出さない。子の会話の応答が進んでも、本線の注記は消さない
+- 消すのは2か所。モデルの応答が進んだとき（`stream_event`・`assistant`・`result`・`compact_boundary`）は`applyStreamEvent`の外側で、応答中でなくなったときは`ClaudeStreamSession.update()`で消す。中断ではCLIが`result`を返さないことがあり、前者だけでは注記が残る
+- 取り込み待ちの指示があると、中断しても応答中のままになる。このときは`interrupt()`で消す
+- 応答中でないときは出さない
+- `api_retry`の行には`parent_tool_use_id`の欄が無く、子の会話（subagent）のやり直しかどうかを見分けられない（子のやり直しが流れるかは未実測）。そこで、子の会話の行でも注記を消す。本線がまだやり直していれば、次の`api_retry`でまた出る
+- 中断の後にも、応答の断片と、切れた本文の出し直し（`aborted: true`の`assistant`）が届く（実測）。`ClaudeStreamSession`は、中断の結果を待つ間、応答の行では応答中へ戻さない。戻すと、続く`result`を中断ではなく失敗とみなし、「応答が失敗した」を出す
 - 値が欠けていれば、その部分を文から省く
 
 ### 14.130 hookの差し戻しと別のセッションからの連絡（Issue #2833）
