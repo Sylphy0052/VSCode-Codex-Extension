@@ -1,8 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect as connectSocket, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import vm from 'node:vm';
 
@@ -26,7 +30,11 @@ interface ServerModule {
   proof(key: string, text: string): string;
 }
 interface HostModule {
-  attach(options: Record<string, unknown>): { ready: Promise<unknown>; dispose(): void };
+  attach(options: Record<string, unknown>): {
+    ready: Promise<unknown>;
+    show(): Promise<unknown>;
+    dispose(): void;
+  };
 }
 const load = async <T>(name: string): Promise<T> =>
   (await import(`../../webapp/${name}.js`)) as unknown as T;
@@ -42,6 +50,37 @@ function freePort(): Promise<number> {
       const { port } = probe.address() as { port: number };
       probe.close(() => resolve(port));
     });
+  });
+}
+
+// 同時に動かすテストどうしで同じポートを取り合わないよう、探索用のソケットをすべて開いたまま番号を控える
+async function freePorts(count: number): Promise<number[]> {
+  const probes = Array.from({ length: count }, () => createNetServer());
+  try {
+    return await Promise.all(
+      probes.map(
+        (probe) =>
+          new Promise<number>((resolve, reject) => {
+            probe.once('error', reject);
+            probe.listen(0, '127.0.0.1', () => resolve((probe.address() as { port: number }).port));
+          }),
+      ),
+    );
+  } finally {
+    await Promise.all(
+      probes.map((probe) => new Promise<void>((resolve) => probe.close(() => resolve()))),
+    );
+  }
+}
+
+function listening(port: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const socket = connectSocket({ host: '127.0.0.1', port });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
   });
 }
 
@@ -270,16 +309,6 @@ describe('地球儀ボタンのURL（#2553）', () => {
 });
 
 describe('配信担当の引き継ぎ（#2571）', () => {
-  const listening = (port: number) =>
-    new Promise<boolean>((resolve) => {
-      const socket = connectSocket({ host: '127.0.0.1', port });
-      socket.once('connect', () => {
-        socket.destroy();
-        resolve(true);
-      });
-      socket.once('error', () => resolve(false));
-    });
-
   it('ブラウザーの起動が終わらなくても、待機側は配信担当の終了後に引き継ぐ', async () => {
     const { attach } = await load<HostModule>('host');
     const port = await freePort();
@@ -303,6 +332,289 @@ describe('配信担当の引き継ぎ（#2571）', () => {
     } finally {
       owner.dispose();
       standby?.dispose();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  }, 15000);
+});
+
+// 別のウィンドウ（別の拡張ホスト）の代わりに、開く操作をした配信担当を動かすスクリプト。
+// 引数は順に、host.jsのURL・ポート・保存先。
+const OWNER_SCRIPT = `
+  const [, url, port, storage] = process.argv;
+  const { attach } = await import(url);
+  const host = attach({
+    port: Number(port),
+    storage,
+    openBrowser: async () => true,
+    warn: (message) => console.error(message),
+    manual: true,
+    passive: true,
+  });
+  await host.ready;
+  console.log('ready');
+`;
+
+describe.concurrent('開く操作まで起動しない（#2829）', () => {
+  // 待機の確認の間隔（webapp/host.jsのRECHECK_MS、4秒）を1回またぐ長さ
+  const PAST_RECHECK_MS = 4600;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const ticketOf = (storage: string, port: number) => join(storage, `mission-web-${port}.key`);
+  const members = (storage: string, port: number) =>
+    readdirSync(storage).filter((name) => name.startsWith(`mission-web-${port}.member-`));
+
+  // このdescribeのテストは同時に動き、開く操作まで待ち受けないものもある。
+  // 1つずつ空きを探すと同じポートに当たりうるので、まとめて確保してから配る。
+  let ports: Promise<number[]> | undefined;
+  let taken = 0;
+  async function nextPort(): Promise<number> {
+    ports ??= freePorts(8);
+    const port = (await ports)[taken++];
+    if (port === undefined) throw new Error('確保したポートが足りない');
+    return port;
+  }
+
+  // 開く操作をしていないウィンドウ（設定`webAutoStart`がオフ）を1つ用意する
+  async function prepare() {
+    const { attach } = await load<HostModule>('host');
+    const port = await nextPort();
+    const storage = mkdtempSync(join(tmpdir(), 'mc-on-demand-'));
+    const openBrowser = vi.fn(async () => true);
+    const warn = vi.fn();
+    const log = vi.fn();
+    return {
+      port,
+      storage,
+      openBrowser,
+      warn,
+      log,
+      open: (target = storage) =>
+        attach({ port, storage: target, openBrowser, warn, log, passive: true }),
+    };
+  }
+
+  // 参加記録の生存判定はPIDで行うので、強制終了は別のプロセスでしか再現できない
+  async function spawnOwner(port: number, storage: string): Promise<ChildProcess> {
+    const url = pathToFileURL(join(__dirname, '../../webapp/host.js')).href;
+    const child = spawn(
+      process.execPath,
+      ['--input-type=module', '-e', OWNER_SCRIPT, url, String(port), storage],
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      child.stdout?.once('data', () => resolve());
+      child.once('error', reject);
+      child.once('exit', (code, signal) =>
+        reject(new Error('配信担当のプロセスが準備の前に終了した: ' + String(code ?? signal))),
+      );
+    });
+    return child;
+  }
+
+  async function kill(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill('SIGKILL');
+    await exited;
+  }
+
+  // 待機側と同じ照合（/health）で、ポートの配信担当が`ticket`の鍵を持つことを確かめ、その識別子を返す
+  async function ownerOf(port: number, ticket: string): Promise<string> {
+    const { proof, webAddress } = await load<ServerModule>('server');
+    const nonce = randomBytes(16).toString('hex');
+    const response = await fetch(webAddress(port).origin + '/health?nonce=' + nonce);
+    const instance = response.headers.get('X-Mission-Instance') ?? '';
+    expect(await response.json()).toBe(proof(ticket, 'owner:' + instance + ':' + nonce));
+    return instance;
+  }
+
+  it('起動しただけでは、確認を重ねても待ち受けず、ブラウザーを開かず、保存先に何も作らない', async () => {
+    const { port, storage, openBrowser, warn, log, open } = await prepare();
+    const host = open();
+    try {
+      await host.ready;
+      await sleep(PAST_RECHECK_MS);
+      expect(await listening(port)).toBe(false);
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(readdirSync(storage)).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('ウィンドウがすべて無くなった後は、鍵と参加記録が残っていても、開く操作まで起動しない', async () => {
+    const { port, storage, openBrowser, warn, log, open } = await prepare();
+    let host: ReturnType<HostModule['attach']> | undefined;
+    try {
+      // 前の世代を別のプロセスで始めて強制終了する。鍵と、そのプロセスの参加記録が保存先に残る
+      await kill(await spawnOwner(port, storage));
+      const left = readdirSync(storage).sort();
+      expect(left).toContain(`mission-web-${port}.key`);
+      expect(members(storage, port)).toHaveLength(1);
+      host = open();
+      await host.ready;
+      expect(await listening(port)).toBe(false);
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(readdirSync(storage).sort()).toEqual(left);
+      await host.show();
+      expect(await listening(port)).toBe(true);
+      expect(openBrowser).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      host?.dispose();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('開く操作で初めて起動し、ブラウザーを1回開く。もう一度の開く操作は、同じ鍵のまま開き直す', async () => {
+    const { port, storage, openBrowser, warn, open } = await prepare();
+    const host = open();
+    try {
+      await host.ready;
+      expect(await listening(port)).toBe(false);
+      await host.show();
+      expect(await listening(port)).toBe(true);
+      expect(openBrowser).toHaveBeenCalledTimes(1);
+      const ticket = readFileSync(ticketOf(storage, port), 'utf8');
+      await host.show();
+      expect(openBrowser).toHaveBeenCalledTimes(2);
+      expect(readFileSync(ticketOf(storage, port), 'utf8')).toBe(ticket);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  });
+
+  it('起動時の確認と同時に開く操作をしても、取りこぼさずに起動する', async () => {
+    const { port, storage, openBrowser, warn, open } = await prepare();
+    const host = open();
+    try {
+      // `ready`を待たずに押す（拡張の読み込みの直後や、4秒ごとの確認の直後に当たる）
+      await host.show();
+      expect(await listening(port)).toBe(true);
+      expect(openBrowser).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  });
+
+  it('動いているWebUIが無いときに開く操作が失敗したら、警告を出し、ポートが空いても自分からは起動せず、参加記録を残さない', async () => {
+    const { port, storage, openBrowser, warn, open } = await prepare();
+    // 別のアプリがポートを使っている
+    const occupant = createNetServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => occupant.listen(port, '127.0.0.1', resolve));
+    const host = open();
+    try {
+      await host.show();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(readdirSync(storage)).toEqual([]);
+      await new Promise<void>((resolve) => occupant.close(() => resolve()));
+      await sleep(PAST_RECHECK_MS);
+      expect(await listening(port)).toBe(false);
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(readdirSync(storage)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      // 押し直せば起動する
+      await host.show();
+      expect(await listening(port)).toBe(true);
+      expect(openBrowser).toHaveBeenCalledTimes(1);
+    } finally {
+      host.dispose();
+      occupant.close();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  it('別のプロセスが始めた配信に、ブラウザーを開かずに待機で加わり、強制終了の後に同じ鍵で引き継ぐ', async () => {
+    const { port, storage, openBrowser, warn, open } = await prepare();
+    const host = open();
+    let other: ChildProcess | undefined;
+    try {
+      await host.ready;
+      other = await spawnOwner(port, storage);
+      const ticket = readFileSync(ticketOf(storage, port), 'utf8');
+      const first = await ownerOf(port, ticket);
+      // 次の確認（4秒以内）で、このプロセスの参加記録ができる
+      await vi.waitFor(
+        () =>
+          expect(
+            members(storage, port).filter((name) => name.includes(`.${process.pid}.`)),
+          ).toHaveLength(1),
+        { timeout: 8000, interval: 200 },
+      );
+      expect(openBrowser).not.toHaveBeenCalled();
+      // 強制終了では終了処理が走らず、配信担当の参加記録が残る。待機側はPIDの生存で見分ける
+      await kill(other);
+      await vi.waitFor(async () => expect(await ownerOf(port, ticket)).not.toBe(first), {
+        timeout: 10000,
+        interval: 200,
+      });
+      expect(readFileSync(ticketOf(storage, port), 'utf8')).toBe(ticket);
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      if (other) await kill(other);
+      rmSync(storage, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it('動いているWebUIがあるのに開く操作が失敗したら、警告を1回出し、待機として加わり続ける', async () => {
+    const { proof } = await load<ServerModule>('server');
+    const { port, storage, openBrowser, warn, open } = await prepare();
+    // 鍵と生きた参加者はあるが、ポートの相手が照合に応えない（配信担当が応答しない）状態を作る。
+    // 参加記録の名前は`webapp/host.js`の書式に合わせる。合っていなければ、下の「加わり直す」が通らない
+    const ticket = hex('e', 64);
+    const alive = `mission-web-${port}.member-${proof(ticket, 'standby').slice(0, 32)}.${process.pid}.other-window`;
+    writeFileSync(ticketOf(storage, port), ticket, { mode: 0o600 });
+    writeFileSync(join(storage, alive), '');
+    const silent = createNetServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => silent.listen(port, '127.0.0.1', resolve));
+    const host = open();
+    try {
+      await host.show();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(members(storage, port)).toEqual([alive]);
+      // 次の確認で加わり直し、その確認が失敗しても参加をやめない
+      await vi.waitFor(() => expect(members(storage, port)).toHaveLength(2), {
+        timeout: 8000,
+        interval: 200,
+      });
+      await sleep(2500);
+      expect(members(storage, port)).toHaveLength(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(openBrowser).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      silent.close();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  it('待機の確認で保存先を読めないときは、警告せずにログへ1回だけ書き、開く操作をしたときに警告する', async () => {
+    const { port, storage, openBrowser, warn, log, open } = await prepare();
+    // 保存先の場所に通常のファイルがあり、鍵を読めない
+    const broken = join(storage, 'not-a-directory');
+    writeFileSync(broken, '');
+    const host = open(broken);
+    try {
+      await host.ready;
+      await sleep(PAST_RECHECK_MS);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+      await host.show();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(await listening(port)).toBe(false);
+    } finally {
+      host.dispose();
       rmSync(storage, { recursive: true, force: true });
     }
   }, 15000);
