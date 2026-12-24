@@ -1719,6 +1719,24 @@ describe('設定の変更とapprovalLevel', () => {
     expect(calls[1]?.config.permissionMode).toBe('');
   });
 
+  it.each([
+    ['default', 'ask'],
+    ['acceptEdits', ''],
+    ['dontAsk', ''],
+  ])('CLIが承認方法を%sと返した会話の承認レベルは「%s」（Issue #2760）', async (mode, expected) => {
+    const { sessions } = stubStartCapturing();
+    const manager = createManager();
+    const id = await openSession(manager);
+    vi.spyOn(sessions[0] as ClaudeStreamSession, 'getState').mockReturnValue({
+      ...(sessions[0] as ClaudeStreamSession).getState(),
+      permissionMode: mode,
+    });
+
+    const result = await manager.controlSessionAsync(id, { kind: 'sessionSettings' });
+
+    expect(result.settings?.approvalLevel).toBe(expected);
+  });
+
   it('休止中に既定へ戻すと、次の送信の再開から効くことを知らせる（Issue #1890）', async () => {
     const { sessions } = stubStartCapturing();
     stubSetters();
