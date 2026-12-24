@@ -302,7 +302,7 @@ export function makeServer(
         req.headers.host !== host &&
         /^mc-[a-f0-9]{32}\.localhost(:\d+)?$/.test(req.headers.host)
       ) {
-        const error = 'VS CodeのMission Controlで地球儀ボタンを押してWebUIを開き直してください。';
+        const error = 'VS Codeのステータスバーの「WebUI」を押して、WebUIを開き直してください。';
         if (req.url === '/') {
           return res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end(error);
         }

@@ -84,4 +84,16 @@ describe('メニューとコマンド定義の整合性（issue #237）', () => 
     });
     expect(iconOf('agent.workflows.team')).toBe('$(organization)');
   });
+
+  it('「要対応」Viewのタイトルアイコンから、Mission ControlのWebUIを開ける（Issue #2829）', () => {
+    const attention = titleMenus.filter((m) => m.when === 'view == agent.attention');
+    const web = attention.find((m) => m.command === 'agent.missionControl.openWeb');
+
+    expect(web?.group).toBe('navigation@2');
+    // アイコンが無いコマンドは、タイトルバーでは文字だけのボタンになる
+    expect(iconOf('agent.missionControl.openWeb')).toBe('$(globe)');
+    // 「Mission Controlを開く」と並び順を取り合わない
+    const groups = attention.map((m) => m.group);
+    expect(new Set(groups).size).toBe(groups.length);
+  });
 });

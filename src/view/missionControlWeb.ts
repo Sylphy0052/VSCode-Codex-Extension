@@ -79,10 +79,30 @@ export async function promptNoteDockToken(
   }
 }
 
+/** WebUIを開くコマンド。`package.json`にも同じidがある */
+export const OPEN_WEB_COMMAND = 'agent.missionControl.openWeb';
+
+/**
+ * WebUIを開く入口をステータスバーへ出す（Issue #2829）。WebUIは開く操作まで起動しないので、
+ * Mission Controlのパネルもサイドバーも開いていないウィンドウから押せる場所に置く。
+ * 使用量の項目（`usageStatusBar.ts`の優先度100・99）の右隣に並ぶ。
+ */
+export function createWebStatusBarItem(): vscode.StatusBarItem {
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98);
+  item.name = 'Mission ControlのWebUI';
+  item.text = '$(globe) WebUI';
+  item.tooltip = 'Mission ControlのWebUIをブラウザーで開く';
+  item.command = OPEN_WEB_COMMAND;
+  item.show();
+  return item;
+}
+
 interface Host {
   attach(options: {
     port: number;
     manual: boolean;
+    /** 開く操作まで自分からは配信を始めず、ほかのウィンドウが始めた配信にだけ加わる（Issue #2829） */
+    passive: boolean;
     storage: string;
     control: (raw: unknown) => Promise<unknown>;
     missionControl?:
@@ -95,6 +115,8 @@ interface Host {
     notedock: () => Promise<NoteDockEnv>;
     openBrowser: (url: string) => Thenable<boolean>;
     warn: (message: string) => void;
+    /** 画面に出さず、拡張のログだけへ書く */
+    log: (message: string) => void;
   }): vscode.Disposable & {
     show(): Promise<void>;
     ready: Promise<unknown>;
@@ -182,6 +204,8 @@ export function registerMissionControlWeb(
 ): void {
   const config = vscode.workspace.getConfiguration('agent.missionControl');
   const port = config.get<number>('webPort', 4317);
+  // 既定（オフ）では、開く操作（ステータスバー・地球儀ボタン・コマンド）まで配信を始めない（Issue #2829）
+  const autoStart = config.get<boolean>('webAutoStart', false);
   let disposed = false;
   let active: ReturnType<Host['attach']> | undefined;
   let loading: Promise<void> | undefined;
@@ -190,6 +214,9 @@ export function registerMissionControlWeb(
     log.warn(message);
     void vscode.window.showWarningMessage(message);
   };
+  const logOnly = (message: string) => log.warn(message);
+  // 失敗の知らせ先。開く操作（`requested`）も自動起動も無いときの失敗は、頼まれていない警告になるのでログだけに残す
+  const reportTo = (requested: boolean) => (requested || autoStart ? warn : logOnly);
   const control = async (raw: unknown) => {
     if (!vscode.workspace.isTrusted || disposed) return WEB_CONTROL_DENIED;
     const checked = checkWebControl(raw, sessions());
@@ -203,7 +230,7 @@ export function registerMissionControlWeb(
       return;
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      warn('agent.missionControl.webPortに1〜65535を指定してください。');
+      reportTo(manual)('agent.missionControl.webPortに1〜65535を指定してください。');
       return;
     }
     if (active) return manual ? active.show() : undefined;
@@ -216,6 +243,7 @@ export function registerMissionControlWeb(
       active = host.attach({
         port,
         manual: showOnLoad,
+        passive: !autoStart,
         storage: context.globalStorageUri.fsPath,
         control,
         missionControl: openMissionControl && {
@@ -238,11 +266,14 @@ export function registerMissionControlWeb(
             process.env,
           ),
         warn,
+        log: logOnly,
         openBrowser: (address) => vscode.env.openExternal(vscode.Uri.parse(address)),
       });
       await active.ready;
     })()
-      .catch(() => warn('WebUIを読み込めません。拡張のインストールを確認してください。'))
+      .catch(() =>
+        reportTo(showOnLoad)('WebUIを読み込めません。拡張のインストールを確認してください。'),
+      )
       .finally(() => {
         loading = undefined;
         showOnLoad = false;
@@ -256,15 +287,15 @@ export function registerMissionControlWeb(
         active?.dispose();
       },
     },
-    vscode.commands.registerCommand('agent.missionControl.openWeb', () => start(true)),
+    vscode.commands.registerCommand(OPEN_WEB_COMMAND, () => start(true)),
     vscode.commands.registerCommand('agent.missionControl.setNoteDockToken', () =>
       promptNoteDockToken(context.secrets),
     ),
+    createWebStatusBarItem(),
   );
-  if (
-    context.extensionMode !== vscode.ExtensionMode.Test &&
-    config.get<boolean>('webAutoStart', true)
-  ) {
+  // 設定がオフでも読み込む。開く操作をしていないウィンドウも、ほかのウィンドウが始めた配信の
+  // 待機には加わり、配信担当が閉じたら引き継ぐ（自分からは始めない）
+  if (context.extensionMode !== vscode.ExtensionMode.Test) {
     void start(false);
     context.subscriptions.push(
       vscode.workspace.onDidGrantWorkspaceTrust(() => {

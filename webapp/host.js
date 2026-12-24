@@ -27,7 +27,11 @@ export function attach({
   notedock,
   openBrowser,
   warn,
+  // 画面に出さない記録の口。渡されなければ`warn`へ出す。
+  log = warn,
   manual = false,
+  // trueなら、開く操作（`show()`か`manual`）まで自分からは配信を始めない（Issue #2829）。
+  passive = false,
 }) {
   const origin = webAddress(port).origin;
   const ticket = join(storage, 'mission-web-' + port + '.key');
@@ -38,6 +42,8 @@ export function attach({
   let timer;
   let inFlight;
   let warned = false;
+  // 待機の確認の失敗のうち、ログへ書いた原因（`error.code`）
+  const noted = new Set();
   let showRequested = false;
   let membership;
 
@@ -127,20 +133,37 @@ export function attach({
     server = undefined;
   }
 
-  function joinGeneration() {
-    mkdirSync(storage, { recursive: true, mode: 0o700 });
-    let previous;
+  // 公開済みの鍵を読む。無いとき・形が違うときはundefined。
+  function published() {
     try {
       const stat = lstatSync(ticket);
       if (stat.isFile() && stat.size === 64) {
         const value = readFileSync(ticket, 'utf8');
-        if (/^[a-f0-9]{64}$/.test(value)) previous = value;
+        if (/^[a-f0-9]{64}$/.test(value)) return value;
       }
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
+    return undefined;
+  }
+
+  function joinGeneration() {
+    mkdirSync(storage, { recursive: true, mode: 0o700 });
+    const previous = published();
     if (previous && hasMember(previous)) registerMember(previous);
     else registerMember(undefined, previous);
+  }
+
+  // 開く操作をしていないウィンドウ（`passive`）は、自分からは配信を始めない（Issue #2829）。
+  // 別のウィンドウが始めた世代が生きている間だけ参加者になり、以後は今までの待機と同じ経路で引き継ぐ。
+  // trueを返す間は、鍵も参加記録も作らず、ポートも確保しない。
+  function standingBy() {
+    if (!passive || showRequested || key) return false;
+    const current = published();
+    if (!current || !hasMember(current)) return true;
+    // ここで鍵を決める。`acquire`が新しい世代を作る経路（ブラウザーを開く経路）へ入らない。
+    registerMember(current);
+    return false;
   }
 
   async function acquire(retry = true) {
@@ -219,7 +242,7 @@ export function attach({
     }
   }
 
-  // 地球儀ボタンのたびに、1回限り・60秒の合言葉を配信担当へ登録し、URLの`#`へ付ける（Issue #2553）。
+  // 開く操作（ステータスバーの「WebUI」や地球儀ボタン）のたびに、1回限り・60秒の合言葉を配信担当へ登録し、URLの`#`へ付ける（Issue #2553）。
   // 配信担当が自分でも別ウィンドウでも、同じ内部経路（ループバック）で登録する。平文は渡さない。
   async function issuePassphrase(value) {
     const phrase = randomBytes(32).toString('hex');
@@ -251,7 +274,7 @@ export function attach({
       // 登録の失敗（開いているタブの上限、配信担当の交代など）は、ブラウザーの問題と分けて案内する。
       if (!disposed)
         warn(
-          'WebUIの接続用の合言葉を登録できませんでした。しばらくしてから、Mission Controlの地球儀ボタンで再試行してください。',
+          'WebUIの接続用の合言葉を登録できませんでした。しばらくしてから、ステータスバーの「WebUI」を押して再試行してください。',
         );
       return;
     }
@@ -265,19 +288,54 @@ export function attach({
         // 起動関数の例外も、VS Codeが開けなかった場合と同じ手順で案内する。
       }
       if (!disposed)
-        warn('ブラウザーを開けませんでした。Mission Controlの地球儀ボタンから再試行してください。');
+        warn('ブラウザーを開けませんでした。ステータスバーの「WebUI」を押して再試行してください。');
     })();
+  }
+
+  function recheckLater() {
+    if (!disposed) timer = setTimeout(() => ensure(false), RECHECK_MS);
   }
 
   function ensure(manual) {
     showRequested ||= manual;
     if (inFlight) return inFlight;
     clearTimeout(timer);
+    // 待機だけの確認は同期で済ませ、`inFlight`に載せない。確認の直後に届いた開く操作を取りこぼさないため。
+    try {
+      if (standingBy()) {
+        recheckLater();
+        return Promise.resolve();
+      }
+    } catch (error) {
+      // 開く操作をしていないウィンドウの確認の失敗は、頼まれていない警告にしない。
+      // 原因（`code`）ごとに1回だけ書く。確認のたびに書くと、直らない間は4秒ごとにログが増える。
+      const code = String(error?.code ?? '不明');
+      if (!disposed && !noted.has(code))
+        log('WebUIの待機の状態を確認できません。拡張の保存先を確認してください。（' + code + '）');
+      noted.add(code);
+      recheckLater();
+      return Promise.resolve();
+    }
+    // この`acquire`を始める前から、世代に加わっているか。失敗したときに、今回の開く操作が作った参加と区別する。
+    const joined = Boolean(key);
+    let left = false;
     inFlight = acquire()
       .then((value) => {
         if (value && showRequested) return reveal(value);
       })
       .catch(() => {
+        // 開く操作に失敗した`passive`のウィンドウは、その操作で作った参加記録と鍵を捨て、待機の確認へ戻る。
+        // 残した記録や鍵を足がかりに、あとから自分だけで配信を始めないようにする。
+        // 前から世代に加わっていたウィンドウは抜けない。抜けると、次の確認までに配信担当が
+        // 閉じたとき、引き継ぐウィンドウがいなくなる。そのウィンドウは、開く操作をする前と同じく、
+        // 配信担当がいなくなった後も引き継ぎを試み続ける。
+        if (passive && showRequested && !server && !joined) {
+          leave();
+          key = undefined;
+          left = true;
+        }
+        // 待機に加わった後の失敗（引き継げないなど）は、押していないウィンドウでも1回だけ警告する。
+        // WebUIを使っている間の異常で、ポートを別のプロセスに取られた場合も含むため、ログだけにしない。
         if (!disposed && (!warned || showRequested))
           warn(
             'WebUIを起動できません。ポート' + port + 'の使用状況と拡張の保存先を確認してください。',
@@ -287,7 +345,9 @@ export function attach({
       .finally(() => {
         showRequested = false;
         inFlight = undefined;
-        if (!disposed) timer = setTimeout(() => ensure(false), RECHECK_MS);
+        // 抜けた直後は、4秒待たずに待機の確認をやり直す。動いているWebUIがあれば、すぐ待機に加わり直す。
+        if (left && !disposed) ensure(false);
+        else recheckLater();
       });
     return inFlight;
   }
