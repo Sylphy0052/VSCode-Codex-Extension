@@ -25,6 +25,7 @@ import { DEFAULT_CHAT_SKIN, skinBodyClass, type ChatSkin } from './skin';
 import { AttachmentBox, dropRejectionReason } from '../provider/attachments';
 import { buildImageReply } from '../provider/imageRefs';
 import { FileMentionCatalog, filterFiles } from '../provider/fileMentions';
+import { addedLineRanges, type LineRange } from '../util/addedLineRanges';
 import { computeDiffContents, planDiffActions } from '../util/diffRestore';
 import {
   resolveWithinWorkspace,
@@ -879,7 +880,7 @@ export async function handleOpenDiffEditor(
     original: beforeDoc.uri,
     modified: afterUri,
     after: computed.after,
-    changedLineRanges: changedLineRanges(diff, computed.after),
+    changedLineRanges: changedLineRanges(diff, computed.before, computed.after),
   };
 }
 
@@ -890,17 +891,21 @@ export interface OpenedReviewDiff {
   modified: vscode.Uri;
   /** Diffを開いた時点の変更後本文。送信前に完全一致を検査する。 */
   after: string;
-  changedLineRanges: readonly { start: number; end: number }[];
+  changedLineRanges: readonly LineRange[];
 }
 
-/** unified diffの`+`行だけを変更後側の行番号へ写す。削除だけのハンクは対象にしない。 */
-function changedLineRanges(
-  diff: FileDiff,
-  after: string,
-): readonly { start: number; end: number }[] {
+/**
+ * unified diffの`+`行だけを変更後側の行番号へ写す。削除だけのハンクは対象にしない。
+ * Claude CodeのEdit・Write由来の差分（`editReplace`）は、行番号の元になるハンク見出しを
+ * 持たないため、変更前後の全文を比べて求める（issue #2800）。
+ */
+function changedLineRanges(diff: FileDiff, before: string, after: string): readonly LineRange[] {
   if (diff.kind === 'add') {
     const last = Math.max(0, after.split('\n').length - 1);
     return [{ start: 0, end: last }];
+  }
+  if (diff.editReplace !== undefined) {
+    return addedLineRanges(before, after);
   }
   const ranges: Array<{ start: number; end: number }> = [];
   let currentLine: number | undefined;

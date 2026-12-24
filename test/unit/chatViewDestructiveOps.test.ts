@@ -824,6 +824,27 @@ describe('handleOpenDiffEditor（issue #359: 差分見出しの「差分を開�
     expect(__mock.executedCommands).toEqual(['vscode.diff']);
     expect(__mock.messages.warnings).toHaveLength(0);
   });
+
+  it('ハンク見出しの無いEditの差分でも、変更した行だけを指摘の対象にする（issue #2800）', async () => {
+    const fs = new FakeFs('a\nkeep\nnew\nz');
+    const diff = updateDiff({
+      diff: '-keep\n-old\n+keep\n+new',
+      editReplace: { oldString: 'keep\nold', newString: 'keep\nnew' },
+    });
+
+    const opened = await handleOpenDiffEditor(fs, [itemWithDiff(diff)], 'item-1', 0, workspaceRoot);
+
+    expect(opened?.changedLineRanges).toEqual([{ start: 2, end: 2 }]);
+  });
+
+  it('ハンク見出しのある差分は、見出しの行番号から指摘の対象を求める', async () => {
+    const fs = new FakeFs('a\nnew\nz');
+    const diff = updateDiff({ diff: '@@ -1,3 +1,3 @@\n a\n-old\n+new\n z' });
+
+    const opened = await handleOpenDiffEditor(fs, [itemWithDiff(diff)], 'item-1', 0, workspaceRoot);
+
+    expect(opened?.changedLineRanges).toEqual([{ start: 1, end: 1 }]);
+  });
 });
 
 describe('postImageData（issue #359: 会話に出てきた画像だけを返す）', () => {
