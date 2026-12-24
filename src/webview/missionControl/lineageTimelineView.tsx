@@ -292,7 +292,7 @@ export function LineageTimelineView(props: {
   chat: string | undefined;
   focus: LineageFocus;
   items: readonly McHistoryItem[];
-  /** 履歴の一覧から省いた件数。Codexの分岐元は一覧の行から引くため、省いた行の関係は出ない。 */
+  /** 履歴の一覧から省いた件数。CLIが残した分岐元は一覧の行から引くため、省いた行の関係は出ない。 */
   omitted: number;
   saved: TimelineViewState | undefined;
   onSelect: (ref: string, state: TimelineViewState) => void;

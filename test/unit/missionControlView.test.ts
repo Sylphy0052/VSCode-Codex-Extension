@@ -347,7 +347,12 @@ describe('MissionControlViewManager（Issue #2136）', () => {
       archived: false,
     });
     const antigravityForks = vi.fn(async () => ({
-      parentOf: new Map([['c', 'p']]),
+      // gとその親は一覧に無い
+      parentOf: new Map([
+        ['c', 'p'],
+        ['p', 'g'],
+        ['g', 'root'],
+      ]),
       unread: true,
     }));
     const view = new MissionControlViewManager(
@@ -385,12 +390,16 @@ describe('MissionControlViewManager（Issue #2136）', () => {
       expect(reply(3)).toMatchObject({
         ok: true,
         lineage: {
-          edges: [{ parent: 'antigravity:p', child: 'antigravity:c', kind: 'fork' }],
+          edges: [
+            { parent: 'antigravity:g', child: 'antigravity:p', kind: 'fork' },
+            { parent: 'antigravity:p', child: 'antigravity:c', kind: 'fork' },
+            { parent: 'antigravity:root', child: 'antigravity:g', kind: 'fork' },
+          ],
           forksUnread: true,
         },
       }),
     );
-    expect(antigravityForks).toHaveBeenCalledWith(['p', 'c']);
+    expect(antigravityForks).toHaveBeenCalledWith(['p', 'p', 'c']);
     view.dispose();
   });
 

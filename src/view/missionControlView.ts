@@ -1077,7 +1077,6 @@ export class MissionControlViewManager implements vscode.Disposable {
       });
   }
 
-  /** 期日付きのTodoの一覧・追加・編集・完了・削除（Issue #2180）。 */
   /**
    * 会話の系列をたどる。Antigravityの会話では、拡張機能の外で作られた分岐も出すため、一覧にある
    * 会話の分岐元をCLIの記録から補う（Issue #2721）。CLIをまたぐ関係は無いので、ほかでは読まない。
@@ -1088,19 +1087,22 @@ export class MissionControlViewManager implements vscode.Disposable {
     if (!ref.startsWith('antigravity:') || port.antigravityForks === undefined) {
       return collectLineage(ref, { relations, items });
     }
-    const { parentOf, unread } = await port.antigravityForks(
-      items.flatMap((item) => (item.provider === 'antigravity' ? [item.threadId] : [])),
-    );
+    // 選んだ会話が一覧に無いこともある（「未解決」の会話から開いたとき）
+    const { parentOf, unread } = await port.antigravityForks([
+      ref.slice('antigravity:'.length),
+      ...items.flatMap((item) => (item.provider === 'antigravity' ? [item.threadId] : [])),
+    ]);
     const lineage = await collectLineage(ref, {
       relations,
-      items: items.map((item) => {
-        const parent = item.provider === 'antigravity' ? parentOf.get(item.threadId) : undefined;
-        return parent === undefined ? item : { ...item, forkedFrom: parent };
-      }),
+      items,
+      forkParents: new Map(
+        [...parentOf].map(([child, parent]) => [`antigravity:${child}`, `antigravity:${parent}`]),
+      ),
     });
     return lineage && { ...lineage, forksUnread: unread };
   }
 
+  /** 期日付きのTodoの一覧・追加・編集・完了・削除（Issue #2180）。 */
   private async handleTodos(
     store: TodoStore | undefined,
     message: Record<string, unknown>,

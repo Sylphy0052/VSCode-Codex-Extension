@@ -384,7 +384,7 @@ export function setForkLinkSink(sink: typeof forkSink): void {
   forkSink = sink;
 }
 
-/** 分岐先の会話ができたことを知らせる。記録の失敗で分岐を止めない。 */
+/** 分岐先の会話ができた（最初の応答が届いた）ことを知らせる。記録の失敗で分岐を止めない。 */
 export function reportForkLink(
   provider: SessionLinkProvider,
   parentThreadId: string,

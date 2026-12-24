@@ -590,7 +590,7 @@ export function HistoryDialog(props: {
   // 系列の年表（Issue #2742）。年表で選んだ会話へ一覧の選択を移す
   const lineage = useLineageNav();
   useEffect(() => {
-    // 開いたときに1回だけ。Codexの分岐元は履歴の一覧から引くため、一覧が届いてから開く
+    // 開いたときに1回だけ。CLIが残した分岐元は履歴の一覧から引くため、一覧が届いてから開く
     if (props.initialLineage === undefined || state.status !== 'ok') return;
     lineage.open(props.initialLineage.ref, props.initialLineage.focus);
   }, [state.status]);

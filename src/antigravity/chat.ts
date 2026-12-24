@@ -1163,6 +1163,24 @@ class Chat implements ActiveComposerTarget {
       firstPrompt: this.firstPrompt,
       updatedAt: Date.now(),
     });
+    this.noteFork(this.sessionId);
+  }
+  private forkNoted = false;
+  /**
+   * この会話を分岐で開いたなら、分岐元を1回だけ残す（Issue #2721）。履歴に載らない会話は系列で
+   * 「未解決」になるため、履歴へ書き留めるときに合わせる。
+   */
+  private noteFork(sessionId: string): void {
+    const { source } = this;
+    const parent =
+      source.kind === 'fork'
+        ? source.sessionId
+        : source.kind === 'new'
+          ? source.branchedFrom
+          : undefined;
+    if (this.forkNoted || parent === undefined) return;
+    this.forkNoted = true;
+    reportForkLink('antigravity', parent, sessionId);
   }
   private noteAnswered(): void {
     if (this.answered) return;
@@ -2900,14 +2918,6 @@ class Chat implements ActiveComposerTarget {
     if (receiving) await this.prepareTakeover(state, acp);
     if (this.abort.signal.aborted) return;
     this.live = true;
-    // 分岐の入口はどれもここを通る。始められなかった分岐は残さない（Issue #2721）
-    const parent =
-      source.kind === 'fork'
-        ? source.sessionId
-        : source.kind === 'new'
-          ? source.branchedFrom
-          : undefined;
-    if (parent !== undefined) reportForkLink('antigravity', parent, id);
     // 履歴にあった編集は記録しない。ここで記録器に今の項目を見せておく
     this.observeCheckpoints();
     this.manager.onSessionsChanged?.();

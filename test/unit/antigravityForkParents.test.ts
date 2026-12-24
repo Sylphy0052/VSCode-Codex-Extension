@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseForkParent, readForkParents } from '../../src/antigravity/forkParents';
 
@@ -42,6 +42,82 @@ describe('Antigravityの分岐元の読み取り（Issue #2721）', () => {
     expect(await readForkParents(['child', 'root'], dir)).toEqual({
       parentOf: new Map([['child', PARENT]]),
       unread: false,
+    });
+  });
+
+  it('見つけた親も続けて読み、循環していても終わる', async () => {
+    save('child', [[0, reference(PARENT)]]);
+    save(PARENT, [[0, reference(ANCESTOR)]]);
+    save(ANCESTOR, [[0, reference(PARENT)]]);
+    expect(await readForkParents(['child'], dir)).toEqual({
+      parentOf: new Map([
+        ['child', PARENT],
+        [PARENT, ANCESTOR],
+        [ANCESTOR, PARENT],
+      ]),
+      unread: false,
+    });
+  });
+
+  it('自分自身を親とする行からは結ばず、印を付ける', async () => {
+    save(PARENT, [[0, reference(PARENT)]]);
+    expect(await readForkParents([PARENT], dir)).toEqual({ parentOf: new Map(), unread: true });
+  });
+
+  it('ほかの接続がロックしている間と、置き場所に入れないときは、親なしとせず印を付ける', async () => {
+    save('child', [[0, reference(PARENT)]]);
+    const writer = new DatabaseSync(join(dir, 'child.db'));
+    writer.exec('BEGIN EXCLUSIVE');
+    try {
+      expect(await readForkParents(['child'], dir)).toEqual({ parentOf: new Map(), unread: true });
+    } finally {
+      writer.close();
+    }
+    await chmod(dir, 0o000);
+    try {
+      expect(await readForkParents(['child'], dir)).toEqual({ parentOf: new Map(), unread: true });
+    } finally {
+      await chmod(dir, 0o700);
+    }
+  });
+
+  describe('node:sqliteを差し替えたとき', () => {
+    afterEach(() => {
+      vi.doUnmock('node:sqlite');
+      vi.resetModules();
+    });
+    const readWith = async (sqlite: () => object) => {
+      vi.resetModules();
+      vi.doMock('node:sqlite', sqlite);
+      const { readForkParents: read } = await import('../../src/antigravity/forkParents.js');
+      await writeFile(join(dir, 'child.db'), '');
+      return read(['child'], dir);
+    };
+
+    it('読み込めなければ、親なしとせず印を付ける', async () => {
+      const result = await readWith(() => {
+        throw new Error('No such built-in module: node:sqlite');
+      });
+      expect(result).toEqual({ parentOf: new Map(), unread: true });
+    });
+
+    it('読み取り専用で開き、読めなくても閉じる', async () => {
+      const open = vi.fn();
+      const close = vi.fn();
+      const result = await readWith(() => ({
+        DatabaseSync: class {
+          constructor(...args: unknown[]) {
+            open(...args);
+          }
+          prepare(): never {
+            throw new Error('database disk image is malformed');
+          }
+          close = close;
+        },
+      }));
+      expect(result).toEqual({ parentOf: new Map(), unread: true });
+      expect(open).toHaveBeenCalledWith(join(dir, 'child.db'), { readOnly: true });
+      expect(close).toHaveBeenCalledOnce();
     });
   });
 

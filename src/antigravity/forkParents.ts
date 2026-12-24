@@ -88,7 +88,7 @@ export function parseForkParent(data: Uint8Array): string | undefined {
     : undefined;
 }
 
-function readParentRow(sqlite: SqliteModule, path: string): ForkParentRead {
+function readParentRow(sqlite: SqliteModule, path: string, id: string): ForkParentRead {
   let db: InstanceType<SqliteModule['DatabaseSync']> | undefined;
   try {
     db = new sqlite.DatabaseSync(path, { readOnly: true });
@@ -97,7 +97,8 @@ function readParentRow(sqlite: SqliteModule, path: string): ForkParentRead {
       .all() as { data?: unknown }[];
     if (row === undefined) return { kind: 'none' };
     const parent = row.data instanceof Uint8Array ? parseForkParent(row.data) : undefined;
-    return parent === undefined ? { kind: 'unread' } : { kind: 'parent', parent };
+    // 自分自身を親とする行は壊れている
+    return parent === undefined || parent === id ? { kind: 'unread' } : { kind: 'parent', parent };
   } catch {
     return { kind: 'unread' };
   } finally {
@@ -111,7 +112,8 @@ function readParentRow(sqlite: SqliteModule, path: string): ForkParentRead {
 
 /**
  * 会話の分岐元を、会話のDBから読む。`parentOf`は会話ID → 分岐元の会話ID。1件でも読めなければ
- * `unread`を立てる（分岐が無いと言い切れない）。
+ * `unread`を立てる（分岐が無いと言い切れない）。見つけた分岐元も続けて読むので、渡した会話の
+ * 先祖は、渡していないものも`parentOf`に入る。
  */
 export async function readForkParents(
   sessionIds: readonly string[],
@@ -120,7 +122,9 @@ export async function readForkParents(
   const parentOf = new Map<string, string>();
   let unread = false;
   let sqlite: SqliteModule | undefined;
-  for (const id of new Set(sessionIds)) {
+  const ids = new Set(sessionIds);
+  // 見つけた分岐元を足しながら回る。同じIDは1回しか読まないので、循環していても終わる
+  for (const id of ids) {
     if (!isValidSessionId(id)) continue;
     const path = join(dir, `${id}.db`);
     try {
@@ -132,11 +136,14 @@ export async function readForkParents(
     try {
       sqlite ??= (await import('node:sqlite')) as unknown as SqliteModule;
     } catch {
-      // Node 22.5より前（VS Code 1.90前後）には無い
+      // 古いNodeには無い（22.5で加わり、22.13より前は起動時の指定が要る）
       return { parentOf, unread: true };
     }
-    const read = readParentRow(sqlite, path);
-    if (read.kind === 'parent') parentOf.set(id, read.parent);
+    const read = readParentRow(sqlite, path, id);
+    if (read.kind === 'parent') {
+      parentOf.set(id, read.parent);
+      ids.add(read.parent);
+    }
     if (read.kind === 'unread') unread = true;
   }
   return { parentOf, unread };

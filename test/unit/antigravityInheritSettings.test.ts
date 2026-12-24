@@ -235,11 +235,35 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     ]);
   });
 
-  it('会話を分岐して始められたら、親子を1回だけ残す（Issue #2721）', async () => {
+  /** 会話`sessionId`で依頼を送り、応答を1つ受け取る。 */
+  const answer = async (
+    index: number,
+    sessionId: string,
+    { model, mode }: Pick<State, 'model' | 'mode'>,
+  ): Promise<void> => {
+    const { events } = bridge.acps.at(-1) as { events: { update(p: unknown): void } };
+    const text = `応答${calls('session/prompt').length}`;
+    replies['session/prompt'] = () => {
+      events.update({
+        sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+      });
+      return { stopReason: 'end_turn' };
+    };
+    panels()[index]!.receive({ type: 'send', text: '依頼', model, mode });
+    await vi.waitFor(() =>
+      expect(JSON.stringify(panels()[index]!.post.mock.calls)).toContain(text),
+    );
+  };
+
+  it('分岐した会話に最初の応答が届いたら、親子を1回だけ残す（Issue #2721）', async () => {
     await openChanged();
-    expect(links).toEqual([]);
     panels()[0]!.receive({ type: 'fork' });
-    await ready(1);
+    const state = await ready(1);
+    // 何も送らずに閉じた分岐は履歴に載らないので、開いただけでは残さない
+    expect(links).toEqual([]);
+    await answer(1, 's2', state);
+    await answer(1, 's2', state);
     expect(links).toEqual([['antigravity', 's1', 's2']]);
   });
 
@@ -252,7 +276,9 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       await open({ kind: 'new', ...(local ? { local } : {}) } as Opened);
       replies['session/new'] = () => ({ sessionId: 's3', models: MODELS, modes: MODES });
       panels()[0]!.receive({ type: 'branch', text: '下書き' });
-      await ready(1);
+      const state = await ready(1);
+      expect(links).toEqual([]);
+      await answer(1, 's3', state);
       expect(links).toEqual([['antigravity', 's1', 's3']]);
     },
   );
@@ -261,7 +287,7 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
     await openChanged();
     replies['session/new'] = () => ({ sessionId: 's3', models: MODELS, modes: MODES });
     panels()[0]!.receive({ type: 'new' });
-    await ready(1);
+    await answer(1, 's3', await ready(1));
     expect(links).toEqual([]);
   });
 
@@ -308,8 +334,10 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
 
     it('続けて読み込んだ会話の値と比べて元の設定にする', async () => {
       await (await branchMidway({ models: MODELS, modes: MODES })).open();
-      expect(await ready(1)).toMatchObject({ sessionId: 's2', ...CHANGED });
+      const state = await ready(1);
+      expect(state).toMatchObject({ sessionId: 's2', ...CHANGED });
       expect(calls('session/set_mode')).toEqual([{ sessionId: 's2', modeId: 'plan' }]);
+      await answer(1, 's2', state);
       expect(links).toEqual([['antigravity', 's1', 's2']]);
     });
 
