@@ -18,7 +18,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function open(refusal?: (id: string) => string | undefined) {
+async function open(
+  refusal?: (id: string) => string | undefined,
+  first: 'start' | 'resume' = 'start',
+) {
   const proc = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
@@ -34,8 +37,10 @@ async function open(refusal?: (id: string) => string | undefined) {
     for (const line of data.toString().trim().split('\n')) {
       const { id, method } = JSON.parse(line) as { id?: number; method: string };
       methods.push(method);
-      if (method === 'initialize') reply({ id, result: { protocolVersion: 1 } });
+      if (method === 'initialize')
+        reply({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
       else if (method === 'session/new') reply({ id, result: { sessionId: 's' } });
+      else if (method === 'session/load') reply({ id, result: {} });
     }
   });
   const target = {
@@ -69,8 +74,8 @@ async function open(refusal?: (id: string) => string | undefined) {
       } as never,
       vi.fn(),
     );
-  expect(await execute('start', {})).toMatchObject({ ok: true });
-  return { execute, methods };
+  expect(await execute(first, {})).toMatchObject({ ok: true });
+  return { conversation, execute, methods };
 }
 
 describe('担当を渡した会話への送信', () => {
@@ -94,5 +99,16 @@ describe('担当を渡した会話への送信', () => {
     const { execute, methods } = await open();
     expect(await execute('send', { text: '依頼' })).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(methods).toContain('session/prompt'));
+  });
+});
+
+describe('控えに無い発言の説明（Issue #2787）', () => {
+  it('新しく始めた会話では示さず、既にある会話へ接続したときだけ示す', async () => {
+    const started = await open();
+    expect(started.conversation.endpoint()?.historyScope?.()).toBeUndefined();
+    const resumed = await open(undefined, 'resume');
+    expect(resumed.conversation.endpoint()?.historyScope?.()).toBe(
+      '共通画面で開いた後の発言だけを検索しました',
+    );
   });
 });

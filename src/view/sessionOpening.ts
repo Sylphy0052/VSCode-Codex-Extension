@@ -18,11 +18,14 @@ export interface SessionEndpoint {
   ended?: boolean;
   request: string | undefined;
   history(): string;
+  /** `history`に無い発言があるとき、入っている範囲の説明（Issue #2787）。 */
+  historyScope?(): string | undefined;
   reveal(): void;
 }
 
 type Saved = Pick<SessionEndpoint, 'title' | 'provider' | 'threadId' | 'cwd'> & {
   text: string;
+  scope: string | undefined;
   updatedAt: number;
 };
 
@@ -115,6 +118,7 @@ export class SessionOpenings {
       cwd,
       title,
       text: recentHistory(endpoint.history()),
+      scope: endpoint.historyScope?.(),
       updatedAt: Date.now(),
     };
     this.closed.set(id, saved);
@@ -285,14 +289,22 @@ export class SessionOpenings {
     const current = this.current().find(
       (e) => e.provider === item.provider && e.threadId === item.threadId && e.cwd === item.cwdFull,
     );
-    const text = this.tabHistory(row, current) || row.saved?.text;
-    // 控えの先頭の案内は発話ではないので検索しない
-    if (text)
+    const tab = this.tabHistory(row, current);
+    const text = tab || row.saved?.text;
+    if (text) {
+      const isCut = text.startsWith(RECENT_MARK);
+      const scope = tab ? current?.historyScope?.() : row.saved?.scope;
       return {
-        text: text.startsWith(RECENT_MARK) ? text.slice(RECENT_MARK.length) : text,
+        // 控えの先頭の案内は発話ではないので検索しない
+        text: isCut ? text.slice(RECENT_MARK.length) : text,
         recorded: true,
         complete: true,
+        // Antigravityは会話記録を読めず、控えに無い発言は検索できない（Issue #2787）
+        ...(item.provider === 'antigravity' && (isCut || scope !== undefined)
+          ? { scope: isCut ? '直近の発言だけを検索しました' : scope }
+          : {}),
       };
+    }
     if (item.provider === 'antigravity' || item.transcriptMissing)
       return { text: '', recorded: false, complete: true };
     return this.read(item);

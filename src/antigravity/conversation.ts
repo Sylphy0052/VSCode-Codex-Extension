@@ -129,6 +129,8 @@ export class AntigravityConversation implements ConversationAdapter {
   }
 
   private transcript = new ConversationTranscript();
+  /** 既にある会話へ途中から接続した。接続する前の発言は`transcript`に無い。 */
+  private hasEarlierTurns = false;
 
   endpoint(): Omit<SessionEndpoint, 'reveal'> | undefined {
     if (!this.loaded) return;
@@ -143,6 +145,8 @@ export class AntigravityConversation implements ConversationAdapter {
       ended: this.closed || !this.acp.running,
       request: this.acp.activeRequests,
       history: this.transcript.read,
+      historyScope: () =>
+        this.hasEarlierTurns ? '共通画面で開いた後の発言だけを検索しました' : undefined,
     };
   }
 
@@ -464,6 +468,7 @@ export class AntigravityConversation implements ConversationAdapter {
           }
           this.current = { target: { ...target, sessionId: id }, revision };
           this.emit = emit;
+          if (!this.loaded) this.hasEarlierTurns = !start;
           this.loaded = true;
           this.capabilities.start = 'unsupported';
           const subscriptionId = randomUUID();

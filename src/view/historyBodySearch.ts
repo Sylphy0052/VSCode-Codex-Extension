@@ -12,6 +12,8 @@ export interface HistoryBody {
   recorded: boolean;
   /** 記録を最後まで読めた。偽なら読めた範囲だけ。 */
   complete: boolean;
+  /** 本文に無い発言があるとき、検索できる範囲の説明（Issue #2787）。 */
+  scope?: string | undefined;
 }
 
 /** 本文検索の対象にする行（一覧の順）。 */
@@ -126,6 +128,9 @@ export async function searchHistoryBodies(params: {
         opening: row.opening,
         reason: '記録を最後まで読めませんでした（読めた範囲だけ検索）',
       });
+    }
+    if (body.scope !== undefined) {
+      skipped.push({ opening: row.opening, reason: `Antigravityの会話: ${body.scope}` });
     }
     const hit = matchHistoryBody(row.opening, body.text, query);
     if (hit !== undefined) {
