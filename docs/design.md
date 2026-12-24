@@ -3139,7 +3139,7 @@ Codexの会話開始時は、選択済みの承認・サンドボックス設定
 
 実測した事実:
 
-- **CodexとClaude Codeとで、届く差分の形式が異なる。** Codex（`chatState.ts`の`readFileDiffs`）は`update`のとき app-serverが組み立てたunified diff（`@@ -a,b +c,d @@`のハンク見出し付き）をそのまま渡す。`add`/`delete`のときは行の中身をそのまま渡してくるためハンク見出しが無く、`normalizeDiffBody`が行頭へ`+`/`-`を補うだけ（ファイル全体が対象なので見出しは元々不要）。このとき印だけの行が画面に増えないように末尾の改行を1つ落とすので、あったことを`FileDiff.trailingNewline`に残す（issue #2805）。一方Claude Code（`transcript.ts`の`editDiff`）はEditツールの`old_string`/`new_string`をそのまま`-`行・`+`行として並べるだけで、**ハンク見出しも行番号も持たない**（ファイル中のどこへ適用するかの情報が無い）
+- **CodexとClaude Codeとで、届く差分の形式が異なる。** Codex（`chatState.ts`の`readFileDiffs`）は`update`のとき app-serverが組み立てたunified diff（`@@ -a,b +c,d @@`のハンク見出し付き）をそのまま渡す。移動を伴うときは末尾に改行3個と`Moved to: <移動先>`の付記が付くので、復元の前に`stripMoveTrailer`で除く（移動先と完全に一致する末尾だけ。issue #2813）。`add`/`delete`のときは行の中身をそのまま渡してくるためハンク見出しが無く、`normalizeDiffBody`が行頭へ`+`/`-`を補うだけ（ファイル全体が対象なので見出しは元々不要）。このとき印だけの行が画面に増えないように末尾の改行を1つ落とすので、あったことを`FileDiff.trailingNewline`に残す（issue #2805）。一方Claude Code（`transcript.ts`の`editDiff`）はEditツールの`old_string`/`new_string`をそのまま`-`行・`+`行として並べるだけで、**ハンク見出しも行番号も持たない**（ファイル中のどこへ適用するかの情報が無い）
 - この差により、ハンク見出しを解析して復元する経路（`parseUnifiedDiffHunks`・`reverseApplyHunks`）はCodexの`update`にしか使えない。Claude Codeの`update`（Editツール由来）は原理的にこの経路では復元できないため、issue #310で別の経路（`editReplace`、下記）を足した
 
 設計の判断:

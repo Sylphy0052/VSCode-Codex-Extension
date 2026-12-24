@@ -400,3 +400,61 @@ describe('Codexの作成・削除の差分と末尾の改行（issue #2805）', 
     expect(received('delete', 'a\nb\n').diff).toBe('-a\n-b');
   });
 });
+
+describe('Codexの移動を伴う変更の差分（issue #2813）', () => {
+  // Codex 0.179.0が移動と編集を同時にしたときの形。本文の末尾に付記が付く
+  const target = '/work/moved.txt';
+  const body = '@@ -1,2 +1,2 @@\n a\n-b\n+B\n';
+
+  function received(diff: string, movePath: string | null) {
+    const [change] = readFileDiffs([
+      { path: '/work/mv.txt', kind: { type: 'update', move_path: movePath }, diff },
+    ]);
+    if (change === undefined) {
+      throw new Error('差分が読めない');
+    }
+    return change;
+  }
+
+  it('付記を除いて、移動先の今の内容から変更前を作る', () => {
+    const diff = received(`${body}\n\nMoved to: ${target}`, target);
+    expect(computeDiffContents(diff, 'a\nB\n')).toEqual({
+      ok: true,
+      before: 'a\nb\n',
+      after: 'a\nB\n',
+    });
+  });
+
+  it('差分は開けるが、戻す操作は今までどおり出さない', () => {
+    const diff = received(`${body}\n\nMoved to: ${target}`, target);
+    expect(planDiffActions(diff)).toEqual({
+      openEditor: true,
+      openDiff: true,
+      revert: false,
+      jumpToLine: 1,
+    });
+  });
+
+  it('移動先の内容が差分を取ったときから変わっていれば断る', () => {
+    const diff = received(`${body}\n\nMoved to: ${target}`, target);
+    expect(computeDiffContents(diff, 'a\nC\n').ok).toBe(false);
+  });
+
+  it('中身の最後が付記と同じ文の行でも、その行を消さない', () => {
+    const line = `Moved to: ${target}`;
+    const diff = received(`@@ -1,3 +1,4 @@\n a\n \n \n+${line}\n\n\nMoved to: ${target}`, target);
+    expect(computeDiffContents(diff, `a\n\n\n${line}\n`)).toEqual({
+      ok: true,
+      before: 'a\n\n\n',
+      after: `a\n\n\n${line}\n`,
+    });
+  });
+
+  it.each([
+    ['移動先と違うパスの付記', target, '/work/other.txt'],
+    ['移動を伴わない変更の付記', null, target],
+  ])('%sは除かず、壊れた差分として断る', (_name, movePath, written) => {
+    const diff = received(`${body}\n\nMoved to: ${written}`, movePath);
+    expect(computeDiffContents(diff, 'a\nB\n').ok).toBe(false);
+  });
+});

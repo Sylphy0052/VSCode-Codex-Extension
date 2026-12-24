@@ -121,6 +121,20 @@ export function parseUnifiedDiffHunks(diffText: string): ParsedUpdateDiff | unde
 }
 
 /**
+ * Codexが移動を伴う変更の差分の末尾に足す付記（`Moved to: <移動先>`）を除く（issue #2813）。
+ *
+ * 付記は差分の本文ではなく、残すと`parseUnifiedDiffHunks`が壊れた差分とみなす。移動先と
+ * 完全に一致する末尾だけを対象にし、ファイルの中身にある同じ形の行は消さない。
+ */
+export function stripMoveTrailer(diffText: string, movePath: string | undefined): string {
+  if (movePath === undefined || movePath === '') {
+    return diffText;
+  }
+  const trailer = `\n\n\nMoved to: ${movePath}`;
+  return diffText.endsWith(trailer) ? diffText.slice(0, -trailer.length) : diffText;
+}
+
+/**
  * 現在の内容（変更後）へハンクを逆適用し、変更前の内容を作る。
  *
  * 各ハンクの文脈（context）行・追加（add）行が、宣言された行番号のとおり現在の内容に
@@ -326,7 +340,7 @@ export function computeDiffContents(
       }
       return { ok: true, before: reversedEdit.before, after: currentContent };
     }
-    const parsed = parseUnifiedDiffHunks(diff.diff);
+    const parsed = parseUnifiedDiffHunks(stripMoveTrailer(diff.diff, diff.movePath));
     if (parsed === undefined) {
       return {
         ok: false,
@@ -411,7 +425,7 @@ export function planDiffActions(diff: DiffLike): DiffActionAvailability {
         jumpToLine: undefined,
       };
     }
-    const parsed = parseUnifiedDiffHunks(diff.diff);
+    const parsed = parseUnifiedDiffHunks(stripMoveTrailer(diff.diff, diff.movePath));
     const reconstructable = parsed !== undefined;
     return {
       openEditor: true,
