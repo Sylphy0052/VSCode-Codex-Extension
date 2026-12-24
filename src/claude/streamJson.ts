@@ -325,6 +325,9 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
  * plugin skillの本文は `Base directory for this skill:` で始まらないため、Skillツールの
  * 結果（`Launching skill: <名前>`）の直後に来た合成メッセージも本文として扱う（issue #1968）。
  *
+ * Skillの本文でない合成メッセージは、利用者の発言として積まない（Issue #2828。例外は
+ * `isHiddenCliInsertion` を参照）。
+ *
  * `/<名前>` で送った発言は、`content` が配列でなく制御タグだけの文字列で返る
  * （CLI 2.1.296で実測、issue #1968）。履歴の読み直しと同じく `/名前 引数` に組み立て直す。
  * 登録されていない `/` 始まりの発言（ファイルのパスなど）は、送った文のままの文字列で返る
@@ -406,7 +409,10 @@ function applyUser(received: ChatState, event: Record<string, unknown>): ChatSta
         : '';
   const isSkillContext =
     delivered !== undefined || isSkillContextEntry(event, text) || launchedSkill !== '';
-  if (text !== '' || images.length > 0) {
+  // 項目を積むのをやめるだけにする。ここで関数を抜けると、上のツール結果の反映と
+  // 下の失敗した編集の印付けを落とす
+  const hidden = !isSkillContext && isHiddenCliInsertion(event, text);
+  if (!hidden && (text !== '' || images.length > 0)) {
     items = upsert(items, {
       ...(isSkillContext ? { skillLaunchedAt: skillLaunchTime(items, id, event) } : {}),
       id,
@@ -440,6 +446,30 @@ function failedToolIds(content: readonly Record<string, unknown>[]): ReadonlySet
       .filter((part) => str(part['type']) === 'tool_result' && part['is_error'] === true)
       .map((part) => str(part['tool_use_id'])),
   );
+}
+
+/** 割り込みの通知の書き出し。履歴でも利用者側の行として出している。 */
+const INTERRUPT_NOTICE = /^\[Request interrupted by user/u;
+
+/**
+ * CLIが自分で差し込んだ、会話に出さない行か（Issue #2828）。
+ *
+ * 応答が途中で切れると、CLIは続きを書かせる指示文（`Your response above was cut off
+ * mid-stream. …`）を利用者側の行として足す。付く目印は `isSynthetic: true` だけで
+ * （CLI 2.1.354で実測）、Skillの本文やhookの差し戻しにも同じ目印が付く。履歴の側は
+ * 同じ行に `isMeta: true` が付き、利用者の発言にしない（transcript.tsの `isHumanMessage`）。
+ * 文言で見分けるとCLIの版で文言が変わるたびに漏れるため、目印の付いた行は、Skillの本文
+ * （呼び出し側で先に分ける）と次の2つを除いて積まない。
+ *
+ * - hookの差し戻し（`hook_feedback` が付く）: 今は発言として出している。出さないと、hookが
+ *   なぜ続けさせたかが分からなくなるため、出し方を変えない
+ * - 割り込みの通知: 履歴でも出している。2.1.354では目印が付かないが、付く版でも消さない
+ */
+function isHiddenCliInsertion(event: Record<string, unknown>, text: string): boolean {
+  if (event['isSynthetic'] !== true && event['isMeta'] !== true) {
+    return false;
+  }
+  return rec(event['hook_feedback']) === undefined && !INTERRUPT_NOTICE.test(text);
 }
 
 /** 登録されたコマンドではない、`/` 始まりの自分の発言。それ以外の文字列は空文字。 */
