@@ -13,6 +13,7 @@ import {
 import { extractDefaults, noDefaults, type CodexDefaults } from '../codex/configToml';
 import { effortsFor, parseModelCatalog, type ModelInfo } from '../codex/modelCatalog';
 import { isSandboxRelaxed } from '../codex/sandboxPolicy';
+import type { CodexConfig } from '../codex/types';
 import { readClaudeConfig, readConfig } from '../config';
 import type { Logger } from '../log';
 import {
@@ -935,6 +936,11 @@ export class SettingsProvider {
     return confirmFullApproval('claude');
   }
 
+  /** Codexの会話1つを「全承認」にする前の同意（Issue #2797）。設定は書き換えない。 */
+  confirmCodexFullApproval(): Promise<boolean> {
+    return confirmFullApproval('codex');
+  }
+
   /**
    * 承認レベル（3段階）を書き換える（`src/provider/approvalLevel.ts`）。
    *
@@ -1051,6 +1057,35 @@ export class SettingsProvider {
   }
 
   /**
+   * `current`の1項目を変える前に、権限を広げる変更なら同意を取る。設定は書き換えない
+   * （全体の設定と、会話1つの設定の両方から使う。Issue #2797）。
+   *
+   * @returns 進めてよければ true。
+   */
+  async confirmPermissionChange(
+    current: CodexConfig,
+    key: EditableKey,
+    value: string,
+  ): Promise<boolean> {
+    const next = { ...current, [key]: value };
+
+    // 権限を広げる変更は、会話の途中でも必ず断りを入れる（次の発言から効く）
+    if (
+      key === 'sandbox' &&
+      isSandboxRelaxed(current.sandbox, value) &&
+      !(await confirmRelaxedSandbox(value))
+    ) {
+      return false;
+    }
+
+    return !(
+      next.sandbox === 'danger-full-access' &&
+      next.approvalMode === 'never' &&
+      !(await confirmUnsafe())
+    );
+  }
+
+  /**
    * 設定を書き換える。
    *
    * `approvalMode` と `sandbox` は machine スコープのため、必ずユーザー設定へ書く。
@@ -1059,23 +1094,7 @@ export class SettingsProvider {
    * @returns 実際に変更したら true。確認で取り消された場合は false。
    */
   async update(key: EditableKey, value: string): Promise<boolean> {
-    const config = readConfig();
-    const next = { ...config.codex, [key]: value };
-
-    // 権限を広げる変更は、会話の途中でも必ず断りを入れる（次の発言から効く）
-    if (
-      key === 'sandbox' &&
-      isSandboxRelaxed(config.codex.sandbox, value) &&
-      !(await confirmRelaxedSandbox(value))
-    ) {
-      return false;
-    }
-
-    if (
-      next.sandbox === 'danger-full-access' &&
-      next.approvalMode === 'never' &&
-      !(await confirmUnsafe())
-    ) {
+    if (!(await this.confirmPermissionChange(readConfig().codex, key, value))) {
       return false;
     }
 

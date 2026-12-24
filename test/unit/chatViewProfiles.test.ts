@@ -377,7 +377,14 @@ describe('ChatViewManager: 会話ごとのプロファイル (Issue #2427)', () 
     );
     profileConn.resolveFirst('thread/fork', { thread: { id: 'thread-F' } });
     await forked;
-    expect(openThread).toHaveBeenCalledWith('thread-F', expect.any(String), undefined, 'p1');
+    // 会話ごとの承認設定を持たない会話なので、引き継ぐ設定（最後の引数）は無い（Issue #2797）
+    expect(openThread).toHaveBeenCalledWith(
+      'thread-F',
+      expect.any(String),
+      undefined,
+      'p1',
+      undefined,
+    );
 
     const openNew = vi.spyOn(manager, 'openNew').mockResolvedValue(undefined);
     await internals(manager).clearFromHub(pEntry);
