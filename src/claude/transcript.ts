@@ -15,6 +15,7 @@ import {
 } from '../appserver/chatState';
 import { isSessionId } from '../codex/argvBuilder';
 import { readAskUserQuestions, summarizeAskUserQuestions } from './askUserQuestion';
+import { compactionBoundaryItem } from './compactionItem';
 import type { TranscriptMeta } from './types';
 
 /**
@@ -213,6 +214,10 @@ export function createTranscriptBuilder(options: TranscriptBuilderOptions = {}):
         appendInvokedSkills(entry, items);
         return;
       }
+      if (type === 'system') {
+        appendCompactionBoundary(entry, items);
+        return;
+      }
       if (type === 'assistant') {
         slashCommand = '';
         const found = appendAssistantEntry(entry, items, toolIndex);
@@ -231,6 +236,26 @@ export function createTranscriptBuilder(options: TranscriptBuilderOptions = {}):
       return { items, todos, todoHistory };
     },
   };
+}
+
+/**
+ * 圧縮の境目を、応答中と同じ「会話を圧縮しました」の項目にする（Issue #2798）。
+ * 要約の本文は`appendUserEntry`が捨てるので、圧縮があったことはこの項目だけが示す。
+ * 通知の`compact_metadata`と違い、会話記録のキーは`compactMetadata`・`preTokens`の形（実測）。
+ */
+function appendCompactionBoundary(entry: Record<string, unknown>, items: ChatItem[]): void {
+  if (str(entry['subtype']) !== 'compact_boundary') {
+    return;
+  }
+  const meta = rec(entry['compactMetadata']) ?? {};
+  items.push(
+    compactionBoundaryItem({
+      id: str(entry['uuid']),
+      trigger: meta['trigger'],
+      tokensBefore: meta['preTokens'],
+      tokensAfter: meta['postTokens'],
+    }),
+  );
 }
 
 /**

@@ -484,6 +484,35 @@ describe('transcriptItems', () => {
     ]);
   });
 
+  it('圧縮の境目を、応答中と同じ項目にして元の位置へ残す（Issue #2798）', () => {
+    const boundary = (uuid: string, meta: unknown): string =>
+      JSON.stringify({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid,
+        content: 'Conversation compacted',
+        compactMetadata: meta,
+      });
+    const { items } = transcriptItems([
+      userLine('圧縮の前'),
+      boundary('b1', { trigger: 'auto', preTokens: 16227, postTokens: 2395 }),
+      userLine('This session is being continued', { isCompactSummary: true }),
+      userLine('圧縮の後'),
+      boundary('b2', { trigger: 'manual', preTokens: 431 }),
+      boundary('b3', undefined),
+      JSON.stringify({ type: 'system', subtype: 'turn_duration', uuid: 's1' }),
+    ]);
+    expect(items.map((i) => [i.kind, i.text, i.detail])).toEqual([
+      ['userMessage', '圧縮の前', ''],
+      ['contextCompaction', '', '自動 ・ 16227 → 2395 トークン'],
+      ['userMessage', '圧縮の後', ''],
+      ['contextCompaction', '', '手動'],
+      ['contextCompaction', '', ''],
+    ]);
+    // 応答中に出した項目とIDが同じでないと、読み直したときに別の圧縮として並ぶ
+    expect(items[1]?.id).toBe('compaction:b1');
+  });
+
   it('要約と同じ書き出しの文を利用者が送ったときは発言として残す（Issue #2798）', () => {
     const text = 'This session is being continued from a previous conversation.';
     const { items } = transcriptItems([

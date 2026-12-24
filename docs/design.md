@@ -1289,6 +1289,7 @@ Claude Codeは消費率（`usedPercent`）を返さない。実測した中身�
 - 開始と完了は別の項目のまま残す。3つの通知は `uuid` がそれぞれ異なるため1件へまとめ直せないうえ、いつ始めていつ終わったかは時系列として読めた方がよい
 - 圧縮後にCLIが流す要約は `content` が配列ではなく文字列で届くため、発言としては並ばない（`applyUser` は配列の part だけを見ている）
 - 履歴（transcript）から組み立てるときは、同じ要約が `type: "user"` の行として残っている。`isCompactSummary: true` の行を会話の発言として並べない（Issue #2798）。一覧の素性の読み取り（`createTranscriptHeadReader`）では除かない。除くと、要約のほかに発言の無い会話が一覧から消える。利用者が似た文を自分で送ることもあるため、本文の書き出しでは判定しない
+- 圧縮の境目（`compact_boundary`）も履歴に残っている。応答中と同じ`contextCompaction`の項目にして、開き直した会話でも圧縮した位置を示す（Issue #2798）。通知は`compact_metadata`・`pre_tokens`、履歴は`compactMetadata`・`preTokens`とキーの書き方が違う（実測）。`uuid`は両方で同じなので、項目のIDも同じになる
 - 圧縮の位置は種類 `contextCompaction` の項目として会話に残す。CodexとClaude Codeで同じ種類にそろえてあるので、描画側の分岐は要らない
 
 ### 14.10 Plan mode
