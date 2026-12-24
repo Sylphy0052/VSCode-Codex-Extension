@@ -599,14 +599,13 @@ describe.concurrent('開く操作まで起動しない（#2829）', () => {
     const { ticket, release } = await unresponsiveOwner(port, storage);
     const host = open();
     try {
-      // 最初の確認で待機に加わる。引き継げないこと（ポートが使用中）は、押していないので警告にせず、ログへ書く
+      // 最初の確認で待機に加わる。引き継げないこと（ポートが使用中）は、今までの待機と同じく1回だけ警告する
       await host.ready;
       expect(members(storage, port)).toHaveLength(2);
-      expect(warn).not.toHaveBeenCalled();
-      expect(log).toHaveBeenCalledTimes(1);
-      // 開く操作の失敗は警告する。待機からは抜けない
-      await host.show();
       expect(warn).toHaveBeenCalledTimes(1);
+      // 開く操作の失敗は、そのたびに警告する。待機からは抜けない
+      await host.show();
+      expect(warn).toHaveBeenCalledTimes(2);
       expect(members(storage, port)).toHaveLength(2);
       expect(openBrowser).not.toHaveBeenCalled();
       // 配信担当がポートを手放したら、次の確認で引き継ぐ。押していないので、ブラウザーは開かない
@@ -618,8 +617,8 @@ describe.concurrent('開く操作まで起動しない（#2829）', () => {
       await verifiedOwner(port, ticket);
       expect(readFileSync(ticketOf(storage, port), 'utf8')).toBe(ticket);
       expect(openBrowser).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(log).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(log).not.toHaveBeenCalled();
     } finally {
       host.dispose();
       await release();
@@ -627,7 +626,26 @@ describe.concurrent('開く操作まで起動しない（#2829）', () => {
     }
   }, 20000);
 
-  it('待機に加わる途中の開く操作が失敗したら、ログではなく警告を出し、待機から抜けない', async () => {
+  it('待機に加わる前の開く操作が失敗しても、動いているWebUIがあれば、次の確認を待たずに待機に加わる', async () => {
+    const { port, storage, openBrowser, warn, open } = await prepare();
+    const host = open();
+    let release: (() => Promise<void>) | undefined;
+    try {
+      // 保存先が空の間は待機に加わらない。その後に別のウィンドウの配信が始まり、次の確認（4秒後）より前に押す
+      await host.ready;
+      ({ release } = await unresponsiveOwner(port, storage));
+      await host.show();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(members(storage, port)).toHaveLength(2);
+      expect(openBrowser).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      await release?.();
+      rmSync(storage, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('待機に加わる途中の開く操作が失敗したら、警告を1回出し、待機から抜けない', async () => {
     const { port, storage, openBrowser, warn, log, open } = await prepare();
     const { release } = await unresponsiveOwner(port, storage);
     const host = open();

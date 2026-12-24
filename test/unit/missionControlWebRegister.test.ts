@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExtensionMode, Uri, type ExtensionContext } from 'vscode';
 import { __mock } from '../mocks/vscode';
@@ -96,8 +97,14 @@ describe('WebUIの起動と開く操作の配線（Issue #2829）', () => {
   const open = () => hoisted.commands.get(OPEN_WEB)?.();
   const attached = () => vi.waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
   const lastOptions = () => attach.mock.lastCall![0];
-  /** 読み込みが始まっていれば終わるだけの時間を置く（呼ばれないことを確かめる前に使う） */
-  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 100));
+  /**
+   * 呼ばれないことを確かめる前に使う。起動時の読み込みが始まっていれば、同じ代役を読み込んで待つことで、
+   * その読み込みと`attach`の呼び出しが済んだ後になる（時間の長さに頼らない）
+   */
+  const settle = async () => {
+    await import(pathToFileURL(join(root, 'webapp', 'host.js')).href).catch(() => undefined);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  };
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'mc-web-register-'));

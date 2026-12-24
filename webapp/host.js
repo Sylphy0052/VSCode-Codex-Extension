@@ -318,6 +318,7 @@ export function attach({
     }
     // この`acquire`を始める前から、世代に加わっているか。失敗したときに、今回の開く操作が作った参加と区別する。
     const joined = Boolean(key);
+    let left = false;
     inFlight = acquire()
       .then((value) => {
         if (value && showRequested) return reveal(value);
@@ -326,24 +327,27 @@ export function attach({
         // 開く操作に失敗した`passive`のウィンドウは、その操作で作った参加記録と鍵を捨て、待機の確認へ戻る。
         // 残した記録や鍵を足がかりに、あとから自分だけで配信を始めないようにする。
         // 前から世代に加わっていたウィンドウは抜けない。抜けると、次の確認までに配信担当が
-        // 閉じたとき、引き継ぐウィンドウがいなくなる。
+        // 閉じたとき、引き継ぐウィンドウがいなくなる。そのウィンドウは、開く操作をする前と同じく、
+        // 配信担当がいなくなった後も引き継ぎを試み続ける。
         if (passive && showRequested && !server && !joined) {
           leave();
           key = undefined;
+          left = true;
         }
-        if (!disposed && (!warned || showRequested)) {
-          // 開く操作をしていない`passive`のウィンドウの失敗（引き継げないなど）も、警告にしない。
-          const report = passive && !showRequested ? log : warn;
-          report(
+        // 待機に加わった後の失敗（引き継げないなど）は、押していないウィンドウでも1回だけ警告する。
+        // WebUIを使っている間の異常で、ポートを別のプロセスに取られた場合も含むため、ログだけにしない。
+        if (!disposed && (!warned || showRequested))
+          warn(
             'WebUIを起動できません。ポート' + port + 'の使用状況と拡張の保存先を確認してください。',
           );
-        }
         warned = true;
       })
       .finally(() => {
         showRequested = false;
         inFlight = undefined;
-        recheckLater();
+        // 抜けた直後は、4秒待たずに待機の確認をやり直す。動いているWebUIがあれば、すぐ待機に加わり直す。
+        if (left && !disposed) ensure(false);
+        else recheckLater();
       });
     return inFlight;
   }
