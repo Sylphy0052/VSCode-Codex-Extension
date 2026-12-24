@@ -21,6 +21,7 @@ import {
 } from '../appserver/chatState';
 import { readClaudeResultImages } from '../provider/imageRefs';
 import { parseAutocompactReport } from './autocompactText';
+import { compactionBoundaryItem, compactionItemId } from './compactionItem';
 import { extractProfileRecommendation } from './profileRecommendation';
 import {
   applyFileChangeResult,
@@ -771,31 +772,17 @@ function isUnansweredCommand(item: ChatItem): boolean {
  */
 function applyCompactBoundary(state: ChatState, event: Record<string, unknown>): ChatState {
   const meta = rec(event['compact_metadata']) ?? {};
-  const trigger = str(meta['trigger']);
-  const before = num(meta['pre_tokens']);
-  const after = num(meta['post_tokens']);
-
-  const bits: string[] = [];
-  if (trigger !== '') {
-    bits.push(trigger === 'auto' ? '自動' : trigger === 'manual' ? '手動' : trigger);
-  }
-  if (before !== undefined && after !== undefined) {
-    bits.push(before + ' → ' + after + ' トークン');
-  }
-
   return {
     ...state,
-    items: upsert(state.items, {
-      id: compactionId(event),
-      kind: 'contextCompaction',
-      text: '',
-      detail: bits.join(' ・ '),
-      // 見出しが「会話を圧縮しました」なので、状態を重ねて出すと冗長になる
-      status: undefined,
-      turnId: undefined,
-      diffs: [],
-      searchResults: [],
-    }),
+    items: upsert(
+      state.items,
+      compactionBoundaryItem({
+        id: compactionEventId(event),
+        trigger: meta['trigger'],
+        tokensBefore: meta['pre_tokens'],
+        tokensAfter: meta['post_tokens'],
+      }),
+    ),
   };
 }
 
@@ -830,7 +817,7 @@ function applyStatus(state: ChatState, event: Record<string, unknown>): ChatStat
     return {
       ...state,
       items: upsert(state.items, {
-        id: compactionId(event),
+        id: compactionItemId(compactionEventId(event)),
         kind: 'contextCompactionStarted',
         text: '',
         detail: '',
@@ -849,7 +836,7 @@ function applyStatus(state: ChatState, event: Record<string, unknown>): ChatStat
   return {
     ...state,
     items: upsert(state.items, {
-      id: compactionId(event),
+      id: compactionItemId(compactionEventId(event)),
       kind: 'contextCompaction',
       text: str(event['compact_error']) || '理由は判りません',
       detail: '',
@@ -861,9 +848,9 @@ function applyStatus(state: ChatState, event: Record<string, unknown>): ChatStat
   };
 }
 
-/** 圧縮の項目id。同じ通知が二度届いても項目が増えないよう uuid を使う。 */
-function compactionId(event: Record<string, unknown>): string {
-  return 'compaction:' + (str(event['uuid']) || str(event['session_id']));
+/** 圧縮の項目IDの元になる値。同じ通知が二度届いても項目が増えないよう uuid を使う。 */
+function compactionEventId(event: Record<string, unknown>): string {
+  return str(event['uuid']) || str(event['session_id']);
 }
 
 /**
