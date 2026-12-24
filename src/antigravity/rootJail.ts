@@ -10,6 +10,7 @@
 import { execFile } from 'node:child_process';
 import * as path from 'node:path';
 import { attributeToRoot, type RootGrant } from '../session/rootGrants';
+import type { GitMask } from './gitRemoteMask';
 import { RESOLVER_DIRS, type ReviewJail } from './reviewJail';
 
 const PROBE_TIMEOUT_MS = 5000;
@@ -52,19 +53,39 @@ export function findReadOnlyWrite(
  * ルートへ書けるため。名前解決に要る置き場だけは読み取り専用で残す。
  *
  * `readOnly`は`realpath`で正規化した絶対パス。リンクを経由した書き込みも、行き先の実パスで止まる。
+ *
+ * `gitMasks`は、Gitのリモートを隠す設定の写し（Issue #2762）。読み取り専用のルートの中の設定も
+ * 覆えるよう、最後に重ねる。覆うだけなら書き込みは止めないので、`/run`と`/dev`は元のまま見せる。
  */
-export function rootJailArgs(readOnly: readonly string[]): string[] {
+export function rootJailArgs(
+  readOnly: readonly string[],
+  gitMasks: readonly GitMask[] = [],
+): string[] {
+  const base =
+    readOnly.length === 0 && gitMasks.length > 0
+      ? ['--dev-bind', '/', '/', '--proc', '/proc']
+      : [
+          ...['--bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run'],
+          ...RESOLVER_DIRS.flatMap((path) => ['--ro-bind-try', path, path]),
+        ];
   return [
-    ...['--bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run'],
-    ...RESOLVER_DIRS.flatMap((path) => ['--ro-bind-try', path, path]),
+    ...base,
     ...readOnly.flatMap((path) => ['--ro-bind', path, path]),
+    ...gitMasks.flatMap(({ source, target }) => [
+      ...['--ro-bind', source, target],
+      // 元の写しを書き換えると覆った先の中身も変わるので、写しも書けなくする
+      ...['--ro-bind', source, source],
+    ]),
     ...['--unshare-pid', '--die-with-parent', '--new-session', '--'],
   ];
 }
 
-/** 読み取り専用のルートを守る隔離を用意する。片付けるものは無い。 */
-export function createRootJail(readOnly: readonly string[]): ReviewJail {
-  const args = rootJailArgs(readOnly);
+/** 読み取り専用のルートを守り、Gitのリモートを隠す隔離を用意する。片付けるものは無い。 */
+export function createRootJail(
+  readOnly: readonly string[],
+  gitMasks: readonly GitMask[] = [],
+): ReviewJail {
+  const args = rootJailArgs(readOnly, gitMasks);
   return {
     wrap: (file, rest) => ({ file: 'bwrap', args: [...args, file, ...rest] }),
     dispose: () => undefined,
@@ -74,11 +95,14 @@ export function createRootJail(readOnly: readonly string[]): ReviewJail {
 /** 隔離の中でコマンドを1つ動かし、隔離を使えない理由があれば返す。 */
 export async function findRootJailProblem(
   readOnly: readonly string[],
+  gitMasks: readonly GitMask[] = [],
 ): Promise<string | undefined> {
+  const purpose =
+    gitMasks.length === 0 ? '読み取り専用のリポジトリを守る' : 'Gitのリモートを隠して会話を動かす';
   if (process.platform !== 'linux') {
-    return '読み取り専用のリポジトリを守る隔離（bwrap）を、このOSでは使えません';
+    return `${purpose}隔離（bwrap）を、このOSでは使えません`;
   }
-  const { file, args } = createRootJail(readOnly).wrap('true', []);
+  const { file, args } = createRootJail(readOnly, gitMasks).wrap('true', []);
   let stderr = '';
   try {
     await new Promise<void>((resolve, reject) => {
@@ -91,9 +115,9 @@ export async function findRootJailProblem(
     return undefined;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      return '読み取り専用のリポジトリを守るツール（bwrap）が見つかりません';
+      return `${purpose}ツール（bwrap）が見つかりません`;
     // 原因を切り分けられるよう、bwrapの出したエラーの1行目を添える
     const detail = stderr.trim().split('\n')[0]?.slice(0, MAX_PROBE_DETAIL_CHARS) ?? '';
-    return `読み取り専用のリポジトリを守る隔離（bwrap）を起動できません${detail ? `（${detail}）` : ''}`;
+    return `${purpose}隔離（bwrap）を起動できません${detail ? `（${detail}）` : ''}`;
   }
 }

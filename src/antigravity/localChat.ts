@@ -170,12 +170,14 @@ export class AntigravityLocalSessions extends LocalSessions {
   start(
     plan: AntigravityLocalPlan,
     userAgy: string,
+    repositories: readonly string[],
     onFailure: (message: string, canResume: boolean) => void,
   ): Promise<AgyLocalRuntime> {
     return startAgyLocalRuntime({
       launch: plan.launch,
       userAgy,
       paths: this.paths,
+      repositories,
       ...(plan.homeDir === undefined ? {} : { homeDir: plan.homeDir }),
       onFailure,
     });

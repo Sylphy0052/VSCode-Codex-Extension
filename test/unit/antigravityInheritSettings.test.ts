@@ -174,7 +174,12 @@ describe('Antigravityの会話の設定の引き継ぎと設定元（Issue #2696
       prepareExisting: async (id: string) =>
         id === 'local' ? { ok: true, local: { ...LOCAL, homeDir: 'home' } } : { ok: true },
       prepareNew: async () => ({ ok: true, local: LOCAL }),
-      start: async () => ({ homeDir: 'home', version: '1', close: async () => undefined }),
+      start: async () => ({
+        homeDir: 'home',
+        version: '1',
+        gitMasks: [],
+        close: async () => undefined,
+      }),
       record: async () => undefined,
       discardHome: async () => undefined,
       selectionOf: () => undefined,

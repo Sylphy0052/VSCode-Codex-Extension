@@ -242,6 +242,7 @@ code --install-extension vscode-codex-extension.vsix --force
 - GitHub CLI（`gh`）とログイン: Forge Hub、ロードマップ、タスク監視でGitHubのIssue・PRを扱う
 - GitLab CLI（`glab`）とログイン: 同じ機能でGitLabを扱う
   - Forge HubのGitLab側は、`gitlab-develop`・`gitlab-review`・`gitlab-cleanup`の3つが揃った出どころのskillを呼ぶ。選ぶ順は、素の名前（ホームやリポジトリのskill。Codexは`$gitlab-develop`、Claude Codeは`/gitlab-develop`）、同梱skill（`codex-ext:`付き）、自分で追加したskill（`codex-ext-user:`付き）。一部しか無い出どころは使わない。どこにも3つ揃わなければ、計画の記録・MR作成・自己レビュー・後片付けの手順を平文で依頼する
+- `bwrap`（bubblewrap。Linux・WSLのみ）: リモートのあるGitリポジトリで、Antigravityのローカルのモデルの会話を動かすのに使う。使えなければ、その会話を始められない。会話へ読み取り専用でリポジトリを追加するときにも要る
 - `bwrap`（bubblewrap）と`socat`（Linux・WSLのみ。macOSは不要）: オーケストレータモードとロードマップ実行のClaude Codeセッションで、Bashの書き込み先を制限するsandboxに使う。どちらかが欠けるか、bubblewrapが起動できない環境（権限の無いコンテナなど）では、sandboxが無効のままセッションが始まり、書き込みの制限と承認の挙動が変わる
   - WSL・Linux（Debian・Ubuntu系）: `sudo apt install bubblewrap socat`
   - macOS: sandboxはOS標準の仕組みを使うため、入れるものは無い（Claude Code公式docsは、macOSはSeatbeltを使い、`bubblewrap`と`socat`に頼るのはLinuxとWSL2だけと説明している。https://code.claude.com/docs/en/sandboxing ）。macOSの実機では未検証

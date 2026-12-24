@@ -6,7 +6,7 @@
  *
  * usage: node scripts/agy-local-trace.mjs <straceの出力ディレクトリ> <テスト用HOME>
  *
- * 外部への接続か`.gemini/`を開いた記録があれば、終了コード1で終わる。
+ * 外部への接続か`.gemini/`を開いた記録があるか、数え落としがあれば、終了コード1で終わる。
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,7 +21,11 @@ if (stDir === undefined || testHome === undefined) {
 
 /** 拡張機能が写した確かめた版のagyの置き場所（`localRuntime.ts`の`agyLocalPaths`）。 */
 const PINNED = 'antigravity-local/bin/';
-const CLONE = /^(?:clone3?|v?fork)\(.*\)\s*=\s*(\d+)/;
+/**
+ * Gitのリモートのあるリポジトリでは、agyはPIDの番号空間を分けた隔離（bwrap）の中で動き、戻り値は
+ * 隔離の中の番号になる。`--decode-pids=pidns`を付けると、出力のファイル名と同じ番号が後ろに付く。
+ */
+const CLONE = /^(?:clone3?|v?fork)\(.*\)\s*=\s*(\d+)(?: \/\* (\d+) in strace's PID NS \*\/)?/;
 const CONNECT =
   /sa_family=(AF_\w+), (?:sun_path="([^"]*)"|sin6?_port=htons\((\d+)\).*?(?:inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6, "([^"]+)"))/;
 
@@ -41,7 +45,7 @@ for (const [pid, lines] of files) {
   lines.forEach((line, index) => {
     const clone = CLONE.exec(line);
     if (clone) {
-      children.set(pid, [...(children.get(pid) ?? []), Number(clone[1])]);
+      children.set(pid, [...(children.get(pid) ?? []), Number(clone[2] ?? clone[1])]);
     }
     if (
       line.startsWith('execve(') &&
@@ -55,11 +59,13 @@ for (const [pid, lines] of files) {
 }
 
 const targets = new Map();
+const missing = [];
 const stack = [...roots];
 while (stack.length > 0) {
   const [pid, start] = stack.pop();
   if (targets.has(pid)) continue;
   targets.set(pid, start);
+  if (!files.has(pid)) missing.push(pid);
   for (const child of children.get(pid) ?? []) stack.push([child, 0]);
 }
 
@@ -111,6 +117,13 @@ console.log('テスト用HOMEの.gemini/を開いた回数:', geminiOpens.length
 for (const line of geminiOpens.slice(0, 10)) console.log('  ', line);
 if (roots.size === 0) {
   console.error('写しのagyの起動が見つかりません。straceの対象と出力先を確かめてください');
+  process.exit(1);
+}
+// 子の記録が無ければ、その子の接続を数えていない。0件でも確かめたことにならない
+if (missing.length > 0) {
+  console.error(
+    `記録の無い子プロセス・スレッドが${missing.length}個あります。straceに --decode-pids=pidns を付けたかを確かめてください`,
+  );
   process.exit(1);
 }
 // 変換への接続も見えないなら、agyのスレッドを取り逃している（`clone`を数えていないなど）

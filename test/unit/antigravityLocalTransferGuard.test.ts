@@ -163,6 +163,7 @@ function fakeLocal(stay: (id: string) => boolean, homeDir = 'home') {
       wrap: undefined,
       homeDir,
       version: '1',
+      gitMasks: [],
       close: async () => undefined,
     }),
     record: vi.fn(async () => undefined),
