@@ -132,6 +132,16 @@ export function conflictingLocalArgs(additionalArgs: readonly unknown[]): string
   return [...new Set(flags)].filter((flag) => CONFLICTING_FLAGS.has(flag));
 }
 
+/**
+ * Codexの起動引数のうち、ローカルの会話と両立しないもの（Issue #2759）。`--code-mode-host`は、
+ * この端末の代わりに指定先のホストを使う。`-c`で書いた推論先とモデルは、スレッドごとの指定が
+ * 優先されるため断らない（実測: codex-cli 0.179.0）。
+ */
+export function conflictingCodexArgs(args: readonly string[]): string[] {
+  const flags = args.map((arg) => arg.split('=')[0] ?? '');
+  return [...new Set(flags)].filter((flag) => flag === '--code-mode-host');
+}
+
 const CODEX_PROVIDER_PREFIX = 'agent_local_';
 
 /** Codexの`model_providers`に足すキー。利用者が`config.toml`に書いた提供元と混ざらない名前にする。 */

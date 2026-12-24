@@ -44,6 +44,7 @@ import {
 import { parseModelList, readNextCursor, type ModelInfo } from './modelCatalog';
 import { parsePluginInstalled, parsePluginProvides, type PluginReadRef } from './pluginsStatus';
 import { parseSkillsList } from './skillsStatus';
+import { appServerArgs, withArgsHint } from './appServerArgs';
 import { codexSpawnEnv } from './spawnEnv';
 import {
   normalizeThreadList,
@@ -128,6 +129,8 @@ export class AppServerClient {
     private readonly maxLineBytes: number = MAX_APP_SERVER_LINE_BYTES,
     /** 子プロセスの環境。起動のたびに評価し、`undefined`なら継承する（Issue #2427）。 */
     private readonly spawnEnv: () => NodeJS.ProcessEnv | undefined = () => undefined,
+    /** 設定`codex.additionalArgs`。起動のたびに読む（Issue #2759）。 */
+    private readonly additionalArgs: () => readonly string[] = () => [],
   ) {}
 
   /**
@@ -980,7 +983,8 @@ export class AppServerClient {
   ): Promise<CallResult<T>> {
     return new Promise<CallResult<T>>((resolve) => {
       const env = profileHome === undefined ? this.spawnEnv() : codexSpawnEnv({ profileHome });
-      const proc = spawn(this.codexPath(), ['app-server'], {
+      const args = appServerArgs(this.additionalArgs());
+      const proc = spawn(this.codexPath(), args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         ...(env === undefined ? {} : { env }),
       });
@@ -995,6 +999,7 @@ export class AppServerClient {
       const frames = new FrameBuffer(this.maxLineBytes);
       let settled = false;
       let alreadyExited = false;
+      let isInitialized = false;
       let nextId = 1;
 
       const finish = (result: CallResult<T>): void => {
@@ -1024,10 +1029,10 @@ export class AppServerClient {
         resolve(result);
       };
 
-      const timer = setTimeout(
-        () => finish({ ok: false, error: 'app-serverが応答しませんでした' }),
-        timeoutOverrideMs ?? this.timeoutMs,
-      );
+      const timer = setTimeout(() => {
+        const error = 'app-serverが応答しませんでした';
+        finish({ ok: false, error: isInitialized ? error : withArgsHint(error, args) });
+      }, timeoutOverrideMs ?? this.timeoutMs);
 
       // `proc.on('error')`は起動失敗しか拾わない。起動後に相手が終了した状態へ書き込むと
       // 飛ぶEPIPE等はここで捕まえないとNodeの未捕捉例外になる（issue #155、design.md
@@ -1097,7 +1102,8 @@ export class AppServerClient {
       proc.on('exit', (code) => {
         alreadyExited = true;
         if (!settled) {
-          finish({ ok: false, error: `app-serverが終了しました (code ${code ?? 'unknown'})` });
+          const error = `app-serverが終了しました (code ${code ?? 'unknown'})`;
+          finish({ ok: false, error: isInitialized ? error : withArgsHint(error, args) });
         }
       });
 
@@ -1118,6 +1124,7 @@ export class AppServerClient {
           finish({ ok: false, error: init.error.message });
           return;
         }
+        isInitialized = true;
         safeWriteStdin(proc, encodeNotification('initialized', {}));
 
         finish(await body(request, notify));

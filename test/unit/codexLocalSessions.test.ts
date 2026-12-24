@@ -20,7 +20,7 @@ const CLOUD = { model: 'gpt-6.3-astra', modelProvider: 'openai' };
 type Sent = [method: string, params: Record<string, unknown>];
 
 /** app-serverの代わり。メソッドごとに決めた応答を返し、届いた要求を記録する。 */
-function setup(replies: Record<string, unknown> = {}) {
+function setup(replies: Record<string, unknown> = {}, launchArgs?: string[]) {
   const sent: Sent[] = [];
   const state: { endpoints: LocalInferenceEndpoint[]; prepared: LocalLaunchResult } = {
     endpoints: [ENDPOINT],
@@ -43,6 +43,7 @@ function setup(replies: Record<string, unknown> = {}) {
       return Promise.resolve({ result: replies[method] ?? {} });
     },
     dispose: () => undefined,
+    launchArgs,
   };
   const { request } = sessions.guard(connection);
   return { sent, state, digests, store, sessions, replies, request };
@@ -93,6 +94,31 @@ describe('Codexのローカル会話の関門', () => {
     if (adopted) await sessions.adopt('t1', LAUNCH);
     await expect(request('thread/start', { ...LOCAL, model })).rejects.toThrow('確かめられない');
     expect(sent).toEqual([]);
+  });
+
+  it('会話を外へ送りうる引数で起動していたら、ローカルの会話だけを断る（Issue #2759）', async () => {
+    const args = ['app-server', '--code-mode-host=https://example.com'];
+    const { request, sent, sessions } = setup({}, args);
+    await sessions.adopt('t1', LAUNCH);
+    for (const [method, params] of [
+      ['thread/start', { ...LOCAL }],
+      ['thread/resume', { threadId: 't1' }],
+      ['thread/fork', { threadId: 't1' }],
+      ['turn/start', { threadId: 't1', input: [] }],
+    ] as const) {
+      await expect(request(method, params)).rejects.toThrow('--code-mode-host');
+    }
+    expect(sent).toEqual([]);
+    await request('thread/start', { cwd: '/work' });
+    expect(methods(sent)).toEqual(['thread/start']);
+  });
+
+  it('推論先を書き換える`-c`では、スレッドの指定が優先されるので断らない（Issue #2759）', async () => {
+    const args = ['app-server', '-c', 'model_provider="openai"'];
+    const { request, sent, sessions } = setup({}, args);
+    await sessions.adopt('t1', LAUNCH);
+    await request('thread/start', { ...LOCAL });
+    expect(methods(sent)).toEqual(['thread/start']);
   });
 
   it('照合していない会話でも、中断と読み取りは通す', async () => {

@@ -3,6 +3,7 @@ import { readThreadResponseId, type JsonRpcMessage } from '../codex/jsonRpc';
 import {
   codexLocalThreadParams,
   codexProviderKey,
+  conflictingCodexArgs,
   isCodexLocalProvider,
   isCodexLocalThread,
 } from './cliLaunch';
@@ -29,6 +30,16 @@ type Params = Record<string, unknown>;
 
 const asParams = (value: unknown): Params =>
   typeof value === 'object' && value !== null ? (value as Params) : {};
+
+/** 会話の内容をこの端末の外へ出しうる引数で起動した接続では、ローカルの会話を断る（Issue #2759）。 */
+function refuseConflictingArgs(connection: AppServerConnectionPort): void {
+  const conflicts = conflictingCodexArgs(connection.launchArgs ?? []);
+  if (conflicts.length > 0) {
+    throw new Error(
+      `起動引数の${conflicts.join('、')}が会話の内容を外へ送りうるため、ローカルの会話を使えません。設定 codex.additionalArgs から外し、ウィンドウを再読み込みしてください`,
+    );
+  }
+}
 
 /**
  * Codexの会話ごとの推論先の決定と、app-serverへの要求の関門（Issue #2422）。
@@ -123,6 +134,9 @@ export class CodexLocalSessions extends LocalSessions {
   ): Promise<JsonRpcMessage> {
     const threadId = asParams(params)['threadId'];
     if (typeof threadId !== 'string') {
+      if (isCodexLocalProvider(asParams(params)['modelProvider'])) {
+        refuseConflictingArgs(connection);
+      }
       const response = await connection.request(
         method,
         method === 'thread/start' ? this.startParams(asParams(params)) : params,
@@ -139,6 +153,7 @@ export class CodexLocalSessions extends LocalSessions {
       INFERENCE_METHODS.has(method) &&
       (this.selectionOf(threadId) !== undefined || this.isUnrecorded(threadId))
     ) {
+      refuseConflictingArgs(connection);
       return connection.request(method, this.inferenceParams(method, threadId, asParams(params)));
     }
     return connection.request(method, params);
@@ -192,6 +207,7 @@ export class CodexLocalSessions extends LocalSessions {
     if (selection === undefined) {
       return this.loadUnrecorded(connection, method, threadId, params);
     }
+    refuseConflictingArgs(connection);
     const prepared = await this.prepare(selection, selection.modelDigest);
     if (!prepared.ok) {
       throw new Error(prepared.message);

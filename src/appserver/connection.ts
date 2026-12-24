@@ -5,6 +5,7 @@ import {
   extensionPluginRoots,
   onExtensionSkillRootsChanged,
 } from '../provider/extensionSkills';
+import { appServerArgs, withArgsHint } from '../codex/appServerArgs';
 import {
   encodeErrorResponse,
   encodeNotification,
@@ -51,6 +52,8 @@ export interface AppServerConnectionPort {
   readonly pid?: number | undefined;
   /** 接続の起動ごとに変わるホスト内の識別子。 */
   readonly processIdentity?: object | undefined;
+  /** 動いているapp-serverの起動引数（Issue #2759）。ローカルの会話を断る判定に使う。 */
+  readonly launchArgs?: readonly string[] | undefined;
 }
 
 const CLIENT_NAME = 'vscode-codex-extension';
@@ -91,6 +94,7 @@ export class AppServerConnection {
    * 立てて`reset()`で明示的に倒すほうが、将来経路が増えても壊れにくい。
    */
   private connected = false;
+  launchArgs: readonly string[] = [];
   /**
    * `initialize`の往復を終えたか。`skills/extraRoots/set`を送り直してよいのはこの後だけ
    * （Issue #1820）。`reset()`で倒す。
@@ -123,6 +127,8 @@ export class AppServerConnection {
      * （設定`codexHome`・プロファイルの`CODEX_HOME`を効かせるため。Issue #2427）。
      */
     private readonly spawnEnv: () => NodeJS.ProcessEnv | undefined = () => undefined,
+    /** 設定`codex.additionalArgs`。起動のたびに読む（Issue #2759）。 */
+    private readonly additionalArgs: () => readonly string[] = () => [],
   ) {
     this.frames = new FrameBuffer(maxLineBytes);
     // 常駐プロセスなので、設定の切替や利用者skillの追加・削除を次の会話へ効かせるには
@@ -159,7 +165,9 @@ export class AppServerConnection {
 
   private async start(): Promise<void> {
     const env = this.spawnEnv();
-    const proc = spawn(this.codexPath(), ['app-server'], {
+    const args = appServerArgs(this.additionalArgs());
+    this.launchArgs = args;
+    const proc = spawn(this.codexPath(), args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       ...(env === undefined ? {} : { env }),
     });
@@ -248,7 +256,7 @@ export class AppServerConnection {
       // 世代判定で素通りされるため、二重発火にはならない（自己レビュー: 再入時の
       // 無限ループなし）。
       this.reset();
-      throw e;
+      throw args.length > 1 ? new Error(withArgsHint(errorMessage(e), args), { cause: e }) : e;
     }
     this.write(encodeNotification('initialized', {}));
     this.handshaken = true;

@@ -790,7 +790,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const codexEnv = (): NodeJS.ProcessEnv | undefined =>
     codexSpawnEnv({ configuredHome: readConfig().codexHome });
   configureHeadlessCliCodexEnv(codexEnv);
-  const appServer = new AppServerClient(codexPath, log, undefined, undefined, codexEnv);
+  const codexArgs = (): readonly string[] => readConfig().codex.additionalArgs;
+  const appServer = new AppServerClient(codexPath, log, undefined, undefined, codexEnv, codexArgs);
   // 履歴の取得はまずthread/listを試し、空か失敗ならファイル読みへ退避する（issue #45）。
   // storeの構築時点ではcodexPath（codexの解決結果）がまだ無いため、appServerを作った
   // ここで事後に配線する
@@ -1022,6 +1023,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           onDisconnect,
           undefined,
           () => withLoopbackNoProxy(codexSpawnEnv({ profileHome })),
+          codexArgs,
         );
       }
       chatConnectionHandlers = { onNotification, onServerRequest };
@@ -1033,6 +1035,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         onDisconnect,
         undefined,
         () => withLoopbackNoProxy(codexEnv()),
+        codexArgs,
       );
       return {
         get pid() {
@@ -1040,6 +1043,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         },
         get processIdentity() {
           return (chatConnectionOverride.port ?? real).processIdentity;
+        },
+        get launchArgs() {
+          return (chatConnectionOverride.port ?? real).launchArgs;
         },
         ensureStarted: () => (chatConnectionOverride.port ?? real).ensureStarted(),
         request: (method, params) => (chatConnectionOverride.port ?? real).request(method, params),
