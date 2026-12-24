@@ -48,9 +48,14 @@ interface Column {
   age: number | undefined;
 }
 
-interface SessionGroup {
+/** 続けて進めた回答のまとまり。作業が完了したことは表さない。 */
+interface Segment {
   name: string;
   provider: string | undefined;
+  /** 何番目のセッションか。記録の無い回答だけなら無い。 */
+  session: number | undefined;
+  /** ここで分けた理由。最初の区間には無い。 */
+  reasons: string[];
   tasks: BoardTask[];
 }
 
@@ -98,8 +103,12 @@ const RECENT_CARDS_MAX = 3;
  * 見込みが高いため、最新の回答に書かれたものだけにする。
  */
 const CURRENT_AGE_MAX: Readonly<Record<BoardKind, number>> = { ask: 0, todo: 10, unverified: 10 };
-const OPEN_SESSIONS = 2;
-const RECENT_SESSIONS = 8;
+const HOUR_MS = 60 * 60 * 1000;
+/** 前の回答からこれだけ空いたら、同じセッションでも別の区間にする。 */
+const SEGMENT_GAP_MS = 3 * HOUR_MS;
+const RECENT_SEGMENTS = 8;
+/** 回答がこれ以下の区間は、最初と最後の回答を抜き出さず一覧だけを出す。 */
+const SHORT_SEGMENT_TASKS = 2;
 const RECENT_TASKS = 6;
 
 function clip(text: string, limit: number): string {
@@ -131,6 +140,10 @@ function byTime(tasks: readonly BoardTask[]): BoardTask[] {
   return [...tasks].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
+function sectionsOf(task: BoardTask): readonly BoardSection[] {
+  return task.boardSections ?? boardSections(task.result, task.exampleLines);
+}
+
 /**
  * 種類ごとに、その見出しを持つ最も新しい回答の記載だけを今の残りとみなす。
  * それより前の記載は、済んだかどうかを本文から決められないため分けて返す。
@@ -142,7 +155,7 @@ function chatColumns(tasks: readonly BoardTask[]): Record<BoardKind, Column> {
     unverified: { cards: [], recent: [], older: [], age: undefined },
   };
   for (const [age, task] of byTime(tasks).reverse().entries()) {
-    const sections = task.boardSections ?? boardSections(task.result, task.exampleLines);
+    const sections = sectionsOf(task);
     for (const { kind } of COLUMNS) {
       const matched = sections.filter((section) => section.kind === kind);
       if (matched.length === 0) continue;
@@ -225,39 +238,73 @@ function headline(columns: Record<BoardKind, Column>, isChat: boolean): string {
     .join('｜');
 }
 
-function groupSessions(tasks: readonly BoardTask[]): SessionGroup[] {
-  const groups = new Map<string, SessionGroup>();
-  let count = 0;
-  for (const task of byTime(tasks)) {
-    const key = task.session?.key ?? '';
-    const group = groups.get(key);
-    if (group) group.tasks.push(task);
-    else {
-      if (key) count++;
-      groups.set(key, {
-        name: key ? `セッション${count}` : 'セッションの記録なし',
-        provider: task.session?.provider,
-        tasks: [task],
-      });
-    }
-  }
-  return [...groups.values()];
+function elapsed(gap: number): string {
+  const hours = Math.floor(gap / HOUR_MS);
+  return hours < 48 ? `${hours}時間` : `${Math.floor(hours / 24)}日`;
 }
 
-export function renderBoard(input: BoardInput): string {
-  const { escape, isChat } = input;
-  const groups = groupSessions(input.tasks);
-  const sessionOf = new Map(
-    groups
-      .filter((group) => group.provider !== undefined)
-      .flatMap((group) => group.tasks.map((task) => [task.id, group.name] as const)),
+/**
+ * 古い順に見て、セッションが替わったところと、前の回答から長く空いたところで分ける。
+ * 時刻やセッションの記録が無い回答では分けず、その前で最後に読めた値と比べる。
+ */
+function splitSegments(tasks: readonly BoardTask[]): Segment[] {
+  const segments: Segment[] = [];
+  const sessions = new Map<string, number>();
+  let lastKey: string | undefined;
+  let lastTime: number | undefined;
+  for (const task of byTime(tasks)) {
+    const { key, provider } = task.session ?? {};
+    const time = Date.parse(task.at);
+    const reasons: string[] = [];
+    if (key !== undefined && lastKey !== undefined && key !== lastKey)
+      reasons.push(sessions.has(key) ? '前のセッションの続き' : '引き継ぎ');
+    if (lastTime !== undefined && time - lastTime >= SEGMENT_GAP_MS)
+      reasons.push(`前の回答から${elapsed(time - lastTime)}後`);
+    if (key !== undefined) {
+      if (!sessions.has(key)) sessions.set(key, sessions.size + 1);
+      lastKey = key;
+    }
+    if (!Number.isNaN(time)) lastTime = time;
+
+    const session = key === undefined ? undefined : sessions.get(key);
+    const current = segments.at(-1);
+    if (current && reasons.length === 0) {
+      current.tasks.push(task);
+      current.provider ??= provider;
+      current.session ??= session;
+    } else
+      segments.push({
+        name: `区間${segments.length + 1}`,
+        provider,
+        session,
+        reasons,
+        tasks: [task],
+      });
+  }
+  return segments;
+}
+
+export function renderBoard(source: BoardInput): string {
+  const { escape, isChat } = source;
+  // 残りの列と区間の両方で使うため、本文からの取り出しは1回で済ませる。
+  const input = isChat
+    ? {
+        ...source,
+        tasks: source.tasks.map((task) => ({ ...task, boardSections: sectionsOf(task) })),
+      }
+    : source;
+  const segments = isChat ? splitSegments(input.tasks) : [];
+  const segmentOf = new Map(
+    segments.length > 1
+      ? segments.flatMap(({ name, tasks }) => tasks.map((task) => [task.id, name] as const))
+      : [],
   );
   const columns = isChat ? chatColumns(input.tasks) : runColumns(input);
   addPending(columns, input);
 
   const card = ({ text, taskId, label }: Card) => {
     const where = taskId
-      ? [sessionOf.get(taskId), taskId].filter(Boolean).join('・')
+      ? [segmentOf.get(taskId), taskId].filter(Boolean).join('・')
       : '現在の状況';
     const target = taskId ? `e-${taskId}` : 'e-conclusion';
     return `<li class="bcard"><p>${label ? `<b>${escape(label)}</b> ` : ''}${escape(clip(text, CARD_TEXT_MAX))}</p>
@@ -325,35 +372,70 @@ export function renderBoard(input: BoardInput): string {
         : ''
     }`;
   };
-  const session = (group: SessionGroup, index: number) => {
-    const from = formatTime(group.tasks[0]?.at ?? '');
-    const last = formatTime(group.tasks.at(-1)?.at ?? '');
-    const day = from.slice(0, from.indexOf(' ') + 1);
-    const to = day && last.startsWith(day) ? last.slice(day.length) : last;
-    const provider = group.provider ? (PROVIDER_NAMES[group.provider] ?? group.provider) : '';
-    return `<details class="bsession"${index < OPEN_SESSIONS ? ' open' : ''}>
-      <summary><b>${escape(group.name)}</b>${index === 0 ? '<span class="badge b-info">最新</span>' : ''}
-      <span class="bmeta">${[provider, from === last ? from : `${from}〜${to}`, `回答${group.tasks.length}件`].filter(Boolean).map(escape).join('｜')}</span></summary>
-      ${doneList(group.tasks)}</details>`;
+  const row = (term: string, text: string, task?: BoardTask, note = '') =>
+    `<div><dt>${term}</dt><dd>${escape(text)}${
+      task
+        ? ` <span class="src"><a href="#e-${escape(task.id)}">${escape(task.id)}</a>${note}</span>`
+        : ''
+    }</dd></div>`;
+  /** 区間の中で最後に書かれた残り。範囲を限らずに探し、今の残りには数えない。 */
+  const lastTodo = (tasks: readonly BoardTask[]) => {
+    const term = '最後の残りの記載';
+    for (const [age, task] of [...tasks].reverse().entries()) {
+      const matched = sectionsOf(task).filter(({ kind }) => kind === 'todo');
+      if (!matched.length) continue;
+      const [first, ...others] = matched.flatMap(({ items }) => items);
+      const text =
+        first === undefined
+          ? '表示する項目なし'
+          : `${clip(first, TITLE_MAX)}${others.length ? `（ほか${others.length}件）` : ''}`;
+      return row(term, text, task, age ? `｜区間の終わりから${age}回答前` : '｜区間の最後の回答');
+    }
+    return row(term, '自動抽出で該当なし');
   };
-  // 最後に回答したセッションから並べる。
-  const lastAt = (group: SessionGroup) => group.tasks.at(-1)?.at ?? '';
-  const ordered = [...groups].sort((a, b) =>
-    lastAt(a) < lastAt(b) ? 1 : lastAt(a) > lastAt(b) ? -1 : 0,
-  );
-  const hidden = ordered.slice(RECENT_SESSIONS);
+  const sessionCount = new Set(input.tasks.map((task) => task.session?.key).filter(Boolean)).size;
+  const segment = ({ name, provider, session, reasons, tasks }: Segment, index: number) => {
+    const first = tasks[0];
+    const last = tasks.at(-1);
+    if (!first || !last) return '';
+    const from = formatTime(first.at);
+    const until = formatTime(last.at);
+    const day = from.slice(0, from.indexOf(' ') + 1);
+    const to = day && until.startsWith(day) ? until.slice(day.length) : until;
+    const meta = [
+      sessionCount > 1 && session ? `セッション${session}` : '',
+      provider ? (PROVIDER_NAMES[provider] ?? provider) : '',
+      from === until ? from : `${from}〜${to}`,
+      `回答${tasks.length}件`,
+    ].filter(Boolean);
+    const isShort = tasks.length <= SHORT_SEGMENT_TASKS;
+    const opening = taskTitle(first);
+    const closing = taskTitle(last);
+    const flow = isShort
+      ? ''
+      : `${opening === closing ? '' : row('最初の回答', opening, first)}${row('最後の回答', closing, last)}`;
+    const list = doneList(tasks);
+    return `<section class="bsession">
+      <h3>${segments.length > 1 ? name : '会話全体'}${index === 0 && segments.length > 1 ? '<span class="badge b-info">最新</span>' : ''}</h3>
+      <p class="bmeta">${meta.map(escape).join('｜')}</p>
+      ${reasons.length ? `<p class="bmeta">始まり：${reasons.join('、')}</p>` : ''}
+      <dl class="bflow">${flow}${lastTodo(tasks)}</dl>
+      ${isShort ? list : `<details class="bfold"${index === 0 ? ' open' : ''}><summary>回答の一覧（${tasks.length}件）</summary>${list}</details>`}</section>`;
+  };
+  // 新しい区間から並べる。
+  const ordered = [...segments].reverse();
+  const hidden = ordered.slice(RECENT_SEGMENTS);
   const done = isChat
-    ? `${ordered.slice(0, RECENT_SESSIONS).map(session).join('')}${
+    ? `${ordered.slice(0, RECENT_SEGMENTS).map(segment).join('')}${
         hidden.length
-          ? `<details class="bfold"><summary>それより前のセッション（${hidden.length}件）</summary>${hidden
-              .map((group, i) => session(group, RECENT_SESSIONS + i))
+          ? `<details class="bfold"><summary>それより前の区間（${hidden.length}件）</summary>${hidden
+              .map((item, i) => segment(item, RECENT_SEGMENTS + i))
               .join('')}</details>`
           : ''
       }`
     : doneList(byTime(input.tasks));
-  const known = groups.filter((group) => group.provider !== undefined).length;
   const doneNote = isChat
-    ? `${known > 0 ? `${known}セッション・` : ''}回答${input.tasks.length}件`
+    ? `${segments.length > 1 ? `${segments.length}区間・` : ''}回答${input.tasks.length}件`
     : `${input.tasks.length}件`;
 
   return `<div class="bhead"><h1>${headline(columns, isChat)}</h1>
@@ -387,9 +469,15 @@ export const BOARD_STYLE = `
 .bempty { font-size: var(--fs-14); }
 .bfold > summary { cursor: pointer; font-size: var(--fs-14); min-height: 32px; line-height: 32px; }
 .bsession { border-top: 1px solid var(--border); padding: var(--sp-8) 0; }
-.bsession > summary { cursor: pointer; font-size: var(--fs-14); line-height: 1.7; min-height: 32px; margin-bottom: var(--sp-4); }
+.bcol .bsession h3 { font-size: var(--fs-14); line-height: 1.7; margin: 0; }
 .bsession .badge { margin-left: var(--sp-8); }
-.bmeta { display: block; font-size: var(--fs-12); color: var(--text-muted); }
+.bcol .bmeta { font-size: var(--fs-12); line-height: 1.7; color: var(--text-muted); margin: 0; max-width: none; }
+.bflow { margin: var(--sp-8) 0; font-size: var(--fs-14); line-height: 1.7; }
+.bflow > div { margin: 0 0 var(--sp-8); }
+.bflow dt { font-size: var(--fs-12); font-weight: 700; color: var(--text-muted); }
+.bflow dd { margin: 0; }
+.bflow .src { font-size: var(--fs-12); }
+.bflow .src a { display: inline-block; min-width: 24px; min-height: 24px; line-height: 24px; }
 @media (max-width: 1000px) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 640px) { .board { grid-template-columns: minmax(0, 1fr); } }
 `;
