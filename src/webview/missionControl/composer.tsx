@@ -4,10 +4,11 @@ import {
   AttachmentDraftView,
   toSendable,
   useAttachmentDraft,
+  type AttachmentDraftOptions,
   withAttachmentIds,
-  type DraftAttachment,
 } from './attachmentDraft';
 import type { Bridge } from './bridge';
+import { useComposerDraft, type ComposerDrafts } from './composerDrafts';
 import {
   applyCompletion,
   completionTokenAt,
@@ -69,6 +70,8 @@ export function Composer(props: {
   session: McSession;
   bridge: Bridge;
   keysRef: ComposerKeysRef;
+  /** 会話ごとの下書き（Issue #2799）。会話を移っても消えないよう、画面側が持つ。 */
+  drafts: ComposerDrafts;
   onSend: (
     text: string,
     attachments: readonly McAttachment[],
@@ -77,11 +80,26 @@ export function Composer(props: {
   onToast: (message: string) => void;
 }): JSX.Element {
   const { session, bridge } = props;
-  const [text, setText] = useState('');
-  const [attachments, setAttachments] = useState<readonly DraftAttachment[]>([]);
+  const saved = useComposerDraft(props.drafts, session.key);
+  const { text, attachments, isSending } = saved;
+  const setText = (next: string): void => saved.update(() => ({ text: next }));
+  const setAttachments: AttachmentDraftOptions['setAttachments'] = (change) =>
+    saved.update((current) => ({ attachments: change(current.attachments) }));
+  const setIsSending = (next: boolean): void => saved.update(() => ({ isSending: next }));
+  /** 会話を移って、この指示欄が消えていないか。 */
+  const isMounted = useRef(true);
+  useEffect(
+    () => () => {
+      isMounted.current = false;
+    },
+    [],
+  );
+  /** 指示欄が消えた後に届いた失敗は、理由の欄に出せないので通知で知らせる。 */
+  const notifyIfLeft = (reason: string): void => {
+    if (!isMounted.current) props.onToast(reason);
+  };
   /** 次の1件だけの送り方（Issue #2400）。送信に成功したら待機へ戻す。 */
   const [nextMode, setNextMode] = useState<'wait' | 'interrupt'>('wait');
-  const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [completion, setCompletion] = useState<Completion | undefined>(undefined);
   const [queue, setQueue] = useState<McQueuedMessage[] | undefined>(undefined);
@@ -96,13 +114,24 @@ export function Composer(props: {
   const templates = useTemplateInsertion({
     sessionKey: session.key,
     text,
-    setText,
+    // 会話を移った後に届いた挿入で、戻ってから書き足した分を上書きしない
+    setText: (next) => {
+      if (isMounted.current) setText(next);
+    },
     inputRef,
     onEdit: () => {
       querySeq.current += 1;
       setCompletion(undefined);
     },
   });
+  /** 使えない引用を外した下書きに置き換える（ほかの本文と添付は残す。Issue #2416）。 */
+  const replaceDraft = (next: string): void => {
+    if (isMounted.current) {
+      templates.replaceAll(next);
+    } else {
+      setText(next);
+    }
+  };
   const draft = useAttachmentDraft({
     provider: session.provider,
     bridge,
@@ -110,19 +139,24 @@ export function Composer(props: {
     attachments,
     setAttachments,
     isBusy: isSending,
-    onError: setError,
+    onError: (reason) => {
+      setError(reason);
+      notifyIfLeft(reason);
+    },
+    onRetrying: setIsSending,
+    onRetryFailed: notifyIfLeft,
     resend: async (held, keep) => {
       const failure = await props.onSend(held, toSendable(keep), 'wait');
       if (typeof failure === 'string') {
         return failure;
       }
       if (failure !== undefined) {
-        templates.replaceAll(failure.draft);
+        replaceDraft(failure.draft);
         return failure.error;
       }
       // 本文は送っている間に書き足されていたら、書き足した分を消さないよう残す
       // （送った本文のままのときだけ空にする）
-      setText((current) => (current === held ? '' : current));
+      saved.update((current) => (current.text === held ? { text: '' } : {}));
       if (queue !== undefined) {
         loadQueue();
       }
@@ -228,11 +262,13 @@ export function Composer(props: {
 
   const insertAtCaret = (insert: string, openCompletion: boolean): void => {
     const input = inputRef.current;
-    const caret = input?.selectionStart ?? text.length;
-    const before = text.slice(0, caret);
+    // ファイル選択の応答は、会話を移った後にも届く。古い本文で書き戻さないよう今の本文へ入れる
+    const current = saved.latest().text;
+    const caret = input?.selectionStart ?? current.length;
+    const before = current.slice(0, caret);
     // `@`は前に空白が要る（語の途中の`@`では候補を出さない）
     const lead = insert.startsWith('@') && before !== '' && !/\s$/u.test(before) ? ' ' : '';
-    const next = `${before}${lead}${insert}${text.slice(caret)}`;
+    const next = `${before}${lead}${insert}${current.slice(caret)}`;
     const nextCaret = caret + lead.length + insert.length;
     setText(next);
     pendingCaret.current = nextCaret;
@@ -245,7 +281,9 @@ export function Composer(props: {
   const attach = (): void => {
     void bridge.pickAttachments(session.cwdFull).then((result) => {
       if (!result.ok) {
-        setError(result.error ?? '添付を選べませんでした');
+        const reason = result.error ?? '添付を選べませんでした';
+        setError(reason);
+        notifyIfLeft(reason);
         return;
       }
       const images = withAttachmentIds(result.attachments ?? []);
@@ -353,6 +391,36 @@ export function Composer(props: {
     [],
   );
 
+  /** 下書きを送る。結果は、会話を移っていても送った会話の下書きへ反映する。 */
+  const send = async (): Promise<void> => {
+    let failure: ComposerSendFailure | undefined;
+    try {
+      failure = await props.onSend(text, toSendable(attachments), nextMode);
+    } catch (e: unknown) {
+      failure = `指示を送れませんでした: ${String(e)}`;
+    }
+    if (failure === undefined) {
+      const sentIds = new Set(attachments.map((a) => a.id));
+      saved.update((current) => ({
+        isSending: false,
+        text: '',
+        attachments: current.attachments.filter((a) => !sentIds.has(a.id)),
+      }));
+      setNextMode('wait');
+      if (queue !== undefined) {
+        loadQueue();
+      }
+      return;
+    }
+    setIsSending(false);
+    if (typeof failure !== 'string') {
+      replaceDraft(failure.draft);
+    }
+    const reason = typeof failure === 'string' ? failure : failure.error;
+    setError(reason);
+    notifyIfLeft(reason);
+  };
+
   const submit = (): void => {
     if (sending || (text.trim() === '' && attachments.length === 0)) {
       return;
@@ -373,23 +441,7 @@ export function Composer(props: {
       clearTimeout(debounce.current);
       debounce.current = undefined;
     }
-    void props.onSend(text, toSendable(attachments), nextMode).then((failure) => {
-      setIsSending(false);
-      if (failure === undefined) {
-        setNextMode('wait');
-        setText('');
-        setAttachments([]);
-        if (queue !== undefined) {
-          loadQueue();
-        }
-      } else if (typeof failure === 'string') {
-        setError(failure);
-      } else {
-        // 使えない引用を外した下書きに置き換える（ほかの本文と添付は残す。Issue #2416）
-        templates.replaceAll(failure.draft);
-        setError(failure.error);
-      }
-    });
+    void send();
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
