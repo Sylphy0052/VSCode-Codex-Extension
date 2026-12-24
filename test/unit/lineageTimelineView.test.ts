@@ -15,8 +15,9 @@ const bundle = buildSync({
     contents: [
       "import { h, render } from 'preact';",
       "import { HistoryDialog } from './lifecycle';",
-      "import { refreshAccessKeys } from './accessKeys';",
+      "import { refreshAccessKeys, trapTab } from './accessKeys';",
       'window.__refreshAccessKeys = () => refreshAccessKeys(document);',
+      "window.__trapTab = (back) => trapTab(document.querySelector('[role=dialog]'), back);",
       'window.__mount = (bridge, initialLineage) => {',
       "  const root = document.getElementById('root');",
       '  render(h(HistoryDialog, { bridge, initialLineage, onClose() {}, onOpened() {}, onShowHandoffs() {} }), root);',
@@ -87,6 +88,7 @@ const ENTRIES: McLineageEntry[] = [
 interface Win {
   __mount(bridge: unknown, initialLineage?: McLineageTarget): void;
   __refreshAccessKeys(): void;
+  __trapTab(backward: boolean): boolean;
 }
 
 interface Options {
@@ -104,6 +106,7 @@ interface Options {
 }
 
 function boot(options: Options = {}) {
+  const resizers: ((width: number) => void)[] = [];
   const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     pretendToBeVisual: true,
@@ -114,6 +117,9 @@ function boot(options: Options = {}) {
     const width = options.width;
     Object.assign(dom.window, {
       ResizeObserver: class {
+        constructor(callback: (entries: { contentRect: { width: number } }[]) => void) {
+          resizers.push((next) => callback([{ contentRect: { width: next } }]));
+        }
         observe(): void {}
         disconnect(): void {}
       },
@@ -159,6 +165,10 @@ function boot(options: Options = {}) {
             }
           : options.lineageDetail(ref);
       },
+      openSession: async (_opening: unknown, sessionId: string) => ({
+        ok: true,
+        opened: { kind: 'history', status: 'ended', text: `${sessionId}の本文` },
+      }),
       handoffOpen: async (name: string) => {
         calls.notes.push(name);
         return { ok: true };
@@ -183,6 +193,7 @@ function boot(options: Options = {}) {
     doc,
     calls,
     refreshAccessKeys: () => window.__refreshAccessKeys(),
+    trapTab: (backward: boolean) => window.__trapTab(backward),
     button,
     buttons,
     rowOf,
@@ -192,6 +203,7 @@ function boot(options: Options = {}) {
       [...doc.querySelectorAll<HTMLElement>('[data-lineage]')].map((li) => li.dataset['lineage']),
     gaps: (): (string | null)[] =>
       [...doc.querySelectorAll('.lineage-gap')].map((li) => li.textContent),
+    resize: (width: number): void => resizers.forEach((resizer) => resizer(width)),
     pane: (): Element | null => doc.querySelector('.lineage-pane'),
     count: (): string | null | undefined => doc.querySelector('.lineage-count')?.textContent,
     filter: (value: string): void => {
@@ -505,11 +517,14 @@ describe('系列の年表の操作（Issue #2742）', () => {
     await settle();
     expect(ui.refs()).toEqual([claude(1)]);
     expect(ui.count()).toBe('一致1件 / 全3件');
-    expect(ui.gaps()).toEqual(['この後に2件（一致しない会話）']);
+    expect(ui.gaps()).toEqual(['この後に2件（絞り込みで非表示）']);
     ui.filter('依頼2');
     await settle();
     expect(ui.refs()).toEqual([claude(2)]);
-    expect(ui.gaps()).toEqual(['この前に1件（一致しない会話）', 'この後に1件（一致しない会話）']);
+    expect(ui.gaps()).toEqual([
+      'この前に1件（絞り込みで非表示）',
+      'この後に1件（絞り込みで非表示）',
+    ]);
     expect(ui.rowOf(2).className).not.toContain('joined');
     ui.filter('どこにも無い語');
     await settle();
@@ -520,6 +535,30 @@ describe('系列の年表の操作（Issue #2742）', () => {
     expect(ui.refs()).toEqual([claude(1), claude(2), claude(3)]);
     expect(ui.gaps()).toEqual([]);
     expect(ui.rowOf(2).className).toContain('joined-before joined-after');
+  });
+
+  it('応答を読めていない会話があれば、一致なしと言い切らず件数を出す', async () => {
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ui = await openTimeline({
+      lineageDetail: async () => {
+        await held;
+        return { ok: false };
+      },
+    });
+    const undecided = (): (string | null)[] =>
+      [...ui.doc.querySelectorAll('.lineage-undecided')].map((el) => el.textContent);
+    expect(undecided()).toEqual([]);
+    ui.filter('どこにも無い語');
+    await settle();
+    expect(undecided()).toEqual(['応答を読み込み中1件']);
+    expect(ui.gaps()).toEqual(['一致する会話を探しています…']);
+    release?.();
+    await settle();
+    expect(undecided()).toEqual(['応答を読めず、一致を確かめられない会話1件']);
+    expect(ui.gaps()).toEqual(['読めた範囲に、一致する会話はありません']);
   });
 
   it('絞り込みの欄のEscは絞り込みだけを外し、空なら一覧へ戻る', async () => {
@@ -576,6 +615,32 @@ describe('系列の年表の操作（Issue #2742）', () => {
     expect(nav.length).toBeGreaterThan(0);
     expect(nav.filter((button) => button.hasAttribute('data-akey'))).toEqual([]);
     expect(ui.button('履歴の行へ移る').hasAttribute('data-akey')).toBe(true);
+  });
+
+  it('隠した一覧の部品には、Tabでもアクセスキーでも届かない', async () => {
+    const ui = await openTimeline();
+    ui.refreshAccessKeys();
+    const keyed = [...ui.doc.querySelectorAll('[data-akey]')];
+    expect(keyed.length).toBeGreaterThan(0);
+    expect(keyed.filter((el) => el.closest('[hidden]') !== null)).toEqual([]);
+    ui.button('閉じる').focus();
+    expect(ui.trapTab(false)).toBe(true);
+    expect(ui.doc.activeElement).toBe(ui.button('一覧へ戻る'));
+    expect(ui.trapTab(true)).toBe(true);
+    expect(ui.doc.activeElement).toBe(ui.button('閉じる'));
+  });
+
+  it('一覧の選択と違う会話を開いても、その会話の本文を出す', async () => {
+    const opening = { windowId: 'w', status: 'ended' as const, resumable: true };
+    const ui = await openTimeline({
+      history: HISTORY.map((row, i) => ({ ...row, opening: { ...opening, generation: i + 1 } })),
+    });
+    ui.toggle(1);
+    await settle();
+    ui.button('会話を開く').click();
+    await settle();
+    expect(ui.selected()).toBe('最初の会話');
+    expect(ui.doc.body.textContent).toContain(`${id(1)}の本文`);
   });
 
   it('履歴の行へ移ると絞り込みを外してその行を選び、戻ると開いた詳細と絞り込みが残る', async () => {
@@ -711,6 +776,51 @@ describe('一覧と詳細を左右に並べる幅（Issue #2810）', () => {
     expect(ui.pane()?.textContent).toContain('会話を選ぶと');
   });
 
+  it('絞り込みで隠れた選択を、一覧へ戻って開き直しても別の会話に替えない', async () => {
+    const ui = await openTimeline({ width: 900 });
+    ui.filter('依頼1');
+    await settle();
+    ui.button('一覧へ戻る').click();
+    await settle();
+    ui.button('系列へ戻る').click();
+    await settle();
+    expect(ui.refs()).toEqual([claude(1)]);
+    expect(ui.doc.activeElement).toBe(ui.doc.querySelector('.lineage-query'));
+    ui.filter('');
+    await settle();
+    expect(ui.pane()?.querySelector('h3')?.textContent).toBe('今の会話の題名');
+  });
+
+  it('矢印で通り過ぎた会話の記録は読まない', async () => {
+    const ui = await openTimeline({ width: 900 });
+    await settle();
+    ui.calls.details.length = 0;
+    // 2番目の会話には「別の続き」のボタンがあるので、最初の会話まで3回かかる
+    for (let i = 0; i < 3; i += 1) {
+      const active = ui.doc.activeElement;
+      if (active === null) throw new Error('フォーカスが無い');
+      ui.key(active, 'ArrowUp');
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await settle();
+    await settle();
+    expect(ui.calls.details).toEqual([claude(1)]);
+  });
+
+  it('開いた後に幅が変わったら、選んだ会話を保って並べ方を切り替える', async () => {
+    const ui = await openTimeline({ width: 900 });
+    ui.toggle(1);
+    await settle();
+    ui.resize(899);
+    await settle();
+    expect(ui.pane()).toBeNull();
+    expect(ui.detail(1)).not.toBeNull();
+    ui.resize(900);
+    await settle();
+    expect(ui.detail(1)).toBeNull();
+    expect(ui.pane()?.querySelector('h3')?.textContent).toBe('最初の会話');
+  });
+
   it('幅が足りなければ1列にする', async () => {
     const ui = await openTimeline({ width: 899 });
     expect(ui.pane()).toBeNull();
@@ -784,5 +894,10 @@ describe('系列の年表の知らせ（Issue #2742）', () => {
     expect(ui.notices()).toEqual([
       'この会話の親子・分岐の記録はありません。記録に残った関係だけを表示します。',
     ]);
+    const partial = await openTimeline({
+      entries: [{ ref: claude(3) }],
+      lineage: async () => ({ ok: true, lineage: { edges: [], truncated: false, partial: true } }),
+    });
+    expect(partial.notices()).toContain('読めた範囲に、この会話の親子・分岐の記録はありません。');
   });
 });

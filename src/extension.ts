@@ -444,6 +444,7 @@ import {
   lineageOriginSources,
   readLineageOrigin,
 } from './view/lineageOrigin';
+import type { LineageOriginReader } from './view/lineageBanner';
 import { recallLineage } from './view/lineageRecall';
 import { withLoopbackNoProxy } from './localInference/cliLaunch';
 import { listEndpointModels } from './localInference/endpointModels';
@@ -1213,11 +1214,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
       }
     },
   };
-  const lineageOriginOf = (provider: 'codex' | 'claude') => (sessionId: string) =>
-    readLineageOrigin(provider, sessionId, lineageOrigins).catch((e: unknown) => {
-      log.warn(`前のセッションの記録を読めませんでした: ${String(e)}`);
-      throw e;
-    });
+  const lineageOriginOf =
+    (provider: 'codex' | 'claude'): LineageOriginReader =>
+    (sessionId, onOrigin) =>
+      readLineageOrigin(provider, sessionId, lineageOrigins, onOrigin).catch((e: unknown) => {
+        log.warn(`前のセッションの記録を読めませんでした: ${String(e)}`);
+        throw e;
+      });
   chat.setLineageOriginReader(lineageOriginOf('codex'));
   claudeChat.setLineageOriginReader(lineageOriginOf('claude'));
   const reloadLineageOrigin = (provider: 'codex' | 'claude', sessionId: string): void =>

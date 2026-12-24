@@ -305,8 +305,9 @@ body.vscode-high-contrast .diff-del, body.vscode-high-contrast-light .diff-del {
 .history-tree { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .history-tree-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .lineage-box .btn { min-height: 24px; }
-.lineage-query { flex: 1 1 240px; min-width: 0; min-height: 24px; }
-.lineage-count { color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
+.lineage-query-box { display: flex; flex: 1 1 240px; align-items: center; min-width: 0; }
+.lineage-query { flex: 1; min-width: 0; min-height: 24px; }
+.lineage-count, .lineage-undecided { color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
 /* 左が一覧、右が選んだ会話の詳細。幅が足りなければ1列にし、詳細は行の下に出す */
 .lineage-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .lineage-body.wide { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); height: 68vh; }

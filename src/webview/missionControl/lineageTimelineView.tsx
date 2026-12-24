@@ -42,6 +42,7 @@ const SOURCE_LABEL: Record<McLineageText['source'], string> = {
 };
 
 const UNREAD = '読み込めませんでした';
+const LOADING = '読み込み中…';
 
 /** 一覧と詳細を左右に並べる、年表の幅の下限（px）。 */
 const WIDE_MIN_PX = 900;
@@ -236,7 +237,7 @@ function waitingLabel(
 ): string | undefined {
   if (entriesFailed || detail?.status === 'error') return UNREAD;
   if (entry === undefined || (needsTranscript(entry) && detail?.status !== 'ok')) {
-    return '読み込み中…';
+    return LOADING;
   }
   return (detail?.status === 'ok' ? detail.entry.unread : entry.unread) ? UNREAD : undefined;
 }
@@ -256,11 +257,7 @@ function StepDetail(props: {
   const full = detailTexts(entry, detail);
   const unread = detail?.status === 'ok' && detail.entry.unread;
   const waiting =
-    detail?.status === 'error' || unread
-      ? UNREAD
-      : detail?.status === 'ok'
-        ? undefined
-        : '読み込み中…';
+    detail?.status === 'error' || unread ? UNREAD : detail?.status === 'ok' ? undefined : LOADING;
   // ほかの記録で埋まった項目だけを見ても失敗に気付けないので、詳細にも出す
   const trouble =
     detail?.status === 'error' ? detail.error : unread ? '読み込めない記録がありました' : undefined;
@@ -352,7 +349,7 @@ function TimelineRow(props: {
         {/* 行の下に詳細を出している間は、同じ応答を2回出さない */}
         {selected && !wide ? null : (
           <span class="lineage-excerpt">
-            <span class="lineage-sr">最後の応答: </span>
+            {answer === undefined ? null : <span class="lineage-sr">最後の応答: </span>}
             {answer === undefined ? (
               <span class="lineage-none">
                 {`最後の応答: ${waitingLabel(entry, detail, props.entriesFailed) ?? '記録なし'}`}
@@ -420,6 +417,7 @@ export function LineageTimelineView(props: {
   const [target, setTarget] = useState<string | undefined>(undefined);
   const { details, request } = useLineageDetails(bridge);
   const listRef = useRef<HTMLOListElement | null>(null);
+  const queryRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -466,6 +464,18 @@ export function LineageTimelineView(props: {
     (step) => !filtering || matchesLineageQuery(query.trim(), textsOf(step)),
   );
   const visible = rows.filter((row): row is LineageStep => 'ref' in row);
+  // 応答をまだ読めていない会話は、一致しないと決められない。隠した件数を分けて示す
+  const undecided = filtering
+    ? all
+        .filter((step) => !visible.includes(step))
+        .map((step) => {
+          const entry = entries.get(step.ref);
+          const entriesFailed = entriesError !== undefined && entry === undefined;
+          return waitingLabel(entry, details.get(step.ref), entriesFailed);
+        })
+    : [];
+  const loadingCount = undecided.filter((label) => label === LOADING).length;
+  const unreadCount = undecided.filter((label) => label === UNREAD).length;
   // 選んだ会話が絞り込みで隠れている間は、詳細を出さない
   const shown = visible.find((step) => step.ref === selected);
 
@@ -526,11 +536,15 @@ export function LineageTimelineView(props: {
   }, [shownStatus, filtering]);
 
   // 戻ったときは、離れたときのスクロール位置へ。最初に描いたときだけ戻す
+  const restored = useRef(false);
   useEffect(() => {
-    if (!ready || saved === undefined || listRef.current === null) return;
+    if (!ready || saved === undefined || listRef.current === null || restored.current) return;
+    restored.current = true;
     listRef.current.scrollTop = saved.scrollTop;
     const row = saved.selected === undefined ? undefined : rowButton(saved.selected);
-    (row ?? navButtons()[0])?.focus({ preventScroll: true });
+    // 選んだ会話が絞り込みで隠れているときに別の行へ置くと、選択がその行へ変わってしまう
+    const other = saved.query.trim() === '' ? navButtons()[0] : queryRef.current;
+    (row ?? other)?.focus({ preventScroll: true });
   }, [ready]);
 
   useEffect(() => {
@@ -727,19 +741,23 @@ export function LineageTimelineView(props: {
             {`${rootLabel}の経路へ戻る`}
           </button>
         )}
-        <input
-          class="text-input lineage-query"
-          type="search"
-          aria-label="系列の中を絞り込む"
-          placeholder="題名・依頼・最後の応答の抜粋・#番号で絞り込む"
-          value={query}
-          onInput={(e) => setQuery(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key !== 'ArrowDown' || e.isComposing) return;
-            e.preventDefault();
-            navButtons()[0]?.focus();
-          }}
-        />
+        {/* アクセスキーの印は囲みに付く。囲まないと、件数の横に離れて出る */}
+        <label class="lineage-query-box">
+          <input
+            ref={queryRef}
+            class="text-input lineage-query"
+            type="search"
+            aria-label="系列の中を絞り込む"
+            placeholder="題名・依頼・最後の応答の抜粋・#番号で絞り込む"
+            value={query}
+            onInput={(e) => setQuery(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowDown' || e.isComposing) return;
+              e.preventDefault();
+              navButtons()[0]?.focus();
+            }}
+          />
+        </label>
         <span class="lineage-count" role="status">
           {!ready
             ? ''
@@ -747,6 +765,14 @@ export function LineageTimelineView(props: {
               ? `一致${String(visible.length)}件 / 全${String(all.length)}件`
               : `${String(all.length)}件（古い順）`}
         </span>
+        {ready && loadingCount > 0 ? (
+          <span class="lineage-undecided">{`応答を読み込み中${String(loadingCount)}件`}</span>
+        ) : null}
+        {ready && unreadCount > 0 ? (
+          <span class="lineage-undecided">
+            {`応答を読めず、一致を確かめられない会話${String(unreadCount)}件`}
+          </span>
+        ) : null}
       </div>
       {loaded.status === 'loading' || (steps !== undefined && !ready) ? (
         <p class="notice">系列を読み込み中…</p>
@@ -755,7 +781,9 @@ export function LineageTimelineView(props: {
       {entriesError === undefined ? null : <p class="error">{entriesError}</p>}
       {noRelation ? (
         <p class="notice">
-          この会話の親子・分岐の記録はありません。記録に残った関係だけを表示します。
+          {loaded.status === 'ok' && (loaded.partial || loaded.forksUnread)
+            ? '読めた範囲に、この会話の親子・分岐の記録はありません。'
+            : 'この会話の親子・分岐の記録はありません。記録に残った関係だけを表示します。'}
         </p>
       ) : null}
       {unresolved > 0 ? (
@@ -792,11 +820,19 @@ export function LineageTimelineView(props: {
                 rowOf(row, i)
               ) : (
                 <li key={`gap-${String(i)}`} class="lineage-gap">
-                  {`${GAP_LABEL[row.place]}${String(row.hidden)}件（一致しない会話）`}
+                  {`${GAP_LABEL[row.place]}${String(row.hidden)}件（絞り込みで非表示）`}
                 </li>
               ),
             )}
-            {rows.length === 0 ? <li class="lineage-gap">一致する会話はありません</li> : null}
+            {rows.length === 0 ? (
+              <li class="lineage-gap">
+                {loadingCount > 0
+                  ? '一致する会話を探しています…'
+                  : unreadCount > 0
+                    ? '読めた範囲に、一致する会話はありません'
+                    : '一致する会話はありません'}
+              </li>
+            ) : null}
           </ol>
         )}
         {ready && wide ? (

@@ -840,6 +840,8 @@ export function HistoryDialog(props: {
             }}
             onOpen={(item, view) => {
               lineage.leave(treeRoot, view);
+              // 履歴の本文は、一覧で選んでいる会話の分だけ出る
+              setFocus({ ref: historyRef(item), widened: false });
               open(item);
             }}
             onError={setError}

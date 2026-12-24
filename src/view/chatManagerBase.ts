@@ -126,8 +126,7 @@ import {
   MAX_TURN_CHILDREN,
   parseTurnId,
 } from './sessionHub';
-import { isLineageFocus, LineageBanners } from './lineageBanner';
-import type { LineageOrigin } from './lineageOrigin';
+import { isLineageFocus, LineageBanners, type LineageOriginReader } from './lineageBanner';
 import type { McChildStatus } from '../webview/missionControl/protocol';
 import { isClaudeAgentItem } from '../claude/transcript';
 import {
@@ -1294,7 +1293,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
   private lineageBanners: LineageBanners<TPanel> | undefined;
 
   /** 会話の上部の帯に出す、前のセッションの読み取り（Issue #2742）。渡さなければ帯を出さない。 */
-  setLineageOriginReader(read: (sessionId: string) => Promise<LineageOrigin | undefined>): void {
+  setLineageOriginReader(read: LineageOriginReader): void {
     this.lineageBanners = new LineageBanners<TPanel>(read, (entry, origin) => {
       void entry.panel?.webview.postMessage({ type: 'lineageOrigin', origin });
     });

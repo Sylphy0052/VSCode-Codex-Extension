@@ -5,6 +5,12 @@
 import type { McLineageTarget } from '../webview/missionControl/protocol';
 import type { LineageOrigin } from './lineageOrigin';
 
+/** 前のセッションを読む。題名は遅いことがあるため、分かった分を先に`onOrigin`へ渡せる。 */
+export type LineageOriginReader = (
+  sessionId: string,
+  onOrigin?: (origin: LineageOrigin) => void,
+) => Promise<LineageOrigin | undefined>;
+
 export function isLineageFocus(value: unknown): value is McLineageTarget['focus'] {
   return value === 'current' || value === 'parent';
 }
@@ -23,7 +29,7 @@ export class LineageBanners<TEntry extends object> {
   private runs = 0;
 
   constructor(
-    private readonly read: (sessionId: string) => Promise<LineageOrigin | undefined>,
+    private readonly read: LineageOriginReader,
     private readonly post: (entry: TEntry, view: LineageOrigin | null) => void,
   ) {}
 
@@ -56,7 +62,13 @@ export class LineageBanners<TEntry extends object> {
   private load(entry: TEntry, sessionId: string, view: LineageOrigin | undefined): void {
     const run = ++this.runs;
     this.shown.set(entry, { sessionId, view, run });
-    void this.read(sessionId).then(
+    const early = (origin: LineageOrigin): void => {
+      // 出ている帯の題名を、読み直しの間だけ消すことはしない
+      if (view !== undefined || this.shown.get(entry)?.run !== run) return;
+      this.shown.set(entry, { sessionId, view: origin, run });
+      this.post(entry, origin);
+    };
+    void this.read(sessionId, early).then(
       (next) => {
         if (this.shown.get(entry)?.run !== run) return;
         this.shown.set(entry, { sessionId, view: next, run });
@@ -64,8 +76,9 @@ export class LineageBanners<TEntry extends object> {
       },
       () => {
         // 理由は読み取り側がログに残す。出ている帯は消さない
-        if (this.shown.get(entry)?.run !== run) return;
-        this.shown.set(entry, { sessionId, view, run, failed: true });
+        const now = this.shown.get(entry);
+        if (now?.run !== run) return;
+        this.shown.set(entry, { ...now, failed: true });
       },
     );
   }

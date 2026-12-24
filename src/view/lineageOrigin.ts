@@ -55,9 +55,11 @@ export async function readLineageOrigin(
   provider: SessionLinkProvider,
   sessionId: string,
   sources: LineageOriginSources,
+  onOrigin?: (origin: LineageOrigin) => void,
 ): Promise<LineageOrigin | undefined> {
   const found = await traceOrigin(provider, sessionId, sources);
   if (found === undefined) return undefined;
+  onOrigin?.(found.origin);
   const parentTitle = await sources.title?.(provider, found.parent);
   return parentTitle === undefined ? found.origin : { ...found.origin, parentTitle };
 }
