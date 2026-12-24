@@ -1,9 +1,13 @@
 import { blockedClaudeMcpNames } from '../claude/onDemandMcp';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   writeFileSync,
   unlinkSync,
   rmdirSync,
@@ -15,6 +19,51 @@ const definitions = {
   playwright: ['npx', '@playwright/mcp@latest', '--browser', 'chromium'],
   codegraph: ['codegraph', 'serve', '--mcp'],
 } as const;
+
+const RELAY_FILE = 'relay.mjs';
+let relayDirectory: string | undefined;
+
+function bundledRelayDirectory(): string {
+  return path.resolve(__dirname, '../resources/on-demand-mcp');
+}
+
+/**
+ * 中継のファイルを保存領域へ複製し、以後の会話からは複製を起動する（Issue #2772）。
+ * 拡張機能を更新すると、Reload前のウィンドウが使う旧版のフォルダーが消えることがある。
+ * 消える前に済ませるため、拡張機能の起動時に呼ぶ。複製できなければ例外を投げ、
+ * インストール先のファイルを使い続ける。
+ */
+export function prepareOnDemandMcpRelay(storage: string, source = bundledRelayDirectory()): string {
+  const files = readdirSync(source)
+    .sort()
+    .map((name) => ({ name, content: readFileSync(path.join(source, name)) }));
+  const digest = createHash('sha256');
+  for (const { name, content } of files)
+    digest.update(`${name}\0${content.length}\0`).update(content);
+  // 内容ごとにフォルダーを分け、版が違うウィンドウの複製を上書きしない。
+  const target = path.join(storage, `on-demand-mcp-${digest.digest('hex').slice(0, 16)}`);
+  if (!existsSync(target)) {
+    mkdirSync(storage, { recursive: true });
+    const staging = mkdtempSync(path.join(storage, 'on-demand-mcp-staging-'));
+    try {
+      for (const { name, content } of files) {
+        writeFileSync(path.join(staging, name), content, { mode: 0o600 });
+      }
+      renameSync(staging, target);
+    } catch (error) {
+      rmSync(staging, { recursive: true, force: true });
+      // 別のウィンドウが先に作った場合は、下の照合で中身を確かめて使う。
+      if (!existsSync(target)) throw error;
+    }
+  }
+  for (const { name, content } of files) {
+    if (!readFileSync(path.join(target, name)).equals(content)) {
+      throw new Error(`複製した中継のファイルが元と一致しません: ${name}`);
+    }
+  }
+  relayDirectory = target;
+  return target;
+}
 
 export class OnDemandMcp {
   private constructor(
@@ -72,7 +121,7 @@ export class OnDemandMcp {
             : {}),
           command: process.execPath,
           args: [
-            path.resolve(__dirname, '../resources/on-demand-mcp/relay.mjs'),
+            path.join(relayDirectory ?? bundledRelayDirectory(), RELAY_FILE),
             name,
             marker,
             ...command,
