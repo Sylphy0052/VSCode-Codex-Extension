@@ -58,6 +58,31 @@ function matchesBase(item: Filterable, filter: McFilter): boolean {
   return !filter.currentWindowOnly || item.isCurrentWindow;
 }
 
+/**
+ * 絞り込みで隠れている項目を出すために、合わない条件だけを外す（Issue #2825）。検索語は、ほかの
+ * 条件を外してもまだ隠れているときだけ消す。
+ */
+export function revealFilter(
+  filter: McFilter,
+  item: Filterable & { activity?: McActivity | undefined },
+  isVisible: (next: McFilter) => boolean,
+): McFilter {
+  if (isVisible(filter)) {
+    return filter;
+  }
+  const relaxed: McFilter = {
+    ...filter,
+    repoKey: item.repoKey === filter.repoKey ? filter.repoKey : undefined,
+    provider: item.provider === filter.provider ? filter.provider : 'all',
+    currentWindowOnly: filter.currentWindowOnly && item.isCurrentWindow,
+    activity:
+      item.activity === undefined || item.activity === filter.activity
+        ? filter.activity
+        : undefined,
+  };
+  return isVisible(relaxed) ? relaxed : { ...relaxed, query: '' };
+}
+
 function matchesQuery(fields: readonly string[], query: string): boolean {
   const q = query.trim().toLowerCase();
   if (q === '') {
@@ -382,6 +407,33 @@ export function moveSelection(
   }
   const next = Math.min(Math.max(index + delta, 0), ids.length - 1);
   return ids[next];
+}
+
+/**
+ * 次（前）の返事待ちの行（Issue #2825）。今の選択から一覧の並びで探し、端まで行ったら反対側へ
+ * 回る。`waiting`に当たる行が無ければ`undefined`。
+ */
+export function nextWaitingRow(
+  ids: readonly string[],
+  waiting: ReadonlySet<string>,
+  current: string | undefined,
+  delta: 1 | -1,
+): string | undefined {
+  const index = current === undefined ? -1 : ids.indexOf(current);
+  const start = index < 0 && delta < 0 ? ids.length : index;
+  for (let step = 1; step <= ids.length; step += 1) {
+    const at = (((start + delta * step) % ids.length) + ids.length) % ids.length;
+    const id = ids[at];
+    if (id !== undefined && waiting.has(id)) {
+      return id;
+    }
+  }
+  return undefined;
+}
+
+/** 一覧の行に出す題名。先頭のCLI名は左端のアイコンと重なるので省く（Issue #2825）。 */
+export function rowTitle(title: string): string {
+  return title.replace(/^(?:Claude Code|Claude|Codex): (?=\S)/u, '');
 }
 
 /**

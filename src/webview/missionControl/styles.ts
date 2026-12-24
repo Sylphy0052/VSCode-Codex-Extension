@@ -86,6 +86,12 @@ body.vscode-high-contrast .pill, body.vscode-high-contrast-light .pill { backgro
 body.vscode-high-contrast .row.selected, body.vscode-high-contrast-light .row.selected { outline: 1px dashed var(--vscode-contrastActiveBorder, var(--vscode-focusBorder)); }
 .empty { padding: 10px; color: var(--vscode-descriptionForeground); }
 .detail { padding: 10px; display: grid; gap: 10px; align-content: start; }
+.detail-main, .detail-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; }
+.detail-main { gap: 8px; }
+.detail-main .turn-log { max-height: var(--mc-log-max, 60vh); }
+.detail-head { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+.detail-head h2 { flex: 1 1 auto; min-width: 0; }
+.detail-head .btn { flex: none; }
 .detail h2 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .detail h3 { margin: 0 0 4px; font-size: 12px; color: var(--vscode-descriptionForeground); }
 .git-panel { min-width: 0; max-height: 65vh; overflow: auto; overflow-wrap: anywhere; border: 1px solid var(--vscode-panel-border); padding: 0 8px 8px; }
@@ -440,6 +446,30 @@ button:focus-visible, .row:focus-visible { outline: 2px solid var(--vscode-focus
 .empty-guide ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .empty-guide li { display: flex; align-items: center; gap: 8px; }
 .empty kbd { min-width: 20px; padding: 0 5px; text-align: center; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; color: var(--vscode-foreground); border: 1px solid var(--vscode-panel-border); border-radius: 3px; background: var(--vscode-textCodeBlock-background, transparent); }
+/* 一覧の行は2段（Issue 2825）。1段目は題名・目的・状態、2段目は場所から待ちの件数まで。カード表示では
+   .row-secondを枠として扱わず、中身を今までどおりの縦並びで出す */
+.row-second { display: contents; }
+.session-list { container-type: inline-size; }
+.session-list .session-row { grid-template-columns: 18px minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 1px 10px; padding: 3px 10px; }
+.session-list .session-row > .row-title { grid-column: 2 / 4; }
+.session-list .session-row.has-purpose > .row-title { grid-column: 2 / 3; }
+.session-list .session-row > .row-purpose { grid-column: 3 / 4; grid-row: 1; }
+.session-list .session-row > .row-meta { grid-column: 4 / 5; grid-row: 1; }
+.session-list .row-title .mark { margin-right: 4px; }
+.session-list .row-second { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+.session-list .row-second > .row-sub { order: -1; flex: 1 1 0; min-width: 5em; }
+.session-list .row-second > .row-sub.row-loop { flex: none; min-width: 0; }
+.session-list .row-second > .row-facts { flex: 1 1 0; }
+.session-list .row-second > .row-out { flex: 3 1 0; }
+.session-list .row-second > .row-sub.actions, .session-list .row-second > .row-sub.pending-kinds { order: 0; flex: none; min-width: 0; }
+.session-list .row-second > .row-git { display: contents; }
+.session-list .row-git time, .session-list .row-skills { display: none; }
+/* Gitの一覧を開いたら、2段目の下に全幅で出す */
+.session-list .row-git .git-list { order: 1; }
+@container (max-width: 640px) {
+  .session-list .session-row > .row-purpose, .session-list .row-second > .row-facts { display: none; }
+  .session-list .session-row.has-purpose > .row-title { grid-column: 2 / 4; }
+}
 /* 密度: コンパクトでは余白を詰め、最後の発言と補足の行を隠す */
 .mc.compact .row { padding-top: 2px; padding-bottom: 2px; }
 .mc.compact .session-row .row-out, .mc.compact .session-row .row-facts, .mc.compact .session-row .row-skills { display: none; }

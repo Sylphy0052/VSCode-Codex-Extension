@@ -70,7 +70,10 @@ export type McKeyCommand =
   // 作業履歴カレンダー（Issue #2179）
   | { kind: 'workCalendar' }
   // 期日付きのTodo（Issue #2180）
-  | { kind: 'todos' };
+  | { kind: 'todos' }
+  // 選んだ会話のチャットタブを開く・返事待ちの会話へ飛ぶ（Issue #2825）
+  | { kind: 'openTab' }
+  | { kind: 'replyWaiting'; delta: 1 | -1 };
 
 /** 選んだセッションへの操作（Issue #2160）。`pin`はピン留めの付け外しを切り替える。 */
 export type McSessionOp = 'rename' | 'fork' | 'pin' | 'clear' | 'handoff' | 'rewind';
@@ -93,7 +96,7 @@ export interface McKeyInput {
  * キーの割り当て1件。
  *
  * `keys`は`KeyboardEvent.key`の値。英字は小文字で書き、Shiftが要るものは`Shift+d`のように前に
- * 付ける。`Ctrl+`はCtrlかCmd（mac）。Shiftを見分けるのは英字と`Tab`だけで、`?`・`:`・`+`の
+ * 付ける。`Ctrl+`はCtrlかCmd（mac）。Shiftを見分けるのは英字・`Tab`・`Enter`だけで、`?`・`:`・`+`の
  * ようにShiftで打つ記号はShiftの有無を問わない（配列ごとにShiftの要否が違うため）。
  */
 export interface McKeyBinding {
@@ -143,6 +146,22 @@ export const KEY_BINDINGS: readonly McKeyBinding[] = [
     runsLabel: 'runへ切り替える（KanbanとOrchestratorを前面へ）',
     contextual: true,
     command: { kind: 'detail' },
+  },
+  {
+    keys: ['Shift+Enter'],
+    label: 'チャットタブで開く（行のダブルクリックでも開く）',
+    contextual: true,
+    command: { kind: 'openTab' },
+  },
+  {
+    keys: ['>'],
+    label: '次の返事待ちの会話へ',
+    command: { kind: 'replyWaiting', delta: 1 },
+  },
+  {
+    keys: ['<'],
+    label: '前の返事待ちの会話へ',
+    command: { kind: 'replyWaiting', delta: -1 },
   },
   {
     keys: DIGITS,
@@ -502,9 +521,12 @@ function isLetter(key: string): boolean {
   return /^[A-Za-z]$/u.test(key);
 }
 
-/** Shiftの有無で別の操作になるキーか。英字と`Tab`だけ（記号は配列ごとにShiftの要否が違う）。 */
-function isShiftSignificant(key: string): boolean {
-  return isLetter(key) || key === 'Tab';
+/**
+ * Shiftの有無で別の操作になるキーか。英字と`Tab`・`Enter`だけ（記号は配列ごとにShiftの要否が
+ * 違う）。Ctrlを添えた`Enter`（送信）はShiftを問わない。
+ */
+function isShiftSignificant(key: string, ctrl: boolean): boolean {
+  return isLetter(key) || key === 'Tab' || (key === 'Enter' && !ctrl);
 }
 
 const KEY_NAMES: Record<string, string> = {
@@ -570,7 +592,7 @@ export function resolveKey(input: McKeyInput): McResolvedKey | undefined {
       if (key !== 'Escape' && spec.ctrl !== ctrl) {
         continue;
       }
-      if (isShiftSignificant(key) && spec.shift !== shift) {
+      if (isShiftSignificant(key, ctrl) && spec.shift !== shift) {
         continue;
       }
       return { binding, command: commandOf(binding, key) };

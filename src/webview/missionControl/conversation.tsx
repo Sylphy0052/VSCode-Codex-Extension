@@ -180,6 +180,22 @@ export function Conversation(props: {
     lastStart.current = value?.start;
   });
 
+  // 欄の高さだけが変わったとき（指示欄が伸びたなど。Issue #2825）も、下端を見ていたなら下端を保つ
+  const hasLog = turns.length > 0;
+  useEffect(() => {
+    const el = logRef.current;
+    if (el === null || typeof ResizeObserver === 'undefined') {
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasLog]);
+
   const onScroll = (): void => {
     const el = logRef.current;
     if (el === null) {
