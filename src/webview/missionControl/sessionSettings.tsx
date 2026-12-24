@@ -166,6 +166,10 @@ export function SessionSettingsPanel(props: {
     for (const change of changes) {
       const result = await send(change);
       if (!result.ok) {
+        // 確認を取り消した「全承認」を欄に残すと、効いていない値が今の設定に見える（Issue #2797）
+        if (change.setting === 'approvalLevel' && result.settings !== undefined) {
+          setApproval(result.settings.approvalLevel);
+        }
         setError(result.error ?? '設定を変えられませんでした');
         setBusy(false);
         refetchLater();

@@ -39,28 +39,33 @@ function show() {
   });
   window.eval(bundle ?? '');
   const host = { history: [] as McAutoModelRecord[], requests: 0 };
+  const settingsOf = () => ({
+    model: '',
+    models: [{ slug: '', label: '既定', efforts: [] }],
+    effort: '',
+    approvalLevel: 'ask',
+    approvalScope: 'session',
+    planMode: false,
+    editable: true,
+    autoModel: { history: host.history },
+  });
   const bridge = {
     request: (_session: unknown, { action }: { action: string }) => {
+      if (action === 'changeSetting') {
+        return Promise.resolve({ ok: false, error: '取り消されました', settings: settingsOf() });
+      }
       // 使える機能の一覧など、設定以外の取り寄せは数えない
       if (action !== 'sessionSettings') return Promise.resolve({ ok: false });
       host.requests += 1;
       return Promise.resolve({
         ok: true,
-        settings: {
-          model: '',
-          models: [{ slug: '', label: '既定', efforts: [] }],
-          effort: '',
-          approvalLevel: 'ask',
-          approvalScope: 'session',
-          planMode: false,
-          editable: true,
-          autoModel: { history: host.history },
-        },
+        settings: settingsOf(),
       });
     },
   };
   return {
     host,
+    window,
     text: () => window.document.getElementById('root')?.textContent ?? '',
     render: async (session: Partial<McSession>) => {
       (window as unknown as { mount: (props: unknown) => void }).mount({
@@ -90,5 +95,23 @@ describe('設定欄の読み直し（Issue #2761）', () => {
     await view.render({ ...SESSION, autoModelAt: 100 });
     await view.render({ ...SESSION, autoModelAt: 100, lastOutput: '別の行' });
     expect(view.host.requests).toBe(1);
+  });
+});
+
+describe('承認レベルの変更の取り消し（Issue #2797）', () => {
+  it('全承認の確認を取り消すと、欄を今の値へ戻して理由を出す', async () => {
+    const view = show();
+    await view.render(SESSION);
+    const { document, Event } = view.window;
+    const level = document.querySelector<HTMLSelectElement>('select[aria-label^="承認レベル"]')!;
+    level.value = 'full';
+    level.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(level.value).toBe('full');
+
+    document.querySelector<HTMLButtonElement>('[data-submit]')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(view.text()).toContain('取り消されました');
+    expect(level.value).toBe('ask');
   });
 });

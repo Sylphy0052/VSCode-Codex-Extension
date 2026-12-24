@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import type { AppServerConnectionPort } from '../../src/appserver/connection';
 import { noDefaults } from '../../src/codex/configToml';
+import { emptyConfig } from '../../src/codex/types';
 import type { JsonRpcMessage } from '../../src/codex/jsonRpc';
 import { prepareLocalLaunch, type LocalLaunchResult } from '../../src/localInference/launch';
 import { LocalInferenceSessionStore } from '../../src/localInference/sessionStore';
@@ -255,6 +256,16 @@ describe('Codexのローカルの会話から内容を渡す操作', () => {
     await context.manager.openNewLocal(CWD, CHOICE);
 
     expect(register).not.toHaveBeenCalled();
+  });
+
+  it('先頭から書き直した会話へ、会話ごとの承認設定を引き継ぐ（Issue #2797）', async () => {
+    const { manager, internals, entry } = setup();
+    const permissions = { approvalMode: 'untrusted', sandbox: 'read-only' };
+    await manager.openNewLocal(CWD, CHOICE, { ...emptyConfig, ...permissions });
+
+    await internals['handleMessage']?.(entry('thread-1'), { type: 'editResend', text: '直す' });
+
+    expect(entry('thread-2')).toMatchObject({ taskConfig: permissions });
   });
 
   it('途中でモデルとeffortを変えさせない', async () => {
