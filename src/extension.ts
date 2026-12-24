@@ -237,6 +237,7 @@ import {
 } from './util/editorSelection';
 import { ChatViewManager } from './view/chatView';
 import { registerDiagnosticDraft } from './view/diagnosticDraft';
+import { isSameOnDisk } from './view/documentOnDisk';
 import { UnreadNotifications } from './view/unreadNotifications';
 import { AntigravityChats } from './antigravity/chat';
 import { agyConversationsDir, readForkParents } from './antigravity/forkParents';
@@ -1939,7 +1940,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     void vscode.window.showInformationMessage(REVIEW_QUEUED_MESSAGE);
     return { failure: undefined, queued: true, queuedId };
   };
-  // 下書きの各ファイルを読み直して今の版を求める。未保存の変更がある・読めないものは版なし。
+  // 下書きの各ファイルを読み直して今の版を求める。未保存の変更がある・読めない・VS Codeの外で
+  // 変わって文書へまだ反映されていないものは版なし。
   const readDraftRevisions = async (
     drafts: readonly ReviewDraft[],
   ): Promise<Map<string, string | undefined>> => {
@@ -1947,7 +1949,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
     for (const uri of new Set(drafts.map((d) => d.uri))) {
       try {
         const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(uri));
-        result.set(uri, doc.isDirty ? undefined : diffRevisionOf(doc.getText()));
+        const isCurrent = await isSameOnDisk(doc);
+        result.set(uri, !isCurrent || doc.isDirty ? undefined : diffRevisionOf(doc.getText()));
       } catch {
         result.set(uri, undefined);
       }
@@ -2152,7 +2155,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
         let failure: ReviewFailureReason | undefined;
         let queued = false;
         let queuedId: string | undefined;
-        if (!stillEligible()) {
+        // 文書へまだ反映されていない外部の変更も見る。待つ間に変わりうるので、文書の検査は後に行う
+        const isCurrent = await isSameOnDisk(editor.document);
+        if (!isCurrent || !stillEligible()) {
           failure = 'stale';
         } else {
           ({ failure, queued, queuedId } = await deliverReviewPayload(target.session, payload));
