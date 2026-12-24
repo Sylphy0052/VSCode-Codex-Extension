@@ -158,6 +158,16 @@ describe('ClaudeStreamSession: ターンごとの利用量の受け渡し（Issu
     expect(session.getState().sessionCost?.totalCostUsd).toBe(0.13);
   });
 
+  it('次の指示を送った後に中断分のresultが届いても、費用だけを反映する（Issue #2819）', () => {
+    const { session, proc } = setup();
+    session.send('途中で止める');
+    session.interrupt();
+    session.send('次の指示');
+    proc.emitStdout(costResult('turn-1', 0.13, 'error_during_execution'));
+    expect(session.getState().sessionCost?.totalCostUsd).toBe(0.13);
+    expect(session.getState().busy).toBe(true);
+  });
+
   it('ローカルのモデルの会話では、resultの費用を出さない（Issue #2819）', () => {
     const { session, proc } = setup({
       endpoint: { id: 'gpu', label: 'GPU', baseUrl: 'http://127.0.0.1:11434' },
