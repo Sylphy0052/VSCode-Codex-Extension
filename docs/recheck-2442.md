@@ -46,7 +46,7 @@ Antigravityの「旧版で合格」の行には、クラウドのモデルで確
 
 順4で残っているのは、F097（X）の会話の行の「要件」ボタンと、F159（C・X）です。どちらも、オーケストレーターモードの計画を実際に動かす必要があります。始める前に、検証中のAIが本物のGitHubへ書き込まないことを確かめます。この確認が済んでいないため後に回し、次は順5へ進みます。
 
-順3の途中で見つけた不具合のうち、[#2776](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2776)は未修正で、公開前に直します。
+順3の途中で見つけた不具合は7件で、すべて直しました。最後に残っていた[#2776](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2776)は、v2026.1224.26で直っています。
 
 F093を除く結果は[修正後の再確認](verify-2441.md#修正後の再確認)にあります。F093の途中結果は、[#2442のコメント](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2442#issuecomment-8021216554)にあります。
 
