@@ -1,5 +1,7 @@
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -97,6 +99,48 @@ describe('会話に足したリポジトリの記録（Issue #2776）', () => {
     await create().set('b', []);
     expect(existsSync(old)).toBe(false);
     expect(existsSync(recent)).toBe(true);
+  });
+
+  it('分岐元を読めず、ほかの記録も壊れていれば、足した会話があるものとして扱う', async () => {
+    unread = true;
+    await create().set('dropped', []);
+    writeFileSync(join(dir, 'other.json'), '{');
+    await expect(create().resolve('child')).rejects.toThrow('分岐元を確かめられない');
+  });
+
+  it('記録や置き場を読めないときは、「無い」とせずに投げる', async () => {
+    mkdirSync(join(dir, 'a.json'));
+    await expect(create().read('a')).rejects.toThrow('記録を読めません（EISDIR）');
+    unread = true;
+    const file = join(dir, 'file');
+    writeFileSync(file, '');
+    const store = new AgySessionRootStore(file, async () => ({ parentOf, unread }));
+    await expect(store.resolve('child')).rejects.toThrow('記録');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('置き場の一覧だけを読めないときも投げる', async () => {
+    unread = true;
+    await create().set('other', read);
+    chmodSync(dir, 0o300);
+    try {
+      await expect(create().resolve('child')).rejects.toThrow('置き場を読めません');
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+
+  it('置き換えに失敗しても、書きかけを残さない', async () => {
+    mkdirSync(join(dir, 'a.json', 'x'), { recursive: true });
+    await expect(create().set('a', read)).rejects.toThrow();
+    expect(readdirSync(dir)).toEqual(['a.json']);
+  });
+
+  it('書いている途中の内容を、記録として見せない', async () => {
+    await create().set('a', read);
+    const { ino } = statSync(join(dir, 'a.json'));
+    await create().set('a', []);
+    // 上書きではなく、書き終えた別のファイルへ置き換わる
+    expect(statSync(join(dir, 'a.json')).ino).not.toBe(ino);
   });
 
   it('分岐元が循環していても終わる', async () => {

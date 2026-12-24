@@ -121,11 +121,7 @@ import {
   type AgySettingTrail,
 } from './settingOrigin';
 import { additionalDirectoriesOf, pinRoots, prepareRootGuard, type RootGuard } from './rootGuard';
-import {
-  SessionRootRecordError,
-  type AgySessionRootStore,
-  type PinnedRoot,
-} from './sessionRootStore';
+import { type AgySessionRootStore, type PinnedRoot } from './sessionRootStore';
 import { runSideAsk, type SideAskResult } from './sideAsk';
 import {
   AntigravityReadOnlySession,
@@ -485,7 +481,8 @@ export class AntigravityChats {
                 // この経路はクラウドのagyで会話を開くので、ローカルの会話へは送らない（Issue #2671）
                 this.local?.mustStayLocal(id) === true
                   ? 'ローカルのモデルの会話は、この画面からは送れません。会話のタブから送ってください'
-                  : this.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: id }),
+                  : (this.takeoverOwners?.refusal({ provider: 'antigravity', sessionId: id }) ??
+                    this.rootsRefusal(id, guard?.roots ?? [])),
               (threadId, firstPrompt) =>
                 this.onHistoryNote?.({ threadId, cwd, firstPrompt, updatedAt: Date.now() }),
               guard,
@@ -599,6 +596,8 @@ export class AntigravityChats {
     let guard: RootGuard;
     try {
       check(cwd);
+      const refusal = this.rootsRefusal(sessionId, roots);
+      if (refusal !== undefined) throw new Error(refusal);
       guard = await prepareRootGuard(roots, cwd, this.sessionRoots);
     } catch (e) {
       return { ok: false, error: reason(e) };
@@ -623,6 +622,19 @@ export class AntigravityChats {
       throw new Error('会話に足したリポジトリの記録先がありません。');
     }
     await this.sessionRoots.set(sessionId, roots);
+  }
+  /**
+   * 会話の記録が、開いたときの`roots`と変わっていれば、続けさせない理由を返す（Issue #2776）。
+   * 別のウィンドウで足されると、このウィンドウで動いているagyには新しい守りが付いていない。
+   */
+  rootsRefusal(sessionId: string, roots: readonly PinnedRoot[]): string | undefined {
+    try {
+      return isDeepStrictEqual(this.sessionRoots?.readSync(sessionId) ?? [], roots)
+        ? undefined
+        : '別の画面でこの会話のリポジトリが変わっています。会話を開き直してください。';
+    } catch (e) {
+      return reason(e);
+    }
   }
   /**
    * 共通画面で開いている同じ会話を閉じる（Issue #2776）。守りは起動時にしか付けられず、つないだ
@@ -1370,11 +1382,8 @@ class Chat implements ActiveComposerTarget {
     const { sessionId, cwd } = this;
     // 開き直す会話は記録からリポジトリを引く（Issue #2776）。記録できなければ、今の会話を閉じない
     // 別のウィンドウで同じ会話に足した分を、このタブの古い一覧で消さない
-    const recorded = (await this.manager.sessionRoots?.read(sessionId)) ?? [];
-    if (!isDeepStrictEqual(recorded, this.roots))
-      throw new Error(
-        '別の画面でこの会話のリポジトリが変わっています。タブを開き直してから変えてください。',
-      );
+    const refusal = this.manager.rootsRefusal(sessionId, this.roots);
+    if (refusal !== undefined) throw new Error(refusal);
     await this.manager.saveRoots(sessionId, pinned.roots);
     try {
       assertUnchanged();
@@ -2626,11 +2635,13 @@ class Chat implements ActiveComposerTarget {
    */
   private async prepareRoots(): Promise<void> {
     const { source } = this;
+    // 記録を確かめられない失敗では、外して開かせない。空の記録で上書きすると、読めるように
+    // なっても元の指定が戻らない
+    const roots =
+      source.kind === 'new'
+        ? source.roots
+        : await this.manager.sessionRoots?.resolve(source.sessionId);
     try {
-      const roots =
-        source.kind === 'new'
-          ? source.roots
-          : await this.manager.sessionRoots?.resolve(source.sessionId);
       const guard = await prepareRootGuard(roots ?? [], this.cwd, this.manager.sessionRoots);
       this.roots = guard.roots;
       this.rootGrants = guard.grants;
@@ -2645,13 +2656,7 @@ class Chat implements ActiveComposerTarget {
    * 外す画面は会話を開かないと使えないので、ここで選べないと会話を二度と開けなくなる。
    */
   private async dropRootsOrThrow(error: unknown): Promise<void> {
-    if (
-      this.source.kind === 'new' ||
-      this.abort.signal.aborted ||
-      // 外すと空の記録で上書きし、読めるようになっても元の指定が戻らない
-      error instanceof SessionRootRecordError
-    )
-      throw error;
+    if (this.source.kind === 'new' || this.abort.signal.aborted) throw error;
     const drop = '外して開く';
     const choice = await vscode.window.showWarningMessage(
       'この会話に足したリポジトリを、足したときの条件で開けません。',
@@ -3257,6 +3262,8 @@ class Chat implements ActiveComposerTarget {
         !this.pendingPermissions &&
         this.generation === generation;
       if (!current()) throw new Error('応答とループの終了を待ってください。');
+      const refusal = this.manager.rootsRefusal(sessionId, this.roots);
+      if (refusal !== undefined) throw new Error(refusal);
       if (type === 'branch')
         return this.openNext(
           {
@@ -3628,6 +3635,11 @@ class Chat implements ActiveComposerTarget {
       if (choice !== '引き継ぐ') return false;
     }
     if (!current()) return false;
+    const refusal = this.manager.rootsRefusal(this.sessionId, this.roots);
+    if (refusal !== undefined) {
+      this.post({ type: 'status', text: refusal });
+      return false;
+    }
     this.manager.open(this.cwd, {
       kind: 'new',
       autoHandoff,
@@ -3656,7 +3668,7 @@ class Chat implements ActiveComposerTarget {
   /** 送れない状態なら、理由の文で例外にする。 */
   private checkSend(state: State, m: Extract<Action, { type: 'send' }>): void {
     check(this.cwd);
-    const refusal = this.takeoverRefusal();
+    const refusal = this.takeoverRefusal() ?? this.manager.rootsRefusal(this.sessionId, this.roots);
     if (refusal !== undefined) throw new Error(refusal);
     if (m.model !== state.model || m.mode !== state.mode || !hasUsableSettings(state))
       throw new Error('モデルとモードを選択し直してください。');

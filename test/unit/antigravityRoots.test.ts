@@ -39,6 +39,7 @@ const bridge = vi.hoisted(() => ({
 }));
 
 vi.mock('../../src/htmlReport', () => ({
+  beginConversationReport: () => undefined,
   captureHtmlReportTurn: () => undefined,
   linkReportSession: vi.fn(),
   reportChat: vi.fn(),
@@ -142,6 +143,7 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
   let editable: string;
   let readOnly: string;
   let parentOf: Map<string, string>;
+  let unread: boolean;
   let store: AgySessionRootStore;
 
   const start = async (caps: object): Promise<void> => {
@@ -192,9 +194,10 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     mkdirSync(editable);
     mkdirSync(readOnly);
     parentOf = new Map();
+    unread = false;
     store = new AgySessionRootStore(join(dir, 'records'), async () => ({
       parentOf,
-      unread: false,
+      unread,
     }));
     chats.sessionRoots = store;
   });
@@ -716,6 +719,71 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       expect(opened.mock.calls[0]?.[1]).toMatchObject({ kind: 'new', roots: recorded() });
     });
 
+    it('分岐元を確かめられなければ、外して開く操作も出さずに止め、空の記録も残さない', async () => {
+      await store.set('other', recorded());
+      unread = true;
+      warn.mockResolvedValue('外して開く' as never);
+      await open({ kind: 'load', sessionId: 's' });
+      expect(bridge.wraps).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(posted('fatal')).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('分岐元を確かめられない') }),
+      ]);
+      await expect(store.read('s')).resolves.toBeUndefined();
+    });
+
+    it('別の画面で同じ会話に足されていれば、守りの無いagyへ送らない', async () => {
+      await start(bridge.caps);
+      await store.set('s', recorded());
+      const send = { type: 'send', text: '依頼', model: 'base', mode: 'default' };
+      bridge.receive?.(send);
+      await vi.waitFor(() =>
+        expect(JSON.stringify(bridge.postMessage.mock.calls)).toContain('別の画面'),
+      );
+      expect(calls('session/prompt')).toEqual([]);
+      // 記録が開いたときと同じに戻れば、また送れる
+      await store.set('s', []);
+      bridge.receive?.(send);
+      await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+      endTurn.shift()?.({ stopReason: 'end_turn' });
+    });
+
+    it('別の画面で同じ会話に足されていれば、「ここから分岐」も一時質問も断る', async () => {
+      await start(bridge.caps);
+      const id = messagingId();
+      await store.set('s', recorded());
+      const opened = vi.spyOn(chats, 'open').mockImplementation(() => undefined);
+      bridge.receive?.({ type: 'branch', text: '前の本文' });
+      await vi.waitFor(() =>
+        expect(JSON.stringify(bridge.postMessage.mock.calls)).toContain('別の画面'),
+      );
+      expect(opened).not.toHaveBeenCalled();
+      await expect(
+        chats.sideAsk(id, '問い', new AbortController().signal, 5000),
+      ).resolves.toMatchObject({ ok: false, error: expect.stringContaining('別の画面') });
+      expect(bridge.wraps).toHaveLength(1);
+    });
+
+    it('引き継ぎの確認中に別の画面で足されたら、引き継がない', async () => {
+      await start(bridge.caps);
+      bridge.receive?.({ type: 'send', text: '依頼', model: 'base', mode: 'default' });
+      await vi.waitFor(() => expect(calls('session/prompt')).toHaveLength(1));
+      endTurn.shift()?.({ stopReason: 'end_turn' });
+      const opened = vi.spyOn(chats, 'open').mockImplementation(() => undefined);
+      vi.mocked(vscode.window.showInformationMessage).mockImplementation((async () => {
+        await store.set('s', recorded());
+        return '引き継ぐ';
+      }) as never);
+      await vi.waitFor(() => {
+        bridge.receive?.({ type: 'handoff' });
+        expect(vscode.window.showInformationMessage).toHaveBeenCalled();
+      });
+      await vi.waitFor(() =>
+        expect(JSON.stringify(bridge.postMessage.mock.calls)).toContain('別の画面'),
+      );
+      expect(opened).not.toHaveBeenCalled();
+    });
+
     it('別の画面で同じ会話に足されていれば、古い一覧で上書きせずに断る', async () => {
       await start(bridge.caps);
       await store.set('s', recorded());
@@ -777,12 +845,23 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
         },
       };
       chats.registerConversations({ conversations } as never, 'w');
-      const run = (feature: 'start' | 'resume') => {
-        const last = registered.at(-1);
+      // `passed`は、登録した後に受け付けられた要求の数
+      const run = (
+        feature: 'start' | 'resume' | 'send',
+        at = registered.length - 1,
+        passed = 0,
+      ) => {
+        const last = registered[at];
         if (!last) throw new Error('登録がありません');
         const { target, revision } = last.state;
         return last.adapter.execute(
-          { feature, requestId: feature, target, expectedRevision: revision, payload: {} } as never,
+          {
+            feature,
+            requestId: feature,
+            target,
+            expectedRevision: revision + passed,
+            payload: { text: '依頼' },
+          } as never,
           vi.fn(),
         );
       };
@@ -829,6 +908,45 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       await changeRoots(readRoots());
       expect(registered.length).toBeGreaterThan(before);
       expect(registered.at(-1)?.adapter.capabilities).toEqual({ resume: 'supported' });
+    });
+
+    it('ほかの会話に足しても、共通画面の接続は閉じない', async () => {
+      const { registered, run } = useConversations();
+      await run('start');
+      const before = registered.length;
+      chats.closeConversations('test', 'other');
+      chats.closeConversations('other', 's');
+      expect(registered).toHaveLength(before);
+      chats.closeConversations('test', 's');
+      expect(registered.length).toBeGreaterThan(before);
+    });
+
+    it('共通画面の再開を確かめている間にタブが開いたら、二重につながない', async () => {
+      const { run } = useConversations();
+      await run('start');
+      bridge.events?.closed('切断');
+      await store.set('s', recorded());
+      const resolve = store.resolve.bind(store);
+      vi.spyOn(store, 'resolve').mockImplementationOnce(async (id) => {
+        await open({ kind: 'load', sessionId: 's' });
+        return resolve(id);
+      });
+      await expect(run('resume')).rejects.toThrow('Antigravityのタブで開いています');
+      expect(bridge.wraps.map(isJailed)).toEqual([false, true]);
+    });
+
+    it('共通画面でつないだ後に別の画面で足されたら、守りの無い接続へ送らない', async () => {
+      const { registered, run } = useConversations();
+      await run('start');
+      bridge.events?.closed('切断');
+      const at = registered.length - 1;
+      await expect(run('resume', at)).resolves.toMatchObject({ ok: true });
+      await store.set('s', recorded());
+      await expect(run('send', at, 1)).resolves.toMatchObject({ ok: false, reason: 'failed' });
+      expect(calls('session/prompt')).toEqual([]);
+      await store.set('s', []);
+      await expect(run('send', at, 1)).resolves.toMatchObject({ ok: true });
+      expect(calls('session/prompt')).toHaveLength(1);
     });
   });
 });

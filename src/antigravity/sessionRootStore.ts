@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { mkdir, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { parseSessionRoots, type SessionRoot } from '../session/rootGrants';
 import { isValidSessionId } from '../view/sessionLinks';
@@ -12,9 +13,6 @@ const STALE_TEMPORARY_MS = 60 * 60 * 1000;
 export interface PinnedRoot extends SessionRoot {
   readonly realPath: string;
 }
-
-/** 記録そのものを読めない。外して開くと正しい記録を上書きしかねないので、ほかの失敗と分ける。 */
-export class SessionRootRecordError extends Error {}
 
 export function agySessionRootsDir(globalStorageDir: string): string {
   return join(globalStorageDir, DIR_NAME);
@@ -52,7 +50,7 @@ export class AgySessionRootStore {
     // どの会話にも足していなければ、分岐元を読めなくても守るものは無い
     if (inherited === undefined && unread && (await this.hasAnyRoots()))
       throw new Error(
-        'この会話の分岐元を確かめられないため、足したリポジトリを引き継ぐべきか分かりません',
+        'この会話の分岐元を確かめられないため、足したリポジトリを引き継ぐべきか分かりません。時間をおいて開き直してください',
       );
     const roots = inherited ?? [];
     if (parentOf.has(sessionId)) await this.set(sessionId, roots);
@@ -89,10 +87,9 @@ export class AgySessionRootStore {
       return await readdir(this.dir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw new SessionRootRecordError(
-        `会話に足したリポジトリの記録の置き場を読めません: ${this.dir}`,
-        { cause: error },
-      );
+      throw new Error(`会話に足したリポジトリの記録の置き場を読めません: ${this.dir}`, {
+        cause: error,
+      });
     }
   }
 
@@ -139,22 +136,27 @@ export class AgySessionRootStore {
 
   /** 会話自身の記録。無ければ`undefined`。 */
   async read(sessionId: string): Promise<readonly PinnedRoot[] | undefined> {
+    return this.readSync(sessionId);
+  }
+
+  /** `read`と同じ。送信の直前など、確かめてから動くまでに間を空けられないときに使う。 */
+  readSync(sessionId: string): readonly PinnedRoot[] | undefined {
     // `set`が断るIDには、記録も無い
     if (!isValidSessionId(sessionId)) return undefined;
     const file = this.fileOf(sessionId);
     let text: string;
     try {
-      text = await readFile(file, 'utf8');
+      text = readFileSync(file, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw new SessionRootRecordError(
+      throw new Error(
         `会話に足したリポジトリの記録を読めません（${String((error as NodeJS.ErrnoException).code)}）: ${file}`,
         { cause: error },
       );
     }
     const roots = parsePinnedRoots(parseJson(text));
     if (roots === undefined)
-      throw new SessionRootRecordError(
+      throw new Error(
         `会話に足したリポジトリの記録が壊れています。次のファイルを消して開き直し、要るリポジトリを足し直してください: ${file}`,
       );
     return roots;
