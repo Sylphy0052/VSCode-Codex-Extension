@@ -413,7 +413,7 @@ Codexだけを使う場合も同様で、Claude Code側の導線（履歴ビュ�
 
 ### Mission ControlのWebUI
 
-信頼済みのワークスペースで拡張が起動すると、既定のブラウザーで会話一覧が開く。確認番号の入力は不要。同じ環境で複数のウィンドウを開いても最初の1つだけがWebUIを起動する。自動起動は設定の`agent.missionControl.webAutoStart`で停止できる。[操作方法と外部連携の設定](webapp/README.md)を参照。
+信頼済みのワークスペースでステータスバーの「WebUI」を押すと、WebUIが起動し、既定のブラウザーで会話一覧が開く。押すまでWebUIは起動しない。「要対応」ビューとMission Controlのタイトルバーにある地球儀ボタン、コマンド「Agent: Mission ControlのWebUIをブラウザーで開く」でも開ける。確認番号の入力は不要。同じ環境で複数のウィンドウを開いていても、動くWebUIは1つで、どのウィンドウから押しても同じWebUIが開く。拡張の起動時に開きたい場合は、設定の`agent.missionControl.webAutoStart`をオンにする。[操作方法と外部連携の設定](webapp/README.md)を参照。
 
 ### 同じ課題の複数案を比べる
 
