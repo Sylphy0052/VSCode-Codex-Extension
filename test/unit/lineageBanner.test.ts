@@ -38,7 +38,7 @@ describe('会話の上部の帯（Issue #2742）', () => {
   it('題名を待つ間も帯を先に出し、待つ間に会話が替わったら消す', async () => {
     const waiting = new Map<string, (view: LineageOrigin) => void>();
     const s = setup((id, onOrigin) => {
-      onOrigin?.({ kind: 'handoff' });
+      onOrigin?.({ kind: 'handoff' }, 'p');
       return new Promise((resolve) => waiting.set(id, resolve));
     });
     s.banners.observe(s.entry, 'a');
@@ -54,7 +54,7 @@ describe('会話の上部の帯（Issue #2742）', () => {
     expect(s.posted).toHaveLength(2);
 
     const moved = setup((_id, onOrigin) => {
-      onOrigin?.({ kind: 'fork' });
+      onOrigin?.({ kind: 'fork' }, 'p');
       return new Promise(() => undefined);
     });
     moved.banners.observe(moved.entry, 'a');
@@ -66,7 +66,7 @@ describe('会話の上部の帯（Issue #2742）', () => {
     const full: LineageOrigin = { kind: 'handoff', parentTitle: '前の題名' };
     let broken = false;
     const s = setup(async (_id, onOrigin) => {
-      onOrigin?.({ kind: 'handoff' });
+      onOrigin?.({ kind: 'handoff' }, 'p');
       if (broken) throw new Error('読めない');
       return full;
     });
@@ -81,6 +81,32 @@ describe('会話の上部の帯（Issue #2742）', () => {
     await flush();
     expect(s.asked).toHaveLength(3);
     expect(s.posted.at(-1)).toEqual(full);
+  });
+
+  it('読み直しで題名だけ読めなければ、新しいつながりを出し、題名は前と同じ会話のときだけ残す', async () => {
+    const reread = async (parent: string): Promise<LineageOrigin | null | undefined> => {
+      let again = false;
+      const s = setup(async (_id, onOrigin) => {
+        if (!again) {
+          onOrigin?.({ kind: 'handoff' }, 'p');
+          return { kind: 'handoff', parentTitle: '前の題名' };
+        }
+        onOrigin?.({ kind: 'handoff', generation: 4 }, parent);
+        throw new Error('読めない');
+      });
+      s.banners.observe(s.entry, 'a');
+      await flush();
+      again = true;
+      s.banners.reload(s.entry);
+      await flush();
+      return s.posted.at(-1);
+    };
+    expect(await reread('p')).toEqual({
+      kind: 'handoff',
+      generation: 4,
+      parentTitle: '前の題名',
+    });
+    expect(await reread('q')).toEqual({ kind: 'handoff', generation: 4 });
   });
 
   it('会話が替わったら帯を消し、新しい会話の分を出す', async () => {

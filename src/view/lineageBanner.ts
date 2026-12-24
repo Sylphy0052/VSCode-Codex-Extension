@@ -8,7 +8,7 @@ import type { LineageOrigin } from './lineageOrigin';
 /** 前のセッションを読む。題名は遅いことがあるため、分かった分を先に`onOrigin`へ渡せる。 */
 export type LineageOriginReader = (
   sessionId: string,
-  onOrigin?: (origin: LineageOrigin) => void,
+  onOrigin?: (origin: LineageOrigin, parent: string) => void,
 ) => Promise<LineageOrigin | undefined>;
 
 export function isLineageFocus(value: unknown): value is McLineageTarget['focus'] {
@@ -18,6 +18,8 @@ export function isLineageFocus(value: unknown): value is McLineageTarget['focus'
 interface Shown {
   sessionId: string;
   view: LineageOrigin | undefined;
+  /** 前のセッションのID。読み直しで題名だけ読めないとき、前の題名を使ってよいかを決める。 */
+  parent?: string | undefined;
   /** 読み取りの通し番号。後から始めた読み取りを、前の結果で上書きしない。 */
   run: number;
   /** 読み取りに失敗した。次に画面の準備ができたときに読み直す。 */
@@ -61,24 +63,31 @@ export class LineageBanners<TEntry extends object> {
 
   private load(entry: TEntry, sessionId: string, view: LineageOrigin | undefined): void {
     const run = ++this.runs;
-    this.shown.set(entry, { sessionId, view, run });
-    const early = (origin: LineageOrigin): void => {
+    let parent = this.shown.get(entry)?.parent;
+    let traced: LineageOrigin | undefined;
+    this.shown.set(entry, { sessionId, view, parent, run });
+    const early = (origin: LineageOrigin, nextParent: string): void => {
+      if (this.shown.get(entry)?.run !== run) return;
+      // 前のセッションが同じなら、題名を読めなくても出ていた題名を使える
+      const title = nextParent === parent ? view?.parentTitle : undefined;
+      traced = title === undefined ? origin : { ...origin, parentTitle: title };
+      parent = nextParent;
       // 出ている帯の題名を、読み直しの間だけ消すことはしない
-      if (view !== undefined || this.shown.get(entry)?.run !== run) return;
-      this.shown.set(entry, { sessionId, view: origin, run });
-      this.post(entry, origin);
+      if (view !== undefined) return;
+      this.shown.set(entry, { sessionId, view: traced, parent, run });
+      this.post(entry, traced);
     };
     void this.read(sessionId, early).then(
       (next) => {
         if (this.shown.get(entry)?.run !== run) return;
-        this.shown.set(entry, { sessionId, view: next, run });
+        this.shown.set(entry, { sessionId, view: next, parent, run });
         if (next !== undefined || view !== undefined) this.post(entry, next ?? null);
       },
       () => {
-        // 理由は読み取り側がログに残す。出ている帯は消さない
-        const now = this.shown.get(entry);
-        if (now?.run !== run) return;
-        this.shown.set(entry, { ...now, failed: true });
+        // 理由は読み取り側がログに残す。出ている帯は消さず、つながりまで読めていればそれに替える
+        if (this.shown.get(entry)?.run !== run) return;
+        this.shown.set(entry, { sessionId, view: traced ?? view, parent, run, failed: true });
+        if (view !== undefined && traced !== undefined) this.post(entry, traced);
       },
     );
   }

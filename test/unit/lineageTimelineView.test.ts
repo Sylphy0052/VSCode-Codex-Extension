@@ -826,6 +826,61 @@ describe('一覧と詳細を左右に並べる幅（Issue #2810）', () => {
     expect(ui.doc.activeElement).toBe(ui.button('一覧へ戻る'));
   });
 
+  it('応答が届くたびに元の位置へ戻し直し、利用者がスクロールしたらやめる', async () => {
+    const waiting: (() => void)[] = [];
+    let slow = false;
+    const ui = await openTimeline({
+      width: 900,
+      // 3件とも、申し送りが無く会話記録から読む
+      entries: ENTRIES.map(({ note: _note, ...entry }) => entry),
+      lineageDetail: async (ref) => {
+        if (slow) await new Promise<void>((resolve) => waiting.push(resolve));
+        return { ok: true, lineageEntries: [{ ref, answer: text('後から届く応答') }] };
+      },
+    });
+    const list = (): HTMLElement => {
+      const found = ui.doc.querySelector<HTMLElement>('.lineage-timeline');
+      if (found === null) throw new Error('年表が無い');
+      return found;
+    };
+    const reopen = async (): Promise<void> => {
+      ui.button('一覧へ戻る').click();
+      await settle();
+      ui.button('系列へ戻る').click();
+      await settle();
+      expect(waiting.length).toBeGreaterThan(0);
+    };
+    const release = async (): Promise<void> => {
+      waiting.splice(0).forEach((resolve) => resolve());
+      await settle();
+    };
+    const Event = ui.doc.defaultView?.Event;
+    if (Event === undefined) throw new Error('windowが無い');
+    ui.filter('後から届く');
+    await settle();
+    list().scrollTop = 40;
+    slow = true;
+    await reopen();
+    expect(list().scrollTop).toBe(40);
+    // 行が足りずに切り詰められた位置を、読めた後に戻す
+    list().scrollTop = 0;
+    await release();
+    expect(list().scrollTop).toBe(40);
+    await release();
+    await release();
+
+    for (const name of ['wheel', 'pointerdown', 'keydown']) {
+      await reopen();
+      list().dispatchEvent(new Event(name, { bubbles: true }));
+      list().scrollTop = 7;
+      await release();
+      expect(list().scrollTop, name).toBe(7);
+      await release();
+      await release();
+      list().scrollTop = 40;
+    }
+  });
+
   it('矢印で通り過ぎた会話の記録は読まない', async () => {
     const ui = await openTimeline({ width: 900 });
     await settle();

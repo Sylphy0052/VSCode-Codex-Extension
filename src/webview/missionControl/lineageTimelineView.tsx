@@ -743,6 +743,7 @@ export function LineageTimelineView(props: {
       aria-label="会話の系列"
       onWheel={stopRestoring}
       onPointerDown={stopRestoring}
+      onKeyDownCapture={stopRestoring}
     >
       <div class="history-tree-bar">
         <button type="button" class="btn" onClick={() => props.onClose(state())}>
