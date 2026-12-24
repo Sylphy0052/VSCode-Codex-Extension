@@ -324,30 +324,40 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
     expect(bridge.wraps[1]).toBeUndefined();
   });
 
-  it('ローカルのモデルの会話でも、読み取り専用側を隔離し、ローカル用の起動の指定を残す（Issue #2768）', async () => {
-    const localEnv = { HOME: '/isolated' };
+  const localEnv = { HOME: '/isolated' };
+  const gitMask = { source: '/isolated/git-mask/1', target: '/repo/.git/config' };
+  /** 以後に開く会話を、ローカルのモデルの会話にする。 */
+  const useLocal = (gitMasks: readonly object[]) => {
     const launch = {
       endpoint: { id: 'o', label: 'O', baseUrl: 'http://127.0.0.1:1' },
       modelId: 'm',
       contextTokens: 32768,
     };
+    const close = vi.fn(async () => undefined);
+    const startRuntime = vi.fn(async (..._args: unknown[]) => ({
+      wrap: (_file: string, args: readonly string[]) => ({
+        file: '/pinned/agy',
+        args: [...args, '--disable-telemetry'],
+        env: localEnv,
+      }),
+      homeDir: '/isolated',
+      version: '1',
+      gitMasks,
+      close,
+    }));
     chats.local = {
       mustStayLocal: () => true,
       selectionOf: () => undefined,
       prepareExisting: async () => ({ ok: true, local: { launch, homeDir: '/isolated' } }),
-      start: async () => ({
-        wrap: (_file: string, args: readonly string[]) => ({
-          file: '/pinned/agy',
-          args: [...args, '--disable-telemetry'],
-          env: localEnv,
-        }),
-        homeDir: '/isolated',
-        version: '1',
-        close: async () => undefined,
-      }),
+      start: startRuntime,
       record: async () => undefined,
       discardHome: async () => undefined,
     } as unknown as NonNullable<AntigravityChats['local']>;
+    return { startRuntime, close };
+  };
+
+  it('ローカルのモデルの会話でも、読み取り専用側を隔離し、ローカル用の起動の指定を残す（Issue #2768）', async () => {
+    useLocal([]);
     await start(supported);
     await changeRoots([{ path: readOnly, access: 'read' }]);
     await ready();
@@ -362,6 +372,42 @@ describe('Antigravityの会話にリポジトリを追加する（Issue #2420）
       '--disable-telemetry',
     ]);
     expect(command).toHaveProperty('env', localEnv);
+  });
+
+  it('ローカルのモデルの会話では、追加したリポジトリも調べ、Gitのリモートを隠して起動する（Issue #2762）', async () => {
+    const { startRuntime } = useLocal([gitMask]);
+    await start(supported);
+    await changeRoots([
+      { path: editable, access: 'write' },
+      { path: readOnly, access: 'read' },
+    ]);
+    await ready();
+    expect(startRuntime.mock.calls.at(-1)?.[2]).toEqual(['test', editable, readOnly]);
+    expect(bridge.jailProblem).toHaveBeenLastCalledWith([readOnly], [gitMask]);
+    const command = bridge.wraps[1]?.('agy', ['acp']);
+    const args = command?.args.join(' ') ?? '';
+    expect(command?.file).toBe('bwrap');
+    // 読み取り専用のルートの後に重ねないと、そのルートの中の設定を覆えない
+    expect(args).toContain(
+      `--ro-bind ${readOnly} ${readOnly} --ro-bind ${gitMask.source} ${gitMask.target} `,
+    );
+    expect(args).toMatch(/ -- \/pinned\/agy acp --disable-telemetry$/u);
+    expect(command).toHaveProperty('env', localEnv);
+  });
+
+  it('リモートを隠す隔離を使えなければ、ローカルのモデルの会話を理由付きで始めない（Issue #2762）', async () => {
+    const { close } = useLocal([gitMask]);
+    await start(supported);
+    await changeRoots([{ path: editable, access: 'write' }]);
+    bridge.jailProblem.mockResolvedValue('bwrapが見つかりません');
+    bridge.receive?.({ type: 'ready' });
+    await vi.waitFor(() =>
+      expect(JSON.stringify(bridge.postMessage.mock.calls)).toMatch(
+        /bwrapが見つかりません。リモートのあるGitリポジトリで/u,
+      ),
+    );
+    expect(bridge.wraps).toHaveLength(1);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('隔離を使えない環境では、読み取り専用の追加を理由付きで断り、タブは閉じない', async () => {

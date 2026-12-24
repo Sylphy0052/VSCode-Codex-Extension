@@ -18,6 +18,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AcpCommand, AcpWrap } from './acp';
+import { maskGitRemotes, type GitMask, type GitRemoteMasks } from './gitRemoteMask';
 import { startDenyProxy } from '../localInference/denyProxy';
 import { normalizeLoopbackUrl } from '../localInference/endpoint';
 import { reasonOf } from '../localInference/errorText';
@@ -112,6 +113,8 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set(
 );
 /** 使い捨ての鍵の長さの下限（16進の文字数）。 */
 const MIN_KEY_CHARS = 32;
+/** 隔離HOMEの中の、リモートを除いたGitの設定の写しの置き場所。 */
+const GIT_MASK_DIR = 'git-mask';
 const SETTINGS_PATH = ['.gemini', 'antigravity-cli', 'settings.json'] as const;
 
 export interface AgyLocalPaths {
@@ -527,6 +530,8 @@ export interface AgyLocalRuntime {
   readonly version: string;
   /** 動くが知らせること（新しい版を写せなかった、古い写しを消せなかった）。 */
   readonly warning?: string;
+  /** agyを動かす隔離（`rootJail.ts`）で覆う、Gitの設定の写し。空なら覆わなくてよい。 */
+  readonly gitMasks: readonly GitMask[];
   close(): Promise<void>;
 }
 
@@ -535,6 +540,8 @@ export interface AgyLocalRuntimeInput {
   /** 利用者のagy。確かめた版なら写す。 */
   userAgy: string;
   paths: AgyLocalPaths;
+  /** 作業フォルダーと、会話に追加したリポジトリ。Gitのリモートを隠す対象（Issue #2762）。 */
+  repositories: readonly string[];
   /** 再開・分岐では、記録した隔離HOMEを渡す。 */
   homeDir?: string;
   /** 会話を止めるべき失敗（推論先の失敗・推論先以外への接続）。`canResume`は`geminiBridge`と同じ。 */
@@ -547,12 +554,12 @@ export interface AgyLocalRuntimeInput {
 /** 変換・拒否用のプロキシ・隔離HOME・確かめた版の写しをそろえ、agyの起動の組み替えを返す。 */
 export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise<AgyLocalRuntime> {
   const { launch } = input;
-  const proxy = await startDenyProxy((target) =>
-    input.onFailure(
-      `Antigravityが推論先以外への接続（${target}）を試みたため、会話を止めました`,
-      false,
-    ),
-  );
+  let remotes: GitRemoteMasks | undefined;
+  const proxy = await startDenyProxy((target) => {
+    const message = `Antigravityが推論先以外への接続（${target}）を試みたため、会話を止めました`;
+    // リモートを隠せていないなら、利用者が原因を探せるよう理由を添える
+    input.onFailure([message, ...(remotes?.problems ?? [])].join('。'), false);
+  });
   const apiKey = randomBytes(MIN_KEY_CHARS / 2).toString('hex');
   let bridge: Awaited<ReturnType<typeof startGeminiBridge>> | undefined;
   let created: string | undefined;
@@ -575,10 +582,13 @@ export async function startAgyLocalRuntime(input: AgyLocalRuntimeInput): Promise
     const pinned = await pinVerifiedAgy(input.userAgy, input.paths.binDir, input.pin);
     if (!pinned.ok) throw new Error(pinned.message);
     const opened = bridge;
+    remotes = await maskGitRemotes(input.repositories, join(home, GIT_MASK_DIR));
+    const warnings = [pinned.warning, ...remotes.problems].filter((item) => item !== undefined);
     return {
       homeDir: home,
       version: pinned.version,
-      ...(pinned.warning === undefined ? {} : { warning: pinned.warning }),
+      ...(warnings.length === 0 ? {} : { warning: warnings.join('。') }),
+      gitMasks: remotes.masks,
       wrap: (_file, args) => {
         // 渡されたファイルは利用者のagy。自動更新で版が変わりうるため、写しを起動する
         const command: AcpCommand = {

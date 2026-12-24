@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync,
@@ -15,9 +15,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   agyLocalEnv,
   copyAgyHome,
@@ -443,7 +444,8 @@ describe('startAgyLocalRuntime（Issue #2671）', () => {
     writeFileSync(userAgy, BODY);
     const paths = { binDir: join(dir, 'bin'), homesDir: join(dir, 'homes') };
     const pin = { verified, platform: 'linux-x64' };
-    return { launch, userAgy, paths, onFailure: () => undefined, baseEnv: {}, pin };
+    const onFailure = vi.fn<(message: string, canResume: boolean) => void>();
+    return { launch, userAgy, paths, repositories: [dir] as const, onFailure, baseEnv: {}, pin };
   }
 
   it('写したagyを、隔離HOMEと推論先だけへの接続で起動する組み替えを返す', async () => {
@@ -460,6 +462,48 @@ describe('startAgyLocalRuntime（Issue #2671）', () => {
     } finally {
       await runtime.close();
     }
+  });
+
+  function connectThrough(proxy: string, target: string): void {
+    const outgoing = request(proxy, { method: 'CONNECT', path: target });
+    outgoing.on('error', () => undefined);
+    outgoing.on('connect', (_response, socket) => socket.destroy());
+    outgoing.end();
+  }
+
+  /** 会話を起動し、agyの代わりに外のホストへつなぐ。会話へ知らせた文を返す。 */
+  async function failureOfOutbound(given: ReturnType<typeof input>, masks: number) {
+    const runtime = await startAgyLocalRuntime(given);
+    try {
+      expect(runtime.gitMasks).toHaveLength(masks);
+      const { env } = runtime.wrap(given.userAgy, ['acp']);
+      connectThrough(env?.HTTP_PROXY ?? '', 'git.invalid:443');
+      await vi.waitFor(() => expect(given.onFailure).toHaveBeenCalled());
+      expect(given.onFailure.mock.calls[0]?.[1]).toBe(false);
+      return given.onFailure.mock.calls[0]?.[0] ?? '';
+    } finally {
+      await runtime.close();
+    }
+  }
+
+  it('リモートを隠しても、推論先以外への接続では今までどおり会話を止める（Issue #2762）', async () => {
+    const given = input([VERIFIED]);
+    const [repository] = given.repositories;
+    execFileSync('git', ['init', '-q', repository]);
+    execFileSync('git', ['-C', repository, 'remote', 'add', 'origin', 'https://git.invalid/a']);
+    expect(await failureOfOutbound(given, 1)).toBe(
+      'Antigravityが推論先以外への接続（CONNECT git.invalid:443）を試みたため、会話を止めました',
+    );
+  });
+
+  it('リモートを隠せなかったリポジトリがあれば、始めた後に止めた理由へ添える（Issue #2762）', async () => {
+    const given = input([VERIFIED]);
+    const [repository] = given.repositories;
+    execFileSync('git', ['init', '-q', repository]);
+    writeFileSync(join(repository, '.git', 'config'), '[remote "origin\n');
+    const message = await failureOfOutbound(given, 0);
+    expect(message).toContain('推論先以外への接続');
+    expect(message).toContain(`${repository}のGitのリモートを隠せませんでした`);
   });
 
   it('確かめたファイルと違うagyでは起動せず、作った隔離HOMEも残さない', async () => {

@@ -47,6 +47,7 @@ import {
   describeLocalFailure,
   type AntigravityLocalPlan,
 } from './localChat';
+import type { GitMask } from './gitRemoteMask';
 import type { AgyLocalRuntime } from './localRuntime';
 import { localTransferMessage } from '../localInference/transferGuard';
 import { captureHtmlReportTurn, linkReportSession, reportChat } from '../htmlReport';
@@ -2554,6 +2555,20 @@ class Chat implements ActiveComposerTarget {
     if (readOnly.length) this.jail = createRootJail(readOnly);
   }
   /**
+   * Gitのリモートをagyから隠す隔離を用意する（Issue #2762）。隠せないまま始めると、agyがリモートへ
+   * つなごうとして会話が止まるので、隔離を使えなければ始めない。
+   */
+  private async hideGitRemotes(gitMasks: readonly GitMask[]): Promise<void> {
+    if (!gitMasks.length) return;
+    const readOnly = readOnlyRealPaths(this.rootGrants);
+    const problem = await findRootJailProblem(readOnly, gitMasks);
+    if (problem !== undefined)
+      throw new Error(
+        `${problem}。リモートのあるGitリポジトリでローカルのモデルの会話を始めるには、bwrap（bubblewrap）が要ります。`,
+      );
+    this.jail = createRootJail(readOnly, gitMasks);
+  }
+  /**
    * 会話の推論先を決める（Issue #2671）。ローカルの会話なら照合を済ませた推論先、クラウドの会話なら
    * `undefined`。ローカルの会話を照合できなければ、クラウドで開かずに例外を投げる。
    */
@@ -2755,7 +2770,8 @@ class Chat implements ActiveComposerTarget {
       if (!sessions) throw new Error('ローカル推論の会話の記録先がありません');
       try {
         // 推論先の失敗・推論先以外への接続を検出したら、agyを止めて理由を画面に出す
-        runtime = await sessions.start(local, file, (message, canResume) =>
+        const repositories = [this.cwd, ...this.rootGrants.map((grant) => grant.realPath)];
+        runtime = await sessions.start(local, file, repositories, (message, canResume) =>
           current?.dispose(describeLocalFailure(message, canResume)),
         );
         this.childRecords = this.childRecordsIn(runtime.homeDir);
@@ -2764,6 +2780,12 @@ class Chat implements ActiveComposerTarget {
         }
       } catch (e) {
         discardHome(local.homeDir);
+        throw e;
+      }
+      try {
+        await this.hideGitRemotes(runtime.gitMasks);
+      } catch (e) {
+        closeRuntime();
         throw e;
       }
       if (this.abort.signal.aborted) {
