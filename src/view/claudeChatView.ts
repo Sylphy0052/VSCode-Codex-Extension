@@ -1115,11 +1115,16 @@ export class ClaudeChatViewManager
       return;
     }
     const message = describeUnreadableTranscript(transcript.readError);
+    // 始まる前の分岐は自分の記録が無く、タブを閉じると履歴から開き直せない
+    const reopen =
+      sourceId === sessionId
+        ? 'このタブを閉じてから開き直してください'
+        : 'タブを閉じずに「Developer: Reload Window」を実行してください';
     entry.recordHold = message;
     entry.session.showReadOnly(sessionId, options);
     entry.session.noteLocalEvent(
       `transcript-unreadable:${randomUUID()}`,
-      `${message}。送信はできません。記録を読める状態にして、このタブを閉じてから開き直してください`,
+      `${message}。送信はできません。記録を読める状態にして、${reopen}`,
     );
     this.log.warn(message);
     const action = 'もう一度読み込む';
@@ -1213,7 +1218,9 @@ export class ClaudeChatViewManager
     const id = [...this.panels.entries()].find(([, v]) => v === entry)?.[0];
     const selection = id === undefined ? undefined : this.local.selectionOf(id);
     let message: string;
-    if (selection !== undefined) {
+    if (entry.recordHold !== undefined) {
+      message = `${entry.recordHold}。新しい会話へ引き継げません`;
+    } else if (selection !== undefined) {
       const result = await withLocalInferenceProgress((signal) =>
         this.local.prepare(selection, selection.modelDigest, signal),
       );
@@ -1221,8 +1228,6 @@ export class ClaudeChatViewManager
         return result;
       }
       message = result.message;
-    } else if (entry.recordHold !== undefined) {
-      message = `${entry.recordHold}。新しい会話へ引き継げません`;
     } else if (entry.localHold !== undefined || (id !== undefined && this.local.isSuspected(id))) {
       message = 'ローカルの会話だったかを確認できないため、新しい会話へ引き継げません';
     } else {

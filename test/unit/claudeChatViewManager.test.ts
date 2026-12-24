@@ -1109,6 +1109,10 @@ describe('ClaudeChatViewManager', () => {
 
       expect(calls).toHaveLength(1);
       expect(__mock.messages.warnings.join()).toContain('会話の記録を読めませんでした');
+      // 閉じると開き直せない分岐に、閉じるよう案内しない
+      panel.webview.simulateMessage({ type: 'ready' });
+      await vi.waitFor(() => expect(JSON.stringify(panel.webview.sent)).toContain('Reload Window'));
+      expect(JSON.stringify(panel.webview.sent)).not.toContain('閉じてから開き直して');
     });
 
     it('復元した未確定の分岐は、元タブの承認方法を引き継ぐ', async () => {

@@ -1172,8 +1172,8 @@ describe('パネルの復元・名前変更・クリア', () => {
       expect(await shown(panel)).toContain(REASON);
     });
 
-    it('「もう一度読み込む」で読めれば、履歴を出して再開する', async () => {
-      const { calls } = stubStartCapturing();
+    it('「もう一度読み込む」で読めれば、履歴を出して再開し、送信できる', async () => {
+      const { calls, sessions } = stubStartCapturing();
       const { manager, readable } = unreadable();
       const warn = vi.spyOn(fakeWindow, 'showWarningMessage').mockImplementation((async (
         _message: string,
@@ -1189,6 +1189,7 @@ describe('パネルの復元・名前変更・クリア', () => {
       expect(warn).toHaveBeenCalledTimes(1);
       expect(calls[0]?.target).toEqual({ kind: 'resume', sessionId: 'locked-1' });
       expect(calls[0]?.initialItems?.map((i) => i.kind)).toEqual(['userMessage']);
+      expect(sessions[0]?.sendGuard?.()).toBeUndefined();
     });
 
     it('分岐は、空のタブを残さずに理由を知らせる', async () => {
@@ -1213,6 +1214,24 @@ describe('パネルの復元・名前変更・クリア', () => {
       expect(sessions).toHaveLength(0);
       const session = guards.mock.contexts[0] as ClaudeStreamSession;
       expect(session.sendGuard?.()).toBe(REASON);
+    });
+
+    it('読めない間は、新しい会話へ引き継がない', async () => {
+      const { calls } = stubStartCapturing();
+      __mock.showWarningMessageAnswer = undefined;
+      const { manager } = unreadable();
+      await manager.openThread('locked-1', '会話', '/workspace/locked');
+
+      // 引き継ぎの入口はどれもこの判定を通る
+      const inner = manager as unknown as {
+        panels: Map<string, unknown>;
+        successorInference(entry: unknown): Promise<{ ok: boolean }>;
+      };
+      const result = await inner.successorInference(inner.panels.get('locked-1'));
+
+      expect(result).toEqual({ ok: false });
+      expect(calls).toHaveLength(0);
+      expect(__mock.messages.errors.join()).toContain(`${REASON}。新しい会話へ引き継げません`);
     });
 
     it('復元のやり直しでは、読めるようになった記録の作業ディレクトリで起動する', async () => {
