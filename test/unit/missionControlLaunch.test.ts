@@ -173,6 +173,7 @@ describe('起動先の候補（Issue #2137）', () => {
   it('同じrepoはまとめ、最近使った → セッション → 履歴の順。消えたものは出さない', async () => {
     const repos = await buildLaunchRepos(
       {
+        openFolders: [],
         recent: ['/w/app/sub'],
         sessionCwds: ['/w/app', '/w/other'],
         historyCwds: ['/w/gone', 'relative'],
@@ -183,6 +184,24 @@ describe('起動先の候補（Issue #2137）', () => {
     expect(repos.map((r) => [r.path, r.source])).toEqual([
       ['/w/app', 'recent'],
       ['/w/other', 'session'],
+    ]);
+  });
+
+  it('開いているフォルダーを並び順のまま先頭に出し、最近使ったものと重なれば1つにする（Issue #2750）', async () => {
+    const repos = await buildLaunchRepos(
+      {
+        openFolders: ['/w/other', '/w/app/sub'],
+        recent: ['/w/third', '/w/app'],
+        sessionCwds: ['/w/other'],
+        historyCwds: [],
+      },
+      resolve,
+      async () => true,
+    );
+    expect(repos.map((r) => [r.path, r.source])).toEqual([
+      ['/w/other', 'workspace'],
+      ['/w/app', 'workspace'],
+      ['/w/third', 'recent'],
     ]);
   });
 

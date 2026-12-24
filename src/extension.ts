@@ -3711,6 +3711,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   const missionControlLauncher = createMissionControlLauncher({
     resolveRepo: missionControlRepoResolver,
     globalState: context.globalState,
+    openFolders: () =>
+      (vscode.workspace.workspaceFolders ?? [])
+        .filter((folder) => folder.uri.scheme === 'file')
+        .map((folder) => folder.uri.fsPath),
     sessionCwds: () => [
       ...currentWindowSessions().map((session) => session.cwd),
       ...sessionHubReader

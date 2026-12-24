@@ -690,7 +690,8 @@ export interface McLaunchRepo {
   /** `McRepo.key`と同じ形。同じrepoで動いているセッションを数えるのに使う。 */
   key: string;
   label: string;
-  source: 'session' | 'recent' | 'history' | 'picked';
+  /** `workspace`は、VS Codeでいま開いているフォルダー（Issue #2750）。 */
+  source: 'workspace' | 'session' | 'recent' | 'history' | 'picked';
 }
 
 /**

@@ -296,6 +296,8 @@ async function ensureWorktreesIgnored(
 }
 
 export interface LaunchRepoSources {
+  /** VS Codeでいま開いているフォルダー（ワークスペースの並び順）。 */
+  openFolders: readonly string[];
   /** 開いているセッションのcwd（全ウィンドウ）。 */
   sessionCwds: readonly string[];
   /** Mission Controlから最近起動した・選んだパス（新しい順）。 */
@@ -305,8 +307,10 @@ export interface LaunchRepoSources {
 }
 
 /**
- * 起動先の候補を作る。同じrepoはまとめ、最近使ったもの → 開いているセッション → 履歴の
- * 順に並べる。repoの単位は一覧と同じ`resolveRepo`（worktreeは本体へ寄せる）で揃える。
+ * 起動先の候補を作る。同じrepoはまとめ、開いているフォルダー → 最近使ったもの → 開いている
+ * セッション → 履歴の順に並べる。画面は先頭を初めから選ぶので、開いているフォルダーと別の
+ * repoで起動する間違いを防ぐために前へ置く（Issue #2750）。repoの単位は一覧と同じ
+ * `resolveRepo`（worktreeは本体へ寄せる）で揃える。
  */
 export async function buildLaunchRepos(
   sources: LaunchRepoSources,
@@ -316,6 +320,7 @@ export async function buildLaunchRepos(
   const repos: McLaunchRepo[] = [];
   const seen = new Set<string>();
   const ordered: Array<[string, McLaunchRepo['source']]> = [
+    ...sources.openFolders.map((cwd): [string, McLaunchRepo['source']] => [cwd, 'workspace']),
     ...sources.recent.map((cwd): [string, McLaunchRepo['source']] => [cwd, 'recent']),
     ...sources.sessionCwds.map((cwd): [string, McLaunchRepo['source']] => [cwd, 'session']),
     ...sources.historyCwds.map((cwd): [string, McLaunchRepo['source']] => [cwd, 'history']),

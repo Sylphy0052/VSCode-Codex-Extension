@@ -1224,6 +1224,35 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
     });
   });
 
+  it('開いているフォルダを専用の見出しで先頭に出し、初めから選んで起動する（Issue #2750）', async () => {
+    const { window, posted, deliver, key } = boot();
+    await tick();
+    deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [] } });
+    await tick();
+    key('n');
+    await tick();
+    deliver({
+      type: 'reply',
+      seq: posted.find((m) => m.type === 'launchOptions')?.seq,
+      ok: true,
+      repos: [
+        { path: '/w/open', key: '/w/open', label: 'open', source: 'workspace' },
+        { path: '/w/recent', key: '/w/recent', label: 'recent', source: 'recent' },
+      ],
+    });
+    await tick();
+    const dialog = window.document.querySelector('[role="dialog"]') as HTMLElement;
+    const select = dialog.querySelector('select') as HTMLSelectElement;
+    expect([...select.querySelectorAll('optgroup')].map((group) => group.label)).toEqual([
+      '開いているフォルダ',
+      '最近使った',
+    ]);
+    expect(select.value).toBe('/w/open');
+    (dialog.querySelector('form') as HTMLFormElement).requestSubmit();
+    await tick();
+    expect(posted.find((m) => m.type === 'launch')).toMatchObject({ cwd: '/w/open' });
+  });
+
   it('新規起動した会話が一覧に現れたら、その会話を選ぶ（Issue #2518）', async () => {
     const { window, posted, deliver, key } = boot();
     await tick();
