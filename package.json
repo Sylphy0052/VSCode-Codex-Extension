@@ -2,7 +2,7 @@
   "name": "vscode-codex-extension",
   "displayName": "Agent Sessions",
   "description": "Codex / Claude Code / Antigravityのセッションをエディタタブとして開き、履歴から復元する",
-  "version": "2026.1224.14",
+  "version": "2026.1224.15",
   "license": "MIT",
   "publisher": "Sylphy0052",
   "private": true,
@@ -1383,7 +1383,7 @@
             },
             "default": [],
             "scope": "machine",
-            "markdownDescription": "codex起動時に追加で渡す引数。"
+            "markdownDescription": "`codex app-server` の起動時に追加で渡す引数。変更は、次に起動し直したとき（ウィンドウの再読み込みなど）から効く。使える引数は `codex app-server --help` で確かめる。受け付けない引数や `--listen` を書くと、Codexを起動できない。`--code-mode-host` を書くと、ローカルのモデルの会話を使えない。"
           },
           "codex.sandbox": {
             "type": "string",

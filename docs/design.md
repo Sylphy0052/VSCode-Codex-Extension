@@ -497,20 +497,20 @@ Claude Codeだけは `claude.model` = `opus`、`claude.effort` = `medium` を拡
 
 **スコープの原則**: 実行経路（どのバイナリをどの引数で起動するか）と権限（sandbox / 承認）に影響する設定は `machine` スコープとし、リポジトリの `.vscode/settings.json` から上書きできないようにする。これを怠ると、リポジトリをクローンして開いただけで任意コマンドが実行され、Codexのサンドボックスも無効化される。
 
-| キー                         | 型       | 既定        | スコープ            | 説明                                                                                       |
-| ---------------------------- | -------- | ----------- | ------------------- | ------------------------------------------------------------------------------------------ |
-| `codex.executablePath`       | string   | `codex`     | **machine**         | 実行ファイルのパス                                                                         |
-| `codex.codexHome`            | string   | `""`        | **machine**         | 空なら `CODEX_HOME` → `~/.codex`                                                           |
-| `codex.additionalArgs`       | string[] | `[]`        | **machine**         | 任意の追加引数                                                                             |
-| `codex.sandbox`              | enum     | `""`        | **machine**         | `read-only` / `workspace-write` / `danger-full-access`。会話の途中でも変えられる（§9.5）   |
-| `codex.sandboxWritableRoots` | string[] | `[]`        | **machine**         | `workspace-write` のときに書き込みを許す追加の場所。絶対パスのみ                           |
-| `codex.sandboxNetworkAccess` | boolean  | `false`     | **machine**         | `workspace-write` のときにネットワークへ出られるか                                         |
-| `codex.approvalMode`         | enum     | `""`        | **machine**         | `untrusted` / `on-request` / `never`                                                       |
-| `codex.model`                | string   | `""`        | machine-overridable | 空なら `-m` を渡さずconfig.tomlに委譲                                                      |
-| `codex.reasoningEffort`      | string   | `""`        | machine-overridable | `model_reasoning_effort`。専用フラグが無いため `-c model_reasoning_effort=<値>` として渡す |
-| `codex.profile`              | string   | `""`        | machine-overridable | `-p`                                                                                       |
-| `codex.history.scope`        | enum     | `workspace` | window              | `workspace` / `all`                                                                        |
-| `codex.history.maxEntries`   | number   | `200`       | window              | 一覧構築の上限件数                                                                         |
+| キー                         | 型       | 既定        | スコープ            | 説明                                                                                                                                                                                                                                |
+| ---------------------------- | -------- | ----------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codex.executablePath`       | string   | `codex`     | **machine**         | 実行ファイルのパス                                                                                                                                                                                                                  |
+| `codex.codexHome`            | string   | `""`        | **machine**         | 空なら `CODEX_HOME` → `~/.codex`                                                                                                                                                                                                    |
+| `codex.additionalArgs`       | string[] | `[]`        | **machine**         | `codex app-server`の起動時に足す引数。次に起動し直したときから効く。使える引数は`codex app-server --help`で確かめる。受け付けない引数や`--listen`を書くと起動できない。`--code-mode-host`を書くと、ローカルのモデルの会話を使えない |
+| `codex.sandbox`              | enum     | `""`        | **machine**         | `read-only` / `workspace-write` / `danger-full-access`。会話の途中でも変えられる（§9.5）                                                                                                                                            |
+| `codex.sandboxWritableRoots` | string[] | `[]`        | **machine**         | `workspace-write` のときに書き込みを許す追加の場所。絶対パスのみ                                                                                                                                                                    |
+| `codex.sandboxNetworkAccess` | boolean  | `false`     | **machine**         | `workspace-write` のときにネットワークへ出られるか                                                                                                                                                                                  |
+| `codex.approvalMode`         | enum     | `""`        | **machine**         | `untrusted` / `on-request` / `never`                                                                                                                                                                                                |
+| `codex.model`                | string   | `""`        | machine-overridable | 空なら `-m` を渡さずconfig.tomlに委譲                                                                                                                                                                                               |
+| `codex.reasoningEffort`      | string   | `""`        | machine-overridable | `model_reasoning_effort`。専用フラグが無いため `-c model_reasoning_effort=<値>` として渡す                                                                                                                                          |
+| `codex.profile`              | string   | `""`        | machine-overridable | `-p`                                                                                                                                                                                                                                |
+| `codex.history.scope`        | enum     | `workspace` | window              | `workspace` / `all`                                                                                                                                                                                                                 |
+| `codex.history.maxEntries`   | number   | `200`       | window              | 一覧構築の上限件数                                                                                                                                                                                                                  |
 
 Claude Code側（`claude.*`）と作業記録（`agent.activityLog.*`）の設定は §14・§15、並列オーケストレーション（`agent.workflows.*`）の設定は §16.16「ワークフロー設定の一覧」で扱う。実際に登録している一覧は `package.json` の `contributes.configuration` が正で、READMEの表がそれと対になっている。
 
