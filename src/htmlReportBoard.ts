@@ -34,11 +34,15 @@ interface Card {
   /** 無ければ、特定の記録ではなく現在の状況から取った項目。 */
   taskId?: string;
   label?: string;
+  /** 最新の回答から何件前の記載か。 */
+  age?: number;
 }
 
 interface Column {
   cards: Card[];
-  /** 新しい回答で触れられなくなった、以前の記載。 */
+  /** 新しい回答で触れられなくなったが、今の残りとみなす範囲の回答にある記載。 */
+  recent: Card[];
+  /** 範囲より古い回答の記載。 */
   older: Card[];
   /** 今の記載が、最新の回答から何件前のものか。 */
   age: number | undefined;
@@ -50,10 +54,32 @@ interface SessionGroup {
   tasks: BoardTask[];
 }
 
-const COLUMNS: readonly { kind: BoardKind; title: string; empty: string }[] = [
-  { kind: 'ask', title: '判断待ち', empty: '判断を求める記載はありません。' },
-  { kind: 'todo', title: '残りの作業', empty: '残りの作業の記載はありません。' },
-  { kind: 'unverified', title: '未確認', empty: '未確認の記載はありません。' },
+const COLUMNS: readonly {
+  kind: BoardKind;
+  title: string;
+  /** runの進捗に項目が無いとき。 */
+  empty: string;
+  /** 会話の回答から項目を拾えないとき、言い切れないこと。 */
+  unjudged: string;
+}[] = [
+  {
+    kind: 'ask',
+    title: '判断待ち',
+    empty: '判断を求める記載はありません。',
+    unjudged: '判断が要らないかどうかは判定していません。',
+  },
+  {
+    kind: 'todo',
+    title: '残りの作業',
+    empty: '残りの作業の記載はありません。',
+    unjudged: '作業がすべて済んだかどうかは判定していません。',
+  },
+  {
+    kind: 'unverified',
+    title: '未確認',
+    empty: '未確認の記載はありません。',
+    unjudged: 'すべて確認済みかどうかは判定していません。',
+  },
 ];
 
 const PROVIDER_NAMES: Readonly<Record<string, string>> = {
@@ -65,6 +91,8 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 const CARD_TEXT_MAX = 160;
 const TITLE_MAX = 90;
 const OLDER_CARDS_MAX = 20;
+/** 「残りの作業」の列で、折り畳まずに見せる以前の記載の数。 */
+const RECENT_CARDS_MAX = 3;
 /**
  * 何件前の回答までの記載を今の残りとみなすか。判断の依頼は、次の発言で答えが出ている
  * 見込みが高いため、最新の回答に書かれたものだけにする。
@@ -109,9 +137,9 @@ function byTime(tasks: readonly BoardTask[]): BoardTask[] {
  */
 function chatColumns(tasks: readonly BoardTask[]): Record<BoardKind, Column> {
   const columns: Record<BoardKind, Column> = {
-    ask: { cards: [], older: [], age: undefined },
-    todo: { cards: [], older: [], age: undefined },
-    unverified: { cards: [], older: [], age: undefined },
+    ask: { cards: [], recent: [], older: [], age: undefined },
+    todo: { cards: [], recent: [], older: [], age: undefined },
+    unverified: { cards: [], recent: [], older: [], age: undefined },
   };
   for (const [age, task] of byTime(tasks).reverse().entries()) {
     const sections = task.boardSections ?? boardSections(task.result, task.exampleLines);
@@ -121,14 +149,18 @@ function chatColumns(tasks: readonly BoardTask[]): Record<BoardKind, Column> {
       const column = columns[kind];
       const cards = matched
         .flatMap(({ items }) => items)
-        .map((text) => ({ text, taskId: task.id }));
+        .map((text) => ({ text, taskId: task.id, age }));
       if (column.age === undefined && age <= CURRENT_AGE_MAX[kind]) {
         column.age = age;
         column.cards.push(...cards);
-      } else column.older.push(...cards);
+      } else (age <= CURRENT_AGE_MAX[kind] ? column.recent : column.older).push(...cards);
     }
   }
   return columns;
+}
+
+function newestFirst(cards: readonly Card[]): Card[] {
+  return [...cards].sort((a, b) => (a.age ?? 0) - (b.age ?? 0));
 }
 
 /**
@@ -143,10 +175,11 @@ function addPending(columns: Record<BoardKind, Column>, input: BoardInput): void
   );
   const notes = input.pending.map((note) => {
     const taskId = note.refs[0] ?? '';
+    const age = ages.get(taskId) ?? 0;
     return {
       kind: note.text.startsWith('未実測の場面｜') ? ('unverified' as const) : ('todo' as const),
-      age: ages.get(taskId) ?? 0,
-      card: { text: note.text.slice(note.text.indexOf('｜') + 1), taskId, label: note.id },
+      age,
+      card: { text: note.text.slice(note.text.indexOf('｜') + 1), taskId, label: note.id, age },
     };
   });
   for (const { kind } of COLUMNS) {
@@ -154,7 +187,10 @@ function addPending(columns: Record<BoardKind, Column>, input: BoardInput): void
     const limit = input.isChat ? (column.age ?? CURRENT_AGE_MAX[kind]) : Infinity;
     const matched = notes.filter((note) => note.kind === kind);
     column.cards.push(...matched.filter(({ age }) => age <= limit).map(({ card }) => card));
-    column.older.unshift(...matched.filter(({ age }) => age > limit).map(({ card }) => card));
+    const before = matched.filter(({ age }) => age > limit).map(({ card }) => card);
+    const inRange = (card: Card) => (card.age ?? 0) <= CURRENT_AGE_MAX[kind];
+    column.recent = newestFirst([...before.filter(inRange), ...column.recent]);
+    column.older = newestFirst([...before.filter((card) => !inRange(card)), ...column.older]);
   }
 }
 
@@ -165,6 +201,28 @@ function runColumns(input: BoardInput): Record<BoardKind, Column> {
     if (/｜.+（(?:実行中|未完了)）$/u.test(line)) columns.todo.cards.push({ text: line });
   }
   return columns;
+}
+
+/**
+ * 会話の件数は、拾えた記載の数であって未完了の数ではない。以前の記載は別に数え、
+ * 拾えなかった種類は、残りが無いと読まれないように「0件」と書かない。
+ */
+function headline(columns: Record<BoardKind, Column>, isChat: boolean): string {
+  if (!isChat)
+    return COLUMNS.map(({ kind, title }) => `${title}${columns[kind].cards.length}件`).join('・');
+  const found: string[] = [];
+  const missing: string[] = [];
+  for (const { kind, title } of COLUMNS) {
+    const current = columns[kind].cards.length;
+    const before = kind === 'todo' ? columns[kind].recent.length : 0;
+    if (current)
+      found.push(`${title}${current}件${before ? `（ほかに以前の記載${before}件）` : ''}`);
+    else if (before) found.push(`${title}は以前の記載${before}件だけ`);
+    else missing.push(title);
+  }
+  return [found.join('・'), missing.length ? `${missing.join('・')}は自動抽出で該当なし` : '']
+    .filter(Boolean)
+    .join('｜');
 }
 
 function groupSessions(tasks: readonly BoardTask[]): SessionGroup[] {
@@ -206,25 +264,53 @@ export function renderBoard(input: BoardInput): string {
       <p class="src"><a href="#${escape(target)}">${escape(where)}</a></p></li>`;
   };
 
-  const remaining = COLUMNS.map(({ kind, title, empty }) => {
-    const { cards, older, age } = columns[kind];
+  const fold = (title: string, cards: readonly Card[]) =>
+    cards.length
+      ? `<details class="bfold"><summary>${title}（${cards.length}件）</summary>
+         <p class="bnote">済んだかどうかは判定していません。</p>
+         <ul>${cards.slice(0, OLDER_CARDS_MAX).map(card).join('')}</ul>
+         ${cards.length > OLDER_CARDS_MAX ? `<p class="bnote">ほか${cards.length - OLDER_CARDS_MAX}件は「エンジニア向け」の各回答にあります。</p>` : ''}</details>`
+      : '';
+  const newest = byTime(input.tasks).reverse();
+  const nothing = (kind: BoardKind, age: number | undefined, empty: string, unjudged: string) => {
+    const source = newest[age ?? 0];
+    if (!isChat || !source) return `<p class="bempty">${empty}</p>`;
+    const searched = Math.min(input.tasks.length, CURRENT_AGE_MAX[kind] + 1);
+    const reason =
+      age === undefined
+        ? `該当する項目は見つかりませんでした。${searched > 1 ? `直近${searched}件の回答` : '最新の回答'}を調べました。`
+        : '記載はありますが、表示する項目はありません。';
+    return `<p class="bempty">${reason}${unjudged}</p>
+      <p class="src"><a href="#e-${escape(source.id)}">${age ? 'この記載がある回答を読む' : '最新の回答を読む'}</a></p>`;
+  };
+  const remaining = COLUMNS.map(({ kind, title, empty, unjudged }) => {
+    const { cards, recent, older, age } = columns[kind];
     const note =
       age === undefined
         ? ''
         : age === 0
           ? '最新の回答の記載'
-          : `${age}件前の回答の記載。その後に済んでいる場合があります`;
-    const folded = older.length
-      ? `<details class="bfold"><summary>以前の記載（${older.length}件）</summary>
+          : `${age}件前の回答の記載${cards.length ? '。その後に済んでいる場合があります' : ''}`;
+    const count =
+      cards.length || !isChat
+        ? `${cards.length}件`
+        : age === undefined
+          ? '該当なし'
+          : '表示項目なし';
+    const shown = kind === 'todo' ? recent.slice(0, RECENT_CARDS_MAX) : [];
+    const before = shown.length
+      ? `<h3 class="bsub">以前の記載<span class="bcount">${shown.length < recent.length ? `${recent.length}件のうち${shown.length}件` : `${recent.length}件`}</span></h3>
          <p class="bnote">済んだかどうかは判定していません。</p>
-         <ul>${older.slice(0, OLDER_CARDS_MAX).map(card).join('')}</ul>
-         ${older.length > OLDER_CARDS_MAX ? `<p class="bnote">ほか${older.length - OLDER_CARDS_MAX}件は「エンジニア向け」の各回答にあります。</p>` : ''}</details>`
+         <ul>${shown.map(card).join('')}</ul>`
       : '';
+    const rest = fold(shown.length ? '以前の記載の続き' : '以前の記載', recent.slice(shown.length));
+    const limit = CURRENT_AGE_MAX[kind];
+    const oldest = fold(limit ? `${limit + 1}件以上前の回答の記載` : '以前の記載', older);
     return `<section class="bcol bcol-${kind}" aria-labelledby="b-${kind}">
-      <h2 id="b-${kind}">${title}<span class="bcount">${cards.length}件</span></h2>
+      <h2 id="b-${kind}">${title}<span class="bcount">${count}</span></h2>
       ${note ? `<p class="bnote">${note}</p>` : ''}
-      ${cards.length ? `<ul>${cards.map(card).join('')}</ul>` : `<p class="bempty">${age === undefined ? empty : '該当する回答に、残っている項目はありません。'}</p>`}
-      ${folded}</section>`;
+      ${cards.length ? `<ul>${cards.map(card).join('')}</ul>` : nothing(kind, age, empty, unjudged)}
+      ${before}${rest}${oldest}</section>`;
   }).join('');
 
   const doneCard = (task: BoardTask) =>
@@ -270,8 +356,7 @@ export function renderBoard(input: BoardInput): string {
     ? `${known > 0 ? `${known}セッション・` : ''}回答${input.tasks.length}件`
     : `${input.tasks.length}件`;
 
-  const counts = COLUMNS.map(({ kind, title }) => `${title}${columns[kind].cards.length}件`);
-  return `<div class="bhead"><h1>${counts.join('・')}</h1>
+  return `<div class="bhead"><h1>${headline(columns, isChat)}</h1>
     <p>${isChat ? '最新の回答' : '進捗'}｜${escape(clip(input.summary, TITLE_MAX * 2))}</p>
     <p class="src"><a href="#e-conclusion">現在の状況の全文を見る→</a></p></div>
     <div class="board" id="c-board">${remaining}
@@ -290,13 +375,14 @@ export const BOARD_STYLE = `
 .bcol-todo { border-top-color: var(--accent); }
 .bcol-unverified { border-top-color: var(--warn); }
 .bcol-done { border-top-color: var(--ok); }
-.bcol h2 { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--sp-4) var(--sp-8); font-size: var(--fs-16); line-height: 1.4; margin: 0 0 var(--sp-8); }
+.bcol h2, .bsub { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--sp-4) var(--sp-8); font-size: var(--fs-16); line-height: 1.4; margin: 0 0 var(--sp-8); }
 .bcount { font-size: var(--fs-14); font-weight: 400; color: var(--text-muted); }
+.bcol .bsub { font-size: var(--fs-14); border-top: 1px solid var(--border); padding-top: var(--sp-12); margin: var(--sp-12) 0 var(--sp-4); }
 .bcol ul { list-style: none; margin: 0; padding: 0; }
 .bcard { background: var(--bg); border-radius: var(--radius); padding: var(--sp-8) var(--sp-12); margin: 0 0 var(--sp-8); max-width: none; }
 .bcard p { font-size: var(--fs-14); line-height: 1.7; margin: 0; max-width: none; }
 .bcard .src { font-size: var(--fs-12); }
-.bcard .src a, .bhead .src a { display: inline-block; min-height: 24px; line-height: 24px; }
+.bcard .src a, .bhead .src a, .bcol > .src a { display: inline-block; min-height: 24px; line-height: 24px; }
 .bnote, .bempty { font-size: var(--fs-12); line-height: 1.7; color: var(--text-muted); margin: 0 0 var(--sp-8); max-width: none; }
 .bempty { font-size: var(--fs-14); }
 .bfold > summary { cursor: pointer; font-size: var(--fs-14); min-height: 32px; line-height: 32px; }
