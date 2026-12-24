@@ -74,6 +74,10 @@ export interface AttachmentDraftOptions {
    * 本文の片付けは使う側が行う（添付はここで外す）。
    */
   resend: (text: string, keep: readonly DraftAttachment[]) => Promise<string | undefined>;
+  /** 送り直しの始まりと終わり。部品が作り直されても処理中と分かるようにするときに渡す。 */
+  onRetrying?: ((isRetrying: boolean) => void) | undefined;
+  /** 送り直せなかった理由。部品が消えていると`retry`の欄には出せないので、別の出し方に使う。 */
+  onRetryFailed?: ((reason: string) => void) | undefined;
 }
 
 export interface AttachmentDraft {
@@ -126,6 +130,11 @@ export function useAttachmentDraft(options: AttachmentDraftOptions): AttachmentD
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
 
+  const failRetry = (reason: string): void => {
+    setError(reason);
+    options.onRetryFailed?.(reason);
+  };
+
   const closeRetry = (): void => {
     setPending(undefined);
     setKeepIds(NO_IDS);
@@ -172,17 +181,17 @@ export function useAttachmentDraft(options: AttachmentDraftOptions): AttachmentD
   const sendKept = async (held: PendingSend, keep: readonly DraftAttachment[]): Promise<void> => {
     const rejected = await verifyFiles(keep);
     if (rejected !== undefined) {
-      setError(rejected);
+      failRetry(rejected);
       return;
     }
     // 確かめている間に指示欄が変わっていたら、古い計画では送らない
     if (revisionRef.current !== held.revision) {
-      setError('送り直す前に指示欄が変わりました。もう一度送信してください（送っていません）');
+      failRetry('送り直す前に指示欄が変わりました。もう一度送信してください（送っていません）');
       return;
     }
     const failure = await options.resend(held.text, keep);
     if (failure !== undefined) {
-      setError(failure);
+      failRetry(failure);
       return;
     }
     // 受け付けられたら、控えた送信と、外したものを含めた元の添付を指示欄から解放する
@@ -208,6 +217,7 @@ export function useAttachmentDraft(options: AttachmentDraftOptions): AttachmentD
     const kept = new Set(plan.keep.map((item) => item.id));
     retrying.current = true;
     setIsRetrying(true);
+    options.onRetrying?.(true);
     setError(undefined);
     try {
       await sendKept(
@@ -215,10 +225,11 @@ export function useAttachmentDraft(options: AttachmentDraftOptions): AttachmentD
         attachments.filter((a) => kept.has(a.id)),
       );
     } catch (e: unknown) {
-      setError(`送り直せませんでした: ${String(e)}`);
+      failRetry(`送り直せませんでした: ${String(e)}`);
     } finally {
       retrying.current = false;
       setIsRetrying(false);
+      options.onRetrying?.(false);
     }
   };
 
