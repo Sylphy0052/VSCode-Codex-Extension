@@ -22,6 +22,8 @@ export interface DiffLike {
   kind: string;
   diff: string;
   movePath?: string | undefined;
+  /** `add` / `delete` の本文から落とした末尾の改行がある（issue #2805）。 */
+  trailingNewline?: boolean | undefined;
   /**
    * Claude CodeのEditツール由来の `update` のときだけ入る置換前後の生の文字列（issue #310）。
    * util層は `appserver` の `EditReplace` 型に依存しないため、ここで最小形を持つ
@@ -258,6 +260,20 @@ export function reconstructWholeFile(
 }
 
 /**
+ * `add` / `delete` の対象ファイルの全文。本文から落とした末尾の改行は戻す（issue #2805）。
+ */
+function wholeFileContent(
+  diff: DiffLike,
+  marker: '+' | '-',
+): ReturnType<typeof reconstructWholeFile> {
+  const parsed = reconstructWholeFile(diff.diff, marker);
+  if (!parsed.ok || diff.trailingNewline !== true) {
+    return parsed;
+  }
+  return { ok: true, content: `${parsed.content}\n` };
+}
+
+/**
  * 変更前・変更後の内容の両方を作る。`currentContent` は対象パスの現在の内容
  * （ファイルが存在しなければ `undefined`）。
  *
@@ -269,7 +285,7 @@ export function computeDiffContents(
   currentContent: string | undefined,
 ): { ok: true; before: string; after: string } | { ok: false; error: string } {
   if (diff.kind === 'add') {
-    const parsed = reconstructWholeFile(diff.diff, '+');
+    const parsed = wholeFileContent(diff, '+');
     if (!parsed.ok) {
       return parsed;
     }
@@ -283,7 +299,7 @@ export function computeDiffContents(
   }
 
   if (diff.kind === 'delete') {
-    const parsed = reconstructWholeFile(diff.diff, '-');
+    const parsed = wholeFileContent(diff, '-');
     if (!parsed.ok) {
       return parsed;
     }
