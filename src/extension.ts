@@ -3261,6 +3261,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
           : undefined;
       },
     },
+    conversationCwd: (target) =>
+      target.provider === 'claude' ? claudeChat.gitSession(target.sessionId)?.cwd : target.rootId,
     gitScreen: {
       controller: createGitChangeController(),
       resolve: (target) => {

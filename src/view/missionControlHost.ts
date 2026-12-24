@@ -38,6 +38,7 @@ export interface McHostDeps {
   review: ReviewTracker;
   gitScreen?: McHostPort['gitScreen'];
   devServers?: McHostPort['devServers'];
+  conversationCwd?: McHostPort['conversationCwd'];
   takeover?: McHostPort['takeover'];
   restorer?: McHostPort['restorer'];
   git: GitCommandRunner;
@@ -134,6 +135,7 @@ export function createMissionControlHost(deps: McHostDeps): {
   const port: McHostPort & Required<Pick<McHostPort, 'observe'>> = {
     gitScreen: deps.gitScreen,
     devServers: deps.devServers,
+    conversationCwd: deps.conversationCwd,
     takeover: deps.takeover,
     restorer: deps.restorer,
     async openDiff(target, file) {

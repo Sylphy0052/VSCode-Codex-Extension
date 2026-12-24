@@ -88,17 +88,22 @@ export class DevServers {
 
   constructor(private readonly ports: DevServerPorts) {}
 
-  /** サーバーが稼働したときに、使っているポートを知らせる。 */
-  onRunning(listener: (port: number) => void): void {
+  /** サーバーが稼働したときに、使っているポートを知らせる。戻り値を呼ぶと知らせを止める。 */
+  onRunning(listener: (port: number) => void): () => void {
     this.runningListeners.add(listener);
+    return () => this.runningListeners.delete(listener);
   }
 
   /** ポートで動いている、自分が起動したサーバーの作業フォルダー。 */
-  cwdOn(port: number): string | undefined {
-    return this.entries.find(
-      ({ server }) =>
-        server.state !== 'ended' && server.url !== undefined && portOf(server.url) === port,
-    )?.server.cwd;
+  async cwdOn(port: number): Promise<string | undefined> {
+    for (const { child, server } of this.entries) {
+      if (server.state === 'ended' || server.url === undefined || portOf(server.url) !== port)
+        continue;
+      // 親のプロセスだけが残り、ポートは別のプログラムへ移っていることがある
+      if (child.pid !== undefined && (await this.ports.owns(child.pid, port)) !== false)
+        return server.cwd;
+    }
+    return undefined;
   }
 
   list(cwd: string): DevServer[] {

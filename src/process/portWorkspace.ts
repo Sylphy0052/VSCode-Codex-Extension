@@ -42,6 +42,16 @@ export async function isOtherWorkspace(place: string, dir: string): Promise<bool
   return homeRoot !== otherRoot;
 }
 
+/**
+ * 拡張が`dir`で起動したサーバーを、`place`とは別の作業場所のものと言えるか。
+ * 起動した会話の作業フォルダーが分かっているので、隣のフォルダーや入れ子の作業ツリーも区別する。
+ */
+async function isManagedElsewhere(place: string, dir: string): Promise<boolean> {
+  const [home, other] = await Promise.all([resolved(place), resolved(dir)]);
+  if (!contains(home, other)) return true;
+  return (await gitRootOf(home)) !== (await gitRootOf(other));
+}
+
 /** ポートで待ち受けているプロセスの作業フォルダー。見られないものは含まない。 */
 async function listenerFolders(port: number): Promise<string[]> {
   const pids = await listeningProcesses(port);
@@ -62,7 +72,8 @@ export async function folderElsewhere(
   place: string,
   managed: string | undefined,
 ): Promise<string | undefined> {
-  if (managed !== undefined) return managed === place ? undefined : managed;
+  if (managed !== undefined)
+    return (await isManagedElsewhere(place, managed)) ? managed : undefined;
   for (const dir of await listenerFolders(port)) if (await isOtherWorkspace(place, dir)) return dir;
   return undefined;
 }

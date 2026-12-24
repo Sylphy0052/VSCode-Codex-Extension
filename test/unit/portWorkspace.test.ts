@@ -43,10 +43,20 @@ describe('別の作業場所かの判定（Issue #2756）', () => {
 });
 
 describe('拡張が起動したサーバーの照合（Issue #2756）', () => {
-  it('会話の作業フォルダーと同じときだけ、別の作業場所としない', async () => {
-    expect(await folderElsewhere(1, '/repo', '/repo')).toBeUndefined();
-    // 入れ子のworktreeのサーバーも区別する
-    expect(await folderElsewhere(1, '/repo', '/repo/trees/one')).toBe('/repo/trees/one');
+  it('会話のフォルダーの中は同じ、上・隣・入れ子の作業ツリーは別', async () => {
+    await dir('repo', '.git');
+    const [repo, web, api] = [
+      await dir('repo'),
+      await dir('repo', 'web'),
+      await dir('repo', 'api'),
+    ];
+    const tree = await dir('repo', 'trees', 'one');
+    await writeFile(path.join(tree, '.git'), 'gitdir: elsewhere');
+    expect(await folderElsewhere(1, repo, repo)).toBeUndefined();
+    expect(await folderElsewhere(1, repo, web)).toBeUndefined();
+    expect(await folderElsewhere(1, web, repo)).toBe(repo);
+    expect(await folderElsewhere(1, web, api)).toBe(api);
+    expect(await folderElsewhere(1, repo, tree)).toBe(tree);
   });
 });
 
