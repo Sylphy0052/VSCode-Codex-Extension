@@ -42,7 +42,8 @@ export function attach({
   let timer;
   let inFlight;
   let warned = false;
-  let noted = false;
+  // 待機の確認の失敗のうち、ログへ書いた原因（`error.code`）
+  const noted = new Set();
   let showRequested = false;
   let membership;
 
@@ -305,29 +306,38 @@ export function attach({
         recheckLater();
         return Promise.resolve();
       }
-    } catch {
+    } catch (error) {
       // 開く操作をしていないウィンドウの確認の失敗は、頼まれていない警告にしない。
-      if (!disposed && !noted)
-        log('WebUIの待機の状態を確認できません。拡張の保存先を確認してください。');
-      noted = true;
+      // 原因（`code`）ごとに1回だけ書く。確認のたびに書くと、直らない間は4秒ごとにログが増える。
+      const code = String(error?.code ?? '不明');
+      if (!disposed && !noted.has(code))
+        log('WebUIの待機の状態を確認できません。拡張の保存先を確認してください。（' + code + '）');
+      noted.add(code);
       recheckLater();
       return Promise.resolve();
     }
+    // この`acquire`を始める前から、世代に加わっているか。失敗したときに、今回の開く操作が作った参加と区別する。
+    const joined = Boolean(key);
     inFlight = acquire()
       .then((value) => {
         if (value && showRequested) return reveal(value);
       })
       .catch(() => {
-        // 開く操作に失敗した`passive`のウィンドウは、参加をやめて待機の確認へ戻る。
+        // 開く操作に失敗した`passive`のウィンドウは、その操作で作った参加記録と鍵を捨て、待機の確認へ戻る。
         // 残した記録や鍵を足がかりに、あとから自分だけで配信を始めないようにする。
-        if (passive && showRequested && !server) {
+        // 前から世代に加わっていたウィンドウは抜けない。抜けると、次の確認までに配信担当が
+        // 閉じたとき、引き継ぐウィンドウがいなくなる。
+        if (passive && showRequested && !server && !joined) {
           leave();
           key = undefined;
         }
-        if (!disposed && (!warned || showRequested))
-          warn(
+        if (!disposed && (!warned || showRequested)) {
+          // 開く操作をしていない`passive`のウィンドウの失敗（引き継げないなど）も、警告にしない。
+          const report = passive && !showRequested ? log : warn;
+          report(
             'WebUIを起動できません。ポート' + port + 'の使用状況と拡張の保存先を確認してください。',
           );
+        }
         warned = true;
       })
       .finally(() => {
