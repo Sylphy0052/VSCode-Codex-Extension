@@ -45,7 +45,10 @@ function freezeDate(window: DOMWindow, now: Date): void {
 }
 
 /** `fixedNow`を渡すと、画面のコードから見た現在日時をその値にする。 */
-function boot(fixedNow?: Date, options: { browser?: boolean } = {}) {
+function boot(
+  fixedNow?: Date,
+  options: { browser?: boolean; ResizeObserver?: new (callback: () => void) => unknown } = {},
+) {
   const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     url: 'https://mc.test/',
@@ -63,6 +66,9 @@ function boot(fixedNow?: Date, options: { browser?: boolean } = {}) {
   // ブラウザー版の画面（`webapp/server.js`が埋め込む印）
   if (options.browser === true)
     (window as unknown as Record<string, unknown>)['__missionControlBrowser'] = true;
+  // JSDOMには無いので、寸法の変化を確かめるテストだけが差し込む
+  if (options.ResizeObserver !== undefined)
+    (window as unknown as Record<string, unknown>)['ResizeObserver'] = options.ResizeObserver;
   window.eval(bundle ?? '');
   const deliver = (data: unknown): void => {
     window.dispatchEvent(new window.MessageEvent('message', { data }));
@@ -1803,6 +1809,279 @@ describe('Mission Controlのwebview（Issue #2136）', () => {
         provider: runningSession.provider,
         threadId: runningSession.threadId,
       });
+    });
+
+    const itemRow = (window: DOMWindow, key: string): HTMLElement | undefined =>
+      [...window.document.querySelectorAll<HTMLElement>('.session-row[data-row]')].find((e) =>
+        e.dataset['row']?.endsWith(key),
+      );
+
+    it('詳細の並びを変えても、ボタンの英字は並べ替える前と同じ（Issue #2825）', async () => {
+      const { window, deliver } = boot();
+      await tick();
+      deliver({
+        type: 'snapshot',
+        snapshot: {
+          ...snapshot([item({ windowId: 'w1', isCurrentWindow: true, title: '承認の項目' })]),
+          sessions: [{ ...runningSession, pendingCount: 1 }],
+        },
+      });
+      await tick();
+      itemRow(window, 's1')?.click();
+      await tick();
+      const detail = window.document.querySelector('[data-pane="detail"]') as HTMLElement;
+      const labels = Object.fromEntries(
+        [...detail.querySelectorAll<HTMLElement>('[data-akey]')].map((e) => [
+          e.dataset['akey'],
+          (e.getAttribute('aria-label') ?? e.textContent ?? '').trim(),
+        ]),
+      );
+      // 並べ替える前の版で割り当てられていた値
+      expect(labels).toEqual({
+        s: 'チャットタブで開く',
+        f: '中断',
+        g: 'idをコピー',
+        w: 'ツール承認: 承認の項目',
+        b: 'Gitを開く',
+        q: '担当CLIの交代を確認',
+        u: '会話とファイルを戻す',
+        o: '再読込',
+        z: '会話へ送る指示',
+        p: '次の1件: 待機',
+      });
+      // DOMの順は、題名の横の「チャットタブで開く」→ 要対応 → 会話 → 指示欄 → ほかの操作
+      const order = ['s', 'w', 'o', 'z', 'f', 'b'].map((k) =>
+        detail.querySelector(`[data-akey="${k}"]`),
+      );
+      for (let i = 1; i < order.length; i += 1) {
+        const [before, after] = [order[i - 1], order[i]];
+        expect(
+          (before?.compareDocumentPosition(after as Node) ?? 0) &
+            window.Node.DOCUMENT_POSITION_FOLLOWING,
+        ).not.toBe(0);
+      }
+    });
+
+    it('Shift+Enterとダブルクリックで選んだ会話のチャットタブを開く。Enterは詳細へ移る（Issue #2825）', async () => {
+      const { window, posted, deliver } = boot();
+      await tick();
+      deliver({
+        type: 'snapshot',
+        snapshot: {
+          ...snapshot([]),
+          sessions: [
+            {
+              ...runningSession,
+              gitCounts: {
+                checkedAt: 0,
+                changedCount: 1,
+                changedPaths: ['a.ts'],
+                upstreamState: 'available',
+                ahead: 0,
+              },
+            },
+          ],
+        },
+      });
+      await tick();
+      const opened = (): number => posted.filter((m) => m.action === 'open').length;
+      press(window, 'Enter', { shiftKey: true });
+      await tick();
+      expect(opened()).toBe(1);
+      expect(posted.find((m) => m.action === 'open')).toMatchObject({
+        windowId: 'w1',
+        provider: 'codex',
+        threadId: 't1',
+      });
+      const row = itemRow(window, 's1');
+      const dbl = (target: Element | null | undefined): void => {
+        target?.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+      };
+      expect(row?.querySelector('.row-git button')).not.toBeNull();
+      dbl(row?.querySelector('.row-git button'));
+      expect(opened()).toBe(1);
+      // Gitの一覧の文字を選ぶためのダブルクリックでも開かない
+      dbl(row?.querySelector('.row-git'));
+      expect(opened()).toBe(1);
+      dbl(row?.querySelector('.row-title'));
+      expect(opened()).toBe(2);
+      // Enterは詳細の「チャットタブで開く」へ移る。ボタンの上のShift+Enterは標準の操作に任せる
+      press(window, 'Enter');
+      await tick();
+      expect(window.document.activeElement?.textContent).toBe('チャットタブで開く');
+      press(window, 'Enter', { shiftKey: true });
+      await tick();
+      expect(opened()).toBe(2);
+    });
+
+    it('要対応の行ではShift+Enterでチャットタブを開かない（Issue #2825）', async () => {
+      const { window, posted, deliver } = boot();
+      await tick();
+      deliver({
+        type: 'snapshot',
+        snapshot: {
+          ...snapshot([item({ windowId: 'w1', isCurrentWindow: true })]),
+          sessions: [{ ...runningSession, pendingCount: 1 }],
+        },
+      });
+      await tick();
+      expect(window.document.querySelector('.selected')?.classList.contains('session-row')).toBe(
+        false,
+      );
+      press(window, 'Enter', { shiftKey: true });
+      await tick();
+      expect(posted.filter((m) => m.action === 'open')).toEqual([]);
+      expect(window.document.body.textContent).toContain(
+        'チャットタブを開くセッションを選んでください',
+      );
+    });
+
+    it('会話の欄の高さを測って決め、高さだけが変わっても下端を保つ（Issue #2825）', async () => {
+      const callbacks = new Set<() => void>();
+      const { window, posted, deliver } = boot(undefined, {
+        ResizeObserver: class {
+          constructor(private readonly callback: () => void) {}
+          observe(): void {
+            callbacks.add(this.callback);
+          }
+          disconnect(): void {
+            callbacks.delete(this.callback);
+          }
+        },
+      });
+      const resize = (): void => callbacks.forEach((callback) => callback());
+      await tick();
+      deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [runningSession] } });
+      await tick();
+      const turns = posted.filter((m) => m.action === 'recentTurns').at(-1);
+      deliver({
+        type: 'controlResult',
+        seq: turns?.seq,
+        ok: true,
+        turns: [{ role: 'agent', text: '最後の応答', truncated: false }],
+        turnStart: 0,
+        turnTotal: 1,
+      });
+      await tick();
+      const main = window.document.querySelector('.detail-main') as HTMLElement;
+      const pane = window.document.querySelector('[data-pane="detail"]') as HTMLElement;
+      const log = main.querySelector('.conversation-log') as HTMLElement;
+      const height = (element: HTMLElement, value: number): void => {
+        element.getBoundingClientRect = () => ({ top: 0, height: value }) as DOMRect;
+      };
+      pane.style.overflowY = 'auto';
+      Object.defineProperty(pane, 'clientHeight', { value: 800 });
+      height(main, 700);
+      height(log, 300);
+      Object.defineProperty(log, 'scrollHeight', { value: 900 });
+      log.scrollTop = 0;
+      resize();
+      // 800 - (700 - 300) - 余白10
+      expect(main.style.getPropertyValue('--mc-log-max')).toBe('390px');
+      expect(log.scrollTop).toBe(900);
+      // 上を読んでいる間は動かさない
+      log.scrollTop = 100;
+      log.dispatchEvent(new window.Event('scroll'));
+      resize();
+      expect(log.scrollTop).toBe(100);
+      // ブラウザー版の縦積みの画面では、CSSの既定に任せる
+      pane.style.overflowY = 'visible';
+      resize();
+      expect(main.style.getPropertyValue('--mc-log-max')).toBe('');
+    });
+
+    it('>と<で返事待ちの会話だけを回り、無ければ選択を変えずに知らせる（Issue #2825）', async () => {
+      const { window, deliver } = boot();
+      await tick();
+      const session = (id: string, over: Partial<McSession>): McSession => ({
+        ...runningSession,
+        key: id,
+        threadId: id,
+        ...over,
+      });
+      const sessions = [
+        session('run', {}),
+        session('wait1', { activity: 'idle' }),
+        session('kept', { activity: 'idle', handoffKept: true }),
+        session('wait2', { activity: 'idle' }),
+      ];
+      deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions } });
+      await tick();
+      const selected = (): string | undefined =>
+        window.document.querySelector<HTMLElement>('.session-row.selected')?.dataset['row'];
+      const visit = async (k: string): Promise<string | undefined> => {
+        press(window, k, { shiftKey: true });
+        await tick();
+        return selected();
+      };
+      expect(selected()).toMatch(/run$/u);
+      expect(await visit('>')).toMatch(/wait1$/u);
+      expect(await visit('>')).toMatch(/wait2$/u);
+      expect(await visit('>')).toMatch(/wait1$/u);
+      expect(await visit('<')).toMatch(/wait2$/u);
+      deliver({ type: 'snapshot', snapshot: { ...snapshot([]), sessions: [sessions[0]] } });
+      await tick();
+      itemRow(window, 'run')?.click();
+      await tick();
+      expect(await visit('>')).toMatch(/run$/u);
+      expect(window.document.body.textContent).toContain('返事待ちの会話はありません');
+    });
+
+    it('一覧の題名は先頭のCLI名を省き、カード表示では省かない（Issue #2825）', async () => {
+      const { window, deliver } = boot();
+      await tick();
+      deliver({
+        type: 'snapshot',
+        snapshot: {
+          ...snapshot([]),
+          sessions: [{ ...runningSession, title: 'Codex: 在庫を直す' }],
+        },
+      });
+      await tick();
+      const title = (): HTMLElement | null | undefined =>
+        itemRow(window, 's1')?.querySelector<HTMLElement>('.row-title');
+      expect(title()?.textContent).toBe('在庫を直す');
+      expect(title()?.title).toBe('Codex: 在庫を直す');
+      press(window, 'x');
+      await tick();
+      expect(title()?.textContent).toBe('✓在庫を直す');
+      expect(itemRow(window, 's1')?.querySelector('svg')).not.toBeNull();
+      press(window, 'v');
+      await tick();
+      expect(title()?.textContent).toBe('Codex: 在庫を直す');
+    });
+
+    it('「このウィンドウのみ」とCLIで絞っていても、上部の要対応と会話を開ける（Issue #2825）', async () => {
+      const { window, deliver } = boot();
+      await tick();
+      const other = { ...runningSession, key: 'other-key', threadId: 'other', windowId: 'w2' };
+      deliver({
+        type: 'snapshot',
+        snapshot: {
+          ...snapshot([item({ title: '別ウィンドウの承認' })]),
+          sessions: [
+            { ...runningSession, provider: 'claude' },
+            { ...other, isCurrentWindow: false },
+          ],
+        },
+      });
+      await tick();
+      const rail = window.document.querySelector('[data-pane="rail"]') as HTMLElement;
+      const only = rail.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      only?.click();
+      [...rail.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Claude')?.click();
+      await tick();
+      expect(itemRow(window, 'other-key')).toBeUndefined();
+      window.document.querySelector<HTMLElement>('.mc-summary-section.alert')?.click();
+      await tick();
+      [...window.document.querySelectorAll<HTMLElement>('.mc-summary button')]
+        .find((b) => b.textContent?.includes('別ウィンドウの承認'))
+        ?.click();
+      await tick();
+      expect(window.document.querySelector('[data-pane="detail"]')?.textContent).toContain(
+        '別ウィンドウの承認',
+      );
+      expect(itemRow(window, 'other-key')).toBeDefined();
     });
 
     it('詳細ペインのボタンにアクセスキーを振り、その英字で押せる。全体のキーの英字は振らない', async () => {

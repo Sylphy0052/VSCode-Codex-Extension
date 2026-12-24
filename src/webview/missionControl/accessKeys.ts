@@ -5,10 +5,29 @@ import { assignAccessKeys, boundLetters } from './keys';
  *
  * ボタンはセッションの種類・状態ごとに増減するので、描画のたびにDOMを見て割り当て直す。
  * - 全体のキー（`j`・`a`など）と同じ意味のボタンは、JSXで`data-key-label`を付けて表示だけする
- * - それ以外のボタン・入力欄に、空いている英字を上から順に`data-akey`で付ける
+ * - それ以外のボタン・入力欄に、空いている英字を順に`data-akey`で付ける（順番は`AKEY_ORDER`）
  * - キーの表示は`data-akey-badge`（ボタンならそれ自身、入力欄なら囲みの`<label>`）に置き、
  *   CSSの`::after`で出す。入力欄は`::after`を描けないため
  */
+
+/**
+ * 英字を割り当てる順番（Issue #2825）。画面の並びを変えても英字が変わらないように、囲みの要素の
+ * `data-akey-order`で決める。小さいほど先で、同じ値の中はDOMの順。属性が無ければ`rest`。
+ */
+export const AKEY_ORDER = {
+  openTab: 10,
+  actions: 20,
+  pending: 30,
+  rest: 50,
+  conversation: 60,
+  composer: 70,
+  sideQuestion: 80,
+} as const;
+
+function akeyOrderOf(element: HTMLElement): number {
+  const raw = element.closest<HTMLElement>('[data-akey-order]')?.dataset['akeyOrder'];
+  return raw === undefined ? AKEY_ORDER.rest : Number(raw);
+}
 
 const ACTIONABLE = 'button, input:not([type="hidden"]), select, textarea, summary, a[href]';
 
@@ -119,7 +138,9 @@ export function refreshAccessKeys(root: ParentNode): void {
   if (scope === null) {
     return;
   }
-  const targets = [...scope.querySelectorAll<HTMLElement>(ACTIONABLE)].filter(isUsable);
+  const targets = [...scope.querySelectorAll<HTMLElement>(ACTIONABLE)]
+    .filter(isUsable)
+    .sort((a, b) => akeyOrderOf(a) - akeyOrderOf(b));
   const letters = assignAccessKeys(targets.length, reservedFor(scope));
   targets.forEach((element, index) => {
     const letter = letters[index];

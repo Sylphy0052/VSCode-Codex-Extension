@@ -1282,7 +1282,8 @@ describe('ClaudeChatViewManager', () => {
       });
       const fs: FileSystemPort = {
         ...fakeFileSystem,
-        readTextFile: async () => lines.join('\n'),
+        // 空にすると、記録はあるのに読めない状態になる
+        readTextFile: async () => (lines.length === 0 ? undefined : lines.join('\n')),
       };
       return createManager({
         store,
@@ -1321,6 +1322,20 @@ describe('ClaudeChatViewManager', () => {
         (m): m is Record<string, unknown> =>
           typeof m === 'object' && m !== null && (m as { type?: unknown }).type === type,
       );
+
+    it('会話の記録を読めなければ、読めない理由を出して分岐しない（Issue #2824）', async () => {
+      const lines = [...TRANSCRIPT];
+      const { calls, manager, originPanel } = await openOrigin(lines);
+      lines.length = 0;
+
+      await manager.simulateWebviewMessage(ORIGIN, { type: 'fork', turnId: U2 });
+      await vi.waitFor(() => {
+        expect(sentOfType(originPanel, 'forkFailed')).toHaveLength(1);
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(__mock.messages.errors.join()).toContain('会話の記録を読めませんでした');
+    });
 
     it('分岐は --resume-session-at に対象の親uuidを付けて新しいタブで開き、履歴を手前で切って本文を入力欄へ戻す', async () => {
       const { calls, manager, originPanel } = await openOrigin();

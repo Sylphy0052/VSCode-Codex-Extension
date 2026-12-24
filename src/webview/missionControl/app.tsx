@@ -85,7 +85,11 @@ import {
   DEFAULT_REPLY_WAIT_MS,
   formatCost,
   formatTokens,
+  isReplyWaiting,
   isUnreadReply,
+  nextWaitingRow,
+  revealFilter,
+  rowTitle,
   needsAttention,
   stalledSince,
   KEY_HELP,
@@ -103,6 +107,7 @@ import {
 } from './logic';
 import {
   activateAccessKey,
+  AKEY_ORDER,
   refreshAccessKeys,
   scopeActions,
   scopeInputs,
@@ -110,6 +115,7 @@ import {
   submitAround,
   trapTab,
 } from './accessKeys';
+import { useLogFit } from './logFit';
 import {
   COMPOSER_KEY_HELP,
   KEY_BINDINGS,
@@ -176,6 +182,9 @@ interface PersistedState {
 /** フォーカスを置けるペイン（Issue #2152の2）。Runsタブは`list`がrunの画面。 */
 type McPane = 'rail' | 'list' | 'detail';
 
+const CHAT_TAB_OPENED = 'チャットタブを開きました';
+const ANTIGRAVITY_TAB_UNAVAILABLE = 'Antigravityの会話は、ここからタブを開けません';
+
 /** 経過時間の表示を描き直す間隔。 */
 const TICK_MS = 5_000;
 
@@ -185,6 +194,8 @@ const SESSION_ONLY_COMMANDS: ReadonlySet<McKeyCommand['kind']> = new Set([
   'decline',
   'choose',
   'reply',
+  'openTab',
+  'replyWaiting',
   'toggleMark',
   'lifecycle',
   // 一覧 / カードはセッションの一覧だけの表示（Runsタブには効かない）
@@ -1191,11 +1202,9 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   };
   const selectPending = (item: McPendingItem): void => {
     if (!pending.includes(item)) {
-      setFilter((prev) => ({
-        ...prev,
-        query: '',
-        repoKey: item.repoKey === prev.repoKey ? prev.repoKey : undefined,
-      }));
+      setFilter((prev) =>
+        revealFilter(prev, item, (next) => filterPending([item], repos, next).length > 0),
+      );
     }
     if (item.conversationKey) {
       if (
@@ -1226,16 +1235,38 @@ export function App(props: { bridge: Bridge }): JSX.Element {
   const selectSessionFromSummary = (session: McSession): void => {
     const rowId = sessionRowId(session);
     if (!sessions.some((s) => sessionRowId(s) === rowId)) {
-      setFilter((prev) => ({
-        ...prev,
-        query: '',
-        activity: undefined,
-        repoKey: session.repoKey === prev.repoKey ? prev.repoKey : undefined,
-      }));
+      setFilter((prev) =>
+        revealFilter(prev, session, (next) => filterSessions([session], repos, next).length > 0),
+      );
     }
     setTab('sessions');
     setSelected(rowId);
     focusPane('detail');
+  };
+  /** 次・前の返事待ちの会話を選ぶ（Issue #2825）。今の絞り込みで一覧に出ている会話だけを回る。 */
+  const selectReplyWaiting = (delta: 1 | -1): void => {
+    const waiting = new Set(sessions.filter(isReplyWaiting).map(sessionRowId));
+    const next = nextWaitingRow(rowIds, waiting, selected, delta);
+    if (next === undefined) {
+      setToast('返事待ちの会話はありません');
+      return;
+    }
+    setSelected(next);
+    setPaneFocus('list');
+    document
+      .querySelector(`[data-row="${CSS.escape(next)}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  };
+  const openTab = (session: McSession | undefined): void => {
+    if (session === undefined) {
+      setToast(
+        selectedAntigravity === undefined
+          ? 'チャットタブを開くセッションを選んでください'
+          : ANTIGRAVITY_TAB_UNAVAILABLE,
+      );
+      return;
+    }
+    sessionAction(session, { action: 'open' }, CHAT_TAB_OPENED);
   };
   /** repo一覧の`j` / `k`。「すべて」→各repoの順に選ぶ。 */
   const moveRepo = (delta: 1 | -1): void => {
@@ -1405,6 +1436,13 @@ export function App(props: { bridge: Bridge }): JSX.Element {
         (first ?? detailRef.current)?.focus();
         return;
       }
+      case 'openTab':
+        // 要対応・再開待ちの行は対象にしない（回答欄の操作と取り違えないように）
+        openTab(selectedSession);
+        return;
+      case 'replyWaiting':
+        selectReplyWaiting(command.delta);
+        return;
       case 'search':
         searchRef.current?.focus();
         return;
@@ -1910,7 +1948,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
       // Enterで押す操作ができない
       if (
         resolved === undefined ||
-        (resolved.command.kind === 'detail' && isActivatable(event.target))
+        ((resolved.command.kind === 'detail' || resolved.command.kind === 'openTab') &&
+          isActivatable(event.target))
       ) {
         return;
       }
@@ -2248,7 +2287,10 @@ export function App(props: { bridge: Bridge }): JSX.Element {
               rowId={sessionRowId}
               onSelect={setSelected}
             />
-            <section class="section" aria-label="セッション一覧">
+            <section
+              class={viewMode === 'grid' ? 'section' : 'section session-list'}
+              aria-label="セッション一覧"
+            >
               <h2 class="pane-title">
                 セッション（{String(sessions.length + antigravity.length + pendingOnlyRows.length)}
                 ）
@@ -2269,14 +2311,17 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                   <span class="row-title" title={target.threadId}>
                     {target.conversationKey ? target.title : `Antigravity · ${target.threadId}`}
                   </span>
-                  <span class="row-sub">
-                    {target.isCurrentWindow ? 'このウィンドウ' : '別ウィンドウ'} · {target.windowId}
-                  </span>
-                  <PendingBadges
-                    session={target}
-                    pending={snapshot.pending}
-                    onSelectPending={selectPending}
-                  />
+                  <div class="row-second">
+                    <span class="row-sub">
+                      {target.isCurrentWindow ? 'このウィンドウ' : '別ウィンドウ'} ·{' '}
+                      {target.windowId}
+                    </span>
+                    <PendingBadges
+                      session={target}
+                      pending={snapshot.pending}
+                      onSelectPending={selectPending}
+                    />
+                  </div>
                 </div>
               ))}
               {antigravity.map((session) => (
@@ -2291,6 +2336,11 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                       ? setSelected(sessionRowId(session))
                       : openConnection(session)
                   }
+                  onDblClick={(event) => {
+                    if (isAntigravityTab(session) && isRowDoubleClick(event.target)) {
+                      setToast(ANTIGRAVITY_TAB_UNAVAILABLE);
+                    }
+                  }}
                 >
                   <StatusIcon status={session.activity} label={ACTIVITY_LABELS[session.activity]} />
                   <span class="row-title" title={session.threadId}>
@@ -2299,19 +2349,21 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                       ? ''
                       : '· ' + session.threadId.slice(0, 8)}
                   </span>
-                  <span class="row-facts">{antigravityFacts(session)}</span>
-                  <span class="row-sub" title={session.cwdFull}>
-                    {session.cwdLabel}
-                  </span>
-                  <SessionGitCounts session={session} />
-                  {shortcuts(session)}
-                  {session.conversationKey && (
-                    <PendingBadges
-                      session={session}
-                      pending={snapshot.pending}
-                      onSelectPending={selectPending}
-                    />
-                  )}
+                  <div class="row-second">
+                    <span class="row-facts">{antigravityFacts(session)}</span>
+                    <span class="row-sub" title={session.cwdFull}>
+                      {session.cwdLabel}
+                    </span>
+                    <SessionGitCounts session={session} />
+                    {shortcuts(session)}
+                    {session.conversationKey && (
+                      <PendingBadges
+                        session={session}
+                        pending={snapshot.pending}
+                        onSelectPending={selectPending}
+                      />
+                    )}
+                  </div>
                 </div>
               ))}
               {groups.length === 0 && antigravity.length === 0 && pendingOnlyRows.length === 0 ? (
@@ -2340,6 +2392,8 @@ export function App(props: { bridge: Bridge }): JSX.Element {
                           selected={selected === sessionRowId(session)}
                           marked={marks.has(session.key)}
                           onSelect={() => setSelected(sessionRowId(session))}
+                          onOpenTab={() => openTab(session)}
+                          inList={viewMode === 'list'}
                         />
                       ))}
                     </div>
@@ -2948,6 +3002,7 @@ function SessionGitCounts({ session }: { session: Pick<McSession, 'gitCounts'> }
   return (
     <div
       class="row-sub row-git"
+      title={`確認 ${new Date(counts.checkedAt).toLocaleString()}`}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
@@ -2992,6 +3047,11 @@ function SessionGitCounts({ session }: { session: Pick<McSession, 'gitCounts'> }
   );
 }
 
+/** 行のダブルクリックとして扱うか。行の中のボタンとGitの欄（一覧の文字の選択など）では扱わない。 */
+function isRowDoubleClick(target: EventTarget | null): boolean {
+  return !(target instanceof Element) || target.closest('button, a, .row-git') === null;
+}
+
 function SessionRow(props: {
   requirements: JSX.Element;
   pending: readonly McPendingItem[];
@@ -3006,12 +3066,23 @@ function SessionRow(props: {
   /** 複数選択（`x`）に入っているか。 */
   marked: boolean;
   onSelect: () => void;
+  /** 行のダブルクリックでチャットタブを開く（Issue #2825）。 */
+  onOpenTab: () => void;
+  /** 2段の行で出すか（カード表示ではfalse）。題名のCLI名を省き、選択中もCLIの印を残す。 */
+  inList: boolean;
 }): JSX.Element {
   const { session } = props;
   const status: McCardStatus = cardStatus(session, props.now, props.stallMs, props.replyWaitMs);
   const attention = needsAttention(session);
   const facts = sessionFacts(session);
   // 直近に起動したskill（Issue #2173）
+  const loopLabel =
+    session.loop?.running !== true ? undefined : session.loop.paused ? 'ループ停止中' : 'ループ中';
+  const mark = (
+    <span class="mark" aria-label="選択中">
+      ✓
+    </span>
+  );
   const recentSkills = recentSkillNames(session.skills);
   const classes = [
     'row',
@@ -3021,6 +3092,7 @@ function SessionRow(props: {
     isUnreadReply(session) ? 'unread' : '',
     props.selected ? 'selected' : '',
     props.marked ? 'marked' : '',
+    props.purpose === undefined ? '' : 'has-purpose',
   ]
     .filter((c) => c !== '')
     .join(' ');
@@ -3033,15 +3105,17 @@ function SessionRow(props: {
       aria-selected={props.selected}
       aria-checked={props.marked}
       onClick={props.onSelect}
+      onDblClick={(event) => {
+        if (isRowDoubleClick(event.target)) {
+          props.onOpenTab();
+        }
+      }}
     >
-      {props.marked ? (
-        <span class="mark" aria-label="選択中">
-          ✓
-        </span>
-      ) : (
-        <ProviderIcon provider={session.provider} />
-      )}
-      <span class="row-title">{session.title}</span>
+      {props.marked && !props.inList ? mark : <ProviderIcon provider={session.provider} />}
+      <span class="row-title" title={session.title}>
+        {props.marked && props.inList ? mark : null}
+        {props.inList ? rowTitle(session.title) : session.title}
+      </span>
       <span class="row-meta">
         <UnreadBadge session={session} />
         <ActivityPill
@@ -3057,35 +3131,37 @@ function SessionRow(props: {
           {props.purpose}
         </span>
       )}
-      {facts.length === 0 ? null : <span class="row-facts">{facts.join(' · ')}</span>}
-      {recentSkills.length === 0 ? null : (
-        <span class="row-skills" title={`直近のskill（新しい順）: ${recentSkills.join(', ')}`}>
-          skill: {recentSkills.join(' ← ')}
+      <div class="row-second">
+        {facts.length === 0 ? null : <span class="row-facts">{facts.join(' · ')}</span>}
+        {recentSkills.length === 0 ? null : (
+          <span class="row-skills" title={`直近のskill（新しい順）: ${recentSkills.join(', ')}`}>
+            skill: {recentSkills.join(' ← ')}
+          </span>
+        )}
+        {session.lastOutput === undefined ? null : (
+          <span class="row-out" title={session.lastOutput}>
+            {session.lastOutput}
+          </span>
+        )}
+        {props.requirements}
+        <SessionGitCounts key={session.cwdFull} session={session} />
+        <span class="row-sub" title={session.cwdFull}>
+          {session.cwdLabel}
+          {session.isCurrentWindow ? ' · このウィンドウ' : ' · 別ウィンドウ'}
+          {loopLabel === undefined || props.inList ? '' : ` · ${loopLabel}`}
         </span>
-      )}
-      {session.lastOutput === undefined ? null : (
-        <span class="row-out" title={session.lastOutput}>
-          {session.lastOutput}
-        </span>
-      )}
-      {props.requirements}
-      <SessionGitCounts key={session.cwdFull} session={session} />
-      <span class="row-sub" title={session.cwdFull}>
-        {session.cwdLabel}
-        {session.isCurrentWindow ? ' · このウィンドウ' : ' · 別ウィンドウ'}
-        {session.loop?.running === true
-          ? session.loop.paused
-            ? ' · ループ停止中'
-            : ' · ループ中'
-          : ''}
-      </span>
-      {session.pendingCount > 0 && (
-        <PendingBadges
-          session={session}
-          pending={props.pending}
-          onSelectPending={props.onSelectPending}
-        />
-      )}
+        {/* 2段の行では場所の欄が縮むので、ループの状態は欠けないように分けて出す */}
+        {loopLabel !== undefined && props.inList ? (
+          <span class="row-sub row-loop">{loopLabel}</span>
+        ) : null}
+        {session.pendingCount > 0 && (
+          <PendingBadges
+            session={session}
+            pending={props.pending}
+            onSelectPending={props.onSelectPending}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -3126,9 +3202,27 @@ function PendingBadges(props: {
   );
 }
 
+function OpenTabButton(props: {
+  session: McSession;
+  onSessionAction: (session: McSession, action: McControlAction, done: string) => void;
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      class="btn"
+      data-akey-order={AKEY_ORDER.openTab}
+      onClick={() => props.onSessionAction(props.session, { action: 'open' }, CHAT_TAB_OPENED)}
+    >
+      チャットタブで開く
+    </button>
+  );
+}
+
 function SessionActions(props: {
   session: McSession;
   onSessionAction: (session: McSession, action: McControlAction, done: string) => void;
+  /** 「チャットタブで開く」を題名の横に出しているとき、ここでは出さない（Issue #2825）。 */
+  hideOpen?: boolean | undefined;
   /** セッションidをコピーする（旧統括ページの「idをコピー」。Issue #1305、#2138）。 */
   onCopyRef?: (() => void) | undefined;
 }): JSX.Element {
@@ -3136,13 +3230,9 @@ function SessionActions(props: {
   const busy = session.activity !== 'idle';
   return (
     <div class="actions">
-      <button
-        type="button"
-        class="btn"
-        onClick={() => onSessionAction(session, { action: 'open' }, 'チャットタブを開きました')}
-      >
-        チャットタブで開く
-      </button>
+      {props.hideOpen === true ? null : (
+        <OpenTabButton session={session} onSessionAction={onSessionAction} />
+      )}
       {busy ? (
         <button
           type="button"
@@ -3318,66 +3408,88 @@ function SessionDetail(props: {
   onToggleMark: () => void;
 }): JSX.Element {
   const { session } = props;
+  const mainRef = useRef<HTMLDivElement>(null);
+  useLogFit(mainRef);
   return (
     <div class="detail">
-      <h2>
-        <ProviderIcon provider={session.provider} /> {session.title}
-      </h2>
-      <p class="notice" title={session.cwdFull}>
-        <ActivityPill
-          session={session}
-          now={props.now}
-          stallMs={props.stallMs}
-          replyWaitMs={props.replyWaitMs}
-        />{' '}
-        {formatElapsed(props.now - session.activitySince)} · {session.cwdLabel} ·{' '}
-        {session.isCurrentWindow ? 'このウィンドウ' : '別ウィンドウ'}
-      </p>
-      {props.purpose === undefined ? null : (
-        <p class="detail-purpose">
-          <span class="muted">目的:</span> {props.purpose}
-        </p>
-      )}
-      <SkillTimeline skills={session.skills} now={props.now} />
-      <SessionActions
-        session={session}
-        onSessionAction={props.onSessionAction}
-        onCopyRef={() =>
-          void props.bridge.copyRef(session).then((result) => {
-            props.onToast(
-              result.ok
-                ? 'セッションidをコピーしました'
-                : (result.error ?? 'コピーできませんでした'),
-            );
-          })
-        }
-      />
-      <LifecycleButtons
-        provider={session.provider}
-        marked={props.marked}
-        hideDelete={props.bridge.browser === true}
-        onOp={props.onLifecycle}
-        onToggleMark={props.onToggleMark}
-      />
-      {props.pending.length === 0 ? null : (
-        <div>
-          <h3>要対応</h3>
-          <div class="choices">
-            {props.pending.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                class="choice"
-                onClick={() => props.onSelectPending(item)}
-              >
-                <span>
-                  {PENDING_KIND_LABELS[item.kind]}: {item.title}
-                </span>
-              </button>
-            ))}
-          </div>
+      {/* 題名から指示欄までを1画面に収める（Issue #2825）。ほかの欄はその下に置く */}
+      <div class="detail-main" ref={mainRef}>
+        <div class="detail-head">
+          <h2>
+            <ProviderIcon provider={session.provider} /> {session.title}
+          </h2>
+          <OpenTabButton session={session} onSessionAction={props.onSessionAction} />
         </div>
-      )}
+        <p class="notice" title={session.cwdFull}>
+          <ActivityPill
+            session={session}
+            now={props.now}
+            stallMs={props.stallMs}
+            replyWaitMs={props.replyWaitMs}
+          />{' '}
+          {formatElapsed(props.now - session.activitySince)} · {session.cwdLabel} ·{' '}
+          {session.isCurrentWindow ? 'このウィンドウ' : '別ウィンドウ'}
+        </p>
+        {props.purpose === undefined ? null : (
+          <p class="detail-purpose">
+            <span class="muted">目的:</span> {props.purpose}
+          </p>
+        )}
+        {props.pending.length === 0 ? null : (
+          <div data-akey-order={AKEY_ORDER.pending}>
+            <h3>要対応</h3>
+            <div class="choices">
+              {props.pending.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  class="choice"
+                  onClick={() => props.onSelectPending(item)}
+                >
+                  <span>
+                    {PENDING_KIND_LABELS[item.kind]}: {item.title}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div data-akey-order={AKEY_ORDER.conversation}>{props.conversation}</div>
+        <div data-akey-order={AKEY_ORDER.composer}>
+          <Composer
+            session={session}
+            bridge={props.bridge}
+            keysRef={props.composerKeys}
+            drafts={props.composerDrafts}
+            onSend={props.onSend}
+            onToast={props.onToast}
+          />
+        </div>
+      </div>
+      <SkillTimeline skills={session.skills} now={props.now} />
+      <div class="detail-group" data-akey-order={AKEY_ORDER.actions}>
+        <SessionActions
+          hideOpen
+          session={session}
+          onSessionAction={props.onSessionAction}
+          onCopyRef={() =>
+            void props.bridge.copyRef(session).then((result) => {
+              props.onToast(
+                result.ok
+                  ? 'セッションidをコピーしました'
+                  : (result.error ?? 'コピーできませんでした'),
+              );
+            })
+          }
+        />
+        <LifecycleButtons
+          provider={session.provider}
+          marked={props.marked}
+          hideDelete={props.bridge.browser === true}
+          onOp={props.onLifecycle}
+          onToggleMark={props.onToggleMark}
+        />
+      </div>
       {session.isCurrentWindow ? (
         <GitPanel key={session.key} session={session} bridge={props.bridge} />
       ) : props.bridge.browser ? (
@@ -3395,16 +3507,9 @@ function SessionDetail(props: {
       <ReviewList session={session} bridge={props.bridge} onToast={props.onToast} />
       <ReportView session={session} bridge={props.bridge} />
       <SessionSettingsPanel session={session} bridge={props.bridge} onToast={props.onToast} />
-      {props.conversation}
-      <Composer
-        session={session}
-        bridge={props.bridge}
-        keysRef={props.composerKeys}
-        drafts={props.composerDrafts}
-        onSend={props.onSend}
-        onToast={props.onToast}
-      />
-      <SideQuestionForm session={session} bridge={props.bridge} />
+      <div data-akey-order={AKEY_ORDER.sideQuestion}>
+        <SideQuestionForm session={session} bridge={props.bridge} />
+      </div>
     </div>
   );
 }

@@ -79,7 +79,6 @@ import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import {
   createForkPointFinder,
   describeForkLaunchFailure,
-  findForkPoint,
   type ForkPoint,
 } from '../claude/forkPoint';
 import { isSessionId } from '../codex/argvBuilder';
@@ -704,6 +703,19 @@ const FORK_POINT_REFUSALS: Record<'beforeCompact' | 'notFound', string> = {
   beforeCompact: 'compactより前の発言からは分岐・修正できません',
   notFound: 'この発言を会話の記録（transcript）から見つけられないため分岐できません',
 };
+
+/** 分岐で切る位置。切れなければ、人に見せる理由。 */
+type LocatedForkPoint =
+  Extract<ForkPoint, { kind: 'cut' } | { kind: 'first' }> | { kind: 'refused'; reason: string };
+
+/** 会話の記録を流し込んだ結果。`missing`は、記録が無いと確かめられたとき（Issue #2824）。 */
+type TranscriptScan =
+  | { kind: 'read' }
+  | { kind: 'missing' }
+  /** 記録はあるのに読めなかった。途中まで流し込んでいることがある。 */
+  | { kind: 'unreadable'; reason: string }
+  /** 読めないフォルダーがあって、記録が無いと言い切れない。 */
+  | { kind: 'unsearchable'; reason: string };
 
 function waitForkLaunch(succeeded: Promise<boolean>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -4588,8 +4600,8 @@ export class ClaudeChatViewManager
       );
     }
     const point = await this.findForkPoint(threadId, targetUuid);
-    if (point.kind === 'beforeCompact' || point.kind === 'notFound') {
-      return fail(FORK_POINT_REFUSALS[point.kind]);
+    if (point.kind === 'refused') {
+      return fail(point.reason);
     }
     let undo: FileUndo | undefined;
     if (restoreFiles) {
@@ -4627,9 +4639,9 @@ export class ClaudeChatViewManager
   protected restoreBranching(entry: ClaudePanel): RestoreBranching {
     const find = async (messageId: string) => {
       const threadId = entry.session.threadId;
-      const point: ForkPoint =
+      const point: LocatedForkPoint =
         threadId === undefined
-          ? { kind: 'notFound' }
+          ? { kind: 'refused', reason: FORK_POINT_REFUSALS.notFound }
           : await this.findForkPoint(threadId, messageId);
       return { threadId, point };
     };
@@ -4637,16 +4649,12 @@ export class ClaudeChatViewManager
       selectable: isSessionId,
       check: async (messageId) => {
         const { point } = await find(messageId);
-        return point.kind === 'beforeCompact' || point.kind === 'notFound'
-          ? FORK_POINT_REFUSALS[point.kind]
-          : undefined;
+        return point.kind === 'refused' ? point.reason : undefined;
       },
       branch: async (messageId) => {
         const { threadId, point } = await find(messageId);
-        if (threadId === undefined || point.kind === 'beforeCompact' || point.kind === 'notFound')
-          throw new Error(
-            `${FORK_POINT_REFUSALS[point.kind === 'beforeCompact' ? point.kind : 'notFound']}。`,
-          );
+        if (point.kind === 'refused') throw new Error(`${point.reason}。`);
+        if (threadId === undefined) throw new Error(`${FORK_POINT_REFUSALS.notFound}。`);
         const prefill = composerPrefillOf(entry.session.getState().items, messageId);
         if (point.kind === 'first') {
           return {
@@ -4703,18 +4711,18 @@ export class ClaudeChatViewManager
   }
 
   /** 元のtranscriptで、対象の発言の切る位置を引く（Issue #2210）。 */
-  private async findForkPoint(sessionId: string, targetUuid: string): Promise<ForkPoint> {
-    const filePath = await this.store.resolveTranscriptPath(sessionId);
-    if (filePath === undefined) {
-      return { kind: 'notFound' };
+  private async findForkPoint(sessionId: string, targetUuid: string): Promise<LocatedForkPoint> {
+    const finder = createForkPointFinder(targetUuid);
+    const scan = await this.scanTranscript(sessionId, (line) => finder.push(line));
+    if (scan.kind === 'unreadable' || scan.kind === 'unsearchable') {
+      const reason = describeUnreadableTranscript(scan.reason);
+      this.log.warn(reason);
+      return { kind: 'refused', reason: `${reason}。分岐できません` };
     }
-    if (this.fs.forEachLine !== undefined) {
-      const finder = createForkPointFinder(targetUuid);
-      const ok = await this.fs.forEachLine(filePath, (line) => finder.push(line));
-      return ok ? finder.result() : { kind: 'notFound' };
-    }
-    const content = await this.fs.readTextFile(filePath);
-    return content === undefined ? { kind: 'notFound' } : findForkPoint(content, targetUuid);
+    const point: ForkPoint = scan.kind === 'read' ? finder.result() : { kind: 'notFound' };
+    return point.kind === 'beforeCompact' || point.kind === 'notFound'
+      ? { kind: 'refused', reason: FORK_POINT_REFUSALS[point.kind] }
+      : point;
   }
 
   /**
@@ -5554,43 +5562,58 @@ export class ClaudeChatViewManager
     /** 読めないフォルダーがあって、記録が無いと言い切れない理由（Issue #2824）。中身は空。 */
     searchError?: string;
   }> {
+    const builder = createTranscriptBuilder();
+    const scanner = new TranscriptModelScanner();
+    const scan = await this.scanTranscript(sessionId, (line) => {
+      builder.push(line);
+      scanner.push(line);
+    });
+    if (scan.kind === 'read') {
+      return { ...builder.result(), models: scanner.result() };
+    }
+    // 途中まで読めた分は、全部の履歴に見えるため出さない
     const empty = { items: [], todos: [], todoHistory: [], models: { hasCloud: false } };
+    switch (scan.kind) {
+      case 'missing':
+        return empty;
+      case 'unreadable':
+        return { ...empty, readError: scan.reason };
+      case 'unsearchable':
+        return { ...empty, searchError: scan.reason };
+    }
+  }
+
+  /** 会話の記録を探し、1行ずつ`push`へ流し込む。読めなかった理由と「無い」を分けて返す（Issue #2824）。 */
+  private async scanTranscript(
+    sessionId: string,
+    push: (line: string) => void,
+  ): Promise<TranscriptScan> {
     let filePath: string | undefined;
     try {
       filePath = await this.store.resolveTranscriptPathOrThrow(sessionId);
     } catch (e) {
-      return { ...empty, searchError: e instanceof Error ? e.message : String(e) };
+      return { kind: 'unsearchable', reason: e instanceof Error ? e.message : String(e) };
     }
     if (filePath === undefined) {
-      return empty;
+      return { kind: 'missing' };
     }
-    const target = filePath;
-    const unreadable = async () => {
-      const failure = await this.fs.readFailure?.(target);
-      return failure?.missing === true
-        ? empty
-        : { ...empty, readError: failure?.reason ?? '読み取りに失敗しました' };
-    };
-    const builder = createTranscriptBuilder();
-    const scanner = new TranscriptModelScanner();
-    const push = (line: string): void => {
-      builder.push(line);
-      scanner.push(line);
-    };
     // 全文・行配列を経由せず1行ずつ流し込む。`forEachLine` を持たないポート（テストの
     // フェイク等）では `readTextFile` へ退避する（issue #1325）
     if (this.fs.forEachLine !== undefined) {
-      const ok = await this.fs.forEachLine(filePath, push);
-      return ok ? { ...builder.result(), models: scanner.result() } : unreadable();
+      if (await this.fs.forEachLine(filePath, push)) {
+        return { kind: 'read' };
+      }
+    } else {
+      const content = await this.fs.readTextFile(filePath);
+      if (content !== undefined) {
+        content.split('\n').forEach((line) => push(line));
+        return { kind: 'read' };
+      }
     }
-    const content = await this.fs.readTextFile(filePath);
-    if (content === undefined) {
-      return unreadable();
-    }
-    for (const line of content.split('\n')) {
-      push(line);
-    }
-    return { ...builder.result(), models: scanner.result() };
+    const failure = await this.fs.readFailure?.(filePath);
+    return failure?.missing === true
+      ? { kind: 'missing' }
+      : { kind: 'unreadable', reason: failure?.reason ?? '読み取りに失敗しました' };
   }
 
   /**
