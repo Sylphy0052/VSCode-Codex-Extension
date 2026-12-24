@@ -3233,6 +3233,35 @@ describe('タブ名の状態表示・通知（issue #286、design.md §14.55）'
     expect(await unread.openUnread('w')).toBeUndefined();
   });
 
+  it('別のセッションからの連絡に何も答えずに終わったとき、前のターンの応答を未読の返信として知らせない', async () => {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
+    await manager.openNew('/workspace/root');
+    const session = sessions.at(-1)!;
+    session.receive(initLine('same'));
+    const panel = __mock.lastCreatedPanel()!;
+    session.receive(userTextLine('u1', '質問'));
+    session.receive(assistantTextLine('a1', '前の応答'));
+    session.receive('{"type":"result","subtype":"success"}\n');
+    await flush();
+    panel.simulateVisibilityChange(false);
+    expect(await unread.openUnread('w')).toBeUndefined();
+    session.receive(
+      `${JSON.stringify({
+        type: 'user',
+        uuid: 'p1',
+        isSynthetic: true,
+        origin: { kind: 'peer', name: '別の会話', body: '進めて' },
+        message: { content: '進めて' },
+      })}\n`,
+    );
+    expect(session.getState().items.at(-1)?.kind).toBe('peerMessage');
+    session.receive('{"type":"result","subtype":"success"}\n');
+    await flush();
+    expect(await unread.openUnread('w')).toBeUndefined();
+  });
+
   it('応答の後にhookの差し戻しが届いて終わっても、手前の応答を未読の返信として知らせる', async () => {
     const { sessions } = stubStartCapturing();
     const { manager } = createManager();

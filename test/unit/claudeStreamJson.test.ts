@@ -1168,17 +1168,20 @@ describe('applyStreamEvent', () => {
       );
     });
 
-    it('差し戻しより前の応答に同じ文言があっても、失敗の注記を足す', () => {
+    it.each([
+      ['hookの差し戻し', { hook_feedback: { event: 'Stop', text_at: 0 } }],
+      ['別のセッションからの連絡', { origin: { kind: 'peer' } }],
+    ])('%sより前の応答に同じ文言があっても、失敗の注記を足す', (_label, marks) => {
       const failed = { type: 'result', subtype: 'error_during_execution', result: 'boom' };
       const reply = {
         type: 'assistant',
         message: { id: 'm1', content: [{ type: 'text', text: 'boomの原因を直した' }] },
       };
-      const feedback = {
+      const inserted = {
         type: 'user',
         uuid: 'h-1',
         isSynthetic: true,
-        hook_feedback: { event: 'Stop', text_at: 0 },
+        ...marks,
         message: { content: [{ type: 'text', text: '続けて' }] },
       };
       const notices = (events: Record<string, unknown>[]) =>
@@ -1186,7 +1189,7 @@ describe('applyStreamEvent', () => {
           i.id.startsWith('turnFailed:'),
         ).length;
       expect(notices([ownMessage, reply])).toBe(0);
-      expect(notices([ownMessage, reply, feedback])).toBe(1);
+      expect(notices([ownMessage, reply, inserted])).toBe(1);
     });
 
     it('送り元の名前は、改行を除いて長さを収める', () => {
