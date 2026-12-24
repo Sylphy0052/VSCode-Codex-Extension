@@ -656,6 +656,7 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
           settings: { model: 'qwen3:1.7b', mode: 'accept-edits' },
           autoHandoff: false,
           autoApprove: false,
+          branchedFrom: 's1',
           local: { launch: PREPARED },
         },
         '前の本文',
@@ -773,6 +774,7 @@ describe('Antigravityのローカルの会話の内容を外へ渡さない操�
           settings: { model: 'm', mode: 'accept-edits' },
           autoHandoff: false,
           autoApprove: false,
+          branchedFrom: 's1',
         },
         '前の本文',
       );
