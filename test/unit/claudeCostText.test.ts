@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSessionCost } from '../../src/claude/costText';
+import { applyResultCost, parseSessionCost } from '../../src/claude/costText';
 
 describe('parseSessionCost', () => {
   // 実測（CLI 2.1.227、issue #37 Phase 0 Z-13 追試）した get_usage の応答の一部。
@@ -74,5 +74,30 @@ describe('parseSessionCost', () => {
       some_other_top_level: [1, 2, 3],
     };
     expect(parseSessionCost(withExtra, 1)?.totalCostUsd).toBe(0.1);
+  });
+});
+
+describe('applyResultCost（Issue #2819）', () => {
+  const previous = {
+    totalCostUsd: 0.1,
+    totalLinesAdded: 16,
+    totalLinesRemoved: 3,
+    subscriptionType: 'max',
+    capturedAt: 1,
+  };
+
+  it('費用と時刻だけを替え、resultに無い行数と契約の種別は引き継ぐ', () => {
+    expect(applyResultCost(previous, { total_cost_usd: 0.42 }, 2)).toEqual({
+      ...previous,
+      totalCostUsd: 0.42,
+      capturedAt: 2,
+    });
+  });
+
+  it('費用が読めなければ前の値のまま返す', () => {
+    for (const value of [undefined, null, '0.5', -1]) {
+      expect(applyResultCost(previous, { total_cost_usd: value }, 2)).toBe(previous);
+      expect(applyResultCost(undefined, { total_cost_usd: value }, 2)).toBeUndefined();
+    }
   });
 });

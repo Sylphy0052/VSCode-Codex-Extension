@@ -126,6 +126,60 @@ describe('ClaudeStreamSession: ターンごとの利用量の受け渡し（Issu
     expect(models?.[0]?.costUsd).toBe(c.costUsd);
   });
 
+  /** 会話の累計費用が入ったresult。 */
+  function costResult(uuid: string, totalCostUsd: unknown, subtype = 'success'): string {
+    const base = JSON.parse(result(uuid, 100, 10, 0.5)) as Record<string, unknown>;
+    return JSON.stringify({
+      ...base,
+      subtype,
+      is_error: subtype !== 'success',
+      total_cost_usd: totalCostUsd,
+    });
+  }
+
+  it('resultを受けた時点で、問い合わせの返事を待たずに会話の費用へ反映する（Issue #2819）', () => {
+    const { session, proc } = setup();
+    session.send('1回目');
+    proc.emitStdout(costResult('turn-1', 0.42));
+    expect(session.getState().sessionCost?.totalCostUsd).toBe(0.42);
+
+    // 費用が読めないresultでは、前の値を0や空にしない
+    session.send('2回目');
+    proc.emitStdout(costResult('turn-2', undefined));
+    expect(session.getState().sessionCost?.totalCostUsd).toBe(0.42);
+  });
+
+  it('中断したターンの費用も、遅れて届いたresultから反映する（Issue #2819）', () => {
+    const { session, proc } = setup();
+    session.send('途中で止める');
+    session.interrupt();
+    expect(session.getState().busy).toBe(false);
+    proc.emitStdout(costResult('turn-1', 0.13, 'error_during_execution'));
+    expect(session.getState().sessionCost?.totalCostUsd).toBe(0.13);
+  });
+
+  it('次の指示を送った後に中断分のresultが届いても、費用だけを反映する（Issue #2819）', () => {
+    const { session, proc } = setup();
+    session.send('途中で止める');
+    session.interrupt();
+    session.send('次の指示');
+    proc.emitStdout(costResult('turn-1', 0.13, 'error_during_execution'));
+    expect(session.getState().sessionCost?.totalCostUsd).toBe(0.13);
+    expect(session.getState().busy).toBe(true);
+  });
+
+  it('ローカルのモデルの会話では、resultの費用を出さない（Issue #2819）', () => {
+    const { session, proc } = setup({
+      endpoint: { id: 'gpu', label: 'GPU', baseUrl: 'http://127.0.0.1:11434' },
+      modelId: 'gpt-oss:20b',
+      contextTokens: 65_536,
+      modelDigest: 'sha-1',
+    });
+    session.send('1回目');
+    proc.emitStdout(costResult('turn-1', 0.42));
+    expect(session.getState().sessionCost).toBeUndefined();
+  });
+
   it('同じresultが再送されても二重に渡さない', () => {
     const { session, proc, reports } = setup();
     session.send('1回目');

@@ -79,6 +79,7 @@ import {
   type SideQuestionHistoryEntry,
   type SideQuestionResult,
 } from './control';
+import { applyResultCost } from './costText';
 import { describeResumedMcp, readInitMcpServers, type InitMcpServer } from './idleShutdown';
 import {
   alignPluginSkillNames,
@@ -2468,6 +2469,13 @@ export class ClaudeStreamSession {
               : next.turnFailed
                 ? 'failed'
                 : 'completed';
+            // CLIは知らないモデルにもAPI料金を当てはめる。ローカルの会話には請求が無いため読まない
+            if (this.launchedLocal === undefined) {
+              next = {
+                ...next,
+                sessionCost: applyResultCost(next.sessionCost, event, Date.now()),
+              };
+            }
             // 中断後に遅れて届いたsuccessを完了通知の対象にしない。
             if (outcome === 'interrupted') next = { ...next, successfulTurnSeq: undefined };
             // 利用者の中断と、ターンの無い`result`（分岐の起動失敗など）は失敗として知らせない
@@ -2490,10 +2498,14 @@ export class ClaudeStreamSession {
               this.turnUsageLog.line('claude', outcome, next.turnTokens, completedState),
             );
             this.reportTurnUsage(event, next);
-            // 次の送信後に届いた中断結果は使用量と重複判定にだけ使う。
+            // 次の送信後に届いた中断結果は使用量・費用と重複判定にだけ使う。
             if (outcome === 'interrupted' && this.interruptedUsageBoundary !== undefined) {
               if (next.claudeResultIds) {
-                this.update({ ...this.state, claudeResultIds: next.claudeResultIds });
+                this.update({
+                  ...this.state,
+                  claudeResultIds: next.claudeResultIds,
+                  sessionCost: next.sessionCost,
+                });
               }
               continue;
             }

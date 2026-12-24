@@ -86,6 +86,19 @@ function toMemo(session: SharedSession): SessionMemo {
   };
 }
 
+/**
+ * ターンの記録を書いた後に、費用かトークン数だけが増えたか（Issue #2819）。中断したターンの費用は、
+ * 応答が止まった後に届く。前の値が無いときは、開き直した会話の過去の累計なので対象にしない。
+ */
+function hasLateUsage(prev: SessionMemo, next: SessionMemo): boolean {
+  if (prev.running || next.running) {
+    return false;
+  }
+  const grew = (before: number | undefined, after: number | undefined): boolean =>
+    before !== undefined && after !== undefined && after > before;
+  return grew(prev.costUsd, next.costUsd) || grew(prev.tokens, next.tokens);
+}
+
 export interface WorkHistoryRecorderDeps {
   store: Pick<WorkHistoryStore, 'append' | 'appendSync' | 'prune'>;
   windowId: string;
@@ -180,7 +193,8 @@ export class WorkHistoryRecorder {
         prev.title !== next.title ||
         prev.purpose !== next.purpose ||
         prev.branch !== next.branch ||
-        prev.issue !== next.issue
+        prev.issue !== next.issue ||
+        hasLateUsage(prev, next)
       ) {
         records.push(this.base(next, 'update', at));
       }

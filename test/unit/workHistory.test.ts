@@ -142,6 +142,26 @@ describe('WorkHistoryRecorder: セッションのイベント', () => {
     ).toEqual(['a', 'b']);
   });
 
+  it('応答が止まった後に増えた費用とトークン数を残す（Issue #2819）', async () => {
+    const r = recorder();
+    const events = (s: Partial<SharedSession>): unknown[] =>
+      r
+        .observeSessions([session(s)])
+        .map((rec) => rec.kind === 'session' && [rec.event, rec.costUsd, rec.tokens]);
+    events({ activity: 'running', costUsd: 0 });
+    expect(events({ costUsd: 0 })).toEqual([['turn', 0, undefined]]);
+    expect(events({ costUsd: 0.54 })).toEqual([['update', 0.54, undefined]]);
+    // 同じ値では書き足さない
+    expect(events({ costUsd: 0.54 })).toEqual([]);
+    // 応答中の増加は、ターンの終わりにまとめて書く
+    expect(events({ activity: 'running', costUsd: 0.6 })).toEqual([]);
+    expect(events({ costUsd: 0.6 })).toEqual([['turn', 0.6, undefined]]);
+    // 初めて届いた値は、開き直した会話の過去の累計なので書かない
+    expect(events({ costUsd: 0.6, tokens: 100 })).toEqual([]);
+    expect(events({ costUsd: 0.6, tokens: 250 })).toEqual([['update', 0.6, 250]]);
+    await store.flush();
+  });
+
   it('Reload後に復元した会話の、記録係を始める前のskillは書かない', async () => {
     const r = recorder();
     r.observeSessions([session({ skills: [{ name: 'old', at: NOW - 60_000 }] })]);
