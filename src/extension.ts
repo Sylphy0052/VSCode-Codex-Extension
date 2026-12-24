@@ -364,7 +364,7 @@ import {
 } from './view/missionControlSessions';
 import { resumeAntigravity, SessionOpenings } from './view/sessionOpening';
 import type { HistoryBody } from './view/historyBodySearch';
-import { readTranscriptUtterances } from './view/handoffLineage';
+import { readRecordBody, readWholeRecord } from './view/historyRecord';
 import { HANDOFF_LEDGER_INDEX_FILE, HandoffLedger } from './view/handoffLedger';
 import { readStateDbThreads } from './codex/stateDbThreads';
 import {
@@ -3387,33 +3387,43 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   ];
   const readHistoryIn =
     (cache: McHistoryCache) =>
-    async (item: McHistoryItem): Promise<HistoryBody> => {
+    async (item: McHistoryItem, whole = false): Promise<HistoryBody> => {
       const unrecorded = (text: string): HistoryBody => ({ text, recorded: false, complete: true });
       if (item.provider === 'antigravity') return unrecorded('');
       const session = cache.sessions.find(
         (s) =>
           s.provider === item.provider && s.id === item.threadId && (s.cwd ?? '') === item.cwdFull,
       );
-      const file = session
+      const listed = session
         ? item.provider === 'claude'
-          ? (session.transcriptPath ?? (await claudeStore.resolveTranscriptPath(item.threadId)))
-          : (session.rolloutPath ?? (await store.resolveRolloutPath(item.threadId)))
+          ? session.transcriptPath
+          : session.rolloutPath
         : cache.offList.find(
             (s) =>
               s.provider === item.provider &&
               s.threadId === item.threadId &&
               (s.cwd ?? '') === item.cwdFull,
           )?.transcriptPath;
+      if (whole) {
+        return readWholeRecord(
+          item.provider,
+          listed,
+          () =>
+            item.provider === 'claude'
+              ? claudeStore.resolveTranscriptPathOrThrow(item.threadId)
+              : store.resolveRolloutPathOrThrow(item.threadId),
+          (message) => log.warn(message),
+        );
+      }
+      const file =
+        listed ??
+        (session
+          ? item.provider === 'claude'
+            ? await claudeStore.resolveTranscriptPath(item.threadId)
+            : await store.resolveRolloutPath(item.threadId)
+          : undefined);
       if (!file) return unrecorded(item.firstPrompt ?? item.handoffRequest ?? '');
-      const { items, readError } = await readTranscriptUtterances(item.provider, file, 'history');
-      return {
-        text: items
-          .map((i) => (i.role === 'user' ? '利用者' : '応答') + '\n' + i.text)
-          .join('\n\n'),
-        recorded: true,
-        file,
-        complete: !readError,
-      };
+      return readRecordBody(item.provider, file);
     };
   const resumeOpeningIn =
     (cache: McHistoryCache) =>
