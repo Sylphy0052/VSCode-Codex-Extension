@@ -51,7 +51,7 @@ Antigravityの「旧版で合格」の行には、クラウドのモデルで確
 - [#2800](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2800)（v2026.1224.36で修正）: Claude Codeがファイルの一部を編集した差分に、レビューの指摘を付けられませんでした。直した後に、その差分でF132（C）を確かめ直し、合格しました
 - [#2801](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2801)（v2026.1225.2で修正）: Claude CodeとCodexの長い会話でタブを閉じると、本文検索の対象が直近の64,000字だけになり、そのことが画面に出ませんでした。2026-12-25に、F007（C・X）を長い会話で確かめ直し、合格しました
 
-この2件を直す途中のレビューで、前からある不具合がさらに2件見つかりました。どちらもまだ直していません。公開前に直します。
+#2801と[#2805](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2805)を直す途中のレビューで、前からある不具合がさらに2件見つかりました。どちらもまだ直していません。公開前に直します。
 
 - [#2813](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2813): Codexがファイルの移動と編集を同時にすると、差分を開けません。直した後に、移動を伴う差分でF132（X）を確かめます
 - [#2814](https://github.com/Sylphy0052/VSCode-Codex-Extension/issues/2814): 共通画面で再開したCodexの会話では、再開前の発言が本文検索に出ず、そのことも画面に出ません。直した後に、F007（X）として確かめます
