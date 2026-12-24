@@ -3341,6 +3341,16 @@ describe('handoffPrecheckとrearmAutoHandoff（Issue #1580）', () => {
       const panels = (manager as unknown as { panels: Map<string, Record<string, unknown>> })
         .panels;
       Object.assign(panels.get('thread-A')!, { approvalFixed });
+      // 開始を待つ間も欄を操作できるので、タブを出す時点で固定が立っていることを見る
+      const shown: unknown[] = [];
+      const internal = manager as unknown as {
+        showPanel: (entry: Record<string, unknown>, ...rest: unknown[]) => void;
+      };
+      const showPanel = internal.showPanel.bind(manager);
+      vi.spyOn(internal, 'showPanel').mockImplementation((entry, ...rest) => {
+        shown.push(entry['approvalFixed']);
+        showPanel(entry, ...rest);
+      });
 
       const handing = manager.handoffToNewSession();
       await vi.waitFor(() =>
@@ -3356,6 +3366,7 @@ describe('handoffPrecheckとrearmAutoHandoff（Issue #1580）', () => {
 
       const settings = await manager.controlSessionAsync('thread-B', { kind: 'sessionSettings' });
       expect(settings.settings?.approvalScope).toBe(approvalFixed ? 'task' : 'session');
+      expect(shown[0]).toBe(approvalFixed);
     },
   );
 

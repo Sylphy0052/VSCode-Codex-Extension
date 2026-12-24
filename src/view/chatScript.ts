@@ -132,9 +132,9 @@ export function chatScript(
   const APPROVAL_CYCLE = ${JSON.stringify(approvalCycle)};
   /** いま効いている承認レベル。循環の起点にする。どのレベルとも一致しなければ空文字。 */
   let currentApproval = '';
-  /** 拡張機能が自動で動かす会話か。承認の欄とShift+Tabを無効にする（Issue #2797）。 */
+  /** 承認が固定の会話か（自動で動かす会話と、そこから開いた会話）。欄とShift+Tabを無効にする（Issue #2797）。 */
   let approvalLocked = false;
-  const APPROVAL_LOCKED_TITLE = '拡張機能が自動で動かす会話の承認は、起動時の設定で固定されています';
+  const APPROVAL_LOCKED_TITLE = 'この会話の承認は、起動時の設定で固定されています';
   /**
    * 承認レベル（3段階）の表示名・説明・プロバイダごとの実効値。
    * 定義元は拡張機能側の src/provider/approvalLevel.ts で、ここへは組み立て済みの値が入る。

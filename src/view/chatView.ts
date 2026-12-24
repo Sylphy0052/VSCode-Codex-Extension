@@ -518,7 +518,10 @@ interface ChatPanel extends BaseChatPanel {
    * `readConfig().codex`（拡張機能のグローバル設定）を見ない（design.md §16.10の5）。
    */
   taskConfig: CodexConfig | undefined;
-  /** 自動で動かす会話から開いた一時質問。`taskManaged`ではないが承認の設定は固定（Issue #2797）。 */
+  /**
+   * `taskManaged`ではないが承認の設定を固定する会話（Issue #2797）。承認が固定の会話から開いた
+   * 一時質問と、承認が固定の会話からの引き継ぎ先で立てる。
+   */
   approvalFixed?: boolean;
   /** このセッションだけに適用するモデルとeffort（issue #844）。 */
   modelSettings: SessionModelSettings;
@@ -2105,8 +2108,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
   }
 
   /**
-   * この会話の承認設定の持ち主（Issue #2797）。拡張機能が自動で動かす会話は固定、起動時に
-   * 設定を渡した会話はその会話だけ、それ以外はCodex全体の設定。
+   * この会話の承認設定の持ち主（Issue #2797）。拡張機能が自動で動かす会話と、そこから開いた
+   * 会話（`approvalFixed`）は固定、起動時に設定を渡した会話はその会話だけ、それ以外はCodex全体の設定。
    */
   private approvalScopeOf(entry: ChatPanel): SessionSettingsDetail['approvalScope'] {
     if (entry.taskManaged || entry.approvalFixed === true) return 'task';
@@ -2392,6 +2395,8 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     onReceiving?: (threadId: string) => void,
     /** ローカルの会話として開くときの、照合を終えた推論先（Issue #2422）。 */
     local?: LocalLaunch,
+    /** 承認を変えさせない会話として開く（Issue #2797）。開始を待つ間も変えられないよう、表示の前に立てる。 */
+    approvalFixed = false,
   ): Promise<string | undefined> {
     if (local !== undefined && profileId !== undefined) {
       this.reportProfileFailure('プロファイルとローカルの推論先は、同時に使えません');
@@ -2424,6 +2429,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
     if (local !== undefined) {
       entry.localLaunch = local;
     }
+    entry.approvalFixed = approvalFixed;
     this.showPanel(entry, preserveFocus, targetViewColumn);
     const pendingKey = this.pendingStarts.begin(entry);
     // 他のセッションと話すためのMCPサーバ（Issue #1305）。スレッドidは`thread/start`の
@@ -3111,14 +3117,11 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
           entry.profileId,
           undefined,
           local,
+          // 承認が固定の会話の設定を渡すので、引き継ぎ先でも変えさせない（Issue #2797）
+          this.approvalScopeOf(entry) === 'task',
         );
         const opened = newThreadId === undefined ? undefined : this.panels.get(newThreadId);
         if (opened !== undefined && newThreadId !== undefined) {
-          // 承認が固定の会話の設定を渡したので、引き継ぎ先でも変えさせない（Issue #2797）
-          if (this.approvalScopeOf(entry) === 'task') {
-            opened.approvalFixed = true;
-            this.postState(opened);
-          }
           linkReportSession('codex', threadId, 'codex', newThreadId);
           destinationThreadId = newThreadId;
           return opened;
@@ -7154,7 +7157,7 @@ export class ChatViewManager extends BaseChatViewManager<ChatPanel> implements T
    */
   private applyRoots(entry: ChatPanel, roots: readonly SessionRoot[]): string | undefined {
     if (this.approvalScopeOf(entry) === 'task') {
-      return 'タスクの会話ではリポジトリを追加できません';
+      return '承認が固定されている会話ではリポジトリを追加できません';
     }
     if (entry.cwd === undefined) {
       return '作業フォルダが決まっていないため、リポジトリを追加できません';

@@ -2646,6 +2646,36 @@ describe('chatView.ts の補完カバレッジ', () => {
       expect(refused.settings?.roots).toBeUndefined();
     });
 
+    it.each([
+      [
+        '会話が読み取り専用なら、全体がworkspace-writeでも断る',
+        'read-only',
+        'workspace-write',
+        false,
+      ],
+      [
+        '会話がworkspace-writeなら、全体が読み取り専用でも足せる',
+        'workspace-write',
+        'read-only',
+        true,
+      ],
+    ])('リポジトリの追加: %s', async (_name, own, shared, isAdded) => {
+      __mock.setConfig('codex', { sandbox: shared });
+      const chat = await openChat({ taskConfig: { ...presetConfig, sandbox: own } });
+      Object.assign(panelOf(chat), { cwd: makeTempDir() });
+      const added = nodeFs.realpathSync(makeTempDir());
+      const result = await chat.manager.controlSessionAsync('thread-A', {
+        kind: 'changeSetting',
+        change: { setting: 'roots', value: [{ path: added, access: 'write' }] },
+      });
+      expect(result.ok).toBe(isAdded);
+      expect(await turnParams(chat)).toMatchObject({
+        sandboxPolicy: isAdded
+          ? { type: 'workspaceWrite', writableRoots: [added] }
+          : { type: 'readOnly' },
+      });
+    });
+
     it('Codex全体の設定に従う会話の分岐先は、全体の設定に従ったまま', async () => {
       const chat = await openChat();
       const forking = chat.post({ type: 'fork', turnId: 'turn-1' });
