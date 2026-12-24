@@ -107,14 +107,16 @@ describe('sessionIdFromTranscriptName', () => {
 });
 
 describe('parseTranscriptHead', () => {
-  it('圧縮後の要約を表示名に使わない（Issue #2798）', () => {
+  it('要約のほかに本文のある発言が無い会話も、一覧に出せる素性を返す（Issue #2798）', () => {
     const meta = parseTranscriptHead([
+      userLine('<command-name>/model</command-name>'),
       userLine('This session is being continued from a previous conversation.', {
         isCompactSummary: true,
       }),
-      userLine('続きを直して'),
     ]);
-    expect(meta?.firstUserText).toBe('続きを直して');
+    // `sawUserEntry` が真で `firstUserText` が無いと、sessionStoreが一覧から外す
+    expect(meta?.sawUserEntry).toBe(true);
+    expect(meta?.firstUserText).toBeDefined();
   });
 
   it('先頭の非ユーザー行を読み飛ばして素性を取り出す', () => {
