@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as net from 'node:net';
 import type { ConversationTarget } from '../../src/provider/conversation';
 import { MissionControlPreviews, probeLoopbackPort } from '../../src/view/missionControlPreviews';
@@ -17,13 +17,20 @@ const target: ConversationTarget = {
 };
 
 function setup(open = new Set<number>(), hostEnvironmentId = 'wsl', accept = true) {
-  const { pages, opened } = recordingPages();
+  /** ポートを使っているサーバーの作業フォルダー。無いポートは見分けられない。 */
+  const folders = new Map<number, string>();
+  const elsewhere = (port: number, cwd: string) => {
+    const folder = folders.get(port);
+    return Promise.resolve(folder === cwd ? undefined : folder);
+  };
+  const { pages, opened } = recordingPages(new PreviewPages(elsewhere));
   const confirmed: PreviewConfirmation[] = [];
   /** ポートの転送先。無いポートは変換しない。 */
   const forwards = new Map<string, string>();
   const previews = new MissionControlPreviews({
     hostEnvironmentId,
     probe: (port) => Promise.resolve(open.has(port)),
+    elsewhere,
     confirm: (c) => {
       confirmed.push(c);
       return Promise.resolve(accept);
@@ -31,12 +38,11 @@ function setup(open = new Set<number>(), hostEnvironmentId = 'wsl', accept = tru
     resolve: (uri) => Promise.resolve(forwards.get(uri) ?? uri),
     pages,
   });
-  return { previews, opened, open, confirmed, forwards, pages };
+  return { previews, opened, open, confirmed, forwards, pages, folders };
 }
 
 /** 表示したURLを記録する画面の管理。画面そのものは模擬のVS Codeが作る。 */
-function recordingPages() {
-  const pages = new PreviewPages();
+function recordingPages(pages = new PreviewPages()) {
   const opened: string[] = [];
   const show = pages.show.bind(pages);
   pages.show = (page) => {
@@ -51,6 +57,9 @@ async function list(previews: MissionControlPreviews, output: string, t = target
   if (result.kind !== 'list') throw new Error(result.kind);
   return result.list;
 }
+
+/** 画面のボタンの処理（非同期）が終わるまで待つ。 */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 beforeEach(() => __mock.reset());
 
@@ -463,11 +472,86 @@ describe('会話と対応した画面（Issue #2431）', () => {
     webview?.simulateMessage(null);
     expect(__mock.openedExternalUris).toEqual([]);
     webview?.simulateMessage({ type: 'openExternal' });
-    expect(__mock.openedExternalUris).toEqual([vite]);
+    await vi.waitFor(() => expect(__mock.openedExternalUris).toEqual([vite]));
     open.delete(5173);
     await list(previews, vite);
     webview?.simulateMessage({ type: 'openExternal' });
+    await settle();
     expect(__mock.openedExternalUris).toEqual([vite]);
+  });
+
+  describe('同じポートを別の作業場所のサーバーが使い始めたとき（Issue #2756）', () => {
+    const press = async (type: 'reload' | 'openExternal') => {
+      __mock.createdPanels[0]?.webview.simulateMessage({ type });
+      await settle();
+    };
+
+    it('開かずに理由を出し、元のサーバーが戻れば開く', async () => {
+      const { previews, opened, folders } = setup(new Set([5173]));
+      folders.set(5173, '/repo/b');
+      const result = await preview(previews, vite);
+      expect(result).toMatchObject({ kind: 'choose', list: { entries: [{ verified: false }] } });
+      expect(result.kind === 'choose' && result.list.entries[0]?.reason).toContain('/repo/b');
+      expect(opened).toEqual([]);
+
+      folders.set(5173, '/repo/a');
+      expect(await preview(previews, vite)).toMatchObject({ kind: 'opened' });
+    });
+
+    it('以前の画面へ戻らず、中身を消す', async () => {
+      const { previews, folders } = setup(new Set([5173]));
+      await preview(previews, vite);
+      folders.set(5173, '/repo/b');
+      expect(await preview(previews, vite)).toMatchObject({ kind: 'choose' });
+      expect(html(0)).not.toContain('<iframe');
+      expect(html(0)).toContain('/repo/b');
+    });
+
+    it.each(['reload', 'openExternal'] as const)(
+      '画面の%sでも別のページを出さない',
+      async (type) => {
+        const { previews, folders } = setup(new Set([5173]));
+        await preview(previews, vite);
+        folders.set(5173, '/repo/b');
+        await press(type);
+        expect(html(0)).not.toContain('<iframe');
+        expect(html(0)).toContain('/repo/b');
+        expect(__mock.openedExternalUris).toEqual([]);
+      },
+    );
+
+    it('会話との対応が外れて残った画面の再読み込みも止める', async () => {
+      const { previews, folders } = setup(new Set([5173]));
+      await preview(previews, vite);
+      previews.retain([]);
+      expect(html(0)).toContain('<iframe');
+      folders.set(5173, '/repo/b');
+      await press('reload');
+      expect(html(0)).not.toContain('<iframe');
+    });
+
+    it('同じ作業場所なら、サーバーが止まっていても再読み込みで画面を作り直す', async () => {
+      const { previews, open } = setup(new Set([5173]));
+      await preview(previews, vite);
+      const before = html(0);
+      open.clear();
+      await press('reload');
+      expect(html(0)).toContain(`src="${vite}"`);
+      expect(html(0)).not.toBe(before);
+    });
+
+    it('稼働の知らせで、そのポートの別の作業場所の画面だけを消す', async () => {
+      const { previews, folders, pages } = setup(new Set([5173, 3000]));
+      await preview(previews, vite);
+      const other = { ...target, sessionId: 's2', rootId: '/repo/b' };
+      await preview(previews, 'http://localhost:3000/', other, '/repo/b');
+      folders.set(5173, '/repo/b');
+      await pages.recheckPort(3000);
+      expect(html(0)).toContain('<iframe');
+      await pages.recheckPort(5173);
+      expect(html(0)).not.toContain('<iframe');
+      expect(html(1)).toContain('<iframe');
+    });
   });
 
   it('作業場所の名前やURLをHTMLとして解釈させない', async () => {

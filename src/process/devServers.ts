@@ -84,7 +84,22 @@ export class DevServers {
   /** 稼働したURLの記録。プレビューの候補に足すため、終了後も起動した順に残す。 */
   private announcements: readonly { cwd: string; owner: string; url: string }[] = [];
 
+  private readonly runningListeners = new Set<(port: number) => void>();
+
   constructor(private readonly ports: DevServerPorts) {}
+
+  /** サーバーが稼働したときに、使っているポートを知らせる。 */
+  onRunning(listener: (port: number) => void): void {
+    this.runningListeners.add(listener);
+  }
+
+  /** ポートで動いている、自分が起動したサーバーの作業フォルダー。 */
+  cwdOn(port: number): string | undefined {
+    return this.entries.find(
+      ({ server }) =>
+        server.state !== 'ended' && server.url !== undefined && portOf(server.url) === port,
+    )?.server.cwd;
+  }
 
   list(cwd: string): DevServer[] {
     return this.entries
@@ -246,6 +261,7 @@ export class DevServers {
           : `指定したポート${String(command.port)}ではなく${String(actual)}で動いています`,
     });
     this.announcements = [...this.announcements, { cwd, owner: owner.key, url }];
+    for (const listener of this.runningListeners) listener(actual);
   }
 
   /** 起動ごとのIDで止める。既に終わった・止めている起動なら何もせず偽を返す。 */

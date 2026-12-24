@@ -14,6 +14,7 @@
  */
 
 import type { SessionProvider } from '../orchestrator/sessionBridge';
+import { oneLine } from '../util/oneLine';
 
 export interface PreviewScope {
   readonly provider: SessionProvider;
@@ -131,6 +132,8 @@ interface Registered {
   lostAt: number | undefined;
   /** 別の会話・世代に同じポートを取られた。 */
   superseded: boolean;
+  /** 最後に確かめたとき、ポートを使っていた別の作業場所のフォルダー（Issue #2756）。 */
+  elsewhere: string | undefined;
 }
 
 interface Slot {
@@ -147,9 +150,15 @@ function isLost(e: Registered): boolean {
   return e.lostAt !== undefined && e.occurrences <= e.lostAt;
 }
 
+/** 別の作業場所のプログラムがポートを使っていて開けない理由。 */
+export function elsewhereReason(port: number, folder: string): string {
+  return `ポート${String(port)}は、別の作業場所（${oneLine(folder)}）のプログラムが使っています`;
+}
+
 function reasonOf(e: Registered): string | undefined {
   if (e.superseded) return '同じポートを別の会話が使っています';
   if (isLost(e)) return '応答しない時がありました。会話の出力にURLが出直すまで開きません';
+  if (e.elsewhere !== undefined) return elsewhereReason(e.candidate.port, e.elsewhere);
   if (e.probe === undefined) return '未確認です';
   return undefined;
 }
@@ -178,6 +187,7 @@ export class PreviewRegistry {
           probe: undefined,
           lostAt: undefined,
           superseded: false,
+          elsewhere: undefined,
         };
         slot.entries.set(candidate.uri, entry);
       }
@@ -210,10 +220,14 @@ export class PreviewRegistry {
     }
   }
 
-  /** ポートの応答を確かめた結果を戻す。応答しなければ、出力にURLが出直すまで開かない。 */
-  markProbe(scope: PreviewScope, uri: string, ok: boolean): void {
+  /**
+   * ポートの応答を確かめた結果を戻す。応答しなければ、出力にURLが出直すまで開かない。
+   * 応答しても、別の作業場所（`elsewhere`）のプログラムなら、次に確かめるまで開かない。
+   */
+  markProbe(scope: PreviewScope, uri: string, ok: boolean, elsewhere?: string): void {
     const entry = this.slots.get(scopeKey(scope))?.entries.get(uri);
     if (!entry) return;
+    entry.elsewhere = ok ? elsewhere : undefined;
     if (ok) {
       if (!isLost(entry)) {
         entry.lostAt = undefined;

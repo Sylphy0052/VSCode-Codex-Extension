@@ -13,6 +13,7 @@ import {
 } from './missionControlDevServers';
 import { runCandidateRequest, type CandidatePort } from './missionControlCandidates';
 import type { ServerActionResult } from '../localInference/server';
+import { folderElsewhere } from '../process/portWorkspace';
 import { parseLocalServerRequest, type LocalServerRequest } from './localInferenceServers';
 import type { DevServers } from '../process/devServers';
 import { runRestoreRequest, type RestorePort } from './missionControlRestore';
@@ -389,13 +390,15 @@ export class MissionControlViewManager implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private readonly documents = new MissionControlDocuments();
   private readonly artifacts = new MissionControlArtifacts();
+  private readonly previewPages = new PreviewPages((port, cwd) => this.serverElsewhere(port, cwd));
   /** 会話ごとのプレビュー用ポート（Issue #2410）。 */
   private readonly previews = new MissionControlPreviews({
     hostEnvironmentId: vscode.env.remoteName ?? 'local',
     probe: (port) => probeLoopbackPort(port),
+    elsewhere: (port, cwd) => this.serverElsewhere(port, cwd),
     confirm: confirmPreview,
     resolve: resolvePreviewUri,
-    pages: new PreviewPages(),
+    pages: this.previewPages,
   });
   private readonly health = new ProviderHealth();
   /** このウィンドウで添付に選ばせたファイル（Issue #2402）。照合はここにあるパスだけ調べる。 */
@@ -483,7 +486,19 @@ export class MissionControlViewManager implements vscode.Disposable {
     private readonly usageForecast?: () => Promise<McUsageForecast>,
     /** 処理記録の出力（Issue #2433）。 */
     private readonly spanExport?: McSpanExportPort,
-  ) {}
+  ) {
+    this.host?.devServers?.onRunning((port) => {
+      this.previewPages.recheckPort(port).catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.log.warn(`Mission Control: プレビューの作業場所を確かめられませんでした: ${reason}`);
+      });
+    });
+  }
+
+  /** ポートを`cwd`以外の作業場所のサーバーが使っていれば、そのフォルダー（Issue #2756）。 */
+  private serverElsewhere(port: number, cwd: string): Promise<string | undefined> {
+    return folderElsewhere(port, cwd, this.host?.devServers?.cwdOn(port));
+  }
 
   /** webviewの設定。`createWebviewPanel`と、Reload後の復元の両方で使う。 */
   webviewOptions(): vscode.WebviewPanelOptions & vscode.WebviewOptions {

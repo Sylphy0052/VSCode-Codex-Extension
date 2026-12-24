@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { previewPageHtml, previewReleasedHtml, type PreviewPageInfo } from './previewPage';
-import { scopeKey, type PreviewScope } from './previewPorts';
+import { elsewhereReason, scopeKey, type PreviewScope } from './previewPorts';
 
 export const PREVIEW_VIEW_TYPE = 'codex.preview';
 
@@ -23,6 +23,8 @@ export interface PreviewPage {
   readonly external: string;
   /** 会話の作業フォルダー（表示用）。 */
   readonly place: string;
+  /** 会話の作業フォルダー。ポートの持ち主との照合に使う。分からなければ照合しない。 */
+  readonly cwd?: string | undefined;
 }
 
 /**
@@ -55,6 +57,12 @@ function newNonce(): string {
 
 export class PreviewPages {
   private open: readonly OpenPage[] = [];
+
+  /** @param elsewhere ポートを`cwd`以外の作業場所のプログラムが使っていれば、そのフォルダーを返す */
+  constructor(
+    private readonly elsewhere: (port: number, cwd: string) => Promise<string | undefined> = () =>
+      Promise.resolve(undefined),
+  ) {}
 
   /** 対応が有効な画面。 */
   live(): PreviewPage[] {
@@ -98,9 +106,33 @@ export class PreviewPages {
   /** 対応を外す。以前のページは消し、理由だけを残す。 */
   release(page: PreviewPage, reason: string): void {
     const entry = this.liveEntryOf(page);
-    if (!entry) return;
+    if (entry) this.clear(entry, reason);
+  }
+
+  private clear(entry: OpenPage, reason: string): void {
     entry.state = 'released';
-    entry.panel.webview.html = previewReleasedHtml(newNonce(), this.info(page), reason);
+    entry.panel.webview.html = previewReleasedHtml(newNonce(), this.info(entry.page), reason);
+  }
+
+  /**
+   * ポートを表示している画面のうち、別の作業場所のサーバーへ移ったものの中身を消す。
+   * 接続が戻ると自分で読み込み直すページがあるので、操作を待たずに確かめる（Issue #2756）。
+   */
+  async recheckPort(port: number): Promise<void> {
+    const shown = this.open.filter((o) => o.state !== 'released' && o.page.port === port);
+    await Promise.all(shown.map((entry) => this.keepsWorkspace(entry)));
+  }
+
+  /** 会話の作業場所のページを表示し続けてよいか。別の作業場所へ移っていれば中身を消す。 */
+  private async keepsWorkspace(entry: OpenPage): Promise<boolean> {
+    const { page } = entry;
+    const folder = page.cwd === undefined ? undefined : await this.elsewhere(page.port, page.cwd);
+    // 確かめる間に閉じた・消した・別のページを出した画面には触らない
+    if (!this.open.includes(entry) || entry.state === 'released' || entry.page !== page)
+      return false;
+    if (folder === undefined) return true;
+    this.clear(entry, elsewhereReason(page.port, folder));
+    return false;
   }
 
   /** 対応だけを外し、ページは残す。次に開くときは確認を経てこのタブを使う。 */
@@ -144,12 +176,22 @@ export class PreviewPages {
         !message ||
         typeof message !== 'object' ||
         !('type' in message) ||
-        message.type !== 'openExternal'
+        (message.type !== 'openExternal' && message.type !== 'reload')
       )
         return;
-      // openExternalは転送先への変換も行うので、変換前のURLを渡す
-      void vscode.env.openExternal(vscode.Uri.parse(entry.page.uri));
+      this.act(entry, message.type).catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        void vscode.window.showErrorMessage(`プレビューを操作できませんでした: ${reason}`);
+      });
     });
     return entry;
+  }
+
+  private async act(entry: OpenPage, action: 'openExternal' | 'reload'): Promise<void> {
+    if (!(await this.keepsWorkspace(entry))) return;
+    if (action === 'reload')
+      entry.panel.webview.html = previewPageHtml(newNonce(), this.info(entry.page));
+    // openExternalは転送先への変換も行うので、変換前のURLを渡す
+    else await vscode.env.openExternal(vscode.Uri.parse(entry.page.uri));
   }
 }
