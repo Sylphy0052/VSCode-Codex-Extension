@@ -1023,16 +1023,16 @@ export function readTurnPage(
 }
 
 /**
- * カードから開いたときにエディタグループを最大化する（Issue #1258）。
+ * カードから開いたときにエディタグループを広げる（Issue #1258）。
  *
  * 統括ページは`ViewColumn.Beside`で開くため、そのままだと開いた会話が半分の幅に
- * 収まってしまう。`workbench.action.toggleMaximizeEditorGroup`はトグルで、最大化中か
- * どうかを取るAPIが無いため、既に最大化されている状態で呼ぶと解除になる。
+ * 収まってしまう。最大化の切り替え（`toggleMaximizeEditorGroup`）は、続けて開くと解除になる
+ * （最大化中かどうかを取るAPIも無い）。何度呼んでも広がったままになる「広げる」を使う（Issue #2825）。
  * 失敗しても会話は開けているので、警告を出さず黙って諦める。
  */
-async function maximizeEditorGroup(): Promise<void> {
+async function expandEditorGroup(): Promise<void> {
   try {
-    await vscode.commands.executeCommand('workbench.action.toggleMaximizeEditorGroup');
+    await vscode.commands.executeCommand('workbench.action.minimizeOtherEditors');
   } catch {
     // コマンドが無い版・実行できない配置でも、開く操作自体は成立している
   }
@@ -2834,7 +2834,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
     switch (action.kind) {
       case 'open':
         this.showPanel(entry, false);
-        void maximizeEditorGroup();
+        void expandEditorGroup();
         return { ok: true };
       case 'interrupt':
         this.dispatchMessage(entry, { type: 'interrupt' });
