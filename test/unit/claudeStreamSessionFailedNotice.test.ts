@@ -184,17 +184,26 @@ describe('ClaudeStreamSession: やり直し中の注記を残さない（Issue #
     });
     receive(retry);
     session.interrupt();
-    // CLI 2.1.354で実測した、中断の後に届く並び
+    // CLI 2.1.354で実測した、中断の後に届く並び。やり直しの断片が先に届くこともある
+    receive({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm2' } } });
+    receive({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '一' } },
+    });
+    expect(session.getState().busy).toBe(false);
     receive({
       type: 'assistant',
       aborted: true,
-      message: { id: 'msg_cut_m1', content: [{ type: 'text', text: '一' }] },
+      message: { id: 'm2', content: [{ type: 'text', text: '一' }] },
     });
     expect(session.getState().busy).toBe(false);
     receive({ type: 'result', subtype: 'error_during_execution', is_error: true, uuid: 'r1' });
 
     expect(session.getState().busy).toBe(false);
     expect(notices(session)).toHaveLength(0);
+    // 次のターンは今までどおり応答中になる
+    receive({ type: 'system', subtype: 'init', session_id: SESSION_ID });
+    expect(session.getState().busy).toBe(true);
     expect(
       session
         .getState()

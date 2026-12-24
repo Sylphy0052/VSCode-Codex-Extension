@@ -2521,6 +2521,13 @@ export class ClaudeStreamSession {
 
         const wasBusy = this.state.busy;
         let next = applyStreamEvent(this.restoreInputWithoutEcho(event), event);
+        // 中断した応答の断片と、切れた本文の出し直しは、中断の後にも届く。これで応答中へ戻すと、
+        // 続く`result`を中断ではなく失敗とみなして「応答が失敗した」と出す（Issue #2834）。
+        // 次のターンは、自分の送信か`init`で始まる
+        const isReplyLine = event['type'] === 'stream_event' || event['type'] === 'assistant';
+        if (this.interruptedUsagePending && !wasBusy && next.busy && isReplyLine) {
+          next = { ...next, busy: false };
+        }
         if (next !== this.state) {
           if (event['type'] === 'result') {
             const outcome = this.interruptedUsagePending

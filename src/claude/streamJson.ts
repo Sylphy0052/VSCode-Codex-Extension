@@ -386,9 +386,7 @@ function applyAssistant(received: ChatState, event: Record<string, unknown>): Ch
           // 次ターンの断片が前の項目を上書きし、完成応答が別項目として追加される。
           streamingMessageId: undefined,
         }),
-    // 切れた本文の出し直しは、中断した後にも届く。応答中へ戻すと、続く`result`を中断ではなく
-    // 失敗とみなして「応答が失敗した」と出す（Issue #2834）
-    busy: event['aborted'] === true ? state.busy : true,
+    busy: true,
   };
 }
 
