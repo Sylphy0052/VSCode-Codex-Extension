@@ -326,13 +326,18 @@ function applyAssistant(state: ChatState, event: Record<string, unknown>): ChatS
  *
  * `/<名前>` で送った発言は、`content` が配列でなく制御タグだけの文字列で返る
  * （CLI 2.1.296で実測、issue #1968）。履歴の読み直しと同じく `/名前 引数` に組み立て直す。
- * 文字列の `content` は圧縮後の要約でも届くため、slash commandのときだけ受ける。
+ * 登録されていない `/` 始まりの発言（ファイルのパスなど）は、送った文のままの文字列で返る
+ * （CLI 2.1.354で実測）。文字列の `content` は圧縮後の要約（`isReplay: false`）と
+ * コマンドの出力（`<local-command-stdout>`）でも届くため、この2つの形だけを受ける。
  */
 function applyUser(received: ChatState, event: Record<string, unknown>): ChatState {
   // 応答中に送った指示をCLIが取り込んだ（Issue #2022）。送ったときのuuidでエコーが返る
   const state = event['isReplay'] === true ? releaseHeld(received, str(event['uuid'])) : received;
   const rawContent = rec(event['message'])?.['content'];
-  const slashText = typeof rawContent === 'string' ? slashCommandMessageText(rawContent) : '';
+  const slashText =
+    typeof rawContent === 'string'
+      ? slashCommandMessageText(rawContent) || unregisteredSlashText(event, rawContent)
+      : '';
   const content = slashText !== '' ? [{ type: 'text', text: slashText }] : list(rawContent);
   const toolResultCount = content.filter((part) => str(part['type']) === 'tool_result').length;
 
@@ -434,6 +439,12 @@ function failedToolIds(content: readonly Record<string, unknown>[]): ReadonlySet
       .filter((part) => str(part['type']) === 'tool_result' && part['is_error'] === true)
       .map((part) => str(part['tool_use_id'])),
   );
+}
+
+/** 登録されたコマンドではない、`/` 始まりの自分の発言。それ以外の文字列は空文字。 */
+function unregisteredSlashText(event: Record<string, unknown>, raw: string): string {
+  const isOwnMessage = event['isReplay'] === true && event['isSynthetic'] !== true;
+  return isOwnMessage && raw.trimStart().startsWith('/') ? raw : '';
 }
 
 /**
