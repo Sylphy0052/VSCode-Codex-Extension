@@ -20,7 +20,10 @@ export interface SessionEndpoint {
   ended?: boolean;
   request: string | undefined;
   history(): string;
-  /** `history`に無い発言があるとき、入っている範囲の説明（Issue #2787）。 */
+  /**
+   * `history`に無い発言があるとき、入っている範囲の説明（Issue #2787）。Claude CodeとCodexでは
+   * 会話記録を読んで補い、記録が無いときだけ画面に出す（Issue #2814）。
+   */
   historyScope?(): string | undefined;
   reveal(): void;
 }
@@ -37,6 +40,12 @@ function key(provider: SessionProvider, id: string, cwd: string): string {
 
 const RECENT_MARK = '…（直近の発話を表示）\n';
 const RECENT_SCOPE = '直近の発言だけを検索しました';
+const LATER_MARK = '…（この画面で開いた後の発話を表示）\n';
+/** 記録の末尾に最新の応答が書かれているかを見分ける長さ。 */
+const ANSWER_TAIL_LENGTH = 80;
+
+/** 共通画面で途中から開いた会話の`historyScope`。開く前の発言は控えに無い。 */
+export const JOINED_SCOPE = '共通画面で開いた後の発言だけを検索しました';
 
 /** 会話記録を読む。`whole`が真なら一覧に無い会話も探し、無いと読めないを分けて返す。 */
 export type HistoryReader = (item: McHistoryItem, whole?: boolean) => Promise<HistoryBody>;
@@ -255,7 +264,7 @@ export class SessionOpenings {
       }
     }
     const { saved } = row;
-    const text = this.tabHistory(row, current) || saved?.text || readText(await this.read(item));
+    const text = (await this.heldText(row, current)) || readText(await this.read(item));
     if (this.rows.get(generation) !== row) return { kind: 'unknown' };
     return {
       kind: 'history',
@@ -342,16 +351,36 @@ export class SessionOpenings {
         if (!isCut && scope === undefined) return held;
         return { ...held, scope: isCut ? RECENT_SCOPE : scope };
       }
-      if (!isCut) return held;
-      // 切り詰めた控えの代わりに記録を読む。記録が無ければ控えを検索して範囲を示し、
-      // 読めないときは控えの抜粋も出さない（Issue #2801）
+      if (!isCut && scope === undefined) return held;
+      // 発言が欠けた控えの代わりに記録を読む。記録が無ければ控えを検索して範囲を示し、
+      // 読めないときは控えの抜粋も出さない（Issue #2801、#2814）
       const whole = await this.read(item, true);
       if (whole.unreadable) return whole;
-      return whole.recorded ? { ...whole, recent: held.text } : { ...held, scope: RECENT_SCOPE };
+      if (whole.recorded) return { ...whole, recent: held.text };
+      return { ...held, scope: isCut ? RECENT_SCOPE : scope };
     }
     if (item.provider === 'antigravity' || item.transcriptMissing)
       return { text: '', recorded: false, complete: true };
     return this.read(item);
+  }
+
+  /**
+   * 履歴の表示に使う控え。途中から開いたClaude CodeとCodexの会話は、開く前の発言を会話記録で補う
+   * （Issue #2814）。記録がまだ追い付いていない発言は、控えを後ろに付けて残す。
+   */
+  private async heldText(
+    row: Row,
+    current: SessionEndpoint | undefined,
+  ): Promise<string | undefined> {
+    const tab = this.tabHistory(row, current);
+    const text = tab || row.saved?.text;
+    const scope = tab ? current?.historyScope?.() : row.saved?.scope;
+    if (!text || scope === undefined || row.item.provider === 'antigravity') return text;
+    const whole = await this.read(row.item, true);
+    const later = LATER_MARK + text;
+    if (!whole.recorded) return later;
+    const recorded = readText(whole);
+    return endsWithAnswer(whole.text, text) ? recorded : recorded + '\n\n' + later;
   }
 
   /** 行を渡したときのタブがまだ開いていれば、その発話。 */
@@ -377,6 +406,13 @@ async function unreadable(files: ReadonlyMap<number, string>): Promise<number[]>
     }),
   );
   return checked.filter((opening) => opening !== undefined);
+}
+
+/** 控えの最後の応答が、会話記録の末尾まで書かれているか。 */
+function endsWithAnswer(recorded: string, held: string): boolean {
+  const label = '\n応答\n';
+  const answer = held.slice(held.lastIndexOf(label) + label.length).trim();
+  return answer !== '' && recorded.trimEnd().endsWith(answer.slice(-ANSWER_TAIL_LENGTH));
 }
 
 /** 会話記録から読んだ本文を、履歴の表示用の文にする。 */

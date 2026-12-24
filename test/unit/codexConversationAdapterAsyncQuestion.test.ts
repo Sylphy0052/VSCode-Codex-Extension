@@ -8,8 +8,10 @@ import type {
   ConversationEvent,
   ConversationRequest,
   ConversationState,
+  ConversationTarget,
 } from '../../src/provider/conversation';
 import type { PendingPrompt } from '../../src/appserver/prompts';
+import type { SessionEndpoint } from '../../src/view/sessionOpening';
 
 /**
  * Issue #2538: Mission Controlの会話画面（`CodexConversations`）でも、Codexの非同期の質問
@@ -44,6 +46,7 @@ async function setup(refusal?: (id: string) => string | undefined) {
         };
       }
       if (method === 'turn/start') return { result: { turn: { id: 'turn-1' } } };
+      if (method === 'thread/resume') return { result: { thread: { id: 'th-1', turns: [] } } };
       return { result: {} };
     },
   } as unknown as AppServerConnectionPort;
@@ -80,6 +83,7 @@ async function setup(refusal?: (id: string) => string | undefined) {
   };
   const a = adapter as ConversationAdapter & {
     notify(method: string, params: Record<string, unknown>): void;
+    endpoint(target: ConversationTarget): Omit<SessionEndpoint, 'reveal'> | undefined;
   };
   let target = { ...state.target };
   let revision = state.revision;
@@ -103,7 +107,8 @@ async function setup(refusal?: (id: string) => string | undefined) {
     }
     return result;
   };
-  await run('start', null);
+  const opened = await run('start', null);
+  const { subscriptionId } = (opened as { data: { subscriptionId: string } }).data;
   // 送信は開始通知を待つ。turn/startの要求が出たら開始通知を返す
   const sendText = async (text: string) => {
     const pending = run('send', { text });
@@ -121,7 +126,18 @@ async function setup(refusal?: (id: string) => string | undefined) {
     a.notify('turn/completed', { threadId: 'th-1', turn: { id: 'turn-1', status: 'completed' } });
   const questions = () =>
     events.flatMap((e) => (e.kind === 'question' ? [e.prompt as PendingPrompt] : []));
-  return { requests, events, run, sendText, askQuestion, endTurn, questions };
+  const endpoint = () => a.endpoint(target);
+  return {
+    requests,
+    events,
+    run,
+    sendText,
+    askQuestion,
+    endTurn,
+    questions,
+    endpoint,
+    subscriptionId,
+  };
 }
 
 const answer = (pendingRequestId: string) => ({
@@ -136,6 +152,27 @@ it('担当CLIの交代で止めた会話へは、会話画面からも送らな�
   expect(t.requests.some(([method]) => method === 'turn/start')).toBe(false);
   reason = undefined;
   expect(await t.sendText('指示')).toMatchObject({ ok: true });
+});
+
+it('再開した会話だけ、開く前の発言が控えに無いことを示す（Issue #2814）', async () => {
+  const t = await setup();
+  await t.sendText('最初の指示');
+  t.endTurn();
+  const started = t.endpoint()!;
+  expect(started.historyScope?.()).toBeUndefined();
+
+  // 画面で別の会話へ移ると購読が閉じ、戻ると再開になる
+  expect(await t.run('unsubscribe', { subscriptionId: t.subscriptionId })).toMatchObject({
+    ok: true,
+  });
+  expect(await t.run('resume', null)).toMatchObject({ ok: true });
+  await t.sendText('続きの指示');
+  const resumed = t.endpoint()!;
+  expect(resumed.history()).not.toContain('最初の指示');
+  expect(resumed.historyScope?.()).toBe('共通画面で開いた後の発言だけを検索しました');
+  // 前の接続から取った控えは、再開した後も全部の発言を持つ
+  expect(started.history()).toContain('最初の指示');
+  expect(started.historyScope?.()).toBeUndefined();
 });
 
 describe('会話画面に非同期の質問を出す（Issue #2538）', () => {
