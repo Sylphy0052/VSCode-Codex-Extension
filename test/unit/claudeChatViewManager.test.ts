@@ -3208,6 +3208,31 @@ describe('タブ名の状態表示・通知（issue #286、design.md §14.55）'
     expect(await result).toBeUndefined();
   });
 
+  it('Claudeが何も答えずに終わったとき、hookの差し戻しを未読の返信として知らせない', async () => {
+    const { sessions } = stubStartCapturing();
+    const { manager } = createManager();
+    const unread = (manager.unreadNotifications = new UnreadNotifications('w'));
+    await manager.openNew('/workspace/root');
+    const session = sessions.at(-1)!;
+    session.receive(initLine('same'));
+    const panel = __mock.lastCreatedPanel()!;
+    panel.simulateVisibilityChange(false);
+    session.receive(userTextLine('u1', '質問'));
+    session.receive(
+      `${JSON.stringify({
+        type: 'user',
+        uuid: 'h1',
+        isSynthetic: true,
+        hook_feedback: { event: 'Stop', text_at: 0 },
+        message: { content: [{ type: 'text', text: '続けて' }] },
+      })}\n`,
+    );
+    expect(session.getState().items.at(-1)?.kind).toBe('hookFeedback');
+    session.receive('{"type":"result","subtype":"success"}\n');
+    await flush();
+    expect(await unread.openUnread('w')).toBeUndefined();
+  });
+
   it('F046 Claudeのストリームで通知した発言を開く', async () => {
     const { sessions } = stubStartCapturing();
     const { manager } = createManager();

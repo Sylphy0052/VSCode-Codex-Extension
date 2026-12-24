@@ -6,7 +6,12 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { UnreadNotifications } from './unreadNotifications';
 import type { ApprovalDecision } from '../appserver/approvals';
-import type { ChatItem, ChatState, PendingApproval } from '../appserver/chatState';
+import {
+  CLI_INSERTED_KINDS,
+  type ChatItem,
+  type ChatState,
+  type PendingApproval,
+} from '../appserver/chatState';
 import type { PendingPrompt, PromptSubmission } from '../appserver/prompts';
 import type { AskUserQuestionSelections } from '../claude/askUserQuestion';
 import { toTrackedChatState, type ChatConversationTracker } from '../chat/chatConversationTracker';
@@ -4101,6 +4106,7 @@ export abstract class BaseChatViewManager<TPanel extends BaseChatPanel>
       item &&
       item.kind !== 'userMessage' &&
       item.kind !== 'skillContext' &&
+      !CLI_INSERTED_KINDS.has(item.kind) &&
       !entry.handoffKept
     ) {
       entry.notifyUnread?.(

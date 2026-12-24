@@ -847,6 +847,39 @@ export function isPeerMessage(entry: Record<string, unknown>, text: string): boo
   );
 }
 
+/** 囲いのタグの中身と、送り元の会話の名前。前後の前置きと注記は読まない。 */
+const PEER_MESSAGE_BODY = /<cross-session-message\b([^>]*)>([\s\S]*?)<\/cross-session-message>/u;
+
+/**
+ * 別のセッションから届いた連絡の、本文と送り元の名前。CLIが付ける値（`origin`）を優先し、
+ * 無ければ囲いのタグから取る。どちらも読めなければ全文を返す（連絡を画面から消さないため）。
+ */
+export function peerMessageContent(
+  entry: Record<string, unknown>,
+  text: string,
+): { body: string; sender: string } {
+  const origin = rec(entry['origin']);
+  const wrapped = PEER_MESSAGE_BODY.exec(text);
+  const body = str(origin?.['body']).trim() || (wrapped?.[2] ?? '').trim() || text;
+  const sender =
+    str(origin?.['name']) || (/\bfrom-name="([^"]*)"/u.exec(wrapped?.[1] ?? '')?.[1] ?? '');
+  return { body, sender };
+}
+
+/**
+ * hookの差し戻しの、hookが書いた理由とhookの種類。`text_at`は理由が始まる位置（CLI 2.1.354で
+ * 実測）。位置が読めないか、切り出した結果が空なら全文を返す。
+ */
+export function hookFeedbackContent(
+  entry: Record<string, unknown>,
+  text: string,
+): { body: string; event: string } {
+  const feedback = rec(entry['hook_feedback']);
+  const textAt = feedback?.['text_at'];
+  const reason = typeof textAt === 'number' && textAt >= 0 ? text.slice(textAt).trim() : '';
+  return { body: reason || text, event: str(feedback?.['event']) };
+}
+
 /** 書き出しだけでSkill注入と判る文面か（本文・再実行時の注記の両方）。 */
 function isSkillContextText(text: string): boolean {
   if (text.startsWith(SKILL_CONTEXT_PREFIX)) {

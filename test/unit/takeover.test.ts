@@ -280,6 +280,14 @@ describe('交代の進行（Issue #2428）', () => {
     expect(t.successor.stop).not.toHaveBeenCalled();
   });
 
+  it('受領の前にhookの差し戻しや別のセッションからの連絡が届いても、担当を移す', async () => {
+    const t = setup();
+    const { done } = await t.begin();
+    t.answer(true, [item('hookFeedback', '根拠を添えて'), item('peerMessage', '進めて')]);
+    await done;
+    expect(t.takeovers.status(claude).state).toBe('moved');
+  });
+
   it.each([
     ['受領の行が無い', (t: ReturnType<typeof setup>) => t.answer(false), '受領を返しませんでした'],
     [

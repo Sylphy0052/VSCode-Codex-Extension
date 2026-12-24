@@ -8,7 +8,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import type { ChatItem, ChatState } from '../appserver/chatState';
+import { CLI_INSERTED_KINDS, type ChatItem, type ChatState } from '../appserver/chatState';
 import type { SourceIdentity } from '../verification/sourceIdentity';
 import { newHandoffId, stateHasHandoffAcceptance } from '../view/handoffAcceptance';
 import type {
@@ -82,6 +82,7 @@ const RECEIPT_ITEM_KINDS: ReadonlySet<ChatItem['kind']> = new Set([
   'settingsChanged',
   'skillContext',
   'endSummary',
+  ...CLI_INSERTED_KINDS,
 ]);
 
 interface Run {

@@ -1003,6 +1003,25 @@ describe('applyStreamEvent', () => {
       isSynthetic: true,
     };
     const userMessages = (state: ChatState) => state.items.filter((i) => i.kind === 'userMessage');
+    const contents = (state: ChatState) => state.items.map((i) => [i.kind, i.text, i.detail]);
+    /** 別のセッションからの連絡（CLI 2.1.354で実測した形）。`content` は文字列で届く。 */
+    const peerLine = (content: string, origin: Record<string, unknown> | undefined) => ({
+      type: 'user',
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+      uuid: 'peer-1',
+      isReplay: true,
+      isSynthetic: true,
+      ...(origin === undefined ? {} : { origin }),
+    });
+    const PEER_WRAPPED =
+      '<cross-session-message from="uds:/run/1.sock" from-name="調査用の会話" from-mode="bypass">\n進めて。\n終わったら教えて\n</cross-session-message>';
+    const PEER_IDLE = `Another Claude session sent a message:\n${PEER_WRAPPED}\n\nThis came from another Claude session — not typed by your user.`;
+    const PEER_ORIGIN = {
+      kind: 'peer',
+      name: '調査用の会話',
+      body: '進めて。\n終わったら教えて',
+    };
 
     it('応答が途中で切れたときの続きの指示は、利用者の発言として積まない', () => {
       const state = apply([ownMessage, cutOffNotice]);
@@ -1045,7 +1064,7 @@ describe('applyStreamEvent', () => {
       expect(userMessages(state).map((i) => i.id)).toEqual(['cut-1']);
     });
 
-    it('hookの差し戻しは、今までどおり発言として積む', () => {
+    it('hookの差し戻しは、利用者の発言と分け、hookが書いた理由だけを出す', () => {
       const state = apply([
         ownMessage,
         {
@@ -1060,10 +1079,65 @@ describe('applyStreamEvent', () => {
           hook_feedback: { event: 'Stop', text_at: 20 },
         },
       ]);
-      expect(userMessages(state).map((i) => [i.id, i.text])).toEqual([
-        ['own-1', '1から400まで書いて'],
-        ['hook-1', 'Stop hook feedback:\n根拠を添えて'],
+      expect(contents(state)).toEqual([
+        ['userMessage', '1から400まで書いて', ''],
+        ['hookFeedback', '根拠を添えて', 'Stop'],
       ]);
+    });
+
+    it.each([
+      ['位置が無い', { event: 'Stop' }, 'Stop'],
+      ['位置が本文より後ろ', { event: 'Stop', text_at: 999 }, 'Stop'],
+      ['位置が負', { event: 'Stop', text_at: -3 }, 'Stop'],
+      ['位置が数でない', { event: 'Stop', text_at: '20' }, 'Stop'],
+      ['目印がobjectでない', 'Stop', ''],
+    ])('hookの理由を切り出せないときは、全文を出す: %s', (_label, feedback, detail) => {
+      const text = 'Stop hook feedback:\n根拠を添えて';
+      const state = apply([
+        {
+          type: 'user',
+          uuid: 'hook-1',
+          isSynthetic: true,
+          hook_feedback: feedback,
+          message: { content: [{ type: 'text', text }] },
+        },
+      ]);
+      expect(contents(state)).toEqual([['hookFeedback', text, detail]]);
+    });
+
+    it.each([
+      ['待機中に届いた形', PEER_IDLE],
+      ['道具の合間に届いた形', PEER_WRAPPED],
+    ])('別のセッションからの連絡は、送り元の名前と本文だけを出す: %s', (_label, content) => {
+      const expected = [['peerMessage', '進めて。\n終わったら教えて', '調査用の会話']];
+      expect(contents(apply([peerLine(content, PEER_ORIGIN)]))).toEqual(expected);
+      // 送り元の目印の値が欠けても、囲いのタグから取る
+      expect(contents(apply([peerLine(content, { kind: 'peer' })]))).toEqual(expected);
+      expect(contents(apply([peerLine(content, { kind: 'peer', body: ' ' })]))).toEqual(expected);
+      // 目印の無い版でも、CLIが差し込んだ行なら書き出しで見分ける
+      expect(contents(apply([peerLine(content, undefined)]))).toEqual(expected);
+    });
+
+    it('連絡の本文を取り出せないときは、全文を出す', () => {
+      const broken = '<cross-session-message from="a">閉じていない連絡';
+      expect(contents(apply([peerLine(broken, undefined)]))).toEqual([['peerMessage', broken, '']]);
+    });
+
+    it('送り元の名前は、改行を除いて長さを収める', () => {
+      const [item] = apply([
+        peerLine(PEER_WRAPPED, { ...PEER_ORIGIN, name: `一行目\n二行目${'あ'.repeat(200)}` }),
+      ]).items;
+      expect(item?.detail).not.toContain('\n');
+      expect(item?.detail.length).toBeLessThanOrEqual(101);
+    });
+
+    it.each([
+      ['連絡の囲い', PEER_WRAPPED],
+      ['連絡の前置き', PEER_IDLE],
+      ['hookの差し戻しの書き出し', 'Stop hook feedback:\n根拠を添えて'],
+    ])('利用者の入力として届いた行は、書き出しが同じでも利用者の発言のまま: %s', (_label, text) => {
+      const typed = { ...ownMessage, message: { role: 'user', content: [{ type: 'text', text }] } };
+      expect(contents(apply([typed]))).toEqual([['userMessage', text, '']]);
     });
 
     it.each([
@@ -1088,36 +1162,59 @@ describe('applyStreamEvent', () => {
     });
 
     it.each([
-      ['isMeta付きのhookの差し戻し', { isMeta: true, hook_feedback: { event: 'Stop' } }, '続けて'],
-      ['hook_feedbackがobjectでない', { isSynthetic: true, hook_feedback: 'Stop' }, '続けて'],
-      ['isMeta付きの割り込み', { isMeta: true }, '[Request interrupted by user]'],
-      ['ツールの割り込み', { isSynthetic: true }, '[Request interrupted by user for tool use]'],
+      [
+        'isMeta付きのhookの差し戻し',
+        { isMeta: true, hook_feedback: { event: 'Stop' } },
+        '続けて',
+        ['hookFeedback', '続けて'],
+      ],
+      [
+        'isMeta付きの割り込み',
+        { isMeta: true },
+        '[Request interrupted by user]',
+        ['userMessage', '[Request interrupted by user]'],
+      ],
+      [
+        'ツールの割り込み',
+        { isSynthetic: true },
+        '[Request interrupted by user for tool use]',
+        ['userMessage', '[Request interrupted by user for tool use]'],
+      ],
       [
         '別のセッションからの連絡',
         { isSynthetic: true },
         '<cross-session-message from="a">進めて</cross-session-message>',
+        ['peerMessage', '進めて'],
       ],
       [
         'CLIの前置きが付いた、別のセッションからの連絡',
         { isSynthetic: true },
-        'Another Claude session sent a message:\n<cross-session-message from="a">進めて',
+        'Another Claude session sent a message:\n<cross-session-message from="a">進めて</cross-session-message>',
+        ['peerMessage', '進めて'],
       ],
       [
         '前に空白のある、CLIの前置きが付いた連絡',
         { isSynthetic: true },
         '\n Another Claude session sent a message:\n進めて',
+        ['peerMessage', '\n Another Claude session sent a message:\n進めて'],
       ],
-      ['送り元の目印が付いた連絡', { isMeta: true, origin: { kind: 'peer' } }, '進めて'],
+      [
+        '送り元の目印が付いた連絡',
+        { isMeta: true, origin: { kind: 'peer' } },
+        '進めて',
+        ['peerMessage', '進めて'],
+      ],
       [
         '前に空白のある、別のセッションからの連絡',
         { isSynthetic: true },
         '\n <cross-session-message from="a">進めて</cross-session-message>',
+        ['peerMessage', '進めて'],
       ],
-    ])('例外の行は、目印の種類や書き方が違っても発言として積む: %s', (_label, marks, text) => {
+    ])('会話に出す行は、目印の種類や書き方が違っても出す: %s', (_label, marks, text, expected) => {
       const state = apply([
         { type: 'user', uuid: 'x-1', message: { content: [{ type: 'text', text }] }, ...marks },
       ]);
-      expect(userMessages(state).map((i) => i.text)).toEqual([text]);
+      expect(state.items.map((i) => [i.kind, i.text])).toEqual([expected]);
     });
 
     it.each([
@@ -1166,15 +1263,15 @@ describe('applyStreamEvent', () => {
       expect(state.items).toEqual([]);
     });
 
-    // 書き出しだけで例外にすると、Skillの本文が書き出しをまねて利用者の発言になれる。
+    // 書き出しだけで例外にすると、Skillの本文が書き出しをまねて別の種類の項目になれる。
     // Skillの本文かどうかを決める前に使うのは、CLIが付ける目印だけにする
     it.each([
-      ['hookの差し戻し', { hook_feedback: { event: 'Stop' } }, '続けて', 'userMessage'],
-      ['送り元の目印が付いた連絡', { origin: { kind: 'peer' } }, '進めて', 'userMessage'],
+      ['hookの差し戻し', { hook_feedback: { event: 'Stop' } }, '続けて', 'hookFeedback'],
+      ['送り元の目印が付いた連絡', { origin: { kind: 'peer' } }, '進めて', 'peerMessage'],
       ['書き出しが割り込みの通知', {}, '[Request interrupted by user]', 'skillContext'],
       ['書き出しが連絡の囲い', {}, '<cross-session-message from="a">進めて', 'skillContext'],
     ])(
-      'Skillの起動結果の直後に届いた行は、目印があるときだけ発言として積む: %s',
+      'Skillの起動結果の直後に届いた行は、目印があるときだけSkillの本文とみなさない: %s',
       (_label, marks, text, kind) => {
         const state = apply([
           {

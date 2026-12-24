@@ -21,6 +21,7 @@ import {
   type ChatState,
   type TurnEdit,
 } from '../appserver/chatState';
+import { sanitizeInlineText } from '../orchestrator/untrustedText';
 import { readClaudeResultImages } from '../provider/imageRefs';
 import { parseAutocompactReport } from './autocompactText';
 import { compactionBoundaryItem, compactionItemId } from './compactionItem';
@@ -30,6 +31,7 @@ import {
   claudeSearchResults,
   claudeToolResultStatus,
   describeTool,
+  hookFeedbackContent,
   isBackgroundCommand,
   isClaudeAgentItem,
   isInterruptNotice,
@@ -37,6 +39,7 @@ import {
   isPeerOrigin,
   isSkillContextEntry,
   normalizeTodos,
+  peerMessageContent,
   skillContextName,
   slashCommandMessageText,
   TODO_WRITE_TOOL,
@@ -414,7 +417,14 @@ function applyUser(received: ChatState, event: Record<string, unknown>): ChatSta
     typeof rawContent === 'string'
       ? slashCommandMessageText(rawContent) || unregisteredSlashText(event, rawContent)
       : '';
-  const content = slashText !== '' ? [{ type: 'text', text: slashText }] : list(rawContent);
+  // 別のセッションからの連絡は、`content` が文字列で届く（CLI 2.1.354で実測）
+  const plainText =
+    slashText !== ''
+      ? slashText
+      : typeof rawContent === 'string' && isShownInsertion(event, rawContent)
+        ? rawContent
+        : '';
+  const content = plainText !== '' ? [{ type: 'text', text: plainText }] : list(rawContent);
   const toolResultCount = content.filter((part) => str(part['type']) === 'tool_result').length;
 
   let items = state.items;
@@ -473,14 +483,19 @@ function applyUser(received: ChatState, event: Record<string, unknown>): ChatSta
   // 同じ本文が同じuuidで届き直したら、最初に決めた種類と名前を保つ。届き直した本文は
   // 受け取り済みの本文として数えられ、`launchedSkillName` が空や別の名前を返すため
   const delivered = items.find((i) => i.id === id && i.kind === 'skillContext');
+  // CLIの目印がある行は、Skillの本文かどうかより先に決める。書き出しだけで決めると、Skillの
+  // 本文が書き出しをまねて別の種類になれる
+  const marked = hasShownMark(event);
   const launchedSkill =
     delivered !== undefined
       ? delivered.detail
-      : event['isSynthetic'] === true && !hasShownMark(event)
+      : event['isSynthetic'] === true && !marked
         ? launchedSkillName(items)
         : '';
   const isSkillContext =
-    delivered !== undefined || isSkillContextEntry(event, text) || launchedSkill !== '';
+    delivered !== undefined ||
+    (!marked && (isSkillContextEntry(event, text) || launchedSkill !== ''));
+  const inserted = isSkillContext ? undefined : insertedItem(event, text);
   // 項目を積むのをやめるだけにする。ここで関数を抜けると、上のツール結果の反映と
   // 下の失敗した編集の印付けを落とす
   const hidden = !isSkillContext && isCliInsertion(event) && !isShownInsertion(event, text);
@@ -488,11 +503,11 @@ function applyUser(received: ChatState, event: Record<string, unknown>): ChatSta
     items = upsert(items, {
       ...(isSkillContext ? { skillLaunchedAt: skillLaunchTime(items, id, event) } : {}),
       id,
-      kind: isSkillContext ? 'skillContext' : 'userMessage',
-      text,
+      kind: isSkillContext ? 'skillContext' : (inserted?.kind ?? 'userMessage'),
+      text: inserted?.text ?? text,
       // どのskillが動いたかを項目に残す（issue #889）。本文の `Base directory` から取る名前には
       // plugin skillの名前空間（`<plugin>:`）が付かないため、Skillツールの起動結果を優先する（issue #1971）
-      detail: isSkillContext ? launchedSkill || skillContextName(text) : '',
+      detail: isSkillContext ? launchedSkill || skillContextName(text) : (inserted?.detail ?? ''),
       status: undefined,
       turnId: undefined,
       diffs: [],
@@ -535,25 +550,61 @@ function isCliInsertion(event: Record<string, unknown>): boolean {
 }
 
 /**
- * 発言として出す行に、CLIが付ける目印があるか。本文からは作れないので、Skillの本文かどうかを
- * 決める前にも使う（Skillの本文が書き出しをまねても、利用者の発言にはならない）。
+ * 会話に出す行に、CLIが付ける目印があるか。本文からは作れないので、Skillの本文かどうかを
+ * 決める前にも使う（Skillの本文が書き出しをまねても、別の種類の項目にはならない）。
  */
 function hasShownMark(event: Record<string, unknown>): boolean {
-  return (event['hook_feedback'] ?? undefined) !== undefined || isPeerOrigin(event);
+  return hasHookFeedback(event) || isPeerOrigin(event);
+}
+
+function hasHookFeedback(event: Record<string, unknown>): boolean {
+  return (event['hook_feedback'] ?? undefined) !== undefined;
 }
 
 /**
- * CLIが差し込んだ行のうち、発言として会話に出すもの（Issue #2828）。
+ * CLIが差し込んだ行のうち、会話に出すもの（Issue #2828・#2833）。
  *
  * - hookの差し戻し（`hook_feedback` が付く）: 出さないと、hookがなぜ続けさせたかが
  *   分からなくなる
+ * - 別のセッションからの連絡: 出さないと、モデルに渡った指示が利用者から見えなくなる。CLIは
+ *   送り元の目印を付ける。目印の無い版でも残すよう、CLIが差し込んだ行なら前置きと囲いのタグも見る
  * - 割り込みの通知: 履歴でも出している。2.1.354では目印が付かないが、付く版でも消さない
- * - 別のセッションからの連絡: 隠すと、モデルに渡った指示が利用者から見えなくなる。タスク用の
- *   会話では質問への回答としても数える（unansweredQuestion.ts）。流れてくる形は未実測なので、
- *   送り元の目印・CLIの前置き・囲いのタグのどれでも残す
  */
 function isShownInsertion(event: Record<string, unknown>, text: string): boolean {
-  return hasShownMark(event) || isInterruptNotice(text) || isPeerMessage(event, text);
+  return (
+    insertedItem(event, text) !== undefined || (isCliInsertion(event) && isInterruptNotice(text))
+  );
+}
+
+/** 見出しに添える、送り元の名前とhookの種類の上限。 */
+const INSERTED_DETAIL_MAX_LENGTH = 100;
+
+/**
+ * hookの差し戻しか別のセッションからの連絡なら、その項目の中身。どちらも利用者は書いていないので、
+ * 利用者の発言と種類を分ける（Issue #2833）。目印の無い行は、利用者が同じ書き出しで送った
+ * 発言と区別できないため対象にしない。
+ */
+function insertedItem(
+  event: Record<string, unknown>,
+  text: string,
+): Pick<ChatItem, 'kind' | 'text' | 'detail'> | undefined {
+  if (hasHookFeedback(event)) {
+    const { body, event: hookEvent } = hookFeedbackContent(event, text);
+    return {
+      kind: 'hookFeedback',
+      text: body,
+      detail: sanitizeInlineText(hookEvent, INSERTED_DETAIL_MAX_LENGTH),
+    };
+  }
+  if (isPeerOrigin(event) || (isCliInsertion(event) && isPeerMessage(event, text))) {
+    const { body, sender } = peerMessageContent(event, text);
+    return {
+      kind: 'peerMessage',
+      text: body,
+      detail: sanitizeInlineText(sender, INSERTED_DETAIL_MAX_LENGTH),
+    };
+  }
+  return undefined;
 }
 
 /** 登録されたコマンドではない、`/` 始まりの自分の発言。それ以外の文字列は空文字。 */

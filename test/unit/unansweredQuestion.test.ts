@@ -114,6 +114,18 @@ describe('未回答の質問の追跡（Issue #2727）', () => {
     expect(findOpenQuestionId(notified, 'q', true)).toBe('q');
   });
 
+  it('CLIの機能で届いた連絡は、タスク用の会話でだけ回答とみなす', () => {
+    const items = [question, item('n', 'peerMessage', '進めて'), report];
+    expect(findOpenQuestionId(items, 'q', true)).toBeUndefined();
+    expect(findOpenQuestionId(items, 'q')).toBe('q');
+  });
+
+  it('hookの差し戻しは、どの会話でも回答とみなさない', () => {
+    const items = [question, item('n', 'hookFeedback', '根拠を添えて'), report];
+    expect(findOpenQuestionId(items, 'q', true)).toBe('q');
+    expect(findOpenQuestionId(items, 'q')).toBe('q');
+  });
+
   it('ターンの途中の問いは、知られていなければ質問に数えない', () => {
     expect(findOpenQuestionId([question, report])).toBeUndefined();
   });

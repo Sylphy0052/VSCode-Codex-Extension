@@ -2017,6 +2017,14 @@ export function applyEvent(
     : next;
 }
 
+/**
+ * CLIが利用者側の行として会話へ足した項目の種類（Claude Codeのみ、Issue #2833）。
+ *
+ * `hookFeedback`はhookの差し戻し、`peerMessage`は別のセッションからの連絡。利用者の発言でも
+ * モデルの出力でもないので、「利用者の発言以外は応答」と分ける処理では、これを使って除く。
+ */
+export const CLI_INSERTED_KINDS: ReadonlySet<string> = new Set(['hookFeedback', 'peerMessage']);
+
 /** 再接続中・無応答・やり直し中（Claude Code）の注記の項目id。会話（ChatState）ごとに1つだけ持つ。 */
 export const RECONNECT_NOTICE_ID = 'reconnecting';
 
