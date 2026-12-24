@@ -14,6 +14,10 @@ export interface HistoryBody {
   complete: boolean;
   /** 本文に無い発言があるとき、検索できる範囲の説明（Issue #2787）。 */
   scope?: string | undefined;
+  /** 会話記録が有るかを確かめられない・読めない。本文は検索しない（Issue #2801）。 */
+  unreadable?: boolean | undefined;
+  /** 直近の発言の控え。まだ記録に無い発言を拾うため、`text`で一致しなければ探す（Issue #2801）。 */
+  recent?: string | undefined;
   /** 本文を読んだ会話記録のファイル。画面へは渡さない。 */
   file?: string | undefined;
 }
@@ -39,6 +43,12 @@ const COUNT_MAX = 99;
 export const REVOKED_REASON = '検索中に会話記録を読めなくなったため、抜粋を消しました';
 
 const ANTIGRAVITY_SCOPE = 'Antigravityは、この拡張で開いた会話だけを検索します';
+
+const PROVIDER_LABEL: Record<SessionProvider, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
 
 function countMatches(lowered: string, query: string): number {
   let count = 0;
@@ -121,6 +131,10 @@ export async function searchHistoryBodies(params: {
     if (body === undefined) {
       continue;
     }
+    if (body.unreadable) {
+      skipped.push({ opening: row.opening, reason: '会話記録を読めませんでした' });
+      continue;
+    }
     if (!body.recorded) {
       skipped.push({
         opening: row.opening,
@@ -135,9 +149,12 @@ export async function searchHistoryBodies(params: {
       });
     }
     if (body.scope !== undefined) {
-      skipped.push({ opening: row.opening, reason: `Antigravityの会話: ${body.scope}` });
+      const label = PROVIDER_LABEL[row.provider];
+      skipped.push({ opening: row.opening, reason: `${label}の会話: ${body.scope}` });
     }
-    const hit = matchHistoryBody(row.opening, body.text, query);
+    const hit =
+      matchHistoryBody(row.opening, body.text, query) ??
+      matchHistoryBody(row.opening, body.recent ?? '', query);
     if (hit !== undefined) {
       hits.push(hit);
     }
