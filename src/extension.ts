@@ -467,6 +467,7 @@ import { TemplateStore } from './view/missionControlTemplates';
 import { SessionGroupStore } from './view/missionControlGroups';
 import { handoffReferenceDraft, ReferenceStore } from './view/missionControlReferences';
 import { openSessionWithDraft } from './view/missionControlLaunch';
+import { prepareOnDemandMcpRelay } from './view/onDemandMcp';
 import {
   setForkLinkSink,
   setWorkHistoryHandoffSink,
@@ -682,6 +683,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionTestApi {
   // 通知音の音源置き場を覚えさせる（issue #1242）。`resources/`配下のWAVを鳴らすため、
   // 拡張機能のインストール先が要る
   initNotificationSounds(context.extensionUri, log);
+
+  // 自動接続のMCPの中継を、更新で消えない場所へ複製しておく（Issue #2772）
+  try {
+    prepareOnDemandMcpRelay(context.globalStorageUri.fsPath);
+  } catch (error) {
+    log.warn(
+      `自動接続のMCPの中継を複製できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 
   // 拡張機能が管理するskillを、起動するCLIへそのセッションだけ読み込ませる（Issue #1820）。
   // ホームのskillディレクトリには書き込まない。会話・一覧取得の経路は多いため、ここで1回

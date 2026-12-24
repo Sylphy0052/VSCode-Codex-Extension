@@ -1861,9 +1861,19 @@ export class ClaudeStreamSession {
       if (typeof errors !== 'object' || errors === null || Array.isArray(errors)) {
         throw new Error('MCP追加の結果を確認できませんでした');
       }
-      if (Object.keys(errors).length > 0) {
+      // 既存の動的サーバーも渡し直すため、`errors`には無関係なサーバーの失敗も入る（Issue #2772）。
+      const failed = Object.keys(errors).filter((key) => key !== name);
+      if (failed.length > 0) {
+        this.log.warn(`追加を頼んでいないMCPの接続失敗を無視しました: ${failed.join(', ')}`);
+      }
+      if (Object.hasOwn(errors, name)) {
+        const reason = String((errors as Record<string, unknown>)[name])
+          .split('\n')[0]
+          ?.trim();
         throw new Error(
-          'MCPへ接続できませんでした。npxの実行環境とChromeの接続先を確認してください',
+          `MCP「${name}」へ接続できませんでした。npxの実行環境とChromeの接続先を確認してください${
+            reason ? `（${reason.slice(0, 200)}）` : ''
+          }`,
         );
       }
       const updated = await this.requestConfiguration({ subtype: 'mcp_status' }, 10000);
