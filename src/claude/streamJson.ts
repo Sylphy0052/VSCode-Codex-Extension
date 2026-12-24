@@ -30,8 +30,9 @@ import {
   describeTool,
   isBackgroundCommand,
   isClaudeAgentItem,
-  isCrossSessionMessage,
   isInterruptNotice,
+  isPeerMessage,
+  isPeerOrigin,
   isSkillContextEntry,
   normalizeTodos,
   skillContextName,
@@ -406,7 +407,7 @@ function applyUser(received: ChatState, event: Record<string, unknown>): ChatSta
   const launchedSkill =
     delivered !== undefined
       ? delivered.detail
-      : event['isSynthetic'] === true && !isShownInsertion(event, text)
+      : event['isSynthetic'] === true && !hasShownMark(event)
         ? launchedSkillName(items)
         : '';
   const isSkillContext =
@@ -465,20 +466,25 @@ function isCliInsertion(event: Record<string, unknown>): boolean {
 }
 
 /**
+ * 発言として出す行に、CLIが付ける目印があるか。本文からは作れないので、Skillの本文かどうかを
+ * 決める前にも使う（Skillの本文が書き出しをまねても、利用者の発言にはならない）。
+ */
+function hasShownMark(event: Record<string, unknown>): boolean {
+  return (event['hook_feedback'] ?? undefined) !== undefined || isPeerOrigin(event);
+}
+
+/**
  * CLIが差し込んだ行のうち、発言として会話に出すもの（Issue #2828）。
  *
  * - hookの差し戻し（`hook_feedback` が付く）: 出さないと、hookがなぜ続けさせたかが
  *   分からなくなる
  * - 割り込みの通知: 履歴でも出している。2.1.354では目印が付かないが、付く版でも消さない
  * - 別のセッションからの連絡: 隠すと、モデルに渡った指示が利用者から見えなくなる。タスク用の
- *   会話では質問への回答としても数える（unansweredQuestion.ts）。流れてくる形は未実測
+ *   会話では質問への回答としても数える（unansweredQuestion.ts）。流れてくる形は未実測なので、
+ *   送り元の目印・CLIの前置き・囲いのタグのどれでも残す
  */
 function isShownInsertion(event: Record<string, unknown>, text: string): boolean {
-  return (
-    (event['hook_feedback'] ?? undefined) !== undefined ||
-    isInterruptNotice(text) ||
-    isCrossSessionMessage(text)
-  );
+  return hasShownMark(event) || isInterruptNotice(text) || isPeerMessage(event, text);
 }
 
 /** 登録されたコマンドではない、`/` 始まりの自分の発言。それ以外の文字列は空文字。 */

@@ -827,6 +827,26 @@ export function isCrossSessionMessage(text: string): boolean {
   return /^\s*<cross-session-message\b/u.test(text);
 }
 
+/** 別のセッションからの連絡の前に、CLIが付ける前置き（会話の記録で確認、CLI 2.1.341・2.1.351）。 */
+const PEER_MESSAGE_PREAMBLE = 'Another Claude session sent a message:';
+
+/** 別のセッションから届いた行か。CLIが付ける送り元の目印（`origin.kind`）で見分ける。 */
+export function isPeerOrigin(entry: Record<string, unknown>): boolean {
+  return str(rec(entry['origin'])?.['kind']) === 'peer';
+}
+
+/**
+ * 別のセッションから届いた連絡か。送り元の目印か、本文の書き出し（CLIの前置きか囲いのタグ）で
+ * 見分ける。本文の途中にあるタグでは判定しない（引用しただけの文を巻き込むため）。
+ */
+export function isPeerMessage(entry: Record<string, unknown>, text: string): boolean {
+  return (
+    isPeerOrigin(entry) ||
+    text.trimStart().startsWith(PEER_MESSAGE_PREAMBLE) ||
+    isCrossSessionMessage(text)
+  );
+}
+
 /** 書き出しだけでSkill注入と判る文面か（本文・再実行時の注記の両方）。 */
 function isSkillContextText(text: string): boolean {
   if (text.startsWith(SKILL_CONTEXT_PREFIX)) {

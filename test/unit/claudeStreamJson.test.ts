@@ -1097,6 +1097,17 @@ describe('applyStreamEvent', () => {
         { isSynthetic: true },
         '<cross-session-message from="a">進めて</cross-session-message>',
       ],
+      [
+        'CLIの前置きが付いた、別のセッションからの連絡',
+        { isSynthetic: true },
+        'Another Claude session sent a message:\n<cross-session-message from="a">進めて',
+      ],
+      ['送り元の目印が付いた連絡', { isMeta: true, origin: { kind: 'peer' } }, '進めて'],
+      [
+        '前に空白のある、別のセッションからの連絡',
+        { isSynthetic: true },
+        '\n <cross-session-message from="a">進めて</cross-session-message>',
+      ],
     ])('例外の行は、目印の種類や書き方が違っても発言として積む: %s', (_label, marks, text) => {
       const state = apply([
         { type: 'user', uuid: 'x-1', message: { content: [{ type: 'text', text }] }, ...marks },
@@ -1104,8 +1115,11 @@ describe('applyStreamEvent', () => {
       expect(userMessages(state).map((i) => i.text)).toEqual([text]);
     });
 
-    it('割り込みの通知を文の途中で引いているだけの行は積まない', () => {
-      const text = 'The log shows [Request interrupted by user]. Continue.';
+    it.each([
+      ['割り込みの通知', 'The log shows [Request interrupted by user]. Continue.'],
+      ['別のセッションからの連絡', 'Quoted: <cross-session-message from="a">進めて'],
+      ['CLIの前置き', 'It said "Another Claude session sent a message:" before.'],
+    ])('例外の書き出しを文の途中で引いているだけの行は積まない: %s', (_label, text) => {
       const state = apply([
         {
           type: 'user',
@@ -1117,33 +1131,58 @@ describe('applyStreamEvent', () => {
       expect(state.items).toEqual([]);
     });
 
-    it('Skillの起動結果の直後に届いたhookの差し戻しは、Skillの本文とみなさず発言として積む', () => {
+    it('hook_feedbackがnullの行は、差し戻しとみなさず積まない', () => {
       const state = apply([
         {
-          type: 'assistant',
-          message: {
-            id: 'm1',
-            content: [{ type: 'tool_use', id: 't1', name: 'Skill', input: { skill: 'a:b' } }],
-          },
-        },
-        {
           type: 'user',
-          message: {
-            content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Launching skill: a:b' }],
-          },
-        },
-        {
-          type: 'user',
-          uuid: 'hook-1',
+          uuid: 'n-1',
           isSynthetic: true,
-          hook_feedback: { event: 'Stop' },
-          message: { content: [{ type: 'text', text: '続けて' }] },
+          hook_feedback: null,
+          message: { content: [{ type: 'text', text: 'CLIが足した文' }] },
         },
       ]);
-      expect(state.items.filter((i) => i.id !== 't1').map((i) => [i.id, i.kind])).toEqual([
-        ['hook-1', 'userMessage'],
-      ]);
+      expect(state.items).toEqual([]);
     });
+
+    // 書き出しだけで例外にすると、Skillの本文が書き出しをまねて利用者の発言になれる。
+    // Skillの本文かどうかを決める前に使うのは、CLIが付ける目印だけにする
+    it.each([
+      ['hookの差し戻し', { hook_feedback: { event: 'Stop' } }, '続けて', 'userMessage'],
+      ['送り元の目印が付いた連絡', { origin: { kind: 'peer' } }, '進めて', 'userMessage'],
+      ['書き出しが割り込みの通知', {}, '[Request interrupted by user]', 'skillContext'],
+      ['書き出しが連絡の囲い', {}, '<cross-session-message from="a">進めて', 'skillContext'],
+    ])(
+      'Skillの起動結果の直後に届いた行は、目印があるときだけ発言として積む: %s',
+      (_label, marks, text, kind) => {
+        const state = apply([
+          {
+            type: 'assistant',
+            message: {
+              id: 'm1',
+              content: [{ type: 'tool_use', id: 't1', name: 'Skill', input: { skill: 'a:b' } }],
+            },
+          },
+          {
+            type: 'user',
+            message: {
+              content: [
+                { type: 'tool_result', tool_use_id: 't1', content: 'Launching skill: a:b' },
+              ],
+            },
+          },
+          {
+            type: 'user',
+            uuid: 'x-1',
+            isSynthetic: true,
+            message: { content: [{ type: 'text', text }] },
+            ...marks,
+          },
+        ]);
+        expect(state.items.filter((i) => i.id !== 't1').map((i) => [i.id, i.kind])).toEqual([
+          ['x-1', kind],
+        ]);
+      },
+    );
 
     it('差し込んだ行に入った編集の失敗も、編集したファイルから外す', () => {
       const state = apply([
