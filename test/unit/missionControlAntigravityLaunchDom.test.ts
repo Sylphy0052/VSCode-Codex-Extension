@@ -20,7 +20,16 @@ const tick = async (): Promise<void> => {
 
 type Posted = Record<string, unknown>;
 
-async function openLaunchDialog(options: { browser?: boolean; choices?: unknown } = {}) {
+interface DialogOptions {
+  browser?: boolean;
+  choices?: unknown;
+  /** 候補が届く前に「フォルダを選ぶ…」で選ぶフォルダー。 */
+  pickedFirst?: string;
+  /** 候補の取り寄せを、この理由で失敗させる。 */
+  listError?: string;
+}
+
+async function openLaunchDialog(options: DialogOptions = {}) {
   const dom = new JSDOM('<!DOCTYPE html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
     url: 'https://mc.test/',
@@ -55,10 +64,25 @@ async function openLaunchDialog(options: { browser?: boolean; choices?: unknown 
   });
   window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'n', bubbles: true }));
   await tick();
+  if (options.pickedFirst !== undefined) {
+    const pick = [...window.document.querySelectorAll('button')].find(
+      (b) => b.textContent === 'フォルダを選ぶ…',
+    );
+    pick?.click();
+    await tick();
+    const picked = options.pickedFirst;
+    await deliver({
+      type: 'reply',
+      seq: last('pickFolder')?.seq,
+      ok: true,
+      repo: { path: picked, key: picked, label: 'picked', source: 'picked' },
+    });
+  }
   await deliver({
     type: 'reply',
     seq: last('launchOptions')?.seq,
-    ok: true,
+    ok: options.listError === undefined,
+    error: options.listError,
     repos: [
       { path: '/w/app', key: '/w/app', label: 'app', source: 'history' },
       { path: '/w/other', key: '/w/other', label: 'other', source: 'history' },
@@ -297,5 +321,43 @@ describe('起動画面のAntigravityのローカルの推論先（Issue #2671）
     const d = await openLaunchDialog();
     await d.clickButton('Antigravity');
     expect(d.field('Antigravityの推論先')).toBeNull();
+  });
+});
+
+describe('候補が届く前に選んだフォルダー（Issue #2763）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const REPO = '起動するrepo';
+  const pathsOf = (select: HTMLSelectElement | null): string[] =>
+    [...(select?.options ?? [])].map((o) => o.value).sort();
+
+  it('候補が届いた後も選ばれたままで、起動できる', async () => {
+    const d = await openLaunchDialog({ pickedFirst: '/w/picked' });
+
+    expect(d.field(REPO)?.value).toBe('/w/picked');
+    expect(pathsOf(d.field(REPO))).toEqual(['/w/app', '/w/other', '/w/picked']);
+    expect(d.submitButton().disabled).toBe(false);
+    await d.submit();
+    expect(d.last('launch')).toMatchObject({ cwd: '/w/picked' });
+  });
+
+  it('届いた候補と同じフォルダーなら、二重に出さない', async () => {
+    const d = await openLaunchDialog({ pickedFirst: '/w/other' });
+
+    expect(d.field(REPO)?.value).toBe('/w/other');
+    expect(pathsOf(d.field(REPO))).toEqual(['/w/app', '/w/other']);
+  });
+
+  it('候補を取り寄せられなくても選んだフォルダーで起動でき、失敗の理由を出す', async () => {
+    const d = await openLaunchDialog({ pickedFirst: '/w/picked', listError: '取得に失敗' });
+
+    expect(d.field(REPO)?.value).toBe('/w/picked');
+    expect(d.submitButton().disabled).toBe(false);
+    expect(d.dialog.textContent).toContain('取得に失敗');
   });
 });
